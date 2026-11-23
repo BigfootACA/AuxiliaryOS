@@ -20,10 +20,12 @@ Each immutable policy snapshot owns its boolean values and a generation;
 replacement and boolean updates publish one snapshot and retire its
 predecessor through RCU.
 
-`mac_compute_av()` provides allowed, auditallow and dontaudit masks, a policy
-generation and the source domain's permissive flag for the separate AVC
-implementation. A cache must also consult the current global mode and lock.
-It must discard entries from an older generation.
+Each CPU caches 512 access vectors keyed by source SID, target SID and class.
+A hit reuses the allowed, auditallow and dontaudit masks and the source
+domain's permissive flag. Checks apply the current mode and lock to that
+vector on every request. Policy and boolean publication invalidate all older
+generations. A missing cache falls back to policy evaluation. Proposed
+contexts that do not yet have a SID are checked without populating the cache.
 
 ## Labels and checks
 
@@ -110,6 +112,7 @@ The primary interfaces are on `/kernel/security`:
 | Mode | `disabled`, `permissive` or `enforcing`; writable values are the latter two |
 | Serial | Exact unsigned policy serial as a decimal string |
 | Generation / Denials | Published policy generation and denial counter |
+| AvcStats | Read-only map of total SID-vector cache `hits` and `misses` |
 | Locked | Whether the current boot has locked policy administration |
 
 User tools use confd's `/system/config/security` Install and SetBoolean
@@ -127,8 +130,11 @@ confctl policy relabel /data/service/config
 
 The initial mode is selected by `sec.mode=disabled|permissive|enforcing`.
 Disabled mode keeps label tracking and administrative authentication while
-bypassing ordinary access decisions. Permissive mode records denied decisions
-and permits the operation. An enforcing domain can be made permissive by a
+bypassing ordinary access decisions. Each denied permission, including a
+cache hit, creates a labeled `AVC_DENIED` record for Events and Replay.
+Its result is zero when permissive admits the request and EACCES when
+enforcement blocks it. Explicitly audited grants use `AVC_GRANTED_AUDIT`.
+An enforcing domain can be made permissive by a
 declared boolean named `permissive_TYPE`. Runtime boolean values are ephemeral
 until the next policy load or boot.
 

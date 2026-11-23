@@ -284,12 +284,14 @@ static int mac_enforcement_test(void)
 		!mac_context_to_sid("system_u:system_r:test_denied_t:s0",&same)&&
 		!mac_context_to_sid("system_u:object_r:test_object_t:s0",&object);
 	valid&=expect(valid&&denied==same,"stable context SID");
+	if(!valid)return EIO;
+	valid&=expect(!mac_avc_test(denied,object),"cached denials reach Events in permissive and enforcing modes");
 	valid&=expect(!mac_context_to_sid("system_u:system_r:init_t:s0:c0,c1",&categorized),"intern MCS context");
 	valid&=expect(!mac_update_test(),"signed confd updates and malicious policy preservation");
 	valid&=expect(!replacement_test(),"RCU replacement preserves labels across type reordering");
 	valid&=expect(!mac_context_to_sid("system_u:system_r:init_t:s0:c1,c0",&same)&&same==categorized,
 		"SID survives category reordering");
-	valid&=expect(mac_denial_count()==denials,"signed updates and RCU readers have zero denials");
+	valid&=expect(mac_denial_count()==denials+8,"signed updates and RCU readers have zero denials");
 	valid&=expect(!secure_exec_test(0),"domain transition enables secure exec and cleans unsafe environment");
 	valid&=expect(!secure_exec_test(1),"noatsecure preserves environment but transition stays nondumpable");
 	valid&=expect(!secure_exec_test(2),"same domain exec preserves normal environment and dumpability");
@@ -348,13 +350,16 @@ static int mac_enforcement_test(void)
 	valid&=expect(!verifier_boolean("permissive_test_denied_t",true),"domain permissive enabled");
 	cred->sid=denied;
 	valid&=expect(!security_file_permission(opened,FILE_READ),"domain permissive admits denied read");
+	valid&=expect(!mac_check(denied,object,"file","write"),"domain permissive admits cached write");
 	cred->sid=saved;
 	valid&=expect(!verifier_boolean("permissive_test_denied_t",false),"domain permissive disabled");
+	valid&=expect(mac_check(denied,object,"file","write")==EACCES,"boolean update invalidates a permissive decision");
 	valid&=expect(!mac_set_mode(1),"return permissive");
 	valid&=expect(!verifier_boolean("policy_locked",true)&&mac_get_mode()==2,"lock policy enters enforcing");
 	valid&=expect(mac_set_mode(1)==EPERM,"locked policy rejects permissive");
 	valid&=expect(verifier_boolean("policy_locked",false)==EPERM,"locked policy rejects unlocking");
-	valid&=expect(mac_denial_count()==denials+11,"only the eleven expected denials occurred");
+	valid&=expect(mac_denial_count()==denials+21,"only expected denials occurred");
+	valid&=expect(!mac_avc_flood_test(denied,object),"a denial flood cannot rotate an earlier audit record out of the ring");
 out:
 	if(entry){security_ipcbus_entry_free(entry);security_blob_free(entry->lsm_security);free(entry);}
 	security_socket_free(&socket);security_blob_free(socket.security);

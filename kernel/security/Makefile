@@ -13,6 +13,7 @@ target-kernel-security += $(O)/kernel/security/mac/expression.c.o
 target-kernel-security += $(O)/kernel/security/mac/hash.c.o
 target-kernel-security += $(O)/kernel/security/subject.c.o
 target-kernel-security += $(O)/kernel/security/mac/state.c.o
+target-kernel-security += $(O)/kernel/security/mac/avc.c.o
 target-kernel-security += $(O)/kernel/security/mac/module.c.o
 target-kernel-security += $(O)/kernel/security/mac/file.c.o
 target-kernel-security += $(O)/kernel/security/mac/task.c.o
@@ -33,6 +34,7 @@ target-kernel-security += $(O)/kernel/security/test.c.o
 target-kernel-security += $(O)/kernel/security/mac/test.c.o
 target-kernel-security += $(O)/kernel/security/mac/update-test.c.o
 target-kernel-security += $(O)/kernel/security/mac/object-test.c.o
+target-kernel-security += $(O)/kernel/security/mac/avc-test.c.o
 endif
 endif
 target-kernel-security += $(O)/kernel/security/seccomp/filter.c.o

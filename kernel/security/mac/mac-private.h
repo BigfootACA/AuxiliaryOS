@@ -23,12 +23,17 @@ extern const struct security_operations mac_operations;
 extern struct mac_cred *mac_task_cred(const struct task *task);
 extern int mac_check(uint32_t source,uint32_t target,const char *class_name,const char *permission);
 extern bool mac_allowed(uint32_t source,uint32_t target,const char *class_name,const char *permission);
+extern int mac_avc_lookup(uint32_t source,uint32_t target,uint32_t class_id,struct mac_access_decision *out);
+extern uint64_t mac_avc_generation(void);
+extern void mac_avc_stats(uint64_t *hits,uint64_t *misses);
 extern int mac_check_context(uint32_t source,const char *text,const char *class_name,const char *permission);
 extern int mac_admin(const char *permission,bool verifier);
 extern int mac_load_image(const void *data,size_t size);
 extern int mac_validate_image(const void *data,size_t size);
 extern int mac_update_test(void);
 extern int mac_object_test(void);
+extern int mac_avc_test(uint32_t source,uint32_t target);
+extern int mac_avc_flood_test(uint32_t source,uint32_t target);
 extern int mac_change_boolean(const char *name,bool value);
 extern uint32_t mac_match_label(unsigned kind,const char *key,uint32_t fallback);
 extern int mac_transition(unsigned kind,uint32_t source,uint32_t target,

@@ -14,7 +14,14 @@ inheritable set is an invariant check on the caller's own capability sets,
 not a capability authorization check. It does not emit a capability denial;
 the securebits prohibition is likewise a local state restriction.
 
-Before entering the ring, denials from callers without effective
+Each MAC policy denial enters the ring with its full source and target
+contexts, class, permission and effective permissive state. A dontaudit
+rule suppresses its kmsg copy; the normal per-domain kmsg limit still
+applies. The ring and live channel have finite capacity; Replay reports
+overwrites. A decision about sending an audit event is retained for replay
+without sending it recursively through the same channel.
+
+Before entering the ring, other denials from callers without effective
 CAP_AUDIT_CONTROL are limited per effective UID to five per second. Additional
 denials are represented by RATE_LIMITED records carrying the UID, exact count,
 and first and last monotonic timestamps. A bounded overflow bucket combines

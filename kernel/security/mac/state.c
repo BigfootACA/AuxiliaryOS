@@ -26,6 +26,7 @@ static const struct mac_class schema[AUXPOL_CLASS_COUNT]={
 };
 struct mac_installed { struct rcu_head rcu; struct mac_policy *policy; uint64_t generation; };
 static struct mac_installed *active;
+static uint64_t published_generation;
 static spinlock sid_lock;
 static char *contexts[MAC_SID_MAX];
 static unsigned sid_count;
@@ -175,15 +176,14 @@ static bool domain_permissive(const struct mac_policy *policy,const struct mac_c
 	return boolean(policy,name);
 }
 
-int mac_compute_av(uint32_t source,uint32_t target,uint32_t class_id,struct mac_access_decision *out)
+static int compute_av(const char *from,const char *to,uint32_t class_id,struct mac_access_decision *out)
 {
 	*out=(struct mac_access_decision){0};
-	const char *from=sid_text(source),*to=sid_text(target);
 	struct mac_context a,b;
 	struct mac_decision decision;
 	rcu_read_lock();
 	struct mac_installed *installed=rcu_dereference(active);
-	int error=installed&&from&&to?mac_context_parse(installed->policy,from,&a):EINVAL;
+	int error=!installed?EAGAIN:from&&to?mac_context_parse(installed->policy,from,&a):EINVAL;
 	if(!error)error=mac_context_parse(installed->policy,to,&b);
 	if(!error)error=mac_policy_decide(installed->policy,&a,&b,class_id,&decision);
 	if(!error){
@@ -194,31 +194,25 @@ int mac_compute_av(uint32_t source,uint32_t target,uint32_t class_id,struct mac_
 	return error;
 }
 
+int mac_compute_av(uint32_t source,uint32_t target,uint32_t class_id,struct mac_access_decision *out)
+{
+	return compute_av(sid_text(source),sid_text(target),class_id,out);
+}
+
 static int check(uint32_t source,uint32_t target,const char *text,const char *class_name,const char *permission,bool strict)
 {
-	if(!__atomic_load_n(&mode,__ATOMIC_RELAXED)&&!strict)return 0;
+	if(!strict&&!mac_get_mode()&&!mac_policy_locked())return 0;
 	unsigned class_id=class_index(class_name);
 	uint64_t bit=permission_bit(class_id,permission);
-	struct mac_context from,to;
-	struct mac_decision decision={0};
-	const char *source_text=sid_text(source),*target_text=text?:sid_text(target);
-	bool permissive=false,denied=false,report=true;
-	rcu_read_lock();
-	struct mac_installed *installed=rcu_dereference(active);
-	if(installed){
-		struct mac_policy *policy=installed->policy;
-		bool parsed=source_text&&target_text&&!mac_context_parse(policy,source_text,&from)&&!mac_context_parse(policy,target_text,&to);
-		denied=!parsed||!bit||mac_policy_decide(policy,&from,&to,class_id,&decision)||(decision.allowed&bit)!=bit;
-		permissive=!strict&&!__atomic_load_n(&locked,__ATOMIC_RELAXED)&&
-			(__atomic_load_n(&mode,__ATOMIC_RELAXED)==1||(parsed&&domain_permissive(policy,&from)));
-		report=!(decision.dontaudit&bit);
-	}else denied=strict;
-	rcu_read_unlock();
-	if(denied){
-		__atomic_add_fetch(&denial_count,1,__ATOMIC_RELAXED);
-		if(report)log_info("avc: denied {%s} scontext=%s tcontext=%s tclass=%s permissive=%u",
-			permission,source_text?:"invalid",target_text?:"invalid",class_name,permissive);
-	}
+	struct mac_access_decision av;
+	int error=text?compute_av(sid_text(source),text,class_id,&av):mac_avc_lookup(source,target,class_id,&av);
+	if(error==EAGAIN&&!strict)return 0;
+	bool denied=error||!bit||!(av.allowed&bit);
+	if(!denied&&!(av.auditallow&bit))return 0;
+	bool permissive=denied&&!strict&&!mac_policy_locked()&&(mac_get_mode()==1||av.domain_permissive);
+	if(denied)__atomic_add_fetch(&denial_count,1,__ATOMIC_RELAXED);
+	security_audit_avc(source,sid_text(source),text?:sid_text(target),class_name,permission,
+		denied,permissive,!(av.dontaudit&bit));
 	return denied&&!permissive?EACCES:0;
 }
 
@@ -233,7 +227,7 @@ bool mac_allowed(uint32_t source,uint32_t target,const char *class_name,const ch
 	uint64_t bit=permission_bit(class_id,permission);
 	struct mac_access_decision decision;
 	/* Privilege exceptions require an explicit grant and do not audit a miss. */
-	return bit&&!mac_compute_av(source,target,class_id,&decision)&&(decision.allowed&bit)==bit;
+	return bit&&!mac_avc_lookup(source,target,class_id,&decision)&&(decision.allowed&bit)==bit;
 }
 
 int mac_check_context(uint32_t source,const char *text,const char *class_name,const char *permission)
@@ -282,6 +276,8 @@ static void publish(struct mac_installed *next)
 		__atomic_store_n(&locked,true,__ATOMIC_RELEASE);
 		__atomic_store_n(&mode,2,__ATOMIC_RELEASE);
 	}
+	/* Invalidate old cache entries before readers can see the new policy. */
+	__atomic_store_n(&published_generation,next->generation,__ATOMIC_RELEASE);
 	rcu_assign_pointer(active,next);
 	if(old)call_rcu(&old->rcu,release_policy);
 }
@@ -359,6 +355,11 @@ uint64_t mac_active_serial(void)
 	rcu_read_lock();struct mac_installed *p=rcu_dereference(active);
 	uint64_t value=p?p->policy->serial:0;rcu_read_unlock();return value;
 }
+uint64_t mac_avc_generation(void)
+{
+	return __atomic_load_n(&published_generation,__ATOMIC_ACQUIRE);
+}
+
 uint64_t mac_active_generation(void)
 {
 	rcu_read_lock();struct mac_installed *p=rcu_dereference(active);

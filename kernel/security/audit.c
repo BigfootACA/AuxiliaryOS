@@ -24,7 +24,7 @@
 
 struct audit_rate {
 	uint64_t start;
-	uint32_t uid, count;
+	uint32_t uid, count, sid;
 	char domain[64];
 	bool used;
 };
@@ -45,6 +45,7 @@ static struct audit_record_rate audit_record_rates[AUDIT_RATE_DOMAINS], audit_re
 static spinlock audit_lock = spinlock_initiator;
 static ipcbus_kchannel *audit_channel;
 static bool audit_pending;
+static struct task *audit_sender;
 static void audit_publish(work_struct *work);
 static DECLARE_WORK(audit_work, audit_publish);
 static void audit_poll(work_struct *work);
@@ -134,15 +135,17 @@ static void audit_record_flush(uint64_t now)
 		__atomic_store_n(&audit_pending, true, __ATOMIC_RELEASE);
 }
 
-static bool audit_ratelimit(const struct security_audit_record *record)
+static bool audit_ratelimit(const struct security_audit_record *record,uint32_t sid)
 {
-	uint64_t now=record->time_ns;
-	bool labeled=record->scontext[0]&&strcmp(record->scontext,"unknown");
+	/* Producers can enter the ring out of timestamp order. */
+	uint64_t now=audit_time();
+	bool labeled=!sid&&record->scontext[0]&&strcmp(record->scontext,"unknown");
 	struct audit_rate *rate = NULL, *vacant = NULL;
 	for (size_t index = 0; index < AUDIT_RATE_DOMAINS; index++) {
 		struct audit_rate *candidate = &audit_rates[index];
-		if (candidate->used && (labeled ? !strcmp(candidate->domain,record->scontext) :
-			!candidate->domain[0]&&candidate->uid==record->euid)) {
+		if (candidate->used && candidate->sid==sid && (sid||(labeled?
+			!strncmp(candidate->domain,record->scontext,sizeof(candidate->domain)-1):
+			!candidate->domain[0]&&candidate->uid==record->euid))) {
 			rate = candidate;
 			break;
 		}
@@ -152,7 +155,7 @@ static bool audit_ratelimit(const struct security_audit_record *record)
 	if (!rate) {
 		rate = vacant ? vacant : &audit_overflow_rate;
 		if (vacant) {
-			*rate = (struct audit_rate){ .uid = record->euid, .start = now, .used = true };
+			*rate = (struct audit_rate){ .uid = record->euid, .sid = sid, .start = now, .used = true };
 			if(labeled)strlcpy(rate->domain,record->scontext,sizeof(rate->domain));
 		}
 	}
@@ -215,18 +218,38 @@ static const char *audit_arch(void)
 #endif
 }
 
-static struct security_audit_record audit_task(const struct task *task, int result)
+static void audit_task(struct security_audit_record *record,const struct task *task,int result)
 {
-	struct security_audit_record record = {
-		.time_ns = audit_time(), .pid = task->pid, .tgid = task->tgid,
-		.uid = task->uid, .euid = task->euid, .result = result,
-		.syscall_nr = audit_syscall_number(task), .permissive = false,
-	};
-	if(task==task_current())strlcpy(record.comm, task->name ?: "", sizeof(record.comm));
-	strlcpy(record.scontext, "unknown", sizeof(record.scontext));
-	strlcpy(record.tcontext, "unknown", sizeof(record.tcontext));
-	strlcpy(record.arch, audit_arch(), sizeof(record.arch));
-	return record;
+	record->time_ns=audit_time();
+	record->result=result;
+	record->syscall_nr=audit_syscall_number(task);
+	if(task){
+		record->pid=task->pid;record->tgid=task->tgid;
+		record->uid=task->uid;record->euid=task->euid;
+		if(task==task_current())strlcpy(record->comm,task->name?:"",sizeof(record->comm));
+	}
+	strlcpy(record->scontext,"unknown",sizeof(record->scontext));
+	strlcpy(record->tcontext,"unknown",sizeof(record->tcontext));
+	strlcpy(record->arch,audit_arch(),sizeof(record->arch));
+}
+
+static void audit_submit(struct security_audit_record *record,uint32_t sid,bool mac,bool kmsg)
+{
+	struct task *issuer = task_current();
+	bool trusted = issuer && (issuer->cap_effective & (1ULL << NS_CAP_AUDIT_CONTROL));
+	bool queued = false;
+	uintn_t flags = spinlock_lock_irqsave(&audit_lock);
+	bool denial = !strcmp(record->type, "AVC_DENIED") || !strcmp(record->type, "CAP_DENIED");
+	if (trusted || (!mac && !denial) ||
+	    audit_record_limit(record, audit_time(), &queued)) {
+		record->kmsg = denial && kmsg && audit_ratelimit(record,sid);
+		record->replay_only = issuer && issuer==audit_sender;
+		audit_enqueue(record);
+		queued = true;
+	}
+	spinlock_unlock_irqrestore(&audit_lock, flags);
+	if (queued)
+		__atomic_store_n(&audit_pending, true, __ATOMIC_RELEASE);
 }
 
 void security_audit_record(const struct security_audit_record *source)
@@ -243,42 +266,46 @@ void security_audit_record(const struct security_audit_record *source)
 	record.object[sizeof(record.object)-1]=0;
 	record.arch[sizeof(record.arch)-1]=0;
 	if(!record.time_ns)record.time_ns=audit_time();
-	struct task *issuer = task_current();
-	bool trusted = issuer && (issuer->cap_effective & (1ULL << NS_CAP_AUDIT_CONTROL));
-	bool queued = false;
-	uintn_t flags = spinlock_lock_irqsave(&audit_lock);
-	bool denial = !strcmp(record.type, "AVC_DENIED") || !strcmp(record.type, "CAP_DENIED");
-	if (!denial || trusted || audit_record_limit(&record, audit_time(), &queued)) {
-		record.kmsg = denial && audit_ratelimit(&record);
-		audit_enqueue(&record);
-		queued = true;
-	}
-	spinlock_unlock_irqrestore(&audit_lock, flags);
-	if (queued)
-		__atomic_store_n(&audit_pending, true, __ATOMIC_RELEASE);
+	audit_submit(&record,0,false,true);
+}
+
+void security_audit_avc(uint32_t sid,const char *source,const char *target,
+	const char *class_name,const char *permission,bool denied,bool permissive,bool kmsg)
+{
+	struct security_audit_record record={0};
+	audit_task(&record,task_current(),denied&&!permissive?EACCES:0);
+	record.permissive=permissive;
+	strlcpy(record.type,denied?"AVC_DENIED":"AVC_GRANTED_AUDIT",sizeof(record.type));
+	strlcpy(record.scontext,source?:"invalid",sizeof(record.scontext));
+	strlcpy(record.tcontext,target?:"invalid",sizeof(record.tcontext));
+	strlcpy(record.tclass,class_name,sizeof(record.tclass));
+	strlcpy(record.perms,permission,sizeof(record.perms));
+	audit_submit(&record,sid,true,kmsg);
 }
 
 void security_audit_capable(const struct task *task, unsigned cap, int result)
 {
 	if (!task || !task->mm || (result != EACCES && result != EPERM)) return;
-	struct security_audit_record record = audit_task(task,result);
+	struct security_audit_record record={0};
+	audit_task(&record,task,result);
 	record.cap=cap;
 	strlcpy(record.type, "CAP_DENIED", sizeof(record.type));
 	strlcpy(record.tclass, "capability", sizeof(record.tclass));
 	strlcpy(record.perms, audit_capability_name(cap), sizeof(record.perms));
 	strlcpy(record.object, "capability", sizeof(record.object));
-	security_audit_record(&record);
+	audit_submit(&record,0,false,true);
 }
 
 void security_audit_hook(const char *hook,int result)
 {
 	struct task *task=task_current();
 	if(!task||!task->mm||(result!=EACCES&&result!=EPERM))return;
-	struct security_audit_record record=audit_task(task,result);
+	struct security_audit_record record={0};
+	audit_task(&record,task,result);
 	strlcpy(record.type,"AVC_DENIED",sizeof(record.type));
 	strlcpy(record.tclass,"security",sizeof(record.tclass));
 	strlcpy(record.perms,hook,sizeof(record.perms));
-	security_audit_record(&record);
+	audit_submit(&record,0,false,true);
 }
 
 void security_audit_flush(void)
@@ -335,7 +362,16 @@ static int audit_send(const struct security_audit_record *record, uint64_t lost)
 		ipcbus_write_map_end(&writer);
 	} else audit_write(&writer,record);
 	int error = ipcbus_writer_finish(&writer,&data,&size);
-	if (!error) error = ipcbus_kchannel_send(audit_channel,data,size);
+	if (!error) {
+		/* Auditing the transport itself must not recursively publish events. */
+		uintn_t flags=spinlock_lock_irqsave(&audit_lock);
+		audit_sender=task_current();
+		spinlock_unlock_irqrestore(&audit_lock,flags);
+		error=ipcbus_kchannel_send(audit_channel,data,size);
+		flags=spinlock_lock_irqsave(&audit_lock);
+		audit_sender=NULL;
+		spinlock_unlock_irqrestore(&audit_lock,flags);
+	}
 	ipcbus_writer_fini(&writer);
 	return error;
 }
@@ -361,7 +397,7 @@ static void audit_publish(work_struct *work)
 		audit_unreported = 0;
 		record = audit_ring[audit_delivery++ % AUDIT_SLOTS];
 		spinlock_unlock_irqrestore(&audit_lock,flags);
-		if (lost && audit_send(NULL,lost)) {
+		if (lost && (record.replay_only || audit_send(NULL,lost))) {
 			flags=spinlock_lock_irqsave(&audit_lock);
 			audit_unreported += lost;
 			spinlock_unlock_irqrestore(&audit_lock,flags);
@@ -370,7 +406,7 @@ static void audit_publish(work_struct *work)
 			log_warn("avc: denied { %s } for pid=%u uid=%u scontext=%s tcontext=%s tclass=%s permissive=%u result=%d",
 				record.perms,record.pid,record.euid,record.scontext,record.tcontext,
 				record.tclass,record.permissive,record.result);
-		if (audit_send(&record,0)) {
+		if (record.replay_only || audit_send(&record,0)) {
 			flags=spinlock_lock_irqsave(&audit_lock);
 			audit_dropped++;
 			audit_unreported++;

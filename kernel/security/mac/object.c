@@ -114,6 +114,17 @@ static int status_read(ipcbus_writer *writer,const ipcbus_kread *read,void *priv
 	}
 }
 
+static int avc_stats_read(ipcbus_writer *writer,const ipcbus_kread *read,void *private)
+{
+	(void)read;(void)private;
+	uint64_t hits,misses;
+	mac_avc_stats(&hits,&misses);
+	ipcbus_write_map_begin(writer);
+	ipcbus_write_key(writer,"hits");ipcbus_write_int(writer,hits);
+	ipcbus_write_key(writer,"misses");ipcbus_write_int(writer,misses);
+	return ipcbus_write_map_end(writer);
+}
+
 static void mac_object_init(void)
 {
 	ipcbus_kmethod *method;
@@ -126,6 +137,7 @@ static void mac_object_init(void)
 	if(!error)error=ipcbus_kproperty_create_lazy("/kernel/security","Serial",IPCBUS_PROP_READONLY,0444,NULL,status_read,(void*)0,&property);
 	if(!error)error=ipcbus_kproperty_create_lazy("/kernel/security","Generation",IPCBUS_PROP_READONLY,0444,NULL,status_read,(void*)1,&property);
 	if(!error)error=ipcbus_kproperty_create_lazy("/kernel/security","Denials",IPCBUS_PROP_READONLY,0444,NULL,status_read,(void*)2,&property);
+	if(!error)error=ipcbus_kproperty_create_lazy("/kernel/security","AvcStats",IPCBUS_PROP_READONLY,0444,NULL,avc_stats_read,NULL,&property);
 	if(!error)error=ipcbus_kproperty_create_lazy("/kernel/security","Locked",IPCBUS_PROP_READONLY,0444,NULL,status_read,(void*)3,&property);
 	PANIC_IF(error,"cannot publish MAC policy interfaces");
 }

@@ -2300,6 +2300,14 @@ if [ "${MAC_ENFORCING_TEST:-0}" = 1 ];then
 		"loglevel=6 driver_selftest=mac-enforcement mac_test=yes kernel_only_test" none
 	expect_in "security-mac-enforcing" "$LOGDIR/security-mac-enforcing.log" \
 		'MAC enforcement passed' "MAC enforcing objects, replacement and locking"
+	for mode in 0 1;do
+		expect_in "mac-enforcing" "$LOGDIR/mac-enforcing.log" \
+			"avc: denied .*write.*scontext=system_u:system_r:test_denied_t:s0 tcontext=system_u:object_r:test_object_t:s0 tclass=file permissive=$mode" \
+			"MAC denial in kmsg with permissive=$mode"
+	done
+	expect_in "security-mac-enforcing" "$LOGDIR/security-mac-enforcing.log" \
+		'MAC test: a denial flood cannot rotate an earlier audit record out of the ring PASS' \
+		"MAC denial flood keeps an earlier audit record"
 fi
 run_case "security-user" 1 yes \
 	"loglevel=6 security_test=yes poweroff_after_test ktest_only=security-hooks,security-abi,access-devnode,audit-security" none
