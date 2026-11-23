@@ -323,10 +323,10 @@ static const window_method window_methods[]={
 	{"SetNavigation",window_method_set_navigation,0},
 	{"CompleteBack",window_method_complete_back,0},
 	{"SetDesktop",window_method_set_desktop,0},
-	{"DesktopCreate",window_method_desktop_create,WINDOW_METHOD_OWNER|WINDOW_METHOD_WM},
-	{"DesktopDestroy",window_method_desktop_destroy,WINDOW_METHOD_OWNER|WINDOW_METHOD_WM},
-	{"DesktopGet",window_method_desktop_get,WINDOW_METHOD_OWNER|WINDOW_METHOD_WM},
-	{"DesktopActivate",window_method_desktop_activate,WINDOW_METHOD_OWNER|WINDOW_METHOD_WM},
+	{"DesktopCreate", window_method_desktop_create, WINDOW_METHOD_WORKSPACE},
+	{"DesktopDestroy", window_method_desktop_destroy, WINDOW_METHOD_WORKSPACE},
+	{"DesktopGet", window_method_desktop_get, WINDOW_METHOD_WORKSPACE},
+	{"DesktopActivate", window_method_desktop_activate, WINDOW_METHOD_WORKSPACE},
 	{"Blit2dFill",window_method_blit2d_fill,0},
 	{"Blit2dStatus",window_method_blit2d_status,WINDOW_METHOD_NO_CLIENT|WINDOW_METHOD_NO_LOCK},
 	{"BoCreate",window_method_bo_create,0},
@@ -407,6 +407,9 @@ static bool window_peer_allowed(ipcbus_kcall*call,window_device*windowdev,
 	uid_t uid=UINT_MAX;
 	ipcbus_kcall_creds(call,&uid,NULL);
 	if(!uid)return true;
+	if (method->flags & WINDOW_METHOD_WORKSPACE)
+		return window_peer_component(call, windowdev, "shell") ||
+		       window_peer_component(call, windowdev, "wm");
 	if(method->flags&WINDOW_METHOD_WM)
 		return window_peer_component(call,windowdev,"wm");
 	if(method->flags&WINDOW_METHOD_ASSISTIVE)
