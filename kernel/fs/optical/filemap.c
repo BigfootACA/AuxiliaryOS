@@ -37,22 +37,89 @@ const struct address_space_operations optical_aops={
 	.read_folio=read_folio,.readahead=read_batch,
 };
 
-int optical_cached_read(file*fo,uint64_t offset,void*data,size_t length,size_t*done){
-	if(!fo||!fo->userdata||!done||(!data&&length))return EINVAL;
+/* Build a private list of immutable pins, then publish the entire prefix at
+ * one media generation. No I/O or cache lock nests inside the media lock. */
+struct read_pins{
+	struct read_pins*next;
+	unsigned nr;
+	folio*pages[32];
+};
+
+static int prepare_read(file*fo,uint64_t offset,size_t wanted,struct read_pins*tail,size_t*ready){
 	optical_node*node=fo->userdata;
-	*done=0;
-	int r=optical_check_media(node->super);
-	if(r||offset>=node->size||!length)return r;
-	struct kvec v={data,length};
-	struct iov_iter iter;
-	iov_iter_kvec(&iter,ITER_DEST,&v,1,length);
-	r=filemap_read(fo->f_mapping,&fo->f_ra,offset,&iter,done);
-	/* A bad sector elsewhere in a folio must not hide a readable prefix. */
-	size_t wanted=MIN((uint64_t)length,node->size-offset);
-	if(*done<wanted&&(!r||r==EIO||r==ENOMEM)){
-		size_t direct=0;
-		r=optical_node_read(node,offset+*done,(uint8_t*)data+*done,wanted-*done,&direct);
-		*done+=direct;
+	while(*ready<wanted){
+		if(tail->nr==ARRAYLEN(tail->pages)){
+			tail->next=zalloc(sizeof(*tail));
+			if(!tail->next)return ENOMEM;
+			tail=tail->next;
+		}
+		uint64_t pos=offset+*ready;
+		size_t inside=pos&(PAGE_SIZE-1),bytes=0;
+		folio*f;
+		int r=filemap_read_folio(fo->f_mapping,&fo->f_ra,pos,wanted-*ready,&f,&bytes);
+		if(r==EIO||r==ENOMEM){
+			/* A failed full-page fill need not cover the requested bytes. */
+			f=alloc_pages_flags(0,0);
+			if(!f)return ENOMEM;
+			r=optical_node_read(node,pos,(uint8_t*)page_to_virt(f)+inside,
+				MIN(wanted-*ready,PAGE_SIZE-inside),&bytes);
+			if(!bytes){
+				folio_put(f);
+				return r?:EIO;
+			}
+		}else if(r||!f)return r;
+		tail->pages[tail->nr++]=f;
+		*ready+=bytes;
+		if(r)return r;
 	}
-	return r?r:optical_check_media(node->super);
+	return 0;
+}
+
+static void copy_pins(struct read_pins*p,size_t inside,uint8_t*dst,size_t len){
+	for(;p;p=p->next)for(unsigned i=0;i<p->nr;i++){
+		size_t n=MIN(len,PAGE_SIZE-inside);
+		memcpy(dst,(uint8_t*)page_to_virt(p->pages[i])+inside,n);
+		dst+=n;
+		len-=n;
+		inside=0;
+	}
+}
+
+static void put_pins(struct read_pins*head){
+	for(struct read_pins*p=head,*next;p;p=next){
+		next=p->next;
+		for(unsigned i=0;i<p->nr;i++)folio_put(p->pages[i]);
+		if(p!=head)free(p);
+	}
+}
+
+int optical_cached_read(file*fo,uint64_t offset,void*data,size_t length,size_t*done){
+	if(!done)return EINVAL;
+	*done=0;
+	if(!fo||!fo->userdata||(!data&&length))return EINVAL;
+	optical_node*node=fo->userdata;
+	int r=optical_check_media(node->super);
+	struct read_pins pins={};
+	size_t ready=0;
+	if(!r&&offset<node->size&&length){
+		r=prepare_read(fo,offset,MIN((uint64_t)length,node->size-offset),&pins,&ready);
+#ifdef CONFIG_FULL_SELFTEST
+		if(node->test_before_accept)node->test_before_accept(node);
+#endif
+		if(r!=ESTALE&&r!=ENOMEDIUM){
+			int err=blk_disk_media_read_lock(node->super->disk,node->super->generation);
+			if(err)r=err;
+			else{
+				if(ready&&(!r||r==EIO||r==ENOMEM)){
+					copy_pins(&pins,offset&(PAGE_SIZE-1),data,ready);
+					*done=ready;
+					r=0;
+				}
+				blk_disk_media_read_unlock(node->super->disk);
+			}
+		}
+	}
+	put_pins(&pins);
+	if(r==ESTALE||r==ENOMEDIUM)filemap_invalidate(fo->f_mapping);
+	return r;
 }

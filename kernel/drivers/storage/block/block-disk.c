@@ -365,6 +365,7 @@ int blk_prepare_disk(gendisk*d){
 	if(d->physical_block_size&&d->physical_block_size%d->logical_block_size)RET(EINVAL);
 	if(d->io_align>1&&(d->io_align&(d->io_align-1)))RET(EINVAL);
 	if(!d->parent){
+		init_rwsem(&d->media_lock);
 		spinlock_init(&d->claim_lock);
 		d->rescan_active=false;
 		d->partition_editor=NULL;

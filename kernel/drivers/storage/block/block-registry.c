@@ -191,6 +191,26 @@ uint64_t blk_disk_sequence(gendisk*disk){
 	return sequence;
 }
 
+static gendisk*media_owner(gendisk*disk){
+	while(disk->parent)disk=disk->parent;
+	return disk;
+}
+
+int blk_disk_media_read_lock(gendisk*disk,uint64_t generation){
+	if(!disk)return EINVAL;
+	struct rw_semaphore*sem=&media_owner(disk)->media_lock;
+	int r=down_read(sem);
+	if(r)return r;
+	if(!blk_disk_media_present(disk))r=ENOMEDIUM;
+	else if(blk_disk_media_generation(disk)!=generation)r=ESTALE;
+	if(r)up_read(sem);
+	return r;
+}
+
+void blk_disk_media_read_unlock(gendisk*disk){
+	up_read(&media_owner(disk)->media_lock);
+}
+
 static void record_locked(gendisk*disk,blk_disk_record*record){
 	memzero(record,sizeof(*record));
 	spinlock_lock(&disk->lifetime_lock);
@@ -372,16 +392,14 @@ void blk_registry_replace_partitions(gendisk*const*old,size_t count,
 static void disk_notify(gendisk*disk,blk_registry_event event){
 	uint64_t generation=0;
 	if(!disk)return;
+	gendisk*whole=media_owner(disk);
+	bool media=event==BLK_DISK_MEDIA_CHANGED;
+	if(media&&down_write(&whole->media_lock))return;
 	spinlock_lock(&block_disks_lock);
 	if(disk->registry_registered&&disk_available(disk)){
-		if(event==BLK_DISK_MEDIA_CHANGED&&!next_diskseq){
-			spinlock_unlock(&block_disks_lock);
-			return;
-		}
+		if(media&&!next_diskseq)goto out;
 		if(registry_generation!=UINT64_MAX)registry_generation++;
-		if(event==BLK_DISK_MEDIA_CHANGED){
-			gendisk*whole=disk;
-			while(whole->parent)whole=whole->parent;
+		if(media){
 			spinlock_lock(&whole->lifetime_lock);
 			whole->diskseq=next_diskseq++;
 			spinlock_unlock(&whole->lifetime_lock);
@@ -391,7 +409,9 @@ static void disk_notify(gendisk*disk,blk_registry_event event){
 		}
 		generation=registry_generation;
 	}
+out:
 	spinlock_unlock(&block_disks_lock);
+	if(media)up_write(&whole->media_lock);
 	if(generation)notify_observers(generation,disk->registry_id,event);
 }
 

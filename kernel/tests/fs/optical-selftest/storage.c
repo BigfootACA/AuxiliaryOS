@@ -12,7 +12,8 @@ static int submit(gendisk*disk,bio*request){
 	fixture->read_bytes+=request->bytes;
 	if(fixture->fail_reads)return EIO;
 	uint64_t offset=request->sector*BLOCK_SECTOR_SIZE;
-	if(fixture->fail_after&&(offset>=fixture->fail_after||request->bytes>fixture->fail_after-offset))return EIO;
+	if(fixture->fail_after&&(offset>=fixture->fail_after||request->bytes>fixture->fail_after-offset))
+		return fixture->read_error?:EIO;
 	if(offset>fixture->size||request->bytes>fixture->size-offset)return EIO;
 	if(offset%disk->logical_block_size||request->bytes%disk->logical_block_size)return EINVAL;
 	for(size_t i=0;i<request->vec_count;i++){

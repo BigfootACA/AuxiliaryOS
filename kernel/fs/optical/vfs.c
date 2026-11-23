@@ -158,13 +158,16 @@ int optical_readdir(file*handle,size_t index,char*name,size_t capacity,file_dire
 int optical_file_read(
 	file*handle,void*data,size_t length,size_t*done,off_t*pos
 ){
+	if(!done)return EINVAL;
+	*done=0;
+	if(!handle||!handle->userdata)return EINVAL;
 	off_t off=file_io_offset(handle,pos);
-	if(!handle||!handle->userdata||off<0||!done)return EINVAL;
+	if(off<0)return EINVAL;
 	optical_node*node=handle->userdata;
 	if(node->type==FILE_FOLDER)return EISDIR;
 	if(node->type!=FILE_NORMAL)return EINVAL;
 	int error=optical_cached_read(handle,(uint64_t)off,data,length,done);
-	file_io_advance(handle,pos,*done);
+	if(!error)file_io_advance(handle,pos,*done);
 	return error;
 }
 

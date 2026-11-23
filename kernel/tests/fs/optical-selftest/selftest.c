@@ -825,7 +825,7 @@ static __attribute__((noinline)) int cache_suite(unsigned fail_after){
 	for(unsigned offset=0;offset<size;offset+=2048)
 		if(file_pread(handle,offset,data,2048)||!payload(data,offset,2048,false))valid=false;
 	check(valid&&fixture->reads==before,"a second pass reads the complete file without disk I/O");
-	log_info("stream I/O: cold=%u warm=%u first=%llu largest=%llu bytes",
+	log_debug("stream I/O: cold=%u warm=%u first=%llu largest=%llu bytes",
 		cold,fixture->reads-before,(unsigned long long)first_window,(unsigned long long)largest);
 	file_unref(handle),handle=NULL;
 	if(!check(!file_lookup(mount->root,&handle,"normal.bin",FILE_READ),"open an uncached description for speculative read failures"))goto out;
@@ -903,6 +903,7 @@ static int run(void){
 	check(!udf_suite(512,0),"allocate UDF fixtures");
 	check(!udf_suite(2048,0),"allocate native-sector UDF fixtures");
 	check(!cache_suite(0),"allocate optical cache fixtures");
+	check(!optical_cache_error_tests(),"optical cache completion and media contracts");
 	erofs_dirent_suite();
 	char name[16];
 	const uint8_t invalid[]={16,0xd8,0x00};

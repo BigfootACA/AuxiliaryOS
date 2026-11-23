@@ -23,6 +23,7 @@ typedef struct optical_fixture{
 	unsigned writes;
 	bool fail_reads;
 	uint64_t fail_after;
+	int read_error;
 }optical_fixture;
 
 typedef struct optical_test_mount{
@@ -41,5 +42,7 @@ extern uint8_t optical_test_pattern(uint64_t offset);
 extern void optical_test_iso(optical_fixture*fixture,bool joliet);
 extern void optical_test_udf(optical_fixture*fixture);
 extern void optical_test_udf_tag(uint8_t*data,uint16_t kind,uint32_t block,size_t size);
+extern void optical_test_erofs(optical_fixture*fixture);
+extern int optical_cache_error_tests(void);
 
 #endif

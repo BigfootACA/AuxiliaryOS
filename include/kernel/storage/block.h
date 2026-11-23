@@ -24,6 +24,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>
+#include<kernel/task/rwsem.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/fs/devtmpfs.h>
 #include<kernel/storage/block-partition.h>
@@ -345,6 +346,8 @@ struct gendisk{
 	unsigned stat_read_depth,stat_write_depth;
 	/* Shared by a whole disk and its partitions, as Linux's diskseq is. */
 	uint64_t diskseq;
+	/* The whole disk serializes generation changes with cached read delivery. */
+	struct rw_semaphore media_lock;
 	uint64_t media_generation;
 	uint64_t read_bytes,write_bytes,read_ops,write_ops,errors;
 	list registry_node;
