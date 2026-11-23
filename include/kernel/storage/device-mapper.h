@@ -13,9 +13,11 @@
 #include<stddef.h>
 #include<stdint.h>
 #include<kernel/storage/block.h>
+#include<kernel/core/initdata.h>
 
 #define DM_MAJOR 253U
 #define DM_DEVICES_MAX 64U
+#define DM_MAX_STR_SIZE 4096U
 
 typedef struct dm_target dm_target;
 typedef struct dm_target_type dm_target_type;
@@ -42,6 +44,9 @@ typedef struct dm_default_key_binding{
 
 struct dm_target_type{
 	const char*name;
+	int(*ctr)(dm_target*target,unsigned argc,char**argv,char*error,size_t error_size);
+	int(*status)(dm_target*target,char*out,size_t size);
+	int(*table)(dm_target*target,char*out,size_t size);
 	/* Move bytes at sector, counted from the start of the target, to or from data. */
 	int(*io)(dm_target*target,bio*bio,sector_t sector,void*data,size_t bytes,size_t bio_offset);
 	int(*flush)(dm_target*target);
@@ -69,6 +74,7 @@ struct dm_target{
 	/* linear: the referenced device and the sector the target starts at on it. */
 	gendisk*device;
 	sector_t offset;
+	void*private;
 	unsigned block_size;
 	const blk_crypto_key*crypto_key;
 	blk_crypto_key*owned_crypto_key;
@@ -80,6 +86,14 @@ struct dm_target{
 extern const dm_target_type dm_linear_target;
 extern const dm_target_type dm_zero_target;
 extern const dm_target_type dm_default_key_target;
+
+#define REGISTER_DM_TARGET(_name,_target) \
+	INITDATA(dm_target_##_name,INITDATA_DM_TARGET,&(_target))
+
+extern const dm_target_type*dm_target_type_lookup(const char*name);
+extern int dm_target_from_string(
+	sector_t start,sector_t length,const char*type,const char*args,dm_target*out
+);
 
 /* Parse the frozen default-key target parameter string without key material. */
 extern int dm_default_key_parse_params(const char*text,size_t size,
@@ -107,10 +121,11 @@ extern void dm_default_key_binding_release(dm_default_key_binding*binding);
 
 /*
  * Create dm-N from count targets that cover the device from sector 0 without
- * gaps. The table is copied; the targets' references move to the device. label
- * may be NULL. A writable device needs every linear target's device writable.
+ * gaps. The table is copied; the targets' references move to the device. name
+ * may be NULL and uuid is optional. A writable device needs every linear
+ * target's device writable.
  */
-extern int dm_create(const char*label,dm_target*targets,size_t count,bool read_only,gendisk**out);
+extern int dm_create(const char*name,const char*uuid,dm_target*targets,size_t count,bool read_only,gendisk**out);
 /* Remove a device made by dm_create(); EBUSY while it is open. */
 extern int dm_remove(gendisk*disk);
 

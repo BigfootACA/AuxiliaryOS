@@ -107,7 +107,7 @@ static int teardown_fixture_init(dm_teardown_fixture*f,const char*name,dev_t dev
 			goto fail_source;
 		}
 		reference=NULL;
-		if((r=dm_create(name,&target,1,false,&f->mapped))!=0){
+		if((r=dm_create(name,NULL,&target,1,false,&f->mapped))!=0){
 			dm_target_destroy(&target);
 			goto fail_source;
 		}

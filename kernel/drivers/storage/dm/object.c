@@ -310,7 +310,7 @@ static int dm_create_method(ipcbus_kcall*call,void*data){
 	if((r=dm_target_default_key(&target,0,available,device,start,&params,key))!=0)goto out;
 	target.owned_crypto_key=key;
 	key=NULL;
-	if((r=dm_create(NULL,&target,1,blk_disk_read_only(device),&mapped))!=0){
+	if((r=dm_create(NULL,NULL,&target,1,blk_disk_read_only(device),&mapped))!=0){
 		dm_target_destroy(&target);
 		device=NULL;
 		goto out;

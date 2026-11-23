@@ -434,7 +434,7 @@ static int test_dm_map(test_disk*lower,gendisk**out){
 		blk_disk_put(ref);
 		return r;
 	}
-	r=dm_create("ext4-test",&target,1,false,out);
+	r=dm_create("ext4-test",NULL,&target,1,false,out);
 	if(r)dm_target_destroy(&target);
 	return r;
 }
@@ -1031,7 +1031,7 @@ static int ext4_journal_selftest(void){
 					ref,0):ENODEV;
 				if(r&&ref)blk_disk_put(ref);
 				else if(!r){
-					r=dm_create("ext4-loop-dm",&target,1,false,
+					r=dm_create("ext4-loop-dm",NULL,&target,1,false,
 						&mapped);
 					if(r)dm_target_destroy(&target);
 				}

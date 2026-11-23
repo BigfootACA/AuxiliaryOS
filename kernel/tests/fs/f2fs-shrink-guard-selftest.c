@@ -248,7 +248,7 @@ static int oracle_map(gendisk*raw,blk_crypto_key*key,gendisk**view){
 	r=dm_target_default_key(&target,0,raw->capacity,ref,0,&params,key);
 	if(r)blk_disk_put(ref);
 	else{
-		r=dm_create("wp3b-oracle",&target,1,false,view);
+		r=dm_create("wp3b-oracle",NULL,&target,1,false,view);
 		if(r)dm_target_destroy(&target);
 	}
 	return r;

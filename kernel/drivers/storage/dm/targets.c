@@ -5,13 +5,192 @@
  */
 
 #include<errno.h>
+#include<limits.h>
 #include<defines.h>
 #include<string.h>
 #include<stdlib.h>
+#include<stdio.h>
 #include<kernel/crypt/crypto.h>
 #include<kernel/storage/block.h>
+#include<kernel/storage/block-registry.h>
 #include<kernel/storage/device-mapper.h>
 #include"dm-internal.h"
+
+#define DM_TARGET_MAX_ARGS 32U
+
+typedef struct dm_linear_private{
+	char device[FILE_NAME_MAX];
+}dm_linear_private;
+
+static void dm_target_error(char*error,size_t error_size,const char*message){
+	if(error&&error_size)snprintf(error,error_size,"%s",message?message:"");
+}
+
+static int dm_target_format(char*out,size_t size,int length){
+	if(!out||!size)return EINVAL;
+	if(length<0)return EIO;
+	if((size_t)length>=size)return ENOSPC;
+	return 0;
+}
+
+static int dm_parse_u64(const char*text,uint64_t*out){
+	char*end=NULL;
+	unsigned long long value;
+	if(!text||!text[0]||text[0]=='-'||text[0]=='+')return EINVAL;
+	errno=0;
+	value=strtoull(text,&end,10);
+	if(errno==ERANGE)return EOVERFLOW;
+	if(end==text||*end||value>UINT64_MAX)return EINVAL;
+	*out=(uint64_t)value;
+	return 0;
+}
+
+static int dm_hex_digit(char value){
+	if(value>='0'&&value<='9')return value-'0';
+	if(value>='a'&&value<='f')return value-'a'+10;
+	if(value>='A'&&value<='F')return value-'A'+10;
+	return -1;
+}
+
+static int dm_parse_partuuid(const char*text,uint8_t output[16]){
+	uint8_t standard[16];
+	unsigned at=0,index=0;
+	if(!text||strlen(text)!=36U)return EINVAL;
+	for(;at<36U;at++){
+		if(at==8U||at==13U||at==18U||at==23U){
+			if(text[at]!='-')return EINVAL;
+			continue;
+		}
+		if(index>=sizeof(standard)||dm_hex_digit(text[at])<0)return EINVAL;
+		if(!(index&1U))standard[index/2U]=(uint8_t)dm_hex_digit(text[at])<<4;
+		else standard[index/2U]|=(uint8_t)dm_hex_digit(text[at]);
+		index++;
+	}
+	if(index!=sizeof(standard))return EINVAL;
+	output[0]=standard[3],output[1]=standard[2],output[2]=standard[1],output[3]=standard[0];
+	output[4]=standard[5],output[5]=standard[4];
+	output[6]=standard[7],output[7]=standard[6];
+	memcpy(output+8U,standard+8U,8U);
+	return 0;
+}
+
+static int dm_lookup_partuuid(const char*text,gendisk**out){
+	blk_disk_record*records=NULL;
+	uint8_t uuid[16];
+	size_t written=0,total=0;
+	int r;
+	if(!out)return EINVAL;
+	*out=NULL;
+	if((r=dm_parse_partuuid(text,uuid))!=0)return r;
+	if((r=blk_registry_snapshot(NULL,0,&written,&total))!=0)return r;
+	if(total>SIZE_MAX/sizeof(*records))return EOVERFLOW;
+	if(total&&!(records=malloc(total*sizeof(*records))))return ENOMEM;
+	if((r=blk_registry_snapshot(records,total,&written,&total))!=0){
+		free(records);
+		return r;
+	}
+	for(size_t index=0;index<written;index++){
+		blk_disk_record*record=&records[index];
+		if(record->partition.scheme!=BLK_PARTITION_GPT||
+			memcmp(record->partition.unique_guid,uuid,sizeof(uuid)))continue;
+		*out=blk_disk_get_by_id(record->id);
+		if(*out){
+			free(records);
+			return 0;
+		}
+	}
+	free(records);
+	return ENXIO;
+}
+
+static int dm_lookup_device(const char*text,gendisk**out){
+	const char*separator;
+	uint64_t major_no,minor_no;
+	char name[FILE_NAME_MAX];
+	int r;
+	if(!text||!text[0]||!out)return EINVAL;
+	*out=NULL;
+	if(!strncmp(text,"PARTLABEL=",10U)){
+		if(!text[10])return EINVAL;
+		*out=blk_disk_get_by_partlabel(text+10U);
+		return *out?0:ENXIO;
+	}
+	if(!strncmp(text,"PARTUUID=",9U))return dm_lookup_partuuid(text+9U,out);
+	if(!strncmp(text,"/dev/",5U)){
+		if(!text[5]||strchr(text+5,'/'))return EINVAL;
+		if(strlen(text+5U)>=sizeof(name))return ENAMETOOLONG;
+		strlcpy(name,text+5U,sizeof(name));
+		*out=blk_disk_get_by_name(name);
+		return *out?0:ENXIO;
+	}
+	separator=strchr(text,':');
+	if(separator){
+		if(separator==text||!separator[1]||strchr(separator+1,':'))return EINVAL;
+		if((r=dm_parse_u64(text,&major_no))!=0)return r;
+		if((r=dm_parse_u64(separator+1U,&minor_no))!=0)return r;
+		if(major_no>UINT_MAX||minor_no>UINT_MAX)return ERANGE;
+		*out=blk_disk_get_by_dev(makedev((unsigned)major_no,(unsigned)minor_no));
+		return *out?0:ENXIO;
+	}
+	return EINVAL;
+}
+
+static int linear_ctr(dm_target*target,unsigned argc,char**argv,char*error,size_t error_size){
+	dm_linear_private*private;
+	gendisk*device=NULL;
+	uint64_t offset;
+	int r;
+	if(argc!=2U){
+		dm_target_error(error,error_size,"linear target needs a device and offset");
+		return EINVAL;
+	}
+	if((r=dm_parse_u64(argv[1],&offset))!=0){
+		dm_target_error(error,error_size,"invalid linear offset");
+		return r;
+	}
+	if((r=dm_lookup_device(argv[0],&device))!=0){
+		dm_target_error(error,error_size,"linear device is unavailable");
+		return r;
+	}
+	if(offset>device->capacity||target->length>device->capacity-offset){
+		blk_disk_put(device);
+		dm_target_error(error,error_size,"linear range exceeds device");
+		return ERANGE;
+	}
+	if(strlen(argv[0])>=FILE_NAME_MAX){
+		blk_disk_put(device);
+		dm_target_error(error,error_size,"linear device name is too long");
+		return ENAMETOOLONG;
+	}
+	if(!(private=zalloc(sizeof(*private)))){
+		blk_disk_put(device);
+		return ENOMEM;
+	}
+	strlcpy(private->device,argv[0],sizeof(private->device));
+	target->device=device;
+	target->offset=(sector_t)offset;
+	target->private=private;
+	return 0;
+}
+
+static int linear_status(dm_target*target,char*out,size_t size){
+	int length;
+	if(!target||!out||!size)return EINVAL;
+	length=snprintf(out,size,"0 %"FMT_U64,target->length);
+	return dm_target_format(out,size,length);
+}
+
+static int linear_table(dm_target*target,char*out,size_t size){
+	const dm_linear_private*private;
+	const char*device;
+	int length;
+	if(!target||!out||!size||!target->device)return EINVAL;
+	private=target->private;
+	device=private&&private->device[0]?private->device:target->device->name;
+	length=snprintf(out,size,"%"FMT_U64" %"FMT_U64" linear %s %"FMT_U64,
+		target->start,target->length,device,target->offset);
+	return dm_target_format(out,size,length);
+}
 
 #ifdef CONFIG_FULL_SELFTEST
 static unsigned dm_test_keys_created,dm_test_keys_freed,dm_test_keys_zeroed;
@@ -114,6 +293,8 @@ static bool linear_flush_supported(dm_target*target){
 }
 
 static int linear_release(dm_target*target){
+	free(target->private);
+	target->private=NULL;
 	if(target->device)blk_disk_put(target->device);
 	target->device=NULL;
 	return 0;
@@ -121,6 +302,9 @@ static int linear_release(dm_target*target){
 
 const dm_target_type dm_linear_target={
 	.name="linear",
+	.ctr=linear_ctr,
+	.status=linear_status,
+	.table=linear_table,
 	.io=linear_io,
 	.flush=linear_flush,
 	.flush_supported=linear_flush_supported,
@@ -135,6 +319,29 @@ static int zero_io(dm_target*target,bio*parent,sector_t sector,void*data,size_t 
 	return parent->op==BIO_READ||parent->op==BIO_WRITE?0:EINVAL;
 }
 
+static int zero_ctr(dm_target*target,unsigned argc,char**argv,char*error,size_t error_size){
+	(void)target,(void)argv;
+	if(argc){
+		dm_target_error(error,error_size,"zero target takes no arguments");
+		return EINVAL;
+	}
+	return 0;
+}
+
+static int zero_status(dm_target*target,char*out,size_t size){
+	int length;
+	if(!target||!out||!size)return EINVAL;
+	length=snprintf(out,size,"0 %"FMT_U64,target->length);
+	return dm_target_format(out,size,length);
+}
+
+static int zero_table(dm_target*target,char*out,size_t size){
+	int length;
+	if(!target||!out||!size)return EINVAL;
+	length=snprintf(out,size,"%"FMT_U64" %"FMT_U64" zero",target->start,target->length);
+	return dm_target_format(out,size,length);
+}
+
 static bool zero_flush_supported(dm_target*target){
 	(void)target;
 	return true;
@@ -142,9 +349,68 @@ static bool zero_flush_supported(dm_target*target){
 
 const dm_target_type dm_zero_target={
 	.name="zero",
+	.ctr=zero_ctr,
+	.status=zero_status,
+	.table=zero_table,
 	.io=zero_io,
 	.flush_supported=zero_flush_supported,
 };
+
+REGISTER_DM_TARGET(linear,dm_linear_target);
+REGISTER_DM_TARGET(zero,dm_zero_target);
+
+const dm_target_type*dm_target_type_lookup(const char*name){
+	if(!name||!name[0])return NULL;
+	FOREACH_INITDATA(INITDATA_DM_TARGET,item){
+		const dm_target_type*type=item.data?item.data->value:NULL;
+		if(type&&type->name&&!strcmp(type->name,name))return type;
+	}
+	return NULL;
+}
+
+static bool dm_target_space(char value){
+	return value==' '||value=='\t'||value=='\n'||value=='\r'||value=='\f'||value=='\v';
+}
+
+int dm_target_from_string(
+	sector_t start,sector_t length,const char*type,const char*args,dm_target*out
+){
+	const dm_target_type*target_type;
+	char*buffer,*argv[DM_TARGET_MAX_ARGS];
+	char*cursor;
+	unsigned argc=0;
+	int r;
+	if(!out)return EINVAL;
+	memzero(out,sizeof(*out));
+	if(!type||!type[0]||!length)return EINVAL;
+	if(start>UINT64_MAX-length)return EOVERFLOW;
+	if(!args)args="";
+	if(strnlen(args,DM_MAX_STR_SIZE)>=DM_MAX_STR_SIZE)return E2BIG;
+	target_type=dm_target_type_lookup(type);
+	if(!target_type||!target_type->io)return EINVAL;
+	if(!(buffer=malloc(DM_MAX_STR_SIZE)))return ENOMEM;
+	memcpy(buffer,args,strlen(args)+1U);
+	cursor=buffer;
+	while(*cursor){
+		while(*cursor&&dm_target_space(*cursor))cursor++;
+		if(!*cursor)break;
+		if(argc==ARRAY_SIZE(argv)){
+			free(buffer);
+			return E2BIG;
+		}
+		argv[argc++]=cursor;
+		while(*cursor&&!dm_target_space(*cursor))cursor++;
+		if(*cursor)*cursor++=0;
+	}
+	out->start=start,out->length=length,out->type=target_type;
+	r=target_type->ctr?target_type->ctr(out,argc,argv,NULL,0):argc?EINVAL:0;
+	free(buffer);
+	if(r){
+		if(target_type->release)target_type->release(out);
+		memzero(out,sizeof(*out));
+	}
+	return r;
+}
 
 static bool dm_power_of_two(unsigned value){
 	return value&&!(value&(value-1U));
@@ -397,14 +663,18 @@ const dm_target_type dm_default_key_target={
 };
 
 int dm_target_linear(dm_target*target,sector_t start,sector_t length,gendisk*device,sector_t offset){
+	dm_linear_private*private;
 	if(!target||!device||!length)return EINVAL;
 	if(offset>device->capacity||length>device->capacity-offset)return ERANGE;
+	if(!(private=zalloc(sizeof(*private))))return ENOMEM;
+	strlcpy(private->device,device->name,sizeof(private->device));
 	*target=(dm_target){
 		.start=start,
 		.length=length,
 		.type=&dm_linear_target,
 		.device=device,
 		.offset=offset,
+		.private=private,
 	};
 	return 0;
 }

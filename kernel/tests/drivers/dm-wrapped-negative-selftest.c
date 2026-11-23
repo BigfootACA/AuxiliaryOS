@@ -126,7 +126,7 @@ static int neg_map_init(neg_fixture*fixture,const char*name,dev_t dev,blk_crypto
 		goto fail;
 	}
 	reference=NULL;
-	if((r=dm_create(name,&target,1,false,&fixture->mapped))!=0){
+	if((r=dm_create(name,NULL,&target,1,false,&fixture->mapped))!=0){
 		dm_target_destroy(&target);
 		goto fail;
 	}

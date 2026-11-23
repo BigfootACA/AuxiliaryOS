@@ -22,6 +22,8 @@ typedef struct dm_device{
 	gendisk disk;
 	request_queue queue;
 	dm_target*targets;
+	char dm_name[FILE_NAME_MAX];
+	char uuid[FILE_NAME_MAX];
 	size_t count;
 	bool used;
 }dm_device;
@@ -227,6 +229,7 @@ static void dm_abort_teardown(gendisk*disk){
 static void dm_disarm_targets(dm_target*targets,size_t count){
 	for(size_t index=0;index<count;index++){
 		targets[index].device=NULL;
+		targets[index].private=NULL;
 		targets[index].crypto_key=NULL;
 		targets[index].owned_crypto_key=NULL;
 		targets[index].crypto_profile=NULL;
@@ -265,15 +268,21 @@ static int dm_check_table(const dm_target*targets,size_t count,bool read_only,un
 	return 0;
 }
 
-int dm_create(const char*label,dm_target*targets,size_t count,bool read_only,gendisk**out){
+int dm_create(const char*name,const char*uuid,dm_target*targets,size_t count,bool read_only,gendisk**out){
 	dm_device*dm=NULL;
 	unsigned index,block;
 	sector_t capacity,claim_start=0;
 	int r;
 	if(unlikely(!targets||!count||!out))RET(EINVAL);
-	if(label&&strlen(label)>=sizeof(dm->disk.part_label))RET(ENAMETOOLONG);
+	if(name&&strlen(name)>=sizeof(dm->dm_name))RET(ENAMETOOLONG);
+	if(uuid&&strlen(uuid)>=sizeof(dm->uuid))RET(ENAMETOOLONG);
 	if((r=dm_check_table(targets,count,read_only,&block,&capacity))!=0)return r;
 	mutex_lock_uninterruptible(&dm_lock);
+	if(name)for(index=0;index<DM_DEVICES_MAX;index++)
+		if(dm_devices[index].used&&!strcmp(dm_devices[index].dm_name,name)){
+			mutex_unlock(&dm_lock);
+			RET(EEXIST);
+		}
 	for(index=0;index<DM_DEVICES_MAX&&dm_devices[index].used;index++);
 	if(index==DM_DEVICES_MAX){
 		dm_consume_targets(targets,count);
@@ -289,11 +298,13 @@ int dm_create(const char*label,dm_target*targets,size_t count,bool read_only,gen
 	}
 	memcpy(dm->targets,targets,count*sizeof(*targets));
 	dm_disarm_targets(targets,count);
+	if(name)strlcpy(dm->dm_name,name,sizeof(dm->dm_name));
+	if(uuid)strlcpy(dm->uuid,uuid,sizeof(dm->uuid));
 	dm->count=count;
 	blk_queue_init(&dm->queue);
 	dm->queue.crypto_passthrough=true;
 	(void)snprintf(dm->disk.name,sizeof(dm->disk.name),"dm-%u",index);
-	if(label)strlcpy(dm->disk.part_label,label,sizeof(dm->disk.part_label));
+	if(name)strlcpy(dm->disk.part_label,name,sizeof(dm->disk.part_label));
 	dm->disk.dev=makedev(DM_MAJOR,index);
 	dm->disk.capacity=capacity;
 	dm->disk.logical_block_size=block;
@@ -500,7 +511,7 @@ int dm_default_key_rebind(dm_default_key_binding*binding,gendisk**device,
 	if((r=dm_target_default_key(&target,start,length,backing,offset,params,key))!=0)goto out;
 	*device=NULL;
 	lease_key=binding->owned_key;
-	if((r=dm_create(binding->label,&target,1,binding->read_only,out))!=0){
+	if((r=dm_create(binding->label,NULL,&target,1,binding->read_only,out))!=0){
 		dm_target_destroy(&target);
 		goto out;
 	}

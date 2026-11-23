@@ -164,7 +164,7 @@ static int dm_fake_hwkm_selftest(void){
 		blk_disk_put(backing);backing=NULL;goto out;
 	}
 	backing=NULL,target_owned=true;
-	if((r=dm_create(NULL,&target,1,false,&mapped))!=0){log_error("create fake HWKM mapping: %s",strerror(r));goto out;}
+	if((r=dm_create(NULL,NULL,&target,1,false,&mapped))!=0){log_error("create fake HWKM mapping: %s",strerror(r));goto out;}
 	target_owned=false;
 	r=f2fs_verify_default_key(mapped);
 	verify(!r,"verify decrypted F2FS metadata through the wrapped mapping");
@@ -194,7 +194,7 @@ static int dm_fake_hwkm_selftest(void){
 		blk_disk_put(backing);backing=NULL;goto out;
 	}
 	backing=NULL,wrong_owned=true;
-	if((r=dm_create(NULL,&wrong_target,1,false,&wrong_mapped))!=0){
+	if((r=dm_create(NULL,NULL,&wrong_target,1,false,&wrong_mapped))!=0){
 		log_error("create wrong-key mapping: %s",strerror(r));goto out;
 	}
 	wrong_owned=false;

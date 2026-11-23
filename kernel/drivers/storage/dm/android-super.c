@@ -157,7 +157,7 @@ static int lp_map_partition(
 		}
 		start+=sectors;
 	}
-	if(!r)r=dm_create(name,targets,count,true,&disk);
+	if(!r)r=dm_create(name,NULL,targets,count,true,&disk);
 	if(r){
 		for(uint32_t index=0;index<count;index++)
 			if(targets[index].type&&targets[index].type->release)targets[index].type->release(&targets[index]);

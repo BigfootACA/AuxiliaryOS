@@ -223,7 +223,7 @@ static int fake_install(void*data,const userdata_metadata_request*request,
 	disk=fixture_disk(false);
 	if(!disk){r=ENODEV;goto out;}
 	dm_target target={.length=disk->capacity,.type=&oracle_target,.device=disk};
-	r=dm_create("oracle-userdata",&target,1,true,&o->view);
+	r=dm_create("oracle-userdata",NULL,&target,1,true,&o->view);
 	if(r){blk_disk_put(disk);goto out;}
 	r=f2fs_readonly_probe(o->view);
 	if(r){
