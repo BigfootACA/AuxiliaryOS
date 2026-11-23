@@ -617,6 +617,106 @@ static void deferred_create_fd_test(int bus)
 				    instance);
 		ipcbus_value_free(retry);
 	}
+	/* Keep an unprepared CREATING instance after the first owner check,
+	 * then constrain descriptors before the retained-instance recheck. */
+	{
+		struct deferred_answer existing = { 0 };
+		struct rlimit existing_saved;
+		int existing_held = -1;
+		bool existing_limited = false;
+		bool existing_pending = false;
+		ipcbus_value *args = create_args(image);
+
+		vmmgr_string(args, "request", "deferred-existing");
+		injected = NONE;
+		delayed_count = 0;
+		pause_initial = true;
+		manager.test_force_owner_live = false;
+		int call = ipcbus_call_method_async(bus, service, "Create", args,
+							3000, deferred_answered, &existing);
+		ipcbus_value_free(args);
+		end = millis() + 3000;
+		while (call >= 0 && !existing_pending && millis() < end) {
+			ipcbus_poll(bus, 0);
+			ipcbus_poll(manager.bus, 0);
+			vmmgr_runtime_sweep(&manager);
+			for (unsigned int i = 0; i < VMMGR_HISTORY; i++) {
+				struct vmmgr_operation *op = &manager.operations[i];
+
+				if (!op->id || strcmp(op->request, "deferred-existing") ||
+				    !op->waiting || !op->instance)
+					continue;
+				for (unsigned int j = 0; j < VMMGR_MAX_VMS; j++) {
+					struct vmmgr_vm *vm = &manager.manager.vms[j];
+
+					if (vm->instance == op->instance &&
+					    vm->state == VMMGR_CREATING && !vm->prepared &&
+					    !vm->publishing)
+						existing_pending = true;
+				}
+			}
+		}
+		check(call >= 0 && existing_pending && !existing.done,
+		      "retain an unprepared CREATING instance before recheck");
+		lookup_outcome = 0;
+		answer_lookup(bus);
+		for (unsigned int attempt = 0; attempt < 200; attempt++) {
+			bool ready = true;
+
+			ipcbus_poll(bus, 0);
+			for (unsigned int i = 0; i < VMMGR_MAX_VMS; i++)
+				if (manager.workers[i].lease &&
+				    ipcbus_death_status(manager.workers[i].link))
+					ready = false;
+			if (ready)
+				break;
+		}
+		existing_held = constrain_fd_table(&existing_saved);
+		existing_limited = existing_held >= 0;
+		check(existing_limited,
+		      "constrain manager FD capacity before existing-instance recheck");
+		fd_release_fault = true;
+		vmmgr_runtime_sweep(&manager);
+		end = millis() + 3000;
+		while (!existing.done && millis() < end) {
+			ipcbus_poll(bus, 0);
+			ipcbus_poll(manager.bus, 0);
+			vmmgr_runtime_sweep(&manager);
+		}
+		if (existing_held >= 0)
+			close(existing_held);
+		if (existing_limited)
+			(void)setrlimit(RLIMIT_NOFILE, &existing_saved);
+		existing_held = -1;
+		fd_release_fault = false;
+		unsigned int existing_quarantine = 0;
+		struct vmmgr_totals existing_totals;
+
+		vmmgr_totals(&manager.manager, NULL, &existing_totals);
+		for (unsigned int i = 0; i < VMMGR_MAX_VMS; i++)
+			existing_quarantine +=
+				manager.manager.vms[i].state == VMMGR_QUARANTINED;
+		check(existing.done && existing.status == -EAGAIN &&
+			      !existing_quarantine && !release_failures &&
+			      existing_totals.vms == 1,
+		      "existing-instance resume returns EAGAIN without quarantine");
+		if (existing.done && existing.status == -EAGAIN) {
+			ipcbus_value *retry = create_args(image);
+
+			vmmgr_string(retry, "request", "deferred-existing");
+			int result = invoke(bus, service, "Create", retry);
+			uint64_t instance = created;
+
+			check(result == 0 && instance,
+			      "existing-instance Create recovers after FD capacity returns");
+			if (instance)
+				(void)vmmgr_destroy(&manager.manager, 0,
+						    manager.manager.epoch, instance);
+			ipcbus_value_free(retry);
+		}
+		pause_initial = false;
+		injected = NONE;
+	}
 	/* A red implementation may have left a quarantined VM behind. */
 	fd_release_fault = false;
 	for (unsigned int i = 0; i < VMMGR_MAX_VMS; i++)
