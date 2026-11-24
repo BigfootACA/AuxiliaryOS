@@ -1601,6 +1601,160 @@ static void test_virtual_list(lv_obj_t*screen){
 	lv_obj_delete(list);
 }
 
+typedef struct recycler_fixture{
+	size_t count;
+	unsigned creates,binds,unbinds,destroys;
+	uint64_t last_ticket,last_key;
+	bool zero_key,variable;
+}recycler_fixture;
+
+static uint64_t recycler_key(size_t index,void*opaque){
+	recycler_fixture*fixture=opaque;
+	if(fixture->zero_key&&index==0)return 0;
+	return (uint64_t)index+1U;
+}
+
+static int recycler_find(uint64_t key,size_t*index,void*opaque){
+	recycler_fixture*fixture=opaque;
+	(void)opaque;
+	if(!key||key>(uint64_t)fixture->count)return -(errno=ENOENT);
+	if(index)*index=(size_t)key-1U;
+	return 0;
+}
+
+static int32_t recycler_measure(size_t index,uint64_t key,void*opaque){
+	recycler_fixture*fixture=opaque;
+	(void)key;
+	return fixture->variable?(index&1U?64:32):40;
+}
+
+static lv_obj_t*recycler_create(lv_obj_t*parent,void*opaque){
+	recycler_fixture*fixture=opaque;
+	lv_obj_t*holder=lv_obj_create(parent);
+	if(holder)fixture->creates++;
+	return holder;
+}
+
+static int recycler_bind(
+	lv_obj_t*holder,size_t index,uint64_t key,uint64_t ticket,void*opaque
+){
+	recycler_fixture*fixture=opaque;
+	(void)holder,(void)index;
+	fixture->binds++,fixture->last_key=key,fixture->last_ticket=ticket;
+	return 0;
+}
+
+static void recycler_unbind(
+	lv_obj_t*holder,size_t index,uint64_t key,uint64_t ticket,void*opaque
+){
+	recycler_fixture*fixture=opaque;
+	(void)holder,(void)index,(void)key,(void)ticket;
+	fixture->unbinds++;
+}
+
+static void recycler_destroy(lv_obj_t*holder,void*opaque){
+	recycler_fixture*fixture=opaque;
+	(void)holder;
+	fixture->destroys++;
+}
+
+static bool recycler_has_key(lv_obj_t*object,uint64_t key){
+	for(int32_t i=0;i<lv_obj_get_child_count(object);i++){
+		lv_obj_t*holder=lv_obj_get_child(object,i);
+		uint64_t current;
+		if(aux_m3_recycler_item(holder,NULL,&current,NULL)==0&&current==key)return true;
+	}
+	return false;
+}
+
+static bool recycler_has_ticket(lv_obj_t*object,uint64_t ticket){
+	for(int32_t i=0;i<lv_obj_get_child_count(object);i++){
+		lv_obj_t*holder=lv_obj_get_child(object,i);
+		if(aux_m3_recycler_ticket_valid(holder,ticket))return true;
+	}
+	return false;
+}
+
+static aux_m3_recycler_model recycler_model(recycler_fixture*fixture){
+	return (aux_m3_recycler_model){
+		.count=fixture->count,.epoch=1,.revision=1,
+		.min_height=fixture->variable?32:40,
+		.estimate_height=fixture->variable?40:40,
+		.max_height=fixture->variable?64:40,
+		.gap=0,.layout_revision=1,
+		.key_at=recycler_key,.find=recycler_find,
+		.measure=fixture->variable?recycler_measure:NULL,
+		.create=recycler_create,.bind=recycler_bind,.unbind=recycler_unbind,
+		.destroy=recycler_destroy,.opaque=fixture,
+	};
+}
+
+static __attribute__((noinline)) void test_recycler(lv_obj_t*screen){
+	recycler_fixture fixture={.count=100000};
+	aux_m3_recycler_model model=recycler_model(&fixture),changed;
+	aux_m3_recycler*state;
+	lv_obj_t*list;
+	unsigned created;
+	uint64_t old_ticket=0;
+	int saved;
+
+	list=lv_obj_create(screen);
+	lv_obj_set_pos(list,8,220);
+	lv_obj_set_size(list,200,200);
+	lv_obj_set_style_pad_all(list,0,0);
+	state=aux_m3_recycler_create(list,&model);
+	lv_obj_update_layout(list);
+	check(state&&aux_m3_recycler_holder_count(state)<=128&&
+		aux_m3_recycler_bound_count(state)<=aux_m3_recycler_holder_count(state),
+		"recycler bounds holders independently of a 100000 item model");
+	check(state&&recycler_has_key(list,1)&&!recycler_has_key(list,100000),
+		"recycler binds the initial viewport by stable key");
+	if(state&&lv_obj_get_child_count(list)>0)
+		(void)aux_m3_recycler_item(lv_obj_get_child(list,0),NULL,NULL,&old_ticket);
+	created=fixture.creates;
+	check(state&&aux_m3_recycler_scroll_to_key(state,50000,0)==0&&
+		recycler_has_key(list,50000)&&fixture.creates==created&&fixture.destroys==0,
+		"a distant ID jump rebinds the pool without visiting intermediate rows");
+	check(old_ticket&&!recycler_has_ticket(list,old_ticket),
+		"a retired holder ticket cannot authorize a late result");
+	check(state&&aux_m3_recycler_scroll_to_key(state,1,0)==0&&
+		recycler_has_key(list,1)&&fixture.creates==created,
+		"returning to an anchor reuses the same holders");
+
+	fixture.count=128,fixture.variable=true;
+	changed=recycler_model(&fixture),changed.epoch=2,changed.revision=2;
+	check(state&&aux_m3_recycler_set_model(state,&changed)==0&&
+		aux_m3_recycler_holder_count(state)<=128&&recycler_has_key(list,1),
+		"a new revision rebinds fixed slots with measured variable heights");
+	if(state){
+		aux_m3_recycler_destroy(state);
+		check(fixture.destroys==fixture.creates&&fixture.unbinds==fixture.binds,
+			"each recycler bind is unbound once and each holder is destroyed once");
+	}
+	lv_obj_delete(list);
+
+	fixture=(recycler_fixture){.count=SIZE_MAX};
+	model=recycler_model(&fixture),model.count=SIZE_MAX;
+	list=lv_obj_create(screen),lv_obj_set_size(list,200,200),lv_obj_update_layout(list);
+	errno=0,state=aux_m3_recycler_create(list,&model),saved=errno;
+	check(!state&&saved==EOVERFLOW,"SIZE_MAX model fails before the policy count limit");
+	lv_obj_delete(list);
+
+	fixture=(recycler_fixture){.count=1000000};
+	model=recycler_model(&fixture),model.min_height=1,model.estimate_height=1,model.max_height=1;
+	list=lv_obj_create(screen),lv_obj_set_size(list,200,200),lv_obj_update_layout(list);
+	errno=0,state=aux_m3_recycler_create(list,&model),saved=errno;
+	check(!state&&saved==E2BIG,"a viewport needing more than 128 holders fails cleanly");
+	lv_obj_delete(list);
+
+	fixture=(recycler_fixture){.count=16,.zero_key=true};
+	model=recycler_model(&fixture);
+	list=lv_obj_create(screen),lv_obj_set_size(list,200,200),lv_obj_update_layout(list);
+	errno=0,state=aux_m3_recycler_create(list,&model),saved=errno;
+	check(!state&&saved==EINVAL,"a zero stable ID rejects the model without a partial viewport");
+	lv_obj_delete(list);
+}
+
 static void mock_reset(void);
 static void dispatch_window_key(aux_lv_window*window,uint16_t code,int32_t value);
 
@@ -3439,6 +3593,7 @@ int main(int argc,char**argv){
 	scroll_content=lv_obj_create(scroll);
 	lv_obj_set_size(scroll_content,360,360);
 	test_virtual_list(screen);
+	test_recycler(screen);
 	lv_obj_update_layout(screen);
 	aux_lv_tick(33);
 	aux_lv_timer_handler();

@@ -725,6 +725,572 @@ void aux_m3_vlist_destroy(aux_m3_vlist*list){
 	free(list->rows),free(list->offsets),free(list);
 }
 
+#define AUX_M3_RECYCLER_MAX_COUNT 1000000U
+#define AUX_M3_RECYCLER_MAX_HEIGHT 4096
+#define AUX_M3_RECYCLER_MAX_GAP 256
+#define AUX_M3_RECYCLER_MAX_HOLDERS 128U
+#define AUX_M3_RECYCLER_CACHE 512U
+
+typedef struct aux_m3_recycler_slot aux_m3_recycler_slot;
+typedef struct aux_m3_recycler_height_entry aux_m3_recycler_height_entry;
+
+struct aux_m3_recycler_height_entry{
+	bool valid;
+	size_t index;
+	uint64_t epoch,key,revision,layout_revision,stamp;
+	int32_t height;
+};
+
+struct aux_m3_recycler_slot{
+	aux_m3_recycler*list;
+	lv_obj_t*holder;
+	size_t index;
+	uint64_t key,ticket;
+	bool bound;
+};
+
+struct aux_m3_recycler{
+	lv_obj_t*list;
+	lv_obj_t*tail;
+	aux_m3_recycler*next_global;
+	aux_m3_recycler_model model;
+	aux_m3_recycler_slot*slots;
+	size_t slot_count,first,last;
+	aux_m3_recycler_height_entry heights[AUX_M3_RECYCLER_CACHE];
+	uint64_t height_stamp,next_ticket;
+	bool updating;
+};
+
+static aux_m3_recycler*aux_m3_recycler_all;
+
+static int aux_m3_recycler_validate(const aux_m3_recycler_model*model){
+	uint64_t step,total;
+	if(!model||!model->key_at||!model->find||!model->create||!model->bind||
+		!model->unbind||!model->destroy)return -(errno=EINVAL);
+	if(!model->epoch||!model->revision)return -(errno=EINVAL);
+	if(model->min_height<1||model->estimate_height<model->min_height||
+		model->max_height<model->estimate_height||model->max_height>AUX_M3_RECYCLER_MAX_HEIGHT)
+		return -(errno=EINVAL);
+	if(model->gap<0||model->gap>AUX_M3_RECYCLER_MAX_GAP)return -(errno=EINVAL);
+	step=(uint64_t)(uint32_t)model->estimate_height+(uint32_t)model->gap;
+	if(model->count&&step>UINT64_MAX/model->count)return -(errno=EOVERFLOW);
+	total=(uint64_t)model->count*step;
+	if(model->count)total-=model->gap;
+	if(total>(uint64_t)LV_COORD_MAX)return -(errno=EOVERFLOW);
+	if(model->count>AUX_M3_RECYCLER_MAX_COUNT)return -(errno=E2BIG);
+	return 0;
+}
+
+static void aux_m3_recycler_cache_clear(aux_m3_recycler*list){
+	memset(list->heights,0,sizeof(list->heights));
+	list->height_stamp=0;
+}
+
+static aux_m3_recycler_height_entry*aux_m3_recycler_cached(
+	aux_m3_recycler*list,size_t index,uint64_t key
+){
+	for(size_t i=0;i<AUX_M3_RECYCLER_CACHE;i++){
+		aux_m3_recycler_height_entry*height=&list->heights[i];
+		if(height->valid&&height->index==index&&height->epoch==list->model.epoch&&
+			height->key==key&&height->revision==list->model.revision&&
+			height->layout_revision==list->model.layout_revision)return height;
+	}
+	return NULL;
+}
+
+static int aux_m3_recycler_key(
+	const aux_m3_recycler*list,size_t index,uint64_t*key
+){
+	uint64_t value;
+	if(index>=list->model.count)return -(errno=ENOENT);
+	value=list->model.key_at(index,list->model.opaque);
+	if(!value)return -(errno=EINVAL);
+	if(key)*key=value;
+	return 0;
+}
+
+static int aux_m3_recycler_model_key(
+	const aux_m3_recycler_model*model,size_t index,uint64_t*key
+){
+	uint64_t value;
+	if(index>=model->count)return -(errno=ENOENT);
+	value=model->key_at(index,model->opaque);
+	if(!value)return -(errno=EINVAL);
+	if(key)*key=value;
+	return 0;
+}
+
+static int aux_m3_recycler_cache_height(
+	aux_m3_recycler*list,size_t index,uint64_t key,int32_t height
+){
+	aux_m3_recycler_height_entry*slot=aux_m3_recycler_cached(list,index,key),*old=NULL;
+	if(height<list->model.min_height||height>list->model.max_height)
+		return -(errno=EINVAL);
+	if(!slot){
+		for(size_t i=0;i<AUX_M3_RECYCLER_CACHE;i++){
+			if(!list->heights[i].valid){slot=&list->heights[i];break;}
+			if(!old||list->heights[i].stamp<old->stamp)old=&list->heights[i];
+		}
+		if(!slot)slot=old;
+	}
+	slot->valid=true,slot->index=index,slot->epoch=list->model.epoch;
+	slot->key=key,slot->revision=list->model.revision;
+	slot->layout_revision=list->model.layout_revision;
+	slot->height=height,slot->stamp=++list->height_stamp;
+	return 0;
+}
+
+static int aux_m3_recycler_row_height(
+	const aux_m3_recycler*list,size_t index,int32_t*height
+){
+	uint64_t key;
+	aux_m3_recycler_height_entry*cached;
+	if(aux_m3_recycler_key(list,index,&key)<0)return -1;
+	cached=aux_m3_recycler_cached((aux_m3_recycler*)list,index,key);
+	if(height)*height=cached?cached->height:list->model.estimate_height;
+	return 0;
+}
+
+static int aux_m3_recycler_prefix(
+	const aux_m3_recycler*list,size_t index,int64_t*result
+){
+	uint64_t step,total;
+	int64_t value;
+	if(index>list->model.count)return -(errno=EINVAL);
+	step=(uint64_t)(uint32_t)list->model.estimate_height+(uint32_t)list->model.gap;
+	if((uint64_t)index>UINT64_MAX/step)return -(errno=EOVERFLOW);
+	total=(uint64_t)index*step;
+	for(size_t i=0;i<AUX_M3_RECYCLER_CACHE;i++)if(list->heights[i].valid&&
+		list->heights[i].epoch==list->model.epoch&&
+		list->heights[i].revision==list->model.revision&&
+		list->heights[i].layout_revision==list->model.layout_revision&&
+		list->heights[i].index<index){
+		int64_t delta=(int64_t)list->heights[i].height-list->model.estimate_height;
+		if(delta>0&&total>UINT64_MAX-(uint64_t)delta)return -(errno=EOVERFLOW);
+		if(delta<0&&total<(uint64_t)(-delta))return -(errno=EOVERFLOW);
+		total=(uint64_t)((int64_t)total+delta);
+	}
+	if(index==list->model.count&&index)total-=list->model.gap;
+	if(total>(uint64_t)LV_COORD_MAX)return -(errno=EOVERFLOW);
+	value=(int64_t)total;
+	if(result)*result=value;
+	return 0;
+}
+
+static int aux_m3_recycler_index(
+	const aux_m3_recycler*list,int64_t y,size_t*result
+){
+	size_t low=0,high=list->model.count;
+	if(!high){if(result)*result=0;return 0;}
+	if(y<0)y=0;
+	while(low<high){
+		size_t middle=low+(high-low)/2;
+		int64_t end;
+		if(aux_m3_recycler_prefix(list,middle+1U,&end)<0)return -1;
+		if(end<=y)low=middle+1U;
+		else high=middle;
+	}
+	if(low>=list->model.count)low=list->model.count-1U;
+	if(result)*result=low;
+	return 0;
+}
+
+static int aux_m3_recycler_measure_range(
+	aux_m3_recycler*list,size_t first,size_t last
+){
+	if(!list->model.measure)return 0;
+	for(size_t index=first;index<last;index++){
+		uint64_t key;
+		int32_t height;
+		if(aux_m3_recycler_key(list,index,&key)<0)return -1;
+		if(aux_m3_recycler_cached(list,index,key))continue;
+		height=list->model.measure(index,key,list->model.opaque);
+		if(!height)height=list->model.estimate_height;
+		if(aux_m3_recycler_cache_height(list,index,key,height)<0)return -1;
+	}
+	return 0;
+}
+
+static int aux_m3_recycler_view(
+	const aux_m3_recycler*list,int32_t*scroll,int32_t*view
+){
+	int32_t y=lv_obj_get_scroll_y(list->list),height=lv_obj_get_content_height(list->list);
+	if(y<0)y=0;
+	if(height<=0)height=lv_obj_get_height(list->list);
+	if(height<=0)height=aux_m3_dp(512);
+	if(scroll)*scroll=y;
+	if(view)*view=height;
+	return 0;
+}
+
+static size_t aux_m3_recycler_wanted(const aux_m3_recycler*list,int32_t view){
+	uint64_t visible;
+	if(!view||!list->model.count)return 0;
+	visible=((uint64_t)(uint32_t)view+(uint32_t)list->model.min_height-1U)/
+		(uint32_t)list->model.min_height;
+	visible+=5U;
+	if(visible>list->model.count)visible=list->model.count;
+	return (size_t)visible;
+}
+
+static size_t aux_m3_recycler_model_wanted(
+	const aux_m3_recycler_model*model,int32_t view
+){
+	uint64_t visible;
+	if(!view||!model->count)return 0;
+	visible=((uint64_t)(uint32_t)view+(uint32_t)model->min_height-1U)/
+		(uint32_t)model->min_height;
+	visible+=5U;
+	if(visible>model->count)visible=model->count;
+	return (size_t)visible;
+}
+
+static void aux_m3_recycler_slot_unbind(aux_m3_recycler_slot*slot){
+	if(!slot->bound)return;
+	if(slot->list->model.unbind)slot->list->model.unbind(
+		slot->holder,slot->index,slot->key,slot->ticket,slot->list->model.opaque
+	);
+	slot->bound=false,slot->index=0,slot->key=0,slot->ticket=0;
+}
+
+static void aux_m3_recycler_slot_destroy(aux_m3_recycler_slot*slot){
+	if(!slot||!slot->holder)return;
+	aux_m3_recycler_slot_unbind(slot);
+	if(slot->list->model.destroy)slot->list->model.destroy(slot->holder,slot->list->model.opaque);
+	lv_obj_delete(slot->holder);
+	slot->holder=NULL;
+}
+
+static int aux_m3_recycler_grow(
+	aux_m3_recycler*list,const aux_m3_recycler_model*model,size_t wanted
+){
+	aux_m3_recycler_slot*slots;
+	size_t old=list->slot_count;
+	if(wanted<=old)return 0;
+	if(wanted>AUX_M3_RECYCLER_MAX_HOLDERS)return -(errno=E2BIG);
+	if(!(slots=realloc(list->slots,wanted*sizeof(*slots))))return -1;
+	list->slots=slots;
+	for(size_t i=old;i<wanted;i++){
+		lv_obj_t*holder=model->create(list->list,model->opaque);
+		if(!holder){
+			for(size_t j=old;j<i;j++)aux_m3_recycler_slot_destroy(&list->slots[j]);
+			if(old)list->slots=realloc(list->slots,old*sizeof(*list->slots));
+			else free(list->slots),list->slots=NULL;
+			errno=ENOMEM;
+			return -1;
+		}
+		list->slots[i]=(aux_m3_recycler_slot){.list=list,.holder=holder};
+		lv_obj_set_user_data(holder,&list->slots[i]);
+		lv_obj_remove_flag(holder,LV_OBJ_FLAG_SCROLLABLE);
+	}
+	list->slot_count=wanted;
+	return 0;
+}
+
+static int aux_m3_recycler_tail(aux_m3_recycler*list,int64_t content){
+	if(!content){
+		if(list->tail)lv_obj_delete(list->tail),list->tail=NULL;
+		return 0;
+	}
+	if(!list->tail){
+		if(!(list->tail=lv_obj_create(list->list)))return -(errno=ENOMEM);
+		lv_obj_remove_flag(list->tail,LV_OBJ_FLAG_SCROLLABLE);
+		lv_obj_remove_flag(list->tail,LV_OBJ_FLAG_CLICKABLE);
+		lv_obj_set_style_bg_opa(list->tail,LV_OPA_TRANSP,0);
+		lv_obj_set_style_border_width(list->tail,0,0);
+		lv_obj_set_style_pad_all(list->tail,0,0);
+	}
+	lv_obj_set_size(list->tail,LV_PCT(100),1);
+	lv_obj_set_pos(list->tail,0,(lv_coord_t)(content-1));
+	return 0;
+}
+
+static int aux_m3_recycler_bind_slot(
+	aux_m3_recycler*list,aux_m3_recycler_slot*slot,size_t index
+){
+	uint64_t key,ticket;
+	int result;
+	if(aux_m3_recycler_key(list,index,&key)<0)return -1;
+	aux_m3_recycler_slot_unbind(slot);
+	ticket=++list->next_ticket;
+	if(!ticket){
+		aux_m3_recycler_slot_destroy(slot);
+		return -(errno=EOVERFLOW);
+	}
+	slot->index=index,slot->key=key,slot->ticket=ticket,slot->bound=true;
+	result=list->model.bind(
+		slot->holder,index,key,ticket,list->model.opaque
+	);
+	if(result<0){
+		aux_m3_recycler_slot_unbind(slot);
+		return -1;
+	}
+	return 0;
+}
+
+static aux_m3_recycler_slot*aux_m3_recycler_slot_for(
+	aux_m3_recycler*list,size_t index
+){
+	for(size_t i=0;i<list->slot_count;i++)if(list->slots[i].bound&&
+		list->slots[i].index==index)return &list->slots[i];
+	return NULL;
+}
+
+static aux_m3_recycler_slot*aux_m3_recycler_free_slot(aux_m3_recycler*list){
+	for(size_t i=0;i<list->slot_count;i++)if(!list->slots[i].bound)return &list->slots[i];
+	return NULL;
+}
+
+static int aux_m3_recycler_sync(aux_m3_recycler*list,bool force){
+	int32_t scroll,view;
+	int64_t content;
+	size_t first,last,wanted;
+	if(!list||!list->list)return -(errno=EINVAL);
+	if(aux_m3_recycler_view(list,&scroll,&view)<0)return -1;
+	if(!list->model.count){
+		list->updating=true;
+		for(size_t i=0;i<list->slot_count;i++)aux_m3_recycler_slot_unbind(&list->slots[i]);
+		list->first=list->last=0;
+		list->updating=false;
+		return aux_m3_recycler_tail(list,0);
+	}
+	if(aux_m3_recycler_measure_range(list,0,0)<0)return -1;
+	if(aux_m3_recycler_prefix(list,list->model.count,&content)<0)return -1;
+	if(aux_m3_recycler_tail(list,content)<0)return -1;
+	if(!view){
+		list->updating=true;
+		for(size_t i=0;i<list->slot_count;i++)aux_m3_recycler_slot_unbind(&list->slots[i]);
+		list->updating=false;
+		list->first=list->last=0;
+		return 0;
+	}
+	if(aux_m3_recycler_index(list,scroll,&first)<0)return -1;
+	if(first>AUX_M3_VLIST_BUFFER)first-=AUX_M3_VLIST_BUFFER;
+	else first=0;
+	{
+		size_t end;
+		int64_t bottom=(int64_t)scroll+view-1;
+		if(aux_m3_recycler_index(list,bottom,&end)<0)return -1;
+		last=end+1U+AUX_M3_VLIST_BUFFER;
+		if(last>list->model.count)last=list->model.count;
+	}
+	wanted=aux_m3_recycler_wanted(list,view);
+	if(wanted>AUX_M3_RECYCLER_MAX_HOLDERS)return -(errno=E2BIG);
+	if(aux_m3_recycler_grow(list,&list->model,wanted)<0)return -1;
+	if(aux_m3_recycler_measure_range(list,first,last)<0)return -1;
+	if(aux_m3_recycler_prefix(list,list->model.count,&content)<0)return -1;
+	if(aux_m3_recycler_tail(list,content)<0)return -1;
+	if(!force&&first==list->first&&last==list->last){
+		for(size_t i=first;i<last;i++){
+			aux_m3_recycler_slot*slot=aux_m3_recycler_slot_for(list,i);
+			int64_t y;
+			if(!slot||aux_m3_recycler_prefix(list,i,&y)<0)return -1;
+			int32_t height;
+			if(aux_m3_recycler_row_height(list,i,&height)<0)return -1;
+			lv_obj_set_size(slot->holder,LV_PCT(100),height);
+			lv_obj_set_pos(slot->holder,0,(lv_coord_t)y);
+		}
+		return 0;
+	}
+	list->updating=true;
+	for(size_t i=0;i<list->slot_count;i++)if(list->slots[i].bound&&
+		(list->slots[i].index<first||list->slots[i].index>=last))
+		aux_m3_recycler_slot_unbind(&list->slots[i]);
+	for(size_t i=first;i<last;i++){
+		aux_m3_recycler_slot*slot=aux_m3_recycler_slot_for(list,i);
+		int64_t y;
+		int32_t height;
+		if(!slot){
+			slot=aux_m3_recycler_free_slot(list);
+			if(!slot){list->updating=false;return -(errno=E2BIG);}
+			if(aux_m3_recycler_bind_slot(list,slot,i)<0){list->updating=false;return -1;}
+		}
+		if(aux_m3_recycler_row_height(list,i,&height)<0||aux_m3_recycler_prefix(list,i,&y)<0){
+			list->updating=false;return -1;
+		}
+		lv_obj_set_size(slot->holder,LV_PCT(100),height);
+		lv_obj_set_pos(slot->holder,0,(lv_coord_t)y);
+	}
+	{
+		int32_t position=0;
+		for(size_t i=first;i<last;i++){
+			aux_m3_recycler_slot*slot=aux_m3_recycler_slot_for(list,i);
+			lv_obj_move_to_index(slot->holder,position++);
+		}
+		if(list->tail)lv_obj_move_to_index(list->tail,position);
+	}
+	list->first=first,list->last=last;
+	list->updating=false;
+	return 0;
+}
+
+static void aux_m3_recycler_changed(lv_event_t*event){
+	aux_m3_recycler*list=lv_event_get_user_data(event);
+	if(list&&!list->updating)(void)aux_m3_recycler_sync(list,false);
+}
+
+static void aux_m3_recycler_deleted(lv_event_t*event){
+	aux_m3_recycler*list=lv_event_get_user_data(event);
+	if(!list)return;
+	for(size_t i=0;i<list->slot_count;i++){
+		aux_m3_recycler_slot_unbind(&list->slots[i]);
+		list->slots[i].bound=false;
+		list->slots[i].holder=NULL;
+	}
+	free(list->slots),list->slots=NULL,list->slot_count=0;
+	list->list=NULL,list->tail=NULL,list->first=list->last=0;
+}
+
+aux_m3_recycler*aux_m3_recycler_create(
+	lv_obj_t*object,const aux_m3_recycler_model*model
+){
+	aux_m3_recycler*list;
+	if(!object||aux_m3_recycler_validate(model)<0)return NULL;
+	if(!(list=calloc(1,sizeof(*list))))return NULL;
+	list->list=object,list->model=*model;
+	list->next_global=aux_m3_recycler_all,aux_m3_recycler_all=list;
+	lv_obj_set_layout(object,LV_LAYOUT_NONE);
+	lv_obj_add_flag(object,LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_set_scroll_dir(object,LV_DIR_VER);
+	lv_obj_set_scrollbar_mode(object,LV_SCROLLBAR_MODE_ACTIVE);
+	if(aux_m3_recycler_sync(list,true)<0){
+		for(size_t i=0;i<list->slot_count;i++)aux_m3_recycler_slot_destroy(&list->slots[i]);
+		free(list->slots),free(list);
+		return NULL;
+	}
+	lv_obj_add_event_cb(object,aux_m3_recycler_changed,LV_EVENT_SCROLL,list);
+	lv_obj_add_event_cb(object,aux_m3_recycler_changed,LV_EVENT_SIZE_CHANGED,list);
+	lv_obj_add_event_cb(object,aux_m3_recycler_deleted,LV_EVENT_DELETE,list);
+	return list;
+}
+
+int aux_m3_recycler_set_model(
+	aux_m3_recycler*list,const aux_m3_recycler_model*model
+){
+	aux_m3_recycler_model old;
+	uint64_t anchor=0;
+	size_t old_index=0,new_index=0;
+	int32_t scroll=0,view=0,intra=0;
+	int64_t offset=0;
+	if(!list||!list->list||aux_m3_recycler_validate(model)<0)return -1;
+	old=list->model;
+	if(old.count&&old.epoch==model->epoch){
+		(void)aux_m3_recycler_view(list,&scroll,&view);
+		if(aux_m3_recycler_index(list,scroll,&old_index)==0&&
+			aux_m3_recycler_model_key(&old,old_index,&anchor)==0&&
+			aux_m3_recycler_prefix(list,old_index,&offset)==0)intra=scroll-(int32_t)offset;
+	}
+	if(aux_m3_recycler_grow(list,model,aux_m3_recycler_model_wanted(model,view))<0)return -1;
+	list->updating=true;
+	for(size_t i=0;i<list->slot_count;i++)aux_m3_recycler_slot_unbind(&list->slots[i]);
+	list->updating=false;
+	list->model=*model;
+	aux_m3_recycler_cache_clear(list);
+	list->first=list->last=0;
+	if(aux_m3_recycler_sync(list,true)<0){
+		list->model=old;
+		aux_m3_recycler_cache_clear(list);
+		list->first=list->last=0;
+		(void)aux_m3_recycler_sync(list,true);
+		return -1;
+	}
+	if(anchor&&old.epoch==model->epoch&&model->find(anchor,&new_index,model->opaque)==0&&
+		new_index<model->count)scroll=0;
+	else if(model->count)new_index=old.epoch==model->epoch&&old_index<model->count?
+		old_index:0;
+	else new_index=0;
+	if(model->count&&aux_m3_recycler_prefix(list,new_index,&offset)==0){
+		int64_t target=offset+((anchor&&old.epoch==model->epoch)?intra:0);
+		if(target<0)target=0;
+		if(target>LV_COORD_MAX)target=LV_COORD_MAX;
+		lv_obj_scroll_to_y(list->list,(lv_coord_t)target,LV_ANIM_OFF);
+		(void)aux_m3_recycler_sync(list,true);
+	}
+	return 0;
+}
+
+int aux_m3_recycler_refresh(aux_m3_recycler*list){
+	if(!list||!list->list)return -(errno=EINVAL);
+	aux_m3_recycler_cache_clear(list);
+	list->first=list->last=0;
+	return aux_m3_recycler_sync(list,true);
+}
+
+int aux_m3_recycler_invalidate(aux_m3_recycler*list){
+	if(!list||!list->list)return -(errno=EINVAL);
+	list->first=list->last=0;
+	return aux_m3_recycler_sync(list,true);
+}
+
+int aux_m3_recycler_scroll_to_key(
+	aux_m3_recycler*list,uint64_t key,int32_t intra_px
+){
+	size_t index;
+	int64_t offset,target;
+	if(!list||!list->list||!key)return -(errno=EINVAL);
+	if(list->model.find(key,&index,list->model.opaque)<0||index>=list->model.count)
+		return -(errno=ENOENT);
+	if(aux_m3_recycler_key(list,index,&key)<0||aux_m3_recycler_prefix(list,index,&offset)<0)return -1;
+	if(intra_px<0)intra_px=0;
+	target=offset+intra_px;
+	if(target>LV_COORD_MAX)target=LV_COORD_MAX;
+	lv_obj_scroll_to_y(list->list,(lv_coord_t)target,LV_ANIM_OFF);
+	return aux_m3_recycler_sync(list,true);
+}
+
+int aux_m3_recycler_item(
+	lv_obj_t*holder,size_t*index,uint64_t*key,uint64_t*ticket
+){
+	aux_m3_recycler_slot*slot=NULL;
+	if(holder)for(aux_m3_recycler*list=aux_m3_recycler_all;list&&!slot;list=list->next_global)
+		for(size_t i=0;i<list->slot_count;i++)if(list->slots[i].holder==holder){
+			slot=&list->slots[i];
+			break;
+		}
+	if(!slot||!slot->bound)return -(errno=ENOENT);
+	if(index)*index=slot->index;
+	if(key)*key=slot->key;
+	if(ticket)*ticket=slot->ticket;
+	return 0;
+}
+
+int aux_m3_recycler_ticket_valid(lv_obj_t*holder,uint64_t ticket){
+	aux_m3_recycler_slot*slot=NULL;
+	if(holder)for(aux_m3_recycler*list=aux_m3_recycler_all;list&&!slot;list=list->next_global)
+		for(size_t i=0;i<list->slot_count;i++)if(list->slots[i].holder==holder){
+			slot=&list->slots[i];
+			break;
+		}
+	if(!slot||!slot->bound||!ticket)return 0;
+	return slot->ticket==ticket;
+}
+
+size_t aux_m3_recycler_holder_count(const aux_m3_recycler*list){
+	return list?list->slot_count:0;
+}
+
+size_t aux_m3_recycler_bound_count(const aux_m3_recycler*list){
+	size_t count=0;
+	if(!list)return 0;
+	for(size_t i=0;i<list->slot_count;i++)if(list->slots[i].bound)count++;
+	return count;
+}
+
+void aux_m3_recycler_destroy(aux_m3_recycler*list){
+	if(!list)return;
+	if(aux_m3_recycler_all==list)aux_m3_recycler_all=list->next_global;
+	else for(aux_m3_recycler*at=aux_m3_recycler_all;at;at=at->next_global)
+		if(at->next_global==list){at->next_global=list->next_global;break;}
+	if(list->list){
+		lv_obj_remove_event_cb_with_user_data(list->list,aux_m3_recycler_changed,list);
+		lv_obj_remove_event_cb_with_user_data(list->list,aux_m3_recycler_deleted,list);
+	}
+	for(size_t i=0;i<list->slot_count;i++)aux_m3_recycler_slot_destroy(&list->slots[i]);
+	free(list->slots);
+	if(list->tail&&list->list)lv_obj_delete(list->tail);
+	free(list);
+}
+
 /* Children: [icon,] text column (headline, supporting), trailing row. */
 static lv_obj_t*aux_m3_list_item_text(lv_obj_t*item){
 	return item?lv_obj_get_child(item,-2):NULL;

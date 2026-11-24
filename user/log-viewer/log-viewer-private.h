@@ -7,6 +7,7 @@
 #include<stddef.h>
 #include<stdint.h>
 #include<lvgl.h>
+#include<gui/lvgl-material.h>
 #include<sys/window.h>
 
 #define LOG_VIEWER_DEFAULT_PATH "/system/log"
@@ -49,6 +50,7 @@ struct log_viewer_line{
 	const char*time;
 	const char*message;
 	log_viewer_level level;
+	uint64_t sequence;
 };
 
 struct log_viewer_model{
@@ -66,6 +68,7 @@ struct log_viewer_ui{
 	log_viewer_filter filter;
 	lv_obj_t*screen;
 	lv_obj_t*table;
+	aux_m3_recycler*recycler;
 	lv_obj_t*status;
 	lv_obj_t*chips[LOG_VIEWER_FILTER_COUNT];
 	lv_obj_t*pager;
@@ -82,6 +85,7 @@ struct log_viewer_ui{
 	size_t page_count;
 	size_t matching;
 	bool pager_updating;
+	uint64_t epoch;
 	char summary[64];
 };
 

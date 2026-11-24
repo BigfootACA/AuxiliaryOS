@@ -157,6 +157,64 @@ extern int aux_m3_vlist_refresh(aux_m3_vlist*list);
 extern int aux_m3_vlist_invalidate(aux_m3_vlist*list);
 extern void aux_m3_vlist_destroy(aux_m3_vlist*list);
 
+/*
+ * A bounded, ID-addressed list. Holders are created once and rebound as the
+ * viewport moves. The adapter owns model data; callbacks must not retain a
+ * holder or ticket after unbind.
+ */
+typedef struct aux_m3_recycler aux_m3_recycler;
+typedef uint64_t(*aux_m3_recycler_key_fn)(size_t index,void*opaque);
+typedef int(*aux_m3_recycler_find_fn)(uint64_t key,size_t*index,void*opaque);
+typedef int32_t(*aux_m3_recycler_measure_fn)(
+	size_t index,uint64_t key,void*opaque
+);
+typedef lv_obj_t*(*aux_m3_recycler_create_fn)(lv_obj_t*parent,void*opaque);
+typedef int(*aux_m3_recycler_bind_fn)(
+	lv_obj_t*holder,size_t index,uint64_t key,uint64_t ticket,void*opaque
+);
+typedef void(*aux_m3_recycler_unbind_fn)(
+	lv_obj_t*holder,size_t index,uint64_t key,uint64_t ticket,void*opaque
+);
+typedef void(*aux_m3_recycler_destroy_fn)(lv_obj_t*holder,void*opaque);
+
+typedef struct aux_m3_recycler_model{
+	size_t count;
+	uint64_t epoch;
+	uint64_t revision;
+	int32_t min_height;
+	int32_t estimate_height;
+	int32_t max_height;
+	int32_t gap;
+	uint64_t layout_revision;
+	aux_m3_recycler_key_fn key_at;
+	aux_m3_recycler_find_fn find;
+	aux_m3_recycler_measure_fn measure;
+	aux_m3_recycler_create_fn create;
+	aux_m3_recycler_bind_fn bind;
+	aux_m3_recycler_unbind_fn unbind;
+	aux_m3_recycler_destroy_fn destroy;
+	void*opaque;
+}aux_m3_recycler_model;
+
+extern aux_m3_recycler*aux_m3_recycler_create(
+	lv_obj_t*list,const aux_m3_recycler_model*model
+);
+extern int aux_m3_recycler_set_model(
+	aux_m3_recycler*list,const aux_m3_recycler_model*model
+);
+extern int aux_m3_recycler_refresh(aux_m3_recycler*list);
+extern int aux_m3_recycler_invalidate(aux_m3_recycler*list);
+extern int aux_m3_recycler_scroll_to_key(
+	aux_m3_recycler*list,uint64_t key,int32_t intra_px
+);
+extern int aux_m3_recycler_item(
+	lv_obj_t*holder,size_t*index,uint64_t*key,uint64_t*ticket
+);
+extern int aux_m3_recycler_ticket_valid(lv_obj_t*holder,uint64_t ticket);
+extern size_t aux_m3_recycler_holder_count(const aux_m3_recycler*list);
+extern size_t aux_m3_recycler_bound_count(const aux_m3_recycler*list);
+extern void aux_m3_recycler_destroy(aux_m3_recycler*list);
+
 extern lv_obj_t*aux_m3_list_item_trailing(lv_obj_t*item);
 extern void aux_m3_list_item_set_supporting(lv_obj_t*item,const char*supporting);
 extern void aux_m3_list_item_set_headline(lv_obj_t*item,const char*headline);

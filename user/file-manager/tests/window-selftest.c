@@ -215,7 +215,8 @@ void file_manager_window_selftest(void){
 		"the new-folder button asks for a name");
 	window_type(window,KEY_X);
 	window_type(window,KEY_ENTER);
-	file_manager_test_check(window_made==1&&!strcmp(window_made_path,"/root/x")&&!manager->prompt.visible,
+	file_manager_test_check(aux_lv_window_poll(window,WINDOW_TEST_SETTLE_MS)==0&&
+		window_made==1&&!strcmp(window_made_path,"/root/x")&&!manager->prompt.visible,
 		"the typed name becomes the new folder");
 	file_manager_test_check(
 		window_fake_accessibility_find(&window_mock,"RAM disk",

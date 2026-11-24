@@ -54,6 +54,7 @@ struct busmgr_call_dialog{
 struct busmgr_tree_row{
 	const busmgr_entry*entry;
 	bool header;
+	uint64_t key;
 };
 
 struct busmgr_ui{
@@ -63,9 +64,10 @@ struct busmgr_ui{
 	lv_obj_t*tree_pane;
 	lv_obj_t*details_pane;
 	lv_obj_t*tree;
-	aux_m3_vlist*tree_vlist;
+	aux_m3_recycler*tree_recycler;
 	busmgr_tree_row*tree_rows;
 	size_t tree_row_count,tree_row_capacity,tree_shown;
+	uint64_t tree_revision;
 	lv_obj_t*filter;
 	lv_obj_t*tree_status;
 	lv_obj_t*path_label;
@@ -203,25 +205,34 @@ static void apply_mode(void){
 	}
 }
 
-static void target_free(lv_event_t*event){
-	free(lv_event_get_user_data(event));
-}
-
 static void select_tab(enum busmgr_tab tab){
 	if(busmgr_main.tabs)lv_tabview_set_active(busmgr_main.tabs,(uint32_t)tab,LV_ANIM_OFF);
 }
 
+static void target_free(lv_event_t*event){
+	free(lv_event_get_user_data(event));
+}
+
 static void tree_target_clicked(lv_event_t*event){
-	busmgr_target*target=lv_event_get_user_data(event);
-	if(!target)return;
-	if(target->name[0])busmgr_select_object(busmgr_main.model,target->path,target->name,target->kind);
-	else busmgr_select_path(busmgr_main.model,target->path);
-	if(target->kind==IPCBUS_OBJ_PROPERTY)select_tab(BUSMGR_TAB_PROPERTIES);
-	else if(target->kind==IPCBUS_OBJ_METHOD)select_tab(BUSMGR_TAB_METHODS);
-	else if(target->kind==IPCBUS_OBJ_CHANNEL)select_tab(BUSMGR_TAB_CHANNELS);
-	trace("selected path=%s name=%s kind=%lld tab=%u",target->path,target->name,
-		(long long)target->kind,target->kind==IPCBUS_OBJ_METHOD?BUSMGR_TAB_METHODS:
-		target->kind==IPCBUS_OBJ_CHANNEL?BUSMGR_TAB_CHANNELS:BUSMGR_TAB_PROPERTIES);
+	lv_obj_t*item=lv_event_get_current_target(event);
+	busmgr_tree_row*row;
+	size_t index;
+	uint64_t key;
+	if(aux_m3_recycler_item(item,&index,&key,NULL)||index>=busmgr_main.tree_row_count)
+		return;
+	row=&busmgr_main.tree_rows[index];
+	if(key!=row->key)return;
+	if(row->header)busmgr_select_path(busmgr_main.model,row->entry->path);
+	else busmgr_select_object(
+		busmgr_main.model,row->entry->path,row->entry->name,row->entry->kind
+	);
+	if(row->header)select_tab(BUSMGR_TAB_PROPERTIES);
+	else if(row->entry->kind==IPCBUS_OBJ_PROPERTY)select_tab(BUSMGR_TAB_PROPERTIES);
+	else if(row->entry->kind==IPCBUS_OBJ_METHOD)select_tab(BUSMGR_TAB_METHODS);
+	else if(row->entry->kind==IPCBUS_OBJ_CHANNEL)select_tab(BUSMGR_TAB_CHANNELS);
+	trace("selected path=%s name=%s kind=%lld tab=%u",row->entry->path,row->entry->name,
+		(long long)row->entry->kind,row->entry->kind==IPCBUS_OBJ_METHOD?BUSMGR_TAB_METHODS:
+		row->entry->kind==IPCBUS_OBJ_CHANNEL?BUSMGR_TAB_CHANNELS:BUSMGR_TAB_PROPERTIES);
 	busmgr_main.details_open=true;
 	apply_mode();
 	busmgr_schedule();
@@ -233,22 +244,63 @@ static unsigned path_depth(const char*path){
 	return depth?depth-1U:0;
 }
 
-static lv_obj_t*add_tree_row(
-	lv_obj_t*parent,const char*icon,const char*headline,const char*supporting,
-	const char*path,const char*name,int64_t kind,bool selected
-){
-	lv_obj_t*item=aux_m3_list_item(parent,icon,headline,supporting);
-	busmgr_target*target=malloc(sizeof(*target));
-	if(target){
-		snprintf(target->path,sizeof(target->path),"%s",path?path:"");
-		snprintf(target->name,sizeof(target->name),"%s",name?name:"");
-		target->kind=kind;
-		lv_obj_add_event_cb(item,tree_target_clicked,LV_EVENT_CLICKED,target);
-		lv_obj_add_event_cb(item,target_free,LV_EVENT_DELETE,target);
+static lv_obj_t*tree_row_create(lv_obj_t*parent,void*opaque){
+	lv_obj_t*item=aux_m3_list_item(parent,LV_SYMBOL_FILE,"","");
+	(void)opaque;
+	if(item){
+		lv_obj_add_event_cb(item,tree_target_clicked,LV_EVENT_CLICKED,NULL);
+		lv_group_remove_obj(item);
 	}
-	lv_obj_set_style_pad_left(item,aux_m3_dp(12+(int32_t)path_depth(path)*(name&&*name?20:12)),0);
-	aux_m3_list_item_set_selected(item,selected);
 	return item;
+}
+
+static void tree_row_labels(
+	lv_obj_t*item,const char*icon,const char*headline,const char*supporting,
+	const char*path,const char*name,bool selected
+){
+	lv_obj_t*icon_label=lv_obj_get_child(item,0);
+	if(icon_label)lv_label_set_text(icon_label,icon?icon:LV_SYMBOL_FILE);
+	aux_m3_list_item_set_headline(item,headline);
+	aux_m3_list_item_set_supporting(item,supporting);
+	lv_obj_set_style_pad_left(item,aux_m3_dp(12+(int32_t)path_depth(path)*
+		(name&&*name?20:12)),0);
+	aux_m3_list_item_set_selected(item,selected);
+}
+
+static int tree_row_bind(
+	lv_obj_t*item,size_t index,uint64_t key,uint64_t ticket,void*opaque
+){
+	busmgr_ui*ui=opaque;
+	busmgr_tree_row*row;
+	busmgr_model*model=ui->model;
+	bool selected;
+	(void)ticket;
+	if(ui->tree_empty&&index==0&&key==UINT64_MAX){
+		tree_row_labels(item,LV_SYMBOL_FILE,_("No matching objects"),"","","",false);
+		return 0;
+	}
+	if(index>=ui->tree_row_count||key==0)return -(errno=EINVAL);
+	row=&ui->tree_rows[index];
+	if(row->key!=key)return -(errno=EAGAIN);
+	if(row->header)selected=!model->name[0]&&!strcmp(model->path,row->entry->path);
+	else selected=!strcmp(model->path,row->entry->path)&&!strcmp(model->name,row->entry->name)&&
+		model->selected_kind==row->entry->kind;
+	tree_row_labels(item,row->header?LV_SYMBOL_DIRECTORY:kind_icon(row->entry->kind),
+		row->header?row->entry->path:row->entry->name,
+		row->header?NULL:(row->entry->description?row->entry->description:kind_name(row->entry->kind)),
+		row->entry->path,row->header?NULL:row->entry->name,selected);
+	return 0;
+}
+
+static void tree_row_unbind(
+	lv_obj_t*item,size_t index,uint64_t key,uint64_t ticket,void*opaque
+){
+	(void)index,(void)key,(void)ticket,(void)opaque;
+	if(item)aux_m3_list_item_set_selected(item,false);
+}
+
+static void tree_row_destroy(lv_obj_t*item,void*opaque){
+	(void)item,(void)opaque;
 }
 
 static void add_tree_descriptor(const busmgr_entry*entry,bool header){
@@ -261,40 +313,25 @@ static void add_tree_descriptor(const busmgr_entry*entry,bool header){
 	}
 	busmgr_main.tree_rows[busmgr_main.tree_row_count++]=(busmgr_tree_row){
 		.entry=entry,.header=header,
+		.key=(uint64_t)busmgr_main.tree_row_count+1U,
 	};
 }
 
-static int32_t tree_row_height(size_t index,void*opaque){
-	(void)opaque;
-	if(index>=busmgr_main.tree_row_count)return aux_m3_dp(72);
-	return aux_m3_dp(busmgr_main.tree_rows[index].header?56:72);
+static uint64_t tree_row_key(size_t index,void*opaque){
+	busmgr_ui*ui=opaque;
+	return index<ui->tree_row_count?ui->tree_rows[index].key:UINT64_MAX;
 }
 
-static lv_obj_t*tree_row_render(lv_obj_t*parent,size_t index,void*opaque){
-	busmgr_model*model=busmgr_main.model;
-	busmgr_tree_row*row;
-	const busmgr_entry*entry;
-	bool selected;
-	(void)opaque;
-	if(busmgr_main.tree_empty){
-		lv_obj_t*empty=aux_m3_text(parent,AUX_M3_TEXT_BODY,_("No matching objects"));
-		lv_obj_set_width(empty,LV_PCT(100));
-		lv_obj_set_style_text_align(empty,LV_TEXT_ALIGN_CENTER,0);
-		return empty;
+static int tree_row_find(uint64_t key,size_t*index,void*opaque){
+	busmgr_ui*ui=opaque;
+	if(ui->tree_empty&&key==UINT64_MAX){if(index)*index=0;return 0;}
+	for(size_t i=0;i<ui->tree_row_count;i++)if(ui->tree_rows[i].key==key){
+		if(index)*index=i;
+		return 0;
 	}
-	if(index>=busmgr_main.tree_row_count)return NULL;
-	row=&busmgr_main.tree_rows[index],entry=row->entry;
-	if(row->header){
-		selected=!model->name[0]&&!strcmp(model->path,entry->path);
-		return add_tree_row(parent,LV_SYMBOL_DIRECTORY,entry->path,NULL,
-			entry->path,NULL,0,selected);
-	}
-	selected=!strcmp(model->path,entry->path)&&!strcmp(model->name,entry->name)&&
-		model->selected_kind==entry->kind;
-	return add_tree_row(parent,kind_icon(entry->kind),entry->name,
-		entry->description?entry->description:kind_name(entry->kind),
-		entry->path,entry->name,entry->kind,selected);
+	return -(errno=ENOENT);
 }
+
 
 static int refresh_tree(void){
 	busmgr_model*model=busmgr_main.model;
@@ -315,8 +352,15 @@ static int refresh_tree(void){
 		busmgr_main.tree_shown++;
 	}
 	busmgr_main.tree_empty=!busmgr_main.tree_shown;
-	if(busmgr_main.tree_vlist&&aux_m3_vlist_set_count(busmgr_main.tree_vlist,
-		busmgr_main.tree_empty?1:busmgr_main.tree_row_count)<0){
+	if(busmgr_main.tree_recycler&&aux_m3_recycler_set_model(busmgr_main.tree_recycler,&(aux_m3_recycler_model){
+		.count=busmgr_main.tree_empty?1:busmgr_main.tree_row_count,
+		.epoch=1,.revision=++busmgr_main.tree_revision,
+		.min_height=aux_m3_dp(56),.estimate_height=aux_m3_dp(72),
+		.max_height=aux_m3_dp(72),.gap=lv_obj_get_style_pad_row(busmgr_main.tree,0),
+		.layout_revision=1,.key_at=tree_row_key,.find=tree_row_find,
+		.create=tree_row_create,.bind=tree_row_bind,.unbind=tree_row_unbind,
+		.destroy=tree_row_destroy,.opaque=&busmgr_main,
+	})<0){
 		snprintf(status,sizeof(status),"%s: %s",_("Cannot show objects"),strerror(errno));
 		result=-1;
 	}else if(model->error!=BUSMGR_ERROR_NONE)
@@ -327,7 +371,7 @@ static int refresh_tree(void){
 }
 
 static int refresh_tree_selection(void){
-	return busmgr_main.tree_vlist?aux_m3_vlist_invalidate(busmgr_main.tree_vlist):
+	return busmgr_main.tree_recycler?aux_m3_recycler_invalidate(busmgr_main.tree_recycler):
 		-(errno=EINVAL);
 }
 
@@ -805,8 +849,14 @@ static lv_obj_t*build_tree_pane(lv_obj_t*parent){
 	busmgr_main.tree=aux_m3_page(pane);
 	lv_obj_set_flex_flow(busmgr_main.tree,LV_FLEX_FLOW_COLUMN);
 	lv_obj_set_style_pad_row(busmgr_main.tree,aux_m3_dp(2),0);
-	busmgr_main.tree_vlist=aux_m3_vlist_create(
-		busmgr_main.tree,0,tree_row_height,tree_row_render,NULL);
+	busmgr_main.tree_recycler=aux_m3_recycler_create(busmgr_main.tree,&(aux_m3_recycler_model){
+		.count=0,.epoch=1,.revision=1,
+		.min_height=aux_m3_dp(56),.estimate_height=aux_m3_dp(72),
+		.max_height=aux_m3_dp(72),.gap=lv_obj_get_style_pad_row(busmgr_main.tree,0),
+		.layout_revision=1,.key_at=tree_row_key,.find=tree_row_find,
+		.create=tree_row_create,.bind=tree_row_bind,.unbind=tree_row_unbind,
+		.destroy=tree_row_destroy,.opaque=&busmgr_main,
+	});
 	busmgr_main.tree_status=aux_m3_text(pane,AUX_M3_TEXT_BODY_SMALL,"");
 	aux_m3_text_set_variant(busmgr_main.tree_status);
 	lv_label_set_long_mode(busmgr_main.tree_status,LV_LABEL_LONG_DOT);
@@ -854,7 +904,7 @@ void busmgr_ui_destroy(void){
 	if(busmgr_timer)lv_timer_delete(busmgr_timer);
 	busmgr_timer=NULL;
 	if(busmgr_main.sync_pending)(void)lv_async_call_cancel(busmgr_sync,NULL);
-	aux_m3_vlist_destroy(busmgr_main.tree_vlist);
+	aux_m3_recycler_destroy(busmgr_main.tree_recycler);
 	free(busmgr_main.tree_rows);
 	if(trace_file){
 		fclose(trace_file);
@@ -868,9 +918,9 @@ void busmgr_ui_build(lv_obj_t*screen,void*opaque){
 	const char*trace_path=getenv("BUSMGR_TRACE");
 	(void)opaque;
 	if(trace_path&&!trace_file)trace_file=fopen(trace_path,"a");
-	aux_m3_vlist_destroy(busmgr_main.tree_vlist);
+	aux_m3_recycler_destroy(busmgr_main.tree_recycler);
 	free(busmgr_main.tree_rows);
-	busmgr_main.tree_vlist=NULL;
+	busmgr_main.tree_recycler=NULL;
 	busmgr_main.tree_rows=NULL;
 	busmgr_main.tree_row_count=busmgr_main.tree_row_capacity=0;
 	busmgr_main.screen=screen;

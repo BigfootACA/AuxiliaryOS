@@ -106,7 +106,10 @@ static bool activate(aux_lv_window*window,const char*name){
 static lv_obj_t*value_row(size_t index){
 	for(int32_t i=0;i<lv_obj_get_child_count(app.value_list);i++){
 		lv_obj_t*row=lv_obj_get_child(app.value_list,i);
-		if((size_t)(uintptr_t)lv_obj_get_user_data(row)==index+1)return row;
+		size_t current;
+		uint64_t key;
+		if(aux_m3_recycler_item(row,&current,&key,NULL)==0&&current==index&&
+			index<app.value_count&&app.values[index].key==key)return row;
 	}
 	return NULL;
 }
@@ -538,8 +541,8 @@ static void test_window(void){
 	check(aux_lv_window_present(window)==0&&aux_lv_window_poll(window,0)==0,
 		"the registry editor window presents");
 	check(app.key_count>=2&&app.value_count>=2&&
-		lv_obj_get_child_count(app.tree)==app.key_count&&
-		lv_obj_get_child_count(app.value_list)<=app.value_count+1,
+		aux_m3_recycler_holder_count(app.tree_recycler)<=128&&
+		aux_m3_recycler_holder_count(app.value_recycler)<=128&&value_row(0),
 		"the key tree and value list show the hive");
 	check(find_button("Import registry file")&&find_button("Export registry file")&&
 		find_button("New key")&&find_button("New value")&&
@@ -557,7 +560,7 @@ static void test_window(void){
 		lv_obj_move_to_index(extra,0);
 		lv_obj_send_event(target,LV_EVENT_CLICKED,NULL);
 		check(expected&&app.selected&&!strcmp(app.selected,expected)&&
-			app.selected_row==target,
+			!strcmp(app.keys[2].path,expected),
 			"key rows keep their logical index when siblings are reordered");
 		free(expected);
 		lv_obj_delete(extra);
@@ -603,10 +606,9 @@ static void test_window(void){
 		lv_obj_update_layout(app.value_list);
 		check(value_row(0)&&!value_row(511),
 			"scrolling back restores the first value row");
-		check(aux_m3_vlist_set_count(app.value_vlist,SIZE_MAX)<0&&errno==EOVERFLOW&&
-			value_row(0)&&lv_obj_get_scroll_bottom(app.value_list)==content-
-				lv_obj_get_content_height(app.value_list),
-			"a failed value-list resize preserves the current rows");
+		check(aux_m3_recycler_holder_count(app.value_recycler)<=128&&value_row(0)&&
+			lv_obj_get_scroll_bottom(app.value_list)==content-lv_obj_get_content_height(app.value_list),
+			"the value recycler keeps a bounded holder pool and its scroll range");
 		{
 			char*selected=app.selected;
 			size_t keys=app.key_count,values=app.value_count;
@@ -631,12 +633,19 @@ static void test_window(void){
 	for(size_t index=0;index<app.value_count;index++){
 		if(strcmp(app.values[index].name,long_name)&&strcmp(app.values[index].name,"Multi"))continue;
 		bool is_multi=!strcmp(app.values[index].name,"Multi");
-		lv_obj_t*item=lv_obj_get_child(app.value_list,(int32_t)index);
+		(void)aux_m3_recycler_scroll_to_key(app.value_recycler,app.values[index].key,0);
+		lv_obj_update_layout(app.value_list);
+		lv_obj_t*item=value_row(index);
+		if(!item){
+			check(false,"value key scroll materializes the requested row");
+			continue;
+		}
 		lv_obj_send_event(item,LV_EVENT_CLICKED,NULL);
 		check(app.dialog&&app.edit_name&&(!is_multi?strlen(app.edit_name)==399:true),
 			"editor retains the complete value name");
 		if(app.dialog){
-			save_dialog(window);
+			if(!is_multi)(void)aux_lv_dialog_complete(app.dialog,AUX_LV_DIALOG_CANCEL);
+			else save_dialog(window);
 			if(is_multi){
 				regedit_data value={0};
 				check(regedit_get_value(&app.hive,"","Multi",&value)==0&&

@@ -51,6 +51,8 @@ typedef struct files_ctx{
 	lv_obj_t*crumbs;
 	lv_obj_t*sorts;
 	lv_obj_t*content;
+	lv_obj_t*row_list;
+	aux_m3_recycler*recycler;
 	lv_obj_t*bar;
 	lv_obj_t*snackbar;
 	lv_obj_t*dialog;
@@ -77,11 +79,12 @@ typedef struct files_ctx{
 }files_ctx;
 
 static files_ctx files_main;
-static lv_obj_t*files_rows[GUI_FILE_MANAGER_PAGE_CAPACITY];
 static lv_timer_t*files_reaper;
+static lv_obj_t*files_rows[GUI_FILE_MANAGER_PAGE_CAPACITY];
 
 static void files_sync(void*unused);
 static void files_set_collapsed(bool collapsed);
+static uint64_t files_row_key(size_t index,void*opaque);
 
 gui_file_manager*files_model(void){
 	return files_main.manager;
@@ -185,9 +188,14 @@ static void files_crumb_clicked(lv_event_t*event){
  * a click and opens on a double click, with Control and Shift to extend.
  */
 static void files_row_clicked(lv_event_t*event){
-	size_t index=(size_t)(uintptr_t)lv_event_get_user_data(event);
+	size_t index;
+	uint64_t key;
 	const gui_file_manager_model*model=&files_main.manager->model;
-	if(index>=model->count)return;
+	if(aux_m3_recycler_item(lv_event_get_current_target(event),&index,&key,NULL)<0){
+		index=(size_t)(uintptr_t)lv_event_get_user_data(event);
+		key=index<model->count?files_row_key(index,(void*)model):0;
+	}
+	if(index>=model->count||key==0)return;
 	if(files_main.touch_input){
 		if(model->selected_count)
 			files_dispatch(GUI_FILE_MANAGER_ACTION_SELECT,index,GUI_FILE_MANAGER_SELECT_TOGGLE);
@@ -213,7 +221,10 @@ static void files_row_clicked(lv_event_t*event){
 }
 
 static void files_row_long_pressed(lv_event_t*event){
-	size_t index=(size_t)(uintptr_t)lv_event_get_user_data(event);
+	size_t index;
+	uint64_t key;
+	if(aux_m3_recycler_item(lv_event_get_current_target(event),&index,&key,NULL)<0)
+		index=(size_t)(uintptr_t)lv_event_get_user_data(event);
 	if(index>=files_main.manager->model.count)return;
 	files_main.last_click_index=SIZE_MAX;
 	files_dispatch(GUI_FILE_MANAGER_ACTION_SELECT,index,GUI_FILE_MANAGER_SELECT_TOGGLE);
@@ -313,11 +324,82 @@ static void files_watch_row(lv_obj_t*row,size_t index){
 	lv_group_remove_obj(row);
 }
 
+static uint64_t files_row_key(size_t index,void*opaque){
+	gui_file_manager_model*model=opaque;
+	const gui_file_manager_entry*entry;
+	if(index>=model->count)return 0;
+	entry=&model->entries[index];
+	return (entry->order+1U)^(entry->inode<<1)^(uint64_t)entry->type?:1;
+}
+
+static int files_row_find(uint64_t key,size_t*index,void*opaque){
+	gui_file_manager_model*model=opaque;
+	for(size_t i=0;i<model->count;i++)if(files_row_key(i,opaque)==key){
+		if(index)*index=i;
+		return 0;
+	}
+	return -(errno=ENOENT);
+}
+
+static lv_obj_t*files_row_create(lv_obj_t*parent,void*opaque){
+	lv_obj_t*row=aux_m3_list_item(parent,NULL,"","");
+	(void)opaque;
+	if(row)files_watch_row(row,0);
+	return row;
+}
+
+static int files_row_bind(
+	lv_obj_t*row,size_t index,uint64_t key,uint64_t ticket,void*opaque
+){
+	gui_file_manager_model*model=opaque;
+	const gui_file_manager_entry*entry;
+	char details[64];
+	if(index>=model->count||files_row_key(index,opaque)!=key)return -(errno=EAGAIN);
+	entry=&model->entries[index];
+	files_entry_details(entry,details,sizeof(details));
+	aux_m3_list_item_set_headline(row,entry->name);
+	aux_m3_list_item_set_supporting(row,details);
+	aux_m3_list_item_set_selected(row,entry->selected);
+	if(lv_obj_get_child(row,0))lv_label_set_text(lv_obj_get_child(row,0),files_entry_icon(entry));
+	(void)ticket;
+	return 0;
+}
+
+static void files_row_unbind(
+	lv_obj_t*row,size_t index,uint64_t key,uint64_t ticket,void*opaque
+){
+	(void)index,(void)key,(void)ticket,(void)opaque;
+	if(row){
+		aux_m3_list_item_set_headline(row,"");
+		aux_m3_list_item_set_supporting(row,NULL);
+		aux_m3_list_item_set_selected(row,false);
+	}
+}
+
+static void files_row_destroy(lv_obj_t*row,void*opaque){
+	(void)row,(void)opaque;
+}
+
+static aux_m3_recycler_model files_recycler_model(void){
+	gui_file_manager_model*model=&files_main.manager->model;
+	return (aux_m3_recycler_model){
+		.count=model->count,.epoch=model->generation?:1,.revision=model->generation?:1,
+		.min_height=aux_m3_dp(56),.estimate_height=aux_m3_dp(72),.max_height=aux_m3_dp(4096),
+		.gap=0,.layout_revision=1,.key_at=files_row_key,.find=files_row_find,
+		.create=files_row_create,.bind=files_row_bind,.unbind=files_row_unbind,
+		.destroy=files_row_destroy,.opaque=model,
+	};
+}
+
 static void files_draw_rows(void){
 	const gui_file_manager_model*model=&files_main.manager->model;
 	const aux_m3_scheme*scheme=aux_m3_scheme_current();
 	lv_obj_t*holder,*row,*icon;
 	char details[64];
+	if(files_main.recycler){
+		aux_m3_recycler_destroy(files_main.recycler);
+		files_main.recycler=NULL;
+	}
 	lv_obj_clean(files_main.content);
 	files_main.row_count=0;
 	if(!model->count){
@@ -340,6 +422,14 @@ static void files_draw_rows(void){
 		lv_obj_set_flex_flow(holder,LV_FLEX_FLOW_ROW_WRAP);
 		lv_obj_set_style_pad_gap(holder,aux_m3_dp(8),0);
 		lv_obj_remove_flag(holder,LV_OBJ_FLAG_SCROLLABLE);
+	}else if(model->count>8U){
+		aux_m3_recycler_model recycler_model;
+		holder=aux_m3_list(files_main.content);
+		files_main.row_list=holder;
+		recycler_model=files_recycler_model();
+		files_main.recycler=aux_m3_recycler_create(holder,&recycler_model);
+		files_main.row_count=model->count;
+		return;
 	}else holder=aux_m3_list(files_main.content);
 	for(size_t index=0;index<model->count;index++){
 		const gui_file_manager_entry*entry=&model->entries[index];
@@ -707,11 +797,14 @@ static void files_sync(void*unused){
 		lv_obj_scroll_to_y(files_main.content,0,LV_ANIM_OFF);
 		files_set_collapsed(false);
 	}
-	for(size_t index=0;index<files_main.row_count&&index<model->count;index++)
+	if(files_main.recycler&&listing==files_main.listing)
+		(void)aux_m3_recycler_invalidate(files_main.recycler);
+	else for(size_t index=0;index<files_main.row_count&&index<model->count;index++)
 		aux_m3_list_item_set_selected(files_rows[index],model->entries[index].selected);
-	if(files_main.follow_cursor&&model->selection_cursor<files_main.row_count){
+	if(files_main.follow_cursor&&files_main.recycler&&model->selection_cursor<model->count){
 		lv_obj_update_layout(files_main.screen);
-		lv_obj_scroll_to_view(files_rows[model->selection_cursor],LV_ANIM_OFF);
+		(void)aux_m3_recycler_scroll_to_key(files_main.recycler,
+			files_row_key(model->selection_cursor,(void*)model),0);
 	}
 	files_main.follow_cursor=false;
 	files_draw_bar();
@@ -981,6 +1074,8 @@ void files_ui_destroy(void){
 	files_reaper=NULL;
 	if(files_main.sync_pending)(void)lv_async_call_cancel(files_sync,NULL);
 	files_main.sync_pending=false;
+	aux_m3_recycler_destroy(files_main.recycler);
+	files_main.recycler=NULL;
 	files_main.screen=files_main.dialog=files_main.dialog_input=files_main.snackbar=NULL;
 	if(files_main.manager){
 		(void)gui_file_manager_destroy(files_main.manager);

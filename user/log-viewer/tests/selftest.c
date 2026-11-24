@@ -32,6 +32,23 @@ static void check(bool condition,const char*message){
 	printf("FAIL: %s\n",message);
 }
 
+static lv_obj_t*log_row(size_t index){
+	for(int32_t i=0;i<lv_obj_get_child_count(ui.table);i++){
+		lv_obj_t*row=lv_obj_get_child(ui.table,i);
+		size_t current;
+		uint64_t key;
+		if(aux_m3_recycler_item(row,&current,&key,NULL)==0&&current==index&&key)return row;
+	}
+	return NULL;
+}
+
+static const char*log_row_text(size_t index,unsigned child){
+	lv_obj_t*row=log_row(index);
+	lv_obj_t*text=row?lv_obj_get_child(row,-2):NULL;
+	lv_obj_t*label=text?lv_obj_get_child(text,(int32_t)child):NULL;
+	return label?lv_label_get_text(label):"";
+}
+
 static void test_model(void){
 	log_viewer_model model={0};
 	char*text=strdup(test_log);
@@ -101,9 +118,9 @@ static void test_window(void){
 	log_viewer_ui_build(screen,&ui);
 	aux_lv_tick(33);
 	aux_lv_timer_handler();
-	check(aux_lv_window_present(window)==0&&lv_table_get_row_count(ui.table)==6&&
-		!strcmp(lv_table_get_cell_value(ui.table,3,1),"mmc0: timeout")&&
-		!strcmp(lv_table_get_cell_value(ui.table,3,0),"2.500000"),
+	check(aux_lv_window_present(window)==0&&ui.row_count==6&&
+		!strcmp(log_row_text(3,1),"mmc0: timeout")&&
+		!strcmp(log_row_text(3,0),"2.500000"),
 		"the window shows each line's time and message");
 	check(aux_lv_window_poll(window,300)==0&&
 		(errors_chip=window_fake_accessibility_find(&window_mock,"Errors",WINDOW_ACCESSIBILITY_ROLE_BUTTON))&&
@@ -112,14 +129,14 @@ static void test_window(void){
 	if(errors_chip){
 		window_fake_accessibility_action(&window_mock,errors_chip->id,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
 		check(aux_lv_window_dispatch_input(window)==0&&ui.filter==LOG_VIEWER_FILTER_ERRORS&&
-			lv_table_get_row_count(ui.table)==1&&lv_obj_has_state(ui.chips[LOG_VIEWER_FILTER_ERRORS],LV_STATE_CHECKED)&&
+			ui.row_count==1&&lv_obj_has_state(ui.chips[LOG_VIEWER_FILTER_ERRORS],LV_STATE_CHECKED)&&
 			!lv_obj_has_state(ui.chips[LOG_VIEWER_FILTER_ALL],LV_STATE_CHECKED),
 			"the errors filter keeps only the error, its chip alone checked");
 	}
 	fd=open(TEST_LOG_PATH,O_WRONLY|O_APPEND);
 	check(fd>=0&&write(fd,"\n[    4.000000]  ERROR: again\n",30)==30,"the log grows");
 	if(fd>=0)(void)close(fd);
-	check(log_viewer_ui_reload(&ui)==0&&lv_table_get_row_count(ui.table)==2,"refresh reads what the log gained");
+	check(log_viewer_ui_reload(&ui)==0&&ui.row_count==2,"refresh reads what the log gained");
 	{
 		const struct window_accessibility_node*control=
 			window_fake_accessibility_find(&window_mock,"Control",WINDOW_ACCESSIBILITY_ROLE_BUTTON);
@@ -154,10 +171,9 @@ static void test_window(void){
 			fprintf(more,"[%5u.000000]   INFO: generated line %u\n",index,index);
 		if(more)(void)fclose(more);
 		check(log_viewer_ui_reload(&ui)==0&&ui.matching==137&&ui.page_count==3&&
-			ui.page==1&&ui.row_count==64&&lv_table_get_row_count(ui.table)==64,
+			ui.page==1&&ui.row_count==64,
 			"the first page holds only the configured number of matching lines");
-		check(log_viewer_ui_set_page(&ui,3)==0&&ui.page==3&&ui.row_count==9&&
-			lv_table_get_row_count(ui.table)==9,
+		check(log_viewer_ui_set_page(&ui,3)==0&&ui.page==3&&ui.row_count==9,
 			"the final page holds the remaining matching lines");
 		check(log_viewer_ui_set_page(&ui,99)==0&&ui.page==3,
 			"a page past the end clamps to the final page");

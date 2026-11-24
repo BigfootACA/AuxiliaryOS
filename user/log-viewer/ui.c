@@ -28,26 +28,63 @@ static lv_color_t log_viewer_level_color(log_viewer_level level){
 	return scheme->on_surface;
 }
 
-static void log_viewer_table_draw(lv_event_t*event){
-	log_viewer_ui*ui=lv_event_get_user_data(event);
-	lv_draw_task_t*task=lv_event_get_draw_task(event);
-	lv_draw_dsc_base_t*base=lv_draw_task_get_draw_dsc(task);
-	lv_draw_label_dsc_t*label;
-	if(!base||base->part!=LV_PART_ITEMS||base->id1>=ui->row_count)return;
-	if(!(label=lv_draw_task_get_label_dsc(task)))return;
-	if(base->id2==0)label->color=aux_m3_scheme_current()->on_surface_variant;
-	else label->color=log_viewer_level_color(ui->model.lines[ui->rows[base->id1]].level);
+static uint64_t log_viewer_row_key(size_t index,void*opaque){
+	log_viewer_ui*ui=opaque;
+	if(index>=ui->row_count)return 0;
+	return ui->model.lines[ui->rows[index]].sequence?:index+1U;
 }
 
-/* Time takes a fixed column and the message the rest. */
-static void log_viewer_columns(lv_obj_t*table){
-	int32_t time=aux_m3_dp(LOG_VIEWER_TIME_WIDTH_DP),width=lv_obj_get_content_width(table);
-	lv_table_set_column_width(table,0,time);
-	lv_table_set_column_width(table,1,width>time?width-time:time);
+static int log_viewer_row_find(uint64_t key,size_t*index,void*opaque){
+	log_viewer_ui*ui=opaque;
+	for(size_t i=0;i<ui->row_count;i++)if(log_viewer_row_key(i,opaque)==key){
+		if(index)*index=i;
+		return 0;
+	}
+	return -(errno=ENOENT);
 }
 
-static void log_viewer_table_resized(lv_event_t*event){
-	log_viewer_columns(lv_event_get_target(event));
+static lv_obj_t*log_viewer_row_create(lv_obj_t*parent,void*opaque){
+	(void)opaque;
+	return aux_m3_list_item(parent,NULL,"","");
+}
+
+static int log_viewer_row_bind(
+	lv_obj_t*row,size_t index,uint64_t key,uint64_t ticket,void*opaque
+){
+	log_viewer_ui*ui=opaque;
+	log_viewer_line*line;
+	if(index>=ui->row_count||log_viewer_row_key(index,opaque)!=key)return -(errno=EAGAIN);
+	line=&ui->model.lines[ui->rows[index]];
+	aux_m3_list_item_set_headline(row,line->time);
+	aux_m3_list_item_set_supporting(row,line->message);
+	if(lv_obj_get_child(row,0))lv_obj_set_style_text_color(
+		lv_obj_get_child(row,0),log_viewer_level_color(line->level),0);
+	(void)ticket;
+	return 0;
+}
+
+static void log_viewer_row_unbind(
+	lv_obj_t*row,size_t index,uint64_t key,uint64_t ticket,void*opaque
+){
+	(void)index,(void)key,(void)ticket,(void)opaque;
+	if(row){
+		aux_m3_list_item_set_headline(row,"");
+		aux_m3_list_item_set_supporting(row,NULL);
+	}
+}
+
+static void log_viewer_row_destroy(lv_obj_t*row,void*opaque){
+	(void)row,(void)opaque;
+}
+
+static aux_m3_recycler_model log_viewer_recycler_model(log_viewer_ui*ui){
+	return (aux_m3_recycler_model){
+		.count=ui->row_count,.epoch=ui->epoch?:1,.revision=ui->page?:1,
+		.min_height=aux_m3_dp(56),.estimate_height=aux_m3_dp(72),.max_height=aux_m3_dp(4096),
+		.gap=0,.layout_revision=1,.key_at=log_viewer_row_key,.find=log_viewer_row_find,
+		.create=log_viewer_row_create,.bind=log_viewer_row_bind,
+		.unbind=log_viewer_row_unbind,.destroy=log_viewer_row_destroy,.opaque=ui,
+	};
 }
 
 static void log_viewer_pager_update(log_viewer_ui*ui){
@@ -87,12 +124,11 @@ static int log_viewer_show(log_viewer_ui*ui){
 	}
 	ui->row_count=shown;
 	log_viewer_pager_update(ui);
-	if(!ui->table)return 0;
-	lv_table_set_row_count(ui->table,(uint32_t)shown);
-	for(size_t row=0;row<shown;row++){
-		const log_viewer_line*line=&model->lines[ui->rows[row]];
-		lv_table_set_cell_value(ui->table,(uint32_t)row,0,line->time);
-		lv_table_set_cell_value(ui->table,(uint32_t)row,1,line->message);
+	if(!ui->recycler)return 0;
+	ui->epoch++;
+	{
+		aux_m3_recycler_model recycler_model=log_viewer_recycler_model(ui);
+		if(aux_m3_recycler_set_model(ui->recycler,&recycler_model)<0)return -1;
 	}
 	snprintf(ui->summary,sizeof(ui->summary),_("%zu of %zu lines"),matching,model->count);
 	if(ui->status)lv_label_set_text(ui->status,ui->summary);
@@ -163,7 +199,7 @@ static void log_viewer_slider_changed(lv_event_t*event){
 
 static void log_viewer_end_clicked(lv_event_t*event){
 	log_viewer_ui*ui=lv_event_get_user_data(event);
-	if(ui->table)lv_obj_scroll_to_y(ui->table,LV_COORD_MAX,LV_ANIM_ON);
+	if(ui->recycler)(void)aux_m3_recycler_invalidate(ui->recycler);
 }
 
 static void log_viewer_chip_clicked(lv_event_t*event){
@@ -264,6 +300,8 @@ void log_viewer_ui_init(log_viewer_ui*ui,const char*path){
 
 void log_viewer_ui_destroy(log_viewer_ui*ui){
 	log_viewer_model_clear(&ui->model);
+	aux_m3_recycler_destroy(ui->recycler);
+	ui->recycler=NULL;
 	free(ui->rows);
 	ui->rows=NULL,ui->row_count=ui->row_capacity=0;
 }
@@ -305,21 +343,18 @@ void log_viewer_ui_build(lv_obj_t*screen,void*opaque){
 	aux_m3_text_set_variant(ui->status);
 	lv_obj_set_flex_grow(ui->status,1);
 	lv_obj_set_style_text_align(ui->status,LV_TEXT_ALIGN_RIGHT,0);
-	ui->table=lv_table_create(screen);
+	ui->table=lv_obj_create(screen);
+	lv_obj_remove_style_all(ui->table);
 	lv_obj_set_width(ui->table,LV_PCT(100));
 	lv_obj_set_flex_grow(ui->table,1);
-	lv_table_set_column_count(ui->table,2);
 	lv_obj_set_style_bg_color(ui->table,scheme->surface_container_lowest,0);
 	lv_obj_set_style_bg_opa(ui->table,LV_OPA_COVER,0);
-	lv_obj_set_style_border_width(ui->table,0,0);
-	lv_obj_set_style_radius(ui->table,0,0);
-	lv_obj_set_style_bg_opa(ui->table,LV_OPA_TRANSP,LV_PART_ITEMS);
-	lv_obj_set_style_border_width(ui->table,0,LV_PART_ITEMS);
-	lv_obj_set_style_pad_ver(ui->table,aux_m3_dp(2),LV_PART_ITEMS);
-	lv_obj_set_style_text_font(ui->table,aux_lv_font_mono_px(LOG_VIEWER_FONT_PX),LV_PART_ITEMS);
-	lv_obj_add_flag(ui->table,LV_OBJ_FLAG_SEND_DRAW_TASK_EVENTS);
-	lv_obj_add_event_cb(ui->table,log_viewer_table_draw,LV_EVENT_DRAW_TASK_ADDED,ui);
-	lv_obj_add_event_cb(ui->table,log_viewer_table_resized,LV_EVENT_SIZE_CHANGED,NULL);
+	lv_obj_set_style_pad_all(ui->table,0,0);
+	{
+		aux_m3_recycler_model recycler_model;
+		recycler_model=log_viewer_recycler_model(ui);
+		ui->recycler=aux_m3_recycler_create(ui->table,&recycler_model);
+	}
 	ui->pager=lv_obj_create(screen);
 	lv_obj_remove_style_all(ui->pager);
 	lv_obj_set_size(ui->pager,LV_PCT(100),LV_SIZE_CONTENT);
@@ -339,7 +374,6 @@ void log_viewer_ui_build(lv_obj_t*screen,void*opaque){
 	lv_obj_add_event_cb(ui->slider,log_viewer_slider_changed,LV_EVENT_VALUE_CHANGED,ui);
 	ui->page_label=aux_m3_text(ui->pager,AUX_M3_TEXT_LABEL,"0/0");
 	lv_obj_update_layout(screen);
-	log_viewer_columns(ui->table);
 	log_viewer_pager_update(ui);
 	log_viewer_ui_set_filter(ui,ui->filter);
 	(void)log_viewer_ui_reload(ui);

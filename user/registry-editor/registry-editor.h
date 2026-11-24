@@ -8,6 +8,7 @@
 #include<gui/lvgl-material.h>
 #include<gui/lvgl-dialog.h>
 #include<lvgl.h>
+#include<stdint.h>
 
 #define REGISTRY_PATH_MAX 1024U
 #define REGISTRY_NAME_MAX 256U
@@ -16,6 +17,7 @@ typedef struct registry_key_ref{
 	char*path;
 	char*name;
 	unsigned depth;
+	uint64_t key;
 }registry_key_ref;
 
 typedef struct registry_value_ref{
@@ -24,6 +26,7 @@ typedef struct registry_value_ref{
 	hive_value_h value;
 	char summary[192];
 	bool summary_loaded;
+	uint64_t key;
 }registry_value_ref;
 
 typedef enum registry_dialog_kind{
@@ -57,10 +60,10 @@ typedef struct registry_editor_app{
 	size_t selected_value;
 	lv_obj_t*screen;
 	lv_obj_t*tree;
-	lv_obj_t*selected_row;
 	lv_obj_t*value_list;
 	lv_obj_t*status_label;
-	aux_m3_vlist*value_vlist;
+	aux_m3_recycler*tree_recycler;
+	aux_m3_recycler*value_recycler;
 	aux_lv_dialog*dialog;
 	void*dialog_context;
 	lv_obj_t*input;
@@ -73,6 +76,8 @@ typedef struct registry_editor_app{
 	registry_number_base edit_base_value;
 	bool pending;
 	bool lists_pending;
+	uint64_t epoch;
+	uint64_t revision;
 }registry_editor_app;
 
 extern int registry_editor_init(registry_editor_app*app,const char*path);

@@ -76,7 +76,10 @@ int log_viewer_model_set(log_viewer_model*model,char*text,size_t length){
 		if(end)*end=0;
 		/* The kernel's log ends its lines with CR LF, and LVGL breaks a line at CR. */
 		if(stop>start&&text[stop-1]=='\r')text[stop-1]=0;
-		if(line>=first)model->lines[model->count++]=log_viewer_parse_line(text+start);
+		if(line>=first){
+			model->lines[model->count]=log_viewer_parse_line(text+start);
+			model->lines[model->count++].sequence=line+1U;
+		}
 		start=stop+1;
 	}
 	return 0;

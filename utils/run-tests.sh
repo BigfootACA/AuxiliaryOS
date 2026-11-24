@@ -252,6 +252,7 @@ VALID_GROUPS="$VALID_GROUPS jobsched"
 VALID_GROUPS="$VALID_GROUPS resqual"
 VALID_GROUPS="$VALID_GROUPS fastboot"
 VALID_GROUPS="$VALID_GROUPS ff-car"
+VALID_GROUPS="$VALID_GROUPS recycler file-manager log-viewer"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4 uas"
 VALID_GROUPS="$VALID_GROUPS storage usb"
@@ -425,6 +426,7 @@ case_groups(){
 		bootlogo-handoff|bootlogo)printf '%s\n' bootlogo;;
 		hive-parsing|hive)printf '%s\n' hive;;
 		registry-editor|registry)printf '%s\n' registry;;
+		gui-lvgl|registry-editor|file-manager|log-viewer)printf '%s\n' recycler;;
 		window-manager|window)printf '%s\n' window;;
 		window-seat-ime)printf '%s\n' window;;
 		window-latency)printf '%s\n' timer-latency;;
@@ -787,7 +789,8 @@ group_runs_case(){
 		arm64-register-smp1|arm64-register-smp4|arm64-register-no-pmu)group_matches_case arm64-register;;
 		nomap-smp1|nomap-smp4)group_matches_case nomap;;
 		kexec-unusable-smp1|kexec-unusable-marker|kexec-unusable-badcrc)group_matches_case kexec-unusable;;
-		gui-lvgl|gui-window-client|gui-accessibility|ff-focus-buttons|gui-gfx2d|gui-xml|gui-rotation|gui-cutout|ff-tablet-policy)group_matches_case gui;;
+		gui-lvgl|registry-editor|file-manager|log-viewer)group_matches_case recycler; return;;
+		gui-window-client|gui-accessibility|ff-focus-buttons|gui-gfx2d|gui-xml|gui-rotation|gui-cutout|ff-tablet-policy)group_matches_case gui;;
 		activity-widgets-portal|activity-widgets-portal-operator|activity-widgets-core|activity-widgets-gui|activity-widgets-activation)group_matches_case activity-widgets;;
 		fork-stress)group_matches_case fork;;
 		gunyah-rpc-smp4|gunyah-backend-smp4)group_matches_case gunyah;;
@@ -5970,6 +5973,18 @@ run_case "registry-editor" 1 yes \
 expect_in "registry-editor" "$LOGDIR/registry-editor.log" \
 	'registry-editor selftest: all checks passed' \
 	'the registry editor tree, actions and dialogs work'
+
+run_case "file-manager" 1 yes \
+	"loglevel=6 rdinit=/bin/file-manager-selftest poweroff_after_test"
+expect_in "file-manager" "$LOGDIR/file-manager.log" \
+	'File manager selftest: all checks passed' \
+	'the file manager model, operations and recycled list pass'
+
+run_case "log-viewer" 1 yes \
+	"loglevel=6 rdinit=/bin/log-viewer-selftest poweroff_after_test"
+expect_in "log-viewer" "$LOGDIR/log-viewer.log" \
+	'log-viewer selftest: all checks passed' \
+	'the log viewer parser, filters, pager and recycled rows pass'
 
 run_case "window-manager" 1 yes \
 	"loglevel=6 rdinit=/bin/window-manager-selftest poweroff_after_test"
