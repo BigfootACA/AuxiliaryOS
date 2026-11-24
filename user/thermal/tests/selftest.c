@@ -142,6 +142,119 @@ static bool read_notification_state(int bus,const char*path,bool*pending,
 	return found||(!state_pending&&!state_reconcile_all);
 }
 
+static bool read_notification_level(int bus,const char*path,uint32_t*level,
+	bool*found){
+	ipcbus_result result={0};
+	ipcbus_view zones;
+	bool matched=false;
+	if(ipcbus_read_property(bus,path,"NotificationState",&result))return false;
+	if(ipcbus_view_type(result.value)!=IPCBUS_TYPE_MAP){
+		ipcbus_result_release(bus,&result);
+		return false;
+	}
+	zones=ipcbus_view_get(result.value,"zones");
+	if(ipcbus_view_type(zones)!=IPCBUS_TYPE_ARRAY){
+		ipcbus_result_release(bus,&result);
+		return false;
+	}
+	for(size_t index=0;index<ipcbus_view_count(zones);index++){
+		ipcbus_view value=ipcbus_view_at(zones,index);
+		const char*row_path=ipcbus_view_string(
+			ipcbus_view_get(value,"path"),NULL);
+		int64_t row_level;
+		if(!row_path||strcmp(row_path,TEST_ZONE_PATH)||
+		   !ipcbus_view_int(ipcbus_view_get(value,"level"),&row_level)||
+		   row_level<THERMAL_LEVEL_NONE||row_level>THERMAL_LEVEL_CRITICAL)
+			continue;
+		*level=(uint32_t)row_level;
+		matched=true;
+		break;
+	}
+	ipcbus_result_release(bus,&result);
+	*found=matched;
+	return true;
+}
+
+static void abandon_service(thermal_service*service){
+	service->notification_state=-1;
+	(void)thermal_service_close(service);
+}
+
+enum notification_state_fixture{
+	STATE_BAD_MISSING_FIELD,
+	STATE_BAD_TYPE,
+	STATE_BAD_DUPLICATE,
+	STATE_BAD_OVERSIZE,
+	STATE_BAD_PATH,
+	STATE_BAD_CORRUPT,
+	STATE_BAD_SEMANTIC,
+	STATE_VALID_MAP,
+	STATE_LEGACY_ARRAY,
+};
+
+static void write_state_row(ipcbus_writer*writer,const char*path,
+	uint32_t level,bool pending){
+	ipcbus_write_map_begin(writer);
+	ipcbus_write_key(writer,"path");ipcbus_write_string(writer,path);
+	ipcbus_write_key(writer,"level");ipcbus_write_int(writer,level);
+	ipcbus_write_key(writer,"pending");ipcbus_write_bool(writer,pending);
+	ipcbus_write_map_end(writer);
+}
+
+static int write_notification_state_fixture(int property,unsigned fixture){
+	ipcbus_writer writer;
+	char path[THERMAL_PATH_MAX];
+	bool pending_value;
+	int result;
+	ipcbus_writer_init(&writer,NULL,0);
+	pending_value=fixture!=STATE_BAD_SEMANTIC;
+	if(fixture==STATE_BAD_CORRUPT){
+		ipcbus_write_int(&writer,7);
+	}else if(fixture==STATE_LEGACY_ARRAY){
+		ipcbus_write_array_begin(&writer);
+		write_state_row(&writer,TEST_ZONE_PATH,THERMAL_LEVEL_THROTTLED,true);
+		ipcbus_write_array_end(&writer);
+	}else{
+		ipcbus_write_map_begin(&writer);
+		if(fixture!=STATE_BAD_MISSING_FIELD){
+			ipcbus_write_key(&writer,"version");ipcbus_write_int(&writer,1);
+		}
+		ipcbus_write_key(&writer,"pending");
+		if(fixture==STATE_BAD_TYPE)ipcbus_write_int(&writer,1);
+		else ipcbus_write_bool(&writer,pending_value);
+			ipcbus_write_key(&writer,"reconcile_all");
+			ipcbus_write_bool(&writer,fixture==STATE_BAD_SEMANTIC);
+		if(fixture!=STATE_BAD_MISSING_FIELD)
+			ipcbus_write_key(&writer,"retry_delay_ms");
+		if(fixture!=STATE_BAD_MISSING_FIELD)ipcbus_write_int(&writer,
+			fixture==STATE_VALID_MAP?30000:0);
+		ipcbus_write_key(&writer,"zones");
+		ipcbus_write_array_begin(&writer);
+		if(fixture==STATE_BAD_DUPLICATE){
+			write_state_row(&writer,TEST_ZONE_PATH,THERMAL_LEVEL_THROTTLED,true);
+			write_state_row(&writer,TEST_ZONE_PATH,THERMAL_LEVEL_CRITICAL,true);
+		}else if(fixture==STATE_BAD_OVERSIZE){
+			for(size_t index=0;index<=THERMAL_STATUS_MAX;index++){
+				snprintf(path,sizeof(path),TEST_SOURCE "/zone/test-owner/zone%zu",
+					index);
+				write_state_row(&writer,path,THERMAL_LEVEL_NONE,false);
+			}
+		}else if(fixture==STATE_BAD_PATH){
+			write_state_row(&writer,"/not/thermal/zone",THERMAL_LEVEL_NONE,false);
+		}else{
+			write_state_row(&writer,TEST_ZONE_PATH,THERMAL_LEVEL_THROTTLED,true);
+		}
+		ipcbus_write_array_end(&writer);
+		if(fixture==STATE_BAD_MISSING_FIELD){
+			ipcbus_write_key(&writer,"legacy");ipcbus_write_bool(&writer,false);
+		}
+		ipcbus_write_map_end(&writer);
+	}
+	result=ipcbus_property_set_writer(property,&writer);
+	ipcbus_writer_fini(&writer);
+	return result;
+}
+
 static int create_property(int bus,const char*path,const char*name,
 	const char*key,const char*text){
 	ipcbus_writer writer;
@@ -350,6 +463,12 @@ static int inject_hangup(thermal_service*service){
 	return 0;
 }
 
+static int inject_hangup_path(thermal_service*service,const char*path){
+	ipcbus_message message={.type=IPCBUS_MSG_HANGUP,.path=path};
+	thermal_service_kernel_event(service,&message);
+	return 0;
+}
+
 static int source_inject_path(thermal_test_source*source,thermal_service*service,
 	const char*path,const char*zone_name,const char*trip_type,
 	unsigned trip_index,int64_t temperature,uint64_t sequence){
@@ -550,6 +669,226 @@ close_event_source:
 	if(handle>=0)ipcbus_close(handle);
 	if(service.active)check(thermal_service_close(&service)==0,
 		"the global notification-state service closes");
+	if(client>=0)ipcbus_destroy(client);
+	source_close(&source);
+}
+
+static void test_notification_state_schema(void){
+	thermal_test_source source={.bus=-1,.info=-1,.temperature=-1,.trips=-1};
+	static const char*const types[]={"passive"};
+	static const int64_t temperatures[]={95000};
+	static const unsigned bad_fixtures[]={STATE_BAD_MISSING_FIELD,
+		STATE_BAD_TYPE,STATE_BAD_DUPLICATE,STATE_BAD_OVERSIZE,
+		STATE_BAD_PATH,STATE_BAD_CORRUPT,STATE_BAD_SEMANTIC};
+	if(source_open(&source,85000,types,temperatures,(const bool[]){false},1)){
+		check(false,"the notification-state schema source opens");
+		return;
+	}
+	for(size_t index=0;index<sizeof(bad_fixtures)/sizeof(bad_fixtures[0]);index++){
+		thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1,
+			.notification_state=-1,.active=true};
+		unsigned test_id=30+(unsigned)index;
+		check(open_service_path(&service,test_id)==0,
+			"the schema fixture service opens before corruption");
+		if(!service.active)continue;
+		check(write_notification_state_fixture(service.notification_state,
+			bad_fixtures[index])==0,
+			"the schema fixture writes corrupted persistent state");
+		abandon_service(&service);
+		service=(thermal_service){.bus=-1,.events=-1,.changed=-1,.status=-1,
+			.notification_state=-1,.active=true};
+		check(open_service_path(&service,test_id)<0,
+			"the strict decoder rejects malformed persistent state");
+		if(service.active)thermal_service_close(&service);
+	}
+	{
+		thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1,
+			.notification_state=-1,.active=true};
+		bool found=false;
+		uint32_t level=THERMAL_LEVEL_NONE;
+		check(write_temperature(source.temperature,95000)==0&&
+			write_trips(source.trips,types,temperatures,(const bool[]){true},1)==0,
+			"the legacy state source enters throttled severity");
+		check(open_service_path(&service,40)==0,
+			"the legacy state service opens");
+		if(service.active){
+			check(write_notification_state_fixture(service.notification_state,
+				STATE_LEGACY_ARRAY)==0,"the legacy array state writes");
+			abandon_service(&service);
+			service=(thermal_service){.bus=-1,.events=-1,.changed=-1,
+				.status=-1,.notification_state=-1,.active=true};
+			check(open_service_path(&service,40)==0,
+				"the legacy array state is accepted without mixed fields");
+			if(service.active){
+				check(read_notification_level(service.bus,test_path,&level,
+					&found)&&found&&level==THERMAL_LEVEL_THROTTLED,
+					"the legacy array state restores its zone level");
+				thermal_service_close(&service);
+			}
+		}
+		check(write_temperature(source.temperature,85000)==0&&
+			write_trips(source.trips,types,temperatures,(const bool[]){false},1)==0,
+			"the legacy state source returns to baseline");
+	}
+	{
+		thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1,
+			.notification_state=-1,.active=true};
+		check(open_service_path(&service,41)==0,
+			"the retry-delay state service opens");
+		if(service.active){
+			check(write_notification_state_fixture(service.notification_state,
+				STATE_VALID_MAP)==0,"the retry-delay state writes");
+			abandon_service(&service);
+			service=(thermal_service){.bus=-1,.events=-1,.changed=-1,
+				.status=-1,.notification_state=-1,.active=true};
+			check(open_service_path(&service,41)==0,
+				"the retry-delay state reopens");
+			if(service.active){
+				check(service.notification_pending&&
+					service.notification_retry_delay_ms==30000,
+					"restart preserves the bounded retry backoff");
+				thermal_service_close(&service);
+			}
+		}
+	}
+	source_close(&source);
+}
+
+static void test_notification_mutation_persistence(void){
+	thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1,
+		.notification_state=-1,.active=true};
+	thermal_test_source source={.bus=-1,.info=-1,.temperature=-1,.trips=-1};
+	thermal_test_event event={.service=&service};
+	static const char*const types[]={"passive"};
+	static const int64_t temperatures[]={95000};
+	int client=-1,handle=-1;
+	uint32_t level=THERMAL_LEVEL_CRITICAL;
+	bool found=false;
+	client=ipcbus_create();
+	check(client>=0,"the mutation persistence App opens");
+	event.client=client;
+	if(client<0)goto close_mutation;
+	if(source_open(&source,85000,types,temperatures,(const bool[]){false},1)||
+	   open_service_path(&service,42)){
+		check(false,"the falling mutation source and service open");
+		goto close_mutation;
+	}
+	handle=thermal_client_subscribe(client,test_path,test_event,&event);
+	check(handle>=0,"the mutation persistence App subscribes");
+	if(handle<0)goto close_mutation;
+	check(ipcbus_poll(client,100)==1,
+		"the mutation persistence subscription is observed");
+	check(write_temperature(source.temperature,95000)==0&&
+		write_trips(source.trips,types,temperatures,(const bool[]){true},1)==0&&
+		source_inject(&source,&service,"passive",0,95000,42)==0,
+		"the mutation persistence source rises");
+	wait_for_changed(&event,1);
+	check(event.count==1&&event.level==THERMAL_LEVEL_THROTTLED,
+		"the initial mutation persistence Changed arrives");
+	check(write_temperature(source.temperature,85000)==0&&
+		write_trips(source.trips,types,temperatures,(const bool[]){false},1)==0&&
+		inject_event_direct(&service,TEST_ZONE_PATH,"event-zone","passive",
+			0,85000,43,"falling")==0,
+		"the falling event lowers the in-memory baseline");
+	check(read_notification_level(service.bus,test_path,&level,&found)&&found&&
+		level==THERMAL_LEVEL_NONE,
+		"the falling baseline is persisted before final cleanup");
+	check(write_temperature_error(source.temperature,9)==0,
+		"the falling source becomes unavailable before the crash simulation");
+	if(handle>=0){ipcbus_close(handle);handle=-1;}
+	abandon_service(&service);
+	service=(thermal_service){.bus=-1,.events=-1,.changed=-1,.status=-1,
+		.notification_state=-1,.active=true};
+	check(open_service_path(&service,42)==0,
+		"the falling mutation service reopens after crash-like abort");
+	if(service.active){
+		event.count=0;
+		handle=thermal_client_subscribe(client,test_path,test_event,&event);
+		check(handle>=0,"the recovered mutation persistence App subscribes");
+		if(handle>=0)check(ipcbus_poll(client,100)==1,
+			"the recovered mutation subscription is observed");
+		check(write_trips(source.trips,types,temperatures,(const bool[]){true},1)==0&&
+			write_temperature(source.temperature,95000)==0&&
+			source_inject(&source,&service,"passive",0,95000,44)==0,
+			"the recovered falling source rises again");
+		wait_for_changed(&event,1);
+		check(event.count==1,
+			"the recovered falling baseline emits exactly one Changed");
+	}
+close_mutation:
+	if(handle>=0)ipcbus_close(handle);
+	if(service.active)thermal_service_close(&service);
+	if(client>=0)ipcbus_destroy(client);
+	source_close(&source);
+}
+
+static void test_hangup_removal_persistence(void){
+	thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1,
+		.notification_state=-1,.active=true};
+	thermal_test_source source={.bus=-1,.info=-1,.temperature=-1,.trips=-1};
+	thermal_test_event event={.service=&service};
+	static const char*const types[]={"passive"};
+	static const int64_t temperatures[]={95000};
+	int client=-1,handle=-1,saved_status;
+	uint32_t level=THERMAL_LEVEL_NONE;
+	bool found=false;
+	client=ipcbus_create();
+	check(client>=0,"the HANGUP removal App opens");
+	event.client=client;
+	if(client<0)goto close_hangup;
+	if(source_open(&source,85000,types,temperatures,(const bool[]){false},1)||
+	   open_service_path(&service,43)){
+		check(false,"the HANGUP removal source and service open");
+		goto close_hangup;
+	}
+	handle=thermal_client_subscribe(client,test_path,test_event,&event);
+	check(handle>=0,"the HANGUP removal App subscribes");
+	if(handle<0)goto close_hangup;
+	if(handle>=0)check(ipcbus_poll(client,100)==1,
+		"the HANGUP removal subscription is observed");
+	check(write_temperature(source.temperature,95000)==0&&
+		write_trips(source.trips,types,temperatures,(const bool[]){true},1)==0&&
+		source_inject(&source,&service,"passive",0,95000,45)==0,
+		"the HANGUP removal source rises");
+	wait_for_changed(&event,1);
+	check(event.count==1,"the HANGUP removal baseline is established");
+	check(ipcbus_destroy(source.bus)==0,
+		"the HANGUP provider disappears");
+	source.bus=source.info=source.temperature=source.trips=-1;
+	saved_status=service.status;
+	service.status=-1;
+		check(inject_hangup_path(&service,TEST_ZONE_PATH)==0&&
+			service.notification_pending,
+		"HANGUP records a retry while final Status publish fails");
+	check(read_notification_level(service.bus,test_path,&level,&found)&&!found,
+		"HANGUP removes the zone state before the failed final save");
+	service.status=saved_status;
+	if(handle>=0){ipcbus_close(handle);handle=-1;}
+	abandon_service(&service);
+	service=(thermal_service){.bus=-1,.events=-1,.changed=-1,.status=-1,
+		.notification_state=-1,.active=true};
+	check(open_service_path(&service,43)==0,
+		"the HANGUP removal service reopens after crash-like abort");
+	if(service.active){
+		check(source_open_named(&source,TEST_ZONE_PATH,"event-zone",95000,
+			types,temperatures,(const bool[]){true},1)==0,
+			"the HANGUP provider re-registers");
+		event.count=0;
+		handle=thermal_client_subscribe(client,test_path,test_event,&event);
+		check(handle>=0,"the re-registered App subscribes");
+		if(handle>=0)check(ipcbus_poll(client,100)==1,
+			"the re-registered subscription is observed");
+		check(write_temperature(source.temperature,95000)==0&&
+			write_trips(source.trips,types,temperatures,(const bool[]){true},1)==0&&
+			source_inject(&source,&service,"passive",0,95000,46)==0,
+			"the re-registered provider rises at the old severity");
+		wait_for_changed(&event,1);
+		check(event.count==1,
+			"the removed zone baseline does not suppress the new Changed");
+	}
+close_hangup:
+	if(handle>=0)ipcbus_close(handle);
+	if(service.active)thermal_service_close(&service);
 	if(client>=0)ipcbus_destroy(client);
 	source_close(&source);
 }
@@ -1676,6 +2015,9 @@ int main(int argc,char**argv){
 	test_service_close_partial();
 	test_notification_state_immediate_save();
 	test_restart_global_notification_state();
+	test_notification_state_schema();
+	test_notification_mutation_persistence();
+	test_hangup_removal_persistence();
 	test_service();
 	test_event_ordering();
 	test_batched_dts_events();
