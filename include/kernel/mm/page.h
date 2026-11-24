@@ -161,6 +161,12 @@ struct mm_page_watermarks{
 	size_t high;
 };
 #define HAVE_mm_page_watermarks
+
+typedef struct mm_page_pressure_snapshot{
+	size_t free_pages;
+	struct mm_page_watermarks watermarks;
+	uint64_t generation;
+}mm_page_pressure_snapshot;
 #endif
 
 #if defined(HAVE_page)&&defined(HAVE_size_t)&&defined(HAVE_uintn_t)
@@ -227,6 +233,8 @@ extern size_t mm_page_total_count(void);
 #if defined(HAVE_mm_page_watermarks)
 // current min/low/high free-page reserves
 extern void mm_page_watermarks_get(struct mm_page_watermarks*out);
+// free pages and watermarks from one page-lock snapshot
+extern void mm_page_pressure_snapshot_get(mm_page_pressure_snapshot*out);
 
 // test whether a synthetic free count satisfies one watermark and order
 extern bool mm_page_watermark_ok(

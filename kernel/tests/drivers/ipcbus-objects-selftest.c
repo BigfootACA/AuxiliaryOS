@@ -31,7 +31,11 @@
 #include<linux/loop.h>
 #include<install/block-target.h>
 #include<kernel/mm/shmem.h>
+#include<kernel/mm/lmk.h>
 #include<kernel/mm/vma.h>
+#ifdef CONFIG_SELFTEST
+extern unsigned system_app_reclaim_test_refreshes(void);
+#endif
 #include<kernel/ns/capable.h>
 #include<kernel/ns/nsproxy.h>
 #include<kernel/ns/pid.h>
@@ -1893,6 +1897,123 @@ static void system_memory_object_tests(void){
 	system_memory_get(&memory);
 	check(memory.total_bytes==live.total_bytes&&memory.sample_ns!=sample.sample_ns,
 		"memory accounting resumes live sampling after the fixture");
+}
+
+static int recv_reclaim_event(ipcbus_kconn*conn,int64_t*sequence,
+	char*kind,size_t kind_size,int timeout_ms){
+	struct ipcbus_recv_ent ent;
+	size_t count;
+	ipcbus_view view;
+	const char*name;
+	int r;
+	if(!conn||!sequence||!kind||!kind_size)return EINVAL;
+	r=ipcbus_kconn_recv(conn,NULL,0,&ent,1,timeout_ms,&count);
+	if(r)return r;
+	if(!count)return EAGAIN;
+	if(ent.type!=IPCBUS_MSG_EVENT){r=EPROTO;goto out;}
+	view=ipcbus_kconn_value(conn,&ent);
+	name=ipcbus_view_string(ipcbus_view_get(view,"kind"),NULL);
+	if(!name||!ipcbus_view_int(ipcbus_view_get(view,"seq"),sequence))r=EINVAL;
+	else if(strlcpy(kind,name,kind_size)>=kind_size)r=ERANGE;
+	else r=0;
+out:
+	if(ent.off!=IPCBUS_OFF_NONE)
+		(void)ipcbus_kconn_recv(conn,&ent.handle,1,NULL,0,0,&count);
+	return r;
+}
+
+static void system_app_reclaim_listener_tests(void){
+#ifdef CONFIG_MM_SELFTEST
+	const uint32_t flags=MM_ALLOC_RECLAIM|MM_ALLOC_OOM;
+	ipcbus_kconn*property_conn=NULL,*event_conn=NULL;
+	ipcbus_ksub*property_sub=NULL,*event_sub=NULL;
+	ipcbus_view view;
+	int64_t sequence=0;
+	int64_t event_sequence=0;
+	char kind[16]={0};
+	mm_lmk_status status;
+
+	mm_lmk_test_begin();
+	mm_lmk_test_set_publishers(true);
+	unsigned refreshes=system_app_reclaim_test_refreshes();
+	mm_lmk_test_post_reclaim(0,flags,true,7,8,10,0);
+	mm_lmk_test_run(7,8,10,100);
+	mm_lmk_test_drain_publish();
+	mm_lmk_status_get(&status);
+	check(status.low&&status.sequence==1&&
+		system_app_reclaim_test_refreshes()==refreshes,
+		"an unwatched AppReclaim transition skips the property refresh");
+	check(!ipcbus_kconn_create(0,&property_conn)&&
+		!ipcbus_kconn_watch(property_conn,"/kernel/system","AppReclaim",1,
+			&property_sub)&&
+		!ipcbus_kconn_create(0,&event_conn)&&
+		!ipcbus_kconn_subscribe(event_conn,"/kernel/system","AppReclaimEvents",
+			2,&event_sub),
+		"subscribe to AppReclaim state and events");
+	if(property_conn)drain(property_conn);
+	if(event_conn)drain(event_conn);
+	check(!system_property("AppReclaim",&view)&&
+		!strcmp(ipcbus_view_string(ipcbus_view_get(view,"level"),NULL),"low")&&
+		ipcbus_view_int(ipcbus_view_get(view,"seq"),&sequence)&&sequence==1,
+		"a new listener can resynchronize the current low sequence");
+
+	unsigned listener_refreshes=system_app_reclaim_test_refreshes();
+	mm_lmk_test_post_reclaim(0,flags,true,10,8,10,200);
+	mm_lmk_test_drain_publish();
+	if(property_conn)drain(property_conn);
+	check(!system_property("AppReclaim",&view)&&
+		!strcmp(ipcbus_view_string(ipcbus_view_get(view,"level"),NULL),"normal")&&
+		ipcbus_view_int(ipcbus_view_get(view,"seq"),&sequence)&&sequence==2&&
+		system_app_reclaim_test_refreshes()==listener_refreshes+1&&
+		event_conn&&!recv_reclaim_event(event_conn,&event_sequence,kind,sizeof(kind),0)&&
+		event_sequence==2&&!strcmp(kind,"normal"),
+		"a subscribed event carries the property sequence and transition");
+	if(event_conn)ipcbus_kconn_destroy(event_conn),event_conn=NULL,event_sub=NULL;
+	if(property_conn)ipcbus_kconn_destroy(property_conn),property_conn=NULL,property_sub=NULL;
+
+	mm_lmk_test_post_reclaim(0,flags,true,7,8,10,300);
+	mm_lmk_test_run(7,8,10,400);
+	mm_lmk_test_drain_publish();
+	check(!system_property("AppReclaim",&view)&&
+		!strcmp(ipcbus_view_string(ipcbus_view_get(view,"level"),NULL),"low")&&
+		ipcbus_view_int(ipcbus_view_get(view,"seq"),&sequence)&&sequence==3,
+		"low state remains current after the last listener leaves");
+	check(!ipcbus_kconn_create(0,&property_conn)&&
+		!ipcbus_kconn_watch(property_conn,"/kernel/system","AppReclaim",3,
+			&property_sub)&&!ipcbus_kconn_create(0,&event_conn)&&
+		!ipcbus_kconn_subscribe(event_conn,"/kernel/system","AppReclaimEvents",
+			4,&event_sub),
+		"rejoin after a listener-free state transition");
+	if(property_conn)drain(property_conn);
+	if(event_conn)drain(event_conn);
+	check(!system_property("AppReclaim",&view)&&
+		ipcbus_view_int(ipcbus_view_get(view,"seq"),&sequence)&&sequence==3&&
+		!strcmp(ipcbus_view_string(ipcbus_view_get(view,"level"),NULL),"low")&&
+		(!event_conn||recv_reclaim_event(event_conn,&sequence,kind,sizeof(kind),0)==EAGAIN),
+		"property and sequence resync does not require a replayed event");
+	if(event_conn)ipcbus_kconn_destroy(event_conn),event_conn=NULL,event_sub=NULL;
+	if(property_conn)ipcbus_kconn_destroy(property_conn),property_conn=NULL,property_sub=NULL;
+
+	mm_lmk_test_post_reclaim(0,flags,true,10,8,10,500);
+	mm_lmk_test_drain_publish();
+	check(!system_property("AppReclaim",&view)&&
+		!strcmp(ipcbus_view_string(ipcbus_view_get(view,"level"),NULL),"normal")&&
+		ipcbus_view_int(ipcbus_view_get(view,"seq"),&sequence)&&sequence==4,
+		"normal state remains current without listeners");
+	check(!ipcbus_kconn_create(0,&property_conn)&&
+		!ipcbus_kconn_watch(property_conn,"/kernel/system","AppReclaim",5,
+			&property_sub),
+		"property-only rejoin reads the current sequence");
+	if(property_conn)drain(property_conn);
+	check(!system_property("AppReclaim",&view)&&
+		!strcmp(ipcbus_view_string(ipcbus_view_get(view,"level"),NULL),"normal")&&
+		ipcbus_view_int(ipcbus_view_get(view,"seq"),&sequence)&&sequence==4,
+		"a property-only listener reads the latest normal sequence");
+	if(property_conn)ipcbus_kconn_destroy(property_conn);
+	mm_lmk_test_finish();
+#else
+	check(true,"LMK listener fixture requires MM selftests");
+#endif
 }
 
 static void system_object_tests(void){
@@ -3955,6 +4076,7 @@ static int ipcbus_device_selftest(void){
 	event_object_tests();
 	block_object_tests();
 	system_proc_formatter_tests();
+	system_app_reclaim_listener_tests();
 	system_object_tests();
 	boot_object_tests();
 	mount_object_tests();

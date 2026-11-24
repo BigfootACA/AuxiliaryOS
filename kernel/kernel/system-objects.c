@@ -518,15 +518,28 @@ static const kobject_bus_desc system_desc={
 	.methods=system_methods,.nmethods=ARRAY_SIZE(system_methods),
 };
 
+#ifdef CONFIG_SELFTEST
+static unsigned system_app_reclaim_property_refreshes;
+
+unsigned system_app_reclaim_test_refreshes(void){
+	return __atomic_load_n(&system_app_reclaim_property_refreshes,__ATOMIC_RELAXED);
+}
+#endif
+
 static void system_app_reclaim_state_notify(const mm_lmk_status*status){
 	(void)status;
-	if(system_bus&&kobject_bus_listening(system_bus,SYS_PROP_APP_RECLAIM))
+	if(system_bus&&kobject_bus_listening(system_bus,SYS_PROP_APP_RECLAIM)){
+	#ifdef CONFIG_SELFTEST
+		__atomic_add_fetch(&system_app_reclaim_property_refreshes,1,__ATOMIC_RELAXED);
+	#endif
 		(void)kobject_bus_update(system_bus,SYS_PROP_APP_RECLAIM);
+	}
 }
 
 static void system_app_reclaim_event_notify(
 	const mm_lmk_status*status,const char*kind
 ){
+	/* Events are hints; subscribers read AppReclaim and compare its seq. */
 	ipcbus_writer w;
 	const void*data;
 	size_t length;

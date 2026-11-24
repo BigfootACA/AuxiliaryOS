@@ -26,14 +26,35 @@ extern void mm_lmk_bind_publishers(
 );
 
 #ifdef CONFIG_MM_SELFTEST
+typedef void(*mm_lmk_test_publish_fn)(
+	const mm_lmk_status*status,const char*kind
+);
+
 extern void mm_lmk_test_begin(void);
 extern void mm_lmk_test_finish(void);
+extern void mm_lmk_test_set_publish_hook(mm_lmk_test_publish_fn hook);
+extern void mm_lmk_test_set_publishers(bool enabled);
+extern void mm_lmk_test_drain_publish(void);
+extern bool mm_lmk_test_publish_during_reclaim(void);
 extern void mm_lmk_test_post_reclaim(
 	unsigned order,uint32_t alloc_flags,bool unrestricted,
 	size_t free_pages,size_t low_pages,size_t high_pages,uint64_t now_ms
 );
+extern void mm_lmk_test_post_reclaim_ordered(
+	unsigned order,uint32_t alloc_flags,bool unrestricted,
+	size_t free_pages,size_t low_pages,size_t high_pages,
+	uint64_t now_ms,uint64_t observation
+);
 extern void mm_lmk_test_run(
 	size_t free_pages,size_t low_pages,size_t high_pages,uint64_t now_ms
+);
+extern void mm_lmk_test_run_ordered(
+	size_t free_pages,size_t low_pages,size_t high_pages,
+	uint64_t now_ms,uint64_t observation
+);
+extern void mm_lmk_test_interleave(
+	size_t old_free,size_t old_low,size_t old_high,uint64_t old_observation,
+	size_t new_free,size_t new_low,size_t new_high,uint64_t new_observation
 );
 #endif
 

@@ -74,6 +74,7 @@ uintn_t compact_start_pfn=0,compact_end_pfn=0;
  * physical range is added because firmware may describe several banks.
  */
 struct mm_page_watermarks page_watermarks={0};
+static uint64_t page_pressure_generation;
 static uint64_t min_free_pages=0;
 
 REGISTER_EARLY_CMDLINE(min_free_pages){
@@ -205,6 +206,7 @@ size_t mm_page_total_count(void){
 
 void update_watermarks_locked(void){
 	size_t min;
+	page_pressure_generation++;
 	if(unlikely(total_pages_count==0)){
 		memzero(&page_watermarks,sizeof(page_watermarks));
 		return;
@@ -236,6 +238,16 @@ void mm_page_watermarks_get(struct mm_page_watermarks*out){
 	if(unlikely(!out))return;
 	flags=spinlock_lock_irqsave(&page_lock);
 	*out=page_watermarks;
+	spinlock_unlock_irqrestore(&page_lock,flags);
+}
+
+void mm_page_pressure_snapshot_get(mm_page_pressure_snapshot*out){
+	uintn_t flags;
+	if(unlikely(!out))return;
+	flags=spinlock_lock_irqsave(&page_lock);
+	out->free_pages=free_pages_count;
+	out->watermarks=page_watermarks;
+	out->generation=page_pressure_generation;
 	spinlock_unlock_irqrestore(&page_lock,flags);
 }
 
