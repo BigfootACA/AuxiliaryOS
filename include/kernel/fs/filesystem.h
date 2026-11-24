@@ -543,7 +543,6 @@ struct file{
 	bool positional_io;
 	/* Credential captured when this open file description was created. */
 	perm_cred*open_cred;
-	bool open_cred_inherited;
 	/* Opened through a read-only filesystem URL view. */
 	bool url_view;
 	/* Object-independent notification after refcnt is decremented. */
@@ -677,8 +676,6 @@ extern void file_fd_unref(file*f);
 extern bool file_fd_last(file*f);
 extern file*file_new(void);
 extern void file_set_mount(file *fo, struct mount_entry *mount);
-extern void file_capture_open_cred(file*fo);
-extern void file_inherit_open_cred(file*fo,const file*parent);
 extern void file_get_open_cred(const file*fo,perm_cred*cred);
 /* A directory alias for a bind mount, rooted at parent/name. */
 extern file*file_new_alias(file*source,file*parent,const char*name);

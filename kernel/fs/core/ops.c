@@ -485,7 +485,6 @@ int file_create(file*parent,file**out,const char*name,file_flag flag,mode_t mode
 		(void)file_remove_created(fo,drv);
 		file_unref(fo);return r;
 	}
-	file_inherit_open_cred(fo,parent);
 	fo->flags=flag&FILE_ACCESS;
 	if((r=file_write_access_track(fo))){
 		(void)file_remove_created(fo,drv);

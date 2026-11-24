@@ -18,19 +18,6 @@ static uint64_t next_file_ino=1;
 /* Implemented by the epoll core; removing a watch can drop file references. */
 extern void epoll_release_file(file*f);
 
-void file_capture_open_cred(file*fo){
-	if(!fo)return;
-	if(fo->open_cred)perm_cred_current(fo->open_cred);
-	fo->open_cred_inherited=false;
-}
-
-void file_inherit_open_cred(file*fo,const file*parent){
-	if(!fo)return;
-	if(parent&&parent->open_cred&&fo->open_cred)
-		*fo->open_cred=*parent->open_cred,fo->open_cred_inherited=true;
-	else file_capture_open_cred(fo);
-}
-
 void file_get_open_cred(const file*fo,perm_cred*cred){
 	if(!cred)return;
 	if(fo&&fo->open_cred)*cred=*fo->open_cred;
@@ -158,15 +145,23 @@ void file_unref(file*f){
 	(void)file_unref_internal(f,true);
 }
 
-file*file_new(void){
+static file*file_new_with_cred(const perm_cred*cred){
 	file*f;
 	if(unlikely(!(f=mm_mem_alloc(sizeof(file)))))EPRET(ENOMEM);
 	memset(f,0,sizeof(file));
 	int error=security_blob_alloc(SECURITY_BLOB_FILE,&f->security);
 	if(!error)error=security_file_alloc(f);
 	if(!error&&!(f->open_cred=zalloc(sizeof(*f->open_cred))))error=ENOMEM;
-	if(error){security_file_free(f);security_blob_free(f->security);mm_mem_free(f);EPRET(error);}
-	file_capture_open_cred(f);
+	if(error){
+		free(f->open_cred);
+		security_file_free(f);
+		security_blob_free(f->security);
+		mm_mem_free(f);
+		EPRET(error);
+	}
+	/* The credential is initialized before this file can be published. */
+	if(cred)*f->open_cred=*cred;
+	else perm_cred_current(f->open_cred);
 	mutex_init(&f->pos_lock,"file-position");
 	mutex_init(&f->f_writeback_lock,"file-writeback");
 	f->f_ra.ra_pages=FILE_RA_MAX_PAGES;
@@ -180,11 +175,15 @@ file*file_new(void){
 	return f;
 }
 
+file*file_new(void){
+	return file_new_with_cred(NULL);
+}
+
 file*file_new_child(file*parent,const char*name,file_type type){
 	file*f;
 	if(unlikely(!parent||!name||!name[0]))EPRET(EINVAL);
 	if(unlikely(strlen(name)>=FILE_NAME_MAX))EPRET(ENAMETOOLONG);
-	if(unlikely(!(f=file_new())))return NULL;
+	if(unlikely(!(f=file_new_with_cred(parent->open_cred))))return NULL;
 	strlcpy(f->name,name,sizeof(f->name));
 	f->type=type;
 	// a child keeps its parent and its filesystem alive

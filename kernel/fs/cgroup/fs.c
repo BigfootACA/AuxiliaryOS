@@ -190,7 +190,6 @@ static int cg_open(file*parent,file**out,const char*name,file_flag flag){
 		file_unref(fo);
 		return r;
 	}
-	file_inherit_open_cred(fo,parent);
 	*out=fo;
 	return 0;
 }
@@ -217,7 +216,6 @@ static int cg_create(file*parent,file**out,const char*name,file_flag flag,mode_t
 		file_unref(fo);
 		return r;
 	}
-	file_inherit_open_cred(fo,parent);
 	*out=fo;
 	return 0;
 }
