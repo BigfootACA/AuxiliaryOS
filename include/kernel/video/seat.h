@@ -85,6 +85,9 @@ struct window_seat_event{
 	uint64_t gesture_generation;
 	uint64_t contact_generation;
 	const void*gesture_owner;
+	/* Private source identity used to fail closed after a client queue error. */
+	input_dev*gesture_source;
+	bool gesture_target;
 	uint32_t gesture_kind;
 	bool has_source;
 	bool has_target;

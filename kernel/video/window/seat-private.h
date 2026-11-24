@@ -85,6 +85,8 @@ struct window_seat_touch{
 	bool up_pending;
 	bool cancel_pending;
 	bool terminal_pending;
+	uint64_t delivered_gesture;
+	input_dev*delivered_gesture_source;
 };
 
 struct window_seat_gesture{
@@ -112,6 +114,8 @@ struct window_seat_gesture{
 	size_t region_count;
 	bool active;
 	bool claimed;
+	/* Configuration survives stream clear; this is copied into provisional. */
+	bool provisional_mode;
 	bool provisional;
 };
 
@@ -257,6 +261,9 @@ extern void window_seat_gesture_expire_locked(
 	window_seat*seat,window_seat_batch*batch
 );
 extern void window_seat_gesture_timer_fn(ktimer*timer);
+extern int window_seat_gesture_target_overflow(
+	window_seat*seat,const window_seat_event*event
+);
 extern window_seat_event window_seat_event_create(
 	window_seat*seat,window_seat_event_type type,input_dev*source,
 	const input_event_data*input

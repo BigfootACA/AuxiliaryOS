@@ -9,6 +9,7 @@
 #include<kernel/interaction/input/input.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/video/window.h>
+#include"../../video/window/device-private.h"
 #include"../../video/window/seat-private.h"
 
 #define WINDOW_GESTURE_WIDTH 800U
@@ -26,6 +27,7 @@ typedef struct window_gesture_state{
 	unsigned end;
 	unsigned reset;
 	uint64_t stream;
+	window_device*windowdev;
 }window_gesture_state;
 
 static unsigned window_gesture_failures;
@@ -63,6 +65,11 @@ static void window_gesture_reset(window_gesture_state*state){
 	state->end=0;
 	state->reset=0;
 	state->stream=0;
+	if(state->windowdev){
+		window_client*client=state->windowdev->clients;
+		for(;client;client=client->next)
+			client->event_tail=client->event_count=0,client->event_overflow=false;
+	}
 }
 
 static void window_gesture_event(
@@ -72,6 +79,7 @@ static void window_gesture_event(
 	(void)seat;
 	if(!state||!event)return;
 	state->count++;
+	if(state->windowdev)window_device_seat_event(seat,event,state->windowdev);
 	switch(event->type){
 	case WINDOW_SEAT_EVENT_TOUCH_DOWN:state->down++;break;
 	case WINDOW_SEAT_EVENT_TOUCH_MOTION:state->motion++;break;
@@ -137,9 +145,10 @@ static int __attribute__((noinline)) window_gesture_selftest(void){
 		.visible=true,
 	};
 	static window_seat_gesture_region region={.x=0,.y=0,.width=100,.height=WINDOW_GESTURE_HEIGHT};
-	static int manager_a,manager_b;
-	static window_seat_gesture_owner owner_a={.identity=&manager_a,.generation=1};
-	static window_seat_gesture_owner owner_b={.identity=&manager_b,.generation=2};
+	static window_device windowdev;
+	static window_client app_client,manager_client,other_client;
+	static window_seat_gesture_owner owner_a={.identity=&manager_client,.generation=1};
+	static window_seat_gesture_owner owner_b={.identity=&other_client,.generation=2};
 	static input_dev touch={
 		.name="window-gesture-touch",
 		.kind=INPUT_DEVICE_TOUCHSCREEN,
@@ -153,6 +162,19 @@ static int __attribute__((noinline)) window_gesture_selftest(void){
 	int r=0;
 
 	window_gesture_failures=0;
+	memzero(&windowdev,sizeof(windowdev));
+	window_client_init(&app_client,&windowdev);
+	window_client_init(&manager_client,&windowdev);
+	window_client_init(&other_client,&windowdev);
+	app_client.listed=true,app_client.has_window=true,app_client.window_id=config.id;
+	manager_client.listed=true,manager_client.manager=true;
+	other_client.listed=true;
+	app_client.next=&manager_client,manager_client.next=&other_client;
+	windowdev.clients=&app_client;
+	windowdev.manager=&manager_client;
+	windowdev.gesture_generation=owner_a.generation;
+	spinlock_init(&windowdev.clients_lock);
+	state.windowdev=&windowdev;
 	if(!(buffer=zalloc(state.mode.buffer_length)))return ENOMEM;
 	if((r=display_device_init(
 		&state.display,&dev,buffer,state.mode.buffer_length,&state.mode,1,0
@@ -188,12 +210,19 @@ static int __attribute__((noinline)) window_gesture_selftest(void){
 	window_gesture_check(!r,"candidate regions install");
 	r=window_gesture_contact(seat,&touch,0,2,20,200);
 	window_gesture_check(!r&&state.begin==1&&state.down==0,"candidate holds DOWN for manager");
+	window_gesture_check(
+		app_client.event_count==0&&manager_client.event_count==1&&
+		manager_client.events[manager_client.event_tail].type==WINDOW_EVENT_GESTURE,
+		"candidate input is private to the current manager client"
+	);
 	r=window_gesture_contact(seat,&touch,0,-1,40,200);
 	window_gesture_check(!r&&state.end==1&&state.up==0,"candidate holds UP for manager");
 	window_gesture_check(
 		!window_seat_resolve_gesture(seat,state.stream,true,&owner_a)&&!state.up&&
-		!state.down,"claim drops the retained prefix without replay"
+		!state.down&&app_client.event_count==0,
+		"claim drops the retained prefix without replay to the app"
 	);
+	manager_client.event_tail=manager_client.event_count=0;
 
 	window_gesture_reset(&state);
 	r=window_gesture_contact(seat,&touch,0,3,20,200);
@@ -205,6 +234,12 @@ static int __attribute__((noinline)) window_gesture_selftest(void){
 	);
 	r=window_gesture_contact(seat,&touch,0,-1,60,200);
 	window_gesture_check(!r&&state.up==1,"passed stream delivers its final UP once");
+	window_gesture_check(
+		app_client.event_count==2&&
+		app_client.events[app_client.event_tail].type==WINDOW_EVENT_TOUCH_DOWN&&
+		app_client.events[(app_client.event_tail+1U)%WINDOW_EVENT_QUEUE_SIZE].type==WINDOW_EVENT_TOUCH_UP,
+		"pass delivers one ordered DOWN and UP to the target app"
+	);
 
 	window_gesture_reset(&state);
 	r=window_seat_set_gesture_regions(seat,&region,1,true,&owner_a);
@@ -266,41 +301,92 @@ static int __attribute__((noinline)) window_gesture_selftest(void){
 	);
 	window_gesture_check(!window_seat_set_gesture_regions(seat,&region,1,false,&owner_b),
 		"new manager can install after replacement");
-	(void)window_seat_set_gesture_owner(seat,&owner_a);
-	(void)window_seat_set_gesture_regions(seat,NULL,0,false,&owner_a);
+	windowdev.manager=&other_client;
+	manager_client.manager=false,other_client.manager=true;
+	windowdev.gesture_generation=owner_b.generation;
+	/* The region mode survives a stream clear; pass-before-UP keeps one terminal. */
+	(void)window_seat_set_gesture_owner(seat,&owner_b);
+	(void)window_seat_set_gesture_regions(seat,&region,1,true,&owner_b);
+	window_gesture_reset(&state);
+	r=window_gesture_contact(seat,&touch,0,10,20,200);
+	uint64_t provisional_before_up=state.stream;
+	window_gesture_check(!r&&state.down==1,"provisional mode delivers its first DOWN");
+	window_gesture_check(
+		!window_seat_resolve_gesture(seat,provisional_before_up,false,&owner_b),
+		"pass before UP succeeds for a provisional stream"
+	);
+	r=window_gesture_contact(seat,&touch,0,-1,20,200);
+	(void)window_seat_get_state(seat,&seat_snapshot);
+	window_gesture_check(!r&&state.up==1&&seat_snapshot.active_touches==0,
+		"pass-before-UP delivers one UP and restores active touches");
+	window_gesture_reset(&state);
+	r=window_gesture_contact(seat,&touch,0,11,20,200);
+	window_gesture_check(!r&&state.down==1,
+		"provisional configuration remains active for the next stream");
+	(void)window_gesture_contact(seat,&touch,0,-1,20,200);
+	(void)window_seat_resolve_gesture(seat,state.stream,false,&owner_b);
+	/* A slot reused after UP gets a fresh source-local contact generation. */
+	(void)window_seat_set_gesture_regions(seat,&region,1,false,&owner_b);
+	(void)window_gesture_contact(seat,&touch,0,13,20,200);
+	uint64_t first_generation=seat->gesture.contact_generation[0];
+	(void)window_gesture_contact(seat,&touch,0,-1,20,200);
+	(void)window_gesture_contact(seat,&touch,0,14,20,200);
+	window_gesture_check(first_generation!=seat->gesture.contact_generation[0],
+		"slot reuse after UP advances the contact generation");
+	(void)window_gesture_contact(seat,&touch,0,-1,20,200);
+	(void)window_seat_resolve_gesture(seat,state.stream,false,&owner_b);
+	/* A target change after the last UP still invalidates the retained prefix. */
+	window_gesture_reset(&state);
+	(void)window_seat_set_gesture_regions(seat,&region,1,false,&owner_b);
+	r=window_gesture_contact(seat,&touch,0,12,20,200);
+	uint64_t target_stale=state.stream;
+	(void)window_gesture_contact(seat,&touch,0,-1,20,200);
+	window_gesture_check(!r&&state.end==1,"target snapshot candidate reaches its UP");
+	window_gesture_check(window_move(win,1,0)==0&&window_compositor_commit(compositor)==0,
+		"target geometry can change while a prefix is retained");
+	(void)window_seat_refresh(seat);
+	window_gesture_check(state.reset==1,
+		"target geometry change resets a stream after its last UP");
+	r=window_seat_resolve_gesture(seat,target_stale,false,&owner_b);
+	window_gesture_check(r==ESTALE||r==EPERM,
+		"a reset target prefix cannot be replayed");
+	(void)window_move(win,0,0);
+	(void)window_compositor_commit(compositor);
+	(void)window_seat_set_gesture_owner(seat,&owner_b);
+	(void)window_seat_set_gesture_regions(seat,NULL,0,false,&owner_b);
 	window_gesture_reset(&state);
 	window_gesture_check(window_seat_remove_input(seat,&touch)==0,
 		"direct pen source detaches cleanly");
 	touch.kind=INPUT_DEVICE_TABLET;
 	window_gesture_check(window_seat_add_input(seat,&touch)==0,
 		"direct pen source can be registered");
-	(void)window_seat_set_gesture_regions(seat,&region,1,false,&owner_a);
+	(void)window_seat_set_gesture_regions(seat,&region,1,false,&owner_b);
 	window_gesture_reset(&state);
 	(void)window_gesture_contact(seat,&touch,0,9,20,200);
 	window_gesture_check(state.down==1&&state.begin==0,
 		"pen contacts bypass the finger gesture gate");
 	(void)window_gesture_contact(seat,&touch,0,-1,20,200);
 	window_gesture_check(state.up==1,"pen contacts retain direct UP delivery");
-	(void)window_seat_set_gesture_regions(seat,NULL,0,false,&owner_a);
+	(void)window_seat_set_gesture_regions(seat,NULL,0,false,&owner_b);
 	(void)window_seat_remove_input(seat,&touch);
 	touch.kind=INPUT_DEVICE_TOUCHSCREEN;
 	(void)window_seat_add_input(seat,&touch);
 
 	window_gesture_reset(&state);
-	(void)window_seat_set_gesture_owner(seat,&owner_a);
-	(void)window_seat_set_gesture_regions(seat,&region,1,false,&owner_a);
+	(void)window_seat_set_gesture_owner(seat,&owner_b);
+	(void)window_seat_set_gesture_regions(seat,&region,1,false,&owner_b);
 	r=window_gesture_contact(seat,&touch,0,5,20,200);
 	window_gesture_check(!r&&state.begin==1,"reset case starts a candidate");
 	r=window_gesture_route(seat,&touch,EV_SYN,SYN_DROPPED,0);
 	window_gesture_check(!r&&state.reset==1&&state.up==0,"SYN_DROPPED resets without replay");
 
 	window_gesture_check(
-		window_seat_set_gesture_regions(seat,NULL,WINDOW_SEAT_GESTURE_MAX_REGIONS+1U,false,&owner_a)==EINVAL,
+		window_seat_set_gesture_regions(seat,NULL,WINDOW_SEAT_GESTURE_MAX_REGIONS+1U,false,&owner_b)==EINVAL,
 		"more than 32 regions are rejected"
 	);
 	region.width=0;
 	window_gesture_check(
-		window_seat_set_gesture_regions(seat,&region,1,false,&owner_a)==EINVAL,
+		window_seat_set_gesture_regions(seat,&region,1,false,&owner_b)==EINVAL,
 		"zero-area regions are rejected"
 	);
 	region.width=100;

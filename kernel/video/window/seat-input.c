@@ -100,7 +100,7 @@ static bool window_seat_gesture_slot_locked(
 static bool window_seat_gesture_owner_equal(
 	const window_seat_gesture_owner*left,const window_seat_gesture_owner*right
 ){
-	return left&&right&&left->identity&&left->identity==right->identity&&
+	return left&&right&&left->identity==right->identity&&
 		left->generation==right->generation;
 }
 
@@ -131,6 +131,7 @@ static void window_seat_gesture_notice_locked(
 	event.gesture=seat->gesture.stream;
 	event.gesture_generation=seat->gesture.stream_owner.generation;
 	event.gesture_owner=seat->gesture.stream_owner.identity;
+	event.gesture_source=source?source->device:NULL;
 	event.gesture_kind=kind;
 	if(touch){
 		event.slot=(uint32_t)(touch-seat->gesture.source->touches);
@@ -155,6 +156,7 @@ static void window_seat_gesture_clear_locked(window_seat*seat){
 	seat->gesture.prefix_count=0;
 	seat->gesture.active=false;
 	seat->gesture.claimed=false;
+	seat->gesture.provisional=false;
 	seat->gesture.deadline_ms=0;
 	seat->gesture.claimed_deadline_ms=0;
 }
@@ -176,6 +178,11 @@ static void window_seat_gesture_cancel_prefix_locked(
 			seat,WINDOW_SEAT_EVENT_TOUCH_CANCEL,
 			seat->gesture.source?seat->gesture.source->device:NULL,&down->input
 		);
+		event.gesture=seat->gesture.stream;
+		event.gesture_generation=seat->gesture.stream_owner.generation;
+		event.gesture_owner=seat->gesture.stream_owner.identity;
+		event.gesture_source=seat->gesture.source?seat->gesture.source->device:NULL;
+		event.gesture_target=true;
 		event.slot=down->slot;
 		if(down->has_target)window_seat_fill_target(
 			&event,&down->target,down->global_x,down->global_y,down->region
@@ -189,6 +196,8 @@ static void window_seat_gesture_cancel_prefix_locked(
 			seat,down->slot))&&(touch->delivered||touch->terminal_pending)){
 			touch->delivered=false;
 			touch->terminal_pending=false;
+			touch->delivered_gesture=0;
+			touch->delivered_gesture_source=NULL;
 			if(seat->active_touches)seat->active_touches--;
 		}
 	}
@@ -222,6 +231,7 @@ static bool window_seat_gesture_append_locked(
 		seat->gesture.delivered_slots=0;
 		seat->gesture.prefix_count=0;
 		seat->gesture.claimed=false;
+		seat->gesture.provisional=seat->gesture.provisional_mode;
 		seat->gesture.stream_owner=seat->gesture.owner;
 		seat->gesture.deadline_ms=timer_read_milliseconds()+120U;
 		seat->gesture.claimed_deadline_ms=0;
@@ -238,11 +248,19 @@ static bool window_seat_gesture_append_locked(
 	if(slot<ARRAY_SIZE(seat->gesture.contact_generation))
 		seat->gesture.contact_generation[slot]=touch->contact_generation;
 	if(input->type==WINDOW_SEAT_EVENT_TOUCH_DOWN&&seat->gesture.provisional){
+		window_seat_event delivered=*input;
 		touch->delivered=true;
 		touch->terminal_pending=true;
+		touch->delivered_gesture=seat->gesture.stream;
+		touch->delivered_gesture_source=source->device;
 		seat->active_touches++;
 		if(slot<32U)seat->gesture.delivered_slots|=BIT(slot);
-		if(!window_seat_batch_add(batch,input)){
+		delivered.gesture=seat->gesture.stream;
+		delivered.gesture_generation=seat->gesture.stream_owner.generation;
+		delivered.gesture_owner=seat->gesture.stream_owner.identity;
+		delivered.gesture_source=source->device;
+		delivered.gesture_target=true;
+		if(!window_seat_batch_add(batch,&delivered)){
 			window_seat_gesture_reset_locked(seat,batch);
 			return false;
 		}
@@ -427,9 +445,13 @@ static void window_seat_touch_flush_locked(
 		if(source->gesture_quarantine_slots&BIT(slot)){
 			if(touch->up_pending){
 				source->gesture_quarantine_slots&=~BIT(slot);
+				if(touch->delivered||touch->terminal_pending)
+					if(seat->active_touches)seat->active_touches--;
 				touch->active=false;
 				touch->delivered=false;
 				touch->terminal_pending=false;
+				touch->delivered_gesture=0;
+				touch->delivered_gesture_source=NULL;
 				touch->up_pending=false;
 				touch->tracking_id=-1;
 			}
@@ -458,7 +480,8 @@ static void window_seat_touch_flush_locked(
 				event=window_seat_event_create(
 					seat,WINDOW_SEAT_EVENT_TOUCH_DOWN,source->device,&touch->change
 				);
-				event.slot=slot;
+		event.slot=slot;
+		event.contact_generation=touch->contact_generation;
 				window_seat_fill_target(
 					&event,&touch->target_info,touch->global_x,touch->global_y,touch->region
 				);
@@ -489,9 +512,15 @@ static void window_seat_touch_flush_locked(
 				seat,WINDOW_SEAT_EVENT_TOUCH_MOTION,source->device,&touch->change
 			);
 			event.slot=slot;
+			event.contact_generation=touch->contact_generation;
 			window_seat_fill_target(
 				&event,&touch->target_info,touch->global_x,touch->global_y,touch->region
 			);
+			if(touch->delivered_gesture){
+				event.gesture=touch->delivered_gesture;
+				event.gesture_source=touch->delivered_gesture_source;
+				event.gesture_target=true;
+			}
 			if(window_seat_gesture_slot_locked(seat,source,slot))
 				(void)window_seat_gesture_append_locked(
 					seat,source,touch,&event,WINDOW_SEAT_GESTURE_UPDATE,batch
@@ -509,11 +538,17 @@ static void window_seat_touch_flush_locked(
 				seat,WINDOW_SEAT_EVENT_TOUCH_UP,source->device,&touch->change
 			);
 			event.slot=slot;
+			event.contact_generation=touch->contact_generation;
 			window_seat_fill_target(
 				&event,&touch->target_info,
 				touch->x_valid?touch->global_x:seat->pointer_x,
 				touch->y_valid?touch->global_y:seat->pointer_y,touch->region
 			);
+			if(touch->delivered_gesture){
+				event.gesture=touch->delivered_gesture;
+				event.gesture_source=touch->delivered_gesture_source;
+				event.gesture_target=true;
+			}
 			if(window_seat_gesture_slot_locked(seat,source,slot)){
 				(void)window_seat_gesture_append_locked(
 					seat,source,touch,&event,WINDOW_SEAT_GESTURE_END,batch
@@ -523,6 +558,8 @@ static void window_seat_touch_flush_locked(
 				(void)window_seat_batch_add(batch,&event);
 				if(seat->active_touches)seat->active_touches--;
 				touch->terminal_pending=false;
+				touch->delivered_gesture=0;
+				touch->delivered_gesture_source=NULL;
 			}
 			if(seat->gesture.active&&seat->gesture.claimed&&!seat->gesture.slots)
 				window_seat_gesture_clear_locked(seat);
@@ -556,6 +593,8 @@ int window_seat_set_gesture_owner(
 	flags=spinlock_lock_irqsave(&compositor->lock);
 	if(unlikely(!window_seat_valid_locked(seat)||seat->stopping))r=ENODEV;
 	else if(owner->generation<seat->gesture.owner.generation)r=ESTALE;
+	else if(owner->generation==seat->gesture.owner.generation&&
+		!window_seat_gesture_owner_equal(&seat->gesture.owner,owner))r=ESTALE;
 	else{
 		if(!window_seat_gesture_owner_equal(&seat->gesture.owner,owner)){
 			if(seat->gesture.active)window_seat_gesture_reset_locked(seat,&batch);
@@ -595,7 +634,7 @@ int window_seat_set_gesture_regions(
 		if(seat->gesture.active)window_seat_gesture_reset_locked(seat,&batch);
 		if(count)memcpy(seat->gesture.regions,regions,count*sizeof(*regions));
 		seat->gesture.region_count=count;
-		seat->gesture.provisional=provisional;
+		seat->gesture.provisional_mode=provisional;
 		seat->gesture.generation++;
 	}
 	window_seat_batch_arm_locked(seat,&batch);
@@ -618,14 +657,26 @@ static void window_seat_gesture_pass_locked(
 ){
 	if(!seat||!batch||!seat->gesture.active)return;
 	for(unsigned index=0;index<seat->gesture.prefix_count;index++){
-		const window_seat_event*event=&seat->gesture.prefix[index];
+		window_seat_event delivered=seat->gesture.prefix[index];
+		const window_seat_event*event=&delivered;
 		window_seat_touch*touch;
+		delivered.gesture=seat->gesture.stream;
+		delivered.gesture_generation=seat->gesture.stream_owner.generation;
+		delivered.gesture_owner=seat->gesture.stream_owner.identity;
+		delivered.gesture_source=seat->gesture.source?seat->gesture.source->device:NULL;
+		delivered.gesture_target=true;
 		if(event->type==WINDOW_SEAT_EVENT_TOUCH_DOWN&&event->slot<32U&&
-			(seat->gesture.delivered_slots&BIT(event->slot)))continue;
+			(seat->gesture.delivered_slots&BIT(event->slot))){
+			touch=window_seat_gesture_touch_locked(seat,event->slot);
+			if(touch)touch->terminal_pending=false;
+			continue;
+		}
 		if(event->slot>=32U||!(touch=window_seat_gesture_touch_locked(seat,event->slot)))
 			goto add;
 		if(event->type==WINDOW_SEAT_EVENT_TOUCH_DOWN&&touch->active&&!touch->delivered){
 			touch->delivered=true;
+			touch->delivered_gesture=seat->gesture.stream;
+			touch->delivered_gesture_source=seat->gesture.source->device;
 			seat->active_touches++;
 		}
 		if(event->type==WINDOW_SEAT_EVENT_TOUCH_UP&&
@@ -633,6 +684,8 @@ static void window_seat_gesture_pass_locked(
 			if(!window_seat_batch_add(batch,event))break;
 			touch->delivered=false;
 			touch->terminal_pending=false;
+			touch->delivered_gesture=0;
+			touch->delivered_gesture_source=NULL;
 			if(seat->active_touches)seat->active_touches--;
 			continue;
 		}
@@ -728,6 +781,37 @@ int window_seat_gesture_manager_overflow(
 	spinlock_unlock_irqrestore(&compositor->lock,flags);
 	window_seat_dispatch(seat,&batch);
 	if(!r&&batch.overflow)r=EOVERFLOW;
+	return r;
+}
+
+int window_seat_gesture_target_overflow(
+	window_seat*seat,const window_seat_event*event
+){
+	window_compositor*compositor=seat?seat->compositor:NULL;
+	window_seat_batch batch={.seat=seat};
+	window_seat_source*source;
+	uintn_t flags;
+	int r=0;
+	if(unlikely(!compositor||!event||!event->gesture_target||!event->gesture_source))
+		RET(EINVAL);
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	if(unlikely(!window_seat_valid_locked(seat)||seat->stopping))r=ENODEV;
+	else if(!(source=window_seat_find_source_locked(seat,event->gesture_source,false)))r=ESTALE;
+	else if(event->slot>=ARRAY_SIZE(source->touches))r=ERANGE;
+	else if(event->contact_generation&&
+		source->touches[event->slot].contact_generation!=event->contact_generation)r=ESTALE;
+	else if(event->type==WINDOW_SEAT_EVENT_TOUCH_UP||
+		event->type==WINDOW_SEAT_EVENT_TOUCH_CANCEL){
+		source->gesture_quarantine_slots&=~BIT(event->slot);
+	}else{
+		source->gesture_quarantine_slots|=BIT(event->slot);
+		if(source->touches[event->slot].delivered_gesture==event->gesture)
+			source->touches[event->slot].delivered_gesture=0,
+			 source->touches[event->slot].delivered_gesture_source=NULL;
+	}
+	window_seat_batch_arm_locked(seat,&batch);
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	window_seat_dispatch(seat,&batch);
 	return r;
 }
 
@@ -1080,6 +1164,11 @@ static void window_seat_touch_tracking_locked(
 			touch->contact_generation=++source->next_contact_generation;
 			if(!touch->contact_generation)
 				touch->contact_generation=++source->next_contact_generation;
+			if(seat->gesture.active&&seat->gesture.source==source&&
+				seat->gesture.slots&BIT(source->current_slot)&&
+				seat->gesture.contact_generation[source->current_slot]!=
+					touch->contact_generation)
+				window_seat_gesture_reset_locked(seat,batch);
 			touch->delivered=false;
 			touch->terminal_pending=false;
 		}

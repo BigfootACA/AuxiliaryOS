@@ -322,7 +322,7 @@ static void window_client_drop_oldest_event_locked(window_client*client){
 	client->event_overflow=true;
 }
 
-void window_client_queue_input_event(window_client*client,const struct window_event*source,bool reset){
+bool window_client_queue_input_event(window_client*client,const struct window_event*source,bool reset){
 	struct window_event event,probe={
 		.version=WINDOW_ABI_VERSION,
 		.type=WINDOW_EVENT_UI_PROBE,
@@ -330,14 +330,15 @@ void window_client_queue_input_event(window_client*client,const struct window_ev
 	uint64_t now,due=0;
 	bool armed=false;
 	unsigned index;
-	if(unlikely(!client||!source))return;
+	bool overflow=false;
+	if(unlikely(!client||!source))return false;
 	event=*source;
 	now=window_ui_now_ns();
 	spinlock_lock(&client->event_lock);
-	if(unlikely(client->closed)){spinlock_unlock(&client->event_lock);return;}
+	if(unlikely(client->closed)){spinlock_unlock(&client->event_lock);return false;}
 	if(client->activity&&!window_activity_accepts_input(client->activity)&&!reset){
 		spinlock_unlock(&client->event_lock);
-		return;
+		return false;
 	}
 	/* Only the targeted seat packet carries the activity epoch. */
 	event.cookie=client->activity?client->activity_revision:0;
@@ -350,7 +351,7 @@ void window_client_queue_input_event(window_client*client,const struct window_ev
 			client->events[last]=event;
 			window_client_schedule_events_locked(client);
 			spinlock_unlock(&client->event_lock);
-			return;
+			return true;
 		}
 	}
 	if(window_client_ui_eligible(&event)&&client->ui_budget_ns&&
@@ -367,7 +368,10 @@ void window_client_queue_input_event(window_client*client,const struct window_ev
 		/* Independent input keeps the original absolute deadline. */
 		event.input.ui_expires_ns=client->ui_due_ns;
 	}
-	if(client->event_count==WINDOW_EVENT_QUEUE_SIZE)window_client_drop_oldest_event_locked(client);
+	if(client->event_count==WINDOW_EVENT_QUEUE_SIZE){
+		window_client_drop_oldest_event_locked(client);
+		overflow=true;
+	}
 	if(client->event_overflow){event.flags|=WINDOW_EVENT_OVERFLOW;client->event_overflow=false;}
 	index=(client->event_tail+client->event_count)%WINDOW_EVENT_QUEUE_SIZE;
 	client->events[index]=event;
@@ -380,7 +384,10 @@ void window_client_queue_input_event(window_client*client,const struct window_ev
 			.serial=client->ui_serial,
 			.revision=client->ui_revision,
 		};
-		if(client->event_count==WINDOW_EVENT_QUEUE_SIZE)window_client_drop_oldest_event_locked(client);
+		if(client->event_count==WINDOW_EVENT_QUEUE_SIZE){
+			window_client_drop_oldest_event_locked(client);
+			overflow=true;
+		}
 		if(client->event_overflow){probe.flags|=WINDOW_EVENT_OVERFLOW;client->event_overflow=false;}
 		index=(client->event_tail+client->event_count)%WINDOW_EVENT_QUEUE_SIZE;
 		client->events[index]=probe;
@@ -389,6 +396,7 @@ void window_client_queue_input_event(window_client*client,const struct window_ev
 	window_client_schedule_events_locked(client);
 	spinlock_unlock(&client->event_lock);
 	if(armed)window_client_ui_notify(client);
+	return !overflow;
 }
 
 void window_client_ui_cancel(window_client*client){
@@ -840,6 +848,7 @@ void window_client_close(window_client*client){
 	window_client**entry;
 	uintn_t flags;
 	bool released=false;
+	window_seat_gesture_owner revoke={0};
 	int r=0;
 	if(unlikely(!client))return;
 	windowdev=client->device;
@@ -854,8 +863,11 @@ void window_client_close(window_client*client){
 	client->closing=true;
 	if(windowdev->manager==client){
 		windowdev->manager=NULL;
-		windowdev->manager_generation++;
-		if(!windowdev->manager_generation)windowdev->manager_generation++;
+		windowdev->gesture_generation++;
+		if(!windowdev->gesture_generation)windowdev->gesture_generation++;
+		revoke=(window_seat_gesture_owner){
+			.identity=NULL,.generation=windowdev->gesture_generation,
+		};
 		released=true;
 	}
 	client->manager=false;
@@ -865,9 +877,7 @@ void window_client_close(window_client*client){
 	client->listed=false;
 	client->has_window=false;
 	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
-	if(released)window_device_gesture_owner_changed(windowdev,&(window_seat_gesture_owner){
-		.identity=NULL,.generation=windowdev->manager_generation,
-	});
+	if(released)window_device_gesture_owner_changed(windowdev,&revoke);
 	if(released&&windowdev->display)display_scanout_release(windowdev->display,client);
 	if(released)window_device_publish_event(windowdev,WINDOW_EVENT_MANAGER_CLAIM_RELEASED);
 	/* From the bus going this does not wait, and either way frees the watch. */
@@ -974,6 +984,7 @@ static int window_device_attach(device*display){
 	windowdev->display=display,windowdev->index=index;
 	delayed_work_init(&windowdev->retired_reap_work,window_device_retired_reap_work);
 	windowdev->manager_generation=1;
+	windowdev->gesture_generation=1;
 	windowdev->accessibility_generation=1;
 	mutex_init(&windowdev->lock,"window-device");
 	mutex_init(&windowdev->endpoint_lifetime_lock,"window-endpoint-lifetime");

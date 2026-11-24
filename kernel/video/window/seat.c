@@ -226,6 +226,12 @@ void window_seat_cancel_touch_locked(
 	if(!touch->delivered&&!touch->terminal_pending)return;
 	event=window_seat_event_create(seat,WINDOW_SEAT_EVENT_TOUCH_CANCEL,source->device,input?:&touch->change);
 	event.slot=slot;
+	event.contact_generation=touch->contact_generation;
+	if(touch->delivered_gesture){
+		event.gesture=touch->delivered_gesture;
+		event.gesture_source=touch->delivered_gesture_source;
+		event.gesture_target=true;
+	}
 	window_seat_fill_target(
 		&event,&touch->target_info,
 		touch->x_valid?touch->global_x:seat->pointer_x,
@@ -237,6 +243,8 @@ void window_seat_cancel_touch_locked(
 	touch->active=false;
 	touch->target_valid=false;
 	touch->target_id=WINDOW_SEAT_TARGET_NONE;
+	touch->delivered_gesture=0;
+	touch->delivered_gesture_source=NULL;
 	if(seat->active_touches)seat->active_touches--;
 }
 

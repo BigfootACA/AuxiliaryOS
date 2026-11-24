@@ -12,6 +12,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/video/seat.h>
 #include"device-private.h"
+#include"seat-private.h"
 
 static uint32_t window_device_input_type(window_seat_event_type type){
 	switch(type){
@@ -127,7 +128,7 @@ void window_device_seat_event(
 	if(source->type==WINDOW_SEAT_EVENT_GESTURE){
 		flags=spinlock_lock_irqsave(&windowdev->clients_lock);
 		if(windowdev->manager&&windowdev->manager==(window_client*)source->gesture_owner&&
-			windowdev->manager_generation==source->gesture_generation&&
+			windowdev->gesture_generation==source->gesture_generation&&
 			windowdev->manager->manager&&
 			windowdev->manager->listed&&window_client_get_locked(windowdev->manager))
 			manager=windowdev->manager;
@@ -163,9 +164,11 @@ void window_device_seat_event(
 			source->type==WINDOW_SEAT_EVENT_POINTER_CANCEL||
 			source->type==WINDOW_SEAT_EVENT_TOUCH_CANCEL)
 			window_client_ui_cancel(target);
-		window_client_queue_input_event(target,&event,window_device_input_reset(event.type));
+		queued=window_client_queue_input_event(target,&event,window_device_input_reset(event.type));
 		window_client_put(target);
 	}
+	if(!queued&&source->gesture_target)
+		(void)window_seat_gesture_target_overflow(seat,source);
 	if(manager){
 		event.flags|=WINDOW_EVENT_GLOBAL;
 		/* Expiry belongs only to the targeted attachment, never the mirror. */
@@ -173,7 +176,7 @@ void window_device_seat_event(
 		/* The manager observes the seat globally; target activity epochs do not
 		 * gate its copy of the input stream. */
 		event.cookie=0;
-		window_client_queue_event_data(manager,&event);
+		(void)window_client_queue_event_data_checked(manager,&event);
 		window_client_put(manager);
 	}
 }

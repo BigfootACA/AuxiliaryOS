@@ -433,6 +433,58 @@ void test_window_device_input(void){
 		(target->events[newest].flags&WINDOW_EVENT_OVERFLOW),
 		"window event overflow drops the oldest entry and marks the first retained recovery event"
 	);
+	/* Private gesture notices are single-cast to the stamped manager. */
+	target->event_tail=target->event_count=0;
+	other->event_tail=other->event_count=0;
+	other->manager=true;
+	windowdev.manager=other;
+	windowdev.gesture_generation=9;
+	source=(window_seat_event){
+		.serial=301,
+		.type=WINDOW_SEAT_EVENT_GESTURE,
+		.gesture=77,
+		.gesture_generation=9,
+		.gesture_owner=other,
+		.gesture_kind=WINDOW_SEAT_GESTURE_BEGIN,
+		.source_kind=INPUT_DEVICE_TOUCHSCREEN,
+		.slot=2,
+		.has_source=true,
+	};
+	window_device_seat_event(NULL,&source,&windowdev);
+	check(
+		target->event_count==0&&other->event_count==1&&
+		other->events[other->event_tail].type==WINDOW_EVENT_GESTURE&&
+		other->events[other->event_tail].gesture.gesture==77,
+		"a gesture notice reaches only the current stamped manager"
+	);
+	target->event_tail=target->event_count=0;
+	other->event_tail=other->event_count=0;
+	source.gesture_generation=8;
+	window_device_seat_event(NULL,&source,&windowdev);
+	check(
+		target->event_count==0&&other->event_count==0,
+		"a stale manager generation cannot receive a private gesture notice"
+	);
+	target->manager=true;
+	other->manager=false;
+	windowdev.manager=target;
+	windowdev.gesture_generation=10;
+	target->event_tail=target->event_count=0;
+	source.gesture_owner=other;
+	source.gesture_generation=9;
+	window_device_seat_event(NULL,&source,&windowdev);
+	check(
+		target->event_count==0,
+		"a replaced manager cannot receive its old gesture stream"
+	);
+	source.gesture_owner=target;
+	source.gesture_generation=10;
+	window_device_seat_event(NULL,&source,&windowdev);
+	check(
+		target->event_count==1&&target->events[target->event_tail].type==WINDOW_EVENT_GESTURE&&
+		other->event_count==0,
+		"the replacement manager receives only its own gesture generation"
+	);
 	free(target);
 	free(other);
 }

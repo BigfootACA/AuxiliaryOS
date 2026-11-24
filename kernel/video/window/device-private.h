@@ -57,6 +57,8 @@ struct window_device{
 	uint32_t clipboard_owner_window_id;
 	int32_t clipboard_owner_pid;
 	uint64_t manager_generation;
+	/* Private gesture ownership has its own lifetime, unlike scene revision. */
+	uint64_t gesture_generation;
 	uint64_t accessibility_generation;
 	unsigned input_users;
 	unsigned index;
@@ -280,7 +282,7 @@ extern bool window_client_queue_event_data_checked(
 extern void window_device_gesture_owner_changed(
 	window_device*windowdev,const window_seat_gesture_owner*owner
 );
-extern void window_client_queue_input_event(
+extern bool window_client_queue_input_event(
 	window_client*client,const struct window_event*event,bool reset
 );
 extern void window_client_ui_notify(window_client*client);
