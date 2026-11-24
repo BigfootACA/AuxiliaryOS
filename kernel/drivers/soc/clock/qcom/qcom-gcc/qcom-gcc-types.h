@@ -331,5 +331,6 @@ extern const qcom_gcc_profile_group qcom_gcc_sm8650_profiles;
 extern const qcom_gcc_profile_group qcom_gcc_sm8750_gpu_profiles;
 extern const qcom_gcc_profile_group qcom_gcc_display_profiles;
 extern const qcom_gcc_profile_group qcom_gcc_display_sm8550_profiles;
+extern const qcom_gcc_profile_group qcom_gcc_display_eliza_profiles;
 
 #endif

@@ -34,3 +34,14 @@ const qcom_gcc_profile_group qcom_gcc_display_sm8550_profiles={
 	.supplies=sm8550_disp_supplies,
 	.num_supplies=ARRAY_SIZE(sm8550_disp_supplies),
 };
+
+static const qcom_gcc_profile*const eliza_profiles[]={
+	&eliza_disp_profile,
+};
+
+const qcom_gcc_profile_group qcom_gcc_display_eliza_profiles={
+	.profiles=eliza_profiles,
+	.count=ARRAY_SIZE(eliza_profiles),
+	.bindings=eliza_disp_bindings,
+	.num_bindings=ARRAY_SIZE(eliza_disp_bindings),
+};

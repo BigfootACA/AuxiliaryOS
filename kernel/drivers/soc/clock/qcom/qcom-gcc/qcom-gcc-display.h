@@ -5,5 +5,6 @@
 #include "qcom-gcc-display/sm8250-sm8350.h"
 #include "qcom-gcc-display/sm8550.h"
 #include "qcom-gcc-display/sm8750.h"
+#include "qcom-gcc-display/eliza.h"
 
 #endif
