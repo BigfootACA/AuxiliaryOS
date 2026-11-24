@@ -662,7 +662,7 @@ static void test_window(void){
 	}
 	free(app.selected),app.selected=strdup(deep_path);
 	registry_editor_build(screen,&app);
-	check(strlen(app.selected)>1024&&app.key_count==41,
+	check(app.selected&&strlen(app.selected)>1024&&app.key_count==41,
 		"tree navigation retains full paths past depth 32 and 1024 bytes");
 	free(app.selected),app.selected=strdup("\\Wide"),app.child_page=0;
 	registry_editor_build(screen,&app);

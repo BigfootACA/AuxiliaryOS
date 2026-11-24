@@ -63,6 +63,10 @@ typedef struct files_ctx{
 	uint64_t chooser_listing;
 	size_t row_count;
 	size_t last_click_index;
+	uint64_t last_click_key,last_click_ticket;
+	lv_obj_t*last_click_holder;
+	lv_obj_t*press_holder;
+	uint64_t press_key,press_ticket,press_listing,last_click_listing;
 	uint32_t last_click_tick;
 	char socket_path[UNIX_PATH_MAX];
 	uint32_t window_id;
@@ -84,7 +88,26 @@ static lv_obj_t*files_rows[GUI_FILE_MANAGER_PAGE_CAPACITY];
 
 static void files_sync(void*unused);
 static void files_set_collapsed(bool collapsed);
+static uint64_t files_hash(uint64_t hash,const void*data,size_t length);
 static uint64_t files_row_key(size_t index,void*opaque);
+
+static uint64_t files_row_hash(size_t index,gui_file_manager_model*model){
+	const gui_file_manager_entry*entry;
+	uint64_t hash=UINT64_C(0xcbf29ce484222325);
+	if(index>=model->count)return 0;
+	entry=&model->entries[index];
+	hash=files_hash(hash,files_main.manager?files_main.manager->current_path:"",\
+		files_main.manager?strlen(files_main.manager->current_path):0);
+	hash=files_hash(hash,entry->name,strlen(entry->name));
+	hash=files_hash(hash,&entry->inode,sizeof(entry->inode));
+	hash=files_hash(hash,&entry->type,sizeof(entry->type));
+	return hash?:1;
+}
+
+static bool files_recycler_holder(lv_obj_t*holder){
+	return files_main.recycler&&files_main.row_list&&holder&&
+		lv_obj_get_parent(holder)==files_main.row_list;
+}
 
 gui_file_manager*files_model(void){
 	return files_main.manager;
@@ -191,11 +214,34 @@ static void files_row_clicked(lv_event_t*event){
 	size_t index;
 	uint64_t key;
 	const gui_file_manager_model*model=&files_main.manager->model;
-	if(aux_m3_recycler_item(lv_event_get_current_target(event),&index,&key,NULL)<0){
+	lv_obj_t*holder=lv_event_get_current_target(event);
+	uint64_t ticket=0;
+	bool recycler_holder=files_recycler_holder(holder);
+	if(aux_m3_recycler_item(holder,&index,&key,&ticket)<0){
+		if(recycler_holder){
+			files_main.press_holder=NULL;
+			files_main.last_click_index=SIZE_MAX;
+			return;
+		}
 		index=(size_t)(uintptr_t)lv_event_get_user_data(event);
 		key=index<model->count?files_row_key(index,(void*)model):0;
 	}
 	if(index>=model->count||key==0)return;
+	if(files_main.press_holder&&
+		(files_main.press_holder!=holder||files_main.press_key!=key||
+			files_main.press_ticket!=ticket||
+		 (!files_main.press_ticket&&files_main.press_listing!=files_main.listing)||
+		 (files_main.press_ticket&&
+			!aux_m3_recycler_ticket_valid(holder,files_main.press_ticket)))){
+		files_main.press_holder=NULL;
+		files_main.last_click_index=SIZE_MAX;
+		return;
+	}
+	files_main.press_holder=NULL;
+	if(holder&&files_main.last_click_holder&&
+		(files_main.last_click_holder!=holder||files_main.last_click_key!=key||
+		 files_main.last_click_ticket!=ticket))
+		files_main.last_click_index=SIZE_MAX;
 	if(files_main.touch_input){
 		if(model->selected_count)
 			files_dispatch(GUI_FILE_MANAGER_ACTION_SELECT,index,GUI_FILE_MANAGER_SELECT_TOGGLE);
@@ -209,24 +255,68 @@ static void files_row_clicked(lv_event_t*event){
 		);
 		return;
 	}
-	if(files_main.last_click_index==index&&
+	if(files_main.last_click_index==index&&files_main.last_click_holder==holder&&
+		files_main.last_click_key==key&&files_main.last_click_ticket==ticket&&
+		(files_main.last_click_ticket||
+		 files_main.last_click_listing==files_main.listing)&&
 		lv_tick_elaps(files_main.last_click_tick)<=FILE_MANAGER_DOUBLE_CLICK_MS){
 		files_main.last_click_index=SIZE_MAX;
+		files_main.last_click_holder=NULL;
 		files_dispatch(GUI_FILE_MANAGER_ACTION_ACTIVATE,index,GUI_FILE_MANAGER_SELECT_REPLACE);
 		return;
 	}
 	files_main.last_click_index=index;
+	files_main.last_click_holder=holder;
+	files_main.last_click_key=key;
+	files_main.last_click_ticket=ticket;
+	files_main.last_click_listing=files_main.listing;
 	files_main.last_click_tick=lv_tick_get();
 	files_dispatch(GUI_FILE_MANAGER_ACTION_SELECT,index,GUI_FILE_MANAGER_SELECT_REPLACE);
+}
+
+static void files_row_pressed(lv_event_t*event){
+	size_t index;
+	uint64_t key,ticket;
+	const gui_file_manager_model*model=&files_main.manager->model;
+	lv_obj_t*holder=lv_event_get_current_target(event);
+	if(aux_m3_recycler_item(holder,&index,&key,&ticket)==0){
+		files_main.press_holder=holder;
+		files_main.press_key=key;
+		files_main.press_ticket=ticket;
+		files_main.press_listing=files_main.listing;
+	}else{
+		index=(size_t)(uintptr_t)lv_event_get_user_data(event);
+		if(index<model->count){
+			files_main.press_holder=holder;
+			files_main.press_key=files_row_key(index,(void*)model);
+			files_main.press_ticket=0;
+			files_main.press_listing=files_main.listing;
+		}else files_main.press_holder=NULL;
+	}
 }
 
 static void files_row_long_pressed(lv_event_t*event){
 	size_t index;
 	uint64_t key;
-	if(aux_m3_recycler_item(lv_event_get_current_target(event),&index,&key,NULL)<0)
+	lv_obj_t*holder=lv_event_get_current_target(event);
+	uint64_t ticket=0;
+	if(aux_m3_recycler_item(holder,&index,&key,&ticket)<0){
+		if(files_recycler_holder(holder)){files_main.press_holder=NULL;return;}
 		index=(size_t)(uintptr_t)lv_event_get_user_data(event);
+	}else if(files_main.press_holder&&
+		(files_main.press_holder!=holder||files_main.press_key!=key||
+		 files_main.press_ticket!=ticket||
+		 (!files_main.press_ticket&&files_main.press_listing!=files_main.listing)||
+		 (files_main.press_ticket&&
+			!aux_m3_recycler_ticket_valid(holder,files_main.press_ticket)))){
+		files_main.press_holder=NULL;
+		files_main.last_click_index=SIZE_MAX;
+		return;
+	}
+	files_main.press_holder=NULL;
 	if(index>=files_main.manager->model.count)return;
 	files_main.last_click_index=SIZE_MAX;
+	files_main.last_click_holder=NULL;
 	files_dispatch(GUI_FILE_MANAGER_ACTION_SELECT,index,GUI_FILE_MANAGER_SELECT_TOGGLE);
 }
 
@@ -318,6 +408,7 @@ static bool files_narrow(void){
 }
 
 static void files_watch_row(lv_obj_t*row,size_t index){
+	lv_obj_add_event_cb(row,files_row_pressed,LV_EVENT_PRESSED,(void*)(uintptr_t)index);
 	lv_obj_add_event_cb(row,files_row_clicked,LV_EVENT_SHORT_CLICKED,(void*)(uintptr_t)index);
 	lv_obj_add_event_cb(row,files_row_long_pressed,LV_EVENT_LONG_PRESSED,(void*)(uintptr_t)index);
 	/* The keyboard is the window's: arrows move the model's cursor, not LVGL focus. */
@@ -326,18 +417,21 @@ static void files_watch_row(lv_obj_t*row,size_t index){
 
 static uint64_t files_row_key(size_t index,void*opaque){
 	gui_file_manager_model*model=opaque;
-	const gui_file_manager_entry*entry;
-	if(index>=model->count)return 0;
-	entry=&model->entries[index];
-	return (entry->order+1U)^(entry->inode<<1)^(uint64_t)entry->type?:1;
+	uint64_t hash=files_row_hash(index,model);
+	if(!hash)return 0;
+	for(size_t other=0;other<model->count;other++)if(other!=index&&
+		files_row_hash(other,model)==hash)return 0;
+	return hash?:1;
 }
 
 static int files_row_find(uint64_t key,size_t*index,void*opaque){
 	gui_file_manager_model*model=opaque;
+	size_t found=SIZE_MAX;
 	for(size_t i=0;i<model->count;i++)if(files_row_key(i,opaque)==key){
-		if(index)*index=i;
-		return 0;
+		if(found!=SIZE_MAX)return -(errno=EEXIST);
+		found=i;
 	}
+	if(found!=SIZE_MAX){if(index)*index=found;return 0;}
 	return -(errno=ENOENT);
 }
 
@@ -369,6 +463,11 @@ static void files_row_unbind(
 	lv_obj_t*row,size_t index,uint64_t key,uint64_t ticket,void*opaque
 ){
 	(void)index,(void)key,(void)ticket,(void)opaque;
+	if(files_main.press_holder==row)files_main.press_holder=NULL;
+	if(files_main.last_click_holder==row){
+		files_main.last_click_holder=NULL;
+		files_main.last_click_index=SIZE_MAX;
+	}
 	if(row){
 		aux_m3_list_item_set_headline(row,"");
 		aux_m3_list_item_set_supporting(row,NULL);
@@ -392,6 +491,9 @@ static aux_m3_recycler_model files_recycler_model(void){
 }
 
 static void files_draw_rows(void){
+	files_main.press_holder=NULL;
+	files_main.last_click_holder=NULL;
+	files_main.last_click_index=SIZE_MAX;
 	const gui_file_manager_model*model=&files_main.manager->model;
 	const aux_m3_scheme*scheme=aux_m3_scheme_current();
 	lv_obj_t*holder,*row,*icon;

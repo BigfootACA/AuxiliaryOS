@@ -746,6 +746,9 @@ struct aux_m3_recycler_slot{
 	lv_obj_t*holder;
 	size_t index;
 	uint64_t key,ticket;
+	aux_m3_recycler_unbind_fn unbind;
+	aux_m3_recycler_destroy_fn destroy;
+	void*opaque;
 	bool bound;
 };
 
@@ -762,6 +765,22 @@ struct aux_m3_recycler{
 };
 
 static aux_m3_recycler*aux_m3_recycler_all;
+
+static void aux_m3_recycler_unlink(aux_m3_recycler*list){
+	if(!list)return;
+	if(aux_m3_recycler_all==list)aux_m3_recycler_all=list->next_global;
+	else for(aux_m3_recycler*at=aux_m3_recycler_all;at;at=at->next_global)
+		if(at->next_global==list){at->next_global=list->next_global;break;}
+	list->next_global=NULL;
+}
+
+static void aux_m3_recycler_slot_owner(
+	aux_m3_recycler_slot*slot,const aux_m3_recycler_model*model
+){
+	slot->unbind=model->unbind;
+	slot->destroy=model->destroy;
+	slot->opaque=model->opaque;
+}
 
 static int aux_m3_recycler_validate(const aux_m3_recycler_model*model){
 	uint64_t step,total;
@@ -802,20 +821,12 @@ static int aux_m3_recycler_key(
 	const aux_m3_recycler*list,size_t index,uint64_t*key
 ){
 	uint64_t value;
+	size_t found;
 	if(index>=list->model.count)return -(errno=ENOENT);
 	value=list->model.key_at(index,list->model.opaque);
 	if(!value)return -(errno=EINVAL);
-	if(key)*key=value;
-	return 0;
-}
-
-static int aux_m3_recycler_model_key(
-	const aux_m3_recycler_model*model,size_t index,uint64_t*key
-){
-	uint64_t value;
-	if(index>=model->count)return -(errno=ENOENT);
-	value=model->key_at(index,model->opaque);
-	if(!value)return -(errno=EINVAL);
+	if(list->model.find(value,&found,list->model.opaque)<0||found!=index)
+		return -(errno=EEXIST);
 	if(key)*key=value;
 	return 0;
 }
@@ -914,9 +925,9 @@ static int aux_m3_recycler_measure_range(
 static int aux_m3_recycler_view(
 	const aux_m3_recycler*list,int32_t*scroll,int32_t*view
 ){
-	int32_t y=lv_obj_get_scroll_y(list->list),height=lv_obj_get_content_height(list->list);
+	int32_t y=lv_obj_get_scroll_y(list->list),height=lv_obj_get_height(list->list);
 	if(y<0)y=0;
-	if(height<=0)height=lv_obj_get_height(list->list);
+	if(height<=0)height=lv_obj_get_content_height(list->list);
 	if(height<=0)height=aux_m3_dp(512);
 	if(scroll)*scroll=y;
 	if(view)*view=height;
@@ -946,17 +957,28 @@ static size_t aux_m3_recycler_model_wanted(
 }
 
 static void aux_m3_recycler_slot_unbind(aux_m3_recycler_slot*slot){
+	aux_m3_recycler_unbind_fn unbind;
+	lv_obj_t*holder;
+	size_t index;
+	uint64_t key,ticket;
+	void*opaque;
 	if(!slot->bound)return;
-	if(slot->list->model.unbind)slot->list->model.unbind(
-		slot->holder,slot->index,slot->key,slot->ticket,slot->list->model.opaque
-	);
+	holder=slot->holder,index=slot->index,key=slot->key,ticket=slot->ticket;
+	unbind=slot->unbind,opaque=slot->opaque;
 	slot->bound=false,slot->index=0,slot->key=0,slot->ticket=0;
+	if(unbind)unbind(holder,index,key,ticket,opaque);
+	lv_obj_remove_state(slot->holder,LV_STATE_CHECKED|LV_STATE_FOCUSED|
+		LV_STATE_FOCUS_KEY|LV_STATE_PRESSED|LV_STATE_HOVERED|LV_STATE_EDITED|
+		LV_STATE_SCROLLED|LV_STATE_USER_1|LV_STATE_USER_2|LV_STATE_USER_3|
+		LV_STATE_USER_4);
+	lv_obj_add_flag(slot->holder,LV_OBJ_FLAG_HIDDEN);
+	lv_obj_set_pos(slot->holder,0,0);
 }
 
 static void aux_m3_recycler_slot_destroy(aux_m3_recycler_slot*slot){
 	if(!slot||!slot->holder)return;
 	aux_m3_recycler_slot_unbind(slot);
-	if(slot->list->model.destroy)slot->list->model.destroy(slot->holder,slot->list->model.opaque);
+	if(slot->destroy)slot->destroy(slot->holder,slot->opaque);
 	lv_obj_delete(slot->holder);
 	slot->holder=NULL;
 }
@@ -970,6 +992,8 @@ static int aux_m3_recycler_grow(
 	if(wanted>AUX_M3_RECYCLER_MAX_HOLDERS)return -(errno=E2BIG);
 	if(!(slots=realloc(list->slots,wanted*sizeof(*slots))))return -1;
 	list->slots=slots;
+	for(size_t i=0;i<old;i++)if(list->slots[i].holder)
+		lv_obj_set_user_data(list->slots[i].holder,&list->slots[i]);
 	for(size_t i=old;i<wanted;i++){
 		lv_obj_t*holder=model->create(list->list,model->opaque);
 		if(!holder){
@@ -980,7 +1004,9 @@ static int aux_m3_recycler_grow(
 			return -1;
 		}
 		list->slots[i]=(aux_m3_recycler_slot){.list=list,.holder=holder};
+		aux_m3_recycler_slot_owner(&list->slots[i],model);
 		lv_obj_set_user_data(holder,&list->slots[i]);
+		lv_obj_add_flag(holder,LV_OBJ_FLAG_HIDDEN);
 		lv_obj_remove_flag(holder,LV_OBJ_FLAG_SCROLLABLE);
 	}
 	list->slot_count=wanted;
@@ -1012,12 +1038,14 @@ static int aux_m3_recycler_bind_slot(
 	int result;
 	if(aux_m3_recycler_key(list,index,&key)<0)return -1;
 	aux_m3_recycler_slot_unbind(slot);
+	aux_m3_recycler_slot_owner(slot,&list->model);
 	ticket=++list->next_ticket;
 	if(!ticket){
 		aux_m3_recycler_slot_destroy(slot);
 		return -(errno=EOVERFLOW);
 	}
 	slot->index=index,slot->key=key,slot->ticket=ticket,slot->bound=true;
+	lv_obj_remove_flag(slot->holder,LV_OBJ_FLAG_HIDDEN);
 	result=list->model.bind(
 		slot->holder,index,key,ticket,list->model.opaque
 	);
@@ -1078,6 +1106,17 @@ static int aux_m3_recycler_sync(aux_m3_recycler*list,bool force){
 	if(wanted>AUX_M3_RECYCLER_MAX_HOLDERS)return -(errno=E2BIG);
 	if(aux_m3_recycler_grow(list,&list->model,wanted)<0)return -1;
 	if(aux_m3_recycler_measure_range(list,first,last)<0)return -1;
+	if(aux_m3_recycler_index(list,scroll,&first)<0)return -1;
+	if(first>AUX_M3_VLIST_BUFFER)first-=AUX_M3_VLIST_BUFFER;
+	else first=0;
+	{
+		size_t end;
+		int64_t bottom=(int64_t)scroll+view-1;
+		if(aux_m3_recycler_index(list,bottom,&end)<0)return -1;
+		last=end+1U+AUX_M3_VLIST_BUFFER;
+		if(last>list->model.count)last=list->model.count;
+	}
+	if(aux_m3_recycler_measure_range(list,first,last)<0)return -1;
 	if(aux_m3_recycler_prefix(list,list->model.count,&content)<0)return -1;
 	if(aux_m3_recycler_tail(list,content)<0)return -1;
 	if(!force&&first==list->first&&last==list->last){
@@ -1094,7 +1133,7 @@ static int aux_m3_recycler_sync(aux_m3_recycler*list,bool force){
 	}
 	list->updating=true;
 	for(size_t i=0;i<list->slot_count;i++)if(list->slots[i].bound&&
-		(list->slots[i].index<first||list->slots[i].index>=last))
+		(force||list->slots[i].index<first||list->slots[i].index>=last))
 		aux_m3_recycler_slot_unbind(&list->slots[i]);
 	for(size_t i=first;i<last;i++){
 		aux_m3_recycler_slot*slot=aux_m3_recycler_slot_for(list,i);
@@ -1134,9 +1173,12 @@ static void aux_m3_recycler_deleted(lv_event_t*event){
 	if(!list)return;
 	for(size_t i=0;i<list->slot_count;i++){
 		aux_m3_recycler_slot_unbind(&list->slots[i]);
+		if(list->slots[i].holder&&list->slots[i].destroy)
+			list->slots[i].destroy(list->slots[i].holder,list->slots[i].opaque);
 		list->slots[i].bound=false;
 		list->slots[i].holder=NULL;
 	}
+	aux_m3_recycler_unlink(list);
 	free(list->slots),list->slots=NULL,list->slot_count=0;
 	list->list=NULL,list->tail=NULL,list->first=list->last=0;
 }
@@ -1154,6 +1196,7 @@ aux_m3_recycler*aux_m3_recycler_create(
 	lv_obj_set_scroll_dir(object,LV_DIR_VER);
 	lv_obj_set_scrollbar_mode(object,LV_SCROLLBAR_MODE_ACTIVE);
 	if(aux_m3_recycler_sync(list,true)<0){
+		aux_m3_recycler_unlink(list);
 		for(size_t i=0;i<list->slot_count;i++)aux_m3_recycler_slot_destroy(&list->slots[i]);
 		free(list->slots),free(list);
 		return NULL;
@@ -1174,23 +1217,49 @@ int aux_m3_recycler_set_model(
 	int64_t offset=0;
 	if(!list||!list->list||aux_m3_recycler_validate(model)<0)return -1;
 	old=list->model;
+	(void)aux_m3_recycler_view(list,&scroll,&view);
 	if(old.count&&old.epoch==model->epoch){
-		(void)aux_m3_recycler_view(list,&scroll,&view);
 		if(aux_m3_recycler_index(list,scroll,&old_index)==0&&
-			aux_m3_recycler_model_key(&old,old_index,&anchor)==0&&
-			aux_m3_recycler_prefix(list,old_index,&offset)==0)intra=scroll-(int32_t)offset;
+			aux_m3_recycler_prefix(list,old_index,&offset)==0){
+			aux_m3_recycler_slot*slot=aux_m3_recycler_slot_for(list,old_index);
+			if(slot)anchor=slot->key;
+			intra=scroll-(int32_t)offset;
+		}
 	}
-	if(aux_m3_recycler_grow(list,model,aux_m3_recycler_model_wanted(model,view))<0)return -1;
 	list->updating=true;
 	for(size_t i=0;i<list->slot_count;i++)aux_m3_recycler_slot_unbind(&list->slots[i]);
 	list->updating=false;
 	list->model=*model;
 	aux_m3_recycler_cache_clear(list);
 	list->first=list->last=0;
+	size_t old_slot_count=list->slot_count;
+	size_t wanted=aux_m3_recycler_model_wanted(model,view);
+	if(aux_m3_recycler_grow(list,model,wanted)<0){
+		list->model=old;
+		list->first=list->last=0;
+		lv_obj_scroll_to_y(list->list,scroll,LV_ANIM_OFF);
+		(void)aux_m3_recycler_sync(list,true);
+		return -1;
+	}
 	if(aux_m3_recycler_sync(list,true)<0){
+		list->updating=true;
+		for(size_t i=0;i<list->slot_count;i++){
+			aux_m3_recycler_slot_unbind(&list->slots[i]);
+			if(i>=old_slot_count)aux_m3_recycler_slot_destroy(&list->slots[i]);
+		}
+		if(list->slot_count>old_slot_count){
+			list->slot_count=old_slot_count;
+			if(old_slot_count)list->slots=realloc(list->slots,
+				old_slot_count*sizeof(*list->slots));
+			else free(list->slots),list->slots=NULL;
+		}
+		for(size_t i=0;i<list->slot_count;i++)
+			aux_m3_recycler_slot_owner(&list->slots[i],&old);
+		list->updating=false;
 		list->model=old;
 		aux_m3_recycler_cache_clear(list);
 		list->first=list->last=0;
+		lv_obj_scroll_to_y(list->list,scroll,LV_ANIM_OFF);
 		(void)aux_m3_recycler_sync(list,true);
 		return -1;
 	}

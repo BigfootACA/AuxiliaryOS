@@ -14,6 +14,40 @@
 static void registry_render_async(void*opaque);
 static void registry_lists_async(void*opaque);
 
+static void registry_tree_pressed(lv_event_t*event){
+	registry_editor_app*app=lv_event_get_user_data(event);
+	lv_obj_t*item=lv_event_get_current_target(event);
+	size_t index;
+	if(aux_m3_recycler_item(item,&index,&app->tree_press_key,
+		&app->tree_press_ticket)==0)app->tree_press_holder=item;
+	else app->tree_press_holder=NULL;
+}
+
+static void registry_value_pressed(lv_event_t*event){
+	registry_editor_app*app=lv_event_get_user_data(event);
+	lv_obj_t*item=lv_event_get_current_target(event);
+	size_t index;
+	if(aux_m3_recycler_item(item,&index,&app->value_press_key,
+		&app->value_press_ticket)==0)app->value_press_holder=item;
+	else app->value_press_holder=NULL;
+}
+
+static bool registry_tree_press_valid(
+	registry_editor_app*app,lv_obj_t*item,uint64_t key,uint64_t ticket
+){
+	if(!app->tree_press_holder)return ticket&&aux_m3_recycler_ticket_valid(item,ticket);
+	return app->tree_press_holder==item&&app->tree_press_key==key&&
+		app->tree_press_ticket==ticket&&aux_m3_recycler_ticket_valid(item,ticket);
+}
+
+static bool registry_value_press_valid(
+	registry_editor_app*app,lv_obj_t*item,uint64_t key,uint64_t ticket
+){
+	if(!app->value_press_holder)return ticket&&aux_m3_recycler_ticket_valid(item,ticket);
+	return app->value_press_holder==item&&app->value_press_key==key&&
+		app->value_press_ticket==ticket&&aux_m3_recycler_ticket_valid(item,ticket);
+}
+
 static void registry_clear_refs(registry_editor_app*app){
 	for(size_t i=0;i<app->key_count;i++)free(app->keys[i].path),free(app->keys[i].name);
 	free(app->keys),app->keys=NULL,app->key_count=0;
@@ -34,10 +68,12 @@ static uint64_t registry_key_id(registry_editor_app*app,const char*path,const ch
 	uint64_t key=registry_identity(value?"value":"key",path,name);
 	for(;;key++){
 		bool used=false;
-		if(value)for(size_t i=0;i<app->value_count;i++)if(app->values[i].key==key&&
-			(strcmp(app->values[i].name,name)||strcmp(path,app->selected))){used=true;break;}
-		if(!value)for(size_t i=0;i<app->key_count;i++)if(app->keys[i].key==key&&
-			strcmp(app->keys[i].path,path)){used=true;break;}
+		if(value)for(size_t i=0;i<app->value_count;i++)if(app->values[i].key==key){
+			used=true;break;
+		}
+		if(!value)for(size_t i=0;i<app->key_count;i++)if(app->keys[i].key==key){
+			used=true;break;
+		}
 		if(!used)return key;
 	}
 }
@@ -54,6 +90,11 @@ int registry_editor_open(registry_editor_app*app,const char*path){
 		free(selected),regedit_close(&next);
 		return -1;
 	}
+	if(app->pending)(void)lv_async_call_cancel(registry_render_async,app),app->pending=false;
+	if(app->lists_pending)(void)lv_async_call_cancel(registry_lists_async,app),app->lists_pending=false;
+	aux_m3_recycler_destroy(app->tree_recycler);
+	aux_m3_recycler_destroy(app->value_recycler);
+	app->tree_recycler=NULL,app->value_recycler=NULL;
 	if(app->open)regedit_close(&app->hive);
 	registry_clear_refs(app);
 	free(app->selected),free(app->path);
@@ -442,8 +483,11 @@ static void registry_select_key(lv_event_t*event){
 	lv_obj_t*item=lv_event_get_current_target(event);
 	size_t index;
 	uint64_t key;
-	if(aux_m3_recycler_item(item,&index,&key,NULL)||index>=app->key_count||
+	uint64_t ticket;
+	if(aux_m3_recycler_item(item,&index,&key,&ticket)||
+		!registry_tree_press_valid(app,item,key,ticket)||index>=app->key_count||
 		app->keys[index].key!=key)return;
+	app->tree_press_holder=NULL;
 	char*path=strdup(app->keys[index].path);
 	if(!path)return;
 	free(app->selected),app->selected=path,app->child_page=0;
@@ -456,7 +500,9 @@ static void registry_select_value(lv_event_t*event){
 	lv_obj_t*item=lv_event_get_current_target(event);
 	size_t index;
 	uint64_t key;
-	if(!aux_m3_recycler_item(item,&index,&key,NULL)&&index<app->value_count&&
+	uint64_t ticket;
+	if(!aux_m3_recycler_item(item,&index,&key,&ticket)&&
+		registry_value_press_valid(app,item,key,ticket)&&index<app->value_count&&
 		app->values[index].key==key)app->selected_value=index;
 }
 
@@ -579,6 +625,7 @@ static lv_obj_t*registry_value_create(lv_obj_t*parent,void*opaque){
 		(void)aux_m3_list_item_chevron(item);
 		lv_obj_add_event_cb(item,registry_select_value,LV_EVENT_CLICKED,app);
 		lv_obj_add_event_cb(item,registry_edit_value,LV_EVENT_CLICKED,app);
+		lv_obj_add_event_cb(item,registry_value_pressed,LV_EVENT_PRESSED,app);
 		lv_group_remove_obj(item);
 	}
 	return item;
@@ -610,9 +657,12 @@ static void registry_value_unbind(
 	lv_obj_t*item,size_t index,uint64_t key,uint64_t ticket,void*opaque
 ){
 	(void)index,(void)key,(void)ticket,(void)opaque;
+	registry_editor_app*app=opaque;
+	if(app->value_press_holder==item)app->value_press_holder=NULL;
 	if(item){
 		aux_m3_list_item_set_headline(item,"");
 		aux_m3_list_item_set_supporting(item,NULL);
+		(void)aux_lv_set_accessible_name(item,NULL);
 	}
 }
 
@@ -639,6 +689,7 @@ static lv_obj_t*registry_tree_create(lv_obj_t*parent,void*opaque){
 	lv_obj_t*item=aux_m3_list_item(parent,LV_SYMBOL_DIRECTORY,"","");
 	if(item){
 		lv_obj_add_event_cb(item,registry_select_key,LV_EVENT_CLICKED,app);
+		lv_obj_add_event_cb(item,registry_tree_pressed,LV_EVENT_PRESSED,app);
 		lv_group_remove_obj(item);
 	}
 	return item;
@@ -663,11 +714,38 @@ static void registry_tree_unbind(
 	lv_obj_t*item,size_t index,uint64_t key,uint64_t ticket,void*opaque
 ){
 	(void)index,(void)key,(void)ticket,(void)opaque;
-	if(item)aux_m3_list_item_set_selected(item,false);
+	registry_editor_app*app=opaque;
+	if(app->tree_press_holder==item)app->tree_press_holder=NULL;
+	if(item){
+		aux_m3_list_item_set_selected(item,false);
+		(void)aux_lv_set_accessible_name(item,NULL);
+	}
 }
 
 static void registry_tree_destroy(lv_obj_t*item,void*opaque){
 	(void)item,(void)opaque;
+}
+
+static aux_m3_recycler_model registry_tree_model(registry_editor_app*app){
+	return (aux_m3_recycler_model){
+		.count=app->key_count,.epoch=app->epoch,.revision=app->revision,
+		.min_height=aux_m3_dp(56),.estimate_height=aux_m3_dp(72),
+		.max_height=aux_m3_dp(72),.gap=0,.layout_revision=1,
+		.key_at=registry_tree_key,.find=registry_tree_find,
+		.create=registry_tree_create,.bind=registry_tree_bind,
+		.unbind=registry_tree_unbind,.destroy=registry_tree_destroy,.opaque=app,
+	};
+}
+
+static aux_m3_recycler_model registry_value_model(registry_editor_app*app){
+	return (aux_m3_recycler_model){
+		.count=app->value_count,.epoch=app->epoch,.revision=app->revision,
+		.min_height=aux_m3_dp(72),.estimate_height=aux_m3_dp(72),
+		.max_height=aux_m3_dp(72),.gap=0,.layout_revision=1,
+		.key_at=registry_value_key,.find=registry_value_find,.measure=registry_value_height,
+		.create=registry_value_create,.bind=registry_value_bind,
+		.unbind=registry_value_unbind,.destroy=registry_value_destroy,.opaque=app,
+	};
 }
 
 static void registry_update_status(registry_editor_app*app){
@@ -678,7 +756,11 @@ static void registry_update_status(registry_editor_app*app){
 
 int registry_editor_reload(registry_editor_app*app){
 	registry_editor_app staged;
-	int error;
+	registry_editor_app old_refs;
+	uint64_t old_epoch,old_revision;
+	size_t old_key_count,old_value_count,old_child_page,old_child_count,old_selected;
+	int error,tree_result=0,value_result=0;
+	aux_m3_recycler_model tree_model,value_model;
 	if(!app)return -(errno=EINVAL);
 	staged=*app;
 	staged.keys=NULL,staged.key_count=0,staged.child_count=0;
@@ -691,31 +773,42 @@ int registry_editor_reload(registry_editor_app*app){
 		registry_update_status(app);
 		return -1;
 	}
-	if(++app->epoch==0)app->epoch=1;
-	registry_clear_refs(app);
+	old_refs=*app;
+	old_epoch=app->epoch,old_revision=app->revision;
+	old_key_count=app->key_count,old_value_count=app->value_count;
+	old_child_page=app->child_page,old_child_count=app->child_count;
+	old_selected=app->selected_value;
 	app->keys=staged.keys,app->key_count=staged.key_count;
 	app->child_count=staged.child_count,app->child_page=staged.child_page;
 	app->values=staged.values,app->value_count=staged.value_count;
+	staged.keys=NULL,staged.values=NULL;
+	if(++app->epoch==0)app->epoch=1;
+	if(++app->revision==0)app->revision=1;
 	if(app->selected_value>=app->value_count)app->selected_value=0;
-	if(app->tree_recycler&&aux_m3_recycler_set_model(app->tree_recycler,&(aux_m3_recycler_model){
-		.count=app->key_count,.epoch=app->epoch,.revision=++app->revision,
-		.min_height=aux_m3_dp(56),.estimate_height=aux_m3_dp(72),
-		.max_height=aux_m3_dp(72),.gap=0,.layout_revision=1,
-		.key_at=registry_tree_key,.find=registry_tree_find,
-		.create=registry_tree_create,.bind=registry_tree_bind,
-		.unbind=registry_tree_unbind,.destroy=registry_tree_destroy,.opaque=app,
-	})<0)snprintf(app->status,sizeof(app->status),"%s: %s",
-		_("Cannot show keys"),strerror(errno));
-	if(app->value_recycler&&aux_m3_recycler_set_model(app->value_recycler,&(aux_m3_recycler_model){
-		.count=app->value_count,.epoch=app->epoch,.revision=app->revision,
-		.min_height=aux_m3_dp(72),.estimate_height=aux_m3_dp(72),
-		.max_height=aux_m3_dp(72),.gap=0,.layout_revision=1,
-		.key_at=registry_value_key,.find=registry_value_find,.measure=registry_value_height,
-		.create=registry_value_create,.bind=registry_value_bind,
-		.unbind=registry_value_unbind,.destroy=registry_value_destroy,.opaque=app,
-	})<0)
+	tree_model=registry_tree_model(app),value_model=registry_value_model(app);
+	if(app->tree_recycler)tree_result=aux_m3_recycler_set_model(
+		app->tree_recycler,&tree_model);
+	if(!tree_result&&app->value_recycler)value_result=aux_m3_recycler_set_model(
+		app->value_recycler,&value_model);
+	if(tree_result||value_result){
+		registry_editor_app new_refs=*app;
+		app->keys=old_refs.keys,app->key_count=old_key_count;
+		app->values=old_refs.values,app->value_count=old_value_count;
+		app->child_page=old_child_page,app->child_count=old_child_count;
+		app->selected_value=old_selected;
+		app->epoch=old_epoch,app->revision=old_revision;
+		tree_model=registry_tree_model(app),value_model=registry_value_model(app);
+		if(app->tree_recycler)(void)aux_m3_recycler_set_model(
+			app->tree_recycler,&tree_model);
+		if(app->value_recycler)(void)aux_m3_recycler_set_model(
+			app->value_recycler,&value_model);
+		registry_clear_refs(&new_refs);
 		snprintf(app->status,sizeof(app->status),"%s: %s",
-			_("Cannot show values"),strerror(errno));
+			tree_result?_("Cannot show keys"):_("Cannot show values"),strerror(errno));
+		registry_update_status(app);
+		return -1;
+	}
+	registry_clear_refs(&old_refs);
 	registry_update_status(app);
 	return 0;
 }
@@ -920,8 +1013,11 @@ static void registry_edit_value(lv_event_t*event){
 	lv_obj_t*item=lv_event_get_current_target(event);
 	size_t index;
 	uint64_t key;
-	if(aux_m3_recycler_item(item,&index,&key,NULL)||index>=app->value_count||
+	uint64_t ticket;
+	if(aux_m3_recycler_item(item,&index,&key,&ticket)||
+		!registry_value_press_valid(app,item,key,ticket)||index>=app->value_count||
 		app->values[index].key!=key)return;
+	app->value_press_holder=NULL;
 	registry_begin_edit(app,index);
 }
 
@@ -1150,6 +1246,7 @@ void registry_editor_build(lv_obj_t*screen,void*opaque){
 	aux_m3_recycler_destroy(app->tree_recycler);
 	aux_m3_recycler_destroy(app->value_recycler);
 	app->tree_recycler=NULL,app->value_recycler=NULL;
+	app->tree_press_holder=NULL,app->value_press_holder=NULL;
 	app->value_list=NULL,app->tree=NULL,app->status_label=NULL;
 	app->edit_button=NULL;
 	registry_clear_refs(app);

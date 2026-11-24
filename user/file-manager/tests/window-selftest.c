@@ -136,11 +136,42 @@ static const struct window_accessibility_node*window_row(const char*name){
 	size_t length=strlen(name);
 	for(size_t index=0;index<window_mock.accessibility_count;index++){
 		const struct window_accessibility_node*node=&window_mock.accessibility_nodes[index];
-		if(node->role!=WINDOW_ACCESSIBILITY_ROLE_BUTTON||node->name_length<=length)continue;
+		if(node->role!=WINDOW_ACCESSIBILITY_ROLE_BUTTON||node->name_length<length)continue;
 		if(!memcmp(window_mock.accessibility_text+node->name_offset,name,length)&&
-			window_mock.accessibility_text[node->name_offset+length]==' ')return node;
+			(node->name_length==length||
+			window_mock.accessibility_text[node->name_offset+length]==' '))return node;
 	}
 	return NULL;
+}
+
+static size_t window_model_index(const gui_file_manager*manager,const char*name){
+	if(!manager||!name)return SIZE_MAX;
+	for(size_t index=0;index<manager->model.count;index++)
+		if(!strcmp(manager->model.entries[index].name,name))return index;
+	return SIZE_MAX;
+}
+
+static bool window_click_row(
+	aux_lv_window*window,const struct window_accessibility_node*node
+){
+	struct window_event events[2];
+	int64_t x,y;
+	if(!node||!node->width||!node->height)return false;
+	x=node->x+(int64_t)(node->width/2U);
+	y=node->y+(int64_t)(node->height/2U);
+	events[0]=(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.local_x=x,.local_y=y,.input_code=BTN_LEFT,.input_value=1},
+	};
+	events[1]=(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.local_x=x,.local_y=y,.input_code=BTN_LEFT,.input_value=0},
+	};
+	window_fake_events(&window_mock,events,1);
+	if(aux_lv_window_dispatch_input(window)<0)return false;
+	window_fake_events(&window_mock,events+1,1);
+	return aux_lv_window_dispatch_input(window)==0&&
+		aux_lv_window_poll(window,WINDOW_TEST_SETTLE_MS)==0;
 }
 
 static void window_type(aux_lv_window*window,uint16_t code){
@@ -171,6 +202,7 @@ void file_manager_window_selftest(void){
 	gui_file_manager*manager;
 	aux_lv_window*window;
 	lv_obj_t*screen;
+	size_t notes_index,grid_index;
 	bool named=true;
 	window_made=0;
 	window_mount_actions=0;
@@ -188,6 +220,7 @@ void file_manager_window_selftest(void){
 		return;
 	}
 	manager=files_model();
+	notes_index=window_model_index(manager,"notes.txt");
 	screen=aux_lv_window_screen(window);
 	(void)aux_m3_theme_init(lv_obj_get_display(screen),SHELL_PREFS_THEME_DARK);
 	aux_lv_fonts_apply(lv_obj_get_display(screen));
@@ -196,6 +229,26 @@ void file_manager_window_selftest(void){
 	aux_lv_timer_handler();
 	file_manager_test_check(aux_lv_window_present(window)==0&&window_mock.accessibility_sets==1&&
 		window_row("docs")&&window_row("notes.txt"),"the first frame publishes a row for each entry");
+	row=window_row("notes.txt");
+	file_manager_test_check(notes_index>0&&notes_index<manager->model.count&&
+		window_click_row(window,row)&&manager->model.selected_count==1&&
+		manager->model.entries[notes_index].selected,
+		"a pointer click selects a non-first row in the small list");
+	file_manager_test_check(window_press(window,"Grid or list"),
+		"the files window switches to its grid view");
+	grid_index=manager->model.count;
+	for(size_t index=1;index<manager->model.count;index++)
+		if(index!=notes_index){grid_index=index;break;}
+	row=grid_index<manager->model.count?
+		window_row(manager->model.entries[grid_index].name):NULL;
+	file_manager_test_check(grid_index<manager->model.count&&
+		notes_index<manager->model.count&&
+		window_click_row(window,row)&&manager->model.selected_count==1&&
+		manager->model.entries[grid_index].selected&&
+		!manager->model.entries[notes_index].selected,
+		"a pointer click selects a non-first row in the grid");
+	file_manager_test_check(window_press(window,"Grid or list"),
+		"the files window returns to its small list");
 	for(size_t index=0;index<sizeof(buttons)/sizeof(buttons[0]);index++)
 		if(!window_fake_accessibility_find(&window_mock,buttons[index],WINDOW_ACCESSIBILITY_ROLE_BUTTON))named=false;
 	file_manager_test_check(named,"each bar button is read by what it does");

@@ -67,7 +67,9 @@ struct busmgr_ui{
 	aux_m3_recycler*tree_recycler;
 	busmgr_tree_row*tree_rows;
 	size_t tree_row_count,tree_row_capacity,tree_shown;
-	uint64_t tree_revision;
+	uint64_t tree_epoch,tree_revision;
+	lv_obj_t*tree_press_holder;
+	uint64_t tree_press_key,tree_press_ticket;
 	lv_obj_t*filter;
 	lv_obj_t*tree_status;
 	lv_obj_t*path_label;
@@ -218,8 +220,18 @@ static void tree_target_clicked(lv_event_t*event){
 	busmgr_tree_row*row;
 	size_t index;
 	uint64_t key;
-	if(aux_m3_recycler_item(item,&index,&key,NULL)||index>=busmgr_main.tree_row_count)
+	uint64_t ticket;
+	if(aux_m3_recycler_item(item,&index,&key,&ticket)||index>=busmgr_main.tree_row_count){
+		busmgr_main.tree_press_holder=NULL;
 		return;
+	}
+	if(busmgr_main.tree_press_holder!=item||busmgr_main.tree_press_key!=key||
+		busmgr_main.tree_press_ticket!=ticket||
+		!aux_m3_recycler_ticket_valid(item,busmgr_main.tree_press_ticket)){
+		busmgr_main.tree_press_holder=NULL;
+		return;
+	}
+	busmgr_main.tree_press_holder=NULL;
 	row=&busmgr_main.tree_rows[index];
 	if(key!=row->key)return;
 	if(row->header)busmgr_select_path(busmgr_main.model,row->entry->path);
@@ -238,6 +250,17 @@ static void tree_target_clicked(lv_event_t*event){
 	busmgr_schedule();
 }
 
+static void tree_target_pressed(lv_event_t*event){
+	size_t index;
+	lv_obj_t*item=lv_event_get_current_target(event);
+	if(aux_m3_recycler_item(item,&index,&busmgr_main.tree_press_key,
+		&busmgr_main.tree_press_ticket)==0)
+		busmgr_main.tree_press_holder=item;
+	else busmgr_main.tree_press_holder=NULL,busmgr_main.tree_press_key=0,
+		busmgr_main.tree_press_ticket=0;
+	(void)index;
+}
+
 static unsigned path_depth(const char*path){
 	unsigned depth=0;
 	for(;path&&*path;path++)if(*path=='/')depth++;
@@ -249,6 +272,7 @@ static lv_obj_t*tree_row_create(lv_obj_t*parent,void*opaque){
 	(void)opaque;
 	if(item){
 		lv_obj_add_event_cb(item,tree_target_clicked,LV_EVENT_CLICKED,NULL);
+		lv_obj_add_event_cb(item,tree_target_pressed,LV_EVENT_PRESSED,NULL);
 		lv_group_remove_obj(item);
 	}
 	return item;
@@ -296,7 +320,11 @@ static void tree_row_unbind(
 	lv_obj_t*item,size_t index,uint64_t key,uint64_t ticket,void*opaque
 ){
 	(void)index,(void)key,(void)ticket,(void)opaque;
-	if(item)aux_m3_list_item_set_selected(item,false);
+	busmgr_main.tree_press_holder=NULL;
+	if(item){
+		aux_m3_list_item_set_selected(item,false);
+		(void)aux_lv_set_accessible_name(item,NULL);
+	}
 }
 
 static void tree_row_destroy(lv_obj_t*item,void*opaque){
@@ -311,9 +339,21 @@ static void add_tree_descriptor(const busmgr_entry*entry,bool header){
 		if(!(grown=realloc(busmgr_main.tree_rows,capacity*sizeof(*grown))))return;
 		busmgr_main.tree_rows=grown,busmgr_main.tree_row_capacity=capacity;
 	}
+	uint64_t key=UINT64_C(0xcbf29ce484222325);
+	const char*name=header?"":entry->name;
+	for(const char*text=entry->path;*text;text++)key=(key^(unsigned char)*text)*UINT64_C(0x100000001b3);
+	for(const char*text=name;*text;text++)key=(key^(unsigned char)*text)*UINT64_C(0x100000001b3);
+	key=(key^(unsigned char)(header?0:entry->kind))*UINT64_C(0x100000001b3);
+	if(!key)key=1;
+	for(;;key++){
+		bool used=false;
+		for(size_t i=0;i<busmgr_main.tree_row_count;i++)
+			if(busmgr_main.tree_rows[i].key==key){used=true;break;}
+		if(!used)break;
+	}
 	busmgr_main.tree_rows[busmgr_main.tree_row_count++]=(busmgr_tree_row){
 		.entry=entry,.header=header,
-		.key=(uint64_t)busmgr_main.tree_row_count+1U,
+		.key=key,
 	};
 }
 
@@ -354,7 +394,7 @@ static int refresh_tree(void){
 	busmgr_main.tree_empty=!busmgr_main.tree_shown;
 	if(busmgr_main.tree_recycler&&aux_m3_recycler_set_model(busmgr_main.tree_recycler,&(aux_m3_recycler_model){
 		.count=busmgr_main.tree_empty?1:busmgr_main.tree_row_count,
-		.epoch=1,.revision=++busmgr_main.tree_revision,
+		.epoch=++busmgr_main.tree_epoch?:1,.revision=++busmgr_main.tree_revision,
 		.min_height=aux_m3_dp(56),.estimate_height=aux_m3_dp(72),
 		.max_height=aux_m3_dp(72),.gap=lv_obj_get_style_pad_row(busmgr_main.tree,0),
 		.layout_revision=1,.key_at=tree_row_key,.find=tree_row_find,

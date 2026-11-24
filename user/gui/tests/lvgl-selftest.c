@@ -1604,20 +1604,23 @@ static void test_virtual_list(lv_obj_t*screen){
 typedef struct recycler_fixture{
 	size_t count;
 	unsigned creates,binds,unbinds,destroys;
+	unsigned lookups,measures;
 	uint64_t last_ticket,last_key;
-	bool zero_key,variable;
+	bool zero_key,duplicate_key,variable,fail_bind;
 }recycler_fixture;
 
 static uint64_t recycler_key(size_t index,void*opaque){
 	recycler_fixture*fixture=opaque;
 	if(fixture->zero_key&&index==0)return 0;
+	if(fixture->duplicate_key&&index<2)return 1;
 	return (uint64_t)index+1U;
 }
 
 static int recycler_find(uint64_t key,size_t*index,void*opaque){
 	recycler_fixture*fixture=opaque;
-	(void)opaque;
+	fixture->lookups++;
 	if(!key||key>(uint64_t)fixture->count)return -(errno=ENOENT);
+	if(fixture->duplicate_key&&key==1)return 0;
 	if(index)*index=(size_t)key-1U;
 	return 0;
 }
@@ -1625,6 +1628,7 @@ static int recycler_find(uint64_t key,size_t*index,void*opaque){
 static int32_t recycler_measure(size_t index,uint64_t key,void*opaque){
 	recycler_fixture*fixture=opaque;
 	(void)key;
+	fixture->measures++;
 	return fixture->variable?(index&1U?64:32):40;
 }
 
@@ -1641,6 +1645,7 @@ static int recycler_bind(
 	recycler_fixture*fixture=opaque;
 	(void)holder,(void)index;
 	fixture->binds++,fixture->last_key=key,fixture->last_ticket=ticket;
+	if(fixture->fail_bind)return -(errno=EIO);
 	return 0;
 }
 
@@ -1691,6 +1696,7 @@ static aux_m3_recycler_model recycler_model(recycler_fixture*fixture){
 
 static __attribute__((noinline)) void test_recycler(lv_obj_t*screen){
 	recycler_fixture fixture={.count=100000};
+	recycler_fixture bad={0};
 	aux_m3_recycler_model model=recycler_model(&fixture),changed;
 	aux_m3_recycler*state;
 	lv_obj_t*list;
@@ -1720,6 +1726,15 @@ static __attribute__((noinline)) void test_recycler(lv_obj_t*screen){
 	check(state&&aux_m3_recycler_scroll_to_key(state,1,0)==0&&
 		recycler_has_key(list,1)&&fixture.creates==created,
 		"returning to an anchor reuses the same holders");
+	if(state&&lv_obj_get_child_count(list)>0){
+		lv_obj_t*holder=lv_obj_get_child(list,0);
+		lv_obj_add_state(holder,LV_STATE_CHECKED|LV_STATE_FOCUSED|LV_STATE_PRESSED|
+			LV_STATE_USER_1);
+		(void)aux_m3_recycler_scroll_to_key(state,50000,0);
+		check(!lv_obj_has_state(holder,LV_STATE_CHECKED|LV_STATE_FOCUSED|
+			LV_STATE_PRESSED|LV_STATE_USER_1),
+			"recycled holders clear focus and interaction state");
+	}
 
 	fixture.count=128,fixture.variable=true;
 	changed=recycler_model(&fixture),changed.epoch=2,changed.revision=2;
@@ -1727,10 +1742,43 @@ static __attribute__((noinline)) void test_recycler(lv_obj_t*screen){
 		aux_m3_recycler_holder_count(state)<=128&&recycler_has_key(list,1),
 		"a new revision rebinds fixed slots with measured variable heights");
 	if(state){
+		(void)aux_m3_recycler_scroll_to_key(state,128,0);
+		check(recycler_has_key(list,128),"measuring row heights recomputes the end range");
+	}
+	if(state){
+		bad=(recycler_fixture){.count=128,.variable=true,.fail_bind=true};
+		aux_m3_recycler_model failed=recycler_model(&bad);
+		failed.epoch=3,failed.revision=3;
+		errno=0;
+		int failed_result=aux_m3_recycler_set_model(state,&failed),failed_errno=errno;
+		check(failed_result<0&&failed_errno==EIO&&recycler_has_key(list,128),
+			"a failed model replacement restores the old visible snapshot");
+	}
+	if(state){
+		/* A failed bind may have used the replacement adapter for one holder. */
 		aux_m3_recycler_destroy(state);
-		check(fixture.destroys==fixture.creates&&fixture.unbinds==fixture.binds,
+		check(fixture.destroys+bad.destroys==fixture.creates&&
+			fixture.unbinds+bad.unbinds==fixture.binds+bad.binds,
 			"each recycler bind is unbound once and each holder is destroyed once");
 	}
+	lv_obj_delete(list);
+
+	fixture=(recycler_fixture){.count=1000};
+	model=recycler_model(&fixture);
+	list=lv_obj_create(screen),lv_obj_set_size(list,200,200),lv_obj_update_layout(list);
+	state=aux_m3_recycler_create(list,&model);
+	unsigned small_creates=fixture.creates,small_measures=fixture.measures;
+	if(state)aux_m3_recycler_destroy(state);
+	lv_obj_delete(list);
+	fixture=(recycler_fixture){.count=100000};
+	model=recycler_model(&fixture);
+	list=lv_obj_create(screen),lv_obj_set_size(list,200,200),lv_obj_update_layout(list);
+	state=aux_m3_recycler_create(list,&model);
+	check(state&&fixture.creates==small_creates&&fixture.measures==small_measures,
+		"100000 rows keep the same holder and measurement resource bound as 1000");
+	printf("recycler resources: 1000 creates=%u measures=%u; 100000 creates=%u measures=%u\n",
+		small_creates,small_measures,fixture.creates,fixture.measures);
+	if(state)aux_m3_recycler_destroy(state);
 	lv_obj_delete(list);
 
 	fixture=(recycler_fixture){.count=SIZE_MAX};
@@ -1753,6 +1801,25 @@ static __attribute__((noinline)) void test_recycler(lv_obj_t*screen){
 	errno=0,state=aux_m3_recycler_create(list,&model),saved=errno;
 	check(!state&&saved==EINVAL,"a zero stable ID rejects the model without a partial viewport");
 	lv_obj_delete(list);
+
+	fixture=(recycler_fixture){.count=16,.duplicate_key=true};
+	model=recycler_model(&fixture);
+	list=lv_obj_create(screen),lv_obj_set_size(list,200,200),lv_obj_update_layout(list);
+	errno=0,state=aux_m3_recycler_create(list,&model),saved=errno;
+	check(!state&&saved==EEXIST,"duplicate stable IDs reject the model");
+	lv_obj_delete(list);
+
+	fixture=(recycler_fixture){.count=64};
+	model=recycler_model(&fixture);
+	list=lv_obj_create(screen),lv_obj_set_size(list,200,200),lv_obj_update_layout(list);
+	state=aux_m3_recycler_create(list,&model);
+	if(state){
+		unsigned creates_before=fixture.creates;
+		lv_obj_delete(list);
+		check(fixture.destroys==creates_before&&fixture.unbinds==fixture.binds,
+			"deleting the parent tears down holders before late callbacks can run");
+		aux_m3_recycler_destroy(state);
+	}else check(false,"parent deletion fixture creates a recycler");
 }
 
 static void mock_reset(void);

@@ -78,6 +78,10 @@ typedef struct registry_editor_app{
 	bool lists_pending;
 	uint64_t epoch;
 	uint64_t revision;
+	lv_obj_t*tree_press_holder;
+	uint64_t tree_press_key,tree_press_ticket;
+	lv_obj_t*value_press_holder;
+	uint64_t value_press_key,value_press_ticket;
 }registry_editor_app;
 
 extern int registry_editor_init(registry_editor_app*app,const char*path);
