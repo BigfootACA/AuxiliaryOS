@@ -274,6 +274,12 @@ extern void window_client_queue_event(
 	window_client*client,uint32_t type,uint32_t flags,uint64_t cookie,uint64_t frame
 );
 extern void window_client_queue_event_data(window_client*client,const struct window_event*event);
+extern bool window_client_queue_event_data_checked(
+	window_client*client,const struct window_event*event
+);
+extern void window_device_gesture_owner_changed(
+	window_device*windowdev,const window_seat_gesture_owner*owner
+);
 extern void window_client_queue_input_event(
 	window_client*client,const struct window_event*event,bool reset
 );

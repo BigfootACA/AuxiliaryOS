@@ -20,6 +20,7 @@ typedef struct window_seat window_seat;
 typedef struct window_seat_event window_seat_event;
 typedef struct window_seat_state window_seat_state;
 typedef struct window_seat_gesture_region window_seat_gesture_region;
+typedef struct window_seat_gesture_owner window_seat_gesture_owner;
 typedef enum window_seat_event_type window_seat_event_type;
 
 enum window_seat_event_type{
@@ -58,6 +59,12 @@ struct window_seat_gesture_region{
 	uint64_t height;
 };
 
+/* G1-private owner stamp; G3 is the only stage allowed to publish a caller. */
+struct window_seat_gesture_owner{
+	const void*identity;
+	uint64_t generation;
+};
+
 struct window_seat_event{
 	uint64_t serial;
 	window_seat_event_type type;
@@ -75,6 +82,9 @@ struct window_seat_event{
 	/* WINDOW_LOCK_* of the seat when the event was made. */
 	uint32_t locks;
 	uint64_t gesture;
+	uint64_t gesture_generation;
+	uint64_t contact_generation;
+	const void*gesture_owner;
 	uint32_t gesture_kind;
 	bool has_source;
 	bool has_target;
@@ -113,14 +123,23 @@ extern int window_seat_get_state(window_seat*seat,window_seat_state*state);
 extern int window_seat_refresh(window_seat*seat);
 extern int window_seat_set_keyboard_focus(window_seat*seat,window*win);
 extern int window_seat_clear_keyboard_focus(window_seat*seat);
+/* Replace the kernel-stamped output manager owner and cancel its old stream. */
+extern int window_seat_set_gesture_owner(
+	window_seat*seat,const window_seat_gesture_owner*owner
+);
 /* Install the output-local candidate rectangles; an empty list disables the gate. */
 extern int window_seat_set_gesture_regions(
 	window_seat*seat,const window_seat_gesture_region*regions,size_t count,
-	bool provisional
+	bool provisional,const window_seat_gesture_owner*owner
 );
 /* Resolve the one pending stream before its retained prefix is delivered. */
 extern int window_seat_resolve_gesture(
-	window_seat*seat,uint64_t gesture,bool claim
+	window_seat*seat,uint64_t gesture,bool claim,
+	const window_seat_gesture_owner*owner
+);
+/* Fail closed when the directed manager queue cannot retain a gesture event. */
+extern int window_seat_gesture_manager_overflow(
+	window_seat*seat,const window_seat_gesture_owner*owner
 );
 extern int window_seat_inject_key(window_seat*seat,uint32_t keycode,bool pressed);
 /* TOUCH_CANCEL for every touch on win, whose rest then goes nowhere. */

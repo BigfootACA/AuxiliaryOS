@@ -147,6 +147,8 @@ void window_seat_focus_locked(
 		seat->keyboard_focus_info=*target;
 		return;
 	}
+	seat->focus_generation++;
+	if(!seat->focus_generation)seat->focus_generation++;
 	if(seat->keyboard_focus_valid){
 		input_event_data reset={.type=EV_SYN,.code=SYN_DROPPED};
 		for(size_t index=0;index<seat->source_capacity;index++){
@@ -221,7 +223,7 @@ void window_seat_cancel_touch_locked(
 ){
 	window_seat_touch*touch=&source->touches[slot];
 	window_seat_event event;
-	if(!touch->delivered)return;
+	if(!touch->delivered&&!touch->terminal_pending)return;
 	event=window_seat_event_create(seat,WINDOW_SEAT_EVENT_TOUCH_CANCEL,source->device,input?:&touch->change);
 	event.slot=slot;
 	window_seat_fill_target(
@@ -231,6 +233,7 @@ void window_seat_cancel_touch_locked(
 	);
 	(void)window_seat_batch_add(batch,&event);
 	touch->delivered=false;
+	touch->terminal_pending=false;
 	touch->active=false;
 	touch->target_valid=false;
 	touch->target_id=WINDOW_SEAT_TARGET_NONE;
@@ -244,6 +247,44 @@ void window_seat_validate_targets_locked(
 	window_info info;
 	bool desktop_changed=seat->desktop!=seat->compositor->active_desktop;
 	if(desktop_changed)seat->desktop=seat->compositor->active_desktop;
+	if(seat->gesture.active&&(
+		seat->gesture.focus_generation!=seat->focus_generation||
+		seat->gesture.focus_id!=seat->keyboard_focus_id||
+		seat->gesture.locks!=seat->locks||desktop_changed))
+		window_seat_gesture_reset_locked(seat,batch);
+	if(seat->gesture.active&&seat->gesture.target_id!=WINDOW_SEAT_TARGET_NONE){
+		window_info current;
+		if(window_seat_window_info_locked(seat,seat->gesture.target_id,&current)!=0||
+			current.generation!=seat->gesture.target_info.generation||
+			current.frame!=seat->gesture.target_info.frame||
+			current.config.x!=seat->gesture.target_info.config.x||
+			current.config.y!=seat->gesture.target_info.config.y||
+			current.config.width!=seat->gesture.target_info.config.width||
+			current.config.height!=seat->gesture.target_info.config.height||
+			!current.config.visible)
+			window_seat_gesture_reset_locked(seat,batch);
+	}
+	if(seat->gesture.active&&seat->gesture.source){
+		window_seat_source*gesture_source=seat->gesture.source;
+		for(unsigned slot=0;slot<ARRAY_SIZE(gesture_source->touches);slot++){
+			window_seat_touch*touch=&gesture_source->touches[slot];
+			window_info current;
+			if(slot>=32U||!(seat->gesture.slots&BIT(slot))||
+				touch->contact_generation!=seat->gesture.contact_generation[slot]||
+				!touch->target_valid)continue;
+			if(window_seat_window_info_locked(seat,touch->target_id,&current)!=0||
+				current.generation!=touch->target_info.generation||
+				current.frame!=touch->target_info.frame||
+				current.config.x!=touch->target_info.config.x||
+				current.config.y!=touch->target_info.config.y||
+				current.config.width!=touch->target_info.config.width||
+				current.config.height!=touch->target_info.config.height||
+				!current.config.visible){
+				window_seat_gesture_reset_locked(seat,batch);
+				break;
+			}
+		}
+	}
 	if(
 		seat->keyboard_focus_valid&&
 		(desktop_changed||window_seat_window_info_locked(seat,seat->keyboard_focus_id,&info)!=0)
@@ -350,6 +391,7 @@ int window_seat_create(
 	seat->compositor=compositor;
 	seat->event=event;
 	seat->data=data;
+	seat->gesture_timer=ktimer_initiator(window_seat_gesture_timer_fn);
 	seat->keyboard_focus_id=WINDOW_SEAT_TARGET_NONE;
 	seat->pointer_focus_id=WINDOW_SEAT_TARGET_NONE;
 	seat->pointer_grab_id=WINDOW_SEAT_TARGET_NONE;
@@ -379,6 +421,7 @@ int window_seat_destroy(window_seat*seat){
 	if(unlikely(!window_seat_valid_locked(seat)))r=ENODEV;
 	else if(seat->dispatching||seat->event_count)r=EBUSY;
 	else{
+		ktimer_cancel(&seat->gesture_timer);
 		compositor->seat=NULL;
 		seat->registered=false;
 	}
@@ -416,6 +459,7 @@ int window_seat_get_state(window_seat*seat,window_seat_state*state){
 int window_seat_refresh_locked(window_seat*seat,window_seat_batch*batch){
 	if(unlikely(!window_seat_valid_locked(seat)||!batch||batch->seat!=seat))return ENODEV;
 	if(unlikely(seat->stopping))return ENODEV;
+	window_seat_gesture_expire_locked(seat,batch);
 	window_seat_validate_targets_locked(seat,NULL,NULL,batch);
 	if(!seat->pointer_placed)return batch->overflow?EOVERFLOW:0;
 	window_seat_pointer_update_locked(

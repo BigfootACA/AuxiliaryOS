@@ -8,6 +8,7 @@
 #include<stdint.h>
 #include<stdbool.h>
 #include<kernel/interaction/input/input.h>
+#include<kernel/task/ktimer.h>
 #include<kernel/video/seat.h>
 #include"window-private.h"
 
@@ -49,6 +50,8 @@ struct window_seat_touchpad_contact{
 	int64_t x;
 	int64_t y;
 	int tracking_id;
+	uint64_t contact_generation;
+	int tool_type;
 	bool active;
 	bool x_valid;
 	bool y_valid;
@@ -68,6 +71,8 @@ struct window_seat_touch{
 	int64_t global_x;
 	int64_t global_y;
 	int tracking_id;
+	uint64_t contact_generation;
+	int tool_type;
 	uint32_t target_id;
 	uint32_t region;
 	bool active;
@@ -79,16 +84,30 @@ struct window_seat_touch{
 	bool down_pending;
 	bool up_pending;
 	bool cancel_pending;
+	bool terminal_pending;
 };
 
 struct window_seat_gesture{
 	window_seat_source*source;
+	window_seat_gesture_owner owner;
+	window_seat_gesture_owner stream_owner;
 	window_seat_event prefix[WINDOW_SEAT_GESTURE_MAX_EVENTS];
 	window_seat_gesture_region regions[WINDOW_SEAT_GESTURE_MAX_REGIONS];
 	uint64_t stream;
 	uint64_t generation;
+	uint64_t deadline_ms;
+	uint64_t claimed_deadline_ms;
+	uint64_t focus_generation;
+	uint64_t contact_generation[WINDOW_SEAT_MAX_TOUCH_SLOTS];
+	uint64_t target_frame;
+	uint64_t target_generation;
+	uint32_t target_id;
+	window_info target_info;
+	uint32_t focus_id;
+	uint32_t locks;
 	uint32_t slots;
 	uint32_t delivered_slots;
+	uint32_t quarantine_slots;
 	unsigned prefix_count;
 	size_t region_count;
 	bool active;
@@ -119,9 +138,11 @@ struct window_seat_source{
 	int64_t touchpad_tap_x[WINDOW_SEAT_MAX_TOUCH_SLOTS];
 	int64_t touchpad_tap_y[WINDOW_SEAT_MAX_TOUCH_SLOTS];
 	uint64_t touchpad_tap_start_ms;
+	uint64_t next_contact_generation;
 	int absolute_x;
 	int absolute_y;
 	uint32_t pressed_buttons;
+	uint32_t gesture_quarantine_slots;
 	uint32_t touchpad_scroll_mask;
 	uint32_t touchpad_pointer_mask;
 	uint32_t touchpad_tap_seen;
@@ -134,6 +155,7 @@ struct window_seat_source{
 	bool absolute_y_changed;
 	bool pointer_changed;
 	bool direct;
+	bool trusted_direct;
 	bool multitouch;
 	bool touchpad_multitouch;
 	bool touchpad_pointer_active;
@@ -153,6 +175,7 @@ struct window_seat{
 	window_seat_event events[WINDOW_SEAT_MAX_QUEUED_EVENTS];
 	window_seat_source*sources;
 	window_seat_gesture gesture;
+	ktimer gesture_timer;
 	size_t source_capacity;
 	window_info keyboard_focus_info;
 	window_info pointer_focus_info;
@@ -172,6 +195,7 @@ struct window_seat{
 	uint64_t next_serial;
 	uint64_t next_source_instance;
 	uint64_t next_gesture;
+	uint64_t focus_generation;
 	/* WINDOW_LOCK_*, toggled by lock keys from any keyboard of the seat. */
 	uint32_t locks;
 	/* The keyboard LEDs still have to show locks; done outside the compositor lock. */
@@ -229,6 +253,10 @@ extern bool window_seat_batch_add(
 extern void window_seat_gesture_reset_locked(
 	window_seat*seat,window_seat_batch*batch
 );
+extern void window_seat_gesture_expire_locked(
+	window_seat*seat,window_seat_batch*batch
+);
+extern void window_seat_gesture_timer_fn(ktimer*timer);
 extern window_seat_event window_seat_event_create(
 	window_seat*seat,window_seat_event_type type,input_dev*source,
 	const input_event_data*input

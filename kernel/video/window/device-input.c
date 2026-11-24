@@ -120,20 +120,26 @@ void window_device_seat_event(
 	window_device*windowdev=data;
 	window_client*target=NULL,*manager=NULL;
 	struct window_event event;
+	bool queued=true;
 	uintn_t flags;
 	(void)seat;
 	if(unlikely(!windowdev||!source))return;
 	if(source->type==WINDOW_SEAT_EVENT_GESTURE){
 		flags=spinlock_lock_irqsave(&windowdev->clients_lock);
-		if(windowdev->manager&&windowdev->manager->manager&&
+		if(windowdev->manager&&windowdev->manager==(window_client*)source->gesture_owner&&
+			windowdev->manager_generation==source->gesture_generation&&
+			windowdev->manager->manager&&
 			windowdev->manager->listed&&window_client_get_locked(windowdev->manager))
 			manager=windowdev->manager;
 		spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
 		if(manager){
 			event=window_device_translate_gesture(source);
-			window_client_queue_event_data(manager,&event);
+			queued=window_client_queue_event_data_checked(manager,&event);
 			window_client_put(manager);
 		}
+		if(!queued)window_seat_gesture_manager_overflow(seat,&(window_seat_gesture_owner){
+			.identity=source->gesture_owner,.generation=source->gesture_generation,
+		});
 		return;
 	}
 	if(source->type==WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_IN||

@@ -137,6 +137,9 @@ static int __attribute__((noinline)) window_gesture_selftest(void){
 		.visible=true,
 	};
 	static window_seat_gesture_region region={.x=0,.y=0,.width=100,.height=WINDOW_GESTURE_HEIGHT};
+	static int manager_a,manager_b;
+	static window_seat_gesture_owner owner_a={.identity=&manager_a,.generation=1};
+	static window_seat_gesture_owner owner_b={.identity=&manager_b,.generation=2};
 	static input_dev touch={
 		.name="window-gesture-touch",
 		.kind=INPUT_DEVICE_TOUCHSCREEN,
@@ -168,6 +171,11 @@ static int __attribute__((noinline)) window_gesture_selftest(void){
 	if((r=input_set_abs_params(&touch,ABS_MT_POSITION_X,0,WINDOW_GESTURE_WIDTH-1,0,0,0))!=0)goto out;
 	if((r=input_set_abs_params(&touch,ABS_MT_POSITION_Y,0,WINDOW_GESTURE_HEIGHT-1,0,0,0))!=0)goto out;
 	if((r=window_seat_add_input(seat,&touch))!=0)goto out;
+	window_gesture_check(
+		window_seat_set_gesture_regions(seat,&region,1,false,&owner_b)==EPERM,
+		"an impostor manager cannot install a region"
+	);
+	if((r=window_seat_set_gesture_owner(seat,&owner_a))!=0)goto out;
 
 	window_gesture_reset(&state);
 	r=window_gesture_contact(seat,&touch,0,1,400,200);
@@ -176,14 +184,14 @@ static int __attribute__((noinline)) window_gesture_selftest(void){
 	window_gesture_check(!r&&state.up==1&&!state.end,"disabled gate passes an UP");
 
 	window_gesture_reset(&state);
-	r=window_seat_set_gesture_regions(seat,&region,1,false);
+	r=window_seat_set_gesture_regions(seat,&region,1,false,&owner_a);
 	window_gesture_check(!r,"candidate regions install");
 	r=window_gesture_contact(seat,&touch,0,2,20,200);
 	window_gesture_check(!r&&state.begin==1&&state.down==0,"candidate holds DOWN for manager");
 	r=window_gesture_contact(seat,&touch,0,-1,40,200);
 	window_gesture_check(!r&&state.end==1&&state.up==0,"candidate holds UP for manager");
 	window_gesture_check(
-		!window_seat_resolve_gesture(seat,state.stream,true)&&!state.up&&
+		!window_seat_resolve_gesture(seat,state.stream,true,&owner_a)&&!state.up&&
 		!state.down,"claim drops the retained prefix without replay"
 	);
 
@@ -192,39 +200,107 @@ static int __attribute__((noinline)) window_gesture_selftest(void){
 	uint64_t pass=state.stream;
 	window_gesture_check(!r&&pass,"a second candidate receives a stream ID");
 	window_gesture_check(
-		!window_seat_resolve_gesture(seat,pass,false)&&state.down==1,
+		!window_seat_resolve_gesture(seat,pass,false,&owner_a)&&state.down==1,
 		"pass replays exactly one DOWN"
 	);
 	r=window_gesture_contact(seat,&touch,0,-1,60,200);
 	window_gesture_check(!r&&state.up==1,"passed stream delivers its final UP once");
 
 	window_gesture_reset(&state);
-	r=window_seat_set_gesture_regions(seat,&region,1,true);
+	r=window_seat_set_gesture_regions(seat,&region,1,true,&owner_a);
 	window_gesture_check(!r,"provisional candidate mode installs");
 	r=window_gesture_contact(seat,&touch,0,4,20,200);
 	uint64_t provisional=state.stream;
 	window_gesture_check(!r&&state.down==1,"provisional mode delivers only DOWN");
 	window_gesture_check(
-		!window_seat_resolve_gesture(seat,provisional,true)&&state.cancel==1&&state.up==0,
+		!window_seat_resolve_gesture(seat,provisional,true,&owner_a)&&state.cancel==1&&state.up==0,
 		"claim cancels a provisional DOWN exactly once"
 	);
 	r=window_gesture_contact(seat,&touch,0,-1,20,200);
 	window_gesture_check(!r&&state.up==0,"claimed contact cannot deliver a later UP");
 
 	window_gesture_reset(&state);
-	(void)window_seat_set_gesture_regions(seat,&region,1,false);
+	r=window_seat_set_gesture_regions(seat,&region,1,true,&owner_a);
+	window_gesture_check(!r,"provisional pass mode installs");
+	r=window_gesture_contact(seat,&touch,0,6,20,200);
+	uint64_t provisional_pass=state.stream;
+	window_gesture_check(!r&&state.down==1,"provisional pass delivers its DOWN");
+	r=window_gesture_contact(seat,&touch,0,-1,20,200);
+	window_seat_state seat_snapshot={0};
+	(void)window_seat_get_state(seat,&seat_snapshot);
+	window_gesture_check(!r&&state.up==0&&seat_snapshot.active_touches==1,
+		"provisional UP remains pending until resolution");
+	window_gesture_check(
+		!window_seat_resolve_gesture(seat,provisional_pass,false,&owner_a)&&
+			state.up==1&&seat_snapshot.active_touches==1,
+		"pass releases a provisional UP exactly once"
+	);
+	(void)window_seat_get_state(seat,&seat_snapshot);
+	window_gesture_check(seat_snapshot.active_touches==0,
+		"provisional pass restores active touch count");
+
+	window_gesture_reset(&state);
+	(void)window_seat_set_gesture_regions(seat,&region,1,true,&owner_a);
+	r=window_gesture_contact(seat,&touch,0,7,20,200);
+	uint64_t provisional_claim=state.stream;
+	(void)window_gesture_contact(seat,&touch,0,-1,20,200);
+	window_gesture_check(
+		!window_seat_resolve_gesture(seat,provisional_claim,true,&owner_a)&&
+			state.cancel==1&&state.up==0,
+		"claim after provisional UP cancels exactly once"
+	);
+	(void)window_seat_get_state(seat,&seat_snapshot);
+	window_gesture_check(seat_snapshot.active_touches==0,
+		"provisional claim restores active touch count");
+
+	window_gesture_reset(&state);
+	(void)window_seat_set_gesture_owner(seat,&owner_a);
+	(void)window_seat_set_gesture_regions(seat,&region,1,false,&owner_a);
+	(void)window_gesture_contact(seat,&touch,0,8,20,200);
+	uint64_t stale=state.stream;
+	window_gesture_check(!window_seat_set_gesture_owner(seat,&owner_b),
+		"manager replacement revokes the old stream");
+	window_gesture_check(
+		window_seat_resolve_gesture(seat,stale,false,&owner_a)==EPERM,
+		"old manager cannot resolve after replacement"
+	);
+	window_gesture_check(!window_seat_set_gesture_regions(seat,&region,1,false,&owner_b),
+		"new manager can install after replacement");
+	(void)window_seat_set_gesture_owner(seat,&owner_a);
+	(void)window_seat_set_gesture_regions(seat,NULL,0,false,&owner_a);
+	window_gesture_reset(&state);
+	window_gesture_check(window_seat_remove_input(seat,&touch)==0,
+		"direct pen source detaches cleanly");
+	touch.kind=INPUT_DEVICE_TABLET;
+	window_gesture_check(window_seat_add_input(seat,&touch)==0,
+		"direct pen source can be registered");
+	(void)window_seat_set_gesture_regions(seat,&region,1,false,&owner_a);
+	window_gesture_reset(&state);
+	(void)window_gesture_contact(seat,&touch,0,9,20,200);
+	window_gesture_check(state.down==1&&state.begin==0,
+		"pen contacts bypass the finger gesture gate");
+	(void)window_gesture_contact(seat,&touch,0,-1,20,200);
+	window_gesture_check(state.up==1,"pen contacts retain direct UP delivery");
+	(void)window_seat_set_gesture_regions(seat,NULL,0,false,&owner_a);
+	(void)window_seat_remove_input(seat,&touch);
+	touch.kind=INPUT_DEVICE_TOUCHSCREEN;
+	(void)window_seat_add_input(seat,&touch);
+
+	window_gesture_reset(&state);
+	(void)window_seat_set_gesture_owner(seat,&owner_a);
+	(void)window_seat_set_gesture_regions(seat,&region,1,false,&owner_a);
 	r=window_gesture_contact(seat,&touch,0,5,20,200);
 	window_gesture_check(!r&&state.begin==1,"reset case starts a candidate");
 	r=window_gesture_route(seat,&touch,EV_SYN,SYN_DROPPED,0);
 	window_gesture_check(!r&&state.reset==1&&state.up==0,"SYN_DROPPED resets without replay");
 
 	window_gesture_check(
-		window_seat_set_gesture_regions(seat,NULL,WINDOW_SEAT_GESTURE_MAX_REGIONS+1U,false)==EINVAL,
+		window_seat_set_gesture_regions(seat,NULL,WINDOW_SEAT_GESTURE_MAX_REGIONS+1U,false,&owner_a)==EINVAL,
 		"more than 32 regions are rejected"
 	);
 	region.width=0;
 	window_gesture_check(
-		window_seat_set_gesture_regions(seat,&region,1,false)==EINVAL,
+		window_seat_set_gesture_regions(seat,&region,1,false,&owner_a)==EINVAL,
 		"zero-area regions are rejected"
 	);
 	region.width=100;

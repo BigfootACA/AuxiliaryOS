@@ -520,15 +520,18 @@ int window_client_ui_enable(window_client*client,bool enable){
 	spinlock_unlock(&client->event_lock);
 	return 0;
 }
-void window_client_queue_event_data(window_client*client,const struct window_event*source){
+bool window_client_queue_event_data_checked(
+	window_client*client,const struct window_event*source
+){
 	struct window_event event;
 	unsigned index;
-	if(unlikely(!client||!source))return;
+	bool overflow=false;
+	if(unlikely(!client||!source))return false;
 	event=*source;
 	spinlock_lock(&client->event_lock);
 	if(unlikely(client->closed)){
 		spinlock_unlock(&client->event_lock);
-		return;
+		return false;
 	}
 	event.serial=++client->next_serial;
 	if(client->event_count){
@@ -537,10 +540,13 @@ void window_client_queue_event_data(window_client*client,const struct window_eve
 			client->events[last]=event;
 			window_client_schedule_events_locked(client);
 			spinlock_unlock(&client->event_lock);
-			return;
+			return true;
 		}
 	}
-	if(unlikely(client->event_count==WINDOW_EVENT_QUEUE_SIZE))window_client_drop_oldest_event_locked(client);
+	if(unlikely(client->event_count==WINDOW_EVENT_QUEUE_SIZE)){
+		window_client_drop_oldest_event_locked(client);
+		overflow=true;
+	}
 	if(client->event_overflow){
 		event.flags|=WINDOW_EVENT_OVERFLOW;
 		client->event_overflow=false;
@@ -550,6 +556,7 @@ void window_client_queue_event_data(window_client*client,const struct window_eve
 	client->event_count++;
 	window_client_schedule_events_locked(client);
 	spinlock_unlock(&client->event_lock);
+	return !overflow;
 }
 
 void window_client_drop_input_events(window_client*client){
@@ -565,6 +572,10 @@ void window_client_drop_input_events(window_client*client){
 	}
 	client->event_count=kept;
 	spinlock_unlock(&client->event_lock);
+}
+
+void window_client_queue_event_data(window_client*client,const struct window_event*source){
+	(void)window_client_queue_event_data_checked(client,source);
 }
 
 void window_client_queue_event(
@@ -841,7 +852,12 @@ void window_client_close(window_client*client){
 		return;
 	}
 	client->closing=true;
-	if(windowdev->manager==client)windowdev->manager=NULL,released=true;
+	if(windowdev->manager==client){
+		windowdev->manager=NULL;
+		windowdev->manager_generation++;
+		if(!windowdev->manager_generation)windowdev->manager_generation++;
+		released=true;
+	}
 	client->manager=false;
 	for(entry=&windowdev->clients;*entry&&*entry!=client;entry=&(*entry)->next);
 	if(*entry)*entry=client->next;
@@ -849,6 +865,9 @@ void window_client_close(window_client*client){
 	client->listed=false;
 	client->has_window=false;
 	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
+	if(released)window_device_gesture_owner_changed(windowdev,&(window_seat_gesture_owner){
+		.identity=NULL,.generation=windowdev->manager_generation,
+	});
 	if(released&&windowdev->display)display_scanout_release(windowdev->display,client);
 	if(released)window_device_publish_event(windowdev,WINDOW_EVENT_MANAGER_CLAIM_RELEASED);
 	/* From the bus going this does not wait, and either way frees the watch. */

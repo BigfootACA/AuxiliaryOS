@@ -53,6 +53,22 @@ static bool window_manager_is_owner_locked(window_client*client){
 		client->listed&&!client->closing&&!client->closed;
 }
 
+void window_device_gesture_owner_changed(
+	window_device*windowdev,const window_seat_gesture_owner*owner
+){
+	uintn_t flags;
+	bool valid;
+	if(!windowdev||!windowdev->seat)return;
+	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
+	valid=owner&&((owner->identity&&windowdev->manager==owner->identity&&
+		windowdev->manager_generation==owner->generation)||
+		(!owner->identity&&!windowdev->manager&&
+		windowdev->manager_generation==owner->generation));
+	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
+	if(!valid)return;
+	(void)window_seat_set_gesture_owner(windowdev->seat,owner);
+}
+
 static int window_manager_require(window_client*client){
 	window_device*windowdev=client?client->device:NULL;
 	uintn_t flags;
@@ -223,6 +239,7 @@ void window_device_manager_keyboards_changed(void){
 int window_method_manager_claim(window_request*request){
 	window_client*client=request->client;
 	window_device*windowdev=client->device;
+	window_seat_gesture_owner owner;
 	uintn_t flags;
 	int r=0;
 	r=kiosk_guard_display_check(client);
@@ -230,15 +247,33 @@ int window_method_manager_claim(window_request*request){
 	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
 	if(client->closing||client->closed||!client->listed)r=EBADF;
 	else if(windowdev->manager&&windowdev->manager!=client)r=EBUSY;
-	else windowdev->manager=client,client->manager=true;
+	else{
+		windowdev->manager=client,client->manager=true;
+		windowdev->manager_generation++;
+		if(!windowdev->manager_generation)windowdev->manager_generation++;
+	}
 	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
 	if(r)return r;
 	r=display_scanout_claim(windowdev->display,client,"compositor");
 	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
 	if(!r&&(windowdev->manager!=client||client->closing))r=EBADF;
-	if(r&&windowdev->manager==client)windowdev->manager=NULL,client->manager=false;
+	if(r&&windowdev->manager==client){
+		windowdev->manager=NULL,client->manager=false;
+		windowdev->manager_generation++;
+		if(!windowdev->manager_generation)windowdev->manager_generation++;
+	}
 	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
-	if(r){display_scanout_release(windowdev->display,client);return r;}
+	if(r){
+		window_device_gesture_owner_changed(windowdev,&(window_seat_gesture_owner){
+			.identity=NULL,.generation=windowdev->manager_generation,
+		});
+		display_scanout_release(windowdev->display,client);
+		return r;
+	}
+	owner=(window_seat_gesture_owner){
+		.identity=client,.generation=windowdev->manager_generation,
+	};
+	window_device_gesture_owner_changed(windowdev,&owner);
 	window_manager_reply_status(request);
 	return 0;
 }
@@ -253,9 +288,14 @@ int window_method_manager_release(window_request*request){
 	else{
 		windowdev->manager=NULL;
 		client->manager=false;
+		windowdev->manager_generation++;
+		if(!windowdev->manager_generation)windowdev->manager_generation++;
 		r=0;
 	}
 	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
+	if(!r)window_device_gesture_owner_changed(windowdev,&(window_seat_gesture_owner){
+		.identity=NULL,.generation=windowdev->manager_generation,
+	});
 	if(!r)display_scanout_release(windowdev->display,client);
 	/* A manager that leaves mid-drag must not strand a deferred rectangle. */
 	if(!r)window_discard_deferred(windowdev->compositor);
