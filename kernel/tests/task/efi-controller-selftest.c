@@ -4,6 +4,7 @@
 #include"../../uefi/domain/domain-private.h"
 #include"../../uefi/execution/execution-private.h"
 #include"../../uefi/execution/controller-private.h"
+#include"../../uefi/providers/call-private.h"
 #include<kernel/firmware/efi-protocol.h>
 #include<kernel/core/log.h>
 #include<kernel/task/exec.h>
@@ -28,6 +29,37 @@ static efi_status capture(uintn_t interface,void*context){
 static bool contains(const uintn_t*handles,size_t count,uintn_t handle){
 	for(size_t i=0;i<count;i++)if(handles[i]==handle)return true;
 	return false;
+}
+
+static void remove_handle_alias_test(void){
+	static const efi_guid owner_guid={
+		0x9FB909C1,0x271C,0x49C4,{0xA0,0xA9,0xFA,0x10,0x84,0xC6,0xE2,0x11}
+	};
+	static const efi_guid alias_guid={
+		0x9FB909C2,0x271C,0x49C4,{0xA0,0xA9,0xFA,0x10,0x84,0xC6,0xE2,0x11}
+	};
+	efi_domain*domain=efi_domain_create(4,EFI_EXECUTION_EL0);
+	uintn_t owner=0,alias=0,observed=0;
+	check(domain!=NULL,"create a remove-handle alias Runtime");
+	if(!domain)return;
+	check(efi_protocol_install(domain,&owner,&owner_guid,0,true)==EFI_SUCCESS,
+		"publish an owned handle for remove-handle alias protection");
+	check(efi_protocol_install(domain,&alias,&alias_guid,owner,true)==EFI_SUCCESS,
+		"publish a cross-handle interface alias");
+	efi_protocol_remove_handle(domain,owner);
+	check(efi_protocol_handle_valid(domain,owner)&&
+		efi_domain_protect_owned(domain,owner,1,efi_bs_data,VM_READ|VM_WRITE)==EFI_SUCCESS,
+		"remove-handle retains owned backing while a cross-handle alias exists");
+	check(efi_protocol_lookup(domain,alias,&alias_guid,&observed)==EFI_SUCCESS&&observed==owner,
+		"remove-handle leaves the alias entry valid while backing is retained");
+	efi_protocol_binding binding={alias_guid,owner};
+	(void)efi_protocol_uninstall_many(domain,alias,&binding,1);
+	efi_protocol_remove_handle(domain,alias);
+	efi_protocol_remove_handle(domain,owner);
+	check(efi_domain_protect_owned(domain,owner,1,efi_bs_data,VM_READ|VM_WRITE)==EFI_NOT_FOUND,
+		"remove-handle frees backing after the alias is removed");
+	check(!efi_domain_destroy(domain),"destroy the remove-handle alias Runtime");
+	efi_domain_unref(domain);
 }
 
 static void registry_tests(void){
@@ -186,6 +218,175 @@ static void parameter_bounds(void){
 }
 
 #if defined(HAVE_cpu_context_aarch64)
+typedef struct r3_provider_fixture{
+	efi_domain*domain;
+	unsigned destroyed;
+	unsigned completed;
+	unsigned destroyed_during_complete;
+	bool cleared;
+}r3_provider_fixture;
+
+static void r3_provider_destroy(efi_domain*domain,void*state){
+	(void)domain;
+	r3_provider_fixture*fixture=state;
+	fixture->destroyed++;
+}
+
+static unsigned r3_provider_argument_count(unsigned method){
+	return method?0:1;
+}
+
+static efi_status r3_provider_invoke(
+	efi_domain*domain,void*state,unsigned method,const uint64_t*args
+){
+	(void)domain;
+	(void)state;
+	(void)method;
+	(void)args;
+	return EFI_SUCCESS;
+}
+
+static const efi_provider_ops r3_provider_ops={
+	.type=EFI_PROVIDER_FILESYSTEM,
+	.destroy=r3_provider_destroy,
+	.argument_count=r3_provider_argument_count,
+	.invoke=r3_provider_invoke,
+};
+
+static void r3_provider_complete(
+	efi_execution*image,task*owner,cpu_context*context,void*data,efi_status status
+){
+	(void)image;
+	(void)owner;
+	(void)context;
+	(void)status;
+	r3_provider_fixture*fixture=data;
+	fixture->completed++;
+	if(!fixture->cleared){
+		fixture->cleared=true;
+		efi_providers_clear(fixture->domain);
+		fixture->destroyed_during_complete=fixture->destroyed;
+	}
+}
+
+static const efi_guest_call_ops r3_provider_call_ops={
+	.complete=r3_provider_complete,
+};
+
+static void r3_noop_complete(
+	efi_execution*image,task*owner,cpu_context*context,void*data,efi_status status
+){
+	(void)image;
+	(void)owner;
+	(void)context;
+	(void)data;
+	(void)status;
+}
+
+static const efi_guest_call_ops r3_noop_call_ops={.complete=r3_noop_complete};
+
+static bool r3_finish_guest_call(
+	efi_execution*execution,task*owner,cpu_context*context,efi_status status
+){
+	context->arm64.x0=status;
+	context->arm64.elr=efi_stub_address(
+		execution->domain,EFI_SVC_IMAGE_CALL_RETURN
+	)+2*sizeof(uint32_t);
+	return efi_service_image(
+		execution,owner,EFI_SVC_IMAGE_CALL_RETURN,context
+	);
+}
+
+static void provider_callback_lifetime_test(void){
+	efi_domain*domain=efi_domain_create(5,EFI_EXECUTION_EL0);
+	efi_execution*execution=zalloc(sizeof(*execution));
+	efi_provider_instance*instance=zalloc(sizeof(*instance));
+	r3_provider_fixture fixture={.domain=domain};
+	efi_image_record record={.domain=domain,.refs=1,.state=EFI_IMAGE_RESIDENT};
+	uintn_t stubs=0,args[1]={0};
+	task*owner=task_current();
+	cpu_context context={0};
+	efi_status status=EFI_ABORTED;
+	check(domain&&execution&&instance&&(!domain||!efi_execution_tables_create(domain)),
+		"create provider callback lifetime fixture");
+	if(!domain||!execution||!instance)goto done;
+	check(efi_provider_stubs_create(domain,EFI_PROVIDER_FILESYSTEM,1,&stubs)==EFI_SUCCESS,
+		"create a provider stub for the guest callback lifetime fixture");
+	if(!stubs)goto done;
+	instance->ops=&r3_provider_ops;
+	instance->state=&fixture;
+	instance->ready=true;
+	mutex_init(&instance->call_lock,"r3-provider-call");
+	mutex_lock_uninterruptible(&domain->provider_lock);
+	list_obj_add(&domain->providers,&instance->node);
+	mutex_unlock(&domain->provider_lock);
+	instance=NULL;
+	execution->domain=domain;
+	status=efi_guest_upcall_begin_arguments(
+		execution,owner,&context,&record,stubs,args,1,&r3_provider_call_ops,&fixture
+	);
+	check(status==EFI_SUCCESS,"provider stub enters the real guest callback path");
+	if(status==EFI_SUCCESS){
+		check(r3_finish_guest_call(execution,owner,&context,EFI_SUCCESS),
+			"provider stub guest callback returns through the image service");
+		check(fixture.completed==1&&fixture.destroyed_during_complete==0&&
+			fixture.destroyed==1,
+			"provider teardown waits until callback completion releases its stub lease");
+	}
+	done:
+	if(instance){
+		mutex_lock_uninterruptible(&domain->provider_lock);
+		list_obj_strip(&domain->providers,&instance->node);
+		mutex_unlock(&domain->provider_lock);
+		free(instance);
+	}
+	if(execution){
+		efi_execution_images_release(execution);
+		free(execution);
+	}
+	if(stubs)(void)efi_domain_free_owned(domain,stubs,1);
+	if(domain){
+		(void)efi_domain_destroy(domain);
+		efi_domain_unref(domain);
+	}
+}
+
+static void stall_callback_bounds_test(void){
+	efi_domain*domain=efi_domain_create(4,EFI_EXECUTION_EL0);
+	efi_execution*execution=zalloc(sizeof(*execution));
+	efi_image_record record={.domain=domain,.refs=1,.state=EFI_IMAGE_RESIDENT};
+	task*owner=task_current();
+	cpu_context context={0};
+	uintn_t args[2]={1,2};
+	uintn_t stall=0;
+	check(domain&&execution&&(!domain||!efi_execution_tables_create(domain)),
+		"create Stall callback bounds fixture");
+	if(!domain||!execution)goto done;
+	execution->domain=domain;
+	stall=efi_stub_address(domain,EFI_SVC_STALL);
+	check(efi_guest_upcall_begin_arguments(
+		execution,owner,&context,&record,stall,args,1,&r3_noop_call_ops,NULL
+	)==EFI_SUCCESS,"exact Runtime Stall stub enters a guest callback");
+	if(execution->call_depth)
+		check(r3_finish_guest_call(execution,owner,&context,EFI_SUCCESS),
+			"exact Runtime Stall callback completes normally");
+	check(efi_guest_upcall_begin_arguments(
+		execution,owner,&context,&record,stall,args,2,&r3_noop_call_ops,NULL
+	)==EFI_INVALID_PARAMETER,"Stall stub with the wrong arity is rejected");
+	check(efi_guest_upcall_begin_arguments(
+		execution,owner,&context,&record,stall+16,args,1,&r3_noop_call_ops,NULL
+	)==EFI_INVALID_PARAMETER,"a non-exact Stall address is rejected");
+done:
+	if(execution){
+		efi_execution_images_release(execution);
+		free(execution);
+	}
+	if(domain){
+		(void)efi_domain_destroy(domain);
+		efi_domain_unref(domain);
+	}
+}
+
 static void management_complete(efi_execution *image, task *owner, cpu_context *context,
 				void *data, efi_status status)
 {
@@ -342,7 +543,10 @@ static void native_test(void){
 
 static int efi_controller_selftest(void){
 	passed=failed=0;
+	remove_handle_alias_test();
 #if defined(HAVE_cpu_context_aarch64)
+	provider_callback_lifetime_test();
+	stall_callback_bounds_test();
 	management_isolation();
 	management_cross_image();
 #endif
