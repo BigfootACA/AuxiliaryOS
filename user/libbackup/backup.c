@@ -32,8 +32,41 @@ static int bounded_length(const char*text,size_t maximum,size_t*length){
 	size_t used;
 	if(!text)return EINVAL;
 	used=strnlen(text,maximum+1U);
-	if(!used||used>maximum)return EINVAL;
+	if(!used)return EINVAL;
+	if(used>maximum)return E2BIG;
 	if(length)*length=used;
+	return 0;
+}
+
+static int utf8_valid_n(const char*text,size_t length){
+	const uint8_t*bytes=(const uint8_t*)text;
+	size_t index=0;
+	while(index<length){
+		uint8_t first=bytes[index];
+		uint32_t codepoint;
+		size_t extra;
+		if(first<0x80U){
+			index++;
+			continue;
+		}
+		if(first>=0xc2U&&first<=0xdfU){
+			extra=1U;codepoint=first&0x1fU;
+		}else if(first>=0xe0U&&first<=0xefU){
+			extra=2U;codepoint=first&0x0fU;
+		}else if(first>=0xf0U&&first<=0xf4U){
+			extra=3U;codepoint=first&0x07U;
+		}else return EINVAL;
+		if(length-index-1U<extra)return EINVAL;
+		for(size_t offset=1;offset<=extra;offset++){
+			uint8_t next=bytes[index+offset];
+			if((next&0xc0U)!=0x80U)return EINVAL;
+			codepoint=(codepoint<<6)|(next&0x3fU);
+		}
+		if((extra==2U&&(codepoint<0x800U||
+			(codepoint>=0xd800U&&codepoint<=0xdfffU)))||
+			(extra==3U&&(codepoint<0x10000U||codepoint>0x10ffffU)))return EINVAL;
+		index+=extra+1U;
+	}
 	return 0;
 }
 
@@ -94,12 +127,18 @@ static int mime_compare_qsort(const void*left,const void*right){
 
 static int validate_app(const aux_backup_app*app){
 	size_t length;
-	if(!app||app->owner<0||app->code<0||
-		string_length(app->id,AUX_BACKUP_APP_ID_MAX,&length)||app_id_valid_n(app->id,length)||
-		string_length(app->signer,AUX_BACKUP_ARCHIVE_MAX,&length)||
-		string_length(app->package_hash,AUX_BACKUP_DIGEST_SIZE*2U,&length)||length!=64U||
-		(app->data_size&&!app->data))return EINVAL;
+	int result;
+	if(!app)return EINVAL;
+	if(app->owner<0||app->owner>(int64_t)AUX_BACKUP_OWNER_MAX)return EINVAL;
+	if(app->code<0||app->code>(int64_t)AUX_BACKUP_CODE_MAX)return EINVAL;
+	if((result=string_length(app->id,AUX_BACKUP_APP_ID_MAX,&length)))return result;
+	if((result=app_id_valid_n(app->id,length)))return result;
+	if((result=string_length(app->signer,AUX_BACKUP_SIGNER_MAX,&length)))return result;
+	if((result=utf8_valid_n(app->signer,length)))return result;
+	if((result=string_length(app->package_hash,AUX_BACKUP_DIGEST_SIZE*2U,&length)))return result;
+	if(length!=64U)return EINVAL;
 	if(app->data_size>AUX_BACKUP_APP_DATA_MAX)return E2BIG;
+	if(app->data_size&&!app->data)return EINVAL;
 	for(size_t index=0;index<64U;index++){
 		unsigned char c=(unsigned char)app->package_hash[index];
 		if(!((c>='0'&&c<='9')||(c>='a'&&c<='f')))return EINVAL;
@@ -108,15 +147,20 @@ static int validate_app(const aux_backup_app*app){
 }
 
 static int validate_settings(const aux_backup_settings*settings,aux_backup_mime_ref*refs){
-	if(!settings||settings->owner<0||(settings->count&&!settings->entries))return EINVAL;
+	int result;
+	if(!settings)return EINVAL;
 	if(settings->count>AUX_BACKUP_SETTINGS_MAX_ITEMS)return E2BIG;
+	if(settings->owner<0||settings->owner>(int64_t)AUX_BACKUP_OWNER_MAX)return EINVAL;
+	if(settings->count&&!settings->entries)return EINVAL;
 	for(size_t index=0;index<settings->count;index++){
 		size_t mime_length,app_length;
-		if(!settings->entries[index].mime||!settings->entries[index].app||
-			string_length(settings->entries[index].mime,AUX_BACKUP_MIME_MAX,&mime_length)||
-			mime_valid_n(settings->entries[index].mime,mime_length)||
-			string_length(settings->entries[index].app,AUX_BACKUP_APP_ID_MAX,&app_length)||
-			app_id_valid_n(settings->entries[index].app,app_length))return EINVAL;
+		if(!settings->entries[index].mime||!settings->entries[index].app)return EINVAL;
+		if((result=string_length(settings->entries[index].mime,AUX_BACKUP_MIME_MAX,
+			&mime_length)))return result;
+		if((result=mime_valid_n(settings->entries[index].mime,mime_length)))return result;
+		if((result=string_length(settings->entries[index].app,AUX_BACKUP_APP_ID_MAX,
+			&app_length)))return result;
+		if((result=app_id_valid_n(settings->entries[index].app,app_length)))return result;
 		refs[index]=(aux_backup_mime_ref){
 			.mime=settings->entries[index].mime,
 			.app=settings->entries[index].app,
@@ -143,6 +187,7 @@ static int write_app(ipcbus_writer*writer,const aux_backup_app*app){
 
 static int write_settings(ipcbus_writer*writer,const aux_backup_settings*settings,
 	const aux_backup_mime_ref*refs){
+	int result;
 	if(ipcbus_write_map_begin(writer)||
 		ipcbus_write_key(writer,"kind")||ipcbus_write_string(writer,"mime-defaults")||
 		ipcbus_write_key(writer,"owner")||ipcbus_write_int(writer,settings->owner)||
@@ -152,7 +197,9 @@ static int write_settings(ipcbus_writer*writer,const aux_backup_settings*setting
 		ipcbus_write_key(writer,"mime")||ipcbus_write_string(writer,refs[index].mime)||
 		ipcbus_write_key(writer,"app")||ipcbus_write_string(writer,refs[index].app)||
 		ipcbus_write_map_end(writer))return writer->error;
-	return ipcbus_write_array_end(writer)||ipcbus_write_map_end(writer);
+	result=ipcbus_write_array_end(writer);
+	if(result)return result;
+	return ipcbus_write_map_end(writer);
 }
 
 int aux_backup_encode(const aux_backup*value,void**archive,size_t*length){
@@ -208,9 +255,10 @@ static int copy_string(ipcbus_view value,size_t maximum,const char**output){
 	const char*text;
 	size_t length;
 	char*copy;
-	if(!(text=ipcbus_view_string(value,&length))||!length||length>maximum){
-		errno=EINVAL;return -1;
-	}
+	text=ipcbus_view_string(value,&length);
+	if(!text){errno=EINVAL;return -1;}
+	if(!length){errno=EINVAL;return -1;}
+	if(length>maximum){errno=E2BIG;return -1;}
 	if(!(copy=malloc(length+1U)))return -1;
 	memcpy(copy,text,length);copy[length]=0;*output=copy;
 	return 0;
@@ -220,8 +268,10 @@ static int copy_blob(ipcbus_view value,const uint8_t**output,size_t*length){
 	const void*data;
 	size_t size;
 	uint8_t*copy;
-	if(ipcbus_view_type(value)!=IPCBUS_TYPE_BLOB||!(data=ipcbus_view_blob(value,&size))||
-		size>AUX_BACKUP_APP_DATA_MAX){errno=EINVAL;return -1;}
+	if(ipcbus_view_type(value)!=IPCBUS_TYPE_BLOB){errno=EINVAL;return -1;}
+	data=ipcbus_view_blob(value,&size);
+	if(size>AUX_BACKUP_APP_DATA_MAX){errno=E2BIG;return -1;}
+	if(size&&!data){errno=EINVAL;return -1;}
 	if(size){
 		if(!(copy=malloc(size)))return -1;
 		memcpy(copy,data,size);
@@ -269,37 +319,52 @@ static int entry_map_valid(ipcbus_view map){
 	return map_has_key(map,"mime")&&map_has_key(map,"app")?0:EINVAL;
 }
 
-static int read_nonnegative_int(ipcbus_view value,int64_t*output){
-	if(!ipcbus_view_int(value,output)||*output<0){errno=EINVAL;return -1;}
+static int read_bounded_int(ipcbus_view value,int64_t maximum,int64_t*output){
+	if(!ipcbus_view_int(value,output)||*output<0||*output>maximum){errno=EINVAL;return -1;}
 	return 0;
 }
 
 static int read_app(ipcbus_view map,aux_backup*out){
+	aux_backup candidate={0};
 	const char*kind,*hash;
 	size_t length;
 	int64_t owner,code;
+	int result;
 	if(app_map_valid(map)){errno=EINVAL;return -1;}
-	out->kind=AUX_BACKUP_KIND_APP;
-	if(!(kind=ipcbus_view_string(ipcbus_view_get(map,"kind"),&length))||
-		length!=3U||memcmp(kind,"app",3U)||
-		read_nonnegative_int(ipcbus_view_get(map,"owner"),&owner)||
-		copy_string(ipcbus_view_get(map,"id"),AUX_BACKUP_APP_ID_MAX,&out->data.app.id)||
-		!aux_backup_app_id_valid(out->data.app.id,strlen(out->data.app.id))||
-		copy_string(ipcbus_view_get(map,"signer"),AUX_BACKUP_ARCHIVE_MAX,&out->data.app.signer)||
-		read_nonnegative_int(ipcbus_view_get(map,"code"),&code)||
-		copy_string(ipcbus_view_get(map,"packageHash"),AUX_BACKUP_DIGEST_SIZE*2U,
-			&out->data.app.package_hash))goto invalid;
-	hash=out->data.app.package_hash;
-	if(strlen(hash)!=64U)goto invalid;
+	candidate.kind=AUX_BACKUP_KIND_APP;
+	kind=ipcbus_view_string(ipcbus_view_get(map,"kind"),&length);
+	if(!kind||length!=3U||memcmp(kind,"app",3U)){errno=EINVAL;goto invalid;}
+	if(read_bounded_int(ipcbus_view_get(map,"owner"),(int64_t)AUX_BACKUP_OWNER_MAX,&owner))
+		goto invalid;
+	if(copy_string(ipcbus_view_get(map,"id"),AUX_BACKUP_APP_ID_MAX,&candidate.data.app.id)<0)
+		goto invalid;
+	if(!aux_backup_app_id_valid(candidate.data.app.id,strlen(candidate.data.app.id))){
+		errno=EINVAL;goto invalid;
+	}
+	if(copy_string(ipcbus_view_get(map,"signer"),AUX_BACKUP_SIGNER_MAX,
+		&candidate.data.app.signer)<0)goto invalid;
+	if((result=utf8_valid_n(candidate.data.app.signer,strlen(candidate.data.app.signer)))){
+		errno=result;goto invalid;
+	}
+	if(read_bounded_int(ipcbus_view_get(map,"code"),(int64_t)AUX_BACKUP_CODE_MAX,&code))
+		goto invalid;
+	if(copy_string(ipcbus_view_get(map,"packageHash"),AUX_BACKUP_DIGEST_SIZE*2U,
+		&candidate.data.app.package_hash)<0)goto invalid;
+	hash=candidate.data.app.package_hash;
+	if(strlen(hash)!=64U){errno=EINVAL;goto invalid;}
 	for(size_t index=0;index<64U;index++)if(!((hash[index]>='0'&&hash[index]<='9')||
-		(hash[index]>='a'&&hash[index]<='f')))goto invalid;
-	if(copy_blob(ipcbus_view_get(map,"data"),&out->data.app.data,&out->data.app.data_size)<0)goto failed;
-	out->kind=AUX_BACKUP_KIND_APP;out->data.app.owner=owner;out->data.app.code=code;
+		(hash[index]>='a'&&hash[index]<='f'))){errno=EINVAL;goto invalid;}
+	if(copy_blob(ipcbus_view_get(map,"data"),&candidate.data.app.data,
+		&candidate.data.app.data_size)<0)goto invalid;
+	candidate.data.app.owner=owner;
+	candidate.data.app.code=code;
+	*out=candidate;
 	return 0;
 invalid:
-	errno=EINVAL;
-failed:
-	aux_backup_free(out);return -1;
+	result=errno?errno:EINVAL;
+	aux_backup_free(&candidate);
+	errno=result;
+	return -1;
 }
 
 static int folded_string_compare(const char*left,const char*right){
@@ -308,41 +373,54 @@ static int folded_string_compare(const char*left,const char*right){
 }
 
 static int read_settings(ipcbus_view map,aux_backup*out){
+	aux_backup candidate={0};
 	ipcbus_view entries;
+	const char*kind;
+	size_t kind_length,count;
 	int64_t owner;
+	int result;
 	if(settings_map_valid(map)){errno=EINVAL;return -1;}
-	out->kind=AUX_BACKUP_KIND_MIME_DEFAULTS;
-	const char*kind=ipcbus_view_string(ipcbus_view_get(map,"kind"),NULL);
-	if(!kind||strcmp(kind,"mime-defaults")||read_nonnegative_int(
-		ipcbus_view_get(map,"owner"),&owner)){errno=EINVAL;return -1;}
+	kind=ipcbus_view_string(ipcbus_view_get(map,"kind"),&kind_length);
+	if(!kind||kind_length!=13U||memcmp(kind,"mime-defaults",13U)){errno=EINVAL;return -1;}
+	if(read_bounded_int(ipcbus_view_get(map,"owner"),(int64_t)AUX_BACKUP_OWNER_MAX,&owner))
+		return -1;
 	entries=ipcbus_view_get(map,"entries");
 	if(ipcbus_view_type(entries)!=IPCBUS_TYPE_ARRAY){errno=EINVAL;return -1;}
-	if(ipcbus_view_count(entries)>AUX_BACKUP_SETTINGS_MAX_ITEMS){errno=E2BIG;return -1;}
-	out->data.settings.count=ipcbus_view_count(entries);
-	if(ipcbus_view_count(entries)&&!(out->data.settings.entries=calloc(
-		ipcbus_view_count(entries),sizeof(*out->data.settings.entries))))return -1;
-	for(size_t index=0;index<ipcbus_view_count(entries);index++){
+	count=ipcbus_view_count(entries);
+	if(count>AUX_BACKUP_SETTINGS_MAX_ITEMS){errno=E2BIG;return -1;}
+	candidate.kind=AUX_BACKUP_KIND_MIME_DEFAULTS;
+	candidate.data.settings.owner=owner;
+	candidate.data.settings.count=count;
+	if(count&&!(candidate.data.settings.entries=calloc(count,
+		sizeof(*candidate.data.settings.entries))))return -1;
+	for(size_t index=0;index<count;index++){
 		ipcbus_view entry=ipcbus_view_at(entries,index);
-		const char*mime,*app;
-		if(entry_map_valid(entry)||
-			copy_string(ipcbus_view_get(entry,"mime"),AUX_BACKUP_MIME_MAX,
-				&out->data.settings.entries[index].mime)||
-			!aux_backup_mime_valid(out->data.settings.entries[index].mime,
-				strlen(out->data.settings.entries[index].mime))||
-			copy_string(ipcbus_view_get(entry,"app"),AUX_BACKUP_APP_ID_MAX,
-				&out->data.settings.entries[index].app)||
-			!aux_backup_app_id_valid(out->data.settings.entries[index].app,
-				strlen(out->data.settings.entries[index].app)))goto invalid;
-		mime=out->data.settings.entries[index].mime;
-		app=out->data.settings.entries[index].app;
-		(void)app;
-		if(index&&folded_string_compare(out->data.settings.entries[index-1U].mime,mime)>=0)
-			goto invalid;
+		const char*mime;
+		if(entry_map_valid(entry)){errno=EINVAL;goto invalid;}
+		if(copy_string(ipcbus_view_get(entry,"mime"),AUX_BACKUP_MIME_MAX,
+			&candidate.data.settings.entries[index].mime)<0)goto invalid;
+		if(!aux_backup_mime_valid(candidate.data.settings.entries[index].mime,
+			strlen(candidate.data.settings.entries[index].mime))){
+			errno=EINVAL;goto invalid;
+		}
+		if(copy_string(ipcbus_view_get(entry,"app"),AUX_BACKUP_APP_ID_MAX,
+			&candidate.data.settings.entries[index].app)<0)goto invalid;
+		if(!aux_backup_app_id_valid(candidate.data.settings.entries[index].app,
+			strlen(candidate.data.settings.entries[index].app))){
+			errno=EINVAL;goto invalid;
+		}
+		mime=candidate.data.settings.entries[index].mime;
+		if(index&&folded_string_compare(candidate.data.settings.entries[index-1U].mime,mime)>=0){
+			errno=EINVAL;goto invalid;
+		}
 	}
-	out->data.settings.owner=owner;
+	*out=candidate;
 	return 0;
 invalid:
-	errno=EINVAL;aux_backup_free(out);return -1;
+	result=errno?errno:EINVAL;
+	aux_backup_free(&candidate);
+	errno=result;
+	return -1;
 }
 
 void aux_backup_free(aux_backup*value){
@@ -352,7 +430,7 @@ void aux_backup_free(aux_backup*value){
 		free((void*)value->data.app.package_hash);
 		if(value->data.app.data){wipe((void*)value->data.app.data,value->data.app.data_size);free((void*)value->data.app.data);}
 	}else if(value->kind==AUX_BACKUP_KIND_MIME_DEFAULTS){
-		for(size_t index=0;index<value->data.settings.count;index++){
+		if(value->data.settings.entries)for(size_t index=0;index<value->data.settings.count;index++){
 			free((void*)value->data.settings.entries[index].mime);
 			free((void*)value->data.settings.entries[index].app);
 		}
@@ -371,14 +449,16 @@ int aux_backup_decode(const void*archive,size_t length,aux_backup*out){
 	int result;
 	if(!out){errno=EINVAL;return -1;}
 	*out=(aux_backup){0};
-	if(!input||length<AUX_BACKUP_HEADER_SIZE+AUX_BACKUP_DIGEST_SIZE||
-		length>AUX_BACKUP_ARCHIVE_MAX){errno=EBADMSG;return -1;}
+	if(!input||length<AUX_BACKUP_HEADER_SIZE+AUX_BACKUP_DIGEST_SIZE){errno=EBADMSG;return -1;}
+	if(length>AUX_BACKUP_ARCHIVE_MAX){errno=E2BIG;return -1;}
 	if(memcmp(input,AUX_BACKUP_MAGIC,AUX_BACKUP_MAGIC_SIZE)){
 		errno=EPROTONOSUPPORT;return -1;
 	}
 	body_length=load32(input+AUX_BACKUP_MAGIC_SIZE);
-	if(body_length>AUX_BACKUP_ARCHIVE_MAX-AUX_BACKUP_HEADER_SIZE-AUX_BACKUP_DIGEST_SIZE||
-		!body_length||body_length&7U){errno=EBADMSG;return -1;}
+	if(body_length>AUX_BACKUP_ARCHIVE_MAX-AUX_BACKUP_HEADER_SIZE-AUX_BACKUP_DIGEST_SIZE){
+		errno=E2BIG;return -1;
+	}
+	if(!body_length||body_length&7U){errno=EBADMSG;return -1;}
 	expected=AUX_BACKUP_HEADER_SIZE+body_length+AUX_BACKUP_DIGEST_SIZE;
 	if(expected!=length){errno=EBADMSG;return -1;}
 	if((result=hash_archive(input,AUX_BACKUP_HEADER_SIZE+body_length,body_digest))){
