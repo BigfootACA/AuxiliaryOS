@@ -17,16 +17,17 @@
 #include"../../task/task.h"
 
 static int userns_selftest(void){
-	nsproxy*initial=NULL,*fresh=NULL;
+	nsproxy*initial=NULL,*fresh=NULL,*saved_proxy=NULL,*fake_proxy=NULL;
 	ns_common*init_user;
 	struct user_namespace fake_child={0};
-	ns_common owned={0};
+	ns_common owned={0},*lifetime=NULL;
 	task*t=task_current();
 	mm_struct*saved_mm=NULL,*test_mm=NULL;
 	uint64_t saved_caps;
 	uid_t saved_uid;
 	gid_t saved_gid;
-	bool fake_parent=false,caps_changed=false;
+	bool fake_parent=false,caps_changed=false,proxy_swapped=false;
+	int owner_refs;
 	uint64_t flags=CLONE_NEWNS|CLONE_NEWUTS|CLONE_NEWIPC|CLONE_NEWPID|
 		CLONE_NEWCGROUP|CLONE_NEWTIME;
 	int r=0;
@@ -84,7 +85,41 @@ static int userns_selftest(void){
 	t->egid=saved_gid==UINT32_MAX?0:saved_gid+1;
 	if(ns_capable(&owned,NS_CAP_SYS_ADMIN))r=EPERM;
 	t->egid=saved_gid;
+	if(!r){
+		/* ns_put() must release an owner reference exactly once. */
+		owner_refs=__atomic_load_n(&fake_child.ns.refs,__ATOMIC_ACQUIRE);
+		if(ns_create(NS_UTS,ns_initial(NS_UTS),&fake_child.ns,&lifetime)!=0||
+			!lifetime||lifetime->owner!=&fake_child.ns||
+			fake_child.ns.refs!=owner_refs+1)r=EIO;
+		if(lifetime){
+			ns_put(lifetime);
+			lifetime=NULL;
+		}
+		if(!r&&fake_child.ns.refs!=owner_refs)r=EIO;
+	}
+	if(!r){
+		/* A task moved into a child userns cannot use global capabilities. */
+		saved_proxy=task_nsproxy_get(t);
+		if(!saved_proxy||nsproxy_replace(saved_proxy,NS_USER,&fake_child.ns,
+			&fake_proxy)!=0||!fake_proxy)r=EIO;
+		if(!r&&task_nsproxy_install(t,fake_proxy)!=0)r=EIO;
+		if(!r){
+			fake_proxy=NULL;
+			proxy_swapped=true;
+			if(task_capable(t,NS_CAP_SYS_BOOT))r=EPERM;
+		}
+		if(proxy_swapped){
+			if(task_nsproxy_install(t,saved_proxy)!=0)r=EIO;
+			else saved_proxy=NULL,proxy_swapped=false;
+		}
+	}
 out:
+	if(proxy_swapped&&saved_proxy){
+		task_nsproxy_install(t,saved_proxy);
+		saved_proxy=NULL;
+	}
+	nsproxy_put(fake_proxy);
+	nsproxy_put(saved_proxy);
 	if(caps_changed)t->cap_effective=saved_caps;
 	if(test_mm){
 		t->mm=saved_mm;
