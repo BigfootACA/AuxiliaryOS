@@ -211,6 +211,7 @@ register_case(){
 	for group in $VALID_GROUPS;do
 		case "$name" in
 			memtestdbg) [ "$group" = memtest ]&&return;;
+			wallpaperd|wallpaper-shell) [ "$group" = wallpaper ]&&return;;
 			"$group"|"$group"-*)return;;
 		esac
 	done
