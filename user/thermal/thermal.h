@@ -34,6 +34,7 @@ struct thermal_service{
 	bool notification_pending;
 	bool notification_reconcile_all;
 	bool notification_hangup;
+	bool notification_state_rebuilt;
 	bool poll_refreshed;
 	uint64_t notification_retry_at_ms;
 	uint64_t notification_retry_delay_ms;

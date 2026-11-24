@@ -4,6 +4,7 @@
 #include<errno.h>
 #include<limits.h>
 #include<stdlib.h>
+#include<stdio.h>
 #include<string.h>
 #include<time.h>
 
@@ -14,7 +15,10 @@
 #define THERMAL_NOTIFICATION_PENDING "pending"
 #define THERMAL_NOTIFICATION_RECONCILE_ALL "reconcile_all"
 #define THERMAL_NOTIFICATION_RETRY_DELAY "retry_delay_ms"
-#define THERMAL_NOTIFICATION_SCHEMA_VERSION 1
+#define THERMAL_NOTIFICATION_RETRY_REMAINING "retry_remaining_ms"
+#define THERMAL_NOTIFICATION_HANGUP "hangup"
+#define THERMAL_NOTIFICATION_SCHEMA_VERSION 2
+#define THERMAL_NOTIFICATION_LEGACY_VERSION 1
 #define THERMAL_NOTIFY_RETRY_INITIAL_MS 250U
 #define THERMAL_NOTIFY_RETRY_MAX_MS 30000U
 
@@ -245,6 +249,16 @@ static const thermal_status*find_zone(const thermal_snapshot*snapshot,
 	return NULL;
 }
 
+static bool notification_path_matches(const char*zone,const char*path){
+	size_t length;
+	if(!zone||!path||strcmp(zone,path)){
+		if(!zone||!path)return false;
+		length=strlen(zone);
+		return !strncmp(zone,path,length)&&path[length]=='/';
+	}
+	return true;
+}
+
 static struct thermal_notify_state*find_notification(thermal_service*service,
 	const char*path){
 	if(!service->notified)return NULL;
@@ -263,6 +277,17 @@ static struct thermal_notify_state*find_notification(thermal_service*service,
 static bool notification_retry_due(const thermal_service*service){
 	return service->notification_pending&&(!service->notification_retry_at_ms||
 		now_ms()>=service->notification_retry_at_ms);
+}
+
+static uint64_t notification_retry_remaining(const thermal_service*service){
+	uint64_t now,remaining;
+	if(!service->notification_pending||!service->notification_retry_at_ms)
+		return 0;
+	now=now_ms();
+	if(service->notification_retry_at_ms<=now)return 0;
+	remaining=service->notification_retry_at_ms-now;
+	return remaining>THERMAL_NOTIFY_RETRY_MAX_MS?
+		THERMAL_NOTIFY_RETRY_MAX_MS:remaining;
 }
 
 static int save_notification_state(thermal_service*service);
@@ -423,12 +448,21 @@ static void kernel_event(int bus,int subscription,const ipcbus_message*message,v
 	const char*direction,*type,*zone;
 	(void)bus;(void)subscription;
 	if(!service||!service->active)return;
+	if(message->type==IPCBUS_MSG_UP){
+		service->notification_hangup=true;
+		service->notification_reconcile_all=true;
+		service->notification_pending=true;
+		service->notification_retry_at_ms=0;
+		(void)save_notification_state(service);
+		(void)thermal_service_refresh(service);
+		return;
+	}
 	if(message->type==IPCBUS_MSG_HANGUP){
 		int removed=0;
 		service->notification_reconcile_all=true;
 		service->notification_pending=true;
 		service->notification_retry_at_ms=0;
-		if(message->path&&zone_path(message->path,service->source))
+		if(message->path)
 			removed=clear_hangup_path(service,message->path);
 		if(removed<=0)service->notification_hangup=true;
 		(void)save_notification_state(service);
@@ -505,8 +539,10 @@ static void kernel_event(int bus,int subscription,const ipcbus_message*message,v
 
 static int save_notification_state(thermal_service*service){
 	ipcbus_writer writer;
+	uint64_t remaining;
 	int result;
 	if(service->notification_state<0||!service->notified)return 0;
+	remaining=notification_retry_remaining(service);
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer,THERMAL_NOTIFICATION_VERSION);
@@ -518,6 +554,11 @@ static int save_notification_state(thermal_service*service){
 	ipcbus_write_key(&writer,THERMAL_NOTIFICATION_RETRY_DELAY);
 	ipcbus_write_int(&writer,service->notification_pending?
 		service->notification_retry_delay_ms:0);
+	ipcbus_write_key(&writer,THERMAL_NOTIFICATION_RETRY_REMAINING);
+	ipcbus_write_int(&writer,service->notification_pending?
+		(int64_t)remaining:0);
+	ipcbus_write_key(&writer,THERMAL_NOTIFICATION_HANGUP);
+	ipcbus_write_bool(&writer,service->notification_hangup);
 	ipcbus_write_key(&writer,THERMAL_NOTIFICATION_ZONES);
 	ipcbus_write_array_begin(&writer);
 	for(size_t index=0;index<THERMAL_STATUS_MAX;index++){
@@ -545,16 +586,23 @@ static int save_notification_state(thermal_service*service){
 }
 
 static int load_notification_state(thermal_service*service){
-	static const char*const map_keys[]={THERMAL_NOTIFICATION_VERSION,
+	static const char*const current_keys[]={THERMAL_NOTIFICATION_VERSION,
+		THERMAL_NOTIFICATION_PENDING,THERMAL_NOTIFICATION_RECONCILE_ALL,
+		THERMAL_NOTIFICATION_RETRY_DELAY,THERMAL_NOTIFICATION_RETRY_REMAINING,
+		THERMAL_NOTIFICATION_HANGUP,THERMAL_NOTIFICATION_ZONES};
+	static const char*const version_one_keys[]={THERMAL_NOTIFICATION_VERSION,
 		THERMAL_NOTIFICATION_PENDING,THERMAL_NOTIFICATION_RECONCILE_ALL,
 		THERMAL_NOTIFICATION_RETRY_DELAY,THERMAL_NOTIFICATION_ZONES};
+	static const char*const r12_keys[]={THERMAL_NOTIFICATION_PENDING,
+		THERMAL_NOTIFICATION_RECONCILE_ALL,THERMAL_NOTIFICATION_ZONES};
 	ipcbus_result result={0};
 	ipcbus_view zones,value;
 	struct thermal_notify_state*decoded;
 	size_t decoded_count;
-	int64_t version,retry_delay;
-	bool pending,reconcile_all;
-	bool legacy=false;
+	int64_t version,retry_delay,retry_remaining;
+	uint64_t now;
+	bool pending,reconcile_all,hangup;
+	bool legacy_array=false,r12_map=false,versioned=false;
 	int error=0;
 	decoded=calloc(THERMAL_STATUS_MAX,sizeof(*decoded));
 	if(!decoded){
@@ -568,52 +616,114 @@ static int load_notification_state(thermal_service*service){
 	}
 	value=result.value;
 	if(ipcbus_view_type(value)==IPCBUS_TYPE_MAP){
-		if(!map_schema(value,map_keys,sizeof(map_keys)/sizeof(map_keys[0]))||
-		   !integer(value,THERMAL_NOTIFICATION_VERSION,&version)||
-		   version!=THERMAL_NOTIFICATION_SCHEMA_VERSION||
-		   !ipcbus_view_bool(ipcbus_view_get(value,
-			THERMAL_NOTIFICATION_PENDING),&pending)||
-		   !ipcbus_view_bool(ipcbus_view_get(value,
-			THERMAL_NOTIFICATION_RECONCILE_ALL),&reconcile_all)||
-		   !integer(value,THERMAL_NOTIFICATION_RETRY_DELAY,&retry_delay)||
-		   retry_delay<0||retry_delay>THERMAL_NOTIFY_RETRY_MAX_MS||
-		   (!pending&&retry_delay)||
-		   (pending&&retry_delay&&
-			retry_delay<THERMAL_NOTIFY_RETRY_INITIAL_MS))
-			error=EPROTO;
-		zones=ipcbus_view_get(value,THERMAL_NOTIFICATION_ZONES);
+		if(map_schema(value,current_keys,
+			sizeof(current_keys)/sizeof(current_keys[0]))){
+			versioned=true;
+			if(!integer(value,THERMAL_NOTIFICATION_VERSION,&version)||
+			   version!=THERMAL_NOTIFICATION_SCHEMA_VERSION||
+			   !ipcbus_view_bool(ipcbus_view_get(value,
+				THERMAL_NOTIFICATION_PENDING),&pending)||
+			   !ipcbus_view_bool(ipcbus_view_get(value,
+				THERMAL_NOTIFICATION_RECONCILE_ALL),&reconcile_all)||
+			   !ipcbus_view_bool(ipcbus_view_get(value,
+				THERMAL_NOTIFICATION_HANGUP),&hangup)||
+			   !integer(value,THERMAL_NOTIFICATION_RETRY_DELAY,&retry_delay)||
+			   retry_delay<0||retry_delay>THERMAL_NOTIFY_RETRY_MAX_MS||
+			   !integer(value,THERMAL_NOTIFICATION_RETRY_REMAINING,
+				&retry_remaining)||retry_remaining<0||
+			   retry_remaining>THERMAL_NOTIFY_RETRY_MAX_MS||
+			   (!pending&&(retry_delay||retry_remaining||hangup))||
+			   (pending&&retry_delay&&
+				retry_delay<THERMAL_NOTIFY_RETRY_INITIAL_MS)||
+			   (retry_delay&&retry_remaining>retry_delay))
+				error=EPROTO;
+			zones=ipcbus_view_get(value,THERMAL_NOTIFICATION_ZONES);
+		}else if(map_schema(value,version_one_keys,
+			sizeof(version_one_keys)/sizeof(version_one_keys[0]))){
+			versioned=true;
+			retry_remaining=0;
+			hangup=false;
+			if(!integer(value,THERMAL_NOTIFICATION_VERSION,&version)||
+			   version!=THERMAL_NOTIFICATION_LEGACY_VERSION||
+			   !ipcbus_view_bool(ipcbus_view_get(value,
+				THERMAL_NOTIFICATION_PENDING),&pending)||
+			   !ipcbus_view_bool(ipcbus_view_get(value,
+				THERMAL_NOTIFICATION_RECONCILE_ALL),&reconcile_all)||
+			   !integer(value,THERMAL_NOTIFICATION_RETRY_DELAY,&retry_delay)||
+			   retry_delay<0||retry_delay>THERMAL_NOTIFY_RETRY_MAX_MS||
+			   (!pending&&retry_delay)||
+			   (pending&&retry_delay&&
+				retry_delay<THERMAL_NOTIFY_RETRY_INITIAL_MS))
+				error=EPROTO;
+			zones=ipcbus_view_get(value,THERMAL_NOTIFICATION_ZONES);
+		}else if(map_schema(value,r12_keys,
+			sizeof(r12_keys)/sizeof(r12_keys[0]))){
+			r12_map=true;
+			retry_delay=0;
+			retry_remaining=0;
+			hangup=false;
+			if(!ipcbus_view_bool(ipcbus_view_get(value,
+				THERMAL_NOTIFICATION_PENDING),&pending)||
+			   !ipcbus_view_bool(ipcbus_view_get(value,
+				THERMAL_NOTIFICATION_RECONCILE_ALL),&reconcile_all))
+				error=EPROTO;
+			zones=ipcbus_view_get(value,THERMAL_NOTIFICATION_ZONES);
+		}else error=EPROTO;
 	}else if(ipcbus_view_type(value)==IPCBUS_TYPE_ARRAY){
-		legacy=true;
+		legacy_array=true;
 		pending=false;
 		reconcile_all=false;
 		retry_delay=0;
+		retry_remaining=0;
+		hangup=false;
 		zones=value;
 	}else error=EPROTO;
 	if(!error)error=decode_notification_zones(service,zones,decoded,
 		&decoded_count);
-	if(!error&&!legacy&&(reconcile_all&&!pending))error=EPROTO;
-	if(!error&&!legacy&&!pending)
+	if(!error&&versioned&&(
+		(reconcile_all&&!pending)||(!pending&&retry_delay)||
+		(!pending&&retry_remaining)||(!pending&&hangup)))error=EPROTO;
+	if(!error&&versioned&&!pending)
 		for(size_t index=0;index<decoded_count;index++)
 			if(decoded[index].pending){
 				error=EPROTO;
 				break;
 			}
+	if(!error&&(r12_map||legacy_array))
+		for(size_t index=0;index<decoded_count;index++)
+			if(decoded[index].pending)pending=true;
 	if(error){
 		ipcbus_result_release(service->bus,&result);
 		free(decoded);
-		errno=error;
-		return -1;
+		memset(service->notified,0,
+			THERMAL_STATUS_MAX*sizeof(*service->notified));
+		service->notification_pending=false;
+		service->notification_reconcile_all=false;
+		service->notification_hangup=false;
+		service->notification_retry_at_ms=0;
+		service->notification_retry_delay_ms=0;
+		service->notification_state_rebuilt=true;
+		fprintf(stderr,
+			"thermal-status: WARN: rebuilding invalid NotificationState (%d)\n",
+			error);
+		return 0;
 	}
 	memcpy(service->notified,decoded,
 		THERMAL_STATUS_MAX*sizeof(*decoded));
-	free(decoded);
 	service->notification_pending=pending;
 	service->notification_reconcile_all=reconcile_all;
 	service->notification_retry_delay_ms=(uint64_t)retry_delay;
+	service->notification_hangup=hangup;
 	for(size_t index=0;index<decoded_count;index++)
 		if(decoded[index].pending)service->notification_pending=true;
-	if(service->notification_reconcile_all)service->notification_pending=true;
-	if(service->notification_pending)service->notification_retry_at_ms=0;
+	if(service->notification_reconcile_all||service->notification_hangup)
+		service->notification_pending=true;
+	now=now_ms();
+	service->notification_retry_at_ms=service->notification_pending&&
+		retry_remaining>0&&now<=UINT64_MAX-(uint64_t)retry_remaining?
+		now+(uint64_t)retry_remaining:0;
+	service->notification_state_rebuilt=false;
+	free(decoded);
 	ipcbus_result_release(service->bus,&result);
 	return 0;
 }
@@ -631,7 +741,8 @@ static int clear_hangup_notifications(thermal_service*service,
 	}
 	for(size_t index=0;index<THERMAL_STATUS_MAX;index++){
 		struct thermal_notify_state*notified=&service->notified[index];
-		if(notified->path[0]&&!find_zone(next,notified->path)){
+		if(notified->path[0]&&(service->notification_hangup||
+		   !find_zone(next,notified->path))){
 			removed[removed_count++]=index;
 			saved[removed_count-1]=*notified;
 			memset(notified,0,sizeof(*notified));
@@ -639,6 +750,14 @@ static int clear_hangup_notifications(thermal_service*service,
 	}
 	service->notification_hangup=false;
 	if(!removed_count){
+		if(save_notification_state(service)){
+			service->notification_hangup=true;
+			service->notification_pending=true;
+			service->notification_reconcile_all=true;
+			service->notification_retry_at_ms=0;
+			free(saved);
+			return -1;
+		}
 		free(saved);
 		return 0;
 	}
@@ -658,10 +777,12 @@ static int clear_hangup_notifications(thermal_service*service,
 }
 
 static int clear_hangup_path(thermal_service*service,const char*path){
+	if(!service->notified||!path)return 0;
 	for(size_t index=0;index<THERMAL_STATUS_MAX;index++){
 		struct thermal_notify_state*notified=&service->notified[index];
 		struct thermal_notify_state saved;
-		if(strcmp(notified->path,path))continue;
+		if(!notified->path[0]||!notification_path_matches(notified->path,path))
+			continue;
 		saved=*notified;
 		memset(notified,0,sizeof(*notified));
 		if(save_notification_state(service)){
@@ -721,6 +842,10 @@ int thermal_service_open_source(thermal_service*service,const char*path,
 		ipcbus_write_bool(&state,false);
 		ipcbus_write_key(&state,THERMAL_NOTIFICATION_RETRY_DELAY);
 		ipcbus_write_int(&state,0);
+		ipcbus_write_key(&state,THERMAL_NOTIFICATION_RETRY_REMAINING);
+		ipcbus_write_int(&state,0);
+		ipcbus_write_key(&state,THERMAL_NOTIFICATION_HANGUP);
+		ipcbus_write_bool(&state,false);
 		ipcbus_write_key(&state,THERMAL_NOTIFICATION_ZONES);
 		ipcbus_write_array_begin(&state);
 		ipcbus_write_array_end(&state);
@@ -759,10 +884,10 @@ int thermal_service_open_source(thermal_service*service,const char*path,
 	service->active=true;
 	service->status_dirty=true;
 	if(discover(service->bus,service->source,service->snapshot))goto fail;
+	if(clear_hangup_notifications(service,service->snapshot))goto fail;
 	result=publish(service->status,service->snapshot);
 	if(result<0)goto fail;
 	if(reconcile_notifications(service))goto fail;
-	service->notification_retry_at_ms=0;
 	if(save_notification_state(service))goto fail;
 	return 0;
 fail:
