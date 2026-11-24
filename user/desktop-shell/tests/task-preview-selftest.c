@@ -21,10 +21,11 @@ static void check(bool condition,const char*message){
 }
 
 static int preview_fetch(
-	void*opaque,uint32_t id,uint32_t width,uint32_t height,
+	void*opaque,uint32_t id,uint64_t birth,uint32_t width,uint32_t height,
 	void*pixels,size_t capacity,struct wm_snapshot_info*result
 ){
 	preview_mock*mock=opaque;
+	(void)birth;
 	size_t size=(size_t)width*height*4U;
 	mock->calls++;
 	if(mock->error){errno=mock->error;return -1;}
@@ -53,8 +54,8 @@ int main(void){
 		{.id=8},
 		{.id=9},
 	};
-	struct wm_window_info wide={.id=7,.width=1920,.height=1080,.frame=5};
-	struct wm_window_info portrait={.id=8,.width=1080,.height=1920,.frame=1};
+	struct wm_window_info wide={.id=7,.width=1920,.height=1080,.birth=5,.revision=5};
+	struct wm_window_info portrait={.id=8,.width=1080,.height=1920,.birth=8,.revision=1};
 	uint32_t width=0,height=0;
 	desktop_shell_task_preview_cache_init(&cache);
 	check(desktop_shell_task_preview_size(1920,1080,256,144,&width,&height)==0&&
@@ -96,7 +97,7 @@ int main(void){
 		&cache,&wide,256,144,preview_fetch,&mock
 	)==preview&&mock.calls==1,"matching window frames reuse cached pixels");
 	desktop_shell_task_preview_cache_finish(&cache);
-	wide.frame=6;
+	wide.revision=6;
 	mock.frame=6;
 	mock.value=0x22;
 	desktop_shell_task_preview_cache_begin(&cache);
@@ -105,13 +106,16 @@ int main(void){
 	check(preview&&mock.calls==2&&preview->frame==6&&preview->pixels[0]==0x22,
 		"changed window frames replace cached pixels");
 	stale=preview;
-	wide.frame=7;
+	wide.revision=7;
 	mock.error=EBUSY;
 	desktop_shell_task_preview_cache_begin(&cache);
 	preview=desktop_shell_task_preview_cache_get(&cache,&wide,256,144,preview_fetch,&mock);
 	desktop_shell_task_preview_cache_finish(&cache);
 	check(preview==stale&&mock.calls==3&&preview->frame==6&&preview->pixels[0]==0x22,
 		"busy surfaces keep their last complete preview");
+	wide.birth++;
+	check(!desktop_shell_task_preview_cache_get(&cache,&wide,256,144,preview_fetch,&mock),
+		"a reused id cannot receive an earlier surface's preview");
 	mock.error=0;
 	mock.frame=1;
 	mock.value=0x33;

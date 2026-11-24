@@ -1850,10 +1850,11 @@ static __attribute__((noinline)) void test_configure_lifecycle(
 }
 
 static volatile sig_atomic_t probe_resize;
+static volatile sig_atomic_t probe_show;
 
 static void probe_signal(int number){
-	(void)number;
-	probe_resize=1;
+	if(number==SIGUSR1)probe_resize=1;
+	else probe_show=1;
 }
 
 static void probe_done(void*opaque,aux_lv_dialog_response response,const char*text){
@@ -1864,10 +1865,22 @@ static void probe_done(void*opaque,aux_lv_dialog_response response,const char*te
 	fflush(stdout);
 }
 
+static void probe_window(const char*name,aux_lv_window*window,gui_window_info*last){
+	gui_window_info info;
+	if(!window||gui_window_client_get_info(aux_lv_window_client(window),&info)<0)return;
+	if(info.id==last->id&&info.x==last->x&&info.y==last->y&&info.width==last->width&&
+		info.height==last->height&&info.z==last->z&&info.focused==last->focused)return;
+	printf("DIALOG_WINDOW %s %u %lld %lld %u %u %d %u\n",name,info.id,
+		(long long)info.x,(long long)info.y,info.width,info.height,info.z,info.focused?2U:0U);
+	*last=info;
+}
+
 static __attribute__((noinline)) int test_desktop_dialogs(void){
 	aux_lv_window*owner;
 	aux_lv_dialog*outer=NULL,*inner=NULL;
 	unsigned stage=0;
+	unsigned previous_count=0;
+	gui_window_info last[3]={0};
 	if(aux_lv_init()<0)return 1;
 	owner=aux_lv_window_create(&(struct aux_lv_window_create){
 		.width=420,.height=500,.title="Dialog probe owner",.decorated=true,
@@ -1886,8 +1899,13 @@ static __attribute__((noinline)) int test_desktop_dialogs(void){
 	},probe_done,&inner);
 	if(!inner)goto out;
 	(void)signal(SIGUSR1,probe_signal);
+	(void)signal(SIGUSR2,probe_signal);
 	puts("dialog probe ready"),fflush(stdout);
 	while(aux_lv_window_alive(owner)){
+		if(probe_show){
+			probe_show=0;
+			if(gui_wm_client_show(WM_BUS_PATH,aux_lv_window_id(owner))<0)goto out;
+		}
 		if(probe_resize){
 			probe_resize=0;
 			stage++;
@@ -1895,6 +1913,12 @@ static __attribute__((noinline)) int test_desktop_dialogs(void){
 			printf("dialog probe resized=%u\n",stage),fflush(stdout);
 		}
 		if(aux_lv_window_poll(owner,50)<0)goto out;
+		probe_window("owner",owner,&last[0]);
+		probe_window("outer",aux_lv_dialog_window(outer),&last[1]);
+		probe_window("inner",aux_lv_dialog_window(inner),&last[2]);
+		unsigned count=1U+(outer!=NULL)+(inner!=NULL);
+		if(count!=previous_count)printf("DIALOG_COUNT %u\n",count),previous_count=count;
+		fflush(stdout);
 	}
 out:
 	aux_lv_window_destroy(owner);

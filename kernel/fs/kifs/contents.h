@@ -215,11 +215,13 @@ KIFS_FILE(confd_httpd,"/etc/confd/httpd.yaml",SRCDIR,/user/confd/defaults/httpd.
 KIFS_FILE(sshd_config,"/etc/sshd.conf",SRCDIR,/user/sshd/sshd.conf,0444)
 KIFS_FILE(cacert,"/etc/ssl/certs/ca-certificates.crt",SRCDIR,/libs/mbedtls/cacert.pem,0444)
 KIFS_TEXT(passwd,"/etc/passwd","root::0:0:root:/:/bin/sh\n"
+	"session-app:x:989:989:Desktop session app:/:/bin/false\n"
 	"livewallpaper:x:990:990:Live wallpaper renderer:/:/bin/false\n"
 	"modemd:x:991:991:Modem service:/:/bin/false\n"
 	"dnsd:x:992:992:DNS service:/:/bin/false\n"
 	"dhcpd:x:993:993:DHCP service:/:/bin/false\n")
 KIFS_TEXT(group,"/etc/group","root:x:0:\n"
+	"gui-client:x:989:\n"
 	"livewallpaper:x:990:\n"
 	"modemd:x:991:\ndnsd:x:992:\ndhcpd:x:993:\n")
 KIFS_TEXT(issue,"/etc/issue","\\s \\r (\\n)\n\n")

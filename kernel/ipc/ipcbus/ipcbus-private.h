@@ -616,6 +616,11 @@ struct ipcbus_property{
 	// under entry->lock: IPCBUS_PROP_*, and the value
 	uint32_t flags;
 	ipcbus_pvalue*value;
+	task*reader_task;
+	uint64_t reader_bus;
+	uid_t reader_uid;
+	gid_t reader_gid;
+	bool scoped;
 	bool value_ready;
 	/*
 	 * Under entry->lock: a persistent property whose owner went, with no
@@ -979,6 +984,7 @@ extern bool ipcbus_property_owned_by(ipcbus_property*prop,ipcbus_conn*conn);
 extern ipcbus_property*ipcbus_property_get(ipcbus_property*prop);
 extern void ipcbus_property_put(ipcbus_property*prop);
 extern int ipcbus_property_set_flags(ipcbus_property*prop,uint32_t flags);
+extern int ipcbus_property_set_reader(ipcbus_property*prop,task*reader,uint64_t bus);
 /*
  * The property of that name and its current value, both referenced, if
  * cred, NULL for the kernel, may do want to it, else EACCES.

@@ -307,6 +307,8 @@ extern int ipcbus_property_set(int prop,const ipcbus_value*value);
 extern int ipcbus_property_set_writer(int prop,ipcbus_writer*w);
 extern int ipcbus_property_set_view(int prop,ipcbus_view value);
 extern int ipcbus_property_set_flags(int prop,uint32_t flags);
+/* Reader of a scoped property; bus 0 revokes. The pidfd must name tgid. */
+extern int ipcbus_property_set_reader(int prop,uint64_t bus,int pidfd,pid_t tgid);
 /*
  * Several of the owner's properties at once, n of them up to
  * IPCBUS_PROP_MANY_MAX: all take their values or none does.
@@ -319,6 +321,8 @@ extern int ipcbus_property_set_many(const int*props,const ipcbus_value*const*val
  * subscription that sees UP and the current value, then each new one.
  */
 extern int ipcbus_read_property(int bus,const char*path,const char*name,ipcbus_result*result);
+/* Copies directly into the caller's buffer; required for large scoped values. */
+extern int ipcbus_read_property_into(int bus,const char*path,const char*name,void*data,size_t capacity,ipcbus_view*value);
 // every property right at path, a MAP of names and values, never part of a write of several
 extern int ipcbus_read_properties(int bus,const char*path,ipcbus_result*result);
 extern int ipcbus_write_property(int bus,const char*path,const char*name,const ipcbus_value*value);

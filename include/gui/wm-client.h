@@ -19,12 +19,13 @@ extern "C"{
 
 /* Where the manager of display output serves: 0, or -1 and ENAMETOOLONG when it does not fit. */
 extern int gui_wm_client_path(unsigned output,char*path,size_t length);
-extern int gui_wm_client_list(
+extern int gui_wm_client_scene_tasks(
 	const char*path,struct wm_window_info*windows,size_t capacity,
 	size_t*count
 );
-extern int gui_wm_client_activate(const char*path,uint32_t window_id);
-extern int gui_wm_client_close(const char*path,uint32_t window_id);
+extern int gui_wm_client_attach_shell(const char*path,uint32_t id,uint64_t birth);
+extern int gui_wm_client_activate(const char*path,uint32_t window_id,uint64_t birth);
+extern int gui_wm_client_close(const char*path,uint32_t window_id,uint64_t birth);
 /* Shows a new window with its frame, so it never appears without one; -1 and errno without a manager. */
 extern int gui_wm_client_show(const char*path,uint32_t window_id);
 /* Shows a window over the whole output with no frame, above the panels. */
@@ -35,12 +36,12 @@ extern int gui_wm_client_set_transient(
 );
 extern int gui_wm_client_show_modal(const char*path,uint32_t window_id);
 extern int gui_wm_client_hide_modal(const char*path,uint32_t window_id);
-extern int gui_wm_client_minimize(const char*path,uint32_t window_id);
-extern int gui_wm_client_toggle_maximize(const char*path,uint32_t window_id);
-extern int gui_wm_client_snap_left(const char*path,uint32_t window_id);
-extern int gui_wm_client_snap_right(const char*path,uint32_t window_id);
+extern int gui_wm_client_minimize(const char*path,uint32_t window_id,uint64_t birth);
+extern int gui_wm_client_toggle_maximize(const char*path,uint32_t window_id,uint64_t birth);
+extern int gui_wm_client_snap_left(const char*path,uint32_t window_id,uint64_t birth);
+extern int gui_wm_client_snap_right(const char*path,uint32_t window_id,uint64_t birth);
 extern int gui_wm_client_restore_or_minimize(
-	const char*path,uint32_t window_id,bool*minimized
+	const char*path,uint32_t window_id,uint64_t birth,bool*minimized
 );
 extern int gui_wm_client_show_desktop(const char*path);
 extern int gui_wm_client_enter_kiosk(const char*path,uint32_t window_id);
@@ -53,12 +54,12 @@ extern int gui_wm_client_kiosk_status(
 	const char*path,gui_wm_kiosk_status*status
 );
 extern int gui_wm_client_ime_show(const char*path,uint32_t window_id);
-extern int gui_wm_client_ime_hide(const char*path);
+extern int gui_wm_client_ime_hide(const char*path,uint32_t window_id);
 /* The user calls the on-screen keyboard up, which shows it even with a keyboard plugged in, or puts it down. */
 extern int gui_wm_client_ime_request(const char*path,bool shown);
 extern int gui_wm_client_inject_key(const char*path,uint32_t keycode,bool pressed);
 /* A key for one window, whatever has the focus: the shell's Back for the app in front. */
-extern int gui_wm_client_send_key(const char*path,uint32_t window_id,uint32_t keycode,bool pressed);
+extern int gui_wm_client_send_key(const char*path,uint32_t window_id,uint64_t birth,uint32_t keycode,bool pressed);
 extern int gui_wm_client_choose_layout(
 	const char*path,uint32_t mode,uint32_t source_id,uint32_t target_id
 );
@@ -82,6 +83,7 @@ extern int gui_wm_client_handheld_lifecycle_ack(
 );
 typedef struct gui_wm_ime_status{
 	uint32_t window_id;
+	uint64_t birth;
 	/* The on-screen keyboard should show. */
 	bool visible;
 	/* The touchscreen was used last, so a desktop shows the keyboard too. */
@@ -130,7 +132,7 @@ extern int gui_wm_client_set_workarea(
 /* The insets the manager keeps windows clear of: the shell's bars, or its defaults. */
 extern int gui_wm_client_workarea(const char*path,uint32_t*top,uint32_t*bottom);
 extern int gui_wm_client_snapshot(
-	const char*path,uint32_t window_id,uint32_t width,uint32_t height,
+	const char*path,uint32_t window_id,uint64_t birth,uint32_t width,uint32_t height,
 	void*pixels,size_t capacity,struct wm_snapshot_info*result
 );
 /* The whole output as shown, in BGRA8888 rows of result->stride bytes; free *pixels when done. */

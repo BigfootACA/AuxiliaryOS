@@ -10,9 +10,9 @@
 /*
  * The window manager of display N, on IPCBUS at WM_BUS_PREFIX "N":
  *
- *   List {system?}             [{id, desktop, flags, pid, x, y, width,
- *                              height, z, frame, title, application}, ...]
- *                              system includes transient windows (root only)
+ *   Scene                      read-only output, task and focus snapshot for the bound shell
+ *   AuthorizeShell {tgid, process}   pin a child of the session supervisor
+ *   AttachShell {surface:{id,birth}} bind its GUI bus and surface
  *   Activate, Close, Minimize, ToggleMaximize, SnapLeft, SnapRight {id}
  *   HandheldLifecycle {id, method, channel, contract, generation}
  *                              {accepted, method, channel, contract, generation}
@@ -20,7 +20,7 @@
 	*   HandheldLifecycleAck {id, method, channel, contract, generation}
  *   SetTransient {id, parent, modal}
  *   RestoreOrMinimize {id}     {minimized}
- *   ShowDesktop, ImeHide
+ *   ShowDesktop, ImeHide {id?}
  *   ShowModal, HideModal {id}   root-owned system dialog, above the lock
  *   ImeShow {id}
  *   ImeStatus                  {id, visible}
@@ -30,12 +30,12 @@
  *   Activity                   {timestamp, launcherRequests}
  *   EnterKiosk, ExitKiosk     administrator-only policy changes
  *   KioskStatus               {active, id}
- *   Snapshot {id, width, height}
+ *   Snapshot {id, birth, width, height}
  *                              {width, height, stride, frame, pixels}, the
  *                              window scaled to width x height
  *   Screenshot                 the same for the whole output as shown
  *   Icon {name, size}          {width, height, stride, pixels}
- *   Changed                    a channel: {changes}, WM_CHANGE_* bits
+ *   Changed                    a channel: {epoch, rev, changes}
  *   ChooseLayout {schema,mode,source,target}
  *
  * pixels is a read-only SHM value: BGRA8888 for snapshots, ARGB8888 for
@@ -43,6 +43,7 @@
  */
 #define WM_BUS_PREFIX "/desktop/wm/"
 #define WM_BUS_PATH WM_BUS_PREFIX "0"
+#define WM_SCENE_LIMIT (32U*1024U)
 /* Desktop chrome sizes at SHELL_PREFS_DPI_DEFAULT, scaled to the process ui dpi. */
 #define WM_TITLEBAR_HEIGHT_BASE 34U
 #define WM_TITLEBAR_HEIGHT shell_prefs_px(WM_TITLEBAR_HEIGHT_BASE)
@@ -70,7 +71,9 @@
 /* Someone asked for the saved preferences to be read again. */
 #define WM_CHANGE_PREFS    UINT32_C(0x00000008)
 #define WM_CHANGE_KIOSK    UINT32_C(0x00000010)
-#define WM_CHANGE_ALL      UINT32_C(0x0000001f)
+#define WM_CHANGE_SCENE    UINT32_C(0x00000020)
+#define WM_CHANGE_ALL      UINT32_C(0x0000003f)
+#define WM_SCENE_TASK_MAX 64U
 
 #define WM_LAYOUT_MODE_SPLIT 1U
 #define WM_LAYOUT_MODE_FLOAT 2U
@@ -96,10 +99,12 @@ struct wm_window_info{
 	uint32_t desktop_id;
 	uint32_t flags;
 	int32_t owner_pid;
+	uint64_t birth;
 	int64_t x;
 	int64_t y;
 	uint32_t width;
 	uint32_t height;
+	uint64_t revision;
 	uint64_t frame;
 	char title[WINDOW_TITLE_MAX];
 	/* Stable desktop-entry identity; empty for legacy or non-application windows. */

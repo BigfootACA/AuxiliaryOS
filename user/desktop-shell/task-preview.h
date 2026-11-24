@@ -12,7 +12,7 @@ typedef struct desktop_shell_task_preview desktop_shell_task_preview;
 typedef struct desktop_shell_task_preview_cache desktop_shell_task_preview_cache;
 
 typedef int (*desktop_shell_task_preview_fetch)(
-	void*opaque,uint32_t id,uint32_t width,uint32_t height,
+	void*opaque,uint32_t id,uint64_t birth,uint32_t width,uint32_t height,
 	void*pixels,size_t capacity,struct wm_snapshot_info*result
 );
 
@@ -25,6 +25,7 @@ struct desktop_shell_task_preview{
 	uint32_t height;
 	uint32_t stride;
 	uint64_t frame;
+	uint64_t birth,revision;
 	bool seen;
 };
 

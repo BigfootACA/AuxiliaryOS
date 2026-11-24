@@ -43,7 +43,7 @@ def compare(reference, rendered, tolerance=4):
 def capture(guest, name, scene, backend):
     previous = getattr(guest, "wait_details", {})
     observed = {"scene": scene, "backend": backend, "still_log": "",
-                "still_pid": None, "window": None, "ppm_bytes": 0,
+                "still_pid": None, "ppm_bytes": 0,
                 "diff_bbox": None, "content_bbox": None}
     guest.wait_details = observed
     try:
@@ -69,21 +69,10 @@ def capture_published(guest, name, scene, backend, observed):
             break
         guest.command('kill -0 "$still_pid"')
         time.sleep(0.1)
-    for _ in Wait(f"compositor publishes still PID {pids[0]}").poll(guest.wait_diagnostics):
-        try:
-            windows = guest.call("/desktop/wm/0", "List")
-        except RuntimeError as error:
-            if "TryAgain" not in str(error):
-                raise
-            continue
-        window = next((item for item in windows if item.get("pid") == pids[0]), None)
-        observed["window"] = window
-        if window and window.get("flags", 0) & 1 and int(window.get("frame", 0)) > 0:
-            break
-        time.sleep(0.05)
     image = Image.open(guest.screenshot(name + ".ppm")).convert("RGB")
     for _ in Wait(f"still {name} scene becomes nonblack and image settles").poll(guest.wait_diagnostics):
         guest.check_running()
+        guest.command('kill -0 "$still_pid"')
         time.sleep(0.3)
         second = Image.open(guest.screenshot(name + "-held.ppm")).convert("RGB")
         observed["ppm_bytes"] = (guest.output / (name + "-held.ppm")).stat().st_size

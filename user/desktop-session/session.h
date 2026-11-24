@@ -90,6 +90,7 @@ struct desktop_session_process_ops{
 	int(*signal_group)(void*opaque,pid_t leader,int signal_number);
 	/* Whether a started service serves yet; NULL takes every one as ready once started. */
 	bool(*ready)(void*opaque,enum desktop_session_service_id id);
+	int(*authorize_shell)(void*opaque,const char*path,pid_t shell);
 };
 
 struct desktop_session_clock_ops{
@@ -110,6 +111,8 @@ struct desktop_session_service{
 	/* where the display's window manager serves on the bus */
 	char wm_path[DESKTOP_SESSION_WM_PATH_MAX];
 	pid_t pid;
+	pid_t authorized_wm;
+	uint64_t authorize_after;
 	uint64_t spawned_at;
 	uint64_t restart_window_start;
 	uint64_t next_restart;

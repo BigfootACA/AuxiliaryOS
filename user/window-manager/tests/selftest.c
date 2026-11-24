@@ -2824,7 +2824,30 @@ static void test_handheld_pause_production_recovery(void){
 	(void)unlink(path);
 }
 
-int main(void){
+extern int wm_test_scene_ipc(unsigned output);
+extern int wm_test_scene_shell(unsigned output);
+
+static void test_scene_owner(void){
+	gui_window_manager_window surface={.owner_uid=991,.owner_tgid=25,.owner_bus=7,.birth=13};
+	ipcbus_message caller={.uid=991,.tgid=25,.bus=7};
+	check(wm_owner_matches(&caller,&surface),"the live surface accepts its kernel owner");
+	caller.bus++;
+	check(!wm_owner_matches(&caller,&surface),"a replacement bus does not inherit authority");
+	caller.bus--;
+	caller.tgid++;
+	check(!wm_owner_matches(&caller,&surface),"an app with the same uid cannot act for another process");
+	caller.tgid--;
+	caller.uid++;
+	check(!wm_owner_matches(&caller,&surface),"changing effective uid forfeits authority");
+	caller.uid--;
+	surface.birth=0;
+	check(!wm_owner_matches(&caller,&surface),"a client without a live surface cannot authorize an action");
+}
+
+int main(int argc,char**argv){
+	if(argc==2&&!strcmp(argv[1],"--scene-ipc"))return wm_test_scene_ipc(0);
+	if(argc==3&&!strcmp(argv[1],"--scene-shell"))return wm_test_scene_shell((unsigned)strtoul(argv[2],NULL,10));
+	test_scene_owner();
 	test_frame_capacity();
 	test_activity_tracking();
 	test_activity_property();

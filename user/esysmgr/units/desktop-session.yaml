@@ -21,6 +21,7 @@ restart:
   delay: 5
   limit: 0
 service:
+  bus-activate: [/desktop/wm]
   mode: foreground
   environs:
     AUX_ACCESSIBILITY_LOG: /run/desktop-session-assistive.log

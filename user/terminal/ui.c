@@ -614,7 +614,7 @@ static void terminal_ui_back(terminal_ui*ui){
 		terminal_app_search_close(&ui->app);
 		return;
 	}
-	if(ui->phone&&ui->wm_socket[0])(void)gui_wm_client_minimize(ui->wm_socket,aux_lv_window_id(ui->window));
+	if(ui->phone&&ui->wm_socket[0])(void)gui_wm_client_minimize(ui->wm_socket,aux_lv_window_id(ui->window),0);
 }
 
 /*
@@ -748,7 +748,7 @@ static void terminal_ui_sync_ime(terminal_ui*ui){
 	/* With no window manager named there is nobody to show it. */
 	if(requested==ui->ime_visible||!ui->wm_socket[0])return;
 	if(requested)(void)gui_wm_client_ime_show(ui->wm_socket,aux_lv_window_id(ui->window));
-	else (void)gui_wm_client_ime_hide(ui->wm_socket);
+	else (void)gui_wm_client_ime_hide(ui->wm_socket,aux_lv_window_id(ui->window));
 	ui->ime_visible=requested;
 }
 
@@ -884,8 +884,10 @@ int terminal_ui_start(terminal_ui*ui){
 	ui->started=true;
 	if(!ui->app.client->activity&&aux_lv_window_present_full(ui->window)<0)return -1;
 	/* The manager shows the window with its frame; without one, it shows itself. */
-	if((!ui->wm_socket[0]||gui_wm_client_show(ui->wm_socket,aux_lv_window_id(ui->window))<0)&&
-		gui_window_client_set_visible(ui->app.client,true,1)<0)return -1;
+	if(!ui->wm_socket[0]||gui_wm_client_show(ui->wm_socket,aux_lv_window_id(ui->window))<0){
+		if(ui->wm_socket[0]&&errno!=ENOENT)return -1;
+		if(gui_window_client_set_visible(ui->app.client,true,1)<0)return -1;
+	}
 	aux_lv_window_set_refresh(ui->window,true);
 	ui->ticked=terminal_now_ms();
 	return 0;
@@ -934,7 +936,7 @@ int terminal_ui_step(terminal_ui*ui,int timeout_ms){
 	}
 	if(!draw){
 		ui->again=false;
-		if(ui->ime_visible)(void)gui_wm_client_ime_hide(ui->wm_socket);
+		if(ui->ime_visible)(void)gui_wm_client_ime_hide(ui->wm_socket,aux_lv_window_id(ui->window));
 		ui->ime_visible=false;
 		ui->ticked=terminal_now_ms();
 		return app->running?1:0;
@@ -987,7 +989,7 @@ int terminal_ui_run(terminal_ui*ui){
 
 int terminal_ui_close(terminal_ui*ui){
 	int saved=0;
-	if(ui->ime_visible)(void)gui_wm_client_ime_hide(ui->wm_socket);
+	if(ui->ime_visible)(void)gui_wm_client_ime_hide(ui->wm_socket,aux_lv_window_id(ui->window));
 	ui->ime_visible=false;
 	if(terminal_app_destroy(&ui->app)<0)saved=errno;
 	if(ui->window)aux_lv_window_destroy(ui->window);

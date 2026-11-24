@@ -66,6 +66,7 @@ static bool test_logging;
 static unsigned test_revision;
 static bool test_refresh_pending;
 static bool test_refresh_registered;
+static uint64_t test_frame;
 
 static void test_render(void);
 static void test_notify_error(const char*operation,int error);
@@ -83,27 +84,12 @@ static void test_notify_path(const char*event,const char*path){
 }
 
 static void test_render(void){
-	struct wm_window_info *windows;
-	size_t capacity=32;
-	size_t count=0,limit;
-	unsigned long long frame=0;
-	bool found=false;
 	if(!test_logging)return;
 	test_revision++;
 	test_refresh_pending=true;
 	if(confmgr.screen)lv_obj_invalidate(confmgr.screen);
-	windows=malloc(capacity*sizeof(*windows));
-	if(windows&&gui_wm_client_list(confmgr.socket_path,windows,
-		capacity,&count)==0){
-		limit=count<capacity?count:capacity;
-		for(size_t i=0;i<limit;i++)if(windows[i].id==confmgr.window_id){
-			frame=(unsigned long long)windows[i].frame;found=true;break;
-		}
-	}
-	if(!windows)test_notify("window snapshot allocation failed");
-	free(windows);
-	if(found)fprintf(stderr,"confmgr-test: render revision=%u frame=%llu\n",
-		test_revision,frame);
+	if(test_frame)fprintf(stderr,"confmgr-test: render revision=%u frame=%llu\n",
+		test_revision,(unsigned long long)test_frame);
 	else fprintf(stderr,"confmgr-test: render revision=%u frame=unavailable\n",
 		test_revision);
 	fflush(stderr);
@@ -120,6 +106,7 @@ static void test_refresh_ready(lv_event_t*event){
 void confmgr_presented(uint64_t frame,void*opaque){
 	(void)opaque;
 	if(!test_logging)return;
+	test_frame=frame;
 	fprintf(stderr,"confmgr-test: presented revision=%u frame=%llu\n",
 		test_revision,(unsigned long long)frame);
 	fflush(stderr);
@@ -229,7 +216,7 @@ static void sync_ime(void){
 	bool requested=confmgr.focused&&confmgr.window_id!=WINDOW_UAPI_ID_AUTO&&text;
 	if(requested==confmgr.ime_visible)return;
 	if(requested)(void)gui_wm_client_ime_show(confmgr.socket_path,confmgr.window_id);
-	else (void)gui_wm_client_ime_hide(confmgr.socket_path);
+	else (void)gui_wm_client_ime_hide(confmgr.socket_path,confmgr.window_id);
 	confmgr.ime_visible=requested;
 }
 
@@ -1142,6 +1129,7 @@ int confmgr_ui_init(unsigned output){
 	memset(&confmgr,0,sizeof(confmgr));
 	test_logging=getenv("CONFMGR_TEST_LOG")!=NULL;
 	test_revision=0;
+	test_frame=0;
 	test_refresh_pending=false;
 	test_refresh_registered=false;
 	confmgr.window_id=WINDOW_UAPI_ID_AUTO;
@@ -1159,7 +1147,7 @@ int confmgr_ui_init(unsigned output){
 void confmgr_ui_destroy(void){
 	chooser_cancel();
 	file_close();
-	if(confmgr.ime_visible)(void)gui_wm_client_ime_hide(confmgr.socket_path);
+	if(confmgr.ime_visible)(void)gui_wm_client_ime_hide(confmgr.socket_path,confmgr.window_id);
 	confmgr.ime_visible=false;
 	if(confmgr.dialog)aux_m3_dialog_close(confmgr.dialog);
 	confmgr.dialog=NULL;

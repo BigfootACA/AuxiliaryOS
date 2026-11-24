@@ -1,0 +1,122 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"wm-private.h"
+#include<errno.h>
+#include<poll.h>
+#include<string.h>
+#include<sys/pidfd.h>
+#include<unistd.h>
+
+bool wm_owner_matches(const ipcbus_message*message,const gui_window_manager_window*window){
+	return message&&window&&window->birth&&message->bus&&message->tgid>0&&
+		window->owner_uid==message->uid&&
+		window->owner_tgid==message->tgid&&window->owner_bus==message->bus;
+}
+
+static bool wm_pidfd_alive(int fd){
+	struct pollfd watched={.fd=fd,.events=POLLIN};
+	return fd>=0&&poll(&watched,1,0)==0&&pidfd_send_signal(fd,0,NULL,0)==0;
+}
+
+void wm_trust_init(wm_state*state){
+	state->trust.supervisor_fd=state->trust.shell_fd=-1;
+	state->trust.supervisor_tgid=getppid();
+	if(geteuid()==0&&state->trust.supervisor_tgid>1)
+		state->trust.supervisor_fd=pidfd_open(state->trust.supervisor_tgid,0);
+}
+
+static void wm_trust_clear_shell(wm_state*state){
+	wm_trust*trust=&state->trust;
+	if(trust->shell_bus&&state->scene_property>=0)
+		(void)ipcbus_property_set_reader(state->scene_property,0,-1,0);
+	if(trust->shell_fd>=0)close(trust->shell_fd);
+	trust->shell_fd=-1;
+	trust->shell_tgid=0;
+	trust->shell_bus=trust->shell_birth=0;
+	trust->shell_id=0;
+}
+
+void wm_trust_fini(wm_state*state){
+	wm_trust_clear_shell(state);
+	if(state->trust.supervisor_fd>=0)close(state->trust.supervisor_fd);
+	state->trust.supervisor_fd=-1;
+}
+
+static bool wm_trust_supervisor(const wm_trust*trust,const ipcbus_message*message){
+	return message->uid==0&&message->bus&&message->tgid==trust->supervisor_tgid&&
+		(!trust->supervisor_bus||message->bus==trust->supervisor_bus)&&wm_pidfd_alive(trust->supervisor_fd);
+}
+
+int32_t wm_on_authorize_shell(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	wm_state*state=userdata;
+	wm_trust*trust=&state->trust;
+	int64_t tgid;
+	int fd;
+	(void)bus,(void)call;
+	if(!wm_trust_supervisor(trust,message))return -EPERM;
+	if(ipcbus_view_type(message->value)!=IPCBUS_TYPE_MAP||ipcbus_view_count(message->value)!=2||
+		!ipcbus_view_int(ipcbus_view_get(message->value,"tgid"),&tgid)||tgid<=1||tgid>INT32_MAX)
+		return -EINVAL;
+	if((fd=ipcbus_view_fd(ipcbus_view_get(message->value,"process")))<0)return -EINVAL;
+	if(!wm_pidfd_alive(fd))return -(errno?:ESTALE);
+	if(trust->shell_tgid==tgid&&wm_pidfd_alive(trust->shell_fd))return 0;
+	fd=ipcbus_view_take_fd(ipcbus_view_get(message->value,"process"));
+	if(fd<0)return -EINVAL;
+	wm_trust_clear_shell(state);
+	trust->supervisor_bus=message->bus;
+	trust->shell_tgid=(pid_t)tgid;
+	trust->shell_fd=fd;
+	return 0;
+}
+
+int32_t wm_on_attach_shell(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	wm_state*state=userdata;
+	wm_trust*trust=&state->trust;
+	gui_window_manager_window window;
+	ipcbus_view ref=ipcbus_view_get(message->value,"surface");
+	int64_t id,birth;
+	(void)bus,(void)call;
+	if(message->uid||!message->bus||message->tgid!=trust->shell_tgid||
+		(trust->shell_bus&&message->bus!=trust->shell_bus)||
+		!wm_pidfd_alive(trust->shell_fd)||!wm_pidfd_alive(trust->supervisor_fd))return -EPERM;
+	if(ipcbus_view_type(message->value)!=IPCBUS_TYPE_MAP||ipcbus_view_count(message->value)!=1||
+		ipcbus_view_type(ref)!=IPCBUS_TYPE_MAP||ipcbus_view_count(ref)!=2||
+		!ipcbus_view_int(ipcbus_view_get(ref,"id"),&id)||id<=0||id>UINT32_MAX||
+		!ipcbus_view_int(ipcbus_view_get(ref,"birth"),&birth)||birth<=0)return -EINVAL;
+	if(gui_window_client_manager_window(&state->manager,WINDOW_QUERY_BY_ID,0,(uint32_t)id,0,&window)<0)return -errno;
+	if(!wm_owner_matches(message,&window)||strcmp(window.title,"Desktop Shell"))return -EPERM;
+	if(window.birth!=(uint64_t)birth||(trust->shell_id&&(trust->shell_id!=id||trust->shell_birth!=window.birth)))return -ESTALE;
+	if(ipcbus_property_set_reader(state->scene_property,message->bus,trust->shell_fd,trust->shell_tgid)<0)
+		return -errno;
+	trust->shell_gid=message->gid;
+	trust->shell_bus=message->bus;
+	trust->shell_id=window.id;
+	trust->shell_birth=window.birth;
+	return 0;
+}
+
+void wm_trust_check_shell(wm_state*state){
+	wm_trust*trust=&state->trust;
+	ipcbus_message shell={.gid=trust->shell_gid,.tgid=trust->shell_tgid,.bus=trust->shell_bus};
+	if(trust->shell_id&&!wm_trust_shell(state,&shell)&&errno!=EAGAIN&&errno!=EBUSY)wm_trust_clear_shell(state);
+}
+
+bool wm_trust_shell(wm_state*state,const ipcbus_message*message){
+	wm_trust*trust=&state->trust;
+	gui_window_manager_window window;
+	if(!trust->shell_id||message->uid||message->gid!=trust->shell_gid||
+		message->tgid!=trust->shell_tgid||message->bus!=trust->shell_bus||
+		!wm_pidfd_alive(trust->shell_fd)||!wm_pidfd_alive(trust->supervisor_fd)){errno=EPERM;return false;}
+	return gui_window_client_manager_window(&state->manager,WINDOW_QUERY_BY_ID,0,trust->shell_id,0,&window)==0&&
+		wm_owner_matches(message,&window)&&window.birth==trust->shell_birth;
+}
+
+int wm_owned_window(wm_state*state,const ipcbus_message*message,uint32_t id,gui_window_manager_window*window){
+	if(!message->bus||message->tgid<=0){errno=EPERM;return -1;}
+	if(gui_window_client_manager_window(&state->manager,WINDOW_QUERY_BY_ID,0,id,0,window)<0){
+		if(message->uid&&errno==ENOENT)errno=EPERM;
+		return -1;
+	}
+	if(!wm_owner_matches(message,window)){errno=EPERM;return -1;}
+	return 0;
+}

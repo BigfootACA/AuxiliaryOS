@@ -110,6 +110,7 @@ enum desktop_shell_production_accessibility_command_kind{
 struct desktop_shell_production_accessibility_command{
 	desktop_shell_production_accessibility_command_kind kind;
 	uint64_t value;
+	uint64_t birth;
 };
 
 struct desktop_shell_production_accessibility_node{

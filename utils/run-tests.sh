@@ -155,6 +155,7 @@ VALID_GROUPS="$VALID_GROUPS gesture"
 VALID_GROUPS="$VALID_GROUPS gesture2"
 VALID_GROUPS="$VALID_GROUPS fd-flags"
 VALID_GROUPS="$VALID_GROUPS qcom-dsi"
+VALID_GROUPS="$VALID_GROUPS splitwin"
 
 validate_group_registry(){
 	local name base group found
@@ -326,6 +327,7 @@ group_runs_case(){
 		gui-xml)group_runs_case gui;;
 		uas-*)group_runs_case uas;;
 		qcom-scm-dload-default-smp1|qcom-scm-dload-off-smp1)group_runs_case qcom-scm-dload;;
+		splitwin-scene-smp1|splitwin-scene-smp4)group_runs_case splitwin;;
 		*)return 1;;
 	esac
 }
@@ -2250,6 +2252,23 @@ run_case "window-caps" 1 yes \
 expect_in "window-caps" "$LOGDIR/window-caps.log" \
 	'Window lifecycle self test done: [1-9][0-9]* passed, 0 failed' \
 	'repeated Caps calls retain borrowed form-factor strings without memory growth'
+
+for splitwin_smp in 1 4;do
+	splitwin_case="splitwin-scene-smp$splitwin_smp"
+	if group_runs_case "$splitwin_case";then
+		TESTS=$((TESTS+1))
+		if QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" QEMU_CPU="$QEMU_CPU" \
+			python3 "$TOPDIR/utils/test-splitwin-scene.py" --build "$BUILD_DIR" \
+			--output "$LOGDIR/$splitwin_case" --smp "$splitwin_smp" \
+			>"$LOGDIR/$splitwin_case.log" 2>&1;then
+			say "  ok   $splitwin_case: live Scene and App ownership"
+		else
+			echo "FAIL $splitwin_case: live Scene and App ownership"
+			tail -30 "$LOGDIR/$splitwin_case.log"
+			FAILURES=$((FAILURES+1))
+		fi
+	fi
+done
 
 run_case "boot-config" 1 yes \
 	"loglevel=6 rdinit=/bin/boot-config-selftest poweroff_after_test"

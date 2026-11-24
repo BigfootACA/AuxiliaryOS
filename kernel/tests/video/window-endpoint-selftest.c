@@ -82,7 +82,7 @@ static void window_endpoint_read_gate_fn(window_device*windowdev,void*private){
 static int window_endpoint_close_worker(void*private){
 	window_endpoint_close_task*task=private;
 	complete_all(&task->started);
-	window_client_close(task->client);
+	window_client_close_held(task->client);
 	complete_all(&task->done);
 	return 0;
 }
@@ -429,9 +429,9 @@ void test_window_endpoint_property(void){
 		app_b_id=app_b_bus?((ipcbus_conn*)app_b_bus)->id:0;
 		window_endpoint_check(app_a_id&&app_b_id&&app_a_id!=app_b_id,
 			"application buses have different identities");
-		window_endpoint_check(!window_client_create(outputs[0].window,app_a_id,11,11,0,0,AUX_ROLE_NONE,&owner_a),
+		window_endpoint_check(!window_client_create(outputs[0].window,app_a_id,11,11,0,0,AUX_ROLE_NONE,NULL,&owner_a),
 			"create the first app window owner");
-		window_endpoint_check(!window_client_create(outputs[1].window,app_b_id,22,22,0,0,AUX_ROLE_NONE,&owner_b),
+		window_endpoint_check(!window_client_create(outputs[1].window,app_b_id,22,22,0,0,AUX_ROLE_NONE,NULL,&owner_b),
 			"create the second app window owner");
 		window_endpoint_real_syscall_test(outputs[0].path);
 		window_endpoint_check(output_reply&&
@@ -689,8 +689,8 @@ void test_window_endpoint_property(void){
 				);
 	}
 	out:
-	if(owner_a)window_client_close(owner_a);
-	if(owner_b)window_client_close(owner_b);
+	if(owner_a)window_client_close_held(owner_a);
+	if(owner_b)window_client_close_held(owner_b);
 	ipcbus_kconn_destroy(app_a_bus);
 	ipcbus_kconn_destroy(app_b_bus);
 	for(size_t index=0;index<ARRAY_SIZE(endpoint_outputs);index++)

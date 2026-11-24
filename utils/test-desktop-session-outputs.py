@@ -33,6 +33,16 @@ def owner_pid(guest, path, name=None):
                  if entry["kind"] == 2 and (name is None or entry["name"] == name)), None)
 
 
+def workarea(guest, output):
+    result = guest.command(f"busctl --json get /desktop/wm/{output} Workarea")
+    return next(json.loads(line)["value"] for line in result.splitlines() if line.startswith('{"version":'))
+
+
+def shell_pids(guest):
+    result = guest.command("pidof desktop-shell")
+    return next(set(line.split()) for line in result.splitlines() if re.fullmatch(r"[0-9]+(?: [0-9]+)*", line))
+
+
 def wait_for(observe, ready, description):
     wait = Wait(description)
     while True:
@@ -65,8 +75,8 @@ def main():
         shared = {path: owner_pid(guest, path) for path in
                   ("/desktop/images", "/desktop/notifications")}
         assert all(shared.values()), shared
-        first_windows = guest.call(f"/desktop/wm/{primary}", "List", {"system": True})
-        assert first_windows, "the first desktop has no windows"
+        first_area = workarea(guest, primary)
+        first_shells = shell_pids(guest)
         guest.command("desktop-session-selftest")
         assert "desktop-session selftest: all checks passed" in guest.history
         guest.command("cp /bin/desktopd /tmp/desktopd-real && chmod 755 /tmp/desktopd-real")
@@ -97,11 +107,9 @@ def main():
         assert session_pid(guest) == supervisor, "the supervisor restarted"
         assert owner_pid(guest, f"/desktop/wm/{primary}", "Screenshot") == primary_wm, "the primary WM restarted"
         assert {path: owner_pid(guest, path) for path in shared} == shared, "shared children restarted"
-        assert {item["pid"] for item in first_windows} <= {
-            item["pid"] for item in guest.call(f"/desktop/wm/{primary}", "List", {"system": True})
-        }, "the first output's clients restarted"
-        wait_for(lambda: guest.call(f"/desktop/wm/{late}", "List", {"system": True}), bool,
-                 f"late output {late} desktop windows appear")
+        assert first_shells <= shell_pids(guest), "the first output's shell restarted"
+        assert workarea(guest, primary) == first_area, "primary workarea changed during hotplug"
+        assert workarea(guest, late), f"late output {late} has no workarea"
         guest.command("rm /bin/desktopd && ln -s /kifs/bin/desktopd /bin/desktopd")
         for index in (primary, late):
             guest.command(f"screenshot -w /desktop/wm/{index} /tmp/output-{index}.png")

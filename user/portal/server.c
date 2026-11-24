@@ -483,7 +483,7 @@ int portal_step(portal*s,int timeout){
 		if(s->raise){
 			s->raise=false;
 			if(s->ops)(void)gui_window_client_restack(aux_lv_window_client(s->window),WINDOW_RESTACK_RAISE,0);
-			else (void)gui_wm_client_activate(NULL,aux_lv_window_id(s->window));
+			else (void)gui_wm_client_activate(NULL,aux_lv_window_id(s->window),0);
 		}
 		(void)aux_lv_window_present(s->window);
 	}

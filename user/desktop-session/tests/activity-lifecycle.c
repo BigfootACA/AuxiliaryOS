@@ -13,6 +13,7 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/pidfd.h>
 #include<sys/wait.h>
 #include<unistd.h>
 
@@ -158,6 +159,45 @@ static bool manager_ready(void){
 	return false;
 }
 
+static int attach_shell(gui_window_client*shell){
+	gui_window_create_options options={
+		.flags=WINDOW_CREATE_NO_INPUT|WINDOW_CREATE_NO_KEYBOARD_FOCUS,
+		.id=WINDOW_UAPI_ID_AUTO,.desktop_id=WINDOW_UAPI_DESKTOP_ACTIVE,
+		.width=16,.height=16,.format=WINDOW_FORMAT_BGRA8888,.opacity=255,
+	};
+	gui_window_info info;
+	ipcbus_writer args;
+	ipcbus_result reply={.timeout_ms=1000};
+	pid_t self=getpid();
+	int bus=gui_bus(),process,r;
+	if(bus<0||(process=pidfd_open(self,0))<0)return -1;
+	ipcbus_writer_init(&args,NULL,0);
+	ipcbus_write_map_begin(&args);
+	arg_int(&args,"tgid",self);
+	ipcbus_write_key(&args,"process");
+	ipcbus_write_fd(&args,process);
+	ipcbus_write_map_end(&args);
+	r=ipcbus_call_method_writer(bus,MANAGER,"AuthorizeShell",&args,&reply);
+	if(r<0)r=-errno;
+	else{
+		r=reply.status;
+		ipcbus_result_release(bus,&reply);
+	}
+	ipcbus_writer_fini(&args);
+	close(process);
+	if(r<0){errno=-r;return -1;}
+	if(gui_window_client_open(shell,0)<0||gui_window_client_create(shell,&options,NULL)<0||
+		gui_window_client_set_title(shell,"Desktop Shell")<0||
+		gui_window_client_get_info(shell,&info)<0)return -1;
+	return gui_wm_client_attach_shell(MANAGER,info.id,info.birth);
+}
+
+static int close_window(gui_window_client*client){
+	gui_window_info info;
+	if(gui_window_client_get_info(client,&info)<0)return -1;
+	return gui_wm_client_close(MANAGER,info.id,info.birth);
+}
+
 static int create_activity(const gui_window_client*client,int64_t*id){
 	ipcbus_writer args;
 	args_begin(&args,client);
@@ -169,17 +209,23 @@ static int create_activity(const gui_window_client*client,int64_t*id){
 	return call("Create",&args,id,NULL);
 }
 
-static void test_buffer(void){
+static __attribute__((noinline)) void test_buffer(void){
 	gui_window_client client;
+	gui_window_create_options options={
+		.flags=WINDOW_CREATE_ACTIVITY,
+		.id=WINDOW_UAPI_ID_AUTO,.desktop_id=WINDOW_UAPI_DESKTOP_ACTIVE,
+		.width=420,.height=280,.format=WINDOW_FORMAT_BGRA8888,.opacity=255,
+	};
 	ipcbus_shm_ref first={.fd=-1},second={.fd=-1},unexpected={.fd=-1};
 	ipcbus_writer args;
 	char path[64];
-	int64_t id;
+	uint32_t id;
+	int64_t recreated;
 	int other,r;
 	void*pixels=NULL;
 	gui_window_client_init(&client);
 	if(!check(gui_window_client_open(&client,0)==0,"open window client"))return;
-	if(!check(create_activity(&client,&id)==0,"create hidden activity"))goto out;
+	if(!check(gui_window_client_create(&client,&options,&id)==0,"create hidden activity"))goto out;
 	snprintf(path,sizeof(path),OUTPUT "/clients/%u",client.id);
 	check(read_state(gui_bus(),path)==WINDOW_ACTIVITY_CREATED,"created before it can draw");
 	other=ipcbus_create();
@@ -219,7 +265,7 @@ static void test_buffer(void){
 	if(check(action(&client,"Buffer",&first)==0&&ipcbus_shm_map(&first,true,&pixels)==0,
 		"acquire the foreground buffer"))memset(pixels,0x5a,first.size);
 	check(action(&client,"Damage",NULL)==0&&action(&client,"Present",NULL)==0,"foreground submits frames");
-	check(gui_wm_client_minimize(MANAGER,(uint32_t)id)==0&&wait_state(path,WINDOW_ACTIVITY_STOPPED),
+	check(gui_wm_client_minimize(MANAGER,(uint32_t)id,0)==0&&wait_state(path,WINDOW_ACTIVITY_STOPPED),
 		"minimize stops the activity");
 	check(action(&client,"Buffer",&unexpected)==-EAGAIN,"stopped cannot acquire a buffer");
 	if(unexpected.fd>=0)close(unexpected.fd);
@@ -229,7 +275,7 @@ static void test_buffer(void){
 	arg_int(&args,"argb",0xff);
 	check(call("Blit2dFill",&args,NULL,NULL)==-EAGAIN&&action(&client,"Submit",NULL)==-EAGAIN,
 		"stopped rejects window GPU work");
-	check(gui_wm_client_activate(MANAGER,(uint32_t)id)==0&&wait_state(path,WINDOW_ACTIVITY_RESUMED),
+	check(gui_wm_client_activate(MANAGER,(uint32_t)id,0)==0&&wait_state(path,WINDOW_ACTIVITY_RESUMED),
 		"restore resumes the activity");
 	if(check(action(&client,"Buffer",&second)==0,"restore acquires a buffer")){
 		void*new_pixels;
@@ -239,9 +285,9 @@ static void test_buffer(void){
 			ipcbus_shm_unmap(&second,new_pixels);
 		}
 	}
-	check(gui_wm_client_close(MANAGER,(uint32_t)id)==0&&wait_state(path,WINDOW_ACTIVITY_DESTROYED),
+	check(close_window(&client)==0&&wait_state(path,WINDOW_ACTIVITY_DESTROYED),
 		"close publishes destroyed");
-	r=create_activity(&client,&id);
+	r=create_activity(&client,&recreated);
 	if(r==0)printf("red observation: Create reused a destroyed client and Activity is %d\n",read_state(gui_bus(),path));
 	check(r==-ESTALE&&read_state(gui_bus(),path)==WINDOW_ACTIVITY_DESTROYED,
 		"destroyed identity cannot return to created");
@@ -249,7 +295,7 @@ static void test_buffer(void){
 		gui_window_client fresh;
 		char fresh_path[64];
 		gui_window_client_init(&fresh);
-		if(check(gui_window_client_open(&fresh,0)==0&&fresh.id!=client.id&&create_activity(&fresh,&id)==0,
+		if(check(gui_window_client_open(&fresh,0)==0&&fresh.id!=client.id&&create_activity(&fresh,&recreated)==0,
 			"a fresh client can create its own activity")){
 			snprintf(fresh_path,sizeof(fresh_path),OUTPUT "/clients/%u",fresh.id);
 			check(read_state(gui_bus(),fresh_path)==WINDOW_ACTIVITY_CREATED&&
@@ -307,7 +353,7 @@ static bool settle(aux_lv_window*window,enum window_activity_state state){
 	return false;
 }
 
-static void test_lvgl(void){
+static __attribute__((noinline)) void test_lvgl(void){
 	static const enum window_activity_state expected[]={
 		WINDOW_ACTIVITY_CREATED,WINDOW_ACTIVITY_STARTED,WINDOW_ACTIVITY_RESUMED,
 		WINDOW_ACTIVITY_PAUSED,WINDOW_ACTIVITY_STOPPED,WINDOW_ACTIVITY_STARTED,
@@ -386,14 +432,14 @@ static void test_lvgl(void){
 	for(unsigned i=0;i<4;i++)if(aux_lv_window_poll(window,40)<0)break;
 	check(!client->mapping&&client->buffer.fd<0&&activity.frames==frames&&activity.ticks==ticks,
 		"stopped LVGL releases its mapping and runs no visual timers or frames");
-	if(!check(gui_wm_client_close(MANAGER,cover_id)==0&&settle(window,WINDOW_ACTIVITY_RESUMED),
+	if(!check(close_window(&cover)==0&&settle(window,WINDOW_ACTIVITY_RESUMED),
 		"uncovered activity starts and resumes"))goto out;
 	resumed_again_clock=read_frame_generation(gui_bus(),activity_path);
 	named_check(resumed_again_clock>0&&resumed_again_clock!=paused_clock,
 		"resuming rotates the frame clock generation again");
 	check(client->mapping&&client->buffer.fd>=0&&activity.frames>frames&&activity.ticks>ticks,
 		"restart maps new storage and resumes visual work");
-	check(gui_wm_client_close(MANAGER,id)==0&&settle(window,WINDOW_ACTIVITY_DESTROYED),
+	check(close_window(client)==0&&settle(window,WINDOW_ACTIVITY_DESTROYED),
 		"close reaches the LVGL observer");
 	check(activity.count==sizeof(expected)/sizeof(expected[0])&&!memcmp(activity.states,expected,sizeof(expected)),
 		"UI loop receives created, started, resumed, paused, stopped and destroyed in order");
@@ -1079,7 +1125,7 @@ out:
 	gui_window_client_close(&client);
 }
 
-static void test_manager_controls(void){
+static __attribute__((noinline)) void test_manager_controls(void){
 	static gui_window_client manager;
 	gui_window_client client;
 	gui_window_manager_status status;
@@ -1114,7 +1160,7 @@ out:
 static bool find_terminal(pid_t pid,struct wm_window_info*window){
 	struct wm_window_info windows[8];
 	size_t count=0;
-	if(gui_wm_client_list(MANAGER,windows,sizeof(windows)/sizeof(windows[0]),&count)<0)return false;
+	if(gui_wm_client_scene_tasks(MANAGER,windows,sizeof(windows)/sizeof(windows[0]),&count)<0)return false;
 	for(size_t i=0;i<count&&i<sizeof(windows)/sizeof(windows[0]);i++)
 		if(windows[i].owner_pid==pid){*window=windows[i];return true;}
 	return false;
@@ -1149,30 +1195,24 @@ static void test_terminal(void){
 	if(!check(pid>0,"start a terminal with ongoing PTY output"))return;
 	if(!check(wait_terminal_frame(pid,&window,0),"terminal renders while visible"))goto out;
 	id=window.id;
-	if(!check(gui_wm_client_minimize(MANAGER,id)==0&&wait_terminal_hidden(pid,&window),
+	if(!check(gui_wm_client_minimize(MANAGER,id,window.birth)==0&&wait_terminal_hidden(pid,&window),
 		"terminal becomes hidden"))goto out;
 	stopped_frame=window.frame;
 	usleep(250000);
 	check(find_terminal(pid,&window)&&window.frame==stopped_frame,
 		"hidden terminal submits no frames while its PTY produces output");
-	check(gui_wm_client_activate(MANAGER,id)==0&&wait_terminal_frame(pid,&window,stopped_frame),
+	check(gui_wm_client_activate(MANAGER,id,window.birth)==0&&wait_terminal_frame(pid,&window,stopped_frame),
 		"terminal renders again after restore");
 out:
 	kill(pid,SIGTERM);
 	while(waitpid(pid,NULL,0)<0&&errno==EINTR){}
 }
 
-int main(int argc,char**argv){
+static int run_tests(void){
 	pid_t manager;
-	gui_window_caps caps;
-	setvbuf(stdout,NULL,_IONBF,0);
-	if(argc==2&&!strcmp(argv[1],"emit")){
-		for(unsigned i=0;i<600;i++){
-			printf("terminal update %u\n",i);
-			usleep(50000);
-		}
-		return 0;
-	}
+	gui_window_caps caps={0};
+	gui_window_client shell;
+	gui_window_client_init(&shell);
 	for(unsigned i=0;i<300&&gui_window_output_caps(0,&caps)<0;i++)usleep(10000);
 	manager=fork();
 	if(!manager){
@@ -1181,16 +1221,36 @@ int main(int argc,char**argv){
 		_exit(127);
 	}
 	if(check(manager>0,"start desktopd window manager")){
-		if(check(manager_ready(),"window manager ready")){
+		if(check(manager_ready(),"window manager ready")&&
+			check(attach_shell(&shell)==0,"attach the trusted shell fixture")){
 			test_buffer();
 			test_lvgl();
 			test_passive_cover(&caps);
 			test_terminal();
 		}
+		gui_window_client_close(&shell);
 		kill(manager,SIGTERM);
 		while(waitpid(manager,NULL,0)<0&&errno==EINTR){}
 		test_manager_controls();
 	}
 	printf("activity lifecycle: %u checks, %u failures\n",checks,failures);
 	return failures?1:0;
+}
+
+int main(int argc,char**argv){
+	pid_t worker,waited;
+	int status;
+	setvbuf(stdout,NULL,_IONBF,0);
+	if(argc==2&&!strcmp(argv[1],"emit")){
+		for(unsigned i=0;i<600;i++){
+			printf("terminal update %u\n",i);
+			usleep(50000);
+		}
+		return 0;
+	}
+	/* The rdinit process is PID 1. WM needs a live supervisor above PID 1. */
+	if((worker=fork())<0){perror("activity lifecycle: fork");return 1;}
+	if(!worker)_exit(run_tests());
+	do waited=waitpid(worker,&status,0);while(waited<0&&errno==EINTR);
+	return waited==worker&&WIFEXITED(status)?WEXITSTATUS(status):1;
 }

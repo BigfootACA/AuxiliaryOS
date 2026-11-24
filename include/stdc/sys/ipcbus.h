@@ -286,6 +286,8 @@ struct ipcbus_reg_args{
  * it over, clear this flag and close it.
  */
 #define IPCBUS_PROP_PERSISTENT 0x4U
+/* A read-only, nonpersistent property with one process-and-bus reader. */
+#define IPCBUS_PROP_SCOPED 0x8U
 
 // ipcbus_property: make one, with its first value
 struct ipcbus_property_args{
@@ -498,6 +500,13 @@ struct ipcbus_prop_many_args{
 #define IPCBUS_CTL_PATH_RESERVE 8
 #define IPCBUS_CTL_PATH_BIND 9
 #define IPCBUS_CTL_PATH_RELEASE 10
+#define IPCBUS_CTL_PROPERTY_READER 13
+
+struct ipcbus_property_reader_args{
+	uint64_t bus;
+	int32_t pidfd;
+	int32_t tgid;
+};
 
 struct ipcbus_path_reserve_args{
 	uint64_t path;

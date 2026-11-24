@@ -42,13 +42,8 @@ class Guest(desktop.Desktop):
         assert state["listening"] == (method == "TcpStart"), state
         return state
 
-    def windows(self, system=True):
-        for _ in Wait("window manager List succeeds").poll(self.wait_diagnostics):
-            try:
-                return self.call("/desktop/wm/0", "List", {"system": system})
-            except RuntimeError as error:
-                if "TryAgain" not in str(error):
-                    raise
+    def scene(self):
+        return self.get("/desktop/wm/0", "Scene")
 
     def until(self, predicate, what):
         value = None
@@ -59,11 +54,11 @@ class Guest(desktop.Desktop):
             self.command("true")
 
     def modal(self):
-        return next((w for w in self.windows() if w["title"] == "System request" and w["flags"] & 1), None)
+        return next((request for request in self.call("/system/portal", "List") if request["active"]), None)
 
     def capture_modal(self, output, name):
         modal = self.modal()
-        if not modal or modal["frame"] < 2:
+        if not modal:
             return False
         path = output / f"{name}.ppm"
         self.control("screendump", {"filename": str(path)})
@@ -185,26 +180,20 @@ class Host:
 
 def geometry(guest, output):
     guest.command("calculator >/var/portal-calculator 2>&1 &")
-    calculator = guest.until(lambda: next((w for w in guest.windows(False) if w["title"] == "Calculator"), None),
+    calculator = guest.until(lambda: next((w["ref"] for w in guest.scene()["tasks"]
+                                           if w["title"] == "Calculator" and w["visible"]), None),
                              "calculator missing")
-    guest.call("/desktop/wm/0", "Activate", {"id": calculator["id"]})
     for mode in ("desktop", "mobile"):
         guest.call("/system/config", "Set", {"path": "/desktop/shell/mode", "value": mode})
         modal = guest.question(mode)
-        assert (modal["x"], modal["y"], modal["width"], modal["height"]) == (0, 0, 1024, 768), modal
-        assert not any(w["title"] == "System request" for w in guest.windows(False))
-        guest.call("/desktop/wm/0", "Activate", {"id": calculator["id"]})
-        modal = guest.until(lambda: (w if (w := guest.modal()) and w["flags"] & 2 else None), "modal lost focus")
+        assert not any(w["title"] == "System request" for w in guest.scene()["tasks"])
+        assert guest.scene()["active"] != calculator, "modal did not receive keyboard focus"
+        active_desktop = guest.scene()["desktop"]
         guest.call("/system/config", "Set", {
             "path": "/desktop/shell/mode", "value": "mobile" if mode == "desktop" else "desktop"
         })
-        guest.until(lambda: (w if (w := guest.modal()) and
-                             (w["x"], w["y"], w["width"], w["height"]) ==
-                             (0, 0, 1024, 768) else None), "modal geometry changed with shell layout")
+        guest.until(lambda: guest.capture_modal(output, f"{mode}-transition"), "modal disappeared during shell layout change")
         guest.call("/system/config", "Set", {"path": "/desktop/shell/mode", "value": mode})
-        guest.until(lambda: (w if (w := guest.modal()) and
-                             (w["x"], w["y"], w["width"], w["height"]) ==
-                             (0, 0, 1024, 768) else None), "modal geometry failed to recenter")
         guest.press("ctrl", True)
         guest.press("alt", True)
         guest.press("right")
@@ -212,13 +201,13 @@ def geometry(guest, output):
         guest.press("ctrl", False)
         guest.click(75, 15)
         assert guest.modal()["id"] == modal["id"]
-        assert guest.modal()["desktop"] == modal["desktop"]
+        assert guest.scene()["desktop"] == active_desktop
         guest.until(lambda: guest.capture_modal(output, mode), "modal was not drawn on the output")
         guest.press("esc")
         guest.until(lambda: not guest.modal(), "Escape did not answer modal")
         guest.until(lambda: '"reason":"choice"' in guest.command("cat /var/portal-answer"),
                     "Escape did not return a user choice")
-        guest.until(lambda: any(w["id"] == calculator["id"] and w["flags"] & 2 for w in guest.windows()),
+        guest.until(lambda: guest.scene()["active"] == calculator,
                     "closing modal did not restore focus")
     print("PASS real WM: fullscreen, task list, focus, desktop shortcut, keyboard and panels", flush=True)
 
@@ -309,18 +298,17 @@ def locked(guest, output):
     guest.call("/system/config", "Set", {"path": "/desktop/shell/idle_lock_sec", "value": 1})
     guest.call("/system/config", "Set", {"path": "/desktop/shell/lock_enabled", "value": True})
     guest.question("lock transition")
-    guest.until(lambda: any(w["title"] == "Lock Screen" and w["flags"] & 1 for w in guest.windows()),
+    guest.until(lambda: guest.scene()["locked"],
                 "lock screen missing")
-    assert guest.modal()["flags"] & 2
+    assert guest.modal()
     guest.press("esc")
     guest.until(lambda: not guest.modal(), "modal did not close over lock")
-    guest.until(lambda: any(w["title"] == "Lock Screen" and w["flags"] & 3 == 3 for w in guest.windows()),
-                "modal did not return keyboard to lock")
+    guest.until(lambda: guest.scene()["locked"] and not guest.scene()["tasks"], "modal did not return to the locked scene")
     guest.question("already locked")
     guest.until(lambda: guest.capture_modal(output, "locked"), "modal was not drawn over the lock screen")
     guest.press("esc")
     guest.until(lambda: not guest.modal(), "locked request stayed open")
-    assert any(w["title"] == "Lock Screen" and w["flags"] & 3 == 3 for w in guest.windows())
+    assert guest.scene()["locked"] and guest.scene()["active"] is None
     print("PASS lock: modal above lock, closing preserves lock and restores keyboard", flush=True)
 
 

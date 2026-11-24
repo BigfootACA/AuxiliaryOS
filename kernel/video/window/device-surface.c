@@ -339,6 +339,23 @@ static bool window_role_call_authorized(window_request*request,uint32_t role){
 	return allowed;
 }
 
+static bool window_app_under_manager(window_client*client){
+	window_device*device=client->device;
+	uintn_t irq=spinlock_lock_irqsave(&device->clients_lock);
+	bool managed=client->owner_uid&&device->manager;
+	spinlock_unlock_irqrestore(&device->clients_lock,irq);
+	return managed;
+}
+
+static uint64_t window_next_birth(void){
+	static spinlock lock=spinlock_initiator;
+	static uint64_t last;
+	uintn_t irq=spinlock_lock_irqsave(&lock);
+	uint64_t birth=last<INT64_MAX?++last:0;
+	spinlock_unlock_irqrestore(&lock,irq);
+	return birth;
+}
+
 int window_method_create(window_request*request){
 	window_client*client=request->client;
 	uint32_t width,height,format_value,desktop_id=WINDOW_UAPI_DESKTOP_ACTIVE,id=WINDOW_UAPI_ID_AUTO;
@@ -379,6 +396,7 @@ int window_method_create(window_request*request){
 	if(client->win)RET(EBUSY);
 	if(client->activity_property)RET(ESTALE);
 	if((r=window_client_ui_enable(client,monitor_ui))!=0)return r;
+	if(!(client->birth=window_next_birth()))RET(EOVERFLOW);
 	if((r=window_find_desktop(client->device,desktop_id,&desktop))!=0)return r;
 	config=(window_config){
 		.id=id==WINDOW_UAPI_ID_AUTO?WINDOW_ID_AUTO:id,
@@ -387,7 +405,7 @@ int window_method_create(window_request*request){
 		.border_width=border,.format=format,
 		.border_color=window_color_from_argb(border_argb),
 		.opacity=(uint8_t)opacity,
-		.visible=visible,
+		.visible=visible&&!window_app_under_manager(client),
 		.input_ignore=no_input,
 		.keyboard_focus_ignore=no_keyboard_focus,
 	};
@@ -417,6 +435,7 @@ int window_method_create(window_request*request){
 		return r;
 	}
 	window_reply_uint(request,"id",info.config.id);
+	window_reply_uint(request,"birth",client->birth);
 	window_client_queue_configure(client,window_request_cookie(request),0);
 	window_device_manager_notify(client,WINDOW_EVENT_MANAGER_ADDED);
 	if(client->device->seat)(void)window_seat_refresh(client->device->seat);
@@ -448,6 +467,7 @@ int window_method_info(window_request*request){
 	int r;
 	if((r=window_client_fill_info(client,&info,&desktop_id))!=0)return r;
 	window_reply_uint(request,"id",info.config.id);
+	window_reply_uint(request,"birth",client->birth);
 	window_reply_uint(request,"desktop",desktop_id);
 	window_reply_int(request,"x",info.config.x);
 	window_reply_int(request,"y",info.config.y);
@@ -597,6 +617,7 @@ int window_method_set_visible(window_request*request){
 	int r;
 	if((r=window_arg_require(window_arg_bool(request,"visible",&visible))))return r;
 	if(!client->win)RET(ENODEV);
+	if(visible&&window_app_under_manager(client))RET(EBUSY);
 	if((r=window_set_visible(client->win,visible))!=0)return r;
 	if(!visible)window_client_ui_cancel(client);
 	/* Without a manager, visibility also grants the active lifecycle state. */
@@ -626,6 +647,7 @@ int window_method_restack(window_request*request){
 	int r;
 	if((r=window_arg_require(window_arg_bool(request,"raise",&raise))))return r;
 	if(!client->win)RET(ENODEV);
+	if(raise&&window_app_under_manager(client))RET(EBUSY);
 	if((r=raise?window_raise(client->win):window_lower(client->win))!=0)return r;
 	if((r=window_client_queue_configure(client,window_request_cookie(request),0))!=0)return r;
 	window_surface_changed(client);

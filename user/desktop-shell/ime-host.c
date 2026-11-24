@@ -53,7 +53,7 @@ static void shell_ime_control_event(lv_event_t*event){
 		if(ime->textarea)lv_textarea_set_text(ime->textarea,"");
 	}else if(lv_event_get_code(event)==LV_EVENT_CANCEL){
 		(void)gui_wm_client_ime_request(ime->wm_path,false);
-		(void)gui_wm_client_ime_hide(ime->wm_path);
+		(void)gui_wm_client_ime_hide(ime->wm_path,0);
 	}
 }
 
@@ -175,13 +175,13 @@ void shell_ime_set_geometry(
 	shell_ime_layout(ime);
 }
 
-void shell_ime_show(shell_ime*ime,uint32_t target_window){
+void shell_ime_show(shell_ime*ime,uint32_t target_window,uint64_t birth){
 	if(!ime||!ime->window)return;
 	if(ime->visible&&ime->target_window==target_window)return;
 	ime->visible=true;
 	ime->target_window=target_window;
 	if(target_window)
-		(void)gui_wm_client_activate(ime->wm_path,target_window);
+		(void)gui_wm_client_activate(ime->wm_path,target_window,birth);
 	(void)gui_window_client_set_visible(aux_lv_window_client(ime->window),true,12);
 	(void)gui_window_client_restack(
 		aux_lv_window_client(ime->window),WINDOW_RESTACK_RAISE,13

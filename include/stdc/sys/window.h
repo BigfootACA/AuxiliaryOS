@@ -10,6 +10,7 @@
 
 #include<linux/types.h>
 #include<stdbool.h>
+#include<stdint.h>
 
 #define WINDOW_ABI_VERSION 3U
 #define WINDOW_EVENT_HAS_SOURCE_IDENTITY 1
@@ -32,6 +33,7 @@ typedef struct window_gesture_exclusion{
 	uint64_t width;
 	uint64_t height;
 }window_gesture_exclusion;
+#define WINDOW_SESSION_APP_UID 989U
 
 #define WINDOW_UAPI_ID_AUTO         UINT32_C(0xffffffff)
 #define WINDOW_UAPI_DESKTOP_ACTIVE  UINT32_C(0xffffffff)

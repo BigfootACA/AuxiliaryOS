@@ -17,6 +17,7 @@
 #include<unistd.h>
 #include<sys/prctl.h>
 #include<sys/wait.h>
+#include<sys/pidfd.h>
 
 #define DESKTOP_SESSION_ERROR "org.auxiliaryos.session.Error."
 
@@ -172,6 +173,33 @@ static int desktop_session_main_bus=-1;
 static bool desktop_session_images_up;
 static bool desktop_session_outputs_pending;
 
+static int desktop_session_authorize_shell(void*opaque,const char*path,pid_t child){
+	ipcbus_result result={.timeout_ms=150};
+	ipcbus_writer writer;
+	int fd,r,saved;
+	(void)opaque;
+	if(desktop_session_main_bus<0){errno=ENOTCONN;return -1;}
+	if((fd=pidfd_open(child,0))<0)return -1;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"tgid");
+	ipcbus_write_int(&writer,child);
+	ipcbus_write_key(&writer,"process");
+	ipcbus_write_fd(&writer,fd);
+	ipcbus_write_map_end(&writer);
+	r=ipcbus_call_method_writer(desktop_session_main_bus,path,"AuthorizeShell",&writer,&result);
+	saved=errno;
+	if(!r){
+		saved=-result.status;
+		r=saved?-1:0;
+		ipcbus_result_release(desktop_session_main_bus,&result);
+	}
+	ipcbus_writer_fini(&writer);
+	close(fd);
+	errno=saved;
+	return r;
+}
+
 static void desktop_session_outputs_watch(int bus,int watch,const ipcbus_message*message,void*userdata){
 	(void)bus,(void)watch,(void)userdata;
 	if(message->type==IPCBUS_MSG_UP||message->type==IPCBUS_MSG_EVENT||
@@ -212,6 +240,7 @@ static const desktop_session_process_ops desktop_session_posix_process={
 	.wait=desktop_session_posix_wait,
 	.signal_group=desktop_session_posix_signal_group,
 	.ready=desktop_session_posix_ready,
+	.authorize_shell=desktop_session_authorize_shell,
 };
 
 static const desktop_session_clock_ops desktop_session_posix_clock={

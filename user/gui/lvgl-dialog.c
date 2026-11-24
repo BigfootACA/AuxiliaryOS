@@ -370,7 +370,7 @@ aux_lv_dialog*aux_lv_dialog_show(
 	aux_lv_window_set_refresh(dialog->window,true);
 	if(aux_lv_window_present_full(dialog->window)<0)goto fail;
 	if(gui_window_client_poll_fd(parent_client)>=0&&
-		gui_wm_client_activate(wm_path,aux_lv_window_id(dialog->window))<0)goto fail;
+		gui_wm_client_activate(wm_path,aux_lv_window_id(dialog->window),0)<0)goto fail;
 	aux_lv_window_become_default(dialog->window);
 	return dialog;
 fail:

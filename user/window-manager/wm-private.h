@@ -10,6 +10,7 @@
 #include<gui/shell-prefs.h>
 #include<gui/window-configuration.h>
 #include<gui/wm-protocol.h>
+#include<ipcbus.h>
 #include<lvgl.h>
 #include<stdbool.h>
 #include<stddef.h>
@@ -141,7 +142,19 @@ struct wm_kiosk_restore_window{
 typedef struct wm_show_request{
 	ipcbus_call*call;
 	uint32_t id;
+	uint64_t birth,bus;
+	uid_t uid;
+	pid_t tgid;
 }wm_show_request;
+
+typedef struct wm_scene wm_scene;
+typedef struct wm_trust{
+	int supervisor_fd,shell_fd;
+	pid_t supervisor_tgid,shell_tgid;
+	gid_t shell_gid;
+	uint32_t shell_id;
+	uint64_t supervisor_bus,shell_bus,shell_birth;
+}wm_trust;
 
 typedef enum wm_frame_snap{
 	WM_FRAME_SNAP_NONE,
@@ -206,7 +219,9 @@ typedef struct wm_edge_back{
 struct wm_frame{
 	int32_t owner_pid;
 	uint32_t client_id;
+	uint64_t client_birth;
 	uint32_t frame_id;
+	uint64_t frame_birth;
 	aux_lv_window*window;
 	lv_obj_t*title_bar;
 	lv_obj_t*title_cap;
@@ -305,6 +320,7 @@ struct wm_state{
 	bool mobile_layout;
 	bool ime_visible;
 	uint32_t ime_target;
+	uint64_t ime_target_birth;
 	/* The touchscreen was last used, not a keyboard or a mouse: text fields want the on-screen keyboard. */
 	bool touch_typing;
 	/* Plugged-in typing keyboards: while there is one a text field does not bring up the on-screen keyboard. */
@@ -313,7 +329,7 @@ struct wm_state{
 	bool ime_requested;
 	/* The window whose field asked for the keyboard last, kept once the field lets go. */
 	uint32_t ime_last_target;
-	uint64_t ime_target_birth;
+	uint64_t ime_last_birth;
 	/* The on-screen keyboard's window, kept over the applications while it shows. */
 	uint32_t ime_window_id;
 	uint64_t ime_window_birth;
@@ -335,6 +351,7 @@ struct wm_state{
 	size_t kiosk_hidden_count;
 	size_t kiosk_hidden_capacity;
 	struct wm_kiosk_restore_window kiosk_restore;
+	uint32_t lock_id,lock_return_id;
 	uint32_t modal_id,modal_return_id;
 	wm_border_drag border_drag;
 	wm_edge_back edge_back;
@@ -365,6 +382,12 @@ struct wm_state{
 	int bus;
 	int changed_channel;
 	int handheld_lifecycle_channel;
+	void*bus_methods;
+	wm_trust trust;
+	wm_scene*scene;
+	int scene_property;
+	uint64_t scene_epoch,scene_rev;
+	bool scene_dirty;
 	/* Output events seen while waiting for a commit or claim handoff. */
 	int output_event_subscription;
 	uint32_t output_events;
@@ -587,6 +610,17 @@ extern int wm_manager_set_visible(wm_state*state,uint32_t id,bool visible);
 extern void wm_note_bottom_edge(wm_state*state,int64_t global_y);
 /* The shell's own surfaces and overlays, which the manager neither frames nor moves. */
 extern bool wm_is_shell_chrome(const gui_window_manager_window*window);
+extern bool wm_scene_task_window(const wm_state*state,const gui_window_manager_window*window);
+extern int wm_scene_open(wm_state*state);
+extern int wm_scene_publish(wm_state*state);
+extern void wm_trust_init(wm_state*state);
+extern void wm_trust_fini(wm_state*state);
+extern void wm_trust_check_shell(wm_state*state);
+extern bool wm_owner_matches(const ipcbus_message*message,const gui_window_manager_window*window);
+extern bool wm_trust_shell(wm_state*state,const ipcbus_message*message);
+extern int wm_owned_window(wm_state*state,const ipcbus_message*message,uint32_t id,gui_window_manager_window*window);
+extern int32_t wm_on_authorize_shell(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata);
+extern int32_t wm_on_attach_shell(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata);
 /* Presses and releases code for window id, which takes the keyboard focus to get it. */
 extern int wm_tap_key(wm_state*state,uint32_t id,uint32_t code);
 extern int wm_handle_global_key(wm_state*state,const struct window_event*event);

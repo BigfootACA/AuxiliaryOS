@@ -1,8 +1,16 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include<errno.h>
 #include<string.h>
+#include<kernel/task/task-api.h>
 #include"device-private.h"
 #include<kernel/video/window-present.h>
+
+static bool window_display_owned(window_client*client,uint64_t bus){
+	task*caller=task_current();
+	return client->bus==bus&&window_client_owner_alive(client)&&
+		(!client->owner_task||(caller&&caller->tgid==client->owner_tgid&&
+			caller->euid==client->owner_uid&&caller->egid==client->owner_gid));
+}
 
 bool window_display_manager(device*dev,uint64_t bus){
 	uint64_t epoch;
@@ -14,7 +22,7 @@ bool window_display_manager_token(device*dev,uint64_t bus,uint64_t*epoch){
 	if(!output)return false;
 	uintn_t flags=spinlock_lock_irqsave(&output->clients_lock);
 	window_client*manager=output->manager;
-	bool allowed=manager&&manager->bus==bus&&manager->manager&&manager->listed&&
+	bool allowed=manager&&window_display_owned(manager,bus)&&manager->manager&&manager->listed&&
 		!manager->closing&&!manager->closed;
 	if(epoch)*epoch=allowed?output->manager_epoch:0;
 	spinlock_unlock_irqrestore(&output->clients_lock,flags);
@@ -30,7 +38,8 @@ int window_display_bo(device*dev,uint64_t bus,const char*path,uint32_t id,uint32
 	if(!strcmp(output->path,path))client=window_client_find(output,id,bus);
 	if(client){
 		mutex_lock_uninterruptible(&client->control_lock);
-		r=window_gfx2d_bo_ref(client,bo,result);
+		r=EPERM;
+		if(window_display_owned(client,bus))r=window_gfx2d_bo_ref(client,bo,result);
 		mutex_unlock(&client->control_lock);
 		window_client_put(client);
 	}
@@ -48,8 +57,9 @@ int window_display_fence(device*dev,uint64_t bus,const char*path,uint32_t id,uin
 	if(!strcmp(output->path,path))client=window_client_find(output,id,bus);
 	if(client){
 		mutex_lock_uninterruptible(&client->control_lock);
-		queue=window_gfx2d_queue_ref(client);
-		r=queue?gfx2d_queue_fence(queue,sequence,result):ENODEV;
+		queue=window_display_owned(client,bus)?window_gfx2d_queue_ref(client):NULL;
+		if(!window_display_owned(client,bus))r=EPERM;
+		else r=queue?gfx2d_queue_fence(queue,sequence,result):ENODEV;
 #ifdef CONFIG_FULL_SELFTEST
 		if(queue)window_gfx2d_queue_fence_test_hook(client,queue);
 #endif

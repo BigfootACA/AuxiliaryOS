@@ -1341,6 +1341,30 @@ int ipcbus_property_set_flags(int prop,uint32_t flags){
 	return ipcbus_sys_ctl(prop,IPCBUS_CTL_PROPERTY_FLAGS,&flags)<0?-1:0;
 }
 
+int ipcbus_property_set_reader(int prop,uint64_t bus,int pidfd,pid_t tgid){
+	struct ipcbus_property_reader_args args={.bus=bus,.pidfd=pidfd,.tgid=tgid};
+	return ipcbus_sys_ctl(prop,IPCBUS_CTL_PROPERTY_READER,&args)<0?-1:0;
+}
+
+int ipcbus_read_property_into(int bus,const char*path,const char*name,void*data,size_t capacity,ipcbus_view*value){
+	ipcbus_lib*lib=find_bus(bus);
+	struct ipcbus_prop_args args={
+		.path=(uintptr_t)path,.name=(uintptr_t)name,.data=(uintptr_t)data,
+	};
+	if(!lib)return -1;
+	if(!data||!value||capacity>UINT32_MAX){errno=EINVAL;return -1;}
+	*value=(ipcbus_view){0};
+	args.len=(uint32_t)capacity;
+	if(ipcbus_sys_property_get(bus,&args)<0)return -1;
+	if(args.off!=IPCBUS_OFF_NONE){
+		queue_release(lib,args.handle);
+		errno=EMSGSIZE;
+		return -1;
+	}
+	*value=ipcbus_view_root(data,args.value_len,NULL);
+	return 0;
+}
+
 int ipcbus_read_property(int bus,const char*path,const char*name,ipcbus_result*result){
 	ipcbus_lib*lib=find_bus(bus);
 	struct ipcbus_prop_args a={

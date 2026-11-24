@@ -166,7 +166,7 @@ static void settings_sync_ime(void){
 	if(requested)(void)gui_wm_client_ime_show(
 		settings_main.socket_path,settings_main.window_id
 	);
-	else (void)gui_wm_client_ime_hide(settings_main.socket_path);
+	else (void)gui_wm_client_ime_hide(settings_main.socket_path,settings_main.window_id);
 	settings_main.ime_visible=requested;
 }
 
@@ -2034,7 +2034,7 @@ void settings_ui_destroy(void){
 	settings_bt_clear();settings_bluetooth_close(&settings_main.bluetooth);
 	explicit_bzero(settings_main.bt_drafts,sizeof(settings_main.bt_drafts));
 	if(settings_main.ime_visible){
-		(void)gui_wm_client_ime_hide(settings_main.socket_path);
+		(void)gui_wm_client_ime_hide(settings_main.socket_path,settings_main.window_id);
 		settings_main.ime_visible=false;
 	}
 	if(settings_main.clock_timer)lv_timer_delete(settings_main.clock_timer);

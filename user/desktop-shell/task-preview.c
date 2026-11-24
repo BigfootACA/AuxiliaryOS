@@ -138,15 +138,15 @@ desktop_shell_task_preview*desktop_shell_task_preview_cache_get(
 	)<0)return NULL;
 	entry=desktop_shell_task_preview_find(cache,window->id);
 	if(entry)entry->seen=true;
-	if(entry&&entry->pixels&&entry->frame==window->frame&&
+	if(entry&&entry->pixels&&entry->birth==window->birth&&entry->revision==window->revision&&
 		entry->width==width&&entry->height==height)return entry;
 	size=(size_t)width*height*4U;
 	if(!(pixels=malloc(size)))return NULL;
 	memset(&captured,0,sizeof(captured));
-	if(fetch(opaque,window->id,width,height,pixels,size,&captured)<0){
+	if(fetch(opaque,window->id,window->birth,width,height,pixels,size,&captured)<0){
 		saved=errno;
 		free(pixels);
-		if(saved==EBUSY&&entry&&entry->pixels){
+		if(saved==EBUSY&&entry&&entry->pixels&&entry->birth==window->birth){
 			errno=saved;
 			return entry;
 		}
@@ -178,6 +178,8 @@ desktop_shell_task_preview*desktop_shell_task_preview_cache_get(
 	entry->height=height;
 	entry->stride=captured.stride;
 	entry->frame=captured.frame;
+	entry->birth=window->birth;
+	entry->revision=window->revision;
 	entry->seen=true;
 	return entry;
 }

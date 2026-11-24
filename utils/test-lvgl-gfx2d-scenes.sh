@@ -76,10 +76,6 @@ desktop(){
 	done
 	if [ "$desktop_ready" != 1 ];then fail;fi
 }
-key(){
-	run busctl call /desktop/wm/0 InjectKey "{\"code\":$1,\"pressed\":true}"
-	run busctl call /desktop/wm/0 InjectKey "{\"code\":$1,\"pressed\":false}"
-}
 scene(){
 	name=$1
 	shift
@@ -88,18 +84,11 @@ scene(){
 	present "$out/$mode-$name.log"
 	run sleep 2
 	run kill -0 "$app_pid"
-	run busctl call /desktop/wm/0 List > "$out/$mode-$name-windows.json"
 	run screenshot "$out/$mode-$name.png"
-	if [ "$name" != touch ];then
-		key 15
-		key 28
-		run sleep 1
-		run screenshot "$out/$mode-$name-key.png"
-	fi
 	kill -TERM "$app_pid" || fail
 	wait "$app_pid" || true
 	app_pid=
-	evidence "$out/$mode-$name.log" "$out/$mode-$name-windows.json"
+	evidence "$out/$mode-$name.log"
 }
 benchmark(){
 	run busctl call /kernel/window/0 Gfx2dInfo '{"profile":true}' > "$out/$mode-benchmark-start-profile.json"
@@ -112,7 +101,6 @@ benchmark(){
 		fi
 		app_pid=$!
 		present "$out/$mode-benchmark-$bench.log"
-		run busctl call /desktop/wm/0 List > "$out/$mode-benchmark-$bench-windows.json"
 		run screenshot "$out/$mode-benchmark-$bench.png"
 		if [ "$still" = 1 ];then
 			kill -TERM "$app_pid" || fail
@@ -123,7 +111,7 @@ benchmark(){
 		app_pid=
 		run busctl call /kernel/window/0 Gfx2dInfo '{"profile":true}' > "$out/$mode-benchmark-$bench-profile.json"
 		evidence "$out/$mode-benchmark-$bench.log" "$out/$mode-benchmark-$bench.json" \
-			"$out/$mode-benchmark-$bench-windows.json" "$out/$mode-benchmark-$bench-profile.json"
+			"$out/$mode-benchmark-$bench-profile.json"
 	done
 }
 
@@ -167,7 +155,6 @@ for mode in $modes;do
 			run sleep 60
 			run kill -0 "$app_pid"
 			run cat /proc/uptime > "$out/animation-$sample-uptime.txt"
-			run busctl call /desktop/wm/0 List > "$out/animation-$sample-windows.json"
 			run screenshot "$out/animation-$sample.png"
 		done
 		wait "$app_pid" || fail

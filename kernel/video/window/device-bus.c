@@ -213,24 +213,21 @@ static int window_method_open(window_request*request){
 		if(current)pid=task_get_pid(current),tgid=current->tgid;
 	}
 	if(pid<=0||tgid<=0)return EACCES;
+	ipcbus_kcall_creds(request->call,&uid,&gid);
 	if((r=window_client_create(
 		request->device,ipcbus_kcall_bus(request->call),pid,tgid,uid,gid,
-		ipcbus_kcall_role(request->call),&client
+		ipcbus_kcall_role(request->call),request->call,&client
 	))!=0)return r;
-	if((r=window_client_watch(client,request->call))!=0){
-		window_client_close(client);
-		return r;
-	}
 	window_reply_uint(request,"client",client->id);
+	window_client_put(client);
 	return 0;
 }
 
 static int window_method_close(window_request*request){
 	window_client*client=request->client;
-	/* The dispatcher's hold is the last one let go before the client waits for it. */
+	/* Claim close before releasing the dispatcher's hold. */
 	request->client=NULL;
-	window_client_put(client);
-	window_client_close(client);
+	window_client_close_held(client);
 	return 0;
 }
 
@@ -323,10 +320,12 @@ static int window_bus_call(ipcbus_kcall*call,void*priv){
 		if((r=window_arg_require(window_arg_u32(&request,"client",&id)))!=0)return -r;
 		/* Only the bus that opened a client names it; to any other it is not there. */
 		if(!(request.client=window_client_find(request.device,id,ipcbus_kcall_bus(call))))return -ENOENT;
+		if(!window_client_called_by(request.client,call)){r=EPERM;goto out;}
 		if(!(method->flags&WINDOW_METHOD_NO_LOCK)){
 			if((r=mutex_lock(&request.client->control_lock))!=0)goto out;
 			locked=true;
 		}
+		if(!window_client_called_by(request.client,call)||request.client->closing){r=EPERM;goto release;}
 	}
 	r=method->fn(&request);
 	/* An answer goes with a failure too: what the caller needs to try again. */
@@ -337,6 +336,7 @@ static int window_bus_call(ipcbus_kcall*call,void*priv){
 			sent=ipcbus_kcall_reply_files(call,data,length,request.files,request.file_count);
 		if(!r)r=sent;
 	}
+release:
 	if(locked)mutex_unlock(&request.client->control_lock);
 out:
 	if(request.replying)ipcbus_writer_fini(&request.reply);

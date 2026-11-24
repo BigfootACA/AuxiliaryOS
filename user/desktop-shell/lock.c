@@ -4,6 +4,7 @@
 #include<gui/i18n.h>
 #include<gui/lvgl-fonts.h>
 #include<gui/lvgl-material.h>
+#include<gui/wm-client.h>
 #include<errno.h>
 #include<lvgl.h>
 #include<stdio.h>
@@ -266,6 +267,7 @@ int shell_lock_open(
 		.dpi=lock->dpi,
 		.title="Lock Screen",
 		.role=WINDOW_ROLE_SHELL,
+		.start_hidden=true,
 	};
 	lock->window=aux_lv_window_create(&options);
 	if(!lock->window)return -1;
@@ -286,34 +288,27 @@ void shell_lock_close(shell_lock*lock){
 	memset(lock,0,sizeof(*lock));
 }
 
-void shell_lock_show(shell_lock*lock){
-	if(!lock||!lock->window)return;
-	lock->active=true;
+int shell_lock_show(shell_lock*lock){
+	char path[GUI_WINDOW_PATH_MAX];
+	if(!lock||!lock->window){errno=EINVAL;return -1;}
 	lock->pin_mode=false;
 	lock->pin_buf[0]=0;
 	shell_lock_set_hint(lock,_("Enter PIN"),false);
 	shell_lock_refresh_pin(lock);
 	shell_lock_update_mode(lock);
 	shell_lock_tick(lock->ticker);
-	(void)gui_window_client_set_visible(aux_lv_window_client(lock->window),true,3);
-	(void)gui_window_client_restack(
-		aux_lv_window_client(lock->window),WINDOW_RESTACK_RAISE,4
-	);
 	aux_lv_window_set_refresh(lock->window,true);
 	aux_lv_window_become_default(lock->window);
 	aux_lv_tick(16);
 	aux_lv_timer_handler();
 	(void)aux_lv_window_present(lock->window);
-}
-
-void shell_lock_hide(shell_lock*lock){
-	if(!lock||!lock->window)return;
-	lock->active=false;
-	(void)gui_window_client_set_visible(aux_lv_window_client(lock->window),false,5);
-	(void)gui_window_client_restack(
-		aux_lv_window_client(lock->window),WINDOW_RESTACK_LOWER,6
-	);
-	aux_lv_window_set_refresh(lock->window,false);
+	if(gui_wm_client_path(lock->output,path,sizeof(path))<0||
+		gui_wm_client_show_modal(path,aux_lv_window_id(lock->window))<0){
+		aux_lv_window_set_refresh(lock->window,false);
+		return -1;
+	}
+	lock->active=true;
+	return 0;
 }
 
 int shell_lock_poll(shell_lock*lock,int timeout_ms){
@@ -322,12 +317,14 @@ int shell_lock_poll(shell_lock*lock,int timeout_ms){
 }
 
 bool shell_lock_consume_unlock(shell_lock*lock){
-	bool unlocked;
-	if(!lock)return false;
-	unlocked=lock->unlocked_pending;
+	char path[GUI_WINDOW_PATH_MAX];
+	if(!lock||!lock->window||!lock->unlocked_pending)return false;
+	if(gui_wm_client_path(lock->output,path,sizeof(path))<0||
+		gui_wm_client_hide_modal(path,aux_lv_window_id(lock->window))<0)return false;
 	lock->unlocked_pending=false;
-	if(unlocked)shell_lock_hide(lock);
-	return unlocked;
+	lock->active=false;
+	aux_lv_window_set_refresh(lock->window,false);
+	return true;
 }
 
 void shell_lock_refresh_i18n(shell_lock*lock){

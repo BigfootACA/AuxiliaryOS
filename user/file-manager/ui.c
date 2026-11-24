@@ -581,7 +581,7 @@ static void files_sync_ime(void){
 		files_main.window_id!=WINDOW_UAPI_ID_AUTO;
 	if(requested==files_main.ime_visible)return;
 	if(requested)(void)gui_wm_client_ime_show(files_main.socket_path,files_main.window_id);
-	else (void)gui_wm_client_ime_hide(files_main.socket_path);
+	else (void)gui_wm_client_ime_hide(files_main.socket_path,files_main.window_id);
 	files_main.ime_visible=requested;
 }
 
@@ -874,7 +874,7 @@ int files_ui_init(
 }
 
 void files_ui_destroy(void){
-	if(files_main.ime_visible)(void)gui_wm_client_ime_hide(files_main.socket_path);
+	if(files_main.ime_visible)(void)gui_wm_client_ime_hide(files_main.socket_path,files_main.window_id);
 	files_main.ime_visible=false;
 	if(files_reaper)lv_timer_delete(files_reaper);
 	files_reaper=NULL;

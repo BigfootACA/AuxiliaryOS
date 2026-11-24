@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: LGPL-3.0-or-later
+"""Check the window manager's Scene contract on a real desktop session."""
+
+import argparse
+from importlib.util import module_from_spec, spec_from_file_location
+import json
+from pathlib import Path
+import re
+import time
+
+from test_wait import Wait
+
+spec = spec_from_file_location("desktop", Path(__file__).with_name("test-confd-desktop.py"))
+desktop = module_from_spec(spec)
+spec.loader.exec_module(desktop)
+
+
+def read(guest, path, name):
+    output = guest.command(f"busctl --json get {path} {name}")
+    for line in output.splitlines():
+        if line.startswith("{"):
+            result = json.loads(line)
+            if "value" in result:
+                return result["value"]
+    raise AssertionError(output)
+
+
+def wait_scene(guest, path, predicate, description):
+    for _ in Wait(description, 90).poll(guest.wait_diagnostics):
+        scene = read(guest, path, "Scene")
+        if predicate(scene):
+            return scene
+        time.sleep(0.05)
+
+
+def check_principal(guest, output):
+    ids = re.search(r"splitwin IPC selftest: all checks passed; app uid=(\d+) gid=(\d+)", output)
+    assert ids, output
+    uid, gid = ids.groups()
+    assert int(uid) > 0 and int(gid) > 0, output
+    users = [row.split(":") for row in guest.command("cat /etc/passwd").splitlines() if row.count(":") == 6]
+    groups = [row.split(":") for row in guest.command("cat /etc/group").splitlines() if row.count(":") == 3]
+    assert [(row[0], row[3]) for row in users if row[2] == uid] == [("session-app", gid)], users
+    assert [row[0] for row in users if row[3] == gid] == ["session-app"], users
+    assert [(row[0], row[3]) for row in groups if row[2] == gid] == [("gui-client", "")], groups
+
+
+def check_unbound_scene(guest, path):
+    try:
+        value = read(guest, path, "Scene")
+    except RuntimeError as error:
+        text = str(error).lower()
+        assert "permission denied" in text or "operation not permitted" in text, error
+    else:
+        raise AssertionError(f"unbound root bus read Scene: {len(value['tasks'])} task(s)")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--build", required=True, type=Path)
+    parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--smp", type=int, choices=(1, 4), default=1)
+    parser.add_argument("--unbound-only", action="store_true")
+    args = parser.parse_args()
+    args.output.mkdir(parents=True)
+    guest = desktop.Desktop.__new__(desktop.Desktop)
+    try:
+        guest.__init__(args.build.resolve(), args.output.resolve(),
+                       initrd="test-initramfs.cpio", smp=args.smp,
+                       cmdline="loglevel=6 usb_gadget_functions=adb driver_selftest=window-output-hotplug")
+        guest.desktop()
+        outputs = guest.call("/kernel/window", "Outputs")
+        assert len(outputs) == 1, outputs
+        path = f'/desktop/wm/{outputs[0]["index"]}'
+        if args.unbound_only:
+            guest.command("calculator >/tmp/splitwin-calculator.log 2>&1 &")
+            check_unbound_scene(guest, path)
+            print(f"PASS splitwin Scene: SMP{args.smp}, unbound readers denied", flush=True)
+            return
+        check_unbound_scene(guest, path)
+        try:
+            guest.command(f"busctl --json set {path} Scene null")
+        except RuntimeError as error:
+            assert "busctl: Scene:" in str(error), error
+        else:
+            raise AssertionError("an external property write was accepted")
+        check_principal(guest, guest.command("window-manager-selftest --scene-ipc"))
+        guest.command("cp /bin/desktopd /tmp/desktopd-real && chmod 755 /tmp/desktopd-real")
+        guest.command("touch /tmp/splitwin-scene-shell")
+        guest.command("rm /bin/desktopd && ln -s /bin/desktop-output-gate /bin/desktopd")
+        guest.call("/test/window-output", "Add")
+        extended = guest.call("/kernel/window", "Outputs")
+        assert len(extended) == 2, extended
+        secondary = next(item["index"] for item in extended if item not in outputs)
+        marker = f"/tmp/splitwin-scene-shell-{secondary}.result"
+        def wait_shell():
+            for _ in Wait("supervised shell Scene checks", 200).poll(guest.wait_diagnostics):
+                result = guest.command(f"if test -s {marker}; then cat {marker}; fi")
+                ready = re.search(r"^PASS: bound shell pid=(\d+)", result, re.MULTILINE)
+                if ready:
+                    return int(ready[1])
+                assert not re.search(r"^FAIL:", result, re.MULTILINE), result
+                time.sleep(0.2)
+
+        first = wait_shell()
+        guest.command(f"touch /tmp/splitwin-scene-shell-restart && rm {marker} && kill -TERM {first}")
+        assert wait_shell() != first, "supervisor must replace the dead bound shell"
+        check_unbound_scene(guest, f"/desktop/wm/{secondary}")
+        print(f"PASS splitwin Scene: SMP{args.smp}, ownership, stale selection, read-only and LOST", flush=True)
+    finally:
+        if guest.process is not None:
+            guest.close()
+
+
+if __name__ == "__main__":
+    main()

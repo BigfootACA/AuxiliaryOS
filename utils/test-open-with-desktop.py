@@ -4,36 +4,19 @@
 
 import argparse
 from importlib.util import module_from_spec, spec_from_file_location
-import json
 from pathlib import Path
 import time
 from test_wait import Wait
+from PIL import Image, ImageChops
 
 spec = spec_from_file_location(
 	"desktop", Path(__file__).with_name("test-busmgr-desktop.py"))
 desktop = module_from_spec(spec)
 spec.loader.exec_module(desktop)
-WM = "/desktop/wm/0"
-
-
-def wait_dialog(guest):
-	last = None
-	for _ in Wait("focused Open with dialog presented").poll(lambda:{"windows":last,**guest.wait_diagnostics()}):
-		try:
-			last = guest.call(WM, "List", {"system": True})
-		except json.JSONDecodeError:
-			time.sleep(0.1)
-			continue
-		except RuntimeError as error:
-			if "TryAgain" not in str(error):
-				raise
-			time.sleep(0.1)
-			continue
-		opened = [window for window in last if window["title"] == "Open with"]
-		if len(opened) >= 2:
-			modal=max(opened,key=lambda window:window["z"])
-			if modal["flags"]&2 and modal["frame"]>=3:return opened
-		time.sleep(0.1)
+def central_image(guest, name):
+	with Image.open(guest.screenshot(name)) as screen:
+		w, h = screen.size
+		return screen.convert("RGB").crop((w // 4, h // 4, 3 * w // 4, 3 * h // 4))
 
 
 def run(build, output):
@@ -50,26 +33,21 @@ def run(build, output):
 				raise AssertionError(result)
 			print(f"PASS: {program}", flush=True)
 		guest.command("printf 'sample text\\n' >/tmp/open-with.txt")
-		guest.command("open --choose /tmp/open-with.txt >/tmp/open-with.log 2>&1 &")
-		try:
-			windows = wait_dialog(guest)
-		except AssertionError:
-			print(guest.command("cat /tmp/open-with.log 2>&1 || true"), flush=True)
-			raise
-		path = guest.screenshot("open-with")
-		print(f"PASS: focused Open with dialog captured at {path}", flush=True)
-		guest.call(WM, "InjectKey", {"code": 1, "pressed": True})
-		guest.call(WM, "InjectKey", {"code": 1, "pressed": False})
-		windows=None
-		for _ in Wait("Open with dialog closes after Escape").poll(lambda:{"windows":windows,**guest.wait_diagnostics()}):
-			try:
-				windows = guest.call(WM, "List", {"system": True})
-			except json.JSONDecodeError:
-				time.sleep(0.1)
-				continue
-			if not any(window["title"] == "Open with" for window in windows):
+		before = central_image(guest, "before-open-with")
+		guest.command("open --choose /tmp/open-with.txt >/tmp/open-with.log 2>&1 & chooser_pid=$!")
+		for _ in Wait("Open with dialog is presented").poll(guest.wait_diagnostics):
+			guest.command('kill -0 "$chooser_pid"')
+			if ImageChops.difference(before, central_image(guest, "open-with")).getbbox():
 				break
 			time.sleep(0.1)
+		guest.control("send-key", {"keys": [{"type": "qcode", "data": "esc"}]})
+		for _ in Wait("Open with dialog closes after Escape").poll(guest.wait_diagnostics):
+			result = guest.command('if kill -0 "$chooser_pid" 2>/dev/null; then echo CHOOSER_ACTIVE; fi')
+			if not any(line == "CHOOSER_ACTIVE" for line in result.splitlines()):
+				break
+			time.sleep(0.1)
+		assert not ImageChops.difference(before, central_image(guest, "open-with-dismissed")).getbbox()
+		print("PASS: Open with was presented and Escape dismissed the chooser", flush=True)
 	finally:
 		guest.close()
 

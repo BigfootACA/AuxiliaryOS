@@ -155,6 +155,9 @@ static int production_accessibility_add_internal(
 	hash=production_accessibility_hash_bytes(
 		hash,&binding.command.value,sizeof(binding.command.value)
 	);
+	hash=production_accessibility_hash_bytes(
+		hash,&binding.command.birth,sizeof(binding.command.birth)
+	);
 	surface->hash=hash;
 	return 0;
 fail:

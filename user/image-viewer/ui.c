@@ -254,7 +254,7 @@ static void viewer_sync_ime(void){
 		viewer_main.window_id!=WINDOW_UAPI_ID_AUTO;
 	if(requested==viewer_main.ime_visible)return;
 	if(requested)(void)gui_wm_client_ime_show(viewer_main.socket_path,viewer_main.window_id);
-	else (void)gui_wm_client_ime_hide(viewer_main.socket_path);
+	else (void)gui_wm_client_ime_hide(viewer_main.socket_path,viewer_main.window_id);
 	viewer_main.ime_visible=requested;
 }
 
@@ -540,7 +540,7 @@ int viewer_ui_init(const gui_image_viewer_backend_ops*backend,void*opaque,unsign
 }
 
 void viewer_ui_destroy(void){
-	if(viewer_main.ime_visible)(void)gui_wm_client_ime_hide(viewer_main.socket_path);
+	if(viewer_main.ime_visible)(void)gui_wm_client_ime_hide(viewer_main.socket_path,viewer_main.window_id);
 	viewer_main.ime_visible=false;
 	if(viewer_main.sync_pending)(void)lv_async_call_cancel(viewer_sync,NULL);
 	viewer_main.sync_pending=false;

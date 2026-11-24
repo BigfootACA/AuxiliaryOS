@@ -17,6 +17,11 @@ int main(int argc,char**argv){
 	name=name?name+1:argv[0];
 	for(int index=1;index+1<argc;index++)
 		if(!strcmp(argv[index],"--display"))display=argv[index+1];
+	if(display&&!strcmp(name,"desktop-shell")&&!access("/tmp/splitwin-scene-shell",F_OK)){
+		char*args[]={"window-manager-selftest","--scene-shell",(char*)display,NULL};
+		execv("/bin/window-manager-selftest",args);
+		return 127;
+	}
 	if(display&&(gate=fopen("/tmp/desktop-output-primary","r"))){
 		if(fgets(text,sizeof(text),gate)&&sscanf(text,"%u",&primary)==1)
 			held=strtoul(display,NULL,10)!=primary;

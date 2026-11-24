@@ -176,6 +176,7 @@ static int window_gfx2d_commands(window_request*request,bool check_only){
 	if(id){
 		owner=window_client_find(request->device,id,client->bus);
 		if(!owner)return ENOENT;
+		if(!window_client_called_by(owner,request->call)){window_client_put(owner);return EPERM;}
 		acquire=window_gfx2d_queue_ref(owner);
 		if(!acquire){window_client_put(owner);return EINVAL;}
 	}

@@ -12,7 +12,8 @@
  *   ManagerWindow {index? | id?, generation?}
  *                              {index, id, desktop, pid, x, y, z, width,
  *                              height, border, format, opacity, generation,
- *                              frame, title, visible, focused, manager}
+ *                              frame, title, ownerTgid, ownerUid, ownerGid,
+ *                              ownerBus, birth, visible, focused, manager}
  *   ManagerAction {action, id, cookie?, ...}: activate {desktop?}, move {x,
  *                              y, defer?}, resize {width, height}, setDesktop
  *                              {desktop}, focus {desktop}, raise, lower, setVisible {visible},
@@ -53,7 +54,7 @@
 static bool window_manager_is_owner_locked(window_client*client){
 	window_device*windowdev=client?client->device:NULL;
 	return windowdev&&windowdev->manager==client&&client->manager&&
-		client->listed&&!client->closing&&!client->closed;
+		client->listed&&!client->closing&&!client->closed&&window_client_owner_alive(client);
 }
 
 static int window_manager_get(
@@ -472,14 +473,16 @@ static int window_manager_get_named(
 	return window_manager_get(request->client,false,key,generation,result,scene_generation,actual_index);
 }
 
-static int window_manager_revalidate(window_client*manager,window_client*target,uint64_t generation){
+static int window_manager_revalidate(window_request*request,window_client*target,uint64_t generation,uint64_t birth){
+	window_client*manager=request->client;
 	window_device*windowdev=manager->device;
 	uintn_t flags;
 	int r=0;
 	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
-	if(!window_manager_is_owner_locked(manager))r=EPERM;
-	else if(generation!=windowdev->manager_generation)r=EAGAIN;
-	else if(target->closing||!target->has_window)r=ENOENT;
+	if(!window_manager_is_owner_locked(manager)||!window_client_called_by(manager,request->call))r=EPERM;
+	else if(target->closing||!target->has_window||!target->win||!window_client_owner_alive(target))r=birth?ESTALE:ENOENT;
+	else if(birth&&target->birth!=birth)r=ESTALE;
+	else if(generation&&generation!=windowdev->manager_generation)r=EAGAIN;
 	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
 	return r;
 }
@@ -498,14 +501,16 @@ int window_method_manager_window(window_request*request){
 	window_seat_state seat={.keyboard_focus_id=WINDOW_UAPI_ID_AUTO};
 	window_client*target=NULL;
 	window_info info;
-	uint64_t generation=0,requested=0;
+	uint64_t generation=0,requested=0,birth=0;
 	uint32_t index=0,desktop_id=0;
 	bool locked=false;
 	int r;
 	if((r=window_arg_uint(request,"generation",UINT64_MAX,&requested))&&r!=ENOENT)return r;
-	if((r=window_manager_get_named(request,requested,&target,&generation,&index))!=0)return r;
+	if((r=window_arg_uint(request,"birth",INT64_MAX,&birth))&&r!=ENOENT)return r;
+	if(!requested&&!birth)return EINVAL;
+	if((r=window_manager_get_named(request,requested,&target,&generation,&index))!=0)return r==ENOENT&&birth?ESTALE:r;
 	if((r=window_manager_lock(request,target,&locked))!=0)goto out;
-	if(!(r=window_manager_revalidate(request->client,target,generation))&&
+	if(!(r=window_manager_revalidate(request,target,generation,birth))&&
 		!(r=window_client_fill_info(target,&info,&desktop_id))){
 		bool focused=request->device->seat&&window_seat_get_state(request->device->seat,&seat)==0&&
 			seat.keyboard_focus_id==info.config.id;
@@ -513,10 +518,12 @@ int window_method_manager_window(window_request*request){
 		window_reply_uint(request,"id",info.config.id);
 		window_reply_uint(request,"desktop",desktop_id);
 		window_reply_int(request,"pid",target->owner_pid);
-		window_reply_uint(request,"uid",target->owner_uid);
-		window_reply_uint(request,"gid",target->owner_gid);
-		window_reply_string(request,"application",target->application);
+		window_reply_int(request,"ownerTgid",target->owner_tgid);
+		window_reply_uint(request,"ownerUid",target->owner_uid);
+		window_reply_uint(request,"ownerGid",target->owner_gid);
+		window_reply_uint(request,"ownerBus",target->bus);
 		window_reply_uint(request,"birth",target->birth);
+		window_reply_string(request,"application",target->application);
 		window_reply_uint(request,"role",target->role);
 		window_reply_int(request,"x",info.config.x);
 		window_reply_int(request,"y",info.config.y);
@@ -617,7 +624,7 @@ static int window_manager_perform(window_request*request,window_client*target,co
 		return 0;
 	}
 	if(!strcmp(action,"setCursor")){
-		if(target->owner_pid!=request->client->owner_pid)return EPERM;
+		if(!window_client_called_by(target,request->call))return EPERM;
 		if((r=window_arg_require(window_arg_bool(request,"cursor",&flag))))return r;
 		return window_set_cursor(target->win,flag);
 	}
@@ -724,7 +731,7 @@ static int window_manager_activity(window_request*request,window_client*target){
 		(r=window_arg_require(window_arg_bool(request,"visible",&visible)))||
 		(r=window_arg_require(window_arg_bool(request,"focused",&focused))))return r;
 	if(!target->activity||(focused&&!visible))return EINVAL;
-	if((r=window_manager_revalidate(request->client,target,generation))!=0)return r;
+	if((r=window_manager_revalidate(request,target,generation,0))!=0)return r;
 	if(visible){
 		window_info info;
 		window_desktop_info placement;
@@ -742,7 +749,7 @@ static int window_manager_activity(window_request*request,window_client*target){
 				seat.keyboard_focus_id!=info.config.id)return EAGAIN;
 		}
 	}
-	if((r=window_manager_revalidate(request->client,target,generation))!=0)return r;
+	if((r=window_manager_revalidate(request,target,generation,0))!=0)return r;
 	return window_client_activity_update(target,visible,focused);
 }
 
@@ -750,7 +757,7 @@ int window_method_manager_action(window_request*request){
 	char action[16];
 	struct window_event event;
 	window_client*target=NULL;
-	uint64_t cookie=0;
+	uint64_t cookie=0,birth=0;
 	uint32_t id;
 	bool locked=false;
 	int r;
@@ -759,11 +766,13 @@ int window_method_manager_action(window_request*request){
 	if((r=window_arg_require(window_arg_string(request,"action",action,sizeof(action))))||
 		(r=window_arg_require(window_arg_u32(request,"id",&id))))return r;
 	if((r=window_arg_uint(request,"cookie",UINT64_MAX,&cookie))&&r!=ENOENT)return r;
-	if((r=window_manager_get(request->client,true,id,0,&target,NULL,NULL))!=0)return r;
+	if((r=window_arg_require(window_arg_uint(request,"birth",INT64_MAX,&birth))))return r;
+	if(!birth)return EINVAL;
+	if((r=window_manager_get(request->client,true,id,0,&target,NULL,NULL))!=0)return r==ENOENT?ESTALE:r;
 	if((r=window_manager_lock(request,target,&locked))!=0)goto out;
-	if(target->closing||!target->has_window||!target->win)r=ENOENT;
-	else if(!strcmp(action,"activity"))r=window_manager_activity(request,target);
-	else{
+	if(!(r=window_manager_revalidate(request,target,0,birth))){
+		if(!strcmp(action,"activity"))r=window_manager_activity(request,target);
+		else{
 		window_info before,after;
 		bool have_before=window_get_info(target->win,&before)==0;
 		r=window_manager_perform(request,target,action,cookie);
@@ -787,6 +796,7 @@ int window_method_manager_action(window_request*request){
 				window_device_manager_emit(target->device,&event);
 			}
 		}
+		}
 	}
 	if(locked)mutex_unlock(&target->control_lock);
 out:
@@ -799,7 +809,7 @@ int window_method_manager_snapshot(window_request*request){
 	shmem_kmapping*mapping=NULL;
 	color_format format;
 	void*pixels;
-	uint64_t generation=0,frame=0,requested=0;
+	uint64_t generation=0,frame=0,requested=0,birth=0;
 	uint32_t id,width,height,format_value;
 	size_t bytes,stride,size,capacity;
 	bool locked=false;
@@ -811,7 +821,8 @@ int window_method_manager_snapshot(window_request*request){
 		(r=window_arg_require(window_arg_u32(request,"height",&height)))||
 		(r=window_arg_require(window_arg_u32(request,"format",&format_value))))return r;
 	if((r=window_arg_uint(request,"generation",UINT64_MAX,&requested))&&r!=ENOENT)return r;
-	if(!id||id==WINDOW_UAPI_ID_AUTO||!width||!height)RET(EINVAL);
+	if((r=window_arg_require(window_arg_uint(request,"birth",INT64_MAX,&birth))))return r;
+	if(!id||id==WINDOW_UAPI_ID_AUTO||!birth||!width||!height)RET(EINVAL);
 	if(width>WINDOW_MANAGER_SNAPSHOT_MAX_WIDTH||height>WINDOW_MANAGER_SNAPSHOT_MAX_HEIGHT||
 		(uint64_t)width*height>WINDOW_MANAGER_SNAPSHOT_MAX_PIXELS)RET(E2BIG);
 	CHKRET(window_manager_require(request->client));
@@ -822,10 +833,13 @@ int window_method_manager_snapshot(window_request*request){
 	size=(size_t)height*stride;
 	if((r=window_arg_require(window_arg_shm(request,"pixels",true,&mapping,&pixels,&capacity))))return r;
 	if(capacity<size){r=ENOSPC;goto out;}
-	if((r=window_manager_get(request->client,true,id,requested,&target,&generation,NULL))!=0)goto out;
+	if((r=window_manager_get(request->client,true,id,requested,&target,&generation,NULL))!=0){
+		if(r==ENOENT)r=ESTALE;
+		goto out;
+	}
 	if((r=window_manager_lock(request,target,&locked))!=0)goto out_target;
-	if(target->closing||!target->has_window||!target->win)r=ENOENT;
-	else r=window_surface_snapshot(target->win,pixels,size,width,height,stride,format,&frame);
+	if(!(r=window_manager_revalidate(request,target,requested,birth)))
+		r=window_surface_snapshot(target->win,pixels,size,width,height,stride,format,&frame);
 	if(locked)mutex_unlock(&target->control_lock);
 	if(!r){
 		window_reply_uint(request,"stride",stride);

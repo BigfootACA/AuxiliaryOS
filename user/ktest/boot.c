@@ -379,11 +379,9 @@ static char*const package_test_argv[]={
 	"echo 'pkgd selftest start'; "
 	"pkgd-selftest || exit 85; "
 	"echo 'pkgd selftest passed'; "
-	"/bin/window-manager --display 0 --mode desktop >/dev/console 2>&1 & "
-	"wm_pid=$!; "
-	"{ busctl --timeout 30000 wait /desktop/wm/0 List || exit 84; "
-	"/bin/desktop-shell --display 0 --mode desktop >/dev/console 2>&1 & "
-	"shell_pid=$!; "
+	"/bin/desktop-session --display 0 --mode desktop >/dev/console 2>&1 & "
+	"session_pid=$!; "
+	"{ busctl --timeout 30000 wait /desktop/wm/0 AttachShell || exit 84; "
 	"busctl --timeout 30000 wait /system/portal List || exit 84; }; "
 	"pkgd-selftest --window-acl || exit 91; "
 	"pkgd-selftest --boot; service_status=$?; "
@@ -393,8 +391,8 @@ static char*const package_test_argv[]={
 	"pkg list | grep -q '^hello-world' || exit 88; "
 	"pkgd pkg launch hello-world hello-world.main || exit 89; "
 	"echo 'hello-world package launched'; "
-	"kill $shell_pid $wm_pid >/dev/null 2>&1; "
-	"wait $shell_pid >/dev/null 2>&1; wait $wm_pid >/dev/null 2>&1; "
+	"kill $session_pid >/dev/null 2>&1; "
+	"wait $session_pid >/dev/null 2>&1; "
 	"echo PACKAGE_TEST_OK",
 	"package-test",NULL,
 };

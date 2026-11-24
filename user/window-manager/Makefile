@@ -6,6 +6,8 @@ target-flags-user-window-manager += \
 
 target-user-window-manager += $(O)/user/window-manager/main.c.o
 target-user-window-manager += $(O)/user/window-manager/manager.c.o
+target-user-window-manager += $(O)/user/window-manager/scene.c.o
+target-user-window-manager += $(O)/user/window-manager/trust.c.o
 target-user-window-manager += $(O)/user/window-manager/frame-state.c.o
 target-user-window-manager += $(O)/user/window-manager/border-input.c.o
 target-user-window-manager += $(O)/user/window-manager/gesture-input.c.o
@@ -33,8 +35,11 @@ target-flags-user-window-manager-selftest += -Wl,--wrap=wm_state_open,--wrap=wm_
 target-user-window-manager-selftest += $(O)/user/window-manager/main.c.o
 target-user-window-manager-selftest += \
 	$(O)/user/window-manager/kiosk-policy.c.o
+target-user-window-manager-selftest += $(O)/user/window-manager/tests/scene-ipc.c.o
 target-user-window-manager-selftest += $(O)/user/gui/tests/window-fake.c.o
 target-user-window-manager-selftest += $(O)/user/window-manager/manager.c.o
+target-user-window-manager-selftest += $(O)/user/window-manager/scene.c.o
+target-user-window-manager-selftest += $(O)/user/window-manager/trust.c.o
 target-user-window-manager-selftest += $(O)/user/window-manager/frame-state.c.o
 target-user-window-manager-selftest += $(O)/user/window-manager/border-input.c.o
 target-user-window-manager-selftest += $(O)/user/window-manager/gesture-input.c.o

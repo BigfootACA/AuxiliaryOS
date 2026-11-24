@@ -79,11 +79,11 @@ static void arm_close_probe(window_client*client){
 
 static void test_close_with_ui_probe(window_lifecycle_fixture*f){
 	window_client*client=NULL;
-	int r=window_client_create(&f->windowdev,10,1004,1004,0,0,AUX_ROLE_NONE,&client);
+	int r=window_client_create(&f->windowdev,10,1004,1004,0,0,AUX_ROLE_NONE,NULL,&client);
 	if(!r)r=call(client,window_method_create,1);
 	if(!r)arm_close_probe(client);
 	else check(false,"close fixture creates a window");
-	if(client)window_client_close(client);
+	if(client)window_client_close_held(client);
 	check(!f->windowdev.client_count,"probe close frees the client");
 }
 
@@ -150,18 +150,18 @@ static void test_frame_request_before_clock_change(window_lifecycle_fixture*f){
 
 static void test_activity_finish_failure(window_lifecycle_fixture*f){
 	window_client*client=NULL;
-	int r=window_client_create(&f->windowdev,9,1003,1003,0,0,AUX_ROLE_NONE,&client);
+	int r=window_client_create(&f->windowdev,9,1003,1003,0,0,AUX_ROLE_NONE,NULL,&client);
 	if(!r)r=call(client,window_method_create,1);
 	if(!r)r=window_client_activity_create(client);
 	if(!r)r=window_client_activity_update(client,true,true);
 	if(r){
 		named_check(false,"activity property failure leaves the surface attached");
-		if(client)window_client_close(client);
+		if(client)window_client_close_held(client);
 		return;
 	}
 	arm_close_probe(client);
 	window_client_set_activity_finish_test_error(EIO);
-	window_client_close(client);
+	window_client_close_held(client);
 	named_check(f->windowdev.retired!=NULL,
 		"activity property failure keeps an exited client retryable");
 	window_device_reap_retired_test(&f->windowdev);
@@ -274,12 +274,12 @@ static int show_activity(window_client*client,bool shown){
 
 static void test_first_present_gate(window_lifecycle_fixture*f){
 	window_client*client=NULL;
-	int r=window_client_create(&f->windowdev,10,1004,1004,0,0,AUX_ROLE_NONE,&client);
+	int r=window_client_create(&f->windowdev,10,1004,1004,0,0,AUX_ROLE_NONE,NULL,&client);
 	if(!r)r=call(client,window_method_create,3);
 	if(!r)r=show_activity(client,true);
 	if(r){
 		named_check(false,"an activity window is shown and resumed");
-		if(client)window_client_close(client);
+		if(client)window_client_close_held(client);
 		return;
 	}
 	named_check(client->activity==WINDOW_ACTIVITY_RESUMED&&window_shown(client)&&
@@ -299,7 +299,7 @@ static void test_first_present_gate(window_lifecycle_fixture*f){
 	if(!r)r=call(client,window_method_buffer,0);
 	if(!r)r=call(client,window_method_present,4);
 	named_check(!r&&layer_composited(client),"the Present after remapping composites it again");
-	window_client_close(client);
+	window_client_close_held(client);
 }
 
 /* Invoke an owner-only method with a different sender, without a user bus. */
@@ -412,28 +412,28 @@ static int concurrent_close(window_lifecycle_fixture*f){
 	for(unsigned i=0;i<16;i++){
 		window_client*client;
 		claim_race race={0};
-		int r=window_client_create(&f->windowdev,3,1002,1002,0,0,AUX_ROLE_NONE,&client);
+		int r=window_client_create(&f->windowdev,3,1002,1002,0,0,AUX_ROLE_NONE,NULL,&client);
 		if(r)return r;
 		race.client=window_client_find(&f->windowdev,client->id,3);
-		window_client*observer=window_client_find(&f->windowdev,client->id,3);
-		if(!race.client||!observer){
-			window_client_put(race.client);window_client_put(observer);window_client_close(client);return ENOENT;
+		if(!race.client){
+			window_client_close_held(client);
+			return ENOENT;
 		}
 		completion_init(&race.start,"claim-close-start");
 		task*claimant=task_create_kernel_ex("window-claim-race",claim_client,&race,TASK_PRIORITY_DEFAULT,false);
 		if(!claimant||(r=task_start(claimant))){
 			if(claimant)task_free(claimant);
-			window_client_put(race.client);window_client_put(observer);window_client_close(client);return r?:ENOMEM;
+			window_client_put(race.client);window_client_close_held(client);return r?:ENOMEM;
 		}
 		task*closer=start_close(client);
 		complete(&race.start);
 		(void)task_join(claimant,NULL);
-		if(!closer){window_client_put(observer);window_client_close(client);return ENOMEM;}
+		if(!closer){window_client_close_held(client);return ENOMEM;}
 		bool closed=wait_closed(client);
 		check(closed&&(race.result==0||race.result==EBADF)&&!client->manager&&
 			!f->windowdev.manager&&owner_is(f,NULL),"concurrent ManagerClaim and close leave no output owner");
 		clear_failed_claim(client);
-		window_client_put(observer);
+		window_client_put(client);
 		(void)task_join(closer,NULL);
 	}
 	return 0;
@@ -464,16 +464,18 @@ static int window_lifecycle_selftest(void){
 	test_frame_request_before_clock_change(f);
 	#endif
 	test_first_present_gate(f);
-	r=window_client_create(&f->windowdev,1,1000,1000,0,0,AUX_ROLE_NONE,&first);
-	if(r)goto out;
-	if(!window_client_find(&f->windowdev,first->id,1)){
-		window_client_close(first);first=NULL;r=ENOENT;goto out;
+	if((r=window_client_create(&f->windowdev,1,1000,1000,0,0,AUX_ROLE_NONE,NULL,&first)))goto out;
+	window_client*found=window_client_find(&f->windowdev,first->id,1);
+	if(!found){
+		window_client_close_held(first);first=NULL;r=ENOENT;goto out;
 	}
-	r=window_client_create(&f->windowdev,2,1001,1001,0,0,AUX_ROLE_NONE,&second);
-	if(r)goto out;
-	if(!window_client_find(&f->windowdev,second->id,2)){
-		window_client_close(second);second=NULL;r=ENOENT;goto out;
+	window_client_put(found);
+	if((r=window_client_create(&f->windowdev,2,1001,1001,0,0,AUX_ROLE_NONE,NULL,&second)))goto out;
+	found=window_client_find(&f->windowdev,second->id,2);
+	if(!found){
+		window_client_close_held(second);second=NULL;r=ENOENT;goto out;
 	}
+	window_client_put(found);
 	check(first->navigation_epoch&&first->gesture_exclusion_epoch&&
 		second->navigation_epoch&&second->gesture_exclusion_epoch&&
 		first->navigation_epoch!=second->navigation_epoch&&
@@ -529,6 +531,9 @@ static int window_lifecycle_selftest(void){
 			"a non-owner CompleteBack is rejected without side effects");
 	}
 	if((r=call(second,window_method_accessibility_set,2)))goto out;
+	if((r=window_client_resize(second,8,8,1)))goto out;
+	check(second->staging.memfd&&second->staging.mapping&&second->retired_staging.memfd&&
+		second->retired_staging.mapping,"close fixture holds current and retired staging");
 	struct window_accessibility_node*nodes=second->accessibility_nodes;
 	char*text=second->accessibility_text;
 	closer=start_close(second);
@@ -540,7 +545,8 @@ static int window_lifecycle_selftest(void){
 	window_client_put(second);second=NULL;
 	if((r=task_join(closer,NULL)))goto out;
 	closer=NULL;closing=NULL;
-	check(!f->windowdev.clients&&!f->windowdev.manager&&!f->windowdev.client_count&&owner_is(f,NULL),"close drains both clients and all output ownership");
+	check(!f->windowdev.clients&&!f->windowdev.retired&&!f->windowdev.manager&&!f->windowdev.client_count&&owner_is(f,NULL),
+		"close drains clients, retired buffers and all output ownership");
 out:
 	if(first){clear_failed_claim(first);window_client_put(first);if(first!=closing)window_client_close(first);}
 	if(second){clear_failed_claim(second);window_client_put(second);if(second!=closing)window_client_close(second);}

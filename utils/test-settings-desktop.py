@@ -326,15 +326,13 @@ class Guest(GuestWaitMixin):
             time.sleep(0.1)
 
     def settings_windows(self, pid=None):
-        for _ in Wait('window manager List succeeds').poll(self.wait_diagnostics):
-            try:
-                windows = self.call("/desktop/wm/0", "List")
-                break
-            except RuntimeError as error:
-                if "Error.TryAgain" not in str(error):
-                    raise
-            time.sleep(0.02)
-        return [window for window in windows if pid is None or window.get("pid") == pid]
+        if pid is not None:
+            live = self.command(f"if kill -0 {pid} 2>/dev/null; then echo SETTINGS_LIVE; fi")
+            if not any(line.strip() == "SETTINGS_LIVE" for line in live.splitlines()):
+                return []
+        scene = self.get("/desktop/wm/0", "Scene")
+        return [dict(task, flags=WINDOW_STATE_FOCUSED if task["ref"] == scene["active"] else 0)
+                for task in scene["tasks"] if task["title"] == "Settings"]
 
     def wait_settings_focus(self):
         for _ in Wait('Settings window focused').poll(self.wait_diagnostics):

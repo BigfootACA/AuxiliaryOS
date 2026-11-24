@@ -10,6 +10,7 @@
 #include"ipcbus-private.h"
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
+#include<kernel/task/pidfd.h>
 #include<kernel/task/syscall.h>
 
 static mm_struct*current_mm(void){
@@ -356,6 +357,7 @@ static intn_t sys_ipcbus_property_get(uintn_t busfd,uintn_t uargs,uintn_t a2,uin
 	struct ipcbus_prop_args a;
 	mm_struct*mm=current_mm();
 	ipcbus_desc*spill=NULL;
+	ipcbus_property*prop;
 	ipcbus_pvalue*value;
 	ipcbus_conn*conn;
 	perm_cred cred;
@@ -379,7 +381,7 @@ static intn_t sys_ipcbus_property_get(uintn_t busfd,uintn_t uargs,uintn_t a2,uin
 	perm_cred_current(&cred);
 	cred.bus=conn->id;
 	ipcbus_read_current(&read,conn);
-	if(!(r=ipcbus_property_lookup_read(path,name,&cred,PERM_READ,&read,NULL,&value))){
+	if(!(r=ipcbus_property_lookup_read(path,name,&cred,PERM_READ,&read,&prop,&value))){
 		a.version=value->version;
 		a.value_len=value->len;
 		a.pid=value->who.pid;
@@ -387,7 +389,8 @@ static intn_t sys_ipcbus_property_get(uintn_t busfd,uintn_t uargs,uintn_t a2,uin
 		a.sid=value->who.sid;
 		if(value->len<=a.len){
 			if(value->len)r=mm_copy_to_user(mm,(uintn_t)a.data,value->data,value->len);
-		}else{
+		}else if(prop->scoped)r=EMSGSIZE;
+		else{
 			// too long for the buffer, so into the pool, as an answer would
 			if(!(r=ipcbus_pvalue_spill(conn,value,&spill))){
 				a.off=spill->off;
@@ -395,6 +398,7 @@ static intn_t sys_ipcbus_property_get(uintn_t busfd,uintn_t uargs,uintn_t a2,uin
 			}
 		}
 		ipcbus_pvalue_put(value);
+		ipcbus_property_put(prop);
 	}
 	// even a value that could not be taken says how long it was
 	w=prop_args_out(mm,uargs,&a);
@@ -1108,6 +1112,28 @@ static int perm_ctl(mm_struct*mm,int fd,uintn_t op,uintn_t uarg){
 	return r;
 }
 
+static int property_reader_ctl(mm_struct*mm,int fd,uintn_t uarg){
+	struct ipcbus_property_reader_args args;
+	file*fo,*process=NULL;
+	task*reader=NULL;
+	int r;
+	if((r=mm_copy_from_user(mm,&args,uarg,sizeof(args))))return r;
+	if(!(fo=fd_get(fd)))return EBADF;
+	if(fo->ops!=&ipcbus_property_ops||!fo->private)r=EBADF;
+	else if(args.bus){
+		process=fd_get(args.pidfd);
+		reader=process?pidfd_get_task(process):NULL;
+		if(!reader||reader->pid!=args.tgid||reader->tgid!=args.tgid)r=EINVAL;
+		else if(reader->state==TASK_ZOMBIE||reader->state==TASK_DEAD)r=ESTALE;
+		else r=ipcbus_property_set_reader(fo->private,reader,args.bus);
+	}else if(args.pidfd!=-1||args.tgid)r=EINVAL;
+	else r=ipcbus_property_set_reader(fo->private,NULL,0);
+	task_put(reader);
+	if(process)file_unref(process);
+	file_unref(fo);
+	return r;
+}
+
 static intn_t sys_ipcbus_ctl(uintn_t fd,uintn_t op,uintn_t uarg,uintn_t a3,uintn_t a4,uintn_t a5){
 	struct ipcbus_info info;
 	mm_struct*mm=current_mm();
@@ -1136,6 +1162,7 @@ static intn_t sys_ipcbus_ctl(uintn_t fd,uintn_t op,uintn_t uarg,uintn_t a3,uintn
 		else r=ipcbus_kproperty_set_peer_bus(fo->private,a.bus);
 		file_unref(fo);return -r;
 	}
+	if(op==IPCBUS_CTL_PROPERTY_READER)return -property_reader_ctl(mm,(int)(intn_t)fd,uarg);
 	if(op==IPCBUS_CTL_PATH_RESERVE||op==IPCBUS_CTL_PATH_RELEASE){
 		struct ipcbus_path_reserve_args args;
 		char path[IPCBUS_PATH_MAX],unit[64];

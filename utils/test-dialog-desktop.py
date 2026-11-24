@@ -5,6 +5,7 @@
 import argparse
 import json
 from pathlib import Path
+import re
 import time
 from test_wait import Wait
 
@@ -13,12 +14,20 @@ from importlib.util import module_from_spec, spec_from_file_location
 spec = spec_from_file_location("desktop", Path(__file__).with_name("test-busmgr-desktop.py"))
 desktop = module_from_spec(spec)
 spec.loader.exec_module(desktop)
-WM = "/desktop/wm/0"
-
-
 def windows(guest):
-    return {window["title"]: window for window in guest.call(WM, "List", {"system": True})
-            if window["title"].startswith("Dialog probe")}
+    records = guest.command("tail -n 120 /tmp/dialog-probe.log 2>/dev/null; true")
+    windows = {}
+    for line in records.splitlines():
+        record = re.fullmatch(r"DIALOG_WINDOW (owner|outer|inner) ((?:-?\d+ ?){7})", line)
+        if record:
+            windows[record[1]] = dict(zip(("id", "x", "y", "width", "height", "z", "flags"),
+                                          map(int, record[2].split())))
+    # The probe emits the currently open windows even after a dialog closes.
+    counts = re.findall(r"^DIALOG_COUNT ([123])$", records, re.MULTILINE)
+    if not counts:
+        return {}
+    return {"Dialog probe " + name: windows[name]
+            for name in ("owner", "outer", "inner")[:int(counts[-1])] if name in windows}
 
 
 def wait_chain(guest, count=3, size=None):
@@ -73,8 +82,7 @@ def run(build, output, mobile):
                       "echo $! >/tmp/dialog-probe.pid")
         chain = wait_chain(guest)
         guest.screenshot("nested")
-        owner = chain[0]["id"]
-        guest.call(WM, "Activate", {"id": owner})
+        guest.command("kill -USR2 $(cat /tmp/dialog-probe.pid)")
         chain = wait_chain(guest)
         assert chain[0]["z"] < chain[1]["z"] < chain[2]["z"], chain
         assert chain[2]["flags"] & 2, chain
@@ -92,8 +100,7 @@ def run(build, output, mobile):
             assert chain[0]["width"] == 480, chain
             guest.screenshot("mobile-reflow")
         for count in (2, 1):
-            guest.call(WM, "InjectKey", {"code": 1, "pressed": True})
-            guest.call(WM, "InjectKey", {"code": 1, "pressed": False})
+            guest.control("send-key", {"keys": [{"type": "qcode", "data": "esc"}]})
             wait_chain(guest, count=count)
         guest.command("kill $(cat /tmp/dialog-probe.pid)")
         guest.poweroff()

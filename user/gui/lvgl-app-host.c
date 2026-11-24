@@ -10,6 +10,7 @@
 #include<gui/bus.h>
 #include<gui/wm-client.h>
 #include<errno.h>
+#include<unistd.h>
 #include<linux/input-event-codes.h>
 #include<signal.h>
 #include<stdio.h>
@@ -91,7 +92,7 @@ static bool aux_lv_app_back(const struct aux_lv_app_host*host,aux_lv_window*wind
 	}
 	if(!shell_prefs_mode_is_mobile(prefs->mode,caps->width,caps->height))return false;
 	if(gui_wm_client_path(host->output,path,sizeof(path))==0)
-		(void)gui_wm_client_minimize(path,aux_lv_window_id(window));
+		(void)gui_wm_client_minimize(path,aux_lv_window_id(window),0);
 	return false;
 }
 
@@ -99,24 +100,21 @@ static bool aux_lv_app_back(const struct aux_lv_app_host*host,aux_lv_window*wind
 static int aux_lv_app_show(const struct aux_lv_app_host*host,aux_lv_window*window){
 	char path[GUI_WINDOW_PATH_MAX];
 	gui_window_client*client=aux_lv_window_client(window);
-	if(gui_wm_client_path(host->output,path,sizeof(path))==0&&
-		(host->fullscreen?gui_wm_client_show_fullscreen:gui_wm_client_show)(path,aux_lv_window_id(window))==0){
-		gui_window_info info;
-		if(gui_window_client_get_info(client,&info)==0)
-			(void)gui_window_client_set_navigation(client,host->fullscreen,
-				info.navigation_handle_visible,host->back!=NULL,
-				info.navigation_epoch,info.navigation_revision);
-		return 0;
+	gui_window_info info;
+	uint32_t id=aux_lv_window_id(window);
+	int r;
+	if(gui_wm_client_path(host->output,path,sizeof(path))<0)return -1;
+	if(host->fullscreen&&!geteuid())r=gui_wm_client_show_fullscreen(path,id);
+	else{
+		r=gui_wm_client_show(path,id);
+		if(!r&&host->fullscreen)r=gui_wm_client_show_fullscreen(path,id);
 	}
-	{
-		gui_window_info info;
-		if(gui_window_client_get_info(client,&info)<0)goto visible;
+	if(r<0&&errno==ENOENT)r=gui_window_client_set_visible(client,true,1);
+	if(r==0&&gui_window_client_get_info(client,&info)==0)
 		(void)gui_window_client_set_navigation(client,host->fullscreen,
 			info.navigation_handle_visible,host->back!=NULL,
 			info.navigation_epoch,info.navigation_revision);
-	}
-	visible:
-	return gui_window_client_set_visible(aux_lv_window_client(window),true,1);
+	return r;
 }
 
 static int aux_lv_app_present_now(aux_lv_window*window,lv_obj_t*screen){
@@ -292,15 +290,37 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 		errno=EINVAL;
 		return -1;
 	}
+	aux_lv_window_set_refresh(window,false);
 	(void)aux_lv_fonts_init();
 	pack=aux_lv_app_load_pack(&prefs);
 	aux_lv_app_apply_theme(screen,pack,prefs.theme);
 	aux_lv_app_build(host,screen,pack);
 	fprintf(stdout,"lvgl-app: built %s\n",host->title);
 	client=aux_lv_window_client(window);
-	if(aux_lv_app_show(host,window)<0){result=-1;goto done;}
-	result=0;
 	{
+		int present=aux_lv_app_present_now(window,screen);
+		if(present<0){
+			int saved=errno;
+			aux_lv_app_cleanup(host);
+			aux_css_clear(screen);
+			aux_theme_pack_release(pack);
+			aux_lv_window_destroy(window);
+			errno=saved;
+			return -1;
+		}
+		if(present==AUX_LV_WINDOW_DESTROYED){
+			window_live=false;
+			result=0;
+			goto done;
+		}
+	}
+	rendered_generation=client->mapped_info.generation;
+	if(aux_lv_app_show(host,window)<0){result=-1;goto done;}
+	fprintf(stdout,"lvgl-app: first present %s\n",host->title);
+	aux_lv_window_set_refresh(window,true);
+	if(host->once){
+		result=0;
+	}else{
 		/* Outside a session nobody says so, and the file is looked at every turn instead. */
 		bool prefs_due=false;
 		int prefs_watch=shell_prefs_watch(gui_bus(),aux_lv_app_prefs_saved,&prefs_due);

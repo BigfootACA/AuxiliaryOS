@@ -933,6 +933,7 @@ int gui_window_client_close(gui_window_client*client){
 
 static bool gui_window_parse_info(ipcbus_view value,void*result){
 	gui_window_info*info=result;
+	(void)gui_window_get_uint(value,"birth",INT64_MAX,&info->birth);
 	bool visible,no_input,no_keyboard_focus;
 	uint64_t schema;
 	uint64_t capabilities;
@@ -2223,8 +2224,11 @@ static bool gui_window_parse_manager_window(ipcbus_view value,void*result){
 		!gui_window_get_u32(value,"id",&window->id)||
 		!gui_window_get_u32(value,"desktop",&window->desktop_id)||
 		!gui_window_get_s32(value,"pid",&window->owner_pid)||
-		!gui_window_get_u32(value,"uid",&window->owner_uid)||
-		!gui_window_get_u32(value,"gid",&window->owner_gid)||
+		!gui_window_get_s32(value,"ownerTgid",&window->owner_tgid)||
+		!gui_window_get_u32(value,"ownerUid",&window->owner_uid)||
+		!gui_window_get_u32(value,"ownerGid",&window->owner_gid)||
+		!gui_window_get_uint(value,"ownerBus",INT64_MAX,&window->owner_bus)||
+		!gui_window_get_uint(value,"birth",INT64_MAX,&window->birth)||
 		!gui_window_get_int(value,"x",&window->x)||
 		!gui_window_get_int(value,"y",&window->y)||
 		!gui_window_get_s32(value,"z",&window->z)||
@@ -2252,7 +2256,6 @@ static bool gui_window_parse_manager_window(ipcbus_view value,void*result){
 	window->activity=activity;
 	if(application.at&&!gui_window_get_string(value,"application",
 		window->application,sizeof(window->application)))return false;
-	(void)gui_window_get_uint(value,"birth",UINT64_MAX,&window->birth);
 	(void)gui_window_get_u32(value,"role",&window->role);
 	window->flags=(visible?WINDOW_STATE_VISIBLE:0)|(focused?WINDOW_STATE_FOCUSED:0)|
 		(manager?WINDOW_STATE_MANAGER:0)|(opaque?WINDOW_STATE_OPAQUE:0)|(no_input?WINDOW_STATE_NO_INPUT:0);
@@ -2359,14 +2362,34 @@ int gui_window_client_manager_window(
 	uint64_t generation,gui_window_manager_window*window
 ){
 	gui_window_manager_window result={0};
+	gui_window_manager_status status;
 	ipcbus_writer args;
+	uint64_t birth=0;
 	if(!window||flags&~WINDOW_QUERY_BY_ID){errno=EINVAL;return -1;}
 	if(!gui_window_client_is_open(client)){errno=EBADF;return -1;}
+	if((flags&WINDOW_QUERY_BY_ID)&&client->manager_target_id==id)birth=client->manager_target_birth;
+	if(!generation&&!birth){
+		if(gui_window_client_manager_status(client,&status)<0)return -1;
+		generation=status.generation;
+	}
 	gui_window_args(client,&args);
 	gui_window_args_target(&args,(flags&WINDOW_QUERY_BY_ID)!=0,index,id);
 	if(generation)gui_window_arg_int(&args,"generation",(int64_t)generation);
+	if(birth)gui_window_arg_int(&args,"birth",(int64_t)birth);
 	if(gui_window_call_parse(client,"ManagerWindow",&args,gui_window_parse_manager_window,&result)<0)return -1;
 	*window=result;
+	return 0;
+}
+
+static int gui_window_target_birth(gui_window_client*client,uint32_t id,uint64_t generation,uint64_t*birth){
+	gui_window_manager_window target;
+	if(client->manager_target_id==id&&client->manager_target_birth){
+		*birth=client->manager_target_birth;
+		return 0;
+	}
+	if(gui_window_client_manager_window(client,WINDOW_QUERY_BY_ID,0,id,generation,&target)<0)return -1;
+	if(!target.birth){errno=EPROTO;return -1;}
+	*birth=target.birth;
 	return 0;
 }
 
@@ -2374,11 +2397,13 @@ int gui_window_client_manager_window(
 static int gui_window_manager_action(
 	gui_window_client*client,ipcbus_writer*args,const char*action,uint32_t id,uint64_t cookie
 ){
-	if(!gui_window_client_is_open(client)){errno=EBADF;return -1;}
+	uint64_t birth;
+	if(gui_window_target_birth(client,id,0,&birth)<0)return -1;
 	gui_window_args(client,args);
 	ipcbus_write_key(args,"action");
 	ipcbus_write_string(args,action);
 	gui_window_arg_int(args,"id",id);
+	gui_window_arg_int(args,"birth",(int64_t)birth);
 	gui_window_arg_int(args,"cookie",(int64_t)cookie);
 	return 0;
 }
@@ -2410,7 +2435,7 @@ static int gui_window_client_snapshot_into(
 	gui_window_snapshot snapshot={.id=id,.format=format,.width=width,.height=height};
 	gui_window_answer answer;
 	ipcbus_writer args;
-	uint64_t stride=0;
+	uint64_t stride=0,birth;
 	void*shared;
 	int r;
 	if(!id||id==WINDOW_UAPI_ID_AUTO||!width||!height){errno=EINVAL;return -1;}
@@ -2423,6 +2448,7 @@ static int gui_window_client_snapshot_into(
 		errno=ENOTSUP;
 		return -1;
 	}
+	if(gui_window_target_birth(client,id,generation,&birth)<0)return -1;
 	if(fd<0&&gui_window_client_scratch(client,(size_t)*expected,&shared)<0)return -1;
 	gui_window_args(client,&args);
 	gui_window_arg_int(&args,"id",id);
@@ -2430,6 +2456,7 @@ static int gui_window_client_snapshot_into(
 	gui_window_arg_int(&args,"height",height);
 	gui_window_arg_int(&args,"format",format);
 	if(generation)gui_window_arg_int(&args,"generation",(int64_t)generation);
+	gui_window_arg_int(&args,"birth",(int64_t)birth);
 	ipcbus_write_key(&args,"pixels");
 	ipcbus_write_shm(&args,fd>=0?fd:client->scratch.fd,0,*expected,true);
 	if((r=gui_window_call_open(client,"ManagerSnapshot",&args,&answer))==0&&(

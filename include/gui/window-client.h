@@ -131,6 +131,7 @@ struct gui_window_info{
 	/* WINDOW_CREATE_* the window has now. */
 	uint32_t flags;
 	uint32_t id;
+	uint64_t birth;
 	uint32_t desktop_id;
 	int64_t x;
 	int64_t y;
@@ -199,8 +200,10 @@ struct gui_window_manager_window{
 	uint32_t id;
 	uint32_t desktop_id;
 	int32_t owner_pid;
+	int32_t owner_tgid;
 	uint32_t owner_uid;
 	uint32_t owner_gid;
+	uint64_t owner_bus;
 	uint64_t birth;
 	uint32_t role;
 	uint32_t width;
@@ -322,6 +325,8 @@ struct gui_window_client{
 	bool created;
 	bool info_valid;
 	bool manager_claimed;
+	uint32_t manager_target_id;
+	uint64_t manager_target_birth;
 	bool accessibility_claimed;
 	bool mapping_stale;
 	/* The output went away, or its events stopped for good. */

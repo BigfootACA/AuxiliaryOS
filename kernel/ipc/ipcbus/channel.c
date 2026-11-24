@@ -488,7 +488,8 @@ int ipcbus_sub_create(ipcbus_conn*conn,file*bus,uint8_t kind,const char*path,con
 	}
 	spinlock_lock(&e->lock);
 	// watching a method only says whether it is there, which anyone may see
-	if(kind!=IPCBUS_KIND_METHOD&&!ipcbus_perm_allows_locked(ipcbus_entry_perm_locked(e),&sub->cred,PERM_READ)){
+	if((e->prop&&e->prop->scoped)||
+		(kind!=IPCBUS_KIND_METHOD&&!ipcbus_perm_allows_locked(ipcbus_entry_perm_locked(e),&sub->cred,PERM_READ))){
 		spinlock_unlock(&e->lock);
 		if(watch)mutex_unlock(&e->wlock);
 		ipcbus_sub_put(sub);

@@ -91,7 +91,7 @@ def check(guest, output):
     repeats = [entry for entry in programs if entry[2].startswith("--repeat ")]
     assert len(repeats) == 1 and repeats[0][1] == "" and repeats[0][2].split()[1] == "9"
     shots = [entry[2] for entry in events if entry[0] == "screenshot"]
-    assert len(shots) == 56, shots
+    assert len(shots) == 52, shots
     log = guest.command("cat /scene-test/driver.log").replace("\r", "")
     for mode in ("gpu", "cpu"):
         for name in ("settings", "files", "touch", "benchmark-0", "benchmark-15"):

@@ -156,7 +156,7 @@ class Desktop(GuestWaitMixin):
     def desktop(self):
         self.command("busctl --timeout 300000 wait /desktop/session Continue")
         self.call("/desktop/session", "Continue")
-        self.command("busctl --timeout 300000 wait /desktop/wm/0 List")
+        self.command("busctl --timeout 300000 wait /desktop/wm/0 AttachShell")
         with self.condition:
             start = len(self.history)
         self.command("busctl --json watch /desktop/session "
@@ -318,18 +318,6 @@ class Desktop(GuestWaitMixin):
                 return state
         raise RuntimeError(f"search field did not take focus: {state}")
 
-    def wait_frame(self, after):
-        for _ in Wait(f'Config Manager compositor frame >= {after}').poll(self.wait_diagnostics):
-            windows = self.call("/desktop/wm/0", "List")
-            for window in windows:
-                if window.get("title") != "Config Manager":
-                    continue
-                frame = int(window["frame"])
-                if frame >= after:
-                    return frame
-            if not guest_running(self.process):
-                raise RuntimeError("guest exited before presenting the Config Manager frame")
-
     def ocr(self, name):
         executable = shutil.which("tesseract")
         if not executable:
@@ -448,7 +436,8 @@ class Desktop(GuestWaitMixin):
                 if not guest_running(self.process):
                     raise RuntimeError(f"guest exited before presenting revision {revision}")
                 self.condition.wait(0.1)
-        return self.wait_frame(frame)
+        assert frame > 0, "Config Manager did not report a compositor frame"
+        return frame
 
     def wait_dialog(self, marker):
         end = self.wait_marker(marker)

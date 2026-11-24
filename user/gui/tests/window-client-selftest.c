@@ -143,8 +143,11 @@ static int answer_manager_window(gui_window_answer*answer){
 	put_int(writer,"id",17);
 	put_int(writer,"desktop",2);
 	put_int(writer,"pid",42);
-	put_int(writer,"uid",1001);
-	put_int(writer,"gid",1001);
+	put_int(writer,"ownerTgid",40);
+	put_int(writer,"ownerUid",1001);
+	put_int(writer,"ownerGid",1001);
+	put_int(writer,"ownerBus",21);
+	put_int(writer,"birth",19);
 	put_int(writer,"x",-5);
 	put_int(writer,"y",6);
 	put_int(writer,"z",3);
@@ -545,9 +548,9 @@ static void test_manager(gui_window_client*client){
 			"manager exclusion query reports a short output buffer");
 	}
 	check(gui_window_client_manager_window(client,0,3,0,0,&window)==0&&arg_int("index")==3&&!arg_has("id")&&
-		!arg_has("generation"),"manager window lookup by place names the index");
+		arg_int("generation")==7,"manager window lookup by place pins the enumerated generation");
 	check(gui_window_client_manager_activate(client,17,true,50)==0&&!strcmp(arg_string("action"),"activate")&&
-		arg_int("id")==17&&arg_int("desktop")==1&&arg_int("cookie")==50,"activate sends its action");
+		arg_int("id")==17&&arg_int("birth")==19&&arg_int("desktop")==1&&arg_int("cookie")==50,"activate pins its target birth");
 	check(gui_window_client_manager_move_deferred(client,17,-9,8,51,true)==0&&
 		!strcmp(arg_string("action"),"move")&&arg_int("x")==-9&&arg_int("defer")==1,"a deferred move says so");
 	check(gui_window_client_manager_resize(client,17,30,20,52)==0&&!strcmp(arg_string("action"),"resize")&&

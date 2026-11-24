@@ -45,8 +45,6 @@ def capture(args, guest, adb, name):
     header = local.read_bytes()[:24]
     assert header[:8] == b"\x89PNG\r\n\x1a\n", local
     assert struct.unpack(">II", header[16:24]) == args.size, local
-    (args.logs / (name + "-windows.txt")).write_text(
-        guest.command("busctl call /desktop/wm/0 List"))
     return {"scene": name, "sha256": hashlib.sha256(local.read_bytes()).hexdigest()}
 
 
@@ -116,7 +114,7 @@ def instance(args, index, images, reports):
                           "& reference_session=$!")
             guest.desktop()
             time.sleep(10)
-            guest.command("busctl call /desktop/wm/0 List")
+            guest.command("busctl --timeout 300000 wait /desktop/wm/0 Screenshot")
             if index is None:
                 images.append(capture(args, guest, adb, "shell"))
                 for app, command in (("settings", "settings"),
@@ -127,11 +125,8 @@ def instance(args, index, images, reports):
                     time.sleep(2)
                     images.append(capture(args, guest, adb, app))
                     if app != "touch":
-                        for key in (15, 28):
-                            for pressed in (True, False):
-                                value = json.dumps({"code": key, "pressed": pressed})
-                                guest.command("busctl call /desktop/wm/0 InjectKey " +
-                                              shlex.quote(value))
+                        for key in ("tab", "ret"):
+                            guest.control("send-key", {"keys": [{"type": "qcode", "data": key}]})
                         time.sleep(1)
                         images.append(capture(args, guest, adb, app + "-key"))
                     guest.command('kill -TERM "$reference_app"; wait "$reference_app"; true')

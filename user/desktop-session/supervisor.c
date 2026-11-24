@@ -226,6 +226,8 @@ static int session_spawn(
 		return -1;
 	}
 	service->pid=pid,service->running=true,service->next_restart=0;
+	service->authorized_wm=0;
+	service->authorize_after=0;
 	if(session_now(session,&service->spawned_at)<0)service->spawned_at=0;
 	return 0;
 }
@@ -553,6 +555,23 @@ static int session_start_due(desktop_session*session,uint64_t now){
 	return 0;
 }
 
+static void session_bind_shells(desktop_session*session,uint64_t now){
+	if(!session->process->authorize_shell)return;
+	for(size_t i=0;i<session->service_count;i++){
+		desktop_session_service*shell=&session->services[i];
+		if(shell->id!=DESKTOP_SESSION_SERVICE_SHELL||!shell->running||shell->retired||now<shell->authorize_after)continue;
+		for(size_t j=0;j<session->service_count;j++){
+			const desktop_session_service*wm=&session->services[j];
+			if(wm->id!=DESKTOP_SESSION_SERVICE_WINDOW_MANAGER||wm->display_index!=shell->display_index||
+				!wm->running||wm->retired||wm->pid==shell->authorized_wm)continue;
+			shell->authorize_after=now+500;
+			if(!session->process->authorize_shell(session->backend_opaque,wm->wm_path,shell->pid))
+				shell->authorized_wm=wm->pid;
+			break;
+		}
+	}
+}
+
 int desktop_session_step(desktop_session*session){
 	uint64_t now;
 	if(!session||!session->started){errno=EINVAL;return -1;}
@@ -560,6 +579,7 @@ int desktop_session_step(desktop_session*session){
 	if(session_now(session,&now)<0)return -1;
 	if(!session->stopping&&session_output_presence(session,now)<0)return -1;
 	if(!session->stopping&&session_start_due(session,now)<0)return -1;
+	if(!session->stopping)session_bind_shells(session,now);
 	if(session->stopping&&!session_has_children(session))session->finished=true;
 	return 0;
 }

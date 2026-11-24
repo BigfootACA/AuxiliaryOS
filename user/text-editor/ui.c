@@ -499,7 +499,7 @@ static void editor_sync_ime(void){
 		editor->mode!=GUI_TEXT_EDITOR_MODE_CONFIRM_DISCARD&&editor_main.window_id!=WINDOW_UAPI_ID_AUTO;
 	if(requested==editor_main.ime_visible)return;
 	if(requested)(void)gui_wm_client_ime_show(editor_main.socket_path,editor_main.window_id);
-	else (void)gui_wm_client_ime_hide(editor_main.socket_path);
+	else (void)gui_wm_client_ime_hide(editor_main.socket_path,editor_main.window_id);
 	editor_main.ime_visible=requested;
 }
 
@@ -731,7 +731,7 @@ int editor_ui_init(const gui_text_editor_backend_ops*backend,void*opaque,unsigne
 }
 
 void editor_ui_destroy(void){
-	if(editor_main.ime_visible)(void)gui_wm_client_ime_hide(editor_main.socket_path);
+	if(editor_main.ime_visible)(void)gui_wm_client_ime_hide(editor_main.socket_path,editor_main.window_id);
 	editor_main.ime_visible=false;
 	if(editor_main.sync_pending)(void)lv_async_call_cancel(editor_sync,NULL);
 	editor_main.sync_pending=false;

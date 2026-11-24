@@ -766,7 +766,7 @@ $(O)/user/ktests/gui-activity-selftest.o:  $(O)/user/ktests/obj/user/gui/tests/a
 ktests-aggregates += $(O)/user/ktests/gui-activity-selftest.o
 
 window-manager-selftest-src := $(addprefix user/window-manager/, \
-	tests/selftest.c main.c manager.c frame-state.c border-input.c gesture-input.c \
+	tests/selftest.c tests/scene-ipc.c main.c manager.c scene.c trust.c frame-state.c border-input.c gesture-input.c \
 	resize-preview.c snapshot.c icon-pool.c kiosk-policy.c) \
 	user/gui/tests/window-fake.c user/atomic-write.c
 window-manager-selftest-objects := $(addprefix $(O)/user/ktests/obj/,$(addsuffix .o,$(window-manager-selftest-src)))
