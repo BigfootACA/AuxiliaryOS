@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"../wallpaper.h"
+#include<gui/shell-prefs.h>
 #include<stdio.h>
 #include<stdint.h>
 
@@ -13,10 +14,18 @@ static void check(bool valid,const char*message){
 }
 
 int main(void){
+	shell_prefs service_prefs;
 	const lv_image_dsc_t*first=shell_wallpaper_image(
 		SHELL_PREFS_WALLPAPER_AURORA,SHELL_PREFS_THEME_DARK,3840,2160
 	);
 	const lv_image_dsc_t*again;
+	shell_prefs_init(&service_prefs);
+	service_prefs.mode=SHELL_PREFS_MODE_MOBILE;
+	check(shell_wallpaper_apply_service_state(
+		&service_prefs,false,SHELL_PREFS_WALLPAPER_DUSK
+	)==0&&service_prefs.wallpaper==SHELL_PREFS_WALLPAPER_DUSK&&
+		service_prefs.mode==SHELL_PREFS_MODE_MOBILE,
+		"wallpaper-only refresh changes no wider prefs or confd state");
 	check(
 		first&&first->header.w==3840&&first->header.h==2160&&
 		first->header.stride==15360&&first->data_size==3840U*2160U*4U&&first->data,

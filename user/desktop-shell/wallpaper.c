@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include "wallpaper.h"
+#include <errno.h>
 #include <stdlib.h>
 
 typedef struct wallpaper_rgb{
@@ -16,6 +17,15 @@ static uint32_t wallpaper_w;
 static int wallpaper_cached_kind=-1;
 static uint32_t wallpaper_cached_w;
 static uint32_t wallpaper_cached_h;
+
+int shell_wallpaper_apply_service_state(
+	shell_prefs*prefs,bool image,shell_prefs_wallpaper preset
+){
+	if(!prefs||preset<SHELL_PREFS_WALLPAPER_AUTO||
+		preset>SHELL_PREFS_WALLPAPER_SOLID){errno=EINVAL;return -1;}
+	prefs->wallpaper=image?SHELL_PREFS_WALLPAPER_AUTO:preset;
+	return 0;
+}
 
 static wallpaper_rgb wallpaper_lerp(
 	wallpaper_rgb a,wallpaper_rgb b,uint32_t t

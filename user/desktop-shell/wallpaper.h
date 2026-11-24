@@ -15,6 +15,11 @@ extern const lv_image_dsc_t *shell_wallpaper_image(
 	uint32_t width,uint32_t height
 );
 
+/* Apply service state without loading or saving the wider shell preferences. */
+extern int shell_wallpaper_apply_service_state(
+	shell_prefs*prefs,bool image,shell_prefs_wallpaper preset
+);
+
 #ifdef __cplusplus
 }
 #endif

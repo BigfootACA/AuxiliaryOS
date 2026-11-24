@@ -29,11 +29,13 @@ typedef enum wallpaper_store_fault{
 	WALLPAPER_STORE_FAULT_FILE_SYNC,
 	WALLPAPER_STORE_FAULT_RENAME,
 	WALLPAPER_STORE_FAULT_DIR_SYNC,
+	WALLPAPER_STORE_FAULT_PARENT_SYNC,
 }wallpaper_store_fault;
 
 typedef struct wallpaper_store{
 	int dirfd;
 	bool strict;
+	bool uncertain;
 	wallpaper_store_fault fault;
 }wallpaper_store;
 

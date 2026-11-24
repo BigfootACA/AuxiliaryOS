@@ -98,6 +98,11 @@ static bool wallpaper_map_exact(ipcbus_view value,const char*const*keys,size_t c
 
 static int wallpaper_authorize(ipcbus_call*call,const ipcbus_message*message){
 	(void)call;
+	/*
+	 * appuid will add the kernel-stamped shell/Settings role.  Until that
+	 * lands, UID 0 is the only available host identity; the selftest keeps
+	 * the ordinary-root App case as an expected failure.
+	 */
 	if(!message||message->uid||message->tgid<=0||!message->bus)return EACCES;
 	if(message->flags&IPCBUS_MSGF_NOREPLY)return EINVAL;
 	return 0;
@@ -127,10 +132,11 @@ static int32_t wallpaper_on_set_preset(int bus,ipcbus_call*call,const ipcbus_mes
 	bool changed;
 	int error;
 	(void)bus;
+	if(state->failed)return wallpaper_reply_error(call,EIO);
 	if((error=wallpaper_authorize(call,message)))return wallpaper_reply_error(call,error);
 	if(wallpaper_parse_preset(message->value,expected_id,&preset)<0)return wallpaper_reply_error(call,EINVAL);
 	if(strcmp(expected_id,state->record.id))return wallpaper_reply_error(call,ESTALE);
-	if(!state->record.image&&state->record.preset==preset){
+	if(!state->invalid_current&&!state->record.image&&state->record.preset==preset){
 		ipcbus_writer_init(&reply,NULL,0);ipcbus_write_map_begin(&reply);
 		ipcbus_write_key(&reply,"id");ipcbus_write_string(&reply,state->record.id);
 		ipcbus_write_key(&reply,"changed");ipcbus_write_bool(&reply,false);ipcbus_write_map_end(&reply);
@@ -138,8 +144,16 @@ static int32_t wallpaper_on_set_preset(int bus,ipcbus_call*call,const ipcbus_mes
 	}
 	candidate=state->record;candidate.image=false;candidate.width=candidate.height=0;candidate.preset=preset;
 	if(wallpaper_new_id(candidate.id)<0)return wallpaper_reply_error(call,errno);
-	if(wallpaper_store_commit(&state->store,&candidate)<0)return wallpaper_reply_error(call,errno);
-	if(wallpaper_state_value(&candidate,&property)<0)return wallpaper_reply_error(call,errno);
+	if(wallpaper_store_commit(&state->store,&candidate)<0){
+		int saved=errno;
+		if(state->store.uncertain)state->failed=true;
+		return wallpaper_reply_error(call,saved);
+	}
+	if(wallpaper_state_value(&candidate,&property)<0){
+		int saved=errno;
+		state->failed=true;
+		return wallpaper_reply_error(call,saved);
+	}
 	if(ipcbus_property_set(state->state_property,property)<0){
 		int saved=errno;state->failed=true;ipcbus_value_free(property);
 		return wallpaper_reply_error(call,saved);

@@ -337,6 +337,7 @@ typedef struct shell_state{
 	bool wallpaper_due;
 	uint64_t wallpaper_watch_retry_ms;
 	uint64_t wallpaper_poll_after_ms;
+	lv_obj_t*wallpaper_object;
 	uint64_t ime_poll_after_ms;
 	uint32_t launcher_requests_seen;
 	bool launcher_requests_valid;
@@ -1599,9 +1600,39 @@ static bool shell_wallpaper_override(shell_prefs*prefs){
 	gui_wallpaper_state wallpaper;
 	int bus;
 	if(!prefs||(bus=gui_bus())<0||gui_wallpaper_read(bus,&wallpaper)<0)return false;
-	/* Stage one has no image renderer; an image state falls back to auto. */
-	prefs->wallpaper=wallpaper.image?SHELL_PREFS_WALLPAPER_AUTO:wallpaper.preset;
-	return true;
+	return shell_wallpaper_apply_service_state(prefs,wallpaper.image,wallpaper.preset)==0;
+}
+
+static int shell_refresh_wallpaper(shell_state*state){
+	gui_wallpaper_state wallpaper;
+	lv_obj_t*screen,*next=NULL,*old;
+	const lv_image_dsc_t*source;
+	int bus;
+	if(!state||(bus=gui_bus())<0||gui_wallpaper_read(bus,&wallpaper)<0)return -1;
+	if(shell_wallpaper_apply_service_state(
+		&state->prefs,wallpaper.image,wallpaper.preset)<0)return -1;
+	if(!state->window)return 0;
+	screen=(lv_obj_t*)aux_lv_window_screen(state->window);
+	if(!screen)return -1;
+	source=shell_wallpaper_image(
+		state->prefs.wallpaper,state->prefs.theme,state->width,state->height
+	);
+	if(source){
+		next=lv_image_create(screen);
+		if(!next)return -1;
+		lv_image_set_src(next,source);
+		lv_obj_set_size(next,(int32_t)state->width,(int32_t)state->height);
+		lv_image_set_inner_align(next,LV_IMAGE_ALIGN_STRETCH);
+		lv_obj_add_flag(next,LV_OBJ_FLAG_IGNORE_LAYOUT);
+		lv_obj_clear_flag(next,LV_OBJ_FLAG_CLICKABLE);
+		lv_obj_align(next,LV_ALIGN_TOP_LEFT,0,0);
+		lv_obj_move_to_index(next,0);
+	}
+	old=state->wallpaper_object;
+	state->wallpaper_object=next;
+	lv_obj_set_style_bg_color(screen,state->theme.background,0);
+	if(old)lv_obj_del(old);
+	return 0;
 }
 
 /*
@@ -1851,6 +1882,7 @@ static void shell_apply_wallpaper(shell_state*state,lv_obj_t*screen){
 	const lv_image_dsc_t*src;
 	lv_obj_t*img;
 	if(!state||!screen)return;
+	state->wallpaper_object=NULL;
 	src=shell_wallpaper_image(
 		state->prefs.wallpaper,state->prefs.theme,state->width,state->height
 	);
@@ -1862,6 +1894,8 @@ static void shell_apply_wallpaper(shell_state*state,lv_obj_t*screen){
 		lv_obj_add_flag(img,LV_OBJ_FLAG_IGNORE_LAYOUT);
 		lv_obj_clear_flag(img,LV_OBJ_FLAG_CLICKABLE);
 		lv_obj_align(img,LV_ALIGN_TOP_LEFT,0,0);
+		lv_obj_move_to_index(img,0);
+		state->wallpaper_object=img;
 	}
 }
 
@@ -6669,7 +6703,7 @@ int desktop_shell_main(int argc,char**argv){
 			(shell_main.wallpaper_state_watch<0&&ms>=shell_main.wallpaper_poll_after_ms)){
 			shell_main.wallpaper_due=false;
 			shell_main.wallpaper_poll_after_ms=ms+SHELL_WM_FALLBACK_MS;
-			shell_check_prefs_reload(&shell_main);
+			(void)shell_refresh_wallpaper(&shell_main);
 		}
 		shell_finish_ttf_apply(&shell_main);
 		shell_check_idle_lock(&shell_main,ms);

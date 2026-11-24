@@ -73,17 +73,54 @@ static int read_all(int fd,void*buffer,size_t length){
 	return 0;
 }
 
-static int mkdir_path(const char*path){
-	char copy[WALLPAPER_STATE_PATH_MAX];
-	if(!path||strlen(path)>=sizeof(copy)){errno=ENAMETOOLONG;return -1;}
-	strcpy(copy,path);
-	for(char*cursor=copy+1;*cursor;cursor++)if(*cursor=='/'){
-		*cursor=0;
-		if(mkdir(copy,0700)<0&&errno!=EEXIST)return -1;
-		*cursor='/';
+static int wallpaper_open_dir(wallpaper_store*store,const char*path){
+	const char*cursor;
+	int parent=-1,next=-1;
+	if(!store||!path||path[0]!='/'||strlen(path)>=WALLPAPER_STATE_PATH_MAX){
+		errno=EINVAL;return -1;
 	}
-	if(mkdir(copy,0700)<0&&errno!=EEXIST)return -1;
-	return 0;
+	if((parent=open("/",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC))<0)return -1;
+	cursor=path+1;
+	while(*cursor){
+		const char*end;
+		char component[256];
+		size_t length;
+		while(*cursor=='/')cursor++;
+		if(!*cursor)break;
+		end=strchr(cursor,'/');
+		length=end?(size_t)(end-cursor):strlen(cursor);
+		if(!length||length>=sizeof(component)||
+			(length==1U&&cursor[0]=='.')||
+			(length==2U&&cursor[0]=='.'&&cursor[1]=='.')){
+			errno=EINVAL;goto fail;
+		}
+		memcpy(component,cursor,length);component[length]=0;
+		next=openat(parent,component,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+		if(next<0&&errno==ENOENT){
+			if(mkdirat(parent,component,0700)<0&&errno!=EEXIST)goto fail;
+			if(store->fault==WALLPAPER_STORE_FAULT_PARENT_SYNC){
+				errno=EIO;goto fail;
+			}
+			if(fsync(parent)<0)goto fail;
+			next=openat(parent,component,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+		}
+		if(next<0)goto fail;
+		{
+			struct stat info;
+			if(fstat(next,&info)<0||!S_ISDIR(info.st_mode)){errno=ENOTDIR;goto fail;}
+		}
+		close(parent);parent=next;next=-1;
+		cursor+=length;
+	}
+	return parent;
+fail:
+	{
+		int saved=errno;
+		if(next>=0)close(next);
+		if(parent>=0)close(parent);
+		errno=saved;
+	}
+	return -1;
 }
 
 static int wallpaper_dir_validate(int fd,bool strict){
@@ -116,10 +153,11 @@ static void wallpaper_store_cleanup_temps(wallpaper_store*store){
 
 int wallpaper_store_open(wallpaper_store*store,const char*path,bool strict){
 	int fd,saved;
+	wallpaper_store_fault fault;
 	if(!store||!path||path[0]!='/'){errno=EINVAL;return -1;}
-	memset(store,0,sizeof(*store));store->dirfd=-1;store->strict=strict;
-	if(mkdir_path(path)<0)return -1;
-	if((fd=open(path,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC))<0)return -1;
+	fault=store->fault;
+	memset(store,0,sizeof(*store));store->dirfd=-1;store->strict=strict;store->fault=fault;
+	if((fd=wallpaper_open_dir(store,path))<0)return -1;
 	if(wallpaper_dir_validate(fd,strict)<0){saved=errno;close(fd);errno=saved;return -1;}
 	store->dirfd=fd;
 	wallpaper_store_cleanup_temps(store);
@@ -155,7 +193,7 @@ int wallpaper_store_load(wallpaper_store*store,wallpaper_record*record,bool*exis
 	if(fstat(fd,&info)<0||!S_ISREG(info.st_mode)||info.st_nlink!=1||
 		(store->strict&&(info.st_uid!=0||info.st_gid!=0||(info.st_mode&0777)!=0600))||
 		info.st_size!=(off_t)sizeof(header)){
-		saved=errno?:EINVAL;close(fd);errno=saved;return -1;
+		saved=EINVAL;close(fd);errno=saved;return -1;
 	}
 	if(read_all(fd,&header,sizeof(header))<0){saved=errno;close(fd);errno=saved;return -1;}
 	close(fd);
@@ -181,6 +219,7 @@ int wallpaper_store_commit(wallpaper_store*store,const wallpaper_record*record){
 	if(!store||store->dirfd<0||!record||record->image||
 		!wallpaper_id_valid(record->id)||record->preset<SHELL_PREFS_WALLPAPER_AUTO||
 		record->preset>SHELL_PREFS_WALLPAPER_SOLID){errno=EINVAL;return -1;}
+	store->uncertain=false;
 	if(getrandom(&random,sizeof(random),0)!=(ssize_t)sizeof(random))return -1;
 	if(store->fault==WALLPAPER_STORE_FAULT_NO_SPACE){errno=ENOSPC;return -1;}
 	if(snprintf(temporary,sizeof(temporary),".tmp-%ld-%016llx",(long)getpid(),(unsigned long long)random)<0){errno=EOVERFLOW;return -1;}
@@ -193,8 +232,10 @@ int wallpaper_store_commit(wallpaper_store*store,const wallpaper_record*record){
 	fd=-1;
 	if(store->fault==WALLPAPER_STORE_FAULT_RENAME){errno=EIO;goto done;}
 	if(renameat(store->dirfd,temporary,store->dirfd,"current")<0)goto done;
+	store->uncertain=true;
 	if(store->fault==WALLPAPER_STORE_FAULT_DIR_SYNC){errno=EIO;goto done_after_rename;}
-	if(fsync(store->dirfd)<0)goto done_after_rename;
+	if(wallpaper_sync(store,store->dirfd,WALLPAPER_STORE_FAULT_DIR_SYNC)<0)goto done_after_rename;
+	store->uncertain=false;
 	result=0;
 done_after_rename:
 	if(result<0){saved=errno;errno=saved;}
