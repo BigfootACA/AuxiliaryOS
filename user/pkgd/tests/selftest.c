@@ -883,28 +883,55 @@ done:
 
 static int store_state(unsigned expected){return store_check(expected,false);}
 
-static int app_data_state(const char*id,uid_t uid,bool present,bool empty){
-	char path[PKGD_PATH_MAX],buffer[4096];struct stat st;ssize_t length;
-	int fd=-1,result=-1;unsigned entries=0;
-	if(lstat(PKGD_DATA,&st)<0||!S_ISDIR(st.st_mode)||st.st_uid||st.st_gid||
-	   (st.st_mode&07777)!=0711)return -1;
-	if(snprintf(path,sizeof(path),"%s/%s",PKGD_DATA,id)>=(int)sizeof(path))return -1;
-	if(!present)return lstat(path,&st)<0&&errno==ENOENT?0:-1;
-	if(lstat(path,&st)<0||!S_ISDIR(st.st_mode)||st.st_uid!=uid||st.st_gid!=uid||
-	   (st.st_mode&07777)!=0700)return -1;
-	if(!empty)return 0;
-	if((fd=open(path,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC))<0)return -1;
+static int app_data_empty(int fd){
+	char buffer[4096];ssize_t length;
 	while((length=getdents64(fd,buffer,sizeof(buffer)))>0)
 		for(size_t at=0;at<(size_t)length;){
 			selftest_dirent*entry=(selftest_dirent*)(buffer+at);
-			if(!entry->record_length||at+entry->record_length>(size_t)length)goto done;
+			if(!entry->record_length||at+entry->record_length>(size_t)length)return -1;
+			at+=entry->record_length;
+			if(strcmp(entry->name,".")&&strcmp(entry->name,".."))return -1;
+		}
+	return length<0?-1:0;
+}
+
+static int app_data_root_clean(int fd){
+	char buffer[4096];ssize_t length;
+	while((length=getdents64(fd,buffer,sizeof(buffer)))>0)
+		for(size_t at=0;at<(size_t)length;){
+			selftest_dirent*entry=(selftest_dirent*)(buffer+at);
+			if(!entry->record_length||at+entry->record_length>(size_t)length)return -1;
 			at+=entry->record_length;
 			if(strcmp(entry->name,".")&&strcmp(entry->name,"..")&&
-			   strcmp(entry->name,"files")&&strcmp(entry->name,"cache"))entries++;
+			   strcmp(entry->name,"files")&&strcmp(entry->name,"cache"))return -1;
 		}
-	if(length<0||entries)goto done;
+	return length<0?-1:0;
+}
+
+static int app_data_state(const char*id,uid_t uid,bool present,bool empty){
+	char path[PKGD_PATH_MAX],child[PKGD_PATH_MAX];struct stat st;int fd=-1,childfd=-1,result=-1;
+	static const char*const children[]={"files","cache"};
+	if(lstat(PKGD_DATA,&st)<0)return -1;
+	if(!S_ISDIR(st.st_mode)||st.st_uid||st.st_gid||(st.st_mode&07777)!=0711){errno=EACCES;return -1;}
+	if(snprintf(path,sizeof(path),"%s/%s",PKGD_DATA,id)>=(int)sizeof(path))return -1;
+	if(!present){
+		if(lstat(path,&st)==0){errno=EEXIST;return -1;}
+		return errno==ENOENT?0:-1;
+	}
+	if(lstat(path,&st)<0||!S_ISDIR(st.st_mode)||st.st_uid!=uid||st.st_gid!=uid||
+	   (st.st_mode&07777)!=0700)return -1;
+	if((fd=open(path,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC))<0)return -1;
+	for(size_t i=0;i<2;i++){
+		if(snprintf(child,sizeof(child),"%s/%s",path,children[i])>=(int)sizeof(child))goto done;
+		if(lstat(child,&st)<0||!S_ISDIR(st.st_mode)||st.st_uid!=uid||st.st_gid!=uid||
+		   (st.st_mode&07777)!=0700||(childfd=open(child,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC))<0)goto done;
+		if(empty&&app_data_empty(childfd)<0)goto done;
+		close(childfd);childfd=-1;
+	}
+	if(empty&&app_data_root_clean(fd)<0)goto done;
 	result=0;
 done:
+	if(childfd>=0)close(childfd);
 	close(fd);return result;
 }
 
@@ -917,6 +944,24 @@ static int install_file(const char*path,unsigned fault){
 	if(result<0)printf("install %s fault %u at %s: %s\n",path,fault,
 		pkgd_test_stage(),strerror(saved));
 	return result;
+}
+
+static int crashed_install(const char*path,unsigned fault){
+	int fd=open(path,O_RDONLY|O_CLOEXEC);pid_t child;int status;
+	if(fd<0)return -1;
+	child=fork();
+	if(child==0){pkgd_test_fault(fault);(void)pkgd_test_install(fd);_exit(1);}
+	close(fd);if(child<0)return -1;
+	if(waitpid(child,&status,0)!=child)return -1;
+	return WIFSIGNALED(status)&&WTERMSIG(status)==SIGKILL?0:-1;
+}
+
+static int crashed_remove(const char*id,unsigned fault){
+	pid_t child=fork();int status;
+	if(child==0){pkgd_test_fault(fault);(void)pkgd_test_remove(id);_exit(1);}
+	if(child<0)return -1;
+	if(waitpid(child,&status,0)!=child)return -1;
+	return WIFSIGNALED(status)&&WTERMSIG(status)==SIGKILL?0:-1;
 }
 
 static int installed(const char*id,int64_t code,const char*hash){
@@ -1658,45 +1703,58 @@ static void clear_large_test(void){
 	uid_t runtime=pkgd_test_runtime();
 	bool ok=runtime>=PKGD_APP_UID_BASE&&app_data_state("hello-world",runtime,true,false)==0;
 	int dir=open(PKGD_DATA "/hello-world",O_RDONLY|O_DIRECTORY|O_CLOEXEC),nested=-1;
-	for(unsigned i=0;ok&&dir>=0&&i<PKGD_ENTRY_COUNT_MAX+100;i++){
+	for(size_t i=0;i<2&&ok;i++){
+		const char*name=i?"cache":"files";int sub=openat(dir,name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+		int marker=sub<0?-1:openat(sub,"sentinel",O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
+		if(marker<0||fchown(marker,runtime,runtime)<0)ok=false;
+		if(marker>=0)close(marker);
+		if(sub>=0)close(sub);
+	}
+	for(unsigned i=0;ok&&dir>=0&&i<PKGD_ENTRY_COUNT_MAX+100U;i++){
 		char name[32];snprintf(name,sizeof(name),"item-%u",i);
 		int fd=openat(dir,name,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
-		if(fd<0)ok=false;else close(fd);
+		if(fd<0||fchown(fd,runtime,runtime)<0)ok=false;
+		if(fd>=0)close(fd);
 	}
 	if(dir>=0)nested=dup(dir);
-	for(unsigned i=0;ok&&nested>=0&&i<PKGD_PATH_DEPTH_MAX+10;i++){
-		if(mkdirat(nested,"nested",0700)<0){ok=false;break;}
+	for(unsigned i=0;ok&&nested>=0&&i<PKGD_PATH_DEPTH_MAX+10U;i++){
+		if(mkdirat(nested,"nested",0700)<0||fchownat(nested,"nested",runtime,runtime,0)<0){ok=false;break;}
 		int next=openat(nested,"nested",O_RDONLY|O_DIRECTORY|O_CLOEXEC);
 		close(nested);nested=next;
 		if(next<0)ok=false;
 	}
 	if(nested>=0)close(nested);
-	if(dir>=0){ok=ok&&symlinkat(PKGD_INDEX,dir,"outside")==0;close(dir);}else ok=false;
+	if(dir>=0){ok=ok&&symlinkat(PKGD_INDEX,dir,"outside")==0&&
+		fchownat(dir,"outside",runtime,runtime,AT_SYMLINK_NOFOLLOW)==0;close(dir);}else ok=false;
 	check(ok,"create app data exceeding archive count and depth limits");
 	check(package_status("Clear","hello-world")==0&&app_data_state("hello-world",runtime,true,true)==0&&
 		list_status(PKGD_PATH,"hello-world"),"Clear iterates through large data and never follows symlinks");
 }
 
 static void data_path_negative_tests(const char*source){
-	char path[PKGD_PATH_MAX];struct stat before,after;int fd=-1,result,saved;
+	char path[PKGD_PATH_MAX],sentinel[PKGD_PATH_MAX];struct stat before,after;int fd=-1,result,saved;
 	if(snprintf(path,sizeof(path),"%s/hello-world",PKGD_DATA)>=(int)sizeof(path)){
 		check(0,"format application data path");return;
 	}
 	check(mkdir(PKGD_DATA,0711)==0||errno==EEXIST,"prepare application data root for collision tests");
-	check(mkdir(path,0700)==0&&chown(path,4242,4242)==0,
+	check(mkdir(path,0700)==0&&chown(path,4242,4242)==0&&
+		snprintf(sentinel,sizeof(sentinel),"%s/sentinel",path)<(int)sizeof(sentinel)&&
+		(fd=open(sentinel,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600))>=0&&
+		write(fd,"keep",4)==4&&fchown(fd,4242,4242)==0&&!close(fd),
 		"create an application data directory owned by another uid");
 	fd=open(source,O_RDONLY|O_CLOEXEC);errno=0;
 	result=fd<0?-1:pkgd_test_install(fd);saved=errno;
 	if(fd>=0)close(fd);
-	check(result<0&&saved==EEXIST&&!lstat(path,&after)&&after.st_uid==4242&&after.st_gid==4242,
-		"installation rejects an application data directory owned by another uid");
-	check(rmdir(path)==0,"remove the colliding application data directory");
+	check(result<0&&(saved==EEXIST||saved==EACCES)&&!lstat(path,&after)&&after.st_uid==4242&&after.st_gid==4242&&
+		!lstat(sentinel,&after)&&after.st_uid==4242&&after.st_gid==4242,
+		"installation rejects an application data directory and preserves its sentinel");
+	check(unlink(sentinel)==0&&rmdir(path)==0,"remove the colliding application data directory");
 	check(lstat("/etc",&before)==0&&symlink("/etc",path)==0,
 		"create a symlink at the application data directory");
 	fd=open(source,O_RDONLY|O_CLOEXEC);errno=0;
 	result=fd<0?-1:pkgd_test_install(fd);saved=errno;
 	if(fd>=0)close(fd);
-	check(result<0&&saved==EEXIST&&lstat(path,&after)==0&&S_ISLNK(after.st_mode)&&
+	check(result<0&&(saved==EEXIST||saved==ELOOP||saved==EACCES)&&lstat(path,&after)==0&&S_ISLNK(after.st_mode)&&
 		lstat("/etc",&after)==0&&after.st_uid==before.st_uid&&after.st_gid==before.st_gid&&
 		(after.st_mode&07777)==(before.st_mode&07777),
 		"installation rejects a symlink without changing its target");
@@ -1704,6 +1762,45 @@ static void data_path_negative_tests(const char*source){
 	check(install_file(source,1U<<PKGD_FAULT_INDEX_WRITE)<0&&
 		app_data_state("hello-world",0,false,false)==0,
 		"an index write failure removes a newly created application data directory");
+}
+
+static void destructive_data_negative_tests(const char*source){
+	char path[PKGD_PATH_MAX],backup[PKGD_PATH_MAX];struct stat before,after;uid_t runtime;
+	int fd;bool moved;
+	fd=open(source,O_RDONLY|O_CLOEXEC);
+	check(fd>=0&&pkgd_test_install(fd)==0,"install a package for destructive data checks");
+	if(fd>=0)close(fd);
+	runtime=pkgd_test_runtime();
+	if(snprintf(path,sizeof(path),"%s/hello-world",PKGD_DATA)>=(int)sizeof(path)||
+	   snprintf(backup,sizeof(backup),"%s/hello-world.saved",PKGD_DATA)>=(int)sizeof(backup)){
+		check(0,"format destructive data paths");return;
+	}
+	check(chown(path,4242,4242)==0&&package_status("Clear","hello-world")<0&&
+		!lstat(path,&after)&&after.st_uid==4242&&after.st_gid==4242,
+		"Clear refuses an application data directory owned by another uid");
+	check(chown(path,runtime,runtime)==0&&chmod(path,0700)==0,
+		"restore the application data owner after the Clear collision");
+	check(lstat("/etc",&before)==0&&(moved=rename(path,backup)==0)&&symlink("/etc",path)==0&&
+		package_status("Clear","hello-world")<0&&lstat("/etc",&after)==0&&
+		after.st_uid==before.st_uid&&after.st_gid==before.st_gid&&unlink(path)==0&&
+		rename(backup,path)==0,
+		"Clear rejects a top-level symlink without touching its target");
+	check(chown(path,4242,4242)==0&&package_status("Remove","hello-world")<0&&
+		!lstat(path,&after)&&after.st_uid==4242&&after.st_gid==4242&&
+		pkgd_test_entry("hello-world",NULL,NULL)==0&&
+		chown(path,runtime,runtime)==0&&chmod(path,0700)==0&&
+		package_status("Remove","hello-world")==0,
+		"Remove refuses wrong-owner data and succeeds after restoration");
+	fd=open(source,O_RDONLY|O_CLOEXEC);
+	check(fd>=0&&pkgd_test_install(fd)==0,"reinstall a package for Remove symlink checks");
+	if(fd>=0)close(fd);
+	check(lstat("/etc",&before)==0&&rename(path,backup)==0&&symlink("/etc",path)==0&&
+		package_status("Remove","hello-world")<0&&lstat("/etc",&after)==0&&
+		after.st_uid==before.st_uid&&after.st_gid==before.st_gid&&
+		pkgd_test_entry("hello-world",NULL,NULL)==0&&unlink(path)==0&&
+		rename(backup,path)==0&&package_status("Remove","hello-world")==0,
+		"Remove rejects a top-level symlink without touching its target");
+	(void)moved;
 }
 
 static bool fixture_key_setup(const char*file,const char*path){
@@ -2627,6 +2724,21 @@ static int prepare_package(const char*path){
 	return install_file(path,0);
 }
 
+static void check_data_recovery(const char*name,const char*message){
+	int recovered=pkgd_test_recover(),saved=errno;
+	bool pending=pkgd_test_pending();
+	int state=app_data_state("hello-world",0,false,false);
+	int state_error=errno;
+	if(recovered<0)
+		printf("pkgd: %s recovery failed at %s: %s\n",name,pkgd_test_stage(),strerror(saved));
+	else if(pending||state){
+		printf("pkgd: %s recovery state: pending=%d data_state=%d",name,pending,state);
+		if(state)printf(" data_error=%s",strerror(state_error));
+		printf("\n");
+	}
+	check(recovered==0&&!pending&&state==0,message);
+}
+
 static void fault_transaction_tests(const char*first,const char*second){
 	static const unsigned install_faults[]={
 		PKGD_FAULT_STAGE_WRITE,PKGD_FAULT_STAGE_FSYNC,PKGD_FAULT_STAGE_RENAME,
@@ -2717,9 +2829,9 @@ static void fault_transaction_tests(const char*first,const char*second){
 		if(fault==PKGD_FAULT_RECOVER_FINISH)
 			check(!store_check(1,true),"pending update transaction has durable metadata");
 		check(pkgd_test_recover()==0,"restart completes update rollback recovery");
-		check(!store_state(1)&&installed("hello-world",1,first_hash)&&
-			package_readable(first_hash)&&!package_readable(second_hash),
-			"recovered update rollback has one consistent state");
+		check(!store_state(1),"recovered update rollback has one package root");
+		check(installed("hello-world",1,first_hash)&&package_readable(first_hash)&&
+			!package_readable(second_hash),"recovered update rollback restores the old package");
 	}
 	for(size_t i=0;i<sizeof(update_forward_faults)/sizeof(update_forward_faults[0]);i++){
 		unsigned fault=update_forward_faults[i];
@@ -2730,9 +2842,9 @@ static void fault_transaction_tests(const char*first,const char*second){
 		if(fault==PKGD_FAULT_RECOVER_FINISH)
 			check(!store_check(1,true),"pending committed update has durable metadata");
 		check(pkgd_test_recover()==0,"restart completes committed update recovery");
-		check(!store_state(1)&&installed("hello-world",2,second_hash)&&
-			package_readable(second_hash)&&!package_readable(first_hash),
-			"recovered committed update has one consistent state");
+		check(!store_state(1),"recovered committed update has one package root");
+		check(installed("hello-world",2,second_hash)&&package_readable(second_hash)&&
+			!package_readable(first_hash),"recovered committed update keeps the new package");
 	}
 	for(size_t i=0;i<sizeof(remove_rollback_faults)/sizeof(remove_rollback_faults[0]);i++){
 		unsigned fault=remove_rollback_faults[i];
@@ -2745,8 +2857,9 @@ static void fault_transaction_tests(const char*first,const char*second){
 		if(fault==PKGD_FAULT_RECOVER_FINISH)
 			check(!store_check(1,true),"pending remove rollback has durable metadata");
 		check(pkgd_test_recover()==0,"restart completes remove rollback recovery");
-		check(!store_state(1)&&installed("hello-world",2,second_hash)&&package_readable(second_hash),
-			"recovered remove rollback has one consistent state");
+		check(!store_state(1),"recovered remove rollback has one package root");
+		check(installed("hello-world",2,second_hash)&&package_readable(second_hash),
+			"recovered remove rollback restores the package");
 	}
 	for(size_t i=0;i<sizeof(remove_forward_faults)/sizeof(remove_forward_faults[0]);i++){
 		unsigned fault=remove_forward_faults[i];
@@ -2762,6 +2875,24 @@ static void fault_transaction_tests(const char*first,const char*second){
 		check(!store_state(0)&&pkgd_test_entry("hello-world",NULL,NULL)<0,
 			"recovered committed remove has one consistent state");
 	}
+	if(prepare_package(first)<0||pkgd_test_remove("hello-world")<0){
+		check(0,"prepare install crash recovery test");return;
+	}
+	check(crashed_install(first,1U<<PKGD_FAULT_DATA_PREPARE_CRASH)==0&&pkgd_test_pending(),
+		"SIGKILL after data preparation leaves a recoverable transaction");
+	pkgd_test_fault(0);
+	check_data_recovery("interrupted install","restart rolls back data from an interrupted install");
+	if(prepare_package(first)<0){check(0,"prepare remove crash recovery test");return;}
+	check(crashed_remove("hello-world",1U<<PKGD_FAULT_REMOVE_DATA_CRASH)==0&&pkgd_test_pending(),
+		"SIGKILL before data removal leaves a recoverable transaction");
+	pkgd_test_fault(0);
+	check_data_recovery("interrupted removal","restart completes interrupted removal data cleanup");
+	if(prepare_package(first)<0){check(0,"prepare remove data retry test");return;}
+	pkgd_test_fault((1U<<PKGD_FAULT_REMOVE_DATA)|(1U<<PKGD_FAULT_RECOVER_DATA_REMOVE));
+	check(pkgd_test_remove("hello-world")<0&&pkgd_test_pending(),
+		"failed data removal retains a pending transaction");
+	pkgd_test_fault(0);
+	check_data_recovery("cleanup retry","retry removes data after a cleanup failure");
 	check(pkgd_test_recover()==0&&!pkgd_test_pending(),"recovery without a journal is a no-op");
 }
 
@@ -2987,6 +3118,7 @@ static void service_tests(void){
 	check(!store_state(0)&&unlink(PKGD_INDEX)==0,"reset isolated publisher history before end-to-end tests");
 	running_instance_tests(install_path,hash);
 	driving_approval_tests();
+	destructive_data_negative_tests(install_path);
 }
 
 static int window_call(int bus,const char*method,uint32_t client,uint32_t*opened){
