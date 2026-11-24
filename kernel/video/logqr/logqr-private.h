@@ -51,9 +51,16 @@ int logqr_snapshot_build(void**payload,size_t*length);
 uint64_t logqr_auto_deadline(uint64_t cap_ms,uint64_t boot_completed_ms);
 
 #ifdef CONFIG_SELFTEST
+typedef struct logqr_test_progress{
+	uint32_t id;
+	uint16_t next;
+	uint64_t frames;
+}logqr_test_progress;
+
 extern int logqr_test_enter(void);
 extern int logqr_test_frame(void);
 extern int logqr_test_exit(void);
+extern logqr_test_progress logqr_test_get_progress(void);
 #endif
 
 #endif

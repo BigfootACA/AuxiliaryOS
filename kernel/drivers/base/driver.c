@@ -33,6 +33,7 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/device-snapshot.h>
+#include<kernel/interaction/display/display-core.h>
 #include<kernel/tty/tty-stream.h>
 #include<platform.h>
 #include<kernel/core/device-handoff.h>
@@ -654,6 +655,8 @@ int driver_call_probe(device*dev){
 			error=dependency;
 		}
 	}else error=driver_call_probe_unlocked(dev,&admitted);
+	if(!error&&dev->driver->type==DRIVER_DISPLAY&&display_from_device(dev))
+		display_notify(dev,DISPLAY_NOTIFY_READY);
 	spinlock_lock(&dev->lock);
 	dev->probe_errno=error<0?-error:error;
 	dev->probe_time_ms=start?timer_read_milliseconds()-start:0;

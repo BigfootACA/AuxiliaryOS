@@ -248,10 +248,11 @@ struct display_driver{
 #define DISPLAY_NOTIFY_MODE_CHANGED         0x8U
 /* The logical size or rotation changed: clients lay the output out again. */
 #define DISPLAY_NOTIFY_GEOMETRY_CHANGED     0x10U
+#define DISPLAY_NOTIFY_READY                0x20U
 struct display_client{
 	int(*added)(device*dev);
 	int(*removed)(device*dev);
-	/* Firmware handoff retirement; commit completion has its token callback. */
+	/* Firmware handoff retirement, ready output, or revocation/mode change. */
 	void(*notify)(device*dev,uint32_t event);
 	void(*commit_done)(device*dev,uint64_t cookie,uint64_t generation,int status);
 	display_client*next;

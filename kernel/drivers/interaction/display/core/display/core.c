@@ -2520,8 +2520,11 @@ static int display_device_init_common(
 	INIT_WORK(&display->client_work,display_clients_work);
 	/* Window clients need the published identity before they attach. */
 	display_endpoint_publish(display);
-	if (announce)
+	if (announce) {
 		display_clients_notify(display);
+		if (dev->status == DEVICE_STARTED)
+			display_notify(dev, DISPLAY_NOTIFY_READY);
+	}
 	RET(0);
 }
 

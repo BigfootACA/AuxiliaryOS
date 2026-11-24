@@ -11,7 +11,6 @@
 #include<stdio.h>
 #include<kernel/core/cmdline.h>
 #include<kernel/core/boot.h>
-#include<kernel/core/device-snapshot.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/log.h>
@@ -41,6 +40,12 @@
 #define LOGQR_AUTO_ATTEMPTS 240U
 #define LOGQR_REBIND_MS 5000U
 
+typedef enum logqr_output_kind{
+	LOGQR_OUTPUT_CONSOLE,
+	LOGQR_OUTPUT_EARLY,
+	LOGQR_OUTPUT_NATIVE,
+}logqr_output_kind;
+
 typedef struct logqr_session{
 	device*display;
 	display_layer*layer;
@@ -63,6 +68,7 @@ typedef struct logqr_session{
 	uint64_t frames;
 	uint64_t rebind_deadline_ms;
 	bool console_claimed;
+	bool provisional;
 }logqr_session;
 
 typedef struct logqr_state{
@@ -84,6 +90,7 @@ static uint64_t auto_deadline_ms;
 static unsigned auto_attempts;
 static bool auto_finished;
 static bool initialized;
+static bool native_ready;
 
 REGISTER_CMDLINE(logqr_auto){
 	.key="logqr.auto=",
@@ -143,38 +150,6 @@ static int session_clear(void){
 	return 0;
 }
 
-static int find_display(display_endpoint**output,bool*console){
-	device_snapshot*snapshot=device_snapshot_take();
-	int r=snapshot?ENOENT:errno?:ENOMEM;
-	*output=NULL;
-	*console=false;
-	/* Prefer a started native output even if a firmware display is also started. */
-	for(size_t i=0;i<device_snapshot_count(snapshot);i++){
-		device*dev=device_snapshot_at(snapshot,i);
-		display_device*display;
-		screen*scr;
-		screen_info current;
-		if(!dev||dev->status!=DEVICE_STARTED||!dev->driver||
-			dev->driver->type!=DRIVER_DISPLAY)continue;
-		if(*output&&dev->features.early)continue;
-		if(!(display=display_from_device(dev)))continue;
-		if(!(scr=display_get_screen(dev)))continue;
-		display_endpoint*endpoint=NULL;
-		if(!screen_get_info(scr,&current)&&current.width&&current.height)
-			endpoint=display_endpoint_ref(display->endpoint);
-		display_put_screen(scr);
-		if(!endpoint)continue;
-		display_endpoint_put(*output);
-		*output=endpoint;
-		if(!dev->features.early)break;
-	}
-	device_snapshot_release(snapshot);
-	if(*output)return 0;
-	if(!(*output=screen_console_get_output()))return r;
-	*console=true;
-	return 0;
-}
-
 static uint32_t new_session_id(void){
 	uint32_t id=0;
 	static uint32_t sequence;
@@ -185,18 +160,73 @@ static uint32_t new_session_id(void){
 	return id?:1U;
 }
 
-static int session_layout(screen_info*info){
-	size_t available_height;
+static int logqr_module_size(const screen_info*info,size_t*size){
+	size_t available_height,modules;
 	size_t bits=color_format_bits(info->format);
 	if(bits<8U||bits%8U)return ENOTSUP;
 	if(info->width>UINT32_MAX||info->height>UINT32_MAX)return EOVERFLOW;
-	session.width=(uint32_t)info->width;
-	session.height=(uint32_t)info->height;
 	if(info->height<=LOGQR_TEXT_HEIGHT+125U*3U)return ENOSPC;
 	available_height=info->height-LOGQR_TEXT_HEIGHT;
-	session.module_size=MIN((size_t)6U,
+	modules=MIN((size_t)6U,
 		MIN(info->width,available_height)/(117U+LOGQR_QUIET_ZONE*2U));
-	if(session.module_size<3U)return ENOSPC;
+	if(modules<3U)return ENOSPC;
+	if(size)*size=modules;
+	return 0;
+}
+
+static int find_started_display(bool native_only,display_endpoint**output,logqr_output_kind*kind){
+	display_record*records;
+	size_t written,total;
+	int r=display_inventory_snapshot(NULL,0,&written,&total),error=ENOENT;
+	if(r&&r!=ENOSPC)return r;
+	if(!total)return ENOENT;
+	if(!(records=calloc(total,sizeof(*records))))return ENOMEM;
+	r=display_inventory_snapshot(records,total,&written,&total);
+	if(r&&r!=ENOSPC){
+		free(records);
+		return r;
+	}
+	for(size_t i=0;i<written;i++){
+		display_endpoint*endpoint=display_endpoint_get_by_id(records[i].id);
+		display_access access;
+		screen_info info;
+		if(!endpoint)continue;
+		if(!display_endpoint_access_begin(endpoint,&access)){
+			device*dev=access.device;
+			bool early=dev->features.early;
+			if(dev->status==DEVICE_STARTED&&(!early||(!native_only&&!*output))){
+				r=screen_get_info(access.screen,&info);
+				if(!r)r=logqr_module_size(&info,NULL);
+				if(!r&&native_only&&dev!=session.display&&display_console_claim_owner(dev))r=EBUSY;
+				if(!r){
+					display_endpoint_put(*output);
+					*output=endpoint;
+					*kind=early?LOGQR_OUTPUT_EARLY:LOGQR_OUTPUT_NATIVE;
+					endpoint=NULL;
+				}else error=r;
+			}
+			display_endpoint_access_end(&access);
+		}
+		display_endpoint_put(endpoint);
+		if(*kind==LOGQR_OUTPUT_NATIVE)break;
+	}
+	free(records);
+	return *output?0:error;
+}
+
+static int find_display(bool native_only,display_endpoint**output,logqr_output_kind*kind){
+	*output=NULL;
+	*kind=LOGQR_OUTPUT_CONSOLE;
+	int r=find_started_display(native_only,output,kind);
+	if(r&&!native_only&&(*output=screen_console_get_output()))return 0;
+	return r;
+}
+
+static int session_layout(screen_info*info){
+	int r=logqr_module_size(info,&session.module_size);
+	if(r)return r;
+	session.width=(uint32_t)info->width;
+	session.height=(uint32_t)info->height;
 	session.qr_size=(117U+LOGQR_QUIET_ZONE*2U)*session.module_size;
 	session.qr_position.x=(info->width-session.qr_size)/2U;
 	session.qr_position.y=(info->height-LOGQR_TEXT_HEIGHT-session.qr_size)/2U;
@@ -214,7 +244,7 @@ static int render_frame(void){
 	int r;
 	uint16_t index;
 	if(!session.screen||!session.qr_image||!session.stream.blocks)return ENODEV;
-	index=session.next_frame++%session.stream.block_count;
+	index=session.next_frame;
 	if((r=logqr_frame_build(&session.stream,index,frame,sizeof(frame))))return r;
 	ascii_length=logqr_base64url_encode(frame,sizeof(frame),session.qr_ascii);
 	if(ascii_length>997U)return EOVERFLOW;
@@ -257,11 +287,12 @@ static int render_frame(void){
 	(void)screen_draw_ascii_string(session.screen,&position,session.text_font,
 		"triple POWER exits");
 	if((r=screen_flush(session.screen)))return r;
+	session.next_frame=(index+1U)%session.stream.block_count;
 	session.frames++;
 	return 0;
 }
 
-static int session_attach(display_endpoint*output,bool console){
+static int session_attach(display_endpoint*output,logqr_output_kind kind){
 	display_access access;
 	screen_info info;
 	display_layer_state layer_state={
@@ -272,6 +303,10 @@ static int session_attach(display_endpoint*output,bool console){
 	};
 	int r;
 	if((r=display_endpoint_access_begin(output,&access)))return r;
+	if(kind!=LOGQR_OUTPUT_CONSOLE&&access.device->status!=DEVICE_STARTED){
+		r=ENODEV;
+		goto out;
+	}
 	if((r=screen_get_info(access.screen,&info)))goto out;
 	if((r=session_layout(&info)))goto out;
 	if((r=screen_required_size(info.width,info.height,info.stride,info.format,&session.buffer_size)))goto out;
@@ -282,6 +317,7 @@ static int session_attach(display_endpoint*output,bool console){
 	if((r=display_console_claim(access.device,&session)))goto out;
 	session.display=access.device;
 	session.console_claimed=true;
+	session.provisional=kind!=LOGQR_OUTPUT_NATIVE;
 	/* Compose over the console's scanout through the normal display flush path. */
 	if((r=display_layer_create_owned_with_state(
 		session.display,&session.layer,DISPLAY_LAYER_ID_AUTO,session.buffer,session.buffer_size,
@@ -292,7 +328,7 @@ static int session_attach(display_endpoint*output,bool console){
 		goto out;
 	}
 	r=screen_fill_screen(session.screen,color_black);
-	if(!r&&console)log_info("logqr: using console framebuffer %s",session.display->id);
+	if(!r&&kind==LOGQR_OUTPUT_CONSOLE)log_info("logqr: using console framebuffer %s",session.display->id);
 out:
 	display_endpoint_access_end(&access);
 	if(r){
@@ -304,11 +340,11 @@ out:
 
 static int enter_mode(void){
 	display_endpoint*output;
-	bool console;
+	logqr_output_kind kind;
 	void*payload=NULL;
 	size_t payload_size=0;
 	int r;
-	if((r=find_display(&output,&console)))return r;
+	if((r=find_display(false,&output,&kind)))return r;
 	if((r=logqr_snapshot_build(&payload,&payload_size)))goto fail;
 	r=logqr_stream_build(payload,payload_size,new_session_id(),&session.stream);
 	free(payload);
@@ -321,7 +357,7 @@ static int enter_mode(void){
 		r=ENOMEM;
 		goto fail;
 	}
-	if((r=session_attach(output,console)))goto fail;
+	if((r=session_attach(output,kind)))goto fail;
 	if((r=render_frame()))goto fail;
 	display_endpoint_put(output);
 	log_debug("logqr: session=%08x payload=%zu compressed=%zu crc=%08x k=%u r=%u",
@@ -339,15 +375,39 @@ fail:
 	return r;
 }
 
-/* A live output stays pinned. If retired, resume the same stream on the next output. */
+static int session_promote(void){
+	display_endpoint*output;
+	display_access access;
+	logqr_output_kind kind;
+	int r=find_display(true,&output,&kind);
+	if(r)return r;
+	if(!(r=display_endpoint_access_begin(output,&access))){
+		bool same=access.device==session.display;
+		display_endpoint_access_end(&access);
+		if(same)session.provisional=false;
+		else{
+			session.rebind_deadline_ms=now_ms()+LOGQR_REBIND_MS;
+			if(!(r=session_detach()))r=session_attach(output,kind);
+			if(!r)log_info("logqr: beacon moved to %s",session.display->id);
+		}
+	}
+	display_endpoint_put(output);
+	return r;
+}
+
+/* Start changing outputs only here, between complete QR frames. */
 static int render_next_frame(void){
+	if(session.screen&&session.provisional&&__atomic_exchange_n(&native_ready,false,__ATOMIC_ACQ_REL)){
+		int r=session_promote();
+		if(r&&r!=ENOENT&&r!=ENODEV)log_warn("logqr: native handoff failed: %s",strerror(r));
+	}
 	if(!session.screen){
 		display_endpoint*output;
-		bool console;
+		logqr_output_kind kind;
 		int r;
 		if((r=session_detach()))return r;
-		if((r=find_display(&output,&console)))return r;
-		r=session_attach(output,console);
+		if((r=find_display(false,&output,&kind)))return r;
+		r=session_attach(output,kind);
 		display_endpoint_put(output);
 		if(r)return r;
 		log_info("logqr: beacon moved to %s",session.display->id);
@@ -358,6 +418,11 @@ static int render_next_frame(void){
 static int logqr_display_added(device*dev){
 	(void)dev;
 	return 0;
+}
+
+static void logqr_display_notify(device*dev,uint32_t event){
+	if((event&DISPLAY_NOTIFY_READY)&&!dev->features.early)
+		__atomic_store_n(&native_ready,true,__ATOMIC_RELEASE);
 }
 
 static int logqr_display_removed(device*dev){
@@ -374,6 +439,7 @@ static int logqr_display_removed(device*dev){
 static display_client logqr_client={
 	.added=logqr_display_added,
 	.removed=logqr_display_removed,
+	.notify=logqr_display_notify,
 };
 
 static int exit_mode(void){
@@ -405,6 +471,17 @@ int logqr_test_exit(void){
 	int r=exit_mode();
 	mutex_unlock(&session_lock);
 	return r;
+}
+
+logqr_test_progress logqr_test_get_progress(void){
+	mutex_lock_uninterruptible(&session_lock);
+	logqr_test_progress progress={
+		.id=session.stream.session_id,
+		.next=session.next_frame,
+		.frames=session.frames,
+	};
+	mutex_unlock(&session_lock);
+	return progress;
 }
 #endif
 
