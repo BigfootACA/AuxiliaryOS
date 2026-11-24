@@ -370,6 +370,42 @@ static const struct qmp_phy_cfg sm8650_ufsphy_cfg = {
 	.regs   = ufsphy_v6_regs_layout,
 };
 
+static const struct qmp_phy_cfg eliza_ufsphy_cfg = {
+	.lanes   = 2,
+
+	.offsets  = &qmp_ufs_offsets_v6,
+	.max_supported_gear = UFS_HS_G5,
+
+	.tbls = {
+		.serdes  = sm8650_ufsphy_serdes,
+		.serdes_num = ARRAY_SIZE(sm8650_ufsphy_serdes),
+		.tx  = sm8650_ufsphy_tx,
+		.tx_num  = ARRAY_SIZE(sm8650_ufsphy_tx),
+		.rx  = eliza_ufsphy_rx,
+		.rx_num  = ARRAY_SIZE(eliza_ufsphy_rx),
+		.pcs  = eliza_ufsphy_pcs,
+		.pcs_num = ARRAY_SIZE(eliza_ufsphy_pcs),
+	},
+	.tbls_hs_b = {
+		.pcs  = eliza_ufsphy_hs_b_pcs,
+		.pcs_num = ARRAY_SIZE(eliza_ufsphy_hs_b_pcs),
+	},
+	.tbls_hs_overlay[0] = {
+		.pcs  = sm8650_ufsphy_g4_pcs,
+		.pcs_num = ARRAY_SIZE(sm8650_ufsphy_g4_pcs),
+		.max_gear = UFS_HS_G4,
+	},
+	.tbls_hs_overlay[1] = {
+		.pcs  = sm8650_ufsphy_g5_pcs,
+		.pcs_num = ARRAY_SIZE(sm8650_ufsphy_g5_pcs),
+		.max_gear = UFS_HS_G5,
+	},
+
+	.vreg_list  = sm8650_ufsphy_vreg_l,
+	.num_vregs  = ARRAY_SIZE(sm8650_ufsphy_vreg_l),
+	.regs   = ufsphy_v6_regs_layout,
+};
+
 static const struct qmp_phy_cfg sm8750_ufsphy_cfg = {
 	.lanes   = 2,
 
