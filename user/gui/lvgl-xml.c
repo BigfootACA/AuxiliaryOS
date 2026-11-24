@@ -165,7 +165,7 @@ static int xml_preflight(const char*text,size_t length){
 		closing=text[index+1]=='/';
 		begin=index+(closing?2U:1U);
 		if(begin>=length||isspace((unsigned char)text[begin])||
-			text[begin]=='>'||text[begin]=='/')return 0;
+			text[begin]=='>'||text[begin]=='/')return EINVAL;
 		for(end=begin;end<length;end++){
 			char character=text[end];
 			if(quote){
@@ -178,7 +178,7 @@ static int xml_preflight(const char*text,size_t length){
 		}
 		if(end>=length||quote)return 0;
 		if(closing){
-			if(!depth)return 0;
+			if(!depth)return EINVAL;
 			depth--;
 		}else{
 			size_t last=end;

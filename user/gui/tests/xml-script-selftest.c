@@ -519,6 +519,51 @@ static char*xml_with_declaration_depth(unsigned depth){
 	return text;
 }
 
+static char*xml_with_cdata(unsigned count){
+	size_t capacity=(size_t)count*20U+128U;
+	char*text=malloc(capacity);
+	size_t used=0;
+	if(!text)return NULL;
+	used+=(size_t)snprintf(text+used,capacity-used,
+		"<component><view name=\"root\">");
+	for(unsigned index=0;index<count;index++)
+		used+=(size_t)snprintf(text+used,capacity-used,"<![CDATA[x]]>");
+	snprintf(text+used,capacity-used,"</view></component>");
+	return text;
+}
+
+static char*xml_with_declarations(unsigned count){
+	size_t capacity=(size_t)count*12U+160U;
+	char*text=malloc(capacity);
+	size_t used=0;
+	if(!text)return NULL;
+	used+=(size_t)snprintf(text+used,capacity-used,"<component>");
+	for(unsigned index=0;index<count;index++)
+		used+=(size_t)snprintf(text+used,capacity-used,"<!x>");
+	used+=(size_t)snprintf(text+used,capacity-used,
+		"<view name=\"root\"/></component>");
+	return text;
+}
+
+static char*xml_with_malformed_prefix(const char*prefix,unsigned count,
+	bool deep){
+	size_t capacity=(size_t)count*(deep?18U:9U)+192U;
+	char*text=malloc(capacity);
+	size_t used=0;
+	if(!text)return NULL;
+	used+=(size_t)snprintf(text+used,capacity-used,
+		"<component><view name=\"root\">%s",prefix);
+	if(deep){
+		for(unsigned index=0;index<count;index++)
+			used+=(size_t)snprintf(text+used,capacity-used,"<lv_obj>");
+		for(unsigned index=0;index<count;index++)
+			used+=(size_t)snprintf(text+used,capacity-used,"</lv_obj>");
+	}else for(unsigned index=0;index<count;index++)
+		used+=(size_t)snprintf(text+used,capacity-used,"<lv_obj/>");
+	snprintf(text+used,capacity-used,"</view></component>");
+	return text;
+}
+
 static void test_limits(lv_obj_t*parent){
 	aux_lv_xml_diag diag;
 	aux_lv_xml_doc*doc;
@@ -567,6 +612,46 @@ static void test_limits(lv_obj_t*parent){
 		doc=load_xml(parent,text,"<declaration-depth.xml>",NULL,&diag);
 		check(!doc&&diag.error==E2BIG,
 			"a declaration cannot bypass the preflight depth limit");
+		aux_lv_xml_close(doc);free(text);
+	}
+	text=xml_with_cdata(AUX_LV_XML_OBJECT_MAX*4U+1U);
+	check(text!=NULL,"the CDATA node-limit fixture allocates");
+	if(text){
+		doc=load_xml(parent,text,"<cdata-nodes.xml>",NULL,&diag);
+		check(!doc&&diag.error==E2BIG,
+			"CDATA nodes share the preflight node limit");
+		aux_lv_xml_close(doc);free(text);
+	}
+	text=xml_with_declarations(AUX_LV_XML_OBJECT_MAX*4U+1U);
+	check(text!=NULL,"the declaration node-limit fixture allocates");
+	if(text){
+		doc=load_xml(parent,text,"<declaration-nodes.xml>",NULL,&diag);
+		check(!doc&&diag.error==E2BIG,
+			"declaration nodes share the preflight node limit");
+		aux_lv_xml_close(doc);free(text);
+	}
+	text=xml_with_malformed_prefix("<>",AUX_LV_XML_OBJECT_MAX*4U+1U,false);
+	check(text!=NULL,"the empty-tag node-limit fixture allocates");
+	if(text){
+		doc=load_xml(parent,text,"<empty-tag-nodes.xml>",NULL,&diag);
+		check(!doc&&diag.error==EINVAL,
+			"an empty tag is rejected before DOM resource growth");
+		aux_lv_xml_close(doc);free(text);
+	}
+	text=xml_with_malformed_prefix("< >",AUX_LV_XML_DEPTH_MAX+16U,true);
+	check(text!=NULL,"the spaced-tag depth fixture allocates");
+	if(text){
+		doc=load_xml(parent,text,"<spaced-tag-depth.xml>",NULL,&diag);
+		check(!doc&&diag.error==EINVAL,
+			"a spaced empty tag is rejected before DOM resource growth");
+		aux_lv_xml_close(doc);free(text);
+	}
+	text=xml_with_malformed_prefix("</>",AUX_LV_XML_OBJECT_MAX*4U+1U,false);
+	check(text!=NULL,"the empty-close node-limit fixture allocates");
+	if(text){
+		doc=load_xml(parent,text,"<empty-close-nodes.xml>",NULL,&diag);
+		check(!doc&&diag.error==EINVAL,
+			"a depth-zero close tag is rejected before DOM resource growth");
 		aux_lv_xml_close(doc);free(text);
 	}
 	memset(name,'a',sizeof(name)-1);name[sizeof(name)-1]=0;
