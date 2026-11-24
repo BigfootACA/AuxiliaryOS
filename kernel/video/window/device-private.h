@@ -41,6 +41,20 @@ typedef void(*window_client_test_hook)(window_client*client);
 extern void window_client_set_schedule_test_hook(window_client_test_hook hook);
 #endif
 
+typedef struct window_clipboard_store window_clipboard_store;
+typedef struct window_clipboard_store_stage window_clipboard_store_stage;
+
+struct window_clipboard_store{
+	void*data;
+	size_t length;
+};
+
+struct window_clipboard_store_stage{
+	void*data;
+	size_t length;
+	bool reserved;
+};
+
 struct window_device{
 	mutex lock;
 	mutex endpoint_lifetime_lock;
@@ -58,8 +72,7 @@ struct window_device{
 	uint64_t manager_epoch;
 	window_client*accessibility_owner;
 	window_client*clipboard_owner;
-	void*clipboard_data;
-	size_t clipboard_length;
+	window_clipboard_store clipboard_store;
 	uint64_t clipboard_generation;
 	uint32_t clipboard_format;
 	uint32_t clipboard_owner_window_id;
@@ -551,6 +564,8 @@ extern void window_device_accessibility_release_owner(window_client*client);
 extern void window_device_accessibility_destroy(window_client*client,bool notify);
 
 /* -------------------------------------------------------------- clipboard */
+#define WINDOW_CLIPBOARD_STORE_QUOTA (16U*1024U*1024U)
+
 typedef struct window_clipboard_state{
 	uint64_t generation;
 	size_t length;
@@ -561,6 +576,23 @@ typedef struct window_clipboard_state{
 	int32_t owner_pid;
 	bool owned;
 }window_clipboard_state;
+
+extern void window_clipboard_store_init(window_clipboard_store*store);
+extern int window_clipboard_store_prepare(
+	const void*source,size_t length,window_clipboard_store_stage*stage
+);
+extern void window_clipboard_store_commit(
+	window_clipboard_store*store,window_clipboard_store_stage*stage,
+	window_clipboard_store_stage*old
+);
+extern void window_clipboard_store_stage_discard(window_clipboard_store_stage*stage);
+extern void window_clipboard_store_destroy(window_clipboard_store*store);
+extern size_t window_clipboard_store_used(void);
+#ifdef CONFIG_SELFTEST
+typedef void(*window_clipboard_store_test_barrier)(void*source,size_t length);
+extern void window_clipboard_store_test_set_barrier(window_clipboard_store_test_barrier barrier);
+extern void window_clipboard_store_test_fail_next_alloc(void);
+#endif
 
 extern int window_device_clipboard_query(window_device*windowdev,window_clipboard_state*state);
 /*

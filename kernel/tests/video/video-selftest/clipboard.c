@@ -19,6 +19,145 @@ static struct window_event*window_clipboard_test_newest(window_client*client){
 	return &client->events[index];
 }
 
+static void window_clipboard_store_test_basics(void){
+	static const char scalar[]="\xf0\x9f\x92\xa9";
+	static const uint8_t overlong[]={0xc0,0x80};
+	static const uint8_t truncated[]={0xe2,0x82};
+	static const char nul[]={'a',0,'b'};
+	char*megabyte=malloc(WINDOW_CLIPBOARD_MAX_SIZE);
+	window_clipboard_store stores[16]={0};
+	window_clipboard_store_stage stage,old;
+	window_clipboard_store store={0},other={0};
+	bool allocated=megabyte!=NULL;
+	if(allocated)memset(megabyte,'x',WINDOW_CLIPBOARD_MAX_SIZE);
+	check(window_clipboard_store_used()==0,"clipboard quota starts empty");
+	check(window_clipboard_store_prepare(NULL,0,&stage)==0&&
+		!stage.data&&!stage.length,"empty clipboard text is a valid private stage");
+	window_clipboard_store_commit(&store,&stage,&old);
+	window_clipboard_store_stage_discard(&old);
+	check(!store.data&&!store.length&&window_clipboard_store_used()==0,
+		"empty clipboard text commits without charging the quota");
+	check(window_clipboard_store_prepare(scalar,sizeof(scalar)-1,&stage)==0&&
+		stage.length==sizeof(scalar)-1&&!memcmp(stage.data,scalar,sizeof(scalar)-1),
+		"a four-byte UTF-8 scalar is copied into private storage");
+	window_clipboard_store_commit(&store,&stage,&old);
+	window_clipboard_store_stage_discard(&old);
+	check(store.length==sizeof(scalar)-1&&!memcmp(store.data,scalar,sizeof(scalar)-1),
+		"the private store returns the complete scalar");
+	check(allocated&&window_clipboard_store_prepare(
+		megabyte,WINDOW_CLIPBOARD_MAX_SIZE,&stage
+	)==0&&stage.length==WINDOW_CLIPBOARD_MAX_SIZE&&
+		!memcmp(stage.data,megabyte,WINDOW_CLIPBOARD_MAX_SIZE),
+		"a one-MiB clipboard value is accepted without truncation");
+	if(allocated){
+		window_clipboard_store_commit(&store,&stage,&old);
+		window_clipboard_store_stage_discard(&old);
+	}
+	check(allocated&&store.length==WINDOW_CLIPBOARD_MAX_SIZE&&
+		!memcmp(store.data,megabyte,WINDOW_CLIPBOARD_MAX_SIZE),
+		"the one-MiB store preserves every byte");
+	check(window_clipboard_store_prepare(scalar,sizeof(scalar)-1,&stage)==0,
+		"a second store stages an independent clipboard value");
+	window_clipboard_store_commit(&other,&stage,&old);
+	window_clipboard_store_stage_discard(&old);
+	check(allocated&&window_clipboard_store_used()==WINDOW_CLIPBOARD_MAX_SIZE+
+		sizeof(scalar)-1,"two stores contribute to one global quota");
+	window_clipboard_store_destroy(&other);
+	window_clipboard_store_destroy(&store);
+	check(window_clipboard_store_prepare("old",3,&stage)==0,
+		"replacement test stages its old value");
+	window_clipboard_store_commit(&store,&stage,&old);
+	window_clipboard_store_stage_discard(&old);
+	check(window_clipboard_store_prepare("new",3,&stage)==0,
+		"replacement test stages its new value");
+	window_clipboard_store_commit(&store,&stage,&old);
+	check(store.length==3&&!memcmp(store.data,"new",3)&&old.length==3&&
+		!memcmp(old.data,"old",3),"replacement swaps complete values atomically");
+	window_clipboard_store_stage_discard(&old);
+	window_clipboard_store_destroy(&store);
+	check(window_clipboard_store_prepare(nul,sizeof(nul),&stage)==EINVAL&&
+		window_clipboard_store_prepare(overlong,sizeof(overlong),&stage)==EILSEQ&&
+		window_clipboard_store_prepare(truncated,sizeof(truncated),&stage)==EILSEQ&&
+		window_clipboard_store_prepare(scalar,WINDOW_CLIPBOARD_MAX_SIZE+1U,&stage)==E2BIG,
+		"NUL, overlong, truncated, and oversized text fail before commit");
+	check(window_clipboard_store_used()==0,
+		"rejected clipboard stages release their quota reservation");
+	for(size_t index=0;allocated&&index<ARRAY_SIZE(stores);index++){
+		check(window_clipboard_store_prepare(
+			megabyte,WINDOW_CLIPBOARD_MAX_SIZE,&stage
+		)==0,"each output reserves one bounded clipboard value");
+		window_clipboard_store_commit(&stores[index],&stage,&old);
+		window_clipboard_store_stage_discard(&old);
+	}
+	check(allocated&&window_clipboard_store_used()==16U*WINDOW_CLIPBOARD_MAX_SIZE&&
+		window_clipboard_store_prepare(megabyte,WINDOW_CLIPBOARD_MAX_SIZE,&stage)==ENOSPC&&
+		stores[0].length==WINDOW_CLIPBOARD_MAX_SIZE&&
+		!memcmp(stores[0].data,megabyte,WINDOW_CLIPBOARD_MAX_SIZE),
+		"quota failure leaves the previous store value intact");
+	for(size_t index=0;index<ARRAY_SIZE(stores);index++)
+		window_clipboard_store_destroy(&stores[index]);
+	check(window_clipboard_store_used()==0,
+		"destroying every store returns the global clipboard quota");
+	free(megabyte);
+}
+
+#ifdef CONFIG_SELFTEST
+static void*window_clipboard_barrier_source;
+static size_t window_clipboard_barrier_length;
+
+static void window_clipboard_test_mutate_source(void*source,size_t length){
+	window_clipboard_barrier_source=source;
+	window_clipboard_barrier_length=length;
+	if(length)memset(source,'z',length);
+}
+
+static void window_clipboard_store_test_transaction(void){
+	window_device*windowdev=calloc(1,sizeof(*windowdev));
+	window_client*client=calloc(1,sizeof(*client));
+	window_clipboard_state state,read;
+	char text[]="barrier";
+	char output[sizeof(text)]={0};
+	if(unlikely(!windowdev||!client)){
+		free(client);
+		free(windowdev);
+		check(false,"clipboard transaction test allocates its device and client");
+		return;
+	}
+	window_client_init(client,windowdev);
+	client->window_id=901;
+	client->owner_pid=91;
+	client->has_window=true;
+	client->listed=true;
+	mutex_init(&windowdev->lock,"window-clipboard-transaction-test");
+	spinlock_init(&windowdev->clients_lock);
+	window_device_clipboard_init(windowdev);
+	windowdev->clients=client;
+	windowdev->client_count=1;
+	window_clipboard_store_test_set_barrier(window_clipboard_test_mutate_source);
+	check(window_device_clipboard_set_text(client,text,sizeof(text)-1)==0&&
+		window_clipboard_barrier_source==text&&
+		window_clipboard_barrier_length==sizeof(text)-1&&
+		!memcmp(text,"zzzzzzz",sizeof(text)-1),
+		"the test barrier can rewrite the caller mapping after private validation");
+	window_clipboard_store_test_set_barrier(NULL);
+	check(window_device_clipboard_query(windowdev,&state)==0&&
+		window_device_clipboard_read_text(
+			windowdev,state.generation,output,sizeof(output)-1,false,&read
+		)==0&&read.copied==sizeof(text)-1&&!memcmp(output,"barrier",sizeof(text)-1),
+		"a committed clipboard value remains the validated private copy");
+	window_clipboard_store_test_fail_next_alloc();
+	check(window_device_clipboard_set_text(client,"changed",7)==ENOMEM&&
+		window_device_clipboard_query(windowdev,&state)==0&&
+		window_device_clipboard_read_text(
+			windowdev,state.generation,output,sizeof(output)-1,false,&read
+		)==0&&!memcmp(output,"barrier",sizeof(text)-1),
+		"an allocation failure preserves the previous clipboard value");
+	window_device_clipboard_destroy(windowdev);
+	free(client);
+	free(windowdev);
+}
+#endif
+
 void test_window_clipboard(void){
 	static const char first[]="alpha \xe2\x82\xac";
 	static const char replacement[]="replacement";
@@ -32,6 +171,10 @@ void test_window_clipboard(void){
 	char unchanged[3]={'x','y','z'};
 	uint64_t generation;
 	unsigned observer_events;
+	window_clipboard_store_test_basics();
+#ifdef CONFIG_SELFTEST
+	window_clipboard_store_test_transaction();
+#endif
 	owner=malloc(sizeof(*owner));
 	observer=malloc(sizeof(*observer));
 	if(unlikely(!owner||!observer)){

@@ -29,6 +29,13 @@
 
 _Static_assert(sizeof(struct window_event_clipboard)==96,"window clipboard event layout");
 
+static mutex window_clipboard_quota_lock=mutex_initiator("window-clipboard-quota");
+static size_t window_clipboard_quota_used;
+#ifdef CONFIG_SELFTEST
+static window_clipboard_store_test_barrier window_clipboard_test_barrier;
+static bool window_clipboard_fail_next_alloc;
+#endif
+
 typedef struct window_clipboard_targets{
 	window_client**clients;
 	size_t count;
@@ -138,6 +145,116 @@ static int window_clipboard_validate_utf8(const void*text,size_t length){
 	return 0;
 }
 
+static int window_clipboard_quota_reserve(size_t length){
+	int r=0;
+	if(!length)return 0;
+	if((r=mutex_lock(&window_clipboard_quota_lock))!=0)return r;
+	if(length>WINDOW_CLIPBOARD_STORE_QUOTA||
+		window_clipboard_quota_used>WINDOW_CLIPBOARD_STORE_QUOTA-length)r=ENOSPC;
+	else window_clipboard_quota_used+=length;
+	mutex_unlock(&window_clipboard_quota_lock);
+	return r;
+}
+
+static void window_clipboard_quota_release(size_t length){
+	if(!length)return;
+	mutex_lock_uninterruptible(&window_clipboard_quota_lock);
+	WARN_ON(window_clipboard_quota_used<length);
+	if(window_clipboard_quota_used>=length)window_clipboard_quota_used-=length;
+	mutex_unlock(&window_clipboard_quota_lock);
+}
+
+void window_clipboard_store_init(window_clipboard_store*store){
+	if(store)*store=(window_clipboard_store){0};
+}
+
+int window_clipboard_store_prepare(
+	const void*source,size_t length,window_clipboard_store_stage*stage
+){
+	int r;
+	if(!stage||(length&&!source))RET(EINVAL);
+	*stage=(window_clipboard_store_stage){0};
+	if(length>WINDOW_CLIPBOARD_MAX_SIZE)RET(E2BIG);
+	if(!length)return 0;
+	if((r=window_clipboard_quota_reserve(length))!=0)return r;
+	stage->reserved=true,stage->length=length;
+#ifdef CONFIG_SELFTEST
+	if(window_clipboard_fail_next_alloc){
+		window_clipboard_fail_next_alloc=false;
+		window_clipboard_store_stage_discard(stage);
+		RET(ENOMEM);
+	}
+#endif
+	if(unlikely(!(stage->data=malloc(length)))){
+		window_clipboard_store_stage_discard(stage);
+		RET(ENOMEM);
+	}
+	/* Validate the immutable private copy, not a caller-owned mapping. */
+	memcpy(stage->data,source,length);
+	if(memchr(stage->data,0,length)){
+		window_clipboard_store_stage_discard(stage);
+		RET(EINVAL);
+	}
+	if((r=window_clipboard_validate_utf8(stage->data,length))!=0){
+		window_clipboard_store_stage_discard(stage);
+		return r;
+	}
+	return 0;
+}
+
+void window_clipboard_store_stage_discard(window_clipboard_store_stage*stage){
+	if(unlikely(!stage))return;
+	if(stage->data&&stage->length)explicit_bzero(stage->data,stage->length);
+	free(stage->data);
+	if(stage->reserved)window_clipboard_quota_release(stage->length);
+	*stage=(window_clipboard_store_stage){0};
+}
+
+void window_clipboard_store_commit(
+	window_clipboard_store*store,window_clipboard_store_stage*stage,
+	window_clipboard_store_stage*old
+){
+	if(unlikely(!store||!stage||!old))return;
+	*old=(window_clipboard_store_stage){
+		.data=store->data,
+		.length=store->length,
+		.reserved=store->length!=0,
+	};
+	store->data=stage->data;
+	store->length=stage->length;
+	*stage=(window_clipboard_store_stage){0};
+}
+
+void window_clipboard_store_destroy(window_clipboard_store*store){
+	window_clipboard_store_stage old;
+	if(unlikely(!store))return;
+	old=(window_clipboard_store_stage){
+		.data=store->data,
+		.length=store->length,
+		.reserved=store->length!=0,
+	};
+	*store=(window_clipboard_store){0};
+	window_clipboard_store_stage_discard(&old);
+}
+
+size_t window_clipboard_store_used(void){
+	size_t used;
+	mutex_lock_uninterruptible(&window_clipboard_quota_lock);
+	used=window_clipboard_quota_used;
+	mutex_unlock(&window_clipboard_quota_lock);
+	return used;
+}
+
+#ifdef CONFIG_SELFTEST
+void window_clipboard_store_test_set_barrier(window_clipboard_store_test_barrier barrier){
+	window_clipboard_test_barrier=barrier;
+}
+
+void window_clipboard_store_test_fail_next_alloc(void){
+	window_clipboard_fail_next_alloc=true;
+}
+#endif
+
 static uint64_t window_clipboard_next_generation(uint64_t generation){
 	generation++;
 	return generation?:1;
@@ -153,7 +270,7 @@ static void window_clipboard_fill_event_locked(
 		.window_id=WINDOW_UAPI_ID_AUTO,
 		.clipboard={
 			.generation=windowdev->clipboard_generation,
-			.length=windowdev->clipboard_length,
+			.length=windowdev->clipboard_store.length,
 			.selection=WINDOW_SELECTION_CLIPBOARD,
 			.format=windowdev->clipboard_format,
 			.owner_window_id=WINDOW_UAPI_ID_AUTO,
@@ -173,21 +290,22 @@ void window_device_clipboard_init(window_device*windowdev){
 	if(unlikely(!windowdev))return;
 	mutex_init(&windowdev->clipboard_lock,"window-clipboard-state");
 	mutex_init(&windowdev->clipboard_update_lock,"window-clipboard-update");
+	window_clipboard_store_init(&windowdev->clipboard_store);
 	windowdev->clipboard_generation=1;
 	windowdev->clipboard_format=WINDOW_CLIPBOARD_FORMAT_NONE;
 	windowdev->clipboard_owner_window_id=WINDOW_UAPI_ID_AUTO;
 }
 
 static int window_clipboard_replace(
-	window_client*client,void*data,size_t length,uint64_t*generation
+	window_client*client,window_clipboard_store_stage*stage,uint64_t*generation
 ){
 	window_device*windowdev=client?client->device:NULL;
 	window_clipboard_targets targets;
+	window_clipboard_store_stage old;
 	struct window_event event;
-	void*old_data;
 	window_client*owner;
 	int r;
-	if(unlikely(!windowdev||client->closing||client->closed))RET(EBADF);
+	if(unlikely(!windowdev||!stage||client->closing||client->closed))RET(EBADF);
 	if((r=mutex_lock(&windowdev->clipboard_update_lock))!=0)return r;
 	if((r=window_clipboard_targets_capture(windowdev,&targets))!=0){
 		mutex_unlock(&windowdev->clipboard_update_lock);
@@ -198,9 +316,7 @@ static int window_clipboard_replace(
 		mutex_unlock(&windowdev->clipboard_update_lock);
 		return r;
 	}
-	old_data=windowdev->clipboard_data;
-	windowdev->clipboard_data=data;
-	windowdev->clipboard_length=length;
+	window_clipboard_store_commit(&windowdev->clipboard_store,stage,&old);
 	windowdev->clipboard_owner=client;
 	windowdev->clipboard_format=WINDOW_CLIPBOARD_FORMAT_UTF8;
 	windowdev->clipboard_owner_window_id=client->window_id;
@@ -210,7 +326,7 @@ static int window_clipboard_replace(
 	owner=windowdev->clipboard_owner;
 	window_clipboard_fill_event_locked(windowdev,&event);
 	mutex_unlock(&windowdev->clipboard_lock);
-	free(old_data);
+	window_clipboard_store_stage_discard(&old);
 	window_clipboard_targets_emit(&targets,&event,owner);
 	mutex_unlock(&windowdev->clipboard_update_lock);
 	return 0;
@@ -219,17 +335,15 @@ static int window_clipboard_replace(
 static int window_clipboard_set(
 	window_client*client,const void*text,size_t length,uint64_t*generation
 ){
-	void*data=NULL;
+	window_clipboard_store_stage stage;
 	int r;
 	if(unlikely(!client))RET(EINVAL);
-	if(unlikely(length>WINDOW_CLIPBOARD_MAX_SIZE))RET(E2BIG);
-	if((r=window_clipboard_validate_utf8(text,length))!=0)return r;
-	if(length){
-		if(unlikely(!(data=malloc(length))))RET(ENOMEM);
-		memcpy(data,text,length);
-	}
-	r=window_clipboard_replace(client,data,length,generation);
-	if(r)free(data);
+	if((r=window_clipboard_store_prepare(text,length,&stage))!=0)return r;
+#ifdef CONFIG_SELFTEST
+	if(window_clipboard_test_barrier)window_clipboard_test_barrier((void*)text,length);
+#endif
+	r=window_clipboard_replace(client,&stage,generation);
+	if(r)window_clipboard_store_stage_discard(&stage);
 	return r;
 }
 
@@ -241,7 +355,7 @@ void window_device_clipboard_release_owner(window_client*client){
 	window_device*windowdev=client?client->device:NULL;
 	window_clipboard_targets targets={0};
 	struct window_event event;
-	void*old_data;
+	window_clipboard_store_stage old;
 	bool captured=false;
 	if(unlikely(!windowdev))return;
 	(void)mutex_lock_uninterruptible(&windowdev->clipboard_update_lock);
@@ -254,9 +368,12 @@ void window_device_clipboard_release_owner(window_client*client){
 	mutex_unlock(&windowdev->clipboard_lock);
 	captured=window_clipboard_targets_capture(windowdev,&targets)==0;
 	(void)mutex_lock_uninterruptible(&windowdev->clipboard_lock);
-	old_data=windowdev->clipboard_data;
-	windowdev->clipboard_data=NULL;
-	windowdev->clipboard_length=0;
+	old=(window_clipboard_store_stage){
+		.data=windowdev->clipboard_store.data,
+		.length=windowdev->clipboard_store.length,
+		.reserved=windowdev->clipboard_store.length!=0,
+	};
+	window_clipboard_store_init(&windowdev->clipboard_store);
 	windowdev->clipboard_owner=NULL;
 	windowdev->clipboard_format=WINDOW_CLIPBOARD_FORMAT_NONE;
 	windowdev->clipboard_owner_window_id=WINDOW_UAPI_ID_AUTO;
@@ -264,27 +381,23 @@ void window_device_clipboard_release_owner(window_client*client){
 	windowdev->clipboard_generation=window_clipboard_next_generation(windowdev->clipboard_generation);
 	window_clipboard_fill_event_locked(windowdev,&event);
 	mutex_unlock(&windowdev->clipboard_lock);
-	free(old_data);
+	window_clipboard_store_stage_discard(&old);
 	if(captured)window_clipboard_targets_emit(&targets,&event,NULL);
 	else window_clipboard_targets_release(&targets);
 	mutex_unlock(&windowdev->clipboard_update_lock);
 }
 
 void window_device_clipboard_destroy(window_device*windowdev){
-	void*data;
 	if(unlikely(!windowdev))return;
 	(void)mutex_lock_uninterruptible(&windowdev->clipboard_update_lock);
 	(void)mutex_lock_uninterruptible(&windowdev->clipboard_lock);
-	data=windowdev->clipboard_data;
-	windowdev->clipboard_data=NULL;
-	windowdev->clipboard_length=0;
+	window_clipboard_store_destroy(&windowdev->clipboard_store);
 	windowdev->clipboard_owner=NULL;
 	windowdev->clipboard_format=WINDOW_CLIPBOARD_FORMAT_NONE;
 	windowdev->clipboard_owner_window_id=WINDOW_UAPI_ID_AUTO;
 	windowdev->clipboard_owner_pid=0;
 	mutex_unlock(&windowdev->clipboard_lock);
 	mutex_unlock(&windowdev->clipboard_update_lock);
-	free(data);
 }
 
 int window_method_clipboard_set(window_request*request){
@@ -308,7 +421,7 @@ int window_method_clipboard_set(window_request*request){
 static void window_clipboard_state_locked(window_device*windowdev,window_clipboard_state*state){
 	*state=(window_clipboard_state){
 		.generation=windowdev->clipboard_generation,
-		.length=windowdev->clipboard_length,
+		.length=windowdev->clipboard_store.length,
 		.format=windowdev->clipboard_format,
 		.owner_window_id=WINDOW_UAPI_ID_AUTO,
 	};
@@ -339,10 +452,10 @@ int window_device_clipboard_read_text(
 	if(!windowdev->clipboard_owner)r=ENODATA;
 	else if(generation&&generation!=windowdev->clipboard_generation)r=EAGAIN;
 	else if(!capacity)r=0;
-	else if(capacity<windowdev->clipboard_length&&!truncate)r=ENOSPC;
+	else if(capacity<windowdev->clipboard_store.length&&!truncate)r=ENOSPC;
 	else{
-		state->copied=MIN(capacity,windowdev->clipboard_length);
-		if(state->copied)memcpy(text,windowdev->clipboard_data,state->copied);
+		state->copied=MIN(capacity,windowdev->clipboard_store.length);
+		if(state->copied)memcpy(text,windowdev->clipboard_store.data,state->copied);
 	}
 	mutex_unlock(&windowdev->clipboard_lock);
 	return r;
