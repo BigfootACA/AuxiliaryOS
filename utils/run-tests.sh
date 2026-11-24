@@ -275,6 +275,7 @@ group_runs_case(){
 		efi-nv-smp1)group_runs_case efi-nv;;
 		efi-el1-vhe-smp4)group_runs_case efi-el1;;
 		gui-xml)group_runs_case gui;;
+		uas-*)group_runs_case uas;;
 		*)return 1;;
 	esac
 }
@@ -1628,6 +1629,13 @@ run_case "uas" 2 yes \
 expect_in "uas" "$LOGDIR/uas.log" \
 	'USB UAS QEMU lifecycle: [1-9][0-9]* passed, 0 failed' \
 	'USB UAS QEMU lifecycle tests complete'
+for uas_fault in cancel error reset status-timeout wrap hotremove-io;do
+	UAS_FAULT="$uas_fault" run_case "uas-$uas_fault" 2 yes \
+		"loglevel=6 driver_selftest=usb,usb-storage,usb-composition,uas-qemu kernel_only_test" uas
+	expect_in "uas-$uas_fault" "$LOGDIR/uas-$uas_fault.log" \
+		'USB UAS QEMU lifecycle: [1-9][0-9]* passed, 0 failed' \
+		"USB UAS QEMU $uas_fault lifecycle completes"
+done
 
 run_case "panic-before-timer" 1 yes "loglevel=6 driver_selftest=panic-reboot kernel_only_test"
 expect_in "panic-before-timer" "$LOGDIR/panic-before-timer.log" \

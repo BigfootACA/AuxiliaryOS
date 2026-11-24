@@ -271,6 +271,20 @@ static bool uas_wait_reader(task **thread, struct uas_io_state *state,
 	return !joined && !*code;
 }
 
+static bool uas_join_reader_any(task **thread, struct uas_io_state *state,
+			       int *code, uint64_t timeout)
+{
+	if (!*thread)
+		return true;
+	if (wait_for_completion_timeout(&state->done, timeout) ||
+	    !uas_wait_thread(*thread, UAS_CLEANUP_TIMEOUT))
+		return false;
+	if (task_join(*thread, code))
+		return false;
+	*thread = NULL;
+	return true;
+}
+
 static bool uas_thread_finished(task *thread)
 {
 	bool finished;
@@ -445,6 +459,8 @@ static int usb_uas_qemu_selftest(void)
 	bool fault_detach_cancel = !strcmp(fault, "detach-cancel");
 	bool fault_reset = !strcmp(fault, "reset");
 	bool fault_status_timeout = !strcmp(fault, "status-timeout");
+	bool fault_hotremove_io = !strcmp(fault, "hotremove-io");
+	bool fault_wrap = !strcmp(fault, "wrap");
 	bool announced = false, reader_started = false;
 	usb_device *target_device = NULL;
 	task *reader = NULL;
@@ -483,7 +499,8 @@ static int usb_uas_qemu_selftest(void)
 	    *fault && !fault_early && !fault_error && !fault_target &&
 	    !fault_release && !fault_cancel && !fault_timeout &&
 	    !fault_timeout_cancel && !fault_disarm_cancel &&
-	    !fault_detach_cancel && !fault_reset && !fault_status_timeout) {
+	    !fault_detach_cancel && !fault_reset && !fault_status_timeout &&
+	    !fault_hotremove_io && !fault_wrap) {
 		check(false, "recognize the requested UAS fault injection");
 		goto out;
 	}
@@ -556,6 +573,7 @@ static int usb_uas_qemu_selftest(void)
 	if (fault_reset) {
 		check(usb_uas_test_reset_busy(target_device) == EBUSY,
 		      "USBDEVFS reset is refused while UAS has active URBs");
+		__atomic_store_n(&state->stop, true, __ATOMIC_RELEASE);
 		usb_test_gate_release(0);
 		reader_finished = uas_wait_reader(&reader, state, &reader_result,
 						  3000);
@@ -573,11 +591,13 @@ static int usb_uas_qemu_selftest(void)
 	if (fault_status_timeout) {
 		usb_uas_test_status_delay(disk, true);
 		usb_test_gate_release(0);
-		reader_finished = uas_wait_reader(&reader, state, &reader_result,
-						  15000);
+		reader_finished = uas_join_reader_any(&reader, state, &reader_result,
+						       15000);
 		check(reader_finished, "status-timeout reader finishes");
 		check(__atomic_load_n(&state->error, __ATOMIC_ACQUIRE) == ETIMEDOUT,
 		      "status timeout preserves the original error");
+		if (!reader_finished)
+			goto out;
 		usb_uas_test_status_delay(disk, false);
 		for(unsigned i=0;i<32;i++)
 			check(uas_io(disk, (uint8_t)i),
@@ -712,7 +732,38 @@ static int usb_uas_qemu_selftest(void)
 	}
 	if (fault_error) {
 		usb_test_gate_release(EIO);
-		task_msleep(10);
+		reader_finished = uas_join_reader_any(&reader, state, &reader_result,
+						  15000);
+		check(reader_finished &&
+		      __atomic_load_n(&state->error, __ATOMIC_ACQUIRE) == EIO,
+		      "the injected data error completes the reader");
+		if (!reader_finished)
+			goto out;
+		check(usb_uas_test_tmf_isolated(disk),
+		      "the abort task management tag is isolated");
+		check(uas_io(disk, 0x5a),
+		      "UAS I/O continues after task management recovery");
+		log_info("UAS error complete");
+		announced = true;
+		goto out;
+	}
+	if (fault_wrap) {
+		usb_uas_test_status_delay(disk, true);
+		usb_test_gate_release(0);
+		reader_finished = uas_join_reader_any(&reader, state, &reader_result,
+						  15000);
+		check(reader_finished &&
+		      __atomic_load_n(&state->error, __ATOMIC_ACQUIRE) == ETIMEDOUT,
+		      "the tag-wrap recovery request times out");
+		if (!reader_finished)
+			goto out;
+		usb_uas_test_status_delay(disk, false);
+		for (unsigned i = 0; i < 64; i++)
+			check(uas_io(disk, (uint8_t)i),
+			      "UAS tags wrap without leaving the stream range");
+		log_info("UAS tag-wrap complete");
+		announced = true;
+		goto out;
 	}
 	if (fault_detach_cancel) {
 		__atomic_store_n(&state->stop, true, __ATOMIC_RELEASE);
@@ -788,7 +839,7 @@ static int usb_uas_qemu_selftest(void)
 		if (lifetime->replacement_result)
 			goto out;
 		event_registered = true;
-		usb_cancel_device_urbs(target_device);
+		usb_test_cancel_device_urbs(target_device);
 		usb_test_gate_cancel_release();
 		if (!uas_watchdog_join(&worker, &race->cancel_seen, &worker_result,
 				       10000, "detach/cancel worker completes"))
@@ -804,6 +855,35 @@ static int usb_uas_qemu_selftest(void)
 		      "the endpoint ring remains usable after detach/cancel");
 		log_info("UAS detach-cancel complete");
 		announced = true;
+		goto out;
+	}
+	if (fault_hotremove_io) {
+		/* Keep the reader in its live data URB while QEMU disconnects it. */
+		announced = true;
+		blk_disk_put(disk);
+		disk = NULL;
+		log_info("UAS hotremove remove");
+		check(wait_uas_count(1, 15000),
+		      "in-flight QEMU hot removal unpublishes one LUN");
+		check(!uas_target_record(after),
+		      "in-flight QEMU hot removal removes the selected target");
+		log_info("UAS hotremove removed");
+		check(wait_uas_count(2, 60000),
+		      "in-flight QEMU hot insertion restores the LUN");
+		log_info("UAS hotremove inserted");
+		__atomic_store_n(&state->stop, true, __ATOMIC_RELEASE);
+		usb_test_gate_disarm();
+		usb_test_gate_cancel_release();
+		reader_finished = uas_wait_thread(reader, 20000);
+		check(reader_finished, "in-flight hot-remove reader exits after cancellation");
+		if (reader_finished) {
+			check(!task_join(reader, &reader_result),
+			      "join the in-flight hot-remove reader");
+			reader = NULL;
+		}
+		check(uas_target_record(after),
+		      "resolve the reinserted target after in-flight removal");
+		log_info("UAS hotremove complete");
 		goto out;
 	}
 	announced = true;

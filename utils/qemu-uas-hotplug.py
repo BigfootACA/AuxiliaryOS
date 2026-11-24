@@ -139,7 +139,8 @@ def wait_device_deleted(stream,device_id,deadline):
             continue
         deleted=event.get('data',{})
         identifier=deleted.get('device') or deleted.get('id')
-        if identifier==device_id or identifier.endswith(f'/{device_id}'):
+        if identifier and (identifier==device_id or
+                           identifier.endswith(f'/{device_id}')):
             return deleted
 
 
@@ -214,6 +215,8 @@ def main():
         result=command(stream,'qmp_capabilities')
         sys.stderr.write(f"qemu-uas-hotplug: qmp_capabilities={json.dumps(result)}\n")
         marker=wait_for_log(log,('UAS hotremove remove','UAS hotremove abort',
+                                 'UAS error complete','UAS tag-wrap complete',
+                                 'UAS reset complete','UAS status-timeout complete',
                                  'UAS timeout complete','UAS timeout-cancel complete',
                                  'UAS disarm-cancel complete','UAS detach-cancel complete'),
                             deadline_after(60))

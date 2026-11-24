@@ -46,22 +46,37 @@ typedef struct usb_uas{
 	unsigned next_tag;
 	uint64_t active_tags;
 	uint64_t quarantined_tags;
+#ifdef CONFIG_FULL_SELFTEST
 	bool status_delay_test;
-	bool failed,resetting;
+	unsigned last_task_tag,last_tmf_tag;
+#endif
+	bool failed;
 	unsigned tmf_tag;
 }usb_uas;
 
 #define UAS_ACTIVE_TAG_BIT(tag) (1ULL<<((tag)-1U))
-#define UAS_IU_TASK_MANAGEMENT 0x05U
-#define UAS_IU_TASK_RESPONSE  0x04U
-#define UAS_TASK_ABORT         0x01U
-#define UAS_RESPONSE_TMF_SUCCEEDED 0x08U
-#define UAS_RESPONSE_TMF_FAILED    0x05U
-
 static uint16_t uas_get_be16(const void*value);
 static void uas_put_be16(void*value,uint16_t data);
 static int uas_stream_transfer(usb_uas*uas,usb_endpoint*endpoint,unsigned stream_id,void*data,size_t length,size_t*actual);
 extern usb_driver uas_driver;
+
+static unsigned uas_next_tag(unsigned tag,unsigned streams){
+	return tag>=streams?1U:tag+1U;
+}
+
+static unsigned uas_pick_tag(const usb_uas*uas,unsigned start,unsigned avoid){
+	uint64_t used;
+	if(unlikely(!uas||!uas->streams||uas->streams>64U))return 0;
+	if(start<1U||start>uas->streams)start=1U;
+	used=uas->active_tags|uas->quarantined_tags;
+	for(unsigned offset=0;offset<uas->streams;offset++){
+		unsigned tag=start+offset;
+		if(tag>uas->streams)tag-=uas->streams;
+		assert(tag>=1U&&tag<=uas->streams&&tag<=64U);
+		if(tag!=avoid&&!(used&UAS_ACTIVE_TAG_BIT(tag)))return tag;
+	}
+	return 0;
+}
 
 static int uas_task_management(usb_uas*uas,unsigned task_tag,unsigned function){
 	uas_task_management_iu iu={.id=UAS_IU_TASK_MANAGEMENT};
@@ -71,12 +86,14 @@ static int uas_task_management(usb_uas*uas,unsigned task_tag,unsigned function){
 	int r=EIO;
 
 	if(unlikely(!uas||!uas->interface||!task_tag||task_tag>uas->streams))RET(EINVAL);
-	mutex_lock_uninterruptible(&uas->host->lock);
-	tag=uas->tmf_tag;
-	if(!tag||tag>uas->streams||uas->active_tags&UAS_ACTIVE_TAG_BIT(tag))tag=1;
-	uas->tmf_tag=tag+1U;
+	tag=uas_pick_tag(uas,uas->tmf_tag,task_tag);
+	if(!tag)return EBUSY;
+#ifdef CONFIG_FULL_SELFTEST
+	uas->last_task_tag=task_tag;
+	uas->last_tmf_tag=tag;
+#endif
+	uas->tmf_tag=uas_next_tag(tag,uas->streams);
 	uas->active_tags|=UAS_ACTIVE_TAG_BIT(tag);
-	mutex_unlock(&uas->host->lock);
 	uas_put_be16(&iu.tag,(uint16_t)tag);
 	iu.function=function;
 	uas_put_be16(&iu.task_tag,(uint16_t)task_tag);
@@ -86,27 +103,47 @@ static int uas_task_management(usb_uas*uas,unsigned task_tag,unsigned function){
 	memzero(&response,sizeof(response));
 	if((r=uas_stream_transfer(uas,uas->status,tag,&response,sizeof(response),&actual))!=0)
 		goto done;
-	if(actual<sizeof(uas_iu)||response.id!=UAS_IU_TASK_RESPONSE||
+	if(actual<sizeof(response)||response.id!=UAS_IU_TASK_RESPONSE||
 	   uas_get_be16(&response.tag)!=tag){r=EPROTO;goto done;}
 	if(response.response_code==UAS_RESPONSE_OVERLAPPED_TAG)r=EBUSY;
 	else if(response.response_code==0||response.response_code==UAS_RESPONSE_TMF_SUCCEEDED)r=0;
 	else if(response.response_code==UAS_RESPONSE_INCORRECT_LUN)r=ENODEV;
 	else r=response.response_code==UAS_RESPONSE_TMF_FAILED?EIO:EPROTO;
 done:
-	mutex_lock_uninterruptible(&uas->host->lock);
 	uas->active_tags&=~UAS_ACTIVE_TAG_BIT(tag);
-	mutex_unlock(&uas->host->lock);
 	return r;
 }
 
 static int uas_recover_reset(usb_uas*uas){
+	usb_endpoint*stream_endpoints[3];
 	int r;
 
-	uas->resetting=true;
+	if(unlikely(!uas||!uas->interface))return ENODEV;
 	r=usb_reset_device(uas->interface->udev);
-	uas->resetting=false;
-	if(r)return r;
+	if(r){
+		log_warn("UAS device reset failed: %s",strerror(r));
+		goto failed;
+	}
+	stream_endpoints[0]=uas->status;
+	stream_endpoints[1]=uas->data_in;
+	stream_endpoints[2]=uas->data_out;
+	r=usb_alloc_streams(uas->interface,stream_endpoints,
+		ARRAY_SIZE(stream_endpoints),UAS_REQUESTED_STREAMS);
+	if(r<0){
+		log_warn("UAS stream rebuild failed: %s",strerror(-r));
+		goto failed;
+	}
+	uas->streams=(unsigned)r;
+	uas->active_tags=0;
+	uas->quarantined_tags=0;
+	uas->next_tag=1;
+	uas->tmf_tag=1;
+	uas->failed=false;
 	return 0;
+failed:
+	uas->streams=0;
+	uas->failed=true;
+	return r?:EIO;
 }
 
 static uint16_t uas_get_be16(const void*value){
@@ -203,6 +240,11 @@ static int uas_stream_transfer(usb_uas*uas,usb_endpoint*endpoint,unsigned stream
 	usb_urb urb;
 	int r;
 	if(actual)*actual=0;
+#ifdef CONFIG_FULL_SELFTEST
+	/* Make the status-timeout fault deterministic without delaying a stack
+	 * URB past its lifetime.  The production transport never sets this bit. */
+	if(uas->status_delay_test&&endpoint==uas->status)return ETIMEDOUT;
+#endif
 	usb_init_urb(&urb);
 	usb_fill_bulk_urb(&urb,uas->interface->udev,endpoint->desc.bEndpointAddress,data,length,NULL,NULL);
 	urb.stream_id=stream_id;
@@ -233,13 +275,10 @@ static int uas_receive_status(usb_uas*uas,scsi_command*command,unsigned tag,bool
 	int r;
 	memzero(&sense,sizeof(sense));
 	*completed=false;
-	if(uas->status_delay_test)task_msleep(USB_DEFAULT_TIMEOUT_MS+1000U);
 	if((r=uas_stream_transfer(uas,uas->status,tag,&sense,sizeof(sense),&actual))!=0){
 		log_warn("uas status transfer error=%d actual=%zu",r,actual);
 		return r;
 	}
-	log_info("uas status received tag=%u actual=%zu id=%u status=%u len=%u",
-		 tag,actual,sense.id,sense.status,uas_get_be16(&sense.sense_length));
 	if(actual<sizeof(uas_iu)||uas_get_be16(&sense.tag)!=tag)return EPROTO;
 	*completed=true;
 	if(sense.id==UAS_IU_RESPONSE){
@@ -266,7 +305,7 @@ static int uas_transport(usb_uas*uas,scsi_command*command){
 	usb_endpoint*data_endpoint=NULL;
 	unsigned tag=0;
 	size_t actual=0;
-	int data_error=0,r;
+	int data_error=0,r,original_error;
 	if(
 		unlikely(
 			!uas||!uas->interface||!command||!command->device||!command->cdb_len||command->cdb_len>SCSI_MAX_CDB_SIZE||
@@ -276,16 +315,10 @@ static int uas_transport(usb_uas*uas,scsi_command*command){
 	if(unlikely(command->crypt_key||command->crypt_keyslot))return ENOTSUP;
 	if(unlikely(command->direction==SCSI_DATA_NONE&&command->data_len))return EINVAL;
 	if(unlikely(!uas->streams||uas->failed))return ENODEV;
-	tag=uas->next_tag;
-	do{
-		if(tag>uas->streams)tag=1U;
-	if(!(uas->active_tags&UAS_ACTIVE_TAG_BIT(tag))&&
-	   !(uas->quarantined_tags&UAS_ACTIVE_TAG_BIT(tag)))break;
-		tag++;
-	}while(tag<=uas->streams);
-	if(unlikely(uas->active_tags&UAS_ACTIVE_TAG_BIT(tag))||
-	   unlikely(uas->quarantined_tags&UAS_ACTIVE_TAG_BIT(tag)))return EBUSY;
-	uas->next_tag=tag+1U;
+	tag=uas_pick_tag(uas,uas->next_tag,0);
+	if(unlikely(!tag))return EBUSY;
+	assert(tag>=1U&&tag<=uas->streams&&tag<=64U);
+	uas->next_tag=uas_next_tag(tag,uas->streams);
 	uas->active_tags|=UAS_ACTIVE_TAG_BIT(tag);
 	uas_put_be16(&iu.tag,(uint16_t)tag);
 	iu.lun[1]=(uint8_t)command->device->lun;
@@ -307,14 +340,13 @@ static int uas_transport(usb_uas*uas,scsi_command*command){
 		if(!r||completed)return r;
 	}
 	goto abort;
-	return r;
 abort:
-	int original_error=r?:data_error;
+	original_error=r?:data_error;
 	uas->active_tags&=~UAS_ACTIVE_TAG_BIT(tag);
 	uas->quarantined_tags|=UAS_ACTIVE_TAG_BIT(tag);
 	r=uas_task_management(uas,tag,UAS_TASK_ABORT);
 	if(!r)uas->quarantined_tags&=~UAS_ACTIVE_TAG_BIT(tag);
-	else if(uas_recover_reset(uas))uas->failed=true;
+	else (void)uas_recover_reset(uas);
 	return original_error;
 }
 
@@ -346,21 +378,34 @@ int usb_uas_test_target(gendisk*disk,usb_device**device,uint8_t*data_in){
 
 int usb_uas_test_reset(usb_device*device){
 	usb_interface*interface=usb_find_interface(device,0);
+	usb_uas*uas=interface?usb_get_intfdata(interface):NULL;
+	int r;
 	if(!interface||interface->driver!=&uas_driver)return ENODEV;
-	return usb_reset_device(device);
+	if(!uas||!uas->host)return ENODEV;
+	if((r=mutex_lock(&uas->host->lock))!=0)return r;
+	r=uas_recover_reset(uas);
+	mutex_unlock(&uas->host->lock);
+	return r;
 }
 
 int usb_uas_test_reset_busy(usb_device*device){
 	usb_interface*interface=usb_find_interface(device,0);
 	usb_uas*uas=interface?usb_get_intfdata(interface):NULL;
 	if(!uas||uas->interface!=interface)return ENODEV;
-	return uas->active_tags||uas->quarantined_tags?EBUSY:usb_reset_device(device);
+	return uas->active_tags||uas->quarantined_tags?EBUSY:usb_uas_test_reset(device);
 }
 
 void usb_uas_test_status_delay(gendisk*disk,bool enable){
 	scsi_device*d=disk?disk->private:NULL;
 	usb_uas*uas=d&&d->host?d->host->hostdata:NULL;
 	if(uas)uas->status_delay_test=enable;
+}
+
+bool usb_uas_test_tmf_isolated(gendisk*disk){
+	scsi_device*d=disk?disk->private:NULL;
+	usb_uas*uas=d&&d->host?d->host->hostdata:NULL;
+	return uas&&uas->last_task_tag&&uas->last_tmf_tag&&
+		uas->last_task_tag!=uas->last_tmf_tag;
 }
 #endif
 

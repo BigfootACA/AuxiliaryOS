@@ -128,8 +128,8 @@ extern int usb_fill_iso_urb(
 );
 extern int usb_submit_urb(usb_urb*urb);
 extern int usb_cancel_urb(usb_urb*urb);
-extern void usb_cancel_device_urbs(usb_device*device);
 #ifdef CONFIG_FULL_SELFTEST
+extern void usb_test_cancel_device_urbs(usb_device*device);
 /*
  * Test-only transfer gate. An HCD calls usb_test_gate_enter() after the first
  * TRB and its chain are staged but before it publishes the transfer. The first

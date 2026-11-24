@@ -26,6 +26,9 @@
 
 #define UAS_RESPONSE_INCORRECT_LUN  0x09U
 #define UAS_RESPONSE_OVERLAPPED_TAG 0x0aU
+#define UAS_TASK_ABORT              0x01U
+#define UAS_RESPONSE_TMF_SUCCEEDED  0x08U
+#define UAS_RESPONSE_TMF_FAILED     0x05U
 
 typedef struct cdecl_attr_packed uas_iu{
 	uint8_t id;

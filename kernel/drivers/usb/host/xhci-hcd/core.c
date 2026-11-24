@@ -431,6 +431,8 @@ static int xhci_reset_device(usb_hcd*hcd,usb_device*udev){
 		xhci_endpoint*ep=&xdev->endpoints[i];
 		xhci_clear_endpoint_state(xhci,ep);
 	}
+	if(!r)
+		r=xhci_address_device(xhci,xdev,false);
 	unlock:
 	while(locked)mutex_unlock(&xdev->endpoints[locked--].transfer_lock);
 	return r;
