@@ -520,7 +520,8 @@ static const kobject_bus_desc system_desc={
 
 static void system_app_reclaim_state_notify(const mm_lmk_status*status){
 	(void)status;
-	if(system_bus)(void)kobject_bus_update(system_bus,SYS_PROP_APP_RECLAIM);
+	if(system_bus&&kobject_bus_listening(system_bus,SYS_PROP_APP_RECLAIM))
+		(void)kobject_bus_update(system_bus,SYS_PROP_APP_RECLAIM);
 }
 
 static void system_app_reclaim_event_notify(
