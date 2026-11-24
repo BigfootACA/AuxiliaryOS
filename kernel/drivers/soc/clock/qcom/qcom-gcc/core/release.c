@@ -89,6 +89,7 @@ int qcom_gcc_release(qcom_gcc_data*data,bool provider_registered,bool reset_regi
 		free(clock->parent_handles);
 		free(clock->parent_hws);
 	}
+	free(data->binding_domain_slots);
 	free(data->domain_slots);
 	free(data->domains);
 	free(data->registered_hws);
@@ -96,6 +97,7 @@ int qcom_gcc_release(qcom_gcc_data*data,bool provider_registered,bool reset_regi
 	free(data->clocks);
 	free(data->banks);
 	free(data->supplies);
+	data->binding_domain_slots=NULL;
 	data->domain_slots=NULL;
 	data->domains=NULL;
 	data->registered_hws=NULL;

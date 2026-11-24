@@ -90,6 +90,8 @@ struct qcom_gcc_data {
 	reset_controller reset;
 	qcom_gcc_domain *domains;
 	power_domain **domain_slots;
+	/* The domains in the binding's own numbering, when it has one. */
+	power_domain **binding_domain_slots;
 	power_domain_provider domain_provider;
 	power_domain_handle *parent_domain;
 	qcom_gcc_regulator*supplies;
@@ -120,6 +122,7 @@ extern const qcom_gcc_profile*qcom_gcc_find_profile(const qcom_gcc_profile_group
 extern const qcom_gcc_profile*qcom_gcc_find_compatible_profile(const qcom_gcc_profile_group*group,const char*compatible);
 extern bool qcom_pll_has_opmode(const qcom_pll_layout*layout);
 extern clk_hw*qcom_gcc_xlate(clk_provider*provider,const uint32_t*args,unsigned count);
+extern power_domain**qcom_gcc_domain_slots(qcom_gcc_data*data,unsigned*count);
 extern uint32_t qcom_mask(unsigned width);
 extern int qcom_gcc_check_reg(qcom_gcc_data *data, uint8_t bank, uint32_t reg);
 extern int qcom_gcc_handoff_hold(qcom_gcc_data *data);

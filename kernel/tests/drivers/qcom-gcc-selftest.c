@@ -161,6 +161,27 @@ done:
 	return ok;
 }
 
+/* A binding that numbers the power domains its own way sees them in its order. */
+static bool qcom_gcc_domain_renumber_test(void){
+	static const uint16_t domain_ids[]={2U,65535U,0U,1U};
+	static const qcom_gcc_binding binding={
+		.compatible="test,gcc",.domain_ids=domain_ids,.num_domain_ids=ARRAY_SIZE(domain_ids),
+	};
+	static const qcom_gcc_profile profile={.compatible="test,gcc",.num_gdscs=3};
+	power_domain domains[3]={0};
+	power_domain*slots[3]={&domains[0],&domains[1],&domains[2]};
+	qcom_gcc_data data={.profile=&profile,.domain_slots=slots};
+	unsigned count=0;
+	power_domain**mapped=qcom_gcc_domain_slots(&data,&count);
+	bool ok=mapped==slots&&count==3;
+	data.binding=&binding;
+	mapped=qcom_gcc_domain_slots(&data,&count);
+	ok=ok&&mapped&&count==4&&mapped[0]==&domains[2]&&!mapped[1]&&
+		mapped[2]==&domains[0]&&mapped[3]==&domains[1];
+	free(data.binding_domain_slots);
+	return ok;
+}
+
 static bool qcom_gcc_taycan_regression_test(void){
 	static const qcom_pll_layout expected={
 		0x10,0x14,0x18,0x1c,0x00,0x20,0x24,0x28,0x00,
@@ -243,6 +264,7 @@ static int qcom_gcc_sdm845_dispcc_selftest(void){
 		"preserve mainline SDM845 DISP_CC profile"
 	);
 	check(qcom_gcc_taycan_regression_test(),"preserve Taycan ELU PLL layout, vote, and rate");
+	check(qcom_gcc_domain_renumber_test(),"renumber power domains for a binding that numbers its own");
 	if(!profile)return EIO;
 	clocks = zalloc(ARRAY_SIZE(hws) * sizeof(*clocks));
 	if (!clocks)

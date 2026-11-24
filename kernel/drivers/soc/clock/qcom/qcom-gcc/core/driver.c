@@ -195,10 +195,13 @@ static int qcom_gcc_probe(device*dev){
 			qcom_gcc_probe_trace(data,"domain",desc->name);
 			if((r=qcom_gdsc_initialize(gdsc))!=0)goto fail;
 		}
+		unsigned num_slots=0;
+		power_domain**slots=qcom_gcc_domain_slots(data,&num_slots);
+		if(!slots)goto no_memory_fail;
 		data->domain_provider=(power_domain_provider){
 			.dev=dev,
-			.domains=data->domain_slots,
-			.num_domains=profile->num_gdscs,
+			.domains=slots,
+			.num_domains=num_slots,
 			.power_domain_cells=1,
 			.xlate=power_domain_simple_xlate,
 		};

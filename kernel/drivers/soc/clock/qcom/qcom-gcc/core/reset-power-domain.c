@@ -26,6 +26,28 @@ static uint32_t qcom_reset_id(reset_controller*controller,uint32_t id){
 	return id<data->binding->num_reset_ids?data->binding->reset_ids[id]:UINT32_MAX;
 }
 
+/*
+ * The power domains a consumer's numbers index, in the binding the profile
+ * was matched by. Numbers the binding leaves unmapped resolve to nothing.
+ */
+power_domain**qcom_gcc_domain_slots(qcom_gcc_data*data,unsigned*count){
+	const qcom_gcc_binding*binding=data->binding;
+	if(!binding||!binding->domain_ids){
+		*count=data->profile->num_gdscs;
+		return data->domain_slots;
+	}
+	*count=binding->num_domain_ids;
+	if(!data->binding_domain_slots){
+		data->binding_domain_slots=zalloc(sizeof(*data->binding_domain_slots)*binding->num_domain_ids);
+		if(!data->binding_domain_slots)return NULL;
+	}
+	for(unsigned id=0;id<binding->num_domain_ids;id++){
+		unsigned internal=binding->domain_ids[id];
+		data->binding_domain_slots[id]=internal<data->profile->num_gdscs?data->domain_slots[internal]:NULL;
+	}
+	return data->binding_domain_slots;
+}
+
 static int qcom_reset_assert(reset_controller*controller,uint32_t id){
 	return qcom_reset_set(controller,qcom_reset_id(controller,id),true);
 }
