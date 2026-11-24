@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #define TAG "qcom-eliza-boot-test"
 #include"../../drivers/soc/clock/qcom/qcom-tcsr.h"
+#include"../../drivers/soc/phy/qcom/qcom-qmp-combo/qcom-qmp-combo.h"
 #include<string.h>
 #include<stdlib.h>
 #include<stdio.h>
@@ -146,6 +147,32 @@ static int qcom_eliza_boot_selftest(void){
 		check(eliza&&eliza->count==6&&
 			!strcmp(eliza->names[4],"tcsr_usb2_clkref_en")&&eliza->offsets[4]==0x4U,
 			"number the mainline Eliza USB2 reference clock 4");
+	}
+	{
+		/*
+		 * The downstream combo PHY compatible names no SoC, so the root node picks
+		 * the tables. Kera must get what mainline Eliza gets through its SM8650
+		 * fallback, not the SDM845 default.
+		 */
+		static uint8_t tree_data[512];
+		fdt tree=tree_data;
+		of_match*mainline=NULL,*downstream=NULL;
+		const qmp_combo_match*mainline_match=NULL,*downstream_match=NULL;
+		const struct qmp_phy_cfg*kera=NULL;
+		bool built=
+			fdt_create_empty_tree(tree,sizeof(tree_data))==0&&
+			fdt_setprop(tree,0,"compatible","qcom,kera",sizeof("qcom,kera"))==0;
+		if(driver_find_by_compatible("qcom,sm8650-qmp-usb3-dp-phy",
+			sizeof("qcom,sm8650-qmp-usb3-dp-phy")-1,&mainline)&&mainline)
+			mainline_match=mainline->data;
+		if(driver_find_by_compatible("qcom,usb-ssphy-qmp-dp-combo",
+			sizeof("qcom,usb-ssphy-qmp-dp-combo")-1,&downstream)&&downstream)
+			downstream_match=downstream->data;
+		if(built&&downstream_match)
+			kera=qmp_combo_downstream_tree_cfg(tree,downstream_match->cfg);
+		check(built&&mainline_match&&downstream_match&&downstream_match->downstream&&
+			kera&&kera==mainline_match->cfg,
+			"give the downstream Kera USB3 PHY the tables mainline Eliza uses");
 	}
 	log_info("=== Qualcomm Eliza boot binding self test: %u passed, %u failed ===",passed,failed);
 	#undef check

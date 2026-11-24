@@ -36,16 +36,21 @@ static const struct{
 	const struct qmp_phy_cfg*cfg;
 }qmp_combo_downstream_socs[]={
 	{"qcom,kalama",&sm8550_usb3dpphy_cfg},
+	/* Kera runs the SM8550 USB3 tables, as mainline Eliza does through SM8650. */
+	{"qcom,kera",&sm8650_usb3dpphy_cfg},
 	{"qcom,sun",&sm8750_usb3dpphy_cfg},
 	{"qcom,canoe",&sm8750_usb3dpphy_cfg},
 };
 
-const struct qmp_phy_cfg*qmp_combo_downstream_cfg(device*dev,const struct qmp_phy_cfg*fallback){
-	fdt tree=of_node_get_fdt(&dev->of);
+const struct qmp_phy_cfg*qmp_combo_downstream_tree_cfg(fdt tree,const struct qmp_phy_cfg*fallback){
 	if(!tree)return fallback;
 	for(unsigned i=0;i<ARRAY_SIZE(qmp_combo_downstream_socs);i++)
 		if(fdt_node_check_compatible(tree,0,qmp_combo_downstream_socs[i].soc)==0)return qmp_combo_downstream_socs[i].cfg;
 	return fallback;
+}
+
+const struct qmp_phy_cfg*qmp_combo_downstream_cfg(device*dev,const struct qmp_phy_cfg*fallback){
+	return qmp_combo_downstream_tree_cfg(of_node_get_fdt(&dev->of),fallback);
 }
 
 int qmp_combo_select_match(device*dev,struct qmp_combo*qmp){
