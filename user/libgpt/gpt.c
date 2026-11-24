@@ -583,6 +583,20 @@ static int ensure_edit(gpt*t){
 	return 0;
 }
 
+int gpt_get_geometry(const gpt*t,unsigned*sector,uint64_t*blocks,
+	uint64_t*first_usable,uint64_t*last_usable,uint32_t*count,uint32_t*stride){
+	const gpt_copy*copy;
+	if(!t)return fail(EINVAL);
+	copy=&t->copy[t->selected];
+	if(sector)*sector=t->sector;
+	if(blocks)*blocks=t->blocks;
+	if(first_usable)*first_usable=copy->first;
+	if(last_usable)*last_usable=copy->last;
+	if(count)*count=copy->count;
+	if(stride)*stride=copy->stride;
+	return 0;
+}
+
 int gpt_set_entry(gpt*t,size_t index,const gpt_entry*entry){
 	uint8_t name[72],*data;
 	if(!t||!entry)return fail(EINVAL);
@@ -596,6 +610,20 @@ int gpt_set_entry(gpt*t,size_t index,const gpt_entry*entry){
 	store64(data+32,entry->first_lba),store64(data+40,entry->last_lba);
 	store64(data+48,entry->attributes),memcpy(data+56,name,sizeof(name));
 	t->checked_edit=true;
+	return 0;
+}
+
+int gpt_set_last_lba(gpt*t,size_t index,uint64_t last_lba){
+	const uint8_t*p;
+	uint8_t*data;
+	if(!t)return fail(EINVAL);
+	p=get_entry(t,index);
+	if(!p)return -1;
+	if(last_lba<le64(p+32)||last_lba>t->copy[t->selected].last)
+		return fail(ERANGE);
+	if(ensure_edit(t)<0)return -1;
+	data=t->edit+index*t->copy[t->selected].stride;
+	store64(data+40,last_lba),t->checked_edit=true;
 	return 0;
 }
 
@@ -755,6 +783,7 @@ static int repair_transaction(gpt*t,bool revert,bool dry){
 	gpt current={.fd=t->fd};
 	uint8_t*scratch=NULL;
 	unsigned touched=0;
+	unsigned first=revert?t->selected:(t->selected^1U);
 	bool mbr_touched=false;
 	int error=0;
 	if(geometry(&current,t->sector)<0)return -1;
@@ -780,7 +809,8 @@ static int repair_transaction(gpt*t,bool revert,bool dry){
 	if(t->creating&&compare(t->fd,scratch,revert?t->mbr_after:t->mbr_before,
 		(gpt_region){0,t->sector})<0){error=errno;goto out;}
 	if(dry)goto out;
-	for(int i=1;i>=0;i--){
+	for(unsigned n=0;n<2;n++){
+		unsigned i=n?(first^1U):first;
 		touched|=1U<<i;
 		if(repair_write(t,revert?&t->repair_before[i]:&next[i],scratch)<0){
 			error=errno;
@@ -801,8 +831,14 @@ restore:
 		if(transfer(t->fd,(void*)mbr,t->sector,0,true)<0||fsync(t->fd)<0||
 		   compare(t->fd,scratch,mbr,(gpt_region){0,t->sector})<0)error=EUCLEAN;
 	}
-	for(int j=1;j>=0;j--)if((touched&(1U<<j))&&
-	   repair_write(t,revert?&next[j]:&t->repair_before[j],scratch)<0)error=EUCLEAN;
+	for(unsigned n=0;n<2;n++){
+		unsigned j=n?first:(first^1U);
+		if(!(touched&(1U<<j)))continue;
+		if(repair_write(t,revert?&next[j]:&t->repair_before[j],scratch)<0){
+			error=EUCLEAN;
+			break;
+		}
+	}
 out:
 	for(unsigned i=0;i<2;i++)free(next[i].header),free(next[i].entries);
 	free(scratch);
@@ -856,8 +892,12 @@ static int transaction(gpt*t,bool revert,bool dry){
 		touched|=1U<<i;
 		if(write_copy(t,i,revert?&t->copy[i]:&next[i],scratch)<0){
 			error=errno;
-			for(int j=1;j>=0;j--)if((touched&(1U<<j))&&
-				write_copy(t,j,revert?&next[j]:&t->copy[j],scratch)<0)error=EUCLEAN;
+			for(unsigned j=0;j<2;j++)if(touched&(1U<<j)){
+				if(write_copy(t,j,revert?&next[j]:&t->copy[j],scratch)<0){
+					error=EUCLEAN;
+					break;
+				}
+			}
 			goto out;
 		}
 	}

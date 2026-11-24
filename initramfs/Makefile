@@ -62,6 +62,7 @@ test-programs += uefi-shell-selftest
 test-programs += bootmgrd-firmware-test
 test-programs += image-selftest
 test-programs += partmgr-selftest
+test-programs += gpt-shrink-selftest
 test-programs += libinstall-selftest
 test-programs += install-signing-selftest
 test-programs += auxinstall-selftest

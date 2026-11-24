@@ -183,11 +183,7 @@ static int partition_alloc(gendisk*d,unsigned index,sector_t start,sector_t coun
 	p->max_secure_erase_sectors=d->max_secure_erase_sectors;
 	p->secure_erase_granularity=d->secure_erase_granularity;
 	p->discard_zeroes=d->discard_zeroes;
-	if(d->physical_block_size){
-		unsigned physical=d->physical_block_size;
-		unsigned shift=(unsigned)(start%(physical/BLOCK_SECTOR_SIZE))*BLOCK_SECTOR_SIZE;
-		p->alignment_offset=(unsigned)(((uint64_t)d->alignment_offset+physical-shift)%physical);
-	}
+	p->alignment_offset=blk_disk_alignment_offset(d,start);
 	p->read_only=d->read_only;
 	p->erase_read_only=d->erase_read_only;
 	p->hardware_read_only=d->hardware_read_only;

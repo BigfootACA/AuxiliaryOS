@@ -79,26 +79,55 @@ int scsi_inquiry_vpd(
 	return 0;
 }
 
-int scsi_read_capacity(scsi_device*d,uint64_t*blocks,uint32_t*sector_size){
-	uint8_t cdb10[10]={SCSI_OP_READ_CAPACITY_10},data10[8];
-	uint32_t last,size;
+static uint32_t scsi_physical_block_size(const uint8_t*data,uint32_t sector_size){
+	uint64_t physical=(uint64_t)sector_size<<(data[13]&0xfU);
+	return physical>=sector_size&&physical<=UINT32_MAX?(uint32_t)physical:sector_size;
+}
+
+static int scsi_read_capacity_16(
+	scsi_device*d,uint64_t*blocks,uint32_t*sector_size,uint32_t*physical_block_size
+){
+	uint8_t cdb[16]={SCSI_OP_SERVICE_ACTION_IN,SCSI_SAI_READ_CAPACITY_16},data[32];
+	uint64_t last;
+	uint32_t size;
 	int r;
-	if(unlikely(!blocks||!sector_size))RET(EINVAL);
-	if(unlikely((r=scsi_execute(d,cdb10,sizeof(cdb10),SCSI_DATA_FROM_DEVICE,data10,sizeof(data10),NULL))!=0))return r;
+	scsi_put_be32(cdb+10,sizeof(data));
+	if(unlikely((r=scsi_execute(d,cdb,sizeof(cdb),SCSI_DATA_FROM_DEVICE,
+		data,sizeof(data),NULL))!=0))return r;
+	last=scsi_get_be64(data);
+	if(unlikely(last==UINT64_MAX))RET(EOVERFLOW);
+	size=scsi_get_be32(data+8);
+	*blocks=last+1,*sector_size=size;
+	if(physical_block_size)*physical_block_size=scsi_physical_block_size(data,size);
+	return 0;
+}
+
+int scsi_read_capacity(scsi_device*d,uint64_t*blocks,uint32_t*sector_size,
+	uint32_t*physical_block_size
+){
+	uint8_t cdb10[10]={SCSI_OP_READ_CAPACITY_10},data10[8];
+	uint32_t last,size,physical;
+	uint64_t blocks16;
+	uint32_t sector16;
+	int r;
+	if(unlikely(!d||!blocks||!sector_size))RET(EINVAL);
+	if(physical_block_size)*physical_block_size=0;
+	if(unlikely((r=scsi_execute(d,cdb10,sizeof(cdb10),SCSI_DATA_FROM_DEVICE,
+		data10,sizeof(data10),NULL))!=0))return r;
 	last=scsi_get_be32(data10),size=scsi_get_be32(data10+4);
-	if(last!=UINT32_MAX){
-		*blocks=(uint64_t)last+1,*sector_size=size;
-		return 0;
-	}else{
-		uint8_t cdb16[16]={SCSI_OP_SERVICE_ACTION_IN,SCSI_SAI_READ_CAPACITY_16};
-		uint8_t data16[32];
-		scsi_put_be32(cdb16+10,sizeof(data16));
-		if(unlikely((r=scsi_execute(d,cdb16,sizeof(cdb16),SCSI_DATA_FROM_DEVICE,data16,sizeof(data16),NULL))!=0))return r;
-		uint64_t last64=scsi_get_be64(data16);
-		if(unlikely(last64==UINT64_MAX))RET(EOVERFLOW);
-		*blocks=last64+1,*sector_size=scsi_get_be32(data16+8);
+	if(last==UINT32_MAX){
+		if(unlikely((r=scsi_read_capacity_16(d,blocks,sector_size,
+			physical_block_size))!=0))return r;
 		return 0;
 	}
+	*blocks=(uint64_t)last+1,*sector_size=size;
+	if(physical_block_size){
+		physical=size;
+		if(!scsi_read_capacity_16(d,&blocks16,&sector16,&physical)&&
+			sector16==size)*physical_block_size=physical;
+		else *physical_block_size=size;
+	}
+	return 0;
 }
 
 static int scsi_rw(

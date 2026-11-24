@@ -40,12 +40,15 @@ extern int gpt_load_recover_prefer(int fd,unsigned sector_size,
 extern void gpt_free(gpt*table);
 extern size_t gpt_count(const gpt*table);
 extern int gpt_get(const gpt*table,size_t index,gpt_entry*entry);
+extern int gpt_get_geometry(const gpt*table,unsigned*sector,uint64_t*blocks,
+	uint64_t*first_usable,uint64_t*last_usable,uint32_t*count,uint32_t*stride);
 extern int gpt_foreach_change(const gpt*table,gpt_change_fn fn,void*data);
 extern int gpt_set_attributes(gpt*table,size_t index,uint64_t attributes);
 /* Entry changes are staged until commit. Names are UTF-8, encoded on disk as
  * at most 36 UTF-16 code units. Validation checks bounds, overlap, unique
  * GUIDs and starting alignment for new or moved entries, which defaults to one MiB. */
 extern int gpt_set_entry(gpt*table,size_t index,const gpt_entry*entry);
+extern int gpt_set_last_lba(gpt*table,size_t index,uint64_t last_lba);
 extern int gpt_delete_entry(gpt*table,size_t index);
 /* Alignment is in bytes and must be a nonzero multiple of the sector size. */
 extern int gpt_set_alignment(gpt*table,uint64_t bytes);

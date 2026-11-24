@@ -868,7 +868,7 @@ group_runs_case(){
 		of-api-*)group_matches_case of-api;;
 			bootctrl-manual|bootctrl-auto|bootctrl-single|bootctrl-bad-lun|bootctrl-bad-entry|bootctrl-stale-slot)group_matches_case bootctrl;;
 		bootctrl-*)group_matches_case bootctrl;;
-		partmgr-live|partmgr-flock|partmgr-rescan)group_matches_case partmgr;;
+		partmgr-live|partmgr-flock|partmgr-rescan|partmgr-ioctl|partmgr-shrink)group_matches_case partmgr;;
 		emulated-input)group_matches_case gui;;
 		*);;
 	esac
@@ -1499,7 +1499,7 @@ run_case(){
 		dropbox)memory=1024;;
 		vfs-parity)memory=512;;
 		charger-mode-policy|fuse|portal)memory=384;;
-		partmgr-live|partmgr-flock|partmgr-rescan|vdisk)memory=512;;
+		partmgr-live|partmgr-flock|partmgr-rescan|partmgr-ioctl|partmgr-shrink|vdisk)memory=512;;
 		bootctrl-*)memory=512;;
 		auxinstall|auxinstall-*)memory=512;;
 		efi-configaccess)memory=512;;
@@ -1702,6 +1702,24 @@ run_case(){
 			extra="$extra -device virtio-blk-pci,drive=mbr$sector,logical_block_size=$sector,physical_block_size=$sector"
 		done
 	fi
+	if [ "$storage" = gptshrink ];then
+		local gptshrink_prefix="$LOGDIR/$name"
+		if ! python3 "$TOPDIR/utils/gptshrink-fixture.py" make "$gptshrink_prefix";then
+			echo "FAIL $name: cannot make GPT shrink disks"
+			FAILURES=$((FAILURES+1))
+			return 1
+		fi
+		extra="$extra -drive if=none,file=$gptshrink_prefix-512.img,format=raw,id=gs512"
+		extra="$extra -device virtio-blk-pci,drive=gs512,logical_block_size=512,physical_block_size=512"
+		extra="$extra -drive if=none,file=$gptshrink_prefix-4096.img,format=raw,id=gs4096"
+		extra="$extra -device virtio-blk-pci,drive=gs4096,logical_block_size=4096,physical_block_size=4096"
+		extra="$extra -drive if=none,file=$gptshrink_prefix-mixed.img,format=raw,id=gsmixed"
+		extra="$extra -device virtio-blk-pci,drive=gsmixed,logical_block_size=512,physical_block_size=4096"
+		extra="$extra -drive if=none,file=$gptshrink_prefix-misaligned.img,format=raw,id=gsmis"
+		extra="$extra -device virtio-blk-pci,drive=gsmis,logical_block_size=512,physical_block_size=4096"
+		extra="$extra -drive if=none,file=$gptshrink_prefix-minio.img,format=raw,id=gsminio"
+		extra="$extra -device virtio-blk-pci,drive=gsminio,logical_block_size=512,physical_block_size=4096,min_io_size=8192"
+	fi
 	if [ "$storage" = dropbox ];then
 		extra="$extra -drive if=none,file=$DROPBOX_DISK,format=raw,id=dropboxdisk"
 		extra="$extra -device virtio-blk-pci,drive=dropboxdisk"
@@ -1822,6 +1840,12 @@ run_case(){
 	if [ "$storage" = partmgr ]&&
 	   ! python3 "$TOPDIR/utils/partmgr-fixture.py" check "$partmgr_prefix";then
 		echo "FAIL $name: MBR disk bytes differ"
+		FAILURES=$((FAILURES+1))
+		return 1
+	fi
+	if [ "$storage" = gptshrink ]&&
+	   ! python3 "$TOPDIR/utils/gptshrink-fixture.py" check "$gptshrink_prefix";then
+		echo "FAIL $name: GPT shrink disk bytes differ"
 		FAILURES=$((FAILURES+1))
 		return 1
 	fi
@@ -6196,6 +6220,12 @@ expect_in "partmgr-flock" "$LOGDIR/partmgr-flock.log" \
 run_case "partmgr-rescan" 1 yes "loglevel=6 driver_selftest=block-rescan kernel_only_test"
 expect_in "partmgr-rescan" "$LOGDIR/partmgr-rescan.log" \
 	'block rescan self test: [1-9][0-9]* passed, 0 failed' "rescan and mount exclusion"
+run_case "partmgr-ioctl" 1 yes "loglevel=6 driver_selftest=block-ioctl kernel_only_test"
+expect_in "partmgr-ioctl" "$LOGDIR/partmgr-ioctl.log" \
+	'block ioctl self test: [1-9][0-9]* passed, 0 failed' "whole-disk and partition block geometry ioctls"
+run_case "partmgr-shrink" 1 yes "loglevel=6 rdinit=/bin/gpt-shrink-selftest poweroff_after_test" gptshrink
+expect_in "partmgr-shrink" "$LOGDIR/partmgr-shrink.log" \
+	'gpt-shrink live selftest: [1-9][0-9]* passed, 0 failed' "live block geometry and userdata GPT shrink"
 
 if group_selected file-lock-kernel;then
 	run_case "file-lock-kernel" 1 yes \

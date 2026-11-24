@@ -299,6 +299,7 @@ target-kernel-tests-drivers += $(if $(CONFIG_ZRAM),$(O)/kernel/tests/drivers/zra
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/block-transaction-close-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/scsi-rescan-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/block-rescan-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/block-ioctl-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/dm-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/dm-fake-hwkm-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/dm-teardown-selftest.c.o

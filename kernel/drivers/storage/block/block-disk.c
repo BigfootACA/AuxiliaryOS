@@ -164,6 +164,25 @@ static int disk_get_size(file*fo,size_t*size){
 	return 0;
 }
 
+unsigned blk_alignment_granularity(const gendisk*disk){
+	unsigned physical;
+	if(unlikely(!disk))return 0;
+	physical=disk->physical_block_size?disk->physical_block_size:
+		(disk->logical_block_size?:BLOCK_SECTOR_SIZE);
+	return disk->minimum_io_size>physical?disk->minimum_io_size:physical;
+}
+
+unsigned blk_disk_alignment_offset(const gendisk*disk,sector_t start_sector){
+	unsigned granularity,sectors,shift;
+	if(unlikely(!disk))return 0;
+	granularity=blk_alignment_granularity(disk);
+	if(!granularity)return 0;
+	sectors=granularity/BLOCK_SECTOR_SIZE;
+	shift=sectors?(unsigned)(start_sector%sectors)*BLOCK_SECTOR_SIZE:0;
+	return (unsigned)(((uint64_t)disk->alignment_offset+
+		granularity-shift)%granularity);
+}
+
 static int disk_io(
 	file*fo,void*buff,size_t len,size_t*done,bool write,void*holder,
 	bool unprotected,off_t*pos,bool direct
@@ -283,6 +302,14 @@ static int disk_ioctl(
 			return blk_disk_set_read_only(d,setting!=0);
 		case BLKSSZGET:
 			setting=d->logical_block_size?:BLOCK_SECTOR_SIZE;
+			return mm_copy_to_user(mm,value,&setting,sizeof(setting));
+		case BLKPBSZGET:
+			setting=d->physical_block_size?d->physical_block_size:
+				(d->logical_block_size?:BLOCK_SECTOR_SIZE);
+			return mm_copy_to_user(mm,value,&setting,sizeof(setting));
+		case BLKALIGNOFF:
+			setting=d->parent?(int)d->alignment_offset:
+				(int)blk_disk_alignment_offset(d,0);
 			return mm_copy_to_user(mm,value,&setting,sizeof(setting));
 		case BLKGETSIZE64:
 			if(unlikely(d->capacity>UINT64_MAX/BLOCK_SECTOR_SIZE))RET(EOVERFLOW);

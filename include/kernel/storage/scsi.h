@@ -179,6 +179,7 @@ struct scsi_device{
 	char revision[5];
 	uint64_t logical_blocks;
 	uint32_t sector_size;
+	uint32_t physical_block_size;
 	request_queue queue;
 	gendisk disk;
 	void*private;
@@ -247,7 +248,8 @@ extern int scsi_normalize_unit_serial(
 	size_t*bad_offset,uint8_t*bad_value
 );
 #define SCSI_HAS_UNIT_SERIAL_NORMALIZER 1
-extern int scsi_read_capacity(scsi_device*device,uint64_t*blocks,uint32_t*sector_size);
+extern int scsi_read_capacity(scsi_device*device,uint64_t*blocks,
+	uint32_t*sector_size,uint32_t*physical_block_size);
 extern int scsi_mode_sense_write_protected(scsi_device*device,bool*protected);
 extern int scsi_probe_discard(scsi_device*device);
 extern int scsi_unmap(scsi_device*device,uint64_t lba,uint32_t blocks);

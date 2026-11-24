@@ -41,6 +41,8 @@ struct scsi_test_backend{
 	bool vpd_b2;
 	bool lbpu;
 	bool lbprz;
+	bool fail_rc16;
+	uint8_t physical_block_exp;
 	bool prepare_fail;
 	bool prepare_write_protected;
 	bool rsoc_support;
@@ -129,8 +131,11 @@ static int test_queue(scsi_command*cmd){
 			return 0;
 		case SCSI_OP_SERVICE_ACTION_IN:
 			if((cmd->cdb[1]&0x1f)!=SCSI_SAI_READ_CAPACITY_16||cmd->data_len<12)RET(EINVAL);
-			memzero(data,cmd->data_len),scsi_put_be64(data,UINT32_MAX+16ULL);
+			if(backend.fail_rc16)RET(ENOTSUP);
+			memzero(data,cmd->data_len);
+			scsi_put_be64(data,backend.large_capacity?UINT32_MAX+16ULL:TEST_BLOCKS-1U);
 			scsi_put_be32(data+8,BLOCK_SECTOR_SIZE);
+			data[13]=backend.physical_block_exp&0xfU;
 			data[14]=backend.lbprz?0x40U:0U,cmd->resid=0;
 			return 0;
 		case SCSI_OP_UNMAP:
@@ -740,7 +745,7 @@ static int scsi_selftest(void){
 	gendisk*partition=NULL;
 	static uint8_t in[BLOCK_SECTOR_SIZE],out[BLOCK_SECTOR_SIZE],cdb[6];
 	uint64_t blocks;
-	uint32_t size;
+	uint32_t size,physical;
 	unsigned passed=0,failed=0;
 	#define check(c,w) do{ \
 		if(c){ \
@@ -776,9 +781,25 @@ static int scsi_selftest(void){
 		check(buffers_released, "free scan buffers on lock failure");
 	}
 #endif
+	backend.physical_block_exp=3;
 	check(scsi_scan_host(h)==0&&h->device_count==1,"scan one present target");
 	d=scsi_device_lookup(h,0,0),absent=scsi_device_lookup(h,1,0);
-	check(d&&d->sector_size==BLOCK_SECTOR_SIZE&&d->logical_blocks==TEST_BLOCKS,"read inquiry and capacity");
+	check(d&&d->sector_size==BLOCK_SECTOR_SIZE&&d->logical_blocks==TEST_BLOCKS&&
+		d->physical_block_size==4096U&&d->disk.physical_block_size==4096U,
+		"read inquiry and capacity");
+	backend.physical_block_exp=0;
+	check(d&&scsi_read_capacity(d,&blocks,&size,&physical)==0&&blocks==TEST_BLOCKS&&
+		size==BLOCK_SECTOR_SIZE&&physical==BLOCK_SECTOR_SIZE,
+		"READ CAPACITY(16) physical block exponent");
+	backend.physical_block_exp=3;
+	check(d&&scsi_read_capacity(d,&blocks,&size,&physical)==0&&blocks==TEST_BLOCKS&&
+		size==BLOCK_SECTOR_SIZE&&physical==4096U,
+		"READ CAPACITY(16) derives physical block size");
+	backend.fail_rc16=true;
+	check(d&&scsi_read_capacity(d,&blocks,&size,&physical)==0&&blocks==TEST_BLOCKS&&
+		size==BLOCK_SECTOR_SIZE&&physical==BLOCK_SECTOR_SIZE,
+		"fall back to logical block size without READ CAPACITY(16)");
+	backend.fail_rc16=false;
 	check(!absent,"ignore absent target");
 	backend.vpd_b0=true,backend.vpd_b2=true,backend.lbpu=false;
 	backend.unmap_blocks=8,backend.unmap_granularity=2;
@@ -835,7 +856,9 @@ static int scsi_selftest(void){
 		check(blk_read(&d->disk,3,out,sizeof(out))==0&&!memcmp(in,out,sizeof(in)),"read through block layer");
 		check(blk_flush(&d->disk)==0,"synchronize cache");
 		backend.large_capacity=true;
-		check(scsi_read_capacity(d,&blocks,&size)==0&&blocks==UINT32_MAX+17ULL&&size==BLOCK_SECTOR_SIZE,"READ CAPACITY(16) fallback");
+		check(scsi_read_capacity(d,&blocks,&size,&physical)==0&&
+			blocks==UINT32_MAX+17ULL&&size==BLOCK_SECTOR_SIZE&&physical==4096U,
+			"READ CAPACITY(16) fallback");
 		backend.large_capacity=false,backend.fail_io=true;
 		check(blk_read(&d->disk,0,out,sizeof(out))==EIO,"propagate transport error");
 		backend.fail_io=false;

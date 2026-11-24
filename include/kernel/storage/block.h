@@ -41,6 +41,8 @@ extern "C"{
 #define BLKROGET 0x125EU
 #define BLKROSET 0x125DU
 #define BLKSSZGET 0x1268U
+#define BLKALIGNOFF 0x127AU
+#define BLKPBSZGET 0x127BU
 #define BLKGETSIZE64 0x80081272U
 #define BLKGETDISKSEQ 0x80081280U
 #define BLKDISCARD 0x1277U
@@ -655,6 +657,8 @@ extern void blk_disk_put(gendisk*disk);
 extern int add_disk(gendisk*disk);
 /* A device number under BLOCK_EXTENDED_MAJOR, for disks without a major of their own */
 extern dev_t blk_alloc_extended_dev(void);
+extern unsigned blk_alignment_granularity(const gendisk*disk);
+extern unsigned blk_disk_alignment_offset(const gendisk*disk,sector_t start_sector);
 extern gendisk*blk_file_disk(file*fo);
 extern int blk_partition_edit(file*fo,bool acquire);
 extern int blk_partition_edit_claim(gendisk*disk,file*owner,bool acquire);

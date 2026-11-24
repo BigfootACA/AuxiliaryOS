@@ -491,6 +491,7 @@ int scsi_disk_add(scsi_device*d){
 	d->disk.dev=makedev(d->type==SCSI_TYPE_ROM?SCSI_ROM_MAJOR:SCSI_DISK_MAJOR,index*SCSI_MINOR_STRIDE);
 	d->disk.capacity=d->logical_blocks*ratio;
 	d->disk.logical_block_size=d->sector_size;
+	d->disk.physical_block_size=d->physical_block_size?:d->sector_size;
 	d->disk.max_discard_sectors=d->discard_supported?d->discard_max_blocks*ratio:0;
 	{
 		uint64_t granularity=(uint64_t)(d->discard_granularity?:1U)*d->sector_size;

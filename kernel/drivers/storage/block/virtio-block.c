@@ -698,6 +698,28 @@ static int vblk_probe(virtio_device*vdev){
 		r=EINVAL;
 		goto fail;
 	}
+	physical_block_size=block_size;
+	if(vdev->features&BIT(VIRTIO_BLK_F_TOPOLOGY)){
+		uint8_t topology[8];
+		uint64_t expanded,alignment,minimum,optimal;
+		if(unlikely((r=vblk_read_config(vdev,VIRTIO_BLK_CFG_TOPOLOGY,
+			topology,sizeof(topology)))!=0))goto fail;
+		expanded=(uint64_t)block_size<<(topology[0]&0x1fU);
+		alignment=(uint64_t)topology[1]*block_size;
+		minimum=(uint64_t)(topology[2]|(topology[3]<<8))*block_size;
+		optimal=(uint64_t)((uint32_t)topology[4]|((uint32_t)topology[5]<<8)|
+			((uint32_t)topology[6]<<16)|((uint32_t)topology[7]<<24))*block_size;
+		if(unlikely(topology[0]>15U||expanded>UINT32_MAX||alignment>UINT32_MAX||
+			minimum>UINT32_MAX||optimal>UINT32_MAX)){
+			log_warn("virtio-blk: invalid topology: physical exponent %u",topology[0]);
+			r=EINVAL;
+			goto fail;
+		}
+		physical_block_size=(uint32_t)expanded;
+		alignment_offset=(uint32_t)alignment;
+		min_io_size=(uint32_t)minimum;
+		opt_io_size=(uint32_t)optimal;
+	}
 	qsize=vdev->ops->get_queue_size(vdev,0);
 	if(unlikely(qsize<3)){
 		r=ENOSPC;
