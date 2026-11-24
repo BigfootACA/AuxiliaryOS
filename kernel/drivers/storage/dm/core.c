@@ -255,7 +255,8 @@ static bool dm_identifier_reserved(const char*value){
 }
 
 static bool __attribute__((unused)) dm_name_reserved(const char*name){
-	if(dm_identifier_reserved(name))return true;
+	if(dm_identifier_reserved(name)||
+		!strncmp(name,"dm-",3U))return true;
 	for(const char*cursor=name;*cursor;cursor++)
 		if(*cursor=='/'||*cursor=='\\'||*cursor==' '||*cursor=='\t')return true;
 	return false;
@@ -291,14 +292,26 @@ int dm_create(const char*name,const char*uuid,dm_target*targets,size_t count,boo
 	dm_device*dm=NULL;
 	unsigned index,block;
 	sector_t capacity,claim_start=0;
+	size_t name_length,uuid_length=0;
 	int r;
-	if(unlikely(!targets||!count||!out))RET(EINVAL);
-	if(name&&strlen(name)>=sizeof(dm->dm_name))RET(ENAMETOOLONG);
-	if(uuid&&strlen(uuid)>=sizeof(dm->uuid))RET(ENAMETOOLONG);
+	if(unlikely(!name||!name[0]||!targets||!count||!out))RET(EINVAL);
+	name_length=strnlen(name,sizeof(dm->dm_name));
+	if(name_length>=sizeof(dm->dm_name))RET(ENAMETOOLONG);
+	if(dm_name_reserved(name))RET(EINVAL);
+	if(uuid){
+		uuid_length=strnlen(uuid,sizeof(dm->uuid));
+		if(uuid_length>=sizeof(dm->uuid))RET(ENAMETOOLONG);
+		if(!uuid_length)RET(EINVAL);
+		if(dm_identifier_reserved(uuid))RET(EINVAL);
+	}
+	if(count>SIZE_MAX/sizeof(*dm->targets))RET(EOVERFLOW);
+	if(count>DM_MAX_TARGETS)RET(E2BIG);
 	if((r=dm_check_table(targets,count,read_only,&block,&capacity))!=0)return r;
 	mutex_lock_uninterruptible(&dm_lock);
-	if(name)for(index=0;index<DM_DEVICES_MAX;index++)
-		if(dm_devices[index].used&&!strcmp(dm_devices[index].dm_name,name)){
+	for(index=0;index<DM_DEVICES_MAX;index++)
+		if(dm_devices[index].used&&
+			(!strcmp(dm_devices[index].dm_name,name)||
+			 (uuid&&dm_devices[index].uuid[0]&&!strcmp(dm_devices[index].uuid,uuid)))){
 			mutex_unlock(&dm_lock);
 			RET(EEXIST);
 		}
@@ -314,13 +327,13 @@ int dm_create(const char*name,const char*uuid,dm_target*targets,size_t count,boo
 		RET(ENOMEM);
 	}
 	memcpy(dm->targets,targets,count*sizeof(*targets));
-	if(name)strlcpy(dm->dm_name,name,sizeof(dm->dm_name));
+	strlcpy(dm->dm_name,name,sizeof(dm->dm_name));
 	if(uuid)strlcpy(dm->uuid,uuid,sizeof(dm->uuid));
 	dm->count=count;
 	blk_queue_init(&dm->queue);
 	dm->queue.crypto_passthrough=true;
 	(void)snprintf(dm->disk.name,sizeof(dm->disk.name),"dm-%u",index);
-	if(name)strlcpy(dm->disk.part_label,name,sizeof(dm->disk.part_label));
+	strlcpy(dm->disk.part_label,name,sizeof(dm->disk.part_label));
 	dm->disk.dev=makedev(DM_MAJOR,index);
 	dm->disk.capacity=capacity;
 	dm->disk.logical_block_size=block;

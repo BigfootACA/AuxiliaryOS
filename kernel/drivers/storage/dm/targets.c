@@ -20,8 +20,6 @@
 #include<kernel/storage/device-mapper.h>
 #include"dm-internal.h"
 
-#define DM_TARGET_MAX_ARGS 32U
-
 typedef struct dm_linear_private{
 	char device[FILE_NAME_MAX];
 }dm_linear_private;
@@ -124,6 +122,8 @@ static int dm_lookup_device(const char*text,gendisk**out){
 		if((r=blk_partlabel_slot_candidates(
 			text+10U,active,sizeof(active),alternate,sizeof(alternate)))!=0)return r;
 		*out=blk_disk_get_by_partlabel(active);
+		if(*out)return 0;
+		*out=blk_disk_get_by_partlabel(alternate);
 		return *out?0:ENXIO;
 	}
 	if(!strncmp(text,"PARTUUID=",9U))return dm_lookup_partuuid(text+9U,out);

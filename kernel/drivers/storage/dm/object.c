@@ -4,6 +4,7 @@
 #include<limits.h>
 #include<stdlib.h>
 #include<string.h>
+#include<stdio.h>
 #include<kernel/crypt/crypto.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/log.h>
@@ -276,6 +277,7 @@ static int dm_create_method(ipcbus_kcall*call,void*data){
 	dm_target target={0};
 	gendisk*device=NULL,*mapped=NULL;
 	uint8_t key_bytes[BLK_CRYPTO_MAX_RAW_KEY_SIZE];
+	char map_name[FILE_NAME_MAX];
 	sector_t available,ratio;
 	int r;
 	(void)data;
@@ -310,7 +312,9 @@ static int dm_create_method(ipcbus_kcall*call,void*data){
 	if((r=dm_target_default_key(&target,0,available,device,start,&params,key))!=0)goto out;
 	target.owned_crypto_key=key;
 	key=NULL;
-	if((r=dm_create(NULL,NULL,&target,1,blk_disk_read_only(device),&mapped))!=0){
+	snprintf(map_name,sizeof(map_name),"default-key-%"FMT_U64"-%"FMT_U64,
+		device->registry_id,start);
+	if((r=dm_create(map_name,NULL,&target,1,blk_disk_read_only(device),&mapped))!=0){
 		dm_target_destroy(&target);
 		device=NULL;
 		goto out;

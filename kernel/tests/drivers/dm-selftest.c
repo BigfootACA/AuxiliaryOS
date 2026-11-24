@@ -71,33 +71,158 @@ static void dm_reference_check(gendisk*fixture,const char*reference,
 
 static void dm_slot_tests(unsigned*passed,unsigned*failed){
 	char active[FILE_NAME_MAX],alternate[FILE_NAME_MAX];
-	gendisk*slot=NULL;
+	gendisk*active_disk=NULL,*alternate_disk=NULL;
 	dm_target target;
 	int r;
 	r=blk_partlabel_slot_candidates("dm-slot",active,sizeof(active),alternate,sizeof(alternate));
 	dm_parser_check(!r,"derive active and alternate A/B labels",passed,failed);
 	if(r)return;
-	if(ramdisk_create("dm-slot-active",makedev(242,64),8U*BLOCK_SECTOR_SIZE,&slot)){
+	if(ramdisk_create("dm-slot-active",makedev(242,64),8U*BLOCK_SECTOR_SIZE,&active_disk)){
 		dm_parser_check(false,"create the active A/B slot fixture",passed,failed);
 		return;
 	}
-	strlcpy(slot->part_label,active,sizeof(slot->part_label));
-	blk_disk_notify_policy_change(slot);
-	r=dm_target_from_string(0,8,"linear","PARTLABEL=dm-slot 0",&target);
-	dm_parser_check(!r&&target.device==slot,
-		"resolve an unsuffixed active A/B label",passed,failed);
-	if(!r)dm_target_release(&target);
-	dm_parser_check(!del_disk(slot),"remove the active A/B slot fixture",passed,failed);
-	slot=NULL;
-	if(ramdisk_create("dm-slot-alternate",makedev(242,65),8U*BLOCK_SECTOR_SIZE,&slot)){
+	strlcpy(active_disk->part_label,active,sizeof(active_disk->part_label));
+	blk_disk_notify_policy_change(active_disk);
+	if(ramdisk_create("dm-slot-alternate",makedev(242,65),8U*BLOCK_SECTOR_SIZE,&alternate_disk)){
 		dm_parser_check(false,"create the alternate A/B slot fixture",passed,failed);
+		(void)del_disk(active_disk);
 		return;
 	}
-	strlcpy(slot->part_label,alternate,sizeof(slot->part_label));
-	blk_disk_notify_policy_change(slot);
+	strlcpy(alternate_disk->part_label,alternate,sizeof(alternate_disk->part_label));
+	blk_disk_notify_policy_change(alternate_disk);
 	r=dm_target_from_string(0,8,"linear","PARTLABEL=dm-slot 0",&target);
-	dm_parser_check(r==ENXIO,"fail closed when only the inactive A/B label exists",passed,failed);
-	dm_parser_check(!del_disk(slot),"remove the alternate A/B slot fixture",passed,failed);
+	dm_parser_check(!r&&target.device==active_disk,
+		"resolve an unsuffixed active A/B label",passed,failed);
+	if(!r)dm_target_release(&target);
+	dm_parser_check(!del_disk(active_disk),"remove the active A/B slot fixture",passed,failed);
+	dm_parser_check(!del_disk(alternate_disk),"remove the alternate A/B slot fixture",passed,failed);
+	active_disk=alternate_disk=NULL;
+	if(ramdisk_create("dm-slot-fallback",makedev(242,66),8U*BLOCK_SECTOR_SIZE,&alternate_disk)){
+		dm_parser_check(false,"create the fallback A/B slot fixture",passed,failed);
+		return;
+	}
+	strlcpy(alternate_disk->part_label,alternate,sizeof(alternate_disk->part_label));
+	blk_disk_notify_policy_change(alternate_disk);
+	r=dm_target_from_string(0,8,"linear","PARTLABEL=dm-slot 0",&target);
+	dm_parser_check(!r&&target.device==alternate_disk,
+		"fallback to the alternate A/B label",passed,failed);
+	if(!r)dm_target_release(&target);
+	dm_parser_check(!del_disk(alternate_disk),"remove the fallback A/B slot fixture",passed,failed);
+	r=dm_target_from_string(0,8,"linear","PARTLABEL=dm-slot 0",&target);
+	dm_parser_check(r==ENXIO,"reject an A/B label when both slots are absent",passed,failed);
+}
+
+static void dm_parser_negative_tests(gendisk*fixture,unsigned*passed,unsigned*failed){
+	static char spaces[DM_MAX_STR_SIZE+1U],tokens[DM_MAX_STR_SIZE];
+	char*cursor=tokens;
+	dm_target target;
+	char tiny[8];
+	unsigned index;
+	int r;
+	#define check(c,w) dm_parser_check((c),(w),passed,failed)
+	memset(spaces,' ',DM_MAX_STR_SIZE-1U);
+	spaces[DM_MAX_STR_SIZE-1U]=0;
+	check(!dm_target_from_string(0,8,"zero",spaces,&target),
+		"accept a bounded argument string at 4095 bytes");
+	memset(spaces,' ',DM_MAX_STR_SIZE);
+	spaces[DM_MAX_STR_SIZE]=0;
+	check(dm_target_from_string(0,8,"zero",spaces,&target)==E2BIG,
+		"reject an argument string at the 4096 byte limit");
+	for(index=0;index<DM_TARGET_MAX_ARGS;index++){
+		*cursor++='x';
+		*cursor++=' ';
+	}
+	*cursor=0;
+	check(dm_target_from_string(0,8,"linear",tokens,&target)==EINVAL,
+		"pass exactly 32 tokens to the target constructor");
+	*cursor++='x';
+	*cursor++=' ';
+	*cursor=0;
+	check(dm_target_from_string(0,8,"linear",tokens,&target)==E2BIG,
+		"reject a 33rd target token");
+	check(dm_target_from_string(UINT64_MAX,2,"zero","",&target)==EOVERFLOW,
+		"reject start and length sector overflow");
+	check(dm_target_from_string(0,8,"linear",
+		"PARTLABEL=dm-fixture 18446744073709551616",&target)==EOVERFLOW,
+		"reject an overflowing linear offset");
+	check(dm_target_from_string(0,8,"linear",
+		"PARTLABEL=dm-fixture 18446744073709551615",&target)==ERANGE,
+		"reject a linear offset beyond device capacity");
+	check(dm_target_from_string(0,8,"linear",
+		"PARTUUID=01234567-89ab-cdef-0123-456789abcdeg 0",&target)==EINVAL,
+		"reject a PARTUUID with a non-hex digit");
+	check(dm_target_from_string(0,8,"linear",
+		"PARTUUID=0123456789ab-cdef-0123-456789abcdef 0",&target)==EINVAL,
+		"reject a PARTUUID with misplaced separators");
+	check(dm_target_from_string(0,8,"linear",
+		"PARTUUID=01234567-89ab-cdef-0123-456789abcdef0 0",&target)==EINVAL,
+		"reject an overlong PARTUUID");
+	check(dm_target_from_string(0,8,"linear","/dev/ 0",&target)==EINVAL,
+		"reject an empty /dev reference");
+	check(dm_target_from_string(0,8,"linear","/dev/name/part 0",&target)==EINVAL,
+		"reject a slash in a /dev reference");
+	check(dm_target_from_string(0,8,"linear","-1:0 0",&target)==EINVAL,
+		"reject a negative major number");
+	check(dm_target_from_string(0,8,"linear","4294967296:0 0",&target)==ERANGE,
+		"reject a major number above UINT_MAX");
+	check(dm_target_from_string(0,8,"linear","1:2:3 0",&target)==EINVAL,
+		"reject a device reference with multiple colons");
+	check(dm_target_from_string(0,8,"linear","PARTLABEL=dm-fixture_a 0",&target)==EINVAL,
+		"reject an absent explicit A/B label as malformed");
+	if(dm_target_from_string(0,8,"linear","PARTLABEL=dm-fixture 0",&target))return;
+	r=target.type->table(&target,tiny,sizeof(tiny));
+	check(r==ENOSPC,"reject a target table output buffer that is too small");
+	dm_target_release(&target);
+	(void)fixture;
+	#undef check
+}
+
+static void dm_create_negative_tests(unsigned*passed,unsigned*failed){
+	dm_target zero;
+	gendisk*mapped=NULL,*other=NULL;
+	char long_name[FILE_NAME_MAX+1U],long_uuid[FILE_NAME_MAX+1U];
+	int r;
+	#define check(c,w) dm_parser_check((c),(w),passed,failed)
+	dm_target_zero(&zero,0,8);
+	check(dm_create(NULL,NULL,&zero,1,true,&mapped)==EINVAL,
+		"reject a mapping without a name");
+	check(dm_create("",NULL,&zero,1,true,&mapped)==EINVAL,
+		"reject an empty mapping name");
+	check(dm_create("control",NULL,&zero,1,true,&mapped)==EINVAL,
+		"reject the reserved control mapping name");
+	check(dm_create(".",NULL,&zero,1,true,&mapped)==EINVAL,
+		"reject the reserved dot mapping name");
+	check(dm_create("..",NULL,&zero,1,true,&mapped)==EINVAL,
+		"reject the reserved dot-dot mapping name");
+	check(dm_create("dm-0",NULL,&zero,1,true,&mapped)==EINVAL,
+		"reject a kernel dm device name as a mapping name");
+	check(dm_create("bad/name",NULL,&zero,1,true,&mapped)==EINVAL,
+		"reject a slash in a mapping name");
+	check(dm_create("mapping-empty-uuid","",&zero,1,true,&mapped)==EINVAL,
+		"reject an empty mapping UUID");
+	check(dm_create("mapping-reserved-uuid","control",&zero,1,true,&mapped)==EINVAL,
+		"reject a reserved mapping UUID");
+	memset(long_name,'n',FILE_NAME_MAX);
+	long_name[FILE_NAME_MAX]=0;
+	check(dm_create(long_name,NULL,&zero,1,true,&mapped)==ENAMETOOLONG,
+		"reject an overlong mapping name");
+	memset(long_uuid,'u',FILE_NAME_MAX);
+	long_uuid[FILE_NAME_MAX]=0;
+	check(dm_create("mapping-long-uuid",long_uuid,&zero,1,true,&mapped)==ENAMETOOLONG,
+		"reject an overlong mapping UUID");
+	check(dm_create("mapping-too-many",NULL,&zero,DM_MAX_TARGETS+1U,true,&mapped)==E2BIG,
+		"reject a table with more than 16 targets");
+	check(dm_create("mapping-overflow",NULL,&zero,SIZE_MAX,true,&mapped)==EOVERFLOW,
+		"reject a target count whose allocation size overflows");
+	r=dm_create("mapping-duplicate","DM-UUID-DUP",&zero,1,true,&mapped);
+	check(!r&&mapped,"create a mapping for duplicate identity tests");
+	if(r)return;
+	check(dm_create("mapping-duplicate","DM-UUID-OTHER",&zero,1,true,&other)==EEXIST,
+		"reject a duplicate mapping name");
+	check(dm_create("mapping-other","DM-UUID-DUP",&zero,1,true,&other)==EEXIST,
+		"reject a duplicate mapping UUID");
+	check(!dm_remove(mapped),"remove the duplicate identity fixture");
+	#undef check
 }
 
 static void dm_parser_tests(unsigned*passed,unsigned*failed){
@@ -110,6 +235,7 @@ static void dm_parser_tests(unsigned*passed,unsigned*failed){
 	unsigned references;
 	int r;
 	#define verify(c,w) do{if(c)(*passed)++;else{(*failed)++;log_error("FAIL: %s",w);}}while(0)
+	memset(&target,0xa5,sizeof(target));
 	verify(dm_target_from_string(0,2048,"unknown","",&target)==EINVAL&&!target.type,
 		"reject an unknown target type");
 	verify(dm_target_from_string(0,2048,"linear","PARTLABEL=missing 0",&target)==ENXIO,
@@ -127,6 +253,8 @@ static void dm_parser_tests(unsigned*passed,unsigned*failed){
 	blk_disk_notify_policy_change(fixture);
 	for(unsigned i=0;i<sizeof(input);i++)input[i]=(uint8_t)(i^0x5aU);
 	verify(!blk_write(fixture,7U,input,sizeof(input)),"seed the dm parser fixture");
+	dm_parser_negative_tests(fixture,passed,failed);
+	dm_create_negative_tests(passed,failed);
 	dm_reference_check(fixture,"PARTLABEL=dm-fixture",passed,failed);
 	dm_reference_check(fixture,"PARTUUID=01234567-89ab-cdef-0123-456789abcdef",passed,failed);
 	dm_reference_check(fixture,"/dev/dm-fixture",passed,failed);
@@ -138,7 +266,7 @@ static void dm_parser_tests(unsigned*passed,unsigned*failed){
 		"constructor owns one lookup reference before dm_create");
 	if(!r){
 		dm_test_set_add_disk_error(EIO);
-		r=dm_create("dm-add-fail","DM-UUID-FAIL",&target,1,true,&mapped);
+		r=dm_create("add-fail-test","DM-UUID-FAIL",&target,1,true,&mapped);
 		dm_test_set_add_disk_error(0);
 		verify(r==EIO&&fixture->openers==references+1U,
 			"add_disk failure leaves target ownership with the caller");
@@ -154,7 +282,7 @@ static void dm_parser_tests(unsigned*passed,unsigned*failed){
 		dm_target_table_check(&target,"0 2048 linear PARTLABEL=dm-fixture 0",passed,failed);
 		verify(target.type->status(&target,(char*)output,sizeof(output))==0&&
 			!strcmp((char*)output,"0 2048"),"render linear target status");
-		r=dm_create("dm-linear-test","DM-UUID-TEST",&target,1,true,&mapped);
+		r=dm_create("linear-parser-test","DM-UUID-TEST",&target,1,true,&mapped);
 		verify(!r&&mapped,"create a named read-only linear device");
 		if(!r){
 			memzero(output,sizeof(output));
@@ -162,7 +290,7 @@ static void dm_parser_tests(unsigned*passed,unsigned*failed){
 				!memcmp(input,output,sizeof(input)),"read through a string-built linear device");
 			verify(blk_write(mapped,7U,input,sizeof(input))==EROFS,
 				"reject writes through a read-only mapped device");
-			verify(!strcmp(mapped->part_label,"dm-linear-test"),
+			verify(!strcmp(mapped->part_label,"linear-parser-test"),
 				"publish the dm name as the default partition label");
 			verify(!dm_remove(mapped),"remove a string-built dm device");
 			mapped=NULL;
@@ -377,7 +505,7 @@ static __attribute__((noinline)) void dm_fake_ice_test(gendisk*source,const dm_d
 	r=dm_target_default_key(&target,0,32,reference,0,params,key);
 	verify(!r&&fake.programs==1,"program the default-key slot with owner geometry");
 	if(r){blk_disk_put(reference);reference=NULL;goto out;}
-	if(!dm_create(NULL,NULL,&target,1,false,&mapped)){
+	if(!dm_create("ice-primary-map",NULL,&target,1,false,&mapped)){
 		reference=NULL;
 		r = blk_read(mapped, 0, buffer, 4096);
 		verify(!r, "submit default-key I/O with the programmed slot and DUN");
@@ -393,7 +521,7 @@ static __attribute__((noinline)) void dm_fake_ice_test(gendisk*source,const dm_d
 	}
 	if((reference=blk_disk_get_by_name("dm-default-key-test"))!=NULL){
 		if(!dm_target_default_key(&target,0,32,reference,0,params,key)){
-			if(!dm_create(NULL,NULL,&target,1,false,&mapped)){
+			if(!dm_create("ice-rebind-map",NULL,&target,1,false,&mapped)){
 				reference=NULL;
 				verify(!dm_default_key_detach(mapped,&binding),
 					"detach a mapping before injecting rebind failure");
@@ -421,7 +549,7 @@ static __attribute__((noinline)) void dm_fake_ice_test(gendisk*source,const dm_d
 	fake.evict_error=EIO;
 	if((reference=blk_disk_get_by_name("dm-default-key-test"))!=NULL){
 		if(!dm_target_default_key(&target,0,32,reference,0,params,key)){
-			if(!dm_create(NULL,NULL,&target,1,false,&mapped)){
+			if(!dm_create("ice-eviction-map",NULL,&target,1,false,&mapped)){
 				reference=NULL;
 				verify(!dm_remove(mapped),"remove a mapping with an injected eviction failure");
 				mapped=NULL;
@@ -456,7 +584,7 @@ static __attribute__((noinline)) void dm_fake_ice_test(gendisk*source,const dm_d
 		target.owned_crypto_key=owned;
 		owned=NULL;
 		blk_disk_test_fail_add_disk(EIO);
-		r=dm_create(NULL,NULL,&target,1,false,&mapped);
+		r=dm_create("ice-add-failure-map",NULL,&target,1,false,&mapped);
 		if(r)dm_target_destroy(&target);
 		verify(r==EIO&&before_openers&&source->openers==before_openers-1&&
 			!blk_crypto_test_slot_key(&fake.profile,0)&&
@@ -476,7 +604,7 @@ static __attribute__((noinline)) void dm_fake_ice_test(gendisk*source,const dm_d
 	target_r=!init_r?dm_target_default_key(&target,0,32,reference,0,params,owned):init_r;
 	if(owned&&reference&&!target_r){
 		target.owned_crypto_key=owned;
-		if(!dm_create(NULL,NULL,&target,1,false,&mapped)){
+		if(!dm_create("ice-owned-eviction-map",NULL,&target,1,false,&mapped)){
 			reference=NULL;
 			verify(!dm_remove(mapped),"remove a mapping with an injected eviction failure");
 			mapped=NULL;
@@ -631,7 +759,7 @@ static __attribute__((noinline)) void dm_split_skip_test(
 		dm_target_default_key(&targets[1],8,8,second,40,params,key)){
 		verify(false,"construct split skip targets");goto out;
 	}
-	if(dm_create(NULL,NULL,targets,2,false,&disk)){
+	if(dm_create("split-skip-map",NULL,targets,2,false,&disk)){
 		verify(false,"create split skip mapping");goto out;
 	}
 	first=NULL;second=NULL;
@@ -998,7 +1126,7 @@ static __attribute__((noinline)) void dm_default_key_test(unsigned*passed,unsign
 	if((r=dm_target_default_key(&target,0,32,reference,0,&params,&key))!=0){
 		verify(false,"construct default-key target");goto out;
 	}
-	if((r=dm_create(NULL,NULL,&target,1,false,&mapped))!=0){
+	if((r=dm_create("default-key-primary-map",NULL,&target,1,false,&mapped))!=0){
 		verify(false,"create default-key mapping");dm_target_destroy(&target);reference=NULL;goto out;
 	}
 	reference=NULL;
@@ -1025,7 +1153,7 @@ static __attribute__((noinline)) void dm_default_key_test(unsigned*passed,unsign
 	nestedref=blk_disk_get_by_name("dm-default-key-test");
 	params.dun_start++;
 	if(nestedref&&!dm_target_default_key(&nested,0,32,nestedref,0,&params,&key)){
-		if(!dm_create(NULL,NULL,&nested,1,false,&outer)){
+		if(!dm_create("default-key-wrong-dun-map",NULL,&nested,1,false,&outer)){
 			nestedref=NULL;
 			verify(!blk_read(outer,0,output,4096)&&memcmp(data,output,4096),
 				"wrong metadata DUN produces different plaintext");
@@ -1078,7 +1206,7 @@ static __attribute__((noinline)) void dm_default_key_test(unsigned*passed,unsign
 	dm_split_skip_test(&params,&key,&file_key,passed,failed);
 	nestedref=blk_disk_get_by_name(mapped->name);
 	if(nestedref&&!dm_target_default_key(&nested,0,32,nestedref,0,&params,&key)){
-		if(!dm_create(NULL,NULL,&nested,1,false,&outer)){
+		if(!dm_create("default-key-nested-map",NULL,&nested,1,false,&outer)){
 			nestedref=NULL;
 			verify(blk_read(outer,0,output,4096)==EEXIST,"reject nested default-key mapping");
 			verify(!dm_remove(outer),"remove nested mapping");outer=NULL;
@@ -1188,7 +1316,7 @@ static void dm_default_key_claim_test(unsigned*passed,unsigned*failed){
 	r=dm_target_default_key(&target,0,48,partition,8,&params,&key);
 	verify(!r,"construct nonzero-offset default-key target");
 	if(r)goto out;
-	if(dm_create(NULL,NULL,&target,1,false,&mapped)){
+	if(dm_create("translated-claim-map",NULL,&target,1,false,&mapped)){
 		verify(false,"create translated-claim mapping");
 		dm_target_destroy(&target);
 		goto out;
@@ -1405,7 +1533,7 @@ static void dm_default_key_wrapped_test(unsigned*passed,unsigned*failed){
 	if(r){blk_disk_put(reference);reference=NULL;goto out;}
 	reference=NULL;
 	explicit_bzero(&key_a,sizeof(key_a));
-	if(dm_create(NULL,NULL,&target,1,false,&mapped)){
+	if(dm_create("wrapped-default-map",NULL,&target,1,false,&mapped)){
 		verify(false,"create wrapped default-key mapping");dm_target_destroy(&target);goto out;
 	}
 	r=blk_read(mapped,0,buffer,4096);
@@ -1426,7 +1554,7 @@ static void dm_default_key_wrapped_test(unsigned*passed,unsigned*failed){
 	}
 	reference=NULL;
 	explicit_bzero(&key_b,sizeof(key_b));
-	if(dm_create(NULL,NULL,&target,1,false,&mapped)){
+	if(dm_create("wrapped-skip-map",NULL,&target,1,false,&mapped)){
 		verify(false,"create wrapped skip mapping");dm_target_destroy(&target);goto out;
 	}
 	request.disk=mapped;
@@ -1459,7 +1587,7 @@ static void dm_default_key_wrapped_test(unsigned*passed,unsigned*failed){
 		verify(false,"construct first shared-slot mapping");blk_disk_put(reference);reference=NULL;goto out;
 	}
 	reference=NULL;
-	if(dm_create(NULL,NULL,&target,1,false,&mapped)){
+	if(dm_create("shared-slot-first-map",NULL,&target,1,false,&mapped)){
 		verify(false,"create first shared-slot mapping");dm_target_destroy(&target);goto out;
 	}
 	reference=blk_disk_get_by_name("dm-default-key-wrapped-test");
@@ -1468,7 +1596,7 @@ static void dm_default_key_wrapped_test(unsigned*passed,unsigned*failed){
 		verify(false,"construct second shared-slot mapping");blk_disk_put(reference);reference=NULL;goto out;
 	}
 	reference=NULL;
-	if(dm_create(NULL,NULL,&nested,1,false,&outer)){
+	if(dm_create("shared-slot-second-map",NULL,&nested,1,false,&outer)){
 		verify(false,"create second shared-slot mapping");dm_target_destroy(&nested);goto out;
 	}
 	request.disk=mapped,request.crypt_flags=BIO_CRYPT_SKIP_DEFAULT_KEY;
@@ -1501,7 +1629,7 @@ static void dm_default_key_wrapped_test(unsigned*passed,unsigned*failed){
 	}
 	reference=NULL;
 	explicit_bzero(&key_c,sizeof(key_c));
-	if(dm_create(NULL,NULL,&target,1,false,&mapped)){
+	if(dm_create("one-slot-wrapped-map",NULL,&target,1,false,&mapped)){
 		verify(false,"create one-slot wrapped mapping");dm_target_destroy(&target);goto out;
 	}
 	request.disk=mapped,request.crypt_flags=BIO_CRYPT_SKIP_DEFAULT_KEY;
@@ -1521,7 +1649,7 @@ static void dm_default_key_wrapped_test(unsigned*passed,unsigned*failed){
 		verify(false,"construct close target");blk_disk_put(reference);reference=NULL;goto out;
 	}
 	reference=NULL;
-	if(dm_create(NULL,NULL,&target,1,false,&mapped)){
+	if(dm_create("wrapped-close-map",NULL,&target,1,false,&mapped)){
 		verify(false,"create close mapping");dm_target_destroy(&target);goto out;
 	}
 	verify(!dm_wrapped_detach_wait(mapped,&binding),"detach a wrapped lease for Close");
@@ -1536,7 +1664,7 @@ static void dm_default_key_wrapped_test(unsigned*passed,unsigned*failed){
 		verify(false,"construct wrapped rebind target");blk_disk_put(reference);reference=NULL;goto out;
 	}
 	reference=NULL;
-	if(dm_create(NULL,NULL,&target,1,false,&mapped)){
+	if(dm_create("wrapped-rebind-map",NULL,&target,1,false,&mapped)){
 		verify(false,"create wrapped rebind mapping");dm_target_destroy(&target);goto out;
 	}
 	verify(!dm_wrapped_detach_wait(mapped,&binding),"detach a wrapped mapping before rebind");
@@ -1687,7 +1815,7 @@ static void dm_wrapped_poison_test(unsigned*passed,unsigned*failed){
 		verify(false,"construct remove-failure mapping");blk_disk_put(reference);reference=NULL;goto out;
 	}
 	reference=NULL;
-	if(dm_create(NULL,NULL,&target,1,false,&mapped)){
+	if(dm_create("wrapped-remove-fail-map",NULL,&target,1,false,&mapped)){
 		verify(false,"create remove-failure mapping");dm_target_destroy(&target);goto out;
 	}
 	verify(!blk_read(mapped,0,data,4096),"program the remove-failure slot");
@@ -1724,7 +1852,7 @@ static void dm_wrapped_poison_test(unsigned*passed,unsigned*failed){
 		verify(false,"construct detach-failure mapping");blk_disk_put(reference);reference=NULL;goto out;
 	}
 	reference=NULL;
-	if(dm_create(NULL,NULL,&target,1,false,&mapped)){
+	if(dm_create("wrapped-detach-fail-map",NULL,&target,1,false,&mapped)){
 		verify(false,"create detach-failure mapping");dm_target_destroy(&target);goto out;
 	}
 	verify(!blk_read(mapped,0,data,4096),"program the detach-failure slot");

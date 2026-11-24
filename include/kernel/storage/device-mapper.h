@@ -18,6 +18,8 @@
 #define DM_MAJOR 253U
 #define DM_DEVICES_MAX 64U
 #define DM_MAX_STR_SIZE 4096U
+#define DM_MAX_TARGETS 16U
+#define DM_TARGET_MAX_ARGS 32U
 
 typedef struct dm_target dm_target;
 typedef struct dm_target_type dm_target_type;
@@ -121,13 +123,15 @@ extern void dm_default_key_binding_release(dm_default_key_binding*binding);
 
 /*
  * Create dm-N from count targets that cover the device from sector 0 without
- * gaps. name is the Linux dm name and may be NULL; uuid is optional. On
- * success the table is copied and target references move to the device. On
- * failure the caller retains ownership and must release its targets. A
- * writable device needs every linear target's device writable.
+ * gaps. name is the non-empty Linux dm name; uuid is optional but non-empty
+ * when supplied. On success the table is copied and target references move
+ * to the device. On failure the caller retains ownership and must release
+ * its targets. A writable device needs every linear target's device writable.
+ * This is a kernel-internal API. A userspace entry must be added only by D3's
+ * ipcbus handler, which checks the kernel-stamped global-root identity.
  */
 extern int dm_create(const char*name,const char*uuid,dm_target*targets,size_t count,bool read_only,gendisk**out);
-/* Remove a device made by dm_create(); EBUSY while it is open. */
+/* Kernel-internal counterpart; D3 userspace removal must use the root gate. */
 extern int dm_remove(gendisk*disk);
 
 /* kernel/drivers/storage/dm/android-super.c: map the logical partitions of a "super" partition. */
