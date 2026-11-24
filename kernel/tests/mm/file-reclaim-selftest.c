@@ -162,6 +162,8 @@ static bool mapped_test(void){
 		goto out;
 	}
 	bool mapped=page_user_mapping_count(f)>0;
+	uint8_t value=0xff;
+	bool content=!mm_copy_from_user(mm,&value,base,sizeof(value))&&value==0;
 	/* Isolate the mapcount guard from the fixture's mapping reference. */
 	if(page_ref_dec(f)<=0){
 		log_error("FAIL: drop shared mapping fixture reference");
@@ -180,7 +182,7 @@ static bool mapped_test(void){
 		folio_put(f);
 		f=NULL;
 	}
-	if(!mapped||!retained)log_error("FAIL: reclaim evicts a shared mapped file folio");
+	if(!mapped||!content||!retained)log_error("FAIL: reclaim evicts a shared mapped file folio");
 	if(mm_unmap_area(mm,base,PAGE_SIZE)!=0){
 		log_error("FAIL: unmap shared mapping fixture");
 		goto out;
@@ -194,12 +196,118 @@ static bool mapped_test(void){
 	(void)mm_direct_reclaim(mm_page_total_count(),MM_ALLOC_RECLAIM);
 	bool evicted=!resident(&m,0);
 	if(!unmapped||!evicted)log_error("FAIL: unmap does not make the file folio reclaimable");
-	ok=mapped&&retained&&unmapped&&evicted;
+	ok=mapped&&content&&retained&&unmapped&&evicted;
 out:
 	if(f)folio_put(f);
 	if(mm)mm_unref(mm);
 	if(backing)file_unref(backing);
 	filemap_destroy(&m);
+	return ok;
+}
+
+typedef struct mapping_race{
+	struct address_space*m;
+	volatile bool go;
+}mapping_race;
+
+static int truncate_race_worker(void*arg){
+	mapping_race*r=arg;
+	while(!__atomic_load_n(&r->go,__ATOMIC_ACQUIRE))task_yield();
+	return filemap_truncate(r->m,0);
+}
+
+static bool truncate_race_test(void){
+	struct address_space m;
+	file*backing=NULL;
+	mm_struct*mm=NULL;
+	task*worker=NULL;
+	mapping_race race={.m=&m};
+	uintn_t base=0x3c200000;
+	int code=-1;
+	bool ok=false;
+	filemap_init(&m,&ops,PAGE_SIZE);
+	if(!read_page(&m,0))goto out;
+	backing=file_new();
+	mm=mm_new();
+	if(!backing||!mm)goto out;
+	backing->f_mapping=&m;
+	backing->ops=&map_ref_ops;
+	backing->flags=FILE_READ;
+	if(mm_map_area(mm,base,PAGE_SIZE,VM_READ,VM_SHARED,backing,0)!=0||
+		mm_fault_in_user(mm,base,false)!=0)goto out;
+	worker=task_create_kernel_ex("file-truncate-race",truncate_race_worker,
+		&race,TASK_PRIORITY_DEFAULT,false);
+	if(!worker||task_start(worker)!=0)goto out;
+	__atomic_store_n(&race.go,true,__ATOMIC_RELEASE);
+	(void)mm_direct_reclaim(mm_page_total_count(),MM_ALLOC_RECLAIM);
+	if(mm_unmap_area(mm,base,PAGE_SIZE)!=0)goto out;
+	code=task_join(worker,NULL);
+	worker=NULL;
+	(void)mm_direct_reclaim(mm_page_total_count(),MM_ALLOC_RECLAIM);
+	ok=code==0&&!resident(&m,0)&&!m.nrpages;
+out:
+	if(worker){
+		__atomic_store_n(&race.go,true,__ATOMIC_RELEASE);
+		(void)task_join(worker,NULL);
+	}
+	if(mm)mm_unref(mm);
+	if(backing)file_unref(backing);
+	filemap_destroy(&m);
+	if(!ok)log_error("FAIL: truncate and mapped reclaim race");
+	return ok;
+}
+
+static int exit_race_worker(void*arg){
+	volatile bool*go=arg;
+	while(!__atomic_load_n(go,__ATOMIC_ACQUIRE))task_yield();
+	return 0;
+}
+
+static bool exit_race_test(void){
+	struct address_space m;
+	file*backing=NULL;
+	mm_struct*mm=NULL;
+	task*worker=NULL;
+	volatile bool go=false;
+	uintn_t base=0x3c300000;
+	bool ok=false;
+	filemap_init(&m,&ops,PAGE_SIZE);
+	if(!read_page(&m,0))goto out;
+	backing=file_new();
+	mm=mm_new();
+	if(!backing||!mm)goto out;
+	backing->f_mapping=&m;
+	backing->ops=&map_ref_ops;
+	backing->flags=FILE_READ;
+	if(mm_map_area(mm,base,PAGE_SIZE,VM_READ,VM_SHARED,backing,0)!=0||
+		mm_fault_in_user(mm,base,false)!=0)goto out;
+	worker=task_create_kernel_ex("file-map-exit-race",exit_race_worker,
+		(void*)&go,TASK_PRIORITY_DEFAULT,false);
+	if(!worker||task_start(worker)!=0)goto out;
+	worker->mm=mm;
+	worker->scope=TASK_USER;
+	__atomic_store_n(&go,true,__ATOMIC_RELEASE);
+	for(;;){
+		sched_lock_acquire();
+		bool releasing=worker->mm||worker->mm_releasing;
+		sched_lock_release();
+		if(!releasing)break;
+		task_yield();
+	}
+	if(task_join(worker,NULL)!=0)goto out;
+	worker=NULL;
+	mm=NULL;
+	(void)mm_direct_reclaim(mm_page_total_count(),MM_ALLOC_RECLAIM);
+	ok=!resident(&m,0)&&!m.nrpages;
+out:
+	if(worker){
+		__atomic_store_n(&go,true,__ATOMIC_RELEASE);
+		(void)task_join(worker,NULL);
+	}
+	if(mm)mm_unref(mm);
+	if(backing)file_unref(backing);
+	filemap_destroy(&m);
+	if(!ok)log_error("FAIL: mapping exit and reclaim race");
 	return ok;
 }
 
@@ -372,9 +480,11 @@ static int reclaim_test(void){
 	bool pressure=pressure_test();
 	bool lifetime=lifetime_test();
 	bool mapped=mapped_test();
-	unsigned passed=scan+background+pressure+lifetime+mapped;
-	log_info("file reclaim self test done: %u passed, %u failed",passed,5-passed);
-	return passed==5?0:EIO;
+	bool truncate=truncate_race_test();
+	bool exit=exit_race_test();
+	unsigned passed=scan+background+pressure+lifetime+mapped+truncate+exit;
+	log_info("file reclaim self test done: %u passed, %u failed",passed,7-passed);
+	return passed==7?0:EIO;
 }
 
 REGISTER_DRIVER_SELFTEST(file_reclaim,"file-reclaim","file LRU under memory pressure",
