@@ -47,6 +47,14 @@ typedef struct gui_resource_catalog{
 	size_t blob_count;
 }gui_resource_catalog;
 
+typedef struct gui_resource_validated_catalog{
+	const gui_resource_entry*entries;
+	size_t entry_count;
+	const gui_resource_blob*blobs;
+	size_t blob_count;
+	uint64_t validation_tag;
+}gui_resource_validated_catalog;
+
 typedef struct gui_resource_config{
 	const char*const*locales;
 	size_t locale_count;
@@ -63,9 +71,13 @@ typedef struct gui_resource_view{
 	size_t data_index;
 }gui_resource_view;
 
-extern int gui_resource_catalog_validate(const gui_resource_catalog*catalog);
+extern int gui_resource_catalog_validate(
+	const gui_resource_catalog*catalog,
+	gui_resource_validated_catalog*validated
+);
 extern int gui_resource_resolve(
-	const gui_resource_catalog*catalog,const gui_resource_config*config,
+	const gui_resource_validated_catalog*catalog,
+	const gui_resource_config*config,
 	gui_resource_kind kind,const char*key,gui_resource_view*view
 );
 extern int gui_resource_width_dp(

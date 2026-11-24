@@ -5,6 +5,7 @@
 #include<ctype.h>
 #include<errno.h>
 #include<limits.h>
+#include<stdlib.h>
 #include<string.h>
 
 #define GUI_RESOURCE_LOCALE_STORAGE (GUI_RESOURCE_LOCALE_MAX+1U)
@@ -15,13 +16,40 @@ static bool ascii_alpha(char c){
 
 static bool ascii_digit(char c){return c>='0'&&c<='9';}
 
+static bool valid_kind(gui_resource_kind kind){
+	return kind==GUI_RESOURCE_LAYOUT||kind==GUI_RESOURCE_TEXT;
+}
+
+static bool valid_appearance(gui_resource_appearance appearance){
+	return appearance==GUI_RESOURCE_APPEARANCE_LIGHT||
+		appearance==GUI_RESOURCE_APPEARANCE_DARK;
+}
+
+static int resource_key_validate(const char*key){
+	size_t length;
+	if(!key){errno=EINVAL;return -1;}
+	length=strnlen(key,GUI_RESOURCE_KEY_MAX+1U);
+	if(!length){errno=EINVAL;return -1;}
+	if(length>GUI_RESOURCE_KEY_MAX){errno=E2BIG;return -1;}
+	if(!((key[0]>='a'&&key[0]<='z')||(key[0]>='0'&&key[0]<='9'))){
+		errno=EINVAL;return -1;
+	}
+	for(size_t i=1;i<length;i++){
+		char c=key[i];
+		if((c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='.'||c=='_'||c=='-')continue;
+		errno=EINVAL;return -1;
+	}
+	return 0;
+}
+
 static int locale_normalize(
 	const char*text,char*out,size_t out_size
 ){
 	const char*part;
 	size_t length,part_length,parts=0,used=0;
+	bool script=false,region=false;
 	if(!text||!out||out_size<GUI_RESOURCE_LOCALE_STORAGE){errno=EINVAL;return -1;}
-	length=strlen(text);
+	length=strnlen(text,GUI_RESOURCE_LOCALE_MAX+1U);
 	if(!length){errno=EINVAL;return -1;}
 	if(length>GUI_RESOURCE_LOCALE_MAX){errno=E2BIG;return -1;}
 	part=text;
@@ -35,14 +63,30 @@ static int locale_normalize(
 				(part_length==3U&&!ascii_alpha(part[2]))){
 				 errno=EINVAL;return -1;
 			}
-		}else if(parts==1&&part_length==4U){
-			for(size_t i=0;i<part_length;i++)
-				if(!ascii_alpha(part[i])){errno=EINVAL;return -1;}
-		}else if(part_length==2U){
-			if(!ascii_alpha(part[0])||!ascii_alpha(part[1])){errno=EINVAL;return -1;}
-		}else if(part_length==3U){
-			for(size_t i=0;i<part_length;i++)
-				if(!ascii_digit(part[i])){errno=EINVAL;return -1;}
+		}else if(parts==1){
+			if(part_length==4U){
+				for(size_t i=0;i<part_length;i++)
+					if(!ascii_alpha(part[i])){errno=EINVAL;return -1;}
+				script=true;
+			}else if(part_length==2U){
+				if(!ascii_alpha(part[0])||!ascii_alpha(part[1])){errno=EINVAL;return -1;}
+				region=true;
+			}else if(part_length==3U){
+				for(size_t i=0;i<part_length;i++)
+					if(!ascii_digit(part[i])){errno=EINVAL;return -1;}
+				region=true;
+			}else{errno=EINVAL;return -1;}
+		}else if(parts==2){
+			if(!script||region||(part_length!=2U&&part_length!=3U)){
+				errno=EINVAL;return -1;
+			}
+			if(part_length==2U){
+				if(!ascii_alpha(part[0])||!ascii_alpha(part[1])){errno=EINVAL;return -1;}
+			}else{
+				for(size_t i=0;i<part_length;i++)
+					if(!ascii_digit(part[i])){errno=EINVAL;return -1;}
+			}
+			region=true;
 		}else{errno=EINVAL;return -1;}
 		if(used+part_length+(parts!=0U)>=out_size){errno=E2BIG;return -1;}
 		if(parts)out[used++]='-';
@@ -94,20 +138,11 @@ static int resource_entry_validate(
 ){
 	char locale[GUI_RESOURCE_LOCALE_STORAGE];
 	const gui_resource_blob*blob;
-	size_t length;
-	if(entry->kind>GUI_RESOURCE_TEXT||!entry->key||!entry->key[0]){errno=EINVAL;return -1;}
-	length=strlen(entry->key);
-	if(length>GUI_RESOURCE_KEY_MAX){errno=E2BIG;return -1;}
-	if(!((entry->key[0]>='a'&&entry->key[0]<='z')||
-			(entry->key[0]>='0'&&entry->key[0]<='9'))){errno=EINVAL;return -1;}
-	for(size_t i=1;i<length;i++){
-		char c=entry->key[i];
-		if((c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='.'||c=='_'||c=='-')continue;
-		errno=EINVAL;return -1;
-	}
+	if(!valid_kind(entry->kind)){errno=EINVAL;return -1;}
+	if(resource_key_validate(entry->key)<0)return -1;
 	if(entry->locale&&locale_normalize(entry->locale,locale,sizeof(locale))<0)return -1;
 	if(entry->min_width_dp>32768U){errno=ERANGE;return -1;}
-	if(entry->has_appearance&&entry->appearance>GUI_RESOURCE_APPEARANCE_DARK){
+	if(!valid_appearance(entry->appearance)){
 		errno=EINVAL;return -1;
 	}
 	if(entry->data_index>=catalog->blob_count){errno=EINVAL;return -1;}
@@ -118,7 +153,39 @@ static int resource_entry_validate(
 	return resource_utf8(blob->data,blob->length);
 }
 
-int gui_resource_catalog_validate(const gui_resource_catalog*catalog){
+static uint64_t catalog_tag(
+	const gui_resource_entry*entries,size_t entry_count,
+	const gui_resource_blob*blobs,size_t blob_count
+){
+	uint64_t tag=UINT64_C(0x9e3779b97f4a7c15);
+	tag^=(uint64_t)(uintptr_t)entries;
+	tag=(tag<<13)|(tag>>51);
+	tag^=(uint64_t)entry_count;
+	tag=(tag<<17)|(tag>>47);
+	tag^=(uint64_t)(uintptr_t)blobs;
+	tag=(tag<<23)|(tag>>41);
+	tag^=(uint64_t)blob_count;
+	return tag?tag:UINT64_C(1);
+}
+
+static bool validated_catalog_valid(
+	const gui_resource_validated_catalog*catalog
+){
+	if(!catalog||!catalog->entries||!catalog->blobs||!catalog->entry_count||
+		catalog->entry_count>GUI_RESOURCE_MAX_ENTRIES||
+		catalog->blob_count>GUI_RESOURCE_MAX_ENTRIES)return false;
+	return catalog->validation_tag==catalog_tag(
+		catalog->entries,catalog->entry_count,
+		catalog->blobs,catalog->blob_count
+	);
+}
+
+int gui_resource_catalog_validate(
+	const gui_resource_catalog*catalog,
+	gui_resource_validated_catalog*validated
+){
+	if(!validated){errno=EINVAL;return -1;}
+	*validated=(gui_resource_validated_catalog){0};
 	if(!catalog||!catalog->entries||!catalog->blobs||!catalog->entry_count||
 		catalog->entry_count>GUI_RESOURCE_MAX_ENTRIES||
 		catalog->blob_count>GUI_RESOURCE_MAX_ENTRIES){
@@ -146,6 +213,14 @@ int gui_resource_catalog_validate(const gui_resource_catalog*catalog){
 		if(variants>GUI_RESOURCE_MAX_VARIANTS){errno=E2BIG;return -1;}
 		if(!default_found){errno=EINVAL;return -1;}
 	}
+	validated->entries=catalog->entries;
+	validated->entry_count=catalog->entry_count;
+	validated->blobs=catalog->blobs;
+	validated->blob_count=catalog->blob_count;
+	validated->validation_tag=catalog_tag(
+		validated->entries,validated->entry_count,
+		validated->blobs,validated->blob_count
+	);
 	return 0;
 }
 
@@ -232,7 +307,8 @@ static bool resource_locale_score(
 }
 
 int gui_resource_resolve(
-	const gui_resource_catalog*catalog,const gui_resource_config*config,
+	const gui_resource_validated_catalog*catalog,
+	const gui_resource_config*config,
 	gui_resource_kind kind,const char*key,gui_resource_view*view
 ){
 	char locales[GUI_RESOURCE_MAX_LOCALES][GUI_RESOURCE_LOCALE_STORAGE];
@@ -241,11 +317,11 @@ int gui_resource_resolve(
 	size_t locale_count;
 	if(!view||!catalog||!config||!key){errno=EINVAL;return -1;}
 	*view=(gui_resource_view){0};
-	if(gui_resource_catalog_validate(catalog)<0)return -1;
-	if(kind>GUI_RESOURCE_TEXT){errno=EINVAL;return -1;}
-	if(config->appearance_known&&config->appearance>GUI_RESOURCE_APPEARANCE_DARK){
+	if(!valid_kind(kind)||!valid_appearance(config->appearance)){
 		errno=EINVAL;return -1;
 	}
+	if(resource_key_validate(key)<0)return -1;
+	if(!validated_catalog_valid(catalog)){errno=EINVAL;return -1;}
 	if(config_locales(config,locales,&locale_count)<0)return -1;
 	for(size_t i=0;i<catalog->entry_count;i++){
 		const gui_resource_entry*entry=&catalog->entries[i];
