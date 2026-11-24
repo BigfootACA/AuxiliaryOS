@@ -10,6 +10,14 @@
 
 static const char hex_digits[]="0123456789abcdef";
 
+#ifdef JOBSCHED_SELFTEST
+extern ssize_t jobsched_test_getrandom(void*buffer,size_t length,
+	unsigned flags);
+#define jobsched_getrandom jobsched_test_getrandom
+#else
+#define jobsched_getrandom getrandom
+#endif
+
 bool jobsched_policy_ready(uint8_t requires,uint8_t known,uint8_t met){
 	if(requires&~JOBSCHED_CONDITION_ALL)return false;
 	if(known&~JOBSCHED_CONDITION_ALL)return false;
@@ -29,11 +37,16 @@ static uint64_t default_clock(void*context,int*error){
 }
 
 static int default_random(void*context,void*buffer,size_t length){
-	ssize_t result;
+	unsigned char*bytes=buffer;
+	size_t offset=0;
 	(void)context;
-	result=getrandom(buffer,length,0);
-	if(result==(ssize_t)length)return 0;
-	return result<0?errno:EIO;
+	while(offset<length){
+		ssize_t result=jobsched_getrandom(bytes+offset,length-offset,0);
+		if(result<0)return errno?errno:EIO;
+		if(!result||(size_t)result>length-offset)return EIO;
+		offset+=(size_t)result;
+	}
+	return 0;
 }
 
 static uint64_t table_now(const jobsched_table*table,int*error){

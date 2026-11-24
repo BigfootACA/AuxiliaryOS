@@ -4,6 +4,7 @@
 #include<stdint.h>
 #include<stdio.h>
 #include<string.h>
+#include<sys/types.h>
 #include<jobsched/policy.h>
 
 typedef struct fake_driver{
@@ -13,9 +14,32 @@ typedef struct fake_driver{
 	bool collide;
 	int clock_error;
 	int random_error;
+	unsigned random_mode;
+	unsigned default_random_calls;
 }fake_driver;
 
 static unsigned checks,failures;
+static fake_driver*default_random_driver;
+
+ssize_t jobsched_test_getrandom(void*buffer,size_t length,unsigned flags){
+	fake_driver*driver=default_random_driver;
+	uint8_t*bytes=buffer;
+	(void)flags;
+	if(!driver){
+		errno=EIO;
+		return -1;
+	}
+	driver->default_random_calls++;
+	if(driver->random_mode==2){
+		errno=EIO;
+		return -1;
+	}
+	for(size_t i=0;i<length;i++)bytes[i]=(uint8_t)(0x40+i);
+	if(driver->random_mode==1&&driver->default_random_calls==1)
+		return (ssize_t)(length/2);
+	return (ssize_t)length;
+}
+
 static void check(bool condition,const char*message){
 	checks++;
 	if(condition)return;
@@ -200,6 +224,26 @@ static void test_ticket_lifecycle(void){
 	driver.random_error=EIO;
 	check(jobsched_table_schedule(&table,200,0,first)==EIO,
 		"a random source failure rejects scheduling");
+	{
+		jobsched_driver hooks={.clock=fake_clock,.context=&driver};
+		driver.clock_error=0;
+		driver.random_error=0;
+		driver.random_mode=1;
+		driver.default_random_calls=0;
+		jobsched_table_init(&table,&hooks);
+		default_random_driver=&driver;
+		check(jobsched_table_schedule(&table,200,0,first)==0&&
+			driver.default_random_calls==2,
+			"a short getrandom read is retried until the token is full");
+		check(jobsched_table_cancel(&table,200,first,JOBSCHED_TICKET_HEX)==0,
+			"the short-read token can be cleaned up");
+		driver.random_mode=2;
+		driver.default_random_calls=0;
+		check(jobsched_table_schedule(&table,200,0,first)==EIO&&
+			driver.default_random_calls==1,
+			"a getrandom error is returned without retaining a ticket");
+		default_random_driver=NULL;
+	}
 	jobsched_table_counts(&table,&tickets,&waiters);
 	check(tickets==0&&waiters==0,
 		"failed schedules do not leave empty UID or ticket quota records");
