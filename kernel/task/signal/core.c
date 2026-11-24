@@ -19,6 +19,7 @@
 #include<kernel/security/security.h>
 #include<kernel/ns/pid.h>
 #include<kernel/ns/capable.h>
+#include<kernel/task/perm.h>
 
 static spinlock signal_handlers_ref_lock=spinlock_initiator;
 
@@ -554,6 +555,17 @@ int signal_check_permission(const task*sender,const task*t,int sig){
 	if(!t)return ESRCH;
 	if(!signal_may_send(sender,t,sig))return EPERM;
 	return security_task_kill(sender,t,sig);
+}
+
+bool signal_may_send_cred(const perm_cred*sender,const task*t,int sig){
+	if(!t)return false;
+	if(!sender)return true;
+	if(sender->role!=AUX_ROLE_MANAGER&&
+		!task_app_reaches(t,sender->app,sender->role,sender->role_unit))return false;
+	if(!sender->uid)return true;
+	if(sender->uid==t->uid||sender->uid==t->suid||
+		sender->ruid==t->uid||sender->ruid==t->suid)return true;
+	return sig==SIGCONT&&sender->sid==t->sid;
 }
 
 int signal_kill_many(pid_t pgid,int sig,task*sender,bool global){

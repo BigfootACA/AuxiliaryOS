@@ -478,7 +478,10 @@ int cgroup_attach(cgroup*cg,pid_t pid,bool thread,const perm_cred*source){
 		return r?:ESRCH;
 	}
 	// a process moves only as one may signal it
-	for(size_t i=0;i<n&&!r;i++)r=signal_check_permission(cur,tasks[i],0);
+	for(size_t i=0;i<n&&!r;i++){
+		if(!signal_may_send_cred(&cred,tasks[i],0))r=EPERM;
+		if(!r)r=security_task_kill(cur,tasks[i],0);
+	}
 	for(size_t i=0;i<n&&!r;i++)r=security_cgroup_attach(tasks[i],cg);
 	// the groups the tasks leave, let go of with the lock dropped
 	if(!r&&!(old=zalloc(n*sizeof(*old))))r=ENOMEM;
@@ -525,11 +528,12 @@ int cgroup_signal(cgroup*cg,int sig,const perm_cred*source){
 	size_t n;
 	int r;
 	cgroup_cred(source,&cred);
-	(void)cred;
 	if(sig<=0||sig>=NSIG)return EINVAL;
 	n=collect(0,false,cg,&tasks,&r);
-	for(size_t i=0;i<n&&!r;i++)
-		r=signal_check_permission(current,tasks[i],sig);
+	for(size_t i=0;i<n&&!r;i++){
+		if(!signal_may_send_cred(&cred,tasks[i],sig))r=EPERM;
+		if(!r)r=security_task_kill(current,tasks[i],sig);
+	}
 	for(size_t i=0;i<n;i++){
 		if(!r&&tasks[i]->tgid!=1)
 			(void)signal_send(tasks[i],sig,SI_USER,0);

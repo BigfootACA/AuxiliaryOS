@@ -41,19 +41,22 @@ extern "C"{
 // entries one list holds at most
 #define PERM_ACL_MAX 128U
 
-// who asks: effective ids, supplementary groups and capabilities
+// who asks: effective, real and saved ids plus supplementary groups
 typedef struct perm_cred{
 	struct security_identity security;
 	uint32_t uid;
 	/* Real uid, which only the full root test looks at. */
 	uint32_t ruid;
+	uint32_t suid;
 	uint32_t gid;
 	uint64_t caps;
 	uint32_t ngroups;
 	uint32_t groups[TASK_NGROUPS];
+	pid_t sid;
 	/* IPC bus the credential came from, 0 for kernel or file access. */
 	uint64_t bus;
 	const struct mm_struct*mm;
+	uint64_t app;
 	uint8_t role;
 	char unit[64];
 	char role_unit[64];

@@ -22,6 +22,7 @@ extern "C"{
 typedef struct signal_state signal_state;
 typedef struct signal_handlers signal_handlers;
 struct task;
+struct perm_cred;
 
 #define SIGHUP     1
 #define SIGINT     2
@@ -247,6 +248,8 @@ extern spinlock signal_readers_lock;
  * real or effective user as t's real or saved one, or SIGCONT in its session.
  */
 extern int signal_check_permission(const struct task*sender,const struct task*t,int sig);
+extern bool signal_may_send_cred(const struct perm_cred*sender,
+	const struct task*t,int sig);
 
 /*
  * kill(2) for groups: every process in pgid, or with pgid 0 every one but

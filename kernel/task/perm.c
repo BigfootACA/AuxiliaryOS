@@ -26,8 +26,11 @@ void perm_cred_task(perm_cred*cred,const task*t){
 	if(!t)return;
 	cred->uid=t->euid;
 	cred->ruid=t->uid;
+	cred->suid=t->suid;
 	cred->gid=t->egid;
+	cred->sid=t->sid;
 	cred->mm=t->mm;
+	cred->app=t->aux_app;
 	cred->role=t->aux_role;
 	memcpy(cred->unit,t->aux_role_unit,sizeof(cred->unit));
 	cred->ngroups=MIN(t->ngroups,(uint32_t)TASK_NGROUPS);
