@@ -108,6 +108,25 @@ static uint64_t wake_next_deadline_locked(void)
 	return due;
 }
 
+static bool wake_expire_due_locked(uint64_t now)
+{
+	bool changed = false;
+
+	for (unsigned i = 0; i < WAKE_LEASE_LIMIT; i++) {
+		wake_lease *lease = &wake_leases[i];
+		if (!lease->active || lease->deadline > now)
+			continue;
+		lease->active = false;
+		lease->generation++;
+		wake_leases_used--;
+		wake_active_value--;
+		changed = true;
+	}
+	if (changed)
+		wake_timer_sequence++;
+	return changed;
+}
+
 /* ktimer_arm/disarm are deliberately called only after dropping wake_lock. */
 static void wake_timer_reschedule(void)
 {
@@ -160,26 +179,13 @@ static void wake_timer_reschedule(void)
 
 static void wake_expire_at(uint64_t now, uint64_t token)
 {
-	bool changed = false;
+	bool changed;
 	uintn_t flags = spinlock_lock_irqsave(&wake_lock);
 	if (token != wake_timer_sequence) {
 		spinlock_unlock_irqrestore(&wake_lock, flags);
 		return;
 	}
-
-	for (unsigned i = 0; i < WAKE_LEASE_LIMIT; i++) {
-		wake_lease *lease = &wake_leases[i];
-		if (!lease->active || lease->deadline > now)
-			continue;
-		lease->active = false;
-		lease->generation++;
-		wake_leases_used--;
-		if (wake_active_value)
-			wake_active_value--;
-		changed = true;
-	}
-	if (changed)
-		wake_timer_sequence++;
+	changed = wake_expire_due_locked(now);
 	spinlock_unlock_irqrestore(&wake_lock, flags);
 	if (changed)
 		wake_timer_reschedule();
@@ -341,6 +347,7 @@ int wake_lease_acquire(uint64_t owner, const char *tag,
 	wake_lease *lease = NULL;
 	uint64_t now, deadline;
 	unsigned owner_count = 0;
+	bool expired;
 	uintn_t flags;
 	int result;
 
@@ -349,13 +356,20 @@ int wake_lease_acquire(uint64_t owner, const char *tag,
 	if (timeout_ms < (int64_t)WAKE_LEASE_MIN_MS ||
 		timeout_ms > (int64_t)WAKE_LEASE_MAX_MS)
 		return ERANGE;
-	now = wake_now();
-	if (timeout_ms > UINT64_MAX - now)
-		return ERANGE;
-	deadline = now + timeout_ms;
 	flags = spinlock_lock_irqsave(&wake_lock);
+	now = wake_now();
+	expired = wake_expire_due_locked(now);
+	if (timeout_ms > UINT64_MAX - now) {
+		spinlock_unlock_irqrestore(&wake_lock, flags);
+		if (expired)
+			wake_timer_reschedule();
+		return ERANGE;
+	}
+	deadline = now + timeout_ms;
 	if (wake_next_id == 0 || wake_next_id == UINT64_MAX) {
 		spinlock_unlock_irqrestore(&wake_lock, flags);
+		if (expired)
+			wake_timer_reschedule();
 		return EOVERFLOW;
 	}
 	for (unsigned i = 0; i < WAKE_LEASE_LIMIT; i++) {
@@ -369,15 +383,21 @@ int wake_lease_acquire(uint64_t owner, const char *tag,
 	}
 	if (!lease) {
 		spinlock_unlock_irqrestore(&wake_lock, flags);
+		if (expired)
+			wake_timer_reschedule();
 		return ENOSPC;
 	}
 	if (owner_count >= WAKE_OWNER_LEASE_LIMIT) {
 		spinlock_unlock_irqrestore(&wake_lock, flags);
+		if (expired)
+			wake_timer_reschedule();
 		return EDQUOT;
 	}
 	result = wake_epoch_advance_locked();
 	if (result) {
 		spinlock_unlock_irqrestore(&wake_lock, flags);
+		if (expired)
+			wake_timer_reschedule();
 		return result;
 	}
 	memzero(lease, sizeof(*lease));
@@ -453,36 +473,52 @@ int wake_lease_owner_gone(uint64_t owner)
 uint64_t wake_active_count(void)
 {
 	uint64_t value;
+	bool expired;
 	uintn_t flags = spinlock_lock_irqsave(&wake_lock);
+	expired = wake_expire_due_locked(wake_now());
 	value = wake_active_value;
 	spinlock_unlock_irqrestore(&wake_lock, flags);
+	if (expired)
+		wake_timer_reschedule();
 	return value;
 }
 
 uint64_t wake_epoch(void)
 {
 	uint64_t value;
+	bool expired;
 	uintn_t flags = spinlock_lock_irqsave(&wake_lock);
+	expired = wake_expire_due_locked(wake_now());
 	value = wake_epoch_value;
 	spinlock_unlock_irqrestore(&wake_lock, flags);
+	if (expired)
+		wake_timer_reschedule();
 	return value;
 }
 
 size_t wake_source_count(void)
 {
 	size_t value;
+	bool expired;
 	uintn_t flags = spinlock_lock_irqsave(&wake_lock);
+	expired = wake_expire_due_locked(wake_now());
 	value = wake_sources_used;
 	spinlock_unlock_irqrestore(&wake_lock, flags);
+	if (expired)
+		wake_timer_reschedule();
 	return value;
 }
 
 size_t wake_lease_count(void)
 {
 	size_t value;
+	bool expired;
 	uintn_t flags = spinlock_lock_irqsave(&wake_lock);
+	expired = wake_expire_due_locked(wake_now());
 	value = wake_leases_used;
 	spinlock_unlock_irqrestore(&wake_lock, flags);
+	if (expired)
+		wake_timer_reschedule();
 	return value;
 }
 

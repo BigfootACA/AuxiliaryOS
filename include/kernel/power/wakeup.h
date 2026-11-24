@@ -24,7 +24,7 @@ extern int wake_source_hold(wake_source *source);
 extern int wake_source_event(wake_source *source);
 extern int wake_source_relax(wake_source *source);
 
-/* The owner token is private to the caller until the bus layer is added. */
+/* Bus integration must use kernel-stamped (bus instance,euid), never caller owner. */
 extern int wake_lease_acquire(uint64_t owner, const char *tag,
 	int64_t timeout_ms, wake_lease_id *out);
 extern int wake_lease_release(uint64_t owner, wake_lease_id id);

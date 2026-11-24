@@ -53,11 +53,44 @@ static void test_invalid_requests(void)
 		"an overlong tag is rejected");
 	check(wake_lease_acquire(1, "valid", 0, &id) == ERANGE,
 		"zero timeout is rejected");
+	check(wake_lease_acquire(1, "valid", -1, &id) == ERANGE,
+		"negative timeout is rejected");
 	check(wake_lease_acquire(1, "valid", WAKE_LEASE_MAX_MS + 1U, &id) == ERANGE,
 		"timeout over the bound is rejected");
 	wake_test_clock_set(UINT64_MAX - 1U);
 	check(wake_lease_acquire(1, "valid", 2, &id) == ERANGE,
 		"deadline addition overflow is rejected");
+	clear_clock();
+}
+
+static void test_lazy_expiry(void)
+{
+	wake_lease_id ids[WAKE_LEASE_LIMIT];
+	wake_lease_id id;
+
+	wake_test_clock_set(4000);
+	for (unsigned i = 0; i < WAKE_OWNER_LEASE_LIMIT; i++)
+		check(!wake_lease_acquire(401, "owner-expiry", 10, &ids[i]),
+			"owner quota fills before lazy expiry");
+	wake_test_clock_set(4011);
+	check(!wake_lease_acquire(401, "owner-reuse", 10, &id),
+		"acquire sweeps an expired owner quota");
+	check(wake_lease_count() == 1 && wake_active_count() == 1,
+		"expired owner leases are gone before counting");
+	check(!wake_lease_release(401, id),
+		"new lease after owner expiry is released");
+
+	wake_test_clock_set(5000);
+	for (unsigned i = 0; i < WAKE_LEASE_LIMIT; i++)
+		check(!wake_lease_acquire(500 + i, "global-expiry", 10, &ids[i]),
+			"global quota fills before lazy expiry");
+	wake_test_clock_set(5011);
+	check(!wake_lease_count() && !wake_active_count(),
+		"expired global leases are gone before counting");
+	check(!wake_lease_acquire(999, "global-reuse", 10, &id),
+		"acquire reuses the expired global quota");
+	check(!wake_lease_release(999, id),
+		"new lease after global expiry is released");
 	clear_clock();
 }
 
@@ -243,6 +276,7 @@ static int wakeup_selftest(void)
 	passed = failed = 0;
 	test_invalid_requests();
 	test_same_tag_and_expiry();
+	test_lazy_expiry();
 	test_source_batches();
 	test_release_expire_owner_race();
 	test_limits();
