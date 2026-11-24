@@ -107,13 +107,21 @@ static uint64_t tcp_read_deadline(uint64_t session, uint64_t download)
 	return deadline;
 }
 
-static int tcp_wait_ms(uint64_t deadline, int fallback)
+static int tcp_wait_until(uint64_t first, uint64_t second)
 {
 	uint64_t now = monotonic_ms();
-	uint64_t left = deadline > now ? deadline - now : 0;
-	if (!left)
+	uint64_t deadline = first;
+	if (!deadline || (second && second < deadline))
+		deadline = second;
+	if (!deadline || deadline <= now)
 		return 0;
-	return left < (uint64_t)fallback ? (int)left : fallback;
+	return (int)(deadline - now);
+}
+
+static int tcp_wait_limited(uint64_t deadline, int limit)
+{
+	int left = tcp_wait_until(deadline, 0);
+	return left < limit ? left : limit;
 }
 
 static int read_all_until(int fd, void *data, size_t length, uint64_t deadline)
@@ -329,7 +337,7 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 	uint64_t download_deadline = 0;
 	uint64_t staged_deadline = 0;
 	bool staged = false;
-	bool transfer_touched = false;
+	bool owns_transfer = false;
 	bool downloading = false;
 	int error;
 	if ((error = read_all_until(fd, init, sizeof(init),
@@ -343,7 +351,7 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 		return ENOMEM;
 	for (;;) {
 		uint64_t length, left;
-		uint64_t body_deadline;
+		uint64_t frame_deadline;
 		bool is_download = false;
 		if (monotonic_ms() >= session_deadline) {
 			if (downloading)
@@ -353,17 +361,18 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 		}
 		if (staged && staged_deadline &&
 		    monotonic_ms() >= staged_deadline) {
+			(void)write_packet(fd, "FAILstaging expired",
+					   sizeof("FAILstaging expired") - 1);
 			(void)loopback_discard_bus(client->bus);
 			staged = false;
 			staged_deadline = 0;
 			error = ETIMEDOUT;
 			break;
 		}
-		if ((error = read_packet_header(
-			     fd, &length,
-			     tcp_read_deadline(session_deadline,
-					       downloading ? download_deadline :
-					       staged ? staged_deadline : 0)))) {
+		frame_deadline = tcp_read_deadline(session_deadline,
+				downloading ? download_deadline :
+				staged ? staged_deadline : 0);
+		if ((error = read_packet_header(fd, &length, frame_deadline))) {
 			if (downloading)
 				(void)loopback_abort(client);
 			if (connection_closed(error))
@@ -379,13 +388,11 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 				break;
 			}
 			if (length > expected - received) {
-				body_deadline = tcp_read_deadline(session_deadline,
-								 download_deadline);
 				for (left = length; left; ) {
 					size_t part = left < FASTBOOT_LOOPBACK_DATA_MAX ?
 						(size_t)left : FASTBOOT_LOOPBACK_DATA_MAX;
 					if ((error = read_all_until(fd, buffer, part,
-								    body_deadline)))
+								    frame_deadline)))
 						break;
 					left -= part;
 				}
@@ -395,13 +402,11 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 				error = EPROTO;
 				break;
 			}
-			body_deadline = tcp_read_deadline(session_deadline,
-							 download_deadline);
 			for (left = length; left; ) {
 				size_t part = left < FASTBOOT_LOOPBACK_DATA_MAX ?
 					(size_t)left : FASTBOOT_LOOPBACK_DATA_MAX;
 				if ((error = read_all_until(fd, buffer, part,
-							    body_deadline))) {
+							    frame_deadline))) {
 					(void)loopback_abort(client);
 					break;
 				}
@@ -416,7 +421,7 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 			received += length;
 			reply[0] = 0;
 			error = loopback_reply(client, fd, reply, sizeof(reply),
-					       tcp_wait_ms(download_deadline, 10));
+					       tcp_wait_limited(download_deadline, 10));
 			if (error && error != ETIMEDOUT) {
 				(void)loopback_abort(client);
 				break;
@@ -439,8 +444,8 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 				continue;
 			reply[0] = 0;
 			error = loopback_reply(client, fd, reply, sizeof(reply),
-					       tcp_wait_ms(session_deadline,
-							   download_deadline));
+					       tcp_wait_until(session_deadline,
+							      download_deadline));
 			if (error) {
 				(void)loopback_abort(client);
 				break;
@@ -477,6 +482,17 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 			error = ETIMEDOUT;
 			break;
 		}
+		if (monotonic_ms() >= frame_deadline) {
+			if (staged)
+				(void)write_packet(fd, "FAILstaging expired",
+						   sizeof("FAILstaging expired") - 1);
+			if (staged)
+				(void)loopback_discard_bus(client->bus);
+			staged = false;
+			staged_deadline = 0;
+			error = ETIMEDOUT;
+			break;
+		}
 		if (staged && strncmp(command, "flash:", 6) &&
 		    strcmp(command, "oem install-manifest") &&
 		    strcmp(command, "oem test-abort") &&
@@ -495,14 +511,17 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 			else
 				is_download = true;
 		}
+		if (is_download || !strncmp(command, "flash:", 6) ||
+		    !strcmp(command, "oem install-manifest"))
+			owns_transfer = true;
 		error = loopback_inject(client, buffer, (size_t)length);
 		if (error)
 			break;
 		reply[0] = 0;
 		error = loopback_reply(client, fd, reply, sizeof(reply),
-				       tcp_wait_ms(session_deadline,
-						   !strncmp(command, "oem", 3) ?
-						   600000 : 120000));
+				       tcp_wait_limited(session_deadline,
+							!strncmp(command, "oem", 3) ?
+							600000 : 120000));
 		if (error) {
 			if (staged)
 				(void)loopback_discard_bus(client->bus);
@@ -512,25 +531,24 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 		}
 		if (!strncmp(command, "flash:", 6) ||
 		    !strcmp(command, "oem install-manifest")) {
-			transfer_touched = true;
 			if (!strncmp(reply, "OKAY", 4)) {
 				staged = false;
 			} else {
 				(void)loopback_discard_bus(client->bus);
 				staged = false;
 			}
-			transfer_touched = false;
+			owns_transfer = false;
 		}
 		if (!staged)
 			staged_deadline = 0;
 		if (is_download && !strncmp(reply, "DATA", 4)) {
 			downloading = true;
-			transfer_touched = true;
+			owns_transfer = true;
 			received = 0;
 			download_deadline = monotonic_ms() + limits->download_ms;
 		}
 	}
-	if (staged || transfer_touched)
+	if (owns_transfer || downloading || staged)
 		(void)loopback_discard_bus(client->bus);
 	client->head = client->count = 0;
 	free(buffer);

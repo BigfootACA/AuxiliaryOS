@@ -44,6 +44,7 @@ typedef struct fastboot_descriptors {
 } cdecl_attr_packed fastboot_descriptors;
 
 static int fastboot_queue_out(fastboot_state *);
+static void fastboot_transport_fail(fastboot_state *);
 
 static int fastboot_kick_in_locked(fastboot_state *state)
 {
@@ -97,9 +98,7 @@ static int fastboot_reply(void *private, const char *data, size_t length)
 out:
 	spinlock_unlock_irqrestore(&state->reply_lock, flags);
 	if (recover) {
-		fastboot_session_discard(&state->session);
-		if (state->configured)
-			(void)fastboot_queue_out(state);
+		fastboot_transport_fail(state);
 	}
 	return error;
 }
@@ -277,10 +276,32 @@ static int fastboot_queue_out(fastboot_state *state)
 	return error;
 }
 
+static void fastboot_transport_fail(fastboot_state *state)
+{
+	uintn_t flags;
+	int error;
+	fastboot_session_discard(&state->session);
+	flags = spinlock_lock_irqsave(&state->reply_lock);
+	state->in_pending = false;
+	state->out_pending = false;
+	state->reply_head = state->reply_count = 0;
+	spinlock_unlock_irqrestore(&state->reply_lock, flags);
+	if (!state->configured)
+		return;
+	error = fastboot_queue_out(state);
+	if (error) {
+		state->configured = false;
+		if (error != ESHUTDOWN && error != ECONNRESET)
+			log_error("fastboot transport rearm failed: %s",
+				  strerror(error));
+	}
+}
+
 static void fastboot_in_complete(usb_ep *ep, usb_request *request)
 {
 	fastboot_state *state = request ? request->context : NULL;
 	bool abort = false;
+	int queue_error = 0;
 	(void)ep;
 	if (!state)
 		return;
@@ -294,13 +315,16 @@ static void fastboot_in_complete(usb_ep *ep, usb_request *request)
 	} else if (state->reply_count) {
 		state->reply_head = (state->reply_head + 1) % FASTBOOT_REPLY_QUEUE;
 		state->reply_count--;
-		(void)fastboot_kick_in_locked(state);
+		queue_error = fastboot_kick_in_locked(state);
 	}
 	spinlock_unlock_irqrestore(&state->reply_lock, flags);
-	if (abort)
+	if (queue_error)
+		fastboot_transport_fail(state);
+	else if (abort)
 		fastboot_session_discard(&state->session);
-	if (state->configured && !state->reply_count)
-		(void)fastboot_queue_out(state);
+	if (!queue_error && state->configured && !state->reply_count &&
+	    fastboot_queue_out(state))
+		fastboot_transport_fail(state);
 }
 
 static void fastboot_process_work(work_struct *work)
@@ -316,8 +340,8 @@ static void fastboot_process_work(work_struct *work)
 		fastboot_command(&state->session, state->out_buffer, length);
 	if (error && !state->in_pending)
 		(void)fastboot_reply(state, "FAILtransport", 13);
-	if (!state->in_pending)
-		(void)fastboot_queue_out(state);
+	if (!state->in_pending && fastboot_queue_out(state))
+		fastboot_transport_fail(state);
 }
 
 static void fastboot_out_complete(usb_ep *ep, usb_request *request)
@@ -331,16 +355,17 @@ static void fastboot_out_complete(usb_ep *ep, usb_request *request)
 		fastboot_session_discard(&state->session);
 		if (request->status != ESHUTDOWN && request->status != ECONNRESET)
 			(void)fastboot_reply(state, "FAILtransport", 13);
-		if (state->configured && request->status != ESHUTDOWN)
-			(void)fastboot_queue_out(state);
+		if (state->configured && request->status != ESHUTDOWN &&
+		    fastboot_queue_out(state))
+			fastboot_transport_fail(state);
 		return;
 	}
 	if (request->actual) {
 		state->out_length = request->actual;
-		if (!schedule_work(&state->work))
-			(void)fastboot_queue_out(state);
-	} else
-		(void)fastboot_queue_out(state);
+		if (!schedule_work(&state->work) && fastboot_queue_out(state))
+			fastboot_transport_fail(state);
+	} else if (fastboot_queue_out(state))
+		fastboot_transport_fail(state);
 }
 
 static int fastboot_disable(fastboot_state *state)
@@ -353,6 +378,7 @@ static int fastboot_disable(fastboot_state *state)
 #endif
 	(void)cancel_work_sync(&state->work);
 	fastboot_session_discard(&state->session);
+	fastboot_bridge_unbind_session(&state->session);
 	spinlock_lock(&state->reply_lock);
 	state->in_pending = false;
 	state->out_pending = false;
@@ -508,7 +534,7 @@ REGISTER_USB_FUNCTION(fastboot_function, &fastboot_driver);
 #ifdef CONFIG_SELFTEST
 static usb_ep test_fastboot_in, test_fastboot_out;
 static unsigned test_fastboot_in_queued, test_fastboot_out_queued,
-	test_fastboot_queue_fail;
+	test_fastboot_queue_fail, test_fastboot_queue_fail_out;
 static unsigned test_fastboot_aborts;
 
 static int test_fastboot_enable(usb_ep *ep,
@@ -541,6 +567,10 @@ static int test_fastboot_queue(usb_ep *ep, usb_request *request)
 {
 	if (ep == &test_fastboot_in && test_fastboot_queue_fail) {
 		test_fastboot_queue_fail--;
+		return -EIO;
+	}
+	if (ep == &test_fastboot_out && test_fastboot_queue_fail_out) {
+		test_fastboot_queue_fail_out--;
 		return -EIO;
 	}
 	if (ep == &test_fastboot_in)
@@ -590,6 +620,7 @@ static int fastboot_driver_usb_selftest(void)
 	};
 	test_fastboot_in_queued = test_fastboot_out_queued = 0;
 	test_fastboot_aborts = 0;
+	test_fastboot_queue_fail_out = 0;
 	if (!(state = zalloc(sizeof(*state))))
 		return -ENOMEM;
 	state->function = &function;
@@ -653,6 +684,22 @@ static int fastboot_driver_usb_selftest(void)
 		error = -EIO;
 		goto out;
 	}
+	state->out_pending = false;
+	state->in_pending = false;
+	state->reply_count = 0;
+	test_fastboot_out_queued = 0;
+	test_fastboot_queue_fail_out = 1;
+	state->out_request->status = 0;
+	state->out_request->actual = 0;
+	state->out_request->queued = false;
+	fastboot_out_complete(&test_fastboot_out, state->out_request);
+	if (!state->configured || !state->out_pending ||
+	    !test_fastboot_out_queued) {
+		log_info("fastboot usb selftest OUT rearm recovery failed");
+		error = -EIO;
+		goto out;
+	}
+	test_fastboot_queue_fail_out = 0;
 	state->session.downloading = true;
 	test_fastboot_aborts = 0;
 	state->out_request->status = EIO;
@@ -966,6 +1013,7 @@ unbind:
 int fastboot_driver_selftest(void)
 {
 	char value[16];
+	fastboot_bridge_test_set_backend(NULL);
 	if (fastboot_dispatch_getvar(NULL, "product", value, sizeof(value)) ||
 	    strcmp(value, "aux"))
 		return -EIO;

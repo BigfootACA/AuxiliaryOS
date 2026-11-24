@@ -222,10 +222,15 @@ static int run_wire_daemon(void)
 	}
 	waitpid(pid, &status, 0);
 	memset(&result, 0, sizeof(result));
-	(void)ipcbus_call_method(bus, "/test/usb/fastboot-wire", "Stop", NULL,
-				 &result);
+	error = ipcbus_call_method(bus, "/test/usb/fastboot-wire", "Stop", NULL,
+				   &result);
+	if (error < 0)
+		error = errno;
+	else
+		error = result.status < 0 ? -result.status : 0;
+	ipcbus_result_release(bus, &result);
 	ipcbus_destroy(bus);
-	return WIFEXITED(status) && !WEXITSTATUS(status) ? 0 : 1;
+	return !error && WIFEXITED(status) && !WEXITSTATUS(status) ? 0 : 1;
 }
 
 int main(void)

@@ -2235,7 +2235,7 @@ static int wire_backend_oem(void *private, const char *command, char *value,
 
 static volatile bool wire_stop_requested;
 static bool wire_daemon_mode;
-static file *wire_listener;
+static file *wire_listener, *wire_stream;
 static task *wire_task;
 
 static const fastboot_backend wire_backend_ops = {
@@ -2296,6 +2296,8 @@ static int fastboot_wire_exact(file *stream, void *data, size_t length,
 	(void)nonblock;
 	(void)deadline;
 	while (done < length) {
+		if (wire_stop_requested)
+			return ECANCELED;
 		size_t used = 0;
 		int r = file_read(stream, ptr + done, length - done, &used);
 		if (!r && used) {
@@ -2403,6 +2405,10 @@ static int fastboot_wire_run(composition_model *m, file *stream,
 	for (;;) {
 		dwc3_request *tx, *rx;
 		bool progress = false;
+		if (wire_stop_requested) {
+			r = ECANCELED;
+			break;
+		}
 		fastboot_wire_endpoints(m, in, out, &tx, &rx);
 		if (tx) {
 			size_t length = tx->request.length;
@@ -2573,8 +2579,10 @@ static int fastboot_usb_wire_selftest(void)
 		if (r)
 			break;
 		log_info("fastboot USB relay accepted");
+		wire_stream = stream;
 		usb_function *f = model_function(m, "fastboot");
 		r = f ? fastboot_wire_run(m, stream, f) : ENODEV;
+		wire_stream = NULL;
 		file_unref(stream);
 		if (r)
 			break;
@@ -2644,12 +2652,14 @@ static int fastboot_wire_stop(ipcbus_kcall *call, void *private)
 	wire_stop_requested = true;
 	if (wire_listener)
 		(void)socket_shutdown(socket_from_file(wire_listener), SHUT_RDWR);
+	if (wire_stream)
+		(void)socket_shutdown(socket_from_file(wire_stream), SHUT_RDWR);
 	if (wire_task) {
 		(void)task_join(wire_task, &code);
 		task_free(wire_task);
 		wire_task = NULL;
 	}
-	return 0;
+	return code;
 }
 
 static void fastboot_wire_user_init(void)

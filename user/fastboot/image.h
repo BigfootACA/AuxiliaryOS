@@ -17,7 +17,9 @@ struct image_output {
 
 int image_emit(struct image_output *out, const uint8_t *data, size_t len);
 int sparse_image(int fd, struct image_output *out);
-int compressed_image(int fd, struct image_output *out, const void *prefix, size_t len);
-int fastboot_image(int fd, uint64_t capacity, fastboot_emit emit, void *ctx,
+int compressed_image(int fd, struct image_output *out, const void *prefix,
+		     size_t len, uint64_t output_limit, uint64_t codec_limit);
+int fastboot_image(int fd, uint64_t capacity, uint64_t output_limit,
+		   uint64_t codec_limit, fastboot_emit emit, void *ctx,
 		   uint64_t *length);
 #endif

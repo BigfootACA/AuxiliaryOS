@@ -31,7 +31,8 @@ static int bridge_release_generation(fastboot_bridge_client *client)
 		error = result.status < 0 ? -result.status : 0;
 		ipcbus_result_release(client->bus, &result);
 	}
-	client->claimed = false;
+	if (!error)
+		client->claimed = false;
 	return error;
 }
 
@@ -55,10 +56,9 @@ static void on_event(int bus, int subscription, const ipcbus_message *message,
 	event.id = (uint64_t)id;
 	have_generation = event_int(value, "generation", &generation) &&
 		generation >= 0;
-	if (have_generation && (uint64_t)generation != client->generation)
+	if (!have_generation || (uint64_t)generation != client->generation)
 		return;
-	event.generation = have_generation ? (uint64_t)generation :
-		client->generation;
+	event.generation = (uint64_t)generation;
 	if (event_int(value, "token", &token) && token > 0)
 		event.token = (uint64_t)token;
 	event.text = ipcbus_view_string(ipcbus_view_get(value, "text"), &length);
@@ -102,11 +102,8 @@ int fastboot_bridge_open(fastboot_bridge_client *client, int bus,
 		ipcbus_result_release(bus, &result);
 		return error;
 	}
-	if (ipcbus_view_type(result.value) != IPCBUS_TYPE_MAP ||
-	    !ipcbus_view_string(ipcbus_view_get(result.value, "path"), NULL)) {
+	if (ipcbus_view_type(result.value) != IPCBUS_TYPE_MAP) {
 		ipcbus_result_release(bus, &result);
-		client->claimed = true;
-		(void)bridge_release_generation(client);
 		return EPROTO;
 	}
 	if (ipcbus_view_int(ipcbus_view_get(result.value, "generation"),
@@ -114,12 +111,15 @@ int fastboot_bridge_open(fastboot_bridge_client *client, int bus,
 		client->generation = (uint64_t)generation;
 	else {
 		ipcbus_result_release(bus, &result);
-		client->claimed = true;
+		return EPROTO;
+	}
+	client->claimed = true;
+	if (!ipcbus_view_string(ipcbus_view_get(result.value, "path"), NULL)) {
 		(void)bridge_release_generation(client);
+		ipcbus_result_release(bus, &result);
 		return EPROTO;
 	}
 	ipcbus_result_release(bus, &result);
-	client->claimed = true;
 	client->events = ipcbus_subscribe(bus, FASTBOOT_BRIDGE_PATH, "Events",
 				on_event, client);
 	if (client->events < 0) {

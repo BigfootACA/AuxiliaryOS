@@ -72,38 +72,42 @@ void fastboot_session_authorize(fastboot_session *s,
 
 void fastboot_session_abort(fastboot_session *s)
 {
-	bool downloading;
 	uint64_t token;
+	bool active;
 	if (!s)
 		return;
-	downloading = s->downloading;
-	token = s->staged_token;
+	active = s->downloading || s->ready || s->cleanup_token;
+	token = s->staged_token ? s->staged_token : s->cleanup_token;
 	s->downloading = false;
 	s->ready = false;
 	s->expected = 0;
 	s->received = 0;
 	s->partition[0] = 0;
 	s->staged_token = 0;
-	if (downloading && s->backend && s->backend->download_abort)
-		(void)s->backend->download_abort(s->backend->private, token);
+	if (active && s->backend && s->backend->download_abort) {
+		int error = s->backend->download_abort(s->backend->private, token);
+		s->cleanup_token = error ? token : 0;
+	}
 }
 
 void fastboot_session_discard(fastboot_session *s)
 {
-	bool active;
 	uint64_t token;
+	bool active;
 	if (!s)
 		return;
-	active = s->downloading || s->ready;
-	token = s->staged_token;
+	active = s->downloading || s->ready || s->cleanup_token;
+	token = s->staged_token ? s->staged_token : s->cleanup_token;
 	s->downloading = false;
 	s->ready = false;
 	s->expected = 0;
 	s->received = 0;
 	s->partition[0] = 0;
 	s->staged_token = 0;
-	if (active && s->backend && s->backend->download_abort)
-		(void)s->backend->download_abort(s->backend->private, token);
+	if (active && s->backend && s->backend->download_abort) {
+		int error = s->backend->download_abort(s->backend->private, token);
+		s->cleanup_token = error ? token : 0;
+	}
 }
 
 void fastboot_session_clear(fastboot_session *s)
@@ -119,6 +123,7 @@ void fastboot_session_clear(fastboot_session *s)
 	s->received = 0;
 	s->partition[0] = 0;
 	s->staged_token = 0;
+	s->cleanup_token = 0;
 }
 
 bool fastboot_session_partition_allowed(fastboot_session *s, const char *name)
@@ -277,7 +282,8 @@ int fastboot_command(fastboot_session *s, const void *command, size_t length)
 				fastboot_session_abort(s);
 			else
 				s->staged_token = 0;
-		} else if (!strcmp(text + 4, "image-sha256") && error) {
+		} else if (!strncmp(text + 4, "image-sha256", 12) &&
+			   (text[16] == 0 || text[16] == ' ') && error) {
 			fastboot_session_abort(s);
 		}
 		if (!error && !strcmp(text + 4, "status")) {

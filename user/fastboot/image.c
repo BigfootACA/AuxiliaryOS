@@ -28,7 +28,8 @@ static int compressed_eof(int fd, const compressor_io *io)
 	return used < 0 ? errno : 0;
 }
 
-int fastboot_image(int fd, uint64_t capacity, fastboot_emit emit, void *ctx,
+int fastboot_image(int fd, uint64_t capacity, uint64_t output_limit,
+		   uint64_t codec_limit, fastboot_emit emit, void *ctx,
 		   uint64_t *length)
 {
 	uint8_t prefix[16];
@@ -52,7 +53,8 @@ int fastboot_image(int fd, uint64_t capacity, fastboot_emit emit, void *ctx,
 	if (n >= 4 && !memcmp(prefix, "\x3a\xff\x26\xed", 4))
 		error = sparse_image(fd, out);
 	else if (compressor_is_compressed(prefix, (size_t)n))
-		error = compressed_image(fd, out, prefix, n);
+		error = compressed_image(fd, out, prefix, n, output_limit,
+					 codec_limit);
 	else {
 		if (lseek(fd, 0, SEEK_SET) < 0)
 			error = errno;
@@ -75,7 +77,8 @@ int fastboot_image(int fd, uint64_t capacity, fastboot_emit emit, void *ctx,
 }
 
 int compressed_image(int fd, struct image_output *out, const void *prefix,
-		     size_t prefix_len)
+		     size_t prefix_len, uint64_t output_limit,
+		     uint64_t codec_limit)
 {
 	compressor *codec = compressor_get_by_format(prefix, prefix_len);
 	compressor_options options;
@@ -90,10 +93,15 @@ int compressed_image(int fd, struct image_output *out, const void *prefix,
 		return ENOTSUP;
 	if ((error = compressor_options_init(codec, &options)))
 		return error;
-	options.output_limit = out->capacity;
+	options.output_limit = output_limit ? output_limit : out->capacity;
+	options.memory_limit = codec_limit ? (size_t)codec_limit : 1U;
+	options.window_limit = codec_limit > (4U << 20) ?
+		(size_t)codec_limit - (4U << 20) :
+		(codec_limit ? (size_t)codec_limit : 1U);
 	if ((error = compressor_stream_open(codec, COMPRESSOR_OP_DECOMPRESS,
-					    &options, &stream)))
+					    &options, &stream))) {
 		return error;
+	}
 	if (!(input = malloc(sizeof(out->buffer)))) {
 		compressor_stream_close(stream);
 		return ENOMEM;

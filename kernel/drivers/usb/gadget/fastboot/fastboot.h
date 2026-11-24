@@ -31,6 +31,7 @@ typedef struct fastboot_session {
 	void *reply_private;
 	uint64_t expected, received;
 	uint64_t staged_token;
+	uint64_t cleanup_token;
 	char partition[FASTBOOT_COMMAND_MAX];
 	const char *const *allowlist;
 	size_t allowlist_count;

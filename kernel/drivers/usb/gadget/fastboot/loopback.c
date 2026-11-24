@@ -122,8 +122,8 @@ static int loopback_abort(ipcbus_kcall *call, void *private)
 		spinlock_unlock(&loopback.lock);
 		return -ENOTCONN;
 	}
-	fastboot_session_abort(&loopback.session);
 	spinlock_unlock(&loopback.lock);
+	fastboot_session_abort(&loopback.session);
 	return 0;
 }
 
@@ -141,8 +141,8 @@ static int loopback_discard(ipcbus_kcall *call, void *private)
 		spinlock_unlock(&loopback.lock);
 		return -ENOTCONN;
 	}
-	fastboot_session_discard(&loopback.session);
 	spinlock_unlock(&loopback.lock);
+	fastboot_session_discard(&loopback.session);
 	return 0;
 }
 
