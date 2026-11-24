@@ -1476,12 +1476,30 @@ int aux_gpt_shrink_recover(const struct aux_gpt_shrink_journal *snapshot,
 		new_header[0] = NULL,new_entries[0] = NULL;
 		goto success;
 	}
-	if ((old[0] && !valid[1]) || (next[0] && !valid[1])) {
+	if (old[0] && !valid[1]) {
 		recovery->state = AUX_GPT_SHRINK_RECOVERY_ROLLBACK;
 		recovery->write[1] = (struct aux_gpt_shrink_current_copy){true,
 			current->copy[1].header_offset,current->copy[1].entries_offset,
 			snapshot->header_bytes,snapshot->entries_bytes,
 			journal_header(snapshot,1),journal_entries(snapshot,1)};
+		goto success;
+	}
+	if (next[0] && !valid[1]) {
+		recovery->state = AUX_GPT_SHRINK_RECOVERY_ROLLFORWARD;
+		recovery->write[1] = (struct aux_gpt_shrink_current_copy){true,
+			current->copy[1].header_offset,current->copy[1].entries_offset,
+			snapshot->header_bytes,snapshot->entries_bytes,
+			new_header[1],new_entries[1]};
+		recovery->owned[1] = true;
+		new_header[1] = NULL,new_entries[1] = NULL;
+		goto success;
+	}
+	if (old[1] && !valid[0]) {
+		recovery->state = AUX_GPT_SHRINK_RECOVERY_ROLLBACK;
+		recovery->write[0] = (struct aux_gpt_shrink_current_copy){true,
+			current->copy[0].header_offset,current->copy[0].entries_offset,
+			snapshot->header_bytes,snapshot->entries_bytes,
+			journal_header(snapshot,0),journal_entries(snapshot,0)};
 		goto success;
 	}
 	error = EUCLEAN;

@@ -41,6 +41,9 @@ typedef struct shrink_fixture {
 
 static const char *tmpdir;
 static struct aux_gpt_shrink_journal *g_snapshot;
+static struct aux_gpt_shrink_current *g_current;
+static struct aux_gpt_shrink_current *g_mismatch_current;
+static unsigned g_alloc_fail_at;
 static unsigned check_count;
 static unsigned failure_count;
 
@@ -958,16 +961,6 @@ static int read_header_entries_lba(const char *path,uint64_t header_offset,
 	return 0;
 }
 
-static void free_copy_buffers(uint8_t *header[2],uint8_t *entries[2])
-{
-	for (unsigned copy = 0; copy < 2; copy++) {
-		__real_free(header[copy]);
-		__real_free(entries[copy]);
-		header[copy] = NULL;
-		entries[copy] = NULL;
-	}
-}
-
 static int snapshot_from_plan(const struct aux_gpt_shrink_plan *plan,
 	struct aux_gpt_shrink_journal *snapshot,uint8_t **encoded_out,size_t *size_out)
 {
@@ -990,6 +983,24 @@ static int snapshot_from_plan(const struct aux_gpt_shrink_plan *plan,
 	if (size_out)
 		*size_out = size;
 	return 0;
+}
+
+static void track_begin(void)
+{
+	tracked_count = 0;
+	track_alloc = 1;
+}
+
+static uint64_t copy_header_offset(const struct aux_gpt_shrink_journal *journal,
+	unsigned copy)
+{
+	return copy ? journal->backup_header_offset : journal->primary_header_offset;
+}
+
+static uint64_t copy_entries_offset(const struct aux_gpt_shrink_journal *journal,
+	unsigned copy)
+{
+	return copy ? journal->backup_entries_offset : journal->primary_entries_offset;
 }
 
 static uint32_t test_crc32c(uint32_t crc,const void *data,size_t size)
@@ -1023,16 +1034,14 @@ static int expect_decode_fail(const uint8_t *encoded,size_t size,
 	return check(rc < 0,"MF3",message);
 }
 
-static uint64_t copy_header_offset(const struct aux_gpt_shrink_journal *journal,
-	unsigned copy)
+static void free_copy_buffers(uint8_t *header[2],uint8_t *entries[2])
 {
-	return copy ? journal->backup_header_offset : journal->primary_header_offset;
-}
-
-static uint64_t copy_entries_offset(const struct aux_gpt_shrink_journal *journal,
-	unsigned copy)
-{
-	return copy ? journal->backup_entries_offset : journal->primary_entries_offset;
+	for (unsigned copy = 0; copy < 2; copy++) {
+		__real_free(header[copy]);
+		__real_free(entries[copy]);
+		header[copy] = NULL;
+		entries[copy] = NULL;
+	}
 }
 
 static int read_disk_copy_buffers(const shrink_fixture *fixture,
@@ -1187,6 +1196,140 @@ static int apply_recovery_write(const shrink_fixture *fixture,
 	}
 	close(fd);
 	return 0;
+}
+
+static int prepare_plan_snapshot(const shrink_fixture *fixture,
+	struct aux_gpt_shrink_plan **plan,struct aux_gpt_shrink_journal *snapshot)
+{
+	int fd = open(fixture->path,O_RDWR);
+
+	if (fd < 0)
+		return -1;
+	if (aux_gpt_shrink_build(fd,fixture->fs_end,fixture->new_end,plan) < 0) {
+		close(fd);
+		return -1;
+	}
+	if (snapshot_from_plan(*plan,snapshot,NULL,NULL) < 0) {
+		close(fd);
+		return -1;
+	}
+	close(fd);
+	return 0;
+}
+
+static int converge_after_recovery(const shrink_fixture *fixture,
+	const struct aux_gpt_shrink_journal *snapshot,const char *group,
+	const char *label,int expected)
+{
+	int failed = 0,observations = 0,final_state = 0;
+
+	for (unsigned round = 0; round < 8; round++) {
+		struct aux_gpt_shrink_current current;
+		struct aux_gpt_shrink_recovery recovery;
+		int rc;
+
+		reset_faults();
+		if (read_current_from_disk(fixture,snapshot,&current) < 0) {
+			failed |= check(0,group,label);
+			break;
+		}
+		memset(&recovery,0,sizeof(recovery));
+		rc = aux_gpt_shrink_recover(snapshot,&current,&recovery);
+		if (rc < 0) {
+			failed |= check(0,group,label);
+			aux_gpt_shrink_recovery_free(&recovery);
+			free_current_buffers(&current);
+			break;
+		}
+		if (recovery.state == AUX_GPT_SHRINK_RECOVERY_OLD ||
+			recovery.state == AUX_GPT_SHRINK_RECOVERY_NEW) {
+			failed |= check(!recovery.write[0].valid &&
+				!recovery.write[1].valid && !recovery.owned[0] &&
+				!recovery.owned[1],group,label);
+			final_state = recovery.state;
+			observations++;
+			aux_gpt_shrink_recovery_free(&recovery);
+			free_current_buffers(&current);
+			if (observations >= 3)
+				break;
+			continue;
+		}
+		if (observations ||
+			(recovery.state != AUX_GPT_SHRINK_RECOVERY_ROLLFORWARD &&
+			recovery.state != AUX_GPT_SHRINK_RECOVERY_ROLLBACK) ||
+			(!recovery.write[0].valid && !recovery.write[1].valid)) {
+			failed |= check(0,group,label);
+			aux_gpt_shrink_recovery_free(&recovery);
+			free_current_buffers(&current);
+			break;
+		}
+		if (apply_recovery_write(fixture,&recovery) < 0) {
+			failed |= check(0,group,label);
+			aux_gpt_shrink_recovery_free(&recovery);
+			free_current_buffers(&current);
+			break;
+		}
+		aux_gpt_shrink_recovery_free(&recovery);
+		free_current_buffers(&current);
+	}
+	if (observations < 3)
+		failed |= check(0,group,label);
+	if (expected && final_state != expected)
+		failed |= check(0,group,label);
+	return failed;
+}
+
+static int restore_fault_case(const shrink_fixture *fixture,
+	const struct aux_gpt_shrink_journal *snapshot,
+	uint8_t *const old_h[2],uint8_t *const old_e[2],
+	uint8_t *const new_h[2],uint8_t *const new_e[2],
+	int kind,unsigned index,int partial,unsigned state0,unsigned state1,
+	int expected,const char *label)
+{
+	int failed = 0,fd,rc,err;
+
+	if (set_disk_state(fixture,snapshot,old_h,old_e,new_h,new_e,
+		state0,state1) < 0)
+		return check(0,"MF2",label);
+	fd = open(fixture->path,O_RDWR);
+	if (fd < 0)
+		return check(0,"MF2",label);
+	reset_faults();
+	if (kind == 0) {
+		fail_write_list[0] = index;
+		fail_write_count = 1;
+		fail_write_partial = partial;
+	} else if (kind == 1) {
+		fail_fsync_at = index;
+	} else if (kind == 2) {
+		fail_read_at = index;
+	} else {
+		corrupt_read_after_writes = index;
+	}
+	errno = 0;
+	rc = aux_gpt_shrink_restore(fd,snapshot);
+	err = errno;
+	reset_faults();
+	close(fd);
+	failed |= check_err(rc < 0,err,"MF2",label);
+	failed += converge_after_recovery(fixture,snapshot,"MF2",label,expected);
+	return failed;
+}
+
+static int track_finish(const char *group,const char *message)
+{
+	int failed = 0;
+
+	track_alloc = 0;
+	if (tracked_count) {
+		fprintf(stderr,"gpt-shrink: [%s] %s: %zu live allocations\n",
+			group,message,tracked_count);
+		for (size_t i = 0; i < tracked_count; i++)
+			__real_free(tracked[i]);
+		tracked_count = 0;
+		failed = 1;
+	}
+	return failed;
 }
 
 static int isolated(const char *group,const char *name,int (*fn)(void))
@@ -1465,6 +1608,305 @@ static int mf4_group(void)
 		}
 		unlink_fixture(&fixture);
 	}
+	return failed;
+}
+
+static int mf5_inactive_case(unsigned sector)
+{
+	static const struct {
+		unsigned userdata_index,inactive_index;
+		const char *name;
+	}cases[] = {
+		{5U,3U,"userdata"},
+		{3U,5U,"userdata"},
+		{5U,3U,"stale"},
+		{3U,5U,"stale"},
+	};
+	int failed = 0;
+
+	for (size_t ci = 0; ci < sizeof(cases) / sizeof(*cases); ci++) {
+		shrink_fixture fixture = {0};
+		struct aux_gpt_shrink_plan *plan = NULL;
+		struct aux_gpt_shrink_journal journal = {0},decoded = {0};
+		uint8_t *encoded = NULL,*new_h[2] = {0},*new_e[2] = {0};
+		uint8_t *old_h[2] = {0},*old_e[2] = {0};
+		size_t encoded_size = 0;
+		gpt *table = NULL,*probe = NULL;
+		gpt_entry entry;
+		struct aux_gpt_shrink_current current;
+		struct aux_gpt_shrink_recovery recovery;
+		int fd = -1,rc,err,failed_case = 0;
+
+		if (make_inactive_fixture(&fixture,"mf5-inactive",sector,
+			cases[ci].userdata_index,cases[ci].inactive_index,
+			cases[ci].name) < 0) {
+			failed |= check(0,"MF5","create inactive-slot fixture");
+			continue;
+		}
+		fd = open(fixture.path,O_RDWR);
+		if (fd < 0 ||
+			aux_gpt_shrink_build(fd,fixture.fs_end,fixture.new_end,&plan) < 0 ||
+			aux_gpt_shrink_journal(plan,&journal) < 0) {
+			failed |= check(0,"MF5","build inactive-slot plan");
+			goto next_case;
+		}
+		failed_case |= check(!aux_gpt_shrink_snapshot_encode(&journal,&encoded,
+			&encoded_size) && encoded,"MF5","encode inactive-slot snapshot");
+		failed_case |= check(!aux_gpt_shrink_snapshot_decode(encoded,encoded_size,
+			&decoded),"MF5","decode inactive-slot snapshot");
+		failed_case |= check(journal_scalars_equal(&journal,&decoded) &&
+			journal_buffers_equal(&journal,&decoded),"MF5",
+			"inactive-slot snapshot round-trip");
+		failed_case |= check(!aux_gpt_shrink_commit(plan),"MF5",
+			"commit inactive-slot plan");
+		failed_case |= check(!gpt_load(fd,sector,&table) &&
+			!gpt_get(table,cases[ci].userdata_index,&entry) &&
+			entry.last_lba == fixture.new_end &&
+			gpt_get(table,cases[ci].inactive_index,&entry) < 0 &&
+			errno == ENOENT,"MF5","reopen inactive-slot userdata map");
+		if (table)
+			gpt_free(table),table = NULL;
+		failed_case |= check(!read_current_from_disk(&fixture,&decoded,&current),
+			"MF5","read inactive-slot committed state");
+		memset(&recovery,0,sizeof(recovery));
+		rc = aux_gpt_shrink_recover(&decoded,&current,&recovery);
+		err = errno;
+		failed_case |= check_err(rc == 0 && recovery.state ==
+			AUX_GPT_SHRINK_RECOVERY_NEW,err,"MF5",
+			"recover inactive-slot NEW state");
+		aux_gpt_shrink_recovery_free(&recovery);
+		free_current_buffers(&current);
+		old_h[0] = (uint8_t *)decoded.primary_header;
+		old_h[1] = (uint8_t *)decoded.backup_header;
+		old_e[0] = (uint8_t *)decoded.primary_entries;
+		old_e[1] = (uint8_t *)decoded.backup_entries;
+		failed_case |= check(!read_disk_copy_buffers(&fixture,&decoded,new_h,new_e),
+			"MF5","read inactive-slot new copies");
+		if (set_disk_state(&fixture,&decoded,old_h,old_e,new_h,new_e,1,2) < 0) {
+			failed_case |= check(0,"MF5","set inactive-slot torn state");
+		} else {
+			unsigned pstatus = 0;
+			int lr;
+
+			failed_case |= check(!read_current_from_disk(&fixture,&decoded,
+				&current),"MF5","read inactive-slot torn state");
+			memset(&recovery,0,sizeof(recovery));
+			rc = aux_gpt_shrink_recover(&decoded,&current,&recovery);
+			err = errno;
+			failed_case |= check_err(rc == 0 && recovery.state ==
+				AUX_GPT_SHRINK_RECOVERY_ROLLFORWARD &&
+				recovery.write[1].valid && recovery.owned[1],err,"MF5",
+				"recover inactive-slot torn backup");
+			if (apply_recovery_write(&fixture,&recovery) < 0)
+				failed_case |= check(0,"MF5","apply inactive-slot recovery");
+			aux_gpt_shrink_recovery_free(&recovery);
+			free_current_buffers(&current);
+			lr = gpt_load_ex(fd,sector,GPT_LOAD_DEGRADED,&probe,&pstatus);
+			failed_case |= check(lr == 0 && probe &&
+				(pstatus & (GPT_STATUS_PRIMARY_VALID |
+				GPT_STATUS_BACKUP_VALID)),"MF5",
+				"converge inactive-slot recovery");
+			if (probe)
+				gpt_free(probe),probe = NULL;
+		}
+		failed_case |= check(!aux_gpt_shrink_restore(fd,&decoded),"MF5",
+			"restore inactive-slot snapshot");
+		failed_case |= check(!gpt_load(fd,sector,&table) &&
+			!gpt_get(table,cases[ci].userdata_index,&entry) &&
+			entry.last_lba == fixture.old_end &&
+			gpt_get(table,cases[ci].inactive_index,&entry) < 0 &&
+			errno == ENOENT,"MF5","reopen restored inactive-slot map");
+		if (table)
+			gpt_free(table),table = NULL;
+		failed |= failed_case;
+next_case:
+		free_copy_buffers(new_h,new_e);
+		aux_gpt_shrink_snapshot_free(&decoded);
+		aux_gpt_shrink_free(plan);
+		if (fd >= 0)
+			close(fd);
+		unlink_fixture(&fixture);
+		__real_free(encoded);
+	}
+	return failed;
+}
+
+static int mf5_group(void)
+{
+	int failed = 0;
+
+	for (unsigned pass = 0; pass < 1; pass++) {
+		shrink_fixture fixture;
+		struct aux_gpt_shrink_plan *plan = NULL;
+		struct aux_gpt_shrink_journal journal = {0},decoded = {0};
+		struct aux_gpt_shrink_journal expected = {0};
+		uint8_t *encoded = NULL,*saved[4] = {0};
+		uint8_t staging[4096] = {0};
+		size_t encoded_size = 0,record_size = 0,staged_size = 0;
+		int fd = -1;
+
+		if (make_shrink_fixture(&fixture,"mf5",4096U) < 0) {
+			failed |= check(0,"MF5","create 4 KiB fixture");
+			break;
+		}
+		fd = open(fixture.path,O_RDWR);
+		if (fd < 0) {
+			failed |= check(0,"MF5","open fixture");
+			unlink_fixture(&fixture);
+			break;
+		}
+		failed |= check(!aux_gpt_shrink_build(fd,fixture.fs_end,
+			fixture.new_end,&plan),"MF5","build plan");
+		if (!plan) {
+			failed |= check(0,"MF5","plan returned");
+			goto cleanup;
+		}
+		failed |= check(!aux_gpt_shrink_journal(plan,&journal),"MF5","copy journal");
+		expected = journal;
+		saved[0] = __real_malloc(journal.header_bytes);
+		saved[1] = __real_malloc(journal.entries_bytes);
+		saved[2] = __real_malloc(journal.header_bytes);
+		saved[3] = __real_malloc(journal.entries_bytes);
+		if (!saved[0] || !saved[1] || !saved[2] || !saved[3]) {
+			failed |= check(0,"MF5","allocate saved buffers");
+			goto cleanup;
+		}
+		memcpy(saved[0],journal.primary_header,journal.header_bytes);
+		memcpy(saved[1],journal.primary_entries,journal.entries_bytes);
+		memcpy(saved[2],journal.backup_header,journal.header_bytes);
+		memcpy(saved[3],journal.backup_entries,journal.entries_bytes);
+		failed |= check(!aux_gpt_shrink_snapshot_encode(&journal,&encoded,
+			&encoded_size),"MF5","encode snapshot");
+		if (!encoded) {
+			failed |= check(0,"MF5","encoded snapshot");
+			goto cleanup;
+		}
+		failed |= check(!aux_gpt_shrink_snapshot_size(encoded,4096U,&record_size) &&
+			record_size == encoded_size,"MF5","prefix carries record length");
+		memcpy(staging,encoded,encoded_size < sizeof(staging) ?
+			encoded_size : sizeof(staging));
+		failed |= check(!aux_gpt_shrink_snapshot_size(staging,sizeof(staging),
+			&staged_size) && staged_size == encoded_size,"MF5",
+			"staging prefix carries record length");
+		failed |= check(aux_gpt_shrink_snapshot_size(staging,sizeof(staging) + 1U,
+			&staged_size) < 0,"MF5","staging rejects oversized page");
+		staging[8] ^= 1U;
+		failed |= check(aux_gpt_shrink_snapshot_size(staging,sizeof(staging),
+			&staged_size) < 0,"MF5","staging rejects modified version");
+		aux_gpt_shrink_snapshot_free(&decoded);
+		aux_gpt_shrink_free(plan),plan = NULL;
+		failed |= check(!aux_gpt_shrink_snapshot_decode(encoded,encoded_size,&decoded),
+			"MF5","decode snapshot after plan restart");
+		expected.primary_header = saved[0];
+		expected.primary_entries = saved[1];
+		expected.backup_header = saved[2];
+		expected.backup_entries = saved[3];
+		failed |= check(journal_scalars_equal(&expected,&decoded) &&
+			journal_buffers_equal(&expected,&decoded),
+			"MF5","round-trip all fields including fs_end_lba");
+		failed |= check(decoded.fs_end_lba == fixture.fs_end,
+			"MF5","decode preserves inclusive filesystem end");
+cleanup:
+		aux_gpt_shrink_snapshot_free(&decoded);
+		aux_gpt_shrink_free(plan);
+		if (fd >= 0)
+			close(fd);
+		__real_free(encoded);
+		for (unsigned i = 0; i < 4; i++)
+			__real_free(saved[i]);
+		unlink_fixture(&fixture);
+		break;
+	}
+	{
+		static const unsigned sectors[] = {4096U,512U};
+
+		for (size_t i = 0; i < sizeof(sectors) / sizeof(*sectors); i++) {
+			unsigned sector = sectors[i];
+			test_part parts[2];
+			uint8_t zero_guid[16] = {0},userdata_guid[16] = {0x55};
+			char path[512];
+			int fd,rc;
+
+			memset(parts,0,sizeof(parts));
+			parts[0] = (test_part){.index = 3,.first = sector == 4096U ? 256U : 2048U,
+				.last = sector == 4096U ? 10000U : 70000U,.name = "userdata"};
+			parts[0].type[0] = 0x21;
+			memcpy(parts[0].guid,userdata_guid,16);
+			fd = make_temp_path("mf5-zero-guid",path,sizeof(path));
+			if (fd < 0) {
+				failed |= check(0,"MF5","create zero-guid fixture");
+				continue;
+			}
+			close(fd);
+			if (write_raw_gpt(path,sector,
+				sector == 4096U ? 16384U : 131072U,zero_guid,
+				parts,1,128,128,1) < 0) {
+				failed |= check(0,"MF5","write zero-guid fixture");
+				unlink(path);
+				continue;
+			}
+			fd = open(path,O_RDWR);
+			if (fd < 0) {
+				failed |= check(0,"MF5","open zero-guid fixture");
+				unlink(path);
+				continue;
+			}
+			{
+				struct aux_gpt_shrink_plan *plan = NULL;
+				uint64_t fs_end = sector == 4096U ? 9000U : 60000U;
+				uint64_t new_end = sector == 4096U ? 9983U : 69631U;
+
+				errno = 0;
+				rc = aux_gpt_shrink_build(fd,fs_end,new_end,&plan);
+				failed |= check(rc < 0 && plan == NULL,"MF5",
+					"reject zero disk GUID before publishing plan");
+				if (plan)
+					aux_gpt_shrink_free(plan);
+			}
+			close(fd);
+			unlink(path);
+		}
+	}
+	{
+		test_part parts[2];
+		uint8_t disk_guid[16] = {1},userdata_guid[16] = {2};
+		char path[512];
+		int fd,rc;
+
+		memset(parts,0,sizeof(parts));
+		parts[0] = (test_part){.index = 2,.first = 256U,.last = 1000U,.name = "protected"};
+		parts[0].type[0] = 0x20;
+		parts[0].guid[0] = 0x60;
+		parts[1] = (test_part){.index = 3,.first = 2000U,.last = 10000U,
+			.name = "userdata"};
+		parts[1].type[0] = 0x21;
+		memcpy(parts[1].guid,userdata_guid,16);
+		fd = make_temp_path("mf5-many-entries",path,sizeof(path));
+		if (fd < 0) {
+			failed |= check(0,"MF5","create many-entry fixture");
+		} else {
+			close(fd);
+			if (write_raw_gpt(path,4096U,16384U,disk_guid,parts,2,
+				4097U,128U,1) < 0) {
+				failed |= check(0,"MF5","write many-entry fixture");
+			} else if ((fd = open(path,O_RDWR)) < 0) {
+				failed |= check(0,"MF5","open many-entry fixture");
+			} else {
+				struct aux_gpt_shrink_plan *plan = NULL;
+
+				errno = 0;
+				rc = aux_gpt_shrink_build(fd,9000U,9983U,&plan);
+				failed |= check(rc < 0 && plan == NULL,"MF5",
+					"reject more than 4096 GPT entries before plan");
+				if (plan)
+					aux_gpt_shrink_free(plan);
+				close(fd);
+			}
+			unlink(path);
+		}
+	}
+	failed += mf5_inactive_case(4096U);
+	failed += mf5_inactive_case(512U);
 	return failed;
 }
 
@@ -2084,50 +2526,114 @@ next_sector:
 	return failed;
 }
 
-static int restore_retry_case(const shrink_fixture *fixture,
-	const struct aux_gpt_shrink_journal *snapshot,
-	uint8_t *const old_h[2],uint8_t *const old_e[2],
-	uint8_t *const new_h[2],uint8_t *const new_e[2],
-	int kind,unsigned index,int partial,unsigned state0,unsigned state1,
-	const char *label)
+static int child_mismatch_leak(void)
 {
-	gpt *table = NULL;
-	gpt_entry part;
-	unsigned writes;
-	int fd,rc,err,failed = 0;
+	struct aux_gpt_shrink_recovery recovery = {0};
+	int failed = 0,rc,err;
 
-	if (set_disk_state(fixture,snapshot,old_h,old_e,new_h,new_e,
-		state0,state1) < 0)
-		return check(0,"MF2",label);
-	fd = open(fixture->path,O_RDWR);
-	if (fd < 0)
-		return check(0,"MF2",label);
 	reset_faults();
-	if (kind == 0) {
-		fail_write_list[0] = index;
-		fail_write_count = 1;
-		fail_write_partial = partial;
-	} else if (kind == 1) {
-		fail_fsync_at = index;
-	} else if (kind == 2) {
-		fail_read_at = index;
-	} else {
-		corrupt_read_after_writes = index;
-	}
+	track_begin();
 	errno = 0;
-	rc = aux_gpt_shrink_restore(fd,snapshot);
+	rc = aux_gpt_shrink_recover(g_snapshot,g_mismatch_current,&recovery);
 	err = errno;
-	writes = write_calls;
+	failed |= check_err(rc < 0 && err == EUCLEAN,err,"MF6",
+		"reject mismatched backup identity");
+	failed |= track_finish("MF6","recovery backup mismatch leak");
+	aux_gpt_shrink_recovery_free(&recovery);
+	return failed;
+}
+
+static int child_alloc_fail(void)
+{
+	struct aux_gpt_shrink_recovery recovery = {0};
+	int failed = 0,rc,err;
+
 	reset_faults();
-	failed |= check_err(rc < 0 && writes > 0,err,"MF2",label);
+	malloc_calls = 0;
+	malloc_fail_at = g_alloc_fail_at;
+	track_begin();
 	errno = 0;
-	failed |= check(!aux_gpt_shrink_restore(fd,snapshot),
-		"MF2","restore retry succeeds after fault");
-	failed |= check(!gpt_load(fd,fixture->sector,&table) &&
-		!gpt_get(table,3,&part) && part.last_lba == fixture->old_end,
-		"MF2","restore retry leaves valid old GPT");
-	gpt_free(table);
-	close(fd);
+	rc = aux_gpt_shrink_recover(g_snapshot,g_current,&recovery);
+	err = errno;
+	failed |= check_err(rc < 0 && err == ENOMEM,err,"MF6",
+		"allocation failure preserves ENOMEM");
+	failed |= track_finish("MF6","recovery allocation failure leak");
+	aux_gpt_shrink_recovery_free(&recovery);
+	return failed;
+}
+
+static int child_encode_null(void)
+{
+	uint8_t *out = NULL;
+	size_t size = 0;
+	int rc,err;
+
+	errno = 0;
+	rc = aux_gpt_shrink_snapshot_encode(NULL,&out,&size);
+	err = errno;
+	return check_err(rc < 0 && out == NULL && size == 0 && err == EINVAL,err,
+		"MF6","encode rejects NULL journal");
+}
+
+static int mf6_group(void)
+{
+	shrink_fixture fixture;
+	struct aux_gpt_shrink_plan *plan = NULL;
+	struct aux_gpt_shrink_journal snap = {0};
+	struct aux_gpt_shrink_current current,mismatch;
+	uint8_t *bad_header = NULL;
+	int failed = 0,fd = -1;
+
+	if (make_shrink_fixture(&fixture,"mf6",4096U) < 0) {
+		failed |= check(0,"MF6","create fixture");
+		return failed;
+	}
+	fd = open(fixture.path,O_RDWR);
+	if (fd < 0 || aux_gpt_shrink_build(fd,fixture.fs_end,fixture.new_end,&plan) < 0 ||
+		snapshot_from_plan(plan,&snap,NULL,NULL) < 0) {
+		failed |= check(0,"MF6","prepare snapshot");
+		goto out;
+	}
+	memset(&current,0,sizeof(current));
+	current.sector_size = snap.sector_size;
+	for (unsigned copy = 0; copy < 2; copy++) {
+		current.copy[copy].valid = true;
+		current.copy[copy].header_offset = copy ?
+			snap.backup_header_offset : snap.primary_header_offset;
+		current.copy[copy].entries_offset = copy ?
+			snap.backup_entries_offset : snap.primary_entries_offset;
+		current.copy[copy].header_bytes = snap.header_bytes;
+		current.copy[copy].entries_bytes = snap.entries_bytes;
+		current.copy[copy].header = copy ? snap.backup_header : snap.primary_header;
+		current.copy[copy].entries = copy ? snap.backup_entries : snap.primary_entries;
+	}
+	mismatch = current;
+	bad_header = __real_malloc(snap.header_bytes);
+	if (!bad_header) {
+		failed |= check(0,"MF6","allocate mismatched header");
+		goto out;
+	}
+	memcpy(bad_header,snap.backup_header,snap.header_bytes);
+	bad_header[56] ^= 1U;
+	put32(bad_header + 16,0);
+	put32(bad_header + 16,crc32(bad_header,92));
+	mismatch.copy[1].header = bad_header;
+	g_snapshot = &snap;
+	g_current = &current;
+	g_mismatch_current = &mismatch;
+	failed += isolated("MF6","backup identity leak",child_mismatch_leak);
+	g_alloc_fail_at = 1;
+	failed += isolated("MF6","allocation failure 1",child_alloc_fail);
+	g_alloc_fail_at = 2;
+	failed += isolated("MF6","allocation failure 2",child_alloc_fail);
+	failed += isolated("MF6","encode NULL journal",child_encode_null);
+out:
+	__real_free(bad_header);
+	aux_gpt_shrink_snapshot_free(&snap);
+	aux_gpt_shrink_free(plan);
+	if (fd >= 0)
+		close(fd);
+	unlink_fixture(&fixture);
 	return failed;
 }
 
@@ -2352,84 +2858,91 @@ static int mf2_repair_case(unsigned sector)
 static int mf2_group(void)
 {
 	static const unsigned sectors[] = {4096U,512U};
-	static const unsigned write_indexes[] = {1U,2U,3U,4U};
-	static const unsigned fsync_indexes[] = {1U,2U};
-	static const unsigned read_indexes[] = {1U,2U,3U,4U};
-	static const unsigned corrupt_indexes[] = {2U,4U};
+	static const int write_expected[4] = {
+		AUX_GPT_SHRINK_RECOVERY_NEW,AUX_GPT_SHRINK_RECOVERY_NEW,
+		AUX_GPT_SHRINK_RECOVERY_NEW,AUX_GPT_SHRINK_RECOVERY_OLD};
+	static const int fsync_expected[2] = {
+		AUX_GPT_SHRINK_RECOVERY_NEW,AUX_GPT_SHRINK_RECOVERY_OLD};
+	static const int read_expected[4] = {
+		AUX_GPT_SHRINK_RECOVERY_NEW,AUX_GPT_SHRINK_RECOVERY_NEW,
+		AUX_GPT_SHRINK_RECOVERY_OLD,AUX_GPT_SHRINK_RECOVERY_OLD};
+	static const struct {
+		unsigned state0,state1;
+		int reject,state,write_copy,old_target;
+	}cases[] = {
+		{0,0,0,AUX_GPT_SHRINK_RECOVERY_OLD,-1,0},
+		{1,1,0,AUX_GPT_SHRINK_RECOVERY_NEW,-1,0},
+		{0,1,0,AUX_GPT_SHRINK_RECOVERY_ROLLFORWARD,0,0},
+		{1,0,1,0,-1,0},
+		{0,2,0,AUX_GPT_SHRINK_RECOVERY_ROLLBACK,1,1},
+		{1,2,0,AUX_GPT_SHRINK_RECOVERY_ROLLFORWARD,1,0},
+		{2,0,0,AUX_GPT_SHRINK_RECOVERY_ROLLBACK,0,1},
+		{2,1,0,AUX_GPT_SHRINK_RECOVERY_ROLLFORWARD,0,0},
+		{2,2,1,0,-1,0},
+	};
 	int failed = 0;
 
 	for (size_t si = 0; si < sizeof(sectors) / sizeof(*sectors); si++) {
 		unsigned sector = sectors[si];
 		shrink_fixture fixture;
 		struct aux_gpt_shrink_plan *plan = NULL;
-		struct aux_gpt_shrink_journal journal = {0};
+		struct aux_gpt_shrink_journal snap = {0};
 		uint8_t *new_h[2] = {0},*new_e[2] = {0};
 		uint8_t *old_h[2] = {0},*old_e[2] = {0};
 		char label[128];
-		int fd = -1;
 
 		failed += mf2_repair_case(sector);
-		if (make_shrink_fixture(&fixture,"mf2",sector) < 0) {
-			failed |= check(0,"MF2","prepare fixture");
-			continue;
-		}
-		fd = open(fixture.path,O_RDWR);
-		if (fd < 0 ||
-			aux_gpt_shrink_build(fd,fixture.fs_end,fixture.new_end,&plan) < 0 ||
-			aux_gpt_shrink_journal(plan,&journal) < 0) {
-			failed |= check(0,"MF2","prepare fixture and plan");
+		if (make_shrink_fixture(&fixture,"mf2",sector) < 0 ||
+			prepare_plan_snapshot(&fixture,&plan,&snap) < 0) {
+			failed |= check(0,"MF2","prepare fixture, plan and snapshot");
 			goto cleanup;
 		}
 		if (aux_gpt_shrink_commit(plan) < 0 ||
-			read_disk_copy_buffers(&fixture,&journal,new_h,new_e) < 0) {
+			read_disk_copy_buffers(&fixture,&snap,new_h,new_e) < 0) {
 			failed |= check(0,"MF2","commit plan and read new copies");
 			goto cleanup;
 		}
-		old_h[0] = (uint8_t *)journal.primary_header;
-		old_h[1] = (uint8_t *)journal.backup_header;
-		old_e[0] = (uint8_t *)journal.primary_entries;
-		old_e[1] = (uint8_t *)journal.backup_entries;
-		for (size_t i = 0; i < sizeof(write_indexes) / sizeof(*write_indexes); i++) {
-			snprintf(label,sizeof(label),"restore write failure %u",
-				write_indexes[i]);
-			failed += restore_retry_case(&fixture,&journal,old_h,old_e,
-				new_h,new_e,0,write_indexes[i],0,1,1,label);
-			snprintf(label,sizeof(label),"restore partial write %u",
-				write_indexes[i]);
-			failed += restore_retry_case(&fixture,&journal,old_h,old_e,
-				new_h,new_e,0,write_indexes[i],1,1,1,label);
+		old_h[0] = (uint8_t *)snap.primary_header;
+		old_h[1] = (uint8_t *)snap.backup_header;
+		old_e[0] = (uint8_t *)snap.primary_entries;
+		old_e[1] = (uint8_t *)snap.backup_entries;
+		for (unsigned pos = 1; pos <= 4; pos++) {
+			snprintf(label,sizeof(label),"restore write failure %u",pos);
+			failed += restore_fault_case(&fixture,&snap,old_h,old_e,
+				new_h,new_e,0,pos,0,1,1,write_expected[pos - 1],label);
 		}
-		for (size_t i = 0; i < sizeof(fsync_indexes) / sizeof(*fsync_indexes); i++) {
-			snprintf(label,sizeof(label),"restore fsync failure %u",
-				fsync_indexes[i]);
-			failed += restore_retry_case(&fixture,&journal,old_h,old_e,
-				new_h,new_e,1,fsync_indexes[i],0,1,1,label);
+		for (unsigned pos = 1; pos <= 2; pos++) {
+			snprintf(label,sizeof(label),"restore fsync failure %u",pos);
+			failed += restore_fault_case(&fixture,&snap,old_h,old_e,
+				new_h,new_e,1,pos,0,1,1,fsync_expected[pos - 1],label);
 		}
-		for (size_t i = 0; i < sizeof(read_indexes) / sizeof(*read_indexes); i++) {
-			snprintf(label,sizeof(label),"restore readback failure %u",
-				read_indexes[i]);
-			failed += restore_retry_case(&fixture,&journal,old_h,old_e,
-				new_h,new_e,2,read_indexes[i],0,1,1,label);
+		for (unsigned pos = 1; pos <= 4; pos++) {
+			snprintf(label,sizeof(label),"restore readback failure %u",pos);
+			failed += restore_fault_case(&fixture,&snap,old_h,old_e,
+				new_h,new_e,2,pos,0,1,1,read_expected[pos - 1],label);
 		}
-		for (size_t i = 0; i < sizeof(corrupt_indexes) / sizeof(*corrupt_indexes); i++) {
-			snprintf(label,sizeof(label),"restore readback corruption %u",
-				corrupt_indexes[i]);
-			failed += restore_retry_case(&fixture,&journal,old_h,old_e,
-				new_h,new_e,3,corrupt_indexes[i],0,1,1,label);
+		for (unsigned corrupt = 0; corrupt < 2; corrupt++) {
+			unsigned threshold = corrupt ? 4U : 2U;
+			int expected = corrupt ? AUX_GPT_SHRINK_RECOVERY_OLD :
+				AUX_GPT_SHRINK_RECOVERY_NEW;
+
+			snprintf(label,sizeof(label),"restore readback corruption %u",threshold);
+			failed += restore_fault_case(&fixture,&snap,old_h,old_e,
+				new_h,new_e,3,threshold,0,1,1,expected,label);
 		}
-		failed += restore_retry_case(&fixture,&journal,old_h,old_e,
-			new_h,new_e,0,1,1,1,2,"restore preserves sole good backup");
-		failed += reverse_restore_case(&fixture,&journal,old_h,old_e,
-			new_h,new_e);
+		failed += restore_fault_case(&fixture,&snap,old_h,old_e,new_h,new_e,
+			0,1,1,2,1,AUX_GPT_SHRINK_RECOVERY_NEW,
+			"restore preserves sole good backup");
+		failed += reverse_restore_case(&fixture,&snap,old_h,old_e,new_h,new_e);
 		{
+			int fd,rc,err,lr;
 			gpt *table = NULL,*probe = NULL;
 			unsigned status = 0;
 			gpt_entry entry;
-			int rc,err,lr;
 
-			if (set_disk_state(&fixture,&journal,old_h,old_e,new_h,new_e,1,1) < 0) {
+			if (set_disk_state(&fixture,&snap,old_h,old_e,new_h,new_e,1,1) < 0) {
 				failed |= check(0,"MF2","prepare transaction state");
-			} else if (fd < 0) {
+			} else if ((fd = open(fixture.path,O_RDWR)) < 0) {
 				failed |= check(0,"MF2","open transaction fixture");
 			} else {
 				if (gpt_load(fd,sector,&table) < 0 ||
@@ -2458,399 +2971,80 @@ static int mf2_group(void)
 					gpt_free(table);
 				if (probe)
 					gpt_free(probe);
-			}
-		}
-		{
-			static const struct {
-				unsigned state0,state1;
-				int reject,state,write_copy,old_target,terminal;
-			}cases[] = {
-				{0,0,0,AUX_GPT_SHRINK_RECOVERY_OLD,-1,0,AUX_GPT_SHRINK_RECOVERY_OLD},
-				{1,1,0,AUX_GPT_SHRINK_RECOVERY_NEW,-1,0,AUX_GPT_SHRINK_RECOVERY_NEW},
-				{0,1,0,AUX_GPT_SHRINK_RECOVERY_ROLLFORWARD,0,0,AUX_GPT_SHRINK_RECOVERY_NEW},
-				{0,2,0,AUX_GPT_SHRINK_RECOVERY_ROLLBACK,1,1,AUX_GPT_SHRINK_RECOVERY_OLD},
-				{2,1,0,AUX_GPT_SHRINK_RECOVERY_ROLLFORWARD,0,0,AUX_GPT_SHRINK_RECOVERY_NEW},
-				{2,2,1,0,-1,0,0},
-			};
-
-			for (size_t ci = 0; ci < sizeof(cases) / sizeof(*cases); ci++) {
-				struct aux_gpt_shrink_current current;
-				struct aux_gpt_shrink_recovery recovery;
-				int rc,err;
-
-				if (set_disk_state(&fixture,&journal,old_h,old_e,new_h,new_e,
-					cases[ci].state0,cases[ci].state1) < 0) {
-					failed |= check(0,"MF2","set recovery matrix state");
-					continue;
-				}
-				reset_faults();
-				if (read_current_from_disk(&fixture,&journal,&current) < 0) {
-					failed |= check(0,"MF2","read recovery matrix state");
-					continue;
-				}
-				memset(&recovery,0,sizeof(recovery));
-				errno = 0;
-				rc = aux_gpt_shrink_recover(&journal,&current,&recovery);
-				err = errno;
-				if (cases[ci].reject) {
-					failed |= check_err(rc < 0 && !recovery.write[0].valid &&
-						!recovery.write[1].valid,err,"MF2",
-						"recovery rejects double-invalid split");
-					aux_gpt_shrink_recovery_free(&recovery);
-					free_current_buffers(&current);
-					continue;
-				}
-				failed |= check(rc == 0 && (int)recovery.state == cases[ci].state,
-					"MF2","recovery state matrix");
-				if (cases[ci].write_copy >= 0) {
-					unsigned copy = (unsigned)cases[ci].write_copy;
-					const uint8_t *target_h = cases[ci].old_target ?
-						old_h[copy] : new_h[copy];
-					const uint8_t *target_e = cases[ci].old_target ?
-						old_e[copy] : new_e[copy];
-
-					failed |= check(recovery.write[copy].valid &&
-						!recovery.write[copy ^ 1U].valid &&
-						recovery.write[copy].header_offset ==
-							copy_header_offset(&journal,copy) &&
-						recovery.write[copy].entries_offset ==
-							copy_entries_offset(&journal,copy) &&
-						recovery.write[copy].header_bytes == journal.header_bytes &&
-						recovery.write[copy].entries_bytes == journal.entries_bytes &&
-						!memcmp(recovery.write[copy].header,target_h,
-							journal.header_bytes) &&
-						!memcmp(recovery.write[copy].entries,target_e,
-							journal.entries_bytes) &&
-						recovery.owned[copy] == (cases[ci].old_target ? false : true),
-						"MF2","recovery write binds live offsets and target bytes");
-					if (apply_recovery_write(&fixture,&recovery) < 0)
-						failed |= check(0,"MF2","apply recovery write");
-				} else {
-					failed |= check(!recovery.write[0].valid &&
-						!recovery.write[1].valid && !recovery.owned[0] &&
-						!recovery.owned[1],"MF2","terminal recovery has no writes");
-				}
-				aux_gpt_shrink_recovery_free(&recovery);
-				free_current_buffers(&current);
-				if (read_current_from_disk(&fixture,&journal,&current) < 0) {
-					failed |= check(0,"MF2","read converged recovery state");
-					continue;
-				}
-				memset(&recovery,0,sizeof(recovery));
-				rc = aux_gpt_shrink_recover(&journal,&current,&recovery);
-				failed |= check(rc == 0 && (int)recovery.state == cases[ci].terminal &&
-					!recovery.write[0].valid && !recovery.write[1].valid,
-					"MF2","recovery matrix convergence");
-				aux_gpt_shrink_recovery_free(&recovery);
-				free_current_buffers(&current);
-			}
-		}
-cleanup:
-		free_copy_buffers(new_h,new_e);
-		aux_gpt_shrink_free(plan);
-		if (fd >= 0)
-			close(fd);
-		unlink_fixture(&fixture);
-	}
-	return failed;
-}
-
-static int mf5_inactive_case(unsigned sector)
-{
-	static const struct {
-		unsigned userdata_index,inactive_index;
-		const char *name;
-	}cases[] = {
-		{5U,3U,"userdata"},
-		{3U,5U,"userdata"},
-		{5U,3U,"stale"},
-		{3U,5U,"stale"},
-	};
-	int failed = 0;
-
-	for (size_t ci = 0; ci < sizeof(cases) / sizeof(*cases); ci++) {
-		shrink_fixture fixture = {0};
-		struct aux_gpt_shrink_plan *plan = NULL;
-		struct aux_gpt_shrink_journal journal = {0},decoded = {0};
-		uint8_t *encoded = NULL,*new_h[2] = {0},*new_e[2] = {0};
-		uint8_t *old_h[2] = {0},*old_e[2] = {0};
-		size_t encoded_size = 0;
-		gpt *table = NULL,*probe = NULL;
-		gpt_entry entry;
-		struct aux_gpt_shrink_current current;
-		struct aux_gpt_shrink_recovery recovery;
-		int fd = -1,rc,err,failed_case = 0;
-
-		if (make_inactive_fixture(&fixture,"mf5-inactive",sector,
-			cases[ci].userdata_index,cases[ci].inactive_index,
-			cases[ci].name) < 0) {
-			failed |= check(0,"MF5","create inactive-slot fixture");
-			continue;
-		}
-		fd = open(fixture.path,O_RDWR);
-		if (fd < 0 ||
-			aux_gpt_shrink_build(fd,fixture.fs_end,fixture.new_end,&plan) < 0 ||
-			aux_gpt_shrink_journal(plan,&journal) < 0) {
-			failed |= check(0,"MF5","build inactive-slot plan");
-			goto next_case;
-		}
-		failed_case |= check(!aux_gpt_shrink_snapshot_encode(&journal,&encoded,
-			&encoded_size) && encoded,"MF5","encode inactive-slot snapshot");
-		failed_case |= check(!aux_gpt_shrink_snapshot_decode(encoded,encoded_size,
-			&decoded),"MF5","decode inactive-slot snapshot");
-		failed_case |= check(journal_scalars_equal(&journal,&decoded) &&
-			journal_buffers_equal(&journal,&decoded),"MF5",
-			"inactive-slot snapshot round-trip");
-		failed_case |= check(!aux_gpt_shrink_commit(plan),"MF5",
-			"commit inactive-slot plan");
-		failed_case |= check(!gpt_load(fd,sector,&table) &&
-			!gpt_get(table,cases[ci].userdata_index,&entry) &&
-			entry.last_lba == fixture.new_end &&
-			gpt_get(table,cases[ci].inactive_index,&entry) < 0 &&
-			errno == ENOENT,"MF5","reopen inactive-slot userdata map");
-		if (table)
-			gpt_free(table),table = NULL;
-		failed_case |= check(!read_current_from_disk(&fixture,&decoded,&current),
-			"MF5","read inactive-slot committed state");
-		memset(&recovery,0,sizeof(recovery));
-		rc = aux_gpt_shrink_recover(&decoded,&current,&recovery);
-		err = errno;
-		failed_case |= check_err(rc == 0 && recovery.state ==
-			AUX_GPT_SHRINK_RECOVERY_NEW,err,"MF5",
-			"recover inactive-slot NEW state");
-		aux_gpt_shrink_recovery_free(&recovery);
-		free_current_buffers(&current);
-		old_h[0] = (uint8_t *)decoded.primary_header;
-		old_h[1] = (uint8_t *)decoded.backup_header;
-		old_e[0] = (uint8_t *)decoded.primary_entries;
-		old_e[1] = (uint8_t *)decoded.backup_entries;
-		failed_case |= check(!read_disk_copy_buffers(&fixture,&decoded,new_h,new_e),
-			"MF5","read inactive-slot new copies");
-		if (set_disk_state(&fixture,&decoded,old_h,old_e,new_h,new_e,2,1) < 0) {
-			failed_case |= check(0,"MF5","set inactive-slot torn state");
-		} else {
-			unsigned pstatus = 0;
-			int lr;
-
-			failed_case |= check(!read_current_from_disk(&fixture,&decoded,
-				&current),"MF5","read inactive-slot torn state");
-			memset(&recovery,0,sizeof(recovery));
-			rc = aux_gpt_shrink_recover(&decoded,&current,&recovery);
-			err = errno;
-			failed_case |= check_err(rc == 0 && recovery.state ==
-				AUX_GPT_SHRINK_RECOVERY_ROLLFORWARD &&
-				recovery.write[0].valid && recovery.owned[0],err,"MF5",
-				"recover inactive-slot torn primary");
-			if (apply_recovery_write(&fixture,&recovery) < 0)
-				failed_case |= check(0,"MF5","apply inactive-slot recovery");
-			aux_gpt_shrink_recovery_free(&recovery);
-			free_current_buffers(&current);
-			lr = gpt_load_ex(fd,sector,GPT_LOAD_DEGRADED,&probe,&pstatus);
-			failed_case |= check(lr == 0 && probe &&
-				(pstatus & (GPT_STATUS_PRIMARY_VALID |
-				GPT_STATUS_BACKUP_VALID)),"MF5",
-				"converge inactive-slot recovery");
-			if (probe)
-				gpt_free(probe),probe = NULL;
-		}
-		failed_case |= check(!aux_gpt_shrink_restore(fd,&decoded),"MF5",
-			"restore inactive-slot snapshot");
-		failed_case |= check(!gpt_load(fd,sector,&table) &&
-			!gpt_get(table,cases[ci].userdata_index,&entry) &&
-			entry.last_lba == fixture.old_end &&
-			gpt_get(table,cases[ci].inactive_index,&entry) < 0 &&
-			errno == ENOENT,"MF5","reopen restored inactive-slot map");
-		if (table)
-			gpt_free(table),table = NULL;
-		failed |= failed_case;
-next_case:
-		free_copy_buffers(new_h,new_e);
-		aux_gpt_shrink_snapshot_free(&decoded);
-		aux_gpt_shrink_free(plan);
-		if (fd >= 0)
-			close(fd);
-		unlink_fixture(&fixture);
-		__real_free(encoded);
-	}
-	return failed;
-}
-
-static int mf5_group(void)
-{
-	int failed = 0;
-
-	for (unsigned pass = 0; pass < 1; pass++) {
-		shrink_fixture fixture;
-		struct aux_gpt_shrink_plan *plan = NULL;
-		struct aux_gpt_shrink_journal journal = {0},decoded = {0};
-		struct aux_gpt_shrink_journal expected = {0};
-		uint8_t *encoded = NULL,*saved[4] = {0};
-		uint8_t staging[4096] = {0};
-		size_t encoded_size = 0,record_size = 0,staged_size = 0;
-		int fd = -1;
-
-		if (make_shrink_fixture(&fixture,"mf5",4096U) < 0) {
-			failed |= check(0,"MF5","create 4 KiB fixture");
-			break;
-		}
-		fd = open(fixture.path,O_RDWR);
-		if (fd < 0) {
-			failed |= check(0,"MF5","open fixture");
-			unlink_fixture(&fixture);
-			break;
-		}
-		failed |= check(!aux_gpt_shrink_build(fd,fixture.fs_end,
-			fixture.new_end,&plan),"MF5","build plan");
-		if (!plan) {
-			failed |= check(0,"MF5","plan returned");
-			goto cleanup;
-		}
-		failed |= check(!aux_gpt_shrink_journal(plan,&journal),"MF5","copy journal");
-		expected = journal;
-		saved[0] = __real_malloc(journal.header_bytes);
-		saved[1] = __real_malloc(journal.entries_bytes);
-		saved[2] = __real_malloc(journal.header_bytes);
-		saved[3] = __real_malloc(journal.entries_bytes);
-		if (!saved[0] || !saved[1] || !saved[2] || !saved[3]) {
-			failed |= check(0,"MF5","allocate saved buffers");
-			goto cleanup;
-		}
-		memcpy(saved[0],journal.primary_header,journal.header_bytes);
-		memcpy(saved[1],journal.primary_entries,journal.entries_bytes);
-		memcpy(saved[2],journal.backup_header,journal.header_bytes);
-		memcpy(saved[3],journal.backup_entries,journal.entries_bytes);
-		failed |= check(!aux_gpt_shrink_snapshot_encode(&journal,&encoded,
-			&encoded_size),"MF5","encode snapshot");
-		if (!encoded) {
-			failed |= check(0,"MF5","encoded snapshot");
-			goto cleanup;
-		}
-		failed |= check(!aux_gpt_shrink_snapshot_size(encoded,4096U,&record_size) &&
-			record_size == encoded_size,"MF5","prefix carries record length");
-		memcpy(staging,encoded,encoded_size < sizeof(staging) ?
-			encoded_size : sizeof(staging));
-		failed |= check(!aux_gpt_shrink_snapshot_size(staging,sizeof(staging),
-			&staged_size) && staged_size == encoded_size,"MF5",
-			"staging prefix carries record length");
-		failed |= check(aux_gpt_shrink_snapshot_size(staging,sizeof(staging) + 1U,
-			&staged_size) < 0,"MF5","staging rejects oversized page");
-		staging[8] ^= 1U;
-		failed |= check(aux_gpt_shrink_snapshot_size(staging,sizeof(staging),
-			&staged_size) < 0,"MF5","staging rejects modified version");
-		aux_gpt_shrink_snapshot_free(&decoded);
-		aux_gpt_shrink_free(plan),plan = NULL;
-		failed |= check(!aux_gpt_shrink_snapshot_decode(encoded,encoded_size,&decoded),
-			"MF5","decode snapshot after plan restart");
-		expected.primary_header = saved[0];
-		expected.primary_entries = saved[1];
-		expected.backup_header = saved[2];
-		expected.backup_entries = saved[3];
-		failed |= check(journal_scalars_equal(&expected,&decoded) &&
-			journal_buffers_equal(&expected,&decoded),
-			"MF5","round-trip all fields including fs_end_lba");
-		failed |= check(decoded.fs_end_lba == fixture.fs_end,
-			"MF5","decode preserves inclusive filesystem end");
-cleanup:
-		aux_gpt_shrink_snapshot_free(&decoded);
-		aux_gpt_shrink_free(plan);
-		if (fd >= 0)
-			close(fd);
-		__real_free(encoded);
-		for (unsigned i = 0; i < 4; i++)
-			__real_free(saved[i]);
-		unlink_fixture(&fixture);
-		break;
-	}
-	{
-		static const unsigned sectors[] = {4096U,512U};
-
-		for (size_t i = 0; i < sizeof(sectors) / sizeof(*sectors); i++) {
-			unsigned sector = sectors[i];
-			test_part parts[2];
-			uint8_t zero_guid[16] = {0},userdata_guid[16] = {0x55};
-			char path[512];
-			int fd,rc;
-
-			memset(parts,0,sizeof(parts));
-			parts[0] = (test_part){.index = 3,.first = sector == 4096U ? 256U : 2048U,
-				.last = sector == 4096U ? 10000U : 70000U,.name = "userdata"};
-			parts[0].type[0] = 0x21;
-			memcpy(parts[0].guid,userdata_guid,16);
-			fd = make_temp_path("mf5-zero-guid",path,sizeof(path));
-			if (fd < 0) {
-				failed |= check(0,"MF5","create zero-guid fixture");
-				continue;
-			}
-			close(fd);
-			if (write_raw_gpt(path,sector,
-				sector == 4096U ? 16384U : 131072U,zero_guid,
-				parts,1,128,128,1) < 0) {
-				failed |= check(0,"MF5","write zero-guid fixture");
-				unlink(path);
-				continue;
-			}
-			fd = open(path,O_RDWR);
-			if (fd < 0) {
-				failed |= check(0,"MF5","open zero-guid fixture");
-				unlink(path);
-				continue;
-			}
-			{
-				struct aux_gpt_shrink_plan *plan = NULL;
-				uint64_t fs_end = sector == 4096U ? 9000U : 60000U;
-				uint64_t new_end = sector == 4096U ? 9983U : 69631U;
-
-				errno = 0;
-				rc = aux_gpt_shrink_build(fd,fs_end,new_end,&plan);
-				failed |= check(rc < 0 && plan == NULL,"MF5",
-					"reject zero disk GUID before publishing plan");
-				if (plan)
-					aux_gpt_shrink_free(plan);
-			}
-			close(fd);
-			unlink(path);
-		}
-	}
-	{
-		test_part parts[2];
-		uint8_t disk_guid[16] = {1},userdata_guid[16] = {2};
-		char path[512];
-		int fd,rc;
-
-		memset(parts,0,sizeof(parts));
-		parts[0] = (test_part){.index = 2,.first = 256U,.last = 1000U,.name = "protected"};
-		parts[0].type[0] = 0x20;
-		parts[0].guid[0] = 0x60;
-		parts[1] = (test_part){.index = 3,.first = 2000U,.last = 10000U,
-			.name = "userdata"};
-		parts[1].type[0] = 0x21;
-		memcpy(parts[1].guid,userdata_guid,16);
-		fd = make_temp_path("mf5-many-entries",path,sizeof(path));
-		if (fd < 0) {
-			failed |= check(0,"MF5","create many-entry fixture");
-		} else {
-			close(fd);
-			if (write_raw_gpt(path,4096U,16384U,disk_guid,parts,2,
-				4097U,128U,1) < 0) {
-				failed |= check(0,"MF5","write many-entry fixture");
-			} else if ((fd = open(path,O_RDWR)) < 0) {
-				failed |= check(0,"MF5","open many-entry fixture");
-			} else {
-				struct aux_gpt_shrink_plan *plan = NULL;
-
-				errno = 0;
-				rc = aux_gpt_shrink_build(fd,9000U,9983U,&plan);
-				failed |= check(rc < 0 && plan == NULL,"MF5",
-					"reject more than 4096 GPT entries before plan");
-				if (plan)
-					aux_gpt_shrink_free(plan);
 				close(fd);
 			}
-			unlink(path);
 		}
+		for (size_t ci = 0; ci < sizeof(cases) / sizeof(*cases); ci++) {
+			struct aux_gpt_shrink_current current;
+			struct aux_gpt_shrink_recovery recovery;
+			int rc,err,expected_final;
+
+			if (set_disk_state(&fixture,&snap,old_h,old_e,new_h,new_e,
+				cases[ci].state0,cases[ci].state1) < 0) {
+				failed |= check(0,"MF2","set recovery matrix state");
+				continue;
+			}
+			reset_faults();
+			if (read_current_from_disk(&fixture,&snap,&current) < 0) {
+				failed |= check(0,"MF2","read recovery matrix state");
+				continue;
+			}
+			memset(&recovery,0,sizeof(recovery));
+			errno = 0;
+			rc = aux_gpt_shrink_recover(&snap,&current,&recovery);
+			err = errno;
+			if (cases[ci].reject) {
+				failed |= check_err(rc < 0 && !recovery.write[0].valid &&
+					!recovery.write[1].valid,err,"MF2",
+					"recovery rejects reverse or double-invalid split");
+				aux_gpt_shrink_recovery_free(&recovery);
+				free_current_buffers(&current);
+				continue;
+			}
+			failed |= check(rc == 0 && (int)recovery.state == cases[ci].state,
+				"MF2","recovery state matrix");
+			if (cases[ci].write_copy >= 0) {
+				unsigned copy = (unsigned)cases[ci].write_copy;
+				const uint8_t *target_h = cases[ci].old_target ?
+					old_h[copy] : new_h[copy];
+				const uint8_t *target_e = cases[ci].old_target ?
+					old_e[copy] : new_e[copy];
+
+				failed |= check(recovery.write[copy].valid &&
+					!recovery.write[copy ^ 1U].valid &&
+					recovery.write[copy].header_offset == copy_header_offset(&snap,copy) &&
+					recovery.write[copy].entries_offset == copy_entries_offset(&snap,copy) &&
+					recovery.write[copy].header_bytes == snap.header_bytes &&
+					recovery.write[copy].entries_bytes == snap.entries_bytes &&
+					!memcmp(recovery.write[copy].header,target_h,snap.header_bytes) &&
+					!memcmp(recovery.write[copy].entries,target_e,snap.entries_bytes) &&
+					recovery.owned[copy] == (cases[ci].old_target ? false : true),
+					"MF2","recovery write binds live offsets and target bytes");
+				if (apply_recovery_write(&fixture,&recovery) < 0)
+					failed |= check(0,"MF2","apply recovery write");
+			} else {
+				failed |= check(!recovery.write[0].valid &&
+					!recovery.write[1].valid && !recovery.owned[0] &&
+					!recovery.owned[1],"MF2","terminal recovery has no writes");
+			}
+			aux_gpt_shrink_recovery_free(&recovery);
+			free_current_buffers(&current);
+			if (cases[ci].state == AUX_GPT_SHRINK_RECOVERY_OLD ||
+				cases[ci].state == AUX_GPT_SHRINK_RECOVERY_NEW)
+				expected_final = cases[ci].state;
+			else if (cases[ci].state == AUX_GPT_SHRINK_RECOVERY_ROLLBACK)
+				expected_final = AUX_GPT_SHRINK_RECOVERY_OLD;
+			else
+				expected_final = AUX_GPT_SHRINK_RECOVERY_NEW;
+			failed += converge_after_recovery(&fixture,&snap,"MF2",
+				"recovery matrix convergence",expected_final);
+		}
+cleanup:
+		free_copy_buffers(new_h,new_e);
+		aux_gpt_shrink_snapshot_free(&snap);
+		aux_gpt_shrink_free(plan);
+		unlink_fixture(&fixture);
 	}
-	failed += mf5_inactive_case(4096U);
-	failed += mf5_inactive_case(512U);
 	return failed;
 }
 
@@ -3226,6 +3420,10 @@ int main(int argc,char **argv)
 	}
 	if (!filter || !strcmp(filter,"mf5")) {
 		failed += mf5_group();
+		matched = 1;
+	}
+	if (!filter || !strcmp(filter,"mf6")) {
+		failed += mf6_group();
 		matched = 1;
 	}
 	if (!filter || !strcmp(filter,"mf7")) {
