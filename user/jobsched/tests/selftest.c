@@ -16,6 +16,7 @@ typedef struct fake_driver{
 	int random_error;
 	unsigned random_mode;
 	unsigned default_random_calls;
+	int observed_errno;
 }fake_driver;
 
 static unsigned checks,failures;
@@ -33,6 +34,16 @@ ssize_t jobsched_test_getrandom(void*buffer,size_t length,unsigned flags){
 	if(driver->random_mode==2){
 		errno=EIO;
 		return -1;
+	}
+	if(driver->random_mode==3)return 1;
+	if(driver->random_mode==4&&driver->default_random_calls==1){
+		errno=EINTR;
+		return -1;
+	}
+	if(driver->random_mode==5&&driver->default_random_calls==1){
+		driver->observed_errno=errno;
+		errno=EINTR;
+		return (ssize_t)(length/2);
 	}
 	for(size_t i=0;i<length;i++)bytes[i]=(uint8_t)(0x40+i);
 	if(driver->random_mode==1&&driver->default_random_calls==1)
@@ -273,6 +284,27 @@ static void test_ticket_lifecycle(void){
 		check(jobsched_table_schedule(&table,200,0,first)==EIO&&
 			driver.default_random_calls==1,
 			"a getrandom error is returned without retaining a ticket");
+		driver.random_mode=4;
+		driver.default_random_calls=0;
+		check(jobsched_table_schedule(&table,200,0,first)==0&&
+			driver.default_random_calls==2,
+			"EINTR is retried before accepting random bytes");
+		check(jobsched_table_cancel(&table,200,first,JOBSCHED_TICKET_HEX)==0,
+			"the EINTR-retried token can be cleaned up");
+		driver.random_mode=5;
+		driver.default_random_calls=0;
+		driver.observed_errno=-1;
+		errno=EAGAIN;
+		check(jobsched_table_schedule(&table,200,0,first)==0&&
+			driver.default_random_calls==2&&driver.observed_errno==0,
+			"short-read retry starts with a clear errno");
+		check(jobsched_table_cancel(&table,200,first,JOBSCHED_TICKET_HEX)==0,
+			"the cleared-errno token can be cleaned up");
+		driver.random_mode=3;
+		driver.default_random_calls=0;
+		check(jobsched_table_schedule(&table,200,0,first)==EIO&&
+			driver.default_random_calls==8,
+			"continuous short reads stop at the retry limit");
 		default_random_driver=NULL;
 	}
 	jobsched_table_counts(&table,&tickets,&waiters);

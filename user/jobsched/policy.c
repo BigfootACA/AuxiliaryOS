@@ -10,6 +10,8 @@
 
 static const char hex_digits[]="0123456789abcdef";
 
+#define JOBSCHED_RANDOM_RETRIES 8U
+
 #ifdef JOBSCHED_SELFTEST
 extern ssize_t jobsched_test_getrandom(void*buffer,size_t length,
 	unsigned flags);
@@ -39,14 +41,22 @@ static uint64_t default_clock(void*context,int*error){
 static int default_random(void*context,void*buffer,size_t length){
 	unsigned char*bytes=buffer;
 	size_t offset=0;
+	unsigned attempts=0;
 	(void)context;
-	while(offset<length){
+	while(offset<length&&attempts<JOBSCHED_RANDOM_RETRIES){
+		int error;
+		errno=0;
 		ssize_t result=jobsched_getrandom(bytes+offset,length-offset,0);
-		if(result<0)return errno?errno:EIO;
+		attempts++;
+		if(result<0){
+			error=errno;
+			if(error==EINTR)continue;
+			return error?error:EIO;
+		}
 		if(!result||(size_t)result>length-offset)return EIO;
 		offset+=(size_t)result;
 	}
-	return 0;
+	return offset==length?0:EIO;
 }
 
 static uint64_t table_now(const jobsched_table*table,int*error){
