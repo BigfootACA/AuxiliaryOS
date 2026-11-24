@@ -4,6 +4,8 @@
 #include<fcntl.h>
 #include<poll.h>
 #include<sys/socket.h>
+#include<sys/wait.h>
+#include<time.h>
 #include<unistd.h>
 
 static int response_case(const char*raw,const http_request*request,bool strict,
@@ -171,12 +173,58 @@ static int address_policy_case(void){
 	return pass?0:1;
 }
 
+static int slow_resolver(const char*host,const char*service,int family,
+	http_address*addresses,size_t*count,void*userdata){
+	(void)host,(void)service,(void)family,(void)addresses,(void)count,(void)userdata;
+	sleep(1);
+	errno=EHOSTUNREACH;
+	return -1;
+}
+
+static int resolver_deadline_case(void){
+	http_url url={0};
+	http_options options={.connect_timeout=1000,.read_timeout=1000,
+		.deadline_ms=http_now_ms()+25,.resolver=slow_resolver};
+	http_connection connection={0};
+	http_tls tls={0};
+	bool pass=http_url_parse("https://slow-resolver.test/",&url)==0&&
+		http_connection_open(&connection,&url,&options,&tls)<0&&errno==ETIMEDOUT;
+	http_connection_close(&connection),http_tls_free(&tls),http_url_free(&url);
+	test_check(&(struct test_result){0},pass,
+		"terminate a resolver worker at the absolute attempt deadline");
+	return pass?0:1;
+}
+
+static int redirect_limit_case(void){
+	http_url base={0},redirect={0};
+	char location[HTTP_URL_LIMIT+2];
+	memset(location,'a',sizeof(location)-1),location[sizeof(location)-1]=0;
+	bool pass=http_url_parse("https://example.test/a",&base)==0&&
+		http_redirect_url(&base,location,&redirect)<0&&errno==EPROTO;
+	http_url_free(&base),http_url_free(&redirect);
+	test_check(&(struct test_result){0},pass,
+		"reject an overlong untrusted Location value");
+	return pass?0:1;
+}
+
 int test_http(void){
 	struct test_result summary={0};
 	http_request range={.method="GET",.has_range=true,.range_start=5,
 		.if_range="\"v1\""};
 	static const char valid[]="HTTP/1.1 200 OK\r\nContent-Length: 5\r\n"
 		"ETag: \"v1\"\r\n\r\nhello";
+	static const char weak[]="HTTP/1.1 200 OK\r\nContent-Length: 5\r\n"
+		"ETag: W/\"v1\"\r\n\r\nhello";
+	static const char weak_partial[]="HTTP/1.1 206 Partial Content\r\n"
+		"Content-Length: 5\r\nContent-Range: bytes 5-9/10\r\n"
+		"ETag: W/\"v1\"\r\n\r\nworld";
+	static const char zero_partial[]="HTTP/1.1 206 Partial Content\r\n"
+		"Content-Length: 0\r\nContent-Range: bytes 5-9/10\r\n"
+		"ETag: \"v1\"\r\n\r\n";
+	static const char redirect_300[]="HTTP/1.1 300 Multiple Choices\r\n"
+		"Content-Length: 0\r\nLocation: /other\r\n\r\n";
+	static const char not_modified[]="HTTP/1.1 304 Not Modified\r\n"
+		"Content-Length: 0\r\n\r\n";
 	static const char zero[]="HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
 	static const char partial[]="HTTP/1.1 206 Partial Content\r\n"
 		"Content-Length: 5\r\nContent-Range: bytes 5-9/10\r\n"
@@ -201,9 +249,15 @@ int test_http(void){
 	static const char retry[]="HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\n\r\n";
 	if(response_case(valid,NULL,true,true,"accept a fixed-length 200 response"))summary.failed++;
 	else summary.passed++;
+	if(response_case(weak,NULL,true,true,"accept a weak ETag on a one-shot 200 response"))summary.failed++;
+	else summary.passed++;
 	if(response_case(zero,NULL,true,true,"accept a zero-length response"))summary.failed++;
 	else summary.passed++;
 	if(response_case(partial,&range,true,true,"accept a matching 206 response"))summary.failed++;
+	else summary.passed++;
+	if(response_case(weak_partial,&range,true,false,"reject a weak ETag for a ranged response"))summary.failed++;
+	else summary.passed++;
+	if(response_case(zero_partial,&range,true,false,"reject a zero-length ranged response"))summary.failed++;
 	else summary.passed++;
 	if(response_case(wrong_etag,&range,true,false,"reject a 206 with a changed ETag"))summary.failed++;
 	else summary.passed++;
@@ -221,6 +275,10 @@ int test_http(void){
 	else summary.passed++;
 	if(response_case(retry,&range,true,false,"leave 416 for the caller's one-time retry"))summary.failed++;
 	else summary.passed++;
+	if(response_case(redirect_300,NULL,true,false,"reject a 300 response as a redirect"))summary.failed++;
+	else summary.passed++;
+	if(response_case(not_modified,NULL,true,false,"reject a 304 response as a download"))summary.failed++;
+	else summary.passed++;
 	(void)short_body;
 	if(truncated_case())summary.failed++;else summary.passed++;
 	if(body_case())summary.failed++;else summary.passed++;
@@ -228,6 +286,8 @@ int test_http(void){
 	if(url_case())summary.failed++;else summary.passed++;
 	if(deadline_case())summary.failed++;else summary.passed++;
 	if(address_policy_case())summary.failed++;else summary.passed++;
+	if(resolver_deadline_case())summary.failed++;else summary.passed++;
+	if(redirect_limit_case())summary.failed++;else summary.passed++;
 	printf("http transport test: %s\n",summary.failed?"failed":"passed");
 	return (int)summary.failed;
 }

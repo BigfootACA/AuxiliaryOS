@@ -14,6 +14,9 @@
 
 #define HTTP_BUFFER_SIZE 8192U
 #define HTTP_HEADER_LIMIT (64U*1024U)
+#define HTTP_URL_LIMIT 2048U
+#define HTTP_BODY_LIMIT (128U*1024U*1024U)
+#define HTTP_RESOLVE_MAX 16U
 
 typedef struct http_url{
 	char*host;
@@ -33,6 +36,14 @@ typedef struct http_tls{
 	bool psa_ready;
 }http_tls;
 
+typedef struct http_address{
+	struct sockaddr_storage address;
+	socklen_t length;
+}http_address;
+
+typedef int(*http_resolver_fn)(const char*host,const char*service,int family,
+	http_address*addresses,size_t*count,void*userdata);
+
 typedef struct http_options{
 	const char*ca_file;
 	const char*user_agent;
@@ -46,6 +57,9 @@ typedef struct http_options{
 	void*address_userdata;
 	bool no_check_certificate;
 	bool server_response;
+	uint64_t body_limit;
+	http_resolver_fn resolver;
+	void*resolver_userdata;
 }http_options;
 
 typedef struct http_connection{
@@ -71,11 +85,14 @@ typedef struct http_request{
 	bool has_range;
 	uint64_t range_start;
 	const char*if_range;
+	uint64_t body_limit;
 }http_request;
 
 typedef struct http_response{
 	char*location;
 	char*etag;
+	bool etag_weak;
+	char*last_modified;
 	char*content_encoding;
 	uint64_t content_length;
 	uint64_t content_range_start;
@@ -97,6 +114,8 @@ extern void http_url_free(http_url*url);
 extern int http_url_origin(const http_url*url,char**origin);
 extern int http_redirect_url(const http_url*base,const char*location,http_url*redirect);
 extern bool http_url_same_origin(const http_url*first,const http_url*second);
+extern int http_resolve_default(const char*host,const char*service,int family,
+	http_address*addresses,size_t*count,void*userdata);
 
 extern int http_connection_open(http_connection*connection,const http_url*url,
 	const http_options*options,http_tls*tls);

@@ -10,6 +10,7 @@
 #include<mbedtls/net_sockets.h>
 #include<mbedtls/ssl.h>
 #include<mbedtls/x509_crt.h>
+#include<mbedtls/sha256.h>
 #include<psa/crypto.h>
 #include<psa/crypto_extra.h>
 #include"shared/http.h"
@@ -18,7 +19,8 @@
 #define WGET_HEADER_LIMIT (64U*1024U)
 #define WGET_CA_LIMIT (16U*1024U*1024U)
 #define WGET_TIMEOUT_DEFAULT 30000U
-#define WGET_REDIRECT_DEFAULT 10U
+#define WGET_REDIRECT_DEFAULT 3U
+#define WGET_ATTEMPT_DEFAULT (10ULL*60ULL*1000ULL)
 
 typedef struct wget_options{
 	const char*output;
@@ -1266,59 +1268,210 @@ static int wget_url_key(const wget_url*url,char**key){
 	return result<0?-1:0;
 }
 
-static int wget_read_resume(const char*filename,const wget_url*url,
-	const wget_options*options,uint64_t*offset,char**etag){
-	char*sidecar=NULL,*key=NULL;
-	char buffer[512];
-	struct stat info;
-	ssize_t got;
-	int fd=-1,result=-1;
-	if(offset)*offset=0;
-	if(etag)*etag=NULL;
-	if(!options->continue_download||!filename||!strcmp(filename,"-")||
-		!offset||!etag)return 0;
-	if(stat(filename,&info)<0||info.st_size<=0)return 0;
-	if(wget_sidecar_path(filename,&sidecar)<0||wget_url_key(url,&key)<0)goto done;
-	if((fd=open(sidecar,O_RDONLY|O_CLOEXEC|O_NOFOLLOW))<0)goto done;
-	got=read(fd,buffer,sizeof(buffer)-1);
-	if(got<=0||got==(ssize_t)(sizeof(buffer)-1))goto done;
-	buffer[got]=0;
-	char*separator=strchr(buffer,'\n');
-	if(!separator||separator==buffer||!separator[1])goto done;
-	*separator=0;
-	char*end=strchr(separator+1,'\n');
-	if(end)*end=0;
-	if(strcmp(buffer,key)||separator[1]!='"'||strlen(separator+1)<2||
-		separator[1+strlen(separator+1)-1]!='"')goto done;
-	*etag=strdup(separator+1);
-	if(!*etag)goto done;
-	*offset=(uint64_t)info.st_size;
-	result=0;
-done:
-	if(fd>=0)close(fd);
-	if(result<0){free(*etag);*etag=NULL;}
-	free(sidecar),free(key);
-	return result<0&&errno!=ENOENT?-1:0;
+static int wget_parse_u64(const char*text,uint64_t*value){
+	const char*at=text;
+	uint64_t parsed=0;
+	if(!text||!*text)return -1;
+	for(;*at;at++){
+		unsigned digit;
+		if(*at<'0'||*at>'9')return -1;
+		digit=(unsigned)(*at-'0');
+		if(parsed>(UINT64_MAX-digit)/10U)return -1;
+		parsed=parsed*10U+digit;
+	}
+	*value=parsed;
+	return 0;
 }
 
-static void wget_store_etag(const char*filename,const wget_url*url,
-	const http_response*response){
-	char*sidecar=NULL,*key=NULL;
-	int fd=-1;
-	if(!filename||!strcmp(filename,"-")||wget_sidecar_path(filename,&sidecar)<0)return;
-	if(!response->etag||wget_url_key(url,&key)<0){
-		(void)unlink(sidecar);free(sidecar);free(key);return;
+static int wget_hash_file(const char*path,uint64_t limit,char**hex){
+	mbedtls_sha256_context*context=NULL;
+	unsigned char*digest=NULL,*buffer=NULL;
+	uint64_t left=limit;
+	int fd=-1,result=-1;
+	char*text=NULL;
+	bool initialized=false;
+	if(!(context=calloc(1,sizeof(*context)))||!(digest=malloc(32))||
+		!(buffer=malloc(8192))||(fd=open(path,O_RDONLY|O_CLOEXEC|O_NOFOLLOW))<0)
+		goto done;
+	mbedtls_sha256_init(context);
+	initialized=true;
+	if(mbedtls_sha256_starts(context,0)<0)goto done;
+	for(;;){
+		ssize_t got;
+		size_t wanted=left>8192U?8192U:(size_t)left;
+		if(!left)break;
+		got=read(fd,buffer,wanted);
+		if(got<0&&errno==EINTR)continue;
+		if(got<=0||mbedtls_sha256_update(context,buffer,(size_t)got)<0)goto done;
+		left-=(uint64_t)got;
 	}
-	fd=open(sidecar,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC|O_NOFOLLOW,0600);
-	if(fd>=0){
-		char*content=NULL;
-		if(asprintf(&content,"%s\n%s\n",key,response->etag)>=0){
-			if(http_write_all(fd,content,strlen(content))<0||fsync(fd)<0)(void)unlink(sidecar);
-			free(content);
-		}else (void)unlink(sidecar);
-		close(fd);
+	if(mbedtls_sha256_finish(context,digest)<0||asprintf(&text,
+		"%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x"
+		"%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x",
+		digest[0],digest[1],digest[2],digest[3],digest[4],digest[5],digest[6],digest[7],
+		digest[8],digest[9],digest[10],digest[11],digest[12],digest[13],digest[14],digest[15],
+		digest[16],digest[17],digest[18],digest[19],digest[20],digest[21],digest[22],digest[23],
+		digest[24],digest[25],digest[26],digest[27],digest[28],digest[29],digest[30],digest[31])<0)
+		goto done;
+	*hex=text,text=NULL,result=0;
+done:
+	{int saved=errno;if(fd>=0)close(fd);if(initialized)mbedtls_sha256_free(context);
+		free(context);free(digest);free(buffer);free(text);errno=saved;}
+	return result;
+}
+
+static int wget_sync_parent(const char*path){
+	char*directory=strdup(path),*slash;
+	int fd,result;
+	if(!directory)return -1;
+	slash=strrchr(directory,'/');
+	if(!slash)strlcpy(directory,".",strlen(directory)+1);
+	else if(slash==directory)slash[1]=0;
+	else *slash=0;
+	fd=open(directory,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
+	free(directory);
+	if(fd<0)return -1;
+	result=fsync(fd);
+	{int saved=errno;close(fd);errno=saved;}
+	return result;
+}
+
+static int wget_read_resume(const char*filename,const wget_url*url,
+	const wget_options*options,uint64_t*offset,uint64_t*total,char**etag,
+	char**last_modified){
+	char*sidecar=NULL,*key=NULL,*content=NULL,*actual=NULL;
+	char*line[6]={0};
+	struct stat info,side_info;
+	ssize_t got;
+	int fd=-1,result=0;
+	if(offset)*offset=0;
+	if(total)*total=0;
+	if(etag)*etag=NULL;
+	if(last_modified)*last_modified=NULL;
+	if(!options->continue_download||!filename||!strcmp(filename,"-")||
+		!offset||!total||!etag||!last_modified)return 0;
+	if((fd=open(filename,O_RDONLY|O_CLOEXEC|O_NOFOLLOW))<0){
+		if(errno==ENOENT)return 0;
+		return -1;
 	}
-	free(sidecar),free(key);
+	if(fstat(fd,&info)<0||!S_ISREG(info.st_mode)||info.st_nlink!=1||info.st_size<=0){
+		errno=ELOOP;result=-1;goto done;
+	}
+	close(fd);fd=-1;
+	if(wget_sidecar_path(filename,&sidecar)<0||wget_url_key(url,&key)<0)goto done;
+	if((fd=open(sidecar,O_RDONLY|O_CLOEXEC|O_NOFOLLOW))<0){
+		if(errno==ENOENT){result=0;goto done;}
+		result=-1;goto done;
+	}
+	if(fstat(fd,&side_info)<0||!S_ISREG(side_info.st_mode)||side_info.st_nlink!=1||
+		side_info.st_uid!=geteuid()){errno=ELOOP;result=-1;goto done;}
+	content=malloc(4096);
+	if(!content){result=-1;goto done;}
+	got=read(fd,content,4095);
+	if(got<=0||got>=4095){errno=EPROTO;result=-1;goto done;}
+	content[got]=0;
+	for(size_t index=0;index<6;index++){
+		line[index]=index?line[index-1]+strlen(line[index-1])+1:content;
+		if(!line[index][0]){errno=EPROTO;result=-1;goto done;}
+		if(index<5&&!(strchr(line[index],'\n'))){errno=EPROTO;result=-1;goto done;}
+		if(index<5)*strchr(line[index],'\n')=0;
+	}
+	if(strcmp(line[0],key)||line[1][0]!='"'||line[1][strlen(line[1])-1]!='"'||
+		wget_parse_u64(line[2],total)<0||wget_parse_u64(line[3],offset)<0||
+		!line[4][0]||!line[5][0]||*offset!=(uint64_t)info.st_size||!*total||
+		*offset>*total||strlen(line[5])!=64){errno=EPROTO;result=-1;goto done;}
+	if(wget_hash_file(filename,*offset,&actual)<0||strcmp(actual,line[5])){
+		errno=EUCLEAN;result=-1;goto done;
+	}
+	if(strcmp(line[4],"-")&&strlen(line[4])>256){errno=EPROTO;result=-1;goto done;}
+	*etag=strdup(line[1]);
+	*last_modified=!strcmp(line[4],"-")?NULL:strdup(line[4]);
+	if(!*etag||(!strcmp(line[4],"-")?false:!*last_modified)){result=-1;goto done;}
+	if(*offset==*total){
+		free(*etag);*etag=NULL;
+		free(*last_modified);*last_modified=NULL;
+		*offset=0;*total=0;
+	}
+done:
+	{int saved=errno;if(fd>=0)close(fd);free(sidecar);free(key);free(content);free(actual);
+		if(result<0){free(*etag);*etag=NULL;free(*last_modified);*last_modified=NULL;
+			*offset=0;*total=0;}errno=saved;}
+	return result;
+}
+
+static int wget_store_resume(const char*filename,const wget_url*url,
+	const http_response*response,uint64_t total,const char*digest){
+	char*sidecar=NULL,*key=NULL,*temporary=NULL,*content=NULL;
+	int fd=-1,result=-1;
+	if(!filename||!strcmp(filename,"-")||!response||!response->etag||
+		response->etag_weak||!digest||wget_sidecar_path(filename,&sidecar)<0||
+		wget_url_key(url,&key)<0)goto done;
+	if(asprintf(&temporary,"%s.tmp.%ld",sidecar,(long)getpid())<0)goto done;
+	fd=open(temporary,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC|O_NOFOLLOW,0600);
+	if(fd<0)goto done;
+	if(asprintf(&content,"%s\n%s\n%llu\n%llu\n%s\n%s\n",key,response->etag,
+		(unsigned long long)total,(unsigned long long)total,
+		response->last_modified?:"-",digest)<0||
+		http_write_all(fd,content,strlen(content))<0||fchmod(fd,0600)<0||fsync(fd)<0||
+		close(fd)<0){fd=-1;goto done;}
+	fd=-1;
+	if(rename(temporary,sidecar)<0||wget_sync_parent(sidecar)<0)goto done;
+	result=0;
+done:
+	{int saved=errno;if(fd>=0)close(fd);if(result<0&&temporary)unlink(temporary);
+		free(sidecar);free(key);free(temporary);free(content);errno=saved;}
+	return result;
+}
+
+static int wget_remove_sidecar(const char*filename){
+	char*sidecar=NULL;
+	if(wget_sidecar_path(filename,&sidecar)<0)return -1;
+	if(unlink(sidecar)<0&&errno!=ENOENT){int saved=errno;free(sidecar);errno=saved;return -1;}
+	free(sidecar);
+	return 0;
+}
+
+static int wget_copy_file(int source,int destination,uint64_t length){
+	unsigned char*buffer=malloc(8192);
+	int result=0;
+	if(!buffer)return -1;
+	while(length){
+		size_t wanted=length>8192U?8192U:(size_t)length;
+		ssize_t got=read(source,buffer,wanted);
+		if(got<0&&errno==EINTR)continue;
+		if(got<=0||http_write_all(destination,buffer,(size_t)got)<0){result=-1;break;}
+		length-=(uint64_t)got;
+	}
+	free(buffer);
+	return result;
+}
+
+static int wget_open_output(const char*filename,uint64_t offset,bool append,
+	int*output,char**temporary){
+	struct stat info;
+	char*path=NULL;
+	int source=-1,fd=-1;
+	if(!filename||!output||!temporary){errno=EINVAL;return -1;}
+	*output=-1,*temporary=NULL;
+	if(!strcmp(filename,"-")){*output=STDOUT_FILENO;return 0;}
+	if(lstat(filename,&info)==0){
+		if(!S_ISREG(info.st_mode)||info.st_nlink!=1){errno=ELOOP;return -1;}
+	}else if(errno!=ENOENT)return -1;
+	if(asprintf(&path,"%s.part.%ld.XXXXXX",filename,(long)getpid())<0)return -1;
+	if((fd=mkstemp(path))<0){free(path);return -1;}
+	if(fchmod(fd,0600)<0){int saved=errno;close(fd);unlink(path);free(path);errno=saved;return -1;}
+	if(append&&offset){
+		struct stat source_info;
+		if((source=open(filename,O_RDONLY|O_CLOEXEC|O_NOFOLLOW))<0||
+			fstat(source,&source_info)<0||!S_ISREG(source_info.st_mode)||
+			source_info.st_nlink!=1||(uint64_t)source_info.st_size!=offset||
+			wget_copy_file(source,fd,offset)<0){
+			int saved=errno;if(source>=0)close(source);close(fd);unlink(path);free(path);errno=saved;return -1;
+		}
+		close(source);
+	}
+	*output=fd,*temporary=path;
+	return 0;
 }
 
 static int wget_fetch(
@@ -1327,14 +1480,15 @@ static int wget_fetch(
 	wget_url url;
 	unsigned followed=0;
 	bool send_post=options->post_body!=NULL,retried_range=false,force_from_zero=false;
+	uint64_t attempt_deadline=http_now_ms()+WGET_ATTEMPT_DEFAULT;
 	if(!strncasecmp(text,"ftp://",6))return wget_fetch_ftp(text,options);
 	if(wget_url_parse(text,&url)<0){net_error("invalid URL '%s'",text);return 1;}
 	for(;;){
 		wget_connection connection={0};
 		wget_reader*reader=NULL;
 		wget_response response={0};
-		char*filename=NULL,*etag=NULL;
-		uint64_t resume_offset=0;
+		char*filename=NULL,*etag=NULL,*last_modified=NULL,*temporary=NULL,*digest=NULL;
+		uint64_t resume_offset=0,resume_total=0;
 		int output=-1,result=1;
 		bool close_output=false;
 		http_options transport={
@@ -1343,16 +1497,21 @@ static int wget_fetch(
 			.connect_timeout=options->connect_timeout,.read_timeout=options->read_timeout,
 			.family=options->family,.no_check_certificate=options->no_check_certificate,
 			.server_response=options->server_response,
+			.deadline_ms=attempt_deadline,.body_limit=HTTP_BODY_LIMIT,
 		};
 		http_request request={
 			.method=options->spider?"HEAD":send_post?"POST":"GET",
-			.body=options->post_body,.body_length=options->post_length,
+			.body=send_post?options->post_body:NULL,
+			.body_length=send_post?options->post_length:0,
+			.body_limit=HTTP_BODY_LIMIT,
 		};
+		if(http_now_ms()>=attempt_deadline){errno=ETIMEDOUT;goto iteration_done;}
 		if(!options->spider){
 			if(!(filename=wget_output_name(&url,options))){
 				net_error("out of memory");goto iteration_done;
 			}
-			if(wget_read_resume(filename,&url,options,&resume_offset,&etag)<0){
+			if(!send_post&&wget_read_resume(filename,&url,options,&resume_offset,
+				&resume_total,&etag,&last_modified)<0){
 				net_perror("resume metadata");goto iteration_done;
 			}
 			if(force_from_zero){resume_offset=0;free(etag);etag=NULL;}
@@ -1377,6 +1536,14 @@ static int wget_fetch(
 			if(wget_redirect_url(&url,response.location,&redirect)<0){
 				net_error("invalid redirect URL '%s'",response.location);goto close;
 			}
+			if(!http_url_same_origin(&url,&redirect)){
+				errno=EACCES;net_perror("cross-origin redirect");
+				http_url_free(&redirect);goto close;
+			}
+			if(send_post&&(redirect_status==307||redirect_status==308)){
+				errno=EPROTO;net_perror("POST redirect");
+				http_url_free(&redirect);goto close;
+			}
 			if(!options->quiet)printf("Redirecting to %s\n",response.location);
 			http_connection_close(&connection);
 			free(reader),http_response_free(&response),free(filename),free(etag);
@@ -1395,33 +1562,49 @@ static int wget_fetch(
 		}
 		if(response.status==206){
 			if(!request.has_range||http_response_validate(&response,&request,true)<0||
-				!etag||!response.etag||strcmp(etag,response.etag)){
+					!etag||!response.etag||response.etag_weak||strcmp(etag,response.etag)||
+					resume_total!=response.content_range_total||
+					((last_modified||response.last_modified)&&
+						(!last_modified||!response.last_modified||
+						strcmp(last_modified,response.last_modified)))){
 				errno=EPROTO;net_perror("HTTP Content-Range");goto close;
 			}
-		}else if(http_response_validate(&response,&request,false)<0){
+		}else if(http_response_validate(&response,&request,true)<0){
 			net_perror("HTTP response framing");goto close;
 		}
-		if(!options->spider)wget_store_etag(filename,&url,&response);
 		if(options->spider){
 			if(!options->quiet)puts("Remote file exists.");
 			result=0;goto close;
 		}
-		if(filename&&!strcmp(filename,"-"))output=STDOUT_FILENO;
-		else{
-			int flags=O_WRONLY|O_CREAT|((resume_offset&&response.status==206)?O_APPEND:O_TRUNC);
-			output=open(filename,flags,0666);
-			if(output<0)net_perror(filename);else close_output=true;
-			if(output<0)goto close;
-		}
+		if(wget_open_output(filename,resume_offset,response.status==206,
+			&output,&temporary)<0){net_perror(filename);goto close;}
+		close_output=output!=STDOUT_FILENO;
 		if(response.status==204)result=0;
 		else if(response.chunked)result=http_copy_chunked(reader,output,&transport);
 		else if(response.have_content_length)result=http_copy_exact(reader,output,response.content_length);
 		else result=http_copy_to_eof(reader,output);
-		if(result<0){net_perror("download");result=1;}else result=0;
+		if(result<0){net_perror("download");result=1;}
+		else if(close_output&&fsync(output)<0){net_perror("output sync");result=1;}
 		if(close_output&&close(output)<0){net_perror("output");result=1;}
 		close_output=false;
+		if(!result&&temporary){
+			if(rename(temporary,filename)<0||wget_sync_parent(filename)<0){
+				net_perror("publish");result=1;
+			}else if(response.etag&&!response.etag_weak){
+				if(wget_hash_file(filename,response.status==206?
+					response.content_range_total:response.content_length,&digest)<0||
+					wget_store_resume(filename,&url,&response,response.status==206?
+					response.content_range_total:response.content_length,digest)<0){
+					net_perror("resume metadata");result=1;
+				}
+			}else if(wget_remove_sidecar(filename)<0){
+				net_perror("resume metadata");result=1;
+			}
+		}
 close:
 		if(close_output)close(output);
+		if(temporary){if(result&&temporary)unlink(temporary);free(temporary);}
+		free(digest),free(last_modified);
 		free(reader),http_response_free(&response),free(etag);
 		http_connection_close(&connection);
 iteration_done:
@@ -1430,7 +1613,8 @@ iteration_done:
 		return result;
 retry_without_range:
 		if(close_output)close(output);
-		free(reader),http_response_free(&response),free(etag),free(filename);
+		free(reader),http_response_free(&response),free(etag),free(last_modified),
+			free(filename),free(temporary),free(digest);
 		http_connection_close(&connection);
 		continue;
 	}
@@ -1472,7 +1656,7 @@ int wget_main(int argc,char**argv){
 		.redirects=WGET_REDIRECT_DEFAULT,
 		.family=AF_UNSPEC,
 	};
-	wget_tls tls={0};
+	wget_tls*tls=calloc(1,sizeof(*tls));
 	int option,result=0;
 	net_reset_getopt();
 	while((option=getopt_long(argc,argv,"46cO:P:qST:U:Vh",long_options,NULL))!=-1){
@@ -1525,13 +1709,16 @@ int wget_main(int argc,char**argv){
 		case OPT_SPIDER:options.spider=true;break;
 		case OPT_CA_CERTIFICATE:options.ca_file=optarg;break;
 		case OPT_NO_CHECK_CERTIFICATE:options.no_check_certificate=true;break;
-		case 'V':puts("wget (AuxiliaryOS nettools) 1.0");wget_options_free(&options);return 0;
-		case 'h':wget_help();wget_options_free(&options);return 0;
+		case 'V':puts("wget (AuxiliaryOS nettools) 1.0");wget_options_free(&options);
+			wget_tls_free(tls);free(tls);return 0;
+		case 'h':wget_help();wget_options_free(&options);
+			wget_tls_free(tls);free(tls);return 0;
 		default:
 			net_error("try '%s --help' for more information",argv[0]);
-			wget_options_free(&options);return 2;
+		wget_options_free(&options);wget_tls_free(tls);free(tls);return 2;
 		}
 	}
+	if(!tls){net_error("out of memory");return 1;}
 	if(optind>=argc){net_error("missing URL");result=2;goto done;}
 	if(options.output&&argc-optind>1){
 		net_error("--output-document cannot be combined with multiple URLs");
@@ -1544,13 +1731,14 @@ int wget_main(int argc,char**argv){
 		net_perror(options.directory_prefix);result=1;goto done;
 	}
 	for(int index=optind;index<argc;index++)
-		if(wget_fetch(argv[index],&options,&tls)!=0)result=1;
+		if(wget_fetch(argv[index],&options,tls)!=0)result=1;
 	goto done;
 bad_value:
 	net_error("invalid value for option near '%s'",optarg?:"");
 	result=2;
 done:
-	wget_tls_free(&tls);
+	wget_tls_free(tls);
+	free(tls);
 	wget_options_free(&options);
 	return result;
 }

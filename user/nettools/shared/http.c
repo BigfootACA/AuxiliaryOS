@@ -5,9 +5,11 @@
 #include<limits.h>
 #include<netdb.h>
 #include<poll.h>
+#include<signal.h>
 #include<stdarg.h>
 #include<time.h>
 #include<sys/socket.h>
+#include<sys/wait.h>
 #include<psa/crypto.h>
 #include<psa/crypto_extra.h>
 #include<mbedtls/error.h>
@@ -53,7 +55,9 @@ int http_url_parse(const char*text,http_url*url){
 	bool tls;
 	uint16_t port;
 	char*path=NULL;
-	if(!text||!url||!http_uri_safe(text)){errno=EINVAL;return -1;}
+	if(!text||!url||strlen(text)>HTTP_URL_LIMIT||!http_uri_safe(text)){
+		errno=EINVAL;return -1;
+	}
 	memzero(url,sizeof(*url));
 	scheme_end=strstr(text,"://");
 	if(!scheme_end){
@@ -129,7 +133,8 @@ int http_redirect_url(const http_url*base,const char*location,http_url*redirect)
 	char*absolute=NULL,*origin=NULL,*path=NULL;
 	const char*query,*scheme,*delimiter;
 	int result=-1;
-	if(!base||!redirect||!location||!http_text_safe(location)){errno=EPROTO;return -1;}
+	if(!base||!redirect||!location||strlen(location)>HTTP_URL_LIMIT||
+		!http_text_safe(location)){errno=EPROTO;return -1;}
 	while(*location==' '||*location=='\t')location++;
 	if(http_url_origin(base,&origin)<0)return -1;
 	if(location[0]=='/'&&location[1]=='/'){
@@ -195,28 +200,106 @@ static int http_socket_error(int fd){
 	return error;
 }
 
-static int http_connect_socket(const http_url*url,const http_options*options){
+int http_resolve_default(const char*host,const char*service,int family,
+	http_address*addresses,size_t*count,void*userdata){
 	struct addrinfo hints={
-		.ai_family=options->family,.ai_socktype=SOCK_STREAM,
+		.ai_family=family,.ai_socktype=SOCK_STREAM,
 		.ai_protocol=IPPROTO_TCP,.ai_flags=AI_NUMERICSERV,
-	},*addresses=NULL;
+	},*resolved=NULL;
+	size_t used=0;
+	(void)userdata;
+	if(!host||!service||!addresses||!count){errno=EINVAL;return -1;}
+	if(getaddrinfo(host,service,&hints,&resolved)){errno=EHOSTUNREACH;return -1;}
+	for(struct addrinfo*at=resolved;at&&used<*count;at=at->ai_next){
+		if((at->ai_family!=AF_INET&&at->ai_family!=AF_INET6)||
+			at->ai_addrlen>sizeof(addresses[used].address))continue;
+		memcpy(&addresses[used].address,at->ai_addr,at->ai_addrlen);
+		addresses[used].length=at->ai_addrlen;
+		used++;
+	}
+	freeaddrinfo(resolved);
+	*count=used;
+	return used?0:-1;
+}
+
+static int http_pipe_read(int fd,void*buffer,size_t length,uint64_t deadline){
+	unsigned char*at=buffer;
+	while(length){
+		ssize_t got=read(fd,at,length);
+		if(got>0){at+=(size_t)got;length-=(size_t)got;continue;}
+		if(got==0){errno=ECONNRESET;return -1;}
+		if(errno==EINTR)continue;
+		if(errno!=EAGAIN&&errno!=EWOULDBLOCK)return -1;
+		if(http_wait(fd,POLLIN,UINT32_MAX,deadline)<0)return -1;
+	}
+	return 0;
+}
+
+static int http_resolve(const http_url*url,const http_options*options,
+	http_address*addresses,size_t*count){
+	int channel[2],status;
+	pid_t child;
+	uint32_t found=0;
 	char service[8];
-	int lookup,last_error=EHOSTUNREACH;
-	snprintf(service,sizeof(service),"%u",(unsigned)url->port);
-	lookup=getaddrinfo(url->host,service,&hints,&addresses);
-	if(lookup){errno=EHOSTUNREACH;return -1;}
-	for(struct addrinfo*at=addresses;at;at=at->ai_next){
+	if(!url||!options||!addresses||!count){errno=EINVAL;return -1;}
+	if(pipe2(channel,O_CLOEXEC|O_NONBLOCK)<0)return -1;
+	child=fork();
+	if(child<0){int saved=errno;close(channel[0]);close(channel[1]);errno=saved;return -1;}
+	if(!child){
+		http_address result[HTTP_RESOLVE_MAX];
+		size_t limit=HTTP_RESOLVE_MAX;
+		int error;
+		close(channel[0]);
+		snprintf(service,sizeof(service),"%u",(unsigned)url->port);
+		error=(options->resolver?:http_resolve_default)(url->host,service,
+			options->family,result,&limit,options->resolver_userdata);
+		found=error<0?0:(uint32_t)limit;
+		(void)write(channel[1],&found,sizeof(found));
+		if(found)(void)write(channel[1],result,found*sizeof(*result));
+		close(channel[1]);
+		_exit(0);
+	}
+	close(channel[1]);
+	if(http_pipe_read(channel[0],&found,sizeof(found),options->deadline_ms)<0){
+		int saved=errno;
+		kill(child,SIGKILL);while(waitpid(child,NULL,0)<0&&errno==EINTR){}
+		close(channel[0]);errno=saved;return -1;
+	}
+	if(found>HTTP_RESOLVE_MAX){
+		kill(child,SIGKILL);while(waitpid(child,NULL,0)<0&&errno==EINTR){}
+		close(channel[0]);errno=EPROTO;return -1;
+	}
+	if(found&&http_pipe_read(channel[0],addresses,found*sizeof(*addresses),
+		options->deadline_ms)<0){
+		int saved=errno;
+		kill(child,SIGKILL);while(waitpid(child,NULL,0)<0&&errno==EINTR){}
+		close(channel[0]);errno=saved;return -1;
+	}
+	close(channel[0]);
+	while(waitpid(child,&status,0)<0&&errno==EINTR){}
+	if(!found){errno=EHOSTUNREACH;return -1;}
+	*count=found;
+	return 0;
+}
+
+static int http_connect_socket(const http_url*url,const http_options*options){
+	http_address addresses[HTTP_RESOLVE_MAX];
+	size_t address_count=HTTP_RESOLVE_MAX;
+	int last_error=EHOSTUNREACH;
+	if(http_resolve(url,options,addresses,&address_count)<0)return -1;
+	for(size_t index=0;index<address_count;index++){
 		int fd,result,error;
-		if(at->ai_family!=AF_INET&&at->ai_family!=AF_INET6)continue;
+		struct sockaddr*address=(struct sockaddr*)&addresses[index].address;
+		if(address->sa_family!=AF_INET&&address->sa_family!=AF_INET6)continue;
 		if(options->address_allowed&&
-			!options->address_allowed(at->ai_addr,at->ai_addrlen,
+			!options->address_allowed(address,addresses[index].length,
 				options->address_userdata)){
 			last_error=EACCES;continue;
 		}
-		fd=socket(at->ai_family,SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC,
+		fd=socket(address->sa_family,SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC,
 			IPPROTO_TCP);
 		if(fd<0){last_error=errno;continue;}
-		result=connect(fd,at->ai_addr,at->ai_addrlen);
+		result=connect(fd,address,addresses[index].length);
 		if(result<0&&errno!=EINPROGRESS&&errno!=EALREADY&&errno!=EAGAIN){
 			last_error=errno;close(fd);continue;
 		}
@@ -224,10 +307,8 @@ static int http_connect_socket(const http_url*url,const http_options*options){
 			options->deadline_ms)<0){last_error=errno;close(fd);continue;}
 		error=http_socket_error(fd);
 		if(error){last_error=error;close(fd);continue;}
-		freeaddrinfo(addresses);
 		return fd;
 	}
-	freeaddrinfo(addresses);
 	errno=last_error;
 	return -1;
 }
@@ -628,21 +709,26 @@ static int http_transfer_encoding(const char*text,bool*chunked){
 	return 0;
 }
 
-static int http_parse_etag(const char*text,char**etag){
+static int http_parse_etag(const char*text,char**etag,bool*weak){
 	size_t length;
-	if(!text||text[0]!='"')return -1;
+	bool is_weak=false;
+	if(!text)return -1;
+	if(!strncasecmp(text,"W/",2)){is_weak=true;text+=2;}
+	if(text[0]!='"')return -1;
 	length=strlen(text);
 	if(length<2||text[length-1]!='"')return -1;
 	for(size_t index=1;index+1<length;index++)
 		if((unsigned char)text[index]<0x20||text[index]==0x7f||
 			text[index]=='\r'||text[index]=='\n')return -1;
 	if(!(*etag=strdup(text)))return -1;
+	if(weak)*weak=is_weak;
 	return 0;
 }
 
 void http_response_free(http_response*response){
 	if(!response)return;
-	free(response->location),free(response->etag),free(response->content_encoding);
+	free(response->location),free(response->etag),free(response->last_modified),
+		free(response->content_encoding);
 	memzero(response,sizeof(*response));
 }
 
@@ -708,10 +794,16 @@ int http_response_read(http_reader*reader,http_response*response,
 					errno=response->have_content_encoding?EPROTO:errno;return -1;
 				}
 				response->have_content_encoding=true;
-			}else if(!strcasecmp(name,"ETag")){
-				if(response->etag||http_parse_etag(value,&response->etag)<0){
+				}else if(!strcasecmp(name,"ETag")){
+					if(response->etag||http_parse_etag(value,&response->etag,
+						&response->etag_weak)<0){
 					errno=EPROTO;return -1;
 				}
+				}else if(!strcasecmp(name,"Last-Modified")){
+					char*copy;
+					if(response->last_modified||!http_text_safe(value)||
+						!(copy=strdup(value))){errno=EPROTO;return -1;}
+					response->last_modified=copy;
 			}
 		}
 		if(response->status<100||response->status>=200||response->status==101)return 0;
@@ -732,14 +824,16 @@ int http_response_validate(const http_response*response,const http_request*reque
 		return 0;
 	}
 	if(response->status!=200&&response->status!=206){errno=EPROTO;return -1;}
-	if(!response->have_content_length||response->have_transfer_encoding||
+		if(!response->have_content_length||response->have_transfer_encoding||
 		(response->have_content_encoding&&
 		strcasecmp(response->content_encoding,"identity"))){errno=EPROTO;return -1;}
+		if(request&&request->body_limit&&response->have_content_length&&
+			response->content_length>request->body_limit){errno=EFBIG;return -1;}
 	if(response->status==200){
 		if(response->have_content_range){errno=EPROTO;return -1;}
 		return 0;
 	}
-	if(!ranged||!request->if_range||!response->etag||
+	if(!ranged||!request->if_range||!response->etag||response->etag_weak||
 		strcmp(request->if_range,response->etag)||!response->have_content_range||
 		!response->content_range_satisfied||response->content_range_start!=request->range_start||
 		!response->content_range_total_known||
@@ -868,10 +962,15 @@ static int http_chunk_size(const char*line,uint64_t*size){
 int http_copy_chunked(http_reader*reader,int output,const http_options*options){
 	char*line=reader->line;
 	unsigned char ending[2];
+	uint64_t copied=0;
 	for(;;){
 		uint64_t size;
 		if(http_reader_line(reader,line,sizeof(reader->line))<0||
 			http_chunk_size(line,&size)<0){errno=EPROTO;return -1;}
+		if(options&&options->body_limit&&
+			(size>options->body_limit||copied>options->body_limit-size)){
+			errno=EFBIG;return -1;
+		}
 		if(!size){
 			size_t total=0;
 			for(;;){
@@ -890,6 +989,7 @@ int http_copy_chunked(http_reader*reader,int output,const http_options*options){
 			}
 		}
 		if(http_copy_exact(reader,output,size)<0)return -1;
+		copied+=size;
 		if(http_reader_exact(reader,ending,sizeof(ending))<0||
 			ending[0]!='\r'||ending[1]!='\n'){errno=EPROTO;return -1;}
 	}
