@@ -11,7 +11,7 @@ struct track{
 	enum gui_motion_curve curve;
 	uint64_t id,start,duration,offer;
 	int32_t from,to,visible,sample;
-	bool started,terminal;
+	bool started,terminal,interactive;
 };
 struct owner{
 	struct owner*next;
@@ -131,7 +131,8 @@ void gui_motion_set_mode(gui_motion_timeline*t,enum gui_motion_mode mode){
 		struct track tr=t->tracks[i];
 		if(!tr.id||tr.id>cutoff)continue;
 		t->tracks[i].id=0;
-		notify(t,tr,GUI_MOTION_SNAP_TO_END,tr.to,NULL);
+		if(tr.interactive)notify(t,tr,GUI_MOTION_CANCELLED,tr.visible,NULL);
+		else notify(t,tr,GUI_MOTION_SNAP_TO_END,tr.to,NULL);
 	}
 	leave(t);
 }
@@ -147,6 +148,7 @@ int gui_motion_start(gui_motion_timeline*t,const struct gui_motion_action*a){
 	if(!s)return -EINVAL;
 	if(t->closing||t->lost)return -ENODEV;
 	if(!lookup(t,a->key.owner,a->key.life)||!t->ops.live(t->ctx,a->key.owner,a->key.life))return -ESTALE;
+	if(a->interactive&&t->mode!=GUI_MOTION_FULL)return 0;
 	struct track*slot=NULL;
 	for(unsigned i=0;i<TRACKS;i++){
 		struct track*c=&t->tracks[i];
@@ -158,15 +160,16 @@ int gui_motion_start(gui_motion_timeline*t,const struct gui_motion_action*a){
 	struct track old=*slot;
 	uint64_t duration=s->ms*NS_PER_MS;
 	int32_t from=a->from;
-	if(old.id&&old.key.scene==a->key.scene){
-		from=old.visible;
-		uint64_t full=distance(a->from,a->to),remaining=distance(from,a->to);
-		if(full&&remaining){
-			duration=duration*remaining/full;
-			if(duration<80*NS_PER_MS)duration=80*NS_PER_MS;
-			if(duration>200*NS_PER_MS)duration=200*NS_PER_MS;
-			if(duration>s->ms*NS_PER_MS)duration=s->ms*NS_PER_MS;
-		}
+	bool replace=old.id&&old.key.scene==a->key.scene;
+	if(a->interactive&&((replace&&old.interactive&&old.to==a->to)||(!old.id&&a->from==a->to)))return 0;
+	if(replace)from=old.visible;
+	uint64_t full=a->settle_distance?:replace?distance(a->from,a->to):0;
+	uint64_t remaining=distance(from,a->to);
+	if(full&&remaining){
+		duration=duration*(remaining<full?remaining:full)/full;
+		if(duration<80*NS_PER_MS)duration=80*NS_PER_MS;
+		if(duration>200*NS_PER_MS)duration=200*NS_PER_MS;
+		if(duration>s->ms*NS_PER_MS)duration=s->ms*NS_PER_MS;
 	}
 	enum gui_motion_curve curve=s->curve;
 	if(t->mode==GUI_MOTION_OFF)duration=0;
@@ -174,12 +177,13 @@ int gui_motion_start(gui_motion_timeline*t,const struct gui_motion_action*a){
 		duration=s->local_fade&&a->local_opacity?80*NS_PER_MS:0;
 		curve=GUI_MOTION_STANDARD;
 	}
+	if(a->interactive)duration=0;
 	uint64_t id=++t->serial;
 	*slot=(struct track){.key=a->key,.curve=curve,.id=id,.duration=duration,
-		.visible=from,.from=from,.to=a->to};
+		.visible=from,.from=from,.to=a->to,.interactive=a->interactive};
 	t->depth++;
 	if(old.id)notify(t,old,GUI_MOTION_CANCELLED,old.visible,NULL);
-	if(!t->closing&&slot->id==id&&(!duration||from==slot->to)){
+	if(!t->closing&&slot->id==id&&!a->interactive&&(!duration||from==slot->to)){
 		struct track tr=*slot;
 		slot->id=0;
 		notify(t,tr,GUI_MOTION_SNAP_TO_END,tr.to,NULL);
@@ -217,7 +221,15 @@ void gui_motion_forget(gui_motion_timeline*t,uint64_t owner,uint64_t life){
 	leave(t);
 }
 
+uint64_t gui_motion_cookie(const gui_motion_timeline*t){
+	return t?t->cookie:0;
+}
+
 void gui_motion_grant(gui_motion_timeline*t,uint64_t cookie,const struct gui_motion_frame*f){
+	if(f)gui_motion_grant_at(t,cookie,f,f->frame_time_ns);
+}
+
+void gui_motion_grant_at(gui_motion_timeline*t,uint64_t cookie,const struct gui_motion_frame*f,uint64_t received_ns){
 	if(!t||!f||!cookie||cookie!=t->cookie||t->closing||t->lost)return;
 	if(f->output!=t->output||f->generation!=t->generation)return;
 	if(!f->connected||f->error){
@@ -236,12 +248,17 @@ void gui_motion_grant(gui_motion_timeline*t,uint64_t cookie,const struct gui_mot
 	if(f->sequence<=t->sequence||
 	   (t->sequence&&f->frame_time_ns<=t->time)||f->source==GUI_MOTION_NO_SOURCE||
 	   (unsigned)f->source>GUI_MOTION_SOFTWARE||
-	   f->timing_valid!=(f->source!=GUI_MOTION_SOFTWARE))return;
+	   f->timing_valid!=(f->source!=GUI_MOTION_SOFTWARE)||received_ns<f->frame_time_ns||
+	   (f->deadline_ns&&f->deadline_ns<=f->frame_time_ns))return;
+	t->cookie=0;
+	t->depth++;
+	if(f->deadline_ns&&received_ns>=f->deadline_ns){
+		leave(t);
+		return;
+	}
 	t->sequence=f->sequence;
 	t->time=f->frame_time_ns;
-	t->cookie=0;
 	uint64_t cutoff=t->serial;
-	t->depth++;
 	for(unsigned i=0;i<TRACKS&&!t->closing;i++){
 		struct track*tr=&t->tracks[i];
 		if(!tr->id||tr->id>cutoff||tr->offer)continue;

@@ -53,10 +53,14 @@ struct gui_motion_action{
 	enum gui_motion_token token;
 	/* One scalar can drive all properties of this owner/effect group together. */
 	int32_t from,to; /* Full path endpoints, even when reversing. */
+	/* A release can supply the full path length when from is the drag position. */
+	uint32_t settle_distance;
 	bool local_opacity; /* Only a small, inexpensive opacity change. */
+	bool interactive; /* Offer the latest direct input once, on a full-motion grant. */
 };
 enum gui_motion_event{
 	GUI_MOTION_SAMPLE,GUI_MOTION_FINISHED,GUI_MOTION_CANCELLED,GUI_MOTION_SNAP_TO_END,
+	GUI_MOTION_DIRECT,
 };
 struct gui_motion_ops{
 	/* Post/cancel one scheduler callback; delivery is deferred to the UI loop. */
@@ -81,6 +85,11 @@ extern void gui_motion_cancel(gui_motion_timeline*t,struct gui_motion_key key);
 extern void gui_motion_forget(gui_motion_timeline*t,uint64_t owner,uint64_t life);
 /* A matching disconnected/error grant ends this clock session; rebind on recovery. */
 extern void gui_motion_grant(gui_motion_timeline*t,uint64_t cookie,const struct gui_motion_frame*frame);
+/* An expired, otherwise valid grant is consumed without sampling or advancing time. */
+extern void gui_motion_grant_at(
+	gui_motion_timeline*t,uint64_t cookie,const struct gui_motion_frame*frame,uint64_t received_ns
+);
+extern uint64_t gui_motion_cookie(const gui_motion_timeline*t);
 /* Acknowledge each sample after submitting the frame batch; a rejected sample is never visible. */
 extern void gui_motion_presented(gui_motion_timeline*t,uint64_t life,uint64_t track,uint64_t sequence,bool accepted);
 

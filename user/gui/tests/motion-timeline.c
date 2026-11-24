@@ -89,6 +89,7 @@ static void notify(void*ctx,struct gui_motion_key key,uint64_t track,enum gui_mo
 	case GUI_MOTION_FINISHED:f->done++;break;
 	case GUI_MOTION_CANCELLED:f->stop++;break;
 	case GUI_MOTION_SNAP_TO_END:f->snap++;break;
+	case GUI_MOTION_DIRECT:CHECK(false);break;
 	}
 	f->dispatching=previous;
 }

@@ -64,6 +64,7 @@ int fuse_passthrough_main(int argc,char**argv);
 int gfx2d_scene_main(int argc,char**argv);
 int gui_accessibility_selftest_main(int argc,char**argv);
 int gui_motion_timeline_test(int argc,char**argv);
+extern int gui_motion_adapter_test(int argc,char**argv);
 int gui_activity_selftest_main(int argc,char**argv);
 int gui_css_selftest_main(int argc,char**argv);
 int gui_cutout_selftest_main(int argc,char**argv);
@@ -177,6 +178,7 @@ static const multicall_applet applets[]={
 	{"confmgr-drop",confmgr_drop_main},
 	{"confmgr-selftest",confmgr_selftest_main},
 	{"crypto-test",crypto_test_main},
+	{"desktop-motion-panel",gui_motion_adapter_test},
 	{"desktop-session-selftest",desktop_session_selftest_main},
 	{"desktop-smoke-authorization", desktop_smoke_authorization_main},
 	{"desktop-shell-backoff-selftest",desktop_shell_backoff_selftest_main},

@@ -7,7 +7,12 @@ objcopy-applet = $(OBJCOPY) --globalize-symbol=main $@ && \
 	$(OBJCOPY) --redefine-sym main=$(1) $@ && \
 	$(OBJCOPY) --keep-global-symbol=$(1) \
 		$(if $(2),--keep-global-symbol=$(2)) \
-		$(if $(3),--keep-global-symbol=$(3)) $@
+		$(if $(3),--keep-global-symbol=$(3)) \
+		$(if $(4),--keep-global-symbol=$(4)) $@
+
+ktests-aggregates += $(O)/user/ktests/obj/user/gui/tests/motion-timeline.c.o
+ktests-aggregates += $(O)/user/ktests/obj/user/gui/tests/motion-policy.c.o
+ktests-aggregates += $(O)/user/ktests/obj/user/gui/tests/motion-adapter.c.o
 
 ktests-aggregates += $(O)/user/ktests/obj/user/test-provider/tests/contracts.c.o
 ktests-aggregates += $(O)/user/ktests/obj/user/ktest/lifetime-close.c.o

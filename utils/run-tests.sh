@@ -225,6 +225,7 @@ VALID_GROUPS="$VALID_GROUPS efi-net efi-net-bootstrap efi-nv efi-el1 efi-configa
 VALID_GROUPS="$VALID_GROUPS efi-grub"
 VALID_GROUPS="$VALID_GROUPS desktop-shell-backoff"
 VALID_GROUPS="$VALID_GROUPS desktop-shell terminal"
+VALID_GROUPS="$VALID_GROUPS desktop-motion-panel"
 VALID_GROUPS="$VALID_GROUPS dxe-load"
 VALID_GROUPS="$VALID_GROUPS media"
 VALID_GROUPS="$VALID_GROUPS camera"
@@ -5498,6 +5499,12 @@ run_case "gui-motion-timeline" 1 yes \
 expect_in "gui-motion-timeline" "$LOGDIR/gui-motion-timeline.log" \
 	'gui-motion-timeline passed' \
 	'animation follows granted time and committed presentation state'
+
+run_case "desktop-motion-panel" 1 yes \
+	"loglevel=6 rdinit=/bin/desktop-motion-panel poweroff_after_test"
+expect_in "desktop-motion-panel" "$LOGDIR/desktop-motion-panel.log" \
+	'desktop-motion-panel passed' \
+	'Shell panel motion follows input, cancellation and reduced-motion policy'
 
 run_case "ff-focus-buttons" 1 yes \
 	"loglevel=6 rdinit=/bin/ff-focus-buttons poweroff_after_test"
