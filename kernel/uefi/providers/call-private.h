@@ -32,6 +32,7 @@ typedef enum efi_provider_callback{
 extern efi_provider_instance*efi_provider_call_get(efi_domain*domain,efi_provider_type type,efi_provider_callback callback);
 extern void efi_provider_call_put(efi_domain*domain,efi_provider_instance*instance);
 extern void efi_provider_call_drop(efi_domain*domain,efi_provider_instance*instance,bool background);
+extern void efi_provider_call_finished(efi_domain*domain,efi_provider_instance*instance);
 extern efi_provider_instance*efi_provider_stub_call_get(
 	efi_domain*domain,uintn_t function,efi_provider_type*type,unsigned*method,bool*background
 );

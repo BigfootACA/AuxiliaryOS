@@ -18,6 +18,7 @@ static unsigned passed,failed;
 static const efi_guid removal_borrowed_guid = {0x8237a004, 1, 2, {3}};
 static const efi_guid backing_alias_guid = {0x8237a006, 1, 2, {3}};
 static const efi_guid backing_cross_alias_guid = {0x8237a007, 1, 2, {3}};
+static const efi_guid parent_backing_alias_guid = {0x8237a00a, 1, 2, {3}};
 
 typedef struct child_removal_test{
 	efi_domain*domain;
@@ -320,6 +321,74 @@ done:
 		destroy_domain(domain);
 	}
 	return result;
+}
+
+static bool test_parent_backing_alias(void){
+	efi_domain*domain=efi_domain_create(10,EFI_EXECUTION_AUTO);
+	efi_net_state*state=NULL;
+	efi_net_nic*nic=NULL;
+	uintn_t token=0,child_handle=0,parent=0,backing=0;
+	bool alias_installed=false,nic_removed=false,result=false;
+	if(!domain||efi_execution_tables_create(domain)||!wait_for_nics(domain))goto done;
+	state=efi_provider_state(domain,EFI_PROVIDER_NETWORK);
+	nic=state&&state->nics?
+		container_of(list_first(state->nics),efi_net_nic,node):NULL;
+	if(!nic||efi_domain_allocate_pool(domain,efi_bs_data,sizeof(token),&token))goto done;
+	*(uintn_t*)mm_phys_to_virt(token)=0;
+	uint64_t create_args[]={
+		nic->backing+offsetof(efi_net_nic_pool,udp4_binding),token
+	};
+	if(efi_provider_invoke(domain,EFI_PROVIDER_NETWORK,
+		EFI_NET_BINDING_CREATE_CHILD,create_args)!=EFI_SUCCESS)goto done;
+	child_handle=*(uintn_t*)mm_phys_to_virt(token);
+	parent=nic->handle;
+	backing=nic->backing;
+	if(!child_handle||!parent||!backing)goto done;
+	efi_protocol_binding alias={parent_backing_alias_guid,parent};
+	if(efi_protocol_install_many(domain,&child_handle,&alias,1,false,false,NULL,NULL)!=EFI_SUCCESS)
+		goto done;
+	alias_installed=true;
+	mutex_lock_uninterruptible(&state->lock);
+	list_obj_strip(&state->nics,&nic->node);
+	mutex_unlock(&state->lock);
+	efi_net_nic_destroy(domain,state,nic);
+	nic=NULL;
+	nic_removed=true;
+	uintn_t observed=0;
+	efi_status blocked=efi_protocol_remove_handle(domain,parent);
+	efi_status retained=efi_domain_protect_owned(
+		domain,backing,1,efi_bs_data,VM_READ|VM_WRITE
+	);
+	bool alias_valid=efi_protocol_lookup(
+		domain,child_handle,&parent_backing_alias_guid,&observed
+	)==EFI_SUCCESS&&observed==parent;
+	(void)efi_protocol_uninstall_many(domain,child_handle,&alias,1);
+	alias_installed=false;
+	(void)efi_protocol_remove_handle(domain,child_handle);
+	efi_status freed=efi_protocol_remove_handle(domain,parent);
+	result=blocked==EFI_ACCESS_DENIED&&retained==EFI_SUCCESS&&alias_valid&&
+		freed==EFI_SUCCESS&&efi_domain_protect_owned(
+			domain,backing,1,efi_bs_data,VM_READ|VM_WRITE
+		)==EFI_NOT_FOUND;
+done:
+	if(alias_installed){
+		(void)efi_protocol_uninstall_many(domain,child_handle,
+			&(efi_protocol_binding){parent_backing_alias_guid,parent},1);
+	}
+	if(child_handle) (void)efi_protocol_remove_handle(domain,child_handle);
+	if(parent)(void)efi_protocol_remove_handle(domain,parent);
+	if(nic&&state){
+		mutex_lock_uninterruptible(&state->lock);
+		list_obj_strip(&state->nics,&nic->node);
+		mutex_unlock(&state->lock);
+		efi_net_nic_destroy(domain,state,nic);
+	}
+	if(token)(void)efi_domain_free_pool(domain,token);
+	if(domain){
+		if(!result)log_error("network parent backing alias test failed");
+		destroy_domain(domain);
+	}
+	return result&&nic_removed;
 }
 
 static int test_nic_xmit(net_device*,const void*,size_t){
@@ -655,6 +724,8 @@ static int net_selftest(void){
 	log_info("EFI network test phase: child method lifetime");
 	check(test_child_backing_aliases(),
 		"Network child backing rejects same-handle and cross-handle aliases");
+	check(test_parent_backing_alias(),
+		"Network removal retains parent backing while a child alias exists");
 	test_child_method_removal_lifetime();
 	log_info("EFI network test phase: route snapshot");
 	test_route_snapshot();

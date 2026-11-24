@@ -7,6 +7,8 @@
 #include"../fixtures/hash-vectors.h"
 
 static unsigned passed,failed;
+static const efi_guid hash2_parent_alias_guid={0x8237a00d,1,2,{3}};
+static const efi_guid hash2_stub_alias_guid={0x8237a00e,1,2,{3}};
 
 static bool check(bool success,const char*description){
 	if(success)passed++;
@@ -123,6 +125,32 @@ static void failure_tests(efi_domain*domain,uintn_t instance,uintn_t memory,uint
 	);
 }
 
+static bool provider_parent_alias_test(efi_domain*domain,efi_hash2_state*state){
+	uintn_t alias=0,parent_handle=state->handle,backing=state->backing,stubs=state->stubs,observed=0;
+	efi_protocol_binding pairs[]={
+		{hash2_parent_alias_guid,backing},{hash2_stub_alias_guid,stubs},
+	};
+	if(efi_protocol_install_many(domain,&alias,pairs,ARRAY_SIZE(pairs),true,false,NULL,NULL)!=EFI_SUCCESS)
+		return false;
+	efi_providers_clear(domain);
+	efi_status parent=efi_protocol_remove_handle(domain,parent_handle);
+	efi_status retained_backing=efi_domain_protect_owned(
+		domain,backing,1,efi_bs_data,VM_READ|VM_WRITE
+	);
+	efi_status retained_stubs=efi_domain_protect_owned(
+		domain,stubs,1,efi_bs_code,VM_READ|VM_EXEC
+	);
+	bool alias_valid=efi_protocol_lookup(domain,alias,
+		&hash2_parent_alias_guid,&observed)==EFI_SUCCESS&&observed==backing;
+	(void)efi_protocol_uninstall_many(domain,alias,pairs,ARRAY_SIZE(pairs));
+	(void)efi_protocol_remove_handle(domain,alias);
+	parent=efi_protocol_remove_handle(domain,parent_handle);
+	return parent==EFI_SUCCESS&&retained_backing==EFI_SUCCESS&&
+		retained_stubs==EFI_SUCCESS&&alias_valid&&
+		efi_domain_protect_owned(domain,backing,1,efi_bs_data,VM_READ|VM_WRITE)==EFI_NOT_FOUND&&
+		efi_domain_protect_owned(domain,stubs,1,efi_bs_code,VM_READ|VM_EXEC)==EFI_NOT_FOUND;
+}
+
 static void protocol_tests(void){
 	efi_domain*a=efi_domain_create(10,EFI_EXECUTION_EL0),*b=efi_domain_create(9,EFI_EXECUTION_EL0);
 	uintn_t memory=0,foreign=0;
@@ -173,6 +201,8 @@ static void protocol_tests(void){
 	(void)mm_copy_from_user(a->mm,&handle,memory+256,sizeof(handle));
 	if(!efi_protocol_lookup(a,handle,&gEfiHash2ProtocolGuid,&instance))
 		check(!invoke(a,EFI_HASH2_INIT,instance,memory,0,0,0),"teardown also owns an unfinished incremental digest");
+	check(provider_parent_alias_test(a,state),
+		"Hash2 teardown retains parent backing and stubs while aliases exist");
 done:
 	destroy_domain(b);
 	destroy_domain(a);
