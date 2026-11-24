@@ -225,7 +225,8 @@ static void test_limits(void)
 	check(wake_lease_acquire(WAKE_LEASE_LIMIT + 1U, "overflow", 100, &id) == ENOSPC,
 		"lease table rejects slot N+1");
 	for (unsigned i = 0; i < WAKE_LEASE_LIMIT; i++)
-		check(!wake_lease_owner_gone(i + 1U), "lease slot is returned");
+		check(wake_lease_owner_gone(i + 1U) == 1,
+			"lease slot is returned");
 
 	for (unsigned i = 0; i < WAKE_OWNER_LEASE_LIMIT; i++)
 		check(!wake_lease_acquire(99, "owner-limit", 100, &ids[0]),
