@@ -917,12 +917,14 @@ void dwc3_free_resources(dwc3_gadget*g){
 	}
 }
 
-dwc3_gadget*dwc3_gadget_create(device*dev,void*base,size_t length){
+int dwc3_gadget_create(device*dev,void*base,size_t length,dwc3_gadget**out){
 	dwc3_gadget*g;
 	uint32_t mode;
 	int r;
-	if(unlikely(!dev||!base||length<DWC3_DEP_BASE(2)))return PSETERR(EINVAL);
-	if(unlikely(!(g=zalloc(sizeof(*g)))))return PSETERR(ENOMEM);
+	if(unlikely(!out))return EINVAL;
+	*out=NULL;
+	if(unlikely(!dev||!base||length<DWC3_DEP_BASE(2)))return EINVAL;
+	if(unlikely(!(g=zalloc(sizeof(*g)))))return ENOMEM;
 	g->dev=dev;
 	g->dma_dev=dev;
 	if(dwc3_gadget_of_bool(dev,"linux,sysdev_is_parent")){
@@ -1077,13 +1079,13 @@ dwc3_gadget*dwc3_gadget_create(device*dev,void*base,size_t length){
 		g->num_in_eps,
 		g->address_width
 	);
-	return g;
+	*out=g;
+	return 0;
 fail:
 	/* A participant that cannot be dropped still covers these buffers. */
 	if(dwc3_gadget_handoff_unregister(g)==0){
 		dwc3_free_resources(g);
 		free(g);
 	}
-	errno=r;
-	return NULL;
+	return r;
 }

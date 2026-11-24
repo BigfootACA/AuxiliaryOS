@@ -80,10 +80,7 @@ static int usb_gpio_role_probe(device*dev){
 		.get=usb_gpio_role_get,
 		.driver_data=usb,
 	};
-	if(!(usb->role_switch=usb_role_switch_register(dev,&desc))){
-		r=errno?:EIO;
-		goto fail;
-	}
+	if((r=usb_role_switch_register(dev,&desc,&usb->role_switch))!=0)goto fail;
 	dev_info(dev,"USB ID/VBUS GPIO role source registered");
 	return 0;
 fail:

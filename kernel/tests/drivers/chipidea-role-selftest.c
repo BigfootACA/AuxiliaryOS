@@ -397,8 +397,7 @@ static void late_provider_case(void)
 	c.role.dynamic = true;
 	check(ci_role_attach_connector(&c.role) == EPROBE_DEFER,
 	      "defer a connector whose provider has not registered yet");
-	sw = usb_role_switch_register(&provider, &desc);
-	check(sw != NULL, "register the late role provider");
+	check(!usb_role_switch_register(&provider, &desc, &sw), "register the late role provider");
 	if (!sw)
 		goto out;
 	check(ci_role_poll(&c.role) == 0 &&

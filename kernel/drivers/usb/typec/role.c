@@ -60,12 +60,14 @@ static usb_role_switch*usb_role_get_node(const of_node*node){
 	return sw;
 }
 
-usb_role_switch*usb_role_switch_register(device*provider,const usb_role_switch_desc*desc){
+int usb_role_switch_register(device*provider,const usb_role_switch_desc*desc,usb_role_switch**out){
 	usb_role_switch*sw;
 	usb_role_switch*it;
 	fdt tree;
-	if(unlikely(!provider||!desc||!desc->set||!(tree=of_node_get_fdt(&provider->of))))return PSETERR(EINVAL);
-	if(unlikely(!(sw=zalloc(sizeof(*sw)))))return PSETERR(ENOMEM);
+	if(unlikely(!out))return EINVAL;
+	*out=NULL;
+	if(unlikely(!provider||!desc||!desc->set||!(tree=of_node_get_fdt(&provider->of))))return EINVAL;
+	if(unlikely(!(sw=zalloc(sizeof(*sw)))))return ENOMEM;
 	sw->provider=provider;
 	sw->tree=tree;
 	sw->node=provider->of.node;
@@ -83,14 +85,14 @@ usb_role_switch*usb_role_switch_register(device*provider,const usb_role_switch_d
 	if(it){
 		spinlock_unlock(&usb_role_lock);
 		free(sw);
-		return PSETERR(EEXIST);
+		return EEXIST;
 	}
 	sw->registered=true;
 	sw->next=usb_role_switches;
 	usb_role_switches=sw;
 	spinlock_unlock(&usb_role_lock);
-	errno=0;
-	return sw;
+	*out=sw;
+	return 0;
 }
 
 void usb_role_switch_unregister(usb_role_switch*sw){

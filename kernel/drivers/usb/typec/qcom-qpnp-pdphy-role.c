@@ -213,11 +213,7 @@ static int qcom_qpnp_pdphy_probe(device*dev){
 		.get_orientation=qcom_qpnp_pdphy_orientation_get,
 		.driver_data=pdphy,
 	};
-	pdphy->role_switch=usb_role_switch_register(dev,&desc);
-	if(!pdphy->role_switch){
-		r=errno?:EIO;
-		goto fail;
-	}
+	if((r=usb_role_switch_register(dev,&desc,&pdphy->role_switch))!=0)goto fail;
 	dev_info(dev,"Qualcomm QPNP PD PHY role source at SID %u (%s)",pdphy->spmi.sid,usb_role_string(state.role));
 	return 0;
 fail:

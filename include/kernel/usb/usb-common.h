@@ -269,7 +269,8 @@ extern const void*usb_find_extra_descriptor(const usb_host_interface*alt,uint8_t
 extern int usb_set_interface(usb_interface*interface,uint8_t alternate);
 extern int usb_set_interface_in_probe(usb_interface*interface,uint8_t alternate,usb_interface*probe_interface);
 
-extern usb_role_switch*usb_role_switch_register(device*provider,const usb_role_switch_desc*desc);
+/* Return a positive error code; *out is NULL on failure. */
+extern int usb_role_switch_register(device*provider,const usb_role_switch_desc*desc,usb_role_switch**out);
 extern void usb_role_switch_unregister(usb_role_switch*sw);
 extern usb_role_switch*usb_role_switch_get(device*consumer);
 extern void usb_role_switch_put(usb_role_switch*sw);

@@ -142,5 +142,8 @@ extern int dwc3_refresh_orientation(dwc3_host*host);
 extern bool dwc3_has_orientation_phy(const dwc3_host*host);
 extern int dwc3_start_connector_monitor(dwc3_host*host);
 extern int dwc3_stop_connector_monitor(dwc3_host*host);
+#ifdef CONFIG_SELFTEST
+extern void dwc3_test_emulate_device_reset(device*dev);
+#endif
 
 #endif

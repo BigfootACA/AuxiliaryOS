@@ -248,11 +248,7 @@ tcpm_port*tcpm_register_port(device*dev,tcpc_dev*tcpc){
 		.get_orientation=tcpm_orientation_get,
 		.driver_data=port,
 	};
-	port->role_provider=usb_role_switch_register(dev,&role_desc);
-	if(!port->role_provider){
-		r=errno?:EIO;
-		goto fail;
-	}
+	if((r=usb_role_switch_register(dev,&role_desc,&port->role_provider))!=0)goto fail;
 	tcpm_refresh_vbus(port);
 	tcpm_refresh_cc(port);
 	port->state=TCPM_UNATTACHED;

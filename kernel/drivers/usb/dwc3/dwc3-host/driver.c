@@ -98,6 +98,21 @@ static usb_role dwc3_role_get(usb_role_switch*sw){
 	return role;
 }
 
+static int dwc3_publish_role_switch(dwc3_host*host){
+	const usb_role_switch_desc desc={
+		.name=host->dev->id,
+		.set=dwc3_role_set,
+		.get=dwc3_role_get,
+		.driver_data=host,
+	};
+	return usb_role_switch_register(host->dev,&desc,&host->role_switch);
+}
+
+static void dwc3_unpublish_role_switch(dwc3_host*host){
+	usb_role_switch_unregister(host->role_switch);
+	host->role_switch=NULL;
+}
+
 static int dwc3_connector_worker(void*arg){
 	dwc3_host*host=arg;
 	if(!host)return EINVAL;
@@ -208,7 +223,6 @@ static int dwc3_host_probe(device*dev){
 	dwc3_host*host;
 	device*connector_dev=NULL;
 	device_mem*memory;
-	usb_role_switch_desc role_desc;
 	usb_role initial_role,requested_role;
 	int requested_orientation;
 	bool dynamic,legacy_extcon;
@@ -306,30 +320,14 @@ static int dwc3_host_probe(device*dev){
 	host->core_ready = true;
 	host->role_dirty=true;
 	if((r=dwc3_host_debug_yield_register(host))!=0)goto fail;
-	/* A host-only core never runs the gadget side, even when a role
-	 * switch keeps the port dynamic. */
-	if((dynamic&&host->core_role!=USB_ROLE_HOST)||
-	   initial_role==USB_ROLE_DEVICE){
-		host->gadget=dwc3_gadget_create(dev,host->base,host->length);
-		if(!host->gadget){
-			r=errno?:EIO;
-			goto fail;
-		}
+	if((r=dwc3_apply_role(host,requested_role))!=0){
+		dev_err(dev,"failed to apply initial DWC3 role %s: %s",usb_role_string(requested_role),strerror(r));
+		goto fail;
 	}
-	if((r=dwc3_apply_role(host,requested_role))!=0)goto fail;
 	dev_verbose(dev,"host probe: role applied");
-	if(dynamic&&!legacy_extcon){
-		role_desc=(usb_role_switch_desc){
-			.name=dev->id,
-			.set=dwc3_role_set,
-			.get=dwc3_role_get,
-			.driver_data=host,
-		};
-		host->role_switch=usb_role_switch_register(dev,&role_desc);
-		if(!host->role_switch){
-			r=errno?:EIO;
-			goto fail;
-		}
+	if(dynamic&&!legacy_extcon&&(r=dwc3_publish_role_switch(host))!=0){
+		dev_err(dev,"failed to register DWC3 role switch: %s",strerror(r));
+		goto fail;
 	}
 	if((r=dwc3_start_connector_monitor(host))!=0)goto fail;
 	if (dwc3_role_test_enabled) {
@@ -350,10 +348,7 @@ fail:
 		dev->remove_pending=true;
 		return cleanup;
 	}
-	if(host->role_switch){
-		usb_role_switch_unregister(host->role_switch);
-		host->role_switch=NULL;
-	}
+	dwc3_unpublish_role_switch(host);
 	(void)dwc3_host_debug_yield_unregister(host);
 	host->removing=true;
 	cleanup = host->core_ready ? dwc3_apply_role(host, USB_ROLE_NONE) : 0;
@@ -394,10 +389,7 @@ static int dwc3_host_remove(device*dev){
 	host->removing=true;
 	mutex_unlock(&host->role_lock);
 	if((r=dwc3_stop_connector_monitor(host))!=0)return r;
-	if(host->role_switch){
-		usb_role_switch_unregister(host->role_switch);
-		host->role_switch=NULL;
-	}
+	dwc3_unpublish_role_switch(host);
 	r = host->core_ready ? dwc3_apply_role(host, USB_ROLE_NONE) : 0;
 	if (r)
 		return r;

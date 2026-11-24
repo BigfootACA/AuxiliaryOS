@@ -4,6 +4,7 @@
 #include"../../../drivers/usb/dwc3/dwc3-host/dwc3-host.h"
 #include<libfdt.h>
 #include<kernel/core/of-tree.h>
+#include<kernel/core/irq.h>
 
 typedef struct usb_role_test_state{
 	usb_role role;
@@ -125,6 +126,143 @@ out:
 	free(regs);
 }
 
+static void usb_role_test_mask(irq_data*data){
+	(void)data;
+}
+
+static void usb_role_test_gadget_unbind(usb_gadget*gadget){
+	(void)gadget;
+}
+
+static int usb_role_test_gadget_setup(usb_gadget*gadget,const usb_ctrlrequest*request){
+	(void)gadget;
+	(void)request;
+	return ENOTSUP;
+}
+
+static bool usb_role_test_wait_for_gadget(dwc3_host*host){
+	for(unsigned i=0;i<200;i++){
+		bool active;
+		if(mutex_lock_uninterruptible(&host->role_lock)!=0)return false;
+		active=host->gadget_active&&host->current_role==USB_ROLE_DEVICE;
+		mutex_unlock(&host->role_lock);
+		if(active)return true;
+		task_msleep(10);
+	}
+	return false;
+}
+
+static void test_dwc3_role_switch_probe(void){
+	const driver*drv=driver_find_by_id("dwc3-host");
+	uint8_t*regs=zalloc(0x10000),*storage=zalloc(4096);
+	dwc3_host*host=drv?zalloc(drv->data_size):NULL;
+	fdt tree=storage;
+	device_mem memory={.base=(uintptr_t)regs,.length=0x10000};
+	device wrapper={.id="usb-role-fixture-wrapper",.status=DEVICE_STARTED};
+	device dev={.id="dwc3-role-fixture",.res=&memory,.data=host,.status=DEVICE_PROBING,.parent=&wrapper};
+	device connector={.id="usb-role-fixture-connector",.status=DEVICE_STARTED};
+	usb_role_test_state state={.role=USB_ROLE_NONE,.orientation=-1};
+	usb_role_switch_desc desc={.set=usb_role_test_set,.get=usb_role_test_get,.driver_data=&state};
+	usb_role_switch*sw=NULL;
+	irq_chip chip={.name="usb-role-fixture",.enable=usb_role_test_mask,.disable=usb_role_test_mask};
+	irq_domain*domain=NULL;
+	usb_gadget_driver gadget_driver={
+		.name="dwc3-role-fixture",.udc_name="dwc3-role-fixture-gadget",.max_speed=USB_SPEED_HIGH,
+		.bind=dwc3_test_role_gadget_bind,.unbind=usb_role_test_gadget_unbind,.setup=usb_role_test_gadget_setup,
+	};
+	const fdt32_t irq[]={cpu_to_fdt32(2U),cpu_to_fdt32(1U)};
+	int node,r;
+	bool ready;
+
+	ready=host&&regs&&tree&&!fdt_create_empty_tree(tree,4096)&&
+		fdt_add_subnode(tree,0,"connector")>=0&&fdt_add_subnode(tree,0,"interrupt-controller")>=0;
+	if(ready){
+		node=fdt_path_offset(tree,"/connector");
+		ready=!fdt_setprop_u32(tree,node,"phandle",1);
+		node=fdt_path_offset(tree,"/interrupt-controller");
+		ready=ready&&!fdt_setprop_u32(tree,node,"phandle",2)&&!fdt_setprop_u32(tree,node,"#interrupt-cells",1);
+		node=fdt_add_subnode(tree,0,"wrapper");
+		ready=ready&&node>=0&&!fdt_setprop_u32(tree,node,"extcon",1)&&fdt_add_subnode(tree,node,"controller")>=0;
+		node=fdt_path_offset(tree,"/wrapper/controller");
+		ready=ready&&node>=0&&!fdt_setprop(tree,node,"usb-role-switch",NULL,0)&&
+			!fdt_setprop(tree,node,"interrupts-extended",irq,sizeof(irq));
+	}
+	check(ready,"build a RAM-backed DWC3 role switch with extcon on its parent");
+	if(!ready)goto out;
+	dev.of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/wrapper/controller")};
+	wrapper.of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/wrapper")};
+	node=fdt_path_offset(tree,"/interrupt-controller");
+	domain=irq_domain_create(chip.name,tree,node,4,&chip,NULL,NULL,NULL,0);
+	r=usb_gadget_register_driver(&gadget_driver);
+	check(domain&&!r,"register the fake interrupt domain and gadget driver");
+	if(!domain||r)goto out;
+	spinlock_init(&dev.lock);
+	mmio_write32(regs+DWC3_GSNPSID,0x33313130U);
+	mmio_write32(regs+DWC3_VER_NUMBER,DWC31_REVISION_190A);
+	mmio_write32(regs+DWC3_GHWPARAMS0,DWC3_GHWPARAMS0_MODE_DRD|(64U<<24));
+	dwc3_test_role_gadget_regs(regs);
+	dwc3_test_emulate_device_reset(&dev);
+	r=drv->probe(&dev);
+	check(!r&&host->gadget_active&&host->current_role==USB_ROLE_DEVICE,
+		"start as a gadget when the child role switch takes precedence over the wrapper extcon");
+	if(!r){
+		dev.status=DEVICE_STARTED;
+		sw=usb_role_switch_get(&dev);
+		check(sw&&usb_role_switch_get_role(sw)==USB_ROLE_DEVICE,"publish the active gadget role");
+		check(sw&&!usb_role_switch_set_role(sw,USB_ROLE_NONE)&&usb_role_switch_get_role(sw)==USB_ROLE_NONE,
+			"allow an explicit none role after starting as a gadget");
+		check(!drv->remove(&dev),"remove DWC3 and its published role switch");
+		usb_role_switch_put(sw);
+		sw=NULL;
+	}
+	dev.status=DEVICE_PROBING;
+	r=usb_role_switch_register(&dev,&desc,&sw);
+	check(!r,"reserve the DWC3 role provider's node with a conflicting switch");
+	if(!r){
+		errno=ENOMEM;
+		r=drv->probe(&dev);
+		check(r==EEXIST&&!host->gadget_active&&!host->resources_ready&&!dev.remove_pending,
+			"reject a permanent role-switch conflict and roll back the gadget");
+		if(!r)check(!drv->remove(&dev),"clean up a controller that accepted a conflicting provider");
+		usb_role_switch_unregister(sw);
+		sw=NULL;
+	}
+	/* Leave the registered IRQ domain's node offset in place. */
+	r=fdt_nop_property(tree,dev.of.node,"usb-role-switch");
+	check(!r,"select the wrapper extcon as the DWC3 role source");
+	if(!r){
+		connector.of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/connector")};
+		r=usb_role_switch_register(&connector,&desc,&sw);
+		check(!r,"register the extcon provider with no attached cable");
+	}
+	if(!r){
+		/* A stopped DMA device rejects the allocations for an inactive gadget. */
+		__atomic_store_n(&dev.dma_stopped,true,__ATOMIC_RELEASE);
+		r=drv->probe(&dev);
+		log_info("DWC3 initial-none fixture probe returned %d at role %s",r,usb_role_string(host->current_role));
+		check(!r&&host->role_initialized&&host->current_role==USB_ROLE_NONE&&!host->gadget,
+			"probe DWC3 in none without allocating an inactive gadget");
+		__atomic_store_n(&dev.dma_stopped,false,__ATOMIC_RELEASE);
+		if(!r){
+			dev.status=DEVICE_STARTED;
+			check(!usb_role_switch_set_role(sw,USB_ROLE_DEVICE)&&usb_role_test_wait_for_gadget(host),
+				"start the gadget when the extcon later requests device");
+			check(!drv->remove(&dev),"remove DWC3 after the extcon starts the gadget");
+		}
+		usb_role_switch_unregister(sw);
+	}
+	dwc3_test_emulate_device_reset(NULL);
+out:
+	if(gadget_driver.registered)check(!usb_gadget_unregister_driver(&gadget_driver),"unregister the fixture gadget driver");
+	if(domain){
+		(void)irq_domain_dispose_mappings(domain);
+		(void)irq_domain_remove(domain);
+	}
+	free(host);
+	free(regs);
+	free(storage);
+}
+
 static void test_dwc3_global_lpm(void)
 {
 	static const struct {
@@ -199,6 +337,7 @@ void test_usb_role_binding(void){
 	int dwc3_node;
 	int r;
 	test_dwc3_global_lpm();
+	test_dwc3_role_switch_probe();
 	if(unlikely(!storage)){
 		check(false,"allocate the DWC3 legacy-role FDT");
 		return;
@@ -210,9 +349,14 @@ void test_usb_role_binding(void){
 	wrapper.of=(of_node){.fdt=&holder,.node=wrapper_node};
 	child.of=(of_node){.fdt=&holder,.node=dwc3_node};
 	usb_role_test_deferred(&wrapper,&child);
-	provider_switch=usb_role_switch_register(&provider,&desc);
-	check(provider_switch!=NULL,"register the QPNP PD PHY role provider");
+	check(!usb_role_switch_register(&provider,&desc,&provider_switch),"register the QPNP PD PHY role provider");
 	if(!provider_switch)goto out;
+	errno=ENOMEM;
+	check(usb_role_switch_register(&provider,&desc,&consumer_switch)==EEXIST&&!consumer_switch,
+		"return EEXIST for a duplicate provider despite stale ENOMEM");
+	errno=ENOMEM;
+	check(usb_role_switch_register(NULL,&desc,&consumer_switch)==EINVAL&&!consumer_switch,
+		"return EINVAL for an invalid provider despite stale ENOMEM");
 	consumer_switch=usb_role_switch_get(&wrapper);
 	check(consumer_switch==provider_switch,"resolve the DWC3 parent extcon to its QPNP PD PHY role provider");
 	usb_role_test_expect(

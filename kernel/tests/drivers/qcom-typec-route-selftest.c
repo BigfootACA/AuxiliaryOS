@@ -524,10 +524,11 @@ static bool route_role_order(struct route_fixture *f)
 	const usb_role_switch_desc role = { .set = route_record_role, .driver_data = f };
 	const typec_switch_desc orientation = { .set = route_record_orientation, .driver_data = f };
 	uint8_t status[19] = { 0, 0, 0x28, 0x20, [10] = BIT(6) };
+	int r;
 
-	f->role_switch = usb_role_switch_register(&f->role_dev, &role);
+	r = usb_role_switch_register(&f->role_dev, &role, &f->role_switch);
 	f->orientation_switch = typec_switch_register(&f->switch_dev, &orientation);
-	if (!f->role_switch || !f->orientation_switch)
+	if (r || !f->role_switch || !f->orientation_switch)
 		return false;
 	f->role_ucsi.dev = &f->role_ucsi_dev;
 	f->role_ucsi.version = UCSI_VERSION_2_0;

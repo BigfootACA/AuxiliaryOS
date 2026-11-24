@@ -376,9 +376,7 @@ int ci_role_register_provider(ci_role*r){
 		.get=ci_role_provider_get,
 		.driver_data=r,
 	};
-	r->provider=usb_role_switch_register(r->dev,&desc);
-	if(!r->provider)return errno?:EIO;
-	return 0;
+	return usb_role_switch_register(r->dev,&desc,&r->provider);
 }
 
 void ci_role_unregister_provider(ci_role*r){

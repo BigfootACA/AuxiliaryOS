@@ -135,6 +135,14 @@ static int dwc3_get_num_ports(uint8_t*base,size_t length,unsigned*usb2_ports,uns
 	return 0;
 }
 
+#ifdef CONFIG_SELFTEST
+static device*reset_fixture;
+
+void dwc3_test_emulate_device_reset(device*dev){
+	__atomic_store_n(&reset_fixture,dev,__ATOMIC_RELEASE);
+}
+#endif
+
 int dwc3_device_soft_reset(device *dev, uint8_t *base, size_t length, dwc3_gadget *gadget)
 {
 	uint32_t id,value;
@@ -149,6 +157,10 @@ int dwc3_device_soft_reset(device *dev, uint8_t *base, size_t length, dwc3_gadge
 		dwc3_writel(gadget, DWC3_DCTL, value);
 	else
 		mmio_write32(base + DWC3_DCTL, value);
+#ifdef CONFIG_SELFTEST
+	if(dev==__atomic_load_n(&reset_fixture,__ATOMIC_ACQUIRE))
+		mmio_write32(base+DWC3_DCTL,value&~DWC3_DCTL_CSFTRST);
+#endif
 	for(unsigned i=0;i<retries;i++){
 		value=mmio_read32(base+DWC3_DCTL);
 		if(!(value&DWC3_DCTL_CSFTRST))return 0;
@@ -361,8 +373,15 @@ static int dwc3_stop_host(dwc3_host*host){
 
 static int dwc3_start_device(dwc3_host*host,bool retrain){
 	int r;
-	if(unlikely(!host||!host->gadget))RET(ENODEV);
+	if(unlikely(!host))RET(ENODEV);
 	if(host->gadget_active)return 0;
+	if(!host->gadget){
+		r=dwc3_gadget_create(host->dev,host->base,host->length,&host->gadget);
+		if(r){
+			dev_err(host->dev,"failed to create DWC3 gadget: %s",strerror(r));
+			return r;
+		}
+	}
 	dev_verbose(host->dev,"enter role: activate DWC3 gadget");
 	if((r=dwc3_gadget_activate_retrain(host->gadget,retrain))!=0)return r;
 	host->gadget_active=true;

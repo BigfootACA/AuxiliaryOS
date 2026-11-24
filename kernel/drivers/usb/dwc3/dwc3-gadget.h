@@ -14,7 +14,7 @@
 typedef struct dwc3_gadget dwc3_gadget;
 
 /* The caller owns the MMIO mapping and the surrounding clock/reset/PHY state. */
-extern dwc3_gadget*dwc3_gadget_create(device*dev,void*base,size_t length);
+extern int dwc3_gadget_create(device*dev,void*base,size_t length,dwc3_gadget**out);
 void dwc3_writel(dwc3_gadget *gadget, unsigned int offset, uint32_t value);
 extern int dwc3_gadget_activate(dwc3_gadget*gadget);
 extern int dwc3_gadget_activate_retrain(dwc3_gadget*gadget,bool retrain);

@@ -218,6 +218,28 @@ void test_dwc3_usb2_lpm_create(void){
 		"flat Qualcomm DWC3 honors the gadget LPM property");
 }
 
+static void role_write_reg(dwc3_gadget*g,unsigned offset,uint32_t value){
+	if(offset==DWC3_DCTL){
+		uint32_t status=(value&DWC3_DCTL_RUN_STOP)?0:DWC3_DSTS_DEVCTRLHLT;
+		mmio_write32(g->base+DWC3_DSTS,status);
+	}else if(offset==DWC3_DEPCMD(0)||offset==DWC3_DEPCMD(1)||offset==DWC3_DGCMD){
+		value&=~DWC3_DEPCMD_CMDACT;
+	}
+	mmio_write32(g->base+offset,value);
+}
+
+void dwc3_test_role_gadget_regs(uint8_t*regs){
+	mmio_write32(regs+DWC3_DSTS,DWC3_DSTS_DEVCTRLHLT);
+	mmio_write32(regs+DWC3_GHWPARAMS3,(4U<<12)|(2U<<18)|BIT(2));
+}
+
+int dwc3_test_role_gadget_bind(usb_gadget*gadget,usb_gadget_driver*driver){
+	dwc3_gadget*g=gadget->controller_data;
+	(void)driver;
+	g->write_reg=role_write_reg;
+	return 0;
+}
+
 void test_dwc3_reset_setup_transfer(void){
 	test_dwc3_maximum_speed();
 	dwc3_gadget*gadget=zalloc(sizeof(*gadget));

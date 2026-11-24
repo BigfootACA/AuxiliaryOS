@@ -81,6 +81,8 @@ extern void test_dwc3_reset_setup_transfer(void);
 extern void test_dwc3_qcom_glue(void);
 extern void test_dwc3_usb2_lpm_create(void);
 extern void test_dwc3_command_recovery(void);
+extern void dwc3_test_role_gadget_regs(uint8_t*regs);
+extern int dwc3_test_role_gadget_bind(usb_gadget*gadget,usb_gadget_driver*driver);
 extern void test_dwc3_ep0_zlp(void);
 extern void test_dwc3_setup_watch(void);
 extern void test_usb_role_binding(void);

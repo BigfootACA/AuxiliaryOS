@@ -215,11 +215,7 @@ static int sunxi_musb_probe(device*dev){
 			.get=sunxi_musb_role_get,
 			.driver_data=musb,
 		};
-		musb->role_switch=usb_role_switch_register(dev,&role_desc);
-		if(!musb->role_switch){
-			r=errno?:EIO;
-			goto fail;
-		}
+		if((r=usb_role_switch_register(dev,&role_desc,&musb->role_switch))!=0)goto fail;
 	}
 	if((r=sunxi_musb_start_role_monitor(musb))!=0)goto fail;
 	dev_info(dev,"Allwinner MUSB with %u endpoints in %s role",musb->cfg->num_eps,usb_role_string(musb->current_role));
