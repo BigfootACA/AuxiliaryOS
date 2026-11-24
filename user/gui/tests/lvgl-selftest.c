@@ -27,6 +27,7 @@ static unsigned failures;
 static unsigned button_clicks;
 static unsigned label_clicks;
 static unsigned table_changes;
+static unsigned nested_button_clicks;
 static unsigned observed_events;
 static uint32_t observed_type;
 static unsigned dialog_completions;
@@ -121,6 +122,11 @@ static void label_clicked(lv_event_t*event){
 static void table_changed(lv_event_t*event){
 	(void)event;
 	table_changes++;
+}
+
+static void nested_button_clicked(lv_event_t*event){
+	(void)event;
+	nested_button_clicks++;
 }
 
 static void dialog_done(void*opaque,aux_lv_dialog_response response,const char*text){
@@ -462,7 +468,8 @@ static __attribute__((noinline)) void test_accessibility_stage1_semantics(void){
 	const struct window_accessibility_node*node;
 	aux_lv_window*window;
 	lv_obj_t*screen,*button,*decorative,*fake,*stale,*replacement,*table;
-	uint64_t old_id,old_row_id;
+	lv_obj_t*outer,*inner,*empty_clickable,*no_handler;
+	uint64_t old_id,old_row_id,old_generation,inner_id;
 	unsigned before,clicks;
 
 	mock_reset();
@@ -475,8 +482,23 @@ static __attribute__((noinline)) void test_accessibility_stage1_semantics(void){
 	button=lv_button_create(screen);
 	lv_label_set_text(lv_label_create(button),"Original");
 	lv_obj_add_event_cb(button,button_clicked,LV_EVENT_CLICKED,NULL);
+	outer=lv_button_create(screen);
+	lv_label_set_text(lv_label_create(outer),"Outer");
+	inner=lv_button_create(outer);
+	lv_label_set_text(lv_label_create(inner),"Inner");
+	lv_obj_add_event_cb(inner,nested_button_clicked,LV_EVENT_CLICKED,NULL);
+	empty_clickable=lv_obj_create(screen);
+	lv_obj_add_flag(empty_clickable,LV_OBJ_FLAG_CLICKABLE);
+	no_handler=lv_button_create(screen);
+	errno=0;
+	check(aux_lv_set_accessible_role(empty_clickable,GUI_ACCESSIBILITY_ROLE_IMAGE)<0&&errno==EINVAL,
+		"a clickable object cannot be declared a decorative image");
+	errno=0;
+	check(aux_lv_set_accessible_role(no_handler,GUI_ACCESSIBILITY_ROLE_MENU_ITEM)<0&&errno==EINVAL,
+		"a button without an activate handler cannot become a menu item");
 	decorative=lv_obj_create(screen);
 	lv_obj_set_size(decorative,40,40);
+	lv_obj_remove_flag(decorative,LV_OBJ_FLAG_CLICKABLE|LV_OBJ_FLAG_CLICK_FOCUSABLE);
 	check(aux_lv_set_accessible_name(decorative,"Logo")==0&&
 		aux_lv_set_accessible_role(decorative,GUI_ACCESSIBILITY_ROLE_IMAGE)==0,
 		"a named decorative object accepts the image role");
@@ -489,6 +511,9 @@ static __attribute__((noinline)) void test_accessibility_stage1_semantics(void){
 	check(aux_lv_window_present_full(window)==0,"stage-one semantic tree is published");
 	check(window_fake_accessibility_find(&mock,"Logo",WINDOW_ACCESSIBILITY_ROLE_IMAGE)!=NULL,
 		"the named image is published with no actions");
+	check(window_fake_accessibility_find(&mock,"Outer",WINDOW_ACCESSIBILITY_ROLE_BUTTON)!=NULL&&
+		window_fake_accessibility_find(&mock,"Outer Inner",WINDOW_ACCESSIBILITY_ROLE_BUTTON)==NULL,
+		"a parent control does not collect a nested control label");
 	node=window_fake_accessibility_find(&mock,"Original",WINDOW_ACCESSIBILITY_ROLE_BUTTON);
 	old_id=node?node->id:0;
 	check(old_id!=0,"the original button has a stable semantic ID");
@@ -510,6 +535,35 @@ static __attribute__((noinline)) void test_accessibility_stage1_semantics(void){
 	check(aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS)==0&&
 		window_fake_accessibility_find(&mock,"Renamed",GUI_ACCESSIBILITY_ROLE_MENU_ITEM),
 		"the menu item role keeps the button actions");
+	node=window_fake_accessibility_find(&mock,"Renamed",GUI_ACCESSIBILITY_ROLE_MENU_ITEM);
+	old_id=node?node->id:0;
+	old_generation=mock.accessibility_sets;
+	check(aux_lv_set_accessible_name(button,"Generation changed")==0,
+		"a metadata change creates a stale-action fixture");
+	clicks=button_clicks;
+	check(aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS)==0&&
+		window_fake_accessibility_find(&mock,"Generation changed",GUI_ACCESSIBILITY_ROLE_MENU_ITEM),
+		"the changed generation is published before stale dispatch");
+	window_fake_accessibility_action_generation(
+		&mock,old_id,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0,old_generation
+	);
+	check(aux_lv_window_dispatch_input(window)==0&&button_clicks==clicks,
+		"an action from an old snapshot generation is rejected");
+	inner_id=0;
+	for(size_t index=0;index<mock.accessibility_count;index++)
+		if(mock.accessibility_nodes[index].role==GUI_ACCESSIBILITY_ROLE_BUTTON&&
+			mock.accessibility_nodes[index].name_length&&
+			!memcmp(mock.accessibility_text+mock.accessibility_nodes[index].name_offset,
+				"Inner",5U))inner_id=mock.accessibility_nodes[index].id;
+	old_generation=mock.accessibility_sets;
+	nested_button_clicks=0;
+	lv_obj_add_flag(outer,LV_OBJ_FLAG_HIDDEN);
+	window_fake_accessibility_action_generation(
+		&mock,inner_id,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0,old_generation
+	);
+	check(aux_lv_window_dispatch_input(window)==0&&!nested_button_clicks,
+		"an action under a hidden ancestor is rejected");
+	lv_obj_remove_flag(outer,LV_OBJ_FLAG_HIDDEN);
 	memset(label255,'x',252U);
 	memcpy(label255+252U,"\xe2\x82\xac",3U);
 	label255[sizeof(label255)-1U]=0;
@@ -560,6 +614,16 @@ static __attribute__((noinline)) void test_accessibility_stage1_semantics(void){
 	window_fake_accessibility_action(&mock,old_row_id,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
 	check(aux_lv_window_dispatch_input(window)==0&&!table_changes,
 		"an action for a reordered row has no callback");
+	/* The same cell stream with a different shape must be a new data model. */
+	lv_table_set_col_cnt(table,2);
+	lv_table_set_row_cnt(table,1);
+	lv_table_set_cell_value(table,0,0,"Two");
+	lv_table_set_cell_value(table,0,1,"One");
+	check(aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS)==0&&
+		(node=window_fake_accessibility_find(&mock,"Two, One",WINDOW_ACCESSIBILITY_ROLE_LIST_ITEM))&&
+		node->id!=old_row_id,
+		"changing table shape changes row IDs");
+	old_row_id=node?node->id:old_row_id;
 	table_changes=0;
 	lv_obj_delete(table);
 	table=lv_table_create(screen);
@@ -576,6 +640,66 @@ static __attribute__((noinline)) void test_accessibility_stage1_semantics(void){
 	window_fake_accessibility_action(&mock,old_row_id,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
 	check(aux_lv_window_dispatch_input(window)==0&&!table_changes,
 		"an action for a deleted table row has no callback");
+	check(aux_lv_set_accessible_name(button,"Retry")==0,"a retry metadata update is accepted");
+	before=mock.accessibility_sets;
+	mock.fail_method="AccessibilitySet";
+	mock.fail_errno=EAGAIN;
+	mock.fail_count=100U;
+	(void)aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS);
+	check(mock.accessibility_sets==before&&
+		!window_fake_accessibility_find(&mock,"Retry",GUI_ACCESSIBILITY_ROLE_MENU_ITEM),
+		"a failed accessibility publish keeps the previous snapshot");
+	mock.fail_method=NULL;
+	check(aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS)==0&&
+		mock.accessibility_sets==before+1&&
+		window_fake_accessibility_find(&mock,"Retry",GUI_ACCESSIBILITY_ROLE_MENU_ITEM),
+		"a failed accessibility publish is retried without another frame");
+	{
+		lv_obj_t*deep=screen;
+		for(unsigned depth=0;depth<70U;depth++){
+			deep=lv_obj_create(deep);
+			lv_obj_set_size(deep,120,120);
+		}
+		lv_label_set_text(lv_label_create(lv_button_create(deep)),"Deep");
+		lv_obj_update_layout(screen);
+		check(aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS)==0&&
+			!window_fake_accessibility_find(&mock,"Deep",GUI_ACCESSIBILITY_ROLE_BUTTON),
+			"an over-deep accessibility branch is dropped");
+	}
+	{
+		char placeholder[4098];
+		const struct window_accessibility_node*field=NULL;
+		memset(placeholder,'x',4095U);
+		memcpy(placeholder+4095U,"\xc3\xa9",2U);
+		placeholder[4097U]=0;
+		lv_textarea_set_placeholder_text(lv_textarea_create(screen),placeholder);
+		lv_obj_update_layout(screen);
+		check(aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS)==0,"a long UTF-8 field is published");
+		for(size_t index=0;index<mock.accessibility_count;index++)
+			if(mock.accessibility_nodes[index].role==GUI_ACCESSIBILITY_ROLE_TEXT_FIELD&&
+				mock.accessibility_nodes[index].name_length>=4095U){
+				field=&mock.accessibility_nodes[index];
+				break;
+			}
+		check(field&&field->name_length==4095U&&
+			mock.accessibility_text[field->name_offset+field->name_length-1U]=='x',
+			"automatic UTF-8 truncation stops at a code-point boundary");
+	}
+	{
+		char budget_label[256];
+		unsigned anonymous=0;
+		memset(budget_label,'b',sizeof(budget_label)-1U);
+		budget_label[sizeof(budget_label)-1U]=0;
+		for(unsigned index=0;index<500U;index++){
+			lv_obj_t*budget_button=lv_button_create(screen);
+			lv_label_set_text(lv_label_create(budget_button),budget_label);
+		}
+		lv_obj_update_layout(screen);
+		check(aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS)==0,"the text budget fixture is read");
+		for(size_t index=0;index<mock.accessibility_count;index++)
+			if(mock.accessibility_nodes[index].actions&&!mock.accessibility_nodes[index].name_length)anonymous++;
+		check(!anonymous,"the text budget never publishes an unnamed action node");
+	}
 	aux_lv_window_destroy(window);
 }
 

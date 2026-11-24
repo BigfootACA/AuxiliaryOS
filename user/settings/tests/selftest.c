@@ -1792,6 +1792,17 @@ static void test_window(void){
 				field->value_length>0U&&!strstr(accessibility_value(field),"secret123")&&
 				!strstr(window_mock.accessibility_text,"secret123"),
 				"the accessibility tree publishes a protected, masked passphrase field");
+			lv_textarea_set_password_bullet(password,"X");
+			aux_lv_tick(250);
+			aux_lv_timer_handler();
+			aux_lv_window_poll(window,MOCK_SETTLE_MS);
+			field=window_fake_accessibility_find(
+				&window_mock,"8 to 63 characters or 64 hex digits",
+				WINDOW_ACCESSIBILITY_ROLE_TEXT_FIELD
+			);
+			check(field&&strstr(accessibility_value(field),"*")&&
+				!strstr(accessibility_value(field),"X"),
+				"a password bullet chosen by the app never becomes the accessibility mask");
 		}
 		lv_textarea_delete_char(password);
 		check(password_tail_zero(password),

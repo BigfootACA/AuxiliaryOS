@@ -17,8 +17,8 @@
 
 #define WINDOW_FAKE_UNHANDLED (-2)
 #define WINDOW_FAKE_HELD_EVENTS 64U
-#define WINDOW_FAKE_ACCESSIBILITY_NODES 128U
-#define WINDOW_FAKE_ACCESSIBILITY_TEXT 8192U
+#define WINDOW_FAKE_ACCESSIBILITY_NODES WINDOW_ACCESSIBILITY_NODE_MAX
+#define WINDOW_FAKE_ACCESSIBILITY_TEXT (WINDOW_ACCESSIBILITY_TEXT_MAX/2U)
 
 typedef struct window_fake window_fake;
 
@@ -61,9 +61,10 @@ struct window_fake{
 	bool last_damage_full;
 	bool last_present_full;
 	char last_method[32];
-	/* The next call to fail_method fails with fail_errno, once; the next map with ENOMEM. */
+	/* fail_method fails fail_count times (or once when zero); the next map can fail with ENOMEM. */
 	const char*fail_method;
 	int fail_errno;
+	unsigned fail_count;
 	bool fail_map;
 	/* The id a window gets, and the bytes each row of its buffer has past its pixels. */
 	uint32_t create_id;
@@ -102,6 +103,9 @@ extern const struct window_accessibility_node*window_fake_accessibility_find(
 );
 /* Sends an accessibility action on node as the screen reader's would arrive. */
 extern void window_fake_accessibility_action(window_fake*fake,uint64_t node,uint32_t action,int64_t value);
+extern void window_fake_accessibility_action_generation(
+	window_fake*fake,uint64_t node,uint32_t action,int64_t value,uint64_t generation
+);
 extern bool window_fake_arg_int(ipcbus_view args,const char*key,int64_t*value);
 extern bool window_fake_arg_bool(ipcbus_view args,const char*key,bool*value);
 extern const char*window_fake_arg_string(ipcbus_view args,const char*key);

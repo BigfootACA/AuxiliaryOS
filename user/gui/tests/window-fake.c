@@ -235,10 +235,16 @@ const struct window_accessibility_node*window_fake_accessibility_find(
 }
 
 void window_fake_accessibility_action(window_fake*fake,uint64_t node,uint32_t action,int64_t value){
+	window_fake_accessibility_action_generation(fake,node,action,value,fake->accessibility_sets);
+}
+
+void window_fake_accessibility_action_generation(
+	window_fake*fake,uint64_t node,uint32_t action,int64_t value,uint64_t generation
+){
 	window_fake_events(fake,&(struct window_event){
 		.version=WINDOW_ABI_VERSION,
 		.type=WINDOW_EVENT_ACCESSIBILITY_ACTION,
-		.accessibility={.node_id=node,.action=action,.value=value},
+		.accessibility={.snapshot_generation=generation,.node_id=node,.action=action,.value=value},
 	},1);
 }
 
@@ -357,7 +363,7 @@ static int window_fake_call(
 	strncpy(fake->last_method,method,sizeof(fake->last_method)-1);
 	fake->calls++;
 	if(fake->fail_method&&!strcmp(fake->fail_method,method)){
-		fake->fail_method=NULL;
+		if(!fake->fail_count||!--fake->fail_count)fake->fail_method=NULL;
 		errno=fake->fail_errno;
 		return -1;
 	}
