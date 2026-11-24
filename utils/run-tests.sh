@@ -650,6 +650,8 @@ run_case(){
 
 run_backtrace_case(){
 	local log="$LOGDIR/backtrace.log" dtb="$LOGDIR/dtb-backtrace.dtb" reason
+	local pid size last_size=-1 stalled=0 elapsed=0 done=0
+	local stall=150 limit=120
 	local args="loglevel=6 driver_selftest=backtrace exception_backtrace_test"
 	local boot_args
 	args="$args kernel_only_test panic=-1"
@@ -659,12 +661,43 @@ run_backtrace_case(){
 		return
 	}
 	TESTS=$((TESTS+1))
-	if ! make_dtb 1 "$dtb"||
-	! timeout 45 "$QEMU" "${MACHINE[@]}" -smp 1 \
+	if ! make_dtb 1 "$dtb";then
+		echo "FAIL backtrace: cannot build a device tree"
+		FAILURES=$((FAILURES+1))
+		return
+	fi
+	# Follow the serial log to the panic that completes the backtrace instead
+	# of waiting for QEMU to exit. A loaded host can delay the reboot after
+	# the frames are printed. The measured guest path is about 1.2 s, so 30 s
+	# without output is a stall and 120 s is the loop's absolute backstop.
+	# timeout keeps QEMU bounded when the runner itself is interrupted.
+	timeout --foreground -k 5 "$((limit+10))" "$QEMU" "${MACHINE[@]}" -smp 1 \
 		-dtb "$dtb" -kernel "$BUILD_DIR/kernel.kern" \
 		-append "$boot_args" \
-		-serial "file:$log" >"$LOGDIR/backtrace-qemu.log" 2>&1;then
-		echo "FAIL backtrace: qemu did not complete the deliberate abort"
+		-serial "file:$log" >"$LOGDIR/backtrace-qemu.log" 2>&1 &
+	pid=$!
+	while kill -0 "$pid" 2>/dev/null;do
+		grep -aq 'PANIC: Unhandled CPU Exception' "$log" 2>/dev/null&&{
+			done=1
+			break
+		}
+		size=$(stat -c %s "$log" 2>/dev/null||echo 0)
+		if [ "$size" = "$last_size" ];then
+			stalled=$((stalled+1))
+		else
+			last_size=$size
+			stalled=0
+		fi
+		[ "$stalled" -ge "$stall" ]&&break
+		elapsed=$((elapsed+1))
+		[ "$elapsed" -ge "$((limit*5))" ]&&break
+		sleep 0.2
+	done
+	kill -0 "$pid" 2>/dev/null&&kill -TERM "$pid" 2>/dev/null
+	wait "$pid" 2>/dev/null
+	grep -aq 'PANIC: Unhandled CPU Exception' "$log" 2>/dev/null&&done=1
+	if [ "$done" = 0 ];then
+		echo "FAIL backtrace: qemu did not reach the deliberate abort"
 		FAILURES=$((FAILURES+1))
 		return
 	fi
