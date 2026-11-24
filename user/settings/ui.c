@@ -187,7 +187,7 @@ static void settings_status_error(const char*operation,int error){
 }
 
 static void settings_vibration_update(lv_timer_t*timer);
-static bool settings_window_visible(void);
+static bool settings_window_foreground(void);
 static bool settings_vibration_foreground(void);
 
 static void settings_vibration_foreground_error(void){
@@ -305,6 +305,9 @@ static void settings_open(settings_view_id page){
 	if(page==SETTINGS_VIEW_VIBRATION&&previous!=SETTINGS_VIEW_VIBRATION&&
 	   settings_vibration_foreground())
 		(void)settings_vibration_start_page();
+	if(page==SETTINGS_VIEW_VIBRATION&&!settings_vibration_active()&&
+	   settings_main.vibration_timer)
+		settings_vibration_stop_page();
 	if(settings_main.render_pending)return;
 	settings_refresh_page(page);
 	settings_main.render_pending=true;
@@ -965,6 +968,7 @@ static void settings_vibration_single_clicked(lv_event_t*event){
 	settings_main.status[0]=0;
 	if((result=settings_vibration_play_single())<0){
 		settings_status_error(_("Vibration"),errno);
+		settings_vibration_stop_page();
 		settings_open(SETTINGS_VIEW_VIBRATION);
 	}else if(had_status)settings_open(SETTINGS_VIEW_VIBRATION);
 }
@@ -981,6 +985,7 @@ static void settings_vibration_pattern_clicked(lv_event_t*event){
 	settings_main.status[0]=0;
 	if((result=settings_vibration_play_pattern(settings_vibration_now_ms()))<0){
 		settings_status_error(_("Vibration"),errno);
+		settings_vibration_stop_page();
 		settings_open(SETTINGS_VIEW_VIBRATION);
 	}else if(result>0&&!settings_main.vibration_timer){
 		errno=0;
@@ -1661,7 +1666,7 @@ static settings_vibration_size settings_vibration_size_class(void){
 	return SETTINGS_VIBRATION_COMPACT;
 }
 
-static bool settings_window_visible(void){
+static bool settings_window_foreground(void){
 	aux_lv_window*window;
 	gui_window_client*client;
 	gui_window_info info;
@@ -1669,12 +1674,12 @@ static bool settings_window_visible(void){
 	window=lv_display_get_user_data(lv_obj_get_display(settings_main.screen));
 	client=window?aux_lv_window_client(window):NULL;
 	if(!client||gui_window_client_get_info(client,&info)<0)return false;
-	return !!(info.flags&WINDOW_CREATE_VISIBLE);
+	return !!(info.flags&WINDOW_CREATE_VISIBLE)&&info.focused;
 }
 
 static bool settings_vibration_foreground(void){
 	return settings_main.page==SETTINGS_VIEW_VIBRATION&&
-		settings_main.focused&&settings_window_visible();
+		settings_main.focused&&settings_window_foreground();
 }
 
 static lv_obj_t*settings_vibration_group(lv_obj_t*parent,const char*title){
@@ -1732,7 +1737,7 @@ static void settings_page_vibration(lv_obj_t*root){
 		else detail=reason;
 		list=aux_m3_list(page);
 		(void)settings_static_item(list,LV_SYMBOL_WARNING,_("Unavailable"),detail);
-		if(error&&error!=ENODEV)(void)settings_action_item(
+		if(available||(error&&error!=ENODEV))(void)settings_action_item(
 			list,LV_SYMBOL_REFRESH,_("Vibration unavailable"),detail,
 			_("Retry"),settings_vibration_retry_clicked,NULL
 		);
@@ -2754,6 +2759,7 @@ int settings_ui_init(const settings_ui_config*config){
 	if(gui_window_output_dpi(config->output,&settings_main.output_dpi)<0)settings_main.output_dpi=0;
 	settings_services_init();
 	settings_vibration_init();
+	settings_vibration_set_foreground_check(settings_vibration_foreground);
 	return 0;
 }
 
@@ -2780,8 +2786,15 @@ void settings_ui_destroy(void){
 	settings_row_menu_destroy(&settings_main.menu);
 	settings_live_information_destroy(&settings_main.information);
 	settings_services_destroy();
+	settings_vibration_set_foreground_check(NULL);
 	settings_vibration_destroy();
 }
+
+#ifdef SETTINGS_VIBRATION_TEST
+bool settings_vibration_test_timer_running(void){
+	return settings_main.vibration_timer!=NULL;
+}
+#endif
 
 const shell_prefs*settings_ui_prefs(void){
 	return &settings_main.prefs;

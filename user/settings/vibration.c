@@ -37,15 +37,21 @@ static struct{
 	char name[VIBRATION_NAME_MAX];
 	uint64_t pattern_next,poll_retry_at;
 	unsigned intensity,pattern_step;
-	int error;
+	int error,probe_error,open_error;
 	bool available,active,pattern_active,changed,discovery_failed;
 }vibration={.discovery_bus=-1,.discovery_watch=-1,.session_bus=-1,
 	.effect=-1,.intensity=SETTINGS_VIBRATION_INTENSITY_DEFAULT};
 
 #ifdef SETTINGS_VIBRATION_TEST
 static int vibration_test_watch_error,vibration_test_poll_error;
+static int vibration_test_list_error,vibration_test_list_status;
+static int vibration_test_unavailable_error;
+static int vibration_test_effects_transport,vibration_test_effects_status;
+static bool vibration_test_malformed_effects;
+static bool vibration_test_list_fail_after_found;
 static bool vibration_test_clock_set;
 static uint64_t vibration_test_clock;
+static void(*vibration_test_after_upload_cb)(void);
 unsigned settings_vibration_test_session_releases;
 
 void settings_vibration_test_fail_watch(int error){
@@ -64,7 +70,44 @@ void settings_vibration_test_set_clock(uint64_t now){
 void settings_vibration_test_clear_clock(void){
 	vibration_test_clock_set=false;
 }
+
+void settings_vibration_test_after_upload(void(*callback)(void)){
+	vibration_test_after_upload_cb=callback;
+}
+
+void settings_vibration_test_fail_list(int error){
+	vibration_test_list_error=error;
+}
+
+void settings_vibration_test_list_status(int error){
+	vibration_test_list_status=error;
+}
+
+void settings_vibration_test_unavailable(int error){
+	vibration_test_unavailable_error=error;
+}
+
+void settings_vibration_test_fail_effects(int transport,int status){
+	vibration_test_effects_transport=transport;
+	vibration_test_effects_status=status;
+}
+
+void settings_vibration_test_malformed(bool malformed){
+	vibration_test_malformed_effects=malformed;
+}
+
+void settings_vibration_test_list_fail_after_found(bool fail){
+	vibration_test_list_fail_after_found=fail;
+}
 #endif
+
+static settings_vibration_foreground_cb vibration_foreground_check;
+
+void settings_vibration_set_foreground_check(
+	settings_vibration_foreground_cb callback
+){
+	vibration_foreground_check=callback;
+}
 
 static void vibration_copy(char*out,size_t size,const char*text){
 	size_t length=text?strlen(text):0;
@@ -103,12 +146,14 @@ static void vibration_release_method(const char*name,bool count){
 static int vibration_ensure_bus(void){
 	if(vibration.discovery_bus<0&&(vibration.discovery_bus=ipcbus_create())<0){
 		vibration.error=errno?:EIO;
+		vibration.discovery_failed=true;
 		return -1;
 	}
 	if(vibration.discovery_watch>=0)return 0;
 #ifdef SETTINGS_VIBRATION_TEST
 	if(vibration_test_watch_error){
 		vibration.error=vibration_test_watch_error;
+		vibration.discovery_failed=true;
 		errno=vibration.error;
 		return -1;
 	}
@@ -117,6 +162,7 @@ static int vibration_ensure_bus(void){
 		vibration.discovery_bus,VIBRATION_INPUT_ROOT,vibration_watch,NULL
 	))<0){
 		vibration.error=errno?:ENOMEM;
+		vibration.discovery_failed=true;
 		errno=vibration.error;
 		return -1;
 	}
@@ -204,6 +250,12 @@ static void vibration_note_error(int*current,int error){
 		*current=error;
 }
 
+static int vibration_best_error(int first,int second){
+	if(!first)return second;
+	if(!second)return first;
+	return vibration_error_rank(first)>=vibration_error_rank(second)?first:second;
+}
+
 static void vibration_info_name(const char*path,char*out,size_t size){
 	ipcbus_result info={.timeout_ms=VIBRATION_TIMEOUT_MS};
 	const char*text;
@@ -247,37 +299,70 @@ static int vibration_open_device(const char*path,char*out,size_t size){
 static int vibration_scan(bool open,bool*selected_seen){
 	ipcbus_list_cursor cursor={0};
 	char first_path[VIBRATION_PATH_MAX]={0},first_name[VIBRATION_NAME_MAX]={0};
-	bool found=false,selected=false;
-	int best=0;
+	bool found=false,selected=false,scan_failed=false;
 	if(selected_seen)*selected_seen=false;
+	vibration.probe_error=0;
+	if(open)vibration.open_error=0;
 	if(vibration_ensure_bus()<0){
 		vibration.available=false;
+		vibration.probe_error=vibration.error;
 		return -1;
 	}
 	vibration.discovery_failed=false;
 	if(open&&vibration.session_bus<0&&(vibration.session_bus=ipcbus_create())<0){
 		vibration.error=errno?:EIO;
+		vibration.probe_error=vibration.error;
 		vibration.available=false;
 		return -1;
 	}
 	for(;;){
 		ipcbus_result page={.timeout_ms=VIBRATION_TIMEOUT_MS};
-		int r=ipcbus_list_page(
-			vibration.discovery_bus,VIBRATION_INPUT_ROOT,&cursor,&page
-		);
-		if(r<0||page.status<0||(page.flags&IPCBUS_MSGF_ERROR)){
-			int saved=errno?:EIO;
-			vibration_note_error(&best,saved);
+		ipcbus_view unavailable={0};
+		int r;
+#ifdef SETTINGS_VIBRATION_TEST
+		if(vibration_test_list_error){
+			errno=vibration_test_list_error;
+			r=-1;
+		}else
+#endif
+			r=ipcbus_list_page_ex(
+				vibration.discovery_bus,VIBRATION_INPUT_ROOT,
+				&cursor,&page,&unavailable
+			);
+		if(r<0){
+			vibration_note_error(&vibration.probe_error,errno?:EIO);
 			ipcbus_result_release(vibration.discovery_bus,&page);
-			vibration.discovery_failed=true;
-			vibration.available=false;
-			vibration.error=best;
-			if(open&&vibration.session_bus>=0){
-				(void)ipcbus_destroy(vibration.session_bus);
-				vibration.session_bus=-1;
-			}
-			errno=vibration.error;
-			return -1;
+			scan_failed=true;
+			break;
+		}
+		if(page.status<0||(page.flags&IPCBUS_MSGF_ERROR)){
+			int saved=page.status<0?-page.status:EIO;
+			vibration_note_error(&vibration.probe_error,saved);
+			ipcbus_result_release(vibration.discovery_bus,&page);
+			scan_failed=true;
+			break;
+		}
+#ifdef SETTINGS_VIBRATION_TEST
+		if(vibration_test_list_status){
+			vibration_note_error(
+				&vibration.probe_error,vibration_test_list_status
+			);
+			ipcbus_result_release(vibration.discovery_bus,&page);
+			scan_failed=true;
+			break;
+		}
+		if(vibration_test_unavailable_error)vibration_note_error(
+			&vibration.probe_error,vibration_test_unavailable_error
+		);
+#endif
+		for(size_t index=0;index<ipcbus_view_count(unavailable);index++){
+			int64_t error;
+			if(ipcbus_view_int(
+				ipcbus_view_get(ipcbus_view_at(unavailable,index),"error"),
+				&error
+			)&&error>0)vibration_note_error(
+				&vibration.probe_error,(int)error
+			);
 		}
 		for(size_t index=0;index<ipcbus_view_count(page.value);index++){
 			ipcbus_view row=ipcbus_view_at(page.value,index);
@@ -290,21 +375,52 @@ static int vibration_scan(bool open,bool*selected_seen){
 			   strcmp(row_name,"Effects")||
 			   !ipcbus_view_int(ipcbus_view_get(row,"kind"),&kind)||
 			   kind!=IPCBUS_OBJ_PROPERTY)continue;
+#ifdef SETTINGS_VIBRATION_TEST
+			if(vibration_test_effects_transport){
+				vibration_note_error(
+					&vibration.probe_error,
+					vibration_test_effects_transport
+				);
+				continue;
+			}
+			if(vibration_test_effects_status){
+				vibration_note_error(
+					&vibration.probe_error,
+					vibration_test_effects_status
+				);
+				continue;
+			}
+#endif
 			if(ipcbus_read_property(
 				vibration.discovery_bus,path,"Effects",&effects
 			)<0){
-				vibration_note_error(&best,errno?:EIO);
+				vibration_note_error(
+					&vibration.probe_error,errno?:EIO
+				);
 				ipcbus_result_release(vibration.discovery_bus,&effects);
 				continue;
 			}
 			if(effects.status<0){
-				vibration_note_error(&best,-effects.status);
+				vibration_note_error(
+					&vibration.probe_error,-effects.status
+				);
 				ipcbus_result_release(vibration.discovery_bus,&effects);
 				continue;
 			}
+#ifdef SETTINGS_VIBRATION_TEST
+			if(vibration_test_malformed_effects){
+				vibration_note_error(
+					&vibration.probe_error,EBADMSG
+				);
+				ipcbus_result_release(vibration.discovery_bus,&effects);
+				continue;
+			}
+#endif
 			supported=vibration_effects_rumble(effects.value);
 			if(supported<0){
-				vibration_note_error(&best,-supported);
+				vibration_note_error(
+					&vibration.probe_error,-supported
+				);
 				ipcbus_result_release(vibration.discovery_bus,&effects);
 				continue;
 			}
@@ -324,7 +440,9 @@ static int vibration_scan(bool open,bool*selected_seen){
 			if(open&&!vibration.active){
 				char session[VIBRATION_PATH_MAX]={0};
 				if(vibration_open_device(path,session,sizeof(session))<0)
-					vibration_note_error(&best,errno?:EIO);
+					vibration_note_error(
+						&vibration.open_error,errno?:EIO
+					);
 				else{
 					vibration_copy(
 						vibration.device,sizeof(vibration.device),path
@@ -346,6 +464,7 @@ static int vibration_scan(bool open,bool*selected_seen){
 					vibration.active=true;
 					vibration.available=true;
 					vibration.error=0;
+					vibration.open_error=0;
 					if(selected_seen)*selected_seen=true;
 					ipcbus_result_release(
 						vibration.discovery_bus,&effects
@@ -359,6 +478,13 @@ static int vibration_scan(bool open,bool*selected_seen){
 			ipcbus_result_release(vibration.discovery_bus,&effects);
 		}
 		ipcbus_result_release(vibration.discovery_bus,&page);
+#ifdef SETTINGS_VIBRATION_TEST
+		if(vibration_test_list_fail_after_found&&found){
+			vibration_note_error(&vibration.probe_error,EIO);
+			scan_failed=true;
+			break;
+		}
+#endif
 		if(cursor.done)break;
 	}
 	if(open&&!vibration.active&&vibration.session_bus>=0){
@@ -372,16 +498,24 @@ static int vibration_scan(bool open,bool*selected_seen){
 			vibration_copy(vibration.device,sizeof(vibration.device),first_path);
 			vibration_copy(vibration.name,sizeof(vibration.name),first_name);
 		}
-		if(open&&!vibration.active)vibration.error=best?:EIO;
-		else vibration.error=0;
+		if(open&&!vibration.active)
+			vibration.error=vibration_best_error(
+				vibration.probe_error,vibration.open_error
+			)?:EIO;
+		else if(scan_failed)
+			vibration.error=vibration.probe_error?:EIO;
+		else{
+			vibration.error=0;
+			vibration.open_error=0;
+		}
 	}else{
-		vibration.error=best?:ENODEV;
+		vibration.error=vibration.probe_error?:ENODEV;
+		vibration.open_error=0;
 	}
 	if(selected_seen)*selected_seen=selected;
 	if(vibration.error)errno=vibration.error;
-	return 0;
+	return scan_failed&&!found?-1:0;
 }
-
 int settings_vibration_refresh(void){
 	bool seen=false;
 	int r=vibration_scan(false,&seen);
@@ -391,8 +525,11 @@ int settings_vibration_refresh(void){
 		return -1;
 	}
 	if(vibration.active&&!seen){
+		int saved=vibration.available?0:(
+			vibration.probe_error?:ENODEV
+		);
 		vibration_session_release();
-		if(!vibration.available)vibration.error=ENODEV;
+		vibration.error=saved;
 	}
 	return 0;
 }
@@ -405,10 +542,14 @@ int settings_vibration_activate(void){
 		return -1;
 	}
 	if(!vibration.active){
-		if(!vibration.error)vibration.error=ENODEV;
+		vibration.error=vibration_best_error(
+			vibration.probe_error,vibration.open_error
+		)?:ENODEV;
 		errno=vibration.error;
 		return -1;
 	}
+	vibration.error=0;
+	vibration.open_error=0;
 	return 0;
 }
 
@@ -428,6 +569,7 @@ int settings_vibration_poll(void){
 		vibration.poll_retry_at=now+VIBRATION_RETRY_MS;
 		if(vibration.active)vibration_session_release();
 		vibration.available=false;
+		vibration.probe_error=vibration.error;
 		return 1;
 	}
 #ifdef SETTINGS_VIBRATION_TEST
@@ -447,6 +589,7 @@ int settings_vibration_poll(void){
 		}
 		vibration.discovery_failed=true;
 		vibration.error=saved?:EIO;
+		vibration.probe_error=vibration.error;
 		vibration.poll_retry_at=now+VIBRATION_RETRY_MS;
 		if(vibration.active)vibration_session_release();
 		vibration.available=false;
@@ -465,7 +608,11 @@ int settings_vibration_poll(void){
 	if(vibration.active){
 		r=vibration_scan(false,&seen);
 		if(r<0||!seen){
-			int saved=r<0?vibration.error:(vibration.available?0:ENODEV);
+			int saved=r<0?vibration.error:(
+				vibration.available?0:(
+					vibration.probe_error?:ENODEV
+				)
+			);
 			vibration_session_release();
 			if(r<0)vibration.available=false;
 			vibration.error=saved;
@@ -491,6 +638,14 @@ bool settings_vibration_active(void){
 
 int settings_vibration_error(void){
 	return vibration.error;
+}
+
+int settings_vibration_probe_error(void){
+	return vibration.probe_error;
+}
+
+int settings_vibration_open_error(void){
+	return vibration.open_error;
 }
 
 const char*settings_vibration_device_name(void){
@@ -571,6 +726,17 @@ static int vibration_pulse(uint16_t duration_ms,unsigned percent){
 	}
 	ipcbus_writer_fini(&writer);
 	ipcbus_result_release(vibration.session_bus,&reply);
+#ifdef SETTINGS_VIBRATION_TEST
+	if(vibration_test_after_upload_cb){
+		void(*callback)(void)=vibration_test_after_upload_cb;
+		vibration_test_after_upload_cb=NULL;
+		callback();
+	}
+#endif
+	if(vibration_foreground_check&&!vibration_foreground_check()){
+		vibration_session_release();
+		return 0;
+	}
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer,"id");ipcbus_write_int(&writer,vibration.effect);
