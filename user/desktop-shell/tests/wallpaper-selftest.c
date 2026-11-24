@@ -50,5 +50,7 @@ int main(void){
 		"wallpaper heights outside the LVGL ABI are rejected"
 	);
 	if(failures)fprintf(stderr,"desktop-shell-wallpaper-selftest: %u failures\n",failures);
-	return failures?1:0;
+	if(failures)return 1;
+	puts("desktop-shell-wallpaper-selftest: all checks passed");
+	return 0;
 }

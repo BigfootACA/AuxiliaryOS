@@ -1,0 +1,23 @@
+name: wallpaperd
+type: service
+description: The system wallpaper state and preset service
+wanted-by:
+  - user
+after:
+  - confd
+before:
+  - desktop-session
+restart:
+  mode: always
+  delay: 1
+  limit: 0
+service:
+  mode: foreground
+  security:
+    role: service
+  bus-own: [/desktop/wallpaper]
+  startup-pipe: true
+  console: log
+  actions:
+    start:
+      command: /bin/desktopd wallpaperd

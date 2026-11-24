@@ -105,6 +105,7 @@ VALID_GROUPS="$VALID_GROUPS riscv-task-irq smccc irq-action-race"
 VALID_GROUPS="$VALID_GROUPS signal pipe mmap poweroff bootmgrd sshd ext rofs backtrace"
 VALID_GROUPS="$VALID_GROUPS boot boot-linux window sched socket serial init plain debug verbose maxcpus"
 VALID_GROUPS="$VALID_GROUPS efi-net efi-nv efi-el1 bluetooth netdevice nettools image"
+VALID_GROUPS="$VALID_GROUPS wallpaper"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4"
 VALID_GROUPS="$VALID_GROUPS all-smp4 arm64-register"
 VALID_GROUPS="$VALID_GROUPS nomap"
@@ -127,6 +128,7 @@ validate_group_registry(){
 		base="${name%%\$*}"
 		case "$base" in
 			memtestdbg)base=memtest;;
+			wallpaperd)base=wallpaper;;
 		esac
 		found=0
 		for group in $VALID_GROUPS;do
@@ -192,6 +194,7 @@ register_case(){
 		gunyah-rpc-smp4|gunyah-backend-smp4) case_group=gunyah;;
 		dvfs-smp1|dvfs-smp4) case_group=dvfs;;
 		image-user) case_group=image;;
+		wallpaperd) case_group=wallpaper;;
 		compress-user|compress-kernel|compress-initramfs) case_group=compress;;
 	esac
 	for group in "${RUN_GROUP_LIST[@]}";do
@@ -255,6 +258,8 @@ group_runs_case(){
 		image-user)group_runs_case image;;
 		ff-stopped-draw)group_runs_case activity-lifecycle||group_runs_case ff;;
 		ff-idle-wakeups)group_runs_case activity-lifecycle||group_runs_case ff;;
+		wallpaperd)group_runs_case wallpaper;;
+		wallpaper-shell)group_runs_case wallpaper;;
 		compress-user|compress-kernel|compress-initramfs)group_runs_case compress;;
 		anr-ui-progress)group_runs_case anr-ui;;
 		memtestdbg)group_runs_case memtest;;
@@ -1813,6 +1818,15 @@ run_case "settings" 1 yes "loglevel=6 rdinit=/bin/settings-selftest poweroff_aft
 expect_in "settings" "$LOGDIR/settings.log" \
 	'settings selftest: all checks passed' \
 	'settings pages, service updates and accessibility checks pass'
+
+run_case "wallpaperd" 1 yes "loglevel=6 rdinit=/bin/wallpaperd-selftest poweroff_after_test"
+expect_in "wallpaperd" "$LOGDIR/wallpaperd.log" \
+	'wallpaperd selftest: all checks passed' \
+	'wallpaper service state, CAS, events and durable restart pass'
+run_case "wallpaper-shell" 1 yes "loglevel=6 rdinit=/bin/desktop-shell-wallpaper-selftest poweroff_after_test"
+expect_in "wallpaper-shell" "$LOGDIR/wallpaper-shell.log" \
+	'desktop-shell-wallpaper-selftest: all checks passed' \
+	'wallpaper renderer geometry and dark preset checks run'
 
 TESTS=$((TESTS+1))
 if ! group_selected nettools;then

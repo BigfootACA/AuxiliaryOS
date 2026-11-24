@@ -28,6 +28,7 @@
 #include<gui/lvgl-fonts.h>
 #include<gui/lvgl-material.h>
 #include<gui/shell-prefs.h>
+#include<gui/wallpaper-client.h>
 #include<gui/i18n.h>
 #include<gui/image.h>
 #include<gui/image-client.h>
@@ -331,6 +332,11 @@ typedef struct shell_state{
 	uint64_t prefs_poll_after_ms;
 	int prefs_watch;
 	bool prefs_due;
+	int wallpaper_state_watch;
+	int wallpaper_events_watch;
+	bool wallpaper_due;
+	uint64_t wallpaper_watch_retry_ms;
+	uint64_t wallpaper_poll_after_ms;
 	uint64_t ime_poll_after_ms;
 	uint32_t launcher_requests_seen;
 	bool launcher_requests_valid;
@@ -1556,6 +1562,46 @@ static void shell_prefs_event(int bus,int subscription,const ipcbus_message*mess
 	shell_state*state=userdata;
 	(void)bus,(void)subscription;
 	if(shell_prefs_changed(message))state->prefs_due=true;
+}
+
+static void shell_wallpaper_event(int bus,int subscription,const ipcbus_message*message,void*userdata){
+	shell_state*state=userdata;
+	(void)bus,(void)subscription;
+	if(!state||!message)return;
+	if(message->type==IPCBUS_MSG_EVENT||message->type==IPCBUS_MSG_CHANGED||
+		message->type==IPCBUS_MSG_UP||message->type==IPCBUS_MSG_LOST||
+		message->type==IPCBUS_MSG_HANGUP)state->wallpaper_due=true;
+	if(message->type==IPCBUS_MSG_HANGUP){
+		if(state->wallpaper_state_watch>=0)(void)ipcbus_close(state->wallpaper_state_watch);
+		if(state->wallpaper_events_watch>=0)(void)ipcbus_close(state->wallpaper_events_watch);
+		state->wallpaper_state_watch=state->wallpaper_events_watch=-1;
+	}
+}
+
+static void shell_wallpaper_watch(shell_state*state,uint64_t now){
+	int bus;
+	if(!state||state->wallpaper_state_watch>=0)return;
+	if(state->wallpaper_watch_retry_ms&&now<state->wallpaper_watch_retry_ms)return;
+	state->wallpaper_watch_retry_ms=now+SHELL_WM_SUBSCRIBE_RETRY_MS;
+	if((bus=gui_bus())<0)return;
+	state->wallpaper_state_watch=gui_wallpaper_watch_state(bus,shell_wallpaper_event,state);
+	if(state->wallpaper_state_watch<0)return;
+	state->wallpaper_events_watch=gui_wallpaper_watch_events(bus,shell_wallpaper_event,state);
+	if(state->wallpaper_events_watch<0){
+		(void)ipcbus_close(state->wallpaper_state_watch);
+		state->wallpaper_state_watch=-1;
+		return;
+	}
+	state->wallpaper_due=true;
+}
+
+static bool shell_wallpaper_override(shell_prefs*prefs){
+	gui_wallpaper_state wallpaper;
+	int bus;
+	if(!prefs||(bus=gui_bus())<0||gui_wallpaper_read(bus,&wallpaper)<0)return false;
+	/* Stage one has no image renderer; an image state falls back to auto. */
+	prefs->wallpaper=wallpaper.image?SHELL_PREFS_WALLPAPER_AUTO:wallpaper.preset;
+	return true;
 }
 
 /*
@@ -6300,6 +6346,7 @@ static void shell_check_prefs_reload(shell_state*state){
 	bool shade_open,fresh_auto;
 	shell_prefs_init(&fresh);
 	if(shell_prefs_load(&fresh,NULL)<0)return;
+	(void)shell_wallpaper_override(&fresh);
 	fresh_auto=fresh.dpi==SHELL_PREFS_DPI_AUTO;
 	/* Compare densities as used, so an automatic dpi does not read as a change. */
 	fresh.dpi=shell_prefs_resolve_dpi(fresh.dpi,state->output_dpi);
@@ -6402,6 +6449,9 @@ int desktop_shell_main(int argc,char**argv){
 	int option,result=1,saved;
 	uint64_t last_refresh=0;
 	memset(&shell_main,0,sizeof(shell_main));
+	shell_main.prefs_watch=-1;
+	shell_main.wallpaper_state_watch=-1;
+	shell_main.wallpaper_events_watch=-1;
 	desktop_shell_task_preview_cache_init(&shell_main.task_previews);
 	setvbuf(stderr,NULL,_IONBF,0);
 	desktop_shell_notification_store_init(&shell_main.notifications);
@@ -6499,6 +6549,8 @@ int desktop_shell_main(int argc,char**argv){
 		shell_main.prefs.cutout_h=cutout_prefs.cutout_h;
 	}
 	shell_sync_from_prefs(&shell_main);
+	(void)shell_wallpaper_override(&shell_main.prefs);
+	shell_sync_from_prefs(&shell_main);
 	(void)textdomain("desktop-shell");
 	gui_i18n_init_from_prefs(&shell_main.prefs);
 	shell_main.output=output;
@@ -6563,6 +6615,7 @@ int desktop_shell_main(int argc,char**argv){
 	shell_main.last_input_ms=shell_now_ms();
 	shell_main.prefs_watch=shell_prefs_watch(gui_bus(),shell_prefs_event,&shell_main);
 	shell_main.prefs_due=true;
+	shell_wallpaper_watch(&shell_main,shell_now_ms());
 	if(once){
 		shell_finish_ttf_apply(&shell_main);
 		result=0;
@@ -6611,6 +6664,13 @@ int desktop_shell_main(int argc,char**argv){
 			shell_main.prefs_due=false;
 			shell_check_prefs_reload(&shell_main);
 		}
+		shell_wallpaper_watch(&shell_main,ms);
+		if(shell_main.wallpaper_due||
+			(shell_main.wallpaper_state_watch<0&&ms>=shell_main.wallpaper_poll_after_ms)){
+			shell_main.wallpaper_due=false;
+			shell_main.wallpaper_poll_after_ms=ms+SHELL_WM_FALLBACK_MS;
+			shell_check_prefs_reload(&shell_main);
+		}
 		shell_finish_ttf_apply(&shell_main);
 		shell_check_idle_lock(&shell_main,ms);
 		if(shell_main.locked){
@@ -6657,6 +6717,8 @@ int desktop_shell_main(int argc,char**argv){
 	shell_close_inputs(&shell_main);
 	if(shell_main.wm_watching)(void)ipcbus_close(shell_main.wm_watch);
 	if(shell_main.prefs_watch>=0)(void)ipcbus_close(shell_main.prefs_watch);
+	if(shell_main.wallpaper_state_watch>=0)(void)ipcbus_close(shell_main.wallpaper_state_watch);
+	if(shell_main.wallpaper_events_watch>=0)(void)ipcbus_close(shell_main.wallpaper_events_watch);
 	shell_ime_close(&shell_main.ime);
 	shell_lock_close(&shell_main.lock);
 	shell_session_menu_close(&shell_main.session_menu);

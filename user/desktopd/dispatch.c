@@ -9,6 +9,7 @@ int notificationd_main(int argc,char**argv);
 int notify_send_main(int argc,char**argv);
 int portal_main(int argc,char**argv);
 int imaged_main(int argc,char**argv);
+int wallpaperd_main(int argc,char**argv);
 int assistive_applet_main(int argc,char**argv);
 int open_main(int argc,char**argv);
 int app_registry_main(int argc,char**argv);
@@ -22,6 +23,7 @@ static const multicall_applet applets[]={
 	{"notify-send",notify_send_main},
 	{"portald",portal_main},
 	{"imaged",imaged_main},
+	{"wallpaperd",wallpaperd_main},
 	{"assistive",assistive_applet_main},
 	{"open",open_main},
 	{"app-registry",app_registry_main},

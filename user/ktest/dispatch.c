@@ -39,6 +39,7 @@ int desktop_shell_production_accessibility_selftest_main(int argc,char**argv);
 int desktop_shell_selftest_main(int argc,char**argv);
 int desktop_shell_task_preview_selftest_main(int argc,char**argv);
 int desktop_shell_wallpaper_selftest_main(int argc,char**argv);
+int wallpaperd_selftest_main(int argc,char**argv);
 int devctl_selftest_main(int argc,char**argv);
 int dlopen_selftest_main(int argc,char**argv);
 int efi_bus_selftest_main(int argc,char**argv);
@@ -137,6 +138,7 @@ static const multicall_applet applets[]={
 	{"desktop-shell-selftest",desktop_shell_selftest_main},
 	{"desktop-shell-task-preview-selftest",desktop_shell_task_preview_selftest_main},
 	{"desktop-shell-wallpaper-selftest",desktop_shell_wallpaper_selftest_main},
+	{"wallpaperd-selftest",wallpaperd_selftest_main},
 	{"devctl-selftest",devctl_selftest_main},
 	{"dlopen-selftest",dlopen_selftest_main},
 	{"efi-bus-selftest",efi_bus_selftest_main},

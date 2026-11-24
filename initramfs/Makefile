@@ -65,6 +65,7 @@ test-applets := app-launcher-selftest assistive-selftest \
 	portal-overlay-test portal-selftest regedit-selftest \
 	registry-editor-selftest screen-test screen-test-selftest \
 	settings-selftest sh-selftest sshd-session-test sve-selftest \
+	wallpaperd-selftest \
 	system-monitor-selftest tcp-mass-stress terminal-selftest \
 	text-editor-selftest touch-test touch-test-benchmark \
 	touch-test-selftest wifi-test window-manager-selftest xml-demo \

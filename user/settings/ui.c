@@ -7,10 +7,12 @@
 #include"services.h"
 #include"bluetooth.h"
 #include<gui/lvgl-app-host.h>
+#include<gui/bus.h>
 #include<gui/lvgl-material.h>
 #include<gui/i18n.h>
 #include<gui/session.h>
 #include<gui/shell-prefs.h>
+#include<gui/wallpaper-client.h>
 #include<gui/theme-pack.h>
 #include<gui/wm-client.h>
 #include<errno.h>
@@ -119,8 +121,13 @@ typedef struct settings_ctx{
 static settings_ctx settings_main;
 
 static int settings_save(void*opaque,const shell_prefs*prefs){
+	shell_prefs saved=*prefs;
+	gui_wallpaper_state wallpaper;
+	int bus;
 	(void)opaque;
-	return shell_prefs_save(prefs,NULL);
+	if((bus=gui_bus())>=0&&gui_wallpaper_read(bus,&wallpaper)==0&&!wallpaper.image)
+		saved.wallpaper=wallpaper.preset;
+	return shell_prefs_save(&saved,NULL);
 }
 
 static const settings_preferences_ops settings_preferences={
@@ -452,9 +459,20 @@ static void settings_choose_theme(uintptr_t value){
 }
 
 static void settings_choose_wallpaper(uintptr_t value){
-	shell_prefs previous=settings_main.prefs;
-	settings_main.prefs.wallpaper=(shell_prefs_wallpaper)value;
-	settings_commit(&previous);
+	gui_wallpaper_state current,updated;
+	bool changed=false;
+	int bus;
+	if(value>SHELL_PREFS_WALLPAPER_SOLID)return;
+	if((bus=gui_bus())<0||gui_wallpaper_read(bus,&current)<0||
+		gui_wallpaper_set_preset(bus,current.id,(shell_prefs_wallpaper)value,&updated,&changed)<0){
+		snprintf(settings_main.status,sizeof(settings_main.status),"%s",strerror(errno));
+		settings_open(settings_main.page);
+		return;
+	}
+	settings_main.prefs.wallpaper=updated.preset;
+	(void)changed;
+	settings_main.status[0]=0;
+	settings_open(settings_main.page);
 }
 
 static void settings_choose_nav(uintptr_t value){
@@ -1943,6 +1961,13 @@ int settings_ui_init(const settings_ui_config*config){
 	if(config->prefs)settings_main.prefs=*config->prefs;
 	else if(shell_prefs_load(&settings_main.prefs,NULL)<0)
 		settings_status_error("Load settings",errno);
+	{
+		gui_wallpaper_state wallpaper;
+		int bus=gui_bus();
+		if(bus>=0&&gui_wallpaper_read(bus,&wallpaper)==0)
+			settings_main.prefs.wallpaper=wallpaper.image?
+				SHELL_PREFS_WALLPAPER_AUTO:wallpaper.preset;
+	}
 	if(aux_theme_pack_list(
 		settings_main.theme_packs,AUX_THEME_PACK_MAX,&settings_main.theme_pack_count
 	)<0)settings_status_error("Load themes",errno);
