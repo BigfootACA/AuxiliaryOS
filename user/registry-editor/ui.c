@@ -1139,6 +1139,14 @@ void registry_editor_build(lv_obj_t*screen,void*opaque){
 	lv_obj_t*bar,*toolbar,*panes,*tree,*values,*status,*open;
 	if(!app||!screen)return;
 	app->screen=screen;
+	if(app->pending){
+		(void)lv_async_call_cancel(registry_render_async,app);
+		app->pending=false;
+	}
+	if(app->lists_pending){
+		(void)lv_async_call_cancel(registry_lists_async,app);
+		app->lists_pending=false;
+	}
 	aux_m3_recycler_destroy(app->tree_recycler);
 	aux_m3_recycler_destroy(app->value_recycler);
 	app->tree_recycler=NULL,app->value_recycler=NULL;
