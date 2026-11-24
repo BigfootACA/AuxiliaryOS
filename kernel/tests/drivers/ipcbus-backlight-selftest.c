@@ -13,6 +13,7 @@
 #include<kernel/interaction/display/backlight.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/tests/ipcbus-wait.h>
+#include"../../ipc/ipcbus/ipcbus-private.h"
 #include"../../drivers/interaction/display/qcom/qcom-dsi/qcom-dsi-host.h"
 
 extern backlight_scale aw99706_test_scale(void);
@@ -20,7 +21,6 @@ extern backlight_scale ktz8866_test_scale(void);
 
 static unsigned passed,failed;
 static uint8_t property_value[8192];
-static uint8_t request_data[256];
 
 static bool check(bool good,const char*message){
 	if(good)passed++;
@@ -155,22 +155,100 @@ static int64_t generation(void){
 	return result;
 }
 
-static int write_brightness(const char*path,int64_t value){
+/* Exercise the named property SET path with the same credentials and stamp as the syscall. */
+static int set_wire(ipcbus_kconn*conn,const char*path,ipcbus_writer*w){
+	ipcbus_property*prop;
+	ipcbus_pvalue*proposal;
+	ipcbus_sender who;
+	perm_cred cred;
+	ipcbus_src src={0};
+	uint64_t version;
+	int32_t status;
+	int r=w->error;
+	if(!r)r=ipcbus_writer_finish(w,&src.kptr,&src.len);
+	if(r)return r;
+	if((r=ipcbus_property_lookup(path,"Brightness",NULL,0,&prop,NULL)))return r;
+	ipcbus_sender_current(&who,conn);
+	perm_cred_current(&cred);
+	cred.bus=who.bus;
+	if(!(r=ipcbus_pvalue_new(&src,&who,&proposal)))
+		r=ipcbus_property_write(prop,proposal,false,&cred,conn,0,&status,&version);
+	ipcbus_property_put(prop);
+	return r;
+}
+
+static int write_brightness(ipcbus_kconn*conn,const char*path,int64_t value){
 	ipcbus_writer w;
-	const void*data;
-	size_t length;
 	int r;
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_int(&w,value);
-	r=w.error;
-	if(!r)r=ipcbus_writer_finish(&w,&data,&length);
-	if(!r&&length<=sizeof(request_data)){
-		memcpy(request_data,data,length);
-		data=request_data;
-	}
-	if(!r)r=ipcbus_kproperty_write(path,"Brightness",data,length,0,NULL);
+	r=set_wire(conn,path,&w);
 	ipcbus_writer_fini(&w);
 	return r;
+}
+
+static bool read_level(ipcbus_kconn*conn,const char*path,unsigned level){
+	ipcbus_pvalue*v;
+	perm_cred cred;
+	int64_t got;
+	bool ok;
+	perm_cred_current(&cred);
+	cred.bus=conn->id;
+	if(ipcbus_property_lookup(path,"Brightness",&cred,PERM_READ,NULL,&v))return false;
+	ok=ipcbus_view_int(ipcbus_view_root(v->data,v->len,NULL),&got)&&got==level;
+	ipcbus_pvalue_put(v);
+	return ok;
+}
+
+static void writer_access(const char*path,ipcbus_kconn*conn,uid_t host_uid,bool allowed,const char*label){
+	task*t=task_current();
+	uid_t saved=t->euid;
+	unsigned sets=mock_sets,previous=mock_value,next=previous==51?52:51;
+	int r;
+	t->euid=host_uid;
+	bool readable=conn&&read_level(conn,path,previous);
+	r=write_brightness(conn,path,next);
+	t->euid=saved;
+	if(conn)check(readable,"reader sees current Brightness on its own bus");
+	check(r==(allowed?0:EACCES),label);
+	check(mock_sets==sets+(allowed?1U:0U)&&mock_value==(allowed?next:previous),
+		"only an authorized write changes hardware and calls the setter once");
+}
+
+static void check_writers(const char*path,ipcbus_kconn*first,ipcbus_kconn*second){
+	task*t=task_current();
+	ipcbus_property*fixture;
+	ipcbus_writer w;
+	uid_t saved=t->euid;
+	unsigned sets,previous;
+	check(first->id&&second->id&&first->id!=second->id,"use two distinct live bus identities");
+	writer_access(path,first,0,true,"host root can set Brightness");
+	writer_access(path,second,1000,false,"ordinary reader on another bus cannot write");
+	writer_access(path,first,1000,false,"an unprivileged task cannot inherit an earlier root writer's rights on the same bus");
+	/* Fixture: namespace uid 0 maps to host uid 100000. CLONE_NEWUSER is disabled on this base. */
+	writer_access(path,second,100000,false,"namespace-local root with a nonzero host uid cannot write");
+	writer_access(path,second,0,true,"host root can write on a different live bus");
+	writer_access(path,NULL,0,false,"root without a stamped bus cannot write");
+	/* Give a synthetic DAC owner write permission; the independent host-uid check must still refuse. */
+	if(check(!ipcbus_property_lookup(path,"Brightness",NULL,0,&fixture,NULL),"hold the mock property for the DAC control")){
+		if(check(!ipcbus_kproperty_set_perm(fixture,100000,0,0644,NULL,0),"assign the mock DAC owner")){
+			writer_access(path,second,100000,false,"DAC ownership cannot authorize a non-root host stamp");
+			check(!ipcbus_kproperty_set_perm(fixture,0,0,0644,NULL,0),"restore the mock DAC owner");
+		}
+		ipcbus_property_put(fixture);
+	}
+	sets=mock_sets,previous=mock_value;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"uid");ipcbus_write_int(&w,0);
+	ipcbus_write_key(&w,"bus");ipcbus_write_int(&w,first->id);
+	ipcbus_write_key(&w,"role");ipcbus_write_int(&w,AUX_ROLE_ADMIN);
+	ipcbus_write_map_end(&w);
+	t->euid=1000;
+	int r=set_wire(second,path,&w);
+	t->euid=saved;
+	ipcbus_writer_fini(&w);
+	check(r==EACCES&&mock_sets==sets&&mock_value==previous,"payload identity claims grant no setter access");
 }
 
 static int recv_changed(ipcbus_kconn*conn,unsigned*brightness){
@@ -252,7 +330,7 @@ static int backlight_selftest(void){
 	check(before>0&&generation()>before,"detaching invalidates collection discovery");
 	if(check(panel_output(path,false),"detaching clears panel_output"))
 		check(!recv_changed(conn,&brightness),"detachment emits Changed");
-	check(!write_brightness(path,39)&&mock_sets==0,"disabled brightness is remembered without a hardware write");
+	check(!write_brightness(conn,path,39)&&mock_sets==0,"disabled brightness is remembered without a hardware write");
 	check(!backlight_enable(&mock),"enable the synthetic backlight");
 	check(mock_sets==1&&mock_value==39,"first enable applies the remembered level");
 	if(!check(!get(path,"Info",&value),"read backlight Info"))goto out;
@@ -281,12 +359,12 @@ static int backlight_selftest(void){
 	if(!check(!ipcbus_kconn_create(0,&conn),"create fresh change observer"))goto out;
 	check(!ipcbus_kconn_subscribe(conn,path,"Changed",0,&subscription),
 		"subscribe to backlight changes");
-	check(!write_brightness(path,70),"Brightness accepts a valid step");
+	check(!write_brightness(conn,path,70),"Brightness accepts a valid step");
 	check(mock_sets>=1&&mock_value==70,
 		"Brightness calls the existing setter");
-	check(write_brightness(path,101)==ERANGE,
+	check(write_brightness(conn,path,101)==ERANGE,
 		"Brightness rejects a step above the maximum");
-	check(write_brightness(path,-1)==ERANGE,
+	check(write_brightness(conn,path,-1)==ERANGE,
 		"Brightness rejects a negative step");
 	check(!recv_changed(conn,&brightness)&&brightness==70,
 		"a brightness change publishes private state");
@@ -331,7 +409,7 @@ static int backlight_selftest(void){
 			mock_value==0,"bl_power update blanks the provider");
 		file_unref(file),file=NULL;
 	}
-	check(!write_brightness(path,70)&&mock.brightness==70&&mock_value==0,
+	check(!write_brightness(conn,path,70)&&mock.brightness==70&&mock_value==0,
 		"brightness stays dark while bl_power is asserted");
 	check(!file_open(NULL,&file,"/sys/class/backlight/ipcbus-test/bl_power",
 		FILE_READ|FILE_WRITE),"reopen the Linux bl_power view");
@@ -380,6 +458,8 @@ static int backlight_selftest(void){
 			!memcmp(text,"linear\n",7),"scale reports the provider scale");
 		file_unref(file),file=NULL;
 	}
+	check_writers(path,conn,inventory);
+	check(!write_brightness(conn,path,70),"restore the original test brightness");
 	check(!backlight_device_unregister(&mock),
 		"unregister the synthetic backlight");
 	check(get(path,"Info",&value)==ENOENT,
@@ -390,8 +470,8 @@ static int backlight_selftest(void){
 	next=discover(conn,mock.name,replacement);
 	if(!check(next>0,"discover the replacement provider"))goto out;
 	check(next!=instance&&strcmp(path,replacement),"replacement has a new instance and a new path");
-	check(write_brightness(path,37)==ENOENT&&mock.brightness==70,"stale writer cannot change replacement brightness");
-	check(!write_brightness(replacement,36)&&mock.brightness==36,"replacement accepts writes at its own path");
+	check(write_brightness(conn,path,37)==ENOENT&&mock.brightness==70,"stale writer cannot change replacement brightness");
+	check(!write_brightness(conn,replacement,36)&&mock.brightness==36,"replacement accepts writes at its own path");
 out:
 	if(changes)ipcbus_ksub_destroy(changes);
 	if(inventory)ipcbus_kconn_destroy(inventory);

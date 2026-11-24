@@ -87,10 +87,10 @@ static int read_property(ipcbus_writer*w,const ipcbus_kread*read,void*data){
 	return r;
 }
 
-static int review_property(ipcbus_kproperty*prop,ipcbus_view value,pid_t pid,void*data){
+static int review_property(ipcbus_kproperty*prop,ipcbus_view value,
+	const ipcbus_sender*sender,void*data){
 	bus_property*p=data;
-	(void)prop;
-	(void)pid;
+	(void)prop;(void)sender;
 	if(!enter(p->bus))return -ENODEV;
 	int r=ipcbus_view_type(value)==p->desc->type?0:EINVAL;
 	if(!r)r=p->desc->set(p->bus->data,p->desc->id,value);

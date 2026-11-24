@@ -903,7 +903,7 @@ static int input_session_capabilities_read(ipcbus_writer*w,
 }
 
 static int input_session_configuration_review(ipcbus_kproperty*prop,
-	ipcbus_view value,pid_t pid,void*priv){
+	ipcbus_view value,const ipcbus_sender*sender,void*priv){
 	struct input_session*session=priv;
 	uint64_t*masks[EV_CNT]={0};
 	uint64_t*old[EV_CNT];
@@ -911,7 +911,7 @@ static int input_session_configuration_review(ipcbus_kproperty*prop,
 	clockid_t clock;
 	uint32_t types=0;
 	int r;
-	(void)prop;(void)pid;
+	(void)prop;(void)sender;
 	if(kiosk_guard_input_check(true))return EPERM;
 	if(!value.at||ipcbus_view_type(value)!=IPCBUS_TYPE_MAP)return EINVAL;
 	if((r=input_clock_parse(ipcbus_view_get(value,"clock"),&clock)))goto out;

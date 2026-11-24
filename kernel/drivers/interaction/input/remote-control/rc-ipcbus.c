@@ -202,14 +202,14 @@ static int rc_object_configuration_read(ipcbus_writer*w,
 }
 
 static int rc_object_configuration_review(ipcbus_kproperty*prop,
-	ipcbus_view value,pid_t pid,void*priv){
+	ipcbus_view value,const ipcbus_sender*sender,void*priv){
 	struct rc_ipcbus_object*object=priv;
 	rc_dev*rc=object->rc;
 	ipcbus_view field;
 	uint32_t protocol,carrier,duty,timeout,receive,transmit,mask;
 	int64_t number;
 	int r;
-	(void)prop;(void)pid;
+	(void)prop;(void)sender;
 	if(!value.at||ipcbus_view_type(value)!=IPCBUS_TYPE_MAP)return EINVAL;
 	if((r=mutex_lock(&rc->lock))!=0)return r;
 	protocol=rc->protocol;

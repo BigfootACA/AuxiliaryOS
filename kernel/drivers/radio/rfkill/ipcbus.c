@@ -161,12 +161,13 @@ static int rfk_blocked_read(ipcbus_writer*w,const ipcbus_kread*read,void*priv){
 	return ipcbus_write_bool(w,blocked);
 }
 
-static int rfk_soft_review(ipcbus_kproperty*prop,ipcbus_view value,pid_t pid,
+static int rfk_soft_review(ipcbus_kproperty*prop,ipcbus_view value,
+	const ipcbus_sender*sender,
 	void*priv){
 	struct rfk_object*object=priv;
 	bool blocked;
 	int r;
-	(void)prop;(void)pid;
+	(void)prop;(void)sender;
 	if(!ipcbus_view_bool(value,&blocked))return -EINVAL;
 	if((r=rfkill_set_block(object->rfk,blocked)))return -r;
 	return 0;

@@ -305,10 +305,11 @@ static int publish_method(const char*name,ipcbus_kmethod_fn handler,void*priv,ip
 	return r;
 }
 
-static int set_dma_handoff(ipcbus_kproperty*property,ipcbus_view value,pid_t pid,void*priv){
+static int set_dma_handoff(ipcbus_kproperty*property,ipcbus_view value,
+	const ipcbus_sender*sender,void*priv){
 	device_dma_handoff_mode mode;
 	int r=parse_dma_handoff(value,&mode);
-	(void)property;(void)pid;(void)priv;
+	(void)property;(void)sender;(void)priv;
 	if(r)return -r;
 	device_dma_handoff_set_mode(mode);
 	return 0;

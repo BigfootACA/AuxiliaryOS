@@ -174,7 +174,8 @@ static int review_kernel(ipcbus_kcall*kc,void*priv){
 	ipcbus_pvalue*value=kc->value;
 	int r;
 	if(!value)return -EINVAL;
-	if((r=prop->fn(prop,ipcbus_view_root(value->data,value->len,NULL),value->who.pid,prop->priv)))return r;
+	if((r=prop->fn(prop,ipcbus_view_root(value->data,value->len,NULL),
+	   &value->who,prop->priv)))return r;
 	if((r=store(prop,ipcbus_pvalue_get(value),false,NULL)))return -r;
 	return 0;
 }

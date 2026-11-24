@@ -763,11 +763,13 @@ static int state_read(ipcbus_writer*w,const ipcbus_kread*read,void*priv){
 	return r;
 }
 
-static int config_review(ipcbus_kproperty*prop,ipcbus_view value,pid_t pid,
+static int config_review(ipcbus_kproperty*prop,ipcbus_view value,
+	const ipcbus_sender*sender,
 	void*priv){
 	media_session*session=priv;
 	(void)prop;
-	if(pid&&pid!=session->owner_pid&&pid!=session->owner_tgid)
+	if(sender&&sender->bus&&sender->pid!=session->owner_pid&&
+	   sender->tgid!=session->owner_tgid)
 		return -EPERM;
 	mutex_lock_uninterruptible(&session->lock);
 	int r=session->closed||(session->state!=MEDIA_SESSION_CREATED&&

@@ -401,20 +401,20 @@ static int sensor_outputs_read(ipcbus_writer *w, const ipcbus_kread *read,
 }
 
 static int sensor_outputs_review(ipcbus_kproperty *prop, ipcbus_view value,
-				 pid_t pid, void *priv)
+					 const ipcbus_sender *sender, void *priv)
 {
 	sensor_bus_object *object = priv;
 	struct sensor_device *sensor = object ? object->sensor : NULL;
 	task *caller = task_current();
-	ipcbus_kread read = { .kernel = pid == 0 };
+	ipcbus_kread read = { .kernel = !sender || !sender->bus };
 	(void)prop;
-	if (pid) {
-		if (!caller || caller->pid != pid)
+	if (sender && sender->bus) {
+		if (!caller || caller->pid != sender->pid)
 			return -EACCES;
-		read.uid = caller->euid;
-		read.gid = caller->egid;
-		read.pid = caller->pid;
-		read.tgid = caller->tgid;
+		read.uid = sender->uid;
+		read.gid = sender->gid;
+		read.pid = sender->pid;
+		read.tgid = sender->tgid;
 	}
 	if (sensor_access_check(&read))
 		return -EACCES;

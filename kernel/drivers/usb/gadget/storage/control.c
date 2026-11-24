@@ -132,9 +132,10 @@ static int request_composition(ipcbus_view value,unsigned seconds,uint64_t*gener
 	return -r;
 }
 
-static int set_composition(ipcbus_kproperty*property,ipcbus_view value,pid_t pid,void*private){
+static int set_composition(ipcbus_kproperty*property,ipcbus_view value,
+	const ipcbus_sender*sender,void*private){
 	int r;
-	(void)property;(void)pid;(void)private;
+	(void)property;(void)sender;(void)private;
 	r=request_composition(value,0,NULL);
 	return r?:1;
 }

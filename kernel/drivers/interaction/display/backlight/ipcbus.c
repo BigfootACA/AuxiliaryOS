@@ -151,11 +151,12 @@ static int bl_capabilities_read(ipcbus_writer*w,const ipcbus_kread*read,
 }
 
 static int bl_brightness_review(ipcbus_kproperty*prop,ipcbus_view value,
-	pid_t pid,void*priv){
+	const ipcbus_sender*sender,void*priv){
 	struct bl_object*object=priv;
 	int64_t brightness;
 	int r;
-	(void)prop;(void)pid;
+	(void)prop;
+	if(!sender||sender->uid!=0||!sender->bus)return -EACCES;
 	if(!value.at||ipcbus_view_type(value)!=IPCBUS_TYPE_INTEGER)return -EINVAL;
 	if(!ipcbus_view_int(value,&brightness))return -EINVAL;
 	if(brightness<0||

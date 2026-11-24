@@ -170,14 +170,14 @@ static int fuse_capabilities_read(ipcbus_writer*w,const ipcbus_kread*read,
 }
 
 static int fuse_limits_review(ipcbus_kproperty*prop,ipcbus_view value,
-	pid_t pid,void*priv){
+	const ipcbus_sender*sender,void*priv){
 	struct fuse_object*object=priv;
 	ipcbus_view max_view=ipcbus_view_get(value,"max_background");
 	ipcbus_view threshold_view=ipcbus_view_get(value,"congestion_threshold");
 	int64_t max_background,threshold;
 	size_t i;
 	int r;
-	(void)prop;(void)pid;
+	(void)prop;(void)sender;
 	if(!value.at||ipcbus_view_type(value)!=IPCBUS_TYPE_MAP)return -EINVAL;
 	for(i=0;i<ipcbus_view_count(value);i++){
 		const char*key=ipcbus_view_key_at(value,i,NULL);

@@ -104,9 +104,10 @@ static int mode_read(ipcbus_writer *writer,const ipcbus_kread *read,void *privat
 	unsigned mode=mac_get_mode();
 	return ipcbus_write_string(writer,mode==0?"disabled":mode==1?"permissive":"enforcing");
 }
-static int mode_review(ipcbus_kproperty *property,ipcbus_view value,pid_t pid,void *private)
+static int mode_review(ipcbus_kproperty *property,ipcbus_view value,
+	const ipcbus_sender *sender,void *private)
 {
-	(void)property;(void)pid;(void)private;
+	(void)property;(void)sender;(void)private;
 	size_t size;
 	const char *text=ipcbus_view_string(value,&size);
 	if(!text)return -EINVAL;

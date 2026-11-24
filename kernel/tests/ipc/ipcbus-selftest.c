@@ -924,11 +924,12 @@ static void test_kfiles_out(void){
 static unsigned reviews;
 
 // takes even integers as they are, refuses odd ones, and writes 100 for a negative one
-static int review_even(ipcbus_kproperty*prop,ipcbus_view value,pid_t pid,void*priv){
+static int review_even(ipcbus_kproperty*prop,ipcbus_view value,
+	const ipcbus_sender*sender,void*priv){
 	const void*data;
 	size_t len;
 	int64_t i;
-	(void)pid;(void)priv;
+	(void)sender;(void)priv;
 	reviews++;
 	if(!ipcbus_view_int(value,&i))return -EINVAL;
 	if(i<0){

@@ -75,6 +75,21 @@ extern ipcbus_kpublication*ipcbus_kpublication_new(const char*service,struct mm_
 extern void ipcbus_kpublication_put(ipcbus_kpublication*pub);
 extern void ipcbus_kpublication_open(ipcbus_kpublication*pub);
 extern int ipcbus_kpublication_reply(ipcbus_kpublication*pub,ipcbus_kcall*call);
+typedef struct ipcbus_sender ipcbus_sender;
+
+struct ipcbus_sender{
+	uint8_t role;
+	char role_unit[64];
+	int32_t pid;
+	int32_t tgid;
+	int32_t sid;
+	uint32_t ngroups;
+	uint32_t groups[IPCBUS_MAX_GROUPS];
+	uint32_t uid;
+	uint32_t gid;
+	uint64_t caps;
+	uint64_t bus;
+};
 
 /*
  * A kernel method's handler. Its return value is the status the caller
@@ -87,7 +102,9 @@ typedef int(*ipcbus_kmethod_fn)(ipcbus_kcall*call,void*priv);
  * context: 0 takes the value as it is, more than 0 accepts having set
  * whatever the property should hold instead, less than 0 refuses.
  */
-typedef int(*ipcbus_kproperty_review_fn)(ipcbus_kproperty*prop,ipcbus_view value,pid_t pid,void*priv);
+typedef int(*ipcbus_kproperty_review_fn)(
+	ipcbus_kproperty*prop,ipcbus_view value,const ipcbus_sender*sender,void*priv
+);
 /* The caller whose read or watch this value is for, never the worker's. */
 typedef struct ipcbus_kread{
 	uid_t uid;

@@ -714,14 +714,14 @@ static int block_raw_write_read(ipcbus_writer*w,const ipcbus_kread*read,void*pri
 }
 
 static int block_raw_write_review(
-	ipcbus_kproperty*prop,ipcbus_view value,pid_t pid,void*priv
+	ipcbus_kproperty*prop,ipcbus_view value,const ipcbus_sender*sender,void*priv
 ){
 	ipcbus_writer w;
 	const void*data;
 	size_t len;
 	bool allowed;
 	int r;
-	(void)pid;
+	(void)sender;
 	(void)priv;
 	if(!ipcbus_view_bool(value,&allowed))return -EINVAL;
 	mutex_lock_uninterruptible(&block_raw_write_policy_lock);

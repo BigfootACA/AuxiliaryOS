@@ -624,8 +624,8 @@ static int mtaudio_cards_read(ipcbus_writer*w,const ipcbus_kread*read,
 }
 
 static int mtaudio_ppm_review(ipcbus_kproperty*prop,ipcbus_view value,
-	pid_t pid,void*priv){
-	(void)prop;(void)pid;
+	const ipcbus_sender*sender,void*priv){
+	(void)prop;(void)sender;
 	mtaudio_card*card=priv;
 	int64_t ppm=0;
 	if(!ipcbus_view_int(value,&ppm)||ppm< -1000||ppm>1000)return -EINVAL;

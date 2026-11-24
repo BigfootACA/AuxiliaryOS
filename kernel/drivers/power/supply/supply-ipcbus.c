@@ -367,7 +367,8 @@ static int ps_review_value(power_supply*psy,enum power_supply_property property,
 	return 0;
 }
 
-static int ps_values_review(ipcbus_kproperty*prop,ipcbus_view value,pid_t pid,
+static int ps_values_review(ipcbus_kproperty*prop,ipcbus_view value,
+	const ipcbus_sender*sender,
 	void*priv){
 	struct ps_object*object=priv;
 	union power_supply_propval requested={0};
@@ -376,7 +377,7 @@ static int ps_values_review(ipcbus_kproperty*prop,ipcbus_view value,pid_t pid,
 	bool found=false;
 	size_t count;
 	int r;
-	(void)prop;(void)pid;
+	(void)prop;(void)sender;
 	if(!value.at||ipcbus_view_type(value)!=IPCBUS_TYPE_MAP)return -EINVAL;
 	count=ipcbus_view_count(value);
 	if(!count)return -EINVAL;

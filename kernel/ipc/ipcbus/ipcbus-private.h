@@ -142,24 +142,7 @@ typedef struct ipcbus_sub ipcbus_sub;
 typedef struct ipcbus_property ipcbus_property;
 typedef struct ipcbus_pvalue ipcbus_pvalue;
 
-// who sent a message, as stamped in its header, or made an object
-typedef struct ipcbus_sender{
-	uint8_t role;
-	char role_unit[64];
-	int32_t pid;
-	int32_t tgid;
-	int32_t sid;
-	// effective ids
-	uint32_t uid;
-	uint32_t gid;
-	uint32_t ngroups;
-	uint32_t groups[IPCBUS_MAX_GROUPS];
-	// effective capabilities captured at send time
-	uint64_t caps;
-	// the bus it came from, 0 for the kernel
-	uint64_t bus;
-}ipcbus_sender;
-
+// who sent a message is declared by the public kernel API header
 struct ipcbus_kpublication{
 	unsigned refs;
 	bool open;
@@ -171,7 +154,6 @@ struct ipcbus_kpublication{
 
 extern ipcbus_kpublication*ipcbus_kpublication_get(ipcbus_kpublication*pub);
 extern void ipcbus_kpublication_add(ipcbus_kpublication*pub,ipcbus_entry*entry);
-
 // who owns a channel, method or property and what others may do, under its entry's lock
 typedef struct ipcbus_perm{
 	uint32_t uid;

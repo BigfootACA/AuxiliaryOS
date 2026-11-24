@@ -346,11 +346,11 @@ static int session_event_worker(void*data){
 }
 
 static int session_config_review(ipcbus_kproperty*prop,ipcbus_view value,
-	pid_t pid,void*priv){
+	const ipcbus_sender*sender,void*priv){
 	struct gpio_bus_session*session=priv;
 	struct session_config config;
 	int r;
-	(void)prop;(void)pid;
+	(void)prop;(void)sender;
 	if((r=session_parse_config(value,session->lease.count,false,NULL,0,
 	   &config)))return -r;
 	mutex_lock_uninterruptible(&session->io_lock);
