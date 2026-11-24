@@ -639,6 +639,9 @@ $(O)/user/ktests/obj/user/settings/backend-posix.c.o: default-cflags += -DSETTIN
 $(O)/user/ktests/settings-selftest.o:  $(O)/user/ktests/obj/user/settings/tests/selftest.c.o $(O)/user/ktests/obj/user/gui/tests/window-fake.c.o $(O)/user/ktests/obj/user/settings/model.c.o $(O)/user/ktests/obj/user/settings/storage.c.o $(O)/user/ktests/obj/user/settings/backend-posix.c.o $(O)/user/ktests/obj/user/settings/preferences.c.o $(O)/user/ktests/obj/user/settings/menu.c.o $(O)/user/ktests/obj/user/settings/live-information.c.o $(O)/user/ktests/obj/user/settings/datetime.c.o $(O)/user/ktests/obj/user/settings/backlight.c.o $(O)/user/ktests/obj/user/settings/services.c.o $(O)/user/ktests/obj/user/settings/bluetooth.c.o $(O)/user/ktests/obj/user/settings/ui.c.o
 $(O)/user/ktests/obj/user/settings/tests/selftest.c.o \
 $(O)/user/ktests/obj/user/settings/vibration.c.o: default-cflags += -DSETTINGS_VIBRATION_ROOT='"/system/settings-test/input"'
+$(O)/user/ktests/obj/user/settings/tests/selftest.c.o \
+$(O)/user/ktests/obj/user/settings/vibration.c.o \
+$(O)/user/ktests/obj/user/settings/ui.c.o: default-cflags += -DSETTINGS_VIBRATION_TEST=1
 $(O)/user/ktests/settings-selftest.o:  $(O)/user/ktests/obj/user/settings/tests/selftest.c.o $(O)/user/ktests/obj/user/gui/tests/window-fake.c.o $(O)/user/ktests/obj/user/settings/model.c.o $(O)/user/ktests/obj/user/settings/storage.c.o $(O)/user/ktests/obj/user/settings/backend-posix.c.o $(O)/user/ktests/obj/user/settings/preferences.c.o $(O)/user/ktests/obj/user/settings/menu.c.o $(O)/user/ktests/obj/user/settings/live-information.c.o $(O)/user/ktests/obj/user/settings/datetime.c.o $(O)/user/ktests/obj/user/settings/services.c.o $(O)/user/ktests/obj/user/settings/bluetooth.c.o $(O)/user/ktests/obj/user/settings/errors.c.o $(O)/user/ktests/obj/user/settings/vibration.c.o $(O)/user/ktests/obj/user/settings/ui.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"

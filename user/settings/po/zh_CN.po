@@ -903,6 +903,30 @@ msgstr "图样测试"
 msgid "No input device publishes FF_RUMBLE over ipcbus."
 msgstr "没有输入设备通过 ipcbus 发布 FF_RUMBLE。"
 
+#: user/settings/ui.c
+msgid "Vibration test requires the foreground window."
+msgstr "震动测试需要前景窗口。"
+
+#: user/settings/ui.c
+msgid "Device is ready. Retry to open it."
+msgstr "设备已就绪，请重试打开。"
+
+#: user/settings/ui.c
+msgid "Retry vibration test"
+msgstr "重试震动测试"
+
+#: user/settings/ui.c
+msgid "Open a fresh foreground session."
+msgstr "打开新的前台会话。"
+
+#: user/settings/ui.c
+msgid "Vibration unavailable"
+msgstr "震动不可用"
+
+#: user/settings/ui.c
+msgid "Retry"
+msgstr "重试"
+
 #: user/settings/errors.c
 msgid "%s failed: %s"
 msgstr "%s 失败：%s"

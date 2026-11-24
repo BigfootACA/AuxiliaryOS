@@ -25,4 +25,12 @@ extern int settings_vibration_play_pattern(uint64_t now_ms);
 extern int settings_vibration_tick(uint64_t now_ms);
 extern uint64_t settings_vibration_now_ms(void);
 
+#ifdef SETTINGS_VIBRATION_TEST
+extern unsigned settings_vibration_test_session_releases;
+extern void settings_vibration_test_fail_watch(int error);
+extern void settings_vibration_test_fail_poll(int error);
+extern void settings_vibration_test_set_clock(uint64_t now_ms);
+extern void settings_vibration_test_clear_clock(void);
+#endif
+
 #endif
