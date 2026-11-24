@@ -213,16 +213,14 @@ def main():
             deadline_after(QMP_TIMEOUT),'greeting').decode())
         result=command(stream,'qmp_capabilities')
         sys.stderr.write(f"qemu-uas-hotplug: qmp_capabilities={json.dumps(result)}\n")
-        marker=wait_for_log(log,('UAS hotremove ready','UAS hotremove abort',
+        marker=wait_for_log(log,('UAS hotremove remove','UAS hotremove abort',
                                  'UAS timeout complete','UAS timeout-cancel complete',
                                  'UAS disarm-cancel complete','UAS detach-cancel complete'),
                             deadline_after(60))
         if marker.endswith('complete') and marker!='UAS hotremove complete':
             return
-        if marker!='UAS hotremove ready':
+        if marker!='UAS hotremove remove':
             raise RuntimeError('guest aborted before hot removal')
-        result=command(stream,'stop')
-        sys.stderr.write(f"qemu-uas-hotplug: stop={json.dumps(result)}\n")
         block=find_block_device(stream,'before-remove',deadline_after(QMP_TIMEOUT*2))
         result=command(stream,'device_del',{'id':block['qdev']})
         sys.stderr.write(f"qemu-uas-hotplug: device_del disk={json.dumps(result)}\n")
@@ -230,14 +228,15 @@ def main():
         sys.stderr.write(f"qemu-uas-hotplug: device_del usb={json.dumps(result)}\n")
         deleted=wait_device_deleted(stream,UAS_DEVICE,deadline_after(15))
         sys.stderr.write(f"qemu-uas-hotplug: device_deleted={json.dumps(deleted)}\n")
-        result=command(stream,'cont')
-        sys.stderr.write(f"qemu-uas-hotplug: cont={json.dumps(result)}\n")
-        wait_for_log(log,('UAS hotremove removed',),deadline_after(20))
+        wait_for_log(log,('UAS hotremove removed',),deadline_after(60))
         inspect(stream,'after-remove',deadline_after(QMP_TIMEOUT*2))
         time.sleep(1)
         result=command(stream,'device_add',{'driver':'usb-uas','id':UAS_DEVICE,
                                            'bus':'xhci.0'})
         sys.stderr.write(f"qemu-uas-hotplug: device_add usb={json.dumps(result)}\n")
+        result=command(stream,'qom-set',{'path':UAS_PARENT,
+                                        'property':'attached','value':True})
+        sys.stderr.write(f"qemu-uas-hotplug: qom-set attached={json.dumps(result)}\n")
         image=block.get('inserted',{}).get('file') or block.get('image')
         if not image:
             raise RuntimeError(f'UAS block image missing: {block}')

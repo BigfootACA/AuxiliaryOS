@@ -9,6 +9,7 @@
 #include<kernel/core/log.h>
 #include<kernel/storage/block.h>
 #include<kernel/storage/block-registry.h>
+#include<kernel/storage/scsi.h>
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>
 #include<kernel/time/timer.h>
@@ -413,6 +414,17 @@ static bool uas_io(gendisk *disk, uint8_t seed)
 	return uas_write_pattern(disk, seed) && uas_verify_pattern(disk, seed);
 }
 
+static bool uas_check_command_condition(gendisk *disk)
+{
+	scsi_device *present = disk ? disk->private : NULL;
+	uint8_t cdb[6] = { 0xff };
+
+	if (!present)
+		return false;
+	return scsi_execute(present, cdb, sizeof(cdb), SCSI_DATA_NONE, NULL, 0,
+					 NULL) == EIO;
+}
+
 static int usb_uas_qemu_selftest(void)
 {
 	struct uas_lifetime *lifetime = calloc(1, sizeof(*lifetime));
@@ -499,6 +511,10 @@ static int usb_uas_qemu_selftest(void)
 	if (!disk)
 		goto out;
 	check(uas_io(disk, 0x5a), "UAS target read, write and flush preserve data");
+	check(uas_check_command_condition(disk),
+	      "a valid CHECK CONDITION from an invalid command returns EIO");
+	check(uas_io(disk, 0x5a),
+	      "the UAS tag remains usable after a CHECK CONDITION");
 	state->disk = blk_disk_get_by_id(id);
 	check(state->disk != NULL, "pin the UAS target for in-flight I/O");
 	if (state->disk) {
@@ -796,14 +812,16 @@ static int usb_uas_qemu_selftest(void)
 		blk_disk_put(disk);
 		disk = NULL;
 	}
-	log_info("UAS hotremove remove");
-	usb_test_gate_release(ECANCELED);
+	__atomic_store_n(&state->stop, true, __ATOMIC_RELEASE);
+	usb_test_gate_release(0);
 	usb_test_gate_disarm();
-	usb_test_gate_cancel();
-	if (target_device)
-		usb_cancel_device_urbs(target_device);
 	reader_finished = uas_wait_reader(&reader, state, &reader_result, 20000);
 	check(reader_finished, "stop the held reader before device removal");
+	if (!reader_finished) {
+		log_info("UAS hotremove abort");
+		goto out;
+	}
+	log_info("UAS hotremove remove");
 	check(wait_uas_count(1, 15000), "QEMU hot removal unpublishes one LUN");
 	check(!uas_target_record(after),
 	      "QEMU hot removal removes the selected target");
@@ -828,10 +846,8 @@ static int usb_uas_qemu_selftest(void)
 		      gate_result == ETIMEDOUT,
 		      "the cancelled gate stayed unpublished and completed no data");
 	} else {
-		check(!reader_finished || gate_result == ECANCELED ||
-		      gate_result == ETIMEDOUT ||
-		      (fault_release && !gate_result),
-		      "the HCD gate observes cancellation, timeout or release");
+		check(reader_finished && !gate_result,
+		      "the hot-remove reader completes before device removal");
 	}
 	check(uas_target_record(after), "resolve the reinserted UAS target");
 	if (after->id) {

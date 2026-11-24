@@ -191,7 +191,7 @@ class HotremoveWorkflowTest(unittest.TestCase):
         self.addCleanup(server.close)
         log=self.enterContext(TemporaryDirectory())
         log=Path(log)/'uas.log'
-        log.write_text('UAS hotremove ready\n')
+        log.write_text('UAS hotremove remove\n')
         commands=[]
 
         def respond():
@@ -228,6 +228,7 @@ class HotremoveWorkflowTest(unittest.TestCase):
         self.assertIn('device_del',commands)
         self.assertIn('blockdev-add',commands)
         self.assertIn('device_add',commands)
+        self.assertIn('qom-set',commands)
 
 
 if __name__=='__main__':
