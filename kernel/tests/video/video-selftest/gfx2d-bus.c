@@ -527,7 +527,8 @@ void test_gfx2d_bus(void){
 	if(!r)registered=true;
 	if (!r)
 		r = ipcbus_kconn_create_window(0, &t->conn);
-	if(!r)r=ipcbus_kconn_create(0,&other);
+	if (!r)
+		r = ipcbus_kconn_create_window(0, &other);
 	if(!r)r=gfx_bo_create(4,4,16,FORMAT_ARGB8888,&bo);
 	check(!r,"gfx2d publishes window bus methods and creates two bus owners");
 	if(r)goto out;

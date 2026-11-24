@@ -560,7 +560,7 @@ void test_display_present_bus(void){
 	present_fixture*f=zalloc(sizeof(*f));
 	present_bus_fixture*t=zalloc(sizeof(*t));
 	window_device*portal=calloc(1,sizeof(*portal));
-	ipcbus_kconn *foreign = NULL, *untrusted = NULL;
+	ipcbus_kconn *owner = NULL, *foreign = NULL, *untrusted = NULL;
 	uint64_t client=0,other=0,manager=0,buffer=0,present=0,present_fence=0,release=0,bo=0;
 	char path[96],window_path[32];
 	display_record record;
@@ -582,6 +582,7 @@ void test_display_present_bus(void){
 	window_device*output=window_device_acquire_display(&f->dev);
 	if(output){strlcpy(window_path,output->path,sizeof(window_path));window_device_release_output(output);}
 	r = output ? ipcbus_kconn_create_window(65536, &t->connection) : ENODEV;
+	owner = t->connection;
 	if (!r)
 		r = ipcbus_kconn_create_window(65536, &foreign);
 	if (!r)
@@ -695,7 +696,6 @@ void test_display_present_bus(void){
 	present_bus_begin(t,client);
 	present_bus_number(t,"buffer",buffer);
 	check(!present_bus_call(t,path,"ReleaseBuffer"),"dropping the import handle preserves accepted ownership");
-	ipcbus_kconn*own=t->connection;
 	t->connection=foreign;
 	present_bus_begin(t,0);
 	r=present_bus_call(t,path,"Open");
@@ -703,7 +703,7 @@ void test_display_present_bus(void){
 	present_bus_begin(t,other);
 	present_bus_number(t,"fence",release);
 	check(!r&&present_bus_call(t,path,"GetFence")==ENOENT,"foreign bus cannot resolve an existing fence token");
-	t->connection=own;
+	t->connection = owner;
 	present_pulse(f,f->display.display.present_queue);
 	present_bus_begin(t,client);
 	present_bus_number(t,"present_id",present);
@@ -727,6 +727,7 @@ void test_display_present_bus(void){
 	check(!r&&!completed,"presented active buffer has an unsignaled release fence");
 out:
 	gfx_bo_put(source);
+	t->connection = owner;
 	ipcbus_kconn_destroy(t->connection);
 	ipcbus_kconn_destroy(foreign);
 	ipcbus_kconn_destroy(untrusted);

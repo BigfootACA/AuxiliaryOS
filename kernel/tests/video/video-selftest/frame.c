@@ -614,7 +614,8 @@ void test_display_frame_bus(void){
 	snprintf(path,sizeof(path),"/kernel/display/output%llu",(unsigned long long)record.id);
 	if (!r)
 		r = ipcbus_kconn_create_window(IPCBUS_POOL_MIN, &conn);
-	if(!r)r=ipcbus_kconn_create(65536,&foreign);
+	if (!r)
+		r = ipcbus_kconn_create_window(65536, &foreign);
 	if(!r)r=ipcbus_kconn_subscribe(conn,path,"events",1,&subscription);
 	check(!r,"frame event channel uses the ipcbus transport");
 	if(r)goto out;
