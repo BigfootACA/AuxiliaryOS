@@ -207,23 +207,30 @@ int jobsched_table_schedule(jobsched_table*table,uint32_t uid,uint8_t requires,
 	return 0;
 }
 
-static bool ticket_expired(uint64_t now,const jobsched_ticket*ticket){
-	return now>=ticket->created_at&&
-		now-ticket->created_at>=JOBSCHED_TICKET_TTL_MS;
+static int ticket_expired(uint64_t now,const jobsched_ticket*ticket,
+	bool*expired){
+	if(now<ticket->created_at){
+		*expired=true;
+		return EOVERFLOW;
+	}
+	*expired=now-ticket->created_at>=JOBSCHED_TICKET_TTL_MS;
+	return 0;
 }
 
 static int valid_ticket(jobsched_table*table,uint32_t uid,const char*token,
 	size_t length,jobsched_ticket**result){
 	jobsched_ticket*ticket;
 	uint64_t now;
+	bool expired;
 	int error;
 	if((error=token_check(token,length)))return error;
 	if(!(ticket=find_ticket(table,token)))return ENOENT;
 	now=table_now(table,&error);
 	if(error)return error;
-	if(ticket_expired(now,ticket)){
+	error=ticket_expired(now,ticket,&expired);
+	if(error||expired){
 		remove_ticket(table,ticket);
-		return ENOENT;
+		return error?error:ENOENT;
 	}
 	if(ticket->uid!=uid)return ENOENT;
 	*result=ticket;
@@ -292,16 +299,22 @@ int jobsched_table_expire(jobsched_table*table,size_t*expired){
 	uint64_t now;
 	int error;
 	size_t count=0;
+	int expiry_error=0;
+	bool ticket_is_expired;
 	if(!table||!expired)return EINVAL;
 	now=table_now(table,&error);
 	if(error)return error;
-	for(size_t i=0;i<JOBSCHED_TICKETS_MAX;i++)
-		if(table->tickets[i].used&&ticket_expired(now,&table->tickets[i])){
+	for(size_t i=0;i<JOBSCHED_TICKETS_MAX;i++){
+		if(!table->tickets[i].used)continue;
+		error=ticket_expired(now,&table->tickets[i],&ticket_is_expired);
+		if(error||ticket_is_expired){
 			remove_ticket(table,&table->tickets[i]);
 			count++;
+			if(error&&!expiry_error)expiry_error=error;
 		}
+	}
 	*expired=count;
-	return 0;
+	return expiry_error;
 }
 
 void jobsched_table_counts(const jobsched_table*table,size_t*tickets,size_t*waiters){

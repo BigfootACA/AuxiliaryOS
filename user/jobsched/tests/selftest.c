@@ -217,6 +217,37 @@ static void test_ticket_lifecycle(void){
 		jobsched_table_counts(&table,&tickets,&waiters);
 		check(tickets==0&&waiters==0,"near-maximum expiry releases resources");
 	}
+	{
+		char backward_wait[JOBSCHED_TICKET_HEX+1];
+		char backward_claim[JOBSCHED_TICKET_HEX+1];
+		char backward_cancel[JOBSCHED_TICKET_HEX+1];
+		char wrapped[JOBSCHED_TICKET_HEX+1];
+		driver.now=5000;
+		check(jobsched_table_schedule(&table,100,0,backward_wait)==0&&
+			jobsched_table_schedule(&table,100,0,backward_claim)==0&&
+			jobsched_table_schedule(&table,100,0,backward_cancel)==0,
+			"backward-clock fixtures create tickets");
+		driver.now=4999;
+		check(jobsched_table_wait(&table,100,backward_wait,
+			JOBSCHED_TICKET_HEX)==EOVERFLOW&&
+			jobsched_table_claim(&table,100,backward_claim,
+			JOBSCHED_TICKET_HEX)==EOVERFLOW&&
+			jobsched_table_cancel(&table,100,backward_cancel,
+			JOBSCHED_TICKET_HEX)==EOVERFLOW,
+			"backward clock rejects wait, claim, and cancel");
+		jobsched_table_counts(&table,&tickets,&waiters);
+		check(tickets==0&&waiters==0,
+			"backward clock releases all affected tickets");
+		driver.now=UINT64_MAX-1;
+		check(jobsched_table_schedule(&table,100,0,wrapped)==0,
+			"wraparound fixture creates a ticket");
+		driver.now=0;
+		check(jobsched_table_expire(&table,&expired)==EOVERFLOW&&expired==1,
+			"clock wraparound rejects and expires the ticket");
+		jobsched_table_counts(&table,&tickets,&waiters);
+		check(tickets==0&&waiters==0,
+			"clock wraparound releases ticket accounting");
+	}
 	driver.clock_error=EIO;
 	check(jobsched_table_schedule(&table,200,0,first)==EIO,
 		"a clock failure rejects scheduling");
