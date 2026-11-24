@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"../../drivers/soc/clock/qcom/qcom-gcc/core/qcom-gcc-private.h"
+#include<stdio.h>
 #include<string.h>
+#include<kernel/core/driver.h>
 #include<kernel/tests/selftest.h>
 
 typedef struct sm8650_clock_expectation{
@@ -16,16 +18,20 @@ static const sm8650_clock_expectation sm8650_clock_expectations[]={
 	{"gcc_gpu_gpll0_div_clk_src",QCOM_CLK_RATE_PARENT,0U},
 };
 
+#define QCOM_GCC_TEST_INPUTS 8U
+
 typedef struct qcom_gcc_parent_fixture{
 	uint8_t storage[4096];
 	fdt tree;
-	clk_hw hws[7];
-	clk_hw*slots[7];
-	clk_provider providers[7];
-	device devices[7];
+	unsigned count;
+	char hw_names[QCOM_GCC_TEST_INPUTS][24];
+	clk_hw hws[QCOM_GCC_TEST_INPUTS];
+	clk_hw*slots[QCOM_GCC_TEST_INPUTS];
+	clk_provider providers[QCOM_GCC_TEST_INPUTS];
+	device devices[QCOM_GCC_TEST_INPUTS];
 	int consumer;
-	bool hw_registered[7];
-	bool provider_registered[7];
+	bool hw_registered[QCOM_GCC_TEST_INPUTS];
+	bool provider_registered[QCOM_GCC_TEST_INPUTS];
 }qcom_gcc_parent_fixture;
 
 static const clk_ops qcom_gcc_test_parent_ops={0};
@@ -37,26 +43,31 @@ static bool qcom_prng_log(log_level level,const char*text,size_t length,void*dat
 	return true;
 }
 
-static bool qcom_gcc_parent_fixture_init(qcom_gcc_parent_fixture*f){
-	static const char names[]="bi_tcxo\0pcie_0_pipe_clk\0sleep_clk\0"
-		"ufs_phy_rx_symbol_0_clk\0ufs_phy_rx_symbol_1_clk\0"
-		"ufs_phy_tx_symbol_0_clk\0usb3_phy_wrapper_gcc_usb30_pipe_clk";
-	static const char*hw_names[7]={
-		"gcc-test-xo","gcc-test-pcie","gcc-test-sleep","gcc-test-ufs-rx0",
-		"gcc-test-ufs-rx1","gcc-test-ufs-tx0","gcc-test-usb",
-	};
-	fdt32_t clocks[7];
-	if(!f||fdt_create_empty_tree(f->tree,sizeof(f->storage))){
+/* One provider per clock-names entry, listed in the order given. */
+static bool qcom_gcc_parent_fixture_init(qcom_gcc_parent_fixture*f,const char*const*input_names,unsigned count){
+	char names[512];
+	size_t names_length=0;
+	fdt32_t clocks[QCOM_GCC_TEST_INPUTS];
+	if(!f||!count||count>QCOM_GCC_TEST_INPUTS||fdt_create_empty_tree(f->tree,sizeof(f->storage))){
 		log_error("FAIL: create GCC parent fixture tree");
 		return false;
 	}
-	for(unsigned i=0;i<7;i++){
-		f->hws[i]=(clk_hw){.name=hw_names[i],.ops=&qcom_gcc_test_parent_ops};
+	f->count=count;
+	for(unsigned i=0;i<count;i++){
+		size_t length=strlen(input_names[i])+1;
+		if(names_length+length>sizeof(names))return false;
+		memcpy(names+names_length,input_names[i],length);
+		names_length+=length;
+		snprintf(f->hw_names[i],sizeof(f->hw_names[i]),"gcc-test-in%u",i);
+	}
+	for(unsigned i=0;i<count;i++){
+		const char*hw_name=f->hw_names[i];
+		f->hws[i]=(clk_hw){.name=hw_name,.ops=&qcom_gcc_test_parent_ops};
 		f->slots[i]=&f->hws[i];
 		f->devices[i]=(device){.status=DEVICE_STARTED};
-		strlcpy(f->devices[i].id,hw_names[i],sizeof(f->devices[i].id));
+		strlcpy(f->devices[i].id,hw_name,sizeof(f->devices[i].id));
 		clocks[i]=cpu_to_fdt32(0x101U+i);
-		int node=fdt_add_subnode(f->tree,0,hw_names[i]);
+		int node=fdt_add_subnode(f->tree,0,hw_name);
 		if(node<0||fdt_setprop_u32(f->tree,node,"phandle",0x101U+i)<0||
 		   fdt_setprop_u32(f->tree,node,"#clock-cells",0)<0){
 			log_error("FAIL: build GCC parent provider %u",i);
@@ -71,20 +82,20 @@ static bool qcom_gcc_parent_fixture_init(qcom_gcc_parent_fixture*f){
 		};
 	}
 	if((f->consumer=fdt_add_subnode(f->tree,0,"gcc-test-consumer"))<0||
-	   fdt_setprop(f->tree,f->consumer,"clocks",clocks,sizeof(clocks))<0||
-	   fdt_setprop(f->tree,f->consumer,"clock-names",names,sizeof(names))<0){
+	   fdt_setprop(f->tree,f->consumer,"clocks",clocks,sizeof(*clocks)*count)<0||
+	   fdt_setprop(f->tree,f->consumer,"clock-names",names,names_length)<0){
 		log_error("FAIL: build GCC parent consumer");
 		return false;
 	}
-	for(unsigned i=0;i<7;i++){
-		int node=fdt_subnode_offset(f->tree,0,hw_names[i]);
+	for(unsigned i=0;i<count;i++){
+		int node=fdt_subnode_offset(f->tree,0,f->hw_names[i]);
 		if(node<0||(f->providers[i].of_node=node)<0){
 			log_error("FAIL: locate GCC parent provider %u",i);
 			return false;
 		}
 		f->providers[i].of_node_valid=true;
 	}
-	for(unsigned i=0;i<7;i++){
+	for(unsigned i=0;i<count;i++){
 		if(clk_hw_register(&f->hws[i])){
 			log_error("FAIL: register GCC parent clock %u",i);
 			return false;
@@ -103,40 +114,60 @@ static bool qcom_gcc_parent_fixture_init(qcom_gcc_parent_fixture*f){
 
 static void qcom_gcc_parent_fixture_free(qcom_gcc_parent_fixture*f){
 	if(!f)return;
-	for(unsigned i=7;i>0;i--)if(f->provider_registered[i-1]){
+	for(unsigned i=f->count;i>0;i--)if(f->provider_registered[i-1]){
 		(void)clk_provider_unregister(&f->providers[i-1]);
 		f->provider_registered[i-1]=false;
 	}
-	for(unsigned i=7;i>0;i--)if(f->hw_registered[i-1]){
+	for(unsigned i=f->count;i>0;i--)if(f->hw_registered[i-1]){
 		(void)clk_hw_unregister(&f->hws[i-1]);
 		f->hw_registered[i-1]=false;
 	}
 }
 
-/* Resolve each mainline input through the downstream DT names. */
+/*
+ * Resolve each mainline input through the downstream DT names. The consumer
+ * lists each distinct name once, sorted, as the downstream trees do, so the
+ * lookup has to go by name rather than by position.
+ */
 static bool qcom_gcc_parent_mapping_test(const qcom_gcc_binding*binding){
-	static const qcom_gcc_parent_desc parents[8]={
+	static const qcom_gcc_parent_desc parents[QCOM_GCC_TEST_INPUTS]={
 		{.internal=-1,.input=0},{.internal=-1,.input=1},
 		{.internal=-1,.input=2},{.internal=-1,.input=3},
 		{.internal=-1,.input=4},{.internal=-1,.input=5},
 		{.internal=-1,.input=6},{.internal=-1,.input=7},
 	};
-	static const qcom_gcc_clock_desc desc={.name="gcc-test",.parent_count=8};
-	static const qcom_gcc_profile profile={
+	unsigned inputs=binding&&binding->num_input_names<=QCOM_GCC_TEST_INPUTS?binding->num_input_names:0;
+	const qcom_gcc_clock_desc desc={.name="gcc-test",.parent_count=inputs};
+	const qcom_gcc_profile profile={
 		.compatible="gcc-test",.clocks=&desc,.num_clocks=1,
-		.parents=parents,.num_parents=8,
+		.parents=parents,.num_parents=inputs,
 	};
-	static const unsigned expected[8]={0,0,2,1,3,4,5,6};
-	qcom_gcc_parent_fixture*f=zalloc(sizeof(*f));
+	const char*names[QCOM_GCC_TEST_INPUTS];
+	unsigned expected[QCOM_GCC_TEST_INPUTS],count=0;
+	qcom_gcc_parent_fixture*f;
 	qcom_gcc_data data={.profile=&profile,.binding=binding};
-	clk_hw*resolved[8]={0};
-	clk*handles[8]={0};
+	clk_hw*resolved[QCOM_GCC_TEST_INPUTS]={0};
+	clk*handles[QCOM_GCC_TEST_INPUTS]={0};
 	qcom_gcc_clock clock={.parent_hws=resolved,.parent_handles=handles};
 	device dev={0};
 	bool ok=true;
-	if(!f)return false;
+	if(!inputs)return false;
+	for(unsigned i=0;i<inputs;i++){
+		const char*name=binding->input_names[i];
+		unsigned at=0;
+		if(!name)return false;
+		while(at<count&&strcmp(names[at],name)<0)at++;
+		if(at<count&&!strcmp(names[at],name))continue;
+		memmove(&names[at+1],&names[at],sizeof(*names)*(count-at));
+		names[at]=name;
+		count++;
+	}
+	for(unsigned i=0;i<inputs;i++)
+		for(unsigned at=0;at<count;at++)
+			if(!strcmp(names[at],binding->input_names[i]))expected[i]=at;
+	if(!(f=zalloc(sizeof(*f))))return false;
 	f->tree=f->storage;
-	if(!qcom_gcc_parent_fixture_init(f)){
+	if(!qcom_gcc_parent_fixture_init(f,names,count)){
 		log_error("FAIL: build downstream GCC parent fixture");
 		ok=false;
 		goto done;
@@ -145,7 +176,7 @@ static bool qcom_gcc_parent_mapping_test(const qcom_gcc_binding*binding){
 	data.dev=&dev;
 	clock.owner=&data;
 	clock.desc=&desc;
-	for(unsigned i=0;i<8;i++){
+	for(unsigned i=0;i<inputs;i++){
 		clk_hw*hw=NULL;
 		int r=qcom_parent_get(&clock,i,&hw);
 		if(r||hw!=&f->hws[expected[i]]){
@@ -155,7 +186,7 @@ static bool qcom_gcc_parent_mapping_test(const qcom_gcc_binding*binding){
 	}
 	if(ok)log_debug("pass: resolve downstream GCC parent inputs by mainline enum");
 done:
-	for(unsigned i=0;i<8;i++)clk_put(handles[i]);
+	for(unsigned i=0;i<inputs;i++)clk_put(handles[i]);
 	qcom_gcc_parent_fixture_free(f);
 	free(f);
 	return ok;
@@ -339,6 +370,69 @@ static int qcom_gcc_sdm845_dispcc_selftest(void){
 kaanapali_done:
 		free(kaanapali_hws);
 		free(kaanapali_clocks);
+	}
+	{
+		/* Found through the driver, so the check runs before the Eliza tables exist. */
+		of_match*eliza_match=NULL,*kera_match=NULL;
+		const driver*eliza_driver=driver_find_by_compatible("qcom,eliza-gcc",strlen("qcom,eliza-gcc"),&eliza_match);
+		const driver*kera_driver=driver_find_by_compatible("qcom,kera-gcc",strlen("qcom,kera-gcc"),&kera_match);
+		const qcom_gcc_profile_group*group=eliza_driver&&eliza_match?eliza_match->data:NULL;
+		const qcom_gcc_profile*eliza=group?qcom_gcc_find_profile(group,"qcom,eliza-gcc"):NULL;
+		const qcom_gcc_binding*kera=NULL;
+		clk_hw*eliza_clocks=NULL;
+		clk_hw**eliza_hws=NULL;
+		power_domain*eliza_domains=NULL;
+		power_domain**eliza_slots=NULL;
+		check(eliza!=NULL,"resolve the mainline Eliza GCC profile");
+		check(kera_driver&&kera_driver==eliza_driver&&kera_match&&kera_match->data==group,
+			"match the downstream Kera GCC to the Eliza tables");
+		for(unsigned i=0;group&&i<group->num_bindings;i++)
+			if(strcmp(group->bindings[i].compatible,"qcom,kera-gcc")==0)kera=&group->bindings[i];
+		check(kera&&kera->profile==eliza,"bind downstream Kera GCC to the Eliza profile");
+		check(eliza&&eliza->num_clocks==151&&eliza->num_resets==35&&eliza->num_gdscs==8,"size the Eliza GCC profile");
+		check(kera&&kera->num_clock_ids==165&&kera->num_reset_ids==45&&kera->num_domain_ids==6,
+			"cover the downstream Kera clock, reset and domain IDs");
+		check(kera&&qcom_gcc_parent_mapping_test(kera),"resolve downstream Kera GCC parent inputs");
+		if(!eliza||!kera)goto eliza_done;
+		eliza_clocks=zalloc(sizeof(*eliza_clocks)*eliza->num_clocks);
+		eliza_hws=zalloc(sizeof(*eliza_hws)*eliza->num_clocks);
+		eliza_domains=zalloc(sizeof(*eliza_domains)*eliza->num_gdscs);
+		eliza_slots=zalloc(sizeof(*eliza_slots)*eliza->num_gdscs);
+		if(!eliza_clocks||!eliza_hws||!eliza_domains||!eliza_slots){failed++;goto eliza_done;}
+		for(unsigned id=0;id<eliza->num_clocks;id++)eliza_hws[id]=&eliza_clocks[id];
+		for(unsigned id=0;id<eliza->num_gdscs;id++){
+			eliza_domains[id].name=eliza->gdscs[id].name;
+			eliza_slots[id]=&eliza_domains[id];
+		}
+		{
+			/* Downstream numbers from the stock FDT, mainline ones from qcom,eliza-gcc.h. */
+			static const uint32_t uart_se5=107,qup2_m_ahb=117,qup2_s_ahb=118,usb_master=143,
+				ufs_axi=128,ufs_axi_hw_ctl=159;
+			qcom_gcc_data eliza_data={.profile=eliza,.hws=eliza_hws,.binding=kera,.domain_slots=eliza_slots};
+			of_match kera_of={"qcom,kera-gcc",(void*)group};
+			device eliza_dev={.data=&eliza_data};
+			clk_provider eliza_provider={.dev=&eliza_dev,.clock_cells=1};
+			power_domain**mapped;
+			unsigned count=0;
+			eliza_dev.of.match=&kera_of;
+			check(qcom_gcc_xlate(&eliza_provider,&uart_se5,1)==eliza_hws[103],"translate the downstream Kera debug UART clock");
+			check(qcom_gcc_xlate(&eliza_provider,&qup2_m_ahb,1)==eliza_hws[111]&&
+				qcom_gcc_xlate(&eliza_provider,&qup2_s_ahb,1)==eliza_hws[112],"translate the downstream Kera QUP2 AHB clocks");
+			check(qcom_gcc_xlate(&eliza_provider,&usb_master,1)==eliza_hws[137],"translate the downstream Kera USB master clock");
+			check(qcom_gcc_xlate(&eliza_provider,&ufs_axi,1)==eliza_hws[122],"translate the downstream Kera UFS AXI clock");
+			check(!qcom_gcc_xlate(&eliza_provider,&ufs_axi_hw_ctl,1),"reject a downstream-only Kera clock");
+			check(kera->reset_ids[27]==25&&kera->reset_ids[26]==24,"map the downstream Kera USB and UFS resets");
+			mapped=qcom_gcc_domain_slots(&eliza_data,&count);
+			check(mapped&&count==6&&mapped[3]&&!strcmp(mapped[3]->name,"gcc_ufs_phy_gdsc")&&
+				mapped[4]&&!strcmp(mapped[4]->name,"gcc_usb30_prim_gdsc"),
+				"map the downstream Kera UFS and USB power domains");
+			free(eliza_data.binding_domain_slots);
+		}
+eliza_done:
+		free(eliza_slots);
+		free(eliza_domains);
+		free(eliza_hws);
+		free(eliza_clocks);
 	}
 	log_info("=== Qualcomm GCC self test: %u passed, %u failed ===",passed,failed);
 	#undef check
