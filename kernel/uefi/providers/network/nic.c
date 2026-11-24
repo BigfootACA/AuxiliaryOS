@@ -226,7 +226,7 @@ static efi_status add_child(
 	*output=child;
 	return EFI_SUCCESS;
 fail:
-	if(child->backing)(void)efi_domain_free_owned(domain,child->backing,1);
+	if(child->backing)(void)efi_protocol_free_owned_guarded(domain,child->backing,1);
 	if(child->owner)task_put(child->owner);
 	free(child);
 	efi_net_nic_put(domain,nic->state,nic);
@@ -658,7 +658,7 @@ void efi_net_child_put(efi_domain*domain,efi_net_state*state,efi_net_child*child
 			file_unref(child->file);
 		}
 		if(child->arp_event)efi_event_release(domain,child->arp_event);
-		if(child->backing)(void)efi_domain_free_owned(domain,child->backing,1);
+		if(child->backing)(void)efi_protocol_free_owned_guarded(domain,child->backing,1);
 		if(child->owner)task_put(child->owner);
 		free(child);
 	}
@@ -694,10 +694,9 @@ void efi_net_children_clear(efi_domain*domain,efi_net_nic*nic){
 		list_obj_strip(&nic->children,&child->node);
 		efi_protocol_binding binding = {*child_guid(child->kind), child->backing};
 
-		if(efi_protocol_remove_binding_guarded(
+		(void)efi_protocol_remove_binding_guarded(
 			domain,child->handle,&binding,child->backing,1
-		)==EFI_ACCESS_DENIED)
-			child->backing=0;
+		);
 		(void)efi_protocol_close(domain, nic->handle, child_binding_guid(child->kind),
 					 nic->handle, child->handle);
 		efi_net_child_put(domain,nic->state,child);
@@ -760,7 +759,7 @@ void efi_net_nic_put(efi_domain*domain,efi_net_state*state,efi_net_nic*nic){
 			__atomic_sub_fetch(&nic->state->ip6_notify_count,1,__ATOMIC_RELEASE);
 		}
 	}
-	if(nic->handle)efi_protocol_remove_handle(domain,nic->handle);
+	if(nic->handle)(void)efi_protocol_remove_handle(domain,nic->handle);
 	if(nic->wait_handle){
 		(void)efi_event_set_readiness(domain,nic->wait_handle,NULL,NULL);
 		(void)efi_event_close(domain,nic->wait_handle);
@@ -768,7 +767,7 @@ void efi_net_nic_put(efi_domain*domain,efi_net_state*state,efi_net_nic*nic){
 	if(nic->wait_event)efi_event_release(domain,nic->wait_event);
 	if(nic->dev)netdev_put(nic->dev);
 	free(nic->rx_slots);
-	if(nic->backing)(void)efi_domain_free_owned(domain,nic->backing,1);
+	if(nic->backing)(void)efi_protocol_free_owned_guarded(domain,nic->backing,1);
 	free(nic);
 	(void)state;
 }

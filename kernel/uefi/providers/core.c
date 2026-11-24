@@ -19,6 +19,31 @@ typedef enum efi_provider_activity{
 	EFI_PROVIDER_ACTIVITY_BACKGROUND,
 }efi_provider_activity;
 
+static void provider_destroy(efi_domain*domain,efi_provider_instance*instance){
+	instance->ops->destroy(domain,instance->state);
+	free(instance);
+}
+
+static void provider_call_finished_locked(
+	efi_domain*domain,efi_provider_instance*instance,list**destroyed
+){
+	wait_queue_wake_all(&instance->calls_wait);
+	if(!instance->retired||instance->calls)return;
+	if(!destroyed)return;
+	list_obj_strip(&domain->provider_retired,&instance->retired_node);
+	instance->retired=false;
+	if(destroyed)list_obj_add(destroyed,&instance->retired_node);
+}
+
+static void provider_destroy_list(efi_domain*domain,list*destroyed){
+	while(destroyed){
+		list*l=list_first(destroyed);
+		container_val(instance,l,efi_provider_instance,retired_node);
+		list_obj_strip(&destroyed,&instance->retired_node);
+		provider_destroy(domain,instance);
+	}
+}
+
 static efi_provider_instance*find_provider(efi_domain*domain,efi_provider_type type){
 	for(list*l=list_first(domain->providers);l;l=list_next(l)){
 		container_val(instance,l,efi_provider_instance,node);
@@ -37,7 +62,7 @@ void*efi_provider_state(efi_domain*domain,efi_provider_type type){
 
 static int prepare_provider(
 	efi_domain*domain,const efi_provider_ops*const*providers,efi_provider_prepare_state*states,
-	efi_provider_type type,efi_provider_refresh_kind kind,bool*deferred
+	efi_provider_type type,efi_provider_refresh_kind kind,bool*deferred,list**destroyed
 ){
 	const efi_provider_ops*ops=providers[type];
 	if(states[type]==EFI_PROVIDER_PREPARED)return 0;
@@ -47,7 +72,7 @@ static int prepare_provider(
 	bool pending=false;
 	for(efi_provider_type dependency=0;dependency<EFI_PROVIDER_COUNT;dependency++){
 		if(!(ops->dependencies&(UINT64_C(1)<<dependency)))continue;
-		int r=prepare_provider(domain,providers,states,dependency,kind,deferred);
+		int r=prepare_provider(domain,providers,states,dependency,kind,deferred,destroyed);
 		if(r){
 			states[type]=EFI_PROVIDER_UNPREPARED;
 			return r;
@@ -63,18 +88,27 @@ static int prepare_provider(
 		}
 		instance->ops=ops;
 		mutex_init(&instance->call_lock,"efi-provider-call");
+		instance->calls_wait=(wait_queue)wait_queue_initiator("efi-provider-calls");
 		instance->calls=1;
 		list_obj_add(&domain->providers,&instance->node);
 		mutex_unlock(&domain->provider_lock);
 		int r=ops->create(domain,&instance->state);
 		mutex_lock_uninterruptible(&domain->provider_lock);
 		instance->calls--;
+		bool retired=instance->retired;
+		provider_call_finished_locked(domain,instance,destroyed);
 		if(instance->dirty)*deferred=true;
 		if(r){
-			list_obj_strip(&domain->providers,&instance->node);
-			free(instance);
+			if(!retired){
+				list_obj_strip(&domain->providers,&instance->node);
+				free(instance);
+			}
 			states[type]=EFI_PROVIDER_UNPREPARED;
 			return r;
+		}
+		if(retired){
+			states[type]=EFI_PROVIDER_UNPREPARED;
+			return ECANCELED;
 		}
 		instance->ready=true;
 	}
@@ -91,7 +125,13 @@ static int prepare_provider(
 		if(!instance->ops->concurrent_calls)mutex_unlock(&instance->call_lock);
 		mutex_lock_uninterruptible(&domain->provider_lock);
 		instance->calls--;
+		bool retired=instance->retired;
+		provider_call_finished_locked(domain,instance,destroyed);
 		if(instance->dirty)*deferred=true;
+		if(retired){
+			states[type]=EFI_PROVIDER_UNPREPARED;
+			return ECANCELED;
+		}
 		if(r){
 			instance->dirty=true;
 			states[type]=EFI_PROVIDER_UNPREPARED;
@@ -134,6 +174,7 @@ static int refresh_kind(efi_domain*domain,efi_provider_refresh_kind kind,efi_pro
 	efi_provider_prepare_state states[EFI_PROVIDER_COUNT]={0};
 	int r=0;
 	bool deferred=false;
+	list*destroyed=NULL;
 	if(!domain)return EINVAL;
 	efi_domain_ref(domain);
 	if(!activity_get(domain,activity)){
@@ -153,7 +194,7 @@ static int refresh_kind(efi_domain*domain,efi_provider_refresh_kind kind,efi_pro
 			providers[ops->type]=ops;
 		}
 		if(!r)for(efi_provider_type type=0;type<EFI_PROVIDER_COUNT;type++)if(providers[type]){
-			int error=prepare_provider(domain,providers,states,type,kind,&deferred);
+			int error=prepare_provider(domain,providers,states,type,kind,&deferred,&destroyed);
 			if(error==EAGAIN||error==EBUSY){
 				if(!r)r=error;
 				continue;
@@ -165,6 +206,7 @@ static int refresh_kind(efi_domain*domain,efi_provider_refresh_kind kind,efi_pro
 		}
 	}
 	mutex_unlock(&domain->provider_lock);
+	provider_destroy_list(domain,destroyed);
 	activity_put(domain,activity);
 	if(deferred&&activity==EFI_PROVIDER_ACTIVITY_EXTERNAL)efi_provider_discovery_schedule(domain);
 	efi_domain_unref(domain);
@@ -221,29 +263,35 @@ efi_provider_instance*efi_provider_call_get(efi_domain*domain,efi_provider_type 
 }
 
 void efi_provider_call_drop(efi_domain*domain,efi_provider_instance*instance,bool background){
+	list*destroyed=NULL;
 	if(!instance->ops->concurrent_calls)mutex_unlock(&instance->call_lock);
 	mutex_lock_uninterruptible(&domain->provider_lock);
 	bool refresh=instance->dirty;
 	instance->calls--;
+	provider_call_finished_locked(domain,instance,&destroyed);
 	mutex_lock_uninterruptible(&domain->lock);
 	if(background)domain->provider_background_calls--;
 	else domain->provider_calls--;
 	mutex_unlock(&domain->lock);
 	mutex_unlock(&domain->provider_lock);
+	provider_destroy_list(domain,destroyed);
 	if(refresh)efi_provider_discovery_schedule(domain);
 	if(!background)finish_dying(domain);
 	efi_domain_unref(domain);
 }
 
 static void provider_call_unlocked_drop(efi_domain*domain,efi_provider_instance*instance,bool background){
+	list*destroyed=NULL;
 	mutex_lock_uninterruptible(&domain->provider_lock);
 	bool refresh=instance->dirty;
 	instance->calls--;
+	provider_call_finished_locked(domain,instance,&destroyed);
 	mutex_lock_uninterruptible(&domain->lock);
 	if(background)domain->provider_background_calls--;
 	else domain->provider_calls--;
 	mutex_unlock(&domain->lock);
 	mutex_unlock(&domain->provider_lock);
+	provider_destroy_list(domain,destroyed);
 	if(refresh)efi_provider_discovery_schedule(domain);
 	if(!background)finish_dying(domain);
 	efi_domain_unref(domain);
@@ -368,18 +416,20 @@ void efi_providers_quiesce(efi_domain*domain){
 }
 
 void efi_providers_clear(efi_domain*domain){
+	list*destroyed=NULL;
 	if(!domain)return;
 	efi_provider_discovery_stop(domain);
 	mutex_lock_uninterruptible(&domain->provider_lock);
 	while(domain->providers){
 		container_val(instance,list_first(domain->providers),efi_provider_instance,node);
 		list_obj_strip(&domain->providers,&instance->node);
-		mutex_unlock(&domain->provider_lock);
-		instance->ops->destroy(domain,instance->state);
-		free(instance);
-		mutex_lock_uninterruptible(&domain->provider_lock);
+		instance->ready=false;
+		instance->retired=true;
+		if(instance->calls)list_obj_add(&domain->provider_retired,&instance->retired_node);
+		else list_obj_add(&destroyed,&instance->retired_node);
 	}
 	mutex_unlock(&domain->provider_lock);
+	provider_destroy_list(domain,destroyed);
 }
 
 efi_status efi_provider_image_source(

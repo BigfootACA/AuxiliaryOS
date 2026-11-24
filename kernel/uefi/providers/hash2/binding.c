@@ -15,7 +15,7 @@ static efi_status emit_child(uintn_t handle,void*context){
 
 static void free_child(efi_domain*domain,efi_hash2_child*child){
 	crypto_hash_free(child->hash);
-	if(child->backing)(void)efi_domain_free_owned(domain,child->backing,1);
+	if(child->backing)(void)efi_protocol_free_owned_guarded(domain,child->backing,1);
 	free(child);
 }
 

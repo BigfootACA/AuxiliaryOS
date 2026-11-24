@@ -182,6 +182,7 @@ struct efi_domain{
 	mutex protocol_lock;
 	mutex provider_lock;
 	list*providers;
+	list*provider_retired;
 	spinlock keyboard_layout_lock;
 	struct efi_hii_keyboard_layout*keyboard_layout;
 	uint64_t keyboard_layout_generation;
@@ -210,6 +211,7 @@ struct efi_domain{
 	list*controller_waiters;
 	wait_queue controller_wait;
 	list*protocols;
+	list*protocol_retired;
 	/* The same entries by handle: loaders open and close per handle. */
 	list*protocol_buckets[EFI_PROTOCOL_BUCKETS];
 	list*variables;

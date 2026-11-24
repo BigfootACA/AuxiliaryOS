@@ -63,7 +63,8 @@ typedef efi_status(*efi_protocol_handle_emit)(uintn_t handle,void*context);
 extern efi_status efi_protocol_install(efi_domain*domain,uintn_t*handle,const efi_guid*guid,uintn_t interface,bool create);
 extern efi_status efi_protocol_lookup(efi_domain*domain,uintn_t handle,const efi_guid*guid,uintn_t*interface);
 extern efi_status efi_protocol_modify(efi_domain*domain,uintn_t handle,const efi_guid*guid,uintn_t old,uintn_t replacement,bool remove);
-extern void efi_protocol_remove_handle(efi_domain*domain,uintn_t handle);
+extern efi_status efi_protocol_remove_handle(efi_domain*domain,uintn_t handle);
+extern efi_status efi_protocol_free_owned_guarded(efi_domain*domain,uintn_t address,size_t pages);
 extern efi_status efi_protocol_remove_binding(efi_domain *domain, uintn_t handle,
 					const efi_protocol_binding *pair);
 extern efi_status efi_protocol_remove_binding_guarded(

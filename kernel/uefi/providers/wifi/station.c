@@ -149,10 +149,9 @@ static void destroy_station(efi_domain*domain,efi_wifi_station*station){
 		efi_protocol_binding binding = {gEfiSupplicantProtocolGuid, child->supplicant};
 
 		list_obj_strip(&station->children,&child->node);
-		if(efi_protocol_remove_binding_guarded(
+		(void)efi_protocol_remove_binding_guarded(
 			domain,child->handle,&binding,child->backing,1
-		)==EFI_ACCESS_DENIED)
-			child->backing=0;
+		);
 		(void)efi_protocol_close(domain, station->handle,
 					 &gEfiSupplicantServiceBindingProtocolGuid,
 					 station->handle, child->handle);
@@ -163,8 +162,8 @@ static void destroy_station(efi_domain*domain,efi_wifi_station*station){
 	if(station->events)ipcbus_ksub_destroy(station->events);
 	if(station->bus)ipcbus_kconn_destroy(station->bus);
 	cfg80211_scan_tracker_put(station->scan_tracker);
-	if(station->backing)efi_domain_free_owned(domain,station->backing,1);
-	if(station->stubs)efi_domain_free_owned(domain,station->stubs,1);
+	if(station->backing)efi_protocol_free_owned_guarded(domain,station->backing,1);
+	if(station->stubs)efi_protocol_free_owned_guarded(domain,station->stubs,1);
 	efi_wifi_credential_clear(station);
 	crypto_memzero(station,sizeof(*station));
 	free(station);
@@ -185,7 +184,7 @@ void efi_wifi_child_put(efi_domain*domain,efi_wifi_state*state,efi_wifi_child*ch
 	bool destroy=--child->refs==0;
 	mutex_unlock(&state->lock);
 	if(destroy){
-		(void)efi_domain_free_owned(domain,child->backing,1);
+		(void)efi_protocol_free_owned_guarded(domain,child->backing,1);
 		crypto_memzero(child,sizeof(*child));
 		free(child);
 	}
@@ -255,9 +254,9 @@ static int start_station(efi_domain*domain,efi_wifi_state*state,const char*path,
 release:
 	if(claimed)release_claim(domain,station,false);
 fail:
-	if(station->handle)efi_protocol_remove_handle(domain,station->handle);
-	if(station->backing)efi_domain_free_owned(domain,station->backing,1);
-	if(station->stubs)efi_domain_free_owned(domain,station->stubs,1);
+	if(station->handle)(void)efi_protocol_remove_handle(domain,station->handle);
+	if(station->backing)efi_protocol_free_owned_guarded(domain,station->backing,1);
+	if(station->stubs)efi_protocol_free_owned_guarded(domain,station->stubs,1);
 	if(station->events)ipcbus_ksub_destroy(station->events);
 	if(station->bus)ipcbus_kconn_destroy(station->bus);
 	cfg80211_scan_tracker_put(station->scan_tracker);
@@ -517,7 +516,7 @@ efi_status efi_wifi_create_child(efi_domain*domain,efi_wifi_station*station,uint
 	mutex_unlock(&state->lock);
 	if(status==EFI_SUCCESS)return EFI_SUCCESS;
 fail:
-	if(child->backing)efi_domain_free_owned(domain,child->backing,1);
+	if(child->backing)efi_protocol_free_owned_guarded(domain,child->backing,1);
 	free(child);
 	return status;
 }

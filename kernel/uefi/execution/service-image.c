@@ -11,8 +11,8 @@ void efi_execution_images_release(efi_execution*image){
 	while(image->call_depth){
 		efi_image_call*call=&image->calls[--image->call_depth];
 		free(call->guest.continuation.handles);
-		if(call->stack)efi_domain_free_owned(image->domain,call->stack,EFI_IMAGE_STACK_PAGES);
 		if(call->ops&&call->ops->release)call->ops->release(call->data);
+		if(call->stack)efi_domain_free_owned(image->domain,call->stack,EFI_IMAGE_STACK_PAGES);
 		if(call->type!=EFI_IMAGE_CALL_GUEST)efi_image_detach(call->target);
 		efi_provider_stub_call_put(image->domain,call->code_provider,call->code_provider_background);
 		efi_image_call_put(call->code_target);
@@ -272,12 +272,12 @@ bool efi_service_image(efi_execution*image,task*owner,efi_service_id service,cpu
 				void*data=call->data;
 				efi_status result=cpu->x0;
 				efi_guest_restore(image,owner,context,&call->guest);
-				efi_domain_free_owned(image->domain,call->stack,EFI_IMAGE_STACK_PAGES);
+				ops->complete(image,owner,context,data,result);
+				if(call->stack)efi_domain_free_owned(image->domain,call->stack,EFI_IMAGE_STACK_PAGES);
 				efi_provider_stub_call_put(image->domain,call->code_provider,call->code_provider_background);
 				efi_image_call_put(call->code_target);
 				efi_image_call_put(call->target);
 				memzero(call,sizeof(*call));
-				ops->complete(image,owner,context,data,result);
 				return true;
 			}
 			/* The entry-point return and explicit Exit share application semantics. */

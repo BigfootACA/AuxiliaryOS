@@ -145,6 +145,62 @@ bool efi_protocol_backing_alias_locked(
 	return false;
 }
 
+static bool efi_protocol_backing_alias_except_handle_locked(
+	efi_domain*domain,uintn_t backing,size_t pages,uintn_t handle
+){
+	if(!handle)return false;
+	if(!backing||!pages||pages>UINTN_MAX/PAGE_SIZE||
+		backing>UINTN_MAX-pages*PAGE_SIZE)return true;
+	uintn_t end=backing+pages*PAGE_SIZE;
+	for(list*l=list_first(domain->protocols);l;l=list_next(l)){
+		container_val(entry,l,efi_protocol_entry,node);
+		if(entry->handle==handle)continue;
+		if(entry->interface>=backing&&entry->interface<end)return true;
+	}
+	return false;
+}
+
+bool efi_protocol_interface_retiring_locked(efi_domain*domain,uintn_t interface){
+	if(!interface)return false;
+	for(list*l=list_first(domain->protocol_retired);l;l=list_next(l)){
+		container_val(range,l,efi_protocol_retired_range,node);
+		if(range->pages<=UINTN_MAX/PAGE_SIZE&&
+			range->address<=UINTN_MAX-range->pages*PAGE_SIZE&&
+			interface>=range->address&&interface<range->address+range->pages*PAGE_SIZE)
+			return true;
+	}
+	return false;
+}
+
+efi_status efi_protocol_free_owned_guarded(efi_domain*domain,uintn_t address,size_t pages){
+	if(!domain||!address||!pages)return EFI_INVALID_PARAMETER;
+	efi_protocol_retired_range*range=zalloc(sizeof(*range));
+	if(!range)return EFI_OUT_OF_RESOURCES;
+	range->address=address;
+	range->pages=pages;
+	efi_status status=EFI_SUCCESS;
+	mutex_lock_uninterruptible(&domain->protocol_lock);
+	if(!efi_protocol_live(domain))status=EFI_ABORTED;
+	else if(efi_protocol_backing_alias_locked(domain,address,pages,NULL,0))
+		status=EFI_ACCESS_DENIED;
+	else{
+		list_obj_add(&domain->protocol_retired,&range->node);
+	}
+	mutex_unlock(&domain->protocol_lock);
+	if(status!=EFI_SUCCESS){
+		free(range);
+		return status;
+	}
+	mutex_lock_uninterruptible(&domain->lock);
+	status=efi_release_owned_locked(domain,address,pages);
+	mutex_unlock(&domain->lock);
+	mutex_lock_uninterruptible(&domain->protocol_lock);
+	list_obj_strip(&domain->protocol_retired,&range->node);
+	mutex_unlock(&domain->protocol_lock);
+	free(range);
+	return status;
+}
+
 efi_status efi_protocol_install(efi_domain*domain,uintn_t*handle,const efi_guid*guid,uintn_t interface,bool create){
 	if(!guid)return EFI_INVALID_PARAMETER;
 	efi_protocol_binding pair={.guid=*guid,.interface=interface};
@@ -190,6 +246,10 @@ efi_status efi_protocol_modify(efi_domain*domain,uintn_t handle,const efi_guid*g
 	}
 	if(!efi_protocol_has_handle_locked(domain,handle)){
 		status=EFI_INVALID_PARAMETER;
+		goto done;
+	}
+	if(efi_protocol_interface_retiring_locked(domain,replacement)){
+		status=EFI_ACCESS_DENIED;
 		goto done;
 	}
 	efi_protocol_entry*entry=efi_protocol_find_locked(domain,handle,guid);
@@ -279,7 +339,7 @@ efi_status efi_protocol_remove_binding_guarded(
 done:
 	mutex_unlock(&domain->protocol_lock);
 	if (status == EFI_SUCCESS && owned && efi_protocol_live(domain))
-		efi_domain_free_owned(domain, handle, 1);
+		efi_protocol_free_owned_guarded(domain, handle, 1);
 	if (status == EFI_SUCCESS) {
 		efi_protocol_entry_free(entry);
 		efi_protocol_observers_notify(domain, &pair->guid);
@@ -287,10 +347,43 @@ done:
 	return status;
 }
 
-void efi_protocol_remove_handle(efi_domain*domain,uintn_t handle){
+efi_status efi_protocol_remove_handle(efi_domain*domain,uintn_t handle){
 	list*l,*next;
 	list*detached=NULL;
+	efi_status status=EFI_SUCCESS;
+	efi_protocol_retired_range*ranges=calloc(EFI_PROTOCOL_LIMIT,sizeof(*ranges));
+	size_t range_count=0;
+	if(!domain)return EFI_INVALID_PARAMETER;
+	if(!ranges)return EFI_OUT_OF_RESOURCES;
 	mutex_lock_uninterruptible(&domain->protocol_lock);
+	if(handle)for(l=list_first(domain->protocols);l;l=list_next(l)){
+		container_val(entry,l,efi_protocol_entry,node);
+		if(entry->handle!=handle||!entry->owned_handle)continue;
+		if(efi_protocol_backing_alias_except_handle_locked(domain,entry->handle,1,handle)){
+			status=EFI_ACCESS_DENIED;
+			goto done;
+		}
+	}
+	if(!handle)for(l=list_first(domain->protocols);l;l=list_next(l)){
+		container_val(entry,l,efi_protocol_entry,node);
+		if(!entry->owned_handle)continue;
+		if(efi_protocol_backing_alias_except_handle_locked(domain,entry->handle,1,entry->handle)){
+			status=EFI_ACCESS_DENIED;
+			goto done;
+		}
+	}
+	for(l=list_first(domain->protocols);l;l=list_next(l)){
+		container_val(entry,l,efi_protocol_entry,node);
+		if(!entry->owned_handle||(handle&&entry->handle!=handle))continue;
+		if(range_count>=EFI_PROTOCOL_LIMIT){
+			status=EFI_OUT_OF_RESOURCES;
+			goto done;
+		}
+		ranges[range_count].address=entry->handle;
+		ranges[range_count].pages=1;
+		list_obj_add(&domain->protocol_retired,&ranges[range_count].node);
+		range_count++;
+	}
 	efi_protocol_drop_opens_locked(domain,handle);
 	if((l=list_first(domain->protocols)))do{
 		next=list_next(l);
@@ -302,15 +395,31 @@ void efi_protocol_remove_handle(efi_domain*domain,uintn_t handle){
 		efi_protocol_open_clear_locked(domain,entry);
 		list_obj_add(&detached,&entry->node);
 	}while((l=next));
+done:
 	mutex_unlock(&domain->protocol_lock);
+	if(status!=EFI_SUCCESS){
+		free(ranges);
+		return status;
+	}
+	for(size_t i=0;i<range_count;i++){
+		mutex_lock_uninterruptible(&domain->lock);
+		efi_status release=EFI_SUCCESS;
+		if(efi_protocol_live(domain))release=efi_release_owned_locked(domain,ranges[i].address,1);
+		mutex_unlock(&domain->lock);
+		if(release!=EFI_SUCCESS&&status==EFI_SUCCESS)status=release;
+		mutex_lock_uninterruptible(&domain->protocol_lock);
+		list_obj_strip(&domain->protocol_retired,&ranges[i].node);
+		mutex_unlock(&domain->protocol_lock);
+	}
+	free(ranges);
 	bool removed=detached!=NULL;
 	while((l=list_first(detached))){
 		container_val(entry,l,efi_protocol_entry,node);
 		list_obj_strip(&detached,&entry->node);
-		if(entry->owned_handle&&efi_protocol_live(domain))efi_domain_free_owned(domain,entry->handle,1);
 		efi_protocol_entry_free(entry);
 	}
 	if(removed)efi_protocol_observers_notify(domain,NULL);
+	return status;
 }
 
 efi_status efi_protocol_view_first(efi_domain*domain,const efi_guid*guid,efi_protocol_view*view){

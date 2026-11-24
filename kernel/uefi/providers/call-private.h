@@ -7,13 +7,16 @@
 
 typedef struct efi_provider_instance{
 	list node;
+	list retired_node;
 	const efi_provider_ops*ops;
 	void*state;
 	mutex call_lock;
+	wait_queue calls_wait;
 	size_t calls;
 	bool dirty;
 	bool ready;
 	bool handoff_reserved;
+	bool retired;
 }efi_provider_instance;
 
 typedef enum efi_provider_callback{

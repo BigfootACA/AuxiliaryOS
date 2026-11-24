@@ -157,6 +157,7 @@ int efi_providers_handoff_release(efi_provider_handoff*handoff){
 		efi_provider_instance*instance=handoff->records[i].instance;
 		instance->handoff_reserved=false;
 		instance->calls--;
+		if(instance->calls)wait_queue_wake_all(&instance->calls_wait);
 		domain->provider_calls--;
 	}
 	mutex_unlock(&domain->lock);

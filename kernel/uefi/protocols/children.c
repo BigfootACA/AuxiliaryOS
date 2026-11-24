@@ -32,6 +32,10 @@ efi_status efi_protocol_install_child(
 	status=EFI_INVALID_PARAMETER;
 	if(token==parent||!efi_protocol_has_handle_locked(domain,parent)||!efi_protocol_has_handle_locked(domain,agent))goto unlock;
 	if(!allocated&&!efi_protocol_has_handle_locked(domain,token))goto unlock;
+	if(efi_protocol_interface_retiring_locked(domain,entry->interface)){
+		status=EFI_ACCESS_DENIED;
+		goto unlock;
+	}
 	if(efi_protocol_find_locked(domain,token,child_guid))goto unlock;
 	efi_protocol_entry*service=efi_protocol_find_locked(domain,parent,parent_guid);
 	if(!service){

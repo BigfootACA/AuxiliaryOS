@@ -24,6 +24,7 @@ int efi_execution_tables_create(efi_domain*domain){
 	efi_status status;
 	int r=0;
 	bool created=false;
+	uintn_t failed_outputs[2]={0};
 	if(domain->handoff!=EFI_HANDOFF_VM&&(r=firmware_tables_init()))return r;
 	mutex_lock_uninterruptible(&domain->lock);
 	if(domain->state!=EFI_DOMAIN_LIVE){
@@ -91,11 +92,13 @@ int efi_execution_tables_create(efi_domain*domain){
 		domain->tables=data;
 		created=true;
 	}else for(size_t i=0;i<2;i++)
-		efi_protocol_remove_handle(domain,data+offsetof(efi_execution_tables,output)+i*sizeof(tables->output[0]));
+		failed_outputs[i]=data+offsetof(efi_execution_tables,output)+i*sizeof(tables->output[0]);
 done:
 	if(r)domain->deferred_ram=NULL;
 	mutex_unlock(&domain->lock);
 	if(r){
+		for(size_t i=0;i<2;i++)if(failed_outputs[i])
+			(void)efi_protocol_remove_handle(domain,failed_outputs[i]);
 		for(size_t i=0;i<ARRAY_SIZE(copies);i++)if(copies[i]&&i!=EFI_CONFIG_COPY_MEMORY_ATTRIBUTES)
 			efi_domain_free_owned(domain,copies[i],pages[i]);
 		if(domain->memory_attributes_table)efi_domain_free_owned(domain,domain->memory_attributes_table,domain->memory_attributes_pages);

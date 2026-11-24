@@ -37,6 +37,12 @@ typedef struct efi_protocol_entry{
 	size_t path_size;
 }efi_protocol_entry;
 
+typedef struct efi_protocol_retired_range{
+	list node;
+	uintn_t address;
+	size_t pages;
+}efi_protocol_retired_range;
+
 static_assert(sizeof(efi_open_proto_info)==2*sizeof(efi_handle)+2*sizeof(uint32_t),"UEFI open information ABI");
 
 extern bool efi_protocol_live(efi_domain*domain);
@@ -52,6 +58,7 @@ extern bool efi_protocol_backing_alias_locked(
 	efi_domain*domain,uintn_t backing,size_t pages,
 	efi_protocol_entry*const*ignored,size_t ignored_count
 );
+extern bool efi_protocol_interface_retiring_locked(efi_domain*domain,uintn_t interface);
 extern void efi_protocol_signal_locked(efi_domain*domain,const efi_guid*guid);
 extern void efi_protocol_open_clear_locked(efi_domain*domain,efi_protocol_entry*entry);
 extern bool efi_protocol_open_busy_locked(efi_protocol_entry*entry);

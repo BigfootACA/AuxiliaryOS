@@ -71,6 +71,10 @@ efi_status efi_protocol_install_many_excluding(
 		goto unlock;
 	}
 	for(size_t i=0;i<count;i++){
+		if(efi_protocol_interface_retiring_locked(domain,entries[i]->interface)){
+			status=EFI_ACCESS_DENIED;
+			goto unlock;
+		}
 		if(efi_protocol_find_locked(domain,token,&pairs[i].guid)){
 			status=EFI_INVALID_PARAMETER;
 			goto unlock;
@@ -191,7 +195,7 @@ done:
 	mutex_unlock(&domain->protocol_lock);
 	if(status==EFI_SUCCESS)for(size_t i=0;i<count;i++)efi_protocol_entry_free(entries[i]);
 	free(entries);
-	if(owned)efi_domain_free_owned(domain,handle,1);
+	if(owned)efi_protocol_free_owned_guarded(domain,handle,1);
 	if(status==EFI_SUCCESS)for(size_t i=0;i<count;i++)efi_protocol_observers_notify(domain,&pairs[i].guid);
 	return status;
 }
