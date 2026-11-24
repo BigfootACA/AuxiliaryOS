@@ -127,6 +127,64 @@ static int unmount_test_disk(filesystem**fs,file**root){
 	return r;
 }
 
+static test_disk*new_test_disk(void){
+	test_disk*test=zalloc(sizeof(*test));
+	if(!test)return NULL;
+	if(!(test->data=zalloc(BLOCKS*BLOCK))){
+		free(test);
+		return NULL;
+	}
+	blk_queue_init(&test->queue);
+	test->disk=(gendisk){.capacity=BLOCKS*BLOCK/512U,.logical_block_size=512,
+		.registered=true,.queue=&test->queue,.ops=&disk_ops,.private=test};
+	spinlock_init(&test->disk.claim_lock);
+	spinlock_init(&test->disk.lifetime_lock);
+	format(test);
+	return test;
+}
+
+static void free_test_disk(test_disk*test){
+	if(!test)return;
+	free(test->data);
+	free(test);
+}
+
+static int inode_errno_selftest(void){
+	test_disk*journal=new_test_disk(),*quota=new_test_disk(),*inodes=new_test_disk();
+	filesystem*fs=NULL;
+	file*root=NULL;
+	ext_node*node=NULL;
+	int r=0;
+	if(!journal||!quota||!inodes){r=1;goto out;}
+	ext_put_le16(inode_bytes(journal,20),S_IFIFO|0600);
+	ext_put_le32(journal->data+1024+92,EXT_COMPAT_HAS_JOURNAL);
+	ext_put_le32(journal->data+1024+224,20);
+	r+=mount_test_disk(journal,&fs,&root)!=0;
+	r+=!fs||!fs->userdata||!((ext_super*)fs->userdata)->read_only_reason||
+		!strstr(((ext_super*)fs->userdata)->read_only_reason,
+			"journal uses unsupported features");
+	unmount_test_disk(&fs,&root);
+	ext_put_le16(inode_bytes(quota,20),S_IFIFO|0600);
+	ext_put_le32(quota->data+1024+100,EXT_RO_QUOTA);
+	ext_put_le32(quota->data+1024+576,20);
+	r+=mount_test_disk(quota,&fs,&root)!=ENOTSUP;
+	unmount_test_disk(&fs,&root);
+	r+=mount_test_disk(inodes,&fs,&root)!=0;
+	if(!r&&fs&&fs->userdata){
+		ext_put_le16(inode_bytes(inodes,21),S_IFIFO|0600);
+		r+=ext_node_get(fs->userdata,21,0,NULL,&node)!=ENOTSUP||node;
+		ext_put_le16(inode_bytes(inodes,22),S_IFREG|0600);
+		ext_put_le32(inode_bytes(inodes,22)+32,EXT_HUGE_FILE_FL);
+		r+=ext_node_get(fs->userdata,22,0,NULL,&node)!=EIO||node;
+	}
+	unmount_test_disk(&fs,&root);
+out:
+	free_test_disk(journal);
+	free_test_disk(quota);
+	free_test_disk(inodes);
+	return r;
+}
+
 static int fscrypt_ext4_selftest(void){
 	static const char payload[]="filesystem encryption";
 	char buffer[256],nokey[256];
@@ -338,6 +396,7 @@ out:
 		free(test->data);
 		free(test);
 	}
+	failed+=inode_errno_selftest();
 	log_info("=== ext4 fscrypt self test: %u passed, %u failed ===",passed,failed);
 	#undef check
 	return failed?EIO:0;

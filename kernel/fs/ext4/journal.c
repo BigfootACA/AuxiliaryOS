@@ -196,7 +196,7 @@ int ext_journal_open(ext_super*sb,uint32_t inum){
 	if(unlikely(!sb||!inum))RET(EINVAL);
 	if(unlikely((r=ext_node_get(sb,inum,0,NULL,&sb->journal))!=0)){
 		log_error("cannot read journal inode %u",inum);
-		RET(EIO);
+		RET(r);
 	}
 	if(unlikely(!S_ISREG(sb->journal->mode)||sb->journal->size<sb->block_size)){
 		log_error("journal inode has mode %#x size %llu",
