@@ -74,10 +74,19 @@ static bool fixture_known_upstream_state(const struct msm_pinctrl_soc_data*soc,o
 	 * gpio56-58 in this state. Linux cannot mux that state either.
 	 * MSM8998 names gpio45-48 blsp1-spi3 but selects blsp_spi2 there.
 	 * SDM845 selects qup0 for gpio51 in uart12, where only qup12 exists.
+	 * Eliza's spi2, i2c7/spi7 and i2c11/spi11 states select the whole SE
+	 * on gpio54-55, gpio80-81 and gpio79/97, where the table (mainline and
+	 * downstream tables alike) only muxes that SE's mira lanes.
 	 */
 	return name&&((soc==&qcom_sm8550_pinctrl&&!strcmp(name,"qup-spi8-data-clk-state"))||
 		(soc==&qcom_msm8998_pinctrl&&!strcmp(name,"blsp1-spi3-default-state"))||
-		(soc==&qcom_sdm845_pinctrl&&!strcmp(name,"qup-uart12-default-state")));
+		(soc==&qcom_sdm845_pinctrl&&!strcmp(name,"qup-uart12-default-state"))||
+		(soc==&qcom_eliza_pinctrl&&(!strcmp(name,"qup-spi2-cs-state")||
+			!strcmp(name,"qup-spi2-data-clk-state")||
+			!strcmp(name,"qup-i2c7-data-clk-state")||
+			!strcmp(name,"qup-spi7-data-clk-state")||
+			!strcmp(name,"qup-i2c11-data-clk-state")||
+			!strcmp(name,"qup-spi11-data-clk-state"))));
 }
 
 static int fixture_states(msm_pinctrl*p,of_node*node,unsigned*states){
@@ -272,6 +281,18 @@ static int qcom_pinctrl_selftest(void){
 	check(qcom_hawi_pinctrl.nfunctions==110,"describe Hawi TLMM functions");
 	check(qcom_hawi_pinctrl.wakeirq_map[0].gpio==0&&qcom_hawi_pinctrl.wakeirq_map[0].wakeirq==105,"map Hawi GPIO wake IRQ");
 	check(qcom_hawi_pinctrl.egpio_func==11&&strcmp(qcom_hawi_pinctrl.pins[229].name,"SDC2_DATA")==0,"describe Hawi EGPIO and SDC2 data pin");
+	check(qcom_eliza_pinctrl.npins==186&&qcom_eliza_pinctrl.ngpios==186&&qcom_eliza_pinctrl.ngroups==186,"describe Eliza TLMM pins and groups");
+	check(qcom_eliza_pinctrl.nfunctions==140,"describe Eliza TLMM functions");
+	check(qcom_eliza_pinctrl.wakeirq_map[0].gpio==0&&qcom_eliza_pinctrl.wakeirq_map[0].wakeirq==82,"map Eliza GPIO wake IRQ");
+	check(strcmp(qcom_eliza_pinctrl.pins[185].name,"UFS_RESET")==0,"name Eliza UFS reset pin");
+	check(strcmp(function_name(&qcom_eliza_pinctrl,qcom_eliza_pinctrl.groups[18].funcs[1]),"qup2_se5")==0&&
+		strcmp(function_name(&qcom_eliza_pinctrl,qcom_eliza_pinctrl.groups[19].funcs[1]),"qup2_se5")==0,
+		"mux Eliza GPIO18 and GPIO19 as QUP2 SE5");
+	check(qcom_eliza_downstream_pinctrl.pins==qcom_eliza_pinctrl.pins&&
+		qcom_eliza_downstream_pinctrl.groups==qcom_eliza_pinctrl.groups&&
+		qcom_eliza_downstream_pinctrl.reg_base==0x100000,"share Eliza TLMM data with the downstream binding");
+	check(gpio_layout_valid(&qcom_eliza_pinctrl,8)&&gpio_layout_valid(&qcom_eliza_downstream_pinctrl,8),
+		"describe Eliza GPIO output and IRQ fields");
 	check(gpio_layout_valid(&qcom_sm8550_pinctrl,5),"describe SM8550 GPIO output and IRQ fields");
 	check(gpio_layout_valid(&qcom_sm8550_downstream_pinctrl,5),"describe downstream SM8550 GPIO output and IRQ fields");
 	check(gpio_layout_valid(&qcom_sm8550_downstream_pinctrl_v2,5),"describe v2 downstream SM8550 GPIO output and IRQ fields");
@@ -311,6 +332,28 @@ static int qcom_pinctrl_selftest(void){
 			group_in_function(&pinctrl->derived_functions[qup2_se7],"gpio30")&&
 			group_in_function(&pinctrl->derived_functions[qup2_se7],"gpio31"),
 			"advertise only QUP2 SE7 capable SM8650 pins");
+	if(pinctrl){
+		unsigned lane=UINT_MAX,port_select=UINT_MAX;
+		pinctrl->soc=&qcom_eliza_downstream_pinctrl;
+		check(!msm_function_by_name(pinctrl,"qup1_se4_l0",&lane)&&
+			lane==find_function(&qcom_eliza_pinctrl,"qup1_se4_01")&&
+			!msm_function_by_name(pinctrl,"usb0_phy_ps",&port_select)&&
+			port_select==find_function(&qcom_eliza_pinctrl,"usb_phy"),
+			"resolve downstream Eliza lane and port select functions");
+		{
+			const struct msm_pinctrl_soc_data*kera=&qcom_eliza_downstream_pinctrl;
+			bool resolved=kera->nfunction_aliases==12;
+			for(unsigned i=0;i<kera->nfunction_aliases;i++){
+				const struct msm_function_alias*alias=&kera->function_aliases[i];
+				unsigned function=UINT_MAX;
+				if(msm_function_by_name(pinctrl,alias->alias,&function)||
+					function==UINT_MAX||function!=find_function(&qcom_eliza_pinctrl,alias->function))
+					resolved=false;
+			}
+			check(resolved,"resolve every downstream Eliza function alias");
+		}
+		pinctrl->soc=sm8650;
+	}
 	if(pinctrl&&pinctrl->derived_functions){
 		for(unsigned function=0;function<sm8650->nfunctions;function++)
 			if(pinctrl->derived_functions[function].flags&PINFUNCTION_FLAG_DERIVED)
