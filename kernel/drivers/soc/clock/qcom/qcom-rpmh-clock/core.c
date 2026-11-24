@@ -238,6 +238,20 @@ static const rpmh_clock_source profile_eliza[RPMH_CLOCK_COUNT]={
 	PAIR(RPMH_RF_CLK4,VRM("rfclka4",2)),PAIR(RPMH_RF_CLK5,VRM("rfclka5",2)),
 	[RPMH_IPA_CLK]=BCM("IP0"),
 };
+/*
+ * Downstream Kera (Eliza) trees bind the Tuna RPMh clocks: CXO divided from
+ * the 38.4 MHz PAD, which the USB PHYs reference. Ask only for the resources
+ * Eliza's cmd-db has; Tuna's LN_BB_CLK2 and RF_CLK3 are not among them.
+ */
+static const rpmh_clock_source profile_tuna_downstream[RPMH_CLOCK_COUNT]={
+	[RPMH_CXO_CLK]=FIXED(RPMH_CXO_PAD_CLK,2),
+	[RPMH_CXO_CLK_A]=FIXED(RPMH_CXO_PAD_CLK_A,2),
+	PAIR(RPMH_CXO_PAD_CLK,ARC("xo.lvl",3,2)),
+	PAIR(RPMH_LN_BB_CLK1,VRM("clka6",2)),PAIR(RPMH_LN_BB_CLK3,VRM("clka8",2)),
+	PAIR(RPMH_RF_CLK1,VRM("rfclka1",1)),PAIR(RPMH_RF_CLK2,VRM("rfclka2",1)),
+	PAIR(RPMH_RF_CLK4,VRM("rfclka4",2)),PAIR(RPMH_RF_CLK5,VRM("rfclka5",2)),
+	[RPMH_IPA_CLK]=BCM("IP0"),
+};
 static const rpmh_clock_source profile_nord[RPMH_CLOCK_COUNT]={
 	PAIR(RPMH_CXO_CLK,ARC("xo.lvl",3,1)),
 	PAIR(RPMH_LN_BB_CLK2,VRM("lnbclka2",1)),
@@ -283,6 +297,9 @@ static const rpmh_clock_profile desc_glymur={profile_glymur,false,false,0};
 static const rpmh_clock_profile desc_kaanapali={profile_kaanapali,false,false,0};
 static const rpmh_clock_profile desc_canoe={profile_canoe,false,true,0};
 static const rpmh_clock_profile desc_eliza={profile_eliza,false,false,0};
+static const rpmh_clock_profile desc_tuna_downstream={
+	profile_tuna_downstream,false,false,76800000ULL,
+};
 static const rpmh_clock_profile desc_nord={profile_nord,false,false,0};
 
 const char*const rpmh_clock_names[RPMH_CLOCK_COUNT]={
@@ -449,6 +466,7 @@ const clk_ops rpmh_bcm_ops={
 
 const of_match rpmh_clock_of_match[]={
 	{"qcom,eliza-rpmh-clk",&desc_eliza},
+	{"qcom,tuna-rpmh-clk",&desc_tuna_downstream},
 	{"qcom,canoe-rpmh-clk",&desc_canoe},
 	{"qcom,glymur-rpmh-clk",&desc_glymur},
 	{"qcom,kaanapali-rpmh-clk",&desc_kaanapali},
@@ -497,6 +515,12 @@ static const uint8_t canoe_downstream_ids[]={
 	RPMH_CXO_PAD_CLK,RPMH_CXO_PAD_CLK_A,UINT8_MAX,UINT8_MAX,
 };
 
+/* Kera keeps the Tuna numbering: its USB PHYs take the PAD by number 27. */
+static const uint8_t tuna_downstream_ids[]={
+	0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,
+	RPMH_CXO_PAD_CLK,RPMH_CXO_PAD_CLK_A,UINT8_MAX,UINT8_MAX,
+};
+
 static const uint8_t sm8650_downstream_ids[]={
 	0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,
 	RPMH_CXO_PAD_CLK,RPMH_CXO_PAD_CLK_A,UINT8_MAX,UINT8_MAX,
@@ -506,6 +530,7 @@ const rpmh_clock_binding rpmh_clock_bindings[]={
 	{"qcom,sun-rpmh-clk",sun_downstream_ids,ARRAY_SIZE(sun_downstream_ids)},
 	{"qcom,canoe-rpmh-clk",canoe_downstream_ids,ARRAY_SIZE(canoe_downstream_ids)},
 	{"qcom,pineapple-rpmh-clk",sm8650_downstream_ids,ARRAY_SIZE(sm8650_downstream_ids)},
+	{"qcom,tuna-rpmh-clk",tuna_downstream_ids,ARRAY_SIZE(tuna_downstream_ids)},
 };
 
 const unsigned rpmh_clock_binding_count=ARRAY_SIZE(rpmh_clock_bindings);

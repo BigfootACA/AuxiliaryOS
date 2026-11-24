@@ -314,6 +314,29 @@ static int qcom_rpmh_clock_selftest(void){
 	check(sun_binding->ids[RPMH_CXO_PAD_CLK]==RPMH_CXO_CLK&&
 	      sun_binding->ids[RPMH_CXO_PAD_CLK_A]==RPMH_CXO_CLK_A,
 	      "preserve existing Sun RPMh clock aliases");
+	{
+		/* Kera's stock tree binds the Tuna RPMh clocks; its USB PHYs reference the PAD. */
+		const rpmh_clock_profile*tuna=qcom_rpmh_clock_find_profile("qcom,tuna-rpmh-clk");
+		const rpmh_clock_binding*tuna_binding=qcom_rpmh_clock_find_binding("qcom,tuna-rpmh-clk");
+		check(tuna&&tuna_binding,"find the downstream Tuna RPMh clock binding");
+		check(tuna&&!tuna->xo_board_required&&tuna->xo_rate==76800000ULL&&
+		      tuna->sources[RPMH_CXO_CLK].type==RPMH_CLOCK_FIXED&&
+		      tuna->sources[RPMH_CXO_CLK].parent==RPMH_CXO_PAD_CLK&&
+		      tuna->sources[RPMH_CXO_CLK_A].parent==RPMH_CXO_PAD_CLK_A&&
+		      tuna->sources[RPMH_CXO_PAD_CLK].type==RPMH_CLOCK_ARC&&
+		      tuna->sources[RPMH_CXO_PAD_CLK].div==2U,
+		      "derive Tuna CXO from a 76.8 MHz board PAD without an xo_board input");
+		check(tuna&&tuna->sources[RPMH_LN_BB_CLK1].resource&&tuna->sources[RPMH_LN_BB_CLK3].resource&&
+		      tuna->sources[RPMH_RF_CLK1].resource&&tuna->sources[RPMH_IPA_CLK].resource&&
+		      !tuna->sources[RPMH_LN_BB_CLK2].resource&&!tuna->sources[RPMH_RF_CLK3].resource,
+		      "ask only for the RPMh clock resources Eliza has");
+		check(tuna_binding&&tuna_binding->count==31&&
+		      tuna_binding->ids[RPMH_CXO_CLK]==RPMH_CXO_CLK&&
+		      tuna_binding->ids[RPMH_CXO_PAD_CLK]==RPMH_CXO_PAD_CLK&&
+		      tuna_binding->ids[RPMH_CXO_PAD_CLK_A]==RPMH_CXO_PAD_CLK_A&&
+		      tuna_binding->ids[29]==UINT8_MAX&&tuna_binding->ids[30]==UINT8_MAX,
+		      "keep the Tuna PAD numbers and reject absent clocks");
+	}
 	clk_fixed_rate_init(&xo,"xo_board",76800000ULL);
 	data->hws[RPMH_CXO_PAD_CLK]=clk_fixed_factor_init(&pad[0],"cxo_pad",&xo.hw,1,2,0);
 	data->hws[RPMH_CXO_PAD_CLK_A]=clk_fixed_factor_init(&pad[1],"cxo_pad_ao",&xo.hw,1,2,0);
