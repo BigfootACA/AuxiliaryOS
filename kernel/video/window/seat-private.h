@@ -147,6 +147,8 @@ struct window_seat_gesture{
 	size_t region_count;
 	bool active;
 	bool claimed;
+	/* Configuration survives stream clear; this is copied into provisional. */
+	bool provisional_mode;
 	bool provisional;
 };
 
