@@ -4,17 +4,27 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdbool.h>
+
+#define AUX_GPT_SHRINK_SNAPSHOT_MAGIC "AUXGPTS1"
+#define AUX_GPT_SHRINK_SNAPSHOT_VERSION 2U
+#define AUX_GPT_SHRINK_SNAPSHOT_MAX (64U * 1024U * 1024U)
 
 struct aux_gpt_shrink_plan;
 
-/* These buffers are borrowed from the plan and contain the complete raw
- * sectors captured before the entry-only transaction. fs_end_lba is the
- * inclusive filesystem end supplied by its owner. The owner must keep
- * exclusive writer access from build and journal persistence through commit
- * or restore; the library rechecks the live GPT layout and bytes before
- * writing. */
+/* The buffers are borrowed from the plan or decoded snapshot and contain the
+ * complete raw sectors captured before the entry-only transaction. fs_end_lba
+ * is the inclusive filesystem end supplied by its owner; the owner must keep
+ * that durable evidence before resuming from a snapshot. generation is
+ * informational metadata from the caller. The owner must keep exclusive
+ * writer access from build and journal persistence through commit or restore;
+ * the library rechecks the live GPT layout and bytes before writing. */
 struct aux_gpt_shrink_journal {
+	uint16_t version;
+	uint64_t generation;
 	unsigned sector_size;
+	uint8_t disk_guid[16];
+	uint8_t userdata_guid[16];
 	uint64_t old_userdata_last_lba;
 	uint64_t new_userdata_last_lba;
 	uint64_t fs_end_lba;
@@ -30,6 +40,36 @@ struct aux_gpt_shrink_journal {
 	const uint8_t *primary_entries;
 	const uint8_t *backup_header;
 	const uint8_t *backup_entries;
+};
+
+struct aux_gpt_shrink_current_copy {
+	bool valid;
+	/* Both copies must carry their live GPT geometry even when valid is false;
+	 * buffers may be NULL for an unavailable copy. */
+	uint64_t header_offset;
+	uint64_t entries_offset;
+	size_t header_bytes;
+	size_t entries_bytes;
+	const uint8_t *header;
+	const uint8_t *entries;
+};
+
+struct aux_gpt_shrink_current {
+	unsigned sector_size;
+	struct aux_gpt_shrink_current_copy copy[2];
+};
+
+enum aux_gpt_shrink_recovery_state {
+	AUX_GPT_SHRINK_RECOVERY_OLD = 1,
+	AUX_GPT_SHRINK_RECOVERY_NEW,
+	AUX_GPT_SHRINK_RECOVERY_ROLLBACK,
+	AUX_GPT_SHRINK_RECOVERY_ROLLFORWARD,
+};
+
+struct aux_gpt_shrink_recovery {
+	enum aux_gpt_shrink_recovery_state state;
+	struct aux_gpt_shrink_current_copy write[2];
+	bool owned[2];
 };
 
 /* Build an entry-only userdata shrink transaction.  fs_end_lba is inclusive;
@@ -54,5 +94,29 @@ extern int aux_gpt_shrink_commit(struct aux_gpt_shrink_plan *plan);
 extern int aux_gpt_shrink_restore(int fd,
 	const struct aux_gpt_shrink_journal *journal);
 extern void aux_gpt_shrink_free(struct aux_gpt_shrink_plan *plan);
+
+/* Encode and validate every journal field, including fs_end_lba, plus the
+ * embedded GPT headers and entry arrays. The v2 snapshot rejects records whose
+ * embedded GPT geometry, CRCs, LBAs or partition identities are inconsistent. */
+extern int aux_gpt_shrink_snapshot_encode(
+	const struct aux_gpt_shrink_journal *journal,uint8_t **out,size_t *size);
+extern int aux_gpt_shrink_snapshot_decode(const void *data,size_t size,
+	struct aux_gpt_shrink_journal *journal);
+extern void aux_gpt_shrink_snapshot_free(struct aux_gpt_shrink_journal *journal);
+/* Pure classification after validating both the snapshot and live-copy
+ * geometry/offsets. current copy buffers are borrowed. Each write[i] result
+ * uses the validated live offsets: owned[i] marks an allocated rollforward
+ * copy that recovery_free() releases, while owned[i] == false points into the
+ * snapshot and remains borrowed. Callers must apply each write in entries,
+ * header, flush, readback order, stop on failure, reopen the disk and rerun
+ * recovery; multi-sector updates are not assumed atomic. Keep exclusive writer
+ * ownership and preserve the failed phase and errno in the owner, including
+ * failed undo; this library returns errors and keeps no persistent log. */
+extern int aux_gpt_shrink_recover(
+	const struct aux_gpt_shrink_journal *snapshot,
+	const struct aux_gpt_shrink_current *current,
+	struct aux_gpt_shrink_recovery *recovery);
+extern void aux_gpt_shrink_recovery_free(
+	struct aux_gpt_shrink_recovery *recovery);
 
 #endif

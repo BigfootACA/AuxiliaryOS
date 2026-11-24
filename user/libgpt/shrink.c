@@ -20,6 +20,28 @@
 #define SHRINK_MAX_ENTRIES 4096U
 #define SHRINK_MIN_BLOCKS 6U
 
+#define SNAPSHOT_FIXED 148U
+#define SNAP_OFF_MAGIC 0U
+#define SNAP_OFF_VERSION 8U
+#define SNAP_OFF_FIXED 10U
+#define SNAP_OFF_GENERATION 12U
+#define SNAP_OFF_SECTOR 20U
+#define SNAP_OFF_ENTRY_COUNT 24U
+#define SNAP_OFF_ENTRY_SIZE 28U
+#define SNAP_OFF_OLD_END 32U
+#define SNAP_OFF_NEW_END 40U
+#define SNAP_OFF_FS_END 48U
+#define SNAP_OFF_PRIMARY_HEADER 56U
+#define SNAP_OFF_PRIMARY_ENTRIES 64U
+#define SNAP_OFF_BACKUP_HEADER 72U
+#define SNAP_OFF_BACKUP_ENTRIES 80U
+#define SNAP_OFF_HEADER_BYTES 88U
+#define SNAP_OFF_ENTRIES_BYTES 96U
+#define SNAP_OFF_DISK_GUID 104U
+#define SNAP_OFF_USERDATA_GUID 120U
+#define SNAP_OFF_RESERVED32 136U
+#define SNAP_OFF_RESERVED64 140U
+
 typedef struct shrink_geom {
 	uint64_t blocks,first_usable,last_usable;
 }shrink_geom;
@@ -30,16 +52,6 @@ typedef struct gpt_copy_info {
 	uint8_t disk_guid[16];
 }gpt_copy_info;
 
-typedef struct shrink_live_copy {
-	bool valid;
-	uint64_t header_offset;
-	uint64_t entries_offset;
-	size_t header_bytes;
-	size_t entries_bytes;
-	const uint8_t *header;
-	const uint8_t *entries;
-}shrink_live_copy;
-
 struct aux_gpt_shrink_plan {
 	int fd;
 	gpt *table;
@@ -47,6 +59,18 @@ struct aux_gpt_shrink_plan {
 	struct aux_gpt_shrink_journal journal;
 	bool committed;
 };
+
+static uint32_t crc32c(uint32_t crc,const void *data,size_t size)
+{
+	const uint8_t *bytes = data;
+
+	while (size--) {
+		crc ^= *bytes++;
+		for (unsigned bit = 0; bit < 8; bit++)
+			crc = (crc >> 1) ^ (0x82f63b78U & -(crc & 1U));
+	}
+	return crc;
+}
 
 static uint32_t crc32_ieee_update(uint32_t crc,const void *data,size_t size)
 {
@@ -94,6 +118,12 @@ static uint64_t load64(const uint8_t *data)
 	for (unsigned i = 0; i < 8; i++)
 		value |= (uint64_t)data[i] << (i * 8);
 	return value;
+}
+
+static void store16(uint8_t *data,uint16_t value)
+{
+	data[0] = (uint8_t)value;
+	data[1] = (uint8_t)(value >> 8);
 }
 
 static void store32(uint8_t *data,uint32_t value)
@@ -402,7 +432,7 @@ static int gpt_copy_check(const uint8_t *header,const uint8_t *entries,
 	uint64_t disk_bytes;
 
 	if (!header || !entries || !out || copy > 1 ||
-		entries_bytes > SHRINK_GPT_MAX_BYTES)
+		entries_bytes > AUX_GPT_SHRINK_SNAPSHOT_MAX)
 		return fail(EINVAL);
 	if (gpt_header_check(header,sector_size,blocks,copy,header_offset,
 		header_bytes,&info) < 0)
@@ -421,12 +451,12 @@ static int gpt_copy_check(const uint8_t *header,const uint8_t *entries,
 
 static int partition_map_check(const uint8_t *entries,uint32_t count,
 	uint32_t stride,uint64_t first_usable,uint64_t last_usable,
-	size_t *userdata_index)
+	const uint8_t userdata_guid[16],size_t *userdata_index)
 {
 	bool found = false;
 	size_t found_index = 0;
 
-	if (!entries || !userdata_index || !count ||
+	if (!entries || !userdata_guid || !userdata_index || !count ||
 		stride < SHRINK_GPT_ENTRY_SIZE || (stride & 7U))
 		return fail(EINVAL);
 	for (uint32_t i = 0; i < count; i++) {
@@ -452,11 +482,13 @@ static int partition_map_check(const uint8_t *entries,uint32_t count,
 			if (!memcmp(entry + 16,other + 16,16))
 				return fail(EILSEQ);
 		}
-		if (gpt_name_is(entry,"userdata")) {
-			if (found)
+		if (!memcmp(entry + 16,userdata_guid,16)) {
+			if (found || !gpt_name_is(entry,"userdata"))
 				return fail(EILSEQ);
 			found = true;
 			found_index = i;
+		} else if (gpt_name_is(entry,"userdata")) {
+			return fail(EILSEQ);
 		}
 	}
 	if (!found)
@@ -465,15 +497,19 @@ static int partition_map_check(const uint8_t *entries,uint32_t count,
 	return 0;
 }
 
-static int journal_check(const struct aux_gpt_shrink_journal *journal)
+static int journal_check(const struct aux_gpt_shrink_journal *journal,
+	size_t *total)
 {
-	uint64_t bytes,padded,entries_blocks,blocks,alignment;
+	uint64_t bytes,padded,entries_blocks,blocks,alignment,payload;
 	uint64_t pe,be;
 
-	if (!journal || journal->sector_size < 512U ||
+	if (!journal || journal->version != AUX_GPT_SHRINK_SNAPSHOT_VERSION ||
+		!journal->generation || journal->sector_size < 512U ||
 		journal->sector_size > 65536U ||
 		(journal->sector_size & (journal->sector_size - 1U)) ||
 		journal->header_bytes != journal->sector_size ||
+		zero_bytes(journal->disk_guid,16) ||
+		zero_bytes(journal->userdata_guid,16) ||
 		!journal->entry_count || journal->entry_count > SHRINK_MAX_ENTRIES ||
 		journal->entry_size < SHRINK_GPT_ENTRY_SIZE ||
 		(journal->entry_size & 7U) ||
@@ -509,6 +545,13 @@ static int journal_check(const struct aux_gpt_shrink_journal *journal)
 	alignment = (UINT64_C(1024) * 1024U) / journal->sector_size;
 	if (!alignment || (journal->new_userdata_last_lba + 1U) % alignment)
 		return EINVAL;
+	payload = (uint64_t)SNAPSHOT_FIXED +
+		(uint64_t)journal->header_bytes * 2U +
+		(uint64_t)journal->entries_bytes * 2U + 4U;
+	if (payload > AUX_GPT_SHRINK_SNAPSHOT_MAX || payload > SIZE_MAX)
+		return E2BIG;
+	if (total)
+		*total = (size_t)payload;
 	return 0;
 }
 
@@ -521,7 +564,7 @@ static int journal_validate(const struct aux_gpt_shrink_journal *journal,
 	uint64_t blocks;
 	int error;
 
-	if ((error = journal_check(journal)))
+	if ((error = journal_check(journal,NULL)))
 		return fail(error);
 	if (!journal->primary_header || !journal->primary_entries ||
 		!journal->backup_header || !journal->backup_entries)
@@ -552,14 +595,16 @@ static int journal_validate(const struct aux_gpt_shrink_journal *journal,
 	if (primary.entry_count != journal->entry_count ||
 		primary.entry_size != journal->entry_size ||
 		primary.padded != journal->entries_bytes ||
+		memcmp(primary.disk_guid,journal->disk_guid,16) ||
 		primary.first_usable < 3U || primary.last_usable >= blocks - 2U)
 		return fail(EILSEQ);
 	if (partition_map_check(journal->primary_entries,journal->entry_count,
 		journal->entry_size,primary.first_usable,primary.last_usable,
-		&index) < 0)
+		journal->userdata_guid,&index) < 0)
 		return -1;
 	userdata = journal->primary_entries + index * journal->entry_size;
-	if (!gpt_name_is(userdata,"userdata") ||
+	if (memcmp(userdata + 16,journal->userdata_guid,16) ||
+		!gpt_name_is(userdata,"userdata") ||
 		load64(userdata + 40) != journal->old_userdata_last_lba ||
 		load64(userdata + 32) > journal->fs_end_lba ||
 		journal->fs_end_lba > journal->new_userdata_last_lba ||
@@ -616,8 +661,8 @@ static int snapshot_new_copy(const struct aux_gpt_shrink_journal *snapshot,
 
 		if (!entry_active(entry))
 			continue;
-		if (gpt_name_is(entry,"userdata")) {
-			if (entry_offset != SIZE_MAX ||
+		if (!memcmp(entry + 16,snapshot->userdata_guid,16)) {
+			if (entry_offset != SIZE_MAX || !gpt_name_is(entry,"userdata") ||
 				load64(entry + 40) != snapshot->old_userdata_last_lba) {
 				error = EILSEQ;
 				goto fail;
@@ -760,7 +805,7 @@ static int shrink_state_check(const bool valid[2],const bool old[2],
 
 static int probe_live_copy(int fd,const struct aux_gpt_shrink_journal *journal,
 	const shrink_geom *geom,unsigned copy,
-	shrink_live_copy *live,gpt_copy_info *info)
+	struct aux_gpt_shrink_current_copy *live,gpt_copy_info *info)
 {
 	uint64_t expected_header = journal_header_offset(journal,copy);
 	uint64_t expected_entries = journal_entries_offset(journal,copy);
@@ -791,7 +836,7 @@ static int probe_live_copy(int fd,const struct aux_gpt_shrink_journal *journal,
 		info->padded != journal->entries_bytes ||
 		info->first_usable != geom->first_usable ||
 		info->last_usable != geom->last_usable ||
-		memcmp(info->disk_guid,journal_header(journal,copy) + 56,16) ||
+		memcmp(info->disk_guid,journal->disk_guid,16) ||
 		info->entries_lba * journal->sector_size != expected_entries)
 		return fail(EUCLEAN);
 	live->entries = malloc(journal->entries_bytes);
@@ -810,7 +855,7 @@ static int probe_live_copy(int fd,const struct aux_gpt_shrink_journal *journal,
 	return 0;
 }
 
-static int write_live_copy(int fd,const shrink_live_copy *copy,
+static int write_live_copy(int fd,const struct aux_gpt_shrink_current_copy *copy,
 	const uint8_t *header,const uint8_t *entries)
 {
 	uint8_t *scratch;
@@ -841,7 +886,7 @@ static int write_live_copy(int fd,const shrink_live_copy *copy,
 }
 
 static int write_old_copy(int fd,const struct aux_gpt_shrink_journal *journal,
-	const shrink_live_copy *live,unsigned copy)
+	const struct aux_gpt_shrink_current_copy *live,unsigned copy)
 {
 	return write_live_copy(fd,live,journal_header(journal,copy),
 		journal_entries(journal,copy));
@@ -935,6 +980,14 @@ int aux_gpt_shrink_build(int fd,uint64_t fs_end_lba,
 		goto fail_plan;
 	}
 	plan->journal.sector_size = sector;
+	plan->journal.version = AUX_GPT_SHRINK_SNAPSHOT_VERSION;
+	plan->journal.generation = 1;
+	if (gpt_get_disk_guid(plan->table,plan->journal.disk_guid) < 0 ||
+		gpt_get(plan->table,plan->userdata_index,&userdata) < 0) {
+		error = errno;
+		goto fail_plan;
+	}
+	memcpy(plan->journal.userdata_guid,userdata.guid,16);
 	plan->journal.old_userdata_last_lba = userdata.last_lba;
 	plan->journal.new_userdata_last_lba = new_userdata_last_lba;
 	plan->journal.fs_end_lba = fs_end_lba;
@@ -946,7 +999,7 @@ int aux_gpt_shrink_build(int fd,uint64_t fs_end_lba,
 	plan->journal.backup_entries_offset = entries[1].offset;
 	plan->journal.header_bytes = header[0].size;
 	plan->journal.entries_bytes = entries[0].size;
-	if ((error = journal_check(&plan->journal))) {
+	if ((error = journal_check(&plan->journal,NULL))) {
 		goto fail_plan;
 	}
 	if (gpt_set_last_lba(plan->table,plan->userdata_index,
@@ -1029,7 +1082,7 @@ int aux_gpt_shrink_commit(struct aux_gpt_shrink_plan *plan)
 
 int aux_gpt_shrink_restore(int fd,const struct aux_gpt_shrink_journal *journal)
 {
-	shrink_live_copy live[2] = {{0}};
+	struct aux_gpt_shrink_current_copy live[2] = {{0}};
 	uint8_t *new_header[2] = {0},*new_entries[2] = {0};
 	bool valid[2] = {false,false},old[2] = {false,false},next[2] = {false,false};
 	gpt_copy_info info;
@@ -1169,4 +1222,273 @@ void aux_gpt_shrink_free(struct aux_gpt_shrink_plan *plan)
 	if (plan->fd >= 0)
 		close(plan->fd);
 	free(plan);
+}
+
+static int snapshot_header_decode(const uint8_t *data,size_t size,
+	struct aux_gpt_shrink_journal *journal,size_t *total)
+{
+	uint64_t header_bytes,entries_bytes;
+	int error;
+
+	if (!data || !journal || size < SNAPSHOT_FIXED)
+		return fail(EINVAL);
+	if (memcmp(data + SNAP_OFF_MAGIC,AUX_GPT_SHRINK_SNAPSHOT_MAGIC,8) ||
+		load16(data + SNAP_OFF_VERSION) != AUX_GPT_SHRINK_SNAPSHOT_VERSION ||
+		load16(data + SNAP_OFF_FIXED) != SNAPSHOT_FIXED ||
+		load32(data + SNAP_OFF_RESERVED32) ||
+		load64(data + SNAP_OFF_RESERVED64))
+		return fail(EINVAL);
+	memset(journal,0,sizeof(*journal));
+	header_bytes = load64(data + SNAP_OFF_HEADER_BYTES);
+	entries_bytes = load64(data + SNAP_OFF_ENTRIES_BYTES);
+	if (header_bytes > SIZE_MAX || entries_bytes > SIZE_MAX)
+		return fail(EINVAL);
+	journal->version = load16(data + SNAP_OFF_VERSION);
+	journal->generation = load64(data + SNAP_OFF_GENERATION);
+	journal->sector_size = load32(data + SNAP_OFF_SECTOR);
+	journal->entry_count = load32(data + SNAP_OFF_ENTRY_COUNT);
+	journal->entry_size = load32(data + SNAP_OFF_ENTRY_SIZE);
+	journal->old_userdata_last_lba = load64(data + SNAP_OFF_OLD_END);
+	journal->new_userdata_last_lba = load64(data + SNAP_OFF_NEW_END);
+	journal->fs_end_lba = load64(data + SNAP_OFF_FS_END);
+	journal->primary_header_offset = load64(data + SNAP_OFF_PRIMARY_HEADER);
+	journal->primary_entries_offset = load64(data + SNAP_OFF_PRIMARY_ENTRIES);
+	journal->backup_header_offset = load64(data + SNAP_OFF_BACKUP_HEADER);
+	journal->backup_entries_offset = load64(data + SNAP_OFF_BACKUP_ENTRIES);
+	journal->header_bytes = (size_t)header_bytes;
+	journal->entries_bytes = (size_t)entries_bytes;
+	memcpy(journal->disk_guid,data + SNAP_OFF_DISK_GUID,16);
+	memcpy(journal->userdata_guid,data + SNAP_OFF_USERDATA_GUID,16);
+	if ((error = journal_check(journal,total)))
+		return fail(error);
+	return 0;
+}
+
+int aux_gpt_shrink_snapshot_encode(
+	const struct aux_gpt_shrink_journal *journal,uint8_t **out,size_t *size)
+{
+	uint8_t *encoded;
+	size_t total,at;
+	uint32_t checksum;
+	int error;
+
+	if (!journal || !out || !size)
+		return fail(EINVAL);
+	*out = NULL,*size = 0;
+	if (journal_validate(journal,NULL) < 0)
+		return -1;
+	if ((error = journal_check(journal,&total)))
+		return fail(error);
+	encoded = calloc(1,total);
+	if (!encoded)
+		return fail(ENOMEM);
+	memcpy(encoded + SNAP_OFF_MAGIC,AUX_GPT_SHRINK_SNAPSHOT_MAGIC,8);
+	store16(encoded + SNAP_OFF_VERSION,(uint16_t)journal->version);
+	store16(encoded + SNAP_OFF_FIXED,(uint16_t)SNAPSHOT_FIXED);
+	store64(encoded + SNAP_OFF_GENERATION,journal->generation);
+	store32(encoded + SNAP_OFF_SECTOR,journal->sector_size);
+	store32(encoded + SNAP_OFF_ENTRY_COUNT,journal->entry_count);
+	store32(encoded + SNAP_OFF_ENTRY_SIZE,journal->entry_size);
+	store64(encoded + SNAP_OFF_OLD_END,journal->old_userdata_last_lba);
+	store64(encoded + SNAP_OFF_NEW_END,journal->new_userdata_last_lba);
+	store64(encoded + SNAP_OFF_FS_END,journal->fs_end_lba);
+	store64(encoded + SNAP_OFF_PRIMARY_HEADER,journal->primary_header_offset);
+	store64(encoded + SNAP_OFF_PRIMARY_ENTRIES,journal->primary_entries_offset);
+	store64(encoded + SNAP_OFF_BACKUP_HEADER,journal->backup_header_offset);
+	store64(encoded + SNAP_OFF_BACKUP_ENTRIES,journal->backup_entries_offset);
+	store64(encoded + SNAP_OFF_HEADER_BYTES,journal->header_bytes);
+	store64(encoded + SNAP_OFF_ENTRIES_BYTES,journal->entries_bytes);
+	memcpy(encoded + SNAP_OFF_DISK_GUID,journal->disk_guid,16);
+	memcpy(encoded + SNAP_OFF_USERDATA_GUID,journal->userdata_guid,16);
+	at = SNAPSHOT_FIXED;
+	memcpy(encoded + at,journal->primary_header,journal->header_bytes),at += journal->header_bytes;
+	memcpy(encoded + at,journal->primary_entries,journal->entries_bytes),at += journal->entries_bytes;
+	memcpy(encoded + at,journal->backup_header,journal->header_bytes),at += journal->header_bytes;
+	memcpy(encoded + at,journal->backup_entries,journal->entries_bytes);
+	checksum = crc32c(UINT32_MAX,encoded,total - 4U) ^ UINT32_MAX;
+	store32(encoded + total - 4U,checksum);
+	*out = encoded,*size = total;
+	return 0;
+}
+
+int aux_gpt_shrink_snapshot_decode(const void *data,size_t size,
+	struct aux_gpt_shrink_journal *journal)
+{
+	const uint8_t *encoded = data;
+	size_t total,at;
+	uint32_t expected,actual;
+	int error = 0;
+
+	if (!data || !journal || size < SNAPSHOT_FIXED + 4U ||
+		size > AUX_GPT_SHRINK_SNAPSHOT_MAX)
+		return fail(EINVAL);
+	memset(journal,0,sizeof(*journal));
+	if (snapshot_header_decode(encoded,size,journal,&total) < 0) {
+		error = errno;
+		memset(journal,0,sizeof(*journal));
+		return fail(error);
+	}
+	if (total != size) {
+		memset(journal,0,sizeof(*journal));
+		return fail(EINVAL);
+	}
+	actual = load32(encoded + size - 4U);
+	expected = crc32c(UINT32_MAX,encoded,size - 4U) ^ UINT32_MAX;
+	if (actual != expected) {
+		memset(journal,0,sizeof(*journal));
+		return fail(EBADMSG);
+	}
+	at = SNAPSHOT_FIXED;
+	journal->primary_header = malloc(journal->header_bytes);
+	journal->primary_entries = malloc(journal->entries_bytes);
+	journal->backup_header = malloc(journal->header_bytes);
+	journal->backup_entries = malloc(journal->entries_bytes);
+	if (!journal->primary_header || !journal->primary_entries ||
+		!journal->backup_header || !journal->backup_entries) {
+		error = ENOMEM;
+		goto fail_decode;
+	}
+	memcpy((void *)journal->primary_header,encoded + at,journal->header_bytes),at += journal->header_bytes;
+	memcpy((void *)journal->primary_entries,encoded + at,journal->entries_bytes),at += journal->entries_bytes;
+	memcpy((void *)journal->backup_header,encoded + at,journal->header_bytes),at += journal->header_bytes;
+	memcpy((void *)journal->backup_entries,encoded + at,journal->entries_bytes);
+	if (journal_validate(journal,NULL) < 0) {
+		error = errno;
+		goto fail_decode;
+	}
+	return 0;
+fail_decode:
+	aux_gpt_shrink_snapshot_free(journal);
+	return fail(error ? error : EINVAL);
+}
+
+void aux_gpt_shrink_snapshot_free(struct aux_gpt_shrink_journal *journal)
+{
+	if (!journal)
+		return;
+	free((void *)journal->primary_header);
+	free((void *)journal->primary_entries);
+	free((void *)journal->backup_header);
+	free((void *)journal->backup_entries);
+	memset(journal,0,sizeof(*journal));
+}
+
+int aux_gpt_shrink_recover(const struct aux_gpt_shrink_journal *snapshot,
+	const struct aux_gpt_shrink_current *current,
+	struct aux_gpt_shrink_recovery *recovery)
+{
+	uint8_t *new_header[2] = {0},*new_entries[2] = {0};
+	bool valid[2] = {false,false},old[2] = {false,false},next[2] = {false,false};
+	gpt_copy_info info;
+	shrink_geom geom;
+	int error = 0;
+
+	if (!snapshot || !current || !recovery)
+		return fail(EINVAL);
+	memset(recovery,0,sizeof(*recovery));
+	if (journal_validate(snapshot,&geom) < 0)
+		return -1;
+	if (current->sector_size != snapshot->sector_size)
+		return fail(EINVAL);
+	for (unsigned i = 0; i < 2; i++) {
+		const struct aux_gpt_shrink_current_copy *copy = &current->copy[i];
+		uint64_t expected_header = journal_header_offset(snapshot,i);
+		uint64_t expected_entries = journal_entries_offset(snapshot,i);
+
+		if (copy->header_bytes != snapshot->header_bytes ||
+			copy->entries_bytes != snapshot->entries_bytes ||
+			copy->header_offset != expected_header ||
+			copy->entries_offset != expected_entries)
+			return fail(EINVAL);
+		if (!copy->valid)
+			continue;
+		if (!copy->header || !copy->entries)
+			return fail(EINVAL);
+		if (gpt_copy_check(copy->header,copy->entries,snapshot->sector_size,
+			geom.blocks,i,copy->header_offset,copy->entries_offset,
+			copy->header_bytes,copy->entries_bytes,&info) < 0) {
+			error = errno;
+			goto fail_recovery;
+		}
+		valid[i] = true;
+		old[i] = !memcmp(copy->header,journal_header(snapshot,i),snapshot->header_bytes) &&
+			!memcmp(copy->entries,journal_entries(snapshot,i),snapshot->entries_bytes);
+	}
+	if (!valid[0] && !valid[1])
+		return fail(EUCLEAN);
+	for (unsigned i = 0; i < 2; i++) {
+		if (snapshot_new_copy(snapshot,i,&new_header[i],&new_entries[i]) < 0) {
+			error = errno;
+			goto fail_recovery;
+		}
+		if (gpt_copy_check(new_header[i],new_entries[i],snapshot->sector_size,
+			geom.blocks,i,journal_header_offset(snapshot,i),
+			journal_entries_offset(snapshot,i),snapshot->header_bytes,
+			snapshot->entries_bytes,&info) < 0) {
+			error = errno;
+			goto fail_recovery;
+		}
+	}
+	for (unsigned i = 0; i < 2; i++) {
+		if (!valid[i])
+			continue;
+		next[i] = !memcmp(current->copy[i].header,new_header[i],snapshot->header_bytes) &&
+			!memcmp(current->copy[i].entries,new_entries[i],snapshot->entries_bytes);
+		if (!old[i] && !next[i]) {
+			error = EUCLEAN;
+			goto fail_recovery;
+		}
+	}
+	if (shrink_state_check(valid,old,next) < 0) {
+		error = errno;
+		goto fail_recovery;
+	}
+	if (old[0] && old[1]) {
+		recovery->state = AUX_GPT_SHRINK_RECOVERY_OLD;
+		goto success;
+	}
+	if (next[0] && next[1]) {
+		recovery->state = AUX_GPT_SHRINK_RECOVERY_NEW;
+		goto success;
+	}
+	if ((old[0] && next[1]) || (!valid[0] && next[1])) {
+		recovery->state = AUX_GPT_SHRINK_RECOVERY_ROLLFORWARD;
+		recovery->write[0] = (struct aux_gpt_shrink_current_copy){true,
+			current->copy[0].header_offset,current->copy[0].entries_offset,
+			snapshot->header_bytes,snapshot->entries_bytes,
+			new_header[0],new_entries[0]};
+		recovery->owned[0] = true;
+		new_header[0] = NULL,new_entries[0] = NULL;
+		goto success;
+	}
+	if ((old[0] && !valid[1]) || (next[0] && !valid[1])) {
+		recovery->state = AUX_GPT_SHRINK_RECOVERY_ROLLBACK;
+		recovery->write[1] = (struct aux_gpt_shrink_current_copy){true,
+			current->copy[1].header_offset,current->copy[1].entries_offset,
+			snapshot->header_bytes,snapshot->entries_bytes,
+			journal_header(snapshot,1),journal_entries(snapshot,1)};
+		goto success;
+	}
+	error = EUCLEAN;
+	goto fail_recovery;
+success:
+	free(new_header[0]),free(new_entries[0]);
+	free(new_header[1]),free(new_entries[1]);
+	return 0;
+fail_recovery:
+	free(new_header[0]),free(new_entries[0]);
+	free(new_header[1]),free(new_entries[1]);
+	memset(recovery,0,sizeof(*recovery));
+	return fail(error ? error : EUCLEAN);
+}
+
+void aux_gpt_shrink_recovery_free(struct aux_gpt_shrink_recovery *recovery)
+{
+	if (!recovery)
+		return;
+	for (unsigned i = 0; i < 2; i++)
+		if (recovery->owned[i])
+			free((void *)recovery->write[i].header),
+				free((void *)recovery->write[i].entries);
+	memset(recovery,0,sizeof(*recovery));
 }

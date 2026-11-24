@@ -40,6 +40,7 @@ extern int gpt_load_recover_prefer(int fd,unsigned sector_size,
 extern void gpt_free(gpt*table);
 extern size_t gpt_count(const gpt*table);
 extern int gpt_get(const gpt*table,size_t index,gpt_entry*entry);
+extern int gpt_get_disk_guid(const gpt*table,uint8_t guid[16]);
 extern int gpt_get_geometry(const gpt*table,unsigned*sector,uint64_t*blocks,
 	uint64_t*first_usable,uint64_t*last_usable,uint32_t*count,uint32_t*stride);
 extern int gpt_foreach_change(const gpt*table,gpt_change_fn fn,void*data);

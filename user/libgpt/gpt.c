@@ -583,6 +583,12 @@ static int ensure_edit(gpt*t){
 	return 0;
 }
 
+int gpt_get_disk_guid(const gpt*t,uint8_t guid[16]){
+	if(!t||!guid)return fail(EINVAL);
+	memcpy(guid,t->copy[t->selected].header+56,16);
+	return 0;
+}
+
 int gpt_get_geometry(const gpt*t,unsigned*sector,uint64_t*blocks,
 	uint64_t*first_usable,uint64_t*last_usable,uint32_t*count,uint32_t*stride){
 	const gpt_copy*copy;
