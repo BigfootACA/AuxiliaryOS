@@ -86,7 +86,7 @@ int fastboot_session_abort(fastboot_session *s)
 		return EINVAL;
 	active = s->downloading || s->ready || s->cleanup_token ||
 		s->staged_token;
-	token = s->staged_token ? s->staged_token : s->cleanup_token;
+	token = s->cleanup_token ? s->cleanup_token : s->staged_token;
 	s->downloading = false;
 	s->ready = false;
 	s->expected = 0;
@@ -109,7 +109,7 @@ int fastboot_session_discard(fastboot_session *s)
 		return EINVAL;
 	active = s->downloading || s->ready || s->cleanup_token ||
 		s->staged_token;
-	token = s->staged_token ? s->staged_token : s->cleanup_token;
+	token = s->cleanup_token ? s->cleanup_token : s->staged_token;
 	s->downloading = false;
 	s->ready = false;
 	s->expected = 0;
@@ -228,6 +228,14 @@ int fastboot_command(fastboot_session *s, const void *command, size_t length)
 		return reply(s, "FAIL", "devices is a host command");
 	}
 	if (!strncmp(text, "download:", 9)) {
+		if (s->cleanup_token) {
+			int cleanup = s->backend->download_abort ?
+				s->backend->download_abort(s->backend->private,
+							   s->cleanup_token) : 0;
+			if (cleanup)
+				return reply(s, "FAIL", "cleanup pending");
+			s->cleanup_token = 0;
+		}
 		if (s->downloading || s->ready) {
 			int cleanup = fastboot_session_abort(s);
 			if (cleanup)

@@ -724,6 +724,7 @@ static int bridge_download_begin(void *private, uint64_t size, uint64_t token)
 {
 	fastboot_bridge *b = private;
 	uint64_t generation = 0;
+	uint64_t stale_token = 0, stale_generation = 0, owner = 0;
 	int error;
 	spinlock_lock(&b->lock);
 	if (!b->owner_bus) {
@@ -731,9 +732,32 @@ static int bridge_download_begin(void *private, uint64_t size, uint64_t token)
 		return ENOTCONN;
 	}
 	generation = b->owner_generation;
-	b->stage_token = token;
-	b->stage_generation = generation;
+	if (b->stage_token) {
+		stale_token = b->stage_token;
+		stale_generation = b->stage_generation;
+		owner = b->owner_bus;
+	} else {
+		b->stage_token = token;
+		b->stage_generation = generation;
+	}
 	spinlock_unlock(&b->lock);
+	if (stale_token) {
+		error = bridge_deliver_to(b, owner, stale_generation,
+					  "download-abort", NULL, NULL, 0, 0, 0,
+					  stale_token);
+		if (error)
+			return error;
+		bridge_clear_stage(b, stale_token);
+		spinlock_lock(&b->lock);
+		if (b->owner_bus != owner ||
+		    b->owner_generation != generation) {
+			spinlock_unlock(&b->lock);
+			return ECONNRESET;
+		}
+		b->stage_token = token;
+		b->stage_generation = generation;
+		spinlock_unlock(&b->lock);
+	}
 	error = bridge_request(b, token, generation, "download-begin", NULL,
 			       &size, sizeof(size), size, NULL, 0, NULL);
 	if (error == ENOTCONN || error == ECONNRESET || error == EBUSY) {

@@ -8,6 +8,7 @@
 #include <kernel/core/log.h>
 #include <kernel/core/spinlock.h>
 #include <kernel/ipc/ipcbus.h>
+#include <stdlib.h>
 #include <string.h>
 #include "fastboot.h"
 
@@ -19,12 +20,16 @@ typedef struct fastboot_loopback {
 	ipcbus_kchannel *replies;
 	ipcbus_kmethod *start, *inject, *abort, *discard, *stop;
 	fastboot_session session;
-	bool initialized;
+	bool initialized, poisoned;
 } fastboot_loopback;
 
 static fastboot_loopback loopback = {
 	.lock = spinlock_initiator,
 };
+
+#ifdef CONFIG_SELFTEST
+static unsigned loopback_discard_failures, loopback_abort_failures;
+#endif
 
 static int loopback_reply(void *private, const char *reply, size_t length)
 {
@@ -58,9 +63,13 @@ static int loopback_start(ipcbus_kcall *call, void *private)
 		return -EACCES;
 	spinlock_lock(&loopback.lock);
 	if (loopback.initialized) {
-		fastboot_session_discard(&loopback.session);
+		spinlock_unlock(&loopback.lock);
+		if (fastboot_session_discard(&loopback.session))
+			return -EBUSY;
+		spinlock_lock(&loopback.lock);
 		fastboot_bridge_unbind_session(&loopback.session);
 		loopback.initialized = false;
+		loopback.poisoned = false;
 	}
 	fastboot_session_init(&loopback.session, fastboot_bridge_backend(), true,
 			      loopback_reply, NULL);
@@ -78,7 +87,7 @@ static int loopback_inject(ipcbus_kcall *call, void *private)
 	ipcbus_view request = ipcbus_kcall_request(call);
 	size_t length, done;
 	const void *data;
-	bool ready;
+	bool ready, poisoned;
 	uid_t uid;
 	gid_t gid;
 	int error;
@@ -92,8 +101,9 @@ static int loopback_inject(ipcbus_kcall *call, void *private)
 		return -EINVAL;
 	spinlock_lock(&loopback.lock);
 	ready = loopback.initialized;
+	poisoned = loopback.poisoned;
 	spinlock_unlock(&loopback.lock);
-	if (!ready)
+	if (!ready || poisoned)
 		return -ENOTCONN;
 	if (!loopback.session.downloading)
 		error = fastboot_command(&loopback.session, data, length);
@@ -118,11 +128,17 @@ static int loopback_abort(ipcbus_kcall *call, void *private)
 	if (uid)
 		return -EACCES;
 	spinlock_lock(&loopback.lock);
-	if (!loopback.initialized) {
+	if (!loopback.initialized || loopback.poisoned) {
 		spinlock_unlock(&loopback.lock);
 		return -ENOTCONN;
 	}
 	spinlock_unlock(&loopback.lock);
+#ifdef CONFIG_SELFTEST
+	if (loopback_abort_failures) {
+		loopback_abort_failures--;
+		return -EIO;
+	}
+#endif
 	return -fastboot_session_abort(&loopback.session);
 }
 
@@ -136,11 +152,17 @@ static int loopback_discard(ipcbus_kcall *call, void *private)
 	if (uid)
 		return -EACCES;
 	spinlock_lock(&loopback.lock);
-	if (!loopback.initialized) {
+	if (!loopback.initialized || loopback.poisoned) {
 		spinlock_unlock(&loopback.lock);
 		return -ENOTCONN;
 	}
 	spinlock_unlock(&loopback.lock);
+#ifdef CONFIG_SELFTEST
+	if (loopback_discard_failures) {
+		loopback_discard_failures--;
+		return -EIO;
+	}
+#endif
 	return -fastboot_session_discard(&loopback.session);
 }
 
@@ -162,19 +184,41 @@ static int loopback_stop(ipcbus_kcall *call, void *private)
 	spinlock_unlock(&loopback.lock);
 	error = fastboot_session_discard(&loopback.session);
 	spinlock_lock(&loopback.lock);
+	if (error) {
+		loopback.poisoned = true;
+		spinlock_unlock(&loopback.lock);
+		return -error;
+	}
 	fastboot_bridge_unbind_session(&loopback.session);
 	loopback.initialized = false;
+	loopback.poisoned = false;
 	spinlock_unlock(&loopback.lock);
-	return error ? -error : 0;
+	return 0;
 }
 
 static void fastboot_loopback_init(void)
 {
-	char enabled[8];
+	char enabled[8], failures[16];
 	int error;
 	if (!cmdline_get_value(enabled, sizeof(enabled), "fastboot_loopback_test") ||
 	    strcmp(enabled, "1"))
 		return;
+#ifdef CONFIG_SELFTEST
+	if (cmdline_get_value(failures, sizeof(failures),
+			      "fastboot_discard_fail")) {
+		char *end;
+		unsigned long value = strtoul(failures, &end, 10);
+		if (!*end)
+			loopback_discard_failures = (unsigned)value;
+	}
+	if (cmdline_get_value(failures, sizeof(failures),
+			      "fastboot_abort_fail")) {
+		char *end;
+		unsigned long value = strtoul(failures, &end, 10);
+		if (!*end)
+			loopback_abort_failures = (unsigned)value;
+	}
+#endif
 	error = ipcbus_kchannel_create_mode(FASTBOOT_LOOPBACK_PATH, "Replies",
 					    0400, &loopback.replies);
 	if (error) goto fail;

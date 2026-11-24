@@ -359,6 +359,15 @@ static int loopback_reply(fastboot_loopback_client *client, int fd,
 	}
 }
 
+static int tcp_cleanup(fastboot_loopback_client *client, bool abort_transfer)
+{
+	int error = abort_transfer ? loopback_abort(client) :
+		loopback_discard_bus(client->bus);
+	if (error)
+		client->error = error;
+	return error;
+}
+
 static int serve_connection(int fd, fastboot_loopback_client *client,
 			    const fastboot_tcp_limits *limits)
 {
@@ -387,37 +396,39 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 		uint64_t frame_deadline;
 		bool is_download = false;
 		if (monotonic_ms() >= session_deadline) {
-			if (downloading)
-				(void)loopback_abort(client);
-			error = ETIMEDOUT;
+			if (downloading && tcp_cleanup(client, true))
+				error = client->error;
+			else
+				error = ETIMEDOUT;
 			break;
 		}
 		if (staged && staged_deadline &&
 		    monotonic_ms() >= staged_deadline) {
 			(void)write_packet(fd, "FAILstaging expired",
 					   sizeof("FAILstaging expired") - 1);
-			(void)loopback_discard_bus(client->bus);
 			staged = false;
 			staged_deadline = 0;
-			error = ETIMEDOUT;
+			error = tcp_cleanup(client, false) ? client->error :
+				ETIMEDOUT;
 			break;
 		}
 		frame_deadline = tcp_read_deadline(session_deadline,
 				downloading ? download_deadline :
 				staged ? staged_deadline : 0);
 		if ((error = read_packet_header(fd, &length, frame_deadline))) {
-			if (downloading)
-				(void)loopback_abort(client);
-			if (connection_closed(error))
+			if (downloading && tcp_cleanup(client, true)) {
+				/* cleanup failure takes precedence */
+			} else if (connection_closed(error)) {
 				error = 0;
+			}
 			break;
 		}
 		if (downloading) {
 			if (monotonic_ms() >= download_deadline) {
 				(void)write_packet(fd, "FAILdownload timeout",
 						   sizeof("FAILdownload timeout") - 1);
-				(void)loopback_abort(client);
-				error = ETIMEDOUT;
+				error = tcp_cleanup(client, true) ? client->error :
+					ETIMEDOUT;
 				break;
 			}
 			if (length > expected - received) {
@@ -431,30 +442,30 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 				}
 				(void)write_packet(fd, "FAILdownload overrun",
 						   sizeof("FAILdownload overrun") - 1);
-				(void)loopback_abort(client);
-				error = EPROTO;
+				error = tcp_cleanup(client, true) ? client->error :
+					EPROTO;
 				break;
 			}
 			for (left = length; left; ) {
 				size_t part = left < FASTBOOT_LOOPBACK_DATA_MAX ?
 					(size_t)left : FASTBOOT_LOOPBACK_DATA_MAX;
 				if ((error = read_all_until(fd, buffer, part,
-							    frame_deadline))) {
-					(void)loopback_abort(client);
+							    frame_deadline)))
 					break;
-				}
 				if ((error = loopback_inject_data(client, buffer,
-								 part))) {
-					(void)loopback_abort(client);
+								 part)))
 					break;
-				}
 				left -= part;
 			}
-			if (error) break;
+			if (error) {
+				if (tcp_cleanup(client, true))
+					error = client->error;
+				break;
+			}
 			if (monotonic_ms() >= frame_deadline ||
 			    monotonic_ms() >= download_deadline) {
-				(void)loopback_abort(client);
-				error = ETIMEDOUT;
+				error = tcp_cleanup(client, true) ? client->error :
+					ETIMEDOUT;
 				break;
 			}
 			received += length;
@@ -462,7 +473,8 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 			error = loopback_reply(client, fd, reply, sizeof(reply),
 					       tcp_deadline_within(download_deadline, 10));
 			if (error && error != ETIMEDOUT) {
-				(void)loopback_abort(client);
+				error = tcp_cleanup(client, true) ? client->error :
+					error;
 				break;
 			}
 			if (!error) {
@@ -474,8 +486,8 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 				    received == expected) {
 					if (monotonic_ms() >= tcp_earliest(
 						session_deadline, download_deadline)) {
-						(void)loopback_abort(client);
-						error = ETIMEDOUT;
+						error = tcp_cleanup(client, true) ?
+							client->error : ETIMEDOUT;
 						break;
 					}
 					downloading = false;
@@ -492,7 +504,8 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 					       tcp_earliest(session_deadline,
 							    download_deadline));
 			if (error) {
-				(void)loopback_abort(client);
+				error = tcp_cleanup(client, true) ? client->error :
+					error;
 				break;
 			}
 			if (!strncmp(reply, "FAIL", 4)) {
@@ -500,8 +513,8 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 				break;
 			}
 			if (strncmp(reply, "OKAY", 4)) {
-				(void)loopback_abort(client);
-				error = EPROTO;
+				error = tcp_cleanup(client, true) ? client->error :
+					EPROTO;
 				break;
 			}
 			downloading = false;
@@ -521,21 +534,20 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 		command[length] = 0;
 		if (staged && staged_deadline &&
 		    monotonic_ms() >= staged_deadline) {
-			(void)loopback_discard_bus(client->bus);
 			staged = false;
 			staged_deadline = 0;
-			error = ETIMEDOUT;
+			error = tcp_cleanup(client, false) ? client->error :
+				ETIMEDOUT;
 			break;
 		}
 		if (monotonic_ms() >= frame_deadline) {
 			if (staged)
 				(void)write_packet(fd, "FAILstaging expired",
 						   sizeof("FAILstaging expired") - 1);
-			if (staged)
-				(void)loopback_discard_bus(client->bus);
 			staged = false;
 			staged_deadline = 0;
-			error = ETIMEDOUT;
+			error = tcp_cleanup(client, false) ? client->error :
+				ETIMEDOUT;
 			break;
 		}
 		if (staged && strncmp(command, "flash:", 6) &&
@@ -543,9 +555,12 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 		    strcmp(command, "oem test-abort") &&
 		    strcmp(command, "oem test-token") &&
 		    strncmp(command, "oem image-sha256", 16)) {
-			(void)loopback_discard_bus(client->bus);
 			staged = false;
 			staged_deadline = 0;
+			if (tcp_cleanup(client, false)) {
+				error = client->error;
+				break;
+			}
 		}
 		if (!strncmp(command, "download:", 9) &&
 		    strlen(command) == 17) {
@@ -560,12 +575,16 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 		    !strcmp(command, "oem install-manifest"))
 			owns_transfer = true;
 		error = loopback_inject(client, buffer, (size_t)length);
-		if (error)
+		if (error) {
+			if (tcp_cleanup(client, downloading) && !client->error)
+				client->error = error;
+			if (client->error)
+				error = client->error;
 			break;
+		}
 		if (monotonic_ms() >= frame_deadline) {
-			if (staged)
-				(void)loopback_discard_bus(client->bus);
-			error = ETIMEDOUT;
+			error = tcp_cleanup(client, downloading) ? client->error :
+				ETIMEDOUT;
 			break;
 		}
 		reply[0] = 0;
@@ -574,10 +593,9 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 							!strncmp(command, "oem", 3) ?
 							600000 : 120000));
 		if (error) {
-			if (staged)
-				(void)loopback_discard_bus(client->bus);
-			staged = false;
-			staged_deadline = 0;
+			error = tcp_cleanup(client, downloading) ? client->error :
+				error;
+			owns_transfer = false;
 			break;
 		}
 		if (!strncmp(command, "flash:", 6) ||
@@ -585,8 +603,12 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 			if (!strncmp(reply, "OKAY", 4)) {
 				staged = false;
 			} else {
-				(void)loopback_discard_bus(client->bus);
 				staged = false;
+				if (tcp_cleanup(client, false)) {
+					error = client->error;
+					owns_transfer = false;
+					break;
+				}
 			}
 			owns_transfer = false;
 		}
@@ -600,11 +622,9 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 		}
 	}
 	if (owns_transfer || downloading || staged) {
-		int cleanup_error = loopback_discard_bus(client->bus);
-		if (cleanup_error) {
-			fprintf(stderr, "FASTBOOT_TCP_CLEANUP=%d\n", cleanup_error);
+		int cleanup_error = tcp_cleanup(client, downloading);
+		if (!client->error)
 			client->error = cleanup_error;
-		}
 	}
 	client->head = client->count = 0;
 	free(buffer);
@@ -664,12 +684,13 @@ int install_tcp_loopback_server(int bus, int port, unsigned sessions,
 		served++;
 		error = serve_connection(fd, client, &limits);
 		close(fd);
+		int poisoned = client->error;
 		if (client->subscription >= 0) {
 			ipcbus_close(client->subscription);
 		}
 		free(client);
-		if (client->error) {
-			error = client->error;
+		if (poisoned) {
+			error = poisoned;
 			break;
 		}
 		if (stop_path && !access(stop_path, F_OK)) break;

@@ -443,7 +443,7 @@ def getvar(args, port, name):
     raise RuntimeError(f"missing getvar {name}: {text}")
 
 
-def initial_install_sequence(args, port):
+def initial_install_sequence(args, port, negative=True):
     manifest = Path(__file__).resolve().parent.parent / \
         "tests/fastboot/install.conf"
     bad_manifest = Path(__file__).resolve().parent.parent / \
@@ -460,7 +460,8 @@ def initial_install_sequence(args, port):
         raise RuntimeError("install-failed did not count a rejected commit")
     if not getvar(args, port, "install-error"):
         raise RuntimeError("install-error did not retain the last failure")
-    wire_manifest(port, bad_manifest, True)
+    if negative:
+        wire_manifest(port, bad_manifest, True)
     wire_manifest(port, manifest, False)
 
 
@@ -1155,6 +1156,57 @@ def run_usb_wire_daemon(args, work):
                 process.wait()
 
 
+def port_refused(port, timeout=8):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            sock = socket.create_connection(("127.0.0.1", port), timeout=1)
+        except OSError:
+            return True
+        sock.close()
+        time.sleep(0.2)
+    return False
+
+
+def run_cleanup_fault(args, work, mode):
+    disk = work / f"cleanup-{mode}.img"
+    log = work / f"cleanup-{mode}.log"
+    create_disk(disk)
+    port = free_port()
+    append = f"fastboot_{mode}_fail=1"
+    process = subprocess.Popen(
+        qemu_command(args, disk, log, port, extra_append=append),
+        stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT,
+    )
+    try:
+        wait_ready(process, log)
+        wait_listener(port)
+        initial_install_sequence(args, port, negative=False)
+        if mode == "discard":
+            sock = wire_stage_open(port, make_images(work)["system"])
+            wire_send(sock, "getvar:version")
+            sock.close()
+        else:
+            sock = wire_open(port)
+            wire_send(sock, "download:00001000")
+            if not wire_recv(sock).startswith("DATA"):
+                raise RuntimeError("abort-fault download was not accepted")
+            wire_send(sock, b"partial")
+            sock.close()
+        if not port_refused(port):
+            raise RuntimeError(
+                f"{mode} cleanup failure was not isolated: listener still "
+                "accepted a connection")
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--build", type=Path, required=True)
@@ -1168,11 +1220,18 @@ def main():
     parser.add_argument("--skip-abort", action="store_true")
     parser.add_argument("--skip-usb-wire", action="store_true")
     parser.add_argument("--usb-wire-only", action="store_true")
+    parser.add_argument("--cleanup-fault-only", action="store_true")
+    parser.add_argument("--cleanup-fault-mode", choices=("discard", "abort"))
     args = parser.parse_args()
     args.build = args.build.resolve()
     args.work.mkdir(parents=True, exist_ok=True)
     if args.usb_wire_only:
         run_usb_wire(args, args.work)
+        return
+    if args.cleanup_fault_only:
+        for mode in ([args.cleanup_fault_mode]
+                     if args.cleanup_fault_mode else ("discard", "abort")):
+            run_cleanup_fault(args, args.work, mode)
         return
     for name in ("kernel.kern", "test-initramfs.cpio"):
         if not (args.build / name).is_file():
@@ -1208,6 +1267,8 @@ def main():
             run_usb_wire(args, args.work)
             run_usb_wire_daemon(args, args.work)
         run_limits(args, args.work)
+        run_cleanup_fault(args, args.work, "discard")
+        run_cleanup_fault(args, args.work, "abort")
         print("fastboot image transfer: sparse/compressed writes and formal "
               "mode rejection, USB model E2E, budgets and staging expiry "
               "verified")
