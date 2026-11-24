@@ -2778,7 +2778,8 @@ static void test_window(void){
 	check(press_prefix(window,"Vibration test")&&accessible_contains("Mock haptic")&&
 		accessible_contains("Single test")&&accessible_contains("Pattern test")&&
 		accessible_contains("Medium")&&settings_vibration_available()&&
-		settings_vibration_active()&&settings_vibration_error()==0,
+		settings_vibration_active()&&settings_vibration_error()==0&&
+		accessible_contains("Layout support")&&accessible_contains("#184"),
 		"the vibration page discovers the FF_RUMBLE input device over ipcbus");
 	check(vibration_mock&&vibration_mock->opens==1&&
 		vibration_mock->opens_first==1&&vibration_mock->opened==1,

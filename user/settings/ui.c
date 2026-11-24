@@ -1683,6 +1683,12 @@ static lv_obj_t*settings_vibration_group(lv_obj_t*parent,const char*title){
 	return aux_m3_list(card);
 }
 
+static void settings_vibration_layout_note(lv_obj_t*parent){
+	lv_obj_t*list=aux_m3_list(parent);
+	(void)settings_static_item(list,LV_SYMBOL_SETTINGS,_("Layout support"),
+		_("Compact/expanded and basic D-pad only; full desktop/TV safe-area support depends on #184."));
+}
+
 static void settings_page_vibration(lv_obj_t*root){
 	static const unsigned intensities[]={30,60,100};
 	const unsigned current=settings_vibration_intensity();
@@ -1698,6 +1704,7 @@ static void settings_page_vibration(lv_obj_t*root){
 		list=aux_m3_list(page);
 		(void)settings_static_item(list,LV_SYMBOL_WARNING,_("Unavailable"),
 			_("Vibration test requires the foreground window."));
+		settings_vibration_layout_note(page);
 		return;
 	}
 	if(!settings_vibration_active()){
@@ -1717,6 +1724,7 @@ static void settings_page_vibration(lv_obj_t*root){
 				_("Open a fresh foreground session."),_("Retry"),
 				settings_vibration_retry_clicked,NULL
 			);
+			settings_vibration_layout_note(page);
 			return;
 		}
 		if(!available)detail=!error||error==ENODEV?
@@ -1728,6 +1736,7 @@ static void settings_page_vibration(lv_obj_t*root){
 			list,LV_SYMBOL_REFRESH,_("Vibration unavailable"),detail,
 			_("Retry"),settings_vibration_retry_clicked,NULL
 		);
+		settings_vibration_layout_note(page);
 		return;
 	}
 	if(size!=SETTINGS_VIBRATION_COMPACT){
@@ -1766,6 +1775,7 @@ static void settings_page_vibration(lv_obj_t*root){
 	(void)settings_action_item(list,LV_SYMBOL_LOOP,_("Pulse pattern"),
 		_("Three pulses with a pause between them."),_("Pattern test"),
 		settings_vibration_pattern_clicked,NULL);
+	settings_vibration_layout_note(page);
 }
 
 static void settings_page_network(lv_obj_t*root){

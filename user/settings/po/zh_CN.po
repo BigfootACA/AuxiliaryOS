@@ -927,6 +927,14 @@ msgstr "震动不可用"
 msgid "Retry"
 msgstr "重试"
 
+#: user/settings/ui.c
+msgid "Layout support"
+msgstr "布局支持"
+
+#: user/settings/ui.c
+msgid "Compact/expanded and basic D-pad only; full desktop/TV safe-area support depends on #184."
+msgstr "仅支持紧凑/扩展布局与基本方向键；完整桌面/电视安全区域支持依赖 #184。"
+
 #: user/settings/errors.c
 msgid "%s failed: %s"
 msgstr "%s 失败：%s"
