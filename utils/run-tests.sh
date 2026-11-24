@@ -242,6 +242,7 @@ group_runs_case(){
 		arm64-mitigation-smp1|arm64-mitigation-smp4|arm64-mitigation-a72|arm64-mitigation-a710|arm64-mitigation-max)group_runs_case arm64-mitigation;;
 		arm64-register-smp1|arm64-register-smp4|arm64-register-no-pmu)group_runs_case arm64-register;;
 		nomap-smp1|nomap-smp4)group_runs_case nomap;;
+		gui-lvgl|gui-accessibility|ff-focus-buttons|gui-gfx2d)group_runs_case gui;;
 		fork-stress)group_runs_case fork;;
 		gunyah-rpc-smp4|gunyah-backend-smp4)group_runs_case gunyah;;
 		riscv-task-irq-smp1|riscv-task-irq-smp4)group_runs_case riscv-task-irq;;

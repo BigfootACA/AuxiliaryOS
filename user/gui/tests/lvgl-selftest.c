@@ -25,6 +25,8 @@ static window_fake transient_parent_mock;
 static window_fake transient_child_mock;
 static unsigned failures;
 static unsigned button_clicks;
+static unsigned label_clicks;
+static unsigned table_changes;
 static unsigned observed_events;
 static uint32_t observed_type;
 static unsigned dialog_completions;
@@ -109,6 +111,16 @@ static void test_direct_evdev_key(aux_lv_window*window,lv_obj_t*textarea){
 static void button_clicked(lv_event_t*event){
 	(void)event;
 	button_clicks++;
+}
+
+static void label_clicked(lv_event_t*event){
+	(void)event;
+	label_clicks++;
+}
+
+static void table_changed(lv_event_t*event){
+	(void)event;
+	table_changes++;
 }
 
 static void dialog_done(void*opaque,aux_lv_dialog_response response,const char*text){
@@ -355,6 +367,215 @@ static __attribute__((noinline)) void test_accessibility_containers(void){
 	check(published_node("Disconnect",GUI_ACCESSIBILITY_ROLE_BUTTON)&&
 		!published_node("Disconnect",GUI_ACCESSIBILITY_ROLE_LABEL),
 		"a button still consumes its label as its accessible name");
+	aux_lv_window_destroy(window);
+}
+
+/* These fixtures pin the two stage-1 regressions in the old LVGL collector. */
+static __attribute__((noinline)) void test_accessibility_stage1_red(void){
+	struct aux_lv_window_create options={
+		.width=320,
+		.height=240,
+		.title="Stage one",
+		.ops=&window_fake_ops,
+		.ops_opaque=&mock,
+	};
+	const struct window_accessibility_node*node;
+	aux_lv_window*window;
+	lv_obj_t*screen,*button,*hidden,*sentinel,*label,*first,*second,*child;
+	unsigned before;
+	uint64_t child_id;
+	bool leaked=false;
+
+	mock_reset();
+	mock.caps.features|=WINDOW_FEATURE_ACCESSIBILITY;
+	label_clicks=0;
+	window=aux_lv_window_create(&options);
+	check(window!=NULL,"stage-one regression window is created");
+	if(!window)return;
+	screen=aux_lv_window_screen(window);
+	button=lv_button_create(screen);
+	lv_label_set_text(lv_label_create(button),"Visible action");
+	hidden=lv_obj_create(button);
+	lv_obj_add_flag(hidden,LV_OBJ_FLAG_HIDDEN);
+	sentinel=lv_label_create(hidden);
+	lv_label_set_text(sentinel,"hidden sentinel");
+	label=lv_label_create(screen);
+	lv_label_set_text(label,"Actionless");
+	lv_obj_add_event_cb(label,label_clicked,LV_EVENT_CLICKED,NULL);
+	first=lv_obj_create(screen);
+	second=lv_obj_create(screen);
+	lv_obj_set_size(first,280,100);
+	lv_obj_set_size(second,280,100);
+	lv_label_set_text(lv_label_create(second),"Second parent");
+	child=lv_button_create(first);
+	lv_label_set_text(lv_label_create(child),"Reparent");
+	lv_obj_set_pos(first,8,8);
+	lv_obj_set_pos(second,8,8);
+	lv_obj_set_pos(child,20,80);
+	lv_obj_update_layout(screen);
+	check(aux_lv_window_present_full(window)==0&&mock.accessibility_sets==1,
+		"stage-one regression tree is published");
+	for(size_t index=0;index<mock.accessibility_count;index++){
+		node=&mock.accessibility_nodes[index];
+		if(node->role==WINDOW_ACCESSIBILITY_ROLE_BUTTON&&node->name_length&&
+			node->name_offset+node->name_length<=sizeof(mock.accessibility_text)&&
+			strstr(mock.accessibility_text+node->name_offset,"hidden sentinel"))leaked=true;
+	}
+	check(!leaked,"a hidden container does not lend its label to a visible button");
+	node=window_fake_accessibility_find(&mock,"Actionless",WINDOW_ACCESSIBILITY_ROLE_LABEL);
+	check(node!=NULL,"the actionless label is published");
+	if(node){
+		window_fake_accessibility_action(
+			&mock,node->id,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0
+		);
+		check(aux_lv_window_dispatch_input(window)==0&&label_clicks==0,
+			"an action not advertised by a node does not reach its object");
+	}
+	node=window_fake_accessibility_find(&mock,"Reparent",WINDOW_ACCESSIBILITY_ROLE_BUTTON);
+	child_id=node?node->id:0;
+	uint64_t old_parent=node?node->parent_id:0;
+	before=mock.accessibility_sets;
+	if(lv_obj_is_valid(child)&&lv_obj_is_valid(second)){
+		lv_obj_set_parent(child,second);
+		lv_obj_set_pos(child,20,80);
+		lv_obj_update_layout(screen);
+	}
+	check(aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS)==0&&
+		aux_lv_window_present_full(window)==0,
+		"same-frame reparent presents");
+	node=window_fake_accessibility_find(&mock,"Reparent",WINDOW_ACCESSIBILITY_ROLE_BUTTON);
+	check(mock.accessibility_sets==before+1,"same-frame reparent publishes a new snapshot");
+	check(child_id&&node&&node->id==child_id&&node->parent_id!=old_parent,
+		"same-frame reparent changes the published parent");
+	aux_lv_window_destroy(window);
+}
+
+static __attribute__((noinline)) void test_accessibility_stage1_semantics(void){
+	struct aux_lv_window_create options={
+		.width=360,
+		.height=480,
+		.title="Stage one semantics",
+		.ops=&window_fake_ops,
+		.ops_opaque=&mock,
+	};
+	char label255[256],label256[257];
+	const struct window_accessibility_node*node;
+	aux_lv_window*window;
+	lv_obj_t*screen,*button,*decorative,*fake,*stale,*replacement,*table;
+	uint64_t old_id,old_row_id;
+	unsigned before,clicks;
+
+	mock_reset();
+	mock.caps.features|=WINDOW_FEATURE_ACCESSIBILITY;
+	table_changes=0;
+	window=aux_lv_window_create(&options);
+	check(window!=NULL,"stage-one semantic window is created");
+	if(!window)return;
+	screen=aux_lv_window_screen(window);
+	button=lv_button_create(screen);
+	lv_label_set_text(lv_label_create(button),"Original");
+	lv_obj_add_event_cb(button,button_clicked,LV_EVENT_CLICKED,NULL);
+	decorative=lv_obj_create(screen);
+	lv_obj_set_size(decorative,40,40);
+	check(aux_lv_set_accessible_name(decorative,"Logo")==0&&
+		aux_lv_set_accessible_role(decorative,GUI_ACCESSIBILITY_ROLE_IMAGE)==0,
+		"a named decorative object accepts the image role");
+	fake=lv_label_create(screen);
+	lv_label_set_text(fake,"Fake slider");
+	errno=0;
+	check(aux_lv_set_accessible_role(fake,GUI_ACCESSIBILITY_ROLE_SLIDER)<0&&errno==EINVAL,
+		"a role override cannot invent slider behavior");
+	lv_obj_update_layout(screen);
+	check(aux_lv_window_present_full(window)==0,"stage-one semantic tree is published");
+	check(window_fake_accessibility_find(&mock,"Logo",WINDOW_ACCESSIBILITY_ROLE_IMAGE)!=NULL,
+		"the named image is published with no actions");
+	node=window_fake_accessibility_find(&mock,"Original",WINDOW_ACCESSIBILITY_ROLE_BUTTON);
+	old_id=node?node->id:0;
+	check(old_id!=0,"the original button has a stable semantic ID");
+	check(aux_lv_set_accessible_name(button,"Renamed")==0,"metadata-only rename succeeds");
+	before=mock.accessibility_sets;
+	check(aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS)==0&&mock.accessibility_sets==before+1&&
+		window_fake_accessibility_find(&mock,"Renamed",WINDOW_ACCESSIBILITY_ROLE_BUTTON),
+		"a metadata-only rename wakes and republishes the tree");
+	check(aux_lv_set_accessible_role(button,GUI_ACCESSIBILITY_ROLE_BUTTON)==0,
+		"an explicit native role override is accepted");
+	check(aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS)==0&&
+		(node=window_fake_accessibility_find(&mock,"Renamed",WINDOW_ACCESSIBILITY_ROLE_BUTTON))&&
+		node->actions==(
+			GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS)|
+			GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_ACTIVATE)),
+		"a role override does not add actions");
+	check(aux_lv_set_accessible_role(button,GUI_ACCESSIBILITY_ROLE_MENU_ITEM)==0,
+		"a button can be presented as a menu item");
+	check(aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS)==0&&
+		window_fake_accessibility_find(&mock,"Renamed",GUI_ACCESSIBILITY_ROLE_MENU_ITEM),
+		"the menu item role keeps the button actions");
+	memset(label255,'x',252U);
+	memcpy(label255+252U,"\xe2\x82\xac",3U);
+	label255[sizeof(label255)-1U]=0;
+	memset(label256,'y',sizeof(label256)-1U),label256[sizeof(label256)-1U]=0;
+	check(aux_lv_set_accessible_name(button,label255)==0,"a 255-byte label is accepted");
+	errno=0;
+	check(aux_lv_set_accessible_name(button,label256)<0&&errno==E2BIG,
+		"a 256-byte label is rejected");
+	errno=0;
+	check(aux_lv_set_accessible_name(button,"\xc3")<0&&errno==EILSEQ,
+		"a truncated UTF-8 label is rejected");
+	stale=lv_button_create(screen);
+	lv_label_set_text(lv_label_create(stale),"Stale");
+	lv_obj_add_event_cb(stale,button_clicked,LV_EVENT_CLICKED,NULL);
+	lv_obj_update_layout(screen);
+	check(aux_lv_window_present_full(window)==0,"the stale action fixture is published");
+	node=window_fake_accessibility_find(&mock,"Stale",WINDOW_ACCESSIBILITY_ROLE_BUTTON);
+	old_id=node?node->id:0;
+	clicks=button_clicks;
+	lv_obj_delete(stale);
+	replacement=lv_button_create(screen);
+	lv_label_set_text(lv_label_create(replacement),"Stale");
+	lv_obj_add_event_cb(replacement,button_clicked,LV_EVENT_CLICKED,NULL);
+	lv_obj_update_layout(screen);
+	check(aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS)==0&&
+		(node=window_fake_accessibility_find(&mock,"Stale",WINDOW_ACCESSIBILITY_ROLE_BUTTON))&&
+		node->id!=old_id,"deleting and rebuilding a control changes its ID");
+	window_fake_accessibility_action(&mock,old_id,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
+	check(aux_lv_window_dispatch_input(window)==0&&button_clicks==clicks,
+		"an action for a deleted control has no callback");
+	table=lv_table_create(screen);
+	lv_obj_set_size(table,300,120);
+	lv_table_set_col_cnt(table,1);
+	lv_table_set_row_cnt(table,2);
+	lv_table_set_cell_value(table,0,0,"One");
+	lv_table_set_cell_value(table,1,0,"Two");
+	lv_obj_add_event_cb(table,table_changed,LV_EVENT_VALUE_CHANGED,NULL);
+	lv_obj_update_layout(screen);
+	check(aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS)==0,
+		"the table action fixture is published");
+	node=window_fake_accessibility_find(&mock,"One",WINDOW_ACCESSIBILITY_ROLE_LIST_ITEM);
+	old_row_id=node?node->id:0;
+	lv_table_set_cell_value(table,0,0,"Two");
+	lv_table_set_cell_value(table,1,0,"One");
+	check(aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS)==0&&
+		(node=window_fake_accessibility_find(&mock,"One",WINDOW_ACCESSIBILITY_ROLE_LIST_ITEM))&&
+		node->id!=old_row_id,"reordering table rows changes their IDs");
+	window_fake_accessibility_action(&mock,old_row_id,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
+	check(aux_lv_window_dispatch_input(window)==0&&!table_changes,
+		"an action for a reordered row has no callback");
+	table_changes=0;
+	lv_obj_delete(table);
+	table=lv_table_create(screen);
+	lv_obj_set_size(table,300,120);
+	lv_table_set_col_cnt(table,1);
+	lv_table_set_row_cnt(table,1);
+	lv_table_set_cell_value(table,0,0,"One");
+	lv_obj_add_event_cb(table,table_changed,LV_EVENT_VALUE_CHANGED,NULL);
+	lv_obj_update_layout(screen);
+	check(aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS)==0&&
+		(node=window_fake_accessibility_find(&mock,"One",WINDOW_ACCESSIBILITY_ROLE_LIST_ITEM))&&
+		node->id!=old_row_id,
+		"deleting and rebuilding a table changes its row IDs");
+	window_fake_accessibility_action(&mock,old_row_id,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
+	check(aux_lv_window_dispatch_input(window)==0&&!table_changes,
+		"an action for a deleted table row has no callback");
 	aux_lv_window_destroy(window);
 }
 
@@ -1404,6 +1625,8 @@ int main(int argc,char**argv){
 	test_modal_transient_window();
 	test_accessibility_bridge();
 	test_accessibility_containers();
+	test_accessibility_stage1_red();
+	test_accessibility_stage1_semantics();
 	test_present_observer_lifetime();
 	test_present_timeouts();
 	test_direct_frame();

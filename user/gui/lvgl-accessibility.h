@@ -52,6 +52,9 @@ extern int aux_lv_accessibility_perform(
 extern bool aux_lv_accessibility_describe(
 	lv_obj_t*object,gui_accessibility_role*role,const char**name
 );
+/* Explicit semantic role metadata; COUNT clears an override. */
+extern int aux_lv_set_accessible_role(void*object,gui_accessibility_role role);
+extern int aux_lv_clear_accessible_role(void*object);
 
 #define AUX_LV_ACCESSIBILITY_PERIOD_MS 200U
 

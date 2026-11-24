@@ -19,13 +19,44 @@
 #define AUX_LV_ACCESSIBILITY_ROOT UINT64_C(1)
 #define AUX_LV_ACCESSIBILITY_HASH_OFFSET UINT64_C(1469598103934665603)
 #define AUX_LV_ACCESSIBILITY_HASH_PRIME UINT64_C(1099511628211)
+#define AUX_LV_ACCESSIBILITY_LABEL_MAX 255U
+#define AUX_LV_ACCESSIBILITY_IDENTITY_LIMIT 1024U
+#define AUX_LV_ACCESSIBILITY_TABLE_LIMIT 64U
+
+typedef struct aux_lv_accessible_metadata aux_lv_accessible_metadata;
+typedef struct aux_lv_accessibility_identity aux_lv_accessibility_identity;
+typedef struct aux_lv_accessibility_table_identity aux_lv_accessibility_table_identity;
+
+struct aux_lv_accessible_metadata{
+	char*name;
+	gui_accessibility_role role;
+	bool role_set;
+};
+
+struct aux_lv_accessibility_identity{
+	lv_obj_t*object;
+	uint64_t id;
+};
+
+struct aux_lv_accessibility_table_identity{
+	lv_obj_t*object;
+	uint64_t id;
+	uint64_t signature;
+	uint32_t generation;
+};
 
 struct aux_lv_accessibility{
+	struct aux_lv_accessibility*next;
 	char title[WINDOW_TITLE_MAX];
 	gui_accessibility_node nodes[AUX_LV_ACCESSIBILITY_NODE_LIMIT];
 	/* The objects the nodes were read from, by node, to act on them, and the table row a node is, or -1. */
 	lv_obj_t*objects[AUX_LV_ACCESSIBILITY_NODE_LIMIT];
 	int32_t rows[AUX_LV_ACCESSIBILITY_NODE_LIMIT];
+	aux_lv_accessibility_identity identities[AUX_LV_ACCESSIBILITY_IDENTITY_LIMIT];
+	size_t identity_count;
+	uint64_t next_id;
+	aux_lv_accessibility_table_identity tables[AUX_LV_ACCESSIBILITY_TABLE_LIMIT];
+	size_t table_count;
 	gui_accessibility_tree tree;
 	/* Names and values that are not an object's own text, as this read made them. */
 	char text[AUX_LV_ACCESSIBILITY_TEXT_LIMIT];
@@ -39,6 +70,10 @@ struct aux_lv_accessibility{
 	/* The output has no accessibility: nothing is published, and nothing asked again. */
 	bool unsupported;
 };
+
+static aux_lv_accessibility*aux_lv_accessibilities;
+static uint64_t aux_lv_hash(uint64_t hash,const void*data,size_t length);
+static void aux_lv_accessibility_identity_delete(lv_event_t*event);
 
 /* What an icon says, for buttons that show nothing but one. */
 static const struct{const char*symbol;const char*name;}aux_lv_symbol_names[]={
@@ -69,11 +104,32 @@ aux_lv_accessibility*aux_lv_accessibility_create(const char*title){
 	aux_lv_accessibility*accessibility=calloc(1,sizeof(*accessibility));
 	if(!accessibility)return NULL;
 	if(title)strlcpy(accessibility->title,title,sizeof(accessibility->title));
+	accessibility->next_id=2;
 	accessibility->dirty=true;
+	accessibility->next=aux_lv_accessibilities;
+	aux_lv_accessibilities=accessibility;
 	return accessibility;
 }
 
 void aux_lv_accessibility_destroy(aux_lv_accessibility*accessibility){
+	aux_lv_accessibility**at;
+	if(!accessibility)return;
+	for(at=&aux_lv_accessibilities;*at;at=&(*at)->next)
+		if(*at==accessibility){*at=accessibility->next;break;}
+	for(size_t index=0;index<accessibility->identity_count;index++){
+		aux_lv_accessibility_identity*identity=&accessibility->identities[index];
+		lv_obj_t*object=identity->object;
+		if(!object)continue;
+		for(uint32_t at=0;at<lv_obj_get_event_count(object);at++){
+			lv_event_dsc_t*dsc=lv_obj_get_event_dsc(object,at);
+			if(dsc&&lv_event_dsc_get_cb(dsc)==aux_lv_accessibility_identity_delete&&
+				lv_event_dsc_get_user_data(dsc)==identity){
+				(void)lv_obj_remove_event(object,at);
+				break;
+			}
+		}
+		identity->object=NULL;
+	}
 	free(accessibility);
 }
 
@@ -85,16 +141,52 @@ bool aux_lv_accessibility_pending(const aux_lv_accessibility*accessibility){
 	return accessibility&&accessibility->dirty&&!accessibility->unsupported;
 }
 
-/* An object's own name rides on the handler that frees it with the object. */
-static void aux_lv_accessible_name_free(lv_event_t*event){
-	free(lv_event_get_user_data(event));
+static bool aux_lv_accessibility_utf8(const char*text,size_t length){
+	size_t offset=0;
+	if(length&&!text)return false;
+	while(offset<length){
+		uint8_t first=(uint8_t)text[offset++];
+		if(first<0x80){if(!first)return false;continue;}
+		if(first>=0xc2&&first<=0xdf){
+			if(offset>=length||(text[offset]&0xc0)!=0x80)return false;
+			offset++;
+			continue;
+		}
+		if(first>=0xe0&&first<=0xef){
+			uint8_t second;
+			if(length-offset<2)return false;
+			second=(uint8_t)text[offset++];
+			if((second&0xc0)!=0x80||(first==0xe0&&second<0xa0)||
+				(first==0xed&&second>=0xa0)||(text[offset]&0xc0)!=0x80)return false;
+			offset++;
+			continue;
+		}
+		if(first>=0xf0&&first<=0xf4){
+			uint8_t second;
+			if(length-offset<3)return false;
+			second=(uint8_t)text[offset++];
+			if((second&0xc0)!=0x80||(first==0xf0&&second<0x90)||
+				(first==0xf4&&second>=0x90)||(text[offset]&0xc0)!=0x80||
+				(text[offset+1]&0xc0)!=0x80)return false;
+			offset+=2;
+			continue;
+		}
+		return false;
+	}
+	return true;
 }
 
-static lv_event_dsc_t*aux_lv_accessible_name_dsc(lv_obj_t*object,uint32_t*index){
+/* An object's semantic metadata rides on the handler that frees it with the object. */
+static void aux_lv_accessible_metadata_free(lv_event_t*event){
+	aux_lv_accessible_metadata*metadata=lv_event_get_user_data(event);
+	if(metadata){free(metadata->name);free(metadata);}
+}
+
+static lv_event_dsc_t*aux_lv_accessible_metadata_dsc(lv_obj_t*object,uint32_t*index){
 	uint32_t count=lv_obj_get_event_count(object);
 	for(uint32_t at=0;at<count;at++){
 		lv_event_dsc_t*dsc=lv_obj_get_event_dsc(object,at);
-		if(dsc&&lv_event_dsc_get_cb(dsc)==aux_lv_accessible_name_free){
+		if(dsc&&lv_event_dsc_get_cb(dsc)==aux_lv_accessible_metadata_free){
 			if(index)*index=at;
 			return dsc;
 		}
@@ -102,23 +194,113 @@ static lv_event_dsc_t*aux_lv_accessible_name_dsc(lv_obj_t*object,uint32_t*index)
 	return NULL;
 }
 
+static aux_lv_accessible_metadata*aux_lv_accessible_metadata_get(lv_obj_t*object){
+	lv_event_dsc_t*dsc=aux_lv_accessible_metadata_dsc(object,NULL);
+	return dsc?lv_event_dsc_get_user_data(dsc):NULL;
+}
+
+static void aux_lv_accessibility_mark_object(void*object){
+	for(aux_lv_accessibility*accessibility=aux_lv_accessibilities;accessibility;accessibility=accessibility->next)
+		for(size_t index=0;index<accessibility->identity_count;index++)
+			if(accessibility->identities[index].object==object){accessibility->dirty=true;break;}
+}
+
 int aux_lv_set_accessible_name(void*object,const char*name){
 	lv_event_dsc_t*dsc;
+	aux_lv_accessible_metadata*old,*metadata=NULL;
 	uint32_t index;
-	char*copy=NULL;
+	size_t length;
 	if(!object){errno=EINVAL;return -1;}
-	if(name&&!(copy=strdup(name)))return -1;
-	if((dsc=aux_lv_accessible_name_dsc(object,&index))){
-		free(lv_event_dsc_get_user_data(dsc));
+	length=name?strlen(name):0;
+	if(length>AUX_LV_ACCESSIBILITY_LABEL_MAX){errno=E2BIG;return -1;}
+	if(name&&!aux_lv_accessibility_utf8(name,length)){errno=EILSEQ;return -1;}
+	old=aux_lv_accessible_metadata_get(object);
+	if(name){
+		metadata=calloc(1,sizeof(*metadata));
+		if(!metadata||(metadata->name=strdup(name))==NULL){free(metadata);return -1;}
+		if(old){metadata->role=old->role;metadata->role_set=old->role_set;}
+	}
+	else if(old&&old->role_set){
+		metadata=calloc(1,sizeof(*metadata));
+		if(!metadata)return -1;
+		metadata->role=old->role,metadata->role_set=true;
+	}
+	if((dsc=aux_lv_accessible_metadata_dsc(object,&index))){
+		if(metadata&&!lv_obj_add_event_cb(object,aux_lv_accessible_metadata_free,LV_EVENT_DELETE,metadata)){
+			free(metadata->name),free(metadata);
+			return -1;
+		}
+		if(!metadata)metadata=NULL;
+		free(old?old->name:NULL),free(old);
 		(void)lv_obj_remove_event(object,index);
 	}
-	if(copy)lv_obj_add_event_cb(object,aux_lv_accessible_name_free,LV_EVENT_DELETE,copy);
+	if(!dsc&&metadata&&!lv_obj_add_event_cb(object,aux_lv_accessible_metadata_free,LV_EVENT_DELETE,metadata)){
+		free(metadata->name),free(metadata);
+		return -1;
+	}
+	aux_lv_accessibility_mark_object(object);
 	return 0;
 }
 
-static const char*aux_lv_accessible_name(lv_obj_t*object){
-	lv_event_dsc_t*dsc=aux_lv_accessible_name_dsc(object,NULL);
-	return dsc?lv_event_dsc_get_user_data(dsc):NULL;
+static bool aux_lv_role_compatible(lv_obj_t*object,gui_accessibility_role native,gui_accessibility_role role){
+	(void)object;
+	if(role==native)return true;
+	if((native==GUI_ACCESSIBILITY_ROLE_GROUP||native==GUI_ACCESSIBILITY_ROLE_LIST)&&
+		(role==GUI_ACCESSIBILITY_ROLE_GROUP||role==GUI_ACCESSIBILITY_ROLE_LIST))return true;
+	if((native==GUI_ACCESSIBILITY_ROLE_BUTTON||native==GUI_ACCESSIBILITY_ROLE_LIST_ITEM)&&
+		(role==GUI_ACCESSIBILITY_ROLE_MENU_ITEM||role==GUI_ACCESSIBILITY_ROLE_LIST_ITEM))return true;
+	return false;
+}
+
+static bool aux_lv_accessibility_internal_event(lv_event_dsc_t*dsc){
+	if(!dsc)return false;
+	lv_event_cb_t callback=lv_event_dsc_get_cb(dsc);
+	return callback==aux_lv_accessible_metadata_free||callback==aux_lv_accessibility_identity_delete;
+}
+
+int aux_lv_set_accessible_role(void*object,gui_accessibility_role role){
+	lv_obj_t*lv_object=object;
+	gui_accessibility_role native;
+	aux_lv_accessible_metadata*old,*metadata;
+	lv_event_dsc_t*dsc;
+	uint32_t index;
+	if(!lv_object||(unsigned)role>GUI_ACCESSIBILITY_ROLE_COUNT){errno=EINVAL;return -1;}
+	if(role!=GUI_ACCESSIBILITY_ROLE_COUNT){
+		if(!aux_lv_accessibility_describe(lv_object,&native,NULL)){
+			if(role!=GUI_ACCESSIBILITY_ROLE_IMAGE){errno=EINVAL;return -1;}
+		}else if(!aux_lv_role_compatible(lv_object,native,role)){errno=EINVAL;return -1;}
+	}
+	old=aux_lv_accessible_metadata_get(lv_object);
+	if(role==GUI_ACCESSIBILITY_ROLE_COUNT&&(!old||!old->name)){
+		if(!old)return 0;
+		dsc=aux_lv_accessible_metadata_dsc(lv_object,&index);
+		free(old->name),free(old);
+		if(dsc)(void)lv_obj_remove_event(lv_object,index);
+		aux_lv_accessibility_mark_object(lv_object);
+		return 0;
+	}
+	metadata=calloc(1,sizeof(*metadata));
+	if(!metadata)return -1;
+	metadata->role=role,metadata->role_set=role!=GUI_ACCESSIBILITY_ROLE_COUNT;
+	if(old&&old->name&&(metadata->name=strdup(old->name))==NULL){free(metadata);return -1;}
+	dsc=aux_lv_accessible_metadata_dsc(lv_object,&index);
+	if(dsc){
+		if(!lv_obj_add_event_cb(lv_object,aux_lv_accessible_metadata_free,LV_EVENT_DELETE,metadata)){
+			free(metadata->name),free(metadata);
+			return -1;
+		}
+		free(old->name),free(old);
+		(void)lv_obj_remove_event(lv_object,index);
+	}else if(!lv_obj_add_event_cb(lv_object,aux_lv_accessible_metadata_free,LV_EVENT_DELETE,metadata)){
+		free(metadata->name),free(metadata);
+		return -1;
+	}
+	aux_lv_accessibility_mark_object(lv_object);
+	return 0;
+}
+
+int aux_lv_clear_accessible_role(void*object){
+	return aux_lv_set_accessible_role(object,GUI_ACCESSIBILITY_ROLE_COUNT);
 }
 
 /* A private-use glyph: LVGL's symbols start with one. */
@@ -133,6 +315,89 @@ static const char*aux_lv_symbol_name(const char*text){
 		if(!strncmp(text,aux_lv_symbol_names[index].symbol,strlen(aux_lv_symbol_names[index].symbol)))
 			return aux_lv_symbol_names[index].name;
 	return NULL;
+}
+
+static void aux_lv_accessibility_identity_delete(lv_event_t*event){
+	aux_lv_accessibility_identity*identity=lv_event_get_user_data(event);
+	if(identity)identity->object=NULL;
+}
+
+static uint64_t aux_lv_accessibility_identity_id(
+	aux_lv_accessibility*accessibility,lv_obj_t*object
+){
+	aux_lv_accessibility_identity*identity=NULL;
+	if(!object)return 0;
+	for(size_t index=0;index<accessibility->identity_count;index++)
+		if(accessibility->identities[index].object==object)return accessibility->identities[index].id;
+	for(size_t index=0;index<accessibility->identity_count;index++)
+		if(!accessibility->identities[index].object){identity=&accessibility->identities[index];break;}
+	if(!identity){
+		if(accessibility->identity_count>=AUX_LV_ACCESSIBILITY_IDENTITY_LIMIT||
+			accessibility->next_id==UINT64_MAX)return 0;
+		identity=&accessibility->identities[accessibility->identity_count++];
+	}
+	if(accessibility->next_id==UINT64_MAX)return 0;
+	identity->object=object,identity->id=accessibility->next_id++;
+	if(!lv_obj_add_event_cb(object,aux_lv_accessibility_identity_delete,LV_EVENT_DELETE,identity)){
+		identity->object=NULL;
+		if(identity==&accessibility->identities[accessibility->identity_count-1])accessibility->identity_count--;
+		return 0;
+	}
+	return identity->id;
+}
+
+static uint64_t aux_lv_accessibility_table_signature(lv_obj_t*object){
+	const lv_table_t*table=(const lv_table_t*)object;
+	uint64_t hash=AUX_LV_ACCESSIBILITY_HASH_OFFSET;
+	for(uint32_t row=0;row<table->row_cnt;row++)for(uint32_t column=0;column<table->col_cnt;column++){
+		const char*text=lv_table_get_cell_value(object,row,column);
+		size_t length=text?strlen(text):0;
+		hash=aux_lv_hash(hash,&length,sizeof(length));
+		if(text)for(size_t index=0;index<length;index++){
+			hash^=(uint8_t)text[index];
+			hash*=AUX_LV_ACCESSIBILITY_HASH_PRIME;
+		}
+	}
+	return hash;
+}
+
+static uint32_t aux_lv_accessibility_table_generation(
+	aux_lv_accessibility*accessibility,lv_obj_t*object,uint64_t*table_id
+){
+	uint64_t id=aux_lv_accessibility_identity_id(accessibility,object);
+	uint64_t signature=aux_lv_accessibility_table_signature(object);
+	aux_lv_accessibility_table_identity*entry=NULL;
+	if(!id)return 0;
+	for(size_t index=0;index<accessibility->table_count;index++)
+		if(accessibility->tables[index].object==object&&accessibility->tables[index].id==id){
+			entry=&accessibility->tables[index];
+			break;
+		}
+	/* A deleted table may leave its address in the bounded history. */
+	if(!entry)for(size_t index=0;index<accessibility->table_count;index++)
+		if(accessibility->tables[index].object==object){entry=&accessibility->tables[index];break;}
+	if(!entry)for(size_t index=0;index<accessibility->table_count;index++){
+		bool live=false;
+		for(size_t identity=0;identity<accessibility->identity_count;identity++)
+			if(accessibility->identities[identity].object==accessibility->tables[index].object&&
+				accessibility->identities[identity].id==accessibility->tables[index].id){
+				live=true;
+				break;
+			}
+		if(!live){entry=&accessibility->tables[index];break;}
+	}
+	if(!entry){
+		if(accessibility->table_count>=AUX_LV_ACCESSIBILITY_TABLE_LIMIT)return 0;
+		entry=&accessibility->tables[accessibility->table_count++];
+		*entry=(aux_lv_accessibility_table_identity){.object=object,.id=id,.signature=signature,.generation=1};
+	}else if(entry->id!=id){
+		*entry=(aux_lv_accessibility_table_identity){.object=object,.id=id,.signature=signature,.generation=1};
+	}else if(entry->signature!=signature){
+		entry->signature=signature;
+		entry->generation=entry->generation==UINT32_MAX?1:entry->generation+1U;
+	}
+	if(table_id)*table_id=entry->id;
+	return entry->generation;
 }
 
 /* Text kept for this read; NULL when there is no room left, which leaves the node unnamed. */
@@ -152,6 +417,7 @@ static char*aux_lv_accessibility_keep(aux_lv_accessibility*accessibility,const c
  */
 static void aux_lv_collect_label_text(lv_obj_t*object,char*buffer,size_t capacity,size_t*used,const char**icon){
 	uint32_t count=lv_obj_get_child_count(object);
+	if(lv_obj_has_flag(object,LV_OBJ_FLAG_HIDDEN))return;
 	if(lv_obj_has_class(object,&lv_label_class)&&!lv_obj_has_flag(object,LV_OBJ_FLAG_HIDDEN)){
 		const char*text=lv_label_get_text(object);
 		size_t skip,length;
@@ -183,7 +449,11 @@ static const char*aux_lv_control_name(aux_lv_accessibility*accessibility,lv_obj_
 
 /* A plain container a click handler made a control of, such as a card or a list row. */
 static bool aux_lv_is_clickable_container(lv_obj_t*object){
-	uint32_t handlers=lv_obj_get_event_count(object)-(aux_lv_accessible_name_dsc(object,NULL)?1U:0U);
+	uint32_t internal=0;
+	uint32_t count=lv_obj_get_event_count(object);
+	for(uint32_t index=0;index<count;index++)
+		if(aux_lv_accessibility_internal_event(lv_obj_get_event_dsc(object,index)))internal++;
+	uint32_t handlers=count-internal;
 	return lv_obj_get_class(object)==&lv_obj_class&&lv_obj_has_flag(object,LV_OBJ_FLAG_CLICKABLE)&&
 		handlers>0&&lv_obj_get_child_count(object)>0;
 }
@@ -265,22 +535,34 @@ static void aux_lv_accessibility_name(
 static bool aux_lv_accessibility_node(
 	aux_lv_accessibility*accessibility,lv_obj_t*object,bool inside_control,gui_accessibility_node*node
 ){
-	gui_accessibility_role role;
+	gui_accessibility_role role,native_role;
+	aux_lv_accessible_metadata*metadata=aux_lv_accessible_metadata_get(object);
 	const char*name=NULL;
 	lv_area_t coords;
-	if(!aux_lv_accessibility_describe(object,&role,&name))return false;
+	if(!aux_lv_accessibility_describe(object,&native_role,&name)){
+		if(!metadata||!metadata->role_set||metadata->role!=GUI_ACCESSIBILITY_ROLE_IMAGE)return false;
+		if(!metadata->name||!*metadata->name)return false;
+		native_role=GUI_ACCESSIBILITY_ROLE_IMAGE;
+	}else if(metadata&&metadata->role_set){
+		if(!aux_lv_role_compatible(object,native_role,metadata->role))return false;
+		native_role=metadata->role;
+	}
+	role=native_role;
+	if(metadata&&metadata->name)name=metadata->name;
 	/* A control's own labels are its name, not nodes of their own. */
 	if(role==GUI_ACCESSIBILITY_ROLE_LABEL&&(inside_control||!name||!*name))return false;
 	lv_obj_get_coords(object,&coords);
 	*node=(gui_accessibility_node){
-		.id=(uint64_t)(uintptr_t)object,
+		.id=aux_lv_accessibility_identity_id(accessibility,object),
 		.parent_id=AUX_LV_ACCESSIBILITY_ROOT,
 		.role=role,
 		.state=aux_lv_object_state(object),
 		.frame={coords.x1,coords.y1,(uint32_t)lv_area_get_width(&coords),(uint32_t)lv_area_get_height(&coords)},
 	};
+	if(!node->id)return false;
 	switch(role){
 	case GUI_ACCESSIBILITY_ROLE_BUTTON:
+	case GUI_ACCESSIBILITY_ROLE_MENU_ITEM:
 	case GUI_ACCESSIBILITY_ROLE_LIST_ITEM:
 		node->actions=GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS)|
 			GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_ACTIVATE);
@@ -347,7 +629,7 @@ static bool aux_lv_accessibility_node(
 		break;
 	default:break;
 	}
-	if(aux_lv_accessible_name(object))name=aux_lv_accessible_name(object);
+	if(metadata&&metadata->name)name=metadata->name;
 	else if(name&&aux_lv_symbol_length(name)){
 		/* An icon before a placeholder or a check box's text is drawn, not read. */
 		const char*text=name+aux_lv_symbol_length(name);
@@ -364,7 +646,10 @@ static void aux_lv_accessibility_table(
 ){
 	const lv_table_t*data=(const lv_table_t*)table;
 	lv_area_t coords,row,shown;
+	uint64_t table_id;
+	uint32_t table_generation;
 	int32_t y;
+	if(!(table_generation=aux_lv_accessibility_table_generation(accessibility,table,&table_id)))return;
 	lv_obj_get_coords(table,&coords);
 	y=coords.y1+lv_obj_get_style_pad_top(table,LV_PART_MAIN)-lv_obj_get_scroll_y(table);
 	for(uint32_t index=0;index<data->row_cnt&&index<UINT16_MAX-1U;index++){
@@ -386,8 +671,9 @@ static void aux_lv_accessibility_table(
 		}
 		/* User addresses stay below bit 48: the row rides above them. */
 		node=(gui_accessibility_node){
-			.id=(uint64_t)(uintptr_t)table|(uint64_t)(index+1U)<<48,
-			.parent_id=(uint64_t)(uintptr_t)table,
+			.id=UINT64_C(0x8000000000000000)|table_id<<32|
+				(uint64_t)(table_generation&UINT16_MAX)<<16|(uint64_t)(index+1U),
+			.parent_id=table_id,
 			.role=GUI_ACCESSIBILITY_ROLE_LIST_ITEM,
 			.actions=GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS)|
 				GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_ACTIVATE),
@@ -452,13 +738,24 @@ static uint64_t aux_lv_accessibility_hash(const aux_lv_accessibility*accessibili
 	for(size_t index=0;index<accessibility->tree.count;index++){
 		const gui_accessibility_node*node=&accessibility->nodes[index];
 		hash=aux_lv_hash(hash,&node->id,sizeof(node->id));
+		hash=aux_lv_hash(hash,&node->parent_id,sizeof(node->parent_id));
 		hash=aux_lv_hash(hash,&node->role,sizeof(node->role));
 		hash=aux_lv_hash(hash,&node->state,sizeof(node->state));
+		hash=aux_lv_hash(hash,&node->actions,sizeof(node->actions));
+		hash=aux_lv_hash(hash,&node->numeric,sizeof(node->numeric));
 		hash=aux_lv_hash(hash,&node->frame,sizeof(node->frame));
 		hash=aux_lv_hash(hash,&node->value_now,sizeof(node->value_now));
+		hash=aux_lv_hash(hash,&node->value_minimum,sizeof(node->value_minimum));
+		hash=aux_lv_hash(hash,&node->value_maximum,sizeof(node->value_maximum));
+		hash=aux_lv_hash(hash,&node->value_step,sizeof(node->value_step));
+		hash=aux_lv_hash(hash,&node->name_length,sizeof(node->name_length));
 		if(node->name)hash=aux_lv_hash(hash,node->name,node->name_length);
 		hash=aux_lv_hash(hash,"",1);
+		hash=aux_lv_hash(hash,&node->value_length,sizeof(node->value_length));
 		if(node->value)hash=aux_lv_hash(hash,node->value,node->value_length);
+		hash=aux_lv_hash(hash,"",1);
+		hash=aux_lv_hash(hash,&node->description_length,sizeof(node->description_length));
+		if(node->description)hash=aux_lv_hash(hash,node->description,node->description_length);
 		hash=aux_lv_hash(hash,"",1);
 	}
 	return hash;
@@ -654,9 +951,16 @@ int aux_lv_accessibility_perform(
 	aux_lv_accessibility*accessibility,lv_obj_t*screen,const struct window_event*event
 ){
 	lv_obj_t*object;
+	const gui_accessibility_node*node;
 	int32_t value,row=-1;
 	if(!accessibility||!screen||!event){errno=EINVAL;return -1;}
 	if(event->type!=WINDOW_EVENT_ACCESSIBILITY_ACTION)return 0;
+	if(event->accessibility.action>=WINDOW_ACCESSIBILITY_ACTION_COUNT){errno=ENOTSUP;return -1;}
+	if(!(node=gui_accessibility_find(&accessibility->tree,event->accessibility.node_id)))return 0;
+	if(!(node->actions&GUI_ACCESSIBILITY_ACTION_BIT(event->accessibility.action))){
+		errno=ENOTSUP;
+		return -1;
+	}
 	if(!(object=aux_lv_accessibility_object(accessibility,screen,event->accessibility.node_id,&row)))return 0;
 	if(lv_obj_has_state(object,LV_STATE_DISABLED)){errno=EACCES;return -1;}
 	if(row>=0){
