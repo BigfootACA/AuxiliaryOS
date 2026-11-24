@@ -1264,6 +1264,21 @@ static int snapshot_header_decode(const uint8_t *data,size_t size,
 	return 0;
 }
 
+int aux_gpt_shrink_snapshot_size(const void *page,size_t page_size,
+	size_t *record_size)
+{
+	struct aux_gpt_shrink_journal journal;
+	size_t total = 0;
+
+	if (!page || !record_size || page_size < SNAPSHOT_FIXED ||
+		page_size > 4096U)
+		return fail(EINVAL);
+	if (snapshot_header_decode(page,page_size,&journal,&total) < 0)
+		return -1;
+	*record_size = total;
+	return 0;
+}
+
 int aux_gpt_shrink_snapshot_encode(
 	const struct aux_gpt_shrink_journal *journal,uint8_t **out,size_t *size)
 {

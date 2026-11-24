@@ -100,6 +100,11 @@ extern void aux_gpt_shrink_free(struct aux_gpt_shrink_plan *plan);
  * embedded GPT geometry, CRCs, LBAs or partition identities are inconsistent. */
 extern int aux_gpt_shrink_snapshot_encode(
 	const struct aux_gpt_shrink_journal *journal,uint8_t **out,size_t *size);
+/* Inspect only a bounded staging prefix (normally one 4 KiB page). It never
+ * parses beyond page_size and returns the complete encoded record length so
+ * the owner can fetch the remaining bytes. */
+extern int aux_gpt_shrink_snapshot_size(const void *page,size_t page_size,
+	size_t *record_size);
 extern int aux_gpt_shrink_snapshot_decode(const void *data,size_t size,
 	struct aux_gpt_shrink_journal *journal);
 extern void aux_gpt_shrink_snapshot_free(struct aux_gpt_shrink_journal *journal);

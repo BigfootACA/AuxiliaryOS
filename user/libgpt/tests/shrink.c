@@ -1259,7 +1259,7 @@ static int basic_roundtrip(unsigned sector)
 	uint8_t *encoded = NULL;
 	gpt_entry part;
 	gpt *table = NULL;
-	size_t encoded_size = 0;
+	size_t encoded_size = 0,record_size = 0;
 	int fd = -1,failed = 0;
 
 	if (make_shrink_fixture(&fixture,"basic",sector) < 0) {
@@ -1288,6 +1288,8 @@ static int basic_roundtrip(unsigned sector)
 		failed |= check(0,"BASIC","encoded snapshot present");
 		goto out;
 	}
+	failed |= check(!aux_gpt_shrink_snapshot_size(encoded,4096U,&record_size) &&
+		record_size == encoded_size,"BASIC","snapshot prefix length");
 	failed |= check(!aux_gpt_shrink_snapshot_decode(encoded,encoded_size,&decoded),
 		"BASIC","decode snapshot");
 	failed |= check(journal_scalars_equal(&journal,&decoded) &&
@@ -2683,7 +2685,8 @@ static int mf5_group(void)
 		struct aux_gpt_shrink_journal journal = {0},decoded = {0};
 		struct aux_gpt_shrink_journal expected = {0};
 		uint8_t *encoded = NULL,*saved[4] = {0};
-		size_t encoded_size = 0;
+		uint8_t staging[4096] = {0};
+		size_t encoded_size = 0,record_size = 0,staged_size = 0;
 		int fd = -1;
 
 		if (make_shrink_fixture(&fixture,"mf5",4096U) < 0) {
@@ -2722,6 +2725,18 @@ static int mf5_group(void)
 			failed |= check(0,"MF5","encoded snapshot");
 			goto cleanup;
 		}
+		failed |= check(!aux_gpt_shrink_snapshot_size(encoded,4096U,&record_size) &&
+			record_size == encoded_size,"MF5","prefix carries record length");
+		memcpy(staging,encoded,encoded_size < sizeof(staging) ?
+			encoded_size : sizeof(staging));
+		failed |= check(!aux_gpt_shrink_snapshot_size(staging,sizeof(staging),
+			&staged_size) && staged_size == encoded_size,"MF5",
+			"staging prefix carries record length");
+		failed |= check(aux_gpt_shrink_snapshot_size(staging,sizeof(staging) + 1U,
+			&staged_size) < 0,"MF5","staging rejects oversized page");
+		staging[8] ^= 1U;
+		failed |= check(aux_gpt_shrink_snapshot_size(staging,sizeof(staging),
+			&staged_size) < 0,"MF5","staging rejects modified version");
 		aux_gpt_shrink_snapshot_free(&decoded);
 		aux_gpt_shrink_free(plan),plan = NULL;
 		failed |= check(!aux_gpt_shrink_snapshot_decode(encoded,encoded_size,&decoded),
