@@ -540,8 +540,9 @@ def command_plan(args, images, port):
                       digest(images["holes_base"]))
     timed_out = wire_flash_sock(holes_sock, "holes")
     holes_sock.close()
-    if "target state unknown" not in timed_out:
-        raise RuntimeError(f"flash timeout did not report target state: {timed_out}")
+    if not timed_out.startswith("FAIL") or \
+            "target state unknown" not in timed_out:
+        raise RuntimeError(f"flash timeout did not report FAIL state: {timed_out}")
     time.sleep(4)
     if int(getvar(args, port, "install-flashes")) != flashes + 1:
         raise RuntimeError("slow flash did not finish after the bridge timeout")
@@ -655,6 +656,37 @@ def run_limits(args, work):
         wait_ready(process, log)
         wait_listener(port)
         initial_install_sequence(args, port)
+        consecutive = wire_open(port)
+        wire_send(consecutive, "download:00000004")
+        if not wire_recv(consecutive).startswith("DATA"):
+            raise RuntimeError("first consecutive download was not accepted")
+        wire_send(consecutive, b"abcd")
+        if not wire_recv(consecutive).startswith("OKAY"):
+            raise RuntimeError("first consecutive download was not acknowledged")
+        wire_send(consecutive, "download:00000001")
+        if not wire_recv(consecutive).startswith("DATA"):
+            raise RuntimeError("second download did not revoke the old stage")
+        wire_send(consecutive, b"z")
+        if not wire_recv(consecutive).startswith("OKAY"):
+            raise RuntimeError("second consecutive download was not acknowledged")
+        consecutive.close()
+        fastboot(args, port, "oem", "test-download-delay", "2500")
+        late = wire_open(port)
+        wire_send(late, "download:00000004")
+        if not wire_recv(late).startswith("DATA"):
+            raise RuntimeError("late-OKAY download was not accepted")
+        wire_send(late, b"abcd")
+        late.settimeout(5)
+        try:
+            late_reply = wire_recv(late)
+        except (RuntimeError, OSError):
+            late_reply = None
+        if late_reply is not None and not late_reply.startswith("FAIL"):
+            raise RuntimeError(f"late download reply was {late_reply!r}")
+        time.sleep(1.0)
+        if getvar(args, port, "install-state") != "idle":
+            raise RuntimeError("late OKAY created a staged image")
+        late.close()
         fastboot(args, port, "oem", "test-download-delay", "100")
         wire_stage(port, images["system"])
 
@@ -688,11 +720,26 @@ def run_limits(args, work):
         verify_partition_zero(disk, 2048, 49152 * 512)
 
         fastboot(args, port, "oem", "test-space", "41943040")
-        low_sock = wire_stage_open(port, images["system"])
-        low = wire_flash_sock(low_sock, "system")
-        low_sock.close()
-        require_fail(low, "low-space flash")
-        verify_partition_zero(disk, 2048, 49152 * 512)
+        positive_sock = wire_stage_open(port, images["holes_base"])
+        wire_command_sock(positive_sock, "oem image-sha256 " +
+                          digest(images["holes_base"]))
+        positive = wire_flash_sock(positive_sock, "boot_b")
+        positive_sock.close()
+        if not positive.startswith("OKAY"):
+            raise RuntimeError(f"small update in large partition failed: {positive}")
+        verify_partition(disk, 101120, images["holes_base"].read_bytes())
+        fastboot(args, port, "oem", "test-space", "33554432")
+        try:
+            low_sock = wire_stage_open(port, images["holes_base"])
+        except RuntimeError:
+            low_sock = None
+        if low_sock is not None:
+            wire_command_sock(low_sock, "oem image-sha256 " +
+                              digest(images["holes_base"]))
+            low = wire_flash_sock(low_sock, "boot_b")
+            low_sock.close()
+            require_fail(low, "low-space flash")
+        verify_partition(disk, 101120, images["holes_base"].read_bytes())
         fastboot(args, port, "oem", "test-space", "default")
 
         sock = wire_stage_open(port, images["system"])
@@ -723,7 +770,8 @@ def run_limits(args, work):
             sock = wire_stage_open(port, images["system"])
             abort_text = wire_command_sock(sock, "oem test-abort")
             sock.close()
-            if "cancel" not in abort_text.lower():
+            if not abort_text.startswith("FAIL") or \
+                    "cancel" not in abort_text.lower():
                 raise RuntimeError(
                     f"bridge Abort did not cancel the pending request: {abort_text}"
                 )
@@ -759,21 +807,35 @@ def run_limits(args, work):
             idle.close()
         wire_flash_rejected(port, description="reconnect-extended staging")
 
+        expiry_initial = pattern(128 << 10, 0xA5)
+        with disk.open("r+b") as image:
+            image.seek(2048 * 512)
+            image.write(expiry_initial)
         held = wire_stage_open(port, images["system"])
         time.sleep(1.6)
         try:
             held_reply = wire_command_sock(held, "flash:system")
-        except (RuntimeError, OSError) as error:
-            held_reply = ""
+        except RuntimeError as error:
+            if "connection closed" not in str(error):
+                raise
+            held_reply = None
             if getvar(args, port, "install-state") != "idle":
                 raise RuntimeError(
                     f"expired staging left state behind: {error}") from error
             require_fail(wire_flash(port, "system"),
                          "expired staging after disconnect")
-            verify_partition(disk, 2048, images["system"].read_bytes())
+            verify_partition(disk, 2048, expiry_initial)
+        except (ConnectionResetError, BrokenPipeError):
+            held_reply = None
+            if getvar(args, port, "install-state") != "idle":
+                raise RuntimeError("expired staging left state behind")
+            require_fail(wire_flash(port, "system"),
+                         "expired staging after reset")
+            verify_partition(disk, 2048, expiry_initial)
         held.close()
-        if held_reply:
+        if held_reply is not None:
             require_fail(held_reply, "expired staging")
+            verify_partition(disk, 2048, expiry_initial)
 
         sock = wire_stage_open(port, images["system"])
         success = wire_flash_sock(sock)
@@ -788,8 +850,10 @@ def run_limits(args, work):
             f"{digest(images['holes_base'])}\n")
         wire_manifest(port, replaced, False)
         old_sock = wire_stage_open(port, images["system"])
-        wire_command_sock(old_sock, "oem image-sha256 " +
-                          digest(images["system"]))
+        old_digest = wire_command_sock(old_sock, "oem image-sha256 " +
+                                       digest(images["system"]))
+        if not old_digest.startswith("OKAY"):
+            raise RuntimeError(f"old digest command failed: {old_digest}")
         old_reply = wire_flash_sock(old_sock, "system")
         old_sock.close()
         require_fail(old_reply, "digest withdrawn by a replacement manifest")
@@ -800,16 +864,20 @@ def run_limits(args, work):
             f"{digest(images['userdata'])}\n")
         wire_manifest(port, removed, False)
         missing_sock = wire_stage_open(port, images["system"])
-        wire_command_sock(missing_sock, "oem image-sha256 " +
-                          digest(images["system"]))
+        missing_digest = wire_command_sock(missing_sock, "oem image-sha256 " +
+                                           digest(images["system"]))
+        if not missing_digest.startswith("OKAY"):
+            raise RuntimeError(f"missing digest command failed: {missing_digest}")
         missing_reply = wire_flash_sock(missing_sock, "system")
         missing_sock.close()
         require_fail(missing_reply, "removed partition")
         verify_partition(disk, 2048, images["system"].read_bytes())
         wire_manifest(port, manifest, False)
         good_sock = wire_stage_open(port, images["system"])
-        wire_command_sock(good_sock, "oem image-sha256 " +
-                          digest(images["system"]))
+        good_digest = wire_command_sock(good_sock, "oem image-sha256 " +
+                                        digest(images["system"]))
+        if not good_digest.startswith("OKAY"):
+            raise RuntimeError(f"good digest command failed: {good_digest}")
         good_reply = wire_flash_sock(good_sock, "system")
         good_sock.close()
         if not good_reply.startswith("OKAY"):
@@ -825,9 +893,13 @@ def run_limits(args, work):
         sock.settimeout(3)
         try:
             reply = wire_recv(sock)
-        except (RuntimeError, OSError):
-            reply = ""
-        if reply and not reply.startswith("FAILdownload timeout"):
+        except RuntimeError as error:
+            if "connection closed" not in str(error):
+                raise
+            reply = None
+        except (ConnectionResetError, BrokenPipeError):
+            reply = None
+        if reply is not None and not reply.startswith("FAILdownload timeout"):
             raise RuntimeError(f"download budget reply was {reply!r}")
         if "0.4" not in fastboot(args, port, "getvar", "version", timeout=3):
             raise RuntimeError("listener was lost after a stalled download")
@@ -1040,8 +1112,30 @@ def run_usb_wire_daemon(args, work):
         wire_manifest(proxy.port, manifest, False)
         fastboot(args, port, "flash", "system", images["sparse"])
         verify_partition(disk, 2048, images["system"].read_bytes())
-        fastboot(args, port, "flash", "system", images["system_zstd"])
+        reply = wire_flash_image(proxy.port, "userdata", images["zstd"],
+                                 digest(images["userdata"]))
+        if not reply.startswith("OKAY"):
+            raise RuntimeError(f"daemon zstd userdata flash failed: {reply}")
+        verify_partition(disk, 51200, images["userdata"].read_bytes())
+        reject = wire_stage_open(proxy.port, images["system"])
+        wire_command_sock(reject, "oem image-sha256 " +
+                          digest(images["holes_base"]))
+        require_fail(wire_flash_sock(reject, "system"),
+                     "USB daemon rejected digest")
+        reject.close()
         verify_partition(disk, 2048, images["system"].read_bytes())
+        aborted = wire_stage_open(proxy.port, images["userdata"])
+        abort_reply = wire_command_sock(aborted, "oem test-abort")
+        if not (abort_reply.startswith("OKAY") or
+                (abort_reply.startswith("FAIL") and
+                 "cancel" in abort_reply.lower())):
+            raise RuntimeError(
+                f"USB daemon abort reply was {abort_reply!r}")
+        require_fail(wire_flash_sock(aborted, "userdata"),
+                     "USB daemon aborted staging")
+        aborted.close()
+        verify_partition(disk, 51200, images["userdata"].read_bytes())
+        wire_manifest(proxy.port, manifest, False)
         fastboot(args, port, "erase", "small")
         verify_partition_zero(disk, 100352, 128 * 512)
         fastboot_done(args, port)

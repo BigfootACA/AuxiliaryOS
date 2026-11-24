@@ -2237,6 +2237,7 @@ static volatile bool wire_stop_requested;
 static bool wire_daemon_mode;
 static file *wire_listener, *wire_stream;
 static task *wire_task;
+static spinlock wire_lock = spinlock_initiator;
 
 static const fastboot_backend wire_backend_ops = {
 	.getvar = wire_backend_getvar,
@@ -2571,7 +2572,9 @@ static int fastboot_usb_wire_selftest(void)
 		r = socket_listen(sock, 1);
 	if (r)
 		goto stop;
+	spinlock_lock(&wire_lock);
 	wire_listener = listener;
+	spinlock_unlock(&wire_lock);
 	log_info("fastboot USB relay listening");
 	while (!wire_stop_requested && !wire_backend.done) {
 		file *stream = NULL;
@@ -2579,10 +2582,14 @@ static int fastboot_usb_wire_selftest(void)
 		if (r)
 			break;
 		log_info("fastboot USB relay accepted");
+		spinlock_lock(&wire_lock);
 		wire_stream = stream;
+		spinlock_unlock(&wire_lock);
 		usb_function *f = model_function(m, "fastboot");
 		r = f ? fastboot_wire_run(m, stream, f) : ENODEV;
+		spinlock_lock(&wire_lock);
 		wire_stream = NULL;
+		spinlock_unlock(&wire_lock);
 		file_unref(stream);
 		if (r)
 			break;
@@ -2593,8 +2600,11 @@ stop:
 	(void)dwc3_stop_event_worker(&m->controller);
 	(void)usb_composite_set_functions(previous);
 	fastboot_bridge_test_set_backend(NULL);
+	spinlock_lock(&wire_lock);
 	wire_listener = NULL;
-	if (wire_stop_requested)
+	spinlock_unlock(&wire_lock);
+	if (wire_stop_requested &&
+	    (r == ECANCELED || r == EPIPE || r == ECONNRESET))
 		r = 0;
 	check(wire_daemon_mode ? r == 0 :
 	      wire_backend.done && wire_backend.flashed && wire_backend.erased,
@@ -2644,22 +2654,36 @@ static int fastboot_wire_stop(ipcbus_kcall *call, void *private)
 	uid_t uid;
 	gid_t gid;
 	int code = 0;
+	int join;
+	file *listener = NULL, *stream = NULL;
 	(void)private;
 	ipcbus_kcall_creds(call, &uid, &gid);
 	(void)gid;
 	if (uid)
 		return -EACCES;
 	wire_stop_requested = true;
+	spinlock_lock(&wire_lock);
 	if (wire_listener)
-		(void)socket_shutdown(socket_from_file(wire_listener), SHUT_RDWR);
+		listener = file_ref(wire_listener);
 	if (wire_stream)
-		(void)socket_shutdown(socket_from_file(wire_stream), SHUT_RDWR);
+		stream = file_ref(wire_stream);
+	spinlock_unlock(&wire_lock);
+	if (listener) {
+		(void)socket_shutdown(socket_from_file(listener), SHUT_RDWR);
+		file_unref(listener);
+	}
+	if (stream) {
+		(void)socket_shutdown(socket_from_file(stream), SHUT_RDWR);
+		file_unref(stream);
+	}
 	if (wire_task) {
-		(void)task_join(wire_task, &code);
+		join = task_join(wire_task, &code);
 		task_free(wire_task);
 		wire_task = NULL;
+		if (join)
+			return -join;
 	}
-	return code;
+	return code ? -code : 0;
 }
 
 static void fastboot_wire_user_init(void)

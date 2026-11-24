@@ -17,7 +17,7 @@
 typedef struct fastboot_loopback {
 	spinlock lock;
 	ipcbus_kchannel *replies;
-	ipcbus_kmethod *start, *inject, *abort, *discard;
+	ipcbus_kmethod *start, *inject, *abort, *discard, *stop;
 	fastboot_session session;
 	bool initialized;
 } fastboot_loopback;
@@ -123,8 +123,7 @@ static int loopback_abort(ipcbus_kcall *call, void *private)
 		return -ENOTCONN;
 	}
 	spinlock_unlock(&loopback.lock);
-	fastboot_session_abort(&loopback.session);
-	return 0;
+	return -fastboot_session_abort(&loopback.session);
 }
 
 static int loopback_discard(ipcbus_kcall *call, void *private)
@@ -142,8 +141,31 @@ static int loopback_discard(ipcbus_kcall *call, void *private)
 		return -ENOTCONN;
 	}
 	spinlock_unlock(&loopback.lock);
-	fastboot_session_discard(&loopback.session);
-	return 0;
+	return -fastboot_session_discard(&loopback.session);
+}
+
+static int loopback_stop(ipcbus_kcall *call, void *private)
+{
+	int error;
+	uid_t uid;
+	gid_t gid;
+	(void)private;
+	ipcbus_kcall_creds(call, &uid, &gid);
+	(void)gid;
+	if (uid)
+		return -EACCES;
+	spinlock_lock(&loopback.lock);
+	if (!loopback.initialized) {
+		spinlock_unlock(&loopback.lock);
+		return -ENOTCONN;
+	}
+	spinlock_unlock(&loopback.lock);
+	error = fastboot_session_discard(&loopback.session);
+	spinlock_lock(&loopback.lock);
+	fastboot_bridge_unbind_session(&loopback.session);
+	loopback.initialized = false;
+	spinlock_unlock(&loopback.lock);
+	return error ? -error : 0;
 }
 
 static void fastboot_loopback_init(void)
@@ -171,6 +193,10 @@ static void fastboot_loopback_init(void)
 	error = ipcbus_kmethod_create_mode(FASTBOOT_LOOPBACK_PATH, "Discard", 0,
 					   0600, loopback_discard, &loopback,
 					   &loopback.discard);
+	if (error) goto fail;
+	error = ipcbus_kmethod_create_mode(FASTBOOT_LOOPBACK_PATH, "Stop", 0,
+					   0600, loopback_stop, &loopback,
+					   &loopback.stop);
 	if (error) goto fail;
 	return;
 fail:

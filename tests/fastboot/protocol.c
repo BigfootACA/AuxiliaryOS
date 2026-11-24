@@ -57,6 +57,7 @@ static int oem(void *p, const char *command, char *value, size_t length,
 int main(void)
 {
 	struct test_backend b = {0};
+	unsigned aborts;
 	const fastboot_backend backend = {
 		.download_begin = begin, .download_data = data, .download_end = end,
 		.download_abort = abort_download, .last_error = last_error,
@@ -122,13 +123,17 @@ int main(void)
 	assert(!fastboot_data(&s, "x", 1));
 	assert(!fastboot_command(&s, "flash:system", 12) && b.flashes == 3);
 	assert(!fastboot_command(&s, "download:00000004", 17));
+	aborts = b.aborts;
 	assert(!fastboot_data(&s, "12345", 5) &&
-	       !strcmp(b.response, "FAILdownload overrun") && b.aborts == 1 &&
+	       !strcmp(b.response, "FAILdownload overrun") &&
+	       b.aborts == aborts + 1 &&
 	       !s.downloading);
 	assert(!fastboot_command(&s, "download:00000004", 17));
 	b.data_error = EIO;
+	aborts = b.aborts;
 	assert(!fastboot_data(&s, "1234", 4) &&
-	       !strcmp(b.response, "FAILwrite failed") && b.aborts == 2 &&
+	       !strcmp(b.response, "FAILwrite failed") &&
+	       b.aborts == aborts + 1 &&
 	       !s.downloading);
 	b.data_error = 0;
 	assert(!fastboot_command(&s, "download:00000001", 17));

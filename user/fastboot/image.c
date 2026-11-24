@@ -95,9 +95,11 @@ int compressed_image(int fd, struct image_output *out, const void *prefix,
 		return error;
 	options.output_limit = output_limit ? output_limit : out->capacity;
 	options.memory_limit = codec_limit ? (size_t)codec_limit : 1U;
-	options.window_limit = codec_limit > (4U << 20) ?
+	options.window_limit = codec_limit > (8U << 20) ?
 		(size_t)codec_limit - (4U << 20) :
-		(codec_limit ? (size_t)codec_limit : 1U);
+		(codec_limit ? (size_t)codec_limit / 2U : 1U);
+	if (options.window_limit < 1024U)
+		options.window_limit = 1024U;
 	if ((error = compressor_stream_open(codec, COMPRESSOR_OP_DECOMPRESS,
 					    &options, &stream))) {
 		return error;

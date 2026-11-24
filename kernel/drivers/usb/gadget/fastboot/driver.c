@@ -259,9 +259,10 @@ static const fastboot_backend fastboot_dispatch_backend = {
 static int fastboot_queue_out(fastboot_state *state)
 {
 	size_t length = sizeof(state->out_buffer);
-	if (!state->configured || state->out_pending || state->in_pending ||
-	    state->reply_count)
+	if (!state->configured)
 		return ESHUTDOWN;
+	if (state->out_pending || state->in_pending || state->reply_count)
+		return EBUSY;
 	if (state->session.downloading && state->session.expected >
 	    state->session.received) {
 		uint64_t left = state->session.expected - state->session.received;
@@ -276,11 +277,22 @@ static int fastboot_queue_out(fastboot_state *state)
 	return error;
 }
 
+static bool fastboot_queue_error(int error)
+{
+	return error && error != EBUSY && error != ESHUTDOWN;
+}
+
 static void fastboot_transport_fail(fastboot_state *state)
 {
 	uintn_t flags;
 	int error;
 	fastboot_session_discard(&state->session);
+	if (state->in_request && state->in_request->queued)
+		(void)usb_ep_dequeue(state->function->endpoints[1],
+				     state->in_request);
+	if (state->out_request && state->out_request->queued)
+		(void)usb_ep_dequeue(state->function->endpoints[0],
+				     state->out_request);
 	flags = spinlock_lock_irqsave(&state->reply_lock);
 	state->in_pending = false;
 	state->out_pending = false;
@@ -289,7 +301,7 @@ static void fastboot_transport_fail(fastboot_state *state)
 	if (!state->configured)
 		return;
 	error = fastboot_queue_out(state);
-	if (error) {
+	if (error && error != EBUSY) {
 		state->configured = false;
 		if (error != ESHUTDOWN && error != ECONNRESET)
 			log_error("fastboot transport rearm failed: %s",
@@ -323,7 +335,7 @@ static void fastboot_in_complete(usb_ep *ep, usb_request *request)
 	else if (abort)
 		fastboot_session_discard(&state->session);
 	if (!queue_error && state->configured && !state->reply_count &&
-	    fastboot_queue_out(state))
+	    fastboot_queue_error(fastboot_queue_out(state)))
 		fastboot_transport_fail(state);
 }
 
@@ -340,7 +352,8 @@ static void fastboot_process_work(work_struct *work)
 		fastboot_command(&state->session, state->out_buffer, length);
 	if (error && !state->in_pending)
 		(void)fastboot_reply(state, "FAILtransport", 13);
-	if (!state->in_pending && fastboot_queue_out(state))
+	if (!state->in_pending &&
+	    fastboot_queue_error(fastboot_queue_out(state)))
 		fastboot_transport_fail(state);
 }
 
@@ -356,15 +369,16 @@ static void fastboot_out_complete(usb_ep *ep, usb_request *request)
 		if (request->status != ESHUTDOWN && request->status != ECONNRESET)
 			(void)fastboot_reply(state, "FAILtransport", 13);
 		if (state->configured && request->status != ESHUTDOWN &&
-		    fastboot_queue_out(state))
+		    fastboot_queue_error(fastboot_queue_out(state)))
 			fastboot_transport_fail(state);
 		return;
 	}
 	if (request->actual) {
 		state->out_length = request->actual;
-		if (!schedule_work(&state->work) && fastboot_queue_out(state))
+		if (!schedule_work(&state->work) &&
+		    fastboot_queue_error(fastboot_queue_out(state)))
 			fastboot_transport_fail(state);
-	} else if (fastboot_queue_out(state))
+	} else if (fastboot_queue_error(fastboot_queue_out(state)))
 		fastboot_transport_fail(state);
 }
 

@@ -84,6 +84,14 @@ static bool valid_name(const char *name)
 	return true;
 }
 
+static bool oem_split(char *text, char **word, char **argument)
+{
+	char *save = NULL;
+	*word = strtok_r(text, " \t", &save);
+	*argument = strtok_r(NULL, " \t", &save);
+	return *word && !strtok_r(NULL, " \t", &save);
+}
+
 static install_partition *find_partition(install_state *state, const char *name)
 {
 	for (size_t i = 0; i < state->partition_count; i++)
@@ -655,7 +663,7 @@ static int flash(void *private, const char *name, uint64_t token)
 	uint8_t expected[32];
 	char temporary[] = "/tmp/fastboot-decode-XXXXXX";
 	uint64_t written = 0;
-	uint64_t available, space, limit, codec_budget, backup_limit;
+	uint64_t available, space, limit, codec_budget, backup;
 	bool detailed = false;
 	int error = 0;
 	if (!state->downloaded || state->image_fd < 0 || !token ||
@@ -682,11 +690,7 @@ static int flash(void *private, const char *name, uint64_t token)
 		error = ENOSPC;
 		goto close_target;
 	}
-	codec_budget = available - INSTALL_TMP_RESERVE;
-	if (codec_budget > target.capacity)
-		codec_budget -= target.capacity;
-	else
-		codec_budget = 0;
+	codec_budget = (available - INSTALL_TMP_RESERVE) / 2;
 	if (codec_budget > (128U * 1024U * 1024U))
 		codec_budget = 128U * 1024U * 1024U;
 	limit = available - INSTALL_TMP_RESERVE - codec_budget;
@@ -694,19 +698,6 @@ static int flash(void *private, const char *name, uint64_t token)
 		space = available + state->download_size;
 	else
 		space = UINT64_MAX;
-	backup_limit = target.capacity;
-	if (backup_limit > UINT64_MAX - (target.block - 1U))
-		backup_limit = UINT64_MAX;
-	else
-		backup_limit = (backup_limit + target.block - 1U) /
-			target.block * target.block;
-	if (space <= INSTALL_TMP_RESERVE + backup_limit)
-		limit = 0;
-	else {
-		uint64_t later = space - INSTALL_TMP_RESERVE - backup_limit;
-		if (later < limit)
-			limit = later;
-	}
 	if (limit > target.capacity)
 		limit = target.capacity;
 	if (!limit) {
@@ -743,6 +734,17 @@ static int flash(void *private, const char *name, uint64_t token)
 					       &measurement, &expectation);
 	if (error)
 		goto close_temp;
+	backup = written;
+	if (backup > UINT64_MAX - (target.block - 1U))
+		backup = UINT64_MAX;
+	else
+		backup = (backup + target.block - 1U) / target.block *
+			target.block;
+	if (space <= written || space - written <= backup ||
+	    space - written - backup < INSTALL_TMP_RESERVE) {
+		error = ENOSPC;
+		goto close_temp;
+	}
 	if (fsync(decoder.temp_fd) < 0) {
 		error = errno;
 		goto close_temp;
@@ -963,18 +965,14 @@ out:
 static int oem(void *private, const char *command, char *value, size_t length)
 {
 	install_state *state = private;
-	char text[160], *save = NULL, *word, *argument;
+	char text[160], *word, *argument;
 	if (!value || !length)
 		return EINVAL;
 	value[0] = 0;
 	if (strlen(command) >= sizeof(text))
 		return E2BIG;
 	strcpy(text, command);
-	word = strtok_r(text, " \t", &save);
-	argument = strtok_r(NULL, " \t", &save);
-	if (strtok_r(NULL, " \t", &save))
-		return EINVAL;
-	if (!word)
+	if (!oem_split(text, &word, &argument))
 		return EINVAL;
 	if (!strcmp(word, "sha256")) {
 		if (!parse_digest(argument, state->expected_download))
@@ -1255,17 +1253,24 @@ int install_handle_event(install_state *state, const fastboot_bridge_event *even
 	} else if (!strcmp(event->kind, "reboot")) {
 		error = reboot(state, event->text ?: "");
 	} else if (!strcmp(event->kind, "oem")) {
-		const char *text = event->text ?: "";
-		bool manifest = !strcmp(text, "install-manifest");
-		bool image_sha = !strncmp(text, "image-sha256 ", 13) ||
-			!strcmp(text, "image-sha256");
-		if ((manifest || image_sha) && !staged_event_valid(state, event)) {
-			error = ESTALE;
-		} else {
-			error = oem(state, event->text ?: "", state->event_value,
-				    sizeof(state->event_value));
-			if (error && (manifest || image_sha))
-				install_abort_download(state, error);
+		char text[160], *word, *argument;
+		bool manifest, image_sha;
+		if (snprintf(text, sizeof(text), "%s", event->text ?: "") >=
+		    (int)sizeof(text) || !oem_split(text, &word, &argument))
+			error = EINVAL;
+		else {
+			manifest = !strcmp(word, "install-manifest") && !argument;
+			image_sha = !strcmp(word, "image-sha256") && argument;
+			if ((manifest || image_sha) &&
+			    !staged_event_valid(state, event)) {
+				error = ESTALE;
+			} else {
+				error = oem(state, event->text ?: "",
+					    state->event_value,
+					    sizeof(state->event_value));
+				if (error && (manifest || image_sha))
+					install_abort_download(state, error);
+			}
 		}
 		if (!error) *value = state->event_value;
 	} else {

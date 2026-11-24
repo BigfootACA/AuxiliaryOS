@@ -124,6 +124,22 @@ static int tcp_wait_limited(uint64_t deadline, int limit)
 	return left < limit ? left : limit;
 }
 
+static uint64_t tcp_earliest(uint64_t first, uint64_t second)
+{
+	if (!first)
+		return second;
+	if (!second)
+		return first;
+	return first < second ? first : second;
+}
+
+static uint64_t tcp_deadline_within(uint64_t deadline, uint64_t limit)
+{
+	uint64_t now = monotonic_ms();
+	uint64_t bounded = now > UINT64_MAX - limit ? UINT64_MAX : now + limit;
+	return tcp_earliest(deadline, bounded);
+}
+
 static int read_all_until(int fd, void *data, size_t length, uint64_t deadline)
 {
 	uint8_t *cursor = data;
@@ -293,6 +309,19 @@ static int loopback_discard_bus(int bus)
 	return error;
 }
 
+static int loopback_stop_bus(int bus)
+{
+	ipcbus_result result = {0};
+	int error;
+	error = ipcbus_call_method(bus, FASTBOOT_LOOPBACK_PATH, "Stop",
+				   NULL, &result);
+	if (error < 0)
+		return errno;
+	error = result.status < 0 ? -result.status : 0;
+	ipcbus_result_release(bus, &result);
+	return error;
+}
+
 static bool terminal_reply(const char *reply)
 {
 	return !strncmp(reply, "OKAY", 4) || !strncmp(reply, "FAIL", 4) ||
@@ -300,9 +329,12 @@ static bool terminal_reply(const char *reply)
 }
 
 static int loopback_reply(fastboot_loopback_client *client, int fd,
-			  char *reply, size_t capacity, unsigned timeout_ms)
+			  char *reply, size_t capacity, uint64_t deadline)
 {
-	for (unsigned waited = 0; ; waited += 10) {
+	for (;;) {
+		uint64_t now = monotonic_ms();
+		if (now >= deadline)
+			return ETIMEDOUT;
 		if (client->count) {
 			char *message = client->replies[client->head];
 			client->head = (client->head + 1) % FASTBOOT_LOOPBACK_QUEUE;
@@ -319,9 +351,10 @@ static int loopback_reply(fastboot_loopback_client *client, int fd,
 		}
 		if (client->error)
 			return client->error;
-		if (waited >= timeout_ms)
+		unsigned wait = (unsigned)tcp_wait_limited(deadline, 10);
+		if (!wait)
 			return ETIMEDOUT;
-		if (ipcbus_poll(client->bus, 10) < 0 && errno != EINTR)
+		if (ipcbus_poll(client->bus, (int)wait) < 0 && errno != EINTR)
 			return errno;
 	}
 }
@@ -418,10 +451,16 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 				left -= part;
 			}
 			if (error) break;
+			if (monotonic_ms() >= frame_deadline ||
+			    monotonic_ms() >= download_deadline) {
+				(void)loopback_abort(client);
+				error = ETIMEDOUT;
+				break;
+			}
 			received += length;
 			reply[0] = 0;
 			error = loopback_reply(client, fd, reply, sizeof(reply),
-					       tcp_wait_limited(download_deadline, 10));
+					       tcp_deadline_within(download_deadline, 10));
 			if (error && error != ETIMEDOUT) {
 				(void)loopback_abort(client);
 				break;
@@ -433,6 +472,12 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 				}
 				if (!strncmp(reply, "OKAY", 4) &&
 				    received == expected) {
+					if (monotonic_ms() >= tcp_earliest(
+						session_deadline, download_deadline)) {
+						(void)loopback_abort(client);
+						error = ETIMEDOUT;
+						break;
+					}
 					downloading = false;
 					staged = true;
 					staged_deadline = monotonic_ms() +
@@ -444,8 +489,8 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 				continue;
 			reply[0] = 0;
 			error = loopback_reply(client, fd, reply, sizeof(reply),
-					       tcp_wait_until(session_deadline,
-							      download_deadline));
+					       tcp_earliest(session_deadline,
+							    download_deadline));
 			if (error) {
 				(void)loopback_abort(client);
 				break;
@@ -517,9 +562,15 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 		error = loopback_inject(client, buffer, (size_t)length);
 		if (error)
 			break;
+		if (monotonic_ms() >= frame_deadline) {
+			if (staged)
+				(void)loopback_discard_bus(client->bus);
+			error = ETIMEDOUT;
+			break;
+		}
 		reply[0] = 0;
 		error = loopback_reply(client, fd, reply, sizeof(reply),
-				       tcp_wait_limited(session_deadline,
+				       tcp_deadline_within(session_deadline,
 							!strncmp(command, "oem", 3) ?
 							600000 : 120000));
 		if (error) {
@@ -548,8 +599,13 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 			download_deadline = monotonic_ms() + limits->download_ms;
 		}
 	}
-	if (owns_transfer || downloading || staged)
-		(void)loopback_discard_bus(client->bus);
+	if (owns_transfer || downloading || staged) {
+		int cleanup_error = loopback_discard_bus(client->bus);
+		if (cleanup_error) {
+			fprintf(stderr, "FASTBOOT_TCP_CLEANUP=%d\n", cleanup_error);
+			client->error = cleanup_error;
+		}
+	}
 	client->head = client->count = 0;
 	free(buffer);
 	return connection_closed(error) ? 0 : error;
@@ -612,12 +668,20 @@ int install_tcp_loopback_server(int bus, int port, unsigned sessions,
 			ipcbus_close(client->subscription);
 		}
 		free(client);
+		if (client->error) {
+			error = client->error;
+			break;
+		}
 		if (stop_path && !access(stop_path, F_OK)) break;
 		if (error) continue;
 	}
 close_listener:
 	close(listener);
 out:
-	(void)loopback_discard_bus(bus);
+	{
+		int stop_error = loopback_stop_bus(bus);
+		if (!error && stop_error)
+			error = stop_error;
+	}
 	return error;
 }

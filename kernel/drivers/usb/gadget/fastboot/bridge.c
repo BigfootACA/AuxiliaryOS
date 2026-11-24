@@ -30,7 +30,7 @@ typedef struct fastboot_bridge {
 	spinlock lock;
 	wait_queue wait;
 	ipcbus_kchannel *events;
-	ipcbus_kmethod *claim, *release, *reply, *authorize, *progress, *abort;
+	ipcbus_kmethod *claim, *recover, *release, *reply, *authorize, *progress, *abort;
 	ipcbus_kwatch *watch;
 	uint64_t owner_bus, owner_generation, next_id, pending_id;
 	uint64_t stage_token, stage_generation;
@@ -298,6 +298,27 @@ static int bridge_release(ipcbus_kcall *call, void *private)
 	ipcbus_kwatch_cancel(watch);
 	wait_queue_wake_all(&b->wait);
 	return 0;
+}
+
+static int bridge_recover(ipcbus_kcall *call, void *private)
+{
+	fastboot_bridge *b = private;
+	uint64_t bus = ipcbus_kcall_bus(call);
+	uint64_t generation;
+	uid_t uid;
+	gid_t gid;
+	ipcbus_kcall_creds(call, &uid, &gid);
+	(void)gid;
+	if (uid)
+		return -EACCES;
+	spinlock_lock(&b->lock);
+	if (!bus || b->owner_bus != bus) {
+		spinlock_unlock(&b->lock);
+		return -ENOTCONN;
+	}
+	generation = b->owner_generation;
+	spinlock_unlock(&b->lock);
+	return bridge_answer(call, 0, FASTBOOT_BRIDGE_PATH, generation);
 }
 
 static int bridge_reply(ipcbus_kcall *call, void *private)
@@ -703,9 +724,28 @@ static int bridge_download_begin(void *private, uint64_t size, uint64_t token)
 {
 	fastboot_bridge *b = private;
 	uint64_t generation = 0;
-	int error = bridge_request(b, token, 0, "download-begin", NULL, &size,
-				   sizeof(size), size, NULL, 0, &generation);
-	if (!error) {
+	int error;
+	spinlock_lock(&b->lock);
+	if (!b->owner_bus) {
+		spinlock_unlock(&b->lock);
+		return ENOTCONN;
+	}
+	generation = b->owner_generation;
+	b->stage_token = token;
+	b->stage_generation = generation;
+	spinlock_unlock(&b->lock);
+	error = bridge_request(b, token, generation, "download-begin", NULL,
+			       &size, sizeof(size), size, NULL, 0, NULL);
+	if (error == ENOTCONN || error == ECONNRESET || error == EBUSY) {
+		spinlock_lock(&b->lock);
+		if (b->stage_token == token) {
+			b->stage_token = 0;
+			b->stage_generation = 0;
+		}
+		spinlock_unlock(&b->lock);
+	} else if (!error) {
+		/* Keep the identity captured before delivery; a lost reply can
+		 * still be revoked by the following abort. */
 		spinlock_lock(&b->lock);
 		b->stage_token = token;
 		b->stage_generation = generation;
@@ -810,7 +850,8 @@ static int bridge_oem(void *private, const char *command, char *value,
 		return error;
 	error = bridge_request(b, token, generation, "oem", command, NULL, 0,
 			       0, value, capacity, NULL);
-	if (!error && token && !strcmp(command, "install-manifest"))
+	if (!error && token && !strncmp(command, "install-manifest", 16) &&
+	    (command[16] == 0 || command[16] == ' ' || command[16] == '\t'))
 		bridge_clear_stage(b, token);
 	return error;
 }
@@ -904,6 +945,10 @@ static void fastboot_bridge_init(void)
 	if (error) goto fail;
 	error = ipcbus_kmethod_create_mode(FASTBOOT_BRIDGE_PATH, "Release", 0, 0600,
 						   bridge_release, &bridge, &bridge.release);
+	if (error) goto fail;
+	error = ipcbus_kmethod_create_mode(FASTBOOT_BRIDGE_PATH, "Recover", 0,
+					   0600, bridge_recover, &bridge,
+					   &bridge.recover);
 	if (error) goto fail;
 	error = ipcbus_kmethod_create_mode(FASTBOOT_BRIDGE_PATH, "Reply", 0, 0600,
 						   bridge_reply, &bridge, &bridge.reply);

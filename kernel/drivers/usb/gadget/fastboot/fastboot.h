@@ -43,8 +43,8 @@ typedef struct fastboot_session {
 void fastboot_session_init(fastboot_session *, const fastboot_backend *,
 			    bool, fastboot_reply_fn, void *);
 void fastboot_session_authorize(fastboot_session *, const char *const *, size_t);
-void fastboot_session_abort(fastboot_session *);
-void fastboot_session_discard(fastboot_session *);
+int fastboot_session_abort(fastboot_session *);
+int fastboot_session_discard(fastboot_session *);
 void fastboot_session_clear(fastboot_session *);
 bool fastboot_session_partition_allowed(fastboot_session *, const char *);
 int fastboot_command(fastboot_session *, const void *, size_t);

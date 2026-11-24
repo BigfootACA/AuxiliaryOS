@@ -51,6 +51,14 @@ static int parse_size(const char *text, uint64_t *value)
 	return 0;
 }
 
+static bool command_word(const char *text, const char *word)
+{
+	size_t length = strlen(word);
+	return !strncmp(text, word, length) &&
+		(text[length] == 0 || text[length] == ' ' ||
+		 text[length] == '\t');
+}
+
 void fastboot_session_init(fastboot_session *s, const fastboot_backend *backend,
 			    bool install_mode, fastboot_reply_fn reply_fn,
 			    void *private)
@@ -70,13 +78,14 @@ void fastboot_session_authorize(fastboot_session *s,
 	s->allowlist_set = true;
 }
 
-void fastboot_session_abort(fastboot_session *s)
+int fastboot_session_abort(fastboot_session *s)
 {
 	uint64_t token;
 	bool active;
 	if (!s)
-		return;
-	active = s->downloading || s->ready || s->cleanup_token;
+		return EINVAL;
+	active = s->downloading || s->ready || s->cleanup_token ||
+		s->staged_token;
 	token = s->staged_token ? s->staged_token : s->cleanup_token;
 	s->downloading = false;
 	s->ready = false;
@@ -87,16 +96,19 @@ void fastboot_session_abort(fastboot_session *s)
 	if (active && s->backend && s->backend->download_abort) {
 		int error = s->backend->download_abort(s->backend->private, token);
 		s->cleanup_token = error ? token : 0;
+		return error;
 	}
+	return 0;
 }
 
-void fastboot_session_discard(fastboot_session *s)
+int fastboot_session_discard(fastboot_session *s)
 {
 	uint64_t token;
 	bool active;
 	if (!s)
-		return;
-	active = s->downloading || s->ready || s->cleanup_token;
+		return EINVAL;
+	active = s->downloading || s->ready || s->cleanup_token ||
+		s->staged_token;
 	token = s->staged_token ? s->staged_token : s->cleanup_token;
 	s->downloading = false;
 	s->ready = false;
@@ -107,7 +119,9 @@ void fastboot_session_discard(fastboot_session *s)
 	if (active && s->backend && s->backend->download_abort) {
 		int error = s->backend->download_abort(s->backend->private, token);
 		s->cleanup_token = error ? token : 0;
+		return error;
 	}
+	return 0;
 }
 
 void fastboot_session_clear(fastboot_session *s)
@@ -214,6 +228,11 @@ int fastboot_command(fastboot_session *s, const void *command, size_t length)
 		return reply(s, "FAIL", "devices is a host command");
 	}
 	if (!strncmp(text, "download:", 9)) {
+		if (s->downloading || s->ready) {
+			int cleanup = fastboot_session_abort(s);
+			if (cleanup)
+				return reply(s, "FAIL", detail(s, cleanup));
+		}
 		if (!s->install_mode)
 			return reply(s, "FAIL", "installation mode required");
 		if (parse_size(text + 9, &size) || !size ||
@@ -246,12 +265,21 @@ int fastboot_command(fastboot_session *s, const void *command, size_t length)
 		    !fastboot_session_partition_allowed(s, arg))
 			return reply(s, "FAIL", "partition not authorized");
 		strcpy(s->partition, arg);
+		{
+			uint64_t token = s->staged_token;
 		error = s->backend->flash ? s->backend->flash(s->backend->private,
 							     arg, s->staged_token,
 							     s->expected) :
 			ENOTSUP;
 		s->ready = false;
 		s->staged_token = 0;
+		if (error && s->backend->download_abort) {
+			int abort_error = s->backend->download_abort(
+				s->backend->private, token);
+			if (abort_error)
+				s->cleanup_token = token;
+		}
+		}
 		return error ? reply(s, "FAIL", detail(s, error)) :
 			reply(s, "OKAY", "");
 	}
@@ -271,19 +299,18 @@ int fastboot_command(fastboot_session *s, const void *command, size_t length)
 		value[0] = 0;
 		if (!s->backend->oem)
 			return reply(s, "FAIL", "oem unsupported");
-		if (!strcmp(text + 4, "install-manifest")) {
+		if (command_word(text + 4, "install-manifest")) {
 			s->ready = false;
 			s->partition[0] = 0;
 		}
 		error = s->backend->oem(s->backend->private, text + 4, value,
 					sizeof(value), s->staged_token);
-		if (!strcmp(text + 4, "install-manifest")) {
+		if (command_word(text + 4, "install-manifest")) {
 			if (error)
 				fastboot_session_abort(s);
 			else
 				s->staged_token = 0;
-		} else if (!strncmp(text + 4, "image-sha256", 12) &&
-			   (text[16] == 0 || text[16] == ' ') && error) {
+		} else if (command_word(text + 4, "image-sha256") && error) {
 			fastboot_session_abort(s);
 		}
 		if (!error && !strcmp(text + 4, "status")) {
