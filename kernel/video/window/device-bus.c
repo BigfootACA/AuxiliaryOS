@@ -393,6 +393,11 @@ static bool window_peer_component(ipcbus_kcall*call,window_device*windowdev,
 		);
 }
 
+static bool window_peer_unit(ipcbus_kcall *call, const char *unit)
+{
+	return ipcbus_kcall_peer_in_unit(call, unit);
+}
+
 static bool window_peer_app(ipcbus_kcall*call,window_device*windowdev){
 	char display[16];
 	int length=snprintf(display,sizeof(display),"%u",windowdev->index);
@@ -420,6 +425,7 @@ static bool window_peer_allowed(ipcbus_kcall*call,window_device*windowdev,
 	if(method->flags&WINDOW_METHOD_OWNER)return false;
 	return window_peer_component(call, windowdev, "wm") ||
 	       window_peer_component(call, windowdev, "shell") ||
+	       window_peer_unit(call, "portald") ||
 	       window_peer_component(call, windowdev, "bootmenu") ||
 	       window_peer_component(call, windowdev, "notification") ||
 	       window_peer_component(call, windowdev, "assistive") ||

@@ -807,6 +807,11 @@ bool ipcbus_kcall_is_kernel(const ipcbus_kcall *call)
 	return call && call->kernel_origin;
 }
 
+bool ipcbus_kcall_peer_in_unit(const ipcbus_kcall *call, const char *unit)
+{
+	return call && cgroup_matches_unit(call->who.cgroup, unit);
+}
+
 bool ipcbus_kcall_peer_display_component(const ipcbus_kcall*call,
 	const char*unit,const char*display,const char*component){
 	return call&&cgroup_matches_display_component(

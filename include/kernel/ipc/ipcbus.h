@@ -276,6 +276,7 @@ extern bool ipcbus_kcall_full_admin(const ipcbus_kcall*call,unsigned cap);
 /* Restrict a kernel method to the manager-declared service, regardless of uid. */
 extern int ipcbus_kmethod_create_service(const char*path,const char*name,const char*unit,ipcbus_kmethod_fn fn,void*priv,ipcbus_kmethod**out);
 extern bool ipcbus_kcall_is_kernel(const ipcbus_kcall *call);
+extern bool ipcbus_kcall_peer_in_unit(const ipcbus_kcall *call, const char *unit);
 extern bool ipcbus_kcall_peer_display_component(
 	const ipcbus_kcall*call,const char*unit,const char*display,const char*component
 );
