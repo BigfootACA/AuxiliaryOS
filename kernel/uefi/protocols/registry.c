@@ -358,7 +358,7 @@ efi_status efi_protocol_remove_handle(efi_domain*domain,uintn_t handle){
 	mutex_lock_uninterruptible(&domain->protocol_lock);
 	if(handle)for(l=list_first(domain->protocols);l;l=list_next(l)){
 		container_val(entry,l,efi_protocol_entry,node);
-		if(entry->handle!=handle||!entry->owned_handle)continue;
+		if(entry->handle!=handle)continue;
 		if(efi_protocol_backing_alias_except_handle_locked(domain,entry->handle,1,handle)){
 			status=EFI_ACCESS_DENIED;
 			goto done;

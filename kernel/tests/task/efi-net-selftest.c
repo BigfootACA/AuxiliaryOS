@@ -366,6 +366,7 @@ static bool test_parent_backing_alias(void){
 	alias_installed=false;
 	(void)efi_protocol_remove_handle(domain,child_handle);
 	efi_status freed=efi_protocol_remove_handle(domain,parent);
+	if(freed==EFI_SUCCESS)freed=efi_protocol_free_owned_guarded(domain,backing,1);
 	result=blocked==EFI_ACCESS_DENIED&&retained==EFI_SUCCESS&&alias_valid&&
 		freed==EFI_SUCCESS&&efi_domain_protect_owned(
 			domain,backing,1,efi_bs_data,VM_READ|VM_WRITE
@@ -376,7 +377,10 @@ done:
 			&(efi_protocol_binding){parent_backing_alias_guid,parent},1);
 	}
 	if(child_handle) (void)efi_protocol_remove_handle(domain,child_handle);
-	if(parent)(void)efi_protocol_remove_handle(domain,parent);
+	if(parent){
+		(void)efi_protocol_remove_handle(domain,parent);
+		(void)efi_protocol_free_owned_guarded(domain,backing,1);
+	}
 	if(nic&&state){
 		mutex_lock_uninterruptible(&state->lock);
 		list_obj_strip(&state->nics,&nic->node);

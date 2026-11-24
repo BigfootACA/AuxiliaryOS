@@ -44,6 +44,15 @@ static void provider_destroy_list(efi_domain*domain,list*destroyed){
 	}
 }
 
+void efi_provider_call_finished(efi_domain*domain,efi_provider_instance*instance){
+	list*destroyed=NULL;
+	if(!domain||!instance)return;
+	mutex_lock_uninterruptible(&domain->provider_lock);
+	provider_call_finished_locked(domain,instance,&destroyed);
+	mutex_unlock(&domain->provider_lock);
+	provider_destroy_list(domain,destroyed);
+}
+
 static efi_provider_instance*find_provider(efi_domain*domain,efi_provider_type type){
 	for(list*l=list_first(domain->providers);l;l=list_next(l)){
 		container_val(instance,l,efi_provider_instance,node);

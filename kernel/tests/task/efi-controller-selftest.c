@@ -319,7 +319,7 @@ static void provider_callback_lifetime_test(void){
 	instance->calls_wait=(wait_queue)wait_queue_initiator("r3-provider-calls");
 	mutex_init(&instance->call_lock,"r3-provider-call");
 	mutex_lock_uninterruptible(&domain->provider_lock);
-	list_obj_add(&domain->providers,&instance->node);
+	list_obj_insert(&domain->providers,&instance->node);
 	mutex_unlock(&domain->provider_lock);
 	instance=NULL;
 	execution->domain=domain;

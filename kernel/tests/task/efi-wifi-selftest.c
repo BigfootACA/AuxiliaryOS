@@ -1238,8 +1238,9 @@ static bool station_removal_aliases_rejected(void){
 		{parent_backing_wifi_guid,backing},
 		{stub_alias_wifi_guid,stubs},
 	};
-	if(efi_protocol_install_many(domain,&fixture.handle,aliases,ARRAY_SIZE(aliases),
-		false,false,NULL,NULL)!=EFI_SUCCESS)goto done;
+	efi_status install=efi_protocol_install_many(domain,&fixture.handle,aliases,ARRAY_SIZE(aliases),
+		false,false,NULL,NULL);
+	if(install!=EFI_SUCCESS)goto done;
 	aliases_installed=true;
 	mutex_lock_uninterruptible(&state->lock);
 	list_obj_strip(&state->stations,&fixture.station->node);
@@ -1261,6 +1262,8 @@ static bool station_removal_aliases_rejected(void){
 	result=blocked==EFI_ACCESS_DENIED&&retained_backing==EFI_SUCCESS&&
 		retained_stubs==EFI_SUCCESS&&observed_alias&&
 		efi_protocol_remove_handle(domain,parent)==EFI_SUCCESS&&
+		efi_protocol_free_owned_guarded(domain,backing,1)==EFI_SUCCESS&&
+		efi_protocol_free_owned_guarded(domain,stubs,1)==EFI_SUCCESS&&
 		efi_domain_protect_owned(domain,backing,1,efi_bs_data,VM_READ|VM_WRITE)==EFI_NOT_FOUND&&
 		efi_domain_protect_owned(domain,stubs,1,efi_bs_code,VM_READ|VM_EXEC)==EFI_NOT_FOUND;
 done:
@@ -2318,6 +2321,11 @@ static int wifi_selftest(void){
 	check(second_runtime_waits_for_owner(),"a second Runtime neither steals nor starves the station's owner");
 	check(waiting_runtime_takes_over_failed_start(),"a failed start releases the station to a waiting Runtime");
 	check(failing_runtimes_settle(),"two Runtimes that fail every start do not kick each other forever");
+	check(station_removal_aliases_rejected(),
+		"station removal retains parent and provider stub pages while aliases exist");
+	check(!efi_providers_refresh(domain),
+		"wireless discovery recreates a station after alias teardown");
+	(void)wait_wifi_protocols();
 	borrowed_for_removal = supplicant_borrowed_for_removal();
 	check(borrowed_for_removal != 0, "prepare a borrowed Supplicant child for station removal");
 	check(child_removal_race(),"concurrent child create/destroy survives runtime station removal");
@@ -2336,8 +2344,6 @@ static int wifi_selftest(void){
 			"station removal retains a replaced child interface and its backing");
 		efi_protocol_remove_handle(domain, borrowed_for_removal);
 	}
-	check(station_removal_aliases_rejected(),
-		"station removal retains parent and provider stub pages while aliases exist");
 #ifdef CONFIG_FULL_SELFTEST
 	run_removal = true;
 #endif

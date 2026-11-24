@@ -162,6 +162,8 @@ int efi_providers_handoff_release(efi_provider_handoff*handoff){
 	}
 	mutex_unlock(&domain->lock);
 	mutex_unlock(&domain->provider_lock);
+	for(size_t i=0;i<handoff->count;i++)
+		efi_provider_call_finished(domain,handoff->records[i].instance);
 	efi_domain_unref(domain);
 	free(handoff);
 	return error;
