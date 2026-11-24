@@ -109,7 +109,11 @@ static void trim_line(char*line){
 static int append_devices(snapshot_text*text){
 	device_snapshot*snapshot=device_snapshot_take();
 	int r=0;
-	if(!snapshot)return errno?:ENOMEM;
+	if(!snapshot){
+		r=errno?:ENOMEM;
+		if(r==EBUSY)return text_printf(text,"device inventory unavailable: %s\n",strerror(r));
+		return r;
+	}
 	for(size_t i=0;i<device_snapshot_count(snapshot);i++){
 		device*dev=device_snapshot_at(snapshot,i);
 		const char*driver="unknown";

@@ -4,6 +4,7 @@
 
 #ifndef _VIDEO_CONSOLE_H
 #define _VIDEO_CONSOLE_H
+#include<stddef.h>
 #include<stdint.h>
 #ifdef __cplusplus
 extern "C"{
@@ -12,6 +13,7 @@ typedef struct vconsole vconsole;
 typedef enum vconsole_scroll_type vconsole_scroll_type;
 typedef struct screen screen;
 typedef struct font font;
+struct display_endpoint;
 
 enum vconsole_scroll_type{
 	SCROLL_MOVE,  // move all contents in vconsole up one line
@@ -52,6 +54,9 @@ extern int vconsole_draw_char_at(vconsole*con,uint64_t row,uint64_t col,uint64_t
 extern uint64_t vconsole_get_row_pos_y(vconsole*con,uint64_t row);
 extern uint64_t vconsole_get_col_pos_x(vconsole*con,uint64_t col);
 extern uint64_t vconsole_get_pos_pixel(vconsole*con,uint64_t row,uint64_t col);
+
+/* Returns a reference to the scanout of an attached screen console. */
+extern struct display_endpoint*screen_console_get_output(void);
 
 #ifdef __cplusplus
 }

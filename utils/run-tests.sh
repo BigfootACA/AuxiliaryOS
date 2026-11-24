@@ -802,7 +802,7 @@ group_runs_case(){
 		ktools-sensor-native|sensor-credential-drop)group_matches_case sensor;;
 		of-api-smp1|of-api-smp4|of-api-*)group_selected of-api;;
 		all-smp1)group_selected drivers;;
-		video-memory)group_matches_case video;;
+		video-memory|video-logqr)group_matches_case video;;
 		bootlogo-handoff)group_matches_case bootlogo;;
 		window-manager|window-caps|window-seat-ime)group_matches_case window;;
 		ff-tablet-split)group_matches_case window;return;;
@@ -4668,6 +4668,14 @@ if group_runs_case qcom-dpu-animation-smp1;then
 		'DPU animated scanout self test: [1-9][0-9]* passed, 0 failed, result 0' \
 		"DPU animation runs with its required memory budget"
 fi
+
+run_case "video-logqr" 1 yes "loglevel=6 driver_selftest=logqr,logqr-display kernel_only_test"
+expect_in "video-logqr" "$LOGDIR/video-logqr.log" \
+	'logqr self test done: [1-9][0-9]* passed, 0 failed' \
+	'log QR frames and fountain recovery pass'
+expect_in "video-logqr" "$LOGDIR/video-logqr.log" \
+	'logqr display self test done: [1-9][0-9]* passed, 0 failed' \
+	'log QR selects and paints the correct output'
 
 run_case "panic-before-timer" 1 yes "loglevel=6 driver_selftest=panic-reboot kernel_only_test"
 expect_in "panic-before-timer" "$LOGDIR/panic-before-timer.log" \

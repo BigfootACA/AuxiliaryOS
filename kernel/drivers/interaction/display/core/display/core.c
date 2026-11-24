@@ -2696,13 +2696,16 @@ int display_console_claim(device*dev,const void*owner){
 }
 
 int display_console_release(device*dev,const void*owner){
-	display_device*display=display_from_device(dev);
+	display_device*display=NULL;
 	uintn_t flags;
 	int r=0;
 	if(unlikely(!owner))RET(EINVAL);
+	/* Removal callbacks can release a claim before the device is detached. */
+	if(dev&&dev->driver&&dev->driver->type==DRIVER_DISPLAY)display=dev->data;
 	if(!display)RET(ENODEV);
 	flags=spinlock_lock_irqsave(&display->layer_lock);
-	if(display->console_owner==owner)display->console_owner=NULL;
+	if(!display->registered||display->dev!=dev)r=ENODEV;
+	else if(display->console_owner==owner)display->console_owner=NULL;
 	else if(display->console_owner)r=EPERM;
 	spinlock_unlock_irqrestore(&display->layer_lock,flags);
 	return r;

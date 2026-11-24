@@ -17,8 +17,10 @@
 #include<kernel/core/log.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/crypt/hwrng.h>
+#include<kernel/video/console.h>
 #include<kernel/video/font.h>
 #include<kernel/interaction/display/display.h>
+#include<kernel/interaction/display/display-endpoint.h>
 #include<kernel/interaction/input/input.h>
 #include<kernel/task/task-api.h>
 #include<kernel/task/sync.h>
@@ -37,6 +39,7 @@
 #define LOGQR_TEXT_HEIGHT 52U
 #define LOGQR_RELEASE_RETRIES 100U
 #define LOGQR_AUTO_ATTEMPTS 240U
+#define LOGQR_REBIND_MS 5000U
 
 typedef struct logqr_session{
 	device*display;
@@ -58,6 +61,8 @@ typedef struct logqr_session{
 	logqr_stream stream;
 	uint16_t next_frame;
 	uint64_t frames;
+	uint64_t rebind_deadline_ms;
+	bool console_claimed;
 }logqr_session;
 
 typedef struct logqr_state{
@@ -92,7 +97,7 @@ static uint64_t now_ms(void){
 	return timer_read_milliseconds();
 }
 
-static int session_clear(void){
+static int session_detach(void){
 	int r=0;
 	if(session.screen){
 		display_put_screen(session.screen);
@@ -102,9 +107,11 @@ static int session_clear(void){
 	 * Give the console back first: its plane sits below the beacon's own
 	 * layer, and a layer that refuses to leave must not suspend it forever.
 	 */
-	if(session.display&&(r=display_console_release(session.display,&session))&&
-		r!=ENODEV)
-		return r;
+	if(session.console_claimed){
+		r=display_console_release(session.display,&session);
+		if(r&&r!=ENODEV)return r;
+		session.console_claimed=false;
+	}
 	r=0;
 	if(session.layer){
 		for(unsigned attempt=0;attempt<LOGQR_RELEASE_RETRIES;attempt++){
@@ -115,38 +122,57 @@ static int session_clear(void){
 		if(r&&r!=ENODEV)return r;
 		session.layer=NULL;
 	}
-	logqr_stream_free(&session.stream);
+	session.display=NULL;
 	free(session.qr_image);
+	session.qr_image=NULL;
+	free(session.buffer);
+	session.buffer=NULL;
+	return 0;
+}
+
+static int session_clear(void){
+	int r=session_detach();
+	if(r)return r;
+	logqr_stream_free(&session.stream);
 	free(session.qr_modules);
 	free(session.qr_temp);
 	free(session.qr_ascii);
-	free(session.buffer);
 	if(session.text_font)font_cache_invalidate(session.text_font);
 	free(session.text_font);
 	memzero(&session,sizeof(session));
 	return 0;
 }
 
-static device*find_display(screen_info*info){
+static int find_display(display_endpoint**output,bool*console){
 	device_snapshot*snapshot=device_snapshot_take();
-	device*found=NULL;
-	if(!snapshot)return NULL;
+	int r=snapshot?ENOENT:errno?:ENOMEM;
+	*output=NULL;
+	*console=false;
+	/* Prefer a started native output even if a firmware display is also started. */
 	for(size_t i=0;i<device_snapshot_count(snapshot);i++){
 		device*dev=device_snapshot_at(snapshot,i);
+		display_device*display;
 		screen*scr;
 		screen_info current;
 		if(!dev||dev->status!=DEVICE_STARTED||!dev->driver||
 			dev->driver->type!=DRIVER_DISPLAY)continue;
+		if(*output&&dev->features.early)continue;
+		if(!(display=display_from_device(dev)))continue;
 		if(!(scr=display_get_screen(dev)))continue;
-		if(screen_get_info(scr,&current)==0&&current.width&&current.height){
-			*info=current;
-			found=dev;
-		}
+		display_endpoint*endpoint=NULL;
+		if(!screen_get_info(scr,&current)&&current.width&&current.height)
+			endpoint=display_endpoint_ref(display->endpoint);
 		display_put_screen(scr);
-		if(found)break;
+		if(!endpoint)continue;
+		display_endpoint_put(*output);
+		*output=endpoint;
+		if(!dev->features.early)break;
 	}
 	device_snapshot_release(snapshot);
-	return found;
+	if(*output)return 0;
+	if(!(*output=screen_console_get_output()))return r;
+	*console=true;
+	return 0;
 }
 
 static uint32_t new_session_id(void){
@@ -235,32 +261,58 @@ static int render_frame(void){
 	return 0;
 }
 
-static int enter_mode(void){
+static int session_attach(display_endpoint*output,bool console){
+	display_access access;
 	screen_info info;
-	void*payload=NULL;
-	size_t payload_size=0;
 	display_layer_state layer_state={
 		.z=INT32_MAX-1,
 		.opacity=255,
 		.visible=true,
 		.opaque=true,
 	};
-	uint32_t id=new_session_id();
 	int r;
-	memzero(&session,sizeof(session));
-	if(!(session.display=find_display(&info)))return ENODEV;
-	if((r=display_console_claim(session.display,&session))){
-		session.display=NULL;
-		return r;
+	if((r=display_endpoint_access_begin(output,&access)))return r;
+	if((r=screen_get_info(access.screen,&info)))goto out;
+	if((r=session_layout(&info)))goto out;
+	if((r=screen_required_size(info.width,info.height,info.stride,info.format,&session.buffer_size)))goto out;
+	if(!(session.buffer=malloc(session.buffer_size))||!(session.qr_image=malloc(session.qr_bytes))){
+		r=ENOMEM;
+		goto out;
 	}
-	if((r=session_layout(&info)))goto fail;
+	if((r=display_console_claim(access.device,&session)))goto out;
+	session.display=access.device;
+	session.console_claimed=true;
+	/* Compose over the console's scanout through the normal display flush path. */
+	if((r=display_layer_create_owned_with_state(
+		session.display,&session.layer,DISPLAY_LAYER_ID_AUTO,session.buffer,session.buffer_size,
+		info.width,info.height,info.stride,info.format,&layer_state,&session
+	)))goto out;
+	if(!(session.screen=display_layer_get_owned_screen(session.layer,&session))){
+		r=ENODEV;
+		goto out;
+	}
+	r=screen_fill_screen(session.screen,color_black);
+	if(!r&&console)log_info("logqr: using console framebuffer %s",session.display->id);
+out:
+	display_endpoint_access_end(&access);
+	if(r){
+		int release=session_detach();
+		if(release)return release;
+	}
+	return r;
+}
+
+static int enter_mode(void){
+	display_endpoint*output;
+	bool console;
+	void*payload=NULL;
+	size_t payload_size=0;
+	int r;
+	if((r=find_display(&output,&console)))return r;
 	if((r=logqr_snapshot_build(&payload,&payload_size)))goto fail;
-	r=logqr_stream_build(payload,payload_size,id,&session.stream);
+	r=logqr_stream_build(payload,payload_size,new_session_id(),&session.stream);
 	free(payload);
 	if(r)goto fail;
-	if(!(session.buffer=malloc(info.stride*info.height))){r=ENOMEM;goto fail;}
-	session.buffer_size=info.stride*info.height;
-	if(!(session.qr_image=malloc(session.qr_bytes))){r=ENOMEM;goto fail;}
 	session.qr_modules=malloc(qrcodegen_BUFFER_LEN_FOR_VERSION(LOGQR_QR_VERSION));
 	session.qr_temp=malloc(qrcodegen_BUFFER_LEN_FOR_VERSION(LOGQR_QR_VERSION));
 	session.qr_ascii=malloc(1000U);
@@ -269,15 +321,9 @@ static int enter_mode(void){
 		r=ENOMEM;
 		goto fail;
 	}
-	if((r=display_layer_create_owned_with_state(session.display,&session.layer,
-		DISPLAY_LAYER_ID_AUTO,session.buffer,session.buffer_size,
-		info.width,info.height,info.stride,info.format,&layer_state,&session)))goto fail;
-	if(!(session.screen=display_layer_get_owned_screen(session.layer,&session))){
-		r=ENODEV;
-		goto fail;
-	}
-	if((r=screen_fill_screen(session.screen,color_black)))goto fail;
+	if((r=session_attach(output,console)))goto fail;
 	if((r=render_frame()))goto fail;
+	display_endpoint_put(output);
 	log_debug("logqr: session=%08x payload=%zu compressed=%zu crc=%08x k=%u r=%u",
 		session.stream.session_id,payload_size,session.stream.compressed_size,
 		session.stream.total_crc32,session.stream.source_count,session.stream.parity_count);
@@ -285,12 +331,50 @@ static int enter_mode(void){
 		session.stream.session_id,session.stream.source_count,session.stream.parity_count);
 	return 0;
 fail:
+	display_endpoint_put(output);
 	{
 		int release=session_clear();
 		if(release)return release;
 	}
 	return r;
 }
+
+/* A live output stays pinned. If retired, resume the same stream on the next output. */
+static int render_next_frame(void){
+	if(!session.screen){
+		display_endpoint*output;
+		bool console;
+		int r;
+		if((r=session_detach()))return r;
+		if((r=find_display(&output,&console)))return r;
+		r=session_attach(output,console);
+		display_endpoint_put(output);
+		if(r)return r;
+		log_info("logqr: beacon moved to %s",session.display->id);
+	}
+	return render_frame();
+}
+
+static int logqr_display_added(device*dev){
+	(void)dev;
+	return 0;
+}
+
+static int logqr_display_removed(device*dev){
+	int r=0;
+	mutex_lock_uninterruptible(&session_lock);
+	if(session.display==dev){
+		session.rebind_deadline_ms=now_ms()+LOGQR_REBIND_MS;
+		r=session_detach();
+	}
+	mutex_unlock(&session_lock);
+	return r;
+}
+
+static display_client logqr_client={
+	.added=logqr_display_added,
+	.removed=logqr_display_removed,
+};
 
 static int exit_mode(void){
 	uint32_t id=session.stream.session_id;
@@ -300,6 +384,29 @@ static int exit_mode(void){
 	log_info("logqr: beacon stopped session=%08x frames=%"FMT_U64,id,frames);
 	return 0;
 }
+
+#ifdef CONFIG_SELFTEST
+int logqr_test_enter(void){
+	mutex_lock_uninterruptible(&session_lock);
+	int r=enter_mode();
+	mutex_unlock(&session_lock);
+	return r;
+}
+
+int logqr_test_frame(void){
+	mutex_lock_uninterruptible(&session_lock);
+	int r=render_next_frame();
+	mutex_unlock(&session_lock);
+	return r;
+}
+
+int logqr_test_exit(void){
+	mutex_lock_uninterruptible(&session_lock);
+	int r=exit_mode();
+	mutex_unlock(&session_lock);
+	return r;
+}
+#endif
 
 static void schedule_logqr_work(uint64_t delay){
 	(void)schedule_delayed_work(&work,delay);
@@ -319,9 +426,9 @@ static void logqr_work_fn(work_struct*item){
 	claimed=state.claimed;
 	deadline=auto_deadline_ms;
 	spinlock_unlock_irqrestore(&state.lock,flags);
-	if(!active&&session.layer){
+	if(!active){
 		(void)mutex_lock_uninterruptible(&session_lock);
-		r=session_clear();
+		if(session.display||session.stream.blocks)r=session_clear();
 		mutex_unlock(&session_lock);
 		if(r){schedule_logqr_work(LOGQR_RETRY_MS);return;}
 	}
@@ -365,10 +472,12 @@ static void logqr_work_fn(work_struct*item){
 		if(r){
 			if(toggle)log_warn("logqr: enter failed: %s",strerror(r));
 			else if(automatic){
-				/* A busy console can refuse the layer for a while; keep trying. */
-				if(++auto_attempts<LOGQR_AUTO_ATTEMPTS)
-					log_debug("logqr: auto entry pending: %s",strerror(r));
-				else{
+				if(r==ENOENT){
+					auto_finished=true;
+					log_warn("logqr: auto entry skipped: no started display or console framebuffer");
+				}else if((r==EBUSY||r==EAGAIN||r==ENODEV)&&++auto_attempts<LOGQR_AUTO_ATTEMPTS){
+					if(auto_attempts==1)log_info("logqr: auto entry waiting for output: %s",strerror(r));
+				}else{
 					auto_finished=true;
 					log_warn("logqr: auto entry failed: %s",strerror(r));
 				}
@@ -377,13 +486,26 @@ static void logqr_work_fn(work_struct*item){
 			return;
 		}
 		auto_attempts=0;
-		active=true,auto_finished=true;
+		auto_finished=true;
+		schedule_logqr_work(LOGQR_FRAME_MS);
+		return;
 	}
 	if(active){
+		bool waiting,stopped=false;
 		(void)mutex_lock_uninterruptible(&session_lock);
-		r=render_frame();
+		r=render_next_frame();
+		waiting=!session.screen;
+		if(waiting&&now>=session.rebind_deadline_ms&&!exit_mode())stopped=true;
 		mutex_unlock(&session_lock);
-		schedule_logqr_work(r==EBUSY?LOGQR_BUSY_MS:LOGQR_FRAME_MS);
+		if(stopped){
+			flags=spinlock_lock_irqsave(&state.lock);
+			state.active=false;
+			state.claimed=state.toggle_pending;
+			spinlock_unlock_irqrestore(&state.lock,flags);
+			log_warn("logqr: no replacement output after display removal: %s",strerror(r));
+			return;
+		}
+		schedule_logqr_work(waiting?LOGQR_RETRY_MS:r==EBUSY?LOGQR_BUSY_MS:LOGQR_FRAME_MS);
 	}else if(auto_seconds&&!auto_finished&&now<deadline){
 		schedule_logqr_work(deadline-now);
 	}
@@ -457,6 +579,10 @@ static void logqr_init(void){
 	if(initialized)return;
 	initialized=true;
 	INIT_DELAYED_WORK(&work,logqr_work_fn);
+	if((r=display_client_register(&logqr_client))){
+		log_warn("logqr: display client unavailable: %s",strerror(r));
+		return;
+	}
 	if(auto_seconds){
 		thread=task_create_kernel_ex("logqr-timer",logqr_auto_thread,NULL,
 			TASK_PRIORITY_DEFAULT,true);

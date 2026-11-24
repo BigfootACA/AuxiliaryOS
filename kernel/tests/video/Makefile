@@ -2,6 +2,7 @@ include $(TOPDIR)/kernel/tests/video/video-selftest/Makefile
 target-kernel-tests-video += $(O)/kernel/tests/video/window-output-hotplug-selftest.c.o
 target-kernel-tests-video += $(O)/kernel/tests/video/display-present-runtime-selftest.c.o
 target-kernel-tests-video += $(O)/kernel/tests/video/logqr-selftest.c.o
+target-kernel-tests-video += $(O)/kernel/tests/video/logqr-display-selftest.c.o
 target-kernel-tests-video += $(O)/kernel/tests/video/window-seat-axis-selftest.c.o
 target-kernel-tests-video += $(O)/kernel/tests/video/window-touchpad-scroll-selftest.c.o
 target-kernel-tests-video += $(O)/kernel/tests/video/window-seat-capacity-selftest.c.o

@@ -50,4 +50,10 @@ int logqr_snapshot_build(void**payload,size_t*length);
  */
 uint64_t logqr_auto_deadline(uint64_t cap_ms,uint64_t boot_completed_ms);
 
+#ifdef CONFIG_SELFTEST
+extern int logqr_test_enter(void);
+extern int logqr_test_frame(void);
+extern int logqr_test_exit(void);
+#endif
+
 #endif

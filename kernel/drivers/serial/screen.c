@@ -39,6 +39,7 @@
 #include<kernel/video/screen.h>
 #include<kernel/video/console.h>
 #include<kernel/interaction/display/display.h>
+#include<kernel/interaction/display/display-endpoint.h>
 #include"../../video/console/scrollback.h"
 #include"screen-private.h"
 #ifdef CONFIG_FULL_SELFTEST
@@ -66,6 +67,8 @@ struct screen_vconsole{
 	delayed_work scroll_work;
 	spinlock scroll_lock;
 	device*display;
+	struct screen_vconsole*next_output;
+	display_endpoint*output;
 	size_t back_rows;
 	uint64_t next_repeat_ms;
 	uint64_t live_deadline_ms;
@@ -168,9 +171,38 @@ static void screen_vconsole_scroll_event(
 }
 
 static serial_driver screen_vconsole;
+static spinlock console_outputs_lock=spinlock_initiator;
+static struct screen_vconsole*console_outputs;
 static bool screen_workers_ready;
 static int screen_vconsole_worker(void*arg);
 static int screen_vconsole_render(struct screen_vconsole*con,uint8_t c);
+
+display_endpoint*screen_console_get_output(void){
+	uintn_t flags=spinlock_lock_irqsave(&console_outputs_lock);
+	display_endpoint*output=console_outputs?display_endpoint_ref(console_outputs->output):NULL;
+	spinlock_unlock_irqrestore(&console_outputs_lock,flags);
+	return output;
+}
+
+static void screen_console_publish(struct screen_vconsole*con){
+	display_device*display=display_from_device(con->display);
+	if(!display||!(con->output=display_endpoint_ref(display->endpoint)))return;
+	uintn_t flags=spinlock_lock_irqsave(&console_outputs_lock);
+	con->next_output=console_outputs;
+	console_outputs=con;
+	spinlock_unlock_irqrestore(&console_outputs_lock,flags);
+}
+
+static void screen_console_unpublish(struct screen_vconsole*con){
+	uintn_t flags=spinlock_lock_irqsave(&console_outputs_lock);
+	struct screen_vconsole**entry=&console_outputs;
+	while(*entry&&*entry!=con)entry=&(*entry)->next_output;
+	if(*entry)*entry=con->next_output;
+	spinlock_unlock_irqrestore(&console_outputs_lock,flags);
+	display_endpoint_put(con->output);
+	con->output=NULL;
+	con->next_output=NULL;
+}
 
 static uintn_t screen_console_lock(struct screen_vconsole*con){
 	uintn_t flags=spinlock_lock_irqsave(&con->lock);
@@ -619,6 +651,7 @@ static int screen_vconsole_probe(device*dev){
 		con->con.glyph=NULL,con->con.glyph_size=0;
 		return r;
 	}
+	screen_console_publish(con);
 	RET(0);
 }
 
@@ -628,6 +661,7 @@ static int screen_vconsole_remove(device*dev){
 	if(!con)return EINVAL;
 	/* Keep the worker alive through the bounded delivery boundary. */
 	if((r=serial_logger_unregister(dev))!=0&&r!=ENOENT)return r;
+	screen_console_unpublish(con);
 	uintn_t flags=screen_console_lock(con);
 	__atomic_store_n(&con->stopping,true,__ATOMIC_RELEASE);
 	screen_console_unlock(con,flags);
