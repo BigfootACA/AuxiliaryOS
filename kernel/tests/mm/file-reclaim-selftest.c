@@ -157,46 +157,45 @@ static bool mapped_test(void){
 		log_error("FAIL: populate shared mapping fixture");
 		goto out;
 	}
-	if(filemap_get_folio(&m,0,&f)){
-		log_error("FAIL: retain mapped file folio");
-		goto out;
-	}
-	bool mapped=page_user_mapping_count(f)>0;
 	uint8_t value=0xff;
-	bool content=!mm_copy_from_user(mm,&value,base,sizeof(value))&&value==0;
-	/* Isolate the mapcount guard from the fixture's mapping reference. */
-	if(page_ref_dec(f)<=0){
-		log_error("FAIL: drop shared mapping fixture reference");
-		goto out;
-	}
-	folio_put(f);
-	f=NULL;
-	(void)mm_direct_reclaim(mm_page_total_count(),MM_ALLOC_RECLAIM);
-	bool retained=false;
+	bool mapped_before=false,before_content=false;
 	if(!filemap_get_folio(&m,0,&f)){
-		retained=page_user_mapping_count(f)>0;
-		if(retained&&page_ref_inc(f)<=0){
-			retained=false;
-			log_error("FAIL: restore shared mapping fixture reference");
-		}
+		mapped_before=page_user_mapping_count(f)>0;
+		before_content=!mm_copy_from_user(mm,&value,base,sizeof(value))&&value==0;
 		folio_put(f);
 		f=NULL;
 	}
-	if(!mapped||!content||!retained)log_error("FAIL: reclaim evicts a shared mapped file folio");
+	if(!mapped_before||!before_content)
+		log_error("FAIL: shared mapping installs a user mapping");
+	bool content=!mm_copy_from_user(mm,&value,base,sizeof(value))&&value==0;
+	(void)mm_direct_reclaim(mm_page_total_count(),MM_ALLOC_RECLAIM);
+	bool mapped=false,retained=false,after_content=false;
+	if(!filemap_get_folio(&m,0,&f)){
+		mapped=page_user_mapping_count(f)>0;
+		retained=page_user_mapping_count(f)>0;
+		after_content=!mm_copy_from_user(mm,&value,base,sizeof(value))&&value==0;
+		folio_put(f);
+		f=NULL;
+	}
+	if(!mapped||!content||!retained||!after_content)
+		log_error("FAIL: reclaim evicts a shared mapped file folio");
 	if(mm_unmap_area(mm,base,PAGE_SIZE)!=0){
 		log_error("FAIL: unmap shared mapping fixture");
 		goto out;
 	}
-	bool unmapped=false;
+	bool unmapped=false,no_mapping_ref=false;
 	if(!filemap_get_folio(&m,0,&f)){
 		unmapped=page_user_mapping_count(f)==0;
+		no_mapping_ref=page_ref_read(f)==2;
 		folio_put(f);
 		f=NULL;
 	}
 	(void)mm_direct_reclaim(mm_page_total_count(),MM_ALLOC_RECLAIM);
 	bool evicted=!resident(&m,0);
-	if(!unmapped||!evicted)log_error("FAIL: unmap does not make the file folio reclaimable");
-	ok=mapped&&content&&retained&&unmapped&&evicted;
+	if(!unmapped||!no_mapping_ref||!evicted)
+		log_error("FAIL: unmap does not make the file folio reclaimable");
+	ok=mapped_before&&before_content&&mapped&&content&&retained&&after_content&&
+		unmapped&&no_mapping_ref&&evicted;
 out:
 	if(f)folio_put(f);
 	if(mm)mm_unref(mm);
@@ -258,8 +257,9 @@ out:
 }
 
 static int exit_race_worker(void*arg){
-	volatile bool*go=arg;
-	while(!__atomic_load_n(go,__ATOMIC_ACQUIRE))task_yield();
+	mapping_race*r=arg;
+	while(!__atomic_load_n(&r->go,__ATOMIC_ACQUIRE))task_yield();
+	for(unsigned i=0;i<64;i++)task_yield();
 	return 0;
 }
 
@@ -268,7 +268,7 @@ static bool exit_race_test(void){
 	file*backing=NULL;
 	mm_struct*mm=NULL;
 	task*worker=NULL;
-	volatile bool go=false;
+	mapping_race race={.m=&m};
 	uintn_t base=0x3c300000;
 	bool ok=false;
 	filemap_init(&m,&ops,PAGE_SIZE);
@@ -282,26 +282,35 @@ static bool exit_race_test(void){
 	if(mm_map_area(mm,base,PAGE_SIZE,VM_READ,VM_SHARED,backing,0)!=0||
 		mm_fault_in_user(mm,base,false)!=0)goto out;
 	worker=task_create_kernel_ex("file-map-exit-race",exit_race_worker,
-		(void*)&go,TASK_PRIORITY_DEFAULT,false);
-	if(!worker||task_start(worker)!=0)goto out;
-	worker->mm=mm;
+		&race,TASK_PRIORITY_DEFAULT,false);
+	if(!worker)goto out;
+	worker->mm=mm_ref(mm);
 	worker->scope=TASK_USER;
-	__atomic_store_n(&go,true,__ATOMIC_RELEASE);
+	if(task_start(worker)!=0){
+		mm_unref(worker->mm);
+		worker->mm=NULL;
+		goto out;
+	}
+	__atomic_store_n(&race.go,true,__ATOMIC_RELEASE);
+	bool overlapped=false;
 	for(;;){
 		sched_lock_acquire();
 		bool releasing=worker->mm||worker->mm_releasing;
 		sched_lock_release();
 		if(!releasing)break;
+		overlapped=true;
+		(void)mm_direct_reclaim(mm_page_total_count(),MM_ALLOC_RECLAIM);
 		task_yield();
 	}
 	if(task_join(worker,NULL)!=0)goto out;
 	worker=NULL;
+	mm_unref(mm);
 	mm=NULL;
 	(void)mm_direct_reclaim(mm_page_total_count(),MM_ALLOC_RECLAIM);
-	ok=!resident(&m,0)&&!m.nrpages;
+	ok=overlapped&&!resident(&m,0)&&!m.nrpages;
 out:
 	if(worker){
-		__atomic_store_n(&go,true,__ATOMIC_RELEASE);
+		__atomic_store_n(&race.go,true,__ATOMIC_RELEASE);
 		(void)task_join(worker,NULL);
 	}
 	if(mm)mm_unref(mm);
@@ -387,7 +396,8 @@ out:
 	return ok;
 }
 
-static void eat_free_pages(list_queue*held,size_t budget,const nodemask_t*nodes){
+static void eat_free_pages(list_queue*held,size_t budget,
+	const nodemask_t*nodes){
 	unsigned order=8;
 	while(budget){
 		while((1UL<<order)>budget)order--;
