@@ -101,6 +101,16 @@ the package. The reply carries committed permission grants, not manifest
 requests. Until the F18 grant writer exists that list is empty, so protected
 activities fail closed instead of treating a declaration as an approval.
 
+The package service keeps `/var/lib/auxiliaryos/app-data` root-owned with mode
+0711. Each installed package has a directory named by its ID, owned by its
+runtime UID/GID with mode 0700; `files` and `cache` use the same ownership and
+mode. An existing package-data directory is never repaired or chowned when its
+owner or mode is wrong, and symlinks are rejected. Clear removes the contents
+while retaining the package directory; Remove deletes the package directory.
+Data created for an install is removed again if the package index transaction
+fails. Runtime IDs remain reserved in history after removal, so a later install
+of the same ID gets the same UID but a newly created data directory.
+
 The Lua host exposes base, table, string, utf8 and coroutine libraries, with
 file loading disabled. It has no io, os, package, debug or native module
 loader. Restricted scripts can call only the GUI host's registered app APIs;

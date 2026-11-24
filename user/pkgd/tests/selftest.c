@@ -883,6 +883,31 @@ done:
 
 static int store_state(unsigned expected){return store_check(expected,false);}
 
+static int app_data_state(const char*id,uid_t uid,bool present,bool empty){
+	char path[PKGD_PATH_MAX],buffer[4096];struct stat st;ssize_t length;
+	int fd=-1,result=-1;unsigned entries=0;
+	if(lstat(PKGD_DATA,&st)<0||!S_ISDIR(st.st_mode)||st.st_uid||st.st_gid||
+	   (st.st_mode&07777)!=0711)return -1;
+	if(snprintf(path,sizeof(path),"%s/%s",PKGD_DATA,id)>=(int)sizeof(path))return -1;
+	if(!present)return lstat(path,&st)<0&&errno==ENOENT?0:-1;
+	if(lstat(path,&st)<0||!S_ISDIR(st.st_mode)||st.st_uid!=uid||st.st_gid!=uid||
+	   (st.st_mode&07777)!=0700)return -1;
+	if(!empty)return 0;
+	if((fd=open(path,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC))<0)return -1;
+	while((length=getdents64(fd,buffer,sizeof(buffer)))>0)
+		for(size_t at=0;at<(size_t)length;){
+			selftest_dirent*entry=(selftest_dirent*)(buffer+at);
+			if(!entry->record_length||at+entry->record_length>(size_t)length)goto done;
+			at+=entry->record_length;
+			if(strcmp(entry->name,".")&&strcmp(entry->name,"..")&&
+			   strcmp(entry->name,"files")&&strcmp(entry->name,"cache"))entries++;
+		}
+	if(length<0||entries)goto done;
+	result=0;
+done:
+	close(fd);return result;
+}
+
 static int install_file(const char*path,unsigned fault){
 	int fd=open(path,O_RDONLY|O_CLOEXEC),result,saved;
 	if(fd<0)return -1;
@@ -1630,8 +1655,8 @@ static void app_identity_tests(const char*source){
 }
 
 static void clear_large_test(void){
-	bool ok=mkdir(PKGD_DATA,0755)==0||errno==EEXIST;
-	ok=ok&&(mkdir(PKGD_DATA "/hello-world",0700)==0||errno==EEXIST);
+	uid_t runtime=pkgd_test_runtime();
+	bool ok=runtime>=PKGD_APP_UID_BASE&&app_data_state("hello-world",runtime,true,false)==0;
 	int dir=open(PKGD_DATA "/hello-world",O_RDONLY|O_DIRECTORY|O_CLOEXEC),nested=-1;
 	for(unsigned i=0;ok&&dir>=0&&i<PKGD_ENTRY_COUNT_MAX+100;i++){
 		char name[32];snprintf(name,sizeof(name),"item-%u",i);
@@ -1648,8 +1673,37 @@ static void clear_large_test(void){
 	if(nested>=0)close(nested);
 	if(dir>=0){ok=ok&&symlinkat(PKGD_INDEX,dir,"outside")==0;close(dir);}else ok=false;
 	check(ok,"create app data exceeding archive count and depth limits");
-	check(package_status("Clear","hello-world")==0&&access(PKGD_DATA "/hello-world",F_OK)<0&&
+	check(package_status("Clear","hello-world")==0&&app_data_state("hello-world",runtime,true,true)==0&&
 		list_status(PKGD_PATH,"hello-world"),"Clear iterates through large data and never follows symlinks");
+}
+
+static void data_path_negative_tests(const char*source){
+	char path[PKGD_PATH_MAX];struct stat before,after;int fd=-1,result,saved;
+	if(snprintf(path,sizeof(path),"%s/hello-world",PKGD_DATA)>=(int)sizeof(path)){
+		check(0,"format application data path");return;
+	}
+	check(mkdir(PKGD_DATA,0711)==0||errno==EEXIST,"prepare application data root for collision tests");
+	check(mkdir(path,0700)==0&&chown(path,4242,4242)==0,
+		"create an application data directory owned by another uid");
+	fd=open(source,O_RDONLY|O_CLOEXEC);errno=0;
+	result=fd<0?-1:pkgd_test_install(fd);saved=errno;
+	if(fd>=0)close(fd);
+	check(result<0&&saved==EEXIST&&!lstat(path,&after)&&after.st_uid==4242&&after.st_gid==4242,
+		"installation rejects an application data directory owned by another uid");
+	check(rmdir(path)==0,"remove the colliding application data directory");
+	check(lstat("/etc",&before)==0&&symlink("/etc",path)==0,
+		"create a symlink at the application data directory");
+	fd=open(source,O_RDONLY|O_CLOEXEC);errno=0;
+	result=fd<0?-1:pkgd_test_install(fd);saved=errno;
+	if(fd>=0)close(fd);
+	check(result<0&&saved==EEXIST&&lstat(path,&after)==0&&S_ISLNK(after.st_mode)&&
+		lstat("/etc",&after)==0&&after.st_uid==before.st_uid&&after.st_gid==before.st_gid&&
+		(after.st_mode&07777)==(before.st_mode&07777),
+		"installation rejects a symlink without changing its target");
+	check(unlink(path)==0,"remove the colliding application data symlink");
+	check(install_file(source,1U<<PKGD_FAULT_INDEX_WRITE)<0&&
+		app_data_state("hello-world",0,false,false)==0,
+		"an index write failure removes a newly created application data directory");
 }
 
 static bool fixture_key_setup(const char*file,const char*path){
@@ -2753,6 +2807,7 @@ static void service_tests(void){
 	pkgd_manifest*manifest=calloc(1,sizeof(*manifest));
 	char hash[65],subject[256],descriptor[PKGD_PATH_MAX];
 	char bad_path[512],install_path[512],replacement_path[512],mutation_path[512];
+	uid_t runtime;
 	snprintf(bad_path,sizeof(bad_path),"%s",fixture("unsafe-symlink.zip"));
 	snprintf(install_path,sizeof(install_path),"%s",fixture("hello-world.zip"));
 	snprintf(replacement_path,sizeof(replacement_path),"%s",fixture("hello-world-v2.zip"));
@@ -2840,6 +2895,9 @@ static void service_tests(void){
 	check(!store_state(0),"non-root install writes nothing before approval");
 	check(answer_prompt(prompt,1)==0,"non-root install approval is accepted");
 	check(child_exit(child)==0,"approved non-root install succeeds");
+	runtime=pkgd_test_runtime();
+	check(runtime>=PKGD_APP_UID_BASE&&app_data_state("hello-world",runtime,true,true)==0,
+		"installation creates a private runtime-owned application data directory");
 	authorization_tests(install_path,true);
 	granted_owner_tests(replacement_path);
 	launch_integrity_tests(install_path,hash);
@@ -2912,6 +2970,9 @@ static void service_tests(void){
 	check(child_exit(child)==0,"approved non-root removal succeeds");
 	check(!list_status(PKGD_PATH,"hello-world")&&!store_state(0),
 		"removed package has no registry or filesystem residue");
+	check(app_data_state("hello-world",runtime,false,false)==0,
+		"removing a package removes its application data directory");
+	data_path_negative_tests(install_path);
 	if(lifecycle)check(!namespace_exists("app/hello-world"),
 		"removing a package removes its configuration namespace");
 	if(lifecycle)check(namespace_create("app/orphan",0,0)==0&&namespace_settle()==0&&
@@ -2920,6 +2981,8 @@ static void service_tests(void){
 	int first=open(install_path,O_RDONLY|O_CLOEXEC);
 	check(first>=0&&service_install_fd(first)==0,"install a root-owned package for publisher tests");
 	if(first>=0)close(first);
+	check(pkgd_test_runtime()==runtime&&app_data_state("hello-world",runtime,true,true)==0,
+		"reinstalling a package restores an empty directory with its retained runtime uid");
 	publisher_tests(install_path,replacement_path);
 	check(!store_state(0)&&unlink(PKGD_INDEX)==0,"reset isolated publisher history before end-to-end tests");
 	running_instance_tests(install_path,hash);
