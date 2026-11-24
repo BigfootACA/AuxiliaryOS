@@ -322,6 +322,15 @@ static void test_errors(void){
 		errno=0;
 		check(gui_resource_resolve(&validated,&current,GUI_RESOURCE_LAYOUT,"main",&view)<0&&
 			errno==E2BIG,"an overlong locale preference list is rejected");
+		current.locales=NULL;
+		current.locale_count=1;
+		errno=0;
+		check(gui_resource_resolve(&validated,&current,GUI_RESOURCE_LAYOUT,"main",&view)<0&&
+			errno==EINVAL,"a missing locale preference array is rejected");
+		current.locales=(const char*const[]){NULL};
+		errno=0;
+		check(gui_resource_resolve(&validated,&current,GUI_RESOURCE_LAYOUT,"main",&view)<0&&
+			errno==EINVAL,"a null locale preference is rejected");
 		current.locale_count=1;
 		current.locales=(const char*const[]){"zh_CN"};
 		errno=0;
@@ -351,6 +360,9 @@ static void test_errors(void){
 		errno=0;
 		check(gui_resource_resolve(&validated,&current,GUI_RESOURCE_LAYOUT,"main",&view)<0&&
 			errno==EINVAL,"configuration appearances reject negative enum values");
+		current.appearance_known=false;
+		check(selected(&validated,&current,GUI_RESOURCE_LAYOUT,"main","one"),
+			"unknown appearances fall back to unqualified resources");
 	}
 }
 

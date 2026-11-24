@@ -251,8 +251,9 @@ static int config_locales(
 	*count=0;
 	for(size_t i=0;i<config->locale_count;i++){
 		char normalized[GUI_RESOURCE_LOCALE_STORAGE];
-		if(!config->locales||!config->locales[i]||
-			locale_normalize(config->locales[i],normalized,sizeof(normalized))<0)return -1;
+		if(!config->locales){errno=EINVAL;return -1;}
+		if(!config->locales[i]){errno=EINVAL;return -1;}
+		if(locale_normalize(config->locales[i],normalized,sizeof(normalized))<0)return -1;
 		bool duplicate=false;
 		for(size_t j=0;j<*count;j++)if(!strcmp(locales[j],normalized)){duplicate=true;break;}
 		if(duplicate)continue;
@@ -317,7 +318,7 @@ int gui_resource_resolve(
 	size_t locale_count;
 	if(!view||!catalog||!config||!key){errno=EINVAL;return -1;}
 	*view=(gui_resource_view){0};
-	if(!valid_kind(kind)||!valid_appearance(config->appearance)){
+	if(!valid_kind(kind)||(config->appearance_known&&!valid_appearance(config->appearance))){
 		errno=EINVAL;return -1;
 	}
 	if(resource_key_validate(key)<0)return -1;
