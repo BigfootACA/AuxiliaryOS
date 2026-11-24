@@ -182,7 +182,7 @@ static int cg_open(file*parent,file**out,const char*name,file_flag flag){
 	else if((cg=cgroup_child_locked(p->cg,name)))cgroup_get_locked(cg);
 	spinlock_unlock(&cgroup_lock);
 	if(!cg)return ENOENT;
-	if(!(fo=file_new_child(parent,name,kind>=0?FILE_NORMAL:FILE_FOLDER))){
+	if(!(fo=file_new_child_open_cred(parent,name,kind>=0?FILE_NORMAL:FILE_FOLDER))){
 		cgroup_put(cg);
 		return ENOMEM;
 	}
@@ -207,7 +207,7 @@ static int cg_create(file*parent,file**out,const char*name,file_flag flag,mode_t
 	perm_cred cred;
 	file_get_open_cred(parent,&cred);
 	if((r=cgroup_mkdir(p->cg,name,&cg,&cred)))return r;
-	if(!(fo=file_new_child(parent,name,FILE_FOLDER))){
+	if(!(fo=file_new_child_open_cred(parent,name,FILE_FOLDER))){
 		(void)cgroup_rmdir(cg,&cred);
 		cgroup_put(cg);
 		return ENOMEM;

@@ -681,6 +681,8 @@ extern void file_get_open_cred(const file*fo,perm_cred*cred);
 extern file*file_new_alias(file*source,file*parent,const char*name);
 /* A private handle view sharing an inode while carrying independent flags. */
 extern file *file_new_mount_view(file *source, struct mount_entry *mount);
+/* A child whose opener credential is inherited before publication. */
+extern file*file_new_child_open_cred(file*parent,const char*name,file_type type);
 
 #if defined(HAVE_fs_driver)
 // kernel/fs/core/driver.c: make a filesystem driver available for mounting

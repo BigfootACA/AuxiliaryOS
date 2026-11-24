@@ -179,11 +179,13 @@ file*file_new(void){
 	return file_new_with_cred(NULL);
 }
 
-file*file_new_child(file*parent,const char*name,file_type type){
+static file*file_new_child_cred(
+	file*parent,const char*name,file_type type,const perm_cred*cred
+){
 	file*f;
 	if(unlikely(!parent||!name||!name[0]))EPRET(EINVAL);
 	if(unlikely(strlen(name)>=FILE_NAME_MAX))EPRET(ENAMETOOLONG);
-	if(unlikely(!(f=file_new_with_cred(parent->open_cred))))return NULL;
+	if(unlikely(!(f=file_new_with_cred(cred))))return NULL;
 	strlcpy(f->name,name,sizeof(f->name));
 	f->type=type;
 	// a child keeps its parent and its filesystem alive
@@ -193,6 +195,14 @@ file*file_new_child(file*parent,const char*name,file_type type){
 	f->mount_id=parent->mount_id;
 	f->url_view=parent->url_view;
 	return f;
+}
+
+file*file_new_child(file*parent,const char*name,file_type type){
+	return file_new_child_cred(parent,name,type,NULL);
+}
+
+file*file_new_child_open_cred(file*parent,const char*name,file_type type){
+	return file_new_child_cred(parent,name,type,parent?parent->open_cred:NULL);
 }
 
 void file_set_mount(file*fo,struct mount_entry*mount){
