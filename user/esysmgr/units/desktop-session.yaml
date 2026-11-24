@@ -8,11 +8,13 @@ after:
   - confd
   - pkgd
   - portald
+  - app-registry
   - live-wallpaperd
 requires:
   - pkgd
   - confd
   - portald
+  - app-registry
   - live-wallpaperd
 # a display may come up after init does: wait for it rather than give up
 conditions:
