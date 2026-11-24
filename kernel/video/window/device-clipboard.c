@@ -348,8 +348,15 @@ static int window_clipboard_replace(
 	window_clipboard_store_stage old;
 	struct window_event event;
 	window_client*owner;
+	uintn_t flags;
+	bool closing;
 	int r;
-	if(unlikely(!windowdev||!stage||client->closing||client->closed))RET(EBADF);
+	if(unlikely(!windowdev||!stage))RET(EBADF);
+	/* The caller holds the operation lock through commit, ordering it against owner release. */
+	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
+	closing=client->closing;
+	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
+	if(unlikely(closing))RET(EBADF);
 	if((r=mutex_lock(&windowdev->clipboard_update_lock))!=0)return r;
 	if((r=window_clipboard_targets_capture(windowdev,&targets))!=0){
 		mutex_unlock(&windowdev->clipboard_update_lock);
