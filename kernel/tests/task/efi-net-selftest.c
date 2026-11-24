@@ -16,6 +16,8 @@
 
 static unsigned passed,failed;
 static const efi_guid removal_borrowed_guid = {0x8237a004, 1, 2, {3}};
+static const efi_guid backing_alias_guid = {0x8237a006, 1, 2, {3}};
+static const efi_guid backing_cross_alias_guid = {0x8237a007, 1, 2, {3}};
 
 typedef struct child_removal_test{
 	efi_domain*domain;
@@ -250,6 +252,74 @@ static void test_child_method_removal_lifetime(void){
 		"held child removal defers backing free and rejects later calls");
 	(void)efi_domain_free_pool(domain,token);
 	destroy_domain(domain);
+}
+
+static bool test_child_backing_aliases(void){
+	efi_domain*domain=efi_domain_create(10,EFI_EXECUTION_AUTO);
+	efi_net_state*state=NULL;
+	efi_net_nic*nic=NULL;
+	uintn_t token=0,handle=0,cross=0,interface=0,backing=0;
+	bool same_installed=false,cross_installed=false,result=false;
+	if(!domain||efi_execution_tables_create(domain)||!wait_for_nics(domain))goto done;
+	state=efi_provider_state(domain,EFI_PROVIDER_NETWORK);
+	nic=state&&state->nics?
+		container_of(list_first(state->nics),efi_net_nic,node):NULL;
+	if(!nic||efi_domain_allocate_pool(domain,efi_bs_data,sizeof(token),&token))goto done;
+	*(uintn_t*)mm_phys_to_virt(token)=0;
+	uint64_t create_args[]={
+		nic->backing+offsetof(efi_net_nic_pool,udp4_binding),token
+	};
+	if(efi_provider_invoke(domain,EFI_PROVIDER_NETWORK,
+		EFI_NET_BINDING_CREATE_CHILD,create_args)!=EFI_SUCCESS)goto done;
+	handle=*(uintn_t*)mm_phys_to_virt(token);
+	if(!handle||efi_protocol_lookup(domain,handle,&gEfiUdp4ProtocolGuid,&interface))goto done;
+	mutex_lock_uninterruptible(&state->lock);
+	for(list*l=list_first(nic->children);l;l=list_next(l)){
+		container_val(child,l,efi_net_child,node);
+		if(child->handle==handle){backing=child->backing;break;}
+	}
+	mutex_unlock(&state->lock);
+	if(!backing)goto done;
+	efi_protocol_binding same={backing_alias_guid,backing+8};
+	if(efi_protocol_install_many(domain,&handle,&same,1,false,false,NULL,NULL)!=EFI_SUCCESS)goto done;
+	same_installed=true;
+	efi_protocol_binding cross_pair={backing_cross_alias_guid,backing};
+	if(efi_protocol_install_many(domain,&cross,&cross_pair,1,true,false,NULL,NULL)!=EFI_SUCCESS)goto done;
+	cross_installed=true;
+	efi_status blocked=efi_net_destroy_child(domain,nic,handle);
+	efi_status retained=efi_domain_protect_owned(
+		domain,backing,1,efi_bs_data,VM_READ|VM_WRITE
+	);
+	uintn_t observed=0,observed_cross=0;
+	bool aliases=efi_protocol_lookup(domain,handle,&backing_alias_guid,&observed)==EFI_SUCCESS&&
+		observed==backing+8&&efi_protocol_lookup(domain,cross,
+		&backing_cross_alias_guid,&observed_cross)==EFI_SUCCESS&&observed_cross==backing;
+	(void)efi_protocol_uninstall_many(domain,handle,&same,1);
+	same_installed=false;
+	(void)efi_protocol_uninstall_many(domain,cross,&cross_pair,1);
+	cross_installed=false;
+	efi_status destroyed=efi_net_destroy_child(domain,nic,handle);
+	efi_status freed=efi_domain_protect_owned(
+		domain,backing,1,efi_bs_data,VM_READ|VM_WRITE
+	);
+	result=blocked==EFI_ACCESS_DENIED&&retained==EFI_SUCCESS&&aliases&&
+		destroyed==EFI_SUCCESS&&freed==EFI_NOT_FOUND;
+done:
+	if(same_installed)(void)efi_protocol_uninstall_many(domain,handle,
+		&(efi_protocol_binding){backing_alias_guid,backing+8},1);
+	if(cross_installed){
+		(void)efi_protocol_uninstall_many(domain,cross,
+			&(efi_protocol_binding){backing_cross_alias_guid,backing},1);
+		efi_protocol_remove_handle(domain,cross);
+	}
+	if(domain&&handle&&efi_protocol_handle_valid(domain,handle)&&state&&nic)
+		(void)efi_net_destroy_child(domain,nic,handle);
+	if(token)(void)efi_domain_free_pool(domain,token);
+	if(domain){
+		if(!result)log_error("network backing alias test failed");
+		destroy_domain(domain);
+	}
+	return result;
 }
 
 static int test_nic_xmit(net_device*,const void*,size_t){
@@ -583,6 +653,8 @@ static int net_selftest(void){
 	test_nic_removal(true);
 	test_nic_removal(false);
 	log_info("EFI network test phase: child method lifetime");
+	check(test_child_backing_aliases(),
+		"Network child backing rejects same-handle and cross-handle aliases");
 	test_child_method_removal_lifetime();
 	log_info("EFI network test phase: route snapshot");
 	test_route_snapshot();

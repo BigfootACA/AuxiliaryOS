@@ -694,7 +694,9 @@ void efi_net_children_clear(efi_domain*domain,efi_net_nic*nic){
 		list_obj_strip(&nic->children,&child->node);
 		efi_protocol_binding binding = {*child_guid(child->kind), child->backing};
 
-		if(efi_protocol_remove_binding(domain, child->handle, &binding)==EFI_ACCESS_DENIED)
+		if(efi_protocol_remove_binding_guarded(
+			domain,child->handle,&binding,child->backing,1
+		)==EFI_ACCESS_DENIED)
 			child->backing=0;
 		(void)efi_protocol_close(domain, nic->handle, child_binding_guid(child->kind),
 					 nic->handle, child->handle);
@@ -714,7 +716,9 @@ efi_status efi_net_destroy_child(efi_domain*domain,efi_net_nic*nic,uint64_t hand
 				return EFI_ACCESS_DENIED;
 		}
 		efi_protocol_binding binding={*child_guid(child->kind),child->backing};
-		efi_status status=efi_protocol_uninstall_many(domain,child->handle,&binding,1);
+		efi_status status=efi_protocol_uninstall_many_guarded(
+			domain,child->handle,&binding,1,child->backing,1
+		);
 		if(status!=EFI_SUCCESS)return status;
 		(void)efi_protocol_close(
 			domain,nic->handle,child_binding_guid(child->kind),

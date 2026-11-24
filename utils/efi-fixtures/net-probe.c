@@ -1069,6 +1069,8 @@ static bool test_udp4(net_interface*nic){
 	efi_udp4_protocol*udp=NULL;
 	if(!create_child(nic->udp4_binding,&protocol_guid,&handle,(void**)&udp,
 		"create a Udp4 child"))return false;
+	if(!require(nic->tcp4_binding->destroy_child(nic->tcp4_binding,handle)==EFI_UNSUPPORTED,
+		"Network DestroyChild rejects a valid child from another service binding"))return false;
 	efi_udp4_config_data config={
 		.accept_broadcast=1,
 		.receive_timeout=1000,

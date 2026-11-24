@@ -149,7 +149,9 @@ static void destroy_station(efi_domain*domain,efi_wifi_station*station){
 		efi_protocol_binding binding = {gEfiSupplicantProtocolGuid, child->supplicant};
 
 		list_obj_strip(&station->children,&child->node);
-		if(efi_protocol_remove_binding(domain, child->handle, &binding)==EFI_ACCESS_DENIED)
+		if(efi_protocol_remove_binding_guarded(
+			domain,child->handle,&binding,child->backing,1
+		)==EFI_ACCESS_DENIED)
 			child->backing=0;
 		(void)efi_protocol_close(domain, station->handle,
 					 &gEfiSupplicantServiceBindingProtocolGuid,
@@ -529,7 +531,9 @@ efi_status efi_wifi_destroy_child(efi_domain*domain,efi_wifi_station*station,uin
 		container_val(child,l,efi_wifi_child,node);
 		if(child->handle!=(uintn_t)handle)continue;
 		efi_protocol_binding binding={gEfiSupplicantProtocolGuid,child->supplicant};
-		efi_status status=efi_protocol_uninstall_many(domain,child->handle,&binding,1);
+		efi_status status=efi_protocol_uninstall_many_guarded(
+			domain,child->handle,&binding,1,child->backing,1
+		);
 		if(status!=EFI_SUCCESS){
 			mutex_unlock(&state->lock);
 			return status;

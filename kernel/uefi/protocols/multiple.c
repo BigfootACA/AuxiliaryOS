@@ -127,8 +127,12 @@ static void*uninstall_entries_alloc(efi_domain*domain,size_t size){
 	return zalloc(size);
 }
 
-efi_status efi_protocol_uninstall_many(efi_domain*domain,uintn_t handle,const efi_protocol_binding*pairs,size_t count){
-	if(!domain||!pairs_valid(pairs,count))return EFI_INVALID_PARAMETER;
+efi_status efi_protocol_uninstall_many_guarded(
+	efi_domain*domain,uintn_t handle,const efi_protocol_binding*pairs,size_t count,
+	uintn_t backing,size_t pages
+){
+	if(!domain||!pairs_valid(pairs,count)||(backing&&!pages)||(!backing&&pages))
+		return EFI_INVALID_PARAMETER;
 	efi_protocol_entry**entries=NULL;
 	efi_status status=EFI_SUCCESS;
 	bool owned=false;
@@ -142,7 +146,9 @@ efi_status efi_protocol_uninstall_many(efi_domain*domain,uintn_t handle,const ef
 		goto done;
 	}
 	if(!efi_protocol_has_handle_locked(domain,handle)){
-		status=EFI_INVALID_PARAMETER;
+		status=backing&&efi_protocol_backing_alias_locked(
+			domain,backing,pages,NULL,0
+		)?EFI_ACCESS_DENIED:EFI_INVALID_PARAMETER;
 		goto done;
 	}
 	if(count&&domain->protocol_sequence==UINT64_MAX){
@@ -152,13 +158,21 @@ efi_status efi_protocol_uninstall_many(efi_domain*domain,uintn_t handle,const ef
 	for(size_t i=0;i<count;i++){
 		entries[i]=efi_protocol_find_locked(domain,handle,&pairs[i].guid);
 		if(!entries[i]||entries[i]->interface!=pairs[i].interface){
-			status=EFI_NOT_FOUND;
+			status=backing&&efi_protocol_backing_alias_locked(
+				domain,backing,pages,entries,i
+			)?EFI_ACCESS_DENIED:EFI_NOT_FOUND;
 			goto done;
 		}
 		if(efi_protocol_open_busy_locked(entries[i])){
 			status=EFI_ACCESS_DENIED;
 			goto done;
 		}
+	}
+	if(backing&&efi_protocol_backing_alias_locked(
+		domain,backing,pages,entries,count
+	)){
+		status=EFI_ACCESS_DENIED;
+		goto done;
 	}
 	for(size_t i=0;i<count;i++){
 		efi_protocol_open_clear_locked(domain,entries[i]);
@@ -180,4 +194,10 @@ done:
 	if(owned)efi_domain_free_owned(domain,handle,1);
 	if(status==EFI_SUCCESS)for(size_t i=0;i<count;i++)efi_protocol_observers_notify(domain,&pairs[i].guid);
 	return status;
+}
+
+efi_status efi_protocol_uninstall_many(
+	efi_domain*domain,uintn_t handle,const efi_protocol_binding*pairs,size_t count
+){
+	return efi_protocol_uninstall_many_guarded(domain,handle,pairs,count,0,0);
 }

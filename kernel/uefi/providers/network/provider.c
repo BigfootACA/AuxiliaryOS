@@ -188,7 +188,11 @@ static efi_status invoke_network(efi_domain*domain,void*data,unsigned method,con
 				}
 			}
 		}else if(method==EFI_NET_BINDING_DESTROY_CHILD){
-			for(list*l=list_first(state->nics);l&&status==EFI_INVALID_PARAMETER;l=list_next(l)){
+			if(args[1]>UINTN_MAX||!args[1]||
+				!efi_protocol_handle_valid(domain,(uintn_t)args[1])){
+				status=EFI_INVALID_PARAMETER;
+			}else status=EFI_UNSUPPORTED;
+			for(list*l=list_first(state->nics);l&&status==EFI_UNSUPPORTED;l=list_next(l)){
 				container_val(nic,l,efi_net_nic,node);
 				for(list*c=list_first(nic->children);c;c=list_next(c)){
 					container_val(child,c,efi_net_child,node);

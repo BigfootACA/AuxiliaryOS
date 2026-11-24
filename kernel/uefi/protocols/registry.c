@@ -126,6 +126,25 @@ efi_status efi_protocol_entry_new(efi_domain*domain,const efi_protocol_binding*p
 	return EFI_SUCCESS;
 }
 
+bool efi_protocol_backing_alias_locked(
+	efi_domain*domain,uintn_t backing,size_t pages,
+	efi_protocol_entry*const*ignored,size_t ignored_count
+){
+	if(!backing||!pages||pages>UINTN_MAX/PAGE_SIZE||
+		backing>UINTN_MAX-pages*PAGE_SIZE)return true;
+	uintn_t end=backing+pages*PAGE_SIZE;
+	for(list*l=list_first(domain->protocols);l;l=list_next(l)){
+		container_val(entry,l,efi_protocol_entry,node);
+		bool skip=false;
+		for(size_t i=0;i<ignored_count;i++)if(ignored[i]==entry){
+			skip=true;
+			break;
+		}
+		if(!skip&&entry->interface>=backing&&entry->interface<end)return true;
+	}
+	return false;
+}
+
 efi_status efi_protocol_install(efi_domain*domain,uintn_t*handle,const efi_guid*guid,uintn_t interface,bool create){
 	if(!guid)return EFI_INVALID_PARAMETER;
 	efi_protocol_binding pair={.guid=*guid,.interface=interface};
@@ -206,21 +225,35 @@ done:
 }
 
 efi_status efi_protocol_remove_binding(efi_domain *domain, uintn_t handle,
-				 const efi_protocol_binding *pair)
-{
+					 const efi_protocol_binding *pair){
+	return efi_protocol_remove_binding_guarded(domain,handle,pair,0,0);
+}
+
+efi_status efi_protocol_remove_binding_guarded(
+	efi_domain *domain, uintn_t handle, const efi_protocol_binding *pair,
+	uintn_t backing, size_t pages
+){
 	efi_protocol_entry *entry, *remaining;
 	bool owned = false;
 	efi_status status;
 
-	if (!domain || !handle || !pair)
+	if (!domain || !handle || !pair || (backing && !pages) || (!backing && pages))
 		return EFI_INVALID_PARAMETER;
 	mutex_lock_uninterruptible(&domain->protocol_lock);
 	entry = efi_protocol_find_locked(domain, handle, &pair->guid);
 	if (!entry) {
-		status = EFI_NOT_FOUND;
+		status = backing&&efi_protocol_backing_alias_locked(
+			domain,backing,pages,NULL,0
+		)?EFI_ACCESS_DENIED:EFI_NOT_FOUND;
 		goto done;
 	}
 	if (entry->interface != pair->interface) {
+		status = EFI_ACCESS_DENIED;
+		goto done;
+	}
+	if (backing&&efi_protocol_backing_alias_locked(
+		domain,backing,pages,&entry,1
+	)){
 		status = EFI_ACCESS_DENIED;
 		goto done;
 	}

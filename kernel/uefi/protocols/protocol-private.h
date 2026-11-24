@@ -48,6 +48,10 @@ extern void efi_protocol_link_locked(efi_domain*domain,efi_protocol_entry*entry)
 extern void efi_protocol_unlink_locked(efi_domain*domain,efi_protocol_entry*entry);
 extern efi_status efi_protocol_entry_new(efi_domain*domain,const efi_protocol_binding*pair,efi_protocol_entry**entry);
 extern void efi_protocol_entry_free(efi_protocol_entry*entry);
+extern bool efi_protocol_backing_alias_locked(
+	efi_domain*domain,uintn_t backing,size_t pages,
+	efi_protocol_entry*const*ignored,size_t ignored_count
+);
 extern void efi_protocol_signal_locked(efi_domain*domain,const efi_guid*guid);
 extern void efi_protocol_open_clear_locked(efi_domain*domain,efi_protocol_entry*entry);
 extern bool efi_protocol_open_busy_locked(efi_protocol_entry*entry);

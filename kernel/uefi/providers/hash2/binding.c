@@ -58,7 +58,9 @@ efi_status efi_hash2_destroy_child(efi_domain*domain,efi_hash2_state*state,uint6
 		container_val(child,l,efi_hash2_child,node);
 		if(child->handle!=handle)continue;
 		efi_protocol_binding binding={gEfiHash2ProtocolGuid,child->backing};
-		efi_status status=efi_protocol_uninstall_many(domain,child->handle,&binding,1);
+		efi_status status=efi_protocol_uninstall_many_guarded(
+			domain,child->handle,&binding,1,child->backing,1
+		);
 		if(status!=EFI_SUCCESS)return status;
 		/* Removing the last child protocol already drops every controller open.
 		 * A borrowed handle retaining other protocols needs its parent close. */

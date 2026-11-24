@@ -30,6 +30,8 @@ static uintn_t scratch;
 static uintn_t wifi_controller,wifi,supplicant,adapter;
 static struct wireless_peer*efi_wifi_peer;
 static const efi_guid borrowed_wifi_guid = {0x8237a005, 1, 2, {3}};
+static const efi_guid backing_alias_wifi_guid = {0x8237a008, 1, 2, {3}};
+static const efi_guid backing_cross_wifi_guid = {0x8237a009, 1, 2, {3}};
 static uintn_t borrowed_for_removal;
 static uintn_t borrowed_for_removal_backing;
 static uintn_t borrowed_for_removal_replacement;
@@ -1172,6 +1174,53 @@ static bool create_test_child(wifi_child_fixture*fixture){
 	return false;
 }
 
+static bool child_backing_aliases_rejected(void){
+	wifi_child_fixture fixture={0};
+	uintn_t binding=0,cross=0,observed=0,observed_cross=0;
+	bool same_installed=false,cross_installed=false,result=false;
+	if(!create_test_child(&fixture)||efi_protocol_lookup(
+		domain,wifi,&gEfiSupplicantServiceBindingProtocolGuid,&binding
+	))goto done;
+	efi_protocol_binding same={backing_alias_wifi_guid,fixture.backing+8};
+	if(efi_protocol_install_many(domain,&fixture.handle,&same,1,false,false,NULL,NULL)!=EFI_SUCCESS)
+		goto done;
+	same_installed=true;
+	efi_protocol_binding cross_pair={backing_cross_wifi_guid,fixture.backing};
+	if(efi_protocol_install_many(domain,&cross,&cross_pair,1,true,false,NULL,NULL)!=EFI_SUCCESS)
+		goto done;
+	cross_installed=true;
+	uint64_t destroy_args[]={binding,fixture.handle};
+	efi_status blocked=invoke(EFI_WIFI_SUPPLICANT_DESTROY_CHILD,destroy_args);
+	efi_status retained=efi_domain_protect_owned(
+		domain,fixture.backing,1,efi_bs_data,VM_READ|VM_WRITE
+	);
+	bool aliases=efi_protocol_lookup(domain,fixture.handle,
+		&backing_alias_wifi_guid,&observed)==EFI_SUCCESS&&observed==fixture.backing+8&&
+		efi_protocol_lookup(domain,cross,&backing_cross_wifi_guid,
+		&observed_cross)==EFI_SUCCESS&&observed_cross==fixture.backing;
+	(void)efi_protocol_uninstall_many(domain,fixture.handle,&same,1);
+	same_installed=false;
+	(void)efi_protocol_uninstall_many(domain,cross,&cross_pair,1);
+	cross_installed=false;
+	efi_status destroyed=invoke(EFI_WIFI_SUPPLICANT_DESTROY_CHILD,destroy_args);
+	efi_status freed=efi_domain_protect_owned(
+		domain,fixture.backing,1,efi_bs_data,VM_READ|VM_WRITE
+	);
+	result=blocked==EFI_ACCESS_DENIED&&retained==EFI_SUCCESS&&aliases&&
+		destroyed==EFI_SUCCESS&&freed==EFI_NOT_FOUND;
+done:
+	if(same_installed)(void)efi_protocol_uninstall_many(domain,fixture.handle,
+		&(efi_protocol_binding){backing_alias_wifi_guid,fixture.backing+8},1);
+	if(cross_installed){
+		(void)efi_protocol_uninstall_many(domain,cross,
+			&(efi_protocol_binding){backing_cross_wifi_guid,fixture.backing},1);
+		efi_protocol_remove_handle(domain,cross);
+	}
+	if(fixture.child&&efi_protocol_handle_valid(domain,fixture.handle))
+		(void)efi_wifi_destroy_child(domain,fixture.station,fixture.handle);
+	return result;
+}
+
 static bool child_uninstall_failure_retains_owner(void){
 	wifi_child_fixture fixture={0};
 	uintn_t opened=0;
@@ -2109,6 +2158,8 @@ static int wifi_selftest(void){
 	check(supplicant_destroy_child_statuses(),
 		"WiFi DestroyChild classifies invalid and unrelated handles");
 	check(supplicant_borrowed_child(), "Supplicant honors borrowed child handles");
+	check(child_backing_aliases_rejected(),
+		"Supplicant child backing rejects same-handle and cross-handle aliases");
 	check(
 		child_uninstall_failure_retains_owner(),
 		"busy child uninstall preserves its owner and permits a later retry"

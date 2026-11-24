@@ -66,6 +66,10 @@ extern efi_status efi_protocol_modify(efi_domain*domain,uintn_t handle,const efi
 extern void efi_protocol_remove_handle(efi_domain*domain,uintn_t handle);
 extern efi_status efi_protocol_remove_binding(efi_domain *domain, uintn_t handle,
 					const efi_protocol_binding *pair);
+extern efi_status efi_protocol_remove_binding_guarded(
+	efi_domain *domain, uintn_t handle, const efi_protocol_binding *pair,
+	uintn_t backing, size_t pages
+);
 extern efi_status efi_protocol_first(efi_domain*domain,const efi_guid*guid,uintn_t*interface);
 /* A GUID has at most one interface per handle; NULL counts every installed interface. */
 extern size_t efi_protocol_count(efi_domain*domain,const efi_guid*guid);
@@ -91,6 +95,10 @@ extern efi_status efi_protocol_install_many_excluding(
 	efi_protocol_handle_emit emit, void *context
 );
 extern efi_status efi_protocol_uninstall_many(efi_domain*domain,uintn_t handle,const efi_protocol_binding*pairs,size_t count);
+extern efi_status efi_protocol_uninstall_many_guarded(
+	efi_domain*domain,uintn_t handle,const efi_protocol_binding*pairs,size_t count,
+	uintn_t backing,size_t pages
+);
 /* Publish a service child and its parent BY_CHILD open atomically. The emit
  * callback only copies the final handle and must not reenter protocol APIs. */
 extern efi_status efi_protocol_install_child(
