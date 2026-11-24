@@ -15,6 +15,9 @@
 
 static uint32_t pixels[TEST_WIDTH*TEST_HEIGHT];
 static unsigned failures,checks;
+static unsigned flushes;
+static lv_area_t expected_flush_area;
+static bool flush_hit;
 
 static void check(bool condition,const char*message){
 	checks++;
@@ -24,7 +27,13 @@ static void check(bool condition,const char*message){
 }
 
 static void flush_display(lv_display_t*display,const lv_area_t*area,uint8_t*map){
-	(void)area;(void)map;
+	if(area){
+		flushes++;
+		if(area->x1<=expected_flush_area.x2&&area->x2>=expected_flush_area.x1&&
+			area->y1<=expected_flush_area.y2&&area->y2>=expected_flush_area.y1)
+			flush_hit=true;
+	}
+	(void)map;
 	lv_display_flush_ready(display);
 }
 
@@ -222,7 +231,7 @@ static void test_text_formats(lv_obj_t *parent)
 	}
 }
 
-static void test_subject_display_growth(lv_obj_t*parent){
+static void test_subject_display_growth(lv_display_t*display,lv_obj_t*parent){
 	static const char xml[]=
 		"<component><subjects><string name=\"message\" value=\"\"/>"
 		"</subjects><view name=\"root\">"
@@ -244,6 +253,14 @@ static void test_subject_display_growth(lv_obj_t*parent){
 	check(one&&!strcmp(lv_label_get_text(one),text)&&two&&
 		!strcmp(lv_label_get_text(two),text),
 		"an empty subject accepts a longer update without truncation");
+	{
+		lv_area_t label_area;
+		lv_obj_get_coords(one,&label_area);
+		expected_flush_area=label_area;flushes=0;flush_hit=false;
+		lv_refr_now(display);
+		check(flushes>0&&flush_hit,
+			"a subject update invalidates and flushes the label display area");
+	}
 	aux_lv_xml_close(doc);
 }
 
@@ -368,12 +385,54 @@ static void test_subject_model(lv_obj_t*parent){
 	check(doc&&aux_lv_xml_subject_attach(doc,"missing")<0&&errno==ENOENT,
 		"an unknown subject attach returns ENOENT");
 	errno=0;
-	check(doc&&aux_lv_xml_subject_set_string(doc,"count","x",1)<0&&errno==EINVAL,
-		"a string update on an integer subject returns EINVAL");
+	check(doc&&aux_lv_xml_subject_set_int(doc,"count",12)==0&&
+		aux_lv_xml_subject_set_string(doc,"count","x",1)<0&&errno==EINVAL&&
+		!strcmp(lv_label_get_text(aux_lv_xml_find(doc,"one")),"A:-1"),
+		"a wrong-type string update restores the integer fallback");
 	errno=0;
 	check(doc&&aux_lv_xml_subject_get_type(doc,"",&type)<0&&errno==EINVAL,
 		"an empty subject name returns EINVAL");
 	aux_lv_xml_close(doc);
+
+	doc=load_xml(parent,string_xml,"<subject-wrong-int.xml>",NULL,&diag);
+	one=doc?aux_lv_xml_find(doc,"one"):NULL;
+	two=doc?aux_lv_xml_find(doc,"two"):NULL;
+	check(doc&&aux_lv_xml_subject_attach(doc,"message")==0&&
+		aux_lv_xml_subject_set_string(doc,"message","live",4)==0&&
+		!strcmp(lv_label_get_text(one),"live"),
+		"a string subject accepts a live value before a wrong-type update");
+	errno=0;
+	check(doc&&aux_lv_xml_subject_set_int(doc,"message",7)<0&&errno==EINVAL&&
+		!strcmp(lv_label_get_text(one),"")&&!strcmp(lv_label_get_text(two),""),
+		"a wrong-type integer update restores the string fallback");
+	aux_lv_xml_close(doc);
+
+	{
+		static const char invalid_utf8_xml[]=
+			"<component><subjects><string name=\"bad\" value=\"\xc0\x80\"/>"
+			"</subjects><view name=\"root\"><lv_label name=\"label\" "
+			"bind_text=\"bad\"/></view></component>";
+		static const char invalid_nul_tail[]=
+			"y\"/></subjects><view name=\"root\"><lv_label name=\"label\" "
+			"bind_text=\"bad\"/></view></component>";
+		char invalid_nul_xml[sizeof("<component><subjects><string name=\"bad\" value=\"x")+
+			sizeof(invalid_nul_tail)];
+		aux_lv_xml_doc*bad;
+		size_t nul_prefix=strlen("<component><subjects><string name=\"bad\" value=\"x");
+		memcpy(invalid_nul_xml,
+			"<component><subjects><string name=\"bad\" value=\"x",nul_prefix);
+		invalid_nul_xml[nul_prefix]=0;
+		memcpy(invalid_nul_xml+nul_prefix+1,invalid_nul_tail,
+			sizeof(invalid_nul_tail));
+		bad=load_xml(parent,invalid_utf8_xml,"<invalid-fallback.xml>",NULL,&diag);
+		check(!bad&&diag.error==EILSEQ,
+			"invalid UTF-8 in an XML fallback is rejected at load time");
+		bad=aux_lv_xml_load(parent,invalid_nul_xml,
+			nul_prefix+1+strlen(invalid_nul_tail),
+			"<invalid-nul-fallback.xml>",NULL,&diag);
+		check(!bad&&diag.error==EINVAL,
+			"an embedded NUL in an XML fallback is rejected at load time");
+	}
 
 	doc=load_xml(parent,no_reader_xml,"<subject-no-reader.xml>",NULL,&diag);
 	errno=0;
@@ -443,6 +502,14 @@ static void test_limits(lv_obj_t*parent){
 		check(!doc&&diag.error==E2BIG,"the depth limit returns E2BIG");
 		aux_lv_xml_close(doc);free(text);
 	}
+	text=xml_with_depth(AUX_LV_XML_DEPTH_MAX+16U);
+	check(text!=NULL,"the adversarial depth fixture allocates");
+	if(text){
+		doc=load_xml(parent,text,"<deep.xml>",NULL,&diag);
+		check(!doc&&diag.error==E2BIG,
+			"deep nesting is rejected before resource growth");
+		aux_lv_xml_close(doc);free(text);
+	}
 	text=xml_with_events(AUX_LV_XML_OBJECT_MAX*2U+1U);
 	check(text!=NULL,"the event-limit fixture allocates");
 	if(text){
@@ -460,7 +527,65 @@ static void test_limits(lv_obj_t*parent){
 		check(!doc&&diag.error==E2BIG,"an overlong object name returns E2BIG");
 		aux_lv_xml_close(doc);
 	}
+	text=malloc(AUX_LV_XML_SOURCE_MAX+1U);
+	check(text!=NULL,"the oversized XML fixture allocates");
+	if(text){
+		memset(text,'x',AUX_LV_XML_SOURCE_MAX+1U);
+		doc=aux_lv_xml_load(parent,text,AUX_LV_XML_SOURCE_MAX+1U,
+			"<oversized.xml>",NULL,&diag);
+		check(!doc&&diag.error==E2BIG,
+			"an oversized XML source is rejected before parsing");
+		aux_lv_xml_close(doc);free(text);
+	}
+	doc=load_xml(parent,"<component><view name=\"root\"><lv_obj>",
+		"<truncated.xml>",NULL,&diag);
+	check(!doc&&diag.error==EINVAL,
+		"a truncated XML document is rejected without a partial view");
+	aux_lv_xml_close(doc);
 	check(lv_obj_get_child_count(parent)==0,"failed limit loads leave no widgets");
+}
+
+static void test_subject_lifecycle(lv_obj_t*parent){
+	static const char xml[]=
+		"<component><subjects><string name=\"message\" value=\"fallback\"/>"
+		"</subjects><view name=\"root\"><lv_label name=\"label\" "
+		"bind_text=\"message\"/></view></component>";
+	aux_lv_xml_diag diag;
+	aux_lv_xml_doc*doc;
+	lv_obj_t*label,*root;
+	errno=0;
+	doc=load_xml(parent,xml,"<lifecycle.xml>",NULL,&diag);
+	label=doc?aux_lv_xml_find(doc,"label"):NULL;
+	root=doc?aux_lv_xml_root(doc):NULL;
+	check(doc&&label&&root&&aux_lv_xml_subject_attach(doc,"message")==0&&
+		aux_lv_xml_subject_set_string(doc,"message","live",4)==0&&
+		!strcmp(lv_label_get_text(label),"live"),
+		"a lifecycle subject has a live display value");
+	if(label)lv_obj_delete(label);
+	check(doc&&aux_lv_xml_find(doc,"label")==NULL&&errno==ENOENT&&
+		aux_lv_xml_subject_set_string(doc,"message","after-last-reader",17)==0,
+		"removing the last reader leaves a safe, non-dangling subject");
+	aux_lv_xml_close(doc);
+	check(lv_obj_get_child_count(parent)==0,
+		"closing after the last reader removes every widget");
+
+	doc=load_xml(parent,xml,"<rebuild-old.xml>",NULL,&diag);
+	root=doc?aux_lv_xml_root(doc):NULL;
+	check(doc&&root&&aux_lv_xml_subject_attach(doc,"message")==0,
+		"a document can be rebuilt after its predecessor closes");
+	if(root)lv_obj_delete(root);
+	errno=0;
+	check(doc&&aux_lv_xml_root(doc)==NULL&&errno==ENOENT,
+		"deleting the root invalidates the old document view");
+	aux_lv_xml_close(doc);
+	doc=load_xml(parent,xml,"<rebuild-new.xml>",NULL,&diag);
+	label=doc?aux_lv_xml_find(doc,"label"):NULL;
+	check(doc&&label&&aux_lv_xml_subject_attach(doc,"message")==0&&
+		!strcmp(lv_label_get_text(label),"fallback"),
+		"a rebuilt document does not inherit the old subject value");
+	aux_lv_xml_close(doc);
+	check(lv_obj_get_child_count(parent)==0,
+		"closing a rebuilt document leaves no stale widgets");
 }
 
 static const char main_xml[]=
@@ -750,9 +875,10 @@ int main(void){
 	lv_obj_set_style_bg_opa(screen,LV_OPA_COVER,0);
 	test_errors(screen);
 	test_text_formats(screen);
-	test_subject_display_growth(screen);
+	test_subject_display_growth(display,screen);
 	test_subject_model(screen);
 	test_limits(screen);
+	test_subject_lifecycle(screen);
 	test_bridge(display,screen);
 	test_close_in_callback(screen);
 	test_engine_api(screen,&script_python,

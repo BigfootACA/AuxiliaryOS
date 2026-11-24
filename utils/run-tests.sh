@@ -273,6 +273,7 @@ group_runs_case(){
 		uefi-smp4)group_runs_case uefi;;
 		efi-nv-smp1)group_runs_case efi-nv;;
 		efi-el1-vhe-smp4)group_runs_case efi-el1;;
+		gui-xml)group_runs_case gui;;
 		*)return 1;;
 	esac
 }

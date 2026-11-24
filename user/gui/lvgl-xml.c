@@ -17,6 +17,8 @@
 #define XML_BINDING_MAX (AUX_LV_XML_OBJECT_MAX*2U)
 #define XML_STRING_MAX 256U
 #define XML_TEXT_MAX 512U
+#define XML_PREFLIGHT_NODE_MAX (AUX_LV_XML_OBJECT_MAX*4U)
+#define XML_PREFLIGHT_DEPTH_MAX (AUX_LV_XML_DEPTH_MAX+2U)
 
 enum xml_widget_kind{
 	XML_WIDGET_OBJ,
@@ -81,6 +83,96 @@ static int xml_text_dup(const char*text,char**result,size_t maximum){
 	if(!(copy=strdup(text)))return -1;
 	*result=copy;
 	return 0;
+}
+
+static bool xml_utf8_valid(const char*value,size_t length){
+	for(size_t index=0;index<length;index++){
+		unsigned char first=(unsigned char)value[index];
+		if(first<0x80)continue;
+		if(first>=0xc2&&first<=0xdf){
+			if(index+1>=length||(unsigned char)value[index+1]<0x80||
+				(unsigned char)value[index+1]>0xbf)return false;
+			index++;continue;
+		}
+		if(first>=0xe0&&first<=0xef){
+			if(index+2>=length||(unsigned char)value[index+1]<0x80||
+				(unsigned char)value[index+1]>0xbf||
+				(unsigned char)value[index+2]<0x80||
+				(unsigned char)value[index+2]>0xbf||
+				(first==0xe0&&(unsigned char)value[index+1]<0xa0)||
+				(first==0xed&&(unsigned char)value[index+1]>=0xa0))return false;
+			index+=2;continue;
+		}
+		if(first>=0xf0&&first<=0xf4){
+			if(index+3>=length||(unsigned char)value[index+1]<0x80||
+				(unsigned char)value[index+1]>0xbf||
+				(unsigned char)value[index+2]<0x80||
+				(unsigned char)value[index+2]>0xbf||
+				(unsigned char)value[index+3]<0x80||
+				(unsigned char)value[index+3]>0xbf||
+				(first==0xf0&&(unsigned char)value[index+1]<0x90)||
+				(first==0xf4&&(unsigned char)value[index+1]>=0x90))return false;
+			index+=3;continue;
+		}
+		return false;
+	}
+	return true;
+}
+
+static int xml_preflight(const char*text,size_t length){
+	unsigned depth=0,nodes=0;
+	for(size_t index=0;index<length;){
+		size_t end,begin;
+		char quote=0;
+		bool closing,self_closing;
+		if(text[index]!='<'){index++;continue;}
+		if(index+1>=length)return EINVAL;
+		if(!memcmp(text+index,"<!--",4)){
+			const char*mark=memmem(text+index+4,length-index-4,"-->",3);
+			if(!mark)return EINVAL;
+			index=(size_t)(mark-text)+3;continue;
+		}
+		if(!memcmp(text+index,"<![CDATA[",9)){
+			const char*mark=memmem(text+index+9,length-index-9,"]]>",3);
+			if(!mark)return EINVAL;
+			index=(size_t)(mark-text)+3;continue;
+		}
+		if(text[index+1]=='?'){
+			const char*mark=memmem(text+index+2,length-index-2,"?>",2);
+			if(!mark)return EINVAL;
+			index=(size_t)(mark-text)+2;continue;
+		}
+		if(text[index+1]=='!')return EINVAL;
+		closing=text[index+1]=='/';
+		begin=index+(closing?2U:1U);
+		if(begin>=length||isspace((unsigned char)text[begin])||
+			text[begin]=='>'||text[begin]=='/')return EINVAL;
+		for(end=begin;end<length;end++){
+			char character=text[end];
+			if(quote){
+				if(character==quote)quote=0;
+				continue;
+			}
+			if(character=='"'||character=='\''){quote=character;continue;}
+			if(character=='<')return EINVAL;
+			if(character=='>')break;
+		}
+		if(end>=length||quote)return EINVAL;
+		if(closing){
+			if(!depth)return EINVAL;
+			depth--;
+		}else{
+			size_t last=end;
+			while(last>begin&&isspace((unsigned char)text[last-1]))last--;
+			self_closing=last>begin&&text[last-1]=='/';
+			if(++nodes>XML_PREFLIGHT_NODE_MAX)return E2BIG;
+			if(!self_closing){
+				if(++depth>XML_PREFLIGHT_DEPTH_MAX)return E2BIG;
+			}
+		}
+		index=end+1;
+	}
+	return depth?EINVAL:0;
 }
 
 static unsigned xml_object_count(const aux_lv_xml_doc*doc){
@@ -148,8 +240,11 @@ static void xml_object_deleted(lv_event_t*event){
 				if(binding->subject){
 					if(binding->write&&binding->subject->write_bindings)
 						binding->subject->write_bindings--;
-					if(!binding->write&&binding->subject->text_bindings)
+					if(!binding->write&&binding->subject->text_bindings){
 						binding->subject->text_bindings--;
+						if(!binding->subject->text_bindings)
+							binding->subject->display_attached=false;
+					}
 				}
 			}
 	item->obj=NULL;
@@ -1123,10 +1218,12 @@ static int xml_parse_subject(xml_parser_state*state,mxml_node_t*node,const char*
 		item->type=XML_SUBJECT_INT;
 	}else{
 		size=XML_STRING_MAX;
-		if(strlen(value)>=size){
+		if(strlen(value)>=size||memchr(value,0,strlen(value))||
+			!xml_utf8_valid(value,strlen(value))){
 			free(item->name);free(item);
-			return xml_fail(doc,state->path,0,E2BIG,
-				"string subject \"%s\" is too long",name);
+			return xml_fail(doc,state->path,0,
+				strlen(value)>=size?E2BIG:EILSEQ,
+				"invalid string subject \"%s\"",name);
 		}
 		if(!(item->buffer=malloc(size))||!(item->previous=malloc(size))||
 		   !(item->fallback=malloc(size))){
@@ -1407,6 +1504,8 @@ aux_lv_xml_doc*aux_lv_xml_load(
 	if(!parent||!text){ errno=EINVAL;goto fail; }
 	if(!length||length>AUX_LV_XML_SOURCE_MAX){ errno=E2BIG;goto fail; }
 	if(memchr(text,0,length)){ errno=EINVAL;goto fail; }
+	if(!xml_utf8_valid(text,length)){ errno=EILSEQ;goto fail; }
+	if((error=xml_preflight(text,length))==E2BIG){ errno=error;goto fail; }
 	if(!(source=malloc(length+1))){ errno=ENOMEM;goto fail; }
 	memcpy(source,text,length);source[length]=0;
 	if(!(doc=calloc(1,sizeof(*doc)))){ errno=ENOMEM;goto fail; }
@@ -1585,33 +1684,6 @@ int aux_lv_xml_subject_attach(aux_lv_xml_doc*doc,const char*name){
 	return 0;
 }
 
-static bool xml_utf8_valid(const char*value,size_t length){
-	for(size_t index=0;index<length;index++){
-		unsigned char first=(unsigned char)value[index];
-		if(first<0x80)continue;
-		if(first>=0xc2&&first<=0xdf){
-			if(index+1>=length||(value[index+1]&0xc0)!=0x80)return false;
-			index++;continue;
-		}
-		if(first>=0xe0&&first<=0xef){
-			if(index+2>=length||(value[index+1]&0xc0)!=0x80||
-			   (value[index+2]&0xc0)!=0x80||
-			   (first==0xe0&&(unsigned char)value[index+1]<0xa0)||
-			   (first==0xed&&(unsigned char)value[index+1]>=0xa0))return false;
-			index+=2;continue;
-		}
-		if(first>=0xf0&&first<=0xf4){
-			if(index+3>=length||(value[index+1]&0xc0)!=0x80||
-			   (value[index+2]&0xc0)!=0x80||(value[index+3]&0xc0)!=0x80||
-			   (first==0xf0&&(unsigned char)value[index+1]<0x90)||
-			   (first==0xf4&&(unsigned char)value[index+1]>=0x90))return false;
-			index+=3;continue;
-		}
-		return false;
-	}
-	return true;
-}
-
 int aux_lv_xml_subject_reset(aux_lv_xml_doc*doc,const char*name){
 	xml_subject*subject=xml_subject_get(doc,name);
 	if(!subject)return -1;
@@ -1626,7 +1698,9 @@ int aux_lv_xml_subject_set_int(
 ){
 	xml_subject*subject=xml_subject_get(doc,name);
 	if(!subject)return -1;
-	if(subject->type!=XML_SUBJECT_INT){ errno=EINVAL;return -1; }
+	if(subject->type!=XML_SUBJECT_INT){
+		(void)aux_lv_xml_subject_reset(doc,name);errno=EINVAL;return -1;
+	}
 	if(value<INT32_MIN||value>INT32_MAX){
 		int error=ERANGE;(void)aux_lv_xml_subject_reset(doc,name);errno=error;return -1;
 	}
@@ -1641,7 +1715,9 @@ int aux_lv_xml_subject_set_string(
 	char buffer[XML_STRING_MAX];
 	int error;
 	if(!subject)return -1;
-	if(subject->type!=XML_SUBJECT_STRING){ errno=EINVAL;return -1; }
+	if(subject->type!=XML_SUBJECT_STRING){
+		(void)aux_lv_xml_subject_reset(doc,name);errno=EINVAL;return -1;
+	}
 	if(!value){ error=EINVAL;goto invalid; }
 	if(length>=XML_STRING_MAX){ error=E2BIG;goto invalid; }
 	if(memchr(value,0,length)){ error=EILSEQ;goto invalid; }
