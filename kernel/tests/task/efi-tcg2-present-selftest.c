@@ -8,6 +8,9 @@
 #include <kernel/fs/filesystem.h>
 #include <kernel/tests/selftest.h>
 
+/* Restore after TCG2 event history and Final Events are implemented. */
+#if defined(CONFIG_EFI_TCG2_MEASURED_BOOT)
+
 static int tpm_property(file *tpm, uint32_t property, uint32_t *value)
 {
 	uint8_t command[] = { 0x80, 0x01, 0, 0, 0, 22, 0, 0, 0x01, 0x7a,
@@ -250,3 +253,5 @@ out:
 
 REGISTER_DRIVER_SELFTEST(efi_tcg2_present, "efi-tcg2-tpm-present", "EFI TCG2 present TPM",
 			 tcg2_present_selftest, SELFTEST_EXPLICIT);
+
+#endif

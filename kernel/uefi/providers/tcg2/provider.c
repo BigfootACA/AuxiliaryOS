@@ -24,6 +24,15 @@ typedef struct tcg2_state{
 	bool published;
 }tcg2_state;
 
+#ifdef CONFIG_SELFTEST
+static uint64_t tcg2_test_identity;
+
+void efi_tcg2_test_inject_identity(uint64_t identity){
+	tcg2_test_identity=identity;
+	efi_provider_discovery_changed();
+}
+#endif
+
 static void tpm_changed(void){
 	efi_provider_discovery_changed();
 }
@@ -265,11 +274,19 @@ fail:
 static int refresh(efi_domain*domain,void*data,efi_provider_refresh_kind kind){
 	(void)kind;
 	tcg2_state*state=data;
+#ifdef CONFIG_SELFTEST
+	/* A discovered TPM identity never makes an incomplete provider usable. */
+	(void)tcg2_test_identity;
+#endif
 	if(state->published){
 		efi_protocol_remove_handle(domain,state->backing);
 		state->published=false;
 	}
+#ifdef CONFIG_SELFTEST
+	state->identity=tcg2_test_identity;
+#else
 	state->identity = 0;
+#endif
 	state->backing = 0;
 	/* Event history and Final Events are not implemented yet. */
 	return 0;

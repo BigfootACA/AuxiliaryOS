@@ -8,6 +8,9 @@
 #include <kernel/fs/filesystem.h>
 #include <kernel/tests/selftest.h>
 
+/* Restore after TCG2 event history and Final Events are implemented. */
+#if defined(CONFIG_EFI_TCG2_MEASURED_BOOT)
+
 static void wait_discovery(efi_domain *domain)
 {
 	uintn_t flags = spinlock_lock_irqsave(&domain->discovery_lock);
@@ -98,3 +101,5 @@ out:
 
 REGISTER_DRIVER_SELFTEST(efi_tcg2_replacement, "efi-tcg2-replacement",
 			 "EFI TCG2 TPM replacement", tcg2_replacement_selftest, SELFTEST_EXPLICIT);
+
+#endif

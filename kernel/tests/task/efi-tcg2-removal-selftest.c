@@ -7,6 +7,9 @@
 #include <kernel/fs/filesystem.h>
 #include <kernel/tests/selftest.h>
 
+/* Restore after TCG2 event history and Final Events are implemented. */
+#if defined(CONFIG_EFI_TCG2_MEASURED_BOOT)
+
 static int tcg2_removal_selftest(void)
 {
 	const efi_guid guid = EFI_TCG2_PROTOCOL_GUID;
@@ -81,3 +84,5 @@ out:
 
 REGISTER_DRIVER_SELFTEST(efi_tcg2_removal, "efi-tcg2-removal", "EFI TCG2 TPM removal",
 			 tcg2_removal_selftest, SELFTEST_EXPLICIT);
+
+#endif

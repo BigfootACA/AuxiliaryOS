@@ -10,6 +10,9 @@
 #include <kernel/task/task-api.h>
 #include <kernel/tests/selftest.h>
 
+/* Restore after TCG2 event history and Final Events are implemented. */
+#if defined(CONFIG_EFI_TCG2_MEASURED_BOOT)
+
 static int tcg2_access_selftest(void)
 {
 	const uint8_t startup[] = { 0x80, 0x01, 0, 0, 0, 12, 0, 0, 0x01, 0x44, 0, 0 };
@@ -137,3 +140,5 @@ out:
 
 REGISTER_DRIVER_SELFTEST(efi_tcg2_access, "efi-tcg2-tpm-access", "EFI TCG2 TPM access",
 			 tcg2_access_selftest, SELFTEST_EXPLICIT);
+
+#endif

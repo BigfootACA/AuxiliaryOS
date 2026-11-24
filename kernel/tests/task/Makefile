@@ -26,6 +26,7 @@ target-kernel-tests-task += $(O)/kernel/tests/task/efi-dt-fixup-efi-boot-selftes
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-hash-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-provider-dependency-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-tcg2-absent-selftest.c.o
+target-kernel-tests-task += $(O)/kernel/tests/task/efi-tcg2-unavailable-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-tcg2-access-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-tcg2-event-log-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-tcg2-impostor-selftest.c.o

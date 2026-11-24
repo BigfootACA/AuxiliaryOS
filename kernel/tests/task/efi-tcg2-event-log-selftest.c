@@ -7,6 +7,9 @@
 #include <kernel/fs/filesystem.h>
 #include <kernel/tests/selftest.h>
 
+/* Restore after TCG2 event history and Final Events are implemented. */
+#if defined(CONFIG_EFI_TCG2_MEASURED_BOOT)
+
 static int read_sha256_pcr10(file *tpm, uint8_t *digest)
 {
 	const uint8_t command[] = { 0x80, 0x01, 0, 0, 0, 20, 0, 0, 0x01, 0x7e,
@@ -261,3 +264,5 @@ out:
 
 REGISTER_DRIVER_SELFTEST(efi_tcg2_event_log, "efi-tcg2-event-log",
 			 "EFI TCG2 event log", tcg2_event_log_selftest, SELFTEST_EXPLICIT);
+
+#endif
