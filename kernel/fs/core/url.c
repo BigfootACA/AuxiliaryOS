@@ -13,6 +13,7 @@
 #include"fs.h"
 #include<kernel/core/board-serial.h>
 #include<kernel/storage/block.h>
+#include<kernel/storage/block-registry.h>
 #include<kernel/fs/block-volume.h>
 
 typedef struct file_url_entry file_url_entry;
@@ -348,19 +349,19 @@ static int file_url_open_slotted(
 	file**out,fs_driver*driver,const char*device,size_t device_length,
 	const char*path,file_flag flag,mode_t mode
 ){
-	const char*boot=board_slot_suffix();
-	const char*slots[2];
-	int first=ENXIO;
+	char active[FILE_NAME_MAX],alternate[FILE_NAME_MAX];
+	const char*slots[2]={active,alternate};
+	size_t prefix_length=sizeof(FILE_URL_PARTLABEL)-1U;
+	int first=ENXIO,r;
 	bool tried=false;
-	if(!boot[0])boot="_a";
-	slots[0]=boot;
-	slots[1]=strcmp(boot,"_a")?"_a":"_b";
+	if(device_length<=prefix_length||memcmp(device,FILE_URL_PARTLABEL,prefix_length))return EINVAL;
+	if((r=blk_partlabel_slot_candidates(
+		device+prefix_length,active,sizeof(active),alternate,sizeof(alternate)))!=0)return r;
 	for(unsigned index=0;index<2U;index++){
 		char label[FILE_PATH_MAX];
 		gendisk*disk;
 		file*root=NULL;
-		int written=snprintf(label,sizeof(label),"%.*s%s",(int)device_length,device,slots[index]);
-		int r;
+		int written=snprintf(label,sizeof(label),"%s%s",FILE_URL_PARTLABEL,slots[index]);
 		if(written<0||(size_t)written>=sizeof(label))RET(ENAMETOOLONG);
 		if((r=file_url_block_device(&disk,label,(size_t)written))!=0)continue;
 		if((r=file_url_get_root(&root,driver,disk))==0){

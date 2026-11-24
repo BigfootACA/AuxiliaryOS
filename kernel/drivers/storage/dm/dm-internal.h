@@ -39,4 +39,8 @@ static inline size_t dm_target_chunk_bytes(sector_t sectors,size_t left){
 	return MIN(left,(size_t)sectors*BLOCK_SECTOR_SIZE);
 }
 
+#ifdef CONFIG_FULL_SELFTEST
+extern void dm_test_set_add_disk_error(int error);
+#endif
+
 #endif

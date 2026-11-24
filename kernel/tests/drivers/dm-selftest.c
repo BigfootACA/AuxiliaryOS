@@ -26,6 +26,12 @@ static int dm_test_call(const char*method,ipcbus_writer*writer,uint64_t*reply,si
 	return r?:status<0?-status:status;
 }
 
+static void dm_parser_check(bool success,const char*description,
+	unsigned*passed,unsigned*failed){
+	if(success)(*passed)++;
+	else (*failed)++,log_error("FAIL: %s",description);
+}
+
 static void dm_target_table_check(dm_target*target,const char*expected,
 	unsigned*passed,unsigned*failed){
 	char table[128];
@@ -33,8 +39,65 @@ static void dm_target_table_check(dm_target*target,const char*expected,
 	memzero(table,sizeof(table));
 	r=target&&target->type&&target->type->table?
 		target->type->table(target,table,sizeof(table)):EINVAL;
-	if(!r&&!strcmp(table,expected))(*passed)++;
-	else (*failed)++,log_error("FAIL: render a target table with its input semantics");
+	dm_parser_check(!r&&!strcmp(table,expected),
+		"render a target table with its input semantics",passed,failed);
+}
+
+static void dm_target_release(dm_target*target){
+	if(target&&target->type&&target->type->release)(void)target->type->release(target);
+}
+
+static void dm_reference_check(gendisk*fixture,const char*reference,
+	unsigned*passed,unsigned*failed){
+	dm_target target;
+	char expected[128],table[128];
+	char args[FILE_NAME_MAX+8U];
+	int r;
+	strlcpy(args,reference,sizeof(args));
+	strlcat(args," 0",sizeof(args));
+	r=dm_target_from_string(0,2048,"linear",args,&target);
+	dm_parser_check(!r&&target.device==fixture,
+		"resolve a linear reference format",passed,failed);
+	if(r)return;
+	strlcpy(expected,"0 2048 linear ",sizeof(expected));
+	strlcat(expected,reference,sizeof(expected));
+	strlcat(expected," 0",sizeof(expected));
+	memzero(table,sizeof(table));
+	r=target.type->table(&target,table,sizeof(table));
+	dm_parser_check(!r&&!strcmp(table,expected),
+		"round-trip the original linear reference",passed,failed);
+	dm_target_release(&target);
+}
+
+static void dm_slot_tests(unsigned*passed,unsigned*failed){
+	char active[FILE_NAME_MAX],alternate[FILE_NAME_MAX];
+	gendisk*slot=NULL;
+	dm_target target;
+	int r;
+	r=blk_partlabel_slot_candidates("dm-slot",active,sizeof(active),alternate,sizeof(alternate));
+	dm_parser_check(!r,"derive active and alternate A/B labels",passed,failed);
+	if(r)return;
+	if(ramdisk_create("dm-slot-active",makedev(242,64),8U*BLOCK_SECTOR_SIZE,&slot)){
+		dm_parser_check(false,"create the active A/B slot fixture",passed,failed);
+		return;
+	}
+	strlcpy(slot->part_label,active,sizeof(slot->part_label));
+	blk_disk_notify_policy_change(slot);
+	r=dm_target_from_string(0,8,"linear","PARTLABEL=dm-slot 0",&target);
+	dm_parser_check(!r&&target.device==slot,
+		"resolve an unsuffixed active A/B label",passed,failed);
+	if(!r)dm_target_release(&target);
+	dm_parser_check(!del_disk(slot),"remove the active A/B slot fixture",passed,failed);
+	slot=NULL;
+	if(ramdisk_create("dm-slot-alternate",makedev(242,65),8U*BLOCK_SECTOR_SIZE,&slot)){
+		dm_parser_check(false,"create the alternate A/B slot fixture",passed,failed);
+		return;
+	}
+	strlcpy(slot->part_label,alternate,sizeof(slot->part_label));
+	blk_disk_notify_policy_change(slot);
+	r=dm_target_from_string(0,8,"linear","PARTLABEL=dm-slot 0",&target);
+	dm_parser_check(r==ENXIO,"fail closed when only the inactive A/B label exists",passed,failed);
+	dm_parser_check(!del_disk(slot),"remove the alternate A/B slot fixture",passed,failed);
 }
 
 static void dm_parser_tests(unsigned*passed,unsigned*failed){
@@ -42,6 +105,9 @@ static void dm_parser_tests(unsigned*passed,unsigned*failed){
 	gendisk*fixture=NULL,*mapped=NULL;
 	bio request={.op=BIO_READ};
 	uint8_t input[BLOCK_SECTOR_SIZE],output[BLOCK_SECTOR_SIZE];
+	uint8_t guid[16]={0x67,0x45,0x23,0x01,0xab,0x89,0xef,0xcd,
+		0x01,0x23,0x45,0x67,0x89,0xab,0xcd,0xef};
+	unsigned references;
 	int r;
 	#define verify(c,w) do{if(c)(*passed)++;else{(*failed)++;log_error("FAIL: %s",w);}}while(0)
 	verify(dm_target_from_string(0,2048,"unknown","",&target)==EINVAL&&!target.type,
@@ -56,9 +122,30 @@ static void dm_parser_tests(unsigned*passed,unsigned*failed){
 		return;
 	}
 	strlcpy(fixture->part_label,"dm-fixture",sizeof(fixture->part_label));
+	fixture->partition.scheme=BLK_PARTITION_GPT;
+	memcpy(fixture->partition.unique_guid,guid,sizeof(guid));
 	blk_disk_notify_policy_change(fixture);
 	for(unsigned i=0;i<sizeof(input);i++)input[i]=(uint8_t)(i^0x5aU);
 	verify(!blk_write(fixture,7U,input,sizeof(input)),"seed the dm parser fixture");
+	dm_reference_check(fixture,"PARTLABEL=dm-fixture",passed,failed);
+	dm_reference_check(fixture,"PARTUUID=01234567-89ab-cdef-0123-456789abcdef",passed,failed);
+	dm_reference_check(fixture,"/dev/dm-fixture",passed,failed);
+	dm_reference_check(fixture,"242:63",passed,failed);
+	dm_slot_tests(passed,failed);
+	references=fixture->openers;
+	r=dm_target_from_string(0,2048,"linear","PARTLABEL=dm-fixture 0",&target);
+	verify(!r&&fixture->openers==references+1U,
+		"constructor owns one lookup reference before dm_create");
+	if(!r){
+		dm_test_set_add_disk_error(EIO);
+		r=dm_create("dm-add-fail","DM-UUID-FAIL",&target,1,true,&mapped);
+		dm_test_set_add_disk_error(0);
+		verify(r==EIO&&fixture->openers==references+1U,
+			"add_disk failure leaves target ownership with the caller");
+		dm_target_release(&target);
+		verify(fixture->openers==references,
+			"failed dm_create releases the constructor reference exactly once");
+	}
 	r=dm_target_from_string(0,2048,"linear","PARTLABEL=dm-fixture 2048",&target);
 	verify(r==ERANGE,"reject a linear offset beyond device capacity");
 	r=dm_target_from_string(0,2048,"linear","PARTLABEL=dm-fixture 0",&target);
@@ -370,6 +457,7 @@ static __attribute__((noinline)) void dm_fake_ice_test(gendisk*source,const dm_d
 		owned=NULL;
 		blk_disk_test_fail_add_disk(EIO);
 		r=dm_create(NULL,NULL,&target,1,false,&mapped);
+		if(r)dm_target_destroy(&target);
 		verify(r==EIO&&before_openers&&source->openers==before_openers-1&&
 			!blk_crypto_test_slot_key(&fake.profile,0)&&
 			!blk_crypto_test_slot_key_owned(&fake.profile,0),

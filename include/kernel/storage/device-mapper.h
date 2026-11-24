@@ -121,9 +121,10 @@ extern void dm_default_key_binding_release(dm_default_key_binding*binding);
 
 /*
  * Create dm-N from count targets that cover the device from sector 0 without
- * gaps. The table is copied; the targets' references move to the device. name
- * may be NULL and uuid is optional. A writable device needs every linear
- * target's device writable.
+ * gaps. name is the Linux dm name and may be NULL; uuid is optional. On
+ * success the table is copied and target references move to the device. On
+ * failure the caller retains ownership and must release its targets. A
+ * writable device needs every linear target's device writable.
  */
 extern int dm_create(const char*name,const char*uuid,dm_target*targets,size_t count,bool read_only,gendisk**out);
 /* Remove a device made by dm_create(); EBUSY while it is open. */

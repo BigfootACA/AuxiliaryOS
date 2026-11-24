@@ -31,6 +31,14 @@ typedef struct dm_device{
 static mutex dm_lock=mutex_initiator("dm");
 static dm_device dm_devices[DM_DEVICES_MAX];
 #ifdef CONFIG_FULL_SELFTEST
+static int dm_add_disk_test_error;
+
+void dm_test_set_add_disk_error(int error){
+	dm_add_disk_test_error=error;
+}
+#endif
+
+#ifdef CONFIG_FULL_SELFTEST
 static void(*dm_teardown_wait_hook)(void);
 
 void dm_test_set_teardown_wait_hook(void(*hook)(void)){
@@ -237,9 +245,20 @@ static void dm_disarm_targets(dm_target*targets,size_t count){
 	}
 }
 
-static void dm_consume_targets(dm_target*targets,size_t count){
+static void __attribute__((unused)) dm_consume_targets(dm_target*targets,size_t count){
 	dm_release_targets(targets,count);
 	dm_disarm_targets(targets,count);
+}
+
+static bool dm_identifier_reserved(const char*value){
+	return !strcmp(value,".")||!strcmp(value,"..")||!strcmp(value,"control");
+}
+
+static bool __attribute__((unused)) dm_name_reserved(const char*name){
+	if(dm_identifier_reserved(name))return true;
+	for(const char*cursor=name;*cursor;cursor++)
+		if(*cursor=='/'||*cursor=='\\'||*cursor==' '||*cursor=='\t')return true;
+	return false;
 }
 
 /* Contiguous from sector 0, aligned to the block size every target can serve. */
@@ -285,19 +304,16 @@ int dm_create(const char*name,const char*uuid,dm_target*targets,size_t count,boo
 		}
 	for(index=0;index<DM_DEVICES_MAX&&dm_devices[index].used;index++);
 	if(index==DM_DEVICES_MAX){
-		dm_consume_targets(targets,count);
 		mutex_unlock(&dm_lock);
 		RET(ENOSPC);
 	}
 	dm=&dm_devices[index];
 	memset(dm,0,sizeof(*dm));
 	if(!(dm->targets=malloc(count*sizeof(*targets)))){
-		dm_consume_targets(targets,count);
 		mutex_unlock(&dm_lock);
 		RET(ENOMEM);
 	}
 	memcpy(dm->targets,targets,count*sizeof(*targets));
-	dm_disarm_targets(targets,count);
 	if(name)strlcpy(dm->dm_name,name,sizeof(dm->dm_name));
 	if(uuid)strlcpy(dm->uuid,uuid,sizeof(dm->uuid));
 	dm->count=count;
@@ -320,7 +336,6 @@ int dm_create(const char*name,const char*uuid,dm_target*targets,size_t count,boo
 	dm->disk.private=dm;
 	if(count==1&&dm->targets[0].device&&dm->targets[0].type==&dm_default_key_target){
 		if((r=dm_claim_start(&dm->targets[0],&claim_start))!=0){
-			dm_release_targets(dm->targets,dm->count);
 			free(dm->targets);
 			memset(dm,0,sizeof(*dm));
 			mutex_unlock(&dm_lock);
@@ -330,13 +345,17 @@ int dm_create(const char*name,const char*uuid,dm_target*targets,size_t count,boo
 		dm->disk.start_sector=claim_start;
 	}
 	dm->used=true;
+#ifdef CONFIG_FULL_SELFTEST
+	if((r=dm_add_disk_test_error?:add_disk(&dm->disk))!=0){
+#else
 	if((r=add_disk(&dm->disk))!=0){
-		dm_release_targets(dm->targets,dm->count);
+#endif
 		free(dm->targets);
 		memset(dm,0,sizeof(*dm));
 		mutex_unlock(&dm_lock);
 		return r;
 	}
+	dm_disarm_targets(targets,count);
 	*out=&dm->disk;
 	mutex_unlock(&dm_lock);
 	dm_default_key_object_changed();

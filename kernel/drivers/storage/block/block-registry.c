@@ -2,7 +2,9 @@
 
 #include"block-registry-private.h"
 #include"block-partition-private.h"
+#include<kernel/core/board-serial.h>
 #include<kernel/core/kernel.h>
+#include<stdio.h>
 
 static list*block_disks;
 static spinlock block_disks_lock=spinlock_initiator;
@@ -107,6 +109,28 @@ gendisk*blk_disk_get_by_name(const char*name){
 
 gendisk*blk_disk_get_by_partlabel(const char*label){
 	return get_matching(BLK_REGISTRY_PART_LABEL,label,0,false);
+}
+
+int blk_partlabel_slot_candidates(
+	const char*base,char*active,size_t active_size,char*alternate,size_t alternate_size
+){
+	const char*boot;
+	char other;
+	size_t length;
+	int written;
+	if(!base||!base[0]||!active||!active_size||!alternate||!alternate_size)return EINVAL;
+	length=strlen(base);
+	if(length>=2U&&base[length-2U]=='_'&&(base[length-1U]=='a'||base[length-1U]=='b'))
+		return EINVAL;
+	boot=board_slot_suffix();
+	if(!boot[0])boot="_a";
+	if(boot[0]!='_'||(boot[1]!='a'&&boot[1]!='b')||boot[2])return EINVAL;
+	written=snprintf(active,active_size,"%s%s",base,boot);
+	if(written<0||(size_t)written>=active_size)return ENAMETOOLONG;
+	other=boot[1]=='a'?'b':'a';
+	written=snprintf(alternate,alternate_size,"%s_%c",base,other);
+	if(written<0||(size_t)written>=alternate_size)return ENAMETOOLONG;
+	return 0;
 }
 
 gendisk*blk_disk_get_by_id(uint64_t id){

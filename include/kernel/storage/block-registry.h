@@ -95,6 +95,9 @@ extern void blk_disk_bump_partition_generation(gendisk*disk);
 /* Every successful lookup owns a temporary disk and parent opener pin. */
 extern gendisk*blk_disk_get_by_id(uint64_t id);
 extern gendisk*blk_disk_get(gendisk*disk);
+extern int blk_partlabel_slot_candidates(
+	const char*base,char*active,size_t active_size,char*alternate,size_t alternate_size
+);
 extern gendisk*blk_disk_probe_get_by_id(uint64_t id);
 extern void blk_disk_probe_put(gendisk*disk);
 extern void blk_disk_probe_stop(gendisk*disk);

@@ -9,6 +9,10 @@
 #include<defines.h>
 #include<string.h>
 #include<stdlib.h>
+#include<kernel/core/board-serial.h>
+#include<kernel/storage/block-registry.h>
+#include<kernel/storage/block.h>
+#include<kernel/storage/device-mapper.h>
 #include<stdio.h>
 #include<kernel/crypt/crypto.h>
 #include<kernel/storage/block.h>
@@ -61,12 +65,12 @@ static int dm_parse_partuuid(const char*text,uint8_t output[16]){
 			if(text[at]!='-')return EINVAL;
 			continue;
 		}
-		if(index>=sizeof(standard)||dm_hex_digit(text[at])<0)return EINVAL;
+		if(index>=sizeof(standard)*2U||dm_hex_digit(text[at])<0)return EINVAL;
 		if(!(index&1U))standard[index/2U]=(uint8_t)dm_hex_digit(text[at])<<4;
 		else standard[index/2U]|=(uint8_t)dm_hex_digit(text[at]);
 		index++;
 	}
-	if(index!=sizeof(standard))return EINVAL;
+	if(index!=sizeof(standard)*2U)return EINVAL;
 	output[0]=standard[3],output[1]=standard[2],output[2]=standard[1],output[3]=standard[0];
 	output[4]=standard[5],output[5]=standard[4];
 	output[6]=standard[7],output[7]=standard[6];
@@ -106,13 +110,20 @@ static int dm_lookup_partuuid(const char*text,gendisk**out){
 static int dm_lookup_device(const char*text,gendisk**out){
 	const char*separator;
 	uint64_t major_no,minor_no;
+	char major_text[32];
 	char name[FILE_NAME_MAX];
+	size_t major_length;
 	int r;
 	if(!text||!text[0]||!out)return EINVAL;
 	*out=NULL;
 	if(!strncmp(text,"PARTLABEL=",10U)){
+		char active[FILE_NAME_MAX],alternate[FILE_NAME_MAX];
 		if(!text[10])return EINVAL;
 		*out=blk_disk_get_by_partlabel(text+10U);
+		if(*out)return 0;
+		if((r=blk_partlabel_slot_candidates(
+			text+10U,active,sizeof(active),alternate,sizeof(alternate)))!=0)return r;
+		*out=blk_disk_get_by_partlabel(active);
 		return *out?0:ENXIO;
 	}
 	if(!strncmp(text,"PARTUUID=",9U))return dm_lookup_partuuid(text+9U,out);
@@ -126,7 +137,11 @@ static int dm_lookup_device(const char*text,gendisk**out){
 	separator=strchr(text,':');
 	if(separator){
 		if(separator==text||!separator[1]||strchr(separator+1,':'))return EINVAL;
-		if((r=dm_parse_u64(text,&major_no))!=0)return r;
+		major_length=(size_t)(separator-text);
+		if(major_length>=sizeof(major_text))return ERANGE;
+		memcpy(major_text,text,major_length);
+		major_text[major_length]=0;
+		if((r=dm_parse_u64(major_text,&major_no))!=0)return r;
 		if((r=dm_parse_u64(separator+1U,&minor_no))!=0)return r;
 		if(major_no>UINT_MAX||minor_no>UINT_MAX)return ERANGE;
 		*out=blk_disk_get_by_dev(makedev((unsigned)major_no,(unsigned)minor_no));
