@@ -124,12 +124,25 @@ struct window_seat_gesture{
 
 struct window_seat_gesture{
 	window_seat_source*source;
+	window_seat_gesture_owner owner;
+	window_seat_gesture_owner stream_owner;
 	window_seat_event prefix[WINDOW_SEAT_GESTURE_MAX_EVENTS];
 	window_seat_gesture_region regions[WINDOW_SEAT_GESTURE_MAX_REGIONS];
 	uint64_t stream;
 	uint64_t generation;
+	uint64_t deadline_ms;
+	uint64_t claimed_deadline_ms;
+	uint64_t focus_generation;
+	uint64_t contact_generation[WINDOW_SEAT_MAX_TOUCH_SLOTS];
+	uint64_t target_frame;
+	uint64_t target_generation;
+	uint32_t target_id;
+	window_info target_info;
+	uint32_t focus_id;
+	uint32_t locks;
 	uint32_t slots;
 	uint32_t delivered_slots;
+	uint32_t quarantine_slots;
 	unsigned prefix_count;
 	size_t region_count;
 	bool active;

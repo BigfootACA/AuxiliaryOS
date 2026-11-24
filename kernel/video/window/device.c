@@ -679,6 +679,7 @@ void window_client_drop_input_events(window_client*client){
 	}
 	client->event_count=kept;
 	spinlock_unlock(&client->event_lock);
+	window_client_schedule_events_locked(client);
 }
 
 void window_client_queue_event_data(window_client*client,const struct window_event*source){

@@ -375,6 +375,12 @@ extern int window_client_ui_probe_read(
 extern int window_client_ui_enable(window_client*client,bool enable);
 extern bool window_client_ui_expired(const window_client*client,uint64_t now_ns);
 extern void window_client_drop_input_events(window_client*client);
+extern bool window_client_queue_event_data_checked(
+	window_client*client,const struct window_event*event
+);
+extern void window_device_gesture_owner_changed(
+	window_device*windowdev,const window_seat_gesture_owner*owner
+);
 extern void window_client_bind_surface(window_client*client,uint32_t id);
 extern void window_client_unbind_surface(window_client*client);
 extern int window_client_queue_configure(window_client*client,uint64_t cookie,uint32_t flags);

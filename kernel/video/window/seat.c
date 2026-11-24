@@ -467,6 +467,7 @@ int window_seat_destroy(window_seat*seat){
 	if(unlikely(!window_seat_valid_locked(seat)))r=ENODEV;
 	else if(seat->dispatching||seat->event_count)r=EBUSY;
 	else{
+		ktimer_cancel(&seat->gesture_timer);
 		compositor->seat=NULL;
 		seat->registered=false;
 		seat->stopping=true;
