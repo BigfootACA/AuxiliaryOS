@@ -76,6 +76,8 @@ struct gui_window_client_ops{
 	int(*call)(void*opaque,const char*path,const char*method,ipcbus_writer*args,gui_window_answer*answer);
 	/* The same, not waiting for what comes back. */
 	int(*send)(void*opaque,const char*path,const char*method,ipcbus_writer*args);
+	/* Reads a property on the output object; optional for transports without properties. */
+	int(*read_property)(void*opaque,const char*path,const char*name,gui_window_answer*answer);
 	/* Gives back an answer the transport did not write itself. */
 	void(*release)(void*opaque,gui_window_answer*answer);
 	/* The output's events for the client start and stop: gui_window_client_deliver hands them over. */
@@ -286,6 +288,8 @@ struct gui_window_client{
 	uint64_t activity_event_token,activity_pending_generation,activity_pending_token;
 	bool activity_pending_replay;
 	size_t activity_replay_count;
+	uint64_t display_endpoint_id;
+	bool display_endpoint_valid;
 	bool listening;
 	bool caps_valid;
 	bool created;
@@ -337,6 +341,10 @@ extern int gui_window_client_open(gui_window_client*client,unsigned output);
 extern int gui_window_client_open_path(gui_window_client*client,const char*path);
 extern int gui_window_client_close(gui_window_client*client);
 extern bool gui_window_client_is_open(const gui_window_client*client);
+/* Reads the immutable display endpoint identity published by this window object. */
+extern int gui_window_client_resolve_display_endpoint(
+	gui_window_client*client,uint64_t*endpoint_id
+);
 /* The descriptor to poll for the client's events: the process's bus. */
 extern int gui_window_client_poll_fd(const gui_window_client*client);
 /* Whether events wait to be read, so that polling would not see them. */

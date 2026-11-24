@@ -384,6 +384,38 @@ static int window_fake_send(void*opaque,const char*path,const char*method,ipcbus
 	return r;
 }
 
+static int window_fake_read_property(
+	void*opaque,const char*path,const char*name,gui_window_answer*answer
+){
+	window_fake*fake=opaque;
+	ipcbus_writer*writer;
+	const void*data;
+	size_t length;
+	(void)path;
+	if(strcmp(name,"DisplayEndpointId")||fake->endpoint_property==WINDOW_FAKE_ENDPOINT_NONE){
+		errno=ENOENT;
+		return -1;
+	}
+	if(!(writer=malloc(sizeof(*writer)))){errno=ENOMEM;return -1;}
+	ipcbus_writer_init(writer,NULL,0);
+	if(fake->endpoint_property==WINDOW_FAKE_ENDPOINT_STRING)
+		ipcbus_write_string(writer,"endpoint");
+	else if(fake->endpoint_property==WINDOW_FAKE_ENDPOINT_NEGATIVE)
+		ipcbus_write_int(writer,-1);
+	else ipcbus_write_int(writer,fake->endpoint_id);
+	if(ipcbus_writer_finish(writer,&data,&length)){
+		int saved=writer->error;
+		ipcbus_writer_fini(writer);
+		free(writer);
+		errno=saved?:ENOMEM;
+		return -1;
+	}
+	answer->writer=writer,answer->written=true;
+	answer->fds=(ipcbus_fdset){.fds=writer->fds,.count=writer->nfds};
+	answer->value=ipcbus_view_root(data,length,&answer->fds);
+	return 0;
+}
+
 static int window_fake_listen(void*opaque,gui_window_client*client){
 	window_fake*fake=opaque;
 	if(!fake->primary_listener)fake->primary_listener=client;
@@ -430,6 +462,7 @@ static int window_fake_wait(void*opaque,int timeout_ms){
 const gui_window_client_ops window_fake_ops={
 	.call=window_fake_call,
 	.send=window_fake_send,
+	.read_property=window_fake_read_property,
 	.listen=window_fake_listen,
 	.unlisten=window_fake_unlisten,
 	.map=window_fake_map,

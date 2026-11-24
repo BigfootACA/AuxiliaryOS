@@ -31,6 +31,7 @@
 #include<string.h>
 #include<kernel/core/log.h>
 #include<kernel/task/task.h>
+#include<kernel/interaction/display/display.h>
 #include"device-private.h"
 
 #define WINDOW_BUS_ROOT "/kernel/window"
@@ -367,12 +368,37 @@ static window_method_binding*window_bus_bindings(window_device*windowdev){
 	return bindings;
 }
 
+static int window_bus_endpoint_property(window_device*windowdev){
+	display_device*display;
+	display_record record;
+	ipcbus_writer writer;
+	const void*data;
+	size_t length;
+	int r;
+	if(unlikely(!windowdev||!windowdev->display))RET(ENODEV);
+	if(!(display=display_from_device(windowdev->display))||!display->endpoint)RET(ENODEV);
+	if((r=display_endpoint_record_get(display->endpoint,&record))!=0)return r;
+	if(!record.id)return ENODEV;
+	if(record.id>INT64_MAX)return EOVERFLOW;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_int(&writer,(int64_t)record.id);
+	if(!(r=ipcbus_writer_finish(&writer,&data,&length)))
+		r=ipcbus_kproperty_create_mode(windowdev->path,"DisplayEndpointId",
+			IPCBUS_PROP_READONLY,0440,data,length,NULL,NULL,&windowdev->display_endpoint_id);
+	ipcbus_writer_fini(&writer);
+	return r;
+}
+
 int window_bus_register(window_device*windowdev){
 	window_method_binding*bindings;
 	int r;
 	if(unlikely(!windowdev))RET(EINVAL);
 	if(!(bindings=window_bus_bindings(windowdev)))RET(ENOMEM);
 	windowdev->method_bindings=bindings;
+	if((r=window_bus_endpoint_property(windowdev))!=0){
+		window_bus_unregister(windowdev);
+		return r;
+	}
 	if((r=ipcbus_kchannel_create(windowdev->path,"Events",&windowdev->events))!=0){
 		window_bus_unregister(windowdev);
 		return r;
@@ -404,6 +430,10 @@ void window_bus_unregister(window_device*windowdev){
 	if(windowdev->events){
 		ipcbus_kchannel_destroy(windowdev->events);
 		windowdev->events=NULL;
+	}
+	if(windowdev->display_endpoint_id){
+		ipcbus_kproperty_destroy(windowdev->display_endpoint_id);
+		windowdev->display_endpoint_id=NULL;
 	}
 	free(windowdev->method_bindings);
 	windowdev->method_bindings=NULL;

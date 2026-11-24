@@ -22,6 +22,13 @@
 
 typedef struct window_fake window_fake;
 
+enum window_fake_endpoint_property{
+	WINDOW_FAKE_ENDPOINT_NONE,
+	WINDOW_FAKE_ENDPOINT_INTEGER,
+	WINDOW_FAKE_ENDPOINT_NEGATIVE,
+	WINDOW_FAKE_ENDPOINT_STRING,
+};
+
 /*
  * A call the test answers itself, before the fake does: 0, or -1 and errno,
  * an answer written with gui_window_answer_begin when it has one; or
@@ -43,6 +50,8 @@ struct window_fake{
 	uint8_t*pixels;
 	size_t pixels_size;
 	uint32_t client_id;
+	enum window_fake_endpoint_property endpoint_property;
+	int64_t endpoint_id;
 	unsigned opens;
 	unsigned closes;
 	unsigned live_windows;

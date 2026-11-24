@@ -61,6 +61,13 @@ void test_gfx2d_bus(void){
 	static const gfx2d_ops profile_ops={.profile=gfx2d_bus_profile};
 	unsigned profile_calls=0;
 	gfx2d_engine engine={.name="profile-test",.ops=&profile_ops,.private_data=&profile_calls};
+	display_test_state display_state={
+		.modes={{.id=0,.width=2,.height=2,.stride=8,.buffer_length=16,.format=FORMAT_RGBA8888}},
+	};
+	uint8_t display_pixels[16];
+	device display_device={
+		.driver=&display_test_driver.driver,.data=&display_state,
+	};
 	gfx2d_bus_test*t=zalloc(sizeof(*t));
 	ipcbus_kconn*other=NULL;
 	gfx_bo*bo=NULL;
@@ -70,15 +77,18 @@ void test_gfx2d_bus(void){
 	uint32_t id=0;
 	uint64_t seq=0;
 	bool registered=false;
+	bool display_registered=false;
 	bool profile_registered=false;
 	int r;
 	if(!t){check(false,"gfx2d allocates bus test state");return;}
 	mutex_init(&t->dev.lock,"gfx2d-bus-test");
 	spinlock_init(&t->dev.clients_lock);
 	window_device_clipboard_init(&t->dev);
+	r=display_device_init_private(&display_state.display,&display_device,display_pixels,
+		sizeof(display_pixels),display_state.modes,1,0);
+	if(!r)display_registered=true,t->dev.display=&display_device;
 	strlcpy(t->dev.path,"/kernel/window/gfx2d-test",sizeof(t->dev.path));
-	t->dev.registered=true;
-	r=window_bus_register(&t->dev);
+	if(!r)t->dev.registered=true,r=window_bus_register(&t->dev);
 	if(!r)registered=true;
 	if(!r)r=ipcbus_kconn_create(0,&t->conn);
 	if(!r)r=ipcbus_kconn_create(0,&other);
@@ -197,6 +207,8 @@ out:
 	if(other)ipcbus_kconn_destroy(other);
 	check(!t->dev.client_count&&!t->dev.clients,"gfx2d disconnect drains queues and releases client state");
 	if(registered)window_bus_unregister(&t->dev);
+	if(display_registered)check(!display_device_unregister(&display_state.display),
+		"gfx2d bus display fixture unregisters");
 	gfx_bo_put(bo);
 	free(t);
 }

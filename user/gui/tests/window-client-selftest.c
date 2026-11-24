@@ -780,6 +780,39 @@ static void test_external_destroy(void){
 	check(!client.events,"a closed client has no queue to deliver into");
 }
 
+static void test_endpoint_resolver(void){
+	gui_window_client client;
+	uint64_t endpoint=0;
+	gui_window_client_init(&client);
+	test_reset();
+	check(gui_window_client_set_ops(&client,&window_fake_ops,&test.output)==0&&
+		gui_window_client_open(&client,WINDOW_CLIENT_HIGH_OUTPUT_INDEX)==0,
+		"endpoint resolver opens a live window object");
+	test.output.endpoint_property=WINDOW_FAKE_ENDPOINT_INTEGER;
+	test.output.endpoint_id=73;
+	check(gui_window_client_resolve_display_endpoint(&client,&endpoint)==0&&endpoint==73&&
+		client.display_endpoint_valid&&client.display_endpoint_id==73&&endpoint!=client.caps.output_index,
+		"endpoint resolver returns the property's identity instead of the output index");
+	test.output.endpoint_property=WINDOW_FAKE_ENDPOINT_NONE;
+	errno=0;
+	check(gui_window_client_resolve_display_endpoint(&client,&endpoint)<0&&errno==ENOENT&&
+		!client.display_endpoint_valid,
+		"endpoint resolver does not fall back when the property is absent");
+	test.output.endpoint_property=WINDOW_FAKE_ENDPOINT_NEGATIVE;
+	errno=0;
+	check(gui_window_client_resolve_display_endpoint(&client,&endpoint)<0&&errno==EPROTO&&
+		!client.display_endpoint_valid,
+		"endpoint resolver rejects a negative endpoint value");
+	test.output.endpoint_property=WINDOW_FAKE_ENDPOINT_STRING;
+	errno=0;
+	check(gui_window_client_resolve_display_endpoint(&client,&endpoint)<0&&errno==EPROTO&&
+		!client.display_endpoint_valid,
+		"endpoint resolver rejects a property with the wrong type");
+	check(gui_window_client_close(&client)==0&&!client.display_endpoint_valid&&
+		!client.display_endpoint_id,"closing clears the resolved endpoint state");
+	test_reset();
+}
+
 int main(void){
 	static gui_window_client client;
 	gui_window_client_init(&client);
@@ -801,6 +834,7 @@ int main(void){
 	puts("anr-ui-progress: probe checkpoint passed");
 	test_destroy_close(&client);
 	test_external_destroy();
+	test_endpoint_resolver();
 	window_fake_fini(&test.output);
 	ipcbus_value_free(test.args);
 	if(failures){

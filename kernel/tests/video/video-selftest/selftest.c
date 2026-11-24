@@ -13,6 +13,7 @@ static int video_selftest(void){
 	test_display_frame_events();
 	test_display_frame_bus();
 	test_display_frame_unplug();
+	test_window_endpoint_property();
 	test_display_present();
 	test_display_present_edges();
 	test_display_present_bus();

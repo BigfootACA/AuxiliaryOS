@@ -70,6 +70,22 @@ static int gui_window_bus_send(void*opaque,const char*path,const char*method,ipc
 	return ipcbus_call_method_oneway_writer(bus,path,method,args);
 }
 
+static int gui_window_bus_read_property(
+	void*opaque,const char*path,const char*name,gui_window_answer*answer
+){
+	int bus;
+	(void)opaque;
+	if((bus=gui_bus())<0)return -1;
+	if(ipcbus_read_property(bus,path,name,&answer->result)<0)return -1;
+	answer->held=true;
+	answer->value=answer->result.value;
+	if(answer->result.status<0){
+		errno=-answer->result.status;
+		return -1;
+	}
+	return 0;
+}
+
 static void gui_window_bus_release(void*opaque,gui_window_answer*answer){
 	(void)opaque;
 	ipcbus_result_release(gui_bus_current(),&answer->result);
@@ -211,6 +227,7 @@ static int gui_window_bus_wait(void*opaque,int timeout_ms){
 static const gui_window_client_ops gui_window_default_ops={
 	.call=gui_window_bus_call,
 	.send=gui_window_bus_send,
+	.read_property=gui_window_bus_read_property,
 	.release=gui_window_bus_release,
 	.listen=gui_window_bus_listen,
 	.unlisten=gui_window_bus_unlisten,
@@ -566,6 +583,7 @@ static void gui_window_client_reset_state(gui_window_client*client){
 	client->frame_lost=false;
 	client->frame_clock_generation=0;
 	client->frame_request_cookie=0;
+	client->display_endpoint_id=0,client->display_endpoint_valid=false;
 	client->listening=false;
 	client->caps_valid=false,client->created=false,client->info_valid=false;
 	client->manager_claimed=false;
@@ -620,6 +638,33 @@ int gui_window_client_set_ops(
 
 bool gui_window_client_is_open(const gui_window_client*client){
 	return client&&gui_window_ops_valid(client->ops)&&client->id;
+}
+
+int gui_window_client_resolve_display_endpoint(
+	gui_window_client*client,uint64_t*endpoint_id
+){
+	gui_window_answer answer={0};
+	int64_t value;
+	if(!client||!endpoint_id){errno=EINVAL;return -1;}
+	if(!gui_window_client_is_open(client)){errno=EBADF;return -1;}
+	client->display_endpoint_id=0,client->display_endpoint_valid=false;
+	if(!client->ops->read_property){errno=ENOTSUP;return -1;}
+	if(client->ops->read_property(
+		client->opaque,client->path,"DisplayEndpointId",&answer
+	)<0){
+		gui_window_answer_release(client,&answer);
+		return -1;
+	}
+	if(!ipcbus_view_int(answer.value,&value)||value<0){
+		gui_window_answer_release(client,&answer);
+		errno=EPROTO;
+		return -1;
+	}
+	client->display_endpoint_id=(uint64_t)value;
+	client->display_endpoint_valid=true;
+	*endpoint_id=client->display_endpoint_id;
+	gui_window_answer_release(client,&answer);
+	return 0;
 }
 
 static int gui_window_client_require_window(gui_window_client*client){

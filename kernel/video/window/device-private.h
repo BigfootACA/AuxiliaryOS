@@ -64,6 +64,7 @@ struct window_device{
 	char path[WINDOW_BUS_PATH_MAX];
 	ipcbus_kchannel*events;
 	ipcbus_kproperty*engines;
+	ipcbus_kproperty*display_endpoint_id;
 	ipcbus_kmethod*methods[WINDOW_BUS_METHOD_MAX];
 	size_t method_count;
 	/* what each method is handed: this output and its entry in the table; see device-bus.c */
