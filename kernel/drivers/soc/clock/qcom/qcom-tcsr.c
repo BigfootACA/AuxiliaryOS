@@ -88,6 +88,31 @@ const qcom_tcsr_variant qcom_tcsr_pineapple={
 	.count=6,.last_reg=0xbb000,.parentless=true,
 };
 
+/* Eliza, from Linux tcsrcc-eliza.c, numbered as qcom,eliza-tcsr numbers them. */
+static const char*const qcom_tcsr_eliza_names[6]={
+	"tcsr_hdmi_clkref_en","tcsr_pcie_0_clkref_en","tcsr_pcie_1_clkref_en",
+	"tcsr_ufs_clkref_en","tcsr_usb2_clkref_en","tcsr_usb3_clkref_en",
+};
+static const uint32_t qcom_tcsr_eliza_offsets[6]={0x14,0x0,0x1c,0x8,0x4,0x10};
+const qcom_tcsr_variant qcom_tcsr_eliza={
+	.names=qcom_tcsr_eliza_names,.offsets=qcom_tcsr_eliza_offsets,
+	.count=6,.last_reg=0x1c,
+};
+
+/*
+ * The downstream Kera binding numbers the same registers the Sun way, with
+ * PCIe 1 and HDMI appended, and gives the controller no input clock.
+ */
+static const char*const qcom_tcsr_kera_names[6]={
+	"tcsr_pcie_0_clkref_en","tcsr_ufs_clkref_en","tcsr_usb2_clkref_en",
+	"tcsr_usb3_clkref_en","tcsr_pcie_1_clkref_en","tcsr_hdmi_clkref_en",
+};
+static const uint32_t qcom_tcsr_kera_offsets[6]={0x0,0x8,0x4,0x10,0x1c,0x14};
+const qcom_tcsr_variant qcom_tcsr_kera={
+	.names=qcom_tcsr_kera_names,.offsets=qcom_tcsr_kera_offsets,
+	.count=6,.last_reg=0x1c,.parentless=true,
+};
+
 static qcom_tcsr_clock*qcom_tcsr_from_hw(clk_hw*hw){
 	return hw?hw->private:NULL;
 }
@@ -251,6 +276,8 @@ static of_match qcom_tcsr_matches[]={
 	{"qcom,pineapple-tcsrcc",&qcom_tcsr_pineapple},
 	{"qcom,sm8750-tcsr",&qcom_tcsr_sm8750},
 	{"qcom,sun-tcsrcc",&qcom_tcsr_sm8750},
+	{"qcom,eliza-tcsr",&qcom_tcsr_eliza},
+	{"qcom,kera-tcsrcc",&qcom_tcsr_kera},
 	{NULL,NULL},
 };
 

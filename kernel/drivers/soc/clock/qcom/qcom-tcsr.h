@@ -17,5 +17,7 @@ typedef struct qcom_tcsr_variant{
 
 extern const qcom_tcsr_variant qcom_tcsr_sm8650;
 extern const qcom_tcsr_variant qcom_tcsr_pineapple;
+extern const qcom_tcsr_variant qcom_tcsr_eliza;
+extern const qcom_tcsr_variant qcom_tcsr_kera;
 
 #endif
