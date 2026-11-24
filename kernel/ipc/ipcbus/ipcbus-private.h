@@ -283,6 +283,7 @@ struct ipcbus_conn{
 	uint64_t lease_bus;
 	bool closed;
 	bool kernel;
+	uint8_t internal_trust;
 	/* Mapping authority is a ceiling, never a substitute for live credentials. */
 	perm_cred ceiling;
 	bool fair_calls;
@@ -763,6 +764,7 @@ typedef enum ipcbus_reply_stage{
 // a kernel method's view of one call
 struct ipcbus_kcall{
 	bool kernel_origin;
+	uint8_t internal_trust;
 	// the request, checked and in kernel memory
 	const uint8_t*req;
 	size_t req_len;

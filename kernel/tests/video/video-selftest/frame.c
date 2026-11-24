@@ -503,7 +503,10 @@ static int frame_race_worker(void*private){
 	else race->closes++;
 	for(unsigned i=0;i<8;i++){
 		ipcbus_kconn*conn=NULL;
-		if(ipcbus_kconn_create(IPCBUS_POOL_MIN,&conn)){race->failures++;break;}
+		if (ipcbus_kconn_create_window(IPCBUS_POOL_MIN, &conn)) {
+			race->failures++;
+			break;
+		}
 		r=frame_test_call(conn,race->path,"Open",0,0,reply,sizeof(reply),&length,&status);
 		if(!frame_race_status(r,status))race->failures++;
 		else race->opens++;
@@ -543,7 +546,8 @@ void test_display_frame_unplug(void){
 		registered=true;
 		r=display_endpoint_record_get(f->display.display.endpoint,&record);
 		snprintf(race[0].path,sizeof(race[0].path),"/kernel/display/output%llu",(unsigned long long)record.id);
-		if(!r)r=ipcbus_kconn_create(IPCBUS_POOL_MIN,&conn);
+		if (!r)
+			r = ipcbus_kconn_create_window(IPCBUS_POOL_MIN, &conn);
 		/* The subscription pins the connection until both racing users join. */
 		if(!r)r=ipcbus_kconn_subscribe(conn,race[0].path,"events",1,&sub);
 		if(!r)r=frame_test_call(conn,race[0].path,"Open",0,0,reply,256*sizeof(*reply),&length,&status);
@@ -608,7 +612,8 @@ void test_display_frame_bus(void){
 	if(r){free(f);return;}
 	r=display_endpoint_record_get(f->display.display.endpoint,&record);
 	snprintf(path,sizeof(path),"/kernel/display/output%llu",(unsigned long long)record.id);
-	if(!r)r=ipcbus_kconn_create(IPCBUS_POOL_MIN,&conn);
+	if (!r)
+		r = ipcbus_kconn_create_window(IPCBUS_POOL_MIN, &conn);
 	if(!r)r=ipcbus_kconn_create(65536,&foreign);
 	if(!r)r=ipcbus_kconn_subscribe(conn,path,"events",1,&subscription);
 	check(!r,"frame event channel uses the ipcbus transport");

@@ -276,6 +276,7 @@ extern bool ipcbus_kcall_full_admin(const ipcbus_kcall*call,unsigned cap);
 /* Restrict a kernel method to the manager-declared service, regardless of uid. */
 extern int ipcbus_kmethod_create_service(const char*path,const char*name,const char*unit,ipcbus_kmethod_fn fn,void*priv,ipcbus_kmethod**out);
 extern bool ipcbus_kcall_is_kernel(const ipcbus_kcall *call);
+extern bool ipcbus_kcall_is_window_internal(const ipcbus_kcall *call);
 extern bool ipcbus_kcall_peer_in_unit(const ipcbus_kcall *call, const char *unit);
 extern bool ipcbus_kcall_peer_display_component(
 	const ipcbus_kcall*call,const char*unit,const char*display,const char*component
@@ -349,6 +350,8 @@ extern void ipcbus_kwatch_cancel(ipcbus_kwatch*w);
 extern int ipcbus_kconn_create(size_t pool_size,ipcbus_kconn**out);
 /* Close and wake current receivers without releasing the connection object. */
 extern void ipcbus_kconn_shutdown(ipcbus_kconn*conn);
+/* A connection for the window subsystem's trusted internal broker calls. */
+extern int ipcbus_kconn_create_window(size_t pool_size, ipcbus_kconn **out);
 extern void ipcbus_kconn_destroy(ipcbus_kconn*conn);
 extern int ipcbus_kconn_subscribe(ipcbus_kconn*conn,const char*path,const char*name,uint64_t cookie,ipcbus_ksub**out);
 // UP and the property's value first if it exists, then every new one

@@ -807,6 +807,11 @@ bool ipcbus_kcall_is_kernel(const ipcbus_kcall *call)
 	return call && call->kernel_origin;
 }
 
+bool ipcbus_kcall_is_window_internal(const ipcbus_kcall *call)
+{
+	return call && call->kernel_origin && call->internal_trust == 1;
+}
+
 bool ipcbus_kcall_peer_in_unit(const ipcbus_kcall *call, const char *unit)
 {
 	return call && cgroup_matches_unit(call->who.cgroup, unit);
@@ -950,6 +955,15 @@ int ipcbus_kconn_create(size_t pool_size,ipcbus_kconn**out){
 
 void ipcbus_kconn_shutdown(ipcbus_kconn*conn){
 	if(conn)ipcbus_conn_shutdown(conn);
+}
+
+int ipcbus_kconn_create_window(size_t pool_size, ipcbus_kconn **out)
+{
+	int r = ipcbus_kconn_create(pool_size, out);
+
+	if (!r)
+		(*out)->internal_trust = 1;
+	return r;
 }
 
 void ipcbus_kconn_destroy(ipcbus_kconn*conn){
@@ -1114,6 +1128,7 @@ static int kconn_call(ipcbus_kconn*conn,const char*path,const char*name,const vo
 		// another kernel method takes the very files, as kernel code trusts kernel code
 		ipcbus_kcall kc = {
 			.kernel_origin = true,
+			.internal_trust = conn ? conn->internal_trust : 0,
 			.req = data,
 			.req_len = len,
 			.files = files,

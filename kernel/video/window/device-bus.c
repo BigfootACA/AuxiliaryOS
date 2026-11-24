@@ -408,7 +408,7 @@ static bool window_peer_app(ipcbus_kcall*call,window_device*windowdev){
 static bool window_peer_allowed(ipcbus_kcall*call,window_device*windowdev,
 	const window_method*method){
 	if (ipcbus_kcall_is_kernel(call))
-		return true;
+		return ipcbus_kcall_is_window_internal(call);
 	uid_t uid=UINT_MAX;
 	ipcbus_kcall_creds(call,&uid,NULL);
 	if(!uid)return true;

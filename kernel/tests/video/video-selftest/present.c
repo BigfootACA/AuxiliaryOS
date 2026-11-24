@@ -559,15 +559,16 @@ static uint64_t present_bus_result(present_bus_fixture*t,const char*key){
 void test_display_present_bus(void){
 	present_fixture*f=zalloc(sizeof(*f));
 	present_bus_fixture*t=zalloc(sizeof(*t));
-	ipcbus_kconn*foreign=NULL;
+	window_device*portal=calloc(1,sizeof(*portal));
+	ipcbus_kconn *foreign = NULL, *untrusted = NULL;
 	uint64_t client=0,other=0,manager=0,buffer=0,present=0,present_fence=0,release=0,bo=0;
 	char path[96],window_path[32];
 	display_record record;
 	display_frame_state clock;
 	gfx_bo*source=NULL;
 	int r=ENOMEM;
-	check(f&&t,"present bus fixture allocation");
-	if(!f||!t){free(f);free(t);return;}
+	check(f&&t&&portal,"present bus fixture allocation");
+	if(!f||!t||!portal){free(f);free(t);free(portal);return;}
 	f->dev=(device){.driver=&present_test_driver.driver,.data=&f->display,.status=DEVICE_STARTED};
 	f->display.modes[0]=(display_mode){.id=0,.width=2,.height=2,.stride=8,
 		.format=FORMAT_BGRA8888,.refresh_millihz=60000};
@@ -575,15 +576,40 @@ void test_display_present_bus(void){
 	completion_init(&f->finish,"bus-present-finish");
 	r=display_device_init(&f->display.display,&f->dev,f->pixels,sizeof(f->pixels),f->display.modes,1,0);
 	check(!r,"public fake output exposes fenced output methods");
-	if(r){free(f);free(t);return;}
+	if(r){free(f);free(t);free(portal);return;}
 	(void)display_endpoint_record_get(f->display.display.endpoint,&record);
 	snprintf(path,sizeof(path),"/kernel/display/output%llu",(unsigned long long)record.id);
 	window_device*output=window_device_acquire_display(&f->dev);
 	if(output){strlcpy(window_path,output->path,sizeof(window_path));window_device_release_output(output);}
-	r=output?ipcbus_kconn_create(65536,&t->connection):ENODEV;
-	if(!r)r=ipcbus_kconn_create(65536,&foreign);
-	check(!r,"present transport and window ownership fixture starts");
-	if(r)goto out;
+	r = output ? ipcbus_kconn_create_window(65536, &t->connection) : ENODEV;
+	if (!r)
+		r = ipcbus_kconn_create_window(65536, &foreign);
+	if (!r)
+		r = ipcbus_kconn_create(65536, &untrusted);
+	check(!r, "present transport and window ownership fixture starts");
+	if (r)
+		goto out;
+	mutex_init(&portal->lock, "portal-window-test");
+	mutex_init(&portal->clipboard_lock, "portal-window-clipboard");
+	mutex_init(&portal->clipboard_update_lock, "portal-window-clipboard-update");
+	spinlock_init(&portal->clients_lock);
+	window_device_clipboard_init(portal);
+	strscpy(portal->path, "/system/portal", sizeof(portal->path));
+	portal->registered = true;
+	r = window_bus_register(portal);
+	check(!r, "portal window negative fixture registers");
+	if (r)
+		goto out;
+	t->connection = untrusted;
+	present_bus_begin(t, 0);
+	check(present_bus_call(t, "/system/portal", "Open") == EACCES,
+		"an untrusted kernel-origin caller cannot open the portal window bus");
+	present_bus_begin(t, 0);
+	check(present_bus_call(t, window_path, "Open") == EACCES,
+		"an untrusted kernel-origin caller cannot open a non-portal window bus");
+	window_bus_unregister(portal);
+	portal->registered = false;
+	t->connection = foreign;
 	present_bus_begin(t,0);
 	r=present_bus_call(t,path,"Open");
 	client=present_bus_result(t,"client");
@@ -703,10 +729,11 @@ out:
 	gfx_bo_put(source);
 	ipcbus_kconn_destroy(t->connection);
 	ipcbus_kconn_destroy(foreign);
+	ipcbus_kconn_destroy(untrusted);
 	display_present_quiesced(&f->dev);
 	if(f->display.display.present_queue)display_present_queue_flush(f->display.display.present_queue);
 	check(!display_device_unregister(&f->display.display),"bus client death and output teardown drain accepted references");
-	free(t),free(f);
+	free(t),free(f),free(portal);
 }
 
 extern int display_fenced_invalidate(display_device*display);
