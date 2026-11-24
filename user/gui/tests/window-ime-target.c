@@ -4,11 +4,16 @@
 #include<gui/bus.h>
 #include<gui/window-client.h>
 #include<linux/input-event-codes.h>
+#include<pthread.h>
+#include<signal.h>
 #include<stdio.h>
+#include<string.h>
 #include<sys/wait.h>
 #include<unistd.h>
 
 static unsigned passed,failed;
+
+static int output_fixture(const char*action);
 
 static bool check(bool ok,const char*label){
 	if(ok)passed++;
@@ -72,6 +77,346 @@ static int status_call(int bus,const gui_window_client*manager){
 	return r;
 }
 
+static int ime_call(
+	int bus,const gui_window_client*manager,const char*action,uint32_t id,
+	uint64_t serial,uint64_t field,uint64_t generation,uint32_t overlay,uint32_t code
+){
+	ipcbus_writer writer;
+	struct ipcbus_call_args args={
+		.path=(uintptr_t)manager->path,
+		.name=(uintptr_t)"ManagerAction",
+		.timeout_ms=1000,
+	};
+	const void*data;
+	size_t length;
+	unsigned char reply[1024];
+	int r;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"client");ipcbus_write_int(&writer,manager->id);
+	ipcbus_write_key(&writer,"action");ipcbus_write_string(&writer,action);
+	ipcbus_write_key(&writer,"id");ipcbus_write_int(&writer,id);
+	ipcbus_write_key(&writer,"focusSerial");ipcbus_write_int(&writer,serial);
+	ipcbus_write_key(&writer,"field");ipcbus_write_int(&writer,field);
+	ipcbus_write_key(&writer,"generation");ipcbus_write_int(&writer,generation);
+	if(!strcmp(action,"imeArm")){
+		ipcbus_write_key(&writer,"overlay");ipcbus_write_int(&writer,overlay);
+		ipcbus_write_key(&writer,"ready");ipcbus_write_bool(&writer,true);
+		ipcbus_write_key(&writer,"route");ipcbus_write_string(&writer,"none");
+	}else{
+		ipcbus_write_key(&writer,"code");ipcbus_write_int(&writer,code);
+		ipcbus_write_key(&writer,"shift");ipcbus_write_bool(&writer,false);
+	}
+	ipcbus_write_map_end(&writer);
+	if((r=ipcbus_writer_finish(&writer,&data,&length))==0){
+		args.data=(uintptr_t)data,args.len=length;
+		args.reply=(uintptr_t)reply,args.reply_cap=sizeof(reply);
+		r=ipcbus_sys_call(bus,&args)<0?errno:-args.status;
+	}
+	ipcbus_writer_fini(&writer);
+	return r;
+}
+
+static void check_ime_callers(
+	const gui_window_client*manager,uint32_t id,uint64_t serial,uint32_t overlay
+){
+	const char*actions[]={"imeArm","imeKey"};
+	for(size_t action_index=0;action_index<2;action_index++)
+		for(unsigned mode=0;mode<3;mode++){
+			int inherited=gui_bus_current();
+			int status=0;
+			pid_t pid=fork();
+			if(pid==0){
+				int bus=inherited,r;
+				if(mode==2&&(setgid(65534)<0||setuid(65534)<0))_exit(2);
+				if(mode==1&&(bus=ipcbus_create())<0)_exit(3);
+				r=ime_call(
+					bus,manager,actions[action_index],id,serial,11,9,overlay,KEY_A
+				);
+				if(mode==1)_exit(r==ENOENT?0:4);
+				_exit((r==EPERM||r==EACCES)?0:5);
+			}
+			status=0;
+			if(pid>0)waitpid(pid,&status,0);
+			check(pid>0&&WIFEXITED(status)&&WEXITSTATUS(status)==0,
+				mode==0?(action_index==0?"same-UID child cannot arm through inherited bus":"same-UID child cannot key through inherited bus"):
+				mode==1?(action_index==0?"a second bus cannot arm another manager":"a second bus cannot key another manager"):
+				(action_index==0?"a different UID cannot arm through inherited bus":"a different UID cannot key through inherited bus"));
+		}
+}
+
+typedef struct ime_queue_call{
+	gui_window_client*manager;
+	uint32_t id;
+	uint64_t serial,field,generation;
+	volatile int*start;
+	int result,error;
+}ime_queue_call;
+
+static void*ime_queue_worker(void*opaque){
+	ime_queue_call*call=opaque;
+	while(!*call->start);
+	errno=0;
+	call->result=gui_window_client_manager_ime_key(
+		call->manager,call->id,call->serial,call->field,call->generation,KEY_A,false
+	);
+	call->error=errno;
+	return NULL;
+}
+
+static __attribute__((noinline)) void check_ime_queue_limit(
+	gui_window_client*manager,gui_window_client*target,uint32_t id,
+	uint64_t serial,uint64_t field,uint64_t generation,uint64_t previous_serial
+){
+	const unsigned workers=GUI_WINDOW_EVENT_QUEUE+1U;
+	static pthread_t threads[GUI_WINDOW_EVENT_QUEUE+1U];
+	static ime_queue_call calls[GUI_WINDOW_EVENT_QUEUE+1U];
+	pthread_attr_t attr;
+	unsigned created=0,accepted=0,enobufs=0,delivered=0;
+	uint64_t queue_serial=previous_serial,last_serial=previous_serial;
+	struct window_event event;
+	volatile int start=0;
+	for(unsigned index=0;index<256;index++){
+		if(gui_window_client_wait_event(target,&event,50)<=0)break;
+		queue_serial=event.serial;
+	}
+	check(output_fixture("PauseEvents")==0,
+		"pause window event delivery before filling the IME queue");
+	if(pthread_attr_init(&attr)!=0||pthread_attr_setstacksize(&attr,PTHREAD_STACK_MIN)!=0){
+		check(false,"prepare the concurrent queue-limit workers");
+		return;
+	}
+	for(;created<workers;created++){
+		calls[created]=(ime_queue_call){
+			.manager=manager,.id=id,.serial=serial,.field=field,
+			.generation=generation,.start=&start,
+		};
+		if(pthread_create(&threads[created],&attr,ime_queue_worker,&calls[created])!=0)break;
+	}
+	pthread_attr_destroy(&attr);
+	start=1;
+	for(unsigned index=0;index<created;index++){
+		(void)pthread_join(threads[index],NULL);
+		if(calls[index].result==0)accepted++;
+		else if(calls[index].error==ENOBUFS)enobufs++;
+	}
+	check(created==workers&&enobufs>0,
+		"concurrent IME keys reach a full target queue and get ENOBUFS");
+	check(output_fixture("ResumeEvents")==0,
+		"resume window event delivery after the queue-limit check");
+	for(unsigned index=0;index<256;index++){
+		if(gui_window_client_wait_event(target,&event,50)<=0)break;
+		last_serial=event.serial;
+		if(event.type==WINDOW_EVENT_IME_KEY)delivered++;
+	}
+	check(delivered==accepted&&last_serial==queue_serial+accepted,
+		"queue-limit rejection preserves every accepted IME event and serial");
+}
+
+static pid_t spawn_surface(unsigned output,uint32_t flags,uint32_t requested,int pipefd[2]){
+	pid_t pid;
+	if(pipe(pipefd)<0)return -1;
+	if((pid=fork())<0){close(pipefd[0]);close(pipefd[1]);return -1;}
+	if(!pid){
+		gui_window_client client;
+		uint32_t id=0;
+		close(pipefd[0]);
+		if(surface(&client,output,flags,requested,&id)<0||write(pipefd[1],&id,sizeof(id))!=sizeof(id))_exit(2);
+		for(;;)pause();
+	}
+	close(pipefd[1]);
+	return pid;
+}
+
+static bool read_surface_id(int pipefd[2],uint32_t*id){
+	bool ok=read(pipefd[0],id,sizeof(*id))==sizeof(*id);
+	close(pipefd[0]);
+	return ok;
+}
+
+typedef struct manager_probe_result{
+	int result,error;
+}manager_probe_result;
+
+static __attribute__((noinline)) int probe_dead_manager_binding(
+	uint32_t target_id,uint64_t serial
+){
+	int pipefd[2];
+	manager_probe_result report={.result=-2,.error=0};
+	pid_t pid;
+	if(pipe(pipefd)<0)return -1;
+	if((pid=fork())==0){
+		gui_window_client manager;
+		gui_window_manager_status status;
+		manager_probe_result child_report={.result=-2,.error=0};
+		close(pipefd[0]);
+		gui_window_client_init(&manager);
+		if(gui_window_client_open(&manager,0)==0&&
+			gui_window_client_manager_claim(&manager,&status)==0){
+			child_report.result=gui_window_client_manager_ime_key(
+				&manager,target_id,serial,11,1,KEY_A,false
+			);
+			child_report.error=errno;
+		}
+		(void)write(pipefd[1],&child_report,sizeof(child_report));
+		for(;;)pause();
+	}
+	close(pipefd[1]);
+	if(pid<0){close(pipefd[0]);return -1;}
+	if(read(pipefd[0],&report,sizeof(report))!=sizeof(report))report=(manager_probe_result){.result=-1};
+	close(pipefd[0]);
+	kill(pid,SIGTERM);waitpid(pid,NULL,0);
+	if(report.result==-2)return -1;
+	if(report.result==0)return 1;
+	if(report.result<0&&report.error==ESTALE)return 0;
+	return -1;
+}
+
+static void check_process_surface_death(
+	gui_window_client*manager,gui_window_client*target,uint32_t target_id,
+	uint32_t overlay_id
+){
+	int pipefd[2];
+	uint32_t id=0;
+	pid_t pid=spawn_surface(0,0,710,pipefd);
+	check(pid>0&&read_surface_id(pipefd,&id)&&id==710,"a separate target process creates a live window");
+	if(pid>0&&id==710){
+		check(gui_window_client_manager_focus(manager,id,false,0)==0&&
+			gui_window_client_manager_status(manager,(gui_window_manager_status*)&(gui_window_manager_status){0})==0,
+			"the manager can focus a target owned by another process");
+		gui_window_manager_status status;
+		if(gui_window_client_manager_status(manager,&status)==0&&
+			gui_window_client_manager_ime_arm(manager,id,status.focus_serial,11,8,overlay_id)==0){
+			kill(pid,SIGTERM);waitpid(pid,NULL,0);usleep(100000);
+			check(gui_window_client_manager_ime_key(manager,id,status.focus_serial,11,8,KEY_A,false)<0&&errno==ESTALE&&
+				count_input(target,NULL)==0,"closing a target process revokes its old IME binding");
+			/* Reusing the numeric id must not resurrect the old binding. */
+			pid=spawn_surface(0,0,710,pipefd);
+			check(pid>0&&read_surface_id(pipefd,&id)&&id==710,
+				"a replacement process can reuse the closed target id");
+			if(pid>0&&id==710){
+				gui_window_manager_status replacement_status;
+				check(gui_window_client_manager_focus(manager,id,false,0)==0&&
+					gui_window_client_manager_status(manager,&replacement_status)==0&&
+					gui_window_client_manager_ime_key(manager,id,replacement_status.focus_serial,11,8,KEY_A,false)<0&&errno==ESTALE&&
+					count_input(target,NULL)==0,
+					"a replacement target cannot inherit the dead process binding");
+				kill(pid,SIGTERM);waitpid(pid,NULL,0);usleep(100000);
+			}else if(pid>0)kill(pid,SIGTERM),waitpid(pid,NULL,0);
+		}else check(false,"arm the target process binding before death");
+	}
+	else if(pid>0){kill(pid,SIGTERM);waitpid(pid,NULL,0);}
+	pid=spawn_surface(0,WINDOW_CREATE_NO_KEYBOARD_FOCUS,711,pipefd);
+	check(pid>0&&read_surface_id(pipefd,&id)&&id==711,"a separate overlay process creates a live surface");
+	if(pid>0&&id==711){
+		gui_window_manager_status status;
+		check(gui_window_client_manager_focus(manager,target_id,false,0)==0&&
+			gui_window_client_manager_status(manager,&status)==0&&
+			gui_window_client_manager_ime_arm(manager,target_id,status.focus_serial,11,9,id)==0,
+			"arm a binding through a separate overlay process");
+		kill(pid,SIGTERM);waitpid(pid,NULL,0);usleep(100000);
+		check(gui_window_client_manager_ime_key(manager,target_id,status.focus_serial,11,9,KEY_A,false)<0&&errno==ESTALE&&
+			count_input(target,NULL)==0,"closing the overlay process revokes its old IME binding");
+	}else if(pid>0){kill(pid,SIGTERM);waitpid(pid,NULL,0);}
+}
+
+static void check_manager_process_death(gui_window_client*manager){
+	int pipefd[2];
+	pid_t target_pid,overlay_pid,manager_pid;
+	uint32_t target_id=0,overlay_id=0;
+	uint64_t old_serial=0;
+	char ready=0;
+	int target_pipe[2],overlay_pipe[2];
+	if(!check(gui_window_client_manager_release(manager)==0,
+		"release the original manager before a separate manager process test"))return;
+	target_pid=spawn_surface(0,0,700,target_pipe);
+	overlay_pid=spawn_surface(0,WINDOW_CREATE_NO_KEYBOARD_FOCUS,701,overlay_pipe);
+	check(target_pid>0&&read_surface_id(target_pipe,&target_id)&&target_id==700&&
+		overlay_pid>0&&read_surface_id(overlay_pipe,&overlay_id)&&overlay_id==701,
+		"separate target and overlay processes create live surfaces");
+	if(target_pid<=0||overlay_pid<=0||target_id!=700||overlay_id!=701){
+		if(target_pid>0)kill(target_pid,SIGTERM),waitpid(target_pid,NULL,0);
+		if(overlay_pid>0)kill(overlay_pid,SIGTERM),waitpid(overlay_pid,NULL,0);
+		(void)gui_window_client_manager_claim(manager,NULL);
+		return;
+	}
+	if(pipe(pipefd)<0){
+		check(false,"create a manager death pipe");
+		kill(target_pid,SIGTERM);waitpid(target_pid,NULL,0);
+		kill(overlay_pid,SIGTERM);waitpid(overlay_pid,NULL,0);
+		(void)gui_window_client_manager_claim(manager,NULL);
+		return;
+	}
+	if((manager_pid=fork())==0){
+		gui_window_client child_manager;
+		gui_window_manager_status status;
+		close(pipefd[0]);
+		gui_window_client_init(&child_manager);
+		if(gui_window_client_open(&child_manager,0)<0||
+			gui_window_client_manager_claim(&child_manager,&status)<0||
+			gui_window_client_manager_focus(&child_manager,target_id,false,0)<0||
+			gui_window_client_manager_status(&child_manager,&status)<0||
+			gui_window_client_manager_ime_arm(&child_manager,target_id,status.focus_serial,11,1,overlay_id)<0)_exit(3);
+		old_serial=status.focus_serial;
+		ready=1;
+		(void)write(pipefd[1],&ready,1);
+		(void)write(pipefd[1],&old_serial,sizeof(old_serial));
+		for(;;)pause();
+	}
+	close(pipefd[1]);
+	check(manager_pid>0&&read(pipefd[0],&ready,1)==1&&
+		read(pipefd[0],&old_serial,sizeof(old_serial))==sizeof(old_serial)&&ready==1,
+		"a separate manager process arms a binding for separate surfaces");
+	close(pipefd[0]);
+	if(manager_pid>0)kill(manager_pid,SIGTERM),waitpid(manager_pid,NULL,0);
+	usleep(100000);
+	{
+		bool inherited=false;
+		unsigned completed=0;
+		for(unsigned probe=0;probe<16;probe++){
+			int result=probe_dead_manager_binding(target_id,old_serial);
+			if(result<0)break;
+			completed++;
+			if(result>0){inherited=true;break;}
+			usleep(20000);
+		}
+		check(completed>0&&!inherited,
+			"replacement manager processes cannot inherit a dead manager binding");
+	}
+	check(gui_window_client_manager_claim(manager,NULL)==0,
+		"a new manager can claim an output after the old manager dies");
+	gui_window_manager_status status;
+	check(gui_window_client_manager_focus(manager,target_id,false,0)==0&&
+		gui_window_client_manager_status(manager,&status)==0&&
+		gui_window_client_manager_ime_key(manager,target_id,status.focus_serial,11,1,KEY_A,false)<0&&errno==ESTALE,
+		"a new manager cannot inherit the dead process binding");
+	kill(target_pid,SIGTERM);waitpid(target_pid,NULL,0);
+	kill(overlay_pid,SIGTERM);waitpid(overlay_pid,NULL,0);
+}
+
+static void check_manager_close_revoke(
+	gui_window_client*manager,gui_window_client*target,
+	uint32_t target_id,uint32_t overlay_id
+){
+	gui_window_manager_status status;
+	check(gui_window_client_manager_status(manager,&status)==0&&
+		gui_window_client_manager_ime_arm(manager,target_id,status.focus_serial,11,200,overlay_id)==0,
+		"arm a binding before closing the manager client");
+	bool inherited=false,completed=false;
+	for(unsigned attempt=0;attempt<64&&!inherited;attempt++){
+		if(!check(gui_window_client_close(manager)==0&&gui_window_client_open(manager,0)==0&&
+			gui_window_client_manager_claim(manager,&status)==0,
+			"close and reopen the manager client while its old binding is live"))break;
+		completed=true;
+		if(gui_window_client_manager_ime_key(manager,target_id,status.focus_serial,11,200,KEY_A,false)==0){
+			inherited=true;
+			(void)count_input(target,NULL);
+		}else if(errno!=ESTALE)break;
+	}
+	check(completed&&!inherited,
+		"closing and reopening the manager client revokes its old IME binding");
+}
+
 static void check_caller(const gui_window_client*manager,bool drop_uid){
 	int inherited=gui_bus_current();
 	int status;
@@ -118,11 +463,11 @@ static void check_cross_output(gui_window_client*manager,uint32_t target,uint64_
 }
 
 int main(void){
-	gui_window_client manager,a,b,overlay;
-	gui_window_manager_status status;
-	gui_window_manager_window owner;
-	gui_window_desktop desktop,original;
-	struct window_event event;
+	static gui_window_client manager,a,b,overlay;
+	static gui_window_manager_status status;
+	static gui_window_manager_window owner;
+	static gui_window_desktop desktop,original;
+	static struct window_event event;
 	uint32_t aid,bid,oid;
 	uint64_t first,serial;
 	gui_window_client_init(&manager);
@@ -181,6 +526,8 @@ int main(void){
 		event.flags==WINDOW_EVENT_HAS_TARGET&&event.ime_key.field==11&&event.ime_key.code==KEY_A&&event.ime_key.shift==1&&
 		count_input(&b,NULL)==0&&count_input(&manager,NULL)==0&&count_input(&overlay,NULL)==0,
 		"the target alone receives a single shifted edit without raw key or modifier events");
+	check_ime_callers(&manager,aid,serial,oid);
+	check_ime_queue_limit(&manager,&a,aid,serial,11,2,event.serial);
 	check_cross_output(&manager,aid,serial);
 	check(gui_window_client_manager_ime_disarm(&manager,aid,1)<0&&errno==ESTALE&&
 		gui_window_client_manager_ime_disarm(&manager,aid,2)==0&&
@@ -214,6 +561,9 @@ int main(void){
 		gui_window_client_manager_focus(&manager,aid,false,0)==0&&
 		gui_window_client_manager_ime_key(&manager,aid,status.focus_serial,11,7,KEY_A,false)<0&&errno==ESTALE&&
 		count_input(&a,NULL)==0,"destroy and recreate with the same id cannot retarget an old key");
+	check_process_surface_death(&manager,&a,aid,oid);
+	check_manager_close_revoke(&manager,&a,aid,oid);
+	check_manager_process_death(&manager);
 out:
 	printf("window-ime-target: %u passed, %u failed\n",passed,failed);
 	return failed?1:0;

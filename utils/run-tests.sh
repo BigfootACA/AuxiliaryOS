@@ -5758,6 +5758,12 @@ expect_in "window-manager" "$LOGDIR/window-manager.log" \
 	'window-manager selftest: all checks passed' \
 	'nested transient modal chains and geometry helpers pass'
 
+run_case "window-ime-target" 1 yes \
+	"loglevel=6 driver_selftest=window-output-hotplug rdinit=/bin/window-ime-target-selftest poweroff_after_test"
+expect_in "window-ime-target" "$LOGDIR/window-ime-target.log" \
+	'window-ime-target: [0-9]+ passed, 0 failed' \
+	'focused IME keys reject a full queue without replacing pending events'
+
 run_case "window-caps" 1 yes \
 	"loglevel=6 driver_selftest=window-lifecycle kernel_only_test"
 expect_in "window-caps" "$LOGDIR/window-caps.log" \

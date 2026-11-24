@@ -314,6 +314,14 @@ $(O)/user/gui-window-client-selftest.elf: $(target-user-gui-window-client-selfte
 gui-window-client-selftest: $(O)/user/gui-window-client-selftest.elf
 .PHONY: gui-window-client-selftest
 
+target-user-window-ime-target-selftest += \
+	$(O)/user/gui/tests/window-ime-target.c.o
+target-user-window-ime-target-selftest += $(O)/user/libgui.so
+$(O)/user/window-ime-target-selftest.elf: $(target-user-window-ime-target-selftest)
+
+window-ime-target-selftest: $(O)/user/window-ime-target-selftest.elf
+.PHONY: window-ime-target-selftest
+
 target-user-gui-anr-ui-selftest += $(O)/user/gui/tests/anr-ui-selftest.c.o
 target-user-gui-anr-ui-selftest += $(O)/user/libgui.so
 target-user-gui-anr-ui-selftest += $(O)/user/liblvgl.so

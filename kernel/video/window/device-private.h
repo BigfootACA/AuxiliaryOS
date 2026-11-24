@@ -117,6 +117,10 @@ struct window_device{
 	bool registered;
 	bool unregistering;
 	bool teardown_complete;
+#ifdef CONFIG_SELFTEST
+	/* The hotplug fixture can hold event work while testing queue limits. */
+	bool test_events_paused;
+#endif
 };
 
 /*
