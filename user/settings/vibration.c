@@ -37,8 +37,8 @@ static struct{
 	char name[VIBRATION_NAME_MAX];
 	uint64_t pattern_next,poll_retry_at;
 	unsigned intensity,pattern_step;
-	int error,probe_error,open_error;
-	bool available,active,pattern_active,changed,discovery_failed;
+	int error,probe_error,open_error,operation_error;
+	bool available,active,pattern_active,changed,scan_pending;
 }vibration={.discovery_bus=-1,.discovery_watch=-1,.session_bus=-1,
 	.effect=-1,.intensity=SETTINGS_VIBRATION_INTENSITY_DEFAULT};
 
@@ -47,11 +47,16 @@ static int vibration_test_watch_error,vibration_test_poll_error;
 static int vibration_test_list_error,vibration_test_list_status;
 static int vibration_test_unavailable_error;
 static int vibration_test_effects_transport,vibration_test_effects_status;
-static bool vibration_test_malformed_effects;
-static bool vibration_test_list_fail_after_found;
+static unsigned vibration_test_list_calls;
+static bool vibration_test_malformed_effects,vibration_test_list_fail_after_found;
 static bool vibration_test_clock_set;
 static uint64_t vibration_test_clock;
+static uint64_t vibration_test_unavailable_space[64];
+static uint64_t vibration_test_malformed_space[64];
+static ipcbus_view vibration_test_unavailable_view,vibration_test_malformed_view;
 static void(*vibration_test_after_upload_cb)(void);
+static void(*vibration_test_before_open_cb)(void);
+static void(*vibration_test_after_open_cb)(void);
 unsigned settings_vibration_test_session_releases;
 
 void settings_vibration_test_fail_watch(int error){
@@ -75,6 +80,14 @@ void settings_vibration_test_after_upload(void(*callback)(void)){
 	vibration_test_after_upload_cb=callback;
 }
 
+void settings_vibration_test_before_open(void(*callback)(void)){
+	vibration_test_before_open_cb=callback;
+}
+
+void settings_vibration_test_after_open(void(*callback)(void)){
+	vibration_test_after_open_cb=callback;
+}
+
 void settings_vibration_test_fail_list(int error){
 	vibration_test_list_error=error;
 }
@@ -84,7 +97,22 @@ void settings_vibration_test_list_status(int error){
 }
 
 void settings_vibration_test_unavailable(int error){
+	ipcbus_writer writer;
+	const void*data;
+	size_t length;
 	vibration_test_unavailable_error=error;
+	vibration_test_unavailable_view=(ipcbus_view){0};
+	if(!error)return;
+	ipcbus_writer_init(&writer,vibration_test_unavailable_space,
+		sizeof(vibration_test_unavailable_space));
+	ipcbus_write_array_begin(&writer);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"error");ipcbus_write_int(&writer,error);
+	ipcbus_write_map_end(&writer);
+	ipcbus_write_array_end(&writer);
+	if(!ipcbus_writer_finish(&writer,&data,&length))
+		vibration_test_unavailable_view=ipcbus_view_root(data,length,NULL);
+	ipcbus_writer_fini(&writer);
 }
 
 void settings_vibration_test_fail_effects(int transport,int status){
@@ -93,20 +121,44 @@ void settings_vibration_test_fail_effects(int transport,int status){
 }
 
 void settings_vibration_test_malformed(bool malformed){
+	ipcbus_writer writer;
+	const void*data;
+	size_t length;
 	vibration_test_malformed_effects=malformed;
+	vibration_test_malformed_view=(ipcbus_view){0};
+	if(!malformed)return;
+	ipcbus_writer_init(&writer,vibration_test_malformed_space,
+		sizeof(vibration_test_malformed_space));
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"supported");ipcbus_write_int(&writer,0);
+	ipcbus_write_map_end(&writer);
+	if(!ipcbus_writer_finish(&writer,&data,&length))
+		vibration_test_malformed_view=ipcbus_view_root(data,length,NULL);
+	ipcbus_writer_fini(&writer);
 }
 
 void settings_vibration_test_list_fail_after_found(bool fail){
 	vibration_test_list_fail_after_found=fail;
+	vibration_test_list_calls=0;
 }
 #endif
 
 static settings_vibration_foreground_cb vibration_foreground_check;
+static settings_vibration_intensity_policy vibration_intensity_policy;
+static void*vibration_intensity_policy_opaque;
+static void vibration_update_error(void);
 
 void settings_vibration_set_foreground_check(
 	settings_vibration_foreground_cb callback
 ){
 	vibration_foreground_check=callback;
+}
+
+void settings_vibration_set_intensity_policy(
+	settings_vibration_intensity_policy policy,void*opaque
+){
+	vibration_intensity_policy=policy;
+	vibration_intensity_policy_opaque=opaque;
 }
 
 static void vibration_copy(char*out,size_t size,const char*text){
@@ -145,25 +197,28 @@ static void vibration_release_method(const char*name,bool count){
 
 static int vibration_ensure_bus(void){
 	if(vibration.discovery_bus<0&&(vibration.discovery_bus=ipcbus_create())<0){
-		vibration.error=errno?:EIO;
-		vibration.discovery_failed=true;
+		vibration.probe_error=errno?:EIO;
+		vibration.scan_pending=true;
+		vibration_update_error();
 		return -1;
 	}
 	if(vibration.discovery_watch>=0)return 0;
 #ifdef SETTINGS_VIBRATION_TEST
 	if(vibration_test_watch_error){
-		vibration.error=vibration_test_watch_error;
-		vibration.discovery_failed=true;
-		errno=vibration.error;
+		vibration.probe_error=vibration_test_watch_error;
+		vibration.scan_pending=true;
+		vibration_update_error();
+		errno=vibration.probe_error;
 		return -1;
 	}
 #endif
 	if((vibration.discovery_watch=ipcbus_watch_names(
 		vibration.discovery_bus,VIBRATION_INPUT_ROOT,vibration_watch,NULL
 	))<0){
-		vibration.error=errno?:ENOMEM;
-		vibration.discovery_failed=true;
-		errno=vibration.error;
+		vibration.probe_error=errno?:ENOMEM;
+		vibration.scan_pending=true;
+		vibration_update_error();
+		errno=vibration.probe_error;
 		return -1;
 	}
 	return 0;
@@ -191,8 +246,9 @@ static void vibration_session_release(void){
 
 static void vibration_failed(int error){
 	vibration_session_release();
-	vibration.error=error?:EIO;
-	errno=vibration.error;
+	vibration.operation_error=error?:EIO;
+	vibration_update_error();
+	errno=vibration.operation_error;
 }
 
 void settings_vibration_init(void){
@@ -215,7 +271,7 @@ void settings_vibration_destroy(void){
 	vibration.discovery_watch=vibration.discovery_bus=-1;
 	vibration.available=false;
 	vibration.changed=false;
-	vibration.discovery_failed=false;
+	vibration.scan_pending=false;
 }
 
 static int vibration_effects_rumble(ipcbus_view effects){
@@ -254,6 +310,55 @@ static int vibration_best_error(int first,int second){
 	if(!first)return second;
 	if(!second)return first;
 	return vibration_error_rank(first)>=vibration_error_rank(second)?first:second;
+}
+
+static void vibration_update_error(void){
+	if(vibration.operation_error)vibration.error=vibration.operation_error;
+	else if(vibration.open_error)vibration.error=vibration.open_error;
+	else if(vibration.probe_error)vibration.error=vibration.probe_error;
+	else vibration.error=vibration.available?0:ENODEV;
+}
+
+static int vibration_list_page(ipcbus_list_cursor*cursor,ipcbus_result*page,
+	ipcbus_view*unavailable){
+	int r;
+#ifdef SETTINGS_VIBRATION_TEST
+	if(vibration_test_list_error){
+		errno=vibration_test_list_error;
+		return -1;
+	}
+	if(vibration_test_list_fail_after_found&&vibration_test_list_calls++){
+		errno=EIO;
+		return -1;
+	}
+#endif
+	r=ipcbus_list_page_ex(vibration.discovery_bus,VIBRATION_INPUT_ROOT,
+		cursor,page,unavailable);
+#ifdef SETTINGS_VIBRATION_TEST
+	if(r==0&&page->status>=0&&vibration_test_list_status)
+		page->status=-vibration_test_list_status;
+	if(r==0&&unavailable&&vibration_test_unavailable_view.at)
+		*unavailable=vibration_test_unavailable_view;
+#endif
+	return r;
+}
+
+static int vibration_read_property(const char*path,const char*name,
+	ipcbus_result*result){
+	int r;
+#ifdef SETTINGS_VIBRATION_TEST
+	if(vibration_test_effects_transport){
+		errno=vibration_test_effects_transport;
+		return -1;
+	}
+#endif
+	r=ipcbus_read_property(vibration.discovery_bus,path,name,result);
+#ifdef SETTINGS_VIBRATION_TEST
+	if(r==0&&vibration_test_effects_status)result->status=-vibration_test_effects_status;
+	if(r==0&&vibration_test_malformed_view.at)
+		result->value=vibration_test_malformed_view;
+#endif
+	return r;
 }
 
 static void vibration_info_name(const char*path,char*out,size_t size){
@@ -299,36 +404,28 @@ static int vibration_open_device(const char*path,char*out,size_t size){
 static int vibration_scan(bool open,bool*selected_seen){
 	ipcbus_list_cursor cursor={0};
 	char first_path[VIBRATION_PATH_MAX]={0},first_name[VIBRATION_NAME_MAX]={0};
-	bool found=false,selected=false,scan_failed=false;
+	bool found=false,selected=false,scan_failed=false,cancelled=false;
 	if(selected_seen)*selected_seen=false;
 	vibration.probe_error=0;
 	if(open)vibration.open_error=0;
 	if(vibration_ensure_bus()<0){
 		vibration.available=false;
-		vibration.probe_error=vibration.error;
+		vibration.scan_pending=true;
+		vibration_update_error();
 		return -1;
 	}
-	vibration.discovery_failed=false;
 	if(open&&vibration.session_bus<0&&(vibration.session_bus=ipcbus_create())<0){
-		vibration.error=errno?:EIO;
-		vibration.probe_error=vibration.error;
+		vibration.probe_error=errno?:EIO;
 		vibration.available=false;
+		vibration.scan_pending=true;
+		vibration_update_error();
 		return -1;
 	}
 	for(;;){
 		ipcbus_result page={.timeout_ms=VIBRATION_TIMEOUT_MS};
 		ipcbus_view unavailable={0};
 		int r;
-#ifdef SETTINGS_VIBRATION_TEST
-		if(vibration_test_list_error){
-			errno=vibration_test_list_error;
-			r=-1;
-		}else
-#endif
-			r=ipcbus_list_page_ex(
-				vibration.discovery_bus,VIBRATION_INPUT_ROOT,
-				&cursor,&page,&unavailable
-			);
+		r=vibration_list_page(&cursor,&page,&unavailable);
 		if(r<0){
 			vibration_note_error(&vibration.probe_error,errno?:EIO);
 			ipcbus_result_release(vibration.discovery_bus,&page);
@@ -342,19 +439,6 @@ static int vibration_scan(bool open,bool*selected_seen){
 			scan_failed=true;
 			break;
 		}
-#ifdef SETTINGS_VIBRATION_TEST
-		if(vibration_test_list_status){
-			vibration_note_error(
-				&vibration.probe_error,vibration_test_list_status
-			);
-			ipcbus_result_release(vibration.discovery_bus,&page);
-			scan_failed=true;
-			break;
-		}
-		if(vibration_test_unavailable_error)vibration_note_error(
-			&vibration.probe_error,vibration_test_unavailable_error
-		);
-#endif
 		for(size_t index=0;index<ipcbus_view_count(unavailable);index++){
 			int64_t error;
 			if(ipcbus_view_int(
@@ -375,25 +459,7 @@ static int vibration_scan(bool open,bool*selected_seen){
 			   strcmp(row_name,"Effects")||
 			   !ipcbus_view_int(ipcbus_view_get(row,"kind"),&kind)||
 			   kind!=IPCBUS_OBJ_PROPERTY)continue;
-#ifdef SETTINGS_VIBRATION_TEST
-			if(vibration_test_effects_transport){
-				vibration_note_error(
-					&vibration.probe_error,
-					vibration_test_effects_transport
-				);
-				continue;
-			}
-			if(vibration_test_effects_status){
-				vibration_note_error(
-					&vibration.probe_error,
-					vibration_test_effects_status
-				);
-				continue;
-			}
-#endif
-			if(ipcbus_read_property(
-				vibration.discovery_bus,path,"Effects",&effects
-			)<0){
+			if(vibration_read_property(path,"Effects",&effects)<0){
 				vibration_note_error(
 					&vibration.probe_error,errno?:EIO
 				);
@@ -407,15 +473,6 @@ static int vibration_scan(bool open,bool*selected_seen){
 				ipcbus_result_release(vibration.discovery_bus,&effects);
 				continue;
 			}
-#ifdef SETTINGS_VIBRATION_TEST
-			if(vibration_test_malformed_effects){
-				vibration_note_error(
-					&vibration.probe_error,EBADMSG
-				);
-				ipcbus_result_release(vibration.discovery_bus,&effects);
-				continue;
-			}
-#endif
 			supported=vibration_effects_rumble(effects.value);
 			if(supported<0){
 				vibration_note_error(
@@ -439,11 +496,40 @@ static int vibration_scan(bool open,bool*selected_seen){
 			if(vibration.device[0]&&!strcmp(path,vibration.device))selected=true;
 			if(open&&!vibration.active){
 				char session[VIBRATION_PATH_MAX]={0};
+#ifdef SETTINGS_VIBRATION_TEST
+				if(vibration_test_before_open_cb){
+					void(*callback)(void)=vibration_test_before_open_cb;
+					vibration_test_before_open_cb=NULL;
+					callback();
+				}
+#endif
+				if(vibration_foreground_check&&!vibration_foreground_check()){
+					cancelled=true;
+					ipcbus_result_release(
+						vibration.discovery_bus,&effects
+					);
+					break;
+				}
 				if(vibration_open_device(path,session,sizeof(session))<0)
 					vibration_note_error(
 						&vibration.open_error,errno?:EIO
 					);
 				else{
+#ifdef SETTINGS_VIBRATION_TEST
+					if(vibration_test_after_open_cb){
+						void(*callback)(void)=vibration_test_after_open_cb;
+						vibration_test_after_open_cb=NULL;
+						callback();
+					}
+#endif
+					if(vibration_foreground_check&&!vibration_foreground_check()){
+						cancelled=true;
+						vibration_session_release();
+						ipcbus_result_release(
+							vibration.discovery_bus,&effects
+						);
+						break;
+					}
 					vibration_copy(
 						vibration.device,sizeof(vibration.device),path
 					);
@@ -456,6 +542,14 @@ static int vibration_scan(bool open,bool*selected_seen){
 					vibration_copy(
 						vibration.name,sizeof(vibration.name),first_name
 					);
+					if(vibration_foreground_check&&!vibration_foreground_check()){
+						cancelled=true;
+						vibration_session_release();
+						ipcbus_result_release(
+							vibration.discovery_bus,&effects
+						);
+						break;
+					}
 					vibration_copy(
 						vibration.session,sizeof(vibration.session),session
 					);
@@ -463,8 +557,10 @@ static int vibration_scan(bool open,bool*selected_seen){
 					vibration.pattern_active=false;
 					vibration.active=true;
 					vibration.available=true;
-					vibration.error=0;
+					vibration.operation_error=0;
 					vibration.open_error=0;
+					vibration.scan_pending=false;
+					vibration_update_error();
 					if(selected_seen)*selected_seen=true;
 					ipcbus_result_release(
 						vibration.discovery_bus,&effects
@@ -478,58 +574,47 @@ static int vibration_scan(bool open,bool*selected_seen){
 			ipcbus_result_release(vibration.discovery_bus,&effects);
 		}
 		ipcbus_result_release(vibration.discovery_bus,&page);
-#ifdef SETTINGS_VIBRATION_TEST
-		if(vibration_test_list_fail_after_found&&found){
-			vibration_note_error(&vibration.probe_error,EIO);
+		if(cancelled){
 			scan_failed=true;
 			break;
 		}
-#endif
 		if(cursor.done)break;
 	}
 	if(open&&!vibration.active&&vibration.session_bus>=0){
-		(void)ipcbus_destroy(vibration.session_bus);
-		vibration.session_bus=-1;
-		vibration.session[0]=0;
+		vibration_session_release();
 	}
+	if(scan_failed)vibration.scan_pending=true;
+	else vibration.scan_pending=false;
 	vibration.available=found;
-	if(found){
-		if(!vibration.device[0]||!selected){
-			vibration_copy(vibration.device,sizeof(vibration.device),first_path);
-			vibration_copy(vibration.name,sizeof(vibration.name),first_name);
-		}
-		if(open&&!vibration.active)
-			vibration.error=vibration_best_error(
-				vibration.probe_error,vibration.open_error
-			)?:EIO;
-		else if(scan_failed)
-			vibration.error=vibration.probe_error?:EIO;
-		else{
-			vibration.error=0;
-			vibration.open_error=0;
-		}
-	}else{
-		vibration.error=vibration.probe_error?:ENODEV;
-		vibration.open_error=0;
+	if(found&&(!vibration.device[0]||!selected)){
+		vibration_copy(vibration.device,sizeof(vibration.device),first_path);
+		vibration_copy(vibration.name,sizeof(vibration.name),first_name);
 	}
+	if(open&&!vibration.active){
+		int error=vibration_best_error(
+			vibration.probe_error,vibration.open_error
+		);
+		if(cancelled)error=ECANCELED;
+		else if(!error&&!found)error=0;
+		else if(!error)error=EIO;
+		vibration.operation_error=error;
+		if(!found)vibration.open_error=0;
+	}
+	vibration_update_error();
 	if(selected_seen)*selected_seen=selected;
 	if(vibration.error)errno=vibration.error;
-	return scan_failed&&!found?-1:0;
+	return cancelled||(scan_failed&&!found)?-1:0;
 }
 int settings_vibration_refresh(void){
 	bool seen=false;
 	int r=vibration_scan(false,&seen);
 	if(r<0){
 		if(vibration.active)vibration_session_release();
-		vibration.available=false;
 		return -1;
 	}
 	if(vibration.active&&!seen){
-		int saved=vibration.available?0:(
-			vibration.probe_error?:ENODEV
-		);
 		vibration_session_release();
-		vibration.error=saved;
+		vibration_update_error();
 	}
 	return 0;
 }
@@ -537,19 +622,19 @@ int settings_vibration_refresh(void){
 int settings_vibration_activate(void){
 	if(vibration.active)return 0;
 	vibration_session_release();
-	if(vibration_scan(true,NULL)<0){
-		vibration.available=false;
-		return -1;
-	}
+	if(vibration_scan(true,NULL)<0)return -1;
 	if(!vibration.active){
-		vibration.error=vibration_best_error(
-			vibration.probe_error,vibration.open_error
-		)?:ENODEV;
-		errno=vibration.error;
+		if(vibration.probe_error||vibration.open_error||vibration.operation_error)
+			vibration.operation_error=vibration_best_error(
+				vibration.probe_error,vibration.open_error
+			)?:vibration.operation_error;
+		vibration_update_error();
+		errno=vibration.error?:ENODEV;
 		return -1;
 	}
-	vibration.error=0;
+	vibration.operation_error=0;
 	vibration.open_error=0;
+	vibration_update_error();
 	return 0;
 }
 
@@ -560,16 +645,16 @@ void settings_vibration_suspend(void){
 int settings_vibration_poll(void){
 	uint64_t now=settings_vibration_now_ms();
 	bool was_available=vibration.available;
-	int was_error=vibration.error;
+	int was_error=settings_vibration_error();
 	bool seen=false;
 	int polled,r;
 	if(now<vibration.poll_retry_at)return 0;
 	if(vibration_ensure_bus()<0){
-		vibration.discovery_failed=true;
+		vibration.scan_pending=true;
 		vibration.poll_retry_at=now+VIBRATION_RETRY_MS;
 		if(vibration.active)vibration_session_release();
 		vibration.available=false;
-		vibration.probe_error=vibration.error;
+		vibration_update_error();
 		return 1;
 	}
 #ifdef SETTINGS_VIBRATION_TEST
@@ -587,17 +672,17 @@ int settings_vibration_poll(void){
 			(void)ipcbus_close(vibration.discovery_watch);
 			vibration.discovery_watch=-1;
 		}
-		vibration.discovery_failed=true;
-		vibration.error=saved?:EIO;
-		vibration.probe_error=vibration.error;
+		vibration.probe_error=saved?:EIO;
+		vibration.scan_pending=true;
 		vibration.poll_retry_at=now+VIBRATION_RETRY_MS;
 		if(vibration.active)vibration_session_release();
 		vibration.available=false;
+		vibration_update_error();
 		return 1;
 	}
-	if(vibration.discovery_failed){
+	if(vibration.scan_pending){
 		r=vibration_scan(false,NULL);
-		if(r<0){
+		if(r<0||vibration.scan_pending){
 			vibration.poll_retry_at=now+VIBRATION_RETRY_MS;
 			return 1;
 		}
@@ -608,20 +693,25 @@ int settings_vibration_poll(void){
 	if(vibration.active){
 		r=vibration_scan(false,&seen);
 		if(r<0||!seen){
-			int saved=r<0?vibration.error:(
-				vibration.available?0:(
-					vibration.probe_error?:ENODEV
-				)
-			);
 			vibration_session_release();
-			if(r<0)vibration.available=false;
-			vibration.error=saved;
+			vibration_update_error();
+			if(vibration.scan_pending){
+				vibration.changed=true;
+				vibration.poll_retry_at=now+VIBRATION_RETRY_MS;
+			}
+			return 1;
+		}
+		if(vibration.scan_pending){
+			vibration.changed=true;
+			vibration.poll_retry_at=now+VIBRATION_RETRY_MS;
 			return 1;
 		}
 		return 0;
 	}
 	r=vibration_scan(false,NULL);
-	if(r<0){
+	if(r<0||vibration.scan_pending){
+		vibration.changed=true;
+		vibration.scan_pending=true;
 		vibration.poll_retry_at=now+VIBRATION_RETRY_MS;
 		return 1;
 	}
@@ -648,6 +738,10 @@ int settings_vibration_open_error(void){
 	return vibration.open_error;
 }
 
+int settings_vibration_operation_error(void){
+	return vibration.operation_error;
+}
+
 const char*settings_vibration_device_name(void){
 	return vibration.name;
 }
@@ -657,14 +751,18 @@ unsigned settings_vibration_intensity(void){
 }
 
 int settings_vibration_set_intensity(unsigned intensity){
+	if(!vibration_intensity_policy||
+	   !vibration_intensity_policy(vibration_intensity_policy_opaque,intensity)){
+		errno=EACCES;
+		return -1;
+	}
 	if(!intensity||intensity>100U){errno=EINVAL;return -1;}
 	vibration.intensity=intensity;
 	return 0;
 }
 
 static uint16_t vibration_magnitude(unsigned percent){
-	if(!percent)return 0;
-	if(percent>100U)percent=100U;
+	if(!percent||percent>100U)return 0;
 	return (uint16_t)((uint32_t)percent*UINT16_MAX/100U);
 }
 
@@ -682,9 +780,11 @@ static int vibration_call(const char*name,ipcbus_writer*writer,
 static int vibration_pulse(uint16_t duration_ms,unsigned percent){
 	ipcbus_writer writer;
 	ipcbus_result reply={.timeout_ms=VIBRATION_TIMEOUT_MS};
-	uint16_t magnitude=vibration_magnitude(percent);
+	uint16_t magnitude;
 	int r;
 	if(!vibration.active){errno=ENODEV;return -1;}
+	if(!duration_ms||!percent||percent>100U){errno=EINVAL;return -1;}
+	magnitude=vibration_magnitude(percent);
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer,"type");ipcbus_write_int(&writer,FF_RUMBLE);
@@ -734,8 +834,8 @@ static int vibration_pulse(uint16_t duration_ms,unsigned percent){
 	}
 #endif
 	if(vibration_foreground_check&&!vibration_foreground_check()){
-		vibration_session_release();
-		return 0;
+		vibration_failed(ECANCELED);
+		return -1;
 	}
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
@@ -760,6 +860,9 @@ static int vibration_pulse(uint16_t duration_ms,unsigned percent){
 			return -1;
 		}
 	}
+	vibration.operation_error=0;
+	vibration.open_error=0;
+	vibration_update_error();
 	return 0;
 }
 

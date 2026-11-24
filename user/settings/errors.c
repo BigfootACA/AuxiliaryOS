@@ -13,6 +13,7 @@ const char*settings_error_reason(int error){
 	case ENOENT:
 	case ESTALE:return _("Device removed");
 	case EIO:return _("I/O error");
+	case ECANCELED:return _("Operation canceled");
 	case EINVAL:return _("Invalid request");
 	case ETIMEDOUT:return _("Timed out");
 	case ENOMEM:return _("Out of memory");

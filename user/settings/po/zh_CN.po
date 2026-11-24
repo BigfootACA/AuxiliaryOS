@@ -960,6 +960,10 @@ msgid "I/O error"
 msgstr "I/O 错误"
 
 #: user/settings/errors.c
+msgid "Operation canceled"
+msgstr "操作已取消"
+
+#: user/settings/errors.c
 msgid "Invalid request"
 msgstr "无效的请求"
 
