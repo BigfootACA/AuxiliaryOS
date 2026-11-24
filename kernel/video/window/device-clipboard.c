@@ -31,6 +31,7 @@ _Static_assert(sizeof(struct window_event_clipboard)==96,"window clipboard event
 
 static mutex window_clipboard_quota_lock=mutex_initiator("window-clipboard-quota");
 static size_t window_clipboard_quota_used;
+static size_t window_clipboard_metadata_used;
 #ifdef CONFIG_SELFTEST
 static window_clipboard_store_test_barrier window_clipboard_test_barrier;
 static bool window_clipboard_fail_next_alloc;
@@ -145,22 +146,36 @@ static int window_clipboard_validate_utf8(const void*text,size_t length){
 	return 0;
 }
 
-static int window_clipboard_quota_reserve(size_t length){
+static int window_clipboard_reserve(
+	size_t length,window_clipboard_store_stage*stage
+){
 	int r=0;
-	if(!length)return 0;
+	if(!stage)return EINVAL;
 	if((r=mutex_lock(&window_clipboard_quota_lock))!=0)return r;
 	if(length>WINDOW_CLIPBOARD_STORE_QUOTA||
-		window_clipboard_quota_used>WINDOW_CLIPBOARD_STORE_QUOTA-length)r=ENOSPC;
-	else window_clipboard_quota_used+=length;
+		window_clipboard_quota_used>WINDOW_CLIPBOARD_STORE_QUOTA-length||
+		window_clipboard_metadata_used>=WINDOW_CLIPBOARD_METADATA_MAX)r=ENOSPC;
+	else{
+		window_clipboard_quota_used+=length;
+		window_clipboard_metadata_used++;
+		stage->length=length;
+		stage->reserved=true;
+		stage->metadata_reserved=true;
+	}
 	mutex_unlock(&window_clipboard_quota_lock);
 	return r;
 }
 
-static void window_clipboard_quota_release(size_t length){
-	if(!length)return;
+static void window_clipboard_release(
+	size_t length,bool metadata_reserved
+){
+	if(!length&&!metadata_reserved)return;
 	mutex_lock_uninterruptible(&window_clipboard_quota_lock);
-	WARN_ON(window_clipboard_quota_used<length);
+	WARN_ON(window_clipboard_quota_used<length||
+		(metadata_reserved&&!window_clipboard_metadata_used));
 	if(window_clipboard_quota_used>=length)window_clipboard_quota_used-=length;
+	if(metadata_reserved&&window_clipboard_metadata_used)
+		window_clipboard_metadata_used--;
 	mutex_unlock(&window_clipboard_quota_lock);
 }
 
@@ -168,16 +183,21 @@ void window_clipboard_store_init(window_clipboard_store*store){
 	if(store)*store=(window_clipboard_store){0};
 }
 
-int window_clipboard_store_prepare(
-	const void*source,size_t length,window_clipboard_store_stage*stage
+int window_clipboard_store_begin(
+	size_t length,window_clipboard_store_stage*stage
 ){
-	int r;
-	if(!stage||(length&&!source))RET(EINVAL);
+	if(!stage)RET(EINVAL);
 	*stage=(window_clipboard_store_stage){0};
 	if(length>WINDOW_CLIPBOARD_MAX_SIZE)RET(E2BIG);
-	if(!length)return 0;
-	if((r=window_clipboard_quota_reserve(length))!=0)return r;
-	stage->reserved=true,stage->length=length;
+	return window_clipboard_reserve(length,stage);
+}
+
+int window_clipboard_store_copy(
+	window_clipboard_store_stage*stage,const void*source
+){
+	int r;
+	if(!stage||!stage->reserved||(stage->length&&!source))RET(EINVAL);
+	if(!stage->length)return 0;
 #ifdef CONFIG_SELFTEST
 	if(window_clipboard_fail_next_alloc){
 		window_clipboard_fail_next_alloc=false;
@@ -185,28 +205,40 @@ int window_clipboard_store_prepare(
 		RET(ENOMEM);
 	}
 #endif
-	if(unlikely(!(stage->data=malloc(length)))){
+	if(unlikely(!(stage->data=malloc(stage->length)))){
 		window_clipboard_store_stage_discard(stage);
 		RET(ENOMEM);
 	}
 	/* Validate the immutable private copy, not a caller-owned mapping. */
-	memcpy(stage->data,source,length);
-	if(memchr(stage->data,0,length)){
+	memcpy(stage->data,source,stage->length);
+	if(memchr(stage->data,0,stage->length)){
 		window_clipboard_store_stage_discard(stage);
 		RET(EINVAL);
 	}
-	if((r=window_clipboard_validate_utf8(stage->data,length))!=0){
+	if((r=window_clipboard_validate_utf8(stage->data,stage->length))!=0){
 		window_clipboard_store_stage_discard(stage);
 		return r;
 	}
 	return 0;
 }
 
+int window_clipboard_store_prepare(
+	const void*source,size_t length,window_clipboard_store_stage*stage
+){
+	int r=window_clipboard_store_begin(length,stage);
+	if(r)return r;
+	if((r=window_clipboard_store_copy(stage,source))!=0)
+		window_clipboard_store_stage_discard(stage);
+	return r;
+}
+
 void window_clipboard_store_stage_discard(window_clipboard_store_stage*stage){
 	if(unlikely(!stage))return;
 	if(stage->data&&stage->length)explicit_bzero(stage->data,stage->length);
 	free(stage->data);
-	if(stage->reserved)window_clipboard_quota_release(stage->length);
+	if(stage->reserved)window_clipboard_release(
+		stage->length,stage->metadata_reserved
+	);
 	*stage=(window_clipboard_store_stage){0};
 }
 
@@ -218,10 +250,12 @@ void window_clipboard_store_commit(
 	*old=(window_clipboard_store_stage){
 		.data=store->data,
 		.length=store->length,
-		.reserved=store->length!=0,
+		.reserved=store->metadata_reserved||store->length!=0,
+		.metadata_reserved=store->metadata_reserved,
 	};
 	store->data=stage->data;
 	store->length=stage->length;
+	store->metadata_reserved=stage->metadata_reserved;
 	*stage=(window_clipboard_store_stage){0};
 }
 
@@ -231,7 +265,8 @@ void window_clipboard_store_destroy(window_clipboard_store*store){
 	old=(window_clipboard_store_stage){
 		.data=store->data,
 		.length=store->length,
-		.reserved=store->length!=0,
+		.reserved=store->metadata_reserved||store->length!=0,
+		.metadata_reserved=store->metadata_reserved,
 	};
 	*store=(window_clipboard_store){0};
 	window_clipboard_store_stage_discard(&old);
@@ -241,6 +276,14 @@ size_t window_clipboard_store_used(void){
 	size_t used;
 	mutex_lock_uninterruptible(&window_clipboard_quota_lock);
 	used=window_clipboard_quota_used;
+	mutex_unlock(&window_clipboard_quota_lock);
+	return used;
+}
+
+size_t window_clipboard_store_metadata_used(void){
+	size_t used;
+	mutex_lock_uninterruptible(&window_clipboard_quota_lock);
+	used=window_clipboard_metadata_used;
 	mutex_unlock(&window_clipboard_quota_lock);
 	return used;
 }
@@ -290,6 +333,7 @@ void window_device_clipboard_init(window_device*windowdev){
 	if(unlikely(!windowdev))return;
 	mutex_init(&windowdev->clipboard_lock,"window-clipboard-state");
 	mutex_init(&windowdev->clipboard_update_lock,"window-clipboard-update");
+	mutex_init(&windowdev->clipboard_operation_lock,"window-clipboard-operation");
 	window_clipboard_store_init(&windowdev->clipboard_store);
 	windowdev->clipboard_generation=1;
 	windowdev->clipboard_format=WINDOW_CLIPBOARD_FORMAT_NONE;
@@ -332,7 +376,7 @@ static int window_clipboard_replace(
 	return 0;
 }
 
-static int window_clipboard_set(
+static int window_clipboard_set_locked(
 	window_client*client,const void*text,size_t length,uint64_t*generation
 ){
 	window_clipboard_store_stage stage;
@@ -348,7 +392,13 @@ static int window_clipboard_set(
 }
 
 int window_device_clipboard_set_text(window_client*client,const void*text,size_t length){
-	return window_clipboard_set(client,text,length,NULL);
+	window_device*windowdev=client?client->device:NULL;
+	int r;
+	if(unlikely(!windowdev))RET(EINVAL);
+	if((r=mutex_trylock(&windowdev->clipboard_operation_lock))!=0)return EBUSY;
+	r=window_clipboard_set_locked(client,text,length,NULL);
+	mutex_unlock(&windowdev->clipboard_operation_lock);
+	return r;
 }
 
 void window_device_clipboard_release_owner(window_client*client){
@@ -358,11 +408,13 @@ void window_device_clipboard_release_owner(window_client*client){
 	window_clipboard_store_stage old;
 	bool captured=false;
 	if(unlikely(!windowdev))return;
+	mutex_lock_uninterruptible(&windowdev->clipboard_operation_lock);
 	(void)mutex_lock_uninterruptible(&windowdev->clipboard_update_lock);
 	(void)mutex_lock_uninterruptible(&windowdev->clipboard_lock);
 	if(windowdev->clipboard_owner!=client){
 		mutex_unlock(&windowdev->clipboard_lock);
 		mutex_unlock(&windowdev->clipboard_update_lock);
+		mutex_unlock(&windowdev->clipboard_operation_lock);
 		return;
 	}
 	mutex_unlock(&windowdev->clipboard_lock);
@@ -371,7 +423,9 @@ void window_device_clipboard_release_owner(window_client*client){
 	old=(window_clipboard_store_stage){
 		.data=windowdev->clipboard_store.data,
 		.length=windowdev->clipboard_store.length,
-		.reserved=windowdev->clipboard_store.length!=0,
+		.reserved=windowdev->clipboard_store.metadata_reserved||
+			windowdev->clipboard_store.length!=0,
+		.metadata_reserved=windowdev->clipboard_store.metadata_reserved,
 	};
 	window_clipboard_store_init(&windowdev->clipboard_store);
 	windowdev->clipboard_owner=NULL;
@@ -385,10 +439,12 @@ void window_device_clipboard_release_owner(window_client*client){
 	if(captured)window_clipboard_targets_emit(&targets,&event,NULL);
 	else window_clipboard_targets_release(&targets);
 	mutex_unlock(&windowdev->clipboard_update_lock);
+	mutex_unlock(&windowdev->clipboard_operation_lock);
 }
 
 void window_device_clipboard_destroy(window_device*windowdev){
 	if(unlikely(!windowdev))return;
+	mutex_lock_uninterruptible(&windowdev->clipboard_operation_lock);
 	(void)mutex_lock_uninterruptible(&windowdev->clipboard_update_lock);
 	(void)mutex_lock_uninterruptible(&windowdev->clipboard_lock);
 	window_clipboard_store_destroy(&windowdev->clipboard_store);
@@ -398,22 +454,51 @@ void window_device_clipboard_destroy(window_device*windowdev){
 	windowdev->clipboard_owner_pid=0;
 	mutex_unlock(&windowdev->clipboard_lock);
 	mutex_unlock(&windowdev->clipboard_update_lock);
+	mutex_unlock(&windowdev->clipboard_operation_lock);
 }
 
 int window_method_clipboard_set(window_request*request){
+	ipcbus_view field=ipcbus_view_get(request->args,"text");
+	ipcbus_kshm shared;
+	window_clipboard_store_stage stage;
+	window_device*windowdev=request->device;
 	shmem_kmapping*mapping=NULL;
 	const void*text=NULL;
-	void*shared;
+	void*address=NULL;
 	uint64_t generation=0;
 	size_t length=0;
 	int r;
+	if((r=mutex_trylock(&windowdev->clipboard_operation_lock))!=0)return EBUSY;
 	/* A blob as most text fits; shared memory for what a message cannot hold. */
-	if((r=window_arg_blob(request,"text",&text,&length))==EINVAL){
-		if((r=window_arg_shm(request,"text",false,&mapping,&shared,&length))==0)text=shared;
+	if((r=window_arg_blob(request,"text",&text,&length))==0){
+		if(length>WINDOW_CLIPBOARD_BLOB_MAX_SIZE)r=E2BIG;
+		else r=window_clipboard_set_locked(request->client,text,length,&generation);
+	}else if(r==EINVAL){
+		if(!field.at)r=EINVAL;
+		else if((r=ipcbus_kcall_shm(request->call,field,&shared))==0){
+			if(!shared.size||shared.size>WINDOW_CLIPBOARD_MAX_SIZE)r=
+				shared.size>WINDOW_CLIPBOARD_MAX_SIZE?E2BIG:EINVAL;
+			else if((r=window_clipboard_store_begin(
+				(size_t)shared.size,&stage
+			))==0){
+				r=shmem_kmap(shared.file,shared.offset,(size_t)shared.size,
+					false,&mapping,&address);
+				if(!r)r=window_clipboard_store_copy(&stage,address);
+				if(!r){
+#ifdef CONFIG_SELFTEST
+					if(window_clipboard_test_barrier)
+						window_clipboard_test_barrier(address,(size_t)shared.size);
+#endif
+				}
+				if(mapping)shmem_kunmap(mapping);
+				if(!r)r=window_clipboard_replace(request->client,&stage,&generation);
+				if(r)window_clipboard_store_stage_discard(&stage);
+			}
+			file_unref(shared.file);
+		}
 	}
+	mutex_unlock(&windowdev->clipboard_operation_lock);
 	if(r)return window_arg_require(r);
-	r=window_clipboard_set(request->client,text,length,&generation);
-	window_arg_shm_release(mapping);
 	if(!r)window_reply_uint(request,"generation",generation);
 	return r;
 }
@@ -486,12 +571,24 @@ int window_method_clipboard_read(window_request*request){
 	size_t capacity=0;
 	bool truncate=false;
 	int r;
-	if((r=window_arg_uint(request,"generation",UINT64_MAX,&generation))&&r!=ENOENT)return r;
-	if((r=window_arg_bool(request,"truncate",&truncate))&&r!=ENOENT)return r;
+	if((r=mutex_trylock(&request->device->clipboard_operation_lock))!=0)return EBUSY;
+	if((r=window_arg_uint(request,"generation",UINT64_MAX,&generation))&&r!=ENOENT){
+		mutex_unlock(&request->device->clipboard_operation_lock);
+		return r;
+	}
+	if((r=window_arg_bool(request,"truncate",&truncate))&&r!=ENOENT){
+		mutex_unlock(&request->device->clipboard_operation_lock);
+		return r;
+	}
 	/* Without text, only how long the selection is. */
-	if((r=window_arg_shm(request,"text",true,&mapping,&text,&capacity))&&r!=ENOENT)return r;
+	if((r=window_arg_shm_limited(request,"text",true,WINDOW_CLIPBOARD_MAX_SIZE,
+		&mapping,&text,&capacity))&&r!=ENOENT){
+		mutex_unlock(&request->device->clipboard_operation_lock);
+		return r;
+	}
 	r=window_device_clipboard_read_text(request->device,generation,text,capacity,truncate,&state);
 	window_arg_shm_release(mapping);
+	mutex_unlock(&request->device->clipboard_operation_lock);
 	/* What the caller needs to try again comes with a failure too. */
 	if(!r||r==ENOSPC||r==EAGAIN||r==ENODATA){
 		window_clipboard_reply_state(request,&state);

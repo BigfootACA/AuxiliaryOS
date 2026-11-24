@@ -173,27 +173,36 @@ static int window_endpoint_property_read_as(
 }
 
 static void window_endpoint_registration_failures(device*display){
-	window_device missing={0},conflict={0};
+	window_device*missing=calloc(1,sizeof(*missing));
+	window_device*conflict=calloc(1,sizeof(*conflict));
 	ipcbus_kchannel*events=NULL;
 	uint64_t value[8];
 	size_t length=0;
-	mutex_init(&missing.lock,"window-endpoint-missing");
-	strlcpy(missing.path,"/kernel/window/endpoint-missing",sizeof(missing.path));
+	if(!missing||!conflict){
+		window_endpoint_check(false,"allocate registration failure fixtures");
+		free(missing);
+		free(conflict);
+		return;
+	}
+	mutex_init(&missing->lock,"window-endpoint-missing");
+	strlcpy(missing->path,"/kernel/window/endpoint-missing",sizeof(missing->path));
 	window_endpoint_check(
-		window_bus_register(&missing)==ENODEV&&
-		ipcbus_kproperty_get(missing.path,"DisplayEndpointId",value,sizeof(value),&length,NULL)==ENOENT,
+		window_bus_register(missing)==ENODEV&&
+		ipcbus_kproperty_get(missing->path,"DisplayEndpointId",value,sizeof(value),&length,NULL)==ENOENT,
 		"a window without a display endpoint leaves no property");
-	mutex_init(&conflict.lock,"window-endpoint-conflict");
-	conflict.display=display;
-	strlcpy(conflict.path,"/kernel/window/endpoint-conflict",sizeof(conflict.path));
+	mutex_init(&conflict->lock,"window-endpoint-conflict");
+	conflict->display=display;
+	strlcpy(conflict->path,"/kernel/window/endpoint-conflict",sizeof(conflict->path));
 	window_endpoint_check(
-		!ipcbus_kchannel_create(conflict.path,"Events",&events),
+		!ipcbus_kchannel_create(conflict->path,"Events",&events),
 		"create a later registration conflict");
 	window_endpoint_check(
-		window_bus_register(&conflict)==EEXIST&&
-		ipcbus_kproperty_get(conflict.path,"DisplayEndpointId",value,sizeof(value),&length,NULL)==ENOENT,
+		window_bus_register(conflict)==EEXIST&&
+		ipcbus_kproperty_get(conflict->path,"DisplayEndpointId",value,sizeof(value),&length,NULL)==ENOENT,
 		"a later bus registration failure rolls back the endpoint property");
 	if(events)ipcbus_kchannel_destroy(events);
+	free(missing);
+	free(conflict);
 }
 
 static int window_endpoint_frame_call(

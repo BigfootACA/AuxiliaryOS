@@ -16,7 +16,7 @@
 
 #define GUI_WINDOW_ROOT "/kernel/window"
 /* Text up to this goes in the message; longer is shared. */
-#define GUI_WINDOW_INLINE_TEXT_MAX (64U*1024U)
+#define GUI_WINDOW_INLINE_TEXT_MAX WINDOW_CLIPBOARD_BLOB_MAX_SIZE
 #define GUI_WINDOW_SCRATCH_ALIGN (64U*1024U)
 
 static bool gui_window_utf8_valid(const char*text,size_t length);

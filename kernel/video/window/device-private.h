@@ -47,12 +47,14 @@ typedef struct window_clipboard_store_stage window_clipboard_store_stage;
 struct window_clipboard_store{
 	void*data;
 	size_t length;
+	bool metadata_reserved;
 };
 
 struct window_clipboard_store_stage{
 	void*data;
 	size_t length;
 	bool reserved;
+	bool metadata_reserved;
 };
 
 struct window_device{
@@ -61,6 +63,7 @@ struct window_device{
 	mutex clipboard_lock;
 	mutex clipboard_update_lock;
 	mutex eink_lock;
+	mutex clipboard_operation_lock;
 	spinlock clients_lock;
 	device*display;
 	window_compositor*compositor;
@@ -344,6 +347,10 @@ extern int window_arg_shm(
 	const window_request*request,const char*key,bool writable,
 	shmem_kmapping**mapping,void**address,size_t*size
 );
+extern int window_arg_shm_limited(
+	const window_request*request,const char*key,bool writable,size_t maximum,
+	shmem_kmapping**mapping,void**address,size_t*size
+);
 extern void window_arg_shm_release(shmem_kmapping*mapping);
 /* An argument that must be there: as window_arg_*, but ENOENT reads as EINVAL. */
 extern int window_arg_require(int result);
@@ -565,6 +572,7 @@ extern void window_device_accessibility_destroy(window_client*client,bool notify
 
 /* -------------------------------------------------------------- clipboard */
 #define WINDOW_CLIPBOARD_STORE_QUOTA (16U*1024U*1024U)
+#define WINDOW_CLIPBOARD_METADATA_MAX 64U
 
 typedef struct window_clipboard_state{
 	uint64_t generation;
@@ -581,6 +589,12 @@ extern void window_clipboard_store_init(window_clipboard_store*store);
 extern int window_clipboard_store_prepare(
 	const void*source,size_t length,window_clipboard_store_stage*stage
 );
+extern int window_clipboard_store_begin(
+	size_t length,window_clipboard_store_stage*stage
+);
+extern int window_clipboard_store_copy(
+	window_clipboard_store_stage*stage,const void*source
+);
 extern void window_clipboard_store_commit(
 	window_clipboard_store*store,window_clipboard_store_stage*stage,
 	window_clipboard_store_stage*old
@@ -588,6 +602,7 @@ extern void window_clipboard_store_commit(
 extern void window_clipboard_store_stage_discard(window_clipboard_store_stage*stage);
 extern void window_clipboard_store_destroy(window_clipboard_store*store);
 extern size_t window_clipboard_store_used(void);
+extern size_t window_clipboard_store_metadata_used(void);
 #ifdef CONFIG_SELFTEST
 typedef void(*window_clipboard_store_test_barrier)(void*source,size_t length);
 extern void window_clipboard_store_test_set_barrier(window_clipboard_store_test_barrier barrier);

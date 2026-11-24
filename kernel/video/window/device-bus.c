@@ -109,6 +109,13 @@ int window_arg_shm(
 	const window_request*request,const char*key,bool writable,
 	shmem_kmapping**mapping,void**address,size_t*size
 ){
+	return window_arg_shm_limited(request,key,writable,SIZE_MAX,mapping,address,size);
+}
+
+int window_arg_shm_limited(
+	const window_request*request,const char*key,bool writable,size_t maximum,
+	shmem_kmapping**mapping,void**address,size_t*size
+){
 	ipcbus_view field=window_arg(request,key);
 	ipcbus_kshm shared;
 	int r;
@@ -116,6 +123,7 @@ int window_arg_shm(
 	if((r=ipcbus_kcall_shm(request->call,field,&shared))!=0)return r;
 	if(writable&&!shared.writable)r=EACCES;
 	else if(!shared.size||shared.size>SIZE_MAX)r=EINVAL;
+	else if(shared.size>maximum)r=E2BIG;
 	/* The pages stay with the mapping; the file need not. */
 	else r=shmem_kmap(shared.file,shared.offset,(size_t)shared.size,writable,mapping,address);
 	if(!r)*size=(size_t)shared.size;

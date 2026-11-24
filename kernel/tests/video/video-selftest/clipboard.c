@@ -2,6 +2,7 @@
 
 #include"video-selftest-private.h"
 #include"../../../video/window/device-private.h"
+#include"../../../ipc/ipcbus/ipcbus-private.h"
 #include<stdlib.h>
 
 static void window_clipboard_test_client_init(
@@ -26,6 +27,7 @@ static void window_clipboard_store_test_basics(void){
 	static const char nul[]={'a',0,'b'};
 	char*megabyte=malloc(WINDOW_CLIPBOARD_MAX_SIZE);
 	window_clipboard_store stores[16]={0};
+	window_clipboard_store metadata[WINDOW_CLIPBOARD_METADATA_MAX+1U]={0};
 	window_clipboard_store_stage stage,old;
 	window_clipboard_store store={0},other={0};
 	bool allocated=megabyte!=NULL;
@@ -98,6 +100,19 @@ static void window_clipboard_store_test_basics(void){
 		window_clipboard_store_destroy(&stores[index]);
 	check(window_clipboard_store_used()==0,
 		"destroying every store returns the global clipboard quota");
+	for(size_t index=0;index<WINDOW_CLIPBOARD_METADATA_MAX;index++){
+		check(window_clipboard_store_prepare(NULL,0,&stage)==0,
+			"each empty clipboard store reserves one metadata slot");
+		window_clipboard_store_commit(&metadata[index],&stage,&old);
+		window_clipboard_store_stage_discard(&old);
+	}
+	check(window_clipboard_store_prepare(NULL,0,&stage)==ENOSPC&&
+		window_clipboard_store_metadata_used()==WINDOW_CLIPBOARD_METADATA_MAX,
+		"the fixed clipboard metadata cap rejects the next store");
+	for(size_t index=0;index<ARRAY_SIZE(metadata);index++)
+		window_clipboard_store_destroy(&metadata[index]);
+	check(window_clipboard_store_metadata_used()==0,
+		"destroying metadata entries returns every reservation");
 	free(megabyte);
 }
 
@@ -109,6 +124,123 @@ static void window_clipboard_test_mutate_source(void*source,size_t length){
 	window_clipboard_barrier_source=source;
 	window_clipboard_barrier_length=length;
 	if(length)memset(source,'z',length);
+}
+
+static int window_clipboard_test_call(
+	window_client*client,window_method_fn method,const void*data,size_t length,
+	file*const*files,size_t file_count
+){
+	ipcbus_kcall call={.req=data,.req_len=length,.files=files,.nfiles=file_count};
+	window_request request={
+		.call=&call,.args=ipcbus_kcall_request(&call),
+		.device=client->device,.client=client,
+	};
+	int r=method(&request);
+	if(request.replying)ipcbus_writer_fini(&request.reply);
+	return r;
+}
+
+static int window_clipboard_test_blob_set(
+	window_client*client,size_t length
+){
+	ipcbus_writer writer;
+	const void*data;
+	char*text=malloc(length?:1);
+	size_t encoded;
+	int r;
+	if(!text)return ENOMEM;
+	memset(text,'b',length);
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"text");
+	ipcbus_write_blob(&writer,text,length);
+	ipcbus_write_map_end(&writer);
+	r=ipcbus_writer_finish(&writer,&data,&encoded);
+	if(!r)r=window_clipboard_test_call(
+		client,window_method_clipboard_set,data,encoded,NULL,0
+	);
+	ipcbus_writer_fini(&writer);
+	free(text);
+	return r;
+}
+
+static int window_clipboard_test_shm_set(
+	window_client*client,size_t length,bool fill
+){
+	ipcbus_writer writer;
+	file*memory=NULL,*files[1];
+	shmem_kmapping*mapping=NULL;
+	void*address=NULL;
+	const void*data;
+	size_t encoded,offset=PAGE_SIZE-3;
+	int r;
+	if((r=shmem_file_create("clipboard-shm-test",offset+length,
+		FILE_READ|FILE_WRITE,&memory))!=0)return r;
+	if(fill){
+		if((r=shmem_kmap(memory,offset,length,true,&mapping,&address))!=0)goto out;
+		memset(address,'s',length);
+		shmem_kunmap(mapping),mapping=NULL;
+	}
+	shmem_allow_sealing(memory);
+	if((r=shmem_add_seals(memory,SHMEM_SEAL_SHRINK))!=0)goto out;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"text");
+	ipcbus_write_shm(&writer,0,offset,length,false);
+	ipcbus_write_map_end(&writer);
+	r=ipcbus_writer_finish(&writer,&data,&encoded);
+	files[0]=memory;
+	if(!r)r=window_clipboard_test_call(
+		client,window_method_clipboard_set,data,encoded,files,1
+	);
+	ipcbus_writer_fini(&writer);
+out:
+	if(mapping)shmem_kunmap(mapping);
+	if(memory)file_unref(memory);
+	return r;
+}
+
+static int window_clipboard_test_short_read(
+	window_client*client,size_t capacity
+){
+	ipcbus_writer writer;
+	file*memory=NULL,*files[1];
+	shmem_kmapping*mapping=NULL;
+	void*address=NULL;
+	const void*data;
+	size_t encoded;
+	int r;
+	if((r=shmem_file_create("clipboard-dst-test",capacity,
+		FILE_READ|FILE_WRITE,&memory))!=0)return r;
+	if((r=shmem_kmap(memory,0,capacity,true,&mapping,&address))!=0)goto out;
+	memset(address,'d',capacity);
+	shmem_kunmap(mapping),mapping=NULL;
+	shmem_allow_sealing(memory);
+	if((r=shmem_add_seals(memory,SHMEM_SEAL_SHRINK))!=0)goto out;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"text");
+	ipcbus_write_shm(&writer,0,0,capacity,true);
+	ipcbus_write_map_end(&writer);
+	r=ipcbus_writer_finish(&writer,&data,&encoded);
+	files[0]=memory;
+	if(!r)r=window_clipboard_test_call(
+		client,window_method_clipboard_read,data,encoded,files,1
+	);
+	ipcbus_writer_fini(&writer);
+	if(r==ENOSPC){
+		bool unchanged=true;
+		if(!shmem_kmap(memory,0,capacity,false,&mapping,&address)){
+			for(size_t index=0;index<capacity;index++)
+				unchanged=unchanged&&((char*)address)[index]=='d';
+			shmem_kunmap(mapping),mapping=NULL;
+		}
+		if(!unchanged)r=EIO;
+	}
+out:
+	if(mapping)shmem_kunmap(mapping);
+	if(memory)file_unref(memory);
+	return r;
 }
 
 static void window_clipboard_store_test_transaction(void){
@@ -133,6 +265,10 @@ static void window_clipboard_store_test_transaction(void){
 	window_device_clipboard_init(windowdev);
 	windowdev->clients=client;
 	windowdev->client_count=1;
+	check(!mutex_trylock(&windowdev->clipboard_operation_lock)&&
+		window_device_clipboard_set_text(client,"busy",4)==EBUSY,
+		"a second clipboard operation is rejected while one is in flight");
+	mutex_unlock(&windowdev->clipboard_operation_lock);
 	window_clipboard_store_test_set_barrier(window_clipboard_test_mutate_source);
 	check(window_device_clipboard_set_text(client,text,sizeof(text)-1)==0&&
 		window_clipboard_barrier_source==text&&
@@ -152,7 +288,27 @@ static void window_clipboard_store_test_transaction(void){
 			windowdev,state.generation,output,sizeof(output)-1,false,&read
 		)==0&&!memcmp(output,"barrier",sizeof(text)-1),
 		"an allocation failure preserves the previous clipboard value");
+	check(window_clipboard_store_metadata_used()==1,
+		"a failed replacement retains only the committed metadata reservation");
+	check(window_device_clipboard_set_text(client,NULL,0)==0&&
+		window_clipboard_store_metadata_used()==1,
+		"an empty committed value still owns one metadata reservation");
+	window_device_clipboard_release_owner(client);
+	check(window_clipboard_store_metadata_used()==0,
+		"owner release returns metadata for an empty committed value");
+	check(!window_clipboard_test_blob_set(client,WINDOW_CLIPBOARD_BLOB_MAX_SIZE),
+		"a boundary-sized BLOB is accepted by the clipboard wire");
+	check(window_clipboard_test_blob_set(client,WINDOW_CLIPBOARD_BLOB_MAX_SIZE+1U)==E2BIG,
+		"a BLOB above the inline wire limit is rejected before staging");
+	check(!window_clipboard_test_shm_set(client,WINDOW_CLIPBOARD_MAX_SIZE,true),
+		"a one-MiB SHM value is accepted at the mapping boundary");
+	check(window_clipboard_test_shm_set(client,WINDOW_CLIPBOARD_MAX_SIZE+1U,false)==E2BIG,
+		"an oversized SHM value is rejected before any page is mapped");
+	check(window_clipboard_test_short_read(client,3)==ENOSPC,
+		"a short SHM destination rejects without writing a partial value");
 	window_device_clipboard_destroy(windowdev);
+	check(window_clipboard_store_metadata_used()==0,
+		"destroy after a failed replacement releases metadata");
 	free(client);
 	free(windowdev);
 }
