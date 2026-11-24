@@ -11,6 +11,7 @@ include $(TOPDIR)/user/libhttp/Makefile
 include $(TOPDIR)/user/libfuse/Makefile
 include $(TOPDIR)/user/auxfs/Makefile
 include $(TOPDIR)/user/libcompress/Makefile
+include $(TOPDIR)/user/libbackup/Makefile
 include $(TOPDIR)/user/libimage/Makefile
 include $(TOPDIR)/user/libauxmedia/Makefile
 include $(TOPDIR)/user/libauxmedia-gst/Makefile
@@ -254,3 +255,4 @@ $(O)/user/%.stripped.so: $(O)/user/%.so
 	@$(STRIP) -o $@ $<
 include $(TOPDIR)/user/crypto-test/Makefile
 include $(TOPDIR)/user/compress-test/Makefile
+include $(TOPDIR)/user/backup-test/Makefile

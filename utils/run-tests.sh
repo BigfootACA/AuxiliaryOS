@@ -563,6 +563,7 @@ VALID_GROUPS="$VALID_GROUPS standby"
 VALID_GROUPS="$VALID_GROUPS remoteproc-reference"
 VALID_GROUPS="$VALID_GROUPS battstats trace pdeath pdeath-zombie"
 VALID_GROUPS="$VALID_GROUPS workingset"
+VALID_GROUPS="$VALID_GROUPS backup"
 
 validate_group_registry(){
 	local name base
@@ -4987,6 +4988,10 @@ run_case "crypto-user" 1 yes "loglevel=6 rdinit=/bin/crypto-test poweroff_after_
 expect_in "crypto-user" "$LOGDIR/crypto-user.log" \
 	'af_alg: [1-9][0-9]* checks, 0 failures' \
 	"userspace AF_ALG regressions run in the full suite"
+run_case "backup" 1 yes "loglevel=6 rdinit=/bin/backup-selftest poweroff_after_test"
+expect_in "backup" "$LOGDIR/backup.log" \
+	'backup: [1-9][0-9]* checks, 0 failures' \
+	"backup archive vectors and malformed inputs pass through the shared codec"
 run_case "image-user" 1 yes "loglevel=6 rdinit=/bin/image-selftest poweroff_after_test"
 expect_in "image-user" "$LOGDIR/image-user.log" \
 	'image selftest: [1-9][0-9]* passed, 0 failed' \

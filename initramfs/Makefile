@@ -51,6 +51,7 @@ test-programs += jobsched-selftest
 test-programs += fastboot-selftest
 test-programs += fastboot-tcploop
 test-initramfs-deps += $(TOPDIR)/tests/fastboot/install.conf
+test-programs += backup-selftest
 test-programs += console-scrollback-input
 test-programs += desktop-output-gate
 test-programs += window-ime-target-selftest
