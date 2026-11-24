@@ -16,7 +16,6 @@ typedef struct fake_driver{
 }fake_driver;
 
 static unsigned checks,failures;
-
 static void check(bool condition,const char*message){
 	checks++;
 	if(condition)return;
@@ -77,37 +76,37 @@ static void test_ticket_lifecycle(void){
 		"a conditional ticket is scheduled");
 	check(strlen(first)==JOBSCHED_TICKET_HEX,
 		"tickets are exactly 128-bit lower-case hexadecimal values");
-	check(jobsched_table_wait(&table,100,first)==0,
+	check(jobsched_table_wait(&table,100,first,JOBSCHED_TICKET_HEX)==0,
 		"one waiter can reserve a ticket");
-	check(jobsched_table_wait(&table,100,first)==EBUSY,
+	check(jobsched_table_wait(&table,100,first,JOBSCHED_TICKET_HEX)==EBUSY,
 		"a second waiter for one ticket is rejected");
 	jobsched_table_counts(&table,&tickets,&waiters);
 	check(tickets==1&&waiters==1,"ticket and waiter accounting increments together");
-	check(jobsched_table_claim(&table,100,first)==EAGAIN,
+	check(jobsched_table_claim(&table,100,first,JOBSCHED_TICKET_HEX)==EAGAIN,
 		"unknown conditions leave a ticket available without consuming it");
 	check(jobsched_table_set_conditions(&table,JOBSCHED_CONDITION_ALL,
 		JOBSCHED_CONDITION_ALL)==0,"all conditions can become met");
-	check(jobsched_table_claim(&table,100,first)==0,
+	check(jobsched_table_claim(&table,100,first,JOBSCHED_TICKET_HEX)==0,
 		"a ready ticket is claimed once");
-	check(jobsched_table_claim(&table,100,first)==ENOENT,
+	check(jobsched_table_claim(&table,100,first,JOBSCHED_TICKET_HEX)==ENOENT,
 		"a second claim cannot consume the same ticket");
-	check(jobsched_table_wait(&table,100,first)==ENOENT,
+	check(jobsched_table_wait(&table,100,first,JOBSCHED_TICKET_HEX)==ENOENT,
 		"a consumed ticket has no remaining waiter");
 	jobsched_table_counts(&table,&tickets,&waiters);
 	check(tickets==0&&waiters==0,"claim releases ticket and waiter resources");
 	check(jobsched_table_schedule(&table,100,0,first)==0&&
 		jobsched_table_schedule(&table,101,0,second)==0&&
-		jobsched_table_claim(&table,101,first)==ENOENT&&
-		jobsched_table_claim(&table,100,second)==ENOENT,
+		jobsched_table_claim(&table,101,first,JOBSCHED_TICKET_HEX)==ENOENT&&
+		jobsched_table_claim(&table,100,second,JOBSCHED_TICKET_HEX)==ENOENT,
 		"ticket ownership is independent of identical requirements");
-	check(jobsched_table_cancel(&table,100,first)==0,
+	check(jobsched_table_cancel(&table,100,first,JOBSCHED_TICKET_HEX)==0,
 		"the owner can cancel an unclaimed ticket");
-	check(jobsched_table_cancel(&table,101,second)==0,
+	check(jobsched_table_cancel(&table,101,second,JOBSCHED_TICKET_HEX)==0,
 		"the other owner can cancel its own ticket");
 	check(jobsched_table_schedule(&table,100,0,first)==0,
 		"a cancelled ticket releases the per-UID slot");
 	driver.now=1000+JOBSCHED_TICKET_TTL_MS-1;
-	check(jobsched_table_claim(&table,100,first)==0,
+	check(jobsched_table_claim(&table,100,first,JOBSCHED_TICKET_HEX)==0,
 		"claim succeeds one millisecond before the TTL boundary");
 	driver.now=1000;
 	check(jobsched_table_schedule(&table,100,0,first)==0,
@@ -118,14 +117,82 @@ static void test_ticket_lifecycle(void){
 	jobsched_table_counts(&table,&tickets,&waiters);
 	check(tickets==0&&waiters==0,"expiry returns all resources");
 	check(jobsched_table_schedule(&table,100,0,first)==0&&
-		jobsched_table_wait(&table,100,first)==0&&
-		jobsched_table_unwait(&table,100,first)==0&&
-		jobsched_table_unwait(&table,100,first)==ENOENT,
+		jobsched_table_wait(&table,100,first,JOBSCHED_TICKET_HEX)==0&&
+		jobsched_table_unwait(&table,100,first,JOBSCHED_TICKET_HEX)==0&&
+		jobsched_table_unwait(&table,100,first,JOBSCHED_TICKET_HEX)==ENOENT,
 		"cancelling a wait releases its bounded slot");
-	check(jobsched_table_cancel(&table,100,first)==0,
+	check(jobsched_table_cancel(&table,100,first,JOBSCHED_TICKET_HEX)==0,
 		"cleanup removes the final lifecycle fixture");
-	check(jobsched_table_claim(&table,100,"bad-ticket")==EINVAL,
+	check(jobsched_table_claim(&table,100,"bad-ticket",sizeof("bad-ticket")-1)==EINVAL,
 		"malformed tickets are rejected before lookup");
+	{
+		char raw[JOBSCHED_TICKET_HEX],long_token[JOBSCHED_TICKET_HEX+2];
+		memset(long_token,'a',sizeof(long_token));
+		check(jobsched_table_schedule(&table,100,0,first)==0,
+			"a token-format fixture can be scheduled");
+		memcpy(raw,first,sizeof(raw));
+		check(jobsched_table_claim(&table,100,raw,sizeof(raw))==0,
+			"a 32-byte token without a NUL is accepted");
+		check(jobsched_table_schedule(&table,100,0,first)==0&&
+			jobsched_table_claim(&table,100,long_token,JOBSCHED_TICKET_HEX+1)==EINVAL,
+			"a 33-byte token without a NUL is rejected");
+		check(jobsched_table_claim(&table,100,long_token,sizeof(long_token))==EINVAL,
+			"an overlong token is rejected without scanning it");
+		memcpy(raw,first,sizeof(raw));
+		raw[7]=0;
+		check(jobsched_table_claim(&table,100,raw,sizeof(raw))==EINVAL,
+			"a NUL inside a token is rejected");
+		check(jobsched_table_cancel(&table,100,first,JOBSCHED_TICKET_HEX)==0,
+			"the token format fixture can be cleaned up");
+	}
+	{
+		char wait_token[JOBSCHED_TICKET_HEX+1],cancel_token[JOBSCHED_TICKET_HEX+1],
+			expire_token[JOBSCHED_TICKET_HEX+1];
+		driver.now=3000;
+		check(jobsched_table_schedule(&table,100,0,wait_token)==0&&
+			jobsched_table_schedule(&table,100,0,cancel_token)==0&&
+			jobsched_table_schedule(&table,100,0,expire_token)==0,
+			"boundary fixtures create independent tickets");
+		driver.now=3000+JOBSCHED_TICKET_TTL_MS-1;
+		check(jobsched_table_wait(&table,100,wait_token,JOBSCHED_TICKET_HEX)==0,
+			"wait succeeds one millisecond before expiry");
+		jobsched_table_counts(&table,&tickets,&waiters);
+		check(tickets==3&&waiters==1,"a live wait increments only its waiter count");
+		check(jobsched_table_unwait(&table,100,wait_token,JOBSCHED_TICKET_HEX)==0&&
+			jobsched_table_cancel(&table,100,wait_token,JOBSCHED_TICKET_HEX)==0&&
+			jobsched_table_cancel(&table,100,cancel_token,JOBSCHED_TICKET_HEX)==0&&
+			jobsched_table_cancel(&table,100,expire_token,JOBSCHED_TICKET_HEX)==0,
+			"unwait and cancel succeed one millisecond before expiry");
+		driver.now=4000;
+		check(jobsched_table_schedule(&table,100,0,wait_token)==0&&
+			jobsched_table_schedule(&table,100,0,cancel_token)==0&&
+			jobsched_table_schedule(&table,100,0,expire_token)==0,
+			"expiry boundary fixtures can be recreated");
+		driver.now=4000+JOBSCHED_TICKET_TTL_MS;
+		check(jobsched_table_wait(&table,100,wait_token,JOBSCHED_TICKET_HEX)==ENOENT&&
+			jobsched_table_unwait(&table,100,cancel_token,JOBSCHED_TICKET_HEX)==ENOENT&&
+			jobsched_table_cancel(&table,100,expire_token,JOBSCHED_TICKET_HEX)==ENOENT,
+			"wait, unwait, and cancel reject tickets at the TTL boundary");
+		jobsched_table_counts(&table,&tickets,&waiters);
+		check(tickets==0&&waiters==0,
+			"expired token operations release ticket and waiter accounting");
+	}
+	{
+		char near_token[JOBSCHED_TICKET_HEX+1],near_wait[JOBSCHED_TICKET_HEX+1];
+		driver.now=UINT64_MAX-JOBSCHED_TICKET_TTL_MS-1;
+		check(jobsched_table_schedule(&table,100,0,near_token)==0&&
+			jobsched_table_schedule(&table,100,0,near_wait)==0,
+			"a clock value near UINT64_MAX can create tickets");
+		driver.now=UINT64_MAX-2;
+		check(jobsched_table_claim(&table,100,near_token,JOBSCHED_TICKET_HEX)==0&&
+			jobsched_table_wait(&table,100,near_wait,JOBSCHED_TICKET_HEX)==0,
+			"near-maximum time preserves the one-millisecond TTL boundary");
+		driver.now=UINT64_MAX-1;
+		check(jobsched_table_expire(&table,&expired)==0&&expired==1,
+			"near-maximum time expires by subtraction without overflow");
+		jobsched_table_counts(&table,&tickets,&waiters);
+		check(tickets==0&&waiters==0,"near-maximum expiry releases resources");
+	}
 	driver.clock_error=EIO;
 	check(jobsched_table_schedule(&table,200,0,first)==EIO,
 		"a clock failure rejects scheduling");
@@ -164,12 +231,12 @@ static void test_collision_and_quotas(void){
 		"the per-UID ticket quota is enforced before the global limit");
 	check(jobsched_table_schedule(&table,56,0,uid56_token)==0,
 		"another UID is not blocked by a peer UID quota");
-	check(jobsched_table_cancel(&table,55,uid55_token)==0,
+	check(jobsched_table_cancel(&table,55,uid55_token,JOBSCHED_TICKET_HEX)==0,
 		"cancelling one ticket makes a per-UID slot reusable");
 	check(jobsched_table_schedule(&table,55,0,token)==0,
 		"the released per-UID ticket slot can be filled again");
-	while(jobsched_table_cancel(&table,55,token)==0){}
-	while(jobsched_table_cancel(&table,56,token)==0){}
+	while(jobsched_table_cancel(&table,55,token,JOBSCHED_TICKET_HEX)==0){}
+	while(jobsched_table_cancel(&table,56,token,JOBSCHED_TICKET_HEX)==0){}
 
 	jobsched_table_init(&table,&(jobsched_driver){
 		.clock=fake_clock,.random=fake_random,.context=&driver});
@@ -179,13 +246,13 @@ static void test_collision_and_quotas(void){
 			"global ticket capacity accepts the bounded maximum");
 	check(jobsched_table_schedule(&table,2000,0,token)==ENOSPC,
 		"the global ticket quota rejects the next ticket");
-	check(jobsched_table_cancel(&table,1000,global_first)==0&&
+	check(jobsched_table_cancel(&table,1000,global_first,JOBSCHED_TICKET_HEX)==0&&
 		jobsched_table_schedule(&table,2000,0,token)==0,
 		"global ticket capacity returns after cancellation");
-	while(jobsched_table_cancel(&table,2000,token)==0){}
+	while(jobsched_table_cancel(&table,2000,token,JOBSCHED_TICKET_HEX)==0){}
 	for(unsigned uid=0;uid<8;uid++)
 		for(unsigned i=0;i<16;i++)
-			while(jobsched_table_cancel(&table,1000+uid,token)==0){}
+			while(jobsched_table_cancel(&table,1000+uid,token,JOBSCHED_TICKET_HEX)==0){}
 
 	jobsched_table_init(&table,&(jobsched_driver){
 		.clock=fake_clock,.random=fake_random,.context=&driver});
@@ -200,9 +267,10 @@ static void test_collision_and_quotas(void){
 		check(jobsched_table_schedule(&table,77,0,wait_tokens[i])==0,
 			"per-UID waiter fixture creates independent tickets");
 	for(unsigned i=0;i<JOBSCHED_WAITERS_PER_UID;i++)
-		check(jobsched_table_wait(&table,77,wait_tokens[i])==0,
+		check(jobsched_table_wait(&table,77,wait_tokens[i],JOBSCHED_TICKET_HEX)==0,
 			"a UID can use each waiter slot up to its quota");
-	check(jobsched_table_wait(&table,77,wait_tokens[JOBSCHED_WAITERS_PER_UID])==EDQUOT,
+	check(jobsched_table_wait(&table,77,wait_tokens[JOBSCHED_WAITERS_PER_UID],
+		JOBSCHED_TICKET_HEX)==EDQUOT,
 		"the per-UID waiter quota is enforced");
 	jobsched_table_counts(&table,&tickets,&waiters);
 	check(tickets==JOBSCHED_WAITERS_PER_UID+1&&waiters==JOBSCHED_WAITERS_PER_UID,
@@ -215,10 +283,11 @@ static void test_collision_and_quotas(void){
 		check(jobsched_table_schedule(&table,300+i/8,0,global_wait_tokens[i])==0,
 			"global waiter fixture creates enough tickets");
 	for(unsigned i=0;i<JOBSCHED_WAITERS_MAX;i++)
-		check(jobsched_table_wait(&table,300+i/8,global_wait_tokens[i])==0,
+		check(jobsched_table_wait(&table,300+i/8,global_wait_tokens[i],
+			JOBSCHED_TICKET_HEX)==0,
 			"global waiter capacity accepts the bounded maximum");
 	check(jobsched_table_wait(&table,300+JOBSCHED_WAITERS_MAX/8,
-		global_wait_tokens[JOBSCHED_WAITERS_MAX])==ENOSPC,
+		global_wait_tokens[JOBSCHED_WAITERS_MAX],JOBSCHED_TICKET_HEX)==ENOSPC,
 		"the global waiter quota rejects the next waiter");
 	jobsched_table_counts(&table,&tickets,&waiters);
 	check(waiters==JOBSCHED_WAITERS_MAX,"global waiter accounting is exact");

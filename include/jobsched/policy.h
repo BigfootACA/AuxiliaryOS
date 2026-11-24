@@ -34,7 +34,7 @@ typedef struct jobsched_ticket{
 	uint32_t uid;
 	uint8_t requires;
 	uint8_t waiting;
-	uint64_t expires_at;
+	uint64_t created_at;
 	bool used;
 }jobsched_ticket;
 
@@ -63,10 +63,14 @@ extern void jobsched_table_init(jobsched_table*table,const jobsched_driver*drive
 extern int jobsched_table_set_conditions(jobsched_table*table,uint8_t known,uint8_t met);
 extern int jobsched_table_schedule(jobsched_table*table,uint32_t uid,
 	uint8_t requires,char token[JOBSCHED_TICKET_HEX+1]);
-extern int jobsched_table_wait(jobsched_table*table,uint32_t uid,const char*token);
-extern int jobsched_table_unwait(jobsched_table*table,uint32_t uid,const char*token);
-extern int jobsched_table_claim(jobsched_table*table,uint32_t uid,const char*token);
-extern int jobsched_table_cancel(jobsched_table*table,uint32_t uid,const char*token);
+extern int jobsched_table_wait(jobsched_table*table,uint32_t uid,
+	const char*token,size_t length);
+extern int jobsched_table_unwait(jobsched_table*table,uint32_t uid,
+	const char*token,size_t length);
+extern int jobsched_table_claim(jobsched_table*table,uint32_t uid,
+	const char*token,size_t length);
+extern int jobsched_table_cancel(jobsched_table*table,uint32_t uid,
+	const char*token,size_t length);
 extern int jobsched_table_expire(jobsched_table*table,size_t*expired);
 extern void jobsched_table_counts(const jobsched_table*table,
 	size_t*tickets,size_t*waiters);

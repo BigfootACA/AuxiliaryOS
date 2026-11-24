@@ -72,8 +72,8 @@ static void uid_release(jobsched_table*table,size_t index){
 	*slot=(jobsched_uid_slot){0};
 }
 
-static int token_check(const char*token){
-	if(!token||strlen(token)!=JOBSCHED_TICKET_HEX)return EINVAL;
+static int token_check(const char*token,size_t length){
+	if(!token||length!=JOBSCHED_TICKET_HEX)return EINVAL;
 	for(size_t i=0;i<JOBSCHED_TICKET_HEX;i++){
 		char c=token[i];
 		if(!((c>='0'&&c<='9')||(c>='a'&&c<='f')))return EINVAL;
@@ -83,7 +83,8 @@ static int token_check(const char*token){
 
 static jobsched_ticket*find_ticket(jobsched_table*table,const char*token){
 	for(size_t i=0;i<JOBSCHED_TICKETS_MAX;i++)
-		if(table->tickets[i].used&&!strcmp(table->tickets[i].token,token))
+		if(table->tickets[i].used&&
+			!memcmp(table->tickets[i].token,token,JOBSCHED_TICKET_HEX))
 			return &table->tickets[i];
 	return NULL;
 }
@@ -112,7 +113,8 @@ static void remove_ticket(jobsched_table*table,jobsched_ticket*ticket){
 
 static bool token_taken(const jobsched_table*table,const char*token){
 	for(size_t i=0;i<JOBSCHED_TICKETS_MAX;i++)
-		if(table->tickets[i].used&&!strcmp(table->tickets[i].token,token))return true;
+		if(table->tickets[i].used&&
+			!memcmp(table->tickets[i].token,token,JOBSCHED_TICKET_HEX))return true;
 	return false;
 }
 
@@ -142,7 +144,7 @@ int jobsched_table_schedule(jobsched_table*table,uint32_t uid,uint8_t requires,
 	jobsched_uid_slot*slot;
 	jobsched_ticket*ticket;
 	size_t uid_index;
-	uint64_t now,expires;
+	uint64_t now;
 	int error;
 	bool created=false;
 	uint8_t bytes[JOBSCHED_TICKET_BYTES];
@@ -167,11 +169,6 @@ int jobsched_table_schedule(jobsched_table*table,uint32_t uid,uint8_t requires,
 		if(created)uid_release(table,uid_index);
 		return error;
 	}
-	if(now>UINT64_MAX-JOBSCHED_TICKET_TTL_MS){
-		if(created)uid_release(table,uid_index);
-		return EOVERFLOW;
-	}
-	expires=now+JOBSCHED_TICKET_TTL_MS;
 	ticket=free_ticket(table);
 	if(!ticket){
 		if(created)uid_release(table,uid_index);
@@ -190,22 +187,44 @@ int jobsched_table_schedule(jobsched_table*table,uint32_t uid,uint8_t requires,
 			return EAGAIN;
 		}
 	}
-	*ticket=(jobsched_ticket){.uid=uid,.requires=requires,.expires_at=expires,.used=true};
+	*ticket=(jobsched_ticket){.uid=uid,.requires=requires,.created_at=now,.used=true};
 	memcpy(ticket->token,token,sizeof(ticket->token));
 	slot->tickets++;
 	table->ticket_count++;
 	return 0;
 }
 
-int jobsched_table_wait(jobsched_table*table,uint32_t uid,const char*token){
+static bool ticket_expired(uint64_t now,const jobsched_ticket*ticket){
+	return now>=ticket->created_at&&
+		now-ticket->created_at>=JOBSCHED_TICKET_TTL_MS;
+}
+
+static int valid_ticket(jobsched_table*table,uint32_t uid,const char*token,
+	size_t length,jobsched_ticket**result){
+	jobsched_ticket*ticket;
+	uint64_t now;
+	int error;
+	if((error=token_check(token,length)))return error;
+	if(!(ticket=find_ticket(table,token)))return ENOENT;
+	now=table_now(table,&error);
+	if(error)return error;
+	if(ticket_expired(now,ticket)){
+		remove_ticket(table,ticket);
+		return ENOENT;
+	}
+	if(ticket->uid!=uid)return ENOENT;
+	*result=ticket;
+	return 0;
+}
+
+int jobsched_table_wait(jobsched_table*table,uint32_t uid,const char*token,
+	size_t length){
 	jobsched_ticket*ticket;
 	jobsched_uid_slot*slot;
 	size_t uid_index;
 	int error;
 	if(!table)return EINVAL;
-	if((error=token_check(token)))return error;
-	if(!(ticket=find_ticket(table,token)))return ENOENT;
-	if(ticket->uid!=uid)return ENOENT;
+	if((error=valid_ticket(table,uid,token,length,&ticket)))return error;
 	if(ticket->waiting)return EBUSY;
 	if((error=uid_find(table,uid,false,&uid_index)))return error;
 	slot=&table->uids[uid_index];
@@ -217,13 +236,13 @@ int jobsched_table_wait(jobsched_table*table,uint32_t uid,const char*token){
 	return 0;
 }
 
-int jobsched_table_unwait(jobsched_table*table,uint32_t uid,const char*token){
+int jobsched_table_unwait(jobsched_table*table,uint32_t uid,const char*token,
+	size_t length){
 	jobsched_ticket*ticket;
 	size_t uid_index;
 	int error;
 	if(!table)return EINVAL;
-	if((error=token_check(token)))return error;
-	if(!(ticket=find_ticket(table,token))||ticket->uid!=uid)return ENOENT;
+	if((error=valid_ticket(table,uid,token,length,&ticket)))return error;
 	if(!ticket->waiting)return ENOENT;
 	if(!uid_find(table,uid,false,&uid_index)){
 		jobsched_uid_slot*slot=&table->uids[uid_index];
@@ -235,30 +254,23 @@ int jobsched_table_unwait(jobsched_table*table,uint32_t uid,const char*token){
 	return 0;
 }
 
-int jobsched_table_claim(jobsched_table*table,uint32_t uid,const char*token){
+int jobsched_table_claim(jobsched_table*table,uint32_t uid,const char*token,
+	size_t length){
 	jobsched_ticket*ticket;
-	uint64_t now;
 	int error;
 	if(!table)return EINVAL;
-	if((error=token_check(token)))return error;
-	if(!(ticket=find_ticket(table,token))||ticket->uid!=uid)return ENOENT;
-	now=table_now(table,&error);
-	if(error)return error;
-	if(now>=ticket->expires_at){
-		remove_ticket(table,ticket);
-		return ENOENT;
-	}
+	if((error=valid_ticket(table,uid,token,length,&ticket)))return error;
 	if(!jobsched_policy_ready(ticket->requires,table->known,table->met))return EAGAIN;
 	remove_ticket(table,ticket);
 	return 0;
 }
 
-int jobsched_table_cancel(jobsched_table*table,uint32_t uid,const char*token){
+int jobsched_table_cancel(jobsched_table*table,uint32_t uid,const char*token,
+	size_t length){
 	jobsched_ticket*ticket;
 	int error;
 	if(!table)return EINVAL;
-	if((error=token_check(token)))return error;
-	if(!(ticket=find_ticket(table,token))||ticket->uid!=uid)return ENOENT;
+	if((error=valid_ticket(table,uid,token,length,&ticket)))return error;
 	remove_ticket(table,ticket);
 	return 0;
 }
@@ -271,7 +283,7 @@ int jobsched_table_expire(jobsched_table*table,size_t*expired){
 	now=table_now(table,&error);
 	if(error)return error;
 	for(size_t i=0;i<JOBSCHED_TICKETS_MAX;i++)
-		if(table->tickets[i].used&&now>=table->tickets[i].expires_at){
+		if(table->tickets[i].used&&ticket_expired(now,&table->tickets[i])){
 			remove_ticket(table,&table->tickets[i]);
 			count++;
 		}
