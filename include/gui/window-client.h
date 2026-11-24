@@ -341,7 +341,13 @@ extern int gui_window_client_open(gui_window_client*client,unsigned output);
 extern int gui_window_client_open_path(gui_window_client*client,const char*path);
 extern int gui_window_client_close(gui_window_client*client);
 extern bool gui_window_client_is_open(const gui_window_client*client);
-/* Reads the immutable display endpoint identity published by this window object. */
+/*
+ * Reads the immutable display endpoint identity published by this window
+ * object. An open window is bound to one output for its lifetime: moving it
+ * means close, open_path on the destination, then resolve again. Close,
+ * output loss, and a lost event invalidate the cached identity; callers must
+ * not use the old ID after any of them.
+ */
 extern int gui_window_client_resolve_display_endpoint(
 	gui_window_client*client,uint64_t*endpoint_id
 );

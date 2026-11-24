@@ -13,7 +13,8 @@
  *   Events                     {client, events: blob of struct window_event},
  *                              or {event: a global struct window_event}
  *
- * /kernel/window Outputs lists the outputs: [{index, path}, ...].
+ * /kernel/window Outputs lists the outputs: [{index, path}, ...]. The list
+ * is discovery-only; DisplayEndpointId is owner-scoped by the lazy reader.
  * OutputsChanged invalidates that list after output publication or removal.
  *
  * Every status is 0 or a negative errno. A client belongs to the bus that
@@ -368,25 +369,33 @@ static window_method_binding*window_bus_bindings(window_device*windowdev){
 	return bindings;
 }
 
+static int window_bus_endpoint_read(
+	ipcbus_writer*w,const ipcbus_kread*read,void*private
+){
+	window_device*windowdev=private;
+	display_device*display;
+	display_record record;
+	if(read&&!read->kernel&&!window_device_bus_owned(windowdev,read->bus))return EACCES;
+	if(unlikely(!windowdev||!windowdev->display))return ENODEV;
+	if(!(display=display_from_device(windowdev->display))||!display->endpoint)return ENODEV;
+	if(display_endpoint_record_get(display->endpoint,&record))return ENODEV;
+	if(!record.id)return ENODEV;
+	if(record.id>INT64_MAX)return EOVERFLOW;
+	return ipcbus_write_int(w,(int64_t)record.id);
+}
+
 static int window_bus_endpoint_property(window_device*windowdev){
 	display_device*display;
 	display_record record;
-	ipcbus_writer writer;
-	const void*data;
-	size_t length;
 	int r;
 	if(unlikely(!windowdev||!windowdev->display))RET(ENODEV);
 	if(!(display=display_from_device(windowdev->display))||!display->endpoint)RET(ENODEV);
 	if((r=display_endpoint_record_get(display->endpoint,&record))!=0)return r;
 	if(!record.id)return ENODEV;
 	if(record.id>INT64_MAX)return EOVERFLOW;
-	ipcbus_writer_init(&writer,NULL,0);
-	ipcbus_write_int(&writer,(int64_t)record.id);
-	if(!(r=ipcbus_writer_finish(&writer,&data,&length)))
-		r=ipcbus_kproperty_create_mode(windowdev->path,"DisplayEndpointId",
-			IPCBUS_PROP_READONLY,0440,data,length,NULL,NULL,&windowdev->display_endpoint_id);
-	ipcbus_writer_fini(&writer);
-	return r;
+	return ipcbus_kproperty_create_lazy(windowdev->path,"DisplayEndpointId",
+		IPCBUS_PROP_READONLY,0440,NULL,window_bus_endpoint_read,windowdev,
+		&windowdev->display_endpoint_id);
 }
 
 int window_bus_register(window_device*windowdev){

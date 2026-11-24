@@ -261,6 +261,7 @@ extern int window_client_watch(window_client*client,ipcbus_kcall*call);
 extern void window_client_close(window_client*client);
 /* A client of windowdev by id that bus owns, held: release with window_client_put. */
 extern window_client*window_client_find(window_device*windowdev,uint32_t id,uint64_t bus);
+extern bool window_device_bus_owned(window_device*windowdev,uint64_t bus);
 extern bool window_client_get_locked(window_client*client);
 extern void window_client_put(window_client*client);
 extern void window_client_queue_event(

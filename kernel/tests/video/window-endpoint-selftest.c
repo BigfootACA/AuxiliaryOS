@@ -5,11 +5,16 @@
 #include<stdint.h>
 #include<string.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/tests/ipcbus-wait.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/task/task-api.h>
 #include<kernel/interaction/display/display.h>
+#include<kernel/interaction/display/display-frame.h>
 #include"../../video/window/device-private.h"
+#include"../../ipc/ipcbus/ipcbus-private.h"
+#include"../../drivers/interaction/display/core/display/frame-private.h"
 #include"video-selftest/video-selftest-private.h"
+#include<stdio.h>
 
 typedef struct window_endpoint_test_output{
 	window_device*window;
@@ -35,9 +40,153 @@ static bool window_endpoint_property(const char*path,uint64_t*id){
 	int64_t number;
 	if(ipcbus_kproperty_get(path,"DisplayEndpointId",value,sizeof(value),&length,NULL))return false;
 	view=ipcbus_view_root(value,length,NULL);
-	if(!ipcbus_view_int(view,&number)||number<0)return false;
+	if(!ipcbus_view_int(view,&number)||number<=0)return false;
 	*id=(uint64_t)number;
 	return true;
+}
+
+static int window_endpoint_property_read_as(
+	const char*path,uint64_t bus,uint32_t uid,uint32_t gid,uint64_t*id
+){
+	ipcbus_kread read={.bus=bus,.kernel=false};
+	ipcbus_writer writer;
+	const void*data;
+	size_t length=0;
+	perm_cred cred={.uid=uid,.gid=gid,.bus=bus};
+	ipcbus_view root;
+	int64_t number;
+	int count=0,r;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	r=ipcbus_property_read_path(path,&cred,&read,&writer,&count);
+	if(!r)ipcbus_write_map_end(&writer);
+	if(!r)r=ipcbus_writer_finish(&writer,&data,&length);
+	if(!r){
+		root=ipcbus_view_root(data,length,NULL);
+		if(!count)r=EACCES;
+		else if(!ipcbus_view_int(ipcbus_view_get(root,"DisplayEndpointId"),&number)||number<=0)
+			r=EPROTO;
+		else *id=(uint64_t)number;
+	}
+	ipcbus_writer_fini(&writer);
+	return r;
+}
+
+static void window_endpoint_registration_failures(device*display){
+	window_device missing={0},conflict={0};
+	ipcbus_kchannel*events=NULL;
+	uint64_t value[8];
+	size_t length=0;
+	mutex_init(&missing.lock,"window-endpoint-missing");
+	strlcpy(missing.path,"/kernel/window/endpoint-missing",sizeof(missing.path));
+	window_endpoint_check(
+		window_bus_register(&missing)==ENODEV&&
+		ipcbus_kproperty_get(missing.path,"DisplayEndpointId",value,sizeof(value),&length,NULL)==ENOENT,
+		"a window without a display endpoint leaves no property");
+	mutex_init(&conflict.lock,"window-endpoint-conflict");
+	conflict.display=display;
+	strlcpy(conflict.path,"/kernel/window/endpoint-conflict",sizeof(conflict.path));
+	window_endpoint_check(
+		!ipcbus_kchannel_create(conflict.path,"Events",&events),
+		"create a later registration conflict");
+	window_endpoint_check(
+		window_bus_register(&conflict)==EEXIST&&
+		ipcbus_kproperty_get(conflict.path,"DisplayEndpointId",value,sizeof(value),&length,NULL)==ENOENT,
+		"a later bus registration failure rolls back the endpoint property");
+	if(events)ipcbus_kchannel_destroy(events);
+}
+
+static int window_endpoint_frame_call(
+	ipcbus_kconn*conn,const char*path,const char*method,uint64_t client,
+	uint64_t generation,void*reply,size_t capacity,size_t*length,int*status
+){
+	uint64_t storage[128];
+	ipcbus_writer writer;
+	const void*data;
+	size_t size;
+	ipcbus_writer_init(&writer,storage,sizeof(storage));
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"client");
+	ipcbus_write_int(&writer,(int64_t)client);
+	ipcbus_write_key(&writer,"generation");
+	ipcbus_write_int(&writer,(int64_t)generation);
+	ipcbus_write_key(&writer,"cookie");
+	ipcbus_write_int(&writer,77);
+	ipcbus_write_key(&writer,"earliest_ns");
+	ipcbus_write_int(&writer,0);
+	ipcbus_write_map_end(&writer);
+	int r=ipcbus_writer_finish(&writer,&data,&size);
+	if(!r)r=selftest_wait_call(conn,path,method,data,size,reply,capacity,length,status,0);
+	ipcbus_writer_fini(&writer);
+	return r;
+}
+
+static void window_endpoint_frame_path_test(
+	window_endpoint_test_output*output,device*display,
+	ipcbus_kconn*owner,ipcbus_kconn*foreign
+){
+	display_test_state*state=display?display->data:NULL;
+	ipcbus_ksub*subscription=NULL;
+	uint64_t reply[256];
+	char path[96];
+	size_t length=0,count=0;
+	int status=0,r;
+	int64_t client=0,generation=0;
+	uint64_t endpoint_id=0;
+	struct ipcbus_recv_ent event;
+	ipcbus_view value;
+	if(!output||!display||!state||!owner||!foreign)return;
+	window_endpoint_check(window_endpoint_property(output->path,&endpoint_id),
+		"read endpoint identity before composing its display path");
+	snprintf(path,sizeof(path),"/kernel/display/output%llu",
+		(unsigned long long)endpoint_id);
+	window_endpoint_check(endpoint_id==output->record.id,
+		"endpoint identity selects the display output path");
+	/* The real IPC path is tied to D, while the window owner remains bus-scoped. */
+	r=ipcbus_kconn_subscribe(owner,path,"events",1,&subscription);
+	window_endpoint_check(!r,"create real display IPC peers for the endpoint");
+	if(r)goto out;
+	r=window_endpoint_frame_call(owner,path,"Open",0,0,reply,sizeof(reply),&length,&status);
+	value=ipcbus_view_root(reply,length,NULL);
+	window_endpoint_check(!r&&!status&&
+		ipcbus_view_int(ipcbus_view_get(value,"client"),&client)&&client>0&&
+		ipcbus_view_int(ipcbus_view_get(value,"generation"),&generation)&&generation>0,
+		"the endpoint path opens a real display frame client");
+	if(r||status)goto out;
+	r=window_endpoint_frame_call(foreign,path,"GetState",(uint64_t)client,
+		(uint64_t)generation,reply,sizeof(reply),&length,&status);
+	window_endpoint_check(!r&&status==-ENOENT,
+		"a foreign bus cannot read another app's display timing handle");
+	r=window_endpoint_frame_call(owner,path,"RequestFrame",(uint64_t)client,
+		(uint64_t)generation,reply,sizeof(reply),&length,&status);
+	window_endpoint_check(!r&&!status,"the owner requests a frame through the endpoint path");
+	if(!r&&!status){
+		display_frame_tick(display,DISPLAY_FRAME_TE,display_frame_now_ns());
+		flush_work(&state->display.frame_clock->work);
+		for(;;){
+			r=selftest_wait_recv(owner,NULL,0,&event,1,&count);
+			if(r||!count||event.type==IPCBUS_MSG_EVENT)break;
+			uint32_t release=event.handle;
+			(void)ipcbus_kconn_recv(owner,&release,1,NULL,0,0,&count);
+		}
+		value=count?ipcbus_kconn_value(owner,&event):(ipcbus_view){0};
+		int64_t output_id=0,cookie=0;
+		const char*type=ipcbus_view_string(ipcbus_view_get(value,"type"),NULL);
+		window_endpoint_check(!r&&count&&event.type==IPCBUS_MSG_EVENT&&
+			type&&!strcmp(type,"Frame")&&
+			ipcbus_view_int(ipcbus_view_get(value,"output_id"),&output_id)&&
+			(uint64_t)output_id==output->record.id&&
+			ipcbus_view_int(ipcbus_view_get(value,"cookie"),&cookie)&&cookie==77,
+			"only the display selected by D returns the tick grant");
+		if(count){
+			uint32_t release=event.handle;
+			(void)ipcbus_kconn_recv(owner,&release,1,NULL,0,0,&count);
+		}
+	}
+	if(owner&&client>0)(void)window_endpoint_frame_call(owner,path,"Close",
+		(uint64_t)client,(uint64_t)generation,reply,sizeof(reply),&length,&status);
+out:
+	ipcbus_ksub_destroy(subscription);
 }
 
 void test_window_endpoint_property(void){
@@ -46,6 +195,8 @@ void test_window_endpoint_property(void){
 	uint8_t(*pixels)[16]=endpoint_pixels;
 	unsigned*reserved=endpoint_reserved;
 	window_endpoint_test_output*outputs=endpoint_outputs;
+	window_client*owner_a=NULL,*owner_b=NULL;
+	ipcbus_kconn*app_a_bus=NULL,*app_b_bus=NULL;
 	size_t output_count=0,cursor=0;
 	size_t inventory_written=0,inventory_total=0,fixture_inventory_count=0;
 	bool registered[2]={0};
@@ -89,7 +240,7 @@ void test_window_endpoint_property(void){
 				continue;
 			}
 		bool ours=false;
-	for(size_t index=0;index<ARRAY_SIZE(endpoint_devices);index++)if(window->display==&devices[index]){
+		for(size_t index=0;index<ARRAY_SIZE(endpoint_devices);index++)if(window->display==&devices[index]){
 			outputs[output_count].window=window;
 			ours=true;
 			window_endpoint_check(
@@ -104,6 +255,7 @@ void test_window_endpoint_property(void){
 		if(output_count<ARRAY_SIZE(endpoint_outputs))task_msleep(1);
 	}
 	window_endpoint_check(output_count==ARRAY_SIZE(endpoint_outputs),"both fixture windows are enumerable");
+	window_endpoint_registration_failures(&devices[0]);
 	window_endpoint_check(
 		!display_inventory_snapshot(endpoint_inventory,ARRAY_SIZE(endpoint_inventory),
 			&inventory_written,&inventory_total),
@@ -143,6 +295,70 @@ void test_window_endpoint_property(void){
 		);
 	}
 	if(output_count==ARRAY_SIZE(endpoint_outputs)){
+		uint64_t owner_id=0;
+		uint64_t app_a_id,app_b_id;
+		uint64_t*output_reply=malloc(256*sizeof(*output_reply));
+		size_t output_reply_length=0;
+		int output_status=0;
+		ipcbus_view output_list;
+		ipcbus_entry*entry=NULL;
+		uint32_t mode=0;
+		uint32_t uid=UINT32_MAX,gid=UINT32_MAX;
+		if(!ipcbus_entry_get(IPCBUS_KIND_PROPERTY,outputs[0].path,
+			"DisplayEndpointId",false,&entry)&&entry&&entry->prop){
+			spinlock_lock(&entry->lock);
+			mode=entry->prop->perm.mode;
+			uid=entry->prop->perm.uid;
+			gid=entry->prop->perm.gid;
+			spinlock_unlock(&entry->lock);
+		}
+		window_endpoint_check(entry&&mode==0440&&uid==0&&gid==0,
+			"DisplayEndpointId is root-owned with mode 0440");
+		if(entry)ipcbus_entry_put(entry);
+		window_endpoint_check(!ipcbus_kconn_create(IPCBUS_POOL_MIN,&app_a_bus)&&
+			!ipcbus_kconn_create(IPCBUS_POOL_MIN,&app_b_bus),
+			"create two application buses with distinct kernel-stamped identities");
+		app_a_id=app_a_bus?((ipcbus_conn*)app_a_bus)->id:0;
+		app_b_id=app_b_bus?((ipcbus_conn*)app_b_bus)->id:0;
+		window_endpoint_check(app_a_id&&app_b_id&&app_a_id!=app_b_id,
+			"application buses have different identities");
+		window_endpoint_check(!window_client_create(outputs[0].window,app_a_id,11,&owner_a),
+			"create the first app window owner");
+		window_endpoint_check(!window_client_create(outputs[1].window,app_b_id,22,&owner_b),
+			"create the second app window owner");
+		window_endpoint_check(output_reply&&
+			!ipcbus_kconn_call(app_a_bus,"/kernel/window","Outputs",NULL,0,
+			output_reply,256*sizeof(*output_reply),&output_reply_length,&output_status,0)&&!output_status,
+			"an app may use Outputs for discovery without gaining endpoint identity access");
+		output_list=output_reply?ipcbus_view_root(output_reply,output_reply_length,NULL):(ipcbus_view){0};
+		bool listed_b=false;
+		if(ipcbus_view_type(output_list)==IPCBUS_TYPE_ARRAY)
+			for(size_t index=0;index<ipcbus_view_count(output_list);index++){
+				const char*path=ipcbus_view_string(
+					ipcbus_view_get(ipcbus_view_at(output_list,index),"path"),NULL);
+				if(path&&!strcmp(path,outputs[1].path))listed_b=true;
+			}
+		window_endpoint_check(listed_b,
+			"Outputs discovery exposes paths without exposing another app's identity");
+		window_endpoint_check(
+			!window_endpoint_property_read_as(outputs[0].path,app_a_id,0,0,&owner_id)&&owner_id==outputs[0].record.id,
+			"an owner bus reads its own endpoint identity");
+		window_endpoint_check(
+			window_endpoint_property_read_as(outputs[0].path,app_b_id,0,0,&owner_id)==EACCES,
+			"another app cannot read the first window endpoint identity");
+		window_endpoint_check(
+			!window_endpoint_property_read_as(outputs[1].path,app_b_id,0,0,&owner_id)&&owner_id==outputs[1].record.id,
+			"the second owner reads only its own endpoint identity");
+		window_endpoint_check(
+			window_endpoint_property_read_as(outputs[1].path,app_a_id,0,0,&owner_id)==EACCES,
+			"the first app cannot read the second window endpoint identity");
+		window_endpoint_check(
+			window_endpoint_property_read_as(outputs[0].path,app_a_id,1000,1000,&owner_id)==EACCES,
+			"a non-root caller is denied by the root-owned 0440 property");
+		window_endpoint_frame_path_test(&outputs[1],&devices[1],app_b_bus,app_a_bus);
+		free(output_reply);
+	}
+	if(output_count==ARRAY_SIZE(endpoint_outputs)){
 		window_endpoint_check(
 			outputs[0].record.id!=outputs[1].record.id,
 			"two windows retain distinct endpoint identities"
@@ -155,6 +371,10 @@ void test_window_endpoint_property(void){
 				);
 	}
 	out:
+	if(owner_a)window_client_close(owner_a);
+	if(owner_b)window_client_close(owner_b);
+	ipcbus_kconn_destroy(app_a_bus);
+	ipcbus_kconn_destroy(app_b_bus);
 	for(size_t index=0;index<ARRAY_SIZE(endpoint_outputs);index++)
 		if(outputs[index].window)window_device_release_output(outputs[index].window);
 	for(size_t index=0;index<ARRAY_SIZE(endpoint_states);index++)
@@ -170,6 +390,7 @@ void test_window_endpoint_property(void){
 		);
 	if(!result){
 		uint64_t old_id=outputs[0].record.id,new_id=0;
+		display_record replacement_record={0};
 		window_device*replacement=NULL;
 		result=display_device_init(&states[0].display,&devices[0],pixels[0],sizeof(pixels[0]),
 			states[0].modes,1,0);
@@ -184,7 +405,8 @@ void test_window_endpoint_property(void){
 		}
 		window_endpoint_check(
 			replacement&&window_endpoint_property(replacement->path,&new_id)&&
-			!strcmp(replacement->path,outputs[0].path)&&new_id!=old_id,
+			!display_endpoint_record_get(states[0].display.endpoint,&replacement_record)&&
+			!strcmp(replacement->path,outputs[0].path)&&new_id==replacement_record.id&&new_id!=old_id,
 			"reusing a window slot publishes the new endpoint identity"
 		);
 		if(replacement)window_device_release_output(replacement);

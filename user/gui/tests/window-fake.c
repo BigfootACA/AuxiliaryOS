@@ -391,7 +391,8 @@ static int window_fake_read_property(
 	ipcbus_writer*writer;
 	const void*data;
 	size_t length;
-	(void)path;
+	strlcpy(fake->property_path,path,sizeof(fake->property_path));
+	strlcpy(fake->property_name,name,sizeof(fake->property_name));
 	if(strcmp(name,"DisplayEndpointId")||fake->endpoint_property==WINDOW_FAKE_ENDPOINT_NONE){
 		errno=ENOENT;
 		return -1;
@@ -400,6 +401,8 @@ static int window_fake_read_property(
 	ipcbus_writer_init(writer,NULL,0);
 	if(fake->endpoint_property==WINDOW_FAKE_ENDPOINT_STRING)
 		ipcbus_write_string(writer,"endpoint");
+	else if(fake->endpoint_property==WINDOW_FAKE_ENDPOINT_ZERO)
+		ipcbus_write_int(writer,0);
 	else if(fake->endpoint_property==WINDOW_FAKE_ENDPOINT_NEGATIVE)
 		ipcbus_write_int(writer,-1);
 	else ipcbus_write_int(writer,fake->endpoint_id);

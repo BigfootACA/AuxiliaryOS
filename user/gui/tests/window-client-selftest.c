@@ -793,6 +793,9 @@ static void test_endpoint_resolver(void){
 	check(gui_window_client_resolve_display_endpoint(&client,&endpoint)==0&&endpoint==73&&
 		client.display_endpoint_valid&&client.display_endpoint_id==73&&endpoint!=client.caps.output_index,
 		"endpoint resolver returns the property's identity instead of the output index");
+	check(!strcmp(test.output.property_path,client.path)&&
+		!strcmp(test.output.property_name,"DisplayEndpointId"),
+		"endpoint resolver reads its own window property path");
 	test.output.endpoint_property=WINDOW_FAKE_ENDPOINT_NONE;
 	errno=0;
 	check(gui_window_client_resolve_display_endpoint(&client,&endpoint)<0&&errno==ENOENT&&
@@ -803,6 +806,11 @@ static void test_endpoint_resolver(void){
 	check(gui_window_client_resolve_display_endpoint(&client,&endpoint)<0&&errno==EPROTO&&
 		!client.display_endpoint_valid,
 		"endpoint resolver rejects a negative endpoint value");
+	test.output.endpoint_property=WINDOW_FAKE_ENDPOINT_ZERO;
+	errno=0;
+	check(gui_window_client_resolve_display_endpoint(&client,&endpoint)<0&&errno==EPROTO&&
+		!client.display_endpoint_valid,
+		"endpoint resolver rejects endpoint identity zero");
 	test.output.endpoint_property=WINDOW_FAKE_ENDPOINT_STRING;
 	errno=0;
 	check(gui_window_client_resolve_display_endpoint(&client,&endpoint)<0&&errno==EPROTO&&
@@ -810,6 +818,24 @@ static void test_endpoint_resolver(void){
 		"endpoint resolver rejects a property with the wrong type");
 	check(gui_window_client_close(&client)==0&&!client.display_endpoint_valid&&
 		!client.display_endpoint_id,"closing clears the resolved endpoint state");
+	test.output.endpoint_property=WINDOW_FAKE_ENDPOINT_INTEGER;
+	test.output.endpoint_id=73;
+	check(gui_window_client_open(&client,WINDOW_CLIENT_HIGH_OUTPUT_INDEX)==0&&
+		gui_window_client_resolve_display_endpoint(&client,&endpoint)==0,
+		"endpoint resolver reopens the original output");
+	gui_window_client_deliver_lost(&client);
+	check(!client.display_endpoint_valid&&!client.display_endpoint_id,
+		"lost output invalidates the endpoint identity");
+	check(gui_window_client_close(&client)==0&&!gui_window_client_is_open(&client),
+		"closing the old output completes a migration handoff");
+	test.output.endpoint_id=91;
+	check(gui_window_client_open_path(&client,"/kernel/window/50")==0&&
+		gui_window_client_resolve_display_endpoint(&client,&endpoint)==0&&endpoint==91&&
+		!strcmp(test.output.property_path,"/kernel/window/50")&&
+		client.display_endpoint_id!=73,
+		"reopening another output obtains its new endpoint identity");
+	check(gui_window_client_close(&client)==0&&!client.display_endpoint_valid&&
+		!client.display_endpoint_id,"closing the destination invalidates its identity");
 	test_reset();
 }
 

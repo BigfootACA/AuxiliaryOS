@@ -25,6 +25,7 @@ typedef struct window_fake window_fake;
 enum window_fake_endpoint_property{
 	WINDOW_FAKE_ENDPOINT_NONE,
 	WINDOW_FAKE_ENDPOINT_INTEGER,
+	WINDOW_FAKE_ENDPOINT_ZERO,
 	WINDOW_FAKE_ENDPOINT_NEGATIVE,
 	WINDOW_FAKE_ENDPOINT_STRING,
 };
@@ -52,6 +53,8 @@ struct window_fake{
 	uint32_t client_id;
 	enum window_fake_endpoint_property endpoint_property;
 	int64_t endpoint_id;
+	char property_path[GUI_WINDOW_PATH_MAX];
+	char property_name[32];
 	unsigned opens;
 	unsigned closes;
 	unsigned live_windows;

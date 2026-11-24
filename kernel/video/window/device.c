@@ -86,6 +86,17 @@ window_client*window_client_find(window_device*windowdev,uint32_t id,uint64_t bu
 	return found;
 }
 
+bool window_device_bus_owned(window_device*windowdev,uint64_t bus){
+	uintn_t flags;
+	bool owned=false;
+	if(!windowdev||!bus)return false;
+	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
+	for(window_client*client=windowdev->clients;client;client=client->next)
+		if(client->bus==bus&&!client->closing&&!client->closed){owned=true;break;}
+	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
+	return owned;
+}
+
 static bool window_event_same_source(
 	const struct window_event*previous,const struct window_event*event
 ){

@@ -113,6 +113,7 @@ static void gui_window_bus_events(int bus,int sub,const ipcbus_message*message,v
 	case IPCBUS_MSG_HANGUP:
 		for(gui_window_client*client=listener->clients;client;client=client->listen_next){
 			gui_window_activity_lock(client);
+			client->display_endpoint_id=0,client->display_endpoint_valid=false;
 			client->hangup=true,client->ui_probe_changed=true;
 			if(client->activity)client->activity_lost=true;
 			gui_window_activity_unlock(client);
@@ -523,6 +524,7 @@ void gui_window_client_deliver_lost(gui_window_client*client){
 	struct window_event event;
 	if(!client)return;
 	gui_window_activity_lock(client);
+	client->display_endpoint_id=0,client->display_endpoint_valid=false;
 	if(client->activity&&client->activity!=WINDOW_ACTIVITY_DESTROYED)client->activity_lost=true;
 	event=gui_window_lost_event(client);
 	event.flags|=WINDOW_EVENT_FRAME_LOST;
@@ -655,7 +657,7 @@ int gui_window_client_resolve_display_endpoint(
 		gui_window_answer_release(client,&answer);
 		return -1;
 	}
-	if(!ipcbus_view_int(answer.value,&value)||value<0){
+	if(!ipcbus_view_int(answer.value,&value)||value<=0){
 		gui_window_answer_release(client,&answer);
 		errno=EPROTO;
 		return -1;
