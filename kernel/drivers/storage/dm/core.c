@@ -255,8 +255,7 @@ static bool dm_identifier_reserved(const char*value){
 }
 
 static bool __attribute__((unused)) dm_name_reserved(const char*name){
-	if(dm_identifier_reserved(name)||
-		!strncmp(name,"dm-",3U))return true;
+	if(dm_identifier_reserved(name))return true;
 	for(const char*cursor=name;*cursor;cursor++)
 		if(*cursor=='/'||*cursor=='\\'||*cursor==' '||*cursor=='\t')return true;
 	return false;

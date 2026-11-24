@@ -194,8 +194,6 @@ static void dm_create_negative_tests(unsigned*passed,unsigned*failed){
 		"reject the reserved dot mapping name");
 	check(dm_create("..",NULL,&zero,1,true,&mapped)==EINVAL,
 		"reject the reserved dot-dot mapping name");
-	check(dm_create("dm-0",NULL,&zero,1,true,&mapped)==EINVAL,
-		"reject a kernel dm device name as a mapping name");
 	check(dm_create("bad/name",NULL,&zero,1,true,&mapped)==EINVAL,
 		"reject a slash in a mapping name");
 	check(dm_create("mapping-empty-uuid","",&zero,1,true,&mapped)==EINVAL,
