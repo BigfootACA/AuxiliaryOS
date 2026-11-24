@@ -50,6 +50,7 @@ extern "C"{
 // faccessat2: check with the effective ids rather than the real ones
 #define AT_EACCESS          0x200
 #define AT_EMPTY_PATH       0x1000
+#define RENAME_NOREPLACE    1
 
 // fcntl commands
 #define F_DUPFD         0

@@ -59,6 +59,7 @@
 #define SYS_unlinkat   35
 #define SYS_symlinkat  331
 #define SYS_renameat   38
+#define SYS_renameat2  276
 #define SYS_chdir      49
 #define SYS_fchdir     50
 #define SYS_chroot     51
@@ -128,6 +129,7 @@
 #define SYS_unlinkat   263
 #define SYS_symlinkat  266
 #define SYS_renameat   264
+#define SYS_renameat2  316
 #define SYS_chdir      80
 #define SYS_fchdir     81
 #define SYS_chroot     161
@@ -196,6 +198,7 @@
 #define SYS_unlinkat   35
 #define SYS_symlinkat  36
 #define SYS_renameat   38
+#define SYS_renameat2  276
 #define SYS_chdir      49
 #define SYS_fchdir     50
 #define SYS_chroot     51
@@ -554,6 +557,10 @@ int unlinkat(int dir,const char*path,int flags){
 int renameat(int olddir,const char*old,int newdir,const char*new){
 	return (int)sysret(syscall(SYS_renameat,(uintn_t)(intn_t)olddir,(uintn_t)old,
 		(uintn_t)(intn_t)newdir,(uintn_t)new));
+}
+int renameat2(int olddir,const char*old,int newdir,const char*new,unsigned flags){
+	return (int)sysret(syscall(SYS_renameat2,(uintn_t)(intn_t)olddir,
+		(uintn_t)old,(uintn_t)(intn_t)newdir,(uintn_t)new,(uintn_t)flags));
 }
 int rmdir(const char*path){ return (int)sysret(syscall(SYS_unlinkat,(uintn_t)(intn_t)AT_FDCWD,(uintn_t)path,AT_REMOVEDIR)); }
 int symlink(const char*target,const char*path){ return (int)sysret(syscall(SYS_symlinkat,(uintn_t)target,(uintn_t)(intn_t)AT_FDCWD,(uintn_t)path)); }

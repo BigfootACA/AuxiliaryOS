@@ -1001,6 +1001,11 @@ typedef http_connection wget_connection;
 typedef http_reader wget_reader;
 typedef http_response wget_response;
 
+typedef struct wget_target{
+	int dirfd;
+	char*name;
+}wget_target;
+
 #define wget_url_parse http_url_parse
 #define wget_url_free http_url_free
 #define wget_redirect_url http_redirect_url
@@ -1010,6 +1015,110 @@ typedef http_response wget_response;
 #define wget_copy_exact http_copy_exact
 #define wget_copy_chunked http_copy_chunked
 #define wget_copy_to_eof http_copy_to_eof
+
+static void wget_target_free(wget_target*target){
+	if(!target)return;
+	if(target->dirfd>=0)close(target->dirfd);
+	free(target->name);
+	target->dirfd=-1,target->name=NULL;
+}
+
+static int wget_open_directory(const char*path,bool create){
+	const char*at=path;
+	int dir,next;
+	if(!path||!*path){errno=EINVAL;return -1;}
+	dir=open(path[0]=='/'?"/":".",O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
+	if(dir<0)return -1;
+	if(!strcmp(path,"."))return dir;
+	while(*at){
+		char component[256];
+		const char*slash;
+		struct stat info;
+		size_t length;
+		while(*at=='/')at++;
+		if(!*at)break;
+		slash=strchr(at,'/');
+		length=slash?(size_t)(slash-at):strlen(at);
+		if(!length||length>=sizeof(component)||(length==1&&
+			!strncmp(at,".",1))||(length==2&&!strncmp(at,"..",2))){
+			errno=EACCES;goto fail;
+		}
+		memcpy(component,at,length),component[length]=0;
+		if(fstatat(dir,component,&info,AT_SYMLINK_NOFOLLOW)<0){
+			if(!create||errno!=ENOENT)goto fail;
+			if(mkdirat(dir,component,0777)<0&&errno!=EEXIST)goto fail;
+			if(fstatat(dir,component,&info,AT_SYMLINK_NOFOLLOW)<0)goto fail;
+		}
+		if(!S_ISDIR(info.st_mode)){errno=ELOOP;goto fail;}
+		if((next=openat(dir,component,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW))<0)
+			goto fail;
+		close(dir),dir=next,at=slash?slash+1:at+length;
+	}
+	return dir;
+fail:
+	{int saved=errno;close(dir);errno=saved;}
+	return -1;
+}
+
+static int wget_target_open(const char*path,wget_target*target){
+	const char*slash;
+	char*parent=NULL;
+	if(!path||!target||!path[0]){errno=EINVAL;return -1;}
+	target->dirfd=-1,target->name=NULL;
+	if(!strcmp(path,"-")){
+		if(!(target->name=strdup(path)))return -1;
+		return 0;
+	}
+	slash=strrchr(path,'/');
+	if(slash){
+		if(!slash[1]||!strcmp(slash+1,".")||!strcmp(slash+1,".."))goto invalid;
+		if(slash==path)parent=strdup("/");
+		else if(!(parent=strndup(path,(size_t)(slash-path))))return -1;
+		target->name=strdup(slash+1);
+	}else{
+		if(!strcmp(path,".")||!strcmp(path,".."))goto invalid;
+		parent=strdup(".");
+		target->name=strdup(path);
+	}
+	if(!target->name||!target->name[0])goto failed;
+	if((target->dirfd=wget_open_directory(parent,false))<0)goto failed;
+	free(parent);
+	return 0;
+invalid:
+	errno=EACCES;
+failed:
+	{int saved=errno;free(parent);wget_target_free(target);errno=saved;}
+	return -1;
+}
+
+static int wget_target_name(const wget_target*target,const char*suffix,char**name){
+	if(!target||target->dirfd<0||!target->name||!name){errno=EINVAL;return -1;}
+	return asprintf(name,"%s%s",target->name,suffix)<0?-1:0;
+}
+
+static int wget_stat_regular(const wget_target*target,const char*name,struct stat*info){
+	struct stat current;
+	if(!info)info=&current;
+	if(fstatat(target->dirfd,name,info,AT_SYMLINK_NOFOLLOW)<0)return -1;
+	if(!S_ISREG(info->st_mode)||info->st_nlink!=1||info->st_uid!=geteuid()){
+		errno=ELOOP;return -1;
+	}
+	return 0;
+}
+
+static int wget_open_regular(const wget_target*target,const char*name,int flags,
+	struct stat*info){
+	struct stat before,after;
+	int fd;
+	if(wget_stat_regular(target,name,&before)<0)return -1;
+	if((fd=openat(target->dirfd,name,flags|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK))<0)return -1;
+	if(fstat(fd,&after)<0||!S_ISREG(after.st_mode)||after.st_nlink!=1||
+		after.st_uid!=geteuid()||after.st_dev!=before.st_dev||after.st_ino!=before.st_ino){
+		int saved=errno?errno:ELOOP;close(fd);errno=saved;return -1;
+	}
+	if(info)*info=after;
+	return fd;
+}
 
 static int wget_parse_port(const char*text,size_t length,uint16_t*port){
 	uint32_t value=0;
@@ -1253,12 +1362,6 @@ failed:
 	return 1;
 }
 
-static int wget_sidecar_path(const char*filename,char**path){
-	if(!filename||!path){errno=EINVAL;return -1;}
-	if(asprintf(path,"%s.etag",filename)<0)return -1;
-	return 0;
-}
-
 static int wget_url_key(const wget_url*url,char**key){
 	char*origin=NULL;
 	int result=http_url_origin(url,&origin);
@@ -1283,7 +1386,8 @@ static int wget_parse_u64(const char*text,uint64_t*value){
 	return 0;
 }
 
-static int wget_hash_file(const char*path,uint64_t limit,char**hex){
+static int wget_hash_file(const wget_target*target,const char*name,
+	uint64_t limit,char**hex){
 	mbedtls_sha256_context*context=NULL;
 	unsigned char*digest=NULL,*buffer=NULL;
 	uint64_t left=limit;
@@ -1291,7 +1395,7 @@ static int wget_hash_file(const char*path,uint64_t limit,char**hex){
 	char*text=NULL;
 	bool initialized=false;
 	if(!(context=calloc(1,sizeof(*context)))||!(digest=malloc(32))||
-		!(buffer=malloc(8192))||(fd=open(path,O_RDONLY|O_CLOEXEC|O_NOFOLLOW))<0)
+		!(buffer=malloc(8192))||(fd=wget_open_regular(target,name,O_RDONLY,NULL))<0)
 		goto done;
 	mbedtls_sha256_init(context);
 	initialized=true;
@@ -1320,26 +1424,14 @@ done:
 	return result;
 }
 
-static int wget_sync_parent(const char*path){
-	char*directory=strdup(path),*slash;
-	int fd,result;
-	if(!directory)return -1;
-	slash=strrchr(directory,'/');
-	if(!slash)strlcpy(directory,".",strlen(directory)+1);
-	else if(slash==directory)slash[1]=0;
-	else *slash=0;
-	fd=open(directory,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
-	free(directory);
-	if(fd<0)return -1;
-	result=fsync(fd);
-	{int saved=errno;close(fd);errno=saved;}
-	return result;
+static int wget_sync_directory(const wget_target*target){
+	return fsync(target->dirfd);
 }
 
-static int wget_read_resume(const char*filename,const wget_url*url,
+static int wget_read_resume(const wget_target*target,const wget_url*url,
 	const wget_options*options,uint64_t*offset,uint64_t*total,char**etag,
 	char**last_modified){
-	char*sidecar=NULL,*key=NULL,*content=NULL,*actual=NULL;
+	char*sidecar=NULL,*part=NULL,*key=NULL,*content=NULL,*actual=NULL;
 	char*line[6]={0};
 	struct stat info,side_info;
 	ssize_t got;
@@ -1348,23 +1440,19 @@ static int wget_read_resume(const char*filename,const wget_url*url,
 	if(total)*total=0;
 	if(etag)*etag=NULL;
 	if(last_modified)*last_modified=NULL;
-	if(!options->continue_download||!filename||!strcmp(filename,"-")||
+	if(!options->continue_download||!target||target->dirfd<0||
 		!offset||!total||!etag||!last_modified)return 0;
-	if((fd=open(filename,O_RDONLY|O_CLOEXEC|O_NOFOLLOW))<0){
-		if(errno==ENOENT)return 0;
-		return -1;
-	}
-	if(fstat(fd,&info)<0||!S_ISREG(info.st_mode)||info.st_nlink!=1||info.st_size<=0){
-		errno=ELOOP;result=-1;goto done;
-	}
-	close(fd);fd=-1;
-	if(wget_sidecar_path(filename,&sidecar)<0||wget_url_key(url,&key)<0)goto done;
-	if((fd=open(sidecar,O_RDONLY|O_CLOEXEC|O_NOFOLLOW))<0){
+	if(wget_target_name(target,".part",&part)<0||
+		wget_target_name(target,".etag",&sidecar)<0||wget_url_key(url,&key)<0)goto done;
+	if(wget_stat_regular(target,part,&info)<0){
 		if(errno==ENOENT){result=0;goto done;}
+		goto done;
+	}
+	if(info.st_size<=0){result=0;goto done;}
+	if((fd=wget_open_regular(target,sidecar,O_RDONLY,&side_info))<0){
+		if(errno==ENOENT){unlinkat(target->dirfd,part,0);result=0;goto done;}
 		result=-1;goto done;
 	}
-	if(fstat(fd,&side_info)<0||!S_ISREG(side_info.st_mode)||side_info.st_nlink!=1||
-		side_info.st_uid!=geteuid()){errno=ELOOP;result=-1;goto done;}
 	content=malloc(4096);
 	if(!content){result=-1;goto done;}
 	got=read(fd,content,4095);
@@ -1376,57 +1464,71 @@ static int wget_read_resume(const char*filename,const wget_url*url,
 		if(index<5&&!(strchr(line[index],'\n'))){errno=EPROTO;result=-1;goto done;}
 		if(index<5)*strchr(line[index],'\n')=0;
 	}
-	if(strcmp(line[0],key)||line[1][0]!='"'||line[1][strlen(line[1])-1]!='"'||
+	{
+		char*end=strchr(line[5],'\n');
+		if(end){
+			if(end[1]){errno=EPROTO;result=-1;goto done;}
+			*end=0;
+		}
+	}
+	if(strcmp(line[0],key)||!http_etag_valid(line[1],true)||
 		wget_parse_u64(line[2],total)<0||wget_parse_u64(line[3],offset)<0||
 		!line[4][0]||!line[5][0]||*offset!=(uint64_t)info.st_size||!*total||
-		*offset>*total||strlen(line[5])!=64){errno=EPROTO;result=-1;goto done;}
-	if(wget_hash_file(filename,*offset,&actual)<0||strcmp(actual,line[5])){
+		*offset>=*total||strlen(line[5])!=64){errno=EPROTO;result=-1;goto done;}
+	if(strcmp(line[4],"-")&&
+		(strlen(line[4])>HTTP_ETAG_LIMIT||!wget_text_safe(line[4]))){
+		errno=EPROTO;result=-1;goto done;
+	}
+	if(wget_hash_file(target,part,*offset,&actual)<0||strcmp(actual,line[5])){
 		errno=EUCLEAN;result=-1;goto done;
 	}
-	if(strcmp(line[4],"-")&&strlen(line[4])>256){errno=EPROTO;result=-1;goto done;}
 	*etag=strdup(line[1]);
 	*last_modified=!strcmp(line[4],"-")?NULL:strdup(line[4]);
 	if(!*etag||(!strcmp(line[4],"-")?false:!*last_modified)){result=-1;goto done;}
-	if(*offset==*total){
-		free(*etag);*etag=NULL;
-		free(*last_modified);*last_modified=NULL;
-		*offset=0;*total=0;
-	}
 done:
 	{int saved=errno;if(fd>=0)close(fd);free(sidecar);free(key);free(content);free(actual);
 		if(result<0){free(*etag);*etag=NULL;free(*last_modified);*last_modified=NULL;
 			*offset=0;*total=0;}errno=saved;}
+	free(part);
 	return result;
 }
 
-static int wget_store_resume(const char*filename,const wget_url*url,
-	const http_response*response,uint64_t total,const char*digest){
+static int wget_store_resume(const wget_target*target,const wget_url*url,
+	const http_response*response,uint64_t total,uint64_t offset,const char*digest){
 	char*sidecar=NULL,*key=NULL,*temporary=NULL,*content=NULL;
 	int fd=-1,result=-1;
-	if(!filename||!strcmp(filename,"-")||!response||!response->etag||
-		response->etag_weak||!digest||wget_sidecar_path(filename,&sidecar)<0||
-		wget_url_key(url,&key)<0)goto done;
-	if(asprintf(&temporary,"%s.tmp.%ld",sidecar,(long)getpid())<0)goto done;
-	fd=open(temporary,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC|O_NOFOLLOW,0600);
+	if(!target||target->dirfd<0||!response||!response->etag||
+		response->etag_weak||!digest||wget_url_key(url,&key)<0){errno=EINVAL;goto done;}
+	if(!http_etag_valid(response->etag,true)||
+		(response->last_modified&&(!wget_text_safe(response->last_modified)||
+		strlen(response->last_modified)>HTTP_ETAG_LIMIT))){errno=EPROTO;goto done;}
+	if(wget_target_name(target,".etag",&sidecar)<0||
+		asprintf(&temporary,"%s.tmp.%ld",sidecar,(long)getpid())<0)goto done;
+	fd=openat(target->dirfd,temporary,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC|O_NOFOLLOW,0600);
 	if(fd<0)goto done;
 	if(asprintf(&content,"%s\n%s\n%llu\n%llu\n%s\n%s\n",key,response->etag,
-		(unsigned long long)total,(unsigned long long)total,
+		(unsigned long long)total,(unsigned long long)offset,
 		response->last_modified?:"-",digest)<0||
 		http_write_all(fd,content,strlen(content))<0||fchmod(fd,0600)<0||fsync(fd)<0||
-		close(fd)<0){fd=-1;goto done;}
+		close(fd)<0)goto done;
 	fd=-1;
-	if(rename(temporary,sidecar)<0||wget_sync_parent(sidecar)<0)goto done;
+	if(renameat(target->dirfd,temporary,target->dirfd,sidecar)<0||
+		wget_sync_directory(target)<0)goto done;
 	result=0;
 done:
-	{int saved=errno;if(fd>=0)close(fd);if(result<0&&temporary)unlink(temporary);
+	{int saved=errno;
+		if(fd>=0)close(fd);
+		if(result<0&&temporary)unlinkat(target->dirfd,temporary,0);
 		free(sidecar);free(key);free(temporary);free(content);errno=saved;}
 	return result;
 }
 
-static int wget_remove_sidecar(const char*filename){
+static int wget_remove_sidecar(const wget_target*target){
 	char*sidecar=NULL;
-	if(wget_sidecar_path(filename,&sidecar)<0)return -1;
-	if(unlink(sidecar)<0&&errno!=ENOENT){int saved=errno;free(sidecar);errno=saved;return -1;}
+	if(wget_target_name(target,".etag",&sidecar)<0)return -1;
+	if(unlinkat(target->dirfd,sidecar,0)<0&&errno!=ENOENT){
+		int saved=errno;free(sidecar);errno=saved;return -1;
+	}
 	free(sidecar);
 	return 0;
 }
@@ -1446,38 +1548,56 @@ static int wget_copy_file(int source,int destination,uint64_t length){
 	return result;
 }
 
-static int wget_open_output(const char*filename,uint64_t offset,bool append,
+static int wget_open_output(const wget_target*target,uint64_t offset,bool append,
 	int*output,char**temporary){
-	struct stat info;
 	char*path=NULL;
-	int source=-1,fd=-1;
-	if(!filename||!output||!temporary){errno=EINVAL;return -1;}
+	int fd=-1,source=-1;
+	struct stat existing;
+	if(!target||!output||!temporary){errno=EINVAL;return -1;}
 	*output=-1,*temporary=NULL;
-	if(!strcmp(filename,"-")){*output=STDOUT_FILENO;return 0;}
-	if(lstat(filename,&info)==0){
-		if(!S_ISREG(info.st_mode)||info.st_nlink!=1){errno=ELOOP;return -1;}
+	if(target->name&&!strcmp(target->name,"-")){
+		*output=STDOUT_FILENO;
+		return 0;
+	}
+	if(target->dirfd<0){errno=EINVAL;return -1;}
+	if(fstatat(target->dirfd,target->name,&existing,AT_SYMLINK_NOFOLLOW)==0){
+		if(!S_ISREG(existing.st_mode)||existing.st_nlink!=1||
+			existing.st_uid!=geteuid()){errno=ELOOP;return -1;}
+		errno=EEXIST;return -1;
 	}else if(errno!=ENOENT)return -1;
-	if(asprintf(&path,"%s.part.%ld.XXXXXX",filename,(long)getpid())<0)return -1;
-	if((fd=mkstemp(path))<0){free(path);return -1;}
-	if(fchmod(fd,0600)<0){int saved=errno;close(fd);unlink(path);free(path);errno=saved;return -1;}
+	for(unsigned attempt=0;attempt<100;attempt++){
+		free(path),path=NULL;
+		if(asprintf(&path,"%s.part.%ld.%u",target->name,(long)getpid(),attempt)<0)
+			return -1;
+		fd=openat(target->dirfd,path,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK,0600);
+		if(fd>=0)break;
+		if(errno!=EEXIST){free(path);return -1;}
+	}
+	if(fd<0){free(path);errno=EEXIST;return -1;}
+	if(fchmod(fd,0600)<0)goto fail;
 	if(append&&offset){
-		struct stat source_info;
-		if((source=open(filename,O_RDONLY|O_CLOEXEC|O_NOFOLLOW))<0||
-			fstat(source,&source_info)<0||!S_ISREG(source_info.st_mode)||
-			source_info.st_nlink!=1||(uint64_t)source_info.st_size!=offset||
-			wget_copy_file(source,fd,offset)<0){
-			int saved=errno;if(source>=0)close(source);close(fd);unlink(path);free(path);errno=saved;return -1;
+		char*part=NULL;
+		struct stat info;
+		if(wget_target_name(target,".part",&part)<0||
+			(source=wget_open_regular(target,part,O_RDONLY,&info))<0||
+			(uint64_t)info.st_size!=offset||wget_copy_file(source,fd,offset)<0){
+			int saved=errno;free(part);if(source>=0)close(source);close(fd);
+			unlinkat(target->dirfd,path,0);free(path);errno=saved;return -1;
 		}
-		close(source);
+		free(part),close(source),source=-1;
 	}
 	*output=fd,*temporary=path;
 	return 0;
+fail:
+	{int saved=errno;if(source>=0)close(source);if(fd>=0)close(fd);if(path)unlinkat(target->dirfd,path,0);
+		free(path);errno=saved;}
+	return -1;
 }
 
 static int wget_fetch(
 	const char*text,const wget_options*options,wget_tls*tls
 ){
-	wget_url url;
+	wget_url url={0};
 	unsigned followed=0;
 	bool send_post=options->post_body!=NULL,retried_range=false,force_from_zero=false;
 	uint64_t attempt_deadline=http_now_ms()+WGET_ATTEMPT_DEFAULT;
@@ -1485,12 +1605,13 @@ static int wget_fetch(
 	if(wget_url_parse(text,&url)<0){net_error("invalid URL '%s'",text);return 1;}
 	for(;;){
 		wget_connection connection={0};
+		wget_target target={.dirfd=-1};
 		wget_reader*reader=NULL;
 		wget_response response={0};
 		char*filename=NULL,*etag=NULL,*last_modified=NULL,*temporary=NULL,*digest=NULL;
 		uint64_t resume_offset=0,resume_total=0;
 		int output=-1,result=1;
-		bool close_output=false;
+		bool close_output=false,keep_temporary=false;
 		http_options transport={
 			.ca_file=options->ca_file,.user_agent=options->user_agent,
 			.headers=(const char*const*)options->headers,.header_count=options->header_count,
@@ -1510,11 +1631,17 @@ static int wget_fetch(
 			if(!(filename=wget_output_name(&url,options))){
 				net_error("out of memory");goto iteration_done;
 			}
-			if(!send_post&&wget_read_resume(filename,&url,options,&resume_offset,
+			if(wget_target_open(filename,&target)<0){net_perror(filename);goto iteration_done;}
+			if(!send_post&&wget_read_resume(&target,&url,options,&resume_offset,
 				&resume_total,&etag,&last_modified)<0){
 				net_perror("resume metadata");goto iteration_done;
 			}
-			if(force_from_zero){resume_offset=0;free(etag);etag=NULL;}
+			if(force_from_zero){
+				resume_offset=0,resume_total=0;free(etag),etag=NULL;
+				free(last_modified),last_modified=NULL;
+				if(wget_remove_sidecar(&target)<0&&errno!=ENOENT)
+					goto iteration_done;
+			}
 		}
 		request.has_range=resume_offset!=0,request.range_start=resume_offset;
 		request.if_range=etag;
@@ -1546,7 +1673,8 @@ static int wget_fetch(
 			}
 			if(!options->quiet)printf("Redirecting to %s\n",response.location);
 			http_connection_close(&connection);
-			free(reader),http_response_free(&response),free(filename),free(etag);
+				free(reader),http_response_free(&response),free(filename),free(etag),
+					free(last_modified),wget_target_free(&target);
 			wget_url_free(&url),url=redirect;
 			if(redirect_status==301||redirect_status==302||redirect_status==303)send_post=false;
 			retried_range=false;
@@ -1567,6 +1695,9 @@ static int wget_fetch(
 					((last_modified||response.last_modified)&&
 						(!last_modified||!response.last_modified||
 						strcmp(last_modified,response.last_modified)))){
+				if(request.has_range&&!retried_range){
+					retried_range=true;force_from_zero=true;goto retry_without_range;
+				}
 				errno=EPROTO;net_perror("HTTP Content-Range");goto close;
 			}
 		}else if(http_response_validate(&response,&request,true)<0){
@@ -1576,45 +1707,66 @@ static int wget_fetch(
 			if(!options->quiet)puts("Remote file exists.");
 			result=0;goto close;
 		}
-		if(wget_open_output(filename,resume_offset,response.status==206,
+		if(wget_open_output(&target,resume_offset,response.status==206,
 			&output,&temporary)<0){net_perror(filename);goto close;}
 		close_output=output!=STDOUT_FILENO;
 		if(response.status==204)result=0;
 		else if(response.chunked)result=http_copy_chunked(reader,output,&transport);
 		else if(response.have_content_length)result=http_copy_exact(reader,output,response.content_length);
 		else result=http_copy_to_eof(reader,output);
-		if(result<0){net_perror("download");result=1;}
-		else if(close_output&&fsync(output)<0){net_perror("output sync");result=1;}
+		if(result<0){
+			int saved=errno;
+			if(close_output&&fsync(output)==0&&close(output)==0){
+				struct stat info;
+				char*part=NULL;
+				uint64_t expected=response.status==206?resume_offset+
+					response.content_length:response.content_length;
+				close_output=false;
+				if(options->continue_download&&response.etag&&!response.etag_weak&&
+					temporary&&wget_stat_regular(&target,temporary,&info)==0&&
+					info.st_size>0&&(uint64_t)info.st_size<expected&&
+					wget_hash_file(&target,temporary,(uint64_t)info.st_size,&digest)==0&&
+					wget_target_name(&target,".part",&part)==0&&
+					renameat(target.dirfd,temporary,target.dirfd,part)==0&&
+					wget_sync_directory(&target)==0&&
+					wget_store_resume(&target,&url,&response,expected,
+						(uint64_t)info.st_size,digest)==0)keep_temporary=true;
+				if(!keep_temporary&&part){
+					unlinkat(target.dirfd,part,0);
+					wget_remove_sidecar(&target);
+				}
+				free(part);
+			}else if(close_output){close(output);close_output=false;}
+			errno=saved;net_perror("download");result=1;
+		}else if(close_output&&fsync(output)<0){net_perror("output sync");result=1;}
 		if(close_output&&close(output)<0){net_perror("output");result=1;}
 		close_output=false;
 		if(!result&&temporary){
-			if(rename(temporary,filename)<0||wget_sync_parent(filename)<0){
-				net_perror("publish");result=1;
-			}else if(response.etag&&!response.etag_weak){
-				if(wget_hash_file(filename,response.status==206?
-					response.content_range_total:response.content_length,&digest)<0||
-					wget_store_resume(filename,&url,&response,response.status==206?
-					response.content_range_total:response.content_length,digest)<0){
-					net_perror("resume metadata");result=1;
-				}
-			}else if(wget_remove_sidecar(filename)<0){
+			char*part=NULL;
+			if(wget_target_name(&target,".part",&part)<0){
 				net_perror("resume metadata");result=1;
-			}
+			}else if(options->continue_download&&wget_remove_sidecar(&target)<0&&errno!=ENOENT){
+				net_perror("resume metadata");result=1;
+			}else if(renameat2(target.dirfd,temporary,target.dirfd,target.name,
+				RENAME_NOREPLACE)<0||wget_sync_directory(&target)<0){
+				net_perror("publish");result=1;
+			}else unlinkat(target.dirfd,part,0);
+			free(part);
 		}
 close:
 		if(close_output)close(output);
-		if(temporary){if(result&&temporary)unlink(temporary);free(temporary);}
+		if(temporary){if(result&&!keep_temporary)unlinkat(target.dirfd,temporary,0);free(temporary);}
 		free(digest),free(last_modified);
 		free(reader),http_response_free(&response),free(etag);
 		http_connection_close(&connection);
 iteration_done:
-		free(filename);
+		free(filename),wget_target_free(&target);
 		wget_url_free(&url);
 		return result;
 retry_without_range:
 		if(close_output)close(output);
 		free(reader),http_response_free(&response),free(etag),free(last_modified),
-			free(filename),free(temporary),free(digest);
+			free(filename),free(temporary),free(digest),wget_target_free(&target);
 		http_connection_close(&connection);
 		continue;
 	}
@@ -1727,8 +1879,10 @@ int wget_main(int argc,char**argv){
 	if(options.spider&&options.post_body){
 		net_error("--spider cannot be combined with POST data");result=2;goto done;
 	}
-	if(options.directory_prefix&&mkdir(options.directory_prefix,0777)<0&&errno!=EEXIST){
-		net_perror(options.directory_prefix);result=1;goto done;
+	if(options.directory_prefix){
+		int directory=wget_open_directory(options.directory_prefix,true);
+		if(directory<0){net_perror(options.directory_prefix);result=1;goto done;}
+		close(directory);
 	}
 	for(int index=optind;index<argc;index++)
 		if(wget_fetch(argv[index],&options,tls)!=0)result=1;

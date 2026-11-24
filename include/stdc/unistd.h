@@ -33,6 +33,8 @@ extern int getopt(int argc,char*const argv[],const char*optstring);
 extern int open(const char*path,int flags,...);
 extern int openat(int dirfd,const char*path,int flags,...);
 extern int mkdirat(int dirfd,const char*path,mode_t mode);
+extern int renameat2(int olddir,const char*old,int newdir,const char*new,
+	unsigned flags);
 extern int symlinkat(const char*target,int dirfd,const char*path);
 extern ssize_t readlinkat(int dirfd,const char*path,char*buf,size_t len);
 extern int close(int fd);

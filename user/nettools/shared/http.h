@@ -17,6 +17,7 @@
 #define HTTP_URL_LIMIT 2048U
 #define HTTP_BODY_LIMIT (128U*1024U*1024U)
 #define HTTP_RESOLVE_MAX 16U
+#define HTTP_ETAG_LIMIT 256U
 
 typedef struct http_url{
 	char*host;
@@ -114,6 +115,7 @@ extern void http_url_free(http_url*url);
 extern int http_url_origin(const http_url*url,char**origin);
 extern int http_redirect_url(const http_url*base,const char*location,http_url*redirect);
 extern bool http_url_same_origin(const http_url*first,const http_url*second);
+extern bool http_etag_valid(const char*text,bool strong);
 extern int http_resolve_default(const char*host,const char*service,int family,
 	http_address*addresses,size_t*count,void*userdata);
 

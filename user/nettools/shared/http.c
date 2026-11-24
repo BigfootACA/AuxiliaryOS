@@ -709,17 +709,27 @@ static int http_transfer_encoding(const char*text,bool*chunked){
 	return 0;
 }
 
-static int http_parse_etag(const char*text,char**etag,bool*weak){
+bool http_etag_valid(const char*text,bool strong){
 	size_t length;
+	if(!text)return false;
+	if(!strncasecmp(text,"W/",2)){
+		if(strong)return false;
+		text+=2;
+	}
+	if(text[0]!='"')return false;
+	length=strlen(text);
+	if(length<2||length>HTTP_ETAG_LIMIT||text[length-1]!='"')return false;
+	for(size_t index=1;index+1<length;index++)
+		if((unsigned char)text[index]<0x21||text[index]==0x7f||
+			text[index]=='"')return false;
+	return true;
+}
+
+static int http_parse_etag(const char*text,char**etag,bool*weak){
 	bool is_weak=false;
 	if(!text)return -1;
 	if(!strncasecmp(text,"W/",2)){is_weak=true;text+=2;}
-	if(text[0]!='"')return -1;
-	length=strlen(text);
-	if(length<2||text[length-1]!='"')return -1;
-	for(size_t index=1;index+1<length;index++)
-		if((unsigned char)text[index]<0x20||text[index]==0x7f||
-			text[index]=='\r'||text[index]=='\n')return -1;
+	if(!http_etag_valid(text,false))return -1;
 	if(!(*etag=strdup(text)))return -1;
 	if(weak)*weak=is_weak;
 	return 0;
@@ -801,7 +811,8 @@ int http_response_read(http_reader*reader,http_response*response,
 				}
 				}else if(!strcasecmp(name,"Last-Modified")){
 					char*copy;
-					if(response->last_modified||!http_text_safe(value)||
+				if(response->last_modified||strlen(value)>HTTP_ETAG_LIMIT||
+					!http_text_safe(value)||
 						!(copy=strdup(value))){errno=EPROTO;return -1;}
 					response->last_modified=copy;
 			}
@@ -833,7 +844,8 @@ int http_response_validate(const http_response*response,const http_request*reque
 		if(response->have_content_range){errno=EPROTO;return -1;}
 		return 0;
 	}
-	if(!ranged||!request->if_range||!response->etag||response->etag_weak||
+	if(!ranged||!request->if_range||!http_etag_valid(request->if_range,true)||
+		!response->etag||response->etag_weak||
 		strcmp(request->if_range,response->etag)||!response->have_content_range||
 		!response->content_range_satisfied||response->content_range_start!=request->range_start||
 		!response->content_range_total_known||
@@ -889,7 +901,10 @@ int http_request_send(http_connection*connection,const http_url*url,
 	APPEND("Accept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n");
 	if(request&&request->has_range){
 		APPEND("Range: bytes=%llu-\r\n",(unsigned long long)request->range_start);
-		if(request->if_range)APPEND("If-Range: %s\r\n",request->if_range);
+		if(request->if_range){
+			if(!http_etag_valid(request->if_range,true)){errno=EPROTO;goto done;}
+			APPEND("If-Range: %s\r\n",request->if_range);
+		}
 	}
 	for(size_t index=0;index<options->header_count;index++){
 		if(!http_text_safe(options->headers[index])){errno=EINVAL;goto done;}

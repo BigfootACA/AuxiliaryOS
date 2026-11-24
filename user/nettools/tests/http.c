@@ -1,9 +1,12 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"../shared/http.h"
+#include"../nettools.h"
 #include"tests.h"
 #include<fcntl.h>
+#include<netinet/in.h>
 #include<poll.h>
 #include<sys/socket.h>
+#include<sys/stat.h>
 #include<sys/wait.h>
 #include<time.h>
 #include<unistd.h>
@@ -108,6 +111,238 @@ static int request_case(void){
 		"send Range and strong If-Range together");
 	http_url_free(&url);
 	close(pair[0]),close(pair[1]);
+	return result;
+}
+
+static int malformed_if_range_case(void){
+	int pair[2],result=0;
+	http_connection connection={0};
+	http_url url={0};
+	http_options options={.user_agent="http-test",.connect_timeout=1000,
+		.read_timeout=1000};
+	http_request request={.method="GET",.has_range=true,.range_start=5,
+		.if_range="\"bad\"tag\""};
+	if(socketpair(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0,pair)<0)return 1;
+	if(http_url_parse("https://example.test/object",&url)<0)result=1;
+	connection.fd=pair[0],connection.timeout=1000;
+	if(!result&&http_request_send(&connection,&url,&options,&request)>=0)result=1;
+	test_check(&(struct test_result){0},result==0,
+		"reject a malformed If-Range validator before sending");
+	http_url_free(&url);
+	close(pair[0]),close(pair[1]);
+	return result;
+}
+
+static int run_wget_fixture(const char*output){
+	struct sockaddr_in address={.sin_family=AF_INET,.sin_addr={.s_addr=htonl(INADDR_LOOPBACK)}};
+	struct pollfd waiter;
+	char url[128];
+	pid_t child;
+	int listener,one=1,status=0;
+	socklen_t length=sizeof(address);
+	if((listener=socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC,0))<0||
+		setsockopt(listener,SOL_SOCKET,SO_REUSEADDR,&one,sizeof(one))<0||
+		bind(listener,(struct sockaddr*)&address,sizeof(address))<0||
+		listen(listener,1)<0||getsockname(listener,(struct sockaddr*)&address,&length)<0){
+		if(listener>=0)close(listener);
+		return -1;
+	}
+	if((child=fork())<0){close(listener);return -1;}
+	if(!child){
+		int peer;
+		static const char response[]="HTTP/1.1 200 OK\r\nContent-Length: 5\r\n"
+			"ETag: \"fixture\"\r\n\r\nhello";
+		waiter=(struct pollfd){.fd=listener,.events=POLLIN};
+		if(poll(&waiter,1,2000)>0&&(peer=accept4(listener,NULL,NULL,SOCK_CLOEXEC))>=0){
+			char request[1024];
+			(void)read(peer,request,sizeof(request));
+			(void)write(peer,response,strlen(response));
+			close(peer);
+		}
+		close(listener),_exit(0);
+	}
+	snprintf(url,sizeof(url),"http://127.0.0.1:%u/object",ntohs(address.sin_port));
+	{
+		char*arguments[]={"wget","-q","-O",(char*)output,url,NULL};
+		int result=wget_main(5,arguments);
+		close(listener);
+		while(waitpid(child,&status,0)<0&&errno==EINTR);
+		if(!WIFEXITED(status)||WEXITSTATUS(status)!=0)return result?result:1;
+		return result;
+	}
+}
+
+static int destination_case(void){
+	char root[128],outside[128],path[160],parent[160],escape[160],content[16]={0};
+	struct stat info;
+	struct test_result summary={0};
+	int fd,got;
+	snprintf(root,sizeof(root),"/tmp/nettools-download-%ld",(long)getpid());
+	snprintf(outside,sizeof(outside),"%s-outside",root);
+	rmdir(root),rmdir(outside),mkdir(root,0700),mkdir(outside,0700);
+	snprintf(path,sizeof(path),"%s/parent/file",root);
+	snprintf(parent,sizeof(parent),"%s/parent",root);
+	snprintf(escape,sizeof(escape),"%s/escape",outside);
+	symlink(outside,parent);
+	{
+		bool pass=run_wget_fixture(path)!=0&&lstat(path,&info)<0&&lstat(escape,&info)<0;
+		test_check(&summary,pass,"reject a symlink parent");
+	}
+	unlink(parent);
+	snprintf(path,sizeof(path),"%s/../escape",root);
+	{
+		bool pass=run_wget_fixture(path)!=0&&lstat(escape,&info)<0;
+		test_check(&summary,pass,"reject .. destination traversal");
+	}
+	snprintf(path,sizeof(path),"%s/existing",root);
+	fd=open(path,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0600);
+	if(fd<0)test_check(&summary,false,"reject an existing regular destination");
+	else{
+		write(fd,"old",3),close(fd),fd=-1;
+		{
+			bool pass=run_wget_fixture(path)!=0;
+			if(pass&&(fd=open(path,O_RDONLY|O_CLOEXEC))<0)pass=false;
+			if(pass&&((got=read(fd,content,sizeof(content)-1))!=3||
+				memcmp(content,"old",3)))pass=false;
+			if(fd>=0)close(fd),fd=-1;
+			test_check(&summary,pass,"reject an existing regular destination");
+		}
+	}
+	if(fd>=0)close(fd);
+	fd=-1;
+	snprintf(path,sizeof(path),"%s/fifo",root);
+	{
+		int make_result=mknod(path,S_IFCHR|0600,makedev(1,3)),wget_result=-1;
+		if(make_result==0)wget_result=run_wget_fixture(path);
+		bool pass=make_result==0&&wget_result!=0;
+		test_check(&summary,pass,"reject a device destination");
+	}
+	{
+		int cwd=open(".",O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+		bool pass=cwd>=0&&chdir(root)==0&&run_wget_fixture("relative")==0;
+		if(pass){
+			fd=open("relative",O_RDONLY|O_CLOEXEC);
+			pass=fd>=0&&(read(fd,content,sizeof(content)-1)==5)&&
+				!memcmp(content,"hello",5);
+			if(fd>=0)close(fd);
+			unlink("relative");
+		}
+		if(cwd>=0){if(fchdir(cwd)<0)pass=false;close(cwd);}
+		test_check(&summary,pass,"download a destination in the current directory");
+	}
+	unlink(path),unlink(escape),unlink(parent);
+	rmdir(root),rmdir(outside);
+	test_check(&(struct test_result){0},!summary.failed,
+		"reject symlink parents, traversal, overwrite and device destinations");
+	return summary.failed;
+}
+
+static uint16_t resume_fixture_port;
+
+static int run_resume_fixture(const char*output,bool partial,bool*observed){
+	struct sockaddr_in address={.sin_family=AF_INET,.sin_addr={.s_addr=htonl(INADDR_LOOPBACK)}};
+	struct pollfd waiter;
+	char url[128],request[1024];
+	int channel[2],listener,one=1,status=0,result;
+	pid_t child;
+	socklen_t length=sizeof(address);
+	if(observed)*observed=false;
+	if(pipe2(channel,O_CLOEXEC)<0)return -1;
+	if(resume_fixture_port)address.sin_port=htons(resume_fixture_port);
+	if((listener=socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC,0))<0||
+		setsockopt(listener,SOL_SOCKET,SO_REUSEADDR,&one,sizeof(one))<0||
+		bind(listener,(struct sockaddr*)&address,sizeof(address))<0||
+		listen(listener,1)<0||getsockname(listener,(struct sockaddr*)&address,&length)<0){
+		if(listener>=0)close(listener);
+		close(channel[0]),close(channel[1]);
+		return -1;
+	}
+	resume_fixture_port=ntohs(address.sin_port);
+	if((child=fork())<0){close(listener),close(channel[0]),close(channel[1]);return -1;}
+	if(!child){
+		static const char first[]="HTTP/1.1 200 OK\r\nContent-Length: 10\r\n"
+			"ETag: \"fixture\"\r\n\r\nhello";
+		static const char second[]="HTTP/1.1 206 Partial Content\r\n"
+			"Content-Length: 5\r\nContent-Range: bytes 5-9/10\r\n"
+			"ETag: \"fixture\"\r\n\r\nworld";
+		int peer=-1;
+		close(channel[0]);
+		waiter=(struct pollfd){.fd=listener,.events=POLLIN};
+		if(poll(&waiter,1,2000)>0)peer=accept4(listener,NULL,NULL,SOCK_CLOEXEC);
+		if(peer>=0){
+			ssize_t got=read(peer,request,sizeof(request)-1);
+			if(got>0){
+				request[got]=0;
+				if(strstr(request,"Range: bytes=5-\r\n")&&
+					strstr(request,"If-Range: \"fixture\"\r\n"))
+					(void)write(channel[1],"1",1);
+				(void)write(peer,partial?first:second,
+					partial?strlen(first):strlen(second));
+			}
+			close(peer);
+		}
+		close(listener),close(channel[1]),_exit(0);
+	}
+	close(channel[1]);
+	snprintf(url,sizeof(url),"http://127.0.0.1:%u/object",ntohs(address.sin_port));
+	{
+		char*arguments[]={"wget","-q","-c","-O",(char*)output,url,NULL};
+		result=wget_main(6,arguments);
+	}
+	close(listener);
+	if(observed){char mark;*observed=read(channel[0],&mark,1)==1;}
+	close(channel[0]);
+	while(waitpid(child,&status,0)<0&&errno==EINTR);
+	return result;
+}
+
+static int resume_case(void){
+	char root[128],path[160],part[176],sidecar[176],content[32]={0};
+	struct stat info;
+	bool observed=false;
+	int fd=-1,got,result=0;
+	snprintf(root,sizeof(root),"/tmp/nettools-resume-%ld",(long)getpid());
+	snprintf(path,sizeof(path),"%s/result",root);
+	snprintf(part,sizeof(part),"%s.part",path);
+	snprintf(sidecar,sizeof(sidecar),"%s.etag",path);
+	rmdir(root),mkdir(root,0700);
+	{
+		int wget_result=run_resume_fixture(path,true,&observed);
+		bool pass=wget_result!=0&&!observed&&
+			lstat(part,&info)==0&&lstat(sidecar,&info)==0;
+		test_check(&(struct test_result){0},pass,"save a verified interrupted prefix");
+		if(!pass)result=1;
+	}
+	if(!result&&(fd=open(part,O_WRONLY|O_CLOEXEC))<0)result=1;
+	if(fd>=0){write(fd,"X",1),close(fd);}
+	if(!result){
+		int wget_result=run_resume_fixture(path,false,&observed);
+		bool pass=wget_result!=0&&!observed;
+		test_check(&(struct test_result){0},pass,"reject a tampered resume prefix");
+		if(!pass)result=1;
+	}
+	unlink(part),unlink(sidecar);
+	if(!result){
+		int wget_result=run_resume_fixture(path,true,&observed);
+		bool pass=wget_result!=0;
+		test_check(&(struct test_result){0},pass,"recreate a clean resume checkpoint");
+		if(!pass)result=1;
+	}
+	if(!result){
+		int wget_result=run_resume_fixture(path,false,&observed);
+		bool pass=wget_result==0&&observed;
+		test_check(&(struct test_result){0},pass,"resume with Range and If-Range");
+		if(!pass)result=1;
+	}
+	if(!result&&(fd=open(path,O_RDONLY|O_CLOEXEC))<0)result=1;
+	if(fd>=0){
+		got=read(fd,content,sizeof(content)-1);
+		if(got!=10||memcmp(content,"helloworld",10)||!observed)result=1;
+		close(fd);
+	}
+	unlink(path),unlink(part),unlink(sidecar),rmdir(root);
+	test_check(&(struct test_result){0},!result,
+		"checkpoint a verified prefix and resume with Range and If-Range");
 	return result;
 }
 
@@ -235,6 +470,8 @@ int test_http(void){
 	static const char wrong_range[]="HTTP/1.1 206 Partial Content\r\n"
 		"Content-Length: 5\r\nContent-Range: bytes 4-8/10\r\n"
 		"ETag: \"v1\"\r\n\r\nworld";
+	static const char malformed_etag[]="HTTP/1.1 200 OK\r\nContent-Length: 5\r\n"
+		"ETag: \"bad\"tag\"\r\n\r\nhello";
 	static const char unsolicited[]="HTTP/1.1 206 Partial Content\r\n"
 		"Content-Length: 5\r\nContent-Range: bytes 0-4/10\r\n"
 		"ETag: \"v1\"\r\n\r\nhello";
@@ -263,6 +500,8 @@ int test_http(void){
 	else summary.passed++;
 	if(response_case(wrong_range,&range,true,false,"reject a 206 with a wrong range"))summary.failed++;
 	else summary.passed++;
+	if(response_case(malformed_etag,NULL,true,false,"reject a malformed ETag"))summary.failed++;
+	else summary.passed++;
 	if(response_case(unsolicited,NULL,true,false,"reject an unsolicited 206 response"))summary.failed++;
 	else summary.passed++;
 	if(response_case(duplicate_length,NULL,true,false,"reject duplicate Content-Length"))summary.failed++;
@@ -283,6 +522,9 @@ int test_http(void){
 	if(truncated_case())summary.failed++;else summary.passed++;
 	if(body_case())summary.failed++;else summary.passed++;
 	if(request_case())summary.failed++;else summary.passed++;
+	if(malformed_if_range_case())summary.failed++;else summary.passed++;
+	if(destination_case())summary.failed++;else summary.passed++;
+	if(resume_case())summary.failed++;else summary.passed++;
 	if(url_case())summary.failed++;else summary.passed++;
 	if(deadline_case())summary.failed++;else summary.passed++;
 	if(address_policy_case())summary.failed++;else summary.passed++;
