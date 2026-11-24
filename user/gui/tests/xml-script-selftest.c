@@ -14,6 +14,7 @@
 #define TEST_EVENT_MAX 64U
 
 static uint32_t pixels[TEST_WIDTH*TEST_HEIGHT];
+static uint32_t before_pixels[TEST_WIDTH*TEST_HEIGHT];
 static unsigned failures,checks;
 static unsigned flushes;
 static lv_area_t expected_flush_area;
@@ -244,21 +245,27 @@ static void test_subject_display_growth(lv_display_t*display,lv_obj_t*parent){
 	enum aux_lv_xml_subject_type type;
 	lv_obj_t*one=doc?aux_lv_xml_find(doc,"one"):NULL;
 	lv_obj_t*two=doc?aux_lv_xml_find(doc,"two"):NULL;
+	lv_area_t label_area;
 	check(doc&&aux_lv_xml_subject_get_type(doc,"message",&type)==0&&
 		type==AUX_LV_XML_SUBJECT_STRING&&
 		aux_lv_xml_subject_attach(doc,"message")==0,
 		"a text subject can be attached for display updates");
+	if(one){
+		lv_obj_get_coords(one,&label_area);
+		expected_flush_area=label_area;
+		lv_refr_now(display);
+		memcpy(before_pixels,pixels,sizeof(pixels));
+		flushes=0;flush_hit=false;
+	}
 	if(doc)check(aux_lv_xml_subject_set_string(doc,"message",text,strlen(text))==0,
 		"a display subject accepts an update");
 	check(one&&!strcmp(lv_label_get_text(one),text)&&two&&
 		!strcmp(lv_label_get_text(two),text),
 		"an empty subject accepts a longer update without truncation");
 	{
-		lv_area_t label_area;
-		lv_obj_get_coords(one,&label_area);
-		expected_flush_area=label_area;flushes=0;flush_hit=false;
-		lv_refr_now(display);
-		check(flushes>0&&flush_hit,
+		if(one)lv_refr_now(display);
+		bool pixels_changed=memcmp(before_pixels,pixels,sizeof(pixels))!=0;
+		check(one&&flushes>0&&flush_hit&&pixels_changed,
 			"a subject update invalidates and flushes the label display area");
 	}
 	aux_lv_xml_close(doc);
@@ -483,6 +490,35 @@ static char*xml_with_events(unsigned count){
 	return text;
 }
 
+static char*xml_with_ignored_nodes(unsigned count){
+	size_t capacity=(size_t)count*16U+128U;
+	char*text=malloc(capacity);
+	size_t used=0;
+	if(!text)return NULL;
+	used+=(size_t)snprintf(text+used,capacity-used,
+		"<component><view name=\"root\">");
+	for(unsigned index=0;index<count;index++)
+		used+=(size_t)snprintf(text+used,capacity-used,
+			index&1?"<?x?>":"<!--x-->");
+	snprintf(text+used,capacity-used,"</view></component>");
+	return text;
+}
+
+static char*xml_with_declaration_depth(unsigned depth){
+	size_t capacity=(size_t)depth*24U+160U;
+	char*text=malloc(capacity);
+	size_t used=0;
+	if(!text)return NULL;
+	used+=(size_t)snprintf(text+used,capacity-used,
+		"<component><!bogus><view name=\"root\">");
+	for(unsigned index=0;index<depth;index++)
+		used+=(size_t)snprintf(text+used,capacity-used,"<lv_obj>");
+	for(unsigned index=0;index<depth;index++)
+		used+=(size_t)snprintf(text+used,capacity-used,"</lv_obj>");
+	snprintf(text+used,capacity-used,"</view></component>");
+	return text;
+}
+
 static void test_limits(lv_obj_t*parent){
 	aux_lv_xml_diag diag;
 	aux_lv_xml_doc*doc;
@@ -517,6 +553,22 @@ static void test_limits(lv_obj_t*parent){
 		check(!doc&&diag.error==E2BIG,"the event limit returns E2BIG");
 		aux_lv_xml_close(doc);free(text);
 	}
+	text=xml_with_ignored_nodes(AUX_LV_XML_OBJECT_MAX*4U+1U);
+	check(text!=NULL,"the ignored-node limit fixture allocates");
+	if(text){
+		doc=load_xml(parent,text,"<ignored-nodes.xml>",NULL,&diag);
+		check(!doc&&diag.error==E2BIG,
+			"comments and processing instructions share the node limit");
+		aux_lv_xml_close(doc);free(text);
+	}
+	text=xml_with_declaration_depth(AUX_LV_XML_DEPTH_MAX+16U);
+	check(text!=NULL,"the declaration-depth fixture allocates");
+	if(text){
+		doc=load_xml(parent,text,"<declaration-depth.xml>",NULL,&diag);
+		check(!doc&&diag.error==E2BIG,
+			"a declaration cannot bypass the preflight depth limit");
+		aux_lv_xml_close(doc);free(text);
+	}
 	memset(name,'a',sizeof(name)-1);name[sizeof(name)-1]=0;
 	{
 		char xml[256];
@@ -542,6 +594,29 @@ static void test_limits(lv_obj_t*parent){
 	check(!doc&&diag.error==EINVAL,
 		"a truncated XML document is rejected without a partial view");
 	aux_lv_xml_close(doc);
+	{
+		static const char valid_xml[]=
+			"<component><view name=\"root\"/></component>";
+		size_t valid_length=strlen(valid_xml);
+		char*exact=malloc(valid_length);
+		check(exact!=NULL,"the exact-length XML fixture allocates");
+		if(exact){
+			memcpy(exact,valid_xml,valid_length);
+			doc=aux_lv_xml_load(parent,exact,valid_length,
+				"<exact-length.xml>",NULL,&diag);
+			check(doc!=NULL&&aux_lv_xml_root(doc)!=NULL,
+				"a non-NUL-terminated counted XML source loads safely");
+			aux_lv_xml_close(doc);free(exact);
+		}
+	}
+	{
+		static const char truncated_prefix[]={'<','!'};
+		doc=aux_lv_xml_load(parent,truncated_prefix,sizeof(truncated_prefix),
+			"<truncated-prefix.xml>",NULL,&diag);
+		check(!doc&&diag.error==EINVAL,
+			"a counted declaration prefix is rejected without overread");
+		aux_lv_xml_close(doc);
+	}
 	check(lv_obj_get_child_count(parent)==0,"failed limit loads leave no widgets");
 }
 
@@ -565,6 +640,9 @@ static void test_subject_lifecycle(lv_obj_t*parent){
 	check(doc&&aux_lv_xml_find(doc,"label")==NULL&&errno==ENOENT&&
 		aux_lv_xml_subject_set_string(doc,"message","after-last-reader",17)==0,
 		"removing the last reader leaves a safe, non-dangling subject");
+	errno=0;
+	check(doc&&aux_lv_xml_subject_attach(doc,"message")<0&&errno==ENOTSUP,
+		"the last reader disappearance detaches the display source");
 	aux_lv_xml_close(doc);
 	check(lv_obj_get_child_count(parent)==0,
 		"closing after the last reader removes every widget");
