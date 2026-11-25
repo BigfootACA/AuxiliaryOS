@@ -20,6 +20,7 @@ typedef struct gfx2d_engine gfx2d_engine;
 typedef struct gfx2d_ops gfx2d_ops;
 typedef struct gfx2d_binding gfx2d_binding;
 typedef struct gfx_bo_mapping gfx_bo_mapping;
+typedef struct gfx_bo_dma_mapping gfx_bo_dma_mapping;
 struct display_fence;
 
 struct gfx_bo{
@@ -33,6 +34,10 @@ struct gfx_bo{
 	uint64_t offset;
 	shmem_kmapping*mapping;
 	dma_buffer_view*dma;
+	/* A DMA-backed BO can be programmed without an intermediate surface. */
+	dma_addr_t dma_address;
+	device*dma_device;
+	gfx_bo_dma_mapping*dma_mapping;
 	gfx_bo_mapping*mappings;
 	unsigned refs;
 	bool writable,uncached,backing_valid;
@@ -98,6 +103,8 @@ extern int gfx_bo_create_private(uint32_t width,uint32_t height,size_t stride,co
 extern int gfx_bo_cpu_acquire(gfx_bo*bo);
 extern int gfx_bo_import_dma(device*dev,void*cpu,dma_addr_t dma,size_t size,
 	uint32_t width,uint32_t height,size_t stride,color_format fmt,gfx_bo**out);
+extern int gfx_bo_dma_map(gfx_bo*bo,device*dev,dma_addr_t*address);
+extern void gfx_bo_dma_unmap(gfx_bo*bo,device*dev);
 extern int gfx_bo_import(const ipcbus_kshm*shm,uint32_t width,uint32_t height,size_t stride,color_format fmt,gfx_bo**out);
 extern void gfx_bo_get(gfx_bo*bo);
 extern void gfx_bo_put(gfx_bo*bo);

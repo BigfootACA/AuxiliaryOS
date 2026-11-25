@@ -43,6 +43,7 @@ typedef struct display_mode display_mode;
 typedef struct display_layer display_layer;
 typedef struct display_layer_state display_layer_state;
 typedef struct display_layer_info display_layer_info;
+typedef struct display_layer_geometry display_layer_geometry;
 typedef struct display_layer_view display_layer_view;
 typedef struct display_layer_visibility display_layer_visibility;
 typedef struct display_device display_device;
@@ -82,11 +83,22 @@ struct display_mode{
 #define HAVE_display_mode
 #endif
 
+#if defined(HAVE_uint32_t)
+/* Source is a crop in the layer buffer; destination keeps its layer origin. */
+struct display_layer_geometry{
+	uint32_t source_x,source_y;
+	uint32_t source_width,source_height;
+	uint32_t destination_width,destination_height;
+};
+#define HAVE_display_layer_geometry
+#endif
+
 #if \
 	defined(HAVE_bool)&&\
 	defined(HAVE_int32_t)&&\
 	defined(HAVE_int64_t)&&\
-	defined(HAVE_uint8_t)
+	defined(HAVE_uint8_t)&&\
+	defined(HAVE_display_layer_geometry)
 struct display_layer_state{
 	int64_t x;
 	int64_t y;
@@ -102,12 +114,14 @@ struct display_layer_state{
 	 * window costs a few hundred pixels rather than the whole frame.
 	 */
 	uint32_t corner_radius;
+	display_layer_geometry geometry;
 };
 #define HAVE_display_layer_state
 #endif
 
 #if \
 	defined(HAVE_display_layer_state)&&\
+	defined(HAVE_display_layer_geometry)&&\
 	defined(HAVE_color_format)&&\
 	defined(HAVE_size_t)&&\
 	defined(HAVE_uint32_t)&&\
@@ -120,6 +134,7 @@ struct display_layer_info{
 	size_t height;
 	size_t stride;
 	color_format format;
+	display_layer_geometry geometry;
 	uint64_t generation;
 	uint64_t frame;
 };
@@ -315,6 +330,9 @@ extern screen*display_layer_get_owned_screen(
 	display_layer*layer,const void*owner
 );
 extern int display_layer_get_info(display_layer*layer,display_layer_info*info);
+extern int display_layer_geometry_normalize(
+	display_layer_geometry*geometry,size_t width,size_t height
+);
 extern bool display_layer_map_area(
 	const display_device*display,const display_layer*layer,
 	const area*source,area*dest

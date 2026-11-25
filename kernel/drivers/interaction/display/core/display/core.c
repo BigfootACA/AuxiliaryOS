@@ -426,6 +426,11 @@ bool display_primary_eligible_locked(const display_device*display,const display_
 	return display&&layer&&state&&layer->primary&&layer_count==1&&
 		state->visible&&state->opaque&&state->opacity==255&&
 		state->x==0&&state->y==0&&
+		!state->geometry.source_x&&!state->geometry.source_y&&
+		state->geometry.source_width==layer->screen.width&&
+		state->geometry.source_height==layer->screen.height&&
+		state->geometry.destination_width==layer->screen.width&&
+		state->geometry.destination_height==layer->screen.height&&
 		layer->screen.width==display->screen.width&&
 		layer->screen.height==display->screen.height&&
 		layer->screen.stride==display->screen.stride&&
@@ -462,6 +467,32 @@ static bool display_direct_view(const screen*output,const display_layer_view*vie
 		view->info.stride==output->stride&&view->info.format==output->format;
 }
 
+int display_layer_geometry_normalize(
+	display_layer_geometry*geometry,size_t width,size_t height
+){
+	bool empty;
+	if(!geometry||!width||!height||width>UINT32_MAX||height>UINT32_MAX)
+		return EINVAL;
+	empty=!geometry->source_x&&!geometry->source_y&&
+		!geometry->source_width&&!geometry->source_height&&
+		!geometry->destination_width&&!geometry->destination_height;
+	if(empty){
+		*geometry=(display_layer_geometry){
+			.source_width=(uint32_t)width,.source_height=(uint32_t)height,
+			.destination_width=(uint32_t)width,
+			.destination_height=(uint32_t)height,
+		};
+		return 0;
+	}
+	if(!geometry->source_width||!geometry->source_height||
+		!geometry->destination_width||!geometry->destination_height||
+		geometry->source_x>width||geometry->source_y>height||
+		geometry->source_width>width-geometry->source_x||
+		geometry->source_height>height-geometry->source_y)
+		return EINVAL;
+	return 0;
+}
+
 static bool display_map_axis(int64_t position,uint64_t source_start,uint64_t source_end,uint64_t output_limit,uint64_t*dest_start,uint64_t*dest_end){
 	uint64_t base,first,last;
 	if(unlikely(source_start>=source_end||!output_limit))return false;
@@ -483,22 +514,51 @@ static bool display_map_axis(int64_t position,uint64_t source_start,uint64_t sou
 	return first<last;
 }
 
+static bool display_map_axis_geometry(int64_t position,
+	uint32_t source_origin,uint32_t source_extent,uint32_t destination_extent,
+	uint64_t source_start,uint64_t source_end,uint64_t output_limit,
+	uint64_t*dest_start,uint64_t*dest_end){
+	uint64_t relative_start,relative_end,destination_start,destination_end;
+	if(source_start<source_origin)source_start=source_origin;
+	if(source_end>(uint64_t)source_origin+source_extent)
+		source_end=(uint64_t)source_origin+source_extent;
+	if(source_start>=source_end||!source_extent||!destination_extent)return false;
+	relative_start=source_start-source_origin;
+	relative_end=source_end-source_origin;
+	if(relative_start>UINT64_MAX/destination_extent||
+		relative_end>UINT64_MAX/destination_extent)return false;
+	destination_start=relative_start*destination_extent/source_extent;
+	destination_end=(relative_end*destination_extent+source_extent-1U)/source_extent;
+	if(destination_start>=destination_end)return false;
+	return display_map_axis(position,destination_start,destination_end,output_limit,
+		dest_start,dest_end);
+}
+
 bool display_layer_map_area(const display_device*display,const display_layer*layer,const area*source,area*dest){
 	area local;
+	display_layer_geometry geometry;
 	if(unlikely(!display||!layer||!source||!dest))return false;
 	local=*source,area_fix(&local);
 	local.d.x=MIN(local.d.x,layer->screen.width);
 	local.d.y=MIN(local.d.y,layer->screen.height);
 	if(local.s.x>=local.d.x||local.s.y>=local.d.y)return false;
-	return display_map_axis(layer->state.x,local.s.x,local.d.x,display->screen.width,&dest->s.x,&dest->d.x)&&
-		display_map_axis(layer->state.y,local.s.y,local.d.y,display->screen.height,&dest->s.y,&dest->d.y);
+	geometry=layer->state.geometry;
+	if(display_layer_geometry_normalize(&geometry,layer->screen.width,layer->screen.height))
+		return false;
+	return display_map_axis_geometry(layer->state.x,geometry.source_x,
+		geometry.source_width,geometry.destination_width,local.s.x,local.d.x,
+		display->screen.width,&dest->s.x,&dest->d.x)&&
+		display_map_axis_geometry(layer->state.y,geometry.source_y,
+		geometry.source_height,geometry.destination_height,local.s.y,local.d.y,
+		display->screen.height,&dest->s.y,&dest->d.y);
 }
 
 bool display_layer_state_equal(const display_layer_state*left,const display_layer_state*right){
 	return left->x==right->x&&left->y==right->y&&left->z==right->z&&
 		left->opacity==right->opacity&&left->visible==right->visible&&
 		left->opaque==right->opaque&&left->overlay==right->overlay&&
-		left->corner_radius==right->corner_radius;
+		left->corner_radius==right->corner_radius&&
+		!memcmp(&left->geometry,&right->geometry,sizeof(left->geometry));
 }
 
 int display_damage_layer_locked(display_device*display,display_layer*layer,const area*local){
@@ -693,6 +753,7 @@ static int display_snapshot_prepare(
 					.height=scr->height,
 					.stride=scr->stride,
 					.format=scr->format,
+					.geometry=snapshot->layer->state.geometry,
 					.generation=scr->generation,
 					.frame=scr->frame,
 				},

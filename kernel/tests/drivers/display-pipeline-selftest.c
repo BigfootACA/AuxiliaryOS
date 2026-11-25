@@ -1036,14 +1036,14 @@ static int test_link_updates(display_output *output)
 }
 
 static int test_mode_commit(void){
+	static display_output conflict;
+	static device conflict_dev={.id="pipeline-selftest-conflict"};
 	display_output_info info;
 	display_output*held;
 	display_bridge extra_bridge;
 	display_timing timing;
 	display_mode mode;
 	display_connector_status status;
-	display_output conflict;
-	device conflict_dev={.id="pipeline-selftest-conflict"};
 	device bridge_dev={.id="pipeline-selftest-extra-bridge"};
 	uint64_t generation;
 	unsigned bridge_disables,bridge_enables;

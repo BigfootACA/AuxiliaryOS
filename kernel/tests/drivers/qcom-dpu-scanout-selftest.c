@@ -418,6 +418,101 @@ static int coverage_test(struct scanout_fixture *fixture)
 	return r ? r : dpu_scanout_release(pipe);
 }
 
+static int direct_binding_test(struct scanout_fixture *fixture)
+{
+	qcom_dpu_pipe *pipe = &fixture->dpu.pipes[0];
+	const size_t size = 2U * 2U * 4U;
+	dma_addr_t dma = UINT64_MAX;
+	gfx_bo *source = NULL, *unmapped = NULL;
+	display_layer_view layers[2];
+	dpu_plane_plan plan;
+	void *cpu;
+	int r, cleanup;
+
+	cpu = dma_alloc_noncontiguous(&fixture->dev, size, &dma);
+	if (!cpu)
+		return errno ?: ENOMEM;
+	r = gfx_bo_import_dma(&fixture->dev, cpu, dma, size, 2, 2, 8,
+				      FORMAT_BGRA8888, &source);
+	if (r)
+		goto free_dma;
+	memset(cpu, 0x42, size);
+	for (unsigned int i = 0; i < ARRAY_SIZE(layers); i++)
+		layers[i] = (display_layer_view) {
+			.buffer = source->cpu,
+			.bo = source,
+			.info = {
+				.width = 2, .height = 2, .stride = 8,
+				.buffer_size = size, .format = FORMAT_BGRA8888,
+				.state = { .visible = true, .opaque = true, .opacity = 255,
+					.x = (int64_t)i * 2 },
+			},
+		};
+	r = dpu_planes_commit(pipe, &mode, layers, ARRAY_SIZE(layers));
+	check(!r && pipe->staged_direct && pipe->staged_valid && pipe->staged_slot &&
+			pipe->scanout[pipe->staged_slot - 1].buffers[0].bo == source &&
+			pipe->scanout[pipe->staged_slot - 1].buffers[0].cpu == source->cpu &&
+			dpu_read(&fixture->dpu, fixture->dpu.variant->sspp[0] + SSPP_SRC0_ADDR) == dma,
+			"DPU planes retain and program the layer BO DMA address directly");
+	check(source->refs >= 3, "duplicate layer BO references survive a pending direct frame");
+	if (r)
+		goto release_source;
+	gfx_bo_put(source);
+	source = NULL;
+	check(pipe->scanout[pipe->staged_slot - 1].buffers[0].bo &&
+			pipe->scanout[pipe->staged_slot - 1].buffers[0].direct,
+			"the frame reference keeps a direct BO alive after the snapshot releases it");
+	pipe->source_mask = pipe->source_retired = pipe->source_flush = 0;
+	cleanup = dpu_scanout_release(pipe);
+	check(!cleanup && !pipe->staged_direct && !dpu_scanout_present(pipe),
+			"direct BO references are released after the frame slot retires");
+	if (cleanup) {
+		r = cleanup;
+		goto free_dma;
+	}
+	layers[0].bo = NULL;
+
+	/* A non-identity destination is rejected until the scaler phase exists. */
+	layers[0].info.geometry = (display_layer_geometry) {
+		.source_width = 1, .source_height = 2,
+		.destination_width = 2, .destination_height = 2,
+	};
+	check(dpu_planes_check(pipe, &mode, layers, 1, &plan, false) == ENOTSUP &&
+			!pipe->source_mask,
+			"scaled geometry is rejected without programming a stale scaler");
+
+	r = dma_set_mask_and_coherent(&fixture->dev, PAGE_SIZE - 1);
+	if (r)
+		goto free_dma;
+	r = gfx_bo_create(2, 2, 8, FORMAT_BGRA8888, &unmapped);
+	if (!r) {
+		layers[0].info.geometry = (display_layer_geometry) { 0 };
+		layers[0].buffer = unmapped->cpu;
+		layers[0].bo = unmapped;
+		r = dpu_planes_commit(pipe, &mode, layers, 1);
+		check(r == ENOTSUP && !pipe->staged_direct && !pipe->staged_valid &&
+				!pipe->source_mask,
+				"a BO without a usable DMA mapping falls back without staging copy");
+	}
+	gfx_bo_put(unmapped);
+	unmapped = NULL;
+	(void)dma_set_mask_and_coherent(&fixture->dev, UINT32_MAX);
+	{
+		int result = r == ENOTSUP ? 0 : r;
+
+		dma_free_coherent(&fixture->dev, size, cpu, dma);
+		return result;
+	}
+release_source:
+	pipe->source_mask = pipe->source_retired = pipe->source_flush = 0;
+	(void)dpu_scanout_release(pipe);
+	gfx_bo_put(source);
+free_dma:
+	(void)dma_set_mask_and_coherent(&fixture->dev, UINT32_MAX);
+	dma_free_coherent(&fixture->dev, size, cpu, dma);
+	return r;
+}
+
 static int allocation_test(struct scanout_fixture *fixture)
 {
 	qcom_dpu *dpu = &fixture->dpu;
@@ -794,6 +889,8 @@ static int run_case(bool video)
 			goto out;
 	}
 	if (video && (r = coverage_test(fixture)))
+		goto out;
+	if (video && (r = direct_binding_test(fixture)))
 		goto out;
 	if (video && (r = multi_test(fixture)))
 		goto out;

@@ -210,6 +210,7 @@ struct qcom_dpu_buffer {
 	gfx_bo *bo;
 	dma_addr_t dma;
 	size_t size;
+	bool direct;
 	bool retiring;
 };
 
@@ -291,6 +292,7 @@ typedef struct qcom_dpu_pipe{
 	bool frame_pending;
 	bool commit_nonblocking;
 	bool staged_valid;
+	bool staged_direct;
 	bool scanout_cleanup_pending;
 	bool stop_pending;
 	bool commit_logged;
@@ -399,6 +401,9 @@ extern int dpu_perf_check_layers(qcom_dpu_pipe *pipe, const display_timing *mode
 	const display_layer_view *layers, size_t count, struct dpu_perf_demand *demand);
 extern int dpu_scanout_stage_layers(qcom_dpu_pipe*pipe,const display_layer_view*layers,
 	size_t count,const dpu_plane_plan*plan);
+extern int dpu_scanout_bind_layers(qcom_dpu_pipe*pipe,const display_layer_view*layers,
+	size_t count,const dpu_plane_plan*plan);
+extern int dpu_scanout_abort_direct(qcom_dpu_pipe*pipe);
 extern int dpu_planes_check(qcom_dpu_pipe*pipe,const display_timing*mode,
 	const display_layer_view*layers,size_t count,dpu_plane_plan*plan,bool reserve);
 extern int dpu_planes_commit(qcom_dpu_pipe*pipe,const display_timing*mode,

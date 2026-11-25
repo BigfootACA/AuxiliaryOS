@@ -30,6 +30,12 @@ static int dpu_buffer_release(device *dev, struct qcom_dpu_buffer *buffer)
 	if (!buffer->cpu)
 		return 0;
 	buffer->retiring = true;
+	if (buffer->direct) {
+		gfx_bo_dma_unmap(buffer->bo, dev);
+		gfx_bo_put(buffer->bo);
+		*buffer = (struct qcom_dpu_buffer) { 0 };
+		return 0;
+	}
 	gfx_bo_put(buffer->bo);
 	buffer->bo = NULL;
 	r = dma_free_coherent_checked(dev, buffer->size, buffer->cpu, buffer->dma);
@@ -38,7 +44,8 @@ static int dpu_buffer_release(device *dev, struct qcom_dpu_buffer *buffer)
 	return r;
 }
 
-static int dpu_scanout_reserve(qcom_dpu_pipe *pipe, const size_t *sizes, size_t count)
+static int dpu_scanout_begin(qcom_dpu_pipe *pipe, const size_t *sizes,
+				     size_t count, bool allocate)
 {
 	unsigned int index = pipe->active_slot == 1 ? 1 : 0;
 	struct qcom_dpu_scanout *frame = &pipe->scanout[index];
@@ -56,6 +63,7 @@ static int dpu_scanout_reserve(qcom_dpu_pipe *pipe, const size_t *sizes, size_t 
 	if (pipe->frame_pending || pipe->stop_pending)
 		return EBUSY;
 	pipe->staged_valid = false;
+	pipe->staged_direct = false;
 	pipe->staged_slot = 0;
 	pipe->staged_size = 0;
 	if (pipe->scanout_cleanup_pending) {
@@ -74,7 +82,7 @@ static int dpu_scanout_reserve(qcom_dpu_pipe *pipe, const size_t *sizes, size_t 
 				return r;
 		}
 	}
-	for (size_t i = 0; i < count; i++) {
+	for (size_t i = 0; allocate && i < count; i++) {
 		struct qcom_dpu_buffer *buffer = &frame->buffers[i];
 		size_t size = sizes[i];
 
@@ -99,6 +107,11 @@ static int dpu_scanout_reserve(qcom_dpu_pipe *pipe, const size_t *sizes, size_t 
 	pipe->staged_slot = index + 1;
 	pipe->staged_size = total;
 	return 0;
+}
+
+static int dpu_scanout_reserve(qcom_dpu_pipe *pipe, const size_t *sizes, size_t count)
+{
+	return dpu_scanout_begin(pipe, sizes, count, true);
 }
 
 static int dpu_buffer_import(device *dev, struct qcom_dpu_buffer *buffer,
@@ -248,6 +261,106 @@ int dpu_scanout_stage_layers(qcom_dpu_pipe *pipe, const display_layer_view *laye
 	return r ? r : dpu_stage_copies(pipe, layers, count, plan->sizes, true);
 }
 
+static int dpu_direct_layer_map(device *dev, const display_layer_view *layer,
+					 size_t size, dma_addr_t *address)
+{
+	const display_layer_info *info = &layer->info;
+	gfx_bo *bo = layer->bo;
+
+	if (!bo || bo->cpu != layer->buffer ||
+		bo->width != info->width || bo->height != info->height ||
+		bo->stride != info->stride || bo->format != info->format ||
+		size > bo->size)
+		return EINVAL;
+	if (!bo->uncached && gfx_bo_cpu_acquire(bo))
+		return ENOTSUP;
+	if (gfx_bo_dma_map(bo, dev, address))
+		return ENOTSUP;
+	if (!*address || *address == UINT64_MAX || *address > UINT32_MAX ||
+		(size && size - 1 > UINT32_MAX - *address)) {
+		gfx_bo_dma_unmap(bo, dev);
+		return ERANGE;
+	}
+	return 0;
+}
+
+int dpu_scanout_bind_layers(qcom_dpu_pipe *pipe, const display_layer_view *layers,
+				    size_t count, const dpu_plane_plan *plan)
+{
+	struct qcom_dpu_scanout *frame;
+	device *dev;
+	int r;
+
+	if (!pipe || !pipe->dpu || !layers || !plan || count > DPU_MAX_SOURCES ||
+		count != plan->layers)
+		return EINVAL;
+	dev = dpu_dma_device(pipe->dpu);
+	r = dpu_scanout_begin(pipe, plan->sizes, plan->layers, false);
+	if (r)
+		return r;
+	pipe->staged_direct = true;
+	frame = &pipe->scanout[pipe->staged_slot - 1];
+	for (size_t i = 0; i < count; i++) {
+		struct qcom_dpu_buffer *buffer = &frame->buffers[i];
+		const display_layer_view *layer = &layers[i];
+
+		if (!plan->sizes[i])
+			continue;
+		{
+			dma_addr_t address;
+			r = dpu_buffer_release(dev, buffer);
+			if (r) {
+				gfx_bo_dma_unmap(layer->bo, dev);
+				goto fail;
+			}
+			r = dpu_direct_layer_map(dev, layer, plan->sizes[i], &address);
+			if (r)
+				goto fail;
+			gfx_bo_get(layer->bo);
+			*buffer = (struct qcom_dpu_buffer) {
+				.cpu = layer->bo->cpu,
+				.bo = layer->bo,
+				.dma = address,
+				.size = plan->sizes[i],
+				.direct = true,
+			};
+		}
+		dma_sync_single_for_device(dev, buffer->dma, buffer->size, DMA_TO_DEVICE);
+	}
+	pipe->staged_valid = true;
+	return 0;
+fail:
+	(void)dpu_scanout_abort_direct(pipe);
+	return r;
+}
+
+int dpu_scanout_abort_direct(qcom_dpu_pipe *pipe)
+{
+	device *dev;
+	struct qcom_dpu_scanout *frame;
+	int r;
+
+	if (!pipe || !pipe->dpu)
+		return EINVAL;
+	if (!pipe->staged_direct)
+		return 0;
+	if (pipe->frame_pending)
+		return EBUSY;
+	dev = dpu_dma_device(pipe->dpu);
+	frame = pipe->staged_slot ? &pipe->scanout[pipe->staged_slot - 1] : NULL;
+	if (frame)
+		for (unsigned int i = 0; i < DPU_MAX_SOURCES; i++) {
+			r = dpu_buffer_release(dev, &frame->buffers[i]);
+			if (r)
+				return r;
+		}
+	pipe->staged_slot = 0;
+	pipe->staged_size = 0;
+	pipe->staged_valid = false;
+	pipe->staged_direct = false;
+	return 0;
+}
+
 int dpu_scanout_release(qcom_dpu_pipe *pipe)
 {
 	device *dev;
@@ -279,5 +392,6 @@ int dpu_scanout_release(qcom_dpu_pipe *pipe)
 	pipe->staged_slot = pipe->pending_slot = 0;
 	pipe->staged_size = pipe->pending_size = 0;
 	pipe->staged_valid = false;
+	pipe->staged_direct = false;
 	return 0;
 }

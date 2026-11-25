@@ -11,6 +11,15 @@ static uint32_t legacy_mask(qcom_dpu*dpu,unsigned index){
 	return 0;
 }
 
+static int dpu_layer_geometry(const display_layer_info *info,
+				      display_layer_geometry *geometry)
+{
+	if (!info || !geometry)
+		return EINVAL;
+	*geometry = info->geometry;
+	return display_layer_geometry_normalize(geometry, info->width, info->height);
+}
+
 bool dpu_source_available(qcom_dpu*dpu,unsigned index){
 	uint32_t mask=legacy_mask(dpu,index);
 	uintn_t flags=spinlock_lock_irqsave(&dpu->irq_lock);
@@ -59,10 +68,13 @@ static bool fullscreen_covered(const display_layer_view*layers,size_t index,size
 	const display_timing*mode){
 	for(size_t i=index+1;i<count;i++){
 		const display_layer_info*info=&layers[i].info;
+		display_layer_geometry geometry;
+		if(dpu_layer_geometry(info,&geometry))continue;
 
 		if(info->state.visible&&info->state.opaque&&info->state.opacity==255&&
 			!info->state.corner_radius&&!info->state.x&&!info->state.y&&
-			info->width>=mode->hdisplay&&info->height>=mode->vdisplay)return true;
+			geometry.destination_width>=mode->hdisplay&&
+			geometry.destination_height>=mode->vdisplay)return true;
 	}
 	return false;
 }
@@ -77,9 +89,19 @@ static int make_plan(qcom_dpu_pipe*pipe,const display_timing*mode,
 	*plan=(dpu_plane_plan){.layers=count};
 	for(size_t i=0;i<count;i++){
 		const display_layer_info*info=&layers[i].info;
+		display_layer_geometry geometry;
 		qcom_mdp_format fmt;
 		uint32_t sx,sy,x,y,w,h;
+		uint32_t source_width,source_height;
+		uint32_t destination_width,destination_height;
 		if(!info->state.visible||!info->state.opacity)continue;
+		if(dpu_layer_geometry(info,&geometry))return ENOTSUP;
+		source_width=geometry.source_width,source_height=geometry.source_height;
+		destination_width=geometry.destination_width;
+		destination_height=geometry.destination_height;
+		/* QSEED programming is intentionally deferred to the next phase. */
+		if(source_width!=destination_width||source_height!=destination_height)
+			return ENOTSUP;
 		if(!layers[i].buffer||!info->width||!info->height||
 			info->width>DPU_MAX_WIDTH||info->height>DPU_MAX_HEIGHT||
 			qcom_mdp_format_from_color(info->format,&fmt)||
@@ -87,12 +109,17 @@ static int make_plan(qcom_dpu_pipe*pipe,const display_timing*mode,
 			info->height>SIZE_MAX/info->stride||info->buffer_size<info->height*info->stride)
 			return ENOTSUP;
 		if(info->state.x>=mode->hdisplay||info->state.y>=mode->vdisplay||
-			info->state.x<=-(int64_t)info->width||info->state.y<=-(int64_t)info->height)continue;
+			info->state.x<=-(int64_t)destination_width||
+			info->state.y<=-(int64_t)destination_height)continue;
 		if(fullscreen_covered(layers,i,count,mode))continue;
 		if(stage>=cfg->stages)return ENOTSUP;
-		sx=info->state.x<0?-info->state.x:0,sy=info->state.y<0?-info->state.y:0;
+		sx=geometry.source_x+(info->state.x<0?-info->state.x:0);
+		sy=geometry.source_y+(info->state.y<0?-info->state.y:0);
 		x=info->state.x<0?0:info->state.x,y=info->state.y<0?0:info->state.y;
-		w=MIN(info->width-sx,mode->hdisplay-x),h=MIN(info->height-sy,mode->vdisplay-y);
+		w=MIN(destination_width-(sx-geometry.source_x),mode->hdisplay-x);
+		h=MIN(destination_height-(sy-geometry.source_y),mode->vdisplay-y);
+		if(!w||!h||sx>info->width||sy>info->height||
+			w>info->width-sx||h>info->height-sy)return ENOTSUP;
 		plan->sizes[i]=info->height*info->stride;
 		if(plan->sizes[i]>UINT32_MAX||plan->sizes[i]>SIZE_MAX-plan->size)return EOVERFLOW;
 		plan->size+=plan->sizes[i];
@@ -253,8 +280,20 @@ int dpu_planes_commit(qcom_dpu_pipe*pipe,const display_timing*mode,
 	uint32_t old_flush=pipe->source_flush,signature=2166136261U;
 	int r=dpu_planes_check(pipe,mode,layers,count,&plan,false);
 	if(r)return r;
-	r=dpu_scanout_stage_layers(pipe,layers,count,&plan);
+	{
+		bool direct=true;
+
+		for(size_t i=0;i<count;i++)
+			if(plan.sizes[i]&&!layers[i].bo){
+				direct=false;
+				break;
+			}
+		r=direct?dpu_scanout_bind_layers(pipe,layers,count,&plan):
+			dpu_scanout_stage_layers(pipe,layers,count,&plan);
+	}
 	if(r){
+		if(pipe->staged_direct)
+			(void)dpu_scanout_abort_direct(pipe);
 		if((r==ENOMEM||r==ENOSPC)&&!pipe->scanout_cleanup_pending)
 			return scanout_unavailable(pipe,plan.size);
 		return r;
@@ -296,6 +335,8 @@ int dpu_planes_commit(qcom_dpu_pipe*pipe,const display_timing*mode,
 	}
 	return 0;
 fail:
+	if (pipe->staged_direct)
+		(void)dpu_scanout_abort_direct(pipe);
 	pipe->staged_valid=false;
 	return r;
 }

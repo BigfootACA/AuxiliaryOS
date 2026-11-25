@@ -27,6 +27,21 @@ static int planes_selftest(void){
 	memcpy(sources,cfg.sources,sizeof(sources));
 	cfg.sources=sources,variant.mixers=&cfg,dpu->variant=&variant;
 	spinlock_init(&dpu->irq_lock);
+	{
+		display_layer_geometry geometry = { 0 };
+		display_layer_geometry invalid = {
+			.source_x = 7, .source_y = 1, .source_width = 2,
+			.source_height = 2, .destination_width = 4,
+			.destination_height = 4,
+		};
+
+		check(!display_layer_geometry_normalize(&geometry, 8, 4) &&
+				geometry.source_width == 8 && geometry.source_height == 4 &&
+				geometry.destination_width == 8 && geometry.destination_height == 4,
+				"empty geometry normalizes to an identity source and destination");
+		check(display_layer_geometry_normalize(&invalid, 8, 4) == EINVAL,
+				"source crops outside the BO are rejected before plane allocation");
+	}
 	for(unsigned i=0;i<variant.pipe_count;i++)dpu->pipes[i].dpu=dpu;
 	qcom_dpu_pipe*pipe=&dpu->pipes[0];
 	pipe->bound=true;

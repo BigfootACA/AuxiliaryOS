@@ -552,6 +552,12 @@ static bool dpu_use_planes(qcom_dpu_pipe*pipe,const display_timing*mode,
 	if(!pipe->dpu->variant->mixers||!count)return false;
 	if(count>1)return true;
 	const display_layer_info*info=&layers[0].info;
+	display_layer_geometry geometry=info->geometry;
+	if(display_layer_geometry_normalize(&geometry,info->width,info->height))return true;
+	if(geometry.source_x||geometry.source_y||
+		geometry.source_width!=info->width||geometry.source_height!=info->height||
+		geometry.destination_width!=info->width||geometry.destination_height!=info->height)
+		return true;
 	return !info->state.opaque||info->state.corner_radius||info->state.opacity!=255||
 		info->state.x<0||info->state.y<0||
 		(uint64_t)info->state.x+info->width>mode->hdisplay||
@@ -590,6 +596,17 @@ static int dpu_plane_check(display_plane *plane, display_crtc *crtc, const displ
 	    layer->info.width * format.bytes > layer->info.stride ||
 	    layer->info.height > SIZE_MAX / layer->info.stride)
 		return ENOTSUP;
+	{
+		display_layer_geometry geometry=layer->info.geometry;
+
+		if(display_layer_geometry_normalize(&geometry,layer->info.width,layer->info.height) ||
+			geometry.source_x||geometry.source_y||
+			geometry.source_width!=layer->info.width||
+			geometry.source_height!=layer->info.height||
+			geometry.destination_width!=layer->info.width||
+			geometry.destination_height!=layer->info.height)
+			return ENOTSUP;
+	}
 	size = layer->info.stride * layer->info.height;
 	if (layer->info.buffer_size < size || layer->info.state.x < 0 || layer->info.state.y < 0 ||
 	    (uint64_t)layer->info.state.x + layer->info.width > mode->hdisplay ||
@@ -876,7 +893,12 @@ static int dpu_plane_prepare(display_plane *plane, display_crtc *crtc, const dis
 		return dpu_planes_commit(pipe, mode, layers, count);
 	if (count && layers[0].info.state.visible && layers[0].info.state.opacity) {
 		layer = &layers[0];
-		r = dpu_scanout_stage(pipe, layer);
+		if(layer->bo){
+			dpu_plane_plan plan={.layers=1};
+
+			plan.sizes[0]=layer->info.stride*layer->info.height;
+			r=dpu_scanout_bind_layers(pipe,layer,1,&plan);
+		}else r = dpu_scanout_stage(pipe, layer);
 		if (r)
 			return r;
 		dma = pipe->scanout[pipe->staged_slot - 1].buffers[0].dma;
@@ -887,6 +909,8 @@ static int dpu_plane_prepare(display_plane *plane, display_crtc *crtc, const dis
 	}
 	r = dpu_perf_prepare(pipe, mode, layer);
 	if (r) {
+		if(pipe->staged_direct)
+			(void)dpu_scanout_abort_direct(pipe);
 		uint64_t count = ++pipe->perf_failures;
 
 		if (!(count & (count - 1)))
@@ -899,6 +923,8 @@ static int dpu_plane_prepare(display_plane *plane, display_crtc *crtc, const dis
 	if (!r && pipe->split_peer)
 		r = dpu_fetch_prepare(pipe->split_peer);
 	if (r) {
+		if (pipe->staged_direct)
+			(void)dpu_scanout_abort_direct(pipe);
 		pipe->staged_valid = false;
 		return r;
 	}

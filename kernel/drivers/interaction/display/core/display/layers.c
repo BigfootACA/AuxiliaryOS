@@ -73,6 +73,7 @@ static int display_layer_create_owned_int(
 ){
 	int r=0;
 	area full={{0,0},{width,height}};
+	display_layer_state initial;
 	uintn_t flags,layer_flags,primary_flags;
 	display_layer*layer,*notify=NULL,*primary_layer=NULL;
 	display_device*display=display_from_device(dev);
@@ -81,6 +82,9 @@ static int display_layer_create_owned_int(
 	/* INT32_MIN is the reserved, single-owner background plane. */
 	if(unlikely(state->z==INT32_MIN&&!owner))RET(EPERM);
 	if(unlikely(primary&&(state->z!=INT32_MIN||!owner||display_hardware_layers(display))))RET(EINVAL);
+	initial=*state;
+	if((r=display_layer_geometry_normalize(&initial.geometry,width,height))!=0)
+		return r;
 	if(unlikely(!(layer=zalloc(sizeof(*layer)))))RET(ENOMEM);
 	if((r=screen_init(
 		&layer->screen,buffer,buffer_length,width,height,stride,format
@@ -90,7 +94,7 @@ static int display_layer_create_owned_int(
 	atomic_init(&layer->references);
 	atomic_set(&layer->references,1);
 	layer->display=display,layer->id=id,layer->owner=owner;
-	layer->state=*state;
+	layer->state=initial;
 	layer->bo=bo;
 	gfx_bo_get(bo);
 	if(primary){
@@ -107,7 +111,7 @@ static int display_layer_create_owned_int(
 	else if(unlikely(display->next_layer_sequence==UINT64_MAX))r=EOVERFLOW;
 	else if((r=display_layer_allocate_id_locked(display,id,&layer->id))==0)
 		for(display_layer*current=display->layers;current;current=current->next)
-			if(state->z==INT32_MIN&&current->state.z==INT32_MIN){
+			if(initial.z==INT32_MIN&&current->state.z==INT32_MIN){
 				r=EBUSY;
 				break;
 			}
@@ -313,6 +317,7 @@ int display_layer_get_info(display_layer*layer,display_layer_info*info){
 		.height=layer->screen.height,
 		.stride=layer->screen.stride,
 		.format=layer->screen.format,
+		.geometry=layer->state.geometry,
 		.generation=layer->screen.generation,
 		.frame=layer->screen.frame,
 	};
@@ -328,30 +333,34 @@ int display_layer_set_owned_state(display_layer*layer,const display_layer_state*
 	uintn_t flags,layer_flags,screen_flags;
 	display_device*display;
 	display_layer_state old_state;
+	display_layer_state next;
 	uint64_t old_generation;
 	bool notify=false,switched=false,want_direct;
 	if(unlikely(!state||!display_layer_valid(layer)))RET(EINVAL);
 	if(unlikely(!display_layer_owner_matches(layer,owner)))RET(EPERM);
 	if(unlikely(state->z==INT32_MIN&&!owner))RET(EPERM);
 	display=layer->display;
+	next=*state;
+	if((r=display_layer_geometry_normalize(&next.geometry,
+		layer->screen.width,layer->screen.height))!=0)return r;
 	(void)mutex_lock_uninterruptible(&display->overlay_lock);
 	flags=spinlock_lock_irqsave(&display->screen.lock);
 	layer_flags=spinlock_lock_irqsave(&display->layer_lock);
 	screen_flags=spinlock_lock_irqsave(&layer->screen.lock);
 	if(unlikely(!layer->registered))r=ENODEV;
 	else if(unlikely(display->screen.changing||display->screen.flushing||display->composing||layer->screen.changing||layer->screen.flushing))r=EBUSY;
-	else if(!display_layer_state_equal(&layer->state,state)){
+	else if(!display_layer_state_equal(&layer->state,&next)){
 		full=(area){{0,0},{layer->screen.width,layer->screen.height}};
 		r=display_damage_layer_locked(display,layer,&full);
 		if(!r){
-			want_direct=display_primary_eligible_locked(display,layer,state,display->layer_count);
+			want_direct=display_primary_eligible_locked(display,layer,&next,display->layer_count);
 			if(layer->primary&&layer->direct!=want_direct){
 				r=display_primary_switch_locked(display,layer,want_direct);
 				if(!r)notify=true,switched=true;
 			}
 			if(!r){
 				old_state=layer->state,old_generation=layer->screen.generation;
-				layer->state=*state,layer->screen.generation++;
+				layer->state=next,layer->screen.generation++;
 				r=display_damage_layer_locked(display,layer,&full);
 				if(r){
 					layer->state=old_state,layer->screen.generation=old_generation;
@@ -532,10 +541,14 @@ static int display_layer_replace_surface(
 	uintn_t flags,layer_flags,screen_flags;
 	display_device*display;
 	gfx_bo*old_bo;
+	display_layer_state next_state;
 	if(unlikely(!buffer||!buffer_length||(uint64_t)width>SIZE_MAX||(uint64_t)height>SIZE_MAX||!display_layer_valid(layer)))RET(EINVAL);
 	if(unlikely(!display_layer_owner_matches(layer,owner)))RET(EPERM);
 	if(unlikely(layer->primary))RET(ENOTSUP);
 	CHKRET(screen_required_size(width,height,stride,format,&required));
+	next_state=layer->state;
+	next_state.geometry=(display_layer_geometry){0};
+	CHKRET(display_layer_geometry_normalize(&next_state.geometry,width,height));
 	if(unlikely(required>buffer_length))RET(ENOSPC);
 	display=layer->display;
 	(void)mutex_lock_uninterruptible(&display->overlay_lock);
@@ -582,6 +595,7 @@ static int display_layer_replace_surface(
 	old_bo=layer->bo;
 	gfx_bo_get(bo);
 	layer->bo=bo;
+	layer->state=next_state;
 	layer->screen.width=width,layer->screen.height=height;
 	layer->screen.stride=stride,layer->screen.format=format;
 	layer->screen.dirty_valid=false,layer->screen.generation++;

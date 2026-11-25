@@ -18,6 +18,74 @@ static int gfx_bo_size(uint32_t w,uint32_t h,size_t stride,color_format fmt,size
 	return 0;
 }
 
+struct gfx_bo_dma_mapping{
+	device *dev;
+	dma_addr_t address;
+	unsigned refs;
+};
+
+int gfx_bo_dma_map(gfx_bo *bo, device *dev, dma_addr_t *address)
+{
+	dma_addr_t dma;
+	if (!bo || !dev || !address || !bo->cpu || !bo->size)
+		return EINVAL;
+	if (bo->dma) {
+		if (bo->dma_device != dev)
+			return ENOTSUP;
+		if (bo->dma_mapping) {
+			if (bo->dma_mapping->refs == UINT_MAX)
+				return EOVERFLOW;
+			bo->dma_mapping->refs++;
+		} else {
+			bo->dma_mapping = zalloc(sizeof(*bo->dma_mapping));
+			if (!bo->dma_mapping)
+				return ENOMEM;
+			bo->dma_mapping->dev = dev;
+			bo->dma_mapping->address = bo->dma_address;
+			bo->dma_mapping->refs = 1;
+		}
+		*address = bo->dma_address;
+		return 0;
+	}
+	if (bo->dma_mapping) {
+		if (bo->dma_mapping->dev != dev || bo->dma_mapping->refs == UINT_MAX)
+			return ENOTSUP;
+		bo->dma_mapping->refs++;
+		*address = bo->dma_mapping->address;
+		return 0;
+	}
+	dma = dma_map_single(dev, bo->cpu, bo->size, DMA_TO_DEVICE);
+	if (dma == UINT64_MAX)
+		return errno ?: EFAULT;
+	bo->dma_mapping = zalloc(sizeof(*bo->dma_mapping));
+	if (!bo->dma_mapping) {
+		dma_unmap_single(dev, dma, bo->size, DMA_TO_DEVICE);
+		return ENOMEM;
+	}
+	bo->dma_mapping->dev = dev;
+	bo->dma_mapping->address = dma;
+	bo->dma_mapping->refs = 1;
+	bo->dma_address = dma;
+	bo->dma_device = dev;
+	*address = dma;
+	return 0;
+}
+
+void gfx_bo_dma_unmap(gfx_bo *bo, device *dev)
+{
+	gfx_bo_dma_mapping *mapping;
+	if (!bo || !dev || !(mapping = bo->dma_mapping) || mapping->dev != dev || !mapping->refs)
+		return;
+	if (--mapping->refs)
+		return;
+	if (!bo->dma)
+		dma_unmap_single(dev, mapping->address, bo->size, DMA_TO_DEVICE);
+	free(mapping);
+	bo->dma_mapping = NULL;
+	if (!bo->dma)
+		bo->dma_address = UINT64_MAX,bo->dma_device = NULL;
+}
+
 int gfx_bo_import(const ipcbus_kshm*shm,uint32_t w,uint32_t h,size_t stride,color_format fmt,gfx_bo**out){
 	gfx_bo*bo;
 	page**pages;
@@ -113,6 +181,7 @@ int gfx_bo_import_dma(device*dev,void*cpu,dma_addr_t dma,size_t allocation,
 	r=dma_buffer_acquire(dev,cpu,dma,size,&bo->dma);
 	if(r){gfx_bo_put(bo);return r;}
 	bo->cpu=bo->dma->cpu,bo->pages=bo->dma->pages,bo->npages=bo->dma->npages;
+	bo->dma_address=dma,bo->dma_device=dev;
 	bo->uncached=bo->dma->uncached,bo->backing_valid=true;
 	*out=bo;
 	return 0;
@@ -130,7 +199,8 @@ bool gfx_bo_rect_valid(const gfx_bo*bo,const struct gfx2d_rect*r){
 		if(!bo->pages||!bo->npages||!bo->backing_valid)return false;
 		if(bo->dma){
 			if(bo->memfd||bo->mapping||bo->offset||bo->cpu!=bo->dma->cpu||
-				bo->pages!=bo->dma->pages||bo->size!=bo->dma->size)return false;
+				bo->pages!=bo->dma->pages||bo->size!=bo->dma->size||
+				!bo->dma_device||bo->dma_address==UINT64_MAX)return false;
 		}else if(!bo->memfd||!bo->mapping)return false;
 		offset=(size_t)(bo->offset%PAGE_SIZE);
 		if(bo->size>SIZE_MAX-offset)return false;
@@ -148,6 +218,10 @@ void gfx_bo_get(gfx_bo*bo){
 
 void gfx_bo_put(gfx_bo*bo){
 	if(!bo||__atomic_sub_fetch(&bo->refs,1U,__ATOMIC_ACQ_REL))return;
+	if (bo->dma_mapping) {
+		while (bo->dma_mapping)
+			gfx_bo_dma_unmap(bo, bo->dma_mapping->dev);
+	}
 	gfx_bo_release_mappings(bo);
 	if(bo->mapping)shmem_kunmap(bo->mapping);
 	if(bo->memfd)file_unref(bo->memfd);
