@@ -267,17 +267,23 @@ bool efi_service_image(efi_execution*image,task*owner,efi_service_id service,cpu
 				break;
 			}
 			if(image->calls[image->call_depth-1].type==EFI_IMAGE_CALL_GUEST){
-				efi_image_call*call=&image->calls[--image->call_depth];
+				unsigned call_slot=--image->call_depth;
+				efi_image_call*call=&image->calls[call_slot];
 				const efi_guest_call_ops*ops=call->ops;
 				void*data=call->data;
+				uintn_t stack=call->stack;
+				efi_provider_instance*code_provider=call->code_provider;
+				bool code_provider_background=call->code_provider_background;
+				efi_image_record*code_target=call->code_target;
+				efi_image_record*target=call->target;
 				efi_status result=cpu->x0;
 				efi_guest_restore(image,owner,context,&call->guest);
 				ops->complete(image,owner,context,data,result);
-				if(call->stack)efi_domain_free_owned(image->domain,call->stack,EFI_IMAGE_STACK_PAGES);
-				efi_provider_stub_call_put(image->domain,call->code_provider,call->code_provider_background);
-				efi_image_call_put(call->code_target);
-				efi_image_call_put(call->target);
-				memzero(call,sizeof(*call));
+				if(stack)efi_domain_free_owned(image->domain,stack,EFI_IMAGE_STACK_PAGES);
+				efi_provider_stub_call_put(image->domain,code_provider,code_provider_background);
+				efi_image_call_put(code_target);
+				efi_image_call_put(target);
+				if(image->call_depth==call_slot)memzero(call,sizeof(*call));
 				return true;
 			}
 			/* The entry-point return and explicit Exit share application semantics. */
