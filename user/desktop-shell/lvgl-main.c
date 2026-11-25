@@ -5023,6 +5023,12 @@ static void shell_launcher_set_page(shell_state*state,size_t page){
 	layout=&state->launcher_layout.page;
 	if(page>=layout->page_count||page==layout->page)return;
 	direction=page>layout->page?1:-1;
+	if(desktop_shell_car_home_active(
+		state->car_mode,state->mobile_view==SHELL_MOBILE_HOME
+	)&&layout->capacity)
+		state->launcher_selection=desktop_shell_car_page_selection(
+			page,layout->capacity,state->apps.filtered_count
+		);
 	state->launcher_page=page;
 	if(state->ui_mode==SHELL_MODE_MOBILE&&state->mobile_view==SHELL_MOBILE_HOME){
 		state->launcher_selection=shell_mobile_page_selection(state,page);
@@ -5052,7 +5058,9 @@ static void shell_launcher_axis(const struct window_event*event){
 static void shell_car_axis(const struct window_event*event){
 	int steps;
 	size_t selection,page;
-	if(!event||!shell_main.car_mode)return;
+	if(!event||!desktop_shell_car_home_active(
+		shell_main.car_mode,shell_main.mobile_view==SHELL_MOBILE_HOME
+	))return;
 	if(event->input.input_type&&event->input.input_type!=EV_REL)return;
 	steps=desktop_shell_axis_steps(
 		&shell_main.vertical_axis_remainder,&shell_main.horizontal_axis_remainder,
@@ -6188,7 +6196,10 @@ static int shell_launcher_selection_key(shell_state*state,uint16_t code){
 	if(!state)return 0;
 	mobile_home=state->ui_mode==SHELL_MODE_MOBILE&&
 		state->mobile_view==SHELL_MOBILE_HOME;
-	if(!mobile_home&&
+	if(state->car_mode){
+		if(!desktop_shell_car_home_active(true,state->mobile_view==SHELL_MOBILE_HOME))
+			return 0;
+	}else if(!mobile_home&&
 		(state->ui_mode!=SHELL_MODE_DESKTOP||!state->launcher_open))return 0;
 	if(state->ctrl_pressed||state->alt_pressed||state->meta_pressed)return 0;
 	if(code==KEY_ENTER||code==KEY_KPENTER){
@@ -6480,11 +6491,6 @@ static int shell_handle_key(shell_state*state,uint16_t code,int32_t value){
 	case KEY_RIGHTSHIFT:state->shift_pressed=pressed;break;
 	}
 	if(value==1){
-		if(state->car_mode&&(code==KEY_ENTER||code==KEY_KPENTER)){
-			size_t selected=shell_launcher_selected_app(state);
-			if(selected<state->apps.count)shell_start_app(state->apps.items[selected].program);
-			return 0;
-		}
 		if(code==KEY_Q&&state->ctrl_pressed&&state->alt_pressed){
 			state->running=false;
 			shell_stopping=1;
@@ -6555,7 +6561,8 @@ static int shell_handle_key(shell_state*state,uint16_t code,int32_t value){
 		if(state->ui_mode==SHELL_MODE_DESKTOP&&state->launcher_open&&
 			shell_search_key(state,code))return 0;
 		if(shell_desktop_shortcut_selection_key(state,code))return 0;
-		if(state->ui_mode==SHELL_MODE_MOBILE&&state->mobile_view==SHELL_MOBILE_HOME&&
+		if(state->ui_mode==SHELL_MODE_MOBILE&&
+			!state->car_mode&&state->mobile_view==SHELL_MOBILE_HOME&&
 			shell_search_key(state,code))return 0;
 	}
 	return 0;
@@ -8184,9 +8191,9 @@ static void shell_build_car_home(shell_state*state){
 	);
 	lv_obj_align(grid,LV_ALIGN_TOP_MID,0,0);
 	lv_obj_set_style_pad_row(
-		grid,(int32_t)shell_prefs_scale(12U,dpi),0
+		grid,(int32_t)state->car_layout.gap_y,0
 	);
-	lv_obj_set_style_pad_column(grid,(int32_t)shell_prefs_scale(12U,dpi),0);
+	lv_obj_set_style_pad_column(grid,(int32_t)state->car_layout.gap_x,0);
 	lv_obj_set_flex_flow(grid,LV_FLEX_FLOW_ROW_WRAP);
 	lv_obj_set_flex_align(grid,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER);
 	state->mobile_app_grid=grid;
@@ -11786,6 +11793,9 @@ static int shell_run_launcher_exercise(shell_state*state){
 	);
 	state->launcher_page = 0;
 	state->launcher_selection = DESKTOP_SHELL_KEYBOARD_NO_INDEX;
+	/* This transition models the next output's automatic form factor. */
+	state->mode_set=false;
+	state->output_mode=SHELL_PREFS_MODE_AUTO;
 	state->form_factor=WINDOW_FORM_FACTOR_DESKTOP;
 	state->mode_set = true;
 	state->output_mode = SHELL_PREFS_MODE_DESKTOP;

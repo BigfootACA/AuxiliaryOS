@@ -303,11 +303,22 @@ static void test_registry_launch_identity(void){
 
 static void test_car_layout(void){
 	desktop_shell_car_layout layout;
+	uint32_t edge,gap,available;
 	layout=desktop_shell_car_layout_make(1280,720,12,200,0);
+	edge=shell_prefs_scale(24U,200);
+	gap=shell_prefs_scale(12U,200);
+	available=1280-edge*2U;
 	check(layout.columns==3&&layout.rows==3&&layout.capacity==9&&
 		layout.page==0&&layout.page_count==2&&layout.shown==9&&
 		layout.cell_width>=300&&layout.cell_height>=180,
 		"car layout keeps large touch targets and paginates its controls");
+	check(layout.gap_x==gap&&layout.gap_y==gap&&
+		(uint64_t)layout.columns*layout.cell_width+
+		(uint64_t)(layout.columns-1U)*layout.gap_x<=available&&
+		(uint64_t)layout.rows*layout.cell_height+
+		(uint64_t)(layout.rows-1U)*layout.gap_y<=
+		720-edge*2U,
+		"car grid reserves row and column gaps before sizing every cell");
 	layout=desktop_shell_car_layout_make(1280,720,12,200,99);
 	check(layout.page==1&&layout.first==9&&layout.shown==3,
 		"car layout clamps an out-of-range page to the final controls");
@@ -324,6 +335,14 @@ static void test_car_layout(void){
 	layout=desktop_shell_car_layout_make(1280,720,0,200,0);
 	check(layout.capacity==9&&layout.page_count==1&&!layout.shown,
 		"car layout keeps an empty control set on a stable page");
+	check(desktop_shell_car_page_selection(0,9,12)==0&&
+		desktop_shell_car_page_selection(1,9,12)==9&&
+		desktop_shell_car_page_selection(2,9,12)==SIZE_MAX,
+		"car page changes select the first visible control and reject empty pages");
+	check(desktop_shell_car_home_active(true,true)&&
+		!desktop_shell_car_home_active(true,false)&&
+		!desktop_shell_car_home_active(false,true),
+		"car keyboard and rotary handling is limited to the mobile home view");
 }
 
 static void test_input_options(void){
