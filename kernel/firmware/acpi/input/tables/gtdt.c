@@ -80,7 +80,7 @@ static int handle_gtdt(const acpi_table*table){
 	return 0;
 }
 
-#if CONFIG_FULL_SELFTEST
+#if defined(CONFIG_FULL_SELFTEST) && CONFIG_FULL_SELFTEST
 int acpi_gtdt_parse_test(uint8_t revision,const uint32_t gsiv[5]){
 	struct acpi_gtdt_v3 table={0};
 	struct acpi_timer_info info;

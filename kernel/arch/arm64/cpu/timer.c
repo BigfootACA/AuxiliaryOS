@@ -84,7 +84,7 @@ static int arm64_acpi_host_timer_irq(bool vhe,unsigned*irq,irq_type*type,
 	return r;
 }
 
-#if CONFIG_FULL_SELFTEST
+#if defined(CONFIG_FULL_SELFTEST) && CONFIG_FULL_SELFTEST
 int arm64_arch_timer_select_acpi_test(bool vhe,const struct acpi_timer_info*info,
 	unsigned*irq,bool*physical){
 	irq_type type=IRQ_TYPE_NONE;

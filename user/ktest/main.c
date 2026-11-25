@@ -6988,6 +6988,73 @@ static void test_signal_int3(void){
 }
 #endif
 
+#if defined(__aarch64__)
+struct arm64_fault_record{
+	int signo,code;
+	uintptr_t address;
+};
+static int arm64_fault_pipe;
+
+static void handler_arm64_fault(int sig,struct k_siginfo*info,void*uc){
+	struct arm64_fault_record record={
+		.signo=info?info->si_signo:sig,
+		.code=info?info->si_code:-1,
+		.address=info?info->fault.si_addr:0,
+	};
+	(void)uc;
+	(void)write(arm64_fault_pipe,&record,sizeof(record));
+	_exit(0);
+}
+
+static bool arm64_fault_probe(uintptr_t address,bool write_access,
+	int expected_code){
+	int fds[2],status=0;
+	struct arm64_fault_record record={0};
+	if(pipe(fds))return false;
+	pid_t child=fork(),waited=-1;
+	if(child==0){
+		struct k_sigaction act={0};
+		close(fds[0]);
+		arm64_fault_pipe=fds[1];
+		act.handler=(unsigned long)handler_arm64_fault;
+		act.flags=SA_SIGINFO;
+		if(sigaction_raw(SIGSEGV,&act,NULL)!=0)_exit(1);
+		if(write_access)*(volatile unsigned char*)address=1;
+		else{volatile unsigned char value=*(volatile unsigned char*)address;(void)value;}
+		_exit(2);
+	}
+	if(child<0){
+		close(fds[0]);
+		close(fds[1]);
+		return false;
+	}
+	close(fds[1]);
+	do waited=waitpid(child,&status,0);while(waited<0&&errno==EINTR);
+	ssize_t got=read(fds[0],&record,sizeof(record));
+	close(fds[0]);
+	return waited==child&&got==(ssize_t)sizeof(record)&&WIFEXITED(status)&&
+		WEXITSTATUS(status)==0&&record.signo==SIGSEGV&&
+		record.code==expected_code&&record.address==address;
+}
+
+static void test_signal_arm64_fault(void){
+	void*missing=mmap(NULL,PAGE,PROT_READ|PROT_WRITE,
+		MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+	void*readonly;
+	check(missing!=MAP_FAILED,"map a page for the ARM64 MAPERR probe");
+	if(missing==MAP_FAILED)return;
+	check(munmap(missing,PAGE)==0,"unmap a page for the ARM64 MAPERR probe");
+	check(arm64_fault_probe((uintptr_t)missing,false,SEGV_MAPERR),
+		"an unmapped EL0 read reports SEGV_MAPERR and its address");
+	readonly=mmap(NULL,PAGE,PROT_READ,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+	check(readonly!=MAP_FAILED,"map a read-only page for the ARM64 ACCERR probe");
+	if(readonly==MAP_FAILED)return;
+	check(arm64_fault_probe((uintptr_t)readonly,true,SEGV_ACCERR),
+		"a read-only EL0 write reports SEGV_ACCERR and its address");
+	munmap(readonly,PAGE);
+}
+#endif
+
 static void test_signal_kill_stopped(void){
 	bool killed;
 	int status=0;
@@ -16719,6 +16786,8 @@ int main(int argc,char**argv){
 	RUN_TEST(test_toolbox_dropbox);
 #if defined(__x86_64__)
 	RUN_TEST(test_signal_int3);
+#elif defined(__aarch64__)
+	RUN_TEST(test_signal_arm64_fault);
 #endif
 	RUN_TEST(test_signal_eintr);
 	RUN_TEST(test_signal_preempted);

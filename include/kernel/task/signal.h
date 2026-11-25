@@ -93,6 +93,11 @@ struct task;
 #define ILL_ILLOPC   1
 #define FPE_INTDIV   1
 #define FPE_FLTDIV   3
+#define FPE_FLTOVF   4
+#define FPE_FLTUND   5
+#define FPE_FLTRES   6
+#define FPE_FLTINV   7
+#define FPE_FLTUNK  14
 #define TRAP_BRKPT   1
 
 #if defined(HAVE_uint64_t)&&defined(HAVE_int32_t)

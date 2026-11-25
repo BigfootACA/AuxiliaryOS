@@ -87,8 +87,21 @@ typedef struct{
 #define SS_AUTODISARM (1U<<31)
 #define MINSIGSTKSZ 8192
 #define SIGSTKSZ 65536
+#define SI_USER      0
+#define SI_KERNEL    0x80
 #define SEGV_MAPERR 1
 #define SEGV_ACCERR 2
+#define BUS_ADRALN  1
+#define BUS_ADRERR  2
+#define ILL_ILLOPC  1
+#define FPE_INTDIV  1
+#define FPE_FLTDIV  3
+#define FPE_FLTOVF  4
+#define FPE_FLTUND  5
+#define FPE_FLTRES  6
+#define FPE_FLTINV  7
+#define FPE_FLTUNK 14
+#define TRAP_BRKPT  1
 
 struct sigaction{
 	union{

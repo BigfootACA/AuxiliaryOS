@@ -231,22 +231,116 @@ bool arm64_handle_break(exception_type type,cpu_context*ctx){
 	}
 }
 
-/*
- * A permission fault means the translation was there and the access was not
- * allowed, which is SEGV_ACCERR. Anything else reaching the signal path had
- * no usable mapping at all, which is SEGV_MAPERR.
- */
-static bool fsc_is_permission(esr_iss_fsc fsc){
-	switch(fsc){
-		case ESR_ISS_FSC_PERMISSION_L0:
-		case ESR_ISS_FSC_PERMISSION_L1:
-		case ESR_ISS_FSC_PERMISSION_L2:
-		case ESR_ISS_FSC_PERMISSION_L3:
-			return true;
+static bool arm64_handle_wfx(exception_type type,cpu_context*ctx){
+	cpu_context_aarch64*cpu=&ctx->arm64;
+	if((type&EXC_TYPE_MASK)!=EXC_TYPE_SYNC||
+		(type&EXC_EL_MASK)!=EXC_EL_LOW||cpu->esr_data.EC!=ESR_EC_TRAP_WFX)
+		return false;
+	/* Linux emulates trapped WFI by skipping it; WFE falls through to SIGILL. */
+	if(cpu->esr_data.ISS.wfx.TI==ESR_ISS_WFI_TI){
+		cpu->elr+=4;
+		return true;
+	}
+	return false;
+}
+
+
+/* -1 means no VMA, 0 means a VMA denied the access, and 1 means allowed. */
+static int arm64_user_vma_access(mm_struct*mm,uintn_t address,
+	bool write,bool exec){
+	vm_area*area;
+	bool allowed;
+	if(!mm)return -1;
+	spinlock_lock(&mm->lock);
+	area=mm_find_area_locked(mm,address);
+	if(!area){
+		spinlock_unlock(&mm->lock);
+		return -1;
+	}
+	if(exec)allowed=has_bit(area->prot,VM_EXEC);
+	else if(write)allowed=has_bit(area->prot,VM_WRITE);
+	else allowed=has_bit(area->prot,VM_READ)||has_bit(area->prot,VM_WRITE)||
+		(mm_arch_exec_implies_read()&&has_bit(area->prot,VM_EXEC));
+	spinlock_unlock(&mm->lock);
+	return allowed?1:0;
+}
+
+static void arm64_user_fault_signal_info(const cpu_context_aarch64*cpu,
+	mm_struct*mm,int*sig,int*code,uint64_t*address){
+	*sig=SIGSEGV;
+	*code=SEGV_MAPERR;
+	*address=0;
+	switch(cpu->esr_data.EC){
+		case ESR_EC_LOW_EL_DATA_ABRT:{
+			bool write=cpu->esr_data.ISS.data_abrt.WnR;
+			if(!cpu->esr_data.ISS.data_abrt.FnV){
+				*address=cpu->far;
+				int access=arm64_user_vma_access(mm,cpu->far,write,false);
+				if(access<0)*code=SEGV_MAPERR;
+				else if(access==0)*code=SEGV_ACCERR;
+				else{
+					*sig=SIGBUS;
+					*code=BUS_ADRERR;
+				}
+			}else *code=SEGV_MAPERR;
+			break;
+		}
+		case ESR_EC_LOW_EL_INS_ABRT:
+			if(!cpu->esr_data.ISS.ins_abrt.FnV){
+				*address=cpu->far;
+				int access=arm64_user_vma_access(mm,cpu->far,false,true);
+				if(access<0)*code=SEGV_MAPERR;
+				else if(access==0)*code=SEGV_ACCERR;
+				else{
+					*sig=SIGBUS;
+					*code=BUS_ADRERR;
+				}
+			}else *code=SEGV_MAPERR;
+			break;
+		case ESR_EC_SP_ALIGN:
+			*sig=SIGBUS;
+			*code=BUS_ADRALN;
+			*address=cpu->sp;
+			break;
+		case ESR_EC_PC_ALIGN:
+			*sig=SIGBUS;
+			*code=BUS_ADRALN;
+			*address=cpu->far;
+			break;
+		case ESR_EC_UNKNOWN:
+		case ESR_EC_ILL_EXEC_STATE:
+		case ESR_EC_TRAP_WFX:
+			*sig=SIGILL;
+			*code=ILL_ILLOPC;
+			*address=cpu->elr;
+			break;
+		case ESR_EC_TRAP_FPE_AARCH64:
+		case ESR_EC_TRAP_FPE_AARCH32:
+			*sig=SIGFPE;
+			*code=FPE_FLTUNK;
+			*address=cpu->elr;
+			if(cpu->esr_data.ISS.trap_fpe.TFV){
+				if(cpu->esr_data.ISS.trap_fpe.IOF)*code=FPE_FLTINV;
+				else if(cpu->esr_data.ISS.trap_fpe.DZF)*code=FPE_FLTDIV;
+				else if(cpu->esr_data.ISS.trap_fpe.OFF)*code=FPE_FLTOVF;
+				else if(cpu->esr_data.ISS.trap_fpe.UFF)*code=FPE_FLTUND;
+				else if(cpu->esr_data.ISS.trap_fpe.TXF)*code=FPE_FLTRES;
+			}
+			break;
 		default:
-			return false;
+			*sig=SIGILL;
+			*code=ILL_ILLOPC;
+			*address=cpu->elr;
+			break;
 	}
 }
+
+#if defined(CONFIG_FULL_SELFTEST) && CONFIG_FULL_SELFTEST
+void arm64_user_fault_signal_test(const cpu_context_aarch64*cpu,
+	int*sig,int*code,uint64_t*address){
+	arm64_user_fault_signal_info(cpu,NULL,sig,code,address);
+}
+#endif
 
 /*
  * A fault that came from EL0 and nobody could resolve is the process's
@@ -284,38 +378,13 @@ static bool proc_user_fault(exception_type type,cpu_context*ctx){
 	char buff[256];
 	const char*str;
 	task*t;
-	int sig=SIGSEGV,code=SEGV_MAPERR;
+	int sig,code;
+	uint64_t address;
 	cpu_context_aarch64*cpu=&ctx->arm64;
 	if((type&EXC_EL_MASK)!=EXC_EL_LOW)return false;
 	if(!(t=task_current())||!t->mm)return false;
 	if(exec_task_fault(t,ctx))return true;
-	switch(cpu->esr_data.EC){
-		case ESR_EC_LOW_EL_DATA_ABRT:
-			sig=SIGSEGV;
-			code=fsc_is_permission(cpu->esr_data.ISS.data_abrt.DFSC)?
-				SEGV_ACCERR:SEGV_MAPERR;
-			break;
-		case ESR_EC_LOW_EL_INS_ABRT:
-			sig=SIGSEGV;
-			code=fsc_is_permission(cpu->esr_data.ISS.ins_abrt.IFSC)?
-				SEGV_ACCERR:SEGV_MAPERR;
-			break;
-		case ESR_EC_SP_ALIGN:
-		case ESR_EC_PC_ALIGN:
-			sig=SIGBUS,code=BUS_ADRALN;
-			break;
-		case ESR_EC_UNKNOWN:
-		case ESR_EC_ILL_EXEC_STATE:
-			sig=SIGILL,code=ILL_ILLOPC;
-			break;
-		case ESR_EC_TRAP_FPE_AARCH64:
-		case ESR_EC_TRAP_FPE_AARCH32:
-			sig=SIGFPE,code=FPE_FLTDIV;
-			break;
-		default:
-			sig=SIGSEGV,code=SEGV_MAPERR;
-			break;
-	}
+	arm64_user_fault_signal_info(cpu,t->mm,&sig,&code,&address);
 	address_stringify(cpu->elr,buff,sizeof(buff));
 	log_error(
 		"task %"FMT_32" (%s) faulted at 0x%"FMT_H64" accessing 0x%"FMT_H64,
@@ -335,9 +404,19 @@ static bool proc_user_fault(exception_type type,cpu_context*ctx){
 	 * immediately after this and delivers it, so a process that installed
 	 * a handler gets to run it and a process that did not still dies.
 	 */
-	signal_raise(sig,code,cpu->far);
+	signal_raise(sig,code,address);
 	return true;
 }
+
+#if defined(CONFIG_FULL_SELFTEST) && CONFIG_FULL_SELFTEST
+bool arm64_user_fault_dispatch_test(exception_type type,cpu_context*ctx){
+	return proc_user_fault(type,ctx);
+}
+
+bool arm64_user_wfx_test(exception_type type,cpu_context*ctx){
+	return arm64_handle_wfx(type,ctx);
+}
+#endif
 
 /*
  * Everything below the switch reads ESR and FAR, and the hardware only
@@ -361,6 +440,7 @@ static syscall_result trap_dispatch(exception_type type,cpu_context*ctx){
 	}
 	if((type&EXC_EL_MASK)==EXC_EL_LOW&&arch_task_sve_trap(task_current(),ctx))return SYSCALL_HANDLED;
 	if(arm64_handle_break(type,ctx))return SYSCALL_HANDLED;
+	if(arm64_handle_wfx(type,ctx))return SYSCALL_HANDLED;
 	// an svc from EL0 is a system call
 	syscall_result result=syscall_handle(ctx);
 	if(result!=SYSCALL_NOT_HANDLED)return result;

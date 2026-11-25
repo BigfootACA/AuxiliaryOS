@@ -21,3 +21,6 @@ target-kernel-tests-kernel += $(O)/kernel/tests/kernel/atomic-sleep-selftest.c.o
 ifeq ($(ARCH),x86_64)
 target-kernel-tests-kernel += $(O)/kernel/tests/kernel/x86-trap-selftest.c.o
 endif
+ifeq ($(ARCH),arm64)
+target-kernel-tests-kernel += $(O)/kernel/tests/kernel/arm64-exception-selftest.c.o
+endif
