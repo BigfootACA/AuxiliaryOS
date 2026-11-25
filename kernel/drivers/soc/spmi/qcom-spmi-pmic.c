@@ -158,6 +158,7 @@ static unsigned pmic_infer_usids(qcom_spmi_pmic_dev*pmic){
 	int parent,child;
 	if(!tree||(parent=fdt_parent_offset(tree,pmic->dev->of.node))<0)return 1U;
 	fdt_for_each_subnode(child,tree,parent){
+		if(!fdt_is_enabled(tree,child))continue;
 		if(fdt_getprop_u32(tree,child,"reg",0,&sid)<0||sid!=paired_sid)continue;
 		if(pmic_node_model_equal(tree,pmic->dev->of.node,child))return 2U;
 	}

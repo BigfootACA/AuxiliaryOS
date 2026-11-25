@@ -240,7 +240,7 @@ out:
 	return r;
 }
 
-static int enum_generic_test(void){
+static int enum_generic_test(bool disabled_neighbor){
 	qcom_pmic_fixture*fixture=NULL;
 	fdt tree=NULL;
 	device*dev=NULL;
@@ -254,6 +254,10 @@ static int enum_generic_test(void){
 	if(fdt_create_empty_tree(tree,8192))goto out;
 	if((controller=fdt_add_subnode(tree,0,"spmi@0"))<0||
 		(pmic=enum_add_node(tree,controller,"pmic@1","qcom,spmi-pmic",1))<0)goto out;
+	if(disabled_neighbor){
+		int neighbor=enum_add_node(tree,controller,"pmic@0","qcom,spmi-pmic",0);
+		if(neighbor<0||fdt_setprop_string(tree,neighbor,"status","disabled"))goto out;
+	}
 	if((controller=fdt_path_offset(tree,"/spmi@0"))<0||
 		(pmic=fdt_subnode_offset(tree,controller,"pmic@1"))<0)goto out;
 	if(qcom_pmic_fixture_init(fixture,tree,controller,"pmic-enum-generic")||
@@ -272,7 +276,8 @@ out:
 	free(fixture);
 	free(tree);
 	#undef check
-	log_info("Qualcomm PMIC generic single SID: %u passed, %u failed",passed,failed);
+	log_info("Qualcomm PMIC generic single SID (disabled neighbor %u): %u passed, %u failed",
+		disabled_neighbor,passed,failed);
 	return r;
 }
 
@@ -363,7 +368,8 @@ static int qcom_pmic_enumeration_test(void){
 	if((r=enum_pair_test()))return r;
 	if((r=enum_dual_bus_test()))return r;
 	if((r=enum_debug_test()))return r;
-	if((r=enum_generic_test()))return r;
+	if((r=enum_generic_test(false)))return r;
+	if((r=enum_generic_test(true)))return r;
 	if((r=enum_fg_test()))return r;
 	return 0;
 }
