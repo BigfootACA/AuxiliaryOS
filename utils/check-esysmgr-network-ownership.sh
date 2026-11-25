@@ -80,20 +80,20 @@ scan(){
 		case $kind in
 		source)
 			if [ "$skip_network" = 1 ];then
-				git -C "$topdir" grep -nI -E "$pattern" -- '*.c' '*.h' \
-					'*esysmgr*' ':!kernel/network' \
+				git -C "$topdir" -c grep.threads=4 grep -nI -E "$pattern" -- \
+					'*.c' '*.h' '*esysmgr*' ':!kernel/network' \
 					':!kernel/tests' \
 					':!user/ktest/link.c' ':!user/nettools' \
 					':!utils/check-esysmgr-network-ownership.sh' \
 					2>/dev/null||true
 			else
-				git -C "$topdir" grep -nI -E "$pattern" -- '*.c' '*.h' \
-					'*esysmgr*' \
+				git -C "$topdir" -c grep.threads=4 grep -nI -E "$pattern" -- \
+					'*.c' '*.h' '*esysmgr*' \
 					':!utils/check-esysmgr-network-ownership.sh' \
 					2>/dev/null||true
 			fi;;
 		unit)scan_files "$pattern" unit 0;;
-		*)git -C "$topdir" grep -nI -E "$pattern" -- . \
+		*)git -C "$topdir" -c grep.threads=4 grep -nI -E "$pattern" -- . \
 			2>/dev/null||true;;
 		esac
 	else
