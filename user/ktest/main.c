@@ -6923,6 +6923,71 @@ static intn_t wait_child(intn_t pid,int*status){
 	return n;
 }
 
+#if defined(__x86_64__)
+struct int3_test_sigcontext{
+	uint64_t r8,r9,r10,r11,r12,r13,r14,r15;
+	uint64_t rdi,rsi,rbp,rbx,rdx,rax,rcx,rsp,rip,rflags;
+	uint16_t cs,gs,fs,ss;
+	uint64_t error,vector,oldmask,cr2,fpstate,reserved[8];
+};
+struct int3_test_stack{uint64_t sp;int32_t flags;uint32_t pad;uint64_t size;};
+struct int3_test_ucontext{
+	uint64_t flags,link;
+	struct int3_test_stack stack;
+	struct int3_test_sigcontext mcontext;
+	uint64_t sigmask;
+};
+_Static_assert(offsetof(struct int3_test_ucontext,mcontext)+
+	offsetof(struct int3_test_sigcontext,rip)==0xA8,
+	"x86 INT3 test follows the native ucontext RIP offset");
+static volatile sig_atomic_t int3_seen;
+static volatile sig_atomic_t int3_signo,int3_code;
+static volatile uintptr_t int3_rip;
+static volatile uintptr_t int3_addr;
+
+static void handler_int3(int sig,struct k_siginfo*info,void*uc){
+	struct int3_test_ucontext*context=uc;
+	(void)sig;
+	int3_signo=info?info->si_signo:-1;
+	int3_code=info?info->si_code:-1;
+	int3_addr=info?(uintptr_t)info->fault.si_addr:UINTPTR_MAX;
+	int3_rip=context->mcontext.rip;
+	int3_seen=1;
+}
+
+static __attribute__((noinline)) void test_int3_site(void){
+	asm volatile(
+		".globl ktest_int3_site\n"
+		"ktest_int3_site: int3\n"
+		".globl ktest_int3_after\n"
+		"ktest_int3_after:\n"
+		:::"memory");
+}
+
+extern const char ktest_int3_site[],ktest_int3_after[];
+
+static void test_signal_int3(void){
+	int status=0;
+	intn_t pid=syscall(SYS_CLONE,0,0,0,0,0);
+	if(pid==0){
+		struct k_sigaction act={0};
+		act.handler=(unsigned long)handler_int3;
+		act.flags=SA_SIGINFO;
+		if(sigaction_raw(SIGTRAP,&act,NULL)!=0)_exit(1);
+		int3_seen=0,int3_signo=-1,int3_code=-1,int3_rip=0,int3_addr=UINTPTR_MAX;
+		test_int3_site();
+		_exit(int3_seen&&int3_signo==SIGTRAP&&int3_code==SI_KERNEL&&int3_addr==0&&
+			int3_rip==(uintptr_t)ktest_int3_after?0:2);
+	}
+	check(pid>0,"fork a user task for the real INT3 trap");
+	if(pid>0){
+		intn_t n=wait_child(pid,&status);
+		check(n==pid&&WIFEXITED(status)&&WEXITSTATUS(status)==0,
+			"user INT3 delivers SIGTRAP/SI_KERNEL and saves the next RIP");
+	}
+}
+#endif
+
 static void test_signal_kill_stopped(void){
 	bool killed;
 	int status=0;
@@ -16652,6 +16717,9 @@ int main(int argc,char**argv){
 	RUN_TEST(test_tombstone);
 	RUN_TEST(test_signal_segv);
 	RUN_TEST(test_toolbox_dropbox);
+#if defined(__x86_64__)
+	RUN_TEST(test_signal_int3);
+#endif
 	RUN_TEST(test_signal_eintr);
 	RUN_TEST(test_signal_preempted);
 	RUN_TEST(test_pipe);

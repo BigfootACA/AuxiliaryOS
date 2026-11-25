@@ -76,7 +76,8 @@ void x86_traps_init(void){
 	x86_load_gdt(&(struct descriptor_pointer){sizeof(s->gdt)-1,(uintn_t)gdt});
 	for(unsigned i=0;i<256;i++){
 		uintn_t addr=x86_vectors[i];
-		idt[i]=(struct idt_gate){addr,8,i==8?1:i==2?2:0,i==0x80?0xee:0x8e,addr>>16,addr>>32,0};
+		idt[i]=(struct idt_gate){addr,8,i==8?1:i==2?2:0,
+			i==0x80||i==3?0xee:0x8e,addr>>16,addr>>32,0};
 	}
 	asm volatile("lidt %0"::"m"((struct descriptor_pointer){sizeof(s->idt)-1,(uintn_t)idt}):"memory");
 	x86_write_msr(0xc0000101,(uintn_t)&s->entry);
@@ -86,6 +87,30 @@ void x86_traps_init(void){
 	x86_write_msr(0xc0000082,(uintn_t)x86_syscall_entry);
 	x86_write_msr(0xc0000084,BIT(8)|BIT(9)|BIT(10)|BIT(14)|BIT(18));
 }
+
+static void x86_user_trap_signal_info(const cpu_context_x86_64*r,
+	int*sig,int*code,uint64_t*address){
+	*sig=r->vector==0?SIGFPE:r->vector==6?SIGILL:SIGSEGV;
+	*code=1;
+	*address=r->cr2;
+	if(r->vector==3){
+		*sig=SIGTRAP;
+		*code=SI_KERNEL;
+		*address=0;
+	}
+}
+
+#if defined(CONFIG_FULL_SELFTEST) && CONFIG_FULL_SELFTEST
+void x86_user_trap_signal_test(uint64_t vector,
+	int*sig,int*code,uint64_t*address){
+	cpu_context_x86_64 frame={.vector=vector};
+	x86_user_trap_signal_info(&frame,sig,code,address);
+}
+
+uint8_t x86_int3_gate_flags_test(void){
+	return current_traps()->idt[3].flags;
+}
+#endif
 
 void x86_trap_handler(cpu_context*ctx){
 	cpu_context_x86_64*r=&ctx->x86_64;
@@ -120,8 +145,10 @@ void x86_trap_handler(cpu_context*ctx){
 	if(r->vector>=32&&r->vector!=0x80)x86_irq_vector(ctx);
 	else if((result=syscall_handle(ctx))==SYSCALL_NOT_HANDLED&&!mm_handle_fault(ctx)){
 		if(user){
-			int signal=r->vector==0?SIGFPE:r->vector==6?SIGILL:SIGSEGV;
-			signal_raise(signal,1,r->cr2);
+			int signal,code;
+			uint64_t address;
+			x86_user_trap_signal_info(r,&signal,&code,&address);
+			signal_raise(signal,code,address);
 		}else{
 			log_error("RSP %llx RBP %llx RDI %llx RSI %llx RBX %llx",r->rsp,r->rbp,r->rdi,r->rsi,r->rbx);
 			uintn_t frames[16];
