@@ -10965,7 +10965,7 @@ static void test_ktools(void){
 #else
 		"module_applets=''; "
 #endif
-		"applets1='blkid busctl brightnessctl clk cpupower devfreq devctl "
+		"applets1='battstats blkid busctl brightnessctl clk cpupower devfreq devctl "
 		"eeprog flash_erase flash_eraseall flashcp fusermount3 gpio-event-mon "
 		"gpio-hammer gpio-watch gpiodetect gpioget gpioinfo gpiomon gpionotify "
 		"gpioset hexdump i2cdetect i2cdump i2cget i2cset i2ctransfer kexec losetup lsblk "
@@ -10980,7 +10980,7 @@ static void test_ktools(void){
 		"echo ktools-actual:; cat /tmp/ktools-list; exit 100; }; "
 		"/bin/ktools --help > /tmp/ktools-main-help || exit 114; "
 		"printf 'ktools\\n' > /tmp/ktools-link-expected; "
-		"for app in $module_applets blkid busctl brightnessctl clk cpupower "
+		"for app in $module_applets battstats blkid busctl brightnessctl clk cpupower "
 		"devfreq devctl "
 		"eeprog flash_erase flash_eraseall flashcp fusermount3 gpio-event-mon "
 		"gpio-hammer gpio-watch gpiodetect gpioget gpioinfo gpiomon gpionotify "
