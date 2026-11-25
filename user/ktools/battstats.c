@@ -160,10 +160,13 @@ static void usage(FILE*out){
 }
 
 int battstats_main(int argc,char**argv){
+	static const struct option long_options[]={
+		{"help",no_argument,NULL,'h'},
+		{NULL,0,NULL,0},
+	};
 	battstats_options opts={.seconds=5};
 	int c;
-	if(argc==2&&!strcmp(argv[1],"--help")){usage(stdout);return 0;}
-	while((c=getopt(argc,argv,"b:c:p:s:l:m:h"))!=-1)switch(c){
+	while((c=getopt_long(argc,argv,"b:c:p:s:l:m:h",long_options,NULL))!=-1)switch(c){
 		case 'b':if(opts.gauge[0]||!name_path(opts.gauge,SUPPLY_ROOT,optarg))goto bad;break;
 		case 'c':
 			if(opts.ninputs==MAX_INPUTS||!name_path(opts.inputs[opts.ninputs],SUPPLY_ROOT,optarg))goto bad;
