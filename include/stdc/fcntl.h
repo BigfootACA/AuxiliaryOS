@@ -6,10 +6,8 @@
  *
  * File control options
  *
- * The values are the asm-generic ones aarch64 Linux uses, because the
- * syscall layer in this kernel is that ABI and a program built for Linux
- * passes these numbers straight through. Written in octal, as the kernel
- * headers do, because that is what makes the bit positions obvious.
+ * Select the Linux ABI values for arm and generic architectures. Written in
+ * octal, as the kernel headers do, because that makes bit positions obvious.
  *
  */
 
@@ -34,10 +32,17 @@ extern "C"{
 #define O_NONBLOCK  00004000
 #define O_DSYNC     00010000
 #define FASYNC      00020000
+#if defined(__aarch64__) || defined(__arm__)
+#define O_DIRECTORY 00040000
+#define O_NOFOLLOW  00100000
+#define O_DIRECT    00200000
+#define O_LARGEFILE 00400000
+#else
 #define O_DIRECT    00040000
 #define O_LARGEFILE 00100000
 #define O_DIRECTORY 00200000
 #define O_NOFOLLOW  00400000
+#endif
 #define O_NOATIME   01000000
 #define O_CLOEXEC   02000000
 #define __O_SYNC    04000000

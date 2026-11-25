@@ -52,6 +52,7 @@
 #include<sys/socket.h>
 #include<sys/uio.h>
 #include<sys/epoll.h>
+#include<fcntl.h>
 #include<sys/un.h>
 #include<net/if.h>
 #include<netinet/in.h>
@@ -147,31 +148,15 @@ extern char**environ;
 #define SYS_LISTMOUNT 458
 #define SYS_SYNC SYS_sync
 
-// fcntl.h, with the values the aarch64 Linux ABI uses
-#define O_RDONLY    00000000
-#define O_WRONLY    00000001
-#define O_RDWR      00000002
-#define O_CREAT     00000100
-#define O_EXCL      00000200
-#define O_TRUNC     00001000
-#define O_APPEND    00002000
-#define O_NONBLOCK  00004000
-#define O_DIRECT    00040000
-#define O_DIRECTORY 00200000
-#define O_NOFOLLOW  00400000
-#define O_CLOEXEC   02000000
-#define O_PATH      010000000
-#define AT_FDCWD    (-100)
-#define AT_SYMLINK_NOFOLLOW 0x100
-#define F_DUPFD     0
-#define F_GETFD     1
-#define F_SETFD     2
-#define F_GETFL     3
-#define F_SETFL     4
-#define FD_CLOEXEC  1
-#define SEEK_SET    0
-#define SEEK_CUR    1
-#define SEEK_END    2
+#if defined(__aarch64__)||defined(__arm__)
+_Static_assert(O_DIRECTORY==00040000&&O_NOFOLLOW==00100000&&
+	O_DIRECT==00200000&&O_LARGEFILE==00400000,
+	"arm open flags must match Linux UAPI");
+#else
+_Static_assert(O_DIRECTORY==00200000&&O_NOFOLLOW==00400000&&
+	O_DIRECT==00040000&&O_LARGEFILE==00100000,
+	"generic open flags must match Linux UAPI");
+#endif
 
 #define SYS_KILL SYS_kill
 #define SYS_RT_SIGACTION SYS_rt_sigaction
@@ -9122,6 +9107,10 @@ static void test_linux_devices(void){
 	check(
 		do_open("/dev/ktest-zero",O_RDONLY|O_NOFOLLOW)==-ELOOP,
 		"O_NOFOLLOW refuses a final symbolic link with ELOOP"
+	);
+	check(
+		do_open("/dev/null",O_RDONLY|O_DIRECTORY)==-ENOTDIR,
+		"O_DIRECTORY refuses a non-directory node"
 	);
 	check(
 		do_open("/dev/ktest-zero",O_RDONLY|O_DIRECTORY|O_NOFOLLOW)==-ELOOP,

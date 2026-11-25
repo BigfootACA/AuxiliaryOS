@@ -22,8 +22,6 @@
 #include<time.h>
 #include<unistd.h>
 
-#define O_DIRECTORY 00200000
-
 extern void ktest_check(bool ok,const char*what);
 extern int ktest_passed_count(void);
 extern int ktest_failed_count(void);
