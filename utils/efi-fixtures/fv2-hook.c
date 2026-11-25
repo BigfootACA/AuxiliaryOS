@@ -31,12 +31,14 @@ static efi_status efiapi read_section(
 	control.allocation=NULL;
 	control.mutation_status=EFI_SUCCESS;
 	if(control.mode==FV2_FIXTURE_INVALID_BUFFER||control.mode==FV2_FIXTURE_OBJECT_BUFFER){
+		*authentication=EFI_AUTH_STATUS_IMAGE_SIGNED;
 		*buffer=control.mode==FV2_FIXTURE_INVALID_BUFFER?(void*)1:(void*)this;
 		*size=32;
 		return EFI_SUCCESS;
 	}
 	efi_status status=original(this,name,type,instance,buffer,size,authentication);
 	if(status!=EFI_SUCCESS)return status;
+	*authentication=EFI_AUTH_STATUS_IMAGE_SIGNED;
 	control.allocation=*buffer;
 	switch(control.mode){
 		case FV2_FIXTURE_ZERO_SIZE:*size=0;break;
@@ -50,6 +52,14 @@ static efi_status efiapi read_section(
 			break;
 		case FV2_FIXTURE_PATH_CHANGE:((memmap_device_path*)control.path)->starting.uintn++;break;
 		case FV2_FIXTURE_UNLOAD:control.mutation_status=boot->unload_image(control.driver);break;
+		case FV2_FIXTURE_AUTH_FAILED:*authentication=EFI_AUTH_STATUS_TEST_FAILED;break;
+		case FV2_FIXTURE_AUTH_NONE:*authentication=0;break;
+		case FV2_FIXTURE_AUTH_SIGNED_NOT_TESTED:
+			*authentication=EFI_AUTH_STATUS_IMAGE_SIGNED|EFI_AUTH_STATUS_NOT_TESTED;
+			break;
+		case FV2_FIXTURE_FORWARD:
+			*authentication=EFI_AUTH_STATUS_IMAGE_SIGNED;
+			break;
 		case FV2_FIXTURE_FAULT:__asm__ volatile("mov x9,xzr; ldr xzr,[x9]":::"x9","memory");break;
 		default:break;
 	}

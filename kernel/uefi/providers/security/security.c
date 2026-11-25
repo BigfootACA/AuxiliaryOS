@@ -16,6 +16,16 @@ typedef enum efi_security_method{
 	EFI_SECURITY_METHOD_COUNT,
 }efi_security_method;
 
+efi_status efi_security_authentication_status(uint32_t authentication){
+	uint32_t status=authentication&EFI_AUTH_STATUS_ALL;
+	status|=(authentication&EFI_AUTH_STATUS_LOCAL_MASK)>>EFI_AUTH_STATUS_LOCAL_SHIFT;
+	if(!(status&(EFI_AUTH_STATUS_IMAGE_SIGNED|EFI_AUTH_STATUS_PLATFORM_OVERRIDE))||
+		(status&EFI_AUTH_STATUS_NOT_TESTED)||
+		((status&EFI_AUTH_STATUS_TEST_FAILED)&&!(status&EFI_AUTH_STATUS_PLATFORM_OVERRIDE)))
+		return EFI_SECURITY_VIOLATION;
+	return EFI_SUCCESS;
+}
+
 static void destroy(efi_domain*domain,void*data){
 	efi_security_state*state=data;
 	if(state->handle)efi_protocol_remove_handle(domain,state->handle);
@@ -61,8 +71,8 @@ static efi_status invoke(efi_domain*domain,void*data,unsigned method,const uint6
 		free(path);
 		if(status!=EFI_SUCCESS)return status;
 	}
-	uint32_t authentication=args[1];
-	if((authentication&EFI_AUTH_STATUS_TEST_FAILED)&&!(authentication&EFI_AUTH_STATUS_PLATFORM_OVERRIDE))return EFI_SECURITY_VIOLATION;
+	efi_status status=efi_security_authentication_status(args[1]);
+	if(status!=EFI_SUCCESS)return status;
 	/* The default unsigned-boot policy accepts unsigned images; this protocol
 	 * does not advertise authenticated-variable or Secure Boot key services. */
 	return EFI_SUCCESS;

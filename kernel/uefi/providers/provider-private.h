@@ -139,5 +139,7 @@ extern void efi_console_unbind_input(struct efi_execution*image);
 extern efi_status efi_provider_device(
 	efi_domain*domain,efi_provider_device_kind kind,uint64_t id,uintn_t*handle,void**path,size_t*size
 );
+/* Apply the Security architectural protocol's file authentication policy. */
+extern efi_status efi_security_authentication_status(uint32_t authentication);
 
 #endif

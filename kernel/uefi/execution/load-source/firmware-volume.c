@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"source-private.h"
+#include"../../providers/provider-private.h"
 
 efi_status efi_image_source_fv_begin(efi_execution*image,task*owner,cpu_context*context,efi_image_source_operation*operation){
 	size_t remaining=operation->path_size-operation->matched;
@@ -33,6 +34,7 @@ void efi_image_source_fv(efi_execution*image,task*owner,cpu_context*context,efi_
 	efi_domain*domain=operation->domain;
 	efi_image_source_parameters parameters={0};
 	if(mm_copy_from_user(domain->mm,&parameters,operation->parameters,sizeof(parameters)))status=EFI_INVALID_PARAMETER;
+	if(status==EFI_SUCCESS)status=efi_security_authentication_status(parameters.authentication);
 	void*bytes=NULL;
 	if(status==EFI_SUCCESS){
 		size_t extent=0;

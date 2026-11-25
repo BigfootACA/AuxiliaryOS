@@ -168,6 +168,9 @@ static bool load_child(efi_fv2_fixture_control*control,void*path,efi_fv2_fixture
 
 static bool image_sources(efi_fv2_fixture_control*control,void*path){
 	if(!load_child(control,path,FV2_FIXTURE_FORWARD,EFI_SUCCESS))return false;
+	if(!load_child(control,path,FV2_FIXTURE_AUTH_FAILED,EFI_SECURITY_VIOLATION))return false;
+	if(!load_child(control,path,FV2_FIXTURE_AUTH_NONE,EFI_SECURITY_VIOLATION))return false;
+	if(!load_child(control,path,FV2_FIXTURE_AUTH_SIGNED_NOT_TESTED,EFI_SECURITY_VIOLATION))return false;
 	if(!load_child(control,path,FV2_FIXTURE_INVALID_BUFFER,EFI_INVALID_PARAMETER))return false;
 	if(!load_child(control,path,FV2_FIXTURE_OBJECT_BUFFER,EFI_INVALID_PARAMETER))return false;
 	if(!load_child(control,path,FV2_FIXTURE_ZERO_SIZE,EFI_LOAD_ERROR))return false;
