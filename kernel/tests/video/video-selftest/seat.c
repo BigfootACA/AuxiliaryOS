@@ -488,6 +488,9 @@ void test_window_seat_routing(void){
 		"removing a gamepad source delivers a reset to the focused window"
 	);
 	window_seat_test_reset(routed);
+	check(window_seat_set_keyboard_focus(seat, top) == 0,
+		"pointer-class dial setup establishes keyboard focus");
+	window_seat_test_reset(routed);
 	check(
 		window_seat_test_input(seat,second_mouse,routed,EV_REL,REL_DIAL,2)==0&&
 		window_seat_test_input(seat,second_mouse,routed,EV_SYN,SYN_REPORT,0)==0&&
