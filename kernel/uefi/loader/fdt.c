@@ -124,6 +124,8 @@ static fdt fdt_from_file(efi_system_table *st, const char *want)
 	uintn_t ns=sizeof(efi_file_info),rd=0;
 	char buff[1024],path[1024];
 	efi_file_protocol*root=NULL,*file=NULL;
+	if(unlikely(!want||strnlen(want,sizeof(buff))>=sizeof(buff)))
+		EDONE(log_warn("dtb path is too long"));
 	strlcpy(buff,want,sizeof(buff));
 	if(unlikely(path_resolve(path,sizeof(path),'\\',buff)<=0))
 		EDONE(log_warn("bad dtb path: %s",buff));
@@ -174,30 +176,34 @@ static fdt fdt_from_file(efi_system_table *st, const char *want)
 // the file the loader falls back to when nothing else supplied a tree
 #define FDT_DEFAULT_PATH "\\dtb.dtb"
 
-static fdt find_fdt(efi_system_table*st){
+static efi_status find_fdt(efi_system_table*st,fdt*out){
 	fdt fdt=NULL;
-	char want[1024];
+	char want[CMDLINE_VALUE_MAX];
+	*out=NULL;
 	// an explicit dtb= on the command line beats anything else
 	if(cmdline_get_value(want,sizeof(want),"dtb")){
 		fdt = fdt_from_file(st, want);
 		if (fdt){
 			fdt_origin=BOOT_DT_ORIGIN_FILE;
-			return fdt;
+			*out=fdt;
+			return EFI_SUCCESS;
 		}
 		// asked for by name and not usable, do not quietly use another
 		log_warn("the requested device tree could not be loaded");
-		return NULL;
+		return efi_load_error;
 	}
 	if((fdt=fdt_from_cfg_table(st))){
 		fdt_origin=BOOT_DT_ORIGIN_FIRMWARE;
-		return fdt;
+		*out=fdt;
+		return EFI_SUCCESS;
 	}
 	fdt = fdt_from_file(st, FDT_DEFAULT_PATH);
 	if (fdt){
 		fdt_origin=BOOT_DT_ORIGIN_FILE;
-		return fdt;
+		*out=fdt;
+		return EFI_SUCCESS;
 	}
-	return NULL;
+	return efi_not_found;
 }
 
 void uefi_loader_clear_fdt_reservations(fdt fdt){
@@ -272,7 +278,7 @@ bool uefi_loader_prepare_fdt(fdt fdt,efi_system_table*st,efi_boot_mem_map*map){
 bool uefi_loader_proc_fdt(efi_system_table*st){
 	int r;
 	fdt fdt;
-	efi_status s;
+	efi_status s,found;
 	efi_address mem={.ptr=NULL};
 	/*
 	 * Take the pages the device tree will finally live in first, and build
@@ -301,16 +307,17 @@ bool uefi_loader_proc_fdt(efi_system_table*st){
 		return false;
 	}
 	memzero(mem.ptr,FDT_SIZE);
-	if((fdt=find_fdt(st))){
+	found=find_fdt(st,&fdt);
+	if(found==EFI_SUCCESS){
 		if(unlikely((r=fdt_check_header(fdt))!=0))
 			EDONE(log_warn("bad device tree: %s",fdt_strerror(r)));
 		// expand the one we found into the full sized buffer
 		if(unlikely((r=fdt_open_into(fdt,mem.ptr,FDT_SIZE))!=0))
 			EDONE(log_warn("open device tree failed: %s",fdt_strerror(r)));
-	}else{
+	}else if(found==efi_not_found){
 		if(unlikely(!create_fdt(mem.ptr)))goto done;
 		log_info("create empty fdt");
-	}
+	}else goto done;
 	fdt=mem.ptr;
 	log_info("Device tree blob: 0x%"FMT_HN,(uintn_t)fdt);
 	fdt_phy_address=fdt;

@@ -165,6 +165,7 @@ summary_pattern+='|EFI UnicodeCollation self test done:'
 summary_pattern+='|EFI ConfigRouting self test done:'
 summary_pattern+='|EFI IFR storage self test done:'
 summary_pattern+='|EFI FormBrowser2 self test done:'
+summary_pattern+='|UEFI FDT loader self test done:'
 summary_pattern+='|EFI firmware volume self test done:'
 summary_pattern+='|EFI FV2 self test done:'
 summary_pattern+='|EFI extraction self test done:'
@@ -593,6 +594,12 @@ run_case(){
 		grep -aE 'EFI execution self test done:' "$log"
 		return
 	fi
+	if [ "$checks" = fdt_loader ];then
+		grep -aEq 'UEFI FDT loader self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		printf 'PASS: %s (%s, %s vCPUs)\n' "$name" "$QEMU_ACCEL" "$cpus"
+		grep -aE 'UEFI FDT loader self test done:' "$log"
+		return
+	fi
 	if [ "$checks" = display_handoff ];then
 		grep -aEq 'display handoff self test done: [1-9][0-9]* passed, 0 failed' "$log"
 		printf 'PASS: %s (%s, %s vCPUs)\n' "$name" "$QEMU_ACCEL" "$cpus"
@@ -938,6 +945,7 @@ selectors='cmdline,exec,pe,pinned,efi-domain,efi-execution,firmware-tables,acpi,
 selectors+=',avltree,vma-index'
 selectors+=',mm-pfn-span,efi-map,efi-path-protocol'
 selectors+=',efi-management,efi-variable,efi-event'
+selectors+=',uefi-fdt-loader'
 selectors+=',efi-notify'
 selectors+=',efi-rtc'
 selectors+=',efi-retained'
@@ -1072,6 +1080,11 @@ fi
 if [ "${EFI_EXECUTION_ONLY:-0}" = 1 ];then
 	run_case execution-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-execution kernel_only_test" execution
 	run_case execution-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-execution kernel_only_test" execution
+	exit
+fi
+if [ "${EFI_FDT_LOADER_ONLY:-0}" = 1 ];then
+	run_case fdt-loader-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=uefi-fdt-loader kernel_only_test" fdt_loader
+	run_case fdt-loader-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=uefi-fdt-loader kernel_only_test" fdt_loader
 	exit
 fi
 if [ "${EFI_SDBOOT_ONLY:-0}" = 1 ];then
