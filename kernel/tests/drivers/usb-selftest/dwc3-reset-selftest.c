@@ -105,6 +105,10 @@ static __attribute__((noinline)) void test_dwc3_maximum_speed(void)
 
 static void reset_write_reg(dwc3_gadget*g,unsigned offset,uint32_t value){
 	uint32_t*reg=(uint32_t*)(g->base+offset);
+	if(offset==DWC3_DCTL&&(value&DWC3_DCTL_CSFTRST)){
+		value&=~DWC3_DCTL_CSFTRST;
+		*(uint32_t*)(g->base+DWC3_DCFG)=0;
+	}
 	if(offset>=DWC3_DEPCMD(0)&&offset<DWC3_DEPCMD(g->num_eps)&&
 	   !((offset-DWC3_DEPCMD(0))%16U)){
 		unsigned ep=(offset-DWC3_DEPCMD(0))/16U;
@@ -289,6 +293,44 @@ void test_dwc3_run_stop_preserves_speed(void){
 	      dwc3_readl(gadget,DWC3_DCFG)==dcfg&&
 	      (dwc3_readl(gadget,DWC3_DCTL)&DWC3_DCTL_RUN_STOP),
 	      "an already-running controller keeps its runtime DCFG");
+	free(gadget);
+	free(registers);
+}
+
+void test_dwc3_restart_preserves_speed(void){
+	uint8_t*registers=NULL;
+	dwc3_gadget*gadget=run_stop_test_gadget(&registers);
+	uint32_t dcfg=run_stop_test_dcfg(DWC3_DCFG_SUPERSPEED_PLUS,23);
+	if(unlikely(!gadget||!registers)){
+		check(false,"allocate a DCFG restart fixture");
+		free(gadget);
+		free(registers);
+		return;
+	}
+	gadget->active=true;
+	gadget->running=true;
+	for(unsigned int i=0;i<gadget->num_eps;i++){
+		gadget->eps[i].gadget=gadget;
+		gadget->eps[i].physical=(uint8_t)i;
+		gadget->eps[i].direction_in=i&1U;
+	}
+	spinlock_init(&gadget->event_lock);
+	dwc3_writel(gadget,DWC3_DCFG,dcfg);
+	dwc3_writel(gadget,DWC3_DCTL,DWC3_DCTL_RUN_STOP);
+	dwc3_writel(gadget,DWC3_DSTS,DWC3_DSTS_DEVCTRLHLT);
+	check(!dwc3_run_stop_locked(gadget,false)&&
+	      (dwc3_readl(gadget,DWC3_DCFG)&DWC3_DCFG_SPEED_MASK)==DWC3_DCFG_SUPERSPEED_PLUS,
+	      "stop before restart keeps the controller-selected speed");
+	check(!dwc3_restart_locked(gadget)&&
+	      (dwc3_readl(gadget,DWC3_DCFG)&DWC3_DCFG_SPEED_MASK)==DWC3_DCFG_SUPERSPEED_PLUS,
+	      "restart restores the controller-selected speed");
+	check(!dwc3_run_stop_locked(gadget,false)&&gadget->running==false&&
+	      (dwc3_readl(gadget,DWC3_DCFG)&DWC3_DCFG_SPEED_MASK)==DWC3_DCFG_SUPERSPEED_PLUS,
+	      "stop after restart keeps the restored speed");
+	dwc3_writel(gadget,DWC3_DSTS,0);
+	check(!dwc3_run_stop_locked(gadget,true)&&gadget->running&&
+	      (dwc3_readl(gadget,DWC3_DCFG)&DWC3_DCFG_SPEED_MASK)==DWC3_DCFG_SUPERSPEED_PLUS,
+	      "start after restart keeps the restored speed");
 	free(gadget);
 	free(registers);
 }
@@ -570,6 +612,7 @@ void test_dwc3_command_recovery(void){
 	gadget->ep0_trbs_dma=0x12340000;
 	gadget->event_dma=0x12341000;
 	gadget->gadget.speed=USB_SPEED_HIGH;
+	gadget->gadget.max_speed=USB_SPEED_SUPER;
 	for(unsigned i=0;i<gadget->num_eps;i++){
 		gadget->eps[i].gadget=gadget;
 		gadget->eps[i].physical=(uint8_t)i;
@@ -579,6 +622,7 @@ void test_dwc3_command_recovery(void){
 	gadget->eps[0].resource_index=4;
 	spinlock_init(&gadget->lock);
 	spinlock_init(&gadget->gadget.state_lock);
+	dwc3_writel(gadget,DWC3_DCFG,DWC3_DCFG_SUPERSPEED_PLUS);
 	dwc3_writel(gadget,DWC3_DSTS,DWC3_DSTS_HIGHSPEED);
 	recovery_wedge=true;
 	recovery_dep_commands=0;
@@ -600,6 +644,8 @@ void test_dwc3_command_recovery(void){
 	      (ep0_trbs[0].ctrl&DWC3_TRBCTL_CONTROL_SETUP)&&
 	      (ep0_trbs[0].ctrl&DWC3_TRB_CTRL_HWO)&&recovery_dep_commands,
 	      "recover a timed-out DWC3 command engine with a full core reset");
+	check((dwc3_readl(gadget,DWC3_DCFG)&DWC3_DCFG_SPEED_MASK)==DWC3_DCFG_SUPERSPEED_PLUS,
+	      "command-engine restart recovery keeps the controller-selected speed");
 	free(gadget);
 	free(registers);
 }

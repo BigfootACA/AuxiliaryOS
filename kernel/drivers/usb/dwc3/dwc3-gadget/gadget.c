@@ -4,6 +4,8 @@
 #include<kernel/power/power_supply.h>
 #include<kernel/time/timer.h>
 
+static void dwc3_write_dcfg_locked(dwc3_gadget*g,uint32_t speed);
+
 static uint32_t dwc3_set_run_stop_locked(dwc3_gadget*g,bool run){
 	uint32_t dctl;
 	uint32_t phy,saved_phy=0;
@@ -142,12 +144,15 @@ static int dwc3_gadget_vbus_draw_op(usb_gadget*gadget,unsigned milliamps){
 	return 0;
 }
 
-static int dwc3_restart_locked(dwc3_gadget*g){
+int dwc3_restart_locked(dwc3_gadget*g){
 	unsigned retries=dwc3_classic(g)?1000U:10U;
 	unsigned delay=dwc3_classic(g)?1U:20000U;
 	uint32_t count;
 	uint32_t saved_phy;
+	uint32_t speed;
+	uint32_t dcfg;
 	int r;
+	speed=dwc3_readl(g,DWC3_DCFG)&DWC3_DCFG_SPEED_MASK;
 	saved_phy=dwc3_set_run_stop_locked(g,false);
 	dwc3_writel(g,DWC3_DCTL,dwc3_readl(g,DWC3_DCTL)|DWC3_DCTL_CSFTRST);
 	while(dwc3_readl(g,DWC3_DCTL)&DWC3_DCTL_CSFTRST){
@@ -173,7 +178,10 @@ static int dwc3_restart_locked(dwc3_gadget*g){
 	__atomic_store_n(&g->event_fault,false,__ATOMIC_RELEASE);
 	spinlock_unlock(&g->event_lock);
 	for(unsigned i=0;i<g->num_eps;i++)g->eps[i].hw_enabled=false;
+	/* Core reset clears DCFG; keep the speed selected before restart. */
 	dwc3_program_dcfg_locked(g);
+	dcfg=dwc3_readl(g,DWC3_DCFG);
+	dwc3_writel(g,DWC3_DCFG,(dcfg&~DWC3_DCFG_SPEED_MASK)|speed);
 	dwc3_clear_tx_fifos_locked(g);
 	r=dwc3_configure_endpoints_locked(g);
 	if(!r)g->needs_restart=false;
@@ -457,7 +465,7 @@ void dwc3_program_dcfg_locked(dwc3_gadget*g){
 		mdwidth+=DWC3_GHWPARAMS6_MDWIDTH(g->hwparams6);
 	dcfg&=~(DWC3_DCFG_SPEED_MASK|DWC3_DCFG_DEVADDR_MASK|
 		DWC3_DCFG_NUMP_MASK|DWC3_DCFG_LPM_CAP);
-	dcfg|=dwc3_dcfg_speed(g)|DWC3_DCFG_IGNSTRMPP;
+	dcfg|=speed|DWC3_DCFG_IGNSTRMPP;
 	if(mdwidth&&depth&&((uint64_t)depth*mdwidth/8U)>40U)
 		nump=(unsigned)((((uint64_t)depth*mdwidth/8U)-40U)/1024U);
 	dcfg|=DWC3_DCFG_NUMP(MIN(nump,16U));
@@ -465,6 +473,10 @@ void dwc3_program_dcfg_locked(dwc3_gadget*g){
 	dwc3_writel(g,DWC3_DCFG,dcfg);
 	if(g->mst_capable&&dwc3_offset_valid(g,DWC3_DCFG1))
 		dwc3_writel(g,DWC3_DCFG1,dwc3_readl(g,DWC3_DCFG1)&~DWC3_DCFG1_DIS_MST_ENH);
+}
+
+void dwc3_program_dcfg_locked(dwc3_gadget*g){
+	dwc3_write_dcfg_locked(g,dwc3_dcfg_speed(g));
 }
 
 void dwc3_program_lpm_locked(dwc3_gadget *g)

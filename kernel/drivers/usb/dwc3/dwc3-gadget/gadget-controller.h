@@ -629,6 +629,7 @@ extern int dwc3_quiesce_locked(dwc3_gadget*g,uintn_t*flags);
 extern int dwc3_run_stop_locked(dwc3_gadget*g,bool run);
 extern int dwc3_sync_speed_locked(dwc3_gadget*g,usb_speed speed);
 extern int dwc3_rearm_superspeed_locked(dwc3_gadget*g);
+extern int dwc3_restart_locked(dwc3_gadget*g);
 extern uint32_t dwc3_event_enable_mask(const dwc3_gadget*g);
 extern void dwc3_program_dcfg_locked(dwc3_gadget*g);
 extern usb_speed dwc3_parse_maximum_speed(dwc3_gadget *g);

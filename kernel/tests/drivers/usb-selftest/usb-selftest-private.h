@@ -78,6 +78,7 @@ extern void test_usb_rndis_lifecycle(void);
 extern void test_usb_ncm_lifecycle(void);
 extern void test_usb_cdc_tx(void);
 extern void test_dwc3_run_stop_preserves_speed(void);
+extern void test_dwc3_restart_preserves_speed(void);
 extern void test_dwc3_reset_setup_transfer(void);
 extern void test_dwc3_qcom_glue(void);
 extern void test_dwc3_usb2_lpm_create(void);
