@@ -52,6 +52,10 @@ struct kexec_plan{
 	bool operating;
 	bool backend_prepared;
 	bool moves_available;
+	bool reserved_tracked;
+	uint64_t reserved_generation;
+	bool physical_reservation_tracked;
+	uint64_t physical_reservation_generation;
 };
 
 extern bool kexec_range_valid(uint64_t start,size_t size);

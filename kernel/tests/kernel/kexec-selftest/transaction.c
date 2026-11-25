@@ -156,3 +156,58 @@ done:
 	kexec_fixture_destroy(&first);
 	kexec_fixture_destroy(&second);
 }
+
+static bool stage_synthetic_target(kexec_plan*plan,uint64_t target){
+	mm_pinned_region*destination=mm_pinned_alloc(0);
+	uint8_t source='R';
+	if(!destination)return false;
+	int error=kexec_plan_stage(plan,mm_pinned_phys(destination),&source,1,PAGE_SIZE,
+		KEXEC_MEMORY_READ|KEXEC_MEMORY_WRITE);
+	mm_pinned_unref(destination);
+	if(error||plan->segment_count!=1)return false;
+	plan->segments[0].target=target;
+	return true;
+}
+
+void kexec_test_reservation_commit(void){
+	const uint64_t sealed=UINT64_C(0x10000000000);
+	const uint64_t existing=UINT64_C(0x20000000000);
+	const uint64_t unrelated=UINT64_C(0x30000000000);
+	kexec_test_fixture first={0},second={0};
+	kexec_test_backend first_backend={0},second_backend={0};
+	if(!kexec_check(
+		kexec_fixture_create(&first)&&kexec_fixture_create(&second),
+		"create commit reservation fixtures"
+	))goto done;
+	if(!kexec_check(
+		stage_synthetic_target(first.plan,sealed),
+		"stage the first synthetic reservation target"
+	))goto done;
+	kexec_plan_track_reserved_generation(first.plan,kexec_reserved_generation());
+	if(!kexec_check(!kexec_plan_prepare(first.plan,&kexec_test_ops,&first_backend),
+		"prepare the first reservation race plan"))goto done;
+	kexec_check(!kexec_plan_quiesce(first.plan),"quiesce a plan before sealing its targets");
+	kexec_check(
+		kexec_reserve_physical(unrelated,PAGE_SIZE)==EBUSY,
+		"a tracked sealed plan blocks every new reservation"
+	);
+	kexec_check(
+		kexec_reserve_physical(sealed,PAGE_SIZE)==EBUSY,
+		"a quiesced plan rejects a newly overlapping reservation"
+	);
+	kexec_check(!kexec_plan_cancel(first.plan),"cancel unseals quiesced reservation targets");
+	if(!kexec_check(stage_synthetic_target(second.plan,existing),
+		"stage the second synthetic reservation target"))goto done;
+	kexec_check(!kexec_reserve_physical(existing,PAGE_SIZE),"reserve an already staged destination");
+	if(!kexec_check(!kexec_plan_prepare(second.plan,&kexec_test_ops,&second_backend),
+		"prepare the second reservation race plan"))goto done;
+	kexec_check(
+		kexec_plan_quiesce(second.plan)==EADDRINUSE&&
+		kexec_plan_get_state(second.plan)==KEXEC_PLAN_BUILDING&&
+		second_backend.rolled_back==1&&second_backend.released==1,
+		"quiesce rejects an overlapping reservation and rolls the backend back"
+	);
+done:
+	kexec_fixture_destroy(&first);
+	kexec_fixture_destroy(&second);
+}

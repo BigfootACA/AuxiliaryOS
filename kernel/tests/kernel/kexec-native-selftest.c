@@ -194,7 +194,7 @@ static void commit(kexec_plan*plan,void*context){
 
 static const kexec_backend_ops mock_backend={
 	.name="native-core-test",
-	.capabilities=KEXEC_BACKEND_ARM64_RAW|KEXEC_BACKEND_EL1|KEXEC_BACKEND_STOP_CPUS|KEXEC_BACKEND_STOP_DMA|
+	.capabilities=KEXEC_BACKEND_ARM64_RAW|KEXEC_BACKEND_ARM64_IMAGE|KEXEC_BACKEND_EL1|KEXEC_BACKEND_STOP_CPUS|KEXEC_BACKEND_STOP_DMA|
 		KEXEC_BACKEND_STOP_TASKS|KEXEC_BACKEND_STOP_IRQS|KEXEC_BACKEND_MMU_OFF,
 	.prepare=prepare,
 	.quiesce=quiesce,
@@ -349,6 +349,32 @@ done:
 	free(tree);
 }
 
+static void file_late_physical_range(void){
+	const uint64_t base=UINT64_C(0x320000000),size=2*PAGE_SIZE;
+	memory_map late={.base=base,.size=size,.type=MEM_FIRMWARE,.flags.num=MEM_FLAG_READABLE};
+	void*tree=test_fdt(true);
+	kexec_linux_image*image=NULL;
+	strlcpy(late.name,"kexec-test-late-firmware",sizeof(late.name));
+	if(!check(tree!=NULL,"build a tree for a late physical-map update"))return;
+	if(!check(!build_file(tree,&image)&&image,"stage an image before a physical-map update"))goto done;
+	if(!check(!mm_add_phy_mem(&late),"register firmware memory after image staging"))goto done;
+	if(check(!kexec_plan_prepare(image->plan,&mock_backend,NULL),
+		"prepare the staged image after the physical-map update")){
+		int error=0;
+		for(unsigned attempt=0;;attempt++){
+			error=kexec_plan_quiesce(image->plan);
+			if(error!=EBUSY||attempt>=1000U)break;
+			if(kexec_plan_prepare(image->plan,&mock_backend,NULL))break;
+			task_yield();
+		}
+		check(error==ESTALE,
+			"reject quiesce when the physical reservation snapshot is stale");
+	}
+done:
+	kexec_linux_image_destroy(image);
+	free(tree);
+}
+
 static int selftest(void){
 	passed=failed=0;
 	stream_and_entry();
@@ -357,6 +383,7 @@ static int selftest(void){
 	control_exclusion();
 	file_without_memory();
 	file_reserved_memory();
+	file_late_physical_range();
 	log_info("native kexec core self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

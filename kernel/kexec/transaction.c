@@ -2,6 +2,8 @@
 
 #define TAG "kexec"
 #include"kexec-private.h"
+#include<kernel/mm/inventory.h>
+#include<kernel/mm/inventory-capture.h>
 
 static uint32_t required_capabilities(const kexec_target*target){
 	uint32_t needed=KEXEC_BACKEND_STOP_CPUS|KEXEC_BACKEND_STOP_DMA|KEXEC_BACKEND_STOP_TASKS|KEXEC_BACKEND_STOP_IRQS|KEXEC_BACKEND_MMU_OFF;
@@ -77,6 +79,22 @@ int kexec_plan_quiesce(kexec_plan*plan){
 	__atomic_store_n(&plan->state,KEXEC_PLAN_QUIESCING,__ATOMIC_RELEASE);
 	mutex_unlock(&plan->lock);
 	int error=plan->backend->quiesce(plan,plan->context);
+	mm_inventory_capture_guard inventory={0};
+	if(!error&&plan->physical_reservation_tracked){
+		if(!mm_inventory_capture_begin(&inventory))error=EBUSY;
+		else if(mm_phy_reservation_generation()!=plan->physical_reservation_generation)error=ESTALE;
+	}
+	if(!error){
+		kexec_reserved_range ranges[KEXEC_SEGMENT_LIMIT];
+		for(size_t i=0;i<plan->segment_count;i++)
+			ranges[i]=(kexec_reserved_range){
+				.base=plan->segments[i].target,
+				.size=plan->segments[i].size,
+			};
+		error=kexec_reserved_seal(ranges,plan->segment_count,
+			plan->reserved_tracked?&plan->reserved_generation:NULL);
+	}
+	mm_inventory_capture_end(&inventory);
 	if(error)release_backend(plan,true);
 	mutex_lock_uninterruptible(&plan->lock);
 	__atomic_store_n(&plan->state,error?KEXEC_PLAN_BUILDING:KEXEC_PLAN_QUIESCED,__ATOMIC_RELEASE);
@@ -99,6 +117,7 @@ int kexec_plan_cancel(kexec_plan*plan){
 	bool rollback=plan->state==KEXEC_PLAN_QUIESCED;
 	plan->operating=true;
 	mutex_unlock(&plan->lock);
+	if(rollback)kexec_reserved_unseal();
 	release_backend(plan,rollback);
 	mutex_lock_uninterruptible(&plan->lock);
 	__atomic_store_n(&plan->state,KEXEC_PLAN_CANCELLED,__ATOMIC_RELEASE);

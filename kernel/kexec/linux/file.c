@@ -126,6 +126,7 @@ int kexec_linux_build_file(
 		error=errno?:ENOMEM;
 		goto done;
 	}
+	kexec_plan_track_reserved_generation(image->plan,generation);
 	image->reservation_generation=generation;
 	image->reservation_tracked=true;
 	error=kexec_plan_stage_read(

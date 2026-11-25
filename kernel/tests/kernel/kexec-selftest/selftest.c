@@ -43,6 +43,7 @@ static int kexec_selftest(void){
 	kexec_test_concurrent();
 	kexec_test_wait_preparation();
 	kexec_test_image();
+	kexec_test_reservation_commit();
 #if defined(__aarch64__)
 	kexec_test_architecture();
 	kexec_test_el2_banks();

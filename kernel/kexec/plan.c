@@ -29,6 +29,22 @@ kexec_plan*kexec_plan_create(const kexec_target*target){
 	return plan;
 }
 
+void kexec_plan_track_reserved_generation(kexec_plan*plan,uint64_t generation){
+	if(!plan)return;
+	mutex_lock_uninterruptible(&plan->lock);
+	plan->reserved_generation=generation;
+	plan->reserved_tracked=true;
+	mutex_unlock(&plan->lock);
+}
+
+void kexec_plan_track_physical_reservation_generation(kexec_plan*plan,uint64_t generation){
+	if(!plan)return;
+	mutex_lock_uninterruptible(&plan->lock);
+	plan->physical_reservation_generation=generation;
+	plan->physical_reservation_tracked=true;
+	mutex_unlock(&plan->lock);
+}
+
 int kexec_plan_claim(kexec_plan*plan){
 	mutex_lock_uninterruptible(&handoff_lock);
 	int error=active_plan?EBUSY:0;

@@ -98,14 +98,22 @@ extern kexec_plan*kexec_plan_create(const kexec_target*target);
 extern int kexec_plan_destroy(kexec_plan*plan);
 extern kexec_plan_state kexec_plan_get_state(const kexec_plan*plan);
 extern int kexec_plan_preserve(kexec_plan*plan,struct mm_pinned_region*memory,size_t offset,size_t size,uint32_t permissions);
+/* The image's DTB was built from this reservation snapshot. */
+extern void kexec_plan_track_reserved_generation(kexec_plan*plan,uint64_t generation);
+/* The image's DTB was built from this reservation-map snapshot. */
+extern void kexec_plan_track_physical_reservation_generation(kexec_plan*plan,uint64_t generation);
 /* Memory that hardware keeps using after handoff; the next OS must not reuse it. */
 #define KEXEC_RESERVED_MAX 32U
+#define KEXEC_RESERVED_SEAL_MAX 128U
 typedef struct kexec_reserved_range{
 	uint64_t base;
 	uint64_t size;
 }kexec_reserved_range;
 /* Locked copy of the physical reservations and their change generation. */
 extern int kexec_reserved_snapshot(kexec_reserved_range*out,size_t capacity,size_t*count,uint64_t*generation);
+/* Atomically validate target ranges against reservations, then block new overlaps. */
+extern int kexec_reserved_seal(const kexec_reserved_range*ranges,size_t count,const uint64_t*generation);
+extern void kexec_reserved_unseal(void);
 extern int kexec_reserve_physical(uint64_t base,uint64_t size);
 extern bool kexec_physical_reserved(uint64_t address);
 extern bool kexec_physical_reserved_range(uint64_t address,size_t size);

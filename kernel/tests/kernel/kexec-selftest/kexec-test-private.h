@@ -31,6 +31,7 @@ extern void kexec_fixture_destroy(kexec_test_fixture*fixture);
 extern void kexec_test_resources(void);
 extern void kexec_test_moves(void);
 extern void kexec_test_transactions(void);
+extern void kexec_test_reservation_commit(void);
 extern void kexec_test_concurrent(void);
 extern void kexec_test_image(void);
 extern void kexec_test_architecture(void);

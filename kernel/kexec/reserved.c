@@ -12,6 +12,18 @@ static struct {
 } reserved[KEXEC_RESERVED_MAX];
 static size_t reserved_count;
 static uint64_t reserved_generation;
+static struct {
+	uint64_t base;
+	uint64_t size;
+} sealed[KEXEC_RESERVED_SEAL_MAX];
+static size_t sealed_count;
+static bool sealed_active;
+static bool sealed_exclusive;
+
+static bool ranges_overlap(uint64_t first, uint64_t first_size, uint64_t second, uint64_t second_size)
+{
+	return first < second + second_size && second < first + first_size;
+}
 
 int kexec_reserve_physical(uint64_t base, uint64_t size)
 {
@@ -24,6 +36,17 @@ int kexec_reserve_physical(uint64_t base, uint64_t size)
 	for (size_t i = 0; i < reserved_count; i++)
 		if (reserved[i].base == base && reserved[i].size == size)
 			goto out;
+	if (sealed_active) {
+		if (sealed_exclusive) {
+			error = EBUSY;
+			goto out;
+		}
+		for (size_t i = 0; i < sealed_count; i++)
+			if (ranges_overlap(base, size, sealed[i].base, sealed[i].size)) {
+				error = EBUSY;
+				goto out;
+			}
+	}
 	if (reserved_count == KEXEC_RESERVED_MAX) {
 		error = ENOSPC;
 		goto out;
@@ -35,6 +58,58 @@ int kexec_reserve_physical(uint64_t base, uint64_t size)
 out:
 	spinlock_unlock_irqrestore(&reserved_lock, flags);
 	return error;
+}
+
+int kexec_reserved_seal(const kexec_reserved_range*ranges,size_t count,const uint64_t*generation)
+{
+	int error = 0;
+	uintn_t flags;
+
+	if (count > KEXEC_RESERVED_SEAL_MAX)
+		return E2BIG;
+	if (count && !ranges)
+		return EINVAL;
+	for (size_t i = 0; i < count; i++)
+		if (!ranges[i].size || ranges[i].base > UINT64_MAX - ranges[i].size)
+			return EINVAL;
+	flags = spinlock_lock_irqsave(&reserved_lock);
+	if (sealed_active) {
+		error = EBUSY;
+		goto out;
+	}
+	if (generation && *generation != reserved_generation) {
+		error = ESTALE;
+		goto out;
+	}
+	for (size_t i = 0; i < count && !error; i++)
+		for (size_t j = 0; j < reserved_count; j++)
+			if (ranges_overlap(ranges[i].base, ranges[i].size, reserved[j].base, reserved[j].size)) {
+				error = EADDRINUSE;
+				break;
+			}
+	if (!error) {
+		for (size_t i = 0; i < count; i++)
+			sealed[i] = (typeof(sealed[0])){
+				.base = ranges[i].base,
+				.size = ranges[i].size,
+			};
+		sealed_count = count;
+		sealed_active = true;
+		sealed_exclusive = generation != NULL;
+	}
+out:
+	spinlock_unlock_irqrestore(&reserved_lock, flags);
+	return error;
+}
+
+void kexec_reserved_unseal(void)
+{
+	uintn_t flags = spinlock_lock_irqsave(&reserved_lock);
+
+	sealed_active = false;
+	sealed_exclusive = false;
+	sealed_count = 0;
+	spinlock_unlock_irqrestore(&reserved_lock, flags);
 }
 
 int kexec_reserved_snapshot(kexec_reserved_range*out,size_t capacity,size_t*count,uint64_t*generation)
