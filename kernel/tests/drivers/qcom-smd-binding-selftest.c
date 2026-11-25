@@ -4,6 +4,7 @@
 #define TAG "qcom-smd-binding-test"
 #include<defines.h>
 #include<errno.h>
+#include<limits.h>
 #include<stdint.h>
 #include<stdlib.h>
 #include<string.h>
@@ -21,6 +22,7 @@
 #define TEST_ALLOC_BYTES (QCOM_SMD_ALLOC_TBL_SIZE*32U)
 #define TEST_INFO_SIZE   88U
 #define TEST_FIFO_SIZE   512U
+#define TEST_TIMEOUT_MS  100U
 #define TEST_RPM_EDGE    15U
 #define TEST_WCNSS_EDGE  6U
 
@@ -53,6 +55,11 @@ typedef struct smd_mock_client{
 	bool block_callback;
 	bool context_after_callback;
 	bool unbound;
+	completion remove_entered;
+	completion remove_done;
+	qcom_smd_channel*remove_channel;
+	bool remove_send;
+	int remove_result;
 }smd_mock_client;
 
 typedef struct smd_binding_fixture{
@@ -281,6 +288,11 @@ static void mock_client_remove(rpmsg_device*rpdev){
 	if(!client)return;
 	client->removes++;
 	client->private_at_remove=rpdev->driver_private==client;
+	if(client->remove_send){
+		complete(&client->remove_entered);
+		client->remove_result=qcom_smd_channel_send(
+			client->remove_channel,"wake",4,true);
+	}
 	client->endpoint=NULL;
 }
 
@@ -398,6 +410,46 @@ static void smd_unbind_case(smd_binding_fixture*fixture,qcom_smd_channel*channel
 			"the same SMD channel binds a replacement consumer");
 	}
 	client->block_callback=false;
+}
+
+static int smd_remove_send_worker(void*argument){
+	smd_binding_fixture*fixture=argument;
+	qcom_smd_channel*channel=fixture->rpm_client.remove_channel;
+	qcom_smd_device*device=channel&&channel->rpdev?container_of(
+		channel->rpdev,qcom_smd_device,rpdev):NULL;
+	int result=device?qcom_smd_device_destroy(device):ENODEV;
+	complete(&fixture->rpm_client.remove_done);
+	return result;
+}
+
+static void smd_remove_send_case(
+	smd_binding_fixture*fixture,qcom_smd_channel*channel
+){
+	smd_mock_client*client=&fixture->rpm_client;
+	task*worker=NULL;
+	int code=-1;
+	completion_init(&client->remove_entered,"smd-remove-send");
+	completion_init(&client->remove_done,"smd-remove-done");
+	client->remove_channel=channel;
+	client->remove_send=true;
+	client->remove_result=INT_MIN;
+	qcom_smd_info_set(channel,true,SMD_INFO_HEAD,TEST_FIFO_SIZE-1U);
+	qcom_smd_info_set(channel,true,SMD_INFO_TAIL,0);
+	worker=task_create_kernel_ex("smd-remove-send",smd_remove_send_worker,
+		fixture,TASK_PRIORITY_DEFAULT,false);
+	if(check(worker&&task_start(worker)==0,
+		"start SMD removal while a consumer send has no FIFO space")){
+		check(!wait_for_completion_timeout(&client->remove_entered,TEST_TIMEOUT_MS),
+			"the SMD consumer remove callback starts");
+		bool done=!wait_for_completion_timeout(&client->remove_done,TEST_TIMEOUT_MS);
+		if(!done)qcom_smd_channel_close(channel);
+		check(done&&!task_join(worker,&code)&&code==0&&client->remove_result==EPIPE,
+			"closing SMD before consumer remove wakes the blocked send");
+		worker=NULL;
+	}else if(worker)task_free(worker);
+	if(worker)task_free(worker);
+	client->remove_send=false;
+	client->remove_channel=NULL;
 }
 
 static int fake_binding_cases(of_node*rpm_node){
@@ -695,6 +747,7 @@ static int smd_binding_cases(fdt tree,size_t size){
 			"receiving a complete packet advances the remote tail");
 		smd_unbind_case(f,rpm_channel);
 		smd_name_only_case(f);
+		smd_remove_send_case(f,rpm_channel);
 		r=0;
 	}
 	if(wcnss_edge){

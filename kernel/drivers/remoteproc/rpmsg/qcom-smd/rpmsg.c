@@ -68,6 +68,7 @@ static void qcom_smd_quiesce_ept(rpmsg_endpoint*ept){
 	endpoint->callback=NULL;
 	if(qsdev->endpoint==endpoint)qsdev->endpoint=NULL;
 	mutex_unlock(&endpoint->channel->rx_lock);
+	qcom_smd_channel_close(endpoint->channel);
 }
 
 static void qcom_smd_destroy_ept(rpmsg_endpoint*ept){
@@ -77,7 +78,6 @@ static void qcom_smd_destroy_ept(rpmsg_endpoint*ept){
 	endpoint=container_of(ept,qcom_smd_endpoint,ept);
 	qcom_smd_quiesce_ept(ept);
 	if(endpoint->channel){
-		qcom_smd_channel_close(endpoint->channel);
 		if(ept->rpdev){
 			qsdev=container_of(ept->rpdev,qcom_smd_device,rpdev);
 			if(qsdev->endpoint==endpoint)qsdev->endpoint=NULL;
