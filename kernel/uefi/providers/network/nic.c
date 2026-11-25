@@ -645,6 +645,7 @@ int efi_net_nic_create(
 	nic->snp_interface=nic->backing+offsetof(efi_net_nic_pool,snp);
 	nic->adapter_interface=nic->backing+offsetof(efi_net_nic_pool,adapter);
 	nic->config_interface=nic->backing+offsetof(efi_net_nic_pool,config);
+	if(info->flags&NETDEV_F_MULTICAST)nic->ip6_config_interface=nic->backing+offsetof(efi_net_nic_pool,ip6_config);
 	nic->vlan_interface=nic->backing+offsetof(efi_net_nic_pool,vlan);
 	nic->path_interface=nic->backing+offsetof(efi_net_nic_pool,path);
 	efi_net_nic_pool pool={0};
@@ -676,6 +677,12 @@ int efi_net_nic_create(
 		.get_data=(void*)efi_net_stub(state,EFI_NET_CONFIG_GET_DATA),
 		.register_data_notify=(void*)efi_net_stub(state,EFI_NET_CONFIG_REGISTER_NOTIFY),
 		.unregister_data_notify=(void*)efi_net_stub(state,EFI_NET_CONFIG_UNREGISTER_NOTIFY),
+	};
+	pool.ip6_config=(efi_ip6_config_protocol){
+		.set_data=(void*)efi_net_stub(state,EFI_NET_IP6_CONFIG_SET),
+		.get_data=(void*)efi_net_stub(state,EFI_NET_IP6_CONFIG_GET),
+		.register_data_notify=(void*)efi_net_stub(state,EFI_NET_IP6_CONFIG_REGISTER),
+		.unregister_data_notify=(void*)efi_net_stub(state,EFI_NET_IP6_CONFIG_UNREGISTER),
 	};
 	pool.ip4_binding=(efi_service_binding_protocol){
 		.create_child=(void*)efi_net_stub(state,EFI_NET_BINDING_CREATE_CHILD),
@@ -717,9 +724,11 @@ int efi_net_nic_create(
 		{gEfiArpServiceBindingProtocolGuid,nic->backing+offsetof(efi_net_nic_pool,arp_binding)},
 		{gEfiVlanConfigProtocolGuid,nic->vlan_interface},
 		{gEfiDevicePathProtocolGuid,nic->path_interface},
+		{gEfiIp6ConfigProtocolGuid,nic->ip6_config_interface},
 	};
 	nic->handle=nic->backing;
-	status=efi_protocol_install_many(domain,&nic->handle,pairs,ARRAY_SIZE(pairs),false,true,NULL,NULL);
+	size_t pair_count=ARRAY_SIZE(pairs)-!nic->ip6_config_interface;
+	status=efi_protocol_install_many(domain,&nic->handle,pairs,pair_count,false,true,NULL,NULL);
 	if(status!=EFI_SUCCESS)goto fail;
 	uintn_t flags=spinlock_lock_irqsave(&state->nic_lock);
 	list_obj_add(&state->nics,&nic->node);

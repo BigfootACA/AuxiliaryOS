@@ -3,6 +3,7 @@ target-kernel-uefi-providers-network += $(O)/kernel/uefi/providers/network/nic.c
 target-kernel-uefi-providers-network += $(O)/kernel/uefi/providers/network/snp.c.o
 target-kernel-uefi-providers-network += $(O)/kernel/uefi/providers/network/config.c.o
 target-kernel-uefi-providers-network += $(O)/kernel/uefi/providers/network/ip4.c.o
+target-kernel-uefi-providers-network += $(O)/kernel/uefi/providers/network/ip6-config.c.o
 target-kernel-uefi-providers-network += $(O)/kernel/uefi/providers/network/udp4.c.o
 target-kernel-uefi-providers-network += $(O)/kernel/uefi/providers/network/tcp4.c.o
 target-kernel-uefi-providers-network += $(O)/kernel/uefi/providers/network/arp.c.o

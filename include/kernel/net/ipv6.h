@@ -75,6 +75,24 @@ typedef struct ipv6_dns_info{
 	uint32_t lifetime;
 }ipv6_dns_info;
 
+typedef struct ipv6_interface_view{
+	ipv6_address_info*addresses;
+	size_t address_capacity,address_count;
+	ipv6_route_info*routes;
+	size_t route_capacity,route_count;
+	struct in6_addr*dns;
+	size_t dns_capacity,dns_count;
+	uint32_t incarnation;
+	uint32_t dad_transmits;
+	bool automatic;
+}ipv6_interface_view;
+
+/*
+ * Read one device without initializing or changing the IPv6 configuration.
+ * NULL lists are ignored; counts include any entries beyond capacity.
+ */
+extern int ipv6_interface_read(net_device*dev,ipv6_interface_view*view);
+
 extern bool ipv6_address_equal(
 	const struct in6_addr*first,const struct in6_addr*second
 );

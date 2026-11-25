@@ -20,6 +20,7 @@
 #include<efi/protocols/simple_network.h>
 #include<efi/protocols/adapter_information.h>
 #include<efi/protocols/ip4_config2.h>
+#include<efi/protocols/ip6_config.h>
 #include<efi/protocols/ip4.h>
 #include<efi/protocols/udp4.h>
 #include<efi/protocols/tcp4.h>
@@ -97,6 +98,10 @@ typedef enum efi_net_method{
 	EFI_NET_VLAN_SET,
 	EFI_NET_VLAN_FIND,
 	EFI_NET_VLAN_REMOVE,
+	EFI_NET_IP6_CONFIG_SET,
+	EFI_NET_IP6_CONFIG_GET,
+	EFI_NET_IP6_CONFIG_REGISTER,
+	EFI_NET_IP6_CONFIG_UNREGISTER,
 	EFI_NET_METHOD_COUNT,
 }efi_net_method;
 
@@ -162,6 +167,7 @@ typedef struct efi_net_nic_pool{
 	efi_simple_network_mode mode;
 	efi_adapter_information_protocol adapter;
 	efi_ip4_config2_protocol config;
+	efi_ip6_config_protocol ip6_config;
 	efi_service_binding_protocol ip4_binding;
 	efi_service_binding_protocol udp4_binding;
 	efi_service_binding_protocol tcp4_binding;
@@ -254,6 +260,7 @@ typedef struct efi_net_nic{
 	uintn_t snp_interface;
 	uintn_t adapter_interface;
 	uintn_t config_interface;
+	uintn_t ip6_config_interface;
 	uintn_t vlan_interface;
 	uintn_t path_interface;
 	uintn_t wait_handle;
@@ -327,6 +334,7 @@ extern void efi_net_config_cleanup(efi_domain*domain,efi_net_nic*nic);
 extern efi_status efi_net_snp(efi_domain*domain,efi_net_nic*nic,unsigned method,const uint64_t*args);
 extern efi_status efi_net_adapter(efi_domain*domain,efi_net_nic*nic,unsigned method,const uint64_t*args);
 extern efi_status efi_net_config(efi_domain*domain,efi_net_nic*nic,unsigned method,const uint64_t*args);
+extern efi_status efi_net_ip6_config(efi_domain*domain,efi_net_nic*nic,unsigned method,const uint64_t*args);
 extern efi_status efi_net_ip4(efi_domain*domain,efi_net_child*child,unsigned method,const uint64_t*args);
 extern efi_status efi_net_udp4(efi_domain*domain,efi_net_child*child,unsigned method,const uint64_t*args);
 extern efi_status efi_net_tcp4(efi_domain*domain,efi_net_child*child,unsigned method,const uint64_t*args);

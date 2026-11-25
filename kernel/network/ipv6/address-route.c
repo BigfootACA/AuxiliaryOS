@@ -466,6 +466,21 @@ static void ipv6_route_fill(const ipv6_route_entry*entry,ipv6_route_info*info){
 	);
 }
 
+static void ipv6_connected_route_fill(const ipv6_address_entry*address,ipv6_route_info*info,uint64_t now){
+	net_device_info device;
+	memzero(info,sizeof(*info));
+	if(netdev_get_info(address->dev,&device)==0){
+		strlcpy(info->name,device.name,sizeof(info->name));
+		info->ifindex=device.ifindex;
+	}
+	ipv6_prefix_apply(&info->destination,&address->address,address->prefix_length);
+	info->source=address->address;
+	info->prefix_length=address->prefix_length;
+	info->flags=RTF_UP;
+	info->lifetime=ipv6_lifetime_remaining(address->valid_until_ms,now);
+	info->connected=true;
+}
+
 int ipv6_route_snapshot(ipv6_route_info*out,size_t capacity,size_t*written,size_t*total){
 	ipv6_address_entry*address;
 	ipv6_route_entry*route;
@@ -477,24 +492,7 @@ int ipv6_route_snapshot(ipv6_route_info*out,size_t capacity,size_t*written,size_
 	for(address=ipv6_addresses;address;address=address->next){
 		if(ipv6_deadline_expired(address->valid_until_ms,now)||(address->flags&IPV6_ADDRESS_F_DADFAILED)||!address->onlink)
 			continue;
-		if(used<capacity){
-			ipv6_route_info*info=&out[used++];
-			ipv6_address_info address_info;
-			ipv6_address_fill(address,&address_info);
-			memzero(info,sizeof(*info));
-			strlcpy(info->name,address_info.name,sizeof(info->name));
-			info->ifindex=address_info.ifindex;
-			ipv6_prefix_apply(
-				&info->destination,&address->address,address->prefix_length
-			);
-			info->source=address->address;
-			info->prefix_length=address->prefix_length;
-			info->flags=RTF_UP;
-			info->lifetime=ipv6_lifetime_remaining(
-				address->valid_until_ms,now
-			);
-			info->connected=true;
-		}
+		if(used<capacity)ipv6_connected_route_fill(address,&out[used++],now);
 		count++;
 	}
 	for(route=ipv6_routes;route;route=route->next){
@@ -505,6 +503,47 @@ int ipv6_route_snapshot(ipv6_route_info*out,size_t capacity,size_t*written,size_
 	spinlock_unlock(&ipv6_config_lock);
 	if(written)*written=used;
 	if(total)*total=count;
+	return 0;
+}
+
+int ipv6_interface_read(net_device*dev,ipv6_interface_view*view){
+	if(!dev||!view)RET(EINVAL);
+	view->address_count=view->route_count=view->dns_count=0;
+	spinlock_lock(&ipv6_config_lock);
+	uintn_t flags=spinlock_lock_irqsave(&dev->lock);
+	bool registered=dev->registered;
+	view->incarnation=dev->incarnation;
+	spinlock_unlock_irqrestore(&dev->lock,flags);
+	if(!registered){
+		spinlock_unlock(&ipv6_config_lock);
+		RET(ENODEV);
+	}
+	uint64_t now=ipv6_now_ms();
+	ipv6_interface_entry*interface=ipv6_interface_find_locked(dev);
+	view->automatic=!interface||interface->accept_ra;
+	view->dad_transmits=IPV6_DAD_TRANSMITS;
+	if(view->addresses||view->routes)for(ipv6_address_entry*a=ipv6_addresses;a;a=a->next){
+		if(a->dev!=dev||!ipv6_address_entry_usable(a,now))continue;
+		if(view->addresses){
+			size_t i=view->address_count++;
+			if(i<view->address_capacity)ipv6_address_fill(a,&view->addresses[i]);
+		}
+		if(view->routes&&a->onlink){
+			size_t i=view->route_count++;
+			if(i<view->route_capacity)ipv6_connected_route_fill(a,&view->routes[i],now);
+		}
+	}
+	if(view->routes)for(ipv6_route_entry*r=ipv6_routes;r;r=r->next){
+		if(r->dev!=dev||ipv6_deadline_expired(r->expires_at_ms,now))continue;
+		size_t i=view->route_count++;
+		if(i<view->route_capacity)ipv6_route_fill(r,&view->routes[i]);
+	}
+	if(view->dns)for(ipv6_dns_entry*d=ipv6_dns_servers;d;d=d->next){
+		if(d->dev!=dev||ipv6_deadline_expired(d->expires_at_ms,now))continue;
+		size_t i=view->dns_count++;
+		if(i<view->dns_capacity)view->dns[i]=d->server;
+	}
+	spinlock_unlock(&ipv6_config_lock);
 	return 0;
 }
 

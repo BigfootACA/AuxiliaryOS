@@ -29,6 +29,8 @@ static const uint8_t argument_counts[EFI_NET_METHOD_COUNT]={
 	[EFI_NET_ARP_DELETE]=3,[EFI_NET_ARP_FLUSH]=1,[EFI_NET_ARP_REQUEST]=4,
 	[EFI_NET_ARP_CANCEL]=3,[EFI_NET_VLAN_SET]=3,[EFI_NET_VLAN_FIND]=4,
 	[EFI_NET_VLAN_REMOVE]=2,
+	[EFI_NET_IP6_CONFIG_SET]=4,[EFI_NET_IP6_CONFIG_GET]=4,
+	[EFI_NET_IP6_CONFIG_REGISTER]=3,[EFI_NET_IP6_CONFIG_UNREGISTER]=3,
 };
 
 static unsigned network_argument_count(unsigned method){
@@ -51,6 +53,8 @@ static efi_net_nic*find_interface(efi_net_state*state,unsigned method,uintn_t ad
 			address==nic->adapter_interface)return nic;
 		if(method>=EFI_NET_CONFIG_SET_DATA&&method<=EFI_NET_CONFIG_UNREGISTER_NOTIFY&&
 			address==nic->config_interface)return nic;
+		if(method>=EFI_NET_IP6_CONFIG_SET&&method<=EFI_NET_IP6_CONFIG_UNREGISTER&&
+			address==nic->ip6_config_interface)return nic;
 		if(method==EFI_NET_VLAN_SET||method==EFI_NET_VLAN_FIND||method==EFI_NET_VLAN_REMOVE){
 			if(address==nic->vlan_interface)return nic;
 		}
@@ -60,7 +64,9 @@ static efi_net_nic*find_interface(efi_net_state*state,unsigned method,uintn_t ad
 
 static efi_status invoke_network(efi_domain*domain,void*data,unsigned method,const uint64_t*args){
 	efi_net_state*state=data;
-	if(method>=EFI_NET_METHOD_COUNT||!args[0]||args[0]>UINTN_MAX)return EFI_UNSUPPORTED;
+	bool ip6_config=method>=EFI_NET_IP6_CONFIG_SET&&method<=EFI_NET_IP6_CONFIG_UNREGISTER;
+	if(method>=EFI_NET_METHOD_COUNT)return EFI_UNSUPPORTED;
+	if(!args[0]||args[0]>UINTN_MAX)return ip6_config?EFI_INVALID_PARAMETER:EFI_UNSUPPORTED;
 	efi_status status=EFI_INVALID_PARAMETER;
 	if(method>=EFI_NET_IP4_GET_MODE_DATA&&method<=EFI_NET_ARP_CANCEL){
 		efi_net_child*child=efi_net_child_get(state,(uintn_t)args[0]);
@@ -118,7 +124,10 @@ static efi_status invoke_network(efi_domain*domain,void*data,unsigned method,con
 			}
 		}else{
 			efi_net_nic*nic=find_interface(state,method,(uintn_t)args[0]);
-			if(nic)status=efi_net_protocol(domain,NULL,method,args);
+			if(nic){
+				if(ip6_config)status=efi_net_ip6_config(domain,nic,method,args);
+				else status=efi_net_protocol(domain,NULL,method,args);
+			}
 		}
 	}
 	mutex_unlock(&state->lock);

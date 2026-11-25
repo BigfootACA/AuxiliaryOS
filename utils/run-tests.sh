@@ -1324,7 +1324,7 @@ for cpus in 1 4;do
 		'sync-file close/signal race: 256 passed, 0 failed' "concurrent close and signal retain callback storage"
 done
 
-run_case "efi-net" 4 no "loglevel=6 driver_selftest=efi-net,efi-net-regression kernel_only_test" net
+run_case "efi-net" 4 no "loglevel=6 driver_selftest=efi-net,efi-net-regression,efi-net-ip6-config kernel_only_test" net
 expect_in "efi-net" "$LOGDIR/efi-net.log" \
 	'EFI network self test done: [1-9][0-9]* passed, 0 failed' \
 	"EFI network protocols execute in the full suite"
@@ -1335,6 +1335,9 @@ expect_in "efi-net" "$LOGDIR/efi-net.log" \
 	'EFI network probe passed' "native EFI network traffic succeeds"
 expect_in "efi-net" "$LOGDIR/efi-net.log" \
 	'EFI IPv6 configuration probe passed' "native EFI IPv6 configuration succeeds"
+expect_in "efi-net" "$LOGDIR/efi-net.log" \
+	'EFI IPv6 configuration self test done: [1-9][0-9]* passed, 0 failed' \
+	"EFI IPv6 configuration uses scoped native state"
 expect_in "efi-net" "$LOGDIR/efi-net.log" \
 	'started 3/3 secondary cpus' "EFI network boot brings all four CPUs online"
 

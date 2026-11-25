@@ -369,16 +369,25 @@ static bool test_ip6_config(net_interface*nic){
 	size=0;
 	if(!require(config->get_data(config,efi_ip6_config_alt_interface_id,&size,NULL)==EFI_NOT_FOUND&&size==0,
 		"Ip6Config reports no alternative interface ID"))return false;
-	size=sizeof(*info);
+	size=capacity;
 	if(!require(config->get_data(NULL,efi_ip6_config_interface,&size,NULL)==EFI_INVALID_PARAMETER&&
 		config->get_data(config,efi_ip6_config_interface,NULL,NULL)==EFI_INVALID_PARAMETER&&
-		config->get_data(config,efi_ip6_config_maximum,&size,NULL)==EFI_INVALID_PARAMETER&&
 		config->get_data(config,efi_ip6_config_interface,&size,NULL)==EFI_INVALID_PARAMETER&&
 		config->get_data(config,efi_ip6_config_interface,&size,(void*)(UINTN_MAX-7))==EFI_INVALID_PARAMETER&&
-		size==sizeof(*info),"Ip6Config rejects bad selectors and guest ranges"))return false;
+		size==capacity,"Ip6Config rejects invalid guest ranges and This"))return false;
+	size=sizeof(policy);
+	if(!require(config->get_data(config,efi_ip6_config_maximum,&size,&policy)==EFI_NOT_FOUND,
+		"Ip6Config rejects an undefined selector"))return false;
 	if(!require(config->set_data(config,efi_ip6_config_policy,sizeof(policy),&policy)==EFI_WRITE_PROTECTED&&
 		config->register_data_notify(config,efi_ip6_config_interface,NULL)==EFI_INVALID_PARAMETER,
 		"Ip6Config denies writes and rejects an invalid notification event"))return false;
+	efi_event event=NULL;
+	if(!create_event(&event,"create an Ip6Config notification event"))return false;
+	ok=require(config->register_data_notify(config,efi_ip6_config_interface,event)==EFI_UNSUPPORTED&&
+		config->unregister_data_notify(config,efi_ip6_config_interface,event)==EFI_NOT_FOUND,
+		"Ip6Config does not register unsupported notifications");
+	close_event(event);
+	if(!ok)return false;
 	say("EFI IPv6 configuration probe passed");
 	return true;
 }
