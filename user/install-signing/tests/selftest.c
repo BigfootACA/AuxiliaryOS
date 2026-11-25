@@ -163,7 +163,7 @@ static void test_trustd_fixture(void)
 	      symlink(KEY_REAL_NAME, KEY_PATH) == 0 && chmod(TRUST_ROOT, 0555) == 0 &&
 	      install_manifest_verify_trustd(v_manifest, sizeof(v_manifest), 0, &manifest) ==
 		      AUX_INSTALL_E_KEY,
-	      "key symlink is rejected");
+	      "fixed-root key symlink is rejected");
 	cleanup_fixture();
 
 	check(mkdir(TRUST_REAL, 0755) == 0 &&
@@ -199,7 +199,15 @@ static void test_trustd_fixture(void)
 	      chmod(TRUST_ROOT, 0555) == 0 &&
 	      install_manifest_verify_trustd(v_manifest, sizeof(v_manifest), 0, &manifest) ==
 		      AUX_INSTALL_E_KEY,
-	      "non-regular key is rejected");
+	      "fixed-root directory key is rejected");
+	cleanup_fixture();
+
+	check(mkdir(TRUST_ROOT, 0755) == 0 &&
+	      mknod(KEY_PATH, S_IFCHR | 0444, makedev(1, 3)) == 0 &&
+	      chmod(TRUST_ROOT, 0555) == 0 &&
+	      install_manifest_verify_trustd(v_manifest, sizeof(v_manifest), 0, &manifest) ==
+		      AUX_INSTALL_E_KEY,
+	      "fixed-root special-file key is rejected");
 	cleanup_fixture();
 
 	check(!setup_fixture() && chmod(TRUST_ROOT, 0755) == 0 &&
@@ -213,7 +221,7 @@ static void test_trustd_fixture(void)
 	      chmod(TRUST_ROOT, 0555) == 0 &&
 	      install_manifest_verify_trustd(v_manifest, sizeof(v_manifest), 0, &manifest) ==
 		      AUX_INSTALL_E_KEY,
-	      "oversized key is rejected");
+	      "fixed-root oversized key is rejected");
 	cleanup_fixture();
 }
 
