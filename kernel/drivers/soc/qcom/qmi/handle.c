@@ -106,7 +106,10 @@ int qmi_connect_service(qmi_handle*qmi,uint32_t id,uint32_t version,uint32_t ins
 	int r;
 	if(!qmi||!id||!version)return EINVAL;
 	if(qmi->connected||qmi->pending)return EBUSY;
-	if((r=qmi_find_service(id,version,instance,node,&service)))return r;
+	r = qmi_find_service(id, QMI_SERVICE_VERSION_MAJOR(version), instance, node,
+			     &service);
+	if (r)
+		return r;
 	uintn_t flags=spinlock_lock_irqsave(&qmi->rx.lock);
 	qmi->service=service;
 	qmi->connected=true;

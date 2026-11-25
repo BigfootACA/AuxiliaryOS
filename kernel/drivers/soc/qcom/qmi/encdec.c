@@ -61,17 +61,22 @@ static int qmi_xfer(
 		uint8_t*field=(uint8_t*)object+ei->offset;
 		size_t n,size;
 		if(ei->data_type==QMI_DATA_LEN){
-			size=ei->elem_size==1?1:2;
+			size = ei->elem_size;
+			if (size != 1 && size != 2)
+				return EINVAL;
 			if(have_count||ei+1==end||ei[1].data_type==QMI_EOTI||
 				ei[1].array_type!=VAR_LEN_ARRAY)return EINVAL;
 			if(size>capacity-pos)return EMSGSIZE;
 			if(encode){
 				memcpy(&count,field,sizeof(count));
-				if(count>(size==1?UINT8_MAX:UINT16_MAX)||count>ei[1].elem_len)return EINVAL;
+				if (count > (size == 1 ? UINT8_MAX : UINT16_MAX) ||
+					count > ei[1].elem_len)
+					return EINVAL;
 				wire[pos]=count;
-				if(size==2)wire[pos+1]=count>>8;
+				if (size > 1)
+					wire[pos + 1] = count >> 8;
 			}else{
-				count=size==1?wire[pos]:qmi_get_u16(wire+pos);
+				count = size == 1 ? wire[pos] : qmi_get_u16(wire + pos);
 				memcpy(field,&count,sizeof(count));
 			}
 			pos+=size;
@@ -97,8 +102,12 @@ static int qmi_xfer(
 				pos+=done;
 			}
 		}else if(ei->data_type==QMI_STRING){
-			if(ei->array_type!=NO_ARRAY||ei->elem_size!=1||!ei->elem_len)return EINVAL;
-			size=depth?((ei->elem_len<=UINT8_MAX)?1:2):0;
+			if (ei->array_type != NO_ARRAY ||
+				(ei->elem_size != 1 && ei->elem_size != 2) ||
+				!ei->elem_len)
+				return EINVAL;
+			size = ei->elem_size == 2 ? 2 : depth ?
+			((ei->elem_len <= UINT8_MAX) ? 1 : 2) : 0;
 			if(size>capacity-pos)return EMSGSIZE;
 			if(encode){
 				n=strnlen((char*)field,ei->elem_len);

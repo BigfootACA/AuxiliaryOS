@@ -16,6 +16,7 @@
 #define QMI_RESULT_FAILURE_V01 1
 #define QMI_ERR_NONE_V01 0
 #define QMI_ERR_NOT_SUPPORTED_V01 94
+#define QMI_SERVICE_VERSION_MAJOR(version) ((uint32_t)(version) & 0xffU)
 
 typedef struct qmi_header{
 	uint8_t type;

@@ -18,3 +18,11 @@ are bounded and unaligned-safe; unknown optional TLVs are skipped, duplicate
 known TLVs and missing mandatory TLVs are rejected. QMI_DATA_LEN is a native
 uint32_t in the object and one or two bytes on the wire. String elem_len is the
 destination capacity, including its terminator (as required by Linux decode).
+
+LOC revision/register events, start, stop and event indications follow loc v02.97
+(qmimsgs/loc/api/location_service_v02.h and src/location_service_v02.c).
+The service ID is 16 (the generated service object's 0x10 field); 10015 in
+that object is its maximum message length. The baseline SV list and common
+position fields are decoded; unselected optional TLVs use the generic decoder
+skip rule. Numeric fix data retain their wire bit patterns without floating
+point in the kernel.
