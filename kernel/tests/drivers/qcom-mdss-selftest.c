@@ -462,6 +462,57 @@ out:
 	return error;
 }
 
+static int split_dsc_panel_case(struct mdss_fixture *fixture)
+{
+	static const display_dsc_config dsc = {
+		.dsc_version_major = 1, .dsc_version_minor = 2,
+		.bits_per_component = 8, .line_buf_depth = 9, .bits_per_pixel = 128,
+		.pic_width = 1080, .pic_height = 1920, .slice_width = 540,
+		.slice_height = 12, .slice_count = 2, .slice_chunk_size = 540,
+		.initial_xmit_delay = 512, .convert_rgb = true,
+	};
+	display_encoder encoder[2] = {{ .index = 0 }, { .index = 1 }};
+	device consumer = {0};
+	display_plane *plane;
+	display_crtc *crtc;
+	qcom_dpu *dpu = zalloc(sizeof(*dpu));
+	int r;
+
+	if (!dpu)
+		return ENOMEM;
+	dpu->dev = &fixture->dev;
+	dpu->mdss = fixture->dev.data;
+	dpu->variant = &dpu_v12_4_eliza;
+	dpu->vsync_rate = 19200000;
+	spinlock_init(&dpu->irq_lock);
+	for (unsigned int i = 0; i < dpu->variant->pipe_count; i++) {
+		dpu->pipes[i].dpu = dpu;
+		dpu->pipes[i].crtc.index = i;
+	}
+	r = qcom_dpu_bind_output_topology(dpu, &consumer, QCOM_DPU_INTF_DSI,
+					 1, 2, &encoder[0], &plane, &crtc);
+	if (!check(!r && crtc == &dpu->pipes[0].crtc && dpu->pipes[0].split_peer == &dpu->pipes[1],
+		   "bind two mixers to one DSI interface"))
+		goto out;
+	r = qcom_dpu_configure_output_mode(dpu, &consumer, &encoder[0], false);
+	if (!r)
+		r = qcom_dpu_configure_output_dsc(dpu, &consumer, &encoder[0], &dsc, false);
+	if (!check(!r && dpu->pipes[0].dsc_configured && dpu->pipes[1].dsc_configured,
+		   "configure both DSC encoders for the command panel"))
+		goto out;
+	r = qcom_dpu_bind_output_topology(dpu, &consumer, QCOM_DPU_INTF_DSI,
+					 2, 1, &encoder[1], &plane, &crtc);
+	if (!r)
+		r = qcom_dpu_configure_output_mode(dpu, &consumer, &encoder[1], false);
+	if (!check(!r && crtc == &dpu->pipes[2].crtc && !dpu->pipes[2].dsc_configured,
+		   "retain a separate command interface beside the split DSC output"))
+		goto out;
+	r = 0;
+out:
+	free(dpu);
+	return r ?: (failed ? EIO : 0);
+}
+
 static int mdss_cascade_case(const char *compatible)
 {
 	struct mdss_fixture *fixture = zalloc(sizeof(*fixture));
@@ -556,6 +607,8 @@ static int mdss_cascade_case(const char *compatible)
 	fixture->regs[MDSS_TEST_STATUS] = 0;
 	irq_enable(fixture->child_irq[0]);
 	require(!command_panel_case(fixture), "complete command panel frames through native MDSS");
+	if (!strcmp(compatible, "qcom,mdss"))
+		require(!split_dsc_panel_case(fixture), "configure two independent downstream DSI outputs");
 	before = fixture->masks;
 	require(!fixture_stop(fixture) && fixture->masks == before + 1 &&
 		!irq_domain_find(fixture->tree, fixture->dev.of.node),
