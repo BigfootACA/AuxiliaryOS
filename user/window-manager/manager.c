@@ -4530,6 +4530,7 @@ static int32_t wm_on_handheld_lifecycle_ack(
 }
 
 static void wm_bus_activity(ipcbus_writer*writer,const wm_state*state){
+	wm_gesture_extra*extra=state?state->gesture_extra:NULL;
 	ipcbus_writer_init(writer,NULL,0);
 	ipcbus_write_map_begin(writer);
 	wm_bus_int(writer,"timestamp",(int64_t)state->last_activity_ms);
@@ -4704,6 +4705,7 @@ static int32_t wm_bus_dispatch(int bus,ipcbus_call*call,const ipcbus_message*mes
 }
 
 static int wm_bus_open(wm_state*state){
+	wm_gesture_extra*extra=state?state->gesture_extra:NULL;
 	static const struct{
 		const char*name;
 		ipcbus_method_cb callback;
@@ -4814,6 +4816,7 @@ static int wm_bus_open(wm_state*state){
  * everything again, so the manager never waits on a slow reader.
  */
 static void wm_bus_notify(wm_state*state){
+	wm_gesture_extra*extra=state?state->gesture_extra:NULL;
 	ipcbus_writer writer;
 	uint32_t top,bottom;
 	if(state->activity_property>=0&&

@@ -187,6 +187,12 @@ static inline bool window_activity_accepts_input(enum window_activity_state stat
 #define WINDOW_GESTURE_EDGE_LEFT       1U
 #define WINDOW_GESTURE_EDGE_RIGHT      2U
 
+#define WINDOW_GESTURE_CONTACT_NONE    0U
+#define WINDOW_GESTURE_CONTACT_DOWN    1U
+#define WINDOW_GESTURE_CONTACT_MOTION  2U
+#define WINDOW_GESTURE_CONTACT_UP      3U
+#define WINDOW_GESTURE_CONTACT_CANCEL  4U
+
 /* Keyboard lock state the seat keeps for all windows (window_event_input.locks). */
 #define WINDOW_LOCK_CAPS   UINT32_C(0x00000001)
 #define WINDOW_LOCK_NUM    UINT32_C(0x00000002)

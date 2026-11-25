@@ -191,6 +191,8 @@ static int answer_manager_window(gui_window_answer*answer){
 	ipcbus_write_map_end(writer);
 	ipcbus_write_key(writer,"title");
 	ipcbus_write_string(writer,"Client");
+	ipcbus_write_key(writer,"gestureExclusions");
+	ipcbus_write_blob(writer,test.gesture_exclusions,sizeof(test.gesture_exclusions));
 	put_bool(writer,"visible",true);
 	put_bool(writer,"focused",true);
 	put_bool(writer,"manager",false);

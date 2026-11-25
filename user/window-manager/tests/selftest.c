@@ -2325,6 +2325,7 @@ static void test_nested_transient_cleanup(void){
 	check(!state.transient_count,"removing a transient owner clears its entire descendant chain");
 }
 
+<<<<<<< HEAD
 static void test_configuration_retry_path(void){
 	static wm_state state={0};
 	gui_window_manager_window window={
