@@ -302,6 +302,14 @@ static void block_test_nvme_dev_numbers(void){
 		"reject an NVMe minor range that overflows the device encoding");
 }
 
+static void block_test_nvme_quiesce(void){
+	nvme_controller controller={0};
+	check(!nvme_controller_quiesce(&controller),
+		"quiesce an idle NVMe controller without retaining DMA mappings");
+	check(nvme_controller_stop(NULL)==EINVAL,
+		"reject a missing NVMe controller during unbind");
+}
+
 static void block_test_identity_lifetime(void){
 	gendisk*parent=zalloc(sizeof(*parent)),*child=zalloc(sizeof(*child));
 	if(!parent||!child){
@@ -2152,6 +2160,7 @@ static void block_selftest(void){
 	block_test_nvme_stop_ownership();
 	block_test_nvme_start_failure();
 	block_test_nvme_dev_numbers();
+	block_test_nvme_quiesce();
 	block_test_nvme_concurrent();
 	block_test_raw_write_race();
 	block_test_whole_disk_claim_guard();

@@ -256,6 +256,7 @@ extern int nvme_controller_start(nvme_controller*controller);
 extern int nvme_controller_quiesce(nvme_controller*controller);
 extern int nvme_controller_stop(nvme_controller*controller);
 extern int nvme_controller_reinitialize(nvme_controller*controller);
+extern int nvme_quiesce(pci_dev*pdev);
 extern bool nvme_controller_release_allowed(bool enabled,int disable_error);
 #ifdef CONFIG_FULL_SELFTEST
 extern void nvme_test_set_wait_hook(nvme_controller *controller,

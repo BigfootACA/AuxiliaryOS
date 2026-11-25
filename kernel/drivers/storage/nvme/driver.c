@@ -246,10 +246,10 @@ fail:
 	return r;
 }
 
-static int nvme_quiesce(pci_dev*pdev){
+int nvme_quiesce(pci_dev*pdev){
 	nvme_controller*c=pci_get_drvdata(pdev);
 	if(!c)return 0;
-	return nvme_controller_quiesce(c);
+	return nvme_controller_stop(c);
 }
 
 static void nvme_remove(pci_dev*pdev){
