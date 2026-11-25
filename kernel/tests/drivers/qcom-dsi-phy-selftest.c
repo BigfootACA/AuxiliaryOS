@@ -48,43 +48,46 @@ static bool qcom_dsi_phy_test_clock_lane(bool continuous){
 	return good;
 }
 
-static bool qcom_dsi_phy_test_clock_ids(bool downstream,unsigned id){
+static bool qcom_dsi_phy_test_clock_ids(const char*soc,const char*compatible,unsigned id,unsigned base){
 	uint32_t storage[256];
 	fdt tree=storage;
 	device dev={.id="dsi-phy-clock-id-test",.status=DEVICE_STARTED};
-	device consumer={.status=DEVICE_STARTED};
+	device consumer={.status=DEVICE_STARTED,.features={.early=true,.console=true}};
 	qcom_dsi_phy d={.dev=&dev,.id=id};
-	snprintf(
-		dev.id,sizeof(dev.id),"qcom,mdss_dsi_phy_%s%u",
-		downstream?"downstream":"mainline",id
-	);
 	of_match*match=NULL;
 	clk*byte=NULL,*pixel=NULL;
-	unsigned base=downstream?id*DSI_PHY_CLOCK_COUNT:0;
 	fdt32_t clocks[]={cpu_to_fdt32(0x100),cpu_to_fdt32(base),
 		cpu_to_fdt32(0x100),cpu_to_fdt32(base+1)};
-	int node;
+	int node,provider,r;
 	bool valid=false;
 	if(fdt_create_empty_tree(tree,sizeof(storage))||
-	   fdt_setprop_string(tree,0,"compatible",downstream?"qcom,dsi-phy-v5.2":"qcom,sm8550-dsi-phy-4nm")||
-	   fdt_setprop_u32(tree,0,"phandle",0x100)||
-	   fdt_setprop_u32(tree,0,"#clock-cells",1))return false;
+	   fdt_setprop_string(tree,0,"compatible",soc)||
+	   (provider=fdt_add_subnode(tree,0,"phy"))<0||
+	   fdt_setprop_string(tree,provider,"compatible",compatible)||
+	   fdt_setprop_u32(tree,provider,"phandle",0x100)||
+	   fdt_setprop_u32(tree,provider,"#clock-cells",1))return false;
 	if((node=fdt_add_subnode(tree,0,"consumer"))<0||
 	   fdt_setprop(tree,node,"clocks",clocks,sizeof(clocks)))return false;
-	dev.of=(of_node){.fdt=&tree,.node=0};
+	provider=fdt_path_offset(tree,"/phy");
+	dev.of=(of_node){.fdt=&tree,.node=provider};
 	consumer.of=(of_node){.fdt=&tree,.node=node};
-	if(!driver_find_by_node(tree,0,&match)||!match||!(d.variant=match->data))return false;
-	if(dsi_phy_register_clocks(&d))return false;
+	if(!driver_find_by_node(tree,provider,&match)||!match||!(d.variant=match->data))return false;
+	if(clk_boot_handoff_register(&consumer))return false;
+	if((r=dsi_phy_register_clocks(&d))!=0){
+		log_error("%s PHY%u clock handoff: %s",soc,id,strerror(r));
+		clk_boot_handoff_cancel(&consumer);
+		return false;
+	}
 	byte=clk_get_index(&consumer,0);
 	pixel=clk_get_index(&consumer,1);
 	valid=byte&&pixel&&byte->hw==d.clock_hws[DSI_PHY_BYTE_PLL_CLK]&&
-		pixel->hw==d.clock_hws[DSI_PHY_PIXEL_PLL_CLK];
-	if(downstream&&id){
-		uint32_t wrong=0;
-		valid=valid&&!clk_provider_simple_xlate(&d.clock_provider,&wrong,1);
-	}
+		pixel->hw==d.clock_hws[DSI_PHY_PIXEL_PLL_CLK]&&
+		clk_hw_boot_protected(byte->hw)&&clk_hw_boot_protected(pixel->hw);
+	uint32_t wrong=base?0:2;
+	valid=valid&&!clk_provider_simple_xlate(&d.clock_provider,&wrong,1);
 	clk_put(pixel);
 	clk_put(byte);
+	clk_boot_handoff_cancel(&consumer);
 	if(dsi_phy_unregister_clocks(&d))valid=false;
 	return valid;
 }
@@ -302,10 +305,11 @@ static int qcom_dsi_phy_clock_selftest(void){
 	check(qcom_dsi_phy_test_v52_resources(true),"map downstream V5.2 embedded lanes and PLL window");
 	check(qcom_dsi_phy_test_clock_lane(false),"clear inherited PHY forced-HS bits for burst clocking");
 	check(qcom_dsi_phy_test_clock_lane(true),"set PHY forced-HS bits only for continuous clocking");
-	check(qcom_dsi_phy_test_clock_ids(false,0),"resolve mainline PHY0 clock IDs 0 and 1");
-	check(qcom_dsi_phy_test_clock_ids(false,1),"resolve mainline PHY1 clock IDs 0 and 1");
-	check(qcom_dsi_phy_test_clock_ids(true,0),"resolve downstream PHY0 clock IDs 0 and 1");
-	check(qcom_dsi_phy_test_clock_ids(true,1),"resolve downstream PHY1 clock IDs 2 and 3");
+	check(qcom_dsi_phy_test_clock_ids("qcom,eliza","qcom,sm8650-dsi-phy-4nm",0,0),"resolve mainline PHY0 clock IDs 0 and 1");
+	check(qcom_dsi_phy_test_clock_ids("qcom,eliza","qcom,sm8650-dsi-phy-4nm",1,0),"resolve mainline PHY1 clock IDs 0 and 1");
+	check(qcom_dsi_phy_test_clock_ids("qcom,kalama","qcom,dsi-phy-v5.2",0,0),"resolve downstream PHY0 clock IDs 0 and 1");
+	check(qcom_dsi_phy_test_clock_ids("qcom,kalama","qcom,dsi-phy-v5.2",1,2),"resolve downstream PHY1 clock IDs 2 and 3");
+	check(qcom_dsi_phy_test_clock_ids("qcom,kera","qcom,dsi-phy-v5.2",1,0),"protect Kera PHY1 clock IDs 0 and 1 for splash handoff");
 	if((r=qcom_dsi_phy_build_clock_tree(tree,4096,&phy_node,&consumer_node))!=0)goto out;
 	provider_dev.of=(of_node){.fdt=&holder,.node=phy_node};
 	consumer.of=(of_node){.fdt=&holder,.node=consumer_node};

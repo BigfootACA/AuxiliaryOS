@@ -75,7 +75,7 @@ typedef struct qcom_dsi_phy_variant{
 	bool pll_inside_phy;
 	bool iface_clk_optional;
 	bool downstream_pll_provider;
-	bool global_clock_ids;
+	unsigned (*clock_id_base)(fdt tree,unsigned id);
 }qcom_dsi_phy_variant;
 
 typedef struct qcom_dsi_dphy_timing{

@@ -276,6 +276,12 @@ static const qcom_dsi_phy_variant phy_3nm_v72={
 	.supports_cphy=true,
 };
 
+static unsigned dsi_phy_v52_clock_id_base(fdt tree,unsigned id){
+	/* Kera numbers the two PLL outputs from zero at each PHY phandle. */
+	if(tree&&fdt_node_check_compatible(tree,0,"qcom,kera")==0)return 0;
+	return id*DSI_PHY_CLOCK_COUNT;
+}
+
 /* Downstream maps the lanes inside "dsi_phy" and names the PLL window "pll_base". */
 static const qcom_dsi_phy_variant phy_4nm_v52_downstream={
 	.name="4nm-v5.2 downstream",
@@ -289,7 +295,7 @@ static const qcom_dsi_phy_variant phy_4nm_v52_downstream={
 	.quirks=DSI_PHY_QUIRK_V5_2,
 	.supports_cphy=true,
 	.iface_clk_optional=true,
-	.global_clock_ids=true,
+	.clock_id_base=dsi_phy_v52_clock_id_base,
 };
 
 static const qcom_dsi_phy_variant phy_3nm_v72_downstream={
