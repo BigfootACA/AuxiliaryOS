@@ -1371,6 +1371,15 @@ if group_selected rofs||group_runs_case all-smp1||group_runs_case all-kernel-smp
 fi
 
 if group_selected ufs-write;then
+	TESTS=$((TESTS+1))
+	if sh "$TOPDIR/utils/tests/block-raw-lock.sh" "$LOGDIR/raw-lock" \
+		>"$LOGDIR/block-raw-lock.log" 2>&1;then
+		say "  ok   interrupted raw write admission returns EINTR"
+	else
+		echo "FAIL block-raw-lock"
+		cat "$LOGDIR/block-raw-lock.log"
+		FAILURES=$((FAILURES+1))
+	fi
 	if ! sh "$TOPDIR/utils/ufs-write-image.sh" "$LOGDIR" \
 		>"$LOGDIR/ufs-image.log" 2>&1;then
 		echo "FAIL: create UFS write regression images"
