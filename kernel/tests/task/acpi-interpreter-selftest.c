@@ -158,6 +158,10 @@ static int interpreter_fixture(void){
 			"honor an AML Stall without entering a scheduler sleep");
 		check(!acpi_interpreter_evaluate_string("\\TST0.STR0",string,sizeof(string))&&
 			!strcmp(string,"auxos"),"marshal a returned AML string with bounds");
+		check(acpi_interpreter_evaluate_string("\\TST0.STR0",string,5)==ERANGE,
+			"report a string that does not fit its destination");
+		check(acpi_interpreter_evaluate_string("\\TST0.BADT",string,sizeof(string))==EPROTO,
+			"reject a non-string AML result without using freed storage");
 		check(acpi_interpreter_evaluate_integer("\\TST0.BADT",&value)==EPROTO,
 			"reject an integer request for a package result");
 		check(acpi_interpreter_evaluate_integer("\\TST0.NONE",&value)==ENOENT,

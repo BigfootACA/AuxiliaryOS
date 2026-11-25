@@ -182,10 +182,17 @@ int acpi_interpreter_evaluate_string(const char*path,char*value,size_t size){
 	status=AcpiEvaluateObject(NULL,(ACPI_STRING)path,NULL,&buffer);
 	if(ACPI_FAILURE(status))return interpreter_error(status);
 	object=buffer.Pointer;
-	if(!object||object->Type!=ACPI_TYPE_STRING||!object->String.Pointer||
-		object->String.Length>=size){
+	if(!object){
 		AcpiOsFree(buffer.Pointer);
-		return object&&object->Type==ACPI_TYPE_STRING?ERANGE:EPROTO;
+		return EPROTO;
+	}
+	if(object->Type!=ACPI_TYPE_STRING||!object->String.Pointer){
+		AcpiOsFree(buffer.Pointer);
+		return EPROTO;
+	}
+	if(object->String.Length>=size){
+		AcpiOsFree(buffer.Pointer);
+		return ERANGE;
 	}
 	memcpy(value,object->String.Pointer,object->String.Length);
 	value[object->String.Length]='\0';
