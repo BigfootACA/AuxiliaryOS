@@ -286,6 +286,22 @@ static __attribute__((noinline)) void block_test_nvme_start_failure(void){
 		"release NVMe start failure queues after RDY clears");
 }
 
+static void block_test_nvme_dev_numbers(void){
+	dev_t first,second,partition;
+	check(!nvme_namespace_dev_number(0,1,&first),
+		"allocate an NVMe namespace device number");
+	check(!nvme_namespace_dev_number(0,2,&second)&&
+		major(first)!=BLOCK_EXTENDED_MAJOR&&
+		minor(first)+BLOCK_MAX_PARTITIONS<=minor(second),
+		"separate namespace partitions from the next NVMe namespace");
+	partition=makedev(major(first),minor(first)+BLOCK_LEGACY_PARTITIONS);
+	check(partition!=second,"keep a namespace partition distinct from namespace 2");
+	check(nvme_namespace_dev_number(0,0,&partition)==EINVAL,
+		"reject an invalid NVMe namespace id");
+	check(nvme_namespace_dev_number(UINT_MAX,1,&partition)==ENOSPC,
+		"reject an NVMe minor range that overflows the device encoding");
+}
+
 static void block_test_identity_lifetime(void){
 	gendisk*parent=zalloc(sizeof(*parent)),*child=zalloc(sizeof(*child));
 	if(!parent||!child){
@@ -2135,6 +2151,7 @@ static void block_selftest(void){
 	block_test_nvme_identity();
 	block_test_nvme_stop_ownership();
 	block_test_nvme_start_failure();
+	block_test_nvme_dev_numbers();
 	block_test_nvme_concurrent();
 	block_test_raw_write_race();
 	block_test_whole_disk_claim_guard();

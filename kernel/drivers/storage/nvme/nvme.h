@@ -59,7 +59,8 @@ extern "C"{
 #define NVME_PRP_ENTRIES (NVME_PAGE_SIZE/sizeof(uint64_t))
 #define NVME_BOUNCE_SIZE (128U*1024U)
 #define NVME_MAX_NAMESPACES 64U
-#define NVME_MAJOR 259U
+#define NVME_MAJOR 260U
+#define NVME_MINOR_LIMIT ((1U<<20)-1U)
 
 typedef struct nvme_command nvme_command;
 typedef struct nvme_completion nvme_completion;
@@ -260,6 +261,9 @@ extern bool nvme_controller_release_allowed(bool enabled,int disable_error);
 extern void nvme_test_set_wait_hook(nvme_controller *controller,
 	nvme_test_wait_fn hook);
 #endif
+extern int nvme_namespace_dev_number(
+	unsigned instance,uint32_t namespace_id,dev_t*dev
+);
 extern void nvme_namespace_identity(
 	blk_disk_identity*identity,const nvme_id_namespace*identify,
 	const void*descriptors,size_t length

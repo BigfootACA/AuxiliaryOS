@@ -23,6 +23,16 @@
 static spinlock nvme_instance_lock=spinlock_initiator;
 static unsigned nvme_next_instance;
 
+int nvme_namespace_dev_number(unsigned instance,uint32_t namespace_id,dev_t*dev){
+	uint64_t slot,minor;
+	if(!dev||!namespace_id||namespace_id>NVME_MAX_NAMESPACES)return EINVAL;
+	slot=(uint64_t)instance*NVME_MAX_NAMESPACES+(namespace_id-1U);
+	minor=slot*BLOCK_MAX_PARTITIONS;
+	if(minor>NVME_MINOR_LIMIT-(BLOCK_MAX_PARTITIONS-1U))return ENOSPC;
+	*dev=makedev(NVME_MAJOR,(unsigned)minor);
+	return 0;
+}
+
 static unsigned nvme_format_index(uint8_t format){
 	return (format&0x0fU)|((format&0x60U)>>1U);
 }
@@ -154,7 +164,10 @@ static int nvme_register_namespace(nvme_controller*c,uint32_t id){
 		free(n);
 		return EINVAL;
 	}
-	n->disk.dev=makedev(NVME_MAJOR,c->instance*NVME_MAX_NAMESPACES+id);
+	if((r=nvme_namespace_dev_number(c->instance,id,&n->disk.dev))!=0){
+		free(n);
+		return r;
+	}
 	n->disk.capacity=sectors;
 	n->disk.logical_block_size=block_size;
 	n->disk.read_only=!!(identify->namespace_attributes&BIT(0));
