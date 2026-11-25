@@ -3,6 +3,7 @@
 
 #include"qcom-dsi-host.h"
 #include<errno.h>
+#include<libfdt.h>
 #include<string.h>
 #include<kernel/soc/clock.h>
 #include<kernel/soc/phy.h>
@@ -15,23 +16,64 @@ static clk*dsi_find_clock(qcom_dsi*d,const char*name){
 	return NULL;
 }
 
-int dsi_set_link_parents(qcom_dsi *d)
+static int dsi_downstream_link_clocks(qcom_dsi *d, clk **sources, clk **parents)
 {
-	static const char *const sources[] = { "byte_src", "pixel_src" };
-	static const char *const parents[] = { "dsi_pll_byte", "dsi_pll_pixel" };
-	bool modern;
+	const char *property = d->downstream_secondary ?
+		"qcom,dsi-select-sec-clocks" : "qcom,dsi-select-clocks";
+	of_node *panel = &d->downstream_panel;
+	fdt tree = of_node_get_fdt(panel);
+	int count;
+
+	if (!tree)
+		return 0;
+	count = fdt_stringlist_count(tree, panel->node, property);
+	if (count == -FDT_ERR_NOTFOUND)
+		return 0;
+	if (count < 1)
+		return EINVAL;
+	for (int i = 0; i < count; i++) {
+		const char *name = fdt_stringlist_get(tree, panel->node, property, i, NULL);
+		unsigned int index;
+
+		if (!name)
+			return EINVAL;
+		if (!strncmp(name, "pll_byte", sizeof("pll_byte") - 1))
+			index = 0;
+		else if (!strncmp(name, "pll_dsi", sizeof("pll_dsi") - 1))
+			index = 1;
+		else
+			continue;
+		if (!(parents[index] = dsi_find_clock(d, name)))
+			return EINVAL;
+	}
+	sources[0] = dsi_find_clock(d, "byte_clk_rcg") ?: dsi_find_clock(d, "src_byte_clk");
+	sources[1] = dsi_find_clock(d, "pixel_clk_rcg") ?: dsi_find_clock(d, "src_pixel_clk");
+	return sources[0] && sources[1] && parents[0] && parents[1] ? 0 : EINVAL;
+}
+
+int dsi_set_link_parents(qcom_dsi *d, bool adopt)
+{
+	clk *sources[2], *parents[2] = {0};
+	int r;
 
 	if (!d)
 		return EINVAL;
-	modern = dsi_find_clock(d, sources[0]) || dsi_find_clock(d, sources[1]);
-	if (!modern)
+	sources[0] = dsi_find_clock(d, "byte_src");
+	sources[1] = dsi_find_clock(d, "pixel_src");
+	if (sources[0] || sources[1]) {
+		parents[0] = dsi_find_clock(d, "dsi_pll_byte");
+		parents[1] = dsi_find_clock(d, "dsi_pll_pixel");
+	} else if (!adopt && d->downstream && d->downstream_active) {
+		r = dsi_downstream_link_clocks(d, sources, parents);
+		if (r)
+			return r;
+	}
+	if (!sources[0] && !sources[1])
 		return 0;
 	for (unsigned int i = 0; i < ARRAY_SIZE(sources); i++) {
-		clk *source = dsi_find_clock(d, sources[i]);
-		clk *parent = dsi_find_clock(d, parents[i]);
+		clk *source = sources[i], *parent = parents[i];
 		clk_hw *old;
 		clk *saved;
-		int r;
 
 		if (!source || !parent)
 			return EINVAL;
@@ -589,7 +631,7 @@ void dsi_log_ready_state(qcom_dsi *d)
 
 static int dsi_enable_controller(qcom_dsi *d, const display_timing *mode, bool adopt)
 {
-	int r = dsi_set_link_parents(d);
+	int r = dsi_set_link_parents(d, adopt);
 
 	if (r)
 		return r;

@@ -424,7 +424,7 @@ extern int dsi_power_off_pair_locked(qcom_dsi *d, qcom_dsi *peer);
 extern int dsi_quiesce_commands(qcom_dsi *d);
 extern int dsi_link_lock(void);
 extern void dsi_link_unlock(void);
-extern int dsi_set_link_parents(qcom_dsi *d);
+extern int dsi_set_link_parents(qcom_dsi *d, bool adopt);
 extern int dsi_restore_link_parents(qcom_dsi *d);
 extern int dsi_set_clock_rates(qcom_dsi *d);
 extern bool dsi_panel_owns_link(const qcom_dsi *d);

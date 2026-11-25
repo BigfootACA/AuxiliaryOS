@@ -3,6 +3,7 @@
 #include "../../drivers/interaction/display/qcom/qcom-dsi/qcom-dsi-host.h"
 #include "../../drivers/soc/phy/qcom/qcom-dsi-phy/qcom-dsi-phy.h"
 #include <kernel/tests/selftest.h>
+#include <libfdt.h>
 
 struct parent_state {
 	clk_hw hw;
@@ -14,9 +15,11 @@ struct parent_state {
 struct link_fixture {
 	device dev;
 	qcom_dsi host;
-	clk_fixed_rate old, target;
+	clk_fixed_rate old, target, pixel;
 	struct parent_state sources[2];
-	bool registered[4];
+	bool registered[5];
+	uint64_t panel_storage[128];
+	fdt panel_tree;
 	qcom_dsi_phy phys[2];
 	uint32_t common[2][0x200 / 4];
 	uint32_t lanes[2][0x280 / 4];
@@ -58,16 +61,17 @@ static const clk_ops parent_ops = {.get_parent = parent_get, .set_parent = paren
 static int parent_test(struct link_fixture *fixture)
 {
 	qcom_dsi *d = &fixture->host;
-	clk_hw *hws[4];
+	clk_hw *hws[5];
 	int r;
 
 	hws[0] = clk_fixed_rate_init(&fixture->old, "dsi-link-test-old", 19200000);
 	hws[1] = clk_fixed_rate_init(&fixture->target, "dsi-link-test-pll", 600000000);
+	hws[2] = clk_fixed_rate_init(&fixture->pixel, "dsi-link-test-pixel-pll", 155928000);
 	for (unsigned int i = 0; i < 2; i++) {
 		struct parent_state *state = &fixture->sources[i];
 
 		state->parents[0] = hws[0];
-		state->parents[1] = hws[1];
+		state->parents[1] = hws[i + 1];
 		state->reject = -1;
 		state->hw = (clk_hw){
 		    .name = i ? "dsi-link-test-pixel" : "dsi-link-test-byte",
@@ -76,7 +80,7 @@ static int parent_test(struct link_fixture *fixture)
 		    .ops = &parent_ops,
 		    .private = state,
 		};
-		hws[i + 2] = &state->hw;
+		hws[i + 3] = &state->hw;
 	}
 	for (unsigned int i = 0; i < ARRAY_SIZE(hws); i++) {
 		r = clk_hw_register(hws[i]);
@@ -89,21 +93,21 @@ static int parent_test(struct link_fixture *fixture)
 	d->clock_names[1] = "pixel_src";
 	d->clock_names[2] = "dsi_pll_byte";
 	d->clock_names[3] = "dsi_pll_pixel";
-	d->clocks[0] = clk_get_by_name(d->dev, hws[2]->name);
-	d->clocks[1] = clk_get_by_name(d->dev, hws[3]->name);
+	d->clocks[0] = clk_get_by_name(d->dev, hws[3]->name);
+	d->clocks[1] = clk_get_by_name(d->dev, hws[4]->name);
 	d->clocks[2] = clk_get_by_name(d->dev, hws[1]->name);
-	d->clocks[3] = clk_get_by_name(d->dev, hws[1]->name);
+	d->clocks[3] = clk_get_by_name(d->dev, hws[2]->name);
 	d->clock_count = 4;
 	if (!d->clocks[0] || !d->clocks[1] || !d->clocks[2] || !d->clocks[3])
 		return errno ?: EIO;
 	fixture->sources[1].reject = 1;
-	check(dsi_set_link_parents(d) == EIO && fixture->sources[0].selected == 1 &&
+	check(dsi_set_link_parents(d, false) == EIO && fixture->sources[0].selected == 1 &&
 		  fixture->sources[1].selected == 0 && d->saved_parents[0] && !d->saved_parents[1],
 	      "retain the first parent lease when the second runtime switch fails");
 	check(!dsi_restore_link_parents(d) && !fixture->sources[0].selected && !d->saved_parents[0],
 	      "restore the partial clock switch before stopping its source");
 	fixture->sources[1].reject = -1;
-	check(!dsi_set_link_parents(d) && fixture->sources[0].selected == 1 &&
+	check(!dsi_set_link_parents(d, false) && fixture->sources[0].selected == 1 &&
 		  fixture->sources[1].selected == 1 && d->saved_parents[0]->hw == hws[0] &&
 		  d->saved_parents[1]->hw == hws[0],
 	      "both runtime RCGs select the requested PLL and hold their previous parents");
@@ -115,6 +119,30 @@ static int parent_test(struct link_fixture *fixture)
 	check(!dsi_restore_link_parents(d) && !fixture->sources[0].selected &&
 		  !d->saved_parents[0] && !d->saved_parents[1],
 	      "retry the exact unfinished restore without switching completed clocks again");
+
+	static const char primary[] = "pll_byte_clk0\0pll_dsi_clk0";
+	static const char secondary[] = "pll_byte_clk1\0pll_dsi_clk1";
+	fixture->panel_tree = fixture->panel_storage;
+	if (fdt_create_empty_tree(fixture->panel_tree, sizeof(fixture->panel_storage)) ||
+	    fdt_setprop(fixture->panel_tree, 0, "qcom,dsi-select-clocks", primary, sizeof(primary)) ||
+	    fdt_setprop(fixture->panel_tree, 0, "qcom,dsi-select-sec-clocks", secondary, sizeof(secondary)))
+		return EIO;
+	d->downstream = d->downstream_active = d->downstream_secondary = true;
+	d->downstream_panel = (of_node){.fdt = &fixture->panel_tree, .node = 0};
+	d->clock_names[0] = "byte_clk_rcg";
+	d->clock_names[1] = "pixel_clk_rcg";
+	d->clock_names[2] = "pll_byte_clk1";
+	d->clock_names[3] = "pll_dsi_clk1";
+	check(!dsi_set_link_parents(d, true) && clk_get_parent(d->clocks[0]) == hws[0] &&
+	      clk_get_parent(d->clocks[1]) == hws[0],
+	      "adopting downstream firmware leaves its parent selection alone");
+	r = dsi_set_link_parents(d, false);
+	check(!r && clk_get_parent(d->clocks[0]) == hws[1] &&
+	      clk_get_parent(d->clocks[1]) == hws[2],
+	      "secondary cold link selects its declared PLLs instead of the boot oscillator");
+	check(!dsi_restore_link_parents(d) && clk_get_parent(d->clocks[0]) == hws[0] &&
+	      clk_get_parent(d->clocks[1]) == hws[0],
+	      "retiring the secondary link returns both RCGs to the oscillator");
 	return 0;
 }
 
@@ -209,7 +237,7 @@ static void phy_test(struct link_fixture *fixture)
 static int qcom_dsi_link_selftest(void)
 {
 	struct link_fixture *fixture;
-	clk_hw *hws[4];
+	clk_hw *hws[5];
 	int r, cleanup;
 
 	if (retained)
@@ -232,8 +260,9 @@ static int qcom_dsi_link_selftest(void)
 		clk_put(fixture->host.clocks[i]);
 	hws[0] = &fixture->old.hw;
 	hws[1] = &fixture->target.hw;
-	hws[2] = &fixture->sources[0].hw;
-	hws[3] = &fixture->sources[1].hw;
+	hws[2] = &fixture->pixel.hw;
+	hws[3] = &fixture->sources[0].hw;
+	hws[4] = &fixture->sources[1].hw;
 	for (unsigned int i = ARRAY_SIZE(hws); i; i--)
 		if (fixture->registered[i - 1]) {
 			cleanup = clk_hw_unregister(hws[i - 1]);
