@@ -6,6 +6,8 @@ TEST_BUSYBOX ?=
 TEST_CURL ?=
 initramfs-options-stamp := $(O)/.initramfs-options
 initramfs-options-value := ADB_KEYS=$(ADB_KEYS) TEST_FIXTURES=$(TEST_FIXTURES) TEST_PROVIDERS=$(TEST_PROVIDERS) LINUX_SRC=$(LINUX_SRC) QCOM_RPROC_DTS=$(QCOM_RPROC_DTS)
+test-initramfs-options-stamp := $(O)/.test-initramfs-options
+test-initramfs-options-value := TEST_BUSYBOX=$(TEST_BUSYBOX) TEST_CURL=$(TEST_CURL)
 initramfs-icons := $(filter-out $(TOPDIR)/data/icons/lvgl-benchmark.svg,\
 	$(wildcard $(TOPDIR)/data/icons/*.svg))
 initramfs-locales := $(filter-out %/touch-test.mo %/screen-test.mo %/lvgl-benchmark.mo,\
@@ -197,6 +199,11 @@ $(initramfs-options-stamp): .FORCE
 	@printf '%s\n' '$(initramfs-options-value)' > $@.new
 	@if [ -f $@ ]&&cmp -s $@.new $@;then rm -f $@.new;else mv -f $@.new $@;fi
 
+$(test-initramfs-options-stamp): .FORCE
+	@mkdir -p $(@D)
+	@printf '%s\n' '$(test-initramfs-options-value)' > $@.new
+	@if [ -f $@ ]&&cmp -s $@.new $@;then rm -f $@.new;else mv -f $@.new $@;fi
+
 $(O)/initramfs.cpio: $(initramfs-deps) $(initramfs-adb-keys-deps) \
 		$(initramfs-options-stamp) $(TOPDIR)/initramfs/Makefile \
 		$(TOPDIR)/utils/build-kifs-userspace.py
@@ -267,7 +274,8 @@ endif
 $(O)/test-initramfs.cpio: $(O)/kernel.kern
 endif
 
-$(O)/test-initramfs.cpio: $(O)/initramfs.cpio $(test-initramfs-deps) $(TOPDIR)/initramfs/Makefile
+$(O)/test-initramfs.cpio: $(O)/initramfs.cpio $(test-initramfs-deps) \
+		$(test-initramfs-options-stamp) $(TOPDIR)/initramfs/Makefile
 	@echo "  CPIO    $$(realpath --relative-to=$(O) $@)"
 	@[ ! -d $(TEST_INITRAMFS_DIR) ]||chmod -R u+w $(TEST_INITRAMFS_DIR)
 	@rm -rf $(TEST_INITRAMFS_DIR)
