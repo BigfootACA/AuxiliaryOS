@@ -2339,6 +2339,7 @@ static int clear_tree_at(
 	if(!top)return -1;
 	top->fd=-1;
 	strlcpy(top->name,name,sizeof(top->name));
+	if(format(top->path,sizeof(top->path),"%s/%s",PKGD_DATA,name)<0){errno=EOVERFLOW;goto done;}
 	if(fstat(dir,&parent_stat)<0||!S_ISDIR(parent_stat.st_mode))goto done;
 	top->depth=1;
 	top->fd=openat(dir,name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
