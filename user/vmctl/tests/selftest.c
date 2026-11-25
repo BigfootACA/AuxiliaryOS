@@ -219,9 +219,10 @@ int main(void)
 	};
 	char image[] = "/tmp/vmctl-image-XXXXXX";
 	char *list[] = { "list" };
-	char *create[] = { "guest", image, "--memory", "2M", "--hold-ms", "100" };
-	char *start[] = { "1" };
-	char *console[] = { "1" };
+	char *create[] = { "create", "guest", image, "--memory", "2M",
+			   "--hold-ms", "100" };
+	char *start[] = { "start", "1" };
+	char *console[] = { "console", "1" };
 	int image_fd, stop_fd, server, input[2], saved_stdin, saved_stdout;
 	int child_status;
 	pid_t creator;
@@ -246,7 +247,7 @@ int main(void)
 		int child_result;
 
 		context.bus = child_bus;
-		child_result = vmctl_dispatch(&context, 6, create);
+		child_result = vmctl_dispatch(&context, 7, create);
 		ipcbus_destroy(child_bus);
 		_exit(child_result);
 	}
@@ -256,10 +257,11 @@ int main(void)
 		check(WIFEXITED(child_status) && WEXITSTATUS(child_status) == 0,
 		      "create VM while holding owner lease");
 	}
-	check(vmctl_dispatch(&context, 1, start) == 0, "start VM");
+	check(vmctl_dispatch(&context, 2, start) == 0, "start VM");
 	check(vmctl_dispatch(&context, 2, (char *[]){ "start", "99" }) == 1,
 		  "reject unknown start VM");
-	check(vmctl_dispatch(&context, 2, (char *[]){ "1", "--timeout", "100" }) == 0,
+	check(vmctl_dispatch(&context, 4,
+			(char *[]){ "stop", "1", "--timeout", "100" }) == 0,
 		  "stop VM");
 	check(vmctl_dispatch(&context, 2, (char *[]){ "stop", "99" }) == 1,
 		  "reject unknown stop VM");
@@ -270,14 +272,14 @@ int main(void)
 	saved_stdout = dup(STDOUT_FILENO);
 	dup2(input[0], STDIN_FILENO);
 	dup2(open("/dev/null", O_WRONLY), STDOUT_FILENO);
-	check(vmctl_dispatch(&context, 1, console) == 0, "attach console");
+	check(vmctl_dispatch(&context, 2, console) == 0, "attach console");
 	dup2(saved_stdin, STDIN_FILENO);
 	dup2(saved_stdout, STDOUT_FILENO);
 	close(saved_stdin);
 	close(saved_stdout);
 	close(input[0]);
 	context.json = true;
-	check(vmctl_dispatch(&context, 1, console) == 2,
+	check(vmctl_dispatch(&context, 2, console) == 2,
 		  "reject JSON console output");
 	context.json = false;
 	check(vmctl_dispatch(&context, 1, (char *[]){ "create" }) == 2,
