@@ -2188,7 +2188,7 @@ typedef struct clear_frame{
 	int fd;
 	bool changed,preserve;
 	size_t offset,length;
-	char name[256],entries[512];
+	char name[256],entries[16384];
 }clear_frame;
 
 static int clear_tree_at(int dir,const char*name,bool remove_root,uid_t uid){
