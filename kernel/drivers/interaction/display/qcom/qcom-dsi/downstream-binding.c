@@ -107,16 +107,15 @@ static int dsi_downstream_phandle_node(of_node*from,const char*property,unsigned
 	return 0;
 }
 
-static int dsi_downstream_find_panel(qcom_dsi *d)
+static int dsi_downstream_find_panel(of_node *display, of_node *panel)
 {
-	of_node *display = &d->downstream_display;
 	fdt tree = of_node_get_fdt(display);
 	const char *property = "qcom,dsi-panel";
 	int length, node;
 
 	if ((node = dsi_downstream_boot_panel(tree, display->node)) >= 0) {
-		d->downstream_panel = *display;
-		d->downstream_panel.node = node;
+		*panel = *display;
+		panel->node = node;
 		return 0;
 	}
 	if (!fdt_get_property(tree, display->node, property, &length)) {
@@ -128,8 +127,7 @@ static int dsi_downstream_find_panel(qcom_dsi *d)
 		if (length != sizeof(fdt32_t))
 			return EINVAL;
 	}
-	return dsi_downstream_phandle_node(display, property, 0,
-					 &d->downstream_panel);
+	return dsi_downstream_phandle_node(display, property, 0, panel);
 }
 
 static int dsi_downstream_supply_u32(
@@ -149,6 +147,12 @@ static int dsi_downstream_supply_u32(
 	return 0;
 }
 
+const char*dsi_downstream_panel_supplies_property(qcom_dsi*d){
+	const char*secondary="qcom,panel-sec-supply-entries";
+	return d->downstream_secondary&&dsi_property_present(&d->downstream_panel,secondary)?
+		secondary:"qcom,panel-supply-entries";
+}
+
 int dsi_downstream_panel_supply_config(qcom_dsi*d,const char*name,qcom_dsi_supply_config*config){
 	of_phandle_args args;
 	fdt tree;
@@ -161,7 +165,7 @@ int dsi_downstream_panel_supply_config(qcom_dsi*d,const char*name,qcom_dsi_suppl
 	if(unlikely(!d||!name||!*name||!config))return EINVAL;
 	*config=(qcom_dsi_supply_config){.enable_load=-1,.disable_load=-1};
 	r=of_parse_phandle_with_fixed_args(
-		&d->downstream_panel,"qcom,panel-supply-entries",0,0,&args
+		&d->downstream_panel,dsi_downstream_panel_supplies_property(d),0,0,&args
 	);
 	if(r)return r==ENOENT||r==-FDT_ERR_NOTFOUND?0:r;
 	if(!(tree=of_node_get_fdt(&args.node)))return ENODEV;
@@ -208,38 +212,87 @@ int dsi_downstream_panel_supply_config(qcom_dsi*d,const char*name,qcom_dsi_suppl
 	return 0;
 }
 
+static const char*dsi_downstream_ctrl_property(bool secondary){
+	return secondary?"qcom,dsi-sec-ctrl-num":"qcom,dsi-ctrl-num";
+}
+
+static int dsi_downstream_check_controller(qcom_dsi*d,of_node*panel,bool secondary){
+	const char*property=dsi_downstream_ctrl_property(secondary);
+	uint32_t cell;
+	int count;
+	bool found=false;
+
+	if(!dsi_property_present(panel,property))return 0;
+	count=of_count_u32(panel,property);
+	if(count<1||count>2||of_read_u32(&d->dev->of,"cell-index",&cell))return EINVAL;
+	for(int i=0;i<count;i++){
+		uint32_t id;
+		if(of_read_u32_index(panel,property,i,&id)||id>1)return EINVAL;
+		if(id==cell)found=true;
+	}
+	return found?0:ENODEV;
+}
+
 static int dsi_downstream_find_display(qcom_dsi*d){
-	of_node fallback={0};
+	of_node fallback={0},secondary_display={0},secondary_panel={0};
 	fdt tree=of_node_get_fdt(&d->dev->of);
-	unsigned fallback_index=0;
-	bool selected;
-	int parent,node;
+	unsigned fallback_index=0,secondary_index=0;
+	bool wrong_controller=false;
+	int parent,node,length,r;
 	if(unlikely(!tree))return ENODEV;
 	if((parent=fdt_parent_offset(tree,d->dev->of.node))<0)return ENODEV;
 	fdt_for_each_subnode(node,tree,parent){
-		of_node candidate;
+		of_node candidate,panel;
+		const char*label;
 		unsigned index;
+		bool active,secondary;
 		if(fdt_node_check_compatible(tree,node,"qcom,dsi-display"))continue;
 		if(!dsi_downstream_list_contains(tree,node,"qcom,dsi-ctrl",d->dev->of.node,&index))continue;
 		candidate=d->dev->of;
 		candidate.node=node;
 		candidate.match=NULL;
-		selected=dsi_downstream_display_selected(tree,node);
-		if(selected){
-			d->downstream_display=candidate;
-			d->downstream_controller_index=index;
-			d->downstream_active=true;
-			d->downstream_topology_selected=true;
-			return 0;
-		}
-		if(fdt_getprop(tree,node,"qcom,dsi-display-active",NULL)){
-			d->downstream_display=candidate;
-			d->downstream_controller_index=index;
-			d->downstream_active=true;
-			return 0;
-		}
+		if(!of_is_enabled(&candidate))continue;
 		if(!fallback.fdt)fallback=candidate,fallback_index=index;
+		bool selected=dsi_downstream_display_selected(tree,node);
+		active=selected||fdt_getprop(tree,node,"qcom,dsi-display-active",NULL);
+		label=fdt_getprop(tree,node,"label",&length);
+		secondary=label&&length==sizeof("secondary")&&!memcmp(label,"secondary",sizeof("secondary"));
+		if(!active&&!secondary)continue;
+		if((r=dsi_downstream_find_panel(&candidate,&panel))!=0){
+			if(active)return r;
+			continue;
+		}
+		secondary=secondary&&dsi_property_present(&panel,dsi_downstream_ctrl_property(true));
+		if(!active&&!secondary)continue;
+		r=dsi_downstream_check_controller(d,&panel,secondary);
+		if(r==ENODEV){
+			if(active)wrong_controller=true;
+			continue;
+		}
+		if(r){
+			if(active)return r;
+			continue;
+		}
+		if(active){
+			d->downstream_display=candidate;
+			d->downstream_panel=panel;
+			d->downstream_controller_index=index;
+			d->downstream_active=true;
+			d->downstream_secondary=secondary;
+			d->downstream_topology_selected=selected;
+			return 0;
+		}
+		if(!secondary_display.fdt)secondary_display=candidate,secondary_panel=panel,secondary_index=index;
 	}
+	if(secondary_display.fdt){
+		d->downstream_display=secondary_display;
+		d->downstream_panel=secondary_panel;
+		d->downstream_controller_index=secondary_index;
+		d->downstream_active=true;
+		d->downstream_secondary=true;
+		return 0;
+	}
+	if(wrong_controller)return ENODEV;
 	if(!fallback.fdt)return ENOENT;
 	d->downstream_display=fallback;
 	d->downstream_controller_index=fallback_index;
@@ -571,28 +624,14 @@ int dsi_downstream_resolve(qcom_dsi*d){
 	uint32_t cell=0,channel=0,bpp=24;
 	int timing_node,r;
 	if(unlikely(!d||!d->dev))return EINVAL;
-	if((r=dsi_downstream_find_display(d))!=0)return r;
 	d->downstream=true;
+	d->downstream_active=false;
+	d->downstream_panel_valid=false;
+	d->downstream_secondary=false;
+	d->downstream_topology_selected=false;
+	if((r=dsi_downstream_find_display(d))!=0)return r;
 	if(!d->downstream_active)return 0;
-	r = dsi_downstream_find_panel(d);
-	if (r)
-		return r;
 	d->downstream_panel_valid=true;
-	if(dsi_property_present(&d->downstream_panel,"qcom,dsi-ctrl-num")){
-		int count=of_count_u32(&d->downstream_panel,"qcom,dsi-ctrl-num");
-		bool found=false;
-		if(count<1||count>2||of_read_u32(&d->dev->of,"cell-index",&cell))
-			return EINVAL;
-		for(int i=0;i<count;i++){
-			uint32_t id;
-			if(of_read_u32_index(&d->downstream_panel,"qcom,dsi-ctrl-num",i,&id)||id>1)
-				return EINVAL;
-			if(id==cell)
-				found=true;
-		}
-		if(!found)
-			return ENODEV;
-	}
 	if((r=dsi_downstream_parse_link(d))!=0)return r;
 	(void)of_read_u32(&d->dev->of,"cell-index",&cell);
 	d->downstream_intf_id=cell+1U;
@@ -632,7 +671,8 @@ bool dsi_downstream_panel_owner(qcom_dsi*d){
 	uint32_t first,cell;
 	if(!d||!d->downstream||!d->downstream_active)
 		return false;
-	if(!of_read_u32_index(&d->downstream_panel,"qcom,dsi-ctrl-num",0,&first))
+	if(!of_read_u32_index(&d->downstream_panel,
+		dsi_downstream_ctrl_property(d->downstream_secondary),0,&first))
 		return !of_read_u32(&d->dev->of,"cell-index",&cell)&&first==cell;
 	return d->downstream_controller_index==0;
 }
@@ -658,10 +698,16 @@ int dsi_downstream_peer_node(qcom_dsi*d,of_node*out){
 }
 
 phy*dsi_downstream_get_phy(qcom_dsi*d){
+	uint32_t index;
+	int r;
 	if(unlikely(!d||!d->downstream))return NULL;
-	return phy_get_fixed_from_node(
-		d->dev,&d->downstream_display,"qcom,dsi-phy",d->downstream_controller_index,0
-	);
+	index=d->downstream_controller_index;
+	if(d->downstream_secondary){
+		r=dsi_read_optional_u32(&d->downstream_panel,"qcom,dsi-sec-phy-num",&index);
+		if(r)EPRET(r);
+		if(index>1U)EPRET(EINVAL);
+	}
+	return phy_get_fixed_from_node(d->dev,&d->downstream_display,"qcom,dsi-phy",index,0);
 }
 
 int dsi_downstream_get_modes(qcom_dsi*d,display_timing*modes,size_t capacity){

@@ -133,6 +133,75 @@ static int build_explicit_fixture(struct reference_fixture *f)
 	return build_fixture(f, &explicit_panel);
 }
 
+static int independent_panels(struct reference_fixture *f)
+{
+	enum { CONTROLLER1 = 5, PHY1 = 6 };
+	static const struct reference_case primary = {
+		"primary panel", -1, 4, 0, DEFAULT_PANEL_PHANDLE, 0,
+		DEFAULT_PANEL_PHANDLE, true,
+	};
+	const fdt32_t controllers[] = {cpu_to_fdt32(CONTROLLER_PHANDLE), cpu_to_fdt32(CONTROLLER1)};
+	const fdt32_t phys[] = {cpu_to_fdt32(2), cpu_to_fdt32(PHY1)};
+	int parent, node, r;
+
+	r = build_fixture(f, &primary);
+	if (r)
+		return r;
+	parent = fdt_path_offset(f->tree, "/soc");
+	node = fdt_add_subnode(f->tree, parent, "dsi-controller1");
+	if (node < 0 || fdt_setprop_u32(f->tree, node, "phandle", CONTROLLER1) ||
+	    fdt_setprop_u32(f->tree, node, "cell-index", 1))
+		return EIO;
+	node = fdt_add_subnode(f->tree, parent, "dsi-phy1");
+	if (node < 0 || fdt_setprop_u32(f->tree, node, "phandle", PHY1))
+		return EIO;
+	node = fdt_node_offset_by_phandle(f->tree, CONTROLLER_PHANDLE);
+	if (node < 0 || fdt_setprop_u32(f->tree, node, "cell-index", 0))
+		return EIO;
+	node = fdt_node_offset_by_phandle(f->tree, DEFAULT_PANEL_PHANDLE);
+	if (node < 0 || fdt_setprop_u32(f->tree, node, "qcom,dsi-ctrl-num", 0))
+		return EIO;
+	node = fdt_node_offset_by_phandle(f->tree, EXPLICIT_PANEL_PHANDLE);
+	if (node < 0 || fdt_setprop_u32(f->tree, node, "qcom,dsi-sec-ctrl-num", 1) ||
+	    fdt_setprop_u32(f->tree, node, "qcom,dsi-sec-phy-num", 1))
+		return EIO;
+	node = fdt_path_offset(f->tree, DISPLAY_PATH);
+	if (node < 0 || fdt_setprop_string(f->tree, node, "label", "primary") ||
+	    fdt_setprop(f->tree, node, "qcom,dsi-ctrl", controllers, sizeof(controllers)) ||
+	    fdt_setprop(f->tree, node, "qcom,dsi-phy", phys, sizeof(phys)))
+		return EIO;
+	node = fdt_add_subnode(f->tree, parent, "qcom,dsi-display-secondary");
+	if (node < 0 || fdt_setprop_string(f->tree, node, "compatible", "qcom,dsi-display") ||
+	    fdt_setprop_string(f->tree, node, "label", "secondary") ||
+	    fdt_setprop(f->tree, node, "qcom,dsi-ctrl", controllers, sizeof(controllers)) ||
+	    fdt_setprop(f->tree, node, "qcom,dsi-phy", phys, sizeof(phys)) ||
+	    fdt_setprop_u32(f->tree, node, "qcom,dsi-default-panel", EXPLICIT_PANEL_PHANDLE))
+		return EIO;
+
+	f->host = (qcom_dsi) { .dev = &f->dev };
+	f->dev.of.node = fdt_node_offset_by_phandle(f->tree, CONTROLLER_PHANDLE);
+	r = dsi_downstream_resolve(&f->host);
+	check(!r && f->host.downstream_active && f->host.downstream_intf_id == 1 &&
+	      fdt_get_phandle(f->tree, f->host.downstream_panel.node) == DEFAULT_PANEL_PHANDLE &&
+	      dsi_downstream_panel_owner(&f->host),
+	      "bind the selected primary to its own controller");
+	f->host = (qcom_dsi) { .dev = &f->dev };
+	f->dev.of.node = fdt_node_offset_by_phandle(f->tree, CONTROLLER1);
+	r = dsi_downstream_resolve(&f->host);
+	check(!r && f->host.downstream_active && f->host.downstream_intf_id == 2 &&
+	      fdt_get_phandle(f->tree, f->host.downstream_panel.node) == EXPLICIT_PANEL_PHANDLE &&
+	      dsi_downstream_panel_owner(&f->host),
+	      "bind the default secondary to its own controller despite overlapping wrappers");
+	node = fdt_path_offset(f->tree, "/soc/qcom,dsi-display-secondary");
+	if (node < 0 || fdt_setprop_string(f->tree, node, "status", "disabled"))
+		return EIO;
+	f->host = (qcom_dsi) { .dev = &f->dev };
+	f->dev.of.node = fdt_node_offset_by_phandle(f->tree, CONTROLLER1);
+	check(dsi_downstream_resolve(&f->host) == ENODEV,
+	      "do not activate a disabled secondary wrapper");
+	return 0;
+}
+
 static int reference_selftest(void)
 {
 	static const struct reference_case cases[] = {
@@ -226,6 +295,9 @@ static int reference_selftest(void)
 	f->dev.of.node = fdt_path_offset(f->tree, "/soc/dsi-controller");
 	r = dsi_downstream_resolve(&f->host);
 	check(r == ENOTSUP, "reject a truncated DSC version behind a DT reference");
+	r = independent_panels(f);
+	if (r)
+		goto out;
 	r = failed ? EIO : 0;
 	log_info("DSI panel reference self test: %u passed, %u failed", passed, failed);
 out:

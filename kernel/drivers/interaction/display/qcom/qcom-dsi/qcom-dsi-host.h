@@ -350,6 +350,7 @@ typedef struct qcom_dsi{
 	device_dma_handoff handoff;
 	bool downstream;
 	bool downstream_active;
+	bool downstream_secondary;
 	bool downstream_panel_valid;
 	bool downstream_dsc_valid;
 	bool downstream_topology_selected;
@@ -412,6 +413,7 @@ extern int dsi_downstream_panel_enable(qcom_dsi*d);
 extern int dsi_downstream_panel_disable(qcom_dsi*d);
 extern int dsi_downstream_panel_unprepare(qcom_dsi*d);
 extern int dsi_downstream_parse_commands(qcom_dsi*d);
+extern const char*dsi_downstream_panel_supplies_property(qcom_dsi*d);
 extern int dsi_downstream_panel_supply_config(qcom_dsi*d,const char*name,qcom_dsi_supply_config*config);
 extern int dsi_power_on(qcom_dsi*d,const display_timing*mode);
 extern int dsi_power_on_pair(qcom_dsi *d, qcom_dsi *peer, const display_timing *mode);

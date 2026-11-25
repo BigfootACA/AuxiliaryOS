@@ -199,7 +199,7 @@ static int dsi_get_panel_supplies(qcom_dsi*d){
 	if(!dsi_downstream_panel_owner(d))
 		return 0;
 	/* The panel's supply entries name every rail it needs. */
-	if(!of_parse_phandle_with_fixed_args(&d->downstream_panel,"qcom,panel-supply-entries",0,0,&args)&&
+	if(!of_parse_phandle_with_fixed_args(&d->downstream_panel,dsi_downstream_panel_supplies_property(d),0,0,&args)&&
 	   (tree=of_node_get_fdt(&args.node))){
 		fdt_for_each_subnode(node,tree,args.node.node){
 			name=fdt_getprop(tree,node,"qcom,supply-name",&length);
@@ -237,10 +237,13 @@ static int dsi_get_panel_gpio(qcom_dsi*d,const char*id,const char*label,gpio_des
 }
 
 static int dsi_get_panel_gpios(qcom_dsi*d){
+	const char*reset="qcom,platform-reset";
 	int r;
 	if(!dsi_downstream_panel_owner(d))
 		return 0;
-	if((r=dsi_get_panel_gpio(d,"qcom,platform-reset","qcom-dsi-panel-reset",&d->panel_reset_gpio))!=0)return r;
+	if(d->downstream_secondary&&dsi_property_present(&d->downstream_panel,"qcom,platform-sec-reset-gpio"))
+		reset="qcom,platform-sec-reset";
+	if((r=dsi_get_panel_gpio(d,reset,"qcom-dsi-panel-reset",&d->panel_reset_gpio))!=0)return r;
 	if((r=dsi_get_panel_gpio(d,"qcom,panel-dvdd-1p2","qcom-dsi-panel-dvdd",&d->panel_dvdd_gpio))!=0)return r;
 	return dsi_get_panel_gpio(d,"qcom,panel-mode","qcom-dsi-panel-mode",&d->panel_mode_gpio);
 }
