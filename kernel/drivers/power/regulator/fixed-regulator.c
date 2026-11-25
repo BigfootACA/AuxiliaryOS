@@ -213,7 +213,9 @@ static int fixed_probe(device*dev){
 			goto fail;
 	}
 	data->enabled=data->type==FIXED_REGULATOR_GPIO&&initially_enabled;
-	(void)of_read_u32(&dev->of,"startup-delay-us",&data->startup_delay_us);
+	(void)of_read_u32(&dev->of,"regulator-enable-ramp-delay",&data->startup_delay_us);
+	if(!data->startup_delay_us)
+		(void)of_read_u32(&dev->of,"startup-delay-us",&data->startup_delay_us);
 	(void)of_read_u32(&dev->of,"off-on-delay-us",&data->off_on_delay_us);
 	data->desc=(regulator_desc){
 		.name=data->name,
@@ -253,6 +255,7 @@ static const fixed_regulator_type fixed_domain=FIXED_REGULATOR_DOMAIN;
 #endif
 static of_match fixed_regulator_of_match[]={
 	OF_MATCH("regulator-fixed",&fixed_gpio),
+	OF_MATCH("qti-regulator-fixed",&fixed_gpio),
 	OF_MATCH("regulator-fixed-clock",&fixed_clock),
 	OF_MATCH("regulator-fixed-domain",&fixed_domain),
 	{NULL,NULL},

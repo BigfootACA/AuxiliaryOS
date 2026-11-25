@@ -23,6 +23,7 @@
 #include<kernel/core/log.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/core/driver.h>
+#include<kernel/connections/gpio.h>
 #include<kernel/power/regulator.h>
 
 struct test_data{
@@ -191,6 +192,93 @@ out:
 	check(!regulator_unregister(rdev),"all sparse-table consumers release their references");
 }
 
+struct fixed_dt_test{
+	uint64_t storage[256];
+	fdt tree;
+	device gpio;
+	gpio_chip chip;
+	bool level;
+};
+
+static int fixed_dt_set(gpio_chip*chip,unsigned pin,bool value){
+	struct fixed_dt_test*t=gpiochip_get_data(chip);
+	if(pin)return EINVAL;
+	t->level=value;
+	return 0;
+}
+
+static int fixed_dt_get(gpio_chip*chip,unsigned pin){
+	struct fixed_dt_test*t=gpiochip_get_data(chip);
+	return pin?-EINVAL:t->level;
+}
+
+static int fixed_dt_input(gpio_chip*chip,unsigned pin){
+	return fixed_dt_set(chip,pin,false);
+}
+
+static const gpio_ops fixed_dt_ops={
+	.direction_input=fixed_dt_input,
+	.direction_output=fixed_dt_set,.set=fixed_dt_set,.get=fixed_dt_get,
+};
+
+static void test_downstream_fixed_regulator(void){
+	static struct fixed_dt_test t;
+	const fdt32_t spec[]={cpu_to_fdt32(1),0,0};
+	of_match*match=NULL;
+	device*dev=NULL,consumer={0};
+	regulator*rail=NULL;
+	bool registered=false;
+	int gpio,supply;
+
+	t.tree=t.storage;
+	if(fdt_create_empty_tree(t.tree,sizeof(t.storage))||
+	   (gpio=fdt_add_subnode(t.tree,0,"gpio"))<0||
+	   fdt_setprop_u32(t.tree,gpio,"phandle",1)||
+	   fdt_setprop_u32(t.tree,gpio,"#gpio-cells",2)||
+	   fdt_setprop_empty(t.tree,gpio,"gpio-controller")||
+	   (supply=fdt_add_subnode(t.tree,0,"fixed-rail"))<0||
+	   fdt_setprop_string(t.tree,supply,"compatible","qti-regulator-fixed")||
+	   fdt_setprop_string(t.tree,supply,"regulator-name","downstream-fixed-fixture")||
+	   fdt_setprop_u32(t.tree,supply,"phandle",2)||
+	   fdt_setprop_u32(t.tree,supply,"regulator-min-microvolt",1800000)||
+	   fdt_setprop_u32(t.tree,supply,"regulator-max-microvolt",1800000)||
+	   fdt_setprop_empty(t.tree,supply,"enable-active-high")||
+	   fdt_setprop(t.tree,supply,"gpio",spec,sizeof(spec))||
+	   fdt_setprop_u32(t.tree,0,"vddio-supply",2)){
+		check(false,"construct the downstream fixed-rail binding");
+		return;
+	}
+	supply=fdt_path_offset(t.tree,"/fixed-rail");
+	const driver*drv=driver_find_by_node(t.tree,supply,&match);
+	check(drv&&match,"bind the downstream fixed regulator");
+	if(!drv||!match)return;
+	gpio=fdt_path_offset(t.tree,"/gpio");
+	strlcpy(t.gpio.id,"fixed-reg-fixture-gpio",sizeof(t.gpio.id));
+	t.gpio.status=DEVICE_STARTED;
+	t.gpio.of=(of_node){.fdt=&t.tree,.node=gpio};
+	t.chip=(gpio_chip){.label="fixed-reg-fixture",.dev=&t.gpio,.ops=&fixed_dt_ops,
+		.driver_data=&t,.ngpio=1,.base=-1,.of_fdt=t.tree,.of_node=gpio,.of_node_valid=true};
+	if(gpiochip_add(&t.chip)){check(false,"register the rail fixture GPIO");return;}
+	dev=device_create_by_driver(drv);
+	if(!dev){check(false,"allocate the fixed rail device");goto out;}
+	strlcpy(dev->id,"fixed-reg-fixture",sizeof(dev->id));
+	dev->of=(of_node){.fdt=&t.tree,.node=supply,.match=match};
+	registered=device_register(drv_system,dev)==0;
+	if(!registered||driver_call_probe(dev)){check(false,"probe the downstream rail");goto out;}
+	consumer.of=(of_node){.fdt=&t.tree,.node=0};
+	rail=regulator_get_from_node(&consumer,&consumer.of,"vddio");
+	check(rail&&regulator_get_voltage(rail)==1800000&&!t.level,"resolve an initially disabled active-high rail by phandle");
+	if(rail){
+		check(!regulator_enable(rail)&&t.level,"enable asserts the raw GPIO high");
+		check(!regulator_disable(rail)&&!t.level,"disable returns the raw GPIO low");
+		regulator_put(rail);
+	}
+out:
+	if(registered)check(!device_unregister(dev),"remove the fixed rail");
+	else if(dev)free(dev);
+	check(!gpiochip_remove(&t.chip),"release the fixed rail GPIO");
+}
+
 static void test_parent_bindings(void){
 	char blob[1024];
 	fdt tree=blob;
@@ -317,6 +405,7 @@ static void regulator_selftest(void){
 		check(regulator_unregister(switch_rdev)==0,"unregister an enable-only regulator");
 	}
 	test_parent_bindings();
+	test_downstream_fixed_regulator();
 	test_sparse_votes();
 	done:log_info(
 		"=== regulator self test done: %zu passed, %zu failed ===",
