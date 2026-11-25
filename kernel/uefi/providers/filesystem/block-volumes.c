@@ -2,6 +2,7 @@
 
 #include"filesystem-private.h"
 #include<kernel/fs/block-volume.h>
+#include"../boot-media.h"
 
 int efi_file_open_block(fs_driver*driver,uint64_t disk_id,bool probe,file**output){
 	if(!driver||!driver->fs_mount)return ENOTSUP;
@@ -72,12 +73,13 @@ int efi_file_refresh_block(efi_domain*domain,efi_file_state*state,efi_provider_r
 	uint64_t generation=blk_registry_generation();
 	if(generation==state->disk_generation)return 0;
 	size_t written=0,total=0;
-	int r=blk_registry_snapshot(NULL,0,&written,&total);
+	int r=efi_media_snapshot(domain,NULL,0,&written,&total);
 	if(r)return r;
 	blk_disk_record*records=total?calloc(total,sizeof(*records)):NULL;
 	bool retry=false;
 	if(total&&!records)return ENOMEM;
-	if((r=blk_registry_snapshot(records,total,&written,&total))||written<total){
+	r=efi_media_snapshot(domain,records,total,&written,&total);
+	if(r||written!=total){
 		free(records);
 		return r?:EAGAIN;
 	}

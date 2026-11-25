@@ -343,6 +343,8 @@ DECL_ASM_FUNC(hyp_vcpu_exit)
 .Lguest_nv_flushed:
 	guest_msr cntp_ctl_el0, S3_5_C14_C2_1, xzr
 	guest_msr cntv_ctl_el0, S3_5_C14_C3_1, xzr
+	mov x0, x20
+	bl hyp_vcpu_restore_debug
 	restore_hyp hcr_el2, NHYP_HCR
 	isb
 	restore_hyp vttbr_el2, NHYP_VTTBR

@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"guest-machine-private.h"
 #include<kernel/core/log.h>
+#include<arch/arm64/emulated-cpu.h>
+#include<reference/esr.h>
 
 #define ARM64_GUEST_UNKNOWN_LOG_LIMIT 8U
 
@@ -135,6 +137,17 @@ void arm64_guest_machine_destroy(arm64_guest_machine*machine){
 	free(machine);
 }
 
+int arm64_guest_machine_start(arm64_guest_machine*machine,const arm64_emulated_pmu*pmu){
+	machine->pmu=*pmu;
+	arm64_native_debug*bank=&machine->debug_bank;
+	bank->id=arm64_native_debug_id();
+	if(!bank->id)return 0;
+	int error=virt_vcpu_set_state_group(machine->cpu,VIRT_STATE_GROUP_ARM64_DEBUG,bank,sizeof(*bank));
+	if(error)bank->id=0;
+	else arm64_guest_cpu_set_debug_id(machine->model,bank->id);
+	return error==ENOTSUP?0:error;
+}
+
 static unsigned count(void*context){(void)context;return 1;}
 static int describe(void*context,unsigned id,uint64_t*mpidr,virt_guest_power*power){
 	if(id)return -ENOENT;
@@ -155,6 +168,23 @@ static void log_rejected_trap(arm64_guest_machine*machine,const char*kind,const 
 		if(count<ARM64_GUEST_UNKNOWN_LOG_LIMIT)log_warn("ARM64 guest %s ESR %llu PC %llx X0 %llx",
 			kind,(unsigned long long)exit->arm64.esr,(unsigned long long)state->pc,
 			(unsigned long long)state->x[0]);
+}
+
+static int forward_breakpoint(arm64_native_state*state,uint64_t esr){
+	uint64_t offset,base=state->sys[NATIVE_VBAR];
+	switch(state->pstate&31){
+		case ARM64_NATIVE_PSTATE_EL0:offset=ARM64_EMULATED_LOWER_A64_SYNC;break;
+		case ARM64_NATIVE_PSTATE_EL1T:offset=0;break;
+		case ARM64_NATIVE_PSTATE_EL1H:offset=ARM64_EMULATED_SPX_SYNC;break;
+		default:return EINVAL;
+	}
+	if(!base||(base&(ARM64_EMULATED_VECTOR_ALIGNMENT-1))||base>UINT64_MAX-offset)return EACCES;
+	state->sys[NATIVE_ESR]=esr;
+	state->sys[NATIVE_ELR]=state->pc;
+	state->sys[NATIVE_SPSR]=state->pstate;
+	state->pstate=(state->pstate&ARM64_EMULATED_NZCV_MASK)|ARM64_EMULATED_DAIF_MASK|ARM64_NATIVE_PSTATE_EL1H;
+	state->pc=base+offset;
+	return 0;
 }
 
 int arm64_guest_machine_run(
@@ -197,7 +227,10 @@ int arm64_guest_machine_run(
 			break;
 		}
 		case VIRT_EXIT_SYSREG:error=arm64_guest_machine_sysreg(machine,&state,exit.arm64.esr);break;
-		case VIRT_EXIT_FAULT:case VIRT_EXIT_MMIO:error=arm64_guest_machine_mmio(machine,&state,&exit);break;
+		case VIRT_EXIT_FAULT:case VIRT_EXIT_MMIO:
+			if((exit.arm64.esr>>26)==ESR_EC_BRK_AARCH64)error=forward_breakpoint(&state,exit.arm64.esr);
+			else error=arm64_guest_machine_mmio(machine,&state,&exit);
+			break;
 		case VIRT_EXIT_WFI:case VIRT_EXIT_WFE:task_yield();break;
 		case VIRT_EXIT_INTERRUPT:case VIRT_EXIT_TIMESLICE:break;
 		default:return EIO;

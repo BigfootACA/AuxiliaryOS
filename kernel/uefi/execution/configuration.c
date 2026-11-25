@@ -152,7 +152,15 @@ static int publish_debug_image_info(efi_domain*domain,uintn_t*copies,size_t*page
 }
 
 static int populate_acpi(efi_domain*domain,uintn_t*copies,size_t*pages){
-	acpi_snapshot*source=acpi_snapshot_get(NULL);
+	acpi_snapshot*source;
+	if(domain->handoff==EFI_HANDOFF_VM){
+#if defined(__aarch64__)
+		source=efi_vm_acpi_snapshot(domain->generation);
+		if(!source)return errno?:EINVAL;
+#else
+		return ENOTSUP;
+#endif
+	}else source=acpi_snapshot_get(NULL);
 	if(!source)return 0;
 	acpi_region regions[ACPI_REGION_COUNT]={0};
 	int error=0;
@@ -251,7 +259,7 @@ int efi_configuration_populate_locked(efi_domain*domain,efi_execution_tables*tab
 		entries[count]=(efi_configuration_table){.guid=configuration_guids[format],.table=(void*)copies[format]};
 		count++;
 	}
-	int error=domain->handoff==EFI_HANDOFF_VM?0:populate_acpi(domain,copies,pages);
+	int error=populate_acpi(domain,copies,pages);
 	if(error)return error;
 	if((error=publish_runtime_properties(domain,copies,pages))||
 		(error=publish_debug_image_info(domain,copies,pages)))return error;

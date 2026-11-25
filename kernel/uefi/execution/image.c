@@ -78,6 +78,7 @@ int efi_image_prepare(exec_loader*loader,const exec_request*request,exec_image*r
 	size_t path_size=0,options_size=0;
 	if(!file_get_path(loader->file,image_path,sizeof(image_path)))return ENAMETOOLONG;
 	efi_status origin=efi_provider_file_path(image->domain,loader->file,&path,&path_size,&record->device,&record->path_prefix);
+	if(origin==EFI_NOT_FOUND&&image->domain->vm_boot_disk)return ENODEV;
 	if(origin==EFI_NOT_FOUND)r=efi_path_file(image_path,record->base,pe->size,&path,&path_size);
 	else r=origin==EFI_SUCCESS?0:origin==EFI_OUT_OF_RESOURCES?ENOMEM:EINVAL;
 	if(r)return r;

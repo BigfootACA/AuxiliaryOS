@@ -41,6 +41,7 @@ efi_status efi_provider_invoke_guest(
 	efi_domain*domain,uint64_t type,uint64_t method,const uint64_t*registers,uintn_t stack
 ){
 	if(!domain||!registers||type>=EFI_PROVIDER_COUNT||method>UINT_MAX)return EFI_UNSUPPORTED;
+	if(domain->vm_boot_disk&&(type==EFI_PROVIDER_BLOCK||type==EFI_PROVIDER_FILESYSTEM))return EFI_UNSUPPORTED;
 	efi_provider_instance*instance=efi_provider_call_get(domain,(efi_provider_type)type,EFI_PROVIDER_CALL_INVOKE);
 	if(!instance)return efi_event_live(domain)?EFI_UNSUPPORTED:EFI_ABORTED;
 	uint64_t args[EFI_PROVIDER_ARGUMENTS_MAX];

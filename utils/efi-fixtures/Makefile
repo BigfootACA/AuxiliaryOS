@@ -8,6 +8,12 @@ $(O)/utils/efi-fixtures/vm-exit.c.o: $(TOPDIR)/utils/efi-fixtures/vm-exit.c
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
 
+$(O)/utils/efi-fixtures/vm-media.c.o: $(TOPDIR)/utils/efi-fixtures/vm-media.c \
+	$(TOPDIR)/include/efi/protocols/block_io.h $(TOPDIR)/include/efi/protocols/loaded_image.h \
+	$(TOPDIR)/include/efi/protocols/simple_filesystem.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
 $(O)/utils/efi-fixtures/vm-spin.c.o: $(TOPDIR)/utils/efi-fixtures/vm-exit.c
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -DEFI_VM_SPIN=1 -c $< -o $@

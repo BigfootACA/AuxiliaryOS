@@ -74,6 +74,7 @@ typedef enum virt_engine_feature{
 typedef enum virt_state_group{
 	VIRT_STATE_GROUP_ARM64_NV_CONTEXT=1,
 	VIRT_STATE_GROUP_ARM64_NV_LOWER=2,
+	VIRT_STATE_GROUP_ARM64_DEBUG=3,
 }virt_state_group;
 
 typedef enum virt_run_flag{

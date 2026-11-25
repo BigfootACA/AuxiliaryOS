@@ -79,6 +79,7 @@ int acpi_arm_add_bgrt(acpi_arm_generation*generation){
 	uint8_t*bitmap;
 	size_t size=0;
 	int error;
+	if(generation->objects->context.view!=ACPI_RESOURCE_VIEW_PHYSICAL)return 0;
 	/* No screen showed the logo: the next OS draws its own. */
 	if(!bootlogo_screen_size(&width,&height))return 0;
 	side=bootlogo_geometry(width,height,&x,&y);

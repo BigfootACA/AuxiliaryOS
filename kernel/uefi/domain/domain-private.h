@@ -20,6 +20,7 @@
 #include<efi/efi_types.h>
 #include<efi/boot_services.h>
 #include<kernel/mm/inventory.h>
+#include<kernel/storage/block-registry.h>
 #include"notification-call.h"
 #include"attachment.h"
 
@@ -120,6 +121,8 @@ struct efi_domain{
 	efi_domain_state state;
 	efi_execution_level execution;
 	efi_handoff_mode handoff;
+	uint64_t vm_boot_disk;
+	uint64_t vm_boot_generation;
 	uint64_t vm_timeout_ms;
 #ifdef CONFIG_SELFTEST
 	unsigned vm_test_refresh_failures;

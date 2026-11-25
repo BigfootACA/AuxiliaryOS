@@ -107,3 +107,14 @@ def stage1_memory(read, ttbr0, ttbr1, tcr, address, length):
     result = lower_memory(read, ttbr1, reduced, address & ((1 << bits) - 1), length)
     result['address'] = hex(address)
     return result
+
+
+def stage1_read(read, ttbr0, ttbr1, tcr, address, length):
+    """Read up to 4 KiB with the normal per-packet RAM and page checks."""
+    if not 0 < length <= 4096 or address < 0 or address + length > 1 << 64:
+        raise NativeMemoryError('invalid diagnostic span')
+    return b''.join(
+        bytes.fromhex(stage1_memory(read, ttbr0, ttbr1, tcr, address + start,
+                                    min(READ_LIMIT, length - start))['bytes'])
+        for start in range(0, length, READ_LIMIT)
+    )

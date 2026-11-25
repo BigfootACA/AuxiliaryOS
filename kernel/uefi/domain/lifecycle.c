@@ -7,6 +7,7 @@
 #include<kernel/core/kernel.h>
 #include<kernel/mm/page.h>
 #include<kernel/mm/pinned-range.h>
+#include<aux/efi.h>
 
 #include<kernel/firmware/efi-protocol.h>
 #include<kernel/firmware/efi-variable.h>
@@ -52,14 +53,15 @@ void efi_domain_unref(efi_domain*domain){
 	free(domain);
 }
 
-static efi_domain*create_domain(unsigned reserve_order,efi_execution_level execution,efi_handoff_mode handoff,bool is_default){
+static efi_domain*create_domain(unsigned reserve_order,efi_execution_level execution,efi_handoff_mode handoff,
+	bool is_default,uint64_t timeout_ms,const blk_disk_record*disk){
 	efi_domain*domain;
 	if(sizeof(uintn_t)!=8)EPRET(ENOTSUP);
 	efi_execution_level selected;
 	virt_engine_kind engine;
 	int selected_error=efi_execution_select_handoff(execution,handoff,&selected,&engine);
 	if(selected_error)EPRET(selected_error);
-	if(handoff==EFI_HANDOFF_VM?reserve_order>16:reserve_order>=MAX_ORDER)EPRET(EINVAL);
+	if(handoff==EFI_HANDOFF_VM?reserve_order>AUX_EFI_VM_RAM_ORDER_MAX:reserve_order>=MAX_ORDER)EPRET(EINVAL);
 	int prepared=handoff==EFI_HANDOFF_VM?0:efi_map_capture_prepare();
 	if(prepared)EPRET(prepared);
 	if(!(domain=zalloc(sizeof(*domain))))return NULL;
@@ -67,7 +69,11 @@ static efi_domain*create_domain(unsigned reserve_order,efi_execution_level execu
 	domain->runtime_phase=EFI_DOMAIN_BOOT_SERVICES;
 	domain->execution=selected;
 	domain->handoff=handoff;
-	domain->vm_timeout_ms=300000;
+	domain->vm_timeout_ms=timeout_ms?:300000;
+	if(disk){
+		domain->vm_boot_disk=disk->id;
+		domain->vm_boot_generation=disk->generation;
+	}
 	domain->engine=engine;
 	domain->pages=(size_t)1<<reserve_order;
 	domain->free_pages=domain->pages;
@@ -85,16 +91,22 @@ static efi_domain*create_domain(unsigned reserve_order,efi_execution_level execu
 	domain->event_wait=(wait_queue)wait_queue_initiator("efi-events");
 	mutex_init(&domain->dispatcher_lock,"efi-dispatcher");
 	domain->dispatcher_wait=(wait_queue)wait_queue_initiator("efi-dispatcher-exit");
-	if(!(domain->records=zalloc(domain->pages*sizeof(*domain->records))))goto fail;
-	if(!(domain->mm=mm_new()))goto fail;
-	if(!(domain->physical_mm=mm_new()))goto fail;
+	/* Claim the contiguous guest RAM before allocating its bookkeeping. */
 	if(handoff==EFI_HANDOFF_VM){
 		mm_page_range_request request={
 			.pages=domain->pages,.minimum=VIRT_USER_START,.maximum=VIRT_USER_END-1,
 			.alignment_pages=512,.policy=MM_PAGE_RANGE_FIRST,
 		};
 		domain->memory=mm_pinned_alloc_range(&request);
-	}else domain->memory=mm_pinned_alloc(reserve_order);
+		if(!domain->memory)goto fail;
+	}
+	domain->records=zalloc(domain->pages*sizeof(*domain->records));
+	if(!domain->records)goto fail;
+	domain->mm=mm_new();
+	if(!domain->mm)goto fail;
+	domain->physical_mm=mm_new();
+	if(!domain->physical_mm)goto fail;
+	if(handoff!=EFI_HANDOFF_VM)domain->memory=mm_pinned_alloc(reserve_order);
 	if(!domain->memory)goto fail;
 	if(efi_domain_map_views(domain,domain->memory,EFI_PRIVATE_RAM_ACCESS))goto fail;
 	efi_inventory_add(domain);
@@ -112,16 +124,28 @@ fail:
 }
 
 efi_domain*efi_domain_create(unsigned reserve_order,efi_execution_level execution){
-	return create_domain(reserve_order,execution,EFI_HANDOFF_KEXEC,false);
+	return create_domain(reserve_order,execution,EFI_HANDOFF_KEXEC,false,0,NULL);
 }
 
 efi_domain*efi_domain_create_handoff(
 	unsigned reserve_order,efi_execution_level execution,efi_handoff_mode handoff,uint64_t timeout_ms
 ){
 	if(timeout_ms&&(handoff!=EFI_HANDOFF_VM||timeout_ms>3600000))EPRET(EINVAL);
-	efi_domain*domain=create_domain(reserve_order,execution,handoff,false);
-	if(domain&&timeout_ms)domain->vm_timeout_ms=timeout_ms;
-	return domain;
+	return create_domain(reserve_order,execution,handoff,false,timeout_ms,NULL);
+}
+
+efi_domain*efi_domain_create_vm(unsigned reserve_order,efi_execution_level execution,uint64_t timeout_ms,const char*boot_disk){
+	if(!boot_disk||!boot_disk[0]||strchr(boot_disk,'/')||timeout_ms>3600000)EPRET(EINVAL);
+	gendisk*disk=blk_disk_get_by_name(boot_disk);
+	if(!disk)EPRET(ENODEV);
+	blk_disk_record record;
+	int error=blk_disk_record_get(disk,&record);
+	blk_disk_put(disk);
+	if(error)EPRET(error);
+	if(record.parent_id)EPRET(EINVAL);
+	if(!record.media_present)EPRET(ENOMEDIUM);
+	if(!record.read_only)EPRET(EROFS);
+	return create_domain(reserve_order,execution,EFI_HANDOFF_VM,false,timeout_ms,&record);
 }
 
 efi_domain*efi_domain_find_get(uint64_t id){
@@ -176,7 +200,7 @@ efi_domain*efi_domain_default_get(void){
 		return result;
 	}
 	old=default_domain;
-	efi_domain*created=create_domain(10,EFI_EXECUTION_AUTO,EFI_HANDOFF_KEXEC,true);
+	efi_domain*created=create_domain(10,EFI_EXECUTION_AUTO,EFI_HANDOFF_KEXEC,true,0,NULL);
 	if(created&&efi_variables_attach_default_store(created)!=EFI_SUCCESS)
 		log_warn("cannot attach the persistent EFI variable store");
 	default_domain=created;

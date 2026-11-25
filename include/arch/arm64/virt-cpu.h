@@ -64,6 +64,7 @@ typedef struct arm64_guest_debug{
 }arm64_guest_debug;
 
 extern arm64_guest_cpu*arm64_guest_cpu_create(unsigned ipa_bits,bool gic_sysregs);
+extern void arm64_guest_cpu_set_debug_id(arm64_guest_cpu*model,uint64_t id);
 extern void arm64_guest_cpu_destroy(arm64_guest_cpu*model);
 extern unsigned arm64_guest_cpu_reg_count(void);
 extern uint16_t arm64_guest_cpu_reg_id(unsigned index);

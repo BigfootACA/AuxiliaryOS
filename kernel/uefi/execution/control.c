@@ -116,6 +116,7 @@ static int check_request(ipcbus_kcall*call){
 static int create_runtime(ipcbus_kcall*call,void*priv){
 	ipcbus_view request=ipcbus_kcall_request(call);
 	uint64_t order,level,handoff,timeout;
+	size_t boot_disk_length=0;
 	int r=check_request(call);
 	(void)priv;
 	if(r)return -r;
@@ -123,7 +124,12 @@ static int create_runtime(ipcbus_kcall*call,void*priv){
 		!integer(request,"execution",0,&level)||level>EFI_EXECUTION_NATIVE||
 		!integer(request,"handoff",EFI_HANDOFF_KEXEC,&handoff)||handoff>EFI_HANDOFF_VM||
 		!integer(request,"timeout_ms",0,&timeout))return -EINVAL;
-	efi_domain*domain=efi_domain_create_handoff((unsigned)order,(efi_execution_level)level,(efi_handoff_mode)handoff,timeout);
+	ipcbus_view media=ipcbus_view_get(request,"boot_disk");
+	const char*boot_disk=ipcbus_view_string(media,&boot_disk_length);
+	if(media.at&&(!boot_disk||!boot_disk_length||boot_disk_length>=FILE_NAME_MAX||
+		strlen(boot_disk)!=boot_disk_length||handoff!=EFI_HANDOFF_VM))return -EINVAL;
+	efi_domain*domain=boot_disk?efi_domain_create_vm((unsigned)order,(efi_execution_level)level,timeout,boot_disk):
+		efi_domain_create_handoff((unsigned)order,(efi_execution_level)level,(efi_handoff_mode)handoff,timeout);
 	if(!domain)return -(errno?:ENOMEM);
 	ipcbus_writer w;
 	ipcbus_writer_init(&w,NULL,0);

@@ -1,8 +1,29 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include<arch/arm64/emulated-pmu.h>
+#include<arch/arm64/virt-cpu.h>
 #include<errno.h>
 #include<string.h>
+
+bool arm64_emulated_pmu_decode(uint16_t encoding,arm64_emulated_pmu_register*reg){
+	switch(encoding){
+		case ARM64_CPU_SYSREG(3,3,9,12,0):*reg=ARM64_EMULATED_PMCR;return true;
+		case ARM64_CPU_SYSREG(3,3,9,13,0):*reg=ARM64_EMULATED_PMCCNTR;return true;
+		case ARM64_CPU_SYSREG(3,3,9,12,1):*reg=ARM64_EMULATED_PMCNTENSET;return true;
+		case ARM64_CPU_SYSREG(3,3,9,12,2):*reg=ARM64_EMULATED_PMCNTENCLR;return true;
+		case ARM64_CPU_SYSREG(3,3,14,15,7):*reg=ARM64_EMULATED_PMCCFILTR;return true;
+		case ARM64_CPU_SYSREG(3,3,9,12,3):*reg=ARM64_EMULATED_PMOVSCLR;return true;
+		case ARM64_CPU_SYSREG(3,3,9,14,3):*reg=ARM64_EMULATED_PMOVSSET;return true;
+		case ARM64_CPU_SYSREG(3,0,9,14,1):*reg=ARM64_EMULATED_PMINTENSET;return true;
+		case ARM64_CPU_SYSREG(3,0,9,14,2):*reg=ARM64_EMULATED_PMINTENCLR;return true;
+		case ARM64_CPU_SYSREG(3,3,9,14,0):*reg=ARM64_EMULATED_PMUSERENR;return true;
+		case ARM64_CPU_SYSREG(3,3,9,12,6):*reg=ARM64_EMULATED_PMCEID0;return true;
+		case ARM64_CPU_SYSREG(3,3,9,12,7):*reg=ARM64_EMULATED_PMCEID1;return true;
+		case ARM64_CPU_SYSREG(3,3,9,12,5):*reg=ARM64_EMULATED_PMSELR;return true;
+		case ARM64_CPU_SYSREG(3,3,9,13,1):*reg=ARM64_EMULATED_PMXEVTYPER;return true;
+		default:return false;
+	}
+}
 
 int arm64_emulated_pmu_init(
 	arm64_emulated_pmu*pmu,uint64_t now,uint32_t source_hz,uint32_t cycle_hz

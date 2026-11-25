@@ -24,6 +24,7 @@ static void help(void){
 	puts("\n  -p, --pages PAGES      reserve this many pages, rounded to a power of two");
 	puts("  -e, --execution LEVEL choose the execution level for a new Runtime;");
 	puts("  -H, --handoff MODE   kexec (default) or vm; VM requires owned EL2");
+	puts("      --boot-disk NAME  VM-only read-only boot disk (kernel device name)");
 	puts("  -t, --timeout MS     maximum VM lifetime after EBS (default 300000)");
 	puts("                         native runs trusted firmware at EL1 on CPU0");
 	puts("  -r, --runtime ID       select the Runtime for run (default: 1)");
@@ -94,20 +95,21 @@ static int create(int fd,int argc,char**argv){
 		{"execution",required_argument,NULL,'e'},
 		{"handoff",required_argument,NULL,'H'},
 		{"timeout",required_argument,NULL,'t'},
+		{"boot-disk",required_argument,NULL,'b'},
 		{"help",no_argument,NULL,'h'},
 		{0,0,0,0},
 	};
 	aux_efi_domain_request request={.reserve_order=10};
 	int option;
 	optind=1;
-	while((option=getopt_long(argc,argv,"p:e:H:t:h",options,NULL))!=-1){
+	while((option=getopt_long(argc,argv,"p:e:H:t:b:h",options,NULL))!=-1){
 		if(option=='h'){
 			help();
 			return 0;
 		}
 		if(option=='p'){
 			uint64_t pages;
-			if(!number(optarg,&pages)||!pages||pages>65536){
+			if(!number(optarg,&pages)||!pages||pages>(UINT64_C(1)<<AUX_EFI_VM_RAM_ORDER_MAX)){
 				errno=EINVAL;
 				return -1;
 			}
@@ -130,6 +132,11 @@ static int create(int fd,int argc,char**argv){
 			if(!number(optarg,&request.timeout_ms)||!request.timeout_ms||request.timeout_ms>3600000){
 				errno=EINVAL;return -1;
 			}
+		}else if(option=='b'){
+			if(!optarg[0]||request.boot_disk[0]||strlen(optarg)>=sizeof(request.boot_disk)){
+				errno=EINVAL;return -1;
+			}
+			strcpy(request.boot_disk,optarg);
 		}else{
 			errno=EINVAL;
 			return -1;

@@ -15,11 +15,14 @@ def run():
     parser.add_argument("--log", required=True)
     parser.add_argument("--timeout", type=int, default=600)
     parser.add_argument("--panic", action="store_true")
-    parser.add_argument("--selftest", action="store_true")
+    parser.add_argument("--selftest", nargs="?", const="handoff", choices=("handoff", "ram"))
     parser.add_argument("--unsupported", action="store_true")
     parser.add_argument("--host-shell", action="store_true")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
+    if args.unsupported and args.selftest != "handoff":
+        parser.error("--unsupported requires the handoff selftest")
+    test_label = b"EFI VM RAM" if args.selftest == "ram" else b"EFI VM"
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT)
@@ -49,9 +52,9 @@ def run():
                     raise RuntimeError("host panicked")
                 segment = output[cursor:]
                 if args.selftest:
-                    if b"FAIL:" in output:
+                    if re.search(rb"FAIL:[^\r\n]+[\r\n]", output):
                         raise RuntimeError("EFI VM selftest failed")
-                    match = re.search(rb"EFI VM self test done: ([1-9][0-9]*) passed, 0 failed", output)
+                    match = re.search(test_label + rb" self test done: ([1-9][0-9]*) passed, 0 failed", output)
                     if match:
                         unsupported = b"EFI VM handoff unsupported: no owned EL2 engine" in output
                         if unsupported != args.unsupported:

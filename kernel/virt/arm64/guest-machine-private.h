@@ -5,6 +5,7 @@
 #include<arch/arm64/guest-machine.h>
 #include<arch/arm64/virt-gic.h>
 #include<arch/arm64/virt-cpu.h>
+#include<arch/arm64/native-debug.h>
 #include<kernel/virt/device.h>
 #include<kernel/virt/guest-services.h>
 #include<kernel/task/task-api.h>
@@ -18,6 +19,8 @@ struct arm64_guest_machine{
 	arm_vgic*gic;
 	arm64_guest_cpu*model;
 	arm64_guest_debug debug;
+	arm64_native_debug debug_bank;
+	arm64_emulated_pmu pmu;
 	virt_device*uart;
 	arm64_guest_layout layout;
 	unsigned budget;

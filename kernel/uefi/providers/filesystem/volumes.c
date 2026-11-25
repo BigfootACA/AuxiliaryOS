@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"filesystem-private.h"
+#include"../boot-media.h"
 
 /* A vendor media node identifies a real VFS mount; it does not invent a disk. */
 static const efi_guid mount_path_guid={0x3399bd41,0x7e9f,0x430e,{0x9c,0x4a,0x33,0x5b,0x95,0x4a,0x51,0x61}};
@@ -25,12 +26,13 @@ static efi_file_volume*find_volume(efi_file_state*state,uint64_t mount_id){
 	return NULL;
 }
 
-int efi_file_volume_live(efi_file_volume*volume){
+int efi_file_volume_live(efi_domain*domain,efi_file_volume*volume){
 	int r;
 	if(volume->disk_id){
 		gendisk*disk=blk_disk_get_by_id(volume->disk_id);
 		blk_disk_record record;
-		bool live=disk&&!blk_disk_record_get(disk,&record)&&record.media_present&&record.generation==volume->media_generation;
+		bool live=disk&&!blk_disk_record_get(disk,&record)&&record.media_present&&record.generation==volume->media_generation&&
+			(!domain||!domain->vm_boot_disk||efi_vm_media_current(domain,disk,&record));
 		blk_disk_put(disk);
 		if(!live)return ESTALE;
 		if(volume->kind==EFI_FILE_VOLUME_BLOCK)return volume->present?0:ESTALE;
@@ -42,15 +44,15 @@ int efi_file_volume_live(efi_file_volume*volume){
 	return live?0:ESTALE;
 }
 
-int efi_file_volume_root(efi_file_volume*volume,file**root){
-	int r=efi_file_volume_live(volume);
+int efi_file_volume_root(efi_domain*domain,efi_file_volume*volume,file**root){
+	int r=efi_file_volume_live(domain,volume);
 	if(r)return r;
 	if(volume->kind==EFI_FILE_VOLUME_BLOCK){
 		if(volume->active_root){
 			*root=file_ref(volume->active_root);
 			return 0;
 		}
-		return efi_file_open_block(volume->driver,volume->disk_id,false,root);
+		return efi_file_open_block(volume->driver,volume->disk_id,domain->handoff==EFI_HANDOFF_VM,root);
 	}
 	r=file_open_retry(NULL,root,volume->subdirectory?:volume->target,FILE_READ);
 	if(r)return r;
@@ -148,6 +150,7 @@ static int publish_mount(efi_domain*domain,efi_file_state*state,const filesystem
 static int refresh_volumes(efi_domain*domain,void*data,efi_provider_refresh_kind kind){
 	efi_file_state*state=data;
 	uint64_t generation=filesystem_mount_generation();
+	if(domain->handoff==EFI_HANDOFF_VM&&domain->vm_boot_disk)return efi_file_refresh_block(domain,state,kind);
 	if(generation==state->mount_generation)return domain->handoff==EFI_HANDOFF_VM?0:efi_file_refresh_block(domain,state,kind);
 	/* Unmount can expose an existing disk without changing its media generation. */
 	state->disk_generation=0;

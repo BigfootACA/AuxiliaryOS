@@ -77,6 +77,8 @@ typedef void(*blk_registry_observer)(uint64_t generation,uint64_t id,blk_registr
 	INITDATA(block_observer_##_name,INITDATA_BLOCK_OBSERVER,_callback)
 
 extern int blk_registry_snapshot(blk_disk_record*records,size_t capacity,size_t*written,size_t*total);
+extern int blk_disk_tree_snapshot(uint64_t id,uint64_t generation,blk_disk_record*records,
+	size_t capacity,size_t*written,size_t*total);
 extern uint64_t blk_registry_generation(void);
 extern uint64_t blk_disk_sequence(gendisk*disk);
 

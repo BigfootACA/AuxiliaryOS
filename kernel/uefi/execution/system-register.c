@@ -64,20 +64,6 @@ typedef enum efi_arm64_system_register{
 	EFI_ARM64_CNTPCT=EFI_ARM64_SYSREG(3,3,14,0,1),
 	EFI_ARM64_CNTVCT=EFI_ARM64_SYSREG(3,3,14,0,2),
 	EFI_ARM64_CTR=EFI_ARM64_SYSREG(3,3,0,0,1),
-	EFI_ARM64_PMCR=EFI_ARM64_SYSREG(3,3,9,12,0),
-	EFI_ARM64_PMCCNTR=EFI_ARM64_SYSREG(3,3,9,13,0),
-	EFI_ARM64_PMCNTENSET=EFI_ARM64_SYSREG(3,3,9,12,1),
-	EFI_ARM64_PMCNTENCLR=EFI_ARM64_SYSREG(3,3,9,12,2),
-	EFI_ARM64_PMCCFILTR=EFI_ARM64_SYSREG(3,3,14,15,7),
-	EFI_ARM64_PMOVSCLR=EFI_ARM64_SYSREG(3,3,9,12,3),
-	EFI_ARM64_PMOVSSET=EFI_ARM64_SYSREG(3,3,9,14,3),
-	EFI_ARM64_PMINTENSET=EFI_ARM64_SYSREG(3,0,9,14,1),
-	EFI_ARM64_PMINTENCLR=EFI_ARM64_SYSREG(3,0,9,14,2),
-	EFI_ARM64_PMUSERENR=EFI_ARM64_SYSREG(3,3,9,14,0),
-	EFI_ARM64_PMCEID0=EFI_ARM64_SYSREG(3,3,9,12,6),
-	EFI_ARM64_PMCEID1=EFI_ARM64_SYSREG(3,3,9,12,7),
-	EFI_ARM64_PMSELR=EFI_ARM64_SYSREG(3,3,9,12,5),
-	EFI_ARM64_PMXEVTYPER=EFI_ARM64_SYSREG(3,3,9,13,1),
 }efi_arm64_system_register;
 
 typedef enum efi_arm64_processor_feature{
@@ -165,26 +151,6 @@ static bool thread_register(efi_arm64_system_register reg,arm64_emulated_registe
 		case EFI_ARM64_SPSEL:*target=ARM64_EMULATED_SPSEL;return true;
 		case EFI_ARM64_PAR:*target=ARM64_EMULATED_PAR;return true;
 		case EFI_ARM64_CPACR:*target=ARM64_EMULATED_CPACR;return true;
-		default:return false;
-	}
-}
-
-static bool pmu_register(efi_arm64_system_register reg,arm64_emulated_pmu_register*target){
-	switch(reg){
-		case EFI_ARM64_PMCR:*target=ARM64_EMULATED_PMCR;return true;
-		case EFI_ARM64_PMCCNTR:*target=ARM64_EMULATED_PMCCNTR;return true;
-		case EFI_ARM64_PMCNTENSET:*target=ARM64_EMULATED_PMCNTENSET;return true;
-		case EFI_ARM64_PMCNTENCLR:*target=ARM64_EMULATED_PMCNTENCLR;return true;
-		case EFI_ARM64_PMCCFILTR:*target=ARM64_EMULATED_PMCCFILTR;return true;
-		case EFI_ARM64_PMOVSCLR:*target=ARM64_EMULATED_PMOVSCLR;return true;
-		case EFI_ARM64_PMOVSSET:*target=ARM64_EMULATED_PMOVSSET;return true;
-		case EFI_ARM64_PMINTENSET:*target=ARM64_EMULATED_PMINTENSET;return true;
-		case EFI_ARM64_PMINTENCLR:*target=ARM64_EMULATED_PMINTENCLR;return true;
-		case EFI_ARM64_PMUSERENR:*target=ARM64_EMULATED_PMUSERENR;return true;
-		case EFI_ARM64_PMCEID0:*target=ARM64_EMULATED_PMCEID0;return true;
-		case EFI_ARM64_PMCEID1:*target=ARM64_EMULATED_PMCEID1;return true;
-		case EFI_ARM64_PMSELR:*target=ARM64_EMULATED_PMSELR;return true;
-		case EFI_ARM64_PMXEVTYPER:*target=ARM64_EMULATED_PMXEVTYPER;return true;
 		default:return false;
 	}
 }
@@ -378,7 +344,7 @@ bool efi_execution_emulate_word(efi_execution*image,cpu_context*context,uint32_t
 			cpu->elr+=sizeof(instruction);
 			return true;
 		}
-		if(pmu_register(reg,&pmu)){
+		if(arm64_emulated_pmu_decode(reg,&pmu)){
 			if(arm64_emulated_pmu_write(&image->arm64_pmu,pmu,arm_read_cntvct(),value))return false;
 		}else if(thread_register(reg,&thread)){
 			if(!efi_arm64_thread_write(image,cpu,thread,value))return false;
@@ -395,7 +361,7 @@ bool efi_execution_emulate_word(efi_execution*image,cpu_context*context,uint32_t
 		if(el2_error)return false;
 		goto read;
 	}
-	if(pmu_register(reg,&pmu)){
+	if(arm64_emulated_pmu_decode(reg,&pmu)){
 		if(arm64_emulated_pmu_read(&image->arm64_pmu,pmu,arm_read_cntvct(),&value))return false;
 		goto read;
 	}

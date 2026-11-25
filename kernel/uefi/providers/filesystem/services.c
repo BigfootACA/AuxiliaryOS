@@ -24,7 +24,7 @@ static efi_status open_volume(efi_domain*domain,efi_file_state*state,const uint6
 		container_val(volume,l,efi_file_volume,node);
 		if(volume->backing!=args[0])continue;
 		file*root=NULL;
-		int r=efi_file_volume_root(volume,&root);
+		int r=efi_file_volume_root(domain,volume,&root);
 		if(r)return efi_file_errno(r);
 		uintn_t interface=0;
 		efi_status status=efi_file_publish(domain,state,volume,root,root,EFI_FILE_MODE_READ,&interface);
@@ -212,7 +212,7 @@ efi_status efi_file_invoke(efi_domain*domain,void*data,unsigned method,const uin
 		int r=EACCES;
 		file_metadata metadata;
 		if(object->mode&EFI_FILE_MODE_WRITE&&
-			efi_file_volume_live(object->volume)==0&&!object->deleted){
+			efi_file_volume_live(domain,object->volume)==0&&!object->deleted){
 			r=file_get_metadata(object->file,&metadata);
 			if(!r){
 				if(metadata.attributes&FILE_ATTRIBUTE_READ_ONLY)r=EACCES;
@@ -226,7 +226,7 @@ efi_status efi_file_invoke(efi_domain*domain,void*data,unsigned method,const uin
 		efi_file_close_object(object);
 		return r?EFI_WARN_DELETE_FAILURE:EFI_SUCCESS;
 	}
-	int live=efi_file_volume_live(object->volume);
+	int live=efi_file_volume_live(domain,object->volume);
 	if(live)return efi_file_errno(live);
 	if(object->deleted)return EFI_DEVICE_ERROR;
 	switch((efi_file_method)method){

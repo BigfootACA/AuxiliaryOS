@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"block-private.h"
+#include"../boot-media.h"
 
 static efi_block_device*find_id(efi_block_state*state,uint64_t id){
 	for(list*l=list_first(state->devices);l;l=list_next(l)){
@@ -117,7 +118,7 @@ fail:
 }
 
 static int refresh_devices(efi_domain*domain,void*data,efi_provider_refresh_kind kind){
-	if(domain->handoff==EFI_HANDOFF_VM)return 0;
+	if(domain->handoff==EFI_HANDOFF_VM&&!domain->vm_boot_disk)return 0;
 	(void)kind;
 	efi_block_state*state=data;
 	uint64_t generation=blk_registry_generation();
@@ -126,12 +127,13 @@ static int refresh_devices(efi_domain*domain,void*data,efi_provider_refresh_kind
 	spinlock_unlock(&state->queue_lock);
 	if(generation==state->generation)return 0;
 	size_t written=0,total=0;
-	int r=blk_registry_snapshot(NULL,0,&written,&total);
+	int r=efi_media_snapshot(domain,NULL,0,&written,&total);
 	if(r)return r;
 	if(total>EFI_BLOCK_DEVICE_LIMIT)return ENOSPC;
 	blk_disk_record*records=total?calloc(total,sizeof(*records)):NULL;
 	if(total&&!records)return ENOMEM;
-	if((r=blk_registry_snapshot(records,total,&written,&total))||written<total){
+	r=efi_media_snapshot(domain,records,total,&written,&total);
+	if(r||written!=total){
 		free(records);
 		return r?:EAGAIN;
 	}

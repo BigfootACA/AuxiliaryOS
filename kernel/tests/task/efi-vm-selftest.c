@@ -14,6 +14,7 @@
 #include<kernel/mm/vma.h>
 #include"../../uefi/domain/domain-private.h"
 #include"../../uefi/domain/watchdog.h"
+#include"../../uefi/execution/execution-private.h"
 #include"../../../utils/efi-fixtures/el1-contract.h"
 #include<errno.h>
 #include<string.h>
@@ -32,6 +33,61 @@ static void check(bool success,const char*description){
 	if(success)passed++;
 	else{failed++;log_error("FAIL: %s",description);}
 }
+
+struct vm_acpi_view{
+	efi_domain*domain;
+	bool outside;
+};
+
+static int read_vm_acpi(void*data,uint64_t address,void*buffer,size_t size){
+	struct vm_acpi_view*view=data;
+	uint64_t base=mm_pinned_phys(view->domain->memory),length=mm_pinned_size(view->domain->memory);
+	if(address<base||size>length||address-base>length-size){
+		view->outside=true;
+		return EACCES;
+	}
+	return mm_copy_from_user(view->domain->physical_mm,buffer,address,size);
+}
+
+static void check_vm_acpi(efi_domain*domain){
+	const efi_guid acpi={0x8868E871,0xE4F1,0x11D3,{0xBC,0x22,0x00,0x80,0xC7,0x3C,0x88,0x81}};
+	int error=efi_execution_tables_create(domain);
+	check(!error,"create EFI system tables for the VM");
+	if(error)return;
+	uint64_t root=0;
+	const efi_execution_tables*tables=(const void*)mm_phys_to_virt(domain->tables);
+	for(size_t i=0;i<tables->system.entries;i++)if(!memcmp(&tables->configuration[i].guid,&acpi,sizeof(acpi)))
+		root=(uintn_t)tables->configuration[i].table;
+	check(root!=0,"publish an ACPI 2.0 root for the VM");
+	if(!root)return;
+	struct vm_acpi_view view={.domain=domain};
+	bool readable=!acpi_source_walk(root,read_vm_acpi,NULL,&view)&&!view.outside;
+	check(readable,"validate ACPI checksums and links without accessing host memory");
+	if(!readable)return;
+	uint64_t uart=0;
+	check(!efi_configuration_console(domain,&uart)&&uart==0x09000000,
+		"SPCR points to the guest PL011");
+	acpi_rsdp rsdp;
+	acpi_header xsdt;
+	bool valid=!read_vm_acpi(&view,root,&rsdp,sizeof(rsdp))&&
+		!read_vm_acpi(&view,rsdp.xsdt,&xsdt,sizeof(xsdt))&&
+		xsdt.length==sizeof(xsdt)+4*sizeof(uint64_t);
+	bool seen[4]={0};
+	const char*const expected[]={"FACP","APIC","GTDT","SPCR"};
+	for(size_t i=0;valid&&i<ARRAY_SIZE(seen);i++){
+		uint64_t entry;
+		acpi_header header;
+		valid=!read_vm_acpi(&view,rsdp.xsdt+sizeof(xsdt)+i*sizeof(entry),&entry,sizeof(entry))&&
+			!read_vm_acpi(&view,entry,&header,sizeof(header));
+		if(!valid)break;
+		size_t slot=0;
+		while(slot<ARRAY_SIZE(expected)&&memcmp(header.signature,expected[slot],4))slot++;
+		valid=slot<ARRAY_SIZE(seen)&&!seen[slot];
+		if(valid)seen[slot]=true;
+	}
+	check(valid&&!view.outside,"VM XSDT omits host-only device tables");
+}
+
 static void release_context(void*context){efi_domain_unref(context);}
 
 static void run(const char*path,int expected,uint64_t timeout,bool retry,bool prepare_failure){
@@ -168,6 +224,7 @@ static int selftest(void){
 		if(map[i].physical_start.uintn==image&&map[i].pages==4&&map[i].type==efi_loader_code)covered=true;
 	}
 	check(covered,"VM GetMemoryMap keeps code and BSS in one loaded-image allocation");
+	check_vm_acpi(domain);
 	efi_domain_terminate(domain);
 	efi_domain_unref(domain);
 	run("/efi/vm-exit.efi",0,1000,false,true);

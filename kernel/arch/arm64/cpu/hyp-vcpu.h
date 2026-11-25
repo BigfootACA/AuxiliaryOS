@@ -2,6 +2,7 @@
 
 #ifndef ARM64_HYP_VCPU_CONTEXT_H
 #define ARM64_HYP_VCPU_CONTEXT_H
+#include<arch/arm64/native-debug.h>
 
 #define NATIVE_VCPU_MAGIC 0x4158564350553031
 #define NATIVE_VCPU_SIZE 0x4000
@@ -9,6 +10,13 @@
 #define NATIVE_VCPU_HOST 0xa00
 #define NATIVE_VCPU_HOST_SVE 0x1000
 #define NATIVE_VCPU_HOST_SVE_SIZE 0x2300
+#define NATIVE_VCPU_GUEST_DEBUG 0x3300
+#define NATIVE_VCPU_HOST_DEBUG 0x3510
+#define NATIVE_DEBUG_SIZE 0x210
+#define NDEBUG_ID 0
+#define NDEBUG_MDSCR 8
+#define NDEBUG_BP 0x10
+#define NDEBUG_WP 0x110
 #define NATIVE_VCPU_GUEST_ACTIVE_BIT 63
 
 #define NCTX_MAGIC 0x00
@@ -28,6 +36,7 @@
 #define NCTX_RUN_FLAGS 0x70
 #define NCTX_VBAR_RESTORE 0x78
 #define NCTX_ASSIST_DEADLINE 0x80
+#define NCTX_DEBUG_OS_LOCK 0x88
 #define NASSIST_UNHANDLED 0
 #define NASSIST_COMPLETED 1
 #define NASSIST_EXPIRED 2
@@ -228,7 +237,8 @@ typedef struct native_vcpu_context{
 	uint64_t run_flags;
 	uint64_t vbar_restore;
 	uint64_t assisted_deadline;
-	uint8_t reserved_hyp[0x78];
+	uint64_t debug_os_lock;
+	uint8_t reserved_hyp[0x70];
 	uint64_t hyp[32];
 	arm64_native_nv_context nv;
 	arm64_native_nv_lower lower;
@@ -238,7 +248,9 @@ typedef struct native_vcpu_context{
 	arm64_native_state host;
 	uint8_t reserved_sve[NATIVE_VCPU_HOST_SVE-NATIVE_VCPU_HOST-NBANK_SIZE];
 	uint8_t host_sve[NATIVE_VCPU_HOST_SVE_SIZE];
-	uint8_t reserved_end[NATIVE_VCPU_SIZE-NATIVE_VCPU_HOST_SVE-NATIVE_VCPU_HOST_SVE_SIZE];
+	arm64_native_debug guest_debug;
+	arm64_native_debug host_debug;
+	uint8_t reserved_end[NATIVE_VCPU_SIZE-NATIVE_VCPU_HOST_DEBUG-NATIVE_DEBUG_SIZE];
 }native_vcpu_context;
 
 #define NATIVE_OFFSET_CHECK(_member,_offset) static_assert(offsetof(native_vcpu_context,_member)==(_offset),"native " #_member " offset")
@@ -259,6 +271,7 @@ NATIVE_OFFSET_CHECK(interrupts,NCTX_INTERRUPTS);
 NATIVE_OFFSET_CHECK(run_flags,NCTX_RUN_FLAGS);
 NATIVE_OFFSET_CHECK(vbar_restore,NCTX_VBAR_RESTORE);
 NATIVE_OFFSET_CHECK(assisted_deadline,NCTX_ASSIST_DEADLINE);
+NATIVE_OFFSET_CHECK(debug_os_lock,NCTX_DEBUG_OS_LOCK);
 NATIVE_OFFSET_CHECK(hyp,NCTX_HYP);
 NATIVE_OFFSET_CHECK(nv,NCTX_NV_CONTEXT);
 NATIVE_OFFSET_CHECK(nv.hcr,NCTX_NV_HCR);
@@ -276,8 +289,15 @@ NATIVE_OFFSET_CHECK(lower.mair,NCTX_LOWER_MAIR);
 NATIVE_OFFSET_CHECK(guest,NATIVE_VCPU_GUEST);
 NATIVE_OFFSET_CHECK(host,NATIVE_VCPU_HOST);
 NATIVE_OFFSET_CHECK(host_sve,NATIVE_VCPU_HOST_SVE);
+NATIVE_OFFSET_CHECK(guest_debug,NATIVE_VCPU_GUEST_DEBUG);
+NATIVE_OFFSET_CHECK(host_debug,NATIVE_VCPU_HOST_DEBUG);
 #undef NATIVE_OFFSET_CHECK
 static_assert(sizeof(native_vcpu_context)==NATIVE_VCPU_SIZE,"native context size");
+static_assert(sizeof(arm64_native_debug)==NATIVE_DEBUG_SIZE,"native debug size");
+static_assert(offsetof(arm64_native_debug,id)==NDEBUG_ID,"native debug ID");
+static_assert(offsetof(arm64_native_debug,mdscr)==NDEBUG_MDSCR,"native debug controls");
+static_assert(offsetof(arm64_native_debug,breakpoints)==NDEBUG_BP,"native breakpoint bank");
+static_assert(offsetof(arm64_native_debug,watchpoints)==NDEBUG_WP,"native watchpoint bank");
 static_assert(NATIVE_ASSIST_UNHANDLED==NASSIST_UNHANDLED&&NATIVE_ASSIST_COMPLETED==NASSIST_COMPLETED,"native assistance result ABI");
 static_assert(NATIVE_ASSIST_EXPIRED==NASSIST_EXPIRED,"native expired assistance result ABI");
 static_assert(sizeof(arm64_native_state)==NBANK_SIZE,"native bank size");

@@ -113,8 +113,9 @@ fail:
 void efi_vm_run(efi_execution*image,task*owner,cpu_context*context){
 	efi_el1_thread*thread=image->el1;
 	efi_domain*domain=image->domain;
+	int error=arm64_guest_machine_start(thread->guest,&image->arm64_pmu);
 	/* Boot-services pages can be reused only inside the owned RAM arena. */
-	int error=mm_protect_pinned(domain->physical_mm,mm_pinned_phys(domain->memory),
+	if(!error)error=mm_protect_pinned(domain->physical_mm,mm_pinned_phys(domain->memory),
 		mm_pinned_size(domain->memory),EFI_PRIVATE_RAM_ACCESS);
 	mutex_lock_uninterruptible(&domain->lock);
 	for(list*l=list_first(domain->regions);!error&&l;l=list_next(l)){
@@ -125,7 +126,7 @@ void efi_vm_run(efi_execution*image,task*owner,cpu_context*context){
 	}
 	mutex_unlock(&domain->lock);
 	if(!error)error=virt_identity_memory_refresh(thread->domain->memory);
-	if(error)log_warn("EFI VM RAM activation failed: %d",error);
+	if(error)log_warn("EFI VM activation failed: %d",error);
 	uint64_t deadline=timer_read_milliseconds()+domain->vm_timeout_ms;
 	arm64_guest_result result=ARM64_GUEST_RUNNING;
 	while(!error&&result==ARM64_GUEST_RUNNING){

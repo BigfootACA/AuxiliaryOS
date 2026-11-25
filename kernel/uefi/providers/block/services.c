@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"block-private.h"
+#include"../boot-media.h"
 
 static efi_block_interface method_interface(efi_block_method method){
 	switch(method){
@@ -63,6 +64,10 @@ efi_status efi_block_invoke(efi_domain*domain,void*data,unsigned number,const ui
 	int r=blk_disk_record_get(disk,&record);
 	efi_status status=efi_block_errno(r);
 	if(r)goto done;
+	if(!efi_vm_media_current(domain,disk,&record)){
+		status=EFI_NO_MEDIA;
+		goto done;
+	}
 	mutex_lock_uninterruptible(&state->devices_lock);
 	efi_block_media_update(device,disk,&record);
 	mutex_unlock(&state->devices_lock);
@@ -72,6 +77,10 @@ efi_status efi_block_invoke(efi_domain*domain,void*data,unsigned number,const ui
 	}
 	efi_block_action action=method_action(method);
 	bool transfer=action==EFI_MEDIA_READ||action==EFI_MEDIA_WRITE;
+	if(domain->handoff==EFI_HANDOFF_VM&&action!=EFI_MEDIA_READ){
+		status=action==EFI_MEDIA_RESET?EFI_UNSUPPORTED:EFI_WRITE_PROTECTED;
+		goto done;
+	}
 	if(transfer){
 		if(args[1]>UINT32_MAX){
 			status=EFI_INVALID_PARAMETER;

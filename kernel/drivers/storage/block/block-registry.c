@@ -246,13 +246,21 @@ int blk_disk_record_get(gendisk*disk,blk_disk_record*record){
 	return r;
 }
 
-int blk_registry_snapshot(blk_disk_record*records,size_t capacity,size_t*written,size_t*total){
+static int snapshot(uint64_t id,uint64_t generation,blk_disk_record*records,size_t capacity,size_t*written,size_t*total){
 	size_t count=0,used=0;
 	list*entry;
 	if(!written||!total||(!records&&capacity))RET(EINVAL);
 	spinlock_lock(&block_disks_lock);
 	for(entry=list_first(block_disks);entry;entry=list_next(entry)){
 		gendisk*disk=container_of(entry,gendisk,registry_node);
+		if(id){
+			gendisk*root=disk->parent?:disk;
+			if(root->registry_id!=id)continue;
+			spinlock_lock(&root->lifetime_lock);
+			bool allowed=root->media_generation==generation&&!root->no_media&&(root->read_only||root->hardware_read_only);
+			spinlock_unlock(&root->lifetime_lock);
+			if(!allowed)continue;
+		}
 		if(!disk_available(disk))continue;
 		if(used<capacity)record_locked(disk,&records[used++]);
 		count++;
@@ -261,6 +269,15 @@ int blk_registry_snapshot(blk_disk_record*records,size_t capacity,size_t*written
 	*written=used;
 	*total=count;
 	return 0;
+}
+
+int blk_registry_snapshot(blk_disk_record*records,size_t capacity,size_t*written,size_t*total){
+	return snapshot(0,0,records,capacity,written,total);
+}
+
+int blk_disk_tree_snapshot(uint64_t id,uint64_t generation,blk_disk_record*records,size_t capacity,size_t*written,size_t*total){
+	if(!id||!generation)RET(EINVAL);
+	return snapshot(id,generation,records,capacity,written,total);
 }
 
 uint64_t blk_registry_generation(void){

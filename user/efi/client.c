@@ -59,6 +59,10 @@ static int domain_action(int bus,const char*method,aux_efi_domain_request*reques
 		write_integer(&w,"handoff",request->handoff);
 		write_integer(&w,"timeout_ms",request->timeout_ms);
 		write_integer(&w,"reserve_order",request->reserve_order);
+		if(request->boot_disk[0]){
+			ipcbus_write_key(&w,"boot_disk");
+			ipcbus_write_string(&w,request->boot_disk);
+		}
 	}
 	ipcbus_write_map_end(&w);
 	if(call(bus,method,&w,&result)<0)return -1;

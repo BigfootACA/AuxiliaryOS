@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"guest-machine-private.h"
+#include<platform.h>
 
 #define REG(_op0,_op1,_crn,_crm,_op2) ARM64_CPU_SYSREG(_op0,_op1,_crn,_crm,_op2)
 
@@ -25,6 +26,21 @@ static int timer_register(arm64_native_state*state,uint16_t reg,uint64_t*value,b
 	return 0;
 }
 
+static int pmu_register(arm64_emulated_pmu*pmu,const arm64_native_state*state,uint16_t reg,uint64_t*value,bool write){
+	arm64_emulated_pmu_register target;
+	if(!arm64_emulated_pmu_decode(reg,&target))return ENOENT;
+	bool user=(state->pstate&15)==ARM64_NATIVE_PSTATE_EL0;
+	if(user){
+		if(target==ARM64_EMULATED_PMUSERENR){if(write)return EACCES;}
+		else if(!(pmu->user_access&1)&&
+			!(target==ARM64_EMULATED_PMCCNTR&&!write&&(pmu->user_access&4)))return EACCES;
+	}
+	uint64_t now=arm_read_cntvct();
+	int error=arm64_emulated_pmu_set_level(pmu,now,user?ARM64_EMULATED_PMU_EL0:ARM64_EMULATED_PMU_EL1);
+	if(error)return error;
+	return write?arm64_emulated_pmu_write(pmu,target,now,*value):arm64_emulated_pmu_read(pmu,target,now,value);
+}
+
 int arm64_guest_machine_timer(arm64_guest_machine*machine,arm64_native_state*state){
 	for(unsigned kind=0;kind<2;kind++){
 		uint64_t ctl=state->sys[kind?NATIVE_CNTV_CTL:NATIVE_CNTP_CTL];
@@ -37,15 +53,40 @@ int arm64_guest_machine_timer(arm64_guest_machine*machine,arm64_native_state*sta
 	return 0;
 }
 
+static int debug_register(arm64_guest_machine*machine,uint16_t reg,uint64_t*value,bool write){
+	arm64_native_debug*bank=&machine->debug_bank;
+	if(bank->id&&(reg&REG(3,7,15,0,4))==REG(2,0,0,0,4)){
+		unsigned index=(reg>>3)&15,kind=reg&3;
+		bool watch=kind>=2;
+		unsigned shift=watch?ARM64_DEBUG_WRP_SHIFT:ARM64_DEBUG_BRP_SHIFT;
+		if(index>((bank->id>>shift)&15))return ENOTSUP;
+		arm64_debug_comparator*slot=watch?&bank->watchpoints[index]:&bank->breakpoints[index];
+		uint64_t mask=watch?ARM64_DEBUG_WCR_MASK:ARM64_DEBUG_BCR_MASK;
+		if(kind&1){
+			if(write)slot->control=*value&mask;
+			else *value=slot->control;
+		}else if(write)slot->address=*value&~UINT64_C(3);
+		else *value=slot->address;
+	}else{
+		if(bank->id&&write&&reg==GUEST_MDSCR)*value&=ARM64_DEBUG_MDSCR_MASK|(UINT64_C(1)<<12);
+		int error=arm64_guest_debug_access(&machine->debug,reg,value,write,false);
+		if(error||!bank->id||(reg!=GUEST_MDSCR&&reg!=GUEST_OSLAR))return error;
+	}
+	if(!write)return 0;
+	bank->mdscr=machine->debug.os_lock?0:machine->debug.mdscr&ARM64_DEBUG_MDSCR_MASK;
+	return virt_vcpu_set_state_group(machine->cpu,VIRT_STATE_GROUP_ARM64_DEBUG,bank,sizeof(*bank));
+}
+
 int arm64_guest_machine_sysreg(arm64_guest_machine*machine,arm64_native_state*state,uint64_t esr){
 	unsigned op0=(esr>>20)&3,op1=(esr>>14)&7,crn=(esr>>10)&15,crm=(esr>>1)&15,op2=(esr>>17)&7;
 	uint16_t reg=REG(op0,op1,crn,crm,op2);
 	unsigned rt=(esr>>5)&31;
 	bool write=!(esr&1);
 	uint64_t value=rt==31?0:state->x[rt];
-	int error=arm64_guest_debug_access(&machine->debug,reg,&value,write,false);
+	int error=debug_register(machine,reg,&value,write);
 	if(error==ENOENT)error=arm64_guest_cpu_access(machine->model,state,reg,&value,write);
 	if(error==ENOENT)error=timer_register(state,reg,&value,write);
+	if(error==ENOENT)error=pmu_register(&machine->pmu,state,reg,&value,write);
 	if(error==ENOENT){
 		arm64_native_sysreg bank;
 		switch(reg){

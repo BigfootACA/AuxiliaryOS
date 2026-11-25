@@ -1166,13 +1166,13 @@ static void test_move_lookup_race(file*d){
 				&lookup)==EAGAIN&&!lookup,
 				"checked mount lookup reports an active move");
 			if(lookup)filesystem_unref(lookup);
-			check(efi_file_volume_live(&volume)==EAGAIN,
+			check(efi_file_volume_live(NULL,&volume)==EAGAIN,
 				"EFI volume lookup reports an active mount move");
 			complete(&race.release);
 			if(task_join(worker,&code)==0&&code==0)joined=true;
 			if(joined)check(race.result==0,
 				"the active move completes after the lookup retry window");
-			check(efi_file_volume_live(&volume)==0,
+			check(efi_file_volume_live(NULL,&volume)==0,
 				"EFI volume lookup sees the mount after the move commits");
 			if(file_open(NULL,&mounted,"/usr/lib/move-lookup/x/b/mnt",
 				FILE_PATH|FILE_DIR)==0){

@@ -107,6 +107,12 @@ void arm64_guest_cpu_destroy(arm64_guest_cpu*model){
 	free(model);
 }
 
+void arm64_guest_cpu_set_debug_id(arm64_guest_cpu*model,uint64_t id){
+	uintn_t flags=spinlock_lock_irqsave(&model->lock);
+	set(model,GUEST_DFR0,id);
+	spinlock_unlock_irqrestore(&model->lock,flags);
+}
+
 unsigned arm64_guest_cpu_reg_count(void){
 	return ARRAY_SIZE(ids);
 }

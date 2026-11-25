@@ -19,7 +19,7 @@ efi_status efi_filesystem_file_path(efi_domain*domain,void*data,file*f,void**pat
 			if(same&&candidate->kind==EFI_FILE_VOLUME_BLOCK)volume=candidate;
 		}
 	}
-	if(!volume)return EFI_NOT_FOUND;
+	if(!volume||efi_file_volume_live(domain,volume))return EFI_NOT_FOUND;
 	char name[FILE_PATH_MAX];
 	if(!file_get_path(f,name,sizeof(name)))return EFI_INVALID_PARAMETER;
 	const char*root=volume->subdirectory?:volume->target;
@@ -123,7 +123,7 @@ efi_status efi_filesystem_image_source(
 	}
 	file*root=NULL,*f=NULL;
 	bool created=false;
-	r=efi_file_volume_root(volume,&root);
+	r=efi_file_volume_root(domain,volume,&root);
 	if(!r)r=efi_file_resolve(root,root,name,EFI_FILE_MODE_READ,0,&f,&created);
 	if(!r&&f->type!=FILE_NORMAL)r=ENOEXEC;
 	if(!r)r=file_get_size(f,length);

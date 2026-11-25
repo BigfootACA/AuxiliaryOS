@@ -16,6 +16,7 @@ target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/hyp-vcpu-registers.S.
 target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/hyp-vcpu-context.S.o
 target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/hyp-vcpu-lower.S.o
 target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/hyp-vcpu-bank.S.o
+target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/hyp-vcpu-debug.S.o
 target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/hyp-vcpu-fp.S.o
 target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/hyp.c.o
 target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/exception.c.o

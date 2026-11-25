@@ -4,6 +4,7 @@
 
 #include<kernel/virt/vm.h>
 #include<kernel/fs/filesystem.h>
+#include<arch/arm64/emulated-pmu.h>
 
 typedef struct arm64_guest_machine arm64_guest_machine;
 
@@ -27,6 +28,8 @@ extern arm64_guest_machine*arm64_guest_machine_create(
 	virt_vm*vm,virt_vcpu*cpu,const arm64_guest_layout*layout,file*input,file*output
 );
 extern void arm64_guest_machine_destroy(arm64_guest_machine*machine);
+/* Transfer EFI-owned state only after boot services have exited. */
+extern int arm64_guest_machine_start(arm64_guest_machine*machine,const arm64_emulated_pmu*pmu);
 /* One bounded entry. No memory ownership, host power or host IRQ changes. */
 extern int arm64_guest_machine_run(
 	arm64_guest_machine*machine,arm64_guest_result*result,bool*provider_exit

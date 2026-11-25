@@ -18,6 +18,7 @@
 	(1<<5)|(1<<4)|(1<<3)|(1<<2)|(1<<1)|(1<<0))
 #define GUEST_CPTR ((1<<30)|(1<<20)|(1<<13)|(1<<12)|(1<<9)|(1<<8)|0xff)
 #define GUEST_MDCR ((1<<27)|(1<<19)|(1<<14)|(1<<11)|(1<<10)|(1<<9)|(1<<8)|(1<<6)|(1<<5))
+#define MDCR_TDE (1<<8)
 #define GUEST_ICH_HCR ((1<<14)|(1<<12)|(1<<11)|(1<<10))
 #define HCR_E2H_BIT 34
 #define HCR_VIRQ_BIT 7
@@ -250,6 +251,20 @@ hyp_vcpu_run_common:
 	/* Host profiling buffers must not follow a replaced EL1 translation.
 	 * This kernel exposes PMU counters, not active SPE/TRBE/BRBE streams. */
 	mrs x1, id_aa64dfr0_el1
+	ldr x3, [x20, #(NATIVE_VCPU_GUEST_DEBUG+NDEBUG_ID)]
+	cbz x3, .Lvcpu_debug_ready
+	ldr x2, [x20, #NCTX_RUN_FLAGS]
+	tbnz x2, #NRUN_NV_EL2_BIT, .Lvcpu_invalid
+	and x2, x1, #15
+	cmp x2, #ARM64_DEBUG_VERSION
+	b.lo .Lvcpu_unsupported
+	cmp x2, #ARM64_DEBUG_MAX_LEGACY_VERSION
+	b.hi .Lvcpu_unsupported
+	ldr x4, =ARM64_DEBUG_COUNT_MASK
+	eor x2, x3, x1
+	tst x2, x4
+	b.ne .Lvcpu_unsupported
+.Lvcpu_debug_ready:
 	ubfx x2, x1, #32, #4
 	cbz x2, .Lvcpu_no_spe_stream
 	mrs x2, S3_0_C9_C9_0
@@ -331,7 +346,14 @@ hyp_vcpu_run_common:
 	guest_msr cntp_ctl_el0, S3_5_C14_C2_1, xzr
 	guest_msr cntv_ctl_el0, S3_5_C14_C3_1, xzr
 	msr mdscr_el1, xzr
+	isb
+	mov x0, x20
+	bl hyp_vcpu_load_debug
 	ldr x1, =GUEST_MDCR
+	ldr x2, [x20, #(NATIVE_VCPU_GUEST_DEBUG+NDEBUG_ID)]
+	cbz x2, .Lvcpu_debug_trap
+	bic x1, x1, #MDCR_TDE
+.Lvcpu_debug_trap:
 	msr mdcr_el2, x1
 	mov x1, #0xffff
 	msr hstr_el2, x1

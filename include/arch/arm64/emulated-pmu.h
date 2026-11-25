@@ -55,6 +55,8 @@ typedef struct arm64_emulated_pmu{
 	bool initialized;
 }arm64_emulated_pmu;
 
+extern bool arm64_emulated_pmu_decode(uint16_t encoding,arm64_emulated_pmu_register*reg);
+
 /* One AArch64-only dedicated counter, no programmable events/export/IRQ bus.
  * Input ticks represent the declared source clock. Output ticks represent the
  * declared virtual CPU cycle clock, not a measurement of a physical CPU. The

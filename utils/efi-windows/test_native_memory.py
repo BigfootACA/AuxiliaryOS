@@ -3,7 +3,7 @@ import struct
 import unittest
 from unittest.mock import Mock
 
-from native_memory import lower_memory, lower_translation, stage1_memory, NativeMemoryError, PhysicalRamReader
+from native_memory import lower_memory, lower_translation, stage1_memory, stage1_read, NativeMemoryError, PhysicalRamReader
 
 
 class NativeMemoryTest(unittest.TestCase):
@@ -123,6 +123,20 @@ class NativeMemoryTest(unittest.TestCase):
         self.assertEqual(result['bytes'], bytes(range(16)).hex())
         result = stage1_memory(self.read, self.root, 0, tcr, self.address, 16)
         self.assertEqual(result['bytes'], bytes(range(16)).hex())
+
+    def test_diagnostic_header_spans_multiple_bounded_packets(self):
+        start = self.address + 4096 - 260
+        actual = stage1_read(self.read, self.root, 0, self.tcr, start, 264)
+        self.assertEqual(actual, bytes(self.pages[self.data_page][-260:]) + b'z' * 4)
+        self.assertTrue(all(length <= 256 for _, length in self.reads))
+        self.assertIn((self.data_page + 8192, 4), self.reads)
+
+    def test_diagnostic_large_and_unmapped_spans_are_rejected(self):
+        with self.assertRaises(NativeMemoryError):
+            stage1_read(self.read, self.root, 0, self.tcr, self.address, 4097)
+        self.assertEqual(self.reads, [])
+        with self.assertRaises(NativeMemoryError):
+            stage1_read(self.read, self.root, 0, self.tcr, self.address + 8192 - 32, 264)
 
     def test_invalid_upper_bank_is_rejected_before_ram_reads(self):
         tcr = self.tcr | (17 << 16) | (2 << 30)
