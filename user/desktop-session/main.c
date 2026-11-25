@@ -4,6 +4,7 @@
 #include"saved-state.h"
 #include<gui/app-registry.h>
 #include"../desktopd/activity-internal.h"
+#include<aux-boot-trace.h>
 #include<aux-log.h>
 #include<gui/image-protocol.h>
 #include<gui/app-registry.h>
@@ -1237,6 +1238,7 @@ int desktop_session_main(int argc,char**argv){
 	bool automatic;
 	/* The components of a session that is root are its own children. */
 	if(!geteuid())process.spawn_delegated=NULL;
+	aux_boot_milestone("boot progress: desktop session entered");
 	desktop_session_options_init(&options);
 	parsed=desktop_session_options_parse(argc,argv,&options);
 	if(parsed>0){
@@ -1281,6 +1283,7 @@ int desktop_session_main(int argc,char**argv){
 		desktop_session_options_destroy(&options);
 		return 1;
 	}
+	aux_boot_milestone("boot progress: desktop discovering displays");
 	if(desktop_session_discover_displays(&options,NULL,NULL)<0){
 		aux_log(AUX_LOG_ERR,"desktop-session","discover displays: %s",strerror(errno));
 		desktop_session_bus_close(bus);
@@ -1293,6 +1296,7 @@ int desktop_session_main(int argc,char**argv){
 		desktop_session_options_destroy(&options);
 		return 1;
 	}
+	aux_boot_milestone("boot progress: desktop discovered displays");
 	if(desktop_session_init(
 		&session,&options,&process,
 		&desktop_session_posix_clock,NULL
@@ -1334,6 +1338,7 @@ int desktop_session_main(int argc,char**argv){
 		desktop_session_options_destroy(&options);
 		return 1;
 	}
+	aux_boot_milestone("boot progress: desktop starting supervised programs");
 	if(desktop_session_start(&session)<0){
 		aux_log(AUX_LOG_ERR,"desktop-session","start: %s",strerror(errno));
 		(void)desktop_session_shutdown(&session);
@@ -1343,6 +1348,7 @@ int desktop_session_main(int argc,char**argv){
 		desktop_session_options_destroy(&options);
 		return 1;
 	}
+	aux_boot_milestone("boot progress: desktop supervisor running");
 	while(desktop_session_running(&session)){
 		if(desktop_session_received_signal){
 			desktop_session_request_stop(&session,desktop_session_received_signal);

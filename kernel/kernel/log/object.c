@@ -7,6 +7,7 @@
 #include<stdint.h>
 #include<stdlib.h>
 #include<string.h>
+#include<kernel/core/boot.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/dyndbg.h>
 #include<kernel/core/log.h>
@@ -324,6 +325,7 @@ static int log_write_method(ipcbus_kcall*call,void*data){
 	uint64_t sequence=0;
 	if((r=log_write_record((uint32_t)facility,(log_level)level,
 		text,len,uid,pid,&sequence)))return -r;
+	if(boot_serial_ramoops_trace_enabled())log_flush_try();
 	ipcbus_writer w;
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);

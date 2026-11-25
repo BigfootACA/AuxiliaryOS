@@ -13,6 +13,7 @@
  * the system as it would, runs the esysmgr-test unit, and powers off once
  * it is done.
  */
+#include<aux-boot-trace.h>
 #include<errno.h>
 #include<fcntl.h>
 #include<signal.h>
@@ -353,13 +354,15 @@ static noreturn void last_resort(void){
 
 int esysmgr_applet_main(int argc,char**argv){
 	// with room for what a test boot tells its test
-	static char*env[]={"PATH=/bin:/sbin:/usr/bin:/usr/sbin","HOME=/","TERM=linux",NULL,NULL,NULL};
+	static char*env[]={"PATH=/bin:/sbin:/usr/bin:/usr/sbin","HOME=/","TERM=linux",NULL,NULL,NULL,NULL};
+	unsigned env_count=3;
 	char error[256];
 	int r;
 	if(getpid()!=1){
 		fprintf(stderr,"esysmgr: is init, and runs only as process 1; esysctl talks to it\n");
 		return 1;
 	}
+	aux_boot_milestone("boot progress: PID 1 entered esysmgr");
 	if(argc>1){
 		static char mode_env[64],arg_env[512];
 		for (size_t i = 0;
@@ -373,13 +376,14 @@ int esysmgr_applet_main(int argc,char**argv){
 				snprintf(arg_env, sizeof(arg_env),
 					 "KTEST_ARG=%s",
 					 argc > 2 && argv[2] ? argv[2] : "");
-				env[3] = mode_env;
-				env[4] = arg_env;
+				env[env_count++] = mode_env;
+				env[env_count++] = arg_env;
 			}
 		emulated_input_test_mode = !strcmp(argv[1], "--emulated-input-test");
 		desktop_app_e2e_mode = !strcmp(argv[1], "--desktop-app-e2e");
 		test_mode=!strcmp(argv[1],"--esysmgr-test");
 	}
+	if(getenv("AUX_BOOT_TRACE"))env[env_count]="AUX_BOOT_TRACE=1";
 	base_environ=env;
 	started_ms=now_ms();
 	setup();
@@ -410,6 +414,7 @@ int esysmgr_applet_main(int argc,char**argv){
 		}else start_group("kernel-boot");
 	} else {
 		mgr_log(LOG_NOTICE,"started, %zu units",units.count);
+		aux_boot_milestone("boot progress: PID 1 loaded units");
 		start_group("kernel-boot");
 	}
 	for(;;)loop_run_once(-1);

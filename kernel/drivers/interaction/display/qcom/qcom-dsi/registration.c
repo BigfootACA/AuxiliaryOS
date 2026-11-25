@@ -6,6 +6,7 @@
 #include"../../bridge/novatek-vis.h"
 #include<errno.h>
 #include<limits.h>
+#include<kernel/core/boot.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/irq.h>
@@ -345,7 +346,9 @@ static int dsi_output_start(qcom_dsi*d){
 	device*dev=d->dev;
 	display_panel*panel;
 	screen*output;
+	bool trace=boot_serial_ramoops_trace_enabled();
 	int r;
+	if(trace)dev_info(dev,"boot progress: DSI display output init begin");
 	/* The panel attaches after the connector exists; it alone knows the active area. */
 	if((panel=dsi_find_panel(d))!=NULL){
 		d->connector.width_mm=panel->width_mm;
@@ -368,6 +371,7 @@ static int dsi_output_start(qcom_dsi*d){
 		NULL,
 		0
 	);
+	if(trace)dev_info(dev,"boot progress: DSI display output init returned %d",r);
 	if(r)return r;
 	d->output_initialized=true;
 	r=qcom_dsi_refresh_init(d);
@@ -375,11 +379,13 @@ static int dsi_output_start(qcom_dsi*d){
 	if(!(output=display_get_screen(dev)))r=ENODEV;
 	else{
 		/* The boot logo may be flushing this screen already, which takes up to a frame. */
+		if(trace)dev_info(dev,"boot progress: DSI first screen flush begin");
 		for(unsigned waited=0;;waited++){
 			r=screen_flush(output);
 			if(r!=EBUSY||!sched_is_enabled()||waited>=DSI_FLUSH_WAIT_MS)break;
 			msleep(1);
 		}
+		if(trace)dev_info(dev,"boot progress: DSI first screen flush returned %d",r);
 		display_put_screen(output);
 	}
 	if(r!=0){

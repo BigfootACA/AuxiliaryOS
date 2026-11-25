@@ -250,8 +250,9 @@ static int kernel_init_task(void*arg){
 	ipcbus_kmethod*ready;
 	const char*init_mode;
 	char*init_argv[]={kernel_init_path,NULL,NULL,NULL};
-	char*init_envp[]={"PATH=/usr/bin","HOME=/","TERM=linux",NULL};
+	char*init_envp[]={"PATH=/usr/bin","HOME=/","TERM=linux",NULL,NULL};
 	(void)arg;
+	if(boot_serial_ramoops_trace_enabled())init_envp[3]="AUX_BOOT_TRACE=1";
 	log_info("kernel init task running");
 	if(acpi_available())
 		PANIC_IF(acpi_interpreter_initialize()!=0,"initialize ACPI interpreter failed: %s",strerr);

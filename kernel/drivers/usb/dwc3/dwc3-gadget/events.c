@@ -1,6 +1,7 @@
 #define TAG "dwc3-gadget"
 #include"gadget-controller.h"
 #include<kernel/time/timer.h>
+#include<kernel/core/boot.h>
 
 static void dwc3_ep0_handle_setup_event(dwc3_gadget*g){
 	usb_ctrlrequest control;
@@ -9,7 +10,7 @@ static void dwc3_ep0_handle_setup_event(dwc3_gadget*g){
 	uint8_t*response=g->setup_buffer+DWC3_SETUP_RESPONSE_OFFSET;
 	unsigned generation;
 	uintn_t flags;
-	bool internal_response=false,protocol_halt;
+	bool internal_response=false,protocol_halt,config_trace;
 	int r;
 	spinlock_lock(&g->gadget.state_lock);
 	internal_response=g->gadget.delayed_status_pending;
@@ -45,6 +46,9 @@ static void dwc3_ep0_handle_setup_event(dwc3_gadget*g){
 	g->ep0_host_length=usb_get_le16(&control.wLength);
 	g->ep0_expect_in=(control.bRequestType&USB_DIR_IN)!=0;
 	g->ep0_three_stage=g->ep0_host_length!=0;
+	config_trace=boot_serial_ramoops_trace_enabled()&&
+		control.bRequestType==(USB_DIR_OUT|USB_TYPE_STANDARD|USB_RECIP_DEVICE)&&
+		control.bRequest==USB_REQ_SET_CONFIGURATION;
 	protocol_halt=(control.bRequestType&USB_TYPE_MASK)==USB_TYPE_STANDARD&&
 		(control.bRequestType&USB_RECIP_MASK)==USB_RECIP_ENDPOINT&&
 		(control.bRequest==USB_REQ_CLEAR_FEATURE||control.bRequest==USB_REQ_SET_FEATURE)&&usb_get_le16(&control.wValue)==USB_ENDPOINT_HALT;
@@ -52,6 +56,8 @@ static void dwc3_ep0_handle_setup_event(dwc3_gadget*g){
 	if(g->ep0_request)r=dwc3_ep0_cancel_request_locked(g,ECONNRESET,&done,&tail);
 	if(!r)r=dwc3_ep0_handle_special_locked(g,&control,&result);
 	spinlock_unlock_irqrestore(&g->lock,flags);
+	if(config_trace)dev_info(g->dev,"boot progress: USB SET_CONFIGURATION %u hardware stage returned %d",
+		usb_get_le16(&control.wValue),r);
 	dwc3_finish_requests(g,done);
 	flags=spinlock_lock_irqsave(&g->lock);
 	if(generation!=g->setup_generation||!g->active||g->stopping||!g->running||!g->connected||!g->bound){
@@ -75,6 +81,7 @@ static void dwc3_ep0_handle_setup_event(dwc3_gadget*g){
 			&internal_response
 		);
 	}
+	if(config_trace)dev_info(g->dev,"boot progress: USB SET_CONFIGURATION dispatch returned %d",r);
 	if(g->setup_trace_count<=12U&&result.dispatch)
 		dev_verbose(
 			g->dev,

@@ -220,8 +220,12 @@ static int serial_path_node(fdt tree,const char*selection){
 	return resolved?fdt_path_offset(tree,resolved):-1;
 }
 
+bool boot_serial_ramoops_trace_enabled(void){
+	return ramoops_trace[0]!=0;
+}
+
 bool boot_serial_ramoops_trace_selected(device*dev){
-	return ramoops_trace[0]&&dev&&of_node_get_fdt(&dev->of)==fdt_address&&
+	return boot_serial_ramoops_trace_enabled()&&dev&&of_node_get_fdt(&dev->of)==fdt_address&&
 		dev->of.node==serial_path_node(fdt_address,ramoops_trace);
 }
 
