@@ -213,7 +213,13 @@ done:
 	printf("firmware variables: %s\n",failures?"FAIL:":"all checks passed");
 	fflush(stdout);
 	ipcbus_destroy(bus);
-	FILE*file=fopen("/run/firmware-variables-result","w");
-	if(file){fprintf(file,"%u\n",failures);fclose(file);}
+	const char *stage="/run/firmware-variables-result.tmp";
+	FILE*file=fopen(stage,"w");
+	if(!file)return 1;
+	bool written=fprintf(file,"%u\n",failures)>0;
+	if(fclose(file)||!written||rename(stage,"/run/firmware-variables-result")<0){
+		unlink(stage);
+		return 1;
+	}
 	return failures?1:0;
 }
