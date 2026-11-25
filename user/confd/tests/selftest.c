@@ -22,6 +22,8 @@ extern void confd_test_secrets(int bus,void(*check)(bool,const char*));
 extern void confd_test_secrets_restart(int bus,void(*check)(bool,const char*));
 extern void confd_test_namespaces(int bus,void(*check)(bool,const char*));
 extern void confd_test_namespaces_restart(int bus,void(*check)(bool,const char*));
+extern void confd_test_savedstate(void(*check)(bool,const char*));
+extern void confd_test_savedstate_ipc(int bus,void(*check)(bool,const char*));
 extern void client_identity_tests(void(*check)(bool,const char*));
 extern void namespace_storage_tests(void(*check)(bool,const char*));
 
@@ -349,6 +351,8 @@ int main(void){
 	check(shell_prefs_save(&prefs,NULL)==0&&get_string(bus,"/desktop/shell/theme","light")&&
 		access(TEST_STORE,F_OK)<0,"GUI updates memory before storage exists");
 	permissions(bus);api(bus);confd_test_values(bus,check);files(bus);large_tree();
+	confd_test_savedstate(check);
+	confd_test_savedstate_ipc(bus,check);
 	confd_test_namespaces(bus,check);
 	{
 		static char output[4096];

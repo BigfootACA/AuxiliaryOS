@@ -659,7 +659,7 @@ $(O)/user/ktests/gui-window-configuration-selftest.o: \
 	@$(call objcopy-applet,gui_window_configuration_selftest_main)
 ktests-aggregates += $(O)/user/ktests/gui-window-configuration-selftest.o
 
-$(O)/user/ktests/confd-selftest.o:  $(O)/user/ktests/obj/user/confd/tests/selftest.c.o $(O)/user/ktests/obj/user/confd/tests/values.c.o $(O)/user/ktests/obj/user/confd/namespace.c.o $(O)/user/ktests/obj/user/confd/store.c.o $(O)/user/ktests/obj/user/confd/file.c.o $(O)/user/ktests/obj/user/confd/server.c.o $(O)/user/ktests/obj/user/confd/format.c.o $(O)/user/ktests/obj/user/confd/secret.c.o $(O)/user/ktests/obj/user/confd/secret-file.c.o $(O)/user/ktests/obj/user/confd/secret-crypto.c.o $(O)/user/ktests/obj/user/confd/tests/namespaces.c.o $(O)/user/ktests/obj/user/confd/tests/secrets.c.o $(O)/user/ktests/obj/user/gui/shell-prefs.c.o
+$(O)/user/ktests/confd-selftest.o:  $(O)/user/ktests/obj/user/confd/tests/selftest.c.o $(O)/user/ktests/obj/user/confd/tests/values.c.o $(O)/user/ktests/obj/user/confd/tests/savedstate.c.o $(O)/user/ktests/obj/user/confd/namespace.c.o $(O)/user/ktests/obj/user/confd/store.c.o $(O)/user/ktests/obj/user/confd/file.c.o $(O)/user/ktests/obj/user/confd/server.c.o $(O)/user/ktests/obj/user/confd/format.c.o $(O)/user/ktests/obj/user/confd/secret.c.o $(O)/user/ktests/obj/user/confd/secret-file.c.o $(O)/user/ktests/obj/user/confd/secret-crypto.c.o $(O)/user/ktests/obj/user/confd/savedstate.c.o $(O)/user/ktests/obj/user/confd/tests/namespaces.c.o $(O)/user/ktests/obj/user/confd/tests/secrets.c.o $(O)/user/ktests/obj/user/gui/shell-prefs.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)

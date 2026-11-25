@@ -8,16 +8,19 @@
 #include<string.h>
 #include<unistd.h>
 
-typedef struct confd_server{
-	confd_store*store;
-	confd_namespace_registry namespaces;
-	int bus;
-}confd_server;
-
+typedef struct confd_server confd_server;
 typedef struct confd_method{
 	confd_server*server;
 	const char*name;
 }confd_method;
+
+struct confd_server{
+	confd_store*store;
+	confd_namespace_registry namespaces;
+	confd_saved_state_store saved_state;
+	confd_method state_methods[8];
+	int bus;
+};
 
 static const char*string_arg(ipcbus_view value,const char*key){
 	size_t n;
@@ -79,6 +82,74 @@ static int integer_arg(ipcbus_view value,const char*key,int64_t minimum,int64_t 
 	}
 	if(!ipcbus_view_int(field,&number)||number<minimum||number>maximum){errno=EINVAL;return -1;}
 	*out=number;return 1;
+}
+
+static int state_key_args(ipcbus_view value,confd_saved_state_key*key){
+	int64_t user,app,task,activity;
+	if(!key||integer_arg(value,"user",0,INT64_MAX,&user,true)<=0||
+		integer_arg(value,"app",0,INT64_MAX,&app,true)<=0||
+		integer_arg(value,"task",1,INT64_MAX,&task,true)<=0||
+		integer_arg(value,"activity",1,INT64_MAX,&activity,true)<=0){errno=EINVAL;return -1;}
+	key->user=(uint64_t)user;key->app=(uint64_t)app;key->task=(uint64_t)task;key->activity=(uint64_t)activity;return 0;
+}
+
+static int state_uint_arg(ipcbus_view value,const char*name,uint64_t*out,bool required){
+	int64_t number;int present=integer_arg(value,name,0,INT64_MAX,&number,required);
+	if(present<0)return -1;
+	if(!present)return 0;
+	*out=(uint64_t)number;
+	return 1;
+}
+
+static int32_t state_answer(ipcbus_call*call,uint64_t revision){
+	ipcbus_value*value=ipcbus_value_map();
+	if(!value||ipcbus_value_set(value,"revision",ipcbus_value_int((int64_t)revision))<0){ipcbus_value_free(value);return -ENOMEM;}
+	return answer(call,value);
+}
+
+static int32_t saved_state_dispatch(int bus,ipcbus_call*call,const ipcbus_message*m,void*userdata){
+	confd_method*method=userdata;confd_server*server=method->server;confd_saved_state_key key;uint64_t epoch,command,expected,revision,generation;int64_t schema;
+	const char*name=method->name;
+	(void)bus;
+	if(!m||ipcbus_view_type(m->value)!=IPCBUS_TYPE_MAP||state_key_args(m->value,&key)<0)return -EINVAL;
+	if(m->uid&&key.user!=(uint64_t)m->uid)return -EACCES;
+	if(!strcmp(name,"DropActivity")){
+		if(m->uid){if(state_uint_arg(m->value,"runtimeEpoch",&epoch,true)<=0)return -EINVAL;}
+		return confd_saved_state_drop(&server->saved_state,&key,m->uid?epoch:0,m->bus,m->uid,m->tgid)<0?-errno:0;
+	}
+	if(state_uint_arg(m->value,"runtimeEpoch",&epoch,true)<=0)return -EINVAL;
+	if(!strcmp(name,"BindActivity")){
+		if(integer_arg(m->value,"schema",1,INT64_MAX,&schema,true)<=0||
+			state_uint_arg(m->value,"generation",&generation,true)<=0)return -EINVAL;
+		return confd_saved_state_bind(&server->saved_state,&key,schema,generation,epoch,m->bus,m->uid,m->tgid,&revision)<0?-errno:state_answer(call,revision);
+	}
+	if(!strcmp(name,"ReadMetadata")||!strcmp(name,"ReadState")){
+		ipcbus_value*payload=NULL,*value;int64_t stored_schema=0;uint64_t stored_generation=0;
+		if(confd_saved_state_read(&server->saved_state,&key,epoch,m->bus,m->uid,m->tgid,&stored_schema,&stored_generation,&revision,
+			!strcmp(name,"ReadState")?&payload:NULL)<0)return -errno;
+		if(!(value=ipcbus_value_map())||ipcbus_value_set(value,"revision",ipcbus_value_int((int64_t)revision))<0||
+			ipcbus_value_set(value,"schema",ipcbus_value_int(stored_schema))<0||
+			ipcbus_value_set(value,"generation",ipcbus_value_int((int64_t)stored_generation))<0){ipcbus_value_free(value);ipcbus_value_free(payload);return -ENOMEM;}
+		if(!strcmp(name,"ReadState")&&ipcbus_value_set(value,"payload",payload?payload:ipcbus_value_null())<0){ipcbus_value_free(payload);ipcbus_value_free(value);return -ENOMEM;}
+		return answer(call,value);
+	}
+	if(state_uint_arg(m->value,"command",&command,true)<=0)return -EINVAL;
+	if(!strcmp(name,"ArmSave"))return confd_saved_state_arm(&server->saved_state,&key,epoch,command,m->bus,m->uid,m->tgid,&revision)<0?-errno:state_answer(call,revision);
+	if(!strcmp(name,"CancelSave"))return confd_saved_state_cancel(&server->saved_state,&key,epoch,command,m->bus,m->uid,m->tgid,&revision)<0?-errno:state_answer(call,revision);
+	if(!strcmp(name,"RevokeWriter"))return confd_saved_state_revoke(&server->saved_state,&key,epoch,m->bus,m->uid,m->tgid,&revision)<0?-errno:state_answer(call,revision);
+	if(!strcmp(name,"CommitSave")){
+		ipcbus_view payload=ipcbus_view_get(m->value,"payload");
+		if(state_uint_arg(m->value,"expectedRevision",&expected,true)<=0||
+			integer_arg(m->value,"schema",1,INT64_MAX,&schema,true)<=0||
+			confd_saved_state_commit(&server->saved_state,&key,epoch,command,expected,schema,payload,m->bus,m->uid,m->tgid,&revision)<0)return -errno;
+		{
+			ipcbus_value*value=ipcbus_value_map();
+			if(!value||ipcbus_value_set(value,"revision",ipcbus_value_int((int64_t)revision))<0||
+				ipcbus_value_set(value,"durable",ipcbus_value_bool(true))<0){ipcbus_value_free(value);return -ENOMEM;}
+			return answer(call,value);
+		}
+	}
+	return -ENOSYS;
 }
 
 static int32_t namespace_method(confd_server*s,ipcbus_call*call,const ipcbus_message*m,const char*name){
@@ -356,6 +427,7 @@ int confd_run(confd_store*store,volatile sig_atomic_t*stop){
 	confd_method methods[sizeof(names)/sizeof(*names)];
 	const char*ready=getenv("ESYSMGR_STARTUP_FD");
 	int bus,r=-1,saved;
+	char state_path[CONF_PATH_MAX];int state_path_length;
 	store->quota=CONFD_MAX_STORE;
 	confd_namespace_registry_init(&s.namespaces,store);
 	if(!s.namespaces.system){errno=ENOMEM;return -1;}
@@ -366,6 +438,9 @@ int confd_run(confd_store*store,volatile sig_atomic_t*stop){
 		fprintf(stderr,"confd: namespace registry unavailable: %s\n",strerror(errno));
 		goto done;
 	}
+	state_path_length=snprintf(state_path,sizeof(state_path),"%s/savedstate.bin",s.namespaces.directory);
+	if(state_path_length<0||(size_t)state_path_length>=sizeof(state_path)||
+		confd_saved_state_init(&s.saved_state,state_path)<0)goto done;
 	for(confd_namespace*ns=s.namespaces.namespaces;ns;ns=ns->next)
 		if(confd_namespace_open_channel(&s.namespaces,ns,bus)<0)goto done;
 	if(confd_secret_register(bus,&secrets,store)<0)goto done;
@@ -377,6 +452,15 @@ int confd_run(confd_store*store,volatile sig_atomic_t*stop){
 			!strcmp(names[i],"Include")||!strcmp(names[i],"RegisterClient")||
 			!strcmp(names[i],"UnregisterClient")||!strcmp(names[i],"FlushNamespaces"))&&
 			ipcbus_chmod(h,0500)<0)goto done;
+	}
+	{
+		static const char*const state_names[]={"BindActivity","RevokeWriter","DropActivity","ReadMetadata","ArmSave","CancelSave","CommitSave","ReadState"};
+		for(size_t i=0;i<sizeof(state_names)/sizeof(*state_names);i++){
+			int h;
+			s.state_methods[i]=(confd_method){.server=&s,.name=state_names[i]};
+			h=ipcbus_create_method_ex(bus,CONF_SAVED_STATE_PATH,state_names[i],IPCBUS_REG_SECRET,saved_state_dispatch,&s.state_methods[i]);
+			if(h<0||ipcbus_chmod(h,0555)<0)goto done;
+		}
 	}
 	if(ready){
 		char*end;
@@ -397,6 +481,6 @@ int confd_run(confd_store*store,volatile sig_atomic_t*stop){
 	}
 	if(confd_namespace_flush(&s.namespaces)<0)perror("confd: namespace flush");
 done:
-	saved=errno;confd_namespace_registry_fini(&s.namespaces);ipcbus_destroy(bus);
+	saved=errno;confd_saved_state_fini(&s.saved_state);confd_namespace_registry_fini(&s.namespaces);ipcbus_destroy(bus);
 	confd_secret_fini(&secrets);store->secrets=NULL;errno=saved;return r;
 }

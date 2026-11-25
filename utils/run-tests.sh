@@ -119,7 +119,7 @@ mkdir -p "$BUILD_DIR"&&LOGDIR="$(mktemp -d "$BUILD_DIR/kernel-tests.XXXXXX")"||{
 VALID_GROUPS="all arm64 arm64-mitigation dvfs gunyah panic early-panic reboot-no-action runner-groups"
 VALID_GROUPS="$VALID_GROUPS virtio ramfb video fork product fileio private busctl ff-lifetime-close"
 VALID_GROUPS="$VALID_GROUPS ipcbus-death"
-VALID_GROUPS="$VALID_GROUPS compress adb kconf esysmgr early-userspace confd httpd pkgd"
+VALID_GROUPS="$VALID_GROUPS compress adb kconf esysmgr early-userspace confd savedstate httpd pkgd"
 VALID_GROUPS="$VALID_GROUPS sh script dlopen gui ff settings regedit bcdedit boot-config hive"
 VALID_GROUPS="$VALID_GROUPS gui-window-configuration"
 VALID_GROUPS="$VALID_GROUPS gui-xml"
@@ -1878,6 +1878,7 @@ expect_in "vmmgrd" "$LOGDIR/vmmgrd.log" \
 	"VM management ownership and creation gates pass"
 
 run_case "confd" 1 yes "loglevel=6 rdinit=/bin/confd-selftest poweroff_after_test"
+run_case "savedstate" 1 yes "loglevel=6 rdinit=/bin/confd-selftest poweroff_after_test"
 run_case "httpd" 2 yes "loglevel=6 rdinit=/bin/httpd-selftest poweroff_after_test"
 expect_in "httpd" "$LOGDIR/httpd.log" \
 	'httpd selftest: [1-9][0-9]* passed, 0 failed' \
@@ -1903,6 +1904,9 @@ expect_in "script" "$LOGDIR/script.log" \
 expect_in "confd" "$LOGDIR/confd.log" \
 	'confd selftest: [1-9][0-9]* passed, 0 failed' \
 	'configuration types, permissions, watches and recovery pass'
+expect_in "savedstate" "$LOGDIR/savedstate.log" \
+	'confd savedstate: [1-9][0-9]* checks, 0 failures' \
+	'checkpoint payloads commit atomically and restore through the state broker'
 expect_in "dlopen" "$LOGDIR/dlopen.log" \
 	'dlopen selftest: [1-9][0-9]* passed, 0 failed' \
 	"runtime dynamic loading, TLS rejection and thread safety pass"

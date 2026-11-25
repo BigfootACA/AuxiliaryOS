@@ -3,6 +3,7 @@
 #ifndef CONFD_H
 #define CONFD_H
 #include<conf.h>
+#include"savedstate.h"
 #include<errno.h>
 #include<signal.h>
 

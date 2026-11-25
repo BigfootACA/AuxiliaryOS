@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"session.h"
+#include"saved-state.h"
 #include<aux-log.h>
 #include<gui/image-protocol.h>
 #include<gui/session.h>
@@ -20,6 +21,7 @@
 #define DESKTOP_SESSION_ERROR "org.auxiliaryos.session.Error."
 
 static volatile sig_atomic_t desktop_session_received_signal;
+static desktop_saved_state_store desktop_session_saved_state={.bus=-1};
 
 static void desktop_session_signal_handler(int signal_number){
 	desktop_session_received_signal=signal_number;
@@ -153,7 +155,7 @@ static int desktop_session_bus_open(void){
 		ipcbus_create_method(bus,GUI_SESSION_PATH,"Shown",desktop_session_on_shown,NULL)<0||
 		(desktop_session_shown_property=ipcbus_create_property(
 			bus,GUI_SESSION_PATH,"DesktopShown",0,initial,NULL,NULL
-		))<0){
+		))<0||desktop_saved_state_open(&desktop_session_saved_state,bus)<0){
 		saved=errno;
 		ipcbus_value_free(initial);
 		(void)ipcbus_destroy(bus);
@@ -312,6 +314,7 @@ int desktop_session_main(int argc,char**argv){
 		}
 	}
 	result=desktop_session_shutdown(&session);
+	desktop_saved_state_close(&desktop_session_saved_state);
 	if(bus>=0)(void)ipcbus_destroy(bus);
 	desktop_session_destroy(&session);
 	desktop_session_options_destroy(&options);

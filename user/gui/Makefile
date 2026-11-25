@@ -36,6 +36,7 @@ target-user-gui-lvgl += $(O)/user/gui/accessibility.c.o
 target-user-gui-lvgl += $(O)/user/gui/window-client.c.o
 target-user-gui-lvgl += $(O)/user/gui/bus.c.o
 target-user-gui-lvgl += $(O)/user/gui/session.c.o
+target-user-gui-lvgl += $(O)/user/gui/saved-state.c.o
 target-user-gui-lvgl += $(O)/user/gui/geometry.c.o
 target-user-gui-lvgl += $(O)/user/gui/scroll-input.c.o
 target-user-gui-lvgl += $(O)/user/libimage.so

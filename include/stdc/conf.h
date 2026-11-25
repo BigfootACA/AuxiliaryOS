@@ -20,6 +20,7 @@
 #define CONF_SECRET_OPAQUE 1
 #define CONF_SECRET_HASH 2
 #define CONF_SECRET_PASSWORD 3
+#define CONF_SAVED_STATE_PATH "/system/config/savedstate"
 #define CONF_FLAT_TEXT_MAX 16384U
 #define CONF_FLAT_KEY_MAX 64U
 #define CONF_FLAT_VALUE_MAX 512U

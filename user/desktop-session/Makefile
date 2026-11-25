@@ -1,6 +1,7 @@
 target-user-desktop-session-core += $(O)/user/desktop-session/options.c.o
 target-user-desktop-session-core += $(O)/user/desktop-session/outputs.c.o
 target-user-desktop-session-core += $(O)/user/desktop-session/supervisor.c.o
+target-user-desktop-session-core += $(O)/user/desktop-session/saved-state.c.o
 
 target-user-desktop-session += $(O)/user/desktop-session/main.c.o
 target-user-desktop-session += $(target-user-desktop-session-core)
