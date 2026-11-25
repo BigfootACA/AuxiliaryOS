@@ -16,11 +16,27 @@
 #include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
 #include<kernel/mm/mmio.h>
+#include<kernel/soc/cpu.h>
+#include<kernel/task/task.h>
 #include<kernel/time/timer.h>
 #include<kernel/soc/dma.h>
 #include<kernel/storage/nvme.h>
 #include<platform.h>
 #include"nvme.h"
+
+#ifdef CONFIG_FULL_SELFTEST
+void nvme_test_set_wait_hook(nvme_controller *controller,
+	nvme_test_wait_fn hook){
+	if(controller)
+		__atomic_store_n(&controller->test_wait_hook,hook,__ATOMIC_RELEASE);
+}
+#endif
+
+static void nvme_wait_pause(void){
+	if(sched_is_enabled()&&timer_is_initialized()&&task_current()&&
+		!cpu_get_current()->atomic_depth)task_msleep(1);
+	else task_yield_if_safe();
+}
 
 static uint32_t nvme_read32(nvme_controller*c,unsigned offset){
 	return mmio_read32(c->bar+offset);
@@ -33,6 +49,13 @@ static void nvme_write32(nvme_controller*c,unsigned offset,uint32_t value){
 static int nvme_wait_status(nvme_controller*c,uint32_t mask,uint32_t value,unsigned timeout){
 	uint64_t deadline=timer_is_initialized()?timer_read_milliseconds()+timeout:0;
 	unsigned spins=20000000U;
+#ifdef CONFIG_FULL_SELFTEST
+	nvme_test_wait_fn hook=__atomic_load_n(&c->test_wait_hook,__ATOMIC_ACQUIRE);
+	if(hook){
+		int r=hook(c,mask,value);
+		if(r!=NVME_TEST_WAIT_NORMAL)return r;
+	}
+#endif
 	for(;;){
 		uint32_t status=nvme_read32(c,NVME_REG_CSTS);
 		if((status&NVME_CSTS_FATAL)&&value!=0U)return EIO;
@@ -40,8 +63,12 @@ static int nvme_wait_status(nvme_controller*c,uint32_t mask,uint32_t value,unsig
 		if(timer_is_initialized()){
 			if(timer_read_milliseconds()>=deadline)return ETIMEDOUT;
 		}else if(!--spins)return ETIMEDOUT;
-		cpu_relax();
+		nvme_wait_pause();
 	}
+}
+
+bool nvme_controller_release_allowed(bool enabled,int disable_error){
+	return !enabled||!disable_error;
 }
 
 static void nvme_queue_release(nvme_queue*q){
@@ -89,8 +116,6 @@ static void nvme_ring_completion(nvme_queue*q){
 	mem_barrier();
 	nvme_write32(c,offset,q->completion_head);
 }
-
-static int nvme_controller_reinitialize(nvme_controller*c);
 
 static bool nvme_queue_pop_completion(nvme_queue*q,nvme_completion*result){
 	nvme_completion*completion;
@@ -143,7 +168,7 @@ static int nvme_queue_submit_locked(
 		if(timer_is_initialized()){
 			if(timer_read_milliseconds()>=deadline)return ETIMEDOUT;
 		}else if(!spins--)return ETIMEDOUT;
-		cpu_relax();
+		nvme_wait_pause();
 	}
 }
 
@@ -179,7 +204,7 @@ static int nvme_queue_wait_existing(nvme_queue*q,uint16_t command_id,uint32_t ti
 		if(timer_is_initialized()){
 			if(timer_read_milliseconds()>=deadline){r=ETIMEDOUT;break;}
 		}else if(!spins--){r=ETIMEDOUT;break;}
-		cpu_relax();
+		nvme_wait_pause();
 	}
 	mutex_unlock(&q->lock);
 	return r;
@@ -214,6 +239,7 @@ int nvme_queue_command_timeout(
 	uint16_t command_id=0;
 	int r;
 	if(unlikely(!q||!c||!command||!result))return EINVAL;
+	if(unlikely(!c->enabled))return ENODEV;
 	if(unlikely(c->failed&&!c->recovering))return EIO;
 	r=nvme_queue_command_raw(q,command,result,timeout_ms,0,NULL,&command_id);
 	if(r==ETIMEDOUT||r==EPROTO){
@@ -232,8 +258,7 @@ int nvme_queue_command(nvme_queue*q,nvme_command*command,nvme_completion*result)
 
 static int nvme_disable(nvme_controller*c){
 	uint32_t cc=nvme_read32(c,NVME_REG_CC);
-	if(!(cc&NVME_CC_ENABLE))return 0;
-	nvme_write32(c,NVME_REG_CC,cc&~NVME_CC_ENABLE);
+	if(cc&NVME_CC_ENABLE)nvme_write32(c,NVME_REG_CC,cc&~NVME_CC_ENABLE);
 	return nvme_wait_status(c,NVME_CSTS_READY,0,c->ready_timeout);
 }
 
@@ -322,11 +347,16 @@ static void nvme_queue_reset(nvme_queue*q){
 	dma_sync_single_for_device(c->dma_device,q->prp_list_dma,NVME_PAGE_SIZE,DMA_TO_DEVICE);
 }
 
-static int nvme_controller_reinitialize(nvme_controller*c){
+int nvme_controller_reinitialize(nvme_controller*c){
 	int r;
 	if(!c||!c->bar||!c->admin.submission||!c->admin.completion||
 		!c->io.submission||!c->io.completion)return EINVAL;
-	if((r=nvme_disable(c))!=0)goto failed;
+	if(!c->enabled)return ENODEV;
+	/* Hardware ownership remains ours until disable confirms RDY==0. */
+	if((r=nvme_disable(c))!=0){
+		c->failed=true;
+		return r;
+	}
 	c->enabled=false;
 	nvme_queue_reset(&c->admin);
 	nvme_queue_reset(&c->io);
@@ -334,15 +364,15 @@ static int nvme_controller_reinitialize(nvme_controller*c){
 		((c->admin.depth-1U)<<16)|(c->admin.depth-1U));
 	mmio_write64(c->bar+NVME_REG_ASQ,nvme_le64(c->admin.submission_dma));
 	mmio_write64(c->bar+NVME_REG_ACQ,nvme_le64(c->admin.completion_dma));
-	if((r=nvme_enable(c))!=0)goto failed;
 	c->enabled=true;
+	if((r=nvme_enable(c))!=0)goto failed;
 	if((r=nvme_set_queue_count(c))!=0)goto failed;
 	if((r=nvme_create_io_queues(c))!=0)goto failed;
 	return 0;
 failed:
 	if(c->enabled){
-		(void)nvme_disable(c);
-		c->enabled=false;
+		int disable_error=nvme_disable(c);
+		if(!disable_error)c->enabled=false;
 	}
 	c->failed=true;
 	return r;
@@ -362,12 +392,14 @@ int nvme_controller_start(nvme_controller*c){
 	admin_depth=(uint16_t)(((cap&0xffffU)+1U)>NVME_ADMIN_DEPTH?NVME_ADMIN_DEPTH:(cap&0xffffU)+1U);
 	if(admin_depth<2U)return ENOSPC;
 	if((r=nvme_queue_allocate(c,&c->admin,0,admin_depth))!=0)return r;
+	/* Queue addresses are published below; retain ownership across every
+	 * controller transition until a successful disable confirms quiescence. */
+	c->enabled=true;
 	if((r=nvme_disable(c))!=0)goto fail;
 	nvme_write32(c,NVME_REG_AQA,((admin_depth-1U)<<16)|(admin_depth-1U));
 	mmio_write64(c->bar+NVME_REG_ASQ,nvme_le64(c->admin.submission_dma));
 	mmio_write64(c->bar+NVME_REG_ACQ,nvme_le64(c->admin.completion_dma));
 	if((r=nvme_enable(c))!=0)goto fail;
-	c->enabled=true;
 	c->identify_buffer=dma_alloc_coherent(c->dma_device,NVME_PAGE_SIZE,&c->identify_dma);
 	c->namespace_buffer=dma_alloc_coherent(c->dma_device,NVME_PAGE_SIZE,&c->namespace_dma);
 	c->data_buffer=dma_alloc_coherent(c->dma_device,NVME_BOUNCE_SIZE,&c->data_dma);
@@ -386,8 +418,10 @@ int nvme_controller_start(nvme_controller*c){
 	if((r=nvme_create_io_queues(c))!=0)goto fail;
 	return 0;
 fail:
-	(void)nvme_controller_stop(c);
-	return r;
+	{
+		int stop_error=nvme_controller_stop(c);
+		return stop_error?stop_error:r;
+	}
 }
 
 uint32_t nvme_disk_version(gendisk*disk){
@@ -450,7 +484,7 @@ int nvme_controller_quiesce(nvme_controller*c){
 }
 
 int nvme_controller_stop(nvme_controller*c){
-	int r;
+	int r,disable_error=0;
 	if(unlikely(!c))return EINVAL;
 	if((r=nvme_controller_quiesce(c))!=0)return r;
 	for(unsigned i=0;i<c->namespace_count;i++)if(c->namespaces[i]){
@@ -458,12 +492,17 @@ int nvme_controller_stop(nvme_controller*c){
 		c->namespaces[i]=NULL;
 	}
 	c->namespace_count=0;
-	if(c->bar&&c->enabled)(void)nvme_disable(c);
+	if(c->bar&&c->enabled){
+		disable_error=nvme_disable(c);
+		if(!nvme_controller_release_allowed(c->enabled,disable_error))
+			return disable_error;
+		c->enabled=false;
+	}
 	if(c->data_buffer)dma_free_coherent(c->dma_device,NVME_BOUNCE_SIZE,c->data_buffer,c->data_dma);
 	if(c->namespace_buffer)dma_free_coherent(c->dma_device,NVME_PAGE_SIZE,c->namespace_buffer,c->namespace_dma);
 	if(c->identify_buffer)dma_free_coherent(c->dma_device,NVME_PAGE_SIZE,c->identify_buffer,c->identify_dma);
 	nvme_queue_release(&c->io);
 	nvme_queue_release(&c->admin);
-	c->data_buffer=NULL,c->namespace_buffer=NULL,c->identify_buffer=NULL,c->enabled=false;
-	return 0;
+	c->data_buffer=NULL,c->namespace_buffer=NULL,c->identify_buffer=NULL;
+	return disable_error;
 }

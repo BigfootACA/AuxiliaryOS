@@ -198,6 +198,7 @@ static int nvme_probe(pci_dev*pdev,const struct pci_device_id*id){
 	spinlock_unlock(&nvme_instance_lock);
 	mutex_init(&c->controller_lock,"nvme-controller");
 	if((r=pci_enable_device(pdev))!=0)goto fail;
+	pci_set_drvdata(pdev,c);
 	pci_set_master(pdev);
 	if(!(c->bar=pci_iomap(pdev,0))){
 		r=EFAULT;
@@ -216,9 +217,17 @@ static int nvme_probe(pci_dev*pdev,const struct pci_device_id*id){
 	log_info("%s: NVMe controller with %u namespace%s",pdev->name,c->namespace_count,c->namespace_count==1?"":"s");
 	return 0;
 disable:
-	(void)nvme_controller_stop(c);
+	{
+		int stop_error=nvme_controller_stop(c);
+		if(stop_error){
+			log_error("%s: NVMe probe cleanup deferred: %s",
+				pdev->name,strerror(stop_error));
+			return r;
+		}
+	}
 	pci_clear_master(pdev);
 	pci_disable_device(pdev);
+	pci_set_drvdata(pdev,NULL);
 fail:
 	free(c);
 	return r;

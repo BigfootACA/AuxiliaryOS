@@ -23,6 +23,7 @@
 #include<kernel/task/fd.h>
 #include<kernel/task/syscall.h>
 #include<kernel/mm/vma.h>
+#include<kernel/mm/mmio.h>
 #include<kernel/fs/devtmpfs.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/time/timer.h>
@@ -133,6 +134,156 @@ static void block_test_nvme_identity(void){
 	nvme_namespace_identity(&identity,&namespace,NULL,0);
 	check(!strcmp(identity.designator,"eui.a0a1a2a3a4a5a6a7"),
 		"format an NVMe EUI64 as a udev eui identifier");
+}
+
+typedef struct block_nvme_wait_sim{
+	unsigned disable_waits;
+	int enable_result;
+	int disable_first,disable_next;
+}block_nvme_wait_sim;
+
+static block_nvme_wait_sim*block_test_nvme_wait_active;
+
+static int block_test_nvme_wait_hook(
+	nvme_controller*controller,uint32_t mask,uint32_t value
+){
+	block_nvme_wait_sim*sim=block_test_nvme_wait_active;
+	(void)controller;
+	if(!sim)return NVME_TEST_WAIT_NORMAL;
+	if(mask==NVME_CSTS_READY&&value==NVME_CSTS_READY)
+		return sim->enable_result;
+	if(mask==NVME_CSTS_READY&&value==0)
+		return sim->disable_waits++?sim->disable_next:sim->disable_first;
+	return NVME_TEST_WAIT_NORMAL;
+}
+
+static bool block_test_nvme_queues(nvme_controller*c,device*dev,uint16_t depth){
+	nvme_queue*q;
+	for(unsigned i=0;i<2;i++){
+		q=i?&c->io:&c->admin;
+		q->controller=c,q->id=i,q->depth=depth,q->completion_phase=1;
+		mutex_init(&q->lock,i?"nvme-io":"nvme-admin");
+		q->submission=dma_alloc_coherent(dev,
+			depth*sizeof(*q->submission),&q->submission_dma);
+		q->completion=dma_alloc_coherent(dev,
+			depth*sizeof(*q->completion),&q->completion_dma);
+		q->prp_list=dma_alloc_coherent(dev,
+			NVME_PAGE_SIZE,&q->prp_list_dma);
+		if(!q->submission||!q->completion||!q->prp_list)return false;
+	}
+	return true;
+}
+
+static __attribute__((noinline)) void block_test_nvme_stop_ownership(void){
+	nvme_controller controller={0};
+	device dma_device={0};
+	uint8_t regs[0x40]={0};
+	block_nvme_wait_sim sim={0};
+	nvme_controller plain={0};
+	device plain_dma={0};
+	uint8_t plain_regs[0x40]={0};
+	dma_addr_t dma=UINT64_MAX;
+	void*buffer;
+	int r;
+	buffer=dma_alloc_coherent(&dma_device,NVME_PAGE_SIZE,&dma);
+	if(!buffer){
+		check(false,"allocate an NVMe ownership fixture");
+		return;
+	}
+	mutex_init(&controller.controller_lock,"nvme-stop-test");
+	controller.bar=regs,controller.dma_device=&dma_device,controller.enabled=true;
+	controller.ready_timeout=1,controller.data_buffer=buffer,controller.data_dma=dma;
+	mmio_write32(regs+NVME_REG_CC,NVME_CC_ENABLE);
+	mmio_write32(regs+NVME_REG_CSTS,NVME_CSTS_READY);
+	r=nvme_controller_stop(&controller);
+	check(r==ETIMEDOUT&&controller.enabled&&
+		controller.data_buffer==buffer&&dma_device_has_mappings(&dma_device),
+		"retain NVMe DMA ownership when disable times out");
+	r=nvme_controller_stop(&controller);
+	check(r==ETIMEDOUT&&controller.enabled&&
+		controller.data_buffer==buffer&&dma_device_has_mappings(&dma_device),
+		"confirm NVMe RDY on a second stop with CC.EN already clear");
+	mmio_write32(regs+NVME_REG_CSTS,0);
+	r=nvme_controller_stop(&controller);
+	check(!r&&!controller.enabled&&!controller.data_buffer&&
+		!dma_device_has_mappings(&dma_device),
+		"release NVMe DMA after a retried stop confirms RDY clear");
+
+	memzero(regs,sizeof(regs));
+	controller.bar=regs,controller.dma_device=&dma_device,controller.ready_timeout=1;
+	controller.capabilities=BIT(37);
+	if(!block_test_nvme_queues(&controller,&dma_device,2)){
+		check(false,"allocate NVMe reinitialize queues");
+		(void)nvme_controller_stop(&controller);
+		return;
+	}
+	controller.enabled=true,controller.failed=false;
+	mmio_write32(regs+NVME_REG_CC,NVME_CC_ENABLE);
+	mmio_write32(regs+NVME_REG_CSTS,NVME_CSTS_READY);
+	sim=(block_nvme_wait_sim){.disable_first=ETIMEDOUT,.disable_next=ETIMEDOUT};
+	block_test_nvme_wait_active=&sim;
+	nvme_test_set_wait_hook(&controller,block_test_nvme_wait_hook);
+	mutex_init(&plain.controller_lock,"nvme-plain-test");
+	plain.bar=plain_regs,plain.dma_device=&plain_dma,plain.enabled=true;
+	plain.ready_timeout=1;
+	mmio_write32(plain_regs+NVME_REG_CC,NVME_CC_ENABLE);
+	mmio_write32(plain_regs+NVME_REG_CSTS,0);
+	r=nvme_controller_stop(&plain);
+	check(!r&&!plain.enabled,
+		"keep an unrelated NVMe controller on hardware status while a wait hook is active");
+	r=nvme_controller_reinitialize(&controller);
+	check(r==ETIMEDOUT&&controller.enabled&&controller.failed&&
+		sim.disable_waits==1U,
+		"retain NVMe ownership when reinitialize disable times out");
+
+	controller.enabled=true,controller.failed=false;
+	sim=(block_nvme_wait_sim){.enable_result=ETIMEDOUT};
+	r=nvme_controller_reinitialize(&controller);
+	check(r==ETIMEDOUT&&controller.failed&&!controller.enabled&&
+		sim.disable_waits==2U,
+		"clear NVMe ownership after a reinitialize enable timeout disables RDY");
+
+	controller.enabled=true,controller.failed=false;
+	sim=(block_nvme_wait_sim){
+		.enable_result=ETIMEDOUT,.disable_first=0,.disable_next=ETIMEDOUT,
+	};
+	r=nvme_controller_reinitialize(&controller);
+	check(r==ETIMEDOUT&&controller.failed&&controller.enabled&&
+		sim.disable_waits==2U,
+		"retain NVMe ownership when reinitialize enable and disable time out");
+	block_test_nvme_wait_active=NULL;
+	nvme_test_set_wait_hook(&controller,NULL);
+	mmio_write32(regs+NVME_REG_CSTS,0);
+	r=nvme_controller_stop(&controller);
+	check(!r&&!controller.enabled&&!dma_device_has_mappings(&dma_device),
+		"release NVMe reinitialize queues after a later stop confirms RDY");
+}
+
+static __attribute__((noinline)) void block_test_nvme_start_failure(void){
+	nvme_controller controller={0};
+	device dma_device={0};
+	uint8_t regs[0x40]={0};
+	block_nvme_wait_sim sim={
+		.disable_first=ETIMEDOUT,.disable_next=ETIMEDOUT,
+	};
+	uint64_t cap=64ULL|((uint64_t)1<<24)|((uint64_t)1<<32)|((uint64_t)1<<37);
+	int r;
+	mutex_init(&controller.controller_lock,"nvme-start-test");
+	controller.bar=regs,controller.dma_device=&dma_device;
+	mmio_write64(regs+NVME_REG_CAP,cap);
+	block_test_nvme_wait_active=&sim;
+	nvme_test_set_wait_hook(&controller,block_test_nvme_wait_hook);
+	r=nvme_controller_start(&controller);
+	check(r==ETIMEDOUT&&controller.enabled&&
+		dma_device_has_mappings(&dma_device),
+		"propagate NVMe start disable failure and retain queue ownership");
+	block_test_nvme_wait_active=NULL;
+	nvme_test_set_wait_hook(&controller,NULL);
+	mmio_write32(regs+NVME_REG_CSTS,0);
+	r=nvme_controller_stop(&controller);
+	check(!r&&!controller.enabled&&
+		!dma_device_has_mappings(&dma_device),
+		"release NVMe start failure queues after RDY clears");
 }
 
 static void block_test_identity_lifetime(void){
@@ -1982,6 +2133,8 @@ static void block_selftest(void){
 		}
 	}
 	block_test_nvme_identity();
+	block_test_nvme_stop_ownership();
+	block_test_nvme_start_failure();
 	block_test_nvme_concurrent();
 	block_test_raw_write_race();
 	block_test_whole_disk_claim_guard();

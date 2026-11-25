@@ -10,6 +10,7 @@
 
 #include<defines.h>
 #include<errno.h>
+#include<limits.h>
 #include<stdint.h>
 #include<stddef.h>
 #include<stdbool.h>
@@ -213,6 +214,11 @@ struct nvme_namespace{
 	request_queue queue;
 };
 
+#ifdef CONFIG_FULL_SELFTEST
+#define NVME_TEST_WAIT_NORMAL INT_MIN
+typedef int(*nvme_test_wait_fn)(nvme_controller*,uint32_t,uint32_t);
+#endif
+
 struct nvme_controller{
 	pci_dev*pci;
 	device*dma_device;
@@ -240,11 +246,20 @@ struct nvme_controller{
 	bool enabled;
 	bool failed;
 	bool recovering;
+#ifdef CONFIG_FULL_SELFTEST
+	nvme_test_wait_fn test_wait_hook;
+#endif
 };
 
 extern int nvme_controller_start(nvme_controller*controller);
 extern int nvme_controller_quiesce(nvme_controller*controller);
 extern int nvme_controller_stop(nvme_controller*controller);
+extern int nvme_controller_reinitialize(nvme_controller*controller);
+extern bool nvme_controller_release_allowed(bool enabled,int disable_error);
+#ifdef CONFIG_FULL_SELFTEST
+extern void nvme_test_set_wait_hook(nvme_controller *controller,
+	nvme_test_wait_fn hook);
+#endif
 extern void nvme_namespace_identity(
 	blk_disk_identity*identity,const nvme_id_namespace*identify,
 	const void*descriptors,size_t length
