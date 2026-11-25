@@ -182,7 +182,7 @@ VALID_GROUPS="$VALID_GROUPS system-monitor desktop-shell-input"
 VALID_GROUPS="$VALID_GROUPS compress adb kconf esysmgr early-userspace confd confmgr savedstate httpd pkgd"
 VALID_GROUPS="$VALID_GROUPS bugreport"
 VALID_GROUPS="$VALID_GROUPS dropbox"
-VALID_GROUPS="$VALID_GROUPS sh script dlopen gui portal ff ff-handheld settings calendar regedit bcdedit boot-config hive"
+VALID_GROUPS="$VALID_GROUPS sh script dlopen gui portal calculator ff ff-handheld settings calendar regedit bcdedit boot-config hive"
 VALID_GROUPS="$VALID_GROUPS ff-task-back"
 VALID_GROUPS="$VALID_GROUPS bootmenu desktop-session"
 VALID_GROUPS="$VALID_GROUPS gui-window-configuration"
@@ -5655,6 +5655,11 @@ run_case "ff-fold-session" 1 yes \
 expect_in "ff-fold-session" "$LOGDIR/ff-fold-session.log" \
 	'desktop-session selftest: all checks passed' \
 	'the session binds the hinge to the selected output only'
+
+run_case "calculator" 1 yes "loglevel=6 rdinit=/bin/calculator-selftest poweroff_after_test"
+expect_in "calculator" "$LOGDIR/calculator.log" \
+	'calculator selftest: 0 failures' \
+	'calculator XML, CSS and script host checks pass'
 
 run_case "gui-accessibility" 1 yes \
 	"loglevel=6 rdinit=/bin/gui-accessibility-selftest poweroff_after_test"

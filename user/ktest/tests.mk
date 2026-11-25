@@ -767,13 +767,13 @@ $(O)/user/ktests/screen-test-selftest.o:  $(O)/user/ktests/obj/user/screen-test/
 ktests-aggregates += $(O)/user/ktests/screen-test-selftest.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so
 
-$(O)/user/ktests/calculator-selftest.o:  $(O)/user/ktests/obj/user/calculator/tests/selftest.c.o $(O)/user/ktests/obj/user/gui/tests/window-fake.c.o $(O)/user/ktests/obj/user/calculator/model.c.o $(O)/user/ktests/obj/user/calculator/keyboard.c.o $(O)/user/ktests/obj/user/calculator/ui.c.o
+$(O)/user/ktests/calculator-selftest.o:  $(O)/user/ktests/obj/user/calculator/tests/selftest.c.o $(O)/user/ktests/obj/user/gui/tests/window-fake.c.o $(O)/user/ktests/obj/user/calculator/model.c.o $(O)/user/ktests/obj/user/calculator/keyboard.c.o $(O)/user/ktests/obj/user/calculator/ui.c.o $(O)/user/ktests/obj/user/calculator/script.c.o $(O)/user/ktests/obj/user/calculator/assets.S.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
 	@$(call objcopy-applet,calculator_selftest_main)
 ktests-aggregates += $(O)/user/ktests/calculator-selftest.o
-ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so
+ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so $(O)/user/libguiscript.so $(O)/user/libscript.so
 
 $(O)/user/ktests/libc-tz-selftest.o:  $(O)/user/ktests/obj/user/libc/tests/tz-selftest.c.o
 	@mkdir -p $(@D)

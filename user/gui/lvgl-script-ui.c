@@ -1079,6 +1079,11 @@ void aux_lv_script_ui_destroy(aux_lv_script_ui*ui){
 	ui_unref(ui);
 }
 
+lv_obj_t*aux_lv_script_ui_find(const aux_lv_script_ui*ui,const char*name){
+	if(!ui||ui->closed||!ui->doc||!name){ errno=ENOENT;return NULL; }
+	return aux_lv_xml_find(ui->doc,name);
+}
+
 lv_obj_t*aux_lv_script_ui_root(const aux_lv_script_ui*ui){
 	if(!ui||ui->closed||!ui->doc){ errno=ENOENT;return NULL; }
 	return aux_lv_xml_root(ui->doc);

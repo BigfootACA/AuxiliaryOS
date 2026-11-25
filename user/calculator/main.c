@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
-#include"calculator-private.h"
+#include"calculator-script.h"
 #include<gui/lvgl-app-host.h>
 #include<gui/shell-prefs.h>
 #include<errno.h>
@@ -9,7 +9,7 @@
 #include<stdlib.h>
 #include<string.h>
 
-static calculator_ui calculator_main;
+static calculator_script calculator_main;
 
 static void calculator_usage(const char*name){
 	printf(
@@ -73,8 +73,10 @@ int main(int argc,char**argv){
 	struct aux_lv_app_host host={
 		.width=360,.height=480,.domain="calculator",.title=N_("Calculator"),
 		.application="calculator",
-		.build=calculator_ui_build,
-		.event=calculator_ui_event,
+		.build=calculator_script_build,
+		.event=calculator_script_event,
+		.tick=calculator_script_tick,
+		.cleanup=calculator_script_cleanup,
 		.opaque=&calculator_main,
 	};
 	int option,rc;
@@ -93,7 +95,7 @@ int main(int argc,char**argv){
 	default:calculator_usage(argv[0]);return 2;
 	}
 	if(optind!=argc){calculator_usage(argv[0]);return 2;}
-	calculator_ui_init(&calculator_main);
+	calculator_script_init(&calculator_main);
 	shell_prefs_init(&prefs);
 	(void)shell_prefs_load(&prefs,NULL);
 	host.dpi=prefs.dpi;
@@ -104,11 +106,8 @@ int main(int argc,char**argv){
 	}
 	rc=aux_lv_app_run(&host);
 	if(rc<0){
-		int saved=errno;
-		calculator_ui_destroy(&calculator_main);
-		fprintf(stderr,"calculator: %s\n",strerror(saved));
+		fprintf(stderr,"calculator: %s\n",strerror(errno));
 		return 1;
 	}
-	calculator_ui_destroy(&calculator_main);
 	return rc;
 }

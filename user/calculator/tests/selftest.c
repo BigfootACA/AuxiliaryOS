@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"../calculator-private.h"
+#include"../calculator-script.h"
 #include"../../gui/tests/window-fake.h"
+#include"../../script/script.h"
 #include<gui/lvgl-app-host.h>
 #include<gui/lvgl-fonts.h>
 #include<gui/lvgl-material.h>
@@ -16,6 +18,12 @@
 
 static unsigned calculator_test_failures;
 static window_fake calculator_test_mock;
+
+static void calculator_test_flush_display(
+	lv_display_t*display,const lv_area_t*area,uint8_t*map
+){
+	(void)area;(void)map;lv_display_flush_ready(display);
+}
 
 static void calculator_test_check(bool condition,const char*message){
 	if(condition)return;
@@ -327,11 +335,104 @@ static void calculator_test_window(void){
 	window_fake_fini(&calculator_test_mock);
 }
 
+static void calculator_test_script(void){
+	static uint32_t pixels[360U*480U];
+	calculator_script app;
+	aux_lv_script_ui*ui;
+	lv_display_t*display;
+	lv_obj_t*button,*display_label,*invalid;
+	lv_init();
+	display=lv_display_create(360,480);
+	calculator_test_check(display!=NULL,"script calculator creates a software display");
+	if(!display){lv_deinit();return;}
+	lv_display_set_color_format(display,LV_COLOR_FORMAT_ARGB8888);
+	lv_display_set_buffers(display,pixels,NULL,sizeof(pixels),LV_DISPLAY_RENDER_MODE_DIRECT);
+	lv_display_set_flush_cb(display,calculator_test_flush_display);
+	calculator_script_init(&app);
+	calculator_script_build(lv_display_get_screen_active(display),&app);
+	ui=calculator_script_ui(&app);
+	calculator_test_check(ui&&!app.failed,"XML, CSS and Lua load into the calculator host");
+	if(!ui){calculator_script_cleanup(&app);lv_display_delete(display);lv_deinit();return;}
+	display_label=aux_lv_script_ui_find(ui,"display");
+	calculator_test_check(display_label&&!
+		strcmp(lv_label_get_text(display_label),"0"),"script view starts at zero");
+	button=aux_lv_script_ui_find(ui,"key_1");
+	calculator_test_check(button!=NULL,"named XML keys are available to the host");
+	if(button){
+		(void)lv_obj_send_event(button,LV_EVENT_CLICKED,NULL);
+		calculator_test_check(calculator_script_tick(&app)==0&&
+			display_label&&!strcmp(lv_label_get_text(display_label),"1"),
+			"a scripted key updates the readout");
+	}
+	button=aux_lv_script_ui_find(ui,"key_add");
+	if(button)(void)lv_obj_send_event(button,LV_EVENT_CLICKED,NULL);
+	button=aux_lv_script_ui_find(ui,"key_2");
+	if(button)(void)lv_obj_send_event(button,LV_EVENT_CLICKED,NULL);
+	button=aux_lv_script_ui_find(ui,"key_equals");
+	if(button)(void)lv_obj_send_event(button,LV_EVENT_CLICKED,NULL);
+	{
+		int tick=calculator_script_tick(&app);
+		calculator_test_check(tick==0&&display_label&&
+			!strcmp(lv_label_get_text(display_label),"3"),
+		"script callbacks evaluate a basic expression");
+	}
+	button=aux_lv_script_ui_find(ui,"key_clear");
+	if(button)(void)lv_obj_send_event(button,LV_EVENT_CLICKED,NULL);
+	button=aux_lv_script_ui_find(ui,"key_5");
+	if(button)(void)lv_obj_send_event(button,LV_EVENT_CLICKED,NULL);
+	button=aux_lv_script_ui_find(ui,"key_percent");
+	if(button)(void)lv_obj_send_event(button,LV_EVENT_CLICKED,NULL);
+	button=aux_lv_script_ui_find(ui,"key_equals");
+	if(button)(void)lv_obj_send_event(button,LV_EVENT_CLICKED,NULL);
+	calculator_test_check(calculator_script_tick(&app)==0&&display_label&&
+		!strcmp(lv_label_get_text(display_label),"0.05"),
+		"the XML percent button applies a percentage through its Lua callback");
+	button=aux_lv_script_ui_find(ui,"key_divide");
+	if(button)(void)lv_obj_send_event(button,LV_EVENT_CLICKED,NULL);
+	button=aux_lv_script_ui_find(ui,"key_0");
+	if(button)(void)lv_obj_send_event(button,LV_EVENT_CLICKED,NULL);
+	button=aux_lv_script_ui_find(ui,"key_equals");
+	if(button)(void)lv_obj_send_event(button,LV_EVENT_CLICKED,NULL);
+	calculator_test_check(calculator_script_tick(&app)==0&&display_label&&
+		!strcmp(lv_label_get_text(display_label),"Cannot divide by zero"),
+		"script division by zero reports an error");
+	invalid=aux_lv_script_ui_find(ui,"key_invalid");
+	if(invalid)(void)lv_obj_send_event(invalid,LV_EVENT_CLICKED,NULL);
+	calculator_test_check(calculator_script_tick(&app)==0&&display_label&&
+		!strcmp(lv_label_get_text(display_label),"Cannot divide by zero"),
+		"an unknown scripted action is ignored safely");
+	{
+		struct window_event key={
+			.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_KEYBOARD_KEY,
+			.input={.input_type=EV_KEY,.input_code=KEY_C,.input_value=1},
+		};
+		calculator_test_check(calculator_script_event(&key,&app)==AUX_LV_APP_EVENT_NONE&&
+			calculator_script_tick(&app)==0&&display_label&&
+			!strcmp(lv_label_get_text(display_label),"0"),
+			"keyboard input reaches the scripted clear action");
+	}
+	errno=0;
+	calculator_test_check(aux_lv_script_ui_find(ui,"missing")==NULL&&errno==ENOENT,
+		"a missing XML object is rejected");
+	calculator_script_cleanup(&app);
+	calculator_test_check(!calculator_script_ui(&app),"script cleanup releases the bridge");
+	lv_display_delete(display);
+	lv_deinit();
+	{
+		script bad={.bus=-1};
+		calculator_test_check(script_lua.init(&bad)==0,"Lua initializes for a negative load test");
+		calculator_test_check(script_lua.eval(&bad,"this is not valid",17,"<bad.lua>",false)<0,
+			"malformed calculator script is rejected");
+		script_shutdown(&bad);script_lua.destroy(&bad);
+	}
+}
+
 int main(void){
 	calculator_test_model();
 	calculator_test_long_model();
 	calculator_test_keyboard();
 	calculator_test_window();
+	calculator_test_script();
 	printf(
 		"calculator selftest: %u failures\n",calculator_test_failures
 	);

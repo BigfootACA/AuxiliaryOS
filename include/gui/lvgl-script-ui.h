@@ -109,6 +109,8 @@ extern int aux_lv_script_ui_dispatch(aux_lv_script_ui*ui,size_t max_events);
 /* Idempotently deletes the view and invalidates all script handles. */
 extern int aux_lv_script_ui_close(aux_lv_script_ui*ui);
 extern void aux_lv_script_ui_destroy(aux_lv_script_ui*ui);
+/* Finds a live named widget for a native host event bridge. */
+extern lv_obj_t*aux_lv_script_ui_find(const aux_lv_script_ui*ui,const char*name);
 extern lv_obj_t*aux_lv_script_ui_root(const aux_lv_script_ui*ui);
 extern bool aux_lv_script_ui_closed(const aux_lv_script_ui*ui);
 extern unsigned aux_lv_script_ui_pending(const aux_lv_script_ui*ui);
