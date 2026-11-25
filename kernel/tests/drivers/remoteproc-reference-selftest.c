@@ -286,6 +286,100 @@ struct firmware_errors{
 	unsigned generic;
 };
 
+typedef struct stop_fixture{
+	unsigned stop_calls;
+	bool stop_fail;
+	bool started;
+	bool unprepared;
+}stop_fixture;
+
+static int stop_request(
+	remoteproc*rproc,const firmware**out,const char*name
+){
+	static const uint8_t data[]={0};
+	firmware*image;
+	(void)rproc;
+	(void)name;
+	if(!out)return EINVAL;
+	if(!(image=zalloc(sizeof(*image))))return ENOMEM;
+	image->data=data,image->size=sizeof(data);
+	*out=image;
+	return 0;
+}
+
+static int stop_load(remoteproc*rproc,const firmware*fw){
+	(void)rproc;
+	return fw&&fw->size==1U?0:EINVAL;
+}
+
+static int stop_start(remoteproc*rproc){
+	stop_fixture*fixture=rproc->private;
+	fixture->started=true;
+	return 0;
+}
+
+static int stop_callback(remoteproc*rproc){
+	stop_fixture*fixture=rproc->private;
+	fixture->stop_calls++;
+	if(fixture->stop_fail)return EBUSY;
+	fixture->started=false;
+	return 0;
+}
+
+static void stop_unprepare(remoteproc*rproc){
+	stop_fixture*fixture=rproc->private;
+	fixture->unprepared=true;
+}
+
+static const remoteproc_ops stop_ops={
+	.request_firmware=stop_request,
+	.load=stop_load,
+	.start=stop_start,
+	.stop=stop_callback,
+	.unprepare=stop_unprepare,
+};
+
+static void stop_check(
+	bool condition,const char*message,unsigned*passed,unsigned*failed
+){
+	if(condition)(*passed)++;
+	else (*failed)++,log_error("FAIL: %s",message);
+}
+
+static void stop_failure_test(unsigned*passed,unsigned*failed){
+	device dev={0};
+	remoteproc rproc;
+	stop_fixture fixture={0};
+	int error;
+
+	strlcpy(dev.id,"remoteproc-stop-test",sizeof(dev.id));
+	error=remoteproc_init(&rproc,&dev,"remoteproc-stop-test",&stop_ops,
+		"stop-test.mdt",&fixture,false);
+	if(error){
+		log_error("FAIL: initialize the stop failure fixture");
+		return;
+	}
+	stop_check(!remoteproc_register(&rproc),
+		"register the stop failure fixture",passed,failed);
+	if(!rproc.registered)return;
+	stop_check(!remoteproc_boot(&rproc)&&fixture.started&&
+		remoteproc_get_state(&rproc)==REMOTEPROC_RUNNING,
+		"start the stop failure fixture",passed,failed);
+	fixture.stop_fail=true;
+	stop_check(remoteproc_shutdown(&rproc)==EBUSY&&fixture.stop_calls==1U&&
+		fixture.started&&!fixture.unprepared&&
+		remoteproc_get_state(&rproc)==REMOTEPROC_STOPPING,
+		"a failed stop keeps the processor stopping with resources held",
+		passed,failed);
+	fixture.stop_fail=false;
+	stop_check(!remoteproc_shutdown(&rproc)&&fixture.stop_calls==2U&&
+		!fixture.started&&fixture.unprepared&&
+		remoteproc_get_state(&rproc)==REMOTEPROC_OFFLINE,
+		"a retry stops hardware before unpreparing resources",passed,failed);
+	stop_check(!remoteproc_unregister(&rproc),
+		"remove the stop failure fixture",passed,failed);
+}
+
 static bool capture_firmware_error(log_level level,const char*text,size_t len,void*data){
 	struct firmware_errors*errors=data;
 	static const char remoteproc_prefix[]="remoteproc ";
@@ -723,6 +817,7 @@ static int remoteproc_reference_selftest(void){
 			"remove the encoded property on unregister");
 	}
 	if(rproc.registered)(void)remoteproc_unregister(&rproc);
+	stop_failure_test(&passed,&failed);
 	{
 		remoteproc alias;
 		device alias_dev={0};

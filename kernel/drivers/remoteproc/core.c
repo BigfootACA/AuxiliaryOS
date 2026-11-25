@@ -774,8 +774,9 @@ int remoteproc_boot(remoteproc*rproc){
 static int remoteproc_shutdown_locked(remoteproc*rproc,bool exclusive){
 	remoteproc_state state=remoteproc_get_state(rproc);
 	int r;
-	if(state!=REMOTEPROC_RUNNING&&state!=REMOTEPROC_CRASHED){
-		return state==REMOTEPROC_OFFLINE||state==REMOTEPROC_FAILED?EINVAL:EBUSY;
+	if(state!=REMOTEPROC_RUNNING&&state!=REMOTEPROC_CRASHED&&
+	   state!=REMOTEPROC_STOPPING){
+		return state==REMOTEPROC_OFFLINE||state==REMOTEPROC_FAILED?0:EBUSY;
 	}
 	if(!rproc->power)return EINVAL;
 	if(exclusive&&rproc->power>1U){
@@ -798,7 +799,7 @@ static int remoteproc_shutdown_locked(remoteproc*rproc,bool exclusive){
 		);
 	if(r){
 		rproc->power=1;
-		remoteproc_set_result(rproc,state,r);
+		remoteproc_set_result(rproc,REMOTEPROC_STOPPING,r);
 		return r;
 	}
 	rproc->started=false;
@@ -868,7 +869,8 @@ static int remoteproc_handoff_offline(device_handoff_offline*hook){
 		mutex_unlock(&rproc->operation_lock);
 		return r;
 	}
-	if(state!=REMOTEPROC_RUNNING&&state!=REMOTEPROC_CRASHED&&state!=REMOTEPROC_LOADING){
+	if(state!=REMOTEPROC_RUNNING&&state!=REMOTEPROC_CRASHED&&
+	   state!=REMOTEPROC_STOPPING&&state!=REMOTEPROC_LOADING){
 		mutex_unlock(&rproc->operation_lock);
 		return 0;
 	}
@@ -1020,15 +1022,15 @@ int remoteproc_unregister(remoteproc*rproc){
 		}while(join_result==EINTR);
 		if(join_result)r=join_result;
 	}
-	while(remoteproc_get_state(rproc)==REMOTEPROC_RUNNING||
-		remoteproc_get_state(rproc)==REMOTEPROC_CRASHED){
+	if(remoteproc_get_state(rproc)==REMOTEPROC_RUNNING||
+	   remoteproc_get_state(rproc)==REMOTEPROC_CRASHED||
+	   remoteproc_get_state(rproc)==REMOTEPROC_STOPPING){
 		/* Temporarily publish the object so shutdown can serialize normally. */
 		rproc->registered=true;
 		join_result=remoteproc_shutdown(rproc);
 		rproc->registered=false;
 		if(join_result){
 			if(!r)r=join_result;
-			break;
 		}
 	}
 	if(!r&&(join_result=device_handoff_offline_unregister(&rproc->handoff))!=0&&join_result!=ENOENT)r=join_result;
