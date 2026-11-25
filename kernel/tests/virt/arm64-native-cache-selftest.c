@@ -25,6 +25,7 @@ enum cache_exception{
 };
 
 extern char native_cache_probe_start[],native_cache_probe_end[],native_cache_patch[],native_cache_poc_only[];
+extern char native_cache_setway[];
 
 static unsigned passed,failed;
 
@@ -40,9 +41,9 @@ typedef struct cache_worker{
 	uint64_t value;
 }cache_worker;
 
-static int run_until_exit(arm64_native_vcpu*vcpu,arm64_native_exit*exit){
+static int run_until_exit(arm64_native_vcpu*vcpu,unsigned flags,arm64_native_exit*exit){
 	for(unsigned attempt=0;attempt<CACHE_RUN_ATTEMPTS;attempt++){
-		int result=arm64_native_vcpu_run(vcpu,CACHE_BUDGET_US,exit);
+		int result=arm64_native_vcpu_run_flags(vcpu,CACHE_BUDGET_US,flags,exit);
 		if(result)return result;
 		if(exit->reason!=NATIVE_EXIT_INTERRUPT&&exit->reason!=NATIVE_EXIT_TIMESLICE)return 0;
 	}
@@ -58,7 +59,8 @@ static int run_guest(void*argument){
 	if((result=arm64_native_vcpu_set_state(worker->vcpu,&state)))return result;
 	worker->cpu=cpu_get_current()->index;
 	arm64_native_exit exit={0};
-	if((result=run_until_exit(worker->vcpu,&exit)))return result;
+	result=run_until_exit(worker->vcpu,0,&exit);
+	if(result)return result;
 	if(exit.reason!=NATIVE_EXIT_HVC||(exit.esr&UINT16_MAX)!=HYP_HVC_IMM)return EIO;
 	if((result=arm64_native_vcpu_get_state(worker->vcpu,&state)))return result;
 	worker->value=state.x[19];
@@ -89,6 +91,30 @@ static unsigned secondary_cpu(void){
 	for(unsigned id=1;id<ARRAY_SIZE(cpus_virt_map);id++)
 		if(cpus_virt_map[id]&&cpus_virt_map[id]->status==CPU_RUNNING)return id;
 	return 0;
+}
+
+static bool run_setway(arm64_native_vcpu*vcpu,arm64_native_state*state){
+	arm64_native_exit exit={0};
+	return !arm64_native_vcpu_set_state(vcpu,state)&&
+		!run_until_exit(vcpu,VIRT_RUN_ARM64_NATIVE_POU,&exit)&&exit.reason==NATIVE_EXIT_SYSREG&&
+		!arm64_native_vcpu_get_state(vcpu,state);
+}
+
+static void check_setway(arm64_native_vm*vm,arm64_native_vcpu*vcpu,virt_memory_view*view,arm64_native_state state){
+	state.pc=CACHE_RAM+(native_cache_setway-native_cache_probe_start);
+	unsigned int first=arm64_native_vcpu_test_setway_flushes(vcpu);
+	if(!check(run_setway(vcpu,&state)&&arm64_native_vcpu_test_setway_flushes(vcpu)==first+1,
+		"first trapped set/way retires guest backing"))return;
+	state.pc+=4;
+	if(!check(run_setway(vcpu,&state),"the next set/way still traps after the frontend advances PC"))return;
+	check(arm64_native_vcpu_test_setway_flushes(vcpu)==first+1,"reflected PC does not repeat set/way retirement");
+	unsigned int scans=arm64_native_vcpu_test_setway_flushes(vcpu);
+	state.sys[NATIVE_SCTLR]^=UINT64_C(1)<<12;
+	check(run_setway(vcpu,&state)&&arm64_native_vcpu_test_setway_flushes(vcpu)==scans+1,
+		"a changed cache control rearms set/way retirement");
+	scans=arm64_native_vcpu_test_setway_flushes(vcpu);
+	check(!arm64_native_vm_replace_memory(vm,view)&&run_setway(vcpu,&state)&&
+		arm64_native_vcpu_test_setway_flushes(vcpu)==scans+1,"republishing the memory view rearms set/way retirement");
 }
 
 static int native_cache_selftest(void){
@@ -146,7 +172,7 @@ static int native_cache_selftest(void){
 	if(!check(!arm64_native_vm_replace_memory(vm,view),"publish a valid S1 mapping outside the owned Stage2 slot"))goto done;
 	if(!check(!arm64_native_vcpu_set_state(vcpu,&state),"request PoC maintenance and readback on unowned backing"))goto done;
 	arm64_native_exit exit={0};
-	result=run_until_exit(vcpu,&exit);
+	result=run_until_exit(vcpu,0,&exit);
 	/* Maintenance may fault first; implementations without cache data
 	 * effects still have to reject the following actual memory read. */
 	check(
@@ -154,6 +180,9 @@ static int native_cache_selftest(void){
 		((exit.esr>>26)&63)==CACHE_DATA_ABORT_LOWER,
 		"PoC maintenance does not grant access to unowned Stage2 backing"
 	);
+	virt_engine_info info;
+	if(!virt_engine_query(arm64_native_engine_kind(),&info)&&(info.features&VIRT_ENGINE_ARM64_NATIVE_POU))
+		check_setway(vm,vcpu,view,state);
 done:
 	arm64_native_vcpu_unref(vcpu);
 	arm64_native_vm_unref(vm);

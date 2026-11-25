@@ -303,10 +303,22 @@ static bool guest_cached(const arm64_native_state*state){
 }
 
 static void retire_setway_once(arm64_native_vcpu*vcpu,bool instructions){
-	if(vcpu->setway_flushed)return;
+	/* Cached guests retain normal coherence. Like KVM, clean the
+	 * owned view on the first set/way op and monitor cache transitions.
+	 */
+	if(__atomic_load_n(&vcpu->setway_flushed,__ATOMIC_RELAXED))return;
 	retire_guest_cache(vcpu->vm,instructions);
-	vcpu->setway_flushed=true;
+	__atomic_store_n(&vcpu->setway_flushed,true,__ATOMIC_RELAXED);
+#ifdef CONFIG_SELFTEST
+	vcpu->test_setway_flushes++;
+#endif
 }
+
+#ifdef CONFIG_SELFTEST
+unsigned int arm64_native_vcpu_test_setway_flushes(const arm64_native_vcpu*vcpu){
+	return vcpu->test_setway_flushes;
+}
+#endif
 
 static bool retire_cache_operand(arm64_native_vm*vm,const native_vcpu_context*context,arm64_guest_cache_kind kind){
 	uint64_t esr=context->esr;
@@ -472,7 +484,7 @@ int arm64_native_vcpu_run_flags(arm64_native_vcpu*vcpu,unsigned budget_us,unsign
 		 * for NV1 permissions: AP[1]/XN/user separation cannot deny that read.
 		 * Resolve owned backing; global or unresolved operations keep the
 		 * complete retirement fallback. Named lower AT remains a client exit. */
-		if(maintenance==GUEST_CACHE_DATA_ALL||maintenance==GUEST_CACHE_INSTRUCTION_ALL)
+		if(maintenance==GUEST_CACHE_DATA_ALL&&(run_flags&VIRT_RUN_ARM64_NATIVE_POU))
 			retire_setway_once(vcpu,instructions);
 		else if(!retire_cache_operand(vcpu->vm,context,maintenance))retire_guest_cache(vcpu->vm,instructions);
 	}

@@ -32,11 +32,14 @@ int arm64_native_vcpu_set_state(arm64_native_vcpu*vcpu,const arm64_native_state*
 	if(state->sys[NATIVE_MPIDR]&~UINT64_C(0xffc1ffffff))return EINVAL;
 	if(!arm64_native_claim_cpu(vcpu))return EBUSY;
 	native_vcpu_context*context=mm_pinned_data(vcpu->context);
-	/* Trapped M/C/I writes require new D/I coherency before reentry. */
-	if((context->guest.sys[NATIVE_SCTLR]^state->sys[NATIVE_SCTLR])&NATIVE_CACHE_CONTROLS)
+	/* Ordinary exits reflect the same bank. Only an M/C/I transition
+	 * rearms the set/way sweep and requires D/I coherency before entry.
+	 */
+	if((context->guest.sys[NATIVE_SCTLR]^state->sys[NATIVE_SCTLR])&NATIVE_CACHE_CONTROLS){
 		__atomic_store_n(&vcpu->cache_ready,false,__ATOMIC_RELEASE);
+		__atomic_store_n(&vcpu->setway_flushed,false,__ATOMIC_RELAXED);
+	}
 	memcpy(&context->guest,state,sizeof(*state));
-	vcpu->setway_flushed=false;
 	context->guest.sys[NATIVE_MPIDR]|=UINT64_C(1)<<31;
 	__atomic_store_n(&vcpu->stopped,false,__ATOMIC_RELEASE);
 	__atomic_store_n(&vcpu->busy,0,__ATOMIC_RELEASE);

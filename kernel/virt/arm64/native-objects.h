@@ -31,6 +31,9 @@ struct arm64_native_vcpu{
 	bool stopped;
 	bool cache_ready;
 	bool setway_flushed;
+#ifdef CONFIG_SELFTEST
+	unsigned int test_setway_flushes;
+#endif
 	/* VM.lock guards eligibility for grants checked before memory publication. */
 	bool memory_entry_ready;
 	arm64_native_vm*vm;
