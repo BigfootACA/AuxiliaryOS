@@ -9,6 +9,7 @@ prepare)
 	mkdir "$root"
 	sh "$tests/fixtures.sh" "$root"
 	sh "$tests/boot-fixtures.sh" "$root"
+	python3 "$tests/../../fastbootd/tests/packets.py" "$root"
 	truncate -s 32M "$disk"
 	mke2fs -q -F -t ext2 -O '^dir_index' -d "$root" "$disk"
 	;;
@@ -22,6 +23,9 @@ check)
 	grep -q 'Name: install_b' "$root/lpdump.log"
 	grep -q 'Maximum size: 1048576 bytes' "$root/lpdump.log"
 	grep -q 'root_b (1024 sectors)' "$root/lpdump.log"
+	grep -q 'Name: scratch_b' "$root/lpdump.log"
+	grep -q 'scratch_b (8 sectors)' "$root/lpdump.log"
+	python3 "$tests/../../fastbootd/tests/check-image.py" "$root"
 	cmp "$root/signed.img" "$root/signed.result"
 	avbtool info_image --image "$root/unsigned.result" >"$root/avbtool.log"
 	grep -Eq '^Flags:[[:space:]]+1$' "$root/avbtool.log"

@@ -294,9 +294,12 @@ int android_super(int fd, const struct lp_request *r)
 	uint8_t *copies = NULL;
 	int rc;
 
-	if (!r || (r->action != LP_LIST && geteuid()))
-		return r ? EPERM : EINVAL;
-	if (r->action != LP_LIST) {
+	if (!r)
+		return EINVAL;
+	int write = r->action != LP_LIST && r->action != LP_GET_SIZE;
+	if (write) {
+		if (geteuid())
+			return EPERM;
 		rc = target_policy(fd, r);
 		if (rc)
 			return rc;
@@ -312,7 +315,8 @@ int android_super(int fd, const struct lp_request *r)
 	if (!copies)
 		return ENOMEM;
 	/* Each other slot may still boot from its own physical extents. */
-	for (unsigned int i = 0; r->action == LP_RESIZE && i < m.g.slots; i++) {
+	for (unsigned int i = 0; (r->action == LP_RESIZE ||
+	     (r->action == LP_ADD && r->bytes)) && i < m.g.slots; i++) {
 		if (i == r->slot)
 			continue;
 		rc = read_slot(fd, &m, i, copies);
@@ -325,9 +329,9 @@ int android_super(int fd, const struct lp_request *r)
 	rc = read_slot(fd, &m, r->slot, copies);
 	if (!rc)
 		rc = lp_edit(&m, r, &used);
-	if (!rc && r->action != LP_LIST)
+	if (!rc && write)
 		rc = lp_validate(&m);
-	if (!rc && r->action != LP_LIST)
+	if (!rc && write)
 		rc = commit_slot(fd, &m, r->slot, copies, r);
 done:
 	release(&m);

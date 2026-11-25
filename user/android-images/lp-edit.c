@@ -249,6 +249,14 @@ int lp_edit(struct lp_model *m, const struct lp_request *r, struct lp_used *used
 		return 0;
 	if (!r->name)
 		return EINVAL;
+	if (r->action == LP_GET_SIZE) {
+		if (!r->result_bytes)
+			return EINVAL;
+		if (part < 0)
+			return ENOENT;
+		*r->result_bytes = sectors(m, m->parts + part) * 512;
+		return 0;
+	}
 	if (install_partition_classify(r->name, strlen(r->name), NULL) !=
 	    INSTALL_PARTITION_NORMAL)
 		return EPERM;
@@ -304,7 +312,7 @@ int lp_edit(struct lp_model *m, const struct lp_request *r, struct lp_used *used
 		}
 		m->parts[m->np] = (struct lp_part){.group = group, .first = m->ne};
 		memcpy(m->parts[m->np++].name, r->name, strlen(r->name));
-		return 0;
+		return r->bytes ? resize(m, m->np - 1, r->bytes, used) : 0;
 	case LP_REMOVE:
 		if (part < 0)
 			return ENOENT;

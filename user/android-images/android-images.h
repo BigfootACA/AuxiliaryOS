@@ -8,7 +8,7 @@
 /* Return zero or a positive errno. The caller serializes offline image edits. */
 enum lp_action {
 	LP_LIST, LP_ADD, LP_REMOVE, LP_RESIZE,
-	LP_ADD_GROUP, LP_REMOVE_GROUP, LP_RESIZE_GROUP
+	LP_ADD_GROUP, LP_REMOVE_GROUP, LP_RESIZE_GROUP, LP_GET_SIZE
 };
 struct lp_request {
 	enum lp_action action;
@@ -19,6 +19,7 @@ struct lp_request {
 	const install_partition_authorization *authorization;
 	const uint8_t *deny_guids;
 	size_t deny_guid_count;
+	uint64_t *result_bytes; /* LP_GET_SIZE only */
 };
 int android_super(int fd, const struct lp_request *request);
 

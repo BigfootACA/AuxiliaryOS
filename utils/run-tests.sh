@@ -3932,6 +3932,8 @@ fi
 run_case "android-images-fixtures" 1 yes \
 	"loglevel=6 rdinit=/bin/android-images-fixtures-test poweroff_after_test" android-fixtures
 expect_in "android-images-fixtures" "$LOGDIR/android-images-fixtures.log" \
+	'fastbootd wire and logical partition checks passed' "fastbootd edits only the selected metadata slot"
+expect_in "android-images-fixtures" "$LOGDIR/android-images-fixtures.log" \
 	'Android image fixtures: all checks passed' "AOSP boot, super and AVB fixtures work in the guest"
 if group_runs_case android-images-fixtures;then
 	TESTS=$((TESTS+1))

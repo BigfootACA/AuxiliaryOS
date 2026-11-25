@@ -1,14 +1,17 @@
 #!/bin/sh
 # SPDX-License-Identifier: LGPL-3.0-or-later
 export PATH=/bin:/usr/bin
-mountpoint=/tmp/android-image-fixtures
-mkdir "$mountpoint" || exit 1
+mountpoint=/run/android-image-fixtures
+mkdir -p "$mountpoint" || exit 1
 mount -t ext2 /dev/vda "$mountpoint" || exit 1
 status=0
 if sh /tests/android-images/boot-roundtrip.sh /bin/abootimg "$mountpoint"; then
 	sh /tests/android-images/exercise.sh /bin/android-images \
 		"$mountpoint/super.img" "$mountpoint/signed.img" \
 		"$mountpoint/unsigned.img" "$mountpoint/key.avbpubkey" || status=$?
+	if [ "$status" -eq 0 ]; then
+		sh /tests/android-images/fastbootd.sh "$mountpoint" || status=$?
+	fi
 else
 	status=$?
 fi

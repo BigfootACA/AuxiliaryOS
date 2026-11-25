@@ -2,7 +2,7 @@ TEST_FIXTURES ?=
 kifs-programs := adb-shell-guard esysmgr auxfs auxinstall busmgr confd logd pkgd apphost bootd ktools nettools desktopd \
 	calculator calendar log-viewer file-manager text-editor image-viewer \
 	terminal mount-manager settings confmgr bootmenu \
-	abootimg android-images acpi boot-linux uefi-dxe-load bootctrl clipboard pointer-test emulated-input \
+	abootimg android-images fastbootd acpi boot-linux uefi-dxe-load bootctrl clipboard pointer-test emulated-input \
 	system-monitor regedit registry-editor boot-config toolbox partmgr \
 	ldso scriptd confctl mediactl vmmgrd
 USERDATA_RESIZE ?=
