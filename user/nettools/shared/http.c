@@ -185,7 +185,7 @@ static int http_wait(int fd,short events,uint32_t timeout,uint64_t deadline){
 		if(now>=end){errno=ETIMEDOUT;return -1;}
 		remaining=end-now;
 		wait=remaining>(uint64_t)INT_MAX?INT_MAX:(int)remaining;
-		do result=poll(&descriptor,1,wait);while(result<0&&errno==EINTR);
+		result=poll(&descriptor,1,wait);
 		if(result<0)return -1;
 		if(!result){errno=ETIMEDOUT;return -1;}
 		if(descriptor.revents&POLLNVAL){errno=EBADF;return -1;}
@@ -228,7 +228,7 @@ static int http_pipe_read(int fd,void*buffer,size_t length,uint64_t deadline){
 		ssize_t got=read(fd,at,length);
 		if(got>0){at+=(size_t)got;length-=(size_t)got;continue;}
 		if(got==0){errno=ECONNRESET;return -1;}
-		if(errno==EINTR)continue;
+		if(errno==EINTR)return -1;
 		if(errno!=EAGAIN&&errno!=EWOULDBLOCK)return -1;
 		if(http_wait(fd,POLLIN,UINT32_MAX,deadline)<0)return -1;
 	}
@@ -317,8 +317,8 @@ static int http_tls_send(void*private,const unsigned char*buffer,size_t length){
 	http_connection*connection=private;
 	ssize_t sent=send(connection->fd,buffer,length,MSG_DONTWAIT|MSG_NOSIGNAL);
 	if(sent>=0)return (int)sent;
-	if(errno==EINTR||errno==EAGAIN||errno==EWOULDBLOCK)
-		return MBEDTLS_ERR_SSL_WANT_WRITE;
+	if(errno==EINTR)return MBEDTLS_ERR_NET_SEND_FAILED;
+	if(errno==EAGAIN||errno==EWOULDBLOCK)return MBEDTLS_ERR_SSL_WANT_WRITE;
 	if(errno==ECONNRESET||errno==EPIPE)return MBEDTLS_ERR_NET_CONN_RESET;
 	return MBEDTLS_ERR_NET_SEND_FAILED;
 }
@@ -327,8 +327,8 @@ static int http_tls_receive(void*private,unsigned char*buffer,size_t length){
 	http_connection*connection=private;
 	ssize_t received=recv(connection->fd,buffer,length,MSG_DONTWAIT);
 	if(received>=0)return (int)received;
-	if(errno==EINTR||errno==EAGAIN||errno==EWOULDBLOCK)
-		return MBEDTLS_ERR_SSL_WANT_READ;
+	if(errno==EINTR)return MBEDTLS_ERR_NET_RECV_FAILED;
+	if(errno==EAGAIN||errno==EWOULDBLOCK)return MBEDTLS_ERR_SSL_WANT_READ;
 	if(errno==ECONNRESET)return MBEDTLS_ERR_NET_CONN_RESET;
 	return MBEDTLS_ERR_NET_RECV_FAILED;
 }
@@ -516,7 +516,7 @@ ssize_t http_connection_read(http_connection*connection,void*buffer,size_t lengt
 		}
 		received=recv(connection->fd,buffer,length,MSG_DONTWAIT);
 		if(received>=0)return received;
-		if(errno==EINTR)continue;
+		if(errno==EINTR)return -1;
 		if(errno==EAGAIN||errno==EWOULDBLOCK){
 			if(http_wait(connection->fd,POLLIN,connection->timeout,
 				connection->deadline_ms)<0)return -1;
@@ -545,7 +545,7 @@ int http_connection_write(http_connection*connection,const void*buffer,size_t le
 			}else{http_tls_error("write",result);errno=EIO;return -1;}
 		}else{
 			sent=send(connection->fd,at,length,MSG_DONTWAIT|MSG_NOSIGNAL);
-			if(sent<0&&errno==EINTR)continue;
+			if(sent<0&&errno==EINTR)return -1;
 			if(sent<0&&(errno==EAGAIN||errno==EWOULDBLOCK)){
 				if(http_wait(connection->fd,POLLOUT,connection->timeout,
 					connection->deadline_ms)<0)return -1;

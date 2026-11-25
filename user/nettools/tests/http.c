@@ -5,6 +5,7 @@
 #include<fcntl.h>
 #include<netinet/in.h>
 #include<poll.h>
+#include<signal.h>
 #include<sys/socket.h>
 #include<sys/stat.h>
 #include<sys/wait.h>
@@ -32,6 +33,17 @@ static int response_case(const char*raw,const http_request*request,bool strict,
 	free(reader);
 	close(pair[0]),close(pair[1]);
 	return pass?0:1;
+}
+
+static ssize_t read_request(int fd,char*buffer,size_t capacity){
+	size_t used=0;
+	while(used+1<capacity){
+		ssize_t got=read(fd,buffer+used,capacity-used-1);
+		if(got<=0)return got;
+		used+=(size_t)got;buffer[used]=0;
+		if(strstr(buffer,"\r\n\r\n"))return (ssize_t)used;
+	}
+	errno=EMSGSIZE;return -1;
 }
 
 static int body_case(void){
@@ -133,7 +145,7 @@ static int malformed_if_range_case(void){
 	return result;
 }
 
-static int run_wget_fixture(const char*output){
+static int run_wget_fixture_mode(const char*output,const char*prefix){
 	struct sockaddr_in address={.sin_family=AF_INET,.sin_addr={.s_addr=htonl(INADDR_LOOPBACK)}};
 	struct pollfd waiter;
 	char url[128];
@@ -163,8 +175,14 @@ static int run_wget_fixture(const char*output){
 	}
 	snprintf(url,sizeof(url),"http://127.0.0.1:%u/object",ntohs(address.sin_port));
 	{
-		char*arguments[]={"wget","-q","-O",(char*)output,url,NULL};
-		int result=wget_main(5,arguments);
+		char*arguments[8];
+		int count=0;
+		arguments[count++]="wget",arguments[count++]="-q";
+		if(prefix){
+			arguments[count++]="-P",arguments[count++]=(char*)prefix;
+		}else arguments[count++]="-O",arguments[count++]=(char*)output;
+		arguments[count++]=url,arguments[count]=NULL;
+		int result=wget_main(count,arguments);
 		close(listener);
 		while(waitpid(child,&status,0)<0&&errno==EINTR);
 		if(!WIFEXITED(status)||WEXITSTATUS(status)!=0)return result?result:1;
@@ -172,8 +190,17 @@ static int run_wget_fixture(const char*output){
 	}
 }
 
+static int run_wget_fixture(const char*output){
+	return run_wget_fixture_mode(output,NULL);
+}
+
+static int run_wget_prefix_fixture(const char*prefix){
+	return run_wget_fixture_mode(NULL,prefix);
+}
+
 static int destination_case(void){
 	char root[128],outside[128],path[160],parent[160],escape[160],content[16]={0};
+	char directory_path[160],directory_file[176];
 	struct stat info;
 	struct test_result summary={0};
 	int fd,got;
@@ -230,6 +257,36 @@ static int destination_case(void){
 		if(cwd>=0){if(fchdir(cwd)<0)pass=false;close(cwd);}
 		test_check(&summary,pass,"download a destination in the current directory");
 	}
+	{
+		int cwd=open(".",O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+		bool pass=cwd>=0&&chdir(root)==0;
+		if(pass){
+			snprintf(directory_path,sizeof(directory_path),"./downloads");
+			snprintf(directory_file,sizeof(directory_file),"%s/object",directory_path);
+			pass=run_wget_prefix_fixture(directory_path)==0;
+			if(pass&&(fd=open(directory_file,O_RDONLY|O_CLOEXEC))<0)pass=false;
+			if(pass&&((got=read(fd,content,sizeof(content)-1))!=5||
+				memcmp(content,"hello",5)))pass=false;
+			if(fd>=0)close(fd),fd=-1;
+			unlink(directory_file),rmdir(directory_path);
+		}
+		if(cwd>=0){if(fchdir(cwd)<0)pass=false;close(cwd);}
+		test_check(&summary,pass,"accept a . component in a directory prefix");
+	}
+	{
+		int cwd=open(".",O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+		bool pass=cwd>=0&&chdir(root)==0;
+		if(pass){
+			pass=run_wget_fixture("./current") == 0;
+			if(pass&&(fd=open("current",O_RDONLY|O_CLOEXEC))<0)pass=false;
+			if(pass&&((got=read(fd,content,sizeof(content)-1))!=5||
+				memcmp(content,"hello",5)))pass=false;
+			if(fd>=0)close(fd),fd=-1;
+			unlink("current");
+		}
+		if(cwd>=0){if(fchdir(cwd)<0)pass=false;close(cwd);}
+		test_check(&summary,pass,"accept ./ in an output path");
+	}
 	unlink(path),unlink(escape),unlink(parent);
 	rmdir(root),rmdir(outside);
 	test_check(&(struct test_result){0},!summary.failed,
@@ -239,10 +296,12 @@ static int destination_case(void){
 
 static uint16_t resume_fixture_port;
 
-static int run_resume_fixture(const char*output,bool partial,bool*observed){
+static __attribute__((noinline)) int run_resume_fixture(const char*output,
+	bool partial,bool*observed){
 	struct sockaddr_in address={.sin_family=AF_INET,.sin_addr={.s_addr=htonl(INADDR_LOOPBACK)}};
 	struct pollfd waiter;
-	char url[128],request[1024];
+	char url[128];
+	static char request[1024];
 	int channel[2],listener,one=1,status=0,result;
 	pid_t child;
 	socklen_t length=sizeof(address);
@@ -270,14 +329,24 @@ static int run_resume_fixture(const char*output,bool partial,bool*observed){
 		waiter=(struct pollfd){.fd=listener,.events=POLLIN};
 		if(poll(&waiter,1,2000)>0)peer=accept4(listener,NULL,NULL,SOCK_CLOEXEC);
 		if(peer>=0){
-			ssize_t got=read(peer,request,sizeof(request)-1);
+			ssize_t got=read_request(peer,request,sizeof(request));
 			if(got>0){
+				bool ranged;
 				request[got]=0;
-				if(strstr(request,"Range: bytes=5-\r\n")&&
+				ranged=strstr(request,"Range: bytes=5-\r\n")!=NULL;
+				if(ranged&&
 					strstr(request,"If-Range: \"fixture\"\r\n"))
 					(void)write(channel[1],"1",1);
-				(void)write(peer,partial?first:second,
-					partial?strlen(first):strlen(second));
+				if(partial)(void)write(peer,first,strlen(first));
+				else if(ranged){
+					(void)write(peer,second,strlen(second));
+					poll(NULL,0,100);
+				}
+				else{
+					static const char full[]="HTTP/1.1 200 OK\r\nContent-Length: 10\r\n"
+						"ETag: \"fixture\"\r\n\r\nhelloworld";
+					(void)write(peer,full,strlen(full));
+				}
 			}
 			close(peer);
 		}
@@ -286,8 +355,8 @@ static int run_resume_fixture(const char*output,bool partial,bool*observed){
 	close(channel[1]);
 	snprintf(url,sizeof(url),"http://127.0.0.1:%u/object",ntohs(address.sin_port));
 	{
-		char*arguments[]={"wget","-q","-c","-O",(char*)output,url,NULL};
-		result=wget_main(6,arguments);
+		char*arguments[]={"wget","-c","-O",(char*)output,url,NULL};
+		result=wget_main(5,arguments);
 	}
 	close(listener);
 	if(observed){char mark;*observed=read(channel[0],&mark,1)==1;}
@@ -298,6 +367,7 @@ static int run_resume_fixture(const char*output,bool partial,bool*observed){
 
 static int resume_case(void){
 	char root[128],path[160],part[176],sidecar[176],content[32]={0};
+	char key[160],metadata[512];
 	struct stat info;
 	bool observed=false;
 	int fd=-1,got,result=0;
@@ -313,18 +383,59 @@ static int resume_case(void){
 		test_check(&(struct test_result){0},pass,"save a verified interrupted prefix");
 		if(!pass)result=1;
 	}
+	if(!result){
+		int length;
+		snprintf(key,sizeof(key),"http://127.0.0.1:%u/object",
+			(unsigned)resume_fixture_port);
+		fd=open(sidecar,O_WRONLY|O_TRUNC|O_CLOEXEC);
+		length=snprintf(metadata,sizeof(metadata),"%s\n\"fixture\"\n10\n4\n-\n"
+			"2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824\n",
+			key);
+		if(fd<0||length<0||(size_t)length>=sizeof(metadata)||
+			write(fd,metadata,(size_t)length)!=length)result=1;
+		if(fd>=0)close(fd),fd=-1;
+		if(!result){
+			int wget_result=run_resume_fixture(path,false,&observed);
+			bool pass=wget_result==0&&!observed&&
+				(fd=open(path,O_RDONLY|O_CLOEXEC))>=0;
+			if(pass){
+				got=read(fd,content,sizeof(content)-1);
+				pass=got==10&&!memcmp(content,"helloworld",10);
+			}
+			if(fd>=0)close(fd),fd=-1;
+			test_check(&(struct test_result){0},pass,
+			"discard a partial checkpoint with a stale offset");
+			if(!pass)result=1;
+		}
+		unlink(path),unlink(part),unlink(sidecar);
+	}
+	if(!result){
+		int wget_result=run_resume_fixture(path,true,&observed);
+		bool pass=wget_result!=0&&!observed&&
+			lstat(part,&info)==0&&lstat(sidecar,&info)==0;
+		test_check(&(struct test_result){0},pass,"recreate a clean resume checkpoint");
+		if(!pass)result=1;
+	}
 	if(!result&&(fd=open(part,O_WRONLY|O_CLOEXEC))<0)result=1;
 	if(fd>=0){write(fd,"X",1),close(fd);}
 	if(!result){
 		int wget_result=run_resume_fixture(path,false,&observed);
-		bool pass=wget_result!=0&&!observed;
-		test_check(&(struct test_result){0},pass,"reject a tampered resume prefix");
+		bool pass=wget_result==0&&!observed&&
+			(fd=open(path,O_RDONLY|O_CLOEXEC))>=0;
+		if(pass){
+			got=read(fd,content,sizeof(content)-1);
+			pass=got==10&&!memcmp(content,"helloworld",10);
+		}
+		if(fd>=0)close(fd),fd=-1;
+		test_check(&(struct test_result){0},pass,
+			"discard a tampered prefix and restart from zero");
 		if(!pass)result=1;
 	}
-	unlink(part),unlink(sidecar);
+	unlink(path),unlink(part),unlink(sidecar);
 	if(!result){
 		int wget_result=run_resume_fixture(path,true,&observed);
-		bool pass=wget_result!=0;
+		bool pass=wget_result!=0&&!observed&&
+			lstat(part,&info)==0&&lstat(sidecar,&info)==0;
 		test_check(&(struct test_result){0},pass,"recreate a clean resume checkpoint");
 		if(!pass)result=1;
 	}
@@ -343,6 +454,141 @@ static int resume_case(void){
 	unlink(path),unlink(part),unlink(sidecar),rmdir(root);
 	test_check(&(struct test_result){0},!result,
 		"checkpoint a verified prefix and resume with Range and If-Range");
+	return result;
+}
+
+static int run_cancel_fixture(const char*output,int*cancel_status,bool*checkpoint,
+	bool*resumed){
+	struct sockaddr_in address={.sin_family=AF_INET,
+		.sin_addr={.s_addr=htonl(INADDR_LOOPBACK)}};
+	struct pollfd waiter;
+	char url[128];
+	char part[256],sidecar[256];
+	int ready[2],listener,one=1,status=0,first_status=0,second_status=0;
+	struct stat info;
+	pid_t server,wget,again;
+	socklen_t length=sizeof(address);
+	if(cancel_status)*cancel_status=-1;
+	if(checkpoint)*checkpoint=false;
+	if(resumed)*resumed=false;
+	if(pipe2(ready,O_CLOEXEC|O_NONBLOCK)<0)return -1;
+	if((listener=socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC,0))<0||
+		setsockopt(listener,SOL_SOCKET,SO_REUSEADDR,&one,sizeof(one))<0||
+		bind(listener,(struct sockaddr*)&address,sizeof(address))<0||
+		listen(listener,1)<0||getsockname(listener,(struct sockaddr*)&address,&length)<0){
+		if(listener>=0)close(listener);
+		close(ready[0]),close(ready[1]);
+		return -1;
+	}
+	if((server=fork())<0){close(listener),close(ready[0]),close(ready[1]);return -1;}
+	if(!server){
+		static const char first[]="HTTP/1.1 200 OK\r\nContent-Length: 10\r\n"
+			"ETag: \"cancel\"\r\n\r\nhello";
+		static const char ranged[]="HTTP/1.1 206 Partial Content\r\n"
+			"Content-Length: 5\r\nContent-Range: bytes 5-9/10\r\n"
+			"ETag: \"cancel\"\r\n\r\nworld";
+		int peer=-1;
+		close(ready[0]);
+		waiter=(struct pollfd){.fd=listener,.events=POLLIN};
+		if(poll(&waiter,1,2000)>0)peer=accept4(listener,NULL,NULL,SOCK_CLOEXEC);
+		if(peer>=0){
+			char request[1024];
+			ssize_t got=read_request(peer,request,sizeof(request));
+			if(got>0)request[got]=0;
+			(void)write(peer,first,strlen(first));
+			(void)write(ready[1],"1",1);
+			poll(NULL,0,1000);
+			close(peer);
+		}
+		waiter=(struct pollfd){.fd=listener,.events=POLLIN};
+		if(poll(&waiter,1,3000)>0&&(peer=accept4(listener,NULL,NULL,SOCK_CLOEXEC))>=0){
+			char request[1024];
+			ssize_t got=read_request(peer,request,sizeof(request));
+			if(got>0){
+				request[got]=0;
+				if(strstr(request,"Range: bytes=5-\r\n")&&
+					strstr(request,"If-Range: \"cancel\"\r\n")){
+					(void)write(peer,ranged,strlen(ranged));
+					(void)write(ready[1],"2",1);
+				}else{
+					static const char full[]="HTTP/1.1 200 OK\r\nContent-Length: 10\r\n"
+						"ETag: \"cancel\"\r\n\r\nhelloworld";
+					(void)write(peer,full,strlen(full));
+					(void)write(ready[1],"0",1);
+				}
+			}
+			close(peer);
+		}
+		close(listener),close(ready[1]),_exit(0);
+	}
+	close(ready[1]);
+	snprintf(url,sizeof(url),"http://127.0.0.1:%u/object",ntohs(address.sin_port));
+	if((wget=fork())<0){kill(server,SIGTERM),waitpid(server,NULL,0);close(listener),close(ready[0]);return -1;}
+	if(!wget){
+		char*arguments[]={"wget","-c","-O",(char*)output,url,NULL};
+		_exit(wget_main(5,arguments));
+	}
+	close(listener);
+	waiter=(struct pollfd){.fd=ready[0],.events=POLLIN};
+	if(poll(&waiter,1,2000)>0){
+		char mark;
+		(void)read(ready[0],&mark,1);
+		(void)kill(wget,SIGINT);
+	}else (void)kill(wget,SIGKILL);
+	while(waitpid(wget,&first_status,0)<0&&errno==EINTR);
+	if(cancel_status)*cancel_status=first_status;
+	if(checkpoint){
+		snprintf(part,sizeof(part),"%s.part",output);
+		snprintf(sidecar,sizeof(sidecar),"%s.etag",output);
+		*checkpoint=WIFEXITED(first_status)&&WEXITSTATUS(first_status)!=0&&
+			lstat(part,&info)==0&&lstat(sidecar,&info)==0;
+	}
+	if((again=fork())<0){
+		(void)kill(server,SIGTERM);
+		while(waitpid(server,&status,0)<0&&errno==EINTR);
+		close(ready[0]);
+		return -1;
+	}
+	if(!again){
+		char*arguments[]={"wget","-c","-O",(char*)output,url,NULL};
+		_exit(wget_main(5,arguments));
+	}
+	waiter=(struct pollfd){.fd=ready[0],.events=POLLIN};
+	if(poll(&waiter,1,4000)>0){
+		char mark;
+		(void)read(ready[0],&mark,1);
+		if(resumed)*resumed=mark=='2';
+	}
+	while(waitpid(again,&second_status,0)<0&&errno==EINTR);
+	(void)kill(server,SIGTERM);
+	while(waitpid(server,&status,0)<0&&errno==EINTR);
+	close(ready[0]);
+	return second_status;
+}
+
+static int cancellation_case(void){
+	char root[128],path[160],part[176],sidecar[176];
+	char content[16]={0};
+	bool checkpoint=false,resumed=false;
+	int cancel_status=-1,status,result=0;
+	snprintf(root,sizeof(root),"/tmp/nettools-cancel-%ld",(long)getpid());
+	snprintf(path,sizeof(path),"%s/result",root);
+	snprintf(part,sizeof(part),"%s.part",path);
+	snprintf(sidecar,sizeof(sidecar),"%s.etag",path);
+	rmdir(root),mkdir(root,0700);
+	status=run_cancel_fixture(path,&cancel_status,&checkpoint,&resumed);
+	test_check(&(struct test_result){0},checkpoint,
+		"cancel a download after committing a resumable prefix");
+	if(!checkpoint)result=1;
+	if(!result){
+		int fd=open(path,O_RDONLY|O_CLOEXEC),got=0;
+		if(fd>=0)got=read(fd,content,sizeof(content)-1),close(fd);
+		bool pass=status==0&&resumed&&got==10&&!memcmp(content,"helloworld",10);
+		test_check(&(struct test_result){0},pass,
+			"resume a cancelled download with Range and If-Range");
+		if(!pass)result=1;
+	}
+	unlink(path),unlink(part),unlink(sidecar),rmdir(root);
 	return result;
 }
 
@@ -525,6 +771,7 @@ int test_http(void){
 	if(malformed_if_range_case())summary.failed++;else summary.passed++;
 	if(destination_case())summary.failed++;else summary.passed++;
 	if(resume_case())summary.failed++;else summary.passed++;
+	if(cancellation_case())summary.failed++;else summary.passed++;
 	if(url_case())summary.failed++;else summary.passed++;
 	if(deadline_case())summary.failed++;else summary.passed++;
 	if(address_policy_case())summary.failed++;else summary.passed++;

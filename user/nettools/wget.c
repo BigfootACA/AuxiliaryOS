@@ -2,6 +2,7 @@
 #include"nettools.h"
 #include<netdb.h>
 #include<poll.h>
+#include<signal.h>
 #include<sys/stat.h>
 #include<time.h>
 #include<mbedtls/ctr_drbg.h>
@@ -41,6 +42,13 @@ typedef struct wget_options{
 	bool server_response;
 	bool spider;
 }wget_options;
+
+static volatile sig_atomic_t wget_cancelled;
+
+static void wget_cancel_signal(int signal_number){
+	(void)signal_number;
+	wget_cancelled=1;
+}
 
 #if 0
 typedef struct wget_url{
@@ -1039,9 +1047,13 @@ static int wget_open_directory(const char*path,bool create){
 		if(!*at)break;
 		slash=strchr(at,'/');
 		length=slash?(size_t)(slash-at):strlen(at);
-		if(!length||length>=sizeof(component)||(length==1&&
-			!strncmp(at,".",1))||(length==2&&!strncmp(at,"..",2))){
+		if(!length||length>=sizeof(component)||(length==2&&
+			!strncmp(at,"..",2))){
 			errno=EACCES;goto fail;
+		}
+		if(length==1&&!strncmp(at,".",1)){
+			at=slash?slash+1:at+length;
+			continue;
 		}
 		memcpy(component,at,length),component[length]=0;
 		if(fstatat(dir,component,&info,AT_SYMLINK_NOFOLLOW)<0){
@@ -1428,6 +1440,15 @@ static int wget_sync_directory(const wget_target*target){
 	return fsync(target->dirfd);
 }
 
+static int wget_discard_resume(const wget_target*target,const char*part,
+	const char*sidecar){
+	int result=0;
+	if(unlinkat(target->dirfd,part,0)<0&&errno!=ENOENT)result=-1;
+	if(unlinkat(target->dirfd,sidecar,0)<0&&errno!=ENOENT)result=-1;
+	if(!result&&wget_sync_directory(target)<0)result=-1;
+	return result;
+}
+
 static int wget_read_resume(const wget_target*target,const wget_url*url,
 	const wget_options*options,uint64_t*offset,uint64_t*total,char**etag,
 	char**last_modified){
@@ -1448,44 +1469,63 @@ static int wget_read_resume(const wget_target*target,const wget_url*url,
 		if(errno==ENOENT){result=0;goto done;}
 		goto done;
 	}
-	if(info.st_size<=0){result=0;goto done;}
+	if(info.st_size<=0){
+		if(wget_discard_resume(target,part,sidecar)<0)result=-1;
+		else result=0;
+		goto done;
+	}
 	if((fd=wget_open_regular(target,sidecar,O_RDONLY,&side_info))<0){
-		if(errno==ENOENT){unlinkat(target->dirfd,part,0);result=0;goto done;}
+		if(errno==ENOENT){
+			if(wget_discard_resume(target,part,sidecar)<0)result=-1;
+			else result=0;
+			goto done;
+		}
 		result=-1;goto done;
 	}
 	content=malloc(4096);
 	if(!content){result=-1;goto done;}
 	got=read(fd,content,4095);
-	if(got<=0||got>=4095){errno=EPROTO;result=-1;goto done;}
+	if(got<=0||got>=4095){errno=EPROTO;goto invalid_resume;}
 	content[got]=0;
 	for(size_t index=0;index<6;index++){
 		line[index]=index?line[index-1]+strlen(line[index-1])+1:content;
-		if(!line[index][0]){errno=EPROTO;result=-1;goto done;}
-		if(index<5&&!(strchr(line[index],'\n'))){errno=EPROTO;result=-1;goto done;}
+			if(!line[index][0]){errno=EPROTO;goto invalid_resume;}
+			if(index<5&&!(strchr(line[index],'\n'))){errno=EPROTO;goto invalid_resume;}
 		if(index<5)*strchr(line[index],'\n')=0;
 	}
 	{
 		char*end=strchr(line[5],'\n');
 		if(end){
-			if(end[1]){errno=EPROTO;result=-1;goto done;}
+				if(end[1]){errno=EPROTO;goto invalid_resume;}
 			*end=0;
 		}
 	}
 	if(strcmp(line[0],key)||!http_etag_valid(line[1],true)||
 		wget_parse_u64(line[2],total)<0||wget_parse_u64(line[3],offset)<0||
 		!line[4][0]||!line[5][0]||*offset!=(uint64_t)info.st_size||!*total||
-		*offset>=*total||strlen(line[5])!=64){errno=EPROTO;result=-1;goto done;}
+		*offset>=*total||strlen(line[5])!=64){errno=EPROTO;goto invalid_resume;}
 	if(strcmp(line[4],"-")&&
 		(strlen(line[4])>HTTP_ETAG_LIMIT||!wget_text_safe(line[4]))){
-		errno=EPROTO;result=-1;goto done;
+		errno=EPROTO;goto invalid_resume;
 	}
-	if(wget_hash_file(target,part,*offset,&actual)<0||strcmp(actual,line[5])){
-		errno=EUCLEAN;result=-1;goto done;
+	if(wget_hash_file(target,part,*offset,&actual)<0){result=-1;goto done;}
+	if(strcmp(actual,line[5])){
+		errno=EUCLEAN;goto invalid_resume;
 	}
 	*etag=strdup(line[1]);
 	*last_modified=!strcmp(line[4],"-")?NULL:strdup(line[4]);
 	if(!*etag||(!strcmp(line[4],"-")?false:!*last_modified)){result=-1;goto done;}
-done:
+	result=0;
+	goto done;
+	invalid_resume:
+	if(wget_discard_resume(target,part,sidecar)<0)result=-1;
+	else{
+		free(*etag);*etag=NULL;
+		free(*last_modified);*last_modified=NULL;
+		*offset=0;*total=0;
+		result=0;
+	}
+	done:
 	{int saved=errno;if(fd>=0)close(fd);free(sidecar);free(key);free(content);free(actual);
 		if(result<0){free(*etag);*etag=NULL;free(*last_modified);*last_modified=NULL;
 			*offset=0;*total=0;}errno=saved;}
@@ -1727,10 +1767,12 @@ static int wget_fetch(
 					info.st_size>0&&(uint64_t)info.st_size<expected&&
 					wget_hash_file(&target,temporary,(uint64_t)info.st_size,&digest)==0&&
 					wget_target_name(&target,".part",&part)==0&&
-					renameat(target.dirfd,temporary,target.dirfd,part)==0&&
-					wget_sync_directory(&target)==0&&
+						wget_remove_sidecar(&target)==0&&
+						wget_sync_directory(&target)==0&&
 					wget_store_resume(&target,&url,&response,expected,
-						(uint64_t)info.st_size,digest)==0)keep_temporary=true;
+							(uint64_t)info.st_size,digest)==0&&
+						renameat(target.dirfd,temporary,target.dirfd,part)==0&&
+						wget_sync_directory(&target)==0)keep_temporary=true;
 				if(!keep_temporary&&part){
 					unlinkat(target.dirfd,part,0);
 					wget_remove_sidecar(&target);
@@ -1809,7 +1851,10 @@ int wget_main(int argc,char**argv){
 		.family=AF_UNSPEC,
 	};
 	wget_tls*tls=calloc(1,sizeof(*tls));
+	void(*previous_int)(int)=SIG_DFL,*previous_term=SIG_DFL;
+	bool signals_installed=false;
 	int option,result=0;
+	wget_cancelled=0;
 	net_reset_getopt();
 	while((option=getopt_long(argc,argv,"46cO:P:qST:U:Vh",long_options,NULL))!=-1){
 		switch(option){
@@ -1884,6 +1929,14 @@ int wget_main(int argc,char**argv){
 		if(directory<0){net_perror(options.directory_prefix);result=1;goto done;}
 		close(directory);
 	}
+	previous_int=signal(SIGINT,wget_cancel_signal);
+	previous_term=signal(SIGTERM,wget_cancel_signal);
+	if(previous_int==SIG_ERR||previous_term==SIG_ERR){
+		if(previous_int!=SIG_ERR)signal(SIGINT,previous_int);
+		if(previous_term!=SIG_ERR)signal(SIGTERM,previous_term);
+		net_perror("signal");result=1;goto done;
+	}
+	signals_installed=true;
 	for(int index=optind;index<argc;index++)
 		if(wget_fetch(argv[index],&options,tls)!=0)result=1;
 	goto done;
@@ -1891,6 +1944,10 @@ bad_value:
 	net_error("invalid value for option near '%s'",optarg?:"");
 	result=2;
 done:
+	if(signals_installed){
+		signal(SIGINT,previous_int);
+		signal(SIGTERM,previous_term);
+	}
 	wget_tls_free(tls);
 	free(tls);
 	wget_options_free(&options);
