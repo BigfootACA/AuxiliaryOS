@@ -254,6 +254,15 @@ udp_endpoint*udp_endpoint_new(socket*owner){
 	return endpoint;
 }
 
+bool udp_reuseport_uid_equal(
+	const udp_endpoint*first,const udp_endpoint*second
+){
+	if(!first||!second)return false;
+	if(!first->owner||!second->owner)
+		return !first->owner&&!second->owner;
+	return first->owner->creator_uid==second->owner->creator_uid;
+}
+
 static bool udp_bind_conflict_reuse_locked(
 	udp_endpoint*endpoint,const inet_address*address,in_port_t port,
 	uint32_t ifindex,bool allow_reuse
@@ -268,10 +277,9 @@ static bool udp_bind_conflict_reuse_locked(
 			spinlock_unlock(&other->lock);
 			return true;
 		}
-		bool reuse=allow_reuse&&((endpoint->reuse_address&&other->reuse_address)||
-			(endpoint->reuse_port&&other->reuse_port&&
-			endpoint->owner&&other->owner&&
-			endpoint->owner->creator_uid==other->owner->creator_uid));
+		bool reuse=allow_reuse&&endpoint->reuse_address&&other->reuse_address;
+		if(endpoint->reuse_port&&other->reuse_port)
+			reuse=allow_reuse&&udp_reuseport_uid_equal(endpoint,other);
 		if(
 			other->bound&&!other->closed&&other->flow.local.port==port&&
 			udp_binding_overlap(
@@ -318,6 +326,44 @@ void udp_reuseport_attach_locked(udp_endpoint*endpoint){
 	}
 	if(!++udp_next_reuse_group)++udp_next_reuse_group;
 	endpoint->reuse_group=udp_next_reuse_group;
+}
+
+int udp_reuse_port_set(udp_endpoint*endpoint,bool enable){
+	udp_endpoint*other;
+	uint32_t endpoint_ifindex=0;
+	bool conflict=false;
+	if(unlikely(!endpoint))RET(EINVAL);
+	spinlock_lock(&udp_table_lock);
+	spinlock_lock(&endpoint->lock);
+	if(!enable||!endpoint->bound||endpoint->closed)goto done;
+	if(udp_endpoint_ifindex_locked(endpoint,&endpoint_ifindex)!=0){
+		conflict=true;
+		goto done;
+	}
+	for(other=udp_table[udp_port_hash(endpoint->flow.local.port)];other;
+	    other=other->hash_next){
+		uint32_t other_ifindex=0;
+		if(other==endpoint)continue;
+		spinlock_lock(&other->lock);
+		if(other->bound&&!other->closed&&other->reuse_port&&
+		   other->flow.local.port==endpoint->flow.local.port&&
+		   udp_binding_overlap(
+			&endpoint->bind_address,endpoint->v6_only,
+			&other->bind_address,other->v6_only
+		   )&&
+		   udp_endpoint_ifindex_locked(other,&other_ifindex)==0&&
+		   (!endpoint_ifindex||!other_ifindex||
+		    endpoint_ifindex==other_ifindex)&&
+		   !udp_reuseport_uid_equal(endpoint,other))
+			conflict=true;
+		spinlock_unlock(&other->lock);
+		if(conflict)break;
+	}
+done:
+	if(!conflict)endpoint->reuse_port=enable;
+	spinlock_unlock(&endpoint->lock);
+	spinlock_unlock(&udp_table_lock);
+	return conflict?EADDRINUSE:0;
 }
 
 void udp_bind_source_select(

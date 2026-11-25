@@ -179,17 +179,245 @@ out:
 }
 #endif
 
-int network_selftest_udp_options(void){
-	file*ipv6=NULL,*ipv4=NULL;
+int network_selftest_udp_options(void)
+{
+	struct sockaddr_in multicast = {
+		.sin_family = AF_INET,
+		.sin_port = htons(42123),
+		.sin_addr = { .s_addr = htonl(INADDR_LOOPBACK) },
+	};
+	socket_address multicast_address = { .length = sizeof(multicast) };
+	task *current = task_current();
+	uid_t saved_euid = current ? current->euid : 0;
 	socket_buffer option;
+	socket *first, *second;
 	socklen_t length;
-	int value=0,failed=0;
+	file *reuse_a = NULL, *reuse_b = NULL;
+	file *reuse_port_a = NULL, *reuse_port_b = NULL;
+	file *combined_a = NULL, *combined_b = NULL;
+	file *fanout_a = NULL, *fanout_b = NULL;
+	int value=0,failed=0,one=1;
 #ifdef CONFIG_FULL_SELFTEST
 	if(udp_autoport_test())failed++;
 	if (udp_released_fanout_test())
 		failed++;
 #endif
+	file *ipv6 = NULL, *ipv4 = NULL;
 	#define check(condition,message) NETWORK_SELFTEST_CHECK(failed,condition,message)
+	memcpy(multicast_address.data, &multicast, sizeof(multicast));
+	check(
+		socket_create_file(AF_INET, SOCK_DGRAM, 0, &reuse_a) == 0 &&
+		      socket_create_file(AF_INET, SOCK_DGRAM, 0, &reuse_b) == 0,
+		"create UDP SO_REUSEADDR multicast sockets"
+	);
+	if (reuse_a && reuse_b) {
+		option = (socket_buffer) {
+			.address = (uintn_t)&one,
+			.length = sizeof(one),
+		};
+		first = socket_from_file(reuse_a);
+		second = socket_from_file(reuse_b);
+		first->creator_uid = current ? saved_euid : 0;
+		second->creator_uid = current ? saved_euid : 0;
+		check(!socket_setsockopt(first, SOL_SOCKET, SO_REUSEADDR,
+					 &option) &&
+		      !socket_setsockopt(second, SOL_SOCKET, SO_REUSEADDR,
+					 &option),
+			"enable UDP address reuse independently");
+		check(!socket_bind(first, &multicast_address),
+			"bind the first UDP multicast socket");
+		if (current)
+			current->euid = 1000;
+		second->creator_uid = current ? current->euid : 1000;
+		check(!socket_bind(second, &multicast_address),
+			"allow a cross-UID UDP multicast SO_REUSEADDR bind");
+		if (current)
+			current->euid = saved_euid;
+		second->creator_uid = current ? saved_euid : 0;
+	}
+	check(
+		socket_create_file(AF_INET, SOCK_DGRAM, 0, &reuse_port_a) == 0 &&
+		      socket_create_file(AF_INET, SOCK_DGRAM, 0, &reuse_port_b) == 0,
+		"create UDP SO_REUSEPORT multicast sockets"
+	);
+	if (reuse_port_a && reuse_port_b) {
+		multicast.sin_port = htons(42124);
+		memcpy(multicast_address.data, &multicast, sizeof(multicast));
+		option = (socket_buffer) {
+			.address = (uintn_t)&one,
+			.length = sizeof(one),
+		};
+		first = socket_from_file(reuse_port_a);
+		second = socket_from_file(reuse_port_b);
+		first->creator_uid = current ? saved_euid : 0;
+		second->creator_uid = current ? saved_euid : 0;
+		check(!socket_setsockopt(first, SOL_SOCKET, SO_REUSEPORT,
+					 &option) &&
+		      !socket_setsockopt(second, SOL_SOCKET, SO_REUSEPORT,
+					 &option),
+			"enable UDP port reuse independently");
+		check(!socket_bind(first, &multicast_address),
+			"bind the first UDP SO_REUSEPORT multicast socket");
+		if (current)
+			current->euid = 1000;
+		second->creator_uid = current ? current->euid : 1000;
+		check(socket_bind(second, &multicast_address) == EADDRINUSE,
+			"keep cross-UID UDP SO_REUSEPORT separation");
+		if (current)
+			current->euid = saved_euid;
+		second->creator_uid = current ? saved_euid : 0;
+	}
+	check(
+		socket_create_file(AF_INET, SOCK_DGRAM, 0, &combined_a) == 0 &&
+		      socket_create_file(AF_INET, SOCK_DGRAM, 0, &combined_b) == 0,
+		"create UDP combined reuse sockets"
+	);
+	if (combined_a && combined_b) {
+		multicast.sin_port = htons(42125);
+		memcpy(multicast_address.data, &multicast, sizeof(multicast));
+		option = (socket_buffer) {
+			.address = (uintn_t)&one,
+			.length = sizeof(one),
+		};
+		first = socket_from_file(combined_a);
+		second = socket_from_file(combined_b);
+		first->creator_uid = current ? saved_euid : 0;
+		second->creator_uid = current ? saved_euid : 0;
+		check(!socket_setsockopt(first, SOL_SOCKET, SO_REUSEADDR,
+					 &option) &&
+		      !socket_setsockopt(first, SOL_SOCKET, SO_REUSEPORT,
+					 &option) &&
+		      !socket_setsockopt(second, SOL_SOCKET, SO_REUSEADDR,
+					 &option) &&
+		      !socket_setsockopt(second, SOL_SOCKET, SO_REUSEPORT,
+					 &option),
+			"enable combined UDP address and port reuse independently");
+		check(!socket_bind(first, &multicast_address),
+			"bind the first combined reuse socket");
+		if (current)
+			current->euid = 1000;
+		second->creator_uid = current ? current->euid : 1000;
+		check(socket_bind(second, &multicast_address) == EADDRINUSE,
+			"reject a cross-UID combined UDP reuse bind");
+		if (current)
+			current->euid = saved_euid;
+		second->creator_uid = current ? saved_euid : 0;
+		check(!socket_bind(second, &multicast_address),
+			"allow a same-UID combined UDP reuse bind");
+	}
+	check(
+		socket_create_file(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0,
+				   &fanout_a) == 0 &&
+		      socket_create_file(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0,
+					 &fanout_b) == 0,
+		"create UDP UID fanout sockets"
+	);
+	if (fanout_a && fanout_b) {
+		struct sockaddr_in shared = {
+			.sin_family = AF_INET,
+			.sin_port = htons(42126),
+			.sin_addr = { .s_addr = htonl(INADDR_LOOPBACK) },
+		};
+		socket_address shared_address = { .length = sizeof(shared) };
+		inet_packet_info info = { 0 };
+		size_t got_a = 0, got_b = 0;
+
+		memcpy(shared_address.data, &shared, sizeof(shared));
+		first = socket_from_file(fanout_a);
+		second = socket_from_file(fanout_b);
+		first->creator_uid = current ? current->euid : 0;
+		second->creator_uid = first->creator_uid;
+		option = (socket_buffer) {
+			.address = (uintn_t)&one,
+			.length = sizeof(one),
+		};
+		check(!socket_setsockopt(first, SOL_SOCKET, SO_REUSEADDR,
+					 &option) &&
+		      !socket_setsockopt(second, SOL_SOCKET, SO_REUSEADDR,
+					 &option) &&
+		      !socket_bind(first, &shared_address) &&
+		      !socket_bind(second, &shared_address),
+			"bind two cross-UID UDP address reuse sockets");
+		check(!socket_setsockopt(first, SOL_SOCKET, SO_REUSEPORT,
+					 &option),
+			"enable UDP port reuse on the first UID");
+		if (current)
+			current->euid = 1000;
+		second->creator_uid = current ? current->euid : 1000;
+		check(socket_setsockopt(second, SOL_SOCKET, SO_REUSEPORT,
+					&option) == EADDRINUSE,
+			"reject enabling port reuse on a cross-UID bound socket");
+		if (current)
+			current->euid = saved_euid;
+		second->creator_uid = first->creator_uid;
+		check(!socket_setsockopt(second, SOL_SOCKET, SO_REUSEPORT,
+					 &option),
+			"allow enabling port reuse within the same UID");
+		inet_address_set_ipv4(&info.source, htonl(UINT32_C(0x7f000002)));
+		inet_address_set_ipv4(&info.destination, htonl(INADDR_LOOPBACK));
+		inet_address_set_ipv4(&info.local_address, htonl(INADDR_LOOPBACK));
+		for (unsigned i = 0; i < 32; i++) {
+			struct udphdr header = {
+				.source = htons((uint16_t)(30000 + i)),
+				.dest = shared.sin_port,
+				.len = htons(sizeof(header)),
+			};
+			uint8_t data[8] = { 0 };
+			socket_iovec iov = {
+				.base = (uintn_t)data,
+				.length = sizeof(data),
+			};
+			socket_message message = {
+				.iov = &iov,
+				.iov_count = 1,
+				.length = sizeof(data),
+				.flags = MSG_DONTWAIT,
+			};
+			size_t received = 0;
+
+			check(udp_receive(&info, &header, sizeof(header)) == 0,
+			      "receive a same-UID UDP port reuse flow");
+			if (!socket_recvmsg(first, &message, &received))
+				got_a++;
+			received = 0;
+			if (!socket_recvmsg(second, &message, &received))
+				got_b++;
+		}
+		check(got_a + got_b == 32,
+		      "deliver same-UID UDP port reuse unicast packets");
+		got_a = 0;
+		got_b = 0;
+		second->creator_uid = 1000;
+		for (unsigned i = 0; i < 128; i++) {
+			struct udphdr header = {
+				.source = htons((uint16_t)(20000 + i)),
+				.dest = shared.sin_port,
+				.len = htons(sizeof(header)),
+			};
+			uint8_t data[8] = { 0 };
+			socket_iovec iov = {
+				.base = (uintn_t)data,
+				.length = sizeof(data),
+			};
+			socket_message message = {
+				.iov = &iov,
+				.iov_count = 1,
+				.length = sizeof(data),
+				.flags = MSG_DONTWAIT,
+			};
+			size_t received = 0;
+
+			check(udp_receive(&info, &header, sizeof(header)) == 0,
+			      "receive a UDP flow in the UID fanout test");
+			if (!socket_recvmsg(first, &message, &received))
+				got_a++;
+			received = 0;
+			if (!socket_recvmsg(second, &message, &received))
+				got_b++;
+		}
+		check(got_a + got_b == 128 && (got_a == 0 || got_b == 0),
+		      "keep unicast UDP port reuse within one UID group");
+	}
 	check(
 		socket_create_file(AF_INET6,SOCK_DGRAM|SOCK_NONBLOCK,0,&ipv6)==0,
 		"create an IPv6 UDP socket for checksum options"
@@ -291,5 +519,13 @@ int network_selftest_udp_options(void){
 		file_unref(ipv4);
 	}
 	#undef check
+	file_unref(fanout_b);
+	file_unref(fanout_a);
+	file_unref(combined_b);
+	file_unref(combined_a);
+	file_unref(reuse_port_b);
+	file_unref(reuse_port_a);
+	file_unref(reuse_b);
+	file_unref(reuse_a);
 	return failed?EIO:0;
 }

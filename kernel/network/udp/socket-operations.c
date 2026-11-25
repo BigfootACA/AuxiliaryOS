@@ -147,6 +147,8 @@ static int udp_setsockopt(socket*sock,int level,int option,const socket_buffer*v
 	}
 	if(level!=SOL_SOCKET)RET(ENOPROTOOPT);
 	if((r=udp_option_read_int(value,&number))!=0)return r;
+	if(option==SO_REUSEPORT)
+		return udp_reuse_port_set(endpoint,number!=0);
 	spinlock_lock(&endpoint->lock);
 	switch(option){
 		case SO_BROADCAST:endpoint->broadcast=number!=0;break;
@@ -159,7 +161,6 @@ static int udp_setsockopt(socket*sock,int level,int option,const socket_buffer*v
 			endpoint->no_check=number!=0;
 			break;
 		case SO_REUSEADDR:endpoint->reuse_address=number!=0;break;
-		case SO_REUSEPORT:endpoint->reuse_port=number!=0;break;
 		case SO_RCVBUF:endpoint->receive_limit=udp_buffer_size(number);break;
 		case SO_SNDBUF:endpoint->send_limit=udp_buffer_size(number);break;
 		default:

@@ -131,6 +131,10 @@ extern bool udp_bind_conflict_locked(
 	uint32_t ifindex
 );
 extern void udp_reuseport_attach_locked(udp_endpoint*endpoint);
+extern bool udp_reuseport_uid_equal(
+	const udp_endpoint*first,const udp_endpoint*second
+);
+extern int udp_reuse_port_set(udp_endpoint*endpoint,bool enable);
 extern void udp_bind_source_select(const inet_address*address,uint32_t ifindex,inet_address*out);
 extern int udp_bind_port_locked(
 	udp_endpoint*endpoint,const inet_address*address,in_port_t requested,
