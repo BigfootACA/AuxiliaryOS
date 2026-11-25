@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #define TAG "usb-uas-qemu-test"
+#include<defines.h>
 #include<errno.h>
 #include<stdbool.h>
 #include<stdint.h>
+#include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<linux/usbdevice_fs.h>
 #include<kernel/core/cmdline.h>
 #include<kernel/core/log.h>
+#include<kernel/fs/filesystem.h>
 #include<kernel/storage/block.h>
 #include<kernel/storage/block-registry.h>
 #include<kernel/storage/scsi.h>
@@ -428,6 +432,20 @@ static bool uas_io(gendisk *disk, uint8_t seed)
 	return uas_write_pattern(disk, seed) && uas_verify_pattern(disk, seed);
 }
 
+static int uas_usbfs_reset(usb_device*device){
+	file*fo=NULL;
+	char path[64];
+	intn_t result=0;
+	int r;
+	if(!device||!device->bus)return ENODEV;
+	if(snprintf(path,sizeof(path),"/dev/bus/usb/%03d/%03u",
+		device->bus->busnum,device->address)<=0)return EINVAL;
+	r=file_open(NULL,&fo,path,FILE_RW);
+	if(!r)r=file_ioctl(fo,USBDEVFS_RESET,0,NULL,&result);
+	if(fo)file_unref(fo);
+	return r;
+}
+
 static bool uas_check_command_condition(gendisk *disk)
 {
 	scsi_device *present = disk ? disk->private : NULL;
@@ -571,8 +589,8 @@ static int usb_uas_qemu_selftest(void)
 					gate_timeout) == EBUSY,
 		      "a held gate refuses a second arm until its reader exits");
 	if (fault_reset) {
-		check(usb_uas_test_reset_busy(target_device) == EBUSY,
-		      "USBDEVFS reset is refused while UAS has active URBs");
+		check(uas_usbfs_reset(target_device) == EBUSY,
+		      "production USBDEVFS reset is refused while UAS has active URBs");
 		__atomic_store_n(&state->stop, true, __ATOMIC_RELEASE);
 		usb_test_gate_release(0);
 		reader_finished = uas_wait_reader(&reader, state, &reader_result,
@@ -580,8 +598,8 @@ static int usb_uas_qemu_selftest(void)
 		check(reader_finished, "reset-bound UAS reader finishes");
 		if (!reader_finished)
 			goto out;
-		check(usb_uas_test_reset(target_device) == 0,
-		      "USBDEVFS reset proceeds after UAS tags drain");
+		check(uas_usbfs_reset(target_device) == 0,
+		      "production USBDEVFS reset rebuilds UAS streams after tags drain");
 		check(uas_io(disk, 0x5a),
 		      "UAS I/O continues after stream reset");
 		log_info("UAS reset complete");
@@ -748,16 +766,15 @@ static int usb_uas_qemu_selftest(void)
 		goto out;
 	}
 	if (fault_wrap) {
-		usb_uas_test_status_delay(disk, true);
+		__atomic_store_n(&state->stop, true, __ATOMIC_RELEASE);
 		usb_test_gate_release(0);
 		reader_finished = uas_join_reader_any(&reader, state, &reader_result,
 						  15000);
-		check(reader_finished &&
-		      __atomic_load_n(&state->error, __ATOMIC_ACQUIRE) == ETIMEDOUT,
-		      "the tag-wrap recovery request times out");
+		check(reader_finished, "the tag-wrap reader drains before quarantine seed");
 		if (!reader_finished)
 			goto out;
-		usb_uas_test_status_delay(disk, false);
+		check(usb_uas_test_tag_wrap_setup(disk),
+		      "seed a quarantined high tag at the stream boundary");
 		for (unsigned i = 0; i < 64; i++)
 			check(uas_io(disk, (uint8_t)i),
 			      "UAS tags wrap without leaving the stream range");

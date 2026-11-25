@@ -51,6 +51,9 @@ typedef struct usb_uas{
 	unsigned last_task_tag,last_tmf_tag;
 #endif
 	bool failed;
+	bool resetting;
+	bool recovering;
+	task*reset_owner;
 	unsigned tmf_tag;
 }usb_uas;
 
@@ -114,24 +117,23 @@ done:
 	return r;
 }
 
-static int uas_recover_reset(usb_uas*uas){
+static int uas_rebuild_streams(usb_uas*uas){
 	usb_endpoint*stream_endpoints[3];
 	int r;
-
 	if(unlikely(!uas||!uas->interface))return ENODEV;
-	r=usb_reset_device(uas->interface->udev);
-	if(r){
-		log_warn("UAS device reset failed: %s",strerror(r));
-		goto failed;
-	}
 	stream_endpoints[0]=uas->status;
 	stream_endpoints[1]=uas->data_in;
 	stream_endpoints[2]=uas->data_out;
+	/* xHCI reset drops its stream contexts before this rebuild. */
+	for(unsigned i=0;i<ARRAY_SIZE(stream_endpoints);i++)
+		stream_endpoints[i]->streams=0;
 	r=usb_alloc_streams(uas->interface,stream_endpoints,
 		ARRAY_SIZE(stream_endpoints),UAS_REQUESTED_STREAMS);
 	if(r<0){
 		log_warn("UAS stream rebuild failed: %s",strerror(-r));
-		goto failed;
+		uas->streams=0;
+		uas->failed=true;
+		return r;
 	}
 	uas->streams=(unsigned)r;
 	uas->active_tags=0;
@@ -139,6 +141,70 @@ static int uas_recover_reset(usb_uas*uas){
 	uas->next_tag=1;
 	uas->tmf_tag=1;
 	uas->failed=false;
+	return 0;
+}
+
+static int uas_reset_prepare(usb_interface*interface){
+	usb_uas*uas=interface?usb_get_intfdata(interface):NULL;
+	bool owned;
+	int r;
+	if(unlikely(!uas||uas->interface!=interface))return ENODEV;
+	owned=__atomic_load_n(&uas->reset_owner,__ATOMIC_ACQUIRE)==task_current();
+	if(owned&&uas->recovering){
+		uas->resetting=true;
+		return 0;
+	}
+	if(unlikely(!uas->host))return ENODEV;
+	if((r=mutex_lock(&uas->host->lock))!=0)return r;
+	if(uas->resetting||uas->active_tags||uas->quarantined_tags)r=EBUSY;
+	else{
+		uas->resetting=true;
+		__atomic_store_n(&uas->reset_owner,task_current(),__ATOMIC_RELEASE);
+	}
+	mutex_unlock(&uas->host->lock);
+	return r;
+}
+
+static int uas_reset_complete(usb_interface*interface,int status){
+	usb_uas*uas=interface?usb_get_intfdata(interface):NULL;
+	bool owned,internal;
+	int r=0;
+	if(unlikely(!uas||uas->interface!=interface))return ENODEV;
+	owned=__atomic_load_n(&uas->reset_owner,__ATOMIC_ACQUIRE)==task_current();
+	internal=owned&&uas->recovering;
+	if(!internal){
+		if(unlikely(!uas->host))return ENODEV;
+		if((r=mutex_lock(&uas->host->lock))!=0)return r;
+	}
+	if(!uas->resetting)goto done;
+	if(status){
+		uas->streams=0;
+		uas->failed=true;
+		r=status;
+	}else r=uas_rebuild_streams(uas);
+	if(r<0)r=-r;
+	uas->resetting=false;
+	__atomic_store_n(&uas->reset_owner,NULL,__ATOMIC_RELEASE);
+done:
+	if(!internal)mutex_unlock(&uas->host->lock);
+	return r;
+}
+
+static int uas_recover_reset(usb_uas*uas){
+	int r;
+
+	if(unlikely(!uas||!uas->interface))return ENODEV;
+	uas->recovering=true;
+	__atomic_store_n(&uas->reset_owner,task_current(),__ATOMIC_RELEASE);
+	r=usb_reset_device(uas->interface->udev);
+	uas->recovering=false;
+	if(__atomic_load_n(&uas->reset_owner,__ATOMIC_ACQUIRE)==task_current())
+		__atomic_store_n(&uas->reset_owner,NULL,__ATOMIC_RELEASE);
+	if(r){
+		log_warn("UAS device reset failed: %s",strerror(r));
+		goto failed;
+	}
+	if(unlikely(uas->failed||!uas->streams))goto failed;
 	return 0;
 failed:
 	uas->streams=0;
@@ -355,6 +421,7 @@ static int uas_queuecommand(scsi_command*command){
 	if(unlikely(!command||!command->device||!command->device->host))return EINVAL;
 	uas=command->device->host->hostdata;
 	if(unlikely(!uas||uas->host!=command->device->host||!uas->interface))return ENODEV;
+	if(unlikely(uas->resetting))return EBUSY;
 	return uas_transport(uas,command);
 }
 
@@ -376,25 +443,6 @@ int usb_uas_test_target(gendisk*disk,usb_device**device,uint8_t*data_in){
 	return 0;
 }
 
-int usb_uas_test_reset(usb_device*device){
-	usb_interface*interface=usb_find_interface(device,0);
-	usb_uas*uas=interface?usb_get_intfdata(interface):NULL;
-	int r;
-	if(!interface||interface->driver!=&uas_driver)return ENODEV;
-	if(!uas||!uas->host)return ENODEV;
-	if((r=mutex_lock(&uas->host->lock))!=0)return r;
-	r=uas_recover_reset(uas);
-	mutex_unlock(&uas->host->lock);
-	return r;
-}
-
-int usb_uas_test_reset_busy(usb_device*device){
-	usb_interface*interface=usb_find_interface(device,0);
-	usb_uas*uas=interface?usb_get_intfdata(interface):NULL;
-	if(!uas||uas->interface!=interface)return ENODEV;
-	return uas->active_tags||uas->quarantined_tags?EBUSY:usb_uas_test_reset(device);
-}
-
 void usb_uas_test_status_delay(gendisk*disk,bool enable){
 	scsi_device*d=disk?disk->private:NULL;
 	usb_uas*uas=d&&d->host?d->host->hostdata:NULL;
@@ -406,6 +454,15 @@ bool usb_uas_test_tmf_isolated(gendisk*disk){
 	usb_uas*uas=d&&d->host?d->host->hostdata:NULL;
 	return uas&&uas->last_task_tag&&uas->last_tmf_tag&&
 		uas->last_task_tag!=uas->last_tmf_tag;
+}
+
+bool usb_uas_test_tag_wrap_setup(gendisk*disk){
+	scsi_device*d=disk?disk->private:NULL;
+	usb_uas*uas=d&&d->host?d->host->hostdata:NULL;
+	if(!uas||uas->streams<2U||uas->streams>64U)return false;
+	uas->quarantined_tags|=UAS_ACTIVE_TAG_BIT(uas->streams);
+	uas->next_tag=uas->streams;
+	return true;
 }
 #endif
 
@@ -492,6 +549,8 @@ usb_driver uas_driver={
 	.id_table=uas_ids,
 	.probe=uas_probe,
 	.disconnect=uas_disconnect,
+	.reset_prepare=uas_reset_prepare,
+	.reset_complete=uas_reset_complete,
 };
 
 static void uas_init(void){

@@ -891,19 +891,36 @@ int usb_interrupt_msg(usb_device*udev,uint8_t endpoint,void*data,size_t len,unsi
 
 int usb_reset_device(usb_device*udev){
 	usb_hcd*hcd=NULL;
-	int r;
+	bool prepared[USB_MAX_INTERFACES]={0};
+	int r=0;
 	if(unlikely((r=usb_hcd_acquire_device(udev,&hcd))!=0))return r;
 	if(unlikely(!hcd->ops||!hcd->ops->reset_device)){
 		r=ENOTSUP;
 		goto release;
 	}
-	if(unlikely((r=mutex_lock(&hcd->io_lock))!=0))goto release;
-	if(unlikely(!udev->registered||!udev->bus->registered||!hcd->started))r=ENODEV;
-	else{
-		r=hcd->ops->reset_device(hcd,udev);
-		if(r<0)r=-r;
+	for(unsigned i=0;i<udev->num_interfaces;i++){
+		usb_driver*driver=udev->interfaces[i].driver;
+		if(driver&&driver->reset_prepare&&
+		   (r=driver->reset_prepare(&udev->interfaces[i]))!=0)break;
+		if(driver&&driver->reset_prepare)prepared[i]=true;
 	}
-	mutex_unlock(&hcd->io_lock);
+	if(!r){
+		if((r=mutex_lock(&hcd->io_lock))==0){
+			if(unlikely(!udev->registered||!udev->bus->registered||!hcd->started))r=ENODEV;
+			else{
+				r=hcd->ops->reset_device(hcd,udev);
+				if(r<0)r=-r;
+			}
+			mutex_unlock(&hcd->io_lock);
+		}
+	}
+	for(unsigned i=0;i<udev->num_interfaces;i++){
+		usb_driver*driver=udev->interfaces[i].driver;
+		int complete;
+		if(!prepared[i]||!driver||!driver->reset_complete)continue;
+		complete=driver->reset_complete(&udev->interfaces[i],r);
+		if(!r&&complete)r=complete<0?-complete:complete;
+	}
 	release:
 	usb_hcd_release_device(hcd,udev);
 	return r;

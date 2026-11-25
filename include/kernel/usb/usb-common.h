@@ -236,11 +236,15 @@ struct usb_device_id{
 
 typedef int(*usb_probe_fn)(usb_interface*interface,const usb_device_id*id);
 typedef void(*usb_disconnect_fn)(usb_interface*interface);
+typedef int(*usb_reset_prepare_fn)(usb_interface*interface);
+typedef int(*usb_reset_complete_fn)(usb_interface*interface,int status);
 struct usb_driver{
 	char name[USB_NAME_SIZE];
 	const usb_device_id*id_table;
 	usb_probe_fn probe;
 	usb_disconnect_fn disconnect;
+	usb_reset_prepare_fn reset_prepare;
+	usb_reset_complete_fn reset_complete;
 	usb_driver*next;
 	bool registered;
 	bool unregistering;
