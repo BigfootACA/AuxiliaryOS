@@ -2212,7 +2212,6 @@ static int clear_tree_at(int dir,const char*name,bool remove_root,uid_t uid){
 				clear_frame*parent=top->parent;int parentfd=parent?parent->fd:dir;
 				if(top->preserve){
 					close(top->fd);free(top);top=parent;
-					if(top)top->offset=top->length;
 					continue;
 				}
 				if(!parent&&!remove_root){
@@ -2226,7 +2225,6 @@ static int clear_tree_at(int dir,const char*name,bool remove_root,uid_t uid){
 				if(unlinkat(parentfd,top->name,AT_REMOVEDIR)<0)goto done;
 				close(top->fd);free(top);top=parent;
 				if(!top){result=0;break;}
-				top->offset=top->length;
 				continue;
 			}
 		}
@@ -2260,15 +2258,9 @@ static int clear_tree_at(int dir,const char*name,bool remove_root,uid_t uid){
 			top->changed=true;next->parent=top;top=next;
 			continue;
 		}
-		struct stat after;
-		if(fstatat(top->fd,entry->name,&after,AT_SYMLINK_NOFOLLOW)<0){if(errno==ENOENT){close(objectfd);continue;}close(objectfd);goto done;}
-		if(after.st_dev!=object.st_dev||after.st_ino!=object.st_ino||after.st_mode!=object.st_mode){
-			close(objectfd);errno=EACCES;goto done;
-		}
 		close(objectfd);
 		if(unlinkat(top->fd,entry->name,0)<0&&errno!=ENOENT)goto done;
 		top->changed=true;
-		top->offset=top->length;
 	}
 done:
 	while(top){clear_frame*parent=top->parent;close(top->fd);free(top);top=parent;}
