@@ -84,6 +84,7 @@ static efi_domain*create_domain(unsigned reserve_order,efi_execution_level execu
 	mutex_init(&domain->lock,"efi-domain");
 	mutex_init(&domain->protocol_lock,"efi-protocols");
 	mutex_init(&domain->provider_lock,"efi-providers");
+	spinlock_init(&domain->keyboard_layout_lock);
 	efi_provider_discovery_init(domain);
 	mutex_init(&domain->variable_lock,"efi-variables");
 	spinlock_init(&domain->event_lock);

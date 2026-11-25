@@ -27,6 +27,7 @@ bool efi_input_keyboard_initialize(efi_input_device*device){
 
 void efi_input_keyboard_resync(efi_input_device*device){
 	device->key_head=0;
+	device->compose_next=0;
 	__atomic_store_n(&device->key_count,0,__ATOMIC_RELEASE);
 	__atomic_store_n(&device->basic_count,0,__ATOMIC_RELEASE);
 	device->modifiers=efi_keyboard_modifiers(&device->sample);
@@ -74,7 +75,9 @@ void efi_input_keyboard_event(efi_input_device*device,const input_event_data*eve
 	}else{
 		if(!event->value)return;
 		bool shift=device->modifiers&(EFI_LEFT_SHIFT_PRESSED|EFI_RIGHT_SHIFT_PRESSED);
-		if(!efi_keyboard_translate(event->code,shift,device->toggle&EFI_CAPS_LOCK_ACTIVE,device->toggle&EFI_NUM_LOCK_ACTIVE,&key.key))return;
+		if(efi_input_layout_key(device,event->code,event->value==2,&key.key)){
+			if(!key.key.unicode_char&&!key.key.scan_code)return;
+		}else if(!efi_keyboard_translate(event->code,shift,device->toggle&EFI_CAPS_LOCK_ACTIVE,device->toggle&EFI_NUM_LOCK_ACTIVE,&key.key))return;
 	}
 	key.state.shift=device->modifiers;
 	key.state.toggle=device->toggle;

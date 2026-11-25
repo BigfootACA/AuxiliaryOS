@@ -141,6 +141,8 @@ static efi_status prepare_new(efi_hii_database*state,efi_hii_operation*operation
 	status=efi_hii_packages_path(state,args[2],&operation->replacement,&size);
 	if(status!=EFI_SUCCESS)return status;
 	if(size>EFI_HII_DATABASE_BYTES_LIMIT-state->bytes)return EFI_OUT_OF_RESOURCES;
+	status=efi_hii_keyboard_check_list(state,NULL,operation->replacement,size);
+	if(status!=EFI_SUCCESS)return status;
 	efi_hii_list*record=zalloc(sizeof(*record));
 	if(!record)return EFI_OUT_OF_RESOURCES;
 	record->handle=efi_hii_handle_new();
@@ -184,6 +186,8 @@ static efi_status prepare_mutation(efi_hii_database*state,efi_hii_operation*oper
 			status=EFI_OUT_OF_RESOURCES;
 			goto done;
 		}
+		status=efi_hii_keyboard_check_list(state,record,operation->replacement,operation->replacement_size);
+		if(status!=EFI_SUCCESS)goto done;
 	}
 	status=efi_hii_events_append(operation,record,record->bytes,record->size,input,size,EFI_HII_DATABASE_NOTIFY_REMOVE_PACK);
 	if(status!=EFI_SUCCESS)goto done;
@@ -325,7 +329,7 @@ static void destroy_database(efi_domain*domain,void*data){
 		efi_image_unref(notify->image);
 		free(notify);
 	}
-	free(state->current_layout);
+	efi_hii_keyboard_clear(domain);
 	if(state->handle)efi_protocol_remove_handle(domain,state->handle);
 	if(state->interface)(void)efi_domain_free_owned(domain,state->interface,1);
 	if(state->decoder_names)(void)efi_domain_free_owned(domain,state->decoder_names,1);

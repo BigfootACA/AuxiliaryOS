@@ -624,6 +624,16 @@ typedef enum efi_key{
 	efi_key_print,
 	efi_key_scr_lck,
 	efi_key_pause,
+	efi_key_intl0,
+	efi_key_intl1,
+	efi_key_intl2,
+	efi_key_intl3,
+	efi_key_intl4,
+	efi_key_intl5,
+	efi_key_intl6,
+	efi_key_intl7,
+	efi_key_intl8,
+	efi_key_intl9,
 	efi_key_max = UINT32_MAX,
 }cdecl_attr_packed efi_key;
 static_assert(sizeof(efi_key)==4,"efi_key size mismatch");

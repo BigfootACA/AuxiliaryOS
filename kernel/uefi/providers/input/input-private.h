@@ -57,6 +57,8 @@ struct efi_input_device{
 	unsigned basic_count;
 	efi_key_toggle_state toggle;
 	uint32_t modifiers;
+	uint64_t layout_generation;
+	uint8_t compose_next;
 	efi_simple_pointer_mode relative_mode;
 	efi_absolute_pointer_mode absolute_mode;
 	efi_input_relative_frame relative_frames[EFI_INPUT_POINTER_CAPACITY];
@@ -149,6 +151,7 @@ extern void efi_input_process(efi_input_device*device);
 extern efi_status efi_input_reset_interface(efi_input_device*device,efi_input_interface interface);
 extern bool efi_input_keyboard_initialize(efi_input_device*device);
 extern void efi_input_keyboard_event(efi_input_device*device,const input_event_data*event);
+extern bool efi_input_layout_key(efi_input_device*device,unsigned code,bool repeat,efi_input_key*key);
 extern void efi_input_keyboard_resync(efi_input_device*device);
 extern efi_status efi_input_keyboard(efi_input_device*device,efi_input_method method,const uint64_t*args);
 extern bool efi_input_keyboard_present(efi_input_state*state);

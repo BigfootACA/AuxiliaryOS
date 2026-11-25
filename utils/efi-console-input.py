@@ -132,11 +132,13 @@ def run():
     parser.add_argument("--log", required=True)
     parser.add_argument("--pid", type=int, required=True)
     parser.add_argument("--qmp", required=True)
-    parser.add_argument("--display-only", action="store_true")
-    parser.add_argument("--form-browser-only", action="store_true")
-    parser.add_argument("--hii-popup-only", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--display-only", action="store_true")
+    mode.add_argument("--input-only", action="store_true")
+    mode.add_argument("--form-browser-only", action="store_true")
+    mode.add_argument("--hii-popup-only", action="store_true")
     args = parser.parse_args()
-    physical_checkpoints = (
+    uart_checkpoints = (
         (b"EFI console input ready", b"a"),
         (b"EFI console first key received", b"\x1b[A\t\xc3\xa9\r"),
         (b"EFI console notify ready", b"b"),
@@ -146,13 +148,19 @@ def run():
         (b"EFI serial partial ready", b"xy"),
         (b"EFI serial reset ready", b"z"),
         (b"EFI serial service probe passed", b""),
+    )
+    input_checkpoints = (
         (b"EFI keyboard input ready", None),
         (b"EFI keyboard notify ready", None),
         (b"EFI keyboard modifier input ready", None),
+        (b"EFI keyboard layout ready", None),
+        (b"EFI keyboard layout switched", None),
         (b"EFI relative input ready", None),
         (b"EFI absolute input ready", None),
         (b"EFI standard keyboard input ready", None),
         (b"EFI physical input service probe passed", b""),
+    )
+    display_checkpoints = (
         (b"EFI GOP scanout ready", None),
         (b"EFI GOP framebuffer service probe passed", b""),
     )
@@ -187,9 +195,13 @@ def run():
     elif args.form_browser_only:
         checkpoints = normalize_checkpoints(form_browser_checkpoints)
     elif args.display_only:
-        checkpoints = normalize_checkpoints(physical_checkpoints[-2:])
+        checkpoints = normalize_checkpoints(display_checkpoints)
+    elif args.input_only:
+        checkpoints = normalize_checkpoints(input_checkpoints)
     else:
-        checkpoints = normalize_checkpoints(physical_checkpoints + form_browser_checkpoints)
+        checkpoints = normalize_checkpoints(
+            uart_checkpoints + input_checkpoints + display_checkpoints + form_browser_checkpoints
+        )
     deadline = time.monotonic() + (600 if args.hii_popup_only else 170)
     connection = None
     log = None
@@ -268,7 +280,7 @@ def run():
             if quick_deadline is not None and time.monotonic() >= quick_deadline:
                 raise RuntimeError("NULL selection popup waited for keyboard input")
             if checkpoint == len(checkpoints):
-                if not args.display_only and not args.form_browser_only and not args.hii_popup_only and accumulated.count(b"EFI serial raw output\r\n") != 1:
+                if not (args.display_only or args.input_only or args.form_browser_only or args.hii_popup_only) and accumulated.count(b"EFI serial raw output\r\n") != 1:
                     raise RuntimeError("physical SerialIo output did not preserve a single raw CR/LF pair")
                 if args.hii_popup_only:
                     rows = verify_bottom_popup(accumulated)

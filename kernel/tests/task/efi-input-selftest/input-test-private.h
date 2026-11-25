@@ -65,6 +65,7 @@ extern bool efi_input_test_reset(
 	efi_input_test_context*context,efi_input_test_runtime runtime,efi_input_test_device device,efi_input_method method
 );
 extern void efi_input_test_keyboard(efi_input_test_context*context);
+extern void efi_input_test_layout(efi_input_test_context*context);
 extern void efi_input_test_pointer(efi_input_test_context*context);
 extern void efi_input_test_pointer_queues(efi_input_test_context*context);
 extern void efi_input_test_multitouch(efi_input_test_context*context);

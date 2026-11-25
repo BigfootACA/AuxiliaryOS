@@ -182,6 +182,9 @@ struct efi_domain{
 	mutex protocol_lock;
 	mutex provider_lock;
 	list*providers;
+	spinlock keyboard_layout_lock;
+	struct efi_hii_keyboard_layout*keyboard_layout;
+	uint64_t keyboard_layout_generation;
 	size_t provider_calls;
 	size_t provider_background_calls;
 	mutex discovery_lifecycle_lock;

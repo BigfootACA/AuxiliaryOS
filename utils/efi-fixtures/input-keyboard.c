@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"input-contract.h"
+#include<efi/protocols/hii_database.h>
 
 static bool validation(void){
 	input_probe.phase=L"physical keyboard validates This, guest pointers and quiet input";
@@ -43,19 +44,23 @@ static bool quiet_extended(void){
 		input_event_quiet(input_probe.extended->wait_for_key_ex);
 }
 
+static bool set_toggle(efi_key_toggle_state toggle);
+
 static bool physical_keys(void){
 	input_probe.phase=L"physical keyboard uppercase, scan codes and release filtering";
-	if(!input_checkpoint(L"EFI keyboard input ready\r\n"))return false;
+	efi_simple_text_input_ex_protocol*extended=input_probe.extended;
 	efi_key_data key={0};
-	if(!read_extended(&key))return false;
+	if(!input_status(extended->read_key_stroke_ex(extended,&key),EFI_NOT_READY))return false;
 	if(key.state.toggle&EFI_TOGGLE_STATE_VALID){
 		input_probe.saved_toggle=EFI_TOGGLE_STATE_VALID|(key.state.toggle&EFI_INPUT_PROBE_ACTIVE_TOGGLES);
 		input_probe.active_toggle=input_probe.saved_toggle;
 		input_probe.toggle_saved=true;
+		if((input_probe.saved_toggle&EFI_CAPS_LOCK_ACTIVE)&&!set_toggle(input_probe.saved_toggle&~EFI_CAPS_LOCK_ACTIVE))return false;
 	}
-	if(!input_number(key.key.unicode_char,L'A',L"shift-left plus a did not produce uppercase A")||
+	if(!input_checkpoint(L"EFI keyboard input ready\r\n")||!read_extended(&key))return false;
+	if(!input_number(key.state.shift,EFI_SHIFT_STATE_VALID|EFI_LEFT_SHIFT_PRESSED,L"uppercase key did not retain actual left shift state")||
+		!input_number(key.key.unicode_char,L'A',L"shift-left plus a did not produce uppercase A")||
 		!input_number(key.key.scan_code,SCAN_NULL,L"printable key contains a scan code")||
-		!input_number(key.state.shift,EFI_SHIFT_STATE_VALID|EFI_LEFT_SHIFT_PRESSED,L"uppercase key did not retain actual left shift state")||
 		!input_valid((key.state.toggle&EFI_TOGGLE_STATE_VALID)&&!(key.state.toggle&EFI_KEY_STATE_EXPOSED),
 			L"default keyboard toggle state is invalid or exposes modifier-only keys"))return false;
 	if(!read_extended(&key)||!input_number(key.key.scan_code,SCAN_UP,L"arrow-up key was lost or reordered")||
@@ -155,8 +160,98 @@ static bool physical_modifiers(void){
 	return set_toggle(input_probe.saved_toggle);
 }
 
+typedef struct input_layout_package{
+	efi_hii_package_list_header header;
+	efi_hii_keyboard_package_hdr package;
+	struct{
+		uint16_t length;
+		efi_guid guid;
+		uint32_t offset;
+		uint8_t count;
+		efi_key_descriptor keys[7];
+		uint16_t descriptions;
+	}__attribute__((packed)) layout;
+	efi_hii_package_header end;
+}__attribute__((packed)) input_layout_package;
+
+static bool layout_key(char16 character,uint16_t scan,uint32_t modifiers){
+	efi_key_data key={0};
+	return read_extended(&key)&&
+		input_number(key.key.unicode_char,character,L"HII layout produced the wrong Unicode character")&&
+		input_number(key.key.scan_code,scan,L"HII layout produced the wrong scan code")&&
+		input_number(key.state.shift,EFI_SHIFT_STATE_VALID|modifiers,L"HII layout lost physical modifier state");
+}
+
+static bool physical_layout(void){
+	input_probe.phase=L"HII layout selection and physical Unicode, AltGr, keypad and dead keys";
+	static const efi_guid database_guid=EFI_HII_DATABASE_PROTOCOL_GUID;
+	static const efi_guid layout_guid={0x4c2d671b,0xbfc3,0x4cb1,{0xa9,0xbb,0x0e,0x4f,0x09,0x20,0xa3,0x46}};
+	static const efi_guid list_guid={0x7c2ee6a0,0x19d3,0x4234,{0xa0,0x8c,0x22,0x00,0x40,0x83,0x6e,0x12}};
+	efi_hii_database_protocol*database=NULL;
+	efi_hii_handle handle=NULL;
+	input_layout_package list={
+		.header={.guid=list_guid,.length=sizeof(list)},
+		.package={{.length=sizeof(list.package)+sizeof(list.layout),.type=EFI_HII_PACKAGE_KEYBOARD_LAYOUT},1},
+		.layout={
+			.length=sizeof(list.layout),.guid=layout_guid,.offset=offsetof(typeof(list.layout),descriptions),.count=7,
+			.keys={
+				{efi_key_c1,0x00e4,0x00c4,L'@',0x00a7,EFI_NULL_MODIFIER,EFI_AFFECTED_BY_STANDARD_SHIFT|EFI_AFFECTED_BY_CAPS_LOCK},
+				{efi_key_a2,0,0,0,0,EFI_ALT_GR_MODIFIER,0},
+				{efi_key_one,L'1',L'1',0,0,EFI_END_MODIFIER,EFI_AFFECTED_BY_STANDARD_SHIFT|EFI_AFFECTED_BY_NUM_LOCK},
+				{efi_key_c11,0x00b4,0,0,0,EFI_NS_KEY_MODIFIER,0},
+				{efi_key_d3,0x00e9,0x00c9,0,0,EFI_NS_KEY_DEPENDENCY_MODIFIER,EFI_AFFECTED_BY_STANDARD_SHIFT|EFI_AFFECTED_BY_CAPS_LOCK},
+				{efi_key_d3,L'e',L'E',0,0,EFI_NULL_MODIFIER,EFI_AFFECTED_BY_STANDARD_SHIFT|EFI_AFFECTED_BY_CAPS_LOCK},
+				{efi_key_up_arrow,0,0,0,0,EFI_UP_ARROW_MODIFIER,0},
+			},
+		},
+		.end={.type=EFI_HII_PACKAGE_END,.length=sizeof(list.end)},
+	};
+	if(!input_status(input_probe.boot->locate_proto(&database_guid,NULL,(void**)&database),EFI_SUCCESS)||
+		!input_status(database->new_package_list(database,&list.header,NULL,&handle),EFI_SUCCESS))return false;
+
+	efi_hii_handle rejected=NULL;
+	list.header.guid.data1++;
+	bool valid=input_status(database->new_package_list(database,&list.header,NULL,&rejected),EFI_INVALID_PARAMETER);
+	if(rejected)(void)database->remove_package_list(database,rejected);
+	list.layout.keys[5].key=efi_key_c1;
+	valid=input_status(database->update_package_list(database,handle,&list.header),EFI_INVALID_PARAMETER)&&valid;
+	list.layout.keys[5].key=efi_key_d3;
+	list.layout.keys[4].modifier=0xffff;
+	valid=input_status(database->update_package_list(database,handle,&list.header),EFI_INVALID_PARAMETER)&&valid;
+	list.layout.keys[4].modifier=EFI_NS_KEY_DEPENDENCY_MODIFIER;
+	valid=input_status(database->update_package_list(database,handle,(void*)1),EFI_INVALID_PARAMETER)&&valid;
+	if(!input_status(database->set_keyboard_layout(database,&layout_guid),EFI_SUCCESS)||
+		!set_toggle(EFI_TOGGLE_STATE_VALID)||!input_checkpoint(L"EFI keyboard layout ready\r\n"))return false;
+	if(!layout_key(0x00e4,SCAN_NULL,0)||!layout_key(0x00c4,SCAN_NULL,EFI_LEFT_SHIFT_PRESSED)||
+		!layout_key(L'@',SCAN_NULL,EFI_RIGHT_ALT_PRESSED)||
+		!layout_key(0x00a7,SCAN_NULL,EFI_LEFT_SHIFT_PRESSED|EFI_RIGHT_ALT_PRESSED)||
+		!layout_key(0x00e9,SCAN_NULL,0)||!layout_key(L'b',SCAN_NULL,0)||
+		!layout_key(CHAR_NULL,SCAN_END,0)||!layout_key(CHAR_NULL,SCAN_UP,0)||
+		!quiet_extended())return false;
+
+	input_probe.phase=L"HII layout switching clears incomplete composition";
+	list.layout.guid.data1++;
+	list.layout.keys[0].unicode=L'y';
+	list.layout.keys[0].shifted=L'Y';
+	efi_guid next=list.layout.guid;
+	if(!input_status(database->update_package_list(database,handle,&list.header),EFI_SUCCESS)||
+		!input_status(database->set_keyboard_layout(database,&next),EFI_SUCCESS)||
+		!input_status(database->remove_package_list(database,handle),EFI_SUCCESS)||
+		!set_toggle(EFI_TOGGLE_STATE_VALID|EFI_CAPS_LOCK_ACTIVE|EFI_NUM_LOCK_ACTIVE))return false;
+	efi_simple_text_input_protocol*console=input_probe.system->con_stdin;
+	efi_input_key key={0};
+	if(!input_status(console->reset(console,false),EFI_SUCCESS)||
+		!input_checkpoint(L"EFI keyboard layout switched\r\n")||
+		!layout_key(L'E',SCAN_NULL,0)||!layout_key(L'Y',SCAN_NULL,0)||
+		!layout_key(L'1',SCAN_NULL,0)||!input_wait(console->wait_for_key)||
+		!input_status(console->read_key_stroke(console,&key),EFI_SUCCESS)||
+		!input_number(key.unicode_char,L'E',L"standard console did not receive input translated by the selected layout")||
+		!quiet_extended())return false;
+	return valid&&set_toggle(input_probe.saved_toggle);
+}
+
 bool input_keyboard_tests(void){
-	return validation()&&physical_keys()&&physical_notify()&&physical_modifiers();
+	return validation()&&physical_keys()&&physical_notify()&&physical_modifiers()&&physical_layout();
 }
 
 bool input_standard_keyboard_test(void){

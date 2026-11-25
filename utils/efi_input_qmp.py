@@ -100,16 +100,28 @@ class EfiInputQmp:
     def _events(self, events):
         self.command("input-send-event", {"events": events})
 
+    def _chord(self, *keys):
+        self._events([self._key(key, True) for key in keys])
+        self._events([self._key(key, False) for key in reversed(keys)])
+
     def inject(self, gate):
         if gate == b"EFI keyboard input ready":
-            self._events([self._key("shift", True), self._key("a", True), self._key("a", False), self._key("shift", False)])
-            self._events([self._key("up", True), self._key("up", False)])
-            self._events([self._key("f12", True), self._key("f12", False)])
+            self._chord("shift", "a")
+            self._chord("up")
+            self._chord("f12")
         elif gate == b"EFI keyboard notify ready":
             self._events([self._key("b", True), self._key("b", False)])
         elif gate == b"EFI keyboard modifier input ready":
             self._events([self._key("ctrl", True)])
             self._events([self._key("ctrl", False)])
+        elif gate == b"EFI keyboard layout ready":
+            for keys in (("a",), ("shift", "a"), ("alt_r", "a"), ("shift", "alt_r", "a"),
+                         ("apostrophe",), ("e",), ("apostrophe",), ("b",), ("kp_1",),
+                         ("up",), ("apostrophe",)):
+                self._chord(*keys)
+        elif gate == b"EFI keyboard layout switched":
+            for key in ("e", "a", "kp_1"):
+                self._chord(key)
         elif gate == b"EFI relative input ready":
             self._pointer(False)
             self._events([

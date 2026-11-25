@@ -127,6 +127,7 @@ efi_status efi_input_reset_interface(efi_input_device*device,efi_input_interface
 		__atomic_store_n(&device->basic_count,0,__ATOMIC_RELEASE);
 		__atomic_store_n(&device->keyboard_error,false,__ATOMIC_RELEASE);
 		device->modifiers=efi_keyboard_modifiers(&device->reset_sample);
+		device->compose_next=0;
 	}else{
 		device->reset_sequence[interface]=sequence;
 		efi_input_pointer_reset(device,interface,&device->reset_sample);

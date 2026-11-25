@@ -1219,7 +1219,8 @@ $(O)/utils/efi-fixtures/input-probe.c.o: $(TOPDIR)/utils/efi-fixtures/input-prob
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
 
-$(O)/utils/efi-fixtures/input-keyboard.c.o: $(TOPDIR)/utils/efi-fixtures/input-keyboard.c $(TOPDIR)/utils/efi-fixtures/input-contract.h
+$(O)/utils/efi-fixtures/input-keyboard.c.o: $(TOPDIR)/utils/efi-fixtures/input-keyboard.c $(TOPDIR)/utils/efi-fixtures/input-contract.h \
+	$(TOPDIR)/include/efi/protocols/hii_database.h $(TOPDIR)/include/efi/efi_hii.h
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
 

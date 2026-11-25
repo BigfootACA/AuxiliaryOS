@@ -2,6 +2,8 @@
 
 #define TAG "efi-input-test"
 #include"input-test-private.h"
+#include"../../../uefi/providers/hii/database-private.h"
+#include"../../../uefi/execution/execution-private.h"
 
 static bool next_character(efi_input_test_context*context,efi_input_test_runtime runtime,efi_key_data*key){
 	for(unsigned attempt=0;attempt<8;attempt++){
@@ -161,6 +163,76 @@ static void modifier_test(efi_input_test_context*context){
 	(void)efi_input_test_reset(context,EFI_INPUT_TEST_A,EFI_INPUT_TEST_KEYBOARD,EFI_INPUT_BASIC_RESET);
 	(void)efi_input_test_reset(context,EFI_INPUT_TEST_B,EFI_INPUT_TEST_KEYBOARD,EFI_INPUT_BASIC_RESET);
 }
+
+#if defined(HAVE_cpu_context_aarch64)
+static efi_status layout_call(efi_domain*domain,unsigned method,const uint64_t*args){
+	efi_execution*image=zalloc(sizeof(*image));
+	if(!image)return EFI_OUT_OF_RESOURCES;
+	image->domain=domain;
+	cpu_context cpu={0};
+	memcpy(cpu.arm64.gregs,args,4*sizeof(*args));
+	cpu.arm64.x9=EFI_PROVIDER_HII_DATABASE;
+	cpu.arm64.x10=method;
+	(void)efi_provider_service(image,NULL,&cpu);
+	free(image);
+	return cpu.arm64.x0;
+}
+
+void efi_input_test_layout(efi_input_test_context*context){
+	if(!efi_input_test_reset(context,EFI_INPUT_TEST_A,EFI_INPUT_TEST_KEYBOARD,EFI_INPUT_EXTENDED_RESET)||
+		!efi_input_test_reset(context,EFI_INPUT_TEST_B,EFI_INPUT_TEST_KEYBOARD,EFI_INPUT_EXTENDED_RESET))return;
+	efi_domain*domain=context->domains[EFI_INPUT_TEST_A];
+	efi_hii_database*database=efi_provider_state(domain,EFI_PROVIDER_HII_DATABASE);
+	if(!efi_input_test_check(database!=NULL,"locate HII Database in the first input Runtime"))return;
+	static const efi_guid guid={0xc22f36a4,0x4ca0,0x4460,{0x85,0xdc,0x72,0x43,0x32,0x05,0x81,0x9a}};
+	struct{
+		efi_hii_package_list_header header;
+		efi_hii_keyboard_package_hdr package;
+		struct{
+			uint16_t length;
+			efi_guid guid;
+			uint32_t offset;
+			uint8_t count;
+			efi_key_descriptor key;
+			uint16_t descriptions;
+		}cdecl_attr_packed layout;
+		efi_hii_package_header end;
+	}cdecl_attr_packed data={
+		.header={.guid=guid,.length=sizeof(data)},
+		.package={{.length=sizeof(data.package)+sizeof(data.layout),.type=EFI_HII_PACKAGE_KEYBOARD_LAYOUT},1},
+		.layout={sizeof(data.layout),guid,offsetof(typeof(data.layout),descriptions),1,{.key=efi_key_c1,.unicode=0x03b1},0},
+		.end={.type=EFI_HII_PACKAGE_END,.length=sizeof(data.end)},
+	};
+	uintn_t bytes=context->pages[EFI_INPUT_TEST_A]+256;
+	uintn_t guid_addr=context->pages[EFI_INPUT_TEST_A]+512;
+	uintn_t result=guid_addr+sizeof(guid),handle=0;
+	uint64_t args[8]={database->interface,bytes,0,result};
+	if(!efi_input_test_check(!mm_copy_to_user(domain->mm,bytes,&data,sizeof(data))&&
+		!mm_copy_to_user(domain->mm,guid_addr,&guid,sizeof(guid))&&
+		!layout_call(domain,EFI_HII_NEW_LIST,args)&&
+		!mm_copy_from_user(domain->mm,&handle,result,sizeof(handle)),
+		"install a layout from guest memory in only one Runtime"))return;
+	args[1]=guid_addr;
+	efi_input_test_check(!layout_call(domain,EFI_HII_SET_LAYOUT,args),
+		"select the private HII keyboard layout");
+	args[1]=handle;
+	efi_input_test_check(!layout_call(domain,EFI_HII_REMOVE_LIST,args),
+		"remove the source list while retaining the selected layout");
+	input_dev*device=context->devices[EFI_INPUT_TEST_KEYBOARD];
+	input_event(device,EV_KEY,KEY_A,1);
+	input_event(device,EV_KEY,KEY_A,0);
+	if(!efi_input_test_sync(context,EFI_INPUT_TEST_KEYBOARD))return;
+	efi_key_data key={0};
+	efi_input_test_check(next_character(context,EFI_INPUT_TEST_A,&key)&&key.key.unicode_char==0x03b1,
+		"physical input uses the selected layout even after its source list is removed");
+	efi_input_test_check(next_character(context,EFI_INPUT_TEST_B,&key)&&(key.key.unicode_char==L'a'||key.key.unicode_char==L'A'),
+		"another Runtime translates the same Linux input event using its default layout");
+}
+#else
+void efi_input_test_layout(efi_input_test_context*context){
+	(void)context;
+}
+#endif
 
 void efi_input_test_keyboard(efi_input_test_context*context){
 	efi_input_key key={0};

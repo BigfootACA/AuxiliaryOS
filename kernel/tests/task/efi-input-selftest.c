@@ -48,6 +48,7 @@ static int input_selftest(void){
 			efi_input_test_multitouch(context);
 			efi_input_test_isolation(context);
 			efi_input_test_hotplug(context);
+			efi_input_test_layout(context);
 		}
 		efi_input_test_cleanup(context);
 		free(context);

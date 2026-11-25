@@ -113,8 +113,6 @@ typedef struct efi_hii_database{
 	size_t notification_handles;
 	size_t bytes;
 	size_t keyword_elements;
-	uint8_t*current_layout;
-	size_t current_size;
 }efi_hii_database;
 
 typedef struct efi_hii_package_event{
@@ -171,6 +169,8 @@ extern efi_status efi_hii_operation_advance(efi_provider_call*call,void*state,vo
 extern efi_status efi_hii_notifications_method(efi_provider_call*call,efi_hii_database*state,unsigned method,const uint64_t*args);
 extern void efi_hii_notifications_image_remove(efi_hii_database*state,efi_image_record*image);
 extern bool efi_hii_keyboard_valid(const uint8_t*package,size_t size);
+extern void efi_hii_keyboard_clear(efi_domain*domain);
+extern efi_status efi_hii_keyboard_check_list(efi_hii_database*state,const efi_hii_list*skip,const uint8_t*bytes,size_t size);
 extern efi_status efi_hii_keyboard_method(efi_hii_database*state,unsigned method,const uint64_t*args);
 extern efi_status efi_hii_export_copy(efi_hii_database*state,efi_hii_operation*operation);
 extern efi_status efi_hii_publish_packages(
