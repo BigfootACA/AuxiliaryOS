@@ -32,6 +32,9 @@ struct review_b6_capture {
 	uint8_t packet[512];
 	size_t length;
 	unsigned int count;
+	bool block_xmit;
+	bool xmit_entered;
+	bool xmit_release;
 };
 
 static int review_b6_xmit(net_device *dev, const void *packet, size_t length)
@@ -40,6 +43,11 @@ static int review_b6_xmit(net_device *dev, const void *packet, size_t length)
 
 	if (!capture || !packet || length > sizeof(capture->packet))
 		return 0;
+	if (__atomic_load_n(&capture->block_xmit, __ATOMIC_ACQUIRE)) {
+		__atomic_store_n(&capture->xmit_entered, true, __ATOMIC_RELEASE);
+		while (!__atomic_load_n(&capture->xmit_release, __ATOMIC_ACQUIRE))
+			task_msleep(1);
+	}
 	memcpy(capture->packet, packet, length);
 	capture->length = length;
 	capture->count++;
@@ -49,6 +57,27 @@ static int review_b6_xmit(net_device *dev, const void *packet, size_t length)
 static const net_device_ops review_b6_ops = {
 	.start_xmit = review_b6_xmit,
 };
+
+struct review_b6_open_state {
+	tcp_endpoint *listener;
+	inet_flow flow;
+	uint32_t sequence;
+	uint16_t window;
+	bool started;
+	bool finished;
+	int result;
+};
+
+static int review_b6_open_worker(void *context)
+{
+	struct review_b6_open_state *state = context;
+
+	state->result = tcp_passive_open(state->listener, &state->flow,
+					 state->sequence, state->window,
+					 TCP_MSS_DEFAULT, 0, false);
+	__atomic_store_n(&state->finished, true, __ATOMIC_RELEASE);
+	return 0;
+}
 
 struct review_b6_linger {
 	socket sock;
@@ -532,6 +561,124 @@ done:
 	if (dev)
 		netdev_put(dev);
 	(void)capture;
+#undef check
+	return failed ? EIO : 0;
+}
+
+static int review_b6_tcp_open_reference(void)
+{
+	const uint32_t local = htonl(UINT32_C(0xc6336703));
+	const uint32_t peer = htonl(UINT32_C(0xc6336704));
+	const in_port_t local_port = htons(42141);
+	struct review_b6_open_state state = { 0 };
+	net_device *dev = NULL;
+	struct review_b6_capture *capture = NULL;
+	socket sock = { 0 };
+	tcp_endpoint *listener = NULL, *probe = NULL;
+	task *worker = NULL;
+	bool registered = false, address_added = false, released = false;
+	int failed = 0;
+
+#define check(condition, message) \
+	NETWORK_SELFTEST_CHECK(failed, condition, message)
+
+	dev = netdev_alloc(sizeof(struct review_b6_capture), "b6s1",
+			   &review_b6_ops);
+	check(dev != NULL, "allocate a TCP passive-open reference interface");
+	if (!dev)
+		goto done;
+	dev->type = ARPHRD_LOOPBACK;
+	dev->flags |= NETDEV_F_LOOPBACK;
+	registered = netdev_register(dev) == 0;
+	check(registered, "register a TCP passive-open reference interface");
+	if (!registered)
+		goto done;
+	check(netdev_set_mtu(dev, 1500) == 0 && netdev_set_up(dev, true) == 0,
+	      "bring up the TCP passive-open reference interface");
+	address_added =
+		ipv4_address_add(dev, local, htonl(UINT32_C(0xffffff00)), 0) == 0;
+	check(address_added, "assign the TCP passive-open reference address");
+	if (!address_added)
+		goto done;
+	capture = netdev_priv(dev);
+	listener = tcp_endpoint_new(&sock, AF_INET);
+	check(listener != NULL, "allocate a TCP passive-open listener");
+	if (!listener)
+		goto done;
+	spinlock_init(&sock.lock);
+	sock.private = listener;
+	inet_address_set_ipv4(&listener->flow.local.address, local);
+	listener->flow.local.port = local_port;
+	listener->bind_address = listener->flow.local.address;
+	listener->bound = true;
+	listener->state = TCP_LISTEN;
+	listener->backlog = 1;
+	state.listener = listener;
+	state.sequence = 1000;
+	state.window = TCP_MAXWIN;
+	inet_address_set_ipv4(&state.flow.local.address, local);
+	state.flow.local.port = local_port;
+	inet_address_set_ipv4(&state.flow.remote.address, peer);
+	state.flow.remote.port = htons(43010);
+	__atomic_store_n(&capture->block_xmit, true, __ATOMIC_RELEASE);
+	worker = task_create_kernel_ex("b6-passive-open",
+				       review_b6_open_worker, &state,
+				       TASK_PRIORITY_DEFAULT, false);
+	check(worker != NULL, "create a TCP passive-open worker");
+	if (!worker || task_start(worker)) {
+		check(false, "start a TCP passive-open worker");
+		goto done;
+	}
+	__atomic_store_n(&state.started, true, __ATOMIC_RELEASE);
+	for (uint64_t deadline = timer_read_milliseconds() + 2000;
+	     !__atomic_load_n(&capture->xmit_entered, __ATOMIC_ACQUIRE) &&
+	     timer_read_milliseconds() < deadline;)
+		task_msleep(1);
+	check(__atomic_load_n(&capture->xmit_entered, __ATOMIC_ACQUIRE),
+	      "observe the SYN-ACK transmit gate");
+	if (!__atomic_load_n(&capture->xmit_entered, __ATOMIC_ACQUIRE))
+		goto done;
+	check(!__atomic_load_n(&state.finished, __ATOMIC_ACQUIRE),
+	      "hold SYN-ACK output while the child is queued");
+	probe = tcp_lookup_exact(&state.flow, 0);
+	check(probe != NULL, "find the queued TCP child");
+	check(!tcp_release(&sock),
+	      "release the TCP passive-open listener during SYN-ACK output");
+	released = true;
+	check(probe && atomic_read(&probe->refs) == 2,
+	      "hold the passive child across listener teardown");
+	__atomic_store_n(&capture->xmit_release, true, __ATOMIC_RELEASE);
+	for (uint64_t deadline = timer_read_milliseconds() + 2000;
+	     !__atomic_load_n(&state.finished, __ATOMIC_ACQUIRE) &&
+	     timer_read_milliseconds() < deadline;)
+		task_msleep(1);
+	check(__atomic_load_n(&state.finished, __ATOMIC_ACQUIRE),
+	      "complete the SYN-ACK worker after teardown");
+
+done:
+	if (capture) {
+		__atomic_store_n(&capture->xmit_release, true, __ATOMIC_RELEASE);
+		__atomic_store_n(&capture->block_xmit, false, __ATOMIC_RELEASE);
+	}
+	if (worker) {
+		while (task_join(worker, NULL) == EINTR)
+			;
+		worker = NULL;
+		check(!state.result,
+		      "complete the TCP SYN-ACK after listener teardown");
+	}
+	if (probe) {
+		tcp_endpoint_put(probe);
+		probe = NULL;
+	}
+	if (listener && !released)
+		(void)tcp_release(&sock);
+	if (address_added)
+		(void)ipv4_address_delete(dev, local);
+	if (registered)
+		(void)netdev_unregister(dev);
+	if (dev)
+		netdev_put(dev);
 #undef check
 	return failed ? EIO : 0;
 }
@@ -1187,6 +1334,8 @@ int network_selftest_review_b6(void)
 	if (review_b6_ipv4_identification())
 		failed++;
 	if (review_b6_tcp_syn_flood())
+		failed++;
+	if (review_b6_tcp_open_reference())
 		failed++;
 	if (review_b6_tcp_mss())
 		failed++;

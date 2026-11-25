@@ -248,7 +248,7 @@ int tcp_passive_open(
 	uint16_t receive_window;
 	uint8_t hop_limit;
 	sa_family_t family;
-	bool dont_route,queued=false,duplicate=false;
+	bool dont_route, duplicate = false;
 	inet_flow route_flow,output_flow;
 	inet_route route;
 	size_t path_mss,user_mss;
@@ -375,10 +375,10 @@ int tcp_passive_open(
 	child->listener=tcp_endpoint_get(listener);
 	tcp_tx_queue_locked(child,synack);
 	tcp_table_insert_locked(child);
+	tcp_endpoint_get(child);
 	list_queue_push(&listener->syn_queue,&child->listener_node);
 	listener->syn_count++;
 	child->on_syn_queue=true;
-	queued=true;
 	spinlock_unlock(&child->lock);
 	spinlock_unlock(&listener->lock);
 	spinlock_unlock(&tcp_table_lock);
@@ -392,7 +392,7 @@ int tcp_passive_open(
 		tcp_endpoint_put(evicted);
 	}
 	if(synack)tcp_tx_put(synack);
-	if(!queued)tcp_endpoint_put(child);
+	tcp_endpoint_put(child);
 	if(r)return SETERR(r);
 	return 0;
 }
