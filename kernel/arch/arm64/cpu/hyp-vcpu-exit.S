@@ -354,6 +354,7 @@ DECL_ASM_FUNC(hyp_vcpu_exit)
 	restore_hyp vpidr_el2, NHYP_VPIDR
 	restore_hyp vmpidr_el2, NHYP_VMPIDR
 	restore_hyp mdcr_el2, NHYP_MDCR
+	restore_hyp pmuserenr_el0, NHYP_PMUSER
 	restore_hyp hstr_el2, NHYP_HSTR
 	tst x23, #NFEAT_NV_FAULT_TRAPS
 	b.eq .Lguest_restore_no_fault_traps

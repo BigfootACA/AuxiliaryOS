@@ -97,6 +97,7 @@
 #define NHYP_MDSCR 20
 #define NHYP_HFGRTR 21
 #define NHYP_HFGWTR 22
+#define NHYP_PMUSER 23
 #define NHYP_VALUE(_n) (NCTX_HYP+(_n)*8)
 
 #define NFEAT_SVE (1<<0)

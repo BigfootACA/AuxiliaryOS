@@ -303,6 +303,7 @@ hyp_vcpu_run_common:
 	save_hyp tpidr_el2, NHYP_TPIDR
 	save_hyp hstr_el2, NHYP_HSTR
 	save_hyp mdscr_el1, NHYP_MDSCR
+	save_hyp pmuserenr_el0, NHYP_PMUSER
 	tst x22, #NFEAT_NV_FAULT_TRAPS
 	b.eq .Lvcpu_save_no_fault_traps
 	save_hyp S3_4_C1_C1_4, NHYP_HFGRTR
@@ -359,6 +360,10 @@ hyp_vcpu_run_common:
 	bic x1, x1, #MDCR_TDE
 .Lvcpu_debug_trap:
 	msr mdcr_el2, x1
+	/* Keep physical EL0 PMU access enabled only so MDCR_EL2.TPM can
+	 * deliver it to this EL2 bank; the frontend owns the guest view. */
+	mov x1, #1
+	msr pmuserenr_el0, x1
 	mov x1, #0xffff
 	msr hstr_el2, x1
 	tst x22, #NFEAT_NV_FAULT_TRAPS

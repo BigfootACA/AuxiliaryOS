@@ -200,7 +200,12 @@ int arm64_guest_machine_run(
 	if((error=arm64_guest_machine_timer(machine,&state)))return error;
 	virt_exit exit={0};
 	error=virt_vcpu_run_flags(machine->cpu,machine->budget,machine->run_flags,&exit);
-	if(error)return error;
+	if(error){
+		if(error!=EAGAIN&&error!=EBUSY)
+			log_warn("ARM64 guest entry failed at PC %#llx: %d",
+				(unsigned long long)state.pc,error);
+		return error;
+	}
 	if((error=virt_vcpu_get_state(machine->cpu,&state,sizeof(state))))return error;
 	if(exit.memory_invalidated)return EAGAIN;
 	if((error=arm64_guest_machine_timer(machine,&state)))return error;
@@ -217,6 +222,9 @@ int arm64_guest_machine_run(
 			}
 			virt_guest_psci_ops ops={.ctx=machine,.self=0,.count=count,.describe=describe,.system=system_event};
 			error=virt_guest_psci_call(&ops,(uint32_t)state.x[0],false,state.x);
+			if(!error&&machine->result==ARM64_GUEST_RESET)
+				log_info("ARM64 guest requested reset at PC %#llx",
+					(unsigned long long)state.pc);
 			break;
 		}
 		case VIRT_EXIT_SMC:{
@@ -234,7 +242,9 @@ int arm64_guest_machine_run(
 			break;
 		case VIRT_EXIT_WFI:case VIRT_EXIT_WFE:task_yield();break;
 		case VIRT_EXIT_INTERRUPT:case VIRT_EXIT_TIMESLICE:break;
-		default:return EIO;
+		default:
+			error=EIO;
+			break;
 	}
 	if(!error)error=virt_vcpu_set_state(machine->cpu,&state,sizeof(state));
 	if(error)log_warn("ARM64 guest exit %u PC %#llx ESR %#llx FAR %#llx: %d",exit.reason,

@@ -44,6 +44,7 @@ END_ASM_FUNC(native_host_abi_run)
 .global native_fixture_store, native_fixture_fetch, native_fixture_private_hvc
 .global native_fixture_sysreg, native_fixture_wfx, native_fixture_smc
 .global native_fixture_loop, native_fixture_counter
+.global native_fixture_pmccntr_el0
 .global native_fixture_mmu
 .global native_fixture_signal_loop
 .global native_fixture_cache_loop
@@ -100,6 +101,10 @@ native_fixture_private_hvc:
 native_fixture_sysreg:
 	mrs x2, id_aa64pfr0_el1
 	hvc #0x3456
+
+native_fixture_pmccntr_el0:
+	mrs x2, pmccntr_el0
+	hvc #0x789a
 
 native_fixture_mmu:
 	msr sctlr_el1, x1

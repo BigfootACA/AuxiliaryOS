@@ -4,6 +4,8 @@
 #include<arch/arm64/asm.h>
 #include<arch/arm64/native-virt.h>
 #include<arch/arm64/hyp.h>
+#include<arch/arm64/virt-cpu.h>
+#include<reference/esr.h>
 #include<kernel/core/log.h>
 #include<kernel/core/irq.h>
 #include<kernel/mm/memory.h>
@@ -31,6 +33,7 @@ extern char native_fixture_basic[],native_fixture_resume[],native_fixture_load[]
 extern char native_fixture_store[],native_fixture_fetch[],native_fixture_private_hvc[];
 extern char native_fixture_sysreg[],native_fixture_wfx[],native_fixture_smc[];
 extern char native_fixture_loop[],native_fixture_counter[];
+extern char native_fixture_pmccntr_el0[];
 extern char native_fixture_mmu[];
 extern char native_fixture_cache_loop[];
 extern char native_fixture_tlbi_loop[];
@@ -204,6 +207,28 @@ static void timer_entry_tests(native_fixture*fixture){
 		check(!arm64_native_vcpu_set_state(fixture->vcpu,&fixture->state),"disable the pending native timer");
 		check(run_for(fixture,NATIVE_EXIT_HVC,&exit),"guest resumes after reporting the deasserted timer level");
 	}
+}
+
+static void pmu_tests(native_fixture *fixture)
+{
+	uint64_t before, after;
+	uint16_t reg;
+	arm64_native_exit exit={0};
+	bool trapped;
+
+	__asm__ volatile("mrs %0,pmuserenr_el0":"=r"(before));
+	check(!reset_fixture(fixture,native_fixture_pmccntr_el0),"initialize an EL0 PMU probe");
+	fixture->state.pstate=ARM64_NATIVE_PSTATE_EL0;
+	check(!arm64_native_vcpu_set_state(fixture->vcpu,&fixture->state),
+		"enter the PMU probe at EL0");
+	trapped=run_for(fixture,NATIVE_EXIT_SYSREG,&exit);
+	__asm__ volatile("mrs %0,pmuserenr_el0":"=r"(after));
+	reg=ARM64_CPU_SYSREG((exit.esr >> 20) & 3, (exit.esr >> 14) & 7,
+		(exit.esr >> 10) & 15, (exit.esr >> 1) & 15, (exit.esr >> 17) & 7);
+	check(trapped && ((exit.esr >> 26) & 63) == ESR_EC_TRAP_SYS_REG_INS &&
+		(exit.esr & 1) && reg == ARM64_CPU_SYSREG(3,3,9,13,0),
+		"EL0 PMCCNTR reaches the EL2 PMU trap instead of an undefined exception");
+	check(before == after, "guest entry restores host PMU user access");
 }
 
 static void fault_test(native_fixture*fixture,char*entry,uint64_t target,arm64_native_exit_reason reason,const char*description){
@@ -380,6 +405,7 @@ static int native_selftest(void){
 	if(check(!result,"create an owned VM, pinned guest memory and EL2 vCPU")){
 		basic_tests(fixture);
 		timer_entry_tests(fixture);
+		pmu_tests(fixture);
 		isolation_tests(fixture);
 		deadline_tests(fixture);
 		maintenance_deadline_tests(fixture);
