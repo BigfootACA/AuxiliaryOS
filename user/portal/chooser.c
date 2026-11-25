@@ -694,9 +694,10 @@ void portal_chooser_close(portal*s){
 }
 
 int portal_chooser_reply(portal*s,portal_item*item,bool accepted){
-	ipcbus_writer writer;
+	ipcbus_writer*writer;
 	portal_chooser*c=s?s->chooser:NULL;
 	int fds[GUI_FILE_CHOOSER_FILES_MAX];
+	char(*uris)[GUI_FILE_CHOOSER_URI_MAX]=NULL;
 	size_t count=0;
 	if(accepted&&c&&c->error){errno=c->error;return -1;}
 	if(accepted){
@@ -709,35 +710,49 @@ int portal_chooser_reply(portal*s,portal_item*item,bool accepted){
 			if(!c||c->overwrite_fd<0){errno=EACCES;return -1;}
 			count=1;fds[0]=c->overwrite_fd;c->overwrite_fd=-1;
 		}
+		if(item->chooser_mode==GUI_FILE_CHOOSER_OPEN&&
+			!(uris=calloc(count,sizeof(*uris)))){errno=ENOMEM;return -1;}
 		if(item->chooser_mode==GUI_FILE_CHOOSER_OPEN)for(size_t i=0;i<count;i++){
 			fds[i]=portal_chooser_open_choice(item,&c->selected[i]);
-			if(fds[i]<0){int saved=errno;for(size_t j=0;j<i;j++)close(fds[j]);errno=saved;return -1;}
+			if(fds[i]<0){int saved=errno;count=i;errno=saved;goto fail_fds;}
+			if(portal_uri_document_add(s,item->bus,item->uid,item->task,fds[i],
+				uris[i],sizeof(uris[i]))<0){count=i+1;goto fail_fds;}
 			portal_chooser_recent_add(c,c->selected[i].path);
 		}
 	}
-	ipcbus_writer_init(&writer,NULL,0);
-	ipcbus_write_map_begin(&writer);
-	ipcbus_write_key(&writer,"accepted");ipcbus_write_bool(&writer,accepted);
-	ipcbus_write_key(&writer,"files");ipcbus_write_array_begin(&writer);
+	if(!(writer=malloc(sizeof(*writer)))){errno=ENOMEM;goto fail_fds;}
+	ipcbus_writer_init(writer,NULL,0);
+	ipcbus_write_map_begin(writer);
+	ipcbus_write_key(writer,"accepted");ipcbus_write_bool(writer,accepted);
+	ipcbus_write_key(writer,"files");ipcbus_write_array_begin(writer);
 	for(size_t i=0;i<count;i++){
-		ipcbus_write_map_begin(&writer);
+		ipcbus_write_map_begin(writer);
 		const char*path=item->chooser_mode==GUI_FILE_CHOOSER_OPEN?
 			c->selected[i].path:c->overwrite_path;
-		ipcbus_write_key(&writer,"path");ipcbus_write_string(&writer,path);
-		if(item->chooser_mode==GUI_FILE_CHOOSER_SAVE){
-			ipcbus_write_key(&writer,"dirfd");ipcbus_write_fd(&writer,fds[i]);
-			ipcbus_write_key(&writer,"name");
-			ipcbus_write_string(&writer,c->overwrite_name);
-		}else{
-			ipcbus_write_key(&writer,"fd");ipcbus_write_fd(&writer,fds[i]);
+		ipcbus_write_key(writer,"path");ipcbus_write_string(writer,path);
+		if(uris){
+			ipcbus_write_key(writer,"uri");ipcbus_write_string(writer,uris[i]);
 		}
-		ipcbus_write_map_end(&writer);
+		if(item->chooser_mode==GUI_FILE_CHOOSER_SAVE){
+			ipcbus_write_key(writer,"dirfd");ipcbus_write_fd(writer,fds[i]);
+			ipcbus_write_key(writer,"name");
+			ipcbus_write_string(writer,c->overwrite_name);
+		}else{
+			ipcbus_write_key(writer,"fd");ipcbus_write_fd(writer,fds[i]);
+		}
+		ipcbus_write_map_end(writer);
 	}
-	ipcbus_write_array_end(&writer);ipcbus_write_map_end(&writer);
-	int result=writer.error?-1:ipcbus_reply_writer(item->call,0,&writer);
-	int saved=writer.error?:errno;
-	ipcbus_writer_fini(&writer);
+	ipcbus_write_array_end(writer);ipcbus_write_map_end(writer);
+	int result=writer->error?-1:ipcbus_reply_writer(item->call,0,writer);
+	int saved=writer->error?:errno;
+	ipcbus_writer_fini(writer);free(writer);
 	for(size_t i=0;i<count;i++)close(fds[i]);
+	free(uris);
 	errno=saved;
 	return result;
+
+fail_fds:
+	for(size_t i=0;i<count;i++)close(fds[i]);
+	free(uris);
+	return -1;
 }

@@ -32,7 +32,7 @@ typedef struct chooser_answer{
 	bool done;
 	unsigned calls;
 	int error,fd,dirfd;
-	char path[GUI_FILE_CHOOSER_PATH_MAX];
+	char path[GUI_FILE_CHOOSER_PATH_MAX],uri[GUI_FILE_CHOOSER_URI_MAX];
 	char name[GUI_FILE_CHOOSER_NAME_MAX];
 }chooser_answer;
 static chooser_answer chooser_result;
@@ -271,6 +271,7 @@ static void chooser_done(void*opaque,int error,const gui_file_chooser_result*res
 	if(error||!result||!result->count)return;
 	strlcpy(a->path,result->files[0].path,sizeof(a->path));
 	strlcpy(a->name,result->files[0].name,sizeof(a->name));
+	strlcpy(a->uri,result->files[0].uri,sizeof(a->uri));
 	a->fd=result->files[0].fd;
 	a->dirfd=result->files[0].dirfd;
 }
@@ -909,6 +910,154 @@ static void ui(void){
 	ipcbus_destroy(bus);
 }
 
+typedef struct uri_wait_result{
+	bool done;
+	int error,fd;
+	char uri[GUI_FILE_CHOOSER_URI_MAX];
+}uri_wait_result;
+
+static void uri_wait_done(int bus,int async,const ipcbus_message*msg,void*opaque){
+	uri_wait_result*r=opaque;
+	const char*text;
+	size_t length;
+	(void)bus;(void)async;
+	r->done=true;r->error=msg->error?:-msg->status;
+	if(r->error)return;
+	text=ipcbus_view_string(ipcbus_view_get(msg->value,"uri"),&length);
+	if(text&&length<sizeof(r->uri))memcpy(r->uri,text,length),r->uri[length]=0;
+	if(ipcbus_view_get(msg->value,"fd").at)
+		r->fd=fcntl(ipcbus_view_fd(ipcbus_view_get(msg->value,"fd")),F_DUPFD_CLOEXEC,3);
+}
+
+static int uri_call_result(int bus,const char*method,ipcbus_writer*w,
+	uri_wait_result*r,bool drive_server){
+	int client=ipcbus_create(),handle;
+	(void)bus;
+	if(client<0)return errno;
+	ipcbus_set_timeout(client,TEST_WAIT_MS);
+	int timeout=ipcbus_call_method_async_writer(client,service.path,method,w,0,uri_wait_done,r);
+	if(timeout<0){int saved=errno;ipcbus_destroy(client);return saved;}
+	handle=timeout;
+	for(unsigned i=0;i<200&&!r->done;i++){
+		if(drive_server)check(portal_step(&service,0)==0,"dispatch portal");
+		(void)ipcbus_poll(client,drive_server?0:10);
+	}
+	if(!r->done){(void)ipcbus_close(handle);ipcbus_destroy(client);return ETIMEDOUT;}
+	ipcbus_destroy(client);
+	return r->error;
+}
+
+static int uri_grant(int bus,const char*document,uid_t target,const char*task,
+	uint32_t access,int lifetime,char*out,size_t out_size){
+	ipcbus_writer writer;
+	uri_wait_result reply={.fd=-1};
+	int error;
+	ipcbus_writer_init(&writer,NULL,0);ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"document");ipcbus_write_string(&writer,document);
+	ipcbus_write_key(&writer,"targetUid");ipcbus_write_int(&writer,target);
+	ipcbus_write_key(&writer,"targetTask");ipcbus_write_string(&writer,task);
+	ipcbus_write_key(&writer,"access");ipcbus_write_int(&writer,access);
+	ipcbus_write_key(&writer,"lifetime");ipcbus_write_int(&writer,lifetime);
+	ipcbus_write_map_end(&writer);
+	error=uri_call_result(bus,"GrantUri",&writer,&reply,true);
+	if(!error){
+		if(!reply.uri[0]||strlen(reply.uri)>=out_size)error=EPROTO;
+		else strcpy(out,reply.uri);
+	}
+	ipcbus_writer_fini(&writer);
+	return error;
+}
+
+static int uri_open_mode(int bus,const char*uri,const char*task,uint32_t access,
+	int*fd,bool drive_server){
+	ipcbus_writer writer;
+	uri_wait_result reply={.fd=-1};
+	int error;
+	*fd=-1;
+	ipcbus_writer_init(&writer,NULL,0);ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"uri");ipcbus_write_string(&writer,uri);
+	ipcbus_write_key(&writer,"task");ipcbus_write_string(&writer,task);
+	ipcbus_write_key(&writer,"access");ipcbus_write_int(&writer,access);
+	ipcbus_write_map_end(&writer);
+	error=uri_call_result(bus,"OpenUri",&writer,&reply,drive_server);
+	if(!error){
+		*fd=reply.fd;
+		if(*fd<0)error=EPROTO;
+	}
+	ipcbus_writer_fini(&writer);
+	return error;
+}
+
+static int uri_open(int bus,const char*uri,const char*task,uint32_t access,int*fd){
+	return uri_open_mode(bus,uri,task,access,fd,true);
+}
+
+static int uri_revoke(int bus,const char*uri){
+	ipcbus_writer writer;
+	uri_wait_result reply={.fd=-1};
+	int error;
+	ipcbus_writer_init(&writer,NULL,0);ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"uri");ipcbus_write_string(&writer,uri);
+	ipcbus_write_map_end(&writer);
+	error=uri_call_result(bus,"RevokeUri",&writer,&reply,true);
+	ipcbus_writer_fini(&writer);
+	return error;
+}
+
+static int uri_finish_task(int bus,const char*task){
+	ipcbus_writer writer;
+	uri_wait_result reply={.fd=-1};
+	int error;
+	ipcbus_writer_init(&writer,NULL,0);ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"task");ipcbus_write_string(&writer,task);
+	ipcbus_write_map_end(&writer);
+	error=uri_call_result(bus,"FinishTask",&writer,&reply,true);
+	ipcbus_writer_fini(&writer);
+	return error;
+}
+
+typedef struct uri_child_result{int error;char data[8];}uri_child_result;
+
+static uri_child_result uri_child_open(const char*uri,const char*task,uint32_t access,int bus){
+	int pipefd[2],status;
+	uri_child_result result={.error=EIO};
+	pid_t child;
+	if(pipe(pipefd)<0)return result;
+	child=fork();
+	if(!child){
+		uri_child_result child_result={.error=EIO};
+		int client,fd=-1;
+		close(pipefd[0]);
+		if(service.bus>=0)close(service.bus);
+		if(service.backend>=0)close(service.backend);
+		if(service.events>=0)close(service.events);
+		service.bus=service.backend=service.events=-1;
+		if(setgroups(0,NULL)<0||setgid(1001)<0||setuid(1001)<0)goto done;
+		client=ipcbus_create();
+		if(client<0)goto done;
+		ipcbus_set_timeout(client,TEST_WAIT_MS);
+		child_result.error=uri_open_mode(client,uri,task,access,&fd,false);
+		if(!child_result.error&&read(fd,child_result.data,sizeof(child_result.data)-1)<0)
+			child_result.error=errno;
+		if(fd>=0)close(fd);
+		ipcbus_destroy(client);
+done:
+		(void)write(pipefd[1],&child_result,sizeof(child_result));close(pipefd[1]);_exit(0);
+	}
+	close(pipefd[1]);
+	bool reported=false;
+	for(unsigned i=0;i<500;i++){
+		struct pollfd ready={.fd=pipefd[0],.events=POLLIN};
+		pump(bus);
+		if(poll(&ready,1,10)>0&&read(pipefd[0],&result,sizeof(result))==(ssize_t)sizeof(result)){
+			reported=true;break;
+		}
+	}
+	if(!reported){kill(child,SIGTERM);result.error=ETIMEDOUT;}
+	close(pipefd[0]);waitpid(child,&status,0);
+	return result;
+}
+
 static void file_chooser(void){
 	int fd,bus;
 	gui_file_chooser_call*call;
@@ -928,7 +1077,8 @@ static void file_chooser(void){
 	memset(&chooser_result,0,sizeof(chooser_result));chooser_result.fd=-1;
 	struct gui_file_chooser_options options={
 		.mode=GUI_FILE_CHOOSER_OPEN,.title="Choose fixture",
-		.current_folder=chooser_directory,.filters=chooser_filters,.filter_count=1,
+		.current_folder=chooser_directory,.task="source-task",
+		.filters=chooser_filters,.filter_count=1,
 	};
 	call=gui_file_chooser_request(bus,&options,chooser_done,&chooser_result);
 	check(call,"queue a file chooser request");
@@ -948,8 +1098,46 @@ static void file_chooser(void){
 	for(unsigned i=0;i<8&&!chooser_result.done;i++)pump(bus);
 	check(chooser_result.done&&!chooser_result.error&&chooser_result.fd>=0&&
 		!strcmp(chooser_result.path,chooser_path),"chooser returns the selected path and descriptor");
+	check(chooser_result.uri[0],"chooser returns a temporary document URI");
 	if(chooser_result.fd>=0){char data[8]={0};check(read(chooser_result.fd,data,7)==7&&!strcmp(data,"chooser"),
-		"chooser descriptor opens the selected file");close(chooser_result.fd);}
+		"chooser descriptor opens the selected file");check(lseek(chooser_result.fd,0,SEEK_SET)==0,
+		"rewind chooser descriptor for URI grant");}
+	if(chooser_result.uri[0]){
+		char grant[GUI_FILE_CHOOSER_URI_MAX];int fd=-1;uri_child_result child;
+		int grant_error=uri_grant(bus,chooser_result.uri,1001,"task-child",PORTAL_URI_ACCESS_READ,
+			PORTAL_URI_DEFAULT_LIFETIME,grant,sizeof(grant));
+		check(!grant_error,"grant chooser document to another app");
+		child=uri_child_open(grant,"task-child",PORTAL_URI_ACCESS_READ,bus);
+		check(!child.error&&!memcmp(child.data,"chooser",7),"recipient app opens its URI grant");
+		check(!uri_grant(bus,chooser_result.uri,1001,"other-task",PORTAL_URI_ACCESS_READ,
+			PORTAL_URI_DEFAULT_LIFETIME,grant,sizeof(grant)),"grant to a different recipient");
+		check(uri_open(bus,grant,"other-task",PORTAL_URI_ACCESS_READ,&fd)==EACCES&&fd<0,
+			"wrong recipient uid cannot open a URI grant");
+		check(!uri_grant(bus,chooser_result.uri,1001,"task-wrong",PORTAL_URI_ACCESS_READ,
+			PORTAL_URI_DEFAULT_LIFETIME,grant,sizeof(grant)),"grant for a wrong task check");
+		child=uri_child_open(grant,"wrong-task",PORTAL_URI_ACCESS_READ,bus);
+		check(child.error==EACCES,"wrong task cannot open a URI grant");
+		child=uri_child_open(grant,"task-wrong",PORTAL_URI_ACCESS_WRITE,bus);
+		check(child.error==EACCES,"grant access bits cannot be expanded");
+		check(!uri_revoke(bus,grant),"grant owner revokes a URI grant");
+		check(!uri_revoke(bus,grant),"revoking an already revoked URI is idempotent");
+		child=uri_child_open(grant,"task-child",PORTAL_URI_ACCESS_READ,bus);
+		check(child.error==EACCES,"revoked URI cannot be opened");
+		check(!uri_grant(bus,chooser_result.uri,1001,"task-expire",PORTAL_URI_ACCESS_READ,1,
+			grant,sizeof(grant)),"grant a short-lived URI");
+		portal_uri_expire(&service,portal_now()+2);
+		child=uri_child_open(grant,"task-expire",PORTAL_URI_ACCESS_READ,bus);
+		check(child.error==EACCES,"expired URI cannot be opened");
+		check(!uri_grant(bus,chooser_result.uri,1001,"task-finish",PORTAL_URI_ACCESS_READ,
+			PORTAL_URI_DEFAULT_LIFETIME,grant,sizeof(grant)),"grant a task-scoped URI");
+		check(!uri_finish_task(bus,"task-finish"),"task finish revokes task URI grants");
+		child=uri_child_open(grant,"task-finish",PORTAL_URI_ACCESS_READ,bus);
+		check(child.error==EACCES,"finished task cannot open its URI grant");
+		check(uri_grant(bus,"/tmp/not-a-document",1001,"task-invalid",PORTAL_URI_ACCESS_READ,
+			PORTAL_URI_DEFAULT_LIFETIME,grant,sizeof(grant))==EACCES,
+			"pathnames cannot be used as document grants");
+	}
+	if(chooser_result.fd>=0)close(chooser_result.fd),chooser_result.fd=-1;
 	if(service.count)portal_finish(&service,0,0,false,"selftest");
 	pump(bus);
 	snprintf(save_path,sizeof(save_path),"%s/saved.txt",chooser_directory);

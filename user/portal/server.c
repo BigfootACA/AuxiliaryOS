@@ -24,7 +24,6 @@ void portal_announce(portal*s,const portal_item*item,const char*state){
 void portal_finish(portal*s,size_t index,unsigned choice,bool remember,const char*reason){
 	if(index>=s->count)return;
 	portal_item*item=&s->items[index];
-	ipcbus_writer w;
 	if(choice&&portal_now()>=item->deadline){choice=0;reason="timeout";}
 	if(item->file_chooser){
 		if(portal_chooser_reply(s,item,choice!=0)<0)
@@ -43,15 +42,19 @@ void portal_finish(portal*s,size_t index,unsigned choice,bool remember,const cha
 		else remember=remember&&result>0;
 	}
 	if(item->call){
-		ipcbus_writer_init(&w,NULL,0);
-		ipcbus_write_map_begin(&w);
-		ipcbus_write_key(&w,"id");ipcbus_write_int(&w,item->id);
-		ipcbus_write_key(&w,"choice");ipcbus_write_int(&w,choice);
-		ipcbus_write_key(&w,"remember");ipcbus_write_bool(&w,remember);
-		ipcbus_write_key(&w,"reason");ipcbus_write_string(&w,reason);
-		ipcbus_write_map_end(&w);
-		(void)ipcbus_reply_writer(item->call,0,&w);
-		ipcbus_writer_fini(&w);
+		ipcbus_writer*w=malloc(sizeof(*w));
+		if(!w)(void)ipcbus_reply_error(item->call,-ENOMEM,"org.auxiliaryos.Error.Memory","out of memory");
+		else{
+			ipcbus_writer_init(w,NULL,0);
+			ipcbus_write_map_begin(w);
+			ipcbus_write_key(w,"id");ipcbus_write_int(w,item->id);
+			ipcbus_write_key(w,"choice");ipcbus_write_int(w,choice);
+			ipcbus_write_key(w,"remember");ipcbus_write_bool(w,remember);
+			ipcbus_write_key(w,"reason");ipcbus_write_string(w,reason);
+			ipcbus_write_map_end(w);
+			(void)ipcbus_reply_writer(item->call,0,w);
+			ipcbus_writer_fini(w);free(w);
+		}
 	}
 	portal_announce(s,item,"closed");
 	if(!index)portal_ui_close(s);
@@ -111,6 +114,12 @@ static int32_t file_chooser(int bus,ipcbus_call*call,const ipcbus_message*msg,vo
 	text=ipcbus_view_string(field,&length);
 	if(!text||length>=sizeof(item->current_name)||memchr(text,0,length))return -EINVAL;
 	memcpy(item->current_name,text,length);item->current_name[length]=0;
+	field=ipcbus_view_get(msg->value,"task");
+	if(field.at){
+		text=ipcbus_view_string(field,&length);
+		if(!text||length>=sizeof(item->task)||memchr(text,0,length))return -EINVAL;
+		memcpy(item->task,text,length);item->task[length]=0;
+	}
 	field=ipcbus_view_get(msg->value,"multiple");
 	if(field.at&&!ipcbus_view_bool(field,&multiple))return -EINVAL;
 	item->multiple=multiple&&item->chooser_mode==GUI_FILE_CHOOSER_OPEN;
@@ -363,7 +372,7 @@ static int32_t test_answer(int bus,ipcbus_call*call,const ipcbus_message*msg,voi
 }
 
 int portal_open(portal*s,const char*path){
-	int method;
+	int method,grant,open,revoke,finish;
 	s->path=path?:PORTAL_PATH;
 	s->backend=-1;
 	s->bus=ipcbus_create();
@@ -381,6 +390,13 @@ int portal_open(portal*s,const char*path){
 		ipcbus_create_method(s->bus,s->path,"SaveAt",save_at,s)<0||
 		ipcbus_create_method(s->bus,s->path,"Cancel",cancel,s)<0||
 		ipcbus_create_method(s->bus,s->path,"List",list,s)<0)goto fail;
+	grant=ipcbus_create_method(s->bus,s->path,"GrantUri",portal_uri_grant_method,s);
+	open=ipcbus_create_method(s->bus,s->path,"OpenUri",portal_uri_open_method,s);
+	revoke=ipcbus_create_method(s->bus,s->path,"RevokeUri",portal_uri_revoke_method,s);
+	finish=ipcbus_create_method(s->bus,s->path,"FinishTask",portal_uri_finish_task_method,s);
+	if(grant<0||open<0||revoke<0||finish<0||ipcbus_chmod(grant,0555)<0||
+		ipcbus_chmod(open,0555)<0||ipcbus_chmod(revoke,0555)<0||
+		ipcbus_chmod(finish,0555)<0)goto fail;
 	if(ipcbus_subscribe_prefix(s->bus,"/kernel/usb/adb",adb_event,s)<0||
 		ipcbus_watch_names(s->bus,"/kernel/usb/adb",adb_event,s)<0)goto fail;
 	if(test_enabled()){
@@ -402,6 +418,7 @@ fail:
 void portal_close(portal*s){
 	while(s->count)portal_finish(s,0,0,false,"shutdown");
 	portal_ui_close(s);
+	portal_uri_close(s);
 	if(s->bus>=0)ipcbus_destroy(s->bus);
 	if(s->backend>=0)ipcbus_destroy(s->backend);
 	s->bus=-1;
@@ -410,6 +427,7 @@ void portal_close(portal*s){
 
 int portal_step(portal*s,int timeout){
 	uint64_t now=portal_now();
+	portal_uri_expire(s,now);
 	struct pollfd fds[2]={{.fd=s->bus,.events=POLLIN}};
 	nfds_t count=1;
 	if(s->adb_dirty||now>=s->adb_check){

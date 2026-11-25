@@ -14,6 +14,7 @@
 #define GUI_FILE_CHOOSER_FILTER_NAME_MAX 64U
 #define GUI_FILE_CHOOSER_NAME_MAX 256U
 #define GUI_FILE_CHOOSER_SAVE_MAX (1024U*1024U)
+#define GUI_FILE_CHOOSER_URI_MAX 128U
 
 typedef enum gui_file_chooser_mode{
 	GUI_FILE_CHOOSER_OPEN,
@@ -23,6 +24,7 @@ typedef enum gui_file_chooser_mode{
 
 typedef struct gui_file_chooser_file{
 	char path[GUI_FILE_CHOOSER_PATH_MAX];
+	char uri[GUI_FILE_CHOOSER_URI_MAX];
 	/* Open and folder results own fd; save results own dirfd and name. */
 	int fd;
 	int dirfd;
@@ -45,6 +47,7 @@ struct gui_file_chooser_options{
 	const char*title;
 	const char*current_folder;
 	const char*current_name;
+	const char*task;
 	bool multiple;
 	/*
 	 * Filters are case-sensitive exact names, "*", or a case-insensitive

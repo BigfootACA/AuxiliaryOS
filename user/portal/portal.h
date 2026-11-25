@@ -12,6 +12,13 @@
 #define PORTAL_CHOICES_MAX 4
 #define PORTAL_TIMEOUT_MAX 120000
 #define PORTAL_USER_GROUPS_MAX 32
+#define PORTAL_URI_MAX 64U
+#define PORTAL_URI_TASK_MAX 128U
+#define PORTAL_URI_TOKEN_MAX GUI_FILE_CHOOSER_URI_MAX
+#define PORTAL_URI_LIFETIME_MAX 120000U
+#define PORTAL_URI_DEFAULT_LIFETIME 60000U
+#define PORTAL_URI_ACCESS_READ 1U
+#define PORTAL_URI_ACCESS_WRITE 2U
 
 typedef struct portal_user_credential{
 	uid_t uid;
@@ -40,7 +47,25 @@ typedef struct portal_item{
 	portal_user_credential credential;
 	char current_folder[GUI_FILE_CHOOSER_PATH_MAX],current_name[256];
 	char origin[IPCBUS_PATH_MAX],key[1025];
+	char task[PORTAL_URI_TASK_MAX];
 }portal_item;
+
+typedef struct portal_uri_document{
+	bool used;
+	uint64_t id,owner_bus,expires;
+	uid_t owner_uid;
+	int fd;
+	char uri[PORTAL_URI_TOKEN_MAX],task[PORTAL_URI_TASK_MAX];
+}portal_uri_document;
+
+typedef struct portal_uri_grant{
+	bool used,revoked;
+	uint64_t id,owner_bus,expires;
+	uid_t owner_uid,target_uid;
+	uint32_t access;
+	int fd;
+	char uri[PORTAL_URI_TOKEN_MAX],task[PORTAL_URI_TASK_MAX];
+}portal_uri_grant;
 
 typedef struct portal{
 	int bus,backend,events;
@@ -55,6 +80,9 @@ typedef struct portal{
 	const char*path;
 	const gui_window_client_ops*ops;
 	void*ops_opaque;
+	uint64_t next_uri_id;
+	portal_uri_document documents[PORTAL_URI_MAX];
+	portal_uri_grant grants[PORTAL_URI_MAX];
 }portal;
 
 extern uint64_t portal_now(void);
@@ -90,4 +118,16 @@ extern void portal_credential_save_test_fsync_dir(bool failed);
 extern int portal_chooser_show(portal*s);
 extern void portal_chooser_close(portal*s);
 extern int portal_chooser_reply(portal*s,portal_item*item,bool accepted);
+extern int portal_uri_document_add(portal*s,uint64_t owner_bus,uid_t owner_uid,
+	const char*task,int fd,char*uri,size_t uri_size);
+extern void portal_uri_close(portal*s);
+extern void portal_uri_expire(portal*s,uint64_t now);
+extern int portal_uri_grant_method(int bus,ipcbus_call*call,
+	const ipcbus_message*msg,void*opaque);
+extern int portal_uri_open_method(int bus,ipcbus_call*call,
+	const ipcbus_message*msg,void*opaque);
+extern int portal_uri_revoke_method(int bus,ipcbus_call*call,
+	const ipcbus_message*msg,void*opaque);
+extern int portal_uri_finish_task_method(int bus,ipcbus_call*call,
+	const ipcbus_message*msg,void*opaque);
 #endif

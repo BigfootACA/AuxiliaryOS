@@ -42,6 +42,7 @@ static void gui_file_chooser_answer(int bus,int handle,const ipcbus_message*msg,
 		else if(!accepted&&count)error=EPROTO;
 		for(size_t i=0;!error&&accepted&&i<count;i++){
 			ipcbus_view item=ipcbus_view_at(files,i),path=ipcbus_view_get(item,"path");
+			ipcbus_view uri=ipcbus_view_get(item,"uri");
 			const char*text;
 			size_t length;
 			int fd=-1,dirfd=-1,owned=-1,owned_dir=-1;
@@ -68,6 +69,11 @@ static void gui_file_chooser_answer(int bus,int handle,const ipcbus_message*msg,
 			}
 			memcpy(result.files[i].path,text,length);
 			result.files[i].path[length]=0;
+			text=ipcbus_view_string(uri,&length);
+			if(text&&length<sizeof(result.files[i].uri)){
+				memcpy(result.files[i].uri,text,length);
+				result.files[i].uri[length]=0;
+			}
 			result.count++;
 		}
 		if(!error&&!accepted)error=ECANCELED;
@@ -100,6 +106,12 @@ gui_file_chooser_call*gui_file_chooser_request(
 	ipcbus_write_key(&writer,"title");ipcbus_write_string(&writer,options->title?:"Choose a file");
 	ipcbus_write_key(&writer,"currentFolder");ipcbus_write_string(&writer,options->current_folder?:"");
 	ipcbus_write_key(&writer,"currentName");ipcbus_write_string(&writer,options->current_name?:"");
+	if(options->task&&options->task[0]){
+		if(strlen(options->task)>=GUI_FILE_CHOOSER_URI_MAX){
+			errno=EINVAL;ipcbus_writer_fini(&writer);free(call);return NULL;
+		}
+		ipcbus_write_key(&writer,"task");ipcbus_write_string(&writer,options->task);
+	}
 	ipcbus_write_key(&writer,"multiple");ipcbus_write_bool(&writer,options->multiple&&options->mode==GUI_FILE_CHOOSER_OPEN);
 	ipcbus_write_key(&writer,"filters");ipcbus_write_array_begin(&writer);
 	for(size_t i=0;i<options->filter_count;i++){

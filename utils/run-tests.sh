@@ -120,7 +120,7 @@ VALID_GROUPS="all arm64 arm64-mitigation dvfs gunyah panic early-panic reboot-no
 VALID_GROUPS="$VALID_GROUPS virtio ramfb video fork product fileio private busctl ff-lifetime-close"
 VALID_GROUPS="$VALID_GROUPS ipcbus-death"
 VALID_GROUPS="$VALID_GROUPS compress adb kconf esysmgr early-userspace confd savedstate httpd pkgd"
-VALID_GROUPS="$VALID_GROUPS sh script dlopen gui ff ff-handheld settings regedit bcdedit boot-config hive"
+VALID_GROUPS="$VALID_GROUPS sh script dlopen gui portal ff ff-handheld settings regedit bcdedit boot-config hive"
 VALID_GROUPS="$VALID_GROUPS gui-window-configuration"
 VALID_GROUPS="$VALID_GROUPS gui-xml"
 VALID_GROUPS="$VALID_GROUPS desktop-shell-taskbar"
@@ -2096,6 +2096,11 @@ run_case "gui-xml" 1 yes "loglevel=6 rdinit=/bin/gui-xml-selftest poweroff_after
 expect_in "gui-xml" "$LOGDIR/gui-xml.log" \
 	'gui-xml-selftest: [1-9][0-9]* passed, 0 failed' \
 	'XML subjects, display bindings and restricted script UI pass'
+
+run_case "portal" 1 yes "loglevel=6 rdinit=/bin/portal-selftest poweroff_after_test"
+expect_in "portal" "$LOGDIR/portal.log" \
+	'portal selftest: [1-9][0-9]* checks, 0 failures' \
+	'portal chooser and task-scoped URI grant checks pass'
 
 run_case "settings" 1 yes "loglevel=6 rdinit=/bin/settings-selftest poweroff_after_test" gpu
 expect_in "settings" "$LOGDIR/settings.log" \
