@@ -2310,6 +2310,24 @@ typedef struct clear_frame{
 	char name[256],*path,entries[16384];
 }clear_frame;
 
+static int clear_verify_empty(int fd){
+	char entries[4096];ssize_t length;
+	while((length=getdents64(fd,entries,sizeof(entries)))>0){
+		size_t offset=0;
+		while(offset<(size_t)length){
+			clear_dirent*entry=(void*)(entries+offset);
+			if(entry->record_length<offsetof(clear_dirent,name)+1U||
+			   entry->record_length>(size_t)length-offset||
+			   !memchr(entry->name,0,entry->record_length-offsetof(clear_dirent,name))){
+				errno=EIO;return -1;
+			}
+			offset+=entry->record_length;
+			if(strcmp(entry->name,".")&&strcmp(entry->name,"..")){errno=ENOTEMPTY;return -1;}
+		}
+	}
+	return length<0?-1:0;
+}
+
 #define CLEAR_PRESERVE_FILES 1U
 #define CLEAR_PRESERVE_CACHE 2U
 
@@ -2396,12 +2414,14 @@ static int clear_tree_at(
 					   now.st_dev!=top->expected_dev||now.st_ino!=top->expected_ino||
 					   entry.st_dev!=now.st_dev||entry.st_ino!=now.st_ino||
 					   entry.st_mode!=now.st_mode||entry.st_uid!=now.st_uid||
-					   entry.st_gid!=now.st_gid||mountpoint_present(top->path)==1)goto done;
+					   entry.st_gid!=now.st_gid||mountpoint_present(top->path)!=0)goto done;
+					if(clear_verify_empty(top->fd)<0)goto done;
 					close(top->fd);free(top->path);free(top);top=parent;
 					continue;
 				}
 				if(!parent&&!remove_root){
-					if(data_dir_verify_device(top->fd,uid,root_stat.st_dev,NULL)<0)goto done;
+					if(data_dir_verify_device(top->fd,uid,root_stat.st_dev,NULL)<0||
+					   clear_verify_empty(top->fd)<0)goto done;
 					close(top->fd);free(top->path);free(top);top=NULL;result=0;break;
 				}
 				struct stat self;
