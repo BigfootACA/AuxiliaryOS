@@ -2,39 +2,65 @@
 
 #include"linux-private.h"
 #include<kernel/core/sections.h>
+#include<kernel/mm/memory.h>
 #include<libfdt.h>
 #include<boot-fdt.h>
 #include<kernel/core/kexec-arm64.h>
 
-static int reserved_ranges(kexec_reserved_range*out,size_t*out_count,uint64_t*generation){
+#define KEXEC_DTB_RESERVED_MAX (MEM_MAP_MAX+KEXEC_RESERVED_MAX)
+
+static int append_reserved(boot_fdt_range*out,size_t capacity,size_t*count,uint64_t base,uint64_t size){
+	if(!size)return 0;
+	if(base>UINT64_MAX-size)return EOVERFLOW;
+	uint64_t last=base+size;
+	if(last>UINT64_MAX-(PAGE_SIZE-1))return EOVERFLOW;
+	uint64_t start=round_down(base,PAGE_SIZE),end=round_up(last,PAGE_SIZE);
+	bool merged;
+	do{
+		merged=false;
+		for(size_t other=0;other<*count;other++){
+			uint64_t other_end=out[other].base+out[other].size;
+			if(start<other_end&&out[other].base<end){
+				start=MIN(start,out[other].base);
+				end=MAX(end,other_end);
+				out[other]=out[--*count];
+				merged=true;
+				break;
+			}
+		}
+	}while(merged);
+	if(*count==capacity)return E2BIG;
+	out[(*count)++]=(boot_fdt_range){.base=start,.size=end-start};
+	return 0;
+}
+
+static int reserved_ranges(
+	boot_fdt_range*out,size_t capacity,size_t*out_count,
+	uint64_t*generation,uint64_t*physical_reservation_generation
+){
 	kexec_reserved_range snapshot[KEXEC_RESERVED_MAX];
+	memory_map*maps=NULL;
 	size_t count=0,used=0;
 	int error=kexec_reserved_snapshot(snapshot,KEXEC_RESERVED_MAX,&count,generation);
 	if(error)return error;
+	maps=malloc(MEM_MAP_MAX*sizeof(*maps));
+	if(!maps)return ENOMEM;
+	size_t map_count=0;
+	error=mm_phy_reservation_snapshot(
+		maps,MEM_MAP_MAX,&map_count,physical_reservation_generation);
+	if(error)goto done;
+	for(size_t index=0;index<map_count;index++){
+		const memory_map*map=maps+index;
+		if(map->type!=MEM_RESERVED&&map->type!=MEM_FIRMWARE)continue;
+		if((error=append_reserved(out,capacity,&used,map->base,map->size)))goto done;
+	}
 	for(size_t index=0;index<count;index++){
-		uint64_t base=snapshot[index].base,size=snapshot[index].size;
-		if(!size||base>UINT64_MAX-size)return EOVERFLOW;
-		uint64_t last=base+size;
-		if(last>UINT64_MAX-(PAGE_SIZE-1))return EOVERFLOW;
-		uint64_t start=round_down(base,PAGE_SIZE),end=round_up(last,PAGE_SIZE);
-		bool merged;
-		do{
-			merged=false;
-			for(size_t other=0;other<used;other++){
-				uint64_t other_end=out[other].base+out[other].size;
-				if(start<other_end&&out[other].base<end){
-					start=MIN(start,out[other].base);
-					end=MAX(end,other_end);
-					out[other]=out[--used];
-					merged=true;
-					break;
-				}
-			}
-		}while(merged);
-		out[used++]=(kexec_reserved_range){.base=start,.size=end-start};
+		if((error=append_reserved(out,capacity,&used,snapshot[index].base,snapshot[index].size)))goto done;
 	}
 	*out_count=used;
-	return 0;
+done:
+	free(maps);
+	return error;
 }
 
 int kexec_linux_build_file(
@@ -43,6 +69,7 @@ int kexec_linux_build_file(
 	kexec_linux_input kernel={0},initrd={0};
 	void*tree=NULL;
 	char*commandline=NULL;
+	boot_fdt_range*ranges=NULL;
 	size_t kernel_length=0,initrd_length=0,tree_length=0;
 	kexec_linux_image*image=NULL;
 	*out=NULL;
@@ -95,13 +122,16 @@ int kexec_linux_build_file(
 		initrd_length?BOOT_FDT_INITRD_PLACEHOLDER:0,initrd_length,commandline_length?commandline:NULL,&tree,&tree_length
 	);
 	if(error)goto done;
-	kexec_reserved_range reserved[KEXEC_RESERVED_MAX];
-	boot_fdt_range ranges[KEXEC_RESERVED_MAX];
+	ranges=malloc(KEXEC_DTB_RESERVED_MAX*sizeof(*ranges));
+	if(!ranges){
+		error=ENOMEM;
+		goto done;
+	}
 	size_t reserved_count=0;
-	uint64_t generation=0;
-	if((error=reserved_ranges(reserved,&reserved_count,&generation)))goto done;
-	for(size_t index=0;index<reserved_count;index++)
-		ranges[index]=(boot_fdt_range){.base=reserved[index].base,.size=reserved[index].size};
+	uint64_t generation=0,physical_reservation_generation=0;
+	if((error=reserved_ranges(
+		ranges,KEXEC_DTB_RESERVED_MAX,&reserved_count,
+		&generation,&physical_reservation_generation)))goto done;
 	if(reserved_count&&(error=boot_fdt_native_reserve(&tree,&tree_length,ranges,reserved_count)))goto done;
 	kexec_linux_layout layout;
 	if((error=kexec_linux_find_layout(&header,initrd_length,tree_length,&layout)))goto done;
@@ -127,8 +157,11 @@ int kexec_linux_build_file(
 		goto done;
 	}
 	kexec_plan_track_reserved_generation(image->plan,generation);
+	kexec_plan_track_physical_reservation_generation(image->plan,physical_reservation_generation);
 	image->reservation_generation=generation;
+	image->physical_reservation_generation=physical_reservation_generation;
 	image->reservation_tracked=true;
+	image->physical_reservation_tracked=true;
 	error=kexec_plan_stage_read(
 		image->plan,layout.kernel,kexec_linux_input_read,&kernel,kernel_length,layout.kernel_size,
 		KEXEC_MEMORY_READ|KEXEC_MEMORY_WRITE|KEXEC_MEMORY_EXECUTE
@@ -145,6 +178,7 @@ int kexec_linux_build_file(
 done:
 	kexec_linux_image_destroy(image);
 	free(tree);
+	free(ranges);
 	free(commandline);
 	kexec_linux_input_close(&initrd);
 	kexec_linux_input_close(&kernel);

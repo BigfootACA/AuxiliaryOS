@@ -185,6 +185,9 @@ extern size_t mm_get_heap_size(void);
 extern size_t mm_get_heap_usage(void);
 #if defined(HAVE_mem_type)
 extern size_t mm_get_phy_type_size(mem_type type);
+/* Copy the live physical map and its reservation-only generation. */
+extern int mm_phy_reservation_snapshot(memory_map*map,size_t capacity,size_t*count,uint64_t*generation);
+extern uint64_t mm_phy_reservation_generation(void);
 #endif
 #endif
 extern int mm_add_phy_mem(memory_map*item);

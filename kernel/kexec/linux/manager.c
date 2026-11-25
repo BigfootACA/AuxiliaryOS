@@ -153,8 +153,8 @@ int kexec_linux_execute(void){
 	if(!loaded_image)error=EINVAL;
 	else if(loaded_image->reservation_tracked&&
 		loaded_image->reservation_generation!=kexec_reserved_generation())error=ESTALE;
-	else if(loaded_image->inventory_tracked&&
-		!mm_inventory_snapshot_valid(loaded_image->inventory_generation))error=ESTALE;
+	else if(loaded_image->physical_reservation_tracked&&
+		mm_phy_reservation_generation()!=loaded_image->physical_reservation_generation)error=ESTALE;
 	else{
 		kexec_plan*plan=loaded_image->plan;
 		error=kexec_plan_prepare(plan,&kexec_linux_backend,loaded_image);

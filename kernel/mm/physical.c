@@ -74,6 +74,11 @@ static spinlock map_lock=spinlock_initiator;
 static void(*publish_hook)(void);
 REGISTER_MM_INVENTORY_LOCK(physical_map,&map_lock);
 static mutex ram_registration_lock=mutex_initiator("mm-ram-registration");
+static uint64_t phy_reservation_generation=1;
+
+static bool is_phy_reservation_type(mem_type type){
+	return type==MEM_RESERVED||type==MEM_FIRMWARE;
+}
 
 /*
  * Who wins where two ranges overlap. Higher wins.
@@ -330,6 +335,7 @@ void mm_phy_map_reset(void){
 	phy_map_error=0;
 	phy_map_strict=false;
 	mem_map_initialized=false;
+	__atomic_add_fetch(&phy_reservation_generation,1,__ATOMIC_SEQ_CST);
 	mm_inventory_write_end();
 	spinlock_unlock(&map_lock);
 }
@@ -432,6 +438,24 @@ int mm_inventory_copy_map(memory_map*map,size_t capacity,size_t*count){
 	return r;
 }
 
+int mm_phy_reservation_snapshot(memory_map*map,size_t capacity,size_t*count,uint64_t*generation){
+	int r=0;
+	if(!count||!generation)return EINVAL;
+	spinlock_lock(&map_lock);
+	normalize_if_dirty_locked();
+	*count=phy_map_count;
+	*generation=__atomic_load_n(&phy_reservation_generation,__ATOMIC_SEQ_CST);
+	if(phy_map_count>capacity)r=ENOSPC;
+	else if(!map&&phy_map_count)r=EINVAL;
+	else if(phy_map_count)memcpy(map,phy_map,phy_map_count*sizeof(*map));
+	spinlock_unlock(&map_lock);
+	return r;
+}
+
+uint64_t mm_phy_reservation_generation(void){
+	return __atomic_load_n(&phy_reservation_generation,__ATOMIC_ACQUIRE);
+}
+
 size_t mm_get_phy_type_size(mem_type type){
 	size_t i,cnt=0;
 	spinlock_lock(&map_lock);
@@ -497,6 +521,8 @@ static int register_phy_mem(memory_map*item,bool update_mmu){
 		void(*hook)(void)=__atomic_load_n(&publish_hook,__ATOMIC_ACQUIRE);
 		if(unlikely(hook))hook();
 		__atomic_add_fetch(&phy_map_generation,1,__ATOMIC_RELEASE);
+		if(is_phy_reservation_type(item->type))
+			__atomic_add_fetch(&phy_reservation_generation,1,__ATOMIC_SEQ_CST);
 	}
 	mm_inventory_write_end();
 	spinlock_unlock(&map_lock);
@@ -570,6 +596,7 @@ int mm_phy_release_reserved(uintn_t base,size_t len,const char*name){
 	if(!r){
 		normalize_locked();
 		__atomic_add_fetch(&phy_map_generation,1,__ATOMIC_RELEASE);
+		__atomic_add_fetch(&phy_reservation_generation,1,__ATOMIC_SEQ_CST);
 	}
 	mm_inventory_write_end();
 	spinlock_unlock(&map_lock);

@@ -356,6 +356,32 @@ static void file_second_memory_bank(void){
 	free(tree);
 }
 
+static void file_live_reserved_ranges(void){
+	const uint64_t reserved=UINT64_C(0x300000000);
+	const uint64_t firmware=UINT64_C(0x310000000);
+	const size_t size=2*PAGE_SIZE;
+	memory_map reserved_map={.base=reserved,.size=size,.type=MEM_RESERVED,.flags.num=MEM_FLAG_RW};
+	memory_map firmware_map={.base=firmware,.size=size,.type=MEM_FIRMWARE,.flags.num=MEM_FLAG_READABLE};
+	void*tree=test_fdt(true);
+	kexec_linux_image*image=NULL;
+	strlcpy(reserved_map.name,"kexec-test-reserved",sizeof(reserved_map.name));
+	strlcpy(firmware_map.name,"kexec-test-firmware",sizeof(firmware_map.name));
+	if(!check(tree!=NULL,"build a hardware tree for live-map reservations"))return;
+	if(!check(!mm_add_phy_mem(&reserved_map),"add a live MEM_RESERVED range"))goto done;
+	if(!check(!mm_add_phy_mem(&firmware_map),"add a live MEM_FIRMWARE range"))goto done;
+	int error=build_file(tree,&image);
+	if(check(!error&&image,"load a native Image with live reserved and firmware ranges")){
+		size_t dtb_size=0;
+		const void*dtb=image_dtb(image,&dtb_size);
+		check(dtb&&!fdt_check_full(dtb,dtb_size),"locate the staged DTB with live reservations");
+		check(has_reserved_range(dtb,reserved,size)&&has_reserved_range(dtb,firmware,size),
+			"publish every live MEM_RESERVED and MEM_FIRMWARE range");
+	}
+done:
+	kexec_linux_image_destroy(image);
+	free(tree);
+}
+
 static void file_reserved_memory(void){
 	const uint64_t base=UINT64_C(0x400000000),size=3*PAGE_SIZE;
 	void*tree=test_fdt_existing_reserved();
@@ -426,6 +452,7 @@ static int selftest(void){
 	control_exclusion();
 	file_without_memory();
 	file_second_memory_bank();
+	file_live_reserved_ranges();
 	file_reserved_memory();
 	layout_reservation();
 	file_late_physical_range();
