@@ -533,7 +533,21 @@ static int run_cancel_fixture(const char*output,int*cancel_status,bool*checkpoin
 	if(poll(&waiter,1,2000)>0){
 		char mark;
 		(void)read(ready[0],&mark,1);
-		(void)kill(wget,SIGINT);
+		bool prefix=false;
+		for(unsigned attempt=0;attempt<200&&!prefix;attempt++){
+			char temporary[256];
+			struct stat info;
+			for(unsigned number=0;number<100;number++){
+				snprintf(temporary,sizeof(temporary),"%s.part.%ld.%u",
+					output,(long)wget,number);
+				if(stat(temporary,&info)==0&&info.st_size>=5){
+					prefix=true;break;
+				}
+			}
+			if(!prefix)poll(NULL,0,10);
+		}
+		if(prefix)(void)kill(wget,SIGINT);
+		else (void)kill(wget,SIGKILL);
 	}else (void)kill(wget,SIGKILL);
 	while(waitpid(wget,&first_status,0)<0&&errno==EINTR);
 	if(cancel_status)*cancel_status=first_status;
