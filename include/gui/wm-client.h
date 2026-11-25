@@ -43,6 +43,15 @@ extern int gui_wm_client_restore_or_minimize(
 	const char*path,uint32_t window_id,bool*minimized
 );
 extern int gui_wm_client_show_desktop(const char*path);
+extern int gui_wm_client_enter_kiosk(const char*path,uint32_t window_id);
+extern int gui_wm_client_exit_kiosk(const char*path);
+typedef struct gui_wm_kiosk_status{
+	bool active;
+	uint32_t window_id;
+}gui_wm_kiosk_status;
+extern int gui_wm_client_kiosk_status(
+	const char*path,gui_wm_kiosk_status*status
+);
 extern int gui_wm_client_ime_show(const char*path,uint32_t window_id);
 extern int gui_wm_client_ime_hide(const char*path);
 /* The user calls the on-screen keyboard up, which shows it even with a keyboard plugged in, or puts it down. */

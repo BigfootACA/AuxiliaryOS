@@ -61,6 +61,7 @@ void desktop_session_options_usage(const char*name){
 		"      --nav MODE            buttons or gestures\n"
 		"      --dpi N               LVGL display DPI (default: reported by each display)\n"
 		"      --cutout X,Y,W,H      punch-hole cutout rectangle\n"
+		"      --kiosk PROGRAM       start one protected fullscreen program\n"
 		"  -n, --no-notifications    do not start notificationd\n"
 		"      --no-assistive        do not start assistive\n"
 		"      --no-image-daemon     do not start imaged; programs decode their own images\n"
@@ -165,6 +166,11 @@ static int session_parse_cutout(desktop_session_options*options,const char*text)
 	return session_copy(options->cutout,sizeof(options->cutout),text);
 }
 
+static int session_parse_kiosk(desktop_session_options*options,const char*text){
+	if(!text||text[0]!='/'){errno=EINVAL;return -1;}
+	return session_copy(options->kiosk,sizeof(options->kiosk),text);
+}
+
 static bool session_has_display(
 	const desktop_session_options*options,unsigned display
 ){
@@ -186,6 +192,7 @@ int desktop_session_options_parse(
 		desktop_session_opt_nav,
 		desktop_session_opt_dpi,
 		desktop_session_opt_cutout,
+		desktop_session_opt_kiosk,
 	};
 	static const struct option long_options[]={
 		{"display",required_argument,NULL,'d'},
@@ -196,6 +203,7 @@ int desktop_session_options_parse(
 		{"nav",required_argument,NULL,desktop_session_opt_nav},
 		{"dpi",required_argument,NULL,desktop_session_opt_dpi},
 		{"cutout",required_argument,NULL,desktop_session_opt_cutout},
+		{"kiosk",required_argument,NULL,desktop_session_opt_kiosk},
 		{"no-notifications",no_argument,NULL,'n'},
 		{"no-assistive",no_argument,NULL,desktop_session_opt_no_assistive},
 		{"no-image-daemon",no_argument,NULL,desktop_session_opt_no_images},
@@ -226,6 +234,9 @@ int desktop_session_options_parse(
 			break;
 		case desktop_session_opt_cutout:
 			if(session_parse_cutout(options,optarg)<0)return -1;
+			break;
+		case desktop_session_opt_kiosk:
+			if(session_parse_kiosk(options,optarg)<0)return -1;
 			break;
 		case 'n':options->no_notifications=true;break;
 		case desktop_session_opt_no_assistive:options->no_assistive=true;break;

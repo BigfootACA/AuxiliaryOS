@@ -19,6 +19,7 @@
 #define DESKTOP_SESSION_BOOTMENU_APP "/usr/share/auxiliaryos/apps/bootmenu.desktop"
 /* How long the rest wait for imaged to serve before starting without it. */
 #define DESKTOP_SESSION_IMAGES_WAIT_MS 3000U
+#define DESKTOP_SESSION_KIOSK_PATH_MAX 256U
 
 typedef struct desktop_session_options desktop_session_options;
 typedef struct desktop_session_process_ops desktop_session_process_ops;
@@ -67,6 +68,7 @@ struct desktop_session_options{
 	char nav[16];
 	char dpi[8];
 	char cutout[64];
+	char kiosk[DESKTOP_SESSION_KIOSK_PATH_MAX];
 	size_t display_count;
 	size_t display_capacity;
 	size_t input_count;

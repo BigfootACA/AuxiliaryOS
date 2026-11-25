@@ -295,6 +295,9 @@ typedef struct shell_state{
 	uint32_t active_window_id;
 	/* The application last started on a phone, until its window is known. */
 	pid_t launch_pid;
+	char kiosk_program[256];
+	bool kiosk_pending;
+	uint32_t kiosk_window_id;
 	char active_title[64];
 	uint64_t task_signature;
 	bool task_signature_valid;
@@ -389,6 +392,7 @@ static bool shell_desktop_shortcuts_dirty=true;
 
 static size_t shell_launcher_selected_app(const shell_state*state);
 static void shell_start_app(const char*program);
+static void shell_poll_kiosk(shell_state*state);
 static size_t shell_task_title_limit(
 	const char*title,size_t length,const lv_font_t*font,size_t width
 );
@@ -1425,6 +1429,7 @@ static void shell_usage(const char*name){
 		"      --dpi=N              display DPI (default from prefs)\n"
 		"      --cutout=X,Y,W,H     punch-hole cutout rectangle\n"
 		"      --session-pid=PID    desktop-session supervisor PID\n"
+		"      --kiosk=PROGRAM      start one protected fullscreen program\n"
 		"      --once               render once and exit\n"
 		"  -h, --help               display this help and exit\n",
 		name,WM_BUS_PREFIX
@@ -2296,10 +2301,10 @@ static void shell_start_app(const char*program){
 		_exit(127);
 	}
 	fprintf(stdout,"desktop-shell: launch %s pid %d\n",program,(int)child);
+	shell_main.launch_pid=child;
 	if(shell_main.ui_mode==SHELL_MODE_MOBILE){
 		/* The search that found it is done with the keyboard; an app that types asks again. */
 		(void)gui_wm_client_ime_hide(shell_main.wm_path);
-		shell_main.launch_pid=child;
 		for(size_t index=0;index<shell_main.apps.count;index++)
 			if(!strcmp(shell_main.apps.items[index].program,program)){
 				if(shell_go_app(&shell_main,0,desktop_shell_launcher_app_title(&shell_main.apps.items[index]))<0)
@@ -2313,6 +2318,31 @@ static void shell_start_app(const char*program){
 		shell_launcher_want_valid=true;
 	}
 	shell_chrome_dirty=true;
+}
+
+static void shell_poll_kiosk(shell_state*state){
+	struct wm_window_info*windows=NULL;
+	gui_wm_kiosk_status status;
+	size_t count=0;
+	if(!state||!state->kiosk_pending||!state->launch_pid)return;
+	if(gui_wm_client_kiosk_status(state->wm_path,&status)==0&&status.active){
+		state->kiosk_window_id=status.window_id;
+		state->kiosk_pending=false;
+		return;
+	}
+	if(gui_wm_client_list(state->wm_path,NULL,0,&count)<0||!count)return;
+	if(!(windows=calloc(count,sizeof(*windows))))return;
+	if(gui_wm_client_list(state->wm_path,windows,count,&count)<0){free(windows);return;}
+	for(size_t index=0;index<count;index++){
+		if(windows[index].owner_pid!=state->launch_pid||
+			shell_is_shell_surface(windows[index].title))continue;
+		if(gui_wm_client_enter_kiosk(state->wm_path,windows[index].id)==0){
+			state->kiosk_window_id=windows[index].id;
+			state->kiosk_pending=false;
+		}
+		break;
+	}
+	free(windows);
 }
 
 static void shell_launch(lv_event_t*event){
@@ -6538,6 +6568,7 @@ int desktop_shell_main(int argc,char**argv){
 		SHELL_OPT_NAV,
 		SHELL_OPT_CUTOUT,
 		SHELL_OPT_SESSION_PID,
+		SHELL_OPT_KIOSK,
 	};
 	static const struct option options[]={
 		{"display",required_argument,NULL,'d'},
@@ -6551,6 +6582,7 @@ int desktop_shell_main(int argc,char**argv){
 		{"nav",required_argument,NULL,SHELL_OPT_NAV},
 		{"cutout",required_argument,NULL,SHELL_OPT_CUTOUT},
 		{"session-pid",required_argument,NULL,SHELL_OPT_SESSION_PID},
+		{"kiosk",required_argument,NULL,SHELL_OPT_KIOSK},
 		{"once",no_argument,NULL,SHELL_OPT_ONCE},
 		{"help",no_argument,NULL,'h'},
 		{NULL,0,NULL,0},
@@ -6639,6 +6671,12 @@ int desktop_shell_main(int argc,char**argv){
 		if(shell_parse_unsigned(optarg,INT_MAX,&supervisor_pid)<0||!supervisor_pid)
 			return shell_invalid_options(argv[0]);
 		break;
+	case SHELL_OPT_KIOSK:
+		if(optarg[0]!='/'||strlen(optarg)>=sizeof(shell_main.kiosk_program))
+			return shell_invalid_options(argv[0]);
+		strcpy(shell_main.kiosk_program,optarg);
+		shell_main.kiosk_pending=true;
+		break;
 	case SHELL_OPT_ONCE:once=true;break;
 	case 'h':
 		shell_usage(argv[0]);
@@ -6701,6 +6739,7 @@ int desktop_shell_main(int argc,char**argv){
 		errno=saved;
 		return 1;
 	}
+	if(shell_main.kiosk_pending)shell_start_app(shell_main.kiosk_program);
 	/*
 	 * Lock Screen / IME are fullscreen surfaces. Creating them before the
 	 * event loop left desktop-shell stuck so Apps never saw pointer events.
@@ -6762,6 +6801,7 @@ int desktop_shell_main(int argc,char**argv){
 		aux_lv_tick(16);
 		shell_poll_wallpaper_power(&shell_main,ms);
 		shell_watch_wm(&shell_main,ms);
+		shell_poll_kiosk(&shell_main);
 		shell_publish_workarea(&shell_main,false);
 		shell_update_dock_occlusion(&shell_main,ms);
 		shell_poll_launcher_requests(&shell_main,ms);

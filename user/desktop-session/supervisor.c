@@ -79,6 +79,12 @@ static size_t session_build_argv(
 			count=session_add_arg(arguments,capacity,count,options->cutout);
 			if(count==SIZE_MAX)return SIZE_MAX;
 		}
+		if(options->kiosk[0]&&service->display_index==0){
+			count=session_add_arg(arguments,capacity,count,"--kiosk");
+			if(count==SIZE_MAX)return SIZE_MAX;
+			count=session_add_arg(arguments,capacity,count,options->kiosk);
+			if(count==SIZE_MAX)return SIZE_MAX;
+		}
 	}else if(service->id==DESKTOP_SESSION_SERVICE_IMAGES){
 		count=session_add_arg(arguments,capacity,count,"/bin/imaged");
 		if(count==SIZE_MAX)return SIZE_MAX;
@@ -205,7 +211,7 @@ static int session_spawn(
 	pid_t pid;
 	int saved;
 	if(session->options->input_count>(SIZE_MAX-24U)/2U){errno=EOVERFLOW;return -1;}
-	capacity=24U+2U*session->options->input_count;
+	capacity=26U+2U*session->options->input_count;
 	if(!(arguments=calloc(capacity,sizeof(*arguments))))return -1;
 	count=session_build_argv(session,service,arguments,capacity);
 	if(count==SIZE_MAX){free(arguments);errno=E2BIG;return -1;}

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"../wm-private.h"
+#include"../kiosk-policy.h"
 #include<gui/wm-client.h>
 #include"../../gui/tests/window-fake.h"
 #include<errno.h>
@@ -1491,6 +1492,43 @@ static void test_configuration_retry_path(void){
 out:
 	wm_configuration_test_clear(&state);
 	if(owner>=0)ipcbus_destroy(owner);
+
+static void test_kiosk_policy(void){
+	wm_kiosk_policy policy={0};
+	wm_state state={0};
+	struct window_event event={
+		.type=WINDOW_EVENT_TOUCH_DOWN,
+		.flags=WINDOW_EVENT_GLOBAL,
+		.window_id=18,
+	};
+	errno=0;
+	check(wm_kiosk_policy_enter(&policy,17)==0&&policy.active&&
+		policy.window_id==17,"Kiosk entry binds one fullscreen window");
+	check(wm_kiosk_policy_allows(&policy,17)&&
+		!wm_kiosk_policy_allows(&policy,18),
+		"Kiosk policy rejects a different task");
+	errno=0;
+	check(wm_kiosk_policy_enter(&policy,18)<0&&errno==EBUSY&&
+		policy.window_id==17,"a second Kiosk entry cannot replace the task");
+	check(wm_kiosk_policy_exit(&policy)==0&&!policy.active&&
+		wm_kiosk_policy_allows(&policy,18),"Kiosk exit restores task admission");
+	errno=0;
+	check(wm_kiosk_policy_exit(&policy)<0&&errno==ENOENT,
+		"repeated Kiosk exit is rejected");
+	errno=0;
+	check(wm_kiosk_policy_enter(&policy,0)<0&&errno==EINVAL&&!policy.active,
+		"zero task identifiers cannot enter Kiosk");
+	state.kiosk=(wm_kiosk_policy){.active=true,.window_id=17};
+	check(wm_handle_global_input(&state,&event)==0&&!state.edge_back.active,
+		"Kiosk drops a touch that could begin a system gesture");
+	event=(struct window_event){
+		.type=WINDOW_EVENT_KEYBOARD_KEY,
+		.flags=WINDOW_EVENT_GLOBAL,
+		.window_id=18,
+		.input={.input_code=KEY_MENU,.input_value=1},
+	};
+	check(wm_handle_global_input(&state,&event)==0&&!state.launcher_requests,
+		"Kiosk drops a global launcher shortcut");
 }
 
 int main(void){
@@ -1519,6 +1557,7 @@ int main(void){
 	test_nested_transient_geometry();
 	test_nested_transient_cleanup();
 	test_configuration_retry_path();
+	test_kiosk_policy();
 	if(failures){
 		printf("window-manager selftest: %u failure(s)\n",failures);
 		return 1;

@@ -297,6 +297,18 @@ static void test_options(void){
 			"session parser rejects the reserved all-ones output index");
 	}
 	{
+		char*valid[]={(char*)"desktop-session",(char*)"--kiosk",(char*)"/bin/kiosk-app",NULL};
+		char*invalid[]={(char*)"desktop-session",(char*)"--kiosk",(char*)"relative",NULL};
+		reset_options(&options);
+		check(desktop_session_options_parse(3,valid,&options)==0&&
+			!strcmp(options.kiosk,"/bin/kiosk-app"),
+			"session parser accepts an absolute kiosk program");
+		reset_options(&options);
+		errno=0;
+		check(desktop_session_options_parse(3,invalid,&options)<0&&errno==EINVAL,
+			"session parser rejects a relative kiosk program");
+	}
+	{
 		char*invalid[]={
 			(char*)"desktop-session",(char*)"--input-display",
 			(char*)"4294967295:/dev/input/event1",NULL,
@@ -378,6 +390,24 @@ static void test_options(void){
 }
 
 static void test_argv_and_optional_service(void){
+	/* The kiosk option is forwarded only to the primary shell. */
+	reset_options(&options);
+	options.supervisor_pid=42;
+	options.kiosk[0]='/';strcpy(options.kiosk,"/bin/kiosk-app");
+	options.once=true;
+	check(add_fixture_display(&options,"0",0)==0&&desktop_session_init(
+		&session,&options,&mock_process,&mock_clock,&mock
+	)==0&&desktop_session_start(&session)==0&&mock.argument_counts[2]>0,
+		"kiosk option starts the primary shell fixture");
+	if(mock.argument_counts[2]>0){
+		bool found=false;
+		for(size_t index=0;index<mock.argument_counts[2];index++)
+			if(!strcmp(mock.arguments[2][index],"--kiosk")&&index+1<mock.argument_counts[2]&&
+				!strcmp(mock.arguments[2][index+1],"/bin/kiosk-app"))found=true;
+		check(found,"primary shell receives the kiosk program");
+	}
+	(void)desktop_session_shutdown(&session);
+	desktop_session_destroy(&session);
 	check(start_session(false,false,false)==0&&mock.spawn_count==7,
 		"session starts per-display services and one notification daemon");
 	/* Without --dpi the manager and shell follow the density each display reports. */

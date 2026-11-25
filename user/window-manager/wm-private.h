@@ -14,6 +14,7 @@
 #include<stddef.h>
 #include<stdint.h>
 #include<sys/window.h>
+#include"kiosk-policy.h"
 
 #define WM_INITIAL_FRAME_CAPACITY 8U
 #define WM_BUS_ERROR "org.auxiliaryos.wm.Error."
@@ -51,6 +52,7 @@ enum wm_frame_request{
 #define WM_ICON_DEFAULT_SIZE shell_prefs_px(16U)
 #define WM_ICON_MAX_SIZE 128U
 #define WM_SHOW_QUEUE_MAX 32U
+#define WM_KIOSK_HIDDEN_MAX 128U
 #define WM_TITLEBAR_RADIUS shell_prefs_px(12U)
 /* A chrome length given at SHELL_PREFS_DPI_DEFAULT, as an LVGL coordinate. */
 #define WM_PX(value) ((int32_t)shell_prefs_px(value))
@@ -80,6 +82,23 @@ struct wm_transient{
 	bool modal;
 	bool fill_parent;
 };
+
+struct wm_kiosk_hidden_window{
+	uint32_t id;
+	bool visible;
+	bool fullscreen;
+};
+
+struct wm_kiosk_restore_window{
+	uint32_t width;
+	uint32_t height;
+	int64_t x;
+	int64_t y;
+	bool visible;
+	bool fullscreen;
+	bool valid;
+};
+
 typedef struct wm_show_request{
 	ipcbus_call*call;
 	uint32_t id;
@@ -234,6 +253,11 @@ struct wm_state{
 	uint32_t workarea_bottom;
 	bool workarea_published;
 	bool locked;
+	wm_kiosk_policy kiosk;
+	struct wm_kiosk_hidden_window*kiosk_hidden;
+	size_t kiosk_hidden_count;
+	size_t kiosk_hidden_capacity;
+	struct wm_kiosk_restore_window kiosk_restore;
 	uint32_t modal_id,modal_return_id;
 	wm_border_drag border_drag;
 	wm_edge_back edge_back;

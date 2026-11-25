@@ -276,6 +276,12 @@ static void manifest_tests(void){
 		"\"activities\":[{\"id\":\"hello-world.main\",\"exported\":true,"
 		"\"entry\":{\"view\":\"/apps/main.xml\"}}]}"))==0,
 		"a complete Kiosk declaration validates");
+	rejects_manifest("Kiosk entry must advertise Kiosk support when types are listed",
+		"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1},"
+		"\"desktopEntry\":\"/a.desktop\",\"shellPolicy\":{\"kiosk\":{\"entry\":\"hello-world.main\","
+		"\"recoveryComponent\":\"hello-world.recovery/hello-world.recovery.Main\"}},"
+		"\"activities\":[{\"id\":\"hello-world.main\",\"exported\":true,"
+		"\"entry\":{\"view\":\"/apps/main.xml\"},\"window\":{\"supportedTypes\":[\"Phone\"]}}]}");
 	{
 		char json[8192];size_t used=0;unsigned activities=33;
 		used+=(size_t)snprintf(json+used,sizeof(json)-used,

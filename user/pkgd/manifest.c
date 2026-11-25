@@ -553,10 +553,17 @@ static int validate_shell_policy(const pkgd_manifest*out){
 		if(activity->supported_type_count&&!car_type){errno=EINVAL;return -1;}
 	}
 	if(out->kiosk_entry[0]){
-		bool found=false;
+		bool found=false,kiosk_type=false;
+		const pkgd_activity*entry=NULL;
 		for(size_t i=0;i<out->activity_count;i++)
-			if(!strcmp(out->kiosk_entry,out->activities[i].id)&&out->activities[i].exported)found=true;
+			if(!strcmp(out->kiosk_entry,out->activities[i].id)&&out->activities[i].exported){
+				found=true;
+				entry=&out->activities[i];
+			}
 		if(!found){errno=EINVAL;return -1;}
+		for(size_t i=0;entry&&i<entry->supported_type_count;i++)
+			if(!strcmp(entry->supported_types[i],"Kiosk"))kiosk_type=true;
+		if(entry&&entry->supported_type_count&&!kiosk_type){errno=EINVAL;return -1;}
 	}
 	return 0;
 }

@@ -24,6 +24,8 @@
  *   SetWorkarea {id, top, bottom}
  *                              the shell's window only
  *   Activity                   {timestamp, launcherRequests}
+ *   EnterKiosk, ExitKiosk     administrator-only policy changes
+ *   KioskStatus               {active, id}
  *   Snapshot {id, width, height}
  *                              {width, height, stride, frame, pixels}, the
  *                              window scaled to width x height
@@ -62,7 +64,8 @@
 #define WM_CHANGE_IME      UINT32_C(0x00000004)
 /* Someone asked for the saved preferences to be read again. */
 #define WM_CHANGE_PREFS    UINT32_C(0x00000008)
-#define WM_CHANGE_ALL      UINT32_C(0x0000000f)
+#define WM_CHANGE_KIOSK    UINT32_C(0x00000010)
+#define WM_CHANGE_ALL      UINT32_C(0x0000001f)
 
 #define WM_SNAPSHOT_VERSION 1U
 
