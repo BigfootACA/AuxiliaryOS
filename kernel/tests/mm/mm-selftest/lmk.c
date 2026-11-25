@@ -2,6 +2,8 @@
 
 #include"mm-selftest-private.h"
 #include<kernel/mm/lmk.h>
+#include<kernel/mm/page.h>
+#include<kernel/mm/page-range.h>
 
 static unsigned lmk_publishes;
 
@@ -32,10 +34,14 @@ void test_lmk_pressure(void){
 		"a continuing low episode is not republished");
 	mm_lmk_test_run(10,8,10,350);
 	mm_lmk_status_get(&status);
+	check(status.low&&status.episode==1&&status.sequence==1,
+		"low pressure does not poll while the watermark is in the hysteresis band");
+	mm_lmk_test_post_reclaim(0,normal_flags,true,10,8,10,400);
+	mm_lmk_status_get(&status);
 	check(!status.low&&status.episode==1&&status.sequence==2,
-		"high watermark ends the low episode once");
-	mm_lmk_test_post_reclaim(0,normal_flags,true,7,8,10,400);
-	mm_lmk_test_run(8,8,10,500);
+		"a high watermark event ends the low episode once");
+	mm_lmk_test_post_reclaim(0,normal_flags,true,7,8,10,500);
+	mm_lmk_test_run(8,8,10,600);
 	mm_lmk_status_get(&status);
 	check(!status.low&&status.episode==1&&status.sequence==2,
 		"returning to low before confirmation cancels the pending work");
@@ -81,12 +87,10 @@ void test_lmk_pressure(void){
 	mm_lmk_test_finish();
 
 	mm_lmk_test_begin();
-	mm_lmk_test_post_reclaim(0,normal_flags,true,7,8,10,0);
-	mm_lmk_test_run(7,8,10,100);
-	mm_lmk_test_interleave(7,8,10,3,10,8,10,4);
+	mm_lmk_test_interleave(10,8,10,7,8,10);
 	mm_lmk_status_get(&status);
-	check(!status.low&&status.sequence==2,
-		"an older worker sample cannot overwrite a newer recovery sample");
+	check(status.low&&status.episode==1&&status.sequence==1,
+		"a newer low snapshot cannot be overwritten by an older high snapshot");
 	mm_lmk_test_finish();
 
 	mm_lmk_test_begin();
@@ -98,5 +102,33 @@ void test_lmk_pressure(void){
 	mm_lmk_status_get(&status);
 	check(!status.low&&!status.episode&&!status.sequence,
 		"high order, atomic, constrained, and reserve allocations do not trigger");
+	mm_lmk_test_finish();
+
+	mm_lmk_test_begin();
+	mm_lmk_test_post_reclaim(0,normal_flags,true,7,8,10,0);
+	mm_lmk_test_run(7,8,10,100);
+	mm_page_pressure_snapshot snapshot;
+	mm_page_pressure_snapshot_get(&snapshot);
+	check(snapshot.watermarks.high>0,"read a high watermark for the free-page hook");
+	if(snapshot.watermarks.high){
+		mm_lmk_post_free(snapshot.watermarks.high-1,snapshot.watermarks.high);
+		mm_lmk_status_get(&status);
+		check(!status.low,"a free-page high-watermark crossing ends the low episode");
+	}
+	mm_lmk_test_finish();
+
+	mm_lmk_test_begin();
+	mm_page_range_request request={
+		.pages=1,.minimum=0,.maximum=UINTN_MAX,.alignment_pages=1,
+		.policy=MM_PAGE_RANGE_FIRST,
+	};
+	mm_page_range*range=mm_page_range_alloc(&request);
+	check(range!=NULL,"allocate a physical range for the LMK free hook");
+	if(range){
+		unsigned before=mm_lmk_test_post_free_count();
+		mm_page_range_unref(range);
+		check(mm_lmk_test_post_free_count()>before,
+			"physical range release reports newly free pages to LMK");
+	}
 	mm_lmk_test_finish();
 }

@@ -20,6 +20,7 @@ typedef void(*mm_lmk_event_notify_fn)(const mm_lmk_status*status,const char*kind
 
 /* Called after an ordinary order-0 direct-reclaim attempt. */
 extern void mm_lmk_post_reclaim(unsigned order,uint32_t alloc_flags,bool unrestricted);
+extern void mm_lmk_post_free(size_t before,size_t after);
 extern void mm_lmk_status_get(mm_lmk_status*status);
 extern void mm_lmk_bind_publishers(
 	mm_lmk_state_notify_fn state_notify,mm_lmk_event_notify_fn event_notify
@@ -53,9 +54,10 @@ extern void mm_lmk_test_run_ordered(
 	uint64_t now_ms,uint64_t observation
 );
 extern void mm_lmk_test_interleave(
-	size_t old_free,size_t old_low,size_t old_high,uint64_t old_observation,
-	size_t new_free,size_t new_low,size_t new_high,uint64_t new_observation
+	size_t old_free,size_t old_low,size_t old_high,
+	size_t new_free,size_t new_low,size_t new_high
 );
+extern unsigned mm_lmk_test_post_free_count(void);
 #endif
 
 #endif

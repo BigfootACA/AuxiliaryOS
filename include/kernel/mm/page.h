@@ -166,6 +166,7 @@ typedef struct mm_page_pressure_snapshot{
 	size_t free_pages;
 	struct mm_page_watermarks watermarks;
 	uint64_t generation;
+	uint64_t observation;
 }mm_page_pressure_snapshot;
 #endif
 

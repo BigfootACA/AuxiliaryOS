@@ -25,10 +25,10 @@ typedef struct mm_lmk_sample{
 typedef struct mm_lmk_state{
 	spinlock lock;
 	mm_lmk_status status;
+	bool low;
 	bool pending;
 	uint64_t generation;
 	uint64_t pending_generation;
-	uint64_t observation_sequence;
 	uint64_t last_observation;
 	uint64_t due_ms;
 	delayed_work work;
@@ -39,6 +39,7 @@ typedef struct mm_lmk_state{
 	mm_lmk_state_notify_fn state_notify;
 	mm_lmk_event_notify_fn event_notify;
 #ifdef CONFIG_MM_SELFTEST
+	unsigned test_post_free_count;
 	bool test_mode;
 	bool test_sample_valid;
 	mm_lmk_sample test_sample;
@@ -48,6 +49,12 @@ typedef struct mm_lmk_state{
 	bool test_publishers;
 	bool test_reclaim_context;
 	bool test_publish_in_reclaim;
+	void(*test_sample_hook)(void);
+	bool test_sample_observation_override;
+	mm_lmk_sample test_snapshot_old;
+	mm_lmk_sample test_snapshot_new;
+	mm_lmk_sample test_deferred_sample;
+	bool test_deferred_sample_valid;
 #endif
 }mm_lmk_state;
 
@@ -59,41 +66,59 @@ static mm_lmk_state lmk={
 	.publish_work={.func=mm_lmk_publish_workfn},
 };
 
+static void mm_lmk_set_low_locked(bool low){
+	lmk.status.low=low;
+	__atomic_store_n(&lmk.low,low,__ATOMIC_RELEASE);
+}
+
 static bool mm_lmk_allowed(unsigned order,uint32_t flags,bool unrestricted){
 	uint32_t required=MM_ALLOC_RECLAIM|MM_ALLOC_OOM;
 	return order==0&&unrestricted&&(flags&required)==required&&
 		!(flags&(MM_ALLOC_RESERVE|MM_ALLOC_MOVABLE));
 }
 
+#ifdef CONFIG_MM_SELFTEST
+static void mm_lmk_test_snapshot_interleave_hook(void);
+#endif
+
 static mm_lmk_sample mm_lmk_sample_now(void){
 	mm_lmk_sample sample;
 	mm_page_pressure_snapshot snapshot;
-	uint64_t observation=__atomic_add_fetch(
-		&lmk.observation_sequence,1,__ATOMIC_RELAXED
-	);
 #ifdef CONFIG_MM_SELFTEST
-	spinlock_lock(&lmk.lock);
-	if(lmk.test_mode&&lmk.test_sample_valid){
-		sample=lmk.test_sample;
-		spinlock_unlock(&lmk.lock);
-		return sample;
-	}
-	spinlock_unlock(&lmk.lock);
+	void(*test_hook)(void);
+	uintn_t flags;
+	flags=spinlock_lock_irqsave(&lmk.lock);
+	test_hook=lmk.test_mode?lmk.test_sample_hook:NULL;
+	lmk.test_sample_hook=NULL;
+	spinlock_unlock_irqrestore(&lmk.lock,flags);
+	if(test_hook)test_hook();
 #endif
 	mm_page_pressure_snapshot_get(&snapshot);
+#ifdef CONFIG_MM_SELFTEST
+	flags=spinlock_lock_irqsave(&lmk.lock);
+	if(lmk.test_mode&&lmk.test_sample_valid){
+		sample=lmk.test_sample;
+		if(!lmk.test_sample_observation_override)
+			sample.observation=snapshot.observation;
+		sample.pressure_generation=snapshot.generation;
+		spinlock_unlock_irqrestore(&lmk.lock,flags);
+		return sample;
+	}
+	spinlock_unlock_irqrestore(&lmk.lock,flags);
+#endif
 	sample.free_pages=snapshot.free_pages;
 	sample.low_pages=snapshot.watermarks.low;
 	sample.high_pages=snapshot.watermarks.high;
-	sample.observation=observation;
+	sample.observation=snapshot.observation;
 	sample.pressure_generation=snapshot.generation;
 	return sample;
 }
 
 static bool mm_lmk_sample_current(const mm_lmk_sample*sample){
 #ifdef CONFIG_MM_SELFTEST
-	spinlock_lock(&lmk.lock);
+	uintn_t flags=spinlock_lock_irqsave(&lmk.lock);
 	bool test_mode=lmk.test_mode;
-	spinlock_unlock(&lmk.lock);
+	spinlock_unlock_irqrestore(&lmk.lock,flags);
 	if(test_mode)return true;
 #endif
 	mm_page_pressure_snapshot snapshot;
@@ -193,38 +218,46 @@ static void mm_lmk_apply_sample(
 	mm_lmk_status changed={0};
 	const char*kind=NULL;
 	bool publish=false;
-	if(!mm_lmk_sample_valid(&sample)||!mm_lmk_sample_current(&sample))return;
-	spinlock_lock(&lmk.lock);
+	uintn_t flags;
+	if(!mm_lmk_sample_valid(&sample)||!mm_lmk_sample_current(&sample)){
+		if(worker){
+			flags=spinlock_lock_irqsave(&lmk.lock);
+			if(worker_generation==lmk.generation&&!lmk.pending)
+				mm_lmk_arm_locked(lmk.status.low?LMK_RECHECK_DELAY_MS:
+					LMK_CONFIRM_DELAY_MS);
+			spinlock_unlock_irqrestore(&lmk.lock,flags);
+		}
+		return;
+	}
+	flags=spinlock_lock_irqsave(&lmk.lock);
 	if((worker&&worker_generation!=lmk.generation)||
 		sample.observation<=lmk.last_observation){
-		spinlock_unlock(&lmk.lock);
+		spinlock_unlock_irqrestore(&lmk.lock,flags);
 		return;
 	}
 	lmk.last_observation=sample.observation;
 	if(sample.free_pages<sample.low_pages){
 		if(worker&&!lmk.status.low){
-			lmk.status.low=true;
+			mm_lmk_set_low_locked(true);
 			lmk.status.episode++;
 			lmk.status.sequence++;
 			changed=lmk.status;
 			kind="low";
 			publish=true;
-			if(!lmk.pending)mm_lmk_arm_locked(LMK_RECHECK_DELAY_MS);
-		}else if(!lmk.status.low&&!lmk.pending)
+		}else if(!worker&&!lmk.status.low&&!lmk.pending)
 			mm_lmk_arm_locked(LMK_CONFIRM_DELAY_MS);
-		else if(lmk.status.low&&!lmk.pending)mm_lmk_arm_locked(LMK_RECHECK_DELAY_MS);
 	}else if(!lmk.status.low){
 		if(lmk.pending)mm_lmk_cancel_locked();
 	}else if(sample.free_pages>=sample.high_pages){
-		lmk.status.low=false;
+		mm_lmk_set_low_locked(false);
 		lmk.status.sequence++;
 		changed=lmk.status;
 		kind="normal";
 		publish=true;
 		if(lmk.pending)mm_lmk_cancel_locked();
-	}else if(!lmk.pending)mm_lmk_arm_locked(LMK_RECHECK_DELAY_MS);
+	}
 	if(publish)mm_lmk_queue_publish_locked(&changed,kind);
-	spinlock_unlock(&lmk.lock);
+	spinlock_unlock_irqrestore(&lmk.lock,flags);
 }
 
 static void mm_lmk_observe(mm_lmk_sample sample){
@@ -252,11 +285,29 @@ void mm_lmk_post_reclaim(unsigned order,uint32_t alloc_flags,bool unrestricted){
 	mm_lmk_observe(mm_lmk_sample_now());
 }
 
+void mm_lmk_post_free(size_t before,size_t after){
+	mm_page_pressure_snapshot snapshot;
+	if(after<before)return;
+#ifdef CONFIG_MM_SELFTEST
+	__atomic_add_fetch(&lmk.test_post_free_count,1U,__ATOMIC_RELAXED);
+#endif
+	if(!__atomic_load_n(&lmk.low,__ATOMIC_ACQUIRE))return;
+	mm_page_pressure_snapshot_get(&snapshot);
+	if(before<snapshot.watermarks.high&&after>=snapshot.watermarks.high)
+		mm_lmk_observe((mm_lmk_sample){
+			.free_pages=after,.low_pages=snapshot.watermarks.low,
+			.high_pages=snapshot.watermarks.high,
+			.observation=snapshot.observation,
+			.pressure_generation=snapshot.generation,
+		});
+}
+
 void mm_lmk_status_get(mm_lmk_status*status){
+	uintn_t flags;
 	if(!status)return;
-	spinlock_lock(&lmk.lock);
+	flags=spinlock_lock_irqsave(&lmk.lock);
 	*status=lmk.status;
-	spinlock_unlock(&lmk.lock);
+	spinlock_unlock_irqrestore(&lmk.lock,flags);
 }
 
 void mm_lmk_bind_publishers(
@@ -285,10 +336,11 @@ void mm_lmk_test_begin(void){
 	cancel_work_sync(&lmk.publish_work);
 	spinlock_lock(&lmk.lock);
 	lmk.status=(mm_lmk_status){0};
+	mm_lmk_set_low_locked(false);
+	__atomic_store_n(&lmk.test_post_free_count,0U,__ATOMIC_RELAXED);
 	lmk.pending=false;
 	lmk.publish_pending=false;
 	lmk.generation++;
-	lmk.observation_sequence=0;
 	lmk.last_observation=0;
 	lmk.due_ms=0;
 	lmk.test_mode=true;
@@ -298,6 +350,9 @@ void mm_lmk_test_begin(void){
 	lmk.test_publishers=false;
 	lmk.test_reclaim_context=false;
 	lmk.test_publish_in_reclaim=false;
+	lmk.test_sample_hook=NULL;
+	lmk.test_sample_observation_override=false;
+	lmk.test_deferred_sample_valid=false;
 	spinlock_unlock(&lmk.lock);
 }
 
@@ -306,10 +361,10 @@ void mm_lmk_test_finish(void){
 	cancel_work_sync(&lmk.publish_work);
 	spinlock_lock(&lmk.lock);
 	lmk.status=(mm_lmk_status){0};
+	mm_lmk_set_low_locked(false);
 	lmk.pending=false;
 	lmk.publish_pending=false;
 	lmk.generation++;
-	lmk.observation_sequence=0;
 	lmk.last_observation=0;
 	lmk.due_ms=0;
 	lmk.test_mode=false;
@@ -320,6 +375,9 @@ void mm_lmk_test_finish(void){
 	lmk.test_reclaim_context=false;
 	lmk.test_publish_in_reclaim=false;
 	lmk.test_publish_hook=NULL;
+	lmk.test_sample_hook=NULL;
+	lmk.test_sample_observation_override=false;
+	lmk.test_deferred_sample_valid=false;
 	spinlock_unlock(&lmk.lock);
 }
 
@@ -357,6 +415,7 @@ void mm_lmk_test_post_reclaim_ordered(
 		free_pages,low_pages,high_pages,now_ms,observation
 	);
 	lmk.test_sample_valid=true;
+	lmk.test_sample_observation_override=true;
 	lmk.test_now_ms=now_ms;
 	lmk.test_reclaim_context=true;
 	spinlock_unlock(&lmk.lock);
@@ -370,14 +429,19 @@ void mm_lmk_test_post_reclaim(
 	unsigned order,uint32_t alloc_flags,bool unrestricted,
 	size_t free_pages,size_t low_pages,size_t high_pages,uint64_t now_ms
 ){
-	uint64_t observation;
 	spinlock_lock(&lmk.lock);
-	observation=++lmk.observation_sequence;
-	spinlock_unlock(&lmk.lock);
-	mm_lmk_test_post_reclaim_ordered(
-		order,alloc_flags,unrestricted,free_pages,low_pages,high_pages,
-		now_ms,observation
+	lmk.test_sample=mm_lmk_test_sample_locked(
+		free_pages,low_pages,high_pages,now_ms,0
 	);
+	lmk.test_sample_valid=true;
+	lmk.test_sample_observation_override=false;
+	lmk.test_now_ms=now_ms;
+	lmk.test_reclaim_context=true;
+	spinlock_unlock(&lmk.lock);
+	mm_lmk_post_reclaim(order,alloc_flags,unrestricted);
+	spinlock_lock(&lmk.lock);
+	lmk.test_reclaim_context=false;
+	spinlock_unlock(&lmk.lock);
 }
 
 void mm_lmk_test_run_ordered(
@@ -390,6 +454,7 @@ void mm_lmk_test_run_ordered(
 		free_pages,low_pages,high_pages,now_ms,observation
 	);
 	lmk.test_sample_valid=true;
+	lmk.test_sample_observation_override=true;
 	lmk.test_now_ms=now_ms;
 	due=lmk.pending&&now_ms>=lmk.due_ms;
 	spinlock_unlock(&lmk.lock);
@@ -399,34 +464,66 @@ void mm_lmk_test_run_ordered(
 void mm_lmk_test_run(
 	size_t free_pages,size_t low_pages,size_t high_pages,uint64_t now_ms
 ){
-	uint64_t observation;
+	bool due;
 	spinlock_lock(&lmk.lock);
-	observation=++lmk.observation_sequence;
-	spinlock_unlock(&lmk.lock);
-	mm_lmk_test_run_ordered(
-		free_pages,low_pages,high_pages,now_ms,observation
+	lmk.test_sample=mm_lmk_test_sample_locked(
+		free_pages,low_pages,high_pages,now_ms,0
 	);
+	lmk.test_sample_valid=true;
+	lmk.test_sample_observation_override=false;
+	lmk.test_now_ms=now_ms;
+	due=lmk.pending&&now_ms>=lmk.due_ms;
+	spinlock_unlock(&lmk.lock);
+	if(due)mm_lmk_workfn(&lmk.work.work);
 }
 
 void mm_lmk_test_interleave(
-	size_t old_free,size_t old_low,size_t old_high,uint64_t old_observation,
-	size_t new_free,size_t new_low,size_t new_high,uint64_t new_observation
+	size_t old_free,size_t old_low,size_t old_high,
+	size_t new_free,size_t new_low,size_t new_high
 ){
-	mm_lmk_sample old_sample,new_sample;
+	mm_lmk_sample new_sample,deferred_sample;
+	bool deferred_valid;
 	uint64_t generation;
 	spinlock_lock(&lmk.lock);
-	lmk.pending=true;
-	lmk.pending_generation=++lmk.generation;
-	generation=lmk.pending_generation;
-	lmk.pending=false;
-	old_sample=mm_lmk_test_sample_locked(
-		old_free,old_low,old_high,0,old_observation
+	lmk.test_snapshot_old=mm_lmk_test_sample_locked(
+		old_free,old_low,old_high,0,0
 	);
-	new_sample=mm_lmk_test_sample_locked(
-		new_free,new_low,new_high,0,new_observation
+	lmk.test_snapshot_new=mm_lmk_test_sample_locked(
+		new_free,new_low,new_high,0,0
 	);
+	lmk.test_sample=lmk.test_snapshot_old;
+	lmk.test_sample_valid=true;
+	lmk.test_sample_observation_override=false;
+	lmk.test_deferred_sample_valid=false;
+	lmk.test_sample_hook=mm_lmk_test_snapshot_interleave_hook;
+	generation=lmk.generation;
 	spinlock_unlock(&lmk.lock);
-	mm_lmk_observe(new_sample);
-	mm_lmk_apply_sample(old_sample,generation,true);
+	new_sample=mm_lmk_sample_now();
+	mm_lmk_apply_sample(new_sample,generation,true);
+	spinlock_lock(&lmk.lock);
+	deferred_sample=lmk.test_deferred_sample;
+	deferred_valid=lmk.test_deferred_sample_valid;
+	lmk.test_deferred_sample_valid=false;
+	spinlock_unlock(&lmk.lock);
+	if(deferred_valid)mm_lmk_apply_sample(deferred_sample,0,false);
+}
+
+static void mm_lmk_test_snapshot_interleave_hook(void){
+	mm_lmk_sample sample;
+	spinlock_lock(&lmk.lock);
+	lmk.test_sample=lmk.test_snapshot_old;
+	lmk.test_sample_observation_override=false;
+	spinlock_unlock(&lmk.lock);
+	sample=mm_lmk_sample_now();
+	spinlock_lock(&lmk.lock);
+	lmk.test_deferred_sample=sample;
+	lmk.test_deferred_sample_valid=true;
+	lmk.test_sample=lmk.test_snapshot_new;
+	lmk.test_sample_observation_override=false;
+	spinlock_unlock(&lmk.lock);
+}
+
+unsigned mm_lmk_test_post_free_count(void){
+	return __atomic_load_n(&lmk.test_post_free_count,__ATOMIC_RELAXED);
 }
 #endif

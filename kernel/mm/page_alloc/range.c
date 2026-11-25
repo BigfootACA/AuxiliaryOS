@@ -256,7 +256,11 @@ bool mm_page_range_is_quarantined(uintn_t phys){
 
 static void release_range(uintn_t first,size_t pages){
 	struct page_fault_report report={0};
+	size_t before,after;
+	bool released=false;
 	uintn_t irq_flags=spinlock_lock_irqsave(&page_lock);
+	before=free_pages_count;
+	after=before;
 	spinlock_lock(&refcount_lock);
 	for(size_t index=0;index<pages;index++){
 		page*p=mm_pfn_to_page_any(first+index);
@@ -279,9 +283,12 @@ static void release_range(uintn_t first,size_t pages){
 			remaining-=UL(1)<<order;
 		}
 		free_pages_count+=pages;
+		after=free_pages_count;
+		released=true;
 		mm_inventory_write_end();
 	}
 	spinlock_unlock_irqrestore(&page_lock,irq_flags);
+	if(released)mm_lmk_post_free(before,after);
 	if(report.what)page_report_panic(&report);
 }
 

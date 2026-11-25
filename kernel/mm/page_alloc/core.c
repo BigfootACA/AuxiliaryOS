@@ -75,6 +75,8 @@ uintn_t compact_start_pfn=0,compact_end_pfn=0;
  */
 struct mm_page_watermarks page_watermarks={0};
 static uint64_t page_pressure_generation;
+/* Observation wrap is not reachable during any practical system lifetime. */
+static uint64_t page_pressure_observation;
 static uint64_t min_free_pages=0;
 
 REGISTER_EARLY_CMDLINE(min_free_pages){
@@ -245,6 +247,7 @@ void mm_page_pressure_snapshot_get(mm_page_pressure_snapshot*out){
 	uintn_t flags;
 	if(unlikely(!out))return;
 	flags=spinlock_lock_irqsave(&page_lock);
+	out->observation=++page_pressure_observation;
 	out->free_pages=free_pages_count;
 	out->watermarks=page_watermarks;
 	out->generation=page_pressure_generation;

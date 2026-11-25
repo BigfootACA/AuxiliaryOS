@@ -92,7 +92,7 @@ void mm_page_free_block_locked(page*p,unsigned order){
 void mm_page_add_range(uintn_t phys,size_t len){
 	uintn_t base,end,end_pfn,pfn,span_end;
 	unsigned order;
-	size_t added=0,span;
+	size_t added=0,span,before,after;
 	page*p;
 	mm_zone*zone;
 	int nid;
@@ -102,6 +102,7 @@ void mm_page_add_range(uintn_t phys,size_t len){
 	if(unlikely(base>=end))return;
 	if(unlikely(!mem_map))return;
 	flags=spinlock_lock_irqsave(&page_lock);
+	before=free_pages_count;
 	end_pfn=end>>PAGE_SIZE_BITS;
 	for(pfn=base>>PAGE_SIZE_BITS;pfn<end_pfn;){
 		span=mm_pfn_to_page_span_any(pfn,end_pfn-pfn,&p);
@@ -149,7 +150,9 @@ void mm_page_add_range(uintn_t phys,size_t len){
 		pfn+=UL(1)<<order;
 	}
 	update_watermarks_locked();
+	after=free_pages_count;
 	spinlock_unlock_irqrestore(&page_lock,flags);
+	if(added)mm_lmk_post_free(before,after);
 	log_verbose(
 		"added %"FMT_S" pages at 0x%"FMT_HN" - 0x%"FMT_HN,
 		added,base,end
@@ -501,6 +504,7 @@ page*alloc_pages(unsigned order){
 
 void free_pages(page*p,unsigned order){
 	bool bad=false;
+	size_t before=0,after=0;
 	mm_zone*zone;
 	uintn_t flags;
 	if(unlikely(!p))return;
@@ -523,15 +527,18 @@ void free_pages(page*p,unsigned order){
 	flags=spinlock_lock_irqsave(&page_lock);
 	if((p->flags&(PAGE_FLAG_FREE|PAGE_FLAG_RANGE))||!has_bit(p->flags,PAGE_FLAG_HEAD)||p->order!=order)bad=true;
 	else{
+		before=free_pages_count;
 		if(p->flags&PAGE_FLAG_UNCACHED)cache_inv_data(page_to_virt(p),PAGE_SIZE<<order);
 		mm_inventory_write_begin();
 		p->flags&=~(PAGE_FLAG_HEAD|PAGE_FLAG_SLAB);
 		mm_page_free_block_locked(p,order);
 		free_pages_count+=UL(1)<<order;
+		after=free_pages_count;
 		zone->free_pages+=UL(1)<<order;
 		mm_inventory_write_end();
 	}
 	spinlock_unlock_irqrestore(&page_lock,flags);
+	if(!bad)mm_lmk_post_free(before,after);
 	if(bad)WARN_ON(true);
 }
 
