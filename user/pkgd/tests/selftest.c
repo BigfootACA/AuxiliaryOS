@@ -19,6 +19,8 @@
 #include<sys/wait.h>
 #include<sys/window.h>
 #include<poll.h>
+#include<syscall.h>
+#include<sys/syscall.h>
 #include<time.h>
 #include<tzdata.h>
 #include<unistd.h>
@@ -1702,7 +1704,7 @@ static void app_identity_tests(const char*source){
 static void clear_large_test(void){
 	uid_t runtime=pkgd_test_runtime();
 	bool ok=runtime>=PKGD_APP_UID_BASE&&app_data_state("hello-world",runtime,true,false)==0;
-	int dir=open(PKGD_DATA "/hello-world",O_RDONLY|O_DIRECTORY|O_CLOEXEC),nested=-1;
+	int dir=open(PKGD_DATA "/hello-world",O_RDONLY|O_DIRECTORY|O_CLOEXEC),nested=-1,large=-1;
 	for(size_t i=0;i<2&&ok;i++){
 		const char*name=i?"cache":"files";int sub=openat(dir,name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
 		int marker=sub<0?-1:openat(sub,"sentinel",O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
@@ -1715,6 +1717,17 @@ static void clear_large_test(void){
 		int fd=openat(dir,name,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
 		if(fd<0||fchown(fd,runtime,runtime)<0)ok=false;
 		if(fd>=0)close(fd);
+	}
+	if(ok&&dir>=0&&(large=openat(dir,"large",O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600))>=0)
+		ok=ftruncate(large,(off_t)PKGD_EXPANDED_MAX+1U)==0&&fchown(large,runtime,runtime)==0;
+	if(large>=0)close(large);
+	if(ok&&dir>=0){
+		int linked=(int)syscall(SYS_linkat,dir,"large",dir,"large-link",0);
+		if(!linked){
+			check(package_status("Clear","hello-world")<0,
+				"Clear refuses a hard-linked data object");
+			(void)unlinkat(dir,"large-link",0);
+		}else check(linked==-ENOSYS,"kernel rejects unsupported hard-link fixtures");
 	}
 	if(dir>=0)nested=dup(dir);
 	for(unsigned i=0;ok&&nested>=0&&i<PKGD_PATH_DEPTH_MAX+10U;i++){
