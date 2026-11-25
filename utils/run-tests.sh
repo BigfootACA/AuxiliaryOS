@@ -195,6 +195,7 @@ register_case(){
 		dvfs-smp1|dvfs-smp4) case_group=dvfs;;
 		image-user) case_group=image;;
 		wallpaperd) case_group=wallpaper;;
+		gui-shell-prefs) case_group=settings;;
 		compress-user|compress-kernel|compress-initramfs) case_group=compress;;
 	esac
 	for group in "${RUN_GROUP_LIST[@]}";do
@@ -261,6 +262,7 @@ group_runs_case(){
 		ff-idle-wakeups)group_runs_case activity-lifecycle||group_runs_case ff;;
 		wallpaperd)group_runs_case wallpaper;;
 		wallpaper-shell)group_runs_case wallpaper;;
+		gui-shell-prefs)group_runs_case settings;;
 		compress-user|compress-kernel|compress-initramfs)group_runs_case compress;;
 		anr-ui-progress)group_runs_case anr-ui;;
 		memtestdbg)group_runs_case memtest;;
@@ -1819,6 +1821,11 @@ run_case "settings" 1 yes "loglevel=6 rdinit=/bin/settings-selftest poweroff_aft
 expect_in "settings" "$LOGDIR/settings.log" \
 	'settings selftest: all checks passed' \
 	'settings pages, service updates and accessibility checks pass'
+run_case "gui-shell-prefs" 1 yes \
+	"loglevel=6 rdinit=/bin/gui-shell-prefs-selftest poweroff_after_test"
+expect_in "gui-shell-prefs" "$LOGDIR/gui-shell-prefs.log" \
+	'shell prefs selftest: all checks passed' \
+	'shell preference parsing and persistence checks pass'
 
 TESTS=$((TESTS+1))
 if grep -q '^    role: service' "$TOPDIR/user/esysmgr/units/wallpaperd.yaml"&&

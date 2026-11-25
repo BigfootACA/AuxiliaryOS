@@ -156,6 +156,7 @@ const char*shell_prefs_wallpaper_name(shell_prefs_wallpaper wallpaper){
 	case SHELL_PREFS_WALLPAPER_DUSK:return "dusk";
 	case SHELL_PREFS_WALLPAPER_MIST:return "mist";
 	case SHELL_PREFS_WALLPAPER_SOLID:return "solid";
+	case SHELL_PREFS_WALLPAPER_LIVE:return "live";
 	default:return "auto";
 	}
 }
@@ -209,6 +210,7 @@ int shell_prefs_parse_wallpaper(const char*text,shell_prefs_wallpaper*wallpaper)
 	else if(!strcmp(text,"dusk"))*wallpaper=SHELL_PREFS_WALLPAPER_DUSK;
 	else if(!strcmp(text,"mist"))*wallpaper=SHELL_PREFS_WALLPAPER_MIST;
 	else if(!strcmp(text,"solid"))*wallpaper=SHELL_PREFS_WALLPAPER_SOLID;
+	else if(!strcmp(text,"live"))*wallpaper=SHELL_PREFS_WALLPAPER_LIVE;
 	else{errno=EINVAL;return -1;}
 	return 0;
 }
@@ -463,7 +465,7 @@ static int shell_prefs_validate(const shell_prefs*prefs){
 		prefs->theme>SHELL_PREFS_THEME_HIGH_CONTRAST||
 		!shell_prefs_theme_pack_valid(prefs->theme_pack)||
 		prefs->nav>SHELL_PREFS_NAV_GESTURES||
-		prefs->wallpaper>SHELL_PREFS_WALLPAPER_SOLID||
+		prefs->wallpaper>SHELL_PREFS_WALLPAPER_LIVE||
 		(prefs->dpi!=SHELL_PREFS_DPI_AUTO&&(prefs->dpi<SHELL_PREFS_DPI_MIN||prefs->dpi>SHELL_PREFS_DPI_MAX))||
 		strnlen(prefs->lock_pin_hash,sizeof(prefs->lock_pin_hash))>=sizeof(prefs->lock_pin_hash)||
 		strnlen(prefs->language,sizeof(prefs->language))>=sizeof(prefs->language)){

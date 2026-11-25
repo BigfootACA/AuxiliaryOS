@@ -45,6 +45,7 @@ typedef enum shell_prefs_wallpaper{
 	SHELL_PREFS_WALLPAPER_DUSK,
 	SHELL_PREFS_WALLPAPER_MIST,
 	SHELL_PREFS_WALLPAPER_SOLID,
+	SHELL_PREFS_WALLPAPER_LIVE,
 }shell_prefs_wallpaper;
 
 typedef struct shell_prefs{

@@ -83,7 +83,7 @@ int gui_wallpaper_set_preset(
 	bool did_change;
 	int saved;
 	if(bus<0||!expected_id||!wallpaper_id_valid(expected_id,strlen(expected_id))||
-		preset<SHELL_PREFS_WALLPAPER_AUTO||preset>SHELL_PREFS_WALLPAPER_SOLID){errno=EINVAL;return -1;}
+		preset<SHELL_PREFS_WALLPAPER_AUTO||preset>SHELL_PREFS_WALLPAPER_LIVE){errno=EINVAL;return -1;}
 	if(!(args=ipcbus_value_map())||
 		ipcbus_value_set(args,"expected_id",ipcbus_value_string(expected_id))<0||
 		ipcbus_value_set(args,"preset",ipcbus_value_string(shell_prefs_wallpaper_name(preset)))<0){

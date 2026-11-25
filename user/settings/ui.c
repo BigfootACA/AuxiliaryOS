@@ -428,6 +428,7 @@ static const char*settings_wallpaper_label(shell_prefs_wallpaper wallpaper){
 	case SHELL_PREFS_WALLPAPER_DUSK:return _("Dusk");
 	case SHELL_PREFS_WALLPAPER_MIST:return _("Mist");
 	case SHELL_PREFS_WALLPAPER_SOLID:return _("Solid");
+	case SHELL_PREFS_WALLPAPER_LIVE:return _("Live");
 	default:return _("Auto");
 	}
 }
@@ -462,7 +463,7 @@ static void settings_choose_wallpaper(uintptr_t value){
 	gui_wallpaper_state current,updated;
 	bool changed=false;
 	int bus;
-	if(value>SHELL_PREFS_WALLPAPER_SOLID)return;
+	if(value>SHELL_PREFS_WALLPAPER_LIVE)return;
 	if((bus=gui_bus())<0||gui_wallpaper_read(bus,&current)<0||
 		gui_wallpaper_set_preset(bus,current.id,(shell_prefs_wallpaper)value,&updated,&changed)<0){
 		snprintf(settings_main.status,sizeof(settings_main.status),"%s",strerror(errno));
@@ -926,6 +927,7 @@ static void settings_page_wallpaper(lv_obj_t*root){
 	static const shell_prefs_wallpaper wallpapers[]={
 		SHELL_PREFS_WALLPAPER_AUTO,SHELL_PREFS_WALLPAPER_AURORA,SHELL_PREFS_WALLPAPER_DUSK,
 		SHELL_PREFS_WALLPAPER_MIST,SHELL_PREFS_WALLPAPER_SOLID,
+		SHELL_PREFS_WALLPAPER_LIVE,
 	};
 	lv_obj_t*list=aux_m3_list(settings_page_begin(root,_("Wallpaper"),SETTINGS_VIEW_HOME));
 	settings_main.choose=settings_choose_wallpaper;

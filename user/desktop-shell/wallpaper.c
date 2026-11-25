@@ -17,14 +17,21 @@ static uint32_t wallpaper_w;
 static int wallpaper_cached_kind=-1;
 static uint32_t wallpaper_cached_w;
 static uint32_t wallpaper_cached_h;
+static uint64_t wallpaper_cached_frame;
 
 int shell_wallpaper_apply_service_state(
 	shell_prefs*prefs,bool image,shell_prefs_wallpaper preset
 ){
 	if(!prefs||preset<SHELL_PREFS_WALLPAPER_AUTO||
-		preset>SHELL_PREFS_WALLPAPER_SOLID){errno=EINVAL;return -1;}
+		preset>SHELL_PREFS_WALLPAPER_LIVE){errno=EINVAL;return -1;}
 	prefs->wallpaper=image?SHELL_PREFS_WALLPAPER_AUTO:preset;
 	return 0;
+}
+
+bool shell_wallpaper_power_save(
+	bool battery_present,bool charging,uint32_t percent
+){
+	return battery_present&&!charging&&percent<=20U;
 }
 
 void shell_wallpaper_event_handle(
@@ -110,7 +117,9 @@ static void wallpaper_put(uint32_t x,uint32_t y,wallpaper_rgb color){
 	p[3]=UINT8_MAX;
 }
 
-static int wallpaper_render(shell_prefs_wallpaper kind,uint32_t width,uint32_t height){
+static int wallpaper_render(
+	shell_prefs_wallpaper kind,uint32_t width,uint32_t height,uint32_t phase
+){
 	wallpaper_rgb top,bottom,glow_a,glow_b;
 	size_t stride,bytes;
 	uint32_t x,y;
@@ -133,9 +142,22 @@ static int wallpaper_render(shell_prefs_wallpaper kind,uint32_t width,uint32_t h
 		for(x=0;x<width;x++){
 			uint32_t ht=width>1?(x<<8)/(width-1):0;
 			uint32_t radius=width>height?width/2U:height/2U;
-			uint32_t first=wallpaper_blob(x,y,width/5U,height/3U,radius);
-			uint32_t second=wallpaper_blob(x,y,width*4U/5U,height*2U/3U,radius);
-			wallpaper_rgb color=wallpaper_lerp(row,glow_b,ht/12U);
+			uint32_t first_x=width/5U,first_y=height/3U;
+			uint32_t second_x=width*4U/5U,second_y=height*2U/3U;
+			uint32_t first=wallpaper_blob(x,y,first_x,first_y,radius);
+			uint32_t second=wallpaper_blob(x,y,second_x,second_y,radius);
+			uint32_t motion=(x*3U+y*2U+phase*5U)&UINT8_MAX;
+			wallpaper_rgb color=wallpaper_lerp(row,glow_b,
+				kind==SHELL_PREFS_WALLPAPER_LIVE?((ht/12U+motion/4U)&UINT8_MAX):ht/12U
+			);
+			if(kind==SHELL_PREFS_WALLPAPER_LIVE){
+				first_x=width/5U+(phase*width/3U)/UINT8_MAX;
+				first_y=height/3U+(phase*height/5U)/UINT8_MAX;
+				second_x=width*4U/5U-(phase*width/4U)/UINT8_MAX;
+				second_y=height*2U/3U-(phase*height/6U)/UINT8_MAX;
+				first=wallpaper_blob(x,y,first_x,first_y,radius);
+				second=wallpaper_blob(x,y,second_x,second_y,radius);
+			}
 			color=wallpaper_lerp(color,glow_a,first/3U);
 			color=wallpaper_lerp(color,glow_b,second/4U);
 			wallpaper_put(x,y,color);
@@ -158,15 +180,27 @@ const lv_image_dsc_t *shell_wallpaper_image(
 	shell_prefs_wallpaper wallpaper,shell_prefs_theme theme,
 	uint32_t width,uint32_t height
 ){
+	return shell_wallpaper_image_at(wallpaper,theme,width,height,0,false);
+}
+
+const lv_image_dsc_t *shell_wallpaper_image_at(
+	shell_prefs_wallpaper wallpaper,shell_prefs_theme theme,
+	uint32_t width,uint32_t height,uint64_t now_ms,bool power_save
+){
 	shell_prefs_wallpaper kind=wallpaper_resolve(wallpaper,theme);
+	uint64_t frame=0;
 	if(kind==SHELL_PREFS_WALLPAPER_SOLID)return NULL;
+	if(kind==SHELL_PREFS_WALLPAPER_LIVE&&!power_save)
+		frame=now_ms/SHELL_WALLPAPER_LIVE_FRAME_MS;
 	if(wallpaper_cached_kind==(int)kind&&
 		wallpaper_cached_w==width&&wallpaper_cached_h==height&&
+		wallpaper_cached_frame==frame&&
 		wallpaper_dsc.data)
 		return &wallpaper_dsc;
-	if(wallpaper_render(kind,width,height)<0)return NULL;
+	if(wallpaper_render(kind,width,height,(uint32_t)(frame&UINT8_MAX))<0)return NULL;
 	wallpaper_cached_kind=(int)kind;
 	wallpaper_cached_w=width;
 	wallpaper_cached_h=height;
+	wallpaper_cached_frame=frame;
 	return &wallpaper_dsc;
 }

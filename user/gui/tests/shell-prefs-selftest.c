@@ -64,7 +64,12 @@ static void test_defaults_and_round_trip(const char*path){
 
 static void test_parser_errors(const char*path){
 	shell_prefs prefs;
+	shell_prefs_wallpaper wallpaper;
 	char longline[640];
+	check(shell_prefs_parse_wallpaper("live",&wallpaper)==0&&
+		wallpaper==SHELL_PREFS_WALLPAPER_LIVE&&
+		shell_prefs_parse_wallpaper("moving",&wallpaper)<0&&errno==EINVAL,
+		"the live wallpaper name parses and unknown names are rejected");
 	check(write_text(path,"version=2\n")<0||
 		(shell_prefs_load(&prefs,path)<0&&errno==EINVAL),"wrong version is rejected");
 	check(write_text(path,"version=1\nmode=desktop\nmode=mobile\n")<0||

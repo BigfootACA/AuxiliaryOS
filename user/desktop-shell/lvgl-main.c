@@ -337,6 +337,7 @@ typedef struct shell_state{
 	bool wallpaper_due;
 	uint64_t wallpaper_watch_retry_ms;
 	uint64_t wallpaper_poll_after_ms;
+	uint64_t wallpaper_live_next_ms;
 	lv_obj_t*wallpaper_object;
 	uint64_t ime_poll_after_ms;
 	uint32_t launcher_requests_seen;
@@ -1606,6 +1607,7 @@ static int shell_refresh_wallpaper(shell_state*state){
 	if(shell_wallpaper_apply_service_state(
 		&state->prefs,wallpaper.image,wallpaper.preset)<0)return -1;
 	if(!state->window)return 0;
+	state->wallpaper_live_next_ms=0;
 	screen=(lv_obj_t*)aux_lv_window_screen(state->window);
 	if(!screen)return -1;
 	source=shell_wallpaper_image(
@@ -1627,6 +1629,31 @@ static int shell_refresh_wallpaper(shell_state*state){
 	lv_obj_set_style_bg_color(screen,state->theme.background,0);
 	if(old)lv_obj_del(old);
 	return 0;
+}
+
+static int shell_refresh_live_wallpaper(shell_state*state,uint64_t now_ms){
+	const lv_image_dsc_t*source;
+	bool power_save;
+	if(!state||state->prefs.wallpaper!=SHELL_PREFS_WALLPAPER_LIVE||
+		!state->window||!state->wallpaper_object||state->locked)return 0;
+	power_save=shell_wallpaper_power_save(
+		state->battery.present,state->battery.charging,state->battery.percent
+	);
+	if(power_save){
+		state->wallpaper_live_next_ms=0;
+		return 0;
+	}
+	if(state->wallpaper_live_next_ms&&now_ms<state->wallpaper_live_next_ms)return 0;
+	source=shell_wallpaper_image_at(
+		state->prefs.wallpaper,state->prefs.theme,state->width,state->height,
+		now_ms,false
+	);
+	if(!source)return -1;
+	lv_image_set_src(state->wallpaper_object,source);
+	lv_obj_invalidate(state->wallpaper_object);
+	state->wallpaper_live_next_ms=now_ms+SHELL_WALLPAPER_LIVE_FRAME_MS;
+	shell_stock_refresh(state->window);
+	return aux_lv_window_present(state->window);
 }
 
 /*
@@ -6699,6 +6726,7 @@ int desktop_shell_main(int argc,char**argv){
 			shell_main.wallpaper_poll_after_ms=ms+SHELL_WM_FALLBACK_MS;
 			(void)shell_refresh_wallpaper(&shell_main);
 		}
+		(void)shell_refresh_live_wallpaper(&shell_main,ms);
 		shell_finish_ttf_apply(&shell_main);
 		shell_check_idle_lock(&shell_main,ms);
 		if(shell_main.locked){

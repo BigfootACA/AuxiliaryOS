@@ -130,6 +130,10 @@ target-user-desktop-shell-wallpaper-selftest += \
 	$(O)/user/desktop-shell/tests/wallpaper-selftest.c.o
 target-user-desktop-shell-wallpaper-selftest += \
 	$(O)/user/desktop-shell/wallpaper.c.o
+target-user-desktop-shell-wallpaper-selftest += \
+	$(O)/user/gui/shell-prefs.c.o
+target-user-desktop-shell-wallpaper-selftest += \
+	$(O)/user/libconf.so
 
 target-flags-user-desktop-shell-tests-wallpaper-selftest.c.o += \
 	-DLV_CONF_INCLUDE_SIMPLE \

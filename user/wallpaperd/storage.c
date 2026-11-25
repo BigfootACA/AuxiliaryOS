@@ -175,7 +175,7 @@ void wallpaper_store_close(wallpaper_store*store){
 
 static int wallpaper_disk_decode(const wallpaper_disk_header*header,wallpaper_record*record){
 	if(header->magic!=WALLPAPER_DISK_MAGIC||header->version!=WALLPAPER_DISK_VERSION||
-		header->kind!=1U||header->preset>SHELL_PREFS_WALLPAPER_SOLID||
+		header->kind!=1U||header->preset>SHELL_PREFS_WALLPAPER_LIVE||
 		header->payload_length||!wallpaper_id_valid_n(header->id,sizeof(header->id))||
 		header->checksum!=wallpaper_checksum(header)){errno=EINVAL;return -1;}
 	memset(record,0,sizeof(*record));memcpy(record->id,header->id,WALLPAPER_ID_LENGTH);
@@ -221,7 +221,7 @@ int wallpaper_store_commit(wallpaper_store*store,const wallpaper_record*record){
 	int fd,saved,result=-1;
 	if(!store||store->dirfd<0||!record||record->image||
 		!wallpaper_id_valid(record->id)||record->preset<SHELL_PREFS_WALLPAPER_AUTO||
-		record->preset>SHELL_PREFS_WALLPAPER_SOLID){errno=EINVAL;return -1;}
+		record->preset>SHELL_PREFS_WALLPAPER_LIVE){errno=EINVAL;return -1;}
 	store->uncertain=false;
 	if(getrandom(&random,sizeof(random),0)!=(ssize_t)sizeof(random))return -1;
 	if(store->fault==WALLPAPER_STORE_FAULT_NO_SPACE){errno=ENOSPC;return -1;}

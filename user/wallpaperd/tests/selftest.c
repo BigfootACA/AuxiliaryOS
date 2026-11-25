@@ -298,7 +298,7 @@ int main(void){
 				&updated,&changed)<0&&errno==ESTALE,
 				"a second writer with a stale id is rejected");
 			for(shell_prefs_wallpaper preset=SHELL_PREFS_WALLPAPER_DUSK;
-				preset<=SHELL_PREFS_WALLPAPER_SOLID;preset++){
+				preset<=SHELL_PREFS_WALLPAPER_LIVE;preset++){
 				char old_id[sizeof(current.id)];
 				strcpy(old_id,current.id);
 				check(gui_wallpaper_set_preset(bus,old_id,preset,&updated,&changed)==0&&changed,
@@ -309,7 +309,7 @@ int main(void){
 			check(gui_wallpaper_set_preset(bus,current.id,current.preset,&updated,&changed)==0&&!changed,
 				"the same preset is a no-op");
 			check(ipcbus_poll(bus,0)>=0,"event delivery can be drained");
-			check(events==4U,"one event is published per changed preset");
+			check(events==5U,"one event is published per changed preset");
 			check(gui_wallpaper_set_preset(bus,seed.id,SHELL_PREFS_WALLPAPER_AUTO,&updated,&changed)<0&&errno==ESTALE,
 				"an old expected id cannot overwrite a newer preset");
 			if(writer>=0)ipcbus_destroy(writer);
@@ -323,7 +323,7 @@ int main(void){
 		if(child){
 			bus=ipcbus_create();
 			check(bus>=0&&gui_wallpaper_read(bus,&current)==0&&
-				current.preset==SHELL_PREFS_WALLPAPER_SOLID,
+				current.preset==SHELL_PREFS_WALLPAPER_LIVE,
 				"the last preset survives a daemon restart");
 			if(bus>=0)ipcbus_destroy(bus);
 			bus=-1;
