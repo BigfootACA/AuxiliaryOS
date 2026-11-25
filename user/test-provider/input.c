@@ -82,6 +82,12 @@ static int input_abs(struct input_provider*state,uint16_t code,int32_t value){
 	return -ENOTSUP;
 }
 
+static bool input_gamepad_key(uint16_t code){
+	return (code>=BTN_GAMEPAD&&code<=BTN_THUMBR)||
+		(code>=BTN_DPAD_UP&&code<=BTN_DPAD_RIGHT)||
+		code==BTN_START||code==BTN_SELECT;
+}
+
 static void input_cancel(struct input_provider*state){
 	state->count=0;
 	for(unsigned code=0;code<=KEY_MAX;code++){
@@ -143,7 +149,7 @@ static int input_inject(struct test_provider*provider,ipcbus_view args){
 			if(value<0||value>1)return -ERANGE;
 			if(cec_key((uint16_t)code)){
 				if((uint32_t)output!=state->focus)return -EACCES;
-			}else if(code<BTN_GAMEPAD||code>BTN_THUMBR)return -ENOTSUP;
+			}else if(!input_gamepad_key((uint16_t)code))return -ENOTSUP;
 			next.keys[code]=value!=0;
 		}else if(type!=EV_SYN||code!=SYN_REPORT||value)return -ENOTSUP;
 		else if(index+1!=next.count)return -EINVAL;

@@ -71,6 +71,11 @@ static void test_defaults_and_round_trip(const char*path){
 	shell_prefs_init(&second);
 	check(shell_prefs_load(&second,path)==0&&
 		!memcmp(&first,&second,sizeof(first)),"preferences round-trip preserves state");
+	check(shell_prefs_parse_mode("handheld",&second.mode)==0&&
+		second.mode==SHELL_PREFS_MODE_HANDHELD&&
+		!strcmp(shell_prefs_mode_name(second.mode),"handheld")&&
+		shell_prefs_mode_is_mobile(second.mode,1920,1080),
+		"handheld mode selects the landscape mobile shell");
 }
 
 static void test_parser_errors(const char*path){
@@ -90,6 +95,8 @@ static void test_parser_errors(const char*path){
 	check(write_text(path,"version=1\nunknown=value\nmode=mobile\r\n")<0||
 		(shell_prefs_load(&prefs,path)==0&&prefs.mode==SHELL_PREFS_MODE_MOBILE),
 		"unknown fields and CRLF are accepted");
+	check(shell_prefs_parse_mode("gamepad",&prefs.mode)<0&&errno==EINVAL,
+		"unknown shell modes are rejected");
 	memset(longline,'x',sizeof(longline)-2);
 	longline[0]='v',longline[1]='e',longline[2]='r',longline[3]='s';
 	longline[4]='i',longline[5]='o',longline[6]='n',longline[7]='=';

@@ -2358,7 +2358,8 @@ static int shell_ensure_ime(shell_state*state){
 	ime_y=state->height>ime_h+nav_h?state->height-nav_h-ime_h:0;
 	return shell_ime_open(
 		&state->ime,state->output,state->prefs.dpi,
-		state->width,ime_h,ime_y,state->wm_path
+		state->width,ime_h,ime_y,state->wm_path,
+		state->requested_mode==SHELL_MODE_HANDHELD
 	);
 }
 
@@ -7681,6 +7682,11 @@ static void shell_update_ime(shell_state*state,uint64_t now){
 			else lv_obj_add_flag(state->ime_button,LV_OBJ_FLAG_HIDDEN);
 			shell_chrome_dirty=true;
 		}
+	}
+	if(state->ime.window&&state->ime.controller!=
+		(state->requested_mode==SHELL_MODE_HANDHELD)){
+		shell_ime_close(&state->ime);
+		state->ime_poll_after_ms=0;
 	}
 	if(status.visible){
 		if(shell_ensure_ime(state)<0)return;

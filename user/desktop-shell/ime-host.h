@@ -9,6 +9,10 @@
 #include<stdbool.h>
 #include<stdint.h>
 
+#define SHELL_IME_CONTROLLER_COLUMNS 11U
+#define SHELL_IME_CONTROLLER_SHIFT (3U*SHELL_IME_CONTROLLER_COLUMNS)
+#define SHELL_IME_CONTROLLER_KEYS (SHELL_IME_CONTROLLER_SHIFT+9U)
+
 typedef struct shell_ime shell_ime;
 
 struct shell_ime{
@@ -22,12 +26,17 @@ struct shell_ime{
 	uint32_t width;
 	uint32_t y;
 	bool visible;
+	bool controller;
+	bool upper;
+	bool symbols;
+	size_t selected;
+	lv_obj_t*keys[SHELL_IME_CONTROLLER_KEYS];
 	uint32_t target_window;
 };
 
 extern int shell_ime_open(
 	shell_ime*ime,unsigned output,uint32_t dpi,uint32_t width,uint32_t height,
-	uint32_t y,const char*wm_path
+	uint32_t y,const char*wm_path,bool controller
 );
 extern void shell_ime_close(shell_ime*ime);
 extern void shell_ime_show(shell_ime*ime,uint32_t target_window,uint64_t birth);

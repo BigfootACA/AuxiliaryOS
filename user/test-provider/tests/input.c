@@ -152,6 +152,24 @@ int provider_input_test(int argc,char**argv){
 	provider_test_expect(&test,status==-EACCES,"CEC cannot bypass display focus");
 	ipcbus_result_release(test.bus,&reply);
 	memset(&reply,0,sizeof(reply));
+	events=ipcbus_value_array();
+	ipcbus_value_append(events,report_event(EV_KEY,BTN_DPAD_RIGHT,1));
+	ipcbus_value_append(events,report_event(EV_KEY,BTN_DPAD_RIGHT,0));
+	ipcbus_value_append(events,report_event(EV_SYN,SYN_REPORT,0));
+	status=input_report(&test,450,22,7,"report",events,&reply);
+	provider_test_expect(&test,status==0&&contains_event(reply.value,EV_KEY,BTN_DPAD_RIGHT,1),
+		"gamepad D-pad buttons use Linux evdev codes");
+	ipcbus_result_release(test.bus,&reply);
+	memset(&reply,0,sizeof(reply));
+	events=ipcbus_value_array();
+	ipcbus_value_append(events,report_event(EV_KEY,BTN_TL2,1));
+	ipcbus_value_append(events,report_event(EV_KEY,BTN_TL2,0));
+	ipcbus_value_append(events,report_event(EV_SYN,SYN_REPORT,0));
+	status=input_report(&test,460,22,7,"report",events,&reply);
+	provider_test_expect(&test,status==0&&contains_event(reply.value,EV_KEY,BTN_TL2,1),
+		"gamepad trigger buttons remain available to applications");
+	ipcbus_result_release(test.bus,&reply);
+	memset(&reply,0,sizeof(reply));
 	status=input_report(&test,400,22,7,"focus",NULL,&reply);
 	provider_test_expect(&test,status==0&&tracking_id(reply.value,0,-1)&&tracking_id(reply.value,1,-1)&&
 		provider_test_int(reply.value,"cancellations",1),"a focus move cancels every active contact once");

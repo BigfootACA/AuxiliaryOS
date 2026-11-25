@@ -56,7 +56,7 @@ void desktop_session_options_usage(const char*name){
 		"  -i, --input DEVICE        pass an input device (repeatable)\n"
 		"      --input-display DISPLAY:DEVICE\n"
 		"                            bind an input device to one display\n"
-		"  -m, --mode MODE           auto, desktop, or mobile\n"
+		"  -m, --mode MODE           auto, desktop, mobile, or handheld\n"
 		"  -t, --theme THEME         dark, light, or high-contrast\n"
 		"      --nav MODE            buttons or gestures\n"
 		"      --dpi N               LVGL display DPI (default: reported by each display)\n"
@@ -131,7 +131,8 @@ static int session_parse_input_display(
 
 static int session_parse_mode(desktop_session_options*options,const char*text){
 	if(!text||(
-		strcmp(text,"auto")&&strcmp(text,"desktop")&&strcmp(text,"mobile")
+		strcmp(text,"auto")&&strcmp(text,"desktop")&&strcmp(text,"mobile")&&
+		strcmp(text,"handheld")
 	)){errno=EINVAL;return -1;}
 	return session_copy(options->mode,sizeof(options->mode),text);
 }

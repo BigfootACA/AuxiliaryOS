@@ -859,7 +859,7 @@ $(O)/user/ktests/touch-test-selftest.o:  $(O)/user/ktests/obj/user/touch-test/te
 ktests-aggregates += $(O)/user/ktests/touch-test-selftest.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so
 
-$(O)/user/ktests/desktop-shell-selftest.o:  $(O)/user/ktests/obj/user/desktop-shell/tests/selftest.c.o $(O)/user/ktests/obj/user/desktop-shell/axis-navigation.c.o $(O)/user/ktests/obj/user/desktop-shell/input-options.c.o $(O)/user/ktests/obj/user/desktop-shell/desktop-list.c.o $(O)/user/ktests/obj/user/desktop-shell/desktop-tabs.c.o $(O)/user/ktests/obj/user/desktop-shell/desktop-shortcuts.c.o $(O)/user/ktests/obj/user/desktop-shell/keyboard-grid.c.o $(O)/user/ktests/obj/user/desktop-shell/launcher-apps.c.o $(O)/user/ktests/obj/user/desktop-shell/launcher-page.c.o
+$(O)/user/ktests/desktop-shell-selftest.o:  $(O)/user/ktests/obj/user/desktop-shell/tests/selftest.c.o $(O)/user/ktests/obj/user/desktop-shell/axis-navigation.c.o $(O)/user/ktests/obj/user/desktop-shell/input-options.c.o $(O)/user/ktests/obj/user/desktop-shell/desktop-list.c.o $(O)/user/ktests/obj/user/desktop-shell/desktop-tabs.c.o $(O)/user/ktests/obj/user/desktop-shell/desktop-shortcuts.c.o $(O)/user/ktests/obj/user/desktop-shell/keyboard-grid.c.o $(O)/user/ktests/obj/user/desktop-shell/controller-keyboard.c.o $(O)/user/ktests/obj/user/desktop-shell/launcher-apps.c.o $(O)/user/ktests/obj/user/desktop-shell/launcher-page.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)

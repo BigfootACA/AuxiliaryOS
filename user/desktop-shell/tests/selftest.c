@@ -5,6 +5,7 @@
 #include"../desktop-list.h"
 #include"../desktop-shortcuts.h"
 #include"../keyboard-grid.h"
+#include"../controller-keyboard.h"
 #include"../desktop-tabs.h"
 #include"../launcher-apps.h"
 #include"../launcher-page.h"
@@ -373,6 +374,33 @@ static void test_keyboard_grid(void){
 		"keyboard navigation keeps an empty grid unselected");
 }
 
+static void test_controller_keyboard(void){
+	desktop_shell_controller_action action;
+	check(desktop_shell_controller_action_for_key(
+		BTN_DPAD_LEFT,&action)&&action==DESKTOP_SHELL_CONTROLLER_LEFT,
+		"gamepad left selects the previous on-screen key");
+	check(desktop_shell_controller_action_for_key(
+		BTN_DPAD_RIGHT,&action)&&action==DESKTOP_SHELL_CONTROLLER_RIGHT,
+		"gamepad right selects the next on-screen key");
+	check(desktop_shell_controller_action_for_key(
+		BTN_SOUTH,&action)&&action==DESKTOP_SHELL_CONTROLLER_ACTIVATE,
+		"gamepad confirm activates the selected key");
+	check(desktop_shell_controller_action_for_key(
+		BTN_EAST,&action)&&action==DESKTOP_SHELL_CONTROLLER_BACKSPACE,
+		"gamepad back removes one character");
+	check(desktop_shell_controller_action_for_key(
+		BTN_START,&action)&&action==DESKTOP_SHELL_CONTROLLER_CANCEL,
+		"gamepad start cancels the keyboard");
+	check(!desktop_shell_controller_action_for_key(KEY_A,&action)&&
+		action==DESKTOP_SHELL_CONTROLLER_NONE,
+		"ordinary keyboard keys are rejected by the gamepad map");
+	check(!desktop_shell_controller_action_for_key(BTN_TL,&action),
+		"shoulder buttons do not inject text into the keyboard");
+	check(desktop_shell_controller_action_for_key(
+		BTN_NORTH,&action)&&action==DESKTOP_SHELL_CONTROLLER_ACTIVATE,
+		"the second confirm face button activates the selected key");
+}
+
 int main(void){
 	test_axis_navigation();
 	test_input_options();
@@ -384,6 +412,7 @@ int main(void){
 	test_launcher_pages();
 	test_desktop_shortcuts();
 	test_keyboard_grid();
+	test_controller_keyboard();
 	if(failures){
 		printf("desktop-shell selftest: %u failure(s)\n",failures);
 		return 1;
