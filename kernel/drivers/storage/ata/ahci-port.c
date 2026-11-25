@@ -34,6 +34,10 @@ static void port_write(ahci_port*p,unsigned reg,uint32_t value){
 	mmio_write32(p->regs+reg,value);
 }
 
+struct device*ahci_port_dma_device(const ahci_port*p){
+	return p&&p->hba?p->hba->dma_dev:NULL;
+}
+
 static void port_delay_ms(unsigned delay){
 	if(timer_is_initialized()){
 		uint64_t deadline=timer_read_milliseconds()+delay;
@@ -197,9 +201,9 @@ int ahci_issue(
 		t->prdt.data_low=ahci_le32((uint32_t)p->bounce_address);
 		t->prdt.data_high=ahci_le32((uint32_t)(p->bounce_address>>32));
 		t->prdt.bytes=ahci_le32((uint32_t)length-1);
-		dma_sync_single_for_device(NULL,p->bounce_address,length,direction);
+		dma_sync_single_for_device(ahci_port_dma_device(p),p->bounce_address,length,direction);
 	}
-	dma_sync_single_for_device(NULL,p->dma_address,sizeof(*p->dma),DMA_BIDIRECTIONAL);
+	dma_sync_single_for_device(ahci_port_dma_device(p),p->dma_address,sizeof(*p->dma),DMA_BIDIRECTIONAL);
 	port_write(p,AHCI_P_IS,0xffffffff),port_write(p,AHCI_P_SERR,0xffffffff);
 	mem_barrier();
 	port_write(p,AHCI_P_CI,BIT(0));
@@ -217,7 +221,7 @@ int ahci_issue(
 		cpu_relax();
 	}
 	status=port_read(p,AHCI_P_IS);
-	dma_sync_single_for_cpu(NULL,p->dma_address,sizeof(*p->dma),DMA_BIDIRECTIONAL);
+	dma_sync_single_for_cpu(ahci_port_dma_device(p),p->dma_address,sizeof(*p->dma),DMA_BIDIRECTIONAL);
 	if(!r&&(status&AHCI_P_IS_ERROR_MASK||
 		port_read(p,AHCI_P_TFD)&(AHCI_TFD_ERR|AHCI_TFD_DRQ|
 			AHCI_TFD_DF|AHCI_TFD_BSY)))r=EIO;
@@ -228,7 +232,7 @@ int ahci_issue(
 		return r;
 	}
 	if(length&&!write){
-		dma_sync_single_for_cpu(NULL,p->bounce_address,length,DMA_FROM_DEVICE);
+		dma_sync_single_for_cpu(ahci_port_dma_device(p),p->bounce_address,length,DMA_FROM_DEVICE);
 		memcpy(data,p->bounce,length);
 	}
 	return 0;
@@ -278,11 +282,11 @@ int ahci_port_init(ahci_port*p){
 	uint16_t identify[256];
 	dma_addr_t fis_address;
 	int r;
-	if(unlikely(!p||!p->hba||!p->regs))RET(EINVAL);
+	if(unlikely(!p||!p->hba||!p->hba->dma_dev||!p->regs))RET(EINVAL);
 	port_power_on(p);
 	CHKRET(wait_link(p));
-	if(unlikely(!(p->dma=dma_alloc_coherent(NULL,sizeof(*p->dma),&p->dma_address))))RET(ENOMEM);
-	p->bounce=dma_alloc_coherent(NULL,AHCI_BOUNCE_SIZE,&p->bounce_address);
+	if(unlikely(!(p->dma=dma_alloc_coherent(ahci_port_dma_device(p),sizeof(*p->dma),&p->dma_address))))RET(ENOMEM);
+	p->bounce=dma_alloc_coherent(ahci_port_dma_device(p),AHCI_BOUNCE_SIZE,&p->bounce_address);
 	if(unlikely(!p->bounce)){
 		r=ENOMEM;
 		goto fail;
@@ -315,8 +319,8 @@ fail_stop:
 		return r;
 	}
 fail:
-	if(p->bounce)dma_free_coherent(NULL,AHCI_BOUNCE_SIZE,p->bounce,p->bounce_address);
-	if(p->dma)dma_free_coherent(NULL,sizeof(*p->dma),p->dma,p->dma_address);
+	if(p->bounce)dma_free_coherent(ahci_port_dma_device(p),AHCI_BOUNCE_SIZE,p->bounce,p->bounce_address);
+	if(p->dma)dma_free_coherent(ahci_port_dma_device(p),sizeof(*p->dma),p->dma,p->dma_address);
 	p->bounce=NULL,p->dma=NULL;
 	return r;
 }
@@ -326,7 +330,7 @@ void ahci_port_destroy(ahci_port*p){
 	p->online=false;
 	/* The HBA owner clears PCI bus mastering before releasing these buffers. */
 	if(p->dma)(void)port_stop(p);
-	if(p->bounce)dma_free_coherent(NULL,AHCI_BOUNCE_SIZE,p->bounce,p->bounce_address);
-	if(p->dma)dma_free_coherent(NULL,sizeof(*p->dma),p->dma,p->dma_address);
+	if(p->bounce)dma_free_coherent(ahci_port_dma_device(p),AHCI_BOUNCE_SIZE,p->bounce,p->bounce_address);
+	if(p->dma)dma_free_coherent(ahci_port_dma_device(p),sizeof(*p->dma),p->dma,p->dma_address);
 	p->bounce=NULL,p->dma=NULL;
 }

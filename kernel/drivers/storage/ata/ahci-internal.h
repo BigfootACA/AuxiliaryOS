@@ -137,6 +137,7 @@ typedef struct ahci_port{
 
 struct ahci_hba{
 	pci_dev*pdev;
+	struct device*dma_dev;
 	uint8_t*mmio;
 	uint64_t mmio_size;
 	uint32_t capabilities;
@@ -147,6 +148,7 @@ struct ahci_hba{
 	ahci_port ports[AHCI_MAX_PORTS];
 };
 
+extern struct device*ahci_port_dma_device(const ahci_port*port);
 extern int ahci_port_init(ahci_port*port);
 extern void ahci_port_destroy(ahci_port*port);
 extern int ahci_issue(

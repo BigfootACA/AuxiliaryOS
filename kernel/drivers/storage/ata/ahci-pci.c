@@ -74,7 +74,8 @@ static int ahci_probe(pci_dev*pdev,const struct pci_device_id*id){
 	(void)id;
 	if(unlikely(!pdev||pdev->resource[5].size<AHCI_PORT_BASE))RET(ENODEV);
 	if(unlikely(!(h=zalloc(sizeof(*h)))))RET(ENOMEM);
-	h->pdev=pdev,h->mmio_size=pci_resource_len(pdev,5);
+	h->pdev=pdev,h->dma_dev=pci_dma_device(pdev),h->mmio_size=pci_resource_len(pdev,5);
+	if(unlikely(!h->dma_dev)){r=ENODEV;goto fail;}
 	if(unlikely((r=pci_enable_device(pdev))!=0))goto fail;
 	pci_clear_master(pdev);
 	if(unlikely(!(h->mmio=pci_iomap(pdev,5)))){

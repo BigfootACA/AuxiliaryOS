@@ -34,7 +34,7 @@ int ahci_selftest(void){
 	uint16_t identify[256];
 	ahci_port port={0};
 	ahci_hba*hba=NULL;
-	scsi_host host={0};
+	scsi_host*host=NULL;
 	scsi_device*device=NULL;
 	scsi_command command={0};
 	unsigned passed=0,failed=0;
@@ -48,11 +48,13 @@ int ahci_selftest(void){
 		} \
 	}while(0)
 	log_debug("=== AHCI self test start ===");
-	if(!(device=zalloc(sizeof(*device)))){
-		log_error("FAIL: allocate a synthetic SCSI disk");
+	if(!(device=zalloc(sizeof(*device)))||
+		!(host=zalloc(sizeof(*host)))){
+		log_error("FAIL: allocate a synthetic SCSI disk and host");
+		free(device),free(host);
 		return ENOMEM;
 	}
-	device->host=&host,command.device=device;
+	device->host=host,command.device=device;
 	ahci_build_fis(fis,ATA_CMD_WRITE_DMA_EXT,0x112233445566ULL,0x1234,true);
 	check(
 		fis[0]==0x27&&fis[1]==0x80&&fis[2]==ATA_CMD_WRITE_DMA_EXT&&fis[4]==0x66&&fis[5]==0x55&&fis[6]==0x44&&fis[8]==0x33&&
@@ -80,8 +82,17 @@ int ahci_selftest(void){
 	hba=zalloc(sizeof(*hba));
 	check(hba!=NULL,"allocate a synthetic HBA");
 	if(hba){
-		hba->ports[0]=port,hba->ports[0].online=true;
-		host.hostdata=hba;
+		pci_dev pci={0};
+		struct device dma_device={0};
+		hba->ports[0]=port,hba->ports[0].hba=hba;
+		pci.dev=&dma_device,hba->pdev=&pci,hba->dma_dev=pci_dma_device(&pci);
+		check(ahci_port_dma_device(&hba->ports[0])==&dma_device,
+			"use the PCI endpoint device for AHCI DMA");
+		hba->dma_dev=NULL;
+		check(!ahci_port_dma_device(&hba->ports[0]),
+			"reject AHCI DMA when no endpoint device is available");
+		hba->ports[0].online=true;
+		host->hostdata=hba;
 		command.cdb[0]=SCSI_OP_INQUIRY,command.cdb_len=6;
 		command.direction=SCSI_DATA_FROM_DEVICE;
 		command.data=inquiry,command.data_len=sizeof(inquiry),command.resid=sizeof(inquiry);
@@ -99,7 +110,7 @@ int ahci_selftest(void){
 		check(ahci_scsi_queue(&command)==ENOTSUP,"reject FUA writes when the device cannot flush its cache");
 		free(hba);
 	}
-	free(device);
+	free(device),free(host);
 	memzero(identify,sizeof(identify));
 	check(ahci_parse_identify(&port,identify)==EINVAL,"reject an empty IDENTIFY response");
 	log_info("=== AHCI self test done: %u passed, %u failed ===",passed,failed);
