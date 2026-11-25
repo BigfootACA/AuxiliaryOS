@@ -71,16 +71,28 @@ static void check_malformed(
 	check(rejected,what);
 }
 
-static void check_node(fdt blob,of_tree*tree,of_tree*reference,int offset,int controller,of_backend backend){
+typedef struct fixture_node{
+	int offset,ac,sc;
+	size_t path_length;
+}fixture_node;
+
+static int fixture_cells(fdt blob,int offset,const char*name,int inherited){
+	int length;
+	const fdt32_t*value=fdt_getprop(blob,offset,name,&length);
+	return value?length==4?(int)fdt32_to_cpu(*value):-1:inherited;
+}
+
+static void check_node(fdt blob,of_tree*tree,of_tree*reference,
+	const fixture_node*oracle,int po,const char*expected,int controller,
+	const int*phandle_offsets,of_backend backend){
 	of_node node,ref,parent={0},child,found={0};
-	char expected[1024],actual[1024];
-	int length,r,po,child_offset;
+	char actual[1024];
+	int length,r,child_offset,offset=oracle->offset;
 	check(!of_tree_get_node(tree,offset,&node),"node handle");
 	check(!of_tree_get_node(reference,offset,&ref),"reference handle");
 	check(of_node_get_fdt(&node)==blob&&of_node_tree(&node)==tree,"tree identity");
 	check(of_node_is_valid(&node)&&of_node_equal(&node,&ref)&&of_node_hash(&node)==of_node_hash(&ref),"node identity");
 	check(of_node_legacy_offset(&node)==offset,"legacy bridge");
-	po=fdt_parent_offset(blob,offset);
 	r=of_get_parent(&node,&parent);
 	check(po<0?r==ENOENT:!r&&of_node_legacy_offset(&parent)==po,"parent");
 	check(of_parent_offset(blob,offset)==po,"parent offset bridge");
@@ -93,8 +105,7 @@ static void check_node(fdt blob,of_tree*tree,of_tree*reference,int offset,int co
 		child_offset=fdt_next_subnode(blob,child_offset);
 	}
 	check(child_offset<0&&r==ENOENT,"child end");
-	check(!fdt_get_path(blob,offset,expected,sizeof(expected))&&
-		!of_node_full_name(&node,actual,sizeof(actual))&&!strcmp(expected,actual),"path");
+	check(!of_node_full_name(&node,actual,sizeof(actual))&&!strcmp(expected,actual),"path");
 	check(!of_find_node_by_path(&node,expected,&found)&&of_node_equal(&node,&found),"path lookup");
 	check(of_path_offset(blob,expected)==offset,"path offset bridge");
 	char*copy=of_get_name(&node,NULL);
@@ -106,13 +117,13 @@ static void check_node(fdt blob,of_tree*tree,of_tree*reference,int offset,int co
 	check(of_is_compatible(&node,"test,shape")==!fdt_node_check_compatible(blob,offset,"test,shape"),"compatible");
 	check(of_node_offset_by_compatible(blob,-1,"test,shape")==
 		fdt_node_offset_by_compatible(blob,-1,"test,shape"),"compatible offset bridge");
-	check(of_get_address_cells(&node)==fdt_get_address_cells(blob,offset),"address cells");
-	check(of_get_size_cells(&node)==fdt_get_size_cells(blob,offset),"size cells");
+	check(of_get_address_cells(&node)==oracle->ac,"address cells");
+	check(of_get_size_cells(&node)==oracle->sc,"size cells");
 	uint32_t phandle=fdt_get_phandle(blob,offset);
 	if(phandle&&phandle!=UINT32_MAX){
-		int first=fdt_node_offset_by_phandle(blob,phandle);
+		int found_offset,first=phandle_offsets[phandle];
 		check(!of_find_node_by_phandle(&node,phandle,&found)&&of_node_legacy_offset(&found)==first,"phandle");
-		check(!of_find_node_offset_by_phandle(blob,phandle,&po)&&po==first,"phandle offset bridge");
+		check(!of_find_node_offset_by_phandle(blob,phandle,&found_offset)&&found_offset==first,"phandle offset bridge");
 		check(of_node_offset_by_phandle(blob,phandle)==first,"phandle offset value");
 	}
 	check(of_find_node_by_phandle(&node,0,&found)==EINVAL&&
@@ -138,7 +149,8 @@ static void check_node(fdt blob,of_tree*tree,of_tree*reference,int offset,int co
 	check(!of_get_property(&node,"missing-property",&length)&&length==-FDT_ERR_NOTFOUND,"missing property");
 	check(!of_read_bool(&node,"missing-property"),"missing boolean");
 	uint64_t a,b,c,d;
-	bool valid=of_get_reg(&node,0,&a,&b),ref_valid=fdt_get_reg(blob,offset,0,&c,&d);
+	bool valid=of_get_reg(&node,0,&a,&b);
+	bool ref_valid=po>=0&&fdt_get_reg_with_parent(blob,offset,po,0,&c,&d);
 	check(valid==ref_valid&&(!valid||(a==c&&b==d)),"reg");
 	uint64_t x,y;
 	valid=of_get_ranges(&node,0,&a,&b,&x);
@@ -245,12 +257,23 @@ static int check_edges(void){
 			check_malformed(faults[fault],backend,corrupt,EINVAL);
 	}
 	free(corrupt);
+	of_node raw_root={.fdt=&blob,.node=0},raw_child;
+	int raw_source=fdt_path_offset(blob,"/source"),raw_found=-1;
+	check(!of_tree_registered(blob)&&!of_get_child_by_name(&raw_root,"source",&raw_child)&&
+		of_node_legacy_offset(&raw_child)==raw_source&&of_parent_offset(blob,raw_source)==0&&
+		!of_find_node_offset_by_phandle(blob,3,&raw_found)&&
+		raw_found==fdt_node_offset_by_phandle(blob,3),"unregistered blob lookup");
+	check(of_get_child_by_name(&raw_root,"source-extra",&raw_child)==ENOENT&&
+		of_parent_offset(blob,0)==-FDT_ERR_NOTFOUND&&
+		of_find_node_offset_by_phandle(blob,UINT32_MAX,&raw_found)==ENOENT,"unregistered blob miss");
 	for(unsigned backend=0;backend<BACKEND_COUNT;backend++){
 		of_tree*tree=of_tree_create(blob,(of_backend)backend);
 		if(!tree){r=ENOMEM;goto done;}
 		of_node root,node,p,e,other;
 		of_tree_get_node(tree,0,&root);
 		check(!of_find_node_by_path(&root,"/source",&node),"graph source");
+		check(of_get_child_by_name(&root,"source-extra",&other)==ENOENT&&
+			of_get_child_by_name(&root,"source",NULL)==EINVAL,"invalid child lookup");
 		check(!of_graph_get_port_by_id(&node,0,&p),"graph port");
 		check(!of_graph_get_endpoint_by_id(&node,0,0,&e),"graph endpoint");
 		uint32_t inherited;
@@ -357,23 +380,60 @@ done:
 static int check_fixture(const char*name){
 	fdt blob=NULL;
 	of_tree*trees[BACKEND_COUNT]={0};
+	fixture_node ancestor[16];
+	char path[1024];
+	int*phandle_offsets=NULL;
 	int r=of_fixture_load(name,&blob),offset=-1,depth=-1;
+	bool small=!strcmp(name,"small");
+	unsigned nodes=small?300U:5310U;
 	if(r)return r;
 	for(unsigned backend=0;backend<BACKEND_COUNT;backend++){
 		trees[backend]=of_tree_create(blob,(of_backend)backend);
 		if(!trees[backend]){r=errno?:ENOMEM;goto done;}
 	}
-	unsigned visited=0;
-	int controller=fdt_node_offset_by_phandle(blob,1);
+	phandle_offsets=malloc(nodes*sizeof(*phandle_offsets));
+	if(!phandle_offsets){r=ENOMEM;goto done;}
+	for(unsigned i=0;i<nodes;i++)phandle_offsets[i]=-FDT_ERR_NOTFOUND;
 	while((offset=fdt_next_node(blob,offset,&depth))>=0&&depth>=0){
+		uint32_t phandle=fdt_get_phandle(blob,offset);
+		if(!phandle||phandle==UINT32_MAX)continue;
+		if(phandle>=nodes){r=EINVAL;goto done;}
+		if(phandle_offsets[phandle]<0)phandle_offsets[phandle]=offset;
+	}
+	unsigned visited=0;
+	int controller=phandle_offsets[1];
+	offset=depth=-1;
+	while((offset=fdt_next_node(blob,offset,&depth))>=0&&depth>=0){
+		if((unsigned)depth>=ARRAYLEN(ancestor)){r=EOVERFLOW;goto done;}
+		fixture_node parent=depth?ancestor[depth-1]:(fixture_node){
+			.offset=-FDT_ERR_NOTFOUND,.ac=-FDT_ERR_NOTFOUND,.sc=-FDT_ERR_NOTFOUND,
+		};
+		int length;
+		const char*node_name=fdt_get_name(blob,offset,&length);
+		size_t used=parent.path_length;
+		if(!node_name||length<0||used+(size_t)length+2>sizeof(path)){r=EINVAL;goto done;}
+		path[used]='/';
+		memcpy(path+used+1,node_name,(size_t)length+1);
+		fixture_node*oracle=&ancestor[depth];
+		*oracle=(fixture_node){
+			.offset=offset,.path_length=depth?used+(size_t)length+1:0,
+			.ac=fixture_cells(blob,offset,"#address-cells",parent.ac),
+			.sc=fixture_cells(blob,offset,"#size-cells",parent.sc),
+		};
+		if(small){
+			char raw[1024];
+			check(fdt_parent_offset(blob,offset)==parent.offset&&
+				!fdt_get_path(blob,offset,raw,sizeof(raw))&&!strcmp(raw,path),"fixture topology oracle");
+		}
 		for(unsigned backend=0;backend<BACKEND_COUNT;backend++)
-			check_node(blob,trees[backend],trees[0],offset,controller,(of_backend)backend);
+			check_node(blob,trees[backend],trees[0],oracle,parent.offset,path,controller,
+				phandle_offsets,(of_backend)backend);
 		if(!(++visited%1024))log_debug("%s: checked %u nodes",name,visited);
 	}
 	of_tree_stats stats;
 	of_tree_get_stats(trees[1],&stats);
-	check(stats.nodes==(!strcmp(name,"small")?300U:5310U),"fixture node count");
-	check(stats.properties==(!strcmp(name,"small")?1600U:24511U),"fixture property count");
+	check(visited==nodes&&stats.nodes==nodes,"fixture node count");
+	check(stats.properties==(small?1600U:24511U),"fixture property count");
 	for(unsigned backend=0;backend<BACKEND_COUNT;backend++){
 		of_tree_stats actual;
 		of_tree_get_stats(trees[backend],&actual);
@@ -434,7 +494,7 @@ static int check_fixture(const char*name){
 	}
 done:
 	for(unsigned backend=0;backend<BACKEND_COUNT;backend++)of_tree_destroy(trees[backend]);
-	free(blob);
+	free(phandle_offsets);free(blob);
 	return r;
 }
 

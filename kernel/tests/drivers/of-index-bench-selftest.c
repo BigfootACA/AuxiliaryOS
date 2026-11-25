@@ -178,7 +178,8 @@ static int bench_backend(fdt blob,fdt medium,of_backend backend,uint64_t referen
 	uint32_t*phandles=NULL;
 	of_tree_stats stats,half_stats;
 	int r=0;
-	const char*name=backend==OF_BACKEND_INDEX?"index":"unflattened";
+	const char*name=backend==OF_BACKEND_BLOB?"blob":
+		backend==OF_BACKEND_INDEX?"index":"unflattened";
 	uint64_t half_steps,steps;
 	half=build_median(medium,backend,&half_steps);
 	index=build_median(blob,backend,&steps);
@@ -250,8 +251,11 @@ static int bench(void){
 	log_debug("baseline us scan=%llu walk=%llu exceeds_budget=%s",
 		(unsigned long long)microseconds(before),(unsigned long long)microseconds(unit),
 		before>unit*30?"yes":"no");
-	r=bench_backend(blob,medium,OF_BACKEND_INDEX,reference_sum);
-	if(!r)r=bench_backend(blob,medium,OF_BACKEND_UNFLATTENED,reference_sum);
+	r=bench_backend(blob,medium,OF_BACKEND_BLOB,reference_sum);
+	int error=bench_backend(blob,medium,OF_BACKEND_INDEX,reference_sum);
+	if(!r)r=error;
+	error=bench_backend(blob,medium,OF_BACKEND_UNFLATTENED,reference_sum);
+	if(!r)r=error;
 done:
 	of_tree_destroy(reference);free(blob);free(medium);
 	return r;

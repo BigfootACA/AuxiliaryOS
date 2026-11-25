@@ -6,6 +6,8 @@ static int blob_build(of_tree*tree,bool fail){
 	(void)fail;
 	fdt blob=tree->blob;
 	if(fdt_check_full(blob,fdt_totalsize(blob)))return EINVAL;
+	if(!of_blob_index_build(tree))return 0;
+	tree->stats=(of_tree_stats){0};
 	size_t slots=(size_t)fdt_size_dt_struct(blob)/4+1;
 	tree->stats.bytes=sizeof(*tree);
 	if(slots<=SIZE_MAX/sizeof(struct device*)){

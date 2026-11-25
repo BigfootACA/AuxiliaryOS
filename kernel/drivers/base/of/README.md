@@ -2,8 +2,10 @@
 
 `of_tree` is opaque to callers. Its private operations implement topology,
 phandle and compatible lookup, properties, names, inherited cell widths and
-NUMA locality, and device slots. `OF_BACKEND_BLOB` uses the existing libfdt
-walker. `OF_BACKEND_INDEX` retains the immutable blob and adds topology,
+NUMA locality, and device slots. `OF_BACKEND_BLOB` reads properties through
+libfdt and can index topology, phandles, cell widths and NUMA locality.
+It falls back to the libfdt walker if this smaller index cannot be built.
+`OF_BACKEND_INDEX` retains the immutable blob and adds topology,
 property-name intern keys, phandle and compatible indices, and device slots.
 `OF_BACKEND_UNFLATTENED` owns a graph of nodes and linked properties, interned
 property names, copied names/values, and phandle/compatible lookup tables. Its
@@ -25,6 +27,7 @@ Blob device slots are optional under memory pressure; registry lookup remains
 available. Both backends seed any slots with devices registered before MM init.
 
 `of_tree_create()` borrows a validated blob; it never owns or modifies it.
+Keep the blob immutable while a blob or index wrapper exists.
 Callers must keep both the blob and tree alive while using nodes, property
 values, iterators or device slots. `of_tree_destroy()` frees only the backend.
 Create/destroy and reader lifetimes are serialized by the owner; the registry
@@ -53,8 +56,8 @@ parsing keep the existing positive errno convention.
 The conformance selftest compares all three implementations with libfdt on
 generated trees and checks malformed properties and duplicate phandles. It
 verifies owned unflattened names/values and borrowed blob/index value pointers.
-The benchmark
-uses a full walk as its timing unit, checks scan and construction budgets, and
+The benchmark uses a full walk as its timing unit, checks scan and construction
+budgets for all three backends, and
 checks construction scaling from 2655 to 5310 nodes. libfdt build assumptions
 remain unchanged.
 

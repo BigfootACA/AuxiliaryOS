@@ -182,11 +182,32 @@ int of_get_parent(of_node*node,of_node*out){
 	return id?output_relative(node,tree,tree->ops->parent(tree,id),out):EINVAL;
 }
 
+static int offset_query(of_tree*tree,int offset,uint32_t phandle){
+	const of_tree_ops*ops=tree->ops;
+	uint32_t id=phandle?0:ops->lookup(tree,offset);
+	id=phandle?ops->phandle(tree,phandle):id?ops->parent(tree,id):0;
+	return id?ops->offset(tree,id):-FDT_ERR_NOTFOUND;
+}
+
+static int query_blob_offset(fdt blob,int offset,uint32_t phandle){
+	if(!blob)return -FDT_ERR_NOTFOUND;
+	if(default_tree&&default_tree->blob==blob)return offset_query(default_tree,offset,phandle);
+	/* A registered flat wrapper lends its metadata only for this query. */
+	spinlock_lock(&trees_lock);
+	for(of_tree*tree=trees;tree;tree=tree->next){
+		if(tree->blob!=blob||tree->implementation->backend!=OF_BACKEND_BLOB||
+		   tree->ops==&of_blob_ops)continue;
+		int result=offset_query(tree,offset,phandle);
+		spinlock_unlock(&trees_lock);
+		return result;
+	}
+	spinlock_unlock(&trees_lock);
+	int result=phandle?fdt_node_offset_by_phandle(blob,phandle):fdt_parent_offset(blob,offset);
+	return result<0?-FDT_ERR_NOTFOUND:result;
+}
+
 int of_parent_offset(const void*blob,int offset){
-	fdt tree=(fdt)(void*)blob;
-	of_node node={.fdt=&tree,.node=offset},parent;
-	int r=of_get_parent(&node,&parent);
-	return r?-FDT_ERR_NOTFOUND:of_node_legacy_offset(&parent);
+	return query_blob_offset((fdt)blob,offset,0);
 }
 
 int of_path_offset(const void*blob,const char*path){
@@ -253,12 +274,15 @@ static bool child_name(const char*full,const char*name,size_t length){
 }
 
 int of_get_child_by_name(of_node*node,const char*name,of_node*out){
-	of_node child;
-	if(!name)return EINVAL;
-	for(int r=of_get_next_child(node,NULL,&child);!r;r=of_get_next_child(node,&child,&child)){
-		of_tree temporary,*tree=of_tree_resolve(&child,&temporary);
-		const char*full=tree->ops->name(tree,of_tree_id(tree,&child),NULL);
-		if(full&&child_name(full,name,strlen(name))){*out=child;return 0;}
+	of_tree temporary,*tree=of_tree_resolve(node,&temporary);
+	uint32_t id=of_tree_id(tree,node);
+	if(!name||!out)return EINVAL;
+	if(!id)return ENOENT;
+	const of_tree_ops*ops=tree->ops;
+	size_t length=strlen(name);
+	for(id=ops->child(tree,id);id;id=ops->sibling(tree,id)){
+		const char*full=ops->name(tree,id,NULL);
+		if(full&&child_name(full,name,length))return output_relative(node,tree,id,out);
 	}
 	return ENOENT;
 }
@@ -344,10 +368,10 @@ struct device**of_node_device_slot(of_node*node){
 
 int of_find_node_offset_by_phandle(fdt blob,uint32_t phandle,int*out){
 	if(!blob||!out||!phandle)return EINVAL;
-	of_node from={.fdt=&blob,.node=0},found;
-	int r=of_find_node_by_phandle(&from,phandle,&found);
-	if(!r&&out)*out=found.node;
-	return r;
+	int offset=query_blob_offset(blob,0,phandle);
+	if(offset<0)return ENOENT;
+	*out=offset;
+	return 0;
 }
 
 int of_find_node_by_phandle(of_node*from,uint32_t phandle,of_node*out){

@@ -36,6 +36,7 @@ struct of_tree{
 
 extern const of_tree_ops of_blob_ops;
 extern int of_index_build(of_tree*tree);
+extern int of_blob_index_build(of_tree*tree);
 extern unsigned of_tree_live_count(void);
 extern bool of_tree_registered(fdt blob);
 extern of_tree*of_tree_resolve(of_node*node,of_tree*fallback);

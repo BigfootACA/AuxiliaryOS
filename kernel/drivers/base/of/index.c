@@ -228,7 +228,52 @@ static const of_tree_ops index_ops={
 	.numa=index_numa,.device_slot=index_device_slot,.destroy=index_destroy,
 };
 
-int of_index_build(of_tree*tree){
+static uint32_t flat_compatible(of_tree*tree,uint32_t previous,const char*name){
+	int start=index_offset(tree,previous);
+	int offset=fdt_node_offset_by_compatible(tree->blob,start<0?-1:start,name);
+	return offset<0?0:index_lookup(tree,offset);
+}
+
+static const void*flat_property(of_tree*tree,uint32_t id,const char*name,int*length){
+	return of_blob_ops.property(tree,(uint32_t)index_offset(tree,id)+1,name,length);
+}
+
+static int flat_next_property(of_tree*tree,uint32_t id,of_prop_iter*iter){
+	return of_blob_ops.next_property(tree,(uint32_t)index_offset(tree,id)+1,iter);
+}
+
+static int flat_numa(of_tree*tree,uint32_t id,uint32_t*nid){
+	blob_index*index=tree->data;
+	index_node*node=&index->nodes[id-1];
+	if(!node->numa_error)*nid=node->nid;
+	return node->numa_error;
+}
+
+static const of_tree_ops flat_ops={
+	.next_node=index_next_node,
+	.lookup=index_lookup,.offset=index_offset,.parent=index_parent,
+	.child=index_child,.sibling=index_sibling,.phandle=index_phandle_find,
+	.compatible=flat_compatible,.property=flat_property,
+	.next_property=flat_next_property,.name=index_name,.cells=index_cells,
+	.numa=flat_numa,.device_slot=index_device_slot,.destroy=index_destroy,
+};
+
+static void flat_node_values(fdt blob,index_node*node){
+	int length;
+	const fdt32_t*value=fdt_getprop(blob,node->offset,"#address-cells",&length);
+	if(value)node->ac=length==4?(int)fdt32_to_cpu(*value):-1;
+	value=fdt_getprop(blob,node->offset,"#size-cells",&length);
+	if(value)node->sc=length==4?(int)fdt32_to_cpu(*value):-1;
+	value=fdt_getprop(blob,node->offset,"numa-node-id",&length);
+	if(value){
+		bool valid=length>=4&&!(length%4);
+		node->nid=valid?fdt32_to_cpu(*value):0;
+		node->numa_error=valid?0:EINVAL;
+	}
+	node->phandle=fdt_get_phandle(blob,node->offset);
+}
+
+static int build_index(of_tree*tree,bool flat){
 	blob_index*index;
 	int depth=-1,offset=0,next,max_depth=0;
 	size_t nr_phandles=0,nr_compat=0;
@@ -266,7 +311,7 @@ int of_index_build(of_tree*tree){
 			tree->stats.properties++;
 			if((name[0]=='p'&&!strcmp(name,"phandle"))||
 				(name[0]=='l'&&!strcmp(name,"linux,phandle")))nr_phandles++;
-			if(name[0]=='c'&&!strcmp(name,"compatible")){
+			if(!flat&&name[0]=='c'&&!strcmp(name,"compatible")){
 				while(length>0){
 					const char*end=memchr(value,0,(size_t)length);
 					if(!end)break;
@@ -288,17 +333,19 @@ int of_index_build(of_tree*tree){
 		(size_t)index->phandle_mask+1>SIZE_MAX/sizeof(*index->phandles)||
 		nr_compat>SIZE_MAX/sizeof(*index->compat))goto nomem;
 	index->nodes=zalloc(tree->stats.nodes*sizeof(*index->nodes));
-	index->props=zalloc(MAX(tree->stats.properties,1)*sizeof(*index->props));
-	index->keys=zalloc(((size_t)index->key_mask+1)*sizeof(*index->keys));
 	index->phandles=zalloc(((size_t)index->phandle_mask+1)*sizeof(*index->phandles));
-	index->compat=zalloc(MAX(nr_compat,1)*sizeof(*index->compat));
 	stack=zalloc(((size_t)max_depth+1)*sizeof(*stack));
 	last=zalloc(((size_t)max_depth+1)*sizeof(*last));
-	if(fdt_size_dt_strings(tree->blob)<=tree->stats.properties&&
-		(size_t)fdt_size_dt_strings(tree->blob)<=SIZE_MAX/sizeof(*name_keys))
-		name_keys=zalloc((size_t)fdt_size_dt_strings(tree->blob)*sizeof(*name_keys));
-	if(!index->nodes||!index->props||!index->keys||!index->phandles||!index->compat||!stack||!last)
-		goto nomem;
+	if(!index->nodes||!index->phandles||!stack||!last)goto nomem;
+	if(!flat){
+		index->props=zalloc(MAX(tree->stats.properties,1)*sizeof(*index->props));
+		index->keys=zalloc(((size_t)index->key_mask+1)*sizeof(*index->keys));
+		index->compat=zalloc(MAX(nr_compat,1)*sizeof(*index->compat));
+		if(!index->props||!index->keys||!index->compat)goto nomem;
+		if(fdt_size_dt_strings(tree->blob)<=tree->stats.properties&&
+			(size_t)fdt_size_dt_strings(tree->blob)<=SIZE_MAX/sizeof(*name_keys))
+			name_keys=zalloc((size_t)fdt_size_dt_strings(tree->blob)*sizeof(*name_keys));
+	}
 	offset=0;depth=-1;
 	bool primary=false;
 	while((tag=fdt_next_tag(tree->blob,offset,&next))!=FDT_END){
@@ -316,8 +363,9 @@ int of_index_build(of_tree*tree){
 				node->nid=parent->nid;node->numa_error=parent->numa_error;
 			}else{node->ac=node->sc=-FDT_ERR_NOTFOUND;node->numa_error=ENOENT;}
 			stack[depth]=last[depth]=id;
+			if(flat)flat_node_values(tree->blob,node);
 		}else if(tag==FDT_END_NODE)depth--;
-		else if(tag==FDT_PROP){
+		else if(tag==FDT_PROP&&!flat){
 			index_node*node=&index->nodes[stack[depth]-1];
 			if(node->child){offset=next;continue;}
 			const struct fdt_property*prop=(const void*)(structure+offset);
@@ -374,16 +422,27 @@ int of_index_build(of_tree*tree){
 				index->phandles[slot]=(index_phandle){node->phandle,i+1};
 		}
 	}
-	compat_sort(index->compat,index->nr_compat);
 	tree->stats.bytes=sizeof(*tree)+sizeof(*index)+tree->stats.nodes*sizeof(*index->nodes)+
-		tree->stats.properties*sizeof(*index->props)+((size_t)index->key_mask+1)*sizeof(*index->keys)+
-		((size_t)index->phandle_mask+1)*sizeof(*index->phandles)+nr_compat*sizeof(*index->compat);
-	tree->ops=&index_ops;
+		((size_t)index->phandle_mask+1)*sizeof(*index->phandles);
+	if(!flat){
+		compat_sort(index->compat,index->nr_compat);
+		tree->stats.bytes+=tree->stats.properties*sizeof(*index->props)+
+			((size_t)index->key_mask+1)*sizeof(*index->keys)+nr_compat*sizeof(*index->compat);
+	}
+	tree->ops=flat?&flat_ops:&index_ops;
 	free(stack);free(last);free(name_keys);
 	return 0;
 nomem:
 	free(stack);free(last);free(name_keys);index_destroy(tree);
 	return ENOMEM;
+}
+
+int of_index_build(of_tree*tree){
+	return build_index(tree,false);
+}
+
+int of_blob_index_build(of_tree*tree){
+	return build_index(tree,true);
 }
 
 static int index_build(of_tree*tree,bool fail){
