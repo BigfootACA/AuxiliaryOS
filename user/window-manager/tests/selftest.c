@@ -72,6 +72,12 @@ struct wm_action_mock{
 };
 
 static unsigned failures;
+static gui_window_manager_window wm_test_windows[4];
+static uint32_t wm_test_window_count;
+static uint32_t wm_test_focused_id;
+static bool wm_test_window_fixture;
+static window_gesture_exclusion wm_test_exclusions[2];
+static size_t wm_test_exclusion_count;
 
 static void check(bool condition,const char*message){
 	if(condition)return;
@@ -229,6 +235,49 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		return gui_window_answer_finish(answer);
 	}
 	if(!strcmp(method,"ManagerRelease"))return 0;
+	if(wm_test_window_fixture&&!strcmp(method,"ManagerStatus")){
+		ipcbus_writer*writer=gui_window_answer_begin(answer);
+		ipcbus_write_key(writer,"claimed");ipcbus_write_bool(writer,true);
+		ipcbus_write_key(writer,"generation");ipcbus_write_int(writer,7);
+		ipcbus_write_key(writer,"windows");ipcbus_write_int(writer,wm_test_window_count);
+		ipcbus_write_key(writer,"focused");ipcbus_write_int(writer,wm_test_focused_id);
+		ipcbus_write_key(writer,"pointerX");ipcbus_write_int(writer,0);
+		ipcbus_write_key(writer,"pointerY");ipcbus_write_int(writer,0);
+		ipcbus_write_key(writer,"pointerPlaced");ipcbus_write_bool(writer,false);
+		ipcbus_write_key(writer,"pointerVisible");ipcbus_write_bool(writer,false);
+		return gui_window_answer_finish(answer);
+	}
+	if(wm_test_window_fixture&&!strcmp(method,"ManagerWindow")){
+		uint32_t index=(uint32_t)wm_mock_number(args,"index");
+		uint32_t id=(uint32_t)wm_mock_number(args,"id");
+		gui_window_manager_window*window=NULL;
+		for(uint32_t i=0;i<wm_test_window_count;i++)
+			if((id&&wm_test_windows[i].id==id)||(!id&&i==index)){window=&wm_test_windows[i];index=i;break;}
+		if(!window){errno=ENOENT;return -1;}
+		ipcbus_writer*writer=gui_window_answer_begin(answer);
+		ipcbus_write_key(writer,"index");ipcbus_write_int(writer,index);
+		ipcbus_write_key(writer,"id");ipcbus_write_int(writer,window->id);
+		ipcbus_write_key(writer,"desktop");ipcbus_write_int(writer,window->desktop_id);
+		ipcbus_write_key(writer,"pid");ipcbus_write_int(writer,window->owner_pid);
+		ipcbus_write_key(writer,"x");ipcbus_write_int(writer,window->x);
+		ipcbus_write_key(writer,"y");ipcbus_write_int(writer,window->y);
+		ipcbus_write_key(writer,"z");ipcbus_write_int(writer,window->z);
+		ipcbus_write_key(writer,"width");ipcbus_write_int(writer,window->width);
+		ipcbus_write_key(writer,"height");ipcbus_write_int(writer,window->height);
+		ipcbus_write_key(writer,"border");ipcbus_write_int(writer,window->border_width);
+		ipcbus_write_key(writer,"format");ipcbus_write_int(writer,window->format);
+		ipcbus_write_key(writer,"opacity");ipcbus_write_int(writer,window->opacity);
+		ipcbus_write_key(writer,"generation");ipcbus_write_int(writer,7);
+		ipcbus_write_key(writer,"frame");ipcbus_write_int(writer,1);
+		ipcbus_write_key(writer,"title");ipcbus_write_string(writer,window->title);
+		ipcbus_write_key(writer,"visible");ipcbus_write_bool(writer,(window->flags&WINDOW_STATE_VISIBLE)!=0);
+		ipcbus_write_key(writer,"focused");ipcbus_write_bool(writer,window->id==wm_test_focused_id);
+		ipcbus_write_key(writer,"manager");ipcbus_write_bool(writer,(window->flags&WINDOW_STATE_MANAGER)!=0);
+		ipcbus_write_key(writer,"gestureExclusions");
+		ipcbus_write_blob(writer,wm_test_exclusions,
+			wm_test_exclusion_count*sizeof(wm_test_exclusions[0]));
+		return gui_window_answer_finish(answer);
+	}
 	if(!strcmp(method,"ManagerWindow")){
 		uint32_t id=(uint32_t)wm_mock_number(args,"id");
 		bool visible,focused,manager;
@@ -1532,6 +1581,283 @@ static void test_kiosk_policy(void){
 		"Kiosk drops a global launcher shortcut");
 }
 
+static struct window_event gesture_event(
+	uint32_t type,uint64_t timestamp,int64_t x,int64_t y,uint32_t slot,
+	uint32_t source
+){
+	return (struct window_event){
+		.type=type,
+		.input={
+			.timestamp_ms=timestamp,.global_x=x,.global_y=y,.slot=slot,
+			.source_kind=source,
+		},
+	};
+}
+
+static void test_fullscreen_gestures(void){
+	wm_gesture_config config;
+	wm_gesture_state state;
+	wm_gesture_result result;
+	struct window_event event;
+	wm_gesture_config_default(&config,1080,2400,160);
+	config.nav=SHELL_PREFS_NAV_GESTURES;
+	check(wm_gesture_init(&state,&config)==0,"gesture state initializes");
+	event=gesture_event(WINDOW_EVENT_TOUCH_DOWN,1,540,2390,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	check(wm_gesture_feed(&state,&event,&result)==0,
+		"bottom gesture starts as candidate");
+	event=gesture_event(WINDOW_EVENT_TOUCH_UP,20,540,2380,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	check(wm_gesture_feed(&state,&event,&result)==0&&
+		result.action==WM_GESTURE_NONE,"short bottom touch remains app input");
+	event=gesture_event(WINDOW_EVENT_TOUCH_DOWN,100,540,2390,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	(void)wm_gesture_feed(&state,&event,&result);
+	event=gesture_event(WINDOW_EVENT_TOUCH_UP,200,540,2250,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	check(wm_gesture_feed(&state,&event,&result)==1&&
+		result.action==WM_GESTURE_HOME,"bottom swipe commits Home");
+
+	event=gesture_event(WINDOW_EVENT_TOUCH_DOWN,300,540,2390,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	(void)wm_gesture_feed(&state,&event,&result);
+	event=gesture_event(WINDOW_EVENT_TOUCH_MOTION,400,540,2290,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	(void)wm_gesture_feed(&state,&event,&result);
+	event=gesture_event(WINDOW_EVENT_TOUCH_UP,749,540,2290,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	check(wm_gesture_feed(&state,&event,&result)==1&&
+		result.action==WM_GESTURE_HOME,
+		"slow travel without a stationary hold remains Home");
+	event=gesture_event(WINDOW_EVENT_TOUCH_DOWN,800,540,2390,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	(void)wm_gesture_feed(&state,&event,&result);
+	event=gesture_event(WINDOW_EVENT_TOUCH_MOTION,900,540,2290,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	(void)wm_gesture_feed(&state,&event,&result);
+	event=gesture_event(WINDOW_EVENT_TOUCH_UP,1250,540,2290,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	check(wm_gesture_feed(&state,&event,&result)==1&&
+		result.action==WM_GESTURE_RECENTS,
+		"a 350ms stationary hold opens Recents");
+
+	event=gesture_event(WINDOW_EVENT_TOUCH_DOWN,1400,540,2390,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	(void)wm_gesture_feed(&state,&event,&result);
+	event=gesture_event(WINDOW_EVENT_TOUCH_UP,1500,660,2390,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	check(wm_gesture_feed(&state,&event,&result)==1&&
+		result.action==WM_GESTURE_QUICK_PREVIOUS,
+		"bottom right swipe selects the previous task");
+	event=gesture_event(WINDOW_EVENT_TOUCH_DOWN,1600,540,2390,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	(void)wm_gesture_feed(&state,&event,&result);
+	event=gesture_event(WINDOW_EVENT_TOUCH_UP,1700,420,2390,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	check(wm_gesture_feed(&state,&event,&result)==1&&
+		result.action==WM_GESTURE_QUICK_NEXT,
+		"bottom left swipe selects the next task");
+
+	event=gesture_event(WINDOW_EVENT_TOUCH_DOWN,1800,3,1200,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	(void)wm_gesture_feed(&state,&event,&result);
+	event=gesture_event(WINDOW_EVENT_TOUCH_MOTION,1820,80,1200,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	check(wm_gesture_feed(&state,&event,&result)==1&&
+		result.action==WM_GESTURE_BACK_PROGRESS&&result.progress_milli>0,
+		"edge swipe reports predictive progress");
+	event=gesture_event(WINDOW_EVENT_TOUCH_UP,1860,120,1200,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	check(wm_gesture_feed(&state,&event,&result)==1&&
+		result.action==WM_GESTURE_BACK_COMMIT,"edge swipe commits Back");
+
+	check(wm_gesture_set_config(&state,&config)==0&&
+		wm_gesture_set_exclusions(&state,&(wm_gesture_rect){.x=0,.y=0,.width=100,.height=2400},1)==0,
+		"gesture exclusion accepts bounded rectangle");
+	event=gesture_event(WINDOW_EVENT_TOUCH_DOWN,1900,3,1200,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	check(wm_gesture_feed(&state,&event,&result)==0&&!state.active,
+		"excluded edge touch stays with the app");
+	check(wm_gesture_set_exclusions(&state,&(wm_gesture_rect){.x=0,.y=0,.width=0,.height=1},1)<0,
+		"zero-area exclusion is rejected");
+	event=gesture_event(WINDOW_EVENT_TOUCH_DOWN,2000,3,1200,1,
+		WINDOW_INPUT_SOURCE_MOUSE);
+	check(wm_gesture_feed(&state,&event,&result)==0&&!state.active,
+		"indirect pointer input never starts a system gesture");
+}
+
+static void test_gesture_policy_and_multitouch(void){
+	wm_gesture_config config;
+	wm_gesture_state state;
+	wm_gesture_result result;
+	struct window_event event;
+	wm_gesture_config_default(&config,1080,2400,160);
+	config.nav=SHELL_PREFS_NAV_GESTURES;
+	check(wm_gesture_set_config(NULL,&config)<0,"null gesture state is rejected");
+	config.edge_width_dp=11;
+	check(wm_gesture_init(&state,&config)<0,"edge width below policy is rejected");
+	config.edge_width_dp=24;
+	config.sensitivity=WM_GESTURE_SENSITIVITY_LOW;
+	check(wm_gesture_init(&state,&config)==0,"low sensitivity initializes");
+	event=gesture_event(WINDOW_EVENT_TOUCH_DOWN,1,540,2390,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	(void)wm_gesture_feed(&state,&event,&result);
+	event=gesture_event(WINDOW_EVENT_TOUCH_UP,2,540,2310,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	check(wm_gesture_feed(&state,&event,&result)==0&&
+		result.action==WM_GESTURE_NONE,"low sensitivity keeps a short swipe in the app");
+
+	config.sensitivity=WM_GESTURE_SENSITIVITY_HIGH;
+	check(wm_gesture_set_config(&state,&config)==0,"high sensitivity reloads");
+	event=gesture_event(WINDOW_EVENT_TOUCH_DOWN,10,540,2390,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	(void)wm_gesture_feed(&state,&event,&result);
+	event=gesture_event(WINDOW_EVENT_TOUCH_UP,11,540,2310,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	check(wm_gesture_feed(&state,&event,&result)==1&&
+		result.action==WM_GESTURE_HOME,"high sensitivity accepts the same swipe");
+
+	config.sensitivity=WM_GESTURE_SENSITIVITY_MEDIUM;
+	config.immersive=true;
+	check(wm_gesture_set_config(&state,&config)==0,"immersive policy reloads");
+	event=gesture_event(WINDOW_EVENT_TOUCH_DOWN,100,540,2390,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	(void)wm_gesture_feed(&state,&event,&result);
+	event=gesture_event(WINDOW_EVENT_TOUCH_UP,110,540,2380,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	check(wm_gesture_feed(&state,&event,&result)==0&&
+		result.action==WM_GESTURE_NONE,"immersive short touch stays with the app");
+	event=gesture_event(WINDOW_EVENT_TOUCH_DOWN,200,540,2390,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	(void)wm_gesture_feed(&state,&event,&result);
+	event=gesture_event(WINDOW_EVENT_TOUCH_UP,300,540,2250,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	check(wm_gesture_feed(&state,&event,&result)==1&&
+		result.action==WM_GESTURE_REVEAL,"immersive first swipe reveals the system bar");
+	event=gesture_event(WINDOW_EVENT_TOUCH_DOWN,400,540,2390,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	(void)wm_gesture_feed(&state,&event,&result);
+	event=gesture_event(WINDOW_EVENT_TOUCH_UP,500,540,2250,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	check(wm_gesture_feed(&state,&event,&result)==1&&
+		result.action==WM_GESTURE_HOME,"immersive second swipe performs navigation");
+
+	config.immersive=false;
+	check(wm_gesture_set_config(&state,&config)==0,"multitouch policy reloads");
+	event=gesture_event(WINDOW_EVENT_TOUCH_DOWN,500,400,2390,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	(void)wm_gesture_feed(&state,&event,&result);
+	event=gesture_event(WINDOW_EVENT_TOUCH_DOWN,550,600,2390,2,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	(void)wm_gesture_feed(&state,&event,&result);
+	event=gesture_event(WINDOW_EVENT_TOUCH_MOTION,600,340,2290,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	(void)wm_gesture_feed(&state,&event,&result);
+	event=gesture_event(WINDOW_EVENT_TOUCH_MOTION,600,540,2290,2,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	(void)wm_gesture_feed(&state,&event,&result);
+	event=gesture_event(WINDOW_EVENT_TOUCH_UP,650,340,2290,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	(void)wm_gesture_feed(&state,&event,&result);
+	event=gesture_event(WINDOW_EVENT_TOUCH_UP,650,540,2290,2,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	check(wm_gesture_feed(&state,&event,&result)==1&&
+		result.action==WM_GESTURE_SPLIT,"two bottom fingers request split");
+
+	check(wm_gesture_set_config(&state,&config)==0,"top multitouch policy resets");
+	event=gesture_event(WINDOW_EVENT_TOUCH_DOWN,700,300,5,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	(void)wm_gesture_feed(&state,&event,&result);
+	event=gesture_event(WINDOW_EVENT_TOUCH_DOWN,750,500,5,2,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	(void)wm_gesture_feed(&state,&event,&result);
+	event=gesture_event(WINDOW_EVENT_TOUCH_MOTION,800,380,5,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	(void)wm_gesture_feed(&state,&event,&result);
+	event=gesture_event(WINDOW_EVENT_TOUCH_MOTION,800,580,5,2,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	(void)wm_gesture_feed(&state,&event,&result);
+	event=gesture_event(WINDOW_EVENT_TOUCH_UP,850,380,5,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	(void)wm_gesture_feed(&state,&event,&result);
+	event=gesture_event(WINDOW_EVENT_TOUCH_UP,850,580,5,2,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	check(wm_gesture_feed(&state,&event,&result)==1&&
+		result.action==WM_GESTURE_FLOAT,"two top fingers request float");
+}
+
+
+static void test_gesture_window_layout(void){
+	static wm_state state;
+	static wm_action_mock mock;
+	gui_window_manager_window *first,*second;
+	wm_mock_state_init(&state,&mock);
+	state.mobile_layout=true;
+	state.output_width=1000;
+	state.output_height=2000;
+	state.status_h=50;
+	state.nav_h=100;
+	state.ime_h=0;
+	first=&wm_test_windows[0];
+	second=&wm_test_windows[1];
+	*first=(gui_window_manager_window){
+		.flags=WINDOW_STATE_VISIBLE,.index=0,.id=11,.desktop_id=2,
+		.x=40,.y=80,.width=900,.height=1700,.format=WINDOW_FORMAT_ARGB8888,
+	};
+	*second=(gui_window_manager_window){
+		.flags=WINDOW_STATE_VISIBLE,.index=1,.id=12,.desktop_id=2,
+		.x=60,.y=100,.width=800,.height=1600,.format=WINDOW_FORMAT_ARGB8888,
+	};
+	strcpy(first->title,"first");
+	strcpy(second->title,"second");
+	wm_test_window_count=2;
+	wm_test_focused_id=11;
+	wm_test_window_fixture=true;
+	wm_test_exclusions[0]=(window_gesture_exclusion){.x=1,.y=2,.width=3,.height=4};
+	wm_test_exclusions[1]=(window_gesture_exclusion){.x=5,.y=6,.width=7,.height=8};
+	wm_test_exclusion_count=2;
+	check(wm_gesture_split_windows(&state)==1&&state.gesture_extra->split_ids[0]==11&&
+		state.gesture_extra->split_ids[1]==12&&mock.count==6&&
+		wm_mock_action(&mock,0,WM_TEST_SET_BORDER,11,0)&&
+		wm_mock_resize(&mock,1,11,500,1850)&&wm_mock_move(&mock,2,11,0,50)&&
+		wm_mock_action(&mock,3,WM_TEST_SET_BORDER,12,0)&&
+		wm_mock_resize(&mock,4,12,500,1850)&&wm_mock_move(&mock,5,12,500,50),
+		"split gesture applies two app geometries without board-specific policy");
+	memset(&mock.actions,0,sizeof(mock.actions));
+	mock.count=0;
+	check(wm_gesture_split_windows(&state)==1&&!state.gesture_extra->split_ids[0]&&
+		!state.gesture_extra->split_ids[1]&&mock.count==6&&
+		wm_mock_action(&mock,0,WM_TEST_SET_BORDER,11,0)&&
+		wm_mock_resize(&mock,1,11,900,1700)&&wm_mock_move(&mock,2,11,40,80)&&
+		wm_mock_action(&mock,3,WM_TEST_SET_BORDER,12,0)&&
+		wm_mock_resize(&mock,4,12,800,1600)&&wm_mock_move(&mock,5,12,60,100),
+		"repeating split restores both saved geometries");
+	memset(&mock.actions,0,sizeof(mock.actions));
+	mock.count=0;
+	check(wm_gesture_float_window(&state)==1&&state.gesture_extra->float_id==11&&mock.count==3&&
+		wm_mock_action(&mock,0,WM_TEST_SET_BORDER,11,0)&&
+		wm_mock_resize(&mock,1,11,750,1387)&&wm_mock_move(&mock,2,11,125,281),
+		"float gesture applies a centered reduced geometry");
+	memset(&mock.actions,0,sizeof(mock.actions));
+	mock.count=0;
+	check(wm_gesture_float_window(&state)==1&&!state.gesture_extra->float_id&&mock.count==3&&
+		wm_mock_action(&mock,0,WM_TEST_SET_BORDER,11,0)&&
+		wm_mock_resize(&mock,1,11,900,1700)&&wm_mock_move(&mock,2,11,40,80),
+		"repeating float restores the focused app");
+	wm_test_window_count=1;
+	wm_test_focused_id=11;
+	mock.count=0;
+	check(wm_gesture_split_windows(&state)==0&&wm_gesture_float_window(&state)==1,
+		"split refuses a missing peer while float remains reversible");
+	state.locked=true;
+	check(wm_gesture_split_windows(&state)==0&&wm_gesture_float_window(&state)==0,
+		"locked layout refuses both mobile geometry gestures");
+	state.locked=false;
+	state.gesture_extra->float_id=0;
+	wm_test_focused_id=0;
+	check(wm_gesture_float_window(&state)==0,"float refuses when no window has focus");
+}
+
 int main(void){
 	test_frame_capacity();
 	test_activity_tracking();
@@ -1559,6 +1885,9 @@ int main(void){
 	test_nested_transient_cleanup();
 	test_configuration_retry_path();
 	test_kiosk_policy();
+	test_fullscreen_gestures();
+	test_gesture_policy_and_multitouch();
+	test_gesture_window_layout();
 	if(failures){
 		printf("window-manager selftest: %u failure(s)\n",failures);
 		return 1;

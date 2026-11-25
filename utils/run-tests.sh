@@ -146,6 +146,7 @@ VALID_GROUPS="$VALID_GROUPS vfs-parity"
 VALID_GROUPS="$VALID_GROUPS multiuser"
 VALID_GROUPS="$VALID_GROUPS vmmgrd"
 VALID_GROUPS="$VALID_GROUPS gesture"
+VALID_GROUPS="$VALID_GROUPS gesture2"
 
 validate_group_registry(){
 	local name base group found
@@ -303,6 +304,7 @@ group_runs_case(){
 		compress-user|compress-kernel|compress-initramfs)group_runs_case compress;;
 		anr-ui-progress)group_runs_case anr-ui;;
 		gesture-seat-ownership)group_runs_case gesture;;
+		gesture2)group_runs_case gesture2;;
 		memtestdbg)group_runs_case memtest;;
 		uefi-smp4)group_runs_case uefi;;
 		efi-nv-smp1)group_runs_case efi-nv;;
@@ -1695,6 +1697,12 @@ run_case "gesture-seat-ownership" 1 yes \
 expect_in "gesture-seat-ownership" "$LOGDIR/gesture-seat-ownership.log" \
 	'window seat gesture ownership and retained-prefix routing passed' \
 	'gesture candidate ownership preserves touch delivery and cancellation order'
+
+run_case "gesture2" 1 yes \
+	"loglevel=6 rdinit=/bin/window-manager-selftest poweroff_after_test"
+expect_in "gesture2" "$LOGDIR/gesture2.log" \
+	'window-manager selftest: all checks passed' \
+	'full-screen navigation gestures pass positive and negative cases'
 
 run_case "panic-before-timer" 1 yes "loglevel=6 driver_selftest=panic-reboot kernel_only_test"
 expect_in "panic-before-timer" "$LOGDIR/panic-before-timer.log" \

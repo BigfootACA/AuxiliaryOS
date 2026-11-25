@@ -15,6 +15,7 @@
 #include<pthread.h>
 #include<sys/types.h>
 #include<sys/window.h>
+#include<gui/gesture.h>
 #include<ipcbus-value.h>
 #include<ipcbus.h>
 #include<gui/accessibility.h>
@@ -483,6 +484,10 @@ extern int gui_window_client_desktop_get_index(
 extern int gui_window_client_desktop_activate(gui_window_client*client,uint32_t id);
 extern int gui_window_client_set_desktop(gui_window_client*client,uint32_t id);
 extern int gui_window_client_set_title(gui_window_client*client,const char*title);
+/* Edge-back exclusions in this window's local pixel coordinates. */
+extern int gui_window_client_set_gesture_exclusions(
+	gui_window_client*client,const window_gesture_exclusion*rects,size_t count
+);
 extern int gui_window_client_clipboard_set_text(
 	gui_window_client*client,const char*text,size_t length,uint64_t*generation
 );
@@ -500,9 +505,20 @@ extern int gui_window_client_manager_release(gui_window_client*client);
 extern int gui_window_client_manager_status(
 	gui_window_client*client,gui_window_manager_status*status
 );
+extern int gui_window_client_manager_gesture_regions(
+	gui_window_client*client,const wm_gesture_rect*regions,size_t count,
+	bool provisional
+);
+extern int gui_window_client_manager_resolve_gesture(
+	gui_window_client*client,uint64_t gesture,bool claim
+);
 extern int gui_window_client_manager_window(
 	gui_window_client*client,uint32_t flags,uint32_t index,uint32_t id,
 	uint64_t generation,gui_window_manager_window*window
+);
+extern int gui_window_client_manager_gesture_exclusions(
+	gui_window_client*client,uint32_t flags,uint32_t index,uint32_t id,
+	uint64_t generation,window_gesture_exclusion*rects,size_t*count
 );
 extern int gui_window_client_manager_snapshot(
 	gui_window_client*client,uint32_t id,uint64_t generation,
@@ -549,6 +565,9 @@ extern int gui_window_client_manager_resize(
 extern int gui_window_client_manager_set_border(
 	gui_window_client*client,uint32_t id,uint32_t width,uint32_t argb,
 	uint64_t cookie
+);
+extern int gui_window_client_manager_set_opacity(
+	gui_window_client*client,uint32_t id,uint8_t opacity,uint64_t cookie
 );
 extern int gui_window_client_manager_set_desktop(
 	gui_window_client*client,uint32_t id,uint32_t desktop_id,uint64_t cookie

@@ -1,0 +1,108 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef AUXILIARYOS_GUI_GESTURE_H
+#define AUXILIARYOS_GUI_GESTURE_H
+
+#include<stdbool.h>
+#include<stddef.h>
+#include<stdint.h>
+#include<gui/shell-prefs.h>
+#include<sys/window.h>
+
+enum wm_gesture_action{
+	WM_GESTURE_NONE,
+	WM_GESTURE_HOME,
+	WM_GESTURE_RECENTS,
+	WM_GESTURE_QUICK_PREVIOUS,
+	WM_GESTURE_QUICK_NEXT,
+	WM_GESTURE_BACK_BEGIN,
+	WM_GESTURE_BACK_PROGRESS,
+	WM_GESTURE_BACK_CANCEL,
+	WM_GESTURE_BACK_COMMIT,
+	WM_GESTURE_REVEAL,
+	WM_GESTURE_SPLIT,
+	WM_GESTURE_FLOAT,
+};
+
+enum wm_gesture_sensitivity{
+	WM_GESTURE_SENSITIVITY_LOW,
+	WM_GESTURE_SENSITIVITY_MEDIUM,
+	WM_GESTURE_SENSITIVITY_HIGH,
+};
+
+typedef window_gesture_exclusion wm_gesture_rect;
+
+typedef struct wm_gesture_config{
+	uint32_t width;
+	uint32_t height;
+	uint32_t dpi;
+	uint32_t edge_width_dp;
+	uint32_t bottom_height_dp;
+	enum wm_gesture_sensitivity sensitivity;
+	shell_prefs_nav nav;
+	bool immersive;
+	bool handle_visible;
+}wm_gesture_config;
+
+typedef struct wm_gesture_result{
+	enum wm_gesture_action action;
+	uint64_t gesture;
+	uint32_t slot;
+	uint32_t peer_slot;
+	uint32_t progress_milli;
+}wm_gesture_result;
+
+#define WM_GESTURE_EXCLUSION_MAX WINDOW_GESTURE_EXCLUSION_MAX
+
+typedef struct wm_gesture_contact{
+	bool active;
+	uint32_t slot;
+	int64_t x;
+	int64_t y;
+	int64_t start_x;
+	int64_t start_y;
+	uint64_t down_ms;
+}wm_gesture_contact;
+
+typedef struct wm_gesture_state{
+	wm_gesture_config config;
+	wm_gesture_rect exclusions[WM_GESTURE_EXCLUSION_MAX];
+	size_t exclusion_count;
+	wm_gesture_contact contacts[2];
+	uint32_t primary_slot;
+	uint64_t next_gesture;
+	uint64_t gesture;
+	uint64_t reveal_until_ms;
+	uint64_t recents_since_ms;
+	int64_t recents_x;
+	int64_t recents_y;
+	bool active;
+	bool claimed;
+	bool two_finger;
+	bool top_edge;
+	bool bottom_edge;
+	bool side_edge;
+	bool from_left;
+	bool recents_armed;
+	bool revealed;
+}wm_gesture_state;
+
+extern void wm_gesture_config_default(
+	wm_gesture_config*config,uint32_t width,uint32_t height,uint32_t dpi
+);
+extern int wm_gesture_init(
+	wm_gesture_state*state,const wm_gesture_config*config
+);
+extern int wm_gesture_set_config(
+	wm_gesture_state*state,const wm_gesture_config*config
+);
+extern int wm_gesture_set_exclusions(
+	wm_gesture_state*state,const wm_gesture_rect*rects,size_t count
+);
+extern void wm_gesture_reset(wm_gesture_state*state);
+extern int wm_gesture_feed(
+	wm_gesture_state*state,const struct window_event*event,
+	wm_gesture_result*result
+);
+
+#endif

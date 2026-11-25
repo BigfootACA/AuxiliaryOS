@@ -324,6 +324,38 @@ int gui_wm_client_activity_status(
 	return 0;
 }
 
+int gui_wm_client_gesture_status(
+	const char*path,uint32_t*task_requests,uint32_t*layout_requests
+){
+	return gui_wm_client_gesture_status_ex(path,task_requests,layout_requests,NULL);
+}
+
+int gui_wm_client_gesture_status_ex(
+	const char*path,uint32_t*task_requests,uint32_t*layout_requests,
+	uint32_t*reveal_requests
+){
+	ipcbus_result result={.timeout_ms=WM_CLIENT_TIMEOUT_MS};
+	int64_t tasks=0,layouts=0,reveals=0;
+	int bus;
+	if(task_requests)*task_requests=0;
+	if(layout_requests)*layout_requests=0;
+	if(reveal_requests)*reveal_requests=0;
+	if((bus=gui_bus())<0)return -1;
+	if(ipcbus_read_property(bus,path?:WM_BUS_PATH,"Activity",&result)<0)return -1;
+	if(!wm_number(result.value,"taskRequests",0,UINT32_MAX,&tasks)||
+		!wm_number(result.value,"layoutRequests",0,UINT32_MAX,&layouts)){
+		wm_release(&result);errno=EPROTO;return -1;
+	}
+	if(reveal_requests&&!wm_number(result.value,"revealRequests",0,UINT32_MAX,&reveals)){
+		wm_release(&result);errno=EPROTO;return -1;
+	}
+	wm_release(&result);
+	if(task_requests)*task_requests=(uint32_t)tasks;
+	if(layout_requests)*layout_requests=(uint32_t)layouts;
+	if(reveal_requests)*reveal_requests=(uint32_t)reveals;
+	return 0;
+}
+
 int gui_wm_client_set_workarea(
 	const char*path,uint32_t window_id,uint32_t top,uint32_t bottom
 ){

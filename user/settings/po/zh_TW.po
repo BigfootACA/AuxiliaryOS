@@ -210,6 +210,30 @@ msgid "Fullscreen gestures"
 msgstr "全螢幕手勢"
 
 #: user/settings/ui.c
+msgid "Gesture navigation"
+msgstr "手勢導覽"
+
+#: user/settings/ui.c
+msgid "Low"
+msgstr "低"
+
+#: user/settings/ui.c
+msgid "Medium"
+msgstr "中"
+
+#: user/settings/ui.c
+msgid "High"
+msgstr "高"
+
+#: user/settings/ui.c
+msgid "Gesture bar"
+msgstr "手勢條"
+
+#: user/settings/ui.c
+msgid "Immersive gestures"
+msgstr "沉浸式手勢"
+
+#: user/settings/ui.c
 msgid "Scan"
 msgstr "掃描"
 

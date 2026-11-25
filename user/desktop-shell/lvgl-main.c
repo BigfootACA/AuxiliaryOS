@@ -355,6 +355,11 @@ typedef struct shell_state{
 	uint64_t ime_poll_after_ms;
 	uint32_t launcher_requests_seen;
 	bool launcher_requests_valid;
+	uint32_t task_requests_seen;
+	uint32_t layout_requests_seen;
+	uint32_t gesture_reveal_requests_seen;
+	bool gesture_requests_valid;
+	bool gesture_chrome_revealed;
 	/* The subscription to the manager's change notices, and the shell_wm_watch bits they set. */
 	int wm_watch;
 	bool wm_watching;
@@ -410,6 +415,7 @@ static int shell_panel_page_tasks(int steps);
 static uint32_t shell_taskbar_current_focus_id(
 	const shell_state*state,const struct wm_window_info*windows,size_t count
 );
+static void shell_nav_tasks(lv_event_t*event);
 
 typedef struct shell_launcher_tile{
 	int32_t x;
@@ -1889,13 +1895,15 @@ static const lv_image_dsc_t*shell_pool_icon(
 	return &slot->descriptor;
 }
 
+static void shell_refresh_gesture_chrome(shell_state*state);
+
 /*
  * The launcher shortcut is pressed over whatever window has focus, so the
  * manager counts it, says so on the subscription, and the shell picks the
  * count up here.
  */
 static void shell_poll_launcher_requests(shell_state*state,uint64_t now){
-	uint32_t requests=0;
+	uint32_t requests=0,tasks=0,layouts=0,reveals=0;
 	if(!state||!state->window)return;
 	if(!shell_wm_due(
 		state,SHELL_WM_WATCH_LAUNCHER,now,&state->launcher_poll_after_ms,SHELL_LAUNCHER_POLL_MS
@@ -1903,11 +1911,35 @@ static void shell_poll_launcher_requests(shell_state*state,uint64_t now){
 	if(gui_wm_client_activity_status(
 		state->wm_path,NULL,&requests
 	)<0)return;
+	if(gui_wm_client_gesture_status_ex(state->wm_path,&tasks,&layouts,&reveals)<0)return;
 	if(!state->launcher_requests_valid){
 		state->launcher_requests_seen=requests;
-		state->launcher_requests_valid=true;
+	state->launcher_requests_valid=true;
+		state->task_requests_seen=tasks;
+		state->layout_requests_seen=layouts;
+		state->gesture_reveal_requests_seen=reveals;
+		state->gesture_requests_valid=true;
 		return;
 	}
+	if(!state->gesture_requests_valid){
+		state->task_requests_seen=tasks;
+		state->layout_requests_seen=layouts;
+		state->gesture_reveal_requests_seen=reveals;
+		state->gesture_requests_valid=true;
+	}
+	if(reveals!=state->gesture_reveal_requests_seen){
+		state->gesture_reveal_requests_seen=reveals;
+		if(state->ui_mode==SHELL_MODE_MOBILE&&state->mobile_view==SHELL_MOBILE_APP){
+			state->gesture_chrome_revealed=true;
+			shell_refresh_gesture_chrome(state);
+			(void)shell_present_blit(state->window);
+		}
+	}
+	if(tasks!=state->task_requests_seen){
+		state->task_requests_seen=tasks;
+		if(state->ui_mode==SHELL_MODE_MOBILE)shell_nav_tasks(NULL);
+	}
+	state->layout_requests_seen=layouts;
 	if(requests==state->launcher_requests_seen)return;
 	state->launcher_requests_seen=requests;
 	if(state->ui_mode==SHELL_MODE_MOBILE){
@@ -2272,6 +2304,7 @@ static bool shell_mobile_app_gone(shell_state*state){
 
 static int shell_go_app(shell_state*state,uint32_t window_id,const char*title){
 	if(shell_push_view(state,SHELL_MOBILE_APP)<0)return -1;
+	state->gesture_chrome_revealed=false;
 	state->active_window_id=window_id;
 	state->active_title[0]=0;
 	if(title){
@@ -4994,9 +5027,25 @@ static void shell_refresh_mobile_nav(shell_state*state){
 		lv_obj_set_style_text_color(mark,ink,0);
 		lv_obj_set_style_border_color(mark,ink,0);
 	}
+	shell_refresh_gesture_chrome(state);
+}
+
+static void shell_refresh_gesture_chrome(shell_state*state){
+	bool hidden=state->ui_mode==SHELL_MODE_MOBILE&&
+		state->prefs.nav==SHELL_PREFS_NAV_GESTURES&&state->prefs.gesture_immersive&&
+		state->mobile_view==SHELL_MOBILE_APP&&!state->gesture_chrome_revealed;
+	if(state->mobile_status){
+		if(hidden)lv_obj_add_flag(state->mobile_status,LV_OBJ_FLAG_HIDDEN);
+		else lv_obj_clear_flag(state->mobile_status,LV_OBJ_FLAG_HIDDEN);
+	}
+	if(state->mobile_nav){
+		if(hidden)lv_obj_add_flag(state->mobile_nav,LV_OBJ_FLAG_HIDDEN);
+		else lv_obj_clear_flag(state->mobile_nav,LV_OBJ_FLAG_HIDDEN);
+	}
 }
 
 static void shell_refresh_mobile_workspace(shell_state*state){
+	if(state->mobile_view!=SHELL_MOBILE_APP)state->gesture_chrome_revealed=false;
 	/* Leaving the application leaves nothing for the shade to sit over. */
 	if(state->mobile_view!=SHELL_MOBILE_APP)shell_set_shade_overlay(state,false);
 	if(state->mobile_view==SHELL_MOBILE_HOME)shell_build_mobile_home(state);
@@ -5162,7 +5211,7 @@ static void shell_build_mobile_ui(shell_state*state,lv_obj_t*screen){
 	lv_obj_add_flag(state->mobile_nav,LV_OBJ_FLAG_CLICKABLE);
 	lv_obj_add_event_cb(state->mobile_nav,shell_gesture_event,LV_EVENT_ALL,NULL);
 	shell_harden_chrome(state->mobile_nav);
-	if(state->prefs.nav==SHELL_PREFS_NAV_GESTURES){
+	if(state->prefs.nav==SHELL_PREFS_NAV_GESTURES&&state->prefs.gesture_handle_visible){
 		/* The home indicator: a short rounded bar, as iOS and gesture Android draw it. */
 		lv_obj_t*indicator=lv_obj_create(state->mobile_nav);
 		lv_obj_set_size(

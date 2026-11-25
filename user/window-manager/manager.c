@@ -621,12 +621,18 @@ static void wm_recompute_layout(wm_state*state){
 }
 
 int wm_state_reload_prefs(wm_state*state){
+	bool was_mobile;
 	if(!state){errno=EINVAL;return -1;}
+	was_mobile=state->mobile_layout;
 	if(shell_prefs_load(&state->prefs,NULL)<0&&errno!=ENOENT)return -1;
 	state->prefs.dpi=shell_prefs_resolve_dpi(state->prefs.dpi,state->output_dpi);
 	aux_m3_scheme_for(&wm_chrome_m3,state->prefs.theme);
 	wm_chrome_m3_ready=true;
 	wm_state_apply_layout(state);
+	if(was_mobile&&(!state->mobile_layout||state->prefs.nav!=SHELL_PREFS_NAV_GESTURES)&&
+		wm_gesture_clear_layout(state)<0)return -1;
+	if(wm_gesture_apply_config(state)<0)return -1;
+	if(state->manager.manager_claimed&&wm_gesture_apply_regions(state)<0)return -1;
 	return 0;
 }
 
@@ -773,6 +779,10 @@ static int wm_refresh_output(wm_state*state){
 	state->output_dpi=dpi;
 	state->prefs.dpi=shell_prefs_resolve_dpi(state->prefs.dpi,state->output_dpi);
 	wm_state_apply_layout(state);
+	bool was_mobile=state->mobile_layout;
+	if(was_mobile&&!state->mobile_layout&&wm_gesture_clear_layout(state)<0)return -1;
+	if(wm_gesture_apply_config(state)<0)return -1;
+	if(state->manager.manager_claimed&&wm_gesture_apply_regions(state)<0)return -1;
 	state->changes|=WM_CHANGE_WINDOWS;
 	if(wm_sync_all(state)<0&&errno!=EAGAIN)return -1;
 	return wm_transient_recenter_all(state);
@@ -824,6 +834,7 @@ static int wm_manager_set_border(
 static int wm_apply_mobile_inset(
 	wm_state*state,const gui_window_manager_window*window
 ){
+	wm_gesture_extra*extra=state?state->gesture_extra:NULL;
 	uint32_t bottom,width,height,max_h;
 	int64_t x,y;
 	bool moved=false,resized=false;
@@ -848,9 +859,24 @@ static int wm_apply_mobile_inset(
 	if(max_h<160U)return 0;
 	width=state->output_width;
 	height=max_h;
-	resized=window->width!=width||window->height!=height;
 	x=(int64_t)((state->output_width-width)/2U);
 	y=(int64_t)state->status_h;
+	if(extra&&(extra->split_ids[0]||extra->split_ids[1])){
+		uint32_t half=state->output_width/2U;
+		if(window->id==extra->split_ids[0]){
+			width=half;
+			x=0;
+		}else if(window->id==extra->split_ids[1]){
+			width=state->output_width-half;
+			x=(int64_t)half;
+		}
+	}else if(extra&&window->id==extra->float_id){
+		width=extra->float_geometry.width;
+		height=extra->float_geometry.height;
+		x=extra->float_geometry.x;
+		y=extra->float_geometry.y;
+	}
+	resized=window->width!=width||window->height!=height;
 	/* Edge to edge has no border: a desktop one would hang past the screen's sides. */
 	if(window->border_width&&wm_manager_set_border(state,window->id,0,0)<0)return -1;
 	if(resized){
@@ -1507,6 +1533,19 @@ int wm_manager_resize(wm_state*state,uint32_t id,uint32_t width,uint32_t height)
 	}
 }
 
+int wm_manager_set_opacity(wm_state*state,uint32_t id,uint8_t opacity){
+	unsigned spins=0;
+	int r;
+	for(;;){
+		r=gui_window_client_manager_set_opacity(
+			&state->manager,id,opacity,++state->cookie
+		);
+		if(!r||(errno!=EBUSY&&errno!=EAGAIN)||spins>=40U)return r;
+		wm_sleep_ms(1);
+		spins++;
+	}
+}
+
 static int wm_manager_set_border(
 	wm_state*state,uint32_t id,uint32_t width,uint32_t argb
 ){
@@ -2106,6 +2145,7 @@ static int wm_sync_activity(wm_state*state){
 }
 
 static int wm_sync_all(wm_state*state){
+	wm_gesture_extra*extra=state?state->gesture_extra:NULL;
 	gui_window_manager_status before,after;
 	gui_window_manager_window*windows;
 	uint32_t apps_launcher_id,count,shell_window_id;
@@ -2128,6 +2168,29 @@ static int wm_sync_all(wm_state*state){
 		if(wm_select_shell_window(state,shell_window_id)<0){
 			free(windows);
 			return -1;
+		}
+		if(extra&&(extra->split_ids[0]||extra->split_ids[1])){
+			bool first=false,second=false;
+			for(uint32_t index=0;index<count;index++){
+				if(windows[index].id==extra->split_ids[0]&&
+					(windows[index].flags&WINDOW_STATE_VISIBLE))first=true;
+				if(windows[index].id==extra->split_ids[1]&&
+					(windows[index].flags&WINDOW_STATE_VISIBLE))second=true;
+			}
+			if((!first||!second)&&wm_gesture_clear_layout(state)<0){
+				free(windows);
+				return -1;
+			}
+		}
+		if(extra&&extra->float_id){
+			bool present=false;
+			for(uint32_t index=0;index<count;index++)
+				if(windows[index].id==extra->float_id&&
+					(windows[index].flags&WINDOW_STATE_VISIBLE))present=true;
+			if(!present&&wm_gesture_clear_layout(state)<0){
+				free(windows);
+				return -1;
+			}
 		}
 		/* A client may disappear between manager snapshots; reap its chrome. */
 		for(size_t frame_index=0;frame_index<state->frame_count;frame_index++){
@@ -3081,6 +3144,7 @@ static int32_t wm_on_send_key(int bus,ipcbus_call*call,const ipcbus_message*mess
 }
 
 static void wm_bus_activity(ipcbus_writer*writer,const wm_state*state){
+	wm_gesture_extra*extra=state?state->gesture_extra:NULL;
 	ipcbus_writer_init(writer,NULL,0);
 	ipcbus_write_map_begin(writer);
 	wm_bus_int(writer,"timestamp",(int64_t)state->last_activity_ms);
@@ -3090,6 +3154,9 @@ static void wm_bus_activity(ipcbus_writer*writer,const wm_state*state){
 	 * the shell needing keyboard focus.
 	 */
 	wm_bus_int(writer,"launcherRequests",state->launcher_requests);
+	wm_bus_int(writer,"taskRequests",state->task_requests);
+	wm_bus_int(writer,"layoutRequests",state->layout_requests);
+	wm_bus_int(writer,"revealRequests",extra?extra->reveal_requests:0);
 	ipcbus_write_map_end(writer);
 }
 
@@ -3185,6 +3252,7 @@ static void wm_output_event(
 }
 
 static int wm_bus_open(wm_state*state){
+	wm_gesture_extra*extra=state?state->gesture_extra:NULL;
 	static const struct{
 		const char*name;
 		ipcbus_method_cb callback;
@@ -3241,6 +3309,9 @@ static int wm_bus_open(wm_state*state){
 		if(state->activity_property<0)return -1;
 		state->activity_shown_ms=state->last_activity_ms;
 		state->activity_shown_requests=state->launcher_requests;
+		extra->activity_shown_task_requests=state->task_requests;
+		extra->activity_shown_layout_requests=state->layout_requests;
+		extra->activity_shown_reveal_requests=extra->reveal_requests;
 	}
 	for(size_t index=0;index<sizeof(methods)/sizeof(methods[0]);index++){
 		bool show=methods[index].callback==wm_on_show;
@@ -3259,13 +3330,22 @@ static int wm_bus_open(wm_state*state){
  * everything again, so the manager never waits on a slow reader.
  */
 static void wm_bus_notify(wm_state*state){
+	wm_gesture_extra*extra=state?state->gesture_extra:NULL;
 	ipcbus_writer writer;
 	uint32_t top,bottom;
 	if(state->activity_property>=0&&
-		(state->activity_shown_ms!=state->last_activity_ms||state->activity_shown_requests!=state->launcher_requests)){
+		(state->activity_shown_ms!=state->last_activity_ms||
+		state->activity_shown_requests!=state->launcher_requests||
+		extra->activity_shown_task_requests!=state->task_requests||
+		extra->activity_shown_layout_requests!=state->layout_requests||
+		extra->activity_shown_reveal_requests!=extra->reveal_requests)){
 		wm_bus_activity(&writer,state);
 		if(ipcbus_property_set_writer(state->activity_property,&writer)==0)
-			state->activity_shown_ms=state->last_activity_ms,state->activity_shown_requests=state->launcher_requests;
+			state->activity_shown_ms=state->last_activity_ms,
+			state->activity_shown_requests=state->launcher_requests,
+			extra->activity_shown_task_requests=state->task_requests,
+			extra->activity_shown_layout_requests=state->layout_requests,
+			extra->activity_shown_reveal_requests=extra->reveal_requests;
 		ipcbus_writer_fini(&writer);
 	}
 	wm_state_workarea(state,&top,&bottom);
@@ -3603,6 +3683,7 @@ int wm_state_open(
 	int saved,length;
 	if(!state||output>WINDOW_OUTPUT_INDEX_MAX){errno=EINVAL;return -1;}
 	memset(state,0,sizeof(*state));
+	if(!(state->gesture_extra=calloc(1,sizeof(*state->gesture_extra))))return -1;
 	state->output=output;
 	state->once=once;
 	state->bus=state->changed_channel=state->workarea_property=state->activity_property=-1;
@@ -3625,8 +3706,10 @@ int wm_state_open(
 	(void)shell_prefs_load(&state->prefs,NULL);
 	state->prefs.dpi=shell_prefs_resolve_dpi(state->prefs.dpi,state->output_dpi);
 	wm_state_apply_layout(state);
+	if(wm_gesture_apply_config(state)<0)goto fail;
 	if(wm_bus_open(state)<0)goto fail;
 	if(wm_claim_output(state)<0)goto fail;
+	if(wm_gesture_apply_regions(state)<0)goto fail;
 	if(wm_state_wait_busy(state,wm_sync_all)<0&&errno!=EAGAIN)goto fail;
 	if(wm_state_wait_busy(state,wm_resize_preview_open)<0)goto fail;
 	if(wm_state_wait_busy(state,wm_cursor_open)<0)goto fail;
@@ -3654,6 +3737,10 @@ void wm_state_close(wm_state*state){
 	for(size_t index=0;index<state->frame_count;index++)
 		if(state->frames[index])wm_destroy_frame(state,state->frames[index]);
 	free(state->frames);
+	free(state->gesture);
+	state->gesture=NULL;
+	free(state->gesture_extra);
+	state->gesture_extra=NULL;
 	state->frames=NULL;
 	state->frame_capacity=0;
 	state->frame_count=0;

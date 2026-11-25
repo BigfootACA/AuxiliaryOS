@@ -120,7 +120,7 @@ static bool window_seat_gesture_region_locked(
 
 static void window_seat_gesture_notice_locked(
 	window_seat*seat,window_seat_source*source,window_seat_touch*touch,
-	uint32_t kind,window_seat_batch*batch
+	const window_seat_event*input,uint32_t kind,window_seat_batch*batch
 ){
 	window_seat_event event;
 	if(unlikely(!seat||!batch||!seat->gesture.active))return;
@@ -133,6 +133,23 @@ static void window_seat_gesture_notice_locked(
 	event.gesture_owner=seat->gesture.stream_owner.identity;
 	event.gesture_source=source?source->device:NULL;
 	event.gesture_kind=kind;
+	if(input){
+		switch(input->type){
+		case WINDOW_SEAT_EVENT_TOUCH_DOWN:
+			event.gesture_contact_type=WINDOW_GESTURE_CONTACT_DOWN;
+		break;
+		case WINDOW_SEAT_EVENT_TOUCH_MOTION:
+			event.gesture_contact_type=WINDOW_GESTURE_CONTACT_MOTION;
+		break;
+		case WINDOW_SEAT_EVENT_TOUCH_UP:
+			event.gesture_contact_type=WINDOW_GESTURE_CONTACT_UP;
+		break;
+		case WINDOW_SEAT_EVENT_TOUCH_CANCEL:
+			event.gesture_contact_type=WINDOW_GESTURE_CONTACT_CANCEL;
+		break;
+		default:break;
+		}
+	}
 	if(touch){
 		event.slot=(uint32_t)(touch-seat->gesture.source->touches);
 		event.contact_generation=touch->contact_generation;
@@ -210,7 +227,7 @@ void window_seat_gesture_reset_locked(
 	if(batch&&batch->overflow&&seat->gesture.source)
 		seat->gesture.source->gesture_quarantine_slots|=seat->gesture.slots;
 	window_seat_gesture_cancel_prefix_locked(seat,batch);
-	window_seat_gesture_notice_locked(seat,seat->gesture.source,NULL,
+	window_seat_gesture_notice_locked(seat,seat->gesture.source,NULL,NULL,
 		WINDOW_SEAT_GESTURE_RESET,batch);
 	window_seat_gesture_clear_locked(seat);
 }
@@ -265,7 +282,7 @@ static bool window_seat_gesture_append_locked(
 			return false;
 		}
 	}
-	window_seat_gesture_notice_locked(seat,source,touch,kind,batch);
+	window_seat_gesture_notice_locked(seat,source,touch,input,kind,batch);
 	if(batch->overflow){
 		window_seat_gesture_reset_locked(seat,batch);
 		return false;

@@ -482,6 +482,37 @@ static void settings_choose_nav(uintptr_t value){
 	settings_commit(&previous);
 }
 
+static const char*settings_gesture_sensitivity_label(uint32_t value){
+	switch(value){
+	case 0:return _("Low");
+	case 2:return _("High");
+	default:return _("Medium");
+	}
+}
+
+static void settings_choose_gesture_sensitivity(uintptr_t value){
+	shell_prefs previous=settings_main.prefs;
+	if(value>2)return;
+	settings_main.prefs.gesture_sensitivity=(uint32_t)value;
+	settings_commit(&previous);
+}
+
+static void settings_gesture_handle_toggled(lv_event_t*event){
+	lv_obj_t*control=lv_event_get_target(event);
+	shell_prefs previous=settings_main.prefs;
+	settings_main.prefs.gesture_handle_visible=lv_obj_has_state(control,LV_STATE_CHECKED);
+	if(settings_main.prefs.gesture_handle_visible==previous.gesture_handle_visible)return;
+	settings_commit(&previous);
+}
+
+static void settings_gesture_immersive_toggled(lv_event_t*event){
+	lv_obj_t*control=lv_event_get_target(event);
+	shell_prefs previous=settings_main.prefs;
+	settings_main.prefs.gesture_immersive=lv_obj_has_state(control,LV_STATE_CHECKED);
+	if(settings_main.prefs.gesture_immersive==previous.gesture_immersive)return;
+	settings_commit(&previous);
+}
+
 static void settings_choose_language(uintptr_t value){
 	const gui_i18n_locale_info*locale=gui_i18n_locale_at((size_t)value);
 	shell_prefs previous=settings_main.prefs;
@@ -977,11 +1008,26 @@ static void settings_page_display(lv_obj_t*root){
 
 static void settings_page_nav(lv_obj_t*root){
 	static const shell_prefs_nav navs[]={SHELL_PREFS_NAV_BUTTONS,SHELL_PREFS_NAV_GESTURES};
-	lv_obj_t*list=aux_m3_list(settings_page_begin(root,_("Navigation"),SETTINGS_VIEW_HOME));
+	lv_obj_t*page=settings_page_begin(root,_("Navigation"),SETTINGS_VIEW_HOME);
+	lv_obj_t*list=aux_m3_list(page);
+	lv_obj_t*item,*control;
 	settings_main.choose=settings_choose_nav;
 	for(size_t index=0;index<sizeof(navs)/sizeof(navs[0]);index++)(void)settings_choice(
 		list,settings_nav_label(navs[index]),navs[index],settings_main.prefs.nav==navs[index]
 	);
+	(void)aux_m3_section(page,_("Gesture navigation"));
+	list=aux_m3_list(page);
+	settings_main.choose=settings_choose_gesture_sensitivity;
+	for(uint32_t index=0;index<3;index++)(void)settings_choice(
+		list,settings_gesture_sensitivity_label(index),index,
+		settings_main.prefs.gesture_sensitivity==index
+	);
+	item=aux_m3_list_item(list,NULL,_("Gesture bar"),NULL);
+	control=aux_m3_list_item_switch(item,settings_main.prefs.gesture_handle_visible);
+	lv_obj_add_event_cb(control,settings_gesture_handle_toggled,LV_EVENT_VALUE_CHANGED,NULL);
+	item=aux_m3_list_item(list,NULL,_("Immersive gestures"),NULL);
+	control=aux_m3_list_item_switch(item,settings_main.prefs.gesture_immersive);
+	lv_obj_add_event_cb(control,settings_gesture_immersive_toggled,LV_EVENT_VALUE_CHANGED,NULL);
 }
 
 static void settings_page_language(lv_obj_t*root){

@@ -139,6 +139,12 @@ int window_manager_main(int argc,char**argv){
 		wm_main_state.prefs.cutout_h=cutout_prefs.cutout_h;
 	}
 	wm_state_apply_layout(&wm_main_state);
+	if(wm_gesture_apply_config(&wm_main_state)<0||
+		wm_gesture_apply_regions(&wm_main_state)<0){
+		aux_log(AUX_LOG_ERR,"window-manager","gesture policy: %s",strerror(errno));
+		wm_state_close(&wm_main_state);
+		return 1;
+	}
 	/*
 	 * One line on the console when the manager comes up. The session is
 	 * otherwise silent, which leaves nothing to correlate against when a

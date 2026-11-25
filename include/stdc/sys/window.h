@@ -19,6 +19,14 @@
 #define WINDOW_CLIPBOARD_MAX_SIZE UINT32_C(1048576)
 #define WINDOW_ACCESSIBILITY_NODE_MAX UINT32_C(1024)
 #define WINDOW_ACCESSIBILITY_TEXT_MAX UINT32_C(262144)
+#define WINDOW_GESTURE_EXCLUSION_MAX 8U
+
+typedef struct window_gesture_exclusion{
+	int64_t x;
+	int64_t y;
+	uint64_t width;
+	uint64_t height;
+}window_gesture_exclusion;
 
 #define WINDOW_UAPI_ID_AUTO         UINT32_C(0xffffffff)
 #define WINDOW_UAPI_DESKTOP_ACTIVE  UINT32_C(0xffffffff)
@@ -143,6 +151,12 @@ static inline bool window_activity_accepts_input(enum window_activity_state stat
 #define WINDOW_EVENT_FIRMWARE_RETIRED       0x49U
 #define WINDOW_EVENT_MANAGER_ACTIVITY_ACK   0x4aU
 #define WINDOW_EVENT_GESTURE                 0x4cU
+
+#define WINDOW_GESTURE_CONTACT_NONE    0U
+#define WINDOW_GESTURE_CONTACT_DOWN    1U
+#define WINDOW_GESTURE_CONTACT_MOTION  2U
+#define WINDOW_GESTURE_CONTACT_UP      3U
+#define WINDOW_GESTURE_CONTACT_CANCEL  4U
 
 /* Keyboard lock state the seat keeps for all windows (window_event_input.locks). */
 #define WINDOW_LOCK_CAPS   UINT32_C(0x00000001)
@@ -375,14 +389,16 @@ struct window_event_activity{
 struct window_event_gesture{
 	__aligned_u64 gesture;
 	__aligned_u64 serial;
+	__aligned_u64 timestamp_ms;
 	__aligned_s64 global_x;
 	__aligned_s64 global_y;
 	__u32 kind;
 	__u32 slot;
 	__u32 source_kind;
 	__u32 reserved0;
+	__u32 contact_type;
 	__aligned_u64 target_frame;
-	__aligned_u64 reserved[4];
+	__aligned_u64 reserved[2];
 };
 
 struct window_event{

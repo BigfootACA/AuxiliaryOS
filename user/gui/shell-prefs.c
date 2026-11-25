@@ -19,6 +19,10 @@ void shell_prefs_init(shell_prefs*prefs){
 	prefs->theme=SHELL_PREFS_THEME_DARK;
 	memcpy(prefs->theme_pack,SHELL_PREFS_THEME_PACK_DEFAULT,sizeof(SHELL_PREFS_THEME_PACK_DEFAULT));
 	prefs->nav=SHELL_PREFS_NAV_BUTTONS;
+	prefs->gesture_sensitivity=1;
+	prefs->gesture_edge_width_dp=24;
+	prefs->gesture_handle_visible=true;
+	prefs->gesture_immersive=false;
 	prefs->wallpaper=SHELL_PREFS_WALLPAPER_AUTO;
 	/* 0 follows the density the output reports; see shell_prefs_resolve_dpi(). */
 	prefs->dpi=SHELL_PREFS_DPI_AUTO;
@@ -166,7 +170,11 @@ bool shell_prefs_ui_changed(const shell_prefs*old,const shell_prefs*new){
 	if(old->mode!=new->mode||old->theme!=new->theme||
 		strcmp(old->theme_pack,new->theme_pack)||old->nav!=new->nav||
 		old->wallpaper!=new->wallpaper||
-		old->dpi!=new->dpi||old->cutout_x!=new->cutout_x||
+		old->dpi!=new->dpi||old->gesture_sensitivity!=new->gesture_sensitivity||
+		old->gesture_edge_width_dp!=new->gesture_edge_width_dp||
+		old->gesture_handle_visible!=new->gesture_handle_visible||
+		old->gesture_immersive!=new->gesture_immersive||
+		old->cutout_x!=new->cutout_x||
 		old->cutout_y!=new->cutout_y||old->cutout_w!=new->cutout_w||
 		old->cutout_h!=new->cutout_h||
 		old->lock_enabled!=new->lock_enabled||
@@ -296,6 +304,10 @@ static int shell_prefs_set_kv(
 	else if(!strcmp(key,"idle_lock_sec"))field=1U<<12;
 	else if(!strcmp(key,"language"))field=1U<<13;
 	else if(!strcmp(key,"theme_pack"))field=1U<<14;
+	else if(!strcmp(key,"gesture_sensitivity"))field=1U<<15;
+	else if(!strcmp(key,"gesture_edge_width_dp"))field=1U<<16;
+	else if(!strcmp(key,"gesture_handle_visible"))field=1U<<17;
+	else if(!strcmp(key,"gesture_immersive"))field=1U<<18;
 	else return 0;
 	if(*seen&field){errno=EEXIST;return -1;}
 	*seen|=field;
@@ -307,6 +319,23 @@ static int shell_prefs_set_kv(
 		return 0;
 	}
 	if(!strcmp(key,"nav"))return shell_prefs_parse_nav(value,&prefs->nav);
+	if(!strcmp(key,"gesture_sensitivity")){
+		if(shell_prefs_parse_unsigned(value,2,&number)<0)return -1;
+		prefs->gesture_sensitivity=(uint32_t)number;return 0;
+	}
+	if(!strcmp(key,"gesture_edge_width_dp")){
+		if(shell_prefs_parse_unsigned(value,SHELL_PREFS_GESTURE_EDGE_MAX,&number)<0||
+			number<SHELL_PREFS_GESTURE_EDGE_MIN){errno=EINVAL;return -1;}
+		prefs->gesture_edge_width_dp=(uint32_t)number;return 0;
+	}
+	if(!strcmp(key,"gesture_handle_visible")||!strcmp(key,"gesture_immersive")){
+		bool*target=!strcmp(key,"gesture_handle_visible")?
+			&prefs->gesture_handle_visible:&prefs->gesture_immersive;
+		if(!strcmp(value,"1")||!strcmp(value,"true"))*target=true;
+		else if(!strcmp(value,"0")||!strcmp(value,"false"))*target=false;
+		else{errno=EINVAL;return -1;}
+		return 0;
+	}
 	if(!strcmp(key,"wallpaper"))return shell_prefs_parse_wallpaper(value,&prefs->wallpaper);
 	if(!strcmp(key,"dpi")){
 		if(shell_prefs_parse_unsigned(value,SHELL_PREFS_DPI_MAX,&number)<0||
@@ -466,6 +495,10 @@ static int shell_prefs_validate(const shell_prefs*prefs){
 		!shell_prefs_theme_pack_valid(prefs->theme_pack)||
 		prefs->nav>SHELL_PREFS_NAV_GESTURES||
 		prefs->wallpaper>SHELL_PREFS_WALLPAPER_LIVE||
+		prefs->wallpaper>SHELL_PREFS_WALLPAPER_SOLID||
+		prefs->gesture_sensitivity>2||
+		prefs->gesture_edge_width_dp<SHELL_PREFS_GESTURE_EDGE_MIN||
+		prefs->gesture_edge_width_dp>SHELL_PREFS_GESTURE_EDGE_MAX||
 		(prefs->dpi!=SHELL_PREFS_DPI_AUTO&&(prefs->dpi<SHELL_PREFS_DPI_MIN||prefs->dpi>SHELL_PREFS_DPI_MAX))||
 		strnlen(prefs->lock_pin_hash,sizeof(prefs->lock_pin_hash))>=sizeof(prefs->lock_pin_hash)||
 		strnlen(prefs->language,sizeof(prefs->language))>=sizeof(prefs->language)){
@@ -485,6 +518,10 @@ static int shell_prefs_save_config(const shell_prefs*prefs){
 		ipcbus_value_set(value,"theme",ipcbus_value_string(shell_prefs_theme_name(prefs->theme)))<0||
 		ipcbus_value_set(value,"theme_pack",ipcbus_value_string(prefs->theme_pack))<0||
 		ipcbus_value_set(value,"nav",ipcbus_value_string(shell_prefs_nav_name(prefs->nav)))<0||
+		ipcbus_value_set(value,"gesture_sensitivity",ipcbus_value_int(prefs->gesture_sensitivity))<0||
+		ipcbus_value_set(value,"gesture_edge_width_dp",ipcbus_value_int(prefs->gesture_edge_width_dp))<0||
+		ipcbus_value_set(value,"gesture_handle_visible",ipcbus_value_bool(prefs->gesture_handle_visible))<0||
+		ipcbus_value_set(value,"gesture_immersive",ipcbus_value_bool(prefs->gesture_immersive))<0||
 		ipcbus_value_set(value,"wallpaper",ipcbus_value_string(shell_prefs_wallpaper_name(prefs->wallpaper)))<0||
 		ipcbus_value_set(value,"dpi",ipcbus_value_int(prefs->dpi))<0||
 		ipcbus_value_set(value,"cutout_x",ipcbus_value_int(prefs->cutout_x))<0||
@@ -565,6 +602,10 @@ int shell_prefs_save(const shell_prefs*prefs,const char*path){
 		"theme=%s\n"
 		"theme_pack=%s\n"
 		"nav=%s\n"
+		"gesture_sensitivity=%u\n"
+		"gesture_edge_width_dp=%u\n"
+		"gesture_handle_visible=%u\n"
+		"gesture_immersive=%u\n"
 		"wallpaper=%s\n"
 		"dpi=%u\n"
 		"cutout_x=%d\n"
@@ -580,6 +621,10 @@ int shell_prefs_save(const shell_prefs*prefs,const char*path){
 		shell_prefs_theme_name(prefs->theme),
 		prefs->theme_pack,
 		shell_prefs_nav_name(prefs->nav),
+		(unsigned)prefs->gesture_sensitivity,
+		(unsigned)prefs->gesture_edge_width_dp,
+		prefs->gesture_handle_visible?1U:0U,
+		prefs->gesture_immersive?1U:0U,
 		shell_prefs_wallpaper_name(prefs->wallpaper),
 		(unsigned)prefs->dpi,
 		(int)prefs->cutout_x,

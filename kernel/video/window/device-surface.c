@@ -561,6 +561,33 @@ int window_method_set_title(window_request*request){
 	return 0;
 }
 
+int window_method_set_gesture_exclusions(window_request*request){
+	window_client*client=request->client;
+	window_info info;
+	const void*blob=NULL;
+	size_t length=0,count;
+	int r;
+	if(!client->win)RET(ENODEV);
+	if((r=window_arg_blob(request,"regions",&blob,&length))&&r!=ENOENT)return r;
+	if(length%sizeof(window_gesture_exclusion)||
+		length/sizeof(window_gesture_exclusion)>WINDOW_GESTURE_EXCLUSION_MAX)RET(EINVAL);
+	if((r=window_client_window_info_retry(client->win,&info))!=0)return r;
+	count=length/sizeof(window_gesture_exclusion);
+	for(size_t index=0;index<count;index++){
+		const window_gesture_exclusion*rect=&((const window_gesture_exclusion*)blob)[index];
+		if(rect->x<0||rect->y<0||!rect->width||!rect->height||
+			(uint64_t)rect->x>info.config.width||
+			(uint64_t)rect->y>info.config.height||
+			rect->width>info.config.width-(uint64_t)rect->x||
+			rect->height>info.config.height-(uint64_t)rect->y)RET(EINVAL);
+	}
+	memset(client->gesture_exclusions,0,sizeof(client->gesture_exclusions));
+	if(length)memcpy(client->gesture_exclusions,blob,length);
+	client->gesture_exclusion_count=count;
+	window_device_manager_notify(client,WINDOW_EVENT_MANAGER_CHANGED);
+	return 0;
+}
+
 int window_method_set_desktop(window_request*request){
 	window_client*client=request->client;
 	window_desktop*desktop=NULL;

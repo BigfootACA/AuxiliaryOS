@@ -30,6 +30,7 @@ struct window_client_test{
 	char text[128];
 	size_t text_length;
 	uint64_t snapshot_generation;
+	window_gesture_exclusion gesture_exclusions[2];
 };
 
 static window_client_test test;
@@ -156,6 +157,8 @@ static int answer_manager_window(gui_window_answer*answer){
 	put_int(writer,"frame",9);
 	ipcbus_write_key(writer,"title");
 	ipcbus_write_string(writer,"Client");
+	ipcbus_write_key(writer,"gestureExclusions");
+	ipcbus_write_blob(writer,test.gesture_exclusions,sizeof(test.gesture_exclusions));
 	put_bool(writer,"visible",true);
 	put_bool(writer,"focused",true);
 	put_bool(writer,"manager",false);
@@ -289,6 +292,7 @@ static int test_hook(window_fake*fake,const char*method,ipcbus_view args,gui_win
 	if(!strcmp(method,"DesktopCreate")||!strcmp(method,"DesktopGet"))
 		return answer_desktop(answer,arg_has("index")?(uint32_t)arg_int("index")+1U:(uint32_t)arg_int("id"));
 	if(!strcmp(method,"DesktopDestroy")||!strcmp(method,"DesktopActivate")||!strcmp(method,"SetDesktop"))return 0;
+	if(!strcmp(method,"SetGestureExclusions"))return 0;
 	if(!strcmp(method,"BootLogo"))return 0;
 	return WINDOW_FAKE_UNHANDLED;
 }
@@ -391,6 +395,24 @@ static void test_controls(gui_window_client*client){
 	errno=0;
 	check(gui_window_client_set_title(client,malformed_title)<0&&errno==EILSEQ,
 		"window client rejects malformed UTF-8 titles");
+	{
+		window_gesture_exclusion valid={.x=2,.y=1,.width=6,.height=5};
+		window_gesture_exclusion invalid={.x=510,.y=4,.width=8,.height=5};
+		unsigned calls=test.output.calls;
+		check(gui_window_client_set_gesture_exclusions(client,&valid,1)==0&&
+			!strcmp(test.method,"SetGestureExclusions"),
+			"an app can publish a bounded local edge-back exclusion");
+		calls=test.output.calls;
+		errno=0;
+		check(gui_window_client_set_gesture_exclusions(client,&invalid,1)<0&&errno==EINVAL&&
+			test.output.calls==calls,
+			"an app cannot publish an exclusion outside its window");
+		errno=0;
+		check(gui_window_client_set_gesture_exclusions(
+			client,&valid,WINDOW_GESTURE_EXCLUSION_MAX+1U
+		)<0&&errno==EINVAL&&test.output.calls==calls,
+			"an app cannot exceed the exclusion rectangle limit");
+	}
 	memset(long_title,'x',sizeof(long_title)-1),long_title[sizeof(long_title)-1]=0;
 	errno=0;
 	check(gui_window_client_set_title(client,long_title)<0&&errno==ENAMETOOLONG,"long titles are refused");
@@ -473,6 +495,21 @@ static void test_manager(gui_window_client*client){
 		window.flags==(WINDOW_STATE_VISIBLE|WINDOW_STATE_FOCUSED)&&window.x==-5&&window.owner_pid==42&&
 		window.owner_uid==1001&&window.owner_gid==1001&&
 		!strcmp(window.title,"Client"),"manager window lookup by id answers the window");
+	{
+		window_gesture_exclusion regions[2];
+		size_t count=2;
+		test.gesture_exclusions[0]=(window_gesture_exclusion){.x=1,.y=2,.width=3,.height=4};
+		test.gesture_exclusions[1]=(window_gesture_exclusion){.x=5,.y=6,.width=7,.height=8};
+		check(gui_window_client_manager_gesture_exclusions(
+			client,WINDOW_QUERY_BY_ID,0,17,7,regions,&count
+		)==0&&count==2&&regions[1].y==6&&regions[1].width==7,
+			"manager exclusion rectangles are queried separately from window metadata");
+		count=1;errno=0;
+		check(gui_window_client_manager_gesture_exclusions(
+			client,WINDOW_QUERY_BY_ID,0,17,7,regions,&count
+		)<0&&errno==ENOSPC&&count==2,
+			"manager exclusion query reports a short output buffer");
+	}
 	check(gui_window_client_manager_window(client,0,3,0,0,&window)==0&&arg_int("index")==3&&!arg_has("id")&&
 		!arg_has("generation"),"manager window lookup by place names the index");
 	check(gui_window_client_manager_activate(client,17,true,50)==0&&!strcmp(arg_string("action"),"activate")&&

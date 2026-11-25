@@ -227,6 +227,10 @@ int wm_handle_global_input(wm_state*state,const struct window_event*event){
 	}
 	if(state->modal_id&&event->type!=WINDOW_EVENT_KEYBOARD_KEY)return 0;
 	switch(event->type){
+	case WINDOW_EVENT_GESTURE:
+		if(state->mobile_layout&&state->prefs.nav==SHELL_PREFS_NAV_GESTURES)
+			return wm_handle_gesture_notice(state,event);
+		return 0;
 	case WINDOW_EVENT_KEYBOARD_KEY:
 		return wm_handle_global_key(state,event);
 	case WINDOW_EVENT_POINTER_BUTTON:
@@ -249,20 +253,28 @@ int wm_handle_global_input(wm_state*state,const struct window_event*event){
 		return 0;
 	case WINDOW_EVENT_TOUCH_DOWN:
 		if(state->kiosk.active)return 0;
+		if(state->mobile_layout&&state->prefs.nav==SHELL_PREFS_NAV_GESTURES)
+			return wm_handle_gesture(state,event);
 		wm_edge_back_start(state,event);
 		return wm_border_drag_start(state,event);
 	case WINDOW_EVENT_TOUCH_MOTION:
+		if(state->mobile_layout&&state->prefs.nav==SHELL_PREFS_NAV_GESTURES)
+			return wm_handle_gesture(state,event);
 		wm_edge_back_track(state,event);
 		if(state->border_drag.active&&
 			state->border_drag.slot!=event->input.slot)return 0;
 		return wm_border_drag_update(state,event);
 	case WINDOW_EVENT_TOUCH_UP:
+		if(state->mobile_layout&&state->prefs.nav==SHELL_PREFS_NAV_GESTURES)
+			return wm_handle_gesture(state,event);
 		wm_edge_back_track(state,event);
 		if(wm_border_resize_update(
 			state,event->input.slot,event->input.global_x,event->input.global_y
 		)<0)return -1;
 		return wm_border_resize_end(state,event->input.slot);
 	case WINDOW_EVENT_TOUCH_CANCEL:
+		if(state->mobile_layout&&state->prefs.nav==SHELL_PREFS_NAV_GESTURES)
+			return wm_handle_gesture(state,event);
 		wm_edge_back_track(state,event);
 		wm_border_resize_cancel(state,event->input.slot);
 		return 0;

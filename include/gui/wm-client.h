@@ -75,6 +75,13 @@ extern int gui_wm_client_ime_status(const char*path,gui_wm_ime_status*status);
 extern int gui_wm_client_activity_status(
 	const char*path,uint64_t*timestamp_ms,uint32_t*launcher_requests
 );
+extern int gui_wm_client_gesture_status(
+	const char*path,uint32_t*task_requests,uint32_t*layout_requests
+);
+extern int gui_wm_client_gesture_status_ex(
+	const char*path,uint32_t*task_requests,uint32_t*layout_requests,
+	uint32_t*reveal_requests
+);
 /*
  * Ask the manager for an icon. On success *fd is a read-only descriptor for
  * the shared pixels, which the caller maps and closes when done with it.

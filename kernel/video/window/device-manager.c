@@ -315,6 +315,58 @@ int window_method_manager_status(window_request*request){
 	return 0;
 }
 
+int window_method_manager_gesture_regions(window_request*request){
+	window_client*client=request->client;
+	window_device*windowdev=client->device;
+	const void*blob=NULL;
+	size_t length=0;
+	window_seat_gesture_owner owner;
+	uint64_t generation;
+	bool provisional=false;
+	int r;
+	if((r=window_arg_blob(request,"regions",&blob,&length))&&r!=ENOENT)return r;
+	if((r=window_arg_bool(request,"provisional",&provisional))&&r!=ENOENT)return r;
+	if(length%sizeof(window_seat_gesture_region)||
+		length/sizeof(window_seat_gesture_region)>WINDOW_SEAT_GESTURE_MAX_REGIONS)
+		return EINVAL;
+	if(!windowdev->seat)return ENODEV;
+	{
+		uintn_t flags=spinlock_lock_irqsave(&windowdev->clients_lock);
+		if(!window_manager_is_owner_locked(client))r=EPERM;
+		else{
+			generation=windowdev->gesture_generation;
+			owner=(window_seat_gesture_owner){.identity=client,.generation=generation};
+		}
+		spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
+	}
+	if(r)return r;
+	return window_seat_set_gesture_regions(
+		windowdev->seat,blob,length/sizeof(window_seat_gesture_region),provisional,&owner
+	);
+}
+
+int window_method_manager_resolve_gesture(window_request*request){
+	window_client*client=request->client;
+	window_device*windowdev=client->device;
+	window_seat_gesture_owner owner;
+	uint64_t gesture,generation;
+	bool claim;
+	int r;
+	if((r=window_arg_require(window_arg_uint(request,"gesture",UINT64_MAX,&gesture)))||
+		(r=window_arg_require(window_arg_bool(request,"claim",&claim))))return r;
+	{
+		uintn_t flags=spinlock_lock_irqsave(&windowdev->clients_lock);
+		if(!window_manager_is_owner_locked(client))r=EPERM;
+		else{
+			generation=windowdev->gesture_generation;
+			owner=(window_seat_gesture_owner){.identity=client,.generation=generation};
+		}
+		spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
+	}
+	if(r)return r;
+	return window_seat_resolve_gesture(windowdev->seat,gesture,claim,&owner);
+}
+
 /*
  * A window of the scene, held, by its id or by its place among the windows:
  * what the manager names, while the scene is the generation it says.
@@ -415,6 +467,8 @@ int window_method_manager_window(window_request*request){
 		window_reply_uint(request,"opacity",info.config.opacity);
 		window_reply_uint(request,"generation",generation);
 		window_reply_uint(request,"frame",info.frame);
+		window_reply_blob(request,"gestureExclusions",target->gesture_exclusions,
+			target->gesture_exclusion_count*sizeof(target->gesture_exclusions[0]));
 		window_reply_string(request,"title",target->title);
 		window_reply_bool(request,"visible",info.config.visible);
 		window_reply_bool(request,"focused",focused);
@@ -530,6 +584,13 @@ static int window_manager_perform(window_request*request,window_client*target,co
 		if((r=window_arg_require(window_arg_u32(request,"width",&width)))||
 			(r=window_arg_require(window_arg_u32(request,"argb",&value))))return r;
 		r=window_set_border(target->win,width,window_color_from_argb(value));
+		if(!r)r=window_client_queue_configure(target,cookie,0);
+		return r;
+	}
+	if(!strcmp(action,"setOpacity")){
+		if((r=window_arg_require(window_arg_u32(request,"opacity",&value))))return r;
+		if(value>UINT8_MAX)return EINVAL;
+		r=window_set_opacity(target->win,(uint8_t)value);
 		if(!r)r=window_client_queue_configure(target,cookie,0);
 		return r;
 	}

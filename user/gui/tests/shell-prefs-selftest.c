@@ -50,6 +50,10 @@ static void test_defaults_and_round_trip(const char*path){
 	first.mode=SHELL_PREFS_MODE_MOBILE;
 	first.theme=SHELL_PREFS_THEME_HIGH_CONTRAST;
 	first.nav=SHELL_PREFS_NAV_GESTURES;
+	first.gesture_sensitivity=2;
+	first.gesture_edge_width_dp=36;
+	first.gesture_handle_visible=false;
+	first.gesture_immersive=true;
 	first.wallpaper=SHELL_PREFS_WALLPAPER_MIST;
 	first.dpi=240;
 	first.cutout_x=-4,first.cutout_y=8,first.cutout_w=80,first.cutout_h=32;

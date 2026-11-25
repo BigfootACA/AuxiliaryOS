@@ -89,6 +89,7 @@ struct window_seat_event{
 	input_dev*gesture_source;
 	bool gesture_target;
 	uint32_t gesture_kind;
+	uint32_t gesture_contact_type;
 	bool has_source;
 	bool has_target;
 };

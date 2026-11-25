@@ -5,6 +5,7 @@
 
 #include<gui/image.h>
 #include<gui/image-client.h>
+#include<gui/gesture.h>
 #include<gui/lvgl-window.h>
 #include<gui/shell-prefs.h>
 #include<gui/window-configuration.h>
@@ -116,6 +117,23 @@ struct wm_frame_geometry{
 	uint32_t width;
 	uint32_t height;
 };
+
+typedef struct wm_gesture_extra{
+	uint32_t activity_shown_task_requests;
+	uint32_t activity_shown_layout_requests;
+	uint32_t activity_shown_reveal_requests;
+	uint32_t reveal_requests;
+	uint32_t back_id;
+	uint8_t back_opacity;
+	bool back_opacity_valid;
+	uint32_t split_ids[2];
+	wm_frame_geometry split_saved[2];
+	uint32_t split_border[2];
+	uint32_t float_id;
+	wm_frame_geometry float_saved;
+	uint32_t float_border;
+	wm_frame_geometry float_geometry;
+}wm_gesture_extra;
 
 struct wm_border_drag{
 	wm_frame_geometry origin;
@@ -261,6 +279,7 @@ struct wm_state{
 	uint32_t modal_id,modal_return_id;
 	wm_border_drag border_drag;
 	wm_edge_back edge_back;
+	wm_gesture_state*gesture;
 	aux_lv_window*resize_preview_window;
 	uint32_t resize_preview_id;
 	wm_frame_geometry resize_preview_geometry;
@@ -292,6 +311,7 @@ struct wm_state{
 	int activity_property;
 	uint64_t activity_shown_ms;
 	uint32_t activity_shown_requests;
+	wm_gesture_extra*gesture_extra;
 	aux_lv_window*cursor_window;
 	lv_obj_t*cursor_image;
 	uint32_t cursor_id;
@@ -315,6 +335,9 @@ struct wm_state{
 	bool alt_pressed;
 	bool meta_pressed;
 	uint32_t launcher_requests;
+	uint32_t task_requests;
+	uint32_t layout_requests;
+	bool gesture_touches_cancelled;
 	bool bottom_edge_armed;
 	bool ctrl_pressed;
 	bool running;
@@ -438,10 +461,22 @@ extern int wm_resize_preview_show(
 );
 extern void wm_resize_preview_hide(wm_state*state);
 extern int wm_handle_global_input(wm_state*state,const struct window_event*event);
+extern int wm_handle_gesture(wm_state*state,const struct window_event*event);
+extern wm_gesture_state*wm_gesture_state_get(wm_state*state,bool create);
+extern wm_gesture_extra*wm_gesture_extra_get(wm_state*state,bool create);
+extern int wm_handle_gesture_notice(wm_state*state,const struct window_event*event);
+extern int wm_gesture_apply_config(wm_state*state);
+extern int wm_gesture_apply_regions(wm_state*state);
+extern int wm_gesture_update_exclusions(wm_state*state,uint32_t window_id);
+extern int wm_gesture_quick_switch(wm_state*state,bool next);
+extern int wm_gesture_split_windows(wm_state*state);
+extern int wm_gesture_float_window(wm_state*state);
+extern int wm_gesture_clear_layout(wm_state*state);
 extern int wm_manager_move(wm_state*state,uint32_t id,int64_t x,int64_t y);
 extern int wm_manager_resize(
 	wm_state*state,uint32_t id,uint32_t width,uint32_t height
 );
+extern int wm_manager_set_opacity(wm_state*state,uint32_t id,uint8_t opacity);
 extern int wm_manager_set_visible(wm_state*state,uint32_t id,bool visible);
 extern void wm_note_bottom_edge(wm_state*state,int64_t global_y);
 /* The shell's own surfaces and overlays, which the manager neither frames nor moves. */

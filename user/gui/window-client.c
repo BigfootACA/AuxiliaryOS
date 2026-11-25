@@ -1893,6 +1893,27 @@ int gui_window_client_set_title(gui_window_client*client,const char*title){
 	return gui_window_call_plain(client,"SetTitle",&args);
 }
 
+int gui_window_client_set_gesture_exclusions(
+	gui_window_client*client,const window_gesture_exclusion*rects,size_t count
+){
+	gui_window_info info;
+	ipcbus_writer args;
+	if(count>WINDOW_GESTURE_EXCLUSION_MAX||(count&&!rects))return errno=EINVAL,-1;
+	if(gui_window_client_require_window(client)<0)return -1;
+	if(gui_window_client_get_info(client,&info)<0)return -1;
+	for(size_t index=0;index<count;index++){
+		const window_gesture_exclusion*rect=&rects[index];
+		if(rect->x<0||rect->y<0||!rect->width||!rect->height||
+			(uint64_t)rect->x>info.width||(uint64_t)rect->y>info.height||
+			rect->width>info.width-(uint64_t)rect->x||
+			rect->height>info.height-(uint64_t)rect->y)return errno=EINVAL,-1;
+	}
+	gui_window_args(client,&args);
+	ipcbus_write_key(&args,"regions");
+	ipcbus_write_blob(&args,rects,count*sizeof(*rects));
+	return gui_window_call_plain(client,"SetGestureExclusions",&args);
+}
+
 /* ---------------------------------------------------- shared space */
 
 /*
@@ -2097,6 +2118,34 @@ int gui_window_client_manager_status(
 	return gui_window_client_manager_call(client,"ManagerStatus",status);
 }
 
+int gui_window_client_manager_gesture_regions(
+	gui_window_client*client,const wm_gesture_rect*regions,size_t count,
+	bool provisional
+){
+	ipcbus_writer args;
+	if(!gui_window_client_is_open(client)||count>WM_GESTURE_EXCLUSION_MAX||
+		(count&&!regions)){errno=EINVAL;return -1;}
+	gui_window_args(client,&args);
+	ipcbus_write_key(&args,"regions");
+	ipcbus_write_blob(&args,regions,count*sizeof(*regions));
+	ipcbus_write_key(&args,"provisional");
+	ipcbus_write_bool(&args,provisional);
+	return gui_window_call_plain(client,"ManagerGestureRegions",&args);
+}
+
+int gui_window_client_manager_resolve_gesture(
+	gui_window_client*client,uint64_t gesture,bool claim
+){
+	ipcbus_writer args;
+	if(!gui_window_client_is_open(client)||!gesture){errno=EINVAL;return -1;}
+	gui_window_args(client,&args);
+	ipcbus_write_key(&args,"gesture");
+	ipcbus_write_int(&args,(int64_t)gesture);
+	ipcbus_write_key(&args,"claim");
+	ipcbus_write_bool(&args,claim);
+	return gui_window_call_plain(client,"ManagerResolveGesture",&args);
+}
+
 static bool gui_window_parse_manager_window(ipcbus_view value,void*result){
 	gui_window_manager_window*window=result;
 	ipcbus_view probe=ipcbus_view_get(value,"uiProbe");
@@ -2142,6 +2191,43 @@ static bool gui_window_parse_manager_window(ipcbus_view value,void*result){
 		window->ui_probe_valid=true;
 	}
 	return true;
+}
+
+static void gui_window_args_target(ipcbus_writer*args,bool by_id,uint32_t index,uint32_t id);
+
+int gui_window_client_manager_gesture_exclusions(
+	gui_window_client*client,uint32_t flags,uint32_t index,uint32_t id,
+	uint64_t generation,window_gesture_exclusion*rects,size_t*count
+){
+	gui_window_answer answer;
+	ipcbus_writer args;
+	ipcbus_view blob;
+	const void*data;
+	size_t length,capacity;
+	int r;
+	if(!count||flags&~WINDOW_QUERY_BY_ID||(*count&&!rects)){
+		errno=EINVAL;return -1;
+	}
+	capacity=*count;
+	*count=0;
+	if(!gui_window_client_is_open(client)){errno=EBADF;return -1;}
+	gui_window_args(client,&args);
+	gui_window_args_target(&args,(flags&WINDOW_QUERY_BY_ID)!=0,index,id);
+	if(generation)gui_window_arg_int(&args,"generation",(int64_t)generation);
+	if((r=gui_window_call_open(client,"ManagerWindow",&args,&answer))<0)return -1;
+	blob=ipcbus_view_get(answer.value,"gestureExclusions");
+	data=blob.at?ipcbus_view_blob(blob,&length):NULL;
+	if(!blob.at)length=0;
+	if(length%sizeof(*rects)||length/sizeof(*rects)>WINDOW_GESTURE_EXCLUSION_MAX){
+		errno=EPROTO;r=-1;
+	}else if(length/sizeof(*rects)>capacity){
+		*count=length/sizeof(*rects);errno=ENOSPC;r=-1;
+	}else{
+		if(length)memcpy(rects,data,length);
+		*count=length/sizeof(*rects);
+	}
+	gui_window_answer_release(client,&answer);
+	return r;
 }
 
 /* Names a window of the scene by its id with by_id, else by its place. */
@@ -2412,6 +2498,15 @@ int gui_window_client_manager_set_border(
 	if(gui_window_manager_action(client,&args,"setBorder",id,cookie)<0)return -1;
 	gui_window_arg_int(&args,"width",width);
 	gui_window_arg_int(&args,"argb",argb);
+	return gui_window_manager_act(client,&args);
+}
+
+int gui_window_client_manager_set_opacity(
+	gui_window_client*client,uint32_t id,uint8_t opacity,uint64_t cookie
+){
+	ipcbus_writer args;
+	if(gui_window_manager_action(client,&args,"setOpacity",id,cookie)<0)return -1;
+	gui_window_arg_int(&args,"opacity",opacity);
 	return gui_window_manager_act(client,&args);
 }
 

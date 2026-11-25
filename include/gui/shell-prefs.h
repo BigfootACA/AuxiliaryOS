@@ -21,6 +21,8 @@
 #define SHELL_PREFS_LANGUAGE_MAX 16U
 #define SHELL_PREFS_THEME_PACK_MAX 64U
 #define SHELL_PREFS_THEME_PACK_DEFAULT "material3-dark"
+#define SHELL_PREFS_GESTURE_EDGE_MIN 12U
+#define SHELL_PREFS_GESTURE_EDGE_MAX 40U
 
 typedef enum shell_prefs_mode{
 	SHELL_PREFS_MODE_AUTO,
@@ -53,6 +55,10 @@ typedef struct shell_prefs{
 	shell_prefs_theme theme;
 	char theme_pack[SHELL_PREFS_THEME_PACK_MAX];
 	shell_prefs_nav nav;
+	uint32_t gesture_sensitivity;
+	uint32_t gesture_edge_width_dp;
+	bool gesture_handle_visible;
+	bool gesture_immersive;
 	shell_prefs_wallpaper wallpaper;
 	uint32_t dpi;
 	int32_t cutout_x;

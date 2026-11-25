@@ -100,11 +100,13 @@ static struct window_event window_device_translate_gesture(
 		.gesture={
 			.gesture=source->gesture,
 			.serial=source->serial,
+			.timestamp_ms=source->input.timestamp_ms,
 			.global_x=source->global_x,
 			.global_y=source->global_y,
 			.kind=source->gesture_kind,
 			.slot=source->slot,
 			.source_kind=source->source_kind,
+			.contact_type=source->gesture_contact_type,
 			.target_frame=source->has_target?source->target.frame:0,
 		},
 	};
