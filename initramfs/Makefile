@@ -256,7 +256,7 @@ ifeq ($(CONFIG_MODULES),y)
 	@mkdir -p $(INITRAMFS_DIR)/lib/modules
 	@cp $(module-binaries) $(module-aliases) $(module-symbols) $(INITRAMFS_DIR)/lib/modules/
 endif
-	@(cd $(INITRAMFS_DIR) && find . -mindepth 1 | sort | cpio --create --quiet --format=newc) > $@
+	@(cd $(INITRAMFS_DIR) && find . -mindepth 1 | sort | cpio --create --quiet --format=newc --owner=+0:+0) > $@
 	@ls -l $@
 
 ifeq ($(TEST_FIXTURES),1)
@@ -349,7 +349,7 @@ endif
 	@cp $(TOPDIR)/user/gui/fonts/aux_cjk_gb2312.ttf \
 		$(TEST_INITRAMFS_DIR)/usr/share/fonts/auxiliaryos/cjk-gb2312.ttf
 	@(cd $(O)/locale && cp --parents $(patsubst $(O)/locale/%,%,$(test-locales)) $(TEST_INITRAMFS_DIR)/usr/share/locale/)
-	@(cd $(TEST_INITRAMFS_DIR) && find . -mindepth 1 | sort | cpio --create --quiet --format=newc) > $@
+	@(cd $(TEST_INITRAMFS_DIR) && find . -mindepth 1 | sort | cpio --create --quiet --format=newc --owner=+0:+0) > $@
 	@ls -l $@
 
 $(O)/tests/linux-static/tls-probe: $(TOPDIR)/tests/linux-static/tls-probe.c \
