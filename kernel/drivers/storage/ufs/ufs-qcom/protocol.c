@@ -692,6 +692,10 @@ int qcom_ufs_quiesce(qcom_ufs*q){
 	return stopped ?: r;
 }
 
+bool qcom_ufs_release_dma_safe(int quiesce_error){
+	return quiesce_error==0;
+}
+
 int qcom_ufs_hw_init(qcom_ufs*q){
 	qcom_ufs_bw max=qcom_ufs_bw_table[QCOM_UFS_BW_MAX][0][0];
 	bool was_online=q->online;

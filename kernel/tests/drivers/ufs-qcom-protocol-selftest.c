@@ -4,6 +4,7 @@
 #include<kernel/storage/ufs-readonly.h>
 #include<kernel/tests/selftest.h>
 
+static device ufs_release_test_dma;
 static uint8_t ufs_test_descriptors[QCOM_UFS_DESC_SIZE] __attribute__((aligned(1024)));
 static qcom_ufs_utrd ufs_test_mcq_sq[QCOM_UFS_MCQ_DEPTH] __attribute__((aligned(128)));
 static qcom_ufs_cqe ufs_test_mcq_cq[QCOM_UFS_MCQ_DEPTH] __attribute__((aligned(128)));
@@ -718,6 +719,35 @@ static int ufs_qcom_protocol_selftest(void){
 		check(!lifecycle_hw.enable_count&&!lifecycle_hw.prepare_count&&
 		      !q.enabled_clock_mask,
 		      "disable and re-enable leave the clock reference balanced");
+		check(qcom_ufs_release_dma_safe(0)&&
+			!qcom_ufs_release_dma_safe(ETIMEDOUT),
+			"retain UFS DMA objects when controller quiesce fails");
+		{
+			static qcom_ufs release;
+			memzero(&release,sizeof(release));
+			memzero(&ufs_release_test_dma,sizeof(ufs_release_test_dma));
+			memzero(ufs_test_registers,sizeof(ufs_test_registers));
+			release.dev=&ufs_release_test_dma;
+			release.base=ufs_test_registers;
+			release.length=sizeof(ufs_test_registers);
+			release.mmio_active=true;
+			check(!qcom_ufs_alloc_dma(&release)&&release.descriptors&&
+				release.bounce&&release.mcq_sq&&release.mcq_cq&&
+				dma_device_has_mappings(&ufs_release_test_dma),
+				"allocate live UFS DMA for the release test");
+			mmio_write32(ufs_test_registers+UFS_REG_CAPABILITIES,0);
+			mmio_write32(ufs_test_registers+UFS_REG_UTRL_DOORBELL,BIT(0));
+			check(qcom_ufs_release(&release)==ETIMEDOUT&&
+				release.descriptors&&release.bounce&&
+				release.mcq_sq&&release.mcq_cq&&
+				dma_device_has_mappings(&ufs_release_test_dma),
+				"retain live UFS DMA when controller quiesce fails");
+			mmio_write32(ufs_test_registers+UFS_REG_UTRL_DOORBELL,0);
+			check(!qcom_ufs_release(&release)&&!release.descriptors&&
+				!release.bounce&&!release.mcq_sq&&!release.mcq_cq&&
+				!dma_device_has_mappings(&ufs_release_test_dma),
+				"release UFS DMA after a retried quiesce succeeds");
+		}
 	}
 	{
 		qcom_ice ice = {

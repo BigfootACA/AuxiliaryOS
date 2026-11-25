@@ -40,8 +40,11 @@ int qcom_ufs_release(qcom_ufs *q)
 		}
 	}
 	r = qcom_ufs_quiesce(q);
-	if (r != 0 && !first)
-		first = r;
+	if (!qcom_ufs_release_dma_safe(r)) {
+		if (!first)
+			first = r;
+		return first;
+	}
 	if (q->mcq_enabled || q->mcq_inflight) {
 		/* Do not leave the queue live for the release assert. */
 		if (q->base && q->length >= UFS_REG_MEM_CFG + sizeof(uint32_t))

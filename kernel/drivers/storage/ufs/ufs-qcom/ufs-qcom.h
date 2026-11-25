@@ -597,6 +597,7 @@ extern int qcom_ufs_protection(
 	uint32_t *unit_descriptor_crc
 );
 extern int qcom_ufs_quiesce(qcom_ufs*q);
+extern bool qcom_ufs_release_dma_safe(int quiesce_error);
 extern int qcom_ufs_handoff_stop(device*dev);
 extern int qcom_ufs_hw_init(qcom_ufs*q);
 extern int qcom_ufs_start(qcom_ufs*q);
