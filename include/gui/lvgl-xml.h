@@ -82,6 +82,7 @@ extern int aux_lv_xml_subject_get_type(
 	enum aux_lv_xml_subject_type*type
 );
 extern int aux_lv_xml_subject_attach(aux_lv_xml_doc*doc,const char*name);
+extern int aux_lv_xml_subject_detach(aux_lv_xml_doc*doc,const char*name);
 extern int aux_lv_xml_subject_set_int(
 	aux_lv_xml_doc*doc,const char*name,int64_t value
 );
@@ -89,5 +90,9 @@ extern int aux_lv_xml_subject_set_string(
 	aux_lv_xml_doc*doc,const char*name,const char*value,size_t length
 );
 extern int aux_lv_xml_subject_reset(aux_lv_xml_doc*doc,const char*name);
+/* True when obj has a display-only subject binding. */
+extern bool aux_lv_xml_object_display_attached(
+	const aux_lv_xml_doc*doc,const lv_obj_t*obj
+);
 
 #endif

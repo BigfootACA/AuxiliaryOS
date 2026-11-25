@@ -250,10 +250,15 @@ static bool xml_const_exists(const aux_lv_xml_doc*doc,const char*name){
 
 static void xml_object_deleted(lv_event_t*event){
 	xml_object*item=lv_event_get_user_data(event);
+	aux_lv_xml_doc*doc;
 	if(!item)return;
-	if(item->doc&&item->doc->root_record==item)item->doc->root=NULL;
-	if(item->doc)
-		for(xml_binding*binding=item->doc->bindings;binding;binding=binding->next)
+	doc=item->doc;
+	if(doc&&doc->root_record==item){
+		doc->root=NULL;
+		if(!doc->is_closing&&doc->closing)doc->closing(doc->closing_opaque);
+	}
+	if(doc)
+		for(xml_binding*binding=doc->bindings;binding;binding=binding->next)
 			if(binding->target==item){
 				binding->target=NULL;
 				if(binding->subject){
@@ -1701,6 +1706,27 @@ int aux_lv_xml_subject_attach(aux_lv_xml_doc*doc,const char*name){
 	if(!subject->text_bindings||subject->write_bindings){ errno=ENOTSUP;return -1; }
 	subject->display_attached=true;
 	return 0;
+}
+
+int aux_lv_xml_subject_detach(aux_lv_xml_doc*doc,const char*name){
+	xml_subject*subject=xml_subject_get(doc,name);
+	if(!subject)return -1;
+	if(!subject->display_attached){errno=ENOENT;return -1;}
+	subject->display_attached=false;
+	return 0;
+}
+
+bool aux_lv_xml_object_display_attached(
+	const aux_lv_xml_doc*doc,const lv_obj_t*obj
+){
+	xml_object*object;
+	if(!doc||!obj){errno=EINVAL;return false;}
+	if(doc->is_closing){errno=ENOENT;return false;}
+	if(!(object=xml_object_find_obj(doc,obj))){errno=ENOENT;return false;}
+	for(xml_binding*binding=doc->bindings;binding;binding=binding->next)
+		if(binding->target==object&&binding->subject&&
+		   !binding->write&&binding->subject->display_attached)return true;
+	return false;
 }
 
 int aux_lv_xml_subject_reset(aux_lv_xml_doc*doc,const char*name){

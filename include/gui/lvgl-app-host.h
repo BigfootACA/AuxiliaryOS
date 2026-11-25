@@ -73,6 +73,8 @@ struct aux_lv_app_host{
 extern int aux_lv_app_run(const struct aux_lv_app_host*host);
 /* Ends aux_lv_app_run once the event at hand is done, as a Close button in the app does. */
 extern void aux_lv_app_request_quit(void);
+/* Request one present from a host tick without exposing LVGL to the caller. */
+extern void aux_lv_app_request_redraw(void);
 /*
  * The density an app on output draws at, the configured one or else what the
  * output reports; caps receives the output's size, zeroed when it cannot be read.

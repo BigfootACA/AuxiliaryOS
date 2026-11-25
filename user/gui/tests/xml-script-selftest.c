@@ -8,6 +8,7 @@
 #include<stdlib.h>
 #include<stdint.h>
 #include<string.h>
+#include<unistd.h>
 
 #define TEST_WIDTH 160
 #define TEST_HEIGHT 96
@@ -993,6 +994,85 @@ static const char language_xml[]=
 	" <lv_label name=\"label\" text=\"before\"/>\n"
 	"</view></component>\n";
 
+static void test_property_bridge(lv_obj_t*parent){
+	static const char xml[]=
+		"<component><subjects><int name=\"count\" value=\"-1\"/>"
+		"<int name=\"denied\" value=\"-1\"/>"
+		"</subjects><view name=\"root\">"
+		"<lv_label name=\"one\" bind_text=\"count '%d'\"/>"
+		"<lv_label name=\"two\" bind_text=\"count '%d'\"/>"
+		"<lv_label name=\"denied\" bind_text=\"denied '%d'\"/>"
+		"</view></component>";
+	static const char path[]="/test/apphost-selftest";
+	static const char name[]="Count";
+	script state={.bus=-1};
+	aux_lv_script_ui_diag diag;
+	aux_lv_script_ui*ui=NULL;
+	ipcbus_value*initial=NULL,*updated=NULL;
+	aux_lv_script_ui_property_source sources[2]={
+		{
+			.alias="count",.path=path,.name=name,
+			.type=AUX_LV_XML_SUBJECT_INT,.check_writer=true,
+		},{
+			.alias="bad",.path=path,.name=name,
+			.type=AUX_LV_XML_SUBJECT_INT,.check_writer=true,
+		}};
+	int provider=-1,property=-1;
+	lv_obj_t*root;
+	if(script_js.init(&state)<0){check(false,"property bridge script engine starts");return;}
+	provider=ipcbus_create();
+	initial=ipcbus_value_int(7);
+	property=provider>=0&&initial?
+		ipcbus_create_property(provider,path,name,IPCBUS_PROP_READONLY,initial,NULL,NULL):-1;
+	sources[0].writer_uid=geteuid();
+	sources[1].writer_uid=sources[0].writer_uid+1;
+	ui=load_bridge(&state,parent,xml,"",&diag);
+	check(provider>=0&&property>=0&&ui&&
+		!aux_lv_script_ui_set_property_sources(ui,sources,2),
+		"a host installs exact property sources");
+	if(ui){
+		check(eval_script(&state,&script_js,
+			"sys.call('ui.bind_property', 'count', 'count');"
+			"sys.call('ui.bind_property', 'denied', 'bad');",
+			"<bind.js>","a script binds an allowlisted property"),
+			"a script binds an allowlisted property");
+		root=aux_lv_script_ui_root(ui);
+		check(root&&aux_lv_script_ui_property_bindings(ui)==2&&
+			aux_lv_script_ui_dispatch(ui,8)==0&&
+			eval_script(&state,&script_js,
+				"const a=sys.call('ui.find','one'); const b=sys.call('ui.find','two');\n"
+				"const c=sys.call('ui.find','denied');\n"
+				"if(sys.call('ui.text',a)!=='7'||sys.call('ui.text',b)!=='7'||"
+				"sys.call('ui.text',c)!=='-1') throw new Error('initial');",
+				"<bind-initial.js>","the initial property reaches every label"),
+			"the initial property reaches every label");
+		updated=ipcbus_value_int(19);
+		check(updated&&ipcbus_property_set(property,updated)==0&&
+			aux_lv_script_ui_dispatch(ui,8)==0&&
+			eval_script(&state,&script_js,
+				"if(sys.call('ui.text',sys.call('ui.find','one'))!=='19'||"
+				"sys.call('ui.text',sys.call('ui.find','two'))!=='19'||"
+				"sys.call('ui.text',sys.call('ui.find','denied'))!=='-1') throw new Error('update');",
+				"<bind-update.js>","a later property update reaches the labels"),
+			"a later property update reaches the labels");
+		check(eval_script(&state,&script_js,
+			"let denied1=false; try { sys.call('ui.bind_property','missing','count'); }"
+			" catch (e) { denied1=true; } if (!denied1) throw new Error('accepted');",
+			"<bind-negative.js>","unknown subjects are rejected"),
+			"unknown subjects are rejected");
+		check(eval_script(&state,&script_js,
+			"let denied2=false; try { sys.call('ui.text',sys.call('ui.find','one'),'bad'); }"
+			" catch (e) { denied2=true; } if (!denied2) throw new Error('accepted');",
+			"<bound-write.js>","bound labels cannot be written by the script"),
+			"bound labels cannot be written by the script");
+	}
+	if(ui)aux_lv_script_ui_destroy(ui);
+	if(updated)ipcbus_value_free(updated);
+	if(initial)ipcbus_value_free(initial);
+	if(provider>=0)ipcbus_destroy(provider);
+	script_shutdown(&state);script_js.destroy(&state);
+}
+
 static void test_engine_api(
 	lv_obj_t*parent,const script_engine*engine,const char*source,const char*expected,
 	const char*message
@@ -1044,6 +1124,7 @@ int main(void){
 	test_subject_lifecycle(screen);
 	test_bridge(display,screen);
 	test_close_in_callback(screen);
+	test_property_bridge(screen);
 	test_engine_api(screen,&script_python,
 		"import sys\nsys.call('ui.text', sys.call('ui.find', 'label'), 'py')",
 		"py","MicroPython binds the same native UI API");

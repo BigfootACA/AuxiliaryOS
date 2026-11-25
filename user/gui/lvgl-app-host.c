@@ -16,6 +16,7 @@
 #include<string.h>
 
 static volatile int aux_lv_app_stopping;
+static volatile int aux_lv_app_redrawing;
 
 typedef struct aux_lv_app_observer_state aux_lv_app_observer_state;
 
@@ -35,6 +36,10 @@ static void aux_lv_app_signal(int signal_number){
 
 void aux_lv_app_request_quit(void){
 	aux_lv_app_stopping=1;
+}
+
+void aux_lv_app_request_redraw(void){
+	aux_lv_app_redrawing=1;
 }
 
 static void aux_lv_app_observe(
@@ -217,6 +222,7 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 		return -1;
 	}
 	aux_lv_app_stopping=0;
+	aux_lv_app_redrawing=0;
 	if(signal(SIGINT,aux_lv_app_signal)==SIG_ERR||
 		signal(SIGTERM,aux_lv_app_signal)==SIG_ERR){
 		aux_lv_app_cleanup(host);
@@ -304,6 +310,11 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 				result=-1;
 				break;
 			}
+			if(observer.error){errno=observer.error;result=-1;break;}
+			if(aux_lv_app_redrawing){
+				aux_lv_app_redrawing=0;observer.redraw=true;
+			}
+			if(observer.quit){result=0;break;}
 			if(observer.back){
 				observer.back=false;
 				if(aux_lv_app_back(host,window,&prefs)){result=0;break;}

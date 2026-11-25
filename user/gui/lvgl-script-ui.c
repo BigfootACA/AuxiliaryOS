@@ -4,14 +4,46 @@
 #include"../script/script.h"
 #include<errno.h>
 #include<stdint.h>
+#include<limits.h>
 #include<stdlib.h>
 #include<string.h>
+#include<unistd.h>
 
 #define UI_LISTENER_MAX 64U
 #define UI_EVENT_MAX 64U
 #define UI_CALLBACK_NAME_MAX 64U
+#define UI_PROPERTY_BINDING_MAX 16U
+#define UI_PROPERTY_SOURCE_MAX AUX_LV_SCRIPT_UI_PROPERTY_SOURCE_MAX
+#define UI_PROPERTY_STRING_MAX 256U
+#define UI_PROPERTY_POOL_SIZE (256U*1024U)
 
 enum ui_handle_kind{UI_HANDLE_WIDGET,UI_HANDLE_LISTENER};
+
+typedef struct ui_property_source ui_property_source;
+typedef struct ui_property_binding ui_property_binding;
+
+struct ui_property_binding{
+	ui_property_source*source;
+	char*subject;
+	struct ui_property_binding*next;
+};
+
+struct ui_property_source{
+	aux_lv_script_ui*ui;
+	char*alias,*path,*name;
+	enum aux_lv_xml_subject_type type;
+	uid_t writer_uid;
+	bool check_writer;
+	int watch;
+	bool rebind,online,seen,pending,invalid;
+	uint64_t sequence;
+	int32_t pending_int;
+	char pending_string[UI_PROPERTY_STRING_MAX];
+	bool applied_valid;
+	int32_t applied_int;
+	char applied_string[UI_PROPERTY_STRING_MAX];
+	unsigned binding_count;
+};
 
 typedef struct ui_listener{
 	aux_lv_script_ui*ui;
@@ -48,14 +80,263 @@ struct aux_lv_script_ui{
 	bool restricted_before;
 	int last_error;
 	bool closed,dispatching,detached,failed,redraw;
+	int property_bus;
+	ui_property_source*sources;
+	size_t source_count;
+	ui_property_binding*property_bindings;
+	unsigned property_binding_count;
 };
 
 static void ui_unref(aux_lv_script_ui*ui);
+
+static bool ui_utf8_valid(const char*value,size_t length){
+	for(size_t index=0;index<length;index++){
+		unsigned char first=(unsigned char)value[index];
+		if(first<0x80)continue;
+		if(first>=0xc2&&first<=0xdf){
+			if(index+1>=length||(value[index+1]&0xc0)!=0x80)return false;
+			index++;continue;
+		}
+		if(first>=0xe0&&first<=0xef){
+			if(index+2>=length||(value[index+1]&0xc0)!=0x80||
+			   (value[index+2]&0xc0)!=0x80||
+			   (first==0xe0&&(unsigned char)value[index+1]<0xa0)||
+			   (first==0xed&&(unsigned char)value[index+1]>=0xa0))return false;
+			index+=2;continue;
+		}
+		if(first>=0xf0&&first<=0xf4){
+			if(index+3>=length||(value[index+1]&0xc0)!=0x80||
+			   (value[index+2]&0xc0)!=0x80||
+			   (value[index+3]&0xc0)!=0x80||
+			   (first==0xf0&&(unsigned char)value[index+1]<0x90)||
+			   (first==0xf4&&(unsigned char)value[index+1]>=0x90))return false;
+			index+=3;continue;
+		}
+		return false;
+	}
+	return true;
+}
+
+static bool ui_name_valid(const char*text,size_t maximum){
+	size_t length;
+	if(!text||(length=strlen(text))==0||length>=maximum||memchr(text,0,length))return false;
+	return true;
+}
+
+static bool ui_path_valid(const char*path){
+	const char*start;
+	if(!path||path[0]!='/'||!path[1]||strlen(path)>=AUX_LV_SCRIPT_UI_PROPERTY_PATH_MAX)return false;
+	for(start=path+1;*start;){
+		const char*end=strchr(start,'/');
+		size_t length=end?(size_t)(end-start):strlen(start);
+		if(!length||(length==1&&start[0]=='.')||
+		   (length==2&&start[0]=='.'&&start[1]=='.'))return false;
+		if(!end)break;
+		start=end+1;
+	}
+	return true;
+}
+
+static ui_property_source*property_source_find(
+	aux_lv_script_ui*ui,const char*alias
+){
+	if(!ui||!alias)return NULL;
+	for(size_t index=0;index<ui->source_count;index++)
+		if(!strcmp(ui->sources[index].alias,alias))return ui->sources+index;
+	return NULL;
+}
+
+static ui_property_binding*property_binding_find(
+	const aux_lv_script_ui*ui,const char*subject
+){
+	for(ui_property_binding*binding=ui?ui->property_bindings:NULL;
+	    binding;binding=binding->next)
+		if(!strcmp(binding->subject,subject))return binding;
+	return NULL;
+}
+
+static void property_source_reset_applied(ui_property_source*source){
+	source->applied_valid=false;
+	source->applied_string[0]=0;
+}
+
+static void property_source_free(ui_property_source*source){
+	if(!source)return;
+	if(source->watch>=0){
+		(void)ipcbus_close(source->watch);
+		source->watch=-1;
+	}
+	free(source->alias);free(source->path);free(source->name);
+	memset(source,0,sizeof(*source));source->watch=-1;
+}
+
+static void property_sources_stop(aux_lv_script_ui*ui){
+	if(!ui)return;
+	for(size_t index=0;index<ui->source_count;index++)
+		if(ui->sources[index].watch>=0){
+			(void)ipcbus_close(ui->sources[index].watch);
+			ui->sources[index].watch=-1;
+		}
+	if(ui->property_bus>=0){
+		(void)ipcbus_destroy(ui->property_bus);
+		ui->property_bus=-1;
+	}
+}
+
+static void property_bindings_free(aux_lv_script_ui*ui){
+	while(ui&&ui->property_bindings){
+		ui_property_binding*binding=ui->property_bindings;
+		ui->property_bindings=binding->next;
+		free(binding->subject);free(binding);
+	}
+	if(ui)ui->property_binding_count=0;
+}
 
 static void event_free(ui_event*event){
 	if(!event)return;
 	script_callback_unref(event->callback);
 	free(event->trigger);free(event->user_data);free(event->target);free(event);
+}
+
+static void property_invalid(ui_property_source*source){
+	source->pending=true;
+	source->invalid=true;
+	source->seen=false;
+}
+
+static void property_event(
+	int bus,int subscription,const ipcbus_message*message,void*userdata
+){
+	ui_property_source*source=userdata;
+	size_t length;
+	int64_t number;
+	(void)bus;(void)subscription;
+	if(!source||!source->ui||source->ui->closed||!message)return;
+	switch(message->type){
+	case IPCBUS_MSG_UP:
+		source->online=true;
+		return;
+	case IPCBUS_MSG_HANGUP:
+		source->online=false;
+		source->sequence=0;
+		source->pending=false;
+		source->invalid=false;
+		source->seen=false;
+		source->pending=true;
+		return;
+	case IPCBUS_MSG_LOST:
+		source->rebind=true;
+		source->sequence=0;
+		property_invalid(source);
+		return;
+	case IPCBUS_MSG_CHANGED:
+		break;
+	default:
+		return;
+	}
+	if(message->type==IPCBUS_MSG_CHANGED&&message->seq&&
+	   message->seq<=source->sequence)return;
+	/* Direct property watches do not carry an object name; the exact path
+	 * and name were authenticated when the subscription was registered. */
+	if((message->kind&&message->kind!=IPCBUS_OBJ_PROPERTY)||
+	   (source->check_writer&&message->uid!=source->writer_uid)||!message->seq){
+		property_invalid(source);return;
+	}
+	source->sequence=message->seq;
+	source->online=true;
+	if(source->type==AUX_LV_XML_SUBJECT_INT){
+		if(!ipcbus_view_int(message->value,&number)||
+		   number<INT32_MIN||number>INT32_MAX){
+			property_invalid(source);return;
+		}
+		source->pending_int=(int32_t)number;
+		source->pending=true;
+		source->invalid=false;
+		source->seen=true;
+		return;
+	}
+	if(source->type!=AUX_LV_XML_SUBJECT_STRING||
+	   !ipcbus_view_string(message->value,&length)||
+	   length>=UI_PROPERTY_STRING_MAX||
+	   !ui_utf8_valid(ipcbus_view_string(message->value,NULL),length)){
+		property_invalid(source);return;
+	}
+	memcpy(source->pending_string,ipcbus_view_string(message->value,NULL),length);
+	source->pending_string[length]=0;
+	source->pending=true;
+	source->invalid=false;
+	source->seen=true;
+}
+
+static int property_watch(ui_property_source*source){
+	if(!source||!source->ui||source->ui->property_bus<0){errno=EINVAL;return -1;}
+	source->watch=ipcbus_watch_property(source->ui->property_bus,source->path,
+		source->name,property_event,source);
+	return source->watch<0?-1:0;
+}
+
+static int property_apply(aux_lv_script_ui*ui){
+	if(!ui||ui->closed||!ui->doc)return 0;
+	for(size_t index=0;index<ui->source_count;index++){
+		ui_property_source*source=ui->sources+index;
+		bool fallback=source->pending&&(!source->seen||source->invalid);
+		if(!source->pending)continue;
+		if(fallback){
+			if(source->applied_valid){
+				for(ui_property_binding*binding=ui->property_bindings;binding;
+				    binding=binding->next)
+					if(binding->source==source&&
+					   aux_lv_xml_subject_reset(ui->doc,binding->subject)<0&&
+					   errno!=ENOENT)return -1;
+				ui->redraw=true;
+				property_source_reset_applied(source);
+			}
+			source->pending=false;
+			continue;
+		}
+		if(source->type==AUX_LV_XML_SUBJECT_INT){
+			if(source->applied_valid&&source->applied_int==source->pending_int){
+				source->pending=false;continue;
+			}
+			for(ui_property_binding*binding=ui->property_bindings;binding;
+			    binding=binding->next)
+				if(binding->source==source&&
+				   aux_lv_xml_subject_set_int(ui->doc,binding->subject,
+					 source->pending_int)<0&&errno!=ENOENT)return -1;
+			source->applied_valid=true;
+			source->applied_int=source->pending_int;
+		}else{
+			if(source->applied_valid&&!strcmp(source->applied_string,
+				   source->pending_string)){source->pending=false;continue;}
+			for(ui_property_binding*binding=ui->property_bindings;binding;
+			    binding=binding->next)
+				if(binding->source==source&&
+				   aux_lv_xml_subject_set_string(ui->doc,binding->subject,
+					 source->pending_string,strlen(source->pending_string))<0&&
+				   errno!=ENOENT)return -1;
+			source->applied_valid=true;
+			snprintf(source->applied_string,sizeof(source->applied_string),
+				"%s",source->pending_string);
+		}
+		ui->redraw=true;
+		source->pending=false;
+	}
+	return 0;
+}
+
+static int property_pump(aux_lv_script_ui*ui){
+	if(!ui||ui->property_bus<0)return 0;
+	if(ipcbus_poll(ui->property_bus,0)<0&&errno!=EINTR)return -1;
+	for(size_t index=0;index<ui->source_count;index++){
+		ui_property_source*source=ui->sources+index;
+		if(!source->rebind)continue;
+		if(source->watch>=0){
+			(void)ipcbus_close(source->watch);
+			source->watch=-1;
+		}
+		if(property_watch(source)==0)source->rebind=false;
+	}
+	return property_apply(ui);
 }
 
 static void events_clear(aux_lv_script_ui*ui){
@@ -111,6 +392,10 @@ static void handle_release(void*data){
 static void ui_free(aux_lv_script_ui*ui){
 	events_clear(ui);
 	listeners_clear(ui);
+	property_sources_stop(ui);
+	property_bindings_free(ui);
+	for(size_t index=0;index<ui->source_count;index++)property_source_free(ui->sources+index);
+	free(ui->sources);
 	if(ui->doc)aux_lv_xml_close(ui->doc);
 	aux_css_free(ui->css);
 	free(ui);
@@ -245,6 +530,8 @@ static void xml_closing(void*opaque){
 	ui->doc=NULL;
 	listeners_clear(ui);
 	events_clear(ui);
+	property_sources_stop(ui);
+	property_bindings_free(ui);
 }
 
 static int ui_find(struct script*script,script_value*args,size_t count,script_value*result){
@@ -263,6 +550,114 @@ static int ui_find(struct script*script,script_value*args,size_t count,script_va
 	return 0;
 }
 
+int aux_lv_script_ui_set_property_sources(
+	aux_lv_script_ui*ui,const aux_lv_script_ui_property_source*sources,size_t count
+){
+	ui_property_source*copy=NULL;
+	if(!ui||(!sources&&count)||count>UI_PROPERTY_SOURCE_MAX){errno=EINVAL;return -1;}
+	if(ui->closed){errno=ENOENT;return -1;}
+	if(ui->property_binding_count){errno=EBUSY;return -1;}
+	if(count){
+		if(!(copy=calloc(count,sizeof(*copy))))return -1;
+		for(size_t index=0;index<count;index++){
+			const aux_lv_script_ui_property_source*source=sources+index;
+			if(!ui_name_valid(source->alias,AUX_LV_SCRIPT_UI_PROPERTY_ALIAS_MAX)||
+			   !ui_path_valid(source->path)||
+			   !ui_name_valid(source->name,AUX_LV_SCRIPT_UI_PROPERTY_NAME_MAX)||
+			   (source->type!=AUX_LV_XML_SUBJECT_INT&&
+			    source->type!=AUX_LV_XML_SUBJECT_STRING)){
+				errno=EINVAL;goto fail;
+			}
+			for(size_t other=0;other<index;other++)
+				if(!strcmp(copy[other].alias,source->alias)){
+					errno=EEXIST;goto fail;
+				}
+			copy[index].ui=ui;copy[index].watch=-1;
+			copy[index].type=source->type;
+			copy[index].writer_uid=source->writer_uid;
+			copy[index].check_writer=source->check_writer;
+			copy[index].alias=strdup(source->alias);
+			copy[index].path=strdup(source->path);
+			copy[index].name=strdup(source->name);
+			if(!copy[index].alias||!copy[index].path||!copy[index].name){
+				errno=ENOMEM;goto fail;
+			}
+		}
+	}
+	property_sources_stop(ui);
+	for(size_t index=0;index<ui->source_count;index++)property_source_free(ui->sources+index);
+	free(ui->sources);ui->sources=copy;ui->source_count=count;
+	return 0;
+fail:
+	if(copy){
+		for(size_t index=0;index<count;index++){
+			free(copy[index].alias);free(copy[index].path);free(copy[index].name);
+		}
+		free(copy);
+	}
+	return -1;
+}
+
+int aux_lv_script_ui_bind_property(
+	aux_lv_script_ui*ui,const char*subject,const char*alias
+){
+	ui_property_source*source;
+	ui_property_binding*binding;
+	enum aux_lv_xml_subject_type type;
+	bool new_bus=false,new_watch=false;
+	int saved;
+	if(!ui||!subject||!alias){errno=EINVAL;return -1;}
+	if(ui->closed||!ui->doc){errno=ENOENT;return -1;}
+	if(!ui_name_valid(subject,AUX_LV_SCRIPT_UI_PROPERTY_ALIAS_MAX)||
+	   !ui_name_valid(alias,AUX_LV_SCRIPT_UI_PROPERTY_ALIAS_MAX)){errno=EINVAL;return -1;}
+	if(ui->property_binding_count>=UI_PROPERTY_BINDING_MAX){errno=E2BIG;return -1;}
+	if(property_binding_find(ui,subject)){errno=EEXIST;return -1;}
+	if(!(source=property_source_find(ui,alias))){errno=EACCES;return -1;}
+	if(aux_lv_xml_subject_get_type(ui->doc,subject,&type)<0)return -1;
+	if(type!=source->type){errno=EINVAL;return -1;}
+	if(!(binding=calloc(1,sizeof(*binding))))return -1;
+	if(!(binding->subject=strdup(subject))){free(binding);return -1;}
+	binding->source=source;
+	if(aux_lv_xml_subject_attach(ui->doc,subject)<0)goto fail;
+	if(ui->property_bus<0){
+		ui->property_bus=ipcbus_create_ex(IPCBUS_CLOEXEC,UI_PROPERTY_POOL_SIZE);
+		if(ui->property_bus<0)goto detach;
+		ipcbus_set_timeout(ui->property_bus,0);
+		new_bus=true;
+	}
+	if(source->watch<0){
+		if(property_watch(source)<0)goto detach;
+		new_watch=true;
+	}
+	binding->next=ui->property_bindings;
+	ui->property_bindings=binding;
+	ui->property_binding_count++;
+	source->binding_count++;
+	return 0;
+detach:
+	saved=errno;
+	(void)aux_lv_xml_subject_detach(ui->doc,subject);
+	if(new_watch&&source->watch>=0){
+		(void)ipcbus_close(source->watch);source->watch=-1;
+	}
+	if(new_bus&&ui->property_bus>=0){
+		(void)ipcbus_destroy(ui->property_bus);ui->property_bus=-1;
+	}
+	errno=saved;
+fail:
+	free(binding->subject);free(binding);return -1;
+}
+
+static int ui_bind_property(struct script*script,script_value*args,
+	size_t count,script_value*result){
+	aux_lv_script_ui*ui=script_app_data(script);
+	const char*subject,*alias;
+	(void)count;(void)result;
+	if(!ui||ui->closed){errno=ENOENT;return -1;}
+	if(!(subject=value_string(args,NULL))||!(alias=value_string(args+1,NULL)))return -1;
+	return aux_lv_script_ui_bind_property(ui,subject,alias);
+}
+
 static int ui_text(struct script*script,script_value*args,size_t count,script_value*result){
 	aux_lv_script_ui*ui=script_app_data(script);
 	lv_obj_t*obj;
@@ -270,6 +665,9 @@ static int ui_text(struct script*script,script_value*args,size_t count,script_va
 	if(handle_object(args,&obj)<0)return -1;
 	if(count==2&&!(text=value_string(args+1,NULL)))return -1;
 	if(count==2){
+		if(aux_lv_xml_object_display_attached(ui->doc,obj)){
+			errno=EACCES;return -1;
+		}
 		if(lv_obj_check_type(obj,&lv_label_class))lv_label_set_text(obj,text);
 		else if(lv_obj_check_type(obj,&lv_checkbox_class))lv_checkbox_set_text(obj,text);
 		else{ errno=ENOTSUP;return -1; }
@@ -424,6 +822,7 @@ static int ui_close(struct script*script,script_value*args,size_t count,script_v
 
 static const script_api ui_apis[]={
 	{"ui.find","s",'o',ui_find},
+	{"ui.bind_property","ss",'-',ui_bind_property},
 	{"ui.text","ov?",'v',ui_text},
 	{"ui.value","ov?",'v',ui_value},
 	{"ui.checked","ov?",'v',ui_checked},
@@ -454,7 +853,7 @@ aux_lv_script_ui*aux_lv_script_ui_load(
 	if(!(ui=calloc(1,sizeof(*ui)))){
 		aux_css_free(sheet);return NULL;
 	}
-	ui->refs=1;ui->script=script;ui->css=sheet;
+	ui->refs=1;ui->script=script;ui->css=sheet;ui->property_bus=-1;
 	ui->restricted_before=script->restricted;
 	options.css=sheet;
 	options.event=xml_event;options.event_opaque=ui;
@@ -475,6 +874,9 @@ int aux_lv_script_ui_dispatch(aux_lv_script_ui*ui,size_t max_events){
 	if(ui->dispatching){ errno=EBUSY;return -1; }
 	if(ui->closed||ui->failed){ errno=ui->closed?ENOENT:ui->last_error?:EIO;return -1; }
 	if(!max_events||max_events>UI_EVENT_MAX)max_events=UI_EVENT_MAX;
+	if(property_pump(ui)<0){
+		ui->failed=true;ui->last_error=errno?errno:EIO;return -1;
+	}
 	ui->dispatching=true;
 	while(ui->event_head&&handled<max_events){
 		ui_event*event=ui->event_head;
@@ -507,6 +909,7 @@ int aux_lv_script_ui_close(aux_lv_script_ui*ui){
 	ui->redraw=true;
 	listeners_clear(ui);
 	events_clear(ui);
+	property_sources_stop(ui);
 	if(ui->doc){
 		lv_obj_t*root=aux_lv_xml_root(ui->doc);
 		if(root)aux_css_clear(root);
@@ -515,6 +918,7 @@ int aux_lv_script_ui_close(aux_lv_script_ui*ui){
 	}
 	aux_css_free(ui->css);
 	ui->css=NULL;
+	property_bindings_free(ui);
 	return 0;
 }
 
@@ -537,6 +941,9 @@ lv_obj_t*aux_lv_script_ui_root(const aux_lv_script_ui*ui){
 bool aux_lv_script_ui_closed(const aux_lv_script_ui*ui){ return !ui||ui->closed; }
 unsigned aux_lv_script_ui_pending(const aux_lv_script_ui*ui){ return ui?ui->pending:0; }
 unsigned aux_lv_script_ui_overflows(const aux_lv_script_ui*ui){ return ui?ui->overflows:0; }
+unsigned aux_lv_script_ui_property_bindings(const aux_lv_script_ui*ui){
+	return ui?ui->property_binding_count:0;
+}
 bool aux_lv_script_ui_take_redraw(aux_lv_script_ui*ui){
 	bool redraw;
 	if(!ui)return false;

@@ -103,7 +103,16 @@ static int convert_layout(const char*source,char**output,size_t*length,package_u
 	mxmlSetElement(root,"component");
 	mxmlElementDeleteAttr(root,"compatible");
 	view=mxmlNewElement(root,"view");mxmlElementSetAttr(view,"extends","lv_obj");mxmlElementSetAttr(view,"name","root");
-	for(node=mxmlGetFirstChild(root);node;node=mxmlGetNextSibling(node))if(node!=view)mxmlAdd(view,MXML_ADD_BEFORE,NULL,node);
+	for(node=mxmlGetFirstChild(root);node;){
+		mxml_node_t*next=mxmlGetNextSibling(node);
+		const char*tag=mxmlGetType(node)==MXML_ELEMENT?mxmlGetElement(node):NULL;
+		/* Keep modern model metadata in component scope for XML bindings. */
+		if(node!=view&&(!tag||(
+			strcmp(tag,"consts")&&strcmp(tag,"styles")&&
+			strcmp(tag,"subjects"))))
+			mxmlAdd(view,MXML_ADD_BEFORE,NULL,node);
+		node=next;
+	}
 	remove_legacy_nodes(view);
 	text=mxmlSaveAllocString(tree,NULL);mxmlDelete(tree);if(!text)return -1;*output=text;*length=strlen(text);return 0;
 }
@@ -117,12 +126,32 @@ static void package_build(lv_obj_t*screen,void*opaque){
 	ui->ui=aux_lv_script_ui_load(&ui->engine,screen,ui->xml,ui->length,
 		"package.xml",NULL,0,NULL,&diag);
 	if(!ui->ui){ui->failed=true;package_cleanup(ui);return;}
+	{
+		const aux_lv_script_ui_property_source source={
+			.alias="frameworkVersion",.path=PKGD_PATH,
+			.name="FrameworkVersion",.type=AUX_LV_XML_SUBJECT_INT,
+			.writer_uid=0,.check_writer=true,
+		};
+		if(aux_lv_script_ui_set_property_sources(ui->ui,&source,1)<0){
+			ui->failed=true;return;
+		}
+	}
 	for(size_t i=0;i<ui->script_count;i++)
 		if(ui->scripts[i].autorun&&script_lua.eval(&ui->engine,
 			ui->scripts[i].source,ui->scripts[i].length,
 			ui->scripts[i].id,false)<0){ui->failed=true;return;}
 }
-static int package_tick(void*opaque){package_ui*ui=opaque;if(ui->failed)return -1;if(aux_lv_script_ui_dispatch(ui->ui,8)<0||script_step(&ui->engine,&script_lua,0,8)<0)return -1;if(aux_lv_script_ui_closed(ui->ui))aux_lv_app_request_quit();return 0;}
+static int package_tick(void*opaque){
+	package_ui*ui=opaque;
+	if(!ui||ui->failed||!ui->ui||!ui->engine.engine){errno=EIO;return -1;}
+	if(aux_lv_script_ui_dispatch(ui->ui,8)<0||
+	   script_step(&ui->engine,&script_lua,0,8)<0)return -1;
+	if(aux_lv_script_ui_take_redraw(ui->ui)){
+		if(aux_lv_script_ui_root(ui->ui))aux_lv_app_request_redraw();
+	}
+	if(aux_lv_script_ui_closed(ui->ui))aux_lv_app_request_quit();
+	return 0;
+}
 static int run_activity(int package_root,const char*activity_path,const char*requested){
 	char*layout,*app_xml,*converted;size_t layout_len,app_len,converted_len;
 	mxml_node_t*tree,*activity,*node;package_ui ui={0};
@@ -143,7 +172,7 @@ static int run_activity(int package_root,const char*activity_path,const char*req
 	for(size_t i=0;i<ui.script_count;i++)
 		if(read_package(package_root,ui.scripts[i].path,
 			&ui.scripts[i].source,&ui.scripts[i].length)<0){package_cleanup(&ui);return -1;}
-	struct aux_lv_app_host host={.title="Package",.width=360,.height=280,.build=package_build,.tick=package_tick,.cleanup=package_cleanup,.opaque=&ui,.once=true};
+	struct aux_lv_app_host host={.title="Package",.width=360,.height=280,.build=package_build,.tick=package_tick,.cleanup=package_cleanup,.opaque=&ui};
 	shell_prefs prefs;
 	gui_window_caps caps;
 	uint32_t dpi;

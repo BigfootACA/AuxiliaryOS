@@ -11,9 +11,25 @@
 #include<lvgl.h>
 #include<stdbool.h>
 #include<stddef.h>
+#include<sys/types.h>
 
 struct script;
 typedef struct aux_lv_script_ui aux_lv_script_ui;
+
+#define AUX_LV_SCRIPT_UI_PROPERTY_ALIAS_MAX 64U
+#define AUX_LV_SCRIPT_UI_PROPERTY_PATH_MAX 256U
+#define AUX_LV_SCRIPT_UI_PROPERTY_NAME_MAX 64U
+#define AUX_LV_SCRIPT_UI_PROPERTY_SOURCE_MAX 8U
+
+/* A host-owned, exact property allowlist entry.  Scripts only see alias. */
+typedef struct aux_lv_script_ui_property_source{
+	const char*alias;
+	const char*path;
+	const char*name;
+	enum aux_lv_xml_subject_type type;
+	uid_t writer_uid;
+	bool check_writer;
+}aux_lv_script_ui_property_source;
 
 typedef struct aux_lv_script_ui_diag{
 	aux_css_diag css;
@@ -36,6 +52,15 @@ extern aux_lv_script_ui*aux_lv_script_ui_load(
 	const char*css,size_t css_length,const char*css_path,
 	aux_lv_script_ui_diag*diag
 );
+/* Replace the host allowlist before the first script binding. */
+extern int aux_lv_script_ui_set_property_sources(
+	aux_lv_script_ui*ui,
+	const aux_lv_script_ui_property_source*sources,size_t count
+);
+/* Bind one display-only XML subject to an allowlisted property alias. */
+extern int aux_lv_script_ui_bind_property(
+	aux_lv_script_ui*ui,const char*subject,const char*alias
+);
 /* Runs at most max_events (capped at the internal bound) queued XML events. */
 extern int aux_lv_script_ui_dispatch(aux_lv_script_ui*ui,size_t max_events);
 /* Idempotently deletes the view and invalidates all script handles. */
@@ -45,6 +70,7 @@ extern lv_obj_t*aux_lv_script_ui_root(const aux_lv_script_ui*ui);
 extern bool aux_lv_script_ui_closed(const aux_lv_script_ui*ui);
 extern unsigned aux_lv_script_ui_pending(const aux_lv_script_ui*ui);
 extern unsigned aux_lv_script_ui_overflows(const aux_lv_script_ui*ui);
+extern unsigned aux_lv_script_ui_property_bindings(const aux_lv_script_ui*ui);
 /* True once a script changed the view; reading it clears the request. */
 extern bool aux_lv_script_ui_take_redraw(aux_lv_script_ui*ui);
 
