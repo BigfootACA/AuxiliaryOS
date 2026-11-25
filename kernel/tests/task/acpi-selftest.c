@@ -402,10 +402,11 @@ done:
 static void legacy_tests(acpi_fixture*fixture){
 	fixture_reset(fixture);
 	acpi_fadt_links*fadt=(void*)(fixture->bytes+FIXTURE_FADT);
-	fadt->header.length=offsetof(acpi_fadt_links,x_firmware_ctrl);
+	fadt->header.length=116;
+	fadt->header.revision=1;
 	finish_header(&fadt->header);
 	acpi_snapshot*snapshot=acpi_snapshot_capture(FIXTURE_PHYSICAL,read_fixture,fixture);
-	check(snapshot!=NULL,"capture an FADT using its legacy 32-bit nested addresses");
+	check(snapshot!=NULL,"capture a 116-byte ACPI 1.0 FADT");
 	if(!snapshot)return;
 	acpi_region regions[ACPI_REGION_COUNT]={0};
 	for(unsigned i=0;i<ACPI_REGION_COUNT;i++){

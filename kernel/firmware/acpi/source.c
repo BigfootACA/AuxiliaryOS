@@ -9,6 +9,8 @@ _Static_assert(offsetof(acpi_fadt_links,x_firmware_ctrl)==132,"FADT X_FIRMWARE_C
 _Static_assert(offsetof(acpi_fadt_links,x_dsdt)==140,"FADT X_DSDT");
 _Static_assert(sizeof(acpi_bgrt)==56,"BGRT image descriptor");
 
+#define ACPI_FADT_V1_SIZE 116U
+
 uint8_t acpi_checksum(const void*buffer,size_t size){
 	const uint8_t*bytes=buffer;
 	uint8_t sum=0;
@@ -77,7 +79,7 @@ static int add_fadt_links(acpi_graph*graph,unsigned index,acpi_source_read read,
 	acpi_node*node=graph->nodes+index;
 	acpi_fadt_links links={0};
 	int error;
-	if(node->length<offsetof(acpi_fadt_links,x_firmware_ctrl))return EINVAL;
+	if(node->length<ACPI_FADT_V1_SIZE)return EINVAL;
 	if((error=read_bytes(read,context,node->source,&links,MIN(node->length,sizeof(links)))))return error;
 	uint64_t dsdt=links.dsdt,facs=links.firmware_ctrl;
 	if(node->length>=offsetof(acpi_fadt_links,x_dsdt)&&links.x_firmware_ctrl)facs=links.x_firmware_ctrl;
