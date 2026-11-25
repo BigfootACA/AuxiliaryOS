@@ -24,6 +24,7 @@
 #include<sys/stat.h>
 #include<sys/window.h>
 #include<sys/wait.h>
+#include<syscall.h>
 #include<poll.h>
 #include<time.h>
 #include<tzdata.h>
@@ -114,6 +115,7 @@ typedef struct pkgd_transaction{
 	bool data_root_existing,data_files_existing,data_cache_existing;
 	bool data_root_created,data_files_created,data_cache_created;
 	bool data_remove_done;
+	bool data_root_identity_valid;
 	uint64_t data_root_dev,data_root_ino;
 }pkgd_transaction;
 
@@ -184,7 +186,7 @@ static int transaction_write(const pkgd_transaction*transaction);
 static int app_data_rollback(const pkgd_transaction*transaction);
 static int transaction_remove_data(pkgd_transaction*transaction,bool recovery);
 static int clear_tree_at(
-	int dir,const char*name,bool remove_root,uid_t uid,
+	int dir,const char*parent_path,const char*name,bool remove_root,uid_t uid,
 	uint64_t expected_dev,uint64_t expected_ino
 );
 static int data_child_present(int parent,const char*name,uid_t uid,bool*present);
@@ -372,6 +374,7 @@ static int data_root_identity(int fd,pkgd_transaction*transaction){
 	if(fstat(fd,&st)<0||!S_ISDIR(st.st_mode)){errno=EACCES;return -1;}
 	transaction->data_root_dev=st.st_dev;
 	transaction->data_root_ino=st.st_ino;
+	transaction->data_root_identity_valid=true;
 	return 0;
 }
 
@@ -401,11 +404,10 @@ static int app_data_prepare(pkgd_transaction*transaction){
 		&existing,&created)<0)goto done;
 	transaction->data_root_existing=existing;
 	transaction->data_root_created=created;
-	if(created&&transaction_write(transaction)<0)goto done;
 	dir=openat(parent,transaction->data_id,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
 	if(dir<0||data_dir_verify(dir,transaction->data_uid)<0||
 	   data_root_identity(dir,transaction)<0||
-	   (created&&transaction_write(transaction)<0))goto done;
+	   transaction_write(transaction)<0)goto done;
 	if(data_child_prepare(dir,"files",transaction->data_uid,&existing,&created)<0)goto done;
 	transaction->data_files_existing=existing;
 	transaction->data_files_created=created;
@@ -452,19 +454,32 @@ fail:
 }
 
 static int app_data_rollback(const pkgd_transaction*transaction){
-	int parent=-1,dir=-1,result=0,saved=0;
+	char data_path[PKGD_PATH_MAX];int parent=-1,dir=-1,result=0,saved=0;
 	if(!transaction->data_root_created&&!transaction->data_files_created&&
 	   !transaction->data_cache_created)return 0;
 	if((parent=ensure_data_root())<0)
 		return errno==ENOENT?0:-1;
-	if(transaction->data_root_created)result=clear_tree_at(parent,transaction->data_id,true,
-		transaction->data_uid,transaction->data_root_dev,transaction->data_root_ino);
+	if(transaction->data_root_created){
+		if(!transaction->data_root_identity_valid){errno=EACCES;result=-1;}
+		else result=clear_tree_at(parent,PKGD_DATA,transaction->data_id,true,
+			transaction->data_uid,transaction->data_root_dev,transaction->data_root_ino);
+	}
 	else if((dir=openat(parent,transaction->data_id,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC))<0)
 		result=errno==ENOENT?0:-1;
-	else if(data_dir_verify(dir,transaction->data_uid)<0)result=-1;
+	else if(data_dir_verify(dir,transaction->data_uid)<0||!transaction->data_root_identity_valid)
+		{errno=EACCES;result=-1;}
 	else{
-		if(transaction->data_files_created&&clear_tree_at(dir,"files",true,transaction->data_uid,0,0)<0&&errno!=ENOENT)result=-1;
-		if(!result&&transaction->data_cache_created&&clear_tree_at(dir,"cache",true,transaction->data_uid,0,0)<0&&errno!=ENOENT)result=-1;
+		struct stat root;
+		if(fstat(dir,&root)<0||root.st_dev!=transaction->data_root_dev||root.st_ino!=transaction->data_root_ino)
+			{errno=EACCES;result=-1;}
+	}
+	if(result==0&&dir>=0){
+		/* The root fd above is the identity anchor for child cleanup. */
+		if(format(data_path,sizeof(data_path),"%s/%s",PKGD_DATA,transaction->data_id)<0)result=-1;
+		if(result==0&&transaction->data_files_created&&
+		   clear_tree_at(dir,data_path,"files",true,transaction->data_uid,0,0)<0&&errno!=ENOENT)result=-1;
+		if(!result&&transaction->data_cache_created&&
+		   clear_tree_at(dir,data_path,"cache",true,transaction->data_uid,0,0)<0&&errno!=ENOENT)result=-1;
 	}
 	saved=errno;
 	if(dir>=0)close(dir);
@@ -509,12 +524,22 @@ static int json_bool_optional(const cJSON*object,const char*key,bool*out){
 	*out=cJSON_IsTrue(value);return 0;
 }
 
-static int json_int_optional(
-	const cJSON*object,const char*key,int64_t minimum,int64_t maximum,int64_t*out
-){
-	const cJSON*value=cJSON_GetObjectItem(object,key);
+static int json_uint64_optional(const cJSON*object,const char*key,uint64_t*out){
+	const cJSON*value=cJSON_GetObjectItem(object,key);const char*text;uint64_t parsed=0;
 	if(!value)return 0;
-	return json_int(object,key,minimum,maximum,out)?0:-1;
+	if(cJSON_IsString(value)){
+		text=cJSON_GetStringValue(value);
+		if(!text||!*text)return -1;
+		for(;*text;text++){
+			unsigned digit;
+			if(*text<'0'||*text>'9'||parsed>(UINT64_MAX-(unsigned)(*text-'0'))/10U)return -1;
+			digit=(unsigned)(*text-'0');parsed=parsed*10U+digit;
+		}
+		*out=parsed;return 0;
+	}
+	int64_t number;
+	if(!json_int(object,key,0,INT64_MAX,&number))return -1;
+	*out=(uint64_t)number;return 0;
 }
 
 static cJSON* string_array_json(const char*base,size_t item_size,size_t count){
@@ -1335,7 +1360,10 @@ done:
 }
 
 static int transaction_write(const pkgd_transaction*transaction){
-	cJSON*root=NULL;char*text=NULL;int result=-1,failure=0;
+	cJSON*root=NULL;char*text=NULL;char dev[32],ino[32];int result=-1,failure=0;
+	if(snprintf(dev,sizeof(dev),"%llu",(unsigned long long)(transaction->data_root_identity_valid?transaction->data_root_dev:0))>=
+	   (int)sizeof(dev)||snprintf(ino,sizeof(ino),"%llu",(unsigned long long)(transaction->data_root_identity_valid?transaction->data_root_ino:0))>=
+	   (int)sizeof(ino)){errno=EOVERFLOW;return -1;}
 	if(!(root=cJSON_CreateObject())||
 	   !cJSON_AddNumberToObject(root,"version",1)||
 	   !cJSON_AddStringToObject(root,"operation",transaction->kind==PKGD_TRANSACTION_INSTALL?"install":"remove")||
@@ -1353,8 +1381,9 @@ static int transaction_write(const pkgd_transaction*transaction){
 	   !cJSON_AddBoolToObject(root,"data_files_created",transaction->data_files_created)||
 	   !cJSON_AddBoolToObject(root,"data_cache_created",transaction->data_cache_created)||
 	   !cJSON_AddBoolToObject(root,"data_remove_done",transaction->data_remove_done)||
-	   !cJSON_AddNumberToObject(root,"data_root_dev",transaction->data_root_dev)||
-	   !cJSON_AddNumberToObject(root,"data_root_ino",transaction->data_root_ino)||
+	   !cJSON_AddBoolToObject(root,"data_root_identity",transaction->data_root_identity_valid)||
+	   !cJSON_AddStringToObject(root,"data_root_dev",dev)||
+	   !cJSON_AddStringToObject(root,"data_root_ino",ino)||
 	   !cJSON_AddBoolToObject(root,"old_index",transaction->old_index)||
 	   !(text=cJSON_PrintUnformatted(root)))goto done;
 	result=atomic_write(PKGD_TXN,text,strlen(text));
@@ -1411,7 +1440,7 @@ done:
 
 static int transaction_load(pkgd_transaction*transaction,void**old,size_t*old_length){
 	const cJSON*committed,*old_index,*version;char*data=NULL;size_t length=0;cJSON*root=NULL;
-	int64_t data_uid,data_root_dev=0,data_root_ino=0;
+	int64_t data_uid;uint64_t data_root_dev=0,data_root_ino=0;bool identity=false;
 	const char*operation;int result=-1,failure=0;
 	memset(transaction,0,sizeof(*transaction));*old=NULL;*old_length=0;
 	if(read_small_file(PKGD_TXN,(void**)&data,&length,PKGD_TXN_MAX)<0)
@@ -1447,10 +1476,13 @@ static int transaction_load(pkgd_transaction*transaction,void**old,size_t*old_le
 	   json_bool_optional(root,"data_files_created",&transaction->data_files_created)<0||
 	   json_bool_optional(root,"data_cache_created",&transaction->data_cache_created)<0||
 	   json_bool_optional(root,"data_remove_done",&transaction->data_remove_done)<0||
-	   json_int_optional(root,"data_root_dev",1,INT64_MAX,&data_root_dev)<0||
-	   json_int_optional(root,"data_root_ino",1,INT64_MAX,&data_root_ino)<0)goto invalid;
-	transaction->data_root_dev=(uint64_t)data_root_dev;
-	transaction->data_root_ino=(uint64_t)data_root_ino;
+	   json_bool_optional(root,"data_root_identity",&identity)<0||
+	   json_uint64_optional(root,"data_root_dev",&data_root_dev)<0||
+	   json_uint64_optional(root,"data_root_ino",&data_root_ino)<0)goto invalid;
+	transaction->data_root_dev=data_root_dev;
+	transaction->data_root_ino=data_root_ino;
+	transaction->data_root_identity_valid=identity||(data_root_dev&&data_root_ino);
+	if(transaction->data_root_identity_valid&&(!data_root_dev||!data_root_ino))goto invalid;
 	if(transaction->kind==PKGD_TRANSACTION_INSTALL){
 		if(!transaction->stage[0]||(transaction->old_root[0]&&!transaction->trash[0]))goto invalid;
 	}else if(strcmp(transaction->root,transaction->old_root)||
@@ -1481,13 +1513,13 @@ static int transaction_data_refresh(pkgd_transaction*transaction){
 	if((parent=open(PKGD_DATA,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC))<0)
 		return errno==ENOENT?0:-1;
 	if(data_child_present(parent,transaction->data_id,transaction->data_uid,&present)<0)goto done;
+	if(!present){result=0;goto done;}
 	if(present&&!transaction->data_root_existing&&!transaction->data_root_created){
 		transaction->data_root_created=true;changed=true;
 	}
-	if(!present)goto done;
 	dir=openat(parent,transaction->data_id,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
 	if(dir<0||data_dir_verify(dir,transaction->data_uid)<0||fstat(dir,&root)<0)goto done;
-	if(transaction->data_root_dev||transaction->data_root_ino){
+	if(transaction->data_root_identity_valid){
 		if(transaction->data_root_dev!=root.st_dev||transaction->data_root_ino!=root.st_ino){
 			errno=EACCES;goto done;
 		}
@@ -1496,6 +1528,7 @@ static int transaction_data_refresh(pkgd_transaction*transaction){
 	}else{
 		transaction->data_root_dev=root.st_dev;
 		transaction->data_root_ino=root.st_ino;
+		transaction->data_root_identity_valid=true;
 		changed=true;
 	}
 	if(data_child_present(dir,"files",transaction->data_uid,&present)<0)goto done;
@@ -1531,7 +1564,16 @@ static int transaction_remove_data(pkgd_transaction*transaction,bool recovery){
 	if((!recovery&&FAULT(PKGD_FAULT_REMOVE_DATA))||
 	   (recovery&&FAULT(PKGD_FAULT_RECOVER_DATA_REMOVE))){errno=EIO;return -1;}
 	if(!recovery&&FAULT(PKGD_FAULT_REMOVE_DATA_CRASH))kill(getpid(),SIGKILL);
-	if(!transaction->data_root_dev||!transaction->data_root_ino){errno=EACCES;return -1;}
+	if(!transaction->data_root_identity_valid){
+		int parent=ensure_data_root();bool present=false;int saved=errno;
+		if(parent>=0){
+			int probe=data_child_present(parent,transaction->data_id,transaction->data_uid,&present);
+			saved=errno;close(parent);
+			if(probe<0)return -1;
+			if(!present){transaction->data_remove_done=true;return transaction_write(transaction);}
+		}
+		errno=saved? saved:EACCES;return -1;
+	}
 	if(app_data_remove(transaction->data_id,transaction->data_uid,
 		transaction->data_root_dev,transaction->data_root_ino)<0&&errno!=ENOENT)return -1;
 #ifdef PKGD_TEST
@@ -1862,6 +1904,7 @@ static int install_fd(int bus,uid_t uid,gid_t gid,int fd,bool override){
 		goto done;
 	if(transaction_begin(&transaction)<0)goto done;
 	begun=true;
+	if(FAULT(PKGD_FAULT_DATA_BEGIN_CRASH))kill(getpid(),SIGKILL);
 	if(app_data_prepare(&transaction)<0)goto done;
 	if(stage_make(transaction.stage,&dirfd)<0)goto done;
 	STAGE("stage-write");
@@ -2238,23 +2281,61 @@ typedef struct clear_frame{
 	int fd;
 	bool changed,preserve;
 	unsigned preserved,depth;
+	uint64_t expected_dev,expected_ino;
+	uint64_t preserve_dev[2],preserve_ino[2];
 	size_t offset,length;
-	char name[256],entries[16384];
+	char name[256],*path,entries[16384];
 }clear_frame;
 
 #define CLEAR_PRESERVE_FILES 1U
 #define CLEAR_PRESERVE_CACHE 2U
 
+static int mountpoint_present(const char*path){
+	FILE*file;char*line=NULL;size_t capacity=0;int result=0;
+	if(!path||!path[0])return 0;
+	if(!(file=fopen("/proc/self/mountinfo","r")))return -1;
+	while(getline(&line,&capacity,file)>=0){
+		char*cursor=line,*mountpoint=NULL,*token;
+		for(unsigned i=0;i<5;i++){
+			token=strsep(&cursor," \t\n");
+			if(!token)break;
+			if(i==4)mountpoint=token;
+		}
+		if(!mountpoint)continue;
+		char*read=mountpoint,*out=mountpoint;
+		while(*read){
+			if(read[0]=='\\'&&read[1]>='0'&&read[1]<='7'&&read[2]>='0'&&read[2]<='7'&&
+			   read[3]>='0'&&read[3]<='7'){
+				*out++=(char)(((read[1]-'0')<<6)|((read[2]-'0')<<3)|(read[3]-'0'));read+=4;
+			}else *out++=*read++;
+		}
+		*out=0;
+		if(!strcmp(mountpoint,path)){result=1;break;}
+	}
+	if(ferror(file))result=-1;
+	free(line);fclose(file);
+	return result;
+}
+
+static char*clear_path_join(const char*parent,const char*name){
+	size_t parent_length=strlen(parent),name_length=strlen(name);
+	char*path;
+	if(name_length>SIZE_MAX-2U||parent_length>SIZE_MAX-name_length-2U){
+		errno=EOVERFLOW;
+		return NULL;
+	}
+	if(!(path=malloc(parent_length+name_length+2U)))return NULL;
+	memcpy(path,parent,parent_length);
+	path[parent_length]='/';
+	memcpy(path+parent_length+1U,name,name_length+1U);
+	return path;
+}
+
 static int clear_tree_at(
-	int dir,const char*name,bool remove_root,uid_t uid,
+	int dir,const char*parent_path,const char*name,bool remove_root,uid_t uid,
 	uint64_t expected_dev,uint64_t expected_ino
 ){
 	clear_frame*top=calloc(1,sizeof(*top));struct stat parent_stat,root_stat;int result=-1;
-#ifdef PKGD_TEST
-	bool trace_data_root=name&&!strcmp(name,"hello-world");
-	if(trace_data_root)
-		fprintf(stderr,"pkgd: clear-data-root start remove_root=%d\n",remove_root);
-#endif
 	if(!top)return -1;
 	top->fd=-1;
 	strlcpy(top->name,name,sizeof(top->name));
@@ -2263,11 +2344,9 @@ static int clear_tree_at(
 	top->fd=openat(dir,name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
 	if(top->fd<0){
 		int saved=errno;
-		#ifdef PKGD_TEST
-		if(trace_data_root)fprintf(stderr,"pkgd: clear-data-root open failed: %s\n",strerror(saved));
-		#endif
 		free(top);errno=saved;return saved==ENOENT?0:-1;
 	}
+	if(!(top->path=clear_path_join(parent_path,name)))goto done;
 	if(data_dir_verify_device(top->fd,uid,parent_stat.st_dev,&root_stat)<0||
 	   (expected_ino&&(root_stat.st_dev!=expected_dev||root_stat.st_ino!=expected_ino))){
 		errno=EACCES;goto done;
@@ -2279,35 +2358,43 @@ static int clear_tree_at(
 				if(fd<0)goto done;
 				close(top->fd);top->fd=fd;top->changed=false;
 			}
-			if(data_dir_verify_device(top->fd,uid,root_stat.st_dev,NULL)<0)goto done;
+			if(data_dir_verify_device(top->fd,uid,root_stat.st_dev,NULL)<0||
+			   mountpoint_present(top->path)!=0)goto done;
 			ssize_t length=getdents64(top->fd,top->entries,sizeof(top->entries));
 			if(length<0){if(errno==EINTR)continue;goto done;}
 			top->offset=0;top->length=(size_t)length;
 			if(!length){
 				clear_frame*parent=top->parent;int parentfd=parent?parent->fd:dir;
 				if(top->preserve){
-					if(data_dir_verify_device(top->fd,uid,root_stat.st_dev,NULL)<0)goto done;
-					close(top->fd);free(top);top=parent;
+					struct stat now,entry;
+					if(data_dir_verify_device(top->fd,uid,root_stat.st_dev,&now)<0||
+					   fstatat(parentfd,top->name,&entry,AT_SYMLINK_NOFOLLOW)<0||
+					   now.st_dev!=top->expected_dev||now.st_ino!=top->expected_ino||
+					   entry.st_dev!=now.st_dev||entry.st_ino!=now.st_ino||
+					   entry.st_mode!=now.st_mode||entry.st_uid!=now.st_uid||
+					   entry.st_gid!=now.st_gid||mountpoint_present(top->path)==1)goto done;
+					close(top->fd);free(top->path);free(top);top=parent;
 					continue;
 				}
 				if(!parent&&!remove_root){
 					if(data_dir_verify_device(top->fd,uid,root_stat.st_dev,NULL)<0)goto done;
-					close(top->fd);free(top);top=NULL;result=0;break;
+					close(top->fd);free(top->path);free(top);top=NULL;result=0;break;
 				}
-				struct stat self,entry;
-				if(data_dir_verify_device(top->fd,uid,root_stat.st_dev,&self)<0||
-				   fstatat(parentfd,top->name,&entry,AT_SYMLINK_NOFOLLOW)<0||
-				   entry.st_dev!=self.st_dev||entry.st_ino!=self.st_ino||
+				struct stat self;
+				struct stat entry;
+				if(data_dir_verify_device(top->fd,uid,root_stat.st_dev,&self)<0){
+					errno=EACCES;goto done;
+				}
+				if(fstatat(parentfd,top->name,&entry,AT_SYMLINK_NOFOLLOW)<0){
+					errno=EACCES;goto done;
+				}
+				if(entry.st_dev!=self.st_dev||entry.st_ino!=self.st_ino||
 				   entry.st_mode!=self.st_mode||entry.st_uid!=self.st_uid||
 				   entry.st_gid!=self.st_gid||!S_ISDIR(entry.st_mode)){
 					errno=EACCES;goto done;
 				}
 				if(unlinkat(parentfd,top->name,AT_REMOVEDIR)<0)goto done;
-#ifdef PKGD_TEST
-				if(trace_data_root&&!parent)
-					fprintf(stderr,"pkgd: clear-data-root unlink succeeded\n");
-#endif
-				close(top->fd);free(top);top=parent;
+				close(top->fd);free(top->path);free(top);top=parent;
 				if(!top){result=0;break;}
 				continue;
 			}
@@ -2321,13 +2408,20 @@ static int clear_tree_at(
 		unsigned preserve=0;
 		if(!remove_root&&!top->parent&&!strcmp(entry->name,"files"))preserve=CLEAR_PRESERVE_FILES;
 		if(!remove_root&&!top->parent&&!strcmp(entry->name,"cache"))preserve=CLEAR_PRESERVE_CACHE;
-		if(preserve&&(top->preserved&preserve))continue;
 		int objectfd=openat(top->fd,entry->name,O_PATH|O_NOFOLLOW|O_CLOEXEC);
 		struct stat object;
 		if(objectfd<0){if(errno==ENOENT)continue;goto done;}
 		if(fstat(objectfd,&object)<0||object.st_uid!=uid||object.st_gid!=uid||
 		   object.st_dev!=root_stat.st_dev){
 			close(objectfd);errno=EACCES;goto done;
+		}
+		if(preserve&&(top->preserved&preserve)){
+			unsigned slot=preserve==CLEAR_PRESERVE_FILES?0U:1U;
+			if(object.st_dev!=top->preserve_dev[slot]||object.st_ino!=top->preserve_ino[slot]||
+			   !S_ISDIR(object.st_mode)||(object.st_mode&07777)!=0700){
+				close(objectfd);errno=EACCES;goto done;
+			}
+			close(objectfd);continue;
 		}
 		if(S_ISDIR(object.st_mode)){
 			if((object.st_mode&07777)!=0700){
@@ -2350,32 +2444,33 @@ static int clear_tree_at(
 			if(strlen(entry->name)>=sizeof(next->name)){close(childfd);free(next);errno=EOVERFLOW;goto done;}
 			strcpy(next->name,entry->name);
 			next->preserve=preserve!=0;
-			if(next->preserve)top->preserved|=preserve;
+			if(next->preserve){
+				unsigned slot=preserve==CLEAR_PRESERVE_FILES?0U:1U;
+				top->preserved|=preserve;top->changed=true;top->preserve_dev[slot]=child.st_dev;
+				top->preserve_ino[slot]=child.st_ino;next->expected_dev=child.st_dev;
+				next->expected_ino=child.st_ino;
+			}
 			else top->changed=true;
+			next->path=clear_path_join(top->path,next->name);
+			if(!next->path){close(next->fd);free(next);goto done;}
 			next->parent=top;top=next;
 			continue;
 		}
 		if(preserve||object.st_nlink!=1){close(objectfd);errno=EACCES;goto done;}
+			close(objectfd);
 		struct stat after;
 		if(fstatat(top->fd,entry->name,&after,AT_SYMLINK_NOFOLLOW)<0){
-			if(errno==ENOENT){close(objectfd);continue;}
-			close(objectfd);goto done;
+			if(errno==ENOENT)continue;
+			goto done;
 		}
 		if(after.st_dev!=object.st_dev||after.st_ino!=object.st_ino||
 		   after.st_mode!=object.st_mode||after.st_uid!=object.st_uid||
-		   after.st_gid!=object.st_gid){
-			close(objectfd);errno=EACCES;goto done;
-		}
-			close(objectfd);
+		   after.st_gid!=object.st_gid){errno=EACCES;goto done;}
 		if(unlinkat(top->fd,entry->name,0)<0&&errno!=ENOENT)goto done;
 		top->changed=true;
 	}
 done:
-#ifdef PKGD_TEST
-	if(trace_data_root&&result<0)
-		fprintf(stderr,"pkgd: clear-data-root failed: %s\n",strerror(errno));
-#endif
-	while(top){clear_frame*parent=top->parent;if(top->fd>=0)close(top->fd);free(top);top=parent;}
+	while(top){clear_frame*parent=top->parent;if(top->fd>=0)close(top->fd);free(top->path);free(top);top=parent;}
 	return result;
 }
 
@@ -2383,7 +2478,7 @@ static int app_data_remove(const char*id,uid_t uid,uint64_t expected_dev,uint64_
 	int dir,result,saved;
 	dir=ensure_data_root();
 	if(dir<0)return errno==ENOENT?0:-1;
-	result=clear_tree_at(dir,id,true,uid,expected_dev,expected_ino);
+	result=clear_tree_at(dir,PKGD_DATA,id,true,uid,expected_dev,expected_ino);
 	saved=errno;close(dir);errno=saved;return result;
 }
 
@@ -2396,7 +2491,7 @@ static int package_clear(const char*id){
 	if(package_stop(id,true)<0)return -1;
 	int dir=ensure_data_root();
 	if(dir<0)return errno==ENOENT?0:-1;
-	int result=clear_tree_at(dir,id,false,runtime,0,0);
+	int result=clear_tree_at(dir,PKGD_DATA,id,false,runtime,0,0);
 	close(dir);
 	return result;
 }

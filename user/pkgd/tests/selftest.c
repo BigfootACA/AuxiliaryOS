@@ -1578,6 +1578,27 @@ static int service_install_override(int fd,bool override){
 
 static int service_install_fd(int fd){return service_install_override(fd,false);}
 
+static int install_as_test_owner(const char*source){
+	int fd=open(source,O_RDONLY|O_CLOEXEC);int64_t prompt;pid_t child;int status;
+	if(fd<0)return -1;
+	child=fork();
+	if(child<0){close(fd);return -1;}
+	if(!child){
+		if(setgroups(0,NULL)<0||setgid(TEST_GID)<0||setuid(TEST_UID)<0)_exit(1);
+		_exit(service_install_fd(fd)==0?0:1);
+	}
+	close(fd);
+	if(!prompt_wait(child,"Install package","hello-world\nsha256 ",&prompt)){
+		if(waitpid(child,&status,WNOHANG)==0){kill(child,SIGKILL);(void)child_exit(child);}
+		return -1;
+	}
+	if(answer_prompt(prompt,1)<0){
+		if(waitpid(child,&status,WNOHANG)==0){kill(child,SIGKILL);(void)child_exit(child);}
+		return -1;
+	}
+	return child_exit(child);
+}
+
 static int package_status(const char*method,const char*id){
 	ipcbus_writer writer;ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);ipcbus_write_key(&writer,"id");ipcbus_write_string(&writer,id);
@@ -1739,12 +1760,48 @@ static void clear_large_test(void){
 		close(nested);nested=next;
 		if(next<0)ok=false;
 	}
+	if(ok&&nested>=0){
+		char component[128];
+		memset(component,'n',sizeof(component)-1U);
+		component[sizeof(component)-1U]=0;
+		for(unsigned i=0;ok&&i<3U;i++){
+			if(mkdirat(nested,component,0700)<0||
+				fchownat(nested,component,runtime,runtime,0)<0){ok=false;break;}
+			int next=openat(nested,component,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+			close(nested);nested=next;
+			if(next<0)ok=false;
+		}
+	}
 	if(nested>=0)close(nested);
 	if(dir>=0){ok=ok&&symlinkat(PKGD_INDEX,dir,"outside")==0&&
 		fchownat(dir,"outside",runtime,runtime,AT_SYMLINK_NOFOLLOW)==0;close(dir);}else ok=false;
 	check(ok,"create app data exceeding archive count and depth limits");
 	check(package_status("Clear","hello-world")==0&&app_data_state("hello-world",runtime,true,true)==0&&
 		list_status(PKGD_PATH,"hello-world"),"Clear iterates through large data and never follows symlinks");
+	{
+		char component[128];
+		int root=open(PKGD_DATA "/hello-world",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+		int current=root<0?-1:dup(root);
+		bool deep=root>=0&&current>=0;
+		memset(component,'r',sizeof(component)-1U);
+		component[sizeof(component)-1U]=0;
+		for(unsigned i=0;deep&&i<3U;i++){
+			if(mkdirat(current,component,0700)<0||
+				fchownat(current,component,runtime,runtime,0)<0){deep=false;break;}
+			int next=openat(current,component,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+			close(current);current=next;
+			if(next<0)deep=false;
+		}
+		if(current>=0)close(current);
+		if(root>=0)close(root);
+		bool removed=deep&&package_status("Remove","hello-world")==0&&
+			app_data_state("hello-world",runtime,false,false)==0;
+		check(removed,"Remove clears application data with paths longer than 256 bytes");
+		if(removed){
+			check(install_as_test_owner(fixture("hello-world.zip"))==0,
+				"reinstall the package as its owner after the long-path Remove test");
+		}
+	}
 }
 
 static void clear_depth_limit_test(void){
@@ -2881,6 +2938,11 @@ static void fault_transaction_tests(const char*first,const char*second){
 	}
 	free(manifests);
 	check(!store_state(0),"fault tests start with an empty store");
+	check(crashed_install(first,1U<<PKGD_FAULT_DATA_BEGIN_CRASH)==0&&pkgd_test_pending(),
+		"SIGKILL after transaction begin leaves a recoverable journal");
+	pkgd_test_fault(0);
+	check(pkgd_test_recover()==0&&!pkgd_test_pending()&&!store_state(0),
+		"restart clears a transaction stopped before data preparation");
 	for(size_t i=0;i<sizeof(install_faults)/sizeof(install_faults[0]);i++){
 		snprintf(message,sizeof(message),"install fault %u leaves no residue",install_faults[i]);
 		check(install_file(first,1U<<install_faults[i])<0,message);
@@ -2973,6 +3035,11 @@ static void fault_transaction_tests(const char*first,const char*second){
 	if(prepare_package(first)<0||pkgd_test_remove("hello-world")<0){
 		check(0,"prepare install crash recovery test");return;
 	}
+	if(prepare_package(first)<0){check(0,"prepare package without application data");return;}
+	check(rmdir(PKGD_DATA "/hello-world/files")==0&&rmdir(PKGD_DATA "/hello-world/cache")==0&&
+		rmdir(PKGD_DATA "/hello-world")==0&&pkgd_test_remove("hello-world")==0&&
+		!pkgd_test_pending()&&!store_state(0),
+		"removing a package without an application data directory completes");
 	check(crashed_install(first,1U<<PKGD_FAULT_DATA_PREPARE_CRASH)==0&&pkgd_test_pending(),
 		"SIGKILL after data preparation leaves a recoverable transaction");
 	pkgd_test_fault(0);
