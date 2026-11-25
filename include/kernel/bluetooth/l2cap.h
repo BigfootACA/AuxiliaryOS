@@ -12,6 +12,7 @@
 #define L2CAP_PSM_SDP 1U
 #define L2CAP_PSM_HIDP_CTRL 0x11U
 #define L2CAP_PSM_HIDP_INTR 0x13U
+#define L2CAP_PSM_AVDTP 0x19U
 
 enum l2cap_state{L2CAP_CONNECTING,L2CAP_CONFIG,L2CAP_CONNECTED,L2CAP_CLOSED};
 struct l2cap_chan;
@@ -20,6 +21,7 @@ struct l2cap_ops{
 	int(*accept)(struct l2cap_chan*chan);
 	void(*recv)(struct l2cap_chan*chan,struct sk_buff*skb);
 	void(*state_change)(struct l2cap_chan*chan,int error);
+	void(*release)(struct l2cap_chan*chan);
 };
 
 struct l2cap_chan{

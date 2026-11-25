@@ -34,6 +34,7 @@ int hci_conn_complete_ext(struct hci_dev*hdev,uint16_t handle,const bdaddr_t*dst
 	conn->le=le;
 	conn->dst_type=type;conn->role=role;
 	kref_init(&conn->ref);
+	mutex_init(&conn->profile_lock,"bluetooth-profile");
 	if((r=l2cap_conn_add(conn))){free(conn);return r;}
 	if((r=hci_mgmt_conn_init(conn))){l2cap_conn_free(conn);free(conn);return r;}
 	conn->l2cap->incoming=bt_profile_incoming;

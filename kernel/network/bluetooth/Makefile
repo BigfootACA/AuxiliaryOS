@@ -11,6 +11,7 @@ target-kernel-network-bluetooth += $(O)/kernel/network/bluetooth/smp.c.o
 target-kernel-network-bluetooth += $(O)/kernel/network/bluetooth/smp_peripheral.c.o
 target-kernel-network-bluetooth += $(O)/kernel/network/bluetooth/mgmt.c.o
 target-kernel-network-bluetooth += $(O)/kernel/network/bluetooth/hid_profile.c.o
+target-kernel-network-bluetooth += $(O)/kernel/network/bluetooth/profile_transport.c.o
 $(O)/kernel/network/bluetooth/smp_crypto.c.o: $(TOPDIR)/kernel/network/bluetooth/smp_crypto.c $(TOPDIR)/kernel/network/bluetooth/Makefile $(O)/include/config.h $(build-options-stamp)
 	@mkdir -p $(@D)
 	$(CC) $(default-incs) $(default-ccflags) $(default-cflags) -MMD -c $< -o $@

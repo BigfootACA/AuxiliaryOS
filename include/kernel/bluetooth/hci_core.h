@@ -15,6 +15,7 @@ struct l2cap_conn;
 struct hci_mgmt;
 struct smp_context;
 struct bt_profile;
+struct bt_profile_channel;
 struct mgmt_job;
 struct hci_dev{
 	device dev;
@@ -82,6 +83,8 @@ struct hci_conn{
 	struct l2cap_conn*l2cap;
 	struct smp_context*smp;
 	struct bt_profile*profile;
+	struct bt_profile_channel*profile_channels[3];
+	mutex profile_lock;
 	struct mgmt_job*close_job;
 	bool require_mitm,security_failed;
 };

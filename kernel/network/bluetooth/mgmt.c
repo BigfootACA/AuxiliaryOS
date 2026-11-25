@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include<kernel/bluetooth/smp.h>
 #include<kernel/bluetooth/profile.h>
+#include<kernel/bluetooth/profile_transport.h>
+#include<kernel/fs/filesystem.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/time/timer.h>
 #include<kernel/task/task-api.h>
@@ -37,7 +39,7 @@ struct hci_mgmt{
 	unsigned count,nkeys;
 	struct bt_key keys[BT_KEYS_MAX];
 	ipcbus_kchannel*events,*new_key;
-	ipcbus_kmethod*methods[10];
+	ipcbus_kmethod*methods[11];
 	bool disabled;
 	uint64_t seq;
 };
@@ -231,7 +233,7 @@ static int reject_security(struct hci_conn*c,int error){
 	if(c->security_failed)return error;
 	c->security_failed=true;c->encrypted=c->authenticated=c->pairing=false;
 	c->confirm_pending=c->passkey_pending=false;
-	bt_profile_close(c);if(c->closed)return ENOTCONN;
+	bt_profile_close(c);bt_profile_channel_close(c,error);if(c->closed)return ENOTCONN;
 	hci_mgmt_notify(c,"PairComplete",error,0);
 	uint8_t param[]={c->handle,c->handle>>8,5};
 	(void)hci_conn_cmd_sync(c,HCI_OP_DISCONNECT,sizeof(param),param,HCI_INIT_TIMEOUT,NULL);
@@ -288,7 +290,7 @@ static int security_event(struct hci_mgmt*m,struct mgmt_job*j){
 			smp_encrypt_change(c,c->encrypted,hci_status_errno(p[0]));
 			hci_mgmt_notify(c,"Encrypted",r?:hci_status_errno(p[0]),c->encrypted);
 			if(!c->encrypted){
-				bt_profile_close(c);bt_put_le16(param,c->handle);param[2]=5;
+				bt_profile_close(c);bt_profile_channel_close(c,EACCES);bt_put_le16(param,c->handle);param[2]=5;
 				hci_conn_cmd_sync(c,HCI_OP_DISCONNECT,3,param,HCI_INIT_TIMEOUT,NULL);
 			}
 			if(c->pairing&&c->le&&(!c->smp||c->smp->phase==SMP_DONE||c->smp->phase==SMP_FAILED)){
@@ -406,7 +408,7 @@ static int run_job(struct hci_mgmt*m,struct mgmt_job*j){
 		ipcbus_writer_fini(&w);return r;
 	}
 	if(j->type==JOB_LINK){
-		if(!j->connected){l2cap_conn_del(c);smp_cancel(c,ENOTCONN);bt_profile_close(c);}
+		if(!j->connected){bt_profile_channel_close(c,ENOTCONN);l2cap_conn_del(c);smp_cancel(c,ENOTCONN);bt_profile_close(c);}
 		hci_mgmt_notify(c,j->connected?"Connected":"Disconnected",0,0);
 		return 0;
 	}
@@ -597,6 +599,73 @@ static int pair_call(ipcbus_kcall*c,void*m){return submit_call(c,m,JOB_PAIR);}
 static int confirm_call(ipcbus_kcall*c,void*m){return submit_call(c,m,JOB_CONFIRM);}
 static int load_call(ipcbus_kcall*c,void*m){return submit_call(c,m,JOB_LOAD);}
 static int profile_call(ipcbus_kcall*c,void*m){return submit_call(c,m,JOB_PROFILE);}
+
+static bool profile_request(ipcbus_view v,enum bt_profile_channel_kind*kind,
+	uint16_t*handle,uint64_t*serial){
+	if(!v.at||ipcbus_view_type(v)!=IPCBUS_TYPE_MAP||ipcbus_view_count(v)!=3)return false;
+	bool got_handle=false,got_serial=false,got_kind=false;
+	for(size_t i=0;i<ipcbus_view_count(v);i++){
+		const char*key=ipcbus_view_key_at(v,i,NULL);
+		if(!key)return false;
+		for(size_t j=0;j<i;j++)if(!strcmp(key,ipcbus_view_key_at(v,j,NULL)))return false;
+		if(!strcmp(key,"Handle")){
+			unsigned value;
+			if(got_handle||!integer(v,key,0x0eff,&value)||!value)return false;
+			*handle=value;got_handle=true;
+		}else if(!strcmp(key,"Connection")){
+			int64_t value;
+			if(got_serial||!ipcbus_view_int(ipcbus_view_get(v,key),&value)||value<=0)return false;
+			*serial=value;got_serial=true;
+		}else if(!strcmp(key,"Kind")){
+			const char*value=ipcbus_view_string(ipcbus_view_get(v,key),NULL);
+			if(got_kind||!value)return false;
+			if(!strcmp(value,"sdp"))*kind=BT_PROFILE_CHANNEL_SDP;
+			else if(!strcmp(value,"signal"))*kind=BT_PROFILE_CHANNEL_SIGNAL;
+			else if(!strcmp(value,"media"))*kind=BT_PROFILE_CHANNEL_MEDIA;
+			else return false;
+			got_kind=true;
+		}else return false;
+	}
+	return got_handle&&got_serial&&got_kind;
+}
+
+static int profile_channel_call(ipcbus_kcall*call,void*data){
+	struct hci_mgmt*m=data;
+	ipcbus_view request=ipcbus_kcall_request(call);
+	enum bt_profile_channel_kind kind;
+	uint16_t handle;
+	uint64_t serial;
+	uid_t uid;
+	struct hci_conn*conn=NULL;
+	struct file*fo=NULL;
+	uint16_t imtu=0,omtu=0;
+	ipcbus_writer writer;
+	const void*answer;
+	size_t length;
+	int r;
+	ipcbus_kcall_creds(call,&uid,NULL);
+	if(uid||ipcbus_kcall_role(call)!=AUX_ROLE_SERVICE||ipcbus_kcall_nfiles(call))return -EACCES;
+	if(!profile_request(request,&kind,&handle,&serial))return -EINVAL;
+	conn=hci_conn_lookup_handle(m->hdev,handle);
+	if(!conn||conn->closed||conn->serial!=serial){hci_conn_put(conn);return -ENOTCONN;}
+	r=bt_profile_channel_open(conn,kind,call,&fo);
+	if(!r)r=bt_profile_channel_mtu(fo,&imtu,&omtu);
+	if(!r){
+		ipcbus_writer_init(&writer,NULL,0);
+		ipcbus_write_map_begin(&writer);
+		ipcbus_write_key(&writer,"fd");ipcbus_write_fd(&writer,0);
+		ipcbus_write_key(&writer,"imtu");ipcbus_write_int(&writer,imtu);
+		ipcbus_write_key(&writer,"omtu");ipcbus_write_int(&writer,omtu);
+		ipcbus_write_map_end(&writer);
+		r=ipcbus_writer_finish(&writer,&answer,&length);
+		if(!r)r=ipcbus_kcall_reply_stage(call,answer,length,&fo,1);
+		if(!r)ipcbus_kcall_reply_commit(call);
+		ipcbus_writer_fini(&writer);
+	}
+	if(fo)file_unref(fo);
+	hci_conn_put(conn);
+	return -r;
+}
 static int snapshot_call(ipcbus_kcall*c,void*m){return submit_call(c,m,JOB_SNAPSHOT);}
 static int keys_call(ipcbus_kcall*c,void*m){return submit_call(c,m,JOB_KEYS);}
 static int resolve_call(ipcbus_kcall*c,void*m){return submit_call(c,m,JOB_RESOLVE);}
@@ -613,8 +682,8 @@ int hci_mgmt_init(struct hci_dev*hdev){
 	if((r=ipcbus_kchannel_create(hdev->path,"NewKey",&m->new_key)))goto fail;
 	if((r=ipcbus_kchannel_set_perm(m->events,0,0,0600,NULL,0))||
 		(r=ipcbus_kchannel_set_perm(m->new_key,0,0,0600,NULL,0)))goto fail;
-	const char*names[]={"Connect","Disconnect","Pair","UserConfirmReply","LoadLinkKeys","LoadLTKs","ConnectProfile","GetConnections","GetKeys","ResolveAddress"};
-	ipcbus_kmethod_fn methods[]={connect_call,disconnect_call,pair_call,confirm_call,load_call,load_call,profile_call,snapshot_call,keys_call,resolve_call};
+	const char*names[]={"Connect","Disconnect","Pair","UserConfirmReply","LoadLinkKeys","LoadLTKs","ConnectProfile","OpenProfileChannel","GetConnections","GetKeys","ResolveAddress"};
+	ipcbus_kmethod_fn methods[]={connect_call,disconnect_call,pair_call,confirm_call,load_call,load_call,profile_call,profile_channel_call,snapshot_call,keys_call,resolve_call};
 	for(unsigned i=0;i<ARRAY_SIZE(names);i++){
 		if((r=ipcbus_kmethod_create(hdev->path,names[i],methods[i],m,&m->methods[i]))||
 			(r=ipcbus_kmethod_set_perm(m->methods[i],0,0,0700,NULL,0)))goto fail;

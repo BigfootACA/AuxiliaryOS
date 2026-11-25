@@ -1,11 +1,13 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #define TAG "bluetooth-profile-test"
 #include<kernel/bluetooth/profile.h>
+#include<kernel/bluetooth/profile_transport.h>
 #include<kernel/bluetooth/smp.h>
 #include<kernel/bluetooth/hci_vhci.h>
 #include<kernel/interaction/input/input.h>
 #include<kernel/interaction/input/hid.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/fs/filesystem.h>
 #include<kernel/task/task-api.h>
 
 static unsigned passed,failed;
@@ -86,6 +88,9 @@ static const uint8_t descriptor[]={
 struct profile_peer{
 	struct hci_dev*hdev;
 	uint16_t cid[3];
+	uint16_t transport_cid[2];
+	unsigned transport_count,transport_rx;
+	uint8_t transport_payload[64];
 	unsigned protocols,subscriptions,outputs,blob_reads;
 	uint8_t led;
 	unsigned rejected;
@@ -155,11 +160,16 @@ static int classic_request(struct profile_peer*t,unsigned cid,const uint8_t*p,un
 		}
 		if(p[0]==2&&len==8){
 			unsigned psm=bt_get_le16(p+4),index=psm==1?0:psm==0x11?1:psm==0x13?2:3;
-			if(index==3)return EPROTO;
-			t->cid[index]=bt_get_le16(p+6);
-			bt_put_le16(response,t->cid[index]+0x40);bt_put_le16(response+2,t->cid[index]);
+			if(index==3&&psm!=L2CAP_PSM_AVDTP)return EPROTO;
+			uint16_t*saved=&t->cid[index];
+			if(psm==L2CAP_PSM_AVDTP){
+				if(t->transport_count>=ARRAY_SIZE(t->transport_cid))return EPROTO;
+				saved=&t->transport_cid[t->transport_count++];
+			}
+			*saved=bt_get_le16(p+6);
+			bt_put_le16(response,*saved+0x40);bt_put_le16(response+2,*saved);
 			int r=signal_reply(t,3,p[1],response,8);
-			uint8_t config[8]={0};bt_put_le16(config,t->cid[index]);config[4]=1;config[5]=2;bt_put_le16(config+6,672);
+			uint8_t config[8]={0};bt_put_le16(config,*saved);config[4]=1;config[5]=2;bt_put_le16(config+6,672);
 			return r?:signal_reply(t,4,50+index,config,8);
 		}
 		if(p[0]==4&&len>=8){bt_put_le16(response,bt_get_le16(p+4)-0x40);return signal_reply(t,5,p[1],response,6);}
@@ -180,6 +190,10 @@ static int classic_request(struct profile_peer*t,unsigned cid,const uint8_t*p,un
 		else if(len==2&&p[0]==0x52){t->outputs++;t->led=p[1];}
 		else return EPROTO;
 		uint8_t ok=0;return inject(t,t->cid[1],&ok,1);
+	}
+	for(unsigned i=0;i<ARRAY_SIZE(t->transport_cid);i++)if(cid==t->transport_cid[i]+0x40){
+		if(len>sizeof(t->transport_payload))return EMSGSIZE;
+		memcpy(t->transport_payload,p,len);t->transport_rx++;return 0;
 	}
 	return EPROTO;
 }
@@ -224,6 +238,62 @@ done:
 	hci_conn_call(conn,restore_callback,&r);l2cap_chan_put(r.chan);active_race=NULL;
 }
 
+static void test_transport(struct profile_peer*t,struct hci_conn*conn,input_dev*input){
+	struct file*signal=NULL,*media=NULL,*duplicate=NULL;
+	uint8_t packet[]={0x41,0x56,0x44,0x54,0x50};
+	uint8_t small[2],full[sizeof(packet)];
+	size_t done=0;
+	bool authenticated=conn->authenticated,mitm=conn->require_mitm;
+	conn->encrypted=false;
+	check(bt_profile_channel_open(conn,BT_PROFILE_CHANNEL_SIGNAL,NULL,&duplicate)==EACCES&&duplicate==NULL,
+		"profile channels reject an unencrypted ACL");
+	conn->encrypted=true;conn->require_mitm=true;conn->authenticated=false;
+	check(bt_profile_channel_open(conn,BT_PROFILE_CHANNEL_SIGNAL,NULL,&duplicate)==EACCES&&duplicate==NULL,
+		"profile channels enforce the negotiated MITM requirement");
+	conn->require_mitm=mitm;conn->authenticated=authenticated;
+	check(!bt_profile_channel_open(conn,BT_PROFILE_CHANNEL_SIGNAL,NULL,&signal),
+		"open the first restricted profile signal channel");
+	check(signal&&bt_profile_channel_count(conn)==1,"one profile channel is owned by the ACL generation");
+	check(!bt_profile_channel_open(conn,BT_PROFILE_CHANNEL_MEDIA,NULL,&media)&&
+		bt_profile_channel_count(conn)==2,
+		"open a second same-PSM media channel without replacing signal");
+	check(bt_profile_channel_open(conn,BT_PROFILE_CHANNEL_SIGNAL,NULL,&duplicate)==EBUSY&&
+		duplicate==NULL,"a duplicate profile kind cannot steal the existing CID");
+	if(signal&&media){
+		check(!file_write(signal,packet,sizeof(packet),&done)&&done==sizeof(packet),
+			"packet FD writes preserve the profile owner and remote transport");
+		drain(t->hdev);
+		check(t->transport_rx==1,"profile writes reach the matching remote CID");
+		check(!inject(t,t->transport_cid[0],packet,sizeof(packet)),
+			"remote profile data enters the signal CID");
+		drain(t->hdev);
+		done=0;check(file_read(signal,small,sizeof(small),&done)==EMSGSIZE&&done==0,
+			"short packet reads fail without consuming an SDU");
+		done=0;check(!file_read(signal,full,sizeof(full),&done)&&done==sizeof(packet)&&
+			!memcmp(full,packet,sizeof(packet)),"packet reads retain SDU boundaries");
+		check(file_read(media,full,sizeof(full),&done)==EACCES,
+			"media channels are write-only for future profile encoders");
+		uint8_t oversized[673]={0};check(file_write(signal,oversized,sizeof(oversized),&done)==EMSGSIZE,
+			"writes above the negotiated OMTU are rejected before ACL queueing");
+		uint8_t report[]={0xa1,0,0,0,0,0,0,0,0};
+		check(!inject(t,t->cid[2],report,sizeof(report)),"HID release remains admitted beside profile CIDs");
+		drain(t->hdev);bt_profile_flush(conn);
+		input_event_data released[8];
+		(void)input_fetch_events(input,released,ARRAY_SIZE(released));
+		report[3]=4;
+		check(!inject(t,t->cid[2],report,sizeof(report)),"HID traffic remains admitted beside profile CIDs");
+		drain(t->hdev);bt_profile_flush(conn);
+		input_event_data events[16];size_t count=input_fetch_events(input,events,ARRAY_SIZE(events));
+		bool pressed=false;for(size_t i=0;i<count;i++)if(events[i].type==EV_KEY&&events[i].code==KEY_A&&events[i].value==1)pressed=true;
+		check(pressed,"HID input survives concurrent profile channel traffic");
+	}
+	if(duplicate)file_unref(duplicate);
+	if(media)file_unref(media);
+	if(signal)file_unref(signal);
+	drain(t->hdev);
+	check(bt_profile_channel_count(conn)==0,"closing all profile FDs restores the channel baseline");
+}
+
 static void test_profile(bool le,bool incoming){
 	struct profile_peer*t=zalloc(sizeof(*t));
 	struct hci_conn*conn=NULL;input_dev*input=NULL;
@@ -239,6 +309,11 @@ static void test_profile(bool le,bool incoming){
 		check(t->rejected==1&&!conn->profile,"unencrypted incoming HIDP cannot allocate a profile");
 	}
 	conn->encrypted=true;
+	if(le){
+		struct file*transport=NULL;
+		check(bt_profile_channel_open(conn,BT_PROFILE_CHANNEL_SIGNAL,NULL,&transport)==EOPNOTSUPP&&
+			!transport,"LE links cannot claim the classic profile transport");
+	}
 	if(incoming){
 		uint8_t request[]={0x11,0,0x81,0};
 		check(!signal_reply(t,2,77,request,4),"peripheral initiates the HID control channel");
@@ -269,6 +344,7 @@ static void test_profile(bool le,bool incoming){
 	uint8_t current[9]={0};size_t actual=0;
 	check(!hid_raw_request(input_get_drvdata(input),0,current,sizeof(current),0,true,&actual)&&actual==9&&current[3]==4,
 		"HID report reads return the remote payload with exactly one report-number slot");
+	if(!le&&!incoming)test_transport(t,conn,input);
 	if(!le&&!incoming){input_device_put(input);input=NULL;test_release(t,conn);}
 done:
 	if(input)input_device_put(input);

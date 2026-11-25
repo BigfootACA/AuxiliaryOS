@@ -25,6 +25,7 @@ static int send_cmd(struct hci_conn*conn,uint8_t code,uint8_t ident,const void*d
 
 static void chan_release(struct kref*ref){
 	struct l2cap_chan*chan=container_of(ref,struct l2cap_chan,ref);
+	if(chan->ops&&chan->ops->release)chan->ops->release(chan);
 	hci_conn_put(chan->hcon);
 	free(chan);
 }

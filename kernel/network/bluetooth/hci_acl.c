@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include<kernel/bluetooth/l2cap.h>
+#include<kernel/bluetooth/profile_transport.h>
 
 static void acl_work(work_struct*work){
 	struct hci_dev*hdev=container_of(work,struct hci_dev,acl_work);
@@ -124,4 +125,5 @@ void hci_acl_conn_del(struct hci_conn*conn){
 	*sent-=MIN(*sent,conn->sent);
 	conn->sent=0;
 	spinlock_unlock_irqrestore(&hdev->lock,flags);
+	bt_profile_channel_close(conn,ENOTCONN);
 }
