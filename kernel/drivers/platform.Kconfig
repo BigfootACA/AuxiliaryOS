@@ -197,6 +197,15 @@ config BLIT_QCOM_ROT
 config VIDEO_SNPS_HDMIRX
 	bool "Synopsys HDMI receiver"
 	default y if FULL
+config VIDEO_QCOM_VCODEC
+	bool "Qualcomm Venus and Iris firmware interface"
+	depends on ARM || ARM64
+	default y if FULL
+	help
+	  Read the platform description and construct the firmware version
+	  query for the Qualcomm video accelerator. Supported protocols are
+	  Venus HFI 4xx and Iris HFI gen2. This interface does not provide
+	  hardware video playback or recording.
 config IPACK_TPCI200
 	bool "TPCI200 and IPOctal"
 	default y if FULL
