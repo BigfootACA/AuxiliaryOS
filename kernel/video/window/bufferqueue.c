@@ -25,7 +25,7 @@ struct window_buffer_queue_owner_charge {
 struct window_buffer_queue_output_charge {
 	window_buffer_queue_output_charge *next;
 	uint32_t index;
-	unsigned queues;
+	unsigned queues, queue_objects;
 	size_t bytes;
 };
 
@@ -36,7 +36,7 @@ struct window_buffer_queue_account {
 	window_buffer_queue_output_charge *outputs;
 	window_buffer_queue *retired_queues;
 	size_t global_bytes;
-	unsigned queues;
+	unsigned queues, queue_objects;
 };
 
 struct window_buffer_queue_slot {
@@ -259,9 +259,9 @@ static int window_buffer_queue_add_queue(window_buffer_queue_account *account, u
 	fresh = zalloc(sizeof(*fresh));
 	(void)mutex_lock_uninterruptible(&account->lock);
 	entry = window_buffer_queue_output_locked(account, output, false);
-	if (account->queues >= account->limits.max_queues)
+	if (account->queue_objects >= account->limits.max_queues)
 		r = ENOSPC;
-	else if (entry && entry->queues >= account->limits.max_output_queues)
+	else if (entry && entry->queue_objects >= account->limits.max_output_queues)
 		r = ENOSPC;
 	else if (!entry) {
 		if (!fresh)
@@ -271,7 +271,7 @@ static int window_buffer_queue_add_queue(window_buffer_queue_account *account, u
 			account->outputs = fresh, entry = fresh, fresh = NULL;
 	}
 	if (!r)
-		account->queues++, entry->queues++;
+		account->queues++, account->queue_objects++, entry->queues++, entry->queue_objects++;
 	mutex_unlock(&account->lock);
 	free(fresh);
 	return r;
@@ -295,7 +295,7 @@ static void window_buffer_queue_retire_account(window_buffer_queue *q)
 		if ((*at)->index == output) {
 			if ((*at)->queues)
 				(*at)->queues--;
-			if (!(*at)->queues && !(*at)->bytes)
+			if (!(*at)->queues && !(*at)->queue_objects && !(*at)->bytes)
 				gone = *at, *at = (*at)->next;
 			break;
 		}
@@ -367,7 +367,7 @@ static void window_buffer_queue_uncharge(window_buffer_queue_account *account, u
 				else
 					(*out_at)->bytes = 0;
 			}
-			if (!(*out_at)->bytes && !(*out_at)->queues)
+			if (!(*out_at)->bytes && !(*out_at)->queues && !(*out_at)->queue_objects)
 				out_gone = *out_at, *out_at = (*out_at)->next;
 			break;
 		}
@@ -587,10 +587,9 @@ int window_buffer_queue_dequeue(window_buffer_queue *q, uint64_t epoch, uint32_t
 	r = q->backing_ops.alloc(q->backing_opaque, &q->layout, &new_backing);
 	if (r != 0)
 		goto uncharge;
-	if (!new_backing || !new_backing->data || new_backing->size < q->layout.buffer_size ||
-	    new_backing->map_size < q->layout.map_size) {
+	if (!new_backing) {
 		r = EINVAL;
-		goto invalid;
+		goto uncharge;
 	}
 	new_backing->refs = 1, new_backing->account = q->account,
 	new_backing->owner_uid = q->owner_uid;
@@ -598,6 +597,11 @@ int window_buffer_queue_dequeue(window_buffer_queue *q, uint64_t epoch, uint32_t
 	new_backing->release = q->backing_ops.release;
 	if (!new_backing->private_data)
 		new_backing->private_data = q->backing_opaque;
+	if (!new_backing->data || new_backing->size < q->layout.buffer_size ||
+	    new_backing->map_size < q->layout.map_size) {
+		r = EINVAL;
+		goto invalid;
+	}
 	(void)mutex_lock_uninterruptible(&q->lock);
 	if (q->state == WINDOW_BUFFER_QUEUE_STATE_RETIRED ||
 	    entry->phase != WINDOW_BUFFER_QUEUE_ALLOCATING) {
@@ -616,8 +620,11 @@ int window_buffer_queue_dequeue(window_buffer_queue *q, uint64_t epoch, uint32_t
 	mutex_unlock(&q->lock);
 	return 0;
 invalid:
-	if (new_backing)
-		q->backing_ops.release(q->backing_opaque, new_backing);
+	if (new_backing) {
+		window_buffer_queue_backing_put(new_backing);
+		new_backing = NULL;
+	}
+	goto fail;
 uncharge:
 	window_buffer_queue_uncharge(q->account, q->owner_uid, q->output_index, q->layout.map_size);
 fail:
@@ -930,8 +937,7 @@ int window_buffer_queue_consumer_detach(window_buffer_queue *q, bool acquire_qui
 		    (acquire_quiesced || !entry->acquire_seq)) {
 			release[i] = entry->backing;
 			*entry = (window_buffer_queue_slot){.phase = WINDOW_BUFFER_QUEUE_RETIRED};
-		} else if (entry->phase == WINDOW_BUFFER_QUEUE_READING &&
-			   (acquire_quiesced || !entry->acquire_seq)) {
+		} else if (entry->phase == WINDOW_BUFFER_QUEUE_READING && acquire_quiesced) {
 			/* The detached consumer has relinquished its read reference. */
 			release_consumer[i] = entry->backing;
 			release[i] = entry->backing;

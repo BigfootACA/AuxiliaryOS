@@ -6,7 +6,8 @@
 
 typedef struct window_bufferqueue_test_storage {
 	unsigned allocations, frees;
-	bool fail;
+	unsigned release_refs;
+	bool fail, invalid;
 } window_bufferqueue_test_storage;
 
 static int window_bufferqueue_test_alloc(void *opaque, const window_buffer_queue_layout *layout,
@@ -22,6 +23,15 @@ static int window_bufferqueue_test_alloc(void *opaque, const window_buffer_queue
 	backing = zalloc(sizeof(*backing));
 	if (!backing)
 		return ENOMEM;
+	if (storage->invalid) {
+		backing->size = layout->buffer_size;
+		backing->map_size = layout->map_size;
+		backing->stride = layout->stride;
+		backing->refs = 17;
+		storage->allocations++;
+		*result = backing;
+		return 0;
+	}
 	backing->data = malloc(layout->map_size);
 	if (!backing->data) {
 		free(backing);
@@ -40,6 +50,8 @@ static void window_bufferqueue_test_release(void *opaque, window_buffer_queue_ba
 	window_bufferqueue_test_storage *storage = opaque;
 	if (storage)
 		storage->frees++;
+	if (storage && backing)
+		storage->release_refs = backing->refs;
 	if (backing) {
 		free(backing->data);
 		free(backing);
@@ -60,7 +72,7 @@ static window_buffer_queue_account *window_bufferqueue_test_account(size_t owner
 	    .max_output_bytes = PAGE_SIZE * 4U,
 	    .max_global_bytes = PAGE_SIZE * 8U,
 	    .max_queues = max_queues,
-	    .max_output_queues = 4,
+	    .max_output_queues = max_queues,
 	};
 	return window_buffer_queue_account_create(&limits);
 }
@@ -154,7 +166,7 @@ void test_window_bufferqueue(void)
 	uint64_t id_seed;
 	int r;
 
-	account = window_bufferqueue_test_account(PAGE_SIZE * 4U, 4);
+	account = window_bufferqueue_test_account(PAGE_SIZE * 4U, 64);
 	check(account != NULL, "buffer queue accounting initializes");
 	if (!account)
 		return;
@@ -436,6 +448,91 @@ void test_window_bufferqueue(void)
 			(void)window_buffer_queue_destroy(detach_read_queue);
 	}
 
+	{
+		window_buffer_queue *plain_destroy_queue = NULL;
+		window_buffer_queue_backing *producer_backing = NULL;
+		window_buffer_queue_backing *consumer_backing = NULL;
+		uint32_t plain_slot = 0, plain_read_slot = 0;
+		uint64_t plain_lease = 0, plain_ticket = 0, plain_read_ticket = 0;
+
+		r = window_bufferqueue_test_queue(account, &storage, 204, &plain_destroy_queue);
+		check(!r && plain_destroy_queue, "plain destroy fixture creates a queue");
+		if (!r) {
+			check(!window_buffer_queue_dequeue(plain_destroy_queue, 1, &plain_slot,
+								  &plain_lease, &producer_backing),
+			      "plain destroy fixture obtains a backing");
+			check(!window_buffer_queue_queue(plain_destroy_queue, 1, plain_slot, plain_lease,
+								  0, &plain_ticket),
+			      "plain destroy fixture queues a ticket");
+			check(!window_buffer_queue_read_begin(plain_destroy_queue, 1, &plain_read_slot,
+								      &plain_read_ticket, &consumer_backing),
+			      "plain destroy fixture starts a consumer read");
+			if (producer_backing) {
+				window_buffer_queue_backing_put(producer_backing);
+				producer_backing = NULL;
+			}
+			check(!window_buffer_queue_close(plain_destroy_queue),
+			      "plain destroy fixture closes the queue");
+			r = window_buffer_queue_destroy(plain_destroy_queue);
+			check(r == EBUSY,
+			      "plain destroy waits for an active reader instead of detaching it");
+			if (r == EBUSY) {
+				check(!window_buffer_queue_copy_complete(plain_destroy_queue, 1, plain_read_slot,
+										plain_read_ticket, 0),
+				      "active reader can finish after plain destroy is refused");
+				if (consumer_backing) {
+					window_buffer_queue_backing_put(consumer_backing);
+					consumer_backing = NULL;
+				}
+				check(!window_buffer_queue_destroy(plain_destroy_queue),
+				      "plain destroy succeeds after the reader releases its reference");
+				plain_destroy_queue = NULL;
+			} else {
+				/* The unfixed path detached and freed this reader; do not double put it. */
+				consumer_backing = NULL;
+				plain_destroy_queue = NULL;
+			}
+		}
+		if (producer_backing)
+			window_buffer_queue_backing_put(producer_backing);
+		if (consumer_backing)
+			window_buffer_queue_backing_put(consumer_backing);
+		if (plain_destroy_queue)
+			(void)window_buffer_queue_destroy(plain_destroy_queue);
+	}
+
+	{
+		window_buffer_queue_account *tombstone_account =
+			window_bufferqueue_test_account(PAGE_SIZE, 2);
+		window_bufferqueue_test_storage tombstone_storage = {0};
+		window_buffer_queue *tombstone_queue = NULL;
+
+		check(tombstone_account != NULL, "retired queue limit fixture initializes");
+		if (tombstone_account) {
+			for (unsigned i = 0; i < 2; i++) {
+				r = window_bufferqueue_test_queue(tombstone_account, &tombstone_storage,
+									  220 + i, &tombstone_queue);
+				check(!r && tombstone_queue,
+				      "retired queue limit fixture creates a bounded queue");
+				if (r)
+					break;
+				check(!window_buffer_queue_destroy(tombstone_queue),
+				      "retired queue limit fixture destroys its queue");
+				tombstone_queue = NULL;
+			}
+			check(window_bufferqueue_test_queue(tombstone_account, &tombstone_storage, 222,
+								   &tombstone_queue) == ENOSPC,
+				      "retired tombstones count toward the queue metadata limit");
+			if (tombstone_queue) {
+				(void)window_buffer_queue_destroy(tombstone_queue);
+				tombstone_queue = NULL;
+			}
+			check(!window_buffer_queue_account_destroy(tombstone_account),
+			      "retired queue limit fixture releases all tombstones");
+			free(tombstone_account);
+		}
+	}
+
 	retained_account = window_bufferqueue_test_account(PAGE_SIZE, 2);
 	r = retained_account ? window_bufferqueue_test_queue(retained_account, &retained_storage, 7,
 							     &retained_queue)
@@ -618,6 +715,37 @@ void test_window_bufferqueue(void)
 		check(window_buffer_queue_dequeue(queue, 1, &slot_a, &lease_a, &a) == ENOMEM,
 		      "backing allocation failure rolls back the lease and charge");
 		storage.fail = false;
+
+		{
+			size_t owner_before, output_before, global_before;
+			unsigned queues_before, frees_before = storage.frees;
+
+			window_buffer_queue_account_usage(account, &owner_before, &output_before,
+							 &global_before, &queues_before);
+			storage.release_refs = 0;
+			storage.invalid = true;
+			check(window_buffer_queue_dequeue(queue, 1, &slot_a, &lease_a, &a) == EINVAL,
+			      "invalid allocated backing is rejected");
+			storage.invalid = false;
+			check(storage.frees == frees_before + 1 && storage.release_refs == 0,
+			      "invalid backing release callback runs once through its owned reference");
+			{
+				size_t owner_after, output_after, global_after;
+				unsigned queues_after;
+				window_buffer_queue_account_usage(account, &owner_after, &output_after,
+									 &global_after, &queues_after);
+				check(owner_after == owner_before && output_after == output_before &&
+							global_after == global_before && queues_after == queues_before,
+				      "invalid backing rolls charge, queue and lease state back to baseline");
+			}
+			check(!window_buffer_queue_dequeue(queue, 1, &slot_a, &lease_a, &a),
+			      "invalid backing leaves its slot available for a fresh lease");
+			if (a) {
+				check(!window_buffer_queue_cancel(queue, 1, slot_a, lease_a, 0, &ticket_a),
+				      "fresh lease after invalid backing can be cancelled");
+				window_buffer_queue_backing_put(a), a = NULL;
+			}
+		}
 	}
 
 	{
