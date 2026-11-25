@@ -142,6 +142,139 @@ static wm_frame*wm_find_frame(wm_state*state,uint32_t id){
 	return NULL;
 }
 
+static struct wm_configuration_entry*wm_configuration_find(
+	wm_state*state,uint32_t id
+){
+	if(!state||!id)return NULL;
+	for(size_t index=0;index<state->configuration_count;index++)
+		if(state->configurations[index].id==id)return &state->configurations[index];
+	return NULL;
+}
+
+static int wm_configuration_reserve(wm_state*state,size_t needed){
+	struct wm_configuration_entry*entries;
+	size_t capacity;
+	if(needed<=state->configuration_capacity)return 0;
+	capacity=state->configuration_capacity?state->configuration_capacity*2U:8U;
+	while(capacity<needed){
+		if(capacity>SIZE_MAX/2U){capacity=needed;break;}
+		capacity*=2U;
+	}
+	if(capacity>SIZE_MAX/sizeof(*entries)){errno=EOVERFLOW;return -1;}
+	entries=realloc(state->configurations,capacity*sizeof(*entries));
+	if(!entries)return -1;
+	memset(entries+state->configuration_capacity,0,
+		(capacity-state->configuration_capacity)*sizeof(*entries));
+	state->configurations=entries;
+	state->configuration_capacity=capacity;
+	return 0;
+}
+
+static void wm_configuration_remove(wm_state*state,uint32_t id){
+	struct wm_configuration_entry*entry;
+	if(!(entry=wm_configuration_find(state,id)))return;
+	gui_window_configuration_close(&entry->bus);
+	*entry=state->configurations[--state->configuration_count];
+}
+
+static void wm_configuration_clear(wm_state*state){
+	if(!state)return;
+	while(state->configuration_count)
+		gui_window_configuration_close(
+			&state->configurations[--state->configuration_count].bus
+		);
+	free(state->configurations);
+	state->configurations=NULL;
+	state->configuration_capacity=0;
+}
+
+static int wm_configuration_value(
+	wm_state*state,const gui_window_manager_window*window,
+	gui_window_configuration*configuration
+){
+	gui_layout_metrics metrics;
+	const char*desktop;
+	uint32_t dpi;
+	if(!state||!window||!configuration||!window->width||!window->height){
+		errno=EINVAL;
+		return -1;
+	}
+	dpi=state->prefs.dpi?:SHELL_PREFS_DPI_DEFAULT;
+	if(gui_layout_measure(window->width,window->height,dpi,&metrics)<0)return -1;
+	desktop=state->mobile_layout?"phone":"desktop";
+	*configuration=(gui_window_configuration){
+		.x=window->x,.y=window->y,
+		.width=window->width,.height=window->height,
+		.width_dp=metrics.width_dp,.height_dp=metrics.height_dp,
+		.width_class=metrics.width_class,.height_class=metrics.height_class,
+		.dpi=dpi,
+	};
+	snprintf(configuration->desktop_type,
+		sizeof(configuration->desktop_type),"%s",desktop);
+	if(window->width==window->height)
+		snprintf(configuration->orientation,sizeof(configuration->orientation),"square");
+	else if(window->width>window->height)
+		snprintf(configuration->orientation,sizeof(configuration->orientation),"landscape");
+	else snprintf(configuration->orientation,sizeof(configuration->orientation),"portrait");
+	snprintf(configuration->posture,sizeof(configuration->posture),"unknown");
+	snprintf(configuration->input,sizeof(configuration->input),"%s",
+		state->touch_typing?"touch":state->keyboards?"keyboard":"pointer");
+	return 0;
+}
+
+static int wm_configuration_update(
+	wm_state*state,const gui_window_manager_window*window
+){
+	struct wm_configuration_entry*entry;
+	gui_window_configuration configuration;
+	char path[WM_BUS_PATH_MAX+32U];
+	int length;
+	if(!state||!window||!window->id||
+		(window->flags&WINDOW_STATE_MANAGER))return 0;
+	if(wm_configuration_value(state,window,&configuration)<0)return -1;
+	entry=wm_configuration_find(state,window->id);
+	if(entry){
+		gui_window_configuration old=entry->bus.current;
+		old.revision=0;
+		configuration.revision=0;
+		if(!memcmp(&old,&configuration,sizeof(old)))return 0;
+		configuration.revision=++state->configuration_revision;
+		return gui_window_configuration_publish(&entry->bus,&configuration);
+	}
+	if(wm_configuration_reserve(state,state->configuration_count+1U)<0)return -1;
+	entry=&state->configurations[state->configuration_count];
+	length=snprintf(path,sizeof(path),WM_BUS_PREFIX "%u/windows/%u",
+		state->output,window->id);
+	if(length<0||(size_t)length>=sizeof(path)){
+		errno=ENAMETOOLONG;
+		return -1;
+	}
+	configuration.revision=++state->configuration_revision;
+	if(gui_window_configuration_publish_init(
+		&entry->bus,state->bus,path,&configuration
+	)<0)return -1;
+	entry->id=window->id;
+	state->configuration_count++;
+	return 0;
+}
+
+static int wm_configuration_sync(
+	wm_state*state,const gui_window_manager_window*windows,uint32_t count
+){
+	for(size_t index=0;index<state->configuration_count;){
+		bool present=false;
+		for(uint32_t window_index=0;window_index<count;window_index++)
+			if(windows[window_index].id==state->configurations[index].id){
+				present=true;break;
+			}
+		if(present)index++;
+		else wm_configuration_remove(state,state->configurations[index].id);
+	}
+	for(uint32_t index=0;index<count;index++)
+		if(wm_configuration_update(state,&windows[index])<0)return -1;
+	return 0;
+}
+
 int wm_dispatch_frame_request(wm_state*state,uint32_t type,uint32_t id){
 	wm_frame*frame;
 	if(!state){errno=EINVAL;return -1;}
@@ -1967,6 +2100,10 @@ static int wm_sync_all(wm_state*state){
 			if(child&&parent){index++;continue;}
 			wm_state_transient_remove(state,entry.id);
 		}
+		if(wm_configuration_sync(state,windows,count)<0){
+			free(windows);
+			return -1;
+		}
 		free(windows);
 		for(size_t index=0;index<state->transient_count;index++){
 			uint32_t parent=state->transients[index].parent_id;
@@ -1999,6 +2136,7 @@ static int wm_handle_manager_event(wm_state*state,const struct window_event*even
 		if(transient>=0&&state->transients[transient].modal)
 			restore=state->transients[transient].parent_id;
 		(void)wm_remove_client(state,event->window_id);
+		wm_configuration_remove(state,event->window_id);
 		wm_state_transient_remove(state,event->window_id);
 		if(restore)(void)wm_manager_activate(state,restore,false);
 		if(event->window_id==state->modal_id)wm_modal_restore(state);
@@ -2045,6 +2183,7 @@ static int wm_handle_manager_event(wm_state*state,const struct window_event*even
 	state->manager_generation=event->manager.generation;
 	if(wm_transient_follow_parent(state,window.id,0)<0&&errno!=ENOENT)return -1;
 	if(wm_transient_recenter(state,window.id)<0)return -1;
+	if(wm_configuration_update(state,&window)<0)return -1;
 	return 0;
 }
 
@@ -3160,6 +3299,7 @@ void wm_state_close(wm_state*state){
 	state->frames=NULL;
 	state->frame_capacity=0;
 	state->frame_count=0;
+	wm_configuration_clear(state);
 	if(state->bus>=0)(void)ipcbus_destroy(state->bus);
 	state->bus=state->changed_channel=state->workarea_property=state->activity_property=-1;
 	state->output_event_subscription=-1;
@@ -3196,10 +3336,13 @@ int wm_state_step(wm_state*state,int timeout_ms){
 	uint64_t started;
 	unsigned manager_events=0;
 	struct window_event manager_event={0};
+	bool configuration_refresh=false;
+	bool touch_typing_before;
 	bool pending;
 	if(!state||!state->running){errno=EINVAL;return -1;}
 	if(wm_refresh_output(state)<0&&errno!=EAGAIN)return -1;
 	started=wm_now_ms();
+	touch_typing_before=state->touch_typing;
 	/* Every window's events come on the process's bus; the calls the manager serves, on its own. */
 	fds[count++]=(struct pollfd){.fd=gui_window_client_poll_fd(&state->manager),.events=POLLIN};
 	if(state->bus>=0)
@@ -3231,7 +3374,10 @@ int wm_state_step(wm_state*state,int timeout_ms){
 		while((result=gui_window_client_next_event(&state->manager,&event))>0){
 			wm_state_note_activity(state,&event);
 			if(wm_handle_global_input(state,&event)<0)return -1;
-			if(event.type==WINDOW_EVENT_KEYBOARDS_CHANGED)wm_set_keyboards(state,event.keyboards.count);
+			if(event.type==WINDOW_EVENT_KEYBOARDS_CHANGED){
+				wm_set_keyboards(state,event.keyboards.count);
+				configuration_refresh=true;
+			}
 			if(event.type==WINDOW_EVENT_MANAGER_ADDED||
 				event.type==WINDOW_EVENT_MANAGER_REMOVED||
 				event.type==WINDOW_EVENT_MANAGER_CHANGED){
@@ -3253,6 +3399,9 @@ int wm_state_step(wm_state*state,int timeout_ms){
 	}else if(manager_events>1){
 		if(wm_sync_all(state)<0&&errno!=EAGAIN)return -1;
 	}
+	if(touch_typing_before!=state->touch_typing)configuration_refresh=true;
+	if(configuration_refresh&&manager_events<=1&&
+		wm_sync_all(state)<0&&errno!=EAGAIN)return -1;
 	/* Include calls that arrived while window events were being handled. */
 	if(state->bus>=0&&ipcbus_poll(state->bus,0)<0&&errno!=EINTR)return -1;
 	/* One show between RPC polls keeps queued readers ahead of the next redraw. */

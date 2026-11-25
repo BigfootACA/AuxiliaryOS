@@ -17,6 +17,8 @@ target-user-gui-lvgl += $(O)/user/gui/image-animation.c.o
 target-user-gui-lvgl += $(O)/user/gui/gfx2d-client.c.o
 target-user-gui-lvgl += $(O)/user/gui/lvgl-app-host.c.o
 target-user-gui-lvgl += $(O)/user/gui/shell-prefs.c.o
+target-user-gui-lvgl += $(O)/user/gui/form-factor.c.o
+target-user-gui-lvgl += $(O)/user/gui/window-configuration.c.o
 target-user-gui-lvgl += $(O)/user/gui/i18n.c.o
 target-user-gui-lvgl += $(O)/user/gui/lvgl-fonts.c.o
 target-user-gui-lvgl += $(O)/user/gui/lvgl-material.c.o
@@ -260,6 +262,18 @@ target-flags-user-gui-tests-app-host-selftest.c.o += \
 	-DLV_LVGL_H_INCLUDE_SIMPLE \
 	-I$(TOPDIR)/libs/lvgl \
 	-I$(TOPDIR)/libs/lvgl/src
+
+target-user-gui-window-configuration-selftest += \
+	$(O)/user/gui/tests/window-configuration-selftest.c.o
+target-user-gui-window-configuration-selftest += \
+	$(O)/user/gui/form-factor.c.o \
+	$(O)/user/gui/window-configuration.c.o
+$(O)/user/gui-window-configuration-selftest.elf: \
+	$(target-user-gui-window-configuration-selftest) \
+	$(O)/user/libc.so
+
+gui-window-configuration-selftest: $(O)/user/gui-window-configuration-selftest.elf
+.PHONY: gui-window-configuration-selftest
 
 target-user-gui-activity-selftest += $(O)/user/gui/tests/activity-selftest.c.o
 target-user-gui-activity-selftest += $(O)/user/gui/activity.c.o

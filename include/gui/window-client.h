@@ -19,6 +19,7 @@
 #include<ipcbus.h>
 #include<gui/accessibility.h>
 #include<gui/geometry.h>
+#include<gui/window-configuration.h>
 
 #ifdef __cplusplus
 extern "C"{
@@ -372,6 +373,13 @@ extern int gui_window_client_create(
 );
 extern int gui_window_client_destroy(gui_window_client*client);
 extern int gui_window_client_get_info(gui_window_client*client,gui_window_info*info);
+/* The WM-owned app configuration for this window, and its change channel. */
+extern int gui_window_client_get_configuration(
+	gui_window_client*client,gui_window_configuration*configuration
+);
+extern int gui_window_client_watch_configuration(
+	gui_window_client*client,ipcbus_event_cb callback,void*userdata
+);
 extern int gui_window_client_map(gui_window_client*client);
 extern int gui_window_client_unmap(gui_window_client*client);
 extern int gui_window_client_remap(gui_window_client*client);

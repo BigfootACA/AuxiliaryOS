@@ -924,6 +924,47 @@ int gui_window_client_get_info(gui_window_client*client,gui_window_info*info){
 	return 0;
 }
 
+static int gui_window_client_configuration_path(
+	gui_window_client*client,char*path,size_t capacity
+){
+	const char*prefix=GUI_WINDOW_ROOT "/";
+	const char*text;
+	char*end;
+	unsigned long output;
+	int length;
+	if(!client||!path||!capacity||!client->path[0]||
+		strncmp(client->path,prefix,strlen(prefix))){errno=EINVAL;return -1;}
+	text=client->path+strlen(prefix);
+	errno=0;
+	output=strtoul(text,&end,10);
+	if(errno||end==text||*end||output>WINDOW_OUTPUT_INDEX_MAX||!client->id){errno=EINVAL;return -1;}
+	length=snprintf(path,capacity,"/desktop/wm/%lu/windows/%u",output,client->id);
+	if(length<0||(size_t)length>=capacity){errno=ENAMETOOLONG;return -1;}
+	return 0;
+}
+
+int gui_window_client_get_configuration(
+	gui_window_client*client,gui_window_configuration*configuration
+){
+	char path[IPCBUS_PATH_MAX];
+	int bus;
+	if(!client||!configuration||!gui_window_client_is_open(client)){errno=EBADF;return -1;}
+	if(gui_window_client_configuration_path(client,path,sizeof(path))<0)return -1;
+	if((bus=gui_bus())<0)return -1;
+	return gui_window_configuration_read(bus,path,configuration);
+}
+
+int gui_window_client_watch_configuration(
+	gui_window_client*client,ipcbus_event_cb callback,void*userdata
+){
+	char path[IPCBUS_PATH_MAX];
+	int bus;
+	if(!client||!callback||!gui_window_client_is_open(client)){errno=EBADF;return -1;}
+	if(gui_window_client_configuration_path(client,path,sizeof(path))<0)return -1;
+	if((bus=gui_bus())<0)return -1;
+	return gui_window_configuration_watch(bus,path,callback,userdata);
+}
+
 static bool gui_window_format_supported(
 	const gui_window_client*client,uint32_t format
 ){

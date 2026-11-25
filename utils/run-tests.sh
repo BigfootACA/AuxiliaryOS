@@ -98,6 +98,7 @@ VALID_GROUPS="all arm64 arm64-mitigation dvfs gunyah panic early-panic reboot-no
 VALID_GROUPS="$VALID_GROUPS virtio ramfb video fork product fileio private busctl"
 VALID_GROUPS="$VALID_GROUPS compress adb kconf esysmgr early-userspace confd httpd"
 VALID_GROUPS="$VALID_GROUPS sh script dlopen gui ff settings regedit bcdedit hive"
+VALID_GROUPS="$VALID_GROUPS gui-window-configuration"
 VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fat fd exec mm"
 VALID_GROUPS="$VALID_GROUPS of-api uefi all-smp1 memtest initrd irq logger drivers user"
 VALID_GROUPS="$VALID_GROUPS riscv-task-irq smccc irq-action-race"
@@ -1762,6 +1763,12 @@ run_case "gui-window-client" 1 yes \
 expect_in "gui-window-client" "$LOGDIR/gui-window-client.log" \
 	'gui-window-client-selftest passed' \
 	'window client validates UTF-8 titles and window IPC state'
+
+run_case "gui-window-configuration" 1 yes \
+	"loglevel=6 rdinit=/bin/gui-window-configuration-selftest poweroff_after_test"
+expect_in "gui-window-configuration" "$LOGDIR/gui-window-configuration.log" \
+	'window configuration selftest: all checks passed' \
+	'window configuration property and change channel expose app layout state'
 
 run_case "gui-accessibility" 1 yes \
 	"loglevel=6 rdinit=/bin/gui-accessibility-selftest poweroff_after_test"

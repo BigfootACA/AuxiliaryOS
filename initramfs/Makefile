@@ -55,7 +55,8 @@ test-applets := app-launcher-selftest assistive-selftest \
 	gui-gfx2d-bench gui-gfx2d-selftest gui-i18n-selftest \
 	gui-image-animation-selftest gui-lvgl-selftest gui-shell-prefs-selftest \
 	gui-simd-selftest gui-terminal-protocol-selftest \
-	gui-window-client-selftest gui-xml-selftest hive-parsing httpd-selftest \
+	gui-window-client-selftest gui-window-configuration-selftest \
+	gui-xml-selftest hive-parsing httpd-selftest \
 	image-viewer-selftest imaged-selftest ipcbus-bench \
 	ipcbus-stress kexec-test ktest kvm-linux-test kvm-test \
 	libc-string-selftest libc-tz-selftest log-viewer-selftest \

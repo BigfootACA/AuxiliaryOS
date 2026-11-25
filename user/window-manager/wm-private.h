@@ -7,6 +7,7 @@
 #include<gui/image-client.h>
 #include<gui/lvgl-window.h>
 #include<gui/shell-prefs.h>
+#include<gui/window-configuration.h>
 #include<gui/wm-protocol.h>
 #include<lvgl.h>
 #include<stdbool.h>
@@ -190,6 +191,11 @@ struct wm_icon_pool{
 	size_t count;
 };
 
+struct wm_configuration_entry{
+	uint32_t id;
+	gui_window_configuration_bus bus;
+};
+
 struct wm_state{
 	unsigned output;
 	char bus_path[WM_BUS_PATH_MAX];
@@ -238,6 +244,10 @@ struct wm_state{
 	wm_frame**frames;
 	size_t frame_count;
 	size_t frame_capacity;
+	struct wm_configuration_entry*configurations;
+	size_t configuration_count;
+	size_t configuration_capacity;
+	uint64_t configuration_revision;
 	/* Clients that asked for the whole output: no frame, no inset, over the chrome. */
 	uint32_t fullscreen_ids[WM_FULLSCREEN_MAX];
 	size_t fullscreen_count;
