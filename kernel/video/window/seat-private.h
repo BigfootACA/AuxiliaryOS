@@ -154,6 +154,8 @@ struct window_seat_source{
 	input_event_data buttons[WINDOW_SEAT_MAX_BUTTON_EVENTS];
 	input_event_data pointer_change;
 	input_event_data touchpad_change;
+	input_event_data dial_change;
+	int64_t dial_steps;
 	window_seat_axis vertical_axis;
 	window_seat_axis horizontal_axis;
 	int64_t relative_x;

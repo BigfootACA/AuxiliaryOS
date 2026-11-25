@@ -30,6 +30,11 @@ static void test_event_classification(void){
 	check(gui_window_event_is_activity(&event),"pointer buttons count as activity");
 	event.type=WINDOW_EVENT_POINTER_AXIS;
 	check(gui_window_event_is_activity(&event),"pointer axes count as activity");
+	event.type=WINDOW_EVENT_ROTARY;
+	event.input.input_value=1;
+	check(gui_window_event_is_activity(&event),"a rotary detent counts as activity");
+	event.input.input_value=0;
+	check(!gui_window_event_is_activity(&event),"an empty rotary report is not activity");
 	event.type=WINDOW_EVENT_TOUCH_DOWN;
 	check(gui_window_event_is_activity(&event),"touch down counts as activity");
 	event.type=WINDOW_EVENT_TOUCH_MOTION;

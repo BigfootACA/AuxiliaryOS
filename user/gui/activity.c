@@ -21,6 +21,8 @@ bool gui_window_event_is_activity(const struct window_event*event){
 	case WINDOW_EVENT_TOUCH_UP:
 	case WINDOW_EVENT_ACCESSIBILITY_ACTION:
 		return true;
+	case WINDOW_EVENT_ROTARY:
+		return event->input.input_value!=0;
 	default:return false;
 	}
 }

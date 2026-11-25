@@ -50,6 +50,7 @@ struct window_input_source{
 	bool pointer;
 	bool relative;
 	bool keyboard;
+	bool dial;
 	bool explicit_binding;
 	bool touchpad_grabbed;
 	bool blocked;
@@ -98,6 +99,7 @@ static bool window_input_match(input_dev*source,void*data){
 		input_test_capability(source,EV_KEY,KEY_ENTER)||
 		input_test_capability(source,EV_KEY,BTN_LEFT)||
 		input_test_capability(source,EV_REL,REL_X)||
+		input_test_capability(source,EV_REL,REL_DIAL)||
 		input_test_capability(source,EV_ABS,ABS_X)||
 		input_test_capability(source,EV_ABS,ABS_MT_POSITION_X);
 }
@@ -128,6 +130,7 @@ static void window_input_source_init(window_input_source*source,input_dev*device
 	source->relative=source->pointer&&
 		(input_test_capability(device,EV_REL,REL_X)||input_test_capability(device,EV_REL,REL_Y));
 	source->keyboard=window_input_is_keyboard(device,source->direct,source->pointer);
+	source->dial=input_test_capability(device,EV_REL,REL_DIAL);
 	source->used=true;
 	window_input_source_count++;
 	window_input_generation++;
@@ -253,14 +256,14 @@ static bool window_input_enqueue_locked(
 	return true;
 }
 
-static bool window_input_submit_relative_locked(
+static bool window_input_submit_report_locked(
 	window_input_source*source,const input_event_data*event
 ){
 	bool drain=false;
 	if(event->type==EV_SYN&&event->code==SYN_DROPPED){
 		source->pending_count=0;
 		source->pending_overflow=false;
-		if(window_input_enqueue_locked(source,event,1,true,false,true,&drain))
+		if(window_input_enqueue_locked(source,event,1,source->relative,false,true,&drain))
 			source->lost=false;
 		else source->lost=true;
 		return drain;
@@ -272,7 +275,7 @@ static bool window_input_submit_relative_locked(
 	if(source->pending_count){
 		bool dropped=source->pending_overflow||source->lost;
 		if(window_input_enqueue_locked(
-			source,source->pending,source->pending_count,true,false,dropped,&drain
+			source,source->pending,source->pending_count,source->relative,false,dropped,&drain
 		))source->lost=false;
 		else source->lost=true;
 	}
@@ -332,7 +335,7 @@ static window_device*window_input_acquire_target(input_dev*device,bool relative)
 		grabbed=source->touchpad_grabbed;
 		keyboard=source->keyboard;
 		preferred=source->preferred_index;
-		if(keyboard)index=window_input_focus_output;
+		if(keyboard||source->dial)index=window_input_focus_output;
 		else if(relative&&window_input_pointer_output!=WINDOW_INPUT_OUTPUT_NONE)
 			index=window_input_pointer_output;
 		else index=source->output_index;
@@ -625,7 +628,7 @@ void window_input_event_data(
 			spinlock_unlock_irqrestore(&window_input_lock,flags);
 			return;
 		}
-		if(source->relative)wake=window_input_submit_relative_locked(source,event);
+		if(source->relative||source->dial)wake=window_input_submit_report_locked(source,event);
 		else wake=window_input_submit_event_locked(source,event);
 	}
 	spinlock_unlock_irqrestore(&window_input_lock,flags);

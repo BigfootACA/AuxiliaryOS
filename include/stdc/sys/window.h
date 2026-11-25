@@ -146,6 +146,8 @@ static inline bool window_activity_accepts_input(enum window_activity_state stat
 #define WINDOW_EVENT_GAMEPAD             0x14U
 #define WINDOW_EVENT_GAMEPAD_RESET       0x15U
 #define WINDOW_EVENT_DEVICE_INPUT       0x17U
+/* EV_REL/REL_DIAL detents delivered to the window with keyboard focus. */
+#define WINDOW_EVENT_ROTARY             0x16U
 #define WINDOW_EVENT_POINTER_ENTER      0x20U
 #define WINDOW_EVENT_POINTER_LEAVE      0x21U
 #define WINDOW_EVENT_POINTER_MOTION     0x22U

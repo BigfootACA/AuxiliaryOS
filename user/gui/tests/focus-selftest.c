@@ -188,6 +188,33 @@ static void test_gamepad_dpad_event(aux_lv_window*window,lv_group_t*group){
 	lv_obj_delete(third);
 }
 
+static void rotary(aux_lv_window*window,unsigned type,unsigned code,int32_t value){
+	window_fake_events(&mock,&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_ROTARY,
+		.input={.input_type=type,.input_code=code,.input_value=value},
+	},1);
+	check(aux_lv_window_dispatch_input(window)==0,"dispatch a rotary report");
+}
+
+static void test_rotary_focus(aux_lv_window*window,lv_group_t*group){
+	lv_obj_t*screen=aux_lv_window_screen(window);
+	lv_obj_t*first=lv_obj_get_child(screen,0),*second=lv_obj_get_child(screen,1);
+	lv_obj_t*fourth=lv_obj_get_child(screen,3);
+	unsigned before=clicks[0];
+	lv_group_focus_obj(first);
+	lv_obj_add_state(second,LV_STATE_DISABLED);
+	rotary(window,EV_REL,REL_DIAL,2);
+	check(lv_group_get_focused(group)==fourth,"two detents skip the disabled control");
+	rotary(window,EV_REL,REL_DIAL,-2);
+	check(lv_group_get_focused(group)==first,"reverse detents retrace sequential focus");
+	rotary(window,EV_ABS,REL_DIAL,1);
+	rotary(window,EV_REL,REL_WHEEL,1);
+	rotary(window,EV_REL,REL_DIAL,0);
+	check(lv_group_get_focused(group)==first&&clicks[0]==before,
+		"malformed and empty rotary events neither move focus nor activate");
+	lv_obj_remove_state(second,LV_STATE_DISABLED);
+}
+
 static void test_activation(aux_lv_window*window,lv_group_t*group){
 	lv_obj_t*screen=aux_lv_window_screen(window);
 	lv_obj_t*first=lv_obj_get_child(screen,0);
@@ -332,6 +359,12 @@ static void test_focus_visibility(aux_lv_window*window,lv_group_t*group){
 		"rotary input scrolls the list around the focused row");
 	check(lv_group_get_focused(group)==rows[7],
 		"rotary scrolling does not change the focused row");
+	rotary(window,EV_REL,REL_DIAL,1);
+	check(lv_obj_get_scroll_y(list)==bottom&&lv_group_get_focused(group)==rows[7],
+		"positive dial motion scrolls the focused list down without changing focus");
+	rotary(window,EV_REL,REL_DIAL,-1);
+	check(lv_obj_get_scroll_y(list)<bottom&&lv_group_get_focused(group)==rows[7],
+		"negative dial motion scrolls the focused list back up");
 }
 
 /* Renders the window and reads the pixel just inside the bottom edge of row. */
@@ -443,6 +476,7 @@ int main(void){
 	if(group){
 		test_gamepad_dpad_event(window,group);
 		test_spatial_focus(window,group);
+		test_rotary_focus(window,group);
 		test_gamepad(window,group);
 		test_activation(window,group);
 		test_material_row_ring(window,group);

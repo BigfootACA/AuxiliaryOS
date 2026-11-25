@@ -43,6 +43,7 @@ enum window_seat_event_type{
 	WINDOW_SEAT_EVENT_TOUCH_MOTION,
 	WINDOW_SEAT_EVENT_TOUCH_UP,
 	WINDOW_SEAT_EVENT_TOUCH_CANCEL,
+	WINDOW_SEAT_EVENT_ROTARY,
 	WINDOW_SEAT_EVENT_DEVICE_INPUT,
 	/* A private manager stream; never translated to an application event. */
 	WINDOW_SEAT_EVENT_GESTURE,

@@ -327,6 +327,7 @@ void test_window_seat_routing(void){
 		input_set_capability(mouse,EV_KEY,BTN_LEFT)==0&&
 		input_set_capability(second_mouse,EV_REL,REL_X)==0&&
 		input_set_capability(second_mouse,EV_REL,REL_Y)==0&&
+		input_set_capability(second_mouse,EV_REL,REL_DIAL)==0&&
 		input_set_capability(second_mouse,EV_KEY,BTN_LEFT)==0&&
 		input_set_capability(keyboard,EV_KEY,KEY_A)==0&&
 		input_set_capability(gamepad,EV_KEY,BTN_SOUTH)==0&&
@@ -336,6 +337,7 @@ void test_window_seat_routing(void){
 		input_set_abs_params(gamepad,ABS_HAT0X,-1,1,0,0,0)==0&&
 		input_set_capability(second_gamepad,EV_KEY,BTN_SOUTH)==0&&
 		input_set_abs_params(second_gamepad,ABS_X,-32768,32767,0,0,0)==0&&
+		input_set_capability(keyboard,EV_REL,REL_DIAL)==0&&
 		input_set_capability(touch,EV_KEY,BTN_TOUCH)==0&&
 		input_set_abs_params(touch,ABS_MT_SLOT,0,1,0,0,0)==0&&
 		input_set_abs_params(touch,ABS_MT_TRACKING_ID,-1,65535,0,0,0)==0&&
@@ -487,6 +489,14 @@ void test_window_seat_routing(void){
 	);
 	window_seat_test_reset(routed);
 	check(
+		window_seat_test_input(seat,second_mouse,routed,EV_REL,REL_DIAL,2)==0&&
+		window_seat_test_input(seat,second_mouse,routed,EV_SYN,SYN_REPORT,0)==0&&
+		routed->count==1&&routed->events[0].type==WINDOW_SEAT_EVENT_ROTARY&&
+		routed->events[0].target.config.id==602,
+		"a pointer-class device dial still follows keyboard focus"
+	);
+	window_seat_test_reset(routed);
+	check(
 		window_move(top,20,20)==0&&routed->count==2&&
 		routed->events[0].type==WINDOW_SEAT_EVENT_POINTER_LEAVE&&
 		routed->events[0].target.config.id==602&&
@@ -608,6 +618,35 @@ void test_window_seat_routing(void){
 		routed->events[2].target.config.id==601&&window_seat_get_state(seat,&state)==0&&
 		state.pointer_grab_id==WINDOW_SEAT_TARGET_NONE&&state.pointer_focus_id==601,
 		"releasing the final button ends the grab and retargets pointer focus"
+	);
+	window_seat_test_reset(routed);
+	check(
+		window_seat_test_input(seat,keyboard,routed,EV_REL,REL_DIAL,-3)==0&&
+		window_seat_test_input(seat,keyboard,routed,EV_REL,REL_DIAL,1)==0&&!routed->count&&
+		window_seat_test_input(seat,keyboard,routed,EV_SYN,SYN_REPORT,0)==0&&
+		routed->count==1&&routed->events[0].type==WINDOW_SEAT_EVENT_ROTARY&&
+		routed->events[0].target.config.id==602&&routed->events[0].input.type==EV_REL&&
+		routed->events[0].input.code==REL_DIAL&&routed->events[0].input.value==-2&&
+		window_seat_get_state(seat,&state)==0&&state.pointer_focus_id==601,
+		"dial detents are delivered once per report to keyboard focus, independent of hover"
+	);
+	window_seat_test_reset(routed);
+	check(window_seat_clear_keyboard_focus(seat)==0,
+		"clearing focus prepares the dial no-focus case");
+	window_seat_test_reset(routed);
+	check(
+		window_seat_test_input(seat,keyboard,routed,EV_REL,REL_DIAL,1)==0&&
+		window_seat_test_input(seat,keyboard,routed,EV_SYN,SYN_REPORT,0)==0&&
+		!routed->count&&window_seat_set_keyboard_focus(seat,top)==0,
+		"dial detents are dropped while the seat has no keyboard focus"
+	);
+	window_seat_test_reset(routed);
+	check(
+		window_seat_test_input(seat,keyboard,routed,EV_REL,REL_DIAL,1)==0&&
+		window_seat_test_input(seat,keyboard,routed,EV_SYN,SYN_DROPPED,0)==0&&
+		window_seat_test_input(seat,keyboard,routed,EV_SYN,SYN_REPORT,0)==0&&
+		routed->count==1&&routed->events[0].type==WINDOW_SEAT_EVENT_KEYBOARD_RESET,
+		"dropping a partial input report discards its dial steps"
 	);
 	window_seat_test_reset(routed);
 	spinlock_lock(&compositor->lock);

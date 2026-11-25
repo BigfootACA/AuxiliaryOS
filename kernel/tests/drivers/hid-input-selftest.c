@@ -385,6 +385,7 @@ static void hid_input_overflow_test(void){
 }
 
 static int hid_input_selftest(void){
+	hid_usage absolute_dial={.hid=HID_GD_DIAL};
 	hid_usage unknown={.hid=HID_UP_CONSUMER|0xffffU,.type=EV_KEY,.code=KEY_A,.mapped=true};
 	hid_usage ninth_button={.hid=HID_UP_BUTTON|9U,.type=EV_KEY,.code=KEY_A,.mapped=true};
 	input_dev*input;
@@ -406,6 +407,12 @@ static int hid_input_selftest(void){
 		HID_GD_WHEEL,HID_MAIN_ITEM_VARIABLE|HID_MAIN_ITEM_RELATIVE,
 		0,EV_REL,REL_WHEEL,"generic desktop Wheel remains vertical wheel motion"
 	);
+	hid_input_check_mapping(
+		HID_GD_DIAL,HID_MAIN_ITEM_VARIABLE|HID_MAIN_ITEM_RELATIVE,
+		0,EV_REL,REL_DIAL,"a relative HID Dial reports Linux dial detents"
+	);
+	hid_input_check(!hidinput_map_usage(&absolute_dial,HID_MAIN_ITEM_VARIABLE,0),
+		"an absolute Dial does not generate relative steps");
 	hid_input_check_mapping(
 		HID_UP_BUTTON|8U,HID_MAIN_ITEM_VARIABLE,
 		HID_GD_MOUSE,EV_KEY,BTN_TASK,"HID Button 8 maps to the final standard mouse button"

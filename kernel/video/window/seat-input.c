@@ -1345,6 +1345,19 @@ static int window_seat_axis_value(int64_t value){
 	return (int)MIN(MAX(value,(int64_t)INT_MIN),(int64_t)INT_MAX);
 }
 
+static void window_seat_dial_flush_locked(
+	window_seat*seat,window_seat_source*source,window_seat_batch*batch
+){
+	window_seat_event event;
+	if(!source->dial_steps)return;
+	source->dial_change.value=window_seat_axis_value(source->dial_steps);
+	source->dial_steps=0;
+	if(!seat->keyboard_focus_valid)return;
+	event=window_seat_event_create(seat,WINDOW_SEAT_EVENT_ROTARY,source->device,&source->dial_change);
+	window_seat_fill_target(&event,&seat->keyboard_focus_info,seat->pointer_x,seat->pointer_y,0);
+	(void)window_seat_batch_add(batch,&event);
+}
+
 static void window_seat_pointer_axis_locked(
 	window_seat*seat,window_seat_source*source,int64_t value,
 	input_event_data input,window_seat_batch*batch
@@ -1668,6 +1681,7 @@ static void window_seat_source_reset_locked(
 		memzero(source->ime_consumed,sizeof(source->ime_consumed));
 	}
 	window_seat_source_buttons_reset_locked(seat,source,input,batch);
+	source->dial_steps=0;
 	if(source->gamepad&&seat->keyboard_focus_valid){
 		if(!input)input=&reset;
 		event=window_seat_event_create(seat,WINDOW_SEAT_EVENT_GAMEPAD,source->device,input);
@@ -1774,6 +1788,11 @@ static int window_seat_route_key_locked(
 static void window_seat_route_rel_locked(
 	window_seat_source*source,const input_event_data*input
 ){
+	if(input->code==REL_DIAL&&input_test_capability(source->device,EV_REL,REL_DIAL)){
+		source->dial_steps=window_seat_add_saturated(source->dial_steps,input->value);
+		source->dial_change=*input;
+		return;
+	}
 	if(!window_seat_source_is_pointer(source))return;
 	switch(input->code){
 		case REL_X:
@@ -1820,6 +1839,7 @@ int window_seat_route_input(
 			case EV_SYN:
 				if(input->code==SYN_DROPPED)window_seat_source_reset_locked(seat,source,input,&batch);
 				else if(input->code==SYN_REPORT){
+					window_seat_dial_flush_locked(seat,source,&batch);
 					if(source->direct)window_seat_touch_flush_locked(seat,source,&batch);
 					else r=window_seat_pointer_flush_locked(seat,source,&batch);
 					if(!r&&source->gamepad)

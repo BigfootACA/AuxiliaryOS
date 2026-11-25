@@ -239,6 +239,8 @@ static int aux_lv_window_move_sequence(aux_lv_window*window,bool forward);
 static int aux_lv_window_scroll_focused(
 	aux_lv_window*window,int32_t dx,int32_t dy
 );
+static bool aux_lv_window_focused_scrollable(aux_lv_window*window);
+static void aux_lv_window_rotary(aux_lv_window*window,int32_t value);
 static int aux_lv_direct_buffer(aux_lv_window*window);
 
 static uint64_t aux_lv_now_ns(void){
@@ -1558,6 +1560,32 @@ static int32_t aux_lv_window_axis_pixels(aux_lv_window*window,uint16_t code,int3
 	return (int32_t)pixels;
 }
 
+static bool aux_lv_window_focused_scrollable(aux_lv_window*window){
+	lv_obj_t*object=aux_lv_window_focused(window);
+	for(;object;object=lv_obj_get_parent(object)){
+		if(!lv_obj_has_flag(object,LV_OBJ_FLAG_SCROLLABLE))continue;
+		lv_obj_update_layout(object);
+		if(lv_obj_get_scroll_top(object)||lv_obj_get_scroll_bottom(object))return true;
+	}
+	return false;
+}
+
+static void aux_lv_window_rotary(aux_lv_window*window,int32_t value){
+	int64_t count;
+	bool forward;
+	if(!window||!window->accessibility||!value)return;
+	if(aux_lv_window_focused_scrollable(window)){
+		int32_t pixels=aux_lv_window_axis_pixels(window,REL_DIAL,value);
+		/* Positive crown motion advances through a list, toward its end. */
+		if(aux_lv_window_scroll_focused(window,0,-pixels)>0)return;
+	}
+	forward=value>0;
+	count=value>0?(int64_t)value:-(int64_t)value;
+	/* A malformed device report must not monopolize the UI loop. */
+	if(count>1024)count=1024;
+	while(count--&&(aux_lv_window_move_sequence(window,forward)>0));
+}
+
 void aux_lv_window_inject_pointer_axis(
 	aux_lv_window*window,uint16_t code,int32_t value
 ){
@@ -2263,6 +2291,7 @@ static bool aux_lv_event_is_input(uint32_t type){
 	return type==WINDOW_EVENT_KEYBOARD_KEY||type==WINDOW_EVENT_KEYBOARD_RESET||
 		type==WINDOW_EVENT_GAMEPAD||type==WINDOW_EVENT_GAMEPAD_RESET||
 		type==WINDOW_EVENT_ACCESSIBILITY_ACTION||
+		type==WINDOW_EVENT_ROTARY||
 		type==WINDOW_EVENT_POINTER_ENTER||type==WINDOW_EVENT_POINTER_LEAVE||
 		type==WINDOW_EVENT_POINTER_MOTION||type==WINDOW_EVENT_POINTER_BUTTON||
 		type==WINDOW_EVENT_POINTER_AXIS||type==WINDOW_EVENT_POINTER_CANCEL||
@@ -2415,6 +2444,12 @@ static int aux_lv_dispatch_input_event(
 		if(event->type==WINDOW_EVENT_KEYBOARD_FOCUS_OUT)
 		aux_lv_window_gamepad_reset(window,0);
 		aux_lv_keyboard_reset(window);
+		return 0;
+	}
+	if(event->type==WINDOW_EVENT_ROTARY){
+		if(event->input.input_type&&event->input.input_type!=EV_REL)return 0;
+		if(event->input.input_code!=REL_DIAL)return 0;
+		aux_lv_window_rotary(window,event->input.input_value);
 		return 0;
 	}
 	down=window->pointer_pressed;
