@@ -46,10 +46,14 @@ static void query_done_record(dnsd*d,dnsd_job*job,int result,void*data){
 	info->result=result;
 }
 
+extern int dnsd_test_configured_families(ipcbus_view value, bool *configured4,
+					 bool *configured6);
+
 static int bind_ipv4(const char*address,uint16_t port,int type,uint16_t*port_out);
 static int loopback_alias(const char*address,bool add);
 
 static int test_lease_copy(void);
+static int test_configured_families(void);
 static int test_nonblocking_query(void);
 static int test_forwarded_answer(void);
 static int test_tcp_frame_bounds(void);
@@ -341,9 +345,47 @@ static int test_udp_socket_failure(void){
 
 __attribute__((noinline)) static int run_dns_bus_tests(void){
 	return test_query_slots()+test_inflight_reuse()+
-		test_udp_socket_failure()+test_lease_copy()+
+		test_configured_families()+test_udp_socket_failure()+test_lease_copy()+
 		test_nonblocking_query()+test_forwarded_answer()+
 		test_tcp_frame_bounds()+test_spoofed_answers()+test_udp_limits();
+}
+
+static int test_configured_families(void)
+{
+	static uint8_t buffer[256];
+	bool configured4, configured6;
+	struct test_result tests = {0};
+	static const struct {
+		bool configured4, configured6;
+		bool expected4, expected6;
+		const char *name;
+	} cases[] = {
+		{true, false, true, false,
+		 "decode IPv4-only configuration booleans"},
+		{false, true, false, true,
+		 "decode IPv6-only configuration booleans"},
+	};
+	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
+		const void *data;
+		size_t length;
+		ipcbus_writer w;
+
+		ipcbus_writer_init(&w, buffer, sizeof(buffer));
+		ipcbus_write_map_begin(&w);
+		ipcbus_write_key(&w, "configured4");
+		ipcbus_write_bool(&w, cases[i].configured4);
+		ipcbus_write_key(&w, "configured6");
+		ipcbus_write_bool(&w, cases[i].configured6);
+		ipcbus_write_map_end(&w);
+		test_check(&tests,
+			   ipcbus_writer_finish(&w, &data, &length) == 0 &&
+			   dnsd_test_configured_families(
+				   ipcbus_view_root(data, length, NULL),
+				   &configured4, &configured6) == 0 &&
+			   configured4 == cases[i].expected4 &&
+			   configured6 == cases[i].expected6, cases[i].name);
+	}
+	return (int)tests.failed;
 }
 
 static int test_lease_copy(void){

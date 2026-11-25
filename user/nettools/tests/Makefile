@@ -42,6 +42,7 @@ target-user-nettools-selftest += $(O)/user/nettools/dnsd/scope.c.o
 target-user-nettools-selftest += $(O)/user/nettools/dnsd/forward-test.c.o
 target-user-nettools-selftest += $(O)/user/nettools/dnsd/query.c.o
 target-user-nettools-selftest += $(O)/user/nettools/dnsd/server.c.o
+target-user-nettools-selftest += $(O)/user/nettools/dnsd/bus.c.o
 target-user-nettools-selftest += $(O)/user/nettools/netd/bus.c.o
 target-user-nettools-selftest += $(O)/user/nettools/netd/model.c.o
 target-user-nettools-selftest += $(O)/user/nettools/netd/config.c.o

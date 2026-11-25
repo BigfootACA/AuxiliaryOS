@@ -381,10 +381,10 @@ static int configure(dnsd*d,ipcbus_call*call,ipcbus_view value){
 		publish_state(d);
 		return error(call,r,message);
 	}
-	d->conf4=ipcbus_view_bool(ipcbus_view_get(value,"configured4"),
-		(bool*)&(bool){true});
-	d->conf6=ipcbus_view_bool(ipcbus_view_get(value,"configured6"),
-		(bool*)&(bool){false});
+	d->conf4 = true;
+	d->conf6 = false;
+	(void)ipcbus_view_bool(ipcbus_view_get(value, "configured4"), &d->conf4);
+	(void)ipcbus_view_bool(ipcbus_view_get(value, "configured6"), &d->conf6);
 	r=dnsd_local_static_set(d,ipcbus_view_get(value,"static"));
 	if(!r)r=dnsd_local_set(d,ipcbus_view_get(value,"local"),net_now_ms());
 	if(r){
@@ -410,6 +410,20 @@ static int configure(dnsd*d,ipcbus_call*call,ipcbus_view value){
 	publish_state(d);
 	dnsd_publish(d,"config-applied",NULL);
 	return reply(call,NULL);
+}
+
+int dnsd_test_configured_families(ipcbus_view value, bool *configured4,
+				  bool *configured6)
+{
+	if (!configured4 || !configured6)
+		return EINVAL;
+	*configured4 = true;
+	*configured6 = false;
+	(void)ipcbus_view_bool(ipcbus_view_get(value, "configured4"),
+			       configured4);
+	(void)ipcbus_view_bool(ipcbus_view_get(value, "configured6"),
+			       configured6);
+	return 0;
 }
 
 static uint16_t type_value(const char*text){
