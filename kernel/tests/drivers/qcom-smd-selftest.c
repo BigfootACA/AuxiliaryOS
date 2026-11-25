@@ -46,6 +46,11 @@ typedef struct smd_race{
 	_Atomic int rx_result;
 }smd_race;
 
+typedef struct smd_notify_fixture{
+	qcom_smd_edge edge;
+	completion ran;
+}smd_notify_fixture;
+
 static unsigned passed,failed;
 
 static bool check(bool good,const char*message){
@@ -171,6 +176,24 @@ typedef struct smd_handshake_peer{
 
 static void handshake_work(work_struct*work){
 	(void)work;
+}
+
+static void removing_notify_work(work_struct*work){
+	smd_notify_fixture*fixture=container_of(work,smd_notify_fixture,edge.work);
+	complete(&fixture->ran);
+}
+
+static void smd_notify_removal_case(void){
+	smd_notify_fixture fixture={0};
+	completion_init(&fixture.ran,"smd-removing-notify");
+	spinlock_init(&fixture.edge.lock);
+	INIT_WORK(&fixture.edge.work,removing_notify_work);
+	fixture.edge.removing=true;
+	check(qcom_smd_edge_notify(&fixture.edge)==ENODEV,
+		"an SMD IRQ notification is rejected after edge removal starts");
+	check(wait_for_completion_timeout(&fixture.ran,TEST_TIMEOUT_MS)==ETIMEDOUT,
+		"an SMD IRQ cannot queue work on a removing edge");
+	(void)cancel_work_sync(&fixture.edge.work);
 }
 
 static int handshake_peer(void*private){
@@ -516,6 +539,7 @@ static int smd_lifecycle_cases(void){
 }
 
 static int qcom_smd_selftest(void){
+	smd_notify_removal_case();
 	smd_irq_handshake_cases();
 	smd_word_copy_cases();
 	smd_ring_cases();

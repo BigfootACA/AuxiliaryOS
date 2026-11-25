@@ -64,10 +64,14 @@ int qcom_smd_edge_notify(qcom_smd_edge*edge){
 	uintn_t flags;
 	if(unlikely(!edge))return EINVAL;
 	flags=spinlock_lock_irqsave(&edge->lock);
+	if(edge->removing){
+		spinlock_unlock_irqrestore(&edge->lock,flags);
+		return ENODEV;
+	}
 	for(qcom_smd_channel*channel=edge->channels;channel;channel=channel->next)
 		qcom_smd_channel_irq(channel);
-	spinlock_unlock_irqrestore(&edge->lock,flags);
 	schedule_work(&edge->work);
+	spinlock_unlock_irqrestore(&edge->lock,flags);
 	return 0;
 }
 
@@ -414,6 +418,11 @@ int qcom_smd_unregister_edge(qcom_smd_edge*edge){
 	}
 	edge->removing=true;
 	spinlock_unlock(&smd_edges_lock);
+	{
+		uintn_t flags=spinlock_lock_irqsave(&edge->lock);
+		edge->removing=true;
+		spinlock_unlock_irqrestore(&edge->lock,flags);
+	}
 	if(edge->irq_registered)irq_disable(edge->irq);
 	cancel_work_sync(&edge->work);
 	for(channel=edge->channels;channel;channel=channel->next){
@@ -435,6 +444,11 @@ int qcom_smd_unregister_edge(qcom_smd_edge*edge){
 	return 0;
 restore:
 	if(edge->irq_registered)irq_enable(edge->irq);
+	{
+		uintn_t flags=spinlock_lock_irqsave(&edge->lock);
+		edge->removing=false;
+		spinlock_unlock_irqrestore(&edge->lock,flags);
+	}
 	spinlock_lock(&smd_edges_lock);
 	edge->removing=false;
 	spinlock_unlock(&smd_edges_lock);
