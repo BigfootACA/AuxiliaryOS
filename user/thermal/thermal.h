@@ -33,11 +33,12 @@ struct thermal_service{
 	bool status_dirty;
 	bool notification_pending;
 	bool notification_reconcile_all;
-	bool notification_hangup;
 	bool notification_state_rebuilt;
 	bool poll_refreshed;
 	uint64_t notification_retry_at_ms;
 	uint64_t notification_retry_delay_ms;
+	unsigned notification_hangup_count;
+	char (*notification_hangup_paths)[THERMAL_PATH_MAX];
 	struct thermal_notify_state*notified;
 };
 
