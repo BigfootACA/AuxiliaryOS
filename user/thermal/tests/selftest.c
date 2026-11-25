@@ -196,6 +196,7 @@ enum notification_state_fixture{
 	STATE_BAD_TRUNCATED,
 	STATE_BAD_INTEGRITY,
 	STATE_VALID_MAP,
+	STATE_V2,
 	STATE_LEGACY_ARRAY,
 	STATE_R12_MAP,
 	STATE_RETRY_REMAINING,
@@ -215,6 +216,7 @@ static int write_notification_state_fixture(int property,unsigned fixture){
 	char path[THERMAL_PATH_MAX];
 	bool pending_value;
 	bool r12_map=fixture==STATE_R12_MAP;
+	bool v2=fixture==STATE_V2;
 	bool retry_remaining=fixture==STATE_RETRY_REMAINING;
 	int result;
 	ipcbus_writer_init(&writer,NULL,0);
@@ -225,7 +227,21 @@ static int write_notification_state_fixture(int property,unsigned fixture){
 		ipcbus_write_array_begin(&writer);
 		write_state_row(&writer,TEST_ZONE_PATH,THERMAL_LEVEL_THROTTLED,true);
 		ipcbus_write_array_end(&writer);
-	}else if(r12_map){
+		}else if(v2){
+			ipcbus_write_map_begin(&writer);
+			ipcbus_write_key(&writer,"version");ipcbus_write_int(&writer,2);
+			ipcbus_write_key(&writer,"pending");ipcbus_write_bool(&writer,true);
+			ipcbus_write_key(&writer,"reconcile_all");
+			ipcbus_write_bool(&writer,true);
+			ipcbus_write_key(&writer,"retry_delay_ms");ipcbus_write_int(&writer,0);
+			ipcbus_write_key(&writer,"retry_remaining_ms");
+			ipcbus_write_int(&writer,0);
+			ipcbus_write_key(&writer,"hangup");ipcbus_write_bool(&writer,true);
+			ipcbus_write_key(&writer,"zones");ipcbus_write_array_begin(&writer);
+			write_state_row(&writer,TEST_ZONE_PATH,THERMAL_LEVEL_THROTTLED,true);
+			ipcbus_write_array_end(&writer);
+			ipcbus_write_map_end(&writer);
+		}else if(r12_map){
 		ipcbus_write_map_begin(&writer);
 		ipcbus_write_key(&writer,"pending");ipcbus_write_bool(&writer,true);
 		ipcbus_write_key(&writer,"reconcile_all");ipcbus_write_bool(&writer,true);
@@ -795,11 +811,15 @@ static void test_notification_state_schema(void){
 			service=(thermal_service){.bus=-1,.events=-1,.changed=-1,
 				.status=-1,.notification_state=-1,.active=true};
 			check(open_service_path(&service,40)==0,
-				"the legacy array state is accepted without mixed fields");
+				"the legacy array state is discarded without blocking startup");
 			if(service.active){
+				check(service.notification_state_rebuilt&&
+					service.notification_pending&&
+					!service.notification_reconcile_all,
+					"the legacy array state rebuild queues throttled severity");
 				check(read_notification_level(service.bus,test_path,&level,
-					&found)&&found&&level==THERMAL_LEVEL_THROTTLED,
-					"the legacy array state restores its zone level");
+				&found)&&found&&level==THERMAL_LEVEL_NONE,
+				"the legacy array state resets its baseline before notification");
 				thermal_service_close(&service);
 			}
 		}
@@ -825,14 +845,18 @@ static void test_notification_state_schema(void){
 			service=(thermal_service){.bus=-1,.events=-1,.changed=-1,
 				.status=-1,.notification_state=-1,.active=true};
 			check(open_service_path(&service,45)==0,
-				"the r12 three-key state migrates on restart");
+				"the r12 three-key state is discarded on restart");
 			if(service.active){
+				check(service.notification_state_rebuilt&&
+					service.notification_pending&&
+					!service.notification_reconcile_all,
+					"the r12 state rebuild queues throttled severity");
 				check(read_notification_state(service.bus,test_path,&pending,
-					&reconcile_all,&zone_pending)&&pending&&reconcile_all&&
-					zone_pending,"r12 pending and baseline survive migration");
+					&reconcile_all,&zone_pending)&&pending&&!reconcile_all&&
+					zone_pending,"the r12 state rebuild persists a pending row");
 				check(read_notification_level(service.bus,test_path,&level,&found)&&
-					found&&level==THERMAL_LEVEL_THROTTLED,
-					"r12 throttled baseline survives migration");
+					found&&level==THERMAL_LEVEL_NONE,
+					"r12 throttled baseline is reset before notification");
 				check(thermal_service_close(&service)==0,
 					"the migrated r12 service closes");
 			}
@@ -1240,10 +1264,10 @@ static void test_second_zone_notification(void){
 	char second_path[128];
 	static const char*const first_types[]={"passive"};
 	static const int64_t first_temperatures[]={95000};
-	static const bool first_states[]={true};
+	static const bool first_states[]={false};
 	static const char*const second_types[]={"passive"};
 	static const int64_t second_temperatures[]={95000};
-	static const bool second_states[]={true};
+	static const bool second_states[]={false};
 	snprintf(second_path,sizeof(second_path),"%s/zone/test-owner/zone1",
 		TEST_SOURCE);
 	client=ipcbus_create();
@@ -1263,6 +1287,9 @@ static void test_second_zone_notification(void){
 	check(ipcbus_poll(client,100)==1,"the second-zone subscription is observed");
 	check(write_temperature(first.temperature,95000)==0,
 		"the first throttled zone rises");
+	check(write_trips(first.trips,first_types,first_temperatures,
+			(const bool[]){true},1)==0,
+			"the first zone trip rises");
 	check(source_inject(&first,&service,"passive",0,95000,1)==0,
 		"the first throttled event injects");
 	for(attempt=0;attempt<6&&event.count<2;attempt++)
@@ -1271,6 +1298,9 @@ static void test_second_zone_notification(void){
 	check(event.count==1,"the first zone emits one Changed");
 	check(write_temperature(second.temperature,95000)==0,
 		"the second throttled zone rises");
+	check(write_trips(second.trips,second_types,second_temperatures,
+			(const bool[]){true},1)==0,
+			"the second zone trip rises");
 	check(source_inject_path(&second,&service,second_path,"event-zone",
 		"passive",0,95000,2)==0,"the second throttled event injects");
 	for(attempt=0;attempt<6&&event.count<3;attempt++)
@@ -1329,10 +1359,10 @@ static void test_notification_zone_lifecycle(void){
 	char second_path[128];
 	static const char*const passive_types[]={"passive"};
 	static const int64_t passive_temperatures[]={95000};
-	static const bool passive_states[]={true};
+	static const bool passive_states[]={false};
 	static const char*const critical_types[]={"passive","critical"};
 	static const int64_t critical_temperatures[]={95000,125000};
-	static const bool critical_states[]={true,true};
+	static const bool critical_states[]={false,false};
 	snprintf(second_path,sizeof(second_path),"%s/zone/test-owner/zone1",
 		TEST_SOURCE);
 	client=ipcbus_create();
@@ -1353,6 +1383,9 @@ static void test_notification_zone_lifecycle(void){
 	check(ipcbus_poll(client,100)==1,"the lifecycle subscription is observed");
 	check(write_temperature(first.temperature,95000)==0,
 		"the first zone enters throttled severity");
+	check(write_trips(first.trips,passive_types,passive_temperatures,
+			(const bool[]){true},1)==0,
+			"the first lifecycle trip rises");
 	check(source_inject(&first,&service,"passive",0,95000,1)==0,
 		"the first zone rising event injects");
 	for(attempt=0;attempt<6&&event.count<3;attempt++)
@@ -1360,6 +1393,9 @@ static void test_notification_zone_lifecycle(void){
 	check(event.count==1,"the first zone emits its first Changed");
 	check(write_temperature(second.temperature,125000)==0,
 		"the second zone enters critical severity");
+	check(write_trips(second.trips,critical_types,critical_temperatures,
+			(const bool[]){true,true},2)==0,
+			"the second lifecycle trips rise");
 	check(inject_event_direct(&service,second_path,"second-zone",
 		"critical",1,125000,2,"rising")==0,
 		"the second zone critical event injects");
@@ -1380,7 +1416,8 @@ static void test_notification_zone_lifecycle(void){
 	(void)ipcbus_poll(client,100);
 	check(event.count==2,"critical falling emits no Changed");
 	check(write_trips(second.trips,critical_types,critical_temperatures,
-		critical_states,2)==0,"the second critical trip rises again");
+		(const bool[]){true,true},2)==0,
+		"the second critical trip rises again");
 	check(write_temperature(second.temperature,125000)==0,
 		"the second zone rises back to critical");
 	check(inject_event_direct(&service,second_path,"second-zone",
@@ -1399,7 +1436,7 @@ static void test_notification_zone_lifecycle(void){
 	(void)ipcbus_poll(client,100);
 	check(event.count==3,"falling events emit no Changed");
 	check(write_trips(first.trips,passive_types,passive_temperatures,
-		passive_states,1)==0,"the first zone trip rises again");
+		(const bool[]){true},1)==0,"the first zone trip rises again");
 	check(write_temperature(first.temperature,95000)==0,
 		"the first zone rises again after falling");
 	check(inject_event_direct(&service,TEST_ZONE_PATH,"event-zone",
@@ -1765,6 +1802,192 @@ static void test_restart_rising_notification(void){
 			"the restarted offline rise is not repeated");
 	}
 close_offline_rise:
+	if(handle>=0)ipcbus_close(handle);
+	if(service.active)thermal_service_close(&service);
+	if(client>=0)ipcbus_destroy(client);
+	source_close(&source);
+}
+
+static void test_restart_new_throttled_notification(void){
+	thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1,
+		.notification_state=-1,.active=true};
+	thermal_test_source source={.bus=-1,.info=-1,.temperature=-1,.trips=-1};
+	thermal_test_event event={.service=&service};
+	static const char*const types[]={"passive"};
+	static const int64_t temperatures[]={95000};
+	int client=-1,handle=-1;
+	client=ipcbus_create();
+	check(client>=0,"the new-zone restart App client opens");
+	event.client=client;
+	if(client<0)goto close_new_zone;
+	source.bus=ipcbus_create();
+	source.info=source.temperature=source.trips=-1;
+	check(source.bus>=0&&open_service_path(&service,27)==0,
+		"the service saves an empty state before the offline registration");
+	if(service.active)check(thermal_service_close(&service)==0,
+		"the empty-state service closes before the offline registration");
+	if(source.bus>=0){
+		source.info=create_property(source.bus,TEST_ZONE_PATH,"Info","type",
+			"offline-zone");
+		source.temperature=create_temperature(source.bus,TEST_ZONE_PATH,95000);
+		source.trips=create_trips(source.bus,TEST_ZONE_PATH,types,temperatures,
+			(const bool[]){true},1);
+	}
+	check(source.info>=0&&source.temperature>=0&&source.trips>=0,
+		"the throttled zone registers while the service is stopped");
+	service=(thermal_service){.bus=-1,.events=-1,.changed=-1,.status=-1,
+		.notification_state=-1,.active=true};
+	check(open_service_path(&service,27)==0,
+		"the service restarts after a new throttled zone registers");
+	if(service.active){
+		handle=thermal_client_subscribe(client,test_path,test_event,&event);
+		check(handle>=0,"the new-zone restart App subscribes");
+		if(handle>=0)check(ipcbus_poll(client,100)==1,
+			"the new-zone restart subscription is observed");
+		check(service.notification_pending,
+			"restart queues a newly registered throttled zone");
+		service.notification_retry_at_ms=0;
+		check(thermal_service_poll(&service,0)>=0&&
+			!service.notification_pending,
+			"restart delivers the newly registered throttled zone");
+		wait_for_changed(&event,1);
+		check(event.count==1&&event.level==THERMAL_LEVEL_THROTTLED,
+			"the new throttled zone emits one Changed after restart");
+		check(thermal_service_refresh(&service)==0,
+			"the new-zone restart refresh succeeds");
+		wait_for_changed(&event,2);
+		check(event.count==1,
+			"the new throttled zone is not repeated after refresh");
+	}
+close_new_zone:
+	if(handle>=0)ipcbus_close(handle);
+	if(service.active)thermal_service_close(&service);
+	if(client>=0)ipcbus_destroy(client);
+	source_close(&source);
+}
+
+static void test_hangup_notification_save_failure(void){
+	thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1,
+		.notification_state=-1,.active=true};
+	thermal_test_source source={.bus=-1,.info=-1,.temperature=-1,.trips=-1};
+	thermal_test_event event={.service=&service};
+	static const char*const types[]={"passive"};
+	static const int64_t temperatures[]={95000};
+	int client=-1,handle=-1,saved_notification;
+	client=ipcbus_create();
+	check(client>=0,"the HANGUP save-failure App opens");
+	event.client=client;
+	if(client<0)goto close_save_failure;
+	if(source_open(&source,85000,types,temperatures,(const bool[]){false},1)||
+	   open_service_path(&service,28)){
+		check(false,"the HANGUP save-failure source and service open");
+		goto close_save_failure;
+	}
+	handle=thermal_client_subscribe(client,test_path,test_event,&event);
+	check(handle>=0,"the HANGUP save-failure App subscribes");
+	if(handle<0)goto close_save_failure;
+	check(ipcbus_poll(client,100)==1,
+		"the HANGUP save-failure subscription is observed");
+	check(write_temperature(source.temperature,95000)==0&&
+		write_trips(source.trips,types,temperatures,(const bool[]){true},1)==0&&
+		source_inject(&source,&service,"passive",0,95000,28)==0,
+		"the HANGUP save-failure provider establishes a baseline");
+	wait_for_changed(&event,1);
+	check(event.count==1,"the HANGUP save-failure baseline is delivered");
+	check(ipcbus_destroy(source.bus)==0,
+		"the HANGUP save-failure provider disappears");
+	source.bus=source.info=source.temperature=source.trips=-1;
+	saved_notification=service.notification_state;
+	service.notification_state=service.events;
+	check(inject_hangup_path(&service,TEST_ZONE_PATH "/Info")==0,
+		"the HANGUP is delivered with NotificationState writes failing");
+	service.notification_state=saved_notification;
+	check(service.notification_hangup_count==1&&service.notified&&
+		!service.notified[0].path[0],
+		"a failed HANGUP save retains the tombstone and removes the baseline");
+	check(thermal_service_refresh(&service)==0&&
+		service.notification_hangup_count==1,
+		"a later refresh retries the retained HANGUP tombstone save");
+	if(handle>=0){ipcbus_close(handle);handle=-1;}
+	check(thermal_service_close(&service)==0,
+		"the HANGUP save-failure service closes after retry");
+	service=(thermal_service){.bus=-1,.events=-1,.changed=-1,.status=-1,
+		.notification_state=-1,.active=true};
+	check(open_service_path(&service,28)==0,
+		"the HANGUP save-failure service reopens while the provider is absent");
+	if(service.active){
+		check(source_open_named(&source,TEST_ZONE_PATH,"event-zone",95000,
+			types,temperatures,(const bool[]){true},1)==0,
+			"the provider re-registers at the same severity");
+		handle=thermal_client_subscribe(client,test_path,test_event,&event);
+		check(handle>=0,"the same-severity replacement App subscribes");
+		if(handle>=0)check(ipcbus_poll(client,100)==1,
+			"the same-severity replacement subscription is observed");
+		check(thermal_service_refresh(&service)==0,
+			"the same-severity replacement refreshes");
+		service.notification_retry_at_ms=0;
+		check(thermal_service_poll(&service,0)>=0,
+			"the same-severity replacement retries the tombstone");
+		wait_for_changed(&event,2);
+		check(event.count==2,
+			"the same-severity replacement emits exactly one new Changed");
+		check(source_inject(&source,&service,"passive",0,95000,29)==0,
+			"the same-severity replacement rising event is delivered");
+		wait_for_changed(&event,3);
+		check(event.count==2,
+			"the same-severity replacement is not notified twice");
+	}
+close_save_failure:
+	if(handle>=0)ipcbus_close(handle);
+	if(service.active)thermal_service_close(&service);
+	if(client>=0)ipcbus_destroy(client);
+	source_close(&source);
+}
+
+static void test_v2_state_rebuild_notification(void){
+	thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1,
+		.notification_state=-1,.active=true};
+	thermal_test_source source={.bus=-1,.info=-1,.temperature=-1,.trips=-1};
+	thermal_test_event event={.service=&service};
+	static const char*const types[]={"passive"};
+	static const int64_t temperatures[]={95000};
+	int client=-1,handle=-1;
+	client=ipcbus_create();
+	check(client>=0,"the v2-state App opens");
+	event.client=client;
+	if(client<0)goto close_v2_state;
+	if(source_open(&source,95000,types,temperatures,(const bool[]){true},1)||
+	   open_service_path(&service,29)){
+		check(false,"the v2-state source and service open");
+		goto close_v2_state;
+	}
+	check(write_notification_state_fixture(service.notification_state,
+		STATE_V2)==0,"the v2 fixture writes");
+	abandon_service(&service);
+	service=(thermal_service){.bus=-1,.events=-1,.changed=-1,.status=-1,
+		.notification_state=-1,.active=true};
+	check(open_service_path(&service,29)==0,
+		"the v2 state is discarded without blocking startup");
+	if(service.active){
+		check(service.notification_state_rebuilt&&service.notification_pending,
+			"the v2 state rebuild queues current throttled severity");
+		handle=thermal_client_subscribe(client,test_path,test_event,&event);
+		check(handle>=0,"the v2-state App subscribes after rebuild");
+		if(handle>=0)check(ipcbus_poll(client,100)==1,
+			"the v2-state subscription is observed");
+		service.notification_retry_at_ms=0;
+		check(thermal_service_poll(&service,0)>=0&&
+			!service.notification_pending,
+			"the v2 rebuild delivers the current throttled state");
+		wait_for_changed(&event,1);
+		check(event.count==1&&event.level==THERMAL_LEVEL_THROTTLED,
+			"the discarded v2 state emits one Changed");
+		check(thermal_service_refresh(&service)==0,
+			"the discarded v2 state refreshes");
+		wait_for_changed(&event,2);
+		check(event.count==1,"the rebuilt v2 state is not repeated");
+	}
+close_v2_state:
 	if(handle>=0)ipcbus_close(handle);
 	if(service.active)thermal_service_close(&service);
 	if(client>=0)ipcbus_destroy(client);
@@ -2344,6 +2567,9 @@ int main(int argc,char**argv){
 	test_refresh_failure();
 	test_restart_notification_state();
 	test_restart_rising_notification();
+	test_restart_new_throttled_notification();
+	test_hangup_notification_save_failure();
+	test_v2_state_rebuild_notification();
 	test_notification_permissions();
 	test_lost_refresh_retry();
 	test_publish_retry();
