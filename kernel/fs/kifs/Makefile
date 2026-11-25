@@ -7,7 +7,7 @@ kifs-programs := adb-shell-guard esysmgr auxfs auxinstall busmgr confd logd pkgd
 	system-monitor regedit registry-editor boot-config toolbox partmgr \
 	ldso scriptd confctl mediactl audiod media-sessiond vmmgrd deviced standbyd standbyctl usbd fastboot-installd powerd vhdmap
 ifeq ($(ARCH),arm64)
-kifs-programs += virt-vmm
+kifs-programs += virt-vmm vmctl
 endif
 USERDATA_RESIZE ?=1
 ifeq ($(USERDATA_RESIZE),1)

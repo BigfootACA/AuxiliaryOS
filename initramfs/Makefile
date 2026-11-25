@@ -74,6 +74,7 @@ test-programs += libinstall-writer-selftest
 test-programs += android-images-fixtures-test
 test-programs += audiod-selftest
 test-programs += media-session-selftest
+test-programs += vmctl-selftest
 test-applets := apphost-input app-launcher-selftest assistive-selftest \
 	abootimg-selftest acpi-selftest adb-peer-test boot-linux-selftest \
 	clipboard-selftest pointer-test-selftest \

@@ -180,6 +180,7 @@ VALID_GROUPS="$VALID_GROUPS virt-clients"
 VALID_GROUPS="$VALID_GROUPS ipcbus-death"
 VALID_GROUPS="$VALID_GROUPS system-monitor desktop-shell-input"
 VALID_GROUPS="$VALID_GROUPS compress adb kconf esysmgr early-userspace confd confmgr savedstate httpd pkgd"
+VALID_GROUPS="$VALID_GROUPS vmctl"
 VALID_GROUPS="$VALID_GROUPS bugreport"
 VALID_GROUPS="$VALID_GROUPS dropbox"
 VALID_GROUPS="$VALID_GROUPS sh script dlopen gui portal calculator ff ff-handheld settings calendar regedit bcdedit boot-config hive"
@@ -5211,6 +5212,10 @@ expect_in "trace" "$LOGDIR/trace.log" \
 expect_in "trace" "$LOGDIR/trace.log" \
 	'trace self test done: [1-9][0-9]* passed, 0 failed' \
 	"system trace records and exports scheduler events and user markers together"
+run_case "vmctl" 1 yes "loglevel=6 rdinit=/bin/vmctl-selftest poweroff_after_test"
+expect_in "vmctl" "$LOGDIR/vmctl.log" \
+	'vmctl self test: [1-9][0-9]* passed, 0 failed' \
+	"vmctl uses ipcbus for VM lifecycle and rejects malformed commands"
 
 run_case "toolbox-partial" 1 yes "loglevel=6 rdinit=/bin/ktests poweroff_after_test ktest_only=toolbox-selftest"
 expect_in "toolbox-partial" "$LOGDIR/toolbox-partial.log" \

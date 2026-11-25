@@ -161,6 +161,7 @@ KIFS_BIN(deviced,deviced)
 KIFS_BIN(powerd,powerd)
 #ifdef __aarch64__
 KIFS_BIN(virt_vmm,virt-vmm)
+KIFS_BIN(vmctl, vmctl)
 #endif
 KIFS_BIN(ktools,ktools)
 KIFS_BIN(nettools,nettools)
