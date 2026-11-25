@@ -212,7 +212,8 @@ static bool panel_event(struct mdss_fixture *fixture, bool done)
 	return handled;
 }
 
-static int command_panel_case(struct mdss_fixture *fixture)
+static int command_panel_case(struct mdss_fixture *fixture,
+			      const qcom_dpu_variant *variant)
 {
 	const display_timing mode = {
 		.clock_khz = 1000, .hdisplay = 8, .hsync_start = 10, .hsync_end = 12,
@@ -240,7 +241,7 @@ static int command_panel_case(struct mdss_fixture *fixture)
 	dpu = fixture->dpu = zalloc(sizeof(*dpu));
 	if (!dpu)
 		return ENOMEM;
-	dpu->variant = &dpu_v9_0_sm8550;
+	dpu->variant = variant;
 	dpu->base = zalloc(dpu->variant->maximum_offset + 4);
 	if (!dpu->base)
 		return ENOMEM;
@@ -273,7 +274,7 @@ static int command_panel_case(struct mdss_fixture *fixture)
 	r = dma_set_mask_and_coherent(&fixture->dev, UINT32_MAX);
 	if (!r)
 		r = dpu_crtc_ops.atomic_enable(&pipe->crtc, &mode);
-	require_panel(!r, "SM8550 catalog enables a native command panel with interface TE");
+	require_panel(!r, "the catalog enables a native command panel with interface TE");
 	for (unsigned int frame = 0; frame < 2; frame++) {
 		uint64_t events = pipe->frame_events, vblank = pipe->crtc.vblank_count;
 		unsigned int kicks = pipe->command_kicks;
@@ -284,6 +285,14 @@ static int command_panel_case(struct mdss_fixture *fixture)
 			r = dpu_crtc_ops.atomic_flush(&pipe->crtc);
 		require_panel(!r && pipe->frame_pending && pipe->command_kicks == kicks + 1,
 			"native framebuffer update submits a fresh command CTL kick");
+		if (!frame && variant == &dpu_v12_4_eliza) {
+			pipe->commit_nonblocking = false;
+			r = dpu_crtc_ops.atomic_flush(&pipe->crtc);
+			pipe->commit_nonblocking = true;
+			require_panel(r == ETIMEDOUT && pipe->frame_pending &&
+				pipe->frame_events == events && pipe->crtc.vblank_count == vblank,
+				"the first commit times out safely with both TE and DMA done absent");
+		}
 		require_panel(panel_event(fixture, false) && pipe->frame_pending &&
 			pipe->frame_events == events && pipe->crtc.vblank_count == vblank + 1,
 			"panel TE crosses MDSS and reports vblank while DMA remains pending");
@@ -328,7 +337,7 @@ static int command_panel_case(struct mdss_fixture *fixture)
 		require_panel(!r && dpu_read(dpu, 0x69000 + PP_DSC_MODE) == 1 &&
 			(dpu_read(dpu, 0x35000 + INTF_CONFIG2) & (BIT(0) | BIT(12))) ==
 			(BIT(0) | BIT(12)),
-			"SM8550 compression uses its DSC engine and matching interface pixel bus");
+			"compression uses the first DSC engine and its matching interface pixel bus");
 	}
 	require_panel(!dpu_crtc_ops.atomic_disable_checked(&pipe->crtc),
 		"retire the idle compressed panel configuration");
@@ -606,7 +615,9 @@ static int mdss_cascade_case(const char *compatible)
 		"leave a masked child undispatched and report only the parent miss");
 	fixture->regs[MDSS_TEST_STATUS] = 0;
 	irq_enable(fixture->child_irq[0]);
-	require(!command_panel_case(fixture), "complete command panel frames through native MDSS");
+	require(!command_panel_case(fixture, !strcmp(compatible, "qcom,mdss") ?
+				    &dpu_v12_4_eliza : &dpu_v9_0_sm8550),
+		"complete command panel frames through native MDSS");
 	if (!strcmp(compatible, "qcom,mdss"))
 		require(!split_dsc_panel_case(fixture), "configure two independent downstream DSI outputs");
 	before = fixture->masks;
