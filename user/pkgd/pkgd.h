@@ -71,6 +71,7 @@ enum pkgd_fault{
 	PKGD_FAULT_REMOVE_DATA_CRASH,
 	PKGD_FAULT_DATA_BEGIN_CRASH,
 	PKGD_FAULT_DATA_IDENTITY_CRASH,
+	PKGD_FAULT_DATA_CHOWN_CRASH,
 };
 
 extern void pkgd_test_fault(unsigned mask);

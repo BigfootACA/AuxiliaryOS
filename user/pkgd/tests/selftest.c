@@ -2927,6 +2927,7 @@ static void fault_transaction_tests(const char*first,const char*second){
 	};
 	pkgd_manifest*manifests=calloc(2,sizeof(*manifests));
 	char first_hash[65],second_hash[65],message[160];
+	int chown_recovery;
 	if(!manifests||load(first,manifests)<0||load(second,manifests+1)<0){
 		free(manifests);
 		check(0,"load fault transaction packages");return;
@@ -2948,6 +2949,14 @@ static void fault_transaction_tests(const char*first,const char*second){
 	pkgd_test_fault(0);
 	check(pkgd_test_recover()==0&&!pkgd_test_pending()&&!store_state(0),
 		"restart recovers a root created before its identity journal write");
+	check(crashed_install(first,1U<<PKGD_FAULT_DATA_CHOWN_CRASH)==0&&pkgd_test_pending(),
+		"SIGKILL after data root creation before ownership leaves a recoverable state");
+	pkgd_test_fault(0);
+	chown_recovery=pkgd_test_recover();
+	if(chown_recovery<0)printf("data root ownership recovery failed at %s: %s\n",
+		pkgd_test_stage(),strerror(errno));
+	check(chown_recovery==0&&!pkgd_test_pending()&&!store_state(0),
+		"restart repairs ownership after an interrupted data root creation");
 	for(size_t i=0;i<sizeof(install_faults)/sizeof(install_faults[0]);i++){
 		snprintf(message,sizeof(message),"install fault %u leaves no residue",install_faults[i]);
 		check(install_file(first,1U<<install_faults[i])<0,message);

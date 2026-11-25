@@ -391,7 +391,11 @@ static int data_child_prepare(int parent,const char*name,uid_t uid,bool*existing
 		if(fd>=0&&!made)*existing=true;
 	}
 	if(fd<0){if(errno==ELOOP||errno==ENOTDIR)errno=EEXIST;return -1;}
-	if(made&&(fchown(fd,uid,uid)<0||fchmod(fd,0700)<0)){
+	if(made&&fchown(fd,uid,uid)<0){
+		saved=errno;close(fd);(void)unlinkat(parent,name,AT_REMOVEDIR);errno=saved;return -1;
+	}
+	if(made&&FAULT(PKGD_FAULT_DATA_CHOWN_CRASH))kill(getpid(),SIGKILL);
+	if(made&&fchmod(fd,0700)<0){
 		saved=errno;close(fd);(void)unlinkat(parent,name,AT_REMOVEDIR);errno=saved;return -1;
 	}
 	if(data_dir_verify(fd,uid)<0){close(fd);errno=EEXIST;return -1;}
@@ -1527,7 +1531,13 @@ static int transaction_data_refresh(pkgd_transaction*transaction){
 		transaction->data_root_created=true;changed=true;
 	}
 	dir=openat(parent,transaction->data_id,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
-	if(dir<0||data_dir_verify(dir,transaction->data_uid)<0||fstat(dir,&root)<0)goto done;
+	if(dir<0||fstat(dir,&root)<0)goto done;
+	if(!transaction->data_root_identity_valid&&transaction->data_root_create_started&&
+	   root.st_uid==0&&root.st_gid==0&&(root.st_mode&07777)==0700){
+		if(fchown(dir,transaction->data_uid,transaction->data_uid)<0||
+		   fchmod(dir,0700)<0||data_dir_verify(dir,transaction->data_uid)<0)goto done;
+	}
+	if(data_dir_verify(dir,transaction->data_uid)<0)goto done;
 	if(transaction->data_root_identity_valid){
 		if(transaction->data_root_dev!=root.st_dev||transaction->data_root_ino!=root.st_ino){
 			errno=EACCES;goto done;
