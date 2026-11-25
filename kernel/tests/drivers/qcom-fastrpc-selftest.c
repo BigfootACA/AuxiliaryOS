@@ -57,6 +57,7 @@ static bool fastrpc_node_permissions(void)
 extern int fastrpc_test_fixed_pool_allocation(void);
 extern int fastrpc_test_pool_release_failure(void);
 extern int fastrpc_test_timeout_retention(void);
+extern int fastrpc_test_dma_table_ownership(void);
 
 struct fastrpc_fixture {
 	uint32_t storage[1024];
@@ -437,6 +438,8 @@ static int qcom_fastrpc_selftest(void)
 	      "retain an assigned pool when secure ownership restore fails");
 	check(!fastrpc_test_timeout_retention(),
 	      "retain a timed-out context until a response completes it");
+	check(!fastrpc_test_dma_table_ownership(),
+	      "keep a DMA record owned by a different descriptor table");
 	if (fdt_setprop(fixture->tree, config_node, "memory-region",
 			&dynamic_mem, sizeof(dynamic_mem))) {
 		r = EINVAL;

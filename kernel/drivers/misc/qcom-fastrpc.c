@@ -65,6 +65,12 @@ struct fastrpc_buffer_map {
 	bool input;
 };
 
+struct fastrpc_dma_entry {
+	fd_table *table;
+	file *file;
+	int fd;
+};
+
 struct fastrpc_context {
 	fastrpc_channel *channel;
 	fastrpc_user *user;
@@ -124,16 +130,45 @@ struct fastrpc_channel {
 struct fastrpc_user {
 	fastrpc_channel *channel;
 	mutex dma_lock;
-	struct {
-		file *file;
-		int fd;
-	} dma[FASTRPC_MAX_DMA_BUFFS];
+	struct fastrpc_dma_entry dma[FASTRPC_MAX_DMA_BUFFS];
 	size_t dma_count;
 	unsigned int refs;
 	int32_t client_id;
 	unsigned int process_domain;
 	bool attached;
 };
+
+static bool fastrpc_dma_entry_stale(const struct fastrpc_dma_entry *entry,
+					    fd_table *table, file *current)
+{
+	if (entry->table != table)
+		return false;
+	return current != entry->file;
+}
+
+int fastrpc_test_dma_table_ownership(void)
+{
+	fd_table *owner = fdtable_new();
+	fd_table *other = owner ? fdtable_clone(owner) : NULL;
+	file *buffer = file_new();
+	struct fastrpc_dma_entry entry = {
+	    .table = owner,
+	    .file = buffer,
+	    .fd = 7,
+	};
+	int r = EIO;
+
+	if (owner && other && buffer &&
+	    !fastrpc_dma_entry_stale(&entry, other, NULL))
+		r = 0;
+	if (buffer)
+		file_unref(buffer);
+	if (other)
+		fdtable_unref(other);
+	if (owner)
+		fdtable_unref(owner);
+	return r;
+}
 
 static spinlock fastrpc_lock = spinlock_initiator;
 static fastrpc_channel *fastrpc_channels;
@@ -1913,8 +1948,10 @@ static int fastrpc_device_close(file *fo)
 		dev_warn(user->channel->dev, "FastRPC release failed: %s",
 			 strerror(release_error));
 	(void)mutex_lock_uninterruptible(&user->dma_lock);
-	for (size_t i = 0; i < user->dma_count; i++)
+	for (size_t i = 0; i < user->dma_count; i++) {
 		file_unref(user->dma[i].file);
+		fdtable_unref(user->dma[i].table);
+	}
 	user->dma_count = 0;
 	mutex_unlock(&user->dma_lock);
 	fo->private = NULL;
@@ -1925,28 +1962,38 @@ static int fastrpc_device_close(file *fo)
 static int fastrpc_alloc_dma(fastrpc_user *user, mm_struct *mm, uint64_t value)
 {
 	struct fastrpc_alloc_dma_buf request;
+	task *task = task_current();
+	fd_table *table = task && task->files ? fdtable_ref(task->files) : NULL;
 	file *dma_file = NULL;
 	int fd, r;
 
 	r = fastrpc_user_read(mm, &request, value, sizeof(request));
 	if (r)
-		return r;
+		goto unlock_table;
 	if (request.flags || !request.size ||
 	    request.size > FASTRPC_MAX_BUFFER_SIZE)
-		return EINVAL;
+		goto invalid;
+	if (!table) {
+		r = EBADF;
+		goto unlock_table;
+	}
 	r = mutex_lock_uninterruptible(&user->dma_lock);
 	if (r)
-		return r;
+		goto unlock_table;
 	for (size_t i = 0; i < user->dma_count;) {
-		file *current = fd_get(user->dma[i].fd);
+		file *current = NULL;
+
+		if (user->dma[i].table == table)
+			current = fd_get(user->dma[i].fd);
 
 		if (current)
 			file_unref(current);
-		if (current == user->dma[i].file) {
+		if (!fastrpc_dma_entry_stale(&user->dma[i], table, current)) {
 			i++;
 			continue;
 		}
 		file_unref(user->dma[i].file);
+		fdtable_unref(user->dma[i].table);
 		user->dma_count--;
 		memmove(&user->dma[i], &user->dma[i + 1],
 			(user->dma_count - i) * sizeof(user->dma[0]));
@@ -1965,6 +2012,7 @@ static int fastrpc_alloc_dma(fastrpc_user *user, mm_struct *mm, uint64_t value)
 		r = -fd;
 		goto unlock;
 	}
+	user->dma[user->dma_count].table = fdtable_ref(table);
 	user->dma[user->dma_count].file = file_ref(dma_file);
 	user->dma[user->dma_count++].fd = fd;
 	request.fd = fd;
@@ -1981,31 +2029,48 @@ static int fastrpc_alloc_dma(fastrpc_user *user, mm_struct *mm, uint64_t value)
 	goto unlock;
 fail:
 	fd_unreserve(fd);
+	fdtable_unref(user->dma[user->dma_count - 1].table);
 	file_unref(user->dma[user->dma_count - 1].file);
 	user->dma_count--;
 	file_unref(dma_file);
 unlock:
 	mutex_unlock(&user->dma_lock);
+	fdtable_unref(table);
+	return r;
+invalid:
+	r = EINVAL;
+unlock_table:
+	fdtable_unref(table);
 	return r;
 }
 
 static int fastrpc_free_dma(fastrpc_user *user, int fd)
 {
+	task *task = task_current();
+	fd_table *table = task && task->files ? fdtable_ref(task->files) : NULL;
 	int r = EBADF;
 
-	if (mutex_lock_uninterruptible(&user->dma_lock))
+	if (!table)
+		return EBADF;
+	if (mutex_lock_uninterruptible(&user->dma_lock)) {
+		fdtable_unref(table);
 		return EBUSY;
+	}
 	for (size_t i = 0; i < user->dma_count; i++) {
-		if (user->dma[i].fd != fd)
+		if (user->dma[i].fd != fd || user->dma[i].table != table)
 			continue;
 		r = fd_close_exact(fd, user->dma[i].file);
+		if (r)
+			break;
 		file_unref(user->dma[i].file);
+		fdtable_unref(user->dma[i].table);
 		user->dma_count--;
 		memmove(&user->dma[i], &user->dma[i + 1],
 			(user->dma_count - i) * sizeof(user->dma[0]));
 		break;
 	}
 	mutex_unlock(&user->dma_lock);
+	fdtable_unref(table);
 	return r;
 }
 
