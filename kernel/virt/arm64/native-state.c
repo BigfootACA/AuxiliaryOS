@@ -36,6 +36,7 @@ int arm64_native_vcpu_set_state(arm64_native_vcpu*vcpu,const arm64_native_state*
 	if((context->guest.sys[NATIVE_SCTLR]^state->sys[NATIVE_SCTLR])&NATIVE_CACHE_CONTROLS)
 		__atomic_store_n(&vcpu->cache_ready,false,__ATOMIC_RELEASE);
 	memcpy(&context->guest,state,sizeof(*state));
+	vcpu->setway_flushed=false;
 	context->guest.sys[NATIVE_MPIDR]|=UINT64_C(1)<<31;
 	__atomic_store_n(&vcpu->stopped,false,__ATOMIC_RELEASE);
 	__atomic_store_n(&vcpu->busy,0,__ATOMIC_RELEASE);

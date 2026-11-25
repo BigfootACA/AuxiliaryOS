@@ -302,6 +302,12 @@ static bool guest_cached(const arm64_native_state*state){
 	return (state->sys[NATIVE_SCTLR]&(NATIVE_SCTLR_M|NATIVE_SCTLR_C))==(NATIVE_SCTLR_M|NATIVE_SCTLR_C);
 }
 
+static void retire_setway_once(arm64_native_vcpu*vcpu,bool instructions){
+	if(vcpu->setway_flushed)return;
+	retire_guest_cache(vcpu->vm,instructions);
+	vcpu->setway_flushed=true;
+}
+
 static bool retire_cache_operand(arm64_native_vm*vm,const native_vcpu_context*context,arm64_guest_cache_kind kind){
 	uint64_t esr=context->esr;
 	if(kind!=GUEST_CACHE_DATA_VA&&kind!=GUEST_CACHE_INSTRUCTION_VA)return false;
@@ -466,7 +472,9 @@ int arm64_native_vcpu_run_flags(arm64_native_vcpu*vcpu,unsigned budget_us,unsign
 		 * for NV1 permissions: AP[1]/XN/user separation cannot deny that read.
 		 * Resolve owned backing; global or unresolved operations keep the
 		 * complete retirement fallback. Named lower AT remains a client exit. */
-		if(!retire_cache_operand(vcpu->vm,context,maintenance))retire_guest_cache(vcpu->vm,instructions);
+		if(maintenance==GUEST_CACHE_DATA_ALL||maintenance==GUEST_CACHE_INSTRUCTION_ALL)
+			retire_setway_once(vcpu,instructions);
+		else if(!retire_cache_operand(vcpu->vm,context,maintenance))retire_guest_cache(vcpu->vm,instructions);
 	}
 	if(!result){
 		exit->reason=context->exit;

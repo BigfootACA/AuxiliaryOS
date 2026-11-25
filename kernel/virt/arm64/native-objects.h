@@ -30,6 +30,7 @@ struct arm64_native_vcpu{
 	unsigned timer_levels;
 	bool stopped;
 	bool cache_ready;
+	bool setway_flushed;
 	/* VM.lock guards eligibility for grants checked before memory publication. */
 	bool memory_entry_ready;
 	arm64_native_vm*vm;
