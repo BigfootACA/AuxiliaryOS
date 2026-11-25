@@ -1718,8 +1718,11 @@ static void clear_large_test(void){
 		if(fd<0||fchown(fd,runtime,runtime)<0)ok=false;
 		if(fd>=0)close(fd);
 	}
-	if(ok&&dir>=0&&(large=openat(dir,"large",O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600))>=0)
-		ok=ftruncate(large,(off_t)PKGD_EXPANDED_MAX+1U)==0&&fchown(large,runtime,runtime)==0;
+	if(ok&&dir>=0){
+		large=openat(dir,"large",O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
+		ok=large>=0&&ftruncate(large,(off_t)PKGD_EXPANDED_MAX+1U)==0&&
+			fchown(large,runtime,runtime)==0;
+	}
 	if(large>=0)close(large);
 	if(ok&&dir>=0){
 		int linked=(int)syscall(SYS_linkat,dir,"large",dir,"large-link",0);
@@ -1815,7 +1818,7 @@ static void clear_boundary_tests(void){
 	check(mkdir(mountpoint,0700)==0&&chown(mountpoint,runtime,runtime)==0&&
 		(mounted=mount("tmpfs",mountpoint,"tmpfs",0,NULL)==0),
 		"create an application data mount boundary");
-	if(mounted)check(chown(mountpoint,runtime,runtime)==0&&
+	if(mounted)check(chown(mountpoint,runtime,runtime)==0&&chmod(mountpoint,0700)==0&&
 		package_status("Clear","hello-world")<0&&
 		lstat(mountpoint,&st)==0&&S_ISDIR(st.st_mode),
 		"Clear refuses to cross an application data mount");
