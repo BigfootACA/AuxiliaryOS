@@ -48,8 +48,10 @@ ifeq ($(ARCH),arm64)
 target-kernel-tests += $(O)/kernel/tests/kernel/arm64-reloc-selftest.c.o
 endif
 target-kernel-tests += $(O)/kernel/tests/kernel/atomic-sleep-selftest.c.o
-ifeq ($(ARCH),riscv64)
+ifneq ($(filter riscv64 riscv32,$(ARCH)),)
 target-kernel-tests += $(O)/kernel/tests/kernel/riscv-timebase-selftest.c.o
+endif
+ifeq ($(ARCH),riscv64)
 target-kernel-tests += $(O)/kernel/tests/kernel/riscv-task-irq-selftest.c.o
 endif
 ifneq ($(filter riscv64 riscv32,$(ARCH)),)

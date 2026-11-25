@@ -199,7 +199,8 @@ clocksource*clocksource_get_current(void){
 
 uint64_t clocksource_read(void){
 	clocksource*source;
-	uintn_t flags,raw;
+	uintn_t flags;
+	uint64_t raw;
 	flags=spinlock_lock_irqsave(&time_lock);
 	source=current_source;
 	if(!source){

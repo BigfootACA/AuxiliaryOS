@@ -19,6 +19,10 @@
 static clocksource riscv_clocksource;
 static clockevent_device riscv_clockevent;
 
+#if defined(CONFIG_SELFTEST)
+static uint32_t (*riscv_time_test_reader)(bool high);
+#endif
+
 static uint64_t riscv_timebase(void){
 	of_node cpus;
 	uint32_t frequency=0;
@@ -32,25 +36,74 @@ static uint64_t riscv_timebase(void){
 uint64_t arch_read_cntfrq(void){return riscv_timebase();}
 uint64_t arm_read_cntfrq(void){return riscv_timebase();}
 
-static uint64_t riscv_clocksource_read(clocksource*source){
-	(void)source;
+#if defined(__riscv_xlen) && __riscv_xlen == 32
+static uint32_t riscv_time_read_word(bool high){
+#if defined(CONFIG_SELFTEST)
+	if(riscv_time_test_reader)return riscv_time_test_reader(high);
+#endif
+	uint32_t value;
+	asm volatile("csrr %0,%1":"=r"(value):"i"(high?0xc81:0xc01));
+	return value;
+}
+#endif
+
+static uint64_t riscv_time_read(void){
+#if defined(__riscv_xlen) && __riscv_xlen == 32
+	uint32_t high,low,after;
+	do{
+		high=riscv_time_read_word(true);
+		low=riscv_time_read_word(false);
+		after=riscv_time_read_word(true);
+	}while(high!=after);
+	return ((uint64_t)high<<32)|low;
+#else
 	uint64_t value;
+#if defined(CONFIG_SELFTEST)
+	if(riscv_time_test_reader)return riscv_time_test_reader(false);
+#endif
 	asm volatile("csrr %0,time":"=r"(value));
 	return value;
+#endif
+}
+
+static uint64_t riscv_clocksource_read(clocksource*source){
+	(void)source;
+	return riscv_time_read();
+}
+
+static riscv_sbi_call riscv_timer_set_call(uint64_t deadline){
+	riscv_sbi_call call={
+		.eid=RISCV_SBI_EXT_TIMER,
+		.fid=RISCV_SBI_TIMER_SET,
+	};
+#if defined(__riscv_xlen) && __riscv_xlen == 32
+	call.a0=(uint32_t)deadline;
+	call.a1=(uint32_t)(deadline>>32);
+#else
+	call.a0=deadline;
+#endif
+	return call;
 }
 
 static int riscv_clockevent_set_next_event(
 	uint64_t cycles,clockevent_device*event
 ){
-	riscv_sbi_call call={
-		.eid=RISCV_SBI_EXT_TIMER,
-		.fid=RISCV_SBI_TIMER_SET,
-		.a0=clocksource_read()+cycles,
-	};
+	riscv_sbi_call call=riscv_timer_set_call(clocksource_read()+cycles);
 	(void)event;
 	call=arch_sbi_call(call);
 	return call.error==RISCV_SBI_SUCCESS?0:(int)call.error;
 }
+
+#if defined(CONFIG_SELFTEST)
+void riscv_timer_test_set_reader(uint32_t (*reader)(bool high)){
+	riscv_time_test_reader=reader;
+}
+
+uint64_t riscv_timer_test_read_time(void){return riscv_time_read();}
+riscv_sbi_call riscv_timer_test_set_call(uint64_t deadline){
+	return riscv_timer_set_call(deadline);
+}
+#endif
 
 static void riscv_clockevent_shutdown(clockevent_device*event){
 	(void)event;
