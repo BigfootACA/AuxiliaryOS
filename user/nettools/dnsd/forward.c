@@ -24,6 +24,7 @@ static uint16_t query_id(void){
 #ifdef DNSD_TEST
 static int test_socket_error;
 static size_t test_socket_allocations;
+static size_t test_wait_calls;
 #endif
 
 #ifdef DNSD_TEST
@@ -34,6 +35,21 @@ void dnsd_test_set_socket_error(int error){
 size_t dnsd_test_socket_allocations(void){
 	return test_socket_allocations;
 }
+
+void dnsd_test_reset_wait_calls(void){
+	test_wait_calls=0;
+}
+
+size_t dnsd_test_wait_calls(void){
+	return test_wait_calls;
+}
+
+static int test_wait(int fd,short events,int timeout_ms){
+	test_wait_calls++;
+	return net_wait_fd(fd,events,timeout_ms);
+}
+#else
+#define test_wait net_wait_fd
 #endif
 
 static int test_socket(int family,int type,int protocol){
@@ -132,7 +148,7 @@ static int read_full(int fd,uint8_t*buffer,size_t length,uint64_t deadline){
 			uint64_t now=net_now_ms();
 			int waited;
 			if(now>=deadline)return ETIMEDOUT;
-			waited=net_wait_fd(fd,POLLIN,(int)(deadline-now));
+			waited=test_wait(fd,POLLIN,(int)(deadline-now));
 			if(waited<0)return errno;
 			if(!waited)return ETIMEDOUT;
 			continue;
@@ -153,7 +169,7 @@ static int write_full(int fd,const uint8_t*buffer,size_t length,
 			uint64_t now=net_now_ms();
 			int waited;
 			if(now>=deadline)return ETIMEDOUT;
-			waited=net_wait_fd(fd,POLLOUT,(int)(deadline-now));
+			waited=test_wait(fd,POLLOUT,(int)(deadline-now));
 			if(waited<0)return errno;
 			if(!waited)return ETIMEDOUT;
 			continue;
@@ -179,7 +195,7 @@ static int exchange_tcp(const uint8_t*query,size_t query_length,
 	if(connect(fd,(struct sockaddr*)&target,target_length)<0){
 		int waited;
 		if(errno!=EINPROGRESS){error=errno;goto done;}
-		waited=net_wait_fd(fd,POLLOUT,(int)timeout);
+		waited=test_wait(fd,POLLOUT,(int)timeout);
 		if(waited<0){error=errno;goto done;}
 		if(!waited){error=ETIMEDOUT;goto done;}
 		{
@@ -235,7 +251,7 @@ static int exchange_udp(const uint8_t*query,size_t query_length,
 	if((error=bind_device(fd,link)))goto done;
 	if(sendto(fd,query,query_length,0,(struct sockaddr*)&target,
 	   target_length)<0){error=errno;goto done;}
-	waited=net_wait_fd(fd,POLLIN,(int)timeout);
+	waited=test_wait(fd,POLLIN,(int)timeout);
 	if(waited<0){error=errno;goto done;}
 	if(!waited){error=ETIMEDOUT;goto done;}
 	got=recvfrom(fd,buffer,DNSD_PACKET_MAX,0,(struct sockaddr*)&from,

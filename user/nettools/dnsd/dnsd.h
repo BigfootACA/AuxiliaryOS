@@ -372,6 +372,8 @@ extern int dnsd_forward_validate(const dnsd_server*server,char*error,
 	size_t size);
 extern void dnsd_test_set_socket_error(int error);
 extern size_t dnsd_test_socket_allocations(void);
+extern void dnsd_test_reset_wait_calls(void);
+extern size_t dnsd_test_wait_calls(void);
 extern int dnsd_main(int argc,char**argv);
 
 #endif

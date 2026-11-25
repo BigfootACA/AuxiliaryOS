@@ -34,6 +34,18 @@ static void query_done(dnsd*d,dnsd_job*job,int result,void*data){
 	*answer=result;
 }
 
+struct query_done_info{
+	unsigned calls;
+	int result;
+};
+
+static void query_done_record(dnsd*d,dnsd_job*job,int result,void*data){
+	struct query_done_info*info=data;
+	(void)d;(void)job;
+	info->calls++;
+	info->result=result;
+}
+
 static int bind_ipv4(const char*address,uint16_t port,int type,uint16_t*port_out);
 static int loopback_alias(const char*address,bool add);
 
@@ -778,7 +790,8 @@ static int test_nonblocking_query(void){
 	static dnsd d;
 	static const char upstream_address[]="203.0.113.1";
 	dnsd_job*job=NULL;
-	uint64_t started;
+	struct query_done_info blackhole={0};
+	uint64_t start_ms,after_ms;
 	int result=EPROTO,r,error;
 	bool used=false;
 	struct test_result tests={0};
@@ -800,29 +813,39 @@ static int test_nonblocking_query(void){
 	d.links[0].scope=1;
 	d.timeout_ms=5000;
 	d.attempts=1;
-	started=net_now_ms();
+	dnsd_test_reset_wait_calls();
+	start_ms=net_now_ms();
 	{
 		dnsd_request request={.name="blackhole.test",.type=DNS_TYPE_A,
 			.class_=DNS_CLASS_IN,.uid=1000,.client_id=0x1234,
 			.client_flags=0x0100};
-		test_check(&tests,dnsd_query_start(&d,&request,query_done,&result,
-			&job)==0&&job&&net_now_ms()-started<100,
+		test_check(&tests,dnsd_query_start(&d,&request,query_done_record,
+			&blackhole,&job)==0&&job&&job->used&&job->fd>=0&&
+			blackhole.calls==0&&d.inflight==1&&
+			dnsd_test_wait_calls()==0,
 			"start a blackholed upstream query without waiting for it");
 	}
+	after_ms=net_now_ms();
+	test_check(&tests,job&&
+		job->finish_ms>=start_ms+DNSD_JOB_TOTAL_MS&&
+		job->finish_ms<=after_ms+DNSD_JOB_TOTAL_MS,
+		"bound the blackholed query by the total deadline");
 	{
 		cJSON*local=record("local.test","A","address","192.0.2.7",
 			"static",0);
 		dnsd_request request={.name="local.test",.type=DNS_TYPE_A,
 			.class_=DNS_CLASS_IN,.uid=1001};
-		started=net_now_ms();
 		result=EPROTO;
 		test_check(&tests,dnsd_local_add_json(&d,local,"static",NULL,0)==0&&
 			dnsd_query_start(&d,&request,query_done,&result,NULL)==0&&
-			result==0&&net_now_ms()-started<100,
+			result==0&&blackhole.calls==0&&d.inflight==1,
 			"answer another caller while a forwarded query is pending");
 		cJSON_Delete(local);
 	}
-	dnsd_job_cancel(&d,job);
+	dnsd_job_poll(&d,job->finish_ms);
+	test_check(&tests,blackhole.calls==1&&blackhole.result==ETIMEDOUT&&
+		!job->used&&job->fd<0&&d.inflight==0,
+		"time out the blackholed query and release its job");
 	result=0x55;
 	r=dnsd_query_start(&d,&(dnsd_request){.name="x",.type=DNS_TYPE_A,
 		.class_=3,.uid=1000},query_done,&result,NULL);
