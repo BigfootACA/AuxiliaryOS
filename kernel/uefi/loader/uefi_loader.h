@@ -67,6 +67,7 @@ extern void efi_jump_kernel(void);
 extern int x86_smp_prepare(efi_system_table*st);
 #endif
 extern bool uefi_loader_parse_image(efi_handle hand,efi_system_table*st);
+extern size_t uefi_loader_cmdline_line_length(const char*text,size_t size);
 extern bool uefi_loader_boot_partition(blk_boot_partition*out);
 extern bool uefi_loader_parse_boot_path(const efi_device_path_protocol*path,blk_boot_partition*out);
 extern int uefi_loader_output_register(efi_simple_text_output_protocol*out,const char*name,log_level level);

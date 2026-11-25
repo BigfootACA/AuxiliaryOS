@@ -17,6 +17,13 @@ static bool boot_partition_valid;
 // where a command line is looked for when the firmware supplied none
 #define CMDLINE_DEFAULT_PATH "\\cmdline.txt"
 
+size_t uefi_loader_cmdline_line_length(const char*text,size_t size){
+	size_t len=0;
+	if(!text)return 0;
+	while(len<size&&text[len]!='\r'&&text[len]!='\n')len++;
+	return len;
+}
+
 bool uefi_loader_boot_partition(blk_boot_partition*out){
 	if(unlikely(!out||!boot_partition_valid))return false;
 	*out=boot_partition;
@@ -135,17 +142,18 @@ bool uefi_loader_parse_image(
 		size_t len=0;
 		char*text=uefi_loader_read_file(st,CMDLINE_DEFAULT_PATH,&len);
 		if(text&&len>0){
-			size_t i;
-			// one line, and a text file will have line endings on it
-			for(i=0;i<len;i++)if(text[i]=='\r'||text[i]=='\n'){
-				text[i]=0;
-				break;
+			size_t count=uefi_loader_cmdline_line_length(text,len);
+			if(count){
+				char line[256];
+				size_t shown=MIN(count,sizeof(line)-1);
+				memcpy(line,text,shown);
+				line[shown]=0;
+				log_info("Command line from %s: %s",CMDLINE_DEFAULT_PATH,line);
+				cmdline_append(text,count);
 			}
-			text[len-1<i?len-1:i]=0;
-			if(text[0]){
-				log_info("Command line from %s: %s",CMDLINE_DEFAULT_PATH,text);
-				cmdline_append(text,0);
-			}
+			st->boot_services->free_pages(
+				(efi_address){.ptr=text},round_up(len,PAGE_SIZE)/PAGE_SIZE
+			);
 		}
 	}
 	return true;
