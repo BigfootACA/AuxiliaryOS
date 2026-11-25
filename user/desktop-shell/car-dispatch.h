@@ -1,0 +1,26 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef AUXILIARYOS_USER_DESKTOP_SHELL_CAR_DISPATCH_H
+#define AUXILIARYOS_USER_DESKTOP_SHELL_CAR_DISPATCH_H
+
+#include<stdbool.h>
+#include<stddef.h>
+#include<stdint.h>
+
+typedef enum desktop_shell_car_input_kind{
+	DESKTOP_SHELL_CAR_INPUT_KEY,
+	DESKTOP_SHELL_CAR_INPUT_AXIS,
+	DESKTOP_SHELL_CAR_INPUT_SEARCH,
+}desktop_shell_car_input_kind;
+
+extern bool desktop_shell_car_input_allowed(
+	bool car_mode,bool mobile_home,desktop_shell_car_input_kind kind,
+	bool ctrl,bool alt,bool meta
+);
+
+extern bool desktop_shell_car_page_transition(
+	bool car_mode,bool mobile_home,size_t current_page,size_t requested_page,
+	size_t page_count,size_t capacity,size_t count,size_t*selection
+);
+
+#endif

@@ -4,6 +4,7 @@
 #include"../touchpad.h"
 #include"../axis-navigation.h"
 #include"../car-layout.h"
+#include"../car-dispatch.h"
 #include"../desktop-list.h"
 #include"../desktop-shortcuts.h"
 #include"../keyboard-grid.h"
@@ -303,6 +304,7 @@ static void test_registry_launch_identity(void){
 
 static void test_car_layout(void){
 	desktop_shell_car_layout layout;
+	size_t selection=0;
 	uint32_t edge,gap,available;
 	layout=desktop_shell_car_layout_make(1280,720,12,200,0);
 	edge=shell_prefs_scale(24U,200);
@@ -339,10 +341,20 @@ static void test_car_layout(void){
 		desktop_shell_car_page_selection(1,9,12)==9&&
 		desktop_shell_car_page_selection(2,9,12)==SIZE_MAX,
 		"car page changes select the first visible control and reject empty pages");
-	check(desktop_shell_car_home_active(true,true)&&
-		!desktop_shell_car_home_active(true,false)&&
-		!desktop_shell_car_home_active(false,true),
-		"car keyboard and rotary handling is limited to the mobile home view");
+	check(desktop_shell_car_page_transition(
+		true,true,0,1,2,9,12,&selection)&&selection==9,
+		"Car page dispatch selects the first visible control after a page change");
+	check(!desktop_shell_car_input_allowed(
+		true,false,DESKTOP_SHELL_CAR_INPUT_KEY,false,false,false)&&
+		!desktop_shell_car_input_allowed(
+			true,false,DESKTOP_SHELL_CAR_INPUT_AXIS,false,false,false)&&
+		!desktop_shell_car_input_allowed(
+			true,true,DESKTOP_SHELL_CAR_INPUT_SEARCH,false,false,false)&&
+		desktop_shell_car_input_allowed(
+			true,true,DESKTOP_SHELL_CAR_INPUT_KEY,false,false,false)&&
+		!desktop_shell_car_input_allowed(
+			true,true,DESKTOP_SHELL_CAR_INPUT_KEY,true,false,false),
+		"Car key, wheel and search dispatch are scoped to Home with modifiers blocked");
 }
 
 static void test_input_options(void){

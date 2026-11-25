@@ -4,6 +4,7 @@
 #include"handheld-shell.h"
 #include"axis-navigation.h"
 #include"car-layout.h"
+#include"car-dispatch.h"
 #include"input-options.h"
 #include"touchpad.h"
 #include"desktop-list.h"
@@ -5023,12 +5024,11 @@ static void shell_launcher_set_page(shell_state*state,size_t page){
 	layout=&state->launcher_layout.page;
 	if(page>=layout->page_count||page==layout->page)return;
 	direction=page>layout->page?1:-1;
-	if(desktop_shell_car_home_active(
-		state->car_mode,state->mobile_view==SHELL_MOBILE_HOME
-	)&&layout->capacity)
-		state->launcher_selection=desktop_shell_car_page_selection(
-			page,layout->capacity,state->apps.filtered_count
-		);
+	(void)desktop_shell_car_page_transition(
+		state->car_mode,state->mobile_view==SHELL_MOBILE_HOME,
+		layout->page,page,layout->page_count,layout->capacity,
+		state->apps.filtered_count,&state->launcher_selection
+	);
 	state->launcher_page=page;
 	if(state->ui_mode==SHELL_MODE_MOBILE&&state->mobile_view==SHELL_MOBILE_HOME){
 		state->launcher_selection=shell_mobile_page_selection(state,page);
@@ -5058,8 +5058,9 @@ static void shell_launcher_axis(const struct window_event*event){
 static void shell_car_axis(const struct window_event*event){
 	int steps;
 	size_t selection,page;
-	if(!event||!desktop_shell_car_home_active(
-		shell_main.car_mode,shell_main.mobile_view==SHELL_MOBILE_HOME
+	if(!event||!desktop_shell_car_input_allowed(
+		shell_main.car_mode,shell_main.mobile_view==SHELL_MOBILE_HOME,
+		DESKTOP_SHELL_CAR_INPUT_AXIS,false,false,false
 	))return;
 	if(event->input.input_type&&event->input.input_type!=EV_REL)return;
 	steps=desktop_shell_axis_steps(
@@ -6197,7 +6198,11 @@ static int shell_launcher_selection_key(shell_state*state,uint16_t code){
 	mobile_home=state->ui_mode==SHELL_MODE_MOBILE&&
 		state->mobile_view==SHELL_MOBILE_HOME;
 	if(state->car_mode){
-		if(!desktop_shell_car_home_active(true,state->mobile_view==SHELL_MOBILE_HOME))
+		if(!desktop_shell_car_input_allowed(
+			true,state->mobile_view==SHELL_MOBILE_HOME,
+			DESKTOP_SHELL_CAR_INPUT_KEY,state->ctrl_pressed,
+			state->alt_pressed,state->meta_pressed
+		))
 			return 0;
 	}else if(!mobile_home&&
 		(state->ui_mode!=SHELL_MODE_DESKTOP||!state->launcher_open))return 0;
@@ -6562,7 +6567,10 @@ static int shell_handle_key(shell_state*state,uint16_t code,int32_t value){
 			shell_search_key(state,code))return 0;
 		if(shell_desktop_shortcut_selection_key(state,code))return 0;
 		if(state->ui_mode==SHELL_MODE_MOBILE&&
-			!state->car_mode&&state->mobile_view==SHELL_MOBILE_HOME&&
+			desktop_shell_car_input_allowed(
+				state->car_mode,state->mobile_view==SHELL_MOBILE_HOME,
+				DESKTOP_SHELL_CAR_INPUT_SEARCH,false,false,false
+			)&&
 			shell_search_key(state,code))return 0;
 	}
 	return 0;
