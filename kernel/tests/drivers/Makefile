@@ -231,6 +231,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/gpio-publication-selfte
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/spi-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/geni-spi-dma-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/block-selftest.c.o
+target-kernel-tests-drivers += $(if $(CONFIG_ZRAM),$(O)/kernel/tests/drivers/zram-selftest.c.o)
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/dm-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/storage-readonly-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ata-selftest.c.o

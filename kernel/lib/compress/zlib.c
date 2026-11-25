@@ -59,7 +59,7 @@ static int zlib_encode_header(compressor_stream*s){
 		s->stage_len=6;
 	}
 	s->stage_used=0;
-	if((r=compressor_codec_open(s,15)))return r;
+	if(!s->codec_ctx&&(r=compressor_codec_open(s,15)))return r;
 	return 0;
 }
 
@@ -96,7 +96,7 @@ static int zlib_decode_header(compressor_stream*s,compressor_io*io,
 			s->opts.dictionary_size))return EBADMSG;
 	}
 	if((r=compressor_member_begin(s)))return r;
-	if((r=compressor_codec_open(s,c->header_len>=2?
+	if(!s->codec_ctx&&(r=compressor_codec_open(s,c->header_len>=2?
 		(c->header[0]>>4)+8:15)))return r;
 	s->state=COMPRESSOR_STREAM_DATA;
 	*step=COMPRESSOR_STEP_MORE;

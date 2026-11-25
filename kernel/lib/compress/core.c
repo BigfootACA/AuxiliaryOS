@@ -351,7 +351,14 @@ static void close_codec(compressor_stream*s){
 }
 
 int compressor_member_reset(compressor_stream*s){
-	close_codec(s);
+	int r;
+	if(s->codec_ctx&&s->codec->ops->reset)
+		r=s->codec->ops->reset(s->codec_ctx);
+	else{
+		close_codec(s);
+		r=0;
+	}
+	if(r)return r;
 	s->member_out=0;
 	s->check=check_init(s->desc);
 	s->use_dictionary=false;
@@ -594,6 +601,18 @@ int compressor_stream_finish(compressor_stream*s,compressor_io*io,compressor_ste
 		if(*step!=COMPRESSOR_STEP_MORE)return 0;
 		if(out==io->output_used)return stream_fail(s,EIO);
 	}
+}
+
+int compressor_stream_reset(compressor_stream*s){
+	int r;
+	if(!s){errno=EINVAL;return EINVAL;}
+	s->total_in=s->total_out=s->member_out=0;
+	s->member_count=0;
+	s->error=0;
+	if((r=compressor_member_reset(s))){errno=r;return r;}
+	if(s->op==COMPRESSOR_OP_COMPRESS&&
+		(r=s->desc->ops->encode_header(s))){errno=r;return r;}
+	return 0;
 }
 
 void compressor_stream_close(compressor_stream*s){

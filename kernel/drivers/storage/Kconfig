@@ -24,6 +24,11 @@ config BLK_DEV_NVME
 	bool "NVMe controllers"
 	default y if FULL
 
+config ZRAM
+	bool "Compressed RAM block device"
+	select COMPRESS_ZLIB
+	default y if FULL || QEMU
+
 config UFS
 	bool "UFS controllers"
 	depends on ARM || ARM64 || RISCV

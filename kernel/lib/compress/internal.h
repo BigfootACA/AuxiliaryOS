@@ -20,6 +20,7 @@ typedef struct compressor_codec_ops{
 		const void*dictionary,size_t dictionary_size);
 	int(*process)(void*context,compressor_io*io,compressor_step*step,bool*end);
 	int(*finish)(void*context,compressor_io*io,compressor_step*step,bool*end);
+	int(*reset)(void*context);
 	void(*close)(void*context);
 }compressor_codec_ops;
 

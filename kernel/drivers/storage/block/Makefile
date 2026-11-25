@@ -15,5 +15,6 @@ target-kernel-drivers-storage-block += $(O)/kernel/drivers/storage/block/loop.c.
 target-kernel-drivers-storage-block += $(O)/kernel/drivers/storage/block/loop-objects.c.o
 target-kernel-drivers-storage-block += $(O)/kernel/drivers/storage/block/ramdisk.c.o
 target-kernel-drivers-storage-block += $(O)/kernel/drivers/storage/block/virtio-block.c.o
+target-kernel-drivers-storage-block += $(if $(CONFIG_ZRAM),$(O)/kernel/drivers/storage/block/zram.c.o)
 $(O)/kernel/drivers/storage/block/builtin.a: $(target-kernel-drivers-storage-block)
 target-kernel-drivers-storage += $(O)/kernel/drivers/storage/block/builtin.a

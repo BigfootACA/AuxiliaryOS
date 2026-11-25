@@ -102,6 +102,8 @@ extern int compressor_stream_process(compressor_stream*s,compressor_io*io,
 	compressor_step*step);
 extern int compressor_stream_finish(compressor_stream*s,compressor_io*io,
 	compressor_step*step);
+/* Reuse a stream without releasing its codec workspace. */
+extern int compressor_stream_reset(compressor_stream*s);
 extern void compressor_stream_close(compressor_stream*s);
 
 #ifdef __cplusplus

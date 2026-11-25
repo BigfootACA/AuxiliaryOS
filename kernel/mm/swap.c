@@ -4,12 +4,12 @@
  *
  * SPDX-License-Identifier: LGPL-3.0-or-later
  *
- * A small exact-page swap backend reserved in the kernel image.
+ * A small exact-page swap backend backed by the compressed RAM block device.
  *
  * This is intentionally bounded and allocation-free: it provides real
  * anonymous-page eviction without recursing into a filesystem or block layer
- * while the machine is already short of memory. A future disk backend can
- * replace the storage operations without changing VMA/PTE semantics.
+ * while the machine is already short of memory. The fixed fallback remains
+ * available when the optional block backend cannot be initialized.
  *
  */
 
@@ -23,12 +23,16 @@
 #include<stdbool.h>
 #include<string.h>
 #include<kernel/core/log.h>
+#include<kernel/core/initdata.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/task/context.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/mm/vma.h>
 #include<kernel/mm/swap.h>
+#ifdef CONFIG_ZRAM
+#include<kernel/storage/zram.h>
+#endif
 
 #define MM_SWAP_SLOTS 256
 
@@ -40,8 +44,19 @@ struct swap_slot{
 
 static struct swap_slot swap_slots[MM_SWAP_SLOTS];
 static uint8_t swap_data[MM_SWAP_SLOTS][PAGE_SIZE] cdecl_attr(aligned(PAGE_SIZE));
+#ifdef CONFIG_ZRAM
+static zram_device*swap_zram;
+#endif
 static size_t swap_used=0;
 static spinlock swap_lock=spinlock_initiator;
+
+#ifdef CONFIG_ZRAM
+static void mm_swap_zram_init(void){
+	int r=zram_create("zram0",makedev(ZRAM_MAJOR,0),MM_SWAP_SLOTS*PAGE_SIZE,&swap_zram);
+	if(r)log_warn("create compressed swap device failed: %s",strerror(r));
+}
+REGISTER_TASK_INIT(mm_swap_zram_init);
+#endif
 
 static int find_slot_locked(mm_struct*mm,uintn_t va){
 	unsigned i;
@@ -58,6 +73,9 @@ static int find_free_locked(void){
 }
 
 size_t mm_swap_capacity(void){
+#ifdef CONFIG_ZRAM
+	if(swap_zram)return zram_pages(swap_zram);
+#endif
 	return MM_SWAP_SLOTS;
 }
 
@@ -92,6 +110,14 @@ int mm_swap_store(mm_struct*mm,uintn_t va,const void*data){
 		spinlock_unlock(&swap_lock);
 		RET(ENOSPC);
 	}
+#ifdef CONFIG_ZRAM
+	if(swap_zram){
+		if(zram_store_page(swap_zram,(size_t)slot,data)!=0){
+			spinlock_unlock(&swap_lock);
+			RET(ENOSPC);
+		}
+	}else
+#endif
 	memcpy(swap_data[slot],data,PAGE_SIZE);
 	swap_slots[slot].mm=mm;
 	swap_slots[slot].va=va;
@@ -110,6 +136,15 @@ int mm_swap_read(mm_struct*mm,uintn_t va,void*data){
 		spinlock_unlock(&swap_lock);
 		RET(ENOENT);
 	}
+#ifdef CONFIG_ZRAM
+	if(swap_zram){
+		int r=zram_read_page(swap_zram,(size_t)slot,data);
+		if(r){
+			spinlock_unlock(&swap_lock);
+			return r;
+		}
+	}else
+#endif
 	memcpy(data,swap_data[slot],PAGE_SIZE);
 	spinlock_unlock(&swap_lock);
 	return 0;
@@ -124,6 +159,9 @@ bool mm_swap_discard(mm_struct*mm,uintn_t va){
 		spinlock_unlock(&swap_lock);
 		return false;
 	}
+#ifdef CONFIG_ZRAM
+	if(swap_zram)zram_discard_page(swap_zram,(size_t)slot);
+#endif
 	memzero(&swap_slots[slot],sizeof(swap_slots[slot]));
 	if(swap_used>0)swap_used--;
 	spinlock_unlock(&swap_lock);
@@ -138,6 +176,9 @@ size_t mm_swap_discard_range(mm_struct*mm,uintn_t start,uintn_t end){
 	for(i=0;i<MM_SWAP_SLOTS;i++){
 		if(!swap_slots[i].used||swap_slots[i].mm!=mm)continue;
 		if(swap_slots[i].va<start||swap_slots[i].va>=end)continue;
+		#ifdef CONFIG_ZRAM
+		if(swap_zram)zram_discard_page(swap_zram,i);
+		#endif
 		memzero(&swap_slots[i],sizeof(swap_slots[i]));
 		if(swap_used>0)swap_used--;
 		discarded++;
@@ -163,6 +204,14 @@ int mm_swap_clone_page(mm_struct*src,mm_struct*dst,uintn_t va){
 		spinlock_unlock(&swap_lock);
 		RET(ENOSPC);
 	}
+	#ifdef CONFIG_ZRAM
+	if(swap_zram){
+		if(zram_clone_page(swap_zram,(size_t)from,(size_t)to)!=0){
+			spinlock_unlock(&swap_lock);
+			RET(ENOSPC);
+		}
+	}else
+#endif
 	memcpy(swap_data[to],swap_data[from],PAGE_SIZE);
 	swap_slots[to].mm=dst;
 	swap_slots[to].va=va;
@@ -184,6 +233,14 @@ int mm_swap_clone_range(mm_struct*src,mm_struct*dst,uintn_t start,uintn_t end){
 			spinlock_unlock(&swap_lock);
 			return -ENOSPC;
 		}
+		#ifdef CONFIG_ZRAM
+		if(swap_zram){
+			if(zram_clone_page(swap_zram,i,(size_t)to)!=0){
+				spinlock_unlock(&swap_lock);
+				return -ENOSPC;
+			}
+		}else
+		#endif
 		memcpy(swap_data[to],swap_data[i],PAGE_SIZE);
 		swap_slots[to].mm=dst;
 		swap_slots[to].va=swap_slots[i].va;

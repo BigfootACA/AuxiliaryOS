@@ -100,7 +100,7 @@ VALID_GROUPS="$VALID_GROUPS compress adb kconf esysmgr early-userspace confd htt
 VALID_GROUPS="$VALID_GROUPS sh script dlopen gui ff settings regedit bcdedit hive"
 VALID_GROUPS="$VALID_GROUPS gui-window-configuration"
 VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fat fd exec mm"
-VALID_GROUPS="$VALID_GROUPS of-api uefi all-smp1 memtest initrd irq logger drivers user"
+VALID_GROUPS="$VALID_GROUPS of-api uefi all-smp1 memtest initrd irq logger drivers user zram"
 VALID_GROUPS="$VALID_GROUPS riscv-task-irq smccc irq-action-race"
 VALID_GROUPS="$VALID_GROUPS signal pipe mmap poweroff bootmgrd sshd ext rofs backtrace"
 VALID_GROUPS="$VALID_GROUPS boot boot-linux window sched socket serial init plain debug verbose maxcpus"
@@ -1640,9 +1640,13 @@ expect_in "image-user" "$LOGDIR/image-user.log" \
 	'image selftest: [1-9][0-9]* passed, 0 failed' \
 	"malformed image inputs are rejected by the shared image decoder"
 run_case "compress-kernel" 1 yes "loglevel=6 driver_selftest=compress kernel_only_test"
+run_case "zram" 1 yes "loglevel=6 driver_selftest=zram kernel_only_test"
 expect_in "compress-kernel" "$LOGDIR/compress-kernel.log" \
 	'compress self test: [1-9][0-9]* passed, 0 failed' \
 	"kernel gzip, zlib and raw deflate decoders enforce limits and checksums"
+expect_in "zram" "$LOGDIR/zram.log" \
+	'zram self test: [1-9][0-9]* passed, 0 failed' \
+	"compressed RAM block storage enforces limits and statistics"
 concat_size=$(stat -c %s "$BUILD_DIR/test-initramfs-concat.cpio")
 run_case "compress-initramfs" 1 concat \
 	"loglevel=6 driver_selftest=initramfs kernel_only_test initrd_expected_size=$concat_size"

@@ -36,6 +36,7 @@ static size_t zlib_memory(compressor_operation op){
 }
 
 static int zlib_open_status(int result){
+	if(result==Z_OK)return 0;
 	if(result==Z_MEM_ERROR)return ENOMEM;
 	if(result==Z_DATA_ERROR)return EBADMSG;
 	if(result==Z_STREAM_ERROR)return EINVAL;
@@ -157,6 +158,16 @@ static int zlib_finish(void*data,compressor_io*io,compressor_step*step,bool*end)
 	return zlib_status(context,r,step,end);
 }
 
+static int zlib_reset(void*data){
+	zlib_context*context=data;
+	int r;
+	if(!context)return EINVAL;
+	r=context->op==COMPRESSOR_OP_COMPRESS?
+		deflateReset(&context->stream):inflateReset(&context->stream);
+	context->ended=false;
+	return zlib_open_status(r);
+}
+
 static void zlib_close(void*data){
 	zlib_context*context=data;
 	if(!context)return;
@@ -171,6 +182,7 @@ static const compressor_codec_ops zlib_ops={
 	.open=zlib_open,
 	.process=zlib_process,
 	.finish=zlib_finish,
+	.reset=zlib_reset,
 	.close=zlib_close,
 };
 
