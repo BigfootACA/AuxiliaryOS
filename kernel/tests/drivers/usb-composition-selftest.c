@@ -665,6 +665,48 @@ static bool enable_ncm_data(composition_model*m){
 		f->endpoints[1]->enabled&&f->endpoints[2]->enabled;
 }
 
+static bool read_mtp_status(composition_model*m){
+	enum{GET_DEVICE_STATUS=0x67,RESPONSE_OK=0x2001};
+	usb_function*f=model_function(m,"mtp");
+	uint8_t status[4];
+	size_t length=0;
+	if(!f)return false;
+	usb_ctrlrequest request={.bRequestType=USB_DIR_IN|USB_TYPE_CLASS|USB_RECIP_INTERFACE,
+		.bRequest=GET_DEVICE_STATUS,.wIndex=usb_cpu_to_le16(usb_function_interface(f,0)),
+		.wLength=usb_cpu_to_le16(sizeof(status))};
+	return model_control(m,request,status,sizeof(status),&length)&&length==sizeof(status)&&
+		usb_get_le16(status)==sizeof(status)&&usb_get_le16(status+2)==RESPONSE_OK;
+}
+
+static void test_mtp_compositions(composition_model*m,ipcbus_kconn*conn){
+	const char*targets[]={"ums,adb,cdc-ncm,mtp","uas,adb,cdc-ncm,mtp"};
+	uint64_t generation;
+	int r;
+	bool ready=enumerate(m,1);
+	check(ready,"enumerate the ADB composition before testing MTP switches");
+	if(!ready)return;
+	unsigned disconnects=m->disconnects;
+	check(guarded_switch(conn,"mtp,ptp,adb",3600,&generation)==EBUSY&&
+		m->disconnects==disconnects&&usb_composite_is_configured(),
+		"reject incompatible image functions without disconnecting ADB");
+	for(unsigned i=0;i<ARRAY_SIZE(targets);i++){
+		r=guarded_switch(conn,targets[i],3600,&generation);
+		bool applied=!r&&wait_switch(conn,true)&&enumerate(m,5);
+		check(applied,i?"enumerate MTP with UAS, ADB and NCM":"enumerate MTP with UMS, ADB and NCM");
+		if(!r){
+			check(applied&&enable_ncm_data(m)&&read_mtp_status(m),
+				"route class requests to the MTP interface while NCM data is active");
+			bool confirmed=applied&&!usb_composite_confirm(generation)&&wait_switch(conn,false);
+			check(confirmed,"keep the confirmed MTP composition");
+			if(confirmed)continue;
+			(void)usb_composite_selftest_expire(generation,false);
+			(void)wait_switch(conn,false);
+		}
+	}
+	check(!usb_composite_set_functions("adb")&&enumerate(m,1)&&!model_function(m,"mtp"),
+		"switch away from MTP and re-enumerate ADB alone");
+}
+
 static dwc3_request*wait_transfer(composition_model*m,dwc3_ep*ep){
 	dwc3_gadget*g=&m->controller;
 	selftest_wait_loop_state("DWC3 endpoint publishes its active transfer",
@@ -2041,6 +2083,7 @@ static int composition_selftest(void){
 	check(wait_switch(conn,false),"publish confirmation without a pending fallback");
 	check(confirm_stays(generation),"a confirmed composition survives its former deadline");
 	test_storage_io(m,conn);
+	test_mtp_compositions(m,conn);
 done:
 	complete_all(&m->request_returned);
 	if(watch)ipcbus_ksub_destroy(watch);
