@@ -3404,6 +3404,7 @@ int __wrap_wm_state_open(wm_state*state,unsigned output,const char*bus_path,bool
 	(void)output;
 	(void)bus_path;
 	(void)once;
+	if(mode)state->mode_set=true,state->output_mode=*mode;
 	if(aux_lv_init()<0)return -1;
 	wm_mock_state_init(state,&mock);
 	state->bus=-1;

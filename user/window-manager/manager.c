@@ -6665,11 +6665,11 @@ int wm_state_open(
 	int saved,length;
 	if(!state||output>WINDOW_OUTPUT_INDEX_MAX){errno=EINVAL;return -1;}
 	memset(state,0,sizeof(*state));
+	if(mode)state->mode_set=true,state->output_mode=*mode;
 	if(!(state->gesture_extra=calloc(1,sizeof(*state->gesture_extra))))return -1;
 	state->navigation_property=-1;
 	state->navigation_epoch=((uint64_t)(uintptr_t)state^wm_now_ms());
 	if(!state->navigation_epoch)state->navigation_epoch=1;
-	if(mode)state->mode_set=true,state->output_mode=*mode;
 	state->output=output;
 	state->once=once;
 	state->bus=state->changed_channel=state->handheld_lifecycle_channel=
