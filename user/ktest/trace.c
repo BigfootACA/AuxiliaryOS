@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+#include"../ktools/trace-dump.h"
 #include<defines.h>
 #include<errno.h>
-#include<ipcbus.h>
 #include<sched.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/stat.h>
 #include<sys/wait.h>
 #include<syscall.h>
 #include<time.h>
@@ -131,11 +132,10 @@ static bool cannot_trace(int bus){
 	return ok;
 }
 
-static bool run_tool(const char*verb,const char*arg,int fd){
+static bool run_tool(const char*verb,const char*arg){
 	pid_t child=fork();
 	if(!child){
 		char*args[]={"trace",(char*)verb,(char*)arg,NULL};
-		if(fd>=0&&dup2(fd,STDOUT_FILENO)<0)_exit(127);
 		execv("/usr/bin/trace",args);
 		_exit(127);
 	}
@@ -146,14 +146,15 @@ static bool check_dump(pid_t child){
 	char path[]="/tmp/trace-test.XXXXXX";
 	int fd=mkstemp(path);
 	if(fd<0)return false;
+	close(fd);
+	FILE*f=run_tool("dump",path)?fopen(path,"r"):NULL;
 	unlink(path);
-	FILE*f=fdopen(fd,"r");
-	if(!f){close(fd);return false;}
+	if(!f)return false;
 	char*data=NULL;
 	cJSON*root=NULL;
 	bool marker=false,sw=false,ordered=true;
 	double last=-1;
-	if(!run_tool("dump",NULL,fileno(f))||fseek(f,0,SEEK_END))goto done;
+	if(fseek(f,0,SEEK_END))goto done;
 	long size=ftell(f);
 	if(size<=0||size>512*1024||fseek(f,0,SEEK_SET))goto done;
 	data=malloc(size+1);
@@ -179,6 +180,65 @@ done:
 	if(!ordered||!marker||(child&&!sw))
 		fprintf(stderr,"trace dump: ordered=%d marker=%d switch=%d\n",ordered,marker,sw);
 	return ordered&&marker&&(!child||sw);
+}
+
+static unsigned dump_reads;
+
+static int fail_second_page(int bus,int64_t capture,int64_t offset,ipcbus_result*out){
+	(void)bus;
+	if(++dump_reads==2&&capture==1&&offset==1)return ESTALE;
+	if(dump_reads!=1||capture||offset)return EINVAL;
+	ipcbus_writer w;
+	ipcbus_writer_init(&w,out->space,sizeof(out->space));
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"capture");ipcbus_write_int(&w,1);
+	ipcbus_write_key(&w,"count");ipcbus_write_int(&w,2);
+	ipcbus_write_key(&w,"dropped");ipcbus_write_int(&w,0);
+	ipcbus_write_key(&w,"events");ipcbus_write_array_begin(&w);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"ts_ns");ipcbus_write_int(&w,1);
+	ipcbus_write_key(&w,"cpu");ipcbus_write_int(&w,0);
+	ipcbus_write_key(&w,"tid");ipcbus_write_int(&w,1);
+	ipcbus_write_key(&w,"next_tid");ipcbus_write_int(&w,2);
+	ipcbus_write_map_end(&w);
+	ipcbus_write_array_end(&w);
+	ipcbus_write_map_end(&w);
+	const void*data;
+	size_t len;
+	int r=ipcbus_writer_finish(&w,&data,&len);
+	if(!r)out->value=ipcbus_view_root(data,len,NULL);
+	ipcbus_writer_fini(&w);
+	return r;
+}
+
+static void check_dump_rollback(int bus){
+	char dir[64],path[80];
+	const char old[]="previous export\n";
+	snprintf(dir,sizeof(dir),"/tmp/trace-rollback.%ld",(long)getpid());
+	if(!check(!mkdir(dir,0700),"create private dump fixture directory"))return;
+	snprintf(path,sizeof(path),"%s/export.json",dir);
+	FILE*f=fopen(path,"w");
+	bool seeded=f&&fputs(old,f)>=0;
+	if(f&&fclose(f))seeded=false;
+	if(check(seeded,"seed a preexisting dump")){
+		dump_reads=0;
+		int r=trace_dump_file(bus,path,fail_second_page);
+		check(r==ESTALE&&dump_reads==2,"report failure reading the second page");
+		char buf[sizeof(old)];
+		f=fopen(path,"r");
+		bool preserved=f&&fread(buf,1,sizeof(buf),f)==sizeof(old)-1&&
+			feof(f)&&!ferror(f)&&!memcmp(buf,old,sizeof(old)-1);
+		if(f)fclose(f);
+		check(preserved,"leave the previous dump intact after a second page failure");
+	}
+	unlink(path);
+	dump_reads=0;
+	int r=trace_dump_file(bus,path,fail_second_page);
+	struct stat st;
+	check(r==ESTALE&&dump_reads==2&&lstat(path,&st)<0&&errno==ENOENT,
+		"leave an absent destination absent after a second page failure");
+	unlink(path);
+	check(!rmdir(dir),"remove temporary dumps after an error");
 }
 
 static bool read_capture(int bus,int64_t*capture,pid_t child,int64_t before,int64_t after,bool wrapped){
@@ -238,11 +298,12 @@ int main(int argc,char**argv){
 	char long_text[65];
 	memset(long_text,'x',sizeof(long_text));
 	check(mark(bus,long_text,sizeof(long_text))==-EMSGSIZE,"reject oversized marker");
-	if(!check(run_tool("start",NULL,-1),"start capture with production tool"))goto done;
+	if(!check(run_tool("start",NULL),"start capture with production tool"))goto done;
 	check(simple(bus,"Start")==-EBUSY&&read_error(bus,0,0)==-EBUSY,"reject start and read during capture");
-	check(run_tool("mark","from tool",-1)&&run_tool("stop",NULL,-1),"production tool records and stops capture");
+	check(run_tool("mark","from tool")&&run_tool("stop",NULL),"production tool records and stops capture");
 	check(mark(bus,"after stop",10)==-ENODATA,"stopped capture rejects new events");
 	check(check_dump(0),"production tool exports its own marker");
+	check_dump_rollback(bus);
 	pid_t child=fork();
 	if(!child){
 		int inherited=ipcbus_import(bus);

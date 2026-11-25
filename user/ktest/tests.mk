@@ -105,7 +105,8 @@ $(O)/user/ktests/busctl-scale-selftest.o:  $(O)/user/ktests/obj/user/busctl/test
 	@$(call objcopy-applet,busctl_scale_selftest_main)
 ktests-aggregates += $(O)/user/ktests/busctl-scale-selftest.o
 
-$(O)/user/ktests/trace-selftest.o: $(O)/user/ktests/obj/user/ktest/trace.c.o
+$(O)/user/ktests/trace-selftest.o: $(O)/user/ktests/obj/user/ktest/trace.c.o \
+		$(O)/user/ktests/obj/user/ktools/trace.c.o $(O)/user/ktests/obj/user/ktools/ipcbus-common.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)

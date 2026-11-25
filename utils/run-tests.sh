@@ -4811,7 +4811,10 @@ expect_in "busctl-scale" "$LOGDIR/busctl-scale.log" \
 	'busctl scale self test done: [1-9][0-9]* passed, 0 failed' \
 	"paged listings stream large namespaces and deep paths"
 
-run_case "trace" 2 yes "loglevel=6 rdinit=/bin/trace-selftest poweroff_after_test"
+run_case "trace" 2 yes "loglevel=6 driver_selftest=trace-capture-limit rdinit=/bin/trace-selftest poweroff_after_test"
+expect_in "trace" "$LOGDIR/trace.log" \
+	'trace capture limit self test done: 3 passed, 0 failed' \
+	"trace capture IDs stop at INT64_MAX without changing the snapshot"
 expect_in "trace" "$LOGDIR/trace.log" \
 	'trace self test done: [1-9][0-9]* passed, 0 failed' \
 	"system trace records and exports scheduler events and user markers together"

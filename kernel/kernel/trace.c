@@ -15,6 +15,9 @@
 #include<kernel/soc/cpu.h>
 #include<kernel/task/task-api.h>
 #include<kernel/time/timer.h>
+#if CONFIG_SELFTEST
+#include<kernel/tests/selftest.h>
+#endif
 
 struct trace_record{
 	uint64_t ns;
@@ -69,25 +72,61 @@ static bool trace_allowed(ipcbus_kcall*call){
 	return initial;
 }
 
+static int trace_start_locked(void){
+	if(capture==INT64_MAX)return -EOVERFLOW;
+	if(system_trace_enabled())return -EBUSY;
+	capture++;
+	head=count=0;
+	dropped=0;
+	last_ns=0;
+	__atomic_store_n(&system_trace_active,true,__ATOMIC_RELAXED);
+	return 0;
+}
+
 static int trace_start(ipcbus_kcall*call,void*priv){
 	(void)priv;
 	if(!trace_allowed(call))return -EPERM;
 	if(!ipcbus_view_is_null(ipcbus_kcall_request(call)))return -EINVAL;
 	if(!timer_is_initialized())return -ENODEV;
 	uintn_t flags=spinlock_lock_irqsave(&trace_lock);
-	int r=0;
-	if(system_trace_enabled())r=-EBUSY;
-	else if(capture==INT64_MAX)r=-EOVERFLOW;
-	else{
-		capture++;
-		head=count=0;
-		dropped=0;
-		last_ns=0;
-		__atomic_store_n(&system_trace_active,true,__ATOMIC_RELAXED);
-	}
+	int r=trace_start_locked();
 	spinlock_unlock_irqrestore(&trace_lock,flags);
 	return r;
 }
+
+#if CONFIG_SELFTEST
+static int trace_capture_limit_selftest(void){
+	uintn_t flags=spinlock_lock_irqsave(&trace_lock);
+	if(system_trace_enabled()){
+		spinlock_unlock_irqrestore(&trace_lock,flags);
+		return EBUSY;
+	}
+	int64_t saved_capture=capture,saved_dropped=dropped;
+	unsigned saved_head=head,saved_count=count;
+	uint64_t saved_ns=last_ns;
+	capture=INT64_MAX-1;
+	bool last=!trace_start_locked()&&capture==INT64_MAX&&system_trace_enabled();
+	bool active=trace_start_locked()==-EOVERFLOW&&capture==INT64_MAX&&system_trace_enabled();
+	__atomic_store_n(&system_trace_active,false,__ATOMIC_RELAXED);
+	head=count=1;
+	dropped=2;
+	last_ns=3;
+	bool stopped=trace_start_locked()==-EOVERFLOW&&capture==INT64_MAX&&!system_trace_enabled()&&
+		head==1&&count==1&&dropped==2&&last_ns==3;
+	__atomic_store_n(&system_trace_active,false,__ATOMIC_RELAXED);
+	capture=saved_capture;
+	dropped=saved_dropped;
+	head=saved_head;
+	count=saved_count;
+	last_ns=saved_ns;
+	spinlock_unlock_irqrestore(&trace_lock,flags);
+	unsigned passed=last+active+stopped;
+	log_info("trace capture limit self test done: %u passed, %u failed",passed,3-passed);
+	return passed==3?0:EIO;
+}
+REGISTER_DRIVER_SELFTEST(trace_capture_limit,"trace-capture-limit",
+	"trace capture ID exhaustion",trace_capture_limit_selftest,SELFTEST_EXPLICIT);
+#endif
 
 static int trace_stop(ipcbus_kcall*call,void*priv){
 	(void)priv;

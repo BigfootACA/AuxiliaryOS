@@ -13,14 +13,15 @@ trace mark 'before workload'
 # Run the workload here.
 trace mark 'after workload'
 trace stop
-trace dump > timeline.json
+trace dump timeline.json
 ```
 
 Open the JSON file in Perfetto's trace viewer. Scheduler switches appear as
 instant events on CPU tracks with previous and next TIDs. Markers appear on
 the calling process and thread's track; their arguments include the CPU.
 The file's `dropped` count reports how many older events were overwritten.
-Export errors produce a nonzero exit status; discard a partial file on error.
+The dump replaces the destination only after all pages have been written.
+On error, the tool removes its temporary file and exits nonzero.
 
 ## ipcbus interface
 
@@ -33,7 +34,7 @@ should not contain secrets.
 
 | Method | Request | Result |
 | --- | --- | --- |
-| `Start` | Null | Starts a new empty capture. Returns `EBUSY` if already running. |
+| `Start` | Null | Starts a new empty capture. Returns `EOVERFLOW` when capture IDs are exhausted, or `EBUSY` while running. |
 | `Stop` | Null | Freezes the capture. Returns `EALREADY` if already stopped. |
 | `Mark` | String of 1–64 printable ASCII bytes | Appends a marker. Returns `ENODATA` if stopped. |
 | `Read` | Map with nonnegative integers `capture` and `offset` | Returns `capture`, retained `count`, `dropped`, and `events`. |
