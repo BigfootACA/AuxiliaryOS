@@ -21,6 +21,7 @@
 #include<kernel/core/fdt.h>
 #include<kernel/core/of.h>
 #include<kernel/core/log.h>
+#include<kernel/core/boot.h>
 #include<kernel/mm/mmio.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/sections.h>
@@ -214,6 +215,20 @@ static int ramoops_putc(device*dev,bool nonblock,uint8_t c){
 	return 1;
 }
 
+static ssize_t ramoops_log_write(device*dev,const char*str,size_t len){
+	struct ramoops_port*port=dev->data;
+	uintn_t flags=irq_save();
+	if(!port||!port->buf||spinlock_trylock(&port->lock)!=0){
+		irq_restore(flags);
+		return 0;
+	}
+	if(unlikely(!ramoops_buffer_valid(port)))ramoops_reset_buffer(port);
+	ramoops_buffer_write(port->buf,port->capacity,str,len);
+	spinlock_unlock(&port->lock);
+	irq_restore(flags);
+	return (ssize_t)len;
+}
+
 int ramoops_resolve_region(device*dev,uint64_t*physical,uint64_t*total){
 	of_phandle_args region;
 	fdt tree;
@@ -272,8 +287,9 @@ static int ramoops_probe(device*dev){
 	port->buf=(void*)((uintptr_t)port->mapping+memory_offset+offset);
 	port->capacity=zone_size-sizeof(*port->buf);
 	spinlock_init(&port->lock);
-	if(!ramoops_buffer_valid(port))ramoops_reset_buffer(port);
-	ramoops_replay_previous(port);
+	if(boot_serial_ramoops_trace_selected(dev)||!ramoops_buffer_valid(port))
+		ramoops_reset_buffer(port);
+	else ramoops_replay_previous(port);
 	ramoops_trace_add(port);
 	dev_info(
 		dev,"RAM Oops console 0x%"FMT_HN" bytes at 0x%"FMT_H64" (0x%"FMT_HN"), mem-type %"FMT_U32,
@@ -323,6 +339,7 @@ static serial_driver ramoops={
 		},
 	},
 	.putc = ramoops_putc,
+	.log_write = ramoops_log_write,
 };
 
 REGISTER_DRIVER(ramoops);

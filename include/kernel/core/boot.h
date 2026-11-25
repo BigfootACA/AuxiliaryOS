@@ -27,6 +27,7 @@ extern int boot_serial_find_console(fdt tree,const char*selection,const char*ear
 /* Whether the command line asks for an early UART console (bootserial=, earlycon). */
 extern bool boot_serial_early_requested(void);
 extern void boot_serial_attach_ramoops(void);
+extern bool boot_serial_ramoops_trace_selected(struct device*dev);
 extern void arch_boot_serial_handoff(void);
 /* An absent boot serial path that names ramoops falls back to its DT record. */
 extern bool boot_serial_ramoops_path(const char*path);

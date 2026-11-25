@@ -49,6 +49,13 @@ REGISTER_EARLY_CMDLINE(earlycon){
 	.target.ptr=earlycon,
 	.val_len=sizeof(earlycon),
 };
+static char ramoops_trace[256];
+REGISTER_EARLY_CMDLINE(ramoops_boot_trace){
+	.key="ramoops.boot_trace=",
+	.type=cmd_cb_str,
+	.target.ptr=ramoops_trace,
+	.val_len=sizeof(ramoops_trace),
+};
 struct serial_match{
 	struct{
 		int off;
@@ -211,6 +218,11 @@ static int serial_path_node(fdt tree,const char*selection){
 	path[strcspn(path,":,")]=0;
 	resolved=path[0]=='/'?path:fdt_get_alias(tree,path);
 	return resolved?fdt_path_offset(tree,resolved):-1;
+}
+
+bool boot_serial_ramoops_trace_selected(device*dev){
+	return ramoops_trace[0]&&dev&&of_node_get_fdt(&dev->of)==fdt_address&&
+		dev->of.node==serial_path_node(fdt_address,ramoops_trace);
 }
 
 int boot_serial_find_console(fdt tree,const char*selection,const char*early,int*node){
@@ -460,7 +472,15 @@ void boot_serial_attach_ramoops(void){
 	int root,node;
 	if(boot_info.source==BOOT_SOURCE_ACPI)return;
 	if((root=fdt_path_offset(fdt_address,"/"))<0)return;
-	if(boot_serial_find_ramoops(fdt_address,root,&node))return;
+	if(ramoops_trace[0]){
+		const driver*drv;
+		node=serial_path_node(fdt_address,ramoops_trace);
+		if(node<0||!(drv=driver_find_by_node(fdt_address,node,NULL))||
+		   strcmp(drv->id,"ramoops")){
+			log_warn("ramoops boot trace node unavailable: %s",ramoops_trace);
+			return;
+		}
+	}else if(boot_serial_find_ramoops(fdt_address,root,&node))return;
 	if((d=device_find_by_node(fdt_address,node))&&d->status==DEVICE_STARTED){
 		boot_serial_replay_log();
 		return;
