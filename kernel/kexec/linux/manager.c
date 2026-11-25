@@ -3,6 +3,7 @@
 #define TAG "kexec-linux"
 #include"linux-private.h"
 #include<kernel/core/log.h>
+#include<kernel/mm/inventory.h>
 
 static mutex image_lock=mutex_initiator("kexec-linux-image");
 static kexec_linux_image*loaded_image;
@@ -150,6 +151,10 @@ int kexec_linux_execute(void){
 	int error=mutex_trylock(&image_lock);
 	if(error)return EBUSY;
 	if(!loaded_image)error=EINVAL;
+	else if(loaded_image->reservation_tracked&&
+		loaded_image->reservation_generation!=kexec_reserved_generation())error=ESTALE;
+	else if(loaded_image->inventory_tracked&&
+		!mm_inventory_snapshot_valid(loaded_image->inventory_generation))error=ESTALE;
 	else{
 		kexec_plan*plan=loaded_image->plan;
 		error=kexec_plan_prepare(plan,&kexec_linux_backend,loaded_image);

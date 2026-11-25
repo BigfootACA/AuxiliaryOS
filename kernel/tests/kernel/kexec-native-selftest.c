@@ -56,7 +56,7 @@ static void*test_fdt(bool memory){
 		fdt_setprop_u32(tree,0,"#size-cells",2))goto fail;
 	if(memory){
 		int node=fdt_add_subnode(tree,0,"memory@90000000");
-		fdt32_t reg[]={cpu_to_fdt32(0x90000000),cpu_to_fdt32(0x100000)};
+		fdt32_t reg[]={0,cpu_to_fdt32(0x90000000),0,cpu_to_fdt32(0x100000)};
 		if(node<0||fdt_setprop_string(tree,node,"device_type","memory")||
 			fdt_setprop(tree,node,"reg",reg,sizeof(reg)))goto fail;
 	}
@@ -64,6 +64,19 @@ static void*test_fdt(bool memory){
 fail:
 	free(tree);
 	return NULL;
+}
+
+static void*test_fdt_existing_reserved(void){
+	void*tree=test_fdt(true);
+	int parent;
+	fdt32_t ranges[6]={0};
+	if(!tree)return NULL;
+	parent=fdt_add_subnode(tree,0,"reserved-memory");
+	if(parent<0||fdt_setprop(tree,parent,"ranges",ranges,sizeof(ranges))){
+		free(tree);
+		return NULL;
+	}
+	return tree;
 }
 
 static void*test_image(size_t*length){
@@ -109,6 +122,44 @@ static int build_file(const void*tree,kexec_linux_image**image){
 		fdtable_unref(temporary);
 	}
 	return error;
+}
+
+static const void*image_dtb(kexec_linux_image*image,size_t*size){
+	uint64_t address=kexec_plan_target(image->plan)->registers[0];
+	for(size_t i=0;i<image->plan->segment_count;i++){
+		kexec_staged_segment*segment=image->plan->segments+i;
+		if(segment->target==address){
+			*size=segment->size;
+			return mm_pinned_data(segment->memory);
+		}
+	}
+	return NULL;
+}
+
+static bool has_reserved_range(const void*tree,uint64_t wanted_base,uint64_t wanted_size){
+	int parent=fdt_path_offset(tree,"/reserved-memory");
+	if(parent<0)return false;
+	int address_cells=fdt_address_cells(tree,0),size_cells=fdt_size_cells(tree,0);
+	int length;
+	const fdt32_t*property=fdt_getprop(tree,parent,"#address-cells",&length);
+	if(property&&length==(int)sizeof(*property))address_cells=(int)fdt32_to_cpu(*property);
+	property=fdt_getprop(tree,parent,"#size-cells",&length);
+	if(property&&length==(int)sizeof(*property))size_cells=(int)fdt32_to_cpu(*property);
+	if(address_cells<1||size_cells<1)return false;
+	int node;
+	fdt_for_each_subnode(node,tree,parent){
+		int length;
+		int tuple=(address_cells+size_cells)*sizeof(fdt32_t);
+		const fdt32_t*reg=fdt_getprop(tree,node,"reg",&length);
+		if(!reg||length<tuple||length%tuple)continue;
+		for(int at=0;at<length;at+=tuple){
+			uint64_t base=0,size=0;
+			for(int cell=0;cell<address_cells;cell++)base=(base<<32)|fdt32_to_cpu(reg[at+cell]);
+			for(int cell=0;cell<size_cells;cell++)size=(size<<32)|fdt32_to_cpu(reg[at+address_cells+cell]);
+			if(base==wanted_base&&size==wanted_size)return true;
+		}
+	}
+	return false;
 }
 
 static int pattern_reader(void*context,size_t offset,void*buffer,size_t size){
@@ -280,6 +331,24 @@ static void file_without_memory(void){
 	free(tree);
 }
 
+static void file_reserved_memory(void){
+	const uint64_t base=UINT64_C(0x400000000),size=3*PAGE_SIZE;
+	void*tree=test_fdt_existing_reserved();
+	kexec_linux_image*image=NULL;
+	if(!check(tree!=NULL,"build a hardware tree with a memory bank"))return;
+	if(!check(!kexec_reserve_physical(base,size),"register a cross-handoff physical reservation"))goto done;
+	int error=build_file(tree,&image);
+	if(check(!error&&image,"load a native Image through the reserved-memory fixture")){
+		size_t dtb_size=0;
+		const void*dtb=image_dtb(image,&dtb_size);
+		check(dtb&&!fdt_check_full(dtb,dtb_size),"locate a complete staged DTB");
+		check(has_reserved_range(dtb,base,size),"publish cross-handoff reservations as static reserved-memory");
+	}
+done:
+	kexec_linux_image_destroy(image);
+	free(tree);
+}
+
 static int selftest(void){
 	passed=failed=0;
 	stream_and_entry();
@@ -287,6 +356,7 @@ static int selftest(void){
 	reserved_range();
 	control_exclusion();
 	file_without_memory();
+	file_reserved_memory();
 	log_info("native kexec core self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

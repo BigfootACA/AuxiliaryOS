@@ -26,8 +26,12 @@ typedef struct kexec_linux_image{
 	kexec_plan*plan;
 	struct kexec_linux_machine*machine;
 	uint64_t generation;
+	uint64_t reservation_generation;
+	uint64_t inventory_generation;
 	uintn_t flags;
 	uint64_t entry;
+	bool reservation_tracked;
+	bool inventory_tracked;
 }kexec_linux_image;
 
 typedef struct kexec_linux_layout{

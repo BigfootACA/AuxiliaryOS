@@ -3,6 +3,7 @@
 #include<boot-fdt.h>
 #include<libfdt.h>
 #include<stdlib.h>
+#include<stdio.h>
 #include<string.h>
 #include<errno.h>
 #include<limits.h>
@@ -53,6 +54,109 @@ static bool has_memory(const void*tree){
 		}
 	}
 	return false;
+}
+
+static bool cells_fit(uint64_t value,unsigned cells){
+	if(!cells||cells>4)return false;
+	return cells>1||value<=UINT32_MAX;
+}
+
+static void write_cells(fdt32_t*cells,unsigned count,uint64_t value){
+	for(unsigned index=0;index<count;index++){
+		cells[count-index-1]=cpu_to_fdt32((uint32_t)value);
+		value>>=32;
+	}
+}
+
+static int reserved_parent(void*tree,int*address_cells,int*size_cells){
+	int parent=fdt_path_offset(tree,"/reserved-memory");
+	if(parent==-FDT_ERR_NOTFOUND){
+		parent=fdt_add_subnode(tree,0,"reserved-memory");
+		if(parent<0)return -ENOSPC;
+		if(fdt_setprop_u32(tree,parent,"#address-cells",*address_cells)||
+			fdt_setprop_u32(tree,parent,"#size-cells",*size_cells)||
+			fdt_setprop(tree,parent,"ranges",NULL,0))return -ENOSPC;
+	}else if(parent<0)return -EINVAL;
+	else{
+		uint32_t cells;
+		int length;
+		const fdt32_t*property=fdt_getprop(tree,parent,"#address-cells",&length);
+		if(property){
+			if(length!=(int)sizeof(*property))return -EINVAL;
+			memcpy(&cells,property,sizeof(cells));
+			*address_cells=(int)fdt32_to_cpu(cells);
+		}else if(length!=-FDT_ERR_NOTFOUND)return -EINVAL;
+		property=fdt_getprop(tree,parent,"#size-cells",&length);
+		if(property){
+			if(length!=(int)sizeof(*property))return -EINVAL;
+			memcpy(&cells,property,sizeof(cells));
+			*size_cells=(int)fdt32_to_cpu(cells);
+		}else if(length!=-FDT_ERR_NOTFOUND)return -EINVAL;
+		if(*address_cells<1||*address_cells>4||*size_cells<1||*size_cells>4)return -EINVAL;
+	}
+	return parent;
+}
+
+int boot_fdt_native_reserve(void**tree,size_t*size,const boot_fdt_range*ranges,size_t count){
+	if(!tree||!*tree||!size||!*size||(count&&!ranges))return EINVAL;
+	if(!count)return 0;
+	size_t old_size=fdt_totalsize(*tree);
+	if(old_size>BOOT_FDT_MAX_SIZE-4096||count>(BOOT_FDT_MAX_SIZE-old_size-4096)/256)return E2BIG;
+	size_t capacity=old_size+4096+count*256;
+	void*copy=malloc(capacity);
+	if(!copy)return ENOMEM;
+	if(fdt_open_into(*tree,copy,capacity)){
+		free(copy);
+		return ENOMEM;
+	}
+	int root=fdt_path_offset(copy,"/");
+	if(root<0){
+		free(copy);
+		return EINVAL;
+	}
+	int address_cells=fdt_address_cells(copy,root),size_cells=fdt_size_cells(copy,root);
+	if(address_cells<1||address_cells>4||size_cells<1||size_cells>4){
+		free(copy);
+		return EINVAL;
+	}
+	int parent=reserved_parent(copy,&address_cells,&size_cells);
+	if(parent<0){
+		int error=-parent;
+		free(copy);
+		return error;
+	}
+	for(size_t index=0;index<count;index++){
+		const boot_fdt_range*range=ranges+index;
+		if(!range->size||range->base>UINT64_MAX-range->size||
+			!cells_fit(range->base,address_cells)||!cells_fit(range->size,size_cells)){
+			free(copy);
+			return EOVERFLOW;
+		}
+		char name[32];
+		snprintf(name,sizeof(name),"kexec-reserved@%llx",(unsigned long long)range->base);
+		int node=fdt_add_subnode(copy,parent,name);
+		fdt32_t reg[8];
+		if(node<0){
+			free(copy);
+			return ENOSPC;
+		}
+		write_cells(reg,address_cells,range->base);
+		write_cells(reg+address_cells,size_cells,range->size);
+		if(fdt_setprop(copy,node,"reg",reg,(address_cells+size_cells)*sizeof(*reg))||
+			fdt_setprop(copy,node,"no-map",NULL,0)){
+			free(copy);
+			return ENOSPC;
+		}
+	}
+	if(fdt_pack(copy)){
+		free(copy);
+		return EINVAL;
+	}
+	void*old=*tree;
+	*tree=copy;
+	*size=fdt_totalsize(copy);
+	free(old);
+	return 0;
 }
 
 static int remove_old_reservations(void*tree,uint64_t old_tree,size_t tree_size,uint64_t initrd,uint64_t end){

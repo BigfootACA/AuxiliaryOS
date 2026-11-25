@@ -6,6 +6,37 @@
 #include<boot-fdt.h>
 #include<kernel/core/kexec-arm64.h>
 
+static int reserved_ranges(kexec_reserved_range*out,size_t*out_count,uint64_t*generation){
+	kexec_reserved_range snapshot[KEXEC_RESERVED_MAX];
+	size_t count=0,used=0;
+	int error=kexec_reserved_snapshot(snapshot,KEXEC_RESERVED_MAX,&count,generation);
+	if(error)return error;
+	for(size_t index=0;index<count;index++){
+		uint64_t base=snapshot[index].base,size=snapshot[index].size;
+		if(!size||base>UINT64_MAX-size)return EOVERFLOW;
+		uint64_t last=base+size;
+		if(last>UINT64_MAX-(PAGE_SIZE-1))return EOVERFLOW;
+		uint64_t start=round_down(base,PAGE_SIZE),end=round_up(last,PAGE_SIZE);
+		bool merged;
+		do{
+			merged=false;
+			for(size_t other=0;other<used;other++){
+				uint64_t other_end=out[other].base+out[other].size;
+				if(start<other_end&&out[other].base<end){
+					start=MIN(start,out[other].base);
+					end=MAX(end,other_end);
+					out[other]=out[--used];
+					merged=true;
+					break;
+				}
+			}
+		}while(merged);
+		out[used++]=(kexec_reserved_range){.base=start,.size=end-start};
+	}
+	*out_count=used;
+	return 0;
+}
+
 int kexec_linux_build_file(
 	mm_struct*mm,int kernel_fd,int initrd_fd,size_t commandline_length,uintn_t commandline_address,uintn_t flags,kexec_linux_image**out
 ){
@@ -64,6 +95,14 @@ int kexec_linux_build_file(
 		initrd_length?BOOT_FDT_INITRD_PLACEHOLDER:0,initrd_length,commandline_length?commandline:NULL,&tree,&tree_length
 	);
 	if(error)goto done;
+	kexec_reserved_range reserved[KEXEC_RESERVED_MAX];
+	boot_fdt_range ranges[KEXEC_RESERVED_MAX];
+	size_t reserved_count=0;
+	uint64_t generation=0;
+	if((error=reserved_ranges(reserved,&reserved_count,&generation)))goto done;
+	for(size_t index=0;index<reserved_count;index++)
+		ranges[index]=(boot_fdt_range){.base=reserved[index].base,.size=reserved[index].size};
+	if(reserved_count&&(error=boot_fdt_native_reserve(&tree,&tree_length,ranges,reserved_count)))goto done;
 	kexec_linux_layout layout;
 	if((error=kexec_linux_find_layout(&header,initrd_length,tree_length,&layout)))goto done;
 	size_t limit=kexec_plan_staging_limit();
@@ -87,6 +126,8 @@ int kexec_linux_build_file(
 		error=errno?:ENOMEM;
 		goto done;
 	}
+	image->reservation_generation=generation;
+	image->reservation_tracked=true;
 	error=kexec_plan_stage_read(
 		image->plan,layout.kernel,kexec_linux_input_read,&kernel,kernel_length,layout.kernel_size,
 		KEXEC_MEMORY_READ|KEXEC_MEMORY_WRITE|KEXEC_MEMORY_EXECUTE

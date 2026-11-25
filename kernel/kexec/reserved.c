@@ -5,13 +5,11 @@
 #include<kernel/core/kexec.h>
 #include<kernel/core/spinlock.h>
 
-#define KEXEC_RESERVED_LIMIT 32U
-
 static spinlock reserved_lock = spinlock_initiator;
 static struct {
 	uint64_t base;
 	uint64_t size;
-} reserved[KEXEC_RESERVED_LIMIT];
+} reserved[KEXEC_RESERVED_MAX];
 static size_t reserved_count;
 static uint64_t reserved_generation;
 
@@ -26,7 +24,7 @@ int kexec_reserve_physical(uint64_t base, uint64_t size)
 	for (size_t i = 0; i < reserved_count; i++)
 		if (reserved[i].base == base && reserved[i].size == size)
 			goto out;
-	if (reserved_count == KEXEC_RESERVED_LIMIT) {
+	if (reserved_count == KEXEC_RESERVED_MAX) {
 		error = ENOSPC;
 		goto out;
 	}
@@ -35,6 +33,31 @@ int kexec_reserve_physical(uint64_t base, uint64_t size)
 	reserved_count++;
 	reserved_generation++;
 out:
+	spinlock_unlock_irqrestore(&reserved_lock, flags);
+	return error;
+}
+
+int kexec_reserved_snapshot(kexec_reserved_range*out,size_t capacity,size_t*count,uint64_t*generation)
+{
+	int error = 0;
+	uintn_t flags;
+
+	if (!count)
+		return EINVAL;
+	flags = spinlock_lock_irqsave(&reserved_lock);
+	*count = reserved_count;
+	if (generation)
+		*generation = reserved_generation;
+	if (reserved_count > capacity)
+		error = ENOSPC;
+	else if (!out && reserved_count)
+		error = EINVAL;
+	else
+		for (size_t i = 0; i < reserved_count; i++)
+			out[i] = (kexec_reserved_range){
+				.base = reserved[i].base,
+				.size = reserved[i].size,
+			};
 	spinlock_unlock_irqrestore(&reserved_lock, flags);
 	return error;
 }
