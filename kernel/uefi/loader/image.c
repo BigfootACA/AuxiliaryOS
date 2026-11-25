@@ -102,6 +102,7 @@ bool uefi_loader_parse_image(
 		boot_partition_valid=uefi_loader_parse_boot_path(path,&boot_partition);
 	if(
 		li->load_options&&li->load_options_size>0&&
+		!(li->load_options_size%sizeof(char16))&&
 		likely((ret=ustr2astrna(li->load_options,li->load_options_size)))
 	){
 		if(ret[0]){

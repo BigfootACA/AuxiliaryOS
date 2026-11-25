@@ -2,6 +2,7 @@
 
 #define TAG "uefi-fdt-loader-test"
 #include"../../uefi/loader/uefi_loader.h"
+#include<efi/efi_string.h>
 #include<libfdt.h>
 #include<kernel/tests/selftest.h>
 
@@ -15,6 +16,8 @@ static void check(bool success,const char*description){
 static int uefi_fdt_loader_test(void){
 	uint8_t blob[128]={0};
 	uint8_t tree[512] cdecl_attr(aligned(8));
+	const uint8_t option_bytes[4]={'A',0,0x42,0};
+	char option[2]={0};
 	struct fdt_header*header=(void*)blob;
 	header->magic=cpu_to_fdt32(FDT_MAGIC);
 	header->totalsize=cpu_to_fdt32(64);
@@ -32,6 +35,11 @@ static int uefi_fdt_loader_test(void){
 		uefi_loader_clear_fdt_reservations(tree);
 		check(fdt_num_mem_rsv(tree)==0,"UEFI loader clears all memory reservations");
 	}
+	check(
+		ustr2astrn(option,sizeof(option),(const char16*)option_bytes,3)==1&&
+		option[0]=='A'&&!option[1],
+		"UTF-16 conversion ignores a trailing partial code unit and retains NUL"
+	);
 	log_info("UEFI FDT loader self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

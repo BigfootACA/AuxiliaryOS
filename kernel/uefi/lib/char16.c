@@ -91,7 +91,7 @@ size_t ustr2astrn(char*dest,size_t dsize,const char16*src,size_t ssize){
 	size_t len=0;
 	if(!dest||dsize<=0||!src||ssize<=0)return 0;
 	memzero(dest,dsize);
-	for(;ssize>0&&dsize>0&&*src;ssize-=sizeof(char16),src++){
+	for(;ssize>=sizeof(*src)&&dsize>1&&*src;ssize-=sizeof(char16),src++){
 		if(*src>=0x100)continue;
 		dsize-=sizeof(char);
 		*dest++=*src,len++;
