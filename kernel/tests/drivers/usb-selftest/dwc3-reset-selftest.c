@@ -262,6 +262,7 @@ static dwc3_gadget*run_stop_test_gadget(uint8_t**registers){
 	gadget->num_eps=4;
 	gadget->hardware_max_speed=USB_SPEED_SUPER_PLUS;
 	gadget->gadget.max_speed=USB_SPEED_SUPER;
+	gadget->gadget.controller_max_speed=USB_SPEED_SUPER_PLUS;
 	gadget->gadget.speed=USB_SPEED_SUPER;
 	gadget->gadget.controller_data=gadget;
 	spinlock_init(&gadget->lock);
@@ -331,6 +332,43 @@ void test_dwc3_restart_preserves_speed(void){
 	check(!dwc3_run_stop_locked(gadget,true)&&gadget->running&&
 	      (dwc3_readl(gadget,DWC3_DCFG)&DWC3_DCFG_SPEED_MASK)==DWC3_DCFG_SUPERSPEED_PLUS,
 	      "start after restart keeps the restored speed");
+	free(gadget);
+	free(registers);
+}
+
+void test_dwc3_restart_caps_speed(void){
+	uint8_t*registers=NULL;
+	dwc3_gadget*gadget=run_stop_test_gadget(&registers);
+	uint32_t dcfg=run_stop_test_dcfg(DWC3_DCFG_SUPERSPEED_PLUS,23);
+	if(unlikely(!gadget||!registers)){
+		check(false,"allocate a DCFG speed-cap fixture");
+		free(gadget);
+		free(registers);
+		return;
+	}
+	gadget->active=true;
+	gadget->hardware_max_speed=USB_SPEED_HIGH;
+	gadget->gadget.controller_max_speed=USB_SPEED_HIGH;
+	gadget->gadget.max_speed=USB_SPEED_HIGH;
+	for(unsigned int i=0;i<gadget->num_eps;i++){
+		gadget->eps[i].gadget=gadget;
+		gadget->eps[i].physical=(uint8_t)i;
+		gadget->eps[i].direction_in=i&1U;
+	}
+	spinlock_init(&gadget->event_lock);
+	dwc3_writel(gadget,DWC3_DCFG,dcfg);
+	dwc3_program_dcfg_locked(gadget);
+	check((dwc3_readl(gadget,DWC3_DCFG)&DWC3_DCFG_SPEED_MASK)==DWC3_DCFG_HIGHSPEED,
+	      "activation honors a maximum-speed high-speed cap");
+	dwc3_writel(gadget,DWC3_DCFG,dcfg);
+	check(!dwc3_restart_locked(gadget)&&
+	      (dwc3_readl(gadget,DWC3_DCFG)&DWC3_DCFG_SPEED_MASK)==DWC3_DCFG_HIGHSPEED,
+	      "restart clamps the controller speed to the high-speed cap");
+	dcfg=(dcfg&~DWC3_DCFG_SPEED_MASK)|DWC3_DCFG_SPEED_MASK;
+	dwc3_writel(gadget,DWC3_DCFG,dcfg);
+	check(!dwc3_restart_locked(gadget)&&
+	      (dwc3_readl(gadget,DWC3_DCFG)&DWC3_DCFG_SPEED_MASK)==DWC3_DCFG_HIGHSPEED,
+	      "restart replaces an invalid speed with the configured cap");
 	free(gadget);
 	free(registers);
 }
@@ -567,7 +605,10 @@ static unsigned recovery_dep_commands;
 
 static void recovery_write_reg(dwc3_gadget*g,unsigned offset,uint32_t value){
 	uint32_t*reg=(uint32_t*)(g->base+offset);
-	if(offset==DWC3_DCTL&&(value&DWC3_DCTL_CSFTRST))value&=~DWC3_DCTL_CSFTRST;
+	if(offset==DWC3_DCTL&&(value&DWC3_DCTL_CSFTRST)){
+		value&=~DWC3_DCTL_CSFTRST;
+		*(uint32_t*)(g->base+DWC3_DCFG)=0;
+	}
 	if(offset>=DWC3_DEPCMD(0)&&offset<DWC3_DEPCMD(g->num_eps)&&
 	   !((offset-DWC3_DEPCMD(0))%16U)){
 		recovery_dep_commands++;
@@ -613,6 +654,8 @@ void test_dwc3_command_recovery(void){
 	gadget->event_dma=0x12341000;
 	gadget->gadget.speed=USB_SPEED_HIGH;
 	gadget->gadget.max_speed=USB_SPEED_SUPER;
+	gadget->gadget.controller_max_speed=USB_SPEED_SUPER_PLUS;
+	gadget->hardware_max_speed=USB_SPEED_SUPER_PLUS;
 	for(unsigned i=0;i<gadget->num_eps;i++){
 		gadget->eps[i].gadget=gadget;
 		gadget->eps[i].physical=(uint8_t)i;
