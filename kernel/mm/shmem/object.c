@@ -25,6 +25,7 @@
 #include<kernel/mm/vma.h>
 #include<kernel/mm/mempolicy.h>
 #include<kernel/mm/cache.h>
+#include<kernel/task/cgroup.h>
 
 typedef struct shmem_object{
 	/* Taken inside a VMA lock on the fault path, so nothing below may sleep. */
@@ -40,6 +41,7 @@ typedef struct shmem_object{
 
 static const file_operations shmem_file_ops;
 static const file_operations shmem_uncached_ops;
+static bool shmem_drop_page(page*p);
 
 static int shmem_offset_to_size(uint64_t offset,size_t*size){
 	size_t narrowed;
@@ -148,9 +150,28 @@ static page*shmem_page(shmem_object*object,size_t offset,bool create){
 	if(unlikely(!(p=mempolicy_alloc_page(
 		object->mempolicy,index,true,0
 	))))return NULL;
+	if(unlikely(cgroup_memory_charge_page(p,CGROUP_MEMORY_FILE))){
+		free_page(p);
+		return NULL;
+	}
+	cgroup_memory_set_file_reclaim(p,shmem_drop_page,object);
 	memzero(page_to_virt(p),PAGE_SIZE);
 	object->pages[index]=p;
 	return p;
+}
+
+static bool shmem_drop_page(page*p){
+	shmem_object*object;
+	bool found=false;
+	if(!p||!(object=p->memory_reclaim_data))return false;
+	spinlock_lock(&object->lock);
+	for(size_t i=0;i<object->page_slots;i++)if(object->pages[i]==p){
+		object->pages[i]=NULL;
+		found=true;
+		break;
+	}
+	spinlock_unlock(&object->lock);
+	return found;
 }
 
 static void*shmem_address(shmem_object*object,page*p,size_t offset){

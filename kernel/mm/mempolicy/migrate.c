@@ -318,6 +318,7 @@ int mm_migrate_user_page_to(
 		owner==mm&&owner_va==va)page_owner_set(new,owner,owner_va);
 	else page_owner_set(new,NULL,0);
 	page_owner_set(old,NULL,0);
+	cgroup_memory_transfer_page(old,new);
 	for(size_t i=0;i<expected;i++)page_ref_dec(old);
 	migration_stats(1);
 	flush=true;

@@ -251,10 +251,29 @@ page*tmpfs_node_page(tmpfs_node*n,size_t off,bool create){
 	if(unlikely(ensure_slots(n,index)!=0))return NULL;
 	/* file_map can be entered with a VMA spinlock and always holds sb->lock. */
 	if(unlikely(!(p=alloc_pages_flags(0,0))))return NULL;
+	if(unlikely(cgroup_memory_charge_page(p,CGROUP_MEMORY_FILE))){
+		free_page(p);
+		return NULL;
+	}
+	cgroup_memory_set_file_reclaim(p,tmpfs_node_drop_page,n);
 	// a fresh page must read as zeroes, it is a hole being filled in
 	memzero(page_to_virt(p),PAGE_SIZE);
 	n->pages[index]=p;
 	return p;
+}
+
+bool tmpfs_node_drop_page(page*p){
+	tmpfs_node*n;
+	bool found=false;
+	if(!p||!(n=p->memory_reclaim_data)||!n->super)return false;
+	spinlock_lock(&n->super->lock);
+	for(size_t i=0;i<n->page_slots;i++)if(n->pages[i]==p){
+		n->pages[i]=NULL;
+		found=true;
+		break;
+	}
+	spinlock_unlock(&n->super->lock);
+	return found;
 }
 
 void tmpfs_node_truncate(tmpfs_super*sb,tmpfs_node*n,size_t size){
@@ -313,6 +332,7 @@ int tmpfs_mount(filesystem*fs,file*root){
 			free(sb);
 			RET(ENOMEM);
 		}
+		sb->root->super=sb;
 		sb->next_ino=2;
 		sb->nodes=1;
 		sb->nodes_limit=MAX((size_t)2,total_pages_count/2);
@@ -392,6 +412,7 @@ static int tmpfs_create_typed(
 		spinlock_unlock(&sb->lock);
 		RET(ENOMEM);
 	}
+	n->super=sb;
 	if(unlikely(sb->next_ino==0))sb->next_ino=2;
 	n->rdev=rdev;
 	if(target){

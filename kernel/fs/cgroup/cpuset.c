@@ -159,7 +159,8 @@ static bool whitespace(const char*buffer,size_t size){
 }
 
 static int subtree_set(cgroup*cg,const char*buffer,size_t size){
-	bool enable=false,disable=false;
+	bool enable=false,disable=false,memory_enable=false,memory_disable=false;
+	bool cpuset_seen=false,memory_seen=false;
 	size_t at=0;
 	while(at<size){
 		while(at<size&&(buffer[at]==' '||buffer[at]=='\t'||buffer[at]=='\n'))at++;
@@ -167,12 +168,19 @@ static int subtree_set(cgroup*cg,const char*buffer,size_t size){
 		bool on=buffer[at]=='+';
 		if(buffer[at]!='+'&&buffer[at]!='-')return EINVAL;
 		at++;
-		if(size-at<6||memcmp(buffer+at,"cpuset",6))return EINVAL;
-		at+=6;
-		if(on)enable=true;
-		else disable=true;
+		if(size-at>=6&&!memcmp(buffer+at,"cpuset",6)){
+			cpuset_seen=true;
+			at+=6;
+			if(on)enable=true;
+			else disable=true;
+		}else if(size-at>=6&&!memcmp(buffer+at,"memory",6)){
+			memory_seen=true;
+			at+=6;
+			if(on)memory_enable=true;
+			else memory_disable=true;
+		}else return EINVAL;
 	}
-	if(enable&&disable)return EINVAL;
+	if((enable&&disable)||(memory_enable&&memory_disable))return EINVAL;
 	spinlock_lock(&cgroup_lock);
 	if(cg->removed){
 		spinlock_unlock(&cgroup_lock);
@@ -186,8 +194,12 @@ static int subtree_set(cgroup*cg,const char*buffer,size_t size){
 			return EBUSY;
 		}
 	}
-	cg->cpuset_subtree=enable;
+	if(cpuset_seen)cg->cpuset_subtree=enable;
 	spinlock_unlock(&cgroup_lock);
+	if(memory_seen){
+		int r=cgroup_memory_subtree_set(cg,memory_enable,memory_disable);
+		if(r)return r;
+	}
 	return cgroup_cpuset_refresh(cg);
 }
 
@@ -262,10 +274,11 @@ int cgroup_cpuset_text(
 			used=nodemask_format_list(&cg->cpuset_mems_effective,buffer,size);
 			break;
 		case CGROUP_CPUSET_SUBTREE:
-			if(cg->cpuset_subtree){
-				memcpy(buffer,"cpuset",7);
-				used=6;
-			}
+			if(cg->cpuset_subtree)
+				used+=(size_t)snprintf(buffer+used,size-used,"cpuset");
+			if(cg->memory_subtree)
+				used+=(size_t)snprintf(buffer+used,size-used,
+					used?" memory":"memory");
 			break;
 		default:
 			spinlock_unlock(&cgroup_lock);

@@ -24,6 +24,7 @@
 #include<kernel/mm/numa.h>
 #include<kernel/mm/oom.h>
 #include<kernel/mm/cache.h>
+#include<kernel/task/cgroup.h>
 #include"page-allocator-private.h"
 #include"page-range-private.h"
 #include<kernel/mm/page-range.h>
@@ -51,6 +52,10 @@ void mark_free_block_locked(page*p,unsigned order){
 		memzero(p[i].slab_bitmap,sizeof(p[i].slab_bitmap));
 		p[i].owner_mm=NULL;
 		p[i].owner_va=0;
+		p[i].memory_cgroup=NULL;
+		p[i].memory_kind=0;
+		p[i].memory_reclaim=NULL;
+		p[i].memory_reclaim_data=NULL;
 		p[i].inuse=0;
 		p[i].objects=0;
 		p[i].user_mappings=p[i].user_executable_mappings=0;
@@ -255,6 +260,10 @@ static page*alloc_pages_locked(const mm_alloc_request_t*request){
 		p[i].cache=NULL,p[i].freelist=NULL;
 		memzero(p[i].slab_bitmap,sizeof(p[i].slab_bitmap));
 		p[i].owner_mm=NULL,p[i].owner_va=0;
+		p[i].memory_cgroup=NULL;
+		p[i].memory_kind=0;
+		p[i].memory_reclaim=NULL;
+		p[i].memory_reclaim_data=NULL;
 		p[i].inuse=0,p[i].objects=0;
 		p[i].user_mappings=p[i].user_executable_mappings=0;
 		p[i].kernel_executable_mappings=0;
@@ -332,6 +341,10 @@ page*mm_page_compact_finish(uintn_t start_pfn,unsigned order){
 		p[i].cache=NULL,p[i].freelist=NULL;
 		memzero(p[i].slab_bitmap,sizeof(p[i].slab_bitmap));
 		p[i].owner_mm=NULL,p[i].owner_va=0;
+		p[i].memory_cgroup=NULL;
+		p[i].memory_kind=0;
+		p[i].memory_reclaim=NULL;
+		p[i].memory_reclaim_data=NULL;
 		p[i].inuse=0,p[i].objects=0;
 		p[i].user_mappings=p[i].user_executable_mappings=0;
 		p[i].kernel_executable_mappings=0;
@@ -480,6 +493,8 @@ void free_pages(page*p,unsigned order){
 	flags=spinlock_lock_irqsave(&page_lock);
 	if((p->flags&(PAGE_FLAG_FREE|PAGE_FLAG_RANGE))||!has_bit(p->flags,PAGE_FLAG_HEAD)||p->order!=order)bad=true;
 	else{
+		/* Charges belong to the physical page, not to any one mapping. */
+		cgroup_memory_uncharge_page(p);
 		if(p->flags&PAGE_FLAG_UNCACHED)cache_inv_data(page_to_virt(p),PAGE_SIZE<<order);
 		mm_inventory_write_begin();
 		p->flags&=~(PAGE_FLAG_HEAD|PAGE_FLAG_SLAB);

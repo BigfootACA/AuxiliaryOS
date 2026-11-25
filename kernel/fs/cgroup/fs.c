@@ -32,6 +32,12 @@ enum cg_kind{
 	CG_CPUSET_CPUS_EFFECTIVE,
 	CG_CPUSET_MEMS,
 	CG_CPUSET_MEMS_EFFECTIVE,
+	CG_MEMORY_CURRENT,
+	CG_MEMORY_MAX,
+	CG_MEMORY_EVENTS,
+	CG_MEMORY_STAT,
+	CG_MEMORY_PEAK,
+	CG_MEMORY_RECLAIM,
 	CG_KINDS,
 };
 
@@ -51,6 +57,12 @@ static const struct{
 	[CG_CPUSET_CPUS_EFFECTIVE]={"cpuset.cpus.effective",0444},
 	[CG_CPUSET_MEMS]={"cpuset.mems",0644},
 	[CG_CPUSET_MEMS_EFFECTIVE]={"cpuset.mems.effective",0444},
+	[CG_MEMORY_CURRENT]={"memory.current",0444},
+	[CG_MEMORY_MAX]={"memory.max",0644},
+	[CG_MEMORY_EVENTS]={"memory.events",0444},
+	[CG_MEMORY_STAT]={"memory.stat",0444},
+	[CG_MEMORY_PEAK]={"memory.peak",0444},
+	[CG_MEMORY_RECLAIM]={"memory.reclaim",0200},
 };
 
 /*
@@ -127,6 +139,18 @@ static int cpuset_kind(uint8_t kind,enum cgroup_cpuset_file*out){
 		case CG_CPUSET_MEMS:*out=CGROUP_CPUSET_MEMS;return 0;
 		case CG_CPUSET_MEMS_EFFECTIVE:*out=CGROUP_CPUSET_MEMS_EFFECTIVE;return 0;
 		case CG_SUBTREE:*out=CGROUP_CPUSET_SUBTREE;return 0;
+		default:return EINVAL;
+	}
+}
+
+static int memory_kind(uint8_t kind,enum cgroup_memory_file*out){
+	switch(kind){
+		case CG_MEMORY_CURRENT:*out=CGROUP_MEMORY_CURRENT;return 0;
+		case CG_MEMORY_MAX:*out=CGROUP_MEMORY_MAX;return 0;
+		case CG_MEMORY_EVENTS:*out=CGROUP_MEMORY_EVENTS;return 0;
+		case CG_MEMORY_STAT:*out=CGROUP_MEMORY_STAT;return 0;
+		case CG_MEMORY_PEAK:*out=CGROUP_MEMORY_PEAK;return 0;
+		case CG_MEMORY_RECLAIM:*out=CGROUP_MEMORY_RECLAIM;return 0;
 		default:return EINVAL;
 	}
 }
@@ -250,6 +274,7 @@ static char*list_text(cgroup*cg,bool threads,size_t*len){
 static char*content(cg_handle*h,size_t*len,bool fresh){
 	char*text=NULL;
 	enum cgroup_cpuset_file which;
+	enum cgroup_memory_file memory;
 	switch(h->kind){
 		case CG_PROCS:return list_text(h->cg,false,len);
 		case CG_THREADS:return list_text(h->cg,true,len);
@@ -267,7 +292,7 @@ static char*content(cg_handle*h,size_t*len,bool fresh){
 			}
 			return text;
 		case CG_TYPE:return (text=strdup("domain\n"))?(*len=7,text):NULL;
-		case CG_CONTROLLERS:return (text=strdup("cpuset\n"))?(*len=7,text):NULL;
+		case CG_CONTROLLERS:return (text=strdup("cpuset\nmemory\n"))?(*len=14,text):NULL;
 		case CG_CPUSET_CPUS:
 		case CG_CPUSET_CPUS_EFFECTIVE:
 		case CG_CPUSET_MEMS:
@@ -276,6 +301,18 @@ static char*content(cg_handle*h,size_t*len,bool fresh){
 			if(!(text=malloc(1024)))return NULL;
 			if(cpuset_kind(h->kind,&which)||
 				cgroup_cpuset_text(h->cg,which,text,1024)){
+				free(text);
+				return NULL;
+			}
+			*len=strlen(text);
+			return text;
+		case CG_MEMORY_CURRENT:
+		case CG_MEMORY_MAX:
+		case CG_MEMORY_EVENTS:
+		case CG_MEMORY_STAT:
+		case CG_MEMORY_PEAK:
+			if(memory_kind(h->kind,&memory)||!(text=malloc(512)))return NULL;
+			if(cgroup_memory_text(h->cg,memory,text,512)){
 				free(text);
 				return NULL;
 			}
@@ -362,6 +399,12 @@ static int cg_write(
 		case CG_CPUSET_MEMS_EFFECTIVE:
 			if((r=cpuset_kind(h->kind,&which))==0)
 				r=cgroup_cpuset_set(h->cg,which,buff,to_write);
+			break;
+		case CG_MEMORY_MAX:
+			r=cgroup_memory_set_max(h->cg,buff,to_write);
+			break;
+		case CG_MEMORY_RECLAIM:
+			r=cgroup_memory_reclaim_write(h->cg,buff,to_write);
 			break;
 		default:return EINVAL;
 	}

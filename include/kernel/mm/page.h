@@ -40,6 +40,8 @@ struct address_space;
 typedef struct kmem_cache kmem_cache;
 typedef struct mm_shrinker mm_shrinker;
 struct mm_struct;
+struct cgroup;
+typedef bool(*page_memory_reclaim_fn)(struct page*page);
 /*
  * The cache is opaque, so the type is complete enough to declare against as
  * soon as the typedef exists. Without this the three kmem_cache_* prototypes
@@ -127,6 +129,11 @@ struct page{
 	// exclusive user mapping, NULL for kernel, free, or shared pages
 	struct mm_struct*owner_mm;
 	uintn_t owner_va;
+	/* One resident page charge, held until the last physical reference dies. */
+	struct cgroup*memory_cgroup;
+	uint8_t memory_kind;
+	page_memory_reclaim_fn memory_reclaim;
+	void*memory_reclaim_data;
 	/* Physical-use accounting survives COW/shared aliases and owner_mm changes. */
 	uint32_t user_mappings;
 	uint32_t user_executable_mappings;

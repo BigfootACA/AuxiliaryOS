@@ -93,6 +93,12 @@ static int populate_page_storage_locked(mm_struct*mm,vm_area*a,uintn_t addr,file
 		if(unlikely(!(p=mempolicy_alloc_page(
 			a->mempolicy,(va-a->start)/PAGE_SIZE,true,MM_ALLOC_MOVABLE
 		))))return ENOMEM;
+		if(unlikely(cgroup_memory_charge_page(
+			p,a->backing?CGROUP_MEMORY_FILE:CGROUP_MEMORY_ANON
+		))){
+			free_page(p);
+			return EACCES;
+		}
 		dst=page_to_virt(p);
 		if(swapped){
 			if(unlikely((r=mm_swap_read(mm,va,dst))!=0)){
@@ -137,6 +143,11 @@ static int file_fault_read_prepare(file*backing,vm_area*a,uintn_t addr,file_faul
 	if(unlikely(!(read->page=mempolicy_alloc_page(
 		a->mempolicy,(va-a->start)/PAGE_SIZE,true,MM_ALLOC_MOVABLE
 	))))return ENOMEM;
+	if(unlikely(cgroup_memory_charge_page(read->page,CGROUP_MEMORY_FILE))){
+		free_page(read->page);
+		read->page=NULL;
+		return EACCES;
+	}
 	memzero(page_to_virt(read->page),PAGE_SIZE);
 	read->backing=file_ref(backing);
 	read->start=a->start;
@@ -228,8 +239,8 @@ static int mm_populate_page_internal(mm_struct*mm,vm_area*expected,uintn_t addr)
 	current=find_area_locked(mm,va);
 	if(unlikely(!current||(expected&&current!=expected)))r=expected?EINVAL:EFAULT;
 	else if(file_fault_read_needed(current,mm_swap_contains(mm,va))){
-		if(file_fault_read_prepare(current->backing,current,va,&read))r=ENOMEM;
-		else r=EAGAIN;
+		r=file_fault_read_prepare(current->backing,current,va,&read);
+		if(!r)r=EAGAIN;
 	}else r=populate_page_locked(mm,current,va,NULL);
 	spinlock_unlock(&mm->lock);
 	if(r==EAGAIN){
@@ -593,9 +604,8 @@ bool mm_user_fault(fault_info*fi){
 		if(fi->kind==FAULT_TRANSLATION&&
 			file_fault_read_needed(a,mm_swap_contains(mm,fi->addr))&&
 			!read.prepared){
-			if(file_fault_read_prepare(a->backing,a,fi->addr,&read)){
-				r=ENOMEM;
-				handled=true;
+			if((r=file_fault_read_prepare(a->backing,a,fi->addr,&read))){
+				handled=r==ENOMEM;
 				goto out;
 			}
 			spinlock_unlock(&mm->lock);
@@ -702,6 +712,12 @@ static int break_cow_locked(mm_struct*mm,vm_area*a,uintn_t addr){
 		a->mempolicy,(va-a->start)/PAGE_SIZE,true,MM_ALLOC_MOVABLE
 	)))){
 		r=ENOMEM;
+		goto done;
+	}
+	if(unlikely(cgroup_memory_charge_page(new,CGROUP_MEMORY_ANON))){
+		free_page(new);
+		new=NULL;
+		r=EACCES;
 		goto done;
 	}
 	memcpy(page_to_virt(new),page_to_virt(old),PAGE_SIZE);

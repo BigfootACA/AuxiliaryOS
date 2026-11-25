@@ -19,6 +19,7 @@
 #include<kernel/mm/nodemask.h>
 
 struct task;
+struct page;
 typedef struct cgroup cgroup;
 extern cgroup cgroup_root;
 
@@ -78,6 +79,40 @@ extern int cgroup_cpuset_set(
 );
 extern int cgroup_cpuset_text(
 	struct cgroup*cg,enum cgroup_cpuset_file kind,char*buffer,size_t size
+);
+
+/* Memory controller accounting for resident anonymous and file-backed pages. */
+enum cgroup_memory_kind{
+	CGROUP_MEMORY_ANON,
+	CGROUP_MEMORY_FILE,
+};
+extern int cgroup_memory_charge_page(
+	struct page*page,enum cgroup_memory_kind kind
+);
+/* Make room before entering a fault path; returns ENOMEM at the hard limit. */
+extern int cgroup_memory_prepare(size_t bytes);
+extern void cgroup_memory_uncharge_page(struct page*page);
+extern void cgroup_memory_transfer_page(struct page*from,struct page*to);
+extern void cgroup_memory_set_file_reclaim(
+	struct page*page,bool(*reclaim)(struct page*page),void*data
+);
+extern bool cgroup_memory_drop_file_cache(struct page*page);
+extern bool cgroup_memory_page_in(struct page*page,cgroup*root);
+extern size_t cgroup_memory_reclaim(cgroup*cg,size_t bytes);
+extern int cgroup_memory_set_max(cgroup*cg,const char*buffer,size_t size);
+enum cgroup_memory_file{
+	CGROUP_MEMORY_CURRENT,
+	CGROUP_MEMORY_MAX,
+	CGROUP_MEMORY_EVENTS,
+	CGROUP_MEMORY_STAT,
+	CGROUP_MEMORY_PEAK,
+	CGROUP_MEMORY_RECLAIM,
+};
+extern int cgroup_memory_text(
+	cgroup*cg,enum cgroup_memory_file kind,char*buffer,size_t size
+);
+extern int cgroup_memory_reclaim_write(
+	cgroup*cg,const char*buffer,size_t size
 );
 
 #endif

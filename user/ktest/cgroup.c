@@ -153,6 +153,91 @@ static void test_cpuset(void){
 		"empty writes restore inheritance");
 }
 
+static int memory_member(int ready,int go){
+	char text[128];
+	int fd;
+	void*anon,*file;
+	if(write_file(GROUP "/cgroup.procs","0"))return 1;
+	anon=mmap(NULL,2*4096,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+	if(anon==MAP_FAILED)return 2;
+	((volatile unsigned char*)anon)[0]=0x11;
+	((volatile unsigned char*)anon)[4096]=0x22;
+	fd=memfd_create("ktest-memory",0);
+	if(fd<0||ftruncate(fd,2*4096))return 3;
+	file=mmap(NULL,2*4096,PROT_READ,MAP_SHARED,fd,0);
+	if(file==MAP_FAILED)return 4;
+	(void)((volatile unsigned char*)file)[0];
+	(void)((volatile unsigned char*)file)[4096];
+	if(read_file(GROUP "/memory.current",text,sizeof(text))<=0)return 5;
+	if(write(ready,text,strlen(text))!=(ssize_t)strlen(text))return 6;
+	if(read(go,text,1)!=1)return 7;
+	munmap(file,2*4096);
+	munmap(anon,2*4096);
+	close(fd);
+	return 0;
+}
+
+static void test_memory(void){
+	char buf[512],stat[256];
+	int ready[2],go[2],status=0;
+	pid_t child;
+	uint64_t current;
+	check(write_file(CG "/cgroup.subtree_control","+memory")==0,
+		"the memory controller can be enabled for children");
+	check(read_file(CG "/cgroup.controllers",buf,sizeof(buf))>0&&strstr(buf,"memory"),
+		"memory is listed as a cgroup controller");
+	check(read_file(GROUP "/memory.current",buf,sizeof(buf))>0&&
+		strtoull(buf,NULL,10)==0,
+		"a memory cgroup starts with an empty charge");
+	check(read_file(GROUP "/memory.max",buf,sizeof(buf))>0&&!strncmp(buf,"max",3),
+		"memory.max starts unlimited");
+	check(write_file(GROUP "/memory.max","not-a-limit")<0&&errno==EINVAL,
+		"memory.max rejects malformed limits");
+	check(write_file(GROUP "/memory.reclaim","0")<0&&errno==EINVAL,
+		"memory.reclaim rejects a zero request");
+	check(pipe(ready)==0&&pipe(go)==0,"synchronize a memory charge target");
+	child=fork();
+	if(!child)_exit(memory_member(ready[1],go[0]));
+	close(ready[1]);
+	close(go[0]);
+	ssize_t ready_bytes=child>0?read(ready[0],buf,sizeof(buf)-1):-1;
+	if(ready_bytes>0)buf[ready_bytes]=0;
+	check(ready_bytes>0,
+		"anonymous and file pages charge a memory cgroup");
+	current=ready_bytes>0?strtoull(buf,NULL,10):0;
+	check(current>=4*4096,"memory.current includes both page kinds");
+	check(read_file(GROUP "/memory.stat",stat,sizeof(stat))>0&&
+		strstr(stat,"anon ")&&strstr(stat,"file "),
+		"memory.stat reports anonymous and file charges");
+	check(write_file(GROUP "/memory.max","8192")==0,
+		"a lower memory.max is accepted");
+	check(read_file(GROUP "/memory.current",buf,sizeof(buf))>0&&
+		strtoull(buf,NULL,10)<=8192,
+		"lowering memory.max reclaims clean file pages");
+	check(read_file(GROUP "/memory.events",stat,sizeof(stat))>0&&
+		strstr(stat,"max ")&&strstr(stat,"oom "),
+		"memory.events reports limit pressure");
+	write(go[1],"x",1);
+	check(waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status),
+		"a charged child releases its memory on exit");
+	close(ready[0]);
+	close(go[1]);
+	check(write_file(GROUP "/memory.max","0")==0,
+		"a zero memory.max is accepted");
+	child=fork();
+	if(!child){
+		if(write_file(GROUP "/cgroup.procs","0"))_exit(2);
+		void*blocked=mmap(NULL,4096,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+		if(blocked!=MAP_FAILED)*(volatile unsigned char*)blocked=1;
+		_exit(blocked==MAP_FAILED?0:1);
+	}
+	check(child>0&&waitpid(child,&status,0)==child&&
+		((WIFEXITED(status)&&WEXITSTATUS(status)==0)||WIFSIGNALED(status)),
+		"a fault over memory.max is rejected");
+	check(write_file(GROUP "/memory.max","max")==0,
+		"memory.max can be restored to unlimited");
+}
+
 void test_cgroup(void){
 	char buf[512];
 	struct pollfd p;
@@ -169,6 +254,7 @@ void test_cgroup(void){
 	rmdir(GROUP);
 	check(mkdir(GROUP,0755)==0&&read_file(GROUP "/cgroup.procs",buf,sizeof(buf))==0,"a new group is empty");
 	test_cpuset();
+	test_memory();
 	check(read_file(GROUP "/cgroup.events",buf,sizeof(buf))>0&&strstr(buf,"populated 0"),"and not populated");
 	events=open(GROUP "/cgroup.events",O_RDONLY);
 	if(pipe(fds))return;

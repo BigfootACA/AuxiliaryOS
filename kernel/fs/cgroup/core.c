@@ -14,7 +14,9 @@
 #include<kernel/security/security.h>
 
 spinlock cgroup_lock=spinlock_initiator;
-cgroup cgroup_root={.refs=1,.children=list_queue_initiator,.id=1,.name=""};
+cgroup cgroup_root={
+	.refs=1,.children=list_queue_initiator,.id=1,.memory_max=SIZE_MAX,.name=""
+};
 wait_queue cgroup_events_wait=wait_queue_initiator("cgroup-events");
 static uint64_t cgroup_next_id=2;
 
@@ -203,6 +205,7 @@ int cgroup_mkdir(cgroup*parent,const char*name,cgroup**out){
 		return parent->removed?ENOENT:EEXIST;
 	}
 	cg->id=cgroup_next_id++;
+	cg->memory_max=SIZE_MAX;
 	// one for the tree, one for the caller's handle
 	cg->refs=2;
 	cg->parent=cgroup_get_locked(parent);
@@ -220,7 +223,7 @@ int cgroup_rmdir(cgroup*cg){
 	if(cg==&cgroup_root)return EBUSY;
 	spinlock_lock(&cgroup_lock);
 	if(cg->removed)r=ENOENT;
-	else if(cg->children.count||cg->populated)r=EBUSY;
+	else if(cg->children.count||cg->populated||cg->memory_current)r=EBUSY;
 	else{
 		list_queue_remove(&cg->parent->children,&cg->sibling);
 		cg->removed=true;

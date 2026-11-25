@@ -62,6 +62,16 @@ struct cgroup{
 	nodemask_t cpuset_mems_effective;
 	uint64_t cpuset_generation;
 	bool cpuset_subtree;
+	/* Memory controller state; counters include descendants. */
+	size_t memory_current;
+	size_t memory_anon;
+	size_t memory_file;
+	size_t memory_peak;
+	size_t memory_max;
+	uint64_t memory_events_max;
+	uint64_t memory_events_oom;
+	uint64_t memory_events_oom_kill;
+	bool memory_subtree;
 	char name[FILE_NAME_MAX];
 };
 
@@ -91,5 +101,8 @@ extern int cgroup_signal(cgroup*cg,int sig);
 extern size_t cgroup_list(cgroup*cg,bool threads,pid_t*out,size_t cap,size_t*count);
 extern int cgroup_path(cgroup*cg,char*buf,size_t len);
 extern int cgroup_cpuset_task_started(task*t);
+
+// memory.c
+extern int cgroup_memory_subtree_set(cgroup*cg,bool enable,bool disable);
 
 #endif

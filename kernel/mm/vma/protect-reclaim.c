@@ -233,7 +233,9 @@ done:
 	return addr;
 }
 
-static size_t reclaim_mm_locked(mm_struct*mm,size_t target,uint32_t modes){
+static size_t reclaim_mm_locked(
+	mm_struct*mm,size_t target,uint32_t modes,cgroup*cg
+){
 	list*l;
 	uintn_t va;
 	uint8_t lvl;
@@ -254,7 +256,9 @@ static size_t reclaim_mm_locked(mm_struct*mm,size_t target,uint32_t modes){
 			for(va=a->start;va<a->end&&reclaimed<target;va+=PAGE_SIZE){
 				if(!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!d->valid||lvl!=MMU_LAST_LEVEL)continue;
 				if(!(p=phys_to_page(ADDR_FROM_PAGE(d->page))))continue;
-				if(page_ref_read(p)!=1)continue;
+				if(cg&&!cgroup_memory_page_in(p,cg))continue;
+				int refs=page_ref_read(p);
+				if(refs!=1&&!(mode==MM_RECLAIM_FILE&&refs==2&&p->memory_reclaim))continue;
 				if (mode == MM_RECLAIM_FILE &&
 				    has_bit(p->flags, PAGE_FLAG_PRIVATE_FILE_DIRTY))
 					continue;
@@ -271,11 +275,14 @@ static size_t reclaim_mm_locked(mm_struct*mm,size_t target,uint32_t modes){
 				}
 				arch_flush_tlb_page(va);
 				page_owner_clear(p,mm,va);
-				if(page_ref_dec(p)==0)free_page(p);
+				refs=page_ref_dec(p);
+				if(mode==MM_RECLAIM_FILE&&refs==1&&cgroup_memory_drop_file_cache(p))
+					refs=page_ref_dec(p);
+				if(refs==0)free_page(p);
 				if(mm->mapped_pages>0)mm->mapped_pages--;
 				if(mode==MM_RECLAIM_SWAP)mm->swapped_pages++;
 				mm_notify_end_locked(&range);
-				reclaimed++;
+				if(refs==0)reclaimed++;
 			}
 		}while((l=list_next(l))&&reclaimed<target);
 	}
@@ -286,7 +293,18 @@ size_t mm_reclaim_address_space(mm_struct*mm,size_t target,uint32_t modes){
 	size_t reclaimed;
 	if(unlikely(!mm||!target))return 0;
 	spinlock_lock(&mm->lock);
-	reclaimed=reclaim_mm_locked(mm,target,modes);
+	reclaimed=reclaim_mm_locked(mm,target,modes,NULL);
+	spinlock_unlock(&mm->lock);
+	return reclaimed;
+}
+
+size_t mm_reclaim_address_space_cgroup(
+	mm_struct*mm,size_t target,uint32_t modes,cgroup*cg
+){
+	size_t reclaimed;
+	if(unlikely(!mm||!target||!cg))return 0;
+	spinlock_lock(&mm->lock);
+	reclaimed=reclaim_mm_locked(mm,target,modes,cg);
 	spinlock_unlock(&mm->lock);
 	return reclaimed;
 }

@@ -13,6 +13,7 @@
 #ifdef __cplusplus
 extern "C"{
 #endif
+struct cgroup;
 
 #define MM_RECLAIM_FILE BIT(0)
 #define MM_RECLAIM_SWAP BIT(1)
@@ -38,6 +39,9 @@ extern bool mm_swap_move(mm_struct*mm,uintn_t from,uintn_t to);
 
 /* Reclaim resident pages from one address space; caller keeps it inactive. */
 extern size_t mm_reclaim_address_space(mm_struct*mm,size_t target,uint32_t modes);
+extern size_t mm_reclaim_address_space_cgroup(
+	mm_struct*mm,size_t target,uint32_t modes,struct cgroup*cg
+);
 #endif
 
 #ifdef __cplusplus
