@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include<errno.h>
 #include<defines.h>
+#include<stdbool.h>
 #include<poll.h>
 #include<stdio.h>
 #include<stdlib.h>
@@ -134,7 +135,17 @@ int aux_media_unregister(aux_media_session*session,uint16_t index){
 	ipcbus_write_array_end(&writer);
 	ipcbus_write_map_end(&writer);
 	int r=call(session,"UnregisterBuffers",&writer,&result);
+	bool pending=false;
+	if(!r){
+		ipcbus_view values=ipcbus_view_get(result.value,"pending");
+		for(size_t i=0;i<ipcbus_view_count(values);i++){
+			int64_t value;
+			if(ipcbus_view_int(ipcbus_view_at(values,(uint32_t)i),&value)&&
+				value==index){pending=true;break;}
+		}
+	}
 	ipcbus_result_release(session->bus,&result);
+	if(pending)return errno=EINPROGRESS,-1;
 	return r;
 }
 
@@ -142,14 +153,22 @@ int aux_media_submit(aux_media_session*session,const aux_media_sqe*sqe){
 	if(!session||!sqe)return errno=EINVAL,-1;
 	uint32_t tail=__atomic_load_n(&session->hdr->sq_tail,__ATOMIC_ACQUIRE);
 	uint32_t head=__atomic_load_n(&session->hdr->sq_head,__ATOMIC_ACQUIRE);
-	if((uint32_t)(tail-head)>=session->hdr->sq_entries)
+	if(session->hdr->sq_entries<2||
+		(uint32_t)(tail-head)>=session->hdr->sq_entries-1)
 		return errno=EBUSY,-1;
 	memcpy((uint8_t*)session->ring+PAGE_SIZE+
 		(uint64_t)(tail&(session->hdr->sq_entries-1))*AUX_MEDIA_SQE_SIZE,
 		sqe,sizeof(*sqe));
 	__atomic_store_n(&session->hdr->sq_tail,tail+1,__ATOMIC_RELEASE);
 	uint32_t count=1;
-	if(write(session->ring_fd,&count,sizeof(count))!=sizeof(count))return -1;
+	ssize_t written=write(session->ring_fd,&count,sizeof(count));
+	if(written!=sizeof(count)){
+		int saved=errno?:EIO;
+		uint32_t expected=tail+1;
+		(void)__atomic_compare_exchange_n(&session->hdr->sq_tail,&expected,
+			tail,false,__ATOMIC_RELEASE,__ATOMIC_RELAXED);
+		return errno=saved,-1;
+	}
 	return 0;
 }
 

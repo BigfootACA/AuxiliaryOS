@@ -8,9 +8,6 @@
 #include<kernel/media/mtcodec.h>
 #include"core-internal.h"
 
-#define MTCODEC_MAX_DIMENSION 4096U
-#define MTCODEC_MAX_STREAM (16U*1024U*1024U)
-
 typedef struct mtcodec_state{
 	media_device*device;
 	mutex lock;
@@ -46,16 +43,16 @@ static const media_caps mtcodec_stateful_caps[]={
 		.codec="fwht",.direction="decode",.model="stateful",
 		.profiles=mtcodec_profiles,.coded_formats=mtcodec_coded,
 		.max_bitstream_size=MTCODEC_MAX_STREAM,.raw=mtcodec_raw,.nraw=1,
-		.width={16,MTCODEC_MAX_DIMENSION,8},
-		.height={16,MTCODEC_MAX_DIMENSION,8},.max_mbps=500000,
+		.width={16,MTCODEC_MAX_SQUARE_DIMENSION,8},
+		.height={16,MTCODEC_MAX_SQUARE_DIMENSION,8},.max_mbps=500000,
 		.max_sessions=8,.frame_slots={1,16},.bitstream_slots=16,
 		.align={8,8,8},.features=mtcodec_features,
 	},{
 		.codec="fwht",.direction="encode",.model="stateful",
 		.profiles=mtcodec_profiles,.coded_formats=mtcodec_coded,
 		.max_bitstream_size=MTCODEC_MAX_STREAM,.raw=mtcodec_raw,.nraw=1,
-		.width={16,MTCODEC_MAX_DIMENSION,8},
-		.height={16,MTCODEC_MAX_DIMENSION,8},.max_mbps=500000,
+		.width={16,MTCODEC_MAX_SQUARE_DIMENSION,8},
+		.height={16,MTCODEC_MAX_SQUARE_DIMENSION,8},.max_mbps=500000,
 		.max_sessions=8,.frame_slots={1,16},.bitstream_slots=16,
 		.align={8,8,8},.features=mtcodec_features,
 	},
@@ -66,8 +63,8 @@ static const media_caps mtcodec_stateless_caps[]={
 		.codec="fwht",.direction="decode",.model="stateless",
 		.profiles=mtcodec_profiles,.coded_formats=mtcodec_coded,
 		.max_bitstream_size=MTCODEC_MAX_STREAM,.raw=mtcodec_raw,.nraw=1,
-		.width={16,MTCODEC_MAX_DIMENSION,8},
-		.height={16,MTCODEC_MAX_DIMENSION,8},.max_mbps=500000,
+		.width={16,MTCODEC_MAX_SQUARE_DIMENSION,8},
+		.height={16,MTCODEC_MAX_SQUARE_DIMENSION,8},.max_mbps=500000,
 		.max_sessions=8,.frame_slots={1,16},.bitstream_slots=16,
 		.align={8,8,8},.features=mtcodec_features,
 		.stateless_decode_modes=NULL,.stateless_start_codes=NULL,
@@ -163,7 +160,8 @@ static int mtcodec_decode(const int16_t*coeff,uint32_t width,uint32_t height,
 static bool mtcodec_dimensions(uint32_t width,uint32_t height){
 	return width>=16&&width<=MTCODEC_MAX_DIMENSION&&
 		height>=16&&height<=MTCODEC_MAX_DIMENSION&&
-		!(width%MTCODEC_BLOCK)&&!(height%MTCODEC_BLOCK);
+		!(width%MTCODEC_BLOCK)&&!(height%MTCODEC_BLOCK)&&
+		mtcodec_stream_size_valid(width,height);
 }
 
 static int mtcodec_fault_name(const char*name){

@@ -14,6 +14,10 @@
 #define MTCODEC_VERSION 1U
 #define MTCODEC_BLOCK 8U
 #define MTCODEC_HEADER_SIZE 32U
+#define MTCODEC_MAX_DIMENSION 4096U
+#define MTCODEC_MAX_STREAM (16U*1024U*1024U)
+/* Largest square that fits the coded stream limit at 16-bit coefficients. */
+#define MTCODEC_MAX_SQUARE_DIMENSION 2896U
 #define MTCODEC_PARAM_MAGIC 0x5043544dU
 #define MTCODEC_PARAM_FRAME 1U
 #define MTCODEC_PARAM_VERSION 1U
@@ -39,6 +43,11 @@ _Static_assert(sizeof(mtcodec_frame_params)==44,
 
 static inline uint32_t mtcodec_payload_size(uint32_t width,uint32_t height){
 	return width*height*sizeof(int16_t);
+}
+
+static inline int mtcodec_stream_size_valid(uint32_t width,uint32_t height){
+	return (uint64_t)width*height<=
+		(MTCODEC_MAX_STREAM-MTCODEC_HEADER_SIZE)/sizeof(int16_t);
 }
 
 static inline uint32_t mtcodec_checksum(const void*data,size_t size){

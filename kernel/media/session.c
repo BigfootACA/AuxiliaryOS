@@ -997,6 +997,7 @@ static int unregister_call(ipcbus_kcall*call,void*priv){
 		if(r)break;
 		selected[nselected++]=(uint16_t)value;
 		media_slot*slot=&session->slots[value];
+		if(slot->pending){r=EALREADY;break;}
 		if(slot->inflight){
 			if(session_reserved(session)+AUX_MEDIA_RING_RESERVED_EVENTS>
 			   session->cq_entries){r=EBUSY;break;}

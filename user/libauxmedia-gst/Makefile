@@ -7,6 +7,7 @@ target-user += $(O)/user/libauxmedia-gst.stripped.so
 
 target-user-auxmedia-gst-selftest += $(O)/user/libauxmedia-gst/selftest.c.o
 target-user-auxmedia-gst-selftest += $(O)/user/libauxmedia-gst.so
+target-user-auxmedia-gst-selftest += $(O)/user/libauxmedia.so
 $(O)/user/auxmedia-gst-selftest.elf: $(target-user-auxmedia-gst-selftest)
 target-user += $(O)/user/auxmedia-gst-selftest.stripped.elf
 auxmedia-gst-selftest: $(O)/user/auxmedia-gst-selftest.elf

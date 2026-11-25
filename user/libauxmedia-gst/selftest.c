@@ -33,15 +33,28 @@ static int buffer(const char*name,size_t size,void**map){
 	return fd;
 }
 
-static bool wait_frame_source(aux_media_gst_source*source){
+static bool wait_frame_source(aux_media_gst_source*source,uint64_t pts,
+	uint32_t bytes){
 	for(unsigned count=0;count<4;count++){
 		aux_media_gst_completion completion;
 		if(aux_media_gst_source_pull(source,&completion,2000))return false;
 		if(completion.result)return false;
 		if(completion.flags&AUX_CQE_FRAME)
-			return completion.slot==source->frame_slot&&completion.aux32!=0;
+			return completion.slot==source->frame_slot&&
+				completion.pts==pts&&completion.bytes==bytes&&
+				completion.aux32!=0;
 	}
 	return false;
+}
+
+static bool descriptor_pair_is_compatible(void){
+	const aux_media_gst_plugin*plugin=aux_media_gst_plugin_entry_v1();
+	const aux_media_gst_caps*source=plugin->source->output_caps;
+	const aux_media_gst_caps*sink=plugin->sink->input_caps;
+	return !strcmp(source->media_type,sink->media_type)&&
+		!strcmp(source->codec,sink->codec)&&
+		!strcmp(source->format,sink->format)&&
+		source->width==sink->width&&source->height==sink->height;
 }
 
 static bool run_roundtrip(void){
@@ -90,7 +103,7 @@ static bool run_roundtrip(void){
 			decoded_fd,PIXELS)||
 		aux_media_gst_source_submit(&source,source.bitstream_slot,
 			source.frame_slot,BITSTREAM,456,200)||
-		!wait_frame_source(&source))goto out;
+		!wait_frame_source(&source,456,PIXELS))goto out;
 	{
 		uint64_t mse=0;
 		for(size_t i=0;i<PIXELS;i++){
@@ -111,6 +124,204 @@ out:
 	return good;
 }
 
+static bool duplicate_unregister_test(void){
+	aux_media_gst_source source={0};
+	void*encoded=NULL,*frame=NULL;
+	int encoded_fd=-1,frame_fd=-1;
+	bool good=false;
+	encoded_fd=buffer("gst-duplicate-unregister",BITSTREAM,&encoded);
+	frame_fd=buffer("gst-unregister-frame",PIXELS,&frame);
+	if(encoded_fd<0||frame_fd<0)goto out;
+	memset(encoded,0,BITSTREAM);
+	mtcodec_frame_header header={.magic=MTCODEC_MAGIC,
+		.version=MTCODEC_VERSION,.header_size=sizeof(header),
+		.width=WIDTH,.height=HEIGHT,.payload_size=PIXELS*sizeof(int16_t),
+		.checksum=mtcodec_checksum((uint8_t*)encoded+MTCODEC_HEADER_SIZE,
+			PIXELS*sizeof(int16_t)),.flags=1};
+	memcpy(encoded,&header,sizeof(header));
+	if(aux_media_gst_source_open(&source,"/kernel/media/mtcodec-stateful0",
+		"fwht",WIDTH,HEIGHT)||
+		aux_media_gst_source_configure(&source,1)||
+		aux_media_gst_source_register(&source,source.bitstream_slot,
+			"bitstream",encoded_fd,BITSTREAM)||
+		aux_media_gst_source_register(&source,source.frame_slot,"frame",
+			frame_fd,PIXELS)||
+		aux_media_gst_source_submit(&source,source.bitstream_slot,
+			source.frame_slot,BITSTREAM/2,0x7788,300))goto out;
+	{
+		aux_media_gst_completion completion;
+		if(aux_media_gst_source_pull(&source,&completion,2000)||
+			completion.result||completion.flags&AUX_CQE_FRAME)goto out;
+	}
+	if(aux_media_gst_source_unregister(&source,source.frame_slot)>=0||
+		errno!=EINPROGRESS||!source.frame_registered||
+		aux_media_gst_source_unregister(&source,source.frame_slot)>=0||
+		errno!=EALREADY)goto out;
+	memmove(encoded,(uint8_t*)encoded+BITSTREAM/2,
+		BITSTREAM-BITSTREAM/2);
+	if(aux_media_gst_source_submit(&source,source.bitstream_slot,
+		source.frame_slot,BITSTREAM-BITSTREAM/2,0x7788,301))goto out;
+	{
+		aux_media_gst_completion completion;
+		bool frame_done=false,slot_released=false;
+		for(unsigned i=0;i<4;i++){
+			if(aux_media_gst_source_pull(&source,&completion,2000)||
+				completion.result)goto out;
+			if(completion.flags&AUX_CQE_FRAME)
+				frame_done=completion.pts==0x7788&&
+					completion.bytes==PIXELS;
+			if(completion.flags&AUX_CQE_SLOT_RELEASED)
+				slot_released=completion.slot==source.frame_slot;
+			if(frame_done&&slot_released)break;
+		}
+		good=frame_done&&slot_released&&!source.frame_registered;
+	}
+out:
+	aux_media_gst_source_close(&source);
+	if(encoded&&encoded!=MAP_FAILED)munmap(encoded,BITSTREAM);
+	if(frame&&frame!=MAP_FAILED)munmap(frame,PIXELS);
+	if(encoded_fd>=0)close(encoded_fd);
+	if(frame_fd>=0)close(frame_fd);
+	return good;
+}
+
+static bool split_input_test(void){
+	aux_media_gst_source source={0};
+	void*encoded=NULL,*frame=NULL;
+	int encoded_fd=-1,frame_fd=-1;
+	bool good=false;
+	encoded_fd=buffer("gst-split-bitstream",BITSTREAM,&encoded);
+	frame_fd=buffer("gst-split-frame",PIXELS,&frame);
+	if(encoded_fd<0||frame_fd<0)goto out;
+	memset(encoded,0,BITSTREAM);
+	mtcodec_frame_header header={.magic=MTCODEC_MAGIC,
+		.version=MTCODEC_VERSION,.header_size=sizeof(header),
+		.width=WIDTH,.height=HEIGHT,.payload_size=PIXELS*sizeof(int16_t),
+		.checksum=mtcodec_checksum((uint8_t*)encoded+MTCODEC_HEADER_SIZE,
+			PIXELS*sizeof(int16_t)),.flags=1};
+	memcpy(encoded,&header,sizeof(header));
+	if(aux_media_gst_source_open(&source,"/kernel/media/mtcodec-stateful0",
+		"fwht",WIDTH,HEIGHT)||aux_media_gst_source_configure(&source,1)||
+		aux_media_gst_source_register(&source,source.bitstream_slot,
+			"bitstream",encoded_fd,BITSTREAM)||
+		aux_media_gst_source_register(&source,source.frame_slot,"frame",
+			frame_fd,PIXELS)||
+		aux_media_gst_source_submit(&source,source.bitstream_slot,
+			source.frame_slot,16,1234,500))goto out;
+	{
+		aux_media_gst_completion completion;
+		if(aux_media_gst_source_pull(&source,&completion,2000)||
+			completion.result||completion.flags&AUX_CQE_FRAME)goto out;
+	}
+	memmove(encoded,(uint8_t*)encoded+16,BITSTREAM-16);
+	if(aux_media_gst_source_submit(&source,source.bitstream_slot,
+		source.frame_slot,BITSTREAM-16,1234,501))goto out;
+	{
+		if(!wait_frame_source(&source,1234,PIXELS))goto out;
+		good=true;
+	}
+out:
+	aux_media_gst_source_close(&source);
+	if(encoded&&encoded!=MAP_FAILED)munmap(encoded,BITSTREAM);
+	if(frame&&frame!=MAP_FAILED)munmap(frame,PIXELS);
+	if(encoded_fd>=0)close(encoded_fd);
+	if(frame_fd>=0)close(frame_fd);
+	return good;
+}
+
+static bool partial_submit_test(void){
+	aux_media_gst_source source={0};
+	void*bitstream=NULL,*frame=NULL;
+	int bitstream_fd=-1,frame_fd=-1;
+	aux_media_sqe nop={.opcode=AUX_MEDIA_OP_NOP,.generation=1};
+	aux_media_cqe completion;
+	bool good=false;
+	bitstream_fd=buffer("gst-partial-bitstream",BITSTREAM,&bitstream);
+	frame_fd=buffer("gst-partial-frame",PIXELS,&frame);
+	if(bitstream_fd<0||frame_fd<0)goto out;
+	memset(bitstream,0,BITSTREAM);
+	mtcodec_frame_header header={.magic=MTCODEC_MAGIC,
+		.version=MTCODEC_VERSION,.header_size=sizeof(header),
+		.width=WIDTH,.height=HEIGHT,.payload_size=PIXELS*sizeof(int16_t),
+		.checksum=mtcodec_checksum((uint8_t*)bitstream+MTCODEC_HEADER_SIZE,
+			PIXELS*sizeof(int16_t)),.flags=1};
+	memcpy(bitstream,&header,sizeof(header));
+	if(aux_media_gst_source_open(&source,"/kernel/media/mtcodec-stateful0",
+		"fwht",WIDTH,HEIGHT)||aux_media_gst_source_configure(&source,1)||
+		aux_media_gst_source_register(&source,source.bitstream_slot,
+			"bitstream",bitstream_fd,BITSTREAM)||
+		aux_media_gst_source_register(&source,source.frame_slot,"frame",
+			frame_fd,PIXELS))goto out;
+	for(unsigned i=0;i<247;i++){
+		nop.user_data=0x6000000+i;
+		if(aux_media_submit(&source.session,&nop))goto out;
+	}
+	if(aux_media_gst_source_submit(&source,source.bitstream_slot,
+			source.frame_slot,8,789,400)>=0||errno!=EINPROGRESS)goto out;
+	for(unsigned i=0;i<247;i++){
+		if(aux_media_wait(&source.session,&completion,2000)||
+			completion.result||completion.user_data!=0x6000000+i)goto out;
+	}
+	if(aux_media_gst_source_submit(&source,source.bitstream_slot,
+		source.frame_slot,8,789,401)||
+		aux_media_wait(&source.session,&completion,2000)||completion.result)goto out;
+	memmove(bitstream,(uint8_t*)bitstream+8,BITSTREAM-8);
+	if(aux_media_gst_source_submit(&source,source.bitstream_slot,
+		source.frame_slot,BITSTREAM-8,789,402)||
+		!wait_frame_source(&source,789,PIXELS))goto out;
+	good=true;
+out:
+	aux_media_gst_source_close(&source);
+	if(bitstream&&bitstream!=MAP_FAILED)munmap(bitstream,BITSTREAM);
+	if(frame&&frame!=MAP_FAILED)munmap(frame,PIXELS);
+	if(bitstream_fd>=0)close(bitstream_fd);
+	if(frame_fd>=0)close(frame_fd);
+	return good;
+}
+
+static bool ring_backpressure_test(void){
+	aux_media_gst_sink sink={0};
+	aux_media_cqe completion;
+	aux_media_sqe nop={.opcode=AUX_MEDIA_OP_NOP,.generation=1};
+	bool good=false;
+	if(aux_media_gst_sink_open(&sink,"/kernel/media/mtcodec-stateful0",
+		"fwht",WIDTH,HEIGHT)||aux_media_gst_sink_configure(&sink,1))goto out;
+	for(unsigned i=0;i<248;i++){
+		nop.user_data=0x5000000+i;
+		if(aux_media_submit(&sink.session,&nop))goto out;
+	}
+	nop.user_data=0x5000100;
+	if(aux_media_submit(&sink.session,&nop)>=0||errno!=EBUSY)goto out;
+	for(unsigned i=0;i<248;i++){
+		if(aux_media_wait(&sink.session,&completion,2000)||
+			completion.result||completion.user_data!=0x5000000+i)goto out;
+	}
+	nop.user_data=0x5000101;
+	if(aux_media_submit(&sink.session,&nop)||
+		aux_media_wait(&sink.session,&completion,2000)||completion.result||
+		completion.user_data!=0x5000101||
+		__atomic_load_n(&sink.session.hdr->sq_tail,__ATOMIC_ACQUIRE)!=
+		__atomic_load_n(&sink.session.hdr->sq_head,__ATOMIC_ACQUIRE))goto out;
+	good=true;
+out:
+	aux_media_gst_sink_close(&sink);
+	return good;
+}
+
+static bool dimension_limit_test(void){
+	aux_media_gst_sink sink={0};
+	bool good=false;
+	if(aux_media_gst_sink_open(&sink,"/kernel/media/mtcodec-stateful0",
+		"fwht",2896,2896)||aux_media_gst_sink_configure(&sink,1))goto out;
+	aux_media_gst_sink_close(&sink);
+	if(aux_media_gst_sink_open(&sink,"/kernel/media/mtcodec-stateful0",
+		"fwht",2904,2904)>=0||errno!=EINVAL)goto out;
+	good=true;
+out:
+	aux_media_gst_sink_close(&sink);
+	return good;
+}
+
 int main(void){
 	const aux_media_gst_plugin*plugin=aux_media_gst_plugin_entry_v1();
 	aux_media_gst_plugin bad;
@@ -123,11 +334,28 @@ int main(void){
 	};
 	check(aux_media_gst_plugin_check(plugin)==0,
 		"the native source and sink descriptor is accepted");
+	check(descriptor_pair_is_compatible(),
+		"source output caps match sink input caps");
+	{
+		aux_media_gst_element mismatched=*plugin->sink;
+		aux_media_gst_caps wrong=*plugin->sink->input_caps;
+		wrong.media_type="video/x-fwht";
+		mismatched.input_caps=&wrong;
+		bad=*plugin;bad.sink=&mismatched;
+		check(aux_media_gst_plugin_check(&bad)==EINVAL,
+			"a source and sink with incompatible caps are refused");
+	}
 	check(aux_media_gst_caps_check(&caps)==0,"valid caps are accepted");
 	caps.width=0;
 	check(aux_media_gst_caps_check(&caps)==EINVAL,
 		"zero-sized caps are refused");
 	caps.width=WIDTH;
+	caps.width=2904;
+	caps.height=2904;
+	check(aux_media_gst_caps_check(&caps)==EINVAL,
+		"caps above the coded stream size limit are refused");
+	caps.width=WIDTH;
+	caps.height=HEIGHT;
 	bad=*plugin;bad.abi_major++;
 	check(aux_media_gst_plugin_check(&bad)==ENOTSUP,
 		"a newer plugin ABI is refused");
@@ -160,7 +388,16 @@ int main(void){
 		"a source cannot pull without a completion");
 	check(aux_media_gst_sink_pull(&sink,NULL,0)<0&&errno==EINVAL,
 		"a sink cannot pull without a completion");
+	check(dimension_limit_test(),
+		"dimensions at the stream limit are accepted and larger ones refused");
 	check(run_roundtrip(),"native source and sink complete a FWHT round trip");
+	check(split_input_test(),"split source bitstream submits one frame slot");
+	check(duplicate_unregister_test(),
+		"duplicate unregister of an in-flight frame is refused");
+	check(partial_submit_test(),
+		"a partial source submit reports an armed frame for retry");
+	check(ring_backpressure_test(),
+		"a rejected full-CQ doorbell can be retried without replaying its SQE");
 	printf("auxmedia-gst selftest: %u passed, %u failed\n",passed,failed);
 	return failed?1:0;
 }

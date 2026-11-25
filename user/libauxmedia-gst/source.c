@@ -14,8 +14,9 @@ int aux_media_gst_source_open(aux_media_gst_source*source,
 	const char*device,const char*codec,uint32_t width,uint32_t height){
 	if(!source||!device||!*device||!codec||!*codec||!width||!height)
 		return errno=EINVAL,-1;
-	if(width<16||height<16||width>4096||height>4096||
-		(width&7U)||(height&7U))return errno=EINVAL,-1;
+	if(width<16||height<16||width>MTCODEC_MAX_DIMENSION||
+		height>MTCODEC_MAX_DIMENSION||(width&7U)||(height&7U)||
+		!mtcodec_stream_size_valid(width,height))return errno=EINVAL,-1;
 	source_reset(source);
 	if(aux_media_open(&source->session,device,codec,"decode",width,height))
 		return -1;
@@ -56,7 +57,17 @@ int aux_media_gst_source_unregister(aux_media_gst_source*source,uint16_t slot){
 	if(!source||!source->opened||
 		(slot!=source->bitstream_slot&&slot!=source->frame_slot))
 		return errno=EINVAL,-1;
-	if(aux_media_unregister(&source->session,slot))return -1;
+	if((slot==source->bitstream_slot&&!source->bitstream_registered)||
+		(slot==source->frame_slot&&!source->frame_registered))
+		return errno=EALREADY,-1;
+	if(aux_media_unregister(&source->session,slot)){
+		if(errno==EINPROGRESS){
+			if(slot==source->bitstream_slot)
+				source->bitstream_release_pending=true;
+			else source->frame_release_pending=true;
+		}
+		return -1;
+	}
 	if(slot==source->bitstream_slot)source->bitstream_registered=false;
 	else source->frame_registered=false;
 	return 0;
@@ -67,16 +78,27 @@ int aux_media_gst_source_submit(aux_media_gst_source*source,
 	uint64_t user_data){
 	if(!source||!source->configured||!source->bitstream_registered||
 		!source->frame_registered||bitstream_slot!=source->bitstream_slot||
-		frame_slot!=source->frame_slot||!bytes||bytes>source->bitstream_size)
+		frame_slot!=source->frame_slot||!bytes||
+		bytes>source->bitstream_size)
 		return errno=EINVAL,-1;
+	if(source->bitstream_release_pending||
+		(!source->frame_armed&&source->frame_release_pending))
+		return errno=EBUSY,-1;
 	aux_media_sqe give={.opcode=AUX_MEDIA_OP_GIVE_FRAME,
 		.generation=source->generation,.nr_slots=1,.slots={frame_slot},
-		.user_data=user_data};
+		.pts=pts,.user_data=user_data};
 	aux_media_sqe decode={.opcode=AUX_MEDIA_OP_DECODE,
 		.generation=source->generation,.nr_slots=1,.slots={bitstream_slot},
 		.bytes=bytes,.pts=pts,.user_data=user_data+1};
-	if(aux_media_submit(&source->session,&give)||
-		aux_media_submit(&source->session,&decode))return -1;
+	bool armed=source->frame_armed;
+	if(!armed){
+		if(aux_media_submit(&source->session,&give))return -1;
+		source->frame_armed=true;
+		source->frame_user_data=user_data;
+	}
+	if(aux_media_submit(&source->session,&decode)){
+		return errno=EINPROGRESS,-1;
+	}
 	return 0;
 }
 
@@ -86,8 +108,21 @@ int aux_media_gst_source_pull(aux_media_gst_source*source,
 	if(!source||!completion||!source->opened)return errno=EINVAL,-1;
 	if(aux_media_wait(&source->session,&cqe,timeout_ms))return -1;
 	*completion=(aux_media_gst_completion){.result=cqe.result,
-		.flags=cqe.flags,.pts=cqe.pts_or_event,.slot=cqe.slot,
-		.bytes=cqe.aux32,.aux32=cqe.aux32};
+		.flags=cqe.flags,.pts=cqe.pts_or_event,.user_data=cqe.user_data,
+		.slot=cqe.slot,.bytes=(cqe.flags&AUX_CQE_FRAME)?
+			(uint32_t)source->frame_size:cqe.aux32,.aux32=cqe.aux32};
+	if(cqe.user_data==source->frame_user_data&&
+		((cqe.flags&AUX_CQE_FRAME)||cqe.result))source->frame_armed=false;
+	if(cqe.flags&AUX_CQE_SLOT_RELEASED){
+		if(cqe.slot==source->bitstream_slot){
+			source->bitstream_registered=false;
+			source->bitstream_release_pending=false;
+		}
+		if(cqe.slot==source->frame_slot){
+			source->frame_registered=false;
+			source->frame_release_pending=false;
+		}
+	}
 	return 0;
 }
 

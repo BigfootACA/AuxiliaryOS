@@ -5,12 +5,14 @@
 
 static const aux_media_gst_caps source_caps={
 	.struct_size=sizeof(source_caps),.media_type="video/x-raw",
-	.codec="fwht",.format="FWHT",.width=4096,.height=4096,
+	.codec="fwht",.format="FWHT",.width=MTCODEC_MAX_SQUARE_DIMENSION,
+	.height=MTCODEC_MAX_SQUARE_DIMENSION,
 	.framerate_num=0,.framerate_den=1,
 };
 static const aux_media_gst_caps sink_caps={
-	.struct_size=sizeof(sink_caps),.media_type="video/x-fwht",
-	.codec="fwht",.format="FWHT",.width=4096,.height=4096,
+	.struct_size=sizeof(sink_caps),.media_type="video/x-raw",
+	.codec="fwht",.format="FWHT",.width=MTCODEC_MAX_SQUARE_DIMENSION,
+	.height=MTCODEC_MAX_SQUARE_DIMENSION,
 	.framerate_num=0,.framerate_den=1,
 };
 static const aux_media_gst_element source_element={
@@ -37,8 +39,19 @@ int aux_media_gst_caps_check(const aux_media_gst_caps*caps){
 		!text_valid(caps->format,32)||!caps->width||caps->width>4096||
 		!caps->height||caps->height>4096||(caps->width&7U)||
 		(caps->height&7U)||
+		!mtcodec_stream_size_valid(caps->width,caps->height)||
 		(!caps->framerate_den&&caps->framerate_num))return EINVAL;
 	return 0;
+}
+
+static bool caps_match(const aux_media_gst_caps*output,
+	const aux_media_gst_caps*input){
+	return !strcmp(output->media_type,input->media_type)&&
+		!strcmp(output->codec,input->codec)&&
+		!strcmp(output->format,input->format)&&
+		output->width==input->width&&output->height==input->height&&
+		output->framerate_num==input->framerate_num&&
+		output->framerate_den==input->framerate_den;
 }
 
 int aux_media_gst_plugin_check(const aux_media_gst_plugin*value){
@@ -58,6 +71,8 @@ int aux_media_gst_plugin_check(const aux_media_gst_plugin*value){
 		!text_valid(value->sink->name,64)||!value->sink->input_caps||
 		value->sink->output_caps||aux_media_gst_caps_check(
 		value->sink->input_caps))return EINVAL;
+	if(!caps_match(value->source->output_caps,value->sink->input_caps))
+		return EINVAL;
 	if(!strcmp(value->source->name,value->sink->name))return EEXIST;
 	return 0;
 }

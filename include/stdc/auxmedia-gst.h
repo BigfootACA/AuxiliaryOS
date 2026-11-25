@@ -6,6 +6,7 @@
 #include<stddef.h>
 #include<stdint.h>
 #include<auxmedia.h>
+#include<kernel/media/mtcodec.h>
 
 /*
  * This is the native media adapter contract.  It deliberately contains no
@@ -54,6 +55,7 @@ typedef struct aux_media_gst_completion{
 	int32_t result;
 	uint32_t flags;
 	uint64_t pts;
+	uint64_t user_data;
 	uint16_t slot;
 	uint32_t bytes;
 	uint32_t aux32;
@@ -65,7 +67,9 @@ typedef struct aux_media_gst_source{
 	uint32_t generation;
 	uint16_t bitstream_slot,frame_slot;
 	uint64_t bitstream_size,frame_size;
-	bool opened,configured,bitstream_registered,frame_registered;
+	uint64_t frame_user_data;
+	bool opened,configured,bitstream_registered,frame_registered,frame_armed;
+	bool bitstream_release_pending,frame_release_pending;
 }aux_media_gst_source;
 
 typedef struct aux_media_gst_sink{
@@ -75,6 +79,7 @@ typedef struct aux_media_gst_sink{
 	uint16_t frame_slot,bitstream_slot;
 	uint64_t frame_size,bitstream_size;
 	bool opened,configured,frame_registered,bitstream_registered;
+	bool frame_release_pending,bitstream_release_pending;
 }aux_media_gst_sink;
 
 extern int aux_media_gst_caps_check(const aux_media_gst_caps*caps);
@@ -89,6 +94,7 @@ extern int aux_media_gst_source_register(aux_media_gst_source*source,
 	uint16_t slot,const char*role,int fd,uint64_t size);
 extern int aux_media_gst_source_unregister(aux_media_gst_source*source,
 	uint16_t slot);
+/* EINPROGRESS means GIVE_FRAME was accepted; retry with the same frame slot. */
 extern int aux_media_gst_source_submit(aux_media_gst_source*source,
 	uint16_t bitstream_slot,uint16_t frame_slot,uint32_t bytes,uint64_t pts,
 	uint64_t user_data);
