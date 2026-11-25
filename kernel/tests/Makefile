@@ -50,6 +50,7 @@ endif
 target-kernel-tests += $(O)/kernel/tests/kernel/atomic-sleep-selftest.c.o
 ifneq ($(filter riscv64 riscv32,$(ARCH)),)
 target-kernel-tests += $(O)/kernel/tests/kernel/riscv-timebase-selftest.c.o
+target-kernel-tests += $(O)/kernel/tests/kernel/riscv-user-return-selftest.c.o
 endif
 ifeq ($(ARCH),riscv64)
 target-kernel-tests += $(O)/kernel/tests/kernel/riscv-task-irq-selftest.c.o
