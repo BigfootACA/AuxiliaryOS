@@ -116,6 +116,7 @@ VALID_GROUPS="$VALID_GROUPS ff-idle-wakeups"
 VALID_GROUPS="$VALID_GROUPS activity-compat"
 VALID_GROUPS="$VALID_GROUPS dmabuf"
 VALID_GROUPS="$VALID_GROUPS vfs-parity"
+VALID_GROUPS="$VALID_GROUPS multiuser"
 
 validate_group_registry(){
 	local name base group found
@@ -244,6 +245,7 @@ group_runs_case(){
 	done
 	case "$name" in
 		all-kernel-smp1)group_runs_case all-smp1||group_runs_case all-kernel;;
+		multiuser-catalog)group_runs_case multiuser;;
 		nettools-smp2)group_runs_case nettools;;
 		virtio-gpu)group_runs_case virtio;;
 		video-memory)group_runs_case video;;
@@ -1612,6 +1614,10 @@ if group_selected product;then
 		'ktest: [1-9][0-9]* passed, 0 failed' \
 		"product command links, copying and multicall dispatch work through kifs"
 fi
+
+run_case "multiuser-catalog" 2 yes "loglevel=6 poweroff_after_test ktest_only=user-catalog"
+expect_in "multiuser-catalog" "$LOGDIR/multiuser-catalog.log" \
+	'ktest: [1-9][0-9]* passed, 0 failed' "managed user catalog checks pass"
 
 run_case "fileio" 2 yes "loglevel=6 poweroff_after_test ktest_only=file-io"
 run_case "vfs-parity" 2 yes "loglevel=6 poweroff_after_test ktest_only=vfs-parity"
