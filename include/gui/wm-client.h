@@ -57,6 +57,10 @@ extern int gui_wm_client_minimize(const char*path,uint32_t window_id,uint64_t bi
 extern int gui_wm_client_toggle_maximize(const char*path,uint32_t window_id,uint64_t birth);
 extern int gui_wm_client_snap_left(const char*path,uint32_t window_id,uint64_t birth);
 extern int gui_wm_client_snap_right(const char*path,uint32_t window_id,uint64_t birth);
+extern int gui_wm_client_snap_top_left(const char*path,uint32_t window_id,uint64_t birth);
+extern int gui_wm_client_snap_top_right(const char*path,uint32_t window_id,uint64_t birth);
+extern int gui_wm_client_snap_bottom_left(const char*path,uint32_t window_id,uint64_t birth);
+extern int gui_wm_client_snap_bottom_right(const char*path,uint32_t window_id,uint64_t birth);
 extern int gui_wm_client_restore_or_minimize(
 	const char*path,uint32_t window_id,uint64_t birth,bool*minimized
 );

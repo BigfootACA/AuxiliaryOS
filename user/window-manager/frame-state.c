@@ -491,23 +491,64 @@ int wm_frame_apply_geometry(
 	return 0;
 }
 
+static int wm_frame_snap_geometry(
+	const wm_state*state,const wm_frame*frame,wm_frame_snap snap,
+	wm_frame_geometry*target
+){
+	uint32_t left_width,top_height;
+	if(!state||!frame||!target){errno=EINVAL;return -1;}
+	if(snap<WM_FRAME_SNAP_LEFT||snap>WM_FRAME_SNAP_BOTTOM_RIGHT){
+		errno=EINVAL;
+		return -1;
+	}
+	if(wm_frame_workspace_geometry(state,target)<0)return -1;
+	left_width=target->width/2U;
+	top_height=target->height/2U;
+	switch(snap){
+	case WM_FRAME_SNAP_LEFT:
+		target->width=left_width;
+		break;
+	case WM_FRAME_SNAP_RIGHT:
+		target->x=wm_coordinate_add(target->x,left_width);
+		target->width-=left_width;
+		break;
+	case WM_FRAME_SNAP_TOP_LEFT:
+		target->width=left_width;
+		target->height=top_height;
+		break;
+	case WM_FRAME_SNAP_TOP_RIGHT:
+		target->x=wm_coordinate_add(target->x,left_width);
+		target->width-=left_width;
+		target->height=top_height;
+		break;
+	case WM_FRAME_SNAP_BOTTOM_LEFT:
+		target->y=wm_coordinate_add(target->y,top_height);
+		target->width=left_width;
+		target->height-=top_height;
+		break;
+	case WM_FRAME_SNAP_BOTTOM_RIGHT:
+		target->x=wm_coordinate_add(target->x,left_width);
+		target->y=wm_coordinate_add(target->y,top_height);
+		target->width-=left_width;
+		target->height-=top_height;
+		break;
+	default:
+		errno=EINVAL;
+		return -1;
+	}
+	return wm_frame_fit_outer_geometry(frame,target);
+}
+
 static int wm_frame_workarea_geometry(
 	const wm_state*state,const wm_frame*frame,wm_frame_geometry*target
 ){
-	uint32_t left_width;
 	if(!state||!frame||!target){errno=EINVAL;return -1;}
 	*target=wm_frame_current(frame);
 	if(!frame->maximized&&frame->snap==WM_FRAME_SNAP_NONE)
 		return wm_frame_constrain_geometry(state,frame,target);
+	if(frame->snap!=WM_FRAME_SNAP_NONE)
+		return wm_frame_snap_geometry(state,frame,frame->snap,target);
 	if(wm_frame_workspace_geometry(state,target)<0)return -1;
-	if(frame->snap!=WM_FRAME_SNAP_NONE){
-		left_width=target->width/2U;
-		if(frame->snap==WM_FRAME_SNAP_LEFT)target->width=left_width;
-		else{
-			target->x=wm_coordinate_add(target->x,left_width);
-			target->width-=left_width;
-		}
-	}
 	return wm_frame_fit_outer_geometry(frame,target);
 }
 
@@ -706,10 +747,9 @@ int wm_frame_toggle_snap(
 	wm_state*state,wm_frame*frame,wm_frame_snap snap
 ){
 	wm_frame_geometry current,target;
-	uint32_t left_width;
 	bool preserve_normal;
 	if(!state||!frame||
-		(snap!=WM_FRAME_SNAP_LEFT&&snap!=WM_FRAME_SNAP_RIGHT)){
+		(snap<WM_FRAME_SNAP_LEFT||snap>WM_FRAME_SNAP_BOTTOM_RIGHT)){
 		errno=EINVAL;
 		return -1;
 	}
@@ -719,14 +759,7 @@ int wm_frame_toggle_snap(
 	preserve_normal=frame->maximized||frame->snap!=WM_FRAME_SNAP_NONE;
 	if(preserve_normal&&!frame->normal_valid){errno=EINVAL;return -1;}
 	current=wm_frame_current(frame);
-	if(wm_frame_workspace_geometry(state,&target)<0)return -1;
-	left_width=target.width/2U;
-	if(snap==WM_FRAME_SNAP_LEFT)target.width=left_width;
-	else{
-		target.x=wm_coordinate_add(target.x,left_width);
-		target.width-=left_width;
-	}
-	if(wm_frame_fit_outer_geometry(frame,&target)<0)return -1;
+	if(wm_frame_snap_geometry(state,frame,snap,&target)<0)return -1;
 	if(wm_frame_apply_geometry(state,frame,&target)<0)return -1;
 	if(!preserve_normal){
 		frame->normal=current;
@@ -742,6 +775,7 @@ int wm_frame_snap_at_edge(
 	wm_state*state,wm_frame*frame,int64_t pointer_x,int64_t pointer_y
 ){
 	uint64_t x,y;
+	bool left,right,top,bottom;
 	int r;
 	if(!state||!frame){errno=EINVAL;return -1;}
 	if(state->mobile_layout)return 0;
@@ -750,11 +784,23 @@ int wm_frame_snap_at_edge(
 		(uint64_t)pointer_y>=state->output_height)return 0;
 	x=(uint64_t)pointer_x;
 	y=(uint64_t)pointer_y;
-	if(y<WM_EDGE_SNAP_THRESHOLD)
+	left=x<WM_EDGE_SNAP_THRESHOLD;
+	right=(uint64_t)state->output_width-x<=WM_EDGE_SNAP_THRESHOLD;
+	top=y<WM_EDGE_SNAP_THRESHOLD;
+	bottom=(uint64_t)state->output_height-y<=WM_EDGE_SNAP_THRESHOLD;
+	if(top&&left)
+		r=wm_frame_toggle_snap(state,frame,WM_FRAME_SNAP_TOP_LEFT);
+	else if(top&&right)
+		r=wm_frame_toggle_snap(state,frame,WM_FRAME_SNAP_TOP_RIGHT);
+	else if(bottom&&left)
+		r=wm_frame_toggle_snap(state,frame,WM_FRAME_SNAP_BOTTOM_LEFT);
+	else if(bottom&&right)
+		r=wm_frame_toggle_snap(state,frame,WM_FRAME_SNAP_BOTTOM_RIGHT);
+	else if(top)
 		r=wm_frame_toggle_maximize(state,frame);
-	else if(x<WM_EDGE_SNAP_THRESHOLD)
+	else if(left)
 		r=wm_frame_toggle_snap(state,frame,WM_FRAME_SNAP_LEFT);
-	else if((uint64_t)state->output_width-x<=WM_EDGE_SNAP_THRESHOLD)
+	else if(right)
 		r=wm_frame_toggle_snap(state,frame,WM_FRAME_SNAP_RIGHT);
 	else return 0;
 	return r<0?-1:1;

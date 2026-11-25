@@ -326,6 +326,22 @@ int gui_wm_client_snap_right(const char*path,uint32_t window_id,uint64_t birth){
 	return wm_call_target(path,"SnapRight",window_id,birth,NULL);
 }
 
+int gui_wm_client_snap_top_left(const char*path,uint32_t window_id,uint64_t birth){
+	return wm_call_target(path,"SnapTopLeft",window_id,birth,NULL);
+}
+
+int gui_wm_client_snap_top_right(const char*path,uint32_t window_id,uint64_t birth){
+	return wm_call_target(path,"SnapTopRight",window_id,birth,NULL);
+}
+
+int gui_wm_client_snap_bottom_left(const char*path,uint32_t window_id,uint64_t birth){
+	return wm_call_target(path,"SnapBottomLeft",window_id,birth,NULL);
+}
+
+int gui_wm_client_snap_bottom_right(const char*path,uint32_t window_id,uint64_t birth){
+	return wm_call_target(path,"SnapBottomRight",window_id,birth,NULL);
+}
+
 int gui_wm_client_restore_or_minimize(
 	const char*path,uint32_t window_id,uint64_t birth,bool*minimized
 ){

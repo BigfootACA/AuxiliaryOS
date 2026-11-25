@@ -3529,6 +3529,18 @@ static void test_frame_request_dispatch(void){
 		"client identifiers dispatch IPC snapping while preserving paired frame state");
 	memset(&mock,0,sizeof(mock));
 	check(wm_dispatch_frame_request(
+		&state,WM_FRAME_REQUEST_SNAP_TOP_LEFT,11
+	)==0&&mock.count==4&&frame.snap==WM_FRAME_SNAP_TOP_LEFT&&
+		frame.client_x==0&&frame.client_y==72,
+		"client identifiers dispatch top-left quarter placement");
+	memset(&mock,0,sizeof(mock));
+	check(wm_dispatch_frame_request(
+		&state,WM_FRAME_REQUEST_SNAP_BOTTOM_RIGHT,11
+	)==0&&mock.count>=2&&frame.snap==WM_FRAME_SNAP_BOTTOM_RIGHT&&
+		frame.client_x==400&&frame.client_y==284,
+		"client identifiers dispatch bottom-right quarter placement");
+	memset(&mock,0,sizeof(mock));
+	check(wm_dispatch_frame_request(
 		&state,WM_FRAME_REQUEST_RESTORE_OR_MINIMIZE,11
 	)==WM_RESTORE_RESULT_RESTORED&&mock.count==1&&
 		wm_mock_action(&mock,0,WM_TEST_ACTIVATE,11,1)&&
@@ -3756,6 +3768,26 @@ static void test_snap_placement(void){
 		wm_mock_move(&mock,2,22,100,88)&&wm_mock_move(&mock,3,11,100,120)&&
 		frame.snap==WM_FRAME_SNAP_NONE&&!frame.maximized,
 		"repeating the same snap direction restores the exact floating geometry");
+	memset(&mock,0,sizeof(mock));
+	check(wm_frame_toggle_snap(&state,&frame,WM_FRAME_SNAP_TOP_LEFT)==0&&
+		mock.count==4&&wm_mock_resize(&mock,0,22,400,WM_TITLEBAR_HEIGHT)&&
+		wm_mock_resize(&mock,1,11,396,208)&&
+		wm_mock_move(&mock,2,22,0,40)&&wm_mock_move(&mock,3,11,0,72)&&
+		frame.snap==WM_FRAME_SNAP_TOP_LEFT&&frame.normal.x==100&&
+		frame.normal.y==120,
+		"top-left snap fits a decorated window into one quarter of the workspace");
+	memset(&mock,0,sizeof(mock));
+	check(wm_frame_toggle_snap(&state,&frame,WM_FRAME_SNAP_BOTTOM_RIGHT)==0&&
+		mock.count==4&&wm_mock_resize(&mock,0,22,401,WM_TITLEBAR_HEIGHT)&&
+		wm_mock_resize(&mock,1,11,397,208)&&
+		wm_mock_move(&mock,2,22,400,252)&&wm_mock_move(&mock,3,11,400,284)&&
+		frame.snap==WM_FRAME_SNAP_BOTTOM_RIGHT&&frame.normal.x==100,
+		"bottom-right snap keeps the odd half-width remainder");
+	memset(&mock,0,sizeof(mock));
+	check(wm_frame_toggle_snap(&state,&frame,WM_FRAME_SNAP_BOTTOM_RIGHT)==0&&
+		mock.count==4&&frame.snap==WM_FRAME_SNAP_NONE&&frame.client_x==100&&
+		frame.client_y==120&&frame.client_width==400&&frame.client_height==300,
+		"repeating a quarter snap restores the exact floating geometry");
 	errno=0;
 	check(wm_frame_toggle_snap(&state,&frame,WM_FRAME_SNAP_NONE)<0&&
 		errno==EINVAL,"snap placement rejects an invalid direction");
@@ -3765,6 +3797,11 @@ static void test_snap_placement(void){
 	check(wm_frame_toggle_snap(&state,&frame,WM_FRAME_SNAP_LEFT)<0&&
 		errno==ENOSPC&&!mock.count&&frame.snap==WM_FRAME_SNAP_NONE,
 		"snap placement rejects a half workspace that cannot fit the minimum decorated content area");
+	errno=0;
+	check(wm_frame_toggle_snap(&state,&frame,WM_FRAME_SNAP_TOP_LEFT)<0&&
+		errno==ENOSPC&&!mock.count&&frame.snap==WM_FRAME_SNAP_NONE,
+		"snap placement rejects a quarter workspace that cannot fit "
+		"decorated content");
 }
 
 static void test_drag_edge_placement(void){
@@ -3802,9 +3839,38 @@ static void test_drag_edge_placement(void){
 		"right edge placement restores before the top-edge transaction");
 	memset(&mock,0,sizeof(mock));
 	check(wm_frame_snap_at_edge(&state,&frame,0,0)==1&&mock.count==4&&
+		frame.snap==WM_FRAME_SNAP_TOP_LEFT&&!frame.maximized&&
+		frame.client_x==0&&frame.client_y==72&&frame.client_width==396&&
+		frame.client_height==208,
+		"drag placement snaps the top-left output corner to a quarter workspace");
+	check(wm_frame_restore_placement(&state,&frame)==0,
+		"top edge placement restores before layout policy checks");
+	memset(&mock,0,sizeof(mock));
+	check(wm_frame_snap_at_edge(&state,&frame,800,0)==1&&mock.count==4&&
+		frame.snap==WM_FRAME_SNAP_TOP_RIGHT&&frame.client_x==400&&
+		frame.client_width==397&&frame.client_y==72,
+		"drag placement snaps the top-right output corner to a quarter workspace");
+	check(wm_frame_restore_placement(&state,&frame)==0,
+		"top-right placement restores before the lower corners");
+	memset(&mock,0,sizeof(mock));
+	check(wm_frame_snap_at_edge(&state,&frame,0,599)==1&&mock.count==4&&
+		frame.snap==WM_FRAME_SNAP_BOTTOM_LEFT&&frame.client_x==0&&
+		frame.client_y==284&&frame.client_width==396&&frame.client_height==208,
+		"drag placement snaps the bottom-left output corner to a quarter workspace");
+	check(wm_frame_restore_placement(&state,&frame)==0,
+		"bottom-left placement restores before the final corner");
+	memset(&mock,0,sizeof(mock));
+	check(wm_frame_snap_at_edge(&state,&frame,800,599)==1&&mock.count==4&&
+		frame.snap==WM_FRAME_SNAP_BOTTOM_RIGHT&&frame.client_x==400&&
+		frame.client_y==284&&frame.client_width==397&&frame.client_height==208,
+		"drag placement snaps the bottom-right corner to a quarter workspace");
+	check(wm_frame_restore_placement(&state,&frame)==0,
+		"bottom-right placement restores before the top edge");
+	memset(&mock,0,sizeof(mock));
+	check(wm_frame_snap_at_edge(&state,&frame,400,0)==1&&mock.count==4&&
 		frame.maximized&&frame.snap==WM_FRAME_SNAP_NONE&&
 		frame.client_width==797&&frame.client_height==420,
-		"top edge placement takes priority over snapping at an output corner");
+		"drag placement maximizes when only the top edge is reached");
 	check(wm_frame_restore_placement(&state,&frame)==0,
 		"top edge placement restores before layout policy checks");
 	memset(&mock,0,sizeof(mock));
@@ -3818,6 +3884,91 @@ static void test_drag_edge_placement(void){
 	check(wm_frame_snap_at_edge(&state,&frame,0,200)<0&&errno==ENOSPC&&
 		!mock.count&&!frame.maximized&&frame.snap==WM_FRAME_SNAP_NONE,
 		"drag placement preserves floating state when an edge workspace is too small");
+}
+
+static void test_snap_shortcuts(void){
+	static wm_state state;
+	static wm_action_mock mock;
+	wm_frame frame={
+		.client_id=11,
+		.frame_id=22,
+		.client_x=100,
+		.client_y=120,
+		.client_width=400,
+		.client_height=300,
+		.client_border_width=WM_BORDER_WIDTH,
+		.visible=true,
+		.alive=true,
+	};
+	wm_frame*frames[]={&frame};
+	struct window_event event={
+		.type=WINDOW_EVENT_KEYBOARD_KEY,
+		.flags=WINDOW_EVENT_GLOBAL|WINDOW_EVENT_HAS_TARGET,
+		.window_id=11,
+		.input={.input_value=1},
+	};
+	wm_mock_state_init(&state,&mock);
+	state.output_width=801;
+	state.output_height=600;
+	state.frames=frames;
+	state.frame_count=1;
+	event.input.input_code=KEY_LEFTMETA;
+	check(wm_handle_global_key(&state,&event)==0&&state.meta_pressed,
+		"Meta key press arms desktop window shortcuts");
+	memset(&mock,0,sizeof(mock));
+	event.input.input_code=KEY_LEFT;
+	check(wm_handle_global_key(&state,&event)==0&&mock.count==4&&
+		frame.snap==WM_FRAME_SNAP_LEFT&&frame.client_width==396,
+		"Meta+Left snaps the focused window to the left half");
+	memset(&mock,0,sizeof(mock));
+	event.input.input_code=KEY_UP;
+	check(wm_handle_global_key(&state,&event)==0&&mock.count>=2&&
+		frame.snap==WM_FRAME_SNAP_TOP_LEFT&&frame.client_x==0&&
+		frame.client_y==72&&frame.client_height==208,
+		"Meta+Up after a left snap selects the top-left quarter");
+	check(wm_frame_restore_placement(&state,&frame)==0,
+		"shortcut quarter placement restores its floating geometry");
+	memset(&mock,0,sizeof(mock));
+	event.input.input_code=KEY_RIGHT;
+	check(wm_handle_global_key(&state,&event)==0&&mock.count==4&&
+		frame.snap==WM_FRAME_SNAP_RIGHT&&frame.client_x==400&&
+		frame.client_width==397,
+		"Meta+Right snaps the focused window to the right half");
+	memset(&mock,0,sizeof(mock));
+	event.input.input_code=KEY_DOWN;
+	check(wm_handle_global_key(&state,&event)==0&&mock.count==4&&
+		frame.snap==WM_FRAME_SNAP_BOTTOM_RIGHT&&frame.client_x==400&&
+		frame.client_y==284&&frame.client_height==208,
+		"Meta+Down after a right snap selects the bottom-right quarter");
+	check(wm_frame_restore_placement(&state,&frame)==0,
+		"shortcut bottom quarter restores its floating geometry");
+	memset(&mock,0,sizeof(mock));
+	event.flags=WINDOW_EVENT_HAS_TARGET;
+	event.input.input_code=KEY_LEFT;
+	check(wm_handle_global_input(&state,&event)==0&&!mock.count&&
+		frame.snap==WM_FRAME_SNAP_NONE,
+		"target-only arrow input cannot trigger a global snap shortcut");
+	event.flags=WINDOW_EVENT_GLOBAL|WINDOW_EVENT_HAS_TARGET;
+	event.input.input_code=KEY_LEFTMETA;
+	event.input.input_value=0;
+	check(wm_handle_global_key(&state,&event)==0&&!state.meta_pressed,
+		"Meta release disarms desktop window shortcuts");
+	memset(&mock,0,sizeof(mock));
+	event.input.input_code=KEY_LEFT;
+	event.input.input_value=1;
+	check(wm_handle_global_key(&state,&event)==0&&!mock.count&&
+		frame.snap==WM_FRAME_SNAP_NONE,
+		"an arrow without Meta leaves floating placement unchanged");
+	state.mobile_layout=true;
+	event.input.input_code=KEY_LEFTMETA;
+	event.input.input_value=1;
+	check(wm_handle_global_key(&state,&event)==0&&state.meta_pressed,
+		"mobile shortcut test can arm the same modifier state");
+	memset(&mock,0,sizeof(mock));
+	event.input.input_code=KEY_LEFT;
+	check(wm_handle_global_key(&state,&event)==0&&!mock.count&&
+		frame.snap==WM_FRAME_SNAP_NONE,
+		"mobile layout rejects desktop snap shortcuts");
 }
 
 static void test_maximize_rollback(void){
@@ -6029,6 +6180,7 @@ int main(int argc,char**argv){
 	test_decorated_maximize();
 	test_snap_placement();
 	test_drag_edge_placement();
+	test_snap_shortcuts();
 	test_maximize_rollback();
 	test_nested_transient_geometry();
 	test_nested_transient_cleanup();

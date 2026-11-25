@@ -824,10 +824,23 @@ int wm_dispatch_frame_request(wm_state*state,uint32_t type,uint32_t id){
 	if(type==WM_FRAME_REQUEST_TOGGLE_MAXIMIZE)return wm_frame_toggle_maximize(state,frame);
 	if(type==WM_FRAME_REQUEST_RESTORE_OR_MINIMIZE)
 		return wm_frame_restore_or_minimize(state,frame);
-	return wm_frame_toggle_snap(
-		state,frame,
-		type==WM_FRAME_REQUEST_SNAP_LEFT?WM_FRAME_SNAP_LEFT:WM_FRAME_SNAP_RIGHT
-	);
+	switch(type){
+	case WM_FRAME_REQUEST_SNAP_LEFT:
+		return wm_frame_toggle_snap(state,frame,WM_FRAME_SNAP_LEFT);
+	case WM_FRAME_REQUEST_SNAP_RIGHT:
+		return wm_frame_toggle_snap(state,frame,WM_FRAME_SNAP_RIGHT);
+	case WM_FRAME_REQUEST_SNAP_TOP_LEFT:
+		return wm_frame_toggle_snap(state,frame,WM_FRAME_SNAP_TOP_LEFT);
+	case WM_FRAME_REQUEST_SNAP_TOP_RIGHT:
+		return wm_frame_toggle_snap(state,frame,WM_FRAME_SNAP_TOP_RIGHT);
+	case WM_FRAME_REQUEST_SNAP_BOTTOM_LEFT:
+		return wm_frame_toggle_snap(state,frame,WM_FRAME_SNAP_BOTTOM_LEFT);
+	case WM_FRAME_REQUEST_SNAP_BOTTOM_RIGHT:
+		return wm_frame_toggle_snap(state,frame,WM_FRAME_SNAP_BOTTOM_RIGHT);
+	default:
+		errno=EINVAL;
+		return -1;
+	}
 }
 
 static int wm_cycle_frame(wm_state*state,const wm_frame*current){
@@ -996,13 +1009,25 @@ int wm_handle_global_key(wm_state*state,const struct window_event*event){
 	if(!(frame=wm_find_client(state,event->window_id)))return 0;
 	if(code==KEY_TAB&&state->alt_pressed)return wm_cycle_frame(state,frame);
 	if(!state->meta_pressed)return 0;
+	if(state->mobile_layout&&(code==KEY_LEFT||code==KEY_RIGHT||
+		code==KEY_UP||code==KEY_DOWN))return 0;
 	switch(code){
 	case KEY_Q:
 		return wm_frame_close(state,frame);
 	case KEY_LEFT:return wm_frame_toggle_snap(state,frame,WM_FRAME_SNAP_LEFT);
 	case KEY_RIGHT:return wm_frame_toggle_snap(state,frame,WM_FRAME_SNAP_RIGHT);
-	case KEY_UP:return wm_frame_toggle_maximize(state,frame);
-	case KEY_DOWN:return wm_frame_restore_or_minimize(state,frame);
+	case KEY_UP:
+		if(frame->snap==WM_FRAME_SNAP_LEFT)
+			return wm_frame_toggle_snap(state,frame,WM_FRAME_SNAP_TOP_LEFT);
+		if(frame->snap==WM_FRAME_SNAP_RIGHT)
+			return wm_frame_toggle_snap(state,frame,WM_FRAME_SNAP_TOP_RIGHT);
+		return wm_frame_toggle_maximize(state,frame);
+	case KEY_DOWN:
+		if(frame->snap==WM_FRAME_SNAP_LEFT)
+			return wm_frame_toggle_snap(state,frame,WM_FRAME_SNAP_BOTTOM_LEFT);
+		if(frame->snap==WM_FRAME_SNAP_RIGHT)
+			return wm_frame_toggle_snap(state,frame,WM_FRAME_SNAP_BOTTOM_RIGHT);
+		return wm_frame_restore_or_minimize(state,frame);
 	default:return 0;
 	}
 }
@@ -5059,6 +5084,70 @@ static int32_t wm_on_snap_right(int bus,ipcbus_call*call,const ipcbus_message*me
 	return wm_frame_call(call,message,userdata,WM_FRAME_REQUEST_SNAP_RIGHT);
 }
 
+static int32_t wm_on_snap_top_left(
+	int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata
+){
+	wm_state*state=userdata;
+	(void)bus;
+	{
+		uint32_t id;
+		if(wm_bus_window(message,&id)<0||wm_authorize_window_control(userdata,message,id)<0)
+			return wm_bus_error(call,errno);
+	}
+	if(state->kiosk.active)return wm_bus_error(call,EPERM);
+	return wm_frame_call(
+		call,message,userdata,WM_FRAME_REQUEST_SNAP_TOP_LEFT
+	);
+}
+
+static int32_t wm_on_snap_top_right(
+	int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata
+){
+	wm_state*state=userdata;
+	(void)bus;
+	{
+		uint32_t id;
+		if(wm_bus_window(message,&id)<0||wm_authorize_window_control(userdata,message,id)<0)
+			return wm_bus_error(call,errno);
+	}
+	if(state->kiosk.active)return wm_bus_error(call,EPERM);
+	return wm_frame_call(
+		call,message,userdata,WM_FRAME_REQUEST_SNAP_TOP_RIGHT
+	);
+}
+
+static int32_t wm_on_snap_bottom_left(
+	int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata
+){
+	wm_state*state=userdata;
+	(void)bus;
+	{
+		uint32_t id;
+		if(wm_bus_window(message,&id)<0||wm_authorize_window_control(userdata,message,id)<0)
+			return wm_bus_error(call,errno);
+	}
+	if(state->kiosk.active)return wm_bus_error(call,EPERM);
+	return wm_frame_call(
+		call,message,userdata,WM_FRAME_REQUEST_SNAP_BOTTOM_LEFT
+	);
+}
+
+static int32_t wm_on_snap_bottom_right(
+	int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata
+){
+	wm_state*state=userdata;
+	(void)bus;
+	{
+		uint32_t id;
+		if(wm_bus_window(message,&id)<0||wm_authorize_window_control(userdata,message,id)<0)
+			return wm_bus_error(call,errno);
+	}
+	if(state->kiosk.active)return wm_bus_error(call,EPERM);
+	return wm_frame_call(
+		call,message,userdata,WM_FRAME_REQUEST_SNAP_BOTTOM_RIGHT
+	);
+}
+
 static int32_t wm_on_restore_or_minimize(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	wm_state*state=userdata;
 	(void)bus;
@@ -5985,6 +6074,10 @@ int wm_bus_open(wm_state*state){
 		{"ToggleMaximize",wm_on_toggle_maximize,false,true,2},
 		{"SnapLeft",wm_on_snap_left,false,true,2},
 		{"SnapRight",wm_on_snap_right,false,true,2},
+		{"SnapTopLeft",wm_on_snap_top_left,false,true,2},
+		{"SnapTopRight",wm_on_snap_top_right,false,true,2},
+		{"SnapBottomLeft",wm_on_snap_bottom_left,false,true,2},
+		{"SnapBottomRight",wm_on_snap_bottom_right,false,true,2},
 		{"RestoreOrMinimize",wm_on_restore_or_minimize,false,true,2},
 		{"ShowDesktop",wm_on_show_desktop,false,true,0},
 		{"SetWorkarea",wm_on_set_workarea,false,true,3},

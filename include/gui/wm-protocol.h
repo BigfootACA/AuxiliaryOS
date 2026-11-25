@@ -20,7 +20,8 @@
  *                              publish it fails to open, and is started again.
  *   AuthorizeShell {tgid, process}   pin a child of the session supervisor
  *   AttachShell {surface:{id,birth}} bind its GUI bus and surface
- *   Activate, Close, Minimize, ToggleMaximize, SnapLeft, SnapRight {id}
+ *   Activate, Close, Minimize, ToggleMaximize, SnapLeft, SnapRight,
+ *   SnapTopLeft, SnapTopRight, SnapBottomLeft, SnapBottomRight {id}
  *   HandheldLifecycle {id, method, channel, contract, generation}
  *                              {accepted, method, channel, contract, generation}
  *                              and a matching HandheldLifecycle channel event
