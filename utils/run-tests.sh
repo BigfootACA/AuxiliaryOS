@@ -148,6 +148,7 @@ VALID_GROUPS="$VALID_GROUPS writev"
 VALID_GROUPS="$VALID_GROUPS readv"
 VALID_GROUPS="$VALID_GROUPS pipe-atomic"
 VALID_GROUPS="$VALID_GROUPS ipcbus"
+VALID_GROUPS="$VALID_GROUPS ff-eink"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4 uas"
 VALID_GROUPS="$VALID_GROUPS all-smp4 arm64-register"
@@ -2407,6 +2408,11 @@ run_case "gui-window-client" 1 yes \
 expect_in "gui-window-client" "$LOGDIR/gui-window-client.log" \
 	'gui-window-client-selftest passed' \
 	'window client validates UTF-8 titles and window IPC state'
+run_case "ff-eink-static" 1 yes \
+	"loglevel=6 rdinit=/bin/ff-eink poweroff_after_test"
+expect_in "ff-eink-static" "$LOGDIR/ff-eink-static.log" \
+	'ff-eink: all checks passed' \
+	'E-ink policy keeps updates slow, bounded, and animation-free'
 
 run_case "gui-window-configuration" 1 yes \
 	"loglevel=6 rdinit=/bin/gui-window-configuration-selftest poweroff_after_test"

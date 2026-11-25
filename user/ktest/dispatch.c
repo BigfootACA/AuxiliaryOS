@@ -68,6 +68,7 @@ int gui_i18n_selftest_main(int argc,char**argv);
 int gui_image_animation_selftest_main(int argc,char**argv);
 int gui_lvgl_selftest_main(int argc,char**argv);
 int gui_shell_prefs_selftest_main(int argc,char**argv);
+int ff_eink_main(int argc,char**argv);
 int gui_simd_selftest_main(int argc,char**argv);
 int gui_terminal_protocol_selftest_main(int argc,char**argv);
 int gui_window_client_selftest_main(int argc,char**argv);
@@ -179,6 +180,7 @@ static const multicall_applet applets[]={
 	{"gui-image-animation-selftest",gui_image_animation_selftest_main},
 	{"gui-lvgl-selftest",gui_lvgl_selftest_main},
 	{"gui-shell-prefs-selftest",gui_shell_prefs_selftest_main},
+	{"ff-eink",ff_eink_main},
 	{"gui-simd-selftest",gui_simd_selftest_main},
 	{"gui-terminal-protocol-selftest",gui_terminal_protocol_selftest_main},
 	{"gui-window-client-selftest",gui_window_client_selftest_main},

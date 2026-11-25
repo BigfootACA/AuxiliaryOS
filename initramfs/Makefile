@@ -41,6 +41,7 @@ endif
 test-programs += auxmedia-gst-selftest
 test-programs += desktop-shell-handheld-selftest
 test-programs += fsbench
+test-programs += ff-eink
 test-programs += console-scrollback-input
 test-programs += desktop-output-gate
 test-programs += activity-lifecycle-selftest

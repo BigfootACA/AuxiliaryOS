@@ -65,7 +65,8 @@ uint32_t shell_prefs_scale(uint32_t base_px,uint32_t dpi){
 bool shell_prefs_mode_is_mobile(
 	shell_prefs_mode mode,uint32_t width,uint32_t height
 ){
-	if(mode==SHELL_PREFS_MODE_MOBILE||mode==SHELL_PREFS_MODE_HANDHELD)return true;
+	if(mode==SHELL_PREFS_MODE_MOBILE||mode==SHELL_PREFS_MODE_HANDHELD||
+		mode==SHELL_PREFS_MODE_EINK)return true;
 	if(mode==SHELL_PREFS_MODE_DESKTOP)return false;
 	return width<720U||height>width;
 }
@@ -153,6 +154,7 @@ const char*shell_prefs_mode_name(shell_prefs_mode mode){
 	case SHELL_PREFS_MODE_DESKTOP:return "desktop";
 	case SHELL_PREFS_MODE_MOBILE:return "mobile";
 	case SHELL_PREFS_MODE_HANDHELD:return "handheld";
+	case SHELL_PREFS_MODE_EINK:return "eink";
 	default:return "auto";
 	}
 }
@@ -247,6 +249,7 @@ int shell_prefs_parse_mode(const char*text,shell_prefs_mode*mode){
 	else if(!strcmp(text,"desktop"))*mode=SHELL_PREFS_MODE_DESKTOP;
 	else if(!strcmp(text,"mobile"))*mode=SHELL_PREFS_MODE_MOBILE;
 	else if(!strcmp(text,"handheld"))*mode=SHELL_PREFS_MODE_HANDHELD;
+	else if(!strcmp(text,"eink"))*mode=SHELL_PREFS_MODE_EINK;
 	else{errno=EINVAL;return -1;}
 	return 0;
 }
@@ -554,7 +557,7 @@ fail:
 }
 
 static int shell_prefs_validate(const shell_prefs*prefs){
-	if(!prefs||prefs->mode>SHELL_PREFS_MODE_HANDHELD||
+	if(!prefs||prefs->mode>SHELL_PREFS_MODE_EINK||
 		prefs->theme>SHELL_PREFS_THEME_HIGH_CONTRAST||
 		!shell_prefs_theme_pack_valid(prefs->theme_pack)||
 		prefs->nav>SHELL_PREFS_NAV_GESTURES||

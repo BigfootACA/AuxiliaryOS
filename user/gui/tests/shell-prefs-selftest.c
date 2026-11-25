@@ -129,6 +129,15 @@ static void test_rotated_cutout(void){
 		"turned to landscape, a centred cutout lands mid side and leaves both bars alone");
 	shell_prefs_safe_area(&prefs,2400,1080,270,&status,&nav);
 	check(status==base_status&&nav==base_nav,"the other landscape side leaves them alone too");
+	}
+
+static void test_eink_mode(void){
+	shell_prefs_mode mode=SHELL_PREFS_MODE_AUTO;
+	check(shell_prefs_parse_mode("eink",&mode)==0&&
+		!strcmp(shell_prefs_mode_name(mode),"eink"),
+		"E-ink is a selectable display mode");
+	check(shell_prefs_parse_mode("invalid",&mode)<0&&errno==EINVAL,
+		"unknown display modes are rejected");
 }
 
 int main(void){
@@ -142,6 +151,7 @@ int main(void){
 	test_defaults_and_round_trip(path);
 	test_parser_errors(path);
 	test_rotated_cutout();
+	test_eink_mode();
 	(void)unlink(path);
 	if(failures){
 		printf("shell prefs selftest: %u failure(s)\n",failures);

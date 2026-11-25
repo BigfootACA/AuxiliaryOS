@@ -34,6 +34,7 @@
 #include<gui/lvgl-material.h>
 #include<gui/shell-prefs.h>
 #include<gui/wallpaper-client.h>
+#include<gui/eink.h>
 #include<gui/i18n.h>
 #include<gui/image.h>
 #include<gui/image-client.h>
@@ -156,6 +157,7 @@ typedef enum shell_mode_kind{
 	SHELL_MODE_DESKTOP,
 	SHELL_MODE_MOBILE,
 	SHELL_MODE_HANDHELD,
+	SHELL_MODE_EINK,
 }shell_mode_kind;
 
 typedef enum shell_theme_kind{
@@ -225,6 +227,7 @@ typedef struct shell_state{
 	uint32_t output_dpi;
 	/* Firmware form-factor policy; preferences may only refine this policy. */
 	uint32_t form_factor;
+	bool eink_mode;
 	/* prefs.dpi was resolved from the output; save writes it back as automatic. */
 	bool dpi_auto;
 	uint32_t status_h;
@@ -522,6 +525,7 @@ static int shell_evdev_event(
 	void*opaque,aux_lv_evdev*input,const struct input_event*event
 );
 static void shell_set_launcher_open(shell_state*state,bool open);
+static void shell_destroy_shade_window(shell_state*state);
 static int shell_show_session_menu(shell_state*state);
 static int shell_publish_accessibility(shell_state*state);
 static int shell_handle_accessibility_event(
@@ -1604,7 +1608,7 @@ static void shell_usage(const char*name){
 		"  -i, --input=DEVICE       evdev touch/keyboard device (repeatable)\n"
 		"      --input-display=DISPLAY:DEVICE bind input to one display\n"
 		"  -a, --app=NAME=PROGRAM   add or replace an application (repeatable)\n"
-		"  -m, --mode=MODE          auto, desktop, mobile, or handheld\n"
+		"  -m, --mode=MODE          auto, desktop, mobile, handheld, or eink\n"
 		"  -t, --theme=THEME        dark, light, or high-contrast\n"
 		"      --nav=MODE           buttons or gestures\n"
 		"      --dpi=N              display DPI (default from prefs)\n"
@@ -1653,6 +1657,7 @@ static int shell_parse_mode(const char*text,shell_mode_kind*mode){
 	else if(!strcmp(text,"desktop"))*mode=SHELL_MODE_DESKTOP;
 	else if(!strcmp(text,"mobile"))*mode=SHELL_MODE_MOBILE;
 	else if(!strcmp(text,"handheld"))*mode=SHELL_MODE_HANDHELD;
+	else if(!strcmp(text,"eink"))*mode=SHELL_MODE_EINK;
 	else return -1;
 	return 0;
 }
@@ -1669,6 +1674,7 @@ static shell_prefs_mode shell_mode_to_prefs(shell_mode_kind mode){
 	if(mode==SHELL_MODE_DESKTOP)return SHELL_PREFS_MODE_DESKTOP;
 	if(mode==SHELL_MODE_MOBILE)return SHELL_PREFS_MODE_MOBILE;
 	if(mode==SHELL_MODE_HANDHELD)return SHELL_PREFS_MODE_HANDHELD;
+	if(mode==SHELL_MODE_EINK)return SHELL_PREFS_MODE_EINK;
 	return SHELL_PREFS_MODE_AUTO;
 }
 
@@ -1685,6 +1691,8 @@ static void shell_sync_from_prefs(shell_state*state){
 		state->requested_mode=SHELL_MODE_MOBILE;
 	else if(state->prefs.mode==SHELL_PREFS_MODE_HANDHELD)
 		state->requested_mode=SHELL_MODE_HANDHELD;
+	else if(state->prefs.mode==SHELL_PREFS_MODE_EINK)
+		state->requested_mode=SHELL_MODE_EINK;
 	else state->requested_mode=SHELL_MODE_AUTO;
 	if(state->prefs.theme==SHELL_PREFS_THEME_LIGHT)
 		state->theme_kind=SHELL_THEME_LIGHT;
@@ -2249,18 +2257,35 @@ static void shell_apply_wallpaper(shell_state*state,lv_obj_t*screen){
 	}
 }
 
-static void shell_resolve_mode(shell_state*state){
-	bool handheld_policy=state->form_factor==WINDOW_FORM_FACTOR_HANDHELD;
-	bool unknown_policy=state->form_factor==WINDOW_FORM_FACTOR_UNKNOWN;
-	if(handheld_policy||(unknown_policy&&state->requested_mode==SHELL_MODE_HANDHELD)){
+static int shell_apply_eink_policy(aux_lv_window*window,bool enabled){
+	if(!window)return 0;
+	if(aux_lv_window_set_partial_flush(window,enabled)<0)return -1;
+	aux_lv_window_set_disable_animations(window,enabled);
+	aux_lv_window_set_present_interval(window,enabled?
+		1000U/GUI_EINK_DEFAULT_REFRESH_HZ:16U);
+	return 0;
+}
+
+static int shell_resolve_mode(shell_state*state){
+	state->eink_mode=state->prefs.mode==SHELL_PREFS_MODE_EINK;
+	if(shell_apply_eink_policy(state->window,state->eink_mode)<0||
+		shell_apply_eink_policy(state->launcher_window,state->eink_mode)<0||
+		shell_apply_eink_policy(state->shade_window,state->eink_mode)<0||
+		shell_apply_eink_policy(state->lock.window,state->eink_mode)<0||
+		shell_apply_eink_policy(state->session_menu.window,state->eink_mode)<0||
+		shell_apply_eink_policy(state->ime.window,state->eink_mode)<0)
+		return -1;
+	if(state->form_factor==WINDOW_FORM_FACTOR_HANDHELD||
+		(state->form_factor==WINDOW_FORM_FACTOR_UNKNOWN&&
+		state->requested_mode==SHELL_MODE_HANDHELD)){
 		state->ui_mode=SHELL_MODE_MOBILE;
 		state->mobile_view=SHELL_MOBILE_HOME;
 		desktop_shell_mobile_history_clear(&state->mobile_history);
-		return;
+		return 0;
 	}
-	/* A desktop/tablet firmware policy rejects a handheld preference. */
-	if(state->prefs.mode==SHELL_PREFS_MODE_HANDHELD)
-		state->prefs.mode=handheld_policy?SHELL_PREFS_MODE_HANDHELD:SHELL_PREFS_MODE_AUTO;
+	if(state->prefs.mode==SHELL_PREFS_MODE_HANDHELD&&
+		state->form_factor!=WINDOW_FORM_FACTOR_HANDHELD)
+		state->prefs.mode=SHELL_PREFS_MODE_AUTO;
 	state->ui_mode=shell_prefs_mode_is_mobile(
 		state->prefs.mode,state->width,state->height
 	)?SHELL_MODE_MOBILE:SHELL_MODE_DESKTOP;
@@ -2268,6 +2293,7 @@ static void shell_resolve_mode(shell_state*state){
 		state->mobile_view=SHELL_MOBILE_HOME;
 		desktop_shell_mobile_history_clear(&state->mobile_history);
 	}
+	return 0;
 }
 
 /* The rotation the window manager shows the shell in; the last known one if unreadable. */
@@ -2308,13 +2334,22 @@ static void shell_place_ime(shell_state*state){
 }
 
 static int shell_ensure_lock(shell_state*state){
+	int result;
 	if(!state){errno=EINVAL;return -1;}
 	if(state->lock.window)return 0;
-	return shell_lock_open(
+	result=shell_lock_open(
 		&state->lock,state->output,
 		state->prefs.dpi?state->prefs.dpi:SHELL_PREFS_DPI_DEFAULT,
 		&state->prefs
 	);
+	if(result<0)return result;
+	if(shell_apply_eink_policy(state->lock.window,state->eink_mode)<0){
+		result=errno;
+		shell_lock_close(&state->lock);
+		errno=result;
+		return -1;
+	}
+	return 0;
 }
 
 static int shell_handle_session_action(void*opaque,shell_session_action action){
@@ -2356,6 +2391,14 @@ static int shell_ensure_session_menu(shell_state*state){
 		state->prefs.dpi?state->prefs.dpi:SHELL_PREFS_DPI_DEFAULT,
 		shell_handle_session_action,shell_session_note_activity,state
 	)<0)return -1;
+	if(shell_apply_eink_policy(
+		state->session_menu.window,state->eink_mode
+	)<0){
+		saved=errno;
+		shell_session_menu_close(&state->session_menu);
+		errno=saved;
+		return -1;
+	}
 	client=aux_lv_window_client(state->session_menu.window);
 	if((client->caps.features&WINDOW_FEATURE_DESKTOPS)&&gui_window_client_set_desktop(
 		client,shell_active_desktop_id(state)
@@ -2377,11 +2420,18 @@ static int shell_ensure_ime(shell_state*state){
 	/* Over a phone's navigation bar; a desktop's keyboard lies at the bottom, over the dock. */
 	nav_h=state->ui_mode==SHELL_MODE_MOBILE?state->nav_h:0;
 	ime_y=state->height>ime_h+nav_h?state->height-nav_h-ime_h:0;
-	return shell_ime_open(
+	if(shell_ime_open(
 		&state->ime,state->output,state->prefs.dpi,
 		state->width,ime_h,ime_y,state->wm_path,
 		state->requested_mode==SHELL_MODE_HANDHELD
-	);
+	)<0)return -1;
+	if(shell_apply_eink_policy(state->ime.window,state->eink_mode)<0){
+		int saved=errno;
+		shell_ime_close(&state->ime);
+		errno=saved;
+		return -1;
+	}
+	return 0;
 }
 
 static void shell_filter_apps(shell_state*state){
@@ -3027,12 +3077,18 @@ static void shell_ensure_desktop_launcher(shell_state*state){
 		.disable_cursor=true,
 		.start_hidden=true,
 		.transparent=true,
+		.partial_flush=state->eink_mode,
+		.disable_animations=state->eink_mode,
 		.own_accessibility=true,
 		.event_observer=shell_observe_launcher_event,
 		.event_opaque=state,
 	};
 	state->launcher_window=aux_lv_window_create(&options);
 	if(!state->launcher_window)return;
+	if(shell_apply_eink_policy(state->launcher_window,state->eink_mode)<0){
+		shell_destroy_desktop_launcher(state);
+		return;
+	}
 	shell_raise_launcher_window(state);
 	screen=(lv_obj_t*)aux_lv_window_screen(state->launcher_window);
 	if(!screen){
@@ -4308,10 +4364,16 @@ static int shell_create_shade_window(shell_state*state){
 		.disable_keypad=true,
 		.disable_cursor=true,
 		.transparent=true,
+		.partial_flush=state->eink_mode,
+		.disable_animations=state->eink_mode,
 		.start_hidden=true,
 	};
 	lv_obj_t*screen;
 	if(!(state->shade_window=aux_lv_window_create(&options)))return -1;
+	if(shell_apply_eink_policy(state->shade_window,state->eink_mode)<0){
+		shell_destroy_shade_window(state);
+		return -1;
+	}
 	if(!(screen=(lv_obj_t*)aux_lv_window_screen(state->shade_window))){
 		aux_lv_window_destroy(state->shade_window);
 		state->shade_window=NULL;
@@ -6490,6 +6552,8 @@ static int shell_build_ui(shell_state*state){
 		state->mobile_view=previous_view;
 		state->mobile_history.count=previous_history_count;
 	}
+	if(shell_sync_desktops(state)<0)return -1;
+	if(shell_resolve_mode(state)<0)return -1;
 	shell_apply_theme(state);
 	shell_apply_display_theme(state,screen);
 	shell_update_safe_area(state);
@@ -7566,6 +7630,7 @@ static int shell_open(shell_state*state){
 	(void)gui_window_output_boot_logo(state->output,WINDOW_BOOT_LOGO_REVEAL,0,0,0);
 	if(gui_window_caps_dpi(&caps,&state->output_dpi)<0)state->output_dpi=0;
 	shell_resolve_dpi(state);
+	state->eink_mode=state->prefs.mode==SHELL_PREFS_MODE_EINK;
 	options=(struct aux_lv_window_create){
 		.output=state->output,
 		.x=0,
@@ -7579,6 +7644,8 @@ static int shell_open(shell_state*state){
 		.disable_keypad=!shell_is_handheld(state),
 		.disable_cursor=shell_is_handheld(state),
 		.no_keyboard_focus=!shell_is_handheld(state),
+		.partial_flush=state->eink_mode,
+		.disable_animations=state->eink_mode,
 		/* Shown once painted, fading in: see shell_take_screen. */
 		.start_hidden=true,
 		.own_accessibility=true,
@@ -7590,6 +7657,9 @@ static int shell_open(shell_state*state){
 		fprintf(stderr,"desktop-shell: main window create: %s\n",strerror(errno));
 		goto fail_accessibility;
 	}
+	if(state->eink_mode)
+		aux_lv_window_set_present_interval(state->window,
+			1000U/GUI_EINK_DEFAULT_REFRESH_HZ);
 	if(aux_lv_window_client(state->window)->caps.features&WINDOW_FEATURE_RESTACK)
 		(void)gui_window_client_restack(
 			aux_lv_window_client(state->window),WINDOW_RESTACK_LOWER,1

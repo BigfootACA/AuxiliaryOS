@@ -23,7 +23,7 @@ static void wm_usage(const char*name){
 		"Decoration-only window manager (title bar and border).\n\n"
 		"  -d, --display=INDEX   use output INDEX (default: 0)\n"
 		"  -p, --path=PATH       serve at PATH on the bus (default: %sINDEX)\n"
-		"  -m, --mode=MODE       auto, desktop, or mobile\n"
+		"  -m, --mode=MODE       auto, desktop, mobile, or eink\n"
 		"      --dpi=N           display DPI (default from prefs)\n"
 		"      --nav=MODE        buttons or gestures\n"
 		"      --cutout=X,Y,W,H  punch-hole cutout rectangle\n"

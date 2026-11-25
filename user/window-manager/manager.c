@@ -1006,6 +1006,18 @@ static void wm_recompute_layout(wm_state*state){
 	}
 }
 
+static bool wm_eink_mode(const wm_state*state){
+	return state&&state->prefs.mode==SHELL_PREFS_MODE_EINK;
+}
+
+static void wm_apply_eink_window_policy(wm_state*state,aux_lv_window*window){
+	bool eink=wm_eink_mode(state);
+	if(!window)return;
+	if(aux_lv_window_set_partial_flush(window,eink)<0)return;
+	aux_lv_window_set_disable_animations(window,eink);
+	aux_lv_window_set_present_interval(window,eink?1000U/1U:16U);
+}
+
 int wm_state_reload_prefs(wm_state*state){
 	bool was_mobile;
 	if(!state){errno=EINVAL;return -1;}
@@ -1031,6 +1043,21 @@ void wm_state_apply_layout(wm_state*state){
 		(void)wm_apply_dpi(state);
 	}
 	wm_recompute_layout(state);
+	if(state->resize_preview_window){
+		if(wm_eink_mode(state)){
+			(void)aux_lv_window_set_partial_flush(state->resize_preview_window,true);
+			aux_lv_window_set_disable_animations(state->resize_preview_window,true);
+			aux_lv_window_set_present_interval(state->resize_preview_window,1000U);
+		}else{
+			(void)aux_lv_window_set_partial_flush(state->resize_preview_window,false);
+			aux_lv_window_set_disable_animations(state->resize_preview_window,false);
+			aux_lv_window_set_present_interval(state->resize_preview_window,16U);
+		}
+	}
+	for(size_t index=0;index<state->frame_count;index++)
+		if(state->frames[index])wm_apply_eink_window_policy(
+			state,state->frames[index]->window
+		);
 }
 
 static int wm_manager_restack(wm_state*state,uint32_t id);
@@ -2604,6 +2631,8 @@ static int wm_create_frame(
 		.decorated=false,
 		.fullscreen=false,
 		.transparent=true,
+		.partial_flush=wm_eink_mode(state),
+		.disable_animations=wm_eink_mode(state),
 		/*
 		 * A click on the titlebar must not take the keyboard from the
 		 * window: keys typed before the manager activates it again
@@ -2618,6 +2647,7 @@ static int wm_create_frame(
 		wm_destroy_frame(state,frame);
 		return -1;
 	}
+	wm_apply_eink_window_policy(state,frame->window);
 	frame->frame_id=aux_lv_window_id(frame->window);
 	{
 		gui_window_info frame_info;

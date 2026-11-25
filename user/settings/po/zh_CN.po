@@ -170,6 +170,10 @@ msgid "Mode: Mobile"
 msgstr "模式：移动"
 
 #: user/settings/ui.c
+msgid "Mode: E-ink"
+msgstr "模式：电子纸"
+
+#: user/settings/ui.c
 msgid "Mode: Auto"
 msgstr "模式：自动"
 

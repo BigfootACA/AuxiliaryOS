@@ -1,0 +1,50 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef AUXILIARYOS_GUI_EINK_H
+#define AUXILIARYOS_GUI_EINK_H
+
+#include<stdbool.h>
+#include<stdint.h>
+
+typedef struct gui_eink_policy gui_eink_policy;
+typedef struct gui_eink_state gui_eink_state;
+
+#define GUI_EINK_DEFAULT_REFRESH_HZ 1U
+#define GUI_EINK_DEFAULT_PARTIAL_LIMIT 3U
+#define GUI_EINK_DEFAULT_UPDATE_MS 120U
+
+struct gui_eink_policy{
+	uint32_t width,height;
+	uint32_t refresh_hz;
+	uint32_t partial_limit;
+	uint32_t update_ms;
+	bool animations;
+};
+
+struct gui_eink_state{
+	uint64_t submitted,completed;
+	uint64_t complete_ms,last_complete_ms;
+	uint32_t partial_updates,full_updates;
+	bool pending,pending_full;
+};
+
+extern int gui_eink_policy_init(
+	gui_eink_policy*policy,uint32_t width,uint32_t height
+);
+extern bool gui_eink_full_refresh_due(
+	const gui_eink_policy*policy,const gui_eink_state*state
+);
+extern int gui_eink_begin(
+	const gui_eink_policy*policy,gui_eink_state*state,
+	int32_t x,int32_t y,uint32_t width,uint32_t height,bool full,
+	uint64_t frame,uint64_t now_ms
+);
+extern int gui_eink_complete(
+	const gui_eink_policy*policy,gui_eink_state*state,uint64_t now_ms
+);
+extern int gui_eink_note_present(
+	const gui_eink_policy*policy,gui_eink_state*state,bool full,
+	uint64_t frame,uint64_t now_ms
+);
+
+#endif

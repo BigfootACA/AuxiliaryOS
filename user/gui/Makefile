@@ -24,6 +24,7 @@ target-user-gui-lvgl += $(O)/user/gui/wallpaper-client.c.o
 target-user-gui-lvgl += $(O)/user/gui/live-wallpaper-client.c.o
 target-user-gui-lvgl += $(O)/user/gui/gesture.c.o
 target-user-gui-lvgl += $(O)/user/gui/safe-area.c.o
+target-user-gui-lvgl += $(O)/user/gui/eink.c.o
 target-user-gui-lvgl += $(O)/user/gui/i18n.c.o
 target-user-gui-lvgl += $(O)/user/gui/lvgl-fonts.c.o
 target-user-gui-lvgl += $(O)/user/gui/lvgl-material.c.o
@@ -239,6 +240,13 @@ $(O)/user/gui-shell-prefs-selftest.elf: $(target-user-gui-shell-prefs-selftest)
 
 gui-shell-prefs-selftest: $(O)/user/gui-shell-prefs-selftest.elf
 .PHONY: gui-shell-prefs-selftest
+
+target-user-gui-eink-selftest += $(O)/user/gui/tests/eink-selftest.c.o
+target-user-gui-eink-selftest += $(O)/user/libgui.so
+$(O)/user/ff-eink.elf: $(target-user-gui-eink-selftest)
+target-user += $(O)/user/ff-eink.stripped.elf
+ff-eink: $(O)/user/ff-eink.elf
+.PHONY: ff-eink
 
 target-user-gui-window-client-selftest += $(O)/user/gui/tests/window-client-selftest.c.o
 target-user-gui-window-client-selftest += $(O)/user/gui/tests/window-fake.c.o

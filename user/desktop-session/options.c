@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"session.h"
+#include<gui/shell-prefs.h>
 #include<aux-log.h>
 #include<errno.h>
 #include<getopt.h>
@@ -56,7 +57,7 @@ void desktop_session_options_usage(const char*name){
 		"  -i, --input DEVICE        pass an input device (repeatable)\n"
 		"      --input-display DISPLAY:DEVICE\n"
 		"                            bind an input device to one display\n"
-		"  -m, --mode MODE           auto, desktop, mobile, or handheld\n"
+		"  -m, --mode MODE           auto, desktop, mobile, handheld, or eink\n"
 		"  -t, --theme THEME         dark, light, or high-contrast\n"
 		"      --nav MODE            buttons or gestures\n"
 		"      --dpi N               LVGL display DPI (default: reported by each display)\n"
@@ -130,10 +131,8 @@ static int session_parse_input_display(
 }
 
 static int session_parse_mode(desktop_session_options*options,const char*text){
-	if(!text||(
-		strcmp(text,"auto")&&strcmp(text,"desktop")&&strcmp(text,"mobile")&&
-		strcmp(text,"handheld")
-	)){errno=EINVAL;return -1;}
+	shell_prefs_mode mode;
+	if(shell_prefs_parse_mode(text,&mode)<0)return -1;
 	return session_copy(options->mode,sizeof(options->mode),text);
 }
 

@@ -187,6 +187,11 @@ int wm_resize_preview_open(wm_state*state){
 	};
 	state->resize_preview_window=aux_lv_window_create(&options);
 	if(!state->resize_preview_window)return -1;
+	if(state->prefs.mode==SHELL_PREFS_MODE_EINK){
+		(void)aux_lv_window_set_partial_flush(state->resize_preview_window,true);
+		aux_lv_window_set_disable_animations(state->resize_preview_window,true);
+		aux_lv_window_set_present_interval(state->resize_preview_window,1000U);
+	}
 	state->resize_preview_id=aux_lv_window_id(state->resize_preview_window);
 	{
 		/*

@@ -50,6 +50,7 @@ struct aux_lv_window_create{
 	bool activity;
 	bool transparent;
 	bool partial_flush;
+	bool disable_animations;
 	/*
 	 * The caller publishes the window's accessibility tree itself. Otherwise
 	 * a window that takes input gets one read off its LVGL objects.
@@ -102,8 +103,11 @@ extern int aux_lv_window_present(aux_lv_window*window);
 extern int aux_lv_window_present_full(aux_lv_window*window);
 extern int aux_lv_window_refresh_rect(aux_lv_window*window,const gui_rect*rect);
 extern void aux_lv_window_set_dpi(aux_lv_window*window,uint32_t dpi);
+extern int aux_lv_window_set_partial_flush(aux_lv_window*window,bool enabled);
+extern void aux_lv_window_set_disable_animations(aux_lv_window*window,bool disabled);
 extern void aux_lv_window_become_default(aux_lv_window*window);
 extern void aux_lv_window_set_refresh(aux_lv_window*window,bool enabled);
+extern void aux_lv_window_set_present_interval(aux_lv_window*window,unsigned milliseconds);
 extern void aux_lv_window_skip_flush_damage(aux_lv_window*window,bool skip);
 /* Resizes the window; LVGL draws into the buffer it gets in place of the old one, which goes. */
 extern int aux_lv_window_resize(aux_lv_window*window,uint32_t width,uint32_t height,uint64_t cookie);
