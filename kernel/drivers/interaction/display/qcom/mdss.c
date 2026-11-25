@@ -683,10 +683,10 @@ static const char*mdss_downstream_supply_name(device*dev){
 	fdt tree=of_node_get_fdt(&dev->of);
 	const char*name;
 	int entries,node,length;
-	if(!tree||(entries=fdt_subnode_offset(tree,dev->of.node,"qcom,platform-supply-entries"))<0)return "sde-vdd";
+	if(!tree||(entries=fdt_subnode_offset(tree,dev->of.node,"qcom,platform-supply-entries"))<0)return NULL;
 	fdt_for_each_subnode(node,tree,entries)
 		if((name=fdt_getprop(tree,node,"qcom,supply-name",&length))&&length>1&&!name[length-1])return name;
-	return "sde-vdd";
+	return NULL;
 }
 
 static int qcom_mdss_probe(device*dev){
@@ -715,11 +715,15 @@ static int qcom_mdss_probe(device*dev){
 	if((r=mdss_get_clocks(mdss))!=0)goto fail;
 	if((r=mdss_get_paths(mdss))!=0)goto fail;
 	if(mdss->variant->embedded_dpu){
-		mdss->core_supply=regulator_get(dev,mdss_downstream_supply_name(dev));
-		if(!mdss->core_supply){
+		const char*name=mdss_downstream_supply_name(dev);
+
+		mdss->core_supply=name?regulator_get(dev,name):regulator_get_optional(dev,"sde-vdd");
+		if(!mdss->core_supply&&(name||errno!=ENODEV)){
 			r=errno?:EPROBE_DEFER;
 			goto fail;
 		}
+	}
+	if(mdss->core_supply){
 		/* Only supplies with voltage selectors support level voting. */
 		if(regulator_count_voltages(mdss->core_supply)>0){
 			int voltage=regulator_get_voltage(mdss->core_supply);
