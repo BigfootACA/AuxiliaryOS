@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"sched-private.h"
+#include<kernel/core/trace.h>
 #include<kernel/soc/cpufreq.h>
 
 void sched_post_switch(void*cookie){
@@ -25,6 +26,8 @@ void sched_post_switch(void*cookie){
 		__atomic_add_fetch(&prev->runtime_ms,now-started,__ATOMIC_RELAXED);
 	__atomic_store_n(&next->run_started_ms,now,__ATOMIC_RELAXED);
 	__atomic_store_n(&c->task,next,__ATOMIC_RELEASE);
+	if(unlikely(system_trace_enabled()))
+		system_trace_switch(c->index,prev->is_idle?0:prev->pid,next->is_idle?0:next->pid);
 	arch_task_switch_user_tls(next);
 	perf_task_sched_in(next);
 	sc->next=NULL;

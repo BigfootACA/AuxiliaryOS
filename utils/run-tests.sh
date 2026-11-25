@@ -553,7 +553,7 @@ VALID_GROUPS="$VALID_GROUPS fmreclaim"
 VALID_GROUPS="$VALID_GROUPS backlight"
 VALID_GROUPS="$VALID_GROUPS standby"
 VALID_GROUPS="$VALID_GROUPS remoteproc-reference"
-VALID_GROUPS="$VALID_GROUPS battstats"
+VALID_GROUPS="$VALID_GROUPS battstats trace"
 
 validate_group_registry(){
 	local name base
@@ -4810,6 +4810,11 @@ run_case "busctl-scale" 1 yes "loglevel=6 rdinit=/bin/busctl-scale-selftest powe
 expect_in "busctl-scale" "$LOGDIR/busctl-scale.log" \
 	'busctl scale self test done: [1-9][0-9]* passed, 0 failed' \
 	"paged listings stream large namespaces and deep paths"
+
+run_case "trace" 2 yes "loglevel=6 rdinit=/bin/trace-selftest poweroff_after_test"
+expect_in "trace" "$LOGDIR/trace.log" \
+	'trace self test done: [1-9][0-9]* passed, 0 failed' \
+	"system trace records and exports scheduler events and user markers together"
 
 run_case "compress-user" 1 yes "loglevel=6 rdinit=/bin/compress-test poweroff_after_test"
 expect_in "compress-user" "$LOGDIR/compress-user.log" \

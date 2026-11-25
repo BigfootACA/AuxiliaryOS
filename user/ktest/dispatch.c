@@ -29,6 +29,7 @@ int boot_config_selftest_main(int argc,char**argv);
 int bootmenu_selftest_main(int argc,char**argv);
 int bootmgrd_selftest_main(int argc,char**argv);
 int busctl_scale_selftest_main(int argc,char**argv);
+int trace_selftest_main(int argc,char**argv);
 int calculator_selftest_main(int argc,char**argv);
 int calendar_selftest_main(int argc,char**argv);
 int compress_test_main(int argc,char**argv);
@@ -171,6 +172,7 @@ static const multicall_applet applets[]={
 	{"bootmenu-selftest",bootmenu_selftest_main},
 	{"bootmgrd-selftest",bootmgrd_selftest_main},
 	{"busctl-scale-selftest",busctl_scale_selftest_main},
+	{"trace-selftest",trace_selftest_main},
 	{"calculator-selftest",calculator_selftest_main},
 	{"calendar-selftest",calendar_selftest_main},
 	{"compress-test",compress_test_main},

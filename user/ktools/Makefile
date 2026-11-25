@@ -5,6 +5,7 @@ target-user-ktools += $(O)/user/busctl/value.c.o
 target-user-ktools += $(O)/user/busctl/selftest.c.o
 target-user-ktools += $(O)/user/devctl/main.c.o
 target-user-ktools += $(O)/user/perf/main.c.o
+target-user-ktools += $(O)/user/ktools/trace.c.o
 target-user-ktools += $(O)/user/smbiosctl/main.c.o
 target-user-ktools += $(O)/user/libfuse/helper.c.o
 target-user-ktools += $(O)/user/ktools/usbctl.c.o

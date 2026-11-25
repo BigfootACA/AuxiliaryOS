@@ -64,6 +64,7 @@ static const ktool_applet applets[]={
 	{"setpci",setpci_main},
 	{"smbiosctl",smbiosctl_main},
 	{"thermal",thermal_main},
+	{"trace",trace_main},
 	{"upower",upower_main},
 	{"usb-devices",usb_devices_main},
 	{"usb-tree",lsusb_main},

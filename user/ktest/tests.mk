@@ -105,6 +105,14 @@ $(O)/user/ktests/busctl-scale-selftest.o:  $(O)/user/ktests/obj/user/busctl/test
 	@$(call objcopy-applet,busctl_scale_selftest_main)
 ktests-aggregates += $(O)/user/ktests/busctl-scale-selftest.o
 
+$(O)/user/ktests/trace-selftest.o: $(O)/user/ktests/obj/user/ktest/trace.c.o
+	@mkdir -p $(@D)
+	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
+	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
+	@$(call objcopy-applet,trace_selftest_main)
+ktests-aggregates += $(O)/user/ktests/trace-selftest.o
+target-flags-user-ktest-trace.c.o += -I$(TOPDIR)/libs/cjson/upstream
+
 $(O)/user/ktests/kvm-test.o:  $(O)/user/ktests/obj/user/kvm-test/main.c.o $(O)/user/ktests/obj/user/kvm-test/power.c.o $(O)/user/ktests/obj/user/kvm-test/interrupt.c.o $(O)/user/ktests/obj/user/kvm-test/vgic.c.o $(O)/user/ktests/obj/user/kvm-test/cpu.c.o $(O)/user/ktests/obj/user/kvm-test/cpu-guest.S.o $(O)/user/ktests/obj/user/kvm-test/vgic-guest.S.o $(O)/user/ktests/obj/user/kvm-test/guest.S.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"

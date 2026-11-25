@@ -114,7 +114,7 @@ test-applets := apphost-input app-launcher-selftest assistive-selftest \
 	registry-editor-selftest screen-test screen-test-selftest \
 	settings-selftest sh-selftest sshd-session-test sve-selftest \
 	wallpaperd-selftest \
-	system-monitor-selftest tcp-mass-stress terminal-selftest \
+	system-monitor-selftest tcp-mass-stress terminal-selftest trace-selftest \
 	toolbox-rw-consent \
 	text-editor-selftest touch-test touch-test-benchmark \
 	touch-test-selftest uefi-dxe-load-selftest wifi-test \
