@@ -30,6 +30,14 @@ def parse_registry(payload):
                            f'returned invalid JSON: {error}') from error
 
 
+def parse_devctl(payload, tag):
+    frame = re.search(rb'(?m)^' + tag + rb'_BEGIN\r?\n(.*?)^' + tag +
+                      rb'_EXIT_([0-9]+)\r?\n', KERNEL_LOG.sub(b'', payload), re.S)
+    if not frame or frame[2] != b'0':
+        raise RuntimeError(f'{tag.decode()}: missing or unsuccessful devctl output')
+    return frame[1]
+
+
 def boot(directory, cpus, archive, degraded=False, real_config=False):
     name = 'core-timeout' if degraded else 'kconf-real' if real_config else f'{"resources" if archive else "bare"}-smp{cpus}'
     dtb = directory / f'{name}.dtb'
@@ -81,6 +89,15 @@ def boot(directory, cpus, archive, degraded=False, real_config=False):
             last_send = len(data)
             guest.stdin.write(command.encode() + b'\n')
             guest.stdin.flush()
+
+        def devctl_result(kind, command):
+            tag = f'DEVCTL_{kind}'
+            send(f"printf '%s_BEGIN\\n' {tag}; {command}; "
+                 f"printf '%s_EXIT_%s\\n' {tag} \"$?\"")
+            marker = tag.encode() + b'_EXIT_'
+            receive(marker, since=last_send)
+            receive(b'\n', since=data.index(marker, last_send))
+            return parse_devctl(data[last_send:], tag.encode())
 
         try:
             receive(b'Command line: ' + args.encode())
@@ -153,26 +170,16 @@ def boot(directory, cpus, archive, degraded=False, real_config=False):
                 send("devctl show /bad//path; printf 'DEVCTL_SHOW_EXIT_%s\\n' $?; "
                      "devctl why /bad//path; printf 'DEVCTL_WHY_EXIT_%s\\n' $?")
                 receive(b'DEVCTL_WHY_EXIT_1')
-                send("printf 'DEVCTL_JSON_%s\\n' BEGIN; devctl --json list all; "
-                     "printf 'DEVCTL_JSON_EXIT_%s\\n' $?; printf 'DEVCTL_JSON_%s\\n' END")
-                receive(b'DEVCTL_JSON_END')
-                send("printf 'DEVCTL_TREE_%s\\n' BEGIN; devctl tree; "
-                     "printf 'DEVCTL_TREE_EXIT_%s\\n' $?; printf 'DEVCTL_TREE_%s\\n' END")
-                receive(b'DEVCTL_TREE_END')
+                listing = devctl_result('JSON', 'devctl --json list all')
+                tree = devctl_result('TREE', 'devctl tree')
                 send("printf 'EARLY_DEVCTL_%s\\n' DONE")
                 receive(b'EARLY_DEVCTL_DONE')
                 errors = KERNEL_LOG.sub(b'', data[start:])
                 if (errors.count(b'Invalid argument') != 2 or
                         b'DEVCTL_SHOW_EXIT_1' not in errors or b'DEVCTL_WHY_EXIT_1' not in errors):
                     raise RuntimeError('devctl did not preserve server EINVAL')
-                listing = re.search(rb'DEVCTL_JSON_BEGIN\r?\n(.*?)DEVCTL_JSON_EXIT_(\d+)\r?\nDEVCTL_JSON_END',
-                                    errors, re.S)
-                tree = re.search(rb'DEVCTL_TREE_BEGIN\r?\n(.*?)DEVCTL_TREE_EXIT_(\d+)\r?\nDEVCTL_TREE_END',
-                                 errors, re.S)
-                if not listing or listing.group(2) != b'0' or not tree or tree.group(2) != b'0':
-                    raise RuntimeError('devctl list or tree failed')
-                devices = json.loads(listing.group(1))
-                tree_lines = [line for line in tree.group(1).decode(errors='strict').splitlines() if line.strip()]
+                devices = json.loads(listing)
+                tree_lines = [line for line in tree.decode(errors='strict').splitlines() if line.strip()]
                 if (not isinstance(devices, list) or not devices or
                         not all(isinstance(device, dict) and device.get('Id') for device in devices) or
                         len(tree_lines) != len(devices)):
@@ -281,6 +288,19 @@ def test_registry_rejects_invalid_utf8():
     raise AssertionError('non-UTF-8 registry payload must be rejected')
 
 
+def test_devctl_result_uses_complete_exit_line():
+    tag = b'DEVCTL_JSON'
+    begin = b'DEVCTL_JSON_BEGIN\r\n[{"Id":"system"}]\r\n'
+    assert json.loads(parse_devctl(begin + b'DEVCTL_JSON_EXIT_0\r\n', tag)) == [{'Id': 'system'}]
+    for suffix in (b'DEVCTL_JSON_EXIT_0', b'DEVCTL_JSON_EXIT_1\r\n', b'DEVCTL_TREE_EXIT_0\r\n'):
+        try:
+            parse_devctl(begin + suffix, tag)
+        except RuntimeError:
+            continue
+        raise AssertionError(f'invalid frame accepted: {suffix!r}')
+
+
 if __name__ == '__main__':
     test_registry_rejects_invalid_utf8()
+    test_devctl_result_uses_complete_exit_line()
     main()
