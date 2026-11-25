@@ -353,7 +353,7 @@ case_dependencies(){
 		all-smp1)printf '%s\n' all-kernel-smp1;return;;
 		all-smp4)return;;
 		gunyah-rpc-smp4|gunyah-backend-smp4)printf '%s\n' gunyah-smp4;return;;
-		bootmem|initrd|user|socket|init|drivers|fat|ext|exec|fd|signal|pipe|mmap|mm|logger|plain|debug)
+		bootmem|initrd|user|socket|init|drivers|fat|ext|exec|fd|signal|pipe|mmap|mm|logger|plain|debug|memtest)
 			printf '%s\n' all-smp1;return;;
 		*)return;;
 	esac
@@ -702,20 +702,15 @@ if group_selected efi-grub;then
 fi
 
 expected_log(){
-	local name="$1" log="$2" base
-case "$name" in
-		all-smp1|irq-smp1|initrd|bare|user|socket|init|drivers|fat|ext)
-			base=all-smp1;;
-		exec|fd|signal|pipe|mmap|mm|logger)
-			base=all-smp1;;
-		all-smp4|irq-smp4|sched|serial)
-			base=all-smp4;;
-		*)
-			printf '%s\n' "$log"
-			return;;
-	esac
+	local log
+	if [ "$#" = 1 ];then
+		log="$1"
+	else
+		log="$2"
+	fi
 	case "$log" in
-		*plain.log|*debug.log|*verbose.log) log="$LOGDIR/$base.log";;
+		"$LOGDIR"/plain.log|"$LOGDIR"/debug.log)log="$LOGDIR/all-smp1.log";;
+		"$LOGDIR"/verbose.log)log="$LOGDIR/all-smp4.log";;
 	esac
 	printf '%s\n' "$log"
 }
@@ -3145,19 +3140,22 @@ if [ "$QEMU_ACCEL" = kvm ]&&of_case_selected;then
 	OF_TESTS="driver_selftest=of-api-conformance,fdt-scan-bench,of-policy,of-unflattened,of-sync,of-boot,fdt,driver-remove kernel_only_test"
 	OF_BOOT="driver_selftest=of-policy,of-unflattened,of-boot,fdt,driver-remove kernel_only_test"
 	group_runs_case of-api-smp1&&
-		queue_case "of-api-smp1" 1 yes "loglevel=6 $OF_TESTS"
+		queue_case "of-api-smp1" 1 yes "loglevel=7 $OF_TESTS"
 	group_runs_case of-api-smp4&&
-		queue_case "of-api-smp4" 4 yes "loglevel=6 $OF_TESTS"
+		queue_case "of-api-smp4" 4 yes "loglevel=7 $OF_TESTS"
 	group_runs_case of-api-unflattened-smp1&&
-		queue_case "of-api-unflattened-smp1" 1 yes "loglevel=6 of.backend=unflattened $OF_TESTS"
+		queue_case "of-api-unflattened-smp1" 1 yes "loglevel=7 of.backend=unflattened $OF_TESTS"
 	group_runs_case of-api-unflattened-smp4&&
-		queue_case "of-api-unflattened-smp4" 4 yes "loglevel=6 of.backend=unflattened $OF_TESTS"
+		queue_case "of-api-unflattened-smp4" 4 yes "loglevel=7 of.backend=unflattened $OF_TESTS"
 	flush_cases
 	for profile in of-api-smp1 of-api-smp4 of-api-unflattened-smp1 of-api-unflattened-smp4;do
 		group_runs_case "$profile"||continue
 		expect_in "$profile" "$LOGDIR/$profile.log" \
 			'of API conformance: [1-9][0-9]* passed, 0 failed' \
 			"all three OF backends match the generated fixtures"
+		expect_in "$profile" "$LOGDIR/$profile.log" \
+			'blob budget=PASS scaling=PASS' \
+			"OF blob construction and queries meet their budgets"
 		expect_in "$profile" "$LOGDIR/$profile.log" \
 			'index budget=PASS scaling=PASS' \
 			"OF index construction and queries meet their budgets"
@@ -3166,12 +3164,12 @@ if [ "$QEMU_ACCEL" = kvm ]&&of_case_selected;then
 			"OF unflattened construction and queries meet their budgets"
 	done
 	for cpus in 1 4;do
-		queue_case "of-api-blob-smp$cpus" "$cpus" yes "loglevel=6 of.backend=blob $OF_BOOT"
-		queue_case "of-api-fallback-smp$cpus" "$cpus" yes "loglevel=6 of.index_fail $OF_BOOT"
-		queue_case "of-api-high-auto-smp$cpus" "$cpus" yes "loglevel=6 $OF_BOOT"
-		queue_case "of-api-high-index-smp$cpus" "$cpus" yes "loglevel=6 of.backend=index $OF_BOOT"
-		queue_case "of-api-high-fallback-smp$cpus" "$cpus" yes "loglevel=6 of.unflattened_fail $OF_BOOT"
-		queue_case "of-api-high-blob-smp$cpus" "$cpus" yes "loglevel=6 of.unflattened_fail of.index_fail $OF_BOOT"
+			queue_case "of-api-blob-smp$cpus" "$cpus" yes "loglevel=7 of.backend=blob $OF_BOOT"
+			queue_case "of-api-fallback-smp$cpus" "$cpus" yes "loglevel=7 of.index_fail $OF_BOOT"
+			queue_case "of-api-high-auto-smp$cpus" "$cpus" yes "loglevel=7 $OF_BOOT"
+			queue_case "of-api-high-index-smp$cpus" "$cpus" yes "loglevel=7 of.backend=index $OF_BOOT"
+			queue_case "of-api-high-fallback-smp$cpus" "$cpus" yes "loglevel=7 of.unflattened_fail $OF_BOOT"
+			queue_case "of-api-high-blob-smp$cpus" "$cpus" yes "loglevel=7 of.unflattened_fail of.index_fail $OF_BOOT"
 	done
 	flush_cases
 	for cpus in 1 4;do
@@ -4669,23 +4667,6 @@ else
 	FAILURES=$((FAILURES+1))
 fi
 
-if group_selected all||group_selected plain||group_selected debug||group_selected verbose;then
-	# The full run supplies userspace behaviour while the short SMP run supplies
-	# debug and verbose kernel diagnostics without tracing every userspace syscall.
-	if group_selected all||group_selected plain||group_selected debug;then
-		if [ ! -f "$LOGDIR/all-smp1.log" ];then
-			echo "FAIL: missing full-suite behavior log"
-			exit 1
-		fi
-		cp "$LOGDIR/all-smp1.log" "$LOGDIR/plain.log"
-		cp "$LOGDIR/all-smp1.log" "$LOGDIR/debug.log"
-	fi
-	if group_selected all||group_selected verbose;then
-		[ -f "$LOGDIR/all-smp4.log" ]||{ echo "FAIL: missing verbose behavior log";exit 1; }
-		cp "$LOGDIR/all-smp4.log" "$LOGDIR/verbose.log"
-	fi
-fi
-
 # and the whole thing again through the firmware, which enters the very same
 # image at its PE entry point instead of the linux one
 run_uefi_case "uefi" "loglevel=6 $KERNEL"
@@ -4698,7 +4679,7 @@ say "checking behaviour..."
 expect_in "initrd" "$LOGDIR/all-smp1.log" \
 	'initrd at 0x[0-9a-f]+ size' \
 	"the initrd is found through the device tree"
-expect_in "initrd" "$LOGDIR/verbose.log" \
+expect_in "initrd" "$LOGDIR/all-smp1.log" \
 	'initramfs: unpacked [1-9][0-9]* entries into the root filesystem' \
 	"the cpio archive is unpacked"
 expect_in "initrd" "$LOGDIR/all-smp1.log" \

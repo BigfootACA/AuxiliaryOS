@@ -247,6 +247,8 @@ expect_in irq-smp4 "$LOGDIR/all-smp4.log" '[0-9]+ interrupts serviced, 0 spuriou
         for group, case in [('memtest', 'memtestdbg'), ('uefi', 'uefi-smp4'),
                             ('product', 'product-programs'),
                             ('of-api', 'of-api-high-index-smp4'),
+                            ('plain', 'all-smp1'), ('debug', 'all-smp1'),
+                            ('verbose', 'all-smp4'),
                             ('nomap', 'nomap-smp1'), ('nomap', 'nomap-smp4'),
                             ('efi-nv', 'efi-nv-smp1'),
                             ('efi-el1', 'efi-el1-vhe-smp4'),
@@ -280,17 +282,24 @@ expect_in irq-smp4 "$LOGDIR/all-smp4.log" '[0-9]+ interrupts serviced, 0 spuriou
                        'group_runs_case bluetooth-backend && '
                        '! group_runs_case kconf')
 
+    def test_shared_boot_variants(self):
+        for group in ('plain', 'debug', 'initrd', 'memtest'):
+            self.run_shell(f'RUN_GROUP_LIST=({group}); group_runs_case all-kernel-smp1 && '
+                           '! group_runs_case all-smp4')
+        self.run_shell('RUN_GROUP_LIST=(verbose); ! group_runs_case all-smp1 && '
+                       '! group_runs_case all-kernel-smp1')
+        self.run_shell('RUN_GROUP_LIST=(irq); group_runs_case all-smp1 && group_runs_case all-smp4')
+        for legacy, expected in [('plain', 'all-smp1'), ('debug', 'all-smp1'),
+                                 ('verbose', 'all-smp4')]:
+            self.assertEqual(self.run_shell(f'LOGDIR=/logs; expected_log {expected} /logs/{legacy}.log'),
+                             f'/logs/{expected}.log')
+
     def test_registration_and_logs(self):
         self.run_shell('RUN_GROUP_LIST=(all); CASE_REGISTRY=(); '
                        'register_case all-smp1; register_case memtestdbg; '
                        '[ "${#CASE_REGISTRY[@]}" = 2 ]')
-        for name, expected in [('drivers', 'all-smp1'), ('mm', 'all-smp1'),
-                               ('sched', 'all-smp4'), ('memtest', 'memtest')]:
-            with self.subTest(name=name):
-                actual = self.run_shell(f'LOGDIR=/logs; expected_log {name} /logs/debug.log')
-                if name == 'memtest':
-                    expected = 'debug'
-                self.assertEqual(actual, f'/logs/{expected}.log')
+        self.assertEqual(self.run_shell('LOGDIR=/logs; expected_log /logs/memtest.log'),
+                         '/logs/memtest.log')
 
     def test_counts_include_boot_and_assertions_only(self):
         for function in ('run_case', 'expect_in', 'expect_count'):
@@ -389,7 +398,7 @@ class Runner(unittest.TestCase):
                      'test-ipcbus-vm-policy.py',
                      'test-ipcbus-method-policy.py',
                      'atomic-warning-check.py', 'fat-test-image.py',
-                     'klog-logfs-test.py'):
+					 'klog-logfs-test.py', 'test-userdata-rw-fixture.py'):
             (self.runner.parent / name).symlink_to(RUNNER.with_name(name))
         ownership = self.runner.parent / 'check-esysmgr-network-ownership.sh'
         ownership.write_text('#!/bin/sh\nexit 0\n')
@@ -547,6 +556,7 @@ elif 'driver_selftest=efi-el1,efi-identity,efi-translation-lease' in cmdline:
         text += 'kernel-only tests finished, powering off\n'
 elif 'driver_selftest=of-api-conformance' in cmdline:
     text += ('of API conformance: 1 passed, 0 failed\n'
+		     'blob budget=PASS scaling=PASS\n'
              'index budget=PASS scaling=PASS\n'
              'unflattened budget=PASS scaling=PASS\n'
              'OF boot inventory: 1 devices, 0 failed\n'
