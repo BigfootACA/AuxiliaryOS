@@ -148,7 +148,12 @@ static size_t capability(uint8_t*data,unsigned absent,unsigned bad,bool rejected
 	return used;
 }
 
-static int snoc_test(unsigned absent,unsigned bad,bool rejected,bool host_not_supported){
+enum snoc_case{
+	SNOC_NORMAL,SNOC_NO_SERVICE,SNOC_SERVICE_LOST,SNOC_CAP_REJECTED,SNOC_HOST_UNSUPPORTED,
+	SNOC_NO_BOARD,SNOC_NO_MSA_READY,SNOC_CAL_REJECTED,
+};
+
+static int snoc_test(unsigned absent,unsigned bad,enum snoc_case scenario){
 	struct ath_peer p={0};
 	ath10k_snoc s={0};
 	device dev={0};
@@ -162,7 +167,7 @@ static int snoc_test(unsigned absent,unsigned bad,bool rejected,bool host_not_su
 	static const uint8_t msa[]={2,4,0,0,0,0,0,3,14,0,1,
 		0,0x10,0,0,0,0,0,0,0,0x10,0,0,0};
 	uint8_t cap[32];
-	size_t cap_size=capability(cap,absent,bad,rejected);
+	size_t cap_size=capability(cap,absent,bad,scenario==SNOC_CAP_REJECTED);
 	CHECK(image);
 	memset(image,0xa5,7000);
 	CHECK(!file_open(NULL,&fo,absent&2?"/tmp/bdwlan.bin":"/tmp/ath-wlfw-selftest.bin",FILE_CREATE|FILE_RW));
@@ -181,20 +186,33 @@ static int snoc_test(unsigned absent,unsigned bad,bool rejected,bool host_not_su
 	CHECK(!fdt_setprop_u32(tree,wifi,"memory-region",1));
 	CHECK(!fdt_setprop(tree,wifi,"qcom,msa-fixed-perm",NULL,0));
 	CHECK(!fdt_setprop_string(tree,wifi,"firmware-path","/tmp"));
-	if(!(absent&2))CHECK(!fdt_setprop_string(tree,wifi,"firmware-name","ath-wlfw-selftest.bin"));
+	if(!(absent&2))CHECK(!fdt_setprop_string(tree,wifi,"firmware-name",
+		scenario==SNOC_NO_BOARD?"ath-wlfw-absent.bin":"ath-wlfw-selftest.bin"));
 	dev.of=(of_node){.fdt=&blob,.node=wifi};
 	p.ep=(qrtr_endpoint){.xmit=peer_xmit,.priv=&p};
 	CHECK(!qrtr_endpoint_register(&p.ep,27));
 	CHECK(!ath10k_snoc_init(&s,&dev,27,0));
 	CHECK(ath10k_snoc_poll(&s,now)==EAGAIN&&s.state==ATH10K_SNOC_SERVICE);
+	if(scenario==SNOC_NO_SERVICE){
+		CHECK(ath10k_snoc_poll(&s,s.deadline)==ETIMEDOUT);
+		CHECK(s.state==ATH10K_SNOC_SERVICE&&!p.id);
+		CHECK(!peer_control(&p,QRTR_TYPE_NEW_SERVER));
+		CHECK(ath10k_snoc_poll(&s,s.deadline+1)==ETIMEDOUT&&!p.id);
+		r=0;goto out;
+	}
 	CHECK(!peer_control(&p,QRTR_TYPE_NEW_SERVER));
 	CHECK(ath10k_snoc_poll(&s,now)==EAGAIN&&p.id==0x20);
+	if(scenario==SNOC_SERVICE_LOST){
+		CHECK(!peer_control(&p,QRTR_TYPE_DEL_SERVER));
+		CHECK(ath10k_snoc_poll(&s,now)==ENETRESET&&s.state==ATH10K_SNOC_IND);
+		r=0;goto out;
+	}
 	static const uint8_t ind[]={0,1,0,0x20,0,15,0,
 		0x10,1,0,1,0x13,1,0,1,0x15,4,0,0x4c,0x45,0x4e,0x4b};
 	CHECK(p.length==sizeof(ind)&&!memcmp(p.request+3,ind+3,sizeof(ind)-3));
 	CHECK(!reply(&p));
 	CHECK(ath10k_snoc_poll(&s,now)==EAGAIN&&p.id==0x34);
-	if(host_not_supported){
+	if(scenario==SNOC_HOST_UNSUPPORTED){
 		static const uint8_t unsupported[]={2,4,0,1,0,QMI_ERR_NOT_SUPPORTED_V01,0};
 		CHECK(!peer_message(&p,QMI_RESPONSE,p.id,unsupported,sizeof(unsupported)));
 	}else CHECK(!reply(&p));
@@ -206,14 +224,26 @@ static int snoc_test(unsigned absent,unsigned bad,bool rejected,bool host_not_su
 	CHECK(!reply(&p));
 	CHECK(ath10k_snoc_poll(&s,now+20)==EAGAIN&&p.id==0x24);
 	CHECK(!peer_message(&p,QMI_RESPONSE,p.id,cap,cap_size));
-	if(bad||rejected){
+	if(bad||scenario==SNOC_CAP_REJECTED){
 		CHECK(ath10k_snoc_poll(&s,now+20)==(bad?EMSGSIZE:EREMOTEIO));
+		CHECK(s.state==ATH10K_SNOC_CAP&&!s.wlan_enabled);
 		r=0;goto out;
 	}
 	CHECK(ath10k_snoc_poll(&s,now+20)==EAGAIN&&s.state==ATH10K_SNOC_WAIT_MSA);
 	CHECK(s.target.chip.id==(absent&1?0xff:1)&&s.target.board==(absent&2?0xff:3)&&s.target.soc==(absent&4?0:4));
 	CHECK(ath10k_snoc_poll(&s,now+20)==EAGAIN&&s.state==ATH10K_SNOC_WAIT_MSA);
+	if(scenario==SNOC_NO_MSA_READY){
+		CHECK(ath10k_snoc_poll(&s,s.deadline)==ETIMEDOUT);
+		CHECK(s.state==ATH10K_SNOC_WAIT_MSA&&p.id==0x24);
+		r=0;goto out;
+	}
 	CHECK(!peer_message(&p,QMI_INDICATION,0x2b,NULL,0));
+	if(scenario==SNOC_NO_BOARD){
+		CHECK(firmware_missing(ath10k_snoc_poll(&s,now+20)));
+		CHECK(s.state==ATH10K_SNOC_BOARD&&s.error&&!s.board.fw&&p.id==0x24);
+		CHECK(!ath10k_snoc_deinit(&s)&&s.state==ATH10K_SNOC_BOARD);
+		r=0;goto out;
+	}
 	CHECK(ath10k_snoc_poll(&s,now+20)==EAGAIN&&p.id==0x25);
 	if(absent&2)CHECK(s.board.fw&&strstr(s.board.fw->name,"bdwlan.bin"));
 	CHECK(p.wire_length==6185&&p.request[21]==0x58&&p.request[22]==0x1b);
@@ -228,6 +258,13 @@ static int snoc_test(unsigned absent,unsigned bad,bool rejected,bool host_not_su
 	CHECK(ath10k_snoc_poll(&s,now+20)==EAGAIN&&p.id==0x26);
 	CHECK(!peer_message(&p,QMI_INDICATION,0x21,NULL,0));
 	CHECK(ath10k_snoc_poll(&s,now+20)==EAGAIN&&s.state==ATH10K_SNOC_CAL);
+	static const uint8_t failed[]={2,4,0,1,0,0x42,0};
+	if(scenario==SNOC_CAL_REJECTED){
+		CHECK(!peer_message(&p,QMI_RESPONSE,p.id,failed,sizeof(failed)));
+		CHECK(ath10k_snoc_poll(&s,now+20)==EREMOTEIO&&s.state==ATH10K_SNOC_CAL);
+		CHECK(!s.wlan_enabled&&p.id==0x26);
+		r=0;goto out;
+	}
 	CHECK(!reply(&p));
 	CHECK(ath10k_snoc_poll(&s,now+20)==EAGAIN&&s.state==ATH10K_SNOC_WAIT_FW);
 	CHECK(!ath10k_snoc_poll(&s,now+20)&&s.state==ATH10K_SNOC_FW_READY);
@@ -248,7 +285,6 @@ static int snoc_test(unsigned absent,unsigned bad,bool rejected,bool host_not_su
 	CHECK(ath10k_snoc_poll(&s,now)==EAGAIN);
 	CHECK(!reply(&p));
 	CHECK(ath10k_snoc_poll(&s,now)==EAGAIN&&p.id==0x34);
-	static const uint8_t failed[]={2,4,0,1,0,0x42,0};
 	CHECK(!peer_message(&p,QMI_RESPONSE,p.id,failed,sizeof(failed)));
 	CHECK(ath10k_snoc_poll(&s,now)==EREMOTEIO);
 	CHECK(!ath10k_snoc_deinit(&s));
@@ -494,10 +530,15 @@ static int ath_wlfw_selftest(void){
 	if(!r)r=htc_test();
 	if(!r)r=memory_test();
 	if(!r)r=download_lifetime_test();
-	if(!r)r=snoc_test(0,0,false,false);
-	if(!r)r=snoc_test(7,0,false,false);
-	if(!r)r=snoc_test(0,0,true,false);
-	if(!r)r=snoc_test(0,0,false,true);
+	if(!r)r=snoc_test(0,0,SNOC_NORMAL);
+	if(!r)r=snoc_test(0,0,SNOC_NO_SERVICE);
+	if(!r)r=snoc_test(0,0,SNOC_SERVICE_LOST);
+	if(!r)r=snoc_test(7,0,SNOC_NORMAL);
+	if(!r)r=snoc_test(0,0,SNOC_CAP_REJECTED);
+	if(!r)r=snoc_test(0,0,SNOC_HOST_UNSUPPORTED);
+	if(!r)r=snoc_test(0,0,SNOC_NO_BOARD);
+	if(!r)r=snoc_test(0,0,SNOC_NO_MSA_READY);
+	if(!r)r=snoc_test(0,0,SNOC_CAL_REJECTED);
 	if(!r)r=ath11k_test(false,0,0,false,true);
 	if(!r)r=ath11k_test(false,0,0,false,false);
 	if(!r)r=ath11k_test(true,7,0,false,false);
@@ -506,8 +547,8 @@ static int ath_wlfw_selftest(void){
 	if(!r)r=ath12k_test(0,0,true,false);
 	if(!r)r=ath12k_test(0,0,false,true);
 	for(unsigned i=1;i<=4&&!r;i<<=1){
-		if(!r)r=snoc_test(i,0,false,false);
-		if(!r)r=snoc_test(0,i,false,false);
+		if(!r)r=snoc_test(i,0,SNOC_NORMAL);
+		if(!r)r=snoc_test(0,i,SNOC_NORMAL);
 		if(!r)r=ath11k_test(true,i,0,false,false);
 		if(!r)r=ath11k_test(true,0,i,false,false);
 		if(!r)r=ath12k_test(i,0,false,false);

@@ -71,6 +71,27 @@ int ath10k_pump(struct ath10k_core*ar,uint64_t now){
 	return r;
 }
 
+static const char*wlfw_stage(ath10k_snoc_state state){
+	switch(state){
+		case ATH10K_SNOC_OFF:return "initialization";
+		case ATH10K_SNOC_SERVICE:return "QRTR service discovery";
+		case ATH10K_SNOC_IND:return "indication registration";
+		case ATH10K_SNOC_HOST_CAP:return "host capability";
+		case ATH10K_SNOC_MSA_INFO:return "MSA info";
+		case ATH10K_SNOC_MSA_PERM:return "MSA permissions";
+		case ATH10K_SNOC_MSA_READY:return "MSA ready request";
+		case ATH10K_SNOC_CAP:return "CAP";
+		case ATH10K_SNOC_WAIT_MSA:return "MSA ready indication";
+		case ATH10K_SNOC_BOARD:return "BDF";
+		case ATH10K_SNOC_CAL:return "calibration report";
+		case ATH10K_SNOC_WAIT_FW:return "FW_READY indication";
+		case ATH10K_SNOC_FW_READY:return "firmware ready";
+		case ATH10K_SNOC_WLAN_CFG:return "WLAN configuration";
+		case ATH10K_SNOC_WLAN_MODE:return "mission mode";
+	}
+	return "unknown";
+}
+
 static void ath10k_work(work_struct*work){
 	struct ath10k_core*ar=container_of(to_delayed_work(work),struct ath10k_core,work);
 	uint64_t now=timer_read_milliseconds();
@@ -115,8 +136,8 @@ again:
 fail:
 	if(locked)mutex_unlock(&ar->io);
 	ar->failed=true;
-	dev_error(ar->dev,"ath10k startup failed: %s (QMI %u HTC %u WMI %u)",
-		strerror(r),ar->snoc.state,ar->htc.state,ar->wmi.state);
+	dev_error(ar->dev,"ath10k startup failed: %s (WLFW: %s, HTC %u WMI %u)",
+		strerror(r),wlfw_stage(ar->snoc.state),ar->htc.state,ar->wmi.state);
 	if((r=stop(ar)))dev_error(ar->dev,"ath10k cleanup retained: %s",strerror(r));
 	device_handoff_mutation_end();
 }

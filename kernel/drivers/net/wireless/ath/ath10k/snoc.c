@@ -115,8 +115,7 @@ int ath10k_snoc_init(ath10k_snoc*s,device*dev,uint32_t node,uint32_t instance){
 	uint64_t size;
 	int r;
 	if(!s||!dev||!dev->of.fdt)return EINVAL;
-	*s=(ath10k_snoc){.dev=dev,.node=node,.instance=instance,.state=ATH10K_SNOC_SERVICE,
-		.deadline=timer_read_milliseconds()+60000};
+	*s=(ath10k_snoc){.dev=dev,.node=node,.instance=instance};
 	const char*region=of_read_bool(&dev->of,"memory-region")?"memory-region":"qcom,wlan-msa-fixed-region";
 	if(of_read_bool(&dev->of,region)){
 		if((r=of_read_u32(&dev->of,region,&phandle)))return r;
@@ -150,6 +149,7 @@ int ath10k_snoc_init(ath10k_snoc*s,device*dev,uint32_t node,uint32_t instance){
 	s->fw_directory=of_read_string(&dev->of,"firmware-path",NULL);
 	if((s->variant&&strlen(s->variant)>128)||(s->board_name&&strchr(s->board_name,'/'))){r=EINVAL;goto fail;}
 	if((r=qmi_handle_init(&s->qmi,8192,indication,s)))goto fail;
+	s->state=ATH10K_SNOC_SERVICE,s->deadline=timer_read_milliseconds()+60000;
 	dev_debug(dev,"ath10k MSA physical 0x%llx size 0x%x",(unsigned long long)s->msa_address,s->msa_size);
 	return 0;
 fail:
@@ -173,7 +173,7 @@ int ath10k_snoc_deinit(ath10k_snoc*s){
 	free(s->variant),s->variant=NULL;
 	free(s->board_name),s->board_name=NULL;
 	free(s->fw_directory),s->fw_directory=NULL;
-	s->state=ATH10K_SNOC_OFF;
+	if(!s->error)s->state=ATH10K_SNOC_OFF;
 	return s->dev?dma_cleanup_failed_coherent(s->dev):0;
 }
 
@@ -255,6 +255,7 @@ int ath10k_snoc_poll(ath10k_snoc*s,uint64_t now){
 		r=qmi_connect_service(s->qmi,QMI_SERVICE_ID_WLFW,1,s->instance,s->node);
 		if(r==ENOENT&&now<s->deadline)return EAGAIN;
 		if(r){if(r==ENOENT)r=ETIMEDOUT;goto fail;}
+		dev_debug(s->dev,"ath10k WLFW connected");
 		struct ind_request req={.fw=1,.msa=1,.client=0x4b4e454c};
 		r=ath_wlfw_send(s->qmi,&s->txn,0x20,15,ind_ei,&req,ind_response_ei,&s->ind);
 		s->state=ATH10K_SNOC_IND;
@@ -267,6 +268,8 @@ int ath10k_snoc_poll(ath10k_snoc*s,uint64_t now){
 	if(s->state==ATH10K_SNOC_MSA_PERM){
 		if(now<s->deadline)return EAGAIN;
 		if((r=msa_permissions(s,false)))goto fail;
+		dev_debug(s->dev,"ath10k WLFW MSA permissions %s (%u regions)",
+			s->fixed_perm?"fixed":"configured",s->msa.count);
 		r=send(s,0x2e,0,NULL,NULL);
 		s->state=ATH10K_SNOC_MSA_READY;
 		if(r)goto fail;
@@ -274,9 +277,10 @@ int ath10k_snoc_poll(ath10k_snoc*s,uint64_t now){
 	}
 	if(s->state==ATH10K_SNOC_WAIT_MSA){
 		if(!s->msa_ready&&!s->no_msa_ind){if(now>=s->deadline){r=ETIMEDOUT;goto fail;}return EAGAIN;}
+		dev_debug(s->dev,"ath10k WLFW MSA ready indication %s",s->msa_ready?"received":"not required");
+		s->state=ATH10K_SNOC_BOARD;
 		if((r=fetch_board(s)))goto fail;
 		r=send_board(s);
-		s->state=ATH10K_SNOC_BOARD;
 		if(r)goto fail;
 		return EAGAIN;
 	}
@@ -297,6 +301,7 @@ int ath10k_snoc_poll(ath10k_snoc*s,uint64_t now){
 	if(r){if(r==EAGAIN)return r;goto fail;}
 	switch(s->state){
 		case ATH10K_SNOC_IND:{
+			dev_debug(s->dev,"ath10k WLFW indications registered");
 			if(s->ind.status_valid&&(s->ind.status&2))s->fw_ready=true;
 			if(s->fw_ready){
 				s->already_ready=true;
@@ -304,7 +309,10 @@ int ath10k_snoc_poll(ath10k_snoc*s,uint64_t now){
 				s->state=ATH10K_SNOC_CAP;
 				break;
 			}
-			if(s->skip_host_cap){r=send_msa(s);break;}
+			if(s->skip_host_cap){
+			dev_debug(s->dev,"ath10k WLFW skipping host capability");
+				r=send_msa(s);break;
+			}
 			uint32_t daemon=0;
 			r=send(s,0x34,7,s->host_cap_8bit?host_8bit_ei:host_ei,&daemon);
 			s->state=ATH10K_SNOC_HOST_CAP;
@@ -313,19 +321,23 @@ int ath10k_snoc_poll(ath10k_snoc*s,uint64_t now){
 		case ATH10K_SNOC_HOST_CAP:r=send_msa(s);break;
 		case ATH10K_SNOC_MSA_INFO:
 			if((r=ath10k_msa_validate(&s->msa,s->msa_address,s->msa_size)))break;
+			dev_debug(s->dev,"ath10k WLFW MSA info: %u regions",s->msa.count);
 			s->state=ATH10K_SNOC_MSA_PERM,s->deadline=now+20;
 			break;
 		case ATH10K_SNOC_MSA_READY:
+			dev_debug(s->dev,"ath10k WLFW MSA ready acknowledged");
 			r=ath_wlfw_send(s->qmi,&s->txn,0x24,0,NULL,NULL,ath_wlfw_target_ei,&s->target);
 			s->state=ATH10K_SNOC_CAP;
 			break;
 		case ATH10K_SNOC_CAP:
 			if(!s->target.chip_valid)s->target.chip.id=0xff;
 			if(!s->target.board_valid)s->target.board=0xff;
+			dev_debug(s->dev,"ath10k WLFW CAP chip 0x%x board 0x%x",s->target.chip.id,s->target.board);
 			s->state=s->already_ready?ATH10K_SNOC_WAIT_FW:ATH10K_SNOC_WAIT_MSA;
 			s->deadline=now+ATH_WLFW_TIMEOUT;
 			break;
 		case ATH10K_SNOC_BOARD:{
+			dev_debug(s->dev,"ath10k WLFW BDF segment %u acknowledged (%zu bytes)",s->segment,s->sent);
 			s->offset+=s->sent,s->segment++;
 			if(s->offset<s->board.size){r=send_board(s);break;}
 			dev_debug(s->dev,"ath10k WLFW BDF download complete (%zu bytes)",s->board.size);
@@ -336,6 +348,7 @@ int ath10k_snoc_poll(ath10k_snoc*s,uint64_t now){
 			break;
 		}
 		case ATH10K_SNOC_CAL:
+			dev_debug(s->dev,"ath10k WLFW calibration report acknowledged");
 			s->state=ATH10K_SNOC_WAIT_FW,s->deadline=now+ATH_WLFW_TIMEOUT;
 			break;
 		case ATH10K_SNOC_WLAN_CFG:{
@@ -355,7 +368,7 @@ int ath10k_snoc_poll(ath10k_snoc*s,uint64_t now){
 	}
 	if(!r)return EAGAIN;
 fail:
-	s->error=r,s->state=ATH10K_SNOC_FAILED;
+	s->error=r;
 	qmi_txn_cancel(&s->txn);
 	return r;
 }
@@ -363,7 +376,8 @@ fail:
 int ath10k_snoc_enable(ath10k_snoc*s){
 	int r;
 	if(!s||s->state!=ATH10K_SNOC_FW_READY||s->wlan_enabled||s->error)return EINVAL;
+	s->state=ATH10K_SNOC_WLAN_CFG;
 	r=ath10k_snoc_configure(s);
-	if(!r)s->state=ATH10K_SNOC_WLAN_CFG;
+	if(r)s->error=r;
 	return r;
 }
