@@ -301,6 +301,11 @@ static int perf_file_ioctl(
 			if(task_current()==t)r=perf_task_activate_locked(pte);
 			break;
 		case PERF_EVENT_IOC_DISABLE:
+			/* The event can only be removed by the CPU that installed it. */
+			if (pte->event.added && task_current() != t) {
+				r = EBUSY;
+				break;
+			}
 			pte->enabled=false;
 			if(pte->event.added&&task_current()==t)
 				r=perf_event_del(&pte->event,0);

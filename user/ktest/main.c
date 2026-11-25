@@ -110,6 +110,8 @@ extern char**environ;
 #define SYS_MPROTECT SYS_mprotect
 #define SYS_WAIT4 SYS_wait4
 #define SYS_PERF_EVENT_OPEN SYS_perf_event_open
+#define SYS_SCHED_SETAFFINITY SYS_sched_setaffinity
+#define SYS_SCHED_GETAFFINITY SYS_sched_getaffinity
 #define SYS_DUP SYS_dup
 #define SYS_DUP3 SYS_dup3
 #define SYS_FCNTL SYS_fcntl
@@ -3803,6 +3805,144 @@ static void test_perf_event(void){
 	r=syscall(SYS_READ,(uintn_t)fd,(uintn_t)&count,sizeof(count),0,0,0);
 	check(r==(intn_t)sizeof(count)&&count>0,"perf event read returns a cycle count");
 	check(syscall(SYS_CLOSE,(uintn_t)fd,0,0,0,0,0)==0,"perf event descriptor closes");
+	/* Pin the controller and target to distinct CPUs. */
+	cpu_set_t available, parent_mask, child_mask;
+
+	CPU_ZERO(&available);
+	if (syscall(SYS_SCHED_GETAFFINITY, 0, sizeof(available),
+		    (uintn_t)&available, 0, 0, 0) <= 0) {
+		check(false, "read the CPU mask for remote perf disable");
+		return;
+	}
+	int parent_cpu = -1, child_cpu = -1;
+
+	for (int cpu = 0; cpu < CPU_SETSIZE; cpu++) {
+		if (!CPU_ISSET(cpu, &available))
+			continue;
+		if (parent_cpu < 0) {
+			parent_cpu = cpu;
+		} else {
+			child_cpu = cpu;
+			break;
+		}
+	}
+	if (child_cpu < 0) {
+		check(true, "remote perf disable selftest skipped on a single CPU");
+		return;
+	}
+	CPU_ZERO(&parent_mask);
+	CPU_SET(parent_cpu, &parent_mask);
+	CPU_ZERO(&child_mask);
+	CPU_SET(child_cpu, &child_mask);
+	if (syscall(SYS_SCHED_SETAFFINITY, 0, sizeof(parent_mask),
+		    (uintn_t)&parent_mask, 0, 0, 0) != 0) {
+		check(false, "pin the perf controller to a CPU");
+		return;
+	}
+	int ready[2], go[2];
+
+	if (pipe(ready)) {
+		check(false, "create remote perf disable handshake");
+		syscall(SYS_SCHED_SETAFFINITY, 0, sizeof(available),
+			(uintn_t)&available, 0, 0, 0);
+		return;
+	}
+	if (pipe(go)) {
+		close(ready[0]);
+		close(ready[1]);
+		check(false, "create remote perf disable handshake");
+		syscall(SYS_SCHED_SETAFFINITY, 0, sizeof(available),
+			(uintn_t)&available, 0, 0, 0);
+		return;
+	}
+	pid_t child = fork();
+
+	if (child == 0) {
+		char token;
+
+		close(ready[0]);
+		close(go[1]);
+		if (syscall(SYS_SCHED_SETAFFINITY, 0, sizeof(child_mask),
+			    (uintn_t)&child_mask, 0, 0, 0) != 0)
+			_exit(120);
+		pid_t worker = fork();
+
+		if (worker < 0)
+			_exit(121);
+
+		if (worker == 0) {
+			(void)prctl(PR_SET_PDEATHSIG, SIGKILL, 0UL, 0UL, 0UL);
+			for (;;)
+				(void)syscall(SYS_GETPID, 0, 0, 0, 0, 0, 0);
+		}
+		if (write(ready[1], "r", 1) != 1 || read(go[0], &token, 1) != 1)
+			_exit(122);
+		sched_yield();
+		if (write(ready[1], "a", 1) != 1)
+			_exit(123);
+		for (;;)
+			(void)syscall(SYS_GETPID, 0, 0, 0, 0, 0, 0);
+	}
+	close(ready[1]);
+	close(go[0]);
+	if (child < 0) {
+		close(ready[0]);
+		close(go[1]);
+		check(false, "start remote perf disable target");
+		syscall(SYS_SCHED_SETAFFINITY, 0, sizeof(available),
+			(uintn_t)&available, 0, 0, 0);
+		return;
+	}
+	char token;
+
+	if (read(ready[0], &token, 1) != 1) {
+		kill(child, SIGKILL);
+		waitpid(child, NULL, 0);
+		close(ready[0]);
+		close(go[1]);
+		check(false, "remote perf target reaches its CPU");
+		syscall(SYS_SCHED_SETAFFINITY, 0, sizeof(available),
+			(uintn_t)&available, 0, 0, 0);
+		return;
+	}
+	struct perf_event_attr remote_attr = attr;
+
+	remote_attr.flags = 0;
+	long remote_fd = syscall(SYS_PERF_EVENT_OPEN, (uintn_t)&remote_attr,
+				 (uintn_t)child, (uintn_t)-1, (uintn_t)-1, 0, 0);
+	if (remote_fd < 0 && (remote_fd == -ENODEV || remote_fd == -EOPNOTSUPP)) {
+		kill(child, SIGKILL);
+		waitpid(child, NULL, 0);
+		close(ready[0]);
+		close(go[1]);
+		check(true, "remote perf disable selftest skipped without a PMU");
+		syscall(SYS_SCHED_SETAFFINITY, 0, sizeof(available),
+			(uintn_t)&available, 0, 0, 0);
+		return;
+	}
+	check(remote_fd >= 0, "open a task event for the remote CPU");
+	if (remote_fd < 0) {
+		kill(child, SIGKILL);
+		waitpid(child, NULL, 0);
+		close(ready[0]);
+		close(go[1]);
+		syscall(SYS_SCHED_SETAFFINITY, 0, sizeof(available),
+			(uintn_t)&available, 0, 0, 0);
+		return;
+	}
+	check(write(go[1], "g", 1) == 1, "release the remote perf target");
+	check(read(ready[0], &token, 1) == 1, "remote perf target is running");
+	long disable = syscall(SYS_IOCTL, (uintn_t)remote_fd,
+			       PERF_EVENT_IOC_DISABLE, 0, 0, 0, 0);
+	check(disable == -EBUSY,
+	      "remote disable reports the CPU ownership boundary");
+	syscall(SYS_CLOSE, (uintn_t)remote_fd, 0, 0, 0, 0, 0);
+	close(ready[0]);
+	close(go[1]);
+	kill(child, SIGKILL);
+	waitpid(child, NULL, 0);
+	syscall(SYS_SCHED_SETAFFINITY, 0, sizeof(available),
+		(uintn_t)&available, 0, 0, 0);
 }
 
 static void test_getopt(void){
@@ -16267,6 +16407,7 @@ int main(int argc,char**argv){
 			{"readv",test_readv_message_boundaries},
 			{"pipe-atomic",test_pipe_atomic_write},
 			{"security",test_security},
+			{ "perf-event", test_perf_event },
 			{"security-p0",test_security_p0_priv},
 			{"seccomp",test_seccomp},
 			{"security-p0-ptrace",test_security_p0_ptrace},
