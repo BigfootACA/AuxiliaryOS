@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include<gui/window-client.h>
+#include<gui/utf8.h>
 #include"window-fake.h"
 #include<errno.h>
 #include<linux/input-event-codes.h>
@@ -366,6 +367,7 @@ static void test_resize(gui_window_client*client){
 static void test_controls(gui_window_client*client){
 	uint64_t frame=0;
 	char long_title[WINDOW_TITLE_MAX+1];
+	char malformed_title[]="bad\xc3";
 	check(gui_window_client_move(client,-4,9,30)==0&&client->info_valid==false&&
 		test.output.info.x==-4&&test.output.info.y==9,"move sends the position");
 	check(gui_window_client_set_border(client,3,0xff00ff00,31)==0&&test.output.info.border_width==3&&
@@ -378,6 +380,9 @@ static void test_controls(gui_window_client*client){
 		gui_window_client_restack(client,WINDOW_RESTACK_RAISE,35)==0&&test.output.restacks==1,
 		"restack validates and sends its direction");
 	check(gui_window_client_set_title(client,"Client")==0&&!strcmp(test.output.title,"Client"),"title is sent");
+	errno=0;
+	check(gui_window_client_set_title(client,malformed_title)<0&&errno==EILSEQ,
+		"window client rejects malformed UTF-8 titles");
 	memset(long_title,'x',sizeof(long_title)-1),long_title[sizeof(long_title)-1]=0;
 	errno=0;
 	check(gui_window_client_set_title(client,long_title)<0&&errno==ENAMETOOLONG,"long titles are refused");

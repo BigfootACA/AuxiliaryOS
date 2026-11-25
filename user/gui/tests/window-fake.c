@@ -214,6 +214,7 @@ static int window_fake_accessibility_set(window_fake*fake,ipcbus_view args,gui_w
 	if(nodes_length)memcpy(fake->accessibility_nodes,nodes,nodes_length);
 	if(text_length)memcpy(fake->accessibility_text,text,text_length);
 	fake->accessibility_count=nodes_length/sizeof(fake->accessibility_nodes[0]);
+	fake->accessibility_text_length=text_length;
 	fake->accessibility_client=(uint32_t)client;
 	fake->accessibility_sets++;
 	writer=gui_window_answer_begin(answer);

@@ -2,6 +2,7 @@
 
 #include<gui/window-client.h>
 #include<gui/bus.h>
+#include<gui/utf8.h>
 #include<errno.h>
 #include<limits.h>
 #include<linux/input-event-codes.h>
@@ -17,6 +18,8 @@
 /* Text up to this goes in the message; longer is shared. */
 #define GUI_WINDOW_INLINE_TEXT_MAX (64U*1024U)
 #define GUI_WINDOW_SCRATCH_ALIGN (64U*1024U)
+
+static bool gui_window_utf8_valid(const char*text,size_t length);
 
 /* --------------------------------------------------------- the bus */
 
@@ -1790,6 +1793,7 @@ int gui_window_client_set_title(gui_window_client*client,const char*title){
 	if(!title){errno=EINVAL;return -1;}
 	if(!gui_window_client_is_open(client)){errno=EBADF;return -1;}
 	if(strlen(title)>=WINDOW_TITLE_MAX){errno=ENAMETOOLONG;return -1;}
+	if(!gui_window_utf8_valid(title,strlen(title))){errno=EILSEQ;return -1;}
 	gui_window_args(client,&args);
 	ipcbus_write_key(&args,"title");
 	ipcbus_write_string(&args,title);
@@ -2378,6 +2382,18 @@ static int gui_window_client_require_accessibility(gui_window_client*client){
 	return 0;
 }
 
+static bool gui_window_utf8_valid(const char*text,size_t length){
+	size_t offset=0;
+	if(length&&!text)return false;
+	while(offset<length){
+		size_t used;
+		uint32_t code;
+		if(!text[offset]||gui_utf8_decode(text+offset,length-offset,&used,&code)<0)return false;
+		offset+=used;
+	}
+	return true;
+}
+
 static int gui_window_accessibility_add_text(
 	const char*value,size_t length,size_t*total
 ){
@@ -2425,6 +2441,14 @@ int gui_window_client_accessibility_set(
 				node->value_step<=0))||
 			(!node->numeric&&(node->value_now||node->value_minimum||node->value_maximum||node->value_step))){
 			errno=EINVAL;
+			return -1;
+		}
+		if((node->name_length&&(!node->name||
+			!gui_window_utf8_valid(node->name,node->name_length)))||
+			(node->value_length&&!gui_window_utf8_valid(node->value,node->value_length))||
+			(node->description_length&&
+				!gui_window_utf8_valid(node->description,node->description_length))){
+			errno=EILSEQ;
 			return -1;
 		}
 		if(gui_window_accessibility_add_text(node->name,node->name_length,&text_length)<0||

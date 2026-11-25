@@ -7,15 +7,18 @@
 #include<gui/wm-protocol.h>
 #include<gui/window-client.h>
 #include<gui/wm-client.h>
+#include<gui/utf8.h>
 #include<errno.h>
 #include<fcntl.h>
 #include<stdio.h>
 #include<signal.h>
+#include<stdlib.h>
 #include<string.h>
 #include<unistd.h>
 #include<lvgl.h>
 #include<linux/input-event-codes.h>
 #include"window-fake.h"
+#include"../lvgl-accessibility.h"
 
 /* Long enough for a changed accessibility tree to come due. */
 #define AUX_LV_TEST_SETTLE_MS 300
@@ -40,6 +43,31 @@ static void check(bool condition,const char*message){
 	if(condition)return;
 	failures++;
 	printf("FAIL: %s\n",message);
+}
+
+static __attribute__((noinline)) bool packed_accessibility_text_valid(const window_fake*fake){
+	size_t end=0;
+	for(size_t index=0;index<fake->accessibility_count;index++){
+		const struct window_accessibility_node*node=&fake->accessibility_nodes[index];
+		size_t node_end;
+		if((size_t)node->name_offset+node->name_length>fake->accessibility_text_length||
+			(size_t)node->value_offset+node->value_length>fake->accessibility_text_length||
+			(size_t)node->description_offset+node->description_length>
+			fake->accessibility_text_length)return false;
+		node_end=(size_t)node->name_offset+node->name_length;
+		if(node_end>end)end=node_end;
+		node_end=(size_t)node->value_offset+node->value_length;
+		if(node_end>end)end=node_end;
+		node_end=(size_t)node->description_offset+node->description_length;
+		if(node_end>end)end=node_end;
+	}
+	for(size_t offset=0;offset<end;){
+		size_t used;
+		uint32_t code;
+		if(gui_utf8_decode(fake->accessibility_text+offset,end-offset,&used,&code)<0)return false;
+		offset+=used;
+	}
+	return true;
 }
 
 static void test_direct_evdev_wheel(
@@ -464,12 +492,16 @@ static __attribute__((noinline)) void test_accessibility_stage1_semantics(void){
 		.ops=&window_fake_ops,
 		.ops_opaque=&mock,
 	};
-	char label255[256],label256[257];
+	static char label255[256],label256[257];
 	const struct window_accessibility_node*node;
 	aux_lv_window*window;
 	lv_obj_t*screen,*button,*decorative,*fake,*stale,*replacement,*table;
 	lv_obj_t*outer,*inner,*empty_clickable,*no_handler;
-	uint64_t old_id,old_row_id,old_generation,inner_id;
+	lv_obj_t*fanout,*control_fanout,*password_field;
+	uint64_t old_id,old_row_id,old_generation,inner_id,focus_row_id;
+	uint32_t selected_row,selected_column;
+	aux_lv_accessibility*direct_accessibility;
+	static char root_title[WINDOW_TITLE_MAX];
 	unsigned before,clicks;
 
 	mock_reset();
@@ -608,12 +640,13 @@ static __attribute__((noinline)) void test_accessibility_stage1_semantics(void){
 	old_row_id=node?node->id:0;
 	lv_table_set_cell_value(table,0,0,"Two");
 	lv_table_set_cell_value(table,1,0,"One");
+	table_changes=0;
+	window_fake_accessibility_action(&mock,old_row_id,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
+	check(aux_lv_window_dispatch_input(window)==0&&!table_changes,
+		"an action is rejected when table contents changed before a reread");
 	check(aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS)==0&&
 		(node=window_fake_accessibility_find(&mock,"One",WINDOW_ACCESSIBILITY_ROLE_LIST_ITEM))&&
 		node->id!=old_row_id,"reordering table rows changes their IDs");
-	window_fake_accessibility_action(&mock,old_row_id,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
-	check(aux_lv_window_dispatch_input(window)==0&&!table_changes,
-		"an action for a reordered row has no callback");
 	/* The same cell stream with a different shape must be a new data model. */
 	lv_table_set_col_cnt(table,2);
 	lv_table_set_row_cnt(table,1);
@@ -633,6 +666,7 @@ static __attribute__((noinline)) void test_accessibility_stage1_semantics(void){
 	lv_table_set_cell_value(table,0,0,"One");
 	lv_obj_add_event_cb(table,table_changed,LV_EVENT_VALUE_CHANGED,NULL);
 	lv_obj_update_layout(screen);
+	check(aux_lv_window_present_full(window)==0,"the rebuilt table frame is presented");
 	check(aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS)==0&&
 		(node=window_fake_accessibility_find(&mock,"One",WINDOW_ACCESSIBILITY_ROLE_LIST_ITEM))&&
 		node->id!=old_row_id,
@@ -640,6 +674,31 @@ static __attribute__((noinline)) void test_accessibility_stage1_semantics(void){
 	window_fake_accessibility_action(&mock,old_row_id,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
 	check(aux_lv_window_dispatch_input(window)==0&&!table_changes,
 		"an action for a deleted table row has no callback");
+	lv_table_set_row_cnt(table,100);
+	for(uint32_t row=0;row<100;row++){
+		char row_name[32];
+		snprintf(row_name,sizeof(row_name),"Row %u",row);
+		lv_table_set_cell_value(table,row,0,row_name);
+	}
+	lv_obj_set_height(table,120);
+	lv_obj_update_layout(screen);
+	check(aux_lv_window_present_full(window)==0,"the table focus frame is presented");
+	check(aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS)==0,
+		"the table focus fixture is published");
+	node=window_fake_accessibility_find(&mock,"Row 50",WINDOW_ACCESSIBILITY_ROLE_LIST_ITEM);
+	focus_row_id=node?node->id:0;
+	check(focus_row_id&&node->actions&GUI_ACCESSIBILITY_ACTION_BIT(
+		GUI_ACCESSIBILITY_ACTION_FOCUS),"a distant table row advertises focus");
+	window_fake_accessibility_action(&mock,focus_row_id,WINDOW_ACCESSIBILITY_ACTION_FOCUS,0);
+	check(aux_lv_window_dispatch_input(window)==0,"the table focus action is dispatched");
+	lv_table_get_selected_cell(table,&selected_row,&selected_column);
+	check(selected_row==50&&
+		selected_column==0&&lv_obj_get_scroll_y(table)>0,
+		"focusing a table row selects and scrolls that row into view");
+	check(aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS)==0&&
+		(node=window_fake_accessibility_find(&mock,"Row 50",WINDOW_ACCESSIBILITY_ROLE_LIST_ITEM))&&
+		(node->state&WINDOW_ACCESSIBILITY_STATE_FOCUSED),
+		"the focused table row is marked focused in the next tree");
 	check(aux_lv_set_accessible_name(button,"Retry")==0,"a retry metadata update is accepted");
 	before=mock.accessibility_sets;
 	mock.fail_method="AccessibilitySet";
@@ -667,7 +726,7 @@ static __attribute__((noinline)) void test_accessibility_stage1_semantics(void){
 			"an over-deep accessibility branch is dropped");
 	}
 	{
-		char placeholder[4098];
+		static char placeholder[4098];
 		const struct window_accessibility_node*field=NULL;
 		memset(placeholder,'x',4095U);
 		memcpy(placeholder+4095U,"\xc3\xa9",2U);
@@ -685,8 +744,48 @@ static __attribute__((noinline)) void test_accessibility_stage1_semantics(void){
 			mock.accessibility_text[field->name_offset+field->name_length-1U]=='x',
 			"automatic UTF-8 truncation stops at a code-point boundary");
 	}
+	password_field=lv_textarea_create(screen);
+	lv_obj_set_size(password_field,180,40);
+	lv_textarea_set_password_mode(password_field,true);
 	{
-		char budget_label[256];
+		char*password=malloc(5002U);
+		if(password){
+			memset(password,'p',5001U),password[5001U]=0;
+			lv_textarea_set_text(password_field,password);
+			free(password);
+		}
+	}
+	lv_obj_update_layout(screen);
+	check(aux_lv_window_present_full(window)==0,"the password budget frame is presented");
+	check(aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS)==0&&
+		!window_fake_accessibility_find(&mock,"Text field",WINDOW_ACCESSIBILITY_ROLE_TEXT_FIELD),
+		"an over-budget password length scan drops its branch");
+	fanout=lv_button_create(screen);
+	lv_obj_set_size(fanout,120,40);
+	check(aux_lv_set_accessible_name(fanout,"Hidden fanout")==0,
+		"a hidden-label fanout gets a semantic name");
+	for(unsigned index=0;index<4100U;index++){
+		lv_obj_t*hidden=lv_label_create(fanout);
+		lv_label_set_text(hidden,"hidden sentinel");
+		lv_obj_add_flag(hidden,LV_OBJ_FLAG_HIDDEN);
+	}
+	lv_obj_update_layout(screen);
+	check(aux_lv_window_present_full(window)==0,"the hidden fanout frame is presented");
+	check(aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS)==0&&
+		!window_fake_accessibility_find(&mock,"Hidden fanout",WINDOW_ACCESSIBILITY_ROLE_BUTTON),
+		"a label fanout beyond the shared work budget drops its branch");
+	control_fanout=lv_button_create(screen);
+	lv_obj_set_size(control_fanout,120,40);
+	check(aux_lv_set_accessible_name(control_fanout,"Control fanout")==0,
+		"a control fanout gets a semantic name");
+	for(unsigned index=0;index<4100U;index++)(void)lv_button_create(control_fanout);
+	lv_obj_update_layout(screen);
+	check(aux_lv_window_present_full(window)==0,"the control fanout frame is presented");
+	check(aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS)==0&&
+		!window_fake_accessibility_find(&mock,"Control fanout",WINDOW_ACCESSIBILITY_ROLE_BUTTON),
+		"a nested-control fanout consumes the shared work budget");
+	{
+		static char budget_label[256];
 		unsigned anonymous=0;
 		memset(budget_label,'b',sizeof(budget_label)-1U);
 		budget_label[sizeof(budget_label)-1U]=0;
@@ -699,6 +798,23 @@ static __attribute__((noinline)) void test_accessibility_stage1_semantics(void){
 		for(size_t index=0;index<mock.accessibility_count;index++)
 			if(mock.accessibility_nodes[index].actions&&!mock.accessibility_nodes[index].name_length)anonymous++;
 		check(!anonymous,"the text budget never publishes an unnamed action node");
+	}
+	check(packed_accessibility_text_valid(&mock),
+		"every packed accessibility text span is valid UTF-8");
+	memset(root_title,'r',sizeof(root_title)-2U);
+	root_title[sizeof(root_title)-2U]=0xe2;
+	root_title[sizeof(root_title)-1U]=0;
+	direct_accessibility=aux_lv_accessibility_create(root_title);
+	check(direct_accessibility!=NULL,"a direct accessibility producer accepts a bounded title");
+	if(direct_accessibility){
+		int direct_result=aux_lv_accessibility_sync(
+			direct_accessibility,screen,aux_lv_window_client(window),true)==1&&
+			packed_accessibility_text_valid(&mock);
+		check(direct_result,
+			"root title truncation leaves the packed text pool valid UTF-8");
+		check(mock.accessibility_count&&mock.accessibility_nodes[0].name_length==
+			sizeof(root_title)-2U,"root title truncation stops before an incomplete code point");
+		aux_lv_accessibility_destroy(direct_accessibility);
 	}
 	aux_lv_window_destroy(window);
 }
