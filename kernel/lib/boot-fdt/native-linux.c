@@ -42,11 +42,12 @@ static bool has_memory(const void*tree){
 		int length;
 		const char*type=fdt_getprop(tree,node,"device_type",&length);
 		const fdt32_t*reg;
-		int tuple=(address_cells+size_cells)*sizeof(*reg);
+		int tuple=address_cells+size_cells;
+		int stride=tuple*sizeof(*reg);
 		if(!type||length!=(int)sizeof("memory")||memcmp(type,"memory",length)||
 			!node_enabled(tree,node)||!(reg=fdt_getprop(tree,node,"reg",&length))||
-			length<tuple||length%tuple)continue;
-		for(int at=0;at<length;at+=tuple){
+			length<stride||length%stride)continue;
+		for(int at=0;at<length/(int)sizeof(*reg);at+=tuple){
 			uint64_t size=0;
 			for(int cell=0;cell<size_cells;cell++)
 				size=(size<<32)|fdt32_to_cpu(reg[at+address_cells+cell]);

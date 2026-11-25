@@ -79,6 +79,20 @@ static void*test_fdt_existing_reserved(void){
 	return tree;
 }
 
+static void*test_fdt_empty_then_memory(void){
+	void*tree=test_fdt(true);
+	if(!tree)return NULL;
+	int node=fdt_path_offset(tree,"/memory@90000000");
+	fdt32_t reg[]={0,0,0,0,0,cpu_to_fdt32(0x90000000),0,cpu_to_fdt32(0x100000)};
+	fdt32_t pad[16]={0};
+	if(node<0||fdt_setprop(tree,node,"test,pad",pad,sizeof(pad))||
+		fdt_delprop(tree,node,"reg")||fdt_setprop(tree,node,"reg",reg,sizeof(reg))){
+		free(tree);
+		return NULL;
+	}
+	return tree;
+}
+
 static void*test_image(size_t*length){
 	uint8_t*bytes=calloc(1,PAGE_SIZE);
 	if(!bytes)return NULL;
@@ -149,10 +163,11 @@ static bool has_reserved_range(const void*tree,uint64_t wanted_base,uint64_t wan
 	int node;
 	fdt_for_each_subnode(node,tree,parent){
 		int length;
-		int tuple=(address_cells+size_cells)*sizeof(fdt32_t);
+		int tuple=address_cells+size_cells;
+		int stride=tuple*sizeof(fdt32_t);
 		const fdt32_t*reg=fdt_getprop(tree,node,"reg",&length);
-		if(!reg||length<tuple||length%tuple)continue;
-		for(int at=0;at<length;at+=tuple){
+		if(!reg||length<stride||length%stride)continue;
+		for(int at=0;at<length/(int)sizeof(fdt32_t);at+=tuple){
 			uint64_t base=0,size=0;
 			for(int cell=0;cell<address_cells;cell++)base=(base<<32)|fdt32_to_cpu(reg[at+cell]);
 			for(int cell=0;cell<size_cells;cell++)size=(size<<32)|fdt32_to_cpu(reg[at+address_cells+cell]);
@@ -331,6 +346,16 @@ static void file_without_memory(void){
 	free(tree);
 }
 
+static void file_second_memory_bank(void){
+	void*tree=test_fdt_empty_then_memory();
+	kexec_linux_image*image=NULL;
+	if(!check(tree!=NULL,"build a DTB whose first memory tuple is empty"))return;
+	int error=build_file(tree,&image);
+	check(!error&&image,"accept a later usable memory tuple after an empty one");
+	kexec_linux_image_destroy(image);
+	free(tree);
+}
+
 static void file_reserved_memory(void){
 	const uint64_t base=UINT64_C(0x400000000),size=3*PAGE_SIZE;
 	void*tree=test_fdt_existing_reserved();
@@ -400,6 +425,7 @@ static int selftest(void){
 	reserved_range();
 	control_exclusion();
 	file_without_memory();
+	file_second_memory_bank();
 	file_reserved_memory();
 	layout_reservation();
 	file_late_physical_range();
