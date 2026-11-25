@@ -23,7 +23,7 @@ typedef struct usb_composite_state{
 
 int usb_composite_select_drivers(const char *selection,
 				const usb_function_driver **drivers, unsigned int *count);
-extern int usb_composite_set_functions_until(const char*selection,uint64_t deadline);
+extern int usb_composite_set_functions_until(const char*selection,uint64_t deadline,bool*restore_failed);
 extern int usb_composite_add_superspeed_companions(void*buffer,size_t capacity,size_t*length);
 
 extern int usb_composite_copy_descriptor(

@@ -654,6 +654,17 @@ static usb_function*model_function(composition_model*m,const char*name){
 	return NULL;
 }
 
+static bool enable_ncm_data(composition_model*m){
+	usb_function*f=model_function(m,"cdc-ncm");
+	if(!f)return false;
+	uint8_t interface=usb_function_interface(f,1);
+	usb_ctrlrequest request={.bRequestType=USB_RECIP_INTERFACE,
+		.bRequest=USB_REQ_SET_INTERFACE,.wValue=usb_cpu_to_le16(1),.wIndex=usb_cpu_to_le16(interface)};
+	return model_control(m,request,NULL,0,NULL)&&
+		m->controller.gadget.interface_alt[interface]==1&&
+		f->endpoints[1]->enabled&&f->endpoints[2]->enabled;
+}
+
 static dwc3_request*wait_transfer(composition_model*m,dwc3_ep*ep){
 	dwc3_gadget*g=&m->controller;
 	selftest_wait_loop_state("DWC3 endpoint publishes its active transfer",
@@ -1413,7 +1424,7 @@ static bool switch_busy_uas(composition_model*m,ipcbus_kconn*conn){
 		(DWC3_DEPEVT_STATUS_SHORT<<12))&&!selftest_wait_completion(&m->callback_entered);
 	check(entered,"hold an ADB completion on the native DWC3 event worker");
 	m->watch_disconnect=true;
-	r=entered?guarded_switch(conn,"uas,adb",3600,&generation):EIO;
+	r=entered?guarded_switch(conn,"uas,adb,cdc-ncm",3600,&generation):EIO;
 	good=!r&&!selftest_wait_completion(&m->disconnect_started);
 	usb_composite_switch_status(&status);
 	check(good&&status.pending,"quiesce USB and wait for the live ADB callback before replacing functions");
@@ -1424,8 +1435,9 @@ static bool switch_busy_uas(composition_model*m,ipcbus_kconn*conn){
 	good=good&&!status.error&&status.generation==generation;
 	check(good,"a guarded UAS switch succeeds despite an in-flight ADB completion");
 	if(good){
-		good=enumerate(m,2)&&!usb_composite_confirm(generation)&&wait_switch(conn,false);
-		check(good,"re-enumerate and confirm UAS after draining the old ADB instance");
+		good=enumerate(m,4)&&!usb_composite_confirm(generation)&&wait_switch(conn,false);
+		check(good,"re-enumerate and confirm UAS, ADB and NCM after draining the old ADB instance");
+		if(good)check(enable_ncm_data(m),"activate the NCM data interface alongside UAS and ADB");
 	}
 	if(!good&&!r){
 		(void)usb_composite_selftest_expire(generation,false);
@@ -1918,6 +1930,28 @@ static int composition_selftest(void){
 		!(dwc3_readl(&m->controller,DWC3_DCTL)&(DWC3_DCTL_INITU1ENA|DWC3_DCTL_INITU2ENA)),
 		"soft disconnect resets device resources and U1/U2 before reconnect");
 	check(enumerate(m,4),"re-enumerate storage, ADB and NCM with new descriptors and endpoints");
+	check(enable_ncm_data(m),"activate the NCM data interface alongside UMS and ADB");
+	unsigned disconnects=m->disconnects;
+	check(guarded_switch(conn,"ums,uas,adb,cdc-ncm",3600,&generation)==EBUSY,
+		"reject simultaneous BOT and UAS functions");
+	check(guarded_switch(conn,"adb,adb",3600,&generation)==EEXIST,
+		"reject duplicate functions");
+	check(guarded_switch(conn,"cdc-ncm,",3600,&generation)==EINVAL,
+		"reject empty function names");
+	check(guarded_switch(conn,"adb,missing-function",3600,&generation)==ENOENT,
+		"reject an unregistered function");
+	check(m->disconnects==disconnects&&usb_composite_is_configured(),
+		"invalid requests leave the host configuration active");
+	m->controller.eps[9].ep.next=NULL;
+	r=guarded_switch(conn,"uas,adb,cdc-ncm",3600,&generation);
+	bool settled=!r&&wait_switch(conn,false);
+	m->controller.eps[9].ep.next=&m->controller.eps[10].ep;
+	usb_composite_switch rejected;
+	usb_composite_switch_status(&rejected);
+	check(settled&&rejected.error==ENOSPC&&m->disconnects==disconnects&&
+		usb_composite_is_configured()&&!usb_composite_get_functions(selection,sizeof(selection))&&
+		!strcmp(selection,"ums,adb,cdc-ncm"),
+		"endpoint preflight rejection keeps the current host configuration active");
 	m->controller.eps[3].ep.next=NULL;
 	r=usb_composite_set_functions("uas,adb");
 	check(r==ENOSPC&&!usb_composite_get_functions(selection,sizeof(selection))&&
@@ -1933,12 +1967,23 @@ static int composition_selftest(void){
 	check(enumerate(m,1),"bind rollback restores working EP0 and descriptors");
 	check(!usb_composite_set_functions("adb,cdc-ncm")&&enumerate(m,3),
 		"prepare a non-default composition before a guarded failure");
+	disconnects=m->disconnects;
 	m->fail_allocate=true;
 	r=guarded_switch(conn,"uas,adb",3600,&generation);
 	check(!r&&wait_switch(conn,false)&&
 		!usb_composite_get_functions(selection,sizeof(selection))&&!strcmp(selection,"adb,cdc-ncm"),
 		"a failed guarded switch restores the actual previous composition");
+	check(m->disconnects==disconnects+1,
+		"rollback binds the previous composition only once");
 	check(enumerate(m,3),"the restored non-default composition accepts enumeration");
+	m->fail_allocate=true;
+	m->fail_connect=true;
+	r=guarded_switch(conn,"uas,adb",3600,&generation);
+	settled=!r&&wait_switch(conn,false);
+	usb_composite_switch_status(&rejected);
+	check(settled&&rejected.error==ENOMEM&&m->controller.running&&
+		!usb_composite_get_functions(selection,sizeof(selection))&&!strcmp(selection,"adb,cdc-ncm")&&
+		enumerate(m,3),"retry a failed rollback and retain the original switch error");
 	check(!usb_composite_set_functions("adb")&&enumerate(m,1),"restore ADB after the guarded failure");
 	void*old_state=m->controller.gadget.driver_data;
 	m->fail_halt=true;

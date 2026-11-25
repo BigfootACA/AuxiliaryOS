@@ -455,27 +455,29 @@ bool usb_composite_is_configured(void){
 	return configured;
 }
 
-int usb_composite_set_functions_until(const char*selection,uint64_t deadline){
+int usb_composite_set_functions_until(const char*selection,uint64_t deadline,bool*restore_failed){
 	const usb_function_driver*drivers[USB_COMPOSITE_MAX_FUNCTIONS];
 	char previous[CMDLINE_VALUE_MAX];
+	const char*next;
 	unsigned count;
 	usb_gadget*previous_gadget;
-	bool enabled,registered;
+	bool enabled,previous_enabled,registered;
 	int r,restore;
+	if(restore_failed)*restore_failed=false;
 	if(!selection||!*selection||strlen(selection)>=sizeof(function_selection))return EINVAL;
 	mutex_lock_uninterruptible(&composition_lock);
 	if(deadline&&timer_read_milliseconds()>=deadline){r=ETIMEDOUT;goto out;}
-	strlcpy(previous,function_selection,sizeof(previous));
-	enabled=composition_enabled;
-	registered=composite_driver.registered;
+	enabled=strcmp(selection,"none")!=0;
+	next=!strcmp(selection,"default")?"":selection;
+	if(enabled&&(r=composite_collect_selection(next,drivers,&count)))goto out;
 	previous_gadget=composite_driver.gadget;
-	composition_enabled=strcmp(selection,"none")!=0;
-	strlcpy(function_selection,!strcmp(selection,"default")?"":selection,sizeof(function_selection));
-	if(composition_enabled&&(r=composite_collect_drivers(drivers,&count)))goto restore_selection;
-	if(composition_enabled&&previous_gadget&&(r=composite_preflight(previous_gadget,drivers,count))){
+	if(enabled&&previous_gadget&&(r=composite_preflight(previous_gadget,drivers,count))){
 		log_warn("composition '%s' needs unavailable endpoints: %s",selection,strerror(r));
-		goto restore_selection;
+		goto out;
 	}
+	strlcpy(previous,function_selection,sizeof(previous));
+	previous_enabled=composition_enabled;
+	registered=composite_driver.registered;
 	if(registered){
 		/* Stop completions before unregister checks callback references. */
 		r=previous_gadget?usb_gadget_disconnect(previous_gadget):0;
@@ -484,36 +486,46 @@ int usb_composite_set_functions_until(const char*selection,uint64_t deadline){
 			log_error("stop composition failed: %s",strerror(r));
 			if(previous_gadget){
 				restore=usb_gadget_connect(previous_gadget);
-				if(restore)log_error("reconnect previous composition failed: %s",strerror(restore));
+				if(restore){
+					log_error("reconnect previous composition failed: %s",strerror(restore));
+					goto failed_restore;
+				}
 			}
-			goto restore_selection;
+			goto out;
 		}
 	}
-	r=composition_enabled?usb_gadget_register_driver(&composite_driver):0;
-	if(!r&&composition_enabled&&previous_gadget&&!composite_driver.bound)r=ENOSPC;
+	composition_enabled=enabled;
+	strlcpy(function_selection,next,sizeof(function_selection));
+	r=enabled?usb_gadget_register_driver(&composite_driver):0;
+	if(!r&&enabled&&previous_gadget&&!composite_driver.bound)r=ENOSPC;
 	if(!r)goto out;
 	log_error("bind composition '%s' failed: %s; restoring previous",selection,strerror(r));
 	if(composite_driver.registered){
 		restore=usb_gadget_unregister_driver(&composite_driver);
-		if(restore){log_error("retire failed composition: %s",strerror(restore));goto out;}
+		if(restore){
+			log_error("retire failed composition: %s",strerror(restore));
+			goto failed_restore;
+		}
 	}
 	strlcpy(function_selection,previous,sizeof(function_selection));
-	composition_enabled=enabled;
+	composition_enabled=previous_enabled;
 	if(registered){
 		restore=usb_gadget_register_driver(&composite_driver);
-		if(restore)log_error("restore composition failed: %s",strerror(restore));
+		if(restore){
+			log_error("restore composition failed: %s",strerror(restore));
+			goto failed_restore;
+		}
 	}
 	goto out;
-restore_selection:
-	strlcpy(function_selection,previous,sizeof(function_selection));
-	composition_enabled=enabled;
+failed_restore:
+	if(restore_failed)*restore_failed=true;
 out:
 	mutex_unlock(&composition_lock);
 	return r;
 }
 
 int usb_composite_set_functions(const char*selection){
-	return usb_composite_set_functions_until(selection,0);
+	return usb_composite_set_functions_until(selection,0,NULL);
 }
 
 static void composite_register(void){

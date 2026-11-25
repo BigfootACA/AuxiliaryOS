@@ -36,7 +36,7 @@ static DECLARE_WORK(publish_work,publish);
 static void change(work_struct*work){
 	uint64_t generation,deadline;
 	int r;
-	bool restore_failed=false;
+	bool restore_failed;
 	(void)work;
 	mutex_lock_uninterruptible(&switch_lock);
 	if(!status.pending){mutex_unlock(&switch_lock);return;}
@@ -48,13 +48,7 @@ static void change(work_struct*work){
 		  change_selection);
 	if(usb_composite_get_functions(previous_selection,sizeof(previous_selection)))
 		strlcpy(previous_selection,"adb",sizeof(previous_selection));
-	r=usb_composite_set_functions_until(change_selection,deadline);
-	if(r&&r!=EINVAL&&r!=ENOENT){
-		int restore=usb_composite_set_functions(previous_selection);
-		restore_failed=restore!=0;
-		if(restore)log_error("restore '%s' after failed switch: %s",
-			previous_selection,strerror(restore));
-	}
+	r=usb_composite_set_functions_until(change_selection,deadline,&restore_failed);
 	mutex_lock_uninterruptible(&switch_lock);
 	if(status.generation==generation){
 		status.pending=false;
@@ -64,7 +58,7 @@ static void change(work_struct*work){
 			if(restore_failed){
 				status.pending=true;recovering=true;
 				strlcpy(target,previous_selection,sizeof(target));
-				queue_delayed_work(change_queue,&fallback_work,100);
+				mod_delayed_work(change_queue,&fallback_work,100);
 			}else{recovering=false;cancel_delayed_work(&fallback_work);}
 		}
 	}
