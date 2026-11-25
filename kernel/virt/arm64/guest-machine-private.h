@@ -24,6 +24,7 @@ struct arm64_guest_machine{
 	virt_device*uart;
 	arm64_guest_layout layout;
 	unsigned budget;
+	unsigned run_flags;
 	arm64_guest_result result;
 	unsigned rejected_traps;
 };

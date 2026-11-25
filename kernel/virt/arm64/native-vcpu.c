@@ -178,6 +178,8 @@ arm64_native_vm*arm64_native_vm_create(virt_memory_view*memory){
 	vm->refs=1;
 	spinlock_init(&vm->lock);
 	vm->memory=virt_memory_view_ref(memory);
+	hyp_info info;
+	vm->native_pou=!hyp_get_info(&info)&&(info.features&HYP_FEATURE_NATIVE_POU);
 	if(!(vm->stage2=arm64_stage2_create(memory))){
 		result=errno?:ENOMEM;
 		goto fail;
@@ -321,6 +323,8 @@ int arm64_native_vcpu_run(arm64_native_vcpu*vcpu,unsigned budget_us,arm64_native
 int arm64_native_vcpu_run_flags(arm64_native_vcpu*vcpu,unsigned budget_us,unsigned run_flags,arm64_native_exit*exit){
 	if(!vcpu||!exit||!budget_us||budget_us>ARM64_NATIVE_MAX_BUDGET_US)return EINVAL;
 	if(run_flags&~NRUN_ALL)return EINVAL;
+	if((run_flags&VIRT_RUN_ARM64_NATIVE_POU)&&(run_flags&VIRT_RUN_ARM64_NV_EL2))return EINVAL;
+	if((run_flags&VIRT_RUN_ARM64_NATIVE_POU)&&!vcpu->vm->native_pou)return ENOTSUP;
 	if((run_flags&VIRT_RUN_ARM64_NV_EL2)&&(run_flags&VIRT_RUN_UNCHANGED_TRANSLATION_WRITES))return EINVAL;
 	if((run_flags&VIRT_RUN_ARM64_NV_FAULT_TRAPS)&&!(run_flags&VIRT_RUN_ARM64_NV_EL2))return EINVAL;
 	if((run_flags&VIRT_RUN_ARM64_NV_AT)&&!(run_flags&VIRT_RUN_ARM64_NV_EL2))return EINVAL;

@@ -102,6 +102,7 @@ arm64_guest_machine*arm64_guest_machine_create(
 	machine->cpu=virt_vcpu_ref(cpu);
 	machine->layout=*layout;
 	machine->budget=MIN(info.max_budget_us,10000U);
+	if(info.features&VIRT_ENGINE_ARM64_NATIVE_POU)machine->run_flags=VIRT_RUN_ARM64_NATIVE_POU;
 	machine->model=arm64_guest_cpu_create(info.max_ipa_bits,false);
 	machine->gic=arm_vgic_create(ARM_VGIC_V2,info.max_ipa_bits,irq_output,machine);
 	if(!machine->model||!machine->gic){error=errno?:ENOMEM;goto fail;}
@@ -198,7 +199,7 @@ int arm64_guest_machine_run(
 	if(error)return error;
 	if((error=arm64_guest_machine_timer(machine,&state)))return error;
 	virt_exit exit={0};
-	error=virt_vcpu_run(machine->cpu,machine->budget,&exit);
+	error=virt_vcpu_run_flags(machine->cpu,machine->budget,machine->run_flags,&exit);
 	if(error)return error;
 	if((error=virt_vcpu_get_state(machine->cpu,&state,sizeof(state))))return error;
 	if(exit.memory_invalidated)return EAGAIN;

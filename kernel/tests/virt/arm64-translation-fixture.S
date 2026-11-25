@@ -5,6 +5,7 @@
 .balign 16
 .global native_translation_start,native_translation_end,native_translation_first
 .global native_translation_changed,native_translation_changed_write,native_translation_loop
+.global native_translation_pou,native_translation_pou_ic,native_translation_pou_read,native_translation_setway
 
 .macro translation_values
 	ldp x9, x10, [x0]
@@ -52,6 +53,23 @@ native_translation_loop:
 	isb
 	add x20, x20, #1
 	b .Ltranslation_loop
+
+native_translation_pou:
+	dc cvau, x0
+	dsb ish
+native_translation_pou_ic:
+	ic ivau, x0
+	dsb ish
+	isb
+native_translation_pou_read:
+	ldr x19, [x0]
+	hvc #HYP_HVC_IMM
+	b .
+
+native_translation_setway:
+	dc isw, xzr
+	hvc #HYP_HVC_IMM
+	b .
 native_translation_end:
 
 .section .note.GNU-stack,"",@progbits

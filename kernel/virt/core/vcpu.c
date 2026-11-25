@@ -122,8 +122,9 @@ int virt_vcpu_run_flags(virt_vcpu*vcpu,unsigned budget_us,unsigned run_flags,vir
 	unsigned known=VIRT_RUN_UNCHANGED_TRANSLATION_WRITES|VIRT_RUN_ARM64_NV_EL2|VIRT_RUN_ARM64_NV_FAULT_TRAPS|
 		VIRT_RUN_ARM64_NV_AT|VIRT_RUN_ARM64_NV_REGISTERS|VIRT_RUN_ARM64_NV_SCTLR_WRITES|
 		VIRT_RUN_ARM64_NV_ZERO_VBAR|VIRT_RUN_ARM64_NV_RESTORE_VBAR|VIRT_RUN_ARM64_NV_AT_TRANSLATION_FAULTS|
-		VIRT_RUN_ARM64_NV_CONTEXT|VIRT_RUN_ARM64_NV_LOWER_CONTROLS|VIRT_RUN_ARM64_NV_LOWER_WRITES;
+		VIRT_RUN_ARM64_NV_CONTEXT|VIRT_RUN_ARM64_NV_LOWER_CONTROLS|VIRT_RUN_ARM64_NV_LOWER_WRITES|VIRT_RUN_ARM64_NATIVE_POU;
 	if(run_flags&~known)return EINVAL;
+	if((run_flags&VIRT_RUN_ARM64_NATIVE_POU)&&(run_flags&VIRT_RUN_ARM64_NV_EL2))return EINVAL;
 	if((run_flags&VIRT_RUN_ARM64_NV_EL2)&&(run_flags&VIRT_RUN_UNCHANGED_TRANSLATION_WRITES))return EINVAL;
 	if((run_flags&VIRT_RUN_ARM64_NV_FAULT_TRAPS)&&!(run_flags&VIRT_RUN_ARM64_NV_EL2))return EINVAL;
 	if((run_flags&VIRT_RUN_ARM64_NV_AT)&&!(run_flags&VIRT_RUN_ARM64_NV_EL2))return EINVAL;
@@ -137,6 +138,7 @@ int virt_vcpu_run_flags(virt_vcpu*vcpu,unsigned budget_us,unsigned run_flags,vir
 	unsigned fault_required=VIRT_RUN_ARM64_NV_EL2|VIRT_RUN_ARM64_NV_AT;
 	if((run_flags&VIRT_RUN_ARM64_NV_AT_TRANSLATION_FAULTS)&&(run_flags&fault_required)!=fault_required)return EINVAL;
 	if(run_flags&&!vcpu->vm->engine->ops->run_flags)return ENOTSUP;
+	if((run_flags&VIRT_RUN_ARM64_NATIVE_POU)&&!(vcpu->vm->info.features&VIRT_ENGINE_ARM64_NATIVE_POU))return ENOTSUP;
 	if((run_flags&VIRT_RUN_UNCHANGED_TRANSLATION_WRITES)&&!(vcpu->vm->info.features&VIRT_ENGINE_UNCHANGED_TRANSLATION_WRITES))return ENOTSUP;
 	if((run_flags&VIRT_RUN_ARM64_NV_EL2)&&!(vcpu->vm->info.features&VIRT_ENGINE_ARM64_NV_EL2))return ENOTSUP;
 	if((run_flags&VIRT_RUN_ARM64_NV_FAULT_TRAPS)&&!(vcpu->vm->info.features&VIRT_ENGINE_ARM64_NV_FAULT_TRAPS))return ENOTSUP;

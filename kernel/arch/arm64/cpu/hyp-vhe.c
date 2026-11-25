@@ -169,7 +169,7 @@ hyp_call_data*arm64_vhe_hyp_call(hyp_call_data*data){
 			__asm__ volatile("mrs %0,hcr_el2; mrs %1,sctlr_el2; mrs %2,id_aa64pfr0_el1"
 				:"=r"(hcr),"=r"(sctlr),"=r"(pfr));
 			data->res.arg0=HYP_ABI_VERSION;
-			data->res.arg1=(HYP_FEATURES&((1U<<11)-1)&~HYP_FEATURE_JUMP)|HYP_FEATURE_FIXUPS;
+			data->res.arg1=(HYP_FEATURES&((1U<<11)-1)&~HYP_FEATURE_JUMP)|HYP_FEATURE_FIXUPS|HYP_FEATURE_NATIVE_POU;
 			if((pfr>>24)&15){
 				uint64_t sre;
 				__asm__ volatile("mrs %0,ICC_SRE_EL2":"=r"(sre));

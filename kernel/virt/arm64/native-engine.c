@@ -69,6 +69,7 @@ static int native_probe_common(virt_engine_info*info){
 	hyp_info hyp;
 	bool monitor=!hyp_get_info(&hyp);
 	if(monitor&&(hyp.features&HYP_FEATURE_GIC_TRAPS))info->features|=VIRT_ENGINE_ARM_GIC_SYSREGS;
+	if(monitor&&(hyp.features&HYP_FEATURE_NATIVE_POU))info->features|=VIRT_ENGINE_ARM64_NATIVE_POU;
 	if(arm64_native_has_nv_el2()){
 		info->features|=VIRT_ENGINE_ARM64_NV_EL2;
 		if(monitor&&(hyp.features&HYP_FEATURE_NV_TRANSLATION_READS))info->features|=VIRT_ENGINE_ARM64_NV_TRANSLATION_READS;

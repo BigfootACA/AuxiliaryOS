@@ -10,13 +10,14 @@
 #include"hyp-vcpu.h"
 #include"hyp-vcpu-alias.h"
 
-/* PoC-by-VA maintenance uses the installed guest S1/S2, as in KVM. Keep
- * PoU/set-way interception and the existing host retirement guarantees. */
+/* PoC-by-VA maintenance uses the installed guest S1/S2, as in KVM.
+ * Trap PoU by default and always trap set/way maintenance. */
 #define GUEST_HCR ((1<<31)|(1<<35)|(1<<36)|(1<<37)|(1<<58)| \
 	(1<<26)|(1<<25)|(1<<24)|(1<<22)|(1<<21)|(1<<20)|(1<<19)| \
 	(1<<18)|(1<<17)|(1<<16)|(1<<15)|(1<<14)|(1<<13)|(1<<10)|(1<<9)| \
 	(1<<5)|(1<<4)|(1<<3)|(1<<2)|(1<<1)|(1<<0))
 #define GUEST_CPTR ((1<<30)|(1<<20)|(1<<13)|(1<<12)|(1<<9)|(1<<8)|0xff)
+#define HCR_TPU_BIT 24
 #define GUEST_MDCR ((1<<27)|(1<<19)|(1<<14)|(1<<11)|(1<<10)|(1<<9)|(1<<8)|(1<<6)|(1<<5))
 #define MDCR_TDE (1<<8)
 #define GUEST_ICH_HCR ((1<<14)|(1<<12)|(1<<11)|(1<<10))
@@ -109,6 +110,9 @@ hyp_vcpu_run_common:
 	ldr x2, [x20, #NCTX_RUN_FLAGS]
 	bic x3, x2, #NRUN_ALL
 	cbnz x3, .Lvcpu_invalid
+	tbz x2, #NRUN_NATIVE_POU_BIT, .Lvcpu_pou_policy
+	tbnz x2, #NRUN_NV_EL2_BIT, .Lvcpu_invalid
+.Lvcpu_pou_policy:
 	tbz x2, #NRUN_NV_LOWER_WRITES_BIT, .Lvcpu_lower_read_policy
 	tbz x2, #NRUN_NV_LOWER_CONTROLS_BIT, .Lvcpu_invalid
 .Lvcpu_lower_read_policy:
@@ -416,6 +420,16 @@ hyp_vcpu_run_common:
 	orr x1, x1, #(1<<HCR_VFIQ_BIT)
 .Lvcpu_no_vfiq:
 	ldr x2, [x20, #NCTX_RUN_FLAGS]
+	tbz x2, #NRUN_NATIVE_POU_BIT, .Lvcpu_pou_ready
+	ldr x3, [x20, #(NATIVE_VCPU_GUEST+NBANK_SYSREG(NSYS_SCTLR))]
+	mov x4, #0x1005
+	and x3, x3, x4
+	cmp x3, x4
+	b.ne .Lvcpu_pou_ready
+	/* S1/S2 checks apply to VA operations. All-I invalidation uses the
+	 * installed guest VMID and HCR.FB, as in the trapped path. */
+	bic x1, x1, #(1<<HCR_TPU_BIT)
+.Lvcpu_pou_ready:
 	tbz x2, #NRUN_NV_EL2_BIT, .Lvcpu_hcr_ready
 	orr x1, x1, #(1<<HCR_NV_BIT)
 	orr x1, x1, #(1<<HCR_NV1_BIT)

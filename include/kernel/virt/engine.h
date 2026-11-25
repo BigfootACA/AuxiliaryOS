@@ -67,6 +67,7 @@ typedef enum virt_engine_feature{
 	/* Guest HVC exits expose the immediate and the complete register bank.
 	 * Proxy engines must not advertise forwarding they do not implement. */
 	VIRT_ENGINE_HVC_EXIT=1U<<19,
+	VIRT_ENGINE_ARM64_NATIVE_POU=1U<<20,
 }virt_engine_feature;
 
 /* Optional architecture groups supplement, rather than resize, the base
@@ -143,6 +144,9 @@ typedef enum virt_run_flag{
 	 * performed on the active virtualEL2 controls. A memory publication
 	 * revokes this grant until the client has an ordinary exit to recheck. */
 	VIRT_RUN_ARM64_NV_LOWER_WRITES=1U<<11,
+	/* Run cached EL1 PoU maintenance under the installed guest VMID.
+	 * Set/way maintenance still exits. Incompatible with virtual EL2. */
+	VIRT_RUN_ARM64_NATIVE_POU=1U<<12,
 }virt_run_flag;
 
 typedef enum virt_cpu_line{

@@ -24,6 +24,7 @@ enum translation_test_constant{
 
 extern char native_translation_start[],native_translation_end[],native_translation_first[];
 extern char native_translation_changed[],native_translation_changed_write[],native_translation_loop[];
+extern char native_translation_pou[],native_translation_pou_ic[],native_translation_pou_read[],native_translation_setway[];
 
 static unsigned passed,failed;
 
@@ -134,6 +135,32 @@ static int translation_selftest(void){
 	if(!check(!virt_vcpu_set_state(vcpu,&initial,sizeof(initial)),"restore the ordinary entry contract"))goto done;
 	error=execute(vcpu,0,true,&exit);
 	check(!error&&exit.reason==VIRT_EXIT_SYSREG,"the optional policy never leaks into a later default run");
+	initial.pc=address(native_translation_pou);
+	if(!check(!virt_vcpu_set_state(vcpu,&initial,sizeof(initial)),"enter a guest PoU operation"))goto done;
+	error=execute(vcpu,0,true,&exit);
+	check(!error&&exit.reason==VIRT_EXIT_SYSREG,"default entry still traps PoU cache maintenance");
+	if(!check(!virt_vcpu_set_state(vcpu,&initial,sizeof(initial)),"reset before enabling native guest PoU"))goto done;
+	error=execute(vcpu,VIRT_RUN_ARM64_NATIVE_POU,true,&exit);
+	check(!error&&exit.reason==VIRT_EXIT_HVC&&!virt_vcpu_get_state(vcpu,&actual,sizeof(actual))&&
+		actual.x[19]==values[0],"owned guest data and instruction PoU operations complete without an exit");
+	check(virt_vcpu_run_flags(vcpu,TRANSLATION_QUANTUM_US,VIRT_RUN_ARM64_NATIVE_POU|VIRT_RUN_ARM64_NV_EL2,&exit)==EINVAL,
+		"reject native guest PoU with virtual EL2");
+	initial.x[0]=denied;
+	if(!check(!virt_vcpu_set_state(vcpu,&initial,sizeof(initial)),"point guest PoU at an unowned Stage2 leaf"))goto done;
+	error=execute(vcpu,VIRT_RUN_ARM64_NATIVE_POU,true,&exit);
+	/* Some coherent CPU models retire PoU without a translation. The
+	 * following load must still fault; neither case can read unowned RAM. */
+	check(!error&&(exit.reason==VIRT_EXIT_MMIO||exit.reason==VIRT_EXIT_FAULT)&&
+		((exit.arm64.esr>>26)&63)==TRANSLATION_DATA_ABORT&&exit.arm64.far==denied&&
+		!virt_vcpu_get_state(vcpu,&actual,sizeof(actual))&&actual.x[19]==initial.x[19]&&
+		(actual.pc==address(native_translation_pou_read)||
+			((exit.arm64.esr&(1U<<8))&&(actual.pc==initial.pc||actual.pc==address(native_translation_pou_ic)))),
+		"native guest PoU does not grant access to unowned Stage2 backing");
+	initial.pc=address(native_translation_setway);
+	if(!check(!virt_vcpu_set_state(vcpu,&initial,sizeof(initial)),"enter set/way with native PoU enabled"))goto done;
+	error=execute(vcpu,VIRT_RUN_ARM64_NATIVE_POU,true,&exit);
+	check(!error&&exit.reason==VIRT_EXIT_SYSREG&&!virt_vcpu_get_state(vcpu,&actual,sizeof(actual))&&
+		actual.pc==initial.pc,"native guest PoU still traps set/way maintenance");
 done:
 	virt_vcpu_unref(vcpu);
 	virt_vm_unref(vm);
