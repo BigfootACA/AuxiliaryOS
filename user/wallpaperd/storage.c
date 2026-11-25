@@ -109,9 +109,11 @@ static int wallpaper_open_dir(wallpaper_store*store,const char*path){
 			struct stat info;
 			if(fstat(next,&info)<0||!S_ISDIR(info.st_mode)){errno=ENOTDIR;goto fail;}
 		}
+		if(store->fault==WALLPAPER_STORE_FAULT_RECOVERY_SYNC||fsync(parent)<0)goto fail;
 		close(parent);parent=next;next=-1;
 		cursor+=length;
 	}
+	if(store->fault==WALLPAPER_STORE_FAULT_RECOVERY_SYNC||fsync(parent)<0)goto fail;
 	return parent;
 fail:
 	{
@@ -161,6 +163,7 @@ int wallpaper_store_open(wallpaper_store*store,const char*path,bool strict){
 	if(wallpaper_dir_validate(fd,strict)<0){saved=errno;close(fd);errno=saved;return -1;}
 	store->dirfd=fd;
 	wallpaper_store_cleanup_temps(store);
+	if(fsync(fd)<0){saved=errno;wallpaper_store_close(store);errno=saved;return -1;}
 	return 0;
 }
 

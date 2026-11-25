@@ -5,13 +5,13 @@ zero, a positive caller tgid, and a nonzero bus. The request payload contains
 no identity field; IDs are CAS generations only. The State property and Events
 channel are created read-only and the SetPreset method is mode `0100`.
 
-The current kernel IPCBUS stamp has no trusted shell or Settings role. A host
-UID 0 process launched by the desktop therefore remains indistinguishable
-from the built-in shell until `appuid` adds a kernel-stamped application
-role. The service code keeps this dependency explicit, and the wallpaper
-selftest prints three `EXPECTED_FAILURE` assertions for a root App reading
-State, subscribing to Events, and calling SetPreset. Those assertions become
-enforced once appuid supplies the role; payload fields cannot satisfy them.
+The current kernel IPCBUS stamp has no trusted shell or Settings role. Stage 1
+therefore treats host UID 0 as the administrator boundary and does not claim
+that an ordinary root App is a separate principal. The three App-principal
+assertions are deferred to appuid A5, which must provide a kernel-stamped
+principal and a wallpaperd authorization contract; an appuid merge alone does
+not change this root-bus fixture. Payload fields cannot satisfy the deferred
+checks.
 
 The service publication itself remains protected by esysmgr's trusted
 `service` unit and `bus-own` reservation. No caller supplied path, UID, PID,

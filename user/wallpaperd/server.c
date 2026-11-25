@@ -98,11 +98,7 @@ static bool wallpaper_map_exact(ipcbus_view value,const char*const*keys,size_t c
 
 static int wallpaper_authorize(ipcbus_call*call,const ipcbus_message*message){
 	(void)call;
-	/*
-	 * appuid will add the kernel-stamped shell/Settings role.  Until that
-	 * lands, UID 0 is the only available host identity; the selftest keeps
-	 * the ordinary-root App case as an expected failure.
-	 */
+	/* Stage 1 trusts the host administrator; appuid A5 will add App roles. */
 	if(!message||message->uid||message->tgid<=0||!message->bus)return EACCES;
 	if(message->flags&IPCBUS_MSGF_NOREPLY)return EINVAL;
 	return 0;
@@ -154,7 +150,11 @@ static int32_t wallpaper_on_set_preset(int bus,ipcbus_call*call,const ipcbus_mes
 		state->failed=true;
 		return wallpaper_reply_error(call,saved);
 	}
-	if(ipcbus_property_set(state->state_property,property)<0){
+	if(state->property_fault){
+		errno=EIO;
+		state->failed=true;
+	}
+	if(state->failed||ipcbus_property_set(state->state_property,property)<0){
 		int saved=errno;state->failed=true;ipcbus_value_free(property);
 		return wallpaper_reply_error(call,saved);
 	}
@@ -197,9 +197,11 @@ int wallpaperd_open(wallpaperd*state,int bus,const char*state_dir,bool strict){
 	memset(state,0,sizeof(*state));state->store.dirfd=-1;state->bus=bus;state->state_property=state->events=state->set_preset=-1;state->owns_bus=true;
 	if(wallpaper_store_open(&state->store,state_dir,strict)<0)goto fail;
 	if(wallpaper_store_load(&state->store,&loaded,&exists)<0){
-		/* A damaged record is retained for diagnosis; use a fresh automatic state. */
+		aux_log(AUX_LOG_WARN,"wallpaperd","current record invalid; using auto");
 		state->invalid_current=true;
-		if(wallpaper_seed(bus,&state->record)<0)goto fail;
+		memset(&state->record,0,sizeof(state->record));
+		state->record.preset=SHELL_PREFS_WALLPAPER_AUTO;
+		if(wallpaper_new_id(state->record.id)<0)goto fail;
 	}else if(exists)state->record=loaded;
 	else{
 		if(wallpaper_seed(bus,&state->record)<0||wallpaper_store_commit(&state->store,&state->record)<0)goto fail;

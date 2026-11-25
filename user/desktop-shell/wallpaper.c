@@ -27,6 +27,24 @@ int shell_wallpaper_apply_service_state(
 	return 0;
 }
 
+void shell_wallpaper_event_handle(
+	int*state_watch,int*events_watch,bool*wallpaper_due,
+	const ipcbus_message*message
+){
+	if(!message)return;
+	if(message->type==IPCBUS_MSG_EVENT||message->type==IPCBUS_MSG_CHANGED||
+		message->type==IPCBUS_MSG_UP||message->type==IPCBUS_MSG_LOST||
+		message->type==IPCBUS_MSG_HANGUP){
+		if(wallpaper_due)*wallpaper_due=true;
+	}
+	if(message->type==IPCBUS_MSG_HANGUP){
+		if(state_watch&&*state_watch>=0)(void)ipcbus_close(*state_watch);
+		if(events_watch&&*events_watch>=0)(void)ipcbus_close(*events_watch);
+		if(state_watch)*state_watch=-1;
+		if(events_watch)*events_watch=-1;
+	}
+}
+
 static wallpaper_rgb wallpaper_lerp(
 	wallpaper_rgb a,wallpaper_rgb b,uint32_t t
 ){

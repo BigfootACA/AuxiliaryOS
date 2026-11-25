@@ -5,6 +5,7 @@
 #include<errno.h>
 #include<fcntl.h>
 #include<signal.h>
+#include<sched.h>
 #include<stdio.h>
 #include<string.h>
 #include<sys/wait.h>
@@ -35,31 +36,18 @@ static int32_t no_op(int bus,ipcbus_call*call,const ipcbus_message*message,void*
 	return 0;
 }
 
-static ipcbus_value*preset_args(const char*id,shell_prefs_wallpaper preset,bool fake_identity){
+static ipcbus_value*preset_args(const char*id,shell_prefs_wallpaper preset){
 	ipcbus_value*args=ipcbus_value_map();
 	if(!args||ipcbus_value_set(args,"expected_id",ipcbus_value_string(id))<0||
 		ipcbus_value_set(args,"preset",ipcbus_value_string(
 			shell_prefs_wallpaper_name(preset)
-		))<0||
-		(fake_identity&&ipcbus_value_set(args,"uid",ipcbus_value_int(0))<0)){
+		))<0){
 		ipcbus_value_free(args);return NULL;
 	}
 	return args;
 }
 
-static int raw_set_preset(int bus,const char*id,shell_prefs_wallpaper preset,bool fake_identity){
-	ipcbus_value*args=preset_args(id,preset,fake_identity);
-	ipcbus_result result={.timeout_ms=3000};
-	int status;
-	if(!args){errno=ENOMEM;return -1;}
-	if(ipcbus_call_method(bus,WALLPAPER_BUS_PATH,"SetPreset",args,&result)<0){
-		ipcbus_value_free(args);return -1;
-	}
-	status=result.status;ipcbus_result_release(bus,&result);ipcbus_value_free(args);
-	return status;
-}
-
-static void storage_negative_tests(wallpaper_store*store,wallpaper_record*seed){
+static void storage_negative_tests(wallpaper_store*store,const char*path,wallpaper_record*seed){
 	wallpaper_record candidate=*seed,loaded;
 	bool exists;
 	int fd;
@@ -70,6 +58,24 @@ static void storage_negative_tests(wallpaper_store*store,wallpaper_record*seed){
 		wallpaper_store_set_fault(store,fault);
 		check(wallpaper_store_commit(store,&candidate)<0&&errno==expected,
 			"injected storage sync failures are reported");
+		if(fault==WALLPAPER_STORE_FAULT_DIR_SYNC){
+			check(store->uncertain,"rename plus directory sync failure is uncertain");
+			check(wallpaper_store_load(store,&loaded,&exists)==0&&exists&&
+				!strcmp(loaded.id,candidate.id),
+				"uncertain rename leaves a complete candidate record");
+			wallpaper_store_close(store);
+			store->fault=WALLPAPER_STORE_FAULT_RECOVERY_SYNC;
+			check(wallpaper_store_open(store,path,true)<0&&errno==EIO,
+				"recovery remains unavailable when directory sync fails");
+			store->fault=WALLPAPER_STORE_FAULT_NONE;
+			check(wallpaper_store_open(store,path,true)==0,
+				"restart completes directory and parent fsync recovery");
+			check(wallpaper_store_load(store,&loaded,&exists)==0&&exists&&
+				!strcmp(loaded.id,candidate.id),
+				"restart reloads the uncertain candidate after recovery");
+		}else check(wallpaper_store_load(store,&loaded,&exists)==0&&exists&&
+			!strcmp(loaded.id,seed->id),
+			"pre-rename failures keep the old preset record");
 		wallpaper_store_set_fault(store,WALLPAPER_STORE_FAULT_NONE);
 		check(wallpaper_store_commit(store,seed)==0,
 			"an injected failure can be followed by a clean commit");
@@ -89,47 +95,86 @@ static void storage_negative_tests(wallpaper_store*store,wallpaper_record*seed){
 	check(wallpaper_store_commit(store,seed)==0,"the symlink can be replaced atomically");
 }
 
-static void expected_appuid_test(int bus,const char*id){
-	gui_wallpaper_state state;
-	int root=ipcbus_create();
-	(void)bus;
-	if(root<0){check(false,"root app fixture creates a bus");return;}
-	/* Expected failure until appuid supplies a kernel-stamped caller role. */
-	if(gui_wallpaper_read(root,&state)==0)
-		puts("EXPECTED_FAILURE ordinary root App State access until appuid");
-	else check(errno==EACCES,"root App State access is denied");
-	if(gui_wallpaper_watch_events(root,on_event,NULL)>=0)
-		puts("EXPECTED_FAILURE ordinary root App Events access until appuid");
-	else check(errno==EACCES,"root App Events access is denied");
-	if(raw_set_preset(root,id,SHELL_PREFS_WALLPAPER_AUTO,false)>=0)
-		puts("EXPECTED_FAILURE ordinary root App SetPreset access until appuid");
-	else check(errno==EACCES,"root App SetPreset access is denied");
-	(void)ipcbus_destroy(root);
-}
-
 static void nonroot_test(const char*id){
+	/* A kernel-stamped non-root bus must be denied on every object type. */
 	ipcbus_value*args;
 	ipcbus_result result={.timeout_ms=3000};
 	pid_t child=fork();
 	if(child<0){check(false,"non-root fixture forks");return;}
 	if(!child){
-		int bus,r;
+			gui_wallpaper_state state;
+			int bus,r,watch;
 		if(setgid(1000)<0||setuid(1000)<0)_exit(2);
 		if((bus=ipcbus_create())<0)_exit(3);
-		args=preset_args(id,SHELL_PREFS_WALLPAPER_AUTO,false);
+			if(gui_wallpaper_read(bus,&state)==0||errno!=EACCES)_exit(4);
+			watch=gui_wallpaper_watch_events(bus,on_event,NULL);
+			if(watch>=0||errno!=EACCES)_exit(5);
+			args=preset_args(id,SHELL_PREFS_WALLPAPER_AUTO);
 		r=args?ipcbus_call_method(bus,WALLPAPER_BUS_PATH,"SetPreset",args,&result):-1;
 		if(args)ipcbus_value_free(args);
 		if(r>=0)ipcbus_result_release(bus,&result);
 		ipcbus_destroy(bus);
-		_exit(r<0&&errno==EACCES?0:1);
+			_exit(r<0&&errno==EACCES?0:6);
 	}
 	int status;
 	while(waitpid(child,&status,0)<0&&errno==EINTR);
 	check(WIFEXITED(status)&&WEXITSTATUS(status)==0,
-		"a non-root caller cannot set the wallpaper");
+		"a non-root caller cannot read, watch, or set the wallpaper");
 }
 
-static int child_start(const char*path,pid_t*pid_out,wallpaper_store_fault fault){
+static void forged_identity_test(int bus,const char*id){
+	ipcbus_value*args=ipcbus_value_map();
+	ipcbus_result result={.timeout_ms=3000};
+	int status=-1;
+	check(args&&ipcbus_value_set(args,"expected_id",ipcbus_value_string(id))==0&&
+		ipcbus_value_set(args,"preset",ipcbus_value_string("aurora"))==0&&
+		ipcbus_value_set(args,"uid",ipcbus_value_int(0))==0&&
+		ipcbus_value_set(args,"gid",ipcbus_value_int(0))==0&&
+		ipcbus_value_set(args,"pid",ipcbus_value_int(1))==0,
+		"a forged caller identity fixture is encoded");
+	if(args&&ipcbus_call_method(bus,WALLPAPER_BUS_PATH,"SetPreset",args,&result)==0){
+		status=result.status;ipcbus_result_release(bus,&result);
+	}
+	check(status==-EINVAL,"forged caller identity fields are rejected");
+	ipcbus_value_free(args);
+}
+
+static void userns_root_test(void){
+	errno=0;
+	check(unshare(CLONE_NEWUSER)<0&&errno==EINVAL,
+		"unsupported user-namespace root cannot obtain a host identity");
+}
+
+static ipcbus_view listed_object(ipcbus_view list,const char*name){
+	for(size_t index=0;index<ipcbus_view_count(list);index++){
+		ipcbus_view item=ipcbus_view_at(list,index);
+		const char*text=ipcbus_view_string(ipcbus_view_get(item,"name"),NULL);
+		if(text&&!strcmp(text,name))return item;
+	}
+	return (ipcbus_view){0};
+}
+
+static void object_permissions_test(int bus){
+	ipcbus_result result={0};
+	const char*names[]={"State","Events","SetPreset"};
+	const int modes[]={0400,0400,0100};
+	check(ipcbus_list(bus,WALLPAPER_BUS_PATH,&result)==0,
+		"wallpaper objects can be listed for authorization inspection");
+	if(result.value.at){
+		for(size_t index=0;index<sizeof(names)/sizeof(*names);index++){
+			ipcbus_view item=listed_object(result.value,names[index]);
+			int64_t uid=-1,gid=-1,mode=-1;
+			check(item.at&&ipcbus_view_int(ipcbus_view_get(item,"uid"),&uid)&&uid==0&&
+				ipcbus_view_int(ipcbus_view_get(item,"gid"),&gid)&&gid==0&&
+				ipcbus_view_int(ipcbus_view_get(item,"mode"),&mode)&&mode==modes[index],
+				"wallpaper object owner and mode are kernel-visible");
+		}
+	}
+	ipcbus_result_release(bus,&result);
+}
+
+static int child_start(const char*path,pid_t*pid_out,wallpaper_store_fault fault,
+	bool property_fault,bool*invalid_out){
 	int ready[2];
 	pid_t child;
 	if(pipe(ready)<0)return -1;
@@ -141,6 +186,8 @@ static int child_start(const char*path,pid_t*pid_out,wallpaper_store_fault fault
 		(void)signal(SIGTERM,child_signal);
 		if((state.bus=ipcbus_create())<0||wallpaperd_open(&state,state.bus,path,true)<0)_exit(2);
 		wallpaper_store_set_fault(&state.store,fault);
+		state.property_fault=property_fault;
+		if(state.invalid_current)ready_byte='I';
 		if(write(ready[1],&ready_byte,1)!=1)_exit(3);
 		close(ready[1]);
 		if(wallpaperd_run(&state,&child_stopping)<0)_exit(4);
@@ -151,6 +198,7 @@ static int child_start(const char*path,pid_t*pid_out,wallpaper_store_fault fault
 	ssize_t got=read(ready[0],&ready_byte,1);
 	close(ready[0]);
 	if(got!=1){(void)waitpid(child,NULL,0);errno=EIO;return -1;}
+	if(invalid_out)*invalid_out=ready_byte=='I';
 	*pid_out=child;return 0;
 }
 
@@ -163,7 +211,7 @@ static void child_stop(pid_t child){
 }
 
 int main(void){
-	char path[128],path2[128],path3[128],current_path[160],current_path2[160],current_path3[160];
+	char path[128],path2[128],path3[128],path4[128],current_path[160],current_path2[160],current_path3[160],current_path4[160];
 	char parent[128],parent_link[160],parent_leaf[192],parent_fault_dir[160],parent_fault_path[192];
 	wallpaper_store store={.dirfd=-1};
 	wallpaper_store parent_fault={.dirfd=-1,.fault=WALLPAPER_STORE_FAULT_PARENT_SYNC};
@@ -175,6 +223,7 @@ int main(void){
 	if(snprintf(path,sizeof(path),"/run/wallpaper-selftest-%ld",(long)getpid())<0||
 		snprintf(path2,sizeof(path2),"/run/wallpaper-selftest-empty-%ld",(long)getpid())<0||
 		snprintf(path3,sizeof(path3),"/run/wallpaper-selftest-new-%ld",(long)getpid())<0||
+		snprintf(path4,sizeof(path4),"/run/wallpaper-selftest-property-%ld",(long)getpid())<0||
 		snprintf(parent,sizeof(parent),"/run/wallpaper-selftest-parent-%ld",(long)getpid())<0||
 		snprintf(parent_link,sizeof(parent_link),"%s/link",parent)<0||
 		snprintf(parent_leaf,sizeof(parent_leaf),"%s/leaf",parent_link)<0||
@@ -182,10 +231,12 @@ int main(void){
 		snprintf(parent_fault_path,sizeof(parent_fault_path),"%s/leaf",parent_fault_dir)<0||
 		snprintf(current_path,sizeof(current_path),"%s/current",path)<0||
 		snprintf(current_path2,sizeof(current_path2),"%s/current",path2)<0||
-		snprintf(current_path3,sizeof(current_path3),"%s/current",path3)<0)return 1;
+		snprintf(current_path3,sizeof(current_path3),"%s/current",path3)<0||
+		snprintf(current_path4,sizeof(current_path4),"%s/current",path4)<0)return 1;
 	(void)unlink(current_path);(void)rmdir(path);
 	(void)unlink(current_path2);(void)rmdir(path2);
 	(void)unlink(current_path3);(void)rmdir(path3);
+	(void)unlink(current_path4);(void)rmdir(path4);
 	(void)unlink(parent_leaf);(void)unlink(parent_link);(void)rmdir(parent);
 	(void)unlink(parent_fault_path);(void)rmdir(parent_fault_dir);
 	check(mkdir(parent,0700)==0&&symlink("/run",parent_link)==0&&
@@ -199,9 +250,10 @@ int main(void){
 	check(wallpaper_store_open(&store,path,true)==0,"store opens a private directory");
 	strcpy(seed.id,"00112233445566778899aabbccddeeff");
 	check(wallpaper_store_commit(&store,&seed)==0,"initial preset is durable");
-	storage_negative_tests(&store,&seed);
+	storage_negative_tests(&store,path,&seed);
 	wallpaper_store_close(&store);
-	check(child_start(path,&child,WALLPAPER_STORE_FAULT_NONE)==0,"wallpaperd fixture starts");
+	userns_root_test();
+	check(child_start(path,&child,WALLPAPER_STORE_FAULT_NONE,false,NULL)==0,"wallpaperd fixture starts");
 	if(child){
 		bus=ipcbus_create();
 		check(bus>=0&&gui_wallpaper_read(bus,&current)==0,"State exposes the durable preset");
@@ -210,6 +262,7 @@ int main(void){
 		if(bus>=0){
 			int watch=gui_wallpaper_watch_events(bus,on_event,NULL);
 			check(watch>=0,"Events channel can be watched");
+			object_permissions_test(bus);
 			ipcbus_value*value=ipcbus_value_string("invalid");
 			check(value&&ipcbus_write_property(bus,WALLPAPER_BUS_PATH,"State",value)<0&&
 				errno==EACCES,"the read-only State property rejects writes");
@@ -227,10 +280,8 @@ int main(void){
 			check(duplicate<0&&errno==EEXIST,"another root bus cannot claim SetPreset");
 			if(duplicate>=0)ipcbus_close(duplicate);
 			nonroot_test(current.id);
-			expected_appuid_test(bus,current.id);
-			check(raw_set_preset(bus,current.id,SHELL_PREFS_WALLPAPER_AURORA,true)==-EINVAL,
-				"payload identity fields are rejected");
-			ipcbus_value*args=preset_args(current.id,SHELL_PREFS_WALLPAPER_AURORA,false);
+				forged_identity_test(bus,current.id);
+				ipcbus_value*args=preset_args(current.id,SHELL_PREFS_WALLPAPER_AURORA);
 			check(args&&ipcbus_call_method_oneway(bus,WALLPAPER_BUS_PATH,"SetPreset",args)==0,
 				"a one-way setter is sent for the negative test");
 			ipcbus_value_free(args);
@@ -268,7 +319,7 @@ int main(void){
 		if(bus>=0)ipcbus_destroy(bus);
 		bus=-1;
 		child_stop(child);child=0;
-		check(child_start(path,&child,WALLPAPER_STORE_FAULT_NONE)==0,"wallpaperd restarts from durable state");
+		check(child_start(path,&child,WALLPAPER_STORE_FAULT_NONE,false,NULL)==0,"wallpaperd restarts from durable state");
 		if(child){
 			bus=ipcbus_create();
 			check(bus>=0&&gui_wallpaper_read(bus,&current)==0&&
@@ -283,7 +334,9 @@ int main(void){
 		check(corrupt>=0&&ftruncate(corrupt,1)==0,"the restart fixture can truncate current");
 		if(corrupt>=0)close(corrupt);
 		wallpaper_store_close(&store);
-		check(child_start(path,&child,WALLPAPER_STORE_FAULT_NONE)==0,"wallpaperd starts with a damaged record");
+		bool invalid=false;
+		check(child_start(path,&child,WALLPAPER_STORE_FAULT_NONE,false,&invalid)==0&&invalid,
+			"wallpaperd diagnoses a damaged current record");
 		if(child){
 			bus=ipcbus_create();
 			check(bus>=0&&gui_wallpaper_read(bus,&current)==0&&
@@ -295,12 +348,20 @@ int main(void){
 			if(bus>=0)ipcbus_destroy(bus);
 			bus=-1;
 			child_stop(child);child=0;
+				check(child_start(path,&child,WALLPAPER_STORE_FAULT_NONE,false,NULL)==0,"repaired wallpaperd restarts");
+				if(child){
+					bus=ipcbus_create();
+					check(bus>=0&&gui_wallpaper_read(bus,&current)==0&&current.preset==SHELL_PREFS_WALLPAPER_AUTO&&
+						!strcmp(current.id,updated.id),"repaired auto record survives restart");
+					if(bus>=0)ipcbus_destroy(bus);
+					bus=-1;child_stop(child);child=0;
+				}
 		}
 	}
 	if(bus>=0)ipcbus_destroy(bus);
 	if(writer>=0)ipcbus_destroy(writer);
 	if(child)child_stop(child);
-	check(child_start(path2,&child,WALLPAPER_STORE_FAULT_DIR_SYNC)==0,
+	check(child_start(path2,&child,WALLPAPER_STORE_FAULT_DIR_SYNC,false,NULL)==0,
 		"wallpaperd fault fixture starts");
 	if(child){
 		int fault_bus=ipcbus_create(),fault_status=0;
@@ -324,7 +385,7 @@ int main(void){
 			child=0;
 		}
 	}
-	check(child_start(path3,&child,WALLPAPER_STORE_FAULT_NONE)==0,"wallpaperd creates an initial record when none exists");
+	check(child_start(path3,&child,WALLPAPER_STORE_FAULT_NONE,false,NULL)==0,"wallpaperd creates an initial record when none exists");
 	if(child){
 		bus=ipcbus_create();
 		int fresh_read=bus>=0?gui_wallpaper_read(bus,&current):-1;
@@ -339,11 +400,40 @@ int main(void){
 		bus=-1;
 		child_stop(child);child=0;
 	}
+	check(child_start(path4,&child,WALLPAPER_STORE_FAULT_NONE,true,NULL)==0,
+		"wallpaperd property-fault fixture starts");
+	if(child){
+		bus=ipcbus_create();
+		check(bus>=0&&gui_wallpaper_read(bus,&current)==0,
+			"property-fault fixture exposes its initial state");
+		check(bus>=0&&gui_wallpaper_set_preset(bus,current.id,SHELL_PREFS_WALLPAPER_AURORA,
+			&updated,&changed)<0&&errno==EIO,
+			"property publication failure is reported after durable commit");
+		if(bus>=0)ipcbus_destroy(bus);
+		bus=-1;
+		{
+			int property_status=0;
+			while(waitpid(child,&property_status,0)<0&&errno==EINTR);
+			check(WIFEXITED(property_status)&&WEXITSTATUS(property_status)==4,
+				"property publication failure withdraws the service");
+			child=0;
+		}
+		check(child_start(path4,&child,WALLPAPER_STORE_FAULT_NONE,false,NULL)==0,
+			"property-fault record can be recovered by restart");
+		if(child){
+			bus=ipcbus_create();
+			check(bus>=0&&gui_wallpaper_read(bus,&current)==0&&current.preset==SHELL_PREFS_WALLPAPER_AURORA,
+				"restart exposes the durable state after property publication failure");
+			if(bus>=0)ipcbus_destroy(bus);
+			bus=-1;child_stop(child);child=0;
+		}
+	}
 	if(bus>=0)ipcbus_destroy(bus);
 	if(child)child_stop(child);
 	(void)unlink(current_path);(void)rmdir(path);
 	(void)unlink(current_path2);(void)rmdir(path2);
 	(void)unlink(current_path3);(void)rmdir(path3);
+	(void)unlink(current_path4);(void)rmdir(path4);
 	(void)unlink(parent_fault_path);(void)rmdir(parent_fault_dir);
 	if(failures){printf("wallpaperd selftest: %u failures\n",failures);return 1;}
 	puts("wallpaperd selftest: all checks passed");return 0;

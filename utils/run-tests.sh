@@ -1820,6 +1820,14 @@ expect_in "settings" "$LOGDIR/settings.log" \
 	'settings selftest: all checks passed' \
 	'settings pages, service updates and accessibility checks pass'
 
+TESTS=$((TESTS+1))
+if grep -q '^    role: service' "$TOPDIR/user/esysmgr/units/wallpaperd.yaml"&&
+	grep -q '^  bus-own: \[/desktop/wallpaper\]' "$TOPDIR/user/esysmgr/units/wallpaperd.yaml";then
+	say "  ok   wallpaperd publication has a service role and reserved path"
+else
+	echo "FAIL: wallpaperd publication reservation"
+	FAILURES=$((FAILURES+1))
+fi
 run_case "wallpaperd" 1 yes "loglevel=6 rdinit=/bin/wallpaperd-selftest poweroff_after_test"
 expect_in "wallpaperd" "$LOGDIR/wallpaperd.log" \
 	'wallpaperd selftest: all checks passed' \

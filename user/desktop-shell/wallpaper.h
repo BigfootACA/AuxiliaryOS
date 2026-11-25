@@ -3,6 +3,7 @@
 #define AUXILIARYOS_DESKTOP_SHELL_WALLPAPER_H
 
 #include <gui/shell-prefs.h>
+#include <ipcbus.h>
 #include <lvgl.h>
 #include <stdint.h>
 
@@ -18,6 +19,11 @@ extern const lv_image_dsc_t *shell_wallpaper_image(
 /* Apply service state without loading or saving the wider shell preferences. */
 extern int shell_wallpaper_apply_service_state(
 	shell_prefs*prefs,bool image,shell_prefs_wallpaper preset
+);
+
+extern void shell_wallpaper_event_handle(
+	int*state_watch,int*events_watch,bool*wallpaper_due,
+	const ipcbus_message*message
 );
 
 #ifdef __cplusplus

@@ -30,6 +30,7 @@ typedef enum wallpaper_store_fault{
 	WALLPAPER_STORE_FAULT_RENAME,
 	WALLPAPER_STORE_FAULT_DIR_SYNC,
 	WALLPAPER_STORE_FAULT_PARENT_SYNC,
+	WALLPAPER_STORE_FAULT_RECOVERY_SYNC,
 }wallpaper_store_fault;
 
 typedef struct wallpaper_store{
@@ -59,6 +60,7 @@ typedef struct wallpaperd{
 	bool owns_bus;
 	bool invalid_current;
 	bool failed;
+	bool property_fault;
 }wallpaperd;
 
 extern int wallpaperd_open(wallpaperd*state,int bus,const char*state_dir,bool strict);

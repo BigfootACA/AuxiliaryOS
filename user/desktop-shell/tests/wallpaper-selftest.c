@@ -15,6 +15,9 @@ static void check(bool valid,const char*message){
 
 int main(void){
 	shell_prefs service_prefs;
+	ipcbus_message message={0};
+	int state_watch=11,events_watch=12;
+	bool wallpaper_due=false,ui_open=true;
 	const lv_image_dsc_t*first=shell_wallpaper_image(
 		SHELL_PREFS_WALLPAPER_AURORA,SHELL_PREFS_THEME_DARK,3840,2160
 	);
@@ -24,8 +27,14 @@ int main(void){
 	check(shell_wallpaper_apply_service_state(
 		&service_prefs,false,SHELL_PREFS_WALLPAPER_DUSK
 	)==0&&service_prefs.wallpaper==SHELL_PREFS_WALLPAPER_DUSK&&
-		service_prefs.mode==SHELL_PREFS_MODE_MOBILE,
-		"wallpaper-only refresh changes no wider prefs or confd state");
+		service_prefs.mode==SHELL_PREFS_MODE_MOBILE&&ui_open,
+		"wallpaper-only refresh preserves open UI state and wider prefs");
+	for(uint32_t type=IPCBUS_MSG_EVENT;type<=IPCBUS_MSG_HANGUP;type++){
+		message.type=type;shell_wallpaper_event_handle(&state_watch,&events_watch,
+			&wallpaper_due,&message);
+	}
+	check(wallpaper_due&&state_watch==-1&&events_watch==-1,
+		"wallpaper events and HANGUP mark refresh and close stale watches");
 	check(
 		first&&first->header.w==3840&&first->header.h==2160&&
 		first->header.stride==15360&&first->data_size==3840U*2160U*4U&&first->data,

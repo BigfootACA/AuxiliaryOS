@@ -1569,14 +1569,8 @@ static void shell_wallpaper_event(int bus,int subscription,const ipcbus_message*
 	shell_state*state=userdata;
 	(void)bus,(void)subscription;
 	if(!state||!message)return;
-	if(message->type==IPCBUS_MSG_EVENT||message->type==IPCBUS_MSG_CHANGED||
-		message->type==IPCBUS_MSG_UP||message->type==IPCBUS_MSG_LOST||
-		message->type==IPCBUS_MSG_HANGUP)state->wallpaper_due=true;
-	if(message->type==IPCBUS_MSG_HANGUP){
-		if(state->wallpaper_state_watch>=0)(void)ipcbus_close(state->wallpaper_state_watch);
-		if(state->wallpaper_events_watch>=0)(void)ipcbus_close(state->wallpaper_events_watch);
-		state->wallpaper_state_watch=state->wallpaper_events_watch=-1;
-	}
+	shell_wallpaper_event_handle(&state->wallpaper_state_watch,
+		&state->wallpaper_events_watch,&state->wallpaper_due,message);
 }
 
 static void shell_wallpaper_watch(shell_state*state,uint64_t now){
