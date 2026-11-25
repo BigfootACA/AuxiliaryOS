@@ -62,13 +62,14 @@ static futex_bucket*futex_bucket_for(const futex_key*key){
 	return &futex_table[hash&(FUTEX_BUCKETS-1)];
 }
 
-static void futex_key_for(mm_struct*mm,uintn_t addr,uintn_t op,futex_key*key){
+static void futex_key_for_locked(
+	mm_struct*mm,uintn_t addr,uintn_t op,futex_key*key
+){
 	vm_area*area;
 	memzero(key,sizeof(*key));
 	key->mm=mm;
 	key->addr=addr;
 	if(op&FUTEX_PRIVATE_FLAG)return;
-	spinlock_lock(&mm->lock);
 	area=mm_find_area_locked(mm,addr);
 	if(area&&(area->flags&VM_SHARED)&&area->backing){
 		file*backing=area->backing;
@@ -81,6 +82,11 @@ static void futex_key_for(mm_struct*mm,uintn_t addr,uintn_t op,futex_key*key){
 			key->offset=area->offset+(off_t)(addr-area->start);
 		}
 	}
+}
+
+static void futex_key_for(mm_struct*mm,uintn_t addr,uintn_t op,futex_key*key){
+	spinlock_lock(&mm->lock);
+	futex_key_for_locked(mm,addr,op,key);
 	spinlock_unlock(&mm->lock);
 }
 
@@ -89,11 +95,6 @@ static bool futex_key_equal(const futex_key*a,const futex_key*b){
 	if(a->shared)return a->fs==b->fs&&a->object==b->object&&
 		a->offset==b->offset;
 	return a->mm==b->mm&&a->addr==b->addr;
-}
-
-static int futex_read(mm_struct*mm,uintn_t addr,int32_t*out){
-	if(unlikely(!mm||!out||!addr||(addr&3)))RET(EINVAL);
-	return mm_copy_from_user_nofault(mm,out,addr,sizeof(*out));
 }
 
 static int futex_timeout_ms(mm_struct*mm,uintn_t ptr,uint64_t*out){
@@ -119,7 +120,7 @@ static int futex_wait_word(
 	wait_queue*queues[1];
 	wait_queue_entry entry[1];
 	futex_bucket*b;
-	futex_key key;
+	futex_key key,current;
 #ifdef CONFIG_SCHED_SELFTEST
 	bool tested_prefault=false;
 #endif
@@ -130,12 +131,19 @@ static int futex_wait_word(
 	if(timeout&&unlikely((r=futex_timeout_ms(mm,timeout,&timeout_ms))!=0))
 		return -r;
 	if(unlikely(!addr||(addr&3)))return -EINVAL;
-	futex_key_for(mm,addr,op,&key);
-	waiter.key=key;
-	b=futex_bucket_for(&key);
 	for(;;){
+		futex_key_for(mm,addr,op,&key);
+		b=futex_bucket_for(&key);
 		spinlock_lock(&b->lock);
-		r=futex_read(mm,addr,&observed);
+		spinlock_lock(&mm->lock);
+		futex_key_for_locked(mm,addr,op,&current);
+		if(unlikely(!futex_key_equal(&key,&current))){
+			spinlock_unlock(&mm->lock);
+			spinlock_unlock(&b->lock);
+			continue;
+		}
+		r=mm_copy_from_user_nofault_locked(mm,&observed,addr,sizeof(observed));
+		spinlock_unlock(&mm->lock);
 		if(unlikely(r==EAGAIN)){
 			spinlock_unlock(&b->lock);
 			if(unlikely(mm_populate_user(mm,addr)))return -EFAULT;
@@ -155,6 +163,7 @@ static int futex_wait_word(
 			spinlock_unlock(&b->lock);
 			return -EAGAIN;
 		}
+		waiter.key=current;
 		list_obj_insert(&b->waiters,&waiter.node);
 		waiter.linked=true;
 		queues[0]=&waiter.wait;

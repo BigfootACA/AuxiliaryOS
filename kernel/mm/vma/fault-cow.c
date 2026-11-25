@@ -525,7 +525,9 @@ static int copy_from_area(mm_struct*mm,void*dst,uintn_t src,size_t len,uint32_t 
 	return 0;
 }
 
-int mm_copy_from_user_nofault(mm_struct*mm,void*dst,uintn_t src,size_t len){
+int mm_copy_from_user_nofault_locked(
+	mm_struct*mm,void*dst,uintn_t src,size_t len
+){
 	size_t chunk,done=0;
 	vm_area*a;
 	table_desc*d;
@@ -534,22 +536,17 @@ int mm_copy_from_user_nofault(mm_struct*mm,void*dst,uintn_t src,size_t len){
 	if(unlikely(!mm||!dst))RET(EINVAL);
 	if(unlikely(src<VIRT_USER_START||src+len>VIRT_USER_END))RET(EFAULT);
 	if(unlikely(src+len<src))RET(EFAULT);
-	/* Keep the mapping and backing page stable for the whole bounded copy. */
-	spinlock_lock(&mm->lock);
 	while(done<len){
 		a=find_area_locked(mm,src+done);
 		if(unlikely(!a||(a->prot&VM_READ)!=VM_READ)){
-			spinlock_unlock(&mm->lock);
 			RET(EFAULT);
 		}
 		if(unlikely(a->backing&&(has_bit(a->flags,VM_PFNMAP)||
 			(has_bit(a->flags,VM_SHARED)&&file_mapping_uncached(a->backing))))){
-			spinlock_unlock(&mm->lock);
 			RET(EFAULT);
 		}
 		d=mmu_lookup_map_in(mm->root,round_down(src+done,PAGE_SIZE),&level);
 		if(unlikely(!d||!d->valid||level!=3||!mmu_leaf_user(d))){
-			spinlock_unlock(&mm->lock);
 			RET(EAGAIN);
 		}
 		k=(void*)mm_phys_to_virt(ADDR_FROM_PAGE(d->page));
@@ -557,8 +554,16 @@ int mm_copy_from_user_nofault(mm_struct*mm,void*dst,uintn_t src,size_t len){
 		memcpy(dst+done,k+((src+done)%PAGE_SIZE),chunk);
 		done+=chunk;
 	}
-	spinlock_unlock(&mm->lock);
 	return 0;
+}
+
+int mm_copy_from_user_nofault(mm_struct*mm,void*dst,uintn_t src,size_t len){
+	int r;
+	if(unlikely(!mm))RET(EINVAL);
+	spinlock_lock(&mm->lock);
+	r=mm_copy_from_user_nofault_locked(mm,dst,src,len);
+	spinlock_unlock(&mm->lock);
+	return r;
 }
 
 int mm_fault_in_user(mm_struct*mm,uintn_t addr,bool write){

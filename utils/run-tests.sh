@@ -200,6 +200,7 @@ VALID_GROUPS="$VALID_GROUPS gesture2"
 VALID_GROUPS="$VALID_GROUPS fd-flags"
 VALID_GROUPS="$VALID_GROUPS bare-smp1 bare-smp4"
 VALID_GROUPS="$VALID_GROUPS review-sched"
+VALID_GROUPS="$VALID_GROUPS review-sched-kernel"
 GROUP_CASES=()
 KNOWN_CASE_NAMES='all-kernel-smp1 all-smp1 all-smp4 efi-net nomap-smp1 nomap-smp4
 arm64-register-smp1 arm64-register-smp4 arm64-register-no-pmu arm64-pan
@@ -3601,6 +3602,16 @@ run_case "review-sched" 4 yes \
 expect_in "review-sched" "$LOGDIR/review-sched.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' \
 	"capability ABI regressions pass"
+
+REVIEW_SCHED_KERNEL_TESTS="${REVIEW_SCHED_KERNEL_TESTS:-task-ref-irq,futex-shared-rekey}"
+run_case "review-sched-kernel" 4 no \
+	"loglevel=6 driver_selftest=$REVIEW_SCHED_KERNEL_TESTS poweroff_after_test kernel_only_test"
+expect_in "review-sched-kernel" "$LOGDIR/review-sched-kernel.log" \
+	'task reference locking under SMP interrupts passed' \
+	"task reference references remain interrupt-safe"
+expect_in "review-sched-kernel" "$LOGDIR/review-sched-kernel.log" \
+	'shared futex wait rekeys after a post-fault remap passed' \
+	"shared futex waits rekey after faulting the word"
 
 run_case "readv" 1 yes "loglevel=6 poweroff_after_test ktest_only=readv"
 expect_in "readv" "$LOGDIR/readv.log" \

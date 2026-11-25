@@ -278,6 +278,10 @@ extern int mm_copy_from_user(mm_struct*mm,void*dst,uintn_t src,size_t len);
 extern int mm_copy_from_user_nofault(
 	mm_struct*mm,void*dst,uintn_t src,size_t len
 );
+/* The caller holds mm->lock. */
+extern int mm_copy_from_user_nofault_locked(
+	mm_struct*mm,void*dst,uintn_t src,size_t len
+);
 /* Copy the actual mapped RX view, bypassing logical exec-format access hooks. */
 extern int mm_copy_from_executable(mm_struct*mm,void*dst,uintn_t src,size_t len);
 extern int mm_copy_to_user(mm_struct*mm,uintn_t dst,const void*src,size_t len);
