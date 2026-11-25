@@ -55,6 +55,7 @@ static bool fastrpc_node_permissions(void)
 	return devfs_unregister(name, FILE_CHAR, devt) == 0 && valid;
 }
 extern int fastrpc_test_fixed_pool_allocation(void);
+extern int fastrpc_test_pool_release_failure(void);
 
 struct fastrpc_fixture {
 	uint32_t storage[1024];
@@ -431,6 +432,8 @@ static int qcom_fastrpc_selftest(void)
 	      "parse a fixed reserved-memory reg tuple");
 	check(!fastrpc_test_fixed_pool_allocation(),
 	      "fit a fixed reserved-memory pool without an alignment overrun");
+	check(!fastrpc_test_pool_release_failure(),
+	      "retain an assigned pool when secure ownership restore fails");
 	if (fdt_setprop(fixture->tree, config_node, "memory-region",
 			&dynamic_mem, sizeof(dynamic_mem))) {
 		r = EINVAL;

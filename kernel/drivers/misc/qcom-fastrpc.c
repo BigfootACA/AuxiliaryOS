@@ -56,6 +56,7 @@ typedef struct fastrpc_context fastrpc_context;
 typedef struct fastrpc_buffer_map fastrpc_buffer_map;
 
 static void fastrpc_channel_put(fastrpc_channel *channel);
+static int fastrpc_pool_free(fastrpc_channel *channel);
 
 struct fastrpc_buffer_map {
 	uint64_t user;
@@ -827,6 +828,67 @@ static int fastrpc_pool_allocation(const fastrpc_direct_config *config,
 	return 0;
 }
 
+static bool fastrpc_test_pool_restore_forced;
+static bool fastrpc_test_pool_restore_success;
+static int fastrpc_test_pool_restore_error;
+
+int fastrpc_test_pool_release_failure(void)
+{
+	fastrpc_channel *channel = zalloc(sizeof(*channel));
+	void *pool_cpu = NULL;
+	dma_addr_t pool_dma = 0;
+	bool retained;
+	int r = EIO;
+
+	if (!channel)
+		return ENOMEM;
+	channel->lock = (spinlock)spinlock_initiator;
+	channel->refs = 1;
+	channel->pool.gen = gen_pool_create(0, -1);
+	if (!channel->pool.gen)
+		goto out;
+	pool_cpu = dma_alloc_coherent(NULL, PAGE_SIZE, &pool_dma);
+	if (!pool_cpu || gen_pool_add_virt(channel->pool.gen,
+			(uintptr_t)pool_cpu, pool_dma, PAGE_SIZE, -1))
+		goto out;
+	channel->pool.alloc_cpu = pool_cpu;
+	channel->pool.alloc_dma = pool_dma;
+	channel->pool.cpu = pool_cpu;
+	channel->pool.dma = pool_dma;
+	channel->pool.allocation = PAGE_SIZE;
+	channel->pool.size = PAGE_SIZE;
+	channel->pool.vmcount = 1;
+	channel->pool.assigned = true;
+	channel->pool.assigned_owners = UINT64_C(1) << QCOM_SCM_VMID_HLOS;
+	fastrpc_test_pool_restore_forced = true;
+	fastrpc_test_pool_restore_success = true;
+	fastrpc_test_pool_restore_error = EIO;
+	fastrpc_channel_put(channel);
+	retained = channel->pool.assigned && channel->pool.alloc_cpu;
+	fastrpc_test_pool_restore_error = 0;
+	if (!retained)
+		goto out;
+	/* Retry through the production put path so the orphan list is drained. */
+	fastrpc_channel_put(channel);
+	channel = NULL;
+	r = 0;
+out:
+	fastrpc_test_pool_restore_forced = false;
+	fastrpc_test_pool_restore_success = false;
+	fastrpc_test_pool_restore_error = 0;
+	if (channel) {
+		if (channel->pool.gen)
+			(void)gen_pool_destroy(channel->pool.gen);
+		if (channel->pool.alloc_cpu)
+			dma_free_coherent(NULL, channel->pool.allocation,
+				  channel->pool.alloc_cpu, channel->pool.alloc_dma);
+		else if (pool_cpu)
+			dma_free_coherent(NULL, PAGE_SIZE, pool_cpu, pool_dma);
+		free(channel);
+	}
+	return r;
+}
+
 int fastrpc_test_fixed_pool_allocation(void)
 {
 	const fastrpc_direct_config config = {
@@ -946,7 +1008,7 @@ static int fastrpc_pool_assign(fastrpc_channel *channel)
 	return 0;
 }
 
-static void fastrpc_pool_free(fastrpc_channel *channel)
+static int fastrpc_pool_free(fastrpc_channel *channel)
 {
 	const qcom_scm_vmperm hlos = {
 	    .vmid = QCOM_SCM_VMID_HLOS,
@@ -960,20 +1022,30 @@ static void fastrpc_pool_free(fastrpc_channel *channel)
 			dev_err(channel->dev,
 				"cannot destroy FastRPC memory pool: %s",
 				strerror(r));
-			return;
+			return r;
 		}
 		channel->pool.gen = NULL;
 	}
 	if (channel->pool.assigned) {
 		uint64_t source = channel->pool.assigned_owners;
 
-		r = qcom_scm_assign_mem(channel->pool.dma,
+#ifdef CONFIG_FULL_SELFTEST
+		if (fastrpc_test_pool_restore_forced) {
+			r = fastrpc_test_pool_restore_error;
+			fastrpc_test_pool_restore_forced = false;
+		} else if (fastrpc_test_pool_restore_success)
+			r = 0;
+		else
+#endif
+			r = qcom_scm_assign_mem(channel->pool.dma,
 					channel->pool.size,
 					&source, &hlos, 1);
-		if (r)
+		if (r) {
 			dev_err(channel->dev,
 				"failed to restore FastRPC memory: %s",
 				strerror(r));
+			return r;
+		}
 		channel->pool.assigned = false;
 	}
 	if (channel->pool.alloc_cpu) {
@@ -985,6 +1057,7 @@ static void fastrpc_pool_free(fastrpc_channel *channel)
 				  channel->pool.alloc_dma);
 	}
 	memzero(&channel->pool, sizeof(channel->pool));
+	return 0;
 }
 
 int fastrpc_protocol_layout_init(fastrpc_protocol_layout *layout,
@@ -1801,7 +1874,8 @@ static void fastrpc_channel_put(fastrpc_channel *channel)
 	spinlock_unlock_irqrestore(&channel->lock, flags);
 	if (!free_channel)
 		return;
-	fastrpc_pool_free(channel);
+	if (fastrpc_pool_free(channel))
+		return;
 	if (channel->iommu_owned)
 		(void)iommu_detach_device(channel->dev);
 	free(channel);
@@ -2092,7 +2166,8 @@ static int fastrpc_rpmsg_probe(rpmsg_device *rpdev)
 		 channel->iommu_attached ? ", SMMU" : ", direct");
 	return 0;
 detach:
-	fastrpc_pool_free(channel);
+	if (fastrpc_pool_free(channel))
+		return r;
 	if (channel->iommu_owned)
 		(void)iommu_detach_device(channel->dev);
 unlink:
