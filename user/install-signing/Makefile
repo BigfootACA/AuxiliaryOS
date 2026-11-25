@@ -7,9 +7,17 @@ $(O)/user/libinstall-signing.so: $(target-user-install-signing) \
 target-user += $(O)/user/libinstall-signing.stripped.so
 
 target-user-install-signing-selftest := \
-	$(O)/user/install-signing/tests/selftest.c.o
+	$(O)/user/install-signing/tests/selftest.c.o \
+	$(O)/user/install-signing/tests/signing-selftest.c.o
+install-signing-selftest-flags := \
+	-DINSTALL_SIGNING_SELFTEST \
+	-DINSTALL_SIGNING_SELFTEST_TRUST_ROOT=\"/tmp/install-trust.d\"
 target-flags-user-install-signing-tests-selftest.c.o += \
-	-I$(O)/include
+	-I$(O)/include $(install-signing-selftest-flags)
+target-flags-user-install-signing-tests-signing-selftest.c.o += \
+	-I$(O)/include -I$(TOPDIR)/libs/monocypher/upstream/src \
+	-I$(TOPDIR)/libs/monocypher/upstream/src/optional \
+	$(install-signing-selftest-flags)
 
 $(O)/user/install-signing/tests/selftest.c.o: $(auxinstall-vector-header)
 

@@ -7,6 +7,15 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#ifdef INSTALL_SIGNING_SELFTEST
+#ifndef INSTALL_SIGNING_SELFTEST_TRUST_ROOT
+#error "selftest trust root is not defined"
+#endif
+#define INSTALL_SIGNING_TRUST_ROOT INSTALL_SIGNING_SELFTEST_TRUST_ROOT
+#else
+#define INSTALL_SIGNING_TRUST_ROOT INSTALL_TRUST_ROOT
+#endif
+
 int install_signing_read_exact(int fd, void *buffer, size_t size)
 {
 	uint8_t *bytes = buffer;
@@ -29,13 +38,14 @@ int install_signing_read_exact(int fd, void *buffer, size_t size)
 static int trust_lookup(void *context, const uint8_t id[AUX_INSTALL_KEY_ID_SIZE],
 	uint8_t public_key[AUX_INSTALL_PUBLIC_KEY_SIZE])
 {
-	const char *root = context ? context : INSTALL_TRUST_ROOT;
+	const char *root = INSTALL_SIGNING_TRUST_ROOT;
 	char hex[AUX_INSTALL_KEY_ID_SIZE * 2 + 1];
 	struct stat root_info;
 	struct stat info;
 	int root_fd = -1, fd = -1;
 	int error = AUX_INSTALL_E_IO;
 
+	(void)context;
 	for (size_t i = 0; i < AUX_INSTALL_KEY_ID_SIZE; i++)
 		snprintf(hex + i * 2, 3, "%02x", id[i]);
 	root_fd = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
@@ -78,8 +88,17 @@ int install_manifest_verify(const void *envelope, size_t size, uint64_t floor,
 }
 
 int install_manifest_verify_trustd(const void *envelope, size_t size, uint64_t floor,
-	const char *trust_root, struct aux_install_manifest *result)
+	struct aux_install_manifest *result)
 {
-	return aux_install_manifest_verify(envelope, size, floor, trust_lookup,
-		(void *)(trust_root ? trust_root : INSTALL_TRUST_ROOT), result);
+	return aux_install_manifest_verify(envelope, size, floor, trust_lookup, NULL, result);
 }
+
+#ifdef INSTALL_SIGNING_SELFTEST
+int install_manifest_verify_trustd_selftest(const void *envelope, size_t size,
+	uint64_t floor, const char *trust_root, struct aux_install_manifest *result)
+{
+	if (!trust_root || strcmp(trust_root, INSTALL_SIGNING_TRUST_ROOT))
+		return AUX_INSTALL_E_KEY;
+	return install_manifest_verify_trustd(envelope, size, floor, result);
+}
+#endif

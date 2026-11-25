@@ -9,12 +9,17 @@
 #include <unistd.h>
 #include "auxinstall-vectors.h"
 
-#define TRUST_ROOT "/tmp/install-trust.d"
+#ifndef INSTALL_SIGNING_SELFTEST_TRUST_ROOT
+#error "selftest trust root is not defined"
+#endif
+#define TRUST_ROOT INSTALL_SIGNING_SELFTEST_TRUST_ROOT
+#define TRUST_ALT "/tmp/install-trust-alt.d"
 #define TRUST_REAL "/tmp/install-trust-real.d"
 #define TRUST_LINK "/tmp/install-trust-link.d"
 #define KEY_NAME "a18112b0b7b4225f"
 #define KEY_REAL_NAME "a18112b0b7b4225f.real"
 #define KEY_PATH TRUST_ROOT "/" KEY_NAME
+#define KEY_ALT_PATH TRUST_ALT "/" KEY_NAME
 #define KEY_REAL_PATH TRUST_ROOT "/" KEY_REAL_NAME
 
 static unsigned passed, failed, lookups;
@@ -68,11 +73,13 @@ fail:
 
 static void cleanup_fixture(void)
 {
+	unlink(TRUST_ROOT);
 	unlink(KEY_PATH);
+	unlink(KEY_ALT_PATH);
 	unlink(KEY_REAL_PATH);
 	rmdir(KEY_PATH);
+	rmdir(TRUST_ALT);
 	rmdir(KEY_REAL_PATH);
-	unlink(TRUST_ROOT);
 	unlink(TRUST_LINK);
 	unlink(TRUST_REAL "/" KEY_NAME);
 	rmdir(TRUST_ROOT);
@@ -112,17 +119,36 @@ static void test_trustd_fixture(void)
 	static const uint8_t long_key[AUX_INSTALL_PUBLIC_KEY_SIZE + 1];
 
 	check(!setup_fixture() &&
-	      !install_manifest_verify_trustd(v_manifest, sizeof(v_manifest), 6, TRUST_ROOT,
-					      &manifest) && manifest.version == 7 &&
+	      !install_manifest_verify_trustd(v_manifest, sizeof(v_manifest), 6, &manifest) &&
+	      manifest.version == 7 &&
 	      manifest.artifact_count == 5,
 	      "AUXINSTALL1 vector verifies through trust.d");
+	check(mkdir(TRUST_ALT, 0755) == 0 &&
+	      write_fixture(KEY_ALT_PATH, v_manifest_public,
+			    AUX_INSTALL_PUBLIC_KEY_SIZE, 0444) == 0 &&
+	      chmod(TRUST_ALT, 0555) == 0 &&
+	      install_manifest_verify_trustd_selftest(v_manifest, sizeof(v_manifest), 0,
+						      TRUST_ALT, &manifest) == AUX_INSTALL_E_KEY,
+	      "alternate absolute trust root is rejected");
+	check(install_manifest_verify_trustd_selftest(v_manifest, sizeof(v_manifest), 0,
+						      TRUST_ROOT "/../install-trust.d",
+						      &manifest) ==
+		      AUX_INSTALL_E_KEY,
+	      "trust root with parent traversal is rejected");
+	check(symlink(TRUST_ROOT, TRUST_LINK) == 0 &&
+	      install_manifest_verify_trustd_selftest(v_manifest, sizeof(v_manifest), 0,
+						      TRUST_LINK, &manifest) == AUX_INSTALL_E_KEY,
+	      "alternate symlink trust root is rejected");
+	unlink(TRUST_LINK);
+	unlink(KEY_ALT_PATH);
+	rmdir(TRUST_ALT);
 	check(!aux_install_manifest_artifact(&manifest, 0, &artifact) &&
 	      artifact.role == AUX_INSTALL_ROLE_BOOT_IMAGE && artifact.target_partition.size &&
 	      artifact.partition_bytes == artifact.plain_size + 4096 &&
 	      memcmp(artifact.partition_sha256, artifact.image_sha256, AUX_INSTALL_SHA256_SIZE),
 	      "boot-image carries padded partition metadata");
 	check(!install_manifest_verify_trustd(v_partition_image, sizeof(v_partition_image), 6,
-					      TRUST_ROOT, &manifest) && manifest.artifact_count == 1 &&
+					      &manifest) && manifest.artifact_count == 1 &&
 	      !aux_install_manifest_artifact(&manifest, 0, &artifact) &&
 	      artifact.role == AUX_INSTALL_ROLE_PARTITION_IMAGE && artifact.target_partition.size &&
 	      artifact.partition_bytes == artifact.plain_size + 4096,
@@ -130,13 +156,13 @@ static void test_trustd_fixture(void)
 
 	memcpy(damaged, v_manifest, sizeof(damaged));
 	memcpy(damaged + sizeof(AUX_INSTALL_MANIFEST_MAGIC) - 1, "deadbeefdeadbeef", 16);
-	check(install_manifest_verify_trustd(damaged, sizeof(damaged), 0, TRUST_ROOT, &manifest) ==
+	check(install_manifest_verify_trustd(damaged, sizeof(damaged), 0, &manifest) ==
 	      AUX_INSTALL_E_KEY, "unknown key ID is rejected");
 
 	check(chmod(TRUST_ROOT, 0755) == 0 && rename(KEY_PATH, KEY_REAL_PATH) == 0 &&
 	      symlink(KEY_REAL_NAME, KEY_PATH) == 0 && chmod(TRUST_ROOT, 0555) == 0 &&
-	      install_manifest_verify_trustd(v_manifest, sizeof(v_manifest), 0, TRUST_ROOT,
-					      &manifest) == AUX_INSTALL_E_KEY,
+	      install_manifest_verify_trustd(v_manifest, sizeof(v_manifest), 0, &manifest) ==
+		      AUX_INSTALL_E_KEY,
 	      "key symlink is rejected");
 	cleanup_fixture();
 
@@ -144,49 +170,49 @@ static void test_trustd_fixture(void)
 	      write_fixture(TRUST_REAL "/" KEY_NAME, v_manifest_public,
 			     AUX_INSTALL_PUBLIC_KEY_SIZE, 0444) == 0 &&
 	      chmod(TRUST_REAL, 0555) == 0 &&
-	      symlink(TRUST_REAL, TRUST_LINK) == 0 &&
-	      install_manifest_verify_trustd(v_manifest, sizeof(v_manifest), 0, TRUST_LINK,
-					      &manifest) == AUX_INSTALL_E_KEY,
-	      "trust.d directory symlink is rejected");
+	      symlink(TRUST_REAL, TRUST_ROOT) == 0 &&
+	      install_manifest_verify_trustd(v_manifest, sizeof(v_manifest), 0, &manifest) ==
+		      AUX_INSTALL_E_KEY,
+	      "fixed trust.d directory symlink is rejected");
 	cleanup_fixture();
 
 	check(!setup_fixture() && chmod(TRUST_ROOT, 0755) == 0 &&
-	      install_manifest_verify_trustd(v_manifest, sizeof(v_manifest), 0, TRUST_ROOT,
-					      &manifest) == AUX_INSTALL_E_KEY,
+	      install_manifest_verify_trustd(v_manifest, sizeof(v_manifest), 0, &manifest) ==
+		      AUX_INSTALL_E_KEY,
 	      "writable trust.d directory is rejected");
 	check(chmod(TRUST_ROOT, 0555) == 0 && chmod(KEY_PATH, 0644) == 0 &&
-	      install_manifest_verify_trustd(v_manifest, sizeof(v_manifest), 0, TRUST_ROOT,
-					      &manifest) == AUX_INSTALL_E_KEY,
+	      install_manifest_verify_trustd(v_manifest, sizeof(v_manifest), 0, &manifest) ==
+		      AUX_INSTALL_E_KEY,
 	      "writable key is rejected");
 	check(chown(TRUST_ROOT, 1, 1) == 0 &&
-		      install_manifest_verify_trustd(v_manifest, sizeof(v_manifest), 0, TRUST_ROOT,
+		      install_manifest_verify_trustd(v_manifest, sizeof(v_manifest), 0,
 						      &manifest) == AUX_INSTALL_E_KEY,
 		      "non-root trust.d directory is rejected");
 	check(chown(TRUST_ROOT, 0, 0) == 0 && chmod(TRUST_ROOT, 0555) == 0 &&
 		      chmod(KEY_PATH, 0444) == 0 && chown(KEY_PATH, 1, 1) == 0 &&
-		      install_manifest_verify_trustd(v_manifest, sizeof(v_manifest), 0, TRUST_ROOT,
+		      install_manifest_verify_trustd(v_manifest, sizeof(v_manifest), 0,
 						      &manifest) == AUX_INSTALL_E_KEY,
 		      "non-root key is rejected");
 	cleanup_fixture();
 
 	check(mkdir(TRUST_ROOT, 0755) == 0 && mkdir(KEY_PATH, 0755) == 0 &&
 	      chmod(TRUST_ROOT, 0555) == 0 &&
-	      install_manifest_verify_trustd(v_manifest, sizeof(v_manifest), 0, TRUST_ROOT,
-					      &manifest) == AUX_INSTALL_E_KEY,
+	      install_manifest_verify_trustd(v_manifest, sizeof(v_manifest), 0, &manifest) ==
+		      AUX_INSTALL_E_KEY,
 	      "non-regular key is rejected");
 	cleanup_fixture();
 
 	check(!setup_fixture() && chmod(TRUST_ROOT, 0755) == 0 &&
 	      write_fixture(KEY_PATH, short_key, sizeof(short_key), 0444) == 0 &&
 	      chmod(TRUST_ROOT, 0555) == 0 &&
-	      install_manifest_verify_trustd(v_manifest, sizeof(v_manifest), 0, TRUST_ROOT,
-					      &manifest) == AUX_INSTALL_E_KEY,
+	      install_manifest_verify_trustd(v_manifest, sizeof(v_manifest), 0, &manifest) ==
+		      AUX_INSTALL_E_KEY,
 	      "short key read is rejected");
 	check(chmod(TRUST_ROOT, 0755) == 0 &&
 	      write_fixture(KEY_PATH, long_key, sizeof(long_key), 0444) == 0 &&
 	      chmod(TRUST_ROOT, 0555) == 0 &&
-	      install_manifest_verify_trustd(v_manifest, sizeof(v_manifest), 0, TRUST_ROOT,
-					      &manifest) == AUX_INSTALL_E_KEY,
+	      install_manifest_verify_trustd(v_manifest, sizeof(v_manifest), 0, &manifest) ==
+		      AUX_INSTALL_E_KEY,
 	      "oversized key is rejected");
 	cleanup_fixture();
 }
