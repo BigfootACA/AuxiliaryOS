@@ -183,6 +183,7 @@ VALID_GROUPS="$VALID_GROUPS compress adb kconf esysmgr early-userspace confd con
 VALID_GROUPS="$VALID_GROUPS bugreport"
 VALID_GROUPS="$VALID_GROUPS dropbox"
 VALID_GROUPS="$VALID_GROUPS sh script dlopen gui portal ff ff-handheld settings calendar regedit bcdedit boot-config hive"
+VALID_GROUPS="$VALID_GROUPS ff-task-back"
 VALID_GROUPS="$VALID_GROUPS bootmenu desktop-session"
 VALID_GROUPS="$VALID_GROUPS gui-window-configuration"
 VALID_GROUPS="$VALID_GROUPS gui-xml"
@@ -5714,6 +5715,11 @@ expect_in "ff-handheld-smoke" "$LOGDIR/ff-handheld-smoke.log" \
 expect_in "ff-handheld-smoke" "$LOGDIR/ff-handheld-smoke.log" \
 	'bootlogo handoff complete: all layers released' \
 	'bootlogo-to-desktop handoff leaves no bootlogo-owned layers'
+run_case "ff-task-back" 1 yes \
+	"loglevel=6 rdinit=/bin/ff-task-back poweroff_after_test"
+expect_in "ff-task-back" "$LOGDIR/ff-task-back.log" \
+	'ff-task-back: all checks passed' \
+	'desktop task launch modes, return tokens and Back precedence pass'
 
 run_case "ff-service-idle-race" 1 yes \
 	"loglevel=6 poweroff_after_test ktest_only=applet:ff-service-idle-race"
