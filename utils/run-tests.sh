@@ -120,7 +120,7 @@ VALID_GROUPS="all arm64 arm64-mitigation dvfs gunyah panic early-panic reboot-no
 VALID_GROUPS="$VALID_GROUPS virtio ramfb video fork product fileio private busctl ff-lifetime-close"
 VALID_GROUPS="$VALID_GROUPS ipcbus-death"
 VALID_GROUPS="$VALID_GROUPS compress adb kconf esysmgr early-userspace confd savedstate httpd pkgd"
-VALID_GROUPS="$VALID_GROUPS sh script dlopen gui ff settings regedit bcdedit boot-config hive"
+VALID_GROUPS="$VALID_GROUPS sh script dlopen gui ff ff-handheld settings regedit bcdedit boot-config hive"
 VALID_GROUPS="$VALID_GROUPS gui-window-configuration"
 VALID_GROUPS="$VALID_GROUPS gui-xml"
 VALID_GROUPS="$VALID_GROUPS desktop-shell-taskbar"
@@ -2045,6 +2045,12 @@ run_case "ipcbus-death" 1 yes \
 expect_in "ipcbus-death" "$LOGDIR/ipcbus-death.log" \
 	'ipcbus death: [1-9][0-9]* passed, 0 failed' \
 	'unknown owner lookups preserve lifetime links and recover safely'
+
+run_case "ff-handheld" 1 yes \
+	"loglevel=6 rdinit=/bin/desktop-shell-handheld-selftest poweroff_after_test"
+expect_in "ff-handheld" "$LOGDIR/ff-handheld.log" \
+	'desktop-shell-handheld: [1-9][0-9]* passed, 0 failed' \
+	'handheld fullscreen input and bounded pause/suspend state pass'
 
 run_case "gui-gfx2d" 2 yes "loglevel=6 rdinit=/bin/gui-gfx2d-selftest poweroff_after_test"
 expect_in "gui-gfx2d" "$LOGDIR/gui-gfx2d.log" \

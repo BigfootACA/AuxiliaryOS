@@ -34,6 +34,7 @@ ifeq ($(ARCH),arm64)
 test-programs += vmmgrd-runtime-selftest
 endif
 test-programs += auxmedia-gst-selftest
+test-programs += desktop-shell-handheld-selftest
 test-programs += console-scrollback-input
 test-programs += desktop-output-gate
 test-programs += activity-lifecycle-selftest

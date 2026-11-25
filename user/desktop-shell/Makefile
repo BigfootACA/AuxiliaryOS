@@ -26,6 +26,7 @@ target-user-desktop-shell += $(O)/user/desktop-shell/taskbar.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/lock.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/session-menu.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/ime-host.c.o
+target-user-desktop-shell += $(O)/user/desktop-shell/handheld-shell.c.o
 target-user-desktop-shell += $(O)/user/notification/protocol.c.o
 target-user-desktop-shell += $(O)/user/notification/client.c.o
 target-user-desktop-shell += $(O)/user/app-launcher/builtin.a
@@ -201,3 +202,17 @@ $(O)/user/desktop-shell-taskbar-selftest.elf: \
 desktop-shell-taskbar-selftest: \
 	$(O)/user/desktop-shell-taskbar-selftest.elf
 .PHONY: desktop-shell-taskbar-selftest
+
+target-user-desktop-shell-handheld-selftest += \
+	$(O)/user/desktop-shell/tests/handheld-selftest.c.o
+target-user-desktop-shell-handheld-selftest += \
+	$(O)/user/desktop-shell/handheld-shell.c.o
+
+$(O)/user/desktop-shell-handheld-selftest.elf: \
+	$(target-user-desktop-shell-handheld-selftest)
+
+target-user += $(O)/user/desktop-shell-handheld-selftest.stripped.elf
+
+desktop-shell-handheld-selftest: \
+	$(O)/user/desktop-shell-handheld-selftest.elf
+.PHONY: desktop-shell-handheld-selftest

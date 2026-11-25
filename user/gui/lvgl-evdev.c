@@ -156,6 +156,13 @@ static int aux_lv_evdev_handle(
 		}
 		return 0;
 	case EV_ABS:
+		if(input->event_handler){
+			int handled=input->event_handler(
+				input->event_handler_opaque,EV_ABS,event->code,event->value
+			);
+			if(handled<0)return -1;
+			if(handled>0)return 0;
+		}
 		if(input->gamepad&&(event->code==ABS_X||event->code==ABS_Y||
 			event->code==ABS_RX||event->code==ABS_RY||event->code==ABS_HAT0X||
 			event->code==ABS_HAT0Y))
@@ -313,6 +320,16 @@ void aux_lv_evdev_set_key_handler(
 	input->key_handler_opaque=opaque;
 }
 
+void aux_lv_evdev_set_event_handler(
+	aux_lv_evdev*input,
+	int(*handler)(void*opaque,uint16_t type,uint16_t code,int32_t value),
+	void*opaque
+){
+	if(!input)return;
+	input->event_handler=handler;
+	input->event_handler_opaque=opaque;
+}
+
 void aux_lv_evdev_close(aux_lv_evdev*input){
 	if(!input)return;
 	if(input->fd>=0)(void)close(input->fd);
@@ -320,6 +337,8 @@ void aux_lv_evdev_close(aux_lv_evdev*input){
 	input->partial_size=0;
 	input->key_handler=NULL;
 	input->key_handler_opaque=NULL;
+	input->event_handler=NULL;
+	input->event_handler_opaque=NULL;
 }
 
 int aux_lv_evdev_poll(aux_lv_evdev*input,aux_lv_window*window){

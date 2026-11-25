@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"ime-host.h"
+#include"handheld-shell.h"
 #include"axis-navigation.h"
 #include"input-options.h"
 #include"desktop-list.h"
@@ -146,6 +147,7 @@ typedef enum shell_mode_kind{
 	SHELL_MODE_AUTO,
 	SHELL_MODE_DESKTOP,
 	SHELL_MODE_MOBILE,
+	SHELL_MODE_HANDHELD,
 }shell_mode_kind;
 
 typedef enum shell_theme_kind{
@@ -261,6 +263,7 @@ typedef struct shell_state{
 	lv_obj_t*mobile_app_next;
 	lv_obj_t*mobile_task_grid;
 	lv_obj_t*mobile_shade;
+	lv_obj_t*handheld_overlay;
 	lv_obj_t*shade_list;
 	lv_obj_t*shade_quick[4];
 	lv_obj_t*shade_clear;
@@ -374,6 +377,7 @@ typedef struct shell_state{
 	bool launcher_open;
 	bool once;
 	bool running;
+	desktop_shell_handheld handheld;
 	bool alt_pressed;
 	bool ctrl_pressed;
 	bool meta_pressed;
@@ -401,6 +405,10 @@ static bool shell_apps_press_valid;
 static bool shell_launcher_focused;
 static bool shell_chrome_dirty=true;
 static bool shell_desktop_shortcuts_dirty=true;
+
+static bool shell_is_handheld(const shell_state*state){
+	return state&&state->prefs.mode==SHELL_PREFS_MODE_HANDHELD;
+}
 
 static size_t shell_launcher_selected_app(const shell_state*state);
 static void shell_start_app(const char*program);
@@ -449,6 +457,9 @@ static shell_state shell_main;
 
 static int shell_handle_key(shell_state*state,uint16_t code,int32_t value);
 static int shell_evdev_key(void*opaque,uint16_t code,int32_t value);
+static int shell_evdev_event(
+	void*opaque,uint16_t type,uint16_t code,int32_t value
+);
 static void shell_set_launcher_open(shell_state*state,bool open);
 static int shell_show_session_menu(shell_state*state);
 static int shell_publish_accessibility(shell_state*state);
@@ -463,6 +474,9 @@ static const lv_image_dsc_t*shell_pool_icon(
 	shell_state*state,const char*name,uint32_t size
 );
 static void shell_nav_home(lv_event_t*event);
+static void shell_set_shade_open(shell_state*state,bool open);
+static int shell_handheld_checkpoint(void*opaque,uint32_t generation);
+static void shell_refresh_handheld_overlay(shell_state*state);
 static void shell_refresh_desktop_shortcut_widgets(shell_state*state);
 static void shell_refresh_desktop_top_widgets(shell_state*state);
 static int shell_build_desktop_shortcut_widgets(shell_state*state,lv_obj_t*screen);
@@ -1479,7 +1493,7 @@ static void shell_usage(const char*name){
 		"  -i, --input=DEVICE       evdev touch/keyboard device (repeatable)\n"
 		"      --input-display=DISPLAY:DEVICE bind input to one display\n"
 		"  -a, --app=NAME=PROGRAM   add or replace an application (repeatable)\n"
-		"  -m, --mode=MODE          auto, desktop, or mobile\n"
+		"  -m, --mode=MODE          auto, desktop, mobile, or handheld\n"
 		"  -t, --theme=THEME        dark, light, or high-contrast\n"
 		"      --nav=MODE           buttons or gestures\n"
 		"      --dpi=N              display DPI (default from prefs)\n"
@@ -1527,6 +1541,7 @@ static int shell_parse_mode(const char*text,shell_mode_kind*mode){
 	if(!strcmp(text,"auto"))*mode=SHELL_MODE_AUTO;
 	else if(!strcmp(text,"desktop"))*mode=SHELL_MODE_DESKTOP;
 	else if(!strcmp(text,"mobile"))*mode=SHELL_MODE_MOBILE;
+	else if(!strcmp(text,"handheld"))*mode=SHELL_MODE_HANDHELD;
 	else return -1;
 	return 0;
 }
@@ -1542,6 +1557,7 @@ static int shell_parse_theme(const char*text,shell_theme_kind*theme){
 static shell_prefs_mode shell_mode_to_prefs(shell_mode_kind mode){
 	if(mode==SHELL_MODE_DESKTOP)return SHELL_PREFS_MODE_DESKTOP;
 	if(mode==SHELL_MODE_MOBILE)return SHELL_PREFS_MODE_MOBILE;
+	if(mode==SHELL_MODE_HANDHELD)return SHELL_PREFS_MODE_HANDHELD;
 	return SHELL_PREFS_MODE_AUTO;
 }
 
@@ -1556,6 +1572,8 @@ static void shell_sync_from_prefs(shell_state*state){
 		state->requested_mode=SHELL_MODE_DESKTOP;
 	else if(state->prefs.mode==SHELL_PREFS_MODE_MOBILE)
 		state->requested_mode=SHELL_MODE_MOBILE;
+	else if(state->prefs.mode==SHELL_PREFS_MODE_HANDHELD)
+		state->requested_mode=SHELL_MODE_HANDHELD;
 	else state->requested_mode=SHELL_MODE_AUTO;
 	if(state->prefs.theme==SHELL_PREFS_THEME_LIGHT)
 		state->theme_kind=SHELL_THEME_LIGHT;
@@ -2015,6 +2033,8 @@ static int shell_open_inputs(shell_state*state){
 		}
 		state->input_count++;
 		aux_lv_evdev_set_key_handler(input,shell_evdev_key,state);
+		if(shell_is_handheld(state))
+			aux_lv_evdev_set_event_handler(input,shell_evdev_event,state);
 	}
 	desktop_shell_input_specs_clear(&state->pending_inputs);
 	return 0;
@@ -2076,6 +2096,12 @@ static void shell_apply_wallpaper(shell_state*state,lv_obj_t*screen){
 }
 
 static void shell_resolve_mode(shell_state*state){
+	if(state->requested_mode==SHELL_MODE_HANDHELD){
+		state->ui_mode=SHELL_MODE_MOBILE;
+		state->mobile_view=SHELL_MOBILE_HOME;
+		desktop_shell_mobile_history_clear(&state->mobile_history);
+		return;
+	}
 	state->ui_mode=shell_prefs_mode_is_mobile(
 		state->prefs.mode,state->width,state->height
 	)?SHELL_MODE_MOBILE:SHELL_MODE_DESKTOP;
@@ -2086,6 +2112,11 @@ static void shell_resolve_mode(shell_state*state){
 }
 
 static void shell_update_safe_area(shell_state*state){
+	if(shell_is_handheld(state)){
+		state->status_h=0;
+		state->nav_h=0;
+		return;
+	}
 	shell_prefs_safe_area(
 		&state->prefs,state->width,state->height,&state->status_h,&state->nav_h
 	);
@@ -3434,7 +3465,66 @@ static int shell_cycle_window(shell_state*state){
 
 static int shell_handle_key(shell_state*state,uint16_t code,int32_t value){
 	bool pressed=value!=0;
+	desktop_shell_handheld_event handheld_event;
 	if(!state||value<0||value>2){errno=EINVAL;return -1;}
+	if(shell_is_handheld(state)&&desktop_shell_handheld_map_input(
+		&state->handheld,EV_KEY,code,value,&handheld_event)>0){
+		switch(handheld_event.action){
+		case DESKTOP_SHELL_HANDHELD_ACTION_FOCUS_LEFT:
+			aux_lv_window_inject_key(state->window,KEY_LEFT,value);
+			return 0;
+		case DESKTOP_SHELL_HANDHELD_ACTION_FOCUS_RIGHT:
+			aux_lv_window_inject_key(state->window,KEY_RIGHT,value);
+			return 0;
+		case DESKTOP_SHELL_HANDHELD_ACTION_FOCUS_UP:
+			aux_lv_window_inject_key(state->window,KEY_UP,value);
+			return 0;
+		case DESKTOP_SHELL_HANDHELD_ACTION_FOCUS_DOWN:
+			aux_lv_window_inject_key(state->window,KEY_DOWN,value);
+			return 0;
+		case DESKTOP_SHELL_HANDHELD_ACTION_ACTIVATE:
+			aux_lv_window_inject_key(state->window,KEY_ENTER,value);
+			return 0;
+		case DESKTOP_SHELL_HANDHELD_ACTION_BACK:
+			if(pressed)shell_nav_back(NULL);
+			return 0;
+		case DESKTOP_SHELL_HANDHELD_ACTION_HOME:
+			if(pressed)shell_nav_home(NULL);
+			return 0;
+		case DESKTOP_SHELL_HANDHELD_ACTION_MENU:
+			if(pressed)shell_set_shade_open(state,!state->shade_open);
+			return 0;
+		case DESKTOP_SHELL_HANDHELD_ACTION_PAUSE:
+			if(pressed){
+				if(state->handheld.phase==DESKTOP_SHELL_HANDHELD_ACTIVE){
+					if(desktop_shell_handheld_pause(
+						&state->handheld,shell_handheld_checkpoint,state
+					)<0)return -1;
+				}else if(desktop_shell_handheld_resume(&state->handheld)<0)
+					return -1;
+				shell_refresh_handheld_overlay(state);
+				(void)aux_lv_window_present(state->window);
+			}
+			return 0;
+		case DESKTOP_SHELL_HANDHELD_ACTION_SUSPEND:
+			if(pressed){
+				if(state->handheld.phase==DESKTOP_SHELL_HANDHELD_SUSPENDED){
+					if(desktop_shell_handheld_resume(&state->handheld)<0)
+						return -1;
+					aux_lv_window_set_refresh(state->window,true);
+				}else{
+					if(desktop_shell_handheld_suspend(
+						&state->handheld,shell_handheld_checkpoint,state
+					)<0)return -1;
+					aux_lv_window_set_refresh(state->window,false);
+				}
+				shell_refresh_handheld_overlay(state);
+				(void)aux_lv_window_present_full(state->window);
+			}
+			return 0;
+		default:break;
+		}
+	}
 	switch(code){
 	case KEY_LEFTALT:
 	case KEY_RIGHTALT:state->alt_pressed=pressed;break;
@@ -3531,6 +3621,42 @@ static int shell_evdev_key(void*opaque,uint16_t code,int32_t value){
 		return 0;
 	}
 	return shell_handle_key(state,code,value);
+}
+
+static int shell_evdev_event(
+	void*opaque,uint16_t type,uint16_t code,int32_t value
+){
+	shell_state*state=opaque;
+	desktop_shell_handheld_event event;
+	if(!shell_is_handheld(state))return 0;
+	if(type==EV_ABS&&value==0&&(code==ABS_HAT0X||code==ABS_HAT0Y)){
+		if(code==ABS_HAT0X){
+			aux_lv_window_inject_key(state->window,KEY_LEFT,0);
+			aux_lv_window_inject_key(state->window,KEY_RIGHT,0);
+		}else{
+			aux_lv_window_inject_key(state->window,KEY_UP,0);
+			aux_lv_window_inject_key(state->window,KEY_DOWN,0);
+		}
+		return 1;
+	}
+	if(desktop_shell_handheld_map_input(
+		&state->handheld,type,code,value,&event
+	)>0){
+		switch(event.action){
+		case DESKTOP_SHELL_HANDHELD_ACTION_FOCUS_LEFT:
+			aux_lv_window_inject_key(state->window,KEY_LEFT,value?1:0);return 1;
+		case DESKTOP_SHELL_HANDHELD_ACTION_FOCUS_RIGHT:
+			aux_lv_window_inject_key(state->window,KEY_RIGHT,value?1:0);return 1;
+		case DESKTOP_SHELL_HANDHELD_ACTION_FOCUS_UP:
+			aux_lv_window_inject_key(state->window,KEY_UP,value?1:0);return 1;
+		case DESKTOP_SHELL_HANDHELD_ACTION_FOCUS_DOWN:
+			aux_lv_window_inject_key(state->window,KEY_DOWN,value?1:0);return 1;
+		case DESKTOP_SHELL_HANDHELD_ACTION_ANALOG:
+			return code==ABS_RX||code==ABS_RY;
+		default:break;
+		}
+	}
+	return 0;
 }
 
 static void shell_search_focus(lv_event_t*event){
@@ -5098,6 +5224,58 @@ static void shell_refresh_mobile_workspace(shell_state*state){
 	shell_refresh_status_bar(state);
 }
 
+static int shell_handheld_checkpoint(void*opaque,uint32_t generation){
+	shell_state*state=opaque;
+	(void)generation;
+	if(!state)return -1;
+	if(!state->active_window_id)return 0;
+	/* The focused application receives the pause edge; durable state is its owner. */
+	return gui_wm_client_send_key(
+		state->wm_path,state->active_window_id,KEY_PAUSE,true
+	);
+}
+
+static void shell_refresh_handheld_overlay(shell_state*state){
+	lv_obj_t*label;
+	const char*text;
+	if(!shell_is_handheld(state)||!state->mobile_workspace)return;
+	if(state->handheld.phase==DESKTOP_SHELL_HANDHELD_ACTIVE){
+		if(state->handheld_overlay){
+			lv_obj_delete(state->handheld_overlay);
+			state->handheld_overlay=NULL;
+		}
+		return;
+	}
+	text=state->handheld.phase==DESKTOP_SHELL_HANDHELD_SUSPENDED?
+		"Suspended":"Paused";
+	if(!state->handheld_overlay){
+		state->handheld_overlay=lv_obj_create(state->mobile_workspace);
+		if(!state->handheld_overlay)return;
+		lv_obj_set_size(
+			state->handheld_overlay,(int32_t)state->width,(int32_t)state->height
+		);
+		lv_obj_set_style_bg_color(
+			state->handheld_overlay,state->theme.background,0
+		);
+		lv_obj_set_style_bg_opa(state->handheld_overlay,LV_OPA_COVER,0);
+		lv_obj_set_style_border_width(state->handheld_overlay,0,0);
+		lv_obj_set_style_pad_all(state->handheld_overlay,0,0);
+		lv_obj_set_flex_flow(state->handheld_overlay,LV_FLEX_FLOW_COLUMN);
+		lv_obj_set_flex_align(
+			state->handheld_overlay,LV_FLEX_ALIGN_CENTER,
+			LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER
+		);
+		shell_harden_chrome(state->handheld_overlay);
+	}
+	shell_clear_children(state->handheld_overlay);
+	label=lv_label_create(state->handheld_overlay);
+	if(!label)return;
+	aux_lv_label_setup_ttf(label,aux_lv_font_large(),0,text);
+	lv_obj_set_style_text_color(label,state->theme.foreground,0);
+	lv_obj_center(label);
+	lv_obj_move_foreground(state->handheld_overlay);
+}
+
 static void shell_task_signature_add(
 	uint64_t*signature,const void*value,size_t length
 ){
@@ -5227,6 +5405,38 @@ static void shell_build_mobile_ui(shell_state*state,lv_obj_t*screen){
 	uint32_t workspace_y;
 	uint32_t workspace_h,shade_height,shade_limit;
 	shell_update_safe_area(state);
+	if(shell_is_handheld(state)){
+		if(desktop_shell_handheld_init(
+			&state->handheld,state->width,state->height,true,true
+		)<0)return;
+		state->status_h=0;
+		state->nav_h=0;
+		state->mobile_status=NULL;
+		state->mobile_nav=NULL;
+		state->mobile_workspace=lv_obj_create(screen);
+		if(!state->mobile_workspace)return;
+		lv_obj_set_size(
+			state->mobile_workspace,(int32_t)state->width,(int32_t)state->height
+		);
+		lv_obj_align(state->mobile_workspace,LV_ALIGN_TOP_LEFT,0,0);
+		lv_obj_set_style_bg_color(state->mobile_workspace,state->theme.background,0);
+		lv_obj_set_style_bg_opa(state->mobile_workspace,LV_OPA_TRANSP,0);
+		lv_obj_set_style_border_width(state->mobile_workspace,0,0);
+		lv_obj_set_style_radius(state->mobile_workspace,0,0);
+		lv_obj_set_style_pad_all(state->mobile_workspace,0,0);
+		lv_obj_clear_flag(state->mobile_workspace,LV_OBJ_FLAG_SCROLLABLE);
+		lv_obj_set_scrollbar_mode(state->mobile_workspace,LV_SCROLLBAR_MODE_OFF);
+		lv_obj_add_flag(state->mobile_workspace,LV_OBJ_FLAG_CLICKABLE);
+		lv_obj_add_event_cb(state->mobile_workspace,shell_gesture_event,LV_EVENT_ALL,NULL);
+		shell_harden_chrome(state->mobile_workspace);
+		state->shade_limit=(int32_t)state->height;
+		state->shade_height=(int32_t)state->height;
+		state->mobile_shade=shell_create_shade_panel(state,screen);
+		shell_filter_apps(state);
+		shell_refresh_mobile_workspace(state);
+		shell_refresh_shade(state);
+		return;
+	}
 	workspace_y=state->status_h;
 	workspace_h=state->height>state->status_h+state->nav_h?
 		state->height-state->status_h-state->nav_h:1;
@@ -5630,6 +5840,13 @@ static int shell_build_ui(shell_state*state){
 	if(gui_window_client_get_info(aux_lv_window_client(state->window),&info)<0)return -1;
 	state->width=info.width;
 	state->height=info.height;
+	if(shell_is_handheld(state)&&(
+		state->width<=state->height||desktop_shell_handheld_init(
+			&state->handheld,state->width,state->height,true,true
+		)<0)){
+		errno=EINVAL;
+		return -1;
+	}
 	if(shell_sync_desktops(state)<0)return -1;
 	shell_resolve_mode(state);
 	shell_apply_theme(state);
@@ -5645,6 +5862,7 @@ static int shell_build_ui(shell_state*state){
 	state->mobile_app_next=NULL;
 	state->mobile_task_grid=NULL;
 	state->mobile_shade=NULL;
+	state->handheld_overlay=NULL;
 	state->shade_list=NULL;
 	state->shade_clear=NULL;
 	state->shade_session=NULL;
@@ -6624,9 +6842,14 @@ static void shell_observe_window_event(
  */
 static void shell_take_screen(shell_state*state){
 	gui_window_client*client=aux_lv_window_client(state->window);
+	char path[GUI_WINDOW_PATH_MAX];
 	(void)aux_lv_window_poll(state->window,0);
 	(void)gui_window_client_boot_logo(client,WINDOW_BOOT_LOGO_EXIT,0,0,0);
-	(void)gui_window_client_set_visible(client,true,1);
+	if(shell_is_handheld(state)&&gui_wm_client_path(
+		state->output,path,sizeof(path)
+	)==0&&gui_wm_client_show_fullscreen(path,aux_lv_window_id(state->window))==0)
+		(void)0;
+	else (void)gui_window_client_set_visible(client,true,1);
 	(void)gui_window_client_boot_logo(client,WINDOW_BOOT_LOGO_DONE,0,0,0);
 	/* A boot menu that chose the desktop stays up until now; it may go. */
 	(void)aux_lv_window_poll(state->window,0);
@@ -6653,8 +6876,10 @@ static int shell_open(shell_state*state){
 		.height=caps.height,
 		.dpi=state->prefs.dpi?state->prefs.dpi:SHELL_PREFS_DPI_DEFAULT,
 		.title="Desktop Shell",
-		.disable_keypad=true,
-		.no_keyboard_focus=true,
+		.fullscreen=shell_is_handheld(state),
+		.disable_keypad=!shell_is_handheld(state),
+		.disable_cursor=shell_is_handheld(state),
+		.no_keyboard_focus=!shell_is_handheld(state),
 		/* Shown once painted, fading in: see shell_take_screen. */
 		.start_hidden=true,
 		.own_accessibility=true,

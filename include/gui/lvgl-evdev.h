@@ -39,6 +39,8 @@ struct aux_lv_evdev{
 	size_t partial_size;
 	int(*key_handler)(void*opaque,uint16_t code,int32_t value);
 	void*key_handler_opaque;
+	int(*event_handler)(void*opaque,uint16_t type,uint16_t code,int32_t value);
+	void*event_handler_opaque;
 };
 
 typedef struct aux_lv_evdev aux_lv_evdev;
@@ -48,6 +50,11 @@ extern int aux_lv_evdev_open(
 );
 extern void aux_lv_evdev_set_key_handler(
 	aux_lv_evdev*input,int(*handler)(void*opaque,uint16_t code,int32_t value),void*opaque
+);
+extern void aux_lv_evdev_set_event_handler(
+	aux_lv_evdev*input,
+	int(*handler)(void*opaque,uint16_t type,uint16_t code,int32_t value),
+	void*opaque
 );
 extern void aux_lv_evdev_close(aux_lv_evdev*input);
 extern int aux_lv_evdev_poll(aux_lv_evdev*input,aux_lv_window*window);

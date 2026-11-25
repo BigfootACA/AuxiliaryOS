@@ -47,7 +47,7 @@ static void test_defaults_and_round_trip(const char*path){
 	shell_prefs_set_ui_dpi(SHELL_PREFS_DPI_DEFAULT*2U);
 	check(shell_prefs_px(34)==68&&shell_prefs_px(2)==4,"chrome scales with the ui dpi");
 	shell_prefs_set_ui_dpi(0);
-	first.mode=SHELL_PREFS_MODE_MOBILE;
+	first.mode=SHELL_PREFS_MODE_HANDHELD;
 	first.theme=SHELL_PREFS_THEME_HIGH_CONTRAST;
 	first.nav=SHELL_PREFS_NAV_GESTURES;
 	first.gesture_sensitivity=2;

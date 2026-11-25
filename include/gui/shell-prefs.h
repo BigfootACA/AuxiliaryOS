@@ -28,6 +28,7 @@ typedef enum shell_prefs_mode{
 	SHELL_PREFS_MODE_AUTO,
 	SHELL_PREFS_MODE_DESKTOP,
 	SHELL_PREFS_MODE_MOBILE,
+	SHELL_PREFS_MODE_HANDHELD,
 }shell_prefs_mode;
 
 typedef enum shell_prefs_theme{
