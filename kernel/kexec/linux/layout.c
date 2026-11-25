@@ -37,12 +37,50 @@ static bool fit(uint64_t base,uint64_t end,const arm64_image_header*header,size_
 	return true;
 }
 
+static bool overlaps(uint64_t base,size_t size,uint64_t reserved,uint64_t reserved_size){
+	return base<reserved+reserved_size&&reserved<base+size;
+}
+
+static bool layout_conflict(const kexec_linux_layout*layout,const kexec_reserved_range*reserved,size_t count,uint64_t*blocked){
+	bool conflict=false;
+	for(size_t index=0;index<count;index++){
+		const kexec_reserved_range*range=reserved+index;
+		bool hit=(layout->kernel_size&&overlaps(layout->kernel,layout->kernel_size,range->base,range->size))||
+			(layout->initrd_size&&overlaps(layout->initrd,layout->initrd_size,range->base,range->size))||
+			(layout->dtb_size&&overlaps(layout->dtb,layout->dtb_size,range->base,range->size));
+		if(hit){
+			conflict=true;
+			*blocked=MAX(*blocked,range->base+range->size);
+		}
+	}
+	return conflict;
+}
+
+static bool fit_range(uint64_t base,uint64_t end,const arm64_image_header*header,size_t initrd,size_t dtb,
+	const kexec_reserved_range*reserved,size_t count,kexec_linux_layout*out){
+	uint64_t blocked=0;
+	for(size_t attempt=0;attempt<=count&&base<=end;attempt++){
+		if(!fit(base,end,header,initrd,dtb,out))return false;
+		blocked=0;
+		if(!layout_conflict(out,reserved,count,&blocked))return true;
+		if(blocked>UINT64_MAX-(ARM64_IMAGE_PLACEMENT-1))return false;
+		uint64_t next=round_up(blocked,ARM64_IMAGE_PLACEMENT);
+		if(next<=base)return false;
+		base=next;
+	}
+	return false;
+}
+
 int kexec_linux_find_layout(const arm64_image_header*header,size_t initrd,size_t dtb,kexec_linux_layout*out){
 	if(!header||!out||!dtb||!header->image_size)return EINVAL;
+	kexec_reserved_range reserved[KEXEC_RESERVED_MAX];
+	size_t reserved_count=0;
+	int error=kexec_reserved_snapshot(reserved,KEXEC_RESERVED_MAX,&reserved_count,NULL);
+	if(error)return error;
 	memory_map*maps=calloc(MEM_MAP_MAX,sizeof(*maps));
 	if(!maps)return ENOMEM;
 	size_t count=0;
-	int error=mm_inventory_copy_map(maps,MEM_MAP_MAX,&count);
+	error=mm_inventory_copy_map(maps,MEM_MAP_MAX,&count);
 	if(error)goto done;
 	uint64_t first=0,end=0;
 	bool have=false,found=false;
@@ -56,7 +94,7 @@ int kexec_linux_find_layout(const arm64_image_header*header,size_t initrd,size_t
 		if(ram(range)){
 			if(have&&range->base==end)end=range->base+range->size;
 			else{
-				if(have&&fit(first,end,header,initrd,dtb,out)){
+				if(have&&fit_range(first,end,header,initrd,dtb,reserved,reserved_count,out)){
 					found=true;
 					break;
 				}
@@ -65,14 +103,14 @@ int kexec_linux_find_layout(const arm64_image_header*header,size_t initrd,size_t
 				have=true;
 			}
 		}else if(have){
-			if(fit(first,end,header,initrd,dtb,out)){
+			if(fit_range(first,end,header,initrd,dtb,reserved,reserved_count,out)){
 				found=true;
 				break;
 			}
 			have=false;
 		}
 	}
-	if(!found&&have)found=fit(first,end,header,initrd,dtb,out);
+	if(!found&&have)found=fit_range(first,end,header,initrd,dtb,reserved,reserved_count,out);
 	if(!found)error=EADDRNOTAVAIL;
 done:
 	free(maps);

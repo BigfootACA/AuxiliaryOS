@@ -375,6 +375,24 @@ done:
 	free(tree);
 }
 
+static bool layout_overlaps_reservation(const kexec_linux_layout*layout){
+	return (layout->kernel_size&&kexec_physical_reserved_range(layout->kernel,layout->kernel_size))||
+		(layout->initrd_size&&kexec_physical_reserved_range(layout->initrd,layout->initrd_size))||
+		(layout->dtb_size&&kexec_physical_reserved_range(layout->dtb,layout->dtb_size));
+}
+
+static void layout_reservation(void){
+	arm64_image_header header={.image_size=PAGE_SIZE};
+	kexec_linux_layout first={0},next={0};
+	int error=kexec_linux_find_layout(&header,0,PAGE_SIZE,&first);
+	if(!check(!error,"find the first valid native Image layout"))return;
+	if(!check(!kexec_reserve_physical(first.kernel,PAGE_SIZE),
+		"reserve the first layout's kernel target"))return;
+	error=kexec_linux_find_layout(&header,0,PAGE_SIZE,&next);
+	check(!error&&next.kernel!=first.kernel,"relayout around an independently reserved target page");
+	check(!layout_overlaps_reservation(&next),"the replacement layout avoids every physical reservation");
+}
+
 static int selftest(void){
 	passed=failed=0;
 	stream_and_entry();
@@ -383,6 +401,7 @@ static int selftest(void){
 	control_exclusion();
 	file_without_memory();
 	file_reserved_memory();
+	layout_reservation();
 	file_late_physical_range();
 	log_info("native kexec core self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
