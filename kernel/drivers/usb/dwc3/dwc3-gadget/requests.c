@@ -357,18 +357,20 @@ static int dwc3_ep0_queue_op(usb_ep*usb_ep,usb_request*usb_request){
 	dwc3_request*request=dwc3_request_from_usb(usb_request);
 	dwc3_gadget*g=ep?ep->gadget:NULL;
 	unsigned generation;
-	bool abort_delayed=false,data,direction_in;
+	bool abort_delayed=false,data,status,direction_in;
 	uintn_t flags;
 	int r=0;
 	if(unlikely(!g||!request||request->dep!=ep||ep->physical!=0U))RET(EINVAL);
 	flags=spinlock_lock_irqsave(&g->lock);
 	data=g->ep0_state==DWC3_EP0_DATA;
+	status=!usb_request->length&&(g->ep0_delayed_status||
+		(g->ep0_state==DWC3_EP0_STATUS&&!g->ep0_three_stage));
 	direction_in=g->ep0_expect_in;
 	generation=g->setup_generation;
 	if(
 		!g->active||g->stopping||!g->running||!g->connected||
-		g->ep0_request||(!data&&!(g->ep0_delayed_status&&!usb_request->length))
-	)r=data||g->ep0_delayed_status?EBUSY:ESHUTDOWN;
+		g->ep0_request||(!data&&!status)
+	)r=data||status||g->ep0_delayed_status?EBUSY:ESHUTDOWN;
 	spinlock_unlock_irqrestore(&g->lock,flags);
 	if(r)return r;
 	if(data&&(r=dwc3_map_request(&g->eps[direction_in?1U:0U],request,direction_in))!=0)return r;
@@ -383,7 +385,7 @@ static int dwc3_ep0_queue_op(usb_ep*usb_ep,usb_request*usb_request){
 	request->total_trbs=0;
 	request->started=false;
 	if(data)r=dwc3_ep0_prepare_data_locked(g,request,false);
-	else{
+	else if(g->ep0_delayed_status){
 		g->ep0_delayed_status=false;
 		g->ep0_completing_delayed=true;
 		if(g->ep0_state==DWC3_EP0_STATUS&&g->eps[dwc3_ep0_status_direction(g)?1U:0U].not_ready)

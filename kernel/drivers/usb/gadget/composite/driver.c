@@ -15,6 +15,7 @@
 #include"composite.h"
 #include <kernel/core/cmdline.h>
 #include <kernel/core/boot.h>
+#include<kernel/task/task-api.h>
 #include<kernel/time/timer.h>
 
 static usb_composite_state composite;
@@ -163,6 +164,8 @@ static int composite_insert_driver(
 		unlikely(
 			!driver||!driver->name||!driver->name[0]||!driver->interface_count||
 			!driver->describe||!driver->set_configuration||
+			(driver->standalone&&!driver->optional)||
+			(driver->device_identity&&!driver->standalone)||
 			driver->endpoint_count>USB_FUNCTION_MAX_ENDPOINTS||
 			(driver->endpoint_count&&!driver->endpoints)
 		)
@@ -191,6 +194,7 @@ static int composite_collect_selection(
 	r = usb_composite_select_drivers(selection, drivers, count);
 	if (r)
 		return r;
+	for(unsigned i=0;i<*count;i++)if(drivers[i]->standalone&&*count!=1)return EINVAL;
 	for(unsigned i=0;i<*count;i++)if(drivers[i]->exclusive_group)
 		for(unsigned j=0;j<i;j++)if(drivers[j]->exclusive_group&&
 			!strcmp(drivers[i]->exclusive_group,drivers[j]->exclusive_group))return EBUSY;
@@ -278,6 +282,14 @@ int usb_composite_setup(usb_gadget*gadget,const usb_ctrlrequest*request){
 		if(r!=ENOTSUP){
 			if(r)return r;
 			return composite_queue_control(state,response_length,length);
+		}
+	}
+	if((request->bRequestType&(USB_TYPE_MASK|USB_RECIP_MASK))==(USB_TYPE_VENDOR|USB_RECIP_DEVICE)){
+		for(unsigned i=0;i<state->function_count;i++){
+			function=&state->functions[i];
+			if(!function->driver->device_setup)continue;
+			r=function->driver->device_setup(function,request);
+			if(r!=ENOTSUP)return r;
 		}
 	}
 	if(
@@ -421,6 +433,26 @@ static usb_gadget_driver composite_driver={
 	.reset=composite_reset,
 	.endpoint_cleared=composite_endpoint_cleared,
 };
+
+int usb_composite_reenumerate(usb_function*function,bool(*activate)(usb_function*,bool)){
+	usb_gadget*gadget;
+	int r;
+	if(!function||!activate)return EINVAL;
+	/* Unbind may cancel the calling work while holding composition_lock. */
+	if((r=mutex_trylock(&composition_lock)))return r;
+	gadget=function->gadget;
+	if(!gadget||composite_driver.gadget!=gadget||!function->bound){r=ENODEV;goto out;}
+	if((r=usb_gadget_disconnect(gadget)))goto restore;
+	task_msleep(100);
+	if(!activate(function,true)){r=ENOTCONN;goto restore;}
+	if(!(r=usb_gadget_connect(gadget)))goto out;
+restore:
+	activate(function,false);
+	(void)usb_gadget_connect(gadget);
+out:
+	mutex_unlock(&composition_lock);
+	return r;
+}
 
 int usb_composite_get_functions(char*selection,size_t capacity){
 	const char*value;

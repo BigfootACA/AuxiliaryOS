@@ -264,7 +264,7 @@ static bool sunxi_musb_ep0_can_queue_locked(sunxi_musb*musb,usb_request*request)
 	if(!musb->gadget_active||!musb->gadget_started||musb->gadget_event_blocked||musb->removing)return false;
 	if(musb->ep0_state==SUNXI_MUSB_EP0_DATA_IN||musb->ep0_state==SUNXI_MUSB_EP0_DATA_OUT)return true;
 	return musb->ep0_state==SUNXI_MUSB_EP0_STATUS_IN&&
-		musb->ep0_delayed_status&&!request->length;
+		!request->length&&(musb->ep0_delayed_status||(!musb->ep0_host_length&&musb->ep0_setup_pending));
 }
 
 static dma_direction sunxi_musb_request_dma_direction(const sunxi_musb_ep*ep){

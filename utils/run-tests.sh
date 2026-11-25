@@ -256,6 +256,7 @@ VALID_GROUPS="$VALID_GROUPS fastboot"
 VALID_GROUPS="$VALID_GROUPS desktop-radio"
 VALID_GROUPS="$VALID_GROUPS ff-car"
 VALID_GROUPS="$VALID_GROUPS recycler file-manager log-viewer"
+VALID_GROUPS="$VALID_GROUPS usb-accessory"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4 uas"
 VALID_GROUPS="$VALID_GROUPS storage usb"
@@ -1475,6 +1476,7 @@ run_case(){
 		pkgd)memory=512;;
 		bootmenu|desktop-session)memory=512;;
 		ktools-sensor-native|sensor-credential-drop)memory=512;;
+		usb-accessory)memory=512;;
 		nettools|nettools-smp2|nettools-masquerade)memory=1024;;
 	storage|device-policy|device-acl|security-user)memory=512;;
 	# The bugreport group collects the diagnostics of the whole system
@@ -5298,6 +5300,15 @@ if [ "${ARCH:-arm64}" = arm64 ]&&{ group_selected adb||group_selected adb-tcp; }
 		tail -30 "$LOGDIR/adb-shell-user.log"
 		FAILURES=$((FAILURES+1))
 	fi
+fi
+
+if [ "${CONFIG_USB_GADGET:-n}" = y ]&&[ "${CONFIG_USB_DWC3:-n}" = y ];then
+	run_case "usb-accessory" 2 yes "loglevel=6 driver_selftest=usb-accessory kernel_only_test"
+	expect_in "usb-accessory" "$LOGDIR/usb-accessory.log" \
+		'USB accessory self test done: [1-9][0-9]* passed, 0 failed' \
+		"AOA negotiation, re-enumeration and bulk I/O handle invalid and stale requests"
+else
+	say "  skip usb-accessory: USB gadget or DWC3 is not enabled"
 fi
 
 if [ "${CONFIG_FUSE_FS:-n}" = y ];then

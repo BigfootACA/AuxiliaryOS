@@ -18,3 +18,4 @@ include $(TOPDIR)/kernel/drivers/usb/gadget/fastboot/Makefile
 target-kernel-drivers-usb-gadget += $(target-kernel-drivers-usb-gadget-fastboot)
 include $(TOPDIR)/kernel/drivers/usb/gadget/still-image/Makefile
 target-kernel-drivers-usb-gadget += $(target-kernel-drivers-usb-gadget-still-image)
+target-kernel-drivers-usb-gadget += $(O)/kernel/drivers/usb/gadget/accessory/driver.c.o

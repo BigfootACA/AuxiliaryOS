@@ -57,6 +57,7 @@ typedef struct composition_model{
 	usb_ctrlrequest control;
 	uint8_t setup[DWC3_SETUP_BUFFER_SIZE],bounce[DWC3_BOUNCE_SIZE];
 	completion event_done,request_entered,request_returned;
+	completion connected;
 	completion transfer_ready[MODEL_EPS];
 	completion callback_entered,callback_release,disconnect_started;
 	usb_request_complete_fn adb_complete;
@@ -151,7 +152,10 @@ static int model_pullup(usb_gadget*gadget,bool connected){
 		}
 	}
 	int r=dwc3_gadget_ops.pullup(gadget,connected);
-	if(!r){if(connected)m->connects++;else m->disconnects++;}
+	if(!r){
+		if(connected){m->connects++;complete(&m->connected);}
+		else m->disconnects++;
+	}
 	return r;
 }
 
@@ -178,6 +182,7 @@ static void model_init(composition_model*m){
 	usb_ep*previous=NULL;
 	strlcpy(m->dev.id,"usb-composition-model",sizeof(m->dev.id));
 	completion_init(&m->event_done,"usb-model-event");
+	completion_init(&m->connected,"usb-model-connected");
 	completion_init(&m->request_entered,"usb-model-request-entered");
 	completion_init(&m->request_returned,"usb-model-request");
 	completion_init(&m->callback_entered,"usb-model-callback");
@@ -237,8 +242,10 @@ static bool model_event(composition_model*m,uint32_t raw){
 	}
 }
 
-static bool model_control(composition_model*m,usb_ctrlrequest request,uint8_t*data,size_t capacity,size_t*length){
+static bool model_control_data(composition_model*m,usb_ctrlrequest request,uint8_t*data,size_t capacity,size_t*length,
+	const void*out,size_t out_length){
 	dwc3_gadget*g=&m->controller;
+	bool in=(request.bRequestType&USB_DIR_IN)!=0;
 	if(g->ep0_state!=DWC3_EP0_SETUP)return false;
 	memcpy(g->control,&request,sizeof(request));
 	g->ep0_trbs[0].ctrl&=~DWC3_TRB_CTRL_HWO;
@@ -249,13 +256,22 @@ static bool model_control(composition_model*m,usb_ctrlrequest request,uint8_t*da
 		usb_request*req=&g->ep0_request->request;
 		if(length)*length=req->length;
 		if(data)memcpy(data,req->buf,MIN(req->length,capacity));
-		g->ep0_trbs[0].size=0;
-		if(!model_event(m,2U|(DWC3_DEPEVT_XFERCOMPLETE<<6)))return false;
+		if(!in){
+			if(!out||out_length>req->length)return false;
+			memcpy(req->buf,out,out_length);
+			dma_sync_single_for_device(g->dma_dev,req->dma,req->length,DMA_TO_DEVICE);
+		}
+		g->ep0_trbs[0].size=in?0: (uint32_t)(req->length-out_length);
+		if(!model_event(m,(in?2U:0U)|(DWC3_DEPEVT_XFERCOMPLETE<<6)))return false;
 	}
-	unsigned physical=usb_get_le16(&request.wLength)?0:1;
+	unsigned physical=in?0:1;
 	if(!model_event(m,(physical<<1)|(DWC3_DEPEVT_XFERNOTREADY<<6)|(DWC3_DEPEVT_CTRL_STATUS<<12)))return false;
 	g->ep0_trbs[0].size=0;
 	return model_event(m,(physical<<1)|(DWC3_DEPEVT_XFERCOMPLETE<<6));
+}
+
+static bool model_control(composition_model*m,usb_ctrlrequest request,uint8_t*data,size_t capacity,size_t*length){
+	return model_control_data(m,request,data,capacity,length,NULL,0);
 }
 
 static bool counter_path_readable(const char*path){
@@ -1925,6 +1941,183 @@ out:
 	}
 	check(!del_disk(&m->disk),"release block claims and unpublish the generated source");
 }
+
+static usb_ctrlrequest accessory_request(uint8_t request,bool in,uint16_t index,uint16_t length){
+	return (usb_ctrlrequest){
+		.bRequestType=USB_TYPE_VENDOR|(in?USB_DIR_IN:USB_DIR_OUT),.bRequest=request,
+		.wIndex=usb_cpu_to_le16(index),.wLength=usb_cpu_to_le16(length),
+	};
+}
+
+static int accessory_dispatch(composition_model*m,usb_ctrlrequest request){
+	uint8_t response[2];
+	size_t length;
+	bool internal;
+	return usb_gadget_dispatch_setup(&m->controller.gadget,&request,
+		response,sizeof(response),&length,&internal);
+}
+
+static bool accessory_id(composition_model*m,uint16_t vid,uint16_t pid){
+	uint8_t data[sizeof(usb_device_descriptor)];
+	size_t length;
+	usb_ctrlrequest request={
+		.bRequestType=USB_DIR_IN,.bRequest=USB_REQ_GET_DESCRIPTOR,
+		.wValue=usb_cpu_to_le16(USB_DT_DEVICE<<8),.wLength=usb_cpu_to_le16(sizeof(data)),
+	};
+	return model_control(m,request,data,sizeof(data),&length)&&length==sizeof(data)&&
+		usb_get_le16(data+8)==vid&&usb_get_le16(data+10)==pid;
+}
+
+static int accessory_call(ipcbus_kconn*conn,const char*method,int64_t generation,const void*tx,size_t tx_len,
+	void*reply,size_t capacity,size_t*len){
+	ipcbus_writer w;
+	const void*data;
+	size_t length,unused;
+	int r,status=0;
+	ipcbus_writer_init(&w,NULL,0);
+	if(generation){
+		ipcbus_write_map_begin(&w);
+		ipcbus_write_key(&w,"generation");ipcbus_write_int(&w,generation);
+		if(tx){ipcbus_write_key(&w,"data");ipcbus_write_blob(&w,tx,tx_len);}
+		ipcbus_write_map_end(&w);
+	}else ipcbus_write_null(&w);
+	r=ipcbus_writer_finish(&w,&data,&length);
+	if(!r)r=ipcbus_kconn_call(conn,"/kernel/usb/gadget/accessory",method,data,length,
+		reply,capacity,len?:&unused,&status,selftest_wait_budget());
+	ipcbus_writer_fini(&w);
+	return r?:status<0?-status:status;
+}
+
+static int64_t accessory_online(ipcbus_kconn*conn,const char*model){
+	uint64_t reply[256];
+	size_t length,size;
+	int64_t generation;
+	bool online=false;
+	if(accessory_call(conn,"Info",0,NULL,0,reply,sizeof(reply),&length))return -1;
+	ipcbus_view info=ipcbus_view_root(reply,length,NULL);
+	if(!ipcbus_view_bool(ipcbus_view_get(info,"online"),&online)||
+	   !ipcbus_view_int(ipcbus_view_get(info,"generation"),&generation))return -1;
+	if(!model)return !online&&!generation?0:-1;
+	const char*name=ipcbus_view_string(ipcbus_view_get(info,"model"),&size);
+	return online&&generation>0&&name&&size==strlen(model)&&!memcmp(name,model,size)?generation:-1;
+}
+
+static bool accessory_begin_start(composition_model*m,usb_ctrlrequest start){
+	dwc3_gadget*g=&m->controller;
+	memcpy(g->control,&start,sizeof(start));
+	g->ep0_trbs[0].ctrl&=~DWC3_TRB_CTRL_HWO;
+	g->ep0_trbs[0].size=0;
+	return model_event(m,DWC3_DEPEVT_XFERCOMPLETE<<6)&&g->ep0_state==DWC3_EP0_STATUS;
+}
+
+static bool accessory_status(composition_model*m,unsigned status){
+	dwc3_gadget*g=&m->controller;
+	if(!model_event(m,2U|(DWC3_DEPEVT_XFERNOTREADY<<6)|(DWC3_DEPEVT_CTRL_STATUS<<12)))return false;
+	g->ep0_trbs[0].size=0;
+	return model_event(m,2U|(DWC3_DEPEVT_XFERCOMPLETE<<6)|(status<<12));
+}
+
+static int accessory_selftest(void){
+	static const char maker[]="Fixture",name[]="USB client";
+	static const uint8_t tx[]={0x17,0,0xff,0x63},rx[]={0xa5,0,0x01};
+	composition_model*m=zalloc(sizeof(*m));
+	ipcbus_kconn*conn=NULL;
+	usb_function*f;
+	char previous[2048];
+	uint8_t version[2];
+	uint64_t reply[32];
+	size_t length,size;
+	int r;
+	passed=failed=0;
+	if(!m)return ENOMEM;
+	model_init(m);
+	if((r=usb_composite_get_functions(previous,sizeof(previous))))goto done;
+	if((r=usb_composite_set_functions("adb")))goto done;
+	r=usb_add_gadget_udc(&m->dev,&m->controller.gadget);
+	check(!r&&enumerate(m,1),"enumerate the unmodified ADB composition");
+	if(r)goto restore;
+	usb_ctrlrequest protocol=accessory_request(51,true,0,2);
+	usb_ctrlrequest start=accessory_request(53,false,0,0);
+	check(accessory_dispatch(m,protocol)==ENOTSUP,"ADB-only rejects accessory negotiation");
+	r=usb_composite_set_functions("accessory");
+	check(!r,"select the opt-in USB accessory function");
+	if(r)goto restore;
+	check(usb_composite_validate_functions("adb,accessory")==EINVAL,"reject an unsupported combined accessory identity");
+	check(enumerate(m,1)&&accessory_id(m,0x1d6b,0x1040),"enumerate the standby identity");
+	f=model_function(m,"accessory");
+	if(!f)goto restore;
+	dwc3_ep*out=dwc3_ep_from_usb(f->endpoints[0]),*in=dwc3_ep_from_usb(f->endpoints[1]);
+	check(!(out->ep.enabled||in->ep.enabled),"keep bulk endpoints disabled before START");
+	check(accessory_dispatch(m,start)==EINVAL&&accessory_dispatch(m,accessory_request(51,false,0,2))==EINVAL,
+		"reject out-of-order START and wrong GET_PROTOCOL direction");
+	check(model_control(m,protocol,version,sizeof(version),&length)&&length==2&&usb_get_le16(version)==1,
+		"report the AOA 1 wire version");
+	check(accessory_dispatch(m,accessory_request(52,false,6,1))==EINVAL&&
+	      accessory_dispatch(m,accessory_request(52,false,0,257))==EINVAL&&
+	      accessory_dispatch(m,accessory_request(54,false,0,0))==ENOTSUP,
+		"reject invalid string indices and lengths and unsupported HID");
+	check(model_control_data(m,accessory_request(52,false,0,sizeof(maker)),NULL,0,NULL,maker,sizeof(maker)),
+		"receive manufacturer data on EP0 OUT");
+	check(model_control_data(m,accessory_request(52,false,1,sizeof(name)-1),NULL,0,NULL,name,sizeof(name)-1)&&
+		accessory_dispatch(m,start)==EINVAL,"require a terminated model string before START");
+	check(model_control_data(m,accessory_request(52,false,1,sizeof(name)),NULL,0,NULL,name,sizeof(name)),
+		"receive the terminated model name");
+	completion_reinit(&m->connected);
+	unsigned disconnects=m->disconnects;
+	check(accessory_begin_start(m,start)&&m->disconnects==disconnects,
+		"queue START without disconnecting before the status stage");
+	check(accessory_status(m,DWC3_DEPEVT_STATUS_BUSERR)&&accessory_id(m,0x1d6b,0x1040)&&
+		m->disconnects==disconnects,"discard START when its status stage fails");
+	bool started=accessory_begin_start(m,start)&&accessory_status(m,0)&&
+		!selftest_wait_completion(&m->connected);
+	check(started&&m->disconnects==disconnects+1,"reenumerate only after START is acknowledged");
+	if(!started)goto restore;
+	check(enumerate(m,1)&&accessory_id(m,0x18d1,0x2d00)&&out->ep.enabled&&in->ep.enabled,
+		"enumerate AOA-only VID/PID with the two active bulk endpoints");
+	r=ipcbus_kconn_create(65536,&conn);
+	check(!r,"connect to the local accessory transport");
+	if(r)goto restore;
+	int64_t generation=accessory_online(conn,name);
+	check(generation>0,"publish only the current accessory metadata and generation");
+	if(generation<1)goto restore;
+	check(accessory_call(conn,"Send",generation+1,tx,sizeof(tx),NULL,0,NULL)==ESTALE&&
+		accessory_call(conn,"Send",generation,tx,0,NULL,0,NULL)==EINVAL,
+		"reject a stale sender and empty transfer");
+	r=accessory_call(conn,"Send",generation,tx,sizeof(tx),NULL,0,NULL);
+	dwc3_request*pending=in->active;
+	check(!r&&pending&&pending->request.length==sizeof(tx)&&!memcmp(pending->request.buf,tx,sizeof(tx))&&
+		accessory_call(conn,"Send",generation,tx,sizeof(tx),NULL,0,NULL)==EAGAIN&&
+		finish_transfer(m,in,NULL,sizeof(tx)),"send bytes over bulk IN with one request of backpressure");
+	check(accessory_call(conn,"Receive",generation,NULL,0,reply,sizeof(reply),&length)==EAGAIN&&
+		finish_transfer(m,out,rx,sizeof(rx))&&
+		!accessory_call(conn,"Receive",generation,NULL,0,reply,sizeof(reply),&length),
+		"receive host bytes over bulk OUT");
+	const void*data=ipcbus_view_blob(ipcbus_view_root(reply,length,NULL),&size);
+	check(data&&size==sizeof(rx)&&!memcmp(data,rx,size),"preserve short binary bulk data");
+	check(accessory_call(conn,"Receive",generation,NULL,0,reply,sizeof(reply),&length)==EAGAIN&&
+		enumerate(m,1)&&accessory_online(conn,name)>generation&&
+		accessory_call(conn,"Receive",generation,NULL,0,reply,sizeof(reply),&length)==ESTALE,
+		"abort pending transfers and retire the generation on USB reset");
+	check(model_event(m,1U|(DWC3_DEVICE_EVENT_DISCONNECT<<8))&&accessory_online(conn,NULL)==0&&
+		accessory_call(conn,"Send",generation,tx,sizeof(tx),NULL,0,NULL)==ENOTCONN&&
+		enumerate(m,1)&&accessory_id(m,0x1d6b,0x1040)&&accessory_dispatch(m,start)==EINVAL,
+		"discard metadata and return to standby after disconnect");
+restore:
+	if(conn)ipcbus_kconn_destroy(conn);
+	if(m->controller.gadget.registered){
+		int remove=usb_del_gadget_udc(&m->controller.gadget);
+		check(!remove,"release the accessory UDC and its requests");
+		if(remove)return remove;
+	}
+	(void)dwc3_stop_event_worker(&m->controller);
+	check(!usb_composite_set_functions(previous),"restore the boot composition");
+done:
+	free(m);
+	log_info("=== USB accessory self test done: %u passed, %u failed ===",passed,failed);
+	return failed?EIO:r;
+}
+
+REGISTER_DRIVER_SELFTEST(usb_accessory,"usb-accessory","USB accessory self test",accessory_selftest,SELFTEST_EXPLICIT);
 
 static int composition_selftest(void){
 	composition_model*m=zalloc(sizeof(*m));

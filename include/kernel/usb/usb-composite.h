@@ -38,6 +38,7 @@ struct usb_function_driver{
 	const usb_os_descriptor*os;
 	bool optional;
 	bool has_iad;
+	bool standalone;
 	const char*exclusive_group;
 	int(*bind)(usb_function*function);
 	void(*unbind)(usb_function*function);
@@ -46,6 +47,8 @@ struct usb_function_driver{
 		void*buffer,size_t capacity,size_t*length
 	);
 	int(*setup)(usb_function*function,const usb_ctrlrequest*request);
+	int(*device_setup)(usb_function*function,const usb_ctrlrequest*request);
+	bool(*device_identity)(usb_function*function,uint16_t*vendor,uint16_t*product);
 	int(*set_configuration)(usb_function*function,uint8_t configuration);
 	int(*set_interface)(usb_function*function,uint8_t interface,uint8_t alternate);
 	const char*(*get_string)(usb_function*function,uint8_t index);
@@ -85,6 +88,7 @@ extern int usb_composite_ep0_queue(
 	usb_function*function,void*buffer,size_t length,
 	usb_request_complete_fn complete,void*context
 );
+extern int usb_composite_reenumerate(usb_function*function,bool(*activate)(usb_function*,bool));
 
 #define REGISTER_USB_FUNCTION(_name,_driver) \
 	INITDATA(_name,INITDATA_USB_FUNCTION,_driver)
