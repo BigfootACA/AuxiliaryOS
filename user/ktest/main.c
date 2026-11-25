@@ -5403,6 +5403,8 @@ static void test_ident(void){
 static void test_mprotect(void){
 	unsigned char*p;
 	size_t len=4*PAGE;
+	pid_t child;
+	int status;
 	if(!(p=do_mmap(len))){
 		check(false,"mmap for the mprotect test");
 		return;
@@ -5418,6 +5420,20 @@ static void test_mprotect(void){
 	check(p[0]==0x31&&p[2*PAGE]==0x32,"the pages either side are still writable");
 	// a read only page is still readable, and holds what was written before
 	check(p[PAGE]==0x24,"the protected page keeps its contents");
+	p[3*PAGE]=0x44;
+	check(syscall(SYS_MPROTECT,(uintn_t)(p+3*PAGE),PAGE,PROT_NONE)==0,
+		"mprotect a resident page to PROT_NONE");
+	child=fork();
+	if(!child){
+		volatile unsigned char value=p[3*PAGE];
+		_exit(value==0x44?0:2);
+	}
+	check(child>0&&waitpid(child,&status,0)==child&&WIFSIGNALED(status)&&
+		WTERMSIG(status)==SIGSEGV,
+		"a resident PROT_NONE page rejects user reads");
+	check(syscall(SYS_MPROTECT,(uintn_t)(p+3*PAGE),PAGE,
+		PROT_READ|PROT_WRITE)==0,
+		"restore a resident PROT_NONE page");
 	// and giving write back has to work
 	check(
 		syscall(SYS_MPROTECT,(uintn_t)(p+PAGE),PAGE,PROT_READ|PROT_WRITE)==0,
@@ -17809,6 +17825,7 @@ int main(int argc,char**argv){
 			{"pipe-atomic",test_pipe_atomic_write},
 			{"security",test_security},
 			{ "perf-event", test_perf_event },
+			{"mprotect",test_mprotect},
 			{"security-p0",test_security_p0_priv},
 			{"seccomp",test_seccomp},
 			{"security-p0-ptrace",test_security_p0_ptrace},

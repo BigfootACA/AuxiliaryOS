@@ -19,6 +19,7 @@
 #define MMU_LAST_LEVEL 3
 #endif
 #define VIRT_LEVEL_INDEX_MAX BITMASK(VIRT_ADDR_LEVEL)
+#define RISCV_PTE_PROTNONE BIT(9)
 #define MMU_BLOCK_SIZE(level) \
 	(PAGE_SIZE << ((RISCV_MAX_LEVEL-MIN(RISCV_MAX_LEVEL, level))*VIRT_ADDR_LEVEL))
 #if defined(__riscv_xlen) && __riscv_xlen == 32
@@ -63,10 +64,14 @@ union table_desc{
 };
 struct mmu_table{table_desc entry[PAGE_SIZE/sizeof(table_desc)];};
 header_func bool table_desc_valid(table_desc*d){return d&&d->valid;}
+header_func bool table_desc_protnone(const table_desc*d){
+	return d&&!d->valid&&(d->value&RISCV_PTE_PROTNONE);
+}
+#define HAVE_table_desc_protnone
 header_func bool table_desc_table(table_desc*d){return d&&d->valid&&!d->read&&!d->write&&!d->exec;}
 header_func bool mmu_leaf_writable(const table_desc*d){return d&&d->valid&&(d->value&(1UL<<2));}
 header_func void mmu_leaf_wrprotect(table_desc*d){if(d)d->value&=~(1UL<<2);}
-header_func bool mmu_leaf_user(const table_desc*d){return d&&d->valid&&d->user;}
+header_func bool mmu_leaf_user(const table_desc*d){return d&&d->user;}
 extern mmu_table*mmu_alloc_tbl(void);
 extern void mmu_free_tbl(mmu_table*);
 extern void mmu_free_item_rec(table_desc*,uint8_t);

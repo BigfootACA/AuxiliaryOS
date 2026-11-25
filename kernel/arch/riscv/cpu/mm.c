@@ -149,6 +149,10 @@ table_desc*mmu_lookup_map_in(mmu_table*root,uintn_t virt,uint8_t*level){
 	while(t&&l<RISCV_MAX_LEVEL){
 		table_desc*d=&t->entry[idx(virt,l)];
 		if(!table_desc_valid(d)){
+			if(table_desc_protnone(d)){
+				if(level)*level=l+1;
+				return d;
+			}
 			/* Missing spans use the same one-based depth as leaves. */
 			if(level)*level=l+1;
 			return NULL;
@@ -247,13 +251,19 @@ static int unmap_range_locked(mmu_table*root,uint64_t virt,size_t len){
 	return 0;
 }
 int mmu_map_virt_to_phy(mmu_table*root,uint64_t virt,uint64_t phys,size_t len,mem_type type,memory_map_flags flags){
-	uintn_t f=RISCV_PTE_V|RISCV_PTE_R|RISCV_PTE_A|RISCV_PTE_D;
+	uintn_t f;
 	bool user=type==MEM_USER||type==MEM_USER_CODE;
+	bool protnone=!flags.bits.readable&&!flags.bits.writable&&!flags.bits.executable;
 	mmu_table*t;
 	int r=0;
 	if(user&&!mm_arch_user_range_valid((uintn_t)virt,len))RET(EACCES);
-	if(flags.bits.writable)f|=RISCV_PTE_W;
-	if(flags.bits.executable)f|=RISCV_PTE_X;
+	if(protnone)f=RISCV_PTE_PROTNONE;
+	else{
+		f=RISCV_PTE_V|RISCV_PTE_A|RISCV_PTE_D;
+		if(flags.bits.readable)f|=RISCV_PTE_R;
+		if(flags.bits.writable)f|=RISCV_PTE_W;
+		if(flags.bits.executable)f|=RISCV_PTE_X;
+	}
 	if(user)f|=RISCV_PTE_U;
 	if(!root||!len||(virt|phys|len)&(PAGE_SIZE-1))RET(EINVAL);
 	if(len-1>UINT64_MAX-virt||virt+len-1>(uint64_t)UINTN_MAX||

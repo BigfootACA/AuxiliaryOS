@@ -60,6 +60,25 @@ static int run(void){
 		round_down((uintn_t)arch_trap_vector,PAGE_SIZE),TEST_PA,
 		PAGE_SIZE,MEM_USER,rw)==EACCES,
 		"reject a user mapping over the supervisor trap entry");
+	{
+		memory_map_flags none={0},ro={.num=MEM_FLAG_RO};
+		uintn_t va=TEST_VA+4*BLOCK;
+		uint64_t pa=TEST_PA+4*BLOCK;
+		table_desc*protected;
+		check(!mmu_map_virt_to_phy(root,va,pa,PAGE_SIZE,MEM_USER,rw),
+			"map a resident user page before PROT_NONE");
+		check(!mmu_map_virt_to_phy(root,va,pa,PAGE_SIZE,MEM_USER,none),
+			"encode PROT_NONE without discarding the resident PFN");
+		protected=mmu_lookup_map_in(root,va,&level);
+		check(protected&&table_desc_protnone(protected)&&
+			ADDR_FROM_PAGE(protected->page)==pa,
+			"PROT_NONE keeps a software resident leaf");
+		check(!mmu_map_virt_to_phy(root,va,pa,PAGE_SIZE,MEM_USER,ro),
+			"restore read permission after PROT_NONE");
+		protected=mmu_lookup_map_in(root,va,&level);
+		check(protected&&protected->valid&&protected->read&&!protected->write,
+			"restored resident leaf is readable and read only");
+	}
 
 	check(mmu_map_virt_to_phy(root,TEST_VA,TEST_PA,BLOCK,MEM_KERNEL,rw)==0,
 		"map a 2 MiB kernel leaf");

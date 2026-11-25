@@ -89,7 +89,7 @@ int mm_protect_area(mm_struct*mm,uintn_t start,size_t len,uint32_t prot){
 		// re-map whatever is already backed with the new permissions
 		for(va=a->start;va<a->end;va+=PAGE_SIZE){
 			if(!(d=mmu_lookup_map_in(mm->root,va,&lvl)))continue;
-			if(!d->valid||lvl!=MMU_LAST_LEVEL)continue;
+			if((!d->valid&&!table_desc_protnone(d))||lvl!=MMU_LAST_LEVEL)continue;
 			phys=ADDR_FROM_PAGE(d->page);
 			p=phys_to_page(phys);
 			if(!p&&!has_bit(a->flags,VM_PFNMAP))continue;

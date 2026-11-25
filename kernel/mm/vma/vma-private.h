@@ -41,6 +41,10 @@ static inline struct address_space*vma_file_mapping(const vm_area*a){
 	return a&&a->backing?a->backing->f_mapping:NULL;
 }
 
+#ifndef HAVE_table_desc_protnone
+#define table_desc_protnone(d) false
+#endif
+
 /*
  * Walking a region a page at a time, where to look next once va found no
  * page, d and lvl being what mmu_lookup_map_in() said of it: past the
