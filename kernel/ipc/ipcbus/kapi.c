@@ -136,10 +136,10 @@ int ipcbus_kproperty_create_bus(const char*path,const char*name,uint64_t owner_b
 	if(!out||!owner_bus)return EINVAL;
 	*out=NULL;
 	if((r=ipcbus_check_names(path,name))||(r=kernel_value(data,len,&value)))return r;
-	return ipcbus_property_create_reader(path,name,IPCBUS_PROP_READONLY,0444,owner_bus,value,NULL,NULL,NULL,out);
+	return ipcbus_property_create_reader(path,name,IPCBUS_PROP_READONLY,0444,owner_bus,false,value,NULL,NULL,NULL,out);
 }
 
-int ipcbus_kproperty_create_lazy_bus(const char*path,const char*name,uint32_t flags,uint32_t mode,uint64_t owner_bus,ipcbus_kproperty_review_fn review,ipcbus_kproperty_read_fn read,void*priv,ipcbus_kproperty**out){
+static int ipcbus_kproperty_create_lazy_bus_ex(const char*path,const char*name,uint32_t flags,uint32_t mode,uint64_t owner_bus,bool per_caller,ipcbus_kproperty_review_fn review,ipcbus_kproperty_read_fn read,void*priv,ipcbus_kproperty**out){
 	ipcbus_writer w;
 	ipcbus_pvalue*value;
 	const void*data;
@@ -153,11 +153,19 @@ int ipcbus_kproperty_create_lazy_bus(const char*path,const char*name,uint32_t fl
 	r=ipcbus_writer_finish(&w,&data,&len);
 	if(!r)r=kernel_value(data,len,&value);
 	ipcbus_writer_fini(&w);
-	return r?r:ipcbus_property_create_reader(path,name,flags,mode,owner_bus,value,review,read,priv,out);
+	return r?r:ipcbus_property_create_reader(path,name,flags,mode,owner_bus,per_caller,value,review,read,priv,out);
+}
+
+int ipcbus_kproperty_create_lazy_bus(const char*path,const char*name,uint32_t flags,uint32_t mode,uint64_t owner_bus,ipcbus_kproperty_review_fn review,ipcbus_kproperty_read_fn read,void*priv,ipcbus_kproperty**out){
+	return ipcbus_kproperty_create_lazy_bus_ex(path,name,flags,mode,owner_bus,false,review,read,priv,out);
 }
 
 int ipcbus_kproperty_create_lazy(const char*path,const char*name,uint32_t flags,uint32_t mode,ipcbus_kproperty_review_fn review,ipcbus_kproperty_read_fn read,void*priv,ipcbus_kproperty**out){
 	return ipcbus_kproperty_create_lazy_bus(path,name,flags,mode,0,review,read,priv,out);
+}
+
+int ipcbus_kproperty_create_lazy_per_caller(const char*path,const char*name,uint32_t flags,uint32_t mode,ipcbus_kproperty_review_fn review,ipcbus_kproperty_read_fn read,void*priv,ipcbus_kproperty**out){
+	return ipcbus_kproperty_create_lazy_bus_ex(path,name,flags,mode,0,true,review,read,priv,out);
 }
 
 void ipcbus_kproperty_set_per_caller(ipcbus_kproperty*prop,bool per_caller){

@@ -39,6 +39,11 @@ struct display_frame_listener{
 	bool pending;
 };
 
+/* Refresh timing is expressed in millihertz. A zero rate has no interval;
+ * frame requests at that rate are rejected with EAGAIN. */
+extern int display_frame_interval_ns(uint32_t rate_millihz,uint64_t*out);
+extern int display_frame_delay_ms(uint32_t rate_millihz,bool hardware,uint64_t*out);
+
 /* Callers hold output lifetime; listeners outlive successful unlisten. */
 extern int display_frame_listen(device*dev,display_frame_listener*listener);
 extern void display_frame_unlisten(display_frame_listener*listener);

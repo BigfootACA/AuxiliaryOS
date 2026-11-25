@@ -375,13 +375,24 @@ static int window_bus_endpoint_read(
 	window_device*windowdev=private;
 	display_device*display;
 	display_record record;
-	if(read&&!read->kernel&&!window_device_bus_owned(windowdev,read->bus))return EACCES;
-	if(unlikely(!windowdev||!windowdev->display))return ENODEV;
-	if(!(display=display_from_device(windowdev->display))||!display->endpoint)return ENODEV;
-	if(display_endpoint_record_get(display->endpoint,&record))return ENODEV;
-	if(!record.id)return ENODEV;
-	if(record.id>INT64_MAX)return EOVERFLOW;
-	return ipcbus_write_int(w,(int64_t)record.id);
+	int r;
+	if(unlikely(!windowdev))return ENODEV;
+	if((r=mutex_lock_uninterruptible(&windowdev->lock))!=0)return r;
+	if(read&&!read->kernel&&!window_device_bus_owned(windowdev,read->bus)){
+		r=EACCES;
+		goto out;
+	}
+	if(windowdev&&windowdev->endpoint_read_hook)
+		windowdev->endpoint_read_hook(windowdev,windowdev->endpoint_read_hook_data);
+	if(!windowdev->display){r=ENODEV;goto out;}
+	if(!(display=display_from_device(windowdev->display))||!display->endpoint){r=ENODEV;goto out;}
+	if((r=display_endpoint_record_get(display->endpoint,&record))!=0)goto out;
+	if(!record.id){r=ENODEV;goto out;}
+	if(record.id>INT64_MAX){r=EOVERFLOW;goto out;}
+	r=ipcbus_write_int(w,(int64_t)record.id);
+out:
+	mutex_unlock(&windowdev->lock);
+	return r;
 }
 
 static int window_bus_endpoint_property(window_device*windowdev){
@@ -393,7 +404,7 @@ static int window_bus_endpoint_property(window_device*windowdev){
 	if((r=display_endpoint_record_get(display->endpoint,&record))!=0)return r;
 	if(!record.id)return ENODEV;
 	if(record.id>INT64_MAX)return EOVERFLOW;
-	return ipcbus_kproperty_create_lazy(windowdev->path,"DisplayEndpointId",
+	return ipcbus_kproperty_create_lazy_per_caller(windowdev->path,"DisplayEndpointId",
 		IPCBUS_PROP_READONLY,0440,NULL,window_bus_endpoint_read,windowdev,
 		&windowdev->display_endpoint_id);
 }

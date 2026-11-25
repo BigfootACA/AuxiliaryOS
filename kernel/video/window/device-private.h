@@ -33,6 +33,7 @@ typedef struct window_client window_client;
 typedef struct window_staging window_staging;
 typedef struct window_request window_request;
 typedef struct window_method window_method;
+typedef void(*window_endpoint_read_hook)(window_device*windowdev,void*data);
 
 struct window_device{
 	mutex lock;
@@ -67,6 +68,9 @@ struct window_device{
 	ipcbus_kproperty*display_endpoint_id;
 	ipcbus_kmethod*methods[WINDOW_BUS_METHOD_MAX];
 	size_t method_count;
+	/* Self-test hook for fixing endpoint-read and teardown ordering. */
+	window_endpoint_read_hook endpoint_read_hook;
+	void*endpoint_read_hook_data;
 	/* what each method is handed: this output and its entry in the table; see device-bus.c */
 	void*method_bindings;
 	bool registered;

@@ -135,6 +135,8 @@ extern int ipcbus_kproperty_create_bus(const char*path,const char*name,uint64_t 
 extern int ipcbus_kproperty_create_lazy(const char*path,const char*name,uint32_t flags,uint32_t mode,ipcbus_kproperty_review_fn review,ipcbus_kproperty_read_fn read,void*priv,ipcbus_kproperty**out);
 // created bound to owner_bus before the name appears
 extern int ipcbus_kproperty_create_lazy_bus(const char*path,const char*name,uint32_t flags,uint32_t mode,uint64_t owner_bus,ipcbus_kproperty_review_fn review,ipcbus_kproperty_read_fn read,void*priv,ipcbus_kproperty**out);
+// publish a lazy reader whose value is never shared between caller identities
+extern int ipcbus_kproperty_create_lazy_per_caller(const char*path,const char*name,uint32_t flags,uint32_t mode,ipcbus_kproperty_review_fn review,ipcbus_kproperty_read_fn read,void*priv,ipcbus_kproperty**out);
 // a value made from the caller context, which no other caller may reuse
 extern void ipcbus_kproperty_set_per_caller(
 	ipcbus_kproperty*prop,bool per_caller);

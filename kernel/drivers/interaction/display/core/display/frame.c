@@ -3,8 +3,29 @@
 #include"frame-private.h"
 #include<kernel/time/timer.h>
 #include<kernel/soc/cpu.h>
+#include<errno.h>
 
 #define DISPLAY_FRAME_MAX_LISTENERS 32U
+
+int display_frame_interval_ns(uint32_t rate_millihz,uint64_t*out){
+	if(!out)return EINVAL;
+	if(!rate_millihz){*out=0;return 0;}
+	*out=MAX(1ULL,1000000000000ULL/rate_millihz);
+	return 0;
+}
+
+int display_frame_delay_ms(uint32_t rate_millihz,bool hardware,uint64_t*out){
+	uint64_t delay;
+	if(!out)return EINVAL;
+	if(!rate_millihz)return EAGAIN;
+	delay=MAX(1ULL,1000000ULL/rate_millihz);
+	if(hardware){
+		if(delay>UINT64_MAX/3ULL)return EOVERFLOW;
+		delay*=3ULL;
+	}
+	*out=delay;
+	return 0;
+}
 
 uint64_t display_frame_now_ns(void){
 	timespec ts;
@@ -66,14 +87,18 @@ static void frame_fallback(work_struct*work){
 	if(!clock->stopping){
 		for(display_frame_listener*l=clock->listeners;l;l=l->next)if(l->pending)pending=true;
 		uint64_t now=display_frame_now_ns();
-		uint64_t interval=clock->state.rate_millihz?1000000000000ULL/clock->state.rate_millihz:33000000U;
+		uint64_t interval=0;
+		(void)display_frame_interval_ns(clock->state.rate_millihz,&interval);
 		bool hardware=clock->state.source==DISPLAY_FRAME_TE||clock->state.source==DISPLAY_FRAME_VBLANK;
-		if(pending&&hardware&&now>=clock->state.timestamp_ns&&now-clock->state.timestamp_ns>=interval*2U){
+		uint64_t timeout=interval>UINT64_MAX/2ULL?UINT64_MAX:interval*2ULL;
+		if(pending&&hardware&&interval&&now>=clock->state.timestamp_ns&&now-clock->state.timestamp_ns>=timeout){
 			clock->state.error=ETIMEDOUT;
 			frame_advance(clock);
 			queue_work(system_wq,&clock->work);
-		}else if(pending&&hardware){
-			queue_delayed_work(system_wq,&clock->fallback,MAX(1U,interval*3U/1000000U));
+		}else if(pending&&hardware&&interval){
+			uint64_t delay_ms=0;
+			if(!display_frame_delay_ms(clock->state.rate_millihz,true,&delay_ms))
+				queue_delayed_work(system_wq,&clock->fallback,delay_ms);
 		}else if(pending&&!hardware){
 			frame_sequence(clock);
 			clock->state.timestamp_ns=now;
@@ -217,18 +242,20 @@ int display_frame_request(display_frame_listener*listener,uint64_t generation,ui
 	else if(generation!=clock->state.generation)r=ESTALE;
 	else if(clock->state.error)r=clock->state.error;
 	else{
+		uint32_t rate=clock->state.rate_millihz;
+		bool hardware=clock->state.source==DISPLAY_FRAME_TE||clock->state.source==DISPLAY_FRAME_VBLANK;
+		uint64_t delay;
+		if((r=display_frame_delay_ms(rate,hardware,&delay))!=0)goto out;
 		listener->cookie=cookie,listener->earliest_ns=earliest_ns,listener->pending=true;
 		listener->requested_sequence=clock->state.sequence;
-		uint32_t rate=clock->state.rate_millihz;
-		uint64_t delay=rate?MAX(1U,1000000U/rate):33U;
-		if(clock->state.source==DISPLAY_FRAME_TE||clock->state.source==DISPLAY_FRAME_VBLANK)delay*=3U;
 		uint64_t now=display_frame_now_ns();
 		if(earliest_ns>now){
 			uint64_t delta=earliest_ns-now;
-			delay=MAX(delay,delta/1000000U+(delta%1000000U!=0));
+			delay=MAX(delay,delta/1000000ULL+(delta%1000000ULL!=0));
 		}
 		mod_delayed_work(system_wq,&clock->fallback,delay);
 	}
+	out:
 	spinlock_unlock_irqrestore(&clock->lock,flags);
 	return r;
 }

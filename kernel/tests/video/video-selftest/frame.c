@@ -55,6 +55,27 @@ void test_display_frame_events(void){
 	f->listener.notify=frame_test_event,f->listener.private=f;
 	check(!display_frame_listen(&f->dev,&f->listener)&&!display_frame_get(&f->dev,&before),
 		"frame listener observes a coherent initial snapshot");
+	uintn_t rate_flags=spinlock_lock_irqsave(&f->display.display.frame_clock->lock);
+	f->display.display.frame_clock->state.rate_millihz=0;
+	spinlock_unlock_irqrestore(&f->display.display.frame_clock->lock,rate_flags);
+	int zero_rate=display_frame_request(&f->listener,before.generation,16,0);
+	check(zero_rate==EAGAIN&&!f->listener.pending,
+		"a zero refresh rate rejects a frame request without leaving it pending");
+	uint64_t interval=0,delay=0;
+	check(!display_frame_interval_ns(0,&interval)&&interval==0,
+		"an unknown refresh rate exposes an unknown interval");
+	check(!display_frame_interval_ns(1,&interval)&&interval==1000000000000ULL,
+		"one millihertz uses the exact nanosecond interval");
+	check(!display_frame_interval_ns(UINT32_MAX,&interval)&&interval>0,
+		"the maximum refresh rate has a positive bounded interval");
+	check(display_frame_delay_ms(0,false,&delay)==EAGAIN,
+		"an unknown refresh rate has no fabricated frame delay");
+	check(!display_frame_delay_ms(UINT32_MAX,true,&delay)&&delay==3,
+		"hardware delay multiplication remains bounded at maximum rate");
+	rate_flags=spinlock_lock_irqsave(&f->display.display.frame_clock->lock);
+	f->display.display.frame_clock->state.rate_millihz=60000;
+	f->listener.pending=false;
+	spinlock_unlock_irqrestore(&f->display.display.frame_clock->lock,rate_flags);
 	check(!display_frame_request(&f->listener,before.generation,17,0),"one-shot frame demand accepted");
 	display_frame_done(&f->dev,display_frame_now_ns(),0);
 	flush_work(&f->display.display.frame_clock->work);

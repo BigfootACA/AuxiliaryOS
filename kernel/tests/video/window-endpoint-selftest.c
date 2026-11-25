@@ -29,6 +29,87 @@ static unsigned endpoint_reserved[4];
 static window_endpoint_test_output endpoint_outputs[2];
 static display_record endpoint_inventory[16];
 
+static int window_endpoint_property_read_as(
+	const char*path,uint64_t bus,uint32_t uid,uint32_t gid,uint64_t*id
+);
+
+typedef struct window_endpoint_read_task{
+	char path[WINDOW_BUS_PATH_MAX];
+	uint64_t bus;
+	uint32_t uid,gid;
+	uint64_t id;
+	int result;
+	completion done;
+}window_endpoint_read_task;
+
+typedef struct window_endpoint_read_gate{
+	completion entered,release;
+	bool entered_once;
+	bool lock_held;
+}window_endpoint_read_gate;
+
+typedef struct window_endpoint_close_task{
+	window_client*client;
+	completion started,done;
+}window_endpoint_close_task;
+
+static int window_endpoint_read_worker(void*private){
+	window_endpoint_read_task*task=private;
+	task->result=window_endpoint_property_read_as(
+		task->path,task->bus,task->uid,task->gid,&task->id);
+	complete_all(&task->done);
+	return 0;
+}
+
+static task*window_endpoint_start_read(window_endpoint_read_task*read){
+	task*worker=task_create_kernel_ex("window-endpoint-read",window_endpoint_read_worker,
+		read,TASK_PRIORITY_DEFAULT,false);
+	if(worker&&task_start(worker)){task_free(worker);worker=NULL;}
+	return worker;
+}
+
+static void window_endpoint_read_gate_fn(window_device*windowdev,void*private){
+	window_endpoint_read_gate*gate=private;
+	if(__atomic_exchange_n(&gate->entered_once,true,__ATOMIC_ACQ_REL))return;
+	gate->lock_held=mutex_is_locked(&windowdev->lock);
+	complete_all(&gate->entered);
+	(void)wait_for_completion_uninterruptible(&gate->release);
+}
+
+static int window_endpoint_close_worker(void*private){
+	window_endpoint_close_task*task=private;
+	complete_all(&task->started);
+	window_client_close(task->client);
+	complete_all(&task->done);
+	return 0;
+}
+
+static task*window_endpoint_start_close(window_endpoint_close_task*close){
+	task*worker=task_create_kernel_ex("window-endpoint-close",window_endpoint_close_worker,
+		close,TASK_PRIORITY_DEFAULT,false);
+	if(worker&&task_start(worker)){task_free(worker);worker=NULL;}
+	return worker;
+}
+
+static bool window_endpoint_client_listed(window_device*windowdev,window_client*client){
+	uintn_t flags=spinlock_lock_irqsave(&windowdev->clients_lock);
+	bool listed=false;
+	for(window_client*at=windowdev->clients;at;at=at->next)if(at==client){listed=true;break;}
+	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
+	return listed;
+}
+
+static ipcbus_property*window_endpoint_property_ref(const char*path){
+	ipcbus_entry*entry=NULL;
+	ipcbus_property*property=NULL;
+	if(ipcbus_entry_get(IPCBUS_KIND_PROPERTY,path,"DisplayEndpointId",false,&entry)||!entry)return NULL;
+	spinlock_lock(&entry->lock);
+	if(entry->prop)property=ipcbus_property_get(entry->prop);
+	spinlock_unlock(&entry->lock);
+	ipcbus_entry_put(entry);
+	return property;
+}
+
 static void window_endpoint_check(bool valid,const char*message){
 	check(valid,message);
 }
@@ -215,6 +296,7 @@ void test_window_endpoint_property(void){
 		states[index].modes[0]=(display_mode){
 			.id=0,.width=2,.height=2,.stride=8,
 			.buffer_length=sizeof(pixels[index]),.format=FORMAT_RGBA8888,
+			.refresh_millihz=60000,
 		};
 		devices[index]=(device){
 			.driver=&display_test_driver.driver,.data=&states[index],.status=DEVICE_STARTED,
@@ -355,6 +437,93 @@ void test_window_endpoint_property(void){
 		window_endpoint_check(
 			window_endpoint_property_read_as(outputs[0].path,app_a_id,1000,1000,&owner_id)==EACCES,
 			"a non-root caller is denied by the root-owned 0440 property");
+		/* Two buses must never share a caller-sensitive getter result. */
+		{
+			window_endpoint_read_gate gate={0};
+			window_endpoint_read_task first={.bus=app_a_id,.uid=0,.gid=0};
+			window_endpoint_read_task second={.bus=app_b_id,.uid=0,.gid=0};
+			ipcbus_property*property;
+			task*first_worker=NULL,*second_worker=NULL;
+			strlcpy(first.path,outputs[0].path,sizeof(first.path));
+			strlcpy(second.path,outputs[0].path,sizeof(second.path));
+			completion_init(&gate.entered,"window-endpoint-read-entered");
+			completion_init(&gate.release,"window-endpoint-read-release");
+			completion_init(&first.done,"window-endpoint-first-done");
+			completion_init(&second.done,"window-endpoint-second-done");
+			property=window_endpoint_property_ref(outputs[0].path);
+			outputs[0].window->endpoint_read_hook=window_endpoint_read_gate_fn;
+			outputs[0].window->endpoint_read_hook_data=&gate;
+			first_worker=window_endpoint_start_read(&first);
+			window_endpoint_check(first_worker&&!selftest_wait_completion(&gate.entered),
+				"first endpoint reader enters the caller-sensitive getter");
+			second_worker=window_endpoint_start_read(&second);
+			window_endpoint_check(second_worker!=NULL,
+				"foreign endpoint reader starts while the owner getter is in flight");
+			if(property){
+				unsigned waiters=0;
+				selftest_wait_loop_state("endpoint getter has two caller waiters",
+					"read_waiters=%u",waiters){
+					spinlock_lock(&property->read_state);
+					waiters=property->read_waiters;
+					spinlock_unlock(&property->read_state);
+					if(waiters>=2)break;
+					task_yield();
+				}
+			}
+			complete_all(&gate.release);
+			if(first_worker)window_endpoint_check(!selftest_wait_completion(&first.done),
+				"owner endpoint reader completes after the getter release");
+			if(second_worker)window_endpoint_check(!selftest_wait_completion(&second.done),
+				"foreign endpoint reader completes after the getter release");
+			if(first_worker)window_endpoint_check(!selftest_task_join(first_worker,NULL)&&
+				!first.result&&first.id==outputs[0].record.id,
+				"owner keeps its endpoint identity during an overlapping read");
+			if(second_worker)window_endpoint_check(!selftest_task_join(second_worker,NULL)&&
+				second.result==EACCES,
+				"foreign bus cannot reuse the owner's in-flight endpoint identity");
+			outputs[0].window->endpoint_read_hook=NULL;
+			outputs[0].window->endpoint_read_hook_data=NULL;
+			if(property)ipcbus_property_put(property);
+		}
+		/* A teardown started during a read must wait for the endpoint lifetime lock. */
+		{
+			window_endpoint_read_gate gate={0};
+			window_endpoint_read_task read={.bus=app_a_id,.uid=0,.gid=0};
+			window_endpoint_close_task close={.client=owner_a};
+			task*reader=NULL,*closer=NULL;
+			strlcpy(read.path,outputs[0].path,sizeof(read.path));
+			completion_init(&gate.entered,"window-endpoint-teardown-entered");
+			completion_init(&gate.release,"window-endpoint-teardown-release");
+			completion_init(&read.done,"window-endpoint-teardown-read-done");
+			completion_init(&close.started,"window-endpoint-close-started");
+			completion_init(&close.done,"window-endpoint-close-done");
+			outputs[0].window->endpoint_read_hook=window_endpoint_read_gate_fn;
+			outputs[0].window->endpoint_read_hook_data=&gate;
+			reader=window_endpoint_start_read(&read);
+			window_endpoint_check(reader&&!selftest_wait_completion(&gate.entered),
+				"endpoint read enters before client teardown");
+			closer=window_endpoint_start_close(&close);
+			window_endpoint_check(closer&&!selftest_wait_completion(&close.started),
+				"client teardown starts while endpoint read is held");
+			selftest_wait_loop("client teardown reaches the ownership unlink"){
+				if(!window_endpoint_client_listed(outputs[0].window,owner_a))break;
+				task_yield();
+			}
+			window_endpoint_check(gate.lock_held&&close.done.done==0,
+				"endpoint read holds the lifetime lock against client teardown");
+			complete_all(&gate.release);
+			if(reader)window_endpoint_check(!selftest_wait_completion(&read.done),
+				"endpoint read completes after teardown is released");
+			if(closer)window_endpoint_check(!selftest_wait_completion(&close.done),
+				"client teardown completes after endpoint read");
+			if(reader)window_endpoint_check(!selftest_task_join(reader,NULL)&&!read.result,
+				"owner read remains a complete endpoint transaction");
+			if(closer)window_endpoint_check(!selftest_task_join(closer,NULL),
+				"teardown worker joins after the endpoint read");
+			outputs[0].window->endpoint_read_hook=NULL;
+			outputs[0].window->endpoint_read_hook_data=NULL;
+			owner_a=NULL;
+		}
 		window_endpoint_frame_path_test(&outputs[1],&devices[1],app_b_bus,app_a_bus);
 		free(output_reply);
 	}

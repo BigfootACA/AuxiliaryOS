@@ -84,6 +84,8 @@ static const char*frame_source_name(display_frame_source source){
 }
 
 static void frame_bus_timing(ipcbus_writer*w,const display_frame_state*state){
+	uint64_t interval=0;
+	(void)display_frame_interval_ns(state->rate_millihz,&interval);
 	frame_bus_number(w,"generation",state->generation);
 	frame_bus_number(w,"sequence",state->sequence);
 	frame_bus_number(w,"event_seq",state->event_sequence);
@@ -93,6 +95,7 @@ static void frame_bus_timing(ipcbus_writer*w,const display_frame_state*state){
 	frame_bus_number(w,"done_count",state->done_count);
 	frame_bus_number(w,"done_ns",state->done_ns);
 	frame_bus_number(w,"power_generation",state->power_generation);
+	frame_bus_number(w,"interval_ns",interval);
 	ipcbus_write_key(w,"source");
 	ipcbus_write_string(w,frame_source_name(state->source));
 	ipcbus_write_key(w,"clock");
@@ -227,8 +230,8 @@ static void frame_bus_notify(display_frame_listener*listener,display_frame_event
 	frame_bus_number(&w,"cookie",cookie);
 	ipcbus_write_key(&w,"type");
 	ipcbus_write_string(&w,type);
-	uint64_t interval=state->rate_millihz?1000000000000ULL/state->rate_millihz:0;
-	frame_bus_number(&w,"interval_ns",interval);
+	uint64_t interval=0;
+	(void)display_frame_interval_ns(state->rate_millihz,&interval);
 	uint64_t target=state->timestamp_ns>UINT64_MAX-interval?UINT64_MAX:state->timestamp_ns+interval;
 	frame_bus_number(&w,"target_ns",target);
 	frame_bus_number(&w,"deadline_ns",target);
