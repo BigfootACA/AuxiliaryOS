@@ -27,6 +27,31 @@ static bool check(bool good,const char*message){
 static void test_names(void){
 	struct qca_btsoc_version version={.product_id=0x21,.rom_ver=0x0200,.soc_id=0x40210200};
 	char name[128];
+	struct{
+		enum qca_btsoc_type type;
+		uint32_t soc;
+		uint16_t rom;
+		const char*patch;
+		const char*nvm;
+	} matrix[]={
+		{QCA_WCN3950,0x40074130,0x0100,"qca/cmbtfw10.tlv","qca/cmnv10t.bin"},
+		{QCA_WCN3988,0x40000000,0x0100,"qca/apbtfw08.tlv","qca/apnv08.bin"},
+		{QCA_WCN3990,0x40000000,0x0100,"qca/crbtfw10.tlv","qca/crnv10.bin"},
+		{QCA_WCN3991,0x40014320,0x0100,"qca/crbtfw10.tlv","qca/crnv10u.bin"},
+		{QCA_WCN3998,0x40000000,0x0100,"qca/crbtfw02.tlv","qca/crnv02.bin"},
+		{QCA_WCN6750,0x40000000,0x0100,"qca/msbtfw10.mbn","qca/msnv10.bin"},
+	};
+	for(unsigned i=0;i<ARRAY_SIZE(matrix);i++){
+		version.product_id=0;version.soc_id=matrix[i].soc;version.rom_ver=matrix[i].rom;
+		check(!qca_get_firmware_name(name,sizeof(name),matrix[i].type,version,NULL,0,false)&&
+			!strcmp(name,matrix[i].patch),"SoC match selects its patch format and ROM name");
+		check(!qca_get_firmware_name(name,sizeof(name),matrix[i].type,version,NULL,0,true)&&
+			!strcmp(name,matrix[i].nvm),"SoC match selects its NVM variant");
+		const struct qca_btsoc_data*data=qca_btsoc_get_data(matrix[i].type);
+		check(data&&data->supply_count>0&&data->patch_stem&&data->nvm_stem,
+			"SoC match carries power and firmware resource data");
+	}
+	version=(struct qca_btsoc_version){.product_id=0x21,.rom_ver=0x0200,.soc_id=0x40210200};
 	check(!qca_get_firmware_name(name,sizeof(name),QCA_WCN7860,version,NULL,0,false)&&
 		!strcmp(name,"qca/brhbtfw20.mbn"),"reported Brahma tuple selects its ELF patch");
 	check(!qca_get_firmware_name(name,sizeof(name),QCA_WCN7860,version,NULL,0,true)&&
@@ -53,6 +78,24 @@ static void test_names(void){
 		!strcmp(name,"qca/hmtbtfw20.tlv"),"the TLV controller family retains its patch format");
 	check(qca_get_firmware_name(name,4,QCA_WCN7860,version,NULL,0,false)==ENAMETOOLONG,
 		"firmware names cannot overflow the caller buffer");
+	check(qca_get_firmware_name(name,sizeof(name),(enum qca_btsoc_type)99,version,NULL,0,false)==EINVAL,
+		"unknown SoC match data is rejected");
+}
+
+static void test_urls(void){
+	char url[256];
+	check(!qca_get_firmware_url(url,sizeof(url),"qca/msnv10.bin")&&
+		!strcmp(url,"vfat://[block:partlabel:bluetooth]/image/msnv10.bin"),
+		"relative firmware names resolve below the Bluetooth partition");
+	check(!qca_get_firmware_url(url,sizeof(url),"/tmp/qca.bin")&&
+		!strcmp(url,"/tmp/qca.bin"),"absolute firmware overrides remain explicit");
+	check(!qca_get_firmware_url(url,sizeof(url),"vfat://[block:partlabel:other]/image/qca.bin")&&
+		!strcmp(url,"vfat://[block:partlabel:other]/image/qca.bin"),
+		"firmware URLs remain explicit");
+	check(qca_get_firmware_url(url,sizeof(url),"../qca.bin")==EINVAL,
+		"firmware traversal is rejected");
+	check(qca_get_firmware_url(url,8,"qca/msnv10.bin")==ENAMETOOLONG,
+		"firmware URL construction is bounded");
 }
 
 /* One NVM tag 36 of eight bytes: 10 20 aa bb cc 30 40 50. */
@@ -666,7 +709,8 @@ static int test_download(bool synthetic){
 	if(!check(m->provider!=NULL,"register QCA power provider"))goto done;
 	m->power=pwrseq_get(&m->consumer,"bluetooth");
 	if(!check(m->power!=NULL,"acquire QCA power sequence"))goto done;
-	m->hdev=qca_serdev_register(m->serdev,m->power,QCA_WCN7860,3200000,synthetic?QCA_TEST_NVM:NULL,synthetic?QCA_TEST_PATCH:NULL,NULL,0);
+	m->hdev=qca_serdev_register(m->serdev,m->power,QCA_WCN7860,3200000,
+		synthetic?QCA_TEST_NVM:NULL,synthetic?QCA_TEST_PATCH:NULL,NULL,0,NULL);
 	if(!check(m->hdev!=NULL,"attach real QCA H4 and setup callbacks"))goto done;
 	if(!check(!hci_set_powered(m->hdev,true),"download the selected patch and NVM over fragmented UART writes"))goto done;
 	check(m->powered&&m->hdev->powered&&m->baud==3200000&&m->flow&&m->rts&&m->peri==1,
@@ -730,6 +774,7 @@ done:
 static int qca_selftest(void){
 	passed=failed=0;
 	test_names();
+	test_urls();
 	test_formats();
 	test_overrides();
 	test_bindings(false);

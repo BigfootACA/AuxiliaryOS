@@ -72,6 +72,9 @@ void hci_event_packet(struct hci_dev*hdev,struct sk_buff*skb){
 			if(len!=4)goto malformed;
 			hci_cmd_complete(hdev,bt_get_le16(data+2),data[1],data,1);
 			break;
+		case HCI_EV_VENDOR:
+			if(hdev->recv_vendor)hdev->recv_vendor(hdev,data,len);
+			break;
 		case HCI_EV_LE_META:
 			if(!len)goto malformed;
 			if(data[0]==HCI_EV_LE_ADVERTISING_REPORT){

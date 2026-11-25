@@ -12,13 +12,67 @@
 #define EDL_WRITE_BD_ADDR_OPCODE 0xfc14U
 #define MAX_SIZE_PER_TLV_SEGMENT 243U
 
-int qca_read_soc_version(struct hci_dev*hdev,struct qca_btsoc_version*version){
+static const char*const qca_wcn39xx_supplies[]={
+	"vddio","vddxo","vddrf","vddch0",
+};
+
+static const char*const qca_wcn6750_supplies[]={
+	"vddio","vddaon","vddbtcxmx","vddrfacmn","vddrfa0p8",
+	"vddrfa1p7","vddrfa1p2","vddrfa2p2","vddasd",
+};
+
+static const char*const qca_wcn7850_supplies[]={
+	"vdd","vddio","vddio1p2","vddaon","vdddig","vddrfa1p2",
+	"vddrfa1p8",
+};
+
+static const char*const qca_wcn7860_supplies[]={
+	"vddio","vddio1p2","vddaon","vdddig","vddrfa1p2","vddrfa1p8",
+};
+
+const struct qca_btsoc_data qca_btsoc_data[]={
+	[QCA_WCN3950]={QCA_WCN3950,"wcn3950","cmbtfw","cmnv",
+		qca_wcn39xx_supplies,ARRAY_SIZE(qca_wcn39xx_supplies),TLV_TYPE_PATCH,4,1, false,true,true,false},
+	[QCA_WCN3988]={QCA_WCN3988,"wcn3988","apbtfw","apnv",
+		qca_wcn39xx_supplies,ARRAY_SIZE(qca_wcn39xx_supplies),TLV_TYPE_PATCH,5,2, false,true,true,false},
+	[QCA_WCN3990]={QCA_WCN3990,"wcn3990","crbtfw","crnv",
+		qca_wcn39xx_supplies,ARRAY_SIZE(qca_wcn39xx_supplies),TLV_TYPE_PATCH,4,2, false,true,true,false},
+	[QCA_WCN3991]={QCA_WCN3991,"wcn3991","crbtfw","crnv",
+		qca_wcn39xx_supplies,ARRAY_SIZE(qca_wcn39xx_supplies),TLV_TYPE_PATCH,4,1, false,false,true,false},
+	[QCA_WCN3998]={QCA_WCN3998,"wcn3998","crbtfw","crnv",
+		qca_wcn39xx_supplies,ARRAY_SIZE(qca_wcn39xx_supplies),TLV_TYPE_PATCH,7,1, false,false,true,false},
+	[QCA_WCN6750]={QCA_WCN6750,"wcn6750","msbtfw","msnv",
+		qca_wcn6750_supplies,ARRAY_SIZE(qca_wcn6750_supplies),ELF_TYPE_PATCH,4,1, false,false,false,false},
+	[QCA_WCN7850]={QCA_WCN7850,"wcn7850","hmtbtfw","hmtnv",
+		qca_wcn7850_supplies,ARRAY_SIZE(qca_wcn7850_supplies),TLV_TYPE_PATCH,4,1, true,false,false,false},
+	[QCA_WCN7860]={QCA_WCN7860,"wcn7860","gngbtfw","gngbtnv",
+		qca_wcn7860_supplies,ARRAY_SIZE(qca_wcn7860_supplies),ELF_TYPE_PATCH,4,1, true,false,false,true},
+};
+
+const struct qca_btsoc_data*qca_btsoc_get_data(enum qca_btsoc_type type){
+	if(type>=ARRAY_SIZE(qca_btsoc_data))return NULL;
+	return &qca_btsoc_data[type];
+}
+
+static unsigned qca_rom_version(const struct qca_btsoc_data*data,
+	struct qca_btsoc_version version){
+	uint8_t shift=data->rom_shift;
+	return ((version.rom_ver&0x0f00)>>shift)|(version.rom_ver&0x0f);
+}
+
+int qca_read_soc_version_for_type(struct hci_dev*hdev,struct qca_btsoc_version*version,
+	enum qca_btsoc_type type){
 	uint8_t command=EDL_PATCH_VER_REQ_CMD;
 	struct sk_buff*skb=NULL;
 	int r=hci_cmd_sync(hdev,EDL_PATCH_CMD_OPCODE,1,&command,HCI_INIT_TIMEOUT,&skb);
 	if(r)return r;
-	if(skb->len!=15||skb->data[0]||skb->data[1]!=EDL_PATCH_VER_REQ_CMD){r=EPROTO;goto done;}
-	const uint8_t*p=skb->data+3;
+	const uint8_t*p;
+	const struct qca_btsoc_data*data=qca_btsoc_get_data(type);
+	if(data&&data->vendor_events&&skb->len==14&&!skb->data[0]&&skb->data[1]==2)
+		p=skb->data+2;
+	else if(skb->len==15&&!skb->data[0]&&skb->data[1]==EDL_PATCH_VER_REQ_CMD)
+		p=skb->data+3;
+	else{r=EPROTO;goto done;}
 	version->product_id=bt_get_le32(p);
 	version->patch_ver=bt_get_le16(p+4);
 	version->rom_ver=bt_get_le16(p+6);
@@ -27,6 +81,10 @@ int qca_read_soc_version(struct hci_dev*hdev,struct qca_btsoc_version*version){
 done:
 	kfree_skb(skb);
 	return r;
+}
+
+int qca_read_soc_version(struct hci_dev*hdev,struct qca_btsoc_version*version){
+	return qca_read_soc_version_for_type(hdev,version,QCA_WCN7860);
 }
 
 int qca_tlv_check_data(struct qca_fw_config*config,uint8_t*data,size_t size){
@@ -70,7 +128,8 @@ int qca_tlv_check_data(struct qca_fw_config*config,uint8_t*data,size_t size){
 			case 17:
 				if(len<3)return EINVAL;
 				value[0]|=0x80;
-				value[1]=config->user_baud_rate;
+				value[config->nvm_baud_index ? config->nvm_baud_index : 1U]=
+					config->user_baud_rate;
 				break;
 			case 27:
 				if(!len)return EINVAL;
@@ -83,7 +142,8 @@ int qca_tlv_check_data(struct qca_fw_config*config,uint8_t*data,size_t size){
 	return 0;
 }
 
-static int qca_tlv_send_segment(struct hci_dev*hdev,const uint8_t*data,unsigned size,bool ack){
+static int qca_tlv_send_segment(struct hci_dev*hdev,const uint8_t*data,unsigned size,
+	bool ack,bool vendor_events){
 	uint8_t command[MAX_SIZE_PER_TLV_SEGMENT+2];
 	struct sk_buff*skb=NULL;
 	command[0]=EDL_PATCH_TLV_REQ_CMD;
@@ -91,7 +151,11 @@ static int qca_tlv_send_segment(struct hci_dev*hdev,const uint8_t*data,unsigned 
 	memcpy(command+2,data,size);
 	if(!ack)return hci_cmd_send(hdev,EDL_PATCH_CMD_OPCODE,size+2,command);
 	int r=hci_cmd_sync(hdev,EDL_PATCH_CMD_OPCODE,size+2,command,HCI_INIT_TIMEOUT,&skb);
-	if(!r&&(skb->len!=2||skb->data[0]||skb->data[1]!=EDL_PATCH_TLV_REQ_CMD))r=EPROTO;
+	if(!r){
+		if(vendor_events){
+			if(skb->len<2||skb->data[0]||skb->data[1]!=4)r=EPROTO;
+		}else if(skb->len!=2||skb->data[0]||skb->data[1]!=EDL_PATCH_TLV_REQ_CMD)r=EPROTO;
+	}
 	kfree_skb(skb);
 	return r;
 }
@@ -202,7 +266,7 @@ int qca_download_firmware(struct hci_dev*hdev,struct qca_fw_config*config){
 	for(size_t offset=0;offset<size;){
 		unsigned segment=MIN(size-offset,MAX_SIZE_PER_TLV_SEGMENT);
 		bool ack=offset+segment==size||config->dnld_mode==QCA_SKIP_EVT_NONE||config->dnld_mode==QCA_SKIP_EVT_CC;
-		if((r=qca_tlv_send_segment(hdev,data+offset,segment,ack)))break;
+		if((r=qca_tlv_send_segment(hdev,data+offset,segment,ack,config->vendor_events)))break;
 		offset+=segment;
 	}
 done:
@@ -235,7 +299,14 @@ static int firmware_name(char*out,size_t size,const char*name,const char*stem,un
 	int n;
 	if(name&&*name){
 		const char*dot=strrchr(name,'.');
-		if(!nvm||dot)return strlcpy(out,name,size)>=size?ENAMETOOLONG:0;
+		if(name[0]=='/'||strstr(name,"://"))
+			return strlcpy(out,name,size)>=size?ENAMETOOLONG:0;
+		if(dot){
+			if(name[0]=='/'||strstr(name,"://")||strchr(name,'/'))
+				return strlcpy(out,name,size)>=size?ENAMETOOLONG:0;
+			n=snprintf(out,size,"qca/%s",name);
+			return n<0||(size_t)n>=size?ENAMETOOLONG:0;
+		}
 		stem=name;
 		rom=0;
 	}
@@ -248,13 +319,24 @@ static int firmware_name(char*out,size_t size,const char*name,const char*stem,un
 
 int qca_get_firmware_name(char*out,size_t size,enum qca_btsoc_type type,
 	struct qca_btsoc_version version,const char*name,uint16_t id,bool nvm){
-	if(!out||!size||(type!=QCA_WCN7860&&type!=QCA_WCN7850))return EINVAL;
-	unsigned rom=((version.rom_ver&0x0f00)>>4)|(version.rom_ver&0x0f);
-	const char*stem=type==QCA_WCN7860?(nvm?"gngbtnv":"gngbtfw"):(nvm?"hmtnv":"hmtbtfw");
+	const struct qca_btsoc_data*data=qca_btsoc_get_data(type);
+	if(!out||!size||!data)return EINVAL;
+	unsigned rom=qca_rom_version(data,version);
+	const char*stem=nvm?data->nvm_stem:data->patch_stem;
+	const char*variant="";
+	if(nvm&&type==QCA_WCN3950){
+		if(version.soc_id==0x40074130)variant="t";
+		else if(version.soc_id==0x40075130)variant="s";
+	}
+	if(nvm&&type==QCA_WCN3991&&version.soc_id==0x40014320)variant="u";
 	if(type==QCA_WCN7860&&version.product_id==0x21&&version.soc_id==0x40210200&&version.rom_ver==0x0200)
 		stem=nvm?"brhbtnv":"brhbtfw";
+	if(!name&&nvm&&variant[0]){
+		int n=snprintf(out,size,"qca/%s%02x%s.bin",stem,rom,variant);
+		return n<0||(size_t)n>=size?ENAMETOOLONG:0;
+	}
 	int r=firmware_name(out,size,name,stem,rom,id,nvm);
-	if(!r&&(!name||!*name)&&!nvm&&type==QCA_WCN7850){
+	if(!r&&(!name||!*name)&&!nvm&&data->patch_type==TLV_TYPE_PATCH){
 		char*dot=strrchr(out,'.');
 		memcpy(dot,".tlv",sizeof(".tlv"));
 	}
@@ -307,26 +389,46 @@ static int qca_check_bdaddr(struct hci_dev*hdev,const struct qca_fw_config*confi
 int qca_uart_setup(struct hci_dev*hdev,uint8_t baud,enum qca_btsoc_type type,
 	struct qca_btsoc_version version,const char*nvm,const char*patch,
 	const uint8_t*overrides,size_t overrides_size){
+	const struct qca_btsoc_data*data=qca_btsoc_get_data(type);
 	struct qca_fw_config config={.user_baud_rate=baud};
 	uint16_t id=0;
 	int r;
-	if(type!=QCA_WCN7860&&type!=QCA_WCN7850)return ENOTSUP;
-	config.type=type==QCA_WCN7860?ELF_TYPE_PATCH:TLV_TYPE_PATCH;
+	if(!data)return ENOTSUP;
+	config.type=data->patch_type;
+	config.nvm_baud_index=data->nvm_baud_index;
+	config.vendor_events=data->vendor_events;
 	if((r=qca_get_firmware_name(config.fwname,sizeof(config.fwname),type,version,patch,0,false)))return r;
 	dev_debug(&hdev->dev,"firmware selector product=%#x soc=%#x rom=%#x patch=%s",
 		version.product_id,version.soc_id,version.rom_ver,config.fwname);
-	if((r=qca_download_firmware(hdev,&config)))return r;
+	if(type==QCA_WCN6750){
+		uint8_t command[]={0x28,1,0,0,0};
+		if((r=hci_cmd_sync(hdev,EDL_PATCH_CMD_OPCODE,sizeof(command),command,HCI_INIT_TIMEOUT,NULL)))return r;
+	}
+	if((r=qca_download_firmware(hdev,&config))&&type==QCA_WCN6750){
+		config.type=TLV_TYPE_PATCH;
+		if((r=qca_get_firmware_name(config.fwname,sizeof(config.fwname),type,version,patch,0,false)))return r;
+		if(!patch){
+			char*dot=strrchr(config.fwname,'.');
+			if(dot)strlcpy(dot,".tlv",sizeof(config.fwname)-(dot-config.fwname));
+		}
+		r=qca_download_firmware(hdev,&config);
+	}
+	if(r)return r;
 	msleep(10);
-	if((r=qca_read_fw_id(hdev,&id)))return r;
+	if(data->board_id&&(r=qca_read_fw_id(hdev,&id)))return r;
 	config.type=TLV_TYPE_NVM;
+	config.nvm_baud_index=data->nvm_baud_index;
 	if((r=qca_get_firmware_name(config.fwname,sizeof(config.fwname),type,version,nvm,id,true)))return r;
 	dev_debug(&hdev->dev,"board id %#x nvm %s",id,config.fwname);
 	config.overrides=overrides;
 	config.overrides_size=overrides_size;
 	if((r=qca_download_firmware(hdev,&config)))return r;
 	uint8_t logging[]={0x14,0};
-	if((r=hci_cmd_sync(hdev,0xfc17,2,logging,HCI_INIT_TIMEOUT,NULL)))return r;
+	if(type==QCA_WCN6750||type==QCA_WCN3991||type==QCA_WCN7850||type==QCA_WCN7860)
+		if((r=hci_cmd_sync(hdev,0xfc17,2,logging,HCI_INIT_TIMEOUT,NULL)))return r;
 	if((r=hci_cmd_sync(hdev,HCI_OP_RESET,0,NULL,HCI_INIT_TIMEOUT,NULL)))return r;
 	if((r=qca_check_bdaddr(hdev,&config)))return r;
-	return qca_read_fw_build_info(hdev);
+	if(type==QCA_WCN3991||type==QCA_WCN6750||type==QCA_WCN7850||type==QCA_WCN7860)
+		return qca_read_fw_build_info(hdev);
+	return 0;
 }

@@ -5,9 +5,36 @@
 
 struct hci_dev;
 struct bdaddr_t;
-enum qca_btsoc_type{QCA_WCN7850,QCA_WCN7860};
+enum qca_btsoc_type{
+	QCA_WCN3950,
+	QCA_WCN3988,
+	QCA_WCN3990,
+	QCA_WCN3991,
+	QCA_WCN3998,
+	QCA_WCN6750,
+	QCA_WCN7850,
+	QCA_WCN7860,
+};
 enum qca_tlv_type{TLV_TYPE_PATCH=1,TLV_TYPE_NVM,ELF_TYPE_PATCH};
 enum qca_tlv_dnld_mode{QCA_SKIP_EVT_NONE,QCA_SKIP_EVT_VSE,QCA_SKIP_EVT_CC,QCA_SKIP_EVT_VSE_CC};
+
+struct qca_btsoc_data{
+	enum qca_btsoc_type type;
+	const char*name;
+	const char*patch_stem;
+	const char*nvm_stem;
+	const char*const*supply_names;
+	unsigned supply_count;
+	uint8_t patch_type;
+	uint8_t rom_shift;
+	uint8_t nvm_baud_index;
+	bool board_id;
+	bool vendor_events;
+	bool power_pulse;
+	bool peripheral_baud;
+};
+
+extern const struct qca_btsoc_data qca_btsoc_data[];
 
 struct qca_btsoc_version{
 	uint32_t product_id;
@@ -17,6 +44,7 @@ struct qca_btsoc_version{
 
 struct qca_fw_config{
 	uint8_t type,user_baud_rate;
+	uint8_t nvm_baud_index;
 	char fwname[128];
 	enum qca_tlv_dnld_mode dnld_mode;
 	/* The NVM's BD address tag: a placeholder shared by every unit. */
@@ -24,6 +52,7 @@ struct qca_fw_config{
 	/* Machine NVM overrides, see include/dt-bindings/firmware/machine.md. */
 	const uint8_t*overrides;
 	size_t overrides_size;
+	bool vendor_events;
 };
 
 #define QCA_BAUDRATE_3200000 17U
@@ -89,7 +118,11 @@ enum qca_peri_kind{QCA_PERI_STATUS,QCA_PERI_COMPLETE,QCA_PERI_ACTIVATED,QCA_PERI
 #define QCA_TMEL_FIRMWARE_DIR "vfat://[block:partlabel:modem]/image"
 
 extern int qca_request_firmware(const firmware**out,const char*name,device*dev);
+extern int qca_get_firmware_url(char*out,size_t size,const char*name);
+extern const struct qca_btsoc_data*qca_btsoc_get_data(enum qca_btsoc_type type);
 extern int qca_read_soc_version(struct hci_dev*hdev,struct qca_btsoc_version*version);
+extern int qca_read_soc_version_for_type(struct hci_dev*hdev,struct qca_btsoc_version*version,
+	enum qca_btsoc_type type);
 extern int qca_tlv_check_data(struct qca_fw_config*config,uint8_t*data,size_t size);
 extern int qca_download_firmware(struct hci_dev*hdev,struct qca_fw_config*config);
 extern int qca_get_firmware_name(char*out,size_t size,enum qca_btsoc_type type,

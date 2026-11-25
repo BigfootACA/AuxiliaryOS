@@ -68,6 +68,8 @@ struct hci_dev{
 	/* A successful send owns skb; a failed send leaves it to the core. */
 	int(*send)(struct hci_dev*hdev,struct sk_buff*skb);
 	void(*recv_acl)(struct hci_dev*hdev,struct sk_buff*skb);
+	/* Vendor events are delivered to a transport while a command is pending. */
+	void(*recv_vendor)(struct hci_dev*hdev,const uint8_t*data,unsigned len);
 };
 
 struct hci_conn{
