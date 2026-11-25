@@ -238,6 +238,8 @@ static size_t session_build_argv(
 ){
 	const desktop_session_options*options=session->options;
 	const char*display=options->displays[service->display_index].text;
+	const char*output_mode=options->displays[service->display_index].mode;
+	const char*mode=output_mode?:options->mode;
 	unsigned display_id=options->displays[service->display_index].id;
 	unsigned input_display_id=session_unbound_input_display(options);
 	size_t count=0;
@@ -253,10 +255,10 @@ static size_t session_build_argv(
 		if(count==SIZE_MAX)return SIZE_MAX;
 		count=session_add_arg(arguments,capacity,count,service->wm_path);
 		if(count==SIZE_MAX)return SIZE_MAX;
-		if(options->mode_explicit){
+		if(output_mode||options->mode_explicit){
 			count=session_add_arg(arguments,capacity,count,"--mode");
 			if(count==SIZE_MAX)return SIZE_MAX;
-			count=session_add_arg(arguments,capacity,count,options->mode);
+			count=session_add_arg(arguments,capacity,count,mode);
 			if(count==SIZE_MAX)return SIZE_MAX;
 		}
 		if(options->watch_shape_explicit){
@@ -393,7 +395,7 @@ static size_t session_build_argv(
 		}
 		count=session_add_arg(arguments,capacity,count,"--mode");
 		if(count==SIZE_MAX)return SIZE_MAX;
-		count=session_add_arg(arguments,capacity,count,options->mode);
+		count=session_add_arg(arguments,capacity,count,mode);
 		if(count==SIZE_MAX)return SIZE_MAX;
 		count=session_add_arg(arguments,capacity,count,"--watch-shape");
 		if(count==SIZE_MAX)return SIZE_MAX;

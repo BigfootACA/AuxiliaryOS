@@ -960,7 +960,7 @@ int wm_handle_global_key(wm_state*state,const struct window_event*event){
 	if(state->kiosk.active)return 0;
 	if(event->input.input_value!=1)return 0;
 	if(state->modal_id)return 0;
-	if(state->prefs.mode==SHELL_PREFS_MODE_WATCH&&state->shell_window_id){
+	if(wm_effective_mode(state)==SHELL_PREFS_MODE_WATCH&&state->shell_window_id){
 		gui_watch_focus_action action;
 		uint64_t focus_serial;
 		if(gui_watch_focus_action_for_key(
@@ -1011,7 +1011,7 @@ int wm_watch_route_axis(wm_state*state,const struct window_event*event){
 	gui_watch_focus_action action;
 	uint16_t code;
 	uint64_t focus_serial;
-	if(!state||!event||state->prefs.mode!=SHELL_PREFS_MODE_WATCH||
+	if(!state||!event||wm_effective_mode(state)!=SHELL_PREFS_MODE_WATCH||
 		!state->shell_window_id)return 0;
 	if(gui_watch_focus_action_for_axis(
 		state->prefs.watch_input,(uint16_t)event->input.input_code,
@@ -1162,10 +1162,12 @@ static bool wm_ime_wanted(const wm_state*state){
 static void wm_recompute_layout(wm_state*state){
 	gui_display_info info;
 	gui_watch_display watch_display;
+	shell_prefs_mode mode;
 	uint32_t status,nav,gap;
 	if(!state)return;
+	mode=state->mode_set?state->output_mode:state->prefs.mode;
 	state->watch_policy=(gui_watch_policy){0};
-	if(state->prefs.mode==SHELL_PREFS_MODE_WATCH){
+	if(mode==SHELL_PREFS_MODE_WATCH){
 		watch_display=(gui_watch_display){
 			.width=state->output_width,.height=state->output_height,
 			.dpi=state->prefs.dpi,.shape=state->prefs.watch_shape,
@@ -1183,7 +1185,7 @@ static void wm_recompute_layout(wm_state*state){
 	info.dpi=state->output_dpi;
 	info.posture=state->hinge_selection;
 	state->display_info=info;
-	state->form_factor=gui_form_factor_select(state->prefs.mode,&state->display_info);
+	state->form_factor=gui_form_factor_select(mode,&state->display_info);
 	gui_form_factor_policy_init(&state->form_policy,state->form_factor);
 	state->mobile_layout=state->form_factor==GUI_FORM_FACTOR_PHONE;
 	state->tablet_layout=state->form_factor==GUI_FORM_FACTOR_TABLET;
@@ -1222,7 +1224,7 @@ static void wm_recompute_layout(wm_state*state){
 }
 
 static bool wm_eink_mode(const wm_state*state){
-	return state&&state->prefs.mode==SHELL_PREFS_MODE_EINK;
+	return state&&wm_effective_mode(state)==SHELL_PREFS_MODE_EINK;
 }
 
 static void wm_apply_eink_window_policy(wm_state*state,aux_lv_window*window){
@@ -1279,13 +1281,13 @@ bool wm_watch_app_fullscreen_allowed(
 	const wm_state*state,bool system_surface
 ){
 	if(!state)return false;
-	return state->prefs.mode!=SHELL_PREFS_MODE_WATCH||
+	return wm_effective_mode(state)!=SHELL_PREFS_MODE_WATCH||
 		(system_surface&&state->modal_id!=0);
 }
 
 int wm_watch_surface_rect(const wm_state*state,gui_rect*rect){
 	if(!state||!rect){errno=EINVAL;return -1;}
-	if(state->prefs.mode!=SHELL_PREFS_MODE_WATCH||!state->watch_policy.valid){
+	if(wm_effective_mode(state)!=SHELL_PREFS_MODE_WATCH||!state->watch_policy.valid){
 		errno=ENOTSUP;
 		return -1;
 	}
@@ -1296,7 +1298,7 @@ int wm_watch_surface_rect(const wm_state*state,gui_rect*rect){
 bool wm_watch_point_allowed(const wm_state*state,int64_t x,int64_t y){
 	gui_rect rect;
 	int64_t dx,dy,radius;
-	if(!state||state->prefs.mode!=SHELL_PREFS_MODE_WATCH)return true;
+	if(!state||wm_effective_mode(state)!=SHELL_PREFS_MODE_WATCH)return true;
 	if(wm_watch_surface_rect(state,&rect)<0)return false;
 	if(!(x>=rect.x&&y>=rect.y&&
 		x<(int64_t)rect.x+(int64_t)rect.width&&
@@ -4590,7 +4592,7 @@ static int wm_show_fullscreen_window(wm_state*state,uint32_t id,bool system_surf
 	gui_window_manager_window window;
 	if(gui_window_client_manager_window(&state->manager,WINDOW_QUERY_BY_ID,0,id,0,&window)<0)
 		return -1;
-	if(state->prefs.mode==SHELL_PREFS_MODE_WATCH&&
+	if(wm_effective_mode(state)==SHELL_PREFS_MODE_WATCH&&
 		!wm_watch_app_fullscreen_allowed(state,system_surface)&&
 		!wm_is_desktop_shell_surface(state,&window)){errno=EPERM;return -1;}
 	if((wm_is_shell_chrome(&window)&&window.role==WINDOW_ROLE_NONE&&
@@ -6516,7 +6518,7 @@ int wm_state_publish_ready(wm_state*state){
 }
 
 int wm_state_open(
-	wm_state*state,unsigned output,const char*bus_path,bool once
+	wm_state*state,unsigned output,const char*bus_path,bool once,const shell_prefs_mode*mode
 ){
 	gui_window_caps caps;
 	int saved,length;
@@ -6526,6 +6528,7 @@ int wm_state_open(
 	state->navigation_property=-1;
 	state->navigation_epoch=((uint64_t)(uintptr_t)state^wm_now_ms());
 	if(!state->navigation_epoch)state->navigation_epoch=1;
+	if(mode)state->mode_set=true,state->output_mode=*mode;
 	state->output=output;
 	state->once=once;
 	state->bus=state->changed_channel=state->handheld_lifecycle_channel=

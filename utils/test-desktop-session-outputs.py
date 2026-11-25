@@ -106,6 +106,32 @@ def ppm_digest(path):
     assert len(pixels) == width * height * 3, (width, height, len(pixels))
     return width, height, hashlib.sha256(pixels).hexdigest()
 
+def check_mixed_shells(guest, primary, late):
+    # Reverse the geometry defaults of the landscape GPU and the small software output.
+    guest.command("esysctl stop desktop-session")
+    mode_path = "/desktop/shell/mode"
+    guest.call("/system/config", "Set", {"path": mode_path, "value": "desktop"})
+    guest.command("printf '%s\\n' 'name: mixed-session' 'type: service' 'service:' "
+                  "'  mode: foreground' '  security:' '    role: service' '  actions:' "
+                  "'    start:' '      command: /bin/desktopd desktop-session --no-assistive "
+                  f"-d {primary}:mobile -d {late}' >/etc/esysmgr/units/mixed-session.yaml")
+    guest.command("esysctl daemon-reload && esysctl start mixed-session")
+    def check_controls(index, expected, excluded):
+        tree = wait_for(lambda: guest.command(f"assistive --once -d {index} || true"),
+                        lambda value: f'"{expected}"' in value,
+                        f"output {index} presents {expected}")
+        assert f'"{excluded}"' not in tree, (index, tree)
+
+    phone, desktop_panel = "Status and notifications", "Desktop panel"
+    check_controls(primary, phone, desktop_panel)
+    check_controls(late, desktop_panel, phone)
+    guest.call("/system/config", "Set", {"path": mode_path, "value": "mobile"})
+    check_controls(late, phone, desktop_panel)
+    guest.call("/system/config", "Set", {"path": mode_path, "value": "desktop"})
+    check_controls(late, desktop_panel, phone)
+    check_controls(primary, phone, desktop_panel)
+    print("PASS: two live shells keep their output modes across preference reloads", flush=True)
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -324,6 +350,7 @@ def main():
         for index in (primary, late):
             guest.command(f"screenshot -w /desktop/wm/{index} /tmp/output-{index}.png")
             guest.command(f"test -s /tmp/output-{index}.png")
+        check_mixed_shells(guest, primary, late)
         assert "PANIC:" not in guest.history
         print("PASS: remove-before-open and readd preserve primary WM and shared PIDs", flush=True)
     finally:

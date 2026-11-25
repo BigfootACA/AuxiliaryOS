@@ -359,6 +359,8 @@ struct wm_state{
 	gui_fold_posture fold_shown;
 	gui_form_factor form_factor;
 	gui_form_factor_policy form_policy;
+	shell_prefs_mode output_mode;
+	bool mode_set;
 	uint32_t status_h;
 	uint32_t nav_h;
 	uint32_t status_chrome_h;
@@ -560,8 +562,13 @@ extern bool wm_handheld_pause_recovery_keep(
 extern int wm_handheld_pause_process_starttime(pid_t pid,uint64_t*starttime);
 extern void wm_handheld_pause_recover(wm_state*state);
 
+/* The shell mode of this output: the one it was started with, else the saved preference. */
+static inline shell_prefs_mode wm_effective_mode(const wm_state*state){
+	return state->mode_set?state->output_mode:state->prefs.mode;
+}
+
 /* bus_path: where on the bus to serve, WM_BUS_PREFIX and the output's index for NULL. */
-extern int wm_state_open(wm_state*state,unsigned output,const char*bus_path,bool once);
+extern int wm_state_open(wm_state*state,unsigned output,const char*bus_path,bool once,const shell_prefs_mode*mode);
 extern int wm_state_publish_ready(wm_state*state);
 extern uint64_t wm_now_ms(void);
 extern int wm_bus_open(wm_state*state);

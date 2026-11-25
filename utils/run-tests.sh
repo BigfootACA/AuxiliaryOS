@@ -5731,6 +5731,12 @@ expect_in "gui-shell-prefs" "$LOGDIR/gui-shell-prefs.log" \
 	'shell prefs selftest: all checks passed' \
 	'Watch shape and input preferences round-trip and reject invalid values'
 
+run_case "ff-display-policy" 1 yes \
+	"loglevel=6 rdinit=/bin/desktop-session-selftest poweroff_after_test"
+expect_in "ff-display-policy" "$LOGDIR/ff-display-policy.log" \
+	'desktop-session selftest: all checks passed' \
+	'per-display services receive their own shell policies'
+
 run_case "gui-gfx2d" 2 yes "loglevel=6 rdinit=/bin/gui-gfx2d-selftest poweroff_after_test"
 expect_in "gui-gfx2d" "$LOGDIR/gui-gfx2d.log" \
 	'gui-gfx2d-selftest: [1-9][0-9]* passed, 0 failed' \

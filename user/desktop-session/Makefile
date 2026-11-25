@@ -8,7 +8,7 @@ target-user-desktop-session += $(O)/user/desktop-session/main.c.o
 target-user-desktop-session += $(target-user-desktop-session-core)
 target-user-desktop-session += $(O)/user/libgui.so
 
-$(O)/user/desktop-session.elf: $(target-user-desktop-session)
+$(O)/user/desktop-session.elf: $(target-user-desktop-session) $(O)/user/libgui.so
 
 target-user-desktop-session-selftest += $(O)/user/desktop-session/tests/selftest.c.o
 target-user-desktop-session-selftest += $(O)/user/desktop-session/tests/output-selftest.c.o
@@ -17,7 +17,7 @@ target-user-desktop-session-selftest += $(target-user-desktop-session-core)
 target-user-desktop-session-selftest += $(O)/user/gui/shell-prefs.c.o
 target-user-desktop-session-selftest += $(O)/user/libconf.so
 
-$(O)/user/desktop-session-selftest.elf: $(target-user-desktop-session-selftest)
+$(O)/user/desktop-session-selftest.elf: $(target-user-desktop-session-selftest) $(O)/user/libgui.so
 
 target-user-desktop-output-gate += $(O)/user/desktop-session/tests/output-gate.c.o
 $(O)/user/desktop-output-gate.elf: $(target-user-desktop-output-gate)

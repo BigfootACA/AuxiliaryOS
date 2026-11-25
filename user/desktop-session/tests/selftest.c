@@ -494,6 +494,36 @@ static void test_options(void){
 	}
 }
 
+static void test_display_modes(void){
+	char*argv[]={"desktop-session","-d","49:mobile","-d","2:desktop","-d","7","-m","auto",
+		"--no-image-daemon","--no-assistive","--no-notifications",NULL};
+	char*invalid[]={"desktop-session","-d","0:unknown",NULL};
+	char*duplicate[]={"desktop-session","-d","2:mobile","-d","02:desktop",NULL};
+	reset_options(&options);
+	check(desktop_session_options_parse(3,invalid,&options)<0&&errno==EINVAL,
+		"unknown display mode rejected");
+	invalid[2]="0:";
+	check(desktop_session_options_parse(3,invalid,&options)<0&&errno==EINVAL,
+		"empty display mode rejected");
+	check(desktop_session_options_parse(5,duplicate,&options)<0&&errno==EEXIST,
+		"two modes cannot claim the same display");
+	if(desktop_session_options_parse(12,argv,&options)<0){
+		check(false,"session accepts different modes on two outputs");
+		return;
+	}
+	mock_reset();
+	check(desktop_session_init(&session,&options,&mock_process,&mock_clock,&mock)==0&&
+		desktop_session_start(&session)==0&&mock.spawn_count==6&&
+		!strcmp(mock.arguments[0][2],"49")&&!strcmp(mock.arguments[0][6],"mobile")&&
+		!strcmp(mock.arguments[1][2],"49")&&!strcmp(mock.arguments[1][6],"mobile")&&
+		!strcmp(mock.arguments[2][2],"2")&&!strcmp(mock.arguments[2][6],"desktop")&&
+		!strcmp(mock.arguments[3][2],"2")&&!strcmp(mock.arguments[3][6],"desktop")&&
+		!strcmp(mock.arguments[4][2],"7")&&!strcmp(mock.arguments[4][6],"auto")&&
+		!strcmp(mock.arguments[5][2],"7")&&!strcmp(mock.arguments[5][6],"auto"),
+		"shell and manager on each output receive the same local mode");
+	stop_session();
+}
+
 static void test_argv_and_optional_service(void){
 	size_t shell=SIZE_MAX;
 	/* The kiosk option is forwarded only to the primary shell. */
@@ -1302,6 +1332,7 @@ int main(void){
 	failures+=desktop_session_output_selftest();
 	failures+=desktop_session_multimon_selftest();
 	test_argv_and_optional_service();
+	test_display_modes();
 	test_late_display();
 	test_output_removal();
 	test_output_relayout();

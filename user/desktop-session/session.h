@@ -73,6 +73,7 @@ static inline bool desktop_session_service_is_accessibility(
 struct desktop_session_display{
 	char text[DESKTOP_SESSION_DISPLAY_TEXT_MAX];
 	char key[DESKTOP_SESSION_DISPLAY_KEY_MAX];
+	const char*mode;
 	unsigned id;
 	/* The output's generation, which a new mode or rotation advances. */
 	uint64_t generation;

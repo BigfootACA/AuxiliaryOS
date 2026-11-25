@@ -3390,7 +3390,7 @@ static bool wm_cli_fixture;
 extern int window_manager_main(int argc,char**argv);
 extern void __real_wm_state_close(wm_state*state);
 
-int __wrap_wm_state_open(wm_state*state,unsigned output,const char*bus_path,bool once){
+int __wrap_wm_state_open(wm_state*state,unsigned output,const char*bus_path,bool once,const shell_prefs_mode*mode){
 	static wm_action_mock mock;
 	struct aux_lv_window_create options={
 		.width=15,.height=22,.dpi=SHELL_PREFS_DPI_DEFAULT,
@@ -3407,6 +3407,7 @@ int __wrap_wm_state_open(wm_state*state,unsigned output,const char*bus_path,bool
 	state->output_height=600;
 	shell_prefs_init(&state->prefs);
 	state->prefs.dpi=SHELL_PREFS_DPI_DEFAULT;
+	if(mode)state->mode_set=true,state->output_mode=*mode;
 	shell_prefs_set_ui_dpi(state->prefs.dpi);
 	window_fake_init(&wm_cli_output,800,600);
 	state->cursor_window=aux_lv_window_create(&options);

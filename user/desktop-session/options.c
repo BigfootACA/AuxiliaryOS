@@ -54,14 +54,14 @@ void desktop_session_options_usage(const char*name){
 	printf(
 		"Usage: %s [OPTIONS]\n"
 		"Supervise the desktop shell, notification, and assistive services.\n\n"
-		"  -d, --display INDEX       pass a display index (repeatable);\n"
+		"  -d, --display INDEX[:MODE] select an output and optional shell mode (repeatable);\n"
 		"                            otherwise discover the outputs\n"
 		"  -i, --input DEVICE        pass an input device (repeatable)\n"
 		"      --input-display DISPLAY:DEVICE\n"
 		"                            bind an input device to one display\n"
 		"      --touchpad-output DISPLAY\n"
 		"                            route the primary screen touchpad to DISPLAY\n"
-		"  -m, --mode MODE           auto, desktop, mobile, handheld, tablet, eink, watch\n"
+		"  -m, --mode MODE           default for untyped outputs: auto, desktop, mobile, handheld, tablet, eink, watch\n"
 		"      --watch-shape SHAPE   square or round\n"
 		"      --watch-input INPUT   touch, buttons, or mixed\n"
 		"  -t, --theme THEME         dark, light, or high-contrast\n"
@@ -88,13 +88,25 @@ void desktop_session_options_usage(const char*name){
 static int session_parse_display(
 	desktop_session_options*options,const char*text
 ){
+	char index[DESKTOP_SESSION_DISPLAY_TEXT_MAX];
 	char*end;
+	const char*mode=NULL;
+	shell_prefs_mode parsed;
 	unsigned long value;
-	if(!text||!text[0]||text[0]=='-'){errno=EINVAL;return -1;}
+	if(!text||*text<'0'||*text>'9'){errno=EINVAL;return -1;}
 	errno=0;
 	value=strtoul(text,&end,10);
-	if(errno||end==text||*end||value>WINDOW_OUTPUT_INDEX_MAX){errno=EINVAL;return -1;}
-	return desktop_session_display_add(options,text,(unsigned)value);
+	if(errno||value>WINDOW_OUTPUT_INDEX_MAX||(*end&&*end!=':')){errno=EINVAL;return -1;}
+	if((size_t)(end-text)>=sizeof(index)){errno=ENAMETOOLONG;return -1;}
+	if(*end){
+		if(shell_prefs_parse_mode(end+1,&parsed)<0)return -1;
+		mode=shell_prefs_mode_name(parsed);
+	}
+	memcpy(index,text,end-text);
+	index[end-text]=0;
+	if(desktop_session_display_add(options,index,(unsigned)value)<0)return -1;
+	options->displays[options->display_count-1U].mode=mode;
+	return 0;
 }
 
 static int session_parse_input(

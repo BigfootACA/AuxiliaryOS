@@ -282,6 +282,8 @@ typedef struct shell_state{
 	shell_mode_kind requested_mode;
 	shell_prefs_mode fold_mode;
 	bool fold_dirty;
+	bool mode_set;
+	shell_prefs_mode output_mode;
 	shell_mode_kind ui_mode;
 	bool watch_mode;
 	bool watch_buttons;
@@ -1889,32 +1891,12 @@ static int shell_parse_cutout(shell_prefs*prefs,const char*text){
 	return 0;
 }
 
-static int shell_parse_mode(const char*text,shell_mode_kind*mode){
-	if(!strcmp(text,"auto"))*mode=SHELL_MODE_AUTO;
-	else if(!strcmp(text,"desktop"))*mode=SHELL_MODE_DESKTOP;
-	else if(!strcmp(text,"mobile"))*mode=SHELL_MODE_MOBILE;
-	else if(!strcmp(text,"handheld"))*mode=SHELL_MODE_HANDHELD;
-	else if(!strcmp(text,"eink"))*mode=SHELL_MODE_EINK;
-	else if(!strcmp(text,"tablet"))*mode=SHELL_MODE_TABLET;
-	else return -1;
-	return 0;
-}
-
 static int shell_parse_theme(const char*text,shell_theme_kind*theme){
 	if(!strcmp(text,"dark"))*theme=SHELL_THEME_DARK;
 	else if(!strcmp(text,"light"))*theme=SHELL_THEME_LIGHT;
 	else if(!strcmp(text,"high-contrast"))*theme=SHELL_THEME_HIGH_CONTRAST;
 	else return -1;
 	return 0;
-}
-
-static shell_prefs_mode shell_mode_to_prefs(shell_mode_kind mode){
-	if(mode==SHELL_MODE_DESKTOP)return SHELL_PREFS_MODE_DESKTOP;
-	if(mode==SHELL_MODE_MOBILE)return SHELL_PREFS_MODE_MOBILE;
-	if(mode==SHELL_MODE_HANDHELD)return SHELL_PREFS_MODE_HANDHELD;
-	if(mode==SHELL_MODE_EINK)return SHELL_PREFS_MODE_EINK;
-	if(mode==SHELL_MODE_TABLET)return SHELL_PREFS_MODE_TABLET;
-	return SHELL_PREFS_MODE_AUTO;
 }
 
 static int shell_parse_watch_shape(const char*text,gui_watch_shape*shape){
@@ -1941,18 +1923,19 @@ static shell_prefs_theme shell_theme_to_prefs(shell_theme_kind theme){
 }
 
 static void shell_sync_from_prefs(shell_state*state){
-	state->watch_mode=state->prefs.mode==SHELL_PREFS_MODE_WATCH;
+	shell_prefs_mode mode=state->mode_set?state->output_mode:state->prefs.mode;
+	state->watch_mode=mode==SHELL_PREFS_MODE_WATCH;
 	state->watch_buttons=state->prefs.watch_input!=GUI_WATCH_INPUT_TOUCH;
 	state->watch_shape=state->prefs.watch_shape;
-	if(state->prefs.mode==SHELL_PREFS_MODE_DESKTOP)
+	if(mode==SHELL_PREFS_MODE_DESKTOP)
 		state->requested_mode=SHELL_MODE_DESKTOP;
-	else if(state->prefs.mode==SHELL_PREFS_MODE_MOBILE)
+	else if(mode==SHELL_PREFS_MODE_MOBILE)
 		state->requested_mode=SHELL_MODE_MOBILE;
-	else if(state->prefs.mode==SHELL_PREFS_MODE_HANDHELD)
+	else if(mode==SHELL_PREFS_MODE_HANDHELD)
 		state->requested_mode=SHELL_MODE_HANDHELD;
-	else if(state->prefs.mode==SHELL_PREFS_MODE_EINK)
+	else if(mode==SHELL_PREFS_MODE_EINK)
 		state->requested_mode=SHELL_MODE_EINK;
-	else if(state->prefs.mode==SHELL_PREFS_MODE_TABLET)
+	else if(mode==SHELL_PREFS_MODE_TABLET)
 		state->requested_mode=SHELL_MODE_TABLET;
 	else state->requested_mode=SHELL_MODE_AUTO;
 	if(state->prefs.theme==SHELL_PREFS_THEME_LIGHT)
@@ -2969,8 +2952,8 @@ static int shell_apply_eink_policy(aux_lv_window*window,bool enabled){
 }
 
 static int shell_resolve_mode(shell_state*state){
-	shell_prefs_mode mode;
-	state->eink_mode=state->prefs.mode==SHELL_PREFS_MODE_EINK;
+	shell_prefs_mode mode=state->mode_set?state->output_mode:state->prefs.mode;
+	state->eink_mode=mode==SHELL_PREFS_MODE_EINK;
 	if(shell_apply_eink_policy(state->window,state->eink_mode)<0||
 		shell_apply_eink_policy(state->launcher_window,state->eink_mode)<0||
 		shell_apply_eink_policy(state->shade_window,state->eink_mode)<0||
@@ -2986,10 +2969,10 @@ static int shell_resolve_mode(shell_state*state){
 		desktop_shell_mobile_history_clear(&state->mobile_history);
 		return 0;
 	}
-	if(state->prefs.mode==SHELL_PREFS_MODE_HANDHELD&&
+	if(!state->mode_set&&state->prefs.mode==SHELL_PREFS_MODE_HANDHELD&&
 		state->form_factor!=WINDOW_FORM_FACTOR_HANDHELD)
 		state->prefs.mode=SHELL_PREFS_MODE_AUTO;
-	mode=state->prefs.mode;
+	mode=state->mode_set?state->output_mode:state->prefs.mode;
 	if(mode==SHELL_PREFS_MODE_AUTO)mode=state->fold_mode;
 	state->ui_mode=shell_prefs_mode_is_mobile(mode,state->width,state->height)?
 		SHELL_MODE_MOBILE:SHELL_MODE_DESKTOP;
@@ -11340,9 +11323,8 @@ int desktop_shell_main(int argc,char**argv){
 	unsigned output=0,dpi=0,supervisor_pid=0;
 	static char default_wm_path[sizeof(WM_BUS_PREFIX)+16];
 	const char*wm_path=NULL;
-	bool once=false,have_mode=false,have_theme=false,have_nav=false,have_cutout=false;
+	bool once=false,have_theme=false,have_nav=false,have_cutout=false;
 	bool have_watch_shape=false,have_watch_input=false;
-	shell_mode_kind mode=SHELL_MODE_AUTO;
 	shell_theme_kind theme=SHELL_THEME_DARK;
 	shell_prefs_nav nav=SHELL_PREFS_NAV_BUTTONS;
 	gui_watch_shape watch_shape;
@@ -11404,9 +11386,9 @@ int desktop_shell_main(int argc,char**argv){
 			return shell_invalid_options(argv[0]);
 		break;
 	case 'm':
-		if(shell_parse_mode(optarg,&mode)<0)
+		if(shell_prefs_parse_mode(optarg,&shell_main.output_mode)<0)
 			return shell_invalid_options(argv[0]);
-		have_mode=true;
+		shell_main.mode_set=true;
 		break;
 	case 't':
 		if(shell_parse_theme(optarg,&theme)<0)
@@ -11509,7 +11491,6 @@ int desktop_shell_main(int argc,char**argv){
 		return child>0&&WIFEXITED(status)?result:1;
 	}
 #endif
-	if(have_mode)shell_main.prefs.mode=shell_mode_to_prefs(mode);
 	if(have_theme)shell_main.prefs.theme=shell_theme_to_prefs(theme);
 	if(have_nav)shell_main.prefs.nav=nav;
 	if(dpi)shell_main.prefs.dpi=dpi;

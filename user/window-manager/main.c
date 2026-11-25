@@ -162,13 +162,12 @@ int window_manager_main(int argc,char**argv){
 		aux_log(AUX_LOG_ERR,"window-manager","signal: %s",strerror(errno));
 		return 1;
 	}
-	if(wm_state_open(&wm_main_state,output,bus_path,once)<0){
+	if(wm_state_open(&wm_main_state,output,bus_path,once,have_mode?&mode:NULL)<0){
 		fprintf(stderr,"window-manager: open failed: %s (%d)\n",strerror(errno),errno);
 		aux_log(AUX_LOG_ERR,"window-manager","%s: %s",
 			wm_main_state.open_step?wm_main_state.open_step:"open",strerror(errno));
 		return 1;
 	}
-	if(have_mode)wm_main_state.prefs.mode=mode;
 	if(have_nav)wm_main_state.prefs.nav=nav;
 	if(have_watch_shape)wm_main_state.prefs.watch_shape=watch_shape;
 	if(have_watch_input)wm_main_state.prefs.watch_input=watch_input;
