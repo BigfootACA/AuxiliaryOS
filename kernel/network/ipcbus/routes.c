@@ -26,6 +26,7 @@ struct net_bus_route{
 	struct in6_addr v6_source;
 	unsigned prefix;
 	unsigned metric;
+	unsigned priority;
 	uint64_t valid;
 	bool applied;
 };
@@ -52,6 +53,7 @@ static void net_bus_route_info_v4(
 		.netmask=route->v4_mask,
 		.source=route->v4_source,
 		.metric=route->metric,
+		.priority=route->priority,
 		.flags=RTF_UP|(route->v4_gateway?RTF_GATEWAY:0),
 	};
 }
@@ -66,6 +68,7 @@ static void net_bus_route_info_v6(
 		.source=route->v6_source,
 		.prefix_length=(uint8_t)route->prefix,
 		.metric=route->metric,
+		.priority=route->priority,
 		.flags=RTF_UP|(ipv6_address_unspecified(&route->v6_gateway)?
 			0:RTF_GATEWAY),
 	};
@@ -225,12 +228,12 @@ void net_bus_routes_attach(struct net_bus_route*list){
 
 static int net_bus_parse_route_spec(ipcbus_view spec,
 	struct net_bus_route*out){
-	int64_t family,metric=0,valid=0;
+	int64_t family,metric=0,priority=0,valid=0;
 	unsigned prefix=0;
 	const char*destination;
 	const char*gateway;
 	const char*source;
-	if(!net_bus_arg_int(spec,"family",4,6,&family)||
+	if(!net_bus_arg_int(spec,"family",4,6,&family)||family==5||
 	   !net_bus_arg_int(spec,"metric",0,32766,&metric))
 		return EINVAL;
 	if(!(destination=net_bus_arg_string(spec,"destination",NULL)))
@@ -258,6 +261,10 @@ static int net_bus_parse_route_spec(ipcbus_view spec,
 			return EINVAL;
 	}
 	out->prefix=(unsigned)prefix;
+	if(ipcbus_view_get(spec,"priority").at&&
+	   (prefix||!net_bus_arg_int(spec,"priority",0,32766,&priority)))
+		return EINVAL;
+	out->priority=(unsigned)priority;
 	if(ipcbus_view_get(spec,"valid_until_ms").at&&
 	   !net_bus_arg_int(spec,"valid_until_ms",0,INT64_MAX,&valid))
 		return EINVAL;
@@ -438,7 +445,7 @@ void net_bus_write_routes(
 			mutex_unlock(&net_bus_config_lock);
 			net_bus_write_route(w,4,destination,gateway,source,
 				net_bus_prefix4(v4[i].netmask),v4[i].metric,
-				owned?"static":"kernel",owned?resource.owner:NULL,
+				v4[i].priority,owned?"static":"kernel",owned?resource.owner:NULL,
 				resource.valid);
 		}
 	}
@@ -471,7 +478,7 @@ void net_bus_write_routes(
 			mutex_unlock(&net_bus_config_lock);
 			net_bus_write_route(w,6,destination,gateway,source,
 				v6[i].prefix_length,v6[i].metric,
-				owned?"static":"kernel",owned?resource.owner:NULL,
+				v6[i].priority,owned?"static":"kernel",owned?resource.owner:NULL,
 				resource.valid);
 		}
 	}
@@ -485,73 +492,52 @@ int net_bus_route_get(ipcbus_kcall*call,void*priv){
 	ipcbus_writer w;
 	const void*data;
 	size_t length;
-	uint32_t v4;
+	uint32_t v4,ifindex=0,selected=0;
 	struct in6_addr v6;
+	char destination[64],gateway[64]="",source[64];
 	bool ipv6=false;
 	int r;
 	(void)priv;
 	if(!text)return -EINVAL;
 	if(net_bus_parse_ipv4(text,&v4))ipv6=true;
 	if(ipv6&&net_bus_parse_ipv6(text,&v6))return -EINVAL;
+	if(ipcbus_view_get(request,"kernel").at){
+		net_device*dev;
+		struct net_bus_link*link;
+		if((r=net_bus_link_find(request,&dev,&link)))return net_bus_status(r);
+		ifindex=dev->ifindex;
+		net_bus_link_put(link);
+		netdev_put(dev);
+	}
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
 	ipcbus_write_key(&w,"route");
 	if(ipv6){
-		ipv6_route_info*all=NULL;
-		size_t total=0,count=0;
-		const ipv6_route_info*best=NULL;
-		if(!ipv6_route_snapshot(NULL,0,NULL,&total)&&total&&
-		   (all=calloc(total,sizeof(*all)))&&
-		   !ipv6_route_snapshot(all,total,&count,NULL)){
-			for(size_t i=0;i<count;i++)if(
-				ipv6_prefix_match(&v6,&all[i].destination,
-					all[i].prefix_length)&&
-				(!best||all[i].prefix_length>best->prefix_length))
-				best=&all[i];
-		}
-		if(best){
-			char destination[64],gateway[64],source[64];
-			net_bus_format_ipv6(&best->destination,destination,
-				sizeof(destination));
-			if(!ipv6_address_unspecified(&best->gateway))
-				net_bus_format_ipv6(&best->gateway,gateway,
-					sizeof(gateway));
-			else gateway[0]=0;
-			if(!ipv6_address_unspecified(&best->source))
-				net_bus_format_ipv6(&best->source,source,
-					sizeof(source));
-			else source[0]=0;
+		ipv6_route_info best;
+		if(!ipv6_route_query(&v6,ifindex,&best)){
+			net_bus_format_ipv6(&best.destination,destination,sizeof(destination));
+			if(!ipv6_address_unspecified(&best.gateway))
+				net_bus_format_ipv6(&best.gateway,gateway,sizeof(gateway));
+			net_bus_format_ipv6(&best.source,source,sizeof(source));
 			net_bus_write_route(&w,6,destination,gateway,source,
-				best->prefix_length,best->metric,"kernel",NULL,0);
+				best.prefix_length,best.metric,best.priority,"kernel",NULL,0);
+			selected=best.ifindex;
 		}else ipcbus_write_null(&w);
-		free(all);
 	}else{
-		ipv4_route_info*all=NULL;
-		size_t total=0,count=0;
-		const ipv4_route_info*best=NULL;
-		if(!ipv4_route_snapshot(NULL,0,NULL,&total)&&total&&
-		   (all=calloc(total,sizeof(*all)))&&
-		   !ipv4_route_snapshot(all,total,&count,NULL)){
-			for(size_t i=0;i<count;i++)if(
-				(v4&all[i].netmask)==(all[i].destination&all[i].netmask)&&
-				(!best||net_bus_prefix4(all[i].netmask)>
-					net_bus_prefix4(best->netmask)))best=&all[i];
-		}
-		if(best){
-			char destination[64],gateway[64],source[64];
-			net_bus_format_ipv4(best->destination,destination,
-				sizeof(destination));
-			if(best->gateway)net_bus_format_ipv4(best->gateway,
-				gateway,sizeof(gateway));
-			else gateway[0]=0;
-			if(best->source)net_bus_format_ipv4(best->source,
-				source,sizeof(source));
-			else source[0]=0;
+		ipv4_route_info best;
+		if(!ipv4_route_query(v4,ifindex,&best)){
+			net_bus_format_ipv4(best.destination,destination,sizeof(destination));
+			if(best.gateway)net_bus_format_ipv4(best.gateway,gateway,sizeof(gateway));
+			net_bus_format_ipv4(best.source,source,sizeof(source));
 			net_bus_write_route(&w,4,destination,gateway,source,
-				net_bus_prefix4(best->netmask),best->metric,
+				net_bus_prefix4(best.netmask),best.metric,best.priority,
 				"kernel",NULL,0);
+			selected=best.ifindex;
 		}else ipcbus_write_null(&w);
-		free(all);
+	}
+	if(selected){
+		ipcbus_write_key(&w,"ifindex");
+		ipcbus_write_int(&w,selected);
 	}
 	ipcbus_write_map_end(&w);
 	if(!(r=ipcbus_writer_finish(&w,&data,&length)))

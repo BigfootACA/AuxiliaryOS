@@ -113,7 +113,7 @@ static int net_bus_set_ipv6(ipcbus_kcall*call,void*priv){
 	ipcbus_view request=ipcbus_kcall_request(call);
 	net_device*dev;
 	struct net_bus_link*link;
-	int64_t metric;
+	int64_t metric,priority=0;
 	bool accept_ra,autoconf,accept_ra_default;
 	int r;
 	(void)priv;
@@ -121,11 +121,13 @@ static int net_bus_set_ipv6(ipcbus_kcall*call,void*priv){
 	if(!net_bus_arg_bool(request,"accept_ra",&accept_ra)||
 	   !net_bus_arg_bool(request,"autoconf",&autoconf)||
 	   !net_bus_arg_bool(request,"accept_ra_default",&accept_ra_default)||
-	   !net_bus_arg_int(request,"default_metric",0,32766,&metric))
+	   !net_bus_arg_int(request,"default_metric",0,32766,&metric)||
+	   (ipcbus_view_get(request,"default_priority").at&&
+	    !net_bus_arg_int(request,"default_priority",0,32766,&priority)))
 		return -EINVAL;
 	if((r=net_bus_link_find(request,&dev,&link)))return net_bus_status(r);
 	if((r=ipv6_interface_policy_set(dev,accept_ra,autoconf,
-		accept_ra_default,(uint32_t)metric)))goto out;
+		accept_ra_default,(uint32_t)metric,(unsigned)priority)))goto out;
 	net_bus_link_changed(dev,"link");
 out:
 	net_bus_link_put(link);

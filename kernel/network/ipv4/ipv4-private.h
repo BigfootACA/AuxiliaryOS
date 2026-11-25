@@ -47,6 +47,7 @@ typedef struct ipv4_route_entry{
 	uint32_t netmask;
 	uint32_t source;
 	uint32_t metric;
+	unsigned priority;
 	uint32_t mtu;
 	uint16_t flags;
 	uint64_t owner;

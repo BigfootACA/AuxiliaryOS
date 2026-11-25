@@ -52,6 +52,7 @@ typedef struct ipv6_route_info{
 	struct in6_addr source;
 	uint8_t prefix_length;
 	uint32_t metric;
+	unsigned priority;
 	uint32_t mtu;
 	uint32_t flags;
 	uint32_t refcount;
@@ -143,7 +144,7 @@ extern int ipv6_route_delete_owned(
 );
 extern int ipv6_interface_policy_set(
 	net_device*dev,bool accept_ra,bool autoconf,bool accept_ra_default,
-	uint32_t metric
+	uint32_t metric,unsigned priority
 );
 extern int ipv6_route_snapshot(
 	ipv6_route_info*out,size_t capacity,size_t*written,size_t*total
@@ -152,6 +153,8 @@ extern int ipv6_route_resolve(
 	const struct in6_addr*destination,uint32_t bound_ifindex,
 	net_device**device,struct in6_addr*source,struct in6_addr*next_hop
 );
+extern int ipv6_route_query(const struct in6_addr*destination,
+	uint32_t bound_ifindex,ipv6_route_info*info);
 
 extern int ipv6_neighbor_set(
 	net_device*dev,const struct in6_addr*address,

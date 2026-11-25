@@ -361,6 +361,7 @@ int ipv6_route_add_owned(
 	allocated->source=route->source;
 	allocated->prefix_length=route->prefix_length;
 	allocated->metric=route->metric;
+	allocated->priority=route->priority;
 	allocated->mtu=route->mtu;
 	allocated->flags=route->flags;
 	allocated->refcount=1;
@@ -444,6 +445,7 @@ static void ipv6_route_fill(const ipv6_route_entry*entry,ipv6_route_info*info){
 	info->source=entry->source;
 	info->prefix_length=entry->prefix_length;
 	info->metric=entry->metric;
+	info->priority=entry->priority;
 	info->mtu=entry->mtu;
 	info->flags=entry->flags;
 	info->refcount=entry->refcount;

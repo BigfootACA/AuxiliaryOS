@@ -85,6 +85,7 @@ static int ipv4_route_store(const ipv4_route_info*route,uint64_t owner){
 	allocated->netmask=route->netmask;
 	allocated->source=route->source;
 	allocated->metric=route->metric;
+	allocated->priority=route->priority;
 	allocated->mtu=route->mtu;
 	allocated->flags=route->flags;
 	allocated->owner=owner;
@@ -166,6 +167,7 @@ static void ipv4_route_fill(
 	info->netmask=entry->netmask;
 	info->source=entry->source;
 	info->metric=entry->metric;
+	info->priority=entry->priority;
 	info->mtu=entry->mtu;
 	info->flags=entry->flags;
 }
@@ -206,9 +208,9 @@ int ipv4_route_snapshot(
 	return 0;
 }
 
-int ipv4_route_lookup(
+static int ipv4_route_lookup_info(
 	uint32_t destination,uint32_t bound_ifindex,bool dont_route,
-	ipv4_route_result*result
+	ipv4_route_result*result,ipv4_route_info*info
 ){
 	ipv4_address_entry*address,*selected_address=NULL;
 	ipv4_route_entry*route,*selected_route=NULL;
@@ -251,18 +253,31 @@ int ipv4_route_lookup(
 		}
 	}
 	for(route=ipv4_routes;route;route=route->next){
+		bool better;
 		if(!(route->flags&RTF_UP))continue;
 		if(dont_route&&(route->flags&RTF_GATEWAY))continue;
 		if(bound_ifindex&&route->dev->ifindex!=bound_ifindex)continue;
 		if((ntohl(destination)&ntohl(route->netmask))!=ntohl(route->destination))
 			continue;
 		prefix=ipv4_prefix_length(route->netmask);
-		if((!selected_address&&!selected_route)||prefix>best_prefix||(prefix==best_prefix&&route->metric<best_metric)){
-			selected_route=route;
-			selected_address=NULL;
-			best_prefix=prefix;
-			best_metric=route->metric;
+		better=route->metric<best_metric;
+		if(!prefix&&selected_route&&!((route->flags|selected_route->flags)&RTF_REJECT))
+			better=netdev_default_route_better(route->metric,route->priority,
+				route->dev->ifindex,best_metric,selected_route->priority,
+				selected_route->dev->ifindex);
+		if((selected_address||selected_route)&&
+		   (prefix<best_prefix||(prefix==best_prefix&&!better)))continue;
+		if(!prefix&&!(route->flags&RTF_REJECT)){
+			if(!netdev_default_route_up(route->dev))continue;
+			for(address=ipv4_addresses;address;address=address->next)
+				if(address->dev==route->dev&&
+				   (!route->source||route->source==address->address))break;
+			if(!address)continue;
 		}
+		selected_route=route;
+		selected_address=NULL;
+		best_prefix=prefix;
+		best_metric=route->metric;
 	}
 	if(selected_address&&selected_address->address==destination&&!loopback)
 		loopback=netdev_get_loopback();
@@ -302,6 +317,18 @@ int ipv4_route_lookup(
 			if(address)result->source=address->address;
 		}
 	}
+	if(info&&result->device){
+		if(selected_route)ipv4_route_fill(selected_route,info);
+		else{
+			memzero(info,sizeof(*info));
+			info->netmask=selected_address->netmask;
+			if(selected_address->address==destination)info->netmask=UINT32_MAX;
+			info->destination=destination&info->netmask;
+		}
+		info->ifindex=result->device->ifindex;
+		info->source=result->source;
+		info->flags=result->flags;
+	}
 	spinlock_unlock(&ipv4_config_lock);
 	if(loopback)netdev_put(loopback);
 	if (!result->device && limited_broadcast && bound_ifindex) {
@@ -315,6 +342,19 @@ int ipv4_route_lookup(
 		result->device=NULL;
 		RET(EADDRNOTAVAIL);
 	}
+	return 0;
+}
+
+int ipv4_route_lookup(uint32_t destination,uint32_t bound_ifindex,
+	bool dont_route,ipv4_route_result*result){
+	return ipv4_route_lookup_info(destination,bound_ifindex,dont_route,result,NULL);
+}
+
+int ipv4_route_query(uint32_t destination,uint32_t bound_ifindex,
+	ipv4_route_info*info){
+	ipv4_route_result result;
+	CHKRET(ipv4_route_lookup_info(destination,bound_ifindex,false,&result,info));
+	netdev_put(result.device);
 	return 0;
 }
 

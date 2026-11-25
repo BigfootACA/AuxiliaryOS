@@ -161,14 +161,6 @@ bool netd_dhcp_use_mtu(const cJSON*network){
 	return net_json_bool(dhcp_client_config(network),"use_mtu",true);
 }
 
-static unsigned type_metric(netd*n,const char*type){
-	cJSON*policy=cJSON_GetObjectItemCaseSensitive(n->config,"policy");
-	if(!strcmp(type,"wifi"))return (unsigned)net_json_int(policy,"wifi_metric",600,0,32766);
-	if(!strcmp(type,"cellular")||!strcmp(type,"ppp"))
-		return (unsigned)net_json_int(policy,"cellular_metric",700,0,32766);
-	return (unsigned)net_json_int(policy,"wired_metric",100,0,32766);
-}
-
 static int kernel_generation(netd*n,uint64_t*out){
 	ipcbus_result result={0};
 	int64_t value;
@@ -223,12 +215,11 @@ static int set_link(netd*n,netd_link*link,cJSON*network){
 	return r;
 }
 
-static int set_ipv6(netd*n,netd_link*link,cJSON*network){
-	static const char*const defaults_key[]={"autoconf","accept_ra","required"};
+static int set_ipv6(netd*n,netd_link*link,cJSON*network,unsigned metric,
+	unsigned priority,bool ra_default){
 	cJSON*ipv6=cJSON_GetObjectItemCaseSensitive(network,"ipv6");
 	ipcbus_writer w;
 	int r;
-	(void)defaults_key;
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
 	kernel_object(&w,link);
@@ -237,9 +228,11 @@ static int set_ipv6(netd*n,netd_link*link,cJSON*network){
 	ipcbus_write_key(&w,"autoconf");
 	ipcbus_write_bool(&w,ipv6?net_json_bool(ipv6,"autoconf",true):true);
 	ipcbus_write_key(&w,"accept_ra_default");
-	ipcbus_write_bool(&w,!net_json_bool(network,"never_default",false));
+	ipcbus_write_bool(&w,ra_default);
 	ipcbus_write_key(&w,"default_metric");
-	ipcbus_write_int(&w,net_json_int(network,"metric",1280,0,32766));
+	ipcbus_write_int(&w,metric);
+	ipcbus_write_key(&w,"default_priority");
+	ipcbus_write_int(&w,priority);
 	ipcbus_write_map_end(&w);
 	r=call_link(n,link,"SetIpv6",&w,NULL);
 	ipcbus_writer_fini(&w);
@@ -277,8 +270,9 @@ static int write_address(ipcbus_writer*w,const char*text,uint64_t valid){
 }
 
 static int write_route(ipcbus_writer*w,const char*destination,
-	const char*gateway,int metric,uint64_t valid){
+	const char*gateway,int metric,unsigned priority,uint64_t valid){
 	char text[64];
+	netd_route_key key;
 	int family;
 	if(!strcmp(destination,"default")){
 		if(!gateway)return EINVAL;
@@ -293,9 +287,25 @@ static int write_route(ipcbus_writer*w,const char*destination,
 	ipcbus_write_key(w,"destination");ipcbus_write_string(w,text);
 	if(gateway){ipcbus_write_key(w,"gateway");ipcbus_write_string(w,gateway);}
 	ipcbus_write_key(w,"metric");ipcbus_write_int(w,metric);
+	if(priority&&route_key(text,&key)&&!key.prefix){
+		ipcbus_write_key(w,"priority");ipcbus_write_int(w,priority);
+	}
 	if(valid){ipcbus_write_key(w,"valid_until_ms");ipcbus_write_int(w,valid);}
 	ipcbus_write_map_end(w);
 	return 0;
+}
+
+int netd_write_routes(ipcbus_writer*w,const cJSON*routes,bool never_default,
+	int metric,unsigned priority,uint64_t valid){
+	int r=0;
+	for(const cJSON*item=routes?routes->child:NULL;item&&!r;item=item->next)
+		if(cJSON_IsObject(item)){
+			const char*destination=net_json_string(item,"destination","default");
+			if(never_default&&netd_route_covers_default(destination))continue;
+			r=write_route(w,destination,net_json_string(item,"gateway",NULL),
+				net_json_int(item,"metric",metric,0,32766),priority,valid);
+		}
+	return r;
 }
 
 static uint64_t lease_valid(netd_connection*c){
@@ -494,12 +504,11 @@ static int apply_once(netd*n,netd_connection*connection,netd_link*link,
 	cJSON*routes=cJSON_GetObjectItemCaseSensitive(network,"routes");
 	cJSON*lease=connection->lease;
 	cJSON*lease_routes=lease?cJSON_GetObjectItemCaseSensitive(lease,"routes"):NULL;
-	netd_profile*profile=netd_profile_find(n,connection->profile);
 	ipcbus_writer w;
-	int metric=net_json_int(network,"metric",
-		(int)type_metric(n,profile?profile->type:"wired"),0,32766);
+	unsigned metric=connection->route_metric,priority=connection->route_priority;
 	int r=0;
 	bool use_routes=netd_dhcp_use_routes(network);
+	bool never_default=net_json_bool(network,"never_default",false);
 	uint64_t valid=lease_valid(connection);
 	if((r=netd_apply_lease_mtu(n,connection,link,network)))return r;
 	ipcbus_writer_init(&w,NULL,0);
@@ -521,28 +530,15 @@ static int apply_once(netd*n,netd_connection*connection,netd_link*link,
 		if(cJSON_IsString(item)&&write_address(&w,item->valuestring,0))r=EINVAL;
 	ipcbus_write_array_end(&w);
 	ipcbus_write_key(&w,"routes");ipcbus_write_array_begin(&w);
-	for(cJSON*item=routes?routes->child:NULL;item&&!r;item=item->next)
-		if(cJSON_IsObject(item))r=write_route(&w,
-			net_json_string(item,"destination","default"),
-			net_json_string(item,"gateway",NULL),
-			net_json_int(item,"metric",metric,0,32766),0);
-	if(use_routes&&lease&&!net_json_bool(network,"never_default",false)){
+	r=netd_write_routes(&w,routes,never_default,metric,priority,0);
+	if(use_routes&&lease&&!never_default){
 		cJSON*routers=cJSON_GetObjectItemCaseSensitive(lease,"routers");
 		if(cJSON_IsArray(routers)&&routers->child)
 			r=write_route(&w,"default",routers->child->valuestring,metric,
-				valid);
+				priority,valid);
 	}
-	for(cJSON*item=use_routes&&lease_routes?lease_routes->child:NULL;item&&!r;
-	    item=item->next)
-		if(cJSON_IsObject(item)){
-			const char*destination=net_json_string(item,"destination",
-				"default");
-			if(netd_route_covers_default(destination)&&
-			   net_json_bool(network,"never_default",false))continue;
-			r=write_route(&w,destination,
-				net_json_string(item,"gateway",NULL),
-				net_json_int(item,"metric",metric,0,32766),valid);
-		}
+	if(!r&&use_routes)
+		r=netd_write_routes(&w,lease_routes,never_default,metric,priority,valid);
 	ipcbus_write_array_end(&w);
 	ipcbus_write_map_end(&w);
 	if(!r)r=call_link(n,link,"Apply",&w,NULL);
@@ -663,7 +659,8 @@ int netd_manual_connection(netd*n,netd_link*link,cJSON*network,
 	if(operation)snprintf(operation,size,"%s",operation_id);
 	if((r=set_link(n,link,network)))goto failed;
 	c->link_configured=true;
-	if((r=set_ipv6(n,link,network)))goto failed;
+	if((r=set_ipv6(n,link,network,net_json_int(network,"metric",1280,0,32766),
+		0,!net_json_bool(network,"never_default",false))))goto failed;
 	c->ipv6_configured=true;
 	if((r=apply_specs(n,c,link,network)))goto failed;
 	c->kernel_applied=true;
@@ -1037,6 +1034,11 @@ int netd_stop_connection(netd*n,netd_connection*connection,bool inhibit,
 	connection->wifi_attempts=0;
 	connection->wifi_retry_ms=0;
 	if(link){
+		if(link->present&&connection->ipv6_configured){
+			cJSON*network=profile?cJSON_GetObjectItemCaseSensitive(
+				profile->value,"network"):NULL;
+			(void)set_ipv6(n,link,network,connection->route_metric,0,false);
+		}
 		netd_withdraw_connection(n,connection);
 		link->managed=false;
 		if(inhibit)link->inhibited=true;
@@ -1114,7 +1116,9 @@ int netd_apply_connection(netd*n,netd_connection*connection,bool carrier_checked
 	netd_link*link=netd_link_find(n,connection->link);
 	netd_profile*profile=netd_profile_find(n,connection->profile);
 	cJSON*network;
-	bool dhcp,has_static=false;
+	bool dhcp,has_static=false,snapshot=false,ra_default;
+	unsigned metric,priority;
+	uint64_t network_hash;
 	netd_wifi*wifi=NULL;
 	int r;
 	if(!link||!link->present){
@@ -1135,6 +1139,10 @@ int netd_apply_connection(netd*n,netd_connection*connection,bool carrier_checked
 		return ENODEV;
 	}
 	network=cJSON_GetObjectItemCaseSensitive(profile->value,"network");
+	metric=netd_profile_metric(n,profile,link);
+	priority=profile->priority;
+	ra_default=!net_json_bool(network,"never_default",false);
+	network_hash=netd_json_hash(network);
 	dhcp=net_json_bool(network,"dhcp",false);
 	if(dhcp&&!carrier_checked&&link->carrier&&
 	   (r=netd_link_refresh_carrier(n,link)))return r;
@@ -1197,10 +1205,20 @@ int netd_apply_connection(netd*n,netd_connection*connection,bool carrier_checked
 	if(!connection->link_configured){
 		if((r=set_link(n,link,network)))return r;
 		connection->link_configured=true;
+		snapshot=true;
 	}
-	if(!connection->ipv6_configured){
-		if((r=set_ipv6(n,link,network)))return r;
+	if(!connection->ipv6_configured||connection->route_metric!=metric||
+	   connection->route_priority!=priority||connection->ra_default!=ra_default||
+	   connection->ipv6_network_hash!=network_hash){
+		if((r=set_ipv6(n,link,network,metric,priority,ra_default)))return r;
+		if(connection->route_metric!=metric||connection->route_priority!=priority)
+			connection->applied_network_hash=0;
+		connection->route_metric=metric;
+		connection->route_priority=priority;
+		connection->ra_default=ra_default;
+		connection->ipv6_network_hash=network_hash;
 		connection->ipv6_configured=true;
+		snapshot=true;
 	}
 	if(dhcp){
 		if(!connection->configured){
@@ -1223,13 +1241,16 @@ int netd_apply_connection(netd*n,netd_connection*connection,bool carrier_checked
 				connection->lease_acquired_ms!=acquired);
 			if(!connection->kernel_applied||
 			   fresh||
-			   connection->lease_applied_hash!=hash){
+			   connection->lease_applied_hash!=hash||
+			   connection->applied_network_hash!=network_hash){
 				if((r=apply_connection(n,connection,link,profile->value)))
 					return r;
 				connection->kernel_applied=true;
 				connection->lease_acquired_ms=acquired;
 				connection->lease_applied_id=id;
 				connection->lease_applied_hash=hash;
+				connection->applied_network_hash=network_hash;
+				snapshot=true;
 				if(fresh){
 					netd_generation(n);
 					connection->renew_pending=false;
@@ -1243,13 +1264,17 @@ int netd_apply_connection(netd*n,netd_connection*connection,bool carrier_checked
 			strlcpy(connection->state,"configuring",sizeof(connection->state));
 		}
 	}else{
-		if((r=apply_connection(n,connection,link,profile->value)))return r;
-		connection->kernel_applied=true;
+		if(!connection->kernel_applied||connection->applied_network_hash!=network_hash){
+			if((r=apply_connection(n,connection,link,profile->value)))return r;
+			connection->kernel_applied=true;
+			connection->applied_network_hash=network_hash;
+			snapshot=true;
+		}
 		strlcpy(connection->state,"connected",sizeof(connection->state));
 		strlcpy(connection->stage,"done",sizeof(connection->stage));
 		(void)netd_operation_finish(n,connection,"done",NULL);
 	}
-	(void)netd_snapshot(n);
+	if(snapshot)(void)netd_snapshot(n);
 	return 0;
 }
 

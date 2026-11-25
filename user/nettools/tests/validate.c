@@ -677,8 +677,15 @@ static int test_numeric_probe(void){
 	n.nprofiles=1;
 	strlcpy(n.profiles[0].id,"p1",sizeof(n.profiles[0].id));
 	n.profiles[0].value=cJSON_Parse("{\"network\":{}}");
-	link->carrier=true;
+	link->present=link->admin_up=link->carrier=true;
+	link->kernel.ifindex=1;
+	link->addresses=cJSON_Parse("[{\"family\":4,\"address\":\"127.0.0.1\"},"
+		"{\"family\":6,\"address\":\"2001:db8::2\"}]");
 	link->routes=cJSON_Parse("[{\"family\":4,\"destination\":\"0.0.0.0/0\",\"gateway\":\"127.0.0.1\"}]");
+	if(!n.profiles[0].value||!link->addresses||!link->routes){
+		test_check(&r,false,"allocate numeric probe route fixtures");
+		goto done;
+	}
 	(void)netd_route_policy(&n);
 	pump(&n,http_fd,&stub,NULL);
 	test_check(&r,!strcmp(n.connections[0].validation,"validated")&&
@@ -703,6 +710,7 @@ static int test_numeric_probe(void){
 	netd_validate_tick(&n);
 	test_check(&r,c->generation!=generation&&n.validator.fd<0&&poll(&listener,1,0)==0,
 		"losing and regaining IPv4 ownership cannot bypass the probe interval");
+done:
 	cJSON_Delete(n.profiles[0].value);
 	test_netd_teardown(&n);
 	close(http_fd);

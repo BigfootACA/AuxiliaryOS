@@ -34,15 +34,9 @@ static int ipv6_default_router_update(
 	ipv6_route_entry*entry,*allocated=NULL,*removed=NULL;
 	uint64_t now=ipv6_now_ms();
 	uint32_t metric=IP6_RT_PRIO_ADDRCONF;
+	unsigned priority=0;
 	ipv6_interface_entry*interface;
 	if(unlikely(!dev||!router||!ipv6_address_linklocal(router)))RET(EINVAL);
-	spinlock_lock(&ipv6_config_lock);
-	interface=ipv6_interface_find_locked(dev);
-	if(interface&&interface->default_metric)
-		metric=interface->default_metric;
-	spinlock_unlock(&ipv6_config_lock);
-	if(preference==1)metric/=2;
-	else if(preference==3)metric*=2;
 	if(lifetime){
 		allocated=zalloc(sizeof(*allocated));
 		if(unlikely(!allocated))RET(ENOMEM);
@@ -52,13 +46,24 @@ static int ipv6_default_router_update(
 			RET(ENODEV);
 		}
 		allocated->gateway=*router;
-		allocated->metric=metric;
+		allocated->router_preference=preference==1?2:preference==3?0:1;
 		allocated->mtu=mtu;
 		allocated->flags=RTF_UP|RTF_GATEWAY|RTF_DEFAULT|
 			RTF_ADDRCONF|RTF_EXPIRES;
 		allocated->expires_at_ms=ipv6_lifetime_deadline(now,lifetime);
 	}
 	spinlock_lock(&ipv6_config_lock);
+	interface=ipv6_interface_find_locked(dev);
+	if(interface&&interface->default_metric_set){
+		metric=interface->default_metric;
+		priority=interface->default_priority;
+		if(!interface->accept_ra||!interface->accept_ra_default)lifetime=0;
+	}else if(preference==1)metric/=2;
+	else if(preference==3)metric*=2;
+	if(allocated){
+		allocated->metric=metric;
+		allocated->priority=priority;
+	}
 	entry=ipv6_addrconf_route_find_locked(
 		dev,&unspecified,0,router,RTF_ADDRCONF|RTF_DEFAULT
 	);
@@ -75,6 +80,8 @@ static int ipv6_default_router_update(
 	}else if(entry){
 		entry->source=allocated->source;
 		entry->metric=metric;
+		entry->priority=priority;
+		entry->router_preference=allocated->router_preference;
 		entry->mtu=mtu;
 		entry->flags=allocated->flags;
 		entry->expires_at_ms=allocated->expires_at_ms;

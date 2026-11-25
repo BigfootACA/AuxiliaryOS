@@ -277,7 +277,7 @@ void net_bus_write_addresses(
 			mutex_unlock(&net_bus_config_lock);
 			net_bus_write_address(w,4,text,v4[i].prefix_length,
 				owned?"static":"kernel",owned?resource.owner:NULL,
-				resource.preferred,resource.valid);
+				resource.preferred,resource.valid,true);
 		}
 	}
 	free(v4);
@@ -304,7 +304,8 @@ void net_bus_write_addresses(
 				owned?"static":
 				(v6[i].flags&IPV6_ADDRESS_F_AUTOCONF?"ra":"kernel"),
 				owned?resource.owner:NULL,resource.preferred,
-				resource.valid);
+				resource.valid,!(v6[i].flags&
+				(IPV6_ADDRESS_F_TENTATIVE|IPV6_ADDRESS_F_DADFAILED)));
 		}
 	}
 	free(v6);

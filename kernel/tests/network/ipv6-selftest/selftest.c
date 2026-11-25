@@ -398,6 +398,30 @@ int ipv6_selftest(void){
 					netdev_receive(dev,ETH_P_IPV6,&packet,sizeof(packet))==EPROTO,
 					"reject an RA with a non-255 hop limit"
 				);
+				check(ipv6_interface_policy_set(dev,true,true,true,0,23)==0,
+					"set the advertised default route ranking");
+				written=0;
+				found_default=false;
+				(void)ipv6_route_snapshot(routes,ARRAYLEN(routes),&written,NULL);
+				for(size_t i=0;i<written;i++)
+					if(routes[i].ifindex==dev->ifindex&&
+					   !routes[i].prefix_length&&!routes[i].metric&&
+					   routes[i].priority==23)found_default=true;
+				check(found_default,"rerank an existing RA default without a new RA");
+				check(ipv6_interface_policy_set(dev,true,true,false,0,23)==0,
+					"disable RA defaults on a configured interface");
+				written=0;
+				found_default=found_prefix=false;
+				(void)ipv6_route_snapshot(routes,ARRAYLEN(routes),&written,NULL);
+				for(size_t i=0;i<written;i++){
+					if(routes[i].ifindex!=dev->ifindex)continue;
+					if(!routes[i].prefix_length)found_default=true;
+					if(routes[i].prefix_length==64&&
+					   ipv6_prefix_match(&prefix,&routes[i].destination,64))
+						found_prefix=true;
+				}
+				check(!found_default&&found_prefix,
+					"withdraw RA default without withdrawing its on-link prefix");
 			}
 			{
 				struct{

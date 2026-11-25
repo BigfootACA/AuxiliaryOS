@@ -479,7 +479,7 @@ static int validate_profile(const cJSON*profile){
 int netd_config_default(cJSON**out){
 	const char*text=
 		"{\"schema\":1,\"revision\":1,"
-		"\"policy\":{\"wired_metric\":100,\"wifi_metric\":600,"
+		"\"policy\":{\"wired_metric\":100,\"usb_metric\":200,\"wifi_metric\":600,"
 		"\"cellular_metric\":700,\"autoconnect\":true,\"airplane\":false},"
 		"\"validation\":{\"enabled\":false,"
 		"\"http_url\":\"http://connectivity-check.invalid/generate_204\","
@@ -494,7 +494,7 @@ int netd_config_default(cJSON**out){
 		"\"default_route\":true,\"use_dhcp\":true,\"use_ra\":true},"
 		"\"ipv6\":{\"autoconf\":true,\"accept_ra\":true,\"required\":false},"
 		"\"dhcp_client\":{\"timeout_ms\":45000,\"use_mtu\":true,"
-		"\"use_routes\":true},\"metric\":100,\"never_default\":false,"
+		"\"use_routes\":true},\"never_default\":false,"
 		"\"required4\":false}}],"
 		"\"dns\":{\"cache_entries\":1024,\"cache_bytes\":4194304,"
 		"\"max_ttl\":86400,\"max_negative_ttl\":300,\"ndots\":1,"
@@ -507,7 +507,7 @@ int netd_config_default(cJSON**out){
 int netd_config_validate(netd*n,cJSON*value,char*error,size_t size){
 	static const char*const root_keys[]={"schema","revision","policy",
 		"profiles","dns","dhcp_servers","validation"};
-	static const char*const policy_keys[]={"wired_metric","wifi_metric",
+	static const char*const policy_keys[]={"wired_metric","usb_metric","wifi_metric",
 		"cellular_metric","autoconnect","airplane"};
 	static const char*const dns_keys[]={"cache_entries","cache_bytes",
 		"max_ttl","max_negative_ttl","ndots","timeout_ms","attempts",
@@ -520,6 +520,7 @@ int netd_config_validate(netd*n,cJSON*value,char*error,size_t size){
 	policy=cJSON_GetObjectItemCaseSensitive(value,"policy");
 	if(!object_keys(policy,policy_keys,ARRAY_SIZE(policy_keys))||
 	   !valid_int(policy,"wired_metric",false,0,32766)||
+	   !valid_int(policy,"usb_metric",true,0,32766)||
 	   !valid_int(policy,"wifi_metric",false,0,32766)||
 	   !valid_int(policy,"cellular_metric",false,0,32766)||
 	   !valid_bool(policy,"autoconnect",false)||

@@ -173,6 +173,8 @@ struct net_device{
 	uint32_t tx_queue_len;
 	// sends within the sending, never through a queue: a link's, whose loops only that bounds
 	bool no_queue;
+	bool wireless;
+	bool usb;
 	uint32_t speed;
 	uint16_t type;
 	uint8_t addr_len;
@@ -308,6 +310,10 @@ extern int netdev_snapshot(
 );
 extern int netdev_set_up(net_device*dev,bool up);
 extern int netdev_set_carrier(net_device*dev,bool carrier);
+extern bool netdev_default_route_up(net_device*dev);
+extern bool netdev_default_route_better(uint32_t metric,unsigned priority,
+	uint32_t ifindex,uint32_t best_metric,unsigned best_priority,
+	uint32_t best_ifindex);
 extern int netdev_set_link_settings(
 	net_device*dev,uint32_t speed,uint8_t duplex
 );

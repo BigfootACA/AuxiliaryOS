@@ -153,6 +153,7 @@ void net_bus_write_kernel(ipcbus_writer*w,const net_device*dev){
 
 static const char*net_bus_link_kind(const net_device*dev){
 	if(dev->type==ARPHRD_LOOPBACK)return "loopback";
+	if(dev->wireless)return "wifi";
 	if(dev->type==ARPHRD_ETHER)return "ethernet";
 	if(dev->type==ARPHRD_PPP)return "ppp";
 	if(dev->type==ARPHRD_IEEE80211||
@@ -173,6 +174,10 @@ void net_bus_write_link_info(
 	ipcbus_write_string(w,dev->name);
 	ipcbus_write_key(w,"kind");
 	ipcbus_write_string(w,net_bus_link_kind(dev));
+	if(dev->usb){
+		ipcbus_write_key(w,"transport");
+		ipcbus_write_string(w,"usb");
+	}
 	ipcbus_write_key(w,"hardware");
 	ipcbus_write_blob(w,dev->dev_addr,dev->addr_len);
 	ipcbus_write_map_end(w);
@@ -208,7 +213,7 @@ void net_bus_write_link_state(
 
 void net_bus_write_address(ipcbus_writer*w,unsigned family,
 	const char*address,unsigned prefix,const char*origin,const char*owner,
-	uint64_t preferred,uint64_t valid){
+	uint64_t preferred,uint64_t valid,bool usable){
 	ipcbus_write_map_begin(w);
 	ipcbus_write_key(w,"family");
 	ipcbus_write_int(w,family);
@@ -218,6 +223,10 @@ void net_bus_write_address(ipcbus_writer*w,unsigned family,
 	ipcbus_write_int(w,prefix);
 	ipcbus_write_key(w,"origin");
 	ipcbus_write_string(w,origin);
+	if(!usable){
+		ipcbus_write_key(w,"usable");
+		ipcbus_write_bool(w,false);
+	}
 	if(owner&&owner[0]){
 		ipcbus_write_key(w,"owner");
 		ipcbus_write_string(w,owner);
@@ -235,8 +244,8 @@ void net_bus_write_address(ipcbus_writer*w,unsigned family,
 
 void net_bus_write_route(ipcbus_writer*w,unsigned family,
 	const char*destination,const char*gateway,const char*source,
-	unsigned prefix,unsigned metric,const char*origin,const char*owner,
-	uint64_t valid){
+	unsigned prefix,unsigned metric,unsigned priority,const char*origin,
+	const char*owner,uint64_t valid){
 	char cidr[80];
 	snprintf(cidr,sizeof(cidr),"%s/%u",destination,prefix);
 	ipcbus_write_map_begin(w);
@@ -254,6 +263,10 @@ void net_bus_write_route(ipcbus_writer*w,unsigned family,
 	}
 	ipcbus_write_key(w,"metric");
 	ipcbus_write_int(w,metric);
+	if(!prefix&&priority){
+		ipcbus_write_key(w,"priority");
+		ipcbus_write_int(w,priority);
+	}
 	ipcbus_write_key(w,"origin");
 	ipcbus_write_string(w,origin);
 	if(owner&&owner[0]){

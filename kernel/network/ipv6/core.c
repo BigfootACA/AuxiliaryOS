@@ -285,10 +285,11 @@ int ipv6_interface_ensure(net_device*dev){
 
 int ipv6_interface_policy_set(
 	net_device*dev,bool accept_ra,bool autoconf,bool accept_ra_default,
-	uint32_t metric
+	uint32_t metric,unsigned priority
 ){
 	ipv6_interface_entry*entry;
-	if(unlikely(!dev||metric>32766))RET(EINVAL);
+	ipv6_route_entry*removed=NULL;
+	if(unlikely(!dev||metric>32766||priority>32766))RET(EINVAL);
 	CHKRET(ipv6_interface_ensure(dev));
 	spinlock_lock(&ipv6_config_lock);
 	entry=ipv6_interface_find_locked(dev);
@@ -297,8 +298,32 @@ int ipv6_interface_policy_set(
 		entry->autoconf=autoconf;
 		entry->accept_ra_default=accept_ra_default;
 		entry->default_metric=metric;
+		entry->default_priority=priority;
+		entry->default_metric_set=true;
+		for(ipv6_route_entry**at=&ipv6_routes;*at;){
+			ipv6_route_entry*route=*at;
+			if(route->dev==dev&&(route->flags&(RTF_ADDRCONF|RTF_DEFAULT))==
+			   (RTF_ADDRCONF|RTF_DEFAULT)){
+				if(!accept_ra||!accept_ra_default){
+					*at=route->next;
+					route->next=removed;
+					removed=route;
+					ipv6_route_count--;
+					continue;
+				}
+				route->metric=metric;
+				route->priority=priority;
+			}
+			at=&route->next;
+		}
 	}
 	spinlock_unlock(&ipv6_config_lock);
+	while(removed){
+		ipv6_route_entry*route=removed;
+		removed=route->next;
+		netdev_put(route->dev);
+		free(route);
+	}
 	return entry?0:ENODEV;
 }
 

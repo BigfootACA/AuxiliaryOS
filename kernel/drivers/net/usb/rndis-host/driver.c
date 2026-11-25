@@ -364,6 +364,7 @@ static int rndis_usb_probe(usb_interface*control,const usb_device_id*id){
 	*(rndis_host**)netdev_priv(netdev)=host;
 	netdev->parent=udev->bus->hcd->dev;
 	netdev->type=ARPHRD_ETHER;
+	netdev->usb=true;
 	netdev->flags=NETDEV_F_BROADCAST|NETDEV_F_MULTICAST;
 	netdev->mtu=(uint32_t)host->max_segment_size-ETH_HLEN;
 	host->netdev=netdev;

@@ -149,10 +149,47 @@ static int test_dns_text(void){
 	return (int)r.failed;
 }
 
+static int test_never_default_routes(void){
+	static const char text[]=
+		"[{\"destination\":\"64.0.0.0/2\",\"gateway\":\"192.0.2.1\"},"
+		"{\"destination\":\"192.0.2.0/24\",\"gateway\":\"192.0.2.1\"}]";
+	struct test_result r={0};
+	cJSON*routes=cJSON_Parse(text);
+	ipcbus_writer w;
+	const void*data=NULL;
+	size_t length=0;
+	ipcbus_view root,routes_view;
+	const char*destination=NULL;
+	int err=-1;
+	bool ok=false;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"routes");
+	ipcbus_write_array_begin(&w);
+	if(routes)err=netd_write_routes(&w,routes,true,100,0,0);
+	ipcbus_write_array_end(&w);
+	ipcbus_write_map_end(&w);
+	if(!err)err=ipcbus_writer_finish(&w,&data,&length);
+	if(!err){
+		root=ipcbus_view_root(data,length,NULL);
+		routes_view=ipcbus_view_get(root,"routes");
+		destination=ipcbus_view_string(ipcbus_view_get(
+			ipcbus_view_at(routes_view,0),"destination"),NULL);
+		ok=ipcbus_view_count(routes_view)==1&&destination&&
+			!strcmp(destination,"192.0.2.0/24");
+	}
+	test_check(&r,ok,
+		"never_default drops static routes that cover the default");
+	ipcbus_writer_fini(&w);
+	cJSON_Delete(routes);
+	return (int)r.failed;
+}
+
 int test_profile(void){
 	struct test_result r={0};
 	cJSON*config=NULL;
 	r.failed+=(unsigned)test_dns_text();
+	r.failed+=(unsigned)test_never_default_routes();
 	test_check(&r,!netd_config_default(&config),
 		"create the default configuration");
 	test_check(&r,config&&accepts(config),"accept the default configuration");

@@ -5369,7 +5369,11 @@ expect_in "netdevice" "$LOGDIR/netdevice.log" \
 	'selftest summary: [1-9][0-9]* passed, 0 failed' \
 	"the network interface and socket core selftest passes"
 
-run_case "nettools-smp2" 2 yes "loglevel=6 rdinit=/bin/nettools-selftest poweroff_after_test"
+run_case "nettools-smp2" 2 yes "loglevel=7 driver_selftest=network,ipv6 rdinit=/bin/nettools-selftest poweroff_after_test"
+expect_in "nettools-smp2" "$LOGDIR/nettools-smp2.log" \
+	'IPv6 self test passed' "IPv6 route advertisement policy passes"
+expect_in "nettools-smp2" "$LOGDIR/nettools-smp2.log" \
+	'network framework self test passed' "kernel default route failover passes"
 expect_in "nettools-smp2" "$LOGDIR/nettools-smp2.log" \
 	'nettools self test done: [1-9][0-9]* suites passed, 0 failed' \
 	"DHCP, netd, applet and telnetd checks pass"

@@ -19,19 +19,7 @@ static bool prefix_zero(const char*text){
 	return !strncmp(text,"0.0.0.0/",8)||!strncmp(text,"::/",3);
 }
 
-static bool link_default(netd_link*link,int family){
-	if(!link||!cJSON_IsArray(link->routes))return false;
-	for(cJSON*item=link->routes->child;item;item=item->next){
-		if(net_json_int(item,"family",0,0,128)!=family)continue;
-		if(!prefix_zero(net_json_string(item,"destination",NULL)))continue;
-		if(family==4&&!net_json_string(item,"gateway",NULL))continue;
-		return true;
-	}
-	return false;
-}
-
-static unsigned connection_metric(netd*n,netd_connection*c){
-	netd_profile*p=netd_profile_find(n,c->profile);
+unsigned netd_profile_metric(netd*n,netd_profile*p,netd_link*link){
 	cJSON*network=p?cJSON_GetObjectItemCaseSensitive(p->value,"network"):NULL;
 	cJSON*policy=cJSON_GetObjectItemCaseSensitive(n->config,"policy");
 	unsigned fallback=(unsigned)net_json_int(policy,"wired_metric",100,0,32766);
@@ -39,52 +27,80 @@ static unsigned connection_metric(netd*n,netd_connection*c){
 		fallback=(unsigned)net_json_int(policy,"wifi_metric",600,0,32766);
 	else if(p&&(!strcmp(p->type,"cellular")||!strcmp(p->type,"ppp")))
 		fallback=(unsigned)net_json_int(policy,"cellular_metric",700,0,32766);
+	else if(link&&link->usb)
+		fallback=(unsigned)net_json_int(policy,"usb_metric",200,0,32766);
 	return (unsigned)net_json_int(network,"metric",(int)fallback,0,32766);
 }
 
-static bool connection_rank(netd*n,netd_connection*c,netd_link*link,int family,
-	unsigned*metric,int*priority){
-	netd_profile*p=netd_profile_find(n,c->profile);
-	cJSON*network=p?cJSON_GetObjectItemCaseSensitive(p->value,"network"):NULL;
-	if(!link||!p||!network||strcmp(c->state,"connected")||!link->carrier||
-	   net_json_bool(network,"never_default",false))return false;
-	if(!link_default(link,family))return false;
-	*metric=connection_metric(n,c);
-	*priority=p->priority;
-	return true;
+static bool unexpired(const cJSON*item,uint64_t now){
+	uint64_t valid=net_json_i64(item,"valid_until_ms",0,0,INT64_MAX);
+	return !valid||valid>now;
 }
 
-static void choose(netd*n,int family){
-	netd_connection*best=NULL;
-	unsigned best_metric=0;
-	int best_priority=0;
-	bool best_current=false;
-	for(size_t i=0;i<n->nconnections;i++){
-		netd_connection*c=&n->connections[i];
-		netd_link*link=netd_link_find(n,c->link);
-		bool current=family==4?c->default4:c->default6;
-		if(current&&connection_rank(n,c,link,family,&best_metric,
-			&best_priority)){
-			best=c;
-			best_current=true;
+static bool link_has_source(netd_link*link,int family,uint64_t now){
+	for(cJSON*item=link->addresses?link->addresses->child:NULL;item;
+	    item=item->next){
+		const char*text=net_json_string(item,"address","");
+		if(net_json_int(item,"family",0,4,6)!=family||
+		   !unexpired(item,now)||!net_json_bool(item,"usable",true))continue;
+		if(family==4){
+			struct in_addr ip;
+			if(inet_pton(AF_INET,text,&ip)==1&&ip.s_addr)return true;
+		}else{
+			struct in6_addr ip;
+			if(inet_pton(AF_INET6,text,&ip)==1&&!IN6_IS_ADDR_LINKLOCAL(&ip)&&
+			   !IN6_IS_ADDR_UNSPECIFIED(&ip))return true;
 		}
 	}
+	return false;
+}
+
+static bool connection_rank(netd*n,netd_connection*c,netd_link*link,int family,
+	uint64_t now,unsigned*metric,unsigned*priority){
+	netd_profile*p=netd_profile_find(n,c->profile);
+	cJSON*network=p?cJSON_GetObjectItemCaseSensitive(p->value,"network"):NULL;
+	bool connected=!strcmp(c->state,"connected")||
+		(family==6&&c->ipv6_configured&&!strcmp(c->state,"configuring"));
+	bool found=false;
+	if(!link||!link->present||!link->admin_up||!link->carrier||
+	   !network||!connected||net_json_bool(network,"never_default",false)||
+	   !link_has_source(link,family,now)||!cJSON_IsArray(link->routes))return false;
+	for(cJSON*item=link->routes->child;item;item=item->next){
+		unsigned m,prio;
+		if(net_json_int(item,"family",0,4,6)!=family||
+		   !prefix_zero(net_json_string(item,"destination",NULL))||
+		   !unexpired(item,now))continue;
+		m=net_json_i64(item,"metric",UINT32_MAX,0,UINT32_MAX);
+		prio=net_json_int(item,"priority",0,0,32766);
+		if(!found||m<*metric||(m==*metric&&prio>*priority)){
+			*metric=m;
+			*priority=prio;
+			found=true;
+		}
+	}
+	return found;
+}
+
+static void choose(netd*n,int family,uint64_t now){
+	netd_connection*best=NULL;
+	unsigned best_metric=0,best_priority=0,best_ifindex=0;
 	for(size_t i=0;i<n->nconnections;i++){
 		netd_connection*c=&n->connections[i];
 		netd_link*link=netd_link_find(n,c->link);
-		unsigned metric;
-		int priority;
 		if(family==4)netd_validate_network_changed(n,c);
-		if(!connection_rank(n,c,link,family,&metric,&priority))continue;
-		if(c==best)continue;
+		unsigned metric=0,priority=0;
+		bool eligible=connection_rank(n,c,link,family,now,&metric,&priority);
+		if(family==4)c->eligible4=eligible;
+		else c->eligible6=eligible;
+		if(!eligible)continue;
 		if(!best||metric<best_metric||
 		   (metric==best_metric&&priority>best_priority)||
 		   (metric==best_metric&&priority==best_priority&&
-		    !best_current&&strcmp(c->link,best->link)<0)){
+		    link->kernel.ifindex<best_ifindex)){
 			best=c;
 			best_metric=metric;
 			best_priority=priority;
-			best_current=false;
+			best_ifindex=link->kernel.ifindex;
 		}
 	}
 	for(size_t i=0;i<n->nconnections;i++){
@@ -100,18 +116,9 @@ static void choose(netd*n,int family){
 }
 
 int netd_route_policy(netd*n){
-	for(size_t i=0;i<n->nconnections;i++)
-		n->connections[i].eligible4=n->connections[i].eligible6=false;
-	for(size_t i=0;i<n->nconnections;i++){
-		netd_connection*c=&n->connections[i];
-		netd_link*link=netd_link_find(n,c->link);
-		unsigned metric;
-		int priority;
-		c->eligible4=connection_rank(n,c,link,4,&metric,&priority);
-		c->eligible6=connection_rank(n,c,link,6,&metric,&priority);
-	}
-	choose(n,4);
-	choose(n,6);
+	uint64_t now=net_now_ms();
+	choose(n,4,now);
+	choose(n,6,now);
 	{
 		int r=netd_dns_configure(n);
 		if(!r)r=netd_dns_write(n);
@@ -131,12 +138,6 @@ static void add_strings(cJSON*out,cJSON*value){
 	if(!cJSON_IsArray(value))return;
 	for(cJSON*item=value->child;item;item=item->next)
 		if(cJSON_IsString(item))add_unique(out,item->valuestring);
-}
-
-static bool unexpired(const cJSON*item,uint64_t now){
-	cJSON*valid=cJSON_GetObjectItemCaseSensitive(item,"valid_until_ms");
-	return !cJSON_IsNumber(valid)||valid->valuedouble<=0||
-		(uint64_t)valid->valuedouble>now;
 }
 
 static void add_ra(cJSON*out,cJSON*ra,bool servers,uint64_t now){
@@ -246,7 +247,7 @@ cJSON*netd_connection_dns(netd*n,netd_connection*connection){
 		connection->default4||connection->default6);
 	cJSON_AddNumberToObject(record,"priority",
 		profile?profile->priority:0);
-	cJSON_AddNumberToObject(record,"metric",connection_metric(n,connection));
+	cJSON_AddNumberToObject(record,"metric",netd_profile_metric(n,profile,link));
 	if(valid)cJSON_AddNumberToObject(record,"valid_until_ms",(double)valid);
 	return record;
 fail:

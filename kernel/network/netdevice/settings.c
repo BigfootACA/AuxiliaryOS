@@ -189,6 +189,22 @@ int netdev_set_carrier(net_device*dev,bool carrier){
 	return 0;
 }
 
+bool netdev_default_route_up(net_device*dev){
+	const uint32_t up=NETDEV_F_UP|NETDEV_F_RUNNING;
+	uintn_t flags=spinlock_lock_irqsave(&dev->lock);
+	bool ready=dev->registered&&(dev->flags&up)==up;
+	spinlock_unlock_irqrestore(&dev->lock,flags);
+	return ready;
+}
+
+bool netdev_default_route_better(uint32_t metric,unsigned priority,
+	uint32_t ifindex,uint32_t best_metric,unsigned best_priority,
+	uint32_t best_ifindex){
+	if(metric!=best_metric)return metric<best_metric;
+	if(priority!=best_priority)return priority>best_priority;
+	return ifindex<best_ifindex;
+}
+
 int netdev_set_link_settings(
 	net_device*dev,uint32_t speed,uint8_t duplex
 ){

@@ -95,6 +95,12 @@ static void write_info(ipcbus_writer*w,netd*n,netd_link*link){
 	ipcbus_write_map_end(w);
 	ipcbus_write_key(w,"name");ipcbus_write_string(w,link->name);
 	ipcbus_write_key(w,"kind");ipcbus_write_string(w,link->kind);
+	if(link->usb){
+		ipcbus_write_key(w,"transport");
+		ipcbus_write_string(w,"usb");
+	}
+	ipcbus_write_key(w,"hardware");ipcbus_write_blob(w,link->hardware,
+		link->hardware_len);
 	ipcbus_write_map_end(w);
 	(void)n;
 }
@@ -119,6 +125,7 @@ cJSON*netd_link_state_json(netd*n,netd_link*link){
 	cJSON_AddNumberToObject(state,"generation",(double)n->generation);
 	cJSON_AddStringToObject(state,"name",link->name);
 	cJSON_AddStringToObject(state,"kind",link->kind);
+	if(link->usb)cJSON_AddStringToObject(state,"transport","usb");
 	{
 		cJSON*kernel=cJSON_CreateObject();
 		if(!kernel){cJSON_Delete(state);return NULL;}
@@ -295,6 +302,7 @@ static int parse_link(netd*n,ipcbus_view value){
 	const char*id=ipcbus_view_string(ipcbus_view_get(info,"id"),NULL);
 	const char*name=ipcbus_view_string(ipcbus_view_get(info,"name"),NULL);
 	const char*kind=ipcbus_view_string(ipcbus_view_get(info,"kind"),NULL);
+	const char*transport=ipcbus_view_string(ipcbus_view_get(info,"transport"),NULL);
 	const void*hardware;
 	cJSON*old_state=NULL,*new_state=NULL;
 	size_t hardware_len=0;
@@ -328,6 +336,7 @@ static int parse_link(netd*n,ipcbus_view value){
 	/* The kernel reports wireless links as ethernet; a known radio keeps them wifi. */
 	if(netd_wifi_by_link(n,link->id))
 		strlcpy(link->kind,"wifi",sizeof(link->kind));
+	link->usb=transport&&!strcmp(transport,"usb");
 	link->hardware_len=MIN(hardware_len,sizeof(link->hardware));
 	if(hardware)memcpy(link->hardware,hardware,link->hardware_len);
 	ipcbus_view_bool(ipcbus_view_get(state,"admin_up"),&admin_up);

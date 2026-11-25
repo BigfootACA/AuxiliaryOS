@@ -126,11 +126,11 @@ extern void net_bus_write_link_state(
 );
 extern void net_bus_write_address(ipcbus_writer*w,unsigned family,
 	const char*address,unsigned prefix,const char*origin,const char*owner,
-	uint64_t preferred,uint64_t valid);
+	uint64_t preferred,uint64_t valid,bool usable);
 extern void net_bus_write_route(ipcbus_writer*w,unsigned family,
 	const char*destination,const char*gateway,const char*source,
-	unsigned prefix,unsigned metric,const char*origin,const char*owner,
-	uint64_t valid);
+	unsigned prefix,unsigned metric,unsigned priority,const char*origin,
+	const char*owner,uint64_t valid);
 extern void net_bus_write_error(ipcbus_writer*w,const char*name,
 	const char*message);
 extern bool net_bus_arg_int(ipcbus_view view,const char*name,

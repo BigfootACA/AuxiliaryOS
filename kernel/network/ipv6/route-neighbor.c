@@ -45,9 +45,9 @@ void ipv6_pmtu_expire(uint64_t now){
 	ipv6_pmtu_entries_free(expired);
 }
 
-int ipv6_route_lookup(
+static int ipv6_route_lookup_info(
 	const struct in6_addr*destination,uint32_t bound_ifindex,bool dont_route,
-	ipv6_route_result*result
+	ipv6_route_result*result,ipv6_route_info*info
 ){
 	ipv6_address_entry*address,*selected_address=NULL,*source;
 	ipv6_route_entry*route,*selected_route=NULL;
@@ -102,7 +102,7 @@ int ipv6_route_lookup(
 		}
 	}
 	for(route=ipv6_routes;route;route=route->next){
-		bool matches;
+		bool better,matches;
 		if(!(route->flags&RTF_UP)||ipv6_deadline_expired(route->expires_at_ms,now))continue;
 		if(dont_route&&(route->flags&RTF_GATEWAY))continue;
 		if(bound_ifindex&&route->dev->ifindex!=bound_ifindex)continue;
@@ -110,12 +110,30 @@ int ipv6_route_lookup(
 			destination,&route->destination,route->prefix_length
 		);
 		if(!matches)continue;
-		if((!selected_address&&!selected_route)||route->prefix_length>best_prefix||(route->prefix_length==best_prefix&&route->metric<best_metric)){
-			selected_route=route;
-			selected_address=NULL;
-			best_prefix=route->prefix_length;
-			best_metric=route->metric;
+		better=route->metric<best_metric;
+		if(!route->prefix_length&&selected_route&&
+		   !((route->flags|selected_route->flags)&RTF_REJECT)){
+			better=netdev_default_route_better(route->metric,route->priority,
+				route->dev->ifindex,best_metric,selected_route->priority,
+				selected_route->dev->ifindex);
+			if((route->flags&selected_route->flags&RTF_ADDRCONF)&&
+			   route->dev==selected_route->dev&&route->metric==best_metric&&
+			   route->priority==selected_route->priority)
+				better=route->router_preference>selected_route->router_preference;
 		}
+		if((selected_address||selected_route)&&(route->prefix_length<best_prefix||
+		   (route->prefix_length==best_prefix&&!better)))continue;
+		if(!route->prefix_length&&!(route->flags&RTF_REJECT)){
+			if(!netdev_default_route_up(route->dev))continue;
+			source=ipv6_address_find_locked(route->dev,&route->source);
+			if(!ipv6_address_entry_usable(source,now)&&
+			   !ipv6_source_for_target_locked(route->dev,destination))
+				continue;
+		}
+		selected_route=route;
+		selected_address=NULL;
+		best_prefix=route->prefix_length;
+		best_metric=route->metric;
 	}
 	if(selected_address&&ipv6_address_equal(&selected_address->address,destination)&&!loopback)
 		loopback=netdev_get_loopback();
@@ -166,6 +184,24 @@ int ipv6_route_lookup(
 		);
 		if(pmtu&&(!result->mtu||pmtu->mtu<result->mtu))
 			result->mtu=pmtu->mtu;
+		if(info){
+			memzero(info,sizeof(*info));
+			info->ifindex=result->device->ifindex;
+			info->source=result->source;
+			info->mtu=result->mtu;
+			info->flags=result->flags;
+			if(selected_route){
+				info->destination=selected_route->destination;
+				info->gateway=selected_route->gateway;
+				info->prefix_length=selected_route->prefix_length;
+				info->metric=selected_route->metric;
+				info->priority=selected_route->priority;
+			}else{
+				info->prefix_length=ipv6_address_equal(&selected_address->address,
+					destination)?128:selected_address->prefix_length;
+				ipv6_prefix_apply(&info->destination,destination,info->prefix_length);
+			}
+		}
 	}
 	spinlock_unlock(&ipv6_config_lock);
 	if(loopback)netdev_put(loopback);
@@ -175,6 +211,19 @@ int ipv6_route_lookup(
 		result->device=NULL;
 		RET(EADDRNOTAVAIL);
 	}
+	return 0;
+}
+
+int ipv6_route_lookup(const struct in6_addr*destination,uint32_t bound_ifindex,
+	bool dont_route,ipv6_route_result*result){
+	return ipv6_route_lookup_info(destination,bound_ifindex,dont_route,result,NULL);
+}
+
+int ipv6_route_query(const struct in6_addr*destination,uint32_t bound_ifindex,
+	ipv6_route_info*info){
+	ipv6_route_result result;
+	CHKRET(ipv6_route_lookup_info(destination,bound_ifindex,false,&result,info));
+	netdev_put(result.device);
 	return 0;
 }
 

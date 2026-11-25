@@ -238,6 +238,8 @@ int netd_main(int argc,char**argv){
 			while(read(n->timer_fd,&ticks,sizeof(ticks))==(ssize_t)sizeof(ticks))
 				(void)netd_service_poll(n);
 			(void)netd_validate_tick(n);
+			/* Some drivers change carrier without a link event. */
+			(void)netd_snapshot(n);
 			(void)netd_reconcile(n);
 			dhcp_state_publish(n);
 			(void)netd_subscribe_dhcp(n);

@@ -91,6 +91,8 @@ struct ipv6_route_entry{
 	struct in6_addr source;
 	uint8_t prefix_length;
 	uint32_t metric;
+	unsigned priority;
+	uint8_t router_preference;
 	uint32_t mtu;
 	uint32_t flags;
 	uint32_t refcount;
@@ -105,6 +107,8 @@ struct ipv6_interface_entry{
 	uint8_t hop_limit;
 	uint32_t mtu;
 	uint32_t default_metric;
+	unsigned default_priority;
+	bool default_metric_set;
 	bool ra_received;
 	bool accept_ra;
 	bool autoconf;

@@ -11,6 +11,7 @@ int main(int argc,char**argv){
 	static const struct suite suites[]={
 		{"values",test_values},
 		{"profile",test_profile},
+		{"default-route",test_default_route},
 		{"service",test_service},
 		{"owner",test_owner},
 		{"link",test_link},

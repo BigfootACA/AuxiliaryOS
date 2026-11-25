@@ -435,6 +435,7 @@ static int rndis_bind(usb_function *function)
 		goto fail;
 	*(struct rndis_state **)netdev_priv(state->netdev) = state;
 	state->netdev->type = ARPHRD_ETHER;
+	state->netdev->usb = true;
 	state->netdev->flags = NETDEV_F_BROADCAST | NETDEV_F_MULTICAST;
 	state->netdev->mtu = 1500;
 	r = netdev_set_address(state->netdev, mac, sizeof(mac));

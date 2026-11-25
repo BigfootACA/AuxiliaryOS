@@ -37,6 +37,7 @@ typedef struct ipv4_route_info{
 	uint32_t netmask;
 	uint32_t source;
 	uint32_t metric;
+	unsigned priority;
 	uint32_t mtu;
 	uint16_t flags;
 	bool connected;
@@ -106,6 +107,8 @@ extern int ipv4_route_resolve(
 	uint32_t destination,uint32_t bound_ifindex,
 	net_device**device,uint32_t*source,uint32_t*next_hop
 );
+extern int ipv4_route_query(uint32_t destination,uint32_t bound_ifindex,
+	ipv4_route_info*info);
 
 extern int ipv4_arp_set(
 	net_device*dev,uint32_t address,const uint8_t hardware[6],uint16_t flags

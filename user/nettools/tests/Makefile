@@ -1,6 +1,7 @@
 target-user-nettools-selftest += $(O)/user/nettools/tests/main.c.o
 target-user-nettools-selftest += $(O)/user/nettools/tests/values.c.o
 target-user-nettools-selftest += $(O)/user/nettools/tests/profile.c.o
+target-user-nettools-selftest += $(O)/user/nettools/tests/default-route.c.o
 target-user-nettools-selftest += $(O)/user/nettools/tests/service.c.o
 target-user-nettools-selftest += $(O)/user/nettools/tests/owner.c.o
 target-user-nettools-selftest += $(O)/user/nettools/tests/link.c.o

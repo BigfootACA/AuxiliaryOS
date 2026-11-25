@@ -17,6 +17,7 @@
 #include<poll.h>
 #include<sys/socket.h>
 #include<net/if_arp.h>
+#include<net/route.h>
 #include<netinet/in.h>
 #include<netinet/ip.h>
 #include<netinet/ip_icmp.h>
@@ -25,6 +26,7 @@
 #include<kernel/fs/filesystem.h>
 #include<kernel/net/inet.h>
 #include<kernel/net/ipv4.h>
+#include<kernel/net/ipv6.h>
 #include<kernel/net/netdevice.h>
 #include<kernel/net/socket.h>
 #include"network-selftest-private.h"
@@ -84,6 +86,101 @@ static int ipv4_test_xmit(net_device*dev,const void*packet,size_t length){
 static const net_device_ops ipv4_test_ops={
 	.start_xmit=ipv4_test_xmit,
 };
+
+static bool default_ipv4_is(net_device*dev){
+	uint32_t source,hop;
+	net_device*selected;
+	if(ipv4_route_resolve(htonl(0xcb0071feU),0,&selected,&source,&hop))
+		return false;
+	bool match=selected==dev;
+	netdev_put(selected);
+	return match;
+}
+
+static bool default_ipv6_is(net_device*dev){
+	struct in6_addr destination={.s6_addr={0x20,0x01,0x0d,0xb8,0xff}};
+	struct in6_addr source,hop;
+	net_device*selected;
+	if(ipv6_route_resolve(&destination,0,&selected,&source,&hop))return false;
+	bool match=selected==dev;
+	netdev_put(selected);
+	return match;
+}
+
+static int default_route_failover(void){
+	net_device*links[3]={0};
+	const unsigned metrics[]={10,10,20};
+	const unsigned priorities[]={5,9,15};
+	const uint32_t target=htonl(0xcb0071feU);
+	const struct in6_addr target6={.s6_addr={0x20,0x01,0x0d,0xb8,0xff}};
+	const struct in6_addr local_peer={.s6_addr={0x20,0x01,0x0d,0xb8,0,1,
+		0,0,0,0,0,0,0,0,0,0xfe}};
+	const struct in6_addr preferred_source={.s6_addr={0x20,0x01,0x0d,0xb8,0,2,
+		0,0,0,0,0,0,0,0,0,1}};
+	ipv4_route_info selected4;
+	ipv6_route_info selected6;
+	int failed=0;
+	for(size_t i=0;i<ARRAY_SIZE(links);i++){
+		uint32_t address=htonl(0xc0000201U+(i<<8));
+		struct in6_addr local={.s6_addr={0x20,0x01,0x0d,0xb8}};
+		local.s6_addr[5]=i+1;
+		local.s6_addr[15]=1;
+		links[i]=netdev_alloc(sizeof(ipv4_test_state),"ndef%d",&ipv4_test_ops);
+		if(!links[i])goto setup_failed;
+		links[i]->type=ARPHRD_ETHER;
+		links[i]->flags=NETDEV_F_BROADCAST|NETDEV_F_MULTICAST|NETDEV_F_NOARP;
+		links[i]->addr_len=6;
+		links[i]->dev_addr[0]=2;
+		links[i]->dev_addr[5]=i+1;
+		if(netdev_register(links[i])||netdev_set_up(links[i],true)||
+		   netdev_set_carrier(links[i],true))goto setup_failed;
+		if(ipv4_address_add(links[i],address,htonl(0xffffff00U),0)||
+		   ipv6_address_add(links[i],&local,64,IPV6_ADDRESS_F_PERMANENT))
+			goto setup_failed;
+		ipv4_route_info v4={.ifindex=links[i]->ifindex,.metric=metrics[i],
+			.priority=priorities[i],.flags=RTF_UP};
+		ipv6_route_info v6={.ifindex=links[i]->ifindex,.metric=metrics[i],
+			.priority=priorities[i],.flags=RTF_UP};
+		if(ipv4_route_add_owned(&v4,1)||
+		   ipv6_route_add_owned(&v6,1,UINT64_MAX))goto setup_failed;
+	}
+	NETWORK_SELFTEST_CHECK(failed,default_ipv4_is(links[1])&&
+		default_ipv6_is(links[1]),"both families prefer the lower default metric, then higher priority");
+	NETWORK_SELFTEST_CHECK(failed,!ipv4_route_query(target,0,&selected4)&&
+		!ipv6_route_query(&target6,0,&selected6)&&
+		selected4.ifindex==links[1]->ifindex&&selected6.ifindex==links[1]->ifindex&&
+		selected4.priority==9&&selected6.priority==9,
+		"route queries return the forwarding decision in both families");
+	NETWORK_SELFTEST_CHECK(failed,!ipv4_route_query(htonl(0xc00002feU),0,&selected4)&&
+		!ipv6_route_query(&local_peer,0,&selected6)&&
+		selected4.ifindex==links[0]->ifindex&&selected6.ifindex==links[0]->ifindex,
+		"more specific routes still take precedence over a preferred default");
+	NETWORK_SELFTEST_CHECK(failed,!netdev_set_carrier(links[1],false)&&
+		default_ipv4_is(links[0])&&default_ipv6_is(links[0]),
+		"both families bypass a default route without carrier");
+	NETWORK_SELFTEST_CHECK(failed,ipv4_route_query(target,links[1]->ifindex,&selected4)==ENETUNREACH&&
+		ipv6_route_query(&target6,links[1]->ifindex,&selected6)==ENETUNREACH,
+		"bound route queries do not use another link as fallback");
+	NETWORK_SELFTEST_CHECK(failed,!netdev_set_up(links[0],false)&&
+		default_ipv4_is(links[2])&&default_ipv6_is(links[2]),
+		"both families bypass an administratively down default route");
+	NETWORK_SELFTEST_CHECK(failed,!netdev_set_carrier(links[1],true)&&
+		default_ipv4_is(links[1])&&default_ipv6_is(links[1]),
+		"both families restore the preferred route when carrier returns");
+	NETWORK_SELFTEST_CHECK(failed,!ipv4_address_delete(links[1],htonl(0xc0000301U))&&
+		!ipv6_address_delete(links[1],&preferred_source)&&
+		default_ipv4_is(links[2])&&default_ipv6_is(links[2]),
+		"both families bypass a default route without a source address");
+	goto done;
+setup_failed:
+	NETWORK_SELFTEST_CHECK(failed,false,"configure default route test links");
+done:
+	for(size_t i=0;i<ARRAY_SIZE(links);i++)if(links[i]){
+		if(links[i]->registered)(void)netdev_unregister(links[i]);
+		netdev_put(links[i]);
+	}
+	return failed;
+}
 
 static int ipv4_test_fragment_receive(
 	net_device*dev,uint32_t source,uint32_t destination,
@@ -151,7 +248,7 @@ int network_selftest_ipv4(void){
 	file*sender=NULL,*receiver=NULL,*udp_error=NULL,*failed_connection=NULL;
 	ipv4_test_state*state=NULL;
 	bool registered=false,address_added=false;
-	int failed=0,socket_error=0;
+	int failed=default_route_failover(),socket_error=0;
 	#define check(condition,message) NETWORK_SELFTEST_CHECK(failed,condition,message)
 	check(ipv4_address_usable(htonl(0xc000020aU),24),
 		"accept a usable IPv4 host address");

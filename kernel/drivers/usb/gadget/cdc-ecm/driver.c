@@ -395,6 +395,7 @@ static int cdc_ecm_bind(usb_function*function){
 	if(unlikely(!(netdev=netdev_alloc(sizeof(cdc_ecm_state*),"ecm%d",&cdc_ecm_net_ops))))goto fail;
 	*(cdc_ecm_state**)netdev_priv(netdev)=state;
 	netdev->type=ARPHRD_ETHER;
+	netdev->usb=true;
 	netdev->flags=NETDEV_F_BROADCAST|NETDEV_F_MULTICAST;
 	netdev->mtu=1500;
 	if((r=netdev_set_address(netdev,mac,sizeof(mac)))!=0)goto fail_netdev;

@@ -160,6 +160,7 @@ typedef struct netd_link{
 	bool inhibited;
 	bool admin_up;
 	bool carrier;
+	bool usb;
 	unsigned mtu;
 	uint64_t rx_bytes;
 	uint64_t tx_bytes;
@@ -202,6 +203,11 @@ struct netd_connection{
 	bool kernel_applied;
 	bool link_configured;
 	bool ipv6_configured;
+	bool ra_default;
+	unsigned route_metric;
+	unsigned route_priority;
+	uint64_t ipv6_network_hash;
+	uint64_t applied_network_hash;
 	bool dhcp_started;
 	bool renew_pending;
 	bool wifi_started;
@@ -350,6 +356,8 @@ extern int netd_stop_connection(netd*n,netd_connection*connection,bool inhibit,
 extern bool netd_network_covers(const cJSON*existing,const cJSON*requested);
 extern bool netd_route_is_default(const char*destination);
 extern bool netd_route_covers_default(const char*destination);
+extern int netd_write_routes(ipcbus_writer*w,const cJSON*routes,
+	bool never_default,int metric,unsigned priority,uint64_t valid);
 extern bool netd_dhcp_use_routes(const cJSON*network);
 extern bool netd_dhcp_use_mtu(const cJSON*network);
 extern unsigned netd_mtu_restore(const cJSON*network,unsigned saved);
@@ -403,6 +411,7 @@ extern int netd_dns_build(netd*n,char*text,size_t capacity,size_t*length);
 extern int netd_dns_write(netd*n);
 extern void netd_dns_restore(netd*n);
 extern int netd_route_policy(netd*n);
+extern unsigned netd_profile_metric(netd*n,netd_profile*p,netd_link*link);
 extern cJSON*netd_connection_dns(netd*n,netd_connection*connection);
 
 extern int netd_dhcp_configure(netd*n);

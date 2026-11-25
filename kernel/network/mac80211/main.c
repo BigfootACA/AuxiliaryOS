@@ -77,6 +77,7 @@ int ieee80211_register_hw(struct ieee80211_hw*hw){
 	net_device*dev=l->wdev.netdev;
 	dev->private=l;
 	dev->type=ARPHRD_ETHER;
+	dev->wireless=true;
 	dev->addr_len=6;
 	dev->flags=NETDEV_F_BROADCAST|NETDEV_F_MULTICAST;
 	memcpy(dev->dev_addr,hw->wiphy->perm_addr,6);

@@ -357,6 +357,7 @@ static int cdc_usb_probe(usb_interface*control,const usb_device_id*id){
 	}
 	*(cdc_ether**)netdev_priv(netdev)=ether;
 	netdev->type=ARPHRD_ETHER;
+	netdev->usb=true;
 	netdev->flags=NETDEV_F_BROADCAST|NETDEV_F_MULTICAST;
 	netdev->mtu=(uint32_t)ether->max_segment_size-ETH_HLEN;
 	if((r=netdev_set_address(netdev,mac,sizeof(mac)))!=0)goto fail;
