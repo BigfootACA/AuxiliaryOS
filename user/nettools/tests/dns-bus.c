@@ -46,6 +46,77 @@ static void query_done_record(dnsd*d,dnsd_job*job,int result,void*data){
 	info->result=result;
 }
 
+static const uint8_t negative_packet[]={
+	0,1,0x81,0x83,0,1,0,0,0,1,0,0,
+	3,'f','o','o',4,'t','e','s','t',0,0,1,0,1,
+	0,0,6,0,1,0,0,0,30,0,22,
+	0,0,
+	0,0,0,1,0,0,0,1,0,0,0,1,
+	0,0,0,1,0,0,0,30
+};
+
+static size_t negative_with_opt(uint8_t*packet,uint8_t extended_rcode){
+	size_t length=sizeof(negative_packet);
+	memcpy(packet,negative_packet,length);
+	packet[10]=0;
+	packet[11]=1;
+	packet[length++]=0;
+	packet[length++]=0;
+	packet[length++]=DNS_TYPE_OPT;
+	packet[length++]=0x04;
+	packet[length++]=0xd0;
+	packet[length++]=extended_rcode;
+	packet[length++]=0;
+	packet[length++]=0;
+	packet[length++]=0;
+	packet[length++]=0;
+	packet[length++]=0;
+	return length;
+}
+
+static int setup_negative_job(dnsd*d,dnsd_job**job,int*result,
+	const uint8_t*packet,size_t length){
+	memset(d,0,sizeof(*d));
+	d->local=cJSON_CreateArray();
+	d->hosts=cJSON_CreateArray();
+	if(!d->local||!d->hosts)return 1;
+	d->nlinks=1;
+	strlcpy(d->links[0].id,"l1",sizeof(d->links[0].id));
+	d->links[0].default_route=true;
+	d->links[0].scope=1;
+	d->links[0].nservers=1;
+	d->links[0].servers[0].family=AF_INET;
+	d->links[0].servers[0].port=53;
+	d->attempts=1;
+	d->jobs=calloc(DNSD_MAX_INFLIGHT,sizeof(*d->jobs));
+	if(!d->jobs)return 1;
+	*job=&d->jobs[0];
+	(*job)->used=true;
+	(*job)->d=d;
+	(*job)->done=query_done;
+	(*job)->user=result;
+	(*job)->candidate=0;
+	(*job)->ncandidates=2;
+	(*job)->link.scope=1;
+	strlcpy((*job)->candidates[0],"foo.test",DNSD_NAME_MAX);
+	strlcpy((*job)->candidates[1],"foo.test.s1.test",DNSD_NAME_MAX);
+	strlcpy((*job)->question.name,"foo.test",DNSD_NAME_MAX);
+	(*job)->question.id=0x1234;
+	(*job)->question.type=DNS_TYPE_A;
+	(*job)->question.class_=DNS_CLASS_IN;
+	(*job)->client_flags=0;
+	(*job)->fd=-1;
+	(*job)->reply_length=length;
+	memcpy((*job)->reply,packet,length);
+	return 0;
+}
+
+static void cleanup_negative_job(dnsd*d){
+	dnsd_job_close_all(d);
+	cJSON_Delete(d->local);
+	cJSON_Delete(d->hosts);
+}
+
 extern int dnsd_test_configured_families(ipcbus_view value, bool *configured4,
 					 bool *configured6);
 
@@ -54,6 +125,11 @@ static int loopback_alias(const char*address,bool add);
 
 static int test_lease_copy(void);
 static int test_configured_families(void);
+static int test_final_negative_header(void);
+static int test_nodata_no_advance(void);
+static int test_cached_nodata_no_advance(void);
+static int test_edns_rcode_no_advance(void);
+static int test_edns_cached_rcode_no_advance(void);
 static int test_nonblocking_query(void);
 static int test_forwarded_answer(void);
 static int test_tcp_frame_bounds(void);
@@ -109,6 +185,28 @@ static int test_query_slots(void){
 		test_check(&tests,!strcmp(job->candidates[i],expected[i]),
 			"search candidates follow link and suffix order");
 	test_check(&tests,d.inflight==0,"the local answer releases its uid slot");
+	{
+		static const uint8_t negative[] = {
+			0, 1, 0x81, 0x83, 0, 1, 0, 0, 0, 1, 0, 0,
+			3, 'f', 'o', 'o', 4, 't', 'e', 's', 't', 0, 0, 1, 0, 1,
+			0, 0, 6, 0, 1, 0, 0, 0, 30, 0, 22,
+			0, 0,
+			0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1,
+			0, 0, 0, 1, 0, 0, 0, 0
+		};
+
+		d.jobs[0].used = true;
+		d.jobs[0].candidate = 0;
+		d.jobs[0].ncandidates = ARRAY_SIZE(expected);
+		d.jobs[0].fd = -1;
+		d.jobs[0].reply_length = sizeof(negative);
+		memcpy(d.jobs[0].reply, negative, sizeof(negative));
+		dnsd_test_job_accept(&d.jobs[0], net_now_ms());
+		test_check(&tests, result == 0 && d.jobs[0].candidate == 1 &&
+			   !strcmp(d.jobs[0].question.name, expected[1]),
+			   "advance from the first search candidate after NXDOMAIN");
+		dnsd_job_close_all(&d);
+	}
 	dnsd_job_close_all(&d);
 	cJSON_Delete(d.local);
 	cJSON_Delete(d.hosts);
@@ -343,9 +441,167 @@ static int test_udp_socket_failure(void){
 	return (int)tests.failed;
 }
 
+static int test_final_negative_header(void){
+	static dnsd d;
+	dnsd_job*job=NULL;
+	uint8_t packet[sizeof(negative_packet)];
+	int result=EPROTO;
+	struct test_result tests={0};
+
+	memcpy(packet,negative_packet,sizeof(packet));
+	packet[0]=0xbe;
+	packet[1]=0xef;
+	if(setup_negative_job(&d,&job,&result,packet,sizeof(packet))){
+		cleanup_negative_job(&d);
+		return 1;
+	}
+	dnsd_test_job_accept(job,net_now_ms());
+	test_check(&tests,result==0&&job->out_length==sizeof(packet)&&
+		job->out[0]==0x12&&job->out[1]==0x34&&!(job->out[2]&1U),
+		"restore the client header on the final upstream negative");
+	cleanup_negative_job(&d);
+	return (int)tests.failed;
+}
+
+static int test_nodata_no_advance(void){
+	static dnsd d;
+	dnsd_job*job=NULL;
+	uint8_t packet[sizeof(negative_packet)];
+	int result=EPROTO;
+	struct test_result tests={0};
+
+	memcpy(packet,negative_packet,sizeof(packet));
+	packet[3]=0x80;
+	if(setup_negative_job(&d,&job,&result,packet,sizeof(packet))){
+		cleanup_negative_job(&d);
+		return 1;
+	}
+	dnsd_test_job_accept(job,net_now_ms());
+	test_check(&tests,result==0&&job->candidate==0&&
+		!strcmp(job->question.name,"foo.test")&&(job->out[3]&15U)==0,
+		"keep the first search candidate on upstream NODATA");
+	cleanup_negative_job(&d);
+	return (int)tests.failed;
+}
+
+static int test_cached_nodata_no_advance(void){
+	static dnsd d;
+	dnsd_job*job=NULL;
+	uint8_t packet[sizeof(negative_packet)];
+	struct dnsd_request request={
+		.name="foo.test",.type=DNS_TYPE_A,.class_=DNS_CLASS_IN,
+		.uid=1000,.search=true,
+	};
+	int result=EPROTO,r;
+	struct test_result tests={0};
+
+	memcpy(packet,negative_packet,sizeof(packet));
+	packet[3]=0x80;
+	memset(&d,0,sizeof(d));
+	d.local=cJSON_CreateArray();
+	d.hosts=cJSON_CreateArray();
+	d.nlinks=1;
+	strlcpy(d.links[0].id,"l1",sizeof(d.links[0].id));
+	d.links[0].default_route=true;
+	d.links[0].scope=1;
+	d.links[0].nservers=1;
+	d.links[0].servers[0].family=AF_INET;
+	d.links[0].servers[0].port=53;
+	d.links[0].nsearch=1;
+	strlcpy(d.links[0].search[0],"s1.test",DNSD_NAME_MAX);
+	d.ndots=1;
+	d.attempts=1;
+	d.max_ttl=3600;
+	d.max_negative_ttl=300;
+	test_check(&tests,dnsd_cache_store(&d,"foo.test",DNS_TYPE_A,
+		DNS_CLASS_IN,1,d.generation,packet,sizeof(packet),
+		net_now_ms())==0,"store a cached NODATA response");
+	r=dnsd_query_start(&d,&request,query_done,&result,&job);
+	test_check(&tests,r==0&&result==0&&d.hits==1&&d.misses==0,
+		"keep the first search candidate on cached NODATA");
+	dnsd_job_close_all(&d);
+	cJSON_Delete(d.local);
+	cJSON_Delete(d.hosts);
+	return (int)tests.failed;
+}
+
+static int test_edns_rcode_no_advance(void){
+	static dnsd d;
+	dnsd_job*job=NULL;
+	uint8_t packet[sizeof(negative_packet)+11];
+	size_t length=negative_with_opt(packet,1);
+	int result=EPROTO;
+	struct test_result tests={0};
+
+	if(setup_negative_job(&d,&job,&result,packet,length)){
+		cleanup_negative_job(&d);
+		return 1;
+	}
+	dnsd_test_job_accept(job,net_now_ms());
+	test_check(&tests,result==0&&job->candidate==0&&
+		!strcmp(job->question.name,"foo.test"),
+		"keep the first candidate on a non-NXDOMAIN extended RCODE");
+	cleanup_negative_job(&d);
+	return (int)tests.failed;
+}
+
+static int test_edns_cached_rcode_no_advance(void){
+	static dnsd d;
+	dnsd_job*job=NULL;
+	uint8_t packet[sizeof(negative_packet)+11];
+	size_t length=negative_with_opt(packet,1);
+	struct dnsd_request request={
+		.name="foo.test",.type=DNS_TYPE_A,.class_=DNS_CLASS_IN,
+		.uid=1000,.search=true,
+	};
+	int result=EPROTO,r;
+	struct test_result tests={0};
+	uint16_t cached_rcode=0;
+	bool stored;
+
+	if(setup_negative_job(&d,&job,&result,packet,length)){
+		cleanup_negative_job(&d);
+		return 1;
+	}
+	d.links[0].nsearch=1;
+	strlcpy(d.links[0].search[0],"s1.test",DNSD_NAME_MAX);
+	d.max_ttl=3600;
+	d.max_negative_ttl=300;
+	dnsd_test_job_accept(job,net_now_ms());
+	stored=d.ncache==1&&d.cache[0].used;
+	test_check(&tests,result==0&&stored,
+		"store the EDNS extended RCODE response in cache");
+	if(stored&&!dns_wire_rcode(d.cache[0].packet,d.cache[0].length,
+	   &cached_rcode))
+		test_check(&tests,cached_rcode==19,
+			"preserve the EDNS extended RCODE in cache");
+	else
+		test_check(&tests,false,
+			"preserve the EDNS extended RCODE in cache");
+	test_check(&tests,stored&&d.cache[0].scope==1&&
+		d.cache[0].generation==d.generation&&
+		dns_wire_name_equal(d.cache[0].name,"foo.test")&&
+		d.cache[0].expire_ms>net_now_ms(),
+		"match the cached EDNS response to the second query");
+	r=dnsd_query_start(&d,&request,query_done,&result,&job);
+	test_check(&tests,r==0, "start the cached EDNS query");
+	test_check(&tests,result==0, "complete the cached EDNS query");
+	test_check(&tests,job==NULL,
+		"finish the cached EDNS query without an upstream job");
+	test_check(&tests,d.hits==1,
+		"count the cached EDNS extended RCODE hit");
+	test_check(&tests,d.misses==0,
+		"keep the first candidate on a cached EDNS extended RCODE");
+	cleanup_negative_job(&d);
+	return (int)tests.failed;
+}
+
 __attribute__((noinline)) static int run_dns_bus_tests(void){
 	return test_query_slots()+test_inflight_reuse()+
-		test_configured_families()+test_udp_socket_failure()+test_lease_copy()+
+		test_configured_families()+test_final_negative_header()+
+		test_nodata_no_advance()+test_cached_nodata_no_advance()+
+		test_edns_rcode_no_advance()+test_edns_cached_rcode_no_advance()+
+		test_udp_socket_failure()+test_lease_copy()+
 		test_nonblocking_query()+test_forwarded_answer()+
 		test_tcp_frame_bounds()+test_spoofed_answers()+test_udp_limits();
 }

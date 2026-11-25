@@ -448,6 +448,12 @@ static void job_fix_flags(dnsd_job*job,uint8_t*packet,size_t length){
 	packet[2]=(uint8_t)((packet[2]&~1U)|(job->client_flags&1U));
 }
 
+static bool job_packet_nxdomain(const uint8_t*packet,size_t length){
+	uint16_t rcode;
+	return packet&&length>=4&&dns_wire_rcode(packet,length,&rcode)==0&&
+		rcode==3;
+}
+
 static void job_close_fd(dnsd_job*job){
 	if(job->fd>=0)close(job->fd);
 	job->fd=-1;
@@ -480,6 +486,29 @@ static void job_try(dnsd*d,dnsd_job*job,uint64_t now);
 static void job_next_candidate(dnsd*d,dnsd_job*job,uint64_t now){
 	job->candidate++;
 	job_try(d,job,now);
+}
+
+static bool job_save_negative(dnsd_job *job, const uint8_t *packet,
+			      size_t length, uint32_t ttl, const char *source)
+{
+	if (!packet || length > sizeof(job->negative))
+		return false;
+	memcpy(job->negative, packet, length);
+	job->negative_length = length;
+	job->negative_ttl = ttl;
+	strlcpy(job->negative_source, source ?: "upstream",
+		sizeof(job->negative_source));
+	return true;
+}
+
+static void job_finish_negative(dnsd *d, dnsd_job *job)
+{
+	memcpy(job->out, job->negative, job->negative_length);
+	job->out_length = job->negative_length;
+	job_fix_flags(job, job->out, job->out_length);
+	job->ttl = job->negative_ttl;
+	strlcpy(job->source, job->negative_source, sizeof(job->source));
+	job_finish(d, job, 0);
 }
 
 static void job_start_server(dnsd*d,dnsd_job*job,uint64_t now){
@@ -518,12 +547,25 @@ static void job_try(dnsd*d,dnsd_job*job,uint64_t now){
 		r=local_answer(d,&job->question,false,job->out,sizeof(job->out),
 			&job->out_length,&job->ttl,job->source,sizeof(job->source),
 			now);
-		if(!r){
+		if (!r) {
 			job_fix_flags(job,job->out,job->out_length);
-			job_finish(d,job,0);
+			if (job_packet_nxdomain(job->out, job->out_length) &&
+			    job->candidate + 1 < job->ncandidates &&
+			    job_save_negative(job, job->out, job->out_length,
+					      job->ttl, job->source)) {
+				job_next_candidate(d, job, now);
+				return;
+			}
+			job_finish(d, job, 0);
 			return;
 		}
-		if(r!=ENOENT){
+		if (r == 3 && job->candidate + 1 < job->ncandidates &&
+		    job_save_negative(job, job->out, job->out_length,
+				      job->ttl, job->source)) {
+			job_next_candidate(d, job, now);
+			return;
+		}
+		if (r != ENOENT && r != 3) {
 			job_finish(d,job,r);
 			return;
 		}
@@ -539,19 +581,28 @@ static void job_try(dnsd*d,dnsd_job*job,uint64_t now){
 			job_finish(d,job,r);
 			return;
 		}
-		if(!dnsd_cache_lookup(d,job->question.name,job->question.type,
-		   job->question.class_,link->scope,d->generation,job->out,
-		   sizeof(job->out),&job->out_length)){
-			bool negative=false;
+		if (!dnsd_cache_lookup(d, job->question.name, job->question.type,
+				       job->question.class_, link->scope,
+				       d->generation, job->out,
+				       sizeof(job->out), &job->out_length)) {
+			bool negative = false;
 			r=dns_wire_ttl(job->out,job->out_length,&negative,&job->ttl);
-			if(r&&r!=-ENODATA){
-				job_finish(d,job,r);
+			if (r && r != -ENODATA) {
+				job_finish(d, job, r);
 				return;
 			}
-			if(r==-ENODATA)job->ttl=0;
-			job_fix_flags(job,job->out,job->out_length);
-			strlcpy(job->source,"cache",sizeof(job->source));
-			job_finish(d,job,0);
+			if (r == -ENODATA)
+				job->ttl = 0;
+			job_fix_flags(job, job->out, job->out_length);
+			strlcpy(job->source, "cache", sizeof(job->source));
+			if (job_packet_nxdomain(job->out, job->out_length) &&
+			    job->candidate + 1 < job->ncandidates &&
+			    job_save_negative(job, job->out, job->out_length,
+					      job->ttl, job->source)) {
+				job_next_candidate(d, job, now);
+				return;
+			}
+			job_finish(d, job, 0);
 			return;
 		}
 		job->link=*link;
@@ -562,7 +613,10 @@ static void job_try(dnsd*d,dnsd_job*job,uint64_t now){
 		job_start_server(d,job,now);
 		return;
 	}
-	job_finish(d,job,ENOENT);
+	if (job->negative_length)
+		job_finish_negative(d, job);
+	else
+		job_finish(d, job, ENOENT);
 }
 
 static void job_advance(dnsd*d,dnsd_job*job,uint64_t now){
@@ -571,19 +625,30 @@ static void job_advance(dnsd*d,dnsd_job*job,uint64_t now){
 	job_start_server(d,job,now);
 }
 
-static void job_accept(dnsd*d,dnsd_job*job,uint64_t now){
-	bool negative=false;
+static void job_accept(dnsd *d, dnsd_job *job, uint64_t now)
+{
+	bool negative = false;
 	int r;
-	if(job->reply_length>sizeof(job->out)){
-		job_advance(d,job,now);
+	if (job->reply_length > sizeof(job->out)) {
+		job_advance(d, job, now);
 		return;
 	}
-	r=dns_wire_ttl(job->reply,job->reply_length,&negative,&job->ttl);
-	if(r&&r!=-ENODATA){
-		job_advance(d,job,now);
+	r = dns_wire_ttl(job->reply, job->reply_length, &negative, &job->ttl);
+	if (r && r != -ENODATA) {
+		job_advance(d, job, now);
 		return;
 	}
-	if(r==-ENODATA)job->ttl=0;
+	if (r == -ENODATA)
+		job->ttl = 0;
+	if (job_packet_nxdomain(job->reply, job->reply_length) &&
+	    job->candidate + 1 < job->ncandidates) {
+		if (job_save_negative(job, job->reply, job->reply_length,
+				      job->ttl, "upstream")) {
+			job_close_fd(job);
+			job_next_candidate(d, job, now);
+			return;
+		}
+	}
 	memcpy(job->out,job->reply,job->reply_length);
 	job->out_length=job->reply_length;
 	job_fix_flags(job,job->out,job->out_length);
@@ -592,6 +657,12 @@ static void job_accept(dnsd*d,dnsd_job*job,uint64_t now){
 		job->question.type,job->question.class_,job->link.scope,
 		job->generation,job->out,job->out_length,now);
 	job_finish(d,job,0);
+}
+
+void dnsd_test_job_accept(dnsd_job *job, uint64_t now)
+{
+	if (job && job->d)
+		job_accept(job->d, job, now);
 }
 
 static int job_bytes_source(int family){

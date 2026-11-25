@@ -235,6 +235,10 @@ typedef struct dnsd_job{
 	uint64_t generation;
 	uint8_t out[DNSD_PACKET_MAX];
 	size_t out_length;
+	uint8_t negative[DNSD_PACKET_MAX];
+	size_t negative_length;
+	uint32_t negative_ttl;
+	char negative_source[24];
 	uint32_t ttl;
 	char source[24];
 	dnsd_link link;
@@ -291,6 +295,8 @@ extern int dns_wire_records(const uint8_t*packet,size_t length,dns_rr*records,
 	size_t capacity,size_t*count);
 extern int dns_wire_ttl(const uint8_t*packet,size_t length,bool*negative,
 	uint32_t*ttl);
+extern int dns_wire_rcode(const uint8_t*packet,size_t length,
+	uint16_t*rcode);
 extern int dns_wire_tcp_frame(const uint8_t*data,size_t length,size_t maximum,
 	size_t*frame);
 extern int dns_wire_age(uint8_t*packet,size_t length,uint64_t elapsed_ms);
@@ -374,6 +380,7 @@ extern void dnsd_test_set_socket_error(int error);
 extern size_t dnsd_test_socket_allocations(void);
 extern void dnsd_test_reset_wait_calls(void);
 extern size_t dnsd_test_wait_calls(void);
+extern void dnsd_test_job_accept(dnsd_job *job, uint64_t now);
 extern int dnsd_main(int argc,char**argv);
 
 #endif

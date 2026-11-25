@@ -355,6 +355,31 @@ int dns_wire_ttl(const uint8_t*packet,size_t length,bool*negative,
 	return -ENODATA;
 }
 
+int dns_wire_rcode(const uint8_t*packet,size_t length,uint16_t*rcode){
+	dns_rr*records;
+	size_t count=0;
+	uint16_t result;
+	int r;
+	if(!packet||!rcode||length<4)return EBADMSG;
+	if(!(records=malloc(128*sizeof(*records))))return ENOMEM;
+	if((r=dns_wire_records(packet,length,records,128,&count))){
+		free(records);
+		return r;
+	}
+	result=(uint16_t)(packet[3]&15U);
+	for(size_t i=0;i<count;i++)
+		if(records[i].type==DNS_TYPE_OPT){
+			result=(uint16_t)(
+				(uint16_t)((records[i].ttl>>24)&0xffU)<<4|
+				(packet[3]&15U)
+			);
+			break;
+		}
+	free(records);
+	*rcode=result;
+	return 0;
+}
+
 int dns_wire_age(uint8_t*packet,size_t length,uint64_t elapsed_ms){
 	dns_rr*records;
 	size_t count=0;
@@ -365,6 +390,7 @@ int dns_wire_age(uint8_t*packet,size_t length,uint64_t elapsed_ms){
 		return r;
 	}
 	for(size_t i=0;i<count;i++){
+		if(records[i].type==DNS_TYPE_OPT)continue;
 		uint32_t seconds=(uint32_t)MIN(elapsed_ms/1000U,UINT32_MAX);
 		uint32_t value=records[i].ttl>seconds?records[i].ttl-seconds:0;
 		write_u32(records[i].ttl_at,value);
@@ -382,8 +408,10 @@ int dns_wire_limit(uint8_t*packet,size_t length,uint32_t maximum){
 		free(records);
 		return r;
 	}
-	for(size_t i=0;i<count;i++)
+	for(size_t i=0;i<count;i++){
+		if(records[i].type==DNS_TYPE_OPT)continue;
 		if(records[i].ttl>maximum)write_u32(records[i].ttl_at,maximum);
+	}
 	free(records);
 	return 0;
 }
