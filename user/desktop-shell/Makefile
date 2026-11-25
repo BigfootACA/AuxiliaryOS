@@ -22,6 +22,7 @@ target-user-desktop-shell += $(O)/user/desktop-shell/wallpaper.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/battery.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/mobile-history.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/task-preview.c.o
+target-user-desktop-shell += $(O)/user/desktop-shell/taskbar.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/lock.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/session-menu.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/ime-host.c.o
@@ -75,6 +76,7 @@ target-user-desktop-shell-selftest += $(O)/user/desktop-shell/desktop-shortcuts.
 target-user-desktop-shell-selftest += $(O)/user/desktop-shell/keyboard-grid.c.o
 target-user-desktop-shell-selftest += $(O)/user/desktop-shell/launcher-apps.c.o
 target-user-desktop-shell-selftest += $(O)/user/desktop-shell/launcher-page.c.o
+target-user-desktop-shell-selftest += $(O)/user/desktop-shell/taskbar.c.o
 target-user-desktop-shell-selftest += $(O)/user/app-launcher/builtin.a
 target-user-desktop-shell-selftest += $(O)/user/libgui.so
 target-user-desktop-shell-selftest += $(O)/user/liblvgl.so
@@ -173,3 +175,29 @@ $(O)/user/desktop-shell-task-preview-selftest.elf: \
 desktop-shell-task-preview-selftest: \
 	$(O)/user/desktop-shell-task-preview-selftest.elf
 .PHONY: desktop-shell-task-preview-selftest
+
+target-user-desktop-shell-taskbar-selftest += \
+	$(O)/user/desktop-shell/tests/taskbar-selftest.c.o
+target-user-desktop-shell-taskbar-selftest += \
+	$(O)/user/desktop-shell/taskbar.c.o
+target-user-desktop-shell-taskbar-selftest += \
+	$(O)/user/desktop-shell/launcher-apps.c.o
+target-user-desktop-shell-taskbar-selftest += \
+	$(O)/user/desktop-shell/launcher-page.c.o
+target-user-desktop-shell-taskbar-selftest += \
+	$(O)/user/gui/desktop-entry.c.o
+target-user-desktop-shell-taskbar-selftest += \
+	$(O)/user/libgui.so
+target-user-desktop-shell-taskbar-selftest += \
+	$(O)/user/liblvgl.so
+target-user-desktop-shell-taskbar-selftest += \
+	$(O)/user/libmxml.so
+target-user-desktop-shell-taskbar-selftest += \
+	$(O)/user/libmime.so
+
+$(O)/user/desktop-shell-taskbar-selftest.elf: \
+	$(target-user-desktop-shell-taskbar-selftest)
+
+desktop-shell-taskbar-selftest: \
+	$(O)/user/desktop-shell-taskbar-selftest.elf
+.PHONY: desktop-shell-taskbar-selftest

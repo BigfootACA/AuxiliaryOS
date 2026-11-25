@@ -795,6 +795,19 @@ $(O)/user/ktests/desktop-shell-task-preview-selftest.o:  $(O)/user/ktests/obj/us
 	@$(call objcopy-applet,desktop_shell_task_preview_selftest_main)
 ktests-aggregates += $(O)/user/ktests/desktop-shell-task-preview-selftest.o
 
+$(O)/user/ktests/desktop-shell-taskbar-selftest.o: \
+	$(O)/user/ktests/obj/user/desktop-shell/tests/taskbar-selftest.c.o \
+	$(O)/user/ktests/obj/user/desktop-shell/taskbar.c.o \
+	$(O)/user/ktests/obj/user/desktop-shell/launcher-apps.c.o \
+	$(O)/user/ktests/obj/user/desktop-shell/launcher-page.c.o \
+	$(O)/user/ktests/obj/user/gui/desktop-entry.c.o
+	@mkdir -p $(@D)
+	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
+	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
+	@$(call objcopy-applet,desktop_shell_taskbar_selftest_main)
+ktests-aggregates += $(O)/user/ktests/desktop-shell-taskbar-selftest.o
+ktests-libs += $(O)/user/app-launcher/builtin.a $(O)/user/libgui.so $(O)/user/liblvgl.so $(O)/user/libmxml.so $(O)/user/libmime.so
+
 $(O)/user/ktests/touch-test-selftest.o:  $(O)/user/ktests/obj/user/touch-test/tests/selftest.c.o $(O)/user/ktests/obj/user/gui/tests/window-fake.c.o $(O)/user/ktests/obj/user/touch-test/ui.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"

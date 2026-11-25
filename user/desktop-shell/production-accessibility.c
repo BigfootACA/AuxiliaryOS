@@ -383,6 +383,10 @@ uint64_t desktop_shell_production_accessibility_task_id(uint32_t id){
 	return DESKTOP_SHELL_PRODUCTION_TASK_BASE+(uint64_t)id;
 }
 
+uint64_t desktop_shell_production_accessibility_taskbar_app_id(size_t index){
+	return DESKTOP_SHELL_PRODUCTION_TASKBAR_APP_BASE+(uint64_t)index;
+}
+
 uint64_t desktop_shell_production_accessibility_task_close_id(uint32_t id){
 	return DESKTOP_SHELL_PRODUCTION_TASK_CLOSE_BASE+(uint64_t)id;
 }

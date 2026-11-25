@@ -18,6 +18,7 @@
 #include"search-query.h"
 #include"wallpaper.h"
 #include"task-preview.h"
+#include"taskbar.h"
 #include"battery.h"
 #include<gui/activity.h>
 #include<gui/bus.h>
@@ -397,6 +398,9 @@ static size_t shell_task_title_limit(
 	const char*title,size_t length,const lv_font_t*font,size_t width
 );
 static void shell_activate_task(lv_event_t*event);
+static void shell_activate_taskbar_item(lv_event_t*event);
+static void shell_launch_taskbar(lv_event_t*event);
+static void shell_launch(lv_event_t*event);
 static int shell_panel_page_tasks(int steps);
 
 typedef struct shell_launcher_tile{
@@ -884,22 +888,47 @@ static shell_taskbar_layout shell_taskbar_layout_make(
 	return layout;
 }
 
-static size_t shell_taskbar_selected(
-	shell_state*state,const struct wm_window_info*windows,size_t count
+static int shell_taskbar_snapshot(
+	shell_state*state,desktop_shell_taskbar*bar,
+	struct wm_window_info**windows,size_t*count
 ){
-	size_t selected=desktop_shell_taskbar_active_index(
-		windows,count,state->active_window_id
+	if(!state||!bar||!windows||!count){errno=EINVAL;return -1;}
+	*windows=NULL,*count=0;
+	if(shell_list_windows(state->wm_path,windows,count)<0)return -1;
+	*count=shell_filter_task_windows(
+		*windows,*count,shell_active_desktop_id(state)
 	);
-	if(selected!=SIZE_MAX&&state->active_window_id!=windows[selected].id)
-		state->task_page_follow_active=true;
-	if(selected==SIZE_MAX){
+	if(desktop_shell_taskbar_build(
+		bar,&state->apps,state->dock_count,*windows,*count,
+		shell_active_desktop_id(state)
+	)<0){
+		int saved=errno;
+		free(*windows),*windows=NULL,*count=0;
+		errno=saved;
+		return -1;
+	}
+	return 0;
+}
+
+static size_t shell_taskbar_selected(
+	shell_state*state,const desktop_shell_taskbar*bar,
+	const struct wm_window_info*windows,size_t count
+){
+	size_t selected=desktop_shell_taskbar_item_active_index(
+		bar,windows,count,state->active_window_id
+	);
+	if(selected!=SIZE_MAX&&bar->items[selected].window_index<count){
+		const struct wm_window_info*window=&windows[bar->items[selected].window_index];
+		if(state->active_window_id!=window->id)state->task_page_follow_active=true;
+		state->active_window_id=window->id;
+		strncpy(
+			state->active_title,window->title[0]?window->title:"App",
+			sizeof(state->active_title)-1
+		);
+		state->active_title[sizeof(state->active_title)-1]=0;
+	}else if(selected==SIZE_MAX){
 		state->active_window_id=0;
 		state->active_title[0]=0;
-	}else{
-		const char*title=windows[selected].title[0]?windows[selected].title:"App";
-		state->active_window_id=windows[selected].id;
-		strncpy(state->active_title,title,sizeof(state->active_title)-1);
-		state->active_title[sizeof(state->active_title)-1]=0;
 	}
 	return selected;
 }
@@ -1100,6 +1129,7 @@ static void shell_task_page_next(lv_event_t*event){
 static void shell_refresh_desktop_top_widgets(shell_state*state){
 	desktop_shell_tab_layout tabs;
 	shell_taskbar_layout tasks;
+	desktop_shell_taskbar bar={0};
 	struct wm_window_info*windows=NULL;
 	size_t count=0,selected=SIZE_MAX;
 	if(!state||!state->task_bar)return;
@@ -1139,21 +1169,23 @@ static void shell_refresh_desktop_top_widgets(shell_state*state){
 			next,shell_desktop_page_next,LV_EVENT_CLICKED,NULL
 		);
 	}
-	if(shell_list_windows(state->wm_path,&windows,&count)==0){
-		count=shell_filter_task_windows(
-			windows,count,shell_active_desktop_id(state)
-		);
-		selected=shell_taskbar_selected(state,windows,count);
-	}
-	tasks=shell_taskbar_layout_make(state->width,count,state->task_page);
+	if(shell_taskbar_snapshot(state,&bar,&windows,&count)==0)
+		selected=shell_taskbar_selected(state,&bar,windows,count);
+	tasks=shell_taskbar_layout_make(state->width,bar.count,state->task_page);
 	if(state->task_page_follow_active&&selected!=SIZE_MAX&&tasks.capacity){
 		state->task_page=selected/tasks.capacity;
-		tasks=shell_taskbar_layout_make(state->width,count,state->task_page);
+		tasks=shell_taskbar_layout_make(state->width,bar.count,state->task_page);
 		state->task_page_follow_active=false;
 	}else state->task_page=tasks.page;
 	for(size_t slot=0;slot<tasks.shown;slot++){
 		size_t index=tasks.first+slot;
-		const char*title=windows[index].title[0]?windows[index].title:"App";
+		const desktop_shell_taskbar_item*item=&bar.items[index];
+		const desktop_shell_launcher_app*app=item->app_index<state->apps.count?
+			&state->apps.items[item->app_index]:NULL;
+		const struct wm_window_info*window=item->window_index<count?
+			&windows[item->window_index]:NULL;
+		const char*title=window?(window->title[0]?window->title:"App"):
+			(app?desktop_shell_launcher_app_title(app):"App");
 		static const char ellipsis[]="...";
 		char clipped[WINDOW_TITLE_MAX];
 		size_t length=strlen(title);
@@ -1179,19 +1211,22 @@ static void shell_refresh_desktop_top_widgets(shell_state*state){
 		if(limit<length)strlcat(clipped,ellipsis,sizeof(clipped));
 		{
 			char icon_name[WM_ICON_NAME_MAX];
+			const char*icon_name_source=window?
+				gui_icon_name_for_pid(window->owner_pid,icon_name,sizeof(icon_name)):
+				(app&&app->icon&&app->icon[0]?app->icon:
+					gui_icon_name_for_program(app?app->program:NULL));
 			button=shell_create_desktop_top_button(
 				state->task_bar,SHELL_TOP_TASK,clipped,tasks.item_width,
-				index==selected,shell_pool_icon(
-					state,gui_icon_name_for_pid(
-						windows[index].owner_pid,icon_name,sizeof(icon_name)
-					),SHELL_TASK_ICON_SIZE
-				)
+				index==selected,shell_pool_icon(state,icon_name_source,SHELL_TASK_ICON_SIZE)
 			);
 		}
 		if(!button)break;
-		lv_obj_add_event_cb(
-			button,shell_activate_task,LV_EVENT_CLICKED,
-			(void*)(uintptr_t)windows[index].id
+		if(window)lv_obj_add_event_cb(
+			button,shell_activate_taskbar_item,LV_EVENT_CLICKED,
+			(void*)(uintptr_t)window->id
+		);
+		else if(app)lv_obj_add_event_cb(
+			button,shell_launch_taskbar,LV_EVENT_CLICKED,(void*)app->program
 		);
 	}
 	if(tasks.paged){
@@ -1204,6 +1239,7 @@ static void shell_refresh_desktop_top_widgets(shell_state*state){
 			next,shell_task_page_next,LV_EVENT_CLICKED,NULL
 		);
 	}
+	desktop_shell_taskbar_clear(&bar);
 	free(windows);
 }
 
@@ -2265,7 +2301,8 @@ static void shell_start_app(const char*program){
 	pid_t child;
 	if(!program)return;
 	/* A phone keeps one of each: an application already open comes back to the front. */
-	if(shell_main.ui_mode==SHELL_MODE_MOBILE&&(open=shell_open_app_window(program,title,sizeof(title)))){
+	if(shell_main.ui_mode==SHELL_MODE_MOBILE&&
+		(open=shell_open_app_window(program,title,sizeof(title)))){
 		if(shell_activate_task_id(open,title)==0)return;
 		fprintf(stderr,"desktop-shell: bring back %s: %s\n",program,strerror(errno));
 	}
@@ -2349,6 +2386,16 @@ static void shell_launch(lv_event_t*event){
 	shell_start_app(lv_event_get_user_data(event));
 }
 
+static void shell_launch_taskbar(lv_event_t*event){
+	char title[WINDOW_TITLE_MAX];
+	const char*program=lv_event_get_user_data(event);
+	uint32_t open;
+	if(!program)return;
+	open=shell_open_app_window(program,title,sizeof(title));
+	if(open&&shell_activate_task_id(open,title)==0)return;
+	shell_start_app(program);
+}
+
 static int shell_panel_axis_steps(const struct window_event*event){
 	if(event->input.input_type&&event->input.input_type!=EV_REL)return 0;
 	return desktop_shell_axis_steps(
@@ -2358,12 +2405,13 @@ static int shell_panel_axis_steps(const struct window_event*event){
 }
 
 static int shell_panel_page_tasks(int steps){
+	desktop_shell_taskbar bar={0};
 	struct wm_window_info*windows=NULL;
 	shell_taskbar_layout layout;
 	size_t count=0,page;
-	if(shell_list_windows(shell_main.wm_path,&windows,&count)<0)return -1;
-	count=shell_filter_task_windows(windows,count,shell_active_desktop_id(&shell_main));
-	layout=shell_taskbar_layout_make(shell_main.width,count,shell_main.task_page);
+	if(shell_taskbar_snapshot(&shell_main,&bar,&windows,&count)<0)return -1;
+	layout=shell_taskbar_layout_make(shell_main.width,bar.count,shell_main.task_page);
+	desktop_shell_taskbar_clear(&bar);
 	free(windows);
 	page=desktop_shell_axis_page(shell_main.task_page,layout.page_count,steps);
 	if(page==shell_main.task_page)return 0;
@@ -2833,6 +2881,25 @@ static void shell_activate_task(lv_event_t*event){
 	const char*title=shell_task_card_title(target);
 	if(shell_activate_task_id(id,title)<0)
 		fprintf(stderr,"desktop-shell: activate window %u: %s\n",id,strerror(errno));
+}
+
+static int shell_taskbar_activate_or_minimize_id(shell_state*state,uint32_t id){
+	if(!state||!id){errno=EINVAL;return -1;}
+	if(state->active_window_id==id){
+		if(gui_wm_client_minimize(state->wm_path,id)<0)return -1;
+		state->active_window_id=0;
+		state->active_title[0]=0;
+		state->task_page_follow_active=false;
+		shell_chrome_dirty=true;
+		return 0;
+	}
+	return shell_activate_task_id(id,NULL);
+}
+
+static void shell_activate_taskbar_item(lv_event_t*event){
+	uint32_t id=(uint32_t)(uintptr_t)lv_event_get_user_data(event);
+	if(shell_taskbar_activate_or_minimize_id(&shell_main,id)<0)
+		fprintf(stderr,"desktop-shell: taskbar window %u: %s\n",id,strerror(errno));
 }
 
 static int shell_close_task_id(shell_state*state,uint32_t id){
@@ -5516,6 +5583,7 @@ static int shell_publish_desktop_accessibility(shell_state*state){
 	gui_window_client*client=aux_lv_window_client(state->window);
 	gui_window_info info;
 	struct wm_window_info*windows=NULL;
+	desktop_shell_taskbar bar={0};
 	desktop_shell_tab_layout tabs;
 	shell_taskbar_layout tasks;
 	gui_rect panel,workspace,clock,session,tasks_frame;
@@ -5544,14 +5612,12 @@ static int shell_publish_desktop_accessibility(shell_state*state){
 			(info.height-control_top<control_height?info.height-control_top:control_height):0,
 	};
 	session=shell_panel_session_rect(info.width);
-	if(shell_list_windows(state->wm_path,&windows,&count)==0){
-		count=shell_filter_task_windows(windows,count,shell_active_desktop_id(state));
-		selected=shell_taskbar_selected(state,windows,count);
-	}else count=0;
-	tasks=shell_taskbar_layout_make(info.width,count,state->task_page);
+	if(shell_taskbar_snapshot(state,&bar,&windows,&count)==0)
+		selected=shell_taskbar_selected(state,&bar,windows,count);
+	tasks=shell_taskbar_layout_make(info.width,bar.count,state->task_page);
 	if(state->task_page_follow_active&&selected!=SIZE_MAX&&tasks.capacity){
 		state->task_page=selected/tasks.capacity;
-		tasks=shell_taskbar_layout_make(info.width,count,state->task_page);
+		tasks=shell_taskbar_layout_make(info.width,bar.count,state->task_page);
 		state->task_page_follow_active=false;
 	}else state->task_page=tasks.page;
 	(void)snprintf(
@@ -5650,19 +5716,32 @@ static int shell_publish_desktop_accessibility(shell_state*state){
 	)<0)goto out;
 	for(size_t slot=0;slot<tasks.shown;slot++){
 		size_t index=tasks.first+slot;
-		const char*title=windows[index].title[0]?windows[index].title:"App";
+		const desktop_shell_taskbar_item*item=&bar.items[index];
+		const desktop_shell_launcher_app*app=item->app_index<state->apps.count?
+			&state->apps.items[item->app_index]:NULL;
+		const struct wm_window_info*window=item->window_index<count?
+			&windows[item->window_index]:NULL;
+		const char*title=window?(window->title[0]?window->title:"App"):
+			(app?desktop_shell_launcher_app_title(app):"App");
+		uint64_t node_id=window?
+			desktop_shell_production_accessibility_task_id(window->id):
+			desktop_shell_production_accessibility_taskbar_app_id(item->app_index);
+		desktop_shell_production_accessibility_command_kind command=window?
+			DESKTOP_SHELL_PRODUCTION_COMMAND_TASKBAR_WINDOW:
+			DESKTOP_SHELL_PRODUCTION_COMMAND_TASKBAR_APP;
+		uint64_t command_value=window?window->id:item->app_index;
 		if(shell_accessibility_control(
-			state,surface,desktop_shell_production_accessibility_task_id(
-				windows[index].id
-			),DESKTOP_SHELL_PRODUCTION_TASKS_ID,GUI_ACCESSIBILITY_ROLE_LIST_ITEM,
+			state,surface,node_id,DESKTOP_SHELL_PRODUCTION_TASKS_ID,
+			GUI_ACCESSIBILITY_ROLE_LIST_ITEM,
 			(gui_rect){
 				.x=tasks.x+(int32_t)(slot*tasks.stride),
 				.y=(int32_t)control_top,
 				.width=tasks.item_width,
 				.height=control_height,
-			},title,NULL,NULL,index==selected?GUI_ACCESSIBILITY_STATE_SELECTED:0,
+			},title,NULL,app?app->program:NULL,
+			index==selected?GUI_ACCESSIBILITY_STATE_SELECTED:0,
 			focus_activate,GUI_ACCESSIBILITY_ACTION_ACTIVATE,
-			DESKTOP_SHELL_PRODUCTION_COMMAND_ACTIVATE_TASK,windows[index].id
+			command,command_value
 		)<0)goto out;
 	}
 	if(tasks.paged){
@@ -5742,6 +5821,7 @@ static int shell_publish_desktop_accessibility(shell_state*state){
 		&state->accessibility,surface,client
 	);
 out:
+	desktop_shell_taskbar_clear(&bar);
 	free(windows);
 	return result;
 }
@@ -6189,6 +6269,19 @@ static int shell_execute_accessibility_command(
 		return 0;
 	case DESKTOP_SHELL_PRODUCTION_COMMAND_ACTIVATE_TASK:
 		return shell_activate_task_id((uint32_t)command->value,NULL);
+	case DESKTOP_SHELL_PRODUCTION_COMMAND_TASKBAR_APP:
+		if(command->value>=state->apps.count){errno=ENOENT;return -1;}
+		{
+			char title[WINDOW_TITLE_MAX];
+			const char*program=state->apps.items[command->value].program;
+			uint32_t open=shell_open_app_window(program,title,sizeof(title));
+			if(!open||shell_activate_task_id(open,title)<0)shell_start_app(program);
+		}
+		return 0;
+	case DESKTOP_SHELL_PRODUCTION_COMMAND_TASKBAR_WINDOW:
+		return shell_taskbar_activate_or_minimize_id(
+			state,(uint32_t)command->value
+		);
 	case DESKTOP_SHELL_PRODUCTION_COMMAND_CLOSE_TASK:
 		return shell_close_task_id(state,(uint32_t)command->value);
 	case DESKTOP_SHELL_PRODUCTION_COMMAND_TASK_PREVIOUS:

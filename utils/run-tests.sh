@@ -123,6 +123,7 @@ VALID_GROUPS="$VALID_GROUPS compress adb kconf esysmgr early-userspace confd htt
 VALID_GROUPS="$VALID_GROUPS sh script dlopen gui ff settings regedit bcdedit boot-config hive"
 VALID_GROUPS="$VALID_GROUPS gui-window-configuration"
 VALID_GROUPS="$VALID_GROUPS gui-xml"
+VALID_GROUPS="$VALID_GROUPS desktop-shell-taskbar"
 VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fat fd exec mm"
 VALID_GROUPS="$VALID_GROUPS of-api uefi all-smp1 memtest initrd irq logger drivers user zram"
 VALID_GROUPS="$VALID_GROUPS riscv-task-irq smccc irq-action-race"
@@ -1953,6 +1954,12 @@ run_case "gui-window-configuration" 1 yes \
 expect_in "gui-window-configuration" "$LOGDIR/gui-window-configuration.log" \
 	'window configuration selftest: all checks passed' \
 	'window configuration property and change channel expose app layout state'
+
+run_case "desktop-shell-taskbar" 1 yes \
+	"loglevel=6 rdinit=/bin/desktop-shell-taskbar-selftest poweroff_after_test"
+expect_in "desktop-shell-taskbar" "$LOGDIR/desktop-shell-taskbar.log" \
+	'taskbar selftest: all checks passed' \
+	'pinned applications, running windows, activation and minimization model pass'
 
 run_case "gui-accessibility" 1 yes \
 	"loglevel=6 rdinit=/bin/gui-accessibility-selftest poweroff_after_test"
