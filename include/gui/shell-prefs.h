@@ -39,6 +39,7 @@ typedef enum shell_prefs_mode{
 	SHELL_PREFS_MODE_HANDHELD,
 	SHELL_PREFS_MODE_EINK,
 	SHELL_PREFS_MODE_TABLET,
+	SHELL_PREFS_MODE_WATCH,
 }shell_prefs_mode;
 
 typedef enum shell_prefs_theme{

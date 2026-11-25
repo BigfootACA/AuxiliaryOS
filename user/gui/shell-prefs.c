@@ -145,6 +145,11 @@ void shell_prefs_safe_area(
 ){
 	uint32_t status,nav,x,y,w,h,margin;
 	if(!prefs||!status_h||!nav_h)return;
+	if(prefs->mode==SHELL_PREFS_MODE_WATCH){
+		*status_h=0;
+		*nav_h=0;
+		return;
+	}
 	status=shell_prefs_scale(WM_MOBILE_STATUS_HEIGHT_BASE,prefs->dpi);
 	nav=prefs->nav==SHELL_PREFS_NAV_GESTURES?
 		shell_prefs_scale(8,prefs->dpi):

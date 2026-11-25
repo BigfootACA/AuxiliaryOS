@@ -31,6 +31,7 @@
 #include<gui/bus.h>
 #include<gui/session.h>
 #include<gui/utf8.h>
+#include<gui/watch-shell.h>
 #include<gui/lvgl-window.h>
 #include<gui/watch-ambient-lvgl.h>
 #include<gui/lvgl-evdev.h>
@@ -271,6 +272,10 @@ typedef struct shell_state{
 	shell_prefs_mode fold_mode;
 	bool fold_dirty;
 	shell_mode_kind ui_mode;
+	bool watch_mode;
+	bool watch_buttons;
+	gui_watch_shape watch_shape;
+	gui_rect watch_content;
 	shell_theme_kind theme_kind;
 	shell_theme theme;
 	/* The Material scheme of the saved theme, for the desktop's panel, dock and drawer. */
@@ -1848,6 +1853,22 @@ static shell_prefs_mode shell_mode_to_prefs(shell_mode_kind mode){
 	return SHELL_PREFS_MODE_AUTO;
 }
 
+static int shell_parse_watch_shape(const char*text,gui_watch_shape*shape){
+	if(!text||!shape)return -1;
+	if(!strcmp(text,"square"))*shape=GUI_WATCH_SHAPE_SQUARE;
+	else if(!strcmp(text,"round"))*shape=GUI_WATCH_SHAPE_ROUND;
+	else return -1;
+	return 0;
+}
+
+static int shell_parse_watch_input(const char*text,gui_watch_input*input){
+	if(!text||!input)return -1;
+	if(!strcmp(text,"touch"))*input=GUI_WATCH_INPUT_TOUCH;
+	else if(!strcmp(text,"buttons"))*input=GUI_WATCH_INPUT_BUTTONS;
+	else return -1;
+	return 0;
+}
+
 static shell_prefs_theme shell_theme_to_prefs(shell_theme_kind theme){
 	if(theme==SHELL_THEME_LIGHT)return SHELL_PREFS_THEME_LIGHT;
 	if(theme==SHELL_THEME_HIGH_CONTRAST)return SHELL_PREFS_THEME_HIGH_CONTRAST;
@@ -2884,6 +2905,59 @@ static void shell_read_rotation(shell_state*state){
 	state->rotation=configuration.rotation;
 }
 
+static int shell_build_watch_ui(shell_state*state,lv_obj_t*screen){
+	gui_watch_display display={
+		.width=state->width,.height=state->height,.dpi=state->prefs.dpi,
+		.shape=state->watch_shape,.input=state->watch_buttons?
+			GUI_WATCH_INPUT_BUTTONS:GUI_WATCH_INPUT_TOUCH,
+	};
+	gui_rect output={.width=state->width,.height=state->height};
+	gui_watch_layout layout;
+	lv_obj_t*workspace,*grid;
+	size_t count;
+	if(gui_watch_layout_make(&display,&output,&layout)<0)return -1;
+	state->watch_content=layout.content;
+	workspace=state->mobile_workspace;
+	if(workspace)shell_clear_children(workspace);
+	else workspace=lv_obj_create(screen);
+	if(!workspace){errno=ENOMEM;return -1;}
+	lv_obj_set_size(workspace,(int32_t)layout.content.width,(int32_t)layout.content.height);
+	lv_obj_set_pos(workspace,layout.content.x,layout.content.y);
+	lv_obj_set_style_bg_color(workspace,state->theme.background,0);
+	lv_obj_set_style_bg_opa(workspace,LV_OPA_COVER,0);
+	lv_obj_set_style_border_width(workspace,0,0);
+	lv_obj_set_style_pad_all(workspace,(int32_t)shell_prefs_scale(6,state->prefs.dpi),0);
+	lv_obj_set_style_radius(workspace,layout.round_clip?LV_RADIUS_CIRCLE:0,0);
+	lv_obj_set_style_clip_corner(workspace,layout.round_clip,0);
+	lv_obj_clear_flag(workspace,LV_OBJ_FLAG_SCROLLABLE);
+	shell_harden_chrome(workspace);
+	if(state->mobile_view==SHELL_MOBILE_APP)
+		return 0;
+	grid=shell_create_mobile_layer(workspace);
+	lv_obj_set_size(grid,LV_PCT(100),LV_PCT(100));
+	lv_obj_set_flex_flow(grid,LV_FLEX_FLOW_ROW_WRAP);
+	lv_obj_set_flex_align(grid,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
+	lv_obj_set_style_pad_column(grid,(int32_t)shell_prefs_scale(4,state->prefs.dpi),0);
+	lv_obj_set_style_pad_row(grid,(int32_t)shell_prefs_scale(4,state->prefs.dpi),0);
+	state->mobile_workspace=workspace;
+	shell_filter_apps(state);
+	count=state->apps.filtered_count<layout.max_visible_apps?
+		state->apps.filtered_count:layout.max_visible_apps;
+	for(size_t index=0;index<count;index++){
+		uint32_t cell=layout.content.width/2U;
+		(void)shell_create_mobile_app(state,grid,state->apps.filtered[index],
+			cell,layout.content.height/2U,false);
+	}
+	if(count&&lv_obj_get_child(grid,0))
+		lv_group_focus_obj(lv_obj_get_child(grid,0));
+	if(!count){
+		lv_obj_t*empty=lv_label_create(workspace);
+		lv_label_set_text(empty,_("No applications"));
+		lv_obj_center(empty);
+	}
+	return 0;
+}
+
 static void shell_update_safe_area(shell_state*state){
 	if(shell_is_handheld(state)){
 		state->status_h=0;
@@ -3414,6 +3488,9 @@ static int shell_go_app(shell_state*state,uint32_t window_id,uint64_t birth,cons
 		strncpy(state->active_title,title,sizeof(state->active_title)-1);
 		state->active_title[sizeof(state->active_title)-1]=0;
 	}
+	if(state->watch_mode&&window_id&&gui_wm_client_activate(
+		state->wm_path,window_id
+	)<0)return -1;
 	shell_set_shade_open(state,false);
 	shell_refresh_mobile_workspace(state);
 	(void)shell_present_blit(state->window);
@@ -5579,6 +5656,18 @@ static int shell_evdev_key(void*opaque,uint16_t code,int32_t value){
 		else aux_lv_window_inject_key(state->session_menu.window,code,value);
 		return 0;
 	}
+	if(state&&state->watch_mode&&state->watch_buttons&&
+		gui_watch_focus_action_for_key(
+			GUI_WATCH_INPUT_BUTTONS,code,value,&action
+		)==0){
+		if(action==GUI_WATCH_FOCUS_BACK){
+			if(code==KEY_BACKSPACE)shell_nav_back(NULL);
+			else return shell_handle_key(state,code,value);
+			return 0;
+		}
+		aux_lv_window_inject_key(state->window,code,value);
+		return 0;
+	}
 	return shell_handle_key(state,code,value);
 }
 
@@ -6053,7 +6142,7 @@ static void shell_refresh_status_bar(shell_state*state){
 	char icons[80];
 	char badge[12];
 	char battery[32];
-	if(!state->status_icons)return;
+	if(!state||state->watch_mode||!state->status_icons)return;
 	shell_battery_text(&state->battery,battery,sizeof(battery));
 	snprintf(
 		icons,sizeof(icons),"%s%s%s%s%s%s",
@@ -6262,7 +6351,7 @@ static void shell_destroy_shade_window(shell_state*state){
 }
 
 static void shell_set_shade_open(shell_state*state,bool open){
-	if(!state->mobile_shade)return;
+	if(!state||state->watch_mode||!state->mobile_shade)return;
 	state->shade_open=open;
 	state->shade_dragging=false;
 	shell_set_shade_overlay(state,open&&state->mobile_view==SHELL_MOBILE_APP);
@@ -8691,8 +8780,16 @@ static int shell_build_ui(shell_state*state){
 	shell_apply_display_theme(state,screen);
 	lv_obj_set_style_bg_color(screen,state->theme.background,0);
 	lv_obj_set_style_bg_opa(screen,LV_OPA_COVER,0);
+	if(state->watch_mode){
+		lv_obj_set_style_radius(screen,
+			state->watch_shape==GUI_WATCH_SHAPE_ROUND?LV_RADIUS_CIRCLE:0,0);
+		lv_obj_set_style_clip_corner(screen,
+			state->watch_shape==GUI_WATCH_SHAPE_ROUND,0);
+	}
 	shell_apply_wallpaper(state,screen);
-	if(state->ui_mode==SHELL_MODE_MOBILE)shell_build_mobile_ui(state,screen);
+	if(state->watch_mode){
+		if(shell_build_watch_ui(state,screen)<0)return -1;
+	}else if(state->ui_mode==SHELL_MODE_MOBILE)shell_build_mobile_ui(state,screen);
 	else shell_build_desktop_ui(state,screen);
 	if(retain_handheld&&state->handheld_group&&
 		state->handheld.phase!=DESKTOP_SHELL_HANDHELD_ACTIVE){
@@ -8713,7 +8810,7 @@ static int shell_build_ui(shell_state*state){
 		shell_refresh_clock_text();
 		if(shell_present_desktop_chrome(true)<0)return -1;
 		shell_need_ttf_apply=false;
-	}else{
+	}else if(!state->watch_mode){
 		if(shell_publish_accessibility(state)<0)return -1;
 		shell_publish_workarea(state,true);
 	}
@@ -9747,7 +9844,7 @@ static int shell_open(shell_state*state){
 		.disable_animations=state->eink_mode,
 		/* Shown once painted, fading in: see shell_take_screen. */
 		.start_hidden=true,
-		.own_accessibility=true,
+		.own_accessibility=!state->watch_mode,
 		.event_observer=shell_observe_window_event,
 		.event_opaque=state,
 	};
@@ -10497,6 +10594,8 @@ int desktop_shell_main(int argc,char**argv){
 		SHELL_OPT_DPI,
 		SHELL_OPT_NAV,
 		SHELL_OPT_CUTOUT,
+		SHELL_OPT_WATCH_SHAPE,
+		SHELL_OPT_WATCH_INPUT,
 		SHELL_OPT_SESSION_PID,
 		SHELL_OPT_KIOSK,
 #if defined(AUXILIARYOS_APP_E2E_TEST)
@@ -10517,6 +10616,8 @@ int desktop_shell_main(int argc,char**argv){
 		{"dpi",required_argument,NULL,SHELL_OPT_DPI},
 		{"nav",required_argument,NULL,SHELL_OPT_NAV},
 		{"cutout",required_argument,NULL,SHELL_OPT_CUTOUT},
+		{"watch-shape",required_argument,NULL,SHELL_OPT_WATCH_SHAPE},
+		{"watch-input",required_argument,NULL,SHELL_OPT_WATCH_INPUT},
 		{"session-pid",required_argument,NULL,SHELL_OPT_SESSION_PID},
 		{"kiosk",required_argument,NULL,SHELL_OPT_KIOSK},
 #if defined(AUXILIARYOS_APP_E2E_TEST)
@@ -10533,9 +10634,12 @@ int desktop_shell_main(int argc,char**argv){
 	static char default_wm_path[sizeof(WM_BUS_PREFIX)+16];
 	const char*wm_path=NULL;
 	bool once=false,have_mode=false,have_theme=false,have_nav=false,have_cutout=false;
+	bool have_watch_shape=false,have_watch_input=false;
 	shell_mode_kind mode=SHELL_MODE_AUTO;
 	shell_theme_kind theme=SHELL_THEME_DARK;
 	shell_prefs_nav nav=SHELL_PREFS_NAV_BUTTONS;
+	gui_watch_shape watch_shape=GUI_WATCH_SHAPE_SQUARE;
+	gui_watch_input watch_input=GUI_WATCH_INPUT_TOUCH;
 	shell_prefs cutout_prefs;
 	int option,result=1,saved;
 	uint64_t clock_due=0;
@@ -10615,6 +10719,16 @@ int desktop_shell_main(int argc,char**argv){
 		if(shell_parse_cutout(&cutout_prefs,optarg)<0)
 			return shell_invalid_options(argv[0]);
 		have_cutout=true;
+		break;
+	case SHELL_OPT_WATCH_SHAPE:
+		if(shell_parse_watch_shape(optarg,&watch_shape)<0)
+			return shell_invalid_options(argv[0]);
+		have_watch_shape=true;
+		break;
+	case SHELL_OPT_WATCH_INPUT:
+		if(shell_parse_watch_input(optarg,&watch_input)<0)
+			return shell_invalid_options(argv[0]);
+		have_watch_input=true;
 		break;
 	case SHELL_OPT_SESSION_PID:
 		if(shell_parse_unsigned(optarg,INT_MAX,&supervisor_pid)<0||!supervisor_pid)
@@ -10701,6 +10815,10 @@ int desktop_shell_main(int argc,char**argv){
 	shell_sync_from_prefs(&shell_main);
 	(void)shell_wallpaper_override(&shell_main.prefs);
 	shell_sync_from_prefs(&shell_main);
+	shell_main.watch_shape=watch_shape;
+	shell_main.watch_buttons=watch_input==GUI_WATCH_INPUT_BUTTONS;
+	if(!have_watch_shape)shell_main.watch_shape=GUI_WATCH_SHAPE_SQUARE;
+	if(!have_watch_input)shell_main.watch_buttons=false;
 	(void)textdomain("desktop-shell");
 	gui_i18n_init_from_prefs(&shell_main.prefs);
 	shell_main.output=output;
