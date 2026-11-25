@@ -297,6 +297,11 @@ Operation and VM members are private even if their numeric path is guessed.
 `Events` carries discrete `guest-exit`, `oom` and final `removed` facts:
 `{epoch,instance,revision,sequence,monotonic_ns,kind,operation:S-or-NULL,
 detail:MAP}`. Detail is bounded and excludes guest memory and host paths.
+In this minimal native runtime, `oom` is emitted only after a worker-side
+allocation failure is reported and its VM group is drained; manager admission
+failures remain ordinary failed operations with `last_error.stage:manager`.
+An authoritative cgroup/virt adapter may emit the same worker fact when its
+OOM counter changes.
 State changes, usage samples and operation completion are property watches,
 not duplicate channel messages. Last exit/error remains in authoritative
 Status/operation results so dropped events never lose the only diagnosis.

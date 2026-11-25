@@ -14,7 +14,7 @@ struct vmmgr_worker {
 	uid_t uid;
 	pid_t pid;
 	int gate, link, pidfd;
-	bool dead, stopped;
+	bool dead, stopped, guest_exit, guest_oom;
 	char path[192], lifetime_path[192], member[64], group[128];
 };
 

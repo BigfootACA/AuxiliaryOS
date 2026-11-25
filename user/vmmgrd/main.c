@@ -89,6 +89,11 @@ int main(int argc, char **argv)
 			continue;
 		}
 #ifdef CONFIG_SELFTEST
+		if (!strcmp(argv[i], "--test-oom-once")) {
+			server.test_oom_once = true;
+			i++;
+			continue;
+		}
 		if (!strcmp(argv[i], "--test-pidfd-fail-once") &&
 		    i + 2 < argc) {
 			char *notify_end, *proceed_end;

@@ -13,6 +13,9 @@
 #define PKGD_DATA "/var/lib/auxiliaryos/app-data"
 #define PKGD_MAX PKGD_PACKAGE_LIMIT
 #define PKGD_APPS_PATH "/system/apps"
+#ifdef PKGD_TEST
+#define PKGD_TEST_APPS_PATH "/tests/pkgd-apps"
+#endif
 #define PKGD_ARCHIVE_MAX (32U*1024U*1024U)
 #define PKGD_ENTRY_MAX (8U*1024U*1024U)
 #define PKGD_EXPANDED_MAX (64U*1024U*1024U)
@@ -56,6 +59,7 @@ enum pkgd_fault{
 };
 
 extern void pkgd_test_fault(unsigned mask);
+extern void pkgd_test_auto_confirm(bool enable);
 extern const char*pkgd_test_stage(void);
 extern int pkgd_test_install(int fd);
 extern int pkgd_test_remove(const char*id);
@@ -73,6 +77,14 @@ extern int pkgd_test_stop_child(pid_t pid);
 extern int pkgd_test_stalled_file(int(*install)(int));
 extern int pkgd_test_stalled_pool(int(*probe)(void));
 extern int pkgd_test_launch(void);
+extern int pkgd_test_event_channel(int bus);
+extern int pkgd_test_owner_event_channel(int bus, uid_t uid);
+extern int pkgd_test_event_path(char *path, size_t size);
+extern int pkgd_test_owner_event_path(uid_t uid, char *path, size_t size);
+extern void pkgd_test_fail_launch_ready(bool fail);
+extern void pkgd_test_exit_launch_ready(bool exit_child);
+extern uint64_t pkgd_test_instance(const char *id);
+extern int pkgd_test_stop(const char *id);
 extern pid_t pkgd_test_launch_as(uid_t uid,gid_t gid);
 extern int pkgd_test_running(const char*id);
 extern int pkgd_test_install_as(uid_t uid,gid_t gid,int fd);

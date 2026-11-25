@@ -40,7 +40,6 @@ extern "C"{
 #define PERM_MODE_BITS 0777U
 // entries one list holds at most
 #define PERM_ACL_MAX 128U
-
 // who asks: effective ids, supplementary groups and capabilities
 typedef struct perm_cred{
 	uint32_t uid;
@@ -52,6 +51,7 @@ typedef struct perm_cred{
 	uint64_t bus;
 	uint8_t role;
 	char unit[64];
+	char role_unit[64];
 }perm_cred;
 
 // a checked list, sorted by tag and id, never changed once made

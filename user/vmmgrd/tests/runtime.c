@@ -17,7 +17,15 @@ static unsigned int passed, failed;
 static uint64_t epoch, instance, revision;
 static char vm[192], life[128], operation[192];
 static int serial = -1;
-static bool removed, stopped;
+static bool removed, stopped, event_running, event_stopped, event_removed;
+static bool event_payload_valid, event_destroyed, event_destroyed_committed;
+static bool event_state_forbidden;
+static bool event_oom, event_oom_reason, event_lost, event_resynced,
+	event_sequence_gap;
+static unsigned event_oom_count;
+static bool event_exit_diagnostic;
+static int64_t event_error;
+static uint64_t event_sequence, event_last_sequence, event_time;
 
 static const char *runtime_test_case(void)
 {
@@ -43,7 +51,8 @@ static const char *runtime_test_case(void)
 		if (strncmp(word, prefix, sizeof(prefix) - 1))
 			continue;
 		if (!strcmp(word + sizeof(prefix) - 1, "m1") ||
-		    !strcmp(word + sizeof(prefix) - 1, "m2"))
+		    !strcmp(word + sizeof(prefix) - 1, "m2") ||
+		    !strcmp(word + sizeof(prefix) - 1, "oom"))
 			strcpy(selected, word + sizeof(prefix) - 1);
 		break;
 	}
@@ -231,6 +240,88 @@ static void observe(int bus, int sub, const ipcbus_message *msg, void *data)
 	(void)bus;
 	(void)sub;
 	(void)data;
+	if (msg->type == IPCBUS_MSG_LOST) {
+		ipcbus_result status = { 0 };
+		ipcbus_view last_exit;
+
+		event_lost = true;
+		if (!ipcbus_read_property(bus, vm, "Status", &status)) {
+			last_exit = ipcbus_view_get(status.value, "last_exit");
+			event_resynced = ipcbus_view_string(
+				ipcbus_view_get(status.value, "state"), NULL) != NULL &&
+				(ipcbus_view_type(last_exit) == IPCBUS_TYPE_MAP ||
+				 ipcbus_view_is_null(last_exit));
+			ipcbus_result_release(bus, &status);
+		}
+		return;
+	}
+	if (msg->type == IPCBUS_MSG_EVENT) {
+		const char *kind = ipcbus_view_string(
+			ipcbus_view_get(msg->value, "kind"), NULL);
+		const char *operation = ipcbus_view_string(
+			ipcbus_view_get(msg->value, "operation"), NULL);
+		int64_t sequence, monotonic_ns;
+		int64_t event_epoch, event_instance, event_revision;
+		ipcbus_view detail;
+
+		if (!kind || !ipcbus_view_int(
+			ipcbus_view_get(msg->value, "sequence"), &sequence) ||
+			!ipcbus_view_int(ipcbus_view_get(msg->value, "monotonic_ns"),
+				&monotonic_ns) || sequence <= 0 || monotonic_ns <= 0)
+			event_payload_valid = false;
+		else {
+			if (event_last_sequence &&
+			    (uint64_t)sequence != event_last_sequence + 1)
+				event_sequence_gap = true;
+			event_last_sequence = (uint64_t)sequence;
+			detail = ipcbus_view_get(msg->value, "detail");
+			event_payload_valid = ipcbus_view_int(
+			ipcbus_view_get(msg->value,"epoch"),&event_epoch) &&
+			ipcbus_view_int(ipcbus_view_get(msg->value,"instance"),
+				&event_instance) &&
+			ipcbus_view_int(ipcbus_view_get(msg->value,"revision"),
+				&event_revision) && event_epoch>0 && event_instance>0 &&
+			event_revision>0 && ipcbus_view_type(
+				ipcbus_view_get(msg->value,"detail"))==IPCBUS_TYPE_MAP &&
+			(ipcbus_view_is_null(ipcbus_view_get(msg->value,"operation")) ||
+			 operation != NULL);
+			event_sequence = (uint64_t)sequence;
+			event_time = (uint64_t)monotonic_ns;
+			if (kind && !strcmp(kind, "guest-exit")) {
+				const char *reason = ipcbus_view_string(
+					ipcbus_view_get(detail, "reason"), NULL);
+
+				event_exit_diagnostic = reason &&
+					!strcmp(reason, "guest-shutdown");
+			}
+			if (kind && !strcmp(kind, "oom")) {
+				const char *reason = ipcbus_view_string(
+					ipcbus_view_get(detail, "reason"), NULL);
+
+				event_oom = true;
+				event_oom_count++;
+				event_oom_reason = reason && !strcmp(reason, "oom");
+				(void)ipcbus_view_int(ipcbus_view_get(detail, "errno"),
+						      &event_error);
+			}
+		}
+		if (kind && !strcmp(kind, "removed")) {
+			event_removed = true;
+			event_destroyed = true;
+		ipcbus_result status={0};
+		if(!ipcbus_read_property(bus,vm,"Status",&status)){
+			const char *state=ipcbus_view_string(
+				ipcbus_view_get(status.value,"state"),NULL);
+			event_destroyed_committed=state&&!strcmp(state,"destroyed");
+			ipcbus_result_release(bus,&status);
+		}
+		}
+		if (kind && !strcmp(kind, "state"))
+			event_state_forbidden = true;
+		if (kind && !strcmp(kind, "guest-exit"))
+			event_stopped = true;
+		return;
+	}
 	if (msg->type == IPCBUS_MSG_HANGUP)
 		removed = true;
 	if (msg->type == IPCBUS_MSG_CHANGED) {
@@ -626,6 +717,7 @@ int main(void)
 	const char *test_case = runtime_test_case();
 	bool case_m1 = !strcmp(test_case, "m1");
 	bool case_m2 = !strcmp(test_case, "m2");
+	bool case_oom = !strcmp(test_case, "oom");
 	pid_t daemon;
 
 	printf("vmmgrd runtime: selected case=%s\n", test_case);
@@ -645,9 +737,11 @@ int main(void)
 #ifdef CONFIG_SELFTEST
 		close(pidfd_notify[0]);
 		close(pidfd_proceed[1]);
-		if (case_m1) {
+		if (case_m1 || case_oom) {
 			close(pidfd_notify[1]);
 			close(pidfd_proceed[0]);
+			if (case_oom)
+				args[5] = "--test-oom-once";
 		} else {
 			snprintf(notify_fd, sizeof(notify_fd), "%d",
 				 pidfd_notify[1]);
@@ -681,6 +775,64 @@ int main(void)
 				  vmmgr_guest_end - vmmgr_guest_start) ==
 				    vmmgr_guest_end - vmmgr_guest_start,
 	      "prepare real guest image descriptor");
+	if (started && image >= 0 && case_oom) {
+		int bus = ipcbus_create();
+		int event_sub = -1;
+		bool diagnostic = false;
+		ipcbus_result status_result = { 0 };
+
+		snprintf(life, sizeof(life), "/test/vmmgrd/oom/%d", getpid());
+		int member = bus >= 0 ? ipcbus_create_method(bus, life, "Lifetime",
+								alive, NULL) : -1;
+		int error = member >= 0 ? create(bus, image, life, "oom-create") : -1;
+		check(!error && state(bus, "stopped"),
+			"create VM before injected OOM transition");
+		event_oom = false;
+		event_oom_reason = false;
+		event_oom_count = 0;
+		event_error = 0;
+		event_sub = bus >= 0 ? ipcbus_subscribe(bus, vm, "Events",
+								 observe, NULL) : -1;
+		check(!error && action(bus, "Start", "oom-transition") == -ENOMEM,
+			"OOM transition returns ENOMEM to the caller");
+		for (unsigned int i = 0; i < 20 && !event_oom; i++)
+			(void)ipcbus_poll(bus, 100);
+		check(event_sub >= 0 && event_oom && event_oom_count == 1 &&
+			event_oom_reason && event_error == ENOMEM,
+			"OOM event identifies one worker fault with reason and errno");
+		if (!ipcbus_read_property(bus, vm, "Status", &status_result)) {
+			ipcbus_view last_error = ipcbus_view_get(status_result.value,
+									 "last_error");
+			int64_t error_number = 0;
+
+			const char *state = ipcbus_view_string(
+				ipcbus_view_get(status_result.value, "state"), NULL);
+
+			diagnostic = state && !strcmp(state, "failed") &&
+				ipcbus_view_type(last_error) == IPCBUS_TYPE_MAP &&
+				!strcmp(ipcbus_view_string(ipcbus_view_get(last_error,"stage"),NULL),"worker") &&
+				ipcbus_view_int(ipcbus_view_get(last_error, "errno"),
+					       &error_number) && error_number == ENOMEM;
+		}
+		check(diagnostic, "Status retains authoritative OOM diagnostics");
+		ipcbus_result_release(bus, &status_result);
+		if (event_sub >= 0)
+			ipcbus_close(event_sub);
+		if (member >= 0)
+			ipcbus_close(member);
+		if (bus >= 0)
+			ipcbus_destroy(bus);
+		close(image);
+		kill(daemon, SIGTERM);
+		check(waitpid(daemon, &status, 0) == daemon && WIFEXITED(status) &&
+			!WEXITSTATUS(status), "OOM test daemon shuts down cleanly");
+#ifdef CONFIG_SELFTEST
+		close(pidfd_notify[0]);
+		close(pidfd_proceed[1]);
+#endif
+		printf("vmmgrd runtime: %u passed, %u failed\n", passed, failed);
+		return failed ? 1 : 0;
+	}
 	if (started && image >= 0 && (case_m1 || case_m2)) {
 		if (case_m2) {
 #ifdef CONFIG_SELFTEST
@@ -765,9 +917,22 @@ int main(void)
 
 	check(!error && poll(&console, 1, 0) == 0,
 	      "created VM does not execute before Start");
+	event_running = false;
+	event_state_forbidden = false;
+	event_payload_valid = false;
+	event_oom = event_lost = event_resynced = false;
+	event_exit_diagnostic = event_sequence_gap = false;
+	event_error = 0;
+	event_sequence = event_last_sequence = event_time = 0;
+	int event_sub = ipcbus_subscribe(bus, vm, "Events", observe, NULL);
+
+	check(event_sub >= 0, "owner subscribes to VM state events");
 	check(!error && !action(bus, "Start", "start-1") &&
 		      state(bus, "running"),
 	      "start boots the native VM");
+	(void)ipcbus_poll(bus, 100);
+	check(event_sub >= 0 && !event_running && !event_state_forbidden,
+		"starting a VM leaves state changes to the Status watch");
 	check(!error && text("VMMGR_GUEST_READY\n"),
 	      "guest executes and writes console");
 	check(!error && write(serial, "z", 1) == 1 && text("z"),
@@ -787,14 +952,49 @@ int main(void)
 		      text("VMMGR_GUEST_READY\n"),
 	      "start after stop cold boots retained snapshot");
 	stopped = false;
+	event_stopped = false;
 	int sub = ipcbus_watch_property(bus, vm, "Status", observe, NULL);
 
 	check(!error && write(serial, "q", 1) == 1 && text("q"),
 	      "guest requests PSCI shutdown");
-	while (!stopped && ipcbus_poll(bus, 15000) > 0) {
+	while (!stopped || !event_stopped) {
+		if (ipcbus_poll(bus, 15000) <= 0)
+			break;
 	}
 	check(sub >= 0 && stopped && state(bus, "stopped"),
 	      "guest shutdown updates authoritative Status");
+	check(event_sub >= 0 && event_stopped,
+		"guest shutdown broadcasts a discrete guest-exit fact");
+	check(event_exit_diagnostic,
+		"guest-exit detail identifies the authoritative shutdown reason");
+	check(event_payload_valid && event_sequence && event_time,
+		"VM events carry bounded ordering metadata");
+	check(!event_sequence_gap,
+		"VM event sequence is strictly monotonic");
+	{
+		ipcbus_message lost = { .type = IPCBUS_MSG_LOST, .lost = 1 };
+
+		event_lost = event_resynced = false;
+		observe(bus, event_sub, &lost, NULL);
+		check(event_lost && event_resynced,
+			"LOST causes a reread of authoritative VM Status");
+	}
+	{
+		ipcbus_result status = { 0 };
+		ipcbus_view last_exit;
+		bool diagnostic = false;
+
+		if (!ipcbus_read_property(bus, vm, "Status", &status)) {
+			last_exit = ipcbus_view_get(status.value, "last_exit");
+			diagnostic = ipcbus_view_type(last_exit) == IPCBUS_TYPE_MAP &&
+				ipcbus_view_string(ipcbus_view_get(last_exit, "kind"),
+							  NULL) != NULL &&
+				ipcbus_view_string(ipcbus_view_get(last_exit, "reason"),
+							  NULL) != NULL;
+		}
+		check(diagnostic, "Status retains last_exit diagnostics after guest exit");
+		ipcbus_result_release(bus, &status);
+	}
 	if (sub >= 0)
 		ipcbus_close(sub);
 	if (serial >= 0) {
@@ -805,8 +1005,19 @@ int main(void)
 		      !action(bus, "Start", "start-3") &&
 		      text("VMMGR_GUEST_READY\n"),
 	      "cold restart after natural shutdown");
+	event_removed = false;
 	check(!error && !action(bus, "Destroy", "destroy-1"),
 	      "destroy drains all resources");
+	while (!event_removed) {
+		if (ipcbus_poll(bus, 15000) <= 0)
+			break;
+	}
+	check(event_sub >= 0 && event_removed,
+	      "destroy broadcasts VM removal");
+	check(event_destroyed && event_destroyed_committed,
+		"VM removal commits destroyed before broadcasting");
+	if (event_sub >= 0)
+		ipcbus_close(event_sub);
 	check(!error && reserved(bus) == 0,
 	      "destroy releases admission exactly once");
 	check(!error && !action(bus, "Destroy", "destroy-again"),

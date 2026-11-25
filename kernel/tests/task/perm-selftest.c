@@ -152,12 +152,32 @@ static void test_inherit(void){
 	}else check(false,"a plain default list is taken");
 }
 
+static void test_service_principal(void){
+	static const entry acl_entries[]={
+		{ACL_USER_OBJ,PERM_READ,ACL_UNDEFINED_ID},
+		{ACL_USER,PERM_READ,ACL_USER_DESKTOP_SERVICE},
+		{ACL_GROUP_OBJ,0,ACL_UNDEFINED_ID},
+		{ACL_MASK,PERM_READ,ACL_UNDEFINED_ID},
+		{ACL_OTHER,0,ACL_UNDEFINED_ID},
+	};
+	perm_acl *acl=NULL;
+	perm_cred desktop={.role=AUX_ROLE_SERVICE},other={.role=AUX_ROLE_SERVICE};
+	strlcpy(desktop.role_unit,"desktop-session",sizeof(desktop.role_unit));
+	strlcpy(other.role_unit,"pkgd",sizeof(other.role_unit));
+	check(!parse(acl_entries,ARRAY_SIZE(acl_entries),&acl)&&acl&&
+		!perm_check(&desktop,1,1,0,acl,PERM_READ)&&
+		perm_check(&other,1,1,0,acl,PERM_READ)==EACCES,
+		"trusted service role receives the named app ACL and ordinary users do not");
+	perm_acl_put(acl);
+}
+
 static int perm_selftest(void){
 	passed=failed=0;
 	test_mode();
 	test_list();
 	test_invalid();
 	test_inherit();
+	test_service_principal();
 	log_info("perm self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

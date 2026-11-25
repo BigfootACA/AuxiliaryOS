@@ -45,6 +45,8 @@ struct vmmgr_binding {
 	int handles[16];
 	unsigned int count;
 	int status, operation, destroy;
+	int events;
+	uint64_t event_sequence;
 	struct vmmgr_control controls[5];
 	uid_t uid;
 	bool destroyed, compacted;
@@ -67,6 +69,7 @@ struct vmmgr_server {
 #ifdef CONFIG_SELFTEST
 	bool test_force_owner_live;
 	bool test_fd_headroom_fail;
+	bool test_oom_once;
 	bool test_pidfd_fail_once;
 	int test_pidfd_notify, test_pidfd_proceed;
 #endif
@@ -98,5 +101,8 @@ void vmmgr_operations_prune(struct vmmgr_server *server);
 int vmmgr_poll_timeout(struct vmmgr_server *server);
 void vmmgr_bindings_prune(struct vmmgr_server *server);
 void vmmgr_creates_resume(struct vmmgr_server *server);
+void vmmgr_emit_event(struct vmmgr_server *server, uint64_t instance,
+		      const char *kind, const char *operation,
+		      uint64_t revision);
 
 #endif

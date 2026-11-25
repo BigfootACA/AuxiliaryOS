@@ -460,6 +460,10 @@ int ktest_boot(void){
 	}
 	if(!strncmp(mode,"--network-",10))wait_network();
 	if(!strcmp(mode,"--test")){
+		if(arg&&!strcmp(arg,"applet:pkgd-selftest-broadcast")){
+			char*const broadcast_argv[]={"/bin/pkgd-selftest","--broadcast",NULL};
+			return run(broadcast_argv[0],broadcast_argv);
+		}
 		if(arg&&!strncmp(arg,"applet:",7)){
 			char path[128];
 			const char*name=arg+7;

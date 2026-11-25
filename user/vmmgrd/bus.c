@@ -589,6 +589,13 @@ static struct vmmgr_binding *binding_for(struct vmmgr_server *server,
 	return NULL;
 }
 
+static void bus_event(void *data, const struct vmmgr_vm *vm,
+		      const char *kind, const char *operation)
+{
+	struct vmmgr_server *server=data;
+	vmmgr_emit_event(server,vm->instance,kind,operation,vm->revision);
+}
+
 static void write_status(ipcbus_writer *w, struct vmmgr_server *server,
 			 const struct vmmgr_vm *vm)
 {
@@ -602,10 +609,97 @@ static void write_status(ipcbus_writer *w, struct vmmgr_server *server,
 	ipcbus_write_key(w, "active_operation");
 	ipcbus_write_null(w);
 	ipcbus_write_key(w, "last_exit");
-	ipcbus_write_null(w);
+	if(vm->last_exit_kind[0]){
+		ipcbus_write_map_begin(w);
+		put_string(w,"kind",vm->last_exit_kind);
+		put_string(w,"reason",vm->last_exit_reason);
+		put_int(w,"monotonic_ns",vm->last_event_ns);
+		ipcbus_write_map_end(w);
+	}else ipcbus_write_null(w);
 	ipcbus_write_key(w, "last_error");
-	ipcbus_write_null(w);
+	if(vm->last_error){
+		ipcbus_write_map_begin(w);
+		put_string(w,"stage",vm->last_error_stage[0]?
+			vm->last_error_stage:"manager");
+		put_int(w,"errno",(uint64_t)vm->last_error);
+		put_string(w,"message",strerror(vm->last_error));
+		ipcbus_write_map_end(w);
+	}else ipcbus_write_null(w);
 	ipcbus_write_map_end(w);
+}
+
+struct vmmgr_event_snapshot {
+	uint64_t instance, revision, last_event_ns;
+	int last_error;
+	char last_error_stage[16];
+	char last_exit_kind[24], last_exit_reason[64];
+};
+
+static void write_event(ipcbus_value *event, struct vmmgr_server *server,
+		struct vmmgr_binding *binding,
+		const struct vmmgr_event_snapshot *vm,
+		const char *kind, const char *operation, uint64_t revision)
+{
+	ipcbus_value_set(event, "kind", ipcbus_value_string(kind));
+	ipcbus_value_set(event, "epoch", ipcbus_value_int(server->manager.epoch));
+	ipcbus_value_set(event, "instance", ipcbus_value_int(vm->instance));
+	ipcbus_value_set(event, "revision", ipcbus_value_int(revision));
+	ipcbus_value_set(event, "sequence",
+		ipcbus_value_int(++binding->event_sequence));
+	ipcbus_value_set(event, "monotonic_ns",
+		ipcbus_value_int(vmmgr_now_ns()));
+	if(operation)
+		ipcbus_value_set(event, "operation", ipcbus_value_string(operation));
+	else
+		ipcbus_value_set(event, "operation", ipcbus_value_null());
+	ipcbus_value *detail=ipcbus_value_map();
+	if(detail){
+		if(vm->last_exit_kind[0]){
+			ipcbus_value_set(detail,"reason",ipcbus_value_string(vm->last_exit_reason));
+			ipcbus_value_set(detail,"monotonic_ns",ipcbus_value_int(vm->last_event_ns));
+		}
+		if(vm->last_error){
+			ipcbus_value_set(detail,"errno",ipcbus_value_int(vm->last_error));
+			ipcbus_value_set(detail,"stage",ipcbus_value_string(vm->last_error_stage[0]?
+				vm->last_error_stage:"manager"));
+		}
+		if(!strcmp(kind,"oom"))
+			ipcbus_value_set(detail,"reason",ipcbus_value_string("oom"));
+		if(!strcmp(kind,"removed"))ipcbus_value_set(detail,"reason",ipcbus_value_string("destroyed"));
+	}
+	ipcbus_value_set(event,"detail",detail);
+}
+
+void vmmgr_emit_event(struct vmmgr_server *server, uint64_t instance,
+		      const char *kind, const char *operation,
+		      uint64_t revision)
+{
+	struct vmmgr_binding *binding=binding_for(server,instance);
+	ipcbus_value *event;
+	struct vmmgr_event_snapshot vm={.instance=instance,.revision=revision};
+	pthread_mutex_lock(&server->manager.lock);
+	for(unsigned i=0;i<VMMGR_MAX_VMS;i++)
+		if(server->manager.vms[i].instance==instance){
+			const struct vmmgr_vm *source=&server->manager.vms[i];
+			vm.instance=source->instance;
+			vm.revision=revision?revision:source->revision;
+			vm.last_event_ns=source->last_event_ns;
+			vm.last_error=source->last_error;
+			memcpy(vm.last_error_stage,source->last_error_stage,
+			       sizeof(vm.last_error_stage));
+			memcpy(vm.last_exit_kind,source->last_exit_kind,
+			       sizeof(vm.last_exit_kind));
+			memcpy(vm.last_exit_reason,source->last_exit_reason,
+			       sizeof(vm.last_exit_reason));
+			break;
+		}
+	pthread_mutex_unlock(&server->manager.lock);
+	if(!binding||binding->events<0)return;
+	event=ipcbus_value_map();
+	if(!event)return;
+	write_event(event,server,binding,&vm,kind,operation,vm.revision);
+	(void)ipcbus_send_channel(binding->events,event);
+	ipcbus_value_free(event);
 }
 
 static int update(void *data, const struct vmmgr_vm *vm)
@@ -661,10 +755,24 @@ static void unpublish(void *data, const struct vmmgr_vm *vm)
 		vmmgr_string(status, "desired", "destroyed");
 		ipcbus_value_set(status, "active_operation",
 				 ipcbus_value_null());
-		ipcbus_value_set(status, "last_exit", ipcbus_value_null());
-		ipcbus_value_set(status, "last_error", ipcbus_value_null());
+		if(vm->last_exit_kind[0]){
+			ipcbus_value *last=ipcbus_value_map();
+			ipcbus_value_set(last,"kind",ipcbus_value_string(vm->last_exit_kind));
+			ipcbus_value_set(last,"reason",ipcbus_value_string(vm->last_exit_reason));
+			ipcbus_value_set(last,"monotonic_ns",ipcbus_value_int(vm->last_event_ns));
+			ipcbus_value_set(status,"last_exit",last);
+		}else ipcbus_value_set(status,"last_exit",ipcbus_value_null());
+		if(vm->last_error){
+			ipcbus_value *last=ipcbus_value_map();
+			ipcbus_value_set(last,"stage",ipcbus_value_string(vm->last_error_stage[0]?
+				vm->last_error_stage:"manager"));
+			ipcbus_value_set(last,"errno",ipcbus_value_int(vm->last_error));
+			ipcbus_value_set(last,"message",ipcbus_value_string(strerror(vm->last_error)));
+			ipcbus_value_set(status,"last_error",last);
+		}else ipcbus_value_set(status,"last_error",ipcbus_value_null());
 		(void)ipcbus_property_set(binding->status, status);
 		ipcbus_value_free(status);
+		vmmgr_emit_event(server,vm->instance,"removed",NULL,vm->revision+1);
 		clock_gettime(CLOCK_MONOTONIC, &now);
 		binding->destroyed = true;
 		binding->expires_ns = (uint64_t)now.tv_sec * 1000000000 +
@@ -700,6 +808,7 @@ void vmmgr_bindings_prune(struct vmmgr_server *server)
 					continue;
 				}
 				ipcbus_close(handle);
+				if(handle==binding->events)binding->events=-1;
 			}
 			binding->count = kept;
 			binding->compacted = true;
@@ -752,6 +861,7 @@ static int publish(void *data, const struct vmmgr_vm *vm)
 	binding->status = -1;
 	binding->operation = -1;
 	binding->destroy = -1;
+	binding->events = -1;
 	snprintf(path, sizeof(path), "%s/vms/%llu", server->path,
 		 (unsigned long long)vm->instance);
 	for (unsigned int i = 0; i < ARRAY_SIZE(properties); i++) {
@@ -805,8 +915,8 @@ static int publish(void *data, const struct vmmgr_vm *vm)
 		if (i == 2)
 			binding->destroy = handle;
 	}
-	error = remember(binding, ipcbus_create_channel(server->bus, path,
-			 "Events"), vm->creator.uid, 4);
+	binding->events = ipcbus_create_channel(server->bus, path, "Events");
+	error = remember(binding, binding->events, vm->creator.uid, 4);
 	if (error)
 		return error;
 	if (server->runtime)
@@ -850,6 +960,7 @@ int vmmgr_server_open(struct vmmgr_server *server, const char *path,
 		goto close_bus;
 	server->manager.hooks.publish = publish;
 	server->manager.hooks.update = update;
+	server->manager.hooks.event = bus_event;
 	server->manager.hooks.unpublish = unpublish;
 	server->manager.hooks.objects = server;
 	if (ipcbus_set_policy(server->bus, path, 0, -1) < 0 ||

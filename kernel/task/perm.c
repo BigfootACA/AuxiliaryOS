@@ -29,6 +29,8 @@ void perm_cred_current(perm_cred*cred){
 	memcpy(cred->unit,t->aux_role_unit,sizeof(cred->unit));
 	cred->ngroups=MIN(t->ngroups,(uint32_t)TASK_NGROUPS);
 	memcpy(cred->groups,t->groups,cred->ngroups*sizeof(cred->groups[0]));
+	cred->role=t->aux_role;
+	strlcpy(cred->role_unit,t->aux_role_unit,sizeof(cred->role_unit));
 }
 
 bool perm_cred_in_group(const perm_cred*cred,uint32_t gid){
@@ -52,7 +54,11 @@ int perm_check(const perm_cred*cred,uint32_t uid,uint32_t gid,uint32_t mode,cons
 	else if(acl){
 		r=EACCES;
 		for(uint32_t i=0;i<acl->count;i++)
-			if(acl->ent[i].e_tag==ACL_USER&&acl->ent[i].e_id==cred->uid){
+			if(acl->ent[i].e_tag==ACL_USER&&
+				(acl->ent[i].e_id==cred->uid||
+				 (acl->ent[i].e_id==ACL_USER_DESKTOP_SERVICE&&
+				  cred->role==AUX_ROLE_SERVICE&&
+				  !strcmp(cred->role_unit,"desktop-session")))){
 				r=granted(acl->ent[i].e_perm,mask,want);
 				goto decided;
 			}

@@ -120,6 +120,44 @@ static int32_t desktop_session_on_logout(int bus,ipcbus_call*call,const ipcbus_m
 static volatile sig_atomic_t desktop_session_menu_continued;
 static int desktop_session_shown_property=-1;
 
+#ifdef CONFIG_SELFTEST
+static void desktop_session_test_watch(int bus,int handle,
+	const ipcbus_message*message,void*opaque){
+	(void)bus;
+	(void)handle;
+	(void)message;
+	(void)opaque;
+}
+
+static int32_t desktop_session_on_test_app(int bus,ipcbus_call*call,
+	const ipcbus_message*message,void*userdata){
+	const char*path=ipcbus_view_string(ipcbus_view_get(message->value,"path"),NULL);
+	ipcbus_result result={0};
+	int events=-1,watch=-1,error=0;
+	(void)call;
+	(void)userdata;
+	if(message->uid||!path||strncmp(path,"/system/apps/instances/i",24)||
+		strchr(path+24,'/'))return -EACCES;
+	if(ipcbus_read_property(bus,path,"Process",&result)<0)
+		error=errno;
+	else if(ipcbus_view_type(result.value)!=IPCBUS_TYPE_MAP)
+		error=EPROTO;
+	if(!error)
+		events=ipcbus_subscribe(bus,path,"Events",desktop_session_test_watch,NULL);
+	if(!error&&events<0)
+		error=errno;
+	if(!error)
+		watch=ipcbus_watch_properties(bus,"/system/apps/instances",
+			desktop_session_test_watch,NULL);
+	if(!error&&watch<0)
+		error=errno;
+	if(events>=0)ipcbus_close(events);
+	if(watch>=0)ipcbus_close(watch);
+	ipcbus_result_release(bus,&result);
+	return error?-error:0;
+}
+#endif
+
 /* The boot menu chose the desktop and stays up until a shell shows, so the screen never goes empty. */
 static int32_t desktop_session_on_continue(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	(void)bus,(void)call,(void)message,(void)userdata;
@@ -156,6 +194,10 @@ static int desktop_session_bus_open(void){
 	if(ipcbus_create_method(bus,GUI_SESSION_PATH,"Logout",desktop_session_on_logout,NULL)<0||
 		ipcbus_create_method(bus,GUI_SESSION_PATH,"Continue",desktop_session_on_continue,NULL)<0||
 		ipcbus_create_method(bus,GUI_SESSION_PATH,"Shown",desktop_session_on_shown,NULL)<0||
+	#ifdef CONFIG_SELFTEST
+		ipcbus_create_method(bus,GUI_SESSION_PATH,"TestAppRead",
+			desktop_session_on_test_app,NULL)<0||
+	#endif
 		(desktop_session_shown_property=ipcbus_create_property(
 			bus,GUI_SESSION_PATH,"DesktopShown",0,initial,NULL,NULL
 		))<0||desktop_saved_state_open(&desktop_session_saved_state,bus)<0){

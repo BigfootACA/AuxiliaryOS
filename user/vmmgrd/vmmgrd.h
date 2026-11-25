@@ -44,10 +44,14 @@ struct vmmgr_request {
 
 struct vmmgr_vm {
 	uint64_t instance, revision;
+	uint64_t last_event_ns;
 	struct vmmgr_caller creator;
 	struct vmmgr_request config;
 	enum vmmgr_state state;
 	bool busy, retired, prepared, publishing, announced;
+	int last_error;
+	char last_error_stage[16];
+	char last_exit_kind[24], last_exit_reason[64];
 };
 
 struct vmmgr_totals {
@@ -63,6 +67,8 @@ struct vmmgr_hooks {
 	int (*release)(void *data, const struct vmmgr_vm *vm);
 	int (*publish)(void *data, const struct vmmgr_vm *vm);
 	int (*update)(void *data, const struct vmmgr_vm *vm);
+	void (*event)(void *data, const struct vmmgr_vm *vm,
+		      const char *kind, const char *operation);
 	void (*unpublish)(void *data, const struct vmmgr_vm *vm);
 	void *data;
 	void *objects;
