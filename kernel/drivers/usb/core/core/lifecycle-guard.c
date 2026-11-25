@@ -81,7 +81,8 @@ static int usb_device_begin_configuration_common(
 	else if(udev->configuration_readers&&(
 		!allow_reader_owner||udev->configuration_reader_owner!=owner
 	))r=EBUSY;
-	else if(udev->submitters)r=EBUSY;
+	/* The reset owner still holds the device reference for its transaction. */
+	else if(udev->submitters>(udev->reset_owner==owner?1U:0U))r=EBUSY;
 	else for(unsigned i=0;i<udev->num_interfaces;i++){
 		usb_interface*interface=&udev->interfaces[i];
 		if(

@@ -892,12 +892,19 @@ int usb_interrupt_msg(usb_device*udev,uint8_t endpoint,void*data,size_t len,unsi
 int usb_reset_device(usb_device*udev){
 	usb_hcd*hcd=NULL;
 	bool prepared[USB_MAX_INTERFACES]={0};
+	bool reset_owned=false;
+	task*owner=task_current();
 	int r=0;
 	if(unlikely((r=usb_hcd_acquire_device(udev,&hcd))!=0))return r;
 	if(unlikely(!hcd->ops||!hcd->ops->reset_device)){
 		r=ENOTSUP;
 		goto release;
 	}
+	spinlock_lock(&usb_lock);
+	if(udev->reset_owner)r=udev->reset_owner==owner?EDEADLK:EBUSY;
+	else udev->reset_owner=owner,reset_owned=true;
+	spinlock_unlock(&usb_lock);
+	if(r)goto release;
 	for(unsigned i=0;i<udev->num_interfaces;i++){
 		usb_driver*driver=udev->interfaces[i].driver;
 		if(driver&&driver->reset_prepare&&
@@ -921,6 +928,9 @@ int usb_reset_device(usb_device*udev){
 		complete=driver->reset_complete(&udev->interfaces[i],r);
 		if(!r&&complete)r=complete<0?-complete:complete;
 	}
+	spinlock_lock(&usb_lock);
+	if(reset_owned&&udev->reset_owner==owner)udev->reset_owner=NULL;
+	spinlock_unlock(&usb_lock);
 	release:
 	usb_hcd_release_device(hcd,udev);
 	return r;

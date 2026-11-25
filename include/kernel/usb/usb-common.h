@@ -202,6 +202,7 @@ struct usb_device{
 	unsigned configuration_readers;
 	task*configuration_reader_owner;
 	task*configuration_owner;
+	task*reset_owner;
 	bool registered;
 	bool unregistering;
 	bool enumerating;

@@ -8,6 +8,8 @@
 #include<kernel/usb/usb.h>
 #include<sys/stat.h>
 
+extern spinlock usb_lock;
+
 typedef struct usb_callback_guard{
 	usb_hcd*hcd;
 	usb_device*udev;

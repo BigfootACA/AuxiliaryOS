@@ -155,7 +155,10 @@ static int uas_reset_prepare(usb_interface*interface){
 		return 0;
 	}
 	if(unlikely(!uas->host))return ENODEV;
-	if((r=mutex_lock(&uas->host->lock))!=0)return r;
+	/* A live SCSI command owns this lock while its URB is in flight.  An
+	 * external USBDEVFS_RESET must fail promptly instead of waiting for the
+	 * command whose stream it is trying to reset. */
+	if((r=mutex_trylock(&uas->host->lock))!=0)return r;
 	if(uas->resetting||uas->active_tags||uas->quarantined_tags)r=EBUSY;
 	else{
 		uas->resetting=true;
@@ -306,11 +309,6 @@ static int uas_stream_transfer(usb_uas*uas,usb_endpoint*endpoint,unsigned stream
 	usb_urb urb;
 	int r;
 	if(actual)*actual=0;
-#ifdef CONFIG_FULL_SELFTEST
-	/* Make the status-timeout fault deterministic without delaying a stack
-	 * URB past its lifetime.  The production transport never sets this bit. */
-	if(uas->status_delay_test&&endpoint==uas->status)return ETIMEDOUT;
-#endif
 	usb_init_urb(&urb);
 	usb_fill_bulk_urb(&urb,uas->interface->udev,endpoint->desc.bEndpointAddress,data,length,NULL,NULL);
 	urb.stream_id=stream_id;
@@ -341,6 +339,17 @@ static int uas_receive_status(usb_uas*uas,scsi_command*command,unsigned tag,bool
 	int r;
 	memzero(&sense,sizeof(sense));
 	*completed=false;
+	#ifdef CONFIG_FULL_SELFTEST
+	if(uas->status_delay_test){
+		uint8_t discarded[sizeof(sense)];
+		size_t discarded_actual=0;
+		/* Consume the target status IU before injecting the command error. */
+		uas->status_delay_test=false;
+		(void)uas_stream_transfer(uas,uas->status,tag,discarded,
+			sizeof(discarded),&discarded_actual);
+		return ETIMEDOUT;
+	}
+	#endif
 	if((r=uas_stream_transfer(uas,uas->status,tag,&sense,sizeof(sense),&actual))!=0){
 		log_warn("uas status transfer error=%d actual=%zu",r,actual);
 		return r;
