@@ -18,26 +18,53 @@ typedef struct gh_hyp{
 typedef struct gh_hyp_status{
 	uint64_t raw;
 	bool valid;
+	bool queue_ready;
 }gh_hyp_status;
 
+typedef enum gh_rm_io_source{
+	GH_RM_IO_SOURCE_UNKNOWN,
+	GH_RM_IO_SOURCE_INFO_AREA,
+	GH_RM_IO_SOURCE_MAINLINE_DT,
+	GH_RM_IO_SOURCE_DOWNSTREAM_DT,
+	GH_RM_IO_SOURCE_BOOT_INFO,
+}gh_rm_io_source;
+
+typedef enum gh_rm_io_transport{
+	GH_RM_IO_TRANSPORT_UNKNOWN,
+	GH_RM_IO_TRANSPORT_DIRECT_MSGQ,
+	GH_RM_IO_TRANSPORT_MAILBOX_MSGQ,
+}gh_rm_io_transport;
+
+typedef struct gh_rm_io_status{
+	uint64_t raw;
+	bool valid;
+	bool queue_ready;
+}gh_rm_io_status;
+
 typedef struct gh_rm_io{
-	int(*send)(void*data,const void*packet,size_t length,bool push);
-	int(*recv)(void*data,void*packet,size_t*length);
+	int(*send)(void*data,const void*packet,size_t length,bool push,gh_rm_io_status*status);
+	int(*recv)(void*data,void*packet,size_t*length,gh_rm_io_status*status);
 	uint64_t(*now)(void*data);
 	void(*yield)(void*data);
 	bool(*vmid_reserved)(void*data,uint16_t vmid);
+	gh_rm_io_source source_tag;
+	gh_rm_io_transport transport;
 }gh_rm_io;
 
 typedef struct gh_rm_vm gh_rm_vm;
 enum gh_vm_status{
 	GH_VM_READY=2,GH_VM_RUNNING=3,GH_VM_LOAD=5,
 	GH_VM_INIT_FAILED=8,GH_VM_EXITED=9,GH_VM_RESETTING=10,GH_VM_RESET=11,
+	GH_VM_RESET_FAILED=12,
 };
 
 typedef struct gh_rm{
 	mutex lock;
 	const gh_rm_io*io;
 	void*data;
+	gh_rm_io_status tx_status,rx_status;
+	gh_rm_io_source source_tag;
+	gh_rm_io_transport transport;
 	gh_rm_message message;
 	uint32_t sequence;
 	uint32_t generation;

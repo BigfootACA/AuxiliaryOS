@@ -17,6 +17,87 @@ static bool check(bool ok,const char*message){
 	return ok;
 }
 
+static void abi_vectors(void){
+	static const uint8_t modern_share[]={
+		0x01,0x00,0x02,0x00,0x44,0x33,0x22,0x11,
+		0x02,0x00,0x00,0x00,0x23,0x01,0x07,0x00,
+		0x45,0x00,0x04,0x00,0x02,0x00,0x00,0x00,
+		0x00,0x00,0x00,0x10,0x00,0x00,0x00,0x00,
+		0x00,0x20,0x00,0x00,0x00,0x00,0x00,0x00,
+		0x00,0x00,0x00,0x04,0x00,0x00,0x00,0x00,
+		0x30,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+		0x00,0x00,0x00,0x00
+	};
+	static const uint8_t legacy_share[]={
+		0x01,0x00,0x02,0x00,0x44,0x33,0x22,0x11,
+		0x02,0x00,0x00,0x00,0x23,0x01,0x07,0x00,
+		0x45,0x00,0x04,0x00,0x02,0x00,0x00,0x00,
+		0x00,0x00,0x00,0x10,0x00,0x00,0x00,0x00,
+		0x00,0x20,0x00,0x00,0x00,0x00,0x00,0x00,
+		0x00,0x00,0x00,0x04,0x00,0x00,0x00,0x00,
+		0x30,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+		0x00,0x00,0x00,0x00
+	};
+	static const uint8_t modern_acl_width[]={0x78,0x56,0x00,0x00};
+	static const uint8_t legacy_acl_width[]={0x78,0x56,0x34,0x12};
+	static const uint8_t resource[]={
+		0x04,0x00,0x01,0x00,0x78,0x56,0x34,0x12,
+		0xf0,0xde,0xbc,0x9a,0xef,0xcd,0xab,0x89,
+		0x67,0x45,0x23,0x01,0x40,0x30,0x20,0x10,
+		0x2a,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+		0x01,0x00,0x00,0x00,0x00,0x00,0x20,0x00,
+		0x00,0x00,0x00,0x00
+	};
+	static const uint8_t config[]={
+		0x34,0x12,0x02,0x00,0x01,0xef,0xcd,0xab,
+		0x00,0x10,0x00,0x00,0x00,0x00,0x00,0x00,
+		0x00,0x00,0x20,0x00,0x00,0x00,0x00,0x00,
+		0x00,0x00,0x40,0x00,0x00,0x00,0x00,0x00,
+		0x00,0x00,0x01,0x00,0x00,0x00,0x00,0x00
+	};
+	static const uint8_t paging[]={
+		0x34,0x12,0x00,0x00,0x01,0x00,0x00,0x00,
+		0x00,0x00,0x00,0x80,0x00,0x00,0x00,0x00,
+		0x00,0x20,0x00,0x00,0x00,0x00,0x00,0x00
+	};
+	static const uint8_t layout[]={
+		0x34,0x12,0x00,0x00,0x01,0x00,0x00,0x00,
+		0x00,0x00,0x00,0x40,0x00,0x00,0x00,0x00,
+		0x00,0x00,0x10,0x00,0x00,0x00,0x00,0x00
+	};
+	check(GH_HYP_MODERN_MSGQ_SEND==UINT64_C(0xc600801b)&&
+		GH_HYP_MODERN_MSGQ_RECV==UINT64_C(0xc600801c)&&
+		GH_HYP_LEGACY_MSGQ_SEND==GH_HYP_MODERN_MSGQ_SEND&&
+		GH_HYP_LEGACY_MSGQ_RECV==GH_HYP_MODERN_MSGQ_RECV&&
+		GH_HYP_DOWNSTREAM_MSGQ_SEND==UINT64_C(0x601b)&&
+		GH_HYP_DOWNSTREAM_MSGQ_RECV==UINT64_C(0x601c),
+		"golden hypercall IDs cover both reference and compatibility queues");
+	check(GH_RM_MEM_LEND==0x51000012U&&GH_RM_MEM_SHARE==0x51000013U&&
+		GH_RM_MEM_RECLAIM==0x51000015U&&GH_RM_MEM_APPEND==0x51000018U&&
+		GH_RM_VM_AUTH==0x5600000aU&&GH_RM_VM_DEMAND_PAGING==0x56000033U&&
+		GH_RM_VM_ADDRESS_LAYOUT==0x56000034U,"golden RM IDs cover both ABI call sets");
+	check(GH_RM_ERROR_UNIMPLEMENTED==UINT32_MAX&&GH_RM_ERROR_IRQ_RELEASED==17&&
+		GH_HYP_ERROR_MSGQ_EMPTY==60&&GH_HYP_ERROR_MSGQ_FULL==61&&
+		GH_RM_VM_STATUS_RESET_FAILED==12,"golden status and error values match reference headers");
+	check(sizeof(modern_share)==60&&sizeof(legacy_share)==60&&
+		!memcmp(modern_share,legacy_share,sizeof(modern_share))&&
+		gh_get_le16(modern_share+8)==2&&gh_get_le16(modern_share+10)==0&&
+		gh_get_le32(legacy_share+8)==2,"modern and legacy share vectors retain common fields");
+	check(gh_get_le16(modern_acl_width)==0x5678&&gh_get_le16(modern_acl_width+2)==0&&
+		gh_get_le32(legacy_acl_width)==0x12345678,"share vectors lock the ABI ACL count widths");
+	check(sizeof(resource)==44&&resource[0]==GH_RM_RESOURCE_VCPU&&
+		gh_get_le32(resource+4)==0x12345678&&gh_get_le64(resource+12)==UINT64_C(0x0123456789abcdef)&&
+		gh_get_le32(resource+24)==42&&gh_get_le64(resource+28)==UINT64_C(0x100000000),
+		"resource entry vector keeps handles, capabilities and ranges");
+	check(sizeof(config)==40&&gh_get_le16(config)==0x1234&&gh_get_le32(config+4)==0xabcdef01&&
+		gh_get_le64(config+8)==0x1000&&gh_get_le64(config+24)==0x400000,
+		"config image vector locks little-endian offsets and sizes");
+	check(sizeof(paging)==24&&sizeof(layout)==24&&gh_get_le32(paging+4)==1&&
+		gh_get_le64(paging+8)==UINT64_C(0x80000000)&&gh_get_le32(layout+4)==1&&
+		gh_get_le64(layout+8)==UINT64_C(0x40000000),
+		"modern paging and address-layout vectors retain their range fields");
+}
+
 static void codec(void){
 	uint8_t packet[GH_RM_PACKET_SIZE],data[500],out[500];
 	for(unsigned i=0;i<sizeof(data);i++)data[i]=i;
@@ -90,11 +171,14 @@ static void vm_codec(void){
 	check(gh_rm_notification(&m,&vmid,&status)==EPROTO,"reject reserved VM_STATUS fields");
 	data[2]=0;m.id=GH_RM_VM_EXITED;
 	check(!gh_rm_notification(&m,&vmid,&status)&&vmid==0x123&&status==9,"decode an exit with no reason bytes");
+	m.id=GH_RM_VM_STATUS;m.size=8;data[4]=GH_RM_VM_STATUS_RESET_FAILED;
+	check(!gh_rm_notification(&m,&vmid,&status)&&status==GH_RM_VM_STATUS_RESET_FAILED,
+		"accept the reference RESET_FAILED VM status");
 	for(size_t size=0;size<8;size++){
 		m.size=size;
 		check(gh_rm_notification(&m,&vmid,&status)==EPROTO,"reject every truncated VM_EXITED header");
 	}
-	m.size=12;gh_put_le32(data+4,4);
+	m.id=GH_RM_VM_EXITED;m.size=12;gh_put_le32(data+4,4);
 	check(!gh_rm_notification(&m,&vmid,&status),"decode the complete declared VM exit reason");
 	m.size=11;
 	check(gh_rm_notification(&m,&vmid,&status)==EPROTO,"reject a truncated VM exit reason");
@@ -164,16 +248,21 @@ typedef struct fake_rm{
 	unsigned stale_count,stale_index;
 	bool release_stale;
 	bool blocked;
+	bool saw_queue_full;
 }fake_rm;
 
-static int fake_send(void*data,const void*packet,size_t length,bool push){
+static int fake_send(void*data,const void*packet,size_t length,bool push,gh_rm_io_status*status){
 	fake_rm*f=data;
 	const uint8_t*p=packet;
+	if(status)*status=(gh_rm_io_status){.raw=0,.valid=true,.queue_ready=true};
 	f->sends++;
 	if(f->mode==20)return EPROTO;
 	if(f->mode==7||f->mode==9){
 		if(f->fragment==1&&!f->blocked){
 			f->blocked=true;
+			f->saw_queue_full=true;
+			if(status)*status=(gh_rm_io_status){.raw=GH_HYP_ERROR_MSGQ_FULL,
+				.valid=true,.queue_ready=false};
 			return EAGAIN;
 		}
 		if(f->mode==9&&f->fragment==1)return EAGAIN;
@@ -273,8 +362,10 @@ static int fake_send(void*data,const void*packet,size_t length,bool push){
 	return 0;
 }
 
-static int fake_recv(void*data,void*packet,size_t*length){
+static int fake_recv(void*data,void*packet,size_t*length,gh_rm_io_status*status){
 	fake_rm*f=data;
+	if(status)*status=(gh_rm_io_status){.raw=GH_HYP_ERROR_MSGQ_EMPTY,
+		.valid=true,.queue_ready=false};
 	f->receives++;
 	if(f->mode==2)return EAGAIN;
 	if(f->release_stale&&f->stale_index<f->stale_count){
@@ -283,6 +374,8 @@ static int fake_recv(void*data,void*packet,size_t*length){
 		if(*length<size)return EMSGSIZE;
 		memcpy(packet,f->stale[index],size);
 		*length=size;
+		if(status)*status=(gh_rm_io_status){.raw=0,.valid=true,
+			.queue_ready=f->stale_index<f->stale_count};
 		return 0;
 	}
 	if((f->mode==8||f->mode==7)&&f->receives==1){
@@ -290,6 +383,7 @@ static int fake_recv(void*data,void*packet,size_t*length){
 		if(*length<sizeof(note))return EMSGSIZE;
 		memcpy(packet,note,sizeof(note));
 		*length=sizeof(note);
+		if(status)*status=(gh_rm_io_status){.raw=0,.valid=true,.queue_ready=true};
 		return 0;
 	}
 	if(!f->size)return EAGAIN;
@@ -297,18 +391,78 @@ static int fake_recv(void*data,void*packet,size_t*length){
 	memcpy(packet,f->reply,f->size);
 	*length=f->size;
 	f->size=0;
+	if(status)*status=(gh_rm_io_status){.raw=0,.valid=true,.queue_ready=false};
 	return 0;
 }
 
 static uint64_t fake_now(void*data){return ((fake_rm*)data)->clock;}
 static void fake_yield(void*data){((fake_rm*)data)->clock+=100;}
-static const gh_rm_io fake_io={.send=fake_send,.recv=fake_recv,.now=fake_now,.yield=fake_yield};
+static const gh_rm_io fake_io_modern={.send=fake_send,.recv=fake_recv,.now=fake_now,
+	.yield=fake_yield,.source_tag=GH_RM_IO_SOURCE_MAINLINE_DT,
+	.transport=GH_RM_IO_TRANSPORT_DIRECT_MSGQ};
+static const gh_rm_io fake_io_legacy={.send=fake_send,.recv=fake_recv,.now=fake_now,
+	.yield=fake_yield,.source_tag=GH_RM_IO_SOURCE_DOWNSTREAM_DT,
+	.transport=GH_RM_IO_TRANSPORT_MAILBOX_MSGQ};
 
 static bool fake_reserved(void*data,uint16_t vmid){(void)data;return vmid==0x45;}
 
 static void init_fake(gh_rm*rm,fake_rm*f){
-	gh_rm_init(rm,&fake_io,f);
+	gh_rm_init(rm,&fake_io_modern,f);
 	rm->self_vmid=3;
+}
+
+static void init_fake_abi(gh_rm*rm,fake_rm*f,const gh_rm_io*io){
+	gh_rm_init(rm,io,f);
+	rm->self_vmid=3;
+}
+
+static void transport_abi(void){
+	const gh_rm_io*const transports[]={&fake_io_modern,&fake_io_legacy};
+	static uint8_t reply[4],data[500];
+	static gh_rm rm;
+	static fake_rm f;
+	size_t length;
+	for(unsigned i=0;i<ARRAY_SIZE(transports);i++){
+		uint16_t vmid;
+		f=(fake_rm){0};
+		f=(fake_rm){0};
+		init_fake_abi(&rm,&f,transports[i]);
+		check(!gh_rm_query_vmid(&rm,&vmid)&&vmid==3&&rm.source_tag==transports[i]->source_tag&&
+			rm.transport==transports[i]->transport&&rm.tx_status.valid&&rm.tx_status.raw==0&&
+			rm.rx_status.valid&&rm.rx_status.raw==0,"transport source and status metadata survive");
+		for(unsigned j=0;j<sizeof(data);j++)data[j]=(uint8_t)j;
+		f=(fake_rm){.mode=7};
+		init_fake_abi(&rm,&f,transports[i]);
+		check(!gh_rm_call(&rm,GH_RM_VM_CONFIG,data,sizeof(data),NULL,0,NULL)&&f.saw_queue_full&&
+			rm.tx_status.valid&&rm.tx_status.raw==0&&rm.tx_status.queue_ready&&
+		f.sends==4,"both ABI transports retry a full TX queue");
+		f=(fake_rm){.mode=21};
+		init_fake_abi(&rm,&f,transports[i]);
+		check(!gh_rm_query_vmid(&rm,&vmid)&&vmid==3&&!rm.poisoned&&rm.dropped==1&&
+			rm.rx_status.valid&&rm.rx_status.raw==0,"both ABI transports drain unknown notifications");
+		f=(fake_rm){.mode=11};
+		init_fake_abi(&rm,&f,transports[i]);
+		check(gh_rm_call(&rm,GH_RM_GET_VMID,NULL,0,reply,sizeof(reply),&length)==ETIMEDOUT&&
+			!rm.poisoned,"both ABI transports preserve a sequenced late reply");
+		check(!gh_rm_call(&rm,GH_RM_GET_VMID,NULL,0,reply,sizeof(reply),&length)&&
+			gh_get_le32(reply)==3&&rm.dropped==1,"both ABI transports discard a late reply");
+		f=(fake_rm){.mode=12};
+		init_fake_abi(&rm,&f,transports[i]);
+		check(gh_rm_call(&rm,GH_RM_GET_VMID,NULL,0,reply,sizeof(reply),&length)==ETIMEDOUT&&
+			!rm.poisoned,"both ABI transports preserve a fragmented late reply");
+		check(!gh_rm_call(&rm,GH_RM_GET_VMID,NULL,0,reply,sizeof(reply),&length)&&
+			gh_get_le32(reply)==3&&rm.dropped==1,"both ABI transports drain late reply fragments");
+		f=(fake_rm){.mode=2};
+		init_fake_abi(&rm,&f,transports[i]);
+		check(gh_rm_call(&rm,GH_RM_GET_VMID,NULL,0,reply,sizeof(reply),&length)==ETIMEDOUT&&
+			!rm.poisoned&&rm.rx_status.raw==GH_HYP_ERROR_MSGQ_EMPTY&&
+			rm.rx_status.valid&&!rm.rx_status.queue_ready,"both ABI transports report RX timeout status");
+		f=(fake_rm){0};
+		init_fake_abi(&rm,&f,transports[i]);
+		rm.sequence=UINT16_MAX+1U;
+		check(gh_rm_call(&rm,GH_RM_GET_VMID,NULL,0,reply,sizeof(reply),&length)==EOVERFLOW&&
+			!f.sends,"both ABI transports reject sequence exhaustion");
+	}
 }
 
 static void unknown_notifications(void){
@@ -334,7 +488,7 @@ static void transactions(void){
 	if(!check(!!rm,"allocate isolated RM channel"))return;
 	fake_rm f={0};
 	gh_rm_vm vm={0};
-	gh_rm_init(rm,&fake_io,&f);
+	gh_rm_init(rm,&fake_io_modern,&f);
 	check(gh_rm_vm_alloc(rm,&vm)==ENODEV&&!f.sends,"refuse allocation before identifying the host VM");
 	uint16_t self;
 	check(!gh_rm_query_vmid(rm,&self)&&self==3,"identify and retain the host VM before any lifecycle changes");
@@ -463,7 +617,7 @@ static void resource_inventory(void){
 	fake_rm f={0};
 	gh_rm_resource*items=NULL;
 	unsigned count=0;
-	gh_rm_init(rm,&fake_io,&f);
+	gh_rm_init(rm,&fake_io_modern,&f);
 	check(gh_rm_query_resources(rm,&items,&count)==ENODEV&&!f.sends,
 		"resource query refuses to guess the caller VMID");
 	uint16_t self;
@@ -508,7 +662,7 @@ static int validate_model(of_node*node,void*data){
 	int result=gh_rm_dt_caps(node,&tx,&rx);
 	if(result)return result;
 	m->transport=(fake_rm){.mode=m->mode};
-	gh_rm_init(m->rm,&fake_io,&m->transport);
+	gh_rm_init(m->rm,&fake_io_modern,&m->transport);
 	if(tx!=m->live_tx||rx!=m->live_rx)return EINVAL;
 	uint16_t vmid;
 	result=gh_rm_query_vmid(m->rm,&vmid);
@@ -583,11 +737,11 @@ static void duplicate_nodes(void){
 	check(gh_rm_query_resources(rm,&items,&count)==EPERM&&rm->reply_error_valid&&rm->reply_error==3,
 		"retain raw RM refusal code for transport diagnostics");
 	model.transport=(fake_rm){.mode=18};
-	gh_rm_init(rm,&fake_io,&model.transport);
+	gh_rm_init(rm,&fake_io_modern,&model.transport);
 	uint16_t vmid;
 	check(gh_rm_query_vmid(rm,&vmid)==EBADMSG&&rm->reply_error_valid&&rm->reply_error==0x1234,
 		"retain unknown raw RM status even when the reply decoder rejects it");
-	gh_rm_io guarded=fake_io;
+	gh_rm_io guarded=fake_io_modern;
 	guarded.vmid_reserved=fake_reserved;
 	model.transport=(fake_rm){.mode=19};
 	gh_rm_init(rm,&guarded,&model.transport);
@@ -620,9 +774,11 @@ bad:
 
 static int rpc_selftest(void){
 	passed=failed=0;
+	abi_vectors();
 	codec();
 	vm_codec();
 	memory_codec();
+	transport_abi();
 	unknown_notifications();
 	transactions();
 	device_tree();

@@ -14,6 +14,10 @@ void gh_rm_init(gh_rm*rm,const gh_rm_io*io,void*data){
 	mutex_init(&rm->lock,"gunyah-rm");
 	rm->io=io;
 	rm->data=data;
+	if(io){
+		rm->source_tag=io->source_tag;
+		rm->transport=io->transport;
+	}
 	rm->self_vmid=UINT16_MAX;
 	gh_rm_message_init(&rm->message,rm->payload,sizeof(rm->payload));
 }
@@ -123,7 +127,8 @@ int gh_rm_poll(gh_rm*rm){
 	uint8_t packet[GH_RM_PACKET_SIZE];
 	for(unsigned packets=0;packets<256;packets++){
 		size_t length=sizeof(packet);
-		int result=rm->io->recv(rm->data,packet,&length);
+		rm->rx_status=(gh_rm_io_status){0};
+		int result=rm->io->recv(rm->data,packet,&length,&rm->rx_status);
 		if(result==EAGAIN)return 0;
 		if(!result)result=route_packet(rm,packet,length,false,0,0);
 		if(result==1)result=gh_rm_decode(&rm->message,packet,length);
@@ -168,7 +173,8 @@ int gh_rm_call(gh_rm*rm,uint32_t id,const void*request,size_t size,void*reply,si
 				ambiguous=sent;
 				goto fail;
 			}
-			result=rm->io->send(rm->data,packet,length,fragment==count);
+			rm->tx_status=(gh_rm_io_status){0};
+			result=rm->io->send(rm->data,packet,length,fragment==count,&rm->tx_status);
 			if(result!=EAGAIN)break;
 			result=gh_rm_poll(rm);
 			if(result&&result!=EAGAIN)goto fail;
@@ -183,7 +189,8 @@ int gh_rm_call(gh_rm*rm,uint32_t id,const void*request,size_t size,void*reply,si
 			goto fail;
 		}
 		length=sizeof(packet);
-		result=rm->io->recv(rm->data,packet,&length);
+		rm->rx_status=(gh_rm_io_status){0};
+		result=rm->io->recv(rm->data,packet,&length,&rm->rx_status);
 		if(result==EAGAIN){
 			rm->io->yield(rm->data);
 			continue;

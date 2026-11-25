@@ -21,6 +21,7 @@ typedef struct gh_device{
 	int probe_result;
 	uint64_t tx;
 	uint64_t rx;
+	gh_rm_io io;
 	gh_rm rm;
 	gh_rm_vm diagnostic_vm;
 	gh_host host;
@@ -127,17 +128,21 @@ static int probe_check(device*dev){
 	return result;
 }
 
-static int send_packet(void*data,const void*packet,size_t length,bool push){
+static int send_packet(void*data,const void*packet,size_t length,bool push,gh_rm_io_status*status){
 	gh_device*dev=data;
 	int result=gh_hyp_send(&dev->hyp,dev->tx,packet,length,push,&dev->tx_status);
+	if(status)*status=(gh_rm_io_status){.raw=dev->tx_status.raw,.valid=dev->tx_status.valid,
+		.queue_ready=dev->tx_status.queue_ready};
 	if(result&&result!=EAGAIN)log_info("msgq TX cap=0x%llx HVC valid=%u raw=0x%llx result=%d",
 		(unsigned long long)dev->tx,dev->tx_status.valid,(unsigned long long)dev->tx_status.raw,result);
 	return result;
 }
 
-static int recv_packet(void*data,void*packet,size_t*length){
+static int recv_packet(void*data,void*packet,size_t*length,gh_rm_io_status*status){
 	gh_device*dev=data;
 	int result=gh_hyp_recv(&dev->hyp,dev->rx,packet,length,&dev->rx_status);
+	if(status)*status=(gh_rm_io_status){.raw=dev->rx_status.raw,.valid=dev->rx_status.valid,
+		.queue_ready=dev->rx_status.queue_ready};
 	if(result&&result!=EAGAIN)log_info("msgq RX cap=0x%llx HVC valid=%u raw=0x%llx result=%d",
 		(unsigned long long)dev->rx,dev->rx_status.valid,(unsigned long long)dev->rx_status.raw,result);
 	return result;
@@ -159,7 +164,17 @@ static bool vmid_reserved(void*data,uint16_t vmid){
 	return reserved;
 }
 
-static const gh_rm_io io={.send=send_packet,.recv=recv_packet,.now=now_ms,.yield=yield,.vmid_reserved=vmid_reserved};
+static const gh_rm_io io={.send=send_packet,.recv=recv_packet,.now=now_ms,.yield=yield,
+	.vmid_reserved=vmid_reserved};
+
+static gh_rm_io_source source_tag(of_node*node){
+	fdt tree=of_node_get_fdt(node);
+	int parent=fdt_parent_offset(tree,node->node);
+	if(parent>=0&&(!fdt_node_check_compatible(tree,parent,"qcom,gunyah-hypervisor")||
+		!fdt_node_check_compatible(tree,parent,"qcom,haven-hypervisor")))
+		return GH_RM_IO_SOURCE_DOWNSTREAM_DT;
+	return GH_RM_IO_SOURCE_MAINLINE_DT;
+}
 
 static int assign_memory(void*data,uint64_t address,size_t size,uint64_t*owners,uint16_t guest,bool lend,bool reclaim){
 #ifdef CONFIG_QCOM_SOC
@@ -290,9 +305,13 @@ static int validate_candidate(of_node*node,void*opaque){
 	int result=gh_rm_dt_caps(node,&data->tx,&data->rx);
 	if(result)return result;
 	data->node=*node;
+	data->io=io;
+	data->io.source_tag=source_tag(node);
+	data->io.transport=data->hyp.legacy?GH_RM_IO_TRANSPORT_MAILBOX_MSGQ:
+		GH_RM_IO_TRANSPORT_DIRECT_MSGQ;
 	data->tx_status=(gh_hyp_status){0};
 	data->rx_status=(gh_hyp_status){0};
-	gh_rm_init(&data->rm,&io,data);
+	gh_rm_init(&data->rm,&data->io,data);
 	uint16_t vmid;
 	result=gh_rm_query_vmid(&data->rm,&vmid);
 	dev_dbg(dev,"RM candidate TX=0x%llx RX=0x%llx GET_VMID: %s",

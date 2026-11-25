@@ -116,7 +116,7 @@ int gh_rm_notification(const gh_rm_message*m,uint16_t*vmid,unsigned*status){
 	if(m->id==GH_RM_VM_STATUS){
 		if(m->size!=8||gh_get_le16(m->data+2))return EPROTO;
 		unsigned value=m->data[4];
-		if(value>11||value==7)return EPROTO;
+		if(value>GH_RM_VM_STATUS_RESET_FAILED||value==7)return EPROTO;
 		*status=value;
 	}else if(m->id==GH_RM_VM_EXITED){
 		if(m->size<8||gh_get_le32(m->data+4)!=m->size-8)return EPROTO;

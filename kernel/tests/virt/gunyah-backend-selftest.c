@@ -139,9 +139,10 @@ static void response(model*m,uint32_t error,const void*data,size_t size){
 	}
 }
 
-static int send(void*data,const void*packet,size_t length,bool push){
+static int send(void*data,const void*packet,size_t length,bool push,gh_rm_io_status*status){
 	model*m=data;
 	const uint8_t*p=packet;
+	if(status)*status=(gh_rm_io_status){.raw=0,.valid=true,.queue_ready=true};
 	if(length<8||p[0]!=0x21)return EPROTO;
 	if((p[1]&3)==1){
 		m->size=0;m->fragments=p[1]>>2;
@@ -316,8 +317,9 @@ static int send(void*data,const void*packet,size_t length,bool push){
 	return 0;
 }
 
-static int receive(void*data,void*packet,size_t*length){
+static int receive(void*data,void*packet,size_t*length,gh_rm_io_status*status){
 	model*m=data;
+	if(status)*status=(gh_rm_io_status){.raw=60,.valid=true,.queue_ready=false};
 	uintn_t flags=spinlock_lock_irqsave(&m->queue_lock);
 	int result=EAGAIN;
 	if(m->head!=m->tail){
@@ -325,6 +327,8 @@ static int receive(void*data,void*packet,size_t*length){
 		if(*length<bytes)result=EMSGSIZE;
 		else{
 			memcpy(packet,m->packets[m->head++%16],bytes);*length=bytes;result=0;
+			if(status)*status=(gh_rm_io_status){.raw=0,.valid=true,
+				.queue_ready=m->head!=m->tail};
 			const uint8_t*p=packet;
 			if(bytes==16&&(p[1]&3)==3&&gh_get_le32(p+4)==GH_RM_VM_STATUS){
 				m->ready=p[12]==2;
@@ -338,7 +342,8 @@ static int receive(void*data,void*packet,size_t*length){
 
 static uint64_t clock_ms(void*data){return ((model*)data)->clock;}
 static void yield(void*data){((model*)data)->clock+=100;task_yield();}
-static const gh_rm_io io={.send=send,.recv=receive,.now=clock_ms,.yield=yield};
+static const gh_rm_io io={.send=send,.recv=receive,.now=clock_ms,.yield=yield,
+	.source_tag=GH_RM_IO_SOURCE_MAINLINE_DT,.transport=GH_RM_IO_TRANSPORT_DIRECT_MSGQ};
 
 static int assign(void*data,uint64_t address,size_t size,uint64_t*owners,uint16_t guest,bool lend,bool reclaim){
 	model*m=data;
