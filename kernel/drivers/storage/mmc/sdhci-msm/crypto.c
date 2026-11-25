@@ -164,26 +164,23 @@ fail:
 
 int qcom_sdhci_crypto_release(qcom_sdhci *sdhci)
 {
-	int first = 0;
 	int r;
 
 	if (!sdhci)
 		return 0;
 	if (sdhci->crypto_initialized) {
 		r = blk_crypto_profile_destroy(&sdhci->crypto);
-		if (!r) {
-			sdhci->crypto_initialized = false;
-			sdhci->host.caps &= ~MMC_CAP_MMC_CRYPTO;
-		} else {
-			first = r;
-		}
+		if (r)
+			return r;
+		sdhci->crypto_initialized = false;
+		sdhci->host.caps &= ~MMC_CAP_MMC_CRYPTO;
 	}
 	if (sdhci->ice) {
 		r = qcom_ice_suspend(sdhci->ice);
-		if (r && r != ENODEV && !first)
-			first = r;
+		if (r && r != ENODEV)
+			return r;
 		qcom_ice_put(sdhci->ice);
 		sdhci->ice = NULL;
 	}
-	return first;
+	return 0;
 }

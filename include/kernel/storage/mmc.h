@@ -9,6 +9,7 @@
 #include<kernel/core/spinlock.h>
 
 typedef struct device device;
+typedef struct completion completion;
 typedef struct mmc_host mmc_host;
 typedef struct mmc_card mmc_card;
 typedef struct mmc_request mmc_request;
@@ -101,6 +102,7 @@ typedef enum mmc_timing{
 #define MMC_CSD_STRUCTURE_EXT 3U
 #define MMC_EXT_CSD_SIZE 512U
 #define MMC_SECTOR_MODE_SECTORS (2ULL*1024U*1024U*1024U/512U)
+#define MMC_REQUEST_TIMEOUT_MS 10000U
 
 #define MMC_DATA_READ  BIT(0)
 #define MMC_DATA_WRITE BIT(1)
@@ -135,7 +137,9 @@ struct mmc_request{
 	mmc_host*core_host;
 	void(*core_done)(mmc_request*mrq);
 	void*core_private;
-	bool core_active;
+	completion*core_release;
+	int core_cancel_error;
+	bool core_active,core_completing,core_cancelled;
 };
 struct mmc_host_ops{
 	int(*request)(mmc_host*host,mmc_request*mrq);
@@ -194,12 +198,13 @@ struct mmc_host{
 	mmc_signal_voltage signal_voltage;
 	mmc_timing timing;
 	bool enhanced_strobe;
-	unsigned active_requests;
+	unsigned active_requests,completing_requests;
 	unsigned sdio_irq_readers;
 	bool registered;
 	bool powered;
 	bool non_removable;
 	bool removing;
+	bool unregistering;
 	bool ios_busy;
 	bool resetting;
 	bool sdio_irq_enabled;
@@ -234,7 +239,9 @@ struct mmc_card{
 
 extern int mmc_add_host(mmc_host*host);
 extern int mmc_remove_host(mmc_host*host);
+extern int mmc_close_host(mmc_host*host);
 extern int mmc_submit_request(mmc_host*host,mmc_request*mrq);
+extern int mmc_cancel_request(mmc_host*host,mmc_request*mrq,int error);
 extern int mmc_set_ios(mmc_host*host,unsigned clock,unsigned bus_width,bool power);
 extern int mmc_get_cd(mmc_host*host);
 extern int mmc_get_ro(mmc_host*host);

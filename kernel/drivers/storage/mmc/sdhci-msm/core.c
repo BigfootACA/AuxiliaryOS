@@ -171,15 +171,40 @@ void qcom_sdhci_detect_regulator_caps(qcom_sdhci *sdhci)
 	}
 }
 
-void qcom_sdhci_release(qcom_sdhci *sdhci)
+int qcom_sdhci_release(qcom_sdhci *sdhci)
 {
+	uint64_t deadline;
+	bool busy;
+	uintn_t flags;
+	int r;
 	if (!sdhci)
-		return;
-	if (sdhci->request_wq)
-		flush_workqueue(sdhci->request_wq);
-	(void)qcom_sdhci_crypto_release(sdhci);
-	qcom_sdhci_cqe_free(sdhci);
-	qcom_sdhci_power_release(sdhci);
+		return 0;
+	if ((r=qcom_sdhci_quiesce(sdhci))!=0)
+		return r;
+	deadline=timer_is_initialized()?
+		timer_read_milliseconds()+QCOM_SDCC_RELEASE_TIMEOUT_MS:0;
+	for (;;) {
+		flags=spinlock_lock_irqsave(&sdhci->lock);
+		busy=sdhci->request||sdhci->preparing||sdhci->finishing||
+			sdhci->worker_running||sdhci->quiescing;
+		spinlock_unlock_irqrestore(&sdhci->lock,flags);
+		if (!busy)
+			break;
+		if (!sdhci->request_wq||!timer_is_initialized())
+			return EBUSY;
+		{
+			uint64_t now=timer_read_milliseconds();
+			if (now>=deadline)
+				return EBUSY;
+			if (wait_for_completion_timeout(&sdhci->worker_idle,
+				deadline-now)==ENOTSUP)
+				return EBUSY;
+		}
+	}
+	if ((r=qcom_sdhci_crypto_release(sdhci))!=0)
+		return r;
+	if ((r=qcom_sdhci_cqe_release(sdhci))!=0)
+		return r;
 	if (sdhci->hc_irq_registered) {
 		irq_disable(sdhci->hc_irq);
 		(void)irq_unregister_handler(sdhci->hc_irq, qcom_sdhci_hc_irq,
@@ -196,6 +221,7 @@ void qcom_sdhci_release(qcom_sdhci *sdhci)
 		destroy_workqueue(sdhci->request_wq);
 		sdhci->request_wq = NULL;
 	}
+	qcom_sdhci_power_release(sdhci);
 	if (sdhci->mapped)
 		dma_unmap_single(sdhci->dev, sdhci->data_dma,
 				 sdhci->data_length,
@@ -254,4 +280,5 @@ void qcom_sdhci_release(qcom_sdhci *sdhci)
 		}
 	}
 	sdhci->clocks_enabled = 0;
+	return 0;
 }

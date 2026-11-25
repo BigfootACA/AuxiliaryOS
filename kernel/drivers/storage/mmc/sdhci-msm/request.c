@@ -3,6 +3,21 @@
 
 #include "sdhci-msm.h"
 
+static void qcom_worker_begin(qcom_sdhci *sdhci)
+{
+	uintn_t flags=spinlock_lock_irqsave(&sdhci->lock);
+	sdhci->worker_running=true;
+	spinlock_unlock_irqrestore(&sdhci->lock,flags);
+}
+
+static void qcom_worker_end(qcom_sdhci *sdhci)
+{
+	uintn_t flags=spinlock_lock_irqsave(&sdhci->lock);
+	sdhci->worker_running=false;
+	spinlock_unlock_irqrestore(&sdhci->lock,flags);
+	complete(&sdhci->worker_idle);
+}
+
 static uint16_t qcom_command_value(const mmc_command *cmd,bool data)
 {
 	uint16_t value=(uint16_t)((cmd->opcode&0x3fU)<<8);
@@ -64,35 +79,66 @@ static void qcom_finish_locked(qcom_sdhci *sdhci,int error)
 	(void)queue_work(sdhci->request_wq,&sdhci->complete_work);
 }
 
-static void qcom_complete_work(work_struct *work)
+int qcom_sdhci_quiesce(qcom_sdhci *sdhci)
 {
-	qcom_sdhci *sdhci=container_of_work(work,qcom_sdhci,complete_work);
 	mmc_request *request;
 	dma_addr_t dma;
 	size_t length;
 	bool mapped,writing,reset;
-	uintn_t flags=spinlock_lock_irqsave(&sdhci->lock);
-	request=sdhci->request;
-	if(!request||!sdhci->finishing){
+	uintn_t flags;
+	int r;
+	if(!sdhci)return EINVAL;
+	flags=spinlock_lock_irqsave(&sdhci->lock);
+	if(sdhci->quiescing){
 		spinlock_unlock_irqrestore(&sdhci->lock,flags);
-		return;
+		return EBUSY;
 	}
+	request=sdhci->request;
+	if(!request){
+		spinlock_unlock_irqrestore(&sdhci->lock,flags);
+		return 0;
+	}
+	if(!sdhci->finishing){
+		spinlock_unlock_irqrestore(&sdhci->lock,flags);
+		return EBUSY;
+	}
+	sdhci->quiescing=true;
 	mapped=sdhci->mapped,dma=sdhci->data_dma,length=sdhci->data_length,writing=sdhci->writing;
 	reset=sdhci->reset_pending;
-	sdhci->mapped=false;
 	spinlock_unlock_irqrestore(&sdhci->lock,flags);
 	/* IOMMU map/unmap may sleep; the request stays owned until completion. */
-	if(reset)(void)qcom_sdhci_reset_controller(sdhci,SDHCI_RESET_CMD|SDHCI_RESET_DATA);
+	if(reset){
+		r=qcom_sdhci_reset_controller(sdhci,SDHCI_RESET_CMD|SDHCI_RESET_DATA);
+		if(r){
+			log_warn("sdhci-msm: reset failed: %s; retaining request",strerror(r));
+			flags=spinlock_lock_irqsave(&sdhci->lock);
+			sdhci->quiescing=false;
+			spinlock_unlock_irqrestore(&sdhci->lock,flags);
+			return r;
+		}
+	}
 	if(mapped)dma_unmap_single(sdhci->dev,dma,length,writing?DMA_TO_DEVICE:DMA_FROM_DEVICE);
 	flags=spinlock_lock_irqsave(&sdhci->lock);
 	sdhci->request=NULL;
 	sdhci->finishing=false;
 	sdhci->reset_pending=false;
+	sdhci->mapped=false;
 	sdhci->status_sum=0;
 	sdhci->done_mask=0;
 	sdhci->descriptor_count=0;
+	sdhci->quiescing=false;
+	sdhci->cancel_request=false;
 	spinlock_unlock_irqrestore(&sdhci->lock,flags);
 	if(request->done)request->done(request);
+	return 0;
+}
+
+static void qcom_complete_work(work_struct *work)
+{
+	qcom_sdhci *sdhci=container_of_work(work,qcom_sdhci,complete_work);
+	qcom_worker_begin(sdhci);
+	(void)qcom_sdhci_quiesce(sdhci);
+	qcom_worker_end(sdhci);
 }
 
 static void qcom_pio(qcom_sdhci *sdhci)
@@ -205,14 +251,30 @@ static void qcom_prepare_work(work_struct *work)
 {
 	qcom_sdhci *sdhci=container_of_work(work,qcom_sdhci,prepare_work);
 	mmc_host *host=&sdhci->host;
-	mmc_request *request=sdhci->request;
-	mmc_command *cmd=request->cmd;
+	mmc_request *request;
+	mmc_command *cmd;
 	uint32_t interrupts=SDHCI_INT_ERROR_MASK|SDHCI_INT_RESPONSE;
 	uint32_t combined;
 	uint16_t transfer=0;
 	uint16_t command;
 	uintn_t flags;
 	int r=0;
+	qcom_worker_begin(sdhci);
+	flags=spinlock_lock_irqsave(&sdhci->lock);
+	request=sdhci->request;
+	if(!request||!sdhci->preparing||!request->cmd){
+		spinlock_unlock_irqrestore(&sdhci->lock,flags);
+		qcom_worker_end(sdhci);
+		return;
+	}
+	if(sdhci->cancel_request){
+		qcom_finish_locked(sdhci,ETIMEDOUT);
+		spinlock_unlock_irqrestore(&sdhci->lock,flags);
+		qcom_worker_end(sdhci);
+		return;
+	}
+	cmd=request->cmd;
+	spinlock_unlock_irqrestore(&sdhci->lock,flags);
 	cmd->error=0;
 	if(request->data)request->data->error=0;
 	if(request->stop)request->stop->error=0;
@@ -261,10 +323,15 @@ static void qcom_prepare_work(work_struct *work)
 	}else sdhci->done_mask=SDHCI_INT_RESPONSE;
 	command=qcom_command_value(cmd,request->data!=NULL);
 	flags=spinlock_lock_irqsave(&sdhci->lock);
-	if(sdhci->cancel_pending){
-		sdhci->cancel_pending=false;
+	if(sdhci->request!=request||!sdhci->preparing){
+		spinlock_unlock_irqrestore(&sdhci->lock,flags);
+		qcom_worker_end(sdhci);
+		return;
+	}
+	if(sdhci->cancel_request){
 		qcom_finish_locked(sdhci,ETIMEDOUT);
 		spinlock_unlock_irqrestore(&sdhci->lock,flags);
+		qcom_worker_end(sdhci);
 		return;
 	}
 	sdhci->preparing=false;
@@ -275,38 +342,22 @@ static void qcom_prepare_work(work_struct *work)
 	combined=(uint32_t)transfer|((uint32_t)command<<16);
 	qcom_write32(sdhci,SDHCI_TRANSFER_MODE,combined);
 	spinlock_unlock_irqrestore(&sdhci->lock,flags);
+	qcom_worker_end(sdhci);
 	return;
 	fail:
 	flags=spinlock_lock_irqsave(&sdhci->lock);
-	qcom_finish_locked(sdhci,r);
+	if(sdhci->request==request&&sdhci->preparing)qcom_finish_locked(sdhci,r);
 	spinlock_unlock_irqrestore(&sdhci->lock,flags);
-}
-
-static int qcom_sdhci_cancel_request(mmc_host *host,mmc_request *request)
-{
-	qcom_sdhci *sdhci=container_of(host,qcom_sdhci,host);
-	uintn_t flags;
-	if(!request)return EINVAL;
-	flags=spinlock_lock_irqsave(&sdhci->lock);
-	if(sdhci->request!=request){
-		spinlock_unlock_irqrestore(&sdhci->lock,flags);
-		return ENOENT;
-	}
-	if(sdhci->finishing){
-		spinlock_unlock_irqrestore(&sdhci->lock,flags);
-		return EBUSY;
-	}
-	if(sdhci->preparing)sdhci->cancel_pending=true;
-	else qcom_finish_locked(sdhci,ETIMEDOUT);
-	spinlock_unlock_irqrestore(&sdhci->lock,flags);
-	return 0;
+	qcom_worker_end(sdhci);
 }
 
 int qcom_sdhci_init_work(qcom_sdhci *sdhci)
 {
 	INIT_WORK(&sdhci->prepare_work,qcom_prepare_work);
 	INIT_WORK(&sdhci->complete_work,qcom_complete_work);
-	sdhci->request_wq=alloc_ordered_workqueue("sdhci-msm",WQ_HIGHPRI|WQ_FREEZE_LATE);
+	completion_init(&sdhci->worker_idle,"sdhci-msm-worker");
+	sdhci->worker_running=false;
+	sdhci->request_wq=alloc_ordered_workqueue("sdhci-msm",WQ_HIGHPRI);
 	return sdhci->request_wq?0:(errno?:ENOMEM);
 }
 
@@ -325,8 +376,8 @@ int qcom_sdhci_request(mmc_host *host,mmc_request *request)
 	sdhci->request=request;
 	sdhci->preparing=true;
 	sdhci->finishing=false;
-	sdhci->cancel_pending=false;
 	sdhci->reset_pending=false;
+	sdhci->cancel_request=false;
 	sdhci->status_sum=0;
 	sdhci->using_dma=sdhci->adma!=NULL;
 	sdhci->mapped=false;
@@ -339,6 +390,22 @@ int qcom_sdhci_request(mmc_host *host,mmc_request *request)
 		spinlock_unlock_irqrestore(&sdhci->lock,flags);
 		return EBUSY;
 	}
+	spinlock_unlock_irqrestore(&sdhci->lock,flags);
+	return 0;
+}
+
+static int qcom_sdhci_cancel_request(mmc_host *host,mmc_request *request)
+{
+	qcom_sdhci *sdhci=container_of(host,qcom_sdhci,host);
+	uintn_t flags;
+	if(!sdhci||!request)return EINVAL;
+	flags=spinlock_lock_irqsave(&sdhci->lock);
+	if(sdhci->request!=request){
+		spinlock_unlock_irqrestore(&sdhci->lock,flags);
+		return ENOENT;
+	}
+	if(sdhci->preparing)sdhci->cancel_request=true;
+	else if(!sdhci->finishing)qcom_finish_locked(sdhci,ETIMEDOUT);
 	spinlock_unlock_irqrestore(&sdhci->lock,flags);
 	return 0;
 }

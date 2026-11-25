@@ -21,6 +21,7 @@
 #include <kernel/core/log.h>
 #include <kernel/core/kernel.h>
 #include <kernel/task/task.h>
+#include <kernel/task/sync.h>
 #include <kernel/task/workqueue.h>
 #include <kernel/time/timer.h>
 #include <kernel/core/sections.h>
@@ -31,6 +32,7 @@
 #include "../cqhci/cqhci.h"
 #include <kernel/soc/dma.h>
 #include <kernel/soc/dma-handoff.h>
+#include <kernel/soc/cpu.h>
 #include <kernel/connections/gpio.h>
 #include <kernel/connections/pinctrl.h>
 #include <kernel/power/regulator.h>
@@ -225,6 +227,7 @@
 #define QCOM_SDCC_TIMEOUT 1000000U
 #define QCOM_SDCC_POWER_TIMEOUT_MS 5000U
 #define QCOM_SDCC_HANDOFF_TIMEOUT_MS 100U
+#define QCOM_SDCC_RELEASE_TIMEOUT_MS 1000U
 #define QCOM_SDCC_ADMA_DESCS 256U
 #define QCOM_SDCC_ADMA_MAX 65536U
 #define QCOM_SDCC_ADMA_BOUNDARY (128U*1024U*1024U)
@@ -310,6 +313,7 @@ struct qcom_sdhci{
 	workqueue *request_wq;
 	work_struct prepare_work;
 	work_struct complete_work;
+	completion worker_idle;
 	size_t data_length;
 	size_t pio_position;
 	uint64_t current_clock;
@@ -341,8 +345,10 @@ struct qcom_sdhci{
 	bool mapped;
 	bool preparing;
 	bool finishing;
-	bool cancel_pending;
 	bool reset_pending;
+	bool quiescing;
+	bool worker_running;
+	bool cancel_request;
 	bool writing;
 	bool sdio_irq_enabled;
 	bool powered;
@@ -368,6 +374,9 @@ struct qcom_sdhci{
 	spinlock pwr_lock;
 	device_dma_handoff handoff;
 	mmc_host host;
+#ifdef CONFIG_FULL_SELFTEST
+	int(*test_reset_hook)(qcom_sdhci *,uint8_t mask);
+#endif
 };
 
 static inline uint8_t qcom_read8(qcom_sdhci *sdhci,unsigned reg)
@@ -423,7 +432,12 @@ void qcom_sdhci_power_release(qcom_sdhci *sdhci);
 extern int qcom_sdhci_get_icc_votes(device *dev,uint64_t rate,uint32_t *avg,uint32_t *peak,unsigned count);
 extern int qcom_sdhci_get_reset(qcom_sdhci *sdhci);
 extern void qcom_sdhci_detect_regulator_caps(qcom_sdhci *sdhci);
-extern void qcom_sdhci_release(qcom_sdhci *sdhci);
+extern int qcom_sdhci_release(qcom_sdhci *sdhci);
+extern int qcom_sdhci_quiesce(qcom_sdhci *sdhci);
+#ifdef CONFIG_FULL_SELFTEST
+extern void qcom_sdhci_test_set_reset_hook(qcom_sdhci *sdhci,
+	int(*hook)(qcom_sdhci *sdhci,uint8_t mask));
+#endif
 extern int qcom_sdhci_remove(device *dev);
 extern int qcom_sdhci_handoff_stop(device *dev);
 extern bool qcom_sdhci_handle_power_irq(qcom_sdhci *sdhci);
@@ -442,6 +456,7 @@ extern void qcom_sdhci_invalidate_tuning(qcom_sdhci *sdhci);
 extern int qcom_sdhci_find_phase(const uint8_t *phase_table,unsigned total,unsigned *selected);
 extern bool qcom_sdhci_pwr_irq(unsigned irq,void *arg);
 extern int qcom_sdhci_reset_controller(qcom_sdhci *sdhci,uint8_t mask);
+extern void qcom_sdhci_wait_pause(void);
 extern int qcom_sdhci_set_ios(mmc_host *host,unsigned clock,unsigned width,bool power);
 extern int qcom_sdhci_set_signal_voltage(mmc_host *host,mmc_signal_voltage voltage);
 extern int qcom_sdhci_get_cd(mmc_host *host);

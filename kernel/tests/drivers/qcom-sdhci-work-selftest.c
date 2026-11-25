@@ -4,6 +4,7 @@
 #include<kernel/mm/memory.h>
 #include<kernel/soc/cpu.h>
 #include<kernel/soc/iommu.h>
+#include<kernel/task/sync.h>
 #include<kernel/tests/selftest.h>
 
 typedef struct sdhci_test_dma{
@@ -15,7 +16,8 @@ typedef struct sdhci_test_dma{
 	uint64_t iova,physical;
 	size_t span;
 	unsigned maps,unmaps,live;
-	bool atomic,fail_map;
+	bool atomic,fail_map,block_map;
+	completion map_entered,map_release;
 }sdhci_test_dma;
 
 static iommu_domain*sdhci_test_domain(iommu_provider*provider,device*consumer,
@@ -44,6 +46,10 @@ static int sdhci_test_map(iommu_domain*domain,uint64_t iova,uint64_t physical,si
 	(void)prot;
 	test->maps++;
 	test->atomic|=cpu_get_current()->atomic_depth!=0;
+	if(__atomic_exchange_n(&test->block_map,false,__ATOMIC_ACQ_REL)){
+		complete(&test->map_entered);
+		while(wait_for_completion(&test->map_release))task_yield();
+	}
 	if(test->fail_map)return EIO;
 	test->iova=iova,test->physical=physical,test->span=size;
 	test->live++;
@@ -92,6 +98,8 @@ static int sdhci_test_dma_init(sdhci_test_dma*test){
 	fdt32_t spec[]={cpu_to_fdt32(1),cpu_to_fdt32(0)};
 	int node,r;
 	test->tree=test->storage;
+	completion_init(&test->map_entered,"sdhci-map-entered");
+	completion_init(&test->map_release,"sdhci-map-release");
 	if(fdt_create_empty_tree(test->tree,sizeof(test->storage))||
 	   (node=fdt_add_subnode(test->tree,0,"iommu"))<0||
 	   fdt_setprop_u32(test->tree,node,"phandle",1)||
@@ -111,13 +119,42 @@ static int sdhci_test_dma_init(sdhci_test_dma*test){
 typedef struct sdhci_test_done{
 	unsigned calls;
 	bool atomic;
+	bool core_completing;
+	bool core_released;
 }sdhci_test_done;
+
+typedef struct sdhci_block_done{
+	unsigned calls;
+	completion entered,release;
+	bool block;
+}sdhci_block_done;
 
 static void sdhci_test_complete(mmc_request *request){
 	sdhci_test_done *done=request->private;
 	cpu *current=cpu_get_current();
 	done->calls++;
 	done->atomic=current&&current->atomic_depth;
+	done->core_completing=request->core_completing;
+	done->core_released=request->core_release&&request->core_release->done;
+}
+
+static void sdhci_block_complete(mmc_request *request){
+	sdhci_block_done *done=request->private;
+	done->calls++;
+	if(done->block){
+		complete(&done->entered);
+		while(wait_for_completion(&done->release))task_yield();
+	}
+}
+
+static int sdhci_test_reset_ok(qcom_sdhci *sdhci,uint8_t mask){
+	(void)sdhci,(void)mask;
+	return 0;
+}
+
+static int sdhci_test_reset_fail(qcom_sdhci *sdhci,uint8_t mask){
+	(void)sdhci,(void)mask;
+	return ETIMEDOUT;
 }
 
 static uint8_t sdhci_cqe_desc[4096];
@@ -191,6 +228,19 @@ static int qcom_sdhci_work_selftest(void){
 	sdhci->core_base=NULL;
 	sdhci->offsets=NULL;
 	if((r=qcom_sdhci_init_work(sdhci))!=0){free(sdhci),free(regs),free(dma);mm_mem_free(buffer);return r;}
+	qcom_sdhci_test_set_reset_hook(sdhci,sdhci_test_reset_ok);
+	{
+		qcom_sdhci *other=zalloc(sizeof(*other));
+		uint8_t *other_regs=zalloc(0x100);
+		if(other&&other_regs){
+			other->base=other_regs;
+			r=qcom_sdhci_reset_controller(other,SDHCI_RESET_CMD);
+			check(r==ETIMEDOUT&&
+				(other_regs[SDHCI_SOFTWARE_RESET]&SDHCI_RESET_CMD),
+				"keep an unrelated SDHCI controller on hardware status while a reset hook is active");
+		}else check(false,"allocate a second SDHCI reset fixture");
+		free(other_regs),free(other);
+	}
 	flags=spinlock_lock_irqsave(&interrupt_lock);
 	r=qcom_sdhci_request(&sdhci->host,&request);
 	spinlock_unlock_irqrestore(&interrupt_lock,flags);
@@ -223,6 +273,7 @@ static int qcom_sdhci_work_selftest(void){
 			sdhci->dev=&dma->consumer;
 			sdhci->host.dev=sdhci->dev;
 			sdhci->host.max_blk_size=512,sdhci->host.max_blk_count=64,sdhci->host.max_req_size=32768;
+			check(!mmc_add_host(&sdhci->host),"register the SDCC test host");
 			sdhci->adma=zalloc(QCOM_SDCC_ADMA_DESCS*sizeof(*sdhci->adma));
 			check(sdhci->adma!=NULL,"allocate ADMA descriptors for a valid transfer");
 			if(sdhci->adma)for(unsigned mode=0;mode<3;mode++){
@@ -258,6 +309,168 @@ static int qcom_sdhci_work_selftest(void){
 				check(done.calls==calls+1&&dma->unmaps==unmaps+(mode!=1),
 					"late data IRQs neither complete nor unmap twice");
 			}
+				{
+					mmc_data data={.buf=buffer,.blocks=1,.blksz=512,.flags=MMC_DATA_READ};
+					unsigned calls=done.calls,maps=dma->maps,unmaps=dma->unmaps;
+					request.data=&data,command.opcode=17;
+					data.error=0,command.error=0;
+					sdhci->adma64=true,sdhci->descriptor_size=12;
+					sdhci->adma_dma=0x100000,dma->fail_map=false;
+					r=qcom_sdhci_request(&sdhci->host,&request);
+					check(!r,"accept a mapped request for SDHCI reset failure");
+					flush_workqueue(sdhci->request_wq);
+					qcom_write32(sdhci,SDHCI_INT_STATUS,SDHCI_INT_DATA_TIMEOUT);
+					flags=spinlock_lock_irqsave(&interrupt_lock);
+					(void)qcom_sdhci_hc_irq(0,sdhci);
+					spinlock_unlock_irqrestore(&interrupt_lock,flags);
+					qcom_sdhci_test_set_reset_hook(sdhci,sdhci_test_reset_fail);
+					flush_workqueue(sdhci->request_wq);
+					check(sdhci->request==&request&&sdhci->mapped&&
+						dma->live==1&&dma->maps==maps+1&&
+						dma->unmaps==unmaps&&done.calls==calls&&
+						sdhci->reset_pending,
+						"retain SDHCI request and DMA mapping when reset times out");
+					check(qcom_sdhci_request(&sdhci->host,&request)==EBUSY,
+						"block new SDHCI transfers while reset is pending");
+					qcom_sdhci_test_set_reset_hook(sdhci,sdhci_test_reset_ok);
+					check(!qcom_sdhci_quiesce(sdhci)&&!sdhci->request&&
+						!sdhci->mapped&&done.calls==calls+1&&
+						!done.atomic&&dma->unmaps==unmaps+1&&
+						dma->live==0&&data.error==ETIMEDOUT,
+						"retry SDHCI reset before releasing the mapped request");
+				}
+				{
+					mmc_command prep_cmd={.opcode=17,
+						.flags=MMC_RSP_PRESENT|MMC_RSP_CRC|MMC_RSP_OPCODE};
+					mmc_data prep_data={.buf=buffer,.blocks=1,.blksz=512,
+						.flags=MMC_DATA_READ};
+					mmc_request prep_request={.cmd=&prep_cmd,
+						.data=&prep_data,.done=sdhci_test_complete,
+						.private=&done};
+					unsigned calls=done.calls,unmaps=dma->unmaps;
+					uint64_t prep_start=timer_read_milliseconds();
+					uint64_t prep_elapsed=0;
+					uint32_t transfer=mmio_read32(regs+SDHCI_TRANSFER_MODE);
+					completion_init(&dma->map_entered,"sdhci-block-map-entered");
+					completion_init(&dma->map_release,"sdhci-block-map-release");
+					qcom_sdhci_test_set_reset_hook(sdhci,sdhci_test_reset_ok);
+					sdhci->adma64=true,sdhci->descriptor_size=12;
+					sdhci->adma_dma=0x100000,dma->fail_map=false;
+					__atomic_store_n(&dma->block_map,true,__ATOMIC_RELEASE);
+					r=mmc_submit_request(&sdhci->host,&prep_request);
+					check(!r,"submit a request whose prepare blocks in DMA mapping");
+					if(!r){
+						check(!selftest_wait_completion(&dma->map_entered),
+							"block the SDHCI prepare worker inside DMA mapping");
+						r=mmc_cancel_request(&sdhci->host,&prep_request,ETIMEDOUT);
+						if(timer_is_initialized())
+							prep_elapsed=timer_read_milliseconds()-prep_start;
+						check(r==ETIMEDOUT&&
+							(!timer_is_initialized()||
+							(prep_elapsed>=QCOM_SDCC_RELEASE_TIMEOUT_MS&&
+							prep_elapsed<QCOM_SDCC_RELEASE_TIMEOUT_MS+2000U))&&
+							prep_request.core_active&&
+							sdhci->request==&prep_request&&sdhci->preparing&&
+							sdhci->cancel_request,
+							"return a bounded cancel while a prepare worker is blocked");
+						check(qcom_sdhci_release(sdhci)==EBUSY&&
+							sdhci->request_wq!=NULL&&
+							sdhci->request==&prep_request&&dma->live==0,
+							"return EBUSY with resources intact when SDHCI release cannot hand off");
+						check(mmio_read32(regs+SDHCI_TRANSFER_MODE)==transfer,
+							"do not issue a command before a blocked prepare observes cancel");
+						complete(&dma->map_release);
+						flush_workqueue(sdhci->request_wq);
+						check(done.calls==calls+1&&!prep_request.core_active&&
+							!prep_request.core_completing&&!sdhci->request&&
+							!sdhci->mapped&&!sdhci->preparing&&
+							dma->unmaps==unmaps+1&&dma->live==0&&
+							prep_cmd.error==ETIMEDOUT,
+							"observe cancellation after a blocked prepare and retire the request once");
+					}else __atomic_store_n(&dma->block_map,false,__ATOMIC_RELEASE);
+				}
+				{
+					qcom_sdhci *remove=zalloc(sizeof(*remove));
+					uint8_t *remove_regs=zalloc(0x1000);
+					mmc_command rcmd={.opcode=17,
+						.flags=MMC_RSP_PRESENT|MMC_RSP_CRC|MMC_RSP_OPCODE};
+					mmc_data rdata={.buf=buffer,.blocks=1,.blksz=512,
+						.flags=MMC_DATA_READ};
+					sdhci_test_done rdone={0};
+					mmc_request rreq={.cmd=&rcmd,.data=&rdata,
+						.done=sdhci_test_complete,.private=&rdone};
+					device remove_dev={0};
+					unsigned unmaps=dma->unmaps;
+					if(!remove||!remove_regs){
+						check(false,"allocate the SDHCI removal fixture");
+					}else{
+						remove_dev.data=remove;
+						remove->base=remove_regs;
+						remove->dev=&dma->consumer;
+						remove->host.name="sdhci-remove-test";
+						remove->host.dev=&dma->consumer;
+						remove->host.ops=&qcom_sdhci_mmc_ops;
+						remove->host.max_blk_size=512;
+						remove->host.max_blk_count=64;
+						remove->host.max_req_size=32768;
+						spinlock_init(&remove->lock);
+						spinlock_init(&remove->pwr_lock);
+						remove->adma64=true,remove->descriptor_size=12;
+						remove->adma=zalloc(QCOM_SDCC_ADMA_DESCS*sizeof(*remove->adma));
+						remove->adma_dma=0x200000;
+						if(!remove->adma||qcom_sdhci_init_work(remove)){
+							check(false,"initialise the SDHCI removal fixture");
+						}else{
+							qcom_sdhci_test_set_reset_hook(remove,
+								sdhci_test_reset_fail);
+							check(!mmc_add_host(&remove->host),
+								"register the SDHCI removal host");
+							r=mmc_submit_request(&remove->host,&rreq);
+							check(!r,"submit a mapped request for SDHCI removal");
+							if(!r){
+								flush_workqueue(remove->request_wq);
+								qcom_write32(remove,SDHCI_INT_STATUS,
+									SDHCI_INT_DATA_TIMEOUT);
+								flags=spinlock_lock_irqsave(&interrupt_lock);
+								(void)qcom_sdhci_hc_irq(0,remove);
+								spinlock_unlock_irqrestore(&interrupt_lock,flags);
+								flush_workqueue(remove->request_wq);
+								check(remove->request==&rreq&&remove->mapped&&
+									dma->live==1&&rdone.calls==0,
+									"retain a mapped SDHCI request after reset timeout");
+								free(remove->adma);
+								remove->adma=NULL;
+								r=qcom_sdhci_remove(&remove_dev);
+								check(r==ETIMEDOUT&&remove->host.registered&&
+									remove->request==&rreq&&remove->mapped&&
+									dma->live==1&&rdone.calls==0&&
+									dma->unmaps==unmaps,
+									"retain SDHCI dependencies and DMA when removal reset fails");
+								{
+									mmc_command probe_cmd={.opcode=8};
+									mmc_request probe={.cmd=&probe_cmd};
+									check(mmc_submit_request(&remove->host,&probe)==ENODEV,
+										"close SDHCI admission while removal is pending");
+								}
+								qcom_sdhci_test_set_reset_hook(remove,
+									sdhci_test_reset_ok);
+								r=qcom_sdhci_remove(&remove_dev);
+								check(!r&&!remove->host.registered&&
+									!remove->request&&!remove->mapped&&
+									rdone.calls==1&&dma->unmaps==unmaps+1&&
+									dma->live==0&&remove->request_wq==NULL,
+									"retry SDHCI removal after reset recovers with one completion and unmap");
+							}
+						}
+					}
+					if(remove&&remove->host.registered){
+						qcom_sdhci_test_set_reset_hook(remove,
+							sdhci_test_reset_ok);
+						(void)qcom_sdhci_remove(&remove_dev);
+					}
+					qcom_sdhci_test_set_reset_hook(remove,NULL);
+					free(remove_regs),free(remove);
+				}
 			free(sdhci->adma);
 			sdhci->adma=NULL;
 			{
@@ -317,8 +530,10 @@ static int qcom_sdhci_work_selftest(void){
 					"a data timeout completes exactly once");
 			}
 			request.data=NULL,command.opcode=8;
-			mmc_request core_request={.cmd=&command};
-			check(!mmc_add_host(&sdhci->host),"register the SDCC test host");
+			completion core_release;
+			completion_init(&core_release,"sdhci-core-release");
+			mmc_request core_request={.cmd=&command,.done=sdhci_test_complete,
+				.private=&done,.core_release=&core_release};
 			r=mmc_submit_request(&sdhci->host,&core_request);
 			check(!r,"submit a core-owned request");
 			if(!r){
@@ -330,8 +545,82 @@ static int qcom_sdhci_work_selftest(void){
 				(void)qcom_sdhci_hc_irq(0,sdhci);
 				spinlock_unlock_irqrestore(&interrupt_lock,flags);
 				flush_workqueue(sdhci->request_wq);
-				check(!core_request.core_active,
-					"core request ownership ends at completion");
+				check(!core_request.core_active&&!core_request.core_completing&&
+					done.core_completing&&!done.core_released&&
+					wait_for_completion_timeout(&core_release,1)==0,
+					"core request release follows the completion handoff");
+				{
+					mmc_command timeout_command={.opcode=8,
+						.flags=MMC_RSP_PRESENT|MMC_RSP_CRC|MMC_RSP_OPCODE};
+					mmc_request timeout_request={.cmd=&timeout_command};
+					r=mmc_submit_request(&sdhci->host,&timeout_request);
+					check(!r,"accept a request for cancellation injection");
+					if(!r){
+						flush_workqueue(sdhci->request_wq);
+						r=mmc_cancel_request(&sdhci->host,&timeout_request,
+							ETIMEDOUT);
+						check(r==ETIMEDOUT&&!timeout_request.core_active&&
+							!timeout_request.core_completing&&
+							timeout_command.error==ETIMEDOUT,
+							"cancel an accepted request and wait for driver handoff");
+					}
+				}
+				{
+					sdhci_block_done block={0};
+					sdhci_test_done bdone={0};
+					mmc_command a_cmd={.opcode=8,
+						.flags=MMC_RSP_PRESENT|MMC_RSP_CRC|MMC_RSP_OPCODE};
+					mmc_command b_cmd={.opcode=8,
+						.flags=MMC_RSP_PRESENT|MMC_RSP_CRC|MMC_RSP_OPCODE};
+					mmc_request a_req={.cmd=&a_cmd,
+						.done=sdhci_block_complete,.private=&block};
+					mmc_request b_req={.cmd=&b_cmd,
+						.done=sdhci_test_complete,.private=&bdone};
+					completion_init(&block.entered,"sdhci-block-done-entered");
+					completion_init(&block.release,"sdhci-block-done-release");
+					block.block=true;
+					qcom_sdhci_test_set_reset_hook(sdhci,sdhci_test_reset_ok);
+					r=mmc_submit_request(&sdhci->host,&a_req);
+					check(!r,"submit a request with a blocked completion callback");
+					if(!r){
+						flush_workqueue(sdhci->request_wq);
+						qcom_write32(sdhci,SDHCI_INT_STATUS,SDHCI_INT_RESPONSE);
+						flags=spinlock_lock_irqsave(&interrupt_lock);
+						(void)qcom_sdhci_hc_irq(0,sdhci);
+						spinlock_unlock_irqrestore(&interrupt_lock,flags);
+						check(!selftest_wait_completion(&block.entered),
+							"block SDHCI completion work in the response callback");
+						check(qcom_sdhci_release(sdhci)==EBUSY&&
+							sdhci->request_wq!=NULL&&!sdhci->request,
+							"return EBUSY with resources intact while an SDHCI completion worker is blocked");
+						r=mmc_submit_request(&sdhci->host,&b_req);
+						check(!r&&sdhci->request==&b_req&&sdhci->preparing,
+							"accept a second SDHCI request while the completion worker is blocked");
+						if(!r){
+							r=sdhci->host.ops->cancel_request(&sdhci->host,&a_req);
+							check(r==ENOENT&&sdhci->request==&b_req&&
+								sdhci->preparing&&
+								work_pending(&sdhci->prepare_work),
+								"ignore a late abort for a completed request without dequeuing the next prepare");
+						}
+						block.block=false;
+						complete(&block.release);
+						flush_workqueue(sdhci->request_wq);
+						if(sdhci->request==&b_req){
+							qcom_write32(sdhci,SDHCI_INT_STATUS,
+								SDHCI_INT_RESPONSE);
+							flags=spinlock_lock_irqsave(&interrupt_lock);
+							(void)qcom_sdhci_hc_irq(0,sdhci);
+							spinlock_unlock_irqrestore(&interrupt_lock,flags);
+							flush_workqueue(sdhci->request_wq);
+						}
+						check(block.calls==1&&bdone.calls==1&&
+							!a_req.core_active&&!a_req.core_completing&&
+							!b_req.core_active&&!b_req.core_completing&&
+							!sdhci->request&&!bdone.atomic,
+							"complete the next SDHCI request after ignoring the late abort");
+					}
+				}
 				check(!mmc_remove_host(&sdhci->host),
 					"host removal succeeds after the request retires");
 			}
@@ -422,7 +711,36 @@ static int qcom_sdhci_work_selftest(void){
 			free(handoff_dev);
 		}else check(false,"allocate the SDCC handoff device");
 	}
-	destroy_workqueue(sdhci->request_wq);
+	if(sdhci->request_wq){
+		mmc_command release_cmd={
+			.opcode=8,.flags=MMC_RSP_PRESENT|MMC_RSP_CRC|MMC_RSP_OPCODE,
+		};
+		mmc_request release_request={
+			.cmd=&release_cmd,.done=sdhci_test_complete,.private=&done,
+		};
+		unsigned calls=done.calls;
+		qcom_sdhci_test_set_reset_hook(sdhci,sdhci_test_reset_ok);
+		r=qcom_sdhci_request(&sdhci->host,&release_request);
+		check(!r,"accept an SDHCI request before busy release");
+		if(!r){
+			flush_workqueue(sdhci->request_wq);
+			check(qcom_sdhci_release(sdhci)==EBUSY&&
+				sdhci->request==&release_request&&
+				sdhci->request_wq!=NULL,
+				"return EBUSY from SDHCI release while a request is pending");
+			qcom_write32(sdhci,SDHCI_RESPONSE,0x1aa);
+			qcom_write32(sdhci,SDHCI_INT_STATUS,SDHCI_INT_RESPONSE);
+			flags=spinlock_lock_irqsave(&interrupt_lock);
+			(void)qcom_sdhci_hc_irq(0,sdhci);
+			spinlock_unlock_irqrestore(&interrupt_lock,flags);
+			flush_workqueue(sdhci->request_wq);
+			check(done.calls==calls+1&&!sdhci->request,
+				"complete the SDHCI request for a release retry");
+		}
+	}
+	qcom_sdhci_test_set_reset_hook(sdhci,NULL);
+	check(!qcom_sdhci_release(sdhci)&&!sdhci->request_wq,
+		"complete SDHCI release after the pending request retires");
 	mm_mem_free(buffer);
 	free(regs),free(sdhci);
 	log_info("=== SDCC work self test: %u passed, %u failed ===",passed,failed);

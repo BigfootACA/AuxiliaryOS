@@ -141,7 +141,9 @@ int qcom_sdhci_handoff_stop(device *dev)
 	const uint8_t mask=SDHCI_RESET_CMD|SDHCI_RESET_DATA;
 	uint64_t deadline;
 	uintn_t flags;
+	int r;
 	if(!sdhci||!sdhci->base)return EINVAL;
+	if((r=qcom_sdhci_quiesce(sdhci))!=0)return r;
 	flags=spinlock_lock_irqsave(&sdhci->lock);
 	if(sdhci->request||
 	   (sdhci->cqe_initialized&&
@@ -156,7 +158,7 @@ int qcom_sdhci_handoff_stop(device *dev)
 	deadline=timer_read_milliseconds()+QCOM_SDCC_HANDOFF_TIMEOUT_MS;
 	while(qcom_read8(sdhci,SDHCI_SOFTWARE_RESET)&mask){
 		if(timer_read_milliseconds()>=deadline)return ETIMEDOUT;
-		cpu_relax();
+		qcom_sdhci_wait_pause();
 	}
 	qcom_write32(sdhci,SDHCI_INT_STATUS,UINT32_MAX);
 	return 0;
@@ -325,14 +327,19 @@ static int qcom_probe(device *dev)
 	return 0;
 fail:
 	if(r!=EPROBE_DEFER)dev_err(dev,"%s failed: %s",stage,strerror(r));
-	qcom_sdhci_release(sdhci);
+	{
+		int release_error=qcom_sdhci_release(sdhci);
+		if(release_error){
+			dev->remove_pending=true;
+			return release_error;
+		}
+	}
 	return r;
 }
 
 int qcom_sdhci_remove(device *dev)
 {
 	qcom_sdhci *sdhci;
-	int first = 0;
 	int r;
 
 	if (!dev)
@@ -340,35 +347,28 @@ int qcom_sdhci_remove(device *dev)
 	sdhci = dev->data;
 	if (!sdhci)
 		return EINVAL;
-	r = mmc_detach(&sdhci->host);
-	if (r != 0 && !first)
-		first = r;
-	if (!sdhci->host.card) {
-		r = qcom_sdhci_crypto_release(sdhci);
-		if (r != 0 && !first)
-			first = r;
-		r = qcom_sdhci_cqe_release(sdhci);
-		if (r != 0 && !first)
-			first = r;
-		if (sdhci->handoff.dev) {
-			r = device_dma_handoff_unregister(&sdhci->handoff);
-			if (r != 0 && !first)
-				first = r;
-		}
-		if (sdhci->host.registered) {
-			r = mmc_remove_host(&sdhci->host);
-			if (r != 0 && !first)
-				first = r;
-		}
-		if (!sdhci->host.registered) {
-			qcom_write32(sdhci, SDHCI_SIGNAL_ENABLE, 0);
-			qcom_write32(sdhci, SDHCI_INT_ENABLE, 0);
-			qcom_write32(sdhci, SDHCI_INT_STATUS, UINT32_MAX);
-			qcom_core_write(sdhci, sdhci->offsets->pwrctl_mask, 0);
-			qcom_sdhci_release(sdhci);
-		}
-	}
-	return first;
+	if (sdhci->host.registered && (r=mmc_close_host(&sdhci->host))!=0)
+		return r;
+	if ((r=qcom_sdhci_quiesce(sdhci))!=0)
+		return r;
+	if ((r=mmc_detach(&sdhci->host))!=0)
+		return r;
+	if ((r=qcom_sdhci_crypto_release(sdhci))!=0)
+		return r;
+	if ((r=qcom_sdhci_cqe_release(sdhci))!=0)
+		return r;
+	if (sdhci->handoff.dev && (r=device_dma_handoff_unregister(&sdhci->handoff))!=0)
+		return r;
+	if (sdhci->host.registered && (r=mmc_remove_host(&sdhci->host))!=0)
+		return r;
+	qcom_write32(sdhci, SDHCI_SIGNAL_ENABLE, 0);
+	qcom_write32(sdhci, SDHCI_INT_ENABLE, 0);
+	qcom_write32(sdhci, SDHCI_INT_STATUS, UINT32_MAX);
+	if (sdhci->core_base && sdhci->offsets)
+		qcom_core_write(sdhci, sdhci->offsets->pwrctl_mask, 0);
+	if ((r=qcom_sdhci_release(sdhci))!=0)
+		return r;
+	return 0;
 }
 
 #endif

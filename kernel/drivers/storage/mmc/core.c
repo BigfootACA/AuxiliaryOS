@@ -110,8 +110,10 @@ int mmc_add_host(mmc_host*host){
 	host->signal_voltage=MMC_SIGNAL_VOLTAGE_330;
 	host->timing=MMC_TIMING_LEGACY;
 	host->registered=true,host->powered=false,host->removing=false;
+	host->unregistering=false;
 	host->ios_busy=false,host->resetting=false,host->sdio_irq_enabled=false;
 	host->tuning=false;
+	host->active_requests=0,host->completing_requests=0;
 	host->sdio_irq_handler=NULL,host->sdio_irq_arg=NULL;
 	host->sdio_irq_readers=0;
 	spinlock_unlock(&host->lock);
@@ -138,7 +140,7 @@ static int mmc_apply_ios(
 	}
 	spinlock_lock(&host->lock);
 	if(!host->registered||(!removing&&host->removing))r=ENODEV;
-	else if(host->resetting||host->tuning||host->active_requests)r=EBUSY;
+		else if(host->resetting||host->tuning||host->active_requests||host->completing_requests)r=EBUSY;
 	else r=0;
 	was_powered=host->powered,old_clock=host->ios_clock;
 	old_width=host->ios_bus_width?:host->bus_width;
@@ -186,28 +188,44 @@ int mmc_remove_host(mmc_host*host){
 		spinlock_unlock(&host->lock);
 		RET(ENOENT);
 	}
-	if(host->card||host->active_requests||host->removing||host->ios_busy||host->resetting||host->tuning||host->sdio_irq_handler||host->sdio_irq_readers){
+	if(host->unregistering||host->card||host->active_requests||
+		host->completing_requests||host->ios_busy||host->resetting||host->tuning||
+		host->sdio_irq_handler||host->sdio_irq_readers){
 		spinlock_unlock(&host->lock);
 		RET(EBUSY);
 	}
-	host->removing=true;
+	host->unregistering=true,host->removing=true;
 	spinlock_unlock(&host->lock);
 	if(host->powered&&(r=mmc_apply_ios(host,0,host->ios_bus_width?:host->bus_width,false,true))!=0){
-		spinlock_lock(&host->lock),host->removing=false;
+		spinlock_lock(&host->lock),host->unregistering=false;
 		spinlock_unlock(&host->lock);
 		return r;
 	}
 	spinlock_lock(&host->lock);
-	host->registered=false,host->removing=false;
+	host->registered=false,host->removing=false,host->unregistering=false;
 	spinlock_unlock(&host->lock);
 	mmc_pwrseq_detach(host);
 	return 0;
+}
+
+int mmc_close_host(mmc_host*host){
+	int r=0;
+	uintn_t flags;
+	if(unlikely(!host))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&host->lock);
+	if(!host->registered)r=ENOENT;
+	else host->removing=true;
+	spinlock_unlock_irqrestore(&host->lock,flags);
+	return r;
 }
 
 static void mmc_request_done(mmc_request*mrq){
 	mmc_host*host;
 	void(*done)(mmc_request*mrq);
 	void*private;
+	completion*release;
+	int cancel_error;
+	bool cancelled;
 	uintn_t flags;
 	if(unlikely(!mrq||(host=mrq->core_host)==NULL||!mrq->core_active))return;
 	flags=spinlock_lock_irqsave(&host->lock);
@@ -215,14 +233,28 @@ static void mmc_request_done(mmc_request*mrq){
 		spinlock_unlock_irqrestore(&host->lock,flags);
 		return;
 	}
-	done=mrq->core_done,private=mrq->core_private;
+	done=mrq->core_done,private=mrq->core_private,release=mrq->core_release;
+	cancelled=mrq->core_cancelled,cancel_error=mrq->core_cancel_error;
 	mrq->done=done,mrq->private=private;
-	mrq->core_host=NULL,mrq->core_done=NULL,mrq->core_private=NULL;
-	mrq->core_active=false;
+	mrq->core_done=NULL,mrq->core_private=NULL;
+	mrq->core_active=false,mrq->core_completing=true;
 	if(unlikely(!host->active_requests))WARN_ON(true);
 	else host->active_requests--;
+	if(unlikely(host->completing_requests==UINT_MAX))WARN_ON(true);
+	else host->completing_requests++;
 	spinlock_unlock_irqrestore(&host->lock,flags);
+	if(cancelled&&cancel_error){
+		if(mrq->cmd&&!mrq->cmd->error)mrq->cmd->error=cancel_error;
+		if(mrq->data&&!mrq->data->error)mrq->data->error=cancel_error;
+		if(mrq->stop&&!mrq->stop->error)mrq->stop->error=cancel_error;
+	}
 	if(done)done(mrq);
+	flags=spinlock_lock_irqsave(&host->lock);
+	mrq->core_host=NULL,mrq->core_release=NULL,mrq->core_completing=false,mrq->core_cancelled=false;
+	if(unlikely(!host->completing_requests))WARN_ON(true);
+	else host->completing_requests--;
+	spinlock_unlock_irqrestore(&host->lock,flags);
+	complete(release);
 }
 
 static void mmc_request_reject(mmc_host*host,mmc_request*mrq){
@@ -230,7 +262,9 @@ static void mmc_request_reject(mmc_host*host,mmc_request*mrq){
 	if(mrq->core_active&&mrq->core_host==host){
 		mrq->done=mrq->core_done,mrq->private=mrq->core_private;
 		mrq->core_host=NULL,mrq->core_done=NULL,mrq->core_private=NULL;
-		mrq->core_active=false;
+		mrq->core_release=NULL;
+		mrq->core_active=false,mrq->core_completing=false;
+		mrq->core_cancelled=false,mrq->core_cancel_error=0;
 		if(unlikely(!host->active_requests))WARN_ON(true);
 		else host->active_requests--;
 	}
@@ -244,12 +278,14 @@ int mmc_submit_request(mmc_host*host,mmc_request*mrq){
 	if(mrq->data&&(!mrq->data->buf||!mrq->data->blocks||!mrq->data->blksz))RET(EINVAL);
 	flags=spinlock_lock_irqsave(&host->lock);
 	if(unlikely(!host->registered||host->removing))r=ENODEV;
-	else if(unlikely(mrq->core_active||host->resetting||host->ios_busy))r=EBUSY;
+	else if(unlikely(mrq->core_active||mrq->core_completing||host->resetting||host->ios_busy))r=EBUSY;
 	else if(unlikely(host->active_requests==UINT_MAX))r=EOVERFLOW;
 	else{
 		r=0;
 		mrq->core_host=host,mrq->core_done=mrq->done;
 		mrq->core_private=mrq->private,mrq->core_active=true;
+		mrq->core_completing=false,mrq->core_cancelled=false;
+		mrq->core_cancel_error=0;
 		mrq->done=mmc_request_done;
 		host->active_requests++;
 	}
@@ -258,6 +294,42 @@ int mmc_submit_request(mmc_host*host,mmc_request*mrq){
 	r=host->ops->request(host,mrq);
 	if(r)mmc_request_reject(host,mrq);
 	return r;
+}
+
+int mmc_cancel_request(mmc_host*host,mmc_request*mrq,int error){
+	uint64_t deadline=timer_is_initialized()?
+		timer_read_milliseconds()+MMC_REQUEST_TIMEOUT_MS:0;
+	bool need_abort=false,warned=false,busy;
+	int r=0;
+	if(unlikely(!host||!mrq||!error))return EINVAL;
+	spinlock_lock(&host->lock);
+	if(mrq->core_host!=host||(!mrq->core_active&&!mrq->core_completing)){
+		spinlock_unlock(&host->lock);
+		return 0;
+	}
+	need_abort=mrq->core_active;
+	if(need_abort){
+		mrq->core_cancelled=true;
+		mrq->core_cancel_error=error;
+	}
+	spinlock_unlock(&host->lock);
+	if(need_abort){
+		if(host->ops->cancel_request)r=host->ops->cancel_request(host,mrq);
+		else r=ENOTSUP;
+		if(r==ENOENT)r=0;
+	}
+	for(;;){
+		spinlock_lock(&host->lock);
+		busy=mrq->core_active||mrq->core_completing;
+		spinlock_unlock(&host->lock);
+		if(!busy)break;
+		if(!warned&&deadline&&timer_read_milliseconds()>=deadline){
+			warned=true;
+			log_warn("mmc: request abort exceeded timeout; waiting for driver handoff");
+		}
+		task_yield();
+	}
+	return r?:error;
 }
 
 int mmc_set_ios(mmc_host*host,unsigned clock,unsigned bus_width,bool power){
@@ -287,7 +359,7 @@ int mmc_hw_reset(mmc_host*host){
 	if(unlikely(!host||!host->ops||!host->ops->hw_reset))RET(ENOTSUP);
 	spinlock_lock(&host->lock);
 	if(!host->registered||host->removing)r=ENODEV;
-	else if(host->active_requests||host->ios_busy||host->resetting||host->tuning)r=EBUSY;
+	else if(host->active_requests||host->completing_requests||host->ios_busy||host->resetting||host->tuning)r=EBUSY;
 	else host->resetting=true,r=0;
 	spinlock_unlock(&host->lock);
 	if(r)return r;
@@ -309,7 +381,7 @@ int mmc_set_signal_voltage(mmc_host*host,mmc_signal_voltage voltage){
 			continue;
 		}
 		if(!host->registered||host->removing)r=ENODEV;
-		else if(host->resetting||host->tuning||host->active_requests)r=EBUSY;
+		else if(host->resetting||host->tuning||host->active_requests||host->completing_requests)r=EBUSY;
 		else host->ios_busy=true,r=0;
 		spinlock_unlock(&host->lock);
 		break;
@@ -359,7 +431,7 @@ int mmc_set_timing(mmc_host*host,mmc_timing timing){
 			continue;
 		}
 		if(!host->registered||host->removing)r=ENODEV;
-		else if(host->resetting||host->active_requests)r=EBUSY;
+		else if(host->resetting||host->active_requests||host->completing_requests)r=EBUSY;
 		else host->ios_busy=true,r=0;
 		spinlock_unlock(&host->lock);
 		break;
@@ -385,7 +457,7 @@ int mmc_execute_tuning(mmc_host*host,uint32_t opcode){
 			continue;
 		}
 		if(!host->registered||host->removing)r=ENODEV;
-		else if(host->resetting||host->active_requests)r=EBUSY;
+		else if(host->resetting||host->active_requests||host->completing_requests)r=EBUSY;
 		else host->tuning=true,r=0;
 		spinlock_unlock(&host->lock);
 		break;

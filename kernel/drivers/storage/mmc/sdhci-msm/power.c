@@ -3,6 +3,21 @@
 
 #include "sdhci-msm.h"
 
+void qcom_sdhci_wait_pause(void)
+{
+	if(sched_is_enabled()&&timer_is_initialized()&&task_current()&&
+		!cpu_get_current()->atomic_depth)
+		task_msleep(1);
+	else task_yield_if_safe();
+}
+
+#ifdef CONFIG_FULL_SELFTEST
+void qcom_sdhci_test_set_reset_hook(qcom_sdhci *sdhci,
+	int(*hook)(qcom_sdhci *sdhci,uint8_t mask)){
+	if(sdhci)__atomic_store_n(&sdhci->test_reset_hook,hook,__ATOMIC_RELEASE);
+}
+#endif
+
 static bool qcom_power_state_matches(qcom_sdhci *sdhci,uint32_t request)
 {
 	bool matches;
@@ -206,12 +221,19 @@ int qcom_sdhci_set_signal_voltage(mmc_host *host,mmc_signal_voltage voltage)
 int qcom_sdhci_reset_controller(qcom_sdhci *sdhci,uint8_t mask)
 {
 	unsigned tries=QCOM_SDCC_TIMEOUT;
+	uint64_t deadline=timer_is_initialized()?
+		timer_read_milliseconds()+100U:0;
+#ifdef CONFIG_FULL_SELFTEST
+	int(*hook)(qcom_sdhci*,uint8_t)=__atomic_load_n(
+		&sdhci->test_reset_hook,__ATOMIC_ACQUIRE);
+	if(hook)return hook(sdhci,mask);
+#endif
 	qcom_write8(sdhci,SDHCI_SOFTWARE_RESET,mask);
-	while(tries&&(qcom_read8(sdhci,SDHCI_SOFTWARE_RESET)&mask)){
-		tries--;
-		cpu_relax();
+	while(qcom_read8(sdhci,SDHCI_SOFTWARE_RESET)&mask){
+		if((deadline&&timer_read_milliseconds()>=deadline)||
+			(!deadline&&!--tries))return ETIMEDOUT;
+		qcom_sdhci_wait_pause();
 	}
-	if(qcom_read8(sdhci,SDHCI_SOFTWARE_RESET)&mask)return ETIMEDOUT;
 	if(mask&SDHCI_RESET_CMD)qcom_write32(sdhci,SDHCI_INT_STATUS,SDHCI_INT_RESPONSE);
 	if(mask&SDHCI_RESET_ALL)qcom_sdhci_invalidate_tuning(sdhci);
 	return 0;
@@ -241,7 +263,7 @@ static int qcom_enable_card_clock(qcom_sdhci *sdhci,uint16_t field)
 	qcom_write16(sdhci,SDHCI_CLOCK_CONTROL,SDHCI_CLOCK_INT_EN|field);
 	while(!(qcom_read16(sdhci,SDHCI_CLOCK_CONTROL)&SDHCI_CLOCK_INT_STABLE)){
 		if((deadline&&timer_read_milliseconds()>=deadline)||(!deadline&&!spins--))return ETIMEDOUT;
-		cpu_relax();
+		qcom_sdhci_wait_pause();
 	}
 	qcom_write16(sdhci,SDHCI_CLOCK_CONTROL,SDHCI_CLOCK_INT_EN|SDHCI_CLOCK_CARD_EN|field);
 	return 0;

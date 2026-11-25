@@ -14,8 +14,6 @@
 #include<kernel/task/sync.h>
 #include<kernel/time/timer.h>
 
-#define MMC_REQUEST_TIMEOUT_MS 30000U
-
 #ifdef CONFIG_FULL_SELFTEST
 static unsigned mmc_request_timeout_ms=MMC_REQUEST_TIMEOUT_MS;
 #else
@@ -72,7 +70,7 @@ typedef struct mmc_async_sync_request{
 }mmc_async_sync_request;
 
 static void mmc_sync_done(mmc_request*request){
-	complete(request->private);
+	(void)request;
 }
 
 static void mmc_async_sync_put(mmc_async_sync_request*sync){
@@ -84,7 +82,6 @@ static void mmc_async_sync_put(mmc_async_sync_request*sync){
 static void mmc_async_sync_done(mmc_request*request){
 	mmc_async_sync_request*sync=request?request->private:NULL;
 	if(!sync)return;
-	complete(&sync->done);
 	mmc_async_sync_put(sync);
 }
 
@@ -124,6 +121,7 @@ static int mmc_wait_for_req_no_cancel(mmc_host*host,mmc_request*request){
 	sync->request.data=request->data?&sync->data:NULL;
 	sync->request.done=mmc_async_sync_done;
 	sync->request.private=sync;
+	sync->request.core_release=&sync->done;
 	__atomic_store_n(&sync->refs,2,__ATOMIC_RELEASE);
 	if((r=mmc_submit_request(host,&sync->request))){
 		mmc_async_sync_put(sync);
@@ -168,17 +166,14 @@ int mmc_wait_for_req(mmc_host*host,mmc_request*request){
 	local=*request;
 	local.done=mmc_sync_done;
 	local.private=&sync;
+	local.core_release=&sync.done;
 	completion_init(&sync.done,"mmc-cmd");
 	if((r=mmc_submit_request(host,&local)))return r;
 	wait_result=wait_for_completion_handoff_timeout(
 		&sync.done,MMC_REQUEST_TIMEOUT_MS
 	);
 	if(wait_result==ETIMEDOUT){
-		if(host->ops->cancel_request)
-			(void)host->ops->cancel_request(host,&local);
-		else log_warn("MMC host %s cannot cancel timed out request",
-			host->name?:"?");
-		while(wait_for_completion_uninterruptible(&sync.done)!=0)task_yield();
+		(void)mmc_cancel_request(host,&local,ETIMEDOUT);
 		return ETIMEDOUT;
 	}else if(wait_result!=0)
 		while(wait_for_completion_uninterruptible(&sync.done)!=0)task_yield();
