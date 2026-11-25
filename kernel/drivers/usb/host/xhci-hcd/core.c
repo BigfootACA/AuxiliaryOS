@@ -18,10 +18,14 @@
 #include<kernel/core/log.h>
 #include <kernel/core/boot-trace.h>
 #include<kernel/mm/mmio.h>
+#include<kernel/time/timer.h>
 #include<kernel/soc/dma.h>
 #include<kernel/usb/usb.h>
 #include<platform.h>
 #include"../xhci.h"
+#if defined(CONFIG_FULL_SELFTEST)
+#include<kernel/tests/selftest.h>
+#endif
 
 #define XHCI_LEGACY_BIOS_OWNED  BIT(16)
 #define XHCI_LEGACY_OS_OWNED    BIT(24)
@@ -161,7 +165,27 @@ static int xhci_wait32(xhci_controller *xhci, const char *stage,
 		       void *reg, uint32_t mask, uint32_t expected,
 		       unsigned int timeout_ms)
 {
-	int r = usb_hcd_wait32(reg, mask, expected, timeout_ms);
+	uint64_t deadline = timer_is_initialized() ?
+		timer_read_milliseconds() + timeout_ms : 0;
+	unsigned spins = timeout_ms ? timeout_ms * 100000U : 100000U;
+	uint32_t value;
+	int r = 0;
+
+	for (;;) {
+		value = mmio_read32(reg);
+		if (value == UINT32_MAX) {
+			r = ENODEV;
+			break;
+		}
+		if ((value & mask) == expected)
+			break;
+		if ((deadline && timer_read_milliseconds() >= deadline) ||
+			(!deadline && !--spins)) {
+			r = ETIMEDOUT;
+			break;
+		}
+		cpu_relax();
+	}
 
 	if (r) {
 		if (!strcmp(stage, "run"))
@@ -169,6 +193,64 @@ static int xhci_wait32(xhci_controller *xhci, const char *stage,
 		xhci_trace_failure(xhci, stage, r);
 	}
 	return r;
+}
+
+typedef uint32_t(*xhci_reset_read_fn)(void*ctx,void*reg);
+typedef void(*xhci_reset_write_fn)(void*ctx,void*reg,uint32_t value);
+typedef int(*xhci_reset_wait_fn)(void*ctx,const char*stage,void*reg,
+	uint32_t mask,uint32_t expected,unsigned timeout);
+
+typedef struct xhci_reset_io{
+	void*ctx;
+	xhci_reset_read_fn read;
+	xhci_reset_write_fn write;
+	xhci_reset_wait_fn wait;
+}xhci_reset_io;
+
+static int xhci_halt_reset_sequence(xhci_controller*xhci,
+	const xhci_reset_io*io,unsigned halt_timeout,unsigned reset_timeout){
+	uint32_t command;
+
+	command=io->read(io->ctx,xhci->op);
+	if(command==UINT32_MAX)RET(ENODEV);
+	io->write(io->ctx,xhci->op,
+		command&~(XHCI_CMD_RUN|XHCI_CMD_INTERRUPT_MASK));
+	CHKRET(io->wait(io->ctx,"halt",xhci->op+4,XHCI_STS_HALTED,
+		XHCI_STS_HALTED,halt_timeout));
+	command=io->read(io->ctx,xhci->op);
+	if(command==UINT32_MAX)RET(ENODEV);
+	io->write(io->ctx,xhci->op,
+		(command&~(XHCI_CMD_RUN|XHCI_CMD_INTERRUPT_MASK))|XHCI_CMD_RESET);
+	CHKRET(io->wait(io->ctx,"reset",xhci->op,XHCI_CMD_RESET,0,reset_timeout));
+	CHKRET(io->wait(io->ctx,"ready-after-reset",xhci->op+4,XHCI_STS_CNR,0,
+		reset_timeout));
+	return 0;
+}
+
+static uint32_t xhci_reset_mmio_read(void*ctx,void*reg){
+	(void)ctx;
+	return mmio_read32(reg);
+}
+
+static void xhci_reset_mmio_write(void*ctx,void*reg,uint32_t value){
+	(void)ctx;
+	mmio_write32(reg,value);
+}
+
+static int xhci_reset_mmio_wait(void*ctx,const char*stage,void*reg,
+	uint32_t mask,uint32_t expected,unsigned timeout){
+	return xhci_wait32(ctx,stage,reg,mask,expected,timeout);
+}
+
+static int xhci_halt_reset_timeout(xhci_controller*xhci,
+	unsigned halt_timeout,unsigned reset_timeout){
+	const xhci_reset_io io={
+		.ctx=xhci,
+		.read=xhci_reset_mmio_read,
+		.write=xhci_reset_mmio_write,
+		.wait=xhci_reset_mmio_wait,
+	};
+	return xhci_halt_reset_sequence(xhci,&io,halt_timeout,reset_timeout);
 }
 
 static bool xhci_force_32bit_dma(const pci_dev*pdev){
@@ -290,20 +372,116 @@ static int xhci_legacy_handoff(xhci_controller*xhci){
 }
 
 static int xhci_halt_reset(xhci_controller*xhci){
-	uint32_t command;
-	CHKRET(xhci_wait32(xhci, "ready-before-halt",
-			   xhci->op + 4, XHCI_STS_CNR, 0, 5000));
-	command=mmio_read32(xhci->op);
-	mmio_write32(xhci->op,command&~(XHCI_CMD_RUN|XHCI_CMD_INTERRUPT_ENABLE));
-	CHKRET(xhci_wait32(xhci, "halt",
-			   xhci->op + 4, XHCI_STS_HALTED, XHCI_STS_HALTED, 1000));
-	mmio_write32(xhci->op,(command&~(XHCI_CMD_RUN|XHCI_CMD_INTERRUPT_ENABLE))|XHCI_CMD_RESET);
-	CHKRET(xhci_wait32(xhci, "reset",
-			   xhci->op, XHCI_CMD_RESET, 0, 1000));
-	CHKRET(xhci_wait32(xhci, "ready-after-reset",
-			   xhci->op + 4, XHCI_STS_CNR, 0, 1000));
-	return 0;
+	return xhci_halt_reset_timeout(xhci,XHCI_MAX_HALT_MS,XHCI_RESET_LONG_MS);
 }
+
+#if defined(CONFIG_FULL_SELFTEST)
+typedef struct xhci_reset_fixture{
+	uint32_t*regs;
+	bool reset_timeout;
+	bool cnr_timeout;
+	bool reset_seen;
+}xhci_reset_fixture;
+
+static uint32_t xhci_reset_fixture_read(void*ctx,void*reg){
+	xhci_reset_fixture*fixture=ctx;
+	return reg==fixture->regs?fixture->regs[0]:fixture->regs[1];
+}
+
+static void xhci_reset_fixture_write(void*ctx,void*reg,uint32_t value){
+	xhci_reset_fixture*fixture=ctx;
+	if(reg!=fixture->regs)return;
+	fixture->regs[0]=value;
+	if(value&XHCI_CMD_RESET){
+		fixture->reset_seen=true;
+		if(fixture->reset_timeout)return;
+		fixture->regs[0]&=~XHCI_CMD_RESET;
+		fixture->regs[1]=XHCI_STS_HALTED;
+		if(fixture->cnr_timeout)fixture->regs[1]|=XHCI_STS_CNR;
+	}
+}
+
+static int xhci_reset_fixture_wait(void*ctx,const char*stage,void*reg,
+	uint32_t mask,uint32_t expected,unsigned timeout){
+	xhci_reset_fixture*fixture=ctx;
+	uint32_t value=xhci_reset_fixture_read(ctx,reg);
+	(void)timeout;
+	if(!strcmp(stage,"reset")&&fixture->reset_timeout)return ETIMEDOUT;
+	if(!strcmp(stage,"ready-after-reset")&&fixture->cnr_timeout)return ETIMEDOUT;
+	if(value==UINT32_MAX)return ENODEV;
+	return (value&mask)==expected?0:ETIMEDOUT;
+}
+
+static bool xhci_reset_selftest_check(bool condition,const char*description,
+	unsigned*passed,unsigned*failed){
+	if(condition)(*passed)++;
+	else{
+		(*failed)++;
+		log_error("FAIL: %s",description);
+	}
+	return condition;
+}
+
+static int xhci_reset_selftest(void){
+	uint32_t regs[2];
+	xhci_controller xhci={.op=(uint8_t*)regs};
+	xhci_reset_fixture fixture={.regs=regs};
+	xhci_reset_io io={
+		.ctx=&fixture,
+		.read=xhci_reset_fixture_read,
+		.write=xhci_reset_fixture_write,
+		.wait=xhci_reset_fixture_wait,
+	};
+	unsigned passed=0,failed=0;
+	int error;
+
+	regs[0]=XHCI_CMD_RUN|XHCI_CMD_INTERRUPT_MASK;
+	regs[1]=XHCI_STS_HALTED|XHCI_STS_CNR;
+	error=xhci_halt_reset_sequence(&xhci,&io,32,100);
+	xhci_reset_selftest_check(fixture.reset_seen,"issue HCRST while CNR is set",
+		&passed,&failed);
+	xhci_reset_selftest_check(!error&&!(regs[0]&(XHCI_CMD_RUN|XHCI_CMD_INTERRUPT_MASK|
+		XHCI_CMD_RESET))&&!(regs[1]&XHCI_STS_CNR),
+		"complete halt, reset and CNR sequence",&passed,&failed);
+
+	regs[0]=0;
+	regs[1]=XHCI_STS_HALTED;
+	fixture.reset_seen=false;
+	fixture.reset_timeout=true;
+	error=xhci_halt_reset_sequence(&xhci,&io,5,1);
+	xhci_reset_selftest_check(error==ETIMEDOUT,"report reset timeout",
+		&passed,&failed);
+
+	fixture.reset_timeout=false;
+	fixture.cnr_timeout=true;
+	regs[0]=0;
+	regs[1]=XHCI_STS_HALTED|XHCI_STS_CNR;
+	fixture.reset_seen=false;
+	error=xhci_halt_reset_sequence(&xhci,&io,32,5);
+	xhci_reset_selftest_check(fixture.reset_seen,"finish reset before CNR wait",
+		&passed,&failed);
+	xhci_reset_selftest_check(error==ETIMEDOUT,"report CNR timeout",
+		&passed,&failed);
+
+	regs[0]=UINT32_MAX;
+	regs[1]=XHCI_STS_HALTED;
+	fixture.cnr_timeout=false;
+	error=xhci_halt_reset_sequence(&xhci,&io,5,5);
+	xhci_reset_selftest_check(error==ENODEV,"report an inaccessible command register",
+		&passed,&failed);
+	regs[0]=0;
+	regs[1]=UINT32_MAX;
+	error=xhci_halt_reset_sequence(&xhci,&io,5,5);
+	xhci_reset_selftest_check(error==ENODEV,"report an inaccessible status register",
+		&passed,&failed);
+	log_info("xHCI reset self test done: %u passed, %u failed",passed,failed);
+	return failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(xhci_reset,"xhci-reset",
+	"xHCI halt, reset and controller-ready sequencing",xhci_reset_selftest,
+	SELFTEST_DEFAULT);
+#endif
 
 static int xhci_program(xhci_controller*xhci){
 	uint32_t page_sizes=mmio_read32(xhci->op+8);

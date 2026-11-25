@@ -34,11 +34,14 @@
 #define XHCI_CMD_RUN                 BIT(0)
 #define XHCI_CMD_RESET               BIT(1)
 #define XHCI_CMD_INTERRUPT_ENABLE    BIT(2)
+#define XHCI_CMD_INTERRUPT_MASK      (BIT(2)|BIT(3)|BIT(10))
 #define XHCI_STS_HALTED              BIT(0)
 #define XHCI_STS_FATAL               BIT(2)
 #define XHCI_STS_EVENT_INTERRUPT     BIT(3)
 #define XHCI_STS_PORT_CHANGE         BIT(4)
 #define XHCI_STS_CNR                 BIT(11)
+#define XHCI_MAX_HALT_MS             32U
+#define XHCI_RESET_LONG_MS           10000U
 #define XHCI_STS_IRQ_MASK            (XHCI_STS_FATAL|\
 	XHCI_STS_EVENT_INTERRUPT|XHCI_STS_PORT_CHANGE)
 #define XHCI_IMAN_PENDING            BIT(0)
