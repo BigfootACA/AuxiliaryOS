@@ -76,6 +76,28 @@ done:
 	free(image);
 }
 
+static void handoff_authorization_tests(void){
+	efi_domain*domain=efi_domain_create(2,EFI_EXECUTION_EL0);
+	efi_execution*image=zalloc(sizeof(*image));
+	cpu_context context={.arch=ARCH_ARM64};
+	if(!check(domain&&image,"allocate an unauthorized handoff fixture"))goto done;
+	image->domain=domain;
+	image->tpl=TPL_APPLICATION;
+	arm64_emulated_cpu_init_level(&image->arm64_cpu,ARM64_EMULATED_LEVEL_EL1);
+	image->arm64_cpu.exception_depth=1;
+	image->arm64_cpu.exception_kinds[0]=ARM64_EMULATED_EXCEPTION_HYPERCALL;
+	check(
+		efi_service_boot_exit(image,task_current(),&context)&&context.arm64.x0==EFI_ACCESS_DENIED,
+		"an execution without boot handoff permission cannot exit boot services"
+	);
+done:
+	free(image);
+	if(domain){
+		(void)efi_domain_destroy(domain);
+		efi_domain_unref(domain);
+	}
+}
+
 static void table_reader_tests(efi_domain*domain,uintn_t data,uint64_t foreign){
 	uintn_t copy=0;
 	if(!check(
@@ -473,6 +495,7 @@ done:
 static int selftest(void){
 	passed=failed=0;
 	handoff_level_tests();
+	handoff_authorization_tests();
 	model_tests();
 	log_info("EFI ARM64 CPU self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;

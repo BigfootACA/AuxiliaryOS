@@ -4,6 +4,7 @@
 #include"retained-binding-private.h"
 #include<kernel/mm/inventory.h>
 #include<kernel/firmware/efi-variable.h>
+#include<kernel/ns/capable.h>
 #include<kernel/time/timer.h>
 #include"arm64/cpu-state.h"
 #include"service-trace.h"
@@ -151,6 +152,11 @@ bool efi_service_boot_exit(efi_execution*image,task*owner,cpu_context*context){
 	){
 		efi_service_trace_handoff(image,EFI_HANDOFF_TRACE_VALIDATE_CALL,EFI_UNSUPPORTED,EPERM,cpu->x1);
 		cpu->x0=EFI_UNSUPPORTED;
+		return true;
+	}
+	if(!image->handoff_authorized||!task_capable(owner,NS_CAP_SYS_BOOT)){
+		efi_service_trace_handoff(image,EFI_HANDOFF_TRACE_VALIDATE_CALL,EFI_ACCESS_DENIED,EPERM,cpu->x1);
+		cpu->x0=EFI_ACCESS_DENIED;
 		return true;
 	}
 	efi_image_record*record=efi_image_find_get(image->domain,cpu->x0);

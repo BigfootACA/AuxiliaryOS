@@ -8,6 +8,7 @@
 #include<kernel/soc/dma-handoff.h>
 #include<kernel/task/handoff.h>
 #include<kernel/task/file-url.h>
+#include<kernel/ns/capable.h>
 
 #define EFI_BUS_PATH "/kernel/efi"
 #define EFI_CONTROL_PATH_MAX 1024U
@@ -211,6 +212,7 @@ static int run_image(ipcbus_kcall*call,void*priv){
 		argv[i+1]=(char*)argument;
 	}
 	if(ipcbus_kcall_cancelled(call))return -ECANCELED;
+	if(!task_capable(task_current(),NS_CAP_SYS_BOOT))return -EPERM;
 	if(!(domain=request_domain(id,generation)))return -(errno?:ENOENT);
 	efi_domain_info info={0};
 	efi_domain_query(domain,&info);

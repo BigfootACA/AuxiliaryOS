@@ -7,6 +7,7 @@
 #include<context.h>
 #include<kernel/task/context.h>
 #include<kernel/task/task.h>
+#include<kernel/task/exec.h>
 #include<kernel/mm/vma.h>
 #include<kernel/firmware/efi-domain.h>
 #include<kernel/core/log.h>
@@ -42,6 +43,30 @@ static void execute(const char*path,int wanted_code,uint64_t wanted_status){
 	}
 	check(!task_join_handoff(child,&code)&&code==wanted_code,"EFI execution produces the expected process exit code");
 	check(pin->image_status==wanted_status,"preserve the complete 64-bit EFI return status");
+	task_put(pin);
+}
+
+static void release_domain(void*data){
+	efi_domain_unref(data);
+}
+
+static void execute_explicit(efi_domain*domain,const char*path,int wanted_code,uint64_t wanted_status){
+	char*argv[]={(char*)path,NULL};
+	task*child=user_task_create_format_args(
+		"efi-test-authorized",path,argv,NULL,"efi-arm64",efi_domain_ref(domain),release_domain
+	),*pin;
+	int code=-1;
+	check(child!=NULL,"create an authorized explicit EFI boot entry");
+	if(!child)return;
+	pin=task_get(child);
+	if(task_start(child)){
+		check(false,"start an authorized explicit EFI boot entry");
+		task_free(child);
+		task_put(pin);
+		return;
+	}
+	check(!task_join_handoff(child,&code)&&code==wanted_code,"authorized EFI boot entry produces the expected exit code");
+	check(pin->image_status==wanted_status,"authorized EFI boot entry preserves the complete return status");
 	task_put(pin);
 }
 
@@ -109,7 +134,7 @@ static int efi_execution_selftest(void){
 	if(!domain)return ENOMEM;
 	execute("/efi/probe.efi",0,EFI_SUCCESS);
 	uint64_t started=timer_read_milliseconds();
-	execute("/efi/boot-exit-probe.efi",0,EFI_SUCCESS);
+	execute_explicit(domain,"/efi/boot-exit-probe.efi",0,EFI_SUCCESS);
 	log_debug("EFI boot exit validation probe elapsed: %llums",
 		(unsigned long long)(timer_read_milliseconds()-started));
 #if defined(HAVE_cpu_context_aarch64)

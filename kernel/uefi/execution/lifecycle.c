@@ -3,6 +3,7 @@
 #define TAG "efi-exec"
 #include"execution-private.h"
 #include"../providers/provider-private.h"
+#include<kernel/ns/capable.h>
 #include<platform.h>
 #include"virtual.h"
 #if defined(HAVE_cpu_context_aarch64)
@@ -103,6 +104,7 @@ static int attach(exec_binding*binding,task*owner){
 		(void)arm64_emulated_pmu_write(&image->arm64_pmu,ARM64_EMULATED_PMCNTENSET,counter,ARM64_EMULATED_PMU_CYCLE_MASK);
 #endif
 		image->owner=task_get(owner);
+		image->handoff_authorized=image->explicit_domain&&task_capable(owner,NS_CAP_SYS_BOOT);
 		if(image->root)image->root->calls++;
 		if(image->kind==EFI_EXECUTION_DISPATCHER)domain->dispatchers++;
 		else if(image->kind==EFI_EXECUTION_AP)domain->aps++;

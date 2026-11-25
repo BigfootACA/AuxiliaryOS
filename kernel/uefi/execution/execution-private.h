@@ -172,6 +172,10 @@ typedef struct efi_execution{
 	struct efi_el1_thread*el1;
 	/* The loader calling ExitBootServices has had its kernel errata patch. */
 	bool nt_errata;
+	/* The image was started through an explicit EFI boot entry. */
+	bool explicit_domain;
+	/* This execution, task and image may take over the physical machine. */
+	bool handoff_authorized;
 }efi_execution;
 
 extern const exec_binding_ops efi_execution_ops;

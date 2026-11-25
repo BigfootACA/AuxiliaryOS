@@ -58,6 +58,7 @@ int efi_image_prepare(exec_loader*loader,const exec_request*request,exec_image*r
 	result->binding=&image->binding;
 	image->tpl=TPL_APPLICATION;
 	image->dma_handoff=request->format_flags;
+	image->explicit_domain=request->context!=NULL;
 	image->domain=request->context?efi_domain_ref(request->context):efi_domain_default_get();
 	if(!image->domain)return errno?:ENOMEM;
 	if((r=prepare_step("tables",efi_execution_tables_create(image->domain))))return r;
