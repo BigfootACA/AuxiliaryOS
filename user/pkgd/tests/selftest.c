@@ -2943,6 +2943,11 @@ static void fault_transaction_tests(const char*first,const char*second){
 	pkgd_test_fault(0);
 	check(pkgd_test_recover()==0&&!pkgd_test_pending()&&!store_state(0),
 		"restart clears a transaction stopped before data preparation");
+	check(crashed_install(first,1U<<PKGD_FAULT_DATA_IDENTITY_CRASH)==0&&pkgd_test_pending(),
+		"SIGKILL after data root creation leaves a recoverable identity state");
+	pkgd_test_fault(0);
+	check(pkgd_test_recover()==0&&!pkgd_test_pending()&&!store_state(0),
+		"restart recovers a root created before its identity journal write");
 	for(size_t i=0;i<sizeof(install_faults)/sizeof(install_faults[0]);i++){
 		snprintf(message,sizeof(message),"install fault %u leaves no residue",install_faults[i]);
 		check(install_file(first,1U<<install_faults[i])<0,message);

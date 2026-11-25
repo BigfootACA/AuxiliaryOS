@@ -114,6 +114,7 @@ typedef struct pkgd_transaction{
 	uid_t data_uid;
 	bool data_root_existing,data_files_existing,data_cache_existing;
 	bool data_root_created,data_files_created,data_cache_created;
+	bool data_root_create_started;
 	bool data_remove_done;
 	bool data_root_identity_valid;
 	uint64_t data_root_dev,data_root_ino;
@@ -400,14 +401,20 @@ static int data_child_prepare(int parent,const char*name,uid_t uid,bool*existing
 static int app_data_prepare(pkgd_transaction*transaction){
 	int parent=-1,dir=-1,result=-1,saved;bool existing,created;
 	if((parent=ensure_data_root())<0)return -1;
+	if(!transaction->data_root_existing&&!transaction->data_root_created&&
+	   !transaction->data_root_create_started){
+		transaction->data_root_create_started=true;
+		if(transaction_write(transaction)<0)goto done;
+	}
 	if(data_child_prepare(parent,transaction->data_id,transaction->data_uid,
 		&existing,&created)<0)goto done;
 	transaction->data_root_existing=existing;
 	transaction->data_root_created=created;
 	dir=openat(parent,transaction->data_id,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
 	if(dir<0||data_dir_verify(dir,transaction->data_uid)<0||
-	   data_root_identity(dir,transaction)<0||
-	   transaction_write(transaction)<0)goto done;
+	   data_root_identity(dir,transaction)<0)goto done;
+	if(FAULT(PKGD_FAULT_DATA_IDENTITY_CRASH))kill(getpid(),SIGKILL);
+	if(transaction_write(transaction)<0)goto done;
 	if(data_child_prepare(dir,"files",transaction->data_uid,&existing,&created)<0)goto done;
 	transaction->data_files_existing=existing;
 	transaction->data_files_created=created;
@@ -1378,6 +1385,7 @@ static int transaction_write(const pkgd_transaction*transaction){
 	   !cJSON_AddBoolToObject(root,"data_files_existing",transaction->data_files_existing)||
 	   !cJSON_AddBoolToObject(root,"data_cache_existing",transaction->data_cache_existing)||
 	   !cJSON_AddBoolToObject(root,"data_root_created",transaction->data_root_created)||
+	   !cJSON_AddBoolToObject(root,"data_root_create_started",transaction->data_root_create_started)||
 	   !cJSON_AddBoolToObject(root,"data_files_created",transaction->data_files_created)||
 	   !cJSON_AddBoolToObject(root,"data_cache_created",transaction->data_cache_created)||
 	   !cJSON_AddBoolToObject(root,"data_remove_done",transaction->data_remove_done)||
@@ -1473,6 +1481,7 @@ static int transaction_load(pkgd_transaction*transaction,void**old,size_t*old_le
 	   json_bool_optional(root,"data_files_existing",&transaction->data_files_existing)<0||
 	   json_bool_optional(root,"data_cache_existing",&transaction->data_cache_existing)<0||
 	   json_bool_optional(root,"data_root_created",&transaction->data_root_created)<0||
+	   json_bool_optional(root,"data_root_create_started",&transaction->data_root_create_started)<0||
 	   json_bool_optional(root,"data_files_created",&transaction->data_files_created)<0||
 	   json_bool_optional(root,"data_cache_created",&transaction->data_cache_created)<0||
 	   json_bool_optional(root,"data_remove_done",&transaction->data_remove_done)<0||
@@ -1523,6 +1532,10 @@ static int transaction_data_refresh(pkgd_transaction*transaction){
 		if(transaction->data_root_dev!=root.st_dev||transaction->data_root_ino!=root.st_ino){
 			errno=EACCES;goto done;
 		}
+	}else if(transaction->data_root_create_started){
+		transaction->data_root_dev=root.st_dev;
+		transaction->data_root_ino=root.st_ino;
+		transaction->data_root_identity_valid=true;changed=true;
 	}else if(transaction->data_root_created){
 		errno=EACCES;goto done;
 	}else{
