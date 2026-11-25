@@ -34,6 +34,19 @@ static int as_owner(const char*base,uint32_t own,uint32_t other,int creating){
 	return pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&!WEXITSTATUS(status);
 }
 
+static int denied_create(struct user_store*s,uint32_t own){
+	pid_t pid=fork();
+	if(!pid){
+		uid_t uid=USER_UID_BASE+own;
+		uint32_t id=0;
+		if(setgroups(0,NULL)||setresgid(uid,uid,uid)||setresuid(uid,uid,uid))_exit(1);
+		_exit(user_store_create(s,s->catalog.rev,0,"Other",&id)!=-EACCES||
+			openat(s->metadata,"catalog",O_RDONLY)>=0||errno!=EACCES);
+	}
+	int status;
+	return pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&!WEXITSTATUS(status);
+}
+
 void test_user_store(void){
 	char base[64],marker[128];
 	struct user_store s={.metadata=-1,.homes=-1};
@@ -47,6 +60,12 @@ void test_user_store(void){
 		ktest_check(false,"create isolated store fixture");goto out;
 	}
 	ktest_check(user_store_open(&s,var,home,0)==-ENOENT,"missing store is never implicitly initialized");
+	if(mkdirat(home,"users",0711)<0){ktest_check(false,"prepare occupied home parent");goto out;}
+	r=user_store_open(&s,var,home,1);
+	ktest_check(r==-EEXIST&&fstatat(var,"users",&after,AT_SYMLINK_NOFOLLOW)<0&&errno==ENOENT,
+		"initialization refuses an occupied home tree without claiming metadata");
+	if(r!=-EEXIST||unlinkat(home,"users",AT_REMOVEDIR)<0)goto out;
+	if(unlinkat(var,"users",AT_REMOVEDIR)<0&&errno!=ENOENT)goto out;
 	ktest_check(user_uid_available(0)==-EEXIST,"an existing system identity is reserved");
 	r=user_store_open(&s,var,home,1);
 	ktest_check(!r,"explicit initialization creates a fresh store");
@@ -57,6 +76,7 @@ void test_user_store(void){
 	ktest_check(!r&&a==1&&b==2&&w==3,"two full accounts and a distinct work identity");
 	if(r)goto out;
 	uint64_t rev=s.catalog.rev;
+	ktest_check(denied_create(&s,a),"a managed UID cannot create users or read the catalog with inherited fds");
 	ktest_check(user_store_create(&s,rev-1,0,"Stale",&replacement)==-ESTALE&&
 		s.catalog.rev==rev,"stale create leaves the catalog unchanged");
 	ktest_check(as_owner(base,a,b,1)&&as_owner(base,b,a,1)&&as_owner(base,a,b,0)&&

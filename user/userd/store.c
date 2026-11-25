@@ -180,6 +180,12 @@ static int reconcile(struct user_store*s){
 		finish_create(s,pending):finish_remove(s,pending);
 }
 
+static int require_absent(int parent){
+	struct stat st;
+	if(fstatat(parent,"users",&st,AT_SYMLINK_NOFOLLOW)==0)return -EEXIST;
+	return errno==ENOENT?0:-errno;
+}
+
 int user_store_open(struct user_store*s,int var,int home,int initialize){
 	struct catalog_file disk;
 	int r;
@@ -187,6 +193,7 @@ int user_store_open(struct user_store*s,int var,int home,int initialize){
 	if(geteuid())return -EACCES;
 	if((r=trusted_dir(var,-1))||(r=trusted_dir(home,-1)))return r;
 	if(initialize){
+		if((r=require_absent(var))||(r=require_absent(home)))return r;
 		if(mkdirat(var,"users",0700)<0)return -errno;
 		if(mkdirat(home,"users",0711)<0)return -errno;
 	}
