@@ -26,6 +26,8 @@
 #include <kernel/core/spinlock.h>
 #include <kernel/fs/filesystem.h>
 #include <kernel/mm/vma.h>
+#include <kernel/mm/fault.h>
+#include <kernel/mm/memory.h>
 #include <kernel/fs/devtmpfs.h>
 #include <kernel/fs/device-groups.h>
 #include <kernel/mm/cache.h>
@@ -94,6 +96,7 @@ struct fastrpc_pool {
 	size_t size;
 	unsigned int vmcount;
 	bool assigned;
+	bool fixed;
 };
 
 struct fastrpc_channel {
@@ -804,44 +807,91 @@ static size_t fastrpc_align(size_t value, size_t alignment)
 	return (value + alignment - 1U) & ~(alignment - 1U);
 }
 
+static int fastrpc_pool_allocation(const fastrpc_direct_config *config,
+					   size_t *allocation)
+{
+	if (!config || !allocation)
+		return EINVAL;
+	if (config->region_fixed) {
+		if (config->region_size > config->alloc_end - config->alloc_start)
+			return ERANGE;
+		*allocation = config->region_size;
+		return 0;
+	}
+	if (config->alignment > SIZE_MAX - config->region_size)
+		return EOVERFLOW;
+	*allocation = config->region_size + config->alignment - 1U;
+	if (*allocation < config->region_size ||
+	    *allocation > config->alloc_end - config->alloc_start)
+		return ERANGE;
+	return 0;
+}
+
+int fastrpc_test_fixed_pool_allocation(void)
+{
+	const fastrpc_direct_config config = {
+		.region_size = PAGE_SIZE,
+		.alignment = PAGE_SIZE,
+		.alloc_start = UINT64_C(0x90000000),
+		.alloc_end = UINT64_C(0x90001000),
+		.region_fixed = true,
+	};
+	size_t allocation;
+
+	return fastrpc_pool_allocation(&config, &allocation) ?:
+		(allocation == config.region_size ? 0 : EINVAL);
+}
+
 static int fastrpc_pool_init(fastrpc_channel *channel,
 			     const fastrpc_direct_config *config)
 {
 	dma_addr_t dma;
 	size_t allocation, offset;
+	memory_map_flags map_flags = {.num = MEM_FLAG_RW | MEM_FLAG_UNCACHED};
 	int r;
 
 	if (!config->has_region)
 		return 0;
-	if (config->alignment > SIZE_MAX - config->region_size)
-		return EOVERFLOW;
-	allocation = config->region_size + config->alignment - 1U;
-	if (allocation < config->region_size ||
-	    allocation > config->alloc_end - config->alloc_start)
-		return ERANGE;
-	channel->pool.cpu = dma_alloc_coherent(channel->dev, allocation, &dma);
-	if (!channel->pool.cpu)
-		return errno ?: ENOMEM;
-	channel->pool.alloc_cpu = channel->pool.cpu;
-	channel->pool.alloc_dma = dma;
-	offset = fastrpc_align((size_t)dma, config->alignment) - (size_t)dma;
-	if (dma > UINT64_MAX - offset) {
-		r = ERANGE;
-		goto fail_dma;
-	}
-	channel->pool.dma = dma + offset;
-	channel->pool.cpu = (uint8_t *)channel->pool.alloc_cpu + offset;
-	if (channel->pool.dma > UINT64_MAX - config->region_size ||
-	    channel->pool.dma < config->alloc_start ||
-	    channel->pool.dma + config->region_size > config->alloc_end) {
-		dev_err(channel->dev,
-			"FastRPC range 0x%llx not in [0x%llx, 0x%llx) align %zu",
-			(unsigned long long)channel->pool.dma,
-			(unsigned long long)config->alloc_start,
-			(unsigned long long)config->alloc_end,
-			config->alignment);
-		r = ERANGE;
-		goto fail_dma;
+	r = fastrpc_pool_allocation(config, &allocation);
+	if (r)
+		return r;
+	if (config->region_fixed) {
+		if (config->alloc_start & (PAGE_SIZE - 1U))
+			return ERANGE;
+		channel->pool.cpu = vmap_phys(
+			(uintn_t)config->alloc_start, config->region_size,
+			MEM_RESERVED, map_flags);
+		if (!channel->pool.cpu)
+			return errno ?: ENOMEM;
+		channel->pool.alloc_cpu = channel->pool.cpu;
+		channel->pool.alloc_dma = config->alloc_start;
+		channel->pool.dma = config->alloc_start;
+		channel->pool.fixed = true;
+	} else {
+		channel->pool.cpu = dma_alloc_coherent(channel->dev, allocation, &dma);
+		if (!channel->pool.cpu)
+			return errno ?: ENOMEM;
+		channel->pool.alloc_cpu = channel->pool.cpu;
+		channel->pool.alloc_dma = dma;
+		offset = fastrpc_align((size_t)dma, config->alignment) - (size_t)dma;
+		if (dma > UINT64_MAX - offset) {
+			r = ERANGE;
+			goto fail_dma;
+		}
+		channel->pool.dma = dma + offset;
+		channel->pool.cpu = (uint8_t *)channel->pool.alloc_cpu + offset;
+		if (channel->pool.dma > UINT64_MAX - config->region_size ||
+		    channel->pool.dma < config->alloc_start ||
+		    channel->pool.dma + config->region_size > config->alloc_end) {
+			dev_err(channel->dev,
+				"FastRPC range 0x%llx not in [0x%llx, 0x%llx) align %zu",
+				(unsigned long long)channel->pool.dma,
+				(unsigned long long)config->alloc_start,
+				(unsigned long long)config->alloc_end,
+				config->alignment);
+			r = ERANGE;
+			goto fail_dma;
+		}
 	}
 	channel->pool.gen = gen_pool_create(0, -1);
 	if (!channel->pool.gen) {
@@ -864,7 +914,10 @@ fail_pool:
 	(void)gen_pool_destroy(channel->pool.gen);
 	channel->pool.gen = NULL;
 fail_dma:
-	dma_free_coherent(channel->dev, allocation, channel->pool.alloc_cpu,
+	if (channel->pool.fixed)
+		vfree(channel->pool.alloc_cpu);
+	else
+		dma_free_coherent(channel->dev, allocation, channel->pool.alloc_cpu,
 			  channel->pool.alloc_dma);
 	channel->pool.cpu = NULL;
 	channel->pool.alloc_cpu = NULL;
@@ -923,10 +976,14 @@ static void fastrpc_pool_free(fastrpc_channel *channel)
 				strerror(r));
 		channel->pool.assigned = false;
 	}
-	if (channel->pool.alloc_cpu)
-		dma_free_coherent(channel->dev, channel->pool.allocation,
+	if (channel->pool.alloc_cpu) {
+		if (channel->pool.fixed)
+			vfree(channel->pool.alloc_cpu);
+		else
+			dma_free_coherent(channel->dev, channel->pool.allocation,
 				  channel->pool.alloc_cpu,
 				  channel->pool.alloc_dma);
+	}
 	memzero(&channel->pool, sizeof(channel->pool));
 }
 
