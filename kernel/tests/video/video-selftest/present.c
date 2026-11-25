@@ -610,7 +610,7 @@ void test_display_present_bus(void){
 		"an untrusted kernel-origin caller cannot open a non-portal window bus");
 	window_bus_unregister(portal);
 	portal->registered = false;
-	t->connection = foreign;
+	t->connection = owner;
 	present_bus_begin(t,0);
 	r=present_bus_call(t,path,"Open");
 	client=present_bus_result(t,"client");
