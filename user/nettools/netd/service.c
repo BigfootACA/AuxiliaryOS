@@ -339,6 +339,7 @@ int netd_dhcp_configure(netd*n){
 	if(!r){
 		n->dhcpd.config_generation=n->generation;
 		n->dhcpd.configured=true;
+		n->tether_dhcp_revision=n->config_revision;
 	}
 	return r;
 }

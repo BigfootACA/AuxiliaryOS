@@ -25,6 +25,7 @@
 #include<kernel/core/atomic.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/net/inet.h>
+#include<kernel/net/masquerade.h>
 #include<kernel/task/poll.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
@@ -263,11 +264,21 @@ bool udp_reuseport_uid_equal(
 	return first->owner->creator_uid==second->owner->creator_uid;
 }
 
+bool udp_port_in_use_locked(in_port_t port){
+	udp_endpoint*other;
+	for(other=udp_table[udp_port_hash(port)];other;other=other->hash_next)
+		if(other->flow.local.port==port)return true;
+	return false;
+}
+
 static bool udp_bind_conflict_reuse_locked(
 	udp_endpoint*endpoint,const inet_address*address,in_port_t port,
 	uint32_t ifindex,bool allow_reuse
 ){
 	udp_endpoint*other;
+	inet_address native;
+	if(udp_binding_ipv4_address(address,endpoint->v6_only,&native)&&
+	   ipv4_masquerade_port_reserved(IPPROTO_UDP,port))return true;
 	for(other=udp_table[udp_port_hash(port)];other;other=other->hash_next){
 		uint32_t other_ifindex=0;
 		bool conflict=false;

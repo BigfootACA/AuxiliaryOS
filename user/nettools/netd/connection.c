@@ -1319,6 +1319,7 @@ int netd_reconcile(netd*n){
 			if(c)(void)netd_apply_connection(n,c,false);
 		}
 	}
+	netd_tether_reconcile(n);
 	netd_publish_network(n);
 	return r;
 }

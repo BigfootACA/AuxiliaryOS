@@ -7,6 +7,7 @@
 #include<kernel/mm/shmem.h>
 #include<kernel/net/event.h>
 #include<kernel/net/ipv4.h>
+#include<kernel/net/masquerade.h>
 #include<kernel/net/ipv6.h>
 #include <kernel/ns/capable.h>
 #include<kernel/task/sync.h>
@@ -43,6 +44,7 @@ static ipcbus_kmethod*net_bus_sockets_method;
 static ipcbus_kmethod*net_bus_acquire_method;
 static ipcbus_kmethod*net_bus_release_method;
 static ipcbus_kmethod*net_bus_route_method;
+static ipcbus_kmethod*net_bus_masquerade_method;
 static bool net_bus_prepared;
 static mutex net_bus_prepare_lock=mutex_initiator("net-bus-prepare");
 
@@ -739,6 +741,9 @@ static void net_bus_owner_remove(struct net_bus_owner*owner){
 	struct net_bus_link*links[NET_BUS_LINKS_MAX];
 	size_t count;
 	if(!owner)return;
+	mutex_lock_uninterruptible(&net_bus_config_lock);
+	ipv4_masquerade_stop(net_bus_owner_token(owner->id));
+	mutex_unlock(&net_bus_config_lock);
 	count=net_bus_links_acquire(links,ARRAY_SIZE(links));
 	for(size_t i=0;i<count;i++)
 		net_bus_resources_remove(links[i],owner->id);
@@ -946,6 +951,8 @@ static int net_bus_init(void){
 		IPCBUS_GROUP_NETADMIN,IPCBUS_SYSTEM_ONLY|0750,net_bus_release_call,NULL,&net_bus_release_method));
 	NET_BUS_CREATE("RouteGet",ipcbus_kmethod_create_group(NET_BUS_PATH,"RouteGet",0,0,IPCBUS_SYSTEM_ONLY|0555,
 		net_bus_route_get,NULL,&net_bus_route_method));
+	NET_BUS_CREATE("SetMasquerade",ipcbus_kmethod_create_mode(NET_BUS_PATH,
+		"SetMasquerade",0,0600,net_bus_set_masquerade,NULL,&net_bus_masquerade_method));
 	NET_BUS_CREATE("links",net_bus_links_init());
 	net_bus_prepared=true;
 	net_bus_ready=true;
@@ -955,6 +962,7 @@ static int net_bus_init(void){
 fail:
 	while(net_bus_links)net_bus_link_objects_remove(net_bus_links);
 	ipcbus_kmethod_destroy(net_bus_route_method);
+	ipcbus_kmethod_destroy(net_bus_masquerade_method);
 	ipcbus_kmethod_destroy(net_bus_release_method);
 	ipcbus_kmethod_destroy(net_bus_acquire_method);
 	ipcbus_kmethod_destroy(net_bus_sockets_method);
@@ -965,6 +973,7 @@ fail:
 	ipcbus_kproperty_destroy(net_bus_generation_prop);
 	ipcbus_kproperty_destroy(net_bus_version_prop);
 	net_bus_route_method=NULL;
+	net_bus_masquerade_method=NULL;
 	net_bus_release_method=NULL;
 	net_bus_acquire_method=NULL;
 	net_bus_sockets_method=NULL;

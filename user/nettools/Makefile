@@ -43,6 +43,7 @@ target-user-nettools += $(O)/user/nettools/netd/policy.c.o
 target-user-nettools += $(O)/user/nettools/netd/profile.c.o
 target-user-nettools += $(O)/user/nettools/netd/secret.c.o
 target-user-nettools += $(O)/user/nettools/netd/service.c.o
+target-user-nettools += $(O)/user/nettools/netd/sharing.c.o
 target-user-nettools += $(O)/user/nettools/netd/state.c.o
 target-user-nettools += $(O)/user/nettools/netd/validate.c.o
 target-user-nettools += $(O)/user/nettools/netd/tether.c.o

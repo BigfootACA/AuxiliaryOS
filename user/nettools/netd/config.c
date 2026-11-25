@@ -331,7 +331,7 @@ static int validate_dhcp_server(const cJSON*server){
 	static const char*const keys[]={"id","profile","enabled","interface",
 		"address","pool_start","pool_end","lease_seconds","authoritative",
 		"router","dns","domain","search","ntp","mtu","routes","reservations",
-		"dns_listen"};
+		"dns_listen","uplink"};
 	uint32_t address,pool_start,pool_end,mask,network,broadcast;
 	unsigned prefix;
 	const char*text;
@@ -348,6 +348,7 @@ static int validate_dhcp_server(const cJSON*server){
 	   !valid_int(server,"lease_seconds",true,60,604800)||
 	   !valid_bool(server,"authoritative",true)||
 	   !valid_string(server,"router",true,7,15)||
+	   !valid_string(server,"uplink",true,1,IFNAMSIZ-1)||
 	   !valid_string(server,"domain",true,1,253)||
 	   (net_json_string(server,"domain",NULL)&&
 	    !valid_domain(net_json_string(server,"domain",NULL)))||
@@ -368,6 +369,11 @@ static int validate_dhcp_server(const cJSON*server){
 	   address==pool_start||address==pool_end||address==broadcast||
 	   address==network)return EINVAL;
 	if(pool_end-pool_start+1>256)return EINVAL;
+	text=net_json_string(server,"uplink",NULL);
+	if(text&&(!valid_interface(text)||strchr(text,'*')||
+	   !strcmp(text,net_json_string(server,"interface",""))||
+	   (address>=pool_start&&address<=pool_end)||
+	   net_json_string(server,"router",NULL)))return EINVAL;
 	text=net_json_string(server,"router",NULL);
 	if(text){
 		uint32_t router;
@@ -513,6 +519,7 @@ int netd_config_validate(netd*n,cJSON*value,char*error,size_t size){
 		"max_ttl","max_negative_ttl","ndots","timeout_ms","attempts",
 		"static_records"};
 	const cJSON*profiles,*policy,*dns,*servers;
+	unsigned shares=0;
 	(void)n;
 	if(!object_keys(value,root_keys,ARRAY_SIZE(root_keys))||
 	   !valid_int(value,"schema",false,1,1)||
@@ -561,6 +568,8 @@ int netd_config_validate(netd*n,cJSON*value,char*error,size_t size){
 		const char*id=net_json_string(server,"id",NULL);
 		bool found=false;
 		if(validate_dhcp_server(server))CONFIG_FAIL("invalid dhcp server");
+		if(net_json_string(server,"uplink",NULL)&&net_json_bool(server,"enabled",true)&&++shares>1)
+			CONFIG_FAIL("only one tethered DHCP server can be enabled");
 		for(const cJSON*item=profiles->child;item;item=item->next)
 			if(!strcmp(net_json_string(item,"id",""),profile))found=true;
 		if(!found)CONFIG_FAIL("dhcp server profile");

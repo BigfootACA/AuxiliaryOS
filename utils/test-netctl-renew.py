@@ -20,6 +20,7 @@ CONSOLE_RECORD = re.compile(
     rb"\[\s*\d+\.\d+\]\s+"
     rb"(?:EMERG|ALERT|CRIT|ERROR|WARN|NOTICE|INFO|DEBUG|VERB):"
     rb"\s*[^\r\n]*(?:\r?\n)?")
+SERIAL_CHUNK = 16
 
 
 class Guest(GuestWaitMixin):
@@ -30,7 +31,7 @@ class Guest(GuestWaitMixin):
             state["qemu_log"] = path.read_text(errors="replace")[-2048:]
         return state
 
-    def __init__(self, build, output):
+    def __init__(self, build, output, net_args=None, pass_fds=()):
         for name in ("kernel.kern", "initramfs.cpio"):
             artifact = build / name
             if not artifact.is_file() or artifact.stat().st_size == 0:
@@ -50,6 +51,13 @@ class Guest(GuestWaitMixin):
         try:
             accel = os.environ.get("QEMU_ACCEL", "kvm")
             cpu = default_guest_cpu(accel, requested_cpu)
+            if net_args is None:
+                net_args = [
+                    "-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0",
+                    "-object", "filter-dump,id=cap,netdev=net0,file=dhcp.pcap",
+                    "-object", "filter-buffer,id=hold,netdev=net0,queue=tx,"
+                    "interval=600000000,status=off",
+                ]
             self.process = watch_guest(subprocess.Popen([
                 os.environ.get("QEMU", "qemu-system-aarch64"),
                 "-machine", os.environ.get("QEMU_MACHINE", "virt,virtualization=off"),
@@ -57,14 +65,12 @@ class Guest(GuestWaitMixin):
                 "-display", "none", "-no-reboot", "-kernel", str(build / "kernel.kern"),
                 "-initrd", str(build / "initramfs.cpio"), "-append",
                 "loglevel=6 bootlogo=0 usb_gadget_functions=adb",
-                "-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0",
-                "-object", "filter-dump,id=cap,netdev=net0,file=dhcp.pcap",
-                "-object", "filter-buffer,id=hold,netdev=net0,queue=tx,"
-                "interval=600000000,status=off",
+                *net_args,
                 "-qmp", "unix:qmp,server=on,wait=off",
                 "-chardev", "socket,id=con,path=con,server=on,wait=off,logfile=serial.log",
                 "-serial", "chardev:con"],
-                stdout=(self.output / "qemu.log").open("wb"), stderr=subprocess.STDOUT))
+                pass_fds=pass_fds, stdout=(self.output / "qemu.log").open("wb"),
+                stderr=subprocess.STDOUT))
             (self.output / "qemu.pid").write_text(str(self.process.pid))
             for wait in Wait("DHCP guest console socket opens").poll(self.wait_diagnostics):
                 try:
@@ -133,6 +139,33 @@ class Guest(GuestWaitMixin):
             except socket.timeout:
                 pass
 
+    @staticmethod
+    def _echo_bytes(data):
+        echoed = bytearray()
+        for byte in data:
+            if byte in (10, 13):
+                echoed.extend(b"\r\n")
+            else:
+                echoed.append(byte)
+        return bytes(echoed)
+
+    def _wait_console(self, predicate, start, wait, diagnostics):
+        for _ in wait.poll(diagnostics):
+            if predicate(bytes(self.history[start:])):
+                return
+            self.check_process()
+            remaining = wait.check(diagnostics())
+            try:
+                self.console.settimeout(min(0.2, remaining))
+                data = self.console.recv(65536)
+                if not data:
+                    raise RuntimeError("guest console closed")
+                self.history.extend(data)
+                self.log.write(data)
+                self.log.flush()
+            except socket.timeout:
+                pass
+
     def command(self, command, expected_status=0, wait=None, diagnostics=None):
         self.sequence += 1
         marker = f"__NETCTL_RENEW_{self.sequence}__"
@@ -143,12 +176,28 @@ class Guest(GuestWaitMixin):
         if diagnostics is None:
             diagnostics = self.wait_diagnostics
         send_wait = wait if wait is not None else Wait(f"DHCP sends command {marker}")
+        wire = (
+            f"{{ {command}; }} >{path} 2>&1; status=$?; "
+            f"printf '\\n{begin}\\n'; cat {path}; "
+            f"printf '{end} %s\\n' \"$status\"\n").encode()
+        body = wire[:-1]
+        sent = bytearray()
+        for offset in range(0, len(body), SERIAL_CHUNK):
+            chunk = body[offset:offset + SERIAL_CHUNK]
+            sent.extend(chunk)
+            self.console.settimeout(send_wait.check(diagnostics()))
+            try:
+                self.console.sendall(chunk)
+            except TimeoutError:
+                send_wait.fail(diagnostics())
+            expected = self._echo_bytes(bytes(sent))
+            self._wait_console(
+                lambda output, expected=expected:
+                    expected in CONSOLE_RECORD.sub(b"", output),
+                start, send_wait, diagnostics)
         self.console.settimeout(send_wait.check(diagnostics()))
         try:
-            self.console.sendall(
-                f"{{ {command}; }} >{path} 2>&1; status=$?; "
-                f"printf '\\n{begin}\\n'; cat {path}; "
-                f"printf '{end} %s\\n' \"$status\"\n".encode())
+            self.console.sendall(wire[-1:])
         except TimeoutError:
             send_wait.fail(diagnostics())
         completion = re.search(end + r" \d+\r?\n",
@@ -242,9 +291,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", required=True)
     parser.add_argument("--output", required=True)
+    parser.add_argument("--tether", action="store_true", help="exercise DHCP and NAT over isolated links")
     args = parser.parse_args()
     build = Path(args.build).resolve()
     output = Path(args.output).resolve()
+    if args.tether:
+        from network_tether_test import run_tether
+
+        run_tether(Guest, build, output)
+        return
     guest = Guest(build, output)
     try:
         status = wait_for_dhcp(guest)

@@ -2,6 +2,56 @@
 #include"../netd/netd.h"
 #include"tests.h"
 
+static int test_tether_config(void){
+	static const char text[]=
+		"{\"id\":\"share\",\"profile\":\"wired-default\",\"interface\":\"lan0\","
+		"\"uplink\":\"wan0\",\"address\":\"192.168.50.1/24\","
+		"\"pool_start\":\"192.168.50.10\",\"pool_end\":\"192.168.50.20\","
+		"\"reservations\":[]}";
+	struct test_result r={0};
+	static netd n;
+	cJSON*server=cJSON_Parse(text),*servers;
+	char error[160];
+	ipcbus_writer w;
+	const void*data;
+	size_t length;
+	if(!server||netd_config_default(&n.config)){
+		cJSON_Delete(server);
+		return 1;
+	}
+	servers=cJSON_GetObjectItemCaseSensitive(n.config,"dhcp_servers");
+	cJSON_AddItemToArray(servers,server);
+	test_check(&r,!netd_config_validate(&n,n.config,error,sizeof(error)),
+		"accept a DHCP server with a separate tether uplink");
+	n.nlinks=1;
+	n.links[0].present=true;
+	n.links[0].kernel.ifindex=7;
+	n.links[0].kernel.incarnation=13;
+	strlcpy(n.links[0].name,"lan0",sizeof(n.links[0].name));
+	strlcpy(n.links[0].id,"l7_13",sizeof(n.links[0].id));
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_array_begin(&w);
+	netd_dhcp_server_write(&n,&w);
+	ipcbus_write_array_end(&w);
+	if(!ipcbus_writer_finish(&w,&data,&length)){
+		ipcbus_view first=ipcbus_view_at(ipcbus_view_root(data,length,NULL),0);
+		const char*router=ipcbus_view_string(ipcbus_view_get(first,"router"),NULL);
+		test_check(&r,router&&!strcmp(router,"192.168.50.1"),
+			"advertise the local masquerade gateway as the DHCP router");
+	}else test_check(&r,false,"encode tether DHCP server configuration");
+	ipcbus_writer_fini(&w);
+	cJSON_AddStringToObject(server,"router","192.168.50.2");
+	test_check(&r,netd_config_validate(&n,n.config,error,sizeof(error))!=0,
+		"reject a separate DHCP router on a tethered subnet");
+	cJSON_DeleteItemFromObjectCaseSensitive(server,"router");
+	cJSON_ReplaceItemInObjectCaseSensitive(server,"uplink",cJSON_CreateString("lan0"));
+	test_check(&r,netd_config_validate(&n,n.config,error,sizeof(error))!=0,
+		"reject using a downstream link as its own uplink");
+	cJSON_Delete(n.config);
+	n.config=NULL;
+	return (int)r.failed;
+}
+
 static cJSON*first_profile(cJSON*config){
 	return cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(config,
 		"profiles"),0);
@@ -189,6 +239,7 @@ int test_profile(void){
 	struct test_result r={0};
 	cJSON*config=NULL;
 	r.failed+=(unsigned)test_dns_text();
+	r.failed+=(unsigned)test_tether_config();
 	r.failed+=(unsigned)test_never_default_routes();
 	test_check(&r,!netd_config_default(&config),
 		"create the default configuration");

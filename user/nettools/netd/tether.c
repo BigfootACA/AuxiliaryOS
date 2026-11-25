@@ -83,7 +83,9 @@ int netd_dhcp_server_write(netd*n,ipcbus_writer*w){
 		const char*start=net_json_string(server,"pool_start",NULL);
 		const char*end=net_json_string(server,"pool_end",NULL);
 		const char*router=net_json_string(server,"router",NULL);
+		const char*uplink=net_json_string(server,"uplink",NULL);
 		const char*domain=net_json_string(server,"domain",NULL);
+		char gateway[INET_ADDRSTRLEN];
 		netd_link*link=server_link(n,interface);
 		if(!id||!link||!link->present||
 		   !net_json_bool(server,"enabled",true))continue;
@@ -107,6 +109,14 @@ int netd_dhcp_server_write(netd*n,ipcbus_writer*w){
 			net_json_bool(server,"authoritative",false));
 		ipcbus_write_key(w,"dns_listen");ipcbus_write_bool(w,
 			net_json_bool(server,"dns_listen",false));
+		if(uplink&&address){
+			const char*slash=strchr(address,'/');
+			if(slash&&(size_t)(slash-address)<sizeof(gateway)){
+				memcpy(gateway,address,(size_t)(slash-address));
+				gateway[slash-address]=0;
+				router=gateway;
+			}
+		}
 		if(router&&*router){
 			ipcbus_write_key(w,"router");
 			ipcbus_write_string(w,router);
@@ -133,6 +143,7 @@ static cJSON*server_summary(netd*n,const cJSON*server){
 	ipcbus_result result={0};
 	char path[NETD_PATH_MAX];
 	const char*id=net_json_string(server,"id",NULL);
+	const char*uplink=net_json_string(server,"uplink",NULL);
 	cJSON*state=NULL,*summary,*error;
 	if(!id)return NULL;
 	snprintf(path,sizeof(path),NETD_BUS_PATH"/Dhcp/Servers/%s",id);
@@ -140,7 +151,7 @@ static cJSON*server_summary(netd*n,const cJSON*server){
 		if(result.status>=0)net_bus_to_json(result.value,&state);
 		ipcbus_result_release(n->bus,&result);
 	}
-	if(state)return state;
+	if(state){summary=state;goto sharing;}
 	if(!(summary=cJSON_CreateObject()))return NULL;
 	cJSON_AddStringToObject(summary,"id",id);
 	cJSON_AddStringToObject(summary,"link",
@@ -158,6 +169,13 @@ static cJSON*server_summary(netd*n,const cJSON*server){
 		cJSON_AddStringToObject(error,"name","None");
 		cJSON_AddStringToObject(error,"message","");
 		cJSON_AddItemToObject(summary,"last_error",error);
+	}
+sharing:
+	if(uplink){
+		cJSON_AddStringToObject(summary,"uplink",uplink);
+		cJSON_AddBoolToObject(summary,"tether_active",!strcmp(n->tether_id,id));
+		cJSON_AddNumberToObject(summary,"tether_error",
+			net_json_bool(server,"enabled",true)?n->tether_error:0);
 	}
 	return summary;
 }
@@ -233,6 +251,7 @@ static int update_servers(netd*n,const cJSON*input,const char*disable,
 		netd_reconcile(n);
 		if(n->dhcpd.ready)
 			netd_dhcp_configure(n);
+		netd_tether_reconcile(n);
 	}
 	return r;
 }

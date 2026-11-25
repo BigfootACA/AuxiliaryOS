@@ -423,7 +423,7 @@ bool ipv4_destination_input_local(
 		(ntohl(destination)&0xff000000U)==0x7f000000U;
 }
 
-static int ipv4_link_output(
+int ipv4_link_output(
 	net_device*dev,uint32_t source,uint32_t destination,uint32_t next_hop,
 	const void*packet,size_t length,bool nonblock,bool multicast_loop
 ){

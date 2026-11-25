@@ -31,6 +31,7 @@
 #include<kernel/core/initdata.h>
 #include<kernel/net/inet.h>
 #include<kernel/net/ipv4.h>
+#include<kernel/net/masquerade.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
 #include<kernel/net/netdevice.h>
@@ -174,7 +175,7 @@ int ipv4_address_update_primary(
 	net_device*dev,uint32_t address,uint32_t netmask,uint32_t broadcast
 ){
 	ipv4_address_entry*entry,*duplicate;
-	uint32_t old_address;
+	uint32_t old_address,old_mask;
 	if(unlikely(!dev||!address))RET(EINVAL);
 	if(!netmask)netmask=ipv4_default_mask(address);
 	if(unlikely(!ipv4_mask_valid(netmask,NULL)))RET(EINVAL);
@@ -193,12 +194,15 @@ int ipv4_address_update_primary(
 		RET(EEXIST);
 	}
 	old_address=entry->address;
+	old_mask=entry->netmask;
 	entry->address=address;
 	if(entry->destination==old_address)entry->destination=address;
 	entry->netmask=netmask;
 	entry->broadcast=broadcast;
 	entry->owner=0;
 	spinlock_unlock(&ipv4_config_lock);
+	if(old_address!=address||old_mask!=netmask)
+		ipv4_masquerade_address_removed(dev,old_address);
 	return 0;
 }
 
@@ -230,6 +234,7 @@ int ipv4_address_update_owned(
 	uint64_t owner
 ){
 	ipv4_address_entry*entry;
+	bool mask_changed;
 	if(unlikely(!dev||!address||!owner))RET(EINVAL);
 	if(!netmask)netmask=ipv4_default_mask(address);
 	if(unlikely(!ipv4_mask_valid(netmask,NULL)))RET(EINVAL);
@@ -245,9 +250,11 @@ int ipv4_address_update_owned(
 		spinlock_unlock(&ipv4_config_lock);
 		RET(EPERM);
 	}
+	mask_changed=entry->netmask!=netmask;
 	entry->netmask=netmask;
 	entry->broadcast=broadcast;
 	spinlock_unlock(&ipv4_config_lock);
+	if(mask_changed)ipv4_masquerade_address_removed(dev,address);
 	return 0;
 }
 
@@ -267,6 +274,7 @@ static int ipv4_address_remove(
 	*at=entry->next;
 	ipv4_address_count--;
 	spinlock_unlock(&ipv4_config_lock);
+	ipv4_masquerade_address_removed(dev,entry->address);
 	netdev_put(entry->dev);
 	free(entry);
 	return 0;
@@ -365,6 +373,7 @@ void ipv4_device_cleanup(net_device*dev){
 	ipv4_address_entry**address_at,*address,*addresses=NULL;
 	ipv4_route_entry**route_at,*route,*routes=NULL;
 	if(!dev)return;
+	ipv4_masquerade_device_removed(dev);
 	ipv4_fragment_device_cleanup(dev);
 	spinlock_lock(&ipv4_config_lock);
 	for(address_at=&ipv4_addresses;*address_at;){

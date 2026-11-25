@@ -10,6 +10,7 @@
 #include<linux/if_packet.h>
 #include<kernel/net/gro.h>
 #include<kernel/net/inet.h>
+#include<kernel/net/masquerade.h>
 #include<kernel/net/ipv4.h>
 
 #define GRO_MAX_LENGTH UINT16_MAX
@@ -190,6 +191,11 @@ int net_gro_receive(net_gro*gro,net_device*dev,uint16_t protocol,
 
 	if(!gro||!dev||!packet)
 		RET(EINVAL);
+	if(protocol==ETH_P_IP&&ipv4_masquerade_link_active(dev)){
+		/* Forward individual packets without a software receive aggregate. */
+		net_gro_flush(gro);
+		return netdev_receive_info(dev,protocol,packet,length,info);
+	}
 	if(!info||info->packet_type!=PACKET_HOST||info->outgoing||
 		!info->link_header||info->link_header_length<ETH_HLEN||
 		info->link_header_length>GRO_LINK_LENGTH||

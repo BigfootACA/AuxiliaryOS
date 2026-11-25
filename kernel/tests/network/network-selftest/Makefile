@@ -4,6 +4,7 @@ target-kernel-tests-network-network-selftest += $(O)/kernel/tests/network/networ
 target-kernel-tests-network-network-selftest += $(O)/kernel/tests/network/network-selftest/socket.c.o
 target-kernel-tests-network-network-selftest += $(O)/kernel/tests/network/network-selftest/loopback.c.o
 target-kernel-tests-network-network-selftest += $(O)/kernel/tests/network/network-selftest/ipv4.c.o
+target-kernel-tests-network-network-selftest += $(O)/kernel/tests/network/network-selftest/masquerade.c.o
 target-kernel-tests-network-network-selftest += $(O)/kernel/tests/network/network-selftest/tcp.c.o
 target-kernel-tests-network-network-selftest += $(O)/kernel/tests/network/network-selftest/tcp-bind.c.o
 target-kernel-tests-network-network-selftest += $(O)/kernel/tests/network/network-selftest/vsock.c.o

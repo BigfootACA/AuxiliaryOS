@@ -1,4 +1,5 @@
 #include "tcp-private.h"
+#include<kernel/net/masquerade.h>
 #include<kernel/net/random.h>
 
 static uint64_t tcp_next_bind_id;
@@ -270,11 +271,21 @@ void tcp_table_remove(tcp_endpoint*endpoint){
 	if(detached)tcp_endpoint_put(endpoint);
 }
 
+bool tcp_port_in_use_locked(in_port_t port){
+	tcp_endpoint*other;
+	for(other=tcp_table[tcp_port_hash(port)];other;other=other->table_next)
+		if(other->flow.local.port==port)return true;
+	return false;
+}
+
 bool tcp_bind_conflict_locked(
 	const tcp_endpoint*endpoint,const inet_address*address,in_port_t port,
 	uint32_t ifindex,bool allow_reuse
 ){
 	tcp_endpoint*other;
+	inet_address native;
+	if(tcp_binding_ipv4_address(address,endpoint->v6_only,&native)&&
+	   ipv4_masquerade_port_reserved(IPPROTO_TCP,port))return true;
 	for(other=tcp_table[tcp_port_hash(port)];other;other=other->table_next){
 		uint32_t other_ifindex;
 		bool conflict=false;

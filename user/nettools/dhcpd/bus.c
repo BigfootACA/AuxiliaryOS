@@ -430,6 +430,7 @@ int dhcpd_main(int argc,char**argv){
 	signal(SIGPIPE,SIG_IGN);
 	while(!d->stop){
 		nfds_t count=1;
+		size_t watched_servers=d->nservers;
 		uint64_t now;
 		int timeout=1000;
 		fds[0].fd=d->bus;fds[0].events=POLLIN;fds[0].revents=0;
@@ -439,7 +440,7 @@ int dhcpd_main(int argc,char**argv){
 			fds[count].revents=0;
 			count++;
 		}
-		for(size_t i=0;i<d->nservers;i++){
+		for(size_t i=0;i<watched_servers;i++){
 			server_fd[i]=SIZE_MAX;
 			if(!d->servers[i].running||d->servers[i].socket<0)continue;
 			server_fd[i]=count;
@@ -473,9 +474,13 @@ int dhcpd_main(int argc,char**argv){
 			if(dhcp_client_poll(d,&d->clients[i],now))
 				dhcp_client_publish(d,&d->clients[i],"error");
 		for(size_t i=0;i<d->nservers;i++){
-			if(server_fd[i]!=SIZE_MAX&&(fds[server_fd[i]].revents&POLLIN))
-				(void)dhcp_server_receive(d,&d->servers[i]);
-			(void)dhcp_server_poll(d,&d->servers[i],now);
+			dhcp_server*server=&d->servers[i];
+			/* Control calls can add or replace a server after poll. */
+			if(i<watched_servers&&server_fd[i]<count&&server->running&&
+			   fds[server_fd[i]].fd==server->socket&&
+			   (fds[server_fd[i]].revents&POLLIN))
+				(void)dhcp_server_receive(d,server);
+			(void)dhcp_server_poll(d,server,now);
 		}
 		(void)dhcp_server_store_flush(d,now);
 	}

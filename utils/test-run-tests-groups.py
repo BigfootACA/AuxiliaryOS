@@ -4,9 +4,11 @@
 import hashlib
 from pathlib import Path
 import json
+import io
 import os
 import re
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -519,8 +521,8 @@ if name in ('test-kconfig.py', 'test-kconfig-host.py', 'test-dtb-compatibles.py'
     if name == 'userdata-qemu-test.py':
         print('userdata guest QEMU fixture stub')
     sys.exit(0)
-if name in ('test-netctl-renew.py', 'test-netd-carrier.py'):
-    sys.exit(1)
+if name == 'test-netctl-renew.py':
+    sys.exit(int('--tether' not in sys.argv))
 if name == 'test-netd-carrier.py':
     sys.exit(1)
 if name == 'test-run-tests-groups.py':
@@ -606,7 +608,9 @@ if 'panic_early_test' in cmdline:
              'no clocksource, reboot in 1 seconds on the architecture counter\n')
     output.write_text(text)
     sys.exit(int(os.environ.get('FAKE_EARLY_PANIC_RC', '0')))
-if 'driver_selftest=dvfs' in cmdline:
+if 'driver_selftest=ipv4-masquerade' in cmdline:
+    text += 'masquerade self test: 0 failures\n'
+elif 'driver_selftest=dvfs' in cmdline:
     text += 'DVFS self test done: 1 passed, 0 failed\n'
     if not os.environ.get('FAKE_MISSING_SUITE'):
         text += 'SCMI cpufreq self test done: 1 passed, 0 failed\n'
@@ -1330,9 +1334,11 @@ if os.environ.get('FAKE_OMIT_LOG'):
         import json
         result = self.run_runner('nettools')
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn('20 checks, 5 failures', result.stdout)
+        self.assertIn('22 checks, 5 failures', result.stdout)
         self.assertIn('ok   nettools-smp2', result.stdout)
         self.assertIn('ok   nettools:', result.stdout)
+        self.assertIn('ok   nettools-masquerade:', result.stdout)
+        self.assertIn('ok   netctl-tether:', result.stdout)
         boots = [json.loads(line) for line in self.boots.read_text().splitlines()]
         nettools_boots = [args for args in boots
                           if '-append' in args and
@@ -1667,6 +1673,70 @@ while True:
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn('FAIL bare-smp1: the built in programs are mounted without an archive',
                       result.stdout)
+
+class BoundedSerial:
+    def __init__(self, capacity=256):
+        self.capacity = capacity
+        self.accepted = 0
+        self.offered = 0
+        self.echo = bytearray()
+        self.input = bytearray()
+        self.response = bytearray()
+
+    def settimeout(self, timeout):
+        pass
+
+    def sendall(self, data):
+        self.offered += len(data)
+        room = max(0, self.capacity - len(self.echo))
+        accepted = data[:room]
+        self.accepted += len(accepted)
+        for byte in accepted:
+            if byte in (10, 13):
+                self.echo.extend(b"\r\n")
+            else:
+                self.echo.append(byte)
+        self.input.extend(accepted)
+        if b"\n" in accepted:
+            line = bytes(self.input).split(b"\n", 1)[0]
+            match = re.search(rb"__NETCTL_RENEW_(\d+)__", line)
+            if match:
+                marker = f"__NETCTL_RENEW_{int(match.group(1))}__"
+                self.response.extend(
+                    f"\r\n{marker}:BEGIN\r\n{{\"ok\":true}}\r\n"
+                    f"{marker}:END 0\r\n".encode())
+
+    def recv(self, size):
+        for pending in (self.echo, self.response):
+            if pending:
+                data = bytes(pending[:size])
+                del pending[:size]
+                return data
+        raise socket.timeout()
+
+
+class SerialHarness(unittest.TestCase):
+    def test_long_command_waits_for_serial_echo(self):
+        from importlib.machinery import SourceFileLoader
+        from importlib.util import module_from_spec, spec_from_loader
+        loader = SourceFileLoader(
+            'netctl_renew_serial_test',
+            str(Path(__file__).with_name('test-netctl-renew.py')))
+        spec = spec_from_loader(loader.name, loader)
+        module = module_from_spec(spec)
+        loader.exec_module(module)
+        guest = object.__new__(module.Guest)
+        guest.sequence = 0
+        guest.history = bytearray()
+        guest.log = io.BytesIO()
+        guest.console = BoundedSerial()
+        guest.wait_diagnostics = lambda: {}
+        guest.check_process = lambda: None
+        result = guest.command(
+            "printf '%s' '" + 'x' * 350 + "'",
+            wait=module.Wait('serial flow control', 0.5))
+        self.assertEqual(result, {'ok': True})
+        self.assertEqual(guest.console.accepted, guest.console.offered)
 
 if __name__ == '__main__':
     unittest.main()

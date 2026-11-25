@@ -114,6 +114,7 @@ extern bool net_bus_addresses_expire(uint64_t now);
 extern uint64_t net_bus_addresses_deadline(void);
 extern void net_bus_addresses_remove_link(struct net_bus_link*link);
 extern int net_bus_route_get(ipcbus_kcall*call,void*priv);
+extern int net_bus_set_masquerade(ipcbus_kcall*call,void*priv);
 extern void net_bus_owners_gone(uint64_t bus);
 extern int net_bus_sockets(ipcbus_kcall*call,void*priv);
 

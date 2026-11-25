@@ -286,6 +286,10 @@ struct netd{
 	unsigned next_connection;
 	unsigned next_operation;
 	netd_service dhcpd;
+	uint64_t tether_dhcp_revision;
+	int64_t tether_retry_ms;
+	int tether_error;
+	char tether_id[NETD_ID_MAX];
 	netd_service dnsd;
 	netd_service modemd;
 	int modemd_watch;
@@ -432,6 +436,7 @@ extern int netd_connection_renew(netd*n,netd_connection*connection,
 extern int netd_dhcp_handle_event(netd*n,int bus,ipcbus_view event);
 extern int netd_subscribe_dhcp(netd*n);
 extern int netd_dhcp_server_write(netd*n,ipcbus_writer*w);
+extern void netd_tether_reconcile(netd*n);
 extern cJSON*netd_dhcp_servers_json(netd*n);
 extern int netd_dhcp_configure_server(netd*n,const cJSON*value,int expected,
 	char*error,size_t size);

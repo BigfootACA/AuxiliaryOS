@@ -790,7 +790,7 @@ group_runs_case(){
 		all-smp1)group_matches_case boot;;
 		all-kernel-smp1)group_matches_case all-smp1||group_matches_case all-kernel;;
 		multiuser-catalog)group_matches_case multiuser;;
-		nettools-smp2)group_matches_case nettools;;
+		nettools-smp2|nettools-masquerade)group_matches_case nettools;;
 		netdevice-ipv6-idle)group_matches_case netdevice;;
 		virtio-gpu)group_matches_case virtio;;
 		arm64-mitigation-smp1|arm64-mitigation-smp4|arm64-mitigation-a72|arm64-mitigation-a710|arm64-mitigation-max)group_matches_case arm64-mitigation;;
@@ -1473,7 +1473,7 @@ run_case(){
 		pkgd)memory=512;;
 		bootmenu|desktop-session)memory=512;;
 		ktools-sensor-native|sensor-credential-drop)memory=512;;
-		nettools|nettools-smp2)memory=1024;;
+		nettools|nettools-smp2|nettools-masquerade)memory=1024;;
 	storage|device-policy|device-acl|security-user)memory=512;;
 	# The bugreport group collects the diagnostics of the whole system
 	# and then forks a toolbox that runs a few dozen helpers over them.
@@ -5369,6 +5369,11 @@ expect_in "netdevice" "$LOGDIR/netdevice.log" \
 	'selftest summary: [1-9][0-9]* passed, 0 failed' \
 	"the network interface and socket core selftest passes"
 
+run_case "nettools-masquerade" 2 yes "loglevel=6 driver_selftest=ipv4-masquerade kernel_only_test"
+expect_in "nettools-masquerade" "$LOGDIR/nettools-masquerade.log" \
+	'masquerade self test: 0 failures' \
+	"IPv4 masquerade forwards matching TCP and UDP flows"
+
 run_case "nettools-smp2" 2 yes "loglevel=7 driver_selftest=network,ipv6 rdinit=/bin/nettools-selftest poweroff_after_test"
 expect_in "nettools-smp2" "$LOGDIR/nettools-smp2.log" \
 	'IPv6 self test passed' "IPv6 route advertisement policy passes"
@@ -5963,6 +5968,20 @@ else
 	FAILURES=$((FAILURES+1))
 fi
 
+
+if group_selected nettools;then
+	TESTS=$((TESTS+1))
+	if env -u QEMU_CPU QEMU="$QEMU" QEMU_MACHINE="$QEMU_MACHINE" QEMU_ACCEL="$QEMU_ACCEL" \
+		GUEST_QEMU_CPU="$GUEST_QEMU_CPU" python3 "$TOPDIR/utils/test-netctl-renew.py" \
+		--tether --build "$BUILD_DIR" --output "$LOGDIR/netctl-tether" \
+		>"$LOGDIR/netctl-tether.log" 2>&1;then
+		say "  ok   netctl-tether: DHCP lease and IPv4 masquerade through two interfaces"
+	else
+		echo "FAIL netctl-tether: DHCP and forwarding"
+		tail -30 "$LOGDIR/netctl-tether.log"
+		FAILURES=$((FAILURES+1))
+	fi
+fi
 run_case "bluetooth-backend" 1 yes \
 	"loglevel=6 rdinit=/bin/bluetoothd-backend-selftest poweroff_after_test"
 expect_in "bluetooth-backend" "$LOGDIR/bluetooth-backend.log" \

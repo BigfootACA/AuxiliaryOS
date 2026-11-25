@@ -28,6 +28,8 @@
 #define IPV4_FRAGMENT_PER_QUEUE_MAX 64U
 #define IPV4_FRAGMENT_TOTAL_MAX 1024U
 #define IPV4_FRAGMENT_MEMORY_MAX (1024U*1024U)
+#define IPV4_MASQUERADE_FLOW_MAX 256U
+#define IPV4_MASQUERADE_CLIENT_FLOW_MAX (IPV4_MASQUERADE_FLOW_MAX/4U)
 
 typedef struct ipv4_address_entry{
 	struct ipv4_address_entry*next;
@@ -161,6 +163,14 @@ extern bool ipv4_destination_unicast_local(uint32_t destination);
 extern bool ipv4_destination_broadcast(net_device*dev,uint32_t destination);
 extern uint32_t ipv4_device_primary_address(net_device*dev);
 extern bool ipv4_destination_input_local(net_device*dev,uint32_t destination);
+extern int ipv4_link_output(
+	net_device*dev,uint32_t source,uint32_t destination,uint32_t next_hop,
+	const void*packet,size_t length,bool nonblock,bool multicast_loop
+);
+extern int ipv4_masquerade_input(
+	net_device*dev,const struct iphdr*ip,const void*data,size_t length,
+	const net_packet_info*info,bool local
+);
 extern bool ipv4_source_on_device(net_device*dev,uint32_t source);
 extern int ipv4_output_ex(
 	uint8_t protocol,uint32_t source,uint32_t destination,

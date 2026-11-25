@@ -463,11 +463,16 @@ static int ipv4_input(
 		free(reassembled);
 		return r;
 	}
-	if(!ipv4_destination_input_local(dev,header.daddr)){
+	if(ipv4_destination_input_local(dev,header.daddr)){
+		int r=ipv4_masquerade_input(dev,&header,packet,total,packet_info,true);
+		if(r!=ENOPROTOOPT)return r;
+	}else{
 		inet_address group;
 		bool joined=false;
+		if(!IN_MULTICAST(ntohl(header.daddr)))
+			return ipv4_masquerade_input(dev,&header,packet,total,packet_info,false);
 		inet_address_set_ipv4(&group,header.daddr);
-		if(header.protocol==IPPROTO_UDP&&IN_MULTICAST(ntohl(header.daddr)))
+		if(header.protocol==IPPROTO_UDP)
 			joined=udp_multicast_joined(dev,&group);
 		if(!joined)RET(EHOSTUNREACH);
 	}
