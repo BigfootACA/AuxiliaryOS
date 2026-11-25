@@ -9,6 +9,17 @@ typedef enum efi_exit_trace_workload{
 	EFI_EXIT_TRACE_SERVICE_FLOOD=2048,
 }efi_exit_trace_workload;
 
+static void*exit_notification_allocation;
+static efi_status exit_notification_status;
+
+static void efiapi exit_notification(efi_event event,void*context){
+	efi_boot_services*boot=context;
+	(void)event;
+	exit_notification_status=boot->alloc_pool(
+		efi_loader_data,256,&exit_notification_allocation
+	);
+}
+
 void*memcpy(void*destination,const void*source,size_t size){
 	volatile uint8_t*out=destination;
 	const uint8_t*in=source;
@@ -42,20 +53,31 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	 * map. Returning from this app must release that prepared transaction. */
 	status=boot->exit_boot_services(image,key);
 	if(status!=EFI_INVALID_PARAMETER)return EFI_DEVICE_ERROR;
-	/* A new physical arena after preparation needs a new preservation plan. */
-	efi_address growth={0};
-	system->con_stdout->output_string(system->con_stdout,L"EFI probe: grow arena\r\n");
-	status=boot->alloc_pages(allocate_any_pages,efi_loader_data,EFI_EXIT_GROWTH_PAGES,&growth);
-	if(status!=EFI_SUCCESS)return status;
-	system->con_stdout->output_string(system->con_stdout,L"EFI probe: capture map\r\n");
+	/* The first call prepared the handoff but did not freeze services. Refresh
+	 * the key and cancel from an ExitBootServices notification after freezing. */
 	size=capacity;
 	status=boot->get_mem_map(&size,map,&key,&stride,&version);
 	if(status!=EFI_SUCCESS)return status;
-	system->con_stdout->output_string(system->con_stdout,L"EFI probe: retry EBS\r\n");
+	efi_event exit_event=NULL;
+	exit_notification_allocation=NULL;
+	exit_notification_status=EFI_SUCCESS;
+	if(boot->create_event(EVT_SIGNAL_EXIT_BOOT_SERVICES,TPL_NOTIFY,
+		exit_notification,boot,&exit_event)!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
+	size=capacity;
+	status=boot->get_mem_map(&size,map,&key,&stride,&version);
+	if(status!=EFI_SUCCESS)return status;
 	if(boot->exit_boot_services(image,key)!=EFI_INVALID_PARAMETER)return EFI_DEVICE_ERROR;
-	system->con_stdout->output_string(system->con_stdout,L"EFI probe: free pages\r\n");
-	if(boot->free_pages(growth,EFI_EXIT_GROWTH_PAGES)!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
+	if(exit_notification_status!=EFI_SUCCESS||!exit_notification_allocation)return EFI_DEVICE_ERROR;
+	static const char16 rollback_name[]=L"BootExitRollback";
+	static const efi_guid rollback_guid={0x8ce76a8f,0x5f2a,0x4d6b,{0x9a,0x0b,0x4c,0x17,0x8d,0x2e,0x61,0x30}};
+	uint8_t rollback_value=0x42;
+	if(system->runtime_services->set_var(
+		rollback_name,&rollback_guid,EFI_VARIABLE_BOOTSERVICE_ACCESS|EFI_VARIABLE_RUNTIME_ACCESS,
+		sizeof(rollback_value),&rollback_value
+	)!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
 	if(boot->exit_boot_services(image,0)!=EFI_INVALID_PARAMETER)return EFI_DEVICE_ERROR;
+	if(boot->free_pool(exit_notification_allocation)!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
+	if(boot->close_event(exit_event)!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
 	status=boot->free_pool(map);
 	if(status!=EFI_SUCCESS)return status;
 	/* Ordinary console/time polling after a failed boot exit must not evict

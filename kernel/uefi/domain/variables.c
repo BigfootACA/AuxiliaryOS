@@ -81,7 +81,7 @@ efi_status efi_variable_get_state(efi_domain*domain,efi_variable_state*state){
 	}
 	state->generation=domain->variable_generation;
 	state->storage_used=domain->variable_bytes;
-	state->read_only=domain->variables_read_only;
+	state->read_only=domain->variables_read_only||domain->variables_frozen;
 	mutex_unlock(&domain->variable_lock);
 	return EFI_SUCCESS;
 }
@@ -101,6 +101,20 @@ void efi_variables_mark_read_only(efi_domain*domain){
 	if(!domain)return;
 	mutex_lock_uninterruptible(&domain->variable_lock);
 	domain->variables_read_only=true;
+	mutex_unlock(&domain->variable_lock);
+}
+
+void efi_variables_freeze(efi_domain*domain){
+	if(!domain)return;
+	mutex_lock_uninterruptible(&domain->variable_lock);
+	domain->variables_frozen=true;
+	mutex_unlock(&domain->variable_lock);
+}
+
+void efi_variables_thaw(efi_domain*domain){
+	if(!domain)return;
+	mutex_lock_uninterruptible(&domain->variable_lock);
+	domain->variables_frozen=false;
 	mutex_unlock(&domain->variable_lock);
 }
 
@@ -206,7 +220,7 @@ efi_status efi_variable_set(efi_domain*domain,const char16*name,const efi_guid*g
 		mutex_unlock(&domain->variable_lock);
 		return EFI_ABORTED;
 	}
-	if(domain->variables_read_only){
+	if(domain->variables_read_only||domain->variables_frozen){
 		mutex_unlock(&domain->variable_lock);
 		return EFI_WRITE_PROTECTED;
 	}
@@ -317,7 +331,7 @@ efi_status efi_variable_update(
 		status=EFI_ABORTED;
 		goto done;
 	}
-	if(domain->variables_read_only){
+	if(domain->variables_read_only||domain->variables_frozen){
 		status=EFI_WRITE_PROTECTED;
 		goto done;
 	}

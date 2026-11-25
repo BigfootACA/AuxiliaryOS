@@ -30,6 +30,7 @@ void efi_boot_exit_release(efi_execution*image){
 	efi_boot_exit*exit=image?image->boot_exit:NULL;
 	if(!exit)return;
 	image->boot_exit=NULL;
+	efi_variables_thaw(image->domain);
 	spinlock_lock(&image->domain->event_lock);
 	if(image->domain->boot_exit_owner==(uintn_t)image)image->domain->boot_exit_owner=0;
 	spinlock_unlock(&image->domain->event_lock);
@@ -200,7 +201,7 @@ bool efi_service_boot_exit(efi_execution*image,task*owner,cpu_context*context){
 	exit->key=cpu->x1;
 	if(!exit->notifications_sent){
 		exit->notifications_sent=true;
-		efi_variables_mark_read_only(image->domain);
+		efi_variables_freeze(image->domain);
 		spinlock_lock(&image->domain->event_lock);
 		image->domain->boot_exit_owner=(uintn_t)image;
 		spinlock_unlock(&image->domain->event_lock);
@@ -274,6 +275,7 @@ bool efi_service_boot_exit_continue(efi_execution*image,efi_status*status){
 		*status=error==ESTALE?EFI_INVALID_PARAMETER:EFI_DEVICE_ERROR;
 		return true;
 	}
+	efi_variables_mark_read_only(image->domain);
 	efi_service_trace_handoff(image,EFI_HANDOFF_TRACE_COMMIT,EFI_SUCCESS,0,exit->key);
 	kexec_plan_commit(exit->plan);
 }

@@ -177,6 +177,7 @@ struct efi_domain{
 	size_t variable_bytes;
 	uint64_t variable_generation;
 	bool variables_read_only;
+	bool variables_frozen;
 	size_t event_count;
 	size_t callback_active;
 	uintn_t callback_owner;

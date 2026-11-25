@@ -39,6 +39,8 @@ extern efi_status efi_variables_attach_store(efi_domain*domain,const char*direct
 extern efi_status efi_variables_attach_default_store(efi_domain*domain);
 extern void efi_variables_detach_store(efi_domain*domain);
 extern efi_status efi_variables_commit(efi_domain*domain,uint64_t generation);
+extern void efi_variables_freeze(efi_domain*domain);
+extern void efi_variables_thaw(efi_domain*domain);
 extern void efi_variables_mark_read_only(efi_domain*domain);
 
 #endif
