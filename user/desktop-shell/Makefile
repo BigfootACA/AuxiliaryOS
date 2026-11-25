@@ -8,6 +8,7 @@ target-flags-user-desktop-shell += \
 target-user-desktop-shell += $(O)/user/desktop-shell/lvgl-main.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/search-query.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/axis-navigation.c.o
+target-user-desktop-shell += $(O)/user/desktop-shell/car-layout.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/notification-store.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/input-options.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/touchpad.c.o

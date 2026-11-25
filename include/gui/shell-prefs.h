@@ -41,6 +41,7 @@ typedef enum shell_prefs_mode{
 	SHELL_PREFS_MODE_EINK,
 	SHELL_PREFS_MODE_TABLET,
 	SHELL_PREFS_MODE_WATCH,
+	SHELL_PREFS_MODE_CAR,
 }shell_prefs_mode;
 
 typedef enum shell_prefs_theme{
@@ -126,6 +127,7 @@ extern bool shell_prefs_output_is_mobile(
 	uint32_t width,uint32_t height,uint32_t width_mm,uint32_t height_mm,
 	shell_prefs_mode mode
 );
+extern bool shell_prefs_mode_is_car(shell_prefs_mode mode);
 /* width and height are the shown size; the cutout is in panel pixels, turned by rotation. */
 extern void shell_prefs_safe_area(
 	const shell_prefs*prefs,uint32_t width,uint32_t height,uint32_t rotation,

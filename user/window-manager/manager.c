@@ -1164,8 +1164,11 @@ static void wm_recompute_layout(wm_state*state){
 	gui_watch_display watch_display;
 	shell_prefs_mode mode;
 	uint32_t status,nav,gap;
+	shell_prefs prefs;
 	if(!state)return;
 	mode=state->mode_set?state->output_mode:state->prefs.mode;
+	prefs=state->prefs;
+	if(shell_prefs_mode_is_car(mode)&&prefs.dpi<160U)prefs.dpi=160U;
 	state->watch_policy=(gui_watch_policy){0};
 	if(mode==SHELL_PREFS_MODE_WATCH){
 		watch_display=(gui_watch_display){
@@ -1190,11 +1193,11 @@ static void wm_recompute_layout(wm_state*state){
 	state->mobile_layout=state->form_factor==GUI_FORM_FACTOR_PHONE;
 	state->tablet_layout=state->form_factor==GUI_FORM_FACTOR_TABLET;
 	if(state->mobile_layout||state->tablet_layout){
-		status=shell_prefs_scale(WM_MOBILE_STATUS_HEIGHT_BASE,state->prefs.dpi);
-		nav=state->prefs.nav==SHELL_PREFS_NAV_GESTURES?
-			shell_prefs_scale(8,state->prefs.dpi):
-			shell_prefs_scale(WM_MOBILE_NAV_HEIGHT_BASE,state->prefs.dpi);
-		gap=shell_prefs_scale(4,state->prefs.dpi);
+		status=shell_prefs_scale(WM_MOBILE_STATUS_HEIGHT_BASE,prefs.dpi);
+		nav=prefs.nav==SHELL_PREFS_NAV_GESTURES?
+			shell_prefs_scale(8,prefs.dpi):
+			shell_prefs_scale(WM_MOBILE_NAV_HEIGHT_BASE,prefs.dpi);
+		gap=shell_prefs_scale(4,prefs.dpi);
 		state->status_chrome_h=status;
 		state->nav_chrome_h=nav;
 		if(state->safe_area_published){
@@ -1202,7 +1205,7 @@ static void wm_recompute_layout(wm_state*state){
 			state->nav_h=nav+(state->safe_bottom?state->safe_bottom+gap:0);
 		}else{
 			shell_prefs_safe_area(
-				&state->prefs,state->output_width,state->output_height,
+				&prefs,state->output_width,state->output_height,
 				state->rotation,&state->status_h,&state->nav_h
 			);
 		}
@@ -1211,7 +1214,7 @@ static void wm_recompute_layout(wm_state*state){
 			state->nav_h=state->output_height/6;
 		}
 		if(wm_ime_wanted(state))
-			state->ime_h=shell_prefs_scale(220,state->prefs.dpi);
+			state->ime_h=shell_prefs_scale(220,prefs.dpi);
 		else state->ime_h=0;
 	}else{
 		state->status_h=0;

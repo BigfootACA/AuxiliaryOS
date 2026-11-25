@@ -70,7 +70,8 @@ bool shell_prefs_mode_is_mobile(
 	shell_prefs_mode mode,uint32_t width,uint32_t height
 ){
 	if(mode==SHELL_PREFS_MODE_MOBILE||mode==SHELL_PREFS_MODE_HANDHELD||
-		mode==SHELL_PREFS_MODE_EINK||mode==SHELL_PREFS_MODE_WATCH)return true;
+		mode==SHELL_PREFS_MODE_EINK||mode==SHELL_PREFS_MODE_WATCH||
+		mode==SHELL_PREFS_MODE_CAR)return true;
 	if(mode==SHELL_PREFS_MODE_DESKTOP)return false;
 	if(mode==SHELL_PREFS_MODE_TABLET)return true;
 	return width<720U||height>width;
@@ -141,6 +142,10 @@ bool shell_prefs_cutout_left(
 	return y<height/4U&&(uint64_t)x+w/2U<width/2U;
 }
 
+bool shell_prefs_mode_is_car(shell_prefs_mode mode){
+	return mode==SHELL_PREFS_MODE_CAR;
+}
+
 void shell_prefs_safe_area(
 	const shell_prefs*prefs,uint32_t width,uint32_t height,uint32_t rotation,
 	uint32_t*status_h,uint32_t*nav_h
@@ -180,6 +185,7 @@ const char*shell_prefs_mode_name(shell_prefs_mode mode){
 	case SHELL_PREFS_MODE_EINK:return "eink";
 	case SHELL_PREFS_MODE_TABLET:return "tablet";
 	case SHELL_PREFS_MODE_WATCH:return "watch";
+	case SHELL_PREFS_MODE_CAR:return "car";
 	default:return "auto";
 	}
 }
@@ -278,6 +284,7 @@ int shell_prefs_parse_mode(const char*text,shell_prefs_mode*mode){
 	else if(!strcmp(text,"eink"))*mode=SHELL_PREFS_MODE_EINK;
 	else if(!strcmp(text,"tablet"))*mode=SHELL_PREFS_MODE_TABLET;
 	else if(!strcmp(text,"watch"))*mode=SHELL_PREFS_MODE_WATCH;
+	else if(!strcmp(text,"car"))*mode=SHELL_PREFS_MODE_CAR;
 	else{errno=EINVAL;return -1;}
 	return 0;
 }
@@ -612,7 +619,7 @@ fail:
 }
 
 static int shell_prefs_validate(const shell_prefs*prefs){
-	if(!prefs||prefs->mode>SHELL_PREFS_MODE_WATCH||
+	if(!prefs||prefs->mode>SHELL_PREFS_MODE_CAR||
 		prefs->theme>SHELL_PREFS_THEME_HIGH_CONTRAST||
 		!shell_prefs_theme_pack_valid(prefs->theme_pack)||
 		prefs->nav>SHELL_PREFS_NAV_GESTURES||

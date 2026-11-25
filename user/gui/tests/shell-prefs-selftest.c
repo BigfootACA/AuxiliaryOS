@@ -84,6 +84,15 @@ static void test_defaults_and_round_trip(const char*path){
 		!strcmp(shell_prefs_mode_name(second.mode),"handheld")&&
 		shell_prefs_mode_is_mobile(second.mode,1920,1080),
 		"handheld mode selects the landscape mobile shell");
+	check(shell_prefs_parse_mode("car",&second.mode)==0&&
+		second.mode==SHELL_PREFS_MODE_CAR&&
+		!strcmp(shell_prefs_mode_name(second.mode),"car")&&
+		shell_prefs_mode_is_car(second.mode)&&
+		shell_prefs_mode_is_mobile(second.mode,1920,1080),
+		"car mode is explicit, persisted by name, and uses the mobile input surface");
+	errno=0;
+	check(shell_prefs_parse_mode("carriage",&second.mode)<0&&errno==EINVAL,
+		"nearby mode names are rejected");
 }
 
 static void test_parser_errors(const char*path){

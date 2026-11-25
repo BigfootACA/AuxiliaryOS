@@ -251,6 +251,7 @@ VALID_GROUPS="$VALID_GROUPS android-images android-images-fixtures"
 VALID_GROUPS="$VALID_GROUPS jobsched"
 VALID_GROUPS="$VALID_GROUPS resqual"
 VALID_GROUPS="$VALID_GROUPS fastboot"
+VALID_GROUPS="$VALID_GROUPS ff-car"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4 uas"
 VALID_GROUPS="$VALID_GROUPS storage usb"
@@ -5730,6 +5731,12 @@ run_case "gui-shell-prefs" 1 yes \
 expect_in "gui-shell-prefs" "$LOGDIR/gui-shell-prefs.log" \
 	'shell prefs selftest: all checks passed' \
 	'Watch shape and input preferences round-trip and reject invalid values'
+
+run_case "ff-car-shell" 1 yes \
+	"loglevel=6 rdinit=/bin/desktop-shell-selftest poweroff_after_test"
+expect_in "ff-car-shell" "$LOGDIR/ff-car-shell.log" \
+	'desktop-shell selftest: all checks passed' \
+	'Car shell layout keeps large touch controls and accepts invalid geometry safely'
 
 run_case "ff-display-policy" 1 yes \
 	"loglevel=6 rdinit=/bin/desktop-session-selftest poweroff_after_test"

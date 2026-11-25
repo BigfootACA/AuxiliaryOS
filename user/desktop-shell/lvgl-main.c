@@ -3,6 +3,7 @@
 #include"ime-host.h"
 #include"handheld-shell.h"
 #include"axis-navigation.h"
+#include"car-layout.h"
 #include"input-options.h"
 #include"touchpad.h"
 #include"desktop-list.h"
@@ -283,6 +284,7 @@ typedef struct shell_state{
 	shell_prefs_mode fold_mode;
 	bool fold_dirty;
 	bool mode_set;
+	bool car_mode;
 	shell_prefs_mode output_mode;
 	shell_mode_kind ui_mode;
 	bool watch_mode;
@@ -355,6 +357,7 @@ typedef struct shell_state{
 	size_t dock_count;
 	size_t launcher_page;
 	size_t launcher_selection;
+	desktop_shell_car_layout car_layout;
 	shell_launcher_layout launcher_layout;
 	size_t desktop_shortcut_page;
 	size_t desktop_shortcut_selection;
@@ -729,6 +732,11 @@ static uint32_t shell_handheld_focused_window(shell_state*state,uint64_t*birth);
 static int shell_run_handheld_exercise(shell_state*state);
 static int shell_run_launcher_exercise(shell_state*state);
 static void shell_refresh_desktop_shortcut_widgets(shell_state*state);
+static void shell_refresh_car_selection(shell_state*state);
+static void shell_build_mobile_pager(
+	shell_state*state,const desktop_shell_launcher_page*page,
+	int32_t y,uint32_t width,uint32_t height
+);
 static void shell_refresh_desktop_top_widgets(shell_state*state);
 static int shell_build_desktop_shortcut_widgets(shell_state*state,lv_obj_t*screen);
 static void shell_stock_refresh(aux_lv_window*window);
@@ -1842,7 +1850,7 @@ static void shell_usage(const char*name){
 		"  -i, --input=DEVICE       evdev touch/keyboard device (repeatable)\n"
 		"      --input-display=DISPLAY:DEVICE bind input to one display\n"
 		"  -a, --app=NAME=PROGRAM   add or replace an application (repeatable)\n"
-		"  -m, --mode=MODE          auto, desktop, mobile, handheld, tablet, or eink\n"
+		"  -m, --mode=MODE          auto, desktop, mobile, handheld, tablet, eink, watch, or car\n"
 		"  -t, --theme=THEME        dark, light, or high-contrast\n"
 		"      --nav=MODE           buttons or gestures\n"
 		"      --dpi=N              display DPI (default from prefs)\n"
@@ -2953,6 +2961,7 @@ static int shell_apply_eink_policy(aux_lv_window*window,bool enabled){
 
 static int shell_resolve_mode(shell_state*state){
 	shell_prefs_mode mode=state->mode_set?state->output_mode:state->prefs.mode;
+	state->car_mode=shell_prefs_mode_is_car(mode);
 	state->eink_mode=mode==SHELL_PREFS_MODE_EINK;
 	if(shell_apply_eink_policy(state->window,state->eink_mode)<0||
 		shell_apply_eink_policy(state->launcher_window,state->eink_mode)<0||
@@ -3253,14 +3262,18 @@ static void shell_watch_notification_toggle(lv_event_t*event){
 }
 
 static void shell_update_safe_area(shell_state*state){
+	shell_prefs prefs;
+	if(!state)return;
 	if(shell_is_handheld(state)){
 		state->status_h=0;
 		state->nav_h=0;
 		return;
 	}
+	prefs=state->prefs;
+	if(state->car_mode&&prefs.dpi<160U)prefs.dpi=160U;
 	shell_read_rotation(state);
 	shell_prefs_safe_area(
-		&state->prefs,state->width,state->height,state->rotation,
+		&prefs,state->width,state->height,state->rotation,
 		&state->status_h,&state->nav_h
 	);
 }
@@ -4487,6 +4500,31 @@ static void shell_launcher_axis(const struct window_event*event){
 	shell_launcher_set_page(&shell_main,page);
 }
 
+static void shell_car_axis(const struct window_event*event){
+	int steps;
+	size_t selection,page;
+	if(!event||!shell_main.car_mode)return;
+	if(event->input.input_type&&event->input.input_type!=EV_REL)return;
+	steps=desktop_shell_axis_steps(
+		&shell_main.vertical_axis_remainder,&shell_main.horizontal_axis_remainder,
+		event->input.input_code,event->input.input_value
+	);
+	if(!steps||!shell_main.apps.filtered_count)return;
+	selection=desktop_shell_axis_wrap(
+		shell_main.launcher_selection,shell_main.apps.filtered_count,steps
+	);
+	if(selection==shell_main.launcher_selection)return;
+	shell_main.launcher_selection=selection;
+	if(shell_main.car_layout.capacity){
+		page=selection/shell_main.car_layout.capacity;
+		if(page!=shell_main.launcher_page){
+			shell_main.launcher_page=page;
+			shell_refresh_mobile_workspace(&shell_main);
+		}else shell_refresh_car_selection(&shell_main);
+	}
+	(void)shell_present_blit(shell_main.window);
+}
+
 static void shell_launcher_previous(lv_event_t*event){
 	(void)event;
 	if(shell_main.launcher_layout.page.page)
@@ -5626,6 +5664,7 @@ static int shell_launcher_selection_key(shell_state*state,uint16_t code){
 		);
 	}
 	state->launcher_selection=selection;
+	page=state->launcher_layout.page.page;
 	if(selection<state->apps.filtered_count&&state->launcher_layout.page.capacity){
 		if(mobile_home&&!state->search_query_length)
 			dock_count=state->launcher_layout.dock_count;
@@ -5634,7 +5673,10 @@ static int shell_launcher_selection_key(shell_state*state,uint16_t code){
 		if(page!=state->launcher_layout.page.page)state->launcher_page=page;
 	}
 	if(mobile_home){
-		shell_refresh_mobile_workspace(state);
+		if(state->car_mode&&page==state->launcher_layout.page.page)
+			shell_refresh_car_selection(state);
+		else
+			shell_refresh_mobile_workspace(state);
 		(void)shell_present_blit(state->window);
 	}else shell_launcher_needs_refresh=true;
 	return 1;
@@ -5879,6 +5921,11 @@ static int shell_handle_key(shell_state*state,uint16_t code,int32_t value){
 	case KEY_RIGHTSHIFT:state->shift_pressed=pressed;break;
 	}
 	if(value==1){
+		if(state->car_mode&&(code==KEY_ENTER||code==KEY_KPENTER)){
+			size_t selected=shell_launcher_selected_app(state);
+			if(selected<state->apps.count)shell_start_app(state->apps.items[selected].program);
+			return 0;
+		}
 		if(code==KEY_Q&&state->ctrl_pressed&&state->alt_pressed){
 			state->running=false;
 			shell_stopping=1;
@@ -7406,7 +7453,8 @@ static lv_obj_t*shell_create_mobile_layer(lv_obj_t*parent){
 static lv_obj_t*shell_create_mobile_app(
 	shell_state*state,lv_obj_t*parent,size_t app_index,uint32_t width,uint32_t height,bool caption
 ){
-	uint32_t dpi=state->prefs.dpi;
+	uint32_t dpi=state->car_mode&&state->prefs.dpi<160U?
+		160U:state->prefs.dpi;
 	const desktop_shell_launcher_app*app=&state->apps.items[app_index];
 	int32_t inset=(int32_t)shell_prefs_scale(4U,dpi);
 	uint32_t icon_size=shell_prefs_scale(SHELL_MOBILE_ICON_SIZE,dpi);
@@ -7455,6 +7503,136 @@ static lv_obj_t*shell_create_mobile_app(
 		lv_obj_add_state(button,LV_STATE_FOCUS_KEY);
 	lv_obj_add_event_cb(button,shell_launch,LV_EVENT_CLICKED,(void*)app->program);
 	return button;
+}
+
+static lv_obj_t*shell_create_car_app(
+	shell_state*state,lv_obj_t*parent,size_t app_index,
+	uint32_t width,uint32_t height
+){
+	const desktop_shell_launcher_app*app;
+	lv_obj_t*button,*tile,*label;
+	uint32_t dpi,pad,icon_size;
+	if(!state||!parent||app_index>=state->apps.count)return NULL;
+	app=&state->apps.items[app_index];
+	dpi=state->prefs.dpi<160U?160U:state->prefs.dpi;
+	pad=shell_prefs_scale(12U,dpi);
+	icon_size=shell_prefs_scale(64U,dpi);
+	if(icon_size>height/2U)icon_size=height/2U;
+	button=lv_button_create(parent);
+	if(!button)return NULL;
+	lv_obj_set_size(button,(int32_t)width,(int32_t)height);
+	lv_obj_set_style_bg_color(button,state->theme.surface_alt,0);
+	lv_obj_set_style_bg_opa(button,LV_OPA_COVER,0);
+	lv_obj_set_style_bg_color(button,state->theme.accent,LV_STATE_PRESSED);
+	lv_obj_set_style_bg_opa(button,LV_OPA_40,LV_STATE_PRESSED);
+	lv_obj_set_style_border_width(button,0,0);
+	lv_obj_set_style_outline_width(button,shell_prefs_scale(4U,dpi),LV_STATE_FOCUS_KEY);
+	lv_obj_set_style_outline_color(button,state->theme.accent,LV_STATE_FOCUS_KEY);
+	lv_obj_set_style_outline_pad(button,shell_prefs_scale(3U,dpi),LV_STATE_FOCUS_KEY);
+	lv_obj_set_style_radius(button,shell_prefs_scale(18U,dpi),0);
+	lv_obj_set_style_shadow_width(button,0,0);
+	lv_obj_set_style_pad_all(button,(int32_t)pad,0);
+	lv_obj_set_style_pad_row(button,(int32_t)shell_prefs_scale(8U,dpi),0);
+	lv_obj_set_flex_flow(button,LV_FLEX_FLOW_COLUMN);
+	lv_obj_set_flex_align(
+		button,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER
+	);
+	lv_obj_set_user_data(button,(void*)(uintptr_t)(app_index+1U));
+	shell_harden_chrome(button);
+	tile=shell_create_icon_tile(state,button,app->program,icon_size,icon_size);
+	if(tile)lv_obj_set_style_radius(tile,shell_prefs_scale(16U,dpi),0);
+	label=lv_label_create(button);
+	aux_lv_label_setup_ttf(
+		label,aux_lv_font_px(28U),(int32_t)(width>pad*2U?width-pad*2U:width),
+		desktop_shell_launcher_app_title(app)
+	);
+	lv_label_set_long_mode(label,LV_LABEL_LONG_DOT);
+	lv_obj_set_style_text_align(label,LV_TEXT_ALIGN_CENTER,0);
+	lv_obj_set_style_text_color(label,state->theme.foreground,0);
+	shell_harden_chrome(label);
+	lv_obj_add_event_cb(button,shell_launch,LV_EVENT_CLICKED,(void*)app->program);
+	return button;
+}
+
+static void shell_refresh_car_selection(shell_state*state){
+	uint32_t count;
+	if(!state||!state->mobile_app_grid)return;
+	count=lv_obj_get_child_count(state->mobile_app_grid);
+	for(uint32_t index=0;index<count;index++){
+		lv_obj_t*button=lv_obj_get_child(state->mobile_app_grid,(int32_t)index);
+		uintptr_t stored=button?((uintptr_t)lv_obj_get_user_data(button)):0;
+		size_t app_index=stored?stored-1U:DESKTOP_SHELL_KEYBOARD_NO_INDEX;
+		if(app_index<state->apps.count&&app_index==shell_launcher_selected_app(state))
+			lv_obj_add_state(button,LV_STATE_FOCUS_KEY);
+		else if(button)lv_obj_remove_state(button,LV_STATE_FOCUS_KEY);
+	}
+}
+
+static void shell_build_car_home(shell_state*state){
+	uint32_t dpi,edge,pager_h,workspace_h,layout_h;
+	desktop_shell_launcher_page page;
+	lv_obj_t*grid;
+	if(!state)return;
+	dpi=state->prefs.dpi<160U?160U:state->prefs.dpi;
+	edge=shell_prefs_scale(24U,dpi);
+	workspace_h=state->height>state->status_h+state->nav_h?
+		state->height-state->status_h-state->nav_h:1U;
+	pager_h=shell_prefs_scale(56U,dpi);
+	layout_h=workspace_h>pager_h?workspace_h-pager_h:workspace_h;
+	state->search_field=NULL;
+	state->mobile_dock=NULL;
+	state->mobile_app_previous=NULL;
+	state->mobile_app_page=NULL;
+	state->mobile_app_next=NULL;
+	state->mobile_task_grid=NULL;
+	shell_clear_children(state->mobile_workspace);
+	lv_obj_set_style_bg_color(state->mobile_workspace,state->theme.background,0);
+	lv_obj_set_style_bg_opa(state->mobile_workspace,LV_OPA_COVER,0);
+	state->car_layout=desktop_shell_car_layout_make(
+		state->width,layout_h,state->apps.filtered_count,dpi,state->launcher_page
+	);
+	page=desktop_shell_launcher_page_make(
+		state->apps.filtered_count,state->car_layout.capacity?:1U,
+		state->car_layout.page
+	);
+	state->launcher_page=page.page;
+	state->launcher_layout=(shell_launcher_layout){
+		.page=page,.columns=state->car_layout.columns
+	};
+	if(state->apps.filtered_count&&
+		(state->launcher_selection==DESKTOP_SHELL_KEYBOARD_NO_INDEX||
+		state->launcher_selection>=state->apps.filtered_count))
+		state->launcher_selection=page.first;
+	grid=shell_create_mobile_layer(state->mobile_workspace);
+	lv_obj_set_size(
+		grid,(int32_t)(state->width>edge*2U?state->width-edge*2U:state->width),
+		(int32_t)layout_h
+	);
+	lv_obj_align(grid,LV_ALIGN_TOP_MID,0,0);
+	lv_obj_set_style_pad_row(
+		grid,(int32_t)shell_prefs_scale(12U,dpi),0
+	);
+	lv_obj_set_style_pad_column(grid,(int32_t)shell_prefs_scale(12U,dpi),0);
+	lv_obj_set_flex_flow(grid,LV_FLEX_FLOW_ROW_WRAP);
+	lv_obj_set_flex_align(grid,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER);
+	state->mobile_app_grid=grid;
+	for(size_t slot=0;slot<page.shown;slot++){
+		size_t filtered=state->apps.filtered[page.first+slot];
+		(void)shell_create_car_app(
+			state,grid,filtered,state->car_layout.cell_width,
+			state->car_layout.cell_height
+		);
+	}
+	if(page.paged)shell_build_mobile_pager(
+		state,&page,(int32_t)layout_h,state->width,pager_h
+	);
+	if(!state->apps.filtered_count){
+		lv_obj_t*empty=lv_label_create(state->mobile_workspace);
+		aux_lv_label_setup_ttf(empty,aux_lv_font_large(),0,_("No applications"));
+		lv_obj_set_style_text_color(empty,state->theme.foreground,0);
+		lv_obj_center(empty);
+	}
+	shell_refresh_car_selection(state);
 }
 
 /* Page dots between two quiet arrows, which keep a keyboard and accessibility way through the pages. */
@@ -8300,7 +8478,8 @@ static void shell_refresh_mobile_workspace(shell_state*state){
 			shell_destroy_handheld_overlay(state);
 		}
 	}
-	if(state->mobile_view==SHELL_MOBILE_HOME)shell_build_mobile_home(state);
+	if(state->mobile_view==SHELL_MOBILE_HOME&&state->car_mode)shell_build_car_home(state);
+	else if(state->mobile_view==SHELL_MOBILE_HOME)shell_build_mobile_home(state);
 	else if(state->mobile_view==SHELL_MOBILE_TASKS)shell_build_mobile_tasks(state);
 	else shell_build_mobile_app(state);
 	if(state->mobile_view==SHELL_MOBILE_APP&&state->launch_waiting)
@@ -8657,7 +8836,8 @@ static bool shell_update_clock(shell_state*state){
  * a phone; a cutout on the left half swaps them so the clock clears it.
  */
 static void shell_build_status_chrome(shell_state*state){
-	uint32_t dpi=state->prefs.dpi;
+	uint32_t dpi=state->car_mode&&state->prefs.dpi<160U?
+		160U:state->prefs.dpi;
 	lv_obj_t*bar=state->mobile_status,*trail;
 	bool cutout_left=shell_prefs_cutout_left(&state->prefs,state->width,state->height,
 		state->rotation);
@@ -8666,7 +8846,10 @@ static void shell_build_status_chrome(shell_state*state){
 	lv_obj_set_flex_flow(bar,cutout_left?LV_FLEX_FLOW_ROW_REVERSE:LV_FLEX_FLOW_ROW);
 	lv_obj_set_flex_align(bar,LV_FLEX_ALIGN_SPACE_BETWEEN,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
 	state->clock_label=lv_label_create(bar);
-	aux_lv_label_setup_ttf(state->clock_label,aux_lv_font_normal(),0,"--:--");
+	aux_lv_label_setup_ttf(
+		state->clock_label,
+		state->car_mode?aux_lv_font_px(28U):aux_lv_font_normal(),0,"--:--"
+	);
 	trail=lv_obj_create(bar);
 	lv_obj_set_size(trail,LV_SIZE_CONTENT,LV_SIZE_CONTENT);
 	lv_obj_set_style_bg_opa(trail,LV_OPA_TRANSP,0);
@@ -9865,7 +10048,8 @@ static int shell_publish_mobile_workspace_accessibility(shell_state*state){
 				GUI_ACCESSIBILITY_ROLE_LIST_ITEM,
 				shell_accessibility_object_rect(button),desktop_shell_launcher_app_title(&state->apps.items[index]),
 				NULL,state->apps.items[index].program,
-				index==selected?GUI_ACCESSIBILITY_STATE_SELECTED:0,focus_activate,
+				(state->car_mode?index==shell_launcher_selected_app(state):index==selected)?
+					GUI_ACCESSIBILITY_STATE_SELECTED:0,focus_activate,
 				GUI_ACCESSIBILITY_ACTION_ACTIVATE,
 				DESKTOP_SHELL_PRODUCTION_COMMAND_LAUNCH_APP,index
 			)<0)return -1;
@@ -10403,7 +10587,10 @@ static void shell_observe_window_event(
 		state->ctrl_pressed=false;
 		state->meta_pressed=false;
 		state->shift_pressed=false;
-	}else if(event->type==WINDOW_EVENT_POINTER_AXIS)shell_panel_axis(event);
+	}else if(event->type==WINDOW_EVENT_POINTER_AXIS){
+		if(state->car_mode)shell_car_axis(event);
+		else shell_panel_axis(event);
+	}
 }
 
 /*
@@ -10866,6 +11053,7 @@ static int shell_run_launcher_exercise(shell_state*state){
 	);
 	state->launcher_page = 0;
 	state->launcher_selection = DESKTOP_SHELL_KEYBOARD_NO_INDEX;
+	state->form_factor=WINDOW_FORM_FACTOR_DESKTOP;
 	state->prefs.mode = SHELL_PREFS_MODE_DESKTOP;
 	state->requested_mode = SHELL_MODE_DESKTOP;
 	if (shell_build_ui(state) < 0)

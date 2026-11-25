@@ -61,7 +61,7 @@ void desktop_session_options_usage(const char*name){
 		"                            bind an input device to one display\n"
 		"      --touchpad-output DISPLAY\n"
 		"                            route the primary screen touchpad to DISPLAY\n"
-		"  -m, --mode MODE           default for untyped outputs: auto, desktop, mobile, handheld, tablet, eink, watch\n"
+		"  -m, --mode MODE           default for untyped outputs: auto, desktop, mobile, handheld, tablet, eink, watch, or car\n"
 		"      --watch-shape SHAPE   square or round\n"
 		"      --watch-input INPUT   touch, buttons, or mixed\n"
 		"  -t, --theme THEME         dark, light, or high-contrast\n"

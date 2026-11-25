@@ -3,6 +3,7 @@
 #include"../input-options.h"
 #include"../touchpad.h"
 #include"../axis-navigation.h"
+#include"../car-layout.h"
 #include"../desktop-list.h"
 #include"../desktop-shortcuts.h"
 #include"../keyboard-grid.h"
@@ -292,6 +293,31 @@ static void test_registry_launch_identity(void){
 		),"kiosk matching follows the apphost identity after pkgd exits");
 	unlink(path);
 	desktop_shell_launcher_apps_clear(&apps);
+}
+
+static void test_car_layout(void){
+	desktop_shell_car_layout layout;
+	layout=desktop_shell_car_layout_make(1280,720,12,200,0);
+	check(layout.columns==3&&layout.rows==3&&layout.capacity==9&&
+		layout.page==0&&layout.page_count==2&&layout.shown==9&&
+		layout.cell_width>=300&&layout.cell_height>=180,
+		"car layout keeps large touch targets and paginates its controls");
+	layout=desktop_shell_car_layout_make(1280,720,12,200,99);
+	check(layout.page==1&&layout.first==9&&layout.shown==3,
+		"car layout clamps an out-of-range page to the final controls");
+	layout=desktop_shell_car_layout_make(320,180,1,200,0);
+	check(layout.columns==1&&layout.rows==1&&layout.capacity==1&&
+		layout.cell_width>0&&layout.cell_height>0,
+		"car layout keeps one usable target on a small display");
+	layout=desktop_shell_car_layout_make(0,720,1,200,0);
+	check(!layout.capacity&&!layout.page_count,
+		"car layout rejects a missing display width");
+	layout=desktop_shell_car_layout_make(1280,720,1,0,0);
+	check(!layout.capacity&&!layout.page_count,
+		"car layout rejects an unknown density");
+	layout=desktop_shell_car_layout_make(1280,720,0,200,0);
+	check(layout.capacity==9&&layout.page_count==1&&!layout.shown,
+		"car layout keeps an empty control set on a stable page");
 }
 
 static void test_input_options(void){
@@ -1092,6 +1118,7 @@ int main(void){
 	test_axis_navigation();
 	test_mobile_launch_refresh();
 	test_registry_launch_identity();
+	test_car_layout();
 	test_input_options();
 	test_touchpad();
 	test_desktop_list();
