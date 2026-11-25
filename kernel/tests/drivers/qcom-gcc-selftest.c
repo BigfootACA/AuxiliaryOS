@@ -620,6 +620,50 @@ static int qcom_gcc_sm8650_selftest(void){
 		(profile->clocks[id].halt_check&QCOM_BRANCH_VOTED)&&
 		profile->clocks[id].hwcg_bit<32U,
 		"decode branch halt and hardware-gate fields from the table order");
+	{
+		static const struct {
+			unsigned id;
+			const char*name;
+			unsigned reg;
+			uint32_t mask;
+			bool persistent;
+		} branches[]={
+			{12,"gcc_ddrss_gpu_axi_clk",0x71154U,BIT(0),true},
+			{32,"gcc_gpu_gpll0_clk_src",0x52000U,BIT(15),false},
+			{33,"gcc_gpu_gpll0_div_clk_src",0x52000U,BIT(16),false},
+		};
+		for(unsigned i=0;i<ARRAY_SIZE(branches);i++){
+			if(branches[i].id>=profile->num_clocks){
+				check(false,"resolve the SM8650 GPU branch at its binding ID");
+				continue;
+			}
+			desc=&profile->clocks[branches[i].id];
+			volatile uint32_t*reg=(volatile uint32_t*)(fixture+branches[i].reg);
+			clock=(qcom_gcc_clock){.owner=&data,.desc=desc};
+			clock.hw=(clk_hw){.name=desc->name,.ops=qcom_clock_ops(desc->type),.private=&clock};
+			if(!desc->name||strcmp(desc->name,branches[i].name)||desc->type!=QCOM_CLK_BRANCH){
+				check(false,"resolve the SM8650 GPU branch at its binding ID");
+				continue;
+			}
+			if(!branches[i].persistent)
+				check(desc->halt_reg==0,"describe no halt register on SM8650 GPU PLL votes");
+			*reg=BIT(3);
+			check(clock.hw.ops->enable(&clock.hw)==0&&*reg==(BIT(3)|branches[i].mask),
+				"set only the selected SM8650 GPU clock bit");
+			clock.hw.ops->disable(&clock.hw);
+			check(*reg==(BIT(3)|(branches[i].persistent?branches[i].mask:0)),
+				branches[i].persistent?"retain the SM8650 DDRSS GPU AXI gate":
+				"release only the selected SM8650 GPU PLL vote");
+		}
+	}
+	{
+		volatile uint32_t*sleep=(volatile uint32_t*)(fixture+0x52150U);
+		volatile uint32_t*active=(volatile uint32_t*)(fixture+0x5214cU);
+		*sleep=BIT(4)|BIT(3)|BIT(1);
+		*active=BIT(4)|BIT(0);
+		check(qcom_gcc_initialize(&data)==0&&!*sleep&&*active==(BIT(4)|BIT(0)),
+			"clear every SM8650 GDSC sleep vote without touching active votes");
+	}
 	data.profile=sm8750;
 	check(qcom_gcc_validate(&data)==0,"validate the SM8750 profile through shared PLL code");
 	data.profile=profile;
