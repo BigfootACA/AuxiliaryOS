@@ -39,6 +39,7 @@
 #include<kernel/task/task.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/tests/ipcbus-wait.h>
+#include<kernel/tests/system-memory.h>
 #include"../../ipc/ipcbus/ipcbus-private.h"
 #include"../../drivers/base/bus-private.h"
 #include"../../kernel/log/log-private.h"
@@ -1277,11 +1278,88 @@ static void system_proc_formatter_tests(void){
 	free(text.data);
 }
 
+static int system_memory_fixture_worker(void*data){
+	bool*denied=data;
+	system_memory sample;
+	system_memory_get(&sample);
+	*denied=system_memory_selftest_override(NULL)==EBUSY&&
+		system_memory_selftest_override(&sample)==EBUSY;
+	return 0;
+}
+
+static void system_memory_object_tests(void){
+	system_memory live,memory;
+	system_memory sample={
+		.sample_ns=17,
+		.total_bytes=512ULL*1024*1024,
+		.free_bytes=64ULL*1024*1024,
+		.have_available=true,
+		.available_bytes=96ULL*1024*1024,
+	};
+	ipcbus_view view={0};
+	int64_t value=0,total=0;
+	bool denied=false;
+	int code=-1;
+
+	system_memory_get(&live);
+	int r=system_memory_selftest_override(&sample);
+
+	check(!r,"install a fixed system memory sample");
+	if(r)return;
+	system_memory_get(&memory);
+	check(!system_property("Memory",&view)&&
+		ipcbus_view_int(ipcbus_view_get(view,"total_bytes"),&total)&&
+		total==(int64_t)memory.total_bytes&&
+		ipcbus_view_int(ipcbus_view_get(view,"free_bytes"),&value)&&
+		value==(int64_t)memory.free_bytes&&
+		ipcbus_view_is_null(ipcbus_view_get(view,"buffers_bytes"))&&
+		ipcbus_view_is_null(ipcbus_view_get(view,"slab_bytes")),
+		"system Memory uses the same byte counters as procfs");
+	task*worker=task_create_kernel_ex("memory-fixture",system_memory_fixture_worker,
+		&denied,TASK_PRIORITY_DEFAULT,false);
+	bool started=worker&&!task_start(worker);
+
+	check(started&&!task_join(worker,&code)&&!code&&denied,
+		"another task cannot replace or remove the memory sample");
+	if(worker&&!started)task_free(worker);
+	for(unsigned int i=0;i<2;i++){
+		text_buffer text={0};
+		char expected[96];
+		int64_t sampled=0;
+
+		sample.sample_ns++;
+		sample.free_bytes+=PAGE_SIZE;
+		check(!system_memory_selftest_override(&sample),
+			"advance the controlled memory sample");
+		check(!system_property("Memory",&view)&&
+			ipcbus_view_int(ipcbus_view_get(view,"sample_ns"),&sampled)&&
+			sampled==(int64_t)sample.sample_ns&&
+			ipcbus_view_int(ipcbus_view_get(view,"free_bytes"),&value)&&
+			value==(int64_t)sample.free_bytes,
+			"lazy Memory getter observes the exact updated sample");
+		int len=snprintf(expected,sizeof(expected),
+			"MemTotal:       %8llu kB\nMemFree:        %8llu kB\n",
+			(unsigned long long)(sample.total_bytes/1024),
+			(unsigned long long)(sample.free_bytes/1024));
+
+		check(len>0&&len<sizeof(expected)&&!build_meminfo(&text)&&text.data&&
+			!strncmp(text.data,expected,(size_t)len),
+			"proc meminfo formats the identical sample in KiB");
+		free(text.data);
+	}
+	check(!system_memory_selftest_override(NULL),"remove the fixed memory sample");
+	system_memory_get(&memory);
+	check(memory.total_bytes==live.total_bytes&&memory.sample_ns!=sample.sample_ns,
+		"memory accounting resumes live sampling after the fixture");
+}
+
 static void system_object_tests(void){
 	kernel_identity identity;
 	ipcbus_view view={0};
 	size_t rlen=0;
 	int64_t value=0,generation=0;
+
+	system_memory_object_tests();
 	system_identity_get(&identity);
 	system_memory_formatter_tests();
 	check(!system_property("Uptime",&view)&&

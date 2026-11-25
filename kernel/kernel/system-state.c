@@ -16,6 +16,9 @@
 #include<kernel/mm/vma.h>
 #include<kernel/mm/swap.h>
 #include<kernel/time/timer.h>
+#ifdef CONFIG_FULL_SELFTEST
+#include<kernel/tests/system-memory.h>
+#endif
 
 static mutex state_lock=mutex_initiator("system-state");
 static uint64_t state_generation=1;
@@ -27,6 +30,26 @@ void system_memory_set_test_hook(system_memory_test_hook hook,void*data){
 	memory_test_hook=hook;
 	memory_test_data=data;
 }
+
+#ifdef CONFIG_FULL_SELFTEST
+static task*memory_test_owner;
+static system_memory memory_test_sample;
+
+int system_memory_selftest_override(const system_memory*sample){
+	task*self=task_current();
+	int r=0;
+	if(!self)return EINVAL;
+	mutex_lock_uninterruptible(&state_lock);
+	if(memory_test_owner&&memory_test_owner!=self){
+		r=EBUSY;
+	}else{
+		memory_test_owner=sample?self:NULL;
+		memory_test_sample=sample?*sample:(system_memory){0};
+	}
+	mutex_unlock(&state_lock);
+	return r;
+}
+#endif
 
 #if defined(__aarch64__)
 #define SYSTEM_CPU_MODEL "ARMv8 Processor rev 0"
@@ -84,6 +107,16 @@ void system_memory_get(system_memory*out){
 		memory_test_hook(out,memory_test_data);
 		return;
 	}
+#ifdef CONFIG_FULL_SELFTEST
+	/* Property getters run on workers and share the fixture's sample. */
+	mutex_lock_uninterruptible(&state_lock);
+	if(memory_test_owner){
+		*out=memory_test_sample;
+		mutex_unlock(&state_lock);
+		return;
+	}
+	mutex_unlock(&state_lock);
+#endif
 	memzero(out,sizeof(*out));
 	size_t total=mm_page_total_count(),free=mm_page_free_count();
 	out->sample_ns=system_sample_ns();
