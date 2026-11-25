@@ -74,9 +74,11 @@ int acpi_snapshot_materialize(const acpi_snapshot*snapshot,const acpi_region reg
 	memset(root_table+root_length,0,root_node->length-root_length);
 	root_header->length=root_length;
 	rsdp->rsdt=0;
-	rsdp->xsdt=0;
-	if(graph->root64)rsdp->xsdt=root_address;
-	else rsdp->rsdt=root_address;
+	if(root->length>=sizeof(acpi_rsdp)){
+		rsdp->xsdt=0;
+		if(graph->root64)rsdp->xsdt=root_address;
+	}else if(graph->root64)return EINVAL;
+	if(!graph->root64)rsdp->rsdt=root_address;
 	for(unsigned i=0;i<graph->root_count;i++){
 		uint64_t address=node_address(snapshot,graph->roots[i],regions);
 		uint8_t*entry=root_table+sizeof(acpi_header)+i*entry_size;

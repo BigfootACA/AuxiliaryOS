@@ -428,6 +428,42 @@ static void legacy_tests(acpi_fixture*fixture){
 	snapshot=acpi_snapshot_capture(FIXTURE_PHYSICAL,read_fixture,fixture);
 	check(snapshot&&!acpi_snapshot_size(snapshot,ACPI_REGION_NVS),"do not invent a FACS or NVS allocation for hardware-reduced firmware");
 	acpi_snapshot_unref(snapshot);
+	fixture_reset(fixture);
+	acpi_rsdp*legacy_rsdp=(void*)fixture->bytes;
+	legacy_rsdp->revision=0;
+	legacy_rsdp->length=0;
+	legacy_rsdp->xsdt=0;
+	legacy_rsdp->rsdt=FIXTURE_PHYSICAL+FIXTURE_RSDT;
+	finish_rsdp(legacy_rsdp);
+	header_at(fixture,FIXTURE_RSDT,"RSDT",sizeof(acpi_header)+sizeof(uint32_t));
+	uint32_t legacy_fadt=FIXTURE_PHYSICAL+FIXTURE_FADT;
+	memcpy(fixture->bytes+FIXTURE_RSDT+sizeof(acpi_header),&legacy_fadt,sizeof(legacy_fadt));
+	finish_header((void*)(fixture->bytes+FIXTURE_RSDT));
+	snapshot=acpi_snapshot_capture(FIXTURE_PHYSICAL,read_fixture,fixture);
+	check(snapshot!=NULL,"capture an ACPI 1.0 RSDP for relocation");
+	if(snapshot){
+		acpi_region regions[ACPI_REGION_COUNT]={0};
+		for(unsigned i=0;i<ACPI_REGION_COUNT;i++){
+			regions[i].size=acpi_snapshot_size(snapshot,i);
+			regions[i].data=malloc(regions[i].size);
+			regions[i].physical=i==ACPI_REGION_NVS?UINT64_C(0x60000000):UINT64_C(0x50000000);
+		}
+		if(regions[ACPI_REGION_RECLAIM].data&&regions[ACPI_REGION_NVS].data){
+			check(!acpi_snapshot_materialize(snapshot,regions),
+				"relocate an ACPI 1.0 RSDP with its RSDT");
+			acpi_rsdp*relocated=regions[ACPI_REGION_RECLAIM].data;
+			acpi_header*rsdt=(void*)((uint8_t*)relocated+
+				(relocated->rsdt-regions[ACPI_REGION_RECLAIM].physical));
+			check(!memcmp(rsdt->signature,"RSDT",4)&&
+				rsdt->length==sizeof(acpi_header)+sizeof(uint32_t),
+				"preserve the relocated RSDT beside a legacy RSDP");
+			check(!acpi_source_walk(regions[ACPI_REGION_RECLAIM].physical,
+				read_regions,NULL,regions),
+				"walk the complete relocated ACPI 1.0 graph");
+		}else check(false,"allocate ACPI 1.0 relocation storage");
+		for(unsigned i=0;i<ACPI_REGION_COUNT;i++)free(regions[i].data);
+		acpi_snapshot_unref(snapshot);
+	}
 }
 
 static void export_tests(void){
