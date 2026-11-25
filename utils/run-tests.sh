@@ -1615,9 +1615,11 @@ if group_selected product;then
 		"product command links, copying and multicall dispatch work through kifs"
 fi
 
-run_case "multiuser-catalog" 2 yes "loglevel=6 poweroff_after_test ktest_only=user-catalog"
+run_case "multiuser-catalog" 2 yes "loglevel=6 poweroff_after_test ktest_only=user-catalog,user-store"
 expect_in "multiuser-catalog" "$LOGDIR/multiuser-catalog.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' "managed user catalog checks pass"
+expect_in "multiuser-catalog" "$LOGDIR/multiuser-catalog.log" \
+	'pass: both actual users retain their own marker' "managed account data isolation ran"
 
 run_case "fileio" 2 yes "loglevel=6 poweroff_after_test ktest_only=file-io"
 run_case "vfs-parity" 2 yes "loglevel=6 poweroff_after_test ktest_only=vfs-parity"

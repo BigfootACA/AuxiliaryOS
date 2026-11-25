@@ -278,6 +278,7 @@ extern void test_creds(void);
 extern void test_fsperm(void);
 extern void test_vfs_parity(void);
 extern void test_user_catalog(void);
+extern void test_user_store(void);
 extern void test_procctl(void);
 extern void test_pdeath_many(void);
 extern void test_syscall_linux(void);
@@ -12301,7 +12302,7 @@ int main(int argc,char**argv){
 			{"role", test_roles},
 			{"creds",test_creds},{"fsperm",test_fsperm},{"toolbox-ps",test_toolbox_ps_fields},
 			{"vfs-parity",test_vfs_parity},
-			{"user-catalog",test_user_catalog},
+			{"user-catalog",test_user_catalog},{"user-store",test_user_store},
 			{"ktools",test_ktools},{"ktools-sysfs",test_ktools_sysfs_status},
 			{"ktools-sysfs-errors",test_ktools_sysfs_errors},
 			{"ktools-sysfs-perm",test_ktools_sysfs_write_permission},
@@ -12481,6 +12482,7 @@ int main(int argc,char**argv){
 	ktest_access_run(NULL);
 	RUN_TEST(test_fsperm);
 	RUN_TEST(test_user_catalog);
+	RUN_TEST(test_user_store);
 	RUN_TEST(test_procctl);
 	RUN_TEST(test_cgroup);
 	RUN_TEST(test_namespace);
