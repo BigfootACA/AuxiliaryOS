@@ -24,6 +24,37 @@ static uint64_t chosen_address(const void*tree,int chosen,const char*name){
 	return 0;
 }
 
+static bool node_enabled(const void*tree,int node){
+	int length;
+	const char*status=fdt_getprop(tree,node,"status",&length);
+	if(!status||length<=0)return true;
+	return !strcmp(status,"okay")||!strcmp(status,"ok");
+}
+
+static bool has_memory(const void*tree){
+	int root=fdt_path_offset(tree,"/");
+	if(root<0)return false;
+	int address_cells=fdt_address_cells(tree,root),size_cells=fdt_size_cells(tree,root);
+	if(address_cells<1||size_cells<1)return false;
+	int node;
+	fdt_for_each_subnode(node,tree,root){
+		int length;
+		const char*type=fdt_getprop(tree,node,"device_type",&length);
+		const fdt32_t*reg;
+		int tuple=(address_cells+size_cells)*sizeof(*reg);
+		if(!type||length!=(int)sizeof("memory")||memcmp(type,"memory",length)||
+			!node_enabled(tree,node)||!(reg=fdt_getprop(tree,node,"reg",&length))||
+			length<tuple||length%tuple)continue;
+		for(int at=0;at<length;at+=tuple){
+			uint64_t size=0;
+			for(int cell=0;cell<size_cells;cell++)
+				size=(size<<32)|fdt32_to_cpu(reg[at+address_cells+cell]);
+			if(size)return true;
+		}
+	}
+	return false;
+}
+
 static int remove_old_reservations(void*tree,uint64_t old_tree,size_t tree_size,uint64_t initrd,uint64_t end){
 	int count=fdt_num_mem_rsv(tree);
 	if(count<0)return EINVAL;
@@ -74,6 +105,10 @@ int boot_fdt_native_copy(
 	if(initrd_size){
 		if(fdt_setprop_u64(tree,chosen,"linux,initrd-start",initrd)||fdt_setprop_u64(tree,chosen,"linux,initrd-end",initrd+initrd_size))goto invalid;
 		if(fdt_add_mem_rsv(tree,initrd,initrd_size))goto invalid;
+	}
+	if(!has_memory(tree)){
+		error=ENOTSUP;
+		goto fail;
 	}
 	if(fdt_pack(tree))goto invalid;
 	*out_size=fdt_totalsize(tree);

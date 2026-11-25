@@ -2,7 +2,12 @@
 
 #define TAG "kexec-native-test"
 #include"../../kexec/kexec-private.h"
+#include"../../kexec/linux/linux-private.h"
+#include<kernel/core/sections.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/task/fd.h>
 #include<kernel/tests/selftest.h>
+#include<libfdt.h>
 
 static unsigned passed,failed;
 
@@ -16,6 +21,95 @@ typedef struct reader_context{
 	unsigned calls;
 	unsigned fail_call;
 }reader_context;
+
+typedef struct fake_file{
+	const uint8_t*data;
+	size_t size;
+}fake_file;
+
+static int fake_get_size(file*fo,size_t*size){
+	fake_file*input=fo->userdata;
+	*size=input->size;
+	return 0;
+}
+
+static int fake_read(file*fo,void*buffer,size_t length,size_t*reads,off_t*position){
+	fake_file*input=fo->userdata;
+	if(!position||*position<0||(uint64_t)*position>input->size)return EINVAL;
+	size_t count=MIN(length,input->size-(size_t)*position);
+	memcpy(buffer,input->data+(size_t)*position,count);
+	*position+=count;
+	if(reads)*reads=count;
+	return 0;
+}
+
+static const file_operations fake_file_ops={
+	.read=fake_read,
+	.get_size=fake_get_size,
+};
+
+static void*test_fdt(bool memory){
+	void*tree=calloc(1,4096);
+	if(!tree)return NULL;
+	if(fdt_create_empty_tree(tree,4096)||
+		fdt_setprop_u32(tree,0,"#address-cells",2)||
+		fdt_setprop_u32(tree,0,"#size-cells",2))goto fail;
+	if(memory){
+		int node=fdt_add_subnode(tree,0,"memory@90000000");
+		fdt32_t reg[]={cpu_to_fdt32(0x90000000),cpu_to_fdt32(0x100000)};
+		if(node<0||fdt_setprop_string(tree,node,"device_type","memory")||
+			fdt_setprop(tree,node,"reg",reg,sizeof(reg)))goto fail;
+	}
+	return tree;
+fail:
+	free(tree);
+	return NULL;
+}
+
+static void*test_image(size_t*length){
+	uint8_t*bytes=calloc(1,PAGE_SIZE);
+	if(!bytes)return NULL;
+	arm64_image_header header={
+		.image_size=PAGE_SIZE,
+		.flags=ARM64_IMAGE_ANY_PHYSICAL_BASE,
+		.magic=ARM64_IMAGE_MAGIC,
+	};
+	memcpy(bytes,&header,sizeof(header));
+	*length=PAGE_SIZE;
+	return bytes;
+}
+
+static int build_file(const void*tree,kexec_linux_image**image){
+	fd_table*saved=task_current()->files,*temporary=NULL;
+	if(!saved){
+		temporary=fdtable_new();
+		if(!temporary)return ENOMEM;
+		task_current()->files=temporary;
+	}
+	size_t length=0;
+	uint8_t*bytes=test_image(&length);
+	fake_file input={.data=bytes,.size=length};
+	file*fo=bytes?file_new():NULL;
+	int error=bytes?0:ENOMEM,descriptor=-1;
+	if(fo){
+		fo->flags=FILE_READ;
+		fo->ops=&fake_file_ops;
+		fo->userdata=&input;
+		descriptor=fd_install(fo,0,0);
+		if(descriptor<0)error=-descriptor;
+	}else if(!error)error=errno?:ENOMEM;
+	void*saved_fdt=fdt_virt_address;
+	fdt_virt_address=(void*)tree;
+	if(!error)error=kexec_linux_build_file(NULL,descriptor,-1,0,0,KEXEC_FILE_NO_INITRAMFS,image);
+	fdt_virt_address=saved_fdt;
+	if(descriptor>=0)fd_close(descriptor);
+	free(bytes);
+	if(temporary){
+		task_current()->files=NULL;
+		fdtable_unref(temporary);
+	}
+	return error;
+}
 
 static int pattern_reader(void*context,size_t offset,void*buffer,size_t size){
 	reader_context*reader=context;
@@ -176,12 +270,23 @@ static void control_exclusion(void){
 	check(!kexec_plan_destroy(plan),"release the control-exclusion fixture");
 }
 
+static void file_without_memory(void){
+	void*tree=test_fdt(false);
+	kexec_linux_image*image=NULL;
+	if(!check(tree!=NULL,"build an EFI transport tree without memory banks"))return;
+	int error=build_file(tree,&image);
+	check(error==ENOTSUP&&!image,"native Image loading rejects a DTB that publishes no usable RAM");
+	kexec_linux_image_destroy(image);
+	free(tree);
+}
+
 static int selftest(void){
 	passed=failed=0;
 	stream_and_entry();
 	large_stage();
 	reserved_range();
 	control_exclusion();
+	file_without_memory();
 	log_info("native kexec core self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }
