@@ -24,6 +24,7 @@ extern void test_umount_detach_race(void);
 extern void test_bind_isolation(void);
 extern void test_chroot_bind_alias_parent(void);
 extern void test_open_link_errors(void);
+extern void test_non_mount_eagain(void);
 extern void test_path(void);
 extern void test_read(void);
 extern void test_read_all(void);

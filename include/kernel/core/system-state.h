@@ -69,6 +69,8 @@ extern uint64_t system_generation(void);
 extern void system_note_identity_change(void);
 extern void system_identity_get(kernel_identity*out);
 extern void system_memory_get(system_memory*out);
+typedef void(*system_memory_test_hook)(system_memory*out,void*data);
+extern void system_memory_set_test_hook(system_memory_test_hook hook,void*data);
 extern void system_uptime_get(system_uptime*out);
 extern void system_load_get(system_load*out);
 extern int system_cpu_topology_get(system_cpu**rows,system_snapshot_info*info);

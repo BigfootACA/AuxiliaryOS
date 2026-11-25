@@ -13,6 +13,7 @@ static int fs_self_test(void){
 	test_read_all();
 	test_readdir();
 	test_open_link_errors();
+	test_non_mount_eagain();
 	test_map();
 #ifdef CONFIG_MODULE_SELFTEST
 	test_module_restart();

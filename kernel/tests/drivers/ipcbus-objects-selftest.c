@@ -617,6 +617,87 @@ static int system_property(const char*name,ipcbus_view*out){
 	return object_property("/kernel/system",name,out);
 }
 
+typedef struct system_memory_formatter_fixture{
+	system_memory sample;
+	unsigned calls;
+	bool corrupt_second;
+}system_memory_formatter_fixture;
+
+static void system_memory_formatter_hook(system_memory*out,void*data){
+	system_memory_formatter_fixture*fixture=data;
+	*out=fixture->sample;
+	fixture->calls++;
+	if(fixture->corrupt_second&&fixture->calls==2){
+		out->free_bytes=out->total_bytes;
+		out->available_bytes=out->free_bytes;
+	}
+}
+
+static bool system_memory_text_value(
+	const char*text,const char*key,uint64_t*out
+){
+	const char*value=strstr(text,key);
+	if(!value)return false;
+	value+=strlen(key);
+	while(*value==' '||*value=='\t')value++;
+	*out=strtoull(value,NULL,10)*1024;
+	return true;
+}
+
+static bool system_memory_property_value(
+	ipcbus_view view,const char*key,uint64_t*out
+){
+	int64_t value;
+	if(!ipcbus_view_int(ipcbus_view_get(view,key),&value)||value<0)return false;
+	*out=(uint64_t)value;
+	return true;
+}
+
+static void system_memory_formatter_tests(void){
+	system_memory_formatter_fixture fixture={
+		.sample={
+			.sample_ns=123456789,
+			.total_bytes=128*PAGE_SIZE,
+			.free_bytes=48*PAGE_SIZE,
+			.have_available=true,
+			.available_bytes=48*PAGE_SIZE,
+		},
+	};
+	text_buffer text={0};
+	ipcbus_view view={0};
+	uint64_t proc_total,proc_free,proc_available;
+	uint64_t bus_total,bus_free,bus_available;
+	system_memory_set_test_hook(system_memory_formatter_hook,&fixture);
+	check(!build_meminfo(&text)&&text.data&&
+		system_memory_text_value(text.data,"MemTotal:",&proc_total)&&
+		system_memory_text_value(text.data,"MemFree:",&proc_free)&&
+		system_memory_text_value(text.data,"MemAvailable:",&proc_available),
+		"proc meminfo exposes the fixed memory snapshot");
+	check(!system_property("Memory",&view)&&
+		system_memory_property_value(view,"total_bytes",&bus_total)&&
+		system_memory_property_value(view,"free_bytes",&bus_free)&&
+		system_memory_property_value(view,"available_bytes",&bus_available)&&
+		proc_total==bus_total&&proc_free==bus_free&&
+		proc_available==bus_available&&
+		bus_total==fixture.sample.total_bytes&&
+		bus_free==fixture.sample.free_bytes&&
+		bus_available==fixture.sample.available_bytes,
+		"procfs and IPCBUS format the same memory snapshot counters");
+	free(text.data);
+	text=(text_buffer){0};
+	fixture.calls=0;
+	fixture.corrupt_second=true;
+	system_memory_set_test_hook(system_memory_formatter_hook,&fixture);
+	check(!build_meminfo(&text)&&text.data&&
+		!system_property("Memory",&view)&&
+		system_memory_text_value(text.data,"MemFree:",&proc_free)&&
+		system_memory_property_value(view,"free_bytes",&bus_free)&&
+		proc_free!=bus_free,
+		"memory counter mismatch is rejected by the formatter comparison");
+	free(text.data);
+	system_memory_set_test_hook(NULL,NULL);
+}
+
 static int property_string(const char*path,const char*name,char*out,size_t cap){
 	ipcbus_view view;
 	if(object_property(path,name,&view))return errno?:EIO;
@@ -1197,21 +1278,12 @@ static void system_proc_formatter_tests(void){
 }
 
 static void system_object_tests(void){
-	system_memory memory;
 	kernel_identity identity;
 	ipcbus_view view={0};
 	size_t rlen=0;
-	int64_t value=0,total=0,generation=0;
-	system_memory_get(&memory);
+	int64_t value=0,generation=0;
 	system_identity_get(&identity);
-	check(!system_property("Memory",&view)&&
-		ipcbus_view_int(ipcbus_view_get(view,"total_bytes"),&total)&&
-		total==(int64_t)memory.total_bytes&&
-		ipcbus_view_int(ipcbus_view_get(view,"free_bytes"),&value)&&
-		value==(int64_t)memory.free_bytes&&
-		ipcbus_view_is_null(ipcbus_view_get(view,"buffers_bytes"))&&
-		ipcbus_view_is_null(ipcbus_view_get(view,"slab_bytes")),
-		"system Memory uses the same byte counters as procfs");
+	system_memory_formatter_tests();
 	check(!system_property("Uptime",&view)&&
 		ipcbus_view_int(ipcbus_view_get(view,"uptime_ns"),&value)&&value>0&&
 		ipcbus_view_is_null(ipcbus_view_get(view,"idle_cpu_ns")),

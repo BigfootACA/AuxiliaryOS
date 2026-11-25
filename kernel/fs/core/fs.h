@@ -110,6 +110,10 @@ typedef void(*filesystem_mount_restart_test_hook)(void*);
 extern void filesystem_set_mount_restart_test_hook(
 	filesystem_mount_restart_test_hook hook,void*context
 );
+typedef void(*filesystem_mount_restart_expired_test_hook)(void*,uint64_t,uint64_t);
+extern void filesystem_set_mount_restart_expired_test_hook(
+	filesystem_mount_restart_expired_test_hook hook,void*context
+);
 typedef void(*file_create_test_hook)(void*);
 extern void file_create_set_test_hook(file_create_test_hook hook,void*context);
 extern int filesystem_lookup_mount_checked(const char*path,filesystem**out);
