@@ -136,6 +136,7 @@ VALID_GROUPS="$VALID_GROUPS desktop-shell-taskbar"
 VALID_GROUPS="$VALID_GROUPS desktop-shell-network"
 VALID_GROUPS="$VALID_GROUPS gui-cutout"
 VALID_GROUPS="$VALID_GROUPS gui-rotation"
+VALID_GROUPS="$VALID_GROUPS gui-watch-ambient"
 VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fat fd exec mm"
 VALID_GROUPS="$VALID_GROUPS libinstall"
 VALID_GROUPS="$VALID_GROUPS of-api uefi all-smp1 memtest initrd irq logger drivers user zram"
@@ -3036,6 +3037,11 @@ run_case "ff-eink-static" 1 yes \
 expect_in "ff-eink-static" "$LOGDIR/ff-eink-static.log" \
 	'ff-eink: all checks passed' \
 	'E-ink policy keeps updates slow, bounded, and animation-free'
+
+run_case "gui-watch-ambient" 1 yes "loglevel=6 rdinit=/bin/gui-watch-ambient-selftest poweroff_after_test"
+expect_in "gui-watch-ambient" "$LOGDIR/gui-watch-ambient.log" \
+	'gui watch ambient selftest: all checks passed' \
+	'ambient scene scheduling, black background and burn-in bounds pass'
 
 run_case "gui-window-configuration" 1 yes \
 	"loglevel=6 rdinit=/bin/gui-window-configuration-selftest poweroff_after_test"

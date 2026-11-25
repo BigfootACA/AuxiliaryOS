@@ -27,6 +27,7 @@ target-user-gui-lvgl += $(O)/user/gui/live-wallpaper-client.c.o
 target-user-gui-lvgl += $(O)/user/gui/gesture.c.o
 target-user-gui-lvgl += $(O)/user/gui/safe-area.c.o
 target-user-gui-lvgl += $(O)/user/gui/eink.c.o
+target-user-gui-lvgl += $(O)/user/gui/watch-ambient.c.o
 target-user-gui-lvgl += $(O)/user/gui/i18n.c.o
 target-user-gui-lvgl += $(O)/user/gui/lvgl-fonts.c.o
 target-user-gui-lvgl += $(O)/user/gui/lvgl-material.c.o
@@ -265,6 +266,12 @@ $(O)/user/gui-cutout-selftest.elf: $(target-user-gui-cutout-selftest)
 gui-cutout-selftest: $(O)/user/gui-cutout-selftest.elf
 .PHONY: gui-cutout-selftest
 
+target-user-gui-watch-ambient-selftest += $(O)/user/gui/tests/watch-ambient-selftest.c.o
+target-user-gui-watch-ambient-selftest += $(O)/user/gui/watch-ambient.c.o
+$(O)/user/gui-watch-ambient-selftest.elf: $(target-user-gui-watch-ambient-selftest)
+
+gui-watch-ambient-selftest: $(O)/user/gui-watch-ambient-selftest.elf
+.PHONY: gui-watch-ambient-selftest
 target-user-gui-window-client-selftest += $(O)/user/gui/tests/window-client-selftest.c.o
 target-user-gui-window-client-selftest += $(O)/user/gui/tests/window-fake.c.o
 target-user-gui-window-client-selftest += $(O)/user/libgui.so

@@ -78,6 +78,7 @@ test-applets := app-launcher-selftest assistive-selftest \
 	gui-gfx2d-bench gui-gfx2d-selftest gui-i18n-selftest \
 	gui-cutout-selftest gui-image-animation-selftest \
 	gui-lvgl-selftest gui-rotation-selftest gui-shell-prefs-selftest \
+	gui-watch-ambient-selftest \
 	gui-simd-selftest gui-terminal-protocol-selftest \
 	gui-window-client-selftest gui-window-configuration-selftest \
 	gui-xml-selftest hive-parsing httpd-selftest \
