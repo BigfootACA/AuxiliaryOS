@@ -118,6 +118,10 @@ KIFS_BIN(userdata_resize,userdata-resize)
 #endif
 KIFS_APP(sshd,nettools)
 KIFS_BIN(logd,logd)
+#ifdef CONFIG_USB_GADGET
+KIFS_BIN(mtpd,mtpd)
+KIFS_UNIT(unit_mtpd,mtpd)
+#endif
 KIFS_BIN(pkgd,pkgd)
 KIFS_APP(script,scriptd)
 KIFS_APP(script-check,scriptd)

@@ -20,6 +20,10 @@ kifs-units := confd auxos-meta auxinstall sshd logd syslog getty bootmgrd storag
 	dhcpd dnsd dnsd-socket modemd app-registry thermal-status httpd vmmgrd bootctrl mount-manager standbyd usbd fastboot-installd deviced powerd
 kifs-units += emulated-input
 	kifs-units += file-chooser-activity input-activity message-activity
+ifeq ($(CONFIG_USB_GADGET),y)
+kifs-programs += mtpd
+kifs-units += mtpd
+endif
 kifs-libraries += libext4 libmkfs
 kifs-test-units := test-firmware-access test-battstats test-link-abi role-probe \
 	test-role-service test-role-power test-role-usb test-role-device \

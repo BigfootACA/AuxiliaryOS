@@ -16,3 +16,5 @@ include $(TOPDIR)/kernel/drivers/usb/gadget/storage/Makefile
 target-kernel-drivers-usb-gadget += $(target-kernel-drivers-usb-gadget-storage)
 include $(TOPDIR)/kernel/drivers/usb/gadget/fastboot/Makefile
 target-kernel-drivers-usb-gadget += $(target-kernel-drivers-usb-gadget-fastboot)
+include $(TOPDIR)/kernel/drivers/usb/gadget/still-image/Makefile
+target-kernel-drivers-usb-gadget += $(target-kernel-drivers-usb-gadget-still-image)

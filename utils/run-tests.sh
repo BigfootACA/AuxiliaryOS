@@ -568,6 +568,7 @@ VALID_GROUPS="$VALID_GROUPS remoteproc-reference"
 VALID_GROUPS="$VALID_GROUPS battstats trace pdeath pdeath-zombie"
 VALID_GROUPS="$VALID_GROUPS workingset"
 VALID_GROUPS="$VALID_GROUPS backup"
+VALID_GROUPS="$VALID_GROUPS usb-media"
 
 validate_group_registry(){
 	local name base
@@ -811,6 +812,7 @@ group_runs_case(){
 		shmem-uncached-smp1|shmem-uncached-smp4)group_matches_case shmem-uncached;;
 		ufs-write-smp1|ufs-write-persist-smp1|ufs-write-bench-smp1|ufs-write-lun-smp1)group_matches_case ufs-write;;
 		image-user)group_matches_case image;;
+		usb-media-gadget|usb-media-service)group_matches_case usb-media;;
 		media-gst)group_matches_case media;;
 		ff-stopped-draw|ff-idle-wakeups)group_matches_case activity-lifecycle||group_matches_case ff;;
 		wallpaperd|wallpaper-shell)group_matches_case wallpaper;;
@@ -5335,6 +5337,14 @@ if group_selected zipfs;then
 		"filesystem regressions including long zipfs symlinks pass"
 fi
 
+if [ "${CONFIG_USB_GADGET:-n}" = y ]&&[ "${CONFIG_SELFTEST:-n}" = y ];then
+	run_case "usb-media-gadget" 2 yes "loglevel=6 driver_selftest=usb-still-image kernel_only_test"
+	expect_in "usb-media-gadget" "$LOGDIR/usb-media-gadget.log" \
+		'USB still image selftest: [1-9][0-9]* passed, 0 failed' "USB still image function and transport checks pass"
+	run_case "usb-media-service" 1 yes "loglevel=6 rdinit=/bin/mtpd-selftest poweroff_after_test"
+	expect_in "usb-media-service" "$LOGDIR/usb-media-service.log" \
+		'MTP/PTP selftest: [1-9][0-9]* passed, 0 failed' "MTP/PTP responder and export checks pass"
+fi
 run_case "kconf" 1 yes "loglevel=6 driver_selftest=kconf kernel_only_test"
 expect_in "kconf" "$LOGDIR/kconf.log" \
 	'kconf self test done: [1-9][0-9]* passed, 0 failed' \

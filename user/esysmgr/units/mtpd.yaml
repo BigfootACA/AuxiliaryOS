@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: LGPL-3.0-or-later
+name: mtpd
+type: service
+description: Read-only MTP and PTP USB responder
+wanted-by: [base]
+restart:
+  mode: always
+  delay: 1
+  limit: 0
+service:
+  mode: foreground
+  security:
+    role: service
+  startup-pipe: true
+  console: log
+  actions:
+    start:
+      command: /bin/mtpd
