@@ -199,6 +199,7 @@ VALID_GROUPS="$VALID_GROUPS gesture"
 VALID_GROUPS="$VALID_GROUPS gesture2"
 VALID_GROUPS="$VALID_GROUPS fd-flags"
 VALID_GROUPS="$VALID_GROUPS bare-smp1 bare-smp4"
+VALID_GROUPS="$VALID_GROUPS review-sched"
 GROUP_CASES=()
 KNOWN_CASE_NAMES='all-kernel-smp1 all-smp1 all-smp4 efi-net nomap-smp1 nomap-smp4
 arm64-register-smp1 arm64-register-smp4 arm64-register-no-pmu arm64-pan
@@ -3593,6 +3594,13 @@ run_case "writev" 1 yes "loglevel=6 poweroff_after_test ktest_only=writev"
 expect_in "writev" "$LOGDIR/writev.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' \
 	"writev keeps message boundaries for sockets and /dev/fuse"
+
+REVIEW_SCHED_GROUPS="${REVIEW_SCHED_GROUPS:-review-sched-cap-v2}"
+run_case "review-sched" 4 yes \
+	"loglevel=6 poweroff_after_test ktest_only=$REVIEW_SCHED_GROUPS"
+expect_in "review-sched" "$LOGDIR/review-sched.log" \
+	'ktest: [1-9][0-9]* passed, 0 failed' \
+	"capability ABI regressions pass"
 
 run_case "readv" 1 yes "loglevel=6 poweroff_after_test ktest_only=readv"
 expect_in "readv" "$LOGDIR/readv.log" \

@@ -371,8 +371,8 @@ static intn_t sys_capget(
 	if(!header||!data)return -EFAULT;
 	if(mm_copy_from_user(mm,&hdr,header,sizeof(hdr)))return -EFAULT;
 	switch(hdr.version){
-		case CAP_VERSION_1:
-		case CAP_VERSION_2:words=1;break;
+		case CAP_VERSION_1:words=1;break;
+		case CAP_VERSION_2:
 		case CAP_VERSION_3:words=2;break;
 		default:
 			hdr.version=CAP_VERSION;
@@ -409,8 +409,8 @@ static intn_t sys_capset(
 	if(!header||!data)return -EFAULT;
 	if(mm_copy_from_user(mm,&hdr,header,sizeof(hdr)))return -EFAULT;
 	switch(hdr.version){
-		case CAP_VERSION_1:
-		case CAP_VERSION_2:words=1;break;
+		case CAP_VERSION_1:words=1;break;
+		case CAP_VERSION_2:
 		case CAP_VERSION_3:words=2;break;
 		default:
 			hdr.version=CAP_VERSION;

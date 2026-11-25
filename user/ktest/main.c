@@ -312,6 +312,7 @@ extern void test_pdeath_many(void);
 extern void test_syscall_linux(void);
 extern void test_cgroup(void);
 extern void test_namespace(void);
+extern void test_review_cap_v2(void);
 extern void test_numa(void);
 extern void test_security_p0_priv(void);
 extern void test_seccomp(void);
@@ -16566,6 +16567,7 @@ int main(int argc,char**argv){
 			{"ipcbus",test_ipcbus},{"cgroup",test_cgroup},{"threads",test_threads},
 			{"file-lock", test_file_lock},
 			{"namespace",test_namespace},{"numa",test_numa},
+			{"review-sched-cap-v2",test_review_cap_v2},
 			{"role", test_roles},
 			{"creds",test_creds},{"fsperm",test_fsperm},{"toolbox-ps",test_toolbox_ps_fields},
 			{"vfs-parity",test_vfs_parity},
