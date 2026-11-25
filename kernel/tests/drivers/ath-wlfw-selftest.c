@@ -9,6 +9,7 @@
 #include<libfdt.h>
 #include<kernel/core/log.h>
 #include<kernel/fs/filesystem.h>
+#include<kernel/remoteproc/rpmsg.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/time/timer.h>
 #include<kernel/mm/memory.h>
@@ -19,6 +20,8 @@
 
 struct ath_peer{
 	qrtr_endpoint ep;
+	rpmsg_device rpdev;
+	rpmsg_endpoint channel;
 	uint32_t port;
 	uint32_t instance;
 	uint16_t id,txn;
@@ -26,44 +29,94 @@ struct ath_peer{
 	uint8_t tail[8];
 	size_t length,wire_length;
 	bool mode_reply,mode_error;
+	bool by_rpmsg;
 };
 
 static int peer_message(struct ath_peer*p,unsigned type,unsigned id,const void*data,size_t len);
+
+static int peer_receive(struct ath_peer*p,const void*packet,size_t size){
+	if(!p->by_rpmsg)return qrtr_endpoint_post(&p->ep,packet,size);
+	if(!p->channel.callback)return ENODEV;
+	return -p->channel.callback(&p->rpdev,packet,size,p->channel.private,RPMSG_ADDR_ANY);
+}
 
 static int peer_control(struct ath_peer*p,unsigned type){
 	uint32_t packet[]={1,type,27,QRTR_PORT_CTRL,0,20,QRTR_LOCAL_NODE,QRTR_PORT_CTRL,type,0x45,1,27,42};
 	packet[10]|=p->instance<<8;
 	for(unsigned i=0;i<ARRAY_SIZE(packet);i++)packet[i]=htole32(packet[i]);
-	return qrtr_endpoint_post(&p->ep,packet,sizeof(packet));
+	return peer_receive(p,packet,sizeof(packet));
 }
 
-static int peer_xmit(qrtr_endpoint*ep,struct sk_buff*skb){
-	struct ath_peer*p=ep->priv;
+static int peer_request(struct ath_peer*p,const void*data,size_t size){
 	uint32_t header[8];
 	bool ack=false;
-	memcpy(header,skb->data,sizeof(header));
-	if(le32toh(header[1])==QRTR_TYPE_DATA&&skb->len>=39){
-		const uint8_t*m=skb->data+32;
+	if(size<sizeof(header))return EINVAL;
+	memcpy(header,data,sizeof(header));
+	if(le32toh(header[1])==QRTR_TYPE_DATA&&size>=39){
+		const uint8_t*m=(const uint8_t*)data+32;
 		p->port=le32toh(header[3]);
 		p->txn=m[1]|m[2]<<8,p->id=m[3]|m[4]<<8;
-		p->wire_length=MIN(le32toh(header[5]),skb->len-32);
+		p->wire_length=MIN(le32toh(header[5]),size-32);
 		p->length=MIN(p->wire_length,sizeof(p->request));
 		memcpy(p->request,m,p->length);
 		if(p->wire_length>=8)memcpy(p->tail,m+p->wire_length-8,8);
 		ack=le32toh(header[4])!=0;
 	}
-	kfree_skb(skb);
 	if(ack){
 		uint32_t resume[]={1,QRTR_TYPE_RESUME_TX,27,QRTR_PORT_CTRL,0,20,
 			QRTR_LOCAL_NODE,QRTR_PORT_CTRL,QRTR_TYPE_RESUME_TX,27,42,0,0};
 		for(unsigned i=0;i<ARRAY_SIZE(resume);i++)resume[i]=htole32(resume[i]);
-		int r=qrtr_endpoint_post(ep,resume,sizeof(resume));
+		int r=peer_receive(p,resume,sizeof(resume));
 		if(r)return r;
 	}
 	if(le32toh(header[1])==QRTR_TYPE_DATA&&p->id==0x22&&p->mode_reply){
 		uint8_t response[]={2,4,0,p->mode_error,0,p->mode_error?0x42:0,0};
 		return peer_message(p,QMI_RESPONSE,p->id,response,sizeof(response));
 	}
+	return 0;
+}
+
+static int peer_xmit(qrtr_endpoint*ep,struct sk_buff*skb){
+	int r=peer_request(ep->priv,skb->data,skb->len);
+	kfree_skb(skb);
+	return r;
+}
+
+static int peer_trysend(rpmsg_endpoint*channel,const void*data,size_t size){
+	return peer_request(channel->rpdev->transport_private,data,size);
+}
+
+static void peer_destroy(rpmsg_endpoint*channel){
+	channel->callback=NULL;
+}
+
+static const rpmsg_endpoint_ops peer_endpoint_ops={.trysend=peer_trysend,.destroy_ept=peer_destroy};
+
+static rpmsg_endpoint*peer_create(
+	rpmsg_device*rpdev,rpmsg_rx_callback callback,void*private,const rpmsg_channel_info*channel
+){
+	struct ath_peer*p=rpdev->transport_private;
+	(void)channel;
+	p->channel=(rpmsg_endpoint){.rpdev=rpdev,.callback=callback,.private=private,
+		.address=RPMSG_ADDR_ANY,.ops=&peer_endpoint_ops};
+	return &p->channel;
+}
+
+static const rpmsg_device_ops peer_device_ops={.create_ept=peer_create};
+
+static int peer_register(struct ath_peer*p,device*parent){
+	if(p->by_rpmsg){
+		p->rpdev=(rpmsg_device){.parent=parent,.id={.name="IPCRTR"},
+			.src=RPMSG_ADDR_ANY,.dst=RPMSG_ADDR_ANY,.ops=&peer_device_ops,.transport_private=p};
+		return rpmsg_device_register(&p->rpdev);
+	}
+	p->ep=(qrtr_endpoint){.xmit=peer_xmit,.priv=p};
+	return qrtr_endpoint_register(&p->ep,27);
+}
+
+static int peer_unregister(struct ath_peer*p){
+	if(p->by_rpmsg)return p->rpdev.registered?rpmsg_device_unregister(&p->rpdev):0;
+	if(p->ep.priv)qrtr_endpoint_unregister(&p->ep);
 	return 0;
 }
 
@@ -78,7 +131,7 @@ static int peer_message(struct ath_peer*p,unsigned type,unsigned id,const void*d
 	m[0]=type,m[1]=type==QMI_RESPONSE?p->txn:0,m[2]=type==QMI_RESPONSE?p->txn>>8:0;
 	m[3]=id,m[4]=id>>8,m[5]=len,m[6]=len>>8;
 	if(len)memcpy(m+7,data,len);
-	return qrtr_endpoint_post(&p->ep,packet,size);
+	return peer_receive(p,packet,size);
 }
 
 static int reply(struct ath_peer*p){
@@ -153,8 +206,8 @@ enum snoc_case{
 	SNOC_NO_BOARD,SNOC_NO_MSA_READY,SNOC_CAL_REJECTED,
 };
 
-static int snoc_test(unsigned absent,unsigned bad,enum snoc_case scenario){
-	struct ath_peer p={0};
+static int snoc_case_test(unsigned absent,unsigned bad,enum snoc_case scenario,bool rpmsg){
+	struct ath_peer p={.by_rpmsg=rpmsg};
 	ath10k_snoc s={0};
 	device dev={0};
 	uint8_t tree[768];
@@ -163,7 +216,8 @@ static int snoc_test(unsigned absent,unsigned bad,enum snoc_case scenario){
 	uint8_t*image=zalloc(7000);
 	size_t written;
 	uint64_t now=timer_read_milliseconds();
-	int memory,wifi,r;
+	int memory,wifi,r,cleanup;
+	uint32_t node=rpmsg?QRTR_NODE_BCAST:27;
 	static const uint8_t msa[]={2,4,0,0,0,0,0,3,14,0,1,
 		0,0x10,0,0,0,0,0,0,0,0x10,0,0,0};
 	uint8_t cap[32];
@@ -189,9 +243,9 @@ static int snoc_test(unsigned absent,unsigned bad,enum snoc_case scenario){
 	if(!(absent&2))CHECK(!fdt_setprop_string(tree,wifi,"firmware-name",
 		scenario==SNOC_NO_BOARD?"ath-wlfw-absent.bin":"ath-wlfw-selftest.bin"));
 	dev.of=(of_node){.fdt=&blob,.node=wifi};
-	p.ep=(qrtr_endpoint){.xmit=peer_xmit,.priv=&p};
-	CHECK(!qrtr_endpoint_register(&p.ep,27));
-	CHECK(!ath10k_snoc_init(&s,&dev,27,0));
+	CHECK(!peer_register(&p,&dev));
+	if(rpmsg)CHECK(p.rpdev.driver&&p.channel.callback);
+	CHECK(!ath10k_snoc_init(&s,&dev,node,0));
 	CHECK(ath10k_snoc_poll(&s,now)==EAGAIN&&s.state==ATH10K_SNOC_SERVICE);
 	if(scenario==SNOC_NO_SERVICE){
 		CHECK(ath10k_snoc_poll(&s,s.deadline)==ETIMEDOUT);
@@ -203,7 +257,8 @@ static int snoc_test(unsigned absent,unsigned bad,enum snoc_case scenario){
 	CHECK(!peer_control(&p,QRTR_TYPE_NEW_SERVER));
 	CHECK(ath10k_snoc_poll(&s,now)==EAGAIN&&p.id==0x20);
 	if(scenario==SNOC_SERVICE_LOST){
-		CHECK(!peer_control(&p,QRTR_TYPE_DEL_SERVER));
+		if(rpmsg)CHECK(!peer_unregister(&p));
+		else CHECK(!peer_control(&p,QRTR_TYPE_DEL_SERVER));
 		CHECK(ath10k_snoc_poll(&s,now)==ENETRESET&&s.state==ATH10K_SNOC_IND);
 		r=0;goto out;
 	}
@@ -281,14 +336,14 @@ static int snoc_test(unsigned absent,unsigned bad,enum snoc_case scenario){
 	CHECK(p.request[7]==1&&p.request[10]==4);
 	s.permissions[0]=0;
 	CHECK(!ath10k_snoc_deinit(&s));
-	CHECK(!ath10k_snoc_init(&s,&dev,27,0));
+	CHECK(!ath10k_snoc_init(&s,&dev,node,0));
 	CHECK(ath10k_snoc_poll(&s,now)==EAGAIN);
 	CHECK(!reply(&p));
 	CHECK(ath10k_snoc_poll(&s,now)==EAGAIN&&p.id==0x34);
 	CHECK(!peer_message(&p,QMI_RESPONSE,p.id,failed,sizeof(failed)));
 	CHECK(ath10k_snoc_poll(&s,now)==EREMOTEIO);
 	CHECK(!ath10k_snoc_deinit(&s));
-	CHECK(!ath10k_snoc_init(&s,&dev,27,0));
+	CHECK(!ath10k_snoc_init(&s,&dev,node,0));
 	CHECK(ath10k_snoc_poll(&s,now)==EAGAIN);
 	CHECK(!peer_message(&p,QMI_INDICATION,0x38,NULL,0));
 	CHECK(ath10k_snoc_poll(&s,now)==EAGAIN&&!s.fw_ready);
@@ -298,21 +353,39 @@ static int snoc_test(unsigned absent,unsigned bad,enum snoc_case scenario){
 	CHECK(!fdt_delprop(tree,wifi,"memory-region"));
 	CHECK(!fdt_setprop_u32(tree,wifi,"qcom,wlan-msa-fixed-region",1));
 	CHECK(!fdt_setprop_string(tree,wifi,"compatible","qcom,icnss"));
-	CHECK(!ath10k_snoc_init(&s,&dev,27,0)&&s.skip_host_cap&&s.msa_address==0x1000);
+	CHECK(!ath10k_snoc_init(&s,&dev,node,0)&&s.skip_host_cap&&s.msa_address==0x1000);
 	CHECK(!ath10k_snoc_deinit(&s));
 	CHECK(!fdt_delprop(tree,wifi,"qcom,wlan-msa-fixed-region"));
 	CHECK(!fdt_setprop_u32(tree,wifi,"qcom,wlan-msa-memory",4096));
-	CHECK(!ath10k_snoc_init(&s,&dev,27,0)&&s.msa_cpu);
+	CHECK(!ath10k_snoc_init(&s,&dev,node,0)&&s.msa_cpu);
 	CHECK(s.msa_address==mm_virt_to_phys((uintptr_t)s.msa_cpu));
 	CHECK(!ath10k_snoc_deinit(&s));
 	r=0;
 out:
-	ath10k_snoc_deinit(&s);
-	if(p.ep.priv)qrtr_endpoint_unregister(&p.ep);
+	/* Clear the synthetic ownership used by the shutdown assertions. */
+	s.permissions[0]=0;
+	cleanup=ath10k_snoc_deinit(&s);
+	if(!r)r=cleanup;
+	cleanup=peer_unregister(&p);
 	if(fo){file_remove(fo);file_close(fo);}
 	free(image);
+	return r?:cleanup;
+}
+
+static int snoc_test(unsigned absent,unsigned bad,enum snoc_case scenario){
+	return snoc_case_test(absent,bad,scenario,false);
+}
+
+static int ath_wlfw_rpmsg_selftest(void){
+	int r=snoc_case_test(0,0,SNOC_NORMAL,true);
+	if(!r)r=snoc_case_test(0,0,SNOC_NO_SERVICE,true);
+	if(!r)r=snoc_case_test(0,0,SNOC_SERVICE_LOST,true);
+	if(!r)r=snoc_case_test(0,0,SNOC_NO_BOARD,true);
 	return r;
 }
+
+REGISTER_DRIVER_SELFTEST(ath_wlfw_rpmsg,"ath-wlfw-rpmsg",
+	"Ath10k WLFW over RPMsg discovery, mission mode and failures",ath_wlfw_rpmsg_selftest,SELFTEST_DEFAULT);
 
 static int memory_test(void){
 	struct ath_wlfw_mem_request*req=zalloc(sizeof(*req));
