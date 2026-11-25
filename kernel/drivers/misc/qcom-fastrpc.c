@@ -1228,6 +1228,8 @@ static int fastrpc_response_callback(rpmsg_device *rpdev,
 		context->remote_result = remote_result;
 		context->completed = true;
 		complete(&context->done);
+		if (context->timed_out)
+			schedule_delayed_work(&context->reaper, 0);
 	}
 out:
 	spinlock_unlock_irqrestore(&channel->lock, flags);
@@ -1277,6 +1279,21 @@ static bool fastrpc_context_claim(fastrpc_context *context)
 		channel->contexts[slot] = NULL;
 	spinlock_unlock_irqrestore(&channel->lock, flags);
 	return true;
+}
+
+static bool fastrpc_context_reap_ready(const fastrpc_context *context)
+{
+	return context && context->completed;
+}
+
+int fastrpc_test_timeout_retention(void)
+{
+	fastrpc_context context = {0};
+
+	if (fastrpc_context_reap_ready(&context))
+		return EIO;
+	context.completed = true;
+	return fastrpc_context_reap_ready(&context) ? 0 : EIO;
 }
 
 static int fastrpc_attach_iommu(fastrpc_channel *channel)
@@ -1371,7 +1388,10 @@ static void fastrpc_context_reap(work_struct *work)
 
 	fastrpc_channel_get(channel);
 	(void)mutex_lock_uninterruptible(&channel->tx_lock);
-	fastrpc_context_free(context);
+	if (fastrpc_context_reap_ready(context))
+		fastrpc_context_free(context);
+	else
+		schedule_delayed_work(&context->reaper, FASTRPC_REAP_GRACE_MS);
 	mutex_unlock(&channel->tx_lock);
 	fastrpc_channel_put(channel);
 }
