@@ -170,6 +170,63 @@ int fastrpc_test_dma_table_ownership(void)
 	return r;
 }
 
+static bool fastrpc_remove_devfs_keep_registration(int result)
+{
+	return result != 0;
+}
+
+struct fastrpc_devfs_test {
+	const char *name;
+	dev_t devt;
+	int unregister_result;
+};
+
+static int fastrpc_test_devfs_open(file *fo, void *data)
+{
+	struct fastrpc_devfs_test *test = data;
+
+	(void)fo;
+	test->unregister_result = devfs_unregister(
+	    test->name, FILE_CHAR, test->devt);
+	return 0;
+}
+
+static const file_operations fastrpc_test_devfs_ops = {
+	.open = fastrpc_test_devfs_open,
+};
+
+int fastrpc_test_remove_devfs_busy(void)
+{
+	struct fastrpc_devfs_test test = {
+	    .name = "fastrpc-selftest-busy",
+	    .devt = makedev(FASTRPC_CHAR_MAJOR, 255),
+	    .unregister_result = 0,
+	};
+	file node = {
+	    .type = FILE_CHAR,
+	    .rdev = test.devt,
+	};
+	int r;
+
+	r = devfs_register(test.name, FILE_CHAR, test.devt, 0400,
+			   &fastrpc_test_devfs_ops, &test);
+	if (r)
+		return r;
+	r = devfs_bind(&node);
+	if (r)
+		goto unregister;
+	if (test.unregister_result != EBUSY ||
+	    !fastrpc_remove_devfs_keep_registration(test.unregister_result)) {
+		r = EIO;
+		goto unregister;
+	}
+	r = 0;
+unregister:
+	if (devfs_unregister(test.name, FILE_CHAR, test.devt) && !r)
+		r = EIO;
+	return r;
+}
+
 static spinlock fastrpc_lock = spinlock_initiator;
 static fastrpc_channel *fastrpc_channels;
 
@@ -2268,6 +2325,29 @@ fail:
 	return r;
 }
 
+static int fastrpc_unregister_devfs(fastrpc_channel *channel)
+{
+	int r;
+
+	if (!channel->devfs_registered)
+		return 0;
+	do {
+		r = devfs_unregister(channel->node_name, FILE_CHAR,
+				      channel->devt);
+		if (!r)
+			break;
+		if (r != EBUSY || !fastrpc_remove_devfs_keep_registration(r)) {
+			dev_warn(channel->dev,
+				 "cannot unregister FastRPC device: %s",
+				 strerror(r));
+			return r;
+		}
+		task_yield();
+	} while (true);
+	channel->devfs_registered = false;
+	return 0;
+}
+
 static void fastrpc_rpmsg_remove(rpmsg_device *rpdev)
 {
 	fastrpc_channel *channel = NULL;
@@ -2276,19 +2356,23 @@ static void fastrpc_rpmsg_remove(rpmsg_device *rpdev)
 	if (!rpdev)
 		return;
 	flags = spinlock_lock_irqsave(&fastrpc_lock);
-	for (fastrpc_channel **at = &fastrpc_channels; *at; at = &(*at)->next)
-		if ((*at)->rpdev == rpdev) {
-			channel = *at, *at = channel->next;
+	for (fastrpc_channel *at = fastrpc_channels; at; at = at->next)
+		if (at->rpdev == rpdev) {
+			channel = at;
 			break;
 		}
 	spinlock_unlock_irqrestore(&fastrpc_lock, flags);
 	if (!channel)
 		return;
-	if (channel->devfs_registered) {
-		(void)devfs_unregister(
-		    channel->node_name, FILE_CHAR, channel->devt);
-		channel->devfs_registered = false;
-	}
+	if (fastrpc_unregister_devfs(channel))
+		return;
+	flags = spinlock_lock_irqsave(&fastrpc_lock);
+	for (fastrpc_channel **at = &fastrpc_channels; *at; at = &(*at)->next)
+		if (*at == channel) {
+			*at = channel->next;
+			break;
+		}
+	spinlock_unlock_irqrestore(&fastrpc_lock, flags);
 	(void)mutex_lock_uninterruptible(&channel->tx_lock);
 	flags = spinlock_lock_irqsave(&channel->lock);
 	channel->removing = true;

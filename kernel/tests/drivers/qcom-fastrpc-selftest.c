@@ -58,6 +58,7 @@ extern int fastrpc_test_fixed_pool_allocation(void);
 extern int fastrpc_test_pool_release_failure(void);
 extern int fastrpc_test_timeout_retention(void);
 extern int fastrpc_test_dma_table_ownership(void);
+extern int fastrpc_test_remove_devfs_busy(void);
 
 struct fastrpc_fixture {
 	uint32_t storage[1024];
@@ -440,6 +441,8 @@ static int qcom_fastrpc_selftest(void)
 	      "retain a timed-out context until a response completes it");
 	check(!fastrpc_test_dma_table_ownership(),
 	      "keep a DMA record owned by a different descriptor table");
+	check(!fastrpc_test_remove_devfs_busy(),
+	      "retain a devfs registration while a binder is active");
 	if (fdt_setprop(fixture->tree, config_node, "memory-region",
 			&dynamic_mem, sizeof(dynamic_mem))) {
 		r = EINVAL;
