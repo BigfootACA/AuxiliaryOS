@@ -49,7 +49,8 @@ include $(TOPDIR)/utils/efi-fixtures/dxe/Makefile
 include $(TOPDIR)/utils/efi-fixtures/te/Makefile
 include $(TOPDIR)/utils/efi-fixtures/timer/Makefile
 
-$(O)/utils/efi-fixtures/net-probe.c.o: $(TOPDIR)/utils/efi-fixtures/net-probe.c $(TOPDIR)/include/efi/protocols/simple_network.h
+$(O)/utils/efi-fixtures/net-probe.c.o: $(TOPDIR)/utils/efi-fixtures/net-probe.c $(TOPDIR)/include/efi/protocols/simple_network.h \
+	$(TOPDIR)/include/efi/protocols/ip6_config.h
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
 

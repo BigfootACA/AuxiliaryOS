@@ -5,6 +5,7 @@
 #include<efi/protocols/adapter_information.h>
 #include<efi/protocols/simple_network.h>
 #include<efi/protocols/ip4_config2.h>
+#include<efi/protocols/ip6_config.h>
 #include<efi/protocols/ip4.h>
 #include<efi/protocols/udp4.h>
 #include<efi/protocols/tcp4.h>
@@ -326,6 +327,60 @@ static bool get_data(net_interface*nic,efi_ip4_config2_data_type type,void**data
 	require(false,"Ip4Config2 GetData returns the complete value");
 	say(label);
 	return false;
+}
+
+static bool test_ip6_config(net_interface*nic){
+	efi_guid guid=EFI_IP6_CONFIG_PROTOCOL_GUID;
+	efi_ip6_config_protocol*config=NULL;
+	if(!require(bs->handle_proto(nic->handle,&guid,(void**)&config)==EFI_SUCCESS&&config,
+		"Ip6Config is installed on the SNP handle"))return false;
+	uintn_t size=0;
+	if(!require(config->get_data(config,efi_ip6_config_interface,&size,NULL)==EFI_BUFFER_TOO_SMALL&&
+		size>=sizeof(efi_ip6_config_interface_info),"Ip6Config probes the interface size"))return false;
+	void*buffer=NULL;
+	uintn_t capacity=16384;
+	if(!require(size<=capacity&&bs->alloc_pool(efi_bs_data,capacity,&buffer)==EFI_SUCCESS,
+		"allocate the Ip6Config interface buffer"))return false;
+	efi_ip6_config_interface_info*info=buffer;
+	uintn_t short_size=sizeof(*info)-1;
+	memset(info,0xa5,capacity);
+	size=capacity;
+	bool ok=require(config->get_data(config,efi_ip6_config_interface,&short_size,info)==EFI_BUFFER_TOO_SMALL&&
+		short_size>=sizeof(*info)&&info->if_type==0xa5,"short Ip6Config buffer is left untouched")&&
+		require(config->get_data(config,efi_ip6_config_interface,&size,info)==EFI_SUCCESS&&
+			size<=capacity&&size==sizeof(*info)+info->address_info_count*sizeof(efi_ip6_address_info)+
+			info->route_count*sizeof(efi_ip6_route_table)&&info->name[0]&&info->if_type==nic->snp->mode->if_type&&
+			info->hw_address_size==6&&!memcmp(info->hw_address.Addr,nic->snp->mode->cur_addr.Addr,6)&&
+			info->address_info==(info->address_info_count?(efi_ip6_address_info*)(info+1):NULL)&&
+			info->route_table==(info->route_count?
+				(efi_ip6_route_table*)((uint8_t*)(info+1)+info->address_info_count*sizeof(efi_ip6_address_info)):NULL),
+			"Ip6Config returns NIC identity and guest-relative list pointers");
+	bs->free_pool(buffer);
+	if(!ok)return false;
+	efi_ip6_config_policy_value policy;
+	size=sizeof(policy);
+	if(!require(config->get_data(config,efi_ip6_config_policy,&size,&policy)==EFI_SUCCESS&&
+		size==sizeof(policy)&&(policy==efi_ip6_config_manual||policy==efi_ip6_config_automatic),
+		"Ip6Config returns the native policy"))return false;
+	uint32_t transmits=0;
+	size=sizeof(transmits);
+	if(!require(config->get_data(config,efi_ip6_config_dup_addr_detect_transmits,&size,&transmits)==EFI_SUCCESS&&
+		size==sizeof(transmits)&&transmits==1,"Ip6Config returns the native DAD probe count"))return false;
+	size=0;
+	if(!require(config->get_data(config,efi_ip6_config_alt_interface_id,&size,NULL)==EFI_NOT_FOUND&&size==0,
+		"Ip6Config reports no alternative interface ID"))return false;
+	size=sizeof(*info);
+	if(!require(config->get_data(NULL,efi_ip6_config_interface,&size,NULL)==EFI_INVALID_PARAMETER&&
+		config->get_data(config,efi_ip6_config_interface,NULL,NULL)==EFI_INVALID_PARAMETER&&
+		config->get_data(config,efi_ip6_config_maximum,&size,NULL)==EFI_INVALID_PARAMETER&&
+		config->get_data(config,efi_ip6_config_interface,&size,NULL)==EFI_INVALID_PARAMETER&&
+		config->get_data(config,efi_ip6_config_interface,&size,(void*)(UINTN_MAX-7))==EFI_INVALID_PARAMETER&&
+		size==sizeof(*info),"Ip6Config rejects bad selectors and guest ranges"))return false;
+	if(!require(config->set_data(config,efi_ip6_config_policy,sizeof(policy),&policy)==EFI_WRITE_PROTECTED&&
+		config->register_data_notify(config,efi_ip6_config_interface,NULL)==EFI_INVALID_PARAMETER,
+		"Ip6Config denies writes and rejects an invalid notification event"))return false;
+	say("EFI IPv6 configuration probe passed");
+	return true;
 }
 
 static bool configure_ipv4(net_interface*nic){
@@ -1110,6 +1165,7 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	if(restricted)bs->stall(1000000);
 	net_interface nic={0};
 	if(!locate_interface(&nic))return EFI_DEVICE_ERROR;
+	if(!test_ip6_config(&nic))return EFI_DEVICE_ERROR;
 	if(!check_device_path(&nic))return EFI_DEVICE_ERROR;
 	if(!restricted&&!check_adapter(&nic))return EFI_DEVICE_ERROR;
 	if(restricted){

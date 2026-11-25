@@ -1334,6 +1334,8 @@ expect_in "efi-net" "$LOGDIR/efi-net.log" \
 expect_in "efi-net" "$LOGDIR/efi-net.log" \
 	'EFI network probe passed' "native EFI network traffic succeeds"
 expect_in "efi-net" "$LOGDIR/efi-net.log" \
+	'EFI IPv6 configuration probe passed' "native EFI IPv6 configuration succeeds"
+expect_in "efi-net" "$LOGDIR/efi-net.log" \
 	'started 3/3 secondary cpus' "EFI network boot brings all four CPUs online"
 
 # NV needs the emulated max CPU and EL2 even when the other guests use KVM.
