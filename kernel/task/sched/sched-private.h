@@ -29,6 +29,9 @@ typedef struct sched_cpu{
 	unsigned busy_seq;
 	uint64_t busy_ms,busy_at;
 	bool busy;
+	uint64_t app_at_ms;
+	uid_t app_uid;
+	bool app_running;
 	uintn_t lock_irq_flags;
 	bool lock_held;
 	bool handoff_parked;
@@ -57,6 +60,7 @@ extern uint64_t sched_next_wake;
 extern size_t sched_zombie_count;
 extern bool sched_enabled;
 extern void sched_account_busy(sched_cpu*sc,uint64_t now,bool busy);
+extern void sched_app_account_switch(sched_cpu*sc,const task*next);
 extern sched_cpu sched_cpus[SCHED_MAX_CPUS];
 
 extern sched_cpu*sched_cpu_get(cpu*c);

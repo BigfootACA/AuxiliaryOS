@@ -26,6 +26,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ipcbus-supply-selftest.
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/power-supply-usb-grant-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/charger-mode-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/charger-events.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/battstats-sources.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ipcbus-rfkill-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qce-binding-selftest.c.o
 target-kernel-tests-drivers += $(if $(CONFIG_VIDEO_QCOM_VCODEC),$(O)/kernel/tests/drivers/qcom-vcodec-selftest.c.o)

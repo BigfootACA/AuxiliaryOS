@@ -76,6 +76,7 @@ extern int setpci_main(int argc,char**argv);
 extern int sensors_main(int argc,char**argv);
 extern int thermal_main(int argc,char**argv);
 extern int upower_main(int argc,char**argv);
+extern int battstats_main(int argc,char**argv);
 extern int brightnessctl_main(int argc,char**argv);
 extern int cpupower_main(int argc,char**argv);
 extern int devfreq_main(int argc,char**argv);

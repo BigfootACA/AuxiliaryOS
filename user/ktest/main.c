@@ -81,6 +81,7 @@
 
 extern int ktest_service_creds(void);
 static ssize_t read_test_path(const char*path,char*buffer,size_t capacity);
+extern void ktest_battstats(void(*check)(bool,const char*));
 
 extern char**environ;
 #ifndef CLOCK_MONOTONIC_RAW
@@ -265,6 +266,10 @@ static void check(bool ok,const char*what){
 	}
 	failed++;
 	printf("  FAIL: %s\n",what);
+}
+
+static void test_battstats(void){
+	ktest_battstats(check);
 }
 
 // for the suites that live in their own files
@@ -18075,6 +18080,7 @@ int main(int argc,char**argv){
 			{"procfs",test_procfs},{"dns-resolv-conf",test_dns_resolv_conf_only},
 				{"fd",test_fd},{"linux_devices",test_linux_devices},
 			{"standby",test_standby},
+			{"battstats",test_battstats},
 #ifdef CONFIG_FUSE_FS
 			{"fuse",test_fuse},
 #endif

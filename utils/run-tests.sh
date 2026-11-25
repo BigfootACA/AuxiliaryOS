@@ -553,6 +553,7 @@ VALID_GROUPS="$VALID_GROUPS fmreclaim"
 VALID_GROUPS="$VALID_GROUPS backlight"
 VALID_GROUPS="$VALID_GROUPS standby"
 VALID_GROUPS="$VALID_GROUPS remoteproc-reference"
+VALID_GROUPS="$VALID_GROUPS battstats"
 
 validate_group_registry(){
 	local name base
@@ -790,6 +791,7 @@ group_runs_case(){
 		smccc-smp1|smccc-smp4)group_matches_case smccc;;
 		irq-action-race-smp1|irq-action-race-smp4)group_matches_case irq-action-race;;
 		dvfs-smp1|dvfs-smp4)group_matches_case dvfs;;
+		battstats-smp1|battstats-smp4)group_matches_case battstats;;
 		dmabuf-smp1|dmabuf-smp4)group_matches_case dmabuf;;
 		shmem-uncached-smp1|shmem-uncached-smp4)group_matches_case shmem-uncached;;
 		ufs-write-smp1|ufs-write-persist-smp1|ufs-write-bench-smp1|ufs-write-lun-smp1)group_matches_case ufs-write;;
@@ -4506,6 +4508,15 @@ if group_explicit fsbench;then
 	expect_in "fsbench-erofs" "$LOGDIR/fsbench-erofs.log" \
 		'"filesystem":"erofs"' "fsbench returns an EROFS JSON result"
 fi
+
+for battstats_cpus in 1 4;do
+	run_case "battstats-smp${battstats_cpus}" "$battstats_cpus" yes \
+		"loglevel=6 poweroff_after_test driver_selftest=battstats-sources ktest_only=battstats"
+	expect_in "battstats-smp${battstats_cpus}" "$LOGDIR/battstats-smp${battstats_cpus}.log" \
+		'ktest: [1-9][0-9]* passed, 0 failed' \
+		"battery estimates and App CPU accounting on SMP${battstats_cpus}"
+done
+
 run_case "fileio" 2 yes "loglevel=6 poweroff_after_test ktest_only=file-io"
 run_case "vfs-parity" 2 yes "loglevel=6 poweroff_after_test ktest_only=vfs-parity"
 expect_in "vfs-parity" "$LOGDIR/vfs-parity.log" \

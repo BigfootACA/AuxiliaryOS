@@ -6,6 +6,7 @@
 #include<conf.h>
 #include<stddef.h>
 extern int pkgd_manifest_parse_stored(pkgd_manifest*out,const char*json,size_t length);
+#include<app-accounting.h>
 #include<stdint.h>
 #include<stdbool.h>
 #include<sys/types.h>
@@ -33,8 +34,8 @@ extern int pkgd_manifest_parse_stored(pkgd_manifest*out,const char*json,size_t l
 #define PKGD_PROMPT_TIMEOUT 120000
 _Static_assert(PKGD_CALL_TIMEOUT>PKGD_PROMPT_TIMEOUT+16000,
 	"pkgd calls must outlast the approval prompt and archive snapshot");
-#define PKGD_APP_UID_BASE 100000U
-#define PKGD_APP_UID_END 200000U
+#define PKGD_APP_UID_BASE APP_UID_BASE
+#define PKGD_APP_UID_END APP_UID_END
 
 #ifdef PKGD_TEST
 enum pkgd_fault{

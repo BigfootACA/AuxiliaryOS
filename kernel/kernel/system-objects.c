@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #define TAG "system-objects"
 #include<defines.h>
+#include<app-accounting.h>
+#include<kernel/task/app-accounting.h>
 #include<errno.h>
 #include<limits.h>
 #include<sys/types.h>
@@ -482,6 +484,7 @@ static const kobject_bus_property system_properties[]={
 };
 static const kobject_bus_method system_methods[]={
 	{.name="Snapshot",.call=system_snapshot,.mode=0555,.group=0},
+	{.name=APP_CPU_METHOD,.call=app_cpu_time_call,.mode=0500,.group=0,.flags=IPCBUS_REG_SECRET},
 	{.name="Sysrq",.call=system_sysrq,.mode=0500,.group=0},
 	{.name="CancelRebootTimeout",.call=system_cancel_reboot_timeout,.mode=0500,.group=0},
 	{.name="SetRebootTimeout",.call=system_set_reboot_timeout,.mode=0500,.group=0},

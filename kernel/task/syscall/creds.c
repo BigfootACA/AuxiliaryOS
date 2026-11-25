@@ -231,6 +231,7 @@ static intn_t ids_set(task*t,uint32_t old_uid,uint32_t old_euid,
 			else security_cred_abort(&_ids); \
 		} \
 	} \
+	if(!_r&&(t)->uid!=_uid)sched_app_account_uid_changed(t); \
 	intn_t _result=_r?-_r:ids_set((t),_uid,_euid,_suid,_egid,0); \
 	bool _changed=!_r&&((t)->euid!=_euid||(t)->egid!=_egid); \
 	if(_changed) \

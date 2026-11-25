@@ -50,6 +50,7 @@
  * cpu could pick the outgoing task up while its registers are still live.
  */
 extern void sched_post_switch(void*cookie);
+extern void sched_app_account_uid_changed(task*t);
 
 // Put a runnable task on the run queue, sched_lock must be held.
 extern void sched_enqueue_locked(task*t);

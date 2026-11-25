@@ -16,6 +16,7 @@ static const ktool_applet applets[]={
 	{"modprobe",modules_main},
 	{"rmmod",modules_main},
 #endif
+	{"battstats",battstats_main},
 	{"blkid",blkid_main},
 	{"busctl",busctl_main},
 	{"brightnessctl",brightnessctl_main},

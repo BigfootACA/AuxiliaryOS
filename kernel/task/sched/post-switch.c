@@ -32,6 +32,7 @@ void sched_post_switch(void*cookie){
 	incoming_irq_flags=arch_task_irq_flags(&next->ctx);
 	sc->prev=NULL;
 	sched_lock_acquire();
+	sched_app_account_switch(sc,next);
 	zombie=prev->state==TASK_ZOMBIE;
 	mem_barrier();
 	prev->oncpu=NULL;
