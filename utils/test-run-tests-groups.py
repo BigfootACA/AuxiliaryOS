@@ -614,6 +614,9 @@ elif 'driver_selftest=kconf' in cmdline:
     passed = 0 if os.environ.get('FAKE_ZERO_PASSED') else 1
     text += f'kconf self test done: {passed} passed, 0 failed\n'
 elif 'rdinit=/bin/nettools-selftest' in cmdline:
+    if 'driver_selftest=network,ipv6' in cmdline:
+        text += 'network framework self test passed\n'
+        text += 'IPv6 self test passed\n'
     text += 'nettools self test done: 16 suites passed, 0 failed\n'
 elif ('kernel_only_test' in cmdline and 'driver_selftest=' not in cmdline
       and 'memtest' not in cmdline):
@@ -1327,7 +1330,7 @@ if os.environ.get('FAKE_OMIT_LOG'):
         import json
         result = self.run_runner('nettools')
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn('18 checks, 5 failures', result.stdout)
+        self.assertIn('20 checks, 5 failures', result.stdout)
         self.assertIn('ok   nettools-smp2', result.stdout)
         self.assertIn('ok   nettools:', result.stdout)
         boots = [json.loads(line) for line in self.boots.read_text().splitlines()]
@@ -1342,6 +1345,10 @@ if os.environ.get('FAKE_OMIT_LOG'):
         self.assertEqual(len(nettools_logs), 1)
         self.assertIn('nettools self test done: 16 suites passed, 0 failed',
                       nettools_logs[0].read_text())
+        smp2, = (args for args in nettools_boots
+                 if args[args.index('-smp') + 1] == '2')
+        self.assertIn('driver_selftest=network,ipv6',
+                      smp2[smp2.index('-append') + 1])
 
     def test_slot_keeper_rejects_dead_runner(self):
         isolate = self.runner.parent / 'run-tests-isolate.py'
