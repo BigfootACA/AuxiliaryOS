@@ -111,6 +111,7 @@ class Groups(unittest.TestCase):
                             ('efi-nv', 'efi-nv-smp1'),
                             ('efi-el1', 'efi-el1-vhe-smp4'),
                             ('dvfs', 'dvfs-smp4'), ('gunyah', 'gunyah-backend-smp4'),
+                            ('media', 'media-gst'),
                             ('dmabuf', 'dmabuf-smp1'), ('dmabuf', 'dmabuf-smp4')]:
             with self.subTest(group=group):
                 self.run_shell(f'RUN_GROUP_LIST=({group}); group_runs_case {case} && '

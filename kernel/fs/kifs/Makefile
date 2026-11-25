@@ -5,7 +5,7 @@ kifs-programs := esysmgr busmgr confd logd pkgd bootd ktools nettools desktopd \
 	abootimg acpi boot-linux clipboard pointer-test \
 	system-monitor regedit registry-editor boot-config toolbox \
 	ldso scriptd confctl mediactl vmmgrd
-kifs-libraries := libc libcoro libconf libcompress libimage libauxmedia liblvgl libgui libmxml libmime libtsm libyaml libcjson \
+kifs-libraries := libc libcoro libconf libcompress libimage libauxmedia libauxmedia-gst liblvgl libgui libmxml libmime libtsm libyaml libcjson \
 	libhivex libbcdedit libscript libguiscript
 kifs-units := confd sshd logd syslog getty bootmgrd portald wallpaperd live-wallpaperd bluetoothd desktop-session netd \
 	dhcpd dnsd dnsd-socket modemd app-registry httpd vmmgrd

@@ -1,0 +1,113 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifndef _AUXMEDIA_GST_H
+#define _AUXMEDIA_GST_H
+
+#include<stdbool.h>
+#include<stddef.h>
+#include<stdint.h>
+#include<auxmedia.h>
+
+/*
+ * This is the native media adapter contract.  It deliberately contains no
+ * GStreamer types or entry points: an external element wrapper owns those.
+ */
+#define AUX_MEDIA_GST_ABI_MAJOR 1U
+#define AUX_MEDIA_GST_ABI_MINOR 0U
+#define AUX_MEDIA_GST_PLUGIN_ENTRY "aux_media_gst_plugin_entry_v1"
+
+#define AUX_MEDIA_GST_ELEMENT_SOURCE 0x01U
+#define AUX_MEDIA_GST_ELEMENT_SINK 0x02U
+
+typedef struct aux_media_gst_caps{
+	uint32_t struct_size;
+	const char*media_type;
+	const char*codec;
+	const char*format;
+	uint32_t width;
+	uint32_t height;
+	uint32_t framerate_num;
+	uint32_t framerate_den;
+}aux_media_gst_caps;
+
+typedef struct aux_media_gst_element{
+	uint32_t struct_size;
+	uint32_t flags;
+	const char*name;
+	const aux_media_gst_caps*input_caps;
+	const aux_media_gst_caps*output_caps;
+}aux_media_gst_element;
+
+typedef struct aux_media_gst_plugin{
+	uint32_t struct_size;
+	uint32_t abi_major;
+	uint32_t abi_minor;
+	uint32_t flags;
+	const char*name;
+	const char*version;
+	const aux_media_gst_element*source;
+	const aux_media_gst_element*sink;
+	int(*init)(void);
+	void(*shutdown)(void);
+}aux_media_gst_plugin;
+
+typedef struct aux_media_gst_completion{
+	int32_t result;
+	uint32_t flags;
+	uint64_t pts;
+	uint16_t slot;
+	uint32_t bytes;
+	uint32_t aux32;
+}aux_media_gst_completion;
+
+typedef struct aux_media_gst_source{
+	aux_media_session session;
+	uint32_t width,height;
+	uint32_t generation;
+	uint16_t bitstream_slot,frame_slot;
+	uint64_t bitstream_size,frame_size;
+	bool opened,configured,bitstream_registered,frame_registered;
+}aux_media_gst_source;
+
+typedef struct aux_media_gst_sink{
+	aux_media_session session;
+	uint32_t width,height;
+	uint32_t generation;
+	uint16_t frame_slot,bitstream_slot;
+	uint64_t frame_size,bitstream_size;
+	bool opened,configured,frame_registered,bitstream_registered;
+}aux_media_gst_sink;
+
+extern int aux_media_gst_caps_check(const aux_media_gst_caps*caps);
+extern int aux_media_gst_plugin_check(const aux_media_gst_plugin*plugin);
+extern const aux_media_gst_plugin*aux_media_gst_plugin_entry_v1(void);
+
+extern int aux_media_gst_source_open(aux_media_gst_source*source,
+	const char*device,const char*codec,uint32_t width,uint32_t height);
+extern int aux_media_gst_source_configure(aux_media_gst_source*source,
+	uint32_t generation);
+extern int aux_media_gst_source_register(aux_media_gst_source*source,
+	uint16_t slot,const char*role,int fd,uint64_t size);
+extern int aux_media_gst_source_unregister(aux_media_gst_source*source,
+	uint16_t slot);
+extern int aux_media_gst_source_submit(aux_media_gst_source*source,
+	uint16_t bitstream_slot,uint16_t frame_slot,uint32_t bytes,uint64_t pts,
+	uint64_t user_data);
+extern int aux_media_gst_source_pull(aux_media_gst_source*source,
+	aux_media_gst_completion*completion,int timeout_ms);
+extern void aux_media_gst_source_close(aux_media_gst_source*source);
+
+extern int aux_media_gst_sink_open(aux_media_gst_sink*sink,
+	const char*device,const char*codec,uint32_t width,uint32_t height);
+extern int aux_media_gst_sink_configure(aux_media_gst_sink*sink,
+	uint32_t generation);
+extern int aux_media_gst_sink_register(aux_media_gst_sink*sink,
+	uint16_t slot,const char*role,int fd,uint64_t size);
+extern int aux_media_gst_sink_unregister(aux_media_gst_sink*sink,
+	uint16_t slot);
+extern int aux_media_gst_sink_submit(aux_media_gst_sink*sink,
+	uint16_t frame_slot,uint16_t bitstream_slot,uint64_t pts,uint64_t user_data);
+extern int aux_media_gst_sink_pull(aux_media_gst_sink*sink,
+	aux_media_gst_completion*completion,int timeout_ms);
+extern void aux_media_gst_sink_close(aux_media_gst_sink*sink);
+
+#endif

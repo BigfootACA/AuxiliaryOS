@@ -6,6 +6,7 @@ include $(TOPDIR)/user/libfuse/Makefile
 include $(TOPDIR)/user/libcompress/Makefile
 include $(TOPDIR)/user/libimage/Makefile
 include $(TOPDIR)/user/libauxmedia/Makefile
+include $(TOPDIR)/user/libauxmedia-gst/Makefile
 include $(TOPDIR)/user/libmath/Makefile
 include $(TOPDIR)/user/libboot-fdt/Makefile
 include $(TOPDIR)/user/libbcdedit/Makefile

@@ -1,0 +1,91 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include<errno.h>
+#include<string.h>
+#include<auxmedia-gst.h>
+#include<kernel/media/mtcodec.h>
+
+static void sink_reset(aux_media_gst_sink*sink){
+	memset(sink,0,sizeof(*sink));
+	sink->session.bus=-1;
+	sink->session.ring_fd=-1;
+}
+
+int aux_media_gst_sink_open(aux_media_gst_sink*sink,
+	const char*device,const char*codec,uint32_t width,uint32_t height){
+	if(!sink||!device||!*device||!codec||!*codec||!width||!height)
+		return errno=EINVAL,-1;
+	if(width<16||height<16||width>4096||height>4096||
+		(width&7U)||(height&7U))return errno=EINVAL,-1;
+	sink_reset(sink);
+	if(aux_media_open(&sink->session,device,codec,"encode",width,height))
+		return -1;
+	sink->width=width;sink->height=height;sink->generation=1;
+	sink->frame_slot=64;sink->bitstream_slot=0;
+	sink->frame_size=(uint64_t)width*height;
+	sink->bitstream_size=(uint64_t)width*height*2U+MTCODEC_HEADER_SIZE;
+	sink->opened=true;
+	return 0;
+}
+
+int aux_media_gst_sink_configure(aux_media_gst_sink*sink,
+	uint32_t generation){
+	if(!sink||!sink->opened||!generation)return errno=EINVAL,-1;
+	if(aux_media_configure(&sink->session,generation))return -1;
+	sink->generation=generation;sink->configured=true;
+	return 0;
+}
+
+int aux_media_gst_sink_register(aux_media_gst_sink*sink,
+	uint16_t slot,const char*role,int fd,uint64_t size){
+	if(!sink||!sink->configured||fd<0||!role||!size||
+		(slot!=sink->frame_slot&&slot!=sink->bitstream_slot))
+		return errno=EINVAL,-1;
+	if((slot==sink->frame_slot&&strcmp(role,"frame"))||
+		(slot==sink->bitstream_slot&&strcmp(role,"bitstream")))
+		return errno=EINVAL,-1;
+	if((slot==sink->frame_slot&&size<sink->frame_size)||
+		(slot==sink->bitstream_slot&&size<sink->bitstream_size))
+		return errno=EINVAL,-1;
+	if(aux_media_register(&sink->session,slot,role,fd,size))return -1;
+	if(slot==sink->frame_slot)sink->frame_registered=true;
+	else sink->bitstream_registered=true;
+	return 0;
+}
+
+int aux_media_gst_sink_unregister(aux_media_gst_sink*sink,uint16_t slot){
+	if(!sink||!sink->opened||
+		(slot!=sink->frame_slot&&slot!=sink->bitstream_slot))
+		return errno=EINVAL,-1;
+	if(aux_media_unregister(&sink->session,slot))return -1;
+	if(slot==sink->frame_slot)sink->frame_registered=false;
+	else sink->bitstream_registered=false;
+	return 0;
+}
+
+int aux_media_gst_sink_submit(aux_media_gst_sink*sink,
+	uint16_t frame_slot,uint16_t bitstream_slot,uint64_t pts,uint64_t user_data){
+	if(!sink||!sink->configured||!sink->frame_registered||
+		!sink->bitstream_registered||frame_slot!=sink->frame_slot||
+		bitstream_slot!=sink->bitstream_slot)return errno=EINVAL,-1;
+	aux_media_sqe encode={.opcode=AUX_MEDIA_OP_ENCODE,
+		.generation=sink->generation,.nr_slots=2,
+		.slots={frame_slot,bitstream_slot},.pts=pts,.user_data=user_data};
+	return aux_media_submit(&sink->session,&encode);
+}
+
+int aux_media_gst_sink_pull(aux_media_gst_sink*sink,
+	aux_media_gst_completion*completion,int timeout_ms){
+	aux_media_cqe cqe;
+	if(!sink||!completion||!sink->opened)return errno=EINVAL,-1;
+	if(aux_media_wait(&sink->session,&cqe,timeout_ms))return -1;
+	*completion=(aux_media_gst_completion){.result=cqe.result,
+		.flags=cqe.flags,.pts=cqe.pts_or_event,.slot=cqe.slot,
+		.bytes=cqe.aux32,.aux32=cqe.aux32};
+	return 0;
+}
+
+void aux_media_gst_sink_close(aux_media_gst_sink*sink){
+	if(!sink)return;
+	if(sink->opened)aux_media_close(&sink->session);
+	sink_reset(sink);
+}

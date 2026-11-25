@@ -129,6 +129,7 @@ VALID_GROUPS="$VALID_GROUPS riscv-task-irq smccc irq-action-race"
 VALID_GROUPS="$VALID_GROUPS signal pipe mmap poweroff bootmgrd sshd ext rofs backtrace"
 VALID_GROUPS="$VALID_GROUPS boot boot-linux window sched socket serial init plain debug verbose maxcpus"
 VALID_GROUPS="$VALID_GROUPS efi-net efi-nv efi-el1 bluetooth netdevice nettools image"
+VALID_GROUPS="$VALID_GROUPS media"
 VALID_GROUPS="$VALID_GROUPS wallpaper"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4 uas"
@@ -291,6 +292,7 @@ group_runs_case(){
 		dvfs-smp1|dvfs-smp4)group_runs_case dvfs;;
 		dmabuf-smp1|dmabuf-smp4)group_runs_case dmabuf;;
 		image-user)group_runs_case image;;
+		media-gst)group_runs_case media;;
 		ff-stopped-draw)group_runs_case activity-lifecycle||group_runs_case ff;;
 		ff-idle-wakeups)group_runs_case activity-lifecycle||group_runs_case ff;;
 		wallpaperd)group_runs_case wallpaper;;
@@ -1760,6 +1762,10 @@ run_case "image-user" 1 yes "loglevel=6 rdinit=/bin/image-selftest poweroff_afte
 expect_in "image-user" "$LOGDIR/image-user.log" \
 	'image selftest: [1-9][0-9]* passed, 0 failed' \
 	"malformed image inputs are rejected by the shared image decoder"
+run_case "media-gst" 1 yes "loglevel=6 rdinit=/bin/auxmedia-gst-selftest poweroff_after_test"
+expect_in "media-gst" "$LOGDIR/media-gst.log" \
+	'auxmedia-gst selftest: [1-9][0-9]* passed, 0 failed' \
+	"native media source and sink adapters complete a codec round trip"
 run_case "compress-kernel" 1 yes "loglevel=6 driver_selftest=compress kernel_only_test"
 run_case "zram" 1 yes "loglevel=6 driver_selftest=zram kernel_only_test"
 expect_in "compress-kernel" "$LOGDIR/compress-kernel.log" \
