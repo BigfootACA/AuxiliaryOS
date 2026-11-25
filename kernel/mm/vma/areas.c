@@ -568,6 +568,11 @@ uintn_t find_free_area_locked(mm_struct*mm,uintn_t hint,size_t len){
 		cur=a->end;
 		if(cur>=limit||len>limit-cur)return 0;
 	}while((l=list_next(l)));
+	while(!mm_arch_user_range_valid(cur,len)){
+		if(cur>limit-PAGE_SIZE)return 0;
+		cur+=PAGE_SIZE;
+		if(len>limit-cur)return 0;
+	}
 	// leave the stack region alone
 	if(cur+len>VIRT_USER_STACK_TOP-VIRT_USER_STACK_SIZE)return 0;
 	return cur;
@@ -725,6 +730,7 @@ int mm_map_area(
 	end=round_up(start+len,PAGE_SIZE);
 	if(unlikely(start<VIRT_USER_START))RET(EINVAL);
 	if(unlikely(end>VIRT_USER_END||end<=start))RET(EINVAL);
+	if(unlikely(!mm_arch_user_range_valid(start,end-start)))RET(EINVAL);
 	if(unlikely(!(a=zalloc(sizeof(vm_area)))))RET(ENOMEM);
 	a->start=start;
 	a->end=end;

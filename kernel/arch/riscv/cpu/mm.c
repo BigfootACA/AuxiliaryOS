@@ -251,6 +251,7 @@ int mmu_map_virt_to_phy(mmu_table*root,uint64_t virt,uint64_t phys,size_t len,me
 	bool user=type==MEM_USER||type==MEM_USER_CODE;
 	mmu_table*t;
 	int r=0;
+	if(user&&!mm_arch_user_range_valid((uintn_t)virt,len))RET(EACCES);
 	if(flags.bits.writable)f|=RISCV_PTE_W;
 	if(flags.bits.executable)f|=RISCV_PTE_X;
 	if(user)f|=RISCV_PTE_U;
@@ -349,6 +350,12 @@ uintn_t mm_virt_to_phys(uintn_t virt){
 	#endif
 	if(!boot_ready&&RISCV_PTE_VALID(virt))return virt;
 	return UINTN_MAX;
+}
+bool mm_arch_user_range_valid(uintn_t addr,size_t len){
+	uintn_t start=(uintn_t)image_phy_start;
+	size_t span=round_up((uintn_t)&kernel_end-(uintn_t)&kernel_start,PAGE_SIZE);
+	if(!len||len-1>UINTN_MAX-addr)return false;
+	return addr+len<=start||start+span<=addr;
 }
 bool platform_valid_address(uintn_t addr,size_t len,mode_t mode){(void)mode;return len<=UINTN_MAX-addr;}
 int mm_map_virt_to_phy(uintn_t v,uintn_t p,size_t l,mem_type t,memory_map_flags f){

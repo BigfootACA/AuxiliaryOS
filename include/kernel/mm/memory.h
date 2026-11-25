@@ -68,6 +68,7 @@ enum mem_type{
 #if defined(HAVE_bool) && !defined(_ASM_FILE)
 /* Whether execute permission also grants user read access on this CPU. */
 extern bool mm_arch_exec_implies_read(void);
+extern bool mm_arch_user_range_valid(uintn_t address,size_t size);
 #endif
 
 #if defined(HAVE_bool)&&!defined(_ASM_FILE)

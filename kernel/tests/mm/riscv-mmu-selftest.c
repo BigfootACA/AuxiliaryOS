@@ -6,12 +6,15 @@
 #include<stdint.h>
 #include<string.h>
 #include<mmu.h>
+#include<kernel/core/sections.h>
 #include<kernel/core/log.h>
 #include<kernel/tests/selftest.h>
 
 #define TEST_VA SIZE_1GB
 #define TEST_PA (8ULL*SIZE_1GB)
 #define BLOCK SIZE_2MB
+
+extern void arch_trap_vector(void);
 
 static unsigned int failures;
 
@@ -52,6 +55,11 @@ static int run(void){
 	/* Isolate the walk from the live kernel root copied by mmu_alloc_tbl(). */
 	memzero(root->entry,PAGE_SIZE);
 	log_debug("=== RISC-V Sv39 mapping self test start ===");
+
+	check(mmu_map_virt_to_phy(root,
+		round_down((uintn_t)arch_trap_vector,PAGE_SIZE),TEST_PA,
+		PAGE_SIZE,MEM_USER,rw)==EACCES,
+		"reject a user mapping over the supervisor trap entry");
 
 	check(mmu_map_virt_to_phy(root,TEST_VA,TEST_PA,BLOCK,MEM_KERNEL,rw)==0,
 		"map a 2 MiB kernel leaf");

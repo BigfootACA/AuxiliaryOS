@@ -28,6 +28,13 @@ weak_func bool mm_arch_exec_implies_read(void)
 	return false;
 }
 
+weak_func bool mm_arch_user_range_valid(uintn_t address,size_t size)
+{
+	(void)address;
+	(void)size;
+	return true;
+}
+
 weak_func void mm_mmu_init(void){
 	log_warn("mmu not implemented, skip configure mmu");
 }
