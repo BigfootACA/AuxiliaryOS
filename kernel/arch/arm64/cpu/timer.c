@@ -53,16 +53,52 @@ typedef enum arm_timer_irq_index{
 static clocksource arm_clocksource;
 static bool host_physical_timer;
 
-static int arm64_acpi_timer_irq(arm_timer_irq_index index,unsigned*irq,irq_type*type){
-	const struct acpi_timer_info*info=NULL;
-	if(acpi_timer_firmware(&info)!=0||!info)return ENODEV;
-	if(index>ARM_TIMER_IRQ_HYPERVISOR_PHYSICAL||!info->gsiv[index])return ENOENT;
+static int arm64_acpi_timer_irq_from_info(const struct acpi_timer_info*info,
+	arm_timer_irq_index index,unsigned*irq,irq_type*type){
+	if(!info)return ENODEV;
+	if(index>ARM_TIMER_IRQ_HYPERVISOR_VIRTUAL||!info->gsiv[index])return ENOENT;
 	*irq=info->gsiv[index];
 	*type=info->flags[index]&1?IRQ_TYPE_EDGE_RISING:IRQ_TYPE_LEVEL_HIGH;
 	if(info->flags[index]&2)
 		*type=info->flags[index]&1?IRQ_TYPE_EDGE_FALLING:IRQ_TYPE_LEVEL_LOW;
 	return 0;
 }
+
+static int arm64_acpi_timer_irq(arm_timer_irq_index index,unsigned*irq,irq_type*type){
+	const struct acpi_timer_info*info=NULL;
+	if(acpi_timer_firmware(&info)!=0||!info)return ENODEV;
+	return arm64_acpi_timer_irq_from_info(info,index,irq,type);
+}
+
+static int arm64_acpi_host_timer_irq(bool vhe,unsigned*irq,irq_type*type,
+	bool*physical){
+	const struct acpi_timer_info*info=NULL;
+	int r;
+	if(physical)*physical=false;
+	if(acpi_timer_firmware(&info)!=0||!info)return ENODEV;
+	if(!vhe)return arm64_acpi_timer_irq_from_info(info,ARM_TIMER_IRQ_VIRTUAL,irq,type);
+	r=arm64_acpi_timer_irq_from_info(info,ARM_TIMER_IRQ_HYPERVISOR_VIRTUAL,irq,type);
+	if(!r)return 0;
+	r=arm64_acpi_timer_irq_from_info(info,ARM_TIMER_IRQ_HYPERVISOR_PHYSICAL,irq,type);
+	if(!r&&physical)*physical=true;
+	return r;
+}
+
+#if CONFIG_FULL_SELFTEST
+int arm64_arch_timer_select_acpi_test(bool vhe,const struct acpi_timer_info*info,
+	unsigned*irq,bool*physical){
+	irq_type type=IRQ_TYPE_NONE;
+	int r;
+	if(!info||!irq||!physical)return EINVAL;
+	*physical=false;
+	if(!vhe)return arm64_acpi_timer_irq_from_info(info,ARM_TIMER_IRQ_VIRTUAL,irq,&type);
+	r=arm64_acpi_timer_irq_from_info(info,ARM_TIMER_IRQ_HYPERVISOR_VIRTUAL,irq,&type);
+	if(!r)return 0;
+	r=arm64_acpi_timer_irq_from_info(info,ARM_TIMER_IRQ_HYPERVISOR_PHYSICAL,irq,&type);
+	if(!r)*physical=true;
+	return r;
+}
+#endif
 
 static int arm64_timer_get_irq(arm_timer_irq_index index,unsigned*irq,irq_type*type){
 	if(!irq||!type)return EINVAL;
@@ -187,16 +223,18 @@ static int arm_timer_probe(device*dev){
 	int r;
 	if(unlikely(!dev||!(data=dev->data)))RET(EINVAL);
 	if(unlikely(!clocksource_is_initialized()))RET(EPROBE_DEFER);
+	host_physical_timer=false;
 	/* The standard firmware order puts the virtual PPI in slot three. */
 	if(dev->acpi){
-		r=arm64_acpi_timer_irq(ARM_TIMER_IRQ_VIRTUAL,&irq,&type);
+		r=arm64_acpi_host_timer_irq(arm64_host_is_vhe(),&irq,&type,
+		&host_physical_timer);
 	}else{
 		r=of_irq_get(&dev->of,ARM_TIMER_VIRT_INDEX,&irq,&type);
 		if(arm64_host_is_vhe()){
 			r=of_irq_get(&dev->of,ARM_TIMER_IRQ_HYPERVISOR_VIRTUAL,&irq,&type);
 			if(r){
 				r=of_irq_get(&dev->of,ARM_TIMER_IRQ_HYPERVISOR_PHYSICAL,&irq,&type);
-				host_physical_timer=true;
+				if(!r)host_physical_timer=true;
 			}
 		}
 	}

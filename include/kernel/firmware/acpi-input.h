@@ -22,8 +22,8 @@ struct __attribute__((packed)) acpi_gas{
 };
 
 struct acpi_timer_info{
-	uint32_t gsiv[4];
-	uint32_t flags[4];
+	uint32_t gsiv[5];
+	uint32_t flags[5];
 };
 
 struct acpi_serial_info{
