@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"../../../network/tcp/tcp-private.h"
+#include<kernel/ns/capable.h>
+#include<kernel/net/net_namespace.h>
 #undef TAG
 #define TAG "network-selftest"
 #include"network-selftest-private.h"
@@ -272,11 +274,150 @@ out:
 	return failed ? EIO : 0;
 }
 
-int network_selftest_tcp_bind(void){
-	static const int states[]={TCP_ESTABLISHED,TCP_FIN_WAIT1,TCP_FIN_WAIT2,TCP_TIME_WAIT};
-	int failed=0,one=1;
-	socket_buffer option={.address=(uintn_t)&one,.length=sizeof(one)};
+struct network_selftest_tcp_bind_kernel {
+	file *sockfile;
+	int result;
+};
+
+static int network_selftest_tcp_bind_kernel_worker(void *context)
+{
+	struct network_selftest_tcp_bind_kernel *test = context;
+	struct sockaddr_in local = {
+		.sin_family = AF_INET,
+		.sin_addr = { .s_addr = htonl(INADDR_LOOPBACK) },
+		.sin_port = htons(654),
+	};
+	socket_address address = { .length = sizeof(local) };
+
+	memcpy(address.data, &local, sizeof(local));
+	test->result = socket_bind(socket_from_file(test->sockfile), &address);
+	return 0;
+}
+
+int network_selftest_tcp_bind(void)
+{
+	static const int states[] = {
+		TCP_ESTABLISHED, TCP_FIN_WAIT1, TCP_FIN_WAIT2, TCP_TIME_WAIT
+	};
+	int failed = 0, one = 1;
+	socket_buffer option = {
+		.address = (uintn_t)&one,
+		.length = sizeof(one),
+	};
 	#define check(condition,message) NETWORK_SELFTEST_CHECK(failed,condition,message)
+	{
+		struct network_selftest_tcp_bind_kernel kernel_test = {0};
+		struct sockaddr_in local = {
+			.sin_family = AF_INET,
+			.sin_addr = { .s_addr = htonl(INADDR_LOOPBACK) },
+			.sin_port = htons(654),
+		};
+		socket_address address = { .length = sizeof(local) };
+		task *worker = NULL;
+		file *kernel_socket = NULL, *user_socket = NULL;
+
+		memcpy(address.data, &local, sizeof(local));
+		check(!socket_create_file(AF_INET, SOCK_STREAM, IPPROTO_TCP,
+					  &kernel_socket) &&
+		      !socket_create_file(AF_INET, SOCK_STREAM, IPPROTO_TCP,
+					  &user_socket),
+			"create privileged-port bind test sockets");
+		if (kernel_socket && user_socket) {
+			task *current = task_current();
+			uid_t saved_euid = current ? current->euid : 0;
+			uint64_t saved_caps = current ? current->cap_effective : 0;
+			task_scope saved_scope = current ? current->scope : TASK_KERN;
+
+			if (current) {
+				current->scope = TASK_USER;
+				current->euid = 1000;
+				current->cap_effective &=
+					~(1ULL << NS_CAP_NET_BIND_SERVICE);
+			}
+			check(socket_bind(socket_from_file(user_socket), &address) ==
+			      EACCES,
+				"reject a user privileged TCP bind without capability");
+			if (current) {
+				current->cap_effective = saved_caps;
+				current->euid = saved_euid;
+				current->scope = saved_scope;
+			}
+			worker = task_create_kernel_ex("tcp-bind-privileged",
+				network_selftest_tcp_bind_kernel_worker,
+				&kernel_test, TASK_PRIORITY_DEFAULT, false);
+			check(worker != NULL, "create a privileged TCP bind worker");
+			kernel_test.sockfile = kernel_socket;
+			if (worker && !task_start(worker)) {
+				while (task_join(worker, NULL) == EINTR)
+					;
+				worker = NULL;
+				check(!kernel_test.result,
+					"allow a kernel-thread privileged TCP bind");
+			} else if (worker) {
+				task_free(worker);
+				worker = NULL;
+			}
+		}
+		if (worker)
+			while (task_join(worker, NULL) == EINTR)
+				;
+		file_unref(user_socket);
+		file_unref(kernel_socket);
+	}
+	{
+		struct net limited = { .unprivileged_port_start = 2000 };
+		struct net open = { .unprivileged_port_start = 0 };
+		struct sockaddr_in local = {
+			.sin_family = AF_INET,
+			.sin_addr = { .s_addr = htonl(INADDR_LOOPBACK) },
+			.sin_port = htons(1500),
+		};
+		socket_address address = { .length = sizeof(local) };
+		task *current = task_current();
+		uid_t saved_euid = current ? current->euid : 0;
+		uint64_t saved_caps = current ? current->cap_effective : 0;
+		task_scope saved_scope = current ? current->scope : TASK_KERN;
+		file *limited_socket = NULL, *open_socket = NULL;
+		net *saved_net;
+
+		memcpy(address.data, &local, sizeof(local));
+		check(!socket_create_file(AF_INET, SOCK_STREAM, IPPROTO_TCP,
+					  &limited_socket) &&
+		      !socket_create_file(AF_INET, SOCK_STREAM, IPPROTO_TCP,
+					  &open_socket),
+			"create per-net privileged bind test sockets");
+		if (current) {
+			current->scope = TASK_USER;
+			current->euid = 1000;
+			current->cap_effective &=
+				~(1ULL << NS_CAP_NET_BIND_SERVICE);
+		}
+		if (limited_socket) {
+			socket *sock = socket_from_file(limited_socket);
+
+			saved_net = sock->net;
+			sock->net = &limited;
+			check(socket_bind(sock, &address) == EACCES,
+			      "reject a port below the per-net privileged start");
+			sock->net = saved_net;
+		}
+		if (open_socket) {
+			socket *sock = socket_from_file(open_socket);
+
+			saved_net = sock->net;
+			sock->net = &open;
+			check(!socket_bind(sock, &address),
+			      "allow a low port when the per-net start is zero");
+			sock->net = saved_net;
+		}
+		if (current) {
+			current->cap_effective = saved_caps;
+			current->euid = saved_euid;
+			current->scope = saved_scope;
+		}
+		file_unref(open_socket);
+		file_unref(limited_socket);
+	}
 	for(unsigned i=0;i<ARRAY_SIZE(states);i++){
 		file*old=NULL,*fresh=NULL,*competing=NULL;
 		struct sockaddr_in local={.sin_family=AF_INET,.sin_addr={.s_addr=htonl(INADDR_LOOPBACK)}};

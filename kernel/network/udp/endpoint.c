@@ -119,9 +119,7 @@ int udp_bind(socket*sock,const socket_address*address){
 	r=udp_ifindex_merge(local.ifindex,__atomic_load_n(&sock->bound_ifindex,__ATOMIC_ACQUIRE),&ifindex);
 	if(r)return r;
 	if(!udp_address_bindable(&local.address,ifindex))RET(EADDRNOTAVAIL);
-	if(local.port&&ntohs(local.port)<1024&&
-	   /* usersns: namespace-local; this port belongs to the net namespace. */
-	   !ns_capable(NULL,NS_CAP_NET_BIND_SERVICE))
+	if (!socket_bind_port_allowed(sock,local.port))
 		RET(EACCES);
 	CHKRET(mutex_lock(&endpoint->state_lock));
 	spinlock_lock(&udp_table_lock);

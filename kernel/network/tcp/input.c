@@ -1189,9 +1189,7 @@ int tcp_bind(socket*sock,const socket_address*address){
 		__atomic_load_n(&sock->bound_ifindex,__ATOMIC_ACQUIRE),&ifindex
 	))!=0)return r;
 	if(!tcp_address_bindable(&local.address,ifindex))RET(EADDRNOTAVAIL);
-	if(local.port&&ntohs(local.port)<1024&&
-	   /* usersns: namespace-local; this port belongs to the net namespace. */
-	   !ns_capable(NULL,NS_CAP_NET_BIND_SERVICE))
+	if (!socket_bind_port_allowed(sock,local.port))
 		RET(EACCES);
 	CHKRET(mutex_lock(&endpoint->state_lock));
 	spinlock_lock(&tcp_table_lock);

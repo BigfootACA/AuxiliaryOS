@@ -100,9 +100,12 @@ struct socket_family{
 	bool registered;
 };
 
+struct net;
+
 struct socket{
 	spinlock lock;
 	void *security;
+	struct net*net;
 	socket_family*family;
 	const socket_operations*ops;
 	struct file*file;
@@ -137,6 +140,7 @@ extern int socket_pair_files(
 	int domain,int type,int protocol,struct file**first,struct file**second
 );
 extern socket*socket_from_file(struct file*file);
+extern bool socket_bind_port_allowed(socket*sock,uint16_t port);
 extern int socket_bind(socket*sock,const socket_address*address);
 extern int socket_connect(socket*sock,const socket_address*address,int flags);
 extern int socket_listen(socket*sock,int backlog);

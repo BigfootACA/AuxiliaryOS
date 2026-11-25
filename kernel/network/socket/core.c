@@ -22,6 +22,7 @@
 #include<kernel/core/kernel.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/net/netdevice.h>
+#include<kernel/net/net_namespace.h>
 #include<kernel/task/poll.h>
 #include<kernel/mm/vma.h>
 #include<kernel/net/socket.h>
@@ -113,6 +114,7 @@ static socket*socket_alloc(int domain,int type,int protocol,bool create){
 	}
 	spinlock_init(&sock->lock);
 	sock->family=family;
+	sock->net=net_current();
 	sock->domain=domain;
 	sock->type=type;
 	sock->protocol=protocol;
@@ -442,6 +444,15 @@ socket*socket_from_file(file*fo){
 	return fo->private;
 }
 
+bool socket_bind_port_allowed(socket*sock,uint16_t port)
+{
+	if(!net_port_requires_bind_service(sock?sock->net:NULL,ntohs(port)))
+		return true;
+	return !task_current() || task_current()->scope==TASK_KERN ||
+		ns_capable(sock?sock->net->user_ns:NULL,
+			NS_CAP_NET_BIND_SERVICE);
+}
+
 static int socket_type_flags(int type,int*base,int*flags){
 	int extra=type&~SOCK_TYPE_MASK;
 	int kind=type&SOCK_TYPE_MASK;
@@ -511,19 +522,13 @@ int socket_bind(socket*sock,const socket_address*address){
 	if(sock->domain==AF_INET&&address->length>=sizeof(struct sockaddr_in)){
 		struct sockaddr_in in;
 		memcpy(&in,address->data,sizeof(in));
-		if(in.sin_port&&ntohs(in.sin_port)<1024&&
-			(!task_current()||task_current()->scope!=TASK_KERN)&&
-			/* usersns: namespace-local; this port belongs to the net namespace. */
-			!task_capable(task_current(),NS_CAP_NET_BIND_SERVICE))
+		if (!socket_bind_port_allowed(sock,in.sin_port))
 			return EACCES;
 	}
 	if(sock->domain==AF_INET6&&address->length>=sizeof(struct sockaddr_in6)){
 		struct sockaddr_in6 in;
 		memcpy(&in,address->data,sizeof(in));
-		if(in.sin6_port&&ntohs(in.sin6_port)<1024&&
-			(!task_current()||task_current()->scope!=TASK_KERN)&&
-			/* usersns: namespace-local; this port belongs to the net namespace. */
-			!task_capable(task_current(),NS_CAP_NET_BIND_SERVICE))
+		if (!socket_bind_port_allowed(sock,in.sin6_port))
 			return EACCES;
 	}
 	return sock->ops->bind(sock,address);
@@ -585,6 +590,7 @@ int socket_accept(socket*sock,int flags,socket_address*peer,file**accepted){
 	child->linger_on=sock->linger_on;
 	child->creator_pid=sock->creator_pid;
 	child->creator_uid=sock->creator_uid;
+	child->net=sock->net;
 	spinlock_unlock(&sock->lock);
 	fo=socket_file_alloc(child,flags);
 	if(unlikely(!fo)){
