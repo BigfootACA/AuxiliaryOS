@@ -448,6 +448,8 @@ int ipv4_link_output(
 		if(r==EHOSTUNREACH&&IN_MULTICAST(ntohl(destination)))r=0;
 		return r;
 	}
+	if(info.type==ARPHRD_NONE&&(info.flags&NETDEV_F_POINTOPOINT))
+		return netdev_xmit_protocol(dev,ETH_P_IP,packet,length);
 	if(info.type!=ARPHRD_ETHER)RET(EAFNOSUPPORT);
 	if(ipv4_destination_broadcast(dev,destination))
 		memcpy(hardware,broadcast,ETH_ALEN);

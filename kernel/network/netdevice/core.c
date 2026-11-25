@@ -316,13 +316,14 @@ int netdev_register(net_device*dev){
 	return 0;
 }
 
-int netdev_unregister(net_device*dev){
+static int netdev_unregister_inner(net_device*dev,bool wait){
 	net_device**at;
 	bool stop,drop_loopback=false,was_running;
 	uintn_t dev_flags,tx_flags,registry_flags;
 	int r=0;
 	if(unlikely(!dev))RET(EINVAL);
-	if((r=mutex_lock(&dev->lifecycle_lock))!=0)return SETERR(r);
+	r=wait?mutex_lock_uninterruptible(&dev->lifecycle_lock):mutex_lock(&dev->lifecycle_lock);
+	if(r)return SETERR(r);
 	tx_flags=spinlock_lock_irqsave(&dev->tx_lock);
 	registry_flags=spinlock_lock_irqsave(&netdev_lock);
 	for(at=&netdev_list;*at&&*at!=dev;at=&(*at)->next);
@@ -412,6 +413,14 @@ int netdev_unregister(net_device*dev){
 	if(drop_loopback)netdev_put(dev);
 	if(r)return SETERR(r);
 	return 0;
+}
+
+int netdev_unregister(net_device*dev){
+	return netdev_unregister_inner(dev,false);
+}
+
+int netdev_unregister_uninterruptible(net_device*dev){
+	return netdev_unregister_inner(dev,true);
 }
 
 int netdev_register_unregister_notifier(netdev_unregister_notifier*notifier){

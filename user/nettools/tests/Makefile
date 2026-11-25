@@ -18,6 +18,10 @@ target-user-nettools-selftest += $(O)/user/nettools/tests/dns-scope.c.o
 target-user-nettools-selftest += $(O)/user/nettools/tests/dns-bus.c.o
 target-user-nettools-selftest += $(O)/user/nettools/tests/http.c.o
 target-user-nettools-selftest += $(O)/user/nettools/tests/validate.c.o
+target-user-nettools-selftest += $(O)/user/nettools/tests/vpn.c.o
+target-user-nettools-selftest += $(O)/user/nettools/tests/vpn-wire.c.o
+target-user-nettools-selftest += $(O)/user/nettools/tests/vpn-noise.c.o
+target-user-nettools-selftest += $(O)/user/nettools/tests/vpn-blake2s.c.o
 
 target-user-nettools-selftest += $(O)/user/nettools/telnetd.c.o
 target-user-nettools-selftest += $(O)/user/nettools/common.c.o
@@ -46,6 +50,7 @@ target-user-nettools-selftest += $(O)/user/nettools/dnsd/query.c.o
 target-user-nettools-selftest += $(O)/user/nettools/dnsd/server.c.o
 target-user-nettools-selftest += $(O)/user/nettools/dnsd/bus.c.o
 target-user-nettools-selftest += $(O)/user/nettools/netd/bus.c.o
+target-user-nettools-selftest += $(O)/user/nettools/netd/vpn.c.o
 target-user-nettools-selftest += $(O)/user/nettools/netd/model.c.o
 target-user-nettools-selftest += $(O)/user/nettools/netd/config.c.o
 target-user-nettools-selftest += $(O)/user/nettools/netd/link.c.o
@@ -82,6 +87,25 @@ $(O)/user/nettools/dnsd/forward-test.c.o: $(TOPDIR)/user/nettools/dnsd/forward.c
 	FLAGS="$(foreach var,$(shell $(O)/utils/print-folder $@),$(target-flags-$(var)))";\
 	CMD="$(CC) -MMD $(default-incs) $(default-ccflags) $(default-cflags) \
 		$${FLAGS} -DDNSD_TEST -c $< -o $@";\
+	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
+
+vpn-test-flags = $(default-incs) $(default-ccflags) $(default-cflags) \
+	$(target-flags-user) $(target-flags-user-nettools-tests)
+
+$(O)/user/nettools/tests/vpn-noise.c.o: $(TOPDIR)/kernel/network/wireguard/noise.c \
+	$(O)/include/config.h $(build-options-stamp)
+	@mkdir -p $(@D)
+	@DST=$$(realpath --relative-to=$(O) $@);\
+	echo "  CC      $${DST}";\
+	CMD="$(CC) $(vpn-test-flags) -MMD -c $< -o $@";\
+	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
+
+$(O)/user/nettools/tests/vpn-blake2s.c.o: $(TOPDIR)/kernel/drivers/crypt/crypto/hash/blake2s.c \
+	$(O)/include/config.h $(build-options-stamp)
+	@mkdir -p $(@D)
+	@DST=$$(realpath --relative-to=$(O) $@);\
+	echo "  CC      $${DST}";\
+	CMD="$(CC) $(vpn-test-flags) -MMD -c $< -o $@";\
 	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
 
 $(O)/user/nettools-selftest.elf: $(target-user-nettools-selftest)

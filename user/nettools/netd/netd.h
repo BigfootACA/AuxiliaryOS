@@ -508,6 +508,9 @@ extern int netd_call_view(ipcbus_call*call,ipcbus_view value);
 extern int netd_call_error(ipcbus_call*call,int error,const char*message);
 extern bool netd_admin(const ipcbus_message*msg);
 extern bool netd_process_viewer(const ipcbus_message*msg);
+extern int netd_method_StartVpn(int bus,ipcbus_call*call,const ipcbus_message*msg,void*data);
+extern int netd_method_StopVpn(int bus,ipcbus_call*call,const ipcbus_message*msg,void*data);
+extern int netd_method_VpnStatus(int bus,ipcbus_call*call,const ipcbus_message*msg,void*data);
 extern int netd_method_snapshot(int bus,ipcbus_call*call,
 	const ipcbus_message*msg,void*data);
 extern int netd_link_method(netd*n,netd_link*link,const char*name,

@@ -154,6 +154,7 @@ void net_bus_write_kernel(ipcbus_writer*w,const net_device*dev){
 }
 
 static const char*net_bus_link_kind(const net_device*dev){
+	if(dev->ops->link_kind)return dev->ops->link_kind;
 	if(dev->type==ARPHRD_LOOPBACK)return "loopback";
 	if(dev->wireless)return "wifi";
 	if(dev->type==ARPHRD_ETHER)return "ethernet";

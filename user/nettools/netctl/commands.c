@@ -498,6 +498,8 @@ int netctl_commands(const netctl_options*options,int argc,char**argv){
 		r=netctl_dhcp_server(bus,options,argc-1,argv+1);
 	else if(!strcmp(argv[0],"dns"))
 		r=netctl_dns(bus,options,argc-1,argv+1);
+	else if(!strcmp(argv[0],"vpn"))
+		r=netctl_vpn(bus,options,argc-1,argv+1);
 	else if(!strcmp(argv[0],"modem"))
 		r=netctl_modem(bus,options,argc-1,argv+1);
 	else if(!strcmp(argv[0],"airplane"))

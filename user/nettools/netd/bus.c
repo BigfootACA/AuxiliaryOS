@@ -71,7 +71,8 @@ bool netd_process_viewer(const ipcbus_message*msg){
 
 static int create_method(netd*n,const char*path,const char*name,
 	ipcbus_method_cb callback,mode_t mode){
-	int r=ipcbus_create_method(n->bus,path,name,callback,n);
+	uint32_t flags=callback==netd_method_StartVpn?IPCBUS_REG_SECRET:0;
+	int r=ipcbus_create_method_ex(n->bus,path,name,flags,callback,n);
 	if(r<0)return errno;
 	if(ipcbus_chmod(r,mode)<0)return errno;
 	return 0;
@@ -786,6 +787,9 @@ int netd_bus_init(netd*n){
 		{"SocketSnapshot",netd_method_SocketSnapshot},
 		{"RfkillList",netd_method_RfkillList},
 		{"SetRfkill",netd_method_SetRfkill},
+		{"StartVpn",netd_method_StartVpn},
+		{"StopVpn",netd_method_StopVpn},
+		{"VpnStatus",netd_method_VpnStatus},
 	};
 	cJSON*temp;
 	int r;
@@ -817,6 +821,7 @@ int netd_bus_init(netd*n){
 		cJSON_AddItemToArray(caps,cJSON_CreateString("dns-server"));
 		cJSON_AddItemToArray(caps,
 			cJSON_CreateString("connectivity-validation"));
+		cJSON_AddItemToArray(caps,cJSON_CreateString("wireguard"));
 		if(n->cap_prop>=0){
 			ipcbus_writer w;ipcbus_writer_init(&w,NULL,0);
 			net_json_write(&w,caps);ipcbus_property_set_writer(n->cap_prop,&w);

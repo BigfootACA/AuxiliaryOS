@@ -5,6 +5,7 @@ ifeq ($(ARCH),arm64)
 crypto-hash-library-flags += -mgeneral-regs-only
 endif
 target-kernel-drivers-crypt-crypto-hash += $(O)/kernel/drivers/crypt/crypto/hash/hash.c.o
+target-kernel-drivers-crypt-crypto-hash += $(O)/kernel/drivers/crypt/crypto/hash/blake2s.c.o
 target-kernel-drivers-crypt-crypto-hash += $(O)/kernel/drivers/crypt/crypto/hash/mbedtls/md5.c.o
 target-kernel-drivers-crypt-crypto-hash += $(O)/kernel/drivers/crypt/crypto/hash/mbedtls/sha1.c.o
 target-kernel-drivers-crypt-crypto-hash += $(O)/kernel/drivers/crypt/crypto/hash/mbedtls/sha256.c.o

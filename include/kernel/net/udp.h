@@ -34,6 +34,8 @@ typedef struct udp_socket_info{
 }udp_socket_info;
 
 extern int udp_socket_create(socket*sock,int protocol);
+/* Callback runs under the receive queue lock and must not sleep. */
+extern void udp_set_data_ready(socket*sock,void(*ready)(void*),void*data);
 extern int udp_receive(
 	const inet_packet_info*info,const void*payload,size_t length
 );

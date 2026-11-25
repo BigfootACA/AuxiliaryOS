@@ -29,6 +29,7 @@ int main(int argc,char**argv){
 		{"http",test_http},
 		{"ntp-service",ntpd_selftest},
 		{"validate",test_validate},
+		{"vpn",test_vpn},
 	};
 	unsigned passed=0,failed=0;
 	const char*only=getenv("NETTOOLS_TEST_ONLY");

@@ -481,6 +481,17 @@ int udp_autobind(udp_endpoint*endpoint,uint32_t ifindex){
 	return 0;
 }
 
+void udp_set_data_ready(socket*sock,void(*ready)(void*),void*data){
+	udp_endpoint*endpoint=sock?sock->private:NULL;
+	if(!endpoint||sock->protocol!=IPPROTO_UDP||
+	   (sock->domain!=AF_INET&&sock->domain!=AF_INET6))return;
+	spinlock_lock(&endpoint->lock);
+	endpoint->data_ready=ready;
+	endpoint->data_ready_arg=data;
+	if(ready&&endpoint->queued_records)ready(data);
+	spinlock_unlock(&endpoint->lock);
+}
+
 int udp_packet_enqueue(
 	udp_endpoint*endpoint,const inet_flow*flow,const inet_address*local_address,
 	uint8_t hop_limit,
@@ -520,6 +531,7 @@ int udp_packet_enqueue(
 	endpoint->queued_bytes+=charge;
 	endpoint->queued_records++;
 	wait_queue_wake(&endpoint->read_wait);
+	if(endpoint->data_ready)endpoint->data_ready(endpoint->data_ready_arg);
 	spinlock_unlock(&endpoint->lock);
 	return 0;
 }

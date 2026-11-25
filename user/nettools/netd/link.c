@@ -61,6 +61,7 @@ static bool link_matches(cJSON*profile,netd_link*link){
 	const char*mac=match?net_json_string(match,"mac",NULL):NULL;
 	const char*type=net_json_string(profile,"type","");
 	char hardware[32]="";
+	if(!strcmp(link->kind,"wireguard"))return false;
 	if(!wildcard(interface,link->name))return false;
 	if(!strcmp(type,"wifi")&&strcmp(link->kind,"wifi"))return false;
 	if(strcmp(type,"wifi")&&!strcmp(link->kind,"wifi"))return false;
@@ -362,6 +363,7 @@ static int parse_link(netd*n,ipcbus_view value){
 		!cJSON_Compare(old_state,new_state,true);
 	cJSON_Delete(old_state);
 	cJSON_Delete(new_state);
+	if(!strcmp(kind,"wireguard"))link->managed=false;
 	return 0;
 }
 

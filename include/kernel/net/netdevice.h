@@ -120,6 +120,7 @@ struct net_device_ops{
 	int(*set_features)(net_device*dev,uint64_t features);
 	int(*vlan_rx_add_vid)(net_device*dev,uint16_t protocol,uint16_t vid);
 	int(*vlan_rx_kill_vid)(net_device*dev,uint16_t protocol,uint16_t vid);
+	const char*link_kind;
 };
 
 struct net_device_stats{
@@ -294,6 +295,7 @@ extern int netdev_register(net_device*dev);
 /* A stop failure leaves the device registered, administratively down and
  * owned by the registry; callers must retry before releasing driver state. */
 extern int netdev_unregister(net_device*dev);
+extern int netdev_unregister_uninterruptible(net_device*dev);
 // every notifier's changed told that dev's address or MTU changed; with no lock of dev's held
 extern void netdev_notify_changed(net_device*dev);
 extern int netdev_register_unregister_notifier(

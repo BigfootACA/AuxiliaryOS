@@ -22,6 +22,7 @@ extern int netctl_wifi(int bus,const netctl_options*options,int argc,char**argv)
 extern int netctl_dhcp_server(int bus,const netctl_options*options,int argc,
 	char**argv);
 extern int netctl_dns(int bus,const netctl_options*options,int argc,char**argv);
+extern int netctl_vpn(int bus,const netctl_options*options,int argc,char**argv);
 extern int netctl_modem(int bus,const netctl_options*options,int argc,
 	char**argv);
 extern int netctl_read_secret(int fd,bool hex,uint8_t*out,size_t capacity,size_t*length);

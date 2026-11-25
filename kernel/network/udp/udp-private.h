@@ -66,6 +66,8 @@ struct udp_endpoint{
 #endif
 	wait_queue read_wait;
 	list_queue receive;
+	void(*data_ready)(void*);
+	void*data_ready_arg;
 	udp_endpoint*hash_next;
 	udp_endpoint*registry_next;
 	socket*owner;
