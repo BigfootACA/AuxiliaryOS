@@ -24,6 +24,7 @@
 #include<kernel/core/driver.h>
 #include<kernel/time/rtc.h>
 #include<kernel/core/irq.h>
+#include<kernel/power/suspend.h>
 #include<platform.h>
 
 #define PL031_DR 0x00U
@@ -46,6 +47,7 @@ typedef struct pl031_state{
 	bool irq_registered;
 	bool rtc_registered;
 	bool pending;
+	wake_source*wake;
 }pl031_state;
 
 static int pl031_read(device*dev,timespec*time){
@@ -76,6 +78,7 @@ static void pl031_alarm_enable_locked(pl031_state*state,bool enable){
 	if(enable)mask|=PL031_ALARM;
 	else state->pending=false;
 	mmio_write32(state->base+PL031_IMSC,mask);
+	wake_source_arm_irq(state->wake,enable);
 }
 
 static int pl031_alarm_enable(device*dev,bool enable){
@@ -116,12 +119,15 @@ static bool pl031_alarm_irq(unsigned irq,void*arg){
 	(void)irq;
 	uintn_t flags=spinlock_lock_irqsave(&state->lock);
 	bool pending=!!(mmio_read32(state->base+PL031_MIS)&PL031_ALARM);
+	wake_source*wake=state->wake;
+	uint64_t event=0;
 	if(pending){
 		state->pending=true;
 		mmio_write32(state->base+PL031_ICR,PL031_ALARM);
+		event=wake_source_signal_irq(wake);
 	}
 	spinlock_unlock_irqrestore(&state->lock,flags);
-	if(pending)rtc_alarm_notify(state->dev);
+	if(pending)rtc_alarm_notify_wakeup(state->dev,wake,event);
 	return pending;
 }
 
@@ -158,6 +164,14 @@ static int pl031_probe(device*dev){
 	}
 	state->rtc_registered=!r;
 	irq_enable(state->irq);
+	wake_source*wake;
+	if(state->rtc_registered&&suspend_wake_irq_enabled()&&!wake_source_register("rtc",&wake)){
+		uintn_t flags=spinlock_lock_irqsave(&state->lock);
+		state->wake=wake;
+		wake_source_set_irq(wake,true);
+		wake_source_arm_irq(wake,!!(mmio_read32(state->base+PL031_IMSC)&PL031_ALARM));
+		spinlock_unlock_irqrestore(&state->lock,flags);
+	}
 	dev_info(
 		dev,"ARM PL031 RTC at 0x%"FMT_H64" (0x%"FMT_HN")",
 		dev->res->real,(uintn_t)state->base
@@ -169,6 +183,7 @@ static int pl031_remove(device*dev){
 	pl031_state*state=dev?dev->data:NULL;
 	int r;
 	if(!state)return 0;
+	wake_source_set_irq(state->wake,false);
 	(void)pl031_alarm_enable(dev,false);
 	if(state->irq_registered){
 		irq_disable(state->irq);
@@ -179,6 +194,11 @@ static int pl031_remove(device*dev){
 		if((r=rtc_unregister(dev))!=0&&r!=ENOENT)return r;
 		state->rtc_registered=false;
 	}
+	uintn_t flags=spinlock_lock_irqsave(&state->lock);
+	wake_source*wake=state->wake;
+	state->wake=NULL;
+	spinlock_unlock_irqrestore(&state->lock,flags);
+	if(wake)(void)wake_source_unregister(wake);
 	return 0;
 }
 

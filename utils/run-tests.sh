@@ -468,6 +468,7 @@ validate_of_selection(){
 VALID_GROUPS="$VALID_GROUPS partmgr"
 VALID_GROUPS="$VALID_GROUPS arm64-mmu-boundary arm64-mmu-bbm"
 VALID_GROUPS="$VALID_GROUPS wakeup"
+VALID_GROUPS="$VALID_GROUPS s2idle"
 
 validate_group_registry(){
 	local name base
@@ -3004,6 +3005,21 @@ if group_selected wakeup;then
 	expect_in "wakeup-smp1" "$LOGDIR/wakeup-smp1.log" \
 		'wakeup self test done: [1-9][0-9]* passed, 0 failed' \
 		"bounded wake sources and leases pass their selftest"
+fi
+
+if [ "${CONFIG_FULL_SELFTEST:-n}" = y ]&&group_selected s2idle;then
+	S2IDLE_ARGS="loglevel=6 s2idle_backend driver_selftest=s2idle poweroff_after_test ktest_only=s2idle"
+	run_case "s2idle-smp1" 1 yes "$S2IDLE_ARGS"
+	run_case "s2idle-smp4" 4 yes "$S2IDLE_ARGS"
+	run_case "s2idle-no-backend" 1 yes "loglevel=6 poweroff_after_test ktest_only=s2idle-unsupported"
+	for profile in s2idle-smp1 s2idle-smp4;do
+		expect_in "$profile" "$LOGDIR/$profile.log" 's2idle self test done: [1-9][0-9]* passed, 0 failed' \
+			"three RTC interrupts thaw EL0 and every secondary CPU"
+	done
+	for profile in s2idle-smp1 s2idle-smp4 s2idle-no-backend;do
+		expect_in "$profile" "$LOGDIR/$profile.log" 'ktest: [1-9][0-9]* passed, 0 failed' \
+			"suspend bus ownership, quotas and failure paths"
+	done
 fi
 
 # Preserve the complete kernel test context while userspace runs separately.

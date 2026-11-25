@@ -8,4 +8,5 @@ target-kernel-tests-kernel-handoff += $(O)/kernel/tests/kernel/handoff-selftest/
 target-kernel-tests-kernel-handoff += $(O)/kernel/tests/kernel/handoff-selftest/sigsuspend.c.o
 ifeq ($(ARCH),arm64)
 target-kernel-tests-kernel-handoff += $(O)/kernel/tests/kernel/handoff-selftest/user-probe.S.o
+target-kernel-tests-kernel-handoff += $(O)/kernel/tests/kernel/handoff-selftest/s2idle.c.o
 endif

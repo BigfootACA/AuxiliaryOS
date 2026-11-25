@@ -185,9 +185,9 @@ int rtc_register_ops(device*dev,const rtc_ops*ops){
 	freq=timer_read_freq();
 	if(!r&&freq>0&&after>=before)anchored=true;
 	if((r=rtc_sysfs_add(dev))!=0)return r;
-	spinlock_lock(&rtc_lock);
+	uintn_t flags=spinlock_lock_irqsave(&rtc_lock);
 	if(rtc.ops.read_time){
-		spinlock_unlock(&rtc_lock);
+		spinlock_unlock_irqrestore(&rtc_lock,flags);
 		(void)rtc_sysfs_remove();
 		RET(EEXIST);
 	}
@@ -201,7 +201,7 @@ int rtc_register_ops(device*dev,const rtc_ops*ops){
 	handoff_base=rtc.base;
 	tick=rtc.tick;
 	generation=rtc.generation;
-	spinlock_unlock(&rtc_lock);
+	spinlock_unlock_irqrestore(&rtc_lock,flags);
 	log_info("registered realtime clock %s",dev->id);
 	rtc_ipcbus_register(dev);
 #ifdef CONFIG_FULL_SELFTEST
@@ -209,20 +209,20 @@ int rtc_register_ops(device*dev,const rtc_ops*ops){
 		rtc_register_resync_hook(rtc_register_resync_hook_arg);
 #endif
 	if(anchored){
-		spinlock_lock(&rtc_lock);
+		flags=spinlock_lock_irqsave(&rtc_lock);
 		if(rtc.ops.read_time&&rtc.generation==generation)
 			syscall_time_resync(&handoff_base,tick);
-		spinlock_unlock(&rtc_lock);
+		spinlock_unlock_irqrestore(&rtc_lock,flags);
 	}
 	RET(0);
 }
 
 #ifdef CONFIG_FULL_SELFTEST
 void rtc_test_set_register_resync_hook(void(*hook)(void*),void*arg){
-	spinlock_lock(&rtc_lock);
+	uintn_t flags=spinlock_lock_irqsave(&rtc_lock);
 	rtc_register_resync_hook=hook;
 	rtc_register_resync_hook_arg=arg;
-	spinlock_unlock(&rtc_lock);
+	spinlock_unlock_irqrestore(&rtc_lock,flags);
 }
 #endif
 
@@ -234,7 +234,7 @@ int rtc_register(device*dev,rtc_read_fn read){
 int rtc_info_get(rtc_info*info){
 	if(!info)RET(EINVAL);
 	memzero(info,sizeof(*info));
-	spinlock_lock(&rtc_lock);
+	uintn_t flags=spinlock_lock_irqsave(&rtc_lock);
 	if(rtc.ops.read_time){
 		info->present=true;
 		info->can_set_time=rtc.ops.set_time!=NULL;
@@ -242,15 +242,15 @@ int rtc_info_get(rtc_info*info){
 		info->can_set_alarm=rtc.ops.set_alarm!=NULL;
 		info->can_toggle_alarm=rtc.ops.alarm_enable!=NULL;
 	}
-	spinlock_unlock(&rtc_lock);
+	spinlock_unlock_irqrestore(&rtc_lock,flags);
 	return 0;
 }
 
 device*rtc_device_get(void){
 	device*dev;
-	spinlock_lock(&rtc_lock);
+	uintn_t flags=spinlock_lock_irqsave(&rtc_lock);
 	dev=rtc.dev;
-	spinlock_unlock(&rtc_lock);
+	spinlock_unlock_irqrestore(&rtc_lock,flags);
 	return dev;
 }
 
@@ -259,21 +259,21 @@ int rtc_unregister(device*dev){
 	int r;
 	if(unlikely(!dev))RET(EINVAL);
 	if((r=mutex_lock_uninterruptible(&rtc_set_time_lock))!=0)return r;
-	spinlock_lock(&rtc_lock);
+	uintn_t flags=spinlock_lock_irqsave(&rtc_lock);
 	if(rtc.dev!=dev){
-		spinlock_unlock(&rtc_lock);
+		spinlock_unlock_irqrestore(&rtc_lock,flags);
 		mutex_unlock(&rtc_set_time_lock);
 		RET(ENOENT);
 	}
 	state=rtc;
 	++rtc_generation;
 	memzero(&rtc,sizeof(rtc));
-	spinlock_unlock(&rtc_lock);
+	spinlock_unlock_irqrestore(&rtc_lock,flags);
 	mutex_unlock(&rtc_set_time_lock);
 	if((r=rtc_sysfs_remove_state(&state))!=0){
-		spinlock_lock(&rtc_lock);
+		flags=spinlock_lock_irqsave(&rtc_lock);
 		if(!rtc.dev)rtc=state;
-		spinlock_unlock(&rtc_lock);
+		spinlock_unlock_irqrestore(&rtc_lock,flags);
 		return r;
 	}
 	rtc_ipcbus_unregister(dev);
@@ -289,9 +289,9 @@ int rtc_read_time(timespec*time){
 	uint64_t nsec;
 	#endif
 	if(unlikely(!time))RET(EINVAL);
-	spinlock_lock(&rtc_lock);
+	uintn_t flags=spinlock_lock_irqsave(&rtc_lock);
 	state=rtc;
-	spinlock_unlock(&rtc_lock);
+	spinlock_unlock_irqrestore(&rtc_lock,flags);
 	if(unlikely(!state.ops.read_time))RET(ENODEV);
 	if(!state.anchored)return state.ops.read_time(state.dev,time);
 	now=timer_read_tick();
@@ -323,13 +323,13 @@ int rtc_set_time(const timespec*time){
 	if(unlikely(!time||time->tv_nsec<0||time->tv_nsec>=1000000000L))
 		RET(EINVAL);
 	if((r=mutex_lock_uninterruptible(&rtc_set_time_lock))!=0)return r;
-	spinlock_lock(&rtc_lock);
+	uintn_t flags=spinlock_lock_irqsave(&rtc_lock);
 	state=rtc;
 	#ifdef CONFIG_FULL_SELFTEST
 	publish_hook=rtc_set_time_publish_hook;
 	publish_hook_arg=rtc_set_time_publish_hook_arg;
 	#endif
-	spinlock_unlock(&rtc_lock);
+	spinlock_unlock_irqrestore(&rtc_lock,flags);
 	if(unlikely(!state.ops.read_time)){
 		mutex_unlock(&rtc_set_time_lock);
 		RET(ENODEV);
@@ -350,7 +350,7 @@ int rtc_set_time(const timespec*time){
 	#ifdef CONFIG_FULL_SELFTEST
 	if(publish_hook)publish_hook(time,publish_hook_arg);
 	#endif
-	spinlock_lock(&rtc_lock);
+	flags=spinlock_lock_irqsave(&rtc_lock);
 	if(rtc.dev==state.dev&&rtc.generation==state.generation){
 		rtc.base=actual,rtc.tick=r?after:before+(after-before)/2,rtc.freq=freq;
 		rtc.generation=++rtc_generation;
@@ -358,7 +358,7 @@ int rtc_set_time(const timespec*time){
 		if(rtc.anchored)syscall_time_resync(&rtc.base,rtc.tick);
 		r=0;
 	}else r=ENODEV;
-	spinlock_unlock(&rtc_lock);
+	spinlock_unlock_irqrestore(&rtc_lock,flags);
 	mutex_unlock(&rtc_set_time_lock);
 	return r;
 }
@@ -367,19 +367,19 @@ int rtc_set_time(const timespec*time){
 void rtc_test_set_time_publish_hook(
 	void(*hook)(const timespec*,void*),void*arg
 ){
-	spinlock_lock(&rtc_lock);
+	uintn_t flags=spinlock_lock_irqsave(&rtc_lock);
 	rtc_set_time_publish_hook=hook;
 	rtc_set_time_publish_hook_arg=arg;
-	spinlock_unlock(&rtc_lock);
+	spinlock_unlock_irqrestore(&rtc_lock,flags);
 }
 #endif
 
 int rtc_read_alarm(rtc_alarm*alarm){
 	rtc_state state;
 	if(unlikely(!alarm))RET(EINVAL);
-	spinlock_lock(&rtc_lock);
+	uintn_t flags=spinlock_lock_irqsave(&rtc_lock);
 	state=rtc;
-	spinlock_unlock(&rtc_lock);
+	spinlock_unlock_irqrestore(&rtc_lock,flags);
 	if(!state.ops.read_time)RET(ENODEV);
 	if(!state.ops.read_alarm)RET(ENOTSUP);
 	return state.ops.read_alarm(state.dev,alarm);
@@ -388,9 +388,9 @@ int rtc_read_alarm(rtc_alarm*alarm){
 int rtc_set_alarm(const rtc_alarm*alarm){
 	rtc_state state;
 	if(unlikely(!alarm||alarm->time.tv_nsec<0||alarm->time.tv_nsec>=1000000000L))RET(EINVAL);
-	spinlock_lock(&rtc_lock);
+	uintn_t flags=spinlock_lock_irqsave(&rtc_lock);
 	state=rtc;
-	spinlock_unlock(&rtc_lock);
+	spinlock_unlock_irqrestore(&rtc_lock,flags);
 	if(!state.ops.read_time)RET(ENODEV);
 	if(!state.ops.set_alarm)RET(ENOTSUP);
 	return state.ops.set_alarm(state.dev,alarm);
@@ -398,25 +398,29 @@ int rtc_set_alarm(const rtc_alarm*alarm){
 
 int rtc_alarm_enable(bool enable){
 	rtc_state state;
-	spinlock_lock(&rtc_lock);
+	uintn_t flags=spinlock_lock_irqsave(&rtc_lock);
 	state=rtc;
-	spinlock_unlock(&rtc_lock);
+	spinlock_unlock_irqrestore(&rtc_lock,flags);
 	if(!state.ops.read_time)RET(ENODEV);
 	if(!state.ops.alarm_enable)RET(ENOTSUP);
 	return state.ops.alarm_enable(state.dev,enable);
 }
 
 void rtc_alarm_notify(device*dev){
-	spinlock_lock(&rtc_lock);
+	rtc_alarm_notify_wakeup(dev,NULL,0);
+}
+
+void rtc_alarm_notify_wakeup(device*dev,struct wake_source*source,uint64_t event){
+	uintn_t flags=spinlock_lock_irqsave(&rtc_lock);
 	if(rtc.dev==dev)rtc.alarm_events++;
-	spinlock_unlock(&rtc_lock);
-	rtc_ipcbus_alarm_notify(dev);
+	spinlock_unlock_irqrestore(&rtc_lock,flags);
+	rtc_ipcbus_alarm_notify(dev,source,event);
 }
 
 uint64_t rtc_alarm_events(void){
 	uint64_t events;
-	spinlock_lock(&rtc_lock);
+	uintn_t flags=spinlock_lock_irqsave(&rtc_lock);
 	events=rtc.alarm_events;
-	spinlock_unlock(&rtc_lock);
+	spinlock_unlock_irqrestore(&rtc_lock,flags);
 	return events;
 }

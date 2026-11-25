@@ -13,6 +13,7 @@ extern "C"{
 #endif
 
 struct device;
+struct wake_source;
 
 typedef int(*rtc_read_fn)(struct device*dev,struct timespec*time);
 
@@ -50,10 +51,11 @@ extern int rtc_read_alarm(rtc_alarm*alarm);
 extern int rtc_set_alarm(const rtc_alarm*alarm);
 extern int rtc_alarm_enable(bool enable);
 extern void rtc_alarm_notify(struct device*dev);
+extern void rtc_alarm_notify_wakeup(struct device*dev,struct wake_source*source,uint64_t event);
 extern uint64_t rtc_alarm_events(void);
 extern void rtc_ipcbus_register(struct device*dev);
 extern void rtc_ipcbus_unregister(struct device*dev);
-extern void rtc_ipcbus_alarm_notify(struct device*dev);
+extern void rtc_ipcbus_alarm_notify(struct device*dev,struct wake_source*source,uint64_t event);
 
 #ifdef __cplusplus
 }

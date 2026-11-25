@@ -125,11 +125,16 @@ int sched_handoff_request_freeze(sched_handoff*handoff){
 }
 
 int sched_handoff_freeze(sched_handoff*handoff,uint64_t timeout_ms){
-	if(!handoff||!timeout_ms)return EINVAL;
+	if(!timeout_ms)return EINVAL;
+	return sched_handoff_freeze_until(handoff,deadline_after(timeout_ms),NULL,NULL);
+}
+
+int sched_handoff_freeze_until(sched_handoff*handoff,uint64_t deadline,bool(*cancelled)(void*),void*arg){
+	if(!handoff)return EINVAL;
 	if(task_current()!=handoff->owner)return EPERM;
+	if(cancelled&&cancelled(arg))return ECANCELED;
 	int requested=sched_handoff_request_freeze(handoff);
 	if(requested)return requested;
-	uint64_t deadline=deadline_after(timeout_ms);
 	struct{pid_t pid;const char*name;const char*waiting;}unfrozen[24];
 	size_t unfrozen_count=0;
 	for(;;){
@@ -138,11 +143,18 @@ int sched_handoff_freeze(sched_handoff*handoff,uint64_t timeout_ms){
 		sched_lock_acquire();
 		if(sched_active_handoff!=handoff||handoff->state==SCHED_HANDOFF_COMMITTED)error=EBUSY;
 		else if(handoff->state!=SCHED_HANDOFF_FREEZING&&handoff->state!=SCHED_HANDOFF_FROZEN)error=EBUSY;
-		else if(sched_handoff_tasks_ready_locked(handoff)){
+		else if(cancelled&&cancelled(arg))error=ECANCELED;
+		else if((!cancelled||timer_read_milliseconds()<deadline)&&sched_handoff_tasks_ready_locked(handoff)){
 			handoff->state=SCHED_HANDOFF_FROZEN;
 			frozen=sched_handoff_cpus_ready_locked(handoff);
 		}
 		if(!error&&!frozen&&timer_read_milliseconds()>=deadline){
+			if(cancelled){
+				sched_handoff_cancel_locked(handoff,ETIMEDOUT);
+				sched_lock_release();
+				cpu_send();
+				return ETIMEDOUT;
+			}
 			/* Name every task that never reached a freeze point. */
 			list*l;
 			if((l=list_first(sched_tasks)))do{

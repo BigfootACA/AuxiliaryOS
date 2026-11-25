@@ -4,6 +4,7 @@
 #include"kexec-private.h"
 #include<kernel/mm/inventory.h>
 #include<kernel/mm/inventory-capture.h>
+#include<kernel/power/suspend.h>
 
 static uint32_t required_capabilities(const kexec_target*target){
 	uint32_t needed=KEXEC_BACKEND_STOP_CPUS|KEXEC_BACKEND_STOP_DMA|KEXEC_BACKEND_STOP_TASKS|KEXEC_BACKEND_STOP_IRQS|KEXEC_BACKEND_MMU_OFF;
@@ -34,6 +35,7 @@ static void release_backend(kexec_plan*plan,bool rollback){
 	plan->context=NULL;
 	__atomic_store_n(&plan->moves_available,false,__ATOMIC_RELEASE);
 	plan->move_count=0;
+	if(plan->active)suspend_allow();
 	kexec_plan_unclaim(plan);
 }
 
@@ -51,6 +53,7 @@ int kexec_plan_prepare(kexec_plan*plan,const kexec_backend_ops*backend,void*cont
 	}
 	mutex_unlock(&plan->lock);
 	if(error)return error;
+	suspend_inhibit();
 	error=kexec_moves_build(plan);
 	if(!error){
 		__atomic_store_n(&plan->moves_available,true,__ATOMIC_RELEASE);

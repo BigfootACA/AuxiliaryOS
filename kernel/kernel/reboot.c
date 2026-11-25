@@ -31,6 +31,7 @@
 #include<kernel/task/sync.h>
 #include<kernel/task/task-api.h>
 #include<kernel/task/handoff.h>
+#include<kernel/power/suspend.h>
 #include<kernel/time/timer.h>
 #include<kernel/tty/serial.h>
 #include<platform.h>
@@ -151,6 +152,7 @@ int kern_reboot_with(kern_reboot_mode mode,const void*arg,size_t len){
 	uint64_t state=((uint64_t)REBOOT_PREPARING<<32)|flags;
 	if(!__atomic_compare_exchange_n(&reboot_exec,&expected,state,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))RET(EBUSY);
 	if(mode==REBOOT_SUSPEND)__atomic_store_n(&reboot_suspend_error,0,__ATOMIC_RELEASE);
+	if(!panicking)suspend_inhibit();
 	reboot_trace(mode==REBOOT_REBOOT_WARM?"warm reset begin":
 		mode==REBOOT_REBOOT_COLD?"cold reset begin":
 		mode==REBOOT_SUSPEND?"suspend begin":"shutdown begin",0,NULL);

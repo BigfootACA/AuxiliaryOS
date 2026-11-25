@@ -12,15 +12,20 @@
 #include <kernel/power/wakeup.h>
 #include <kernel/task/ktimer.h>
 #include <kernel/time/timer.h>
+#include "suspend-private.h"
 
 struct wake_source {
 	bool registered;
 	bool active;
+	bool irq;
+	bool armed;
+	uint64_t irq_event;
 	char name[WAKE_TAG_MAX + 1U];
 };
 
 typedef struct wake_lease {
 	bool active;
+	bool reserved;
 	uint64_t id;
 	uint64_t owner;
 	uint64_t deadline;
@@ -36,14 +41,15 @@ typedef struct wake_timer_slot {
 	bool running;
 } wake_timer_slot;
 
-static spinlock wake_lock = spinlock_initiator;
+spinlock wake_lock = spinlock_initiator;
 static wake_source wake_sources[WAKE_SOURCE_LIMIT];
 static wake_lease wake_leases[WAKE_LEASE_LIMIT];
 static unsigned wake_sources_used;
 static unsigned wake_leases_used;
 static uint64_t wake_active_value;
 static uint64_t wake_next_id = 1;
-static uint64_t wake_epoch_value;
+uint64_t wake_epoch_value;
+unsigned wake_irq_count,wake_armed_count;
 static uint64_t wake_timer_sequence;
 #define WAKE_TIMER_SLOTS 4U
 
@@ -122,9 +128,17 @@ static bool wake_expire_due_locked(uint64_t now)
 		wake_active_value--;
 		changed = true;
 	}
-	if (changed)
+	if (changed) {
 		wake_timer_sequence++;
+		suspend_changed_locked(SUSPEND_NONE);
+	}
 	return changed;
+}
+
+uint64_t wake_active_locked(void)
+{
+	wake_expire_due_locked(wake_now());
+	return wake_active_value;
 }
 
 /* ktimer_arm/disarm are deliberately called only after dropping wake_lock. */
@@ -243,7 +257,6 @@ int wake_source_register(const char *name, wake_source **out)
 
 int wake_source_unregister(wake_source *source)
 {
-	int result = 0;
 	uintn_t flags;
 
 	if (!source)
@@ -253,17 +266,18 @@ int wake_source_unregister(wake_source *source)
 		spinlock_unlock_irqrestore(&wake_lock, flags);
 		return EINVAL;
 	}
-	result = wake_epoch_advance_locked();
-	if (result) {
-		spinlock_unlock_irqrestore(&wake_lock, flags);
-		return result;
-	}
+	wake_epoch_advance_locked();
 	if (source->active) {
 		source->active = false;
 		wake_active_value--;
 	}
+	if (source->armed)
+		wake_armed_count--;
+	if (source->irq)
+		wake_irq_count--;
 	source->registered = false;
 	wake_sources_used--;
+	suspend_changed_locked(source->irq && !wake_irq_count ? SUSPEND_SOURCE_LOST : SUSPEND_NONE);
 	spinlock_unlock_irqrestore(&wake_lock, flags);
 	return 0;
 }
@@ -291,6 +305,7 @@ int wake_source_hold(wake_source *source)
 	}
 	source->active = true;
 	wake_active_value++;
+	suspend_changed_locked(SUSPEND_HELD);
 	spinlock_unlock_irqrestore(&wake_lock, flags);
 	return 0;
 }
@@ -316,6 +331,7 @@ int wake_source_event(wake_source *source)
 		source->active = true;
 		wake_active_value++;
 	}
+	suspend_changed_locked(SUSPEND_HELD);
 	spinlock_unlock_irqrestore(&wake_lock, flags);
 	return 0;
 }
@@ -337,12 +353,88 @@ int wake_source_relax(wake_source *source)
 	}
 	source->active = false;
 	wake_active_value--;
+	suspend_changed_locked(SUSPEND_NONE);
 	spinlock_unlock_irqrestore(&wake_lock, flags);
 	return 0;
 }
 
-int wake_lease_acquire(uint64_t owner, const char *tag,
-	int64_t timeout_ms, wake_lease_id *out)
+void wake_source_set_irq(wake_source*source,bool available)
+{
+	if (!source)
+		return;
+	uintn_t flags = spinlock_lock_irqsave(&wake_lock);
+	if (source->registered && source->irq != available) {
+		source->irq = available;
+		if (available)
+			wake_irq_count++;
+		else {
+			wake_irq_count--;
+			if (source->armed)
+				wake_armed_count--;
+			source->armed = false;
+			wake_epoch_advance_locked();
+		}
+		suspend_changed_locked(!available && !wake_irq_count ? SUSPEND_SOURCE_LOST : SUSPEND_NONE);
+	}
+	spinlock_unlock_irqrestore(&wake_lock, flags);
+}
+
+void wake_source_arm_irq(wake_source*source,bool armed)
+{
+	if (!source)
+		return;
+	uintn_t flags = spinlock_lock_irqsave(&wake_lock);
+	if (source->registered && source->irq && source->armed != armed) {
+		source->armed = armed;
+		if (armed)
+			wake_armed_count++;
+		else {
+			wake_armed_count--;
+			wake_epoch_advance_locked();
+		}
+		suspend_changed_locked(armed ? SUSPEND_NONE : SUSPEND_SOURCE_LOST);
+	}
+	spinlock_unlock_irqrestore(&wake_lock, flags);
+}
+
+uint64_t wake_source_signal_irq(wake_source*source)
+{
+	if (!source)
+		return 0;
+	uint64_t event = 0;
+	uintn_t flags = spinlock_lock_irqsave(&wake_lock);
+	if (source->registered && source->irq && source->armed) {
+		source->armed = false;
+		wake_armed_count--;
+		if (!wake_epoch_advance_locked()) {
+			event = source->irq_event = wake_epoch_value;
+			if (!source->active) {
+				source->active = true;
+				wake_active_value++;
+			}
+		}
+		suspend_changed_locked(SUSPEND_RTC);
+	}
+	spinlock_unlock_irqrestore(&wake_lock, flags);
+	return event;
+}
+
+void wake_source_finish_irq(wake_source*source,uint64_t event)
+{
+	if (!source || !event)
+		return;
+	uintn_t flags = spinlock_lock_irqsave(&wake_lock);
+	if (source->registered && source->active && source->irq_event == event) {
+		source->active = false;
+		source->irq_event = 0;
+		wake_active_value--;
+		suspend_changed_locked(SUSPEND_NONE);
+	}
+	spinlock_unlock_irqrestore(&wake_lock, flags);
+}
+
+static int wake_lease_create(uint64_t owner, const char *tag,
+	int64_t timeout_ms, wake_lease_id *out, bool reserve)
 {
 	wake_lease *lease = NULL;
 	uint64_t now, deadline;
@@ -366,14 +458,14 @@ int wake_lease_acquire(uint64_t owner, const char *tag,
 		return ERANGE;
 	}
 	deadline = now + timeout_ms;
-	if (wake_next_id == 0 || wake_next_id == UINT64_MAX) {
+	if (wake_next_id > INT64_MAX) {
 		spinlock_unlock_irqrestore(&wake_lock, flags);
 		if (expired)
 			wake_timer_reschedule();
 		return EOVERFLOW;
 	}
 	for (unsigned i = 0; i < WAKE_LEASE_LIMIT; i++) {
-		if (wake_leases[i].active) {
+		if (wake_leases[i].active || wake_leases[i].reserved) {
 			if (wake_leases[i].owner == owner)
 				owner_count++;
 			continue;
@@ -393,7 +485,7 @@ int wake_lease_acquire(uint64_t owner, const char *tag,
 			wake_timer_reschedule();
 		return EDQUOT;
 	}
-	result = wake_epoch_advance_locked();
+	result = reserve ? 0 : wake_epoch_advance_locked();
 	if (result) {
 		spinlock_unlock_irqrestore(&wake_lock, flags);
 		if (expired)
@@ -401,19 +493,76 @@ int wake_lease_acquire(uint64_t owner, const char *tag,
 		return result;
 	}
 	memzero(lease, sizeof(*lease));
-	lease->active = true;
+	lease->active = !reserve;
+	lease->reserved = reserve;
 	lease->id = wake_next_id++;
 	lease->owner = owner;
 	lease->deadline = deadline;
 	lease->generation = 1;
 	strlcpy(lease->tag, tag, sizeof(lease->tag));
-	wake_leases_used++;
-	wake_active_value++;
-	wake_timer_sequence++;
 	*out = lease->id;
+	if (!reserve) {
+		wake_leases_used++;
+		wake_active_value++;
+		wake_timer_sequence++;
+		suspend_changed_locked(SUSPEND_HELD);
+	}
 	spinlock_unlock_irqrestore(&wake_lock, flags);
-	wake_timer_reschedule();
+	if (!reserve || expired)
+		wake_timer_reschedule();
 	return 0;
+}
+
+int wake_lease_acquire(uint64_t owner, const char *tag,
+	int64_t timeout_ms, wake_lease_id *out)
+{
+	return wake_lease_create(owner, tag, timeout_ms, out, false);
+}
+
+int wake_lease_reserve(uint64_t owner,const char*tag,int64_t timeout,wake_lease_id*out)
+{
+	return wake_lease_create(owner, tag, timeout, out, true);
+}
+
+int wake_lease_activate(uint64_t owner,wake_lease_id id)
+{
+	int result = ENOENT;
+	uintn_t flags = spinlock_lock_irqsave(&wake_lock);
+	for (unsigned i = 0; i < WAKE_LEASE_LIMIT; i++) {
+		wake_lease *lease = &wake_leases[i];
+		if (!lease->reserved || lease->id != id || lease->owner != owner)
+			continue;
+		lease->reserved = false;
+		result = lease->deadline <= wake_now() ? ETIMEDOUT : wake_epoch_advance_locked();
+		if (!result) {
+			lease->active = true;
+			wake_leases_used++;
+			wake_active_value++;
+			wake_timer_sequence++;
+			suspend_changed_locked(SUSPEND_HELD);
+		}
+		break;
+	}
+	spinlock_unlock_irqrestore(&wake_lock, flags);
+	if (!result)
+		wake_timer_reschedule();
+	return result;
+}
+
+bool wake_lease_exists(uint64_t owner,wake_lease_id id)
+{
+	bool exists = false;
+	uintn_t flags = spinlock_lock_irqsave(&wake_lock);
+	const uint64_t now = wake_now();
+	for (unsigned i = 0; i < WAKE_LEASE_LIMIT; i++) {
+		wake_lease *lease = &wake_leases[i];
+		if (lease->owner == owner && lease->id == id && lease->active && lease->deadline > now) {
+			exists = true;
+			break;
+		}
+	}
+	spinlock_unlock_irqrestore(&wake_lock, flags);
+	return exists;
 }
 
 int wake_lease_release(uint64_t owner, wake_lease_id id)
@@ -425,9 +574,18 @@ int wake_lease_release(uint64_t owner, wake_lease_id id)
 	flags = spinlock_lock_irqsave(&wake_lock);
 	for (unsigned i = 0; i < WAKE_LEASE_LIMIT; i++) {
 		wake_lease *lease = &wake_leases[i];
-		if (!lease->active || lease->id != id)
+		if ((!lease->active && !lease->reserved) || lease->id != id)
 			continue;
 		if (lease->owner != owner) {
+			spinlock_unlock_irqrestore(&wake_lock, flags);
+			return ENOENT;
+		}
+		if (lease->reserved) {
+			lease->reserved = false;
+			spinlock_unlock_irqrestore(&wake_lock, flags);
+			return 0;
+		}
+		if (lease->deadline <= wake_now()) {
 			spinlock_unlock_irqrestore(&wake_lock, flags);
 			return ENOENT;
 		}
@@ -436,6 +594,7 @@ int wake_lease_release(uint64_t owner, wake_lease_id id)
 		wake_leases_used--;
 		wake_active_value--;
 		wake_timer_sequence++;
+		suspend_changed_locked(SUSPEND_NONE);
 		spinlock_unlock_irqrestore(&wake_lock, flags);
 		wake_timer_reschedule();
 		return 0;
@@ -462,8 +621,10 @@ int wake_lease_owner_gone(uint64_t owner)
 		wake_active_value--;
 		released++;
 	}
-	if (released)
+	if (released) {
 		wake_timer_sequence++;
+		suspend_changed_locked(SUSPEND_NONE);
+	}
 	spinlock_unlock_irqrestore(&wake_lock, flags);
 	if (released)
 		wake_timer_reschedule();

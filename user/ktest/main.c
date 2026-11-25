@@ -16770,6 +16770,8 @@ int main(int argc,char**argv){
 #ifdef CONFIG_FUSE_FS
 	extern void test_fuse(void);
 #endif
+	extern void test_s2idle(void);
+	extern void test_s2idle_unsupported(void);
 	// --only GROUP[,GROUP]...: those groups alone, for a quicker look at one area
 	if(argc==3&&!strcmp(argv[1],"--only")){
 		static const struct{
@@ -16813,6 +16815,8 @@ int main(int argc,char**argv){
 			{"syscall-linux",test_syscall_linux},
 			{"ipcbus",test_ipcbus},{"cgroup",test_cgroup},{"threads",test_threads},
 			{"file-lock", test_file_lock},
+			{"s2idle",test_s2idle},
+			{"s2idle-unsupported",test_s2idle_unsupported},
 			{"namespace",test_namespace},{"numa",test_numa},
 			{"review-sched-cap-v2",test_review_cap_v2},
 			{"review-sched-exec-pid",test_review_exec_pid},

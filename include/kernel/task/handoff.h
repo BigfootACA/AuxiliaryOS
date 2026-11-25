@@ -53,6 +53,8 @@ extern sched_handoff*sched_handoff_prepare(void);
 extern int sched_handoff_begin(sched_handoff*handoff,uint64_t timeout_ms);
 extern int sched_handoff_request_freeze(sched_handoff*handoff);
 extern int sched_handoff_freeze(sched_handoff*handoff,uint64_t timeout_ms);
+/* Predicate must not sleep or acquire locks; it runs under sched_lock. */
+extern int sched_handoff_freeze_until(sched_handoff*handoff,uint64_t deadline,bool(*cancelled)(void*),void*arg);
 extern int sched_handoff_cancel(sched_handoff*handoff);
 extern int sched_handoff_destroy(sched_handoff*handoff);
 extern int sched_handoff_query(sched_handoff*handoff,sched_handoff_info*info);
