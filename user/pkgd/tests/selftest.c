@@ -1731,6 +1731,85 @@ static void clear_large_test(void){
 		list_status(PKGD_PATH,"hello-world"),"Clear iterates through large data and never follows symlinks");
 }
 
+static void clear_depth_limit_test(void){
+	uid_t runtime=pkgd_test_runtime();
+	int root=open(PKGD_DATA "/hello-world/files",
+		O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+	int current=root<0?-1:dup(root);
+	unsigned created=0;
+	bool good=runtime>=PKGD_APP_UID_BASE&&root>=0&&current>=0;
+	bool sentinel=false;
+	struct stat st;
+	for(;good&&created<PKGD_CLEAR_DEPTH_MAX;){
+		if(mkdirat(current,"deep",0700)<0||
+			fchownat(current,"deep",runtime,runtime,0)<0){good=false;break;}
+		created++;
+		int next=openat(current,"deep",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+		close(current);
+		current=next;
+		if(next<0){good=false;break;}
+	}
+	if(good&&current>=0){
+		int fd=openat(current,"sentinel",O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
+		if(fd<0)good=false;
+		else{
+			sentinel=true;
+			if(fchown(fd,runtime,runtime)<0)good=false;
+			close(fd);
+		}
+	}
+	check(good&&sentinel,"create a nested application data tree beyond the clear depth limit");
+	if(good&&sentinel){
+		check(package_status("Clear","hello-world")<0,
+			"Clear fails closed when application data exceeds the traversal depth limit");
+		check(!fstatat(current,"sentinel",&st,AT_SYMLINK_NOFOLLOW)&&S_ISREG(st.st_mode),
+			"depth-limited Clear leaves the deepest application data intact");
+	}
+	if(current>=0){
+		if(sentinel)(void)unlinkat(current,"sentinel",0);
+		for(unsigned index=0;index<created;index++){
+			int parent=openat(current,"..",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+			if(parent<0)break;
+			(void)unlinkat(parent,"deep",AT_REMOVEDIR);
+			close(current);
+			current=parent;
+		}
+		close(current);
+	}
+	if(root>=0)close(root);
+	check(package_status("Clear","hello-world")==0,
+		"Clear succeeds after removing the over-depth fixture");
+}
+
+static void clear_boundary_tests(void){
+	static const char*const managed[]={"files","cache"};
+	char path[PKGD_PATH_MAX],mountpoint[PKGD_PATH_MAX];
+	uid_t runtime=pkgd_test_runtime();struct stat st;bool mounted=false;
+	if(snprintf(path,sizeof(path),"%s/hello-world",PKGD_DATA)>=(int)sizeof(path)||
+	   snprintf(mountpoint,sizeof(mountpoint),"%s/files/mountpoint",path)>=(int)sizeof(mountpoint)){
+		check(0,"format managed data boundary paths");return;
+	}
+	for(size_t i=0;i<sizeof(managed)/sizeof(managed[0]);i++){
+		char child[PKGD_PATH_MAX];
+		if(snprintf(child,sizeof(child),"%s/%s",path,managed[i])>=(int)sizeof(child)){
+			check(0,"format managed data directory");continue;
+		}
+		check(chmod(child,0755)==0&&package_status("Clear","hello-world")<0&&
+			!lstat(child,&st)&&(st.st_mode&07777)==0755,
+			"Clear refuses a managed directory with a non-private mode");
+		check(chmod(child,0700)==0,"restore managed data directory mode");
+	}
+	check(mkdir(mountpoint,0700)==0&&chown(mountpoint,runtime,runtime)==0&&
+		(mounted=mount("tmpfs",mountpoint,"tmpfs",0,NULL)==0),
+		"create an application data mount boundary");
+	if(mounted)check(chown(mountpoint,runtime,runtime)==0&&
+		package_status("Clear","hello-world")<0&&
+		lstat(mountpoint,&st)==0&&S_ISDIR(st.st_mode),
+		"Clear refuses to cross an application data mount");
+	if(mounted)check(umount(mountpoint)==0,"unmount the application data boundary");
+	check(!mounted||rmdir(mountpoint)==0,"remove the application data mount point");
+}
+
 static void data_path_negative_tests(const char*source){
 	char path[PKGD_PATH_MAX],sentinel[PKGD_PATH_MAX];struct stat before,after;int fd=-1,result,saved;
 	if(snprintf(path,sizeof(path),"%s/hello-world",PKGD_DATA)>=(int)sizeof(path)){
@@ -3036,7 +3115,9 @@ static void service_tests(void){
 	pending_prompt_reads(remove_argv);
 	check(pkgd_test_stalled_pool(pkgd_test_launch)==0,
 		"four stalled installer readers cannot prevent an installed package launch");
+	clear_boundary_tests();
 	clear_large_test();
+	clear_depth_limit_test();
 	check(list_status(PKGD_PATH,"hello-world")&&enumerate_status("hello-world"),
 		"approved package is indexed and registered");
 	grants_page_tests();

@@ -355,6 +355,14 @@ static int data_dir_verify(int fd,uid_t uid){
 	return 0;
 }
 
+static int data_dir_verify_device(int fd,uid_t uid,dev_t device,struct stat*out){
+	struct stat st;
+	if(fstat(fd,&st)<0||!S_ISDIR(st.st_mode)||st.st_uid!=uid||st.st_gid!=uid||
+	   (st.st_mode&07777)!=0700||st.st_dev!=device){errno=EACCES;return -1;}
+	if(out)*out=st;
+	return 0;
+}
+
 static int data_child_prepare(int parent,const char*name,uid_t uid,bool*existing,bool*created){
 	int fd=-1;bool made=false;int saved;
 	*existing=false;*created=false;
@@ -432,7 +440,7 @@ static int app_data_rollback(const pkgd_transaction*transaction){
 	int parent=-1,dir=-1,result=0,saved=0;
 	if(!transaction->data_root_created&&!transaction->data_files_created&&
 	   !transaction->data_cache_created)return 0;
-	if((parent=open(PKGD_DATA,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC))<0)
+	if((parent=ensure_data_root())<0)
 		return errno==ENOENT?0:-1;
 	if(transaction->data_root_created)result=clear_tree_at(parent,transaction->data_id,true,
 		transaction->data_uid);
@@ -2187,17 +2195,24 @@ typedef struct clear_frame{
 	struct clear_frame*parent;
 	int fd;
 	bool changed,preserve;
+	unsigned preserved,depth;
 	size_t offset,length;
 	char name[256],entries[16384];
 }clear_frame;
 
+#define CLEAR_PRESERVE_FILES 1U
+#define CLEAR_PRESERVE_CACHE 2U
+
 static int clear_tree_at(int dir,const char*name,bool remove_root,uid_t uid){
-	clear_frame*top=calloc(1,sizeof(*top));int result=-1;
+	clear_frame*top=calloc(1,sizeof(*top));struct stat parent_stat,root_stat;int result=-1;
 	if(!top)return -1;
+	top->fd=-1;
 	strlcpy(top->name,name,sizeof(top->name));
+	if(fstat(dir,&parent_stat)<0||!S_ISDIR(parent_stat.st_mode))goto done;
+	top->depth=1;
 	top->fd=openat(dir,name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
 	if(top->fd<0){int saved=errno;free(top);errno=saved;return saved==ENOENT?0:-1;}
-	if(data_dir_verify(top->fd,uid)<0)goto done;
+	if(data_dir_verify_device(top->fd,uid,parent_stat.st_dev,&root_stat)<0)goto done;
 	while(top){
 		if(top->offset==top->length){
 			if(top->changed){
@@ -2205,21 +2220,27 @@ static int clear_tree_at(int dir,const char*name,bool remove_root,uid_t uid){
 				if(fd<0)goto done;
 				close(top->fd);top->fd=fd;top->changed=false;
 			}
+			if(data_dir_verify_device(top->fd,uid,root_stat.st_dev,NULL)<0)goto done;
 			ssize_t length=getdents64(top->fd,top->entries,sizeof(top->entries));
 			if(length<0){if(errno==EINTR)continue;goto done;}
 			top->offset=0;top->length=(size_t)length;
 			if(!length){
 				clear_frame*parent=top->parent;int parentfd=parent?parent->fd:dir;
 				if(top->preserve){
+					if(data_dir_verify_device(top->fd,uid,root_stat.st_dev,NULL)<0)goto done;
 					close(top->fd);free(top);top=parent;
 					continue;
 				}
 				if(!parent&&!remove_root){
+					if(data_dir_verify_device(top->fd,uid,root_stat.st_dev,NULL)<0)goto done;
 					close(top->fd);free(top);top=NULL;result=0;break;
 				}
 				struct stat self,entry;
-				if(fstat(top->fd,&self)<0||fstatat(parentfd,top->name,&entry,AT_SYMLINK_NOFOLLOW)<0||
-				   self.st_dev!=entry.st_dev||self.st_ino!=entry.st_ino||!S_ISDIR(entry.st_mode)){
+				if(data_dir_verify_device(top->fd,uid,root_stat.st_dev,&self)<0||
+				   fstatat(parentfd,top->name,&entry,AT_SYMLINK_NOFOLLOW)<0||
+				   entry.st_dev!=self.st_dev||entry.st_ino!=self.st_ino||
+				   entry.st_mode!=self.st_mode||entry.st_uid!=self.st_uid||
+				   entry.st_gid!=self.st_gid||!S_ISDIR(entry.st_mode)){
 					errno=EACCES;goto done;
 				}
 				if(unlinkat(parentfd,top->name,AT_REMOVEDIR)<0)goto done;
@@ -2234,42 +2255,66 @@ static int clear_tree_at(int dir,const char*name,bool remove_root,uid_t uid){
 		   !memchr(entry->name,0,entry->record_length-minimum+1U)){errno=EIO;goto done;}
 		top->offset+=entry->record_length;
 		if(!strcmp(entry->name,".")||!strcmp(entry->name,".."))continue;
+		unsigned preserve=0;
+		if(!remove_root&&!top->parent&&!strcmp(entry->name,"files"))preserve=CLEAR_PRESERVE_FILES;
+		if(!remove_root&&!top->parent&&!strcmp(entry->name,"cache"))preserve=CLEAR_PRESERVE_CACHE;
+		if(preserve&&(top->preserved&preserve))continue;
 		int objectfd=openat(top->fd,entry->name,O_PATH|O_NOFOLLOW|O_CLOEXEC);
 		struct stat object;
 		if(objectfd<0){if(errno==ENOENT)continue;goto done;}
-		if(fstat(objectfd,&object)<0||object.st_uid!=uid||object.st_gid!=uid){
+		if(fstat(objectfd,&object)<0||object.st_uid!=uid||object.st_gid!=uid||
+		   object.st_dev!=root_stat.st_dev){
 			close(objectfd);errno=EACCES;goto done;
 		}
 		if(S_ISDIR(object.st_mode)){
+			if((object.st_mode&07777)!=0700){
+				close(objectfd);errno=EACCES;goto done;
+			}
 			int childfd=openat(top->fd,entry->name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
 			struct stat child;
 			if(childfd<0||fstat(childfd,&child)<0||child.st_dev!=object.st_dev||
-			   child.st_ino!=object.st_ino||child.st_uid!=uid||child.st_gid!=uid){
+			   child.st_ino!=object.st_ino||child.st_uid!=uid||child.st_gid!=uid||
+			   (child.st_mode&07777)!=0700){
 				if(childfd>=0)close(childfd);
 				close(objectfd);errno=EACCES;goto done;
 			}
+			if(top->depth>=PKGD_CLEAR_DEPTH_MAX){
+				close(childfd);close(objectfd);errno=E2BIG;goto done;
+			}
 			clear_frame*next=calloc(1,sizeof(*next));
 			if(!next){close(childfd);close(objectfd);goto done;}
-			close(objectfd);next->fd=childfd;
+			close(objectfd);next->fd=childfd;next->depth=top->depth+1U;
 			if(strlen(entry->name)>=sizeof(next->name)){close(childfd);free(next);errno=EOVERFLOW;goto done;}
 			strcpy(next->name,entry->name);
-			next->preserve=!remove_root&&!top->parent&&
-				(!strcmp(entry->name,"files")||!strcmp(entry->name,"cache"));
-			top->changed=true;next->parent=top;top=next;
+			next->preserve=preserve!=0;
+			if(next->preserve)top->preserved|=preserve;
+			else top->changed=true;
+			next->parent=top;top=next;
 			continue;
 		}
-		close(objectfd);
+		if(preserve){close(objectfd);errno=EACCES;goto done;}
+		struct stat after;
+		if(fstatat(top->fd,entry->name,&after,AT_SYMLINK_NOFOLLOW)<0){
+			if(errno==ENOENT){close(objectfd);continue;}
+			close(objectfd);goto done;
+		}
+		if(after.st_dev!=object.st_dev||after.st_ino!=object.st_ino||
+		   after.st_mode!=object.st_mode||after.st_uid!=object.st_uid||
+		   after.st_gid!=object.st_gid){
+			close(objectfd);errno=EACCES;goto done;
+		}
+			close(objectfd);
 		if(unlinkat(top->fd,entry->name,0)<0&&errno!=ENOENT)goto done;
 		top->changed=true;
 	}
 done:
-	while(top){clear_frame*parent=top->parent;close(top->fd);free(top);top=parent;}
+	while(top){clear_frame*parent=top->parent;if(top->fd>=0)close(top->fd);free(top);top=parent;}
 	return result;
 }
 
 static int app_data_remove(const char*id,uid_t uid){
 	int dir,result,saved;
-	dir=open(PKGD_DATA,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+	dir=ensure_data_root();
 	if(dir<0)return errno==ENOENT?0:-1;
 	result=clear_tree_at(dir,id,true,uid);saved=errno;close(dir);errno=saved;return result;
 }
@@ -2281,7 +2326,7 @@ static int package_clear(const char*id){
 	}
 	uid_t runtime=record->runtime;free(records);
 	if(package_stop(id,true)<0)return -1;
-	int dir=open(PKGD_DATA,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+	int dir=ensure_data_root();
 	if(dir<0)return errno==ENOENT?0:-1;
 	int result=clear_tree_at(dir,id,false,runtime);
 	close(dir);
