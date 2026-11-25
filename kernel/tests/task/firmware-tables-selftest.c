@@ -116,6 +116,31 @@ out:
 }
 
 static void smbios_tests(void){
+	efi_memory_descriptor map[2]={0};
+	map[0].type=efi_bs_data;
+	map[0].physical_start.uintn=0x1000;
+	map[0].pages=2;
+	map[1].type=efi_loader_data;
+	map[1].physical_start.uintn=0x3000;
+	map[1].pages=1;
+	check(!firmware_source_range(map,sizeof(map),sizeof(map[0]),0x2800,0x1000),
+		"accept an SMBIOS range covered by contiguous EFI descriptors");
+	map[1].physical_start.uintn=0x4000;
+	check(firmware_source_range(map,sizeof(map),sizeof(map[0]),0x2800,0x1000)==EFAULT,
+		"reject an SMBIOS range crossing an EFI descriptor hole");
+	map[0].type=efi_conventional_memory;
+	check(firmware_source_range(map,sizeof(map),sizeof(map[0]),0x1800,0x1000)==EACCES,
+		"reject an SMBIOS range in conventional memory");
+	map[0].type=efi_bs_data;
+	map[0].attribute=EFI_MEMORY_RP;
+	check(firmware_source_range(map,sizeof(map),sizeof(map[0]),0x1800,0x1000)==EACCES,
+		"reject an SMBIOS range with EFI read protection");
+	check(firmware_source_range(map,sizeof(map)-1,sizeof(map[0]),0x1800,0x1000)==EINVAL,
+		"reject an EFI map with a partial descriptor");
+	map[0].attribute=0;
+	map[0].pages=UINT64_MAX;
+	check(firmware_source_range(map,sizeof(map),sizeof(map[0]),0x1800,0x1000)==EOVERFLOW,
+		"reject an EFI descriptor whose page count overflows");
 	const uint8_t records[]={0,4,0,0,0,0,127,4,127,0,0,0};
 	uint8_t bad[sizeof(records)],copy[256]={0};
 	smbios3_entry entry={0};
