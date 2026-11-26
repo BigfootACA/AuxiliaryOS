@@ -242,8 +242,12 @@ EOF
 	create_f2fs "$image" "$source"
 	cp "$image" "$work/f2fs-corrupt.img"
 	corrupt=$(od -An -tu4 -j$((1024+76)) -N4 "$work/f2fs-corrupt.img")
-	dd if=/dev/zero of="$work/f2fs-corrupt.img" bs=4096 seek="$corrupt" count=1 conv=notrunc status=none
-	dd if=/dev/zero of="$work/f2fs-corrupt.img" bs=4096 seek="$((corrupt+512))" count=1 conv=notrunc status=none
+	dd if=/dev/zero of="$work/f2fs-corrupt.img" bs=1M \
+		oflag=seek_bytes iflag=count_bytes count=4096 \
+		seek="$((corrupt*4096))" conv=notrunc status=none
+	dd if=/dev/zero of="$work/f2fs-corrupt.img" bs=1M \
+		oflag=seek_bytes iflag=count_bytes count=4096 \
+		seek="$(((corrupt+512)*4096))" conv=notrunc status=none
 
 	for index in 0 1 2;do
 		write_image "$disk" "$index" "$work/${FILESYSTEMS[$index]}.img"
