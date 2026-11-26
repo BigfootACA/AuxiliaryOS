@@ -23,6 +23,7 @@ typedef struct session_mock_child session_mock_child;
 typedef struct session_mock session_mock;
 
 extern unsigned desktop_session_output_selftest(void);
+extern unsigned desktop_session_multimon_selftest(void);
 
 struct session_mock_child{
 	pid_t pid;
@@ -1270,6 +1271,7 @@ static void test_signals_and_once(void){
 int main(void){
 	test_options();
 	failures+=desktop_session_output_selftest();
+	failures+=desktop_session_multimon_selftest();
 	test_argv_and_optional_service();
 	test_late_display();
 	test_output_removal();

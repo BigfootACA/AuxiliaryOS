@@ -395,6 +395,22 @@ static bool session_has_pending_shell(const desktop_session*session){
 	return false;
 }
 
+static int session_sync_multimon(desktop_session*session){
+	uint32_t ids[DESKTOP_MULTIMON_MAX_DISPLAYS];
+	bool present[DESKTOP_MULTIMON_MAX_DISPLAYS];
+	size_t count;
+	if(!session||!session->options){errno=EINVAL;return -1;}
+	count=session->options->display_count;
+	if(count>sizeof(ids)/sizeof(ids[0])){errno=E2BIG;return -1;}
+	for(size_t index=0;index<count;index++){
+		ids[index]=session->options->displays[index].id;
+		present[index]=session->options->displays[index].present;
+	}
+	return desktop_multimon_sync(
+		&session->multimon,ids,present,count,DESKTOP_MULTIMON_MAX_WORKSPACES/2U
+	);
+}
+
 static int session_output_presence(desktop_session*session,uint64_t now){
 	for(size_t index=0;index<session->service_count;index++){
 		desktop_session_service*service=&session->services[index];
@@ -532,6 +548,10 @@ fail:
 	return -1;
 }
 
+int desktop_session_sync_multimon(desktop_session*session){
+	return session_sync_multimon(session);
+}
+
 int desktop_session_init(
 	desktop_session*session,const desktop_session_options*options,
 	const desktop_session_process_ops*process,
@@ -548,6 +568,7 @@ int desktop_session_init(
 	memset(session,0,sizeof(*session));
 	session->options=options,session->process=process,session->clock=clock;
 	session->backend_opaque=opaque;
+	desktop_multimon_init(&session->multimon);
 	if(options->supervisor_pid>0){
 		int length=snprintf(
 			session->supervisor_pid,sizeof(session->supervisor_pid),"%lld",

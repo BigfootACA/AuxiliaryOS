@@ -200,7 +200,14 @@ $(O)/user/ktests/touch-test-benchmark.o:  $(O)/user/ktests/obj/user/touch-test/t
 ktests-aggregates += $(O)/user/ktests/touch-test-benchmark.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so
 
-$(O)/user/ktests/desktop-session-selftest.o:  $(O)/user/ktests/obj/user/desktop-session/tests/selftest.c.o $(O)/user/ktests/obj/user/desktop-session/tests/output-selftest.c.o $(O)/user/ktests/obj/user/desktop-session/options.c.o $(O)/user/ktests/obj/user/desktop-session/outputs.c.o $(O)/user/ktests/obj/user/desktop-session/supervisor.c.o
+$(O)/user/ktests/desktop-session-selftest.o: \
+	$(O)/user/ktests/obj/user/desktop-session/tests/selftest.c.o \
+	$(O)/user/ktests/obj/user/desktop-session/tests/output-selftest.c.o \
+	$(O)/user/ktests/obj/user/desktop-session/tests/multimon-selftest.c.o \
+	$(O)/user/ktests/obj/user/desktop-session/options.c.o \
+	$(O)/user/ktests/obj/user/desktop-session/outputs.c.o \
+	$(O)/user/ktests/obj/user/desktop-session/supervisor.c.o \
+	$(O)/user/ktests/obj/user/desktop-session/multimon.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)

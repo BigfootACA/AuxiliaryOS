@@ -10,6 +10,13 @@
  *   Continue                   the boot menu chose the desktop: shells
  *                              start while it stays on the screen
  *   Shown                      a shell is on the screen
+ *   RegisterWindow             {window,display,workspace} -> placement;
+ *                              registration belongs to the caller tgid
+ *   UnregisterWindow           {window} (the registering tgid only)
+ *   MoveWindowPrepare         {window,display,workspace,revision} -> token
+ *   MoveWindowCommit           {token} -> placement (the registering tgid only)
+ *   MoveWindowAbort            {token} (the registering tgid only)
+ *   SetWorkspace               {display,workspace,revision?} -> revision
  *   DesktopShown               a property, 1 once a shell said Shown: the
  *                              boot menu waiting for it may go
  */

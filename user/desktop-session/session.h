@@ -6,6 +6,7 @@
 #include<stdbool.h>
 #include<stddef.h>
 #include<stdint.h>
+#include"multimon.h"
 #include<sys/types.h>
 #include<gui/wm-protocol.h>
 
@@ -182,6 +183,7 @@ struct desktop_session{
 	bool finished;
 	/* The boot menu chose the desktop: shells start under it, which goes once one shows. */
 	bool menu_continued;
+	desktop_multimon multimon;
 };
 
 extern void desktop_session_options_init(desktop_session_options*options);
@@ -217,6 +219,7 @@ extern int desktop_session_init(
 extern void desktop_session_destroy(desktop_session*session);
 extern int desktop_session_start(desktop_session*session);
 extern int desktop_session_update_displays(desktop_session*session);
+extern int desktop_session_sync_multimon(desktop_session*session);
 extern int desktop_session_reap(desktop_session*session);
 extern int desktop_session_step(desktop_session*session);
 extern void desktop_session_request_stop(desktop_session*session,int signal_number);
