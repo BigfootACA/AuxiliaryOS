@@ -43,6 +43,39 @@ extern void block_raw_write_test_set_hook(void(*hook)(void));
 
 static size_t passed,failed;
 
+typedef struct block_transaction_writer{
+	gendisk*disk;
+	void*owner;
+	completion entered,release;
+	int result;
+}block_transaction_writer;
+
+typedef struct mutex_owner_fixture{
+	mutex lock;
+	completion locked,release;
+	int result;
+}mutex_owner_fixture;
+
+static int mutex_owner_task(void*argument){
+	mutex_owner_fixture*test=argument;
+	test->result=mutex_lock(&test->lock);
+	complete(&test->locked);
+	while(wait_for_completion(&test->release))task_yield();
+	return 0;
+}
+
+static int block_transaction_writer_task(void*argument){
+	block_transaction_writer*test=argument;
+	bool took_lock;
+	test->result=blk_raw_write_begin_owner(test->disk,test->owner,test->owner,&took_lock);
+	if(!test->result){
+		complete(&test->entered);
+		while(wait_for_completion(&test->release))task_yield();
+		blk_raw_write_end_owner(test->disk,test->owner,test->owner,took_lock);
+	}
+	return 0;
+}
+
 static void check(bool ok,const char*what){
 	if(ok)passed++,log_debug("pass: %s",what);
 	else failed++,log_error("FAIL: %s",what);
@@ -1307,6 +1340,23 @@ static void block_selftest(void){
 	memzero(out,sizeof(out));
 	r=ramdisk_create("blk-test",makedev(241,0),BLOCK_SECTOR_SIZE*16,&d);
 	check(r==0&&d,"create a RAM-backed disk");
+	{
+		mutex_owner_fixture fixture={0};
+		task*worker;
+		mutex_init(&fixture.lock,"block-selftest-mutex-owner");
+		completion_init(&fixture.locked,"block-selftest-mutex-locked");
+		completion_init(&fixture.release,"block-selftest-mutex-release");
+		worker=task_create_kernel_ex("mutex-owner-test",mutex_owner_task,
+			&fixture,TASK_PRIORITY_DEFAULT,false);
+		check(worker&&task_start(worker)==0,"start mutex owner diagnostic task");
+		check(worker&&selftest_wait_completion(&fixture.locked)==0,"worker acquires mutex");
+		mutex_unlock(&fixture.lock);
+#ifdef CONFIG_DEBUG_MUTEX
+		check(fixture.lock.owner_mismatch,"report cross-task mutex unlock");
+#endif
+		complete_all(&fixture.release);
+		check(worker&&task_join(worker,NULL)==0,"join mutex owner diagnostic task");
+	}
 	if(d){
 		check(blk_write(d,2,in,sizeof(in))==0,"write one sector");
 		check(blk_read(d,2,out,sizeof(out))==0&&memcmp(in,out,sizeof(in))==0,"read one sector");
@@ -1324,6 +1374,7 @@ static void block_selftest(void){
 		gendisk*partition=NULL;
 		unsigned char token=0;
 		unsigned char data[BLOCK_SECTOR_SIZE]={0};
+			bool took_lock=false;
 		if(!ramdisk_create("range-protect",makedev(241,48),16U*BLOCK_SECTOR_SIZE,&range_disk)){
 			check(!blk_claim_range(range_disk,&range_disk,4U,4U),"claim one mount range");
 			check(blk_write_protected_range(range_disk,3U,2U),"protect a request overlapping the mount range");
@@ -1333,7 +1384,7 @@ static void block_selftest(void){
 			check(blk_write_owner(range_disk,4U,data,sizeof(data),&token)==EBUSY,"reject a foreign holder write");
 			blk_release_range(range_disk,&range_disk,4U,4U);
 			check(!blk_claim(range_disk,&token),"acquire a persistent whole-disk claim");
-			check(blk_raw_write_begin_owner(range_disk,&token,&token)==EBUSY,
+				check(blk_raw_write_begin_owner(range_disk,&token,&token,&took_lock)==EBUSY,
 				"owner-aware raw I/O rejects an existing persistent claim");
 			blk_release(range_disk,&token);
 			check(!blk_claim_range(range_disk,&range_disk,4U,4U),"restore the mount range claim");
@@ -1344,22 +1395,42 @@ static void block_selftest(void){
 			check(!blk_raw_write_begin(range_disk,&token),"ordinary raw I/O begins without a transaction");
 			blk_raw_write_end(range_disk,&token);
 			check(!blk_transaction_begin(range_disk,&token,8U,2U),"begin a block transaction");
-			check(blk_raw_write_begin_owner(range_disk,&range_disk,&range_disk)==EBUSY,
+				check(blk_raw_write_begin_owner(range_disk,&range_disk,&range_disk,&took_lock)==EBUSY,
 				"reject ordinary raw I/O while a transaction is active");
 			check(blk_raw_write_begin(range_disk,&token)==EBUSY,
 				"reject foreign raw I/O while a transaction is active");
-			check(blk_raw_write_begin_owner(range_disk,&token,NULL)==EBUSY,
+				check(blk_raw_write_begin_owner(range_disk,&token,NULL,&took_lock)==EBUSY,
 				"reject a null owner while a transaction is active");
-			check(blk_raw_write_begin_owner(range_disk,&range_disk,&token)==EBUSY,
+				check(blk_raw_write_begin_owner(range_disk,&range_disk,&token,&took_lock)==EBUSY,
 				"reject a transaction owner with the wrong raw token");
-			check(!blk_raw_write_begin_owner(range_disk,&token,&token),"transaction owner passes its claim token");
+			check(!blk_raw_write_begin_owner(range_disk,&token,&token,&took_lock),"transaction owner passes its claim token");
+				{
+					block_transaction_writer writer={.disk=range_disk,.owner=&token};
+					task*writer_task;
+					completion_init(&writer.entered,"block-transaction-writer-entered");
+					completion_init(&writer.release,"block-transaction-writer-release");
+					writer_task=task_create_kernel_ex("block-transaction-writer",
+						block_transaction_writer_task,&writer,TASK_PRIORITY_DEFAULT,false);
+					check(writer_task&&task_start(writer_task)==0,"start a nested transaction writer");
+					check(writer_task&&selftest_wait_completion(&writer.entered)==0,
+						"nested transaction writer enters before transaction end");
+				blk_raw_write_end_owner(range_disk,&token,&token,took_lock);
+					check(blk_transaction_end(range_disk,&token)==EBUSY,
+						"transaction end rejects nested writer");
+					complete_all(&writer.release);
+					check(writer_task&&task_join(writer_task,NULL)==0,"join the nested transaction writer");
+					check(writer.result==0&&!range_disk->raw_io_lock.held&&
+						!range_disk->raw_owner&&!range_disk->transaction_owner,
+						"transaction end waits for nested writer before releasing ownership");
+				}
 			check(!blk_write_owner(range_disk,8U,data,sizeof(data),&token),"transaction owner can write its range");
 			check(blk_write_owner(range_disk,0,data,sizeof(data),&token)==EBUSY,"reject transaction writes outside its range");
 			check(!blk_write_owner(range_disk,9U,data,sizeof(data),&token),"allow transaction writes inside its range");
-			blk_raw_write_end_owner(range_disk,&token,&token);
-			blk_transaction_end(range_disk,&token);
-			check(!blk_raw_write_begin(range_disk,&token),"raw I/O resumes after transaction end");
-			blk_raw_write_end(range_disk,&token);
+				blk_raw_write_end_owner(range_disk,&token,&token,took_lock);
+				check(blk_transaction_end(range_disk,&token)==0,
+					"transaction end completes after nested writer");
+				check(blk_transaction_end(range_disk,&token)==EBUSY,
+					"second transaction end rejects stale ownership");
 			{
 				file*handle=NULL;
 				check(!file_open(NULL,&handle,"/dev/range-protect",FILE_RW),
@@ -1391,7 +1462,7 @@ static void block_selftest(void){
 			partition=range_disk->partitions[0];
 			if(partition){
 				check(!blk_transaction_begin(range_disk,&token,8U,2U),"scope a transaction to a partition");
-				check(blk_raw_write_begin_owner(partition,&token,&token)==EBUSY,
+					check(blk_raw_write_begin_owner(partition,&token,&token,&took_lock)==EBUSY,
 					"reject transaction-owner raw writes on a sibling disk");
 				check(blk_write_owner(partition,0,data,sizeof(data),&token)==EBUSY,
 					"reject transaction writes on a sibling disk");

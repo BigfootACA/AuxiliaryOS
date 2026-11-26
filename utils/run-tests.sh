@@ -1380,6 +1380,15 @@ if group_selected ufs-write;then
 		cat "$LOGDIR/block-raw-lock.log"
 		FAILURES=$((FAILURES+1))
 	fi
+	TESTS=$((TESTS+1))
+	if sh "$TOPDIR/utils/tests/block-transaction-lock.sh" "$LOGDIR/transaction-lock" \
+		>"$LOGDIR/block-transaction-lock.log" 2>&1;then
+		say "  ok   transaction begin rollback releases only entered disks"
+	else
+		echo "FAIL block-transaction-lock"
+		cat "$LOGDIR/block-transaction-lock.log"
+		FAILURES=$((FAILURES+1))
+	fi
 	if ! sh "$TOPDIR/utils/ufs-write-image.sh" "$LOGDIR" \
 		>"$LOGDIR/ufs-image.log" 2>&1;then
 		echo "FAIL: create UFS write regression images"
