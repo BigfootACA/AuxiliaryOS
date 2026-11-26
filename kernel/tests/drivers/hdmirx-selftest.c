@@ -59,6 +59,33 @@ static void fixture_free(struct hdmirx_test_fixture*f){
 	f->regs=NULL;
 }
 
+static void test_dma_irq(void){
+	struct hdmirx_test_fixture f;
+	if(!fixture_init(&f)){
+		check(false,"allocate DMA IRQ fixture");
+		return;
+	}
+	f.rx.streaming=true;
+	f.rx.interlaced=true;
+	f.rx.line_flag_count=8;
+	f.rx.active_buffer=0;
+	f.rx.pending_buffer=1;
+	f.rx.pending_valid=true;
+	mmio_write32(f.regs+DMA_STATUS1,LINE_FLAG_INT_EN|HDMIRX_DMA_IDLE_INT);
+	check(hdmirx_dma_irq(0,&f.rx),"handle merged DMA status bits");
+	check(f.rx.line_flag_count==9&&f.rx.sequence==1&&f.rx.completed_buffer==0&&
+		f.rx.active_buffer==1&&!f.rx.pending_valid,
+		"consume an old interlaced IDLE before the new line flag");
+	f.rx.line_flag_count=8;
+	f.rx.sequence=4;
+	f.rx.pending_valid=true;
+	mmio_write32(f.regs+DMA_STATUS1,LINE_FLAG_INT_EN);
+	(void)hdmirx_dma_irq(0,&f.rx);
+	check(f.rx.line_flag_count==9&&f.rx.sequence==4&&f.rx.pending_valid,
+		"a line flag without IDLE does not complete a frame");
+	fixture_free(&f);
+}
+
 static void test_permissions(void){
 	struct hdmirx_test_fixture f;
 	hdmirx_file other;
@@ -180,6 +207,15 @@ static int hdmirx_selftest(void){
 }
 
 REGISTER_DRIVER_SELFTEST(hdmirx,"hdmirx-permissions","HDMI RX control permissions",hdmirx_selftest,SELFTEST_DEFAULT);
+
+static int hdmirx_dma_selftest(void){
+	passed=failed=0;
+	test_dma_irq();
+	log_info("HDMI RX DMA: %u passed, %u failed",passed,failed);
+	return failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(hdmirx_dma,"hdmirx-dma","HDMI RX DMA interrupt ordering",hdmirx_dma_selftest,SELFTEST_DEFAULT);
 
 static int hdmirx_poll_selftest(void){
 	passed=failed=0;
