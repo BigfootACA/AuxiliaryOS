@@ -254,7 +254,8 @@ static long x86_64_syscall_number(uintn_t nr){
 static bool arm_eabi_internal_syscall(uintn_t nr){
 	return (nr>=SYS_compat_socket_send&&nr<=SYS_compat_recvmmsg_time32)||
 		nr==SYS_compat_fcntl32||nr==SYS_compat_fcntl64||
-		nr==SYS_compat_setitimer32;
+		nr==SYS_compat_setitimer32||nr==SYS_compat_llseek||
+		nr==SYS_compat_ftruncate64;
 }
 
 intn_t syscall_dispatch_arm_eabi(
@@ -346,9 +347,18 @@ syscall_result syscall_handle(cpu_context*ctx){
 		cpu->rax=(uint64_t)result;
 	}
 #elif defined(HAVE_cpu_context_riscv)
-	cpu->gregs[10]=(uintn_t)syscall_dispatch(cpu->gregs[17],cpu->gregs[10],
-		cpu->gregs[11],cpu->gregs[12],cpu->gregs[13],cpu->gregs[14],
-		cpu->gregs[15]);
+	{
+		uintn_t nr=cpu->gregs[17];
+		if(ctx->arch==ARCH_RISCV32){
+			if(nr==140)nr=SYS_compat_llseek;
+			else if(nr==194)nr=SYS_compat_ftruncate64;
+		}
+		cpu->gregs[10]=(uintn_t)((nr==SYS_compat_llseek||nr==SYS_compat_ftruncate64)?
+			syscall_dispatch_internal(nr,cpu->gregs[10],cpu->gregs[11],
+			cpu->gregs[12],cpu->gregs[13],cpu->gregs[14],cpu->gregs[15]):
+			syscall_dispatch(nr,cpu->gregs[10],cpu->gregs[11],cpu->gregs[12],
+			cpu->gregs[13],cpu->gregs[14],cpu->gregs[15]));
+	}
 #endif
 	security_audit_flush();
 	if(current)current->trap_ctx=NULL;

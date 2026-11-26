@@ -51,6 +51,8 @@
 #define SYS_pipe2      59
 #define SYS_getdents64 61
 #define SYS_lseek      62
+#define SYS_llseek     140
+#define SYS_ftruncate64 194
 #define SYS_read       63
 #define SYS_write      64
 #define SYS_pread64    180
@@ -373,15 +375,33 @@ ssize_t writev(int fd,const struct iovec*iov,int iovcnt){
 }
 
 off_t lseek(int fd,off_t off,int whence){
+#if WORD_SIZE==4
+	off_t result;
+	intn_t r=syscall(
+		SYS_llseek,(uintn_t)(intn_t)fd,
+		(uintn_t)(uint32_t)((uint64_t)off>>32),(uintn_t)(uint32_t)off,
+		(uintn_t)&result,(uintn_t)(intn_t)whence
+	);
+	if(r<0){errno=(int)-r;return (off_t)-1;}
+	return result;
+#else
 	return (off_t)sysret(syscall(
 		SYS_lseek,(uintn_t)(intn_t)fd,(uintn_t)off,(uintn_t)(intn_t)whence
 	));
+#endif
 }
 
 int ftruncate(int fd,off_t len){
+#if WORD_SIZE==4
+	return (int)sysret(syscall(
+		SYS_ftruncate64,(uintn_t)(intn_t)fd,
+		(uintn_t)(uint32_t)len,(uintn_t)(uint32_t)((uint64_t)len>>32)
+	));
+#else
 	return (int)sysret(syscall(
 		SYS_ftruncate,(uintn_t)(intn_t)fd,(uintn_t)len
 	));
+#endif
 }
 
 int fsync(int fd){

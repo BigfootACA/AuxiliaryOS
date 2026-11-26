@@ -76,6 +76,10 @@ static uint32_t arm_eabi_syscall_number(uint32_t nr)
 		return SYS_readv;
 	case 146:
 		return SYS_writev;
+	case 140:
+		return SYS_compat_llseek;
+	case 194:
+		return SYS_compat_ftruncate64;
 	case 361:
 		return SYS_preadv;
 	case 362:

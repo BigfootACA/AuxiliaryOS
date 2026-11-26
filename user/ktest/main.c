@@ -4547,6 +4547,27 @@ static void test_mbsnrtowcs(void){
 		"mbsnrtowcs resumes an incomplete UTF-8 character with internal state");
 }
 
+static void test_wide_offsets(void){
+#if WORD_SIZE==4
+	const off_t huge=((off_t)1<<32)+7;
+	int fd=open("/tmp/ktest-wide-offset",O_CREAT|O_TRUNC|O_RDWR,0600);
+	check(fd>=0,"open a file for wide offset ABI checks");
+	if(fd>=0){
+		check(lseek(fd,huge,SEEK_SET)==huge,
+			"32-bit lseek preserves the high offset word");
+		check(lseek(fd,0,SEEK_CUR)==huge,
+			"32-bit lseek returns a wide current offset");
+		errno=0;
+		check(ftruncate(fd,huge)<0&&errno==EOVERFLOW,
+			"32-bit ftruncate rejects an unrepresentable length");
+		close(fd);
+	}
+	unlink("/tmp/ktest-wide-offset");
+#else
+	check(true,"wide offset ABI is exercised only by 32-bit builds");
+#endif
+}
+
 /* Receive one SCM_RIGHTS descriptor sent by send_fd_message(). */
 static int receive_one_fd(int socket_fd){
 	union{
@@ -16588,6 +16609,7 @@ int main(int argc,char**argv){
 			{"syscall-benchmark",test_syscall_benchmark},
 			{ "sched-yield", test_sched_yield },
 			{"mbsnrtowcs",test_mbsnrtowcs},
+			{"wide-offset",test_wide_offsets},
 			{"mremap",test_mremap},
 			{"writev",test_writev_message_boundaries},
 			{"readv",test_readv_message_boundaries},
@@ -16722,6 +16744,7 @@ int main(int argc,char**argv){
 	RUN_TEST(test_mmap);
 	RUN_TEST(test_mremap);
 	RUN_TEST(test_mbsnrtowcs);
+	RUN_TEST(test_wide_offsets);
 	RUN_TEST(test_memfd);
 	RUN_TEST(test_positional_io);
 	RUN_TEST(test_sysv_shm);

@@ -327,6 +327,8 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_compat_fcntl32 65567
 #define SYS_compat_fcntl64 65568
 #define SYS_compat_setitimer32 65569
+#define SYS_compat_llseek 65586
+#define SYS_compat_ftruncate64 65587
 // the message bus, see include/stdc/sys/ipcbus.h
 #define SYS_ipcbus_create 65552
 #define SYS_ipcbus_channel 65553

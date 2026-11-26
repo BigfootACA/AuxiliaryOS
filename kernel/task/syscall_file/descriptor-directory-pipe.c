@@ -21,35 +21,67 @@
 
 // ---------------------------------------------------------------- position
 
-static intn_t sys_lseek(uintn_t fd,uintn_t off,uintn_t whence,uintn_t a3,uintn_t a4,uintn_t a5){
+static int seek_file(uintn_t fd,off_t offset,uintn_t whence,off_t*pos){
 	int r;
 	file*fo;
-	off_t pos=0;
-	(void)a3;(void)a4;(void)a5;
-	if(!(fo=fd_get((int)fd)))return -EBADF;
-	r=file_seek(fo,(off_t)off,(int)whence,&pos);
+	if(!(fo=fd_get((int)fd)))return EBADF;
+	r=file_seek(fo,offset,(int)whence,pos);
 	if(!r&&fo->type==FILE_FOLDER&&whence==SEEK_SET){
-		if((uint64_t)pos>SIZE_MAX)r=EOVERFLOW;
-		else r=fd_dir_pos_set((int)fd,fo,(size_t)pos);
+		if((uint64_t)*pos>SIZE_MAX)r=EOVERFLOW;
+		else r=fd_dir_pos_set((int)fd,fo,(size_t)*pos);
 	}
 	file_unref(fo);
+	return r;
+}
+
+static intn_t sys_lseek(uintn_t fd,uintn_t off,uintn_t whence,uintn_t a3,uintn_t a4,uintn_t a5){
+	off_t pos=0;
+	(void)a3;(void)a4;(void)a5;
+	int r=seek_file(fd,(off_t)off,whence,&pos);
 	return r==0?(intn_t)pos:-r;
 }
 
-static intn_t sys_ftruncate(uintn_t fd,uintn_t len,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+static int truncate_file(uintn_t fd,size_t len){
 	int r;
 	file*fo;
-	(void)a2;(void)a3;(void)a4;(void)a5;
-	if((intn_t)len<0)return -EINVAL;
-	if(!(fo=fd_get((int)fd)))return -EBADF;
+	if(!(fo=fd_get((int)fd)))return EBADF;
 	if(!has_bit(fo->flags,FILE_WRITE)){
 		file_unref(fo);
-		return -EBADF;
+		return EBADF;
 	}
-	r=file_truncate(fo,(size_t)len);
+	r=file_truncate(fo,len);
 	file_unref(fo);
+	return r;
+}
+
+static intn_t sys_ftruncate(uintn_t fd,uintn_t len,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	(void)a2;(void)a3;(void)a4;(void)a5;
+	if((intn_t)len<0)return -EINVAL;
+	int r=truncate_file(fd,(size_t)len);
 	return r==0?0:-r;
 }
+
+#if WORD_SIZE==4
+static intn_t sys_llseek(uintn_t fd,uintn_t high,uintn_t low,uintn_t result,uintn_t whence,uintn_t a5){
+	off_t pos;
+	int r;
+	(void)a5;
+	if(!result)return -EFAULT;
+	pos=(off_t)(((uint64_t)high<<32)|low);
+	if((r=seek_file(fd,pos,whence,&pos))!=0)return -r;
+	if(!syscall_file_mm()||mm_copy_to_user(syscall_file_mm(),result,&pos,sizeof(pos)))return -EFAULT;
+	return 0;
+}
+
+static intn_t sys_ftruncate64(uintn_t fd,uintn_t low,uintn_t high,uintn_t a3,uintn_t a4,uintn_t a5){
+	uint64_t length=((uint64_t)high<<32)|low;
+	int r;
+	(void)a3;(void)a4;(void)a5;
+	if(length>SIZE_MAX)return -EOVERFLOW;
+	r=truncate_file(fd,(size_t)length);
+	return r==0?0:-r;
+}
+#endif
 
 // ---------------------------------------------------------------- duplicate
 
@@ -506,6 +538,10 @@ static intn_t sys_pipe2(uintn_t fds,uintn_t flags,uintn_t a2,uintn_t a3,uintn_t 
 
 REGISTER_SYSCALL(lseek,SYS_lseek,"lseek",sys_lseek);
 REGISTER_SYSCALL(ftruncate,SYS_ftruncate,"ftruncate",sys_ftruncate);
+#if WORD_SIZE==4
+REGISTER_SYSCALL_INTERNAL(llseek,SYS_compat_llseek,"llseek",sys_llseek);
+REGISTER_SYSCALL_INTERNAL(ftruncate64,SYS_compat_ftruncate64,"ftruncate64",sys_ftruncate64);
+#endif
 REGISTER_SYSCALL(dup,SYS_dup,"dup",sys_dup);
 REGISTER_SYSCALL(dup3,SYS_dup3,"dup3",sys_dup3);
 REGISTER_SYSCALL(fcntl,SYS_fcntl,"fcntl",sys_fcntl);

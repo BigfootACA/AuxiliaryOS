@@ -201,7 +201,7 @@ VALID_GROUPS="$VALID_GROUPS ff-eink"
 VALID_GROUPS="$VALID_GROUPS gui-window-client"
 VALID_GROUPS="$VALID_GROUPS auxinstall"
 VALID_GROUPS="$VALID_GROUPS auxinstall-wire auxinstall-e2e"
-VALID_GROUPS="$VALID_GROUPS mbsnrtowcs mremap"
+VALID_GROUPS="$VALID_GROUPS mbsnrtowcs wide-offset mremap"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4 uas"
 VALID_GROUPS="$VALID_GROUPS all-smp4 arm64-register"
@@ -3743,6 +3743,11 @@ run_case "mbsnrtowcs" 1 yes "loglevel=6 poweroff_after_test ktest_only=mbsnrtowc
 expect_in "mbsnrtowcs" "$LOGDIR/mbsnrtowcs.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' \
 	"mbsnrtowcs resumes truncated UTF-8 with its internal state"
+
+run_case "wide-offset" 1 yes "loglevel=6 poweroff_after_test ktest_only=wide-offset"
+expect_in "wide-offset" "$LOGDIR/wide-offset.log" \
+	'ktest: [1-9][0-9]* passed, 0 failed' \
+	"32-bit lseek and ftruncate preserve wide offsets"
 
 run_case "mremap" 1 yes "loglevel=6 poweroff_after_test ktest_only=mremap"
 expect_in "mremap" "$LOGDIR/mremap.log" \
