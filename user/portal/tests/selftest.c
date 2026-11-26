@@ -951,8 +951,8 @@ static int uri_call_result(int bus,const char*method,ipcbus_writer*w,
 	return r->error;
 }
 
-static int uri_grant(int bus,uint64_t target_bus,const char*document,uid_t target,const char*task,
-	uint32_t access,int lifetime,char*out,size_t out_size){
+static int uri_grant_mode(int bus,uint64_t target_bus,const char*document,uid_t target,const char*task,
+	uint32_t access,int lifetime,char*out,size_t out_size,bool drive_server){
 	ipcbus_writer writer;
 	uri_wait_result reply={.fd=-1};
 	int error;
@@ -964,13 +964,18 @@ static int uri_grant(int bus,uint64_t target_bus,const char*document,uid_t targe
 	ipcbus_write_key(&writer,"access");ipcbus_write_int(&writer,access);
 	ipcbus_write_key(&writer,"lifetime");ipcbus_write_int(&writer,lifetime);
 	ipcbus_write_map_end(&writer);
-	error=uri_call_result(bus,"GrantUri",&writer,&reply,true);
+	error=uri_call_result(bus,"GrantUri",&writer,&reply,drive_server);
 	if(!error){
 		if(!reply.uri[0]||strlen(reply.uri)>=out_size)error=EPROTO;
 		else strcpy(out,reply.uri);
 	}
 	ipcbus_writer_fini(&writer);
 	return error;
+}
+
+static int uri_grant(int bus,uint64_t target_bus,const char*document,uid_t target,const char*task,
+	uint32_t access,int lifetime,char*out,size_t out_size){
+	return uri_grant_mode(bus,target_bus,document,target,task,access,lifetime,out,out_size,true);
 }
 
 static int uri_open_mode(int bus,const char*uri,const char*task,uint32_t access,
@@ -997,16 +1002,20 @@ static int uri_open(int bus,const char*uri,const char*task,uint32_t access,int*f
 	return uri_open_mode(bus,uri,task,access,fd,true);
 }
 
-static int uri_revoke(int bus,const char*uri){
+static int uri_revoke_mode(int bus,const char*uri,bool drive_server){
 	ipcbus_writer writer;
 	uri_wait_result reply={.fd=-1};
 	int error;
 	ipcbus_writer_init(&writer,NULL,0);ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer,"uri");ipcbus_write_string(&writer,uri);
 	ipcbus_write_map_end(&writer);
-	error=uri_call_result(bus,"RevokeUri",&writer,&reply,true);
+	error=uri_call_result(bus,"RevokeUri",&writer,&reply,drive_server);
 	ipcbus_writer_fini(&writer);
 	return error;
+}
+
+static int uri_revoke(int bus,const char*uri){
+	return uri_revoke_mode(bus,uri,true);
 }
 
 static int uri_finish_task(int bus,const char*task){
@@ -1060,12 +1069,12 @@ static int uri_child_start(uri_child_session*s,int bus){
 				reply.error=uri_open_mode(client,request.uri,request.task,
 					request.access,&fd,false);
 			else if(request.operation==2)
-				reply.error=uri_revoke(client,request.uri);
+				reply.error=uri_revoke_mode(client,request.uri,false);
 			else if(request.operation==3){
 				char delegated[GUI_FILE_CHOOSER_URI_MAX];
-				reply.error=uri_grant(client,ipcbus_bus_id(client),request.uri,
+				reply.error=uri_grant_mode(client,ipcbus_bus_id(client),request.uri,
 					1001,"delegated",PORTAL_URI_ACCESS_READ,
-					PORTAL_URI_DEFAULT_LIFETIME,delegated,sizeof(delegated));
+					PORTAL_URI_DEFAULT_LIFETIME,delegated,sizeof(delegated),false);
 			}
 			if(!reply.error&&fd>=0&&read(fd,reply.data,sizeof(reply.data)-1)<0)
 				reply.error=errno;
