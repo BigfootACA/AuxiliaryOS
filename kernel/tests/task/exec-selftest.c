@@ -249,6 +249,66 @@ out:
 	free(bytes);
 }
 
+#if __SIZEOF_POINTER__==8
+static void interpreter_overlap_tests(void){
+	file*source=NULL,*copy=NULL;
+	unsigned char*bytes=NULL;
+	size_t length=0;
+	mm_struct*mm=NULL;
+	uintn_t entry=0;
+	bool changed=false;
+	if(!check(!file_open(NULL,&source,"/usr/bin/esysmgr",FILE_ROX),
+		"open an ELF overlap fixture"))goto out;
+	if(!check(!file_get_size(source,&length)&&length<16*1024*1024,
+		"bound the ELF overlap fixture size"))goto out;
+	bytes=malloc(length);
+	if(!check(bytes&&!file_pread(source,0,bytes,length),
+		"read the ELF overlap fixture"))goto out;
+	Elf64_Ehdr*header=(void*)bytes;
+	if(!check(header->e_phoff<=length&&header->e_phnum&&
+		header->e_phnum<=ELF_MAX_PHDRS&&
+		(uint64_t)header->e_phnum*sizeof(Elf64_Phdr)<=
+		length-header->e_phoff,"validate the ELF overlap headers"))goto out;
+	Elf64_Phdr*headers=(void*)(bytes+header->e_phoff);
+	uint64_t bias=header->e_type==ET_DYN?0x00400000ULL:0;
+	for(unsigned i=0;i<header->e_phnum;i++){
+		Elf64_Phdr*ph=&headers[i];
+		if(ph->p_type!=PT_LOAD||!(ph->p_flags&PF_X)||!ph->p_filesz)continue;
+		if(header->e_entry<ph->p_vaddr||
+			header->e_entry-ph->p_vaddr>=ph->p_filesz)continue;
+		uint64_t target=0x20000000ULL;
+		if(target< bias){
+			check(false,"choose a valid interpreter overlap address");
+			goto out;
+		}
+		uint64_t offset=header->e_entry-ph->p_vaddr;
+		ph->p_vaddr=target-bias;
+		header->e_entry=ph->p_vaddr+offset;
+		changed=true;
+		break;
+	}
+	if(!check(changed,"retarget an executable segment onto the interpreter bias"))goto out;
+	if(!check(!file_open_mode(NULL,&copy,"/elf-overlap-image",
+		FILE_READ|FILE_WRITE|FILE_CREATE|FILE_EXCL,0755),
+		"create the ELF overlap fixture"))goto out;
+	if(!check(!file_pwrite(copy,0,bytes,length),
+		"write the ELF overlap fixture"))goto out;
+	mm=mm_new();
+	if(check(mm!=NULL,"allocate the ELF overlap address space"))
+		check(elf_load(copy,mm,&entry,NULL)==ENOEXEC,
+			"reject an interpreter that overlaps the main ELF mapping");
+out:
+	if(copy){file_remove(copy);file_unref(copy);}
+	if(source)file_unref(source);
+	if(mm)mm_unref(mm);
+	free(bytes);
+}
+#else
+static void interpreter_overlap_tests(void){
+	log_info("SKIP ELF interpreter overlap test on 32-bit targets");
+}
+#endif
+
 static int exec_selftest(void){
 	passed=failed=0;
 	lifecycle_tests();
@@ -256,6 +316,7 @@ static int exec_selftest(void){
 	publication_tests();
 	elf_tests();
 	interpreter_trust_tests();
+	interpreter_overlap_tests();
 	log_info("exec self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

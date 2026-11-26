@@ -141,6 +141,39 @@ static uint64_t image_user_limit(void){
 	return (uint64_t)VIRT_USER_STACK_TOP-VIRT_USER_STACK_SIZE-PAGE_SIZE;
 }
 
+static int elf_segment_bounds(
+	const elf_phdr*ph,uint64_t bias,uintn_t*start,uintn_t*end
+){
+	uint64_t vaddr,limit=image_user_limit(),vend,map_end;
+	if(!ph||!start||!end)return EINVAL;
+	if((uint64_t)ph->p_vaddr>UINT64_MAX-bias)return ENOEXEC;
+	vaddr=(uint64_t)ph->p_vaddr+bias;
+	if(!ph->p_memsz){*start=*end=0;return 0;}
+	if(vaddr<(uint64_t)VIRT_USER_START||vaddr>=limit||
+		(uint64_t)ph->p_memsz>limit-vaddr)return ENOEXEC;
+	vend=vaddr+(uint64_t)ph->p_memsz;
+	*start=round_down((uintn_t)vaddr,PAGE_SIZE);
+	map_end=round_up((uintn_t)vend,PAGE_SIZE);
+	if(map_end<=*start||map_end>(uint64_t)VIRT_USER_END)return ENOEXEC;
+	*end=(uintn_t)map_end;
+	return 0;
+}
+
+static bool elf_range_free(mm_struct*mm,uintn_t start,uintn_t end){
+	if(!mm||start>=end)return false;
+	spinlock_lock(&mm->lock);
+	for(list*l=list_first(mm->areas);l;l=list_next(l)){
+		container_val(area,l,vm_area,node);
+		if(area->start>=end)break;
+		if(area->end>start){
+			spinlock_unlock(&mm->lock);
+			return false;
+		}
+	}
+	spinlock_unlock(&mm->lock);
+	return true;
+}
+
 /*
  * Map one PT_LOAD at bias+p_vaddr. File bytes use a private file-backed VMA;
  * the BSS tail past filesz uses anonymous pages.
@@ -165,6 +198,7 @@ static int load_segment(
 		log_warn("segment filesz exceeds memsz");
 		RET(ENOEXEC);
 	}
+	if(unlikely((uint64_t)ph->p_vaddr>UINT64_MAX-bias))RET(ENOEXEC);
 	if(unlikely(
 		file_off>(uint64_t)INT64_MAX||
 		filesz>(uint64_t)INT64_MAX-file_off||
@@ -372,6 +406,22 @@ int elf_load(file*f,mm_struct*mm,uintn_t*entry,elf_aux_info*aux){
 
 		interp_bias=(ieh.e_type==ET_DYN)?ELF_INTERP_BIAS:0;
 		interp_entry=(uintn_t)((uint64_t)ieh.e_entry+interp_bias);
+		/* Check the complete interpreter footprint before mapping any of it.
+		 * PT_LOAD segments in one image may legally share a page. */
+		for(j=0;j<ieh.e_phnum;j++)if(iphdrs[j].p_type==PT_LOAD){
+			uintn_t map_start,map_end;
+			if(unlikely((r=elf_segment_bounds(
+				&iphdrs[j],interp_bias,&map_start,&map_end))!=0)){
+				mm_mem_free(iphdrs);
+				goto done;
+			}
+			if(map_start!=map_end&&!elf_range_free(mm,map_start,map_end)){
+				log_warn("interpreter segment overlaps the main image");
+				r=ENOEXEC;
+				mm_mem_free(iphdrs);
+				goto done;
+			}
+		}
 		for(j=0;j<ieh.e_phnum;j++){
 			if(iphdrs[j].p_type==PT_INTERP){
 				log_warn("interpreter itself needs an interpreter");
