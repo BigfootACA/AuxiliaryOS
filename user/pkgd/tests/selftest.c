@@ -1722,6 +1722,16 @@ static void app_identity_tests(const char*source){
 	check(child>0&&child_exit(child)==0,"an app cannot install, remove or clear as its human owner");
 }
 
+static bool app_cgroup_attached(pid_t pid){
+	char path[64],text[256];int fd;ssize_t length;
+	if(snprintf(path,sizeof(path),"/proc/%d/cgroup",(int)pid)>=(int)sizeof(path)||
+	   (fd=open(path,O_RDONLY|O_CLOEXEC))<0)return false;
+	length=read(fd,text,sizeof(text)-1);close(fd);
+	if(length<=0)return false;
+	text[length]=0;
+	return strstr(text,"0::/pkgd-app-")!=NULL;
+}
+
 static void clear_large_test(void){
 	uid_t runtime=pkgd_test_runtime();
 	bool ok=runtime>=PKGD_APP_UID_BASE&&app_data_state("hello-world",runtime,true,false)==0;
@@ -1881,6 +1891,53 @@ static void clear_boundary_tests(void){
 		"Clear refuses to cross an application data mount");
 	if(mounted)check(umount(mountpoint)==0,"unmount the application data boundary");
 	check(!mounted||rmdir(mountpoint)==0,"remove the application data mount point");
+}
+
+static void clear_writer_test(void){
+	uid_t runtime=pkgd_test_runtime();char path[PKGD_PATH_MAX];int wakeup[2],ready[2];
+	pid_t child;int result,status;
+	if(snprintf(path,sizeof(path),"%s/hello-world/files/late",PKGD_DATA)>=(int)sizeof(path)||
+	   pipe(wakeup)<0||pipe(ready)<0){check(0,"prepare the deterministic clear writer");return;}
+	child=fork();
+	if(child==0){char byte='x';int fd;
+		close(wakeup[1]);close(ready[0]);
+		if(setgroups(0,NULL)<0||setgid(runtime)<0||setuid(runtime)<0)_exit(1);
+		if(read(wakeup[0],&byte,1)!=1)_exit(1);
+		fd=open(path,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
+		if(fd<0||write(fd,"late",4)!=4){if(fd>=0)close(fd);_exit(1);}
+		close(fd);if(write(ready[1],&byte,1)!=1)_exit(1);_exit(0);
+	}
+	close(wakeup[0]);close(ready[1]);
+	if(child<0){close(wakeup[1]);close(ready[0]);check(0,"start the deterministic clear writer");return;}
+	pkgd_test_clear_writer(wakeup[1],ready[0]);
+	result=package_status("Clear","hello-world");
+	if(waitpid(child,&status,0)!=child)status=0;
+	pkgd_test_clear_writer(-1,-1);
+	check(result<0&&WIFEXITED(status)&&WEXITSTATUS(status)==0&&
+		app_data_state("hello-world",runtime,true,true)<0,
+		"Clear refuses success when a same-uid writer adds a final entry");
+	(void)unlink(path);
+	check(package_status("Clear","hello-world")==0&&
+		app_data_state("hello-world",runtime,true,true)==0,
+		"Clear succeeds after the retained data writer is gone");
+}
+
+static void rollback_boundary_test(void){
+	uid_t runtime=pkgd_test_runtime();char files[PKGD_PATH_MAX],mountpoint[PKGD_PATH_MAX];
+	bool mounted=false;int result;
+	if(snprintf(files,sizeof(files),"%s/hello-world/files",PKGD_DATA)>=(int)sizeof(files)||
+	   snprintf(mountpoint,sizeof(mountpoint),"%s/rollback-mount",files)>=(int)sizeof(mountpoint)){
+		check(0,"format rollback mount boundary paths");return;
+	}
+	check(mkdir(mountpoint,0700)==0&&chown(mountpoint,runtime,runtime)==0&&
+		(mounted=mount(files,mountpoint,NULL,MS_BIND|MS_REC,NULL)==0),
+		"create a same-device rollback mount boundary");
+	if(mounted){
+		result=pkgd_test_rollback_data("hello-world",runtime);
+		check(result<0,"rollback refuses a managed files mount boundary");
+		check(umount(mountpoint)==0,"unmount the rollback mount boundary");
+	}
+	check(!mounted||rmdir(mountpoint)==0,"remove the rollback mount boundary");
 }
 
 static void data_path_negative_tests(const char*source){
@@ -2145,6 +2202,8 @@ static void running_instance_tests(const char*first,const char*hash){
 		pid=pkgd_test_launch_as(TEST_UID,TEST_GID);
 		check(pid>0&&pkgd_test_running("hello-world"),
 			"the first owner can launch while removal awaits approval");
+			if(pid>0)check(app_cgroup_attached(pid),
+				"launched application is contained by its private cgroup");
 		check(answer_prompt(prompt,1)==0,"approve the first owner's removal");
 	}
 	if(started)pthread_join(thread,NULL);
@@ -3215,6 +3274,8 @@ static void service_tests(void){
 	clear_boundary_tests();
 	clear_large_test();
 	clear_depth_limit_test();
+	clear_writer_test();
+	rollback_boundary_test();
 	check(list_status(PKGD_PATH,"hello-world")&&enumerate_status("hello-world"),
 		"approved package is indexed and registered");
 	grants_page_tests();
