@@ -125,6 +125,37 @@ static bool xml_prefix(const char*text,size_t length,size_t index,
 		!memcmp(text+index,prefix,prefix_length);
 }
 
+static bool xml_preflight_name_char(char character);
+static bool xml_preflight_name_start(char character);
+
+static bool xml_preflight_entity(const char*text,size_t length,
+	size_t begin,size_t*after){
+	size_t index=begin+1;
+	if(begin>=length||text[begin]!='&'||index>=length)return false;
+	if(text[index]=='#'){
+		bool hexadecimal=false,have_digit=false;
+		index++;
+		if(index<length&&(text[index]=='x'||text[index]=='X')){
+			hexadecimal=true;index++;
+		}
+		while(index<length&&text[index]!=';'){
+			unsigned char c=(unsigned char)text[index];
+			bool digit=hexadecimal?
+				((c>='0'&&c<='9')||(c>='a'&&c<='f')||
+				 (c>='A'&&c<='F')):(c>='0'&&c<='9');
+			if(!digit)return false;
+			have_digit=true;index++;
+		}
+		if(!have_digit||index>=length)return false;
+	}else{
+		if(!xml_preflight_name_start(text[index]))return false;
+		while(index<length&&xml_preflight_name_char(text[index]))index++;
+		if(index>=length||text[index]!=';')return false;
+	}
+	if(after)*after=index+1;
+	return true;
+}
+
 static bool xml_preflight_node(unsigned*nodes){
 	return ++*nodes<=XML_PREFLIGHT_NODE_MAX;
 }
@@ -184,12 +215,23 @@ static int xml_preflight(const char*text,size_t length){
 		bool closing,self_closing=false;
 		unsigned attributes=0;
 		xml_preflight_attr attr_names[XML_ATTRIBUTE_MAX];
+		if((unsigned char)text[index]<' '&&text[index]!='\n'&&
+			text[index]!='\r'&&text[index]!='\t')return EINVAL;
 		if(text[index]!='<'&&depth==0&&!isspace((unsigned char)text[index]))
 			return EINVAL;
-		if(text[index]!='<'){index++;continue;}
+		if(text[index]!='<'){
+			if(text[index]=='&'){
+				size_t after;
+				if(!xml_preflight_entity(text,length,index,&after))return EINVAL;
+				index=after;continue;
+			}
+			index++;continue;
+		}
 		if(xml_prefix(text,length,index,"<!--",4)){
 			const char*mark=memmem(text+index+4,length-(index+4),"-->",3);
 			if(!mark)return EINVAL;
+			for(const char*body=text+index+4;body<mark;body++)
+				if(body+1<mark&&body[0]=='-'&&body[1]=='-')return EINVAL;
 			if(!xml_preflight_node(&nodes))return E2BIG;
 			index=(size_t)(mark-text)+3;continue;
 		}
@@ -201,6 +243,8 @@ static int xml_preflight(const char*text,size_t length){
 		}
 		if(index+1>=length)return EINVAL;
 		if(text[index+1]=='!'){
+			if(index+2>=length||text[index+2]=='>'||
+				isspace((unsigned char)text[index+2]))return EINVAL;
 			if(!xml_preflight_node(&nodes))return E2BIG;
 			special_end=xml_preflight_special_end(text,length,index+2);
 			if(special_end<0)return EINVAL;
@@ -208,6 +252,8 @@ static int xml_preflight(const char*text,size_t length){
 			index=end;continue;
 		}
 		if(text[index+1]=='?'){
+			if(index+2>=length||!xml_preflight_name_start(text[index+2]))
+				return EINVAL;
 			const char*mark=memmem(text+index+2,length-(index+2),"?>",2);
 			if(!mark)return EINVAL;
 			if(!xml_preflight_node(&nodes))return E2BIG;
@@ -253,6 +299,11 @@ static int xml_preflight(const char*text,size_t length){
 			quote=text[end++];
 			while(end<length&&text[end]!=quote){
 				if(text[end]=='<')return EINVAL;
+				if(text[end]=='&'){
+					size_t after;
+					if(!xml_preflight_entity(text,length,end,&after))return EINVAL;
+					end=after;continue;
+				}
 				end++;
 			}
 			if(end>=length)return EINVAL;
