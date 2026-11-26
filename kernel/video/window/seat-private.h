@@ -107,6 +107,8 @@ struct window_seat_source{
 	uint32_t touchpad_scroll_mask;
 	uint32_t touchpad_pointer_mask;
 	uint32_t touchpad_tap_seen;
+	int gamepad_x_direction;
+	int gamepad_y_direction;
 	unsigned touchpad_tap_fingers;
 	unsigned button_count;
 	unsigned current_slot;
@@ -121,6 +123,7 @@ struct window_seat_source{
 	bool touchpad_boundary_valid;
 	bool touchpad_tap_tracking;
 	bool touchpad_tap_possible;
+	bool gamepad;
 	bool used;
 };
 

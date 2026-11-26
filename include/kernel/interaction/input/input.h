@@ -217,6 +217,30 @@ extern "C"{
 #define KEY_MAX        0x2ff
 
 #define BTN_MISC        0x100
+#define BTN_JOYSTICK    0x120
+#define BTN_GAMEPAD     0x130
+#define BTN_SOUTH       0x130
+#define BTN_EAST        0x131
+#define BTN_C           0x132
+#define BTN_NORTH       0x133
+#define BTN_WEST        0x134
+#define BTN_X           BTN_NORTH
+#define BTN_Y           BTN_WEST
+#define BTN_Z           0x135
+#define BTN_TL          0x136
+#define BTN_TR          0x137
+#define BTN_TL2         0x138
+#define BTN_TR2         0x139
+#define BTN_SELECT      0x13a
+#define BTN_START       0x13b
+#define BTN_MODE        0x13c
+#define BTN_THUMBL      0x13d
+#define BTN_THUMBR      0x13e
+#define BTN_TRIGGER_HAPPY 0x2c0
+#define BTN_DPAD_UP     0x220
+#define BTN_DPAD_DOWN   0x221
+#define BTN_DPAD_LEFT   0x222
+#define BTN_DPAD_RIGHT  0x223
 #define BTN_LEFT        0x110
 #define BTN_RIGHT       0x111
 #define BTN_MIDDLE      0x112
@@ -241,6 +265,17 @@ extern "C"{
 
 #define ABS_X              0x00
 #define ABS_Y              0x01
+#define ABS_Z              0x02
+#define ABS_RX             0x03
+#define ABS_RY             0x04
+#define ABS_RZ             0x05
+#define ABS_THROTTLE       0x06
+#define ABS_RUDDER         0x07
+#define ABS_WHEEL          0x08
+#define ABS_GAS            0x09
+#define ABS_BRAKE          0x0a
+#define ABS_HAT0X          0x10
+#define ABS_HAT0Y          0x11
 #define ABS_PRESSURE       0x18
 #define ABS_VOLUME         0x20
 #define ABS_MISC           0x28
@@ -369,6 +404,7 @@ enum input_device_kind{
 	INPUT_DEVICE_TABLET,
 	INPUT_DEVICE_BUTTONS,
 	INPUT_DEVICE_REMOTE_CONTROL,
+	INPUT_DEVICE_GAMEPAD,
 };
 
 struct input_id{
@@ -504,6 +540,8 @@ struct input_event_data{
 	uint16_t type;
 	uint16_t code;
 	int value;
+	int32_t minimum;
+	int32_t maximum;
 };
 
 struct touchscreen_properties{

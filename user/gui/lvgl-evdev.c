@@ -156,7 +156,16 @@ static int aux_lv_evdev_handle(
 		}
 		return 0;
 	case EV_ABS:
-		if(event->code==ABS_X)aux_lv_evdev_abs_x(input,event->value);
+		if(input->gamepad&&(event->code==ABS_X||event->code==ABS_Y||
+			event->code==ABS_RX||event->code==ABS_RY||event->code==ABS_HAT0X||
+			event->code==ABS_HAT0Y))
+			aux_lv_window_inject_gamepad_axis(
+				window,event->code,event->value,
+				input->gamepad_abs_valid[event->code]?input->gamepad_minimum[event->code]:0,
+				input->gamepad_abs_valid[event->code]?input->gamepad_maximum[event->code]:0
+			);
+		else if(input->gamepad&&(event->code==ABS_Z||event->code==ABS_RZ))return 0;
+		else if(event->code==ABS_X)aux_lv_evdev_abs_x(input,event->value);
 		else if(event->code==ABS_Y)aux_lv_evdev_abs_y(input,event->value);
 		else if(event->code==ABS_MT_SLOT){
 			if(event->value<0)return -1;
@@ -210,6 +219,7 @@ int aux_lv_evdev_open(
 	unsigned char event_bits[(EV_MAX+8U)/8U]={0};
 	unsigned char abs_bits[(ABS_MAX+8U)/8U]={0};
 	unsigned char rel_bits[(REL_MAX+8U)/8U]={0};
+	unsigned char key_bits[(KEY_MAX+8U)/8U]={0};
 	bool capabilities=false;
 	bool abs_axes=false;
 	if(!input||!path||!path[0]||!width||!height){errno=EINVAL;return -1;}
@@ -221,6 +231,11 @@ int aux_lv_evdev_open(
 	if((input->fd=open(path,O_RDONLY|O_NONBLOCK|O_CLOEXEC))<0)return -1;
 	if(ioctl(input->fd,EVIOCGBIT(0,sizeof(event_bits)),event_bits)>=0){
 		capabilities=true;
+		if(aux_lv_evdev_bit(event_bits,sizeof(event_bits),EV_KEY)&&
+			ioctl(input->fd,EVIOCGBIT(EV_KEY,sizeof(key_bits)),key_bits)>=0)
+			input->gamepad=aux_lv_evdev_bit(key_bits,sizeof(key_bits),BTN_GAMEPAD)||
+				aux_lv_evdev_bit(key_bits,sizeof(key_bits),BTN_TL)||
+				aux_lv_evdev_bit(key_bits,sizeof(key_bits),BTN_TR);
 		input->has_rel=aux_lv_evdev_bit(event_bits,sizeof(event_bits),EV_REL)&&
 			ioctl(input->fd,EVIOCGBIT(EV_REL,sizeof(rel_bits)),rel_bits)>=0&&
 			(aux_lv_evdev_bit(rel_bits,sizeof(rel_bits),REL_X)||
@@ -231,6 +246,18 @@ int aux_lv_evdev_open(
 			aux_lv_evdev_bit(rel_bits,sizeof(rel_bits),REL_HWHEEL_HI_RES));
 		if(aux_lv_evdev_bit(event_bits,sizeof(event_bits),EV_ABS)&&
 			ioctl(input->fd,EVIOCGBIT(EV_ABS,sizeof(abs_bits)),abs_bits)>=0){
+			if(input->gamepad){
+				static const unsigned gamepad_axes[]={ABS_X,ABS_Y,ABS_RX,ABS_RY,ABS_HAT0X,ABS_HAT0Y,ABS_Z,ABS_RZ};
+				for(size_t index=0;index<sizeof(gamepad_axes)/sizeof(gamepad_axes[0]);index++){
+					unsigned code=gamepad_axes[index];
+					struct input_absinfo info;
+					if(aux_lv_evdev_bit(abs_bits,sizeof(abs_bits),code)&&ioctl(input->fd,EVIOCGABS(code),&info)==0){
+						input->gamepad_minimum[code]=info.minimum;
+						input->gamepad_maximum[code]=info.maximum;
+						input->gamepad_abs_valid[code]=true;
+					}
+				}
+			}
 			if(
 				aux_lv_evdev_bit(abs_bits,sizeof(abs_bits),ABS_X)&&
 				aux_lv_evdev_bit(abs_bits,sizeof(abs_bits),ABS_Y)&&

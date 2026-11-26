@@ -91,6 +91,7 @@ static bool window_input_match(input_dev*source,void*data){
 
 static bool window_input_is_pointer(input_dev*device,bool direct){
 	if(direct)return false;
+	if(device->kind==INPUT_DEVICE_GAMEPAD)return false;
 	return device->kind==INPUT_DEVICE_MOUSE||device->kind==INPUT_DEVICE_TOUCHPAD||
 		device->kind==INPUT_DEVICE_TABLET||(device->properties&INPUT_PROP_POINTER)||
 		input_test_capability(device,EV_REL,REL_X)||input_test_capability(device,EV_REL,REL_Y)||
@@ -100,7 +101,8 @@ static bool window_input_is_pointer(input_dev*device,bool direct){
 static bool window_input_is_keyboard(input_dev*device,bool direct,bool pointer){
 	if(direct||pointer)return false;
 	return device->kind==INPUT_DEVICE_KEYBOARD||device->kind==INPUT_DEVICE_BUTTONS||
-		device->kind==INPUT_DEVICE_REMOTE_CONTROL||device->kind==INPUT_DEVICE_GENERIC;
+		device->kind==INPUT_DEVICE_REMOTE_CONTROL||device->kind==INPUT_DEVICE_GAMEPAD||
+		device->kind==INPUT_DEVICE_GENERIC;
 }
 
 static void window_input_source_init(window_input_source*source,input_dev*device){

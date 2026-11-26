@@ -19,6 +19,7 @@ static uint32_t window_device_input_type(window_seat_event_type type){
 		case WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_OUT:return WINDOW_EVENT_KEYBOARD_FOCUS_OUT;
 		case WINDOW_SEAT_EVENT_KEYBOARD_KEY:return WINDOW_EVENT_KEYBOARD_KEY;
 		case WINDOW_SEAT_EVENT_KEYBOARD_RESET:return WINDOW_EVENT_KEYBOARD_RESET;
+		case WINDOW_SEAT_EVENT_GAMEPAD:return WINDOW_EVENT_GAMEPAD;
 		case WINDOW_SEAT_EVENT_POINTER_ENTER:return WINDOW_EVENT_POINTER_ENTER;
 		case WINDOW_SEAT_EVENT_POINTER_LEAVE:return WINDOW_EVENT_POINTER_LEAVE;
 		case WINDOW_SEAT_EVENT_POINTER_MOTION:return WINDOW_EVENT_POINTER_MOTION;
@@ -57,6 +58,12 @@ static struct window_event window_device_translate_input(const window_seat_event
 			.ui_expires_ns=0,
 		},
 	};
+	if(source->type==WINDOW_SEAT_EVENT_GAMEPAD&&source->input.type==EV_SYN&&
+		source->input.code==SYN_DROPPED)event.type=WINDOW_EVENT_GAMEPAD_RESET;
+	if(source->type==WINDOW_SEAT_EVENT_GAMEPAD&&source->input.type==EV_ABS){
+		event.input.input_minimum=source->input.minimum;
+		event.input.input_maximum=source->input.maximum;
+	}
 	if(source->has_source){
 		event.flags|=WINDOW_EVENT_HAS_SOURCE;
 		event.input.source_bustype=source->source_id.bustype;

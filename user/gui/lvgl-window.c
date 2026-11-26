@@ -101,6 +101,12 @@ struct aux_lv_window{
 	uint64_t ui_attachment;
 	uint64_t ui_serial;
 	uint64_t ui_revision;
+	int8_t gamepad_x_direction;
+	int8_t gamepad_y_direction;
+	int8_t gamepad_rx_direction;
+	int8_t gamepad_ry_direction;
+	int8_t gamepad_hat_x_direction;
+	int8_t gamepad_hat_y_direction;
 	bool caps_lock;
 	bool alive;
 	bool needs_present;
@@ -1156,11 +1162,87 @@ static bool aux_lv_window_semantic_key(
 		if(!focused)return false;
 		*key=LV_KEY_ENTER;
 		return true;
+	case BTN_EAST:
+		if(!focused)return false;
+		*key=LV_KEY_ESC;
+		return true;
 	default:return false;
 	}
 	if(!window->accessibility)return false;
 	(void)aux_lv_window_move(window,direction,false);
 	return true;
+}
+
+static int aux_lv_gamepad_direction(
+	int32_t value,uint16_t code,int32_t minimum,int32_t maximum,int state
+){
+	int64_t center,delta,range,normalized,threshold;
+	if(code==ABS_HAT0X||code==ABS_HAT0Y){
+		if(value<0)return -1;
+		if(value>0)return 1;
+		return 0;
+	}
+	if(maximum<=minimum){minimum=INT32_MIN;maximum=INT32_MAX;}
+	center=(int64_t)minimum+((int64_t)maximum-minimum)/2;
+	if(value>=center){
+		range=(int64_t)maximum-center;
+		delta=(int64_t)value-center;
+		normalized=range?delta*100000/range:0;
+	}else{
+		range=center-(int64_t)minimum;
+		delta=center-(int64_t)value;
+		normalized=range?-(delta*100000/range):0;
+	}
+	normalized=MAX(-100000,MIN(100000,normalized));
+	threshold=state?10000:20000;
+	if(normalized>threshold)return 1;
+	if(normalized<-threshold)return -1;
+	return 0;
+}
+
+void aux_lv_window_inject_gamepad_axis(
+	aux_lv_window*window,uint16_t code,int32_t value,
+	int32_t minimum,int32_t maximum
+){
+	int8_t*state=NULL;
+	gui_accessibility_direction positive,negative;
+	int direction;
+	if(!window||!window->alive)return;
+	switch(code){
+	case ABS_X:state=&window->gamepad_x_direction;break;
+	case ABS_RX:state=&window->gamepad_rx_direction;break;
+	case ABS_HAT0X:state=&window->gamepad_hat_x_direction;break;
+	case ABS_Y:state=&window->gamepad_y_direction;break;
+	case ABS_RY:state=&window->gamepad_ry_direction;break;
+	case ABS_HAT0Y:state=&window->gamepad_hat_y_direction;break;
+	default:return;
+	}
+	direction=aux_lv_gamepad_direction(value,code,minimum,maximum,*state);
+	if(direction==*state)return;
+	*state=(int8_t)direction;
+	if(code==ABS_X||code==ABS_RX||code==ABS_HAT0X){
+		positive=GUI_ACCESSIBILITY_DIRECTION_RIGHT;
+		negative=GUI_ACCESSIBILITY_DIRECTION_LEFT;
+	}else{
+		positive=GUI_ACCESSIBILITY_DIRECTION_DOWN;
+		negative=GUI_ACCESSIBILITY_DIRECTION_UP;
+	}
+	if(direction>0)aux_lv_window_inject_key(
+		window,positive==GUI_ACCESSIBILITY_DIRECTION_RIGHT?BTN_DPAD_RIGHT:BTN_DPAD_DOWN,1
+	);
+	else if(direction<0)aux_lv_window_inject_key(
+		window,negative==GUI_ACCESSIBILITY_DIRECTION_LEFT?BTN_DPAD_LEFT:BTN_DPAD_UP,1
+	);
+}
+
+static void aux_lv_window_gamepad_reset(aux_lv_window*window){
+	if(!window)return;
+	window->gamepad_x_direction=0;
+	window->gamepad_y_direction=0;
+	window->gamepad_rx_direction=0;
+	window->gamepad_ry_direction=0;
+	window->gamepad_hat_x_direction=0;
+	window->gamepad_hat_y_direction=0;
 }
 
 void aux_lv_window_inject_key(aux_lv_window*window,uint16_t code,int32_t value){
@@ -1369,6 +1451,7 @@ static bool aux_lv_event_is_motion(uint32_t type){
 
 static bool aux_lv_event_is_input(uint32_t type){
 	return type==WINDOW_EVENT_KEYBOARD_KEY||type==WINDOW_EVENT_KEYBOARD_RESET||
+		type==WINDOW_EVENT_GAMEPAD||type==WINDOW_EVENT_GAMEPAD_RESET||
 		type==WINDOW_EVENT_ACCESSIBILITY_ACTION||
 		type==WINDOW_EVENT_POINTER_ENTER||type==WINDOW_EVENT_POINTER_LEAVE||
 		type==WINDOW_EVENT_POINTER_MOTION||type==WINDOW_EVENT_POINTER_BUTTON||
@@ -1481,6 +1564,23 @@ static int aux_lv_dispatch_input_event(
 		);
 		if(window->client.activity&&window->client.mapping&&
 			window_activity_draws(window->client.activity))lv_refr_now(window->display);
+		return 0;
+	}
+	if(event->type==WINDOW_EVENT_GAMEPAD){
+		if(event->input.input_type==EV_KEY)
+			aux_lv_window_inject_key(
+				window,event->input.input_code,event->input.input_value
+			);
+		else if(event->input.input_type==EV_ABS)
+			aux_lv_window_inject_gamepad_axis(
+				window,event->input.input_code,event->input.input_value,
+				event->input.input_minimum,event->input.input_maximum
+			);
+		return 0;
+	}
+	if(event->type==WINDOW_EVENT_GAMEPAD_RESET){
+		aux_lv_window_gamepad_reset(window);
+		aux_lv_keyboard_reset(window);
 		return 0;
 	}
 	if(event->type==WINDOW_EVENT_KEYBOARD_FOCUS_OUT||

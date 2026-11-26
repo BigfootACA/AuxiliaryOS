@@ -1,12 +1,17 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include<gui/activity.h>
+#include<linux/input.h>
 
 bool gui_window_event_is_activity(const struct window_event*event){
 	if(!event)return false;
 	switch(event->type){
 	case WINDOW_EVENT_KEYBOARD_KEY:
 		return event->input.input_value==1||event->input.input_value==2;
+	case WINDOW_EVENT_GAMEPAD:
+		return event->input.input_type==EV_ABS||
+			(event->input.input_type==EV_KEY&&
+				(event->input.input_value==1||event->input.input_value==2));
 	case WINDOW_EVENT_POINTER_MOTION:
 	case WINDOW_EVENT_POINTER_BUTTON:
 	case WINDOW_EVENT_POINTER_AXIS:

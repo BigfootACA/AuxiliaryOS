@@ -243,6 +243,16 @@ static int virtio_input_set_kind(virtio_input*input){
 	if(input->input.properties&INPUT_PROP_DIRECT)
 		input->input.kind=INPUT_DEVICE_TOUCHSCREEN;
 	else if(
+		input_test_capability(&input->input,EV_KEY,BTN_GAMEPAD)||
+		input_test_capability(&input->input,EV_KEY,BTN_TL)||
+		input_test_capability(&input->input,EV_KEY,BTN_TR)||
+		input_test_capability(&input->input,EV_ABS,ABS_RX)||
+		input_test_capability(&input->input,EV_ABS,ABS_RY)||
+		input_test_capability(&input->input,EV_ABS,ABS_Z)||
+		input_test_capability(&input->input,EV_ABS,ABS_RZ)||
+		input_test_capability(&input->input,EV_ABS,ABS_HAT0X)
+	)input->input.kind=INPUT_DEVICE_GAMEPAD;
+	else if(
 		input_test_capability(&input->input,EV_ABS,ABS_X)||
 		input_test_capability(&input->input,EV_ABS,ABS_Y)||
 		input_test_capability(&input->input,EV_ABS,ABS_MT_POSITION_X)

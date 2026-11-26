@@ -79,6 +79,13 @@
 #define HID_GD_KEYPAD   0x00010007U
 #define HID_GD_X        0x00010030U
 #define HID_GD_Y        0x00010031U
+#define HID_GD_Z        0x00010032U
+#define HID_GD_RX       0x00010033U
+#define HID_GD_RY       0x00010034U
+#define HID_GD_RZ       0x00010035U
+#define HID_GD_SLIDER   0x00010036U
+#define HID_GD_DIAL     0x00010037U
+#define HID_GD_HAT      0x00010039U
 #define HID_GD_WHEEL    0x00010038U
 #define HID_GD_SYSTEM_CONTROL    0x00010080U
 #define HID_GD_SYSTEM_POWER_DOWN 0x00010081U
@@ -133,6 +140,8 @@ struct hid_usage{
 	unsigned collection_index;
 	unsigned type;
 	unsigned code;
+	unsigned code2;
+	bool hat;
 	bool mapped;
 };
 

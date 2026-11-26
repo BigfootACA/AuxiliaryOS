@@ -2283,6 +2283,17 @@ static void shell_observe_launcher_event(
 		(void)shell_handle_key(
 			state,event->input.input_code,event->input.input_value
 		);
+	}else if(event->type==WINDOW_EVENT_GAMEPAD_RESET){
+		/* Held controls are cancelled when the controller stream drops. */
+		state->alt_pressed=false;
+		state->ctrl_pressed=false;
+		state->meta_pressed=false;
+		state->shift_pressed=false;
+	}else if(event->type==WINDOW_EVENT_GAMEPAD){
+		if(event->input.input_type==EV_KEY)
+			(void)shell_handle_key(
+				state,event->input.input_code,event->input.input_value
+			);
 	}else if(event->type==WINDOW_EVENT_KEYBOARD_RESET){
 		state->alt_pressed=false;
 		state->ctrl_pressed=false;

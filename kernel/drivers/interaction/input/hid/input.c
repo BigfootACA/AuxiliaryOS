@@ -82,6 +82,16 @@ static bool hidinput_map_consumer_key(hid_usage*usage,unsigned id){
 	return false;
 }
 
+static unsigned hidinput_gamepad_button(unsigned id,unsigned application){
+	unsigned code;
+	if(!id)return 0;
+	code=id-1U;
+	if(code<=0x0fU)
+		code+=application==HID_GD_JOYSTICK?BTN_JOYSTICK:BTN_GAMEPAD;
+	else code+=BTN_TRIGGER_HAPPY-0x10U;
+	return code<=KEY_MAX?code:0;
+}
+
 static unsigned hid_usage_application(hid_device*hid,hid_field*field){
 	int index;
 	if(!hid||!field||!field->maxusage||!hid->collection_count)return 0;
@@ -97,7 +107,8 @@ bool hidinput_map_usage(hid_usage*usage,unsigned flags,unsigned application){
 	unsigned id;
 	if(!usage)return false;
 	page=usage->hid&HID_USAGE_PAGE,id=usage->hid&HID_USAGE_ID;
-	usage->type=usage->code=0,usage->mapped=false;
+	usage->type=usage->code=usage->code2=0;
+	usage->hat=false,usage->mapped=false;
 	switch(page){
 		case HID_UP_KEYBOARD:
 			if(id>=4U&&id<256U){
@@ -106,7 +117,10 @@ bool hidinput_map_usage(hid_usage*usage,unsigned flags,unsigned application){
 			}
 			break;
 		case HID_UP_BUTTON:
-			if(id>=1U&&id<=BTN_TASK-BTN_LEFT+1U)
+			if(application==HID_GD_GAMEPAD||application==HID_GD_JOYSTICK){
+				unsigned code=hidinput_gamepad_button(id,application);
+				if(code)usage->type=EV_KEY,usage->code=code,usage->mapped=true;
+			}else if(id>=1U&&id<=BTN_TASK-BTN_LEFT+1U)
 				usage->type=EV_KEY,usage->code=BTN_LEFT+id-1U,usage->mapped=true;
 			break;
 		case HID_UP_CONSUMER:
@@ -118,6 +132,18 @@ bool hidinput_map_usage(hid_usage*usage,unsigned flags,unsigned application){
 			switch(id){
 				case 0x30U:usage->type=flags&HID_MAIN_ITEM_RELATIVE?EV_REL:EV_ABS,usage->code=ABS_X;break;
 				case 0x31U:usage->type=flags&HID_MAIN_ITEM_RELATIVE?EV_REL:EV_ABS,usage->code=ABS_Y;break;
+				case 0x32U:usage->type=EV_ABS,usage->code=ABS_Z;break;
+				case 0x33U:usage->type=EV_ABS,usage->code=ABS_RX;break;
+				case 0x34U:usage->type=EV_ABS,usage->code=ABS_RY;break;
+				case 0x35U:usage->type=EV_ABS,usage->code=ABS_RZ;break;
+				case 0x39U:
+					if(application==HID_GD_GAMEPAD||application==HID_GD_JOYSTICK){
+						usage->type=EV_ABS;
+						usage->code=ABS_HAT0X;
+						usage->code2=ABS_HAT0Y;
+						usage->hat=true;
+					}
+				break;
 				case 0x38U:usage->type=EV_REL,usage->code=REL_WHEEL;break;
 				case HID_GD_SYSTEM_POWER_DOWN&HID_USAGE_ID:usage->type=EV_KEY,usage->code=KEY_POWER;break;
 				case HID_GD_SYSTEM_SLEEP&HID_USAGE_ID:usage->type=EV_KEY,usage->code=KEY_SLEEP;break;
@@ -154,11 +180,25 @@ bool hidinput_map_usage(hid_usage*usage,unsigned flags,unsigned application){
 	return usage->mapped;
 }
 
+static int hidinput_hat_axis(int value,int minimum,bool horizontal){
+	int hat=value-minimum;
+	if(hat<0||hat>7)return 0;
+	if(horizontal){
+		if(hat==0||hat==1||hat==7)return 1;
+		if(hat==3||hat==4||hat==5)return -1;
+	}else{
+		if(hat==0||hat==1||hat==2)return -1;
+		if(hat==4||hat==5||hat==6)return 1;
+	}
+	return 0;
+}
+
 void hidinput_configure_application(input_dev*input,unsigned application){
 	if(unlikely(!input))return;
 	input->kind=INPUT_DEVICE_GENERIC;
 	input->properties=0;
 	switch(application){
+		case HID_GD_JOYSTICK:case HID_GD_GAMEPAD:input->kind=INPUT_DEVICE_GAMEPAD;break;
 		case HID_GD_KEYBOARD:case HID_GD_KEYPAD:input->kind=INPUT_DEVICE_KEYBOARD;break;
 		case HID_GD_POINTER:case HID_GD_MOUSE:
 			input->kind=INPUT_DEVICE_MOUSE,input->properties=INPUT_PROP_POINTER;
@@ -240,7 +280,16 @@ static bool hid_report_field(hid_device*hid,hid_field*field){
 		switch(usage->type){
 			case EV_KEY:if(field->value[i]!=value)input_report_key(&hid->input,usage->code,!!value);break;
 			case EV_REL:input_report_rel(&hid->input,usage->code,value);break;
-			case EV_ABS:if(field->value[i]!=value)input_report_abs(&hid->input,usage->code,value);break;
+			case EV_ABS:
+				if(field->value[i]!=value){
+					if(usage->hat){
+						input_report_abs(&hid->input,usage->code,
+							hidinput_hat_axis(value,field->logical_minimum,true));
+						input_report_abs(&hid->input,usage->code2,
+							hidinput_hat_axis(value,field->logical_minimum,false));
+					}else input_report_abs(&hid->input,usage->code,value);
+				}
+				break;
 			default:break;
 		}
 	}
@@ -301,8 +350,13 @@ int hidinput_connect(hid_device*hid){
 				if(!usage->mapped||(type!=HID_INPUT_REPORT&&type!=HID_OUTPUT_REPORT))continue;
 				if(type==HID_OUTPUT_REPORT&&usage->type!=EV_LED)continue;
 				if((r=input_set_capability(&hid->input,usage->type,usage->code))!=0)return r;
-				if(usage->type==EV_ABS&&(r=input_set_abs_params(&hid->input,usage->code,
-					field->logical_minimum,field->logical_maximum,0,0,0))!=0)return r;
+				if(usage->type==EV_ABS){
+					int minimum=usage->hat?-1:field->logical_minimum;
+					int maximum=usage->hat?1:field->logical_maximum;
+					if((r=input_set_abs_params(&hid->input,usage->code,minimum,maximum,0,0,0))!=0)return r;
+					if(usage->code2&&((r=input_set_capability(&hid->input,usage->type,usage->code2))!=0||
+						(r=input_set_abs_params(&hid->input,usage->code2,-1,1,0,0,0))!=0))return r;
+				}
 			}
 		}
 	}

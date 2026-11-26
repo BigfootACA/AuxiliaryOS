@@ -151,6 +151,7 @@ const char*settings_input_kind_name(uint32_t kind){
 	case WINDOW_INPUT_SOURCE_TABLET:return "Tablet";
 	case WINDOW_INPUT_SOURCE_BUTTONS:return "Buttons";
 	case WINDOW_INPUT_SOURCE_REMOTE_CONTROL:return "Remote control";
+	case WINDOW_INPUT_SOURCE_GAMEPAD:return "Gamepad";
 	default:return "Input device";
 	}
 }

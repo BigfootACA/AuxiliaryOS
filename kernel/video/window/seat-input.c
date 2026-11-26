@@ -114,6 +114,7 @@ int64_t window_seat_map_axis(input_dev*device,unsigned code,int value,size_t ext
 static bool window_seat_source_is_pointer(const window_seat_source*source){
 	input_dev*device=source->device;
 	if(source->direct)return false;
+	if(device->kind==INPUT_DEVICE_GAMEPAD)return false;
 	return device->kind==INPUT_DEVICE_MOUSE||device->kind==INPUT_DEVICE_TOUCHPAD||
 		device->kind==INPUT_DEVICE_TABLET||(device->properties&INPUT_PROP_POINTER)||
 		input_test_capability(device,EV_REL,REL_X)||input_test_capability(device,EV_REL,REL_Y)||
@@ -125,7 +126,7 @@ static bool window_seat_source_is_pointer(const window_seat_source*source){
 static bool window_seat_source_is_keyboard(const window_seat_source*source){
 	input_dev*device=source->device;
 	return device->kind==INPUT_DEVICE_KEYBOARD||device->kind==INPUT_DEVICE_BUTTONS||
-		device->kind==INPUT_DEVICE_REMOTE_CONTROL||
+		device->kind==INPUT_DEVICE_REMOTE_CONTROL||device->kind==INPUT_DEVICE_GAMEPAD||
 		(device->kind==INPUT_DEVICE_GENERIC&&!source->direct&&!window_seat_source_is_pointer(source));
 }
 
@@ -150,6 +151,7 @@ static void window_seat_source_init(
 		source->touches[slot].tracking_id=-1;
 		source->touches[slot].target_id=WINDOW_SEAT_TARGET_NONE;
 	}
+	source->gamepad=device->kind==INPUT_DEVICE_GAMEPAD;
 	seat->input_count++;
 }
 
@@ -586,6 +588,19 @@ static void window_seat_keyboard_key_locked(
 	(void)window_seat_batch_add(batch,&event);
 }
 
+static void window_seat_gamepad_event_locked(
+	window_seat*seat,window_seat_source*source,
+	const input_event_data*input,window_seat_batch*batch
+){
+	window_seat_event event;
+	if(!seat->keyboard_focus_valid)return;
+	event=window_seat_event_create(seat,WINDOW_SEAT_EVENT_GAMEPAD,source->device,input);
+	window_seat_fill_target(
+		&event,&seat->keyboard_focus_info,seat->pointer_x,seat->pointer_y,0
+	);
+	(void)window_seat_batch_add(batch,&event);
+}
+
 static void window_seat_touch_position_locked(
 	window_seat*seat,window_seat_source*source,
 	unsigned code,const input_event_data*input
@@ -628,6 +643,7 @@ static void window_seat_source_reset_locked(
 	const input_event_data*input,window_seat_batch*batch
 ){
 	window_seat_event event;
+	input_event_data reset={.type=EV_SYN,.code=SYN_DROPPED};
 	for(unsigned slot=0;slot<ARRAY_SIZE(source->touches);slot++){
 		window_seat_cancel_touch_locked(seat,source,slot,input,batch);
 		memzero(&source->touches[slot],sizeof(source->touches[slot]));
@@ -636,7 +652,12 @@ static void window_seat_source_reset_locked(
 	}
 	if(source->touchpad_multitouch)window_seat_touchpad_reset(source);
 	window_seat_source_buttons_reset_locked(seat,source,input,batch);
-	if(window_seat_source_is_keyboard(source)&&seat->keyboard_focus_valid){
+	if(source->gamepad&&seat->keyboard_focus_valid){
+		if(!input)input=&reset;
+		event=window_seat_event_create(seat,WINDOW_SEAT_EVENT_GAMEPAD,source->device,input);
+		window_seat_fill_target(&event,&seat->keyboard_focus_info,seat->pointer_x,seat->pointer_y,0);
+		(void)window_seat_batch_add(batch,&event);
+	}else if(window_seat_source_is_keyboard(source)&&seat->keyboard_focus_valid){
 		event=window_seat_event_create(seat,WINDOW_SEAT_EVENT_KEYBOARD_RESET,source->device,input);
 		window_seat_fill_target(&event,&seat->keyboard_focus_info,seat->pointer_x,seat->pointer_y,0);
 		(void)window_seat_batch_add(batch,&event);
@@ -652,7 +673,7 @@ static void window_seat_source_reset_locked(
 
 static int window_seat_route_abs_locked(
 	window_seat*seat,window_seat_source*source,
-	const input_event_data*input
+	const input_event_data*input,window_seat_batch*batch
 ){
 	if(source->direct){
 		if(source->multitouch&&input->code==ABS_MT_SLOT){
@@ -664,6 +685,10 @@ static int window_seat_route_abs_locked(
 			(source->multitouch&&(input->code==ABS_MT_POSITION_X||input->code==ABS_MT_POSITION_Y))||
 			(!source->multitouch&&(input->code==ABS_X||input->code==ABS_Y))
 		)window_seat_touch_position_locked(seat,source,input->code,input);
+		return 0;
+	}
+	if(source->gamepad){
+		window_seat_gamepad_event_locked(seat,source,input,batch);
 		return 0;
 	}
 	if(!window_seat_source_is_pointer(source))return 0;
@@ -705,6 +730,10 @@ static int window_seat_route_key_locked(
 			source->multitouch&&input->code>=BTN_LEFT&&input->code<=BTN_TASK&&
 			(input->value==0||input->value==1)
 		)window_seat_pointer_button_locked(seat,source,input,batch);
+		return 0;
+	}
+	if(source->gamepad){
+		window_seat_gamepad_event_locked(seat,source,input,batch);
 		return 0;
 	}
 	if(window_seat_source_is_pointer(source)){
@@ -768,11 +797,13 @@ int window_seat_route_input(
 				else if(input->code==SYN_REPORT){
 					if(source->direct)window_seat_touch_flush_locked(seat,source,&batch);
 					else r=window_seat_pointer_flush_locked(seat,source,&batch);
+					if(!r&&source->gamepad)
+						window_seat_gamepad_event_locked(seat,source,input,&batch);
 				}
 			break;
 			case EV_KEY:r=window_seat_route_key_locked(seat,source,input,&batch);break;
 			case EV_REL:window_seat_route_rel_locked(source,input);break;
-			case EV_ABS:r=window_seat_route_abs_locked(seat,source,input);break;
+			case EV_ABS:r=window_seat_route_abs_locked(seat,source,input,&batch);break;
 		}
 	}
 	window_seat_batch_arm_locked(seat,&batch);

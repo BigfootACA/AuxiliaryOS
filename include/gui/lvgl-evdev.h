@@ -20,6 +20,10 @@ struct aux_lv_evdev{
 	int32_t abs_y_max;
 	bool has_abs;
 	bool has_rel;
+	bool gamepad;
+	int32_t gamepad_minimum[ABS_MAX+1];
+	int32_t gamepad_maximum[ABS_MAX+1];
+	bool gamepad_abs_valid[ABS_MAX+1];
 	int32_t pending_x;
 	int32_t pending_y;
 	bool pending_pressed;

@@ -652,6 +652,12 @@ static void input_dispatch_event(input_dev*dev,input_handler*source,unsigned typ
 		.code=(uint16_t)code,
 		.value=value,
 	};
+	if(type==EV_ABS&&code<=ABS_MAX){
+		uintn_t abs_flags=spinlock_lock_irqsave(&dev->event_lock);
+		event.minimum=dev->absinfo[code].minimum;
+		event.maximum=dev->absinfo[code].maximum;
+		spinlock_unlock_irqrestore(&dev->event_lock,abs_flags);
+	}
 	for(size_t i=0;i<handler_count;i++){
 		input_handler*handler=handlers[i];
 		if(handler->consume&&handler_matches(handler,dev)&&
