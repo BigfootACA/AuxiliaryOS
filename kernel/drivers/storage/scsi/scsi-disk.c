@@ -18,6 +18,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/core/of.h>
 #include<kernel/storage/scsi.h>
+#include<kernel/storage/block-registry.h>
 #include"scsi-internal.h"
 
 #define SCSI_ROM_MAJOR 11U
@@ -68,18 +69,21 @@ static int scsi_disk_submit(gendisk*disk,bio*b){
 	size_t offset=0,max_bytes,chunk;
 	bio_crypt_ctx crypt_ctx;
 	uint8_t*bounce=NULL;
-	uint64_t ratio,lba;
+	uint64_t ratio,lba,logical_blocks;
+	unsigned sector_size;
 	int r=0;
 	if(unlikely(!d||!b||!d->online||!d->host->online)){
 		r=ENODEV;
 		goto out;
 	}
-	if(unlikely(b->op==BIO_WRITE&&d->disk.read_only)){
+	if(unlikely(b->op==BIO_WRITE&&blk_disk_read_only(&d->disk))){
 		r=EROFS;
 		goto out;
 	}
-	ratio=d->sector_size/BLOCK_SECTOR_SIZE;
-	if(unlikely(!ratio||b->sector%ratio)){
+	sector_size=__atomic_load_n(&d->sector_size,__ATOMIC_RELAXED);
+	logical_blocks=__atomic_load_n(&d->logical_blocks,__ATOMIC_RELAXED);
+	ratio=sector_size/BLOCK_SECTOR_SIZE;
+	if(unlikely(!ratio||b->sector%ratio||b->bytes%sector_size)){
 		r=EINVAL;
 		goto out;
 	}
@@ -87,30 +91,29 @@ static int scsi_disk_submit(gendisk*disk,bio*b){
 		r=EOVERFLOW;
 		goto out;
 	}
-	if(b->op==BIO_DISCARD||b->op==BIO_SECURE_ERASE){
-		uint64_t blocks;
-		if(b->op==BIO_SECURE_ERASE||!d->discard_supported){r=ENOTSUP;goto out;}
-		if(unlikely(b->sector%ratio||b->bytes%d->sector_size)){r=EINVAL;goto out;}
-		blocks=b->bytes/d->sector_size;
-		if(unlikely(blocks>UINT32_MAX)){r=E2BIG;goto out;}
-		r=scsi_unmap(d,b->sector/ratio,(uint32_t)blocks);
-		goto out;
-	}
 	max_bytes=(size_t)d->host->max_sectors*BLOCK_SECTOR_SIZE;
-	max_bytes-=max_bytes%d->sector_size;
+	max_bytes-=max_bytes%sector_size;
 	if(b->crypt_ctx){
 		unsigned unit=b->crypt_ctx->bc_key->crypto_cfg.data_unit_size;
 		unsigned align;
-		if(unlikely(unit%d->sector_size&&d->sector_size%unit)){
+		if(unlikely(unit%sector_size&&sector_size%unit)){
 			r=EINVAL;
 			goto out;
 		}
-		align=MAX(unit,d->sector_size);
+		align=MAX(unit,sector_size);
 		max_bytes-=max_bytes%align;
 	}
 	if(unlikely(!max_bytes)){
 		r=E2BIG;
 		goto out;
+	}
+	{
+		uint64_t first=b->sector/ratio;
+		uint64_t blocks=b->bytes/sector_size;
+		if(unlikely(first>logical_blocks||blocks>logical_blocks-first)){
+			r=EIO;
+			goto out;
+		}
 	}
 	if(unlikely(!(bounce=malloc(MIN(b->bytes,max_bytes))))){
 		r=ENOMEM;
@@ -119,8 +122,12 @@ static int scsi_disk_submit(gendisk*disk,bio*b){
 	while(offset<b->bytes){
 		uint32_t blocks;
 		chunk=MIN(b->bytes-offset,max_bytes);
-		blocks=(uint32_t)(chunk/d->sector_size);
-		lba=b->sector/ratio+offset/d->sector_size;
+		blocks=(uint32_t)(chunk/sector_size);
+		lba=b->sector/ratio+offset/sector_size;
+		if(unlikely(lba>logical_blocks||blocks>logical_blocks-lba)){
+			r=EIO;
+			break;
+		}
 		if(b->crypt_ctx){
 			crypt_ctx=*b->crypt_ctx;
 			if(unlikely((r=bio_crypt_ctx_advance(&crypt_ctx,offset))!=0))break;
@@ -148,25 +155,9 @@ static int scsi_disk_flush(gendisk*disk){
 	return scsi_synchronize_cache(d);
 }
 
-static int scsi_disk_boot_lun_read(gendisk*disk,uint8_t*value){
-	scsi_device*d=disk?disk->private:NULL;
-	if(!d||!d->host||!d->host->template||
-		!d->host->template->boot_lun_read)return ENOTSUP;
-	return d->host->template->boot_lun_read(d->host,value);
-}
-
-static int scsi_disk_boot_lun_write(gendisk*disk,uint8_t value){
-	scsi_device*d=disk?disk->private:NULL;
-	if(!d||!d->host||!d->host->template||
-		!d->host->template->boot_lun_write)return ENOTSUP;
-	return d->host->template->boot_lun_write(d->host,value);
-}
-
 static const block_device_operations scsi_disk_ops={
 	.submit=scsi_disk_submit,
 	.flush=scsi_disk_flush,
-	.boot_lun_read=scsi_disk_boot_lun_read,
-	.boot_lun_write=scsi_disk_boot_lun_write,
 };
 
 static void scsi_controller_name(device*dev,char*out,size_t size){
@@ -465,21 +456,6 @@ int scsi_disk_add(scsi_device*d){
 	d->disk.dev=makedev(d->type==SCSI_TYPE_ROM?SCSI_ROM_MAJOR:SCSI_DISK_MAJOR,index*SCSI_MINOR_STRIDE);
 	d->disk.capacity=d->logical_blocks*ratio;
 	d->disk.logical_block_size=d->sector_size;
-	d->disk.max_discard_sectors=d->discard_supported?d->discard_max_blocks*ratio:0;
-	{
-		uint64_t granularity=(uint64_t)(d->discard_granularity?:1U)*d->sector_size;
-		d->disk.discard_granularity=granularity>UINT_MAX?UINT_MAX:(unsigned)granularity;
-	}
-	d->disk.discard_zeroes=d->discard_zeroes;
-	d->disk.protection_valid=d->write_protected_known||d->ufs_info_valid;
-	d->disk.write_protected=d->write_protected;
-	d->disk.boot_lun_valid=d->ufs_info_valid;
-	d->disk.boot_lun_enabled=d->ufs_boot_enabled;
-	d->disk.boot_lun=d->ufs_boot_lun;
-	d->disk.ufs_device_descriptor_crc = d->ufs_device_descriptor_crc;
-	d->disk.ufs_unit_descriptor_crc = d->ufs_unit_descriptor_crc;
-	d->disk.lun_valid=d->ufs_info_valid;
-	d->disk.lun=(uint8_t)d->lun;
 	d->disk.read_only=d->type==SCSI_TYPE_ROM||d->write_protected;
 	d->disk.readonly_policy=d->host?d->host->readonly_policy:NULL;
 	if(d->disk.readonly_policy&&d->disk.readonly_policy->enabled)

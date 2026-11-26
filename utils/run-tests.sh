@@ -1586,7 +1586,7 @@ if group_selected ufs-write;then
 	run_case "ufs-write-bench-smp1" 1 yes \
 		"loglevel=6 poweroff_after_test ktest_only=ufs-io-bench" ufs-write
 	run_case "ufs-write-lun-smp1" 1 yes \
-		"loglevel=6 driver_selftest=scsi,ufs-qcom-protocol,ufs-qcom-mcq,storage-readonly poweroff_after_test" ufs-write
+		"loglevel=6 driver_selftest=scsi,scsi-rescan,block-txn-close,ufs-qcom-protocol,ufs-qcom-mcq,storage-readonly poweroff_after_test" ufs-write
 	expect_in "ufs-write" "$LOGDIR/ufs-write-smp1.log" \
 		'UFS write self test done: [1-9][0-9]* passed, 0 failed' \
 		"UFS partition write, error and concurrency checks execute"
@@ -1605,6 +1605,12 @@ if group_selected ufs-write;then
 	expect_in "ufs-write" "$LOGDIR/ufs-write-lun-smp1.log" \
 		'Qualcomm UFS protocol self test: [1-9][0-9]* passed, 0 failed' \
 		"UFS boot-LUN and RPMB separation checks pass"
+	expect_in "ufs-write" "$LOGDIR/ufs-write-lun-smp1.log" \
+		'block transaction close self test: [1-9][0-9]* passed, 0 failed' \
+		"transaction close waits for a live nested writer"
+	expect_in "ufs-write" "$LOGDIR/ufs-write-lun-smp1.log" \
+		'SCSI rescan partition self test: [1-9][0-9]* passed, 0 failed' \
+		"rescan preserves bounded partition lengths"
 fi
 
 run_case "qcom-scm-dload-default-smp1" 1 yes \

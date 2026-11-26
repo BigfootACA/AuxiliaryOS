@@ -156,6 +156,7 @@ static int partition_alloc(gendisk*d,unsigned index,sector_t start,sector_t coun
 		p->partition.size_lba=count/BLOCK_SECTOR_SIZE;
 	}
 	p->capacity=count;
+	p->partition_capacity=count;
 	p->start_sector=d->start_sector+start;
 	p->logical_block_size=d->logical_block_size;
 	p->max_raw_io_bytes=d->max_raw_io_bytes;

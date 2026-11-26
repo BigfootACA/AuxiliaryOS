@@ -263,6 +263,8 @@ struct gendisk{
 	dev_t dev;
 	sector_t capacity;
 	sector_t start_sector;
+	/* Original on-disk partition length, preserved across media rescans. */
+	sector_t partition_capacity;
 	unsigned logical_block_size;
 	/* Largest aligned raw file I/O request accepted by the driver. */
 	size_t max_raw_io_bytes;
@@ -322,6 +324,7 @@ struct gendisk{
 	void* transaction_raw_token;
 	void* raw_claim_token;
 	unsigned transaction_raw_writers;
+	uint64_t transaction_generation;
 	wait_queue transaction_wait;
 	sector_t transaction_start;
 	sector_t transaction_count;

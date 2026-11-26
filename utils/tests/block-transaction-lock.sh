@@ -3,6 +3,7 @@
 set -eu
 out=${1:?usage: sh utils/tests/block-transaction-lock.sh OUTPUT_DIRECTORY}
 cc=${HOSTCC:-cc}
+legacy=${LEGACY_RAW_API:+-DLEGACY_RAW_API}
 case "$("$cc" -dumpmachine)" in
 	x86_64*) arch=x86_64;;
 	aarch64*) arch=arm64;;
@@ -14,6 +15,7 @@ cd "$(dirname "$0")/../.."
 "$cc" -std=gnu11 -Wall -Werror -O2 -ffunction-sections -fdata-sections \
 	-ffreestanding -nostdinc -DPAGE_SIZE_BITS=12 -Iinclude -Iinclude/stdc \
 	-Iinclude/arch -I"include/arch/$arch" -Ilibs \
+	$legacy \
 	utils/tests/block-transaction-lock.c kernel/task/sync.c \
 	kernel/drivers/storage/block/block-raw-io.c \
 	-Wl,--gc-sections -o "$out/block-transaction-lock"
