@@ -72,6 +72,34 @@ static efi_status get(efi_domain*domain,uintn_t interface,efi_ip6_config_data_ty
 	return efi_provider_invoke(domain,EFI_PROVIDER_NETWORK,EFI_NET_IP6_CONFIG_GET,args);
 }
 
+static efi_status notify(efi_domain*domain,uintn_t interface,unsigned method,efi_ip6_config_data_type type,uintn_t event){
+	uint64_t args[]={interface,type,event,0};
+	return efi_provider_invoke(domain,EFI_PROVIDER_NETWORK,method,args);
+}
+
+static unsigned notify_count(efi_net_state*state){
+	unsigned count=0;
+	if(!state)return 0;
+	mutex_lock_uninterruptible(&state->lock);
+	for(list*l=list_first(state->nics);l;l=list_next(l)){
+		container_val(nic,l,efi_net_nic,node);
+		for(size_t i=0;i<efi_ip6_config_maximum;i++)count+=list_count(nic->ip6_notify[i]);
+	}
+	mutex_unlock(&state->lock);
+	return count;
+}
+
+static bool wait_notify(efi_domain*domain,uintn_t event){
+	uint64_t deadline=timer_read_milliseconds()+500;
+	while(timer_read_milliseconds()<deadline){
+		if(efi_event_check(domain,event)==EFI_SUCCESS){
+			return true;
+		}
+		task_msleep(1);
+	}
+	return false;
+}
+
 static void output_boundary(efi_domain*domain,uintn_t interface,uintn_t memory,uintn_t*size){
 	const efi_ip6_config_data_type policy=efi_ip6_config_policy;
 	const uintn_t end=VIRT_USER_STACK_TOP-VIRT_USER_STACK_SIZE;
@@ -245,10 +273,13 @@ static int selftest(void){
 	static const struct in6_addr router={.s6_addr={0xfe,0x80,[15]=1}};
 	static const struct in6_addr dns={.s6_addr={0x20,1,0x0d,0xb8,0,0x11,[15]=0x53}};
 	static const struct in6_addr foreign_dns={.s6_addr={0x20,1,0x0d,0xb8,0,0x33,[15]=0x53}};
+	static const struct in6_addr dynamic={.s6_addr={0x20,1,0x0d,0xb8,0,0x77,[15]=4}};
 	passed=failed=0;
 	net_device*dev=test_device("efi6test0",1);
 	net_device*other=test_device("efi6test1",2);
 	efi_domain*domain=NULL;
+	efi_net_state*state=NULL;
+	uintn_t interface_event=0,dns_event=0,policy_event=0,removed_event=0;
 	uintn_t memory=0;
 	if(!check(dev&&other,"register two independent IPv6 NICs"))goto done;
 	if(!check(!ipv6_address_add(dev,&address,64,IPV6_ADDRESS_F_PERMANENT)&&
@@ -262,6 +293,20 @@ static int selftest(void){
 	uintn_t handle=find_handle(domain,dev),interface=0;
 	if(!check(handle&&efi_protocol_lookup(domain,handle,&gEfiIp6ConfigProtocolGuid,&interface)==EFI_SUCCESS,
 		"locate Ip6Config on the selected NIC"))goto done;
+	state=efi_provider_state(domain,EFI_PROVIDER_NETWORK);
+	if(!check(state&&!efi_event_create(domain,0,0,0,0,&interface_event)&&
+		!efi_event_create(domain,0,0,0,0,&dns_event)&&
+		!efi_event_create(domain,0,0,0,0,&policy_event)&&
+		!efi_event_create(domain,0,0,0,0,&removed_event),
+		"create Ip6Config notification events"))goto done;
+	check(notify(domain,interface,EFI_NET_IP6_CONFIG_REGISTER,efi_ip6_config_interface,interface_event)==EFI_SUCCESS&&
+		notify(domain,interface,EFI_NET_IP6_CONFIG_REGISTER,efi_ip6_config_dns_server,dns_event)==EFI_SUCCESS&&
+		notify(domain,interface,EFI_NET_IP6_CONFIG_REGISTER,efi_ip6_config_policy,policy_event)==EFI_SUCCESS,
+		"register notifications for IPv6 addresses, DNS and policy");
+	check(efi_event_check(domain,interface_event)==EFI_NOT_READY&&
+		efi_event_check(domain,dns_event)==EFI_NOT_READY&&
+		efi_event_check(domain,policy_event)==EFI_NOT_READY,
+		"registration alone does not signal Ip6Config events");
 	if(!check(!efi_domain_allocate_pool(domain,efi_bs_data,4096,&memory),"allocate a guest query buffer"))goto done;
 	uintn_t*size=(void*)mm_phys_to_virt(memory);
 	uintn_t buffer=memory+sizeof(*size);
@@ -298,19 +343,48 @@ static int selftest(void){
 		*size==sizeof(dns),"reject overlapping size and data outputs");
 	output_boundary(domain,interface,memory,size);
 	output_semantics(domain,interface,memory,buffer,size);
+	check(!ipv6_address_add(dev,&dynamic,64,IPV6_ADDRESS_F_PERMANENT),
+		"add an address for the Ip6Config notification test");
+	efi_net_wake(state);
+	check(wait_notify(domain,interface_event),
+		"an IPv6 address change signals the interface notification");
+	check(efi_event_check(domain,dns_event)==EFI_NOT_READY,
+		"an address change leaves the DNS notification clear");
+	check(!ipv6_address_delete(dev,&dynamic),
+		"remove the address used by the notification test");
+	efi_net_wake(state);
+	(void)efi_event_check(domain,interface_event);
 	*size=0;
-	check(seed_dns(dev,&dns,&router,0)&&
-		get(domain,interface,efi_ip6_config_dns_server,memory,0)==EFI_NOT_FOUND&&*size==0,
+	check(seed_dns(dev,&dns,&router,0),
+		"withdraw the DNS entry for the notification test");
+	efi_net_wake(state);
+	check(wait_notify(domain,dns_event),
+		"a DNS withdrawal signals the DNS notification");
+	check(efi_event_check(domain,policy_event)==EFI_NOT_READY,
+		"registry changes leave the policy notification clear");
+	check(notify(domain,interface,EFI_NET_IP6_CONFIG_UNREGISTER,efi_ip6_config_interface,interface_event)==EFI_SUCCESS&&
+		notify(domain,interface,EFI_NET_IP6_CONFIG_UNREGISTER,efi_ip6_config_dns_server,dns_event)==EFI_SUCCESS&&
+		notify(domain,interface,EFI_NET_IP6_CONFIG_UNREGISTER,efi_ip6_config_policy,policy_event)==EFI_SUCCESS,
+		"unregister every Ip6Config notification");
+	check(notify_count(state)==0,"unregister releases every Ip6Config event");
+	check(get(domain,interface,efi_ip6_config_dns_server,memory,0)==EFI_NOT_FOUND&&*size==0,
 		"withdrawn DNS does not leak a different NIC's entry");
+	check(notify(domain,interface,EFI_NET_IP6_CONFIG_REGISTER,efi_ip6_config_policy,removed_event)==EFI_SUCCESS&&
+		notify_count(state)==1,"register an event for NIC teardown");
 	check(!netdev_unregister(dev)&&!efi_providers_refresh(domain),"remove the NIC and refresh protocol discovery");
 	selftest_wait_loop("unpublish Ip6Config on the detached NIC"){
 		uintn_t detached=0;
 		if(efi_protocol_lookup(domain,handle,&gEfiIp6ConfigProtocolGuid,&detached)!=EFI_SUCCESS)break;
 		task_msleep(1);
 	}
+	check(notify_count(state)==0,"NIC teardown releases every Ip6Config event");
 	check(get(domain,interface,efi_ip6_config_interface,memory,0)==EFI_INVALID_PARAMETER,
 		"reject a stale interface after detachment");
 done:
+	if(interface_event)(void)efi_event_close(domain,interface_event);
+	if(dns_event)(void)efi_event_close(domain,dns_event);
+	if(policy_event)(void)efi_event_close(domain,policy_event);
+	if(removed_event)(void)efi_event_close(domain,removed_event);
 	if(domain){
 		if(memory)(void)efi_domain_free_pool(domain,memory);
 		check(!efi_domain_destroy(domain),"destroy the IPv6 EFI domain");
