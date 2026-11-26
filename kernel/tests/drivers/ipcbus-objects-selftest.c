@@ -3729,6 +3729,80 @@ static int gpio_object_reconfigure(ipcbus_kconn*conn,const char*path,
 	return r;
 }
 
+static int gpio_object_reconfigure_bad_active_low(
+	struct ipcbus_conn *conn, const char *path, uint32_t instance)
+{
+	ipcbus_writer w;
+	const void *data;
+	size_t len;
+	int r;
+
+	ipcbus_writer_init(&w, NULL, 0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w, "instance");
+	ipcbus_write_int(&w, instance);
+	ipcbus_write_key(&w, "configuration");
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w, "direction");
+	ipcbus_write_string(&w, "in");
+	ipcbus_write_key(&w, "active_low");
+	ipcbus_write_string(&w, "invalid");
+	ipcbus_write_map_end(&w);
+	ipcbus_write_map_end(&w);
+	r = w.error;
+	if (!r)
+		r = ipcbus_writer_finish(&w, &data, &len);
+	if (!r)
+		r = gpio_object_method(conn, path, "Reconfigure", data, len);
+	ipcbus_writer_fini(&w);
+	return r;
+}
+
+static int gpio_object_write_bad_active_low(const char *path, int32_t *status)
+{
+	ipcbus_writer w;
+	const void *data;
+	size_t len;
+	int r;
+
+	ipcbus_writer_init(&w, NULL, 0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w, "direction");
+	ipcbus_write_string(&w, "in");
+	ipcbus_write_key(&w, "active_low");
+	ipcbus_write_string(&w, "invalid");
+	ipcbus_write_map_end(&w);
+	r = w.error;
+	if (!r)
+		r = ipcbus_writer_finish(&w, &data, &len);
+	if (!r)
+		r = ipcbus_kproperty_write(path, "Configuration", data, len,
+			1000, status);
+	ipcbus_writer_fini(&w);
+	return r;
+}
+
+static bool gpio_object_configuration_is_default(const char *path)
+{
+	ipcbus_view value;
+	const char *direction, *edge;
+	int64_t debounce;
+	bool active_low;
+
+	if (object_property(path, "Configuration", &value))
+		return false;
+	direction = ipcbus_view_string(ipcbus_view_get(value, "direction"),
+		NULL);
+	edge = ipcbus_view_string(ipcbus_view_get(value, "edge"), NULL);
+	if (!direction || !edge)
+		return false;
+	return !strcmp(direction, "in") && !strcmp(edge, "falling") &&
+		ipcbus_view_int(ipcbus_view_get(value, "debounce_us"),
+			&debounce) && debounce == 50 &&
+		ipcbus_view_bool(ipcbus_view_get(value, "active_low"),
+			&active_low) && !active_low;
+}
+
 static int gpio_object_close(ipcbus_kconn*conn,const char*path,
 	uint32_t instance){
 	ipcbus_writer w;
@@ -3987,6 +4061,24 @@ static void gpio_object_tests(void){
 			ipcbus_view_int(ipcbus_view_get(value,"debounce_us"),
 			&number)&&number==50,
 			"a reviewed Configuration write reaches hardware and state");
+	}
+	{
+		unsigned int before = fixture.config;
+
+		check(gpio_object_reconfigure_bad_active_low(conn, second,
+			second_instance) == EINVAL &&
+			fixture.config == before &&
+			gpio_object_configuration_is_default(second),
+			"Reconfigure rejects a malformed active_low without changing state");
+	}
+	{
+		unsigned int before = fixture.config;
+		int32_t status = 0;
+
+		check(gpio_object_write_bad_active_low(second, &status) == EINVAL &&
+			status == -EINVAL && fixture.config == before &&
+			gpio_object_configuration_is_default(second),
+			"Configuration rejects a malformed active_low without changing state");
 	}
 	{
 		bool mask[]={true,false},values[]={true,false};

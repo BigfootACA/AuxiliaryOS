@@ -73,8 +73,11 @@ static const char*session_direction_name(uint64_t flags){
 
 static int session_optional_bool(ipcbus_view view,const char*name,bool*out){
 	ipcbus_view value=ipcbus_view_get(view,name);
+	bool valid;
 	if(!value.at)return 0;
-	if(!ipcbus_view_bool(value,out))return -EINVAL;
+	valid = ipcbus_view_bool(value, out);
+	if (!valid)
+		return EINVAL;
 	return 1;
 }
 
@@ -84,8 +87,12 @@ static int session_optional_string_flag(ipcbus_view view,const char*name,
 	const char*name_value;
 	uint64_t flags;
 	if(!value.at)return 0;
-	if(!(name_value=ipcbus_view_string(value,NULL)))return -EINVAL;
-	if((flags=flag(name_value))==UINT64_MAX)return -EINVAL;
+	name_value = ipcbus_view_string(value, NULL);
+	if (!name_value)
+		return EINVAL;
+	flags = flag(name_value);
+	if (flags == UINT64_MAX)
+		return EINVAL;
 	*out=flags;
 	return 1;
 }
@@ -128,17 +135,24 @@ static int session_parse_config(ipcbus_view request,unsigned count,
 	if(!strcmp(direction,"in"))config->flags=GPIO_V2_LINE_FLAG_INPUT;
 	else if(!strcmp(direction,"out"))config->flags=GPIO_V2_LINE_FLAG_OUTPUT;
 	else return EINVAL;
-	if((present=session_optional_bool(request,"active_low",&active_low))<0)
+	present = session_optional_bool(request, "active_low", &active_low);
+	if (present > 1)
 		return present;
 	if(active_low)config->flags|=GPIO_V2_LINE_FLAG_ACTIVE_LOW;
-	if((present=session_optional_string_flag(request,"bias",
-	   session_bias_flag,&bias))<0)return present;
+	present = session_optional_string_flag(request, "bias", session_bias_flag,
+		&bias);
+	if (present > 1)
+		return present;
 	config->flags|=bias;
-	if((present=session_optional_string_flag(request,"drive",
-	   session_drive_flag,&drive))<0)return present;
+	present = session_optional_string_flag(request, "drive", session_drive_flag,
+		&drive);
+	if (present > 1)
+		return present;
 	config->flags|=drive;
-	if((present=session_optional_string_flag(request,"edge",
-	   session_edge_flag,&edge))<0)return present;
+	present = session_optional_string_flag(request, "edge", session_edge_flag,
+		&edge);
+	if (present > 1)
+		return present;
 	config->flags|=edge;
 	values=ipcbus_view_get(request,"values");
 	config->values=0;
