@@ -378,6 +378,31 @@ static void stop_failure_test(unsigned*passed,unsigned*failed){
 		"a retry stops hardware before unpreparing resources",passed,failed);
 	stop_check(!remoteproc_unregister(&rproc),
 		"remove the stop failure fixture",passed,failed);
+	{
+		device terminal_dev={0};
+		remoteproc terminal;
+		stop_fixture terminal_fixture={.stop_fail=true};
+		strlcpy(terminal_dev.id,"remoteproc-terminal-stop-test",sizeof(terminal_dev.id));
+		stop_check(!remoteproc_init(&terminal,&terminal_dev,"remoteproc-terminal-stop-test",
+			&stop_ops,"stop-terminal.mdt",&terminal_fixture,false),
+			"initialize the terminal stop fixture",passed,failed);
+		stop_check(!remoteproc_register(&terminal),
+			"register the terminal stop fixture",passed,failed);
+		if(terminal.registered){
+			stop_check(!remoteproc_boot(&terminal),
+				"boot the terminal stop fixture",passed,failed);
+			for(unsigned attempt=0;attempt<3U;attempt++)
+				(void)remoteproc_shutdown(&terminal);
+			stop_check(remoteproc_get_state(&terminal)==REMOTEPROC_FAILED&&
+				terminal.registered&&terminal_fixture.started,
+				"terminal stop failure publishes failed with resources retained",
+				passed,failed);
+			terminal_fixture.stop_fail=false;
+			stop_check(!remoteproc_shutdown(&terminal)&&
+				!remoteproc_unregister(&terminal),
+				"recover and remove after terminal stop failure",passed,failed);
+		}
+	}
 }
 
 static int defer_request(remoteproc*rproc,const firmware**out,const char*name){
