@@ -8177,6 +8177,10 @@ static void shell_build_car_home(shell_state*state){
 	shell_clear_children(state->mobile_workspace);
 	lv_obj_set_style_bg_color(state->mobile_workspace,state->theme.background,0);
 	lv_obj_set_style_bg_opa(state->mobile_workspace,LV_OPA_COVER,0);
+	(void)desktop_shell_car_home_state_normalize(
+		false,0,0,state->apps.filtered_count,state->search_query,
+		&state->search_query_length,&state->launcher_selection
+	);
 	state->car_layout=desktop_shell_car_layout_make(
 		state->width,layout_h,state->apps.filtered_count,dpi,state->launcher_page
 	);
@@ -8188,10 +8192,10 @@ static void shell_build_car_home(shell_state*state){
 	state->launcher_layout=(shell_launcher_layout){
 		.page=page,.columns=state->car_layout.columns
 	};
-	if(state->apps.filtered_count&&
-		(state->launcher_selection==DESKTOP_SHELL_KEYBOARD_NO_INDEX||
-		state->launcher_selection>=state->apps.filtered_count))
-		state->launcher_selection=page.first;
+	(void)desktop_shell_car_home_state_normalize(
+		false,page.first,page.shown,state->apps.filtered_count,state->search_query,
+		&state->search_query_length,&state->launcher_selection
+	);
 	grid=shell_create_mobile_layer(state->mobile_workspace);
 	lv_obj_set_size(
 		grid,(int32_t)(state->width>edge*2U?state->width-edge*2U:state->width),

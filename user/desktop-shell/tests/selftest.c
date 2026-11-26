@@ -304,7 +304,8 @@ static void test_registry_launch_identity(void){
 
 static void test_car_layout(void){
 	desktop_shell_car_layout layout;
-	size_t selection=0;
+	size_t selection=0,search_length;
+	char search_query[16];
 	uint32_t edge,gap,available;
 	layout=desktop_shell_car_layout_make(1280,720,12,200,0);
 	edge=shell_prefs_scale(24U,200);
@@ -355,6 +356,41 @@ static void test_car_layout(void){
 		!desktop_shell_car_input_allowed(
 			true,true,DESKTOP_SHELL_CAR_INPUT_KEY,true,false,false),
 		"Car key, wheel and search dispatch are scoped to Home with modifiers blocked");
+	selection=19;
+	search_query[0]=0;
+	search_length=0;
+	(void)desktop_shell_car_home_state_normalize(
+		false,0,0,24,search_query,&search_length,&selection
+	);
+	(void)desktop_shell_car_home_state_normalize(
+		false,9,9,24,search_query,&search_length,&selection
+	);
+	check(selection==9,
+		"Car Home rebuild moves a prior selection onto the visible page");
+	selection=3;
+	memcpy(search_query,"music",6);
+	search_length=5;
+	(void)desktop_shell_car_home_state_normalize(
+		false,0,0,24,search_query,&search_length,&selection
+	);
+	check(!search_length&&!search_query[0],
+		"Car Home rebuild clears a search query without a visible search field");
+	(void)desktop_shell_car_home_state_normalize(
+		false,0,0,0,search_query,&search_length,&selection
+	);
+	(void)desktop_shell_car_home_state_normalize(
+		false,0,0,0,search_query,&search_length,&selection
+	);
+	check(selection==DESKTOP_SHELL_KEYBOARD_NO_INDEX,
+		"Car Home rebuild leaves an empty page unselected");
+	selection=4;
+	memcpy(search_query,"maps",5);
+	search_length=4;
+	(void)desktop_shell_car_home_state_normalize(
+		true,0,1,8,search_query,&search_length,&selection
+	);
+	check(selection==0&&search_length==4&&!strcmp(search_query,"maps"),
+		"a visible search field keeps its query while normalizing selection");
 }
 
 static void test_input_options(void){

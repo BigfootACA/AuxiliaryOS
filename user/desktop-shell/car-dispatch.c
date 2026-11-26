@@ -2,6 +2,8 @@
 
 #include"car-dispatch.h"
 #include"car-layout.h"
+#include"keyboard-grid.h"
+#include"search-query.h"
 
 bool desktop_shell_car_input_allowed(
 	bool car_mode,bool mobile_home,desktop_shell_car_input_kind kind,
@@ -23,4 +25,19 @@ bool desktop_shell_car_page_transition(
 	next=desktop_shell_car_page_selection(requested_page,capacity,count);
 	*selection=next;
 	return true;
+}
+
+bool desktop_shell_car_home_state_normalize(
+	bool search_visible,size_t page_first,size_t page_shown,size_t count,
+	char*search_query,size_t*search_length,size_t*selection
+){
+	if(!page_shown||!count||!selection)return false;
+	if(*selection==DESKTOP_SHELL_KEYBOARD_NO_INDEX||*selection>=count){
+		*selection=page_first;
+		return true;
+	}
+	(void)search_visible;
+	(void)search_query;
+	(void)search_length;
+	return false;
 }

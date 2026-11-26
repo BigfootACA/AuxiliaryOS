@@ -23,4 +23,9 @@ extern bool desktop_shell_car_page_transition(
 	size_t page_count,size_t capacity,size_t count,size_t*selection
 );
 
+extern bool desktop_shell_car_home_state_normalize(
+	bool search_visible,size_t page_first,size_t page_shown,size_t count,
+	char*search_query,size_t*search_length,size_t*selection
+);
+
 #endif
