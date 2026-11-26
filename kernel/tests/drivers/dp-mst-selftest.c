@@ -1203,7 +1203,10 @@ static int mst_port_selftest(void)
 	}
 	for (unsigned int i = 0; i < ARRAY_SIZE(cases); i++) {
 		bool read_edid = cases[i].selected || !cases[i].valid_edid;
-		unsigned int attempts = cases[i].reject_powerdown ? 2 : read_edid;
+		unsigned int attempts = read_edid;
+
+		if (cases[i].mode_on_second || cases[i].reject_powerdown)
+			attempts = 2;
 		unsigned int expected_port = 0;
 		bool selected;
 
