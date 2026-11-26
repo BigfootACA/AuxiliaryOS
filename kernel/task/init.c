@@ -48,12 +48,15 @@ static uint64_t last_start_ns;
 static uint64_t next_instance=1;
 
 #if CONFIG_SCHED_SELFTEST
-static task_ref_test_hook task_ref_test;
+static spinlock task_ref_test_lock=spinlock_initiator;
+static task_ref_test_hook task_ref_test_callback;
 static void*task_ref_test_context;
 
 void task_ref_test_set_hook(task_ref_test_hook hook,void*context){
-	task_ref_test=hook;
+	uintn_t flags=spinlock_lock_irqsave(&task_ref_test_lock);
+	task_ref_test_callback=hook;
 	task_ref_test_context=context;
+	spinlock_unlock_irqrestore(&task_ref_test_lock,flags);
 }
 
 bool task_ref_test_lock_held(void){
@@ -61,7 +64,9 @@ bool task_ref_test_lock_held(void){
 }
 
 static void task_ref_test_notify(task*t){
-	if(task_ref_test)task_ref_test(t,task_ref_test_context);
+	uintn_t flags=spinlock_lock_irqsave(&task_ref_test_lock);
+	if(task_ref_test_callback)task_ref_test_callback(t,task_ref_test_context);
+	spinlock_unlock_irqrestore(&task_ref_test_lock,flags);
 }
 #else
 static void task_ref_test_notify(task*t){
@@ -333,9 +338,9 @@ void task_put(task*t){
 	if(unlikely(!t))return;
 	flags=spinlock_lock_irqsave(&task_ref_lock);
 	if(likely(t->refs>0)){
-		notify=true;
 		t->refs--;
-		destroy=t->refs==0;
+		notify=t->refs>0;
+		destroy=!notify;
 	}
 	spinlock_unlock_irqrestore(&task_ref_lock,flags);
 	if(notify)task_ref_test_notify(t);

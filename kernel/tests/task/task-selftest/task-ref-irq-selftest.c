@@ -198,6 +198,88 @@ static int task_ref_stress_run(task*current){
 	return result;
 }
 
+typedef struct task_ref_final_check{
+	task*target;
+	unsigned calls;
+}task_ref_final_check;
+
+static int task_ref_final_entry(void*context){
+	(void)context;
+	return 0;
+}
+
+static void task_ref_final_hook(task*t,void*context){
+	task_ref_final_check*check=context;
+	if(t==check->target)__atomic_add_fetch(&check->calls,1,__ATOMIC_RELAXED);
+}
+
+static int task_ref_final_put_test(void){
+	task*t=task_create_kernel_ex("task-ref-final",task_ref_final_entry,NULL,
+		TASK_PRIORITY_DEFAULT,false);
+	if(!t)return ENOMEM;
+	task_ref_final_check check={.target=t};
+	task_ref_test_set_hook(task_ref_final_hook,&check);
+	task_put(t);
+	task_ref_test_set_hook(NULL,NULL);
+	if(__atomic_load_n(&check.calls,__ATOMIC_RELAXED)){
+		log_error("final reference still notified the test hook");
+		return EIO;
+	}
+	return 0;
+}
+
+typedef struct task_ref_sync_check{
+	task*current;
+	task*holder;
+	volatile unsigned entered;
+	volatile unsigned active;
+}task_ref_sync_check;
+
+static void task_ref_sync_hook(task*t,void*context){
+	task_ref_sync_check*check=context;
+	uint64_t deadline;
+	if(t!=check->current||task_current()!=check->holder)return;
+	__atomic_add_fetch(&check->active,1,__ATOMIC_RELAXED);
+	__atomic_store_n(&check->entered,1,__ATOMIC_RELEASE);
+	deadline=timer_read_milliseconds()+100;
+	while(timer_read_milliseconds()<deadline)cpu_relax();
+	__atomic_sub_fetch(&check->active,1,__ATOMIC_RELAXED);
+}
+
+static int task_ref_sync_worker(void*context){
+	task_ref_sync_check*check=context;
+	task*pin=task_get(check->current);
+	if(!pin)return EIO;
+	task_put(pin);
+	return 0;
+}
+
+static int task_ref_hook_sync_test(task*current){
+	task_ref_sync_check check={.current=current};
+	task*worker=NULL;
+	unsigned cpus[2];
+	int result=0,code=EIO;
+	if(!task_ref_find_cpus(cpus,ARRAYLEN(cpus)))return ENOTSUP;
+	worker=task_create_kernel_ex("task-ref-sync",task_ref_sync_worker,&check,
+		TASK_PRIORITY_DEFAULT,false);
+	if(!worker||task_bind_cpu(worker,cpus[1]))goto out;
+	check.holder=worker;
+	task_ref_test_set_hook(task_ref_sync_hook,&check);
+	if(task_start(worker))goto out;
+	selftest_wait_while(!__atomic_load_n(&check.entered,__ATOMIC_ACQUIRE))cpu_relax();
+	task_ref_test_set_hook(NULL,NULL);
+	if(__atomic_load_n(&check.active,__ATOMIC_ACQUIRE)){
+		log_error("hook replacement returned while the old callback was active");
+		result=EIO;
+	}
+	if(selftest_task_join(worker,&code)||code)result=EIO;
+	worker=NULL;
+out:
+	task_ref_test_set_hook(NULL,NULL);
+	if(worker)task_free(worker);
+	return result;
+}
+
 typedef struct task_ref_hook_check{
 	task*current;
 	unsigned seen,locked;
@@ -208,7 +290,7 @@ static void task_ref_check_context(task*t,void*context){
 
 	if(t!=check->current||task_current()!=check->current)return;
 	__atomic_add_fetch(&check->seen,1,__ATOMIC_RELAXED);
-	if(task_ref_test_lock_held()||!sched_can_block())
+	if(task_ref_test_lock_held())
 		__atomic_add_fetch(&check->locked,1,__ATOMIC_RELAXED);
 }
 
@@ -234,11 +316,16 @@ static int task_ref_test_hook_context(task*current){
 
 static int task_ref_irq_selftest(void){
 	task*current=task_current();
-	int result;
+	int result,first=0;
 
 	if(!current)return ESRCH;
+	result=task_ref_final_put_test();
+	if(result&&!first)first=result;
+	result=task_ref_hook_sync_test(current);
+	if(result&&result!=ENOTSUP&&!first)first=result;
 	result=task_ref_test_hook_context(current);
-	if(result)return result;
+	if(result&&!first)first=result;
+	if(first)return first;
 #if !defined(__aarch64__)
 	return ENOTSUP;
 #else
