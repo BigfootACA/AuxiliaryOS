@@ -201,6 +201,7 @@ VALID_GROUPS="$VALID_GROUPS ff-eink"
 VALID_GROUPS="$VALID_GROUPS gui-window-client"
 VALID_GROUPS="$VALID_GROUPS auxinstall"
 VALID_GROUPS="$VALID_GROUPS auxinstall-wire auxinstall-e2e"
+VALID_GROUPS="$VALID_GROUPS mremap"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4 uas"
 VALID_GROUPS="$VALID_GROUPS all-smp4 arm64-register"
@@ -3738,6 +3739,10 @@ expect_in "sensor-credential-drop" "$LOGDIR/sensor-credential-drop.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' \
 	"sensor subscriptions stop after credentials change"
 
+run_case "mremap" 1 yes "loglevel=6 poweroff_after_test ktest_only=mremap"
+expect_in "mremap" "$LOGDIR/mremap.log" \
+	'ktest: [1-9][0-9]* passed, 0 failed' \
+	"mremap rejects unsupported fixed and dontunmap flags"
 run_case "private-file-access" 2 yes "loglevel=6 driver_selftest=private-file-access kernel_only_test"
 if group_selected userdata-key;then
 	run_case "userdata-key" 1 yes \

@@ -87,6 +87,8 @@ extern char**environ;
 #define MAP_FILE       0x00
 #define MAP_ANONYMOUS  0x20
 #define MREMAP_MAYMOVE 1
+#define MREMAP_FIXED 2
+#define MREMAP_DONTUNMAP 4
 #define PAGE 4096
 #define NETWORK_TEST_UDP_PORT 19090
 #define NETWORK_TEST_TCP_PORT 19091
@@ -4512,6 +4514,21 @@ static void test_mremap(void){
 	check(q[0]==0x5A&&q[PAGE-1]==0x5A,"the original contents moved with it");
 	q[4*PAGE-1]=0x77;
 	check(q[4*PAGE-1]==0x77,"the grown part is usable");
+	void*target=mmap(NULL,4*PAGE,PROT_READ|PROT_WRITE,
+		MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+	if(target!=MAP_FAILED){
+		check(munmap(target,4*PAGE)==0,"free a target for fixed mremap");
+		errno=0;
+		check(mremap(q,4*PAGE,4*PAGE,
+			MREMAP_MAYMOVE|MREMAP_FIXED,target)==MAP_FAILED&&errno==EINVAL,
+			"mremap rejects an unsupported fixed target");
+		check(q[0]==0x5A&&q[4*PAGE-1]==0x77,
+			"rejected fixed mremap leaves the source mapping intact");
+	}else check(false,"map a target for fixed mremap");
+	errno=0;
+	check(mremap(q,4*PAGE,4*PAGE,
+		MREMAP_MAYMOVE|MREMAP_DONTUNMAP)==MAP_FAILED&&errno==EINVAL,
+		"mremap rejects an unsupported dontunmap flag");
 	check(syscall(SYS_MUNMAP,(uintn_t)q,4*PAGE)==0,"munmap the remapped region");
 }
 

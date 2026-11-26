@@ -183,6 +183,7 @@ static intn_t sys_mremap(uintn_t addr,uintn_t old,uintn_t new,uintn_t flags,uint
 	(void)a4;(void)a5;
 	if(!(mm=current_mm()))return -ENOMEM;
 	if(old==0||new==0)return -EINVAL;
+	if(flags&~(uintn_t)1)return -EINVAL;
 	result=mm_remap_area(mm,addr,old,new,has_bit(flags,1));
 	return result?(intn_t)result:-ENOMEM;
 }
