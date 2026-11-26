@@ -151,6 +151,20 @@ static void test_eink_mode(void){
 		"unknown display modes are rejected");
 }
 
+static void test_watch_mode(void){
+	shell_prefs prefs;
+	shell_prefs_mode mode=SHELL_PREFS_MODE_AUTO;
+	uint32_t status=1,nav=1;
+	check(shell_prefs_parse_mode("watch",&mode)==0&&mode==SHELL_PREFS_MODE_WATCH&&
+		!strcmp(shell_prefs_mode_name(mode),"watch")&&
+		shell_prefs_mode_is_mobile(mode,1000,1000),
+		"Watch mode parses, persists, and selects a compact layout");
+	shell_prefs_init(&prefs);
+	prefs.mode=SHELL_PREFS_MODE_WATCH;
+	shell_prefs_safe_area(&prefs,1000,1000,0,&status,&nav);
+	check(status==0&&nav==0,"Watch mode hides the status and navigation bars");
+}
+
 int main(void){
 	char path[]="shell-prefs-selftest-XXXXXX";
 	int fd=mkstemp(path);
@@ -163,6 +177,7 @@ int main(void){
 	test_parser_errors(path);
 	test_rotated_cutout();
 	test_eink_mode();
+	test_watch_mode();
 	(void)unlink(path);
 	if(failures){
 		printf("shell prefs selftest: %u failure(s)\n",failures);

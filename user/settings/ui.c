@@ -442,6 +442,7 @@ static const char*settings_mode_label(shell_prefs_mode mode){
 	case SHELL_PREFS_MODE_MOBILE:return _("Mode: Mobile");
 	case SHELL_PREFS_MODE_EINK:return _("Mode: E-ink");
 	case SHELL_PREFS_MODE_TABLET:return _("Mode: Tablet");
+	case SHELL_PREFS_MODE_WATCH:return _("Mode: Watch");
 	default:return _("Mode: Auto");
 	}
 }
@@ -1126,6 +1127,7 @@ static void settings_page_display(lv_obj_t*root){
 	static const shell_prefs_mode modes[]={
 		SHELL_PREFS_MODE_AUTO,SHELL_PREFS_MODE_MOBILE,SHELL_PREFS_MODE_TABLET,
 		SHELL_PREFS_MODE_DESKTOP,SHELL_PREFS_MODE_EINK,
+		SHELL_PREFS_MODE_WATCH,
 	};
 	char line[96];
 	lv_obj_t*page=settings_page_begin(root,_("Display"),SETTINGS_VIEW_HOME);

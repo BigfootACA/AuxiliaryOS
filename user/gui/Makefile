@@ -26,6 +26,7 @@ target-user-gui-lvgl += $(O)/user/gui/window-configuration.c.o
 target-user-gui-lvgl += $(O)/user/gui/wallpaper-client.c.o
 target-user-gui-lvgl += $(O)/user/gui/live-wallpaper-client.c.o
 target-user-gui-lvgl += $(O)/user/gui/gesture.c.o
+target-user-gui-lvgl += $(O)/user/gui/watch-shell.c.o
 target-user-gui-lvgl += $(O)/user/gui/safe-area.c.o
 target-user-gui-lvgl += $(O)/user/gui/eink.c.o
 target-user-gui-lvgl += $(O)/user/gui/watch-ambient.c.o

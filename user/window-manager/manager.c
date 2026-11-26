@@ -958,6 +958,20 @@ int wm_handle_global_key(wm_state*state,const struct window_event*event){
 	if(state->kiosk.active)return 0;
 	if(event->input.input_value!=1)return 0;
 	if(state->modal_id)return 0;
+	if(state->prefs.mode==SHELL_PREFS_MODE_WATCH&&state->shell_window_id){
+		gui_watch_focus_action action;
+		if(gui_watch_focus_action_for_key(
+			state->prefs.watch_input,(uint16_t)code,event->input.input_value,&action
+		)==0&&action!=GUI_WATCH_FOCUS_NONE){
+			(void)gui_window_client_manager_inject_key(
+				&state->manager,state->shell_window_id,code,true,++state->cookie
+			);
+			(void)gui_window_client_manager_inject_key(
+				&state->manager,state->shell_window_id,code,false,++state->cookie
+			);
+			return 0;
+		}
+	}
 	/* Switching desktops does not depend on which window has focus. */
 	if(state->meta_pressed&&code>=KEY_1&&code<=KEY_8)
 		return wm_activate_desktop_index(state,(unsigned)(code-KEY_1));
@@ -987,6 +1001,24 @@ int wm_handle_global_key(wm_state*state,const struct window_event*event){
 	case KEY_DOWN:return wm_frame_restore_or_minimize(state,frame);
 	default:return 0;
 	}
+}
+
+int wm_watch_route_axis(wm_state*state,const struct window_event*event){
+	gui_watch_focus_action action;
+	uint16_t code;
+	if(!state||!event||state->prefs.mode!=SHELL_PREFS_MODE_WATCH||
+		!state->shell_window_id)return 0;
+	if(gui_watch_focus_action_for_axis(
+		state->prefs.watch_input,(uint16_t)event->input.input_code,
+		event->input.input_value,&action
+	)<0||action==GUI_WATCH_FOCUS_NONE)return 0;
+	code=action==GUI_WATCH_FOCUS_PREVIOUS?KEY_UP:KEY_DOWN;
+	if(gui_window_client_manager_inject_key(
+		&state->manager,state->shell_window_id,code,true,++state->cookie
+	)<0||gui_window_client_manager_inject_key(
+		&state->manager,state->shell_window_id,code,false,++state->cookie
+	)<0)return -1;
+	return 1;
 }
 
 static bool wm_is_frame_window(const wm_state*state,uint32_t id){
@@ -1221,6 +1253,38 @@ void wm_state_apply_layout(wm_state*state){
 		if(state->frames[index])wm_apply_eink_window_policy(
 			state,state->frames[index]->window
 		);
+}
+
+bool wm_watch_app_fullscreen_allowed(
+	const wm_state*state,bool system_surface
+){
+	if(!state)return false;
+	return state->prefs.mode!=SHELL_PREFS_MODE_WATCH||system_surface;
+}
+
+int wm_watch_surface_rect(const wm_state*state,gui_rect*rect){
+	if(!state||!rect){errno=EINVAL;return -1;}
+	if(state->prefs.mode!=SHELL_PREFS_MODE_WATCH||!state->watch_policy.valid){
+		errno=ENOTSUP;
+		return -1;
+	}
+	*rect=state->watch_policy.layout.content;
+	return 0;
+}
+
+bool wm_watch_point_allowed(const wm_state*state,int64_t x,int64_t y){
+	gui_rect rect;
+	int64_t dx,dy,radius;
+	if(!state||state->prefs.mode!=SHELL_PREFS_MODE_WATCH)return true;
+	if(wm_watch_surface_rect(state,&rect)<0)return false;
+	if(!(x>=rect.x&&y>=rect.y&&
+		x<(int64_t)rect.x+(int64_t)rect.width&&
+		y<(int64_t)rect.y+(int64_t)rect.height))return false;
+	if(!state->watch_policy.layout.round_clip)return true;
+	radius=(int64_t)rect.width/2;
+	dx=x-(int64_t)rect.x-radius;
+	dy=y-(int64_t)rect.y-radius;
+	return dx*dx+dy*dy<radius*radius;
 }
 
 static int wm_manager_restack(wm_state*state,uint32_t id);
@@ -5722,11 +5786,32 @@ static int32_t wm_on_icon(int bus,ipcbus_call*call,const ipcbus_message*message,
 
 static void wm_prefs_saved(int bus,int watch,const ipcbus_message*message,void*userdata){
 	wm_state*state=userdata;
+	shell_prefs old_prefs;
+	gui_watch_policy old_policy;
+	uint32_t old_status,old_nav,old_ime;
+	bool old_mobile;
+	int saved;
 	(void)bus,(void)watch;
-	if(!shell_prefs_changed(message)||wm_state_reload_prefs(state)<0)return;
+	if(!shell_prefs_changed(message))return;
+	old_prefs=state->prefs;old_policy=state->watch_policy;
+	old_status=state->status_h;old_nav=state->nav_h;old_ime=state->ime_h;
+	old_mobile=state->mobile_layout;
+	if(wm_state_reload_prefs(state)<0)return;
 	state->changes|=WM_CHANGE_PREFS;
 	wm_restyle_all_chrome(state);
-	(void)wm_sync_all(state);
+	if(wm_sync_all(state)<0){
+		saved=errno;
+		state->prefs=old_prefs;state->watch_policy=old_policy;
+		state->status_h=old_status;state->nav_h=old_nav;state->ime_h=old_ime;
+		state->mobile_layout=old_mobile;
+		shell_prefs_set_ui_dpi(state->prefs.dpi);
+		aux_m3_scheme_for(&wm_chrome_m3,state->prefs.theme);
+		wm_chrome_m3_ready=true;
+		wm_restyle_all_chrome(state);
+		(void)wm_sync_all(state);
+		errno=saved;
+		return;
+	}
 }
 
 void wm_state_note_output_event(

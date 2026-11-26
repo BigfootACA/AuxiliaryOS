@@ -16,6 +16,8 @@ void shell_prefs_init(shell_prefs*prefs){
 	if(!prefs)return;
 	memset(prefs,0,sizeof(*prefs));
 	prefs->mode=SHELL_PREFS_MODE_AUTO;
+	prefs->watch_shape=GUI_WATCH_SHAPE_SQUARE;
+	prefs->watch_input=GUI_WATCH_INPUT_TOUCH;
 	prefs->theme=SHELL_PREFS_THEME_DARK;
 	memcpy(prefs->theme_pack,SHELL_PREFS_THEME_PACK_DEFAULT,sizeof(SHELL_PREFS_THEME_PACK_DEFAULT));
 	prefs->nav=SHELL_PREFS_NAV_BUTTONS;
@@ -68,7 +70,7 @@ bool shell_prefs_mode_is_mobile(
 	shell_prefs_mode mode,uint32_t width,uint32_t height
 ){
 	if(mode==SHELL_PREFS_MODE_MOBILE||mode==SHELL_PREFS_MODE_HANDHELD||
-		mode==SHELL_PREFS_MODE_EINK)return true;
+		mode==SHELL_PREFS_MODE_EINK||mode==SHELL_PREFS_MODE_WATCH)return true;
 	if(mode==SHELL_PREFS_MODE_DESKTOP)return false;
 	if(mode==SHELL_PREFS_MODE_TABLET)return true;
 	return width<720U||height>width;
@@ -177,6 +179,7 @@ const char*shell_prefs_mode_name(shell_prefs_mode mode){
 	case SHELL_PREFS_MODE_HANDHELD:return "handheld";
 	case SHELL_PREFS_MODE_EINK:return "eink";
 	case SHELL_PREFS_MODE_TABLET:return "tablet";
+	case SHELL_PREFS_MODE_WATCH:return "watch";
 	default:return "auto";
 	}
 }
@@ -246,7 +249,8 @@ const char*shell_prefs_wallpaper_name(shell_prefs_wallpaper wallpaper){
 
 bool shell_prefs_ui_changed(const shell_prefs*old,const shell_prefs*new){
 	if(!old||!new)return false;
-	if(old->mode!=new->mode||old->theme!=new->theme||
+	if(old->mode!=new->mode||old->watch_shape!=new->watch_shape||
+		old->watch_input!=new->watch_input||old->theme!=new->theme||
 		strcmp(old->theme_pack,new->theme_pack)||old->nav!=new->nav||
 		old->wallpaper!=new->wallpaper||
 		old->dpi!=new->dpi||old->gesture_sensitivity!=new->gesture_sensitivity||
@@ -273,6 +277,7 @@ int shell_prefs_parse_mode(const char*text,shell_prefs_mode*mode){
 	else if(!strcmp(text,"handheld"))*mode=SHELL_PREFS_MODE_HANDHELD;
 	else if(!strcmp(text,"eink"))*mode=SHELL_PREFS_MODE_EINK;
 	else if(!strcmp(text,"tablet"))*mode=SHELL_PREFS_MODE_TABLET;
+	else if(!strcmp(text,"watch"))*mode=SHELL_PREFS_MODE_WATCH;
 	else{errno=EINVAL;return -1;}
 	return 0;
 }
@@ -398,6 +403,19 @@ static int shell_prefs_set_kv(
 	if(*seen&field){errno=EEXIST;return -1;}
 	*seen|=field;
 	if(!strcmp(key,"mode"))return shell_prefs_parse_mode(value,&prefs->mode);
+	if(!strcmp(key,"watch_shape")){
+		if(!strcmp(value,"square"))prefs->watch_shape=GUI_WATCH_SHAPE_SQUARE;
+		else if(!strcmp(value,"round"))prefs->watch_shape=GUI_WATCH_SHAPE_ROUND;
+		else{errno=EINVAL;return -1;}
+		return 0;
+	}
+	if(!strcmp(key,"watch_input")){
+		if(!strcmp(value,"touch"))prefs->watch_input=GUI_WATCH_INPUT_TOUCH;
+		else if(!strcmp(value,"buttons"))prefs->watch_input=GUI_WATCH_INPUT_BUTTONS;
+		else if(!strcmp(value,"mixed"))prefs->watch_input=GUI_WATCH_INPUT_MIXED;
+		else{errno=EINVAL;return -1;}
+		return 0;
+	}
 	if(!strcmp(key,"theme"))return shell_prefs_parse_theme(value,&prefs->theme);
 	if(!strcmp(key,"theme_pack")){
 		if(!shell_prefs_theme_pack_valid(value)){errno=EINVAL;return -1;}
@@ -594,7 +612,7 @@ fail:
 }
 
 static int shell_prefs_validate(const shell_prefs*prefs){
-	if(!prefs||prefs->mode>SHELL_PREFS_MODE_TABLET||
+	if(!prefs||prefs->mode>SHELL_PREFS_MODE_WATCH||
 		prefs->theme>SHELL_PREFS_THEME_HIGH_CONTRAST||
 		!shell_prefs_theme_pack_valid(prefs->theme_pack)||
 		prefs->nav>SHELL_PREFS_NAV_GESTURES||
@@ -624,6 +642,8 @@ static int shell_prefs_save_config(const shell_prefs*prefs){
 	if(shell_prefs_validate(prefs)<0)return -1;
 	if(!(value=ipcbus_value_map()))return -1;
 	if(ipcbus_value_set(value,"mode",ipcbus_value_string(shell_prefs_mode_name(prefs->mode)))<0||
+		ipcbus_value_set(value,"watch_shape",ipcbus_value_string(gui_watch_shape_name(prefs->watch_shape)))<0||
+		ipcbus_value_set(value,"watch_input",ipcbus_value_string(gui_watch_input_name(prefs->watch_input)))<0||
 		ipcbus_value_set(value,"theme",ipcbus_value_string(shell_prefs_theme_name(prefs->theme)))<0||
 		ipcbus_value_set(value,"theme_pack",ipcbus_value_string(prefs->theme_pack))<0||
 		ipcbus_value_set(value,"nav",ipcbus_value_string(shell_prefs_nav_name(prefs->nav)))<0||
@@ -719,6 +739,8 @@ int shell_prefs_save(const shell_prefs*prefs,const char*path){
 		file,
 		"version=%u\n"
 		"mode=%s\n"
+		"watch_shape=%s\n"
+		"watch_input=%s\n"
 		"theme=%s\n"
 		"theme_pack=%s\n"
 		"nav=%s\n"
@@ -741,6 +763,8 @@ int shell_prefs_save(const shell_prefs*prefs,const char*path){
 		"pointer_speed=%u\n",
 		(unsigned)SHELL_PREFS_FORMAT_VERSION,
 		shell_prefs_mode_name(prefs->mode),
+		gui_watch_shape_name(prefs->watch_shape),
+		gui_watch_input_name(prefs->watch_input),
 		shell_prefs_theme_name(prefs->theme),
 		prefs->theme_pack,
 		shell_prefs_nav_name(prefs->nav),

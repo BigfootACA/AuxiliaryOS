@@ -34,6 +34,8 @@ void desktop_session_options_init(desktop_session_options*options){
 	if(!options)return;
 	memset(options,0,sizeof(*options));
 	memcpy(options->mode,"auto",sizeof("auto"));
+	memcpy(options->watch_shape,"square",sizeof("square"));
+	memcpy(options->watch_input,"touch",sizeof("touch"));
 	memcpy(options->theme,"dark",sizeof("dark"));
 	memcpy(options->nav,"buttons",sizeof("buttons"));
 	/* No dpi by default: each display's shell and manager use the density it reports. */
@@ -59,7 +61,9 @@ void desktop_session_options_usage(const char*name){
 		"                            bind an input device to one display\n"
 		"      --touchpad-output DISPLAY\n"
 		"                            route the primary screen touchpad to DISPLAY\n"
-		"  -m, --mode MODE           auto, desktop, mobile, handheld, or eink\n"
+		"  -m, --mode MODE           auto, desktop, mobile, handheld, tablet, eink, watch\n"
+		"      --watch-shape SHAPE   square or round\n"
+		"      --watch-input INPUT   touch, buttons, or mixed\n"
 		"  -t, --theme THEME         dark, light, or high-contrast\n"
 		"      --nav MODE            buttons or gestures\n"
 		"      --dpi N               LVGL display DPI (default: reported by each display)\n"
@@ -141,6 +145,16 @@ static int session_parse_mode(desktop_session_options*options,const char*text){
 	shell_prefs_mode mode;
 	if(shell_prefs_parse_mode(text,&mode)<0)return -1;
 	return session_copy(options->mode,sizeof(options->mode),text);
+}
+
+static int session_parse_watch_shape(desktop_session_options*options,const char*text){
+	if(!text||(strcmp(text,"square")&&strcmp(text,"round"))){errno=EINVAL;return -1;}
+	return session_copy(options->watch_shape,sizeof(options->watch_shape),text);
+}
+
+static int session_parse_watch_input(desktop_session_options*options,const char*text){
+	if(!text||(strcmp(text,"touch")&&strcmp(text,"buttons")&&strcmp(text,"mixed"))){errno=EINVAL;return -1;}
+	return session_copy(options->watch_input,sizeof(options->watch_input),text);
 }
 
 static int session_parse_theme(desktop_session_options*options,const char*text){
@@ -261,12 +275,16 @@ int desktop_session_options_parse(
 		desktop_session_opt_bootmenu_timeout,
 		desktop_session_opt_touchpad_output,
 		desktop_session_opt_exercise_launcher,
+		desktop_session_opt_watch_shape,
+		desktop_session_opt_watch_input,
 	};
 	static const struct option long_options[]={
 		{"display",required_argument,NULL,'d'},
 		{"input",required_argument,NULL,'i'},
 		{"input-display",required_argument,NULL,desktop_session_opt_input_display},
 		{"mode",required_argument,NULL,'m'},
+		{"watch-shape",required_argument,NULL,desktop_session_opt_watch_shape},
+		{"watch-input",required_argument,NULL,desktop_session_opt_watch_input},
 		{"theme",required_argument,NULL,'t'},
 		{"nav",required_argument,NULL,desktop_session_opt_nav},
 		{"dpi",required_argument,NULL,desktop_session_opt_dpi},
@@ -299,6 +317,12 @@ int desktop_session_options_parse(
 			if(session_parse_input_display(options,optarg)<0)return -1;
 			break;
 		case 'm':if(session_parse_mode(options,optarg)<0)return -1;break;
+		case desktop_session_opt_watch_shape:
+			if(session_parse_watch_shape(options,optarg)<0)return -1;
+			break;
+		case desktop_session_opt_watch_input:
+			if(session_parse_watch_input(options,optarg)<0)return -1;
+			break;
 		case 't':if(session_parse_theme(options,optarg)<0)return -1;break;
 		case desktop_session_opt_nav:
 			if(session_parse_nav(options,optarg)<0)return -1;

@@ -7,6 +7,7 @@
 #include<stddef.h>
 #include<stdint.h>
 #include<ipcbus.h>
+#include<gui/watch-shell.h>
 
 #define SHELL_PREFS_PATH_DEFAULT "/etc/auxiliaryos-shell.prefs"
 #define SHELL_PREFS_CONFIG_PATH "/desktop/shell"
@@ -71,6 +72,8 @@ typedef enum shell_prefs_form_factor{
 
 typedef struct shell_prefs{
 	shell_prefs_mode mode;
+	gui_watch_shape watch_shape;
+	gui_watch_input watch_input;
 	shell_prefs_theme theme;
 	char theme_pack[SHELL_PREFS_THEME_PACK_MAX];
 	shell_prefs_nav nav;

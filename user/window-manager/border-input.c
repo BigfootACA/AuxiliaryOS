@@ -192,6 +192,8 @@ int wm_handle_global_input(wm_state*state,const struct window_event*event){
 		return 0;
 	case WINDOW_EVENT_KEYBOARD_KEY:
 		return wm_handle_global_key(state,event);
+	case WINDOW_EVENT_POINTER_AXIS:
+		return wm_watch_route_axis(state,event)<0?-1:0;
 	case WINDOW_EVENT_POINTER_BUTTON:
 		if(event->input.input_code!=BTN_LEFT)return 0;
 		if(event->input.input_value==1)return wm_border_drag_start(state,event);

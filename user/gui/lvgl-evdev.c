@@ -118,6 +118,7 @@ static void aux_lv_evdev_axis(aux_lv_evdev*input,uint16_t code,int32_t value){
 	case REL_WHEEL_HI_RES:pending=&input->pending_wheel_hi_res;break;
 	case REL_HWHEEL:pending=&input->pending_hwheel;break;
 	case REL_HWHEEL_HI_RES:pending=&input->pending_hwheel_hi_res;break;
+	case REL_DIAL:pending=&input->pending_dial;break;
 	default:return;
 	}
 	*pending=aux_lv_evdev_add_saturated(*pending,value);
@@ -129,31 +130,58 @@ static void aux_lv_evdev_reset_frame(aux_lv_evdev*input){
 	input->pending_wheel_hi_res=0;
 	input->pending_hwheel=0;
 	input->pending_hwheel_hi_res=0;
+	input->pending_dial=0;
 }
 
 static int aux_lv_evdev_sync(aux_lv_evdev*input,aux_lv_window*window){
+	int handled;
 	if(input->pending)
 		aux_lv_window_inject_pointer(
 			window,input->pending_x,input->pending_y,input->pending_pressed
 		);
-	if(input->pending_wheel_hi_res)
-		aux_lv_window_inject_pointer_axis(
-			window,REL_WHEEL_HI_RES,
+	if(input->pending_dial){
+		handled=input->axis_handler?input->axis_handler(
+			input->axis_handler_opaque,REL_DIAL,
+			aux_lv_evdev_axis_value(input->pending_dial)
+		):0;
+		if(handled<0)return -1;
+	}
+	if(input->pending_wheel_hi_res){
+		handled=input->axis_handler?input->axis_handler(
+			input->axis_handler_opaque,REL_WHEEL_HI_RES,
 			aux_lv_evdev_axis_value(input->pending_wheel_hi_res)
-		);
-	else if(input->pending_wheel)
-		aux_lv_window_inject_pointer_axis(
-			window,REL_WHEEL,aux_lv_evdev_axis_value(input->pending_wheel)
-		);
-	if(input->pending_hwheel_hi_res)
-		aux_lv_window_inject_pointer_axis(
-			window,REL_HWHEEL_HI_RES,
+		):0;
+		if(handled<0)return -1;
+		if(!handled)aux_lv_window_inject_pointer_axis(
+			window,REL_WHEEL_HI_RES,
+			aux_lv_evdev_axis_value(input->pending_wheel_hi_res));
+	}else if(input->pending_wheel){
+		handled=input->axis_handler?input->axis_handler(
+			input->axis_handler_opaque,REL_WHEEL,
+			aux_lv_evdev_axis_value(input->pending_wheel)
+		):0;
+		if(handled<0)return -1;
+		if(!handled)aux_lv_window_inject_pointer_axis(
+			window,REL_WHEEL,aux_lv_evdev_axis_value(input->pending_wheel));
+	}
+	if(input->pending_hwheel_hi_res){
+		handled=input->axis_handler?input->axis_handler(
+			input->axis_handler_opaque,REL_HWHEEL_HI_RES,
 			aux_lv_evdev_axis_value(input->pending_hwheel_hi_res)
-		);
-	else if(input->pending_hwheel)
-		aux_lv_window_inject_pointer_axis(
-			window,REL_HWHEEL,aux_lv_evdev_axis_value(input->pending_hwheel)
-		);
+		):0;
+		if(handled<0)return -1;
+		if(!handled)aux_lv_window_inject_pointer_axis(
+			window,REL_HWHEEL_HI_RES,
+			aux_lv_evdev_axis_value(input->pending_hwheel_hi_res));
+	}else if(input->pending_hwheel){
+		handled=input->axis_handler?input->axis_handler(
+			input->axis_handler_opaque,REL_HWHEEL,
+			aux_lv_evdev_axis_value(input->pending_hwheel)
+		):0;
+		if(handled<0)return -1;
+		if(!handled)aux_lv_window_inject_pointer_axis(
+			window,REL_HWHEEL,aux_lv_evdev_axis_value(input->pending_hwheel));
+	}
 	aux_lv_evdev_reset_frame(input);
 	return 0;
 }

@@ -519,7 +519,7 @@ static void test_argv_and_optional_service(void){
 		"session starts per-display services and one notification daemon");
 	/* Without --dpi the manager and shell follow the density each display reports. */
 	check(!strcmp(mock.paths[0],"/bin/desktopd")&&
-		mock.argument_counts[0]==9&&!strcmp(mock.arguments[0][0],"/bin/window-manager")&&
+		mock.argument_counts[0]==13&&!strcmp(mock.arguments[0][0],"/bin/window-manager")&&
 		!strcmp(mock.arguments[0][1],"--display")&&!strcmp(mock.arguments[0][2],"02")&&
 		!strcmp(mock.arguments[0][3],"--path")&&
 		!strcmp(mock.arguments[0][4],"/desktop/wm/2"),
@@ -536,7 +536,7 @@ static void test_argv_and_optional_service(void){
 		!strcmp(mock.arguments[2][3],"--print"),
 		"primary assistive service claims its display accessibility owner");
 	check(!strcmp(mock.paths[3],"/bin/desktopd")&&
-		mock.argument_counts[3]==15&&!strcmp(mock.arguments[3][0],"/bin/desktop-shell")&&
+		mock.argument_counts[3]==19&&!strcmp(mock.arguments[3][0],"/bin/desktop-shell")&&
 		!strcmp(mock.arguments[3][1],"--display")&&!strcmp(mock.arguments[3][2],"02")&&
 		!strcmp(mock.arguments[3][3],"--wm")&&
 		!strcmp(mock.arguments[3][4],"/desktop/wm/2")&&
@@ -552,7 +552,7 @@ static void test_argv_and_optional_service(void){
 		!strcmp(mock.paths[5],"/bin/desktopd")&&
 		!strcmp(mock.arguments[5][2],"7")&&
 		!strcmp(mock.paths[6],"/bin/desktopd")&&
-		mock.argument_counts[6]==13&&
+		mock.argument_counts[6]==17&&
 		!strcmp(mock.arguments[6][2],"7")&&
 		!strcmp(mock.arguments[6][4],"/desktop/wm/7")&&
 		!strcmp(mock.arguments[6][5],"--session-pid")&&
@@ -654,7 +654,7 @@ static void test_argv_and_optional_service(void){
 		check(desktop_session_init(&session,&bound,&mock_process,&mock_clock,&mock)==0&&
 			desktop_session_start(&session)==0&&mock.spawn_count==4&&
 			!strcmp(mock.paths[0],"/bin/desktopd")&&
-			mock.argument_counts[1]==11&&mock.argument_counts[3]==13&&
+		mock.argument_counts[1]==15&&mock.argument_counts[3]==17&&
 			!strcmp(mock.arguments[2][2],"49")&&
 			!strcmp(mock.arguments[2][4],"/desktop/wm/49")&&
 			mock.argument_counts[0]==9&&mock.argument_counts[2]==13&&
@@ -707,8 +707,8 @@ static void test_argv_and_optional_service(void){
 	check(desktop_session_init(&session,&options,&mock_process,&mock_clock,&mock)==0&&
 		desktop_session_start(&session)==0&&
 		mock.spawn_count==SESSION_MANY_DISPLAYS*2U&&
-		mock.argument_counts[1]==12U+2U*SESSION_MANY_INPUTS&&
-		mock.argument_counts[SESSION_MANY_DISPLAYS*2U-1U]==12U&&
+		mock.argument_counts[1]==16U+2U*SESSION_MANY_INPUTS&&
+		mock.argument_counts[SESSION_MANY_DISPLAYS*2U-1U]==16U&&
 		!strcmp(mock.arguments[SESSION_MANY_DISPLAYS*2U-1U][4],"/desktop/wm/31"),
 		"only the primary display receives the dynamically sized unbound input vector");
 	stop_session();

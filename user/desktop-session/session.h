@@ -114,6 +114,10 @@ struct desktop_session_options{
 	desktop_session_display*displays;
 	desktop_session_input*inputs;
 	char mode[16];
+	char watch_shape[8];
+	char watch_input[8];
+	bool watch_shape_explicit;
+	bool watch_input_explicit;
 	char theme[24];
 	char nav[16];
 	char dpi[8];
