@@ -63,6 +63,7 @@ extern int fastrpc_test_remove_reaps_all(void);
 extern int fastrpc_test_late_response_lookup(void);
 extern int fastrpc_test_late_response_callback(void);
 extern int fastrpc_test_dma_table_reclaim(void);
+extern int fastrpc_test_devfs_terminal_error(void);
 
 struct fastrpc_fixture {
 	uint32_t storage[1024];
@@ -455,6 +456,8 @@ static int qcom_fastrpc_selftest(void)
 	      "drop DMA records when their descriptor table is destroyed");
 	check(!fastrpc_test_remove_devfs_busy(),
 	      "retain a devfs registration while a binder is active");
+	check(!fastrpc_test_devfs_terminal_error(),
+	      "finish channel cleanup after a permanent devfs error");
 	if (fdt_setprop(fixture->tree, config_node, "memory-region",
 			&dynamic_mem, sizeof(dynamic_mem))) {
 		r = EINVAL;
