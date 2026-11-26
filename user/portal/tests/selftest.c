@@ -1036,6 +1036,7 @@ typedef struct uri_child_result{
 }uri_child_result;
 typedef struct uri_child_request{
 	uint32_t operation,access;
+	uint64_t target_bus;
 	char uri[GUI_FILE_CHOOSER_URI_MAX],task[PORTAL_URI_TASK_MAX];
 }uri_child_request;
 typedef struct uri_child_session{
@@ -1078,6 +1079,11 @@ static int uri_child_start(uri_child_session*s,int bus){
 					1001,"delegated",PORTAL_URI_ACCESS_READ,
 					PORTAL_URI_DEFAULT_LIFETIME,reply.uri,sizeof(reply.uri),false);
 			}
+			if(request.operation==4){
+				reply.error=uri_grant_mode(client,request.target_bus,request.uri,
+					1001,"delegated",PORTAL_URI_ACCESS_READ,
+					PORTAL_URI_DEFAULT_LIFETIME,reply.uri,sizeof(reply.uri),false);
+			}
 			if(!reply.error&&fd>=0&&read(fd,reply.data,sizeof(reply.data)-1)<0)
 				reply.error=errno;
 			if(fd>=0)close(fd);
@@ -1112,6 +1118,21 @@ static uri_child_result uri_child_open(uri_child_session*s,const char*uri,
 static uri_child_result uri_child_action(uri_child_session*s,const char*uri,
 	uint32_t operation,int bus){
 	uri_child_request request={.operation=operation};
+	uri_child_result result={.error=ETIMEDOUT};
+	struct pollfd ready;
+	strlcpy(request.uri,uri,sizeof(request.uri));
+	if(write(s->command,&request,sizeof(request))!=(ssize_t)sizeof(request))return result;
+	for(unsigned i=0;i<500;i++){
+		ready=(struct pollfd){.fd=s->result,.events=POLLIN};
+		pump(bus);
+		if(poll(&ready,1,10)>0&&read(s->result,&result,sizeof(result))==(ssize_t)sizeof(result))return result;
+	}
+	return result;
+}
+
+static uri_child_result uri_child_grant(uri_child_session*s,const char*uri,
+	uint64_t target_bus,int bus){
+	uri_child_request request={.operation=4,.target_bus=target_bus};
 	uri_child_result result={.error=ETIMEDOUT};
 	struct pollfd ready;
 	strlcpy(request.uri,uri,sizeof(request.uri));
@@ -1190,11 +1211,13 @@ static void file_chooser(void){
 			"register a child-owned document fixture");
 		if(child_document_fd>=0)close(child_document_fd),child_document_fd=-1;
 		check(!uri_child_start(&sibling,bus),"start same-uid sibling app lease");
-		owner_grant=uri_child_action(&recipient,child_document,3,bus);
+		owner_grant=uri_child_grant(&recipient,child_document,sibling.bus,bus);
 		check(!owner_grant.error&&owner_grant.uri[0],
 			"document owner can grant from its app lease");
-		check(uri_child_action(&sibling,child_document,3,bus).error==EACCES,
+		check(uri_child_grant(&sibling,child_document,recipient.bus,bus).error==EACCES,
 			"same-uid sibling cannot grant the owner's document");
+		check(uri_child_grant(&sibling,owner_grant.uri,recipient.bus,bus).error==EACCES,
+			"recipient app cannot re-grant a URI grant");
 		check(uri_child_action(&sibling,owner_grant.uri,2,bus).error==EACCES,
 			"same-uid sibling cannot revoke the owner's URI grant");
 		check(uri_finish_task(bus,"child-source")==0,
