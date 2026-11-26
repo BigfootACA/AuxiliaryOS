@@ -1138,6 +1138,7 @@ static void test_property_bridge(lv_obj_t*parent){
 			"property sources cannot be replaced while bindings are live");
 		updated=ipcbus_value_int(23);
 		check(updated&&ipcbus_property_set(property,updated)==0&&
+			aux_lv_script_ui_dispatch(ui,8)==0&&
 			aux_lv_script_ui_unbind_property(ui,"count")==0&&
 			aux_lv_script_ui_unbind_property(ui,"denied")==0&&
 			aux_lv_script_ui_property_bindings(ui)==0,
