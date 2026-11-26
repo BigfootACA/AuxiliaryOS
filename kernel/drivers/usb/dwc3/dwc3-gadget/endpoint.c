@@ -684,7 +684,7 @@ void dwc3_ep_free_request_op(usb_ep*usb_ep,usb_request*usb_request){
 	g=request->dep->gadget;
 	{
 		uintn_t flags=spinlock_lock_irqsave(&g->lock);
-		bool deferred=request->dma_deferred;
+		bool deferred=request->dma_deferred||request->retiring_bounce;
 		spinlock_unlock_irqrestore(&g->lock,flags);
 		if(deferred)return;
 	}
