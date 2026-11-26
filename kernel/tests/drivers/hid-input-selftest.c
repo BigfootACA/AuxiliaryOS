@@ -60,6 +60,72 @@ static void hid_input_consumer_mapping_test(void){
 	);
 }
 
+static void hid_input_gamepad_mapping_test(input_dev*input){
+	hid_usage hat={.hid=HID_GD_HAT,.type=EV_MAX,.code=KEY_MAX,.mapped=true};
+	hid_input_check_mapping(
+		HID_GD_X,HID_MAIN_ITEM_VARIABLE,HID_GD_GAMEPAD,
+		EV_ABS,ABS_X,"gamepad left-stick X keeps the Linux ABS_X axis"
+	);
+	hid_input_check_mapping(
+		HID_GD_Y,HID_MAIN_ITEM_VARIABLE,HID_GD_GAMEPAD,
+		EV_ABS,ABS_Y,"gamepad left-stick Y keeps the Linux ABS_Y axis"
+	);
+	hid_input_check_mapping(
+		HID_GD_Z,HID_MAIN_ITEM_VARIABLE,HID_GD_GAMEPAD,
+		EV_ABS,ABS_Z,"gamepad trigger axis keeps the Linux ABS_Z axis"
+	);
+	hid_input_check_mapping(
+		HID_GD_RX,HID_MAIN_ITEM_VARIABLE,HID_GD_GAMEPAD,
+		EV_ABS,ABS_RX,"gamepad right-stick X keeps the Linux ABS_RX axis"
+	);
+	hid_input_check_mapping(
+		HID_UP_BUTTON|1U,HID_MAIN_ITEM_VARIABLE,HID_GD_GAMEPAD,
+		EV_KEY,BTN_SOUTH,"gamepad button one maps to BTN_SOUTH"
+	);
+	hid_input_check_mapping(
+		HID_UP_BUTTON|3U,HID_MAIN_ITEM_VARIABLE,HID_GD_GAMEPAD,
+		EV_KEY,BTN_C,"gamepad button three follows Linux's BTN_C mapping"
+	);
+	hid_input_check_mapping(
+		HID_UP_BUTTON|4U,HID_MAIN_ITEM_VARIABLE,HID_GD_GAMEPAD,
+		EV_KEY,BTN_X,"gamepad button four follows Linux's BTN_X mapping"
+	);
+	hid_input_check_mapping(
+		HID_UP_BUTTON|15U,HID_MAIN_ITEM_VARIABLE,HID_GD_GAMEPAD,
+		EV_KEY,BTN_THUMBR,"gamepad button fifteen maps to BTN_THUMBR"
+	);
+	hid_input_check_mapping(
+		HID_UP_BUTTON|17U,HID_MAIN_ITEM_VARIABLE,HID_GD_GAMEPAD,
+		EV_KEY,BTN_TRIGGER_HAPPY,"gamepad button seventeen maps to the first happy trigger"
+	);
+	hid_input_check_mapping(
+		HID_UP_BUTTON|1U,HID_MAIN_ITEM_VARIABLE,HID_GD_JOYSTICK,
+		EV_KEY,BTN_JOYSTICK,"joystick button one follows Linux's joystick base"
+	);
+	hid_input_check_mapping(
+		HID_UP_BUTTON|17U,HID_MAIN_ITEM_VARIABLE,HID_GD_JOYSTICK,
+		EV_KEY,BTN_TRIGGER_HAPPY,"joystick button seventeen maps to the first happy trigger"
+	);
+	hid_input_check(
+		hidinput_map_usage(&hat,HID_MAIN_ITEM_VARIABLE,HID_GD_GAMEPAD)&&
+		hat.type==EV_ABS&&hat.code==ABS_HAT0X&&hat.code2==ABS_HAT0Y&&hat.hat,
+		"gamepad hat switch exposes both Linux hat axes"
+	);
+	hid_input_check(
+		!hidinput_map_usage(&hat,HID_MAIN_ITEM_VARIABLE,HID_GD_MOUSE)&&
+		!hat.mapped,"non-gamepad hat usages remain unmapped"
+	);
+	hid_input_check_mapping(
+		HID_UP_BUTTON|1U,HID_MAIN_ITEM_VARIABLE,HID_GD_MOUSE,
+		EV_KEY,BTN_LEFT,"non-gamepad button mapping remains a mouse button"
+	);
+	hidinput_configure_application(input,HID_GD_GAMEPAD);
+	hid_input_check(
+		input->kind==INPUT_DEVICE_GAMEPAD,
+		"gamepad applications use a dedicated input source kind"
+	);
+}
+
 static bool hid_input_has_sync(input_dev*input){
 	input_event_data*events=malloc(INPUT_EVENT_QUEUE_LEN*sizeof(*events));
 	bool found=false;
@@ -222,6 +288,7 @@ static int hid_input_selftest(void){
 		hid_input_check(false,"allocate the HID application input fixture");
 		return ENOMEM;
 	}
+	hid_input_gamepad_mapping_test(input);
 	hid_input_check_mapping(
 		HID_CP_AC_PAN,HID_MAIN_ITEM_VARIABLE|HID_MAIN_ITEM_RELATIVE,
 		0,EV_REL,REL_HWHEEL,"Consumer AC Pan maps to horizontal wheel motion"

@@ -15,6 +15,10 @@ static window_fake mock;
 static unsigned failures;
 static unsigned checks;
 static unsigned clicks[4];
+static unsigned gamepad_events;
+static int32_t gamepad_minimum;
+static int32_t gamepad_maximum;
+static int32_t gamepad_value;
 
 static void check(bool condition,const char*message){
 	checks++;
@@ -55,6 +59,35 @@ static void input_key(aux_lv_window*window,uint16_t code,int32_t value){
 static void press_key(aux_lv_window*window,uint16_t code){
 	input_key(window,code,1);
 	input_key(window,code,0);
+}
+
+static void gamepad_event(
+	aux_lv_window*window,unsigned type,unsigned code,int value,
+	int32_t minimum,int32_t maximum
+){
+	window_fake_events(&mock,&(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_GAMEPAD,
+		.input={
+			.source_kind=WINDOW_INPUT_SOURCE_GAMEPAD,
+			.input_type=type,.input_code=code,.input_value=value,
+			.input_minimum=minimum,.input_maximum=maximum,
+		},
+	},1);
+	check(aux_lv_window_dispatch_input(window)==0,
+		"the focus test dispatches a gamepad event");
+}
+
+static void observe_gamepad(
+	void*opaque,aux_lv_window*window,const struct window_event*event
+){
+	(void)opaque;(void)window;
+	if(event->type==WINDOW_EVENT_GAMEPAD){
+		gamepad_events++;
+		gamepad_minimum=event->input.input_minimum;
+		gamepad_maximum=event->input.input_maximum;
+		gamepad_value=event->input.input_value;
+	}
 }
 
 static void input_axis(aux_lv_window*window,uint16_t code,int32_t value){
@@ -167,6 +200,34 @@ static void test_activation(aux_lv_window*window,lv_group_t*group){
 		"typing a space keeps focus in the text field");
 }
 
+static void test_gamepad(aux_lv_window*window,lv_group_t*group){
+	lv_obj_t*screen=aux_lv_window_screen(window);
+	lv_obj_t*first=lv_obj_get_child(screen,0);
+	lv_obj_t*second=lv_obj_get_child(screen,1);
+	lv_group_focus_obj(first);
+	gamepad_events=0;
+	gamepad_event(window,EV_ABS,ABS_X,10,-100,100);
+	check(lv_group_get_focused(group)==first,
+		"a proportional stick dead zone suppresses a small axis value");
+	gamepad_event(window,EV_ABS,ABS_X,25,-100,100);
+	check(lv_group_get_focused(group)==second,
+		"a right stick-compatible left-axis value moves semantic focus");
+	gamepad_event(window,EV_ABS,ABS_X,15,-100,100);
+	check(lv_group_get_focused(group)==second,
+		"stick hysteresis keeps a direction through a small return");
+	gamepad_event(window,EV_ABS,ABS_X,0,-100,100);
+	gamepad_event(window,EV_KEY,BTN_TL,1,0,0);
+	gamepad_event(window,EV_KEY,BTN_TL,0,0,0);
+	gamepad_event(window,EV_ABS,ABS_Z,255,0,255);
+	check(lv_group_get_focused(group)==second,
+		"shoulder buttons and trigger axes stay with the focused game");
+	check(gamepad_minimum==0&&gamepad_maximum==255&&gamepad_value==255,
+		"applications observe the trigger's positive descriptor range");
+	check(gamepad_events==8,
+		"all gamepad controls remain observable to the focused application");
+	gamepad_event(window,EV_SYN,SYN_DROPPED,0,0,0);
+}
+
 static void test_focus_visibility(aux_lv_window*window,lv_group_t*group){
 	lv_obj_t*screen=aux_lv_window_screen(window);
 	lv_obj_t*list=lv_obj_create(screen);
@@ -206,6 +267,7 @@ int main(void){
 		.title="ff-focus-buttons",
 		.ops=&window_fake_ops,
 		.ops_opaque=&mock,
+		.event_observer=observe_gamepad,
 	};
 
 	window_fake_init(&mock,TEST_WIDTH,TEST_HEIGHT);
@@ -221,6 +283,7 @@ int main(void){
 	check(group!=NULL,"the window owns a focus group");
 	if(group){
 		test_spatial_focus(window,group);
+		test_gamepad(window,group);
 		test_activation(window,group);
 	}
 	if(group)test_focus_visibility(window,group);

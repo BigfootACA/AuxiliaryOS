@@ -60,6 +60,10 @@ static int window_seat_test_input(
 		.code=(uint16_t)code,
 		.value=value,
 	};
+	if(type==EV_ABS&&code<=ABS_MAX){
+		event.minimum=source->absinfo[code].minimum;
+		event.maximum=source->absinfo[code].maximum;
+	}
 	return window_seat_route_input(seat,source,&event);
 }
 
@@ -73,7 +77,7 @@ void test_window_seat_routing(void){
 	window*overflow_window=NULL;
 	window_seat_state state;
 	window_desktop*overflow_desktop=NULL,*default_desktop=NULL;
-	input_dev*mouse,*second_mouse,*keyboard,*touch;
+	input_dev*mouse,*second_mouse,*keyboard,*touch,*gamepad;
 	display_test_state display={
 		.modes={{
 			.id=0,
@@ -129,12 +133,14 @@ void test_window_seat_routing(void){
 	second_mouse=malloc(sizeof(*second_mouse));
 	keyboard=malloc(sizeof(*keyboard));
 	touch=malloc(sizeof(*touch));
-	if(unlikely(!routed||!mouse||!second_mouse||!keyboard||!touch)){
+	gamepad=malloc(sizeof(*gamepad));
+	if(unlikely(!routed||!mouse||!second_mouse||!keyboard||!touch||!gamepad)){
 		free(routed);
 		free(mouse);
 		free(second_mouse);
 		free(keyboard);
 		free(touch);
+		free(gamepad);
 		check(false,"window seat test allocates its routed-event and input state");
 		return;
 	}
@@ -143,6 +149,7 @@ void test_window_seat_routing(void){
 	memzero(second_mouse,sizeof(*second_mouse));
 	memzero(keyboard,sizeof(*keyboard));
 	memzero(touch,sizeof(*touch));
+	memzero(gamepad,sizeof(*gamepad));
 	mouse->name="seat-test-mouse";
 	mouse->kind=INPUT_DEVICE_MOUSE;
 	mouse->properties=INPUT_PROP_POINTER;
@@ -154,6 +161,8 @@ void test_window_seat_routing(void){
 	touch->name="seat-test-touchscreen";
 	touch->kind=INPUT_DEVICE_TOUCHSCREEN;
 	touch->properties=INPUT_PROP_DIRECT;
+	gamepad->name="seat-test-gamepad";
+	gamepad->kind=INPUT_DEVICE_GAMEPAD;
 	check(
 		input_set_abs_params(touch,ABS_MT_POSITION_X,0,1079,0,0,0)==0&&
 		input_set_abs_params(touch,ABS_MT_POSITION_Y,0,2247,0,0,0)==0,
@@ -178,6 +187,11 @@ void test_window_seat_routing(void){
 		input_set_capability(second_mouse,EV_REL,REL_Y)==0&&
 		input_set_capability(second_mouse,EV_KEY,BTN_LEFT)==0&&
 		input_set_capability(keyboard,EV_KEY,KEY_A)==0&&
+		input_set_capability(gamepad,EV_KEY,BTN_SOUTH)==0&&
+		input_set_capability(gamepad,EV_KEY,BTN_TL)==0&&
+		input_set_abs_params(gamepad,ABS_X,-32768,32767,0,0,0)==0&&
+		input_set_abs_params(gamepad,ABS_Z,0,255,0,0,0)==0&&
+		input_set_abs_params(gamepad,ABS_HAT0X,-1,1,0,0,0)==0&&
 		input_set_capability(touch,EV_KEY,BTN_TOUCH)==0&&
 		input_set_abs_params(touch,ABS_MT_SLOT,0,1,0,0,0)==0&&
 		input_set_abs_params(touch,ABS_MT_TRACKING_ID,-1,65535,0,0,0)==0&&
@@ -206,6 +220,53 @@ void test_window_seat_routing(void){
 		routed->events[1].region==WINDOW_HIT_CLIENT&&
 		routed->events[1].local_x==0&&routed->events[1].local_y==0,
 		"pointer hit testing reports client coordinates through window decorations"
+	);
+	check(
+		window_seat_add_input(seat,gamepad)==0,
+		"the gamepad source attaches to the focused seat"
+	);
+	check(
+		window_seat_set_keyboard_focus(seat,top)==0,
+		"the gamepad source follows the focused application window"
+	);
+	window_seat_test_reset(routed);
+	check(
+		window_seat_test_input(seat,gamepad,routed,EV_ABS,ABS_X,20000)==0&&
+		routed->count==1&&routed->events[0].type==WINDOW_SEAT_EVENT_GAMEPAD&&
+		routed->events[0].target.config.id==602&&
+		routed->events[0].input.code==ABS_X&&routed->events[0].input.value==20000,
+		"gamepad stick axes reach the focused window with their Linux values"
+	);
+	check(
+		routed->events[0].input.minimum==-32768&&
+		routed->events[0].input.maximum==32767,
+		"gamepad axes carry their descriptor range to the focused window"
+	);
+	window_seat_test_reset(routed);
+	check(
+		window_seat_test_input(seat,gamepad,routed,EV_KEY,BTN_TL,1)==0&&
+		window_seat_test_input(seat,gamepad,routed,EV_ABS,ABS_Z,255)==0&&
+		window_seat_test_input(seat,gamepad,routed,EV_SYN,SYN_REPORT,0)==0&&
+		routed->count==3&&routed->events[0].input.code==BTN_TL&&
+		routed->events[1].input.code==ABS_Z&&
+		routed->events[2].input.type==EV_SYN,
+		"gamepad shoulder, trigger and report-boundary events stay ordered"
+	);
+	window_seat_test_reset(routed);
+	check(
+		window_seat_test_input(seat,gamepad,routed,EV_SYN,SYN_DROPPED,0)==0&&
+		routed->count==1&&routed->events[0].type==WINDOW_SEAT_EVENT_GAMEPAD&&
+		routed->events[0].input.type==EV_SYN&&
+		routed->events[0].input.code==SYN_DROPPED,
+		"a dropped gamepad frame is visible so clients can neutralize controls"
+	);
+	window_seat_test_reset(routed);
+	check(
+		window_seat_remove_input(seat,gamepad)==0&&routed->count==1&&
+		routed->events[0].type==WINDOW_SEAT_EVENT_GAMEPAD&&
+		routed->events[0].input.type==EV_SYN&&
+		routed->events[0].input.code==SYN_DROPPED,
+		"removing a gamepad source delivers a reset to the focused window"
 	);
 	window_seat_test_reset(routed);
 	check(
@@ -573,4 +634,5 @@ void test_window_seat_routing(void){
 	free(second_mouse);
 	free(keyboard);
 	free(touch);
+	free(gamepad);
 }
