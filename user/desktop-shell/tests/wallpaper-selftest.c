@@ -33,17 +33,6 @@ static int make_dir(const char*path){
 	return mkdir(path,0755)<0&&errno!=EEXIST?-1:0;
 }
 
-static uint32_t image_checksum(const lv_image_dsc_t*image){
-	const uint8_t*data=image?(const uint8_t*)image->data:NULL;
-	uint32_t hash=2166136261U;
-	if(!data)return 0;
-	for(uint32_t index=0;index<image->data_size;index++){
-		hash^=data[index];
-		hash*=16777619U;
-	}
-	return hash;
-}
-
 int main(void){
 	shell_prefs service_prefs;
 	ipcbus_message message={0};
