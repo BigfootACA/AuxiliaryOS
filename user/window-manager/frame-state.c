@@ -559,6 +559,54 @@ typedef struct wm_workarea_frame_state{
 	bool normal_valid;
 }wm_workarea_frame_state;
 
+static int wm_reflow_snapped_frames(wm_state*state){
+	wm_workarea_frame_state*frames=NULL;
+	size_t count=0,applied=0;
+	int saved;
+	if(!state){errno=EINVAL;return -1;}
+	if(state->frame_count){
+		if(state->frame_count>SIZE_MAX/sizeof(*frames)){errno=EOVERFLOW;return -1;}
+		frames=calloc(state->frame_count,sizeof(*frames));
+		if(!frames)return -1;
+		for(size_t index=0;index<state->frame_count;index++){
+			wm_frame*frame=state->frames[index];
+			if(!frame||!frame->alive||
+				(!frame->maximized&&frame->snap==WM_FRAME_SNAP_NONE))continue;
+			frames[count++]=(wm_workarea_frame_state){
+				.frame=frame,
+				.geometry=wm_frame_current(frame),
+				.normal=frame->normal,
+				.normal_valid=frame->normal_valid,
+			};
+		}
+	}
+	for(applied=0;applied<count;applied++){
+		wm_workarea_frame_state*snapshot=&frames[applied];
+		wm_frame_geometry target;
+		if(wm_frame_workarea_geometry(state,snapshot->frame,&target)<0||
+			wm_frame_apply_geometry(state,snapshot->frame,&target)<0)goto rollback;
+		if(!snapshot->frame->maximized&&snapshot->frame->snap==WM_FRAME_SNAP_NONE)
+			wm_frame_capture_normal(snapshot->frame);
+	}
+	free(frames);
+	return 0;
+rollback:
+	saved=errno;
+	while(applied){
+		wm_workarea_frame_state*snapshot=&frames[--applied];
+		(void)wm_frame_apply_geometry(state,snapshot->frame,&snapshot->geometry);
+		snapshot->frame->normal=snapshot->normal;
+		snapshot->frame->normal_valid=snapshot->normal_valid;
+	}
+	free(frames);
+	errno=saved;
+	return -1;
+}
+
+int wm_state_reflow_frames(wm_state*state){
+	return wm_reflow_snapped_frames(state);
+}
+
 static int wm_state_update_workarea(
 	wm_state*state,uint32_t top,uint32_t bottom,bool published,bool force
 ){
@@ -580,7 +628,11 @@ static int wm_state_update_workarea(
 	if(!force&&state->workarea_published==published&&state->workarea_top==top&&
 		state->workarea_bottom==bottom)return 0;
 	if(state->frame_count){
-		if(state->frame_count>SIZE_MAX/sizeof(*frames)){errno=EOVERFLOW;return -1;}
+		if(state->frame_count>SIZE_MAX/sizeof(wm_workarea_frame_state)){
+			errno=EOVERFLOW;
+			return -1;
+		}
+		/* Workarea updates also constrain floating frames, so keep a full snapshot. */
 		frames=calloc(state->frame_count,sizeof(*frames));
 		if(!frames)return -1;
 		for(size_t index=0;index<state->frame_count;index++){
@@ -593,39 +645,43 @@ static int wm_state_update_workarea(
 				.normal_valid=frame->normal_valid,
 			};
 		}
+		old_top=state->workarea_top;
+		old_bottom=state->workarea_bottom;
+		old_published=state->workarea_published;
+		state->workarea_top=top;
+		state->workarea_bottom=bottom;
+		state->workarea_published=published;
+		for(applied=0;applied<count;applied++){
+			wm_frame_geometry target;
+			wm_frame*frame=frames[applied].frame;
+			if(wm_tablet_split_contains(state,frame->client_id))continue;
+			if(wm_frame_workarea_geometry(state,frame,&target)<0||
+				wm_frame_apply_geometry(state,frame,&target)<0)goto rollback_frames;
+			if(!frame->maximized&&frame->snap==WM_FRAME_SNAP_NONE)
+				wm_frame_capture_normal(frame);
+		}
+		if(state->tablet_split.active&&wm_tablet_split_apply(state)<0)goto rollback_frames;
+		free(frames);
+		return 0;
+	rollback_frames:
+		saved=errno;
+		state->workarea_top=old_top;
+		state->workarea_bottom=old_bottom;
+		state->workarea_published=old_published;
+		while(applied){
+			wm_workarea_frame_state*snapshot=&frames[--applied];
+			(void)wm_frame_apply_geometry(state,snapshot->frame,&snapshot->geometry);
+			snapshot->frame->normal=snapshot->normal;
+			snapshot->frame->normal_valid=snapshot->normal_valid;
+		}
+		free(frames);
+		errno=saved;
+		return -1;
 	}
-	old_top=state->workarea_top;
-	old_bottom=state->workarea_bottom;
-	old_published=state->workarea_published;
 	state->workarea_top=top;
 	state->workarea_bottom=bottom;
 	state->workarea_published=published;
-	for(applied=0;applied<count;applied++){
-		wm_frame_geometry target;
-		wm_frame*frame=frames[applied].frame;
-		if(wm_tablet_split_contains(state,frame->client_id))continue;
-		if(wm_frame_workarea_geometry(state,frame,&target)<0||
-			wm_frame_apply_geometry(state,frame,&target)<0)goto rollback;
-		if(!frame->maximized&&frame->snap==WM_FRAME_SNAP_NONE)
-			wm_frame_capture_normal(frame);
-	}
-	if(state->tablet_split.active&&wm_tablet_split_apply(state)<0)goto rollback;
-	free(frames);
 	return 0;
-rollback:
-	saved=errno;
-	state->workarea_top=old_top;
-	state->workarea_bottom=old_bottom;
-	state->workarea_published=old_published;
-	while(applied){
-		wm_workarea_frame_state*snapshot=&frames[--applied];
-		(void)wm_frame_apply_geometry(state,snapshot->frame,&snapshot->geometry);
-		snapshot->frame->normal=snapshot->normal;
-		snapshot->frame->normal_valid=snapshot->normal_valid;
-	}
-	free(frames);
-	errno=saved;
-	return -1;
 }
 
 int wm_state_set_workarea(wm_state*state,uint32_t top,uint32_t bottom){

@@ -843,6 +843,41 @@ int wm_dispatch_frame_request(wm_state*state,uint32_t type,uint32_t id){
 	}
 }
 
+static bool wm_frame_request_is_snap(uint32_t type){
+	return type>=WM_FRAME_REQUEST_SNAP_LEFT&&
+		type<=WM_FRAME_REQUEST_SNAP_BOTTOM_RIGHT;
+}
+
+static bool wm_frame_request_authorized(
+	wm_state*state,const wm_frame*frame,const ipcbus_message*message
+){
+	gui_window_manager_window shell;
+	if(!state||!frame||!message)return false;
+	if(frame->owner_pid==message->tgid)return true;
+	/* The manager process itself is a privileged WM caller. */
+	if(message->tgid==(int32_t)getpid())return true;
+	if(!state->shell_window_id||gui_window_client_manager_window(
+		&state->manager,WINDOW_QUERY_BY_ID,0,state->shell_window_id,0,&shell
+	)<0)return false;
+	return shell.owner_pid==message->tgid;
+}
+
+int wm_dispatch_frame_request_as(
+	wm_state*state,uint32_t type,uint32_t id,const ipcbus_message*message
+){
+	wm_frame*frame;
+	if(!state||!message){errno=EINVAL;return -1;}
+	if(!wm_frame_request_is_snap(type))
+		return wm_dispatch_frame_request(state,type,id);
+	frame=wm_find_frame(state,id);
+	if(!frame){errno=ENOENT;return -1;}
+	if(!wm_frame_request_authorized(state,frame,message)){
+		errno=EPERM;
+		return -1;
+	}
+	return wm_dispatch_frame_request(state,type,id);
+}
+
 static int wm_cycle_frame(wm_state*state,const wm_frame*current){
 	size_t start=state->frame_count;
 	for(size_t index=0;index<state->frame_count;index++)
@@ -4508,7 +4543,7 @@ static int32_t wm_frame_call(ipcbus_call*call,const ipcbus_message*message,wm_st
 	if(!shell&&!wm_owned_foreground(state,message,&window))return wm_bus_error(call,EPERM);
 	wm_frame*frame=wm_find_frame(state,id);
 	if(frame&&frame->client_birth!=window.birth)return wm_bus_error(call,ESTALE);
-	if((result=wm_dispatch_frame_request(state,type,id))<0)
+	if((result=wm_dispatch_frame_request_as(state,type,id,message))<0)
 		return wm_bus_error(call,errno);
 	if(type!=WM_FRAME_REQUEST_RESTORE_OR_MINIMIZE)return 0;
 	ipcbus_writer_init(&writer,NULL,0);

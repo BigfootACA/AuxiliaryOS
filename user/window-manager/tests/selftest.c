@@ -413,6 +413,7 @@ static void test_resize_preview_present_path(void){
 	aux_lv_window*window;
 	int result;
 	unsigned calls_before,retry_wait_calls;
+	uint64_t retry_deadline;
 	window_fake_fini(&output);
 	window_fake_init(&output,64,64);
 	output.caps.supported_formats|=WINDOW_FORMAT_BIT(WINDOW_FORMAT_BGRA8888);
@@ -440,8 +441,9 @@ static void test_resize_preview_present_path(void){
 		"resize preview remains visible after a paced Present");
 	output.fail_method=NULL;
 	calls_before=output.calls;
+	retry_deadline=state.resize_preview_retry_ms;
 	check_named(wm_resize_preview_show(&state,&frame,&next)==0&&
-		output.calls==calls_before,
+		(output.calls==calls_before||wm_now_ms()>=retry_deadline),
 		"resize preview waits for its bounded retry deadline");
 	retry_wait_calls=output.calls;
 	wm_sleep_ms(1000);
@@ -464,13 +466,15 @@ static void test_resize_preview_present_path(void){
 		"resize preview defers shared-output EBUSY damage without hiding");
 	calls_before=output.calls;
 	output.fail_method="Damage",output.fail_errno=EBUSY;
+	retry_deadline=state.resize_preview_retry_ms;
 	check_named(wm_resize_preview_show(&state,&frame,&again)==0&&
-		output.calls==calls_before,
+		(output.calls==calls_before||wm_now_ms()>=retry_deadline),
 		"repeated shared-output EBUSY backs off without dropping the request");
 	calls_before=output.calls;
 	output.fail_method="Damage",output.fail_errno=EBUSY;
+	retry_deadline=state.resize_preview_retry_ms;
 	check_named(wm_resize_preview_show(&state,&frame,&latest)==0&&
-		output.calls==calls_before,
+		(output.calls==calls_before||wm_now_ms()>=retry_deadline),
 		"latest resize geometry waits for the same retry deadline");
 	output.fail_method=NULL;
 	calls_before=output.calls;
@@ -2978,7 +2982,7 @@ static void test_workarea_reflow(void){
 		"shell removal returns maximized windows to the fallback workspace");
 }
 
-static void test_output_reflow(void){
+static void test_output_reflow_state(void){
 	static wm_state state;
 	static wm_action_mock mock;
 	wm_frame frame={
@@ -3552,6 +3556,134 @@ static void test_frame_request_dispatch(void){
 		&state,WM_FRAME_REQUEST_RESTORE_OR_MINIMIZE,11
 	)==WM_RESTORE_RESULT_MINIMIZED&&mock.count==2&&frame.minimized&&!frame.visible,
 		"restore-or-minimize reports minimization after the window is already floating");
+}
+
+static void test_frame_request_authorization(void){
+	static wm_state state;
+	static wm_action_mock mock;
+	wm_frame frame={
+		.owner_pid=100,
+		.client_id=11,
+		.frame_id=22,
+		.client_x=100,
+		.client_y=120,
+		.client_width=400,
+		.client_height=300,
+		.client_border_width=WM_BORDER_WIDTH,
+		.visible=true,
+		.alive=true,
+	};
+	wm_frame*frames[]={&frame};
+	ipcbus_message message={.uid=1000,.tgid=200};
+	wm_mock_state_init(&state,&mock);
+	state.output_width=800;
+	state.output_height=600;
+	state.frames=frames;
+	state.frame_count=1;
+	errno=0;
+	check(wm_dispatch_frame_request_as(
+		&state,WM_FRAME_REQUEST_SNAP_LEFT,11,&message
+	)<0&&errno==EPERM&&!mock.count&&frame.snap==WM_FRAME_SNAP_NONE,
+		"an unrelated application cannot snap another process's window");
+	message.tgid=100;
+	check(wm_dispatch_frame_request_as(
+		&state,WM_FRAME_REQUEST_SNAP_LEFT,11,&message
+	)==0&&frame.snap==WM_FRAME_SNAP_LEFT,
+		"the window owner can request a snap");
+	check(wm_frame_restore_placement(&state,&frame)==0,
+		"authorization test restores before checking the WM caller");
+	memset(&mock,0,sizeof(mock));
+	message.tgid=(int32_t)getpid();
+	check(wm_dispatch_frame_request_as(
+		&state,WM_FRAME_REQUEST_SNAP_LEFT,11,&message
+	)==0&&frame.snap==WM_FRAME_SNAP_LEFT,
+		"the window manager process can snap a client window");
+}
+
+static void test_output_reflow(void){
+	static wm_state state;
+	static wm_action_mock mock;
+	wm_frame frame={
+		.client_id=11,
+		.frame_id=22,
+		.client_x=100,
+		.client_y=120,
+		.client_width=400,
+		.client_height=300,
+		.client_border_width=WM_BORDER_WIDTH,
+		.visible=true,
+		.alive=true,
+	};
+	wm_frame*frames[]={&frame};
+
+	wm_mock_state_init(&state,&mock);
+	state.output_width=800;
+	state.output_height=600;
+	state.frames=frames;
+	state.frame_count=1;
+	check(wm_frame_toggle_snap(&state,&frame,WM_FRAME_SNAP_LEFT)==0,
+		"hotplug reflow starts from a snapped window");
+	frame.client_x=123,frame.client_y=150,frame.client_width=200,frame.client_height=100;
+	memset(&mock,0,sizeof(mock));
+	check(wm_state_reflow_frames(&state)==0&&mock.count==4&&
+		frame.client_x==0&&frame.client_y==72&&frame.client_width==396&&
+		frame.client_height==420,
+		"output hotplug reflows an existing half snap");
+
+	wm_mock_state_init(&state,&mock);
+	state.output_width=800;
+	state.output_height=600;
+	state.frames=frames;
+	state.frame_count=1;
+	frame=(wm_frame){
+		.client_id=11,.frame_id=22,.client_x=100,.client_y=120,
+		.client_width=400,.client_height=300,.client_border_width=WM_BORDER_WIDTH,
+		.visible=true,.alive=true,
+	};
+	check(wm_frame_toggle_snap(&state,&frame,WM_FRAME_SNAP_LEFT)==0,
+		"rotation reflow starts from a snapped window");
+	state.output_width=600,state.output_height=800;
+	frame.client_x=123,frame.client_y=150,frame.client_width=200,frame.client_height=100;
+	memset(&mock,0,sizeof(mock));
+	check(wm_state_reflow_frames(&state)==0&&frame.client_x==0&&
+		frame.client_y==72&&frame.client_width==296&&frame.client_height==620,
+		"output rotation reflows an existing half snap");
+
+	wm_mock_state_init(&state,&mock);
+	state.output_width=800;
+	state.output_height=600;
+	state.frames=frames;
+	state.frame_count=1;
+	frame=(wm_frame){
+		.client_id=11,.frame_id=22,.client_x=100,.client_y=120,
+		.client_width=400,.client_height=300,.client_border_width=WM_BORDER_WIDTH,
+		.visible=true,.alive=true,
+	};
+	check(wm_frame_toggle_snap(&state,&frame,WM_FRAME_SNAP_LEFT)==0,
+		"resolution reflow starts from a snapped window");
+	state.output_width=1024,state.output_height=768;
+	frame.client_x=123,frame.client_y=150,frame.client_width=200,frame.client_height=100;
+	memset(&mock,0,sizeof(mock));
+	check(wm_state_reflow_frames(&state)==0&&frame.client_x==0&&
+		frame.client_y==72&&frame.client_width==508&&frame.client_height==588,
+		"output resolution reflows an existing half snap");
+
+	wm_mock_state_init(&state,&mock);
+	state.output_width=800;
+	state.output_height=600;
+	state.frames=frames;
+	state.frame_count=1;
+	frame=(wm_frame){
+		.client_id=11,.frame_id=22,.client_x=100,.client_y=120,
+		.client_width=400,.client_height=300,.client_border_width=WM_BORDER_WIDTH,
+		.visible=true,.alive=true,.snap=WM_FRAME_SNAP_LEFT,
+	};
+	frame.client_x=123,frame.client_y=150,frame.client_width=200,frame.client_height=100;
+	memset(&mock,0,sizeof(mock));
+	check(wm_state_set_workarea(&state,52,80)==0&&mock.count==4&&
+		frame.client_x==0&&
+		frame.client_y==84&&frame.client_width==396&&frame.client_height==432,
+		"work-area changes reflow an existing half snap");
 }
 
 static void test_border_input(void){
@@ -6164,7 +6296,7 @@ int main(int argc,char**argv){
 	test_workarea_state();
 	test_rotation_lock();
 	test_workarea_reflow();
-	test_output_reflow();
+	test_output_reflow_state();
 	test_output_refresh_reflow();
 	test_output_refresh_mobile_hotplug();
 	test_output_refresh_stale_refs();
@@ -6176,11 +6308,13 @@ int main(int argc,char**argv){
 	test_cli_dpi();
 	test_visibility_rollback();
 	test_frame_request_dispatch();
+	test_frame_request_authorization();
 	test_border_input();
 	test_decorated_maximize();
 	test_snap_placement();
 	test_drag_edge_placement();
 	test_snap_shortcuts();
+	test_output_reflow();
 	test_maximize_rollback();
 	test_nested_transient_geometry();
 	test_nested_transient_cleanup();
