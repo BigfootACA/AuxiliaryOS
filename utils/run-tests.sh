@@ -1019,7 +1019,7 @@ prepare_fixture_image(){
 
 copy_fixture_image(){
 	local source="$1" checksum="$2" destination="$3" log="$4"
-	local expected destination_checksum
+	local expected
 	if ! verify_fixture_image "$source" "$checksum";then
 		echo "FAIL: source fixture image checksum: $source"
 		return 1
@@ -1030,7 +1030,8 @@ copy_fixture_image(){
 		rm -f -- "$destination"
 		printf 'reflink=always refused for %s; falling back to reflink=auto\n' \
 			"$(basename "$destination")" >>"$log"
-		say "  note   reflink=always refused for $(basename "$destination"); using reflink=auto"
+		say "  note   reflink=always refused for $(basename "$destination");"
+		say "         using reflink=auto"
 		if ! cp --reflink=auto "$source" "$destination" >>"$log" 2>&1;then
 			echo "FAIL: copy fixture image: $source"
 			return 1
@@ -1039,8 +1040,7 @@ copy_fixture_image(){
 	read -r expected _ <"$checksum"
 	printf '%s  %s\n' "$expected" "$(basename "$destination")" \
 		>"$destination.sha256"
-	destination_checksum="$destination.sha256"
-	if ! verify_fixture_image "$destination" "$destination_checksum";then
+	if ! verify_fixture_image "$destination" "$destination.sha256";then
 		echo "FAIL: copied fixture image checksum: $destination"
 		return 1
 	fi
