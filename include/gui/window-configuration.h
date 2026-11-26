@@ -38,6 +38,7 @@ struct gui_window_configuration_bus{
 	int channel;
 	char path[IPCBUS_PATH_MAX];
 	gui_window_configuration current;
+	bool event_pending;
 	bool initialized;
 };
 

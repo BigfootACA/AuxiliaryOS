@@ -97,7 +97,8 @@ static void test_layout(void){
 static void test_bus(void){
 	char path[96];
 	char bad_path[96];
-	gui_window_configuration first=sample(1),next=sample(2),readback;
+	gui_window_configuration first = sample(1), next = sample(2),
+		failed = sample(3), readback;
 	gui_window_configuration_bus publisher={0};
 	struct watch_state state={0};
 	int owner=-1,reader=-1,watch=-1;
@@ -128,6 +129,24 @@ static void test_bus(void){
 		"configuration channel delivers the new revision");
 	check(gui_window_configuration_publish(&publisher,&next)==0&&state.events==1,
 		"repeating the current configuration does not emit a duplicate event");
+	{
+		int channel = publisher.channel;
+
+		publisher.channel = -1;
+		errno = 0;
+		check(gui_window_configuration_publish(&publisher, &failed) < 0 &&
+			errno == EBADF,
+			"an injected channel failure is reported");
+		publisher.channel = channel;
+		check(gui_window_configuration_read(reader, path, &readback) == 0 &&
+			readback.revision == 3 && publisher.current.revision == 3,
+			"a failed channel send keeps the property and cache aligned");
+		check(gui_window_configuration_publish(&publisher, &failed) == 0,
+			"the failed configuration event can be retried");
+		check(ipcbus_poll(reader, 0) >= 1 && state.events == 2 &&
+			state.configuration.revision == 3,
+			"the next publish retries the failed configuration event");
+	}
 	errno=0;
 	check(gui_window_configuration_publish(&publisher,&first)<0&&errno==ESTALE,
 		"a stale configuration revision is rejected");

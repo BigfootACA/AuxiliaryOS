@@ -243,21 +243,28 @@ int gui_window_configuration_publish(
 	ipcbus_writer writer;
 	if(!publisher||!publisher->initialized||!configuration||
 		gui_window_configuration_validate(configuration)<0){errno=EINVAL;return -1;}
-	if(!memcmp(&publisher->current,configuration,sizeof(*configuration)))return 0;
-	if(configuration->revision<=publisher->current.revision){errno=ESTALE;return -1;}
+	if (!memcmp(&publisher->current, configuration, sizeof(*configuration))) {
+		if (!publisher->event_pending)
+			return 0;
+	} else if (configuration->revision <= publisher->current.revision) {
+		errno = ESTALE;
+		return -1;
+	}
 	if(configuration_write_value(configuration,&writer)<0){
 		ipcbus_writer_fini(&writer);
 		return -1;
 	}
 	if(ipcbus_property_set_writer(publisher->property,&writer)<0){int saved=errno;ipcbus_writer_fini(&writer);errno=saved;return -1;}
 	ipcbus_writer_fini(&writer);
+	publisher->current = *configuration;
+	publisher->event_pending = true;
 	if(configuration_write_value(configuration,&writer)<0){
 		ipcbus_writer_fini(&writer);
 		return -1;
 	}
 	if(ipcbus_send_channel_writer(publisher->channel,&writer)<0){int saved=errno;ipcbus_writer_fini(&writer);errno=saved;return -1;}
 	ipcbus_writer_fini(&writer);
-	publisher->current=*configuration;
+	publisher->event_pending = false;
 	return 0;
 }
 
