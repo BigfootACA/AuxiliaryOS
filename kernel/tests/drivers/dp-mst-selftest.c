@@ -193,7 +193,7 @@ static int fixture_reply(struct mst_fixture *fixture)
 			reply[3 + 62] = 0x10;
 			reply[3 + 63] = 0x60;
 			reply[3 + 64] = 0xa2;
-			reply[3 + 65] = 0x28;
+			reply[3 + 65] = 0x00;
 			reply[3 + 71] = 0x18;
 			for (i = 0; i < 127; i++)
 				sum += reply[3 + i];
