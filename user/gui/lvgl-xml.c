@@ -237,12 +237,14 @@ static int xml_preflight(const char*text,size_t length){
 		}
 		if(xml_prefix(text,length,index,"<![CDATA[",9)){
 			const char*mark=memmem(text+index+9,length-(index+9),"]]>",3);
+			if(!depth)return EINVAL;
 			if(!mark)return EINVAL;
 			if(!xml_preflight_node(&nodes))return E2BIG;
 			index=(size_t)(mark-text)+3;continue;
 		}
 		if(index+1>=length)return EINVAL;
 		if(text[index+1]=='!'){
+			if(!depth)return EINVAL;
 			if(index+2>=length||text[index+2]=='>'||
 				isspace((unsigned char)text[index+2]))return EINVAL;
 			if(!xml_preflight_node(&nodes))return E2BIG;
