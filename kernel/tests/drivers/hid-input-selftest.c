@@ -9,6 +9,10 @@
 #include<kernel/tests/selftest.h>
 #include"../../drivers/interaction/input/hid/hid.h"
 
+extern int hidinput_hat_axis(int value,int minimum,int maximum,bool horizontal);
+
+#define HID_INPUT_MULTIAXIS 0x00010008U
+
 static unsigned hid_input_failures;
 
 static void hid_input_check(bool valid,const char*message){
@@ -103,6 +107,10 @@ static void hid_input_gamepad_mapping_test(input_dev*input){
 		EV_KEY,BTN_JOYSTICK,"joystick button one follows Linux's joystick base"
 	);
 	hid_input_check_mapping(
+		HID_UP_BUTTON|1U,HID_MAIN_ITEM_VARIABLE,HID_INPUT_MULTIAXIS,
+		EV_KEY,BTN_SOUTH,"multi-axis gamepad button uses Linux gamepad mapping"
+	);
+	hid_input_check_mapping(
 		HID_UP_BUTTON|17U,HID_MAIN_ITEM_VARIABLE,HID_GD_JOYSTICK,
 		EV_KEY,BTN_TRIGGER_HAPPY,"joystick button seventeen maps to the first happy trigger"
 	);
@@ -124,6 +132,104 @@ static void hid_input_gamepad_mapping_test(input_dev*input){
 		input->kind==INPUT_DEVICE_GAMEPAD,
 		"gamepad applications use a dedicated input source kind"
 	);
+}
+
+static void hid_input_hat_range_test(void){
+	static const int expected_x[]={0,1,1,1,0,-1,-1,-1};
+	static const int expected_y[]={-1,-1,0,1,1,1,0,-1};
+	for(int value=0;value<8;value++){
+		hid_input_check(
+			hidinput_hat_axis(value,0,7,true)==expected_x[value]&&
+			hidinput_hat_axis(value,0,7,false)==expected_y[value],
+			"eight-position hats preserve Linux direction order"
+		);
+	}
+	hid_input_check(
+		hidinput_hat_axis(0,0,3,true)==0&&hidinput_hat_axis(0,0,3,false)==-1&&
+		hidinput_hat_axis(1,0,3,true)==1&&hidinput_hat_axis(1,0,3,false)==0&&
+		hidinput_hat_axis(2,0,3,true)==0&&hidinput_hat_axis(2,0,3,false)==1&&
+		hidinput_hat_axis(3,0,3,true)==-1&&hidinput_hat_axis(3,0,3,false)==0,
+		"four-position hats scale their descriptor range"
+	);
+	hid_input_check(
+		hidinput_hat_axis(10,10,13,true)==0&&hidinput_hat_axis(11,10,13,true)==1&&
+		hidinput_hat_axis(12,10,13,true)==0&&hidinput_hat_axis(13,10,13,true)==-1,
+		"offset hat ranges scale from their logical minimum"
+	);
+	hid_input_check(
+		hidinput_hat_axis(8,0,7,true)==0&&hidinput_hat_axis(-1,0,7,false)==0&&
+		hidinput_hat_axis(0,4,3,true)==0&&
+		hidinput_hat_axis(INT32_MAX,INT32_MIN+1,INT32_MAX,true)==-1,
+		"invalid and wide hat ranges stay bounded without overflow"
+	);
+}
+
+static void hid_input_composite_application_test(void){
+	static const uint8_t descriptor[]={
+		0x05,0x0c,0x09,0x01,0xa1,0x01,
+		0x09,0xe9,0x15,0x00,0x25,0x01,0x75,0x01,0x95,0x01,0x81,0x02,0xc0,
+		0x05,0x01,0x09,0x05,0xa1,0x01,
+		0x05,0x09,0x19,0x01,0x29,0x01,0x15,0x00,0x25,0x01,
+		0x75,0x01,0x95,0x01,0x81,0x02,
+		0x05,0x01,0x09,0x30,0x15,0x81,0x25,0x7f,
+		0x75,0x08,0x95,0x01,0x81,0x02,0xc0,
+	};
+	usb_hcd hcd={0};
+	usb_bus bus={.hcd=&hcd};
+	usb_device udev={.bus=&bus};
+	usb_interface interface={.udev=&udev};
+	hid_device*hid=calloc(1,sizeof(*hid));
+	int r;
+	if(!hid){
+		hid_input_check(false,"allocate the composite HID fixture");
+		return;
+	}
+	hid->interface=&interface;
+	strncpy(hid->name,"hid-input-composite-test",sizeof(hid->name)-1U);
+	strncpy(hid->phys,"selftest/hid-composite",sizeof(hid->phys)-1U);
+	r=hid_parse_report(hid,descriptor,sizeof(descriptor));
+	hid_input_check(r==0,"parse a consumer-before-gamepad HID descriptor");
+	if(!r)r=hidinput_connect(hid);
+	hid_input_check(r==0&&hid->input.kind==INPUT_DEVICE_GAMEPAD,
+		"a later gamepad collection classifies a composite HID source");
+	hidinput_disconnect(hid);
+	hid_release_reports(hid);
+	free(hid);
+}
+
+static void hid_input_multiaxis_application_test(void){
+	static const uint8_t descriptor[]={
+		0x05,0x0c,0x09,0x01,0xa1,0x01,
+		0x09,0xe9,0x15,0x00,0x25,0x01,0x75,0x01,0x95,0x01,0x81,0x02,0xc0,
+		0x05,0x01,0x09,0x08,0xa1,0x01,
+		0x05,0x09,0x19,0x01,0x29,0x01,0x15,0x00,0x25,0x01,
+		0x75,0x01,0x95,0x01,0x81,0x02,
+		0x05,0x01,0x09,0x30,0x15,0x81,0x25,0x7f,
+		0x75,0x08,0x95,0x01,0x81,0x02,
+		0x09,0x31,0x15,0x81,0x25,0x7f,
+		0x75,0x08,0x95,0x01,0x81,0x02,0xc0,
+	};
+	usb_hcd hcd={0};
+	usb_bus bus={.hcd=&hcd};
+	usb_device udev={.bus=&bus};
+	usb_interface interface={.udev=&udev};
+	hid_device*hid=calloc(1,sizeof(*hid));
+	int r;
+	if(!hid){
+		hid_input_check(false,"allocate the multi-axis HID fixture");
+		return;
+	}
+	hid->interface=&interface;
+	strncpy(hid->name,"hid-input-multiaxis-test",sizeof(hid->name)-1U);
+	strncpy(hid->phys,"selftest/hid-multiaxis",sizeof(hid->phys)-1U);
+	r=hid_parse_report(hid,descriptor,sizeof(descriptor));
+	hid_input_check(r==0,"parse a Consumer-before-Multi-axis HID descriptor");
+	if(!r)r=hidinput_connect(hid);
+	hid_input_check(r==0&&hid->input.kind==INPUT_DEVICE_GAMEPAD,
+		"multi-axis button and stick capabilities classify a gamepad source");
+	hidinput_disconnect(hid);
+	hid_release_reports(hid);
+	free(hid);
 }
 
 static bool hid_input_has_sync(input_dev*input){
@@ -289,6 +395,9 @@ static int hid_input_selftest(void){
 		return ENOMEM;
 	}
 	hid_input_gamepad_mapping_test(input);
+	hid_input_hat_range_test();
+	hid_input_composite_application_test();
+	hid_input_multiaxis_application_test();
 	hid_input_check_mapping(
 		HID_CP_AC_PAN,HID_MAIN_ITEM_VARIABLE|HID_MAIN_ITEM_RELATIVE,
 		0,EV_REL,REL_HWHEEL,"Consumer AC Pan maps to horizontal wheel motion"

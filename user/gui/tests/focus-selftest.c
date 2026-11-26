@@ -19,6 +19,7 @@ static unsigned gamepad_events;
 static int32_t gamepad_minimum;
 static int32_t gamepad_maximum;
 static int32_t gamepad_value;
+static uint64_t gamepad_source_serial;
 
 static void check(bool condition,const char*message){
 	checks++;
@@ -63,15 +64,17 @@ static void press_key(aux_lv_window*window,uint16_t code){
 
 static void gamepad_event(
 	aux_lv_window*window,unsigned type,unsigned code,int value,
-	int32_t minimum,int32_t maximum
+	int32_t minimum,int32_t maximum,uint64_t source_serial
 ){
 	window_fake_events(&mock,&(struct window_event){
 		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_GAMEPAD,
+		.type=type==EV_SYN&&code==SYN_DROPPED?
+			WINDOW_EVENT_GAMEPAD_RESET:WINDOW_EVENT_GAMEPAD,
 		.input={
 			.source_kind=WINDOW_INPUT_SOURCE_GAMEPAD,
 			.input_type=type,.input_code=code,.input_value=value,
 			.input_minimum=minimum,.input_maximum=maximum,
+			.seat_serial=source_serial,
 		},
 	},1);
 	check(aux_lv_window_dispatch_input(window)==0,
@@ -87,6 +90,7 @@ static void observe_gamepad(
 		gamepad_minimum=event->input.input_minimum;
 		gamepad_maximum=event->input.input_maximum;
 		gamepad_value=event->input.input_value;
+		gamepad_source_serial=event->input.seat_serial;
 	}
 }
 
@@ -206,26 +210,78 @@ static void test_gamepad(aux_lv_window*window,lv_group_t*group){
 	lv_obj_t*second=lv_obj_get_child(screen,1);
 	lv_group_focus_obj(first);
 	gamepad_events=0;
-	gamepad_event(window,EV_ABS,ABS_X,10,-100,100);
+	gamepad_event(window,EV_ABS,ABS_X,10,-100,100,11);
 	check(lv_group_get_focused(group)==first,
 		"a proportional stick dead zone suppresses a small axis value");
-	gamepad_event(window,EV_ABS,ABS_X,25,-100,100);
+	gamepad_event(window,EV_ABS,ABS_X,25,-100,100,11);
 	check(lv_group_get_focused(group)==second,
 		"a right stick-compatible left-axis value moves semantic focus");
-	gamepad_event(window,EV_ABS,ABS_X,15,-100,100);
+	gamepad_event(window,EV_ABS,ABS_X,15,-100,100,11);
 	check(lv_group_get_focused(group)==second,
 		"stick hysteresis keeps a direction through a small return");
-	gamepad_event(window,EV_ABS,ABS_X,0,-100,100);
-	gamepad_event(window,EV_KEY,BTN_TL,1,0,0);
-	gamepad_event(window,EV_KEY,BTN_TL,0,0,0);
-	gamepad_event(window,EV_ABS,ABS_Z,255,0,255);
+	gamepad_event(window,EV_ABS,ABS_X,0,-100,100,11);
+	gamepad_event(window,EV_KEY,BTN_TL,1,0,0,11);
+	gamepad_event(window,EV_KEY,BTN_TL,0,0,0,11);
+	gamepad_event(window,EV_ABS,ABS_Z,255,0,255,11);
 	check(lv_group_get_focused(group)==second,
 		"shoulder buttons and trigger axes stay with the focused game");
 	check(gamepad_minimum==0&&gamepad_maximum==255&&gamepad_value==255,
 		"applications observe the trigger's positive descriptor range");
 	check(gamepad_events==7,
 		"all gamepad controls remain observable to the focused application");
-	gamepad_event(window,EV_SYN,SYN_DROPPED,0,0,0);
+	check(gamepad_source_serial==11,
+		"applications retain the gamepad source identity");
+	gamepad_event(window,EV_SYN,SYN_DROPPED,0,0,0,11);
+
+	lv_group_focus_obj(first);
+	gamepad_event(window,EV_ABS,ABS_X,25,-100,100,11);
+	check(lv_group_get_focused(group)==second,
+		"the first controller moves focus before lifecycle reset tests");
+	lv_group_focus_obj(first);
+	gamepad_event(window,EV_ABS,ABS_X,25,-100,100,22);
+	check(lv_group_get_focused(group)==second,
+		"a second controller has independent axis state");
+	lv_group_focus_obj(first);
+	gamepad_event(window,EV_SYN,SYN_DROPPED,0,0,0,11);
+	gamepad_event(window,EV_ABS,ABS_X,25,-100,100,22);
+	check(lv_group_get_focused(group)==first,
+		"resetting one controller leaves the other controller state intact");
+	gamepad_event(window,EV_SYN,SYN_DROPPED,0,0,0,22);
+	gamepad_event(window,EV_ABS,ABS_X,25,-100,100,11);
+	check(lv_group_get_focused(group)==second,
+		"resetting a controller permits its next held direction");
+	lv_group_focus_obj(first);
+	gamepad_event(window,EV_ABS,ABS_X,25,-100,100,11);
+	window_fake_events(&mock,&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_KEYBOARD_FOCUS_OUT,
+	},1);
+	check(aux_lv_window_dispatch_input(window)==0,"focus loss dispatches");
+	lv_group_focus_obj(first);
+	gamepad_event(window,EV_ABS,ABS_X,25,-100,100,11);
+	check(lv_group_get_focused(group)==second,
+		"focus loss neutralizes a held axis before focus returns");
+	{
+		unsigned before=clicks[0];
+		lv_group_focus_obj(first);
+		gamepad_event(window,EV_KEY,BTN_SOUTH,1,0,0,11);
+		gamepad_event(window,EV_SYN,SYN_DROPPED,0,0,0,11);
+		gamepad_event(window,EV_KEY,BTN_SOUTH,1,0,0,11);
+		gamepad_event(window,EV_KEY,BTN_SOUTH,0,0,0,11);
+		check(clicks[0]==before+2,
+			"gamepad reset releases a held button for the next press");
+	}
+	lv_obj_t*keyboard_probe=lv_textarea_create(screen);
+	lv_textarea_set_one_line(keyboard_probe,true);
+	lv_textarea_set_text(keyboard_probe,"");
+	lv_group_focus_obj(keyboard_probe);
+	input_key(window,KEY_LEFTSHIFT,1);
+	gamepad_event(window,EV_SYN,SYN_DROPPED,0,0,0,11);
+	input_key(window,KEY_A,1);
+	input_key(window,KEY_A,0);
+	input_key(window,KEY_LEFTSHIFT,0);
+	check(strcmp(lv_textarea_get_text(keyboard_probe),"A")==0,
+		"a gamepad reset does not release an unrelated keyboard modifier");
+	lv_obj_delete(keyboard_probe);
 }
 
 static void test_focus_visibility(aux_lv_window*window,lv_group_t*group){

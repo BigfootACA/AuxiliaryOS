@@ -77,7 +77,8 @@ void test_window_seat_routing(void){
 	window*overflow_window=NULL;
 	window_seat_state state;
 	window_desktop*overflow_desktop=NULL,*default_desktop=NULL;
-	input_dev*mouse,*second_mouse,*keyboard,*touch,*gamepad;
+	input_dev*mouse,*second_mouse,*keyboard,*touch,*gamepad,*second_gamepad;
+	uint64_t gamepad_instance=0,second_gamepad_instance=0;
 	display_test_state display={
 		.modes={{
 			.id=0,
@@ -134,13 +135,15 @@ void test_window_seat_routing(void){
 	keyboard=malloc(sizeof(*keyboard));
 	touch=malloc(sizeof(*touch));
 	gamepad=malloc(sizeof(*gamepad));
-	if(unlikely(!routed||!mouse||!second_mouse||!keyboard||!touch||!gamepad)){
+	second_gamepad=malloc(sizeof(*second_gamepad));
+	if(unlikely(!routed||!mouse||!second_mouse||!keyboard||!touch||!gamepad||!second_gamepad)){
 		free(routed);
 		free(mouse);
 		free(second_mouse);
 		free(keyboard);
 		free(touch);
 		free(gamepad);
+		free(second_gamepad);
 		check(false,"window seat test allocates its routed-event and input state");
 		return;
 	}
@@ -150,6 +153,7 @@ void test_window_seat_routing(void){
 	memzero(keyboard,sizeof(*keyboard));
 	memzero(touch,sizeof(*touch));
 	memzero(gamepad,sizeof(*gamepad));
+	memzero(second_gamepad,sizeof(*second_gamepad));
 	mouse->name="seat-test-mouse";
 	mouse->kind=INPUT_DEVICE_MOUSE;
 	mouse->properties=INPUT_PROP_POINTER;
@@ -163,6 +167,8 @@ void test_window_seat_routing(void){
 	touch->properties=INPUT_PROP_DIRECT;
 	gamepad->name="seat-test-gamepad";
 	gamepad->kind=INPUT_DEVICE_GAMEPAD;
+	second_gamepad->name="seat-test-second-gamepad";
+	second_gamepad->kind=INPUT_DEVICE_GAMEPAD;
 	check(
 		input_set_abs_params(touch,ABS_MT_POSITION_X,0,1079,0,0,0)==0&&
 		input_set_abs_params(touch,ABS_MT_POSITION_Y,0,2247,0,0,0)==0,
@@ -192,6 +198,8 @@ void test_window_seat_routing(void){
 		input_set_abs_params(gamepad,ABS_X,-32768,32767,0,0,0)==0&&
 		input_set_abs_params(gamepad,ABS_Z,0,255,0,0,0)==0&&
 		input_set_abs_params(gamepad,ABS_HAT0X,-1,1,0,0,0)==0&&
+		input_set_capability(second_gamepad,EV_KEY,BTN_SOUTH)==0&&
+		input_set_abs_params(second_gamepad,ABS_X,-32768,32767,0,0,0)==0&&
 		input_set_capability(touch,EV_KEY,BTN_TOUCH)==0&&
 		input_set_abs_params(touch,ABS_MT_SLOT,0,1,0,0,0)==0&&
 		input_set_abs_params(touch,ABS_MT_TRACKING_ID,-1,65535,0,0,0)==0&&
@@ -237,6 +245,8 @@ void test_window_seat_routing(void){
 		routed->events[0].input.code==ABS_X&&routed->events[0].input.value==20000,
 		"gamepad stick axes reach the focused window with their Linux values"
 	);
+	gamepad_instance=routed->events[0].source_instance;
+	check(gamepad_instance!=0,"gamepad events carry a stable source identity");
 	check(
 		routed->events[0].input.minimum==-32768&&
 		routed->events[0].input.maximum==32767,
@@ -254,6 +264,36 @@ void test_window_seat_routing(void){
 	);
 	window_seat_test_reset(routed);
 	check(
+		window_seat_add_input(seat,second_gamepad)==0&&
+		window_seat_test_input(seat,second_gamepad,routed,EV_ABS,ABS_X,20000)==0&&
+		routed->count==1&&routed->events[0].source_instance!=gamepad_instance,
+		"two gamepads keep independent source identities"
+	);
+	second_gamepad_instance=routed->events[0].source_instance;
+	window_seat_test_reset(routed);
+	check(
+		window_seat_set_keyboard_focus(seat,bottom)==0&&routed->count>=1&&
+		routed->events[0].type==WINDOW_SEAT_EVENT_GAMEPAD&&
+		routed->events[0].input.type==EV_SYN&&
+		routed->events[0].target.config.id==602,
+		"focus loss sends a gamepad reset to the old focused window"
+	);
+	window_seat_test_reset(routed);
+	check(
+		window_seat_remove_input(seat,second_gamepad)==0&&routed->count>=1&&
+		routed->events[0].type==WINDOW_SEAT_EVENT_GAMEPAD&&
+		routed->events[0].input.type==EV_SYN&&
+		routed->events[0].input.code==SYN_DROPPED&&
+		routed->events[0].source_instance==second_gamepad_instance&&
+		routed->events[0].target.config.id==601,
+		"unplugging an unfocused gamepad resets only its current target"
+	);
+	check(
+		window_seat_set_keyboard_focus(seat,top)==0,
+		"gamepad lifecycle test restores keyboard focus"
+	);
+	window_seat_test_reset(routed);
+	check(
 		window_seat_test_input(seat,gamepad,routed,EV_SYN,SYN_DROPPED,0)==0&&
 		routed->count==1&&routed->events[0].type==WINDOW_SEAT_EVENT_GAMEPAD&&
 		routed->events[0].input.type==EV_SYN&&
@@ -262,7 +302,7 @@ void test_window_seat_routing(void){
 	);
 	window_seat_test_reset(routed);
 	check(
-		window_seat_remove_input(seat,gamepad)==0&&routed->count==1&&
+		window_seat_remove_input(seat,gamepad)==0&&routed->count>=1&&
 		routed->events[0].type==WINDOW_SEAT_EVENT_GAMEPAD&&
 		routed->events[0].input.type==EV_SYN&&
 		routed->events[0].input.code==SYN_DROPPED,
@@ -635,4 +675,5 @@ void test_window_seat_routing(void){
 	free(keyboard);
 	free(touch);
 	free(gamepad);
+	free(second_gamepad);
 }
