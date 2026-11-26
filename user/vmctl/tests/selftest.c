@@ -2,6 +2,7 @@
 #include "../vmctl.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -9,6 +10,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 #include <ipcbus.h>
 
@@ -16,6 +18,24 @@
 
 static unsigned int passed, failed;
 static volatile sig_atomic_t server_stop;
+static int server_mode = 'c';
+static int server_status = -1;
+static int server_operation = -1;
+static uint64_t server_due;
+static uint64_t server_revision = 1;
+static char server_target[16];
+static unsigned int server_action;
+
+static void set_status(const char *state);
+static void set_operation(const char *state, int error);
+
+static uint64_t monotonic_ms(void)
+{
+	struct timespec now;
+
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	return (uint64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
 
 static void check(bool condition, const char *name)
 {
@@ -90,11 +110,34 @@ static int operation_method(int bus, ipcbus_call *call,
 				    const ipcbus_message *message, void *data)
 {
 	ipcbus_value *value = ipcbus_value_map();
+	const char *method = data;
+	unsigned int action = ++server_action;
 	(void)bus;
-	(void)message;
-	(void)data;
 	if (!value)
 		return -ENOMEM;
+	(void)message;
+	if (!strcmp(method, "Start"))
+		strcpy(server_target, "running");
+	else
+		strcpy(server_target, "stopped");
+	if (action == 5 && server_status >= 0) {
+		ipcbus_close(server_status);
+		server_status = -1;
+	}
+	if (action == 1) {
+		server_due = 0;
+	} else if (action == 3) {
+		set_operation("failed", EIO);
+		server_due = 0;
+	} else if (action == 5) {
+		ipcbus_value_free(value);
+		return -ENOENT;
+	} else {
+		server_revision++;
+		set_status(server_target);
+		set_operation("committed", 0);
+		server_due = 0;
+	}
 	ipcbus_value_set(value, "operation",
 			ipcbus_value_string(SERVICE "/operations/1"));
 	return reply_map(call, value);
@@ -126,6 +169,69 @@ static int console_method(int bus, ipcbus_call *call,
 	return 0;
 }
 
+static void set_status(const char *state)
+{
+	ipcbus_value *value = ipcbus_value_map();
+
+	ipcbus_value_set(value, "epoch", ipcbus_value_int(7));
+	ipcbus_value_set(value, "instance", ipcbus_value_int(1));
+	ipcbus_value_set(value, "revision",
+			ipcbus_value_int((int64_t)server_revision));
+	ipcbus_value_set(value, "state", ipcbus_value_string(state));
+	ipcbus_value_set(value, "desired", ipcbus_value_string(state));
+	ipcbus_value_set(value, "active_operation", ipcbus_value_null());
+	ipcbus_value_set(value, "last_exit", ipcbus_value_null());
+	ipcbus_value_set(value, "last_error", ipcbus_value_null());
+	(void)ipcbus_property_set(server_status, value);
+	ipcbus_value_free(value);
+}
+
+static void set_operation(const char *state, int error)
+{
+	ipcbus_value *value = ipcbus_value_map();
+	ipcbus_value *failure = ipcbus_value_map();
+
+	ipcbus_value_set(value, "epoch", ipcbus_value_int(7));
+	ipcbus_value_set(value, "instance", ipcbus_value_int(1));
+	ipcbus_value_set(value, "revision", ipcbus_value_int(2));
+	ipcbus_value_set(value, "state", ipcbus_value_string(state));
+	ipcbus_value_set(value, "result", ipcbus_value_null());
+	if (error) {
+		ipcbus_value_set(failure, "stage", ipcbus_value_string("Start"));
+		ipcbus_value_set(failure, "errno", ipcbus_value_int(error));
+		ipcbus_value_set(failure, "message",
+				ipcbus_value_string("VM operation failed"));
+		ipcbus_value_set(value, "error", failure);
+	} else {
+		ipcbus_value_free(failure);
+		ipcbus_value_set(value, "error", ipcbus_value_null());
+	}
+	(void)ipcbus_property_set(server_operation, value);
+	ipcbus_value_free(value);
+}
+
+static void progress_server(void)
+{
+	char mode;
+
+	if (server_due && monotonic_ms() >= server_due) {
+		server_due = 0;
+		if (server_mode == 'g') {
+			if (server_status >= 0) {
+				ipcbus_close(server_status);
+				server_status = -1;
+			}
+		} else if (server_mode == 'f') {
+			set_operation("failed", EIO);
+		} else {
+			server_revision++;
+			set_status(server_target);
+			set_operation("committed", 0);
+		}
+	}
+	(void)mode;
+}
+
 static void server_loop(int ready, int stop)
 {
 	struct sigaction action = { .sa_handler = stop_server };
@@ -139,6 +245,7 @@ static void server_loop(int ready, int stop)
 	sigaction(SIGINT, &action, NULL);
 	if (bus < 0)
 		_exit(2);
+	(void)fcntl(stop, F_SETFL, O_NONBLOCK);
 	(void)ipcbus_set_mode(bus, 0777);
 	handles[count++] = ipcbus_create_method(bus, SERVICE, "List",
 						list_method, NULL);
@@ -154,7 +261,7 @@ static void server_loop(int ready, int stop)
 		ipcbus_value_set(info, "features", ipcbus_value_array());
 	(void)ipcbus_property_set(handles[2], info);
 		ipcbus_value_free(info);
-		status_handle = ipcbus_create_property(bus, SERVICE "/vms/1", "Status",
+	status_handle = ipcbus_create_property(bus, SERVICE "/vms/1", "Status",
 				IPCBUS_PROP_READONLY, NULL, NULL, NULL);
 		status = ipcbus_value_map();
 		ipcbus_value_set(status, "epoch", ipcbus_value_int(7));
@@ -163,16 +270,31 @@ static void server_loop(int ready, int stop)
 		ipcbus_value_set(status, "state", ipcbus_value_string("stopped"));
 		(void)ipcbus_property_set(status_handle, status);
 		ipcbus_value_free(status);
+	server_status = status_handle;
+	handles[count++] = status_handle;
+	server_operation = ipcbus_create_property(bus,
+			SERVICE "/operations/1", "Status", IPCBUS_PROP_READONLY,
+			NULL, NULL, NULL);
+	set_operation("pending", 0);
+	handles[count++] = server_operation;
 		handles[count++] = ipcbus_create_method(bus, SERVICE "/vms/1",
-						"Start", operation_method, NULL);
+						"Start", operation_method, "Start");
 		handles[count++] = ipcbus_create_method(bus, SERVICE "/vms/1",
-						"Stop", operation_method, NULL);
+						"Stop", operation_method, "Stop");
 		handles[count++] = ipcbus_create_method(bus, SERVICE "/vms/1",
 						"Console", console_method, NULL);
 		(void)!write(ready, "x", 1);
 		close(ready);
-		while (!server_stop && ipcbus_poll(bus, 100) >= 0)
-			;
+		while (!server_stop) {
+			char mode;
+
+			(void)read(stop, &mode, 1);
+			if (mode == 'c' || mode == 't' || mode == 'f' || mode == 'g')
+				server_mode = mode;
+			if (ipcbus_poll(bus, 25) < 0 && errno != EINTR)
+				break;
+			progress_server();
+		}
 		close(stop);
 		for (int i = 0; i < count; i++)
 			if (handles[i] >= 0)
@@ -211,6 +333,40 @@ static int start_server(int *stop)
 	return pid;
 }
 
+static void choose_mode(int control, char mode)
+{
+	(void)!write(control, &mode, 1);
+	(void)usleep(20000);
+}
+
+static bool diagnostic(struct vmctl_context *context, int argc, char **argv,
+			       const char *needle)
+{
+	int pipefd[2], saved, result;
+	char output[256] = { 0 };
+	ssize_t length;
+
+	if (pipe(pipefd) < 0)
+		return false;
+	saved = dup(STDERR_FILENO);
+	if (saved < 0 || dup2(pipefd[1], STDERR_FILENO) < 0) {
+		close(pipefd[0]);
+		close(pipefd[1]);
+		return false;
+	}
+	close(pipefd[1]);
+	result = vmctl_dispatch(context, argc, argv);
+	fflush(stderr);
+	(void)dup2(saved, STDERR_FILENO);
+	close(saved);
+	length = read(pipefd[0], output, sizeof(output) - 1);
+	close(pipefd[0]);
+	if (length < 0)
+		return false;
+	output[length] = 0;
+	return result == 2 && strstr(output, needle) != NULL;
+}
+
 int main(void)
 {
 	struct vmctl_context context = {
@@ -221,7 +377,6 @@ int main(void)
 	char *list[] = { "list" };
 	char *create[] = { "create", "guest", image, "--memory", "2M",
 			   "--hold-ms", "100" };
-	char *start[] = { "start", "1" };
 	char *console[] = { "console", "1" };
 	int image_fd, stop_fd, server, input[2], saved_stdin, saved_stdout;
 	int child_status;
@@ -257,14 +412,78 @@ int main(void)
 		check(WIFEXITED(child_status) && WEXITSTATUS(child_status) == 0,
 		      "create VM while holding owner lease");
 	}
-	check(vmctl_dispatch(&context, 2, start) == 0, "start VM");
-	check(vmctl_dispatch(&context, 2, (char *[]){ "start", "99" }) == 1,
-		  "reject unknown start VM");
+	choose_mode(stop_fd, 't');
 	check(vmctl_dispatch(&context, 4,
-			(char *[]){ "stop", "1", "--timeout", "100" }) == 0,
-		  "stop VM");
-	check(vmctl_dispatch(&context, 2, (char *[]){ "stop", "99" }) == 1,
+			(char *[]){ "start", "1", "--timeout", "10" }) ==
+		  VMCTL_EXIT_TIMEOUT, "start timeout has a distinct exit code");
+	choose_mode(stop_fd, 'c');
+	check(vmctl_dispatch(&context, 4,
+			(char *[]){ "start", "1", "--timeout", "100" }) == 0,
+		  "start waits for running state");
+	choose_mode(stop_fd, 'f');
+	check(vmctl_dispatch(&context, 4,
+			(char *[]){ "start", "1", "--timeout", "100" }) ==
+		  VMCTL_EXIT_FAILED, "start failure has a distinct exit code");
+	choose_mode(stop_fd, 'c');
+	check(vmctl_dispatch(&context, 4,
+			(char *[]){ "stop", SERVICE "/vms/1", "--timeout", "100" }) == 0,
+		  "stop accepts a full VM path and waits for stopped state");
+	check(vmctl_dispatch(&context, 2, (char *[]){ "start", "99" }) ==
+		  VMCTL_EXIT_GONE,
+		  "reject unknown start VM");
+	check(vmctl_dispatch(&context, 2, (char *[]){ "stop", "99" }) ==
+		  VMCTL_EXIT_GONE,
 		  "reject unknown stop VM");
+	check(vmctl_dispatch(&context, 7,
+			(char *[]){ "create", "guest", image, "--cpus", "2",
+				"--cmdline", "console=tty" }) == 0,
+		  "create accepts cpus and cmdline options after operands");
+	check(vmctl_dispatch(&context, 5,
+			(char *[]){ "create", "guest", image, "--serial", "ns16550" }) == 0,
+		  "create accepts ns16550 serial option after operands");
+	check(vmctl_dispatch(&context, 5,
+			(char *[]){ "create", "guest", image, "--serial", "pl011" }) == 0,
+		  "create accepts pl011 serial option after operands");
+	check(vmctl_dispatch(&context, 4,
+			(char *[]){ "create", "guest", image, "--console" }) == 0,
+		  "create accepts console option after operands");
+	check(vmctl_dispatch(&context, 5,
+			(char *[]){ "create", "guest", image, "--hold-ms", "1" }) == 0,
+		  "create accepts bounded hold option after operands");
+	{
+		char *indefinite[] = { "create", "guest", image, "--hold" };
+		pid_t holder = fork();
+
+		if (!holder) {
+			int child_bus = ipcbus_create();
+			int child_result;
+
+			context.bus = child_bus;
+			child_result = vmctl_dispatch(&context, 4, indefinite);
+			ipcbus_destroy(child_bus);
+			_exit(child_result);
+		}
+		if (holder > 0) {
+			usleep(20000);
+			kill(holder, SIGTERM);
+			waitpid(holder, &child_status, 0);
+		}
+		check(holder > 0 && WIFEXITED(child_status) &&
+			WEXITSTATUS(child_status) == 0,
+			"create accepts indefinite hold option after operands");
+	}
+	check(diagnostic(&context, 4,
+			(char *[]){ "create", "guest", image, "--memory" },
+			"--memory requires a value"),
+		  "create diagnoses missing option values");
+	check(diagnostic(&context, 5,
+			(char *[]){ "create", "guest", image, "--bogus", "1" },
+			"unknown create option --bogus"),
+		  "create diagnoses unknown options");
+	choose_mode(stop_fd, 'g');
+	check(vmctl_dispatch(&context, 4,
+			(char *[]){ "start", "1", "--timeout", "100" }) ==
+		  VMCTL_EXIT_GONE, "missing VM has a distinct exit code");
 	check(pipe(input) == 0 && write(input[1], "", 0) == 0,
 		  "prepare console input");
 	close(input[1]);

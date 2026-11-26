@@ -42,6 +42,12 @@ static int invalid(const char *what)
 	return 2;
 }
 
+static int invalid_option(const char *option, const char *reason)
+{
+	fprintf(stderr, "vmctl: %s %s\n", option, reason);
+	return 2;
+}
+
 static bool parse_u64(const char *text, uint64_t *value)
 {
 	char *end;
@@ -285,6 +291,116 @@ static int owner_method(int bus, ipcbus_call *call,
 	return -ENOTSUP;
 }
 
+struct vmctl_wait_state {
+	bool operation;
+	bool gone;
+	bool failed;
+	bool committed;
+	char state[24];
+};
+
+static uint64_t vmctl_now_ms(void)
+{
+	struct timespec now;
+
+	if (clock_gettime(CLOCK_MONOTONIC, &now) < 0)
+		return 0;
+	return (uint64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+static void vmctl_wait_event(int bus, int subscription,
+				 const ipcbus_message *message, void *data)
+{
+	struct vmctl_wait_state *wait = data;
+	ipcbus_view value;
+	const char *state;
+	int64_t number;
+
+	(void)bus;
+	(void)subscription;
+	if (message->type == IPCBUS_MSG_HANGUP ||
+	    message->type == IPCBUS_MSG_LOST) {
+		wait->gone = true;
+		return;
+	}
+	if (message->type != IPCBUS_MSG_UP &&
+	    message->type != IPCBUS_MSG_CHANGED)
+		return;
+	value = message->value;
+	state = ipcbus_view_string(ipcbus_view_get(value, "state"), NULL);
+	if (state && !strcmp(state, "failed"))
+		wait->failed = true;
+	if (state) {
+		strlcpy(wait->state, state, sizeof(wait->state));
+		if (wait->operation && !strcmp(state, "committed"))
+			wait->committed = true;
+	}
+	if (wait->operation && state && !strcmp(state, "failed"))
+		wait->failed = true;
+	if (wait->operation && ipcbus_view_type(ipcbus_view_get(value,
+								"error")) == IPCBUS_TYPE_MAP &&
+	    ipcbus_view_int(ipcbus_view_get(ipcbus_view_get(value,
+										"error"), "errno"), &number) &&
+	    number)
+		wait->failed = true;
+}
+
+static int vmctl_wait_control(struct vmctl_context *context,
+				      const char *vm_path, const char *operation_path,
+				      const char *target, uint64_t timeout)
+{
+	struct vmctl_wait_state vm = { 0 }, operation = { .operation = true };
+	uint64_t end = vmctl_now_ms() + timeout;
+	int vm_watch, operation_watch;
+
+	vm_watch = ipcbus_watch_property(context->bus, vm_path, "Status",
+					vmctl_wait_event, &vm);
+	if (vm_watch < 0)
+		return errno == ENOENT ? VMCTL_EXIT_GONE : 1;
+	operation_watch = ipcbus_watch_property(context->bus, operation_path,
+							"Status", vmctl_wait_event,
+							&operation);
+	if (operation_watch < 0 && errno != ENOENT) {
+		ipcbus_close(vm_watch);
+		return 1;
+	}
+	(void)ipcbus_poll(context->bus, 0);
+	for (;;) {
+		uint64_t now = vmctl_now_ms();
+		int wait_ms;
+
+		if (vm.gone)
+			break;
+		if (vm.failed || operation.failed)
+			break;
+		if (!strcmp(vm.state, target)) {
+			ipcbus_close(vm_watch);
+			if (operation_watch >= 0)
+				ipcbus_close(operation_watch);
+			return 0;
+		}
+		if (now >= end)
+			break;
+		wait_ms = (int)(end - now);
+		if (wait_ms > 100)
+			wait_ms = 100;
+		if (ipcbus_poll(context->bus, wait_ms) < 0 && errno != EINTR) {
+			ipcbus_close(vm_watch);
+			if (operation_watch >= 0)
+				ipcbus_close(operation_watch);
+			return 1;
+		}
+	}
+	ipcbus_close(vm_watch);
+	if (operation_watch >= 0)
+		ipcbus_close(operation_watch);
+	if (vm.gone)
+		return VMCTL_EXIT_GONE;
+	if (vm.failed || operation.failed)
+		return VMCTL_EXIT_FAILED;
+	return VMCTL_EXIT_TIMEOUT;
+}
+
 static int make_config(ipcbus_value *config, uint64_t cpus, uint64_t memory,
 			       const char *cmdline, const char *serial, bool console)
 {
@@ -334,30 +450,44 @@ static int create_command(struct vmctl_context *context, int argc, char **argv)
 	name = argv[0];
 	kernel_path = argv[1];
 	for (option = 2; option < argc; option++) {
-		if (!strcmp(argv[option], "--memory") && option + 1 < argc) {
+		if (!strcmp(argv[option], "--memory")) {
+			if (option + 1 >= argc)
+				return invalid_option("--memory", "requires a value");
 			if (!parse_size(argv[++option], &memory))
-				return invalid("invalid --memory");
-		} else if (!strcmp(argv[option], "--cpus") && option + 1 < argc) {
+				return invalid_option("--memory", "has an invalid value");
+		} else if (!strcmp(argv[option], "--cpus")) {
+			if (option + 1 >= argc)
+				return invalid_option("--cpus", "requires a value");
 			if (!parse_u64(argv[++option], &cpus) || !cpus || cpus > INT64_MAX)
-				return invalid("invalid --cpus");
-		} else if (!strcmp(argv[option], "--cmdline") && option + 1 < argc) {
+				return invalid_option("--cpus", "has an invalid value");
+		} else if (!strcmp(argv[option], "--cmdline")) {
+			if (option + 1 >= argc)
+				return invalid_option("--cmdline", "requires a value");
 			cmdline = argv[++option];
-		} else if (!strcmp(argv[option], "--serial") && option + 1 < argc) {
+		} else if (!strcmp(argv[option], "--serial")) {
+			if (option + 1 >= argc)
+				return invalid_option("--serial", "requires a value");
 			serial = argv[++option];
 			if (strcmp(serial, "pl011") && strcmp(serial, "ns16550"))
-				return invalid("--serial must be pl011 or ns16550");
+				return invalid_option("--serial", "must be pl011 or ns16550");
 		} else if (!strcmp(argv[option], "--console")) {
 			console = true;
 			if (!serial)
 				serial = "pl011";
 		} else if (!strcmp(argv[option], "--hold")) {
 			hold = true;
-		} else if (!strcmp(argv[option], "--hold-ms") && option + 1 < argc) {
+		} else if (!strcmp(argv[option], "--hold-ms")) {
+			if (option + 1 >= argc)
+				return invalid_option("--hold-ms", "requires a value");
 			if (!parse_u64(argv[++option], &hold_ms) || hold_ms > 60000)
-				return invalid("invalid --hold-ms");
+				return invalid_option("--hold-ms", "has an invalid value");
 			hold = true;
 		} else {
-			return invalid("unknown create option");
+			char message[96];
+
+			snprintf(message, sizeof(message), "unknown create option %s",
+				 argv[option]);
+			return invalid(message);
 		}
 	}
 	if (strlen(name) == 0 || strlen(name) > 63 || strchr(name, '/') ||
@@ -494,7 +624,7 @@ static int control_command(struct vmctl_context *context, const char *method,
 	char path[256], request[65];
 	uint64_t instance, epoch;
 	int64_t revision;
-	uint64_t timeout = 5000;
+	uint64_t timeout = context->timeout_ms;
 	ipcbus_result status, result;
 	ipcbus_value *arguments;
 	int error;
@@ -505,17 +635,25 @@ static int control_command(struct vmctl_context *context, const char *method,
 	if (error)
 		return fail("invalid VM instance", error);
 	for (int i = 1; i < argc; i++) {
-		if (!strcmp(argv[i], "--timeout") && i + 1 < argc &&
-		    parse_u64(argv[++i], &timeout) && timeout >= 1 && timeout <= 10000)
+		if (!strcmp(argv[i], "--timeout")) {
+			if (i + 1 >= argc)
+				return invalid_option("--timeout", "requires a value");
+			if (!parse_u64(argv[++i], &timeout) || timeout < 1 ||
+			    timeout > 60000)
+				return invalid_option("--timeout", "has an invalid value");
 			continue;
-		return invalid("invalid control option");
+		}
+		return invalid_option(argv[i], "is not valid for this command");
 	}
 	error = info(context, &epoch, NULL);
 	if (error)
 		return fail("read vmmgrd Info", error);
 	error = read_value(context, path, "Status", &status);
-	if (error)
+	if (error) {
+		if (error == ENOENT || error == ESTALE || error == ESRCH)
+			return VMCTL_EXIT_GONE;
 		return fail("read VM Status", error);
+	}
 	if (!ipcbus_view_int(ipcbus_view_get(status.value, "revision"),
 				     &revision) || revision < 1) {
 		ipcbus_result_release(context->bus, &status);
@@ -536,9 +674,12 @@ static int control_command(struct vmctl_context *context, const char *method,
 				ipcbus_value_int(revision));
 	else if (!strcmp(method, "Stop"))
 		ipcbus_value_set(arguments, "timeout_ms",
-				ipcbus_value_int((int64_t)timeout));
+				ipcbus_value_int((int64_t)(timeout > 10000 ? 10000 :
+									 timeout)));
 	error = call_value(context, path, method, arguments, &result);
 	ipcbus_value_free(arguments);
+	if (error == ENOENT || error == ESTALE || error == ESRCH)
+		return VMCTL_EXIT_GONE;
 	if (error)
 		return fail(method, error);
 	if (context->json)
@@ -548,6 +689,22 @@ static int control_command(struct vmctl_context *context, const char *method,
 									result.value, "operation"), NULL);
 		if (operation)
 			printf("%s\n", operation);
+	}
+	if (!error) {
+		const char *operation = ipcbus_view_string(ipcbus_view_get(
+									result.value, "operation"), NULL);
+		int wait_error;
+
+		if (!operation)
+			wait_error = EPROTO;
+		else
+			wait_error = vmctl_wait_control(context, path, operation,
+							!strcmp(method, "Start") ?
+							"running" : "stopped", timeout);
+		if (wait_error) {
+			ipcbus_result_release(context->bus, &result);
+			return wait_error;
+		}
 	}
 	ipcbus_result_release(context->bus, &result);
 	return 0;

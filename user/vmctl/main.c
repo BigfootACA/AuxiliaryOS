@@ -8,14 +8,15 @@
 
 static void usage(void)
 {
-	fputs("usage: vmctl [--json] [--service PATH] [--timeout MS] COMMAND\n"
-	      "  list\n"
-	      "  create NAME KERNEL [--memory BYTES] [--cpus N] [--cmdline TEXT]\n"
-	      "         [--serial pl011|ns16550] [--console] [--hold]\n"
-	      "         [--hold-ms MS]\n"
-	      "  start INSTANCE|PATH\n"
-	      "  stop INSTANCE|PATH [--timeout MS]\n"
-	      "  console INSTANCE|PATH\n", stderr);
+	fputs("usage: vmctl [GLOBAL_OPTIONS] COMMAND\n"
+	      "global options: --json --service PATH --timeout MS\n"
+	      "  vmctl list\n"
+	      "  vmctl create NAME KERNEL [CREATE_OPTIONS]\n"
+	      "    CREATE_OPTIONS: --memory BYTES --cpus N --cmdline TEXT\n"
+	      "      --serial pl011|ns16550 --console --hold --hold-ms MS\n"
+	      "  vmctl start INSTANCE|PATH [--timeout MS]\n"
+	      "  vmctl stop INSTANCE|PATH [--timeout MS]\n"
+	      "  vmctl console INSTANCE|PATH\n", stderr);
 }
 
 int vmctl_main(int argc, char **argv)

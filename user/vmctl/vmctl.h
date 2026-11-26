@@ -7,6 +7,10 @@
 
 #define VMCTL_SERVICE_PATH "/system/vmmgrd"
 
+#define VMCTL_EXIT_TIMEOUT 3
+#define VMCTL_EXIT_GONE 4
+#define VMCTL_EXIT_FAILED 5
+
 struct vmctl_context {
 	int bus;
 	const char *service;
