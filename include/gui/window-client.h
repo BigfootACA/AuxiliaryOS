@@ -19,6 +19,7 @@
 #include<ipcbus-value.h>
 #include<ipcbus.h>
 #include<gui/accessibility.h>
+#include<gui/eink.h>
 #include<gui/geometry.h>
 #include<gui/window-configuration.h>
 #include<gui/safe-area.h>
@@ -364,6 +365,12 @@ struct gui_window_client{
 	int probe_subscription;
 	/* The transport's list of the clients it delivers to. */
 	gui_window_client*listen_next;
+	bool eink_enabled;
+	gui_eink_policy eink_policy;
+	gui_eink_state eink_state;
+	gui_rect eink_damage;
+	bool eink_damage_valid;
+	bool eink_damage_full;
 };
 
 extern void gui_window_client_init(gui_window_client*client);
@@ -490,6 +497,14 @@ extern int gui_window_client_request_frame(
 	uint64_t earliest_ns,uint64_t*accepted_generation
 );
 extern int gui_window_client_cancel_frame(gui_window_client*client,uint64_t cookie);
+/* Bind the client's presentation requests to an E-ink refresh policy. */
+extern int gui_window_client_set_eink(
+	gui_window_client*client,bool enabled
+);
+/* Cancel the current E-ink request while retaining completed refresh history. */
+extern void gui_window_client_eink_cancel(gui_window_client*client);
+/* Discard a pending E-ink request and reset its refresh state. */
+extern void gui_window_client_eink_retire(gui_window_client*client);
 extern int gui_window_client_blit2d_fill(
 	gui_window_client*client,const gui_rect*rect,uint32_t argb,uint64_t cookie
 );

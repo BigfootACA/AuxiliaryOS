@@ -680,6 +680,7 @@ static int aux_lv_handle_event(aux_lv_window*window,const struct window_event*ev
 			aux_lv_reconfigure(window)<0)return -1;
 		break;
 	case WINDOW_EVENT_DESTROYED:
+		gui_window_client_eink_retire(&window->client);
 		window->alive=false;
 		break;
 	default:break;
@@ -780,6 +781,8 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 	window->transparent=options->transparent;
 	window->disable_animations=options->disable_animations;
 	window->alive=true;
+	if(options->partial_flush&&gui_window_client_set_eink(&window->client,true)<0)
+		goto fail;
 	const char*profile=getenv("AUX_LV_GFX2D_PROFILE");
 	window->profile=profile&&strcmp(profile,"0");
 	if(window->profile)window->profile_at=aux_lv_now_us();
@@ -1457,7 +1460,12 @@ int aux_lv_window_set_partial_flush(aux_lv_window*window,bool enabled){
 	if(window->partial_flush==enabled)return 0;
 	previous=window->partial_flush;
 	window->partial_flush=enabled;
+	if(gui_window_client_set_eink(&window->client,enabled)<0){
+		window->partial_flush=previous;
+		return -1;
+	}
 	if(aux_lv_buffers(window)<0){
+		(void)gui_window_client_set_eink(&window->client,previous);
 		window->partial_flush=previous;
 		return -1;
 	}

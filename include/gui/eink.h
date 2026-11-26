@@ -46,5 +46,18 @@ extern int gui_eink_note_present(
 	const gui_eink_policy*policy,gui_eink_state*state,bool full,
 	uint64_t frame,uint64_t now_ms
 );
+extern int gui_eink_can_present(
+	const gui_eink_policy*policy,const gui_eink_state*state,bool full,
+	uint64_t frame,uint64_t now_ms
+);
+extern int gui_eink_cancel(
+	const gui_eink_policy*policy,gui_eink_state*state
+);
+extern int gui_eink_merge(
+	const gui_eink_policy*policy,gui_eink_state*state
+);
+extern int gui_eink_retire(
+	const gui_eink_policy*policy,gui_eink_state*state
+);
 
 #endif

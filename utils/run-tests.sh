@@ -149,6 +149,7 @@ VALID_GROUPS="$VALID_GROUPS readv"
 VALID_GROUPS="$VALID_GROUPS pipe-atomic"
 VALID_GROUPS="$VALID_GROUPS ipcbus"
 VALID_GROUPS="$VALID_GROUPS ff-eink"
+VALID_GROUPS="$VALID_GROUPS gui-window-client"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4 uas"
 VALID_GROUPS="$VALID_GROUPS all-smp4 arm64-register"
@@ -2440,6 +2441,9 @@ run_case "desktop-shell-backoff" 1 yes \
 expect_in "desktop-shell-backoff" "$LOGDIR/desktop-shell-backoff.log" \
 	'desktop-shell backoff selftest: all checks passed' \
 	'a call to an absent service backs off and resets on its return'
+expect_in "gui-window-client" "$LOGDIR/gui-window-client.log" \
+	'gui-window-client-selftest passed' \
+	'window-client E-ink presentation and output lifecycle checks pass'
 
 run_case "desktop-shell-taskbar" 1 yes \
 	"loglevel=6 rdinit=/bin/desktop-shell-taskbar-selftest poweroff_after_test"

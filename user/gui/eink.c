@@ -45,6 +45,29 @@ static int gui_eink_period(const gui_eink_policy*policy,uint64_t*period){
 	return 0;
 }
 
+static int gui_eink_present_validate(
+	const gui_eink_policy*policy,const gui_eink_state*state,bool full,
+	uint64_t frame,uint64_t now_ms
+){
+	uint64_t period;
+	if(!policy||!state||!frame){errno=EINVAL;return -1;}
+	if(full&&gui_eink_validate_damage(
+		policy,0,0,policy->width,policy->height,true
+	)<0){
+		errno=EINVAL;
+		return -1;
+	}
+	if(!full&&gui_eink_full_refresh_due(policy,state)){errno=EAGAIN;return -1;}
+	if(state->pending){errno=ESTALE;return -1;}
+	if(frame<=state->submitted){errno=ESTALE;return -1;}
+	if(gui_eink_period(policy,&period)<0)return -1;
+	if(state->submitted){
+		if(now_ms<state->last_complete_ms){errno=ESTALE;return -1;}
+		if(now_ms-state->last_complete_ms<period){errno=EAGAIN;return -1;}
+	}
+	return 0;
+}
+
 int gui_eink_begin(
 	const gui_eink_policy*policy,gui_eink_state*state,
 	int32_t x,int32_t y,uint32_t width,uint32_t height,bool full,
@@ -89,22 +112,42 @@ int gui_eink_note_present(
 	const gui_eink_policy*policy,gui_eink_state*state,bool full,
 	uint64_t frame,uint64_t now_ms
 ){
-	uint64_t period;
-	if(!policy||!state||!frame){errno=EINVAL;return -1;}
-	if(full&&gui_eink_validate_damage(policy,0,0,policy->width,policy->height,true)<0){
-		errno=EINVAL;
-		return -1;
-	}
-	if(!full&&gui_eink_full_refresh_due(policy,state)){errno=EAGAIN;return -1;}
-	if(state->pending||frame<=state->submitted){errno=ESTALE;return -1;}
-	if(gui_eink_period(policy,&period)<0)return -1;
-	if(state->submitted){
-		if(now_ms<state->last_complete_ms){errno=ESTALE;return -1;}
-		if(now_ms-state->last_complete_ms<period){errno=EAGAIN;return -1;}
-	}
+	if(gui_eink_present_validate(policy,state,full,frame,now_ms)<0)return -1;
 	state->submitted=frame,state->completed=frame;
 	state->last_complete_ms=now_ms;
 	if(full)state->partial_updates=0,state->full_updates++;
 	else state->partial_updates++;
+	return 0;
+}
+
+int gui_eink_can_present(
+	const gui_eink_policy*policy,const gui_eink_state*state,bool full,
+	uint64_t frame,uint64_t now_ms
+){
+	return gui_eink_present_validate(policy,state,full,frame,now_ms);
+}
+
+int gui_eink_cancel(
+	const gui_eink_policy*policy,gui_eink_state*state
+){
+	if(!policy||!state){errno=EINVAL;return -1;}
+	if(state->pending)state->submitted=state->completed;
+	state->complete_ms=0;
+	state->pending=false;
+	state->pending_full=false;
+	return 0;
+}
+
+int gui_eink_merge(
+	const gui_eink_policy*policy,gui_eink_state*state
+){
+	return gui_eink_cancel(policy,state);
+}
+
+int gui_eink_retire(
+	const gui_eink_policy*policy,gui_eink_state*state
+){
+	if(!policy||!state){errno=EINVAL;return -1;}
+	*state=(gui_eink_state){0};
 	return 0;
 }

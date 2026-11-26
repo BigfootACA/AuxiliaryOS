@@ -33,6 +33,8 @@ struct gui_window_listener{
 	gui_window_client*clients;
 };
 
+static void gui_window_client_eink_retire_state(gui_window_client*client);
+
 static gui_window_listener*gui_window_listeners;
 static const gui_window_client_ops gui_window_default_ops;
 
@@ -116,6 +118,7 @@ static void gui_window_bus_events(int bus,int sub,const ipcbus_message*message,v
 			client->display_endpoint_id=0,client->display_endpoint_valid=false;
 			client->hangup=true,client->ui_probe_changed=true;
 			if(client->activity)client->activity_lost=true;
+			gui_window_client_eink_retire_state(client);
 			gui_window_activity_unlock(client);
 		}
 		break;
@@ -526,6 +529,7 @@ void gui_window_client_deliver_lost(gui_window_client*client){
 	gui_window_activity_lock(client);
 	client->display_endpoint_id=0,client->display_endpoint_valid=false;
 	if(client->activity&&client->activity!=WINDOW_ACTIVITY_DESTROYED)client->activity_lost=true;
+	gui_window_client_eink_retire_state(client);
 	event=gui_window_lost_event(client);
 	event.flags|=WINDOW_EVENT_FRAME_LOST;
 	gui_window_client_deliver(client,&event,1);
@@ -609,6 +613,73 @@ static void gui_window_client_reset_state(gui_window_client*client){
 	client->ui_probe_valid=false;
 	client->probe_subscription=-1;
 	client->listen_next=NULL;
+	client->eink_enabled=false;
+	client->eink_policy=(gui_eink_policy){0};
+	client->eink_state=(gui_eink_state){0};
+	client->eink_damage=(gui_rect){0};
+	client->eink_damage_valid=false;
+	client->eink_damage_full=false;
+}
+
+static void gui_window_client_eink_clear_damage(gui_window_client*client){
+	client->eink_damage=(gui_rect){0};
+	client->eink_damage_valid=false;
+	client->eink_damage_full=false;
+}
+
+static void gui_window_client_eink_retire_state(gui_window_client*client){
+	if(!client||!client->eink_enabled)return;
+	(void)gui_eink_retire(&client->eink_policy,&client->eink_state);
+	gui_window_client_eink_clear_damage(client);
+}
+
+static void gui_window_client_eink_cancel_state(gui_window_client*client){
+	if(!client||!client->eink_enabled)return;
+	(void)gui_eink_cancel(&client->eink_policy,&client->eink_state);
+	gui_window_client_eink_clear_damage(client);
+}
+
+static int gui_window_client_eink_reconfigure(gui_window_client*client){
+	gui_eink_policy policy;
+	if(!client->eink_enabled)return 0;
+	if(gui_eink_policy_init(&policy,client->info.width,client->info.height)<0)
+		return -1;
+	gui_window_client_eink_retire_state(client);
+	client->eink_policy=policy;
+	return 0;
+}
+
+static int gui_window_client_eink_merge_damage(
+	gui_window_client*client,const gui_rect*rect
+){
+	uint64_t right,bottom,old_right,old_bottom;
+	if(!client->eink_enabled)return 0;
+	if(gui_eink_merge(&client->eink_policy,&client->eink_state)<0)return -1;
+	if(!rect){
+		client->eink_damage=(gui_rect){
+			0,0,client->eink_policy.width,client->eink_policy.height
+		};
+		client->eink_damage_valid=true;
+		client->eink_damage_full=true;
+		return 0;
+	}
+	if(!client->eink_damage_valid){
+		client->eink_damage=*rect;
+		client->eink_damage_valid=true;
+		return 0;
+	}
+	if(client->eink_damage_full)return 0;
+	right=(uint64_t)rect->x+rect->width;
+	bottom=(uint64_t)rect->y+rect->height;
+	old_right=(uint64_t)client->eink_damage.x+client->eink_damage.width;
+	old_bottom=(uint64_t)client->eink_damage.y+client->eink_damage.height;
+	if(rect->x<client->eink_damage.x)client->eink_damage.x=rect->x;
+	if(rect->y<client->eink_damage.y)client->eink_damage.y=rect->y;
+	if(right>old_right)old_right=right;
+	if(bottom>old_bottom)old_bottom=bottom;
+	client->eink_damage.width=(uint32_t)(old_right-client->eink_damage.x);
+	client->eink_damage.height=(uint32_t)(old_bottom-client->eink_damage.y);
+	return 0;
 }
 
 void gui_window_client_init(gui_window_client*client){
@@ -889,6 +960,7 @@ static bool gui_window_parse_open(ipcbus_view value,void*result){
 /* Gives back what the client keeps open, the output's side aside. */
 static void gui_window_client_drop(gui_window_client*client){
 	if(client->activity_watch>=0)(void)ipcbus_close(client->activity_watch);
+	gui_window_client_eink_retire_state(client);
 	if(client->buffer.fd>=0)(void)close(client->buffer.fd);
 	if(client->scratch_mapping)(void)munmap(client->scratch_mapping,(size_t)client->scratch.size);
 	if(client->scratch.fd>=0)(void)close(client->scratch.fd);
@@ -1365,6 +1437,7 @@ int gui_window_client_destroy(gui_window_client*client){
 	gui_window_activity_lock(client);
 	gui_window_args(client,&args);
 	if(gui_window_call(client,"Destroy",&args,NULL)<0){gui_window_activity_unlock(client);return -1;}
+	gui_window_client_eink_retire_state(client);
 	(void)gui_window_client_unmap(client);
 	gui_window_client_forget_buffer(client);
 	client->created=false,client->info_valid=false;
@@ -1418,7 +1491,8 @@ int gui_window_client_resize(
 	mapped=client->mapping!=NULL;
 	if(mapped&&gui_window_client_unmap(client)<0)return -1;
 	if(gui_window_client_get_info(client,NULL)<0)return -1;
-	if(mapped)return gui_window_client_map(client);
+	if(mapped&&gui_window_client_map(client)<0)return -1;
+	if(client->eink_enabled&&gui_window_client_eink_reconfigure(client)<0)return -1;
 	return 0;
 }
 
@@ -1491,7 +1565,10 @@ int gui_window_client_damage(
 		return -1;
 	}
 	gui_window_arg_int(&args,"cookie",(int64_t)cookie);
-	if(gui_window_call(client,"Damage",&args,NULL)==0)return 0;
+	if(gui_window_call(client,"Damage",&args,NULL)==0){
+		if(gui_window_client_eink_merge_damage(client,rect)<0)return -1;
+		return 0;
+	}
 	saved=errno;
 	/* A rectangle out of a window that shrank meanwhile: the buffer drawn is not the window's any more. */
 	if(saved==EINVAL&&client->mapping){
@@ -1524,14 +1601,72 @@ int gui_window_client_present(
 ){
 	ipcbus_writer args;
 	uint64_t presented=0;
+	bool force_full=upload_full;
+	struct timespec now;
 	if(gui_window_client_require_window(client)<0)return -1;
 	if(client->mapping_stale){errno=EAGAIN;return -1;}
+	if(client->eink_enabled){
+		clock_gettime(CLOCK_MONOTONIC,&now);
+		if(!client->eink_damage_valid){
+			client->eink_damage=(gui_rect){
+				0,0,client->eink_policy.width,client->eink_policy.height
+			};
+			client->eink_damage_valid=true;
+			client->eink_damage_full=true;
+		}
+		force_full|=client->eink_damage_full||
+			gui_eink_full_refresh_due(
+				&client->eink_policy,&client->eink_state
+			);
+		if(gui_eink_can_present(
+			&client->eink_policy,&client->eink_state,force_full,
+			client->info.frame+1,(uint64_t)now.tv_sec*1000U+
+				(uint64_t)now.tv_nsec/1000000U
+		)<0)return -1;
+	}
 	gui_window_args(client,&args);
-	if(upload_full)gui_window_arg_bool(&args,"full",true);
+	if(force_full)gui_window_arg_bool(&args,"full",true);
 	gui_window_arg_int(&args,"cookie",(int64_t)cookie);
-	if(gui_window_call_parse(client,"Present",&args,gui_window_parse_frame,&presented)<0)return -1;
+	if(gui_window_call_parse(client,"Present",&args,gui_window_parse_frame,&presented)<0){
+		/* A rejected request must not leave its merged damage queued. */
+		gui_window_client_eink_cancel_state(client);
+		return -1;
+	}
 	if(frame)*frame=presented;
 	if(client->info_valid)client->info.frame=presented;
+	if(client->eink_enabled){
+		clock_gettime(CLOCK_MONOTONIC,&now);
+		if(gui_eink_note_present(
+			&client->eink_policy,&client->eink_state,force_full,
+			presented,(uint64_t)now.tv_sec*1000U+
+				(uint64_t)now.tv_nsec/1000000U
+		)<0){
+			int saved=errno;
+			/* The output answered, but the policy could not retire that frame. */
+			gui_window_client_eink_retire_state(client);
+			errno=saved;
+			return -1;
+		}
+		gui_window_client_eink_clear_damage(client);
+	}
+	return 0;
+}
+
+int gui_window_client_set_eink(
+	gui_window_client*client,bool enabled
+){
+	gui_eink_policy policy;
+	if(!client||!gui_window_client_is_open(client)){errno=EINVAL;return -1;}
+	if(!enabled){
+		gui_window_client_eink_retire_state(client);
+		client->eink_enabled=false;
+		return 0;
+	}
+	if(!client->info_valid&&gui_window_client_get_info(client,NULL)<0)return -1;
+	if(gui_eink_policy_init(&policy,client->info.width,client->info.height)<0)return -1;
+	gui_window_client_eink_retire_state(client);
+	client->eink_policy=policy;
+	client->eink_enabled=true;
 	return 0;
 }
 
@@ -1567,6 +1702,13 @@ int gui_window_client_cancel_frame(gui_window_client*client,uint64_t cookie){
 		client->frame_request_cookie=0;
 	}
 	return 0;
+}
+void gui_window_client_eink_retire(gui_window_client*client){
+	gui_window_client_eink_retire_state(client);
+}
+
+void gui_window_client_eink_cancel(gui_window_client*client){
+	gui_window_client_eink_cancel_state(client);
 }
 
 int gui_window_client_blit2d_fill(
@@ -1676,6 +1818,7 @@ static int gui_window_client_apply_event(
 	else if(event->type==WINDOW_EVENT_FRAME&&client->info_valid)client->info.frame=event->frame;
 	else if(event->type==WINDOW_EVENT_DESTROYED){
 		/* The pixels stay mapped until the client lets them go. */
+		gui_window_client_eink_retire_state(client);
 		client->created=false,client->info_valid=false;
 		client->info=(gui_window_info){0};
 		gui_window_client_forget_buffer(client);
@@ -1803,7 +1946,11 @@ static int gui_window_client_pop_event(gui_window_client*client,struct window_ev
 			return r;
 		}
 	}
-	if(client->hangup){errno=EPIPE;return -1;}
+	if(client->hangup){
+		gui_window_client_eink_retire_state(client);
+		errno=EPIPE;
+		return -1;
+	}
 	return 0;
 }
 
