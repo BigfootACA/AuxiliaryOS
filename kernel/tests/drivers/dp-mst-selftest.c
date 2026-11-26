@@ -53,6 +53,7 @@ struct mst_fixture {
 	uint8_t mode_port;
 	uint8_t edid_port;
 	uint8_t powered_port;
+	uint16_t powered_ports;
 	unsigned int power_ups;
 	unsigned int power_downs;
 	unsigned int power_down_naks;
@@ -144,12 +145,14 @@ static int fixture_reply(struct mst_fixture *fixture)
 		if (request[0] == DISPLAY_DP_MST_POWER_UP_PHY) {
 			fixture->powered_port = request[1] >> 4;
 			fixture->power_ups++;
+			fixture->powered_ports |= BIT(request[1] >> 4);
 		} else {
 			fixture->power_downs++;
 			if (fixture->power_down_naks) {
 				fixture->power_down_naks--;
 				reply[0] |= 0x80;
-			}
+			} else
+				fixture->powered_ports &= ~BIT(request[1] >> 4);
 		}
 		reply[1] = request[1];
 		fixture->response_size = 2;
@@ -1302,7 +1305,8 @@ static int mst_port_selftest(void)
 		      "retain selected PHY power or roll back invalid EDID");
 		error = qcom_dp_mst_shutdown(dp);
 		check(!error && !dp->mst_port_powered && !fixture->enabled &&
-		      fixture->power_downs == fixture->power_ups,
+		      !fixture->powered_ports &&
+		      fixture->power_downs >= fixture->power_ups,
 		      "shutdown releases all terminal PHY power and branch state");
 		if (error)
 			goto out;
@@ -1312,6 +1316,56 @@ static int mst_port_selftest(void)
 			goto out;
 		dp->aux_registered = false;
 	}
+	memzero(fixture, sizeof(*fixture));
+	memzero(dp, sizeof(*dp));
+	fixture->aux = (display_dp_aux) {
+		.dev = &fixture->dev, .name = "mst-link-loss-fixture",
+		.ops = &fixture_ops, .private = fixture,
+	};
+	error = display_dp_aux_register(&fixture->aux);
+	if (error)
+		goto out;
+	dp->variant = &variant;
+	dp->dev = &fixture->dev;
+	dp->aux_registered = true;
+	dp->mst_only = true;
+	display_dp_mst_init(&dp->mst, &fixture->aux);
+	error = display_dp_mst_enable(&dp->mst, true);
+	if (!error)
+		error = qcom_dp_mst_port_power(dp, 1, true);
+	if (!error)
+		error = qcom_dp_mst_port_power(dp, 2, true);
+	if (error)
+		goto out;
+	dp->mst_port = 1;
+	dp->mst_port_powered = true;
+	dp->streams[0] = (qcom_dp_stream) {
+		.mst_port = 2, .port_powered = true, .streaming = true,
+		.payload = { .port = 2, .local = true, .remote = true },
+	};
+	/* The third bit models an ambiguous power-up that also awaits checked cleanup. */
+	dp->mst_powered_ports |= BIT(3);
+	fixture->powered_ports |= BIT(3);
+	qcom_dp_mst_link_lost(dp);
+	check(dp->mst_powered_ports == (BIT(1) | BIT(2) | BIT(3)) && !dp->mst_port_powered &&
+	      !dp->streams[0].port_powered && !dp->streams[0].streaming &&
+	      !dp->streams[0].payload.local && !dp->streams[0].payload.remote,
+	      "link loss clears remote stream state but keeps powered-port cleanup obligations");
+	error = qcom_dp_mst_shutdown(dp);
+	check(error == ENODEV && dp->mst_powered_ports == (BIT(1) | BIT(2) | BIT(3)) &&
+	      fixture->powered_ports == (BIT(1) | BIT(2) | BIT(3)),
+	      "a failed post-link-loss power-down keeps ordinary and ambiguous obligations");
+	error = display_dp_mst_enable(&dp->mst, true);
+	if (!error)
+		error = qcom_dp_mst_shutdown(dp);
+	check(!error && !dp->mst_powered_ports && !fixture->powered_ports && !fixture->enabled,
+	      "shutdown after link recovery completes checked powered-port cleanup");
+	if (error)
+		goto out;
+	error = display_dp_aux_unregister(&fixture->aux);
+	if (error)
+		goto out;
+	dp->aux_registered = false;
 	{
 		qcom_dp_stream *stream = &dp->streams[0];
 

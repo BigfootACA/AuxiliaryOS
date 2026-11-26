@@ -386,6 +386,7 @@ typedef struct qcom_dp{
 	bool connected;
 	bool mst_only;
 	bool mst_port_powered;
+	uint16_t mst_powered_ports;
 	bool mst_source_programmed;
 	bool mst_stream_configured;
 	bool test_pattern;
@@ -472,6 +473,7 @@ extern int qcom_dp_tpg_start(qcom_dp *dp, const display_timing *mode);
 extern int qcom_dp_tpg_stop(qcom_dp *dp);
 extern void qcom_dp_hardware_init(qcom_dp*dp);
 extern int qcom_dp_mst_probe(qcom_dp *dp);
+extern int qcom_dp_mst_port_power(qcom_dp *dp, uint8_t port, bool enabled);
 extern int qcom_dp_mst_prepare(qcom_dp *dp, const display_timing *mode);
 extern int qcom_dp_mst_source(qcom_dp *dp, const display_timing *mode);
 extern void qcom_dp_mst_stream_config(qcom_dp *dp, bool enabled);
@@ -493,6 +495,7 @@ extern int qcom_dp_mst_stream_enable(qcom_dp *dp, unsigned int index,
 extern int qcom_dp_mst_stream_retire(qcom_dp *dp, unsigned int index);
 extern int qcom_dp_mst_stream_stop(qcom_dp *dp, unsigned int index);
 extern void qcom_dp_mst_streams_lost(qcom_dp *dp);
+extern void qcom_dp_mst_link_lost(qcom_dp *dp);
 extern bool qcom_dp_mst_port_plugged(qcom_dp *dp, uint8_t port);
 extern int qcom_dp_read_modes(qcom_dp *dp, uint8_t port, display_timing *modes,
 			      size_t capacity);

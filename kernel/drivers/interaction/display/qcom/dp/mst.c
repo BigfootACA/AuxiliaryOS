@@ -18,6 +18,22 @@ static bool mst_edid_valid(const uint8_t data[128])
 	return !(sum & 0xff);
 }
 
+int qcom_dp_mst_port_power(qcom_dp *dp, uint8_t port, bool enabled)
+{
+	int error;
+
+	if (!dp || port > 15)
+		return EINVAL;
+	error = display_dp_mst_port_power(&dp->mst, port, enabled);
+	if (error)
+		return error;
+	if (enabled)
+		dp->mst_powered_ports |= BIT(port);
+	else
+		dp->mst_powered_ports &= ~BIT(port);
+	return 0;
+}
+
 static void mst_assign_streams(qcom_dp *dp)
 {
 	uint32_t used = BIT(dp->mst_port);
@@ -123,8 +139,9 @@ int qcom_dp_mst_probe(qcom_dp *dp)
 		if (dp->mst_preferred_port && port->number != dp->mst_preferred_port)
 			continue;
 		dp->mst_port = port->number;
-		dp->mst_port_powered = true;
-		error = display_dp_mst_port_power(&dp->mst, dp->mst_port, true);
+		error = qcom_dp_mst_port_power(dp, dp->mst_port, true);
+		if (!error)
+			dp->mst_port_powered = true;
 		if (!error)
 			error = display_dp_mst_read_edid(&dp->mst, dp->mst_port, 0, edid);
 		if (!error && mst_edid_valid(edid)) {
@@ -142,7 +159,7 @@ int qcom_dp_mst_probe(qcom_dp *dp)
 				return 0;
 			}
 		}
-		error = display_dp_mst_port_power(&dp->mst, dp->mst_port, false);
+		error = qcom_dp_mst_port_power(dp, dp->mst_port, false);
 		if (error && error != EREMOTEIO)
 			return error;
 		dp->mst_port_powered = false;
@@ -389,11 +406,14 @@ int qcom_dp_mst_shutdown(qcom_dp *dp)
 	error = qcom_dp_mst_release_payload(dp);
 	if (error)
 		return error;
-	if (dp->mst_port_powered) {
-		error = display_dp_mst_port_power(&dp->mst, dp->mst_port, false);
+	for (uint8_t port = 1; port <= 15; port++) {
+		if (!(dp->mst_powered_ports & BIT(port)))
+			continue;
+		error = qcom_dp_mst_port_power(dp, port, false);
 		if (error)
 			return error;
-		dp->mst_port_powered = false;
+		if (port == dp->mst_port)
+			dp->mst_port_powered = false;
 	}
 	return display_dp_mst_disable(&dp->mst);
 }
@@ -489,7 +509,7 @@ int qcom_dp_mst_stream_prepare(qcom_dp *dp, unsigned int index, const display_ti
 	if (stream->payload.local || stream->payload.remote || stream->source_programmed)
 		return EBUSY;
 	if (!stream->port_powered) {
-		error = display_dp_mst_port_power(&dp->mst, stream->mst_port, true);
+		error = qcom_dp_mst_port_power(dp, stream->mst_port, true);
 		if (error)
 			return error;
 		stream->port_powered = true;
@@ -608,7 +628,7 @@ int qcom_dp_mst_stream_stop(qcom_dp *dp, unsigned int index)
 	if (error)
 		return error;
 	if (stream->port_powered && dp->mst.enabled) {
-		error = display_dp_mst_port_power(&dp->mst, stream->mst_port, false);
+		error = qcom_dp_mst_port_power(dp, stream->mst_port, false);
 		if (error)
 			return error;
 	}
@@ -628,4 +648,19 @@ void qcom_dp_mst_streams_lost(qcom_dp *dp)
 		stream->source_programmed = false;
 		stream->streaming = false;
 	}
+}
+
+/* Remote payloads disappear with the link; source power cleanup still needs a checked retry. */
+void qcom_dp_mst_link_lost(qcom_dp *dp)
+{
+	if (!dp)
+		return;
+	if (dp->aux_registered)
+		display_dp_mst_link_lost(&dp->mst);
+	memzero(&dp->payload, sizeof(dp->payload));
+	qcom_dp_mst_streams_lost(dp);
+	dp->mst_port_powered = false;
+	dp->mst_source_programmed = false;
+	dp->mst_drain_pending = false;
+	dp->mst_retire_error = 0;
 }

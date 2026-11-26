@@ -143,14 +143,7 @@ static int dp_event_release_link(void *private)
 		dp->phy_initialized = false;
 	}
 	if (dp->mst_only) {
-		if (dp->aux_registered)
-			display_dp_mst_link_lost(&dp->mst);
-		memzero(&dp->payload, sizeof(dp->payload));
-		qcom_dp_mst_streams_lost(dp);
-		dp->mst_port_powered = false;
-		dp->mst_source_programmed = false;
-		dp->mst_drain_pending = false;
-		dp->mst_retire_error = 0;
+		qcom_dp_mst_link_lost(dp);
 	}
 	dp->streaming = false;
 	dp->sink.stream_enabled = false;

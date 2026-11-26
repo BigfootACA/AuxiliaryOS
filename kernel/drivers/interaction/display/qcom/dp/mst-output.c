@@ -104,7 +104,7 @@ static int stream_connector_get_modes(display_connector *connector, display_timi
 		return -ENODEV;
 	/* Remote EDID reads need the branch port powered. */
 	if (!stream->port_powered) {
-		r = display_dp_mst_port_power(&dp->mst, stream->mst_port, true);
+		r = qcom_dp_mst_port_power(dp, stream->mst_port, true);
 		if (r)
 			return -r;
 		stream->port_powered = true;
