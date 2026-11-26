@@ -31,13 +31,31 @@ bool desktop_shell_car_home_state_normalize(
 	bool search_visible,size_t page_first,size_t page_shown,size_t count,
 	char*search_query,size_t*search_length,size_t*selection
 ){
-	if(!page_shown||!count||!selection)return false;
-	if(*selection==DESKTOP_SHELL_KEYBOARD_NO_INDEX||*selection>=count){
-		*selection=page_first;
-		return true;
+	bool changed=false;
+	if(!search_visible&&search_length&&*search_length){
+		desktop_shell_search_query_clear(search_query,search_length);
+		changed=true;
 	}
-	(void)search_visible;
-	(void)search_query;
-	(void)search_length;
-	return false;
+	if(!selection)return changed;
+	if(!count){
+		if(*selection!=DESKTOP_SHELL_KEYBOARD_NO_INDEX){
+			*selection=DESKTOP_SHELL_KEYBOARD_NO_INDEX;
+			changed=true;
+		}
+		return changed;
+	}
+	if(!page_shown)return changed;
+	if(page_first>=count){
+		if(*selection!=DESKTOP_SHELL_KEYBOARD_NO_INDEX){
+			*selection=DESKTOP_SHELL_KEYBOARD_NO_INDEX;
+			changed=true;
+		}
+		return changed;
+	}
+	if(*selection==DESKTOP_SHELL_KEYBOARD_NO_INDEX||*selection<page_first||
+		*selection-page_first>=page_shown||*selection>=count){
+		*selection=page_first;
+		changed=true;
+	}
+	return changed;
 }

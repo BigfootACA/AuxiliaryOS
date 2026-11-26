@@ -8161,6 +8161,7 @@ static void shell_build_car_home(shell_state*state){
 	uint32_t dpi,edge,pager_h,workspace_h,layout_h;
 	desktop_shell_launcher_page page;
 	lv_obj_t*grid;
+	bool search_reset;
 	if(!state)return;
 	dpi=state->prefs.dpi<160U?160U:state->prefs.dpi;
 	edge=shell_prefs_scale(24U,dpi);
@@ -8177,10 +8178,12 @@ static void shell_build_car_home(shell_state*state){
 	shell_clear_children(state->mobile_workspace);
 	lv_obj_set_style_bg_color(state->mobile_workspace,state->theme.background,0);
 	lv_obj_set_style_bg_opa(state->mobile_workspace,LV_OPA_COVER,0);
+	search_reset=state->search_query_length>0;
 	(void)desktop_shell_car_home_state_normalize(
 		false,0,0,state->apps.filtered_count,state->search_query,
 		&state->search_query_length,&state->launcher_selection
 	);
+	if(search_reset&&!state->search_query_length)shell_filter_apps(state);
 	state->car_layout=desktop_shell_car_layout_make(
 		state->width,layout_h,state->apps.filtered_count,dpi,state->launcher_page
 	);
