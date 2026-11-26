@@ -125,7 +125,8 @@ static fuse_request*fuse_request_new(const void*in,size_t size,size_t capacity,b
 static bool fuse_space(fuse_connection*c){
 	bool ready;
 	spinlock_lock(&c->lock);
-	ready=c->aborted||c->pending<c->congestion_threshold;
+	ready=fuse_queue_has_space(c->pending,c->max_background,
+		c->congestion_threshold,c->aborted);
 	spinlock_unlock(&c->lock);
 	return ready;
 }

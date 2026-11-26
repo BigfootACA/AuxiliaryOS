@@ -196,6 +196,14 @@ static int fuse_selftest(void){
 		number==16&&
 		ipcbus_view_int(ipcbus_view_get(value,"congestion_threshold"),
 		&number)&&number==12,"Limits reports the committed values");
+	check(fuse_queue_has_space(0,1,0,false),
+		"a zero congestion threshold admits an empty queue");
+	check(!fuse_queue_has_space(1,1,0,false),
+		"a zero congestion threshold still waits at max_background");
+	check(!fuse_queue_has_space(1,1,1,false),
+		"a nonzero congestion threshold keeps its strict boundary");
+	check(fuse_queue_has_space(1,1,0,true),
+		"an aborted FUSE connection wakes a full queue");
 	check(!recv_changed(conn,&max_background,&threshold,&connected,&aborted)&&
 		max_background==16&&threshold==12&&connected&&!aborted,
 		"changing limits publishes private connection state");

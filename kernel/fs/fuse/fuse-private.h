@@ -14,6 +14,13 @@
 #define FUSE_MAX_READ (FUSE_MAX_REQUEST-sizeof(fuse_out_header))
 #define FUSE_SUPER_MAGIC 0x65735546U
 
+static inline bool fuse_queue_has_space(
+	uint32_t pending,uint32_t max_background,
+	uint32_t congestion_threshold,bool aborted
+){
+	return aborted||pending<(congestion_threshold?:max_background);
+}
+
 typedef struct fuse_transport fuse_transport;
 typedef struct fuse_super fuse_super;
 typedef struct fuse_inode fuse_inode;
