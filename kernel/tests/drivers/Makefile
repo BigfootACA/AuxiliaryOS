@@ -395,6 +395,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-rpmh-regulator-sel
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-power-binding-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dsi-splash-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dsi-handoff-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/hdmirx-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-storage-dt-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-sdhci-binding-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-uartdm-binding-selftest.c.o

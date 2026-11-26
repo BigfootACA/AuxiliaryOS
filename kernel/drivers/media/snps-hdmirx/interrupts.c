@@ -102,15 +102,6 @@ bool hdmirx_dma_irq(unsigned irq,void*argument){
 		wake=true;
 	}else{
 		spinlock_lock(&rx->state_lock);
-		if(rx->streaming&&(status&LINE_FLAG_INT_EN)){
-			rx->line_flag_count++;
-			if(!rx->interlaced||!(rx->line_flag_count&1U)){
-				next=rx->active_buffer^1U;
-				rx->pending_buffer=next;
-				rx->pending_valid=true;
-				program=true;
-			}
-		}
 		if(rx->streaming&&(status&HDMIRX_DMA_IDLE_INT)&&rx->pending_valid&&(!rx->interlaced||!(rx->line_flag_count&1U))){
 			rx->completed_buffer=rx->active_buffer;
 			rx->active_buffer=rx->pending_buffer;
@@ -119,6 +110,15 @@ bool hdmirx_dma_irq(unsigned irq,void*argument){
 				rx->sequence++;
 				rx->frame_timestamp_ms=timer_read_milliseconds();
 				wake=true;
+			}
+		}
+		if(rx->streaming&&(status&LINE_FLAG_INT_EN)){
+			rx->line_flag_count++;
+			if(!rx->interlaced||!(rx->line_flag_count&1U)){
+				next=rx->active_buffer^1U;
+				rx->pending_buffer=next;
+				rx->pending_valid=true;
+				program=true;
 			}
 		}
 		spinlock_unlock(&rx->state_lock);
