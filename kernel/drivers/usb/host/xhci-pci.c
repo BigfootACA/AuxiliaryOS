@@ -226,7 +226,8 @@ static void xhci_pci_trace_failure(pci_dev *pdev, const char *stage, int error)
 }
 
 bool xhci_pci_should_retain(const xhci_controller*xhci){
-	return xhci&&__atomic_load_n(&xhci->dma_retained,__ATOMIC_ACQUIRE);
+	return xhci&&(__atomic_load_n(&xhci->dma_retained,__ATOMIC_ACQUIRE)||
+		__atomic_load_n(&xhci->dead,__ATOMIC_ACQUIRE));
 }
 
 bool xhci_pci_remove_retains(xhci_controller*xhci){
@@ -249,11 +250,17 @@ static int xhci_pci_probe(pci_dev*pdev,const struct pci_device_id*id){
 	xhci=pci_get_drvdata(pdev);
 	if(xhci){
 		if(xhci_pci_should_retain(xhci)){
-			pci_clear_master(pdev);
-			log_warn("%s: DMA retained, controller not quiesced",pdev->name);
-			RET(EIO);
+			r=xhci_controller_destroy(xhci);
+			if(r||xhci_pci_should_retain(xhci)){
+				pci_clear_master(pdev);
+				log_warn("%s: DMA retained, controller not quiesced",pdev->name);
+				RET(r?:EIO);
+			}
+			pci_set_drvdata(pdev,NULL);
+			free(xhci);
+			xhci=NULL;
 		}
-		RET(EBUSY);
+		else RET(EBUSY);
 	}
 	if(unlikely(!(xhci=zalloc(sizeof(*xhci)))))RET(ENOMEM);
 	r = pci_enable_device(pdev);
@@ -333,8 +340,11 @@ static void xhci_pci_remove(pci_dev*pdev){
 	int r;
 	if(!xhci)return;
 	if(xhci_pci_remove_retains(xhci)){
-		(void)xhci_controller_destroy(xhci);
-		log_warn("%s: DMA retained, controller not quiesced",pdev->name);
+		r=xhci_controller_destroy(xhci);
+		if(!r&&!xhci_pci_should_retain(xhci)){
+			pci_set_drvdata(pdev,NULL);
+			free(xhci);
+		}else log_warn("%s: DMA retained, controller not quiesced",pdev->name);
 		return;
 	}
 	/* PCI core normally calls quiesce first.  Avoid touching controller MMIO

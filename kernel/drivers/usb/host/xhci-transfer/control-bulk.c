@@ -260,7 +260,8 @@ int xhci_submit_urb(usb_hcd*hcd,usb_urb*urb){
 	unsigned locked=0;
 	bool reconfigure;
 	int r;
-	if(unlikely(!xhci||!xdev||!xhci->running))RET(ENODEV);
+	if(unlikely(!xhci||!xdev||!__atomic_load_n(&xhci->running,__ATOMIC_ACQUIRE)||
+		__atomic_load_n(&xhci->submissions_blocked,__ATOMIC_ACQUIRE)))RET(ENODEV);
 	dci=urb->type==USB_TRANSFER_CONTROL?1:
 		(uint8_t)((urb->endpoint_address&USB_ENDPOINT_NUMBER_MASK)*2U+!!(urb->endpoint_address&USB_DIR_IN));
 	if(dci>=XHCI_MAX_ENDPOINT_CONTEXTS)RET(EINVAL);
