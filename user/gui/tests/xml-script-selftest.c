@@ -565,6 +565,20 @@ static char*xml_with_malformed_prefix(const char*prefix,unsigned count,
 	return text;
 }
 
+static char*xml_with_attribute_flood(unsigned count){
+	size_t capacity=(size_t)count*16U+128U;
+	char*text=malloc(capacity);
+	size_t used=0;
+	if(!text)return NULL;
+	used+=(size_t)snprintf(text+used,capacity-used,
+		"<component><view name=\"root\"");
+	for(unsigned index=0;index<count;index++)
+		used+=(size_t)snprintf(text+used,capacity-used,
+			" a%u=\"x\"",index);
+	snprintf(text+used,capacity-used,"/></component>");
+	return text;
+}
+
 static void test_limits(lv_obj_t*parent){
 	aux_lv_xml_diag diag;
 	aux_lv_xml_doc*doc;
@@ -720,6 +734,26 @@ static void test_limits(lv_obj_t*parent){
 			"a counted declaration prefix is rejected without overread");
 		aux_lv_xml_close(doc);
 	}
+	doc=load_xml(parent,
+		"<component><view name=\"root\"/></component><extra/>",
+		"<multiple-roots.xml>",NULL,&diag);
+	check(!doc&&diag.error==EINVAL&&diag.preflight_failed,
+		"multiple document roots are rejected before DOM construction");
+	aux_lv_xml_close(doc);
+	text=xml_with_attribute_flood(129U);
+	check(text!=NULL,"the attribute-flood fixture allocates");
+	if(text){
+		doc=load_xml(parent,text,"<attribute-flood.xml>",NULL,&diag);
+		check(!doc&&diag.error==E2BIG&&diag.preflight_failed,
+			"excessive attributes are rejected before DOM construction");
+		aux_lv_xml_close(doc);free(text);
+	}
+	doc=load_xml(parent,
+		"<component><view name=\"root\"><1invalid/></view></component>",
+		"<invalid-name.xml>",NULL,&diag);
+	check(!doc&&diag.error==EINVAL&&diag.preflight_failed,
+		"invalid element names are rejected before DOM construction");
+	aux_lv_xml_close(doc);
 	check(lv_obj_get_child_count(parent)==0,"failed limit loads leave no widgets");
 }
 
@@ -1090,6 +1124,22 @@ static void test_property_bridge(lv_obj_t*parent){
 			aux_lv_script_ui_unbind_property(ui,"denied")==0&&
 			aux_lv_script_ui_property_bindings(ui)==0,
 			"unbinding all subjects drains queued source watches atomically");
+		check(eval_script(&state,&script_js,
+			"sys.call('ui.text',sys.call('ui.find','one'),'detached');",
+			"<unbind-edit.js>",
+			"an unbound display can be changed before it is rebound"),
+			"an unbound display can be changed before it is rebound");
+		check(!aux_lv_script_ui_bind_property(ui,"count","count")&&
+			aux_lv_script_ui_dispatch(ui,8)==0&&
+			eval_script(&state,&script_js,
+				"if(sys.call('ui.text',sys.call('ui.find','one'))!=='23')"
+				" throw new Error('stale');",
+				"<same-source-rebind.js>",
+				"rebinding the same source reapplies its current property value"),
+			"rebinding the same source reapplies its current property value");
+		check(aux_lv_script_ui_unbind_property(ui,"count")==0&&
+			aux_lv_script_ui_property_bindings(ui)==0,
+			"the same-source rebind can be drained again");
 		{
 			aux_lv_script_ui_property_source replacement=sources[0];
 			replacement.alias="replacement";
