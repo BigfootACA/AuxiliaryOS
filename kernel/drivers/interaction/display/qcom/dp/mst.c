@@ -134,7 +134,7 @@ int qcom_dp_mst_probe(qcom_dp *dp)
 						ARRAY_SIZE(modes), &mode_count);
 			if (error == ENOSPC && mode_count)
 				error = 0;
-			if (!error && (!dp->mst_preferred_port || mode_count)) {
+			if (!error && (dp->mst_preferred_port || mode_count)) {
 				dev_dbg(dp->dev, "MST branch: %u ports, selected port %u, PBN %u/%u",
 					 dp->mst.root.port_count, dp->mst_port,
 					 port->available_pbn, port->full_pbn);
