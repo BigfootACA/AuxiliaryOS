@@ -56,10 +56,19 @@ typedef struct fastrpc_user fastrpc_user;
 typedef struct fastrpc_context fastrpc_context;
 typedef struct fastrpc_buffer_map fastrpc_buffer_map;
 
+static spinlock fastrpc_lock = spinlock_initiator;
+static fastrpc_channel *fastrpc_channels;
+static fastrpc_channel *fastrpc_orphans;
+
 static void fastrpc_channel_put(fastrpc_channel *channel);
 static int fastrpc_pool_free(fastrpc_channel *channel);
 static void fastrpc_context_reap(work_struct *work);
 static void fastrpc_context_destroy(fastrpc_context *context);
+static void fastrpc_channel_unpublish(fastrpc_channel *channel);
+static void fastrpc_channel_orphan(fastrpc_channel *channel);
+static bool fastrpc_channel_try_release(fastrpc_channel *channel);
+static void fastrpc_orphan_reap(void);
+static int fastrpc_unregister_devfs(fastrpc_channel *channel);
 static void fastrpc_context_unquarantine_locked(fastrpc_context *context);
 static void fastrpc_context_quarantine(fastrpc_context *context);
 
@@ -150,6 +159,8 @@ struct fastrpc_channel {
 	bool iommu_attached;
 	bool iommu_owned;
 	bool removing;
+	bool orphan;
+	fastrpc_channel *orphan_next;
 };
 
 struct fastrpc_user {
@@ -253,8 +264,37 @@ unregister:
 	return r;
 }
 
-static spinlock fastrpc_lock = spinlock_initiator;
-static fastrpc_channel *fastrpc_channels;
+static void fastrpc_channel_unpublish(fastrpc_channel *channel)
+{
+	uint64_t flags = spinlock_lock_irqsave(&fastrpc_lock);
+
+	for (fastrpc_channel **at = &fastrpc_channels; *at;
+	     at = &(*at)->next)
+		if (*at == channel) {
+			*at = channel->next;
+			break;
+		}
+	spinlock_unlock_irqrestore(&fastrpc_lock, flags);
+}
+
+static void fastrpc_channel_orphan(fastrpc_channel *channel)
+{
+	uint64_t flags;
+
+	if (!channel)
+		return;
+	flags = spinlock_lock_irqsave(&channel->lock);
+	channel->removing = true;
+	channel->rpdev = NULL;
+	spinlock_unlock_irqrestore(&channel->lock, flags);
+	flags = spinlock_lock_irqsave(&fastrpc_lock);
+	if (!channel->orphan) {
+		channel->orphan = true;
+		channel->orphan_next = fastrpc_orphans;
+		fastrpc_orphans = channel;
+	}
+	spinlock_unlock_irqrestore(&fastrpc_lock, flags);
+}
 
 static void fastrpc_channel_get(fastrpc_channel *channel)
 {
@@ -1185,6 +1225,60 @@ static int fastrpc_pool_free(fastrpc_channel *channel)
 	return 0;
 }
 
+static bool fastrpc_channel_try_release(fastrpc_channel *channel)
+{
+	uint64_t flags;
+
+	if (!channel)
+		return false;
+	flags = spinlock_lock_irqsave(&channel->lock);
+	if (channel->refs) {
+		spinlock_unlock_irqrestore(&channel->lock, flags);
+		return false;
+	}
+	spinlock_unlock_irqrestore(&channel->lock, flags);
+	if (channel->devfs_registered && fastrpc_unregister_devfs(channel))
+		return false;
+	if (fastrpc_pool_free(channel))
+		return false;
+	if (channel->iommu_owned)
+		(void)iommu_detach_device(channel->dev);
+	flags = spinlock_lock_irqsave(&fastrpc_lock);
+	for (fastrpc_channel **at = &fastrpc_orphans; *at;
+	     at = &(*at)->orphan_next)
+		if (*at == channel) {
+			*at = channel->orphan_next;
+			break;
+		}
+	channel->orphan_next = NULL;
+	channel->orphan = false;
+	spinlock_unlock_irqrestore(&fastrpc_lock, flags);
+	free(channel);
+	return true;
+}
+
+static void fastrpc_orphan_reap(void)
+{
+	fastrpc_channel *channel;
+	unsigned int count = 0;
+
+	while (count++ < 64U) {
+		uint64_t flags = spinlock_lock_irqsave(&fastrpc_lock);
+
+		channel = fastrpc_orphans;
+		if (channel) {
+			fastrpc_orphans = channel->orphan_next;
+			channel->orphan_next = NULL;
+			channel->orphan = false;
+		}
+		spinlock_unlock_irqrestore(&fastrpc_lock, flags);
+		if (!channel)
+			return;
+		if (!fastrpc_channel_try_release(channel))
+			fastrpc_channel_orphan(channel);
+	}
+}
+
 int fastrpc_protocol_layout_init(fastrpc_protocol_layout *layout,
 				 void *payload,
 				 size_t capacity,
@@ -2111,8 +2205,15 @@ static void fastrpc_channel_put(fastrpc_channel *channel)
 	spinlock_unlock_irqrestore(&channel->lock, flags);
 	if (!free_channel)
 		return;
-	if (fastrpc_pool_free(channel))
+	if (channel->orphan) {
+		(void)fastrpc_channel_try_release(channel);
 		return;
+	}
+	if (fastrpc_pool_free(channel)) {
+		fastrpc_channel_orphan(channel);
+		(void)fastrpc_channel_try_release(channel);
+		return;
+	}
 	if (channel->iommu_owned)
 		(void)iommu_detach_device(channel->dev);
 	free(channel);
@@ -2350,6 +2451,8 @@ static int fastrpc_rpmsg_probe(rpmsg_device *rpdev)
 	uint64_t flags;
 	int r, written;
 
+	fastrpc_orphan_reap();
+
 	if (unlikely(!rpdev || !rpdev->parent || !rpdev->endpoint))
 		return EINVAL;
 	domain_node = rpdev->of;
@@ -2429,18 +2532,19 @@ static int fastrpc_rpmsg_probe(rpmsg_device *rpdev)
 		 channel->iommu_attached ? ", SMMU" : ", direct");
 	return 0;
 detach:
-	if (fastrpc_pool_free(channel))
+	if (fastrpc_pool_free(channel)) {
+		fastrpc_channel_unpublish(channel);
+		fastrpc_channel_orphan(channel);
+		spinlock_lock(&channel->lock);
+		channel->refs = 0;
+		spinlock_unlock(&channel->lock);
+		(void)fastrpc_channel_try_release(channel);
 		return r;
+	}
 	if (channel->iommu_owned)
 		(void)iommu_detach_device(channel->dev);
 unlink:
-	flags = spinlock_lock_irqsave(&fastrpc_lock);
-	for (fastrpc_channel **at = &fastrpc_channels; *at; at = &(*at)->next)
-		if (*at == channel) {
-			*at = channel->next;
-			break;
-		}
-	spinlock_unlock_irqrestore(&fastrpc_lock, flags);
+	fastrpc_channel_unpublish(channel);
 fail:
 	free(channel);
 	return r;
