@@ -24,7 +24,9 @@ struct gfx_bo_dma_mapping{
 	unsigned refs;
 };
 
-int gfx_bo_dma_map(gfx_bo *bo, device *dev, dma_addr_t *address)
+static mutex dma_mapping_lock = mutex_initiator("gfx2d-dma-map");
+
+static int gfx_bo_dma_map_locked(gfx_bo *bo, device *dev, dma_addr_t *address)
 {
 	dma_addr_t dma;
 	if (!bo || !dev || !address || !bo->cpu || !bo->size)
@@ -33,9 +35,9 @@ int gfx_bo_dma_map(gfx_bo *bo, device *dev, dma_addr_t *address)
 		if (bo->dma_device != dev)
 			return ENOTSUP;
 		if (bo->dma_mapping) {
-			if (bo->dma_mapping->refs == UINT_MAX)
+			if (__atomic_load_n(&bo->dma_mapping->refs, __ATOMIC_RELAXED) == UINT_MAX)
 				return EOVERFLOW;
-			bo->dma_mapping->refs++;
+			__atomic_add_fetch(&bo->dma_mapping->refs, 1U, __ATOMIC_RELAXED);
 		} else {
 			bo->dma_mapping = zalloc(sizeof(*bo->dma_mapping));
 			if (!bo->dma_mapping)
@@ -48,9 +50,10 @@ int gfx_bo_dma_map(gfx_bo *bo, device *dev, dma_addr_t *address)
 		return 0;
 	}
 	if (bo->dma_mapping) {
-		if (bo->dma_mapping->dev != dev || bo->dma_mapping->refs == UINT_MAX)
+		if (bo->dma_mapping->dev != dev ||
+			__atomic_load_n(&bo->dma_mapping->refs, __ATOMIC_RELAXED) == UINT_MAX)
 			return ENOTSUP;
-		bo->dma_mapping->refs++;
+		__atomic_add_fetch(&bo->dma_mapping->refs, 1U, __ATOMIC_RELAXED);
 		*address = bo->dma_mapping->address;
 		return 0;
 	}
@@ -71,12 +74,58 @@ int gfx_bo_dma_map(gfx_bo *bo, device *dev, dma_addr_t *address)
 	return 0;
 }
 
-void gfx_bo_dma_unmap(gfx_bo *bo, device *dev)
+bool gfx_bo_scanout_eligible(const gfx_bo *bo, device *dev)
+{
+	return bo && dev && bo->dma && bo->dma_device == dev &&
+		bo->dma_address != UINT64_MAX && bo->backing_valid && bo->pages &&
+		bo->npages && bo->dma->pages == bo->pages && bo->dma->cpu == bo->cpu;
+}
+
+int gfx_bo_scanout_acquire(gfx_bo *bo, const void *owner)
+{
+	uintn_t flags;
+	if (!bo || !owner || !bo->scanout_immutable)
+		return ENOTSUP;
+	if (!bo->scanout_lock_initialized)
+		return EINVAL;
+	flags = spinlock_lock_irqsave(&bo->scanout_lock);
+	if (bo->scanout_owner && bo->scanout_owner != owner) {
+		spinlock_unlock_irqrestore(&bo->scanout_lock, flags);
+		return EBUSY;
+	}
+	if (bo->scanout_refs == UINT_MAX) {
+		spinlock_unlock_irqrestore(&bo->scanout_lock, flags);
+		return EOVERFLOW;
+	}
+	bo->scanout_owner = owner;
+	bo->scanout_refs++;
+	spinlock_unlock_irqrestore(&bo->scanout_lock, flags);
+	return 0;
+}
+
+int gfx_bo_scanout_release(gfx_bo *bo, const void *owner)
+{
+	uintn_t flags;
+	if (!bo || !owner || !bo->scanout_lock_initialized)
+		return EINVAL;
+	flags = spinlock_lock_irqsave(&bo->scanout_lock);
+	if (!bo->scanout_refs || bo->scanout_owner != owner) {
+		spinlock_unlock_irqrestore(&bo->scanout_lock, flags);
+		return EACCES;
+	}
+	if (!--bo->scanout_refs)
+		bo->scanout_owner = NULL;
+	spinlock_unlock_irqrestore(&bo->scanout_lock, flags);
+	return 0;
+}
+
+static void gfx_bo_dma_unmap_locked(gfx_bo *bo, device *dev)
 {
 	gfx_bo_dma_mapping *mapping;
-	if (!bo || !dev || !(mapping = bo->dma_mapping) || mapping->dev != dev || !mapping->refs)
+	if (!bo || !dev || !(mapping = bo->dma_mapping) || mapping->dev != dev ||
+		!__atomic_load_n(&mapping->refs, __ATOMIC_ACQUIRE))
 		return;
-	if (--mapping->refs)
+	if (__atomic_sub_fetch(&mapping->refs, 1U, __ATOMIC_ACQ_REL))
 		return;
 	if (!bo->dma)
 		dma_unmap_single(dev, mapping->address, bo->size, DMA_TO_DEVICE);
@@ -84,6 +133,23 @@ void gfx_bo_dma_unmap(gfx_bo *bo, device *dev)
 	bo->dma_mapping = NULL;
 	if (!bo->dma)
 		bo->dma_address = UINT64_MAX,bo->dma_device = NULL;
+}
+
+int gfx_bo_dma_map(gfx_bo *bo, device *dev, dma_addr_t *address)
+{
+	int r;
+
+	mutex_lock_uninterruptible(&dma_mapping_lock);
+	r = gfx_bo_dma_map_locked(bo, dev, address);
+	mutex_unlock(&dma_mapping_lock);
+	return r;
+}
+
+void gfx_bo_dma_unmap(gfx_bo *bo, device *dev)
+{
+	mutex_lock_uninterruptible(&dma_mapping_lock);
+	gfx_bo_dma_unmap_locked(bo, dev);
+	mutex_unlock(&dma_mapping_lock);
 }
 
 int gfx_bo_import(const ipcbus_kshm*shm,uint32_t w,uint32_t h,size_t stride,color_format fmt,gfx_bo**out){
@@ -102,6 +168,8 @@ int gfx_bo_import(const ipcbus_kshm*shm,uint32_t w,uint32_t h,size_t stride,colo
 	if(!(bo=zalloc(sizeof(*bo))))return ENOMEM;
 	*bo=(gfx_bo){.width=w,.height=h,.stride=stride,.size=size,.format=fmt,
 		.offset=shm->offset,.refs=1,.writable=shm->writable,.uncached=file_mapping_uncached(shm->file)};
+	spinlock_init(&bo->scanout_lock);
+	bo->scanout_lock_initialized=true;
 	r=shmem_kmap(shm->file,shm->offset,size,shm->writable,&bo->mapping,&bo->cpu);
 	if(r)goto fail;
 	bo->npages=round_up(shm->offset%PAGE_SIZE+size,PAGE_SIZE)/PAGE_SIZE;
@@ -157,7 +225,17 @@ int gfx_bo_create_private(uint32_t w,uint32_t h,size_t stride,color_format fmt,g
 }
 
 int gfx_bo_cpu_acquire(gfx_bo*bo){
-	if(!bo||!bo->cpu_managed)return 0;
+	uintn_t flags;
+	if(!bo)return 0;
+	if (bo->scanout_lock_initialized) {
+		flags = spinlock_lock_irqsave(&bo->scanout_lock);
+		if (bo->scanout_refs) {
+			spinlock_unlock_irqrestore(&bo->scanout_lock, flags);
+			return EBUSY;
+		}
+		spinlock_unlock_irqrestore(&bo->scanout_lock, flags);
+	}
+	if(!bo->cpu_managed)return 0;
 	int r=__atomic_load_n(&bo->cpu_error,__ATOMIC_ACQUIRE);
 	if(r)return r;
 	if(__atomic_load_n(&bo->gpu_dirty,__ATOMIC_ACQUIRE)){
@@ -177,7 +255,10 @@ int gfx_bo_import_dma(device*dev,void*cpu,dma_addr_t dma,size_t allocation,
 	CHKRET(gfx_bo_size(w,h,stride,fmt,&size));
 	if(size>allocation)return EINVAL;
 	if(!(bo=zalloc(sizeof(*bo))))return ENOMEM;
-	*bo=(gfx_bo){.width=w,.height=h,.stride=stride,.size=size,.format=fmt,.refs=1,.writable=true};
+	*bo=(gfx_bo){.width=w,.height=h,.stride=stride,.size=size,.format=fmt,.refs=1,
+		.writable=true,.scanout_immutable=true};
+	spinlock_init(&bo->scanout_lock);
+	bo->scanout_lock_initialized=true;
 	r=dma_buffer_acquire(dev,cpu,dma,size,&bo->dma);
 	if(r){gfx_bo_put(bo);return r;}
 	bo->cpu=bo->dma->cpu,bo->pages=bo->dma->pages,bo->npages=bo->dma->npages;

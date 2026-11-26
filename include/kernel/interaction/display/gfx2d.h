@@ -40,7 +40,13 @@ struct gfx_bo{
 	gfx_bo_dma_mapping*dma_mapping;
 	gfx_bo_mapping*mappings;
 	unsigned refs;
+	/* Direct scanout is restricted to kernel-owned immutable DMA views. */
+	unsigned scanout_refs;
+	const void*scanout_owner;
+	spinlock scanout_lock;
+	bool scanout_lock_initialized;
 	bool writable,uncached,backing_valid;
+	bool scanout_immutable;
 	/* Private aliases require CPU acquire under the buffer's owner lock. */
 	bool cpu_managed,gpu_dirty;
 	int cpu_error;
@@ -105,6 +111,9 @@ extern int gfx_bo_import_dma(device*dev,void*cpu,dma_addr_t dma,size_t size,
 	uint32_t width,uint32_t height,size_t stride,color_format fmt,gfx_bo**out);
 extern int gfx_bo_dma_map(gfx_bo*bo,device*dev,dma_addr_t*address);
 extern void gfx_bo_dma_unmap(gfx_bo*bo,device*dev);
+extern bool gfx_bo_scanout_eligible(const gfx_bo*bo,device*dev);
+extern int gfx_bo_scanout_acquire(gfx_bo*bo,const void*owner);
+extern int gfx_bo_scanout_release(gfx_bo*bo,const void*owner);
 extern int gfx_bo_import(const ipcbus_kshm*shm,uint32_t width,uint32_t height,size_t stride,color_format fmt,gfx_bo**out);
 extern void gfx_bo_get(gfx_bo*bo);
 extern void gfx_bo_put(gfx_bo*bo);

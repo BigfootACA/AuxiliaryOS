@@ -77,6 +77,35 @@ static bool compositor_axis_clip(
 	return true;
 }
 
+/* Crops are supported in this phase; scaling remains a deliberate fallback. */
+static int compositor_geometry(const display_layer_view *layer,
+			       display_layer_geometry *geometry)
+{
+	if (!layer || !geometry)
+		return EINVAL;
+	*geometry = layer->info.geometry;
+	if (display_layer_geometry_normalize(geometry, layer->info.width,
+			layer->info.height))
+		return EINVAL;
+	if (geometry->source_width != geometry->destination_width ||
+		geometry->source_height != geometry->destination_height)
+		return ENOTSUP;
+	return 0;
+}
+
+static int compositor_geometry_supported(const display_layer_view *layers,
+					 size_t count)
+{
+	for (size_t i = 0; i < count; i++) {
+		display_layer_geometry geometry;
+		int r = compositor_geometry(&layers[i], &geometry);
+
+		if (r && layers[i].info.state.visible && layers[i].info.state.opacity)
+			return r;
+	}
+	return 0;
+}
+
 static bool compositor_area_contains(const area*outer,const area*inner){
 	return outer&&inner&&
 		inner->s.x>=outer->s.x&&inner->s.y>=outer->s.y&&
@@ -104,14 +133,17 @@ static bool compositor_layer_dest(
 	const screen*output,const display_layer_view*layer,const area*clip,area*dest
 ){
 	uint64_t source_x,source_y,dest_x,dest_y,width,height;
+	display_layer_geometry geometry;
 	if(!layer||!layer->info.state.visible||!layer->info.state.opacity||!layer->buffer)
 		return false;
+	if (compositor_geometry(layer, &geometry))
+		return false;
 	if(!compositor_axis_clip(
-		layer->info.state.x,layer->info.width,output->width,
+		layer->info.state.x,geometry.destination_width,output->width,
 		clip->s.x,clip->d.x,&source_x,&dest_x,&width
 	))return false;
 	if(!compositor_axis_clip(
-		layer->info.state.y,layer->info.height,output->height,
+		layer->info.state.y,geometry.destination_height,output->height,
 		clip->s.y,clip->d.y,&source_y,&dest_y,&height
 	))return false;
 	if(dest)*dest=(area){{dest_x,dest_y},{dest_x+width,dest_y+height}};
@@ -254,10 +286,13 @@ static bool compositor_layer_cover(
 	const screen*output,const display_layer_view*layer,const area*clip,area*cover
 ){
 	uint64_t bottom,strip;
+	display_layer_geometry geometry;
 	if(!compositor_layer_dest(output,layer,clip,cover))return false;
+	if (compositor_geometry(layer, &geometry))
+		return false;
 	if(!layer->info.state.corner_radius)return true;
 	strip=layer->info.state.corner_radius;
-	bottom=(uint64_t)layer->info.state.y+layer->info.height;
+	bottom=(uint64_t)layer->info.state.y+geometry.destination_height;
 	if(cover->d.y+strip<bottom)return true;
 	if(cover->d.y<=cover->s.y+strip)return false;
 	cover->d.y-=strip;
@@ -267,10 +302,14 @@ static bool compositor_layer_cover(
 static bool compositor_gfx_op(screen*output,const display_layer_view*layer,const area*clip,
 	gfx_bo*source,gfx_bo*destination,bool copy,gfx2d_op*op){
 	uint64_t sx,sy,dx,dy,w,h;
-	if(!compositor_axis_clip(layer->info.state.x,layer->info.width,output->width,
+	display_layer_geometry geometry;
+	if(compositor_geometry(layer, &geometry))return false;
+	if(!compositor_axis_clip(layer->info.state.x,geometry.destination_width,output->width,
 		clip->s.x,clip->d.x,&sx,&dx,&w)||
-		!compositor_axis_clip(layer->info.state.y,layer->info.height,output->height,
+		!compositor_axis_clip(layer->info.state.y,geometry.destination_height,output->height,
 		clip->s.y,clip->d.y,&sy,&dy,&h))return false;
+	sx+=geometry.source_x;
+	sy+=geometry.source_y;
 	*op=(gfx2d_op){.src=source,.dst=destination,.cmd={
 		.op=copy?(source->format==destination->format?GFX2D_COPY:GFX2D_CONVERT):GFX2D_BLEND,
 		.from={sx,sy,w,h},.to={dx,dy,w,h},.alpha=layer->info.state.opacity}};
@@ -340,7 +379,9 @@ static int compositor_copy_opaque(
 	size_t source_bytes,output_bytes,source_row_bytes=0;
 	uint8_t*source_copy=NULL;
 	bool x_visible,y_visible,overlap;
+	display_layer_geometry geometry;
 	int r=0;
+	CHKRET(compositor_geometry(layer, &geometry));
 	source_bytes=color_format_bytes(layer->info.format);
 	output_bytes=color_format_bytes(output->format);
 	if(unlikely(!source_bytes||!output_bytes))RET(ENOTSUP);
@@ -348,14 +389,16 @@ static int compositor_copy_opaque(
 		layer->buffer,layer->info.buffer_size,output->buffer,output->buffer_size
 	);
 	x_visible=compositor_axis_clip(
-		layer->info.state.x,layer->info.width,output->width,
+		layer->info.state.x,geometry.destination_width,output->width,
 		dirty->s.x,dirty->d.x,&source_x,&dest_x,&width
 	);
 	y_visible=compositor_axis_clip(
-		layer->info.state.y,layer->info.height,output->height,
+		layer->info.state.y,geometry.destination_height,output->height,
 		dirty->s.y,dirty->d.y,&source_y,&dest_y,&height
 	);
 	if(!x_visible||!y_visible)RET(0);
+	source_x+=geometry.source_x;
+	source_y+=geometry.source_y;
 	if(overlap){
 		if(width>SIZE_MAX/source_bytes)RET(EOVERFLOW);
 		source_row_bytes=(size_t)width*source_bytes;
@@ -430,7 +473,9 @@ static int compositor_blend_layer(
 	size_t source_bytes,output_bytes,required,source_row_bytes=0;
 	uint8_t*source_copy=NULL;
 	bool has_alpha,x_visible,y_visible,overlap;
+	display_layer_geometry geometry;
 	int alpha_byte,r;
+	CHKRET(compositor_geometry(layer, &geometry));
 	if(!layer->info.state.visible||!layer->info.state.opacity)RET(0);
 	if(unlikely(!layer->buffer))RET(EINVAL);
 	r=screen_required_size(layer->info.width,layer->info.height,layer->info.stride,layer->info.format,&required);
@@ -447,7 +492,7 @@ static int compositor_blend_layer(
 		 * copied, and only the strip goes through the blend below, where
 		 * the punched-out corners let the desktop show through.
 		 */
-		edge=(uint64_t)layer->info.state.y+layer->info.height;
+		edge=(uint64_t)layer->info.state.y+geometry.destination_height;
 		edge=edge>layer->info.state.corner_radius?
 			edge-layer->info.state.corner_radius:0;
 		body=*dirty,strip=*dirty;
@@ -457,9 +502,11 @@ static int compositor_blend_layer(
 		if(strip.s.y>=strip.d.y)RET(0);
 		dirty=&strip;
 	}
-	x_visible=compositor_axis_clip(layer->info.state.x,layer->info.width,output->width,dirty->s.x,dirty->d.x,&source_x,&dest_x,&width);
-	y_visible=compositor_axis_clip(layer->info.state.y,layer->info.height,output->height,dirty->s.y,dirty->d.y,&source_y,&dest_y,&height);
+	x_visible=compositor_axis_clip(layer->info.state.x,geometry.destination_width,output->width,dirty->s.x,dirty->d.x,&source_x,&dest_x,&width);
+	y_visible=compositor_axis_clip(layer->info.state.y,geometry.destination_height,output->height,dirty->s.y,dirty->d.y,&source_y,&dest_y,&height);
 	if(!x_visible||!y_visible)RET(0);
+	source_x+=geometry.source_x;
+	source_y+=geometry.source_y;
 	source_bytes=color_format_bytes(layer->info.format);
 	output_bytes=color_format_bytes(output->format);
 	if(unlikely(!source_bytes||!output_bytes))RET(ENOTSUP);
@@ -531,6 +578,7 @@ int display_software_blend(screen*output,const display_layer_view*layer,const ar
 	area clipped;
 	int r;
 	if(unlikely(!output||!layer||!dirty||!screen_check(output)))RET(EINVAL);
+	CHKRET(compositor_geometry_supported(layer,1));
 	clipped=*dirty,area_fix(&clipped);
 	if(unlikely(clipped.s.x>=output->width||clipped.s.y>=output->height))RET(ERANGE);
 	clipped.d.x=MIN(clipped.d.x,output->width);
@@ -546,6 +594,7 @@ int display_software_compose(screen*output,const display_layer_view*layers,size_
 	size_t start;
 	int r;
 	if(unlikely(!output||!dirty||(layer_count&&!layers)||!screen_check(output)))RET(EINVAL);
+	CHKRET(compositor_geometry_supported(layers,layer_count));
 	clipped=*dirty,area_fix(&clipped);
 	if(unlikely(clipped.s.x>=output->width||clipped.s.y>=output->height))RET(ERANGE);
 	clipped.d.x=MIN(clipped.d.x,output->width);

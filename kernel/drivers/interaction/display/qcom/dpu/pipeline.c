@@ -286,11 +286,21 @@ static bool dpu_frame_latched(qcom_dpu_pipe *pipe)
 
 static bool dpu_retire_frame_locked(qcom_dpu_pipe *pipe, bool *done)
 {
+	unsigned int old_slot, new_slot;
+	int defer_error;
+
 	*done = false;
 	if (!pipe->frame_pending)
 		return true;
 	if (!dpu_frame_latched(pipe))
 		return false;
+	old_slot = pipe->active_slot;
+	new_slot = pipe->stop_pending ? 0 : pipe->pending_slot;
+	if (old_slot && old_slot != new_slot) {
+		defer_error = dpu_scanout_defer_slot(pipe, old_slot);
+		if (defer_error)
+			return false;
+	}
 	if (!pipe->stop_pending) {
 		pipe->active_slot = pipe->pending_slot;
 		pipe->active_dma = UINT64_MAX;
@@ -893,7 +903,8 @@ static int dpu_plane_prepare(display_plane *plane, display_crtc *crtc, const dis
 		return dpu_planes_commit(pipe, mode, layers, count);
 	if (count && layers[0].info.state.visible && layers[0].info.state.opacity) {
 		layer = &layers[0];
-		if(layer->bo){
+		if(layer->bo&&gfx_bo_scanout_eligible(layer->bo,dpu_dma_device(pipe->dpu))&&
+			display_layer_geometry_is_identity(&layer->info)){
 			dpu_plane_plan plan={.layers=1};
 
 			plan.sizes[0]=layer->info.stride*layer->info.height;

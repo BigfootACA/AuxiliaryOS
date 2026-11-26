@@ -460,6 +460,7 @@ static bool display_direct_view(const screen*output,const display_layer_view*vie
 	const display_layer_view*view;
 	if(unlikely(!output||!views||count!=1))return false;
 	view=&views[0];
+	if(!display_layer_geometry_is_identity(&view->info))return false;
 	return view->buffer==output->buffer&&view->info.state.visible&&
 		view->info.state.opaque&&view->info.state.opacity==255&&
 		view->info.state.x==0&&view->info.state.y==0&&
@@ -491,6 +492,21 @@ int display_layer_geometry_normalize(
 		geometry->source_height>height-geometry->source_y)
 		return EINVAL;
 	return 0;
+}
+
+bool display_layer_geometry_is_identity(const display_layer_info*info)
+{
+	display_layer_geometry geometry;
+
+	if(!info)return false;
+	geometry=info->geometry;
+	if(display_layer_geometry_normalize(&geometry,info->width,info->height))
+		return false;
+	return !geometry.source_x&&!geometry.source_y&&
+		geometry.source_width==info->width&&
+		geometry.source_height==info->height&&
+		geometry.destination_width==info->width&&
+		geometry.destination_height==info->height;
 }
 
 static bool display_map_axis(int64_t position,uint64_t source_start,uint64_t source_end,uint64_t output_limit,uint64_t*dest_start,uint64_t*dest_end){

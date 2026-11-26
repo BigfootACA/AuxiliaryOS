@@ -20,6 +20,22 @@ static int dpu_layer_geometry(const display_layer_info *info,
 	return display_layer_geometry_normalize(geometry, info->width, info->height);
 }
 
+static bool dpu_direct_geometry(const display_layer_info *info)
+{
+	display_layer_geometry geometry;
+
+	if (!info)
+		return false;
+	geometry = info->geometry;
+	if (display_layer_geometry_normalize(&geometry, info->width, info->height))
+		return false;
+	return !geometry.source_x && !geometry.source_y &&
+		geometry.source_width == info->width &&
+		geometry.source_height == info->height &&
+		geometry.destination_width == info->width &&
+		geometry.destination_height == info->height;
+}
+
 bool dpu_source_available(qcom_dpu*dpu,unsigned index){
 	uint32_t mask=legacy_mask(dpu,index);
 	uintn_t flags=spinlock_lock_irqsave(&dpu->irq_lock);
@@ -284,7 +300,8 @@ int dpu_planes_commit(qcom_dpu_pipe*pipe,const display_timing*mode,
 		bool direct=true;
 
 		for(size_t i=0;i<count;i++)
-			if(plan.sizes[i]&&!layers[i].bo){
+			if(plan.sizes[i]&&(!layers[i].bo||!dpu_direct_geometry(&layers[i].info)||
+				!gfx_bo_scanout_eligible(layers[i].bo,dpu_dma_device(dpu)))){
 				direct=false;
 				break;
 			}

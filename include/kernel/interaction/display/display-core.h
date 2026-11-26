@@ -333,6 +333,7 @@ extern int display_layer_get_info(display_layer*layer,display_layer_info*info);
 extern int display_layer_geometry_normalize(
 	display_layer_geometry*geometry,size_t width,size_t height
 );
+extern bool display_layer_geometry_is_identity(const display_layer_info*info);
 extern bool display_layer_map_area(
 	const display_device*display,const display_layer*layer,
 	const area*source,area*dest

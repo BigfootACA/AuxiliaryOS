@@ -118,6 +118,12 @@ static int qcom_rot_compose(
 	bytes=color_format_bytes(output->format);
 	if(unlikely(!bytes))RET(ENOTSUP);
 	for(size_t index=0;index<layer_count;index++){
+		display_layer_geometry geometry=layers[index].info.geometry;
+		if(display_layer_geometry_normalize(&geometry,layers[index].info.width,
+			layers[index].info.height)||geometry.source_x||geometry.source_y||
+			geometry.source_width!=geometry.destination_width||
+			geometry.source_height!=geometry.destination_height)
+			RET(ENOTSUP);
 		if(!qcom_rot_layer_fast(&layers[index],output->format))RET(ENOTSUP);
 		if(screen_required_size(
 			layers[index].info.width,layers[index].info.height,

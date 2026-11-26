@@ -44,6 +44,24 @@ static void check(bool good, const char *message)
 	}
 }
 
+static int scanout_probe_dma(device *dev, size_t size, bool *covered)
+{
+	dma_addr_t dma = UINT64_MAX;
+	uint64_t mask = dev->coherent_dma_mask ?: UINT64_MAX;
+	void *cpu;
+
+	if (covered)
+		*covered = false;
+	errno = 0;
+	cpu = dma_alloc_noncontiguous(dev, size, &dma);
+	if (!cpu)
+		return errno ?: ENOMEM;
+	if (covered)
+		*covered = dma <= mask && size - 1 <= mask - dma;
+	dma_free_coherent(dev, size, cpu, dma);
+	return 0;
+}
+
 static void poison_source_regions(struct scanout_fixture *fixture)
 {
 	qcom_dpu *dpu = &fixture->dpu;
@@ -418,6 +436,65 @@ static int coverage_test(struct scanout_fixture *fixture)
 	return r ? r : dpu_scanout_release(pipe);
 }
 
+static int geometry_fallback_test(void)
+{
+	uint8_t source[4 * 4 * 4], output[8 * 8 * 4];
+	display_layer_view layer = { 0 };
+	screen screen;
+	area full = { { 0, 0 }, { 8, 8 } };
+	display_layer_geometry geometry = {
+		.source_x = 1, .source_y = 1, .source_width = 2,
+		.source_height = 2, .destination_width = 2,
+		.destination_height = 2,
+	};
+	int r;
+
+	for (unsigned int y = 0; y < 4; y++)
+		for (unsigned int x = 0; x < 4; x++) {
+			uint8_t *pixel = source + (y * 4 + x) * 4;
+
+			pixel[0] = (uint8_t)x;
+			pixel[1] = (uint8_t)y;
+			pixel[2] = 0xa5;
+			pixel[3] = 0xff;
+		}
+	memzero(output, sizeof(output));
+	r = screen_init(&screen, output, sizeof(output), 8, 8, 8 * 4,
+			FORMAT_BGRA8888);
+	if (r)
+		return r;
+	layer = (display_layer_view) {
+		.buffer = source,
+		.info = {
+			.width = 4, .height = 4, .stride = 4 * 4,
+			.buffer_size = sizeof(source), .format = FORMAT_BGRA8888,
+			.geometry = geometry,
+			.state = {
+				.visible = true, .opaque = true, .opacity = 255,
+				.x = 2, .y = 1, .geometry = geometry,
+			},
+		},
+	};
+	r = display_software_compose(&screen, &layer, 1, &full);
+	check(!r && !memcmp(output + (1 * 8 + 2) * 4,
+			source + (1 * 4 + 1) * 4, 4) &&
+			!memcmp(output + (2 * 8 + 3) * 4,
+			source + (2 * 4 + 2) * 4, 4) &&
+			output[0] == 0 && output[1] == 0 && output[2] == 0 && output[3] == 255,
+		"software fallback and capture honor a cropped source rectangle");
+	{
+		display_layer_info info = layer.info;
+
+		check(!display_layer_geometry_is_identity(&info),
+			"a cropped geometry is rejected by the direct-view identity gate");
+		info.geometry = (display_layer_geometry) { 0 };
+		info.state.geometry = (display_layer_geometry) { 0 };
+		check(display_layer_geometry_is_identity(&info),
+			"an empty geometry normalizes to an identity direct view");
+	}
+	return r;
+}
+
 static int direct_binding_test(struct scanout_fixture *fixture)
 {
 	qcom_dpu_pipe *pipe = &fixture->dpu.pipes[0];
@@ -455,10 +532,13 @@ static int direct_binding_test(struct scanout_fixture *fixture)
 			dpu_read(&fixture->dpu, fixture->dpu.variant->sspp[0] + SSPP_SRC0_ADDR) == dma,
 			"DPU planes retain and program the layer BO DMA address directly");
 	check(source->refs >= 3, "duplicate layer BO references survive a pending direct frame");
+	check(gfx_bo_scanout_acquire(source, &fixture->dev) == EBUSY &&
+		gfx_bo_scanout_release(source, &fixture->dev) == EACCES,
+		"a second owner cannot mutate or release an active scanout BO");
+	check(gfx_bo_cpu_acquire(source) == EBUSY,
+		"a BO retained by direct scanout cannot be returned to a CPU writer");
 	if (r)
 		goto release_source;
-	gfx_bo_put(source);
-	source = NULL;
 	check(pipe->scanout[pipe->staged_slot - 1].buffers[0].bo &&
 			pipe->scanout[pipe->staged_slot - 1].buffers[0].direct,
 			"the frame reference keeps a direct BO alive after the snapshot releases it");
@@ -466,6 +546,10 @@ static int direct_binding_test(struct scanout_fixture *fixture)
 	cleanup = dpu_scanout_release(pipe);
 	check(!cleanup && !pipe->staged_direct && !dpu_scanout_present(pipe),
 			"direct BO references are released after the frame slot retires");
+	check(!cleanup && !gfx_bo_cpu_acquire(source),
+		"the direct BO becomes CPU accessible after scanout retirement");
+	gfx_bo_put(source);
+	source = NULL;
 	if (cleanup) {
 		r = cleanup;
 		goto free_dma;
@@ -481,18 +565,54 @@ static int direct_binding_test(struct scanout_fixture *fixture)
 			!pipe->source_mask,
 			"scaled geometry is rejected without programming a stale scaler");
 
+	r = gfx_bo_create(2, 2, 8, FORMAT_BGRA8888, &unmapped);
+	if (!r) {
+		uint64_t mask = fixture->dev.coherent_dma_mask ?: UINT64_MAX;
+		bool covered;
+		int probe_r, commit_r;
+
+		layers[0].info.geometry = (display_layer_geometry) { 0 };
+		layers[0].buffer = unmapped->cpu;
+		layers[0].bo = unmapped;
+		probe_r = scanout_probe_dma(&fixture->dev, size, &covered);
+		commit_r = dpu_planes_commit(pipe, &mode, layers, 1);
+		log_info("qcom-dpu-scanout: mask=%#llx size=%zu probe=%d covered=%u path=staging result=%d",
+			(unsigned long long)mask, size, probe_r, covered ? 1U : 0U, commit_r);
+		check(!probe_r && covered && !commit_r && !pipe->staged_direct &&
+			pipe->staged_valid,
+			"a mask covering the buffer requires successful shmem staging");
+		if (!commit_r)
+			r = dpu_scanout_release(pipe);
+		else
+			r = commit_r;
+	}
+	gfx_bo_put(unmapped);
+	unmapped = NULL;
+	if (r)
+		goto free_dma;
 	r = dma_set_mask_and_coherent(&fixture->dev, PAGE_SIZE - 1);
 	if (r)
 		goto free_dma;
 	r = gfx_bo_create(2, 2, 8, FORMAT_BGRA8888, &unmapped);
 	if (!r) {
+		uint64_t mask = fixture->dev.coherent_dma_mask ?: UINT64_MAX;
+		bool covered;
+		int probe_r, commit_r;
+
 		layers[0].info.geometry = (display_layer_geometry) { 0 };
 		layers[0].buffer = unmapped->cpu;
 		layers[0].bo = unmapped;
-		r = dpu_planes_commit(pipe, &mode, layers, 1);
-		check(r == ENOTSUP && !pipe->staged_direct && !pipe->staged_valid &&
-				!pipe->source_mask,
-				"a BO without a usable DMA mapping falls back without staging copy");
+		probe_r = scanout_probe_dma(&fixture->dev, size, &covered);
+		commit_r = dpu_planes_commit(pipe, &mode, layers, 1);
+		log_info("qcom-dpu-scanout: mask=%#llx size=%zu probe=%d covered=%u path=reject result=%d",
+			(unsigned long long)mask, size, probe_r, covered ? 1U : 0U, commit_r);
+		check(probe_r && !covered && commit_r == ENOTSUP &&
+			!pipe->staged_direct && !pipe->staged_valid,
+			"a mask unable to cover the buffer rejects staging with ENOTSUP");
+		if (!commit_r)
+			r = dpu_scanout_release(pipe);
+		else
+			r = commit_r == ENOTSUP ? 0 : commit_r;
 	}
 	gfx_bo_put(unmapped);
 	unmapped = NULL;
@@ -889,6 +1009,8 @@ static int run_case(bool video)
 			goto out;
 	}
 	if (video && (r = coverage_test(fixture)))
+		goto out;
+	if (video && (r = geometry_fallback_test()))
 		goto out;
 	if (video && (r = direct_binding_test(fixture)))
 		goto out;

@@ -31,6 +31,9 @@ static int dpu_buffer_release(device *dev, struct qcom_dpu_buffer *buffer)
 		return 0;
 	buffer->retiring = true;
 	if (buffer->direct) {
+		r = gfx_bo_scanout_release(buffer->bo, buffer->scanout_owner);
+		if (r)
+			return r;
 		gfx_bo_dma_unmap(buffer->bo, dev);
 		gfx_bo_put(buffer->bo);
 		*buffer = (struct qcom_dpu_buffer) { 0 };
@@ -42,6 +45,40 @@ static int dpu_buffer_release(device *dev, struct qcom_dpu_buffer *buffer)
 	if (!r)
 		*buffer = (struct qcom_dpu_buffer) { 0 };
 	return r;
+}
+
+int dpu_scanout_defer_slot(qcom_dpu_pipe *pipe, unsigned int slot)
+{
+	if (!pipe || slot < 1 || slot > ARRAY_SIZE(pipe->scanout))
+		return EINVAL;
+	if (pipe->deferred_scanout_valid)
+		return EBUSY;
+	pipe->deferred_scanout = pipe->scanout[slot - 1];
+	pipe->scanout[slot - 1] = (struct qcom_dpu_scanout) { 0 };
+	pipe->deferred_scanout_valid = true;
+	return 0;
+}
+
+int dpu_scanout_release_deferred(qcom_dpu_pipe *pipe)
+{
+	device *dev;
+	int first = 0, r;
+
+	if (!pipe || !pipe->dpu)
+		return EINVAL;
+	if (!pipe->deferred_scanout_valid)
+		return 0;
+	dev = dpu_dma_device(pipe->dpu);
+	for (unsigned int i = 0; i < DPU_MAX_SOURCES; i++) {
+		r = dpu_buffer_release(dev, &pipe->deferred_scanout.buffers[i]);
+		if (r && !first)
+			first = r;
+	}
+	if (first)
+		return first;
+	pipe->deferred_scanout = (struct qcom_dpu_scanout) { 0 };
+	pipe->deferred_scanout_valid = false;
+	return 0;
 }
 
 static int dpu_scanout_begin(qcom_dpu_pipe *pipe, const size_t *sizes,
@@ -62,6 +99,9 @@ static int dpu_scanout_begin(qcom_dpu_pipe *pipe, const size_t *sizes,
 	}
 	if (pipe->frame_pending || pipe->stop_pending)
 		return EBUSY;
+	r = dpu_scanout_release_deferred(pipe);
+	if (r)
+		return r;
 	pipe->staged_valid = false;
 	pipe->staged_direct = false;
 	pipe->staged_slot = 0;
@@ -214,9 +254,6 @@ static int dpu_stage_copies(qcom_dpu_pipe *pipe, const display_layer_view *layer
 	if (used)
 		r = gfx2d_accelerate_batch(ops, used);
 	if (r == ENOTSUP || r == EBUSY) {
-		for (size_t i = 0; i < used; i++)
-			if (ops[i].src->uncached)
-				goto out;
 		for (size_t i = 0; i < count; i++)
 			if (sizes[i] && layers[i].bo) {
 				r = gfx_bo_cpu_acquire(layers[i].bo);
@@ -266,14 +303,20 @@ static int dpu_direct_layer_map(device *dev, const display_layer_view *layer,
 {
 	const display_layer_info *info = &layer->info;
 	gfx_bo *bo = layer->bo;
+	display_layer_geometry geometry = info->geometry;
+	size_t bytes = color_format_bytes(info->format);
 
-	if (!bo || bo->cpu != layer->buffer ||
+	if (!bo || !gfx_bo_scanout_eligible(bo, dev) || bo->cpu != layer->buffer ||
+		display_layer_geometry_normalize(&geometry, info->width, info->height) ||
+		geometry.source_x || geometry.source_y ||
+		geometry.source_width != info->width || geometry.source_height != info->height ||
+		geometry.destination_width != info->width || geometry.destination_height != info->height ||
 		bo->width != info->width || bo->height != info->height ||
 		bo->stride != info->stride || bo->format != info->format ||
-		size > bo->size)
+		(info->height && info->stride > SIZE_MAX / info->height) ||
+		size != info->stride * info->height || size > bo->size || !bytes || info->stride % 4U ||
+		info->stride < info->width * bytes || bo->dma_address % 4U)
 		return EINVAL;
-	if (!bo->uncached && gfx_bo_cpu_acquire(bo))
-		return ENOTSUP;
 	if (gfx_bo_dma_map(bo, dev, address))
 		return ENOTSUP;
 	if (!*address || *address == UINT64_MAX || *address > UINT32_MAX ||
@@ -310,16 +353,21 @@ int dpu_scanout_bind_layers(qcom_dpu_pipe *pipe, const display_layer_view *layer
 			dma_addr_t address;
 			r = dpu_buffer_release(dev, buffer);
 			if (r) {
-				gfx_bo_dma_unmap(layer->bo, dev);
 				goto fail;
 			}
 			r = dpu_direct_layer_map(dev, layer, plan->sizes[i], &address);
 			if (r)
 				goto fail;
+			r = gfx_bo_scanout_acquire(layer->bo, pipe);
+			if (r) {
+				gfx_bo_dma_unmap(layer->bo, dev);
+				goto fail;
+			}
 			gfx_bo_get(layer->bo);
 			*buffer = (struct qcom_dpu_buffer) {
 				.cpu = layer->bo->cpu,
 				.bo = layer->bo,
+				.scanout_owner = pipe,
 				.dma = address,
 				.size = plan->sizes[i],
 				.direct = true,
@@ -338,7 +386,7 @@ int dpu_scanout_abort_direct(qcom_dpu_pipe *pipe)
 {
 	device *dev;
 	struct qcom_dpu_scanout *frame;
-	int r;
+	int r, first = 0;
 
 	if (!pipe || !pipe->dpu)
 		return EINVAL;
@@ -351,9 +399,11 @@ int dpu_scanout_abort_direct(qcom_dpu_pipe *pipe)
 	if (frame)
 		for (unsigned int i = 0; i < DPU_MAX_SOURCES; i++) {
 			r = dpu_buffer_release(dev, &frame->buffers[i]);
-			if (r)
-				return r;
+			if (r && !first)
+				first = r;
 		}
+	if (first)
+		return first;
 	pipe->staged_slot = 0;
 	pipe->staged_size = 0;
 	pipe->staged_valid = false;
@@ -364,7 +414,7 @@ int dpu_scanout_abort_direct(qcom_dpu_pipe *pipe)
 int dpu_scanout_release(qcom_dpu_pipe *pipe)
 {
 	device *dev;
-	int r;
+	int r, first = 0;
 
 	if (!pipe || !pipe->dpu)
 		return EINVAL;
@@ -377,18 +427,23 @@ int dpu_scanout_release(qcom_dpu_pipe *pipe)
 			return r;
 		pipe->scanout_cleanup_pending = false;
 	}
+	r = dpu_scanout_release_deferred(pipe);
+	if (r)
+		first = r;
 	for (unsigned int i = 0; i < ARRAY_SIZE(pipe->scanout); i++) {
 		for (unsigned int j = 0; j < DPU_MAX_SOURCES; j++) {
 			r = dpu_buffer_release(dev, &pipe->scanout[i].buffers[j]);
-			if (r)
-				return r;
+			if (r && !first)
+				first = r;
 		}
-		if (pipe->active_slot == i + 1) {
+		if (!first && pipe->active_slot == i + 1) {
 			pipe->active_slot = 0;
 			pipe->active_dma = UINT64_MAX;
 			pipe->active_size = 0;
 		}
 	}
+	if (first)
+		return first;
 	pipe->staged_slot = pipe->pending_slot = 0;
 	pipe->staged_size = pipe->pending_size = 0;
 	pipe->staged_valid = false;

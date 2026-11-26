@@ -208,6 +208,7 @@ struct qcom_mdss_bus;
 struct qcom_dpu_buffer {
 	void *cpu;
 	gfx_bo *bo;
+	const void *scanout_owner;
 	dma_addr_t dma;
 	size_t size;
 	bool direct;
@@ -255,6 +256,8 @@ typedef struct qcom_dpu_pipe{
 	dma_addr_t active_dma;
 	size_t active_size;
 	struct qcom_dpu_scanout scanout[2];
+	struct qcom_dpu_scanout deferred_scanout;
+	bool deferred_scanout_valid;
 	unsigned int active_slot;
 	unsigned int staged_slot;
 	unsigned int pending_slot;
@@ -404,6 +407,8 @@ extern int dpu_scanout_stage_layers(qcom_dpu_pipe*pipe,const display_layer_view*
 extern int dpu_scanout_bind_layers(qcom_dpu_pipe*pipe,const display_layer_view*layers,
 	size_t count,const dpu_plane_plan*plan);
 extern int dpu_scanout_abort_direct(qcom_dpu_pipe*pipe);
+extern int dpu_scanout_defer_slot(qcom_dpu_pipe *pipe, unsigned int slot);
+extern int dpu_scanout_release_deferred(qcom_dpu_pipe *pipe);
 extern int dpu_planes_check(qcom_dpu_pipe*pipe,const display_timing*mode,
 	const display_layer_view*layers,size_t count,dpu_plane_plan*plan,bool reserve);
 extern int dpu_planes_commit(qcom_dpu_pipe*pipe,const display_timing*mode,
