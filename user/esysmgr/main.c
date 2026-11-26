@@ -319,7 +319,7 @@ int esysmgr_applet_main(int argc,char**argv){
 		return 1;
 	}
 	if(argc>1){
-		static char mode_env[64],arg_env[160];
+		static char mode_env[64],arg_env[512];
 		for (size_t i = 0;
 		     i < sizeof(ktest_modes) / sizeof(*ktest_modes) &&
 		     !test_boot;
