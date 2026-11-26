@@ -3,10 +3,18 @@
 set -euo pipefail
 
 TOPDIR="$(cd "$(dirname "$0")/.." && pwd)"
-BUILD_DIR="${O:-$TOPDIR/build-agent2}"
+BUILD_DIR="${O:-$TOPDIR}"
 case "$BUILD_DIR" in
 	/*);;
 	*)BUILD_DIR="$TOPDIR/$BUILD_DIR";;
+esac
+TOPDIR="$(realpath -m -- "$TOPDIR")"
+BUILD_DIR="$(realpath -m -- "$BUILD_DIR")"
+case "$BUILD_DIR" in
+	"$TOPDIR"|"$TOPDIR"/*)
+		echo "refusing to write driver fixture outputs into source tree: $BUILD_DIR" >&2
+		exit 2
+		;;
 esac
 source_status_before="$(git -C "$TOPDIR" status --porcelain=v1 --ignored \
 	--untracked-files=all -- . ':(exclude)agents')"

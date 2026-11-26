@@ -42,10 +42,18 @@ if [ "${1:-}" = --multiarch ];then
 	shift
 	exec python3 "$TOPDIR/utils/run-tests-multiarch.py" "$@"
 fi
-BUILD_DIR="${O:-$TOPDIR/build-agent2}"
+BUILD_DIR="${O:-$TOPDIR}"
 case "$BUILD_DIR" in
 	/*);;
 	*)BUILD_DIR="$TOPDIR/$BUILD_DIR";;
+esac
+TOPDIR="$(realpath -m -- "$TOPDIR")"
+BUILD_DIR="$(realpath -m -- "$BUILD_DIR")"
+case "$BUILD_DIR" in
+	"$TOPDIR"|"$TOPDIR"/*)
+		echo "refusing to write test outputs into source tree: $BUILD_DIR" >&2
+		exit 2
+		;;
 esac
 AUTOCONF="$BUILD_DIR/include/config/auto.conf"
 [ ! -f "$AUTOCONF" ]||. "$AUTOCONF"
@@ -2170,10 +2178,6 @@ if group_selected efi-net;then
 	cp "$BUILD_DIR/test-initramfs.cpio" "$NET_INITRAMFS"
 	(cd "$LOGDIR/net-root"&&find . -mindepth 1|sort|cpio --create --quiet --format=newc) >>"$NET_INITRAMFS"
 fi
-if [ "${PREBUILT:-0}" != 1 ]&&! check_source_tree_clean;then
-	exit 1
-fi
-
 # The DXE load applet loads and unloads images through the live EFI service,
 # so it boots an initramfs that carries the fixtures it names.
 if group_selected dxe-load;then
@@ -2204,6 +2208,9 @@ if group_selected dxe-load;then
 	done
 	cp "$BUILD_DIR/test-initramfs.cpio" "$DXE_INITRAMFS"
 	(cd "$LOGDIR/dxe-root"&&find . -mindepth 1|sort|cpio --create --quiet --format=newc) >>"$DXE_INITRAMFS"
+fi
+if [ "${PREBUILT:-0}" != 1 ]&&! check_source_tree_clean;then
+	exit 1
 fi
 
 # The complete userspace boot gets a partitioned ext2/ext3/ext4 disk. Create

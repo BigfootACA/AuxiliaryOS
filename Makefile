@@ -1,7 +1,12 @@
-O             ?= $(PWD)
+O             ?= $(CURDIR)
 override O     := $(abspath $(O))
+source-dir-real := $(shell realpath -m -- "$(CURDIR)")
+build-dir-real  := $(shell realpath -m -- "$(O)")
+ifneq ($(filter $(source-dir-real) $(source-dir-real)/%,$(build-dir-real)),)
+$(error refusing to write build outputs into the source tree ($(O)); set O to a separate build directory)
+endif
 override LINK_OUTPUT = @if [ -e "$@" ]||{ [ -L "$@" ]&&[ "$$(readlink "$@")" = "$(abspath $<)" ];};then :;else ln -sfn "$(abspath $<)" "$@";fi
-TOPDIR         = $(PWD)
+TOPDIR         = $(CURDIR)
 top-makefile   := $(lastword $(MAKEFILE_LIST))
 ARCH          ?= arm64
 OPTIMIZE      ?= 2
