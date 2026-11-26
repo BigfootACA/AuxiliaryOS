@@ -1030,7 +1030,10 @@ static int uri_finish_task(int bus,const char*task){
 	return error;
 }
 
-typedef struct uri_child_result{int error;char data[8];}uri_child_result;
+typedef struct uri_child_result{
+	int error;
+	char data[8],uri[GUI_FILE_CHOOSER_URI_MAX];
+}uri_child_result;
 typedef struct uri_child_request{
 	uint32_t operation,access;
 	char uri[GUI_FILE_CHOOSER_URI_MAX],task[PORTAL_URI_TASK_MAX];
@@ -1071,10 +1074,9 @@ static int uri_child_start(uri_child_session*s,int bus){
 			else if(request.operation==2)
 				reply.error=uri_revoke_mode(client,request.uri,false);
 			else if(request.operation==3){
-				char delegated[GUI_FILE_CHOOSER_URI_MAX];
 				reply.error=uri_grant_mode(client,ipcbus_bus_id(client),request.uri,
 					1001,"delegated",PORTAL_URI_ACCESS_READ,
-					PORTAL_URI_DEFAULT_LIFETIME,delegated,sizeof(delegated),false);
+					PORTAL_URI_DEFAULT_LIFETIME,reply.uri,sizeof(reply.uri),false);
 			}
 			if(!reply.error&&fd>=0&&read(fd,reply.data,sizeof(reply.data)-1)<0)
 				reply.error=errno;
@@ -1176,8 +1178,27 @@ static void file_chooser(void){
 		"rewind chooser descriptor for URI grant");}
 	if(chooser_result.uri[0]){
 		char grant[GUI_FILE_CHOOSER_URI_MAX],symlink_path[GUI_FILE_CHOOSER_PATH_MAX];
-		int fd=-1,other_source=-1;uri_child_result child;uri_child_session recipient={0};
+		char child_document[GUI_FILE_CHOOSER_URI_MAX];
+		int fd=-1,other_source=-1,child_document_fd=-1;
+		uri_child_result child,owner_grant;
+		uri_child_session recipient={0},sibling={0};
 		check(!uri_child_start(&recipient,bus),"start recipient app lease");
+		child_document_fd=open(chooser_path,O_RDONLY|O_CLOEXEC);
+		check(child_document_fd>=0&&
+			!portal_uri_document_add(&service,recipient.bus,1001,"child-source",
+				child_document_fd,child_document,sizeof(child_document)),
+			"register a child-owned document fixture");
+		if(child_document_fd>=0)close(child_document_fd),child_document_fd=-1;
+		check(!uri_child_start(&sibling,bus),"start same-uid sibling app lease");
+		owner_grant=uri_child_action(&recipient,child_document,3,bus);
+		check(!owner_grant.error&&owner_grant.uri[0],
+			"document owner can grant from its app lease");
+		check(uri_child_action(&sibling,child_document,3,bus).error==EACCES,
+			"same-uid sibling cannot grant the owner's document");
+		check(uri_child_action(&sibling,owner_grant.uri,2,bus).error==EACCES,
+			"same-uid sibling cannot revoke the owner's URI grant");
+		check(uri_finish_task(bus,"child-source")==0,
+			"system clears the child-owned URI fixture");
 		int grant_error=uri_grant(bus,recipient.bus,chooser_result.uri,1001,"task-child",
 			PORTAL_URI_ACCESS_READ,PORTAL_URI_DEFAULT_LIFETIME,grant,sizeof(grant));
 		check(!grant_error,"grant chooser document to another app");
@@ -1238,6 +1259,7 @@ static void file_chooser(void){
 			"grant a lifecycle-bound URI");
 		uint64_t old_recipient_bus=recipient.bus;
 		uri_child_stop(&recipient);
+		uri_child_stop(&sibling);
 		check(!uri_child_start(&recipient,bus)&&recipient.bus!=old_recipient_bus,
 			"restart recipient app with a new bus lease");
 		child=uri_child_open(&recipient,grant,"task-restart",PORTAL_URI_ACCESS_READ,bus);
