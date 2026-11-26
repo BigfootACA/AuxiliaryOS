@@ -198,6 +198,90 @@ static int run_wget_prefix_fixture(const char*prefix){
 	return run_wget_fixture_mode(NULL,prefix);
 }
 
+static int run_wget_truncated_fixture(const char*output){
+	struct sockaddr_in address={.sin_family=AF_INET,.sin_addr={.s_addr=htonl(INADDR_LOOPBACK)}};
+	struct pollfd waiter;
+	char url[128];
+	pid_t child;
+	int listener,one=1,status=0,result;
+	socklen_t length=sizeof(address);
+	if((listener=socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC,0))<0||
+		setsockopt(listener,SOL_SOCKET,SO_REUSEADDR,&one,sizeof(one))<0||
+		bind(listener,(struct sockaddr*)&address,sizeof(address))<0||
+		listen(listener,1)<0||getsockname(listener,(struct sockaddr*)&address,&length)<0){
+		if(listener>=0)close(listener);
+		return -1;
+	}
+	if((child=fork())<0){close(listener);return -1;}
+	if(!child){
+		static const char response[]="HTTP/1.1 200 OK\r\nContent-Length: 10\r\n"
+			"ETag: \"truncated\"\r\n\r\nhello";
+		int peer=-1;
+		waiter=(struct pollfd){.fd=listener,.events=POLLIN};
+		if(poll(&waiter,1,2000)>0)peer=accept4(listener,NULL,NULL,SOCK_CLOEXEC);
+		if(peer>=0){
+			char request[1024];
+			(void)read_request(peer,request,sizeof(request));
+			(void)write(peer,response,strlen(response));
+			close(peer);
+		}
+		close(listener),_exit(0);
+	}
+	snprintf(url,sizeof(url),"http://127.0.0.1:%u/object",ntohs(address.sin_port));
+	{
+		char*arguments[]={"wget","-q","-O",(char*)output,url,NULL};
+		result=wget_main(5,arguments);
+	}
+	close(listener);
+	while(waitpid(child,&status,0)<0&&errno==EINTR);
+	if(!WIFEXITED(status)||WEXITSTATUS(status)!=0)return result?result:1;
+	return result;
+}
+
+static int foreign_checkpoint_case(void){
+	char root[128],path[160],part[176],sidecar[176],content[64]={0};
+	struct stat info;
+	int result=0,fd=-1,got;
+	snprintf(root,sizeof(root),"/tmp/nettools-foreign-%ld",(long)getpid());
+	snprintf(path,sizeof(path),"%s/result",root);
+	snprintf(part,sizeof(part),"%s.part",path);
+	snprintf(sidecar,sizeof(sidecar),"%s.etag",path);
+	rmdir(root),mkdir(root,0700);
+	fd=open(part,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
+	if(fd<0||write(fd,"foreign-prefix",14)!=14)result=1;
+	if(fd>=0)close(fd),fd=-1;
+	fd=open(sidecar,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
+	if(fd<0||write(fd,"foreign-sidecar\n",16)!=16)result=1;
+	if(fd>=0)close(fd),fd=-1;
+	if(!result&&run_wget_fixture(path)!=0)result=1;
+	if(!result&&(fd=open(path,O_RDONLY|O_CLOEXEC))<0)result=1;
+	if(fd>=0){
+		got=read(fd,content,sizeof(content)-1);
+		if(got!=5||memcmp(content,"hello",5))result=1;
+		close(fd),fd=-1;
+	}
+	if(lstat(part,&info)<0||lstat(sidecar,&info)<0)result=1;
+	if(!result&&(fd=open(part,O_RDONLY|O_CLOEXEC))<0)result=1;
+	if(fd>=0){
+		got=read(fd,content,sizeof(content)-1);
+		if(got!=14||memcmp(content,"foreign-prefix",14))result=1;
+		close(fd),fd=-1;
+	}
+	if(!result&&(fd=open(sidecar,O_RDONLY|O_CLOEXEC))<0)result=1;
+	if(fd>=0){
+		got=read(fd,content,sizeof(content)-1);
+		if(got!=16||memcmp(content,"foreign-sidecar\n",16))result=1;
+		close(fd),fd=-1;
+	}
+	unlink(path);
+	if(!result&&run_wget_truncated_fixture(path)==0)result=1;
+	if(lstat(path,&info)==0||lstat(part,&info)<0||lstat(sidecar,&info)<0)result=1;
+	test_check(&(struct test_result){0},!result,
+		"preserve foreign checkpoints on non-continue success and failure");
+	unlink(path),unlink(part),unlink(sidecar),rmdir(root);
+	return result;
+}
+
 static int destination_case(void){
 	char root[128],outside[128],path[160],parent[160],escape[160],content[16]={0};
 	char directory_path[160],directory_file[176];
@@ -915,6 +999,7 @@ int test_http(void){
 	if(request_case())summary.failed++;else summary.passed++;
 	if(malformed_if_range_case())summary.failed++;else summary.passed++;
 	if(destination_case())summary.failed++;else summary.passed++;
+	if(foreign_checkpoint_case())summary.failed++;else summary.passed++;
 	if(resume_case())summary.failed++;else summary.passed++;
 	if(cancellation_case())summary.failed++;else summary.passed++;
 	if(multi_url_cancellation_case())summary.failed++;else summary.passed++;
