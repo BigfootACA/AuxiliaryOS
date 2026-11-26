@@ -38,7 +38,6 @@
 #include<stdbool.h>
 #include<stdlib.h>
 #include<string.h>
-#include<linux/input-event-codes.h>
 #include<sys/window.h>
 #include<kernel/interaction/display/display.h>
 #include<kernel/interaction/input/input.h>
@@ -48,6 +47,8 @@
 #include<kernel/video/window.h>
 #include"device-private.h"
 #include"window-private.h"
+
+#define WINDOW_INPUT_SYN_MAX 0x0fU
 
 static bool window_manager_is_owner_locked(window_client*client){
 	window_device*windowdev=client?client->device:NULL;
@@ -672,7 +673,7 @@ static int window_manager_perform(window_request*request,window_client*target,co
 			bustype>UINT16_MAX||vendor>UINT16_MAX||product>UINT16_MAX||
 			version>UINT16_MAX||input_value<INT32_MIN||input_value>INT32_MAX||
 			!sequence)RET(EINVAL);
-		if((type==EV_SYN&&(code>SYN_MAX||input_value))||
+		if((type==EV_SYN&&(code>WINDOW_INPUT_SYN_MAX||input_value))||
 			(type==EV_KEY&&(code>KEY_MAX||input_value<0||input_value>2))||
 			(type==EV_ABS&&code>ABS_MAX)||
 			(type!=EV_SYN&&type!=EV_KEY&&type!=EV_ABS))RET(EINVAL);
