@@ -39,6 +39,7 @@ static ipcbus_kmethod*virt_bus_console_method;
 unsigned virt_bus_test_create_failure;
 /* Live capability files, so a self test can see a leaked or doubled one. */
 static unsigned virt_bus_caps_live;
+static unsigned virt_bus_events_outside_control;
 
 const char*virt_bus_state_name(virt_bus_state state){
 	switch(state){
@@ -341,6 +342,8 @@ static void vm_event(virt_bus_vm*vm,const char*kind,int err,const char*device){
 	const void*data;
 	size_t len;
 	if(!vm->events)return;
+	if(!mutex_is_locked(&vm->control))
+		__atomic_add_fetch(&virt_bus_events_outside_control,1,__ATOMIC_RELAXED);
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
 	wstr(&w,"kind",kind);
@@ -868,8 +871,8 @@ static int vm_configure_method(ipcbus_kcall*call,void*priv){
 	vm->configured=true;
 	vm->generation++;
 	(void)set_property_int(vm->props[VM_PROP_GENERATION],(int64_t)vm->generation);
-	mutex_unlock(&vm->control);
 	vm_event(vm,"state",0,NULL);
+	mutex_unlock(&vm->control);
 	return 0;
 }
 
@@ -1476,4 +1479,12 @@ unsigned virt_bus_test_vm_count(void){
 	for(virt_bus_vm*vm=virt_bus_vms;vm;vm=vm->next)count++;
 	mutex_unlock(&virt_bus_lock);
 	return count;
+}
+
+void virt_bus_test_reset_event_control(void){
+	__atomic_store_n(&virt_bus_events_outside_control,0,__ATOMIC_RELAXED);
+}
+
+unsigned virt_bus_test_events_outside_control(void){
+	return __atomic_load_n(&virt_bus_events_outside_control,__ATOMIC_RELAXED);
 }

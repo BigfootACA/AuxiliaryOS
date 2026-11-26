@@ -304,8 +304,11 @@ static void registry_test(void){
 	check(add_device(&v,&a,NULL,NULL,0)==(-EINVAL),
 		"a device IRQ must be level-high flags 4");
 	a=args_default("dev0");
+	virt_bus_test_reset_event_control();
 	r=add_device(&v,&a,&handle,first,sizeof(first));
 	check(r==0,"a valid model is added");
+	check(!virt_bus_test_events_outside_control(),
+		"DeviceAdd sends its event under the teardown barrier");
 	check(device_count(&v,first,sizeof(first))==1,
 		"the VM lists exactly the new device");
 	if(r)goto out;

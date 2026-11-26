@@ -650,12 +650,13 @@ int virt_bus_cpu_create_method(ipcbus_kcall*call,void*priv){
 		}
 	}
 	ipcbus_writer_fini(&w);
-	mutex_unlock(&vm->control);
 	if(r){
 		cpu_free(cpu);
+		mutex_unlock(&vm->control);
 		return -r;
 	}
 	virt_bus_vm_event(vm,"state",0,NULL);
+	mutex_unlock(&vm->control);
 	return 0;
 }
 

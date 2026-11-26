@@ -353,8 +353,11 @@ static void memory_test(ipcbus_kconn*conn){
 	if(!check(!build_and_create(conn,"memoryvm",vm_path,sizeof(vm_path)),"create a VM for memory"))
 		return;
 	if(!check((cap=virt_bus_test_capability(vm_path))!=NULL,"open its capability"))return;
+	virt_bus_test_reset_event_control();
 	check(!configure(conn,vm_path,cap,0x40000000,2<<20,0,0,40,&status)&&!status,
 		"Configure accepts a private layout");
+	check(!virt_bus_test_events_outside_control(),
+		"Configure sends its event under the teardown barrier");
 	check(configure(conn,vm_path,cap,0x09000000,1<<20,0,0,40,&status)==0&&status==-EINVAL,
 		"a RAM base over the device aperture is refused");
 	check(configure(conn,vm_path,cap,0x40000000,1<<20,0x80000000,2<<20,40,&status)==0&&

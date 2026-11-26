@@ -350,8 +350,8 @@ int virt_bus_device_add_method(ipcbus_kcall*call,void*priv){
 		device_link(vm,dev);
 		ipcbus_kcall_reply_commit(call);
 	}
-	device_control_unlock(vm);
 	virt_bus_vm_event(vm,"state",0,NULL);
+	device_control_unlock(vm);
 	return 0;
 }
 

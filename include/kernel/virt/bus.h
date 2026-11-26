@@ -70,5 +70,8 @@ extern int virt_bus_test_ioevent_dispatch(const char*path,
 	struct virt_mmio_access*access);
 /* Wait until every scheduled VM cleanup has run. */
 extern void virt_bus_test_flush(void);
+/* Event sends from VM methods must happen under the teardown barrier. */
+extern void virt_bus_test_reset_event_control(void);
+extern unsigned virt_bus_test_events_outside_control(void);
 
 #endif

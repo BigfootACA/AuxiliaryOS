@@ -227,7 +227,9 @@ static bool rp_setup(run_page*rp,const char*name,unsigned cpus){
 		write_guest(rp,RP_DTB_ADDRESS,dtb,RP_DTB_SIZE);
 	free(dtb);
 	if(status)return false;
+	virt_bus_test_reset_event_control();
 	if(call_cpu(rp,"CreateCPU",extra_cpu,handle,3,&count,&status)||status)return false;
+	if(virt_bus_test_events_outside_control())return false;
 	{
 		const char*path=ipcbus_view_string(ipcbus_view_get(
 			ipcbus_view_root(reply_words,last_reply_len,NULL),"path"),NULL);
