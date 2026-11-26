@@ -414,6 +414,7 @@ void test_window_device_input(void){
 	);
 	target->event_tail=target->event_count=0;
 	other->event_tail=other->event_count=0;
+	source.has_target=true;
 	source.type=WINDOW_SEAT_EVENT_DEVICE_INPUT;
 	source.source_kind=WINDOW_INPUT_SOURCE_GAMEPAD;
 	source.input=(input_event_data){
