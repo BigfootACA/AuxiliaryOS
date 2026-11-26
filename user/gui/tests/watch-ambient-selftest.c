@@ -24,9 +24,14 @@ static gui_watch_ambient_policy policy(void){
 	};
 }
 
+static int ambient_tick(gui_watch_ambient_state*state,uint64_t now_ms,
+	gui_watch_ambient_event*event){
+	return gui_watch_ambient_tick(state,gui_watch_ambient_generation(state),now_ms,event);
+}
+
 typedef struct resource_mock{
 	gui_watch_ambient_resources resources;
-	unsigned calls[9];
+	unsigned calls[12];
 	unsigned fail_at;
 	unsigned order;
 	unsigned cancel_order;
@@ -37,6 +42,10 @@ typedef struct resource_mock{
 	bool fail_render;
 	bool fail_restore;
 	unsigned restores;
+	unsigned brightness_calls;
+	unsigned panel_calls;
+	bool fail_brightness;
+	bool fail_panel;
 }resource_mock;
 
 static int resource_change(resource_mock*mock,unsigned index,bool value){
@@ -79,6 +88,29 @@ static int refresh_period_hook(void*opaque,uint32_t period_ms){
 	return 0;
 }
 
+static int get_brightness_hook(void*opaque,uint32_t*brightness){
+	resource_mock*mock=opaque;
+	if(!brightness){errno=EINVAL;return -1;}
+	*brightness=mock->resources.brightness;
+	return 0;
+}
+
+static int set_brightness_hook(void*opaque,uint32_t brightness){
+	resource_mock*mock=opaque;
+	if(mock->fail_brightness){errno=EIO;return -1;}
+	mock->brightness_calls++;
+	mock->resources.brightness=brightness;
+	return 0;
+}
+
+static int panel_power_hook(void*opaque,bool on){
+	resource_mock*mock=opaque;
+	if(mock->fail_panel){errno=EIO;return -1;}
+	mock->panel_calls++;
+	mock->resources.panel_on=on;
+	return 0;
+}
+
 static int cancel_pending_input_hook(void*opaque){
 	resource_mock*mock=opaque;
 	mock->cancel_order=++mock->order;
@@ -108,6 +140,8 @@ static gui_watch_ambient_hooks hooks(void){
 		.frame_authority=frame_authority_hook,
 		.cancel_pending_input=cancel_pending_input_hook,.screen=screen_hook,
 		.refresh_period=refresh_period_hook,
+		.get_brightness=get_brightness_hook,.set_brightness=set_brightness_hook,
+		.panel_power=panel_power_hook,
 		.render=render_hook,
 		.restore_scene=restore_scene_hook,
 	};
@@ -150,7 +184,7 @@ static void test_schedule(void){
 	gui_watch_ambient_policy configured=policy();
 	resource_mock mock={.resources={
 		.refresh_enabled=true,.gpu_held=true,.input_enabled=true,.screen_on=true,
-		.frame_authority=true,.refresh_period_ms=16U,
+		.frame_authority=true,.panel_on=true,.brightness=100U,.refresh_period_ms=16U,
 	}};
 	gui_watch_ambient_hooks bound_hooks=hooks();
 	check(gui_watch_ambient_init(&state,&configured,1000)==0&&
@@ -158,25 +192,25 @@ static void test_schedule(void){
 		gui_watch_ambient_set_resources(&state,&mock.resources)==0&&
 		gui_watch_ambient_enter(&state)==0,
 		"ambient policy accepts and enters a bounded low-rate scene");
-	check(gui_watch_ambient_tick(&state,1000,&event)==0&&event.update&&event.moved&&
+	check(ambient_tick(&state,1000,&event)==0&&event.update&&event.moved&&
 		gui_watch_ambient_position_valid(&state,event.x,event.y),
 		"the first tick emits a frame and a burn-in-safe position");
 	check(mock.frames==1&&mock.background==UINT32_C(0xff000000),
 		"the active ambient generation renders an opaque-black frame");
-	check(gui_watch_ambient_tick(&state,59999,&event)==0&&!event.update&&!event.moved,
+	check(ambient_tick(&state,59999,&event)==0&&!event.update&&!event.moved,
 		"ambient coalesces work before its update deadline");
-	check(gui_watch_ambient_tick(&state,61000,&event)==0&&event.update&&!event.moved,
+	check(ambient_tick(&state,61000,&event)==0&&event.update&&!event.moved,
 		"the clock update remains bounded to the configured period");
-	check(gui_watch_ambient_tick(&state,121000,&event)==0&&event.update&&event.moved&&
+	check(ambient_tick(&state,121000,&event)==0&&event.update&&event.moved&&
 		gui_watch_ambient_position_valid(&state,event.x,event.y),
 		"burn-in movement occurs only on its slower deadline and stays bounded");
 	mock.fail_render=true;
 	errno=0;
-	check(gui_watch_ambient_tick(&state,181000,&event)<0&&errno==EIO&&
+	check(ambient_tick(&state,181000,&event)<0&&errno==EIO&&
 		state.next_update_ms==181000&&state.last_ms==121000,
 		"a failed ambient frame does not consume its update deadline");
 	mock.fail_render=false;
-	check(gui_watch_ambient_tick(&state,181000,&event)==0&&event.update,
+	check(ambient_tick(&state,181000,&event)==0&&event.update,
 		"the failed ambient frame retries at the same deadline");
 }
 
@@ -206,7 +240,7 @@ static void test_negative(void){
 	{
 		resource_mock mock={.resources={
 			.refresh_enabled=true,.gpu_held=true,.input_enabled=true,.screen_on=true,
-			.frame_authority=true,.refresh_period_ms=16U,
+			.frame_authority=true,.panel_on=true,.brightness=100U,.refresh_period_ms=16U,
 		}};
 		gui_watch_ambient_hooks bound_hooks=hooks();
 		check(gui_watch_ambient_bind(&state,&bound_hooks,&mock)==0&&
@@ -214,7 +248,7 @@ static void test_negative(void){
 			gui_watch_ambient_enter(&state)==0,
 			"ambient starts a generation for stale-clock validation");
 		errno=0;
-		check(gui_watch_ambient_tick(&state,99,&event)<0&&errno==ESTALE,
+		check(ambient_tick(&state,99,&event)<0&&errno==ESTALE,
 			"ambient rejects a clock moving backwards");
 	}
 	check(gui_watch_ambient_background_argb()==UINT32_C(0xff000000),
@@ -230,7 +264,7 @@ static void test_lifecycle(void){
 	resource_mock mock={.resources={
 		.refresh_enabled=true,.damage_skipped=false,.timers_paused=false,
 		.animations_paused=false,.gpu_held=true,.input_enabled=true,.screen_on=true,
-		.frame_authority=true,.refresh_period_ms=16U,
+		.frame_authority=true,.panel_on=true,.brightness=100U,.refresh_period_ms=16U,
 	}};
 	gui_watch_ambient_hooks bound_hooks=hooks();
 	gui_watch_ambient_resources before=mock.resources;
@@ -246,9 +280,12 @@ static void test_lifecycle(void){
 		mock.resources.frame_authority&&mock.resources.refresh_period_ms>=
 			GUI_WATCH_AMBIENT_MIN_UPDATE_MS,
 		"enter suppresses refresh, damage, timers, animation, GPU and input");
+	check(mock.resources.brightness==state.policy.ambient_brightness&&
+		mock.resources.panel_on&&mock.brightness_calls==1,
+		"enter applies the ambient backlight level while keeping panel power on");
 	check(gui_watch_ambient_enter(&state)==0&&mock.calls[8]==1,
 		"duplicate enter is idempotent without repeating resource changes");
-	check(gui_watch_ambient_tick(&state,0,&event)==0&&event.update&&event.generation==
+	check(ambient_tick(&state,0,&event)==0&&event.update&&event.generation==
 		gui_watch_ambient_generation(&state),"ambient emits its first low-rate frame");
 	{
 		uint64_t generation=gui_watch_ambient_generation(&state);
@@ -257,8 +294,13 @@ static void test_lifecycle(void){
 			!state.resources.input_enabled&&!state.resources.frame_authority&&
 			mock.cancel_order<mock.revoke_order&&mock.revoke_order<mock.screen_off_order,
 			"screen-off cancels input and frame authority before display stop");
+		generation=gui_watch_ambient_generation(&state);
 		errno=0;
-		check(gui_watch_ambient_tick(&state,2000,&event)<0&&errno==ESTALE,
+		check(gui_watch_ambient_leave(&state,generation)<0&&errno==EBUSY&&
+			!state.resources.screen_on&&!state.resources.panel_on,
+			"ordinary Leave cannot revive a screen owned by the power service");
+		errno=0;
+		check(ambient_tick(&state,2000,&event)<0&&errno==ESTALE,
 			"a suspended generation cannot submit a late ambient frame");
 		check(gui_watch_ambient_signal(&state,GUI_WATCH_AMBIENT_SIGNAL_TOUCH,
 			generation,&event)<0&&errno==ESTALE,"late wake cannot win after screen-off");
@@ -277,12 +319,22 @@ static void test_lifecycle(void){
 	}
 	check(memcmp(&mock.resources,&before,sizeof(before))==0,
 		"wake restores every pre-ambient resource exactly");
+	check(mock.resources.brightness==before.brightness&&mock.resources.panel_on,
+		"wake restores the saved backlight and panel power state");
 	check(mock.restores==1,"wake restores the previous scene model");
 	check(gui_watch_ambient_leave(&state,gui_watch_ambient_generation(&state))==0,
 		"duplicate leave is idempotent");
 	check(gui_watch_ambient_enter(&state)==0,"ambient can be entered again after wake");
 	{
 		uint64_t generation=gui_watch_ambient_generation(&state);
+		uint64_t stale_generation=generation;
+		check(gui_watch_ambient_leave(&state,generation)==0&&
+			gui_watch_ambient_enter(&state)==0,
+			"a new owner generation re-arms an immediate ambient session");
+		generation=gui_watch_ambient_generation(&state);
+		errno=0;
+		check(gui_watch_ambient_tick(&state,stale_generation,1000,&event)<0&&errno==ESTALE,
+			"a queued tick from the previous session cannot mutate the new session");
 		mock.fail_restore=true;
 		errno=0;
 		check(gui_watch_ambient_leave(&state,generation)<0&&errno==EIO&&
@@ -302,7 +354,7 @@ static void test_lifecycle(void){
 			mock.cancel_order<mock.revoke_order,
 			"lock cancels input and revokes the ambient frame before handoff");
 		errno=0;
-		check(gui_watch_ambient_tick(&state,200000,&event)<0&&errno==ESTALE,
+		check(ambient_tick(&state,200000,&event)<0&&errno==ESTALE,
 			"a locked generation cannot submit a late ambient frame");
 		errno=0;
 		check(gui_watch_ambient_leave(&state,gui_watch_ambient_generation(&state))<0&&
@@ -334,6 +386,11 @@ static void test_lifecycle(void){
 	check(gui_watch_ambient_enter(&state)<0&&errno==EIO&&!gui_watch_ambient_active(&state)&&
 		memcmp(&mock.resources,&before,sizeof(before))==0,
 		"a failed enter rolls back already changed resources");
+	mock.fail_at=0;
+	mock.fail_brightness=true;
+	check(gui_watch_ambient_enter(&state)<0&&errno==EIO&&!gui_watch_ambient_active(&state)&&
+		memcmp(&mock.resources,&before,sizeof(before))==0,
+		"a backlight failure rolls back the complete low-power transaction");
 }
 
 static void test_ipc_contract(void){
@@ -341,7 +398,7 @@ static void test_ipc_contract(void){
 	gui_watch_ambient_policy configured=policy();
 	resource_mock mock={.resources={
 		.refresh_enabled=true,.gpu_held=true,.input_enabled=true,.screen_on=true,
-		.frame_authority=true,.refresh_period_ms=16U,
+		.frame_authority=true,.panel_on=true,.brightness=100U,.refresh_period_ms=16U,
 	}};
 	gui_watch_ambient_hooks bound_hooks=hooks();
 	gui_watch_ambient_ipc server={
@@ -472,11 +529,44 @@ static void test_ipc_contract(void){
 	if(client>=0)(void)ipcbus_destroy(client);
 }
 
+static void test_ipc_screenoff_teardown(void){
+	gui_watch_ambient_state state;
+	gui_watch_ambient_policy configured=policy();
+	resource_mock mock={.resources={
+		.refresh_enabled=true,.gpu_held=true,.input_enabled=true,.screen_on=true,
+		.frame_authority=true,.panel_on=true,.brightness=100U,.refresh_period_ms=16U,
+	}};
+	gui_watch_ambient_hooks bound_hooks=hooks();
+	gui_watch_ambient_ipc server={
+		.bus=-1,.state_property=-1,.events_channel=-1,.enter_method=-1,.leave_method=-1,
+	};
+	gui_watch_ambient_event event;
+	int bus=ipcbus_create();
+	uint64_t generation;
+	check(bus>=0&&gui_watch_ambient_init(&state,&configured,0)==0&&
+		gui_watch_ambient_bind(&state,&bound_hooks,&mock)==0&&
+		gui_watch_ambient_set_resources(&state,&mock.resources)==0&&
+		gui_watch_ambient_ipc_start(&server,bus,&state,getuid())==0&&
+		gui_watch_ambient_enter(&state)==0,
+		"IPC owner starts an ambient generation before teardown");
+	generation=gui_watch_ambient_generation(&state);
+	check(gui_watch_ambient_ipc_signal(&server,GUI_WATCH_AMBIENT_SIGNAL_SCREEN_OFF,
+		generation,&event)==0&&state.suspended&&!mock.resources.screen_on&&
+		!mock.resources.panel_on,"IPC screen-off commits the power-off state");
+	gui_watch_ambient_ipc_stop(&server);
+	check(!state.active&&state.screen_off&&!mock.resources.screen_on&&
+		!mock.resources.panel_on,
+		"IPC teardown uses forced stop without turning the screen back on");
+	check(gui_watch_ambient_unbind(&state)==0,"IPC teardown releases the owner binding");
+	if(bus>=0)(void)ipcbus_destroy(bus);
+}
+
 int main(void){
 	test_schedule();
 	test_negative();
 	test_lifecycle();
 	test_ipc_contract();
+	test_ipc_screenoff_teardown();
 	if(failures){
 		printf("gui watch ambient selftest: %u failure(s)\n",failures);
 		return 1;

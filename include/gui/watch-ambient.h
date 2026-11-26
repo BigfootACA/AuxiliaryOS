@@ -13,6 +13,7 @@
 #define GUI_WATCH_AMBIENT_DEFAULT_MOVEMENT_MS 600000U
 #define GUI_WATCH_AMBIENT_DEFAULT_MOVEMENT_STEP 4U
 #define GUI_WATCH_AMBIENT_DEFAULT_SAFE_INSET 8U
+#define GUI_WATCH_AMBIENT_DEFAULT_BRIGHTNESS 16U
 #define GUI_WATCH_AMBIENT_IPC_PATH "/desktop/watch/ambient"
 #define GUI_WATCH_AMBIENT_STATE_PROPERTY "State"
 #define GUI_WATCH_AMBIENT_EVENTS_CHANNEL "Events"
@@ -45,6 +46,7 @@ struct gui_watch_ambient_policy{
 	uint32_t movement_period_ms;
 	uint32_t movement_step_px;
 	uint32_t safe_inset_px;
+	uint32_t ambient_brightness;
 };
 
 struct gui_watch_ambient_event{
@@ -68,7 +70,9 @@ struct gui_watch_ambient_resources{
 	bool input_enabled;
 	bool screen_on;
 	bool frame_authority;
+	bool panel_on;
 	uint32_t refresh_period_ms;
+	uint32_t brightness;
 };
 
 struct gui_watch_ambient_hooks{
@@ -83,6 +87,9 @@ struct gui_watch_ambient_hooks{
 	int (*cancel_pending_input)(void*opaque);
 	int (*screen)(void*opaque,bool on);
 	int (*refresh_period)(void*opaque,uint32_t period_ms);
+	int (*get_brightness)(void*opaque,uint32_t*brightness);
+	int (*set_brightness)(void*opaque,uint32_t brightness);
+	int (*panel_power)(void*opaque,bool on);
 	int (*render)(void*opaque,const gui_watch_ambient_event*event,uint32_t background_argb);
 	int (*restore_scene)(void*opaque);
 };
@@ -104,6 +111,9 @@ struct gui_watch_ambient_state{
 	bool screen_saved_locked;
 	bool have_saved;
 	bool have_screen_saved;
+	bool owner_bound;
+	bool transitioning;
+	bool inconsistent;
 	uint64_t generation;
 	gui_watch_ambient_resources resources;
 	gui_watch_ambient_resources saved_resources;
@@ -118,7 +128,8 @@ extern int gui_watch_ambient_init(
 );
 /* Advance the policy; stale clocks fail and due work is coalesced to now. */
 extern int gui_watch_ambient_tick(
-	gui_watch_ambient_state*state,uint64_t now_ms,gui_watch_ambient_event*event
+	gui_watch_ambient_state*state,uint64_t generation,uint64_t now_ms,
+	gui_watch_ambient_event*event
 );
 /* The scene's required background, kept opaque to avoid panel leakage. */
 extern uint32_t gui_watch_ambient_background_argb(void);
@@ -130,13 +141,16 @@ extern bool gui_watch_ambient_position_valid(
 extern int gui_watch_ambient_bind(
 	gui_watch_ambient_state*state,const gui_watch_ambient_hooks*hooks,void*opaque
 );
+extern int gui_watch_ambient_unbind(gui_watch_ambient_state*state);
 /* Seed the resource snapshot before the first transition. */
 extern int gui_watch_ambient_set_resources(
 	gui_watch_ambient_state*state,const gui_watch_ambient_resources*resources
 );
 /* Enter/leave are idempotent and advance the transition generation. */
 extern int gui_watch_ambient_enter(gui_watch_ambient_state*state);
+extern int gui_watch_ambient_enter_at(gui_watch_ambient_state*state,uint64_t now_ms);
 extern int gui_watch_ambient_leave(gui_watch_ambient_state*state,uint64_t generation);
+extern int gui_watch_ambient_force_stop(gui_watch_ambient_state*state);
 /* Serialize screen and wake inputs; stale generations return ESTALE. */
 extern int gui_watch_ambient_signal(
 	gui_watch_ambient_state*state,gui_watch_ambient_input signal,uint64_t generation,

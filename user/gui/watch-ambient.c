@@ -32,8 +32,25 @@ int gui_watch_ambient_bind(gui_watch_ambient_state*state,
 		errno=EINVAL;
 		return -1;
 	}
+	if(state->owner_bound||state->active||state->transitioning){
+		errno=EBUSY;
+		return -1;
+	}
 	state->hooks=*hooks;
 	state->hooks_opaque=opaque;
+	state->owner_bound=true;
+	return 0;
+}
+
+int gui_watch_ambient_unbind(gui_watch_ambient_state*state){
+	if(!state||!state->initialized){errno=EINVAL;return -1;}
+	if(state->active||state->suspended||state->locked||state->transitioning){
+		errno=EBUSY;
+		return -1;
+	}
+	state->owner_bound=false;
+	memset(&state->hooks,0,sizeof(state->hooks));
+	state->hooks_opaque=NULL;
 	return 0;
 }
 
@@ -45,6 +62,7 @@ static bool ambient_hooks_valid(const gui_watch_ambient_hooks*hooks){
 	return hooks&&hooks->refresh&&hooks->damage&&hooks->timers&&
 		hooks->animations&&hooks->gpu&&hooks->input&&hooks->frame_authority&&
 		hooks->cancel_pending_input&&hooks->screen&&hooks->refresh_period&&
+		hooks->get_brightness&&hooks->set_brightness&&hooks->panel_power&&
 		hooks->render&&hooks->restore_scene;
 }
 
@@ -52,57 +70,84 @@ static int ambient_resource_set(
 	gui_watch_ambient_state*state,gui_watch_ambient_resources target
 ){
 	gui_watch_ambient_resources before=state->resources;
-	unsigned index;
-	for(index=0;index<9U;index++){
-		bool old_value,new_value;
-		uint32_t old_period=0,new_period=0;
-		int result;
-		switch(index){
-		case 0:old_value=state->resources.refresh_enabled;new_value=target.refresh_enabled;break;
-		case 1:old_value=state->resources.damage_skipped;new_value=target.damage_skipped;break;
-		case 2:old_value=state->resources.timers_paused;new_value=target.timers_paused;break;
-		case 3:old_value=state->resources.animations_paused;new_value=target.animations_paused;break;
-		case 4:old_value=state->resources.gpu_held;new_value=target.gpu_held;break;
-		case 5:old_value=state->resources.input_enabled;new_value=target.input_enabled;break;
-		case 6:old_value=state->resources.frame_authority;new_value=target.frame_authority;break;
-		case 7:old_value=state->resources.screen_on;new_value=target.screen_on;break;
-		default:
-			old_period=state->resources.refresh_period_ms;
-			new_period=target.refresh_period_ms;
-			old_value=new_value=false;
-			break;
-		}
-		if(index==8U?old_period==new_period:old_value==new_value)continue;
-		switch(index){
-		case 0:result=state->hooks.refresh(state->hooks_opaque,new_value);break;
-		case 1:result=state->hooks.damage(state->hooks_opaque,new_value);break;
-		case 2:result=state->hooks.timers(state->hooks_opaque,new_value);break;
-		case 3:result=state->hooks.animations(state->hooks_opaque,new_value);break;
-		case 4:result=state->hooks.gpu(state->hooks_opaque,new_value);break;
-		case 5:result=state->hooks.input(state->hooks_opaque,new_value);break;
-		case 6:result=state->hooks.frame_authority(state->hooks_opaque,new_value);break;
-		case 7:result=state->hooks.screen(state->hooks_opaque,new_value);break;
-		default:result=state->hooks.refresh_period(state->hooks_opaque,new_period);break;
-		}
-		if(result<0){
-			int saved=errno;
-			(void)ambient_resource_set(state,before);
-			errno=saved;
-			return -1;
-		}
-		switch(index){
-		case 0:state->resources.refresh_enabled=new_value;break;
-		case 1:state->resources.damage_skipped=new_value;break;
-		case 2:state->resources.timers_paused=new_value;break;
-		case 3:state->resources.animations_paused=new_value;break;
-		case 4:state->resources.gpu_held=new_value;break;
-		case 5:state->resources.input_enabled=new_value;break;
-		case 6:state->resources.frame_authority=new_value;break;
-		case 7:state->resources.screen_on=new_value;break;
-		default:state->resources.refresh_period_ms=new_period;break;
-		}
+	int result=0,saved;
+	bool panel_prepared=false;
+	if(!state->resources.panel_on&&target.panel_on){
+		result=state->hooks.panel_power(state->hooks_opaque,true);
+		if(result<0)goto rollback;
+		state->resources.panel_on=true;
+		panel_prepared=true;
 	}
+#define APPLY_BOOL(_field,_fn) do{ \
+	if(state->resources._field!=target._field){ \
+		result=state->hooks._fn(state->hooks_opaque,target._field); \
+		if(result<0)goto rollback; \
+		state->resources._field=target._field; \
+	} \
+}while(0)
+	APPLY_BOOL(refresh_enabled,refresh);
+	APPLY_BOOL(damage_skipped,damage);
+	APPLY_BOOL(timers_paused,timers);
+	APPLY_BOOL(animations_paused,animations);
+	APPLY_BOOL(gpu_held,gpu);
+	APPLY_BOOL(input_enabled,input);
+	APPLY_BOOL(frame_authority,frame_authority);
+	APPLY_BOOL(screen_on,screen);
+	if(state->resources.refresh_period_ms!=target.refresh_period_ms){
+		result=state->hooks.refresh_period(state->hooks_opaque,target.refresh_period_ms);
+		if(result<0)goto rollback;
+		state->resources.refresh_period_ms=target.refresh_period_ms;
+	}
+	if(state->resources.brightness!=target.brightness){
+		result=state->hooks.set_brightness(state->hooks_opaque,target.brightness);
+		if(result<0)goto rollback;
+		state->resources.brightness=target.brightness;
+	}
+	if(!panel_prepared&&state->resources.panel_on!=target.panel_on){
+		result=state->hooks.panel_power(state->hooks_opaque,target.panel_on);
+		if(result<0)goto rollback;
+		state->resources.panel_on=target.panel_on;
+	}
+#undef APPLY_BOOL
 	return 0;
+rollback:
+	saved=errno;
+	if(target.panel_on!=before.panel_on&&
+		state->hooks.panel_power(state->hooks_opaque,before.panel_on)<0)
+		state->inconsistent=true;
+	if(target.brightness!=before.brightness&&
+		state->hooks.set_brightness(state->hooks_opaque,before.brightness)<0)
+		state->inconsistent=true;
+	if(target.refresh_period_ms!=before.refresh_period_ms&&
+		state->hooks.refresh_period(state->hooks_opaque,before.refresh_period_ms)<0)
+		state->inconsistent=true;
+	if(target.screen_on!=before.screen_on&&
+		state->hooks.screen(state->hooks_opaque,before.screen_on)<0)
+		state->inconsistent=true;
+	if(target.frame_authority!=before.frame_authority&&
+		state->hooks.frame_authority(state->hooks_opaque,before.frame_authority)<0)
+		state->inconsistent=true;
+	if(target.input_enabled!=before.input_enabled&&
+		state->hooks.input(state->hooks_opaque,before.input_enabled)<0)
+		state->inconsistent=true;
+	if(target.gpu_held!=before.gpu_held&&
+		state->hooks.gpu(state->hooks_opaque,before.gpu_held)<0)
+		state->inconsistent=true;
+	if(target.animations_paused!=before.animations_paused&&
+		state->hooks.animations(state->hooks_opaque,before.animations_paused)<0)
+		state->inconsistent=true;
+	if(target.timers_paused!=before.timers_paused&&
+		state->hooks.timers(state->hooks_opaque,before.timers_paused)<0)
+		state->inconsistent=true;
+	if(target.damage_skipped!=before.damage_skipped&&
+		state->hooks.damage(state->hooks_opaque,before.damage_skipped)<0)
+		state->inconsistent=true;
+	if(target.refresh_enabled!=before.refresh_enabled&&
+		state->hooks.refresh(state->hooks_opaque,before.refresh_enabled)<0)
+		state->inconsistent=true;
+	state->resources=before;
+	errno=saved;
+	return -1;
 }
 
 static uint64_t ambient_next_generation(gui_watch_ambient_state*state){
@@ -126,6 +171,8 @@ int gui_watch_ambient_init(
 	if(!state||!ambient_policy_valid(policy)){errno=EINVAL;return -1;}
 	memset(state,0,sizeof(*state));
 	state->policy=*policy;
+	if(!state->policy.ambient_brightness)
+		state->policy.ambient_brightness=GUI_WATCH_AMBIENT_DEFAULT_BRIGHTNESS;
 	state->last_ms=now_ms;
 	state->next_update_ms=now_ms;
 	state->next_movement_ms=now_ms;
@@ -134,21 +181,25 @@ int gui_watch_ambient_init(
 	state->generation=1U;
 	state->resources=(gui_watch_ambient_resources){
 		.refresh_enabled=true,.gpu_held=true,.input_enabled=true,.screen_on=true,
-		.frame_authority=true,.refresh_period_ms=16U,
+		.frame_authority=true,.panel_on=true,.refresh_period_ms=16U,
+		.brightness=100U,
 	};
 	state->initialized=true;
 	return 0;
 }
 
 int gui_watch_ambient_tick(
-	gui_watch_ambient_state*state,uint64_t now_ms,gui_watch_ambient_event*event
+	gui_watch_ambient_state*state,uint64_t generation,uint64_t now_ms,
+	gui_watch_ambient_event*event
 ){
 	const gui_watch_ambient_policy*policy;
 	uint64_t old_update,old_movement,old_last;
 	uint32_t old_phase;
 	int32_t old_x,old_y;
 	uint32_t range_x,range_y;
-	if(!state||!event||!state->initialized){errno=EINVAL;return -1;}
+	if(!state||!event||!state->initialized||!state->owner_bound||
+		!state->hooks.render){errno=EINVAL;return -1;}
+	if(generation!=state->generation){errno=ESTALE;return -1;}
 	if(!state->active||state->suspended){errno=ESTALE;return -1;}
 	if(now_ms<state->last_ms){errno=ESTALE;return -1;}
 	memset(event,0,sizeof(*event));
@@ -226,18 +277,31 @@ int gui_watch_ambient_set_resources(
 }
 
 int gui_watch_ambient_enter(gui_watch_ambient_state*state){
+	return gui_watch_ambient_enter_at(state,state?state->last_ms:0);
+}
+
+int gui_watch_ambient_enter_at(gui_watch_ambient_state*state,uint64_t now_ms){
 	gui_watch_ambient_resources target;
+	uint32_t brightness;
 	if(!state||!state->initialized||!ambient_hooks_valid(&state->hooks)){
 		errno=EINVAL;
 		return -1;
 	}
 	if(state->locked){errno=EBUSY;return -1;}
 	if(state->active)return 0;
+	if(state->transitioning){errno=EBUSY;return -1;}
 	if(!state->resources.screen_on||!state->resources.frame_authority){
 		errno=EBUSY;
 		return -1;
 	}
+	state->transitioning=true;
 	state->saved_resources=state->resources;
+	if(state->hooks.get_brightness(state->hooks_opaque,&brightness)<0){
+		state->transitioning=false;
+		return -1;
+	}
+	state->saved_resources.brightness=brightness;
+	state->resources.brightness=brightness;
 	state->have_saved=true;
 	target=state->resources;
 	target.refresh_enabled=true;
@@ -247,14 +311,24 @@ int gui_watch_ambient_enter(gui_watch_ambient_state*state){
 	target.animations_paused=true;
 	target.gpu_held=false;
 	target.input_enabled=false;
+	target.brightness=state->policy.ambient_brightness;
+	target.panel_on=true;
 	if(ambient_resource_set(state,target)<0){
 		state->have_saved=false;
+		state->transitioning=false;
 		return -1;
 	}
 	state->active=true;
 	state->suspended=false;
 	state->screen_off=false;
+	state->last_ms=now_ms;
+	state->next_update_ms=now_ms;
+	state->next_movement_ms=now_ms;
+	state->phase=0;
+	state->x=(int32_t)state->policy.safe_inset_px;
+	state->y=(int32_t)state->policy.safe_inset_px;
 	ambient_next_generation(state);
+	state->transitioning=false;
 	return 0;
 }
 
@@ -267,12 +341,19 @@ int gui_watch_ambient_leave(gui_watch_ambient_state*state,uint64_t generation){
 	if(generation!=state->generation){errno=ESTALE;return -1;}
 	if(state->locked){errno=EACCES;return -1;}
 	if(!state->active)return 0;
+	if(state->transitioning){errno=EBUSY;return -1;}
+	if(state->suspended||state->screen_off){errno=EBUSY;return -1;}
 	if(!state->have_saved){errno=EIO;return -1;}
+	state->transitioning=true;
 	ambient_resources=state->resources;
-	if(ambient_resource_set(state,state->saved_resources)<0)return -1;
+	if(ambient_resource_set(state,state->saved_resources)<0){
+		state->transitioning=false;
+		return -1;
+	}
 	if(state->hooks.restore_scene(state->hooks_opaque)<0){
 		int saved=errno;
 		(void)ambient_resource_set(state,ambient_resources);
+		state->transitioning=false;
 		errno=saved;
 		return -1;
 	}
@@ -282,7 +363,42 @@ int gui_watch_ambient_leave(gui_watch_ambient_state*state,uint64_t generation){
 	state->have_saved=false;
 	state->have_screen_saved=false;
 	ambient_next_generation(state);
+	state->transitioning=false;
 	return 0;
+}
+
+int gui_watch_ambient_force_stop(gui_watch_ambient_state*state){
+	gui_watch_ambient_resources target;
+	gui_watch_ambient_resources baseline;
+	if(!state||!state->initialized||!ambient_hooks_valid(&state->hooks)){
+		errno=EINVAL;
+		return -1;
+	}
+	if(!state->active&&!state->suspended&&!state->locked)return 0;
+	if(state->transitioning){errno=EBUSY;return -1;}
+	state->inconsistent=false;
+	state->transitioning=true;
+	baseline=state->have_saved?state->saved_resources:state->resources;
+	target=state->resources;
+	target.refresh_enabled=baseline.refresh_enabled;
+	target.damage_skipped=baseline.damage_skipped;
+	target.timers_paused=baseline.timers_paused;
+	target.animations_paused=baseline.animations_paused;
+	target.gpu_held=baseline.gpu_held;
+	target.input_enabled=false;
+	target.frame_authority=false;
+	target.brightness=state->resources.brightness;
+	target.panel_on=false;
+	if(ambient_resource_set(state,target)<0)state->inconsistent=true;
+	state->active=false;
+	state->locked=false;
+	state->suspended=false;
+	state->screen_off=true;
+	state->have_saved=false;
+	state->have_screen_saved=false;
+	state->transitioning=false;
+	ambient_next_generation(state);
+	return state->inconsistent?-1:0;
 }
 
 int gui_watch_ambient_signal(
@@ -292,6 +408,7 @@ int gui_watch_ambient_signal(
 	gui_watch_ambient_resources target;
 	gui_watch_ambient_resources locked_resources;
 	if(!state||!event||!state->initialized){errno=EINVAL;return -1;}
+	if(state->transitioning){errno=EBUSY;return -1;}
 	memset(event,0,sizeof(*event));
 	if(generation!=state->generation){errno=ESTALE;return -1;}
 	event->generation=state->generation;
@@ -303,31 +420,48 @@ int gui_watch_ambient_signal(
 		state->screen_saved_active=state->active;
 		state->screen_saved_locked=state->locked;
 		state->have_screen_saved=true;
+		state->transitioning=true;
 		if(state->hooks.cancel_pending_input(state->hooks_opaque)<0){
 			state->have_screen_saved=false;
+			state->transitioning=false;
 			return -1;
 		}
 		target=state->resources;
 		target.input_enabled=false;
 		target.frame_authority=false;
 		target.screen_on=false;
-		if(ambient_resource_set(state,target)<0){state->have_screen_saved=false;return -1;}
+		target.panel_on=false;
+		if(ambient_resource_set(state,target)<0){
+			state->have_screen_saved=false;
+			state->transitioning=false;
+			return -1;
+		}
 		state->screen_off=true;
 		state->suspended=true;
 		ambient_next_generation(state);
 		event->generation=state->generation;
+		state->transitioning=false;
 		return 0;
 	case GUI_WATCH_AMBIENT_SIGNAL_SCREEN_ON:
 		if(!state->screen_off)return 0;
 		if(!state->have_screen_saved){errno=EIO;return -1;}
-		if(ambient_resource_set(state,state->screen_saved_resources)<0)return -1;
+		state->transitioning=true;
+		if(ambient_resource_set(state,state->screen_saved_resources)<0){
+			state->transitioning=false;
+			return -1;
+		}
 		state->screen_off=false;
 		state->suspended=false;
 		state->active=state->screen_saved_active;
 		state->locked=state->screen_saved_locked;
 		state->have_screen_saved=false;
+		if(state->active){
+			state->next_update_ms=state->last_ms;
+			state->next_movement_ms=state->last_ms;
+		}
 		ambient_next_generation(state);
 		event->generation=state->generation;
+		state->transitioning=false;
 		return 0;
 	case GUI_WATCH_AMBIENT_SIGNAL_TOUCH:
 	case GUI_WATCH_AMBIENT_SIGNAL_KEY:
@@ -341,24 +475,28 @@ int gui_watch_ambient_signal(
 	case GUI_WATCH_AMBIENT_SIGNAL_LOCK:
 		if(!state->active||state->screen_off||state->suspended){errno=ESTALE;return -1;}
 		if(state->hooks.cancel_pending_input(state->hooks_opaque)<0)return -1;
+		state->transitioning=true;
 		target=state->resources;
 		target.input_enabled=false;
 		target.frame_authority=false;
-		if(ambient_resource_set(state,target)<0)return -1;
+		if(ambient_resource_set(state,target)<0){state->transitioning=false;return -1;}
 		state->active=false;
 		state->locked=true;
 		ambient_next_generation(state);
 		event->retired=true;
 		event->generation=state->generation;
+		state->transitioning=false;
 		return 0;
 	case GUI_WATCH_AMBIENT_SIGNAL_UNLOCK:
 		if(!state->locked||state->screen_off){errno=ESTALE;return -1;}
 		if(!state->have_saved){errno=EIO;return -1;}
+		state->transitioning=true;
 		locked_resources=state->resources;
-		if(ambient_resource_set(state,state->saved_resources)<0)return -1;
+		if(ambient_resource_set(state,state->saved_resources)<0){state->transitioning=false;return -1;}
 		if(state->hooks.restore_scene(state->hooks_opaque)<0){
 			int saved=errno;
 			(void)ambient_resource_set(state,locked_resources);
+			state->transitioning=false;
 			errno=saved;
 			return -1;
 		}
@@ -366,6 +504,7 @@ int gui_watch_ambient_signal(
 		state->have_saved=false;
 		ambient_next_generation(state);
 		event->generation=state->generation;
+		state->transitioning=false;
 		return 0;
 	default:errno=EINVAL;return -1;
 	}
@@ -395,6 +534,8 @@ static ipcbus_value*ambient_ipc_state_value(const gui_watch_ambient_state*state)
 	ipcbus_value_set(value,"inputEnabled",ipcbus_value_bool(state->resources.input_enabled));
 	ipcbus_value_set(value,"screenOn",ipcbus_value_bool(state->resources.screen_on));
 	ipcbus_value_set(value,"frameAuthority",ipcbus_value_bool(state->resources.frame_authority));
+	ipcbus_value_set(value,"panelOn",ipcbus_value_bool(state->resources.panel_on));
+	ipcbus_value_set(value,"brightness",ipcbus_value_int(state->resources.brightness));
 	ipcbus_value_set(value,"refreshPeriodMs",
 		ipcbus_value_int(state->resources.refresh_period_ms));
 	return value;
@@ -482,8 +623,10 @@ fail:
 
 void gui_watch_ambient_ipc_stop(gui_watch_ambient_ipc*server){
 	if(!server)return;
-	if(server->state&&server->state->active)
-		(void)gui_watch_ambient_leave(server->state,server->state->generation);
+	if(server->state&&server->state->active){
+		if(gui_watch_ambient_leave(server->state,server->state->generation)<0)
+			(void)gui_watch_ambient_force_stop(server->state);
+	}
 	if(server->leave_method>=0)(void)ipcbus_close(server->leave_method);
 	if(server->enter_method>=0)(void)ipcbus_close(server->enter_method);
 	if(server->events_channel>=0)(void)ipcbus_close(server->events_channel);

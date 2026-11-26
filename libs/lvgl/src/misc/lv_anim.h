@@ -151,6 +151,7 @@ struct lv_anim_t {
     uint8_t run_round : 1;        /**< Indicates the animation has run in this round*/
     uint8_t start_cb_called : 1;  /**< Indicates that the `start_cb` was already called*/
     uint8_t early_apply  : 1;     /**< 1: Apply start value immediately even is there is `delay`*/
+	uint8_t paused : 1;            /**< 1: Keep the animation timeline frozen*/
 };
 
 /**********************
@@ -297,6 +298,9 @@ void lv_anim_set_repeat_delay(lv_anim_t * a, uint32_t delay);
  *                  false: apply the start value only when `delay` ms is elapsed and the animations really starts
  */
 void lv_anim_set_early_apply(lv_anim_t * a, bool en);
+
+/** Pause or resume this animation without advancing its timeline. */
+void lv_anim_set_paused(lv_anim_t * a, bool paused);
 
 /**
  * Set the custom user data field of the animation.

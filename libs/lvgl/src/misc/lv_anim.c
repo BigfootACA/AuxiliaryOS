@@ -500,6 +500,11 @@ static void anim_timer(lv_timer_t * param)
     lv_anim_t * a = lv_ll_get_head(anim_ll_p);
 
     while(a != NULL) {
+		if(a->paused) {
+			a->last_timer_run = lv_tick_get();
+			a = lv_ll_get_next(anim_ll_p, a);
+			continue;
+		}
         uint32_t elaps = lv_tick_elaps(a->last_timer_run);
         a->act_time += elaps;
 
@@ -560,6 +565,13 @@ static void anim_timer(lv_timer_t * param)
             a = lv_ll_get_next(anim_ll_p, a);
     }
 
+}
+
+void lv_anim_set_paused(lv_anim_t * a, bool paused)
+{
+	if(a == NULL) return;
+	a->paused = paused;
+	if(!paused) a->last_timer_run = lv_tick_get();
 }
 
 /**

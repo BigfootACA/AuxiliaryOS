@@ -17,6 +17,7 @@
 #include<time.h>
 #include<unistd.h>
 #include<lvgl.h>
+#include<core/lv_global.h>
 #include<sys/window.h>
 #include<linux/input-event-codes.h>
 
@@ -128,6 +129,7 @@ struct aux_lv_window{
 	bool frame_authority;
 	bool gpu_enabled;
 	bool screen_on;
+	bool scene_timers_paused;
 	uint64_t ambient_cookie;
 	uint32_t refresh_period_ms;
 	bool profile;
@@ -148,6 +150,10 @@ struct aux_lv_window{
 	uint32_t partial_bytes;
 	aux_lv_window_event_observer event_observer;
 	void*event_opaque;
+	aux_lv_window_event_observer input_observer;
+	void*input_opaque;
+	aux_lv_window_poll_observer poll_observer;
+	void*poll_opaque;
 	aux_lv_window_present_observer present_observer;
 	void*present_opaque;
 	aux_lv_window_destroy_observer destroy_observer;
@@ -971,6 +977,22 @@ int aux_lv_window_set_destroy_observer(
 	return 0;
 }
 
+int aux_lv_window_set_input_observer(
+	aux_lv_window*window,aux_lv_window_event_observer observer,void*opaque
+){
+	if(!window||!window->alive){errno=EINVAL;return -1;}
+	window->input_observer=observer,window->input_opaque=opaque;
+	return 0;
+}
+
+int aux_lv_window_set_poll_observer(
+	aux_lv_window*window,aux_lv_window_poll_observer observer,void*opaque
+){
+	if(!window||!window->alive){errno=EINVAL;return -1;}
+	window->poll_observer=observer,window->poll_opaque=opaque;
+	return 0;
+}
+
 void*aux_lv_window_display(aux_lv_window*window){
 	return window?window->display:NULL;
 }
@@ -1562,6 +1584,28 @@ bool aux_lv_window_timers_paused(void){
 	return aux_lv_timers_paused;
 }
 
+int aux_lv_window_set_scene_timers_paused(aux_lv_window*window,bool paused){
+	if(!window||!window->alive){errno=EINVAL;return -1;}
+	window->scene_timers_paused=paused;
+	return 0;
+}
+
+bool aux_lv_window_scene_timers_paused(const aux_lv_window*window){
+	return window&&window->scene_timers_paused;
+}
+
+int aux_lv_window_set_scene_animations_paused(aux_lv_window*window,bool paused){
+	lv_anim_t*animation;
+	if(!window||!window->alive||!window->display){errno=EINVAL;return -1;}
+	LV_LL_READ(&LV_GLOBAL_DEFAULT()->anim_state.anim_ll,animation){
+		lv_obj_t*object=(lv_obj_t*)animation->var;
+		if(!object||!lv_obj_is_valid(object)||
+			lv_obj_get_display(object)!=window->display)continue;
+		lv_anim_set_paused(animation,paused);
+	}
+	return 0;
+}
+
 int aux_lv_window_cancel_input(aux_lv_window*window){
 	if(!window||!window->alive){errno=EINVAL;return -1;}
 	window->click_pending=false;
@@ -1823,6 +1867,8 @@ static int aux_lv_dispatch_input_event(
 	if(!aux_lv_event_keeps_motion(window,event))aux_lv_flush_motion(window);
 	if(window->event_observer)
 		window->event_observer(window->event_opaque,window,event);
+	if(window->input_observer)
+		window->input_observer(window->input_opaque,window,event);
 	if(!window->input_enabled&&aux_lv_event_is_input(event->type))return 0;
 	if(event->type==WINDOW_EVENT_ACCESSIBILITY_ACTION){
 		lv_obj_t*screen=window->display?lv_display_get_screen_active(window->display):NULL;
@@ -2115,6 +2161,7 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 	int dt,wait_ms;
 	uint32_t next_timer;
 	bool paused;
+	uint32_t observer_wait;
 	/* An active app host returns after one wait for its tick, not without waiting. */
 	bool wait_once=false;
 
@@ -2146,6 +2193,13 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 			}
 			if(timeout_ms<0&&window->client.activity!=WINDOW_ACTIVITY_PAUSED)wait_once=true;
 		}
+		clock_gettime(CLOCK_MONOTONIC,&now);
+		observer_wait=UINT32_MAX;
+		if(window->poll_observer&&window->poll_observer(
+			window->poll_opaque,window,
+			(uint64_t)now.tv_sec*1000U+(uint64_t)(now.tv_nsec/1000000),
+			&observer_wait)<0)return -1;
+		if(!window->alive)return 0;
 		paused=window->client.activity==WINDOW_ACTIVITY_PAUSED;
 		clock_gettime(CLOCK_MONOTONIC,&now);
 		if(paused)next_timer=LV_NO_TIMER_READY,tick_at=now;
@@ -2161,6 +2215,7 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 			next_timer=aux_lv_timer_handler();
 		}
 		aux_lv_stop_animations(window);
+		if(observer_wait<next_timer)next_timer=observer_wait;
 		clock_gettime(CLOCK_MONOTONIC,&now);
 		if((ready=aux_lv_window_present(window))<0)return -1;
 		if(ready==AUX_LV_WINDOW_DESTROYED)return AUX_LV_WINDOW_DESTROYED;

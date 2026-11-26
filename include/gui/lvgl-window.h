@@ -27,6 +27,11 @@ typedef void(*aux_lv_window_present_observer)(
 /* A present observer destroyed the window; the caller must not use it again. */
 #define AUX_LV_WINDOW_DESTROYED 1
 typedef void(*aux_lv_window_destroy_observer)(void*opaque);
+/* Runs on the LVGL owner thread before timer dispatch.  next_ms is the
+ * owner's deadline and UINT32_MAX means that it has no deadline. */
+typedef int(*aux_lv_window_poll_observer)(
+	void*opaque,aux_lv_window*window,uint64_t now_ms,uint32_t*next_ms
+);
 
 struct aux_lv_window_create{
 	unsigned output;
@@ -83,6 +88,12 @@ extern int aux_lv_window_set_transient(
 extern int aux_lv_window_set_destroy_observer(
 	aux_lv_window*window,aux_lv_window_destroy_observer observer,void*opaque
 );
+extern int aux_lv_window_set_input_observer(
+	aux_lv_window*window,aux_lv_window_event_observer observer,void*opaque
+);
+extern int aux_lv_window_set_poll_observer(
+	aux_lv_window*window,aux_lv_window_poll_observer observer,void*opaque
+);
 /* The display and client an LVGL window owns. */
 extern void*aux_lv_window_display(aux_lv_window*window);
 extern uint32_t aux_lv_window_id(const aux_lv_window*window);
@@ -119,6 +130,10 @@ extern void aux_lv_window_skip_flush_damage(aux_lv_window*window,bool skip);
 extern bool aux_lv_window_flush_damage_skipped(const aux_lv_window*window);
 extern int aux_lv_window_set_timers_paused(bool paused);
 extern bool aux_lv_window_timers_paused(void);
+/* Scene-scoped timer state; this never gates timers belonging to other windows. */
+extern int aux_lv_window_set_scene_timers_paused(aux_lv_window*window,bool paused);
+extern bool aux_lv_window_scene_timers_paused(const aux_lv_window*window);
+extern int aux_lv_window_set_scene_animations_paused(aux_lv_window*window,bool paused);
 extern int aux_lv_window_set_input_enabled(aux_lv_window*window,bool enabled);
 extern bool aux_lv_window_input_enabled(const aux_lv_window*window);
 extern int aux_lv_window_cancel_input(aux_lv_window*window);
