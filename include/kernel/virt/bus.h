@@ -32,6 +32,7 @@ typedef enum virt_bus_test_failure{
 	VIRT_BUS_TEST_FAIL_PERMISSIONS,
 	VIRT_BUS_TEST_FAIL_REPLY,
 	VIRT_BUS_TEST_FAIL_COMMIT,
+	VIRT_BUS_TEST_FAIL_PLATFORM,
 	VIRT_BUS_TEST_FAIL_DEVICE_PROPERTIES,
 	VIRT_BUS_TEST_FAIL_DEVICE_REPLY,
 }virt_bus_test_failure;
@@ -73,5 +74,8 @@ extern void virt_bus_test_flush(void);
 /* Event sends from VM methods must happen under the teardown barrier. */
 extern void virt_bus_test_reset_event_control(void);
 extern unsigned virt_bus_test_events_outside_control(void);
+/* Exercise Create's platform-copy failure with a caller address space. */
+struct mm_struct;
+extern int virt_bus_test_alloc_with_mm(struct mm_struct*mm);
 
 #endif

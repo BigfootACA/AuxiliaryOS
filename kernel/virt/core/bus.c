@@ -1131,12 +1131,13 @@ static virt_bus_vm*vm_alloc(uint64_t id,const char*name,size_t name_len,
 	spinlock_init(&vm->lock);
 	spinlock_init(&vm->ioevent_lock);
 	INIT_WORK(&vm->cleanup,virt_bus_cleanup_work);
-	if(mm)vm->mm=mm_ref(mm);
 	if(!virt_bus_platform_value){free(vm);errno=ENODEV;return NULL;}
-	vm->platform_value=malloc(virt_bus_platform_len);
+	vm->platform_value=virt_bus_test_create_failure==VIRT_BUS_TEST_FAIL_PLATFORM?NULL:
+		malloc(virt_bus_platform_len);
 	if(!vm->platform_value){free(vm);errno=ENOMEM;return NULL;}
 	memcpy(vm->platform_value,virt_bus_platform_value,virt_bus_platform_len);
 	vm->platform_len=virt_bus_platform_len;
+	if(mm)vm->mm=mm_ref(mm);
 	vm->vm=virt_vm_create(VIRT_ENGINE_AUTO,virt_bus_platform->min_ipa_bits);
 	if(vm->vm)virt_vm_set_owner(vm->vm,vm);
 	if(!vm->vm){
@@ -1479,6 +1480,23 @@ unsigned virt_bus_test_vm_count(void){
 	for(virt_bus_vm*vm=virt_bus_vms;vm;vm=vm->next)count++;
 	mutex_unlock(&virt_bus_lock);
 	return count;
+}
+
+int virt_bus_test_alloc_with_mm(struct mm_struct*mm){
+	virt_bus_vm*vm;
+	virt_bus_test_failure saved=virt_bus_test_create_failure;
+	uint64_t id;
+	int error;
+	if(!mm)return EINVAL;
+	mutex_lock(&virt_bus_lock);
+	id=++virt_bus_next_id;
+	mutex_unlock(&virt_bus_lock);
+	virt_bus_test_create_failure=VIRT_BUS_TEST_FAIL_PLATFORM;
+	vm=vm_alloc(id,"mm-failure",10,0,0,mm);
+	error=errno?:ENOMEM;
+	virt_bus_test_create_failure=saved;
+	if(vm){virt_bus_vm_put(vm);return EPROTO;}
+	return error;
 }
 
 void virt_bus_test_reset_event_control(void){

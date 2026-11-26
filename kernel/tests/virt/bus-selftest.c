@@ -8,6 +8,7 @@
 #include<kernel/ipc/ipcbus.h>
 #include "../../ipc/ipcbus/ipcbus-private.h"
 #include<kernel/mm/shmem.h>
+#include<kernel/mm/vma.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/core/log.h>
@@ -529,6 +530,17 @@ static int bus_selftest(void){
 	if (error)
 		return error == ENOTSUP ? ENODEV : error;
 	platform_validate_test();
+	{
+		mm_struct*mm=mm_new();
+		if(check(mm!=NULL,"allocate an address space for Create rollback")){
+			int refs=mm->refcnt;
+			int leaked=virt_bus_test_alloc_with_mm(mm)==ENOMEM&&mm->refcnt!=refs;
+			check(!leaked,
+				"a platform-copy failure does not retain the caller address space");
+			mm_unref(mm);
+			if(leaked)mm_unref(mm);
+		}
+	}
 	ipcbus_writer w;
 	ipcbus_view v;
 	const void*data;
