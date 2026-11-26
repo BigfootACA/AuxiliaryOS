@@ -56,7 +56,7 @@ int gh_hyp_decode(gh_hyp*hyp,uint64_t api,const uint64_t features[3],bool legacy
 	if(!hyp||!features)return EINVAL;
 	*hyp=(gh_hyp){.api=api,.features={features[0],features[1],features[2]},.legacy=legacy};
 	if((api&0x3fff)!=1||!(api&BIT(15))||(api&BIT(14)))return ENOTSUP;
-	return features[0]&BIT(2)?0:ENOTSUP;
+	return features[0]&GH_HYP_FEATURE_MSGQ?0:ENOTSUP;
 }
 
 int gh_hyp_identify(gh_hyp*hyp,bool legacy){

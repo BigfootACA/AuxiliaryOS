@@ -28,6 +28,14 @@ typedef struct gh_device{
 	of_node node;
 	of_node reported_peer;
 	irq_thread*rx_thread;
+	mbox_chan*mailbox_tx;
+	mbox_chan*mailbox_rx;
+	mbox_client mailbox_tx_client;
+	mbox_client mailbox_rx_client;
+	spinlock mailbox_lock;
+	uint8_t mailbox_packets[GH_RM_MAILBOX_QUEUE][GH_RM_PACKET_SIZE];
+	size_t mailbox_lengths[GH_RM_MAILBOX_QUEUE];
+	unsigned mailbox_head,mailbox_tail;
 }gh_device;
 
 static gh_device*primary;
@@ -138,6 +146,84 @@ static int send_packet(void*data,const void*packet,size_t length,bool push,gh_rm
 	return result;
 }
 
+static void mailbox_receive(mbox_client*client,const void*message,size_t length){
+	gh_device*dev=client?client->con_priv:NULL;
+	if(!dev||client!=&dev->mailbox_rx_client||!message||length>GH_RM_PACKET_SIZE)return;
+	uintn_t flags=spinlock_lock_irqsave(&dev->mailbox_lock);
+	if(dev->mailbox_tail-dev->mailbox_head<GH_RM_MAILBOX_QUEUE){
+		unsigned slot=dev->mailbox_tail++%GH_RM_MAILBOX_QUEUE;
+		memcpy(dev->mailbox_packets[slot],message,length);
+		dev->mailbox_lengths[slot]=length;
+	}else log_error("RM mailbox RX queue full; dropping %zu-byte packet",length);
+	spinlock_unlock_irqrestore(&dev->mailbox_lock,flags);
+}
+
+static int mailbox_send_packet(void*data,const void*packet,size_t length,bool push,gh_rm_io_status*status){
+	gh_device*dev=data;
+	int result;
+	(void)push;
+	if(!dev||!dev->mailbox_tx)return ENODEV;
+	result=mbox_send_message_wait(dev->mailbox_tx,packet,length,1000);
+	if(result<0)result=-result;
+	if(status)*status=(gh_rm_io_status){.raw=result?result:0,.valid=true,.queue_ready=true};
+	return result;
+}
+
+static int mailbox_recv_packet(void*data,void*packet,size_t*length,gh_rm_io_status*status){
+	gh_device*dev=data;
+	uintn_t flags;
+	unsigned slot;
+	size_t received;
+	if(!dev||!packet||!length)return EINVAL;
+	flags=spinlock_lock_irqsave(&dev->mailbox_lock);
+	if(dev->mailbox_head==dev->mailbox_tail){
+		spinlock_unlock_irqrestore(&dev->mailbox_lock,flags);
+		if(status)*status=(gh_rm_io_status){.raw=0,.valid=true,.queue_ready=false};
+		return EAGAIN;
+	}
+	slot=dev->mailbox_head++%GH_RM_MAILBOX_QUEUE;
+	received=dev->mailbox_lengths[slot];
+	if(*length<received){
+		dev->mailbox_head--;
+		spinlock_unlock_irqrestore(&dev->mailbox_lock,flags);
+		return EMSGSIZE;
+	}
+	memcpy(packet,dev->mailbox_packets[slot],received);
+	*length=received;
+	bool ready=dev->mailbox_head!=dev->mailbox_tail;
+	spinlock_unlock_irqrestore(&dev->mailbox_lock,flags);
+	if(status)*status=(gh_rm_io_status){.raw=0,.valid=true,.queue_ready=ready};
+	return 0;
+}
+
+static int mailbox_setup(gh_device*dev,device*owner){
+	unsigned count;
+	if(!dev||!owner)return EINVAL;
+	count=of_count_phandle_with_args(&owner->of,"mboxes","#mbox-cells");
+	if(count<2)return ENOTSUP;
+	spinlock_init(&dev->mailbox_lock);
+	dev->mailbox_tx_client=(mbox_client){.dev=owner,.name="gunyah-rm-tx",
+		.tx_tout_ms=1000,.con_priv=dev};
+	dev->mailbox_rx_client=(mbox_client){.dev=owner,.name="gunyah-rm-rx",
+		.rx_callback=mailbox_receive,.con_priv=dev};
+	dev->mailbox_tx=mbox_request_channel_by_index(owner,&dev->mailbox_tx_client,0);
+	dev->mailbox_rx=mbox_request_channel_by_index(owner,&dev->mailbox_rx_client,1);
+	if(!dev->mailbox_tx||!dev->mailbox_rx){
+		if(dev->mailbox_tx)mbox_free_channel(dev->mailbox_tx);
+		if(dev->mailbox_rx)mbox_free_channel(dev->mailbox_rx);
+		dev->mailbox_tx=dev->mailbox_rx=NULL;
+		return EPROBE_DEFER;
+	}
+	return 0;
+}
+
+static void mailbox_release(gh_device*dev){
+	if(!dev)return;
+	if(dev->mailbox_tx)mbox_free_channel(dev->mailbox_tx);
+	if(dev->mailbox_rx)mbox_free_channel(dev->mailbox_rx);
+	dev->mailbox_tx=dev->mailbox_rx=NULL;
+}
+
 static int recv_packet(void*data,void*packet,size_t*length,gh_rm_io_status*status){
 	gh_device*dev=data;
 	int result=gh_hyp_recv(&dev->hyp,dev->rx,packet,length,&dev->rx_status);
@@ -174,6 +260,34 @@ static gh_rm_io_source source_tag(of_node*node){
 		!fdt_node_check_compatible(tree,parent,"qcom,haven-hypervisor")))
 		return GH_RM_IO_SOURCE_DOWNSTREAM_DT;
 	return GH_RM_IO_SOURCE_MAINLINE_DT;
+}
+
+int gh_rm_dt_transport(of_node*node,const gh_hyp*hyp,gh_rm_io_transport*transport){
+	if(!node||!hyp||!transport)return EINVAL;
+	*transport=GH_RM_IO_TRANSPORT_UNKNOWN;
+	fdt tree=of_node_get_fdt(node);
+	int parent=tree?fdt_parent_offset(tree,node->node):-1;
+	bool downstream=parent>=0&&(!fdt_node_check_compatible(tree,parent,
+		"qcom,gunyah-hypervisor")||!fdt_node_check_compatible(tree,parent,
+		"qcom,haven-hypervisor"));
+	char*requested=of_read_string(node,"gunyah,rm-transport",NULL);
+	bool mailbox=downstream;
+	if(requested){
+		if(!strcmp(requested,"mailbox"))mailbox=true;
+		else if(!strcmp(requested,"direct-msgq"))mailbox=false;
+		else{free(requested);return EINVAL;}
+		free(requested);
+	}
+	if(mailbox){
+		*transport=GH_RM_IO_TRANSPORT_MAILBOX_MSGQ;
+		return 0;
+	}
+	if(!(hyp->features[0]&GH_HYP_FEATURE_MSGQ)){
+		log_error("RM DT requests direct msgq but hypervisor lacks msgq capability");
+		return ENOTSUP;
+	}
+	*transport=GH_RM_IO_TRANSPORT_DIRECT_MSGQ;
+	return 0;
 }
 
 static int assign_memory(void*data,uint64_t address,size_t size,uint64_t*owners,uint16_t guest,bool lend,bool reclaim){
@@ -307,13 +421,27 @@ static int validate_candidate(of_node*node,void*opaque){
 	data->node=*node;
 	data->io=io;
 	data->io.source_tag=source_tag(node);
-	data->io.transport=data->hyp.legacy?GH_RM_IO_TRANSPORT_MAILBOX_MSGQ:
-		GH_RM_IO_TRANSPORT_DIRECT_MSGQ;
+	data->io.capabilities=data->hyp.features[0];
+	result=gh_rm_dt_transport(node,&data->hyp,&data->io.transport);
+	if(result){
+		dev_err(dev,"RM transport selection failed: %s",strerror(result));
+		return result;
+	}
+	if(data->io.transport==GH_RM_IO_TRANSPORT_MAILBOX_MSGQ){
+		result=mailbox_setup(data,dev);
+		if(result){
+			dev_err(dev,"RM mailbox transport unavailable: %s",strerror(result));
+			return result;
+		}
+		data->io.send=mailbox_send_packet;
+		data->io.recv=mailbox_recv_packet;
+	}
 	data->tx_status=(gh_hyp_status){0};
 	data->rx_status=(gh_hyp_status){0};
 	gh_rm_init(&data->rm,&data->io,data);
 	uint16_t vmid;
 	result=gh_rm_query_vmid(&data->rm,&vmid);
+	if(result&&data->io.transport==GH_RM_IO_TRANSPORT_MAILBOX_MSGQ)mailbox_release(data);
 	dev_dbg(dev,"RM candidate TX=0x%llx RX=0x%llx GET_VMID: %s",
 		(unsigned long long)data->tx,(unsigned long long)data->rx,result?strerror(result):"validated");
 	dev_dbg(dev,"RM candidate TX HVC valid=%u raw=0x%llx RX HVC valid=%u raw=0x%llx RM error valid=%u raw=0x%x",
@@ -376,6 +504,7 @@ static int remove_device(device*dev){
 	mutex_unlock(&data->rm.lock);
 	mutex_unlock(&primary_lock);
 	if(!result&&data->rx_thread){irq_free_threaded(data->rx_thread);data->rx_thread=NULL;}
+	if(!result)mailbox_release(data);
 	return result;
 }
 

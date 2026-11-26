@@ -17,6 +17,7 @@ void gh_rm_init(gh_rm*rm,const gh_rm_io*io,void*data){
 	if(io){
 		rm->source_tag=io->source_tag;
 		rm->transport=io->transport;
+		rm->capabilities=io->capabilities;
 	}
 	rm->self_vmid=UINT16_MAX;
 	gh_rm_message_init(&rm->message,rm->payload,sizeof(rm->payload));
@@ -219,11 +220,18 @@ int gh_rm_call(gh_rm*rm,uint32_t id,const void*request,size_t size,void*reply,si
 				result=EPROTO;
 				goto fail;
 			}
+			if(result==EBADMSG){
+				result=EPROTO;
+				goto done;
+			}
 			goto done;
 		}
 		if(received)*received=m->size;
 		if(m->size>capacity){
 			result=EMSGSIZE;
+			/* A successful RM operation may have committed before its
+			 * reply exceeded the caller's buffer. */
+			ambiguous=true;
 			goto fail;
 		}
 		if(m->size)memcpy(reply,m->data,m->size);
@@ -250,12 +258,17 @@ int gh_rm_query_vmid(gh_rm*rm,uint16_t*vmid){
 	size_t length;
 	result=gh_rm_call(rm,GH_RM_GET_VMID,NULL,0,reply,sizeof(reply),&length);
 	if(!result){
-		uint16_t self=gh_get_le16(reply);
-		if(length!=sizeof(reply)||gh_get_le16(reply+2)||!self||self==UINT16_MAX||
-			(rm->self_vmid!=UINT16_MAX&&self!=rm->self_vmid)){
+		if(length!=sizeof(reply)){
 			rm->poisoned=true;
 			result=EPROTO;
-		}else *vmid=rm->self_vmid=self;
+		}else{
+			uint16_t self=gh_get_le16(reply);
+			if(gh_get_le16(reply+2)||!self||self==UINT16_MAX||
+				(rm->self_vmid!=UINT16_MAX&&self!=rm->self_vmid)){
+				rm->poisoned=true;
+				result=EPROTO;
+			}else *vmid=rm->self_vmid=self;
+		}
 	}
 	mutex_unlock(&rm->lock);
 	return result;
@@ -286,7 +299,12 @@ int gh_rm_query_resources(gh_rm*rm,gh_rm_resource**resources,unsigned*count){
 	if(n&&!(items=calloc(n,sizeof(*items)))){result=ENOMEM;goto done;}
 	for(unsigned i=0;i<n;i++){
 		uint8_t*p=reply+4+i*44;
-		if(p[1]){rm->poisoned=true;result=EPROTO;goto done;}
+		if((p[0]!=GH_RM_RESOURCE_BELL_TX&&p[0]!=GH_RM_RESOURCE_BELL_RX&&
+			p[0]!=GH_RM_RESOURCE_MSGQ_TX&&p[0]!=GH_RM_RESOURCE_MSGQ_RX&&
+			p[0]!=GH_RM_RESOURCE_VCPU&&p[0]!=GH_RM_RESOURCE_MEM_EXTENT&&
+			p[0]!=GH_RM_RESOURCE_ADDR_SPACE)||p[1]){
+			rm->poisoned=true;result=EPROTO;goto done;
+		}
 		items[i]=(gh_rm_resource){.type=p[0],.partner=gh_get_le16(p+2),.label=gh_get_le32(p+8),
 			.cap=gh_get_le64(p+12),.irq=gh_get_le32(p+24),.base=gh_get_le64(p+28),.size=gh_get_le64(p+36)};
 	}
@@ -339,7 +357,8 @@ int gh_rm_vm_dealloc(gh_rm_vm*vm){
 	/* An unstarted allocation or a confirmed reset may be deallocated. */
 	if(rm->self_vmid==UINT16_MAX)result=ENODEV;
 	else if(vm->vmid==rm->self_vmid||!vm->vmid||vm->vmid==0xff||vm->vmid==UINT16_MAX)result=EPERM;
-	else if(vm->uncertain||(vm->status>1&&vm->status!=5&&vm->status!=11))result=EBUSY;
+	else if(vm->uncertain||(vm->status>1&&vm->status!=5&&vm->status!=11&&
+		vm->status!=12))result=EBUSY;
 	else{
 		uint8_t request[4]={0};
 		gh_put_le16(request,vm->vmid);

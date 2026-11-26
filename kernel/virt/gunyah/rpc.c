@@ -88,7 +88,6 @@ static int decode(gh_rm_message*m,const uint8_t*p,size_t length){
 			header+=4;
 			if(length<header)return EPROTO;
 			m->error=gh_get_le32(p+GH_RM_HEADER_SIZE);
-			if(gh_rm_error(m->error)==EBADMSG)return EBADMSG;
 		}
 		m->type=type;
 		m->sequence=sequence;

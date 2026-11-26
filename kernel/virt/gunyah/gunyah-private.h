@@ -8,6 +8,7 @@
 #include<kernel/task/sync.h>
 #include<kernel/core/of.h>
 #include<kernel/virt/engine.h>
+#include<kernel/soc/mailbox.h>
 
 typedef struct gh_hyp{
 	uint64_t api;
@@ -49,7 +50,10 @@ typedef struct gh_rm_io{
 	bool(*vmid_reserved)(void*data,uint16_t vmid);
 	gh_rm_io_source source_tag;
 	gh_rm_io_transport transport;
+	uint64_t capabilities;
 }gh_rm_io;
+
+#define GH_RM_MAILBOX_QUEUE 4U
 
 typedef struct gh_rm_vm gh_rm_vm;
 enum gh_vm_status{
@@ -65,6 +69,7 @@ typedef struct gh_rm{
 	gh_rm_io_status tx_status,rx_status;
 	gh_rm_io_source source_tag;
 	gh_rm_io_transport transport;
+	uint64_t capabilities;
 	gh_rm_message message;
 	uint32_t sequence;
 	uint32_t generation;
@@ -159,6 +164,7 @@ extern int gh_guest_diagnostic(void);
 extern int gh_rm_dt_caps(of_node*node,uint64_t*tx,uint64_t*rx);
 extern bool gh_rm_dt_same_irqs(of_node*node,of_node*bound);
 extern int gh_rm_dt_select(of_node*seed,of_node*selected,int(*validate)(of_node*node,void*data),void*data);
+extern int gh_rm_dt_transport(of_node*node,const gh_hyp*hyp,gh_rm_io_transport*transport);
 extern bool gh_rm_dt_vmid_reserved(of_node*node,uint16_t vmid);
 extern int gh_rm_diagnostic(void);
 extern int gh_irq_request(const irq_fwspec*spec,irq_handler handler,void*arg,gh_irq*out);

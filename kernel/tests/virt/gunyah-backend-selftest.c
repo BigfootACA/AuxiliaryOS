@@ -20,6 +20,7 @@ enum fault{
 	FAULT_RESET,FAULT_RECLAIM,FAULT_RESTORE,FAULT_RESOURCE,FAULT_RUN,FAULT_WIDTH,FAULT_DEALLOC,FAULT_IRQ_CLEANUP,FAULT_START_LOST,
 	FAULT_INIT,FAULT_INIT_RESET,FAULT_IRQ_BUSY,FAULT_CONTEXT,FAULT_RECLAIM_BUSY,
 	FAULT_INIT_ASYNC,FAULT_INIT_ASYNC_EARLY,FAULT_READY_LOST,FAULT_CONTEXT_STATE,FAULT_START_STATE,
+	FAULT_RESET_FAILED,
 	FAULT_PAGED_RESOURCES,
 	FAULT_RELEASE_NOTE,FAULT_RELEASE_RESET_LOST,FAULT_START_EXIT,FAULT_RUN_EXIT,
 };
@@ -284,6 +285,7 @@ static int send(void*data,const void*packet,size_t length,bool push,gh_rm_io_sta
 			if(m->running||(!m->demand&&(!m->shared||m->restored)))m->violation=true;
 			m->configured=false;
 			if(m->fault==FAULT_RESET)return 0;
+			if(m->fault==FAULT_RESET_FAILED){notification(m,12);break;}
 			if(m->fault==FAULT_INIT_RESET)break;
 			if(m->accepted_start&&!m->demand){
 				m->accepted_start=false;
@@ -332,7 +334,7 @@ static int receive(void*data,void*packet,size_t*length,gh_rm_io_status*status){
 			const uint8_t*p=packet;
 			if(bytes==16&&(p[1]&3)==3&&gh_get_le32(p+4)==GH_RM_VM_STATUS){
 				m->ready=p[12]==2;
-				if(p[12]==11)m->initialized=m->init_failed=false;
+				if(p[12]==11||p[12]==12)m->initialized=m->init_failed=false;
 			}
 		}
 	}
@@ -873,6 +875,23 @@ static void init_failures(void){
 	}
 }
 
+static void reset_failed_teardown(void){
+	model*m=new_model(FAULT_NONE);
+	if(!check(!!m,"allocate RESET_FAILED teardown model"))return;
+	void*vm=NULL,*cpu=NULL;
+	int result=prepare(m,&vm,&cpu,true,FAULT_BYTES);
+	if(!check(!result,"prepare a VM before RESET_FAILED teardown"))goto done;
+	m->fault=FAULT_RESET_FAILED;
+	result=gh_engine_ops.shutdown_vm(vm);
+	check(!result&&m->resets==1&&m->reclaims==1&&!m->active&&!m->rm.poisoned&&
+		!m->violation&&!gh_vm_owned_memory(vm)&&m->clock<1000,
+		"RESET_FAILED is terminal for reset and still deallocates after reclaim");
+done:
+	if(cpu)gh_engine_ops.destroy_vcpu(cpu);
+	if(vm)gh_engine_ops.destroy_vm(vm);
+	if(m->host.refs)retain(m);else free(m);
+}
+
 static void async_failures(void){
 	static const enum fault faults[]={
 		FAULT_INIT_ASYNC,FAULT_INIT_ASYNC_EARLY,FAULT_READY_LOST,FAULT_CONTEXT_STATE,FAULT_START_STATE,
@@ -1125,6 +1144,7 @@ static int selftest(void){
 	irq_ownership();
 	legacy_ready();
 	init_failures();
+	reset_failed_teardown();
 	async_failures();
 	reboot_vm(false);
 	reboot_vm(true);

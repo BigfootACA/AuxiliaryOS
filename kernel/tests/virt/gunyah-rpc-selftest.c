@@ -139,7 +139,8 @@ static void codec(void){
 	packet[1]=2;
 	gh_put_le32(packet+8,0x12345678);
 	gh_rm_message_init(&m,out,sizeof(out));
-	check(gh_rm_decode(&m,packet,sizeof(reply))==EBADMSG,"unknown RM errors cannot become successful replies");
+	check(!gh_rm_decode(&m,packet,sizeof(reply))&&m.error==0x12345678&&m.complete,
+		"complete unknown RM errors remain available to the transaction layer");
 	check(gh_rm_error(UINT32_MAX)==ENOTSUP&&gh_rm_error(3)==EPERM&&gh_rm_error(11)==EINVAL,"map known RM errors explicitly");
 	uint8_t note[]={0x21,3,0,0,8,0,0x10,0x56,0x23,1,0,0,2,0,0,0};
 	uint16_t vmid=0;
@@ -282,10 +283,12 @@ static int fake_send(void*data,const void*packet,size_t length,bool push,gh_rm_i
 	if(gh_get_le32(p+4)==GH_RM_VM_ALLOC&&f->mode!=3){
 		gh_put_le32(f->reply+12,f->mode==19?0x45:0x123);
 		f->size+=4;
+		if(f->mode==25)f->size++;
 	}
 	if(gh_get_le32(p+4)==GH_RM_GET_VMID){
 		gh_put_le32(f->reply+12,3);
 		f->size=16;
+		if(f->mode==24)f->size=15;
 	}
 	if(gh_get_le32(p+4)==GH_RM_VM_RESOURCES){
 		if(length!=12||gh_get_le32(p+8)!=3)return EPERM;
@@ -294,6 +297,7 @@ static int fake_send(void*data,const void*packet,size_t length,bool push,gh_rm_i
 		gh_put_le32(f->reply+12,f->mode==14?UINT32_MAX:2);
 		uint8_t*cpu=f->reply+16,*memory=cpu+44;
 		cpu[0]=4;
+		if(f->mode==23)cpu[0]=7;
 		gh_put_le16(cpu+2,1);
 		gh_put_le64(cpu+12,UINT64_C(0x123456789abcdef0));
 		gh_put_le32(cpu+24,42);
@@ -399,10 +403,10 @@ static uint64_t fake_now(void*data){return ((fake_rm*)data)->clock;}
 static void fake_yield(void*data){((fake_rm*)data)->clock+=100;}
 static const gh_rm_io fake_io_modern={.send=fake_send,.recv=fake_recv,.now=fake_now,
 	.yield=fake_yield,.source_tag=GH_RM_IO_SOURCE_MAINLINE_DT,
-	.transport=GH_RM_IO_TRANSPORT_DIRECT_MSGQ};
+	.transport=GH_RM_IO_TRANSPORT_DIRECT_MSGQ,.capabilities=BIT(2)|BIT(5)};
 static const gh_rm_io fake_io_legacy={.send=fake_send,.recv=fake_recv,.now=fake_now,
 	.yield=fake_yield,.source_tag=GH_RM_IO_SOURCE_DOWNSTREAM_DT,
-	.transport=GH_RM_IO_TRANSPORT_MAILBOX_MSGQ};
+	.transport=GH_RM_IO_TRANSPORT_MAILBOX_MSGQ,.capabilities=BIT(2)|BIT(5)};
 
 static bool fake_reserved(void*data,uint16_t vmid){(void)data;return vmid==0x45;}
 
@@ -429,7 +433,8 @@ static void transport_abi(void){
 		init_fake_abi(&rm,&f,transports[i]);
 		check(!gh_rm_query_vmid(&rm,&vmid)&&vmid==3&&rm.source_tag==transports[i]->source_tag&&
 			rm.transport==transports[i]->transport&&rm.tx_status.valid&&rm.tx_status.raw==0&&
-			rm.rx_status.valid&&rm.rx_status.raw==0,"transport source and status metadata survive");
+			rm.rx_status.valid&&rm.rx_status.raw==0&&rm.capabilities==transports[i]->capabilities,
+		"transport source, capability and status metadata survive");
 		for(unsigned j=0;j<sizeof(data);j++)data[j]=(uint8_t)j;
 		f=(fake_rm){.mode=7};
 		init_fake_abi(&rm,&f,transports[i]);
@@ -572,7 +577,7 @@ static void transactions(void){
 }
 
 static void device_tree(void){
-	uint8_t tree[768] __attribute__((aligned(8)));
+	uint8_t tree[2048] __attribute__((aligned(8)));
 	if(!check(!fdt_create_empty_tree(tree,sizeof(tree)),"create DT binding fixture"))return;
 	int parent=fdt_add_subnode(tree,0,"hypervisor");
 	fdt_setprop_string(tree,parent,"compatible","gunyah-hypervisor");
@@ -593,6 +598,65 @@ static void device_tree(void){
 	fdt_setprop_u32(tree,parent,"#size-cells",1);
 	node.node=fdt_subnode_offset(tree,parent,"resource-manager");
 	check(gh_rm_dt_caps(&node,&tx,&rx)==EINVAL,"reject MMIO-shaped reg tuples for capability IDs");
+}
+
+static void transport_selection(void){
+	static uint8_t tree[16384] __attribute__((aligned(8)));
+	static uint8_t downstream_tree[16384] __attribute__((aligned(8)));
+	if(!check(!fdt_create_empty_tree(tree,sizeof(tree)),"create transport selection fixture"))return;
+	int parent=fdt_add_subnode(tree,0,"hypervisor");
+	if(!check(!fdt_setprop_string(tree,parent,"compatible","gunyah-hypervisor"),
+		"set mainline hypervisor compatible"))return;
+	if(!check(!fdt_setprop_u32(tree,parent,"#address-cells",2),
+		"set hypervisor address cells"))return;
+	if(!check(!fdt_setprop_u32(tree,parent,"#size-cells",0),
+		"set hypervisor size cells"))return;
+	int child=fdt_add_subnode(tree,parent,"resource-manager");
+	if(!check(!fdt_setprop_string(tree,child,"compatible","gunyah-resource-manager"),
+		"set resource manager compatible"))return;
+	fdt64_t caps[]={cpu_to_fdt64(0x123),cpu_to_fdt64(0x456)};
+	if(!check(!fdt_setprop(tree,child,"reg",caps,sizeof(caps)),
+		"set resource manager capabilities"))return;
+	fdt ptr=tree;
+	of_node node={.fdt=&ptr,.node=child};
+	gh_hyp hyp={.legacy=true,.features={GH_HYP_FEATURE_MSGQ}};
+	gh_rm_io_transport transport=GH_RM_IO_TRANSPORT_UNKNOWN;
+	check(!gh_rm_dt_transport(&node,&hyp,&transport)&&
+		transport==GH_RM_IO_TRANSPORT_DIRECT_MSGQ&&hyp.legacy,
+		"mainline DT selects direct msgq from DT and capability, independent of legacy flag");
+	if(!check(!fdt_create_empty_tree(downstream_tree,sizeof(downstream_tree)),
+		"create downstream transport fixture"))return;
+	int downstream_parent=fdt_add_subnode(downstream_tree,0,"hypervisor");
+	if(!check(!fdt_setprop_string(downstream_tree,downstream_parent,"compatible",
+		"qcom,gunyah-hypervisor"),"set downstream hypervisor compatible"))return;
+	int downstream_child=fdt_add_subnode(downstream_tree,downstream_parent,
+		"resource-manager");
+	if(!check(!fdt_setprop_string(downstream_tree,downstream_child,"compatible",
+		"gunyah-resource-manager"),"set downstream resource manager compatible"))return;
+	fdt64_t downstream_caps[]={cpu_to_fdt64(0x123),cpu_to_fdt64(0x456)};
+	if(!check(!fdt_setprop(downstream_tree,downstream_child,"reg",downstream_caps,
+		sizeof(downstream_caps)),"set downstream capabilities"))return;
+	if(!check(fdt_parent_offset(downstream_tree,downstream_child)==downstream_parent&&
+		!fdt_node_check_compatible(downstream_tree,downstream_parent,
+		"qcom,gunyah-hypervisor"),"verify downstream compatible fixture"))return;
+	fdt downstream_ptr=downstream_tree;
+	of_node downstream_node={.fdt=&downstream_ptr,.node=downstream_child};
+	int result=gh_rm_dt_transport(&downstream_node,&hyp,&transport);
+	check(!result,"downstream compatible selects mailbox transport");
+	check(transport==GH_RM_IO_TRANSPORT_MAILBOX_MSGQ,
+		"downstream compatible records the mailbox transport request");
+	if(!check(!fdt_setprop_string(tree,parent,"compatible","gunyah-hypervisor"),
+		"restore mainline hypervisor compatible"))return;
+	if(!check(!fdt_setprop_string(tree,child,"gunyah,rm-transport","mailbox"),
+		"set mailbox transport request"))return;
+	check(!gh_rm_dt_transport(&node,&hyp,&transport)&&
+		transport==GH_RM_IO_TRANSPORT_MAILBOX_MSGQ,
+		"mailbox DT property selects the ABI-neutral mailbox transport");
+	if(!check(!fdt_setprop_string(tree,child,"gunyah,rm-transport","direct-msgq"),
+		"set direct transport request"))return;
+	hyp.features[0]=0;
+	check(gh_rm_dt_transport(&node,&hyp,&transport)==ENOTSUP,
+		"direct msgq is rejected when hypervisor capability is absent");
 }
 
 static void identification(void){
@@ -643,6 +707,14 @@ static void resource_inventory(void){
 	init_fake(rm,&f);
 	check(gh_rm_query_resources(rm,&items,&count)==EPERM&&!rm->poisoned&&!items&&!count,
 		"an RM refusal of self resource metadata leaves the channel usable");
+	f=(fake_rm){.mode=23};
+	init_fake(rm,&f);
+	check(gh_rm_query_resources(rm,&items,&count)==EPROTO&&rm->poisoned&&!items&&!count,
+		"reject a resource table entry with an unknown ABI type");
+	f=(fake_rm){.mode=24};
+	init_fake(rm,&f);
+	check(gh_rm_query_vmid(rm,&self)==EPROTO&&rm->poisoned,
+		"reject a truncated GET_VMID reply before reading fields");
 	free(rm);
 }
 
@@ -739,8 +811,8 @@ static void duplicate_nodes(void){
 	model.transport=(fake_rm){.mode=18};
 	gh_rm_init(rm,&fake_io_modern,&model.transport);
 	uint16_t vmid;
-	check(gh_rm_query_vmid(rm,&vmid)==EBADMSG&&rm->reply_error_valid&&rm->reply_error==0x1234,
-		"retain unknown raw RM status even when the reply decoder rejects it");
+	check(gh_rm_query_vmid(rm,&vmid)==EPROTO&&!rm->poisoned&&rm->reply_error_valid&&rm->reply_error==0x1234,
+		"retain unknown raw RM status without poisoning a complete reply");
 	gh_rm_io guarded=fake_io_modern;
 	guarded.vmid_reserved=fake_reserved;
 	model.transport=(fake_rm){.mode=19};
@@ -756,6 +828,12 @@ static void duplicate_nodes(void){
 	check(gh_rm_vm_alloc(rm,&ambiguous)==EPROTO&&rm->poisoned&&ambiguous.uncertain&&
 		!ambiguous.allocated&&model.transport.sends==1&&!model.transport.calls,
 		"an unknown send result cannot prove that the request had no side effects");
+	model.transport=(fake_rm){.mode=25};
+	init_fake(rm,&model.transport);
+	gh_rm_vm oversized={0};
+	check(gh_rm_vm_alloc(rm,&oversized)==EMSGSIZE&&rm->poisoned&&oversized.uncertain&&
+		!oversized.allocated&&!rm->vms,
+		"an oversized VM_ALLOC reply quarantines allocation ownership");
 	free(rm);
 	int secure=fdt_add_subnode(tree,0,"secure-loader");
 	if(secure<0||fdt_setprop_string(tree,secure,"compatible","qcom,gh-secure-vm-loader")||
@@ -782,6 +860,7 @@ static int rpc_selftest(void){
 	unknown_notifications();
 	transactions();
 	device_tree();
+	transport_selection();
 	identification();
 	resource_inventory();
 	duplicate_nodes();

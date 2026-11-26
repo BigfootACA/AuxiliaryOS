@@ -58,6 +58,9 @@ enum gh_hyp_error_code{
 	GH_HYP_ERROR_MSGQ_FULL=61,
 };
 
+/* Identify reports this RM transport currently consumes. */
+#define GH_HYP_FEATURE_MSGQ (UINT64_C(1)<<2)
+
 enum gh_rm_error_code{
 	GH_RM_ERROR_OK=0,
 	GH_RM_ERROR_UNIMPLEMENTED=UINT32_MAX,

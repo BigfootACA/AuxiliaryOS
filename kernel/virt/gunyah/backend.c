@@ -104,7 +104,8 @@ static bool unavailable(const gh_vm*vm){
 static void changed(gh_rm_vm*record){
 	gh_vm*vm=record->owner;
 	if(record->uncertain)break_vm(vm);
-	if(record->status==GH_VM_INIT_FAILED||record->status==GH_VM_EXITED||record->status==GH_VM_RESET){
+	if(record->status==GH_VM_INIT_FAILED||record->status==GH_VM_EXITED||
+		record->status==GH_VM_RESET||record->status==GH_VM_RESET_FAILED){
 		__atomic_store_n(&vm->running,false,__ATOMIC_RELEASE);
 		wake_all(vm);
 	}
@@ -175,7 +176,8 @@ static int wait_status(gh_vm*vm,unsigned status){
 	int result=mutex_lock(&rm->lock);
 	if(result)return result;
 	uint64_t start=rm->io->now(rm->data);
-	while(vm->record.status!=status){
+	while(vm->record.status!=status&&!(status==GH_VM_RESET&&
+		vm->record.status==GH_VM_RESET_FAILED)){
 		if(status==GH_VM_READY&&vm->record.status==GH_VM_INIT_FAILED){result=ENOEXEC;break;}
 		if(status==GH_VM_READY&&(vm->record.status==GH_VM_EXITED||vm->record.status==GH_VM_RESET)){
 			result=ESHUTDOWN;
@@ -183,7 +185,8 @@ static int wait_status(gh_vm*vm,unsigned status){
 		}
 		result=gh_rm_poll(rm);
 		if(result&&result!=EAGAIN)break;
-		if(vm->record.status==status){result=0;break;}
+		if(vm->record.status==status||(status==GH_VM_RESET&&
+			vm->record.status==GH_VM_RESET_FAILED)){result=0;break;}
 		if(rm->io->now(rm->data)-start>=1000){result=ETIMEDOUT;break;}
 		rm->io->yield(rm->data);
 	}
