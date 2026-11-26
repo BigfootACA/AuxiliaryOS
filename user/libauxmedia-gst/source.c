@@ -86,9 +86,10 @@ int aux_media_gst_source_submit(aux_media_gst_source*source,
 		(!source->frame_armed&&source->frame_release_pending))
 		return errno=EBUSY,-1;
 	if(continuation&&!source->frame_armed)return errno=EINVAL,-1;
-	if(!continuation&&source->frame_armed&&
-		!aux_media_completion_pending(&source->session,source->frame_user_data,
+	if(continuation&&source->frame_armed&&
+		aux_media_completion_pending(&source->session,source->frame_user_data,
 			AUX_CQE_FRAME))return errno=EBUSY,-1;
+	if(!continuation&&source->frame_armed)return errno=EBUSY,-1;
 	aux_media_sqe give={.opcode=AUX_MEDIA_OP_GIVE_FRAME,
 		.generation=source->generation,.nr_slots=1,.slots={frame_slot},
 		.pts=pts,.user_data=user_data};

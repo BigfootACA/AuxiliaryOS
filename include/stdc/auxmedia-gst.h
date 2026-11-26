@@ -19,6 +19,7 @@
 #define AUX_MEDIA_GST_ELEMENT_SOURCE 0x01U
 #define AUX_MEDIA_GST_ELEMENT_SINK 0x02U
 #define AUX_MEDIA_GST_SOURCE_CONTINUE 0x01U
+#define AUX_MEDIA_GST_CAPS_INDEPENDENT_MAX 0x01U
 
 typedef struct aux_media_gst_caps{
 	uint32_t struct_size;
@@ -29,6 +30,8 @@ typedef struct aux_media_gst_caps{
 	uint32_t height;
 	/* Maximum coded stream bytes, including the frame header. */
 	uint32_t max_coded_size;
+	/* Independent maxima still require mtcodec_stream_size_valid per mode. */
+	uint32_t flags;
 	uint32_t framerate_num;
 	uint32_t framerate_den;
 }aux_media_gst_caps;
@@ -81,7 +84,8 @@ typedef struct aux_media_gst_sink{
 	uint32_t generation;
 	uint16_t frame_slot,bitstream_slot;
 	uint64_t frame_size,bitstream_size;
-	bool opened,configured,frame_registered,bitstream_registered;
+	uint64_t encode_user_data;
+	bool opened,configured,frame_registered,bitstream_registered,encode_armed;
 	bool frame_release_pending,bitstream_release_pending;
 }aux_media_gst_sink;
 

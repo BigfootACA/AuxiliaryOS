@@ -350,6 +350,17 @@ static int mtcodec_stateful_decode(media_session*session,mtcodec_state*state,
 		mutex_unlock(&state->lock);
 	}
 	if(!r)r=mtcodec_try_decode(session,state);
+	if(r){
+		media_job*frame=NULL;
+		mutex_lock_uninterruptible(&state->lock);
+		if(state->frame_job){
+			frame=state->frame_job;
+			state->frame_job=NULL;
+		}
+		mutex_unlock(&state->lock);
+		if(frame)media_job_complete(frame,-r,0,frame->sqe.pts,
+			AUX_MEDIA_SLOT_NONE,0,0);
+	}
 	media_job_complete(job,-r,0,job->sqe.pts,AUX_MEDIA_SLOT_NONE,0,0);
 	return 0;
 }

@@ -79,10 +79,13 @@ int aux_media_gst_sink_submit(aux_media_gst_sink*sink,
 		bitstream_slot!=sink->bitstream_slot)return errno=EINVAL,-1;
 	if(sink->frame_release_pending||sink->bitstream_release_pending)
 		return errno=EBUSY,-1;
+	if(sink->encode_armed)return errno=EBUSY,-1;
 	aux_media_sqe encode={.opcode=AUX_MEDIA_OP_ENCODE,
 		.generation=sink->generation,.nr_slots=2,
 		.slots={frame_slot,bitstream_slot},.pts=pts,.user_data=user_data};
-	return aux_media_submit(&sink->session,&encode);
+	if(aux_media_submit(&sink->session,&encode))return -1;
+	sink->encode_armed=true;sink->encode_user_data=user_data;
+	return 0;
 }
 
 int aux_media_gst_sink_pull(aux_media_gst_sink*sink,
@@ -93,6 +96,8 @@ int aux_media_gst_sink_pull(aux_media_gst_sink*sink,
 	*completion=(aux_media_gst_completion){.result=cqe.result,
 		.flags=cqe.flags,.pts=cqe.pts_or_event,.user_data=cqe.user_data,
 		.slot=cqe.slot,.bytes=cqe.aux32,.aux32=cqe.aux32};
+	if(sink->encode_armed&&cqe.user_data==sink->encode_user_data&&
+		((cqe.flags&AUX_CQE_KEYFRAME)||cqe.result))sink->encode_armed=false;
 	if(cqe.flags&AUX_CQE_SLOT_RELEASED){
 		if(cqe.slot==sink->frame_slot){
 			sink->frame_registered=false;

@@ -8,6 +8,7 @@ static const aux_media_gst_caps source_caps={
 	.codec="fwht",.format="FWHT",.width=MTCODEC_MAX_DIMENSION,
 	.height=MTCODEC_MAX_DIMENSION,
 	.max_coded_size=MTCODEC_MAX_STREAM,
+	.flags=AUX_MEDIA_GST_CAPS_INDEPENDENT_MAX,
 	.framerate_num=0,.framerate_den=1,
 };
 static const aux_media_gst_caps sink_caps={
@@ -15,6 +16,7 @@ static const aux_media_gst_caps sink_caps={
 	.codec="fwht",.format="FWHT",.width=MTCODEC_MAX_DIMENSION,
 	.height=MTCODEC_MAX_DIMENSION,
 	.max_coded_size=MTCODEC_MAX_STREAM,
+	.flags=AUX_MEDIA_GST_CAPS_INDEPENDENT_MAX,
 	.framerate_num=0,.framerate_den=1,
 };
 static const aux_media_gst_element source_element={
@@ -41,7 +43,12 @@ int aux_media_gst_caps_check(const aux_media_gst_caps*caps){
 		!text_valid(caps->format,32)||!caps->width||caps->width>4096||
 		!caps->height||caps->height>4096||(caps->width&7U)||
 		(caps->height&7U)||
-		!caps->max_coded_size||caps->max_coded_size>MTCODEC_MAX_STREAM||
+		caps->width<16||caps->height<16||
+		(caps->flags&~AUX_MEDIA_GST_CAPS_INDEPENDENT_MAX)||
+		!caps->max_coded_size||caps->max_coded_size<MTCODEC_HEADER_SIZE||
+		caps->max_coded_size>MTCODEC_MAX_STREAM||
+		(!(caps->flags&AUX_MEDIA_GST_CAPS_INDEPENDENT_MAX)&&
+			!mtcodec_stream_size_valid(caps->width,caps->height))||
 		(!caps->framerate_den&&caps->framerate_num))return EINVAL;
 	return 0;
 }
@@ -53,6 +60,7 @@ static bool caps_match(const aux_media_gst_caps*output,
 		!strcmp(output->format,input->format)&&
 		output->width==input->width&&output->height==input->height&&
 		output->max_coded_size==input->max_coded_size&&
+		output->flags==input->flags&&
 		output->framerate_num==input->framerate_num&&
 		output->framerate_den==input->framerate_den;
 }

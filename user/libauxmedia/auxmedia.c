@@ -22,6 +22,39 @@ static int call(aux_media_session*session,const char*name,ipcbus_writer*w,
 	return 0;
 }
 
+static bool power_of_two(uint32_t value){
+	return value>=2U&&!(value&(value-1U));
+}
+
+int aux_media_ring_validate(const aux_media_ring_hdr*hdr,size_t ring_size){
+	uint64_t limit=ring_size,sq_end,cq_end,param_end,meta_end;
+	if(!hdr||ring_size<PAGE_SIZE||ring_size&(PAGE_SIZE-1U))return EPROTO;
+	if(hdr->magic!=AUX_MEDIA_RING_MAGIC||
+		hdr->abi_version!=AUX_MEDIA_ABI_VERSION||
+		hdr->hdr_size!=AUX_MEDIA_HDR_SIZE||
+		hdr->sqe_size!=AUX_MEDIA_SQE_SIZE||
+		hdr->cqe_size!=AUX_MEDIA_CQE_SIZE||
+		!power_of_two(hdr->sq_entries)||!power_of_two(hdr->cq_entries))
+		return EPROTO;
+	if((uint64_t)hdr->sq_entries*hdr->sqe_size>
+		limit-PAGE_SIZE)return EPROTO;
+	sq_end=PAGE_SIZE+(uint64_t)hdr->sq_entries*hdr->sqe_size;
+	if((uint64_t)hdr->cq_entries*hdr->cqe_size>limit-sq_end)
+		return EPROTO;
+	cq_end=sq_end+(uint64_t)hdr->cq_entries*hdr->cqe_size;
+	if(!hdr->param_size||!hdr->meta_size||
+		hdr->param_offset&(PAGE_SIZE-1U)||
+		hdr->meta_offset&(PAGE_SIZE-1U)||hdr->param_offset<cq_end||
+		hdr->param_offset>limit||hdr->param_size>limit-hdr->param_offset)
+		return EPROTO;
+	param_end=hdr->param_offset+hdr->param_size;
+	if(hdr->meta_offset<param_end||hdr->meta_offset>limit||
+		hdr->meta_size>limit-hdr->meta_offset)return EPROTO;
+	meta_end=hdr->meta_offset+hdr->meta_size;
+	if(meta_end>limit)return EPROTO;
+	return 0;
+}
+
 int aux_media_open(aux_media_session*session,const char*device,
 	const char*codec,const char*direction,uint32_t width,uint32_t height){
 	if(!session||!device||!codec||!direction)return errno=EINVAL,-1;
@@ -81,8 +114,7 @@ int aux_media_open(aux_media_session*session,const char*device,
 	}
 	session->hdr=session->ring;
 	session->generation=1;
-	if(session->hdr->magic!=AUX_MEDIA_RING_MAGIC||
-	   session->hdr->abi_version!=AUX_MEDIA_ABI_VERSION){
+	if(aux_media_ring_validate(session->hdr,session->ring_size)){
 		aux_media_close(session);
 		return errno=EPROTO,-1;
 	}
@@ -151,6 +183,8 @@ int aux_media_unregister(aux_media_session*session,uint16_t index){
 
 int aux_media_submit(aux_media_session*session,const aux_media_sqe*sqe){
 	if(!session||!sqe)return errno=EINVAL,-1;
+	if(aux_media_ring_validate(session->hdr,session->ring_size))
+		return errno=EPROTO,-1;
 	uint32_t tail=__atomic_load_n(&session->hdr->sq_tail,__ATOMIC_ACQUIRE);
 	uint32_t head=__atomic_load_n(&session->hdr->sq_head,__ATOMIC_ACQUIRE);
 	if(session->hdr->sq_entries<2||
@@ -174,7 +208,8 @@ int aux_media_submit(aux_media_session*session,const aux_media_sqe*sqe){
 
 bool aux_media_completion_pending(const aux_media_session*session,
 	uint64_t user_data,uint32_t flags){
-	if(!session||!session->hdr||!session->ring)return false;
+	if(!session||!session->hdr||!session->ring||
+		aux_media_ring_validate(session->hdr,session->ring_size))return false;
 	uint32_t head=__atomic_load_n(&session->hdr->cq_head,__ATOMIC_ACQUIRE);
 	uint32_t tail=__atomic_load_n(&session->hdr->cq_tail,__ATOMIC_ACQUIRE);
 	for(uint32_t at=head;at!=tail;at++){
@@ -190,6 +225,8 @@ bool aux_media_completion_pending(const aux_media_session*session,
 
 int aux_media_wait(aux_media_session*session,aux_media_cqe*cqe,int timeout_ms){
 	if(!session||!cqe)return errno=EINVAL,-1;
+	if(aux_media_ring_validate(session->hdr,session->ring_size))
+		return errno=EPROTO,-1;
 	for(;;){
 		uint32_t head=__atomic_load_n(&session->hdr->cq_head,__ATOMIC_ACQUIRE);
 		uint32_t tail=__atomic_load_n(&session->hdr->cq_tail,__ATOMIC_ACQUIRE);
@@ -206,6 +243,8 @@ int aux_media_wait(aux_media_session*session,aux_media_cqe*cqe,int timeout_ms){
 		if(r<0&&errno==EINTR)continue;
 		if(r<0)return -1;
 		if(!r)return errno=ETIMEDOUT,-1;
+		if(pfd.revents&(POLLERR|POLLHUP|POLLNVAL))
+			return errno=EPIPE,-1;
 	}
 }
 
