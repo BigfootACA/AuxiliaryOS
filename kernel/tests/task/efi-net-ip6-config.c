@@ -72,6 +72,41 @@ static efi_status get(efi_domain*domain,uintn_t interface,efi_ip6_config_data_ty
 	return efi_provider_invoke(domain,EFI_PROVIDER_NETWORK,EFI_NET_IP6_CONFIG_GET,args);
 }
 
+static void output_boundary(efi_domain*domain,uintn_t interface,uintn_t memory,uintn_t*size){
+	const efi_ip6_config_data_type policy=efi_ip6_config_policy;
+	const uintn_t end=VIRT_USER_STACK_TOP-VIRT_USER_STACK_SIZE;
+	const uintn_t page=end-PAGE_SIZE;
+	uint8_t canary=0x5a,readback=0;
+	uintn_t mapped=0;
+	int r=mm_map_area_unmapped(domain->mm,page,PAGE_SIZE,
+		VM_READ|VM_WRITE,VM_FIXED|VM_ANON|VM_PRIVATE,NULL,0,&mapped);
+	if(!check(!r&&mapped==page&&!efi_provider_user_range(domain->mm,end,1,VM_WRITE)&&
+		!mm_write_user(domain->mm,end-1,&canary,1),"map a user page followed by a hole"))return;
+
+	*size=1;
+	check(get(domain,interface,policy,memory,end-1)==EFI_BUFFER_TOO_SMALL&&
+		*size==sizeof(efi_ip6_config_policy_value)&&
+		!mm_copy_from_user(domain->mm,&readback,end-1,1)&&readback==canary,
+		"one-byte probe at the guest boundary only writes the required size");
+	*size=2;
+	check(get(domain,interface,policy,memory,end-1)==EFI_INVALID_PARAMETER&&*size==2&&
+		!mm_copy_from_user(domain->mm,&readback,end-1,1)&&readback==canary,
+		"reject a short declared data range crossing the guest boundary");
+
+	uintn_t query=0;
+	check(!mm_write_user(domain->mm,end-sizeof(query),&query,sizeof(query))&&
+		get(domain,interface,policy,end-sizeof(query),0)==EFI_BUFFER_TOO_SMALL&&
+		!mm_copy_from_user(domain->mm,&query,end-sizeof(query),sizeof(query))&&
+		query==sizeof(efi_ip6_config_policy_value),"write the required size at the exact guest boundary");
+	check(!mm_write_user(domain->mm,end-1,&canary,1)&&
+		get(domain,interface,policy,end-1,0)==EFI_INVALID_PARAMETER&&
+		!mm_copy_from_user(domain->mm,&readback,end-1,1)&&readback==canary,
+		"reject a size output crossing the guest boundary without a partial write");
+	*size=1;
+	check(get(domain,interface,policy,UINTN_MAX-sizeof(*size)/2,0)==EFI_INVALID_PARAMETER&&
+		*size==1,"reject an overflowing size output without writing it");
+}
+
 static int selftest(void){
 	static const struct in6_addr address={.s6_addr={0x20,1,0x0d,0xb8,0,0x12,[15]=2}};
 	static const struct in6_addr prefix={.s6_addr={0x20,1,0x0d,0xb8,0,0x12}};
@@ -131,6 +166,7 @@ static int selftest(void){
 	*size=sizeof(dns);
 	check(get(domain,interface,efi_ip6_config_dns_server,memory,memory)==EFI_INVALID_PARAMETER&&
 		*size==sizeof(dns),"reject overlapping size and data outputs");
+	output_boundary(domain,interface,memory,size);
 	*size=0;
 	check(seed_dns(dev,&dns,&router,0)&&
 		get(domain,interface,efi_ip6_config_dns_server,memory,0)==EFI_NOT_FOUND&&*size==0,

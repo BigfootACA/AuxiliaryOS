@@ -12,14 +12,23 @@ typedef struct ip6_interface_lists{
 	ipv6_route_info routes[IPV6_ADDRESS_MAX+IPV6_ROUTE_MAX];
 }ip6_interface_lists;
 
+static bool ranges_overlap(uintn_t left,uintn_t left_size,uintn_t right,uintn_t right_size){
+	if(!left_size||!right_size)return false;
+	return left<=right?right-left<left_size:left-right<right_size;
+}
+
+static bool output_ranges(efi_domain*domain,const ip6_config_output*out){
+	if(!out->capacity)return true;
+	return out->address&&
+		!ranges_overlap(out->address,out->capacity,out->size_address,sizeof(uintn_t))&&
+		efi_provider_user_range(domain->mm,out->address,out->capacity,VM_WRITE);
+}
+
 static efi_status output_check(efi_domain*domain,const ip6_config_output*out,uintn_t size){
 	if(out->capacity<size){
 		if(mm_copy_to_user(domain->mm,out->size_address,&size,sizeof(size)))return EFI_INVALID_PARAMETER;
 		return EFI_BUFFER_TOO_SMALL;
 	}
-	if(!efi_provider_user_range(domain->mm,out->address,size,VM_WRITE)||
-		(out->address<out->size_address+sizeof(uintn_t)&&out->size_address<out->address+size))
-		return EFI_INVALID_PARAMETER;
 	return EFI_SUCCESS;
 }
 
@@ -56,8 +65,16 @@ static efi_status interface_info(efi_domain*domain,efi_net_nic*nic,const ip6_con
 	}
 
 	uintn_t address_offset=sizeof(efi_ip6_config_interface_info);
-	uintn_t route_offset=address_offset+view.address_count*sizeof(efi_ip6_address_info);
-	uintn_t size=route_offset+view.route_count*sizeof(efi_ip6_route_table);
+	uintn_t address_size,route_offset,route_size,size;
+	if(__builtin_mul_overflow((uintn_t)view.address_count,
+		sizeof(efi_ip6_address_info),&address_size)||
+		__builtin_mul_overflow((uintn_t)view.route_count,
+		sizeof(efi_ip6_route_table),&route_size)||
+		__builtin_add_overflow(address_offset,address_size,&route_offset)||
+		__builtin_add_overflow(route_offset,route_size,&size)){
+		status=EFI_DEVICE_ERROR;
+		goto done;
+	}
 	status=output_check(domain,out,size);
 	if(status!=EFI_SUCCESS)goto done;
 	efi_ip6_config_interface_info*info=zalloc(size);
@@ -97,7 +114,7 @@ static efi_status config_get(efi_domain*domain,efi_net_nic*nic,const uint64_t*ar
 	ip6_config_output out={.size_address=(uintn_t)args[2],.address=(uintn_t)args[3]};
 	if(!efi_provider_user_range(domain->mm,out.size_address,sizeof(out.capacity),VM_READ|VM_WRITE)||
 		mm_copy_from_user(domain->mm,&out.capacity,out.size_address,sizeof(out.capacity))||
-		(!out.address&&out.capacity))return EFI_INVALID_PARAMETER;
+		!output_ranges(domain,&out))return EFI_INVALID_PARAMETER;
 	if(args[1]==efi_ip6_config_interface)return interface_info(domain,nic,&out);
 	struct in6_addr servers[IPV6_DNS_MAX];
 	ipv6_interface_view view={0};
@@ -128,9 +145,7 @@ efi_status efi_net_ip6_config(efi_domain*domain,efi_net_nic*nic,unsigned method,
 	switch(method){
 		case EFI_NET_IP6_CONFIG_GET:return config_get(domain,nic,args);
 		case EFI_NET_IP6_CONFIG_SET:
-			if(args[1]>=efi_ip6_config_maximum)return EFI_UNSUPPORTED;
-			if(args[2]&&!args[3])return EFI_INVALID_PARAMETER;
-			return EFI_WRITE_PROTECTED;
+			return args[1]<efi_ip6_config_maximum?EFI_WRITE_PROTECTED:EFI_UNSUPPORTED;
 		case EFI_NET_IP6_CONFIG_REGISTER:
 			return args[2]?EFI_UNSUPPORTED:EFI_INVALID_PARAMETER;
 		case EFI_NET_IP6_CONFIG_UNREGISTER:

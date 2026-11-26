@@ -329,11 +329,111 @@ static bool get_data(net_interface*nic,efi_ip4_config2_data_type type,void**data
 	return false;
 }
 
+static bool ip6_value_unchanged(efi_ip6_config_protocol*config,efi_ip6_config_data_type type,
+	void*scratch,uintn_t capacity,const void*saved,uintn_t size,efi_status status){
+	memset(scratch,0xa5,capacity);
+	uintn_t actual=capacity;
+	return config->get_data(config,type,&actual,scratch)==status&&actual==size&&
+		(status==EFI_NOT_FOUND||!memcmp(scratch,saved,size));
+}
+
+static bool test_ip6_read_only(efi_ip6_config_protocol*config){
+	static const char*const names[]={
+		"interface","alternative interface ID","policy","DAD count",
+		"manual address","gateway","DNS server",
+	};
+	uint8_t proposed[32]={0x20,1,0x0d,0xb8};
+	const uintn_t capacity=16384;
+	void*scratch=NULL,*saved=NULL;
+	efi_event event=NULL;
+	bool ok=false;
+
+	static_assert(ARRAY_SIZE(names)==efi_ip6_config_maximum,"Ip6Config selector coverage");
+	if(!require(bs->alloc_pool(efi_bs_data,capacity,&scratch)==EFI_SUCCESS&&
+		bs->alloc_pool(efi_bs_data,capacity,&saved)==EFI_SUCCESS,
+		"allocate Ip6Config snapshot storage")||
+		!create_event(&event,"create an Ip6Config notification event"))goto done;
+	ok=true;
+	for(unsigned i=0;i<ARRAY_SIZE(names);i++){
+		efi_ip6_config_data_type type=(efi_ip6_config_data_type)i;
+		memset(scratch,0xa5,capacity);
+		uintn_t size=capacity;
+		efi_status status=config->get_data(config,type,&size,scratch);
+		if(!require((status==EFI_SUCCESS&&size<=capacity)||
+			(status==EFI_NOT_FOUND&&size==capacity),"read a valid Ip6Config snapshot")){
+			ok=false;
+			continue;
+		}
+		/* Reuse scratch so inline pointers compare at the same address. */
+		if(status==EFI_SUCCESS)memcpy(saved,scratch,size);
+		if(!require(config->set_data(config,type,sizeof(proposed),proposed)==EFI_WRITE_PROTECTED&&
+			config->set_data(config,type,0,NULL)==EFI_WRITE_PROTECTED&&
+			config->set_data(config,type,1,NULL)==EFI_WRITE_PROTECTED&&
+			config->set_data(config,type,UINTN_MAX,(void*)UINTN_MAX)==EFI_WRITE_PROTECTED,
+			"Ip6Config denies SetData before checking the buffer")){
+			say(names[i]);
+			ok=false;
+		}
+		ok&=require(ip6_value_unchanged(config,type,scratch,capacity,saved,size,status),
+			"Ip6Config value is unchanged after SetData");
+		ok&=require(config->register_data_notify(config,type,event)==EFI_UNSUPPORTED&&
+			bs->check_event(event)==EFI_NOT_READY&&
+			ip6_value_unchanged(config,type,scratch,capacity,saved,size,status),
+			"Ip6Config value and event are unchanged after RegisterDataNotify");
+		ok&=require(config->unregister_data_notify(config,type,event)==EFI_NOT_FOUND&&
+			bs->check_event(event)==EFI_NOT_READY&&
+			ip6_value_unchanged(config,type,scratch,capacity,saved,size,status),
+			"Ip6Config value and event are unchanged after UnregisterDataNotify");
+	}
+	ok&=require(config->set_data(config,efi_ip6_config_maximum,1,NULL)==EFI_UNSUPPORTED&&
+		config->set_data(config,(efi_ip6_config_data_type)-1,sizeof(proposed),proposed)==EFI_UNSUPPORTED,
+		"Ip6Config distinguishes undefined SetData selectors");
+done:
+	if(event)ok=(close_event(event)==EFI_SUCCESS)&&ok;
+	if(saved)bs->free_pool(saved);
+	if(scratch)bs->free_pool(scratch);
+	return ok;
+}
+
+static bool test_ip6_output(efi_ip6_config_protocol*config){
+	const efi_ip6_config_data_type type=efi_ip6_config_policy;
+	struct{
+		uintn_t size;
+		efi_ip6_config_policy_value policy;
+		uint32_t canary;
+	}output={.size=0,.policy=(efi_ip6_config_policy_value)0x55,.canary=0xa55aa55a};
+	bool ok=true;
+
+	ok&=require(config->get_data(config,type,&output.size,(void*)UINTN_MAX)==EFI_BUFFER_TOO_SMALL&&
+		output.size==sizeof(output.policy),"zero capacity does not use the data address");
+	output.size=1;
+	ok&=require(config->get_data(config,type,&output.size,&output.policy)==EFI_BUFFER_TOO_SMALL&&
+		output.size==sizeof(output.policy)&&output.policy==(efi_ip6_config_policy_value)0x55,
+		"one byte returns the required size without touching the data buffer");
+	output.size=1;
+	ok&=require(config->get_data(config,type,&output.size,&output.size)==EFI_INVALID_PARAMETER&&
+		output.size==1,"short overlapping outputs are rejected without writing the size");
+	output.size=sizeof(output.policy)+1;
+	ok&=require(config->get_data(config,type,&output.size,(void*)((uintn_t)&output.size-1))==EFI_INVALID_PARAMETER&&
+		output.size==sizeof(output.policy)+1,"partial overlap below size is rejected");
+	output.size=UINTN_MAX;
+	ok&=require(config->get_data(config,type,&output.size,&output.policy)==EFI_INVALID_PARAMETER&&
+		output.size==UINTN_MAX&&output.policy==(efi_ip6_config_policy_value)0x55,
+		"UINTN_MAX capacity cannot wrap the output range");
+	output.size=sizeof(output.policy);
+	ok&=require(config->get_data(config,type,&output.size,&output.policy)==EFI_SUCCESS&&
+		output.size==sizeof(output.policy)&&output.canary==0xa55aa55a,
+		"adjacent size and data buffers succeed without touching the canary");
+	return ok;
+}
+
 static bool test_ip6_config(net_interface*nic){
 	efi_guid guid=EFI_IP6_CONFIG_PROTOCOL_GUID;
 	efi_ip6_config_protocol*config=NULL;
 	if(!require(bs->handle_proto(nic->handle,&guid,(void**)&config)==EFI_SUCCESS&&config,
 		"Ip6Config is installed on the SNP handle"))return false;
+	bool review_ok=test_ip6_read_only(config);
+	review_ok=test_ip6_output(config)&&review_ok;
 	uintn_t size=0;
 	if(!require(config->get_data(config,efi_ip6_config_interface,&size,NULL)==EFI_BUFFER_TOO_SMALL&&
 		size>=sizeof(efi_ip6_config_interface_info),"Ip6Config probes the interface size"))return false;
@@ -378,16 +478,10 @@ static bool test_ip6_config(net_interface*nic){
 	size=sizeof(policy);
 	if(!require(config->get_data(config,efi_ip6_config_maximum,&size,&policy)==EFI_NOT_FOUND,
 		"Ip6Config rejects an undefined selector"))return false;
-	if(!require(config->set_data(config,efi_ip6_config_policy,sizeof(policy),&policy)==EFI_WRITE_PROTECTED&&
-		config->register_data_notify(config,efi_ip6_config_interface,NULL)==EFI_INVALID_PARAMETER,
-		"Ip6Config denies writes and rejects an invalid notification event"))return false;
-	efi_event event=NULL;
-	if(!create_event(&event,"create an Ip6Config notification event"))return false;
-	ok=require(config->register_data_notify(config,efi_ip6_config_interface,event)==EFI_UNSUPPORTED&&
-		config->unregister_data_notify(config,efi_ip6_config_interface,event)==EFI_NOT_FOUND,
-		"Ip6Config does not register unsupported notifications");
-	close_event(event);
-	if(!ok)return false;
+	if(!require(config->register_data_notify(config,efi_ip6_config_interface,NULL)==EFI_INVALID_PARAMETER&&
+		config->unregister_data_notify(config,efi_ip6_config_interface,NULL)==EFI_INVALID_PARAMETER,
+		"Ip6Config rejects a missing notification event"))return false;
+	if(!review_ok)return false;
 	say("EFI IPv6 configuration probe passed");
 	return true;
 }
