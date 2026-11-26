@@ -42,7 +42,7 @@ if [ "${1:-}" = --multiarch ];then
 	shift
 	exec python3 "$TOPDIR/utils/run-tests-multiarch.py" "$@"
 fi
-BUILD_DIR="${O:-$TOPDIR}"
+BUILD_DIR="${O:-$TOPDIR/build-agent2}"
 case "$BUILD_DIR" in
 	/*);;
 	*)BUILD_DIR="$TOPDIR/$BUILD_DIR";;
@@ -123,6 +123,25 @@ FAILURE_LABEL_PATTERN='(^|[^[:alnum:]_])FAIL:'
 FAILURE_PATTERN='PANIC|Unhandled CPU Exception|Alloc mmu table failed|'\
 'Unexpected kernel behavior|'"$FAILURE_LABEL_PATTERN"
 mkdir -p "$BUILD_DIR"&&LOGDIR="$(mktemp -d "$BUILD_DIR/kernel-tests.XXXXXX")"||{ echo "cannot create log directory in $BUILD_DIR" >&2;exit 2; }
+SOURCE_STATUS_BEFORE="$LOGDIR/source-status.before"
+git -C "$TOPDIR" status --porcelain=v1 --ignored --untracked-files=all \
+	-- . ':(exclude)agents' >"$SOURCE_STATUS_BEFORE"
+check_source_tree_clean(){
+	local after="$LOGDIR/source-status.after"
+	git -C "$TOPDIR" status --porcelain=v1 --ignored --untracked-files=all \
+		-- . ':(exclude)agents' >"$after"
+	if ! cmp -s "$SOURCE_STATUS_BEFORE" "$after";then
+		echo "FAIL: build changed the source tree"
+		diff -u "$SOURCE_STATUS_BEFORE" "$after" || true
+		return 1
+	fi
+	if [ -n "$(git -C "$TOPDIR" status --porcelain=v1 --untracked-files=all \
+		-- . ':(exclude)agents')" ];then
+		echo "FAIL: git status is not clean after build"
+		git -C "$TOPDIR" status --short --untracked-files=all -- . ':(exclude)agents'
+		return 1
+	fi
+}
 VALID_GROUPS="all arm64 arm64-mitigation dvfs gunyah panic early-panic panic-busy reboot-no-action runner-groups"
 VALID_GROUPS="$VALID_GROUPS virtio ramfb video bootlogo fork product fileio private busctl ff-lifetime-close"
 VALID_GROUPS="$VALID_GROUPS ipcbus-death"
@@ -2035,7 +2054,7 @@ else
 		group_matches_case "auxinstall-$selftest"||continue
 		BUILD_TARGETS="$BUILD_TARGETS user/auxinstall-$selftest-selftest.stripped.elf"
 	done
-	if [ "${PREBUILT:-0}" != 1 ]&&! make -j"$BUILD_JOBS" TEST_FIXTURES=1 "${MAC_BUILD_OPTIONS[@]}" $BUILD_TARGETS \
+if [ "${PREBUILT:-0}" != 1 ]&&! make O="$BUILD_DIR" -j"$BUILD_JOBS" TEST_FIXTURES=1 "${MAC_BUILD_OPTIONS[@]}" $BUILD_TARGETS \
 			>"$LOGDIR/build.log" 2>&1;then
 		echo "FAIL: build"
 		tail -30 "$LOGDIR/build.log"
@@ -2150,6 +2169,9 @@ if group_selected efi-net;then
 	printf '%s %s\n' "$NET_UDP_PORT" "$NET_TCP_PORT" >"$LOGDIR/net-root/efi/net-ports"
 	cp "$BUILD_DIR/test-initramfs.cpio" "$NET_INITRAMFS"
 	(cd "$LOGDIR/net-root"&&find . -mindepth 1|sort|cpio --create --quiet --format=newc) >>"$NET_INITRAMFS"
+fi
+if [ "${PREBUILT:-0}" != 1 ]&&! check_source_tree_clean;then
+	exit 1
 fi
 
 # The DXE load applet loads and unloads images through the live EFI service,

@@ -3,11 +3,13 @@
 set -euo pipefail
 
 TOPDIR="$(cd "$(dirname "$0")/.." && pwd)"
-BUILD_DIR="${O:-$TOPDIR}"
+BUILD_DIR="${O:-$TOPDIR/build-agent2}"
 case "$BUILD_DIR" in
 	/*);;
 	*)BUILD_DIR="$TOPDIR/$BUILD_DIR";;
 esac
+source_status_before="$(git -C "$TOPDIR" status --porcelain=v1 --ignored \
+	--untracked-files=all -- . ':(exclude)agents')"
 output="$1"
 case "$output" in
 	/*);;
@@ -38,6 +40,20 @@ done
 cd "$TOPDIR"
 make O="$BUILD_DIR" ARCH=arm64 -j8 "${targets[@]}"
 O="$BUILD_DIR" bash utils/build-efi-hello-world.sh
+source_status_after="$(git -C "$TOPDIR" status --porcelain=v1 --ignored \
+	--untracked-files=all -- . ':(exclude)agents')"
+if [ "$source_status_after" != "$source_status_before" ];then
+	echo 'driver selftest fixtures changed the source tree' >&2
+	diff -u <(printf '%s\n' "$source_status_before") \
+		<(printf '%s\n' "$source_status_after") || true
+	exit 1
+fi
+if [ -n "$(git -C "$TOPDIR" status --porcelain=v1 --untracked-files=all \
+	-- . ':(exclude)agents')" ];then
+	echo 'driver selftest fixtures left a dirty source tree' >&2
+	git -C "$TOPDIR" status --short --untracked-files=all -- . ':(exclude)agents'
+	exit 1
+fi
 rm -rf -- "${root:?}"
 mkdir -p "$root"
 (cd "$root" && cpio -idmu --quiet <"$BUILD_DIR/test-initramfs.cpio")
