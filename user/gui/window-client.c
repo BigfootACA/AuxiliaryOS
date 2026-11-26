@@ -2323,7 +2323,8 @@ static bool gui_window_parse_manager_window(ipcbus_view value,void*result){
 	window->activity=activity;
 	if(application.at&&!gui_window_get_string(value,"application",
 		window->application,sizeof(window->application)))return false;
-	(void)gui_window_get_u32(value,"role",&window->role);
+	if(!gui_window_get_uint(value,"birth",UINT64_MAX,&window->birth))window->birth=window->id;
+	if(!gui_window_get_u32(value,"role",&window->role))window->role=WINDOW_ROLE_NONE;
 	window->flags=(visible?WINDOW_STATE_VISIBLE:0)|(focused?WINDOW_STATE_FOCUSED:0)|
 		(manager?WINDOW_STATE_MANAGER:0)|(opaque?WINDOW_STATE_OPAQUE:0)|(no_input?WINDOW_STATE_NO_INPUT:0);
 	if(probe.at){

@@ -79,6 +79,7 @@ target-user-desktop-shell-selftest += $(O)/user/desktop-shell/desktop-tabs.c.o
 target-user-desktop-shell-selftest += $(O)/user/desktop-shell/desktop-shortcuts.c.o
 target-user-desktop-shell-selftest += $(O)/user/desktop-shell/keyboard-grid.c.o
 target-user-desktop-shell-selftest += $(O)/user/desktop-shell/controller-keyboard.c.o
+target-user-desktop-shell-selftest += $(O)/user/desktop-shell/ime-host.c.o
 target-user-desktop-shell-selftest += $(O)/user/desktop-shell/launcher-apps.c.o
 target-user-desktop-shell-selftest += $(O)/user/desktop-shell/launcher-page.c.o
 target-user-desktop-shell-selftest += $(O)/user/desktop-shell/taskbar.c.o
@@ -87,6 +88,13 @@ target-user-desktop-shell-selftest += $(O)/user/libgui.so
 target-user-desktop-shell-selftest += $(O)/user/liblvgl.so
 target-user-desktop-shell-selftest += $(O)/user/libmxml.so
 target-user-desktop-shell-selftest += $(O)/user/libmime.so
+
+target-flags-user-desktop-shell-tests-selftest.c.o += \
+	-DLV_CONF_INCLUDE_SIMPLE \
+	-DLV_LVGL_H_INCLUDE_SIMPLE \
+	-I$(TOPDIR)/libs/lvgl \
+	-I$(TOPDIR)/libs/lvgl/src \
+	-I$(TOPDIR)/libs/mxml
 
 $(O)/user/desktop-shell-selftest.elf: $(target-user-desktop-shell-selftest)
 

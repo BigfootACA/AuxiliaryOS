@@ -22,6 +22,9 @@
 /* Composing a whole output again in software takes far longer than any other request. */
 #define WM_CLIENT_SCREENSHOT_TIMEOUT_MS 10000
 
+static gui_wm_client_send_key_test_hook send_key_test_hook;
+static void*send_key_test_opaque;
+
 /*
  * Calls name with what writer holds, or with nothing for NULL, which it
  * finishes with: the answer stays in result unless it fails.
@@ -316,6 +319,9 @@ int gui_wm_client_inject_key(const char*path,uint32_t keycode,bool pressed){
 
 int gui_wm_client_send_key(const char*path,uint32_t window_id,uint64_t birth,uint32_t keycode,bool pressed){
 	ipcbus_writer writer;
+	if(send_key_test_hook)return send_key_test_hook(
+		path,window_id,keycode,pressed,send_key_test_opaque
+	);
 	if(!birth||birth>INT64_MAX){errno=EINVAL;return -1;}
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
@@ -455,6 +461,13 @@ int gui_wm_client_handheld_lifecycle_ack(
 	ipcbus_write_key(&writer,"generation");ipcbus_write_int(&writer,generation);
 	ipcbus_write_map_end(&writer);
 	return wm_call(path,"HandheldLifecycleAck",&writer,NULL,WM_CLIENT_ACTION_TIMEOUT_MS);
+}
+
+void gui_wm_client_test_set_send_key_hook(
+	gui_wm_client_send_key_test_hook hook,void*opaque
+){
+	send_key_test_hook=hook;
+	send_key_test_opaque=opaque;
 }
 
 int gui_wm_client_ime_status(const char*path,gui_wm_ime_status*status){

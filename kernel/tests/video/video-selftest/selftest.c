@@ -35,6 +35,7 @@ static int video_selftest(void){
 	test_window_clipboard();
 	test_window_accessibility();
 	test_window_device_input();
+	test_window_role_authorization();
 	test_window_seat_routing();
 	test_kiosk_guard();
 	test_window_safe_area();

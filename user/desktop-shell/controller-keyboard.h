@@ -69,13 +69,18 @@ struct desktop_shell_controller_session{
 	const desktop_shell_controller_profile*profile;
 	uint32_t target_window;
 	size_t selected;
+	unsigned columns;
 	bool visible;
+	unsigned char held[KEY_MAX+1U];
 };
 
 extern const desktop_shell_controller_profile*
 desktop_shell_controller_profile_default(void);
 extern bool desktop_shell_controller_profile_validate(
 	const desktop_shell_controller_profile*profile
+);
+extern unsigned desktop_shell_controller_columns(
+	const desktop_shell_controller_profile*profile,uint32_t width,uint32_t dpi
 );
 extern bool desktop_shell_controller_action_for_profile_key(
 	const desktop_shell_controller_profile*profile,uint16_t code,
@@ -90,6 +95,16 @@ extern bool desktop_shell_controller_session_show(
 );
 extern void desktop_shell_controller_session_hide(
 	desktop_shell_controller_session*session
+);
+extern void desktop_shell_controller_session_neutralize(
+	desktop_shell_controller_session*session
+);
+extern bool desktop_shell_controller_session_set_columns(
+	desktop_shell_controller_session*session,unsigned columns
+);
+extern bool desktop_shell_controller_session_key_event(
+	desktop_shell_controller_session*session,uint16_t code,bool pressed,
+	desktop_shell_controller_emit_fn emit,void*opaque
 );
 extern bool desktop_shell_controller_session_event(
 	desktop_shell_controller_session*session,

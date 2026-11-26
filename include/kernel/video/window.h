@@ -44,6 +44,7 @@ struct window_config{
 	bool visible;
 	bool input_ignore;
 	bool keyboard_focus_ignore;
+	uint32_t role;
 };
 
 struct window_info{

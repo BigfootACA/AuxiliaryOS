@@ -214,11 +214,21 @@ static void test_output_event_waits(void){
 
 static void test_send_key_authorization(void){
 	wm_state state={
-		.ime_visible=true,.ime_target=77,.ime_window_id=88,.ime_owner_pid=9001,
-		.shell_owner_pid=9002
+		.ime_visible=true,.ime_target=77,.ime_target_active=true,.ime_target_birth=770,
+		.ime_focus_active=true,
+		.ime_window_id=88,.ime_window_birth=880,.ime_window_role=WINDOW_ROLE_IME,
+		.ime_owner_pid=9001,.ime_window_shown=true,
+		.shell_window_id=99,.shell_window_birth=990,.shell_window_role=WINDOW_ROLE_SHELL,
+		.shell_window_shown=true,.shell_owner_pid=9002
 	};
-	gui_window_manager_window target={.id=77,.owner_pid=1234};
-	gui_window_manager_window other={.id=78,.owner_pid=1234};
+	gui_window_manager_window target={
+		.id=77,.birth=770,.owner_pid=1234,
+		.flags=WINDOW_STATE_VISIBLE|WINDOW_STATE_FOCUSED
+	};
+	gui_window_manager_window other={
+		.id=78,.birth=780,.owner_pid=1234,
+		.flags=WINDOW_STATE_VISIBLE|WINDOW_STATE_FOCUSED
+	};
 	check(wm_send_key_allowed(&state,&target,1234),
 		"SendKey permits an application to send only to its own window");
 	check(!wm_send_key_allowed(&state,&target,4321),
@@ -229,6 +239,23 @@ static void test_send_key_authorization(void){
 		"the active IME owner cannot target a different window ID");
 	check(!wm_send_key_allowed(&state,&target,0),
 		"a missing caller identity cannot use the IME broker role");
+	check(wm_ime_show_allowed(&target,1234)&&
+		!wm_ime_show_allowed(&target,4321),
+		"ImeShow accepts only a caller-owned focused target");
+	{
+		gui_window_manager_window stale=target;
+		stale.flags=WINDOW_STATE_VISIBLE;
+		check(!wm_ime_show_allowed(&stale,1234),
+			"ImeShow rejects a target that is no longer focused");
+	}
+	{
+		gui_window_manager_window forged=target;
+		strcpy(forged.title,"System IME");
+		state.ime_window_role=WINDOW_ROLE_NONE;
+		check(!wm_send_key_allowed(&state,&forged,9001),
+			"a forged IME title cannot grant a broker role");
+		state.ime_window_role=WINDOW_ROLE_IME;
+	}
 	state.ime_owner_pid=9002;
 	check(!wm_send_key_allowed(&state,&target,9001),
 		"another root process cannot use the IME broker role");
@@ -237,6 +264,16 @@ static void test_send_key_authorization(void){
 	state.ime_visible=false;
 	check(!wm_send_key_allowed(&state,&target,9001),
 		"hiding the IME revokes its broker injection authorization");
+	state.ime_visible=true;
+	state.ime_target_active=false;
+	check(!wm_send_key_allowed(&state,&target,9001),
+		"a target that lost its active field grant cannot receive background keys");
+	state.ime_target_active=true;
+	state.ime_focus_active=false;
+	state.ime_owner_pid=9001;
+	target.flags&=~WINDOW_STATE_FOCUSED;
+	check(!wm_send_key_allowed(&state,&target,9001),
+		"an IME broker cannot send after its surface loses keyboard focus");
 }
 
 static uint32_t wm_mock_action_number(const char*name){

@@ -231,6 +231,8 @@ struct gui_window_manager_window{
 	enum window_activity_state activity;
 	uint32_t activity_client;
 	uint64_t activity_revision,activity_ack;
+	uint64_t birth;
+	uint32_t role;
 	char title[WINDOW_TITLE_MAX];
 	char application[WINDOW_APPLICATION_ID_MAX];
 	gui_window_ui_probe ui_probe;

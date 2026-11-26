@@ -7393,6 +7393,13 @@ static void shell_observe_window_event(
 	shell_state*state=opaque;
 	(void)window;
 	if(!state||!event)return;
+	if(event->type==WINDOW_EVENT_CONFIGURE&&window==state->window&&
+		event->width&&event->height){
+		state->width=event->width;
+		state->height=event->height;
+		shell_update_safe_area(state);
+		if(state->ime.window)shell_place_ime(state);
+	}
 	shell_note_window_activity(state,event);
 	if((event->type==WINDOW_EVENT_POINTER_BUTTON&&event->input.input_value)||
 		event->type==WINDOW_EVENT_TOUCH_DOWN){
@@ -7489,6 +7496,7 @@ static int shell_open(shell_state*state){
 		.width=caps.width,
 		.height=caps.height,
 		.dpi=state->prefs.dpi?state->prefs.dpi:SHELL_PREFS_DPI_DEFAULT,
+		.role=shell_ime_window_role_allowed()?WINDOW_ROLE_SHELL:WINDOW_ROLE_NONE,
 		.title="Desktop Shell",
 		.role=WINDOW_ROLE_SHELL,
 		.fullscreen=shell_is_handheld(state),

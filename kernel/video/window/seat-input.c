@@ -1279,11 +1279,21 @@ int window_seat_accept_touchpad_handoff(
 }
 
 static void window_seat_keyboard_key_locked(
-	window_seat*seat,input_dev*source,
+	window_seat*seat,window_seat_source*source,
 	const input_event_data*input,window_seat_batch*batch
 ){
 	window_seat_event event;
 	uint32_t lock=0;
+	bool ime_focus=seat->keyboard_focus_valid&&
+		seat->keyboard_focus_info.config.role==WINDOW_ROLE_IME;
+	if(source&&source->gamepad&&input->code<=KEY_MAX){
+		if(input->value){
+			if(ime_focus)source->ime_consumed[input->code]=1;
+		}else if(source->ime_consumed[input->code]){
+			source->ime_consumed[input->code]=0;
+			if(!ime_focus)return;
+		}
+	}
 	/* Lock keys belong to the seat, so every window and every keyboard LED agree. */
 	if(input->value==1){
 		if(input->code==KEY_CAPSLOCK)lock=WINDOW_LOCK_CAPS;
@@ -1294,7 +1304,8 @@ static void window_seat_keyboard_key_locked(
 		seat->locks^=lock;
 		seat->leds_pending=true;
 	}
-	event=window_seat_event_create(seat,WINDOW_SEAT_EVENT_KEYBOARD_KEY,source,input);
+	event=window_seat_event_create(seat,WINDOW_SEAT_EVENT_KEYBOARD_KEY,
+		source?source->device:NULL,input);
 	if(seat->keyboard_focus_valid)
 		window_seat_fill_target(&event,&seat->keyboard_focus_info,seat->pointer_x,seat->pointer_y,0);
 	(void)window_seat_batch_add(batch,&event);
@@ -1305,6 +1316,16 @@ static void window_seat_gamepad_event_locked(
 	const input_event_data*input,window_seat_batch*batch
 ){
 	window_seat_event event;
+	bool ime_focus=seat->keyboard_focus_valid&&
+		seat->keyboard_focus_info.config.role==WINDOW_ROLE_IME;
+	if(input->type==EV_KEY&&input->code<=KEY_MAX){
+		if(input->value){
+			if(ime_focus)source->ime_consumed[input->code]=1;
+		}else if(source->ime_consumed[input->code]){
+			source->ime_consumed[input->code]=0;
+			if(!ime_focus)return;
+		}
+	}
 	if(!seat->keyboard_focus_valid)return;
 	event=window_seat_event_create(seat,WINDOW_SEAT_EVENT_GAMEPAD,source->device,input);
 	event.source_instance=source->source_instance;
@@ -1386,6 +1407,9 @@ static void window_seat_source_reset_locked(
 		source->touches[slot].target_id=WINDOW_SEAT_TARGET_NONE;
 	}
 	if(source->touchpad_multitouch)window_seat_touchpad_reset(source);
+	if(source->gamepad){
+		memzero(source->ime_consumed,sizeof(source->ime_consumed));
+	}
 	window_seat_source_buttons_reset_locked(seat,source,input,batch);
 	if(source->gamepad&&seat->keyboard_focus_valid){
 		if(!input)input=&reset;
@@ -1486,7 +1510,7 @@ static int window_seat_route_key_locked(
 		}
 		return 0;
 	}
-	if(window_seat_source_is_keyboard(source))window_seat_keyboard_key_locked(seat,source->device,input,batch);
+	if(window_seat_source_is_keyboard(source))window_seat_keyboard_key_locked(seat,source,input,batch);
 	return 0;
 }
 

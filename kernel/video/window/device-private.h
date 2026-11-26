@@ -35,6 +35,9 @@ typedef struct window_request window_request;
 typedef struct window_method window_method;
 typedef void(*window_endpoint_read_hook)(window_device*windowdev,void*data);
 
+/* Only a PID-1 granted desktop-session service may mint shell/IME roles. */
+extern bool window_role_parent_allowed(const task*parent);
+
 struct window_device{
 	mutex lock;
 	mutex endpoint_lifetime_lock;

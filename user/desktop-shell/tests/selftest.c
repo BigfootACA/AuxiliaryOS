@@ -6,10 +6,12 @@
 #include"../desktop-shortcuts.h"
 #include"../keyboard-grid.h"
 #include"../controller-keyboard.h"
+#include"../ime-host.h"
 #include"../desktop-tabs.h"
 #include"../launcher-apps.h"
 #include"../launcher-page.h"
 #include<errno.h>
+#include<gui/wm-client.h>
 #include<gui/i18n.h>
 #include<gui/shell-prefs.h>
 #include<limits.h>
@@ -37,6 +39,27 @@ static bool controller_emit(
 	controller_emitted=item;
 	controller_emitted_index=index;
 	return true;
+}
+
+struct controller_key_record{
+	uint32_t target;
+	uint32_t code;
+	bool pressed;
+};
+
+struct controller_key_sink{
+	struct controller_key_record records[32];
+	size_t count;
+};
+
+static int controller_key_hook(
+	const char*path,uint32_t target,uint32_t code,bool pressed,void*opaque
+){
+	struct controller_key_sink*sink=opaque;
+	(void)path;
+	if(!sink||sink->count>=sizeof(sink->records)/sizeof(sink->records[0]))return -1;
+	sink->records[sink->count++]=(struct controller_key_record){target,code,pressed};
+	return 0;
 }
 
 static void test_axis_navigation(void){
@@ -399,6 +422,10 @@ static void test_controller_keyboard(void){
 		profile->items[0].action==DESKTOP_SHELL_CONTROLLER_ITEM_KEY&&
 		profile->items[41].action==DESKTOP_SHELL_CONTROLLER_ITEM_CANCEL,
 		"controller profile validates data-driven layout, labels, and controls");
+	check(desktop_shell_controller_columns(profile,800,160)==11&&
+		desktop_shell_controller_columns(profile,320,160)==7&&
+		desktop_shell_controller_columns(profile,180,320)==2,
+		"controller keyboard chooses a bounded column count for landscape, narrow, and dense layouts");
 	invalid=*profile;
 	invalid.item_count=DESKTOP_SHELL_CONTROLLER_MAX_ITEMS+1U;
 	check(!desktop_shell_controller_profile_validate(&invalid),
@@ -459,6 +486,125 @@ static void test_controller_keyboard(void){
 		"the second confirm face button activates the selected key");
 }
 
+static void test_controller_ime_observer(void){
+	const desktop_shell_controller_profile*profile=
+		desktop_shell_controller_profile_default();
+	shell_ime ime={
+		.controller=true,.visible=true,.target_window=77,.dpi=320,
+		.controller_profile=profile,
+	};
+	struct controller_key_sink sink={0};
+	lv_area_t area;
+	desktop_shell_controller_session_init(&ime.controller_session,profile);
+	check(desktop_shell_controller_session_show(&ime.controller_session,77),
+		"controller IME observer test starts a live target session");
+	gui_wm_client_test_set_send_key_hook(controller_key_hook,&sink);
+	shell_ime_controller_test_event(&ime,BTN_DPAD_RIGHT,1,WINDOW_INPUT_SOURCE_REMOTE_CONTROL);
+	shell_ime_controller_test_event(&ime,BTN_DPAD_RIGHT,0,WINDOW_INPUT_SOURCE_REMOTE_CONTROL);
+	shell_ime_controller_test_event(&ime,BTN_SOUTH,1,WINDOW_INPUT_SOURCE_REMOTE_CONTROL);
+	shell_ime_controller_test_event(&ime,BTN_SOUTH,0,WINDOW_INPUT_SOURCE_REMOTE_CONTROL);
+	check(sink.count==2&&sink.records[0].target==77&&sink.records[0].code==KEY_W&&
+		sink.records[0].pressed&&sink.records[1].code==KEY_W&&!sink.records[1].pressed,
+		"real controller observer maps D-pad focus and confirm to the selected key");
+	shell_ime_controller_test_event(&ime,KEY_A,1,WINDOW_INPUT_SOURCE_KEYBOARD);
+	shell_ime_controller_test_event(&ime,KEY_A,0,WINDOW_INPUT_SOURCE_KEYBOARD);
+	check(sink.count==4&&sink.records[2].code==KEY_A&&sink.records[2].pressed&&
+		sink.records[3].code==KEY_A&&!sink.records[3].pressed,
+		"controller IME forwards physical keyboard press and release to its target");
+	check(shell_ime_controller_test_select(&ime,33),
+		"observer test selects Shift through the production selection state");
+	shell_ime_controller_test_event(&ime,BTN_SOUTH,1,WINDOW_INPUT_SOURCE_REMOTE_CONTROL);
+	shell_ime_controller_test_event(&ime,BTN_SOUTH,0,WINDOW_INPUT_SOURCE_REMOTE_CONTROL);
+	check(shell_ime_controller_test_select(&ime,0),
+		"observer test selects a letter after Shift");
+	shell_ime_controller_test_event(&ime,BTN_SOUTH,1,WINDOW_INPUT_SOURCE_REMOTE_CONTROL);
+	shell_ime_controller_test_event(&ime,BTN_SOUTH,0,WINDOW_INPUT_SOURCE_REMOTE_CONTROL);
+	check(sink.count==8&&sink.records[4].code==KEY_LEFTSHIFT&&
+		sink.records[5].code==KEY_Q&&sink.records[5].pressed&&
+		sink.records[6].code==KEY_Q&&!sink.records[6].pressed&&
+		sink.records[7].code==KEY_LEFTSHIFT&&!sink.records[7].pressed,
+		"observer Shift emits the complete modifier and letter sequence");
+	check(shell_ime_controller_test_select(&ime,34),
+		"observer test selects Symbols through the production selection state");
+	shell_ime_controller_test_event(&ime,BTN_SOUTH,1,WINDOW_INPUT_SOURCE_REMOTE_CONTROL);
+	shell_ime_controller_test_event(&ime,BTN_SOUTH,0,WINDOW_INPUT_SOURCE_REMOTE_CONTROL);
+	check(shell_ime_controller_test_select(&ime,0),
+		"observer test selects the first symbol after Symbols");
+	shell_ime_controller_test_event(&ime,BTN_SOUTH,1,WINDOW_INPUT_SOURCE_REMOTE_CONTROL);
+	shell_ime_controller_test_event(&ime,BTN_SOUTH,0,WINDOW_INPUT_SOURCE_REMOTE_CONTROL);
+	check(sink.count==10&&sink.records[8].code==KEY_1&&sink.records[8].pressed&&
+		sink.records[9].code==KEY_1&&!sink.records[9].pressed,
+		"observer Symbols emits the alternate key sequence");
+	check(shell_ime_controller_test_select(&ime,38),
+		"observer test selects Delete through the production selection state");
+	shell_ime_controller_test_event(&ime,BTN_SOUTH,1,WINDOW_INPUT_SOURCE_REMOTE_CONTROL);
+	shell_ime_controller_test_event(&ime,BTN_SOUTH,0,WINDOW_INPUT_SOURCE_REMOTE_CONTROL);
+	check(sink.count==12&&sink.records[10].code==KEY_BACKSPACE&&
+		sink.records[11].code==KEY_BACKSPACE&&!sink.records[11].pressed,
+		"observer Delete emits a complete backspace sequence");
+	check(shell_ime_controller_test_select(&ime,39),
+		"observer test selects Enter through the production selection state");
+	shell_ime_controller_test_event(&ime,BTN_SOUTH,1,WINDOW_INPUT_SOURCE_REMOTE_CONTROL);
+	shell_ime_controller_test_event(&ime,BTN_SOUTH,0,WINDOW_INPUT_SOURCE_REMOTE_CONTROL);
+	check(sink.count==14&&sink.records[12].code==KEY_ENTER&&
+		sink.records[13].code==KEY_ENTER&&!sink.records[13].pressed,
+		"observer Enter emits a complete enter sequence");
+	check(shell_ime_controller_test_select(&ime,41)&&
+		shell_ime_controller_test_geometry(&ime,180,320)&&ime.columns==2&&
+		ime.rows==21&&ime.controller_session.selected==41,
+		"controller relayout keeps the selected item and scrolls a narrow portrait grid");
+	check(shell_ime_controller_test_geometry(&ime,800,320)&&ime.columns==9&&
+		ime.rows==5&&ime.controller_session.selected==41,
+		"controller relayout recomputes columns and preserves selection after rotation");
+	check(aux_lv_init()==0&&shell_ime_controller_test_build(&ime,180,320),
+		"observer test builds the real narrow LVGL controller grid");
+	check(shell_ime_controller_test_select(&ime,0),
+		"observer test starts the real grid at the first visible key");
+	for(unsigned step=0;step<20;step++){
+		shell_ime_controller_test_event(&ime,BTN_DPAD_DOWN,1,WINDOW_INPUT_SOURCE_REMOTE_CONTROL);
+		shell_ime_controller_test_event(&ime,BTN_DPAD_DOWN,0,WINDOW_INPUT_SOURCE_REMOTE_CONTROL);
+	}
+	shell_ime_controller_test_event(&ime,BTN_DPAD_RIGHT,1,WINDOW_INPUT_SOURCE_REMOTE_CONTROL);
+	shell_ime_controller_test_event(&ime,BTN_DPAD_RIGHT,0,WINDOW_INPUT_SOURCE_REMOTE_CONTROL);
+	lv_obj_update_layout(ime.test_screen);
+	lv_obj_get_coords(ime.keys[41],&area);
+	check(ime.selected==41&&ime.controller_session.selected==41&&
+		lv_obj_has_state(ime.keys[41],LV_STATE_FOCUSED)&&
+		area.y1>=lv_obj_get_y(ime.test_screen)&&
+		area.y2<lv_obj_get_y(ime.test_screen)+(int32_t)lv_obj_get_height(ime.test_screen)&&
+		shell_ime_controller_test_scroll_y(&ime)>0,
+		"production D-pad focus follows the visible off-screen LVGL key");
+	check(shell_ime_controller_test_geometry(&ime,800,320)&&
+		ime.controller_session.selected==41&&ime.selected==41,
+		"real grid relayout preserves the D-pad selection after rotation");
+	shell_ime_controller_test_event(&ime,BTN_DPAD_RIGHT,1,WINDOW_INPUT_SOURCE_REMOTE_CONTROL);
+	shell_ime_controller_test_focus_lost(&ime);
+	shell_ime_controller_test_event(&ime,BTN_DPAD_RIGHT,0,WINDOW_INPUT_SOURCE_REMOTE_CONTROL);
+	check(sink.count==14&&!ime.visible&&!ime.target_window,
+		"focus loss neutralizes a held key and hides the controller IME");
+	check(shell_ime_controller_test_show(&ime,99)&&
+		shell_ime_controller_test_select(&ime,0),
+		"observer test replaces the authorized target after hide");
+	shell_ime_controller_test_event(&ime,BTN_SOUTH,1,WINDOW_INPUT_SOURCE_REMOTE_CONTROL);
+	shell_ime_controller_test_event(&ime,BTN_SOUTH,0,WINDOW_INPUT_SOURCE_REMOTE_CONTROL);
+	check(sink.count==16&&sink.records[14].target==99&&
+		sink.records[15].target==99,
+		"observer delivery follows the replaced target");
+	shell_ime_controller_test_event(&ime,BTN_WEST,1,WINDOW_INPUT_SOURCE_REMOTE_CONTROL);
+	shell_ime_controller_test_event(&ime,BTN_WEST,0,WINDOW_INPUT_SOURCE_REMOTE_CONTROL);
+	check(!ime.visible&&!ime.target_window,
+		"observer Cancel hides the IME and clears its target");
+	{
+		size_t before=sink.count;
+		shell_ime_controller_test_event(&ime,BTN_SOUTH,1,WINDOW_INPUT_SOURCE_REMOTE_CONTROL);
+		shell_ime_controller_test_event(&ime,BTN_SOUTH,0,WINDOW_INPUT_SOURCE_REMOTE_CONTROL);
+		check(sink.count==before,
+			"observer events after Cancel cannot deliver to a hidden target");
+	}
+	gui_wm_client_test_set_send_key_hook(NULL,NULL);
+	shell_ime_controller_test_destroy(&ime);
+}
+
 int main(void){
 	test_axis_navigation();
 	test_input_options();
@@ -471,6 +617,7 @@ int main(void){
 	test_desktop_shortcuts();
 	test_keyboard_grid();
 	test_controller_keyboard();
+	test_controller_ime_observer();
 	if(failures){
 		printf("desktop-shell selftest: %u failure(s)\n",failures);
 		return 1;

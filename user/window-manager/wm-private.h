@@ -72,7 +72,6 @@ enum wm_frame_request{
 #define WM_TITLEBAR_RESIZE_HIT_HEIGHT shell_prefs_px(5U)
 #define WM_RESIZE_PREVIEW_LINE_WIDTH shell_prefs_px(2U)
 #define WM_APPS_LAUNCHER_TITLE "Apps Launcher"
-#define WM_IME_TITLE "System IME"
 #define WM_RESIZE_PREVIEW_TITLE "Resize Preview"
 #define WM_TITLEBAR_OVERLAP WM_BORDER_WIDTH
 #define WM_TITLEBAR_CLIENT_OFFSET (WM_TITLEBAR_HEIGHT-WM_TITLEBAR_OVERLAP)
@@ -331,6 +330,8 @@ struct wm_state{
 	bool ime_visible;
 	uint32_t ime_target;
 	uint64_t ime_target_birth;
+	bool ime_target_active;
+	bool ime_focus_active;
 	/* The touchscreen was last used, not a keyboard or a mouse: text fields want the on-screen keyboard. */
 	bool touch_typing;
 	/* Plugged-in typing keyboards: while there is one a text field does not bring up the on-screen keyboard. */
@@ -641,6 +642,9 @@ extern int32_t wm_on_attach_shell(int bus,ipcbus_call*call,const ipcbus_message*
 extern bool wm_send_key_allowed(
 	const wm_state*state,const gui_window_manager_window*window,
 	int32_t caller_pid
+);
+extern bool wm_ime_show_allowed(
+	const gui_window_manager_window*window,int32_t caller_pid
 );
 extern int wm_handle_global_key(wm_state*state,const struct window_event*event);
 extern int wm_manager_activate(wm_state*state,uint32_t id,bool activate_desktop);

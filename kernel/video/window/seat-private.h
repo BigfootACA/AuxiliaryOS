@@ -157,6 +157,9 @@ struct window_seat_source{
 	uint32_t touchpad_tap_seen;
 	int gamepad_x_direction;
 	int gamepad_y_direction;
+	int32_t gamepad_hat_x;
+	int32_t gamepad_hat_y;
+	unsigned char ime_consumed[KEY_MAX+1U];
 	unsigned touchpad_tap_fingers;
 	unsigned button_count;
 	unsigned current_slot;

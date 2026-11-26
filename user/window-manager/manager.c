@@ -2333,6 +2333,7 @@ static void wm_note_ime_window(wm_state*state,const gui_window_manager_window*wi
 		state->ime_window_role=WINDOW_ROLE_NONE;
 		state->ime_owner_pid=0;
 		state->ime_window_shown=false;
+		state->ime_focus_active=false;
 		return;
 	}
 	state->ime_window_id=window->id;
@@ -2892,10 +2893,21 @@ static int wm_sync_all(wm_state*state){
 	uint32_t apps_launcher_id,count,shell_window_id;
 	uint64_t shell_window_birth;
 	int32_t shell_owner_pid;
-	bool shell_window_shown;
+	bool shell_window_shown,target_present;
+	uint32_t previous_ime_window_id;
+	previous_ime_window_id=state->ime_window_id;
+	target_present=false;
 	if(wm_read_scene(state,&before,&windows)<0)return -1;
 	count=before.window_count;
 	{
+		if(state->ime_target_active&&state->ime_visible&&previous_ime_window_id&&
+			before.focused_id!=previous_ime_window_id&&
+			before.focused_id!=state->ime_target){
+			state->ime_target_active=false;
+			state->ime_visible=false;
+			state->ime_requested=false;
+			state->ime_focus_active=false;
+		}
 		apps_launcher_id=0;
 		shell_window_id=0;
 		shell_window_birth=0;
@@ -2907,6 +2919,9 @@ static int wm_sync_all(wm_state*state){
 		state->ime_owner_pid=0;
 		state->ime_window_shown=false;
 		for(uint32_t index=0;index<count;index++){
+			if(state->ime_target&&windows[index].id==state->ime_target&&
+				windows[index].birth==state->ime_target_birth&&
+				(windows[index].flags&WINDOW_STATE_VISIBLE))target_present=true;
 			if(wm_is_desktop_shell_surface(state,&windows[index])){
 				shell_window_id=windows[index].id;
 				shell_window_birth=windows[index].birth;
@@ -2915,7 +2930,25 @@ static int wm_sync_all(wm_state*state){
 			}
 			if(!windows[index].owner_uid&&!strcmp(windows[index].title,WM_APPS_LAUNCHER_TITLE))
 				apps_launcher_id=windows[index].id;
-			if(windows[index].role==WINDOW_ROLE_IME)wm_note_ime_window(state,&windows[index]);
+			if(windows[index].role==WINDOW_ROLE_IME)
+				wm_note_ime_window(state,&windows[index]);
+		}
+		if(state->ime_visible&&!state->ime_window_id){
+			state->ime_visible=false;
+			state->ime_requested=false;
+			state->ime_target_active=false;
+			state->ime_focus_active=false;
+		}
+		state->ime_focus_active=state->ime_target_active&&
+			state->ime_window_id&&before.focused_id==state->ime_window_id;
+		if(state->ime_target&&!target_present){
+			state->ime_target=0;
+			state->ime_target_birth=0;
+			state->ime_last_target=0;
+			state->ime_visible=false;
+			state->ime_requested=false;
+			state->ime_target_active=false;
+			state->ime_focus_active=false;
 		}
 		state->apps_launcher_id=apps_launcher_id;
 		if(!apps_launcher_id)state->launcher_restack_pending=false;
@@ -3137,6 +3170,7 @@ static int wm_handle_manager_event(wm_state*state,const struct window_event*even
 			state->ime_window_role=WINDOW_ROLE_NONE;
 			state->ime_owner_pid=0;
 			state->ime_window_shown=false;
+			state->ime_focus_active=false;
 		}
 		state->manager_generation=event->manager.generation;
 		if(!removed.birth)return wm_sync_all(state);
@@ -3146,6 +3180,8 @@ static int wm_handle_manager_event(wm_state*state,const struct window_event*even
 		}
 		return 0;
 	}
+	if(event->type==WINDOW_EVENT_MANAGER_ADDED||
+		event->type==WINDOW_EVENT_MANAGER_CHANGED)return wm_sync_all(state);
 	if(gui_window_client_manager_window(
 		&state->manager,WINDOW_QUERY_BY_ID,0,event->window_id,
 		event->manager.generation,&window
@@ -3981,16 +4017,66 @@ static int32_t wm_on_set_rotation(int bus,ipcbus_call*call,const ipcbus_message*
 	return wm_state_set_rotation(userdata,rotation)<0?wm_bus_error(call,errno):0;
 }
 
+static bool wm_live_ime_broker(const wm_state*state,int32_t pid){
+	return state&&pid>0&&state->ime_window_id&&state->ime_window_birth&&
+		state->ime_window_role==WINDOW_ROLE_IME&&
+		state->ime_owner_pid==pid&&state->ime_window_shown&&state->ime_visible&&
+		state->ime_focus_active;
+}
+
+static bool wm_live_shell_broker(const wm_state*state,int32_t pid){
+	return state&&pid>0&&state->shell_window_id&&state->shell_window_birth&&
+		state->shell_window_role==WINDOW_ROLE_SHELL&&
+		state->shell_owner_pid==pid&&state->shell_window_shown;
+}
+
+static bool wm_target_matches(
+	const wm_state*state,const gui_window_manager_window*window
+){
+	return state&&window&&state->ime_target_active&&state->ime_target&&
+		state->ime_target==window->id&&
+		state->ime_target_birth&&state->ime_target_birth==window->birth&&
+		(window->flags&WINDOW_STATE_VISIBLE)&&
+		((window->flags&WINDOW_STATE_FOCUSED)||state->ime_focus_active);
+}
+
+bool wm_ime_show_allowed(
+	const gui_window_manager_window*window,int32_t caller_pid
+){
+	return window&&caller_pid>0&&window->owner_pid==caller_pid&&
+		(window->flags&WINDOW_STATE_VISIBLE)&&(window->flags&WINDOW_STATE_FOCUSED);
+}
+
 static void wm_set_ime(wm_state*state,bool visible,uint32_t target,uint64_t birth){
+	uint32_t restore=0;
+	uint64_t restore_birth=0;
+	gui_window_manager_window window;
+	gui_window_manager_status status;
+	if(state&&!visible&&state->ime_visible&&state->ime_target&&
+		state->ime_window_id&&state->ime_window_shown&&
+		gui_window_client_manager_status(&state->manager,&status)==0&&
+		status.focused_id==state->ime_window_id&&
+		gui_window_client_manager_window(
+			&state->manager,WINDOW_QUERY_BY_ID,0,state->ime_target,0,&window
+		)==0&&wm_target_matches(state,&window)){
+		restore=window.id;
+		restore_birth=window.birth;
+	}
 	state->ime_visible=visible;
 	state->ime_target=target;
 	state->ime_target_birth=birth;
+	if(!visible){
+		state->ime_target_active=false;
+		state->ime_focus_active=false;
+	}
 	/* Called up for one window's field, the keyboard is not for the next window's. */
 	if(target&&(target!=state->ime_last_target||birth!=state->ime_last_birth))state->ime_requested=false;
 	if(target)state->ime_last_target=target,state->ime_last_birth=birth;
 	state->changes|=WM_CHANGE_IME;
 	wm_recompute_layout(state);
 	if(state->mobile_layout)(void)wm_sync_all(state);
+	if(restore&&state->ime_target_birth==restore_birth)
+		(void)wm_manager_activate(state,restore,false);
 }
 
 static int32_t wm_on_ime_show(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
@@ -4002,6 +4088,7 @@ static int32_t wm_on_ime_show(int bus,ipcbus_call*call,const ipcbus_message*mess
 		return wm_bus_error(call,errno);
 	if(wm_bus_window(message,&id)<0||wm_user_target(state,message,id,false,&window)<0)return wm_bus_error(call,errno);
 	if(message->uid&&!wm_owned_foreground(state,message,&window))return wm_bus_error(call,EPERM);
+	state->ime_target_active=true;
 	wm_set_ime(state,true,id,window.birth);
 	return 0;
 }
@@ -4035,15 +4122,21 @@ static int32_t wm_on_ime_request(int bus,ipcbus_call*call,const ipcbus_message*m
 	if(wm_require_shell_authority(state,message)<0)return wm_bus_error(call,errno);
 	if(!ipcbus_view_bool(ipcbus_view_get(message->value,"shown"),&requested))return wm_bus_error(call,EINVAL);
 	if(!requested){
+		if(!wm_live_shell_broker(state,message->tgid)&&
+			(!state->ime_target||gui_window_client_manager_window(
+				&state->manager,WINDOW_QUERY_BY_ID,0,state->ime_target,0,&window
+			)<0||window.owner_pid!=message->tgid))return wm_bus_error(call,EPERM);
 		state->ime_requested=false;
 		wm_set_ime(state,state->ime_visible,state->ime_target,state->ime_target_birth);
 		return 0;
 	}
-	if(!target||!birth)return wm_bus_error(call,ENOENT);
+	if(!target||!birth||!state->ime_target_active)return wm_bus_error(call,ENOENT);
 	state->manager.manager_target_id=target;
 	state->manager.manager_target_birth=birth;
 	if(gui_window_client_manager_window(&state->manager,WINDOW_QUERY_BY_ID,0,target,0,&window)<0)
 		return wm_bus_error(call,errno);
+	if(!window.birth||window.birth!=birth||!(window.flags&WINDOW_STATE_VISIBLE))
+		return wm_bus_error(call,ESTALE);
 	wm_set_ime(state,true,target,birth);
 	state->ime_requested=true;
 	return 0;
@@ -4110,10 +4203,9 @@ bool wm_send_key_allowed(
 ){
 	if(!state||!window||!caller_pid)return false;
 	if(window->owner_pid==caller_pid)return true;
-	if(state->shell_owner_pid==caller_pid)return true;
-	/* The live System IME window owner is the only targeted-key broker. */
-	return state->ime_visible&&state->ime_window_id&&
-		state->ime_owner_pid==caller_pid&&state->ime_target==window->id;
+	if(wm_live_ime_broker(state,caller_pid)&&wm_target_matches(state,window))return true;
+	return wm_live_shell_broker(state,caller_pid)&&
+		(window->flags&WINDOW_STATE_VISIBLE)&&(window->flags&WINDOW_STATE_FOCUSED);
 }
 
 static int32_t wm_on_send_key(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
@@ -4130,6 +4222,9 @@ static int32_t wm_on_send_key(int bus,ipcbus_call*call,const ipcbus_message*mess
 	if(!ipcbus_view_bool(ipcbus_view_get(message->value,"pressed"),&pressed))return wm_bus_error(call,EINVAL);
 	if(wm_user_target(state,message,id,true,&window)<0)return wm_bus_error(call,errno);
 	if(!wm_send_key_allowed(state,&window,message->tgid))
+		return wm_bus_error(call,EPERM);
+	if(wm_live_shell_broker(state,message->tgid)&&
+		!wm_live_ime_broker(state,message->tgid)&&code!=KEY_BACK)
 		return wm_bus_error(call,EPERM);
 	if(gui_window_client_manager_inject_key(
 		&state->manager,id,code,pressed,++state->cookie

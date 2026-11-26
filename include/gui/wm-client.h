@@ -81,6 +81,12 @@ extern int gui_wm_client_handheld_lifecycle_state(
 extern int gui_wm_client_handheld_lifecycle_ack(
 	const char*path,uint32_t window_id,const char*method,uint32_t generation
 );
+typedef int(*gui_wm_client_send_key_test_hook)(
+	const char*path,uint32_t window_id,uint32_t keycode,bool pressed,void*opaque
+);
+extern void gui_wm_client_test_set_send_key_hook(
+	gui_wm_client_send_key_test_hook hook,void*opaque
+);
 typedef struct gui_wm_ime_status{
 	uint32_t window_id;
 	uint64_t birth;

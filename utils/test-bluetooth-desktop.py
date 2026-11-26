@@ -244,13 +244,14 @@ def main():
         supervisor = next(line for line in output.splitlines() if re.fullmatch(r"[0-9]+", line))
         guest.command("esysctl stop desktop-session")
         for _ in Wait(f"desktop supervisor {supervisor} exits").poll(guest.wait_diagnostics):
-            output = guest.command(f"if kill -0 {supervisor} 2>/dev/null; then echo LIVE; else echo GONE; fi")
-            if "GONE" in output.splitlines():
+            output = guest.command("pidof desktop-session || true")
+            if supervisor not in output.splitlines():
                 break
         guest.command("desktop-session --no-assistive &")
         for _ in Wait("replacement desktop shown").poll(guest.wait_diagnostics):
             if '"value":1' in guest.command("busctl --json get /desktop/session DesktopShown || true"):
                 break
+        guest.command("killall assistive 2>/dev/null || true; sleep 1")
         guest.command("busctl --json watch /system/bluetooth State "
                       ">/tmp/bluetooth-state.events &")
         watch_state(lambda state: bool(state["Adapters"]))

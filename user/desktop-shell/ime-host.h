@@ -13,6 +13,7 @@
 #define SHELL_IME_CONTROLLER_KEYS DESKTOP_SHELL_CONTROLLER_MAX_ITEMS
 
 typedef struct shell_ime shell_ime;
+extern bool shell_ime_window_role_allowed(void);
 
 struct shell_ime{
 	aux_lv_window*window;
@@ -24,13 +25,19 @@ struct shell_ime{
 	uint32_t height;
 	uint32_t width;
 	uint32_t y;
+	unsigned columns;
+	unsigned rows;
 	bool visible;
 	bool controller;
 	bool upper;
 	bool symbols;
 	size_t selected;
 	lv_obj_t*keys[SHELL_IME_CONTROLLER_KEYS];
+	lv_obj_t*test_screen;
+	lv_display_t*test_display;
+	void*test_buffer;
 	uint32_t target_window;
+	unsigned char consumed[KEY_MAX+1U];
 	const desktop_shell_controller_profile*controller_profile;
 	desktop_shell_controller_session controller_session;
 };
@@ -46,5 +53,20 @@ extern int shell_ime_poll(shell_ime*ime,int timeout_ms);
 extern void shell_ime_set_geometry(
 	shell_ime*ime,uint32_t width,uint32_t height,uint32_t y
 );
+extern void shell_ime_controller_test_event(
+	shell_ime*ime,uint16_t code,int32_t value,uint32_t source_kind
+);
+extern void shell_ime_controller_test_focus_lost(shell_ime*ime);
+extern bool shell_ime_controller_test_show(shell_ime*ime,uint32_t target);
+extern bool shell_ime_controller_test_select(shell_ime*ime,size_t index);
+extern bool shell_ime_controller_test_geometry(
+	shell_ime*ime,uint32_t width,uint32_t height
+);
+extern bool shell_ime_controller_test_build(
+	shell_ime*ime,uint32_t width,uint32_t height
+);
+extern void shell_ime_controller_test_destroy(shell_ime*ime);
+extern int32_t shell_ime_controller_test_scroll_y(const shell_ime*ime);
+extern bool shell_ime_controller_test_activate(shell_ime*ime,size_t index);
 
 #endif

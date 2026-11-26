@@ -272,6 +272,7 @@ int window_info_from_layer(
 			.visible=win->visible,
 			.input_ignore=win->input_ignore,
 			.keyboard_focus_ignore=win->keyboard_focus_ignore,
+			.role=win->role,
 		},
 		.z=layer->state.z,
 		.stride=win->content.stride,
@@ -471,6 +472,7 @@ static int window_create_internal(
 	win->visible=config->visible;
 	win->input_ignore=config->input_ignore;
 	win->keyboard_focus_ignore=config->keyboard_focus_ignore;
+	win->role=config->role;
 	win->registered=true;
 	win->next=compositor->windows;
 	compositor->windows=win;

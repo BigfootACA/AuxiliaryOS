@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"video-selftest-private.h"
+#include"../../../video/window/device-private.h"
 #include"../../../video/window/seat-private.h"
+#include<sys/window.h>
 #include<stdlib.h>
 
 #define WINDOW_SEAT_TEST_EVENTS 64U
@@ -15,6 +17,22 @@ typedef struct window_seat_test_state{
 	bool destroy_on_event;
 	bool reenter_on_event;
 }window_seat_test_state;
+
+void test_window_role_authorization(void){
+	static char forged_name[]="desktop-session";
+	static char forged_cmdline[]="/bin/desktopd\0desktop-session\0--no-assistive\0";
+	static task forged={.euid=0,.name=forged_name,.cmdline=forged_cmdline};
+	static task trusted={.aux_role=AUX_ROLE_SERVICE};
+	static bool initialized;
+	if(!initialized){
+		strcpy(trusted.aux_role_unit,"desktop-session");
+		initialized=true;
+	}
+	check(!window_role_parent_allowed(&forged),
+		"a root process with a forged desktop-session name and argv cannot mint a role");
+	check(window_role_parent_allowed(&trusted),
+		"only the PID-1 granted desktop-session service can mint a role");
+}
 
 static void window_seat_test_event(
 	window_seat*seat,const window_seat_event*event,void*data
@@ -74,6 +92,7 @@ void test_window_seat_routing(void){
 	window_seat*seat=NULL,*duplicate=NULL;
 	window_desktop*primary=NULL,*alternate=NULL;
 	window*bottom=NULL,*top=NULL,*no_focus=NULL,*alternate_window=NULL;
+	window*ime_window=NULL;
 	window*overflow_window=NULL;
 	window_seat_state state;
 	window_desktop*overflow_desktop=NULL,*default_desktop=NULL;
@@ -128,6 +147,16 @@ void test_window_seat_routing(void){
 		.opacity=255,
 		.visible=true,
 		.keyboard_focus_ignore=true,
+	};
+	window_config ime_config={
+		.id=605,
+		.width=12,
+		.height=8,
+		.format=FORMAT_RGB888,
+		.opacity=255,
+		.visible=true,
+		.input_ignore=true,
+		.role=WINDOW_ROLE_IME,
 	};
 	routed=malloc(sizeof(*routed));
 	mouse=malloc(sizeof(*mouse));
@@ -389,6 +418,31 @@ void test_window_seat_routing(void){
 		routed->count==1&&routed->events[0].type==WINDOW_SEAT_EVENT_KEYBOARD_KEY&&
 		routed->events[0].target.config.id==602&&routed->events[0].input.code==KEY_A,
 		"keyboard input follows explicit pointer-established focus"
+	);
+	check(
+		window_create(compositor,&ime_config,&ime_window)==0&&
+		window_seat_set_keyboard_focus(seat,ime_window)==0,
+		"controller IME focus is a distinct trusted window role"
+	);
+	window_seat_test_reset(routed);
+	check(
+		window_seat_test_input(seat,gamepad,routed,EV_KEY,BTN_SOUTH,1)==0&&
+		routed->count==1&&routed->events[0].target.config.id==605,
+		"a controller press is consumed while the IME owns keyboard focus"
+	);
+	check(
+		window_seat_set_keyboard_focus(seat,bottom)==0,
+		"focus handoff from the controller IME reaches the application"
+	);
+	window_seat_test_reset(routed);
+	check(
+		window_seat_test_input(seat,gamepad,routed,EV_KEY,BTN_SOUTH,0)==0&&
+		routed->count==0,
+		"a controller release consumed by the IME is suppressed after focus handoff"
+	);
+	check(
+		window_seat_set_keyboard_focus(seat,top)==0,
+		"restoring application focus after controller release suppression succeeds"
 	);
 	window_seat_test_reset(routed);
 	check(
@@ -664,6 +718,7 @@ void test_window_seat_routing(void){
 		window_seat_shutdown(seat)==0&&
 		window_seat_test_input(seat,mouse,routed,EV_REL,REL_X,1)==ENODEV&&
 		window_destroy(bottom)==0&&
+		window_destroy(ime_window)==0&&
 		window_compositor_destroy(compositor)==EBUSY&&
 		window_seat_destroy(seat)==0&&window_compositor_destroy(compositor)==0,
 		"seat shutdown is idempotent, clears all input state, and blocks new routing before destruction"

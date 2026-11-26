@@ -49,14 +49,42 @@
 #include<kernel/core/of-tree.h>
 #include<kernel/video/bootlogo.h>
 #include<kernel/video/color.h>
+#include<kernel/task/task-api.h>
 #include<kernel/video/seat.h>
 #include<kernel/video/window.h>
-#include<kernel/task/task-api.h>
 #include"device-private.h"
 #include"window-private.h"
 
 #define WINDOW_CREATE_RETRY_LIMIT 2000U
 #define WINDOW_INFO_RETRY_LIMIT 250U
+
+/*
+ * Desktop shell and its IME are direct children of the trusted session
+ * service.  Their exec intentionally drops the service role, so authorize
+ * only that launch edge when they request a kernel window role.  A later
+ * application child cannot inherit this authority through its shell parent.
+ */
+bool window_role_parent_allowed(const task*parent){
+	return parent&&parent->aux_role==AUX_ROLE_SERVICE&&
+		!strcmp(parent->aux_role_unit,"desktop-session");
+}
+
+static bool window_role_request_allowed(const ipcbus_kcall*call){
+	task*caller=NULL,*parent=NULL;
+	pid_t pid=0,tgid=0,sid=0;
+	bool allowed=false;
+	(void)pid,(void)sid;
+	if(!call)return false;
+	ipcbus_kcall_sender(call,&pid,&tgid,&sid);
+	if(tgid<=0||(caller=task_find_get(tgid))==NULL)goto out;
+	if(caller->aux_role!=AUX_ROLE_NONE||caller->ppid<=0)goto out;
+	parent=task_find_get(caller->ppid);
+	allowed=window_role_parent_allowed(parent);
+out:
+	if(parent)task_put(parent);
+	if(caller)task_put(caller);
+	return allowed;
+}
 
 int window_client_window_info_retry(window*win,window_info*result){
 	unsigned retries=0;
@@ -460,6 +488,7 @@ int window_method_create(window_request*request){
 		.visible=visible&&!window_app_under_manager(client),
 		.input_ignore=no_input,
 		.keyboard_focus_ignore=no_keyboard_focus,
+		.role=role,
 	};
 	if(!activity&&(r=window_staging_alloc(config.width,config.height,format,0,uncached,&staging))!=0){
 		window_desktop_put(desktop);

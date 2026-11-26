@@ -2,6 +2,7 @@
 
 #include"controller-keyboard.h"
 #include"keyboard-grid.h"
+#include<string.h>
 
 static const desktop_shell_controller_binding default_bindings[]={
 	{BTN_DPAD_UP,DESKTOP_SHELL_CONTROLLER_UP},
@@ -79,6 +80,20 @@ bool desktop_shell_controller_profile_validate(
 	return true;
 }
 
+unsigned desktop_shell_controller_columns(
+	const desktop_shell_controller_profile*profile,uint32_t width,uint32_t dpi
+){
+	uint64_t minimum;
+	unsigned columns;
+	if(!desktop_shell_controller_profile_validate(profile)||!width)return 1;
+	minimum=((uint64_t)42U*(dpi?:160U)+159U)/160U;
+	if(minimum<24U)minimum=24U;
+	columns=(unsigned)(width/minimum);
+	if(!columns)columns=1;
+	if(columns>profile->columns)columns=profile->columns;
+	return columns;
+}
+
 bool desktop_shell_controller_action_for_profile_key(
 	const desktop_shell_controller_profile*profile,uint16_t code,
 	desktop_shell_controller_action*action
@@ -110,6 +125,7 @@ void desktop_shell_controller_session_init(
 		.profile=profile?profile:desktop_shell_controller_profile_default(),
 		.selected=DESKTOP_SHELL_KEYBOARD_NO_INDEX,
 	};
+	session->columns=session->profile->columns;
 }
 
 bool desktop_shell_controller_session_show(
@@ -117,8 +133,10 @@ bool desktop_shell_controller_session_show(
 ){
 	if(!session||!session->profile||!target_window||
 		!desktop_shell_controller_profile_validate(session->profile))return false;
+	memset(session->held,0,sizeof(session->held));
 	session->target_window=target_window;
 	session->selected=0;
+	session->columns=session->profile->columns;
 	session->visible=true;
 	return true;
 }
@@ -132,6 +150,40 @@ void desktop_shell_controller_session_hide(
 	session->selected=DESKTOP_SHELL_KEYBOARD_NO_INDEX;
 }
 
+void desktop_shell_controller_session_neutralize(
+	desktop_shell_controller_session*session
+){
+	if(session)memset(session->held,0,sizeof(session->held));
+}
+
+bool desktop_shell_controller_session_set_columns(
+	desktop_shell_controller_session*session,unsigned columns
+){
+	if(!session||!session->profile||!columns||columns>session->profile->item_count)
+		return false;
+	session->columns=columns;
+	return true;
+}
+
+bool desktop_shell_controller_session_key_event(
+	desktop_shell_controller_session*session,uint16_t code,bool pressed,
+	desktop_shell_controller_emit_fn emit,void*opaque
+){
+	desktop_shell_controller_action action;
+	bool was_held;
+	if(!session||code>KEY_MAX||
+		!desktop_shell_controller_action_for_profile_key(session->profile,code,&action))
+		return false;
+	was_held=session->held[code]!=0;
+	if(!pressed){
+		session->held[code]=0;
+		return was_held;
+	}
+	if(was_held)return true;
+	session->held[code]=1;
+	return desktop_shell_controller_session_event(session,action,true,emit,opaque);
+}
+
 bool desktop_shell_controller_session_event(
 	desktop_shell_controller_session*session,
 	desktop_shell_controller_action action,bool pressed,
@@ -143,28 +195,28 @@ bool desktop_shell_controller_session_event(
 	case DESKTOP_SHELL_CONTROLLER_LEFT:
 		session->selected=desktop_shell_keyboard_grid_move(
 			session->selected,session->profile->item_count,
-			session->profile->columns,
+			session->columns,
 			DESKTOP_SHELL_KEYBOARD_GRID_ROW_MAJOR,
 			DESKTOP_SHELL_KEYBOARD_GRID_LEFT
 		);return true;
 	case DESKTOP_SHELL_CONTROLLER_RIGHT:
 		session->selected=desktop_shell_keyboard_grid_move(
 			session->selected,session->profile->item_count,
-			session->profile->columns,
+			session->columns,
 			DESKTOP_SHELL_KEYBOARD_GRID_ROW_MAJOR,
 			DESKTOP_SHELL_KEYBOARD_GRID_RIGHT
 		);return true;
 	case DESKTOP_SHELL_CONTROLLER_UP:
 		session->selected=desktop_shell_keyboard_grid_move(
 			session->selected,session->profile->item_count,
-			session->profile->columns,
+			session->columns,
 			DESKTOP_SHELL_KEYBOARD_GRID_ROW_MAJOR,
 			DESKTOP_SHELL_KEYBOARD_GRID_UP
 		);return true;
 	case DESKTOP_SHELL_CONTROLLER_DOWN:
 		session->selected=desktop_shell_keyboard_grid_move(
 			session->selected,session->profile->item_count,
-			session->profile->columns,
+			session->columns,
 			DESKTOP_SHELL_KEYBOARD_GRID_ROW_MAJOR,
 			DESKTOP_SHELL_KEYBOARD_GRID_DOWN
 		);return true;
