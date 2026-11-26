@@ -1393,8 +1393,8 @@ static int dwc3_bounce_case(struct coherent_test *test)
 	dwc3_ep *ep = NULL;
 	dwc3_request *retained = NULL;
 	usb_request *request = NULL;
-	dma_addr_t dma, alias_dma;
-	void *alias = NULL;
+	dma_addr_t dma, alias_dma, held_dma;
+	void *alias = NULL, *held_cpu = NULL;
 	unsigned int maps, unmaps;
 	int r = ENOMEM;
 
@@ -1469,13 +1469,20 @@ static int dwc3_bounce_case(struct coherent_test *test)
 	alias = NULL;
 	request->buf = buffer;
 	unmaps = test->unmaps;
+	held_cpu = dma_alloc_coherent(dev, PAGE_SIZE, &held_dma);
+	require(test, held_cpu && held_dma != UINT64_MAX,
+		"reserve an adjacent IOVA before growing the retained bounce buffer");
 	request->length = 2 * PAGE_SIZE;
 	request->actual = 0;
 	require(test, !dwc3_map_request(ep, dwc3_request_from_usb(request), false) &&
 		test->unmaps == unmaps + 1 &&
 		iommu_iova_to_phys_device(dev, request->dma + PAGE_SIZE) != UINT64_MAX,
 		"a larger request releases the old mapping and maps both pages");
+	dma = request->dma;
 	dwc3_unmap_request(gadget, dwc3_request_from_usb(request));
+	require(test, !dma_free_coherent_checked(dev, PAGE_SIZE, held_cpu, held_dma),
+		"release the IOVA perturbation before deferred retirement");
+	held_cpu = NULL;
 	test->fail_unmap_at = test->unmaps + 1;
 	test->short_result = PAGE_SIZE;
 	test->partial_unmap = true;
@@ -1488,6 +1495,13 @@ static int dwc3_bounce_case(struct coherent_test *test)
 		iommu_iova_to_phys_device(dev, retained->bounce_dma + PAGE_SIZE) !=
 		UINT64_MAX,
 		"a short unmap retains the request and full bounce allocation");
+	for (unsigned int i = 0; i < 50; i++) {
+		retained->request.length = 2 * PAGE_SIZE;
+		retained->request.actual = 0;
+		coherent_check(test, dwc3_map_request(ep, retained, false) == EBUSY &&
+			!retained->request.dma_mapped,
+			"deferred retirement never reuses a partially unmapped bounce buffer");
+	}
 	test->fail_unmap_at = 0;
 	test->short_result = 0;
 	test->partial_unmap = false;
@@ -1511,6 +1525,8 @@ out:
 	}
 	if (alias)
 		(void)dma_free_coherent_checked(dev, PAGE_SIZE, alias, alias_dma);
+	if (held_cpu)
+		(void)dma_free_coherent_checked(dev, PAGE_SIZE, held_cpu, held_dma);
 	if (gadget)
 		(void)dwc3_retry_deferred_dma(gadget);
 	if (buffer)

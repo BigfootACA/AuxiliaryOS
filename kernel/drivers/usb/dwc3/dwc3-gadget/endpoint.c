@@ -682,6 +682,12 @@ void dwc3_ep_free_request_op(usb_ep*usb_ep,usb_request*usb_request){
 	int r,deferred;
 	if(!usb_ep||!request||request->dep!=dwc3_ep_from_usb(usb_ep)||usb_request->queued)return;
 	g=request->dep->gadget;
+	{
+		uintn_t flags=spinlock_lock_irqsave(&g->lock);
+		bool deferred=request->dma_deferred;
+		spinlock_unlock_irqrestore(&g->lock,flags);
+		if(deferred)return;
+	}
 	deferred=dwc3_retry_deferred_dma(g);
 	if((r=dwc3_free_request_bounce(g,request))){
 		dwc3_defer_request_dma(g,request);
