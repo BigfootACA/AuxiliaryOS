@@ -115,6 +115,7 @@ static bool pty_input_put(pty_pair*p,uint8_t value,bool eof,bool eol){
 	event->value=value;
 	event->eof=eof;
 	event->eol=eol;
+	event->push=false;
 	p->input_count++;
 	return true;
 }
@@ -125,7 +126,7 @@ bool pty_input_canonical_ready(const pty_pair*p){
 		const pty_input_event*event=&p->input[
 			(p->input_head+i)%PTY_INPUT_SIZE
 		];
-		if(event->eof||event->eol)return true;
+		if(event->eof||event->eol||event->push)return true;
 	}
 	return false;
 }
@@ -144,7 +145,7 @@ size_t pty_input_readable(const pty_pair*p){
 		];
 		if(event->eof)break;
 		bytes++;
-		if(has_bit(p->termios.c_lflag,ICANON)&&event->eol)break;
+		if(has_bit(p->termios.c_lflag,ICANON)&&(event->eol||event->push))break;
 	}
 	return bytes;
 }
@@ -179,7 +180,7 @@ static bool pty_input_erase(pty_pair*p){
 	pty_input_event*last;
 	if(!p->input_count)return false;
 	last=pty_input_at(p,p->input_count-1);
-	if(last->eol||last->eof)return false;
+	if(last->eol||last->eof||last->push)return false;
 	p->input_count--;
 	return true;
 }
@@ -418,7 +419,7 @@ int pty_slave_read(
 	while(count<length&&p->input_count){
 		pty_input_event*event=pty_input_at(p,0);
 		bool stop=event->eof||
-			(has_bit(p->termios.c_lflag,ICANON)&&event->eol);
+			(has_bit(p->termios.c_lflag,ICANON)&&(event->eol||event->push));
 		if(!event->eof)out[count++]=event->value;
 		pty_input_pop(p);
 		if(stop)break;

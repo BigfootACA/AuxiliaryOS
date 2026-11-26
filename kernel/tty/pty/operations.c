@@ -99,9 +99,12 @@ static int pty_ioctl(
 			spinlock_lock(&p->lock);
 			if(has_bit(termios.c_lflag,ICANON)&&
 				!has_bit(p->termios.c_lflag,ICANON)&&
-				p->input_count>=PTY_INPUT_SIZE&&
-				!pty_input_canonical_ready(p))
-				p->input_count--;
+				p->input_count){
+				pty_input_event*event=&p->input[
+					(p->input_head+p->input_count-1)%PTY_INPUT_SIZE
+				];
+				event->push=true;
+			}
 			p->termios=termios;
 			if(action==TCSETSF)p->input_head=p->input_count=0;
 			wake_input=pty_slave_read_ready(p);

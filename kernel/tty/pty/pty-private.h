@@ -26,6 +26,7 @@ typedef struct pty_input_event{
 	uint8_t value;
 	bool eof;
 	bool eol;
+	bool push;
 }pty_input_event;
 
 typedef struct pty_pair{

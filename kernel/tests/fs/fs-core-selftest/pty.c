@@ -25,6 +25,16 @@ struct pty_writer {
 	int result;
 };
 
+static int pty_test_set_termios(
+	file *slave, mm_struct *mm, const struct termios *termios, int action)
+{
+	intn_t result;
+
+	if (mm_copy_to_user(mm, VIRT_USER_START, termios, sizeof(*termios)) != 0)
+		return EFAULT;
+	return file_ioctl(slave, action, VIRT_USER_START, mm, &result);
+}
+
 static int pty_writer_task(void *argument)
 {
 	struct pty_writer *writer = argument;
@@ -532,6 +542,92 @@ int pty_selftest(void)
 		file_unref(master);
 		file_unref(slave);
 		master = slave = NULL;
+	}
+	{
+		file *transition_master = NULL, *transition_slave = NULL;
+		mm_struct *mm = NULL;
+		uint8_t *input = malloc(PTY_INPUT_SIZE);
+		uint8_t *output = malloc(PTY_INPUT_SIZE + 1);
+		struct termios raw, canonical;
+		static const size_t sizes[] = { 1, 2, PTY_INPUT_SIZE - 1,
+			PTY_INPUT_SIZE };
+		bool resources = input && output;
+
+		check(resources && pty_open_pair(&transition_master,
+			&transition_slave, true) == 0 && transition_master &&
+			transition_slave);
+		if (transition_slave)
+			transition_slave->flags |= FILE_NONBLOCK;
+		if (resources && transition_master && transition_slave &&
+			(mm = mm_new()) &&
+			mm_map_area(mm, VIRT_USER_START, PAGE_SIZE,
+				VM_READ | VM_WRITE, VM_PRIVATE | VM_ANON, NULL, 0) == 0) {
+			pty_pair *pair = transition_master->private;
+
+			spinlock_lock(&pair->lock);
+			raw = pair->termios;
+			spinlock_unlock(&pair->lock);
+			canonical = raw;
+			canonical.c_lflag |= ICANON;
+			for (size_t size_index = 0;
+			     size_index < ARRAYLEN(sizes); size_index++) {
+				size_t size = sizes[size_index];
+
+				for (size_t index = 0; index < size; index++)
+					input[index] = (uint8_t)('a' + index % 26);
+				check(pty_test_set_termios(transition_slave, mm,
+					&raw, TCSETSF) == 0);
+				done = 0;
+				check(file_write(transition_master, input, size,
+					&done) == 0 && done == size);
+				check(pty_test_set_termios(transition_slave, mm,
+					&canonical, TCSETS) == 0);
+				done = 0;
+				check(file_read(transition_slave, output, size + 1,
+					&done) == 0 && done == size &&
+					!memcmp(output, input, size));
+				input[0] = 'z';
+				done = 0;
+				check(file_write(transition_master, input, 1,
+					&done) == 0 && done == 1);
+				check(pty_test_set_termios(transition_slave, mm,
+					&raw, TCSETS) == 0);
+				done = 0;
+				check(file_read(transition_slave, output, 2, &done) ==
+					0 && done == 1 && output[0] == 'z');
+			}
+			check(pty_test_set_termios(transition_slave, mm,
+				&raw, TCSETSF) == 0);
+			for (size_t index = 0; index < PTY_INPUT_SIZE - 1; index++)
+				input[index] = (uint8_t)('A' + index % 26);
+			done = 0;
+			check(file_write(transition_master, input,
+				PTY_INPUT_SIZE - 1, &done) == 0 &&
+				done == PTY_INPUT_SIZE - 1);
+			check(pty_test_set_termios(transition_slave, mm,
+				&canonical, TCSETS) == 0);
+			done = 0;
+			{
+				uint8_t eof = canonical.c_cc[VEOF];
+
+				check(file_write(transition_master, &eof, 1,
+					&done) == 0 && done == 1);
+			}
+			done = 0;
+			check(file_read(transition_slave, output, PTY_INPUT_SIZE,
+				&done) == 0 && done == PTY_INPUT_SIZE - 1 &&
+				!memcmp(output, input, PTY_INPUT_SIZE - 1));
+		} else if (resources) {
+			failed++;
+		}
+		if (mm)
+			mm_unref(mm);
+		if (transition_master)
+			file_unref(transition_master);
+		if (transition_slave)
+			file_unref(transition_slave);
+		free(input);
+		free(output);
 	}
 	#undef check
 	return failed?EIO:0;
