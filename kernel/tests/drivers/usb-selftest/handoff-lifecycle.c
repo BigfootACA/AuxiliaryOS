@@ -6,10 +6,98 @@
 #include<kernel/core/device-handoff.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/core/log.h>
+#include<platform.h>
 #include<stdlib.h>
 #include<string.h>
 
 static unsigned total_passed,total_failed,probe_count,disconnect_count;
+static bool verify(bool success,const char*description);
+
+#ifdef CONFIG_FULL_SELFTEST
+typedef struct hcd_release_race{
+	usb_test_state state;
+	usb_device device;
+	completion release_entered;
+	completion release_allow;
+	completion release_done;
+	completion unregister_done;
+	completion unregister_reached;
+	task*release_task;
+	task*unregister_task;
+	int unregister_result;
+	unsigned notifications;
+}hcd_release_race;
+
+static void release_notify_hook(usb_hcd*hcd,void*private){
+	hcd_release_race*race=private;
+	if(!race||hcd!=&race->state.hcd)return;
+	race->notifications++;
+	if(race->state.hcd.submitters)return;
+	complete(&race->release_entered);
+	(void)wait_for_completion(&race->release_allow);
+}
+
+static int release_worker(void*arg){
+	hcd_release_race*race=arg;
+	usb_hcd_release_device(&race->state.hcd,&race->device);
+	complete(&race->release_done);
+	return 0;
+}
+
+static int unregister_worker(void*arg){
+	hcd_release_race*race=arg;
+	race->unregister_result=usb_unregister_hcd(&race->state.hcd);
+	complete(&race->unregister_done);
+	return 0;
+}
+
+static void unregister_hook(usb_hcd*hcd,void*private){
+	hcd_release_race*race=private;
+	if(race&&hcd==&race->state.hcd)complete(&race->unregister_reached);
+}
+
+void test_usb_hcd_release_lifetime(void){
+	hcd_release_race race={0};
+	bool entered=false,stopped_before_release=false;
+	bool teardown_before_release=false;
+	race.release_entered=completion_initiator("usb-hcd-release-entered");
+	race.release_allow=completion_initiator("usb-hcd-release-allow");
+	race.release_done=completion_initiator("usb-hcd-release-done");
+	race.unregister_done=completion_initiator("usb-hcd-unregister-done");
+	race.unregister_reached=completion_initiator("usb-hcd-unregister-reached");
+	strlcpy(race.state.hcd.bus.name,"usb-release-race",sizeof(race.state.hcd.bus.name));
+	race.state.hcd.bus.busnum=-1,race.state.hcd.ops=&test_hcd_ops,race.state.hcd.data=&race.state;
+	race.device.bus=&race.state.hcd.bus,race.device.users=1,race.device.submitters=1;
+	if(!verify(!usb_register_hcd(&race.state.hcd),"register the HCD release race fixture"))goto done;
+	race.state.hcd.submitters=1;
+	usb_hcd_set_notify_test_hook(release_notify_hook,&race);
+	usb_hcd_set_unregister_test_hook(unregister_hook,&race);
+	race.unregister_task=task_create_kernel_ex("usb-hcd-unregister",unregister_worker,&race,TASK_PRIORITY_DEFAULT,false);
+	if(!verify(race.unregister_task&&!task_start(race.unregister_task),"start HCD unregister while a submitter is active"))goto done;
+	for(unsigned i=0;i<100&&!race.state.hcd.stopping;i++)task_msleep(1);
+	verify(race.state.hcd.stopping,"the HCD enters stopping before the final submitter release");
+	race.release_task=task_create_kernel_ex("usb-hcd-release",release_worker,&race,TASK_PRIORITY_DEFAULT,false);
+	if(race.release_task&&!task_start(race.release_task))
+		entered=!wait_for_completion_timeout(&race.release_entered,100);
+	verify(entered,"the last submitter reaches the protected notification window");
+	if(entered){
+		stopped_before_release=race.state.stops!=0;
+		teardown_before_release=wait_for_completion_timeout(&race.unregister_reached,20)!=ETIMEDOUT;
+		verify(!stopped_before_release&&!teardown_before_release,"HCD teardown waits for the final release notification");
+	}
+	usb_hcd_set_notify_test_hook(NULL,NULL);
+	usb_hcd_set_unregister_test_hook(NULL,NULL);
+	complete(&race.release_allow);
+	if(race.release_task)verify(!task_join(race.release_task,NULL),"join the final submitter release");
+	if(race.unregister_task)verify(!task_join(race.unregister_task,NULL),"join HCD unregister after notification");
+	verify(!race.unregister_result&&!race.state.hcd.bus.registered,"finish HCD teardown after the notification lifetime");
+done:
+	usb_hcd_set_notify_test_hook(NULL,NULL);
+	usb_hcd_set_unregister_test_hook(NULL,NULL);
+	if(race.release_task&&!entered)complete(&race.release_allow);
+	if(race.state.hcd.bus.registered)(void)usb_unregister_hcd(&race.state.hcd);
+}
+#endif
 
 static bool verify(bool success,const char*description){
 	if(success)total_passed++;
@@ -100,6 +188,9 @@ static int selftest(void){
 	plan=NULL;
 	verify(!usb_set_configuration(udev,2)&&!usb_set_configuration(udev,1),"configuration and actual class reprobe resume after cancellation");
 	verify(probe_count==3&&disconnect_count==2&&udev->interfaces[0].driver==&owner,"the restored driver workers run on the same device after rollback");
+#ifdef CONFIG_FULL_SELFTEST
+	test_usb_hcd_release_lifetime();
+#endif
 done:
 	if(plan)(void)device_handoff_destroy(plan);
 	if(late.registered)verify(!usb_unregister_driver(&late),"remove a late fixture driver");

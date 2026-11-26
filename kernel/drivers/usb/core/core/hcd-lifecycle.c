@@ -7,6 +7,23 @@ static bool usb_hcd_scan_owned_by_current(usb_hcd*hcd){
 	return hcd&&__atomic_load_n(&hcd->scan_owner,__ATOMIC_ACQUIRE)==task_current()&&mutex_is_locked(&hcd->scan_lock);
 }
 
+#ifdef CONFIG_FULL_SELFTEST
+static usb_hcd_notify_test_hook notify_test_hook;
+static void*notify_test_private;
+static usb_hcd_notify_test_hook unregister_test_hook;
+static void*unregister_test_private;
+
+void usb_hcd_set_notify_test_hook(usb_hcd_notify_test_hook hook,void*private){
+	notify_test_private=private;
+	notify_test_hook=hook;
+}
+
+void usb_hcd_set_unregister_test_hook(usb_hcd_notify_test_hook hook,void*private){
+	unregister_test_private=private;
+	unregister_test_hook=hook;
+}
+#endif
+
 static void usb_hcd_scan_acquired(usb_hcd*hcd){
 	__atomic_store_n(&hcd->scan_owner,task_current(),__ATOMIC_RELEASE);
 }
@@ -81,10 +98,37 @@ static int usb_hcd_stop_poller(usb_hcd*hcd){
 	return 0;
 }
 
-void usb_hcd_notify_event(usb_hcd*hcd,bool port_change){
-	if(!hcd)return;
+static void usb_hcd_notify_event_body(usb_hcd*hcd,bool port_change){
+#ifdef CONFIG_FULL_SELFTEST
+	if(notify_test_hook)notify_test_hook(hcd,notify_test_private);
+#endif
 	(void)wait_queue_wake_all(&hcd->event_wait);
 	if(port_change)(void)wait_queue_wake_all(&hcd->poll_wait);
+}
+
+static void usb_hcd_notify_event_done(usb_hcd*hcd){
+	bool wake=false;
+	spinlock_lock(&usb_lock);
+	if(WARN_ON(!hcd->event_notifiers)){
+		spinlock_unlock(&usb_lock);
+		return;
+	}
+	if(!--hcd->event_notifiers&&__atomic_load_n(&hcd->stopping,__ATOMIC_ACQUIRE))wake=true;
+	spinlock_unlock(&usb_lock);
+	if(wake)(void)wait_queue_wake_all(&hcd->event_wait);
+}
+
+void usb_hcd_notify_event(usb_hcd*hcd,bool port_change){
+	if(!hcd)return;
+	spinlock_lock(&usb_lock);
+	if(WARN_ON(hcd->event_notifiers==UINT_MAX)){
+		spinlock_unlock(&usb_lock);
+		return;
+	}
+	hcd->event_notifiers++;
+	spinlock_unlock(&usb_lock);
+	usb_hcd_notify_event_body(hcd,port_change);
+	usb_hcd_notify_event_done(hcd);
 }
 
 int usb_hcd_acquire_device(usb_device*udev,usb_hcd**out){
@@ -130,9 +174,15 @@ void usb_hcd_release_device(usb_hcd*hcd,usb_device*udev){
 	}
 	hcd->submitters--;
 	udev->submitters--;
-	if((!hcd->submitters&&__atomic_load_n(&hcd->stopping,__ATOMIC_ACQUIRE))||(!udev->submitters&&udev->unregistering))wake=true;
+	if((!hcd->submitters&&__atomic_load_n(&hcd->stopping,__ATOMIC_ACQUIRE))||(!udev->submitters&&udev->unregistering)){
+		if(WARN_ON(hcd->event_notifiers==UINT_MAX))wake=false;
+		else hcd->event_notifiers++,wake=true;
+	}
 	spinlock_unlock(&usb_lock);
-	if(wake)usb_hcd_notify_event(hcd,false);
+	if(wake){
+		usb_hcd_notify_event_body(hcd,false);
+		usb_hcd_notify_event_done(hcd);
+	}
 	usb_put_device(udev);
 }
 
@@ -163,9 +213,15 @@ void usb_hcd_end_enumeration(usb_hcd*hcd){
 		return;
 	}
 	hcd->enumerators--;
-	if(!hcd->enumerators&&__atomic_load_n(&hcd->stopping,__ATOMIC_ACQUIRE))wake=true;
+	if(!hcd->enumerators&&__atomic_load_n(&hcd->stopping,__ATOMIC_ACQUIRE)){
+		if(WARN_ON(hcd->event_notifiers==UINT_MAX))wake=false;
+		else hcd->event_notifiers++,wake=true;
+	}
 	spinlock_unlock(&usb_lock);
-	if(wake)usb_hcd_notify_event(hcd,false);
+	if(wake){
+		usb_hcd_notify_event_body(hcd,false);
+		usb_hcd_notify_event_done(hcd);
+	}
 	device_handoff_mutation_end();
 }
 
@@ -176,7 +232,7 @@ static int usb_register_hcd_impl(usb_hcd*hcd){
 	if(hcd->bus.registered)RET(EALREADY);
 	hcd->started=false,hcd->stopping=false,hcd->active_urb=NULL;
 	hcd->handoff_closed=false;
-	hcd->submitters=0,hcd->enumerators=0;
+	hcd->submitters=0,hcd->enumerators=0,hcd->event_notifiers=0;
 	hcd->bus.hcd=hcd;
 	memzero(hcd->bus.address_map,sizeof(hcd->bus.address_map));
 	mutex_init(&hcd->io_lock,hcd->bus.name);
@@ -314,12 +370,13 @@ static int usb_unregister_hcd_impl(usb_hcd*hcd){
 	if((r=mutex_lock_uninterruptible(&hcd->io_lock))!=0)goto done;
 	mutex_unlock(&hcd->io_lock);
 	while(true){
-		unsigned enumerators,submitters;
+		unsigned enumerators,submitters,event_notifiers;
 		spinlock_lock(&usb_lock);
 		submitters=hcd->submitters;
 		enumerators=hcd->enumerators;
+		event_notifiers=hcd->event_notifiers;
 		spinlock_unlock(&usb_lock);
-		if(!submitters&&!enumerators)break;
+		if(!submitters&&!enumerators&&!event_notifiers)break;
 		if(sched_is_enabled())(void)wait_queue_wait_timeout(&hcd->event_wait,1);
 		else cpu_relax();
 	}
@@ -354,6 +411,9 @@ static int usb_unregister_hcd_impl(usb_hcd*hcd){
 	/* Disconnect callbacks completed; serialize final shutdown and removal. */
 	if((r=mutex_lock_uninterruptible(&hcd->io_lock))!=0)goto done;
 	io_locked=true;
+#ifdef CONFIG_FULL_SELFTEST
+	if(unregister_test_hook)unregister_test_hook(hcd,unregister_test_private);
+#endif
 	spinlock_lock(&usb_lock);
 	for(at=&hcds;*at&&*at!=hcd;at=&(*at)->next);
 	if(!*at){

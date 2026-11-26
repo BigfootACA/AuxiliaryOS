@@ -81,6 +81,7 @@ struct usb_hcd{
 	usb_urb*active_urb;
 	unsigned submitters;
 	unsigned enumerators;
+	unsigned event_notifiers;
 	usb_hcd*next;
 	bool started;
 	bool stopping;
@@ -136,6 +137,11 @@ extern void usb_poison_urb(usb_urb*urb);
 extern void usb_unpoison_urb(usb_urb*urb);
 extern bool usb_urb_cancelled(const usb_urb*urb);
 extern void usb_hcd_notify_event(usb_hcd*hcd,bool port_change);
+#ifdef CONFIG_FULL_SELFTEST
+typedef void(*usb_hcd_notify_test_hook)(usb_hcd*hcd,void*private);
+extern void usb_hcd_set_notify_test_hook(usb_hcd_notify_test_hook hook,void*private);
+extern void usb_hcd_set_unregister_test_hook(usb_hcd_notify_test_hook hook,void*private);
+#endif
 extern int usb_control_msg(usb_device*udev,uint8_t request_type,uint8_t request,uint16_t value,uint16_t index,void*data,size_t len,size_t*actual);
 extern int usb_bulk_msg(usb_device*udev,uint8_t endpoint,void*data,size_t len,size_t*actual);
 extern int usb_interrupt_msg(usb_device*udev,uint8_t endpoint,void*data,size_t len,unsigned interval,size_t*actual);
