@@ -49,6 +49,7 @@ struct mst_fixture {
 	uint8_t powered_port;
 	unsigned int power_ups;
 	unsigned int power_downs;
+	unsigned int power_down_naks;
 };
 
 static unsigned int passed, failed;
@@ -136,6 +137,10 @@ static int fixture_reply(struct mst_fixture *fixture)
 			fixture->power_ups++;
 		} else {
 			fixture->power_downs++;
+			if (fixture->power_down_naks) {
+				fixture->power_down_naks--;
+				reply[0] |= 0x80;
+			}
 		}
 		reply[1] = request[1];
 		fixture->response_size = 2;
@@ -1125,11 +1130,13 @@ static int mst_port_selftest(void)
 	static const struct {
 		uint8_t requested, selected;
 		bool unplugged, valid_edid, no_mst_cap, mode_on_second;
+		bool reject_powerdown;
 	} cases[] = {
 		{ .selected = 1, .valid_edid = true },
 		{ .selected = 1, .valid_edid = true, .no_mst_cap = true },
 		{ .requested = 2, .selected = 2, .valid_edid = true },
 		{ .selected = 2, .valid_edid = true, .mode_on_second = true },
+		{ .selected = 2, .valid_edid = true, .reject_powerdown = true },
 		{ .requested = 3, .valid_edid = true },
 		{ .requested = 1, .unplugged = true, .valid_edid = true },
 		{ .requested = 2 },
@@ -1145,6 +1152,7 @@ static int mst_port_selftest(void)
 	}
 	for (unsigned int i = 0; i < ARRAY_SIZE(cases); i++) {
 		bool read_edid = cases[i].selected || !cases[i].valid_edid;
+		unsigned int attempts = cases[i].reject_powerdown ? 2 : read_edid;
 		unsigned int expected_port = 0;
 		bool selected;
 
@@ -1156,6 +1164,7 @@ static int mst_port_selftest(void)
 		fixture->valid_edid = cases[i].valid_edid;
 		fixture->no_mst_cap = cases[i].no_mst_cap;
 		fixture->mode_port = cases[i].mode_on_second ? 2 : 0;
+		fixture->power_down_naks = cases[i].reject_powerdown;
 		fixture->unplug_first = cases[i].unplugged;
 		fixture->aux = (display_dp_aux) {
 			.dev = &fixture->dev, .name = "mst-port-fixture",
@@ -1180,11 +1189,11 @@ static int mst_port_selftest(void)
 			selected = !error && dp->mst_port == cases[i].selected;
 		check(selected,
 		      "probe the requested terminal without selecting another port");
-		check(fixture->reads == read_edid && fixture->edid_port == expected_port,
+		check(fixture->reads == attempts && fixture->edid_port == expected_port,
 		      "read EDID only from the admitted terminal");
-		check(fixture->power_ups == read_edid &&
+		check(fixture->power_ups == attempts &&
 		      fixture->powered_port == expected_port &&
-		      fixture->power_downs == (read_edid && !cases[i].selected),
+		      fixture->power_downs == attempts - !!cases[i].selected,
 		      "retain selected PHY power or roll back invalid EDID");
 		error = qcom_dp_mst_shutdown(dp);
 		check(!error && !dp->mst_port_powered && !fixture->enabled &&

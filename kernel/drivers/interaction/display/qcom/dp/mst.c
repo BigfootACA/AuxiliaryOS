@@ -143,7 +143,7 @@ int qcom_dp_mst_probe(qcom_dp *dp)
 			}
 		}
 		error = display_dp_mst_port_power(&dp->mst, dp->mst_port, false);
-		if (error)
+		if (error && error != EREMOTEIO)
 			return error;
 		dp->mst_port_powered = false;
 	}
