@@ -60,6 +60,8 @@ extern int fastrpc_test_timeout_retention(void);
 extern int fastrpc_test_dma_table_ownership(void);
 extern int fastrpc_test_remove_devfs_busy(void);
 extern int fastrpc_test_remove_reaps_all(void);
+extern int fastrpc_test_late_response_lookup(void);
+extern int fastrpc_test_late_response_callback(void);
 
 struct fastrpc_fixture {
 	uint32_t storage[1024];
@@ -337,6 +339,10 @@ static int qcom_fastrpc_selftest(void)
 	      "removal claims every context before a concurrent reaper frees it");
 	check(!fastrpc_test_remove_reaps_all(),
 	      "remove drains every timed-out context before releasing a channel");
+	check(!fastrpc_test_late_response_lookup(),
+	      "route a late response to the quarantined context after slot reuse");
+	check(!fastrpc_test_late_response_callback(),
+	      "route a late DSP response after a context slot is reused");
 	r = fastrpc_select_domain(&fixture->fastrpc, &domain);
 	check(!r &&
 		  domain.domain == FASTRPC_DOMAIN_SDSP && !domain.secure &&
