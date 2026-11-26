@@ -9623,6 +9623,10 @@ static void test_signal_arm64_fault(void){
 	readonly=mmap(NULL,PAGE,PROT_READ,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
 	check(readonly!=MAP_FAILED,"map a read-only page for the ARM64 ACCERR probe");
 	if(readonly==MAP_FAILED)return;
+	{
+		volatile unsigned char value=*(volatile unsigned char*)readonly;
+		(void)value;
+	}
 	check(arm64_fault_probe((uintptr_t)readonly,true,SEGV_ACCERR),
 		"a read-only EL0 write reports SEGV_ACCERR and its address");
 	munmap(readonly,PAGE);
