@@ -296,6 +296,8 @@ static int mst_push_vcpf(qcom_dp *dp, const struct qcom_dp_stream_layout *layout
 	masks &= ~(layout->vcpf_sent << DP_INTR_MASK_SHIFT);
 	qcom_dp_ahb_write(dp, REG_DP_INTR_STATUS5,
 			  masks | (layout->vcpf_sent << DP_INTR_ACK_SHIFT));
+	/* Make each VCPF request observable to hardware that samples STATE_CTRL. */
+	qcom_dp_link_write(dp, REG_DP_STATE_CTRL, 0);
 	qcom_dp_link_write(dp, REG_DP_STATE_CTRL, layout->vcpf_push);
 	mem_barrier();
 	for (unsigned int retry = 0; retry < 100; retry++) {

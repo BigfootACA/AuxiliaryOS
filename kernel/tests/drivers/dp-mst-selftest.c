@@ -50,6 +50,7 @@ struct mst_fixture {
 	unsigned int power_ups;
 	unsigned int power_downs;
 	unsigned int power_down_naks;
+	unsigned int clear_requests;
 };
 
 static unsigned int passed, failed;
@@ -1649,6 +1650,7 @@ struct retire_fixture {
 	phy_provider provider;
 	task *worker;
 	bool stop, allow_drain, allow_act;
+	unsigned int drain_signals;
 	unsigned int power_offs, exits;
 	int phy_error, exit_error;
 };
@@ -1688,6 +1690,7 @@ static int retire_worker(void *private)
 			drained = false;
 		if (!drained && state == DP_STATE_MST0_PUSH_VCPF &&
 		    __atomic_load_n(&fixture->allow_drain, __ATOMIC_ACQUIRE)) {
+			fixture->drain_signals++;
 			__atomic_or_fetch(&fixture->ahb[REG_DP_INTR_STATUS5 / 4],
 					  DP_INTR_MST0_VCPF_SENT, __ATOMIC_RELEASE);
 			drained = true;
@@ -1840,6 +1843,8 @@ static int retire_selftest(void)
 		  (DP_INTR_MST0_VCPF_SENT << DP_INTR_MASK_SHIFT)) &&
 		(fixture->ahb[REG_DP_INTR_STATUS5 / 4] & (BIT(3) << DP_INTR_MASK_SHIFT)),
 		"poll only stream zero completion while preserving the other interrupt mask");
+	require(fixture->drain_signals >= 2,
+		"arm each VCPF drain completion for its fresh request");
 	qcom_dp_bridge_post_disable(&dp->bridge);
 	require(dp->clock_phases == BIT(QCOM_DP_CLOCK_CORE) && dp->phy_powered &&
 		!fixture->power_offs,
