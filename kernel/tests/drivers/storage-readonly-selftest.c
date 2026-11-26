@@ -218,12 +218,14 @@ static int storage_readonly_selftest(void){
 	if(!f||!q||!descriptors){free(f);free(q);free(descriptors);return ENOMEM;}
 	#define check(c,w) do{if(c)passed++;else{failed++;log_error("FAIL: %s",w);}}while(0)
 	static const struct{uint8_t op,size;unsigned bytes;} cases[]={
-		{0,6,0},{3,6,18},{0x12,6,36},{0x25,10,8},{0x9e,16,32},{0xa0,12,(SCSI_MAX_LUNS+1)*8},
+		{0,6,0},{3,6,18},{0x1a,6,4},{0x5a,10,8},{0x12,6,36},{0x25,10,8},{0x9e,16,32},{0xa0,12,(SCSI_MAX_LUNS+1)*8},
 		{0x28,10,8192},{0x88,16,8192},
 	};
 	for(unsigned i=0;i<ARRAY_SIZE(cases);i++){
 		memzero(cdb,sizeof(cdb));cdb[0]=cases[i].op;
 		if(cdb[0]==3)cdb[4]=18;
+		if(cdb[0]==0x1a)cdb[1]=0x08,cdb[2]=0x3f,cdb[4]=4;
+		if(cdb[0]==0x5a)cdb[1]=0x08,cdb[2]=0x3f,cdb[8]=8;
 		if(cdb[0]==0x12)cdb[4]=36;
 		if(cdb[0]==0x9e)cdb[1]=0x10,cdb[13]=32;
 		if(cdb[0]==0xa0){unsigned n=cases[i].bytes;cdb[6]=n>>24;cdb[7]=n>>16;cdb[8]=n>>8;cdb[9]=n;}

@@ -23,6 +23,10 @@ struct mutex{
 	spinlock lock;
 	wait_queue wait;
 	bool held;
+#ifdef CONFIG_DEBUG_MUTEX
+	void*owner;
+	bool owner_mismatch;
+#endif
 };
 #define HAVE_mutex
 #define mutex_initiator(_name) (mutex){.lock=spinlock_initiator,.wait=wait_queue_initiator(_name)}

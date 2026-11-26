@@ -201,47 +201,29 @@ int scsi_normalize_unit_serial(
 }
 
 int scsi_mode_sense_write_protected(scsi_device*d,bool*protected){
-	uint8_t cdb[10]={SCSI_OP_MODE_SENSE_6,0x08,0x3f,0,64,0},data[64],sense[SCSI_SENSE_SIZE];
+	uint8_t cdb[10],data[8],sense[SCSI_SENSE_SIZE];
 	bool first_10=d&&d->host&&d->host->template&&d->host->template->use_10_for_ms;
 	unsigned first_len=first_10?10U:6U,second_len=first_10?6U:10U;
 	int first_error=0,second_error=0;
-	size_t transferred=0;
 	int r;
 	if(unlikely(!d||!protected))RET(EINVAL);
 	*protected=false;
 	for(unsigned attempt=0;attempt<2U;attempt++){
 		unsigned cdb_len=attempt?second_len:first_len;
 		bool is_10=cdb_len==10U;
+		size_t length=is_10?8U:4U,wp_offset=is_10?3U:2U,transferred=0;
 		memzero(cdb,sizeof(cdb));
 		memzero(data,sizeof(data));
+		data[wp_offset]=0x80U;
 		memzero(sense,sizeof(sense));
 		cdb[0]=is_10?SCSI_OP_MODE_SENSE_10:SCSI_OP_MODE_SENSE_6;
 		cdb[1]=0x08,cdb[2]=0x3f;
-		if(is_10)cdb[8]=64;
-		else cdb[4]=64;
-		transferred=0;
+		cdb[is_10?8:4]=(uint8_t)length;
 		r=scsi_execute_crypt_flags(d,cdb,cdb_len,SCSI_DATA_FROM_DEVICE,
-			data,sizeof(data),sense,NULL,NULL,true,&transferred);
+			data,length,sense,NULL,NULL,true,&transferred);
+		if(!r&&transferred!=length)r=EPROTO;
 		if(!r){
-			if(is_10){
-				if(transferred<4U)r=EPROTO;
-				else{
-					size_t length=((size_t)data[0]<<8|data[1])+2U;
-					if(length<transferred)transferred=length;
-					if(transferred<4U)r=EPROTO;
-				}
-				if(!r)*protected=!!(data[3]&0x80U);
-			}else{
-				if(transferred<3U)r=EPROTO;
-				else{
-					if(data[0]&&(size_t)data[0]+1U<transferred)
-						transferred=(size_t)data[0]+1U;
-					if(transferred<3U)r=EPROTO;
-				}
-				if(!r)*protected=!!(data[2]&0x80U);
-			}
-		}
-		if(!r){
+			*protected=!!(data[wp_offset]&0x80U);
 			if(attempt)log_debug("scsi%u:%u:%u: MODE SENSE(%u) failed; MODE SENSE(%u) succeeded, write_protect=%u",
 				d->host->host_no,d->target,d->lun,first_len==10U?10U:6U,
 				cdb_len==10U?10U:6U,*protected?1U:0U);

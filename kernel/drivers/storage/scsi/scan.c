@@ -118,6 +118,8 @@ static void scsi_disk_update_policy(scsi_device*d,bool write_protected,bool know
 	spinlock_lock(&disk->lifetime_lock);
 	disk->read_only=read_only;
 	disk->hardware_read_only=hardware_read_only;
+	disk->protection_valid=known||d->ufs_info_valid;
+	disk->write_protected=write_protected;
 	spinlock_unlock(&disk->lifetime_lock);
 	for(unsigned i=0;i<BLOCK_MAX_PARTITIONS;i++){
 		gendisk*partition=disk->partitions[i];
@@ -337,6 +339,8 @@ int scsi_rescan_target(scsi_host*h,unsigned target,unsigned lun){
 		r=EOVERFLOW;
 		goto done;
 	}
+	if((r=mutex_lock(&d->disk.partition_lock))!=0)goto done;
+	if((r=mutex_lock(&d->disk.raw_io_lock))!=0)goto unlock_partitions;
 	d->logical_blocks=capacity;
 	d->sector_size=sector_size;
 	d->disk.capacity=capacity*ratio;
@@ -379,8 +383,6 @@ int scsi_rescan_target(scsi_host*h,unsigned target,unsigned lun){
 		d->disk.discard_granularity=granularity>UINT_MAX?UINT_MAX:(unsigned)granularity;
 	}
 	d->disk.discard_zeroes=d->discard_zeroes;
-	d->disk.protection_valid=d->write_protected_known||d->ufs_info_valid;
-	d->disk.write_protected=d->write_protected;
 	d->disk.boot_lun_valid=d->ufs_info_valid;
 	d->disk.boot_lun_enabled=d->ufs_boot_enabled;
 	d->disk.boot_lun=d->ufs_boot_lun;
@@ -390,6 +392,9 @@ int scsi_rescan_target(scsi_host*h,unsigned target,unsigned lun){
 	d->disk.lun=(uint8_t)d->lun;
 	spinlock_unlock(&d->disk.lifetime_lock);
 	scsi_disk_update_policy(d,write_protected,known);
+	mutex_unlock(&d->disk.raw_io_lock);
+unlock_partitions:
+	mutex_unlock(&d->disk.partition_lock);
 done:
 	mutex_unlock(&h->scan_lock);
 	return r;

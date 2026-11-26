@@ -19,6 +19,8 @@
 #include<kernel/core/log.h>
 #include<kernel/core/board-serial.h>
 #include<kernel/storage/scsi.h>
+#include<kernel/task/task.h>
+#include<kernel/task/sync.h>
 #undef TAG
 #include"../../drivers/storage/ufs/ufs-qcom/ufs-qcom.h"
 #undef TAG
@@ -47,6 +49,9 @@ struct scsi_test_backend{
 	uint8_t unmap_parameter[24];
 	bool fail_mode_sense_6_only;
 	bool mode_sense_10_short;
+	bool hold_mode_sense;
+	completion mode_entered;
+	completion mode_release;
 	bool transport_wp_known;
 	bool transport_wp;
 	bool transport_wp_report;
@@ -147,7 +152,11 @@ static int test_queue(scsi_command*cmd){
 				cmd->result=EIO;
 				return EIO;
 			}
-			if(cmd->data_len<4||(cmd->cdb[2]&0x3f)!=0x3f)RET(EINVAL);
+			if(backend.hold_mode_sense){
+				complete(&backend.mode_entered);
+				while(wait_for_completion(&backend.mode_release))task_yield();
+			}
+			if(cmd->data_len!=4||cmd->cdb[4]!=4||(cmd->cdb[2]&0x3f)!=0x3f)RET(EINVAL);
 			memzero(data,cmd->data_len),data[0]=3;
 			data[2]=backend.write_protected?0x80:0;
 			cmd->resid=0;
@@ -165,10 +174,10 @@ static int test_queue(scsi_command*cmd){
 				cmd->result=EIO;
 				return EIO;
 			}
-			if(cmd->data_len<8||(cmd->cdb[2]&0x3f)!=0x3f)RET(EINVAL);
+			if(cmd->data_len!=8||cmd->cdb[8]!=8||(cmd->cdb[2]&0x3f)!=0x3f)RET(EINVAL);
 			memzero(data,cmd->data_len),data[0]=0,data[1]=7;
 			data[3]=backend.write_protected?0x80:0;
-			cmd->resid=backend.mode_sense_10_short?cmd->data_len-8:0;
+			cmd->resid=backend.mode_sense_10_short?4:0;
 			return 0;
 		case SCSI_OP_READ_10:case SCSI_OP_WRITE_10:
 			write=cmd->cdb[0]==SCSI_OP_WRITE_10;
@@ -287,6 +296,20 @@ static void scsi_test_serial(unsigned int*passed,unsigned int*failed){
 			log_error("FAIL: normalize unit serial case %zu",i);
 		}
 	}
+}
+
+static int scsi_rescan_worker(void*argument){
+	return scsi_rescan_target(argument,0,0);
+}
+
+static int scsi_rescan_write_worker(void*argument){
+	gendisk*disk=argument;
+	uint8_t data[BLOCK_SECTOR_SIZE]={0},token;
+	int r=blk_raw_write_begin(disk,&token);
+	if(r)return r;
+	r=blk_write_owner(disk,0,data,sizeof(data),&token);
+	blk_raw_write_end(disk,&token);
+	return r;
 }
 
 struct scsi_identity_backend {
@@ -816,6 +839,33 @@ static int scsi_selftest(void){
 		check(blk_read(&d->disk,0,out,sizeof(out))==EIO,"propagate transport error");
 		backend.fail_io=false;
 		backend.write_protected=true;
+		{
+			task*rescan_task,*write_task;
+			int rescan_result=0,write_result=0;
+			completion_init(&backend.mode_entered,"scsi-rescan-mode-entered");
+			completion_init(&backend.mode_release,"scsi-rescan-mode-release");
+			backend.hold_mode_sense=true;
+			rescan_task=task_create_kernel_ex("scsi-rescan",scsi_rescan_worker,
+				h,TASK_PRIORITY_DEFAULT,false);
+			if(rescan_task&&task_start(rescan_task)==0){
+				check(selftest_wait_completion(&backend.mode_entered)==0,
+					"rescan blocks before MODE SENSE publication");
+				write_task=task_create_kernel_ex("scsi-rescan-write",
+					scsi_rescan_write_worker,&d->disk,TASK_PRIORITY_DEFAULT,false);
+				if(write_task&&task_start(write_task)==0){
+					task_msleep(20);
+					complete_all(&backend.mode_release);
+					check(task_join(write_task,&write_result)==0&&write_result==EROFS,
+						"raw write waits for rescan and honors write protection");
+				}else{
+					complete_all(&backend.mode_release);
+					check(false,"start the raw writer during SCSI rescan");
+				}
+				check(task_join(rescan_task,&rescan_result)==0&&!rescan_result,
+					"complete the blocked rescan");
+			}else check(false,"start the blocked SCSI rescan");
+			backend.hold_mode_sense=false;
+		}
 		check(scsi_rescan_target(h,0,0)==0&&d->write_protected&&
 			d->write_protected_known&&d->disk.read_only&&
 			d->disk.hardware_read_only&&partition&&partition->read_only&&
@@ -849,9 +899,11 @@ static int scsi_selftest(void){
 		backend.fail_mode_sense_6_only=false;
 		backend.fail_mode_sense_6_only=true;
 		backend.mode_sense_10_short=true;
-		check(scsi_rescan_target(h,0,0)==0&&!d->write_protected&&
-			d->write_protected_known&&!d->disk.read_only,
-			"a short MODE SENSE(10) response is accepted without EIO");
+		check(scsi_rescan_target(h,0,0)==EPROTO&&d->write_protected&&
+			!d->write_protected_known&&d->disk.read_only,
+			"a short MODE SENSE(10) response fails closed");
+		check(blk_write(&d->disk,0,in,sizeof(in))==EROFS,
+			"a short MODE SENSE(10) response rejects writes");
 		backend.mode_sense_10_short=false;
 		backend.fail_mode_sense_6_only=false;
 		backend.fail_mode_sense=false;

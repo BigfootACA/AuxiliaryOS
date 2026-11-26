@@ -28,6 +28,10 @@ void mutex_init(mutex*m,const char*name){
 	spinlock_init(&m->lock);
 	m->wait=(wait_queue)wait_queue_initiator(name);
 	m->held=false;
+#ifdef CONFIG_DEBUG_MUTEX
+	m->owner=NULL;
+	m->owner_mismatch=false;
+#endif
 }
 
 int mutex_trylock(mutex*m){
@@ -36,6 +40,9 @@ int mutex_trylock(mutex*m){
 	spinlock_lock(&m->lock);
 	if(!m->held){
 		m->held=true;
+#ifdef CONFIG_DEBUG_MUTEX
+		m->owner=task_current();
+#endif
 		ret=0;
 	}
 	spinlock_unlock(&m->lock);
@@ -61,6 +68,9 @@ int mutex_lock(mutex*m){
 		}
 	}
 	m->held=true;
+#ifdef CONFIG_DEBUG_MUTEX
+	m->owner=task_current();
+#endif
 	spinlock_unlock(&m->lock);
 	return 0;
 }
@@ -105,6 +115,9 @@ int mutex_lock_uninterruptible(mutex*m){
 		}
 	}
 	m->held=true;
+#ifdef CONFIG_DEBUG_MUTEX
+	m->owner=task_current();
+#endif
 	spinlock_unlock(&m->lock);
 	return 0;
 }
@@ -139,6 +152,9 @@ int mutex_lock_uninterruptible_timeout(mutex*m,uint64_t timeout_ms){
 		}
 	}
 	m->held=true;
+#ifdef CONFIG_DEBUG_MUTEX
+	m->owner=task_current();
+#endif
 	spinlock_unlock(&m->lock);
 	return 0;
 }
@@ -156,6 +172,9 @@ int mutex_lock_handoff(mutex*m){
 		}
 	}
 	m->held=true;
+#ifdef CONFIG_DEBUG_MUTEX
+	m->owner=task_current();
+#endif
 	spinlock_unlock(&m->lock);
 	return 0;
 }
@@ -164,6 +183,13 @@ void mutex_unlock(mutex*m){
 	if(unlikely(!m))return;
 	spinlock_lock(&m->lock);
 	if(m->held){
+#ifdef CONFIG_DEBUG_MUTEX
+		if(m->owner&&m->owner!=task_current())
+			warning("mutex %s unlocked by task %p, owner %p",
+				m->wait.name,task_current(),m->owner);
+		m->owner_mismatch=m->owner&&m->owner!=task_current();
+		m->owner=NULL;
+#endif
 		m->held=false;
 		wait_queue_wake_one(&m->wait);
 	}

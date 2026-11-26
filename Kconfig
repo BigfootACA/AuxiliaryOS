@@ -36,6 +36,11 @@ config ARM64
 config RISCV
 	def_bool "$(ARCH)" = "riscv32" || "$(ARCH)" = "riscv64"
 
+config DEBUG_MUTEX
+	bool "Mutex ownership diagnostics"
+	help
+	  Track mutex owners and report unlocks by a different task.
+
 source "kernel/module/Kconfig"
 source "kernel/lib/Kconfig"
 source "kernel/fs/Kconfig"
