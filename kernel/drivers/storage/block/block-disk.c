@@ -316,7 +316,7 @@ static int disk_close(file*fo){
 		mutex_unlock(&fo->pos_lock);
 	}
 	if(d){
-		transaction_r=blk_transaction_end(d,fo);
+		transaction_r=blk_transaction_end_wait(d,fo);
 		if(!d->parent)(void)blk_partition_edit(fo,false);
 		spinlock_lock(&d->lifetime_lock);
 		WARN_ON(!d->openers);

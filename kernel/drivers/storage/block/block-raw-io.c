@@ -132,6 +132,7 @@ void blk_raw_write_end_owner(
 	bool nested=root->transaction_owner&&root->transaction_owner==owner&&
 		root->transaction_disk==disk&&root->transaction_raw_token==token;
 	bool transaction_writer=nested;
+	bool wake_writers=false;
 	spinlock_lock(&root->claim_lock);
 	claim=root->raw_write_claim;
 	warn=root->raw_owner!=token||
@@ -142,6 +143,7 @@ void blk_raw_write_end_owner(
 	}
 	if(transaction_writer&&root->transaction_raw_writers){
 		root->transaction_raw_writers--;
+		wake_writers=!root->transaction_raw_writers;
 	}
 	if(root->claim_count)root->claim_count--;
 	if(!root->claim_count){
@@ -154,6 +156,7 @@ void blk_raw_write_end_owner(
 	root->raw_write_claim=false;
 	root->raw_write_unprotected=false;
 	spinlock_unlock(&root->claim_lock);
+	if(wake_writers)wait_queue_wake_one(&root->transaction_wait);
 	if(took_lock)mutex_unlock(&root->raw_io_lock);
 	if(disk!=root)blk_disk_exit_io(disk);
 	blk_disk_exit_io(root);
@@ -252,6 +255,36 @@ int blk_transaction_end(gendisk*disk,void*owner){
 		mutex_unlock(&root->raw_io_lock);
 	}
 	return 0;
+}
+
+int blk_transaction_end_wait(gendisk*disk,void*owner){
+	gendisk*root=whole_disk(disk);
+	int r;
+	if(!root||!owner)RET(EINVAL);
+	spinlock_lock(&root->claim_lock);
+	if(root->transaction_owner!=owner){
+		spinlock_unlock(&root->claim_lock);
+		return 0;
+	}
+	spinlock_unlock(&root->claim_lock);
+	for(;;){
+		r=blk_transaction_end(disk,owner);
+		if(r!=EBUSY)return r;
+		spinlock_lock(&root->claim_lock);
+		if(!root->transaction_owner||root->transaction_owner!=owner){
+			spinlock_unlock(&root->claim_lock);
+			return 0;
+		}
+		if(!root->transaction_raw_writers){
+			spinlock_unlock(&root->claim_lock);
+			continue;
+		}
+		r=wait_queue_wait_guarded_uninterruptible(
+			&root->transaction_wait,&root->claim_lock
+		);
+		spinlock_unlock(&root->claim_lock);
+		if(r)return r;
+	}
 }
 
 int blk_disk_set_read_only(gendisk*disk,bool read_only){

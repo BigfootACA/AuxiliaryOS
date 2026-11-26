@@ -35,6 +35,12 @@ int wait_queue_wait_guarded(wait_queue*q,spinlock*guard){
 	return EINTR;
 }
 
+int wait_queue_wait_guarded_uninterruptible(wait_queue*q,spinlock*guard){
+	(void)q;
+	(void)guard;
+	__builtin_trap();
+}
+
 int wait_queue_wake_one(wait_queue*q){
 	(void)q;
 	__builtin_trap();
