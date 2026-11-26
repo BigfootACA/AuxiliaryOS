@@ -306,20 +306,18 @@ int hdmirx_open(file*fo,void*data){
 
 int hdmirx_close(file*fo){
 	hdmirx_file*opened=fo?fo->private:NULL;
-	bool owner,streaming;
+	bool owner;
 	uintn_t flags;
 	if(!opened)return 0;
 	if(opened->rx){
 		spinlock_lock(&opened->rx->state_lock);
 		owner=opened->rx->stream_owner==opened;
-		streaming=opened->rx->streaming;
 		spinlock_unlock(&opened->rx->state_lock);
-		if(owner&&streaming&&(mutex_lock(&opened->rx->control_lock)==0)){
+		if(owner&&mutex_lock_uninterruptible(&opened->rx->control_lock)==0){
 			spinlock_lock(&opened->rx->state_lock);
 			owner=opened->rx->stream_owner==opened;
-			streaming=opened->rx->streaming;
 			spinlock_unlock(&opened->rx->state_lock);
-			if(owner&&streaming)hdmirx_stop_stream_locked(opened->rx,false);
+			if(owner)hdmirx_stop_stream_locked(opened->rx,false);
 			mutex_unlock(&opened->rx->control_lock);
 		}
 		flags=spinlock_lock_irqsave(&opened->rx->state_lock);

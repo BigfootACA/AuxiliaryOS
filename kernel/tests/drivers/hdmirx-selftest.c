@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "../../drivers/media/snps-hdmirx/snps-hdmirx.h"
 #include <kernel/tests/selftest.h>
+#include <kernel/task/signal.h>
 
 struct hdmirx_test_fixture{
 	snps_hdmirx rx;
@@ -10,6 +11,23 @@ struct hdmirx_test_fixture{
 };
 
 static unsigned passed,failed;
+
+struct hdmirx_lock_holder{
+	mutex*lock;
+	completion entered;
+	int result;
+};
+
+static int hdmirx_hold_control(void*argument){
+	struct hdmirx_lock_holder*holder=argument;
+	holder->result=mutex_lock(holder->lock);
+	complete(&holder->entered);
+	if(!holder->result){
+		task_msleep(20);
+		mutex_unlock(holder->lock);
+	}
+	return 0;
+}
 
 static void check(bool good,const char*message){
 	if(good)passed++;
@@ -78,6 +96,57 @@ static void test_dma_error_owner(void){
 	fixture_free(&f);
 }
 
+static void test_close_owner(void){
+	struct hdmirx_test_fixture f;
+	file owner_fo={0};
+	struct hdmirx_lock_holder holder;
+	task*worker=NULL;
+	signal_state*saved,*signals=NULL;
+	int r,join=EIO;
+	if(!fixture_init(&f)){
+		check(false,"allocate close fixture");
+		return;
+	}
+	f.rx.ready=true;
+	r=hdmirx_open(&owner_fo,&f.rx);
+	if(r){
+		check(false,"open an owner for close cleanup");
+		fixture_free(&f);
+		return;
+	}
+	f.rx.streaming=true;
+	f.rx.stream_owner=owner_fo.private;
+	holder=(struct hdmirx_lock_holder){.lock=&f.rx.control_lock};
+	completion_init(&holder.entered,"hdmirx-close-lock");
+	worker=task_create_kernel_ex("hdmirx-close-holder",hdmirx_hold_control,
+		&holder,TASK_PRIORITY_DEFAULT,false);
+	if(worker&&!task_start(worker)&&!selftest_wait_completion(&holder.entered)&&
+		!holder.result){
+		saved=task_current()->signals;
+		signals=signal_state_new();
+		if(signals){
+			signals->pending=sigmask(SIGUSR1);
+			task_current()->signals=signals;
+			r=hdmirx_close(&owner_fo);
+			task_current()->signals=saved;
+			signal_state_free(signals);
+			signals=NULL;
+			join=task_join(worker,NULL);
+			worker=NULL;
+			check(!r&&!join&&!owner_fo.private&&!f.rx.streaming&&
+				!f.rx.stream_owner&&!f.rx.users,
+				"close waits out interruption and clears the stream owner");
+		}
+	}
+	if(signals){
+		task_current()->signals=saved;
+		signal_state_free(signals);
+	}
+	if(worker)task_join(worker,NULL);
+	if(owner_fo.private)hdmirx_close(&owner_fo);
+	fixture_free(&f);
+}
+
 static void test_poll(void){
 	struct hdmirx_test_fixture f;
 	uint32_t mask;
@@ -105,6 +174,7 @@ static int hdmirx_selftest(void){
 	passed=failed=0;
 	test_permissions();
 	test_dma_error_owner();
+	test_close_owner();
 	log_info("HDMI RX permissions: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }
