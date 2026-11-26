@@ -379,7 +379,18 @@ static uint64_t window_ui_next(uint64_t value){
 }
 
 /* Serialize every enqueue with close publishing client->closed. */
+#ifdef CONFIG_FULL_SELFTEST
+static window_client_test_hook window_schedule_test_hook;
+
+void window_client_set_schedule_test_hook(window_client_test_hook hook){
+	window_schedule_test_hook=hook;
+}
+#endif
+
 static void window_client_schedule_events_locked(window_client*client){
+#ifdef CONFIG_FULL_SELFTEST
+	if(window_schedule_test_hook)window_schedule_test_hook(client);
+#endif
 	if(!client->closed&&client->device&&client->device->events)
 		(void)queue_work(system_wq,&client->event_work);
 }
@@ -685,8 +696,8 @@ bool window_client_queue_event_data_checked(
 		index=(client->event_tail+client->event_count)%WINDOW_EVENT_QUEUE_SIZE;
 		client->events[index]=event;
 		client->event_count++;
-		spinlock_unlock(&client->event_lock);
 		window_client_schedule_events_locked(client);
+		spinlock_unlock(&client->event_lock);
 		return true;
 	}
 	if(client->event_count){
@@ -731,8 +742,8 @@ void window_client_drop_input_events(window_client*client){
 		kept++;
 	}
 	client->event_count=kept;
-	spinlock_unlock(&client->event_lock);
 	window_client_schedule_events_locked(client);
+	spinlock_unlock(&client->event_lock);
 }
 
 void window_client_queue_event_data(window_client*client,const struct window_event*source){

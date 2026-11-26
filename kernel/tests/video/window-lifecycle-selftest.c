@@ -10,6 +10,7 @@
 #include<kernel/mm/page.h>
 #include<kernel/core/of-tree.h>
 #include<kernel/task/task-api.h>
+#include<kernel/task/workqueue.h>
 #include<kernel/time/timer.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/interaction/display/display.h>
@@ -32,6 +33,10 @@ typedef struct window_lifecycle_fixture{
 	area flushed;
 	fdt32_t of_storage[256];
 	fdt of_tree;
+	ipcbus_kchannel*events;
+	bool schedule_frame_locked,schedule_frame_unlocked;
+	bool schedule_reset_locked,schedule_reset_unlocked;
+	bool schedule_drop_locked,schedule_drop_unlocked;
 	uint8_t pixels[16*16*4];
 }window_lifecycle_fixture;
 
@@ -684,34 +689,143 @@ static int claim_client(void*arg){
 	return 0;
 }
 
+typedef struct event_race{
+	window_client*client;
+	completion start;
+	completion armed;
+	unsigned mode;
+}event_race;
+
+enum event_race_mode{
+	EVENT_RACE_FRAME,
+	EVENT_RACE_RESET,
+	EVENT_RACE_DROP,
+};
+
+static int queue_events(void*arg){
+	event_race*race=arg;
+	struct window_event reset={
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_GESTURE,
+		.flags=WINDOW_EVENT_GLOBAL,
+		.gesture={.kind=WINDOW_SEAT_GESTURE_RESET},
+	};
+	struct window_event input={
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.input_type=EV_KEY,.input_code=BTN_LEFT,.input_value=1},
+	};
+	(void)wait_for_completion_uninterruptible(&race->start);
+	for(unsigned i=0;i<4096;i++){
+		switch(race->mode){
+		case EVENT_RACE_RESET:
+			window_client_queue_event_data(race->client,&reset);
+			break;
+		case EVENT_RACE_DROP:
+			(void)window_client_queue_input_event(race->client,&input,false);
+			window_client_drop_input_events(race->client);
+			break;
+		default:
+			window_client_queue_event(race->client,WINDOW_EVENT_FRAME,0,i,0);
+			break;
+		}
+		if(i==0)complete(&race->armed);
+		task_yield();
+	}
+	window_client_put(race->client);
+	return 0;
+}
+
+static window_lifecycle_fixture*schedule_fixture;
+static unsigned schedule_mode;
+
+static void schedule_lock_check(window_client*client){
+	if(!schedule_fixture||!client)return;
+	bool unlocked=spinlock_trylock(&client->event_lock)==0;
+	if(!unlocked)switch(schedule_mode){
+		case EVENT_RACE_RESET:schedule_fixture->schedule_reset_locked=true;break;
+		case EVENT_RACE_DROP:schedule_fixture->schedule_drop_locked=true;break;
+		default:schedule_fixture->schedule_frame_locked=true;break;
+	}
+	else{
+		spinlock_unlock(&client->event_lock);
+		switch(schedule_mode){
+		case EVENT_RACE_RESET:schedule_fixture->schedule_reset_unlocked=true;break;
+		case EVENT_RACE_DROP:schedule_fixture->schedule_drop_unlocked=true;break;
+		default:schedule_fixture->schedule_frame_unlocked=true;break;
+		}
+	}
+}
+
+static void schedule_hook_clear(void){
+	window_client_set_schedule_test_hook(NULL);
+	schedule_fixture=NULL;
+}
+
 static int concurrent_close(window_lifecycle_fixture*f){
-	for(unsigned i=0;i<16;i++){
+	schedule_fixture=f;
+	f->schedule_frame_locked=false;
+	f->schedule_frame_unlocked=false;
+	f->schedule_reset_locked=false;
+	f->schedule_reset_unlocked=false;
+	f->schedule_drop_locked=false;
+	f->schedule_drop_unlocked=false;
+	window_client_set_schedule_test_hook(schedule_lock_check);
+	for(unsigned i=0;i<128;i++){
 		window_client*client;
 		claim_race race={0};
+		event_race events={0};
+		events.mode=i%3U;
+		schedule_mode=events.mode;
 		int r=window_client_create(&f->windowdev,3,1002,1002,0,0,AUX_ROLE_NONE,NULL,&client);
-		if(r)return r;
+		if(r){schedule_hook_clear();return r;}
 		race.client=window_client_find(&f->windowdev,client->id,3);
 		window_client*observer=window_client_find(&f->windowdev,client->id,3);
-		if(!race.client||!observer){
-			window_client_put(race.client);window_client_put(observer);window_client_close(client);return ENOENT;
+		events.client=window_client_find(&f->windowdev,client->id,3);
+		if(!race.client||!observer||!events.client){
+			window_client_put(race.client);window_client_put(observer);
+			window_client_put(events.client);window_client_close(client);
+			schedule_hook_clear();return ENOENT;
 		}
 		completion_init(&race.start,"claim-close-start");
+		completion_init(&events.start,"event-close-start");
+		completion_init(&events.armed,"event-close-armed");
 		task*claimant=task_create_kernel_ex("window-claim-race",claim_client,&race,TASK_PRIORITY_DEFAULT,false);
-		if(!claimant||(r=task_start(claimant))){
+		task*producer=task_create_kernel_ex("window-event-race",queue_events,&events,TASK_PRIORITY_DEFAULT,false);
+		if(!claimant||!producer||(r=task_start(claimant))||
+			(r=task_start(producer))){
 			if(claimant)task_free(claimant);
-			window_client_put(race.client);window_client_put(observer);window_client_close(client);return r?:ENOMEM;
+			if(producer)task_free(producer);
+			window_client_put(race.client);window_client_put(observer);
+			window_client_put(events.client);window_client_close(client);
+			schedule_hook_clear();return r?:ENOMEM;
 		}
+		complete(&events.start);
+		(void)wait_for_completion_uninterruptible(&events.armed);
 		task*closer=start_close(client);
 		complete(&race.start);
 		(void)task_join(claimant,NULL);
-		if(!closer){window_client_put(observer);window_client_close(client);return ENOMEM;}
+		if(!closer){
+			(void)task_join(producer,NULL);window_client_put(observer);
+			window_client_close(client);schedule_hook_clear();return ENOMEM;
+		}
+		(void)task_join(producer,NULL);
+		window_client_queue_event(client,WINDOW_EVENT_FRAME,0,0,0);
 		bool closed=wait_closed(client);
-		check(closed&&(race.result==0||race.result==EBADF)&&!client->manager&&
+		check(closed&&!work_pending(&client->event_work)&&
+			(race.result==0||race.result==EBADF)&&!client->manager&&
 			!f->windowdev.manager&&owner_is(f,NULL),"concurrent ManagerClaim and close leave no output owner");
 		clear_failed_claim(client);
 		window_client_put(observer);
 		(void)task_join(closer,NULL);
 	}
+	schedule_hook_clear();
+	check(f->schedule_frame_locked&&!f->schedule_frame_unlocked,
+		"FRAME event work is queued while the client event lock is held");
+	check(f->schedule_reset_locked&&!f->schedule_reset_unlocked,
+		"RESET event work is queued while the client event lock is held during close");
+	check(f->schedule_drop_locked&&!f->schedule_drop_unlocked,
+		"drop-input event work is queued while the client event lock is held during close");
 	return 0;
 }
 
@@ -739,6 +853,9 @@ static int window_lifecycle_selftest(void){
 	if((r=display_client_register(&window_lifecycle_display_client)))goto out;
 	f->windowdev.display=&f->dev;
 	f->windowdev.registered=true;
+	if((r=ipcbus_kchannel_create("/test/window-lifecycle-selftest","Events",
+		&f->events)))goto out;
+	f->windowdev.events=f->events;
 	spinlock_init(&f->windowdev.clients_lock);
 	mutex_init(&f->windowdev.lock,"window-lifecycle");
 	mutex_init(&f->windowdev.endpoint_lifetime_lock,"window-lifecycle-endpoint");
@@ -928,6 +1045,7 @@ out:
 		(void)window_compositor_destroy(f->windowdev.compositor);
 	}
 	if(f->display.registered)(void)display_device_unregister(&f->display);
+	if(f->events)ipcbus_kchannel_destroy(f->events);
 	free(f);
 	log_info("Window lifecycle self test done: %u passed, %u failed",passed,failed);
 	return r?r:failed?EIO:0;

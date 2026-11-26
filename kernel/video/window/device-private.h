@@ -36,6 +36,11 @@ typedef struct window_request window_request;
 typedef struct window_method window_method;
 typedef void(*window_endpoint_read_hook)(window_device*windowdev,void*data);
 
+#ifdef CONFIG_FULL_SELFTEST
+typedef void(*window_client_test_hook)(window_client*client);
+extern void window_client_set_schedule_test_hook(window_client_test_hook hook);
+#endif
+
 struct window_device{
 	mutex lock;
 	mutex endpoint_lifetime_lock;
