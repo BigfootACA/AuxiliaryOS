@@ -323,6 +323,7 @@ struct dwc3_request{
 	bool mapped_owned;
 	bool using_bounce;
 	bool dma_deferred;
+	bool dma_retiring;
 	bool retiring_bounce;
 	bool started;
 };

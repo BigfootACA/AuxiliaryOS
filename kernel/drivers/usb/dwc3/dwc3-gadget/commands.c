@@ -223,17 +223,18 @@ int dwc3_free_request_bounce(dwc3_gadget*g,dwc3_request*request){
 		spinlock_unlock_irqrestore(&g->lock,flags);
 		return 0;
 	}
-	if(request->retiring_bounce){
+	if(request->dma_retiring){
 		spinlock_unlock_irqrestore(&g->lock,flags);
 		return EBUSY;
 	}
-	request->retiring_bounce=true;
+	request->dma_retiring=true;
 	cpu=request->dma_bounce;
 	dma=request->bounce_dma;
 	size=request->bounce_size;
 	spinlock_unlock_irqrestore(&g->lock,flags);
 	r=dma_free_coherent_checked(g->dma_dev,size,cpu,dma);
 	flags=spinlock_lock_irqsave(&g->lock);
+	request->dma_retiring=false;
 	request->retiring_bounce=r!=0;
 	if(!r){
 		__atomic_sub_fetch(&g->bounce_bytes,size,__ATOMIC_RELAXED);
@@ -291,7 +292,7 @@ static int dwc3_map_request_bounce(dwc3_gadget*g,dwc3_request*request,dma_direct
 	size_t length=request->request.length;
 	int r;
 	uintn_t flags=spinlock_lock_irqsave(&g->lock);
-	bool retiring=request->retiring_bounce||request->dma_deferred;
+	bool retiring=request->retiring_bounce||request->dma_retiring||request->dma_deferred;
 	size_t bounce_size=request->bounce_size;
 	spinlock_unlock_irqrestore(&g->lock,flags);
 	if(retiring||length>bounce_size){
@@ -337,7 +338,7 @@ int dwc3_map_request(dwc3_ep*ep,dwc3_request*request,bool direction_in){
 	dwc3_gadget*g=ep->gadget;
 	dma_direction direction=direction_in?DMA_TO_DEVICE:DMA_FROM_DEVICE;
 	uintn_t flags=spinlock_lock_irqsave(&g->lock);
-	bool deferred=request->dma_deferred||request->retiring_bounce;
+	bool deferred=request->dma_deferred||request->dma_retiring||request->retiring_bounce;
 	spinlock_unlock_irqrestore(&g->lock,flags);
 	request->direction_in=direction_in;
 	request->mapped_owned=false;
