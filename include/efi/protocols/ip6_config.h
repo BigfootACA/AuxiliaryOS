@@ -59,11 +59,21 @@ extern const efi_guid gEfiIp6ConfigProtocolGuid;
 static_assert(sizeof(efi_ip6_address_info)==17,"UEFI IPv6 address info ABI");
 static_assert(sizeof(efi_ip6_route_table)==33,"UEFI IPv6 route ABI");
 static_assert(offsetof(efi_ip6_config_interface_info,address_info_count)==104,"UEFI IPv6 interface ABI");
+static_assert(sizeof(((efi_ip6_config_interface_info*)0)->address_info)==sizeof(uintn_t),
+	"UEFI IPv6 address pointer width");
+static_assert(sizeof(((efi_ip6_config_interface_info*)0)->route_table)==sizeof(uintn_t),
+	"UEFI IPv6 route pointer width");
 
 #if UINTN_MAX > UINT32_MAX
 static_assert(sizeof(efi_ip6_config_interface_info)==136,"UEFI IPv6 interface ABI");
+static_assert(offsetof(efi_ip6_config_interface_info,address_info)==112,"UEFI IPv6 address pointer ABI");
+static_assert(offsetof(efi_ip6_config_interface_info,route_count)==120,"UEFI IPv6 route count ABI");
+static_assert(offsetof(efi_ip6_config_interface_info,route_table)==128,"UEFI IPv6 route pointer ABI");
 #else
 static_assert(sizeof(efi_ip6_config_interface_info)==120,"UEFI IPv6 interface ABI");
+static_assert(offsetof(efi_ip6_config_interface_info,address_info)==108,"UEFI IPv6 address pointer ABI");
+static_assert(offsetof(efi_ip6_config_interface_info,route_count)==112,"UEFI IPv6 route count ABI");
+static_assert(offsetof(efi_ip6_config_interface_info,route_table)==116,"UEFI IPv6 route pointer ABI");
 #endif
 
 #endif

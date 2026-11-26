@@ -75,6 +75,7 @@ static efi_domain*create_domain(unsigned reserve_order,efi_execution_level execu
 		domain->vm_boot_generation=disk->generation;
 	}
 	domain->engine=engine;
+	domain->abi_pointer_bytes=sizeof(uintn_t);
 	domain->pages=(size_t)1<<reserve_order;
 	domain->free_pages=domain->pages;
 	domain->memory_generation=1;

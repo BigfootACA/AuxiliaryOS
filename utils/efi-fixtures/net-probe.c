@@ -345,14 +345,16 @@ static bool test_ip6_read_only(efi_ip6_config_protocol*config){
 	uint8_t proposed[32]={0x20,1,0x0d,0xb8};
 	const uintn_t capacity=16384;
 	void*scratch=NULL,*saved=NULL;
-	efi_event event=NULL;
+	efi_event first=NULL,second=NULL,unused=NULL;
 	bool ok=false;
 
 	static_assert(ARRAY_SIZE(names)==efi_ip6_config_maximum,"Ip6Config selector coverage");
 	if(!require(bs->alloc_pool(efi_bs_data,capacity,&scratch)==EFI_SUCCESS&&
 		bs->alloc_pool(efi_bs_data,capacity,&saved)==EFI_SUCCESS,
 		"allocate Ip6Config snapshot storage")||
-		!create_event(&event,"create an Ip6Config notification event"))goto done;
+		!create_event(&first,"create an Ip6Config notification event")||
+		!create_event(&second,"create a second Ip6Config notification event")||
+		!create_event(&unused,"create an unregistered Ip6Config event"))goto done;
 	ok=true;
 	for(unsigned i=0;i<ARRAY_SIZE(names);i++){
 		efi_ip6_config_data_type type=(efi_ip6_config_data_type)i;
@@ -376,20 +378,34 @@ static bool test_ip6_read_only(efi_ip6_config_protocol*config){
 		}
 		ok&=require(ip6_value_unchanged(config,type,scratch,capacity,saved,size,status),
 			"Ip6Config value is unchanged after SetData");
-		ok&=require(config->register_data_notify(config,type,event)==EFI_UNSUPPORTED&&
-			bs->check_event(event)==EFI_NOT_READY&&
+		ok&=require(config->register_data_notify(config,type,first)==EFI_SUCCESS&&
+			config->register_data_notify(config,type,first)==EFI_ACCESS_DENIED&&
+			config->register_data_notify(config,type,second)==EFI_SUCCESS&&
+			bs->check_event(first)==EFI_NOT_READY&&bs->check_event(second)==EFI_NOT_READY&&
 			ip6_value_unchanged(config,type,scratch,capacity,saved,size,status),
-			"Ip6Config value and event are unchanged after RegisterDataNotify");
-		ok&=require(config->unregister_data_notify(config,type,event)==EFI_NOT_FOUND&&
-			bs->check_event(event)==EFI_NOT_READY&&
+			"Ip6Config registers multiple events and rejects duplicates");
+		ok&=require(config->unregister_data_notify(config,type,first)==EFI_SUCCESS&&
+			config->unregister_data_notify(config,type,first)==EFI_NOT_FOUND&&
+			config->unregister_data_notify(config,type,second)==EFI_SUCCESS&&
+			config->unregister_data_notify(config,type,unused)==EFI_NOT_FOUND&&
+			bs->check_event(first)==EFI_NOT_READY&&bs->check_event(second)==EFI_NOT_READY&&
 			ip6_value_unchanged(config,type,scratch,capacity,saved,size,status),
-			"Ip6Config value and event are unchanged after UnregisterDataNotify");
+			"Ip6Config unregister removes exactly the registered event");
 	}
+	ok&=require(config->register_data_notify(config,efi_ip6_config_maximum,first)==EFI_UNSUPPORTED&&
+		config->unregister_data_notify(config,efi_ip6_config_maximum,first)==EFI_NOT_FOUND&&
+		config->register_data_notify(config,efi_ip6_config_policy,NULL)==EFI_INVALID_PARAMETER&&
+		config->unregister_data_notify(config,efi_ip6_config_policy,NULL)==EFI_INVALID_PARAMETER&&
+		config->register_data_notify(NULL,efi_ip6_config_policy,first)==EFI_INVALID_PARAMETER&&
+		config->unregister_data_notify(NULL,efi_ip6_config_policy,first)==EFI_INVALID_PARAMETER,
+		"Ip6Config notification errors distinguish selector, event and protocol");
 	ok&=require(config->set_data(config,efi_ip6_config_maximum,1,NULL)==EFI_UNSUPPORTED&&
 		config->set_data(config,(efi_ip6_config_data_type)-1,sizeof(proposed),proposed)==EFI_UNSUPPORTED,
 		"Ip6Config distinguishes undefined SetData selectors");
 done:
-	if(event)ok=(close_event(event)==EFI_SUCCESS)&&ok;
+	if(unused)ok=(close_event(unused)==EFI_SUCCESS)&&ok;
+	if(second)ok=(close_event(second)==EFI_SUCCESS)&&ok;
+	if(first)ok=(close_event(first)==EFI_SUCCESS)&&ok;
 	if(saved)bs->free_pool(saved);
 	if(scratch)bs->free_pool(scratch);
 	return ok;
@@ -406,6 +422,12 @@ static bool test_ip6_output(efi_ip6_config_protocol*config){
 
 	ok&=require(config->get_data(config,type,&output.size,(void*)UINTN_MAX)==EFI_BUFFER_TOO_SMALL&&
 		output.size==sizeof(output.policy),"zero capacity does not use the data address");
+	output.size=0;
+	ok&=require(config->get_data(config,type,&output.size,NULL)==EFI_BUFFER_TOO_SMALL&&
+		output.size==sizeof(output.policy),"zero capacity accepts a NULL data pointer");
+	output.size=sizeof(output.policy);
+	ok&=require(config->get_data(config,type,&output.size,NULL)==EFI_INVALID_PARAMETER&&
+		output.size==sizeof(output.policy),"nonzero capacity requires a data pointer");
 	output.size=1;
 	ok&=require(config->get_data(config,type,&output.size,&output.policy)==EFI_BUFFER_TOO_SMALL&&
 		output.size==sizeof(output.policy)&&output.policy==(efi_ip6_config_policy_value)0x55,

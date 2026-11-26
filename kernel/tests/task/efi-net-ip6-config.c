@@ -107,6 +107,136 @@ static void output_boundary(efi_domain*domain,uintn_t interface,uintn_t memory,u
 		*size==1,"reject an overflowing size output without writing it");
 }
 
+typedef struct output_copy_test{
+	efi_domain*domain;
+	uintn_t data_page;
+	unsigned steps;
+	bool fail_data;
+	bool ordered;
+}output_copy_test;
+
+static void output_copy_hook(void*context,efi_ip6_config_copy_step step){
+	output_copy_test*test=context;
+	uint8_t value=0;
+	if(step==EFI_IP6_CONFIG_COPY_SIZE&&test->steps==0){
+		test->steps=1;
+		if(test->fail_data){
+			if(mm_unmap_area(test->domain->mm,test->data_page,PAGE_SIZE))test->ordered=false;
+		}else{
+			int r=mm_copy_from_user(test->domain->mm,&value,test->data_page,1);
+			if(r||value!=0xa5){
+				log_error("output copy hook read=%d value=%02x",r,value);
+				test->ordered=false;
+			}
+		}
+	}else if(step==EFI_IP6_CONFIG_COPY_DATA&&test->steps==1){
+		test->steps=2;
+	}else test->ordered=false;
+}
+
+static void output_copy_tests(efi_domain*domain,uintn_t interface){
+	const efi_ip6_config_data_type policy=efi_ip6_config_policy;
+	uintn_t pages=0;
+	if(check(!mm_map_area_unmapped(domain->mm,0,2*PAGE_SIZE,VM_READ|VM_WRITE,
+		VM_ANON|VM_PRIVATE,NULL,0,&pages),"map separate size and data pages")){
+		uintn_t size_page=pages,data_page=pages+PAGE_SIZE;
+		uint8_t data=0xa5;
+		uintn_t actual=sizeof(efi_ip6_config_policy_value);
+		output_copy_test test={.domain=domain,.data_page=data_page,.ordered=true};
+		check(!mm_write_user(domain->mm,data_page,&data,1)&&
+			!mm_write_user(domain->mm,size_page,&actual,sizeof(actual)),
+			"prepare the output publication test");
+		efi_net_ip6_config_set_test_copy_hook(output_copy_hook,&test);
+		efi_status status=get(domain,interface,policy,size_page,data_page);
+		actual=0;
+		if(mm_copy_from_user(domain->mm,&actual,size_page,sizeof(actual)))actual=UINTN_MAX;
+		if(status!=EFI_SUCCESS||test.steps!=2||!test.ordered||
+			actual!=sizeof(efi_ip6_config_policy_value))
+			log_error("output order status=%llx steps=%u ordered=%u size=%llu",
+				(unsigned long long)status,test.steps,test.ordered,
+				(unsigned long long)actual);
+		check(status==EFI_SUCCESS&&
+			test.steps==2&&test.ordered&&actual==sizeof(efi_ip6_config_policy_value),
+			"publish the size before the data");
+		efi_net_ip6_config_set_test_copy_hook(NULL,NULL);
+		(void)mm_unmap_area(domain->mm,size_page,2*PAGE_SIZE);
+	}
+	if(!check(!mm_map_area_unmapped(domain->mm,0,2*PAGE_SIZE,VM_READ|VM_WRITE,
+		VM_ANON|VM_PRIVATE,NULL,0,&pages),"remap size and data pages"))return;
+	uintn_t size_page=pages,data_page=pages+PAGE_SIZE;
+	uint8_t data=0xa5;
+	uintn_t actual=sizeof(efi_ip6_config_policy_value);
+	output_copy_test fail={.domain=domain,.data_page=data_page,.fail_data=true,.ordered=true};
+	check(!mm_write_user(domain->mm,data_page,&data,1)&&
+		!mm_write_user(domain->mm,size_page,&actual,sizeof(actual)),
+		"prepare the output rollback test");
+	efi_net_ip6_config_set_test_copy_hook(output_copy_hook,&fail);
+	efi_status status=get(domain,interface,policy,size_page,data_page);
+	actual=0;
+	if(mm_copy_from_user(domain->mm,&actual,size_page,sizeof(actual)))actual=UINTN_MAX;
+	if(status!=EFI_INVALID_PARAMETER||fail.steps!=1||!fail.ordered||
+		actual!=sizeof(efi_ip6_config_policy_value))
+		log_error("output rollback status=%llx steps=%u ordered=%u size=%llu",
+			(unsigned long long)status,fail.steps,fail.ordered,
+			(unsigned long long)actual);
+	check(status==EFI_INVALID_PARAMETER&&
+		fail.steps==1&&fail.ordered&&actual==sizeof(efi_ip6_config_policy_value),
+		"roll the published size back when the data copy faults");
+	efi_net_ip6_config_set_test_copy_hook(NULL,NULL);
+	(void)mm_unmap_area(domain->mm,size_page,2*PAGE_SIZE);
+}
+
+static uint32_t load_u32(const void*base,size_t offset){
+	uint32_t value=0;
+	memcpy(&value,(const uint8_t*)base+offset,sizeof(value));
+	return value;
+}
+
+static uintn_t load_pointer(const void*base,size_t offset,unsigned bytes){
+	if(bytes==4)return load_u32(base,offset);
+	uint64_t value=0;
+	memcpy(&value,(const uint8_t*)base+offset,sizeof(value));
+	return value;
+}
+
+static void interface_abi(efi_domain*domain,uintn_t interface,uintn_t memory,uintn_t buffer,uintn_t*size,unsigned bytes){
+	efi_ip6_config_interface_info*info=(void*)mm_phys_to_virt(buffer);
+	unsigned saved=domain->abi_pointer_bytes;
+	uintn_t header=bytes==8?136:120,address_pointer=bytes==8?112:108;
+	uintn_t route_count_offset=bytes==8?120:112,route_pointer=bytes==8?128:116;
+	domain->abi_pointer_bytes=bytes;
+	*size=4096-sizeof(*size);
+	efi_status status=get(domain,interface,efi_ip6_config_interface,memory,buffer);
+	uint32_t address_count=load_u32(info,104),route_count=load_u32(info,route_count_offset);
+	uintn_t address_offset=header;
+	uintn_t route_offset=address_offset+address_count*sizeof(efi_ip6_address_info);
+	uintn_t required=route_offset+route_count*sizeof(efi_ip6_route_table);
+	bool ok=status==EFI_SUCCESS&&*size==required&&
+		load_pointer(info,address_pointer,bytes)==(address_count?buffer+address_offset:0)&&
+		load_pointer(info,route_pointer,bytes)==(route_count?buffer+route_offset:0);
+	domain->abi_pointer_bytes=saved;
+	check(ok,bytes==4?"encode 32-bit IPv6 interface pointers":"encode 64-bit IPv6 interface pointers");
+}
+
+static void output_semantics(efi_domain*domain,uintn_t interface,uintn_t memory,uintn_t buffer,uintn_t*size){
+	const efi_ip6_config_data_type policy=efi_ip6_config_policy;
+	*size=0;
+	check(get(domain,interface,policy,memory,UINTN_MAX)==EFI_BUFFER_TOO_SMALL&&
+		*size==sizeof(efi_ip6_config_policy_value),
+		"a non-NULL data pointer is ignored when DataSize is zero");
+	*size=0;
+	check(get(domain,interface,policy,memory,0)==EFI_BUFFER_TOO_SMALL&&
+		*size==sizeof(efi_ip6_config_policy_value),
+		"a NULL data pointer probes the size when DataSize is zero");
+	*size=sizeof(efi_ip6_config_policy_value);
+	check(get(domain,interface,policy,memory,0)==EFI_INVALID_PARAMETER&&
+		*size==sizeof(efi_ip6_config_policy_value),
+		"a NULL data pointer is rejected when DataSize is nonzero");
+	output_copy_tests(domain,interface);
+	interface_abi(domain,interface,memory,buffer,size,4);
+	interface_abi(domain,interface,memory,buffer,size,8);
+}
+
 static int selftest(void){
 	static const struct in6_addr address={.s6_addr={0x20,1,0x0d,0xb8,0,0x12,[15]=2}};
 	static const struct in6_addr prefix={.s6_addr={0x20,1,0x0d,0xb8,0,0x12}};
@@ -167,6 +297,7 @@ static int selftest(void){
 	check(get(domain,interface,efi_ip6_config_dns_server,memory,memory)==EFI_INVALID_PARAMETER&&
 		*size==sizeof(dns),"reject overlapping size and data outputs");
 	output_boundary(domain,interface,memory,size);
+	output_semantics(domain,interface,memory,buffer,size);
 	*size=0;
 	check(seed_dns(dev,&dns,&router,0)&&
 		get(domain,interface,efi_ip6_config_dns_server,memory,0)==EFI_NOT_FOUND&&*size==0,

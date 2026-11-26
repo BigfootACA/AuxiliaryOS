@@ -563,6 +563,15 @@ void efi_net_nic_put(efi_domain*domain,efi_net_state*state,efi_net_nic*nic){
 		if(notify->event)efi_event_release(domain,notify->event);
 		notify->event=NULL;
 	}
+	for(size_t i=0;i<efi_ip6_config_maximum;i++){
+		list*l;
+		while((l=list_first(nic->ip6_notify[i]))){
+			container_val(notify,l,efi_net_ip6_notify,node);
+			list_obj_strip(&nic->ip6_notify[i],&notify->node);
+			efi_event_release(domain,notify->event);
+			free(notify);
+		}
+	}
 	if(nic->handle)efi_protocol_remove_handle(domain,nic->handle);
 	if(nic->wait_handle){
 		(void)efi_event_set_readiness(domain,nic->wait_handle,NULL,NULL);

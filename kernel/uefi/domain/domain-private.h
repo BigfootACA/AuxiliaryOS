@@ -131,6 +131,7 @@ struct efi_domain{
 	bool vm_test_activation_failure;
 #endif
 	virt_engine_kind engine;
+	unsigned abi_pointer_bytes;
 	mutex lifecycle_lock;
 	mutex lock;
 	mutex protocol_lock;

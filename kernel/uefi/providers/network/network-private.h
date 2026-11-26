@@ -242,6 +242,21 @@ typedef struct efi_net_notify{
 	bool active;
 }efi_net_notify;
 
+typedef struct efi_net_ip6_notify{
+	list node;
+	efi_domain_event*event;
+	uintn_t handle;
+}efi_net_ip6_notify;
+
+typedef enum efi_ip6_config_copy_step{
+	EFI_IP6_CONFIG_COPY_SIZE,
+	EFI_IP6_CONFIG_COPY_DATA,
+}efi_ip6_config_copy_step;
+typedef void(*efi_ip6_config_copy_hook)(void*context,efi_ip6_config_copy_step step);
+#ifdef CONFIG_SELFTEST
+extern void efi_net_ip6_config_set_test_copy_hook(efi_ip6_config_copy_hook hook,void*context);
+#endif
+
 typedef struct efi_net_nic{
 	list node;
 	struct efi_net_state*state;
@@ -286,6 +301,7 @@ typedef struct efi_net_nic{
 	efi_ipv4_address dns[EFI_NET_DNS_MAX];
 	size_t dns_count;
 	efi_net_notify notify[efi_ip4_config2_data_type_maximum];
+	list*ip6_notify[efi_ip6_config_maximum];
 	uint16_t vlan_id[EFI_NET_VLAN_MAX];
 	uint8_t vlan_priority[EFI_NET_VLAN_MAX];
 	bool vlan_owned[EFI_NET_VLAN_MAX];
