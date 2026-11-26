@@ -88,6 +88,7 @@ static int mm_self_test(void){
 	test_shared_anon_fork();
 	test_vma_area_lock_lifetime();
 	test_user_fault_sleep_context();
+	test_mlock_range_scope();
 	test_memtest();
 	mm_test_printk_latency();
 	mm_page_dump();

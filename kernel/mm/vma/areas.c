@@ -889,12 +889,21 @@ int mm_lock_area(
 			break;
 		}
 	}
-	if(!r)for(cursor=start;cursor<end;cursor=a->end){
-		a=find_area_locked(mm,cursor);
+	if(!r){
+		a=find_area_locked(mm,start);
+		if(!a)r=ENOMEM;
+		else if((r=split_area_locked(mm,a,start))==0){
+			a=find_area_locked(mm,end-1);
+			if(!a)r=ENOMEM;
+			else r=split_area_locked(mm,a,end);
+		}
+	}
+	if(!r)for(list*l=list_first(mm->areas);l;l=list_next(l)){
+		container_val(a,l,vm_area,node);
+		if(a->end<=start||a->start>=end)continue;
 		if(lock){
 			if(area_populatable(a))a->flags|=VM_LOCKED;
-		}
-		else a->flags&=~VM_LOCKED;
+		}else a->flags&=~VM_LOCKED;
 	}
 	spinlock_unlock(&mm->lock);
 	if(r||!lock||!populate)return r;

@@ -448,6 +448,50 @@ void test_vma_area_lock_lifetime(void){
 	if(mm)mm_unref(mm);
 }
 
+void test_mlock_range_scope(void){
+	mm_struct*mm=mm_new();
+	uintn_t base=0x3c000000;
+	vm_area*a;
+	bool attached=false,first=false,middle=false,last=false;
+	task*current=task_current();
+	mm_struct*saved=current?current->mm:NULL;
+	if(!current||!mm||mm_map_area(mm,base,3*PAGE_SIZE,
+		VM_READ|VM_WRITE,VM_PRIVATE|VM_ANON,NULL,0)!=0){
+		check(false,"create a multi-page mapping for mlock range scope");
+		if(mm)mm_unref(mm);
+		return;
+	}
+	current->mm=mm_ref(mm),attached=true;
+	check(mm_lock_area(mm,base+PAGE_SIZE,PAGE_SIZE,true,false)==0,
+		"mlock a single page inside a VMA");
+	spinlock_lock(&mm->lock);
+	a=mm_find_area_locked(mm,base);
+	first=a&&!(a->flags&VM_LOCKED);
+	a=mm_find_area_locked(mm,base+PAGE_SIZE);
+	middle=a&&has_bit(a->flags,VM_LOCKED);
+	a=mm_find_area_locked(mm,base+2*PAGE_SIZE);
+	last=a&&!(a->flags&VM_LOCKED);
+	spinlock_unlock(&mm->lock);
+	check(first&&middle&&last,
+		"mlock changes only the requested VMA range");
+	check(mm_lock_area(mm,base,3*PAGE_SIZE,true,false)==0,
+		"lock the complete mapping before munlock scope check");
+	check(mm_lock_area(mm,base+PAGE_SIZE,PAGE_SIZE,false,false)==0,
+		"munlock a single page inside a locked VMA");
+	spinlock_lock(&mm->lock);
+	a=mm_find_area_locked(mm,base);
+	first=a&&has_bit(a->flags,VM_LOCKED);
+	a=mm_find_area_locked(mm,base+PAGE_SIZE);
+	middle=a&&!(a->flags&VM_LOCKED);
+	a=mm_find_area_locked(mm,base+2*PAGE_SIZE);
+	last=a&&has_bit(a->flags,VM_LOCKED);
+	spinlock_unlock(&mm->lock);
+	check(first&&middle&&last,
+		"munlock changes only the requested VMA range");
+	if(attached)current->mm=saved,mm_unref(mm);
+	mm_unref(mm);
+}
+
 void test_brk_no_replace(void){
 	task*current=task_current();
 	mm_struct*mm=NULL,*saved=NULL;
