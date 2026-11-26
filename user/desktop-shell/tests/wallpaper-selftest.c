@@ -2,8 +2,13 @@
 
 #include"../wallpaper.h"
 #include<gui/shell-prefs.h>
+#include<errno.h>
+#include<fcntl.h>
+#include<sys/stat.h>
 #include<stdio.h>
 #include<stdint.h>
+#include<string.h>
+#include<unistd.h>
 
 static unsigned failures;
 
@@ -11,6 +16,21 @@ static void check(bool valid,const char*message){
 	if(valid)return;
 	failures++;
 	fprintf(stderr,"FAIL: %s\n",message);
+}
+
+static int write_text(const char*path,const char*text){
+	int fd;
+	size_t length=strlen(text);
+	if((fd=open(path,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0644))<0)return -1;
+	if(write(fd,text,length)!=(ssize_t)length){
+		(void)close(fd);
+		return -1;
+	}
+	return close(fd);
+}
+
+static int make_dir(const char*path){
+	return mkdir(path,0755)<0&&errno!=EEXIST?-1:0;
 }
 
 static uint32_t image_checksum(const lv_image_dsc_t*image){
@@ -108,6 +128,111 @@ int main(void){
 		SHELL_PREFS_WALLPAPER_LIVE,SHELL_PREFS_THEME_DARK,320,180,2200,false
 	))!=paused_hash,
 		"live wallpaper resumes after power saving ends");
+	{
+		shell_wallpaper_power_state power={
+			.battery_present=true,.charging=false,.percent=80,
+			.thermal_throttled=false,.display_on=true,
+		};
+		shell_wallpaper_runtime runtime={0};
+		unsigned actions,draws=0,presents=0,timers=0;
+		actions=shell_wallpaper_runtime_step(&runtime,100,&power);
+		if(actions&SHELL_WALLPAPER_STEP_DRAW)draws++;
+		if(actions&SHELL_WALLPAPER_STEP_PRESENT)presents++;
+		if(actions&SHELL_WALLPAPER_STEP_SCHEDULE)timers++;
+		check(draws==1&&presents==1&&timers==1&&runtime.next_frame_ms==200,
+			"live wallpaper schedules and presents a normal frame");
+		actions=shell_wallpaper_runtime_step(&runtime,150,&power);
+		check(actions==SHELL_WALLPAPER_STEP_NONE&&draws==1&&presents==1&&timers==1,
+			"live wallpaper timer suppresses an early frame");
+		power.thermal_throttled=true;
+		actions=shell_wallpaper_runtime_step(&runtime,200,&power);
+		if(actions&SHELL_WALLPAPER_STEP_DRAW)draws++;
+		if(actions&SHELL_WALLPAPER_STEP_PRESENT)presents++;
+		if(actions&SHELL_WALLPAPER_STEP_SCHEDULE)timers++;
+		check(actions==SHELL_WALLPAPER_STEP_PAUSED&&draws==1&&presents==1&&timers==1&&
+			runtime.next_frame_ms==0,
+			"thermal throttling stops drawing presentation and timer scheduling");
+		power.thermal_throttled=false;
+		power.display_on=false;
+		actions=shell_wallpaper_runtime_step(&runtime,300,&power);
+		check(actions==SHELL_WALLPAPER_STEP_PAUSED&&draws==1&&presents==1&&timers==1&&
+			runtime.next_frame_ms==0,
+			"display off stops drawing presentation and timer scheduling");
+		power.display_on=true;
+		actions=shell_wallpaper_runtime_step(&runtime,400,&power);
+		if(actions&SHELL_WALLPAPER_STEP_DRAW)draws++;
+		if(actions&SHELL_WALLPAPER_STEP_PRESENT)presents++;
+		if(actions&SHELL_WALLPAPER_STEP_SCHEDULE)timers++;
+		check(draws==2&&presents==2&&timers==2&&runtime.next_frame_ms==500,
+			"live wallpaper resumes drawing and timer scheduling after display on");
+		power.battery_present=true;
+		power.percent=20;
+		actions=shell_wallpaper_runtime_step(&runtime,500,&power);
+		check(actions==SHELL_WALLPAPER_STEP_PAUSED&&draws==2&&presents==2&&timers==2,
+			"low battery remains a negative power gate for drawing and timing");
+	}
+	{
+		char root[96],path[192];
+		int setup=0;
+		snprintf(root,sizeof(root),"/tmp/wallpaper-selftest-%ld",(long)getpid());
+		setup|=make_dir(root);
+		snprintf(path,sizeof(path),"%s/class",root);
+		setup|=make_dir(path);
+		snprintf(path,sizeof(path),"%s/class/thermal",root);
+		setup|=make_dir(path);
+		snprintf(path,sizeof(path),"%s/class/thermal/cooling_device0",root);
+		setup|=make_dir(path);
+		snprintf(path,sizeof(path),"%s/class/graphics",root);
+		setup|=make_dir(path);
+		snprintf(path,sizeof(path),"%s/class/graphics/fb0",root);
+		setup|=make_dir(path);
+		snprintf(path,sizeof(path),"%s/class/thermal/cooling_device0/cur_state",root);
+		setup|=write_text(path,"0\n");
+		snprintf(path,sizeof(path),"%s/class/graphics/fb0/blank",root);
+		setup|=write_text(path,"0\n");
+		check(!setup&& !shell_wallpaper_thermal_throttled(root)&&
+			shell_wallpaper_display_on(root),
+			"Linux thermal and display fixtures report an active display");
+		snprintf(path,sizeof(path),"%s/class/thermal/cooling_device0/cur_state",root);
+		setup|=write_text(path,"1\n");
+		check(!setup&&shell_wallpaper_thermal_throttled(root),
+			"an active cooling state reports thermal throttling");
+		snprintf(path,sizeof(path),"%s/class/graphics/fb0/blank",root);
+		setup|=write_text(path,"1\n");
+		check(!setup&&!shell_wallpaper_display_on(root),
+			"a nonzero framebuffer blank state reports display off");
+		snprintf(path,sizeof(path),"%s/class/thermal/cooling_device0/cur_state",root);
+		setup|=write_text(path,"0\n");
+		snprintf(path,sizeof(path),"%s/class/graphics/fb0/blank",root);
+		setup|=write_text(path,"0\n");
+		check(!setup&&!shell_wallpaper_thermal_throttled(root)&&
+			shell_wallpaper_display_on(root),
+			"thermal and display state readers recover when Linux state clears");
+		snprintf(path,sizeof(path),"%s/class/thermal/cooling_device0/cur_state",root);
+		setup|=write_text(path,"invalid\n");
+		snprintf(path,sizeof(path),"%s/class/graphics/fb0/blank",root);
+		setup|=write_text(path,"invalid\n");
+		check(!setup&&!shell_wallpaper_thermal_throttled(root)&&
+			shell_wallpaper_display_on(root),
+			"malformed optional Linux power state fails open without drawing a false pause");
+		check(shell_wallpaper_display_on_bus(-1),
+			"an unavailable display bus does not pause wallpaper updates");
+		snprintf(path,sizeof(path),"%s/class/graphics/fb0/blank",root);
+		(void)unlink(path);
+		snprintf(path,sizeof(path),"%s/class/thermal/cooling_device0/cur_state",root);
+		(void)unlink(path);
+		snprintf(path,sizeof(path),"%s/class/graphics/fb0",root);
+		(void)rmdir(path);
+		snprintf(path,sizeof(path),"%s/class/thermal/cooling_device0",root);
+		(void)rmdir(path);
+		snprintf(path,sizeof(path),"%s/class/graphics",root);
+		(void)rmdir(path);
+		snprintf(path,sizeof(path),"%s/class/thermal",root);
+		(void)rmdir(path);
+		snprintf(path,sizeof(path),"%s/class",root);
+		(void)rmdir(path);
+		(void)rmdir(root);
+	}
 	if(failures)fprintf(stderr,"desktop-shell-wallpaper-selftest: %u failures\n",failures);
 	if(failures)return 1;
 	puts("desktop-shell-wallpaper-selftest: all checks passed");

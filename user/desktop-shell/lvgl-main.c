@@ -63,6 +63,7 @@
 /* Room for the battery level ahead of the time. */
 #define SHELL_PANEL_CLOCK_WIDTH shell_prefs_px(150U)
 #define SHELL_BATTERY_POLL_MS 10000U
+#define SHELL_WALLPAPER_POWER_POLL_MS 1000U
 #define SHELL_PANEL_COMPACT_RIGHT_RESERVE shell_prefs_px(80U)
 #define SHELL_PANEL_SESSION_WIDTH shell_prefs_px(56U)
 #define SHELL_PANEL_SESSION_LEFT_GAP shell_prefs_px(8U)
@@ -337,7 +338,10 @@ typedef struct shell_state{
 	bool wallpaper_due;
 	uint64_t wallpaper_watch_retry_ms;
 	uint64_t wallpaper_poll_after_ms;
-	uint64_t wallpaper_live_next_ms;
+	uint64_t wallpaper_power_poll_ms;
+	bool wallpaper_thermal_throttled;
+	bool wallpaper_display_on;
+	shell_wallpaper_runtime wallpaper_runtime;
 	lv_obj_t*wallpaper_object;
 	uint64_t ime_poll_after_ms;
 	uint32_t launcher_requests_seen;
@@ -926,6 +930,15 @@ static bool shell_poll_battery(shell_state*state,uint64_t now){
 		battery.percent==state->battery.percent)return false;
 	state->battery=battery;
 	return true;
+}
+
+static void shell_poll_wallpaper_power(shell_state*state,uint64_t now){
+	if(!state||(state->wallpaper_power_poll_ms&&
+		now<state->wallpaper_power_poll_ms))return;
+	state->wallpaper_power_poll_ms=now+SHELL_WALLPAPER_POWER_POLL_MS;
+	state->wallpaper_thermal_throttled=shell_wallpaper_thermal_throttled(NULL);
+	state->wallpaper_display_on=shell_wallpaper_display_on(NULL)&&
+		shell_wallpaper_display_on_bus(gui_bus());
 }
 
 static void shell_refresh_clock_text(void){
@@ -1607,7 +1620,7 @@ static int shell_refresh_wallpaper(shell_state*state){
 	if(shell_wallpaper_apply_service_state(
 		&state->prefs,wallpaper.image,wallpaper.preset)<0)return -1;
 	if(!state->window)return 0;
-	state->wallpaper_live_next_ms=0;
+	state->wallpaper_runtime=(shell_wallpaper_runtime){0};
 	screen=(lv_obj_t*)aux_lv_window_screen(state->window);
 	if(!screen)return -1;
 	source=shell_wallpaper_image(
@@ -1633,17 +1646,23 @@ static int shell_refresh_wallpaper(shell_state*state){
 
 static int shell_refresh_live_wallpaper(shell_state*state,uint64_t now_ms){
 	const lv_image_dsc_t*source;
-	bool power_save;
+	shell_wallpaper_power_state power;
+	unsigned step;
 	if(!state||state->prefs.wallpaper!=SHELL_PREFS_WALLPAPER_LIVE||
-		!state->window||!state->wallpaper_object||state->locked)return 0;
-	power_save=shell_wallpaper_power_save(
-		state->battery.present,state->battery.charging,state->battery.percent
-	);
-	if(power_save){
-		state->wallpaper_live_next_ms=0;
+		!state->window||!state->wallpaper_object)return 0;
+	if(state->locked){
+		state->wallpaper_runtime.next_frame_ms=0;
 		return 0;
 	}
-	if(state->wallpaper_live_next_ms&&now_ms<state->wallpaper_live_next_ms)return 0;
+	power=(shell_wallpaper_power_state){
+		.battery_present=state->battery.present,
+		.charging=state->battery.charging,
+		.percent=state->battery.percent,
+		.thermal_throttled=state->wallpaper_thermal_throttled,
+		.display_on=state->wallpaper_display_on,
+	};
+	step=shell_wallpaper_runtime_step(&state->wallpaper_runtime,now_ms,&power);
+	if(!(step&SHELL_WALLPAPER_STEP_DRAW))return 0;
 	source=shell_wallpaper_image_at(
 		state->prefs.wallpaper,state->prefs.theme,state->width,state->height,
 		now_ms,false
@@ -1651,9 +1670,11 @@ static int shell_refresh_live_wallpaper(shell_state*state,uint64_t now_ms){
 	if(!source)return -1;
 	lv_image_set_src(state->wallpaper_object,source);
 	lv_obj_invalidate(state->wallpaper_object);
-	state->wallpaper_live_next_ms=now_ms+SHELL_WALLPAPER_LIVE_FRAME_MS;
-	shell_stock_refresh(state->window);
-	return aux_lv_window_present(state->window);
+	if(step&SHELL_WALLPAPER_STEP_PRESENT){
+		shell_stock_refresh(state->window);
+		return aux_lv_window_present(state->window);
+	}
+	return 0;
 }
 
 /*
@@ -6504,6 +6525,7 @@ int desktop_shell_main(int argc,char**argv){
 	int option,result=1,saved;
 	uint64_t last_refresh=0;
 	memset(&shell_main,0,sizeof(shell_main));
+	shell_main.wallpaper_display_on=true;
 	shell_main.prefs_watch=-1;
 	shell_main.wallpaper_state_watch=-1;
 	shell_main.wallpaper_events_watch=-1;
@@ -6697,6 +6719,7 @@ int desktop_shell_main(int argc,char**argv){
 		}
 		ms=shell_now_ms();
 		aux_lv_tick(16);
+		shell_poll_wallpaper_power(&shell_main,ms);
 		shell_watch_wm(&shell_main,ms);
 		shell_publish_workarea(&shell_main,false);
 		shell_update_dock_occlusion(&shell_main,ms);

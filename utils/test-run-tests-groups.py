@@ -247,6 +247,10 @@ output.write_text(text + 'Powering off\n')
         self.assertEqual(len(nettools_boots), 2)
         self.assertEqual(sorted(int(args[args.index('-smp') + 1])
                                 for args in nettools_boots), [1, 2])
+        nettools_logs = list(self.output.glob('kernel-tests.*/nettools.log'))
+        self.assertEqual(len(nettools_logs), 1)
+        self.assertIn('nettools self test done: 10 suites passed, 0 failed',
+                      nettools_logs[0].read_text())
 
     def test_real_runner_executes_nv_smp1_under_tcg(self):
         import json

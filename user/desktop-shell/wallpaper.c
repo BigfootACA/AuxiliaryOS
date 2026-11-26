@@ -2,7 +2,12 @@
 
 #include "wallpaper.h"
 #include <errno.h>
+#include <fcntl.h>
+#include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
 
 typedef struct wallpaper_rgb{
 	uint8_t r;
@@ -32,6 +37,161 @@ bool shell_wallpaper_power_save(
 	bool battery_present,bool charging,uint32_t percent
 ){
 	return battery_present&&!charging&&percent<=20U;
+}
+
+bool shell_wallpaper_power_save_state(
+	const shell_wallpaper_power_state*state
+){
+	if(!state)return true;
+	return shell_wallpaper_power_save(
+		state->battery_present,state->charging,state->percent
+	)||state->thermal_throttled||!state->display_on;
+}
+
+unsigned shell_wallpaper_runtime_step(
+	shell_wallpaper_runtime*runtime,uint64_t now_ms,
+	const shell_wallpaper_power_state*power
+){
+	if(!runtime||shell_wallpaper_power_save_state(power)){
+		if(runtime)runtime->next_frame_ms=0;
+		return SHELL_WALLPAPER_STEP_PAUSED;
+	}
+	if(runtime->next_frame_ms&&now_ms<runtime->next_frame_ms)
+		return SHELL_WALLPAPER_STEP_NONE;
+	runtime->next_frame_ms=now_ms+SHELL_WALLPAPER_LIVE_FRAME_MS;
+	return SHELL_WALLPAPER_STEP_DRAW|SHELL_WALLPAPER_STEP_PRESENT|
+		SHELL_WALLPAPER_STEP_SCHEDULE;
+}
+
+typedef struct shell_wallpaper_dirent{
+	uint64_t inode;
+	int64_t offset;
+	uint16_t record_length;
+	uint8_t type;
+	char name[];
+}shell_wallpaper_dirent;
+
+_Static_assert(offsetof(shell_wallpaper_dirent,name)==19,
+	"Linux getdents64 record layout");
+
+static int shell_wallpaper_read_number(const char*path,long long*number);
+
+static bool shell_wallpaper_class_any_nonzero(
+	const char*root,const char*class_name,const char*prefix,
+	const char*attribute,bool*found
+){
+	const size_t minimum=offsetof(shell_wallpaper_dirent,name)+1U;
+	char directory[256];
+	char*buffer;
+	ssize_t length;
+	int fd;
+	bool active=false;
+	int written;
+	if(!root||!class_name||!attribute||!found)return false;
+	written=snprintf(directory,sizeof(directory),"%s/class/%s",
+		root,class_name);
+	if(written<0||(size_t)written>=sizeof(directory))return false;
+	if((fd=open(directory,O_RDONLY|O_DIRECTORY|O_CLOEXEC))<0)return false;
+	buffer=malloc(2048U);
+	if(!buffer){(void)close(fd);return false;}
+	while((length=getdents64(fd,buffer,2048U))>0){
+		for(size_t offset=0;offset+minimum<=(size_t)length;){
+			shell_wallpaper_dirent*entry=(void*)(buffer+offset);
+			char path[512];
+			long long state;
+			size_t space;
+			if(entry->record_length<minimum||
+				entry->record_length>(size_t)length-offset)break;
+			offset+=entry->record_length;
+			space=entry->record_length-
+				offsetof(shell_wallpaper_dirent,name);
+			if(!memchr(entry->name,'\0',space)||entry->name[0]=='.'||
+				(prefix&&strncmp(entry->name,prefix,strlen(prefix))))continue;
+			written=snprintf(path,sizeof(path),"%s/%s/%s",directory,
+				entry->name,attribute);
+			if(written<0||(size_t)written>=sizeof(path)||
+				shell_wallpaper_read_number(path,&state)<0)continue;
+			*found=true;
+			if(state!=0)active=true;
+		}
+	}
+	free(buffer);
+	(void)close(fd);
+	return active;
+}
+
+static int shell_wallpaper_read_text(
+	const char*path,char*text,size_t size
+){
+	ssize_t length;
+	int fd,saved;
+	if(!path||!text||size<2){errno=EINVAL;return -1;}
+	if((fd=open(path,O_RDONLY|O_CLOEXEC))<0)return -1;
+	length=read(fd,text,size-1U);
+	saved=errno;
+	(void)close(fd);
+	if(length<0){errno=saved;return -1;}
+	while(length>0&&(text[length-1]=='\n'||text[length-1]=='\r'))length--;
+	text[length]=0;
+	return 0;
+}
+
+static int shell_wallpaper_read_number(const char*path,long long*number){
+	char text[64],*end;
+	if(shell_wallpaper_read_text(path,text,sizeof(text))<0)return -1;
+	errno=0;
+	*number=strtoll(text,&end,10);
+	if(errno||end==text||*end){errno=EINVAL;return -1;}
+	return 0;
+}
+
+bool shell_wallpaper_thermal_throttled(const char*root){
+	bool found=false;
+	if(!root)root="/sys";
+	return shell_wallpaper_class_any_nonzero(
+		root,"thermal","cooling_device","cur_state",&found
+	);
+}
+
+bool shell_wallpaper_display_on(const char*root){
+	bool found=false,off;
+	if(!root)root="/sys";
+	off=shell_wallpaper_class_any_nonzero(
+		root,"graphics","fb","blank",&found
+	);
+	off|=shell_wallpaper_class_any_nonzero(
+		root,"backlight",NULL,"bl_power",&found
+	);
+	return !found||!off;
+}
+
+bool shell_wallpaper_display_on_bus(int bus){
+	ipcbus_result listing={0};
+	bool found=false,on=true;
+	if(bus<0||ipcbus_list(bus,"/kernel/display/framebuffer",&listing)<0)
+		return true;
+	if(listing.status>=0)for(size_t index=0;
+		index<ipcbus_view_count(listing.value);index++){
+		ipcbus_view item=ipcbus_view_at(listing.value,index);
+		const char*name=ipcbus_view_string(
+			ipcbus_view_get(item,"name"),NULL
+		);
+		const char*path=ipcbus_view_string(
+			ipcbus_view_get(item,"path"),NULL
+		);
+		ipcbus_result state={0};
+		bool blanked;
+		if(!name||strcmp(name,"State")||!path||
+			ipcbus_read_property(bus,path,"State",&state)<0)continue;
+		if(state.status<0||!ipcbus_view_bool(
+			ipcbus_view_get(state.value,"blanked"),&blanked
+		)){ipcbus_result_release(bus,&state);continue;}
+		found=true;
+		if(blanked)on=false;
+		ipcbus_result_release(bus,&state);
+	}
+	ipcbus_result_release(bus,&listing);
+	return !found||on;
 }
 
 void shell_wallpaper_event_handle(
