@@ -247,6 +247,7 @@ struct nvme_controller{
 	bool enabled;
 	bool failed;
 	bool recovering;
+	bool stopping;
 #ifdef CONFIG_FULL_SELFTEST
 	nvme_test_wait_fn test_wait_hook;
 #endif

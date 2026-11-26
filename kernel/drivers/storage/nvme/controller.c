@@ -239,10 +239,14 @@ int nvme_queue_command_timeout(
 	uint16_t command_id=0;
 	int r;
 	if(unlikely(!q||!c||!command||!result))return EINVAL;
-	if(unlikely(!c->enabled))return ENODEV;
+	if(unlikely(c->stopping||!c->enabled))return ENODEV;
 	if(unlikely(c->failed&&!c->recovering))return EIO;
 	r=nvme_queue_command_raw(q,command,result,timeout_ms,0,NULL,&command_id);
 	if(r==ETIMEDOUT||r==EPROTO){
+		if(c->stopping){
+			c->failed=true;
+			return r;
+		}
 		if(c->namespace_count&&!c->recovering){
 			int recovery=nvme_timeout_recover(&c->failed,&c->recovering,c,
 				nvme_abort_timed_out,nvme_reset_timed_out,q->id,command_id);
@@ -351,6 +355,7 @@ int nvme_controller_reinitialize(nvme_controller*c){
 	int r;
 	if(!c||!c->bar||!c->admin.submission||!c->admin.completion||
 		!c->io.submission||!c->io.completion)return EINVAL;
+	if(c->stopping)return EBUSY;
 	if(!c->enabled)return ENODEV;
 	/* Hardware ownership remains ours until disable confirms RDY==0. */
 	if((r=nvme_disable(c))!=0){
@@ -384,6 +389,7 @@ int nvme_controller_start(nvme_controller*c){
 	uint16_t queue_depth;
 	int r;
 	if(unlikely(!c||!c->bar||!c->dma_device))return EINVAL;
+	c->stopping=false;
 	cap=c->capabilities=mmio_read64(c->bar+NVME_REG_CAP);
 	c->doorbell_stride=4U<<((cap>>32)&0xfU);
 	c->ready_timeout=(((cap>>24)&0xffU)*500U)?:NVME_TIMEOUT_MS;
@@ -447,7 +453,7 @@ int nvme_disk_passthru_identify(
 		if(namespace_id!=n->id)return EINVAL;
 	}else return ENOTSUP;
 	if((r=mutex_lock_uninterruptible(&c->controller_lock))!=0)return r;
-	if(c->failed||!c->enabled){
+	if(c->failed||!c->enabled||c->stopping){
 		mutex_unlock(&c->controller_lock);
 		return ENODEV;
 	}
@@ -486,23 +492,33 @@ int nvme_controller_quiesce(nvme_controller*c){
 int nvme_controller_stop(nvme_controller*c){
 	int r,disable_error=0;
 	if(unlikely(!c))return EINVAL;
+	if((r=mutex_lock_uninterruptible(&c->controller_lock))!=0)return r;
+	c->stopping=true;
+	mutex_unlock(&c->controller_lock);
+	/* Reject new I/O, then quiesce namespaces before stopping hardware. */
 	if((r=nvme_controller_quiesce(c))!=0)return r;
+	if((r=mutex_lock_uninterruptible(&c->controller_lock))!=0)return r;
+	if(c->bar&&c->enabled){
+		disable_error=nvme_disable(c);
+		if(!nvme_controller_release_allowed(c->enabled,disable_error)){
+			mutex_unlock(&c->controller_lock);
+			return disable_error;
+		}
+		c->enabled=false;
+	}
+	/* RDY is clear and namespaces are unpublished: release DMA ownership. */
 	for(unsigned i=0;i<c->namespace_count;i++)if(c->namespaces[i]){
 		free(c->namespaces[i]);
 		c->namespaces[i]=NULL;
 	}
 	c->namespace_count=0;
-	if(c->bar&&c->enabled){
-		disable_error=nvme_disable(c);
-		if(!nvme_controller_release_allowed(c->enabled,disable_error))
-			return disable_error;
-		c->enabled=false;
-	}
 	if(c->data_buffer)dma_free_coherent(c->dma_device,NVME_BOUNCE_SIZE,c->data_buffer,c->data_dma);
 	if(c->namespace_buffer)dma_free_coherent(c->dma_device,NVME_PAGE_SIZE,c->namespace_buffer,c->namespace_dma);
 	if(c->identify_buffer)dma_free_coherent(c->dma_device,NVME_PAGE_SIZE,c->identify_buffer,c->identify_dma);
 	nvme_queue_release(&c->io);
 	nvme_queue_release(&c->admin);
 	c->data_buffer=NULL,c->namespace_buffer=NULL,c->identify_buffer=NULL;
+	c->stopping=false;
+	mutex_unlock(&c->controller_lock);
 	return disable_error;
 }

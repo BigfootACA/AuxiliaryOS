@@ -24,6 +24,8 @@
 #include<kernel/task/syscall.h>
 #include<kernel/mm/vma.h>
 #include<kernel/mm/mmio.h>
+#include<kernel/soc/cpu.h>
+#include<platform.h>
 #include<kernel/fs/devtmpfs.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/time/timer.h>
@@ -31,6 +33,7 @@
 #include"../../drivers/storage/block/block-partition-private.h"
 #include"../../drivers/storage/block/virtio-block-private.h"
 #include"../../drivers/storage/nvme/nvme.h"
+#include"../../drivers/pci/pci-internal.h"
 #include"../../uefi/loader/uefi_loader.h"
 
 #undef TAG
@@ -196,16 +199,16 @@ static __attribute__((noinline)) void block_test_nvme_stop_ownership(void){
 	mmio_write32(regs+NVME_REG_CC,NVME_CC_ENABLE);
 	mmio_write32(regs+NVME_REG_CSTS,NVME_CSTS_READY);
 	r=nvme_controller_stop(&controller);
-	check(r==ETIMEDOUT&&controller.enabled&&
+	check(r==ETIMEDOUT&&controller.enabled&&controller.stopping&&
 		controller.data_buffer==buffer&&dma_device_has_mappings(&dma_device),
 		"retain NVMe DMA ownership when disable times out");
 	r=nvme_controller_stop(&controller);
-	check(r==ETIMEDOUT&&controller.enabled&&
+	check(r==ETIMEDOUT&&controller.enabled&&controller.stopping&&
 		controller.data_buffer==buffer&&dma_device_has_mappings(&dma_device),
 		"confirm NVMe RDY on a second stop with CC.EN already clear");
 	mmio_write32(regs+NVME_REG_CSTS,0);
 	r=nvme_controller_stop(&controller);
-	check(!r&&!controller.enabled&&!controller.data_buffer&&
+	check(!r&&!controller.enabled&&!controller.stopping&&!controller.data_buffer&&
 		!dma_device_has_mappings(&dma_device),
 		"release NVMe DMA after a retried stop confirms RDY clear");
 
@@ -229,7 +232,7 @@ static __attribute__((noinline)) void block_test_nvme_stop_ownership(void){
 	mmio_write32(plain_regs+NVME_REG_CC,NVME_CC_ENABLE);
 	mmio_write32(plain_regs+NVME_REG_CSTS,0);
 	r=nvme_controller_stop(&plain);
-	check(!r&&!plain.enabled,
+	check(!r&&!plain.enabled&&!plain.stopping,
 		"keep an unrelated NVMe controller on hardware status while a wait hook is active");
 	r=nvme_controller_reinitialize(&controller);
 	check(r==ETIMEDOUT&&controller.enabled&&controller.failed&&
@@ -274,14 +277,14 @@ static __attribute__((noinline)) void block_test_nvme_start_failure(void){
 	block_test_nvme_wait_active=&sim;
 	nvme_test_set_wait_hook(&controller,block_test_nvme_wait_hook);
 	r=nvme_controller_start(&controller);
-	check(r==ETIMEDOUT&&controller.enabled&&
+	check(r==ETIMEDOUT&&controller.enabled&&controller.stopping&&
 		dma_device_has_mappings(&dma_device),
 		"propagate NVMe start disable failure and retain queue ownership");
 	block_test_nvme_wait_active=NULL;
 	nvme_test_set_wait_hook(&controller,NULL);
 	mmio_write32(regs+NVME_REG_CSTS,0);
 	r=nvme_controller_stop(&controller);
-	check(!r&&!controller.enabled&&
+	check(!r&&!controller.enabled&&!controller.stopping&&
 		!dma_device_has_mappings(&dma_device),
 		"release NVMe start failure queues after RDY clears");
 }
@@ -302,12 +305,296 @@ static void block_test_nvme_dev_numbers(void){
 		"reject an NVMe minor range that overflows the device encoding");
 }
 
-static void block_test_nvme_quiesce(void){
+typedef struct block_nvme_recovery_race{
+	nvme_controller controller;
+	device dma_device;
+	uint8_t regs[0x40];
+	nvme_namespace*ns;
+	uint8_t identify_buffer[NVME_PAGE_SIZE];
+	uint32_t identify_result[4];
+	uint32_t version;
+	pci_driver driver;
+	pci_dev pdev;
+	completion recovery_entered;
+	completion recovery_release;
+	completion quiesce_started;
+	completion io_done;
+	completion quiesce_done;
+	bool recovery_paused;
+	bool recovery_finished;
+	bool stop_helpers;
+	bool stop_disable_called;
+	bool stop_disable_after_recovery;
+	unsigned hook_calls;
+	int io_result;
+	int quiesce_result;
+}block_nvme_recovery_race;
+
+static int block_test_nvme_recovery_wait(
+	nvme_controller*controller,uint32_t mask,uint32_t value
+){
+	block_nvme_recovery_race*race=container_of(controller,
+		block_nvme_recovery_race,controller);
+	if(mask!=NVME_CSTS_READY||value!=0)return NVME_TEST_WAIT_NORMAL;
+	if(__atomic_fetch_add(&race->hook_calls,1,__ATOMIC_ACQ_REL)==0U){
+		race->recovery_paused=true;
+		complete(&race->recovery_entered);
+		while(wait_for_completion(&race->recovery_release))task_yield();
+		return ETIMEDOUT;
+	}
+	race->stop_disable_called=true;
+	for(unsigned i=0;i<1000U&&
+		!__atomic_load_n(&race->recovery_finished,__ATOMIC_ACQUIRE);i++)
+		task_yield();
+	race->stop_disable_after_recovery=
+		__atomic_load_n(&race->recovery_finished,__ATOMIC_ACQUIRE);
+	return 0;
+}
+
+static int block_test_nvme_recovery_io_task(void*argument){
+	block_nvme_recovery_race*race=argument;
+	race->io_result=nvme_disk_passthru_identify(&race->ns->disk,1U,
+		NVME_IDENTIFY_NAMESPACE,race->identify_buffer,
+		sizeof(race->identify_buffer),race->identify_result,
+		&race->version,1U);
+	__atomic_store_n(&race->recovery_finished,true,__ATOMIC_RELEASE);
+	complete(&race->io_done);
+	return 0;
+}
+
+static int block_test_nvme_recovery_quiesce_task(void*argument){
+	block_nvme_recovery_race*race=argument;
+	complete(&race->quiesce_started);
+	race->quiesce_result=pci_quiesce_bound_device(&race->pdev);
+	complete(&race->quiesce_done);
+	return 0;
+}
+
+static int block_test_nvme_recovery_abort_task(void*argument){
+	block_nvme_recovery_race*race=argument;
+	nvme_completion*completion;
+	while(!__atomic_load_n(&race->controller.recovering,__ATOMIC_ACQUIRE))
+		if(__atomic_load_n(&race->stop_helpers,__ATOMIC_ACQUIRE))
+			return 0;
+		else task_yield();
+	while(__atomic_load_n(&race->controller.admin.submission_tail,
+		__ATOMIC_ACQUIRE)<2U)
+		if(__atomic_load_n(&race->stop_helpers,__ATOMIC_ACQUIRE))
+			return 0;
+		else task_yield();
+	completion=race->controller.admin.completion;
+	memzero(&completion[0],sizeof(completion[0]));
+	completion[0].command_id=nvme_le16(2);
+	completion[0].status=nvme_le16(3);
+	mem_barrier();
+	return 0;
+}
+
+static __attribute__((noinline)) void block_test_nvme_quiesce(void){
 	nvme_controller controller={0};
-	check(!nvme_controller_quiesce(&controller),
-		"quiesce an idle NVMe controller without retaining DMA mappings");
+	device dma_device={0};
+	uint8_t regs[0x40]={0};
+	pci_driver driver={0};
+	pci_dev pdev={0};
+	nvme_namespace*ns=zalloc(sizeof(*ns));
+	nvme_command command={0};
+	nvme_completion completion={0};
+	bio_vec vec={0};
+	bio request={0};
+	uint8_t data[512]={0};
+	dma_addr_t dma=UINT64_MAX;
+	void*buffer;
+	int r;
 	check(nvme_controller_stop(NULL)==EINVAL,
 		"reject a missing NVMe controller during unbind");
+	if(!ns||!(buffer=dma_alloc_coherent(&dma_device,NVME_PAGE_SIZE,&dma))){
+		check(false,"allocate an NVMe PCI quiesce fixture");
+		if(buffer)dma_free_coherent(&dma_device,NVME_PAGE_SIZE,buffer,dma);
+		free(ns);
+		return;
+	}
+	mutex_init(&controller.controller_lock,"nvme-pci-test");
+	controller.bar=regs,controller.dma_device=&dma_device,controller.enabled=true;
+	controller.ready_timeout=1,controller.data_buffer=buffer,controller.data_dma=dma;
+	if(!block_test_nvme_queues(&controller,&dma_device,2)){
+		check(false,"allocate NVMe PCI quiesce queues");
+		dma_free_coherent(&dma_device,NVME_PAGE_SIZE,buffer,dma);
+		free(ns);
+		return;
+	}
+	strlcpy(ns->disk.name,"nvme-r2-test",sizeof(ns->disk.name));
+	blk_queue_init(&ns->queue);
+	ns->controller=&controller,ns->id=1,ns->block_size=512;
+	ns->native_blocks=16;
+	ns->disk.dev=makedev(244,0),ns->disk.capacity=16;
+	ns->disk.logical_block_size=512;
+	ns->disk.queue=&ns->queue,ns->disk.ops=&nvme_block_ops;
+	ns->disk.private=ns,ns->disk.no_partition_scan=true;
+	if((r=add_disk(&ns->disk))!=0){
+		check(false,"register an NVMe namespace for PCI quiesce");
+		check(!nvme_controller_stop(&controller),
+			"release NVMe PCI quiesce fixture after add_disk failure");
+		free(ns);
+		return;
+	}
+	controller.namespace_count=1,controller.namespaces[0]=ns;
+	mmio_write32(regs+NVME_REG_CC,NVME_CC_ENABLE);
+	mmio_write32(regs+NVME_REG_CSTS,NVME_CSTS_READY);
+	driver.quiesce=nvme_quiesce;
+	pdev.dev=&dma_device,pdev.driver=&driver;
+	pci_set_drvdata(&pdev,&controller);
+	r=pci_quiesce_bound_device(&pdev);
+	check(r==ETIMEDOUT&&controller.stopping&&controller.enabled&&
+		controller.namespace_count==1&&!ns->disk.registered&&
+		controller.namespaces[0]==ns&&
+		controller.data_buffer==buffer&&dma_device_has_mappings(&dma_device),
+		"retain NVMe namespace and DMA when PCI quiesce disable times out");
+	vec=(bio_vec){.data=data,.len=sizeof(data)};
+	request=(bio){.op=BIO_READ,.bytes=sizeof(data),.vecs=&vec,.vec_count=1};
+	check(nvme_io_transfer(ns,&request)==ENODEV&&nvme_io_flush(ns)==ENODEV,
+		"reject NVMe I/O while PCI quiesce is stopping");
+	check(nvme_queue_command_timeout(&controller.io,&command,&completion,1)==ENODEV&&
+		nvme_controller_reinitialize(&controller)==EBUSY,
+		"block NVMe timeout recovery while PCI quiesce is stopping");
+	r=pci_quiesce_bound_device(&pdev);
+	check(r==ETIMEDOUT&&controller.enabled&&controller.namespaces[0]==ns&&
+		dma_device_has_mappings(&dma_device),
+		"confirm NVMe RDY when PCI quiesce is retried");
+	mmio_write32(regs+NVME_REG_CSTS,0);
+	r=pci_quiesce_bound_device(&pdev);
+	check(!r&&!controller.enabled&&!controller.stopping&&
+		!controller.namespace_count&&!controller.namespaces[0]&&
+		!controller.data_buffer&&!dma_device_has_mappings(&dma_device),
+		"complete NVMe PCI quiesce after RDY clears and release ownership once");
+	pci_set_drvdata(&pdev,NULL);
+	{
+		block_nvme_recovery_race*race=zalloc(sizeof(*race));
+		task*io_task=NULL,*quiesce_task=NULL,*abort_task=NULL;
+		bool io_started=false,quiesce_started=false,abort_started=false;
+		int task_code=0;
+		if(!race){
+			check(false,"allocate an NVMe timeout recovery race fixture");
+			return;
+		}
+		completion_init(&race->recovery_entered,"nvme-recovery-entered");
+		completion_init(&race->recovery_release,"nvme-recovery-release");
+		completion_init(&race->quiesce_started,"nvme-quiesce-started");
+		completion_init(&race->io_done,"nvme-recovery-io-done");
+		completion_init(&race->quiesce_done,"nvme-recovery-quiesce-done");
+		mutex_init(&race->controller.controller_lock,"nvme-recovery-test");
+		race->controller.bar=race->regs;
+		race->controller.dma_device=&race->dma_device;
+		race->controller.enabled=true;
+		race->controller.ready_timeout=1;
+		if(!block_test_nvme_queues(&race->controller,&race->dma_device,8)){
+			check(false,"allocate NVMe recovery race queues");
+			free(race);
+			return;
+		}
+		race->controller.data_buffer=dma_alloc_coherent(&race->dma_device,
+			NVME_PAGE_SIZE,&race->controller.data_dma);
+		race->ns=zalloc(sizeof(*race->ns));
+		if(!race->controller.data_buffer||!race->ns){
+			check(false,"allocate NVMe recovery race DMA and namespace");
+			(void)nvme_controller_stop(&race->controller);
+			free(race->ns);
+			free(race);
+			return;
+		}
+		strlcpy(race->ns->disk.name,"nvme-recovery-test",
+			sizeof(race->ns->disk.name));
+		blk_queue_init(&race->ns->queue);
+		race->ns->controller=&race->controller,race->ns->id=1;
+		race->ns->block_size=512,race->ns->native_blocks=16;
+		race->ns->disk.dev=makedev(244,1),race->ns->disk.capacity=16;
+		race->ns->disk.logical_block_size=512;
+		race->ns->disk.queue=&race->ns->queue;
+		race->ns->disk.ops=&nvme_block_ops;
+		race->ns->disk.private=race->ns;
+		race->ns->disk.no_partition_scan=true;
+		if(add_disk(&race->ns->disk)!=0){
+			check(false,"register NVMe recovery race namespace");
+			(void)nvme_controller_stop(&race->controller);
+			free(race->ns);
+			free(race);
+			return;
+		}
+		race->controller.namespace_count=1;
+		race->controller.namespaces[0]=race->ns;
+		mmio_write32(race->regs+NVME_REG_CC,NVME_CC_ENABLE);
+		mmio_write32(race->regs+NVME_REG_CSTS,NVME_CSTS_READY);
+		memset(race->controller.admin.completion,0,
+			race->controller.admin.depth*sizeof(nvme_completion));
+		race->driver.quiesce=nvme_quiesce;
+		race->pdev.dev=&race->dma_device,race->pdev.driver=&race->driver;
+		pci_set_drvdata(&race->pdev,&race->controller);
+		nvme_test_set_wait_hook(&race->controller,
+			block_test_nvme_recovery_wait);
+		io_task=task_create_kernel_ex("nvme-recovery-io",
+			block_test_nvme_recovery_io_task,race,
+			TASK_PRIORITY_DEFAULT,false);
+		abort_task=task_create_kernel_ex("nvme-recovery-abort",
+			block_test_nvme_recovery_abort_task,race,
+			TASK_PRIORITY_DEFAULT,false);
+		quiesce_task=task_create_kernel_ex("nvme-recovery-quiesce",
+			block_test_nvme_recovery_quiesce_task,race,
+			TASK_PRIORITY_DEFAULT,false);
+		if(!io_task||!abort_task||!quiesce_task){
+			check(false,"start the NVMe timeout recovery race tasks");
+			goto race_out;
+		}
+		if(task_start(abort_task)){
+			check(false,"start the NVMe timeout recovery abort helper");
+			goto race_out;
+		}
+		abort_started=true;
+		if(task_start(io_task)){
+			check(false,"start the NVMe timeout recovery I/O task");
+			goto race_out;
+		}
+		io_started=true;
+		wait_for_completion(&race->recovery_entered);
+		if(task_start(quiesce_task)){
+			check(false,"start the NVMe timeout recovery quiesce task");
+			goto race_out;
+		}
+		quiesce_started=true;
+		wait_for_completion(&race->quiesce_started);
+		task_msleep(20);
+		check(race->recovery_paused&&
+			!__atomic_load_n(&race->controller.stopping,__ATOMIC_ACQUIRE)&&
+			__atomic_load_n(&race->controller.enabled,__ATOMIC_ACQUIRE)&&
+			race->controller.namespace_count==1&&
+			race->ns->disk.registered&&race->controller.data_buffer&&
+			dma_device_has_mappings(&race->dma_device)&&
+			race->hook_calls==1U&&!race->stop_disable_called,
+			"hold NVMe stop before disable and DMA release while recovery is active");
+		complete(&race->recovery_release);
+		wait_for_completion(&race->io_done);
+		wait_for_completion(&race->quiesce_done);
+		check(race->io_result==ETIMEDOUT&&race->quiesce_result==0&&
+			race->stop_disable_called&&
+			race->stop_disable_after_recovery&&race->hook_calls==2U,
+			"order NVMe timeout recovery before quiesce disable");
+		check(!race->controller.enabled&&!race->controller.stopping&&
+			!race->controller.namespace_count&&!race->controller.data_buffer&&
+			!dma_device_has_mappings(&race->dma_device),
+			"release NVMe DMA only after recovery and disable complete");
+	race_out:
+		nvme_test_set_wait_hook(&race->controller,NULL);
+		__atomic_store_n(&race->stop_helpers,true,__ATOMIC_RELEASE);
+		if(race->recovery_paused)
+			complete(&race->recovery_release);
+		if(io_started)task_join(io_task,&task_code);
+		else if(io_task)task_free(io_task);
+		if(quiesce_started)task_join(quiesce_task,&task_code);
+		else if(quiesce_task)task_free(quiesce_task);
+		if(abort_started)task_join(abort_task,&task_code);
+		else if(abort_task)task_free(abort_task);
+		if(race->controller.namespace_count||race->controller.data_buffer)
+			(void)nvme_controller_stop(&race->controller);
+		free(race);
+	}
 }
 
 static void block_test_identity_lifetime(void){

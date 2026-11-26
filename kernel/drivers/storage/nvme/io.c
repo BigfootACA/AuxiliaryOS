@@ -74,6 +74,10 @@ int nvme_io_transfer(nvme_namespace*n,bio*b){
 	int r;
 	if(unlikely(!n||!b||!c||!n->block_size))return EINVAL;
 	if((r=mutex_lock_uninterruptible(&c->controller_lock))!=0)return r;
+	if(unlikely(c->stopping||!c->enabled||c->failed)){
+		r=ENODEV;
+		goto unlock;
+	}
 	if(unlikely(!b->bytes||b->bytes>c->max_transfer)){
 		r=E2BIG;
 		goto unlock;
@@ -116,6 +120,11 @@ int nvme_io_flush(nvme_namespace*n){
 	int r;
 	if(unlikely(!n||!n->controller))return EINVAL;
 	if((r=mutex_lock_uninterruptible(&n->controller->controller_lock))!=0)return r;
+	if(unlikely(n->controller->stopping||!n->controller->enabled||
+		n->controller->failed)){
+		mutex_unlock(&n->controller->controller_lock);
+		return ENODEV;
+	}
 	command.opcode=NVME_NVM_FLUSH;
 	command.nsid=nvme_le32(n->id);
 	r=nvme_submit_io(n,&command,0);
