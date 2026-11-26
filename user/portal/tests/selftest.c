@@ -1164,10 +1164,10 @@ static void file_chooser(void){
 	if(file)window_fake_accessibility_action(&display,file->id,
 		WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
 	pump(bus);
-	const struct window_accessibility_node*open=window_fake_accessibility_find(
+	const struct window_accessibility_node*open_button=window_fake_accessibility_find(
 		&display,"Open",WINDOW_ACCESSIBILITY_ROLE_BUTTON);
-	check(open!=NULL,"chooser exposes an Open action");
-	if(open)window_fake_accessibility_action(&display,open->id,
+	check(open_button!=NULL,"chooser exposes an Open action");
+	if(open_button)window_fake_accessibility_action(&display,open_button->id,
 		WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
 	for(unsigned i=0;i<8&&!chooser_result.done;i++)pump(bus);
 	check(chooser_result.done&&!chooser_result.error&&chooser_result.fd>=0&&
