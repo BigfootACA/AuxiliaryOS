@@ -124,6 +124,12 @@ struct aux_lv_window{
 	bool alive;
 	bool needs_present;
 	bool refresh_requested;
+	bool input_enabled;
+	bool frame_authority;
+	bool gpu_enabled;
+	bool screen_on;
+	uint64_t ambient_cookie;
+	uint32_t refresh_period_ms;
 	bool profile;
 	uint64_t profile_at,profile_flushes,profile_gpu_us,profile_copy_us,profile_damage_us,profile_total_us;
 	unsigned present_timeouts;
@@ -154,6 +160,7 @@ struct aux_lv_window{
 };
 
 static bool aux_lv_ready;
+static bool aux_lv_timers_paused;
 static aux_lv_window*aux_lv_windows;
 
 static uint64_t aux_lv_now_us(void){
@@ -242,6 +249,7 @@ int aux_lv_init(void){
 	if(aux_lv_ready)return 0;
 	lv_init();
 	(void)aux_lv_gfx2d_init();
+	aux_lv_timers_paused=false;
 	aux_lv_ready=true;
 	return 0;
 }
@@ -249,6 +257,7 @@ int aux_lv_init(void){
 void aux_lv_deinit(void){
 	if(!aux_lv_ready)return;
 	lv_deinit();
+	aux_lv_timers_paused=false;
 	aux_lv_ready=false;
 }
 
@@ -257,6 +266,7 @@ void aux_lv_tick(uint32_t milliseconds){
 }
 
 uint32_t aux_lv_timer_handler(void){
+	if(aux_lv_timers_paused)return AUX_LV_IDLE_WAIT_MS;
 	return lv_timer_handler();
 }
 
@@ -342,9 +352,9 @@ flush_complete:
 	 * exists. Mark ready before the damage call so a re-entered refresh cannot
 	 * spin on this thread. PARTIAL copies into the window first.
 	 */
-	window->needs_present=true;
+	window->needs_present=window->frame_authority&&!window->skip_flush_damage;
 	lv_display_flush_ready(display);
-	if(!window->skip_flush_damage)
+	if(window->needs_present)
 		(void)gui_window_client_damage(&window->client,&damage,0);
 	if(window->profile){
 		uint64_t end=aux_lv_now_us();
@@ -788,6 +798,10 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 	window->alive=true;
 	if(options->eink_policy&&gui_window_client_set_output_eink(&window->client,true)<0)
 		goto fail;
+	window->input_enabled=!options->no_input;
+	window->frame_authority=true;
+	window->screen_on=!options->start_hidden;
+	window->refresh_period_ms=LV_DEF_REFR_PERIOD;
 	const char*profile=getenv("AUX_LV_GFX2D_PROFILE");
 	window->profile=profile&&strcmp(profile,"0");
 	if(window->profile)window->profile_at=aux_lv_now_us();
@@ -803,7 +817,10 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 		lv_display_add_event_cb(window->display,aux_lv_render_stats,LV_EVENT_RENDER_START,window);
 		lv_display_add_event_cb(window->display,aux_lv_render_stats,LV_EVENT_RENDER_READY,window);
 	}
-	if(!options->activity)aux_lv_gfx2d_display_attach(window->display,&window->client);
+	if(!options->activity){
+		aux_lv_gfx2d_display_attach(window->display,&window->client);
+		window->gpu_enabled=aux_lv_gfx2d_active((void*)window->display);
+	}
 	lv_display_set_color_format(window->display,LV_COLOR_FORMAT_ARGB8888);
 	lv_display_set_dpi(
 		window->display,(int32_t)(options->dpi?options->dpi:LV_DPI_DEF)
@@ -1041,6 +1058,7 @@ int aux_lv_window_present(aux_lv_window*window){
 	int result=0;
 	if(!window||!window->alive){errno=EINVAL;return -1;}
 	if(window->client.activity&&!window->client.mapping)return 0;
+	if(!window->frame_authority){window->needs_present=false;return 0;}
 	if(!window->needs_present){
 		aux_lv_window_sync_accessibility(window);
 		return 0;
@@ -1082,6 +1100,7 @@ int aux_lv_window_present_full(aux_lv_window*window){
 	int result=0;
 	if(!window||!window->alive){errno=EINVAL;return -1;}
 	if(window->client.activity&&!window->client.mapping)return 0;
+	if(!window->frame_authority){errno=ESTALE;return -1;}
 	if(window->present_interval_ms&&window->present_at_valid){
 		uint64_t now_ms,elapsed;
 		clock_gettime(CLOCK_MONOTONIC,&now);
@@ -1504,8 +1523,102 @@ void aux_lv_window_set_present_interval(aux_lv_window*window,unsigned millisecon
 	window->present_interval_ms=milliseconds;
 }
 
+bool aux_lv_window_refresh_enabled(const aux_lv_window*window){
+	lv_timer_t*timer;
+	if(!window||!window->display)return false;
+	timer=lv_display_get_refr_timer(window->display);
+	return timer&&!lv_timer_get_paused(timer);
+}
+
+int aux_lv_window_set_refresh_period(aux_lv_window*window,uint32_t period_ms){
+	lv_timer_t*timer;
+	if(!window||!window->display||!period_ms){errno=EINVAL;return -1;}
+	timer=lv_display_get_refr_timer(window->display);
+	if(!timer){errno=ENODEV;return -1;}
+	lv_timer_set_period(timer,period_ms);
+	window->refresh_period_ms=period_ms;
+	return 0;
+}
+
+uint32_t aux_lv_window_refresh_period(const aux_lv_window*window){
+	return window?window->refresh_period_ms:0;
+}
 void aux_lv_window_skip_flush_damage(aux_lv_window*window,bool skip){
 	if(window)window->skip_flush_damage=skip;
+}
+
+bool aux_lv_window_flush_damage_skipped(const aux_lv_window*window){
+	return window&&window->skip_flush_damage;
+}
+
+int aux_lv_window_set_timers_paused(bool paused){
+	if(aux_lv_timers_paused==paused)return 0;
+	lv_timer_enable(!paused);
+	aux_lv_timers_paused=paused;
+	return 0;
+}
+
+bool aux_lv_window_timers_paused(void){
+	return aux_lv_timers_paused;
+}
+
+int aux_lv_window_cancel_input(aux_lv_window*window){
+	if(!window||!window->alive){errno=EINVAL;return -1;}
+	window->click_pending=false;
+	window->motion_pending=false;
+	aux_lv_pointer_cancel(window,window->pointer_pressed);
+	aux_lv_keyboard_reset(window);
+	return 0;
+}
+
+int aux_lv_window_set_input_enabled(aux_lv_window*window,bool enabled){
+	if(!window||!window->alive){errno=EINVAL;return -1;}
+	if(window->input_enabled==enabled)return 0;
+	if(!enabled&&aux_lv_window_cancel_input(window)<0)return -1;
+	window->input_enabled=enabled;
+	return 0;
+}
+
+bool aux_lv_window_input_enabled(const aux_lv_window*window){
+	return window&&window->input_enabled;
+}
+
+int aux_lv_window_set_frame_authority(aux_lv_window*window,bool enabled){
+	if(!window||!window->alive){errno=EINVAL;return -1;}
+	if(!enabled)window->needs_present=false;
+	window->frame_authority=enabled;
+	return 0;
+}
+
+bool aux_lv_window_frame_authority(const aux_lv_window*window){
+	return window&&window->frame_authority;
+}
+
+int aux_lv_window_set_gpu_enabled(aux_lv_window*window,bool enabled){
+	if(!window||!window->alive||!window->display){errno=EINVAL;return -1;}
+	if(window->gpu_enabled==enabled)return 0;
+	if(enabled){
+		aux_lv_gfx2d_display_attach(window->display,&window->client);
+		if(!aux_lv_gfx2d_active(window->display)){errno=ENOTSUP;return -1;}
+	}else aux_lv_gfx2d_display_destroy(window->display);
+	window->gpu_enabled=enabled;
+	return 0;
+}
+
+bool aux_lv_window_gpu_enabled(const aux_lv_window*window){
+	return window&&window->gpu_enabled;
+}
+
+int aux_lv_window_set_screen_on(aux_lv_window*window,bool on){
+	if(!window||!window->alive){errno=EINVAL;return -1;}
+	if(window->screen_on==on)return 0;
+	if(gui_window_client_set_visible(&window->client,on,++window->ambient_cookie)<0)return -1;
+	window->screen_on=on;
+	return 0;
+}
+
+bool aux_lv_window_screen_on(const aux_lv_window*window){
+	return window&&window->screen_on;
 }
 
 int aux_lv_window_resize(aux_lv_window*window,uint32_t width,uint32_t height,uint64_t cookie){
@@ -1710,6 +1823,7 @@ static int aux_lv_dispatch_input_event(
 	if(!aux_lv_event_keeps_motion(window,event))aux_lv_flush_motion(window);
 	if(window->event_observer)
 		window->event_observer(window->event_opaque,window,event);
+	if(!window->input_enabled&&aux_lv_event_is_input(event->type))return 0;
 	if(event->type==WINDOW_EVENT_ACCESSIBILITY_ACTION){
 		lv_obj_t*screen=window->display?lv_display_get_screen_active(window->display):NULL;
 		if(window->accessibility&&screen)

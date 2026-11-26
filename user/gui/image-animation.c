@@ -7,6 +7,7 @@
 #include<time.h>
 
 struct gui_image_animation_player{
+	struct gui_image_animation_player*next;
 	lv_obj_t*image;
 	lv_timer_t*timer;
 	gui_image_animation_view view;
@@ -17,7 +18,14 @@ struct gui_image_animation_player{
 	uint32_t remaining_ms;
 	bool playing;
 	bool finished;
+	bool resume_after_ambient;
 };
+
+static gui_image_animation_player*gui_animation_players;
+static unsigned gui_animation_pause_depth;
+
+static void gui_animation_pause_now(gui_image_animation_player*player);
+static void gui_animation_resume_now(gui_image_animation_player*player,uint64_t now_ms);
 
 static uint64_t gui_animation_now_ms(void){
 	struct timespec now;
@@ -147,6 +155,9 @@ gui_image_animation_player*gui_image_animation_player_create_at(
 	gui_animation_show_frame(player,0);
 	if(!player->playing)lv_timer_pause(player->timer);
 	memset(view,0,sizeof(*view));
+	player->next=gui_animation_players;
+	gui_animation_players=player;
+	if(gui_animation_pause_depth&&player->playing)gui_animation_pause_now(player);
 	return player;
 }
 
@@ -169,17 +180,13 @@ void gui_image_animation_player_advance(gui_image_animation_player*player,uint64
 	}else if(player->timer)lv_timer_set_period(player->timer,player->remaining_ms);
 }
 
-void gui_image_animation_player_pause(gui_image_animation_player*player){
+static void gui_animation_pause_now(gui_image_animation_player*player){
 	if(!player||!player->playing)return;
 	player->playing=false;
 	if(player->timer)lv_timer_pause(player->timer);
 }
 
-void gui_image_animation_player_resume(gui_image_animation_player*player){
-	gui_image_animation_player_resume_at(player,gui_animation_now_ms());
-}
-
-void gui_image_animation_player_resume_at(gui_image_animation_player*player,uint64_t now_ms){
+static void gui_animation_resume_now(gui_image_animation_player*player,uint64_t now_ms){
 	if(!player||player->finished||player->view.frame_count<2U)return;
 	player->playing=true;
 	player->last_ms=now_ms;
@@ -189,8 +196,51 @@ void gui_image_animation_player_resume_at(gui_image_animation_player*player,uint
 	}
 }
 
-void gui_image_animation_player_destroy(gui_image_animation_player*player){
+void gui_image_animation_player_pause(gui_image_animation_player*player){
 	if(!player)return;
+	player->resume_after_ambient=false;
+	gui_animation_pause_now(player);
+}
+
+void gui_image_animation_player_resume(gui_image_animation_player*player){
+	gui_image_animation_player_resume_at(player,gui_animation_now_ms());
+}
+
+void gui_image_animation_player_resume_at(gui_image_animation_player*player,uint64_t now_ms){
+	if(!player||player->finished||player->view.frame_count<2U)return;
+	if(gui_animation_pause_depth)return;
+	gui_animation_resume_now(player,now_ms);
+}
+
+void gui_image_animation_pause_all(void){
+	if(gui_animation_pause_depth++>0)return;
+	for(gui_image_animation_player*player=gui_animation_players;player;player=player->next){
+		if(!player->playing)continue;
+		player->resume_after_ambient=true;
+		gui_animation_pause_now(player);
+	}
+}
+
+void gui_image_animation_resume_all(void){
+	uint64_t now_ms;
+	if(!gui_animation_pause_depth||--gui_animation_pause_depth)return;
+	now_ms=gui_animation_now_ms();
+	for(gui_image_animation_player*player=gui_animation_players;player;player=player->next){
+		if(!player->resume_after_ambient)continue;
+		player->resume_after_ambient=false;
+		gui_animation_resume_now(player,now_ms);
+	}
+}
+
+bool gui_image_animation_ambient_paused(void){
+	return gui_animation_pause_depth!=0;
+}
+
+void gui_image_animation_player_destroy(gui_image_animation_player*player){
+	gui_image_animation_player**link;
+	if(!player)return;
+	for(link=&gui_animation_players;*link&&*link!=player;link=&(*link)->next);
+	if(*link==player)*link=player->next;
 	if(player->timer)lv_timer_delete(player->timer);
 	lv_image_set_src(player->image,NULL);
 	free(player->descriptors);

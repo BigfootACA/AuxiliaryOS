@@ -112,7 +112,22 @@ extern void aux_lv_window_set_disable_animations(aux_lv_window*window,bool disab
 extern void aux_lv_window_become_default(aux_lv_window*window);
 extern void aux_lv_window_set_refresh(aux_lv_window*window,bool enabled);
 extern void aux_lv_window_set_present_interval(aux_lv_window*window,unsigned milliseconds);
+extern bool aux_lv_window_refresh_enabled(const aux_lv_window*window);
+extern int aux_lv_window_set_refresh_period(aux_lv_window*window,uint32_t period_ms);
+extern uint32_t aux_lv_window_refresh_period(const aux_lv_window*window);
 extern void aux_lv_window_skip_flush_damage(aux_lv_window*window,bool skip);
+extern bool aux_lv_window_flush_damage_skipped(const aux_lv_window*window);
+extern int aux_lv_window_set_timers_paused(bool paused);
+extern bool aux_lv_window_timers_paused(void);
+extern int aux_lv_window_set_input_enabled(aux_lv_window*window,bool enabled);
+extern bool aux_lv_window_input_enabled(const aux_lv_window*window);
+extern int aux_lv_window_cancel_input(aux_lv_window*window);
+extern int aux_lv_window_set_frame_authority(aux_lv_window*window,bool enabled);
+extern bool aux_lv_window_frame_authority(const aux_lv_window*window);
+extern int aux_lv_window_set_gpu_enabled(aux_lv_window*window,bool enabled);
+extern bool aux_lv_window_gpu_enabled(const aux_lv_window*window);
+extern int aux_lv_window_set_screen_on(aux_lv_window*window,bool on);
+extern bool aux_lv_window_screen_on(const aux_lv_window*window);
 /* Resizes the window; LVGL draws into the buffer it gets in place of the old one, which goes. */
 extern int aux_lv_window_resize(aux_lv_window*window,uint32_t width,uint32_t height,uint64_t cookie);
 extern void aux_lv_window_inject_pointer(

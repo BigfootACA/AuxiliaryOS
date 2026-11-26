@@ -25,6 +25,10 @@ extern gui_image_animation_player*gui_image_animation_player_create_at(
 extern void gui_image_animation_player_pause(gui_image_animation_player*player);
 extern void gui_image_animation_player_resume(gui_image_animation_player*player);
 extern void gui_image_animation_player_resume_at(gui_image_animation_player*player,uint64_t now_ms);
+/* Pause only players that were running and restore that set on resume. */
+extern void gui_image_animation_pause_all(void);
+extern void gui_image_animation_resume_all(void);
+extern bool gui_image_animation_ambient_paused(void);
 extern void gui_image_animation_player_destroy(gui_image_animation_player*player);
 extern uint32_t gui_image_animation_player_frame(const gui_image_animation_player*player);
 extern bool gui_image_animation_player_playing(const gui_image_animation_player*player);

@@ -117,6 +117,21 @@ static void test_pause(void){
 		if(parent)lv_obj_delete(parent);
 		return;
 	}
+	gui_image_animation_pause_all();
+	check(!gui_image_animation_player_playing(player),
+		"ambient pauses running animation players");
+	gui_image_animation_player_advance(player,500);
+	check(gui_image_animation_player_frame(player)==0,
+		"ambient pause prevents timer advancement");
+	gui_image_animation_resume_all();
+	check(gui_image_animation_player_playing(player),
+		"ambient exit resumes players that were running before entry");
+	gui_image_animation_player_pause(player);
+	gui_image_animation_pause_all();
+	gui_image_animation_resume_all();
+	check(!gui_image_animation_player_playing(player),
+		"ambient exit preserves players already paused by their owner");
+	gui_image_animation_player_resume_at(player,0);
 	gui_image_animation_player_advance(player,10);
 	gui_image_animation_player_pause(player);
 	check(!gui_image_animation_player_playing(player)&&

@@ -28,6 +28,7 @@ target-user-gui-lvgl += $(O)/user/gui/gesture.c.o
 target-user-gui-lvgl += $(O)/user/gui/safe-area.c.o
 target-user-gui-lvgl += $(O)/user/gui/eink.c.o
 target-user-gui-lvgl += $(O)/user/gui/watch-ambient.c.o
+target-user-gui-lvgl += $(O)/user/gui/watch-ambient-lvgl.c.o
 target-user-gui-lvgl += $(O)/user/gui/i18n.c.o
 target-user-gui-lvgl += $(O)/user/gui/lvgl-fonts.c.o
 target-user-gui-lvgl += $(O)/user/gui/lvgl-material.c.o
@@ -134,6 +135,11 @@ target-flags-user-gui-lvgl-xml.c.o += $(target-flags-user-gui-lvgl-xml-base.c.o)
 target-flags-user-gui-lvgl-evdev.c.o += \
 	-I$(TOPDIR)/include
 target-flags-user-gui-lvgl-app-host.c.o += \
+	-DLV_CONF_INCLUDE_SIMPLE \
+	-DLV_LVGL_H_INCLUDE_SIMPLE \
+	-I$(TOPDIR)/libs/lvgl \
+	-I$(TOPDIR)/libs/lvgl/src
+target-flags-user-gui-watch-ambient-lvgl.c.o += \
 	-DLV_CONF_INCLUDE_SIMPLE \
 	-DLV_LVGL_H_INCLUDE_SIMPLE \
 	-I$(TOPDIR)/libs/lvgl \

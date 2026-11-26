@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include<gui/lvgl-window.h>
+#include<gui/watch-ambient-lvgl.h>
 #include<gui/lvgl-dialog.h>
 #include<gui/lvgl-evdev.h>
 #include<gui/lvgl-material.h>
@@ -20,6 +21,8 @@
 #include<linux/input-event-codes.h>
 #include"window-fake.h"
 #include"../lvgl-accessibility.h"
+
+static void mock_reset(void);
 
 /* Long enough for a changed accessibility tree to come due. */
 #define AUX_LV_TEST_SETTLE_MS 300
@@ -148,6 +151,62 @@ static void test_direct_evdev_key(aux_lv_window*window,lv_obj_t*textarea){
 		"direct evdev routes keyboard input when no custom key handler is installed");
 	aux_lv_evdev_close(&input);
 	close(pipes[1]);
+}
+
+static void test_watch_ambient_lvgl(void){
+	struct aux_lv_window_create options={
+		.width=240,.height=240,.title="ambient",
+		.ops=&window_fake_ops,.ops_opaque=&mock,
+	};
+	gui_watch_ambient_policy policy={
+		.width=240,.height=240,.scene_width=80,.scene_height=24,
+		.update_period_ms=60000,.movement_period_ms=120000,
+		.movement_step_px=4,.safe_inset_px=8,
+	};
+	gui_watch_ambient_state state;
+	gui_watch_ambient_lvgl_binding binding;
+	gui_watch_ambient_event event;
+	aux_lv_window*window;
+	uint64_t generation;
+
+	mock_reset();
+	window=aux_lv_window_create(&options);
+	check(window!=NULL,"ambient binds to an LVGL window");
+	if(!window)return;
+	check(gui_watch_ambient_init(&state,&policy,0)==0&&
+		gui_watch_ambient_bind_lvgl(&state,&binding,window,NULL,NULL,NULL)==0,
+		"ambient captures the LVGL window resource state");
+	check(gui_watch_ambient_enter(&state)==0&&
+		aux_lv_window_refresh_period(window)==policy.update_period_ms&&
+		aux_lv_window_flush_damage_skipped(window)&&
+		aux_lv_window_timers_paused()&&!aux_lv_window_input_enabled(window)&&
+		aux_lv_window_frame_authority(window),
+		"ambient lowers refresh and stops ordinary LVGL work");
+	{
+		int result=gui_watch_ambient_tick(&state,0,&event);
+		check(result==0&&event.update,
+			"ambient tick reaches the LVGL renderer");
+		check(mock.presents>1,"ambient renderer submits a full LVGL frame");
+		check(mock.pixels&&((uint32_t*)mock.pixels)[0]==UINT32_C(0xff000000),
+			"ambient renderer paints an opaque-black frame");
+	}
+	generation=gui_watch_ambient_generation(&state);
+	check(gui_watch_ambient_signal(&state,GUI_WATCH_AMBIENT_SIGNAL_SCREEN_OFF,
+		generation,&event)==0&&!aux_lv_window_screen_on(window)&&
+		!aux_lv_window_frame_authority(window),
+		"LVGL screen-off revokes input and frame authority");
+	generation=gui_watch_ambient_generation(&state);
+	check(gui_watch_ambient_signal(&state,GUI_WATCH_AMBIENT_SIGNAL_SCREEN_ON,
+		generation,&event)==0&&aux_lv_window_screen_on(window)&&
+		aux_lv_window_frame_authority(window),
+		"LVGL screen-on restores the suspended ambient scene");
+	generation=gui_watch_ambient_generation(&state);
+	check(gui_watch_ambient_leave(&state,generation)==0&&
+		aux_lv_window_refresh_period(window)==LV_DEF_REFR_PERIOD&&
+		!aux_lv_window_flush_damage_skipped(window)&&!aux_lv_window_timers_paused()&&
+		aux_lv_window_input_enabled(window),
+		"leaving ambient restores the LVGL resource snapshot");
+	aux_lv_window_destroy(window);
 }
 
 static void button_clicked(lv_event_t*event){
@@ -2278,6 +2337,7 @@ int main(int argc,char**argv){
 	test_shared_pending_present();
 	test_direct_frame();
 	test_render_paths();
+	test_watch_ambient_lvgl();
 	if(failures){
 		printf("%u lvgl selftest failure(s)\n",failures);
 		return 1;

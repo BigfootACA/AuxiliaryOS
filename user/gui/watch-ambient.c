@@ -4,7 +4,9 @@
 #include<errno.h>
 #include<limits.h>
 #include<stddef.h>
+#include<ipcbus.h>
 #include<string.h>
+#include<unistd.h>
 
 static bool ambient_policy_valid(const gui_watch_ambient_policy*policy){
 	uint64_t inset;
@@ -22,8 +24,91 @@ static bool ambient_policy_valid(const gui_watch_ambient_policy*policy){
 		inset+(uint64_t)policy->scene_height<=policy->height;
 }
 
+static bool ambient_hooks_valid(const gui_watch_ambient_hooks*hooks);
+
+int gui_watch_ambient_bind(gui_watch_ambient_state*state,
+	const gui_watch_ambient_hooks*hooks,void*opaque){
+	if(!state||!state->initialized||!ambient_hooks_valid(hooks)){
+		errno=EINVAL;
+		return -1;
+	}
+	state->hooks=*hooks;
+	state->hooks_opaque=opaque;
+	return 0;
+}
+
 static uint64_t ambient_deadline(uint64_t now,uint32_t period){
 	return now>UINT64_MAX-period?UINT64_MAX:now+period;
+}
+
+static bool ambient_hooks_valid(const gui_watch_ambient_hooks*hooks){
+	return hooks&&hooks->refresh&&hooks->damage&&hooks->timers&&
+		hooks->animations&&hooks->gpu&&hooks->input&&hooks->frame_authority&&
+		hooks->cancel_pending_input&&hooks->screen&&hooks->refresh_period&&
+		hooks->render&&hooks->restore_scene;
+}
+
+static int ambient_resource_set(
+	gui_watch_ambient_state*state,gui_watch_ambient_resources target
+){
+	gui_watch_ambient_resources before=state->resources;
+	unsigned index;
+	for(index=0;index<9U;index++){
+		bool old_value,new_value;
+		uint32_t old_period=0,new_period=0;
+		int result;
+		switch(index){
+		case 0:old_value=state->resources.refresh_enabled;new_value=target.refresh_enabled;break;
+		case 1:old_value=state->resources.damage_skipped;new_value=target.damage_skipped;break;
+		case 2:old_value=state->resources.timers_paused;new_value=target.timers_paused;break;
+		case 3:old_value=state->resources.animations_paused;new_value=target.animations_paused;break;
+		case 4:old_value=state->resources.gpu_held;new_value=target.gpu_held;break;
+		case 5:old_value=state->resources.input_enabled;new_value=target.input_enabled;break;
+		case 6:old_value=state->resources.frame_authority;new_value=target.frame_authority;break;
+		case 7:old_value=state->resources.screen_on;new_value=target.screen_on;break;
+		default:
+			old_period=state->resources.refresh_period_ms;
+			new_period=target.refresh_period_ms;
+			old_value=new_value=false;
+			break;
+		}
+		if(index==8U?old_period==new_period:old_value==new_value)continue;
+		switch(index){
+		case 0:result=state->hooks.refresh(state->hooks_opaque,new_value);break;
+		case 1:result=state->hooks.damage(state->hooks_opaque,new_value);break;
+		case 2:result=state->hooks.timers(state->hooks_opaque,new_value);break;
+		case 3:result=state->hooks.animations(state->hooks_opaque,new_value);break;
+		case 4:result=state->hooks.gpu(state->hooks_opaque,new_value);break;
+		case 5:result=state->hooks.input(state->hooks_opaque,new_value);break;
+		case 6:result=state->hooks.frame_authority(state->hooks_opaque,new_value);break;
+		case 7:result=state->hooks.screen(state->hooks_opaque,new_value);break;
+		default:result=state->hooks.refresh_period(state->hooks_opaque,new_period);break;
+		}
+		if(result<0){
+			int saved=errno;
+			(void)ambient_resource_set(state,before);
+			errno=saved;
+			return -1;
+		}
+		switch(index){
+		case 0:state->resources.refresh_enabled=new_value;break;
+		case 1:state->resources.damage_skipped=new_value;break;
+		case 2:state->resources.timers_paused=new_value;break;
+		case 3:state->resources.animations_paused=new_value;break;
+		case 4:state->resources.gpu_held=new_value;break;
+		case 5:state->resources.input_enabled=new_value;break;
+		case 6:state->resources.frame_authority=new_value;break;
+		case 7:state->resources.screen_on=new_value;break;
+		default:state->resources.refresh_period_ms=new_period;break;
+		}
+	}
+	return 0;
+}
+
+static uint64_t ambient_next_generation(gui_watch_ambient_state*state){
+	state->generation=state->generation>=(uint64_t)INT64_MAX?1U:state->generation+1U;
+	if(!state->generation)state->generation=1U;
+	return state->generation;
 }
 
 static int32_t ambient_axis(uint32_t range,uint32_t step,uint32_t phase){
@@ -46,6 +131,11 @@ int gui_watch_ambient_init(
 	state->next_movement_ms=now_ms;
 	state->x=(int32_t)policy->safe_inset_px;
 	state->y=(int32_t)policy->safe_inset_px;
+	state->generation=1U;
+	state->resources=(gui_watch_ambient_resources){
+		.refresh_enabled=true,.gpu_held=true,.input_enabled=true,.screen_on=true,
+		.frame_authority=true,.refresh_period_ms=16U,
+	};
 	state->initialized=true;
 	return 0;
 }
@@ -54,10 +144,20 @@ int gui_watch_ambient_tick(
 	gui_watch_ambient_state*state,uint64_t now_ms,gui_watch_ambient_event*event
 ){
 	const gui_watch_ambient_policy*policy;
+	uint64_t old_update,old_movement,old_last;
+	uint32_t old_phase;
+	int32_t old_x,old_y;
 	uint32_t range_x,range_y;
 	if(!state||!event||!state->initialized){errno=EINVAL;return -1;}
+	if(!state->active||state->suspended){errno=ESTALE;return -1;}
 	if(now_ms<state->last_ms){errno=ESTALE;return -1;}
 	memset(event,0,sizeof(*event));
+	event->generation=state->generation;
+	old_update=state->next_update_ms;
+	old_movement=state->next_movement_ms;
+	old_last=state->last_ms;
+	old_phase=state->phase;
+	old_x=state->x,old_y=state->y;
 	policy=&state->policy;
 	if(now_ms>=state->next_update_ms){
 		event->update=true;
@@ -79,6 +179,18 @@ int gui_watch_ambient_tick(
 	event->y=state->y;
 	event->next_update_ms=state->next_update_ms;
 	event->next_movement_ms=state->next_movement_ms;
+	if(event->update||event->moved){
+		if(state->hooks.render(state->hooks_opaque,event,gui_watch_ambient_background_argb())<0){
+			int saved=errno;
+			state->next_update_ms=old_update;
+			state->next_movement_ms=old_movement;
+			state->last_ms=old_last;
+			state->phase=old_phase;
+			state->x=old_x, state->y=old_y;
+			errno=saved;
+			return -1;
+		}
+	}
 	return 0;
 }
 
@@ -97,4 +209,334 @@ bool gui_watch_ambient_position_valid(
 	max_y=(uint64_t)policy->height-policy->scene_height-policy->safe_inset_px;
 	return x>=(int32_t)policy->safe_inset_px&&y>=(int32_t)policy->safe_inset_px&&
 		(uint64_t)x<=max_x&&(uint64_t)y<=max_y;
+}
+
+int gui_watch_ambient_set_resources(
+	gui_watch_ambient_state*state,const gui_watch_ambient_resources*resources
+){
+	if(!state||!state->initialized||!ambient_hooks_valid(&state->hooks)||
+		!resources||state->active||state->locked){
+		errno=EINVAL;
+		return -1;
+	}
+	state->resources=*resources;
+	state->have_saved=false;
+	state->have_screen_saved=false;
+	return 0;
+}
+
+int gui_watch_ambient_enter(gui_watch_ambient_state*state){
+	gui_watch_ambient_resources target;
+	if(!state||!state->initialized||!ambient_hooks_valid(&state->hooks)){
+		errno=EINVAL;
+		return -1;
+	}
+	if(state->locked){errno=EBUSY;return -1;}
+	if(state->active)return 0;
+	if(!state->resources.screen_on||!state->resources.frame_authority){
+		errno=EBUSY;
+		return -1;
+	}
+	state->saved_resources=state->resources;
+	state->have_saved=true;
+	target=state->resources;
+	target.refresh_enabled=true;
+	target.refresh_period_ms=state->policy.update_period_ms;
+	target.damage_skipped=true;
+	target.timers_paused=true;
+	target.animations_paused=true;
+	target.gpu_held=false;
+	target.input_enabled=false;
+	if(ambient_resource_set(state,target)<0){
+		state->have_saved=false;
+		return -1;
+	}
+	state->active=true;
+	state->suspended=false;
+	state->screen_off=false;
+	ambient_next_generation(state);
+	return 0;
+}
+
+int gui_watch_ambient_leave(gui_watch_ambient_state*state,uint64_t generation){
+	gui_watch_ambient_resources ambient_resources;
+	if(!state||!state->initialized||!ambient_hooks_valid(&state->hooks)){
+		errno=EINVAL;
+		return -1;
+	}
+	if(generation!=state->generation){errno=ESTALE;return -1;}
+	if(state->locked){errno=EACCES;return -1;}
+	if(!state->active)return 0;
+	if(!state->have_saved){errno=EIO;return -1;}
+	ambient_resources=state->resources;
+	if(ambient_resource_set(state,state->saved_resources)<0)return -1;
+	if(state->hooks.restore_scene(state->hooks_opaque)<0){
+		int saved=errno;
+		(void)ambient_resource_set(state,ambient_resources);
+		errno=saved;
+		return -1;
+	}
+	state->active=false;
+	state->suspended=false;
+	state->screen_off=false;
+	state->have_saved=false;
+	state->have_screen_saved=false;
+	ambient_next_generation(state);
+	return 0;
+}
+
+int gui_watch_ambient_signal(
+	gui_watch_ambient_state*state,gui_watch_ambient_input signal,uint64_t generation,
+	gui_watch_ambient_event*event
+){
+	gui_watch_ambient_resources target;
+	gui_watch_ambient_resources locked_resources;
+	if(!state||!event||!state->initialized){errno=EINVAL;return -1;}
+	memset(event,0,sizeof(*event));
+	if(generation!=state->generation){errno=ESTALE;return -1;}
+	event->generation=state->generation;
+	switch(signal){
+	case GUI_WATCH_AMBIENT_SIGNAL_SCREEN_OFF:
+		if(!state->active&&!state->locked){errno=ESTALE;return -1;}
+		if(state->screen_off)return 0;
+		state->screen_saved_resources=state->resources;
+		state->screen_saved_active=state->active;
+		state->screen_saved_locked=state->locked;
+		state->have_screen_saved=true;
+		if(state->hooks.cancel_pending_input(state->hooks_opaque)<0){
+			state->have_screen_saved=false;
+			return -1;
+		}
+		target=state->resources;
+		target.input_enabled=false;
+		target.frame_authority=false;
+		target.screen_on=false;
+		if(ambient_resource_set(state,target)<0){state->have_screen_saved=false;return -1;}
+		state->screen_off=true;
+		state->suspended=true;
+		ambient_next_generation(state);
+		event->generation=state->generation;
+		return 0;
+	case GUI_WATCH_AMBIENT_SIGNAL_SCREEN_ON:
+		if(!state->screen_off)return 0;
+		if(!state->have_screen_saved){errno=EIO;return -1;}
+		if(ambient_resource_set(state,state->screen_saved_resources)<0)return -1;
+		state->screen_off=false;
+		state->suspended=false;
+		state->active=state->screen_saved_active;
+		state->locked=state->screen_saved_locked;
+		state->have_screen_saved=false;
+		ambient_next_generation(state);
+		event->generation=state->generation;
+		return 0;
+	case GUI_WATCH_AMBIENT_SIGNAL_TOUCH:
+	case GUI_WATCH_AMBIENT_SIGNAL_KEY:
+	case GUI_WATCH_AMBIENT_SIGNAL_NOTIFICATION:
+		if(!state->active||state->locked||state->screen_off||state->suspended){errno=ESTALE;return -1;}
+		if(gui_watch_ambient_leave(state,generation)<0)return -1;
+		event->wake=true;
+		event->retired=true;
+		event->generation=state->generation;
+		return 0;
+	case GUI_WATCH_AMBIENT_SIGNAL_LOCK:
+		if(!state->active||state->screen_off||state->suspended){errno=ESTALE;return -1;}
+		if(state->hooks.cancel_pending_input(state->hooks_opaque)<0)return -1;
+		target=state->resources;
+		target.input_enabled=false;
+		target.frame_authority=false;
+		if(ambient_resource_set(state,target)<0)return -1;
+		state->active=false;
+		state->locked=true;
+		ambient_next_generation(state);
+		event->retired=true;
+		event->generation=state->generation;
+		return 0;
+	case GUI_WATCH_AMBIENT_SIGNAL_UNLOCK:
+		if(!state->locked||state->screen_off){errno=ESTALE;return -1;}
+		if(!state->have_saved){errno=EIO;return -1;}
+		locked_resources=state->resources;
+		if(ambient_resource_set(state,state->saved_resources)<0)return -1;
+		if(state->hooks.restore_scene(state->hooks_opaque)<0){
+			int saved=errno;
+			(void)ambient_resource_set(state,locked_resources);
+			errno=saved;
+			return -1;
+		}
+		state->locked=false;
+		state->have_saved=false;
+		ambient_next_generation(state);
+		event->generation=state->generation;
+		return 0;
+	default:errno=EINVAL;return -1;
+	}
+}
+
+uint64_t gui_watch_ambient_generation(const gui_watch_ambient_state*state){
+	return state&&state->initialized?state->generation:0;
+}
+
+bool gui_watch_ambient_active(const gui_watch_ambient_state*state){
+	return state&&state->initialized&&state->active;
+}
+
+static ipcbus_value*ambient_ipc_state_value(const gui_watch_ambient_state*state){
+	ipcbus_value*value=ipcbus_value_map();
+	if(!value)return NULL;
+	ipcbus_value_set(value,"active",ipcbus_value_bool(state->active));
+	ipcbus_value_set(value,"locked",ipcbus_value_bool(state->locked));
+	ipcbus_value_set(value,"suspended",ipcbus_value_bool(state->suspended));
+	ipcbus_value_set(value,"screenOff",ipcbus_value_bool(state->screen_off));
+	ipcbus_value_set(value,"generation",ipcbus_value_int((int64_t)state->generation));
+	ipcbus_value_set(value,"refresh",ipcbus_value_bool(state->resources.refresh_enabled));
+	ipcbus_value_set(value,"damageSkipped",ipcbus_value_bool(state->resources.damage_skipped));
+	ipcbus_value_set(value,"timersPaused",ipcbus_value_bool(state->resources.timers_paused));
+	ipcbus_value_set(value,"animationsPaused",ipcbus_value_bool(state->resources.animations_paused));
+	ipcbus_value_set(value,"gpuHeld",ipcbus_value_bool(state->resources.gpu_held));
+	ipcbus_value_set(value,"inputEnabled",ipcbus_value_bool(state->resources.input_enabled));
+	ipcbus_value_set(value,"screenOn",ipcbus_value_bool(state->resources.screen_on));
+	ipcbus_value_set(value,"frameAuthority",ipcbus_value_bool(state->resources.frame_authority));
+	ipcbus_value_set(value,"refreshPeriodMs",
+		ipcbus_value_int(state->resources.refresh_period_ms));
+	return value;
+}
+
+int gui_watch_ambient_ipc_sync(gui_watch_ambient_ipc*server){
+	ipcbus_value*value;
+	int result;
+	if(!server||server->state_property<0||!server->state){errno=EINVAL;return -1;}
+	if(!(value=ambient_ipc_state_value(server->state))){errno=ENOMEM;return -1;}
+	result=ipcbus_property_set(server->state_property,value);
+	ipcbus_value_free(value);
+	return result;
+}
+
+static int32_t ambient_ipc_action(int bus,ipcbus_call*call,
+	const ipcbus_message*message,void*opaque,bool enter){
+	gui_watch_ambient_ipc*server=opaque;
+	ipcbus_view view;
+	int64_t generation;
+	(void)bus;(void)call;
+	if(!server||!message||message->uid!=server->authorized_uid)return -EACCES;
+	view=message->value.at?ipcbus_view_get(message->value,"generation"):(ipcbus_view){0};
+	if(enter){
+		if(view.at&&(!ipcbus_view_int(view,&generation)||generation<0||
+			(uint64_t)generation!=gui_watch_ambient_generation(server->state)))return -ESTALE;
+		if(gui_watch_ambient_enter(server->state)<0)return -errno;
+		return gui_watch_ambient_ipc_sync(server)<0?-errno:0;
+	}
+	if(!view.at||!ipcbus_view_int(view,&generation)||generation<0)return -EINVAL;
+	if(gui_watch_ambient_leave(server->state,(uint64_t)generation)<0)return -errno;
+	return gui_watch_ambient_ipc_sync(server)<0?-errno:0;
+}
+
+static int32_t ambient_ipc_enter(
+	int bus,ipcbus_call*call,const ipcbus_message*message,void*opaque
+){
+	return ambient_ipc_action(bus,call,message,opaque,true);
+}
+
+static int32_t ambient_ipc_leave(
+	int bus,ipcbus_call*call,const ipcbus_message*message,void*opaque
+){
+	return ambient_ipc_action(bus,call,message,opaque,false);
+}
+
+int gui_watch_ambient_ipc_start(
+	gui_watch_ambient_ipc*server,int bus,gui_watch_ambient_state*state,uid_t authorized_uid
+){
+	ipcbus_value*value;
+	if(!server||bus<0||!state||!state->initialized){errno=EINVAL;return -1;}
+	if(authorized_uid!=geteuid()){errno=EACCES;return -1;}
+	memset(server,0,sizeof(*server));
+	server->bus=bus;
+	server->state_property=server->events_channel=server->enter_method=server->leave_method=-1;
+	server->state=state;
+	server->authorized_uid=authorized_uid;
+	if(!(value=ambient_ipc_state_value(state))){errno=ENOMEM;goto fail;}
+	server->state_property=ipcbus_create_property(bus,GUI_WATCH_AMBIENT_IPC_PATH,
+		GUI_WATCH_AMBIENT_STATE_PROPERTY,IPCBUS_PROP_READONLY,value,NULL,NULL);
+	ipcbus_value_free(value);
+	if(server->state_property<0)goto fail;
+	server->events_channel=ipcbus_create_channel(bus,GUI_WATCH_AMBIENT_IPC_PATH,
+		GUI_WATCH_AMBIENT_EVENTS_CHANNEL);
+	if(server->events_channel<0)goto fail;
+	server->enter_method=ipcbus_create_method(bus,GUI_WATCH_AMBIENT_IPC_PATH,
+		GUI_WATCH_AMBIENT_ENTER_METHOD,ambient_ipc_enter,server);
+	if(server->enter_method<0)goto fail;
+	server->leave_method=ipcbus_create_method(bus,GUI_WATCH_AMBIENT_IPC_PATH,
+		GUI_WATCH_AMBIENT_LEAVE_METHOD,ambient_ipc_leave,server);
+	if(server->leave_method<0)goto fail;
+	if(ipcbus_chmod(server->state_property,0400)<0||
+		ipcbus_chmod(server->events_channel,0400)<0||
+		ipcbus_chmod(server->enter_method,0700)<0||
+		ipcbus_chmod(server->leave_method,0700)<0)goto fail;
+	return 0;
+fail:
+	{
+		int saved=errno;
+		gui_watch_ambient_ipc_stop(server);
+		errno=saved;
+	}
+	return -1;
+}
+
+void gui_watch_ambient_ipc_stop(gui_watch_ambient_ipc*server){
+	if(!server)return;
+	if(server->state&&server->state->active)
+		(void)gui_watch_ambient_leave(server->state,server->state->generation);
+	if(server->leave_method>=0)(void)ipcbus_close(server->leave_method);
+	if(server->enter_method>=0)(void)ipcbus_close(server->enter_method);
+	if(server->events_channel>=0)(void)ipcbus_close(server->events_channel);
+	if(server->state_property>=0)(void)ipcbus_close(server->state_property);
+	server->leave_method=server->enter_method=server->events_channel=server->state_property=-1;
+	server->state=NULL;
+}
+
+int gui_watch_ambient_ipc_frame(
+	gui_watch_ambient_ipc*server,const gui_watch_ambient_event*event
+){
+	ipcbus_value*value;
+	int result;
+	if(!server||server->events_channel<0||!event||!server->state){errno=EINVAL;return -1;}
+	if(!server->state->active||server->state->suspended||
+		event->generation!=server->state->generation){errno=ESTALE;return -1;}
+	if(!(value=ipcbus_value_map())){errno=ENOMEM;return -1;}
+	ipcbus_value_set(value,"epoch",ipcbus_value_int((int64_t)event->generation));
+	ipcbus_value_set(value,"kind",ipcbus_value_string("frame"));
+	ipcbus_value_set(value,"subject",ipcbus_value_string("ambient"));
+	ipcbus_value_set(value,"request",ipcbus_value_int(0));
+	ipcbus_value_set(value,"update",ipcbus_value_bool(event->update));
+	ipcbus_value_set(value,"moved",ipcbus_value_bool(event->moved));
+	result=ipcbus_send_channel(server->events_channel,value);
+	ipcbus_value_free(value);
+	return result;
+}
+
+int gui_watch_ambient_ipc_signal(
+	gui_watch_ambient_ipc*server,gui_watch_ambient_input signal,uint64_t generation,
+	gui_watch_ambient_event*event
+){
+	const char*kind;
+	ipcbus_value*value;
+	int result;
+	if(!server||!event){errno=EINVAL;return -1;}
+	if(gui_watch_ambient_signal(server->state,signal,generation,event)<0)return -1;
+	if(gui_watch_ambient_ipc_sync(server)<0)return -1;
+	switch(signal){
+	case GUI_WATCH_AMBIENT_SIGNAL_TOUCH:
+	case GUI_WATCH_AMBIENT_SIGNAL_KEY:
+	case GUI_WATCH_AMBIENT_SIGNAL_NOTIFICATION:
+		kind="wake";
+		break;
+	default:
+		return 0;
+	}
+	if(!(value=ipcbus_value_map())){errno=ENOMEM;return -1;}
+	ipcbus_value_set(value,"epoch",ipcbus_value_int((int64_t)event->generation));
+	ipcbus_value_set(value,"kind",ipcbus_value_string(kind));
+	ipcbus_value_set(value,"subject",ipcbus_value_string("ambient"));
+	ipcbus_value_set(value,"request",ipcbus_value_int(0));
+	result=ipcbus_send_channel(server->events_channel,value);
+	ipcbus_value_free(value);
+	return result;
 }
