@@ -367,6 +367,16 @@ static void lz4_zstd_tests(void){
 	check(decode_raw(legacy,compress_lz4_legacy_hello,
 		sizeof(compress_lz4_legacy_hello)-1,out,sizeof(out),&used,NULL)==
 		EBADMSG,"truncated lz4 legacy block");
+	uint8_t multi_legacy[sizeof(compress_lz4_legacy_hello)*2];
+	size_t multi_size=sizeof(compress_lz4_legacy_hello)*2-5;
+	memcpy(multi_legacy,compress_lz4_legacy_hello,
+		sizeof(compress_lz4_legacy_hello));
+	memcpy(multi_legacy+sizeof(compress_lz4_legacy_hello),
+		compress_lz4_legacy_hello+4,sizeof(compress_lz4_legacy_hello)-5);
+	check(decode_raw(legacy,multi_legacy,multi_size,out,sizeof(out),&used,NULL)==
+		EBADMSG&&used==strlen(compress_text)&&
+		!memcmp(out,compress_text,used),
+		"truncated lz4 legacy final block after complete blocks");
 	uint8_t chunked[sizeof(compress_lz4_legacy_hello)+4];
 	memcpy(chunked,compress_lz4_legacy_hello,sizeof(compress_lz4_legacy_hello));
 	memcpy(chunked+sizeof(compress_lz4_legacy_hello),

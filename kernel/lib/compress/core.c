@@ -582,6 +582,8 @@ int compressor_stream_finish(compressor_stream*s,compressor_io*io,compressor_ste
 			if((r=s->codec->ops->finish(s->codec_ctx,io,step,&end)))
 				return stream_fail(s,r);
 			if(!end)return stream_fail(s,EBADMSG);
+			if((r=s->desc->ops->finish_boundary(s,io)))
+				return stream_fail(s,r);
 			s->codec_end=true;
 			s->state=COMPRESSOR_STREAM_DONE;
 			*step=COMPRESSOR_STEP_DONE;
