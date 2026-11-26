@@ -932,7 +932,8 @@ static int fastrpc_pool_allocation(const fastrpc_direct_config *config,
 	if (!config || !allocation)
 		return EINVAL;
 	if (config->region_fixed) {
-		if (config->region_size > config->alloc_end - config->alloc_start)
+		if (config->alloc_end < config->alloc_start ||
+		    config->region_size > config->alloc_end - config->alloc_start)
 			return ERANGE;
 		*allocation = config->region_size;
 		return 0;
@@ -1017,9 +1018,15 @@ int fastrpc_test_fixed_pool_allocation(void)
 		.region_fixed = true,
 	};
 	size_t allocation;
+	fastrpc_direct_config invalid = config;
 
-	return fastrpc_pool_allocation(&config, &allocation) ?:
-		(allocation == config.region_size ? 0 : EINVAL);
+	if (fastrpc_pool_allocation(&config, &allocation) ||
+	    allocation != config.region_size)
+		return EIO;
+	invalid.alloc_start = UINT64_C(0x90200000);
+	invalid.alloc_end = UINT64_C(0x90000000);
+	return fastrpc_pool_allocation(&invalid, &allocation) == ERANGE ?
+		0 : EIO;
 }
 
 static int fastrpc_pool_init(fastrpc_channel *channel,
