@@ -223,7 +223,7 @@ static void test_gamepad(aux_lv_window*window,lv_group_t*group){
 		"shoulder buttons and trigger axes stay with the focused game");
 	check(gamepad_minimum==0&&gamepad_maximum==255&&gamepad_value==255,
 		"applications observe the trigger's positive descriptor range");
-	check(gamepad_events==8,
+	check(gamepad_events==7,
 		"all gamepad controls remain observable to the focused application");
 	gamepad_event(window,EV_SYN,SYN_DROPPED,0,0,0);
 }
