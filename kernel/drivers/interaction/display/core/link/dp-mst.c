@@ -133,6 +133,7 @@ static int mst_transaction(struct display_dp_mst *mst,
 
 	if (request[0] == DISPLAY_DP_MST_CLEAR_PAYLOAD_TABLE) {
 		header.broadcast = true;
+		header.path = true;
 		header.lcr = 6;
 	}
 	error = display_dp_mst_encode_chunk(&header, request, length, wire,

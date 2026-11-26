@@ -98,6 +98,8 @@ static int fixture_reply(struct mst_fixture *fixture)
 	reply[0] = request[0];
 	switch (request[0]) {
 	case DISPLAY_DP_MST_CLEAR_PAYLOAD_TABLE:
+		if (!fixture->request.header.broadcast || !fixture->request.header.path)
+			fixture->invalid = true;
 		fixture->response_size = 1;
 		break;
 	case DISPLAY_DP_MST_LINK_ADDRESS:
