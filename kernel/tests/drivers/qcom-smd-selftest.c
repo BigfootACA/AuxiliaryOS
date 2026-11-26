@@ -50,6 +50,8 @@ typedef struct smd_notify_fixture{
 	qcom_smd_edge edge;
 	completion ran;
 	int result;
+	unsigned hook_calls;
+	bool observed_removing;
 }smd_notify_fixture;
 
 static unsigned passed,failed;
@@ -186,17 +188,25 @@ static void removing_notify_work(work_struct*work){
 
 static void notify_teardown_hook(qcom_smd_edge*edge){
 	smd_notify_fixture*fixture=container_of(edge,smd_notify_fixture,edge);
-	fixture->result=qcom_smd_edge_notify(edge);
+	fixture->hook_calls++;
+	if(fixture->hook_calls==1U)
+		fixture->result=qcom_smd_edge_notify(edge);
 }
 
 static void smd_notify_removal_case(void){
 	smd_notify_fixture fixture={0};
+	qcom_smd_channel channel={0};
 	completion_init(&fixture.ran,"smd-removing-notify");
 	spinlock_init(&fixture.edge.lock);
 	INIT_WORK(&fixture.edge.work,removing_notify_work);
-	fixture.edge.removing=true;
-	check(qcom_smd_edge_notify(&fixture.edge)==ENODEV,
-		"an SMD IRQ notification is rejected after edge removal starts");
+	fixture.edge.channels=&channel;
+	channel.edge=&fixture.edge;
+	channel.removing=true;
+	fixture.edge.teardown_hook=notify_teardown_hook;
+	check(qcom_smd_unregister_edge(&fixture.edge)==EBUSY,
+		"teardown publishes removal before the edge work cancellation");
+	check(fixture.hook_calls>=1U&&fixture.result==ENODEV,
+		"a teardown notification is rejected after edge removal starts");
 	check(wait_for_completion_timeout(&fixture.ran,TEST_TIMEOUT_MS)==ETIMEDOUT,
 		"an SMD IRQ cannot queue work on a removing edge");
 	(void)cancel_work_sync(&fixture.edge.work);
@@ -214,8 +224,9 @@ static void smd_notify_rollback_case(void){
 	fixture.edge.teardown_hook=notify_teardown_hook;
 	check(qcom_smd_unregister_edge(&fixture.edge)==EBUSY,
 		"an SMD edge rollback reports a retained busy channel");
-	check(fixture.result==ENODEV,
-		"rollback notification sees removal state under the edge lock");
+	fixture.observed_removing=fixture.edge.removing;
+	check(fixture.hook_calls>=2U&&!fixture.observed_removing,
+		"rollback clears removal under the edge lock before IRQ reenable");
 	check(wait_for_completion_timeout(&fixture.ran,TEST_TIMEOUT_MS)==ETIMEDOUT,
 		"rollback notification does not queue work");
 	(void)cancel_work_sync(&fixture.edge.work);
