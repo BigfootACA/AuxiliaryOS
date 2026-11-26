@@ -67,10 +67,12 @@ typedef struct arm64_emulated_pmu{
 	uint32_t user_access;
 	unsigned selected;
 	arm64_emulated_pmu_level level;
+	bool available;
 	bool initialized;
 }arm64_emulated_pmu;
 
 extern bool arm64_emulated_pmu_decode(uint16_t encoding,arm64_emulated_pmu_register*reg);
+extern bool arm64_emulated_pmu_host_present(void);
 /* True for every PMU System-register encoding that MDCR_EL2.TPM can trap,
  * including registers this cycle-only model intentionally leaves undefined.
  */

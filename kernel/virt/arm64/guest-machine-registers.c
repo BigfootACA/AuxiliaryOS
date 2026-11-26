@@ -31,6 +31,7 @@ int arm64_guest_pmu_access(
 ){
 	arm64_emulated_pmu_register target;
 	if(!arm64_emulated_pmu_is_register(reg))return ENOENT;
+	if(!pmu->available)return arm64_guest_machine_undefined(state);
 	if(!arm64_emulated_pmu_decode(reg,&target))return arm64_guest_machine_undefined(state);
 	bool user=(state->pstate&15)==ARM64_NATIVE_PSTATE_EL0;
 	uint64_t value=rt==31?0:state->x[rt];

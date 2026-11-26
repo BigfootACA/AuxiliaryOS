@@ -91,12 +91,21 @@ bool efi_vm_exit_continue(efi_execution*image,efi_status*status){
 		*status=EFI_INVALID_PARAMETER;
 		goto fail;
 	}
-	if(!efi_execution_retained_activate(exit->runtime)){
+	if(!efi_domain_runtime_phase_enter(domain,EFI_DOMAIN_EXITING,EFI_DOMAIN_RUNTIME)){
+		*status=EFI_ABORTED;
+		goto fail;
+	}
+#ifdef CONFIG_SELFTEST
+	if(domain->vm_test_activation_failure){
+		domain->vm_test_activation_failure=false;
+		efi_domain_runtime_phase_restore(domain,EFI_DOMAIN_EXITING);
 		*status=EFI_DEVICE_ERROR;
 		goto fail;
 	}
-	if(!efi_domain_runtime_phase_enter(domain,EFI_DOMAIN_EXITING,EFI_DOMAIN_RUNTIME)){
-		*status=EFI_ABORTED;
+#endif
+	if(!efi_execution_retained_activate(exit->runtime)){
+		efi_domain_runtime_phase_restore(domain,EFI_DOMAIN_EXITING);
+		*status=EFI_DEVICE_ERROR;
 		goto fail;
 	}
 	efi_provider_discovery_stop(domain);

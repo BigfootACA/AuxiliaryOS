@@ -304,8 +304,15 @@ hyp_vcpu_run_common:
 	save_hyp tpidr_el2, NHYP_TPIDR
 	save_hyp hstr_el2, NHYP_HSTR
 	save_hyp mdscr_el1, NHYP_MDSCR
+	str xzr, [x20, #NHYP_VALUE(NHYP_PMU)]
+	mrs x1, id_aa64dfr0_el1
+	ubfx x1, x1, #8, #4
+	cbz x1, .Lvcpu_save_no_pmu
+	mov x1, #1
+	str x1, [x20, #NHYP_VALUE(NHYP_PMU)]
 	save_hyp pmuserenr_el0, NHYP_PMUSER
 	save_hyp pmselr_el0, NHYP_PMSELR
+.Lvcpu_save_no_pmu:
 	tst x22, #NFEAT_NV_FAULT_TRAPS
 	b.eq .Lvcpu_save_no_fault_traps
 	save_hyp S3_4_C1_C1_4, NHYP_HFGRTR
@@ -362,12 +369,15 @@ hyp_vcpu_run_common:
 	bic x1, x1, #MDCR_TDE
 .Lvcpu_debug_trap:
 	msr mdcr_el2, x1
+	ldr x1, [x20, #NHYP_VALUE(NHYP_PMU)]
+	cbz x1, .Lvcpu_guest_no_pmu
 	/* Keep physical EL0 PMU access enabled only so MDCR_EL2.TPM can
 	 * deliver it to this EL2 bank; the frontend owns the guest view.
 	 * Leave CR/ER clear because QEMU checks them before TPM. */
 	mov x1, #GUEST_PMUSERENR
 	msr pmuserenr_el0, x1
 	msr pmselr_el0, xzr
+.Lvcpu_guest_no_pmu:
 	mov x1, #0xffff
 	msr hstr_el2, x1
 	tst x22, #NFEAT_NV_FAULT_TRAPS

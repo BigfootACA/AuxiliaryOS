@@ -119,6 +119,12 @@ static void trap_tests(void){
 		undefined_at(&state,UINT64_C(0x2000),UINT64_C(0x8200)),
 		"an unsupported programmable counter injects undefined instead of a host error");
 	arm64_emulated_pmu_init(&pmu,0,3,1);
+	pmu.available=false;
+	reset_guest_state(&state,ARM64_NATIVE_PSTATE_EL0);
+	check(!arm64_guest_pmu_access(&pmu,&state,pmccntr,5,false)&&
+		undefined_at(&state,UINT64_C(0x2000),UINT64_C(0x8400)),
+		"a guest PMU access becomes undefined when the host has no PMU");
+	pmu.available=true;
 	check(!arm64_emulated_pmu_write(&pmu,ARM64_EMULATED_PMCR,0,
 		ARM64_EMULATED_PMCR_ENABLE|ARM64_EMULATED_PMCR_DIVIDE|
 		ARM64_EMULATED_PMCR_EXPORT|ARM64_EMULATED_PMCR_RESET_EVENTS|
@@ -131,6 +137,18 @@ static void trap_tests(void){
 
 static int model_selftest(void){
 	passed=failed=0;
+	if(!arm64_emulated_pmu_host_present()){
+		arm64_emulated_pmu pmu;
+		arm64_native_state state;
+		check(!arm64_emulated_pmu_init(&pmu,0,3,1)&&!pmu.available,
+			"a host without PMUv3 advertises no virtual PMU");
+		reset_guest_state(&state,ARM64_NATIVE_PSTATE_EL0);
+		check(!arm64_guest_pmu_access(&pmu,&state,ARM64_CPU_SYSREG(3,3,9,13,0),5,false)&&
+			undefined_at(&state,UINT64_C(0x2000),UINT64_C(0x8400)),
+			"a no-PMU host delivers guest PMU access as undefined");
+		log_info("ARM64 virtual PMU self test done: %u passed, %u failed",passed,failed);
+		return failed?EIO:0;
+	}
 	model_tests();
 	trap_tests();
 	log_info("ARM64 virtual PMU self test done: %u passed, %u failed",passed,failed);

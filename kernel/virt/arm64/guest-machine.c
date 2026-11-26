@@ -148,7 +148,7 @@ int arm64_guest_machine_start(arm64_guest_machine*machine,const arm64_emulated_p
 		if(error)bank->id=0;
 		else arm64_guest_cpu_set_debug_id(machine->model,bank->id);
 	}
-	arm64_guest_cpu_set_pmu_id(machine->model);
+	arm64_guest_cpu_set_pmu_id(machine->model,machine->pmu.available);
 	return error==ENOTSUP?0:error;
 }
 

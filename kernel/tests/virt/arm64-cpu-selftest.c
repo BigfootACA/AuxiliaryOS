@@ -40,9 +40,12 @@ static void cpu_model(void){
 	check(!arm64_guest_cpu_read(model,GUEST_MMFR0,&value),"read address-space capabilities");
 	check(arm64_guest_cpu_write(model,GUEST_MMFR0,(value&~UINT64_C(0xf0))|0x10)==EINVAL,"reject reserved ASID width encoding");
 	check(!arm64_guest_cpu_read(model,GUEST_DFR0,&value)&&!value,"unowned debug and PMU are hidden");
-	arm64_guest_cpu_set_pmu_id(model);
+	arm64_guest_cpu_set_pmu_id(model,true);
 	check(!arm64_guest_cpu_read(model,GUEST_DFR0,&value)&&((value>>8)&15)==1&&
 		!((value>>12)&0xf)&&!((value>>24)&0xf),"owned PMU is PMUv3 with no debug or event counters");
+	arm64_guest_cpu_set_pmu_id(model,false);
+	check(!arm64_guest_cpu_read(model,GUEST_DFR0,&value)&&!((value>>8)&15),
+		"a host without PMUv3 keeps guest PMU hidden");
 	check(!arm64_guest_cpu_read(model,GUEST_PFR1,&value)&&!value,"unowned MTE/SME are hidden");
 	check(!arm64_guest_cpu_read(model,GUEST_ISAR2,&value)&&!value,"unowned PAuth is hidden");
 	check(!arm64_guest_cpu_read(model,GUEST_ISAR0,&original),"read instruction features");

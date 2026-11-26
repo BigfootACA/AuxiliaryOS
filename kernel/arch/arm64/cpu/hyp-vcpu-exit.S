@@ -354,8 +354,11 @@ DECL_ASM_FUNC(hyp_vcpu_exit)
 	restore_hyp vpidr_el2, NHYP_VPIDR
 	restore_hyp vmpidr_el2, NHYP_VMPIDR
 	restore_hyp mdcr_el2, NHYP_MDCR
+	ldr x1, [x20, #NHYP_VALUE(NHYP_PMU)]
+	cbz x1, .Lguest_restore_no_pmu
 	restore_hyp pmuserenr_el0, NHYP_PMUSER
 	restore_hyp pmselr_el0, NHYP_PMSELR
+.Lguest_restore_no_pmu:
 	restore_hyp hstr_el2, NHYP_HSTR
 	tst x23, #NFEAT_NV_FAULT_TRAPS
 	b.eq .Lguest_restore_no_fault_traps

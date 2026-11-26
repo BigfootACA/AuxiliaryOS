@@ -5,6 +5,7 @@
 #include<arch/arm64/native-virt.h>
 #include<arch/arm64/hyp.h>
 #include<arch/arm64/virt-cpu.h>
+#include<arch/arm64/emulated-pmu.h>
 #include<reference/esr.h>
 #include<kernel/core/log.h>
 #include<kernel/core/irq.h>
@@ -405,7 +406,7 @@ static int native_selftest(void){
 	if(check(!result,"create an owned VM, pinned guest memory and EL2 vCPU")){
 		basic_tests(fixture);
 		timer_entry_tests(fixture);
-		pmu_tests(fixture);
+		if(arm64_emulated_pmu_host_present())pmu_tests(fixture);
 		isolation_tests(fixture);
 		deadline_tests(fixture);
 		maintenance_deadline_tests(fixture);

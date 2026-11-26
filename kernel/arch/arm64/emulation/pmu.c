@@ -5,6 +5,12 @@
 #include<errno.h>
 #include<string.h>
 
+bool arm64_emulated_pmu_host_present(void){
+	uint64_t id;
+	__asm__ volatile("mrs %0,id_aa64dfr0_el1":"=r"(id));
+	return ((id>>8)&15)!=0;
+}
+
 bool arm64_emulated_pmu_decode(uint16_t encoding,arm64_emulated_pmu_register*reg){
 	switch(encoding){
 		case ARM64_CPU_SYSREG(3,3,9,12,0):*reg=ARM64_EMULATED_PMCR;return true;
@@ -45,6 +51,7 @@ int arm64_emulated_pmu_init(
 	pmu->control=ARM64_EMULATED_PMCR_LONG_CYCLE;
 	pmu->level=ARM64_EMULATED_PMU_EL1;
 	pmu->selected=0;
+	pmu->available=arm64_emulated_pmu_host_present();
 	pmu->initialized=true;
 	return 0;
 }

@@ -90,7 +90,7 @@ static void check_vm_acpi(efi_domain*domain){
 
 static void release_context(void*context){efi_domain_unref(context);}
 
-static void run(const char*path,int expected,uint64_t timeout,bool retry,bool prepare_failure){
+static void run(const char*path,int expected,uint64_t timeout,bool retry,bool prepare_failure,bool activation_failure){
 	efi_domain*domain=efi_domain_create_handoff(10,EFI_EXECUTION_EL1,EFI_HANDOFF_VM,timeout);
 	check(domain!=NULL,"create an isolated EFI VM");
 	if(!domain)return;
@@ -121,11 +121,13 @@ static void run(const char*path,int expected,uint64_t timeout,bool retry,bool pr
 			"efi-vm-provider-flood",LOG_WARNING,capture_provider_warning,&capture);
 		if(strstr(path,"provider-flood"))check(backend!=NULL,"capture provider flood warnings");
 		efi_watchdog_info before={0};
-		if(prepare_failure){
+		bool injected=prepare_failure||activation_failure;
+		if(injected){
 			check(efi_watchdog_set(domain,600,UINT64_C(0x10001),NULL,0)==EFI_SUCCESS&&
 				efi_watchdog_query(domain,&before,NULL,0)==EFI_SUCCESS&&before.armed,
-				"arm watchdog before failed VM preparation");
-			domain->vm_test_prepare_failure=true;
+				"arm watchdog before injected VM handoff failure");
+			if(prepare_failure)domain->vm_test_prepare_failure=true;
+			if(activation_failure)domain->vm_test_activation_failure=true;
 		}
 		if(retry)domain->vm_test_refresh_failures=1;
 		task*pin=task_get(child);
@@ -137,28 +139,35 @@ static void run(const char*path,int expected,uint64_t timeout,bool retry,bool pr
 			log_info("EFI VM provider flood: 16 calls, %u HVC warning lines",capture.hvc_warnings);
 			check(capture.hvc_warnings==0,"provider calls do not emit HVC warnings");
 		}
-		if(!prepare_failure)check(!error&&code==expected,"VM exit or timeout returns without retiring the host");
-		efi_status expected_status=prepare_failure?EFI_OUT_OF_RESOURCES:!expected?EFI_SUCCESS:strstr(path,"foreign")?EFI_ACCESS_DENIED:EFI_TIMEOUT;
+		if(!injected)check(!error&&code==expected,"VM exit or timeout returns without retiring the host");
+		efi_status expected_status=prepare_failure?EFI_OUT_OF_RESOURCES:activation_failure?EFI_DEVICE_ERROR:!expected?EFI_SUCCESS:strstr(path,"foreign")?EFI_ACCESS_DENIED:EFI_TIMEOUT;
 		check(pin->image_status_valid&&pin->image_status==expected_status,"VM exit reports the precise guest failure or shutdown");
 		if(retry)check(domain->vm_test_refresh_attempts>=2&&!domain->vm_test_refresh_failures,
 			"transient identity refresh is retried after revocation");
-		if(prepare_failure){
+		if(injected){
 			efi_watchdog_info after={0};
 			check(efi_watchdog_query(domain,&after,NULL,0)==EFI_SUCCESS&&after.armed&&
 				after.generation==before.generation&&after.deadline==before.deadline,
-				"failed VM preparation preserves the armed watchdog");
+				"injected VM handoff failure preserves the armed watchdog");
 			spinlock_lock(&domain->discovery_lock);
 			bool discovery=domain->discovery_present&&!domain->discovery_stopping;
 			spinlock_unlock(&domain->discovery_lock);
 			spinlock_lock(&domain->event_lock);
 			bool dispatcher=!domain->dispatcher_stopping;
 			spinlock_unlock(&domain->event_lock);
-			check(discovery&&dispatcher,"failed VM preparation leaves discovery and dispatcher available");
+			check(discovery&&dispatcher,"injected VM handoff failure leaves discovery and dispatcher available");
 			uintn_t event=0;
 			bool event_usable=efi_event_create(domain,0,0,0,0,&event)==EFI_SUCCESS&&
 				efi_event_signal(domain,event)==EFI_SUCCESS&&efi_event_check(domain,event)==EFI_SUCCESS;
 			if(event)efi_event_close(domain,event);
-			check(event_usable,"event services remain usable after failed VM preparation");
+			check(event_usable,"event services remain usable after injected VM handoff failure");
+			efi_domain_info info={0};
+			check(!efi_domain_query(domain,&info)&&info.runtime_phase==EFI_DOMAIN_BOOT_SERVICES,
+				"failed activation returns the domain to Boot Services");
+			efi_system_table system={0};
+			bool boot_services=!mm_copy_from_user(domain->mm,&system,domain->tables,sizeof(system))&&
+				system.boot_services!=NULL;
+			check(boot_services,"failed activation leaves the boot-services table published");
 			char*retry_argv[]={"/efi/vm-attributes.efi",NULL};
 			task*retry_child=user_task_create_format_args("efi-vm-retry",retry_argv[0],retry_argv,NULL,
 				"efi-arm64",efi_domain_ref(domain),release_context);
@@ -227,16 +236,17 @@ static int selftest(void){
 	check_vm_acpi(domain);
 	efi_domain_terminate(domain);
 	efi_domain_unref(domain);
-	run("/efi/vm-exit.efi",0,1000,false,true);
-	run("/efi/vm-exit.efi",0,1000,false,false);
-	run("/efi/vm-provider-exit.efi",0,1000,false,false);
-	run("/efi/vm-provider-flood.efi",0,5000,false,false);
-	run("/efi/vm-provider-bad.efi",0,1000,false,false);
-	run("/efi/vm-attributes.efi",0,1000,false,false);
-	run("/efi/vm-attributes.efi",0,1000,true,false);
-	run("/efi/vm-spin.efi",1,100,false,false);
-	run("/efi/vm-foreign.efi",1,1000,false,false);
-	run("/efi/vm-exit.efi",0,1000,false,false);
+	run("/efi/vm-exit.efi",0,1000,false,true,false);
+	run("/efi/vm-exit.efi",0,1000,false,false,true);
+	run("/efi/vm-exit.efi",0,1000,false,false,false);
+	run("/efi/vm-provider-exit.efi",0,1000,false,false,false);
+	run("/efi/vm-provider-flood.efi",0,5000,false,false,false);
+	run("/efi/vm-provider-bad.efi",0,1000,false,false,false);
+	run("/efi/vm-attributes.efi",0,1000,false,false,false);
+	run("/efi/vm-attributes.efi",0,1000,true,false,false);
+	run("/efi/vm-spin.efi",1,100,false,false,false);
+	run("/efi/vm-foreign.efi",1,1000,false,false,false);
+	run("/efi/vm-exit.efi",0,1000,false,false,false);
 	check(timer_read_milliseconds()>=before,"host timer remains live after guest teardown and recreation");
 done:
 	log_info("EFI VM self test done: %u passed, %u failed",passed,failed);

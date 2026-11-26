@@ -128,6 +128,7 @@ struct efi_domain{
 	unsigned vm_test_refresh_failures;
 	unsigned vm_test_refresh_attempts;
 	bool vm_test_prepare_failure;
+	bool vm_test_activation_failure;
 #endif
 	virt_engine_kind engine;
 	mutex lifecycle_lock;
