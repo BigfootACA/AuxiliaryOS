@@ -250,6 +250,7 @@ static void test_virtual_list(lv_obj_t*screen){
 }
 
 static void mock_reset(void);
+static void dispatch_window_key(aux_lv_window*window,uint16_t code,int32_t value);
 
 static unsigned switch_changes;
 
@@ -496,9 +497,9 @@ static __attribute__((noinline)) void test_accessibility_stage1_semantics(void){
 	const struct window_accessibility_node*node;
 	aux_lv_window*window;
 	lv_obj_t*screen,*button,*decorative,*fake,*stale,*replacement,*table;
-	lv_obj_t*outer,*inner,*empty_clickable,*no_handler;
+	lv_obj_t*outer,*inner,*empty_clickable,*no_handler,*second_table,*outside;
 	lv_obj_t*fanout,*control_fanout,*password_field;
-	uint64_t old_id,old_row_id,old_generation,inner_id,focus_row_id;
+	uint64_t old_id,old_row_id,shape_row_id,old_generation,inner_id,focus_row_id;
 	uint32_t selected_row,selected_column;
 	aux_lv_accessibility*direct_accessibility;
 	static char root_title[WINDOW_TITLE_MAX];
@@ -647,15 +648,28 @@ static __attribute__((noinline)) void test_accessibility_stage1_semantics(void){
 	check(aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS)==0&&
 		(node=window_fake_accessibility_find(&mock,"One",WINDOW_ACCESSIBILITY_ROLE_LIST_ITEM))&&
 		node->id!=old_row_id,"reordering table rows changes their IDs");
-	/* The same cell stream with a different shape must be a new data model. */
+	/* Keep the same cell stream while changing only the table shape. */
+	lv_table_set_col_cnt(table,1);
+	lv_table_set_row_cnt(table,1);
+	lv_table_set_cell_value(table,0,0,"Shape");
+	lv_obj_update_layout(screen);
+	check(aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS)==0&&
+			(node=window_fake_accessibility_find(&mock,"Shape",WINDOW_ACCESSIBILITY_ROLE_LIST_ITEM)),
+			"the shape baseline row is published");
+	shape_row_id=node?node->id:0;
 	lv_table_set_col_cnt(table,2);
 	lv_table_set_row_cnt(table,1);
-	lv_table_set_cell_value(table,0,0,"Two");
-	lv_table_set_cell_value(table,0,1,"One");
+	lv_table_set_cell_value(table,0,0,"Shape");
+	lv_table_set_cell_value(table,0,1,"");
+	lv_obj_update_layout(screen);
+	table_changes=0;
+	window_fake_accessibility_action(&mock,shape_row_id,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
+	check(aux_lv_window_dispatch_input(window)==0&&!table_changes,
+		"an action from the old table shape is rejected before reread");
 	check(aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS)==0&&
-		(node=window_fake_accessibility_find(&mock,"Two, One",WINDOW_ACCESSIBILITY_ROLE_LIST_ITEM))&&
-		node->id!=old_row_id,
-		"changing table shape changes row IDs");
+			(node=window_fake_accessibility_find(&mock,"Shape",WINDOW_ACCESSIBILITY_ROLE_LIST_ITEM))&&
+			node->id!=shape_row_id,
+			"changing only table shape changes the same row ID");
 	old_row_id=node?node->id:old_row_id;
 	table_changes=0;
 	lv_obj_delete(table);
@@ -699,6 +713,135 @@ static __attribute__((noinline)) void test_accessibility_stage1_semantics(void){
 		(node=window_fake_accessibility_find(&mock,"Row 50",WINDOW_ACCESSIBILITY_ROLE_LIST_ITEM))&&
 		(node->state&WINDOW_ACCESSIBILITY_STATE_FOCUSED),
 		"the focused table row is marked focused in the next tree");
+	{
+		second_table=lv_table_create(screen);
+		outside=lv_button_create(screen);
+		uint64_t second_row_id=0;
+		lv_obj_set_size(second_table,300,120);
+		lv_table_set_col_cnt(second_table,1);
+		lv_table_set_row_cnt(second_table,1);
+		lv_table_set_cell_value(second_table,0,0,"Other table");
+		lv_obj_set_size(outside,120,40);
+		lv_label_set_text(lv_label_create(outside),"Outside");
+		lv_obj_update_layout(screen);
+		check(aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS)==0,
+			"the multiple-table focus fixture is published");
+		for(size_t index=0;index<mock.accessibility_count;index++)
+			if(mock.accessibility_nodes[index].role==WINDOW_ACCESSIBILITY_ROLE_LIST_ITEM&&
+				mock.accessibility_nodes[index].name_length&&
+				!memcmp(mock.accessibility_text+mock.accessibility_nodes[index].name_offset,
+					"Other table",11U))second_row_id=mock.accessibility_nodes[index].id;
+		check(second_row_id!=0,"the second table row is published");
+		window_fake_accessibility_action(&mock,second_row_id,WINDOW_ACCESSIBILITY_ACTION_FOCUS,0);
+		check(aux_lv_window_dispatch_input(window)==0,"the second table row focus is dispatched");
+		check(aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS)==0,
+			"the second table focus frame is published");
+		{
+			unsigned int focused=0;
+			for(size_t index=0;index<mock.accessibility_count;index++)
+				if(mock.accessibility_nodes[index].state&WINDOW_ACCESSIBILITY_STATE_FOCUSED)focused++;
+			check(focused==1,
+				"only one table row is focused after focusing a second table");
+		}
+		lv_group_add_obj(lv_group_get_default(),outside);
+		lv_group_focus_obj(outside);
+		check(aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS)==0,
+			"focus can leave the table through the LVGL group");
+		{
+			unsigned int focused=0,row_focused=0;
+			const struct window_accessibility_node*outside_node=
+				window_fake_accessibility_find(&mock,"Outside",WINDOW_ACCESSIBILITY_ROLE_BUTTON);
+			for(size_t index=0;index<mock.accessibility_count;index++)
+				if(mock.accessibility_nodes[index].state&WINDOW_ACCESSIBILITY_STATE_FOCUSED){
+					focused++;
+					if(mock.accessibility_nodes[index].role==WINDOW_ACCESSIBILITY_ROLE_LIST_ITEM)
+						row_focused++;
+				}
+			check(focused==1&&row_focused==0&&outside_node&&
+				(outside_node->state&WINDOW_ACCESSIBILITY_STATE_FOCUSED),
+				"a table row is not left focused after Tab moves outside");
+		}
+	}
+	{
+		/* Hide the earlier controls so spatial navigation stays in this fixture. */
+		lv_obj_add_flag(button,LV_OBJ_FLAG_HIDDEN);
+		lv_obj_add_flag(outer,LV_OBJ_FLAG_HIDDEN);
+		lv_obj_add_flag(inner,LV_OBJ_FLAG_HIDDEN);
+		lv_obj_add_flag(decorative,LV_OBJ_FLAG_HIDDEN);
+		lv_obj_add_flag(fake,LV_OBJ_FLAG_HIDDEN);
+		lv_obj_add_flag(stale,LV_OBJ_FLAG_HIDDEN);
+		lv_obj_add_flag(replacement,LV_OBJ_FLAG_HIDDEN);
+		lv_obj_add_flag(table,LV_OBJ_FLAG_HIDDEN);
+		lv_obj_add_flag(second_table,LV_OBJ_FLAG_HIDDEN);
+		lv_obj_add_flag(outside,LV_OBJ_FLAG_HIDDEN);
+		lv_obj_t*scroller=lv_obj_create(screen);
+		lv_obj_t*scroll_table=lv_table_create(scroller);
+		lv_obj_set_size(scroller,300,120);
+		lv_obj_add_flag(scroller,LV_OBJ_FLAG_SCROLLABLE);
+		lv_obj_set_size(scroll_table,300,120);
+		lv_obj_set_pos(scroll_table,0,180);
+		lv_table_set_col_cnt(scroll_table,1);
+		lv_table_set_row_cnt(scroll_table,100);
+		for(uint32_t row=0;row<100;row++){
+			char row_name[32];
+			snprintf(row_name,sizeof(row_name),"Move row %u",row);
+			lv_table_set_cell_value(scroll_table,row,0,row_name);
+		}
+		lv_obj_update_layout(screen);
+		check(aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS)==0,
+			"the keyboard table focus fixture is published");
+		node=window_fake_accessibility_find(&mock,"Move row 0",WINDOW_ACCESSIBILITY_ROLE_LIST_ITEM);
+		check(node!=NULL,"the keyboard table first row is published");
+		if(node)window_fake_accessibility_action(&mock,node->id,WINDOW_ACCESSIBILITY_ACTION_FOCUS,0);
+		check(aux_lv_window_dispatch_input(window)==0,
+			"the keyboard table first row focus is dispatched");
+		lv_obj_scroll_to_y(scroller,0,LV_ANIM_OFF);
+		lv_obj_scroll_to_y(scroll_table,0,LV_ANIM_OFF);
+		for(unsigned int row=0;row<50U;row++){
+			dispatch_window_key(window,KEY_TAB,1);
+			dispatch_window_key(window,KEY_TAB,0);
+		}
+		{
+			uint32_t row,column;
+			lv_table_get_selected_cell(scroll_table,&row,&column);
+			check(row==50U&&column==0&&lv_obj_get_scroll_y(scroll_table)>0&&
+				lv_obj_get_scroll_y(scroller)>0,
+				"Tab focus keeps the selected table row and outer scroller in view");
+		}
+		{
+			const struct window_accessibility_node*row50=window_fake_accessibility_find(
+				&mock,"Move row 50",WINDOW_ACCESSIBILITY_ROLE_LIST_ITEM
+			);
+			check(row50!=NULL,"the direction table distant row is published");
+			if(row50)window_fake_accessibility_action(
+				&mock,row50->id,WINDOW_ACCESSIBILITY_ACTION_FOCUS,0
+			);
+		}
+		check(aux_lv_window_dispatch_input(window)==0,
+			"the direction table distant row focus is dispatched");
+		lv_obj_scroll_to_y(scroll_table,0,LV_ANIM_OFF);
+		lv_obj_scroll_to_y(scroller,0,LV_ANIM_OFF);
+		dispatch_window_key(window,KEY_DOWN,1);
+		dispatch_window_key(window,KEY_DOWN,0);
+		{
+			uint32_t row,column;
+			lv_table_get_selected_cell(scroll_table,&row,&column);
+			check(row==51U&&column==0&&lv_obj_get_scroll_y(scroll_table)>0&&
+				lv_obj_get_scroll_y(scroller)>0,
+				"direction focus keeps the selected table row and outer scroller in view");
+		}
+		lv_obj_delete(scroller);
+		lv_obj_remove_flag(button,LV_OBJ_FLAG_HIDDEN);
+		lv_obj_remove_flag(outer,LV_OBJ_FLAG_HIDDEN);
+		lv_obj_remove_flag(inner,LV_OBJ_FLAG_HIDDEN);
+		lv_obj_remove_flag(decorative,LV_OBJ_FLAG_HIDDEN);
+		lv_obj_remove_flag(fake,LV_OBJ_FLAG_HIDDEN);
+		lv_obj_remove_flag(stale,LV_OBJ_FLAG_HIDDEN);
+		lv_obj_remove_flag(replacement,LV_OBJ_FLAG_HIDDEN);
+		lv_obj_remove_flag(table,LV_OBJ_FLAG_HIDDEN);
+		lv_obj_remove_flag(second_table,LV_OBJ_FLAG_HIDDEN);
+		lv_obj_remove_flag(outside,LV_OBJ_FLAG_HIDDEN);
+	}
 	check(aux_lv_set_accessible_name(button,"Retry")==0,"a retry metadata update is accepted");
 	before=mock.accessibility_sets;
 	mock.fail_method="AccessibilitySet";

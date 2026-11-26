@@ -949,11 +949,14 @@ static void aux_lv_accessibility_table(
 			.parent_id=table_id,
 			.role=GUI_ACCESSIBILITY_ROLE_LIST_ITEM,
 			.state=(data->row_act==index&&data->col_act!=LV_TABLE_CELL_NONE)?
-				GUI_ACCESSIBILITY_STATE_FOCUSED:0,
+				GUI_ACCESSIBILITY_STATE_SELECTED:0,
 			.actions=GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS)|
 				GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_ACTIVATE),
 			.frame={shown.x1,shown.y1,(uint32_t)lv_area_get_width(&shown),(uint32_t)lv_area_get_height(&shown)},
 		};
+		if(data->row_act==index&&data->col_act!=LV_TABLE_CELL_NONE&&
+			lv_obj_has_state(table,LV_STATE_FOCUSED))
+			node.state|=GUI_ACCESSIBILITY_STATE_FOCUSED;
 		if(!aux_lv_accessibility_name(
 			accessibility,&node,used?aux_lv_accessibility_keep(accessibility,text,used):NULL
 		)){
@@ -1210,6 +1213,34 @@ static lv_obj_t*aux_lv_accessibility_object(
 	return NULL;
 }
 
+/* Select and reveal a table row for every semantic focus entry point. */
+static int aux_lv_accessibility_focus_table_row(
+	lv_obj_t*table,lv_group_t*group,int32_t row
+){
+	lv_table_t*data=(lv_table_t*)table;
+	lv_group_t*owner;
+	int32_t top,bottom,delta;
+	if(!table||row<0||(uint32_t)row>=data->row_cnt){errno=ENOENT;return -1;}
+	owner=lv_obj_get_group(table);
+	if(!owner)owner=group;
+	if(!owner)owner=lv_group_get_default();
+	if(owner){
+		if(!lv_obj_get_group(table))lv_group_add_obj(owner,table);
+		lv_group_focus_obj(table);
+	}
+	data->row_act=(uint32_t)row,data->col_act=0;
+	lv_obj_invalidate(table);
+	top=lv_obj_get_style_pad_top(table,LV_PART_MAIN)-lv_obj_get_scroll_y(table);
+	for(int32_t index=0;index<row;index++)top+=(int32_t)data->row_h[index];
+	bottom=top+(int32_t)data->row_h[row]-1;
+	if(top<0)delta=-top;
+	else if(bottom>lv_obj_get_height(table))delta=lv_obj_get_height(table)-bottom;
+	else delta=0;
+	if(delta)lv_obj_scroll_by_bounded(table,0,delta,LV_ANIM_OFF);
+	if(lv_obj_is_valid(table))lv_obj_scroll_to_view_recursive(table,LV_ANIM_OFF);
+	return 1;
+}
+
 static int aux_lv_accessibility_apply_focus(
 	aux_lv_accessibility*accessibility,lv_obj_t*screen,lv_group_t*group,uint64_t id
 ){
@@ -1221,16 +1252,16 @@ static int aux_lv_accessibility_apply_focus(
 		return -1;
 	}
 	if(row>=0){
-		lv_table_t*data=(lv_table_t*)object;
-		data->row_act=(uint32_t)row,data->col_act=0;
+		if(aux_lv_accessibility_focus_table_row(object,group,row)<0)return -1;
+	}else{
+		owner=lv_obj_get_group(object);
+		if(!owner)owner=group;
+		if(owner){
+			if(!lv_obj_get_group(object))lv_group_add_obj(owner,object);
+			lv_group_focus_obj(object);
+		}
+		if(lv_obj_is_valid(object))lv_obj_scroll_to_view_recursive(object,LV_ANIM_OFF);
 	}
-	owner=lv_obj_get_group(object);
-	if(!owner)owner=group;
-	if(owner){
-		if(!lv_obj_get_group(object))lv_group_add_obj(owner,object);
-		lv_group_focus_obj(object);
-	}
-	if(lv_obj_is_valid(object))lv_obj_scroll_to_view_recursive(object,LV_ANIM_OFF);
 	accessibility->dirty=true;
 	return 1;
 }
@@ -1326,25 +1357,9 @@ static int aux_lv_accessibility_table_action_valid(
 /* A row chosen as a tap chooses it: the table says its value changed with the row selected. */
 static int aux_lv_accessibility_table_row(lv_obj_t*table,int32_t row,uint32_t action){
 	lv_table_t*data=(lv_table_t*)table;
-	int32_t top,bottom,delta;
 	if(row<0||(uint32_t)row>=data->row_cnt){errno=ENOENT;return -1;}
 	if(action==WINDOW_ACCESSIBILITY_ACTION_FOCUS){
-		lv_group_t*group=lv_obj_get_group(table);
-		if(!group)group=lv_group_get_default();
-		if(group){
-			if(!lv_obj_get_group(table))lv_group_add_obj(group,table);
-			lv_group_focus_obj(table);
-		}
-		data->row_act=(uint32_t)row,data->col_act=0;
-		lv_obj_invalidate(table);
-		top=lv_obj_get_style_pad_top(table,LV_PART_MAIN)-lv_obj_get_scroll_y(table);
-		for(int32_t index=0;index<row;index++)top+=(int32_t)data->row_h[index];
-		bottom=top+(int32_t)data->row_h[row]-1;
-		if(top<0)delta=-top;
-		else if(bottom>lv_obj_get_height(table))delta=lv_obj_get_height(table)-bottom;
-		else delta=0;
-		if(delta)lv_obj_scroll_by_bounded(table,0,delta,LV_ANIM_OFF);
-		return 1;
+		return aux_lv_accessibility_focus_table_row(table,NULL,row);
 	}
 	if(action!=WINDOW_ACCESSIBILITY_ACTION_ACTIVATE){errno=ENOTSUP;return -1;}
 	data->row_act=(uint32_t)row,data->col_act=0;
