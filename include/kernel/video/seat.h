@@ -156,6 +156,10 @@ extern int window_seat_inject_device_input(
 	window_seat*seat,window*target,const input_event_data*input,
 	uint32_t source_kind,const input_id*source_id
 );
+/* Inject a key to a visible target without changing the seat keyboard focus. */
+extern int window_seat_inject_key_to_window(
+	window_seat*seat,window*target,uint32_t keycode,bool pressed
+);
 /* TOUCH_CANCEL for every touch on win, whose rest then goes nowhere. */
 extern int window_seat_cancel_touches(window_seat*seat,window*win);
 extern int window_seat_set_pointer_position(window_seat*seat,int64_t x,int64_t y);

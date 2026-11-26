@@ -344,11 +344,13 @@ struct wm_state{
 	uint32_t ime_window_id;
 	uint64_t ime_window_birth;
 	uint32_t ime_window_role;
+	/* Only the process that owns the IME window may broker targeted key input. */
 	int32_t ime_owner_pid;
 	bool ime_window_shown;
 	uint32_t shell_window_id;
 	uint64_t shell_window_birth;
 	uint32_t shell_window_role;
+	/* The desktop shell is a separate trusted broker for shell navigation keys. */
 	int32_t shell_owner_pid;
 	bool shell_window_shown;
 	uint32_t apps_launcher_id;
@@ -638,7 +640,7 @@ extern int32_t wm_on_attach_shell(int bus,ipcbus_call*call,const ipcbus_message*
 	extern int wm_tap_key(wm_state*state,wm_window_ref target,uint32_t code);
 extern bool wm_send_key_allowed(
 	const wm_state*state,const gui_window_manager_window*window,
-	int32_t caller_pid,uint32_t caller_uid
+	int32_t caller_pid
 );
 extern int wm_handle_global_key(wm_state*state,const struct window_event*event);
 extern int wm_manager_activate(wm_state*state,uint32_t id,bool activate_desktop);

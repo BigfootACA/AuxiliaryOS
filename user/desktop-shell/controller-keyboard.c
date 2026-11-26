@@ -64,7 +64,8 @@ bool desktop_shell_controller_profile_validate(
 ){
 	if(!profile||!profile->name||!profile->name[0]||!profile->columns||
 		!profile->items||!profile->item_count||!profile->bindings||
-		!profile->binding_count)return false;
+		!profile->binding_count||profile->columns>profile->item_count||
+		profile->item_count>DESKTOP_SHELL_CONTROLLER_MAX_ITEMS)return false;
 	for(size_t index=0;index<profile->item_count;index++){
 		const desktop_shell_controller_item*item=&profile->items[index];
 		if(!item->label||!item->label[0])return false;

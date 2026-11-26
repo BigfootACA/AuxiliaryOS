@@ -664,7 +664,9 @@ static int window_manager_perform(window_request*request,window_client*target,co
 		if((r=window_arg_require(window_arg_u32(request,"code",&value)))||
 			(r=window_arg_require(window_arg_bool(request,"pressed",&flag))))return r;
 		if(!target->device||!target->device->seat)RET(ENODEV);
-		return window_seat_inject_key(target->device->seat,value,flag);
+		return window_seat_inject_key_to_window(
+			target->device->seat,target->win,value,flag
+		);
 	}
 	if(!strcmp(action,"injectInput")){
 		uint32_t source_kind,bustype,vendor,product,version,type,code;

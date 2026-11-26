@@ -650,6 +650,37 @@ int window_seat_inject_device_input(
 	return r;
 }
 
+int window_seat_inject_key_to_window(
+	window_seat*seat,window*target,uint32_t keycode,bool pressed
+){
+	window_compositor*compositor=seat?seat->compositor:NULL;
+	window_seat_batch batch={.seat=seat};
+	window_info info;
+	input_event_data input={
+		.type=EV_KEY,
+		.code=(uint16_t)keycode,
+		.value=pressed?1:0,
+	};
+	window_seat_event event;
+	uintn_t flags;
+	int r=0;
+	if(unlikely(!compositor||!target||keycode>UINT16_MAX))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	if(unlikely(!window_seat_valid_locked(seat)||seat->stopping))r=ENODEV;
+	else if(!window_valid_locked(target,compositor)||
+		window_seat_window_info_locked(seat,target->id,&info)!=0)r=ENOENT;
+	else{
+		event=window_seat_event_create(seat,WINDOW_SEAT_EVENT_KEYBOARD_KEY,NULL,&input);
+		window_seat_fill_target(&event,&info,seat->pointer_x,seat->pointer_y,0);
+		if(!window_seat_batch_add(&batch,&event))r=EOVERFLOW;
+	}
+	window_seat_batch_arm_locked(seat,&batch);
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	window_seat_dispatch(seat,&batch);
+	if(!r&&batch.overflow)r=EOVERFLOW;
+	return r;
+}
+
 int window_seat_route_pointer_position(
 	window_seat*seat,int64_t x,int64_t y,input_dev*source,
 	const input_event_data*input,bool motion

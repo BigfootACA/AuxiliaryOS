@@ -213,19 +213,29 @@ static void test_output_event_waits(void){
 }
 
 static void test_send_key_authorization(void){
-	wm_state state={.ime_visible=true,.ime_target=77};
+	wm_state state={
+		.ime_visible=true,.ime_target=77,.ime_window_id=88,.ime_owner_pid=9001,
+		.shell_owner_pid=9002
+	};
 	gui_window_manager_window target={.id=77,.owner_pid=1234};
 	gui_window_manager_window other={.id=78,.owner_pid=1234};
-	check(wm_send_key_allowed(&state,&target,1234,1000),
+	check(wm_send_key_allowed(&state,&target,1234),
 		"SendKey permits an application to send only to its own window");
-	check(!wm_send_key_allowed(&state,&target,4321,1000),
+	check(!wm_send_key_allowed(&state,&target,4321),
 		"SendKey rejects a normal caller targeting another application");
-	check(wm_send_key_allowed(&state,&target,4321,0),
-		"the privileged IME broker may send only to the active IME target");
-	check(!wm_send_key_allowed(&state,&other,4321,0),
-		"the privileged IME broker cannot target a different window ID");
+	check(wm_send_key_allowed(&state,&target,9001),
+		"the active IME owner may send only to the active IME target");
+	check(!wm_send_key_allowed(&state,&other,9001),
+		"the active IME owner cannot target a different window ID");
+	check(!wm_send_key_allowed(&state,&target,0),
+		"a missing caller identity cannot use the IME broker role");
+	state.ime_owner_pid=9002;
+	check(!wm_send_key_allowed(&state,&target,9001),
+		"another root process cannot use the IME broker role");
+	check(wm_send_key_allowed(&state,&other,9002),
+		"the desktop shell broker may send its navigation key to an app");
 	state.ime_visible=false;
-	check(!wm_send_key_allowed(&state,&target,4321,0),
+	check(!wm_send_key_allowed(&state,&target,9001),
 		"hiding the IME revokes its broker injection authorization");
 }
 

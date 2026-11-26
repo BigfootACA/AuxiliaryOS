@@ -10,7 +10,7 @@
 #include<stdbool.h>
 #include<stdint.h>
 
-#define SHELL_IME_CONTROLLER_KEYS 64U
+#define SHELL_IME_CONTROLLER_KEYS DESKTOP_SHELL_CONTROLLER_MAX_ITEMS
 
 typedef struct shell_ime shell_ime;
 

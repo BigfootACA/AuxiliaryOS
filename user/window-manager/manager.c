@@ -4106,13 +4106,14 @@ int wm_tap_key(wm_state*state,wm_window_ref target,uint32_t code){
 
 bool wm_send_key_allowed(
 	const wm_state*state,const gui_window_manager_window*window,
-	int32_t caller_pid,uint32_t caller_uid
+	int32_t caller_pid
 ){
 	if(!state||!window||!caller_pid)return false;
 	if(window->owner_pid==caller_pid)return true;
-	/* The desktop shell is the only privileged IME broker. */
-	return caller_uid==0&&state->ime_visible&&
-		state->ime_target==window->id;
+	if(state->shell_owner_pid==caller_pid)return true;
+	/* The live System IME window owner is the only targeted-key broker. */
+	return state->ime_visible&&state->ime_window_id&&
+		state->ime_owner_pid==caller_pid&&state->ime_target==window->id;
 }
 
 static int32_t wm_on_send_key(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
@@ -4128,11 +4129,11 @@ static int32_t wm_on_send_key(int bus,ipcbus_call*call,const ipcbus_message*mess
 	if(!wm_kiosk_allows_window(state,id))return wm_bus_error(call,EPERM);
 	if(!ipcbus_view_bool(ipcbus_view_get(message->value,"pressed"),&pressed))return wm_bus_error(call,EINVAL);
 	if(wm_user_target(state,message,id,true,&window)<0)return wm_bus_error(call,errno);
-	if(!wm_send_key_allowed(state,&window,message->tgid,message->uid))
+	if(!wm_send_key_allowed(state,&window,message->tgid))
 		return wm_bus_error(call,EPERM);
-	/* The seat hands an injected key to the keyboard focus, so the window takes it first. */
-	if((pressed&&gui_window_client_manager_activate(&state->manager,id,false,++state->cookie)<0)||
-		gui_window_client_manager_inject_key(&state->manager,id,code,pressed,++state->cookie)<0)
+	if(gui_window_client_manager_inject_key(
+		&state->manager,id,code,pressed,++state->cookie
+	)<0)
 		return wm_bus_error(call,errno);
 	return 0;
 }

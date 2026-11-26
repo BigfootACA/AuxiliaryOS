@@ -8,6 +8,8 @@
 #include<stddef.h>
 #include<stdint.h>
 
+#define DESKTOP_SHELL_CONTROLLER_MAX_ITEMS 64U
+
 typedef enum desktop_shell_controller_action desktop_shell_controller_action;
 typedef enum desktop_shell_controller_item_action desktop_shell_controller_item_action;
 

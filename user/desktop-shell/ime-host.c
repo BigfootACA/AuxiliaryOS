@@ -27,9 +27,6 @@ static void shell_ime_send(shell_ime*ime,uint32_t keycode,bool shift){
 		if(shift)(void)gui_wm_client_send_key(
 			ime->wm_path,ime->target_window,KEY_LEFTSHIFT,false
 		);
-		(void)gui_wm_client_activate(
-			ime->wm_path,aux_lv_window_id(ime->window)
-		);
 		return;
 	}
 	if(shift)(void)gui_wm_client_inject_key(ime->wm_path,KEY_LEFTSHIFT,true);
@@ -181,6 +178,10 @@ static void shell_ime_controller_event(
 	if(!desktop_shell_controller_action_for_key(
 		event->input.input_code,&action
 	))return;
+	if(action==DESKTOP_SHELL_CONTROLLER_CANCEL&&event->input.input_value){
+		shell_ime_cancel(ime);
+		return;
+	}
 	(void)desktop_shell_controller_session_event(
 		&ime->controller_session,action,event->input.input_value!=0,
 		shell_ime_controller_emit,ime

@@ -389,6 +389,7 @@ static void test_keyboard_grid(void){
 static void test_controller_keyboard(void){
 	desktop_shell_controller_action action;
 	desktop_shell_controller_session session;
+	desktop_shell_controller_profile invalid;
 	const desktop_shell_controller_profile*profile=
 		desktop_shell_controller_profile_default();
 	controller_emitted=NULL;
@@ -398,6 +399,14 @@ static void test_controller_keyboard(void){
 		profile->items[0].action==DESKTOP_SHELL_CONTROLLER_ITEM_KEY&&
 		profile->items[41].action==DESKTOP_SHELL_CONTROLLER_ITEM_CANCEL,
 		"controller profile validates data-driven layout, labels, and controls");
+	invalid=*profile;
+	invalid.item_count=DESKTOP_SHELL_CONTROLLER_MAX_ITEMS+1U;
+	check(!desktop_shell_controller_profile_validate(&invalid),
+		"controller profile rejects layouts larger than the widget storage");
+	invalid=*profile;
+	invalid.columns=profile->item_count+1U;
+	check(!desktop_shell_controller_profile_validate(&invalid),
+		"controller profile rejects a column count beyond its item count");
 	desktop_shell_controller_session_init(&session,profile);
 	check(desktop_shell_controller_session_show(&session,42)&&session.visible&&
 		session.target_window==42&&session.selected==0,
