@@ -280,6 +280,11 @@ static void test_poll(void){
 	mask=hdmirx_poll(&f.fo,NULL);
 	check((mask&POLLPRI)&&!(mask&(POLLIN|POLLRDNORM)),
 		"CEC backlog is priority data");
+	f.rx.cec_used=0;
+	f.rx.stream_ever_started=true;
+	f.rx.streaming=false;
+	mask=hdmirx_poll(&f.fo,NULL);
+	check(mask&POLLHUP,"a stopped stream wakes poll waiters with hangup");
 	fixture_free(&f);
 }
 

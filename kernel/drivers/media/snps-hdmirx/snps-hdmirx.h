@@ -155,6 +155,7 @@ struct snps_hdmirx{
 	bool hdmi_mode;
 	bool interlaced;
 	bool streaming;
+	bool stream_ever_started;
 	bool dma_error_latched;
 	bool pending_valid;
 	hdmirx_file*stream_owner;

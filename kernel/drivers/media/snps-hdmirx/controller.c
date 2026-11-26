@@ -360,6 +360,7 @@ int hdmirx_start_stream_locked(snps_hdmirx*rx,hdmirx_file*owner){
 	hdmirx_write(rx,CED_DYN_CONTROL,1);
 	hdmirx_update(rx,DMA_CONFIG4,HDMIRX_DMA_IRQ_MASK,HDMIRX_DMA_IRQ_MASK);
 	rx->streaming=true;
+	rx->stream_ever_started=true;
 	rx->stream_owner=owner;
 	rx->dma_error_latched=false;
 	spinlock_unlock_irqrestore(&rx->state_lock,state);

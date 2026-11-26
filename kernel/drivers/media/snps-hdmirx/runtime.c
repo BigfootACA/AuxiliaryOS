@@ -415,6 +415,7 @@ uint32_t hdmirx_poll(file*fo,poll_table*table){
 			mask|=POLLIN|POLLRDNORM;
 		if(rx->cec_used)mask|=POLLPRI;
 		if(rx->dma_error_latched)mask|=POLLERR;
+		else if(rx->stream_ever_started&&!rx->streaming)mask|=POLLHUP;
 	}
 	spinlock_unlock_irqrestore(&rx->state_lock,flags);
 	return mask;
