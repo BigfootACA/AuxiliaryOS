@@ -45,7 +45,10 @@ static int32_t render_call(int bus, ipcbus_call *call, const ipcbus_message *mes
 	for (unsigned i = 0; i < LIVE_WALLPAPER_QUEUE_DEPTH; i++) if (!slots[i].busy) { slot = &slots[i]; break; }
 	if (!slot) return reply_error(call, EAGAIN);
 	if (slot->size != size) {
-		if (slot->map) (void)munmap(slot->map, slot->size); if (slot->fd >= 0) (void)close(slot->fd);
+		if (slot->map)
+			(void)munmap(slot->map, slot->size);
+		if (slot->fd >= 0)
+			(void)close(slot->fd);
 		slot->map = NULL; slot->fd = -1; slot->size = 0;
 		if ((slot->fd = ipcbus_shm_create("live-wallpaper", size, &slot->map)) < 0) return reply_error(call, errno);
 		slot->size = size;
