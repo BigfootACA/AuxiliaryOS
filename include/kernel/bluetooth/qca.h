@@ -12,8 +12,10 @@ enum qca_btsoc_type{
 	QCA_WCN3991,
 	QCA_WCN3998,
 	QCA_WCN6750,
+	QCA_WCN6855,
 	QCA_WCN7850,
 	QCA_WCN7860,
+	QCA_BTSOC_COUNT,
 };
 enum qca_tlv_type{TLV_TYPE_PATCH=1,TLV_TYPE_NVM,ELF_TYPE_PATCH};
 enum qca_tlv_dnld_mode{QCA_SKIP_EVT_NONE,QCA_SKIP_EVT_VSE,QCA_SKIP_EVT_CC,QCA_SKIP_EVT_VSE_CC};
@@ -25,6 +27,10 @@ struct qca_btsoc_data{
 	const char*nvm_stem;
 	const char*const*supply_names;
 	unsigned supply_count;
+	const char*const*supply_aliases;
+	const char*const*optional_supply_names;
+	const char*const*optional_supply_aliases;
+	unsigned optional_supply_count;
 	uint8_t patch_type;
 	uint8_t rom_shift;
 	uint8_t nvm_baud_index;

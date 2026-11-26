@@ -40,6 +40,7 @@ static void test_names(void){
 		{QCA_WCN3991,0x40014320,0x0100,"qca/crbtfw10.tlv","qca/crnv10u.bin"},
 		{QCA_WCN3998,0x40000000,0x0100,"qca/crbtfw02.tlv","qca/crnv02.bin"},
 		{QCA_WCN6750,0x40000000,0x0100,"qca/msbtfw10.mbn","qca/msnv10.bin"},
+		{QCA_WCN6855,0x40000000,0x0100,"qca/wcnhpbtfw10.tlv","qca/wcnhpnv10.bin"},
 	};
 	for(unsigned i=0;i<ARRAY_SIZE(matrix);i++){
 		version.product_id=0;version.soc_id=matrix[i].soc;version.rom_ver=matrix[i].rom;
@@ -80,6 +81,8 @@ static void test_names(void){
 		"firmware names cannot overflow the caller buffer");
 	check(qca_get_firmware_name(name,sizeof(name),(enum qca_btsoc_type)99,version,NULL,0,false)==EINVAL,
 		"unknown SoC match data is rejected");
+	check(qca_type_from_compatible("qcom,unknown-bt")==ENODEV,
+		"unknown compatible fails instead of selecting WCN7860");
 }
 
 static void test_urls(void){
@@ -168,7 +171,7 @@ static void test_formats(void){
 }
 
 struct qca_model{
-	uint64_t storage[512];
+	uint64_t storage[2048];
 	fdt tree;
 	device host,consumer;
 	struct serdev_controller*ctrl;
@@ -214,6 +217,45 @@ static const uint8_t qca_test_peri_nvm[]={
 	4,18,0,0,2,14,0,0,
 	0x30,0,2,0,0,0,0,0,0,0,0,0,0x5a,0xa5,
 };
+
+static int power_fixture(struct qca_model*m,const char*compatible,
+	const char*const*supply_names,unsigned count,unsigned missing){
+	int node;
+	m->tree=m->storage;
+	if(fdt_create_empty_tree(m->tree,sizeof(m->storage)))return EINVAL;
+	node=fdt_add_subnode(m->tree,0,"bluetooth");
+	if(node<0||fdt_setprop_string(m->tree,node,"compatible",compatible))return EINVAL;
+	for(unsigned i=0;i<count;i++)if(i!=missing&&fdt_setprop_u32(m->tree,node,supply_names[i],1))return EINVAL;
+	m->consumer.of=(of_node){.fdt=&m->tree,.node=node};
+	return qca_validate_direct_resources(&m->consumer,
+		!strcmp(compatible,"qcom,wcn3950-bt")?QCA_WCN3950:
+		!strcmp(compatible,"qcom,wcn3988-bt")?QCA_WCN3988:
+		!strcmp(compatible,"qcom,wcn7850-bt")?QCA_WCN7850:QCA_WCN7860);
+}
+
+static void test_power_resources(void){
+	static const char*const wcn39xx[]={
+		"vddio-supply","vddxo-supply","vddrf-supply","vddch0-supply"};
+	static const char*const wcn78xx[]={
+		"vddrfacmn-supply","vddaon-supply","vddwlcx-supply",
+		"vddwlmx-supply","vddrfa0p8-supply","vddrfa1p2-supply",
+		"vddrfa1p8-supply"};
+	struct qca_model*m=zalloc(sizeof(*m));
+	if(!check(m!=NULL,"allocate direct-resource fixture"))return;
+	check(power_fixture(m,"qcom,wcn3950-bt",wcn39xx,ARRAY_SIZE(wcn39xx),0)==ENODEV,
+		"WCN3950 rejects a missing required supply");
+	check(power_fixture(m,"qcom,wcn3950-bt",wcn39xx,ARRAY_SIZE(wcn39xx),UINT_MAX)==0,
+		"WCN3950 accepts all required supplies");
+	check(power_fixture(m,"qcom,wcn3988-bt",wcn39xx,ARRAY_SIZE(wcn39xx),3)==ENODEV,
+		"WCN3988 rejects a missing required supply");
+	check(power_fixture(m,"qcom,wcn3988-bt",wcn39xx,ARRAY_SIZE(wcn39xx),UINT_MAX)==0,
+		"WCN3988 accepts all required supplies");
+	check(power_fixture(m,"qcom,wcn7850-bt",wcn78xx,ARRAY_SIZE(wcn78xx),2)==ENODEV,
+		"WCN7850 rejects a missing current mainline supply");
+	check(power_fixture(m,"qcom,wcn7860-bt",wcn78xx,ARRAY_SIZE(wcn78xx),5)==ENODEV,
+		"WCN7860 rejects a missing current mainline supply");
+	free(m);
+}
 
 static int model_rx(struct qca_model*m,const uint8_t*data,size_t count){
 	for(size_t i=0;i<count;i++)if(serdev_controller_receive_buf(m->ctrl,data+i,1)!=1)return EIO;
@@ -777,6 +819,7 @@ static int qca_selftest(void){
 	test_urls();
 	test_formats();
 	test_overrides();
+	test_power_resources();
 	test_bindings(false);
 	test_bindings(true);
 	check(!test_download(true),"synthetic firmware exercises QCA IBS without a partition fixture");

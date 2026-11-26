@@ -50,17 +50,44 @@ struct qca_device{
 	struct hci_dev*hdev;
 };
 
-static enum qca_btsoc_type qca_type_from_node(device*dev){
+static int qca_type_from_node(device*dev){
 	const struct qca_btsoc_data*data=dev&&dev->of.match?dev->of.match->data:NULL;
 	if(data)return data->type;
-	if(of_is_compatible(&dev->of,"qcom,wcn3950-bt"))return QCA_WCN3950;
-	if(of_is_compatible(&dev->of,"qcom,wcn3988-bt"))return QCA_WCN3988;
-	if(of_is_compatible(&dev->of,"qcom,wcn3990-bt"))return QCA_WCN3990;
-	if(of_is_compatible(&dev->of,"qcom,wcn3991-bt"))return QCA_WCN3991;
-	if(of_is_compatible(&dev->of,"qcom,wcn3998-bt"))return QCA_WCN3998;
-	if(of_is_compatible(&dev->of,"qcom,wcn6750-bt"))return QCA_WCN6750;
-	if(of_is_compatible(&dev->of,"qcom,wcn7850-bt"))return QCA_WCN7850;
-	return QCA_WCN7860;
+	if(of_is_compatible(&dev->of,"qcom,peach-bt"))return QCA_WCN7860;
+	return qca_type_from_compatible(of_read_string(&dev->of,"compatible",NULL));
+}
+
+int qca_type_from_compatible(const char*compatible){
+	if(!compatible)return ENODEV;
+	if(!strcmp(compatible,"qcom,wcn3950-bt"))return QCA_WCN3950;
+	if(!strcmp(compatible,"qcom,wcn3988-bt"))return QCA_WCN3988;
+	if(!strcmp(compatible,"qcom,wcn3990-bt"))return QCA_WCN3990;
+	if(!strcmp(compatible,"qcom,wcn3991-bt"))return QCA_WCN3991;
+	if(!strcmp(compatible,"qcom,wcn3998-bt"))return QCA_WCN3998;
+	if(!strcmp(compatible,"qcom,wcn6750-bt"))return QCA_WCN6750;
+	if(!strcmp(compatible,"qcom,wcn6855-bt"))return QCA_WCN6855;
+	if(!strcmp(compatible,"qcom,wcn7850-bt"))return QCA_WCN7850;
+	if(!strcmp(compatible,"qcom,wcn7860-bt"))return QCA_WCN7860;
+	if(!strcmp(compatible,"qcom,peach-bt"))return QCA_WCN7860;
+	return ENODEV;
+}
+
+int qca_validate_direct_resources(device*dev,enum qca_btsoc_type type){
+	const struct qca_btsoc_data*soc=qca_btsoc_get_data(type);
+	fdt tree=dev?of_node_get_fdt(&dev->of):NULL;
+	char property[64];
+	if(!soc||!tree)return ENODEV;
+	for(unsigned i=0;i<soc->supply_count;i++){
+		int n=snprintf(property,sizeof(property),"%s-supply",soc->supply_names[i]);
+		if(n<0||(size_t)n>=sizeof(property))return ENAMETOOLONG;
+		if(fdt_getprop(tree,dev->of.node,property,NULL))continue;
+		if(soc->supply_aliases&&soc->supply_aliases[i]){
+			n=snprintf(property,sizeof(property),"%s-supply",soc->supply_aliases[i]);
+			if(n>=0&&(size_t)n<sizeof(property)&&fdt_getprop(tree,dev->of.node,property,NULL))continue;
+		}
+		return ENODEV;
+	}
+	return 0;
 }
 
 static void qca_release_resources(struct qca_power_resources*r){
@@ -78,8 +105,22 @@ static int qca_get_direct_resources(device*dev,const struct qca_btsoc_data*soc,
 	for(unsigned i=0;i<soc->supply_count;i++){
 		errno=0;
 		r->supplies[i]=regulator_get_optional(dev,soc->supply_names[i]);
-		if(!r->supplies[i]&&errno!=ENODEV){error=errno;goto fail;}
+		if(!r->supplies[i]&&soc->supply_aliases&&soc->supply_aliases[i]){
+			errno=0;
+			r->supplies[i]=regulator_get_optional(dev,soc->supply_aliases[i]);
+		}
+		if(!r->supplies[i]){error=errno?:ENODEV;goto fail;}
 		r->supply_count=i+1;
+	}
+	for(unsigned i=0;i<soc->optional_supply_count;i++){
+		unsigned index=r->supply_count;
+		errno=0;
+		r->supplies[index]=regulator_get_optional(dev,soc->optional_supply_names[i]);
+		if(!r->supplies[index]&&soc->optional_supply_aliases&&soc->optional_supply_aliases[i]){
+			errno=0;
+			r->supplies[index]=regulator_get_optional(dev,soc->optional_supply_aliases[i]);
+		}
+		if(r->supplies[index])r->supply_count++;
 	}
 	errno=0;
 	r->enable=gpiod_get_optional(dev,"enable",0);
@@ -110,6 +151,10 @@ static bool qca_has_direct_binding(device*dev,const struct qca_btsoc_data*soc){
 	for(unsigned i=0;i<soc->supply_count;i++){
 		int n=snprintf(name,sizeof(name),"%s-supply",soc->supply_names[i]);
 		if(n>0&&(size_t)n<sizeof(name)&&fdt_getprop(tree,dev->of.node,name,NULL))return true;
+		if(soc->supply_aliases&&soc->supply_aliases[i]){
+			n=snprintf(name,sizeof(name),"%s-supply",soc->supply_aliases[i]);
+			if(n>0&&(size_t)n<sizeof(name)&&fdt_getprop(tree,dev->of.node,name,NULL))return true;
+		}
 	}
 	return fdt_getprop(tree,dev->of.node,"enable-gpios",NULL)||
 		fdt_getprop(tree,dev->of.node,"swctrl-gpios",NULL);
@@ -761,7 +806,7 @@ static const uint8_t*qca_machine_overrides(device*dev,size_t*size){
 
 static int qca_probe(device*dev){
 	struct qca_device*d=dev->data;
-	enum qca_btsoc_type type=qca_type_from_node(dev);
+	int type=qca_type_from_node(dev);
 	const struct qca_btsoc_data*soc=qca_btsoc_get_data(type);
 	unsigned speed=3200000;
 	char*nvm=of_read_string(&dev->of,"firmware-name",NULL);
@@ -770,7 +815,10 @@ static int qca_probe(device*dev){
 	unsigned configured;
 	if(!of_read_u32(&dev->of,"max-speed",&configured))speed=configured;
 	int r=EINVAL;
-	if(!qca_get_baudrate_value(speed))goto done;
+	if(type==ENODEV||!soc||!qca_get_baudrate_value(speed)){
+		r=ENODEV;
+		goto done;
+	}
 	if((r=pinctrl_apply_default(dev)))goto done;
 	d->resources.power=pwrseq_get(dev,"bluetooth");
 	if(!d->resources.power){
@@ -827,6 +875,7 @@ static const of_match qca_matches[]={
 	{"qcom,wcn3991-bt",&qca_btsoc_data[QCA_WCN3991]},
 	{"qcom,wcn3998-bt",&qca_btsoc_data[QCA_WCN3998]},
 	{"qcom,wcn6750-bt",&qca_btsoc_data[QCA_WCN6750]},
+	{"qcom,wcn6855-bt",&qca_btsoc_data[QCA_WCN6855]},
 	{"qcom,wcn7860-bt",&qca_btsoc_data[QCA_WCN7860]},
 	{"qcom,wcn7850-bt",&qca_btsoc_data[QCA_WCN7850]},
 	{"qcom,peach-bt",NULL},
