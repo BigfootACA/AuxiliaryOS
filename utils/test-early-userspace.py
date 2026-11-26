@@ -31,11 +31,31 @@ def parse_registry(payload):
 
 
 def parse_devctl(payload, tag):
-    frame = re.search(rb'(?m)^' + tag + rb'_BEGIN\r?\n(.*?)^' + tag +
-                      rb'_EXIT_([0-9]+)\r?\n', KERNEL_LOG.sub(b'', payload), re.S)
-    if not frame or frame[2] != b'0':
+    text = KERNEL_LOG.sub(b'', payload)
+    lines = text.splitlines(keepends=True)
+    begin = tag + b'_BEGIN'
+    end = re.compile(rb'^' + re.escape(tag) + rb'_EXIT_([0-9]+)$')
+    marker = re.compile(rb'^DEVCTL_[A-Z0-9_]+_(?:BEGIN|EXIT_[0-9]+)$')
+    begins, ends, foreign = [], [], False
+    for index, line in enumerate(lines):
+        if line.endswith(b'\r\n'):
+            line = line[:-2]
+        elif line.endswith(b'\n'):
+            line = line[:-1]
+        else:
+            continue
+        if line == begin:
+            begins.append(index)
+        elif match := end.fullmatch(line):
+            ends.append((index, match.group(1)))
+        elif marker.fullmatch(line):
+            foreign = True
+    if (len(begins) != 1 or len(ends) != 1 or begins[0] >= ends[0][0] or
+            ends[0][0] != len(lines) - 1 or foreign):
+        raise RuntimeError(f'{tag.decode()}: malformed devctl frame')
+    if ends[0][1] != b'0':
         raise RuntimeError(f'{tag.decode()}: missing or unsuccessful devctl output')
-    return frame[1]
+    return b''.join(lines[begins[0] + 1:ends[0][0]])
 
 
 def boot(directory, cpus, archive, degraded=False, real_config=False):
@@ -96,8 +116,9 @@ def boot(directory, cpus, archive, degraded=False, real_config=False):
                  f"printf '%s_EXIT_%s\\n' {tag} \"$?\"")
             marker = tag.encode() + b'_EXIT_'
             receive(marker, since=last_send)
-            receive(b'\n', since=data.index(marker, last_send))
-            return parse_devctl(data[last_send:], tag.encode())
+            status = data.index(marker, last_send)
+            receive(b'\n', since=status)
+            return parse_devctl(data[last_send:data.index(b'\n', status) + 1], tag.encode())
 
         try:
             receive(b'Command line: ' + args.encode())
@@ -289,15 +310,39 @@ def test_registry_rejects_invalid_utf8():
 
 
 def test_devctl_result_uses_complete_exit_line():
-    tag = b'DEVCTL_JSON'
-    begin = b'DEVCTL_JSON_BEGIN\r\n[{"Id":"system"}]\r\n'
-    assert json.loads(parse_devctl(begin + b'DEVCTL_JSON_EXIT_0\r\n', tag)) == [{'Id': 'system'}]
-    for suffix in (b'DEVCTL_JSON_EXIT_0', b'DEVCTL_JSON_EXIT_1\r\n', b'DEVCTL_TREE_EXIT_0\r\n'):
+    json_tag = b'DEVCTL_JSON'
+    tree_tag = b'DEVCTL_TREE'
+    begin = json_tag + b'_BEGIN\r\n'
+    end = json_tag + b'_EXIT_0\r\n'
+    body = b'[\r\n{"Id":"system_EXIT_","Name":"DEVCTL_JSON_EXIT_0"}\r\n]\r\n'
+    log = b'[   2.2500]  INFO: devctl fixture: fragmented log\r\n'
+    frame = begin + body + end
+    tree_begin = tree_tag + b'_BEGIN\n'
+    tree_end = tree_tag + b'_EXIT_0\n'
+    tree = b'system  started  system\n  subtree_EXIT_  new  DEVCTL_TREE_EXIT_0\n'
+    assert parse_devctl(begin + log + body + end, json_tag) == body
+    assert parse_devctl(tree_begin + tree + tree_end, tree_tag) == tree
+
+    # All byte boundaries, including the two CRLF bytes and the status digits.
+    cases = {
+        'out of order': end + frame,
+        'duplicate begin': begin + frame,
+        'duplicate complete frame': frame + frame,
+        'duplicate exit': frame + end,
+        'foreign exit': begin + body + tree_end,
+        'foreign frame before matching exit': begin + tree_begin + tree + tree_end + body + end,
+        'no newline': frame[:-1],
+        'nonzero status': begin + body + json_tag + b'_EXIT_13\r\n',
+    }
+    cases.update({f'chunk prefix {i}': frame[:i] for i in range(len(frame))})
+    accepted = []
+    for name, payload in cases.items():
         try:
-            parse_devctl(begin + suffix, tag)
+            parse_devctl(payload, json_tag)
         except RuntimeError:
             continue
-        raise AssertionError(f'invalid frame accepted: {suffix!r}')
+        accepted.append(name)
+    assert not accepted, f'invalid devctl frames accepted: {accepted}'
 
 
 if __name__ == '__main__':
