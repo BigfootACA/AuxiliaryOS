@@ -74,6 +74,10 @@ extern void virt_bus_test_flush(void);
 /* Event sends from VM methods must happen under the teardown barrier. */
 extern void virt_bus_test_reset_event_control(void);
 extern unsigned virt_bus_test_events_outside_control(void);
+/* Pause the managed core DeviceAdd admission for a teardown race test. */
+extern void virt_bus_test_device_add_gate_enable(void);
+extern void virt_bus_test_device_add_gate_disable(void);
+extern int virt_bus_test_device_add_gate_wait(void);
 /* Exercise Create's platform-copy failure with a caller address space. */
 struct mm_struct;
 extern int virt_bus_test_alloc_with_mm(struct mm_struct*mm);

@@ -52,11 +52,31 @@ virt_vm*virt_vm_create(virt_engine_kind kind,unsigned ipa_bits){
 }
 
 void virt_vm_set_owner(virt_vm*vm,void*owner){
-	if(vm)vm->owner=owner;
+	if(!vm)return;
+	if(mutex_lock(&vm->control))return;
+	vm->owner=owner;
+	mutex_unlock(&vm->control);
+}
+
+void virt_vm_set_owner_ref(virt_vm*vm,virt_vm_owner_ref_fn ref){
+	if(!vm)return;
+	if(mutex_lock(&vm->control))return;
+	vm->owner_ref=ref;
+	mutex_unlock(&vm->control);
 }
 
 void*virt_vm_owner(const virt_vm*vm){
 	return vm?vm->owner:NULL;
+}
+
+void*virt_vm_owner_ref(virt_vm*vm){
+	void*owner;
+	if(!vm||mutex_lock(&vm->control))return NULL;
+	owner=vm->owner;
+	if(owner&&vm->owner_ref)owner=vm->owner_ref(owner);
+	else owner=NULL;
+	mutex_unlock(&vm->control);
+	return owner;
 }
 
 virt_vm*virt_vm_ref(virt_vm*vm){

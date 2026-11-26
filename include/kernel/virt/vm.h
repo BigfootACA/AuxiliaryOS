@@ -7,12 +7,15 @@
 
 typedef struct virt_vm virt_vm;
 typedef struct virt_vcpu virt_vcpu;
+typedef void*(*virt_vm_owner_ref_fn)(void*owner);
 
 extern virt_vm*virt_vm_create(virt_engine_kind kind,unsigned ipa_bits);
 /* The owner that publishes this VM, such as the ipcbus frontend, so a
  * device or binding reached through the core can find its registry. */
 extern void virt_vm_set_owner(virt_vm*vm,void*owner);
+extern void virt_vm_set_owner_ref(virt_vm*vm,virt_vm_owner_ref_fn ref);
 extern void*virt_vm_owner(const virt_vm*vm);
+extern void*virt_vm_owner_ref(virt_vm*vm);
 extern virt_vm*virt_vm_ref(virt_vm*vm);
 extern void virt_vm_unref(virt_vm*vm);
 /* Failed final teardown keeps the complete VM owner in quarantine until a

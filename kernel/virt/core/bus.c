@@ -40,6 +40,36 @@ unsigned virt_bus_test_create_failure;
 /* Live capability files, so a self test can see a leaked or doubled one. */
 static unsigned virt_bus_caps_live;
 static unsigned virt_bus_events_outside_control;
+static completion virt_bus_device_add_entered=
+	completion_initiator("virt-device-add-entered");
+static completion virt_bus_device_add_release=
+	completion_initiator("virt-device-add-release");
+static bool virt_bus_device_add_blocked;
+
+static void*virt_bus_owner_ref(void*owner){
+	return virt_bus_vm_get(owner);
+}
+
+void virt_bus_test_device_add_gate_enable(void){
+	completion_reinit(&virt_bus_device_add_entered);
+	completion_reinit(&virt_bus_device_add_release);
+	__atomic_store_n(&virt_bus_device_add_blocked,true,__ATOMIC_RELEASE);
+}
+
+void virt_bus_test_device_add_gate_disable(void){
+	__atomic_store_n(&virt_bus_device_add_blocked,false,__ATOMIC_RELEASE);
+	complete_all(&virt_bus_device_add_release);
+}
+
+int virt_bus_test_device_add_gate_wait(void){
+	return wait_for_completion_timeout(&virt_bus_device_add_entered,5000);
+}
+
+void virt_bus_test_device_add_gate(void){
+	if(!__atomic_load_n(&virt_bus_device_add_blocked,__ATOMIC_ACQUIRE))return;
+	complete(&virt_bus_device_add_entered);
+	while(__atomic_load_n(&virt_bus_device_add_blocked,__ATOMIC_ACQUIRE))task_yield();
+}
 
 const char*virt_bus_state_name(virt_bus_state state){
 	switch(state){
@@ -412,6 +442,9 @@ static void vm_underlying_release(virt_bus_vm*vm){
 	virt_bus_bindings_destroy(vm);
 	virt_bus_devices_destroy(vm);
 	if(vm->vm){
+		/* Stop new core callers from acquiring the registry owner before the
+		 * provider and its owner pointer are released. */
+		virt_vm_set_owner(vm->vm,NULL);
 		int r=virt_vm_stop(vm->vm);
 		if(!r)r=virt_vm_shutdown(vm->vm);
 		if(r)log_warning("%s: VM teardown returned %d",vm->path,r);
@@ -1139,7 +1172,10 @@ static virt_bus_vm*vm_alloc(uint64_t id,const char*name,size_t name_len,
 	vm->platform_len=virt_bus_platform_len;
 	if(mm)vm->mm=mm_ref(mm);
 	vm->vm=virt_vm_create(VIRT_ENGINE_AUTO,virt_bus_platform->min_ipa_bits);
-	if(vm->vm)virt_vm_set_owner(vm->vm,vm);
+	if(vm->vm){
+		virt_vm_set_owner(vm->vm,vm);
+		virt_vm_set_owner_ref(vm->vm,virt_bus_owner_ref);
+	}
 	if(!vm->vm){
 		free(vm->platform_value);
 		if(vm->mm)mm_unref(vm->mm);

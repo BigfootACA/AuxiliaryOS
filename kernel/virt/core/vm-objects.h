@@ -13,6 +13,7 @@ struct virt_vm{
 	void*backend;
 	/* Who publishes this VM over ipcbus: the bus registry that owns it. */
 	void*owner;
+	virt_vm_owner_ref_fn owner_ref;
 	mutex control;
 	spinlock lock;
 	wait_queue quiescent;

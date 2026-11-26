@@ -240,6 +240,7 @@ extern int virt_bus_queue_work(work_struct*work);
  * barrier; control_enter admits a method only while the VM is live. */
 extern bool virt_bus_vm_begin_destroy(virt_bus_vm*vm);
 extern int virt_bus_vm_control_enter(virt_bus_vm*vm);
+extern void virt_bus_test_device_add_gate(void);
 /* Self-test support: the published VM at path, or NULL. */
 extern virt_bus_vm*virt_bus_test_vm(const char*path);
 /* The failure injection the bus self tests arm, read by device paths too. */

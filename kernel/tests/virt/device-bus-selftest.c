@@ -13,6 +13,7 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/core/log.h>
 #include<kernel/task/eventfd.h>
+#include<kernel/task/task-api.h>
 #include<aux/ipcbus-virt.h>
 #include<errno.h>
 #include<stdlib.h>
@@ -614,6 +615,57 @@ out:
 	release(&v);
 }
 
+typedef struct core_add_race{
+	virt_vm*core;
+	virt_device_config config;
+	int result;
+}core_add_race;
+
+static int core_add_race_worker(void*data){
+	core_add_race*race=data;
+	race->result=virt_device_add(race->core,&race->config,NULL);
+	return 0;
+}
+
+/* A managed core caller admitted before Destroy must be refused after the
+ * teardown barrier, while its owner reference keeps the registry record live. */
+static void core_add_destroy_race_test(void){
+	devvm v;
+	core_add_race race={.result=EINPROGRESS};
+	task*worker=NULL;
+	if(!check(setup(&v,"devcore-race"),"set up the core teardown VM"))return;
+	if(!check((race.core=virt_bus_test_core(v.path))!=NULL,
+		"find the teardown VM's core"))goto out;
+	virt_vm_ref(race.core);
+	race.config=(virt_device_config){.vm=race.core,.id="racing",
+		.type="test-device",.mmio_base=DEV_APERTURE,.mmio_size=0x10000,
+		.irq=DEV_SPI,.irq_flags=4};
+	virt_bus_test_device_add_gate_enable();
+	worker=task_create_kernel_ex("virt-device-add-race",
+		core_add_race_worker,&race,TASK_PRIORITY_DEFAULT,false);
+	if(!check(worker&&task_start(worker)==0,"start the managed DeviceAdd")){
+		virt_bus_test_device_add_gate_disable();
+		if(worker)task_free(worker);
+		virt_vm_unref(race.core);
+		goto out;
+	}
+	check(!virt_bus_test_device_add_gate_wait(),
+		"managed DeviceAdd reaches the admission gate");
+	check(!call_cap(&v,"Destroy",NULL),
+		"Destroy starts while managed DeviceAdd is paused");
+	virt_bus_test_flush();
+	virt_bus_test_device_add_gate_disable();
+	selftest_task_join(worker,NULL);
+	check(race.result==ESHUTDOWN,
+		"managed DeviceAdd is refused after the teardown barrier");
+	virt_vm_unref(race.core);
+	worker=NULL;
+out:
+	if(worker){virt_bus_test_device_add_gate_disable();selftest_task_join(worker,NULL);}
+	virt_bus_test_device_add_gate_disable();
+	release(&v);
+}
+
 static int selftest(void){
 	int error;
 
@@ -625,6 +677,7 @@ static int selftest(void){
 	irq_test();
 	ioevent_test();
 	core_api_test();
+	core_add_destroy_race_test();
 	virt_bus_test_flush();
 	log_info("virt device bus self test done: %u passed, %u failed",passed,failed);
 	return failed?1:0;

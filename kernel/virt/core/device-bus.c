@@ -585,8 +585,10 @@ void virt_guest_access_end(virt_guest_access*access){
  * add, remove or inspect a model without an ipcbus request around it.
  */
 static virt_bus_vm*bus_vm_of(virt_vm*core){
-	virt_bus_vm*vm=core?virt_vm_owner(core):NULL;
-	return vm&&vm->vm==core?vm:NULL;
+	virt_bus_vm*vm=core?virt_vm_owner_ref(core):NULL;
+	if(vm&&vm->vm==core)return vm;
+	if(vm)virt_bus_vm_put(vm);
+	return NULL;
 }
 
 int virt_bus_test_device_dispatch(const char*path,
@@ -605,12 +607,17 @@ int virt_device_add(virt_vm*core,const virt_device_config*config,
 	char name[VIRT_DEVICE_ID_MAX];
 	size_t len;
 	int r;
-	if(!vm||!config||!config->id||!config->type)return EINVAL;
+	if(!vm)return EINVAL;
+	if(!config||!config->id||!config->type){virt_bus_vm_put(vm);return EINVAL;}
 	len=strlen(config->id);
-	if(!len||len>=VIRT_DEVICE_ID_MAX)return EINVAL;
+	if(!len||len>=VIRT_DEVICE_ID_MAX){virt_bus_vm_put(vm);return EINVAL;}
 	memcpy(name,config->id,len+1);
 	if(!(type=virt_device_type_find(config->type,strlen(config->type))))
-		return ENOTSUP;
+		goto out_put_unsupported;
+	virt_bus_test_device_add_gate();
+	r = device_control_lock(vm, true);
+	if (r)
+		goto out_put;
 	open=(virt_device_open){
 		.vm=core,
 		.id=name,
@@ -624,15 +631,18 @@ int virt_device_add(virt_vm*core,const virt_device_config*config,
 		.files=config->files,
 		.nfiles=config->nfiles,
 	};
-	r = device_control_lock(vm, false);
-	if (r)
-		return r;
 	if(!(r=device_build(vm,&open,type,&dev))){
 		device_link(vm,dev);
 		if(handle)*handle=dev->handle;
 		virt_bus_vm_event(vm,"state",0,NULL);
 	}
 	device_control_unlock(vm);
+	virt_bus_vm_put(vm);
+	return r;
+	out_put_unsupported:
+	r=ENOTSUP;
+	out_put:
+	virt_bus_vm_put(vm);
 	return r;
 }
 
@@ -642,9 +652,9 @@ int virt_device_remove(virt_vm*core,uint64_t handle){
 	virt_device*dev=NULL;
 	int r;
 	if(!vm)return EINVAL;
-	r = device_control_lock(vm, false);
+	r = device_control_lock(vm, true);
 	if (r)
-		return r;
+		goto out;
 	uintn_t flags=spinlock_lock_irqsave(&vm->lock);
 	bool busy=vm->destroying||vm->destroyed||vm->booted;
 	spinlock_unlock_irqrestore(&vm->lock,flags);
@@ -660,6 +670,8 @@ int virt_device_remove(virt_vm*core,uint64_t handle){
 		}
 	}
 	device_control_unlock(vm);
+	out:
+	virt_bus_vm_put(vm);
 	return r;
 }
 
@@ -667,10 +679,11 @@ int virt_device_status(virt_vm*core,uint64_t handle,virt_device_info*out){
 	virt_bus_vm*vm=bus_vm_of(core);
 	virt_device*dev;
 	int r;
-	if(!vm||!out)return EINVAL;
-	r = device_control_lock(vm, false);
+	if(!vm)return EINVAL;
+	if(!out){virt_bus_vm_put(vm);return EINVAL;}
+	r = device_control_lock(vm, true);
 	if (r)
-		return r;
+		goto out;
 	if(!(dev=find_handle(vm,handle)))r=ENOENT;
 	else{
 		*out=(virt_device_info){
@@ -680,46 +693,57 @@ int virt_device_status(virt_vm*core,uint64_t handle,virt_device_info*out){
 		if(dev->type->status)(void)dev->type->status(dev,out);
 	}
 	device_control_unlock(vm);
+	out:
+	virt_bus_vm_put(vm);
 	return r;
 }
 
 int virt_device_dispatch(virt_vcpu*vcpu,virt_mmio_access*access){
 	virt_bus_vm*vm=bus_vm_of(vcpu?virt_vcpu_vm(vcpu):NULL);
-	if(!vm||!access)return EINVAL;
-	return virt_bus_device_dispatch(vm,access);
+	if(!vm)return EINVAL;
+	if(!access){virt_bus_vm_put(vm);return EINVAL;}
+	int r=virt_bus_device_dispatch(vm,access);
+	virt_bus_vm_put(vm);
+	return r;
 }
 
 int virt_devices_quiesce(virt_vm*core){
 	virt_bus_vm*vm=bus_vm_of(core);
 	int r;
 	if(!vm)return EINVAL;
-	r = device_control_lock(vm, false);
+	r = device_control_lock(vm, true);
 	if (r)
-		return r;
+		goto out;
 	for(virt_device*dev=vm->devices;dev;dev=dev->next){
 		if(dev->type->quiesce)(void)dev->type->quiesce(dev);
 		dev->state=VIRT_DEVICE_QUIESCED;
 	}
 	device_control_unlock(vm);
-	return 0;
+	out:
+	virt_bus_vm_put(vm);
+	return r;
 }
 
 int virt_devices_reset(virt_vm*core){
 	virt_bus_vm*vm=bus_vm_of(core);
 	int r;
 	if(!vm)return EINVAL;
-	if((r=mutex_lock(&vm->control)))return r;
+	if((r=virt_bus_vm_control_enter(vm)))goto out;
 	virt_bus_devices_reset(vm);
 	mutex_unlock(&vm->control);
-	return 0;
+	out:
+	virt_bus_vm_put(vm);
+	return r;
 }
 
 int virt_devices_destroy(virt_vm*core){
 	virt_bus_vm*vm=bus_vm_of(core);
 	int r;
 	if(!vm)return EINVAL;
-	if((r=mutex_lock(&vm->control)))return r;
+	if((r=virt_bus_vm_control_enter(vm)))goto out;
 	virt_bus_devices_destroy(vm);
 	mutex_unlock(&vm->control);
-	return 0;
+	out:
+	virt_bus_vm_put(vm);
+	return r;
 }
