@@ -63,6 +63,29 @@ static void test_permissions(void){
 	fixture_free(&f);
 }
 
+static void test_poll(void){
+	struct hdmirx_test_fixture f;
+	uint32_t mask;
+	if(!fixture_init(&f)){
+		check(false,"allocate poll fixture");
+		return;
+	}
+	f.rx.ready=true;
+	mask=hdmirx_poll(&f.fo,NULL);
+	check(!(mask&(POLLIN|POLLRDNORM|POLLPRI)),
+		"an idle receiver is not readable");
+	f.rx.sequence=1;
+	mask=hdmirx_poll(&f.fo,NULL);
+	check((mask&(POLLIN|POLLRDNORM))==(POLLIN|POLLRDNORM)&&
+		!(mask&POLLPRI),"a new frame is normal readable data");
+	f.opened.last_sequence=f.rx.sequence;
+	f.rx.cec_used=1;
+	mask=hdmirx_poll(&f.fo,NULL);
+	check((mask&POLLPRI)&&!(mask&(POLLIN|POLLRDNORM)),
+		"CEC backlog is priority data");
+	fixture_free(&f);
+}
+
 static int hdmirx_selftest(void){
 	passed=failed=0;
 	test_permissions();
@@ -71,3 +94,12 @@ static int hdmirx_selftest(void){
 }
 
 REGISTER_DRIVER_SELFTEST(hdmirx,"hdmirx-permissions","HDMI RX control permissions",hdmirx_selftest,SELFTEST_DEFAULT);
+
+static int hdmirx_poll_selftest(void){
+	passed=failed=0;
+	test_poll();
+	log_info("HDMI RX poll: %u passed, %u failed",passed,failed);
+	return failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(hdmirx_poll,"hdmirx-poll","HDMI RX poll readiness",hdmirx_poll_selftest,SELFTEST_DEFAULT);

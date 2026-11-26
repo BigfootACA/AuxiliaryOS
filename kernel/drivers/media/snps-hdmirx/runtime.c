@@ -396,12 +396,14 @@ uint32_t hdmirx_poll(file*fo,poll_table*table){
 	snps_hdmirx*rx=opened?opened->rx:NULL;
 	uint32_t mask=0;
 	if(unlikely(!rx))return POLLNVAL;
-	poll_wait_key(fo,&rx->event_wait,table,POLLIN|POLLRDNORM|POLLERR|POLLHUP);
+	poll_wait_key(fo,&rx->event_wait,table,
+		POLLIN|POLLRDNORM|POLLPRI|POLLERR|POLLHUP);
 	spinlock_lock(&rx->state_lock);
 	if(!rx->ready||rx->removing)mask|=POLLHUP;
 	else{
-		if(opened->last_sequence!=rx->sequence||rx->cec_used)
+		if(opened->last_sequence!=rx->sequence)
 			mask|=POLLIN|POLLRDNORM;
+		if(rx->cec_used)mask|=POLLPRI;
 		if(rx->dma_error_latched)mask|=POLLERR;
 	}
 	spinlock_unlock(&rx->state_lock);
