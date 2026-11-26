@@ -26,6 +26,14 @@ bool task_capable_noaudit(const task*t,uint32_t cap){
 	return task_capable_audited(t,cap,false);
 }
 
+bool perfmon_capable(void)
+{
+	task *tsk = task_current();
+
+	return task_capable(tsk, NS_CAP_PERFMON) ||
+		task_capable(tsk, NS_CAP_SYS_ADMIN);
+}
+
 bool ns_capable(const ns_common*ns,uint32_t cap){
 	task*tsk=task_current();
 	ns_common*current,*target;

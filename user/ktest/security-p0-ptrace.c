@@ -15,6 +15,7 @@
 #define CAP_VERSION 0x20080522U
 #define CAP_SYS_PTRACE 19
 #define CAP_NET_ADMIN 12
+#define CAP_PERFMON 38
 #define PTRACE_ATTACH 16
 #define PERF_ATTR_DISABLED (1ULL<<0)
 #define PERF_ATTR_EXCLUDE_KERNEL (1ULL<<5)
@@ -27,9 +28,15 @@ extern void ktest_skip(const char*what);
 enum target_kind{MATCHING_IDS,MIXED_UIDS,MIXED_GIDS,NONDUMPABLE,PTRACE_CAP,
 	CAP_TARGET,ROOT_NO_CAPS,PERMITTED_MATCH};
 
-static bool caps_only(uint32_t bits){
+static bool caps_only(uint64_t bits)
+{
 	struct{uint32_t version;int32_t pid;}header={CAP_VERSION,0};
-	struct{uint32_t effective,permitted,inheritable;}caps[2]={{bits,bits,0}};
+	struct {
+		uint32_t effective, permitted, inheritable;
+	} caps[2] = {
+		{ (uint32_t)bits, (uint32_t)bits, 0 },
+		{ (uint32_t)(bits >> 32), (uint32_t)(bits >> 32), 0 },
+	};
 	return syscall(SYS_capset,&header,caps,0,0,0,0)==0;
 }
 
@@ -201,7 +208,8 @@ static bool process_vm_overflow(bool write_remote,bool remote_overflow,bool aggr
 		value==0x1234&&source==0x5678;
 }
 
-static bool perf_probe(void){
+static bool perf_probe(bool perfmon)
+{
 	struct perf_event_attr {
 		uint32_t type, size;
 		uint64_t config, period, sample, read_format, flags;
@@ -213,13 +221,50 @@ static bool perf_probe(void){
 	};
 	long result, user_result;
 
-	if (setresuid(1002, 1002, 1002) || !caps_only(0))
+	if (perfmon && prctl(PR_SET_KEEPCAPS, 1UL, 0UL, 0UL, 0UL)) {
+		fprintf(stderr, "security-p0: CAP_PERFMON keepcaps failed errno=%d\n",
+			errno);
 		return false;
+	}
+	if (setresuid(1002, 1002, 1002)) {
+		fprintf(stderr, "security-p0: CAP_PERFMON setresuid failed errno=%d\n",
+			errno);
+		return false;
+	}
+	if (!caps_only(perfmon ? 1ULL << CAP_PERFMON : 0)) {
+		fprintf(stderr, "security-p0: CAP_PERFMON capset failed errno=%d\n",
+			errno);
+		return false;
+	}
+	if (perfmon) {
+		struct { uint32_t version; int32_t pid; } header = {
+			CAP_VERSION, 0,
+		};
+		struct {
+			uint32_t effective, permitted, inheritable;
+		} caps[2] = { { 0 } };
+		if (syscall(SYS_capget, &header, caps, 0, 0, 0, 0)) {
+			fprintf(stderr, "security-p0: CAP_PERFMON capget failed errno=%d\n",
+				errno);
+			return false;
+		}
+		fprintf(stderr, "security-p0: CAP_PERFMON effective=%#x/%#x permitted=%#x/%#x\n",
+			caps[1].effective, caps[0].effective,
+			caps[1].permitted, caps[0].permitted);
+	}
 	attr.period = 1;
 	attr.sample = PERF_SAMPLE_IP;
 	result = syscall(SYS_perf_event_open, &attr, 0, (uintn_t)-1,
 		(uintn_t)-1, 0, 0);
-	if (!expect_result("kernel sampling without perf privilege",
+	if (perfmon) {
+		if (result >= 0)
+			close((int)result);
+		else if (result != -ENODEV && result != -EOPNOTSUPP) {
+			fprintf(stderr, "security-p0: CAP_PERFMON event returned %ld\n",
+				result);
+			return false;
+		}
+	} else if (!expect_result("kernel sampling without perf privilege",
 		result, -EACCES))
 		return false;
 	attr.flags = PERF_ATTR_DISABLED | PERF_ATTR_EXCLUDE_KERNEL;
@@ -319,9 +364,14 @@ void test_security_p0_ptrace(void){
 	child=fork();
 	if(child==0)_exit(ptrace_probe()?0:120);
 	check(child_ok(child),"ptrace attach to pid 1 requires access");
-	child=fork();
-	if(child==0)_exit(perf_probe()?0:120);
-	check(child_ok(child), "perf event access enforces kernel sampling and ptrace permissions");
+	child = fork();
+	if (child == 0)
+		_exit(perf_probe(false) ? 0 : 120);
+	check(child_ok(child), "perf event denies kernel sampling without perf privilege");
+	child = fork();
+	if (child == 0)
+		_exit(perf_probe(true) ? 0 : 120);
+	check(child_ok(child), "perf event accepts CAP_PERFMON kernel sampling");
 	for(unsigned write_remote=0;write_remote<2;write_remote++)
 		for(unsigned remote=0;remote<2;remote++)for(unsigned aggregate=0;aggregate<2;aggregate++)
 			check(process_vm_overflow(write_remote,remote,aggregate),

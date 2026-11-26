@@ -36,6 +36,7 @@ struct task;
 #define NS_CAP_SYSLOG    34U
 #define NS_CAP_MAC_ADMIN 33U
 #define NS_CAP_AUDIT_READ 37U
+#define NS_CAP_PERFMON   38U
 #define NS_CAP_LAST      40U
 /* Every capability this kernel models. */
 #define NS_CAP_FULL ((1ULL<<(NS_CAP_LAST+1))-1)
@@ -72,6 +73,8 @@ extern bool task_capable(const struct task*t,uint32_t cap);
  * write clears set-id bits: a miss is no denial and emits no audit record.
  */
 extern bool task_capable_noaudit(const struct task*t,uint32_t cap);
+/* Whether the current task may perform kernel performance monitoring. */
+extern bool perfmon_capable(void);
 #ifdef __cplusplus
 }
 #endif
