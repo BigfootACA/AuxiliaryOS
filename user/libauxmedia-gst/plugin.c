@@ -5,14 +5,16 @@
 
 static const aux_media_gst_caps source_caps={
 	.struct_size=sizeof(source_caps),.media_type="video/x-raw",
-	.codec="fwht",.format="FWHT",.width=MTCODEC_MAX_SQUARE_DIMENSION,
-	.height=MTCODEC_MAX_SQUARE_DIMENSION,
+	.codec="fwht",.format="FWHT",.width=MTCODEC_MAX_DIMENSION,
+	.height=MTCODEC_MAX_DIMENSION,
+	.max_coded_size=MTCODEC_MAX_STREAM,
 	.framerate_num=0,.framerate_den=1,
 };
 static const aux_media_gst_caps sink_caps={
 	.struct_size=sizeof(sink_caps),.media_type="video/x-raw",
-	.codec="fwht",.format="FWHT",.width=MTCODEC_MAX_SQUARE_DIMENSION,
-	.height=MTCODEC_MAX_SQUARE_DIMENSION,
+	.codec="fwht",.format="FWHT",.width=MTCODEC_MAX_DIMENSION,
+	.height=MTCODEC_MAX_DIMENSION,
+	.max_coded_size=MTCODEC_MAX_STREAM,
 	.framerate_num=0,.framerate_den=1,
 };
 static const aux_media_gst_element source_element={
@@ -39,7 +41,7 @@ int aux_media_gst_caps_check(const aux_media_gst_caps*caps){
 		!text_valid(caps->format,32)||!caps->width||caps->width>4096||
 		!caps->height||caps->height>4096||(caps->width&7U)||
 		(caps->height&7U)||
-		!mtcodec_stream_size_valid(caps->width,caps->height)||
+		!caps->max_coded_size||caps->max_coded_size>MTCODEC_MAX_STREAM||
 		(!caps->framerate_den&&caps->framerate_num))return EINVAL;
 	return 0;
 }
@@ -50,6 +52,7 @@ static bool caps_match(const aux_media_gst_caps*output,
 		!strcmp(output->codec,input->codec)&&
 		!strcmp(output->format,input->format)&&
 		output->width==input->width&&output->height==input->height&&
+		output->max_coded_size==input->max_coded_size&&
 		output->framerate_num==input->framerate_num&&
 		output->framerate_den==input->framerate_den;
 }

@@ -75,29 +75,34 @@ int aux_media_gst_source_unregister(aux_media_gst_source*source,uint16_t slot){
 
 int aux_media_gst_source_submit(aux_media_gst_source*source,
 	uint16_t bitstream_slot,uint16_t frame_slot,uint32_t bytes,uint64_t pts,
-	uint64_t user_data){
+	uint64_t user_data,uint32_t flags){
+	bool continuation=flags&AUX_MEDIA_GST_SOURCE_CONTINUE;
 	if(!source||!source->configured||!source->bitstream_registered||
 		!source->frame_registered||bitstream_slot!=source->bitstream_slot||
 		frame_slot!=source->frame_slot||!bytes||
-		bytes>source->bitstream_size)
+		bytes>source->bitstream_size||flags&~AUX_MEDIA_GST_SOURCE_CONTINUE)
 		return errno=EINVAL,-1;
 	if(source->bitstream_release_pending||
 		(!source->frame_armed&&source->frame_release_pending))
 		return errno=EBUSY,-1;
+	if(continuation&&!source->frame_armed)return errno=EINVAL,-1;
+	if(!continuation&&source->frame_armed&&
+		!aux_media_completion_pending(&source->session,source->frame_user_data,
+			AUX_CQE_FRAME))return errno=EBUSY,-1;
 	aux_media_sqe give={.opcode=AUX_MEDIA_OP_GIVE_FRAME,
 		.generation=source->generation,.nr_slots=1,.slots={frame_slot},
 		.pts=pts,.user_data=user_data};
 	aux_media_sqe decode={.opcode=AUX_MEDIA_OP_DECODE,
 		.generation=source->generation,.nr_slots=1,.slots={bitstream_slot},
 		.bytes=bytes,.pts=pts,.user_data=user_data+1};
-	bool armed=source->frame_armed;
-	if(!armed){
+	if(!continuation){
 		if(aux_media_submit(&source->session,&give))return -1;
 		source->frame_armed=true;
 		source->frame_user_data=user_data;
 	}
 	if(aux_media_submit(&source->session,&decode)){
-		return errno=EINPROGRESS,-1;
+		if(!continuation)return errno=EINPROGRESS,-1;
+		return -1;
 	}
 	return 0;
 }

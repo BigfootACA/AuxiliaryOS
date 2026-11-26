@@ -16,8 +16,6 @@
 #define MTCODEC_HEADER_SIZE 32U
 #define MTCODEC_MAX_DIMENSION 4096U
 #define MTCODEC_MAX_STREAM (16U*1024U*1024U)
-/* Largest square that fits the coded stream limit at 16-bit coefficients. */
-#define MTCODEC_MAX_SQUARE_DIMENSION 2896U
 #define MTCODEC_PARAM_MAGIC 0x5043544dU
 #define MTCODEC_PARAM_FRAME 1U
 #define MTCODEC_PARAM_VERSION 1U

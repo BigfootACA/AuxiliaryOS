@@ -172,6 +172,22 @@ int aux_media_submit(aux_media_session*session,const aux_media_sqe*sqe){
 	return 0;
 }
 
+bool aux_media_completion_pending(const aux_media_session*session,
+	uint64_t user_data,uint32_t flags){
+	if(!session||!session->hdr||!session->ring)return false;
+	uint32_t head=__atomic_load_n(&session->hdr->cq_head,__ATOMIC_ACQUIRE);
+	uint32_t tail=__atomic_load_n(&session->hdr->cq_tail,__ATOMIC_ACQUIRE);
+	for(uint32_t at=head;at!=tail;at++){
+		const aux_media_cqe*cqe=(const aux_media_cqe*)((const uint8_t*)
+			session->ring+PAGE_SIZE+(uint64_t)session->hdr->sq_entries*
+			AUX_MEDIA_SQE_SIZE+(uint64_t)(at&(session->hdr->cq_entries-1))*
+			AUX_MEDIA_CQE_SIZE);
+		if(cqe->user_data==user_data&&
+			((cqe->flags&flags)||cqe->result))return true;
+	}
+	return false;
+}
+
 int aux_media_wait(aux_media_session*session,aux_media_cqe*cqe,int timeout_ms){
 	if(!session||!cqe)return errno=EINVAL,-1;
 	for(;;){

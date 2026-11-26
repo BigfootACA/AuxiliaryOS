@@ -2,6 +2,7 @@
 #ifndef _AUXMEDIA_H
 #define _AUXMEDIA_H
 
+#include<stdbool.h>
 #include<stddef.h>
 #include<stdint.h>
 #include<sys/types.h>
@@ -24,6 +25,8 @@ extern int aux_media_register(aux_media_session*session,uint16_t index,
 extern int aux_media_unregister(aux_media_session*session,uint16_t index);
 extern int aux_media_submit(aux_media_session*session,
 	const aux_media_sqe*sqe);
+extern bool aux_media_completion_pending(const aux_media_session*session,
+	uint64_t user_data,uint32_t flags);
 extern int aux_media_wait(aux_media_session*session,aux_media_cqe*cqe,
 	int timeout_ms);
 extern void aux_media_close(aux_media_session*session);
