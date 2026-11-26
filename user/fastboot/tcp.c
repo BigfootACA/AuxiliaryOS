@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <netinet/in.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,6 +14,7 @@
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <time.h>
+#include <aux-log.h>
 #include "install.h"
 
 #define FASTBOOT_LOOPBACK_DATA_MAX (64U * 1024U)
@@ -23,6 +25,7 @@
 #define FASTBOOT_TCP_SESSION_TIMEOUT_MS 300000U
 #define FASTBOOT_TCP_DOWNLOAD_TIMEOUT_MS 120000U
 #define FASTBOOT_TCP_STAGED_TIMEOUT_MS 30000U
+#define FASTBOOT_TCP_TRACE_CMDLINE "fastboot_tcp_trace"
 
 typedef struct fastboot_tcp_limits {
 	uint64_t session_ms, download_ms, staged_ms;
@@ -50,12 +53,72 @@ static int write_all(int fd, const void *data, size_t length)
 	return 0;
 }
 
-static uint64_t monotonic_ms(void)
+static uint64_t monotonic_us(void)
 {
 	struct timespec now;
 	if (clock_gettime(CLOCK_MONOTONIC, &now) < 0)
 		return 0;
-	return (uint64_t)now.tv_sec * 1000U + now.tv_nsec / 1000000U;
+	return (uint64_t)now.tv_sec * 1000000U + now.tv_nsec / 1000U;
+}
+
+static uint64_t monotonic_ms(void)
+{
+	return monotonic_us() / 1000U;
+}
+
+static bool tcp_trace_enabled(void)
+{
+	static int enabled = -1;
+	char line[1024], *save = NULL, *token;
+	ssize_t used;
+	int fd;
+
+	if (enabled >= 0)
+		return enabled;
+	fd = open("/proc/cmdline", O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return (enabled = 0);
+	used = read(fd, line, sizeof(line) - 1);
+	close(fd);
+	if (used <= 0)
+		return (enabled = 0);
+	line[used] = 0;
+	for (token = strtok_r(line, " \t\r\n", &save); token;
+	     token = strtok_r(NULL, " \t\r\n", &save)) {
+		if (!strcmp(token, FASTBOOT_TCP_TRACE_CMDLINE) ||
+		    !strcmp(token, FASTBOOT_TCP_TRACE_CMDLINE "=1"))
+			return (enabled = 1);
+	}
+	return (enabled = 0);
+}
+
+static void tcp_trace(uint64_t connection, const char *event,
+			      const char *format, ...)
+{
+	char detail[256];
+	uint64_t timestamp;
+	va_list ap;
+
+	if (!tcp_trace_enabled())
+		return;
+	timestamp = monotonic_us();
+	detail[0] = 0;
+	if (format && format[0]) {
+		va_start(ap, format);
+		vsnprintf(detail, sizeof(detail), format, ap);
+		va_end(ap);
+	}
+	(void)aux_log(AUX_LOG_DEBUG, "fastboot-tcp",
+		      "mono_us=%llu conn=%llu %s%s%s",
+		      (unsigned long long)timestamp,
+		      (unsigned long long)connection, event,
+		      detail[0] ? " " : "", detail);
+	fprintf(stderr, "fastboot-tcp DEBUG mono_us=%llu conn=%llu %s%s%s",
+		(unsigned long long)timestamp,
+		(unsigned long long)connection, event,
+		detail[0] ? " " : "", detail);
+	fputc('\n', stderr);
+	fflush(stderr);
 }
 
 static uint64_t cmdline_u64(const char *key, uint64_t fallback)
@@ -369,7 +432,8 @@ static int tcp_cleanup(fastboot_loopback_client *client, bool abort_transfer)
 }
 
 static int serve_connection(int fd, fastboot_loopback_client *client,
-			    const fastboot_tcp_limits *limits)
+			    const fastboot_tcp_limits *limits,
+			    uint64_t connection)
 {
 	uint8_t init[4];
 	uint8_t *buffer;
@@ -382,13 +446,22 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 	bool owns_transfer = false;
 	bool downloading = false;
 	int error;
-	if ((error = read_all_until(fd, init, sizeof(init),
-				    tcp_read_deadline(session_deadline, 0))))
+	error = read_all_until(fd, init, sizeof(init),
+			       tcp_read_deadline(session_deadline, 0));
+	if (error) {
+		tcp_trace(connection, "recv-error", "bytes=4 error=%d", error);
 		return connection_closed(error) ? 0 : error;
+	}
+	tcp_trace(connection, "recv", "bytes=4 magic=%s",
+		  !memcmp(init, "FB01", sizeof(init)) ? "FB01" : "other");
 	if (memcmp(init, "FB01", sizeof(init)))
 		return 0;
-	if ((error = write_all(fd, init, sizeof(init))))
+	error = write_all(fd, init, sizeof(init));
+	if (error) {
+		tcp_trace(connection, "send-error", "bytes=4 error=%d", error);
 		return connection_closed(error) ? 0 : error;
+	}
+	tcp_trace(connection, "send", "bytes=4 magic=FB01");
 	if (!(buffer = malloc(FASTBOOT_LOOPBACK_DATA_MAX)))
 		return ENOMEM;
 	for (;;) {
@@ -642,6 +715,7 @@ int install_tcp_loopback_server(int bus, int port, unsigned sessions,
 	struct timeval send_timeout = { .tv_sec = 30 };
 	fastboot_tcp_limits limits = tcp_limits();
 	unsigned served = 0;
+	uint64_t connection = 0;
 	int listener, one = 1, error;
 	if (!bind_address || !bind_address[0])
 		bind_address = "127.0.0.1";
@@ -661,11 +735,14 @@ int install_tcp_loopback_server(int bus, int port, unsigned sessions,
 	}
 	while (!sessions || served < sessions) {
 		int fd = accept(listener, NULL, NULL);
+		uint64_t id;
 		if (fd < 0) {
 			if (errno == EINTR) continue;
 			error = errno;
 			break;
 		}
+		id = ++connection;
+		tcp_trace(id, "accept", "fd=%d", fd);
 		(void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO,
 				 &receive_timeout, sizeof(receive_timeout));
 		(void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO,
@@ -682,7 +759,7 @@ int install_tcp_loopback_server(int bus, int port, unsigned sessions,
 			break;
 		}
 		served++;
-		error = serve_connection(fd, client, &limits);
+		error = serve_connection(fd, client, &limits, id);
 		close(fd);
 		int poisoned = client->error;
 		if (client->subscription >= 0) {

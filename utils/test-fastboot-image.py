@@ -23,6 +23,8 @@ BOOT_A_GUID = "66666666-6666-6666-6666-666666666666"
 BOOT_B_GUID = "77777777-7777-7777-7777-777777777777"
 WEIRD_TYPE = "a11d2a7c-d82a-4c2f-8a01-1805240e6626"
 DISK_SIZE = 128 << 20
+WIRE_TRACE = os.environ.get("FASTBOOT_WIRE_TRACE") == "1"
+wire_connection_id = 0
 
 
 def run(args, *, input_data=None, timeout=60):
@@ -129,6 +131,16 @@ def free_port():
     return port
 
 
+def wire_trace(connection, event, **fields):
+    if not WIRE_TRACE:
+        return
+    text = " ".join(f"{name}={value}" for name, value in fields.items())
+    if text:
+        text = " " + text
+    print(f"fastboot-wire DEBUG mono_us={time.monotonic_ns() // 1000} "
+          f"conn={connection} {event}{text}", file=sys.stderr, flush=True)
+
+
 def qemu_command(args, disk, log, port, formal=False, extra_append=""):
     accel = args.accel or os.environ.get("QEMU_ACCEL") or "tcg"
     cpu = args.cpu or os.environ.get("QEMU_CPU")
@@ -139,6 +151,8 @@ def qemu_command(args, disk, log, port, formal=False, extra_append=""):
     append = ("loglevel=6 rdinit=/bin/fastboot-selftest "
               "fastboot_loopback_test=1 install_mode=fastboot "
               "fastboot_bridge_timeout_ms=1500 fastboot_active_slot=a")
+    if os.environ.get("FASTBOOT_TCP_TRACE") == "1":
+        append += " fastboot_tcp_trace=1"
     if formal:
         append += " fastboot_selftest_mode=formal"
     if extra_append:
@@ -182,14 +196,12 @@ def wait_listener(port, timeout=15):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
-            sock = socket.create_connection(("127.0.0.1", port), timeout=2)
-            sock.sendall(b"FB01")
-            if sock.recv(4) == b"FB01":
-                sock.close()
-                return
-            sock.close()
-        except OSError:
+            sock = wire_open(port, timeout=2)
+        except (OSError, RuntimeError, TimeoutError):
             pass
+        else:
+            sock.close()
+            return
         time.sleep(0.1)
     raise RuntimeError("fastboot TCP listener did not become ready")
 
@@ -217,12 +229,56 @@ def wire_send(sock, text):
 
 
 def wire_open(port, timeout=5):
-    sock = socket.create_connection(("127.0.0.1", port), timeout=timeout)
-    sock.sendall(b"FB01")
-    if sock.recv(4) != b"FB01":
-        raise RuntimeError("fastboot TCP handshake failed")
-    sock.settimeout(timeout)
-    return sock
+    global wire_connection_id
+    last_timeout = None
+    for attempt in range(2):
+        deadline = time.monotonic() + timeout
+        wire_connection_id += 1
+        connection = wire_connection_id
+        sock = None
+        try:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("fastboot TCP handshake deadline expired")
+            wire_trace(connection, "connect-start", port=port, attempt=attempt + 1)
+            sock = socket.create_connection(("127.0.0.1", port),
+                                            timeout=remaining)
+            wire_trace(connection, "connect")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("fastboot TCP handshake deadline expired")
+            sock.settimeout(remaining)
+            wire_trace(connection, "send", bytes=4, magic="FB01")
+            sock.sendall(b"FB01")
+            reply = b""
+            while len(reply) < 4:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("fastboot TCP handshake deadline expired")
+                sock.settimeout(remaining)
+                part = sock.recv(4 - len(reply))
+                if not part:
+                    raise RuntimeError("fastboot TCP connection closed")
+                reply += part
+                wire_trace(connection, "recv", bytes=len(part),
+                           total=len(reply), magic=part.hex())
+            if reply != b"FB01":
+                raise RuntimeError("fastboot TCP handshake failed")
+            sock.settimeout(timeout)
+            return sock
+        except TimeoutError as error:
+            last_timeout = error
+            wire_trace(connection, "recv-timeout", error=type(error).__name__)
+            if sock is not None:
+                sock.close()
+            if attempt:
+                raise
+            continue
+        except BaseException:
+            if sock is not None:
+                sock.close()
+            raise
+    raise last_timeout
 
 
 def wire_stage_open_once(port, path, timeout=15):
@@ -1207,6 +1263,38 @@ def run_cleanup_fault(args, work, mode):
                 process.wait()
 
 
+def run_handshake_stress(args, work):
+    disk = work / "handshake-stress.img"
+    log = work / "handshake-stress.log"
+    create_disk(disk)
+    port = free_port()
+    process = subprocess.Popen(
+        qemu_command(args, disk, log, port),
+        stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT,
+    )
+    completed = 0
+    try:
+        wait_ready(process, log)
+        wait_listener(port)
+        for _ in range(args.handshake_count):
+            sock = wire_open(port)
+            sock.close()
+            completed += 1
+        if completed != args.handshake_count:
+            raise RuntimeError(
+                f"handshake count mismatch: {completed}/"
+                f"{args.handshake_count}")
+        print(f"fastboot TCP handshakes: {completed}/{args.handshake_count}")
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--build", type=Path, required=True)
@@ -1222,6 +1310,8 @@ def main():
     parser.add_argument("--usb-wire-only", action="store_true")
     parser.add_argument("--cleanup-fault-only", action="store_true")
     parser.add_argument("--cleanup-fault-mode", choices=("discard", "abort"))
+    parser.add_argument("--handshake-only", action="store_true")
+    parser.add_argument("--handshake-count", type=int, default=100)
     args = parser.parse_args()
     args.build = args.build.resolve()
     args.work.mkdir(parents=True, exist_ok=True)
@@ -1232,6 +1322,11 @@ def main():
         for mode in ([args.cleanup_fault_mode]
                      if args.cleanup_fault_mode else ("discard", "abort")):
             run_cleanup_fault(args, args.work, mode)
+        return
+    if args.handshake_only:
+        if args.handshake_count <= 0:
+            raise RuntimeError("handshake count must be positive")
+        run_handshake_stress(args, args.work)
         return
     for name in ("kernel.kern", "test-initramfs.cpio"):
         if not (args.build / name).is_file():
