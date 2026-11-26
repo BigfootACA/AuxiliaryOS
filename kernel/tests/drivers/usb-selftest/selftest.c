@@ -21,6 +21,7 @@
 #include<kernel/mm/vma.h>
 #include<kernel/usb/usb.h>
 #include<kernel/storage/block-registry.h>
+#include"../../../drivers/usb/core/usb-internal.h"
 #include"usb-selftest-private.h"
 
 static __attribute__((noinline)) void test_usb_strings(usb_test_state*state,usb_device*udev){
@@ -167,6 +168,13 @@ file*test_usbfs_abi(usb_test_state*state,usb_device*udev){
 		!strcmp(getdriver.driver,vendor_driver.name),
 		"report the bound interface driver through usbfs"
 	);
+	r=usb_device_begin_configuration_read(udev);
+	if(!r){
+		configuration=usb_device_begin_configuration(udev,NULL);
+		if(!configuration)usb_device_end_configuration(udev);
+		usb_device_end_configuration_read(udev);
+	}else configuration=r;
+	check(!r&&configuration==EBUSY,"pin the active configuration during usbfs interface lookup");
 	getdriver.interface=99;
 	check(
 		mm_write_user(mm,base,&getdriver,sizeof(getdriver))==0&&

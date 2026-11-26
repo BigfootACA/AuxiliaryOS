@@ -66,7 +66,9 @@ bool usb_callback_conflicts_device(usb_device*udev){
 	return conflict;
 }
 
-int usb_device_begin_configuration(usb_device*udev,usb_interface*owned_probe){
+static int usb_device_begin_configuration_common(
+	usb_device*udev,usb_interface*owned_probe,bool interface_operation
+){
 	task*owner=task_current();
 	if(unlikely(!udev))RET(EINVAL);
 	int r=device_handoff_mutation_begin();
@@ -76,6 +78,10 @@ int usb_device_begin_configuration(usb_device*udev,usb_interface*owned_probe){
 	else if(udev->num_interfaces>USB_MAX_INTERFACES||(udev->num_interfaces&&!udev->interfaces))r=EINVAL;
 	else if(owned_probe&&(owned_probe->udev!=udev||!owned_probe->probing))r=EINVAL;
 	else if(udev->configuring)r=udev->configuration_owner==owner?EDEADLK:EBUSY;
+	else if(udev->configuration_readers&&(
+		!interface_operation||udev->configuration_readers!=1||
+		udev->configuration_reader_owner!=owner
+	))r=EBUSY;
 	else if(udev->submitters)r=EBUSY;
 	else for(unsigned i=0;i<udev->num_interfaces;i++){
 		usb_interface*interface=&udev->interfaces[i];
@@ -94,6 +100,41 @@ int usb_device_begin_configuration(usb_device*udev,usb_interface*owned_probe){
 	spinlock_unlock(&usb_lock);
 	if(r)device_handoff_mutation_end();
 	return r;
+}
+
+int usb_device_begin_configuration(usb_device*udev,usb_interface*owned_probe){
+	return usb_device_begin_configuration_common(udev,owned_probe,false);
+}
+
+int usb_device_begin_interface_configuration(usb_device*udev,usb_interface*owned_probe){
+	return usb_device_begin_configuration_common(udev,owned_probe,true);
+}
+
+int usb_device_begin_configuration_read(usb_device*udev){
+	int r=0;
+	if(unlikely(!udev))RET(EINVAL);
+	spinlock_lock(&usb_lock);
+	if((!udev->registered&&!udev->enumerating)||udev->unregistering)r=ENODEV;
+	else if(udev->configuring)r=EBUSY;
+	else if(udev->configuration_readers==UINT_MAX)r=EOVERFLOW;
+	else{
+		if(!udev->configuration_readers)udev->configuration_reader_owner=task_current();
+		else if(udev->configuration_reader_owner!=task_current())udev->configuration_reader_owner=NULL;
+		udev->configuration_readers++;
+	}
+	spinlock_unlock(&usb_lock);
+	return r;
+}
+
+void usb_device_end_configuration_read(usb_device*udev){
+	if(unlikely(!udev))return;
+	spinlock_lock(&usb_lock);
+	if(WARN_ON(!udev->configuration_readers)){
+		spinlock_unlock(&usb_lock);
+		return;
+	}
+	if(!--udev->configuration_readers)udev->configuration_reader_owner=NULL;
+	spinlock_unlock(&usb_lock);
 }
 
 int usb_device_disconnect_configuration(usb_device*udev){

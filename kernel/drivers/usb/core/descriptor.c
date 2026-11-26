@@ -330,7 +330,7 @@ static int usb_set_interface_common(usb_interface*interface,uint8_t alternate,us
 	usb_device*udev;
 	int r;
 	if(unlikely(!interface||!(udev=interface->udev)))RET(EINVAL);
-	if(unlikely((r=usb_device_begin_configuration(udev,probe_interface))!=0))return r;
+	if(unlikely((r=usb_device_begin_interface_configuration(udev,probe_interface))!=0))return r;
 	if(unlikely(!interface->registered||!udev->configuration_value||!(alt=usb_find_altsetting(interface,alternate)))){
 		r=EINVAL;
 		goto done;

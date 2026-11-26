@@ -21,6 +21,7 @@
 #include<kernel/core/device-handoff.h>
 #include<kernel/usb/usb.h>
 #include"usb-internal.h"
+#include"core/core-registration.h"
 
 int usb_get_descriptor(usb_device*udev,uint8_t type,uint8_t index,void*data,size_t len,size_t*actual){
 	return usb_control_msg(udev,USB_DIR_IN|USB_TYPE_STANDARD|USB_RECIP_DEVICE,USB_REQ_GET_DESCRIPTOR,(uint16_t)((uint16_t)type<<8|index),0,data,len,actual);
@@ -78,15 +79,29 @@ static int usb_find_raw_configuration(usb_device*udev,uint8_t value,const uint8_
 	RET(EINVAL);
 }
 
-static int usb_set_configuration_impl(usb_device*udev,uint8_t configuration){
+static int usb_set_configuration_impl(
+	usb_device*udev,uint8_t configuration,bool require_unclaimed
+){
 	usb_device replacement={0};
 	const uint8_t*raw=NULL;
 	size_t length=0;
 	uint8_t previous;
 	bool disconnected=false;
-	int r;
+	int r=0;
 	if(unlikely(!udev||(!udev->enumerating&&!udev->registered)))RET(ENODEV);
 	if(unlikely((r=usb_device_begin_configuration(udev,NULL))!=0))return r;
+	if(require_unclaimed){
+		spinlock_lock(&usb_lock);
+		for(unsigned i=0;i<udev->num_interfaces;i++){
+			usb_interface*interface=&udev->interfaces[i];
+			if(interface->driver||interface->claim_owner){
+				r=EBUSY;
+				break;
+			}
+		}
+		spinlock_unlock(&usb_lock);
+		if(r)goto done;
+	}
 	if(configuration&&configuration!=udev->config.bConfigurationValue){
 		if((r=usb_find_raw_configuration(udev,configuration,&raw,&length))!=0)goto done;
 		replacement.speed=udev->speed;
@@ -129,7 +144,15 @@ static int usb_set_configuration_impl(usb_device*udev,uint8_t configuration){
 int usb_set_configuration(usb_device*udev,uint8_t configuration){
 	int r=device_handoff_mutation_begin();
 	if(r)return SETERR(r);
-	r=usb_set_configuration_impl(udev,configuration);
+	r=usb_set_configuration_impl(udev,configuration,false);
+	device_handoff_mutation_end();
+	return r;
+}
+
+int usb_set_configuration_unclaimed(usb_device*udev,uint8_t configuration){
+	int r=device_handoff_mutation_begin();
+	if(r)return SETERR(r);
+	r=usb_set_configuration_impl(udev,configuration,true);
 	device_handoff_mutation_end();
 	return r;
 }

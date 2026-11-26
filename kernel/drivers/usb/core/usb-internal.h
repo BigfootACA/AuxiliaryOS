@@ -24,6 +24,7 @@ extern int usb_replace_configuration(usb_device*udev,usb_device*replacement);
 extern int usb_choose_configuration(usb_device*udev,uint8_t*configuration);
 extern unsigned usb_configuration_match_score(usb_device*udev);
 extern void usb_release_parsed_configuration(usb_device*udev);
+extern int usb_set_configuration_unclaimed(usb_device*udev,uint8_t configuration);
 extern void usb_release_bos_descriptor(usb_device*udev);
 extern usb_device*usb_get_device_by_devt(dev_t dev);
 extern int usbdev_register_device(usb_device*udev);
@@ -41,7 +42,10 @@ extern void usb_callback_guard_exit(usb_callback_guard*guard);
 extern bool usb_callback_conflicts_hcd(usb_hcd*hcd);
 extern bool usb_callback_conflicts_device(usb_device*udev);
 extern int usb_device_begin_configuration(usb_device*udev,usb_interface*owned_probe);
+extern int usb_device_begin_interface_configuration(usb_device*udev,usb_interface*owned_probe);
 extern void usb_device_end_configuration(usb_device*udev);
+extern int usb_device_begin_configuration_read(usb_device*udev);
+extern void usb_device_end_configuration_read(usb_device*udev);
 extern int usb_device_disconnect_configuration(usb_device*udev);
 
 #endif

@@ -370,11 +370,9 @@ static int usbdev_set_configuration(usbdev_state*state,uintn_t arg,mm_struct*mm)
 	int configuration;
 	CHKRET(copy_from_arg(mm,arg,&configuration,sizeof(configuration)));
 	if(unlikely(configuration< -1||configuration>UINT8_MAX))RET(EINVAL);
-	for(unsigned i=0;i<state->udev->num_interfaces;i++){
-		usb_interface*interface=&state->udev->interfaces[i];
-		if(interface->driver||interface->claim_owner)RET(EBUSY);
-	}
-	return usb_set_configuration(state->udev,configuration<0?0:(uint8_t)configuration);
+	return usb_set_configuration_unclaimed(
+		state->udev,configuration<0?0:(uint8_t)configuration
+	);
 }
 
 static int usbdev_conninfo_ex(usbdev_state*state,uintn_t arg,mm_struct*mm,size_t length){
@@ -396,7 +394,7 @@ static int usbdev_conninfo_ex(usbdev_state*state,uintn_t arg,mm_struct*mm,size_t
 	return copy_to_arg(mm,arg,&info,MIN(length,sizeof(info)));
 }
 
-static int usbdev_ioctl(file*fo,uint64_t action,uint64_t value,mm_struct*mm,intn_t*result){
+static int usbdev_ioctl_inner(file*fo,uint64_t action,uint64_t value,mm_struct*mm,intn_t*result){
 	usbdev_state*state=fo?fo->private:NULL;
 	uintn_t arg=(uintn_t)value;
 	unsigned number;
@@ -463,6 +461,38 @@ static int usbdev_ioctl(file*fo,uint64_t action,uint64_t value,mm_struct*mm,intn
 			r=ENOTTY;
 			break;
 	}
+	return r;
+}
+
+static bool usbdev_ioctl_needs_configuration_read(uint64_t action){
+	switch(action){
+		case USBDEVFS_CONTROL:
+		case USBDEVFS_BULK:
+		case USBDEVFS_GETDRIVER:
+		case USBDEVFS_DISCONNECT_CLAIM:
+		case USBDEVFS_IOCTL:
+		case USBDEVFS_CLAIMINTERFACE:
+		case USBDEVFS_RELEASEINTERFACE:
+		case USBDEVFS_SETINTERFACE:
+		case USBDEVFS_RESETEP:
+		case USBDEVFS_CLEAR_HALT:
+			return true;
+		default:
+			return false;
+	}
+}
+
+static int usbdev_ioctl(file*fo,uint64_t action,uint64_t value,mm_struct*mm,intn_t*result){
+	usbdev_state*state=fo?fo->private:NULL;
+	int r;
+	if(unlikely(!state||!result))RET(EINVAL);
+	if(unlikely(!file_has_flag(fo,FILE_WRITE)))RET(EPERM);
+	if(unlikely(!usbdev_connected(state)))RET(ENODEV);
+	if(!usbdev_ioctl_needs_configuration_read(action))
+		return usbdev_ioctl_inner(fo,action,value,mm,result);
+	if((r=usb_device_begin_configuration_read(state->udev))!=0)return r;
+	r=usbdev_ioctl_inner(fo,action,value,mm,result);
+	usb_device_end_configuration_read(state->udev);
 	return r;
 }
 

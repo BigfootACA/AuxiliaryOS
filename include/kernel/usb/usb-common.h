@@ -199,6 +199,8 @@ struct usb_device{
 	usb_device*next;
 	unsigned users;
 	unsigned submitters;
+	unsigned configuration_readers;
+	task*configuration_reader_owner;
 	task*configuration_owner;
 	bool registered;
 	bool unregistering;

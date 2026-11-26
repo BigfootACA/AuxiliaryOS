@@ -29,7 +29,7 @@ int usb_disconnect_interface(usb_interface*interface){
 	}
 	udev->users++,interface->probing=true;
 	spinlock_unlock(&usb_lock);
-	if(unlikely((r=usb_device_begin_configuration(udev,interface))!=0)){
+	if(unlikely((r=usb_device_begin_interface_configuration(udev,interface))!=0)){
 		spinlock_lock(&usb_lock);
 		interface->probing=false;
 		spinlock_unlock(&usb_lock);
@@ -97,7 +97,7 @@ int usb_disconnect_claim_interface(usb_interface*interface,void*owner,bool if_dr
 		udev->users++,interface->probing=true;
 	}
 	spinlock_unlock(&usb_lock);
-	if(driver&&unlikely((r=usb_device_begin_configuration(udev,interface))!=0)){
+	if(driver&&unlikely((r=usb_device_begin_interface_configuration(udev,interface))!=0)){
 		spinlock_lock(&usb_lock);
 		if(interface->claim_owner==owner)interface->claim_owner=NULL;
 		interface->probing=false;
