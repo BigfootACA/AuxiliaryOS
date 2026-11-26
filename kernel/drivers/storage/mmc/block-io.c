@@ -8,6 +8,7 @@
 #include<string.h>
 #include<limits.h>
 #include<kernel/core/kernel.h>
+#include<kernel/soc/cpu.h>
 #include<kernel/storage/mmc.h>
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>
@@ -16,6 +17,19 @@
 #define MMC_BUSY_TIMEOUT_MS 10000U
 #define MMC_BUSY_FALLBACK_SPINS 1000000U
 
+static void mmc_crypto_finish_request(
+	mmc_host*host,mmc_request*request,bool success
+){
+	if(host&&host->ops->crypto_finish)
+		host->ops->crypto_finish(host,request,success);
+}
+
+static void mmc_busy_sleep(void){
+	if(sched_is_enabled()&&timer_is_initialized()&&task_current()&&
+		!cpu_get_current()->atomic_depth)
+		task_msleep(1);
+	else task_yield_if_safe();
+}
 static int mmc_wait_while_busy(mmc_host*host){
 	uint64_t deadline=timer_is_initialized()?timer_read_milliseconds()+MMC_BUSY_TIMEOUT_MS:0;
 	unsigned spins=MMC_BUSY_FALLBACK_SPINS;
@@ -24,7 +38,7 @@ static int mmc_wait_while_busy(mmc_host*host){
 		busy=mmc_card_busy(host);
 		if(busy<=0)return busy;
 		if((deadline&&timer_read_milliseconds()>=deadline)||(!deadline&&!spins--))return ETIMEDOUT;
-		task_yield();
+		mmc_busy_sleep();
 	}
 }
 
@@ -89,12 +103,14 @@ static int mmc_rw_blocks(
 		.cmd=&cmd,
 		.data=&data,
 		.stop=blocks>1?&stop:NULL,
+		.core_finish=mmc_crypto_finish_request,
 	};
 	if(crypto&&crypto->valid&&
-	   (r=card->host->ops->crypto_prepare(card->host,&request)))return r;
+		(r=card->host->ops->crypto_prepare(card->host,&request))){
+		mmc_crypto_finish_request(card->host,&request,false);
+		return r;
+	}
 	r=mmc_wait_for_req(card->host,&request);
-	if(card->host->ops->crypto_finish)
-		card->host->ops->crypto_finish(card->host,&request,!r);
 	if(r)return r;
 	if((write||request.stop)&&card->host->ops->card_busy)
 		return mmc_wait_while_busy(card->host);

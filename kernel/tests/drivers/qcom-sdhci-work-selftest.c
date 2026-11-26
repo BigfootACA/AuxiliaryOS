@@ -4,6 +4,7 @@
 #include<kernel/mm/memory.h>
 #include<kernel/soc/cpu.h>
 #include<kernel/soc/iommu.h>
+#include<kernel/task/signal.h>
 #include<kernel/task/sync.h>
 #include<kernel/tests/selftest.h>
 
@@ -161,6 +162,172 @@ static uint8_t sdhci_cqe_desc[4096];
 static uint8_t sdhci_cqe_trans[4096];
 static unsigned sdhci_cqe_allocs;
 
+typedef struct mmc_cancel_fixture{
+	mmc_host host;
+	device dev;
+	unsigned aborts,prepares,finishes,ios_calls;
+	mmc_request*accepted;
+	completion submitted;
+	bool complete_on_abort,finish_success;
+	bool complete_async;
+}mmc_cancel_fixture;
+
+static int mmc_cancel_test_request(mmc_host*host,mmc_request*request){
+	mmc_cancel_fixture*fixture=container_of(host,mmc_cancel_fixture,host);
+	fixture->accepted=request;
+	if(fixture->complete_async)complete(&fixture->submitted);
+	return 0;
+}
+
+static int mmc_cancel_test_abort(mmc_host*host,mmc_request*request){
+	mmc_cancel_fixture*fixture=container_of(host,mmc_cancel_fixture,host);
+	fixture->aborts++;
+	if(fixture->complete_on_abort&&request->done)request->done(request);
+	return 0;
+}
+
+static int mmc_cancel_test_set_ios(
+	mmc_host*host,unsigned clock,unsigned width,bool power
+){
+	mmc_cancel_fixture*fixture=container_of(host,mmc_cancel_fixture,host);
+	(void)clock;(void)width;(void)power;
+	fixture->ios_calls++;
+	return 0;
+}
+
+static void mmc_test_after_done_delay(mmc_host*host,mmc_request*mrq){
+	(void)host;(void)mrq;
+	task_msleep(20);
+}
+
+static void mmc_test_before_cancel_error(mmc_host*host,mmc_request*mrq){
+	host->test_before_cancel=NULL;
+	if(mrq->cmd)mrq->cmd->error=EIO;
+	if(mrq->data)mrq->data->error=EIO;
+	if(mrq->done)mrq->done(mrq);
+}
+
+static int mmc_waiter_complete_task(void*argument){
+	mmc_cancel_fixture*fixture=argument;
+	while(wait_for_completion(&fixture->submitted))task_yield();
+	if(fixture->accepted&&fixture->accepted->done)
+		fixture->accepted->done(fixture->accepted);
+	return 0;
+}
+
+static int mmc_cancel_test_crypto_prepare(mmc_host*host,mmc_request*request){
+	mmc_cancel_fixture*fixture=container_of(host,mmc_cancel_fixture,host);
+	(void)request;
+	fixture->prepares++;
+	return 0;
+}
+
+static void mmc_cancel_test_crypto_finish(
+	mmc_host*host,mmc_request*request,bool success
+){
+	mmc_cancel_fixture*fixture=container_of(host,mmc_cancel_fixture,host);
+	(void)request;
+	fixture->finishes++,fixture->finish_success=success;
+}
+
+static const mmc_host_ops mmc_cancel_test_ops={
+	.request=mmc_cancel_test_request,
+	.cancel_request=mmc_cancel_test_abort,
+	.set_ios=mmc_cancel_test_set_ios,
+	.crypto_prepare=mmc_cancel_test_crypto_prepare,
+	.crypto_finish=mmc_cancel_test_crypto_finish,
+};
+
+static void mmc_cancel_selftest(unsigned*passed,unsigned*failed){
+	mmc_cancel_fixture fixture={0};
+	mmc_command command={.opcode=17};
+	mmc_request request={.cmd=&command};
+	mmc_card card={0};
+	mmc_crypto_ctx crypto={.data_unit_size=512,.dun_bytes=4,.valid=true};
+	uint8_t buffer[512]={0};
+	uint64_t elapsed,start;
+	task*current;
+	signal_state*saved,*signals;
+	int r;
+	#define cancel_check(ok,what) do{if(ok)(*passed)++;else{(*failed)++;log_error("FAIL: %s",what);}}while(0)
+	fixture.host=(mmc_host){.name="mmc-cancel-test",.dev=&fixture.dev,
+		.ops=&mmc_cancel_test_ops,
+		.max_blk_size=512,.max_blk_count=1,.bus_width=1};
+	spinlock_init(&fixture.host.lock);
+	fixture.host.registered=true;
+	cancel_check(fixture.host.registered,"register cancellation fixture host");
+	r=mmc_submit_request(&fixture.host,&request);
+	cancel_check(!r,"accept a request that never completes");
+	if(!r){
+		start=timer_is_initialized()?timer_read_milliseconds():0;
+		r=mmc_cancel_request(&fixture.host,&request,ETIMEDOUT);
+		elapsed=timer_is_initialized()?timer_read_milliseconds()-start:0;
+		cancel_check(r==ETIMEDOUT&&request.core_active&&fixture.aborts==1&&
+			elapsed>=MMC_CANCEL_TIMEOUT_MS&&
+			elapsed<MMC_CANCEL_TIMEOUT_MS+2000U,
+			"return a bounded timeout while retaining the live request");
+		fixture.complete_on_abort=true;
+		r=mmc_cancel_request(&fixture.host,&request,ETIMEDOUT);
+		cancel_check(r==ETIMEDOUT&&!request.core_active&&!request.core_completing,
+			"finish a deferred cancellation on the later driver handoff");
+	}
+	card.host=&fixture.host,card.block_size=512;
+	current=task_current(),saved=current?current->signals:NULL;
+	signals=signal_state_new();
+	if(!signals){cancel_check(false,"allocate a pending-signal crypto fixture");goto out;}
+	signals->pending=sigmask(SIGUSR1);
+	if(current)current->signals=signals;
+	fixture.complete_on_abort=true,fixture.aborts=fixture.prepares=fixture.finishes=0;
+	r=mmc_read_blocks_crypto(&card,0,1,buffer,&crypto);
+	if(current)current->signals=saved;
+	signal_state_free(signals);
+	cancel_check(r==EINTR&&fixture.prepares==1&&fixture.aborts==1&&
+		fixture.finishes==1&&!fixture.finish_success,
+		"run crypto cleanup on an interrupted MMC cancellation");
+	{
+		mmc_command cmd={.opcode=13};
+		mmc_command complete_cmd={.opcode=13};
+		task*completer=NULL;
+		int task_code=0;
+		fixture.complete_async=true;
+		fixture.accepted=NULL;
+		completion_init(&fixture.submitted,"mmc-waiter-submitted");
+		fixture.host.test_after_done=mmc_test_after_done_delay;
+		fixture.ios_calls=0;
+		completer=task_create_kernel_ex("mmc-waiter-complete",
+			mmc_waiter_complete_task,&fixture,
+			TASK_PRIORITY_DEFAULT,false);
+		if(completer&&!task_start(completer)){
+			r=mmc_send_cmd(&fixture.host,&cmd,NULL);
+			{
+				int ios_result=mmc_set_ios(&fixture.host,
+					400000U,1U,true);
+				task_join(completer,&task_code);
+				completer=NULL;
+				cancel_check(!r&&!ios_result&&!task_code&&
+					fixture.ios_calls==1&&
+					!fixture.host.completing_requests,
+					"publish synchronous completion after host accounting");
+			}
+		}else{
+			if(completer)task_free(completer);
+			cancel_check(false,
+				"start the synchronous waiter completion task");
+		}
+		fixture.complete_async=false;
+		fixture.host.test_after_done=NULL;
+		fixture.host.test_before_cancel=mmc_test_before_cancel_error;
+		r=mmc_send_cmd(&fixture.host,&complete_cmd,NULL);
+		fixture.host.test_before_cancel=NULL;
+		cancel_check(r==EIO&&!fixture.host.active_requests&&
+			!fixture.host.completing_requests&&complete_cmd.error==EIO,
+			"return the completion error that raced the cancellation deadline");
+	}
+	out:
+	fixture.host.registered=false;
+	#undef cancel_check
+}
+
 static void*sdhci_cqe_test_alloc(cqhci_host*h,size_t size,dma_addr_t*dma){
 	unsigned index=sdhci_cqe_allocs++;
 	(void)h;(void)size;
@@ -217,6 +384,7 @@ static int qcom_sdhci_work_selftest(void){
 	int r;
 	#define check(ok,what) do{if(ok)passed++;else{failed++;log_error("FAIL: %s",what);}}while(0)
 	if(!sdhci||!regs||!dma||!buffer){free(sdhci),free(regs),free(dma);if(buffer)mm_mem_free(buffer);return ENOMEM;}
+	mmc_cancel_selftest(&passed,&failed);
 	sdhci->base=regs;
 	sdhci->host.name="sdhci-work-test";
 	sdhci->host.ops=&qcom_sdhci_mmc_ops;

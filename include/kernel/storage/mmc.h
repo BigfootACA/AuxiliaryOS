@@ -7,9 +7,9 @@
 #include<stdint.h>
 #include<stdbool.h>
 #include<kernel/core/spinlock.h>
+#include<kernel/task/sync.h>
 
 typedef struct device device;
-typedef struct completion completion;
 typedef struct mmc_host mmc_host;
 typedef struct mmc_card mmc_card;
 typedef struct mmc_request mmc_request;
@@ -103,6 +103,8 @@ typedef enum mmc_timing{
 #define MMC_EXT_CSD_SIZE 512U
 #define MMC_SECTOR_MODE_SECTORS (2ULL*1024U*1024U*1024U/512U)
 #define MMC_REQUEST_TIMEOUT_MS 10000U
+#define MMC_CANCEL_TIMEOUT_MS 1000U
+#define MMC_CANCEL_FALLBACK_SPINS 1000000U
 
 #define MMC_DATA_READ  BIT(0)
 #define MMC_DATA_WRITE BIT(1)
@@ -138,7 +140,10 @@ struct mmc_request{
 	void(*core_done)(mmc_request*mrq);
 	void*core_private;
 	completion*core_release;
+	void(*core_release_fn)(mmc_request*mrq);
+	void(*core_finish)(mmc_host*host,mmc_request*mrq,bool success);
 	int core_cancel_error;
+	completion core_complete;
 	bool core_active,core_completing,core_cancelled;
 };
 struct mmc_host_ops{
@@ -209,6 +214,10 @@ struct mmc_host{
 	bool resetting;
 	bool sdio_irq_enabled;
 	bool tuning;
+#ifdef CONFIG_FULL_SELFTEST
+	void(*test_after_done)(mmc_host*host,mmc_request*mrq);
+	void(*test_before_cancel)(mmc_host*host,mmc_request*mrq);
+#endif
 };
 struct mmc_card{
 	mmc_host*host;

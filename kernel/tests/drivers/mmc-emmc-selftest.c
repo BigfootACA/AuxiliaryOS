@@ -850,10 +850,11 @@ static void emmc_test_crypto(emmc_test*t){
 
 	t->crypto_fail=true;
 	t->count=t->crypto_prepares=t->crypto_finishes=0;
+	t->crypto_failures=0;
 	r=mmc_read_blocks_crypto(t->host.card,0,8,buffer,&crypto);
-	check(r==EIO&&t->crypto_prepares==1&&t->crypto_finishes==0&&
-	      t->count==0,
-	      "a keyslot program failure issues no card command");
+	check(r==EIO&&t->crypto_prepares==1&&t->crypto_finishes==1&&
+		t->crypto_failures==1&&t->count==0,
+		"a keyslot program failure cleans up without a card command");
 	t->crypto_fail=false;
 
 	plain_ops=emmc_test_ops;

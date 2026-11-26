@@ -18,6 +18,7 @@
 #include<kernel/storage/mmc.h>
 #include<kernel/task/sync.h>
 #include<kernel/time/timer.h>
+#include<platform.h>
 
 static spinlock mmc_pwrseq_lock=spinlock_initiator;
 static mmc_pwrseq*mmc_pwrseqs;
@@ -116,6 +117,10 @@ int mmc_add_host(mmc_host*host){
 	host->active_requests=0,host->completing_requests=0;
 	host->sdio_irq_handler=NULL,host->sdio_irq_arg=NULL;
 	host->sdio_irq_readers=0;
+#ifdef CONFIG_FULL_SELFTEST
+	host->test_after_done=NULL;
+	host->test_before_cancel=NULL;
+#endif
 	spinlock_unlock(&host->lock);
 	return 0;
 }
@@ -224,6 +229,7 @@ static void mmc_request_done(mmc_request*mrq){
 	void(*done)(mmc_request*mrq);
 	void*private;
 	completion*release;
+	void(*release_fn)(mmc_request*mrq);
 	int cancel_error;
 	bool cancelled;
 	uintn_t flags;
@@ -234,6 +240,7 @@ static void mmc_request_done(mmc_request*mrq){
 		return;
 	}
 	done=mrq->core_done,private=mrq->core_private,release=mrq->core_release;
+	release_fn=mrq->core_release_fn;
 	cancelled=mrq->core_cancelled,cancel_error=mrq->core_cancel_error;
 	mrq->done=done,mrq->private=private;
 	mrq->core_done=NULL,mrq->core_private=NULL;
@@ -249,26 +256,35 @@ static void mmc_request_done(mmc_request*mrq){
 		if(mrq->stop&&!mrq->stop->error)mrq->stop->error=cancel_error;
 	}
 	if(done)done(mrq);
+#ifdef CONFIG_FULL_SELFTEST
+	if(host->test_after_done)host->test_after_done(host,mrq);
+#endif
 	flags=spinlock_lock_irqsave(&host->lock);
-	mrq->core_host=NULL,mrq->core_release=NULL,mrq->core_completing=false,mrq->core_cancelled=false;
+	mrq->core_host=NULL,mrq->core_release=NULL,mrq->core_release_fn=NULL;
+	mrq->core_completing=false,mrq->core_cancelled=false;
 	if(unlikely(!host->completing_requests))WARN_ON(true);
 	else host->completing_requests--;
+	complete(&mrq->core_complete);
 	spinlock_unlock_irqrestore(&host->lock,flags);
 	complete(release);
+	if(release_fn)release_fn(mrq);
 }
 
 static void mmc_request_reject(mmc_host*host,mmc_request*mrq){
+	void(*release_fn)(mmc_request*mrq)=NULL;
 	uintn_t flags=spinlock_lock_irqsave(&host->lock);
 	if(mrq->core_active&&mrq->core_host==host){
 		mrq->done=mrq->core_done,mrq->private=mrq->core_private;
 		mrq->core_host=NULL,mrq->core_done=NULL,mrq->core_private=NULL;
 		mrq->core_release=NULL;
+		release_fn=mrq->core_release_fn,mrq->core_release_fn=NULL;
 		mrq->core_active=false,mrq->core_completing=false;
 		mrq->core_cancelled=false,mrq->core_cancel_error=0;
 		if(unlikely(!host->active_requests))WARN_ON(true);
 		else host->active_requests--;
 	}
 	spinlock_unlock_irqrestore(&host->lock,flags);
+	if(release_fn)release_fn(mrq);
 }
 
 int mmc_submit_request(mmc_host*host,mmc_request*mrq){
@@ -286,6 +302,7 @@ int mmc_submit_request(mmc_host*host,mmc_request*mrq){
 		mrq->core_private=mrq->private,mrq->core_active=true;
 		mrq->core_completing=false,mrq->core_cancelled=false;
 		mrq->core_cancel_error=0;
+		completion_init(&mrq->core_complete,"mmc-request");
 		mrq->done=mmc_request_done;
 		host->active_requests++;
 	}
@@ -298,38 +315,76 @@ int mmc_submit_request(mmc_host*host,mmc_request*mrq){
 
 int mmc_cancel_request(mmc_host*host,mmc_request*mrq,int error){
 	uint64_t deadline=timer_is_initialized()?
-		timer_read_milliseconds()+MMC_REQUEST_TIMEOUT_MS:0;
-	bool need_abort=false,warned=false,busy;
+		timer_read_milliseconds()+MMC_CANCEL_TIMEOUT_MS:0;
+	bool need_abort=false,completion_won=false,timed_out=false;
 	int r=0;
 	if(unlikely(!host||!mrq||!error))return EINVAL;
-	spinlock_lock(&host->lock);
+#ifdef CONFIG_FULL_SELFTEST
+	if(host->test_before_cancel)host->test_before_cancel(host,mrq);
+#endif
+	uintn_t flags=spinlock_lock_irqsave(&host->lock);
 	if(mrq->core_host!=host||(!mrq->core_active&&!mrq->core_completing)){
-		spinlock_unlock(&host->lock);
+		spinlock_unlock_irqrestore(&host->lock,flags);
 		return 0;
 	}
-	need_abort=mrq->core_active;
-	if(need_abort){
+	if(mrq->core_active){
 		mrq->core_cancelled=true;
 		mrq->core_cancel_error=error;
-	}
-	spinlock_unlock(&host->lock);
+		need_abort=true;
+	}else completion_won=true;
+	spinlock_unlock_irqrestore(&host->lock,flags);
 	if(need_abort){
 		if(host->ops->cancel_request)r=host->ops->cancel_request(host,mrq);
 		else r=ENOTSUP;
 		if(r==ENOENT)r=0;
 	}
-	for(;;){
-		spinlock_lock(&host->lock);
-		busy=mrq->core_active||mrq->core_completing;
-		spinlock_unlock(&host->lock);
-		if(!busy)break;
-		if(!warned&&deadline&&timer_read_milliseconds()>=deadline){
-			warned=true;
-			log_warn("mmc: request abort exceeded timeout; waiting for driver handoff");
+	if(timer_is_initialized()){
+		for(;;){
+			uint64_t now;
+			bool busy;
+			int wait;
+			flags=spinlock_lock_irqsave(&host->lock);
+			busy=mrq->core_active||mrq->core_completing;
+			spinlock_unlock_irqrestore(&host->lock,flags);
+			if(!busy)break;
+			now=timer_read_milliseconds();
+			if(now>=deadline){
+				timed_out=true;
+				break;
+			}
+			if(sched_is_enabled())
+				wait=wait_for_completion_handoff_timeout(
+					&mrq->core_complete,deadline-now);
+			else
+				wait=wait_for_completion_timeout(
+					&mrq->core_complete,deadline-now);
+			if(!wait)continue;
+			if(wait==ETIMEDOUT){
+				timed_out=true;
+				break;
+			}
 		}
-		task_yield();
+	}else{
+		unsigned spins=MMC_CANCEL_FALLBACK_SPINS;
+		for(;;){
+			bool busy;
+			flags=spinlock_lock_irqsave(&host->lock);
+			busy=mrq->core_active||mrq->core_completing;
+			spinlock_unlock_irqrestore(&host->lock,flags);
+			if(!busy)break;
+			if(!spins--){
+				timed_out=true;
+				break;
+			}
+			cpu_relax();
+		}
 	}
-	return r?:error;
+	if(!timed_out){
+		if(completion_won)return 0;
+		return r?:error;
+	}
+	log_warn("mmc: request abort exceeded timeout; retaining driver handoff");
+	return ETIMEDOUT;
 }
 
 int mmc_set_ios(mmc_host*host,unsigned clock,unsigned bus_width,bool power){

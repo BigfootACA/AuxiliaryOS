@@ -57,6 +57,14 @@ static const uint8_t mmc_tuning_pattern_8bit[]={
 
 typedef struct mmc_sync_request{
 	completion done;
+	mmc_request request;
+	mmc_command command,stop;
+	mmc_data data;
+	spinlock lock;
+	mmc_request*caller;
+	unsigned refs;
+	int result;
+	bool completed;
 }mmc_sync_request;
 
 typedef struct mmc_async_sync_request{
@@ -69,8 +77,35 @@ typedef struct mmc_async_sync_request{
 	volatile uint32_t refs;
 }mmc_async_sync_request;
 
+static void mmc_sync_put(mmc_sync_request*sync){
+	if(sync&&__atomic_sub_fetch(&sync->refs,1,__ATOMIC_ACQ_REL)==0)free(sync);
+}
+
+static void mmc_sync_release(mmc_request*request){
+	mmc_sync_put(container_of(request,mmc_sync_request,request));
+}
+
 static void mmc_sync_done(mmc_request*request){
-	(void)request;
+	mmc_sync_request*sync=container_of(request,mmc_sync_request,request);
+	mmc_request*caller;
+	int result=0;
+	uintn_t flags;
+	if(request->cmd&&request->cmd->error)result=request->cmd->error;
+	else if(request->data&&request->data->error)result=request->data->error;
+	else if(request->stop&&request->stop->error)result=request->stop->error;
+	if(request->core_finish)
+		request->core_finish(request->core_host,request,!result);
+	flags=spinlock_lock_irqsave(&sync->lock);
+	sync->result=result;
+	sync->completed=true;
+	caller=sync->caller;
+	sync->caller=NULL;
+	if(caller){
+		if(caller->cmd)*caller->cmd=sync->command;
+		if(caller->data)*caller->data=sync->data;
+		if(caller->stop)*caller->stop=sync->stop;
+	}
+	spinlock_unlock_irqrestore(&sync->lock,flags);
 }
 
 static void mmc_async_sync_put(mmc_async_sync_request*sync){
@@ -157,30 +192,59 @@ static int mmc_wait_for_req_no_cancel(mmc_host*host,mmc_request*request){
 }
 
 int mmc_wait_for_req(mmc_host*host,mmc_request*request){
-	mmc_sync_request sync;
-	mmc_request local;
-	int r,wait_result;
+	mmc_sync_request*sync;
+	int r,wait_error;
+	uintn_t flags;
 	if(unlikely(!host||!request||!request->cmd))return EINVAL;
 	if(!host->ops||!host->ops->cancel_request)
 		return mmc_wait_for_req_no_cancel(host,request);
-	local=*request;
-	local.done=mmc_sync_done;
-	local.private=&sync;
-	local.core_release=&sync.done;
-	completion_init(&sync.done,"mmc-cmd");
-	if((r=mmc_submit_request(host,&local)))return r;
-	wait_result=wait_for_completion_handoff_timeout(
-		&sync.done,MMC_REQUEST_TIMEOUT_MS
-	);
-	if(wait_result==ETIMEDOUT){
-		(void)mmc_cancel_request(host,&local,ETIMEDOUT);
-		return ETIMEDOUT;
-	}else if(wait_result!=0)
-		while(wait_for_completion_uninterruptible(&sync.done)!=0)task_yield();
-	if(request->cmd->error)return request->cmd->error;
-	if(request->data&&request->data->error)return request->data->error;
-	if(request->stop&&request->stop->error)return request->stop->error;
-	return 0;
+	if(!(sync=zalloc(sizeof(*sync))))return ENOMEM;
+	sync->caller=request,sync->refs=2;
+	spinlock_init(&sync->lock);
+	sync->request=*request,sync->request.done=mmc_sync_done,sync->request.private=sync;
+	sync->request.core_release=&sync->done;
+	sync->request.core_release_fn=mmc_sync_release;
+	sync->command=*request->cmd,sync->request.cmd=&sync->command;
+	if(request->data)sync->data=*request->data,sync->request.data=&sync->data;
+	if(request->stop)sync->stop=*request->stop,sync->request.stop=&sync->stop;
+	completion_init(&sync->done,"mmc-cmd");
+	if((r=mmc_submit_request(host,&sync->request))){
+		if(request->core_finish)request->core_finish(host,&sync->request,false);
+		if(__atomic_load_n(&sync->refs,__ATOMIC_ACQUIRE)==2)mmc_sync_put(sync);
+		mmc_sync_put(sync);
+		return r;
+	}
+	wait_error=wait_for_completion_timeout(&sync->done,MMC_REQUEST_TIMEOUT_MS);
+	if(wait_error==ENOTSUP){
+		while(wait_for_completion_uninterruptible(&sync->done)){}
+		wait_error=0;
+	}
+	if(!wait_error){
+		flags=spinlock_lock_irqsave(&sync->lock);
+		r=sync->completed?sync->result:0;
+		spinlock_unlock_irqrestore(&sync->lock,flags);
+		mmc_sync_put(sync);
+		return r;
+	}
+	r=mmc_cancel_request(host,&sync->request,
+		wait_error==ETIMEDOUT?ETIMEDOUT:EINTR);
+	if(!r){
+		flags=spinlock_lock_irqsave(&sync->lock);
+		while(!sync->completed){
+			spinlock_unlock_irqrestore(&sync->lock,flags);
+			(void)wait_for_completion_uninterruptible(&sync->done);
+			flags=spinlock_lock_irqsave(&sync->lock);
+		}
+		r=sync->result;
+		spinlock_unlock_irqrestore(&sync->lock,flags);
+		mmc_sync_put(sync);
+		return r;
+	}
+	flags=spinlock_lock_irqsave(&sync->lock);
+	sync->caller=NULL;
+	spinlock_unlock_irqrestore(&sync->lock,flags);
+	mmc_sync_put(sync);
+	return r;
 }
 
 int mmc_send_cmd(mmc_host*host,mmc_command*cmd,mmc_data*data){
