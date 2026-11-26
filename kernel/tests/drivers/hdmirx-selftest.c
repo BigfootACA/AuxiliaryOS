@@ -175,6 +175,17 @@ static void test_dma_irq(void){
 	check(f.rx.line_flag_count==9&&f.rx.sequence==1&&f.rx.completed_buffer==0&&
 		f.rx.active_buffer==1&&!f.rx.pending_valid,
 		"consume an old interlaced IDLE before the new line flag");
+	f.rx.interlaced=false;
+	f.rx.line_flag_count=7;
+	f.rx.sequence=0;
+	f.rx.active_buffer=0;
+	f.rx.pending_buffer=1;
+	f.rx.pending_valid=true;
+	mmio_write32(f.regs+DMA_STATUS1,LINE_FLAG_INT_EN|HDMIRX_DMA_IDLE_INT);
+	(void)hdmirx_dma_irq(0,&f.rx);
+	check(f.rx.sequence==1&&f.rx.completed_buffer==0&&f.rx.active_buffer==1&&
+		f.rx.pending_valid&&f.rx.pending_buffer==0,
+		"leave the next progressive buffer pending after a merged interrupt");
 	f.rx.line_flag_count=8;
 	f.rx.sequence=4;
 	f.rx.pending_valid=true;
