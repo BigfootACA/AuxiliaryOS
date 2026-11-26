@@ -28,8 +28,9 @@ need(){
 
 extract_partition(){
 	local disk="$1" index="$2" output="$3"
-	dd if="$disk" of="$output" bs=512 \
-		skip="${PARTITION_STARTS[$index]}" count="$SECTORS_PER_IMAGE" \
+	dd if="$disk" of="$output" bs=1M iflag=skip_bytes,count_bytes \
+		skip="$((PARTITION_STARTS[$index]*512))" \
+		count="$((SECTORS_PER_IMAGE*512))" \
 		status=none
 }
 
@@ -152,9 +153,12 @@ with open(sys.argv[1], "wb") as acl_file:
 			debugfs -R "ea_get -f $work/acl-verify acl.txt system.posix_acl_access" "$image" >/dev/null 2>&1
 			cmp "$acl" "$work/acl-verify"
 		fi
-		dd if="$image" of="$disk" bs=512 \
-			seek="${PARTITION_STARTS[$index]}" conv=notrunc status=none
+		dd if="$image" of="$disk" bs=1M oflag=seek_bytes \
+			seek="$((PARTITION_STARTS[$index]*512))" \
+			conv=notrunc,sparse status=none
 	done
+	( cd "$(dirname "$disk")"&&
+		sha256sum "$(basename "$disk")" >"$(basename "$disk").sha256" )
 }
 
 verify_disk(){
@@ -179,6 +183,7 @@ need dd
 need e2fsck
 need mktemp
 need python3
+need sha256sum
 case "$1" in
 	create)
 		need debugfs

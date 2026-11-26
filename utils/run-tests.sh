@@ -29,7 +29,8 @@
 #   -k  keep the logs in $O/kernel-tests.* instead of deleting them
 #   -b  only test the arm64 exception backtrace
 #   -j  run this many direct QEMU boots in parallel
-# PREBUILT_TEST_IMAGES=1 uses verified images built on another host.
+# PREBUILT_TEST_IMAGES=1 uses verified build artifacts and fixture images when
+# they are already present in the selected O= directory.
 # RUN_TESTS_STALL_SECONDS=1200: fail a full boot after this much silent time.
 # RUN_TESTS_FULL_LIMIT=1800: hard wall-clock cap for a full boot.
 #
@@ -893,8 +894,123 @@ if [ "$HOST_ONLY_USERDATA" != 1 ];then
 	need dtc
 	need cpio
 	need "$READELF"
+	need sha256sum
 	say "qemu: $QEMU (accel=$QEMU_ACCEL cpu=$GUEST_QEMU_CPU)"
 fi
+fixture_image_key(){
+	local kind="$1" file
+	local files=()
+	case "$kind" in
+		ext)
+		files=(utils/ext-test-image.sh)
+		;;
+		rofs)
+		files=(utils/rofs-test-image.sh utils/rofs-fixture.py
+			utils/rofs-faketime.c)
+		;;
+		*)
+			echo "unknown fixture image: $kind" >&2
+			return 2
+		;;
+	esac
+	{
+		printf 'fixture-image-key-v1 %s\n' "$kind"
+		for file in "${files[@]}";do
+			printf '%s ' "$file"
+			sha256sum "$TOPDIR/$file"|awk '{print $1}'
+		done
+	}|sha256sum|awk '{print $1}'
+}
+
+verify_fixture_image(){
+	local image="$1" checksum="$2"
+	[ -s "$image" ]&&[ -s "$checksum" ]||return 1
+	(cd "$(dirname "$image")"&&
+		sha256sum -c --status "$(basename "$checksum")")
+}
+
+prepare_fixture_image(){
+	local kind="$1" image keyfile checksum key stored script tmp
+	case "$kind" in
+		ext)
+		image="$EXT_PRISTINE"
+		script="$TOPDIR/utils/ext-test-image.sh"
+		;;
+		rofs)
+		image="$ROFS_PRISTINE"
+		script="$TOPDIR/utils/rofs-test-image.sh"
+		;;
+		*)
+			echo "unknown fixture image: $kind" >&2
+			return 2
+		;;
+	esac
+	keyfile="$image.key"
+	checksum="$image.sha256"
+	if [ "${PREBUILT_TEST_IMAGES:-0}" = 1 ];then
+		if ! verify_fixture_image "$image" "$checksum";then
+			echo "FAIL: missing or invalid prebuilt $kind regression image"
+			return 1
+		fi
+		say "  ok   prebuilt $kind regression image"
+		return 0
+	fi
+	key=$(fixture_image_key "$kind")||return
+	if [ -s "$keyfile" ]&&IFS= read -r stored <"$keyfile"&&
+		[ "$stored" = "$key" ]&&verify_fixture_image "$image" "$checksum";then
+		say "  ok   cached $kind regression image (key $key)"
+		return 0
+	fi
+
+	mkdir -p "$TEST_IMAGE_DIR"
+	tmp="$TEST_IMAGE_DIR/.$kind-regression.img.$$"
+	rm -f -- "$tmp" "$tmp.sha256" "$tmp.key"
+	if ! "$script" create "$tmp" >"$LOGDIR/$kind-image.log" 2>&1;then
+		echo "FAIL: create $kind regression disk"
+		tail -30 "$LOGDIR/$kind-image.log"
+		rm -f -- "$tmp" "$tmp.sha256" "$tmp.key"
+		return 1
+	fi
+	if ! verify_fixture_image "$tmp" "$tmp.sha256";then
+		echo "FAIL: create $kind regression disk produced a bad checksum"
+		rm -f -- "$tmp" "$tmp.sha256" "$tmp.key"
+		return 1
+	fi
+	mv -f -- "$tmp" "$image"
+	mv -f -- "$tmp.sha256" "$checksum"
+	printf '%s\n' "$key" >"$keyfile"
+	say "  ok   built $kind regression image (key $key)"
+}
+
+copy_fixture_image(){
+	local source="$1" checksum="$2" destination="$3" log="$4"
+	local expected destination_checksum
+	if ! verify_fixture_image "$source" "$checksum";then
+		echo "FAIL: source fixture image checksum: $source"
+		return 1
+	fi
+	if cp --reflink=always "$source" "$destination" >>"$log" 2>&1;then
+		printf 'copied %s with reflink=always\n' "$(basename "$destination")" >>"$log"
+	else
+		rm -f -- "$destination"
+		printf 'reflink=always refused for %s; falling back to reflink=auto\n' \
+			"$(basename "$destination")" >>"$log"
+		say "  note   reflink=always refused for $(basename "$destination"); using reflink=auto"
+		if ! cp --reflink=auto "$source" "$destination" >>"$log" 2>&1;then
+			echo "FAIL: copy fixture image: $source"
+			return 1
+		fi
+	fi
+	read -r expected _ <"$checksum"
+	printf '%s  %s\n' "$expected" "$(basename "$destination")" \
+		>"$destination.sha256"
+	destination_checksum="$destination.sha256"
+	if ! verify_fixture_image "$destination" "$destination_checksum";then
+		echo "FAIL: copied fixture image checksum: $destination"
+		return 1
+	fi
+}
+
 
 EXT_DISK="$LOGDIR/ext-regression.img"
 DROPBOX_DISK="$LOGDIR/dropbox-regression.img"
@@ -931,6 +1047,11 @@ ANDROID_FIXTURE_DISK="$LOGDIR/android-fixtures.img"
 ANDROID_FIXTURE_ROOT="$LOGDIR/android-fixtures"
 ANDROID_FIXTURE_TOOL="$TOPDIR/user/android-images/tests/fixture-disk.sh"
 USB_DISK="$LOGDIR/usb-storage.img"
+TEST_IMAGE_DIR="$BUILD_DIR/test-images"
+EXT_PRISTINE="$TEST_IMAGE_DIR/ext-regression.img"
+ROFS_PRISTINE="$TEST_IMAGE_DIR/rofs-regression.img"
+EXT_SOURCE="$EXT_PRISTINE"
+ROFS_SOURCE="$ROFS_PRISTINE"
 
 # ---------------------------------------------------------------- device tree
 #
@@ -1258,8 +1379,10 @@ run_case(){
 	if [ "$name" = all-kernel-smp1 ];then
 		rofs_disk="$LOGDIR/$name.rofs.img"
 		ext_disk="$LOGDIR/$name.ext.img"
-		if ! cp --reflink=auto "$ROFS_DISK" "$rofs_disk"||
-		   ! cp --reflink=auto "$EXT_DISK" "$ext_disk";then
+		if ! copy_fixture_image "$ROFS_SOURCE" "$ROFS_SOURCE.sha256" "$rofs_disk" \
+			"$LOGDIR/$name-image.log"||
+		   ! copy_fixture_image "$EXT_SOURCE" "$EXT_SOURCE.sha256" "$ext_disk" \
+			"$LOGDIR/$name-image.log";then
 			echo "FAIL $name: cannot copy regression disks"
 			FAILURES=$((FAILURES+1))
 			return 1
@@ -2384,10 +2507,10 @@ fi
 # it only after a successful build so compile failures stay on the fast path.
 if group_selected ext||group_selected efi-storage-passthru||
 	group_runs_case all-smp1||group_runs_case all-kernel-smp1;then
-	if ! "$TOPDIR/utils/ext-test-image.sh" create "$EXT_DISK" \
-		>"$LOGDIR/ext-image.log" 2>&1;then
-		echo "FAIL: create ext regression disk"
-		tail -30 "$LOGDIR/ext-image.log"
+	if ! prepare_fixture_image ext||
+	   ! copy_fixture_image "$EXT_PRISTINE" "$EXT_PRISTINE.sha256" \
+		"$EXT_DISK" "$LOGDIR/ext-image.log";then
+		echo "FAIL: prepare ext regression disk"
 		exit 1
 	fi
 fi
@@ -2414,17 +2537,17 @@ if group_selected usb;then
 fi
 if group_selected rofs||group_runs_case all-smp1||group_runs_case all-kernel-smp1;then
 	if [ -n "${ROFS_TEST_DISK:-}" ];then
-		if ! (cd "$(dirname "$ROFS_TEST_DISK")"&&
-			sha256sum -c "$(basename "$ROFS_TEST_DISK").sha256")||
-		! cp --reflink=auto "$ROFS_TEST_DISK" "$ROFS_DISK";then
+		ROFS_SOURCE="$ROFS_TEST_DISK"
+		if ! copy_fixture_image "$ROFS_TEST_DISK" \
+			"$ROFS_TEST_DISK.sha256" "$ROFS_DISK" \
+			"$LOGDIR/rofs-image.log";then
 			echo "FAIL: copy verified read-only filesystem regression disk"
 			exit 1
 		fi
-		(cd "$LOGDIR"&&sha256sum rofs-regression.img >rofs-regression.img.sha256)
-	elif ! "$TOPDIR/utils/rofs-test-image.sh" create "$ROFS_DISK" \
-		>"$LOGDIR/rofs-image.log" 2>&1;then
-		echo "FAIL: create read-only filesystem regression disk"
-		tail -30 "$LOGDIR/rofs-image.log"
+	elif ! prepare_fixture_image rofs||
+		! copy_fixture_image "$ROFS_PRISTINE" "$ROFS_PRISTINE.sha256" \
+			"$ROFS_DISK" "$LOGDIR/rofs-image.log";then
+		echo "FAIL: prepare read-only filesystem regression disk"
 		exit 1
 	fi
 fi
