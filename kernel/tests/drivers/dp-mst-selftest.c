@@ -43,6 +43,7 @@ struct mst_fixture {
 	bool unplug_first;
 	bool no_mst_cap;
 	uint8_t guid_seed;
+	bool reject_mst_cap;
 	uint8_t edid_port;
 	uint8_t powered_port;
 	unsigned int power_ups;
@@ -203,9 +204,11 @@ static int fixture_transfer(display_dp_aux *aux, uint8_t request,
 			fixture->reply_timeouts--;
 			return -ETIMEDOUT;
 		}
-		if (address == 0x21 && length == 1)
+		if (address == 0x21 && length == 1) {
+			if (fixture->reject_mst_cap)
+				return -EIO;
 			data[0] = !fixture->no_mst_cap;
-		else if (address == 0x2003 && length == 1)
+		} else if (address == 0x2003 && length == 1)
 			data[0] = fixture->response_size ? 0x10 : 0;
 		else if (address == 0x2c0 && length == 1) {
 			if (fixture->fail_act)
@@ -1019,9 +1022,11 @@ static int mst_selftest(void)
 	check(display_dp_mst_enable(&fixture->mst, false) == ENOTSUP &&
 	      !fixture->mst.enabled && !fixture->enabled && !fixture->table_writes,
 	      "leave an unadvertised optional topology available for SST");
+	fixture->reject_mst_cap = true;
 	check(!display_dp_mst_enable(&fixture->mst, true) && fixture->enabled &&
 	      !display_dp_mst_discover(&fixture->mst),
-	      "enable and discover a required topology without MSTM_CAP");
+	      "enable and discover a required topology without MSTM_CAP access");
+	fixture->reject_mst_cap = false;
 	check(!display_dp_mst_disable(&fixture->mst) && !fixture->enabled,
 	      "retire the required topology without MSTM_CAP");
 	fixture->no_mst_cap = false;

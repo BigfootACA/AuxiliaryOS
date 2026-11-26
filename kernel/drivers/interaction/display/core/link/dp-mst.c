@@ -217,7 +217,7 @@ void display_dp_mst_init(struct display_dp_mst *mst, struct display_dp_aux *aux)
 int display_dp_mst_enable(struct display_dp_mst *mst, bool required)
 {
 	struct display_dp_mst_message reply;
-	uint8_t capability, request = DISPLAY_DP_MST_CLEAR_PAYLOAD_TABLE;
+	uint8_t capability = 1, request = DISPLAY_DP_MST_CLEAR_PAYLOAD_TABLE;
 	int error;
 
 	if (!mst || !mst->aux)
@@ -227,16 +227,18 @@ int display_dp_mst_enable(struct display_dp_mst *mst, bool required)
 		error = 0;
 		goto out;
 	}
-	error = mst_read(mst, MST_CAP, &capability, 1);
-	if (error)
-		goto out;
-	if (!(capability & 1) && !required) {
-		error = ENOTSUP;
-		goto out;
-	}
-	/* A fixed MST topology can omit MSTM_CAP, as supported by msm DP. */
-	if (!(capability & 1))
+	if (!required) {
+		error = mst_read(mst, MST_CAP, &capability, 1);
+		if (error)
+			goto out;
+		if (!(capability & 1)) {
+			error = ENOTSUP;
+			goto out;
+		}
+	} else {
+		/* A fixed MST topology can omit MSTM_CAP, as supported by msm DP. */
 		log_info("enabling required MST topology without MSTM_CAP");
+	}
 	error = mst_write_byte(mst, MST_CONTROL, MST_ENABLE);
 	if (error)
 		goto out;
