@@ -44,6 +44,7 @@ struct mst_fixture {
 	bool no_mst_cap;
 	uint8_t guid_seed;
 	bool reject_mst_cap;
+	uint8_t mode_port;
 	uint8_t edid_port;
 	uint8_t powered_port;
 	unsigned int power_ups;
@@ -150,13 +151,27 @@ static int fixture_reply(struct mst_fixture *fixture)
 		reply[2] = 128;
 		for (i = 0; i < 128; i++)
 			reply[3 + i] = i ^ 0x5a;
-		if (fixture->valid_edid) {
+		if (fixture->valid_edid &&
+		    (!fixture->mode_port || fixture->mode_port == fixture->edid_port)) {
 			unsigned int sum = 0;
 
 			memzero(reply + 3, 128);
 			memset(reply + 4, 0xff, 6);
 			reply[3 + 18] = 1;
 			reply[3 + 19] = 4;
+			reply[3 + 54] = 0xd5;
+			reply[3 + 55] = 0x09;
+			reply[3 + 56] = 0x80;
+			reply[3 + 57] = 0xa0;
+			reply[3 + 58] = 0x20;
+			reply[3 + 59] = 0xe0;
+			reply[3 + 60] = 0x2d;
+			reply[3 + 61] = 0x10;
+			reply[3 + 62] = 0x10;
+			reply[3 + 63] = 0x60;
+			reply[3 + 64] = 0xa2;
+			reply[3 + 65] = 0x00;
+			reply[3 + 71] = 0x18;
 			for (i = 0; i < 127; i++)
 				sum += reply[3 + i];
 			reply[3 + 127] = -sum;
@@ -1109,11 +1124,12 @@ static int mst_port_selftest(void)
 	static const qcom_dp_variant variant = { .mst = true };
 	static const struct {
 		uint8_t requested, selected;
-		bool unplugged, valid_edid, no_mst_cap;
+		bool unplugged, valid_edid, no_mst_cap, mode_on_second;
 	} cases[] = {
 		{ .selected = 1, .valid_edid = true },
 		{ .selected = 1, .valid_edid = true, .no_mst_cap = true },
 		{ .requested = 2, .selected = 2, .valid_edid = true },
+		{ .selected = 2, .valid_edid = true, .mode_on_second = true },
 		{ .requested = 3, .valid_edid = true },
 		{ .requested = 1, .unplugged = true, .valid_edid = true },
 		{ .requested = 2 },
@@ -1139,6 +1155,7 @@ static int mst_port_selftest(void)
 		memzero(dp, sizeof(*dp));
 		fixture->valid_edid = cases[i].valid_edid;
 		fixture->no_mst_cap = cases[i].no_mst_cap;
+		fixture->mode_port = cases[i].mode_on_second ? 2 : 0;
 		fixture->unplug_first = cases[i].unplugged;
 		fixture->aux = (display_dp_aux) {
 			.dev = &fixture->dev, .name = "mst-port-fixture",

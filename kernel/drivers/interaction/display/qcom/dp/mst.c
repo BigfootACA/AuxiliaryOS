@@ -79,7 +79,9 @@ int qcom_dp_mst_connector_key(qcom_dp *dp, uint8_t port, char *key,
 
 int qcom_dp_mst_probe(qcom_dp *dp)
 {
+	display_timing modes[8];
 	uint8_t edid[128];
+	size_t mode_count;
 	unsigned int i;
 	int error;
 
@@ -126,11 +128,19 @@ int qcom_dp_mst_probe(qcom_dp *dp)
 		if (!error)
 			error = display_dp_mst_read_edid(&dp->mst, dp->mst_port, 0, edid);
 		if (!error && mst_edid_valid(edid)) {
-			dev_dbg(dp->dev, "MST branch: %u ports, selected port %u, PBN %u/%u",
-				 dp->mst.root.port_count, dp->mst_port,
-				 port->available_pbn, port->full_pbn);
-			mst_assign_streams(dp);
-			return 0;
+			mode_count = 0;
+			if (!dp->mst_preferred_port)
+				error = display_edid_append_timings(edid, true, modes,
+						ARRAY_SIZE(modes), &mode_count);
+			if (error == ENOSPC && mode_count)
+				error = 0;
+			if (!error && (!dp->mst_preferred_port || mode_count)) {
+				dev_dbg(dp->dev, "MST branch: %u ports, selected port %u, PBN %u/%u",
+					 dp->mst.root.port_count, dp->mst_port,
+					 port->available_pbn, port->full_pbn);
+				mst_assign_streams(dp);
+				return 0;
+			}
 		}
 		error = display_dp_mst_port_power(&dp->mst, dp->mst_port, false);
 		if (error)
