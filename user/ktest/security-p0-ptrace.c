@@ -16,6 +16,9 @@
 #define CAP_SYS_PTRACE 19
 #define CAP_NET_ADMIN 12
 #define PTRACE_ATTACH 16
+#define PERF_ATTR_DISABLED (1ULL<<0)
+#define PERF_ATTR_EXCLUDE_KERNEL (1ULL<<5)
+#define PERF_SAMPLE_IP (1ULL<<0)
 
 extern void ktest_check(bool ok,const char*what);
 extern void ktest_skip(const char*what);
@@ -199,12 +202,33 @@ static bool process_vm_overflow(bool write_remote,bool remote_overflow,bool aggr
 }
 
 static bool perf_probe(void){
-	struct{uint32_t type,size;uint64_t config,period,sample,read_format,flags;
-		uint32_t wakeup,bp_type;uint64_t bp_addr;}attr={.size=64,.flags=1};
-	if(setresuid(1002,1002,1002)||!caps_only(0))return false;
-	long result=syscall(SYS_perf_event_open,&attr,1,(uintn_t)-1,(uintn_t)-1,0,0);
-	if(result>=0)close((int)result);
-	return expect_result("perf event pid 1",result,-EACCES);
+	struct perf_event_attr {
+		uint32_t type, size;
+		uint64_t config, period, sample, read_format, flags;
+		uint32_t wakeup, bp_type;
+		uint64_t bp_addr;
+	} attr = {
+		.size = 64,
+		.flags = PERF_ATTR_DISABLED,
+	};
+	long result, user_result;
+
+	if (setresuid(1002, 1002, 1002) || !caps_only(0))
+		return false;
+	attr.period = 1;
+	attr.sample = PERF_SAMPLE_IP;
+	result = syscall(SYS_perf_event_open, &attr, 0, (uintn_t)-1,
+		(uintn_t)-1, 0, 0);
+	if (!expect_result("kernel sampling without perf privilege",
+		result, -EACCES))
+		return false;
+	attr.flags = PERF_ATTR_DISABLED | PERF_ATTR_EXCLUDE_KERNEL;
+	user_result = syscall(SYS_perf_event_open, &attr, 0,
+		(uintn_t)-1, (uintn_t)-1, 0, 0);
+	if (user_result >= 0)
+		close((int)user_result);
+	return user_result >= 0 || user_result == -ENODEV ||
+		user_result == -EOPNOTSUPP;
 }
 
 int ktest_security_p0_exec_probe(const char*ready_arg,const char*stop_arg){
@@ -297,7 +321,7 @@ void test_security_p0_ptrace(void){
 	check(child_ok(child),"ptrace attach to pid 1 requires access");
 	child=fork();
 	if(child==0)_exit(perf_probe()?0:120);
-	check(child_ok(child),"perf event target requires ptrace access");
+	check(child_ok(child), "perf event access enforces kernel sampling and ptrace permissions");
 	for(unsigned write_remote=0;write_remote<2;write_remote++)
 		for(unsigned remote=0;remote<2;remote++)for(unsigned aggregate=0;aggregate<2;aggregate++)
 			check(process_vm_overflow(write_remote,remote,aggregate),

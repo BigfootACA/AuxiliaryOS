@@ -31,6 +31,7 @@
 #include<kernel/soc/cpu.h>
 #include<kernel/task/context.h>
 #include<kernel/time/timer.h>
+#include<kernel/ns/capable.h>
 
 /* Samples an event keeps until they are read; past this, new ones are dropped and counted. */
 #define PERF_SAMPLE_CAPACITY 16384U
@@ -365,6 +366,9 @@ static intn_t sys_perf_event_open(
 	if(pid<0)return -EOPNOTSUPP;
 	if(group!=-1)return -EOPNOTSUPP;
 	if(flags&~PERF_FLAG_FD_CLOEXEC)return -EINVAL;
+	if (!(attr.flags & PERF_ATTR_EXCLUDE_KERNEL) &&
+	    !task_capable(task_current(), NS_CAP_SYS_ADMIN))
+		return -EACCES;
 	if(pid==0)target=task_get(task_current());
 	else target=task_find_get((pid_t)pid);
 	if(!target)return -ESRCH;
