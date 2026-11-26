@@ -1211,8 +1211,8 @@ static void file_chooser(void){
 		if(other_source>=0)ipcbus_destroy(other_source),other_source=-1;
 		check(uri_child_action(&recipient,grant,2,bus).error==EACCES,
 			"recipient app cannot revoke a URI grant");
-		check(uri_child_action(&recipient,chooser_result.uri,3,bus).error==EACCES,
-			"recipient app cannot re-grant the source document");
+		check(uri_child_action(&recipient,grant,3,bus).error==EACCES,
+			"recipient app cannot re-grant a URI grant");
 		check(!uri_grant(bus,recipient.bus,chooser_result.uri,1001,"other-task",
 			PORTAL_URI_ACCESS_READ,PORTAL_URI_DEFAULT_LIFETIME,grant,sizeof(grant)),
 			"grant to a different recipient");
