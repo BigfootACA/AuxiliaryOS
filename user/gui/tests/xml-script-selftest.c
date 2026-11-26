@@ -772,6 +772,19 @@ static void test_limits(lv_obj_t*parent){
 	check(!doc&&diag.error==EINVAL&&diag.preflight_failed,
 		"invalid comments are rejected before DOM construction");
 	aux_lv_xml_close(doc);
+	text=malloc(AUX_LV_XML_SOURCE_MAX);
+	check(text!=NULL,"the exact-maximum malformed XML fixture allocates");
+	if(text){
+		memset(text,' ',AUX_LV_XML_SOURCE_MAX);
+		memcpy(text,"<component><view name=\"root\"/></component>",
+			strlen("<component><view name=\"root\"/></component>"));
+		text[AUX_LV_XML_SOURCE_MAX-1U]='<';
+		doc=aux_lv_xml_load(parent,text,AUX_LV_XML_SOURCE_MAX,
+			"<exact-maximum-malformed.xml>",NULL,&diag);
+		check(!doc&&diag.error==EINVAL&&diag.preflight_failed,
+			"an exact-maximum malformed source is rejected by preflight");
+		aux_lv_xml_close(doc);free(text);
+	}
 	check(lv_obj_get_child_count(parent)==0,"failed limit loads leave no widgets");
 }
 
