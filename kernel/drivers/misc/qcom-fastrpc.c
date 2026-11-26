@@ -2589,27 +2589,21 @@ static void fastrpc_rpmsg_remove(rpmsg_device *rpdev)
 	spinlock_unlock_irqrestore(&fastrpc_lock, flags);
 	if (!channel)
 		return;
-	if (fastrpc_unregister_devfs(channel))
-		return;
-	flags = spinlock_lock_irqsave(&fastrpc_lock);
-	for (fastrpc_channel **at = &fastrpc_channels; *at; at = &(*at)->next)
-		if (*at == channel) {
-			*at = channel->next;
-			break;
-		}
-	spinlock_unlock_irqrestore(&fastrpc_lock, flags);
+	fastrpc_channel_unpublish(channel);
 	(void)mutex_lock_uninterruptible(&channel->tx_lock);
 	flags = spinlock_lock_irqsave(&channel->lock);
 	channel->removing = true;
 	channel->rpdev = NULL;
 	spinlock_unlock_irqrestore(&channel->lock, flags);
 	mutex_unlock(&channel->tx_lock);
+	fastrpc_channel_orphan(channel);
 	fastrpc_context *pending[FASTRPC_CTX_MAX];
 	size_t count = fastrpc_context_drain(channel, pending,
 		ARRAY_SIZE(pending));
 
 	for (size_t i = 0; i < count; i++)
 		fastrpc_context_destroy(pending[i]);
+	(void)fastrpc_unregister_devfs(channel);
 	fastrpc_channel_put(channel);
 }
 
