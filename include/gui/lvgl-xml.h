@@ -29,6 +29,7 @@ typedef struct aux_lv_xml_diag{
 	char message[AUX_LV_XML_MESSAGE_MAX];
 	unsigned line,column;
 	int error;
+	bool preflight_failed;
 }aux_lv_xml_diag;
 
 /* Called for a supported XML event. The callback name comes from the document. */

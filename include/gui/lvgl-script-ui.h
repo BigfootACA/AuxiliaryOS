@@ -52,7 +52,7 @@ extern aux_lv_script_ui*aux_lv_script_ui_load(
 	const char*css,size_t css_length,const char*css_path,
 	aux_lv_script_ui_diag*diag
 );
-/* Replace the host allowlist before the first script binding. */
+/* Replace the host allowlist after all previous bindings have been removed. */
 extern int aux_lv_script_ui_set_property_sources(
 	aux_lv_script_ui*ui,
 	const aux_lv_script_ui_property_source*sources,size_t count
@@ -60,6 +60,10 @@ extern int aux_lv_script_ui_set_property_sources(
 /* Bind one display-only XML subject to an allowlisted property alias. */
 extern int aux_lv_script_ui_bind_property(
 	aux_lv_script_ui*ui,const char*subject,const char*alias
+);
+/* Remove one display-only binding and release its source watch. */
+extern int aux_lv_script_ui_unbind_property(
+	aux_lv_script_ui*ui,const char*subject
 );
 /* Runs at most max_events (capped at the internal bound) queued XML events. */
 extern int aux_lv_script_ui_dispatch(aux_lv_script_ui*ui,size_t max_events);

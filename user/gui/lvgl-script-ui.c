@@ -187,9 +187,33 @@ static void property_bindings_free(aux_lv_script_ui*ui){
 	while(ui&&ui->property_bindings){
 		ui_property_binding*binding=ui->property_bindings;
 		ui->property_bindings=binding->next;
+		if(binding->source&&binding->source->binding_count)
+			binding->source->binding_count--;
+		binding->source=NULL;
 		free(binding->subject);free(binding);
 	}
 	if(ui)ui->property_binding_count=0;
+}
+
+static bool property_source_busy(const ui_property_source*source){
+	return source&& (source->watch>=0||source->binding_count);
+}
+
+static void property_source_maybe_stop(aux_lv_script_ui*ui,
+	ui_property_source*source
+){
+	bool active=false;
+	if(source&&source->binding_count==0&&source->watch>=0){
+		(void)ipcbus_close(source->watch);
+		source->watch=-1;
+	}
+	if(!ui)return;
+	for(size_t index=0;index<ui->source_count;index++)
+		if(ui->sources[index].watch>=0){active=true;break;}
+	if(!active&&ui->property_bus>=0){
+		(void)ipcbus_destroy(ui->property_bus);
+		ui->property_bus=-1;
+	}
 }
 
 static void event_free(ui_event*event){
@@ -556,7 +580,8 @@ int aux_lv_script_ui_set_property_sources(
 	ui_property_source*copy=NULL;
 	if(!ui||(!sources&&count)||count>UI_PROPERTY_SOURCE_MAX){errno=EINVAL;return -1;}
 	if(ui->closed){errno=ENOENT;return -1;}
-	if(ui->property_binding_count){errno=EBUSY;return -1;}
+	for(size_t index=0;index<ui->source_count;index++)
+		if(property_source_busy(ui->sources+index)){errno=EBUSY;return -1;}
 	if(count){
 		if(!(copy=calloc(count,sizeof(*copy))))return -1;
 		for(size_t index=0;index<count;index++){
@@ -646,6 +671,36 @@ detach:
 	errno=saved;
 fail:
 	free(binding->subject);free(binding);return -1;
+}
+
+int aux_lv_script_ui_unbind_property(
+	aux_lv_script_ui*ui,const char*subject
+){
+	ui_property_binding**link;
+	ui_property_binding*binding;
+	int saved;
+	if(!ui||!subject){errno=EINVAL;return -1;}
+	if(ui->closed||!ui->doc){errno=ENOENT;return -1;}
+	if(ui->dispatching){errno=EBUSY;return -1;}
+	for(link=&ui->property_bindings;*link;link=&(*link)->next)
+		if(!strcmp((*link)->subject,subject))break;
+	if(!*link){errno=ENOENT;return -1;}
+	binding=*link;
+	if(aux_lv_xml_subject_detach(ui->doc,subject)<0){
+		saved=errno;
+		if(saved!=ENOENT){errno=saved;return -1;}
+	}
+	*link=binding->next;
+	if(ui->property_binding_count)ui->property_binding_count--;
+	if(binding->source&&binding->source->binding_count)
+		binding->source->binding_count--;
+	{
+		ui_property_source*source=binding->source;
+		binding->source=NULL;
+		free(binding->subject);free(binding);
+		property_source_maybe_stop(ui,source);
+	}
+	return 0;
 }
 
 static int ui_bind_property(struct script*script,script_value*args,

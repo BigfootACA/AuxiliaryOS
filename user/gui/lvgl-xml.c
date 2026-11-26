@@ -129,12 +129,50 @@ static bool xml_preflight_node(unsigned*nodes){
 	return ++*nodes<=XML_PREFLIGHT_NODE_MAX;
 }
 
+typedef struct xml_preflight_tag{
+	size_t begin,length;
+}xml_preflight_tag;
+
+static bool xml_preflight_name_char(char character){
+	unsigned char c=(unsigned char)character;
+	return isalnum(c)||c=='_'||c=='-'||c=='.'||c==':';
+}
+
+static size_t xml_preflight_name_end(
+	const char*text,size_t length,size_t begin
+){
+	size_t end=begin;
+	while(end<length&&xml_preflight_name_char(text[end]))end++;
+	return end;
+}
+
+static int xml_preflight_special_end(
+	const char*text,size_t length,size_t begin
+){
+	char quote=0;
+	unsigned subset=0;
+	for(size_t index=begin;index<length;index++){
+		char character=text[index];
+		if(quote){
+			if(character==quote)quote=0;
+			continue;
+		}
+		if(character=='"'||character=='\''){quote=character;continue;}
+		if(character=='['){subset++;continue;}
+		if(character==']'&&subset){subset--;continue;}
+		if(character=='>'&&!subset)return (int)(index+1);
+	}
+	return -1;
+}
+
 static int xml_preflight(const char*text,size_t length){
 	unsigned depth=0,nodes=0;
+	xml_preflight_tag tags[XML_PREFLIGHT_DEPTH_MAX+1U];
 	for(size_t index=0;index<length;){
-		size_t end,begin;
+		size_t end,begin,name_end,last;
+		int special_end;
 		char quote=0;
-		bool closing,self_closing;
+		bool closing,self_closing=false;
 		if(text[index]!='<'){index++;continue;}
 		if(xml_prefix(text,length,index,"<!--",4)){
 			const char*mark=memmem(text+index+4,length-(index+4),"-->",3);
@@ -148,13 +186,13 @@ static int xml_preflight(const char*text,size_t length){
 			if(!xml_preflight_node(&nodes))return E2BIG;
 			index=(size_t)(mark-text)+3;continue;
 		}
-		if(index+1>=length)return 0;
+		if(index+1>=length)return EINVAL;
 		if(text[index+1]=='!'){
-			const char*mark;
 			if(!xml_preflight_node(&nodes))return E2BIG;
-			mark=memchr(text+index+2,'>',length-(index+2));
-			if(!mark)return EINVAL;
-			index=(size_t)(mark-text)+1;continue;
+			special_end=xml_preflight_special_end(text,length,index+2);
+			if(special_end<0)return EINVAL;
+			end=(size_t)special_end;
+			index=end;continue;
 		}
 		if(text[index+1]=='?'){
 			const char*mark=memmem(text+index+2,length-(index+2),"?>",2);
@@ -166,32 +204,62 @@ static int xml_preflight(const char*text,size_t length){
 		begin=index+(closing?2U:1U);
 		if(begin>=length||isspace((unsigned char)text[begin])||
 			text[begin]=='>'||text[begin]=='/')return EINVAL;
-		for(end=begin;end<length;end++){
-			char character=text[end];
-			if(quote){
-				if(character==quote)quote=0;
-				continue;
-			}
-			if(character=='"'||character=='\''){quote=character;continue;}
-			if(character=='<')return EINVAL;
-			if(character=='>')break;
-		}
-		if(end>=length||quote)return 0;
+		name_end=xml_preflight_name_end(text,length,begin);
+		if(name_end==begin)return EINVAL;
 		if(closing){
-			if(!depth)return EINVAL;
-			depth--;
+			end=name_end;
+			while(end<length&&isspace((unsigned char)text[end]))end++;
+			if(end>=length||text[end]!='>'||!depth||
+			   tags[depth-1].length!=name_end-begin||
+			   memcmp(text+tags[depth-1].begin,text+begin,name_end-begin))
+				return EINVAL;
+			depth--;index=end+1;continue;
+		}
+		end=name_end;
+		while(end<length){
+			while(end<length&&isspace((unsigned char)text[end]))end++;
+			if(end>=length)return EINVAL;
+			if(text[end]=='>')break;
+			if(text[end]=='/'){
+				end++;
+				while(end<length&&isspace((unsigned char)text[end]))end++;
+				if(end>=length||text[end]!='>')return EINVAL;
+				break;
+			}
+			begin=end;
+			end=xml_preflight_name_end(text,length,begin);
+			if(end==begin)return EINVAL;
+			while(end<length&&isspace((unsigned char)text[end]))end++;
+			if(end>=length||text[end]!='=')return EINVAL;
+			end++;
+			while(end<length&&isspace((unsigned char)text[end]))end++;
+			if(end>=length||(text[end]!='"'&&text[end]!='\''))return EINVAL;
+			quote=text[end++];
+			while(end<length&&text[end]!=quote){
+				if(text[end]=='<')return EINVAL;
+				end++;
+			}
+			if(end>=length)return EINVAL;
+			end++;
+		}
+		if(end>=length||text[end]!='>')return EINVAL;
+		last=end;
+		if(closing){
+			return EINVAL;
 		}else{
-			size_t last=end;
-			while(last>begin&&isspace((unsigned char)text[last-1]))last--;
-			self_closing=last>begin&&text[last-1]=='/';
+			while(last>name_end&&isspace((unsigned char)text[last-1]))last--;
+			self_closing=last>name_end&&text[last-1]=='/';
 			if(!xml_preflight_node(&nodes))return E2BIG;
 			if(!self_closing){
 				if(++depth>XML_PREFLIGHT_DEPTH_MAX)return E2BIG;
+				tags[depth-1]=(xml_preflight_tag){
+					.begin=index+(closing?2U:1U),.length=name_end-(index+1)
+				};
 			}
 		}
 		index=end+1;
 	}
-	return 0;
+	return depth?EINVAL:0;
 }
 
 static unsigned xml_object_count(const aux_lv_xml_doc*doc){
@@ -1529,7 +1597,13 @@ aux_lv_xml_doc*aux_lv_xml_load(
 	if(!length||length>AUX_LV_XML_SOURCE_MAX){ errno=E2BIG;goto fail; }
 	if(memchr(text,0,length)){ errno=EINVAL;goto fail; }
 	if(!xml_utf8_valid(text,length)){ errno=EILSEQ;goto fail; }
-	if((error=xml_preflight(text,length))){ errno=error;goto fail; }
+	if((error=xml_preflight(text,length))){
+		if(diag){
+			diag->preflight_failed=true;
+			diag->line=1;
+		}
+		errno=error;goto fail;
+	}
 	if(!(source=malloc(length+1))){ errno=ENOMEM;goto fail; }
 	memcpy(source,text,length);source[length]=0;
 	if(!(doc=calloc(1,sizeof(*doc)))){ errno=ENOMEM;goto fail; }

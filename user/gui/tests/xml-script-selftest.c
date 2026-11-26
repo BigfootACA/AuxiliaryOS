@@ -681,6 +681,23 @@ static void test_limits(lv_obj_t*parent){
 		"a truncated XML document is rejected without a partial view");
 	aux_lv_xml_close(doc);
 	{
+		static const char*malformed[]={
+			"<component><view name=\"root\"><lv_obj",
+			"<component><view name=\"root\"><lv_obj name=\"unterminated>",
+			"<component><view name=\"root\"><!-- unterminated",
+			"<component><view name=\"root\"><![CDATA[unterminated",
+			"<component><view name=\"root\"><?unterminated",
+			"<component><!DOCTYPE root [unterminated",
+		};
+		for(size_t index=0;index<sizeof(malformed)/sizeof(*malformed);index++){
+			doc=load_xml(parent,malformed[index],"<preflight-malformed.xml>",
+				NULL,&diag);
+			check(!doc&&diag.error==EINVAL&&diag.preflight_failed,
+				"malformed XML is rejected by preflight before DOM parsing");
+			aux_lv_xml_close(doc);
+		}
+	}
+	{
 		static const char valid_xml[]=
 			"<component><view name=\"root\"/></component>";
 		size_t valid_length=strlen(valid_xml);
@@ -1065,6 +1082,29 @@ static void test_property_bridge(lv_obj_t*parent){
 			" catch (e) { denied2=true; } if (!denied2) throw new Error('accepted');",
 			"<bound-write.js>","bound labels cannot be written by the script"),
 			"bound labels cannot be written by the script");
+		check(aux_lv_script_ui_set_property_sources(ui,sources,2)<0&&errno==EBUSY,
+			"property sources cannot be replaced while bindings are live");
+		updated=ipcbus_value_int(23);
+		check(updated&&ipcbus_property_set(property,updated)==0&&
+			aux_lv_script_ui_unbind_property(ui,"count")==0&&
+			aux_lv_script_ui_unbind_property(ui,"denied")==0&&
+			aux_lv_script_ui_property_bindings(ui)==0,
+			"unbinding all subjects drains queued source watches atomically");
+		{
+			aux_lv_script_ui_property_source replacement=sources[0];
+			replacement.alias="replacement";
+			check(!aux_lv_script_ui_set_property_sources(ui,&replacement,1)&&
+				!aux_lv_script_ui_bind_property(ui,"count","replacement")&&
+				aux_lv_script_ui_dispatch(ui,8)==0,
+				"a replacement source installs only after old bindings are drained");
+		}
+		updated=ipcbus_value_int(29);
+		check(updated&&ipcbus_property_set(property,updated)==0&&
+			aux_lv_script_ui_dispatch(ui,8)==0&&
+			eval_script(&state,&script_js,
+				"if(sys.call('ui.text',sys.call('ui.find','one'))!=='29') throw new Error('replacement');",
+				"<bind-replacement.js>","replacement source updates the live binding"),
+			"replacement source updates the live binding");
 	}
 	if(ui)aux_lv_script_ui_destroy(ui);
 	if(updated)ipcbus_value_free(updated);
