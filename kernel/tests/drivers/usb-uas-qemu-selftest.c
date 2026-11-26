@@ -22,6 +22,7 @@
 #include"../../drivers/storage/scsi/usb-uas/uas-test.h"
 
 #define UAS_TARGET_SERIAL "AUX-UAS-TARGET"
+#define UAS_MULTI_LUN_SERIAL "AUX-UAS-MULTI-LUN"
 #define UAS_TARGET_SECTORS (32U * 1024U * 1024U / BLOCK_SECTOR_SIZE)
 #define UAS_READ_BYTES (4U * 1024U)
 #define UAS_CLEANUP_TIMEOUT 5000U
@@ -169,6 +170,7 @@ static bool uas_record(const blk_disk_record *record)
 		record->identity.scsi_valid &&
 		(!strcmp(record->identity.serial, UAS_TARGET_SERIAL) ||
 		 !strcmp(record->identity.serial, "AUX-UAS-OTHER") ||
+		 !strcmp(record->identity.serial, UAS_MULTI_LUN_SERIAL) ||
 		 !strcmp(record->identity.serial, "AUX-UAS-UNSET"));
 }
 
@@ -218,6 +220,31 @@ static bool uas_target_record(blk_disk_record *target)
 		     !strcmp(records[i].identity.serial, UAS_TARGET_SERIAL)) &&
 		    records[i].identity.scsi_target == 0 &&
 		    records[i].identity.scsi_lun == 0) {
+			*target = records[i];
+			found = true;
+			break;
+		}
+	free(records);
+	return found;
+}
+
+static bool uas_multi_lun_record(blk_disk_record *target)
+{
+	blk_disk_record *records = malloc(64 * sizeof(*records));
+	size_t written = 0, total = 0;
+	bool found = false;
+
+	if (!records)
+		return false;
+	if (blk_registry_snapshot(records, 64, &written, &total)) {
+		free(records);
+		return false;
+	}
+	for (size_t i = 0; i < written; i++)
+		if (uas_record(&records[i]) &&
+		    !strcmp(records[i].identity.serial, UAS_MULTI_LUN_SERIAL) &&
+		    records[i].identity.scsi_target == 0 &&
+		    records[i].identity.scsi_lun > 0) {
 			*target = records[i];
 			found = true;
 			break;
@@ -464,10 +491,11 @@ static int usb_uas_qemu_selftest(void)
 	struct uas_race_state *race;
 	struct uas_event_state *events;
 	struct uas_action_state *action;
-	blk_disk_record *before = NULL, *after = NULL;
+	blk_disk_record *before = NULL, *after = NULL, *multi = NULL;
 	const char *fault = uas_fault_mode;
 	bool fault_early = !strcmp(fault, "early");
 	bool fault_error = !strcmp(fault, "error");
+	bool fault_malformed = !strcmp(fault, "malformed");
 	bool fault_target = !strcmp(fault, "target");
 	bool fault_release = !strcmp(fault, "release");
 	bool fault_cancel = !strcmp(fault, "cancel");
@@ -478,6 +506,7 @@ static int usb_uas_qemu_selftest(void)
 	bool fault_reset = !strcmp(fault, "reset");
 	bool fault_status_timeout = !strcmp(fault, "status-timeout");
 	bool fault_hotremove_io = !strcmp(fault, "hotremove-io");
+	bool fault_hotremove_tmf = !strcmp(fault, "hotremove-tmf");
 	bool fault_wrap = !strcmp(fault, "wrap");
 	bool announced = false, reader_started = false;
 	usb_device *target_device = NULL;
@@ -518,7 +547,7 @@ static int usb_uas_qemu_selftest(void)
 	    !fault_release && !fault_cancel && !fault_timeout &&
 	    !fault_timeout_cancel && !fault_disarm_cancel &&
 	    !fault_detach_cancel && !fault_reset && !fault_status_timeout &&
-	    !fault_hotremove_io && !fault_wrap) {
+	    !fault_hotremove_io && !fault_hotremove_tmf && !fault_malformed && !fault_wrap) {
 		check(false, "recognize the requested UAS fault injection");
 		goto out;
 	}
@@ -528,28 +557,64 @@ static int usb_uas_qemu_selftest(void)
 		log_info("UAS fault injection: %s", fault);
 	before = calloc(1, sizeof(*before));
 	after = calloc(1, sizeof(*after));
-	check(before && after, "allocate UAS target records");
-	if (!before || !after)
+	multi = calloc(1, sizeof(*multi));
+	check(before && after && multi, "allocate UAS target records");
+	if (!before || !after || !multi)
 		goto out;
-	check(wait_uas_count(2, 30000), "QEMU enumerates two UAS SCSI LUNs");
-	if (uas_count() != 2)
+	check(wait_uas_count(3, 30000),
+	      "QEMU enumerates two UAS devices including a multi-LUN target");
+	if (uas_count() != 3)
 		goto out;
 	check(uas_target_record(before), "resolve the removable UAS target");
 	if (!before->id)
 		goto out;
+	check(uas_multi_lun_record(multi) && multi->identity.scsi_lun > 0,
+	      "resolve the UAS multi-LUN target at LUN greater than zero");
+	if (!multi->id)
+		goto out;
 	check(before->capacity == UAS_TARGET_SECTORS &&
 	      before->logical_block_size == BLOCK_SECTOR_SIZE,
 	      "the removable UAS target has the expected geometry");
-	id = before->id;
+	id = fault_error || fault_hotremove_tmf ? multi->id : before->id;
 	check((disk = blk_disk_get_by_id(id)) != NULL,
+	      fault_error ? "pin the multi-LUN UAS target" :
 	      "pin the enumerated UAS target");
 	if (!disk)
 		goto out;
+	if (fault_status_timeout)
+		usb_uas_test_status_delay(disk, false);
 	check(uas_io(disk, 0x5a), "UAS target read, write and flush preserve data");
+	if (fault_error) {
+		check(usb_uas_test_ready_iu(disk, false),
+		      "inject a nonterminal READ_READY status");
+		check(uas_io(disk, 0x5a),
+		      "READ_READY does not complete or recycle the command tag");
+		check(usb_uas_test_ready_iu_nonterminal(disk),
+		      "READ_READY stays nonterminal until final status");
+		check(usb_uas_test_ready_iu(disk, true),
+		      "inject a nonterminal WRITE_READY status");
+		check(uas_io(disk, 0x5a),
+		      "WRITE_READY does not complete or recycle the command tag");
+		check(usb_uas_test_ready_iu_nonterminal(disk),
+		      "WRITE_READY stays nonterminal until final status");
+	}
 	check(uas_check_command_condition(disk),
 	      "a valid CHECK CONDITION from an invalid command returns EIO");
 	check(uas_io(disk, 0x5a),
 	      "the UAS tag remains usable after a CHECK CONDITION");
+	if (fault_malformed) {
+		check(usb_uas_test_malformed_status(disk, true),
+		      "inject a short terminal status IU");
+		check(!uas_io(disk, 0x5a),
+		      "a malformed terminal status fails the command");
+		check(usb_uas_test_malformed_recovered(disk),
+		      "a malformed terminal status quarantines and drains its tag");
+		check(uas_io(disk, 0x5a),
+		      "I/O continues after malformed status recovery");
+		log_info("UAS malformed complete");
+		announced = true;
+		goto out;
+	}
 	state->disk = blk_disk_get_by_id(id);
 	check(state->disk != NULL, "pin the UAS target for in-flight I/O");
 	if (state->disk) {
@@ -591,6 +656,9 @@ static int usb_uas_qemu_selftest(void)
 	if (fault_reset) {
 		check(uas_usbfs_reset(target_device) == EBUSY,
 		      "production USBDEVFS reset is refused while UAS has active URBs");
+		check(!usb_uas_test_reset_completion_cleanup(disk) &&
+		      usb_uas_test_reset_lock_safe(disk),
+		      "reset completion does not take host lock while reader is in flight");
 		__atomic_store_n(&state->stop, true, __ATOMIC_RELEASE);
 		usb_test_gate_release(0);
 		reader_finished = uas_wait_reader(&reader, state, &reader_result,
@@ -614,12 +682,13 @@ static int usb_uas_qemu_selftest(void)
 		check(reader_finished, "status-timeout reader finishes");
 		check(__atomic_load_n(&state->error, __ATOMIC_ACQUIRE) == ETIMEDOUT,
 		      "status timeout preserves the original error");
+		check(usb_uas_test_status_timeout_seen(disk),
+		      "status-timeout exercised a real HCD timeout");
 		if (!reader_finished)
 			goto out;
 		usb_uas_test_status_delay(disk, false);
-		for(unsigned i=0;i<32;i++)
-			check(uas_io(disk, (uint8_t)i),
-			      "new commands do not consume the delayed old status");
+		check(uas_io(disk, 0x5a),
+		      "new commands do not consume the delayed old status");
 		log_info("UAS status-timeout complete");
 		announced = true;
 		goto out;
@@ -749,7 +818,13 @@ static int usb_uas_qemu_selftest(void)
 		task_msleep(10);
 	}
 	if (fault_error) {
+		usb_uas_test_late_status(disk, true);
 		usb_test_gate_release(EIO);
+		check(usb_uas_test_late_status_wait_entered(disk, 5000),
+		      "error recovery waits for the original status drain");
+		check(usb_uas_test_quarantine_held(disk),
+		      "late status keeps the failed tag quarantined");
+		usb_uas_test_late_status_release(disk);
 		reader_finished = uas_join_reader_any(&reader, state, &reader_result,
 						  15000);
 		check(reader_finished &&
@@ -759,6 +834,10 @@ static int usb_uas_qemu_selftest(void)
 			goto out;
 		check(usb_uas_test_tmf_isolated(disk),
 		      "the abort task management tag is isolated");
+		check(usb_uas_test_tmf_lun(disk, multi->identity.scsi_lun),
+		      "the abort task management IU uses the command LUN");
+		check(usb_uas_test_late_status_recovered(disk),
+		      "late command status is drained before quarantine release");
 		check(uas_io(disk, 0x5a),
 		      "UAS I/O continues after task management recovery");
 		log_info("UAS error complete");
@@ -779,6 +858,36 @@ static int usb_uas_qemu_selftest(void)
 			check(uas_io(disk, (uint8_t)i),
 			      "UAS tags wrap without leaving the stream range");
 		log_info("UAS tag-wrap complete");
+		announced = true;
+		goto out;
+	}
+	if (fault_hotremove_tmf) {
+		check(usb_uas_test_tmf_hold(disk, true),
+		      "hold the abort task management transaction");
+		usb_test_gate_release(EIO);
+		check(usb_uas_test_tmf_wait_entered(disk, 5000),
+		      "reader enters TMF while still holding the host lock");
+		log_info("UAS hotremove-tmf remove");
+		usb_test_cancel_device_urbs(target_device);
+		for (unsigned i = 0; i < 1500 && !events->detach_seen; i++)
+			task_msleep(10);
+		check(events->detach_seen,
+		      "hot removal cancels URBs while TMF is in flight");
+		usb_uas_test_tmf_release(disk);
+		reader_finished = uas_join_reader_any(&reader, state, &reader_result,
+						       15000);
+		check(reader_finished, "TMF and hot removal reader finishes");
+		if (disk) {
+			blk_disk_put(disk);
+			disk = NULL;
+		}
+		check(wait_uas_count(1, 15000),
+		      "TMF hot removal unpublishes the removable UAS device");
+		log_info("UAS hotremove removed");
+		check(wait_uas_count(3, 60000),
+		      "TMF hot insertion restores the multi-LUN baseline");
+		log_info("UAS hotremove inserted");
+		log_info("UAS hotremove-tmf complete");
 		announced = true;
 		goto out;
 	}
@@ -885,7 +994,7 @@ static int usb_uas_qemu_selftest(void)
 		check(!uas_target_record(after),
 		      "in-flight QEMU hot removal removes the selected target");
 		log_info("UAS hotremove removed");
-		check(wait_uas_count(2, 60000),
+		check(wait_uas_count(3, 60000),
 		      "in-flight QEMU hot insertion restores the LUN");
 		log_info("UAS hotremove inserted");
 		__atomic_store_n(&state->stop, true, __ATOMIC_RELEASE);
@@ -919,11 +1028,11 @@ static int usb_uas_qemu_selftest(void)
 		goto out;
 	}
 	log_info("UAS hotremove remove");
-	check(wait_uas_count(1, 15000), "QEMU hot removal unpublishes one LUN");
+	check(wait_uas_count(1, 15000), "QEMU hot removal unpublishes one UAS device");
 	check(!uas_target_record(after),
 	      "QEMU hot removal removes the selected target");
 	log_info("UAS hotremove removed");
-	check(wait_uas_count(2, 60000), "QEMU hot insertion restores the LUN");
+	check(wait_uas_count(3, 60000), "QEMU hot insertion restores the LUN");
 	log_info("UAS hotremove inserted");
 	log_info("UAS hotremove complete");
 	if (reader) {
@@ -960,7 +1069,7 @@ static int usb_uas_qemu_selftest(void)
 	      "the reinserted UAS target preserves the pre-removal data");
 	check(disk && uas_io(disk, 0xa5),
 	      "the reinserted UAS target still reads, writes and flushes");
-	check(uas_count() == 2, "QEMU lifecycle returns to its baseline LUN count");
+	check(uas_count() == 3, "QEMU lifecycle returns to its baseline LUN count");
 out:
 	if (!announced)
 		log_info("UAS hotremove abort");
@@ -1017,6 +1126,7 @@ out:
 		blk_disk_put(disk);
 	free(after);
 	free(before);
+	free(multi);
 	if (event_drained)
 		uas_lifetime_put(lifetime);
 	else

@@ -11,6 +11,8 @@ from pathlib import Path
 QMP_TIMEOUT=10.0
 UAS_DEVICE='uas0-usb'
 UAS_DISK='uas0'
+UAS_MULTI_DISK='uas2'
+UAS_MULTI_SERIAL='AUX-UAS-MULTI-LUN'
 UAS_IMAGE_SUFFIX='/uas-lifecycle-0.img'
 UAS_PARENT='/machine/peripheral/uas0-usb'
 
@@ -174,6 +176,16 @@ def find_block_device(stream,label,deadline):
     raise RuntimeError(f'UAS block device {UAS_DISK} not found')
 
 
+def find_named_block_device(stream,label,name,deadline):
+    result=command(stream,'query-block',{},deadline)
+    sys.stderr.write(
+        f"qemu-uas-hotplug: {label} query-block={json.dumps(result)}\n")
+    for entry in result:
+        if entry.get('device')==name:
+            return entry
+    raise RuntimeError(f'UAS block device {name} not found')
+
+
 def wait_for_log(log,strings,deadline):
     while True:
         try:
@@ -216,15 +228,19 @@ def main():
         sys.stderr.write(f"qemu-uas-hotplug: qmp_capabilities={json.dumps(result)}\n")
         marker=wait_for_log(log,('UAS hotremove remove','UAS hotremove abort',
                                  'UAS error complete','UAS tag-wrap complete',
+                                 'UAS malformed complete',
                                  'UAS reset complete','UAS status-timeout complete',
                                  'UAS timeout complete','UAS timeout-cancel complete',
-                                 'UAS disarm-cancel complete','UAS detach-cancel complete'),
+                                 'UAS disarm-cancel complete','UAS detach-cancel complete',
+                                 'UAS hotremove-tmf remove'),
                             deadline_after(60))
         if marker.endswith('complete') and marker!='UAS hotremove complete':
             return
-        if marker!='UAS hotremove remove':
+        if marker not in ('UAS hotremove remove','UAS hotremove-tmf remove'):
             raise RuntimeError('guest aborted before hot removal')
         block=find_block_device(stream,'before-remove',deadline_after(QMP_TIMEOUT*2))
+        multi_block=find_named_block_device(
+            stream,'before-remove',UAS_MULTI_DISK,deadline_after(QMP_TIMEOUT*2))
         result=command(stream,'device_del',{'id':block['qdev']})
         sys.stderr.write(f"qemu-uas-hotplug: device_del disk={json.dumps(result)}\n")
         result=command(stream,'device_del',{'id':UAS_DEVICE})
@@ -251,6 +267,21 @@ def main():
                                            'drive':UAS_DISK,
                                            'serial':'AUX-UAS-TARGET'})
         sys.stderr.write(f"qemu-uas-hotplug: device_add disk={json.dumps(result)}\n")
+        multi_image=multi_block.get('inserted',{}).get('file') or \
+            multi_block.get('image')
+        if not multi_image:
+            raise RuntimeError(f'UAS multi-LUN image missing: {multi_block}')
+        result=command(stream,'blockdev-add',
+                       {'driver':'raw','node-name':UAS_MULTI_DISK,
+                        'file':{'driver':'file','filename':multi_image}})
+        sys.stderr.write(
+            f"qemu-uas-hotplug: blockdev-add multi={json.dumps(result)}\n")
+        result=command(stream,'device_add',
+                       {'driver':'scsi-hd','id':UAS_MULTI_DISK,
+                        'bus':f'{UAS_DEVICE}.0','drive':UAS_MULTI_DISK,
+                        'lun':1,'serial':UAS_MULTI_SERIAL})
+        sys.stderr.write(
+            f"qemu-uas-hotplug: device_add multi={json.dumps(result)}\n")
         inspect(stream,'after-usb-add',deadline_after(QMP_TIMEOUT*2))
         inspect(stream,'after-scsi-add',deadline_after(QMP_TIMEOUT*2))
         wait_for_log(log,('UAS hotremove inserted',),deadline_after(30))

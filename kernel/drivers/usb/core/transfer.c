@@ -65,6 +65,7 @@ static struct{
 	usb_test_event_fn callback;
 	void*private;
 	unsigned callbacks;
+	unsigned callback_generation;
 	bool unregistering;
 }usb_test_events={
 	.lock=spinlock_initiator,
@@ -449,12 +450,14 @@ static void usb_test_event_call(const char*event,usb_urb*urb){
 	spinlock_lock(&usb_test_events.lock);
 	if(usb_test_events.callback&&!usb_test_events.unregistering)
 		callback=usb_test_events.callback,private=usb_test_events.private;
-	if(callback)usb_test_events.callbacks++;
+	if(callback)usb_test_events.callbacks++,
+		usb_test_events.callback_generation++;
 	spinlock_unlock(&usb_test_events.lock);
 	if(callback){
 		callback(private,event,urb);
 		spinlock_lock(&usb_test_events.lock);
-		usb_test_events.callbacks--;
+		usb_test_events.callbacks--,
+		usb_test_events.callback_generation++;
 		spinlock_unlock(&usb_test_events.lock);
 		wait_queue_wake_all(&usb_test_events.wait);
 	}
@@ -474,16 +477,20 @@ int usb_test_event_register(usb_test_event_fn callback,void*private){
 static bool usb_test_event_drain(unsigned timeout_ms){
 	uint64_t deadline=usb_test_gate_deadline(timeout_ms);
 	while(true){
-		bool idle;
+		bool idle,stable;
+		unsigned generation;
 		spinlock_lock(&usb_test_events.lock);
+		generation=usb_test_events.callback_generation;
 		idle=!usb_test_events.callbacks;
 		spinlock_unlock(&usb_test_events.lock);
 		if(idle){
 			spinlock_lock(&usb_test_events.lock);
-			if(!usb_test_events.callbacks)
+			stable=!usb_test_events.callbacks&&
+				usb_test_events.callback_generation==generation;
+			if(stable)
 				usb_test_events.unregistering=false;
 			spinlock_unlock(&usb_test_events.lock);
-			return true;
+			if(stable)return true;
 		}
 		if(timer_read_milliseconds()>=deadline)return false;
 		wait_queue_wait_timeout(&usb_test_events.wait,MIN(
@@ -907,9 +914,10 @@ int usb_reset_device(usb_device*udev){
 	if(r)goto release;
 	for(unsigned i=0;i<udev->num_interfaces;i++){
 		usb_driver*driver=udev->interfaces[i].driver;
-		if(driver&&driver->reset_prepare&&
-		   (r=driver->reset_prepare(&udev->interfaces[i]))!=0)break;
-		if(driver&&driver->reset_prepare)prepared[i]=true;
+		if(driver&&driver->reset_prepare){
+			prepared[i]=true;
+			if((r=driver->reset_prepare(&udev->interfaces[i]))!=0)break;
+		}
 	}
 	if(!r){
 		if((r=mutex_lock(&hcd->io_lock))==0){

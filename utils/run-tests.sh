@@ -615,13 +615,17 @@ run_case(){
 		extra="$extra -device ramfb"
 	elif [ "$storage" = uas ];then
 		local disk1="$LOGDIR/uas-lifecycle-0.img" disk2="$LOGDIR/uas-lifecycle-1.img"
+		local disk3="$LOGDIR/uas-lifecycle-2.img"
 		dd if=/dev/zero of="$disk1" bs=1M count=32 status=none
 		dd if=/dev/zero of="$disk2" bs=1M count=8 status=none
+		dd if=/dev/zero of="$disk3" bs=1M count=8 status=none
 		extra="$extra -drive if=none,file=$disk1,format=raw,id=uas0"
 		extra="$extra -drive if=none,file=$disk2,format=raw,id=uas1"
+		extra="$extra -drive if=none,file=$disk3,format=raw,id=uas2"
 		extra="$extra -device qemu-xhci,id=xhci"
 		extra="$extra -device usb-uas,bus=xhci.0,id=uas0-usb"
 		extra="$extra -device scsi-hd,bus=uas0-usb.0,drive=uas0,serial=AUX-UAS-TARGET"
+		extra="$extra -device scsi-hd,bus=uas0-usb.0,drive=uas2,lun=1,serial=AUX-UAS-MULTI-LUN"
 		extra="$extra -device usb-uas,bus=xhci.0,id=uas1-usb"
 		extra="$extra -device scsi-hd,bus=uas1-usb.0,drive=uas1,serial=AUX-UAS-OTHER"
 		qmp="$LOGDIR/uas-qmp.sock"
@@ -1629,7 +1633,7 @@ run_case "uas" 2 yes \
 expect_in "uas" "$LOGDIR/uas.log" \
 	'USB UAS QEMU lifecycle: [1-9][0-9]* passed, 0 failed' \
 	'USB UAS QEMU lifecycle tests complete'
-for uas_fault in cancel error reset status-timeout wrap hotremove-io;do
+for uas_fault in cancel error malformed reset status-timeout wrap hotremove-io hotremove-tmf;do
 	UAS_FAULT="$uas_fault" run_case "uas-$uas_fault" 2 yes \
 		"loglevel=6 driver_selftest=usb,usb-storage,usb-composition,uas-qemu kernel_only_test" uas
 	expect_in "uas-$uas_fault" "$LOGDIR/uas-$uas_fault.log" \
