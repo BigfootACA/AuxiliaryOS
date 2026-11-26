@@ -388,7 +388,7 @@ void*virtio_queue_get_buf(virtio_queue*vq,uint32_t*length){
 	struct virtio_vring_used_elem*elem;
 	uint16_t used_idx,head;
 	void*cookie;
-	uint32_t write_length=0,used_length;
+	uint32_t write_length=0,used_length,used_head;
 	uintn_t flags;
 	if(length)*length=0;
 	if(unlikely(!sq))return NULL;
@@ -401,8 +401,14 @@ void*virtio_queue_get_buf(virtio_queue*vq,uint32_t*length){
 	}
 	mem_barrier();
 	elem=&sq->used->ring[sq->last_used_idx%sq->size];
-	head=(uint16_t)virtio_le32_to_cpu(elem->id);
-	if(unlikely(head>=sq->size||!sq->state[head].head||!sq->state[head].mapped)){
+	used_head=virtio_le32_to_cpu(elem->id);
+	if(unlikely(used_head>=sq->size)){
+		sq->broken=true;
+		spinlock_unlock_irqrestore(&sq->lock,flags);
+		return NULL;
+	}
+	head=(uint16_t)used_head;
+	if(unlikely(!sq->state[head].head||!sq->state[head].mapped)){
 		sq->broken=true;
 		spinlock_unlock_irqrestore(&sq->lock,flags);
 		return NULL;

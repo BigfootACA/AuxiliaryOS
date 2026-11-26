@@ -242,6 +242,15 @@ static int virtio_selftest(void){
 			check(virtio_queue_add(vq,fail_sg,2,cookie)==EFAULT&&
 				virtio_queue_num_free(vq)==16);
 		}
+		check(virtio_queue_add(vq,sg,2,cookie)==0);
+		{
+			uint16_t head=virtio_le16_to_cpu(t.avail->ring[5]);
+			t.used->ring[5].id=virtio_cpu_to_le32(UINT32_C(0x10000)|head);
+			t.used->ring[5].len=0;
+			t.used->idx=virtio_cpu_to_le16(6);
+			check(virtio_queue_get_buf(vq,&len)==NULL&&
+				virtio_queue_num_free(vq)==14);
+		}
 		virtio_queue_delete(vq);
 		check(!t.queue_ready);
 	}
