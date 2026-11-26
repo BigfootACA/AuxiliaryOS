@@ -14,13 +14,99 @@ typedef struct confd_method{
 	const char*name;
 }confd_method;
 
+typedef struct confd_saved_state_property{
+	confd_saved_state_key key;
+	int state,metadata;
+	struct confd_saved_state_property*next;
+}confd_saved_state_property;
+
 struct confd_server{
 	confd_store*store;
 	confd_namespace_registry namespaces;
 	confd_saved_state_store saved_state;
 	confd_method state_methods[8];
+	confd_saved_state_property*state_properties;
 	int bus;
 };
+
+static bool state_key_equal(const confd_saved_state_key*a,const confd_saved_state_key*b){
+	return a&&b&&a->user==b->user&&a->app==b->app&&a->task==b->task&&a->activity==b->activity;
+}
+
+static int state_property_path(const confd_saved_state_key*key,char*path,size_t size){
+	int length;
+	if(!key||!path){errno=EINVAL;return -1;}
+	length=snprintf(path,size,"%s/u%llu/a%llu/t%llu/x%llu",CONF_SAVED_STATE_PATH,
+		(unsigned long long)key->user,(unsigned long long)key->app,
+		(unsigned long long)key->task,(unsigned long long)key->activity);
+	if(length<0||(size_t)length>=size){errno=ENAMETOOLONG;return -1;}
+	return 0;
+}
+
+static confd_saved_state_property*state_property_find(confd_server*s,
+	const confd_saved_state_key*key,bool create){
+	confd_saved_state_property*p;
+	char path[IPCBUS_PATH_MAX];
+	for(p=s->state_properties;p;p=p->next)if(state_key_equal(&p->key,key))return p;
+	if(!create){errno=ENOENT;return NULL;}
+	if(!(p=calloc(1,sizeof(*p)))||state_property_path(key,path,sizeof(path))<0)goto fail;
+	p->state=p->metadata=-1;p->key=*key;
+	p->state=ipcbus_create_property(s->bus,path,"State",IPCBUS_PROP_READONLY,NULL,NULL,NULL);
+	if(p->state<0||ipcbus_chown(p->state,(uid_t)key->user,(gid_t)-1)<0||ipcbus_chmod(p->state,0400)<0)goto fail;
+	p->metadata=ipcbus_create_property(s->bus,path,"Metadata",IPCBUS_PROP_READONLY,NULL,NULL,NULL);
+	if(p->metadata<0||ipcbus_chown(p->metadata,(uid_t)key->user,(gid_t)-1)<0||ipcbus_chmod(p->metadata,0400)<0)goto fail;
+	p->next=s->state_properties;s->state_properties=p;return p;
+fail:
+	if(p){if(p->metadata>=0)ipcbus_close(p->metadata);if(p->state>=0)ipcbus_close(p->state);free(p);}
+	return NULL;
+}
+
+static int state_property_update(confd_server*s,const confd_saved_state_key*key){
+	confd_saved_state_property*p=state_property_find(s,key,true);ipcbus_value*payload=NULL,*metadata=NULL,*empty=NULL;
+	int64_t schema=0;uint64_t generation=0,revision=0;int saved;
+	if(!p)return -1;
+	if(confd_saved_state_snapshot(&s->saved_state,key,&schema,&generation,&revision,&payload)<0)return -1;
+	metadata=ipcbus_value_map();
+	if(!metadata||ipcbus_value_set(metadata,"schema",ipcbus_value_int(schema))<0||
+		ipcbus_value_set(metadata,"generation",ipcbus_value_int((int64_t)generation))<0||
+		ipcbus_value_set(metadata,"revision",ipcbus_value_int((int64_t)revision))<0){
+		ipcbus_value_free(payload);ipcbus_value_free(metadata);errno=ENOMEM;return -1;
+	}
+	if(!payload)empty=ipcbus_value_null();
+	if(ipcbus_property_set(p->state,payload?payload:empty)<0||ipcbus_property_set(p->metadata,metadata)<0){
+		saved=errno;ipcbus_value_free(empty);ipcbus_value_free(payload);ipcbus_value_free(metadata);errno=saved;return -1;
+	}
+	ipcbus_value_free(empty);ipcbus_value_free(payload);ipcbus_value_free(metadata);return 0;
+}
+
+static void state_property_remove(confd_server*s,const confd_saved_state_key*key){
+	confd_saved_state_property**at=&s->state_properties;
+	while(*at){confd_saved_state_property*p=*at;if(!state_key_equal(&p->key,key)){at=&p->next;continue;}
+		*at=p->next;ipcbus_close(p->state);ipcbus_close(p->metadata);free(p);return;}
+}
+
+static void state_properties_drop_app(confd_server*s,uid_t user,uint64_t app){
+	confd_saved_state_property**at=&s->state_properties;
+	while(*at){confd_saved_state_property*p=*at;if(p->key.user!=user||p->key.app!=app){at=&p->next;continue;}
+		*at=p->next;ipcbus_close(p->state);ipcbus_close(p->metadata);free(p);}
+}
+
+static void state_properties_free(confd_server*s){
+	while(s->state_properties){confd_saved_state_property*p=s->state_properties->next;
+		ipcbus_close(s->state_properties->state);ipcbus_close(s->state_properties->metadata);free(s->state_properties);s->state_properties=p;}
+}
+
+static int state_app_authorized(confd_server*s,const confd_saved_state_key*key,const ipcbus_message*m){
+	if(!m->uid)return 0;
+	for(confd_namespace*ns=s->namespaces.namespaces;ns;ns=ns->next){
+		confd_client*client;
+		if(strncmp(ns->name,"app/",4)||ns->owner!=m->uid||
+			confd_saved_state_app_id(ns->name+4)!=key->app)continue;
+		client=confd_namespace_client(&s->namespaces,m->pid,m->uid);
+		if(client&&!strcmp(client->namespace_name,ns->name))return 0;
+	}
+	errno=EACCES;return -1;
+}
 
 static const char*string_arg(ipcbus_view value,const char*key){
 	size_t n;
@@ -113,30 +199,33 @@ static int32_t saved_state_dispatch(int bus,ipcbus_call*call,const ipcbus_messag
 	(void)bus;
 	if(!m||ipcbus_view_type(m->value)!=IPCBUS_TYPE_MAP||state_key_args(m->value,&key)<0)return -EINVAL;
 	if(m->uid&&key.user!=(uint64_t)m->uid)return -EACCES;
+	if(state_app_authorized(server,&key,m)<0)return -errno;
 	if(!strcmp(name,"DropActivity")){
 		if(m->uid){if(state_uint_arg(m->value,"runtimeEpoch",&epoch,true)<=0)return -EINVAL;}
-		return confd_saved_state_drop(&server->saved_state,&key,m->uid?epoch:0,m->bus,m->uid,m->tgid)<0?-errno:0;
+		if(confd_saved_state_drop(&server->saved_state,&key,m->uid?epoch:0,m->bus,m->uid,m->tgid)<0)return -errno;
+		state_property_remove(server,&key);return 0;
 	}
 	if(state_uint_arg(m->value,"runtimeEpoch",&epoch,true)<=0)return -EINVAL;
 	if(!strcmp(name,"BindActivity")){
 		if(integer_arg(m->value,"schema",1,INT64_MAX,&schema,true)<=0||
 			state_uint_arg(m->value,"generation",&generation,true)<=0)return -EINVAL;
-		return confd_saved_state_bind(&server->saved_state,&key,schema,generation,epoch,m->bus,m->uid,m->tgid,&revision)<0?-errno:state_answer(call,revision);
-	}
-	if(!strcmp(name,"ReadMetadata")||!strcmp(name,"ReadState")){
-		ipcbus_value*payload=NULL,*value;int64_t stored_schema=0;uint64_t stored_generation=0;
-		if(confd_saved_state_read(&server->saved_state,&key,epoch,m->bus,m->uid,m->tgid,&stored_schema,&stored_generation,&revision,
-			!strcmp(name,"ReadState")?&payload:NULL)<0)return -errno;
-		if(!(value=ipcbus_value_map())||ipcbus_value_set(value,"revision",ipcbus_value_int((int64_t)revision))<0||
-			ipcbus_value_set(value,"schema",ipcbus_value_int(stored_schema))<0||
-			ipcbus_value_set(value,"generation",ipcbus_value_int((int64_t)stored_generation))<0){ipcbus_value_free(value);ipcbus_value_free(payload);return -ENOMEM;}
-		if(!strcmp(name,"ReadState")&&ipcbus_value_set(value,"payload",payload?payload:ipcbus_value_null())<0){ipcbus_value_free(payload);ipcbus_value_free(value);return -ENOMEM;}
-		return answer(call,value);
+		if(confd_saved_state_bind(&server->saved_state,&key,schema,generation,epoch,m->bus,m->uid,m->tgid,&revision)<0)return -errno;
+		if(state_property_update(server,&key)<0)return -errno;
+		return state_answer(call,revision);
 	}
 	if(state_uint_arg(m->value,"command",&command,true)<=0)return -EINVAL;
-	if(!strcmp(name,"ArmSave"))return confd_saved_state_arm(&server->saved_state,&key,epoch,command,m->bus,m->uid,m->tgid,&revision)<0?-errno:state_answer(call,revision);
-	if(!strcmp(name,"CancelSave"))return confd_saved_state_cancel(&server->saved_state,&key,epoch,command,m->bus,m->uid,m->tgid,&revision)<0?-errno:state_answer(call,revision);
-	if(!strcmp(name,"RevokeWriter"))return confd_saved_state_revoke(&server->saved_state,&key,epoch,m->bus,m->uid,m->tgid,&revision)<0?-errno:state_answer(call,revision);
+	if(!strcmp(name,"ArmSave")){
+		if(confd_saved_state_arm(&server->saved_state,&key,epoch,command,m->bus,m->uid,m->tgid,&revision)<0)return -errno;
+		return state_property_update(server,&key)<0?-errno:state_answer(call,revision);
+	}
+	if(!strcmp(name,"CancelSave")){
+		if(confd_saved_state_cancel(&server->saved_state,&key,epoch,command,m->bus,m->uid,m->tgid,&revision)<0)return -errno;
+		return state_property_update(server,&key)<0?-errno:state_answer(call,revision);
+	}
+	if(!strcmp(name,"RevokeWriter")){
+		if(confd_saved_state_revoke(&server->saved_state,&key,epoch,m->bus,m->uid,m->tgid,&revision)<0)return -errno;
+		return state_property_update(server,&key)<0?-errno:state_answer(call,revision);
+	}
 	if(!strcmp(name,"CommitSave")){
 		ipcbus_view payload=ipcbus_view_get(m->value,"payload");
 		if(state_uint_arg(m->value,"expectedRevision",&expected,true)<=0||
@@ -146,6 +235,7 @@ static int32_t saved_state_dispatch(int bus,ipcbus_call*call,const ipcbus_messag
 			ipcbus_value*value=ipcbus_value_map();
 			if(!value||ipcbus_value_set(value,"revision",ipcbus_value_int((int64_t)revision))<0||
 				ipcbus_value_set(value,"durable",ipcbus_value_bool(true))<0){ipcbus_value_free(value);return -ENOMEM;}
+			if(state_property_update(server,&key)<0){ipcbus_value_free(value);return -errno;}
 			return answer(call,value);
 		}
 	}
@@ -214,6 +304,11 @@ static int32_t namespace_method(confd_server*s,ipcbus_call*call,const ipcbus_mes
 		if(m->uid&&(m->uid!=ns->owner||!strcmp(target,CONF_NAMESPACE_SYSTEM)||
 			!strncmp(target,"user/",5)||!strncmp(target,"app/",4)||
 			!strncmp(target,"defaults/",9)||!strncmp(target,"vm/",3)))return -EACCES;
+		if(!strncmp(target,"app/",4)){
+			uint64_t app=confd_saved_state_app_id(target+4);
+			if(confd_saved_state_drop_app(&s->saved_state,ns->owner,app)<0)return -errno;
+			state_properties_drop_app(s,ns->owner,app);
+		}
 		if(confd_namespace_delete(registry,target,m->uid)<0)return -errno;
 		if(confd_namespace_flush(registry)<0)return -errno;
 		return answer(call,ipcbus_value_null());
@@ -454,7 +549,7 @@ int confd_run(confd_store*store,volatile sig_atomic_t*stop){
 			ipcbus_chmod(h,0500)<0)goto done;
 	}
 	{
-		static const char*const state_names[]={"BindActivity","RevokeWriter","DropActivity","ReadMetadata","ArmSave","CancelSave","CommitSave","ReadState"};
+		static const char*const state_names[]={"BindActivity","RevokeWriter","DropActivity","ArmSave","CancelSave","CommitSave"};
 		for(size_t i=0;i<sizeof(state_names)/sizeof(*state_names);i++){
 			int h;
 			s.state_methods[i]=(confd_method){.server=&s,.name=state_names[i]};
@@ -481,6 +576,6 @@ int confd_run(confd_store*store,volatile sig_atomic_t*stop){
 	}
 	if(confd_namespace_flush(&s.namespaces)<0)perror("confd: namespace flush");
 done:
-	saved=errno;confd_saved_state_fini(&s.saved_state);confd_namespace_registry_fini(&s.namespaces);ipcbus_destroy(bus);
+	saved=errno;state_properties_free(&s);confd_saved_state_fini(&s.saved_state);confd_namespace_registry_fini(&s.namespaces);ipcbus_destroy(bus);
 	confd_secret_fini(&secrets);store->secrets=NULL;errno=saved;return r;
 }

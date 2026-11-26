@@ -5,7 +5,20 @@
 #include<gui/saved-state.h>
 #include<gui/session.h>
 #include<errno.h>
+#include<stdio.h>
 #include<stdlib.h>
+
+static int property_path(ipcbus_view args,char*path,size_t size){
+	int64_t user,app,task,activity,length;
+	if(!ipcbus_view_int(ipcbus_view_get(args,"user"),&user)||user<0||
+		!ipcbus_view_int(ipcbus_view_get(args,"app"),&app)||app<0||
+		!ipcbus_view_int(ipcbus_view_get(args,"task"),&task)||task<0||
+		!ipcbus_view_int(ipcbus_view_get(args,"activity"),&activity)||activity<0)return -1;
+	length=snprintf(path,size,"%s/u%llu/a%llu/t%llu/x%llu",CONF_SAVED_STATE_PATH,
+		(unsigned long long)user,(unsigned long long)app,(unsigned long long)task,
+		(unsigned long long)activity);
+	return length<0||(size_t)length>=size?-1:0;
+}
 
 static int forward(desktop_saved_state_store*store,ipcbus_call*call,const ipcbus_message*m,const char*method){
 	ipcbus_value*args,*value;ipcbus_result result={0};int r,saved;
@@ -42,7 +55,7 @@ static int32_t on_save(int bus,ipcbus_call*call,const ipcbus_message*m,void*user
 }
 
 static int32_t on_restore(int bus,ipcbus_call*call,const ipcbus_message*m,void*userdata){
-	desktop_saved_state_store*store=userdata;ipcbus_value*args,*value;ipcbus_result result={0};int r;
+	desktop_saved_state_store*store=userdata;ipcbus_value*args,*value,*state=NULL,*metadata=NULL;ipcbus_result result={0};char path[IPCBUS_PATH_MAX];int r,saved;
 	(void)bus;
 	if(!m||ipcbus_view_type(m->value)!=IPCBUS_TYPE_MAP||!(args=ipcbus_value_from_view(m->value)))return -EINVAL;
 	r=ipcbus_call_method(store->bus,CONF_SAVED_STATE_PATH,"BindActivity",args,&result);
@@ -50,12 +63,19 @@ static int32_t on_restore(int bus,ipcbus_call*call,const ipcbus_message*m,void*u
 	if(r<0)return -errno;
 	if(result.status<0){r=result.status;ipcbus_result_release(store->bus,&result);return r;}
 	ipcbus_result_release(store->bus,&result);
-	if(!(args=ipcbus_value_from_view(m->value)))return -ENOMEM;
-	r=ipcbus_call_method(store->bus,CONF_SAVED_STATE_PATH,"ReadState",args,&result);
-	ipcbus_value_free(args);
-	if(r<0)return -errno;
-	if(result.status<0){r=result.status;ipcbus_result_release(store->bus,&result);return r;}
-	value=ipcbus_value_from_view(result.value);ipcbus_result_release(store->bus,&result);if(!value)return -errno;
+	if(property_path(m->value,path,sizeof(path))<0||
+		ipcbus_read_property(store->bus,path,"State",&result)<0){return -errno;}
+	state=ipcbus_value_from_view(result.value);ipcbus_result_release(store->bus,&result);
+	if(!state)return -ENOMEM;
+	if(ipcbus_read_property(store->bus,path,"Metadata",&result)<0){saved=errno;ipcbus_value_free(state);errno=saved;return -errno;}
+	metadata=ipcbus_value_from_view(result.value);ipcbus_result_release(store->bus,&result);
+	if(!metadata){ipcbus_value_free(state);return -ENOMEM;}
+	value=ipcbus_value_map();
+	if(!value){ipcbus_value_free(state);ipcbus_value_free(metadata);return -ENOMEM;}
+	if(ipcbus_value_set(value,"payload",state)<0||ipcbus_value_set(value,"metadata",metadata)<0){
+		ipcbus_value_free(value);return -ENOMEM;
+	}
+	/* The property values are transferred into the reply map. */
 	r=ipcbus_reply(call,0,value);ipcbus_value_free(value);return r<0?-errno:0;
 }
 

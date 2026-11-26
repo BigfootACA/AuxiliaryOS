@@ -4,6 +4,7 @@
 #include<gui/bus.h>
 #include<conf.h>
 #include<errno.h>
+#include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
 #include<unistd.h>
@@ -13,6 +14,13 @@ static uint64_t app_id(const char*app){
 	if(!app) return 0;
 	for(const unsigned char*p=(const unsigned char*)app;*p;p++)hash=(hash^*p)*UINT64_C(1099511628211);
 	return hash&INT64_MAX;
+}
+
+static int property_path(const char*app,uint64_t task,uint64_t activity,char*path,size_t size){
+	int length=snprintf(path,size,"%s/u%u/a%llu/t%llu/x%llu",CONF_SAVED_STATE_PATH,
+		(unsigned)getuid(),(unsigned long long)app_id(app),(unsigned long long)task,
+		(unsigned long long)activity);
+	return length<0||(size_t)length>=size?-1:0;
 }
 
 static int call_state(const char*method,ipcbus_value*args,ipcbus_value**out){
@@ -42,37 +50,59 @@ static ipcbus_value*base_args(const char*app,uint64_t task,uint64_t activity){
 int gui_saved_state_save(const char*app,uint64_t task,uint64_t activity,int64_t schema,uint64_t expected_revision,const ipcbus_value*state,uint64_t*revision){
 	ipcbus_value*args,*result=NULL;uint64_t command=expected_revision+1;
 	if(!app||!state||schema<=0||expected_revision==UINT64_MAX)return -1;
+	if(!(args=base_args(app,task,activity))||ipcbus_value_set(args,"schema",ipcbus_value_int(schema))<0||
+		add_key(args,"generation",1)<0){ipcbus_value_free(args);goto fail;}
+	if(call_state("BindActivity",args,&result)<0)goto fail;
+	ipcbus_value_free(result);result=NULL;
+	if(!(args=base_args(app,task,activity))||add_key(args,"command",command)<0){ipcbus_value_free(args);goto fail;}
+	if(call_state("ArmSave",args,&result)<0)goto fail;
+	ipcbus_value_free(result);result=NULL;
 	if(!(args=base_args(app,task,activity))||add_key(args,"command",command)<0||add_key(args,"expectedRevision",expected_revision)<0||
-		ipcbus_value_set(args,"schema",ipcbus_value_int(schema))<0||add_key(args,"generation",1)<0){ipcbus_value_free(args);goto fail;}
+		ipcbus_value_set(args,"schema",ipcbus_value_int(schema))<0){ipcbus_value_free(args);goto fail;}
 	{
 		ipcbus_writer writer;ipcbus_value*copy;ipcbus_writer_init(&writer,NULL,0);
 		if(ipcbus_value_write(state,&writer)<0||!(copy=ipcbus_value_from_view(ipcbus_view_root(writer.buf,writer.len,NULL)))){ipcbus_writer_fini(&writer);goto fail;}
 		if(ipcbus_value_set(args,"payload",copy)<0){ipcbus_value_free(copy);ipcbus_writer_fini(&writer);goto fail;}
 		ipcbus_writer_fini(&writer);
 	}
-	if(call_state("SaveState",args,&result)<0)goto fail;
+	if(call_state("CommitSave",args,&result)<0)goto fail;
 	if(revision&&!ipcbus_value_as_int(ipcbus_value_get(result,"revision"),(int64_t*)revision)){ipcbus_value_free(result);errno=EPROTO;return -1;}
 	ipcbus_value_free(result);return 0;
 fail:ipcbus_value_free(result);return -1;
 }
 
 int gui_saved_state_restore(const char*app,uint64_t task,uint64_t activity,int64_t schema,ipcbus_value**state,uint64_t*revision,bool*found){
-	ipcbus_value*args,*result=NULL;int64_t stored_schema,stored_revision;
+	ipcbus_value*args,*result=NULL;int64_t stored_schema,stored_revision;char path[IPCBUS_PATH_MAX];int bus;
 	if(!state||!found||!app||schema<=0)return -1;
 	*state=NULL;*found=false;
 	if(!(args=base_args(app,task,activity)))return -1;
 	if(ipcbus_value_set(args,"schema",ipcbus_value_int(schema))<0||
 		add_key(args,"generation",1)<0){ipcbus_value_free(args);return -1;}
-	if(call_state("RestoreState",args,&result)<0)return -1;
-	if(!ipcbus_value_as_int(ipcbus_value_get(result,"schema"),&stored_schema)||!ipcbus_value_as_int(ipcbus_value_get(result,"revision"),&stored_revision)||stored_revision<0){ipcbus_value_free(result);errno=EPROTO;return -1;}
+	if(call_state("BindActivity",args,&result)<0)return -1;
+	ipcbus_value_free(result);result=NULL;
+	if((bus=gui_bus())<0||property_path(app,task,activity,path,sizeof(path))<0)return -1;
+	{
+		ipcbus_result metadata={0};
+		if(ipcbus_read_property(bus,path,"Metadata",&metadata)<0||
+			!ipcbus_view_int(ipcbus_view_get(metadata.value,"schema"),&stored_schema)||
+			!ipcbus_view_int(ipcbus_view_get(metadata.value,"revision"),&stored_revision)||stored_revision<0){
+			ipcbus_result_release(bus,&metadata);errno=EPROTO;return -1;
+		}
+		ipcbus_result_release(bus,&metadata);
+	}
 	if(revision)*revision=(uint64_t)stored_revision;
-	if(stored_schema==schema){const ipcbus_value*value=ipcbus_value_get(result,"payload");if(value&&ipcbus_value_type(value)!=IPCBUS_TYPE_NULL){
-		ipcbus_writer writer;ipcbus_writer_init(&writer,NULL,0);if(ipcbus_value_write(value,&writer)<0||!(*state=ipcbus_value_from_view(ipcbus_view_root(writer.buf,writer.len,NULL)))){ipcbus_writer_fini(&writer);ipcbus_value_free(result);return -1;}ipcbus_writer_fini(&writer);*found=true;}}
-	ipcbus_value_free(result);return 0;
+	if(stored_schema==schema){
+		ipcbus_result value_result={0};ipcbus_value*value;
+		if(ipcbus_read_property(bus,path,"State",&value_result)<0){errno=EPROTO;return -1;}
+		value=ipcbus_value_from_view(value_result.value);
+		if(value&&ipcbus_value_type(value)!=IPCBUS_TYPE_NULL){*state=value;*found=true;}else ipcbus_value_free(value);
+		ipcbus_result_release(bus,&value_result);
+	}
+	return 0;
 }
 
 int gui_saved_state_clear(const char*app,uint64_t task,uint64_t activity,uint64_t expected_revision){
 	ipcbus_value*args=base_args(app,task,activity);if(!args||expected_revision>INT64_MAX)return -1;
 	if(add_key(args,"runtimeEpoch",1)<0||add_key(args,"expectedRevision",expected_revision)<0){ipcbus_value_free(args);return -1;}
-	return call_state("DropState",args,NULL);
+	return call_state("DropActivity",args,NULL);
 }

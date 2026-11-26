@@ -15,6 +15,10 @@
 #define CONFD_SAVED_STATE_MAX_CONTAINER 64U
 #define CONFD_SAVED_STATE_MAX_KEY 64U
 #define CONFD_SAVED_STATE_MAX_STRING 4096U
+#define CONFD_SAVED_STATE_MAX_RECORDS 128U
+#define CONFD_SAVED_STATE_MAX_APP_RECORDS 32U
+#define CONFD_SAVED_STATE_MAX_APP_BYTES (512U*1024U)
+#define CONFD_SAVED_STATE_MAX_STORE_BYTES (4U*1024U*1024U)
 
 typedef struct confd_saved_state_key{
 	uint64_t user;
@@ -66,6 +70,15 @@ extern int confd_saved_state_drop(
 	confd_saved_state_store*store,const confd_saved_state_key*key,
 	uint64_t runtime_epoch,uint64_t bus,uid_t uid,pid_t tgid
 );
+extern int confd_saved_state_drop_app(
+	confd_saved_state_store*store,uid_t user,uint64_t app
+);
+/* A broker-owned snapshot for publishing read-only properties. */
+extern int confd_saved_state_snapshot(
+	confd_saved_state_store*store,const confd_saved_state_key*key,
+	int64_t*schema,uint64_t*generation,uint64_t*revision,ipcbus_value**payload
+);
 extern int confd_saved_state_validate(ipcbus_view payload);
+extern uint64_t confd_saved_state_app_id(const char*name);
 
 #endif

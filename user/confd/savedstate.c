@@ -11,6 +11,7 @@
 #include<sys/stat.h>
 #include<unistd.h>
 
+
 typedef confd_saved_state_record saved_state_record;
 struct confd_saved_state_record{
 	confd_saved_state_key key;
@@ -24,6 +25,14 @@ struct confd_saved_state_record{
 	ipcbus_value*payload;
 	saved_state_record*next;
 };
+
+uint64_t confd_saved_state_app_id(const char*name){
+	uint64_t hash=UINT64_C(1469598103934665603);
+	if(!name)return 0;
+	for(const unsigned char*p=(const unsigned char*)name;*p;p++)
+		hash=(hash^*p)*UINT64_C(1099511628211);
+	return hash&INT64_MAX;
+}
 
 static bool key_equal(const confd_saved_state_key*a,const confd_saved_state_key*b){
 	return a&&b&&a->user==b->user&&a->app==b->app&&a->task==b->task&&a->activity==b->activity;
@@ -163,17 +172,84 @@ static saved_state_record*record_parse(const ipcbus_value*value){
 fail:record_free(record);errno=EINVAL;return NULL;
 }
 
-static int write_atomic(const char*path,const void*data,size_t size){
-	char*temporary=NULL,*parent=NULL,*slash;int fd=-1,dir=-1,r=-1,saved;ssize_t written;
-	if(asprintf(&temporary,"%s.tmp.XXXXXX",path)<0||!(parent=strdup(path)))goto done;
+static int sync_directory(int dir,bool final){
+	const char*failure=getenv("CONFD_SAVED_STATE_FAIL_DIRSYNC");
+	if(failure&&(!strcmp(failure,"1")||(final&&!strcmp(failure,"final")))){errno=EIO;return -1;}
+	return fsync(dir);
+}
+
+static int write_atomic(const char*path,const void*data,size_t size,bool rotate_backup){
+	char*temporary=NULL,*backup=NULL,*backup_temporary=NULL,*parent=NULL,*slash;
+	int fd=-1,existing=-1,backup_fd=-1,dir=-1,r=-1,saved;ssize_t written;
+	bool has_existing=false,final_renamed=false;
+	if(asprintf(&temporary,"%s.tmp.XXXXXX",path)<0||asprintf(&backup,"%s.bak",path)<0||
+		!(parent=strdup(path)))goto done;
 	slash=strrchr(parent,'/');if(slash==parent)slash[1]=0;else if(slash)*slash=0;
 	if((dir=open(parent,O_RDONLY|O_DIRECTORY|O_CLOEXEC))<0||(fd=mkstemp(temporary))<0)goto done;
 	if(fchmod(fd,0600)<0)goto done;
-	for(size_t off=0;off<size;off+=(size_t)written){written=write(fd,(const char*)data+off,size-off);if(written<=0)goto done;}
+	for(size_t off=0;off<size;off+=(size_t)written){
+		written=write(fd,(const char*)data+off,size-off);
+		if(written<=0)goto done;
+	}
 	if(fsync(fd)<0||close(fd)<0){fd=-1;goto done;}fd=-1;
-	if(rename(temporary,path)<0||fsync(dir)<0)goto done;
+	if(rotate_backup){
+		existing=open(path,O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+		if(existing>=0){
+			struct stat statbuf;
+			if(fstat(existing,&statbuf)<0||!S_ISREG(statbuf.st_mode)){errno=EINVAL;goto done;}
+			has_existing=true;close(existing);existing=-1;
+		}else if(errno!=ENOENT)goto done;
+		if(has_existing){
+			if(rename(path,backup)<0||sync_directory(dir,false)<0)goto done;
+		}
+	}
+	if(rename(temporary,path)<0)goto done;
+	final_renamed=true;
+	if(sync_directory(dir,true)<0)goto done;
 	r=0;
-done:saved=errno?:EIO;if(fd>=0)close(fd);if(dir>=0)close(dir);if(r<0&&temporary)unlink(temporary);free(temporary);free(parent);errno=saved;return r;
+done:
+	saved=errno?:EIO;
+	if(r<0&&final_renamed&&has_existing){
+		int failure=saved;
+		if(rename(backup,path)==0)(void)fsync(dir);
+		saved=failure;
+	}else if(r<0&&final_renamed){
+		(void)unlink(path);(void)fsync(dir);
+	}else if(r<0&&has_existing){
+		if(rename(backup,path)==0)(void)fsync(dir);
+	}
+	if(existing>=0)close(existing);
+	if(backup_fd>=0)close(backup_fd);
+	if(fd>=0)close(fd);
+	if(dir>=0)close(dir);
+	if(r<0){if(temporary)unlink(temporary);if(backup_temporary)unlink(backup_temporary);}
+	free(temporary);free(backup);free(backup_temporary);free(parent);errno=saved;return r;
+}
+
+static int value_size(const ipcbus_value*value,size_t*size){
+	ipcbus_writer writer;int r;
+	if(!value||!size){errno=EINVAL;return -1;}
+	ipcbus_writer_init(&writer,NULL,0);r=ipcbus_value_write(value,&writer);
+	if(!r)*size=writer.len;
+	ipcbus_writer_fini(&writer);
+	if(r)return -1;
+	return 0;
+}
+
+static int store_quota_check(const confd_saved_state_store*store,size_t serialized_size){
+	size_t count=0;
+	if(serialized_size>CONFD_SAVED_STATE_MAX_STORE_BYTES){errno=E2BIG;return -1;}
+	for(const saved_state_record*record=store->records;record;record=record->next){
+		size_t app_count=0,app_bytes=0;
+		if(++count>CONFD_SAVED_STATE_MAX_RECORDS){errno=E2BIG;return -1;}
+		for(const saved_state_record*other=store->records;other;other=other->next)
+			if(other->key.user==record->key.user&&other->key.app==record->key.app){
+				if(++app_count>CONFD_SAVED_STATE_MAX_APP_RECORDS){errno=E2BIG;return -1;}
+				if(other->payload){size_t size;if(value_size(other->payload,&size)<0)return -1;
+					if(size>CONFD_SAVED_STATE_MAX_APP_BYTES-app_bytes){errno=E2BIG;return -1;}app_bytes+=size;}
+			}
+	}
+	return 0;
 }
 
 static int store_write(confd_saved_state_store*store){
@@ -181,31 +257,69 @@ static int store_write(confd_saved_state_store*store){
 	if(!store->path)return 0;
 	if(!(root=store_value(store)))return -1;
 	ipcbus_writer_init(&writer,NULL,0);
-	if(ipcbus_value_write(root,&writer)<0||ipcbus_writer_finish(&writer,&data,&size)<0)goto done;
-	r=write_atomic(store->path,data,size);
+	if(ipcbus_value_write(root,&writer)<0||ipcbus_writer_finish(&writer,&data,&size)<0||
+		store_quota_check(store,size)<0)goto done;
+	r=write_atomic(store->path,data,size,true);
 done:saved=errno;ipcbus_writer_fini(&writer);ipcbus_value_free(root);errno=saved;return r;
 }
 
-static int store_load(confd_saved_state_store*store){
-	struct stat statbuf;char*data=NULL;size_t used=0;int fd=-1,r=-1,saved;ipcbus_value*root=NULL;
-	if(!store->path||((fd=open(store->path,O_RDONLY|O_CLOEXEC|O_NOFOLLOW))<0&&errno==ENOENT))return 0;
-	if(fd<0)return -1;
-	if(fstat(fd,&statbuf)<0||!S_ISREG(statbuf.st_mode)||statbuf.st_size<0||statbuf.st_size>4*1024*1024)goto done;
-	if(!(data=malloc((size_t)statbuf.st_size)))goto done;
-	while(used<(size_t)statbuf.st_size){ssize_t got=read(fd,data+used,(size_t)statbuf.st_size-used);if(got<=0)goto done;used+=(size_t)got;}
-	if(ipcbus_value_check(data,used,NULL))goto done;
-	root=ipcbus_value_from_view(ipcbus_view_root(data,used,NULL));
+static int read_file_data(const char*path,char**data,size_t*size){
+	struct stat statbuf;size_t used=0;int fd=-1,saved;char*buffer=NULL;
+	if(!data||!size){errno=EINVAL;return -1;}
+	if((fd=open(path,O_RDONLY|O_CLOEXEC|O_NOFOLLOW))<0)return -1;
+	if(fstat(fd,&statbuf)<0||!S_ISREG(statbuf.st_mode)||statbuf.st_size<0||
+		(uint64_t)statbuf.st_size>CONFD_SAVED_STATE_MAX_STORE_BYTES){errno=E2BIG;goto fail;}
+	if(!(buffer=malloc((size_t)statbuf.st_size+1U))){errno=ENOMEM;goto fail;}
+	while(used<(size_t)statbuf.st_size){
+		ssize_t got=read(fd,buffer+used,(size_t)statbuf.st_size-used);
+		if(got<0&&errno==EINTR)continue;
+		if(got<=0){errno=got?errno:EIO;goto fail;}
+		used+=(size_t)got;
+	}
+	close(fd);*data=buffer;*size=used;return 0;
+fail:saved=errno;if(fd>=0)close(fd);free(buffer);errno=saved;return -1;
+}
+
+static int store_parse(confd_saved_state_store*store,const char*data,size_t size){
+	ipcbus_value*root=NULL;int saved=-1;
+	if(ipcbus_value_check(data,size,NULL))goto done;
+	root=ipcbus_value_from_view(ipcbus_view_root(data,size,NULL));
 	{
 		uint64_t version;
 		if(!root||ipcbus_value_type(root)!=IPCBUS_TYPE_MAP||!get_uint(root,"version",&version)||version!=1||
-		ipcbus_value_type(ipcbus_value_get(root,"records"))!=IPCBUS_TYPE_ARRAY)goto done;
+			ipcbus_value_type(ipcbus_value_get(root,"records"))!=IPCBUS_TYPE_ARRAY){errno=EINVAL;goto done;}
 	}
 	for(size_t i=0;i<ipcbus_value_count(ipcbus_value_get(root,"records"));i++){
 		saved_state_record*record=record_parse(ipcbus_value_at(ipcbus_value_get(root,"records"),i));
 		if(!record){errno=EINVAL;goto done;}record->next=store->records;store->records=record;
 	}
-	r=0;
-done:saved=errno;if(fd>=0)close(fd);free(data);ipcbus_value_free(root);if(r<0){records_free(store->records);store->records=NULL;}errno=saved;return r;
+	if(store_quota_check(store,size)<0)goto done;
+	saved=0;
+done:
+	if(saved<0){saved=errno?:EINVAL;records_free(store->records);store->records=NULL;}
+	ipcbus_value_free(root);errno=saved;return saved? -1:0;
+}
+
+static int store_load_path(confd_saved_state_store*store,const char*path){
+	char*data=NULL;size_t size=0;int r,saved;
+	if(access(path,F_OK)<0&&errno==ENOENT)return 1;
+	if(read_file_data(path,&data,&size)<0)return -1;
+	r=store_parse(store,data,size);saved=errno;free(data);errno=saved;return r;
+}
+
+static int store_load(confd_saved_state_store*store){
+	char*backup=NULL,*data=NULL;size_t size=0;int r,saved;
+	if(!store->path)return 0;
+	r=store_load_path(store,store->path);if(r>=0)return 0;saved=errno;
+	if(asprintf(&backup,"%s.bak",store->path)<0)return -1;
+	r=store_load_path(store,backup);
+	if(r==0){
+		if(!read_file_data(backup,&data,&size)){
+			(void)write_atomic(store->path,data,size,false);free(data);
+		}
+		free(backup);return 0;
+	}
+	free(backup);errno=saved;return -1;
 }
 
 int confd_saved_state_init(confd_saved_state_store*store,const char*path){
@@ -266,24 +380,44 @@ int confd_saved_state_commit(confd_saved_state_store*store,const confd_saved_sta
 	ipcbus_value_free(old);if(revision)*revision=record->revision;return 0;
 }
 
+static int record_copy_payload(const saved_state_record*record,ipcbus_value**payload){
+	if(!payload)return 0;
+	*payload=NULL;
+	if(record->payload){
+		ipcbus_writer writer;ipcbus_writer_init(&writer,NULL,0);
+		if(ipcbus_value_write(record->payload,&writer)<0||
+			!(*payload=ipcbus_value_from_view(ipcbus_view_root(writer.buf,writer.len,NULL)))){
+			ipcbus_writer_fini(&writer);return -1;
+		}
+		ipcbus_writer_fini(&writer);
+	}
+	return 0;
+}
+
 int confd_saved_state_read(confd_saved_state_store*store,const confd_saved_state_key*key,uint64_t epoch,uint64_t bus,uid_t uid,pid_t tgid,int64_t*schema,uint64_t*generation,uint64_t*revision,ipcbus_value**payload){
 	saved_state_record*record=record_find(store,key);if(!record){if(errno==ENOENT){if(schema)*schema=0;if(generation)*generation=0;if(revision)*revision=0;if(payload)*payload=NULL;return 0;}return -1;}
 	if(authorized(record,epoch,bus,uid,tgid)<0)return -1;
 	if(schema)*schema=record->schema;
 	if(generation)*generation=record->generation;
 	if(revision)*revision=record->revision;
-	if(payload){
-		*payload=NULL;
-		if(record->payload){
-			ipcbus_writer writer;ipcbus_writer_init(&writer,NULL,0);
-			if(ipcbus_value_write(record->payload,&writer)<0||
-				!(*payload=ipcbus_value_from_view(ipcbus_view_root(writer.buf,writer.len,NULL)))){
-				ipcbus_writer_fini(&writer);return -1;
-			}
-			ipcbus_writer_fini(&writer);
-		}
+	return record_copy_payload(record,payload);
+}
+
+int confd_saved_state_snapshot(confd_saved_state_store*store,const confd_saved_state_key*key,
+	int64_t*schema,uint64_t*generation,uint64_t*revision,ipcbus_value**payload){
+	saved_state_record*record=record_find(store,key);
+	if(!record){
+		if(errno!=ENOENT)return -1;
+		if(schema)*schema=0;
+		if(generation)*generation=0;
+		if(revision)*revision=0;
+		if(payload)*payload=NULL;
+		return 0;
 	}
-	return 0;
+	if(schema)*schema=record->schema;
+	if(generation)*generation=record->generation;
+	if(revision)*revision=record->revision;
+	return record_copy_payload(record,payload);
 }
 
 int confd_saved_state_revoke(confd_saved_state_store*store,const confd_saved_state_key*key,uint64_t epoch,uint64_t bus,uid_t uid,pid_t tgid,uint64_t*revision){
@@ -305,4 +439,21 @@ int confd_saved_state_drop(confd_saved_state_store*store,const confd_saved_state
 	*at=record->next;
 	if(store_write(store)<0){record->next=*at;*at=record;return -1;}
 	record_free(record);return 0;
+}
+
+int confd_saved_state_drop_app(confd_saved_state_store*store,uid_t user,uint64_t app){
+	saved_state_record**at,*removed=NULL;
+	if(!store){errno=EINVAL;return -1;}
+	at=&store->records;
+	while(*at){
+		saved_state_record*record=*at;
+		if(record->key.user!=user||record->key.app!=app){at=&record->next;continue;}
+		*at=record->next;record->next=removed;removed=record;
+	}
+	if(!removed)return 0;
+	if(store_write(store)<0){
+		while(removed){saved_state_record*next=removed->next;removed->next=store->records;store->records=removed;removed=next;}
+		return -1;
+	}
+	records_free(removed);return 0;
 }

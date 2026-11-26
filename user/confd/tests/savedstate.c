@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
+#define _GNU_SOURCE
 
 #include"../savedstate.h"
 #include<conf.h>
@@ -6,9 +7,24 @@
 #include<fcntl.h>
 #include<stdio.h>
 #include<string.h>
+#include<sys/wait.h>
 #include<unistd.h>
 
+extern int setenv(const char*,const char*,int);
+extern int unsetenv(const char*);
+
 #define STATE_FILE "/tmp/confd-savedstate.bin"
+#define DURABLE_FILE "/tmp/confd-savedstate-durable.bin"
+#define DURABLE_BACKUP DURABLE_FILE ".bak"
+#define QUOTA_FILE "/tmp/confd-savedstate-quota.bin"
+#define TEST_MAX_RECORDS 128U
+
+static uint64_t test_app_id(const char*name){
+	uint64_t hash=UINT64_C(1469598103934665603);
+	if(!name)return 0;
+	for(const unsigned char*p=(const unsigned char*)name;*p;p++)hash=(hash^*p)*UINT64_C(1099511628211);
+	return hash&INT64_MAX;
+}
 
 static bool same_value(const ipcbus_value*a,const ipcbus_value*b){
 	ipcbus_writer x,y;bool same;
@@ -58,17 +74,100 @@ void confd_test_savedstate(void(*check)(bool,const char*)){
 	TEST(confd_saved_state_drop(&loaded,&key,7,10,1000,123)<0&&errno==EACCES,"a copied bus cannot drop retained state");
 	TEST(confd_saved_state_bind(&loaded,&key,1,5,8,11,1000,123,NULL)==0&&confd_saved_state_drop(&loaded,&key,8,11,1000,123)==0&&confd_saved_state_read(&loaded,&key,8,11,1000,123,&schema,&generation,&revision,&copy)==0&&!copy,"close drops the retained checkpoint");
 	ipcbus_value_free(copy);confd_saved_state_fini(&loaded);ipcbus_value_free(payload);unlink(STATE_FILE);
+	{
+		confd_saved_state_store durable={0},recovered={0};
+		confd_saved_state_key durable_key={1000,9001,1,1};
+		ipcbus_value *first=ipcbus_value_map(),*second=ipcbus_value_map();
+		ipcbus_value *durable_copy=NULL;uint64_t durable_revision=0;
+		if(first)ipcbus_value_set(first,"value",ipcbus_value_string("first"));
+		if(second)ipcbus_value_set(second,"value",ipcbus_value_string("second"));
+		unlink(DURABLE_FILE);unlink(DURABLE_BACKUP);
+		TEST(confd_saved_state_init(&durable,DURABLE_FILE)==0&&
+			confd_saved_state_bind(&durable,&durable_key,1,1,1,1,1000,123,NULL)==0&&
+			confd_saved_state_arm(&durable,&durable_key,1,1,1,1000,123,NULL)==0,
+			"durability setup accepts a registered writer");
+		{
+			ipcbus_writer w;ipcbus_writer_init(&w,NULL,0);ipcbus_value_write(first,&w);
+			TEST(confd_saved_state_commit(&durable,&durable_key,1,1,0,1,
+				ipcbus_view_root(w.buf,w.len,NULL),1,1000,123,&durable_revision)==0&&durable_revision==1,
+				"durability keeps the first complete generation");
+			ipcbus_writer_fini(&w);
+		}
+		{
+			ipcbus_writer w;ipcbus_writer_init(&w,NULL,0);
+			ipcbus_value_write(second,&w);
+			TEST(confd_saved_state_arm(&durable,&durable_key,1,2,1,1000,123,NULL)==0&&
+				confd_saved_state_commit(&durable,&durable_key,1,2,1,1,
+					ipcbus_view_root(w.buf,w.len,NULL),1,1000,123,&durable_revision)==0&&durable_revision==2,
+				"durability rotates a complete backup before replacement");
+			ipcbus_writer_fini(&w);
+		}
+		confd_saved_state_fini(&durable);
+		{
+			int fd=open(DURABLE_FILE,O_WRONLY|O_TRUNC|O_CLOEXEC);
+			if(fd>=0){(void)write(fd,"{broken",7);close(fd);}
+		}
+		TEST(confd_saved_state_init(&recovered,DURABLE_FILE)==0&&
+			confd_saved_state_read(&recovered,&durable_key,1,1,1000,123,&schema,&generation,&durable_revision,&durable_copy)==0&&
+			durable_revision==1&&same_value(first,durable_copy),
+			"restart recovers the previous complete generation after corruption");
+		ipcbus_value_free(durable_copy);confd_saved_state_fini(&recovered);
+		ipcbus_value_free(first);ipcbus_value_free(second);
+		unlink(DURABLE_FILE);unlink(DURABLE_BACKUP);
+	}
+	{
+		confd_saved_state_store fault={0},fault_recovered={0};
+		confd_saved_state_key fault_key={1000,9002,1,1};
+		ipcbus_value*value=ipcbus_value_map(),*fault_copy=NULL;uint64_t fault_revision=0;
+		if(value)ipcbus_value_set(value,"value",ipcbus_value_string("stable"));
+		unlink(DURABLE_FILE);unlink(DURABLE_BACKUP);
+		TEST(confd_saved_state_init(&fault,DURABLE_FILE)==0&&
+			confd_saved_state_bind(&fault,&fault_key,1,1,2,2,1000,124,NULL)==0&&
+			confd_saved_state_arm(&fault,&fault_key,2,1,2,1000,124,NULL)==0,
+			"directory-sync fault setup succeeds");
+		{
+			ipcbus_writer w;ipcbus_writer_init(&w,NULL,0);ipcbus_value_write(value,&w);
+			setenv("CONFD_SAVED_STATE_FAIL_DIRSYNC","final",1);
+			TEST(confd_saved_state_commit(&fault,&fault_key,2,1,0,1,
+				ipcbus_view_root(w.buf,w.len,NULL),2,1000,124,&fault_revision)<0&&errno==EIO,
+				"directory-sync failure does not acknowledge a save");
+			unsetenv("CONFD_SAVED_STATE_FAIL_DIRSYNC");ipcbus_writer_fini(&w);
+		}
+		confd_saved_state_fini(&fault);
+		TEST(confd_saved_state_init(&fault_recovered,DURABLE_FILE)==0&&
+			confd_saved_state_read(&fault_recovered,&fault_key,2,2,1000,124,&schema,&generation,&fault_revision,&fault_copy)==0&&
+			fault_revision==0&&!fault_copy,
+			"directory-sync failure leaves the old complete record visible");
+		ipcbus_value_free(fault_copy);confd_saved_state_fini(&fault_recovered);ipcbus_value_free(value);
+		unlink(DURABLE_FILE);unlink(DURABLE_BACKUP);
+	}
+	{
+		confd_saved_state_store quota={0};
+		confd_saved_state_key quota_key={1000,0,1,1};
+		bool all=true;int last_errno=0;
+		unlink(QUOTA_FILE);
+		if(confd_saved_state_init(&quota,QUOTA_FILE)==0){
+			for(unsigned i=0;i<TEST_MAX_RECORDS+1U;i++){
+				quota_key.app=10000U+i;quota_key.activity=1U+i;
+				if(confd_saved_state_bind(&quota,&quota_key,1,1,1,100U+i,1000,200U+i,NULL)<0){
+					last_errno=errno;if(i!=TEST_MAX_RECORDS)all=false;break;
+				}
+			}
+		}else all=false;
+		TEST(all&&last_errno==E2BIG,"aggregate record quota rejects the next app checkpoint");
+		confd_saved_state_fini(&quota);unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");
+	}
 	printf("confd savedstate: %u checks, %u failures\n",passed+failed,failed);
 	#undef TEST
 }
 
-static ipcbus_value*ipc_args(const ipcbus_value*payload,uint64_t command,
-	uint64_t expected_revision){
+static ipcbus_value*ipc_args_for(uid_t user,uint64_t app,uint64_t task,uint64_t activity,
+	const ipcbus_value*payload,uint64_t command,uint64_t expected_revision){
 	ipcbus_value*args=ipcbus_value_map();
-	if(!args||ipcbus_value_set(args,"user",ipcbus_value_int(getuid()))<0||
-		ipcbus_value_set(args,"app",ipcbus_value_int(77))<0||
-		ipcbus_value_set(args,"task",ipcbus_value_int(9))<0||
-		ipcbus_value_set(args,"activity",ipcbus_value_int(4))<0||
+	if(!args||ipcbus_value_set(args,"user",ipcbus_value_int(user))<0||
+		ipcbus_value_set(args,"app",ipcbus_value_int(app))<0||
+		ipcbus_value_set(args,"task",ipcbus_value_int(task))<0||
+		ipcbus_value_set(args,"activity",ipcbus_value_int(activity))<0||
 		ipcbus_value_set(args,"runtimeEpoch",ipcbus_value_int(11))<0||
 		ipcbus_value_set(args,"schema",ipcbus_value_int(1))<0||
 		ipcbus_value_set(args,"generation",ipcbus_value_int(1))<0||
@@ -88,6 +187,18 @@ static ipcbus_value*ipc_args(const ipcbus_value*payload,uint64_t command,
 	return args;
 }
 
+static ipcbus_value*ipc_args(const ipcbus_value*payload,uint64_t command,
+	uint64_t expected_revision){
+	return ipc_args_for(getuid(),77,9,4,payload,command,expected_revision);
+}
+
+static int state_property_path(uid_t user,uint64_t app,uint64_t task,uint64_t activity,
+	char*path,size_t size){
+	int length=snprintf(path,size,"%s/u%u/a%llu/t%llu/x%llu",CONF_SAVED_STATE_PATH,
+		(unsigned)user,(unsigned long long)app,(unsigned long long)task,(unsigned long long)activity);
+	return length<0||(size_t)length>=size?-1:0;
+}
+
 static int ipc_state_call(int bus,const char*method,ipcbus_value*args,
 	ipcbus_result*result){
 	int r=ipcbus_call_method(bus,CONF_SAVED_STATE_PATH,method,args,result);
@@ -95,7 +206,7 @@ static int ipc_state_call(int bus,const char*method,ipcbus_value*args,
 }
 
 void confd_test_savedstate_ipc(int bus,void(*check)(bool,const char*)){
-	ipcbus_value*payload=ipcbus_value_map(),*result_payload=NULL;ipcbus_result result={0};
+	ipcbus_value*payload=ipcbus_value_map();ipcbus_result result={0};
 	int r;int64_t revision;
 	if(payload)ipcbus_value_set(payload,"edit",ipcbus_value_string("ipc"));
 	r=ipc_state_call(bus,"BindActivity",ipc_args(NULL,0,0),&result);
@@ -108,14 +219,23 @@ void confd_test_savedstate_ipc(int bus,void(*check)(bool,const char*)){
 	check(r==0&&result.status==0&&ipcbus_view_int(ipcbus_view_get(result.value,"revision"),&revision)&&revision==1,
 		"saved-state CommitSave returns a durable revision over IPCBUS");
 	ipcbus_result_release(bus,&result);
-	r=ipc_state_call(bus,"ReadState",ipc_args(NULL,0,0),&result);
-	if(!r&&result.status==0){
-		ipcbus_view value=ipcbus_view_get(result.value,"payload");
-		result_payload=ipcbus_value_from_view(value);
+	{
+		char path[IPCBUS_PATH_MAX];int64_t property_revision=0;
+		state_property_path(getuid(),77,9,4,path,sizeof(path));
+		r=ipcbus_read_property(bus,path,"State",&result);
+		check(r==0&&ipcbus_view_type(result.value)==IPCBUS_TYPE_MAP&&
+			ipcbus_view_type(ipcbus_view_get(result.value,"edit"))==IPCBUS_TYPE_STRING,
+			"saved-state payload is exposed as a read-only property");
+		ipcbus_result_release(bus,&result);
+		r=ipcbus_read_property(bus,path,"Metadata",&result);
+		check(r==0&&ipcbus_view_type(result.value)==IPCBUS_TYPE_MAP&&
+			ipcbus_view_int(ipcbus_view_get(result.value,"revision"),&property_revision)&&property_revision==1,
+			"saved-state metadata is exposed as a read-only property");
+		ipcbus_result_release(bus,&result);
+		errno=0;r=ipcbus_call_method(bus,CONF_SAVED_STATE_PATH,"ReadState",NULL,&result);
+		check(r<0&&errno==ENOENT,"state reads do not require an action method");
+		ipcbus_result_release(bus,&result);
 	}
-	check(r==0&&result.status==0&&result_payload&&same_value(payload,result_payload),
-		"saved-state ReadState returns the committed map over IPCBUS");
-	ipcbus_value_free(result_payload);result_payload=NULL;ipcbus_result_release(bus,&result);
 	r=ipc_state_call(bus,"ArmSave",ipc_args(NULL,2,0),&result);ipcbus_result_release(bus,&result);
 	r=ipc_state_call(bus,"CommitSave",ipc_args(payload,2,0),&result);
 	check(r==0&&result.status==-EAGAIN,"saved-state stale CAS is rejected over IPCBUS");
@@ -127,6 +247,59 @@ void confd_test_savedstate_ipc(int bus,void(*check)(bool,const char*)){
 		r=ipc_state_call(bus,"CommitSave",ipc_args(bad,3,1),&result);
 		check(r==0&&result.status==-EINVAL,"saved-state non-map payload is rejected over IPCBUS");
 		ipcbus_result_release(bus,&result);
+	}
+	{
+		const char*parents[]={"system"};
+		int ready[2]={-1,-1},go[2]={-1,-1},status_pipe[2]={-1,-1};
+		pid_t child=-1;int status=255,child_code=-1;
+		uint64_t editor_app=test_app_id("editor");
+		check(conf_namespace_create(bus,"app/editor",1001,1001,0700,CONF_NAMESPACE_DEFAULT_QUOTA,
+			parents,1,false)==0,"register an application namespace for saved-state identity");
+		if(pipe(ready)==0&&pipe(go)==0&&pipe(status_pipe)==0)child=fork();
+		if(child==0){
+			char byte='x';int child_bus=-1,code=0;ipcbus_value*value=ipcbus_value_map();ipcbus_result child_result={0};
+			close(ready[0]);close(go[1]);close(status_pipe[0]);
+			if(setgid(1001)<0||setuid(1001)<0||(child_bus=ipcbus_create())<0||
+				write(ready[1],&byte,1)!=1||read(go[0],&byte,1)!=1)_exit(1);
+			if(value)ipcbus_value_set(value,"editor",ipcbus_value_string("private"));
+			if(ipc_state_call(child_bus,"BindActivity",ipc_args_for(1001,editor_app,21,5,NULL,1,0),&child_result)<0||child_result.status<0)code=2;
+			ipcbus_result_release(child_bus,&child_result);
+			if(!code&&(ipc_state_call(child_bus,"ArmSave",ipc_args_for(1001,editor_app,21,5,NULL,1,0),&child_result)<0||child_result.status<0))code=3;
+			ipcbus_result_release(child_bus,&child_result);
+			if(!code&&(ipc_state_call(child_bus,"CommitSave",ipc_args_for(1001,editor_app,21,5,value,1,0),&child_result)<0||child_result.status<0))code=4;
+			ipcbus_result_release(child_bus,&child_result);
+			if(!code){
+				int call_result=ipc_state_call(child_bus,"BindActivity",ipc_args_for(1001,
+					test_app_id("other"),21,6,NULL,1,0),&child_result);
+				if(call_result<0||child_result.status!=-EACCES)code=5;
+			}
+			ipcbus_result_release(child_bus,&child_result);ipcbus_value_free(value);ipcbus_destroy(child_bus);
+			(void)write(status_pipe[1],&code,sizeof(code));_exit(code?code:0);
+		}
+		if(child>0){
+			char byte='x';
+			close(ready[1]);close(go[0]);close(status_pipe[1]);
+			if(read(ready[0],&byte,1)==1&&conf_namespace_register_client(bus,child,1001,"app/editor")==0){
+				(void)write(go[1],&byte,1);(void)read(status_pipe[0],&child_code,sizeof(child_code));
+			}
+			(void)waitpid(child,&status,0);
+		}
+		check(child>0&&WIFEXITED(status)&&!WEXITSTATUS(status)&&child_code==0,
+			"saved-state app identity rejects a same-UID unregistered app");
+		{
+			char path[IPCBUS_PATH_MAX];state_property_path(1001,editor_app,21,5,path,sizeof(path));
+			r=ipcbus_read_property(bus,path,"State",&result);
+			check(r==0,"registered app state property is published");ipcbus_result_release(bus,&result);
+			check(conf_namespace_delete(bus,"app/editor")==0,"application removal reaches confd");
+			errno=0;r=ipcbus_read_property(bus,path,"State",&result);
+			check(r<0&&errno==ENOENT,"application removal drops all saved-state records");ipcbus_result_release(bus,&result);
+		}
+		for(size_t i=0;i<2;i++){
+			if(ready[i]>=0)close(ready[i]);
+			if(go[i]>=0)close(go[i]);
+			if(status_pipe[i]>=0)close(status_pipe[i]);
+		}
+		if(child>0&&!WIFEXITED(status))waitpid(child,NULL,0);
 	}
 	ipcbus_value_free(payload);
 }
