@@ -159,7 +159,7 @@ static int may_follow_link(file*dir,file*link){
  */
 static int file_lookup_mode(
 	file*parent,file**out,const char*name,file_flag flag,mode_t mode,
-	bool*created
+	bool*created,bool must_dir
 ){
 	int r;
 	file*fo=NULL;
@@ -198,6 +198,7 @@ static int file_lookup_mode(
 	if(r!=0){
 		// nothing there, create it if the caller asked us to
 		if(r!=ENOENT||!has_bit(flag,FILE_CREATE))RET(r);
+		if(must_dir)RET(EISDIR);
 		if(parent->url_view)RET(EROFS);
 		if(unlikely(file_mount_flags(parent)&MS_RDONLY))RET(EROFS);
 		if(unlikely(!drv->fs_create))RET(ENOTSUP);
@@ -252,7 +253,7 @@ static int file_lookup_mode(
 }
 
 int file_lookup(file*parent,file**out,const char*name,file_flag flag){
-	int r=file_lookup_mode(parent,out,name,flag,default_create_mode(flag),NULL);
+	int r=file_lookup_mode(parent,out,name,flag,default_create_mode(flag),NULL,false);
 	if(r)return r;
 	if((r=file_write_access_track(*out))){
 		file_unref(*out);
@@ -275,7 +276,7 @@ int file_lookup(file*parent,file**out,const char*name,file_flag flag){
  */
 static int resolve(
 	file*root,file*base,file**out,const char*path,file_flag flag,mode_t mode,
-	bool*fresh,bool*created,unsigned depth
+	bool*fresh,bool*created,unsigned depth,bool must_dir
 ){
 	int r;
 	size_t n;
@@ -319,22 +320,26 @@ static int resolve(
 			r=file_permission(cur,PERM_EXEC);
 			if(!r)next=file_ref(cur);
 		}else r=file_lookup_mode(
-			cur,&next,name,*p?FILE_READ:flag,mode,*p?NULL:created
+			cur,&next,name,*p?FILE_READ:flag,mode,*p?NULL:created,
+			!*p&&must_dir
 		);
 		if(unlikely(r!=0))goto fail;
 #ifdef CONFIG_PROTECTED_SYMLINKS
-		if(next->type==FILE_SYMLINK&&!*p&&follow&&(r=may_follow_link(cur,next)))goto fail;
+		if(next->type==FILE_SYMLINK&&!*p&&(follow||must_dir)&&
+			(r=may_follow_link(cur,next)))goto fail;
 #endif
-		if(next->type==FILE_SYMLINK&&(file_mount_flags(next)&MS_NOSYMFOLLOW)&&follow){
+		if(next->type==FILE_SYMLINK&&(file_mount_flags(next)&MS_NOSYMFOLLOW)&&
+			(follow||must_dir)){
 			r=SETERR(ELOOP);
 			goto fail;
 		}
 		/* O_NOFOLLOW refuses a final link unless O_PATH asks for the link. */
-		if(next->type==FILE_SYMLINK&&!follow&&!has_bit(flag,FILE_PATH)){
+		if(next->type==FILE_SYMLINK&&!must_dir&&!follow&&
+			!has_bit(flag,FILE_PATH)){
 			r=SETERR(ELOOP);
 			goto fail;
 		}
-		if(next->type==FILE_SYMLINK&&!*p&&follow){
+		if(next->type==FILE_SYMLINK&&!*p&&(follow||must_dir)){
 			fs_driver*link_drv=file_driver(next);
 			if(link_drv&&link_drv->fs_open_link){
 				file*handle=NULL;
@@ -350,7 +355,7 @@ static int resolve(
 						r=SETERR(EXDEV);
 						goto fail;
 					}
-					if(trailing&&handle->type!=FILE_FOLDER){
+					if((trailing||must_dir)&&handle->type!=FILE_FOLDER){
 						file_unref(handle);
 						r=SETERR(ENOTDIR);
 						goto fail;
@@ -362,7 +367,7 @@ static int resolve(
 				}
 			}
 		}
-		if(next->type==FILE_SYMLINK&&follow){
+		if(next->type==FILE_SYMLINK&&(follow||must_dir)){
 			size_t used=0;
 			if(unlikely(!(target=malloc(FILE_PATH_MAX))||!(joined=malloc(FILE_PATH_MAX)))){
 				r=SETERR(ENOMEM);
@@ -384,7 +389,7 @@ static int resolve(
 				(cur->fs&&cur->fs->anonymous?file_resolution_root(cur):root):cur);
 			file_unref(next),next=NULL;
 			file_unref(cur),cur=NULL;
-			r=resolve(root,linkbase,out,joined,flag,mode,fresh,created,depth+1);
+			r=resolve(root,linkbase,out,joined,flag,mode,fresh,created,depth+1,must_dir);
 			file_unref(linkbase);
 			free(target),free(joined);
 			return r;
@@ -396,6 +401,10 @@ static int resolve(
 		*fresh=strcmp(name,".")!=0&&strcmp(name,"..")!=0;
 		file_unref(cur);
 		cur=next,next=NULL;
+	}
+	if(unlikely(must_dir&&cur->type!=FILE_FOLDER)){
+		r=SETERR(ENOTDIR);
+		goto fail;
 	}
 	*out=cur;
 	return 0;
@@ -438,7 +447,8 @@ int file_open_mode(
 	base=(name[0]=='/'||!parent)?file_ref(root):file_ref(parent);
 	if(unlikely(!base))RET(ENOENT);
 	if(unlikely(!root))root=file_ref(base);
-	r=resolve(root,base,&fo,name,flag,mode,&fresh,&created,0);
+	r=resolve(root,base,&fo,name,flag,mode,&fresh,&created,0,
+		name[strlen(name)-1]=='/');
 	file_unref(root);
 	file_unref(base);
 	if(unlikely(r!=0))RET(r);
@@ -540,7 +550,7 @@ int file_open_private(
 	bool created=false;
 	if(unlikely(!parent||!out||!name))RET(EINVAL);
 	*out=NULL;
-	r=file_lookup_mode(parent,out,name,flag,mode,&created);
+	r=file_lookup_mode(parent,out,name,flag,mode,&created,false);
 	if(r)return r;
 	if(unlikely(has_bit(flag,FILE_DIR)&&(*out)->type!=FILE_FOLDER)){
 		file_unref(*out),*out=NULL;
@@ -603,7 +613,8 @@ int file_open_from_root(
 	*out=NULL;
 	if(unlikely(!path[0]))RET(ENOENT);
 	base=file_ref(root);
-	r=resolve(root,base,&fo,path,flag,0,&fresh,&created,0);
+	r=resolve(root,base,&fo,path,flag,0,&fresh,&created,0,
+		path[strlen(path)-1]=='/');
 	file_unref(base);
 	if(r)return r;
 	if(unlikely(has_bit(flag,FILE_DIR)&&fo->type!=FILE_FOLDER)){

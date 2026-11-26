@@ -5420,6 +5420,22 @@ static void test_fd(void){
 		}
 		syscall(SYS_CLOSE,fd,0,0,0,0,0);
 	}else check(false,"reopen the test file read only");
+	check(do_open("/fdtest.txt/",O_RDONLY)==-ENOTDIR,
+		"a trailing slash rejects an ordinary file");
+	fd=do_open("/fdtest-missing/",O_WRONLY|O_CREAT);
+	check(fd==-EISDIR,"a trailing slash rejects O_CREAT on a missing name");
+	if(fd>=0)syscall(SYS_CLOSE,fd,0,0,0,0,0);
+	check(do_open("/fdtest-missing",O_RDONLY)==-ENOENT,
+		"a rejected trailing-slash create leaves no file");
+	if(symlink(".","/fdtest-dirlink")==0){
+		fd=do_open("/fdtest-dirlink",O_RDONLY|O_NOFOLLOW);
+		check(fd==-ELOOP,"O_NOFOLLOW rejects a directory symlink without a slash");
+		if(fd>=0)syscall(SYS_CLOSE,fd,0,0,0,0,0);
+		fd=do_open("/fdtest-dirlink/",O_RDONLY|O_NOFOLLOW);
+		check(fd>=0,"a trailing slash follows a directory symlink");
+		if(fd>=0)syscall(SYS_CLOSE,fd,0,0,0,0,0);
+		unlink("/fdtest-dirlink");
+	}
 }
 
 static intn_t raw_statfs(const char*path,struct statfs*st){

@@ -6,7 +6,8 @@
 #endif
 
 void test_private_mount_boundary(void){
-	file*underlying=NULL,*mountpoint=NULL,*fresh=NULL,*private=NULL;
+	file*underlying=NULL,*mountpoint=NULL,*fresh=NULL,*private=NULL,
+		*private_dir=NULL;
 	int r;
 	if(file_open(NULL,&underlying,"/usr/lib",FILE_READ)!=0){
 		check(false,"open a directory before installing the alias boundary");
@@ -20,6 +21,17 @@ void test_private_mount_boundary(void){
 	r=filesystem_mount(mountpoint,"tmpfs","private-boundary",NULL,NULL);
 	check(!r,"mount an alias filesystem for private resolution");
 	if(r)goto out;
+	r=file_open_private(
+		underlying,&private_dir,"private-dir",
+		FILE_READ|FILE_DIR|FILE_CREATE|FILE_PRIVATE|FILE_NOFOLLOW,0755
+	);
+	check(!r&&private_dir&&private_dir->type==FILE_FOLDER,
+		"private lookup creates a missing directory");
+	if(private_dir){
+		check(file_remove(private_dir)==0,
+			"private lookup directory can be removed");
+		file_unref(private_dir),private_dir=NULL;
+	}
 	r=file_open(NULL,&fresh,"/usr/lib/private.txt",FILE_READ|FILE_CREATE);
 	check(!r,"create a file through the mounted alias");
 	if(fresh)file_unref(fresh),fresh=NULL;
@@ -33,6 +45,7 @@ void test_private_mount_boundary(void){
 out:
 	if(fresh)file_unref(fresh);
 	if(private)file_unref(private);
+	if(private_dir)file_unref(private_dir);
 	if(mountpoint)file_unref(mountpoint);
 	file_unref(underlying);
 }
