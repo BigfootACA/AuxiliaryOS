@@ -101,6 +101,7 @@ struct snps_hdmirx{
 	bool clocks_enabled;
 	mutex control_lock;
 	spinlock reg_lock;
+	spinlock dma_lock;
 	spinlock state_lock;
 	completion cr_read_done;
 	completion cr_write_done;
@@ -193,7 +194,7 @@ extern void hdmirx_disable_all_interrupts(snps_hdmirx*rx);
 extern void hdmirx_signal_interrupts(snps_hdmirx*rx,bool enable);
 extern void hdmirx_stop_stream_locked(snps_hdmirx*rx,bool reset_dma);
 extern void hdmirx_dma_format_config(snps_hdmirx*rx);
-extern int hdmirx_start_stream_locked(snps_hdmirx*rx);
+extern int hdmirx_start_stream_locked(snps_hdmirx*rx,hdmirx_file*owner);
 extern void hdmirx_program_buffer(snps_hdmirx*rx,unsigned index);
 extern bool hdmirx_hdmi_irq(unsigned irq,void*argument);
 extern bool hdmirx_dma_irq(unsigned irq,void*argument);

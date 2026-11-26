@@ -91,12 +91,7 @@ int hdmirx_ioctl(file*fo,uint64_t action,uint64_t value,mm_struct*mm,intn_t*resu
 		case HDMIRX_IOC_SET_EDID:return hdmirx_ioctl_set_edid(rx,value,mm);
 		case HDMIRX_IOC_STREAM_ON:
 			if((r=mutex_lock(&rx->control_lock))!=0)return r;
-			r=hdmirx_start_stream_locked(rx);
-			if(!r){
-				spinlock_lock(&rx->state_lock);
-				rx->stream_owner=opened;
-				spinlock_unlock(&rx->state_lock);
-			}
+			r=hdmirx_start_stream_locked(rx,opened);
 			mutex_unlock(&rx->control_lock);
 			return r;
 		case HDMIRX_IOC_STREAM_OFF:
@@ -197,6 +192,7 @@ static int snps_hdmirx_probe(device*dev){
 	rx->hpd_trigger_level_high=!hdmirx_of_bool(dev,"hpd-is-active-low");
 	mutex_init(&rx->control_lock,"snps-hdmirx-control");
 	spinlock_init(&rx->reg_lock);
+	spinlock_init(&rx->dma_lock);
 	spinlock_init(&rx->state_lock);
 	completion_init(&rx->cr_read_done,"snps-hdmirx-cr-read");
 	completion_init(&rx->cr_write_done,"snps-hdmirx-cr-write");

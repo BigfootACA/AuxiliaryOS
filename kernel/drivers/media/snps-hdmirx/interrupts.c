@@ -2,6 +2,8 @@
 #include"snps-hdmirx.h"
 
 static void hdmirx_mark_signal_change_irq(snps_hdmirx*rx){
+	uintn_t flags;
+	flags=spinlock_lock_irqsave(&rx->dma_lock);
 	hdmirx_update(rx,DMA_CONFIG6,HDMIRX_DMA_EN,0);
 	hdmirx_update(rx,DMA_CONFIG4,HDMIRX_DMA_IRQ_MASK,0);
 	spinlock_lock(&rx->state_lock);
@@ -9,7 +11,9 @@ static void hdmirx_mark_signal_change_irq(snps_hdmirx*rx){
 	rx->signal_locked=false;
 	rx->signal_dirty=true;
 	rx->pending_valid=false;
+	rx->stream_owner=NULL;
 	spinlock_unlock(&rx->state_lock);
+	spinlock_unlock_irqrestore(&rx->dma_lock,flags);
 	(void)wait_queue_wake_all(&rx->event_wait);
 }
 
@@ -83,11 +87,16 @@ bool hdmirx_dma_irq(unsigned irq,void*argument){
 	snps_hdmirx*rx=argument;
 	uint32_t status;
 	unsigned next=0;
+	uintn_t flags;
 	bool program=false,wake=false;
 	(void)irq;
 	if(unlikely(!rx))return false;
+	flags=spinlock_lock_irqsave(&rx->dma_lock);
 	status=hdmirx_read(rx,DMA_STATUS1);
-	if(!status)return false;
+	if(!status){
+		spinlock_unlock_irqrestore(&rx->dma_lock,flags);
+		return false;
+	}
 	if(status&HDMIRX_DMA_ERROR_MASK){
 		hdmirx_update(rx,DMA_CONFIG6,HDMIRX_DMA_EN,0);
 		hdmirx_update(rx,DMA_CONFIG4,HDMIRX_DMA_IRQ_MASK,0);
@@ -98,6 +107,7 @@ bool hdmirx_dma_irq(unsigned irq,void*argument){
 		rx->dma_error_latched=true;
 		rx->dma_errors++;
 		rx->pending_valid=false;
+			rx->stream_owner=NULL;
 		spinlock_unlock(&rx->state_lock);
 		wake=true;
 	}else{
@@ -125,6 +135,7 @@ bool hdmirx_dma_irq(unsigned irq,void*argument){
 		if(program)hdmirx_program_buffer(rx,next);
 	}
 	hdmirx_write(rx,DMA_CONFIG5,UINT32_MAX);
+	spinlock_unlock_irqrestore(&rx->dma_lock,flags);
 	if(wake)(void)wait_queue_wake_all(&rx->event_wait);
 	return true;
 }

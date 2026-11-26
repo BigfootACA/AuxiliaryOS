@@ -27,6 +27,7 @@ static bool fixture_init(struct hdmirx_test_fixture*f){
 	f->rx.regs=f->regs;
 	f->rx.regs_size=0x6000U;
 	spinlock_init(&f->rx.reg_lock);
+	spinlock_init(&f->rx.dma_lock);
 	spinlock_init(&f->rx.state_lock);
 	f->rx.event_wait=(wait_queue)wait_queue_initiator("hdmirx-test-events");
 	f->opened.rx=&f->rx;
@@ -63,6 +64,20 @@ static void test_permissions(void){
 	fixture_free(&f);
 }
 
+static void test_dma_error_owner(void){
+	struct hdmirx_test_fixture f;
+	if(!fixture_init(&f)){
+		check(false,"allocate DMA error fixture");
+		return;
+	}
+	f.rx.streaming=true;
+	f.rx.stream_owner=&f.opened;
+	mmio_write32(f.regs+DMA_STATUS1,HDMIRX_LOCK_DISABLE_INT);
+	check(hdmirx_dma_irq(0,&f.rx)&&!f.rx.streaming&&!f.rx.stream_owner,
+		"a DMA error stops streaming and clears its owner");
+	fixture_free(&f);
+}
+
 static void test_poll(void){
 	struct hdmirx_test_fixture f;
 	uint32_t mask;
@@ -89,6 +104,7 @@ static void test_poll(void){
 static int hdmirx_selftest(void){
 	passed=failed=0;
 	test_permissions();
+	test_dma_error_owner();
 	log_info("HDMI RX permissions: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }
