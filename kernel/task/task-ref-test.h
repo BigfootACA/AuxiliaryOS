@@ -7,5 +7,6 @@
 typedef void(*task_ref_test_hook)(task*,void*);
 
 extern void task_ref_test_set_hook(task_ref_test_hook hook,void*context);
+extern bool task_ref_test_lock_held(void);
 
 #endif

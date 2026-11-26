@@ -198,13 +198,50 @@ static int task_ref_stress_run(task*current){
 	return result;
 }
 
+typedef struct task_ref_hook_check{
+	task*current;
+	unsigned seen,locked;
+}task_ref_hook_check;
+
+static void task_ref_check_context(task*t,void*context){
+	task_ref_hook_check*check=context;
+
+	if(t!=check->current||task_current()!=check->current)return;
+	__atomic_add_fetch(&check->seen,1,__ATOMIC_RELAXED);
+	if(task_ref_test_lock_held()||!sched_can_block())
+		__atomic_add_fetch(&check->locked,1,__ATOMIC_RELAXED);
+}
+
+static int task_ref_test_hook_context(task*current){
+	task_ref_hook_check check={.current=current};
+	int score,read,write=EIO;
+	task*pin;
+
+	if(!sched_can_block())return EIO;
+	task_ref_test_set_hook(task_ref_check_context,&check);
+	pin=task_get(current);
+	read=task_get_oom_score_adj(current,&score);
+	if(!read)write=task_set_oom_score_adj(current,score);
+	if(pin)task_put(pin);
+	task_ref_test_set_hook(NULL,NULL);
+	if(!pin||read||write||check.seen!=4||check.locked){
+		log_error("reference notifications: seen=%u atomic=%u",
+			check.seen,check.locked);
+		return EIO;
+	}
+	return 0;
+}
+
 static int task_ref_irq_selftest(void){
 	task*current=task_current();
 	int result;
+
+	if(!current)return ESRCH;
+	result=task_ref_test_hook_context(current);
+	if(result)return result;
 #if !defined(__aarch64__)
 	return ENOTSUP;
 #else
-	if(!current)return ESRCH;
 	result=task_ref_race_run(current);
 	if(result==ENOTSUP)return 0;
 	if(result)return result;
