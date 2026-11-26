@@ -60,7 +60,7 @@ typedef struct portal_uri_document{
 
 typedef struct portal_uri_grant{
 	bool used,revoked;
-	uint64_t id,owner_bus,expires;
+	uint64_t id,owner_bus,target_bus,expires;
 	uid_t owner_uid,target_uid;
 	uint32_t access;
 	int fd;

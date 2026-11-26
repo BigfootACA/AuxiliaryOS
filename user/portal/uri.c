@@ -129,7 +129,7 @@ int portal_uri_grant_method(int bus,ipcbus_call*call,const ipcbus_message*msg,vo
 	portal_uri_document*d;
 	portal_uri_grant*g=NULL;
 	char document[PORTAL_URI_TOKEN_MAX],task[PORTAL_URI_TASK_MAX];
-	int64_t target,lifetime=PORTAL_URI_DEFAULT_LIFETIME,request=0;
+	int64_t target,lifetime=PORTAL_URI_DEFAULT_LIFETIME,request=0,target_bus;
 	uint32_t access;
 	int flags;
 	(void)bus;
@@ -138,13 +138,14 @@ int portal_uri_grant_method(int bus,ipcbus_call*call,const ipcbus_message*msg,vo
 		string_field(msg->value,"document",document,sizeof(document),true)<0||
 		string_field(msg->value,"targetTask",task,sizeof(task),true)<0||
 		integer_field(msg->value,"targetUid",&target,true)<0||target<0||target>UINT32_MAX||
+		integer_field(msg->value,"targetBus",&target_bus,true)<0||target_bus<=0||
 		parse_access(ipcbus_view_get(msg->value,"access"),&access)<0||
 		(integer_field(msg->value,"lifetime",&lifetime,false)<0) ||
 		(integer_field(msg->value,"request",&request,false)<0) || request<0)
 		return -EINVAL;
 	if(lifetime<1||lifetime>PORTAL_URI_LIFETIME_MAX)return -EINVAL;
 	if(!(d=document_find(s,document))||d->expires<=portal_now()||
-		d->owner_uid!=msg->uid)return -EACCES;
+		d->owner_uid!=msg->uid||d->owner_bus!=msg->bus)return -EACCES;
 	flags=fcntl(d->fd,F_GETFL);
 	if(flags<0)return -errno;
 	if(!fd_allows(d->fd,access))return -EACCES;
@@ -156,7 +157,8 @@ int portal_uri_grant_method(int bus,ipcbus_call*call,const ipcbus_message*msg,vo
 	memset(g,0,sizeof(*g));
 	g->fd=fd_reopen(d->fd);
 	if(g->fd<0){g->fd=-1;return -errno;}
-	g->used=true;g->id=++s->next_uri_id;g->owner_bus=msg->bus;
+	g->used=true;g->id=++s->next_uri_id;g->owner_bus=d->owner_bus;
+	g->target_bus=(uint64_t)target_bus;
 	g->owner_uid=msg->uid;g->target_uid=(uid_t)target;g->access=access;
 	strlcpy(g->task,task,sizeof(g->task));
 	g->expires=portal_now()+(uint64_t)lifetime;
@@ -177,7 +179,7 @@ int portal_uri_open_method(int bus,ipcbus_call*call,const ipcbus_message*msg,voi
 		string_field(msg->value,"task",task,sizeof(task),true)<0||
 		parse_access(ipcbus_view_get(msg->value,"access"),&access)<0)return -EINVAL;
 	if(!(g=grant_find(s,uri))||g->revoked||g->expires<=portal_now()||
-		g->target_uid!=msg->uid||strcmp(g->task,task)||
+		g->target_bus!=msg->bus||g->target_uid!=msg->uid||strcmp(g->task,task)||
 		(access&~g->access))return -EACCES;
 	copy=fd_reopen(g->fd);
 	if(copy<0)return -errno;
@@ -193,7 +195,7 @@ int portal_uri_revoke_method(int bus,ipcbus_call*call,const ipcbus_message*msg,v
 	if(ipcbus_view_type(msg->value)!=IPCBUS_TYPE_MAP||
 		string_field(msg->value,"uri",uri,sizeof(uri),true)<0)return -EINVAL;
 	if(!(g=grant_find(s,uri)))return -ENOENT;
-	if(msg->uid&&msg->uid!=g->owner_uid)return -EACCES;
+	if(msg->uid&&(msg->uid!=g->owner_uid||msg->bus!=g->owner_bus))return -EACCES;
 	if(!g->revoked)grant_revoke(g);
 	return reply_map(call,NULL,0,1,-1,-1);
 }
