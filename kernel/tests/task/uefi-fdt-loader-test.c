@@ -242,11 +242,50 @@ static void production_loader_tests(void){
 	check(!uefi_loader_proc_fdt(&mock_table),"an overlong explicit dtb fails closed");
 	release_loader_fdt();
 	cmdline_set(saved_cmdline,strlen(saved_cmdline));
-}
+	}
 
 static void check(bool success,const char*description){
 	if(success)passed++;
 	else failed++,log_error("FAIL: %s",description);
+}
+
+static void load_option_tests(void)
+{
+	static struct efi_boot_services boot;
+	static struct efi_system_table table;
+	static char saved_cmdline[8192];
+	size_t saved_length;
+
+	boot.open_proto = mock_open_proto;
+	boot.handle_proto = mock_handle_proto;
+	table.boot_services = &boot;
+	cmdline_copy(saved_cmdline, sizeof(saved_cmdline));
+	saved_length = strlen(saved_cmdline);
+	mock_loaded_image = (efi_loaded_image_protocol) {
+		.device_handle = (efi_handle)1,
+		.image_base = &kernel_start,
+		.image_size = (uintn_t)&kernel_end - (uintn_t)&kernel_start,
+		.load_options = (void *)mock_odd_options,
+		.load_options_size = 3,
+	};
+	mock_proto_calls = 0;
+	cmdline_set("", 0);
+	check(
+		!uefi_loader_parse_image((efi_handle)1, &table) &&
+		!mock_proto_calls && !cmdline_get_length(),
+		"malformed UTF-16 LoadOptions fail closed before cmdline.txt"
+	);
+	mock_loaded_image.device_handle = NULL;
+	mock_loaded_image.load_options = (void *)mock_exact_options;
+	mock_loaded_image.load_options_size = sizeof(mock_exact_options);
+	mock_proto_calls = 0;
+	cmdline_set("", 0);
+	check(
+		uefi_loader_parse_image((efi_handle)1, &table) &&
+		!mock_proto_calls && !strcmp(cmdline_get(), "AB"),
+		"embedded LoadOptions at EOF convert without reading past size"
+	);
+	cmdline_set(saved_cmdline, saved_length);
 }
 
 static int uefi_fdt_loader_test(void){

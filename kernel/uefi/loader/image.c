@@ -107,16 +107,29 @@ bool uefi_loader_parse_image(
 	if(li->device_handle&&!efi_error(bs->handle_proto(li->device_handle,
 		&gEfiDevicePathProtocolGuid,(void**)&path)))
 		boot_partition_valid=uefi_loader_parse_boot_path(path,&boot_partition);
-	if(
-		li->load_options&&li->load_options_size>0&&
-		!(li->load_options_size%sizeof(char16))&&
-		likely((ret=ustr2astrna(li->load_options,li->load_options_size)))
-	){
-		if(ret[0]){
-			log_info("Command line from load options: %s",ret);
-			cmdline_set(ret,0);
+	if (li->load_options_size > 0) {
+		if (unlikely(!li->load_options)) {
+			log_warn("LoadOptions size without a buffer");
+			goto done;
 		}
-		free(ret);
+		void *options = li->load_options;
+
+		if (unlikely(li->load_options_size % sizeof(char16))) {
+			log_warn("invalid LoadOptions size: %u",
+				 li->load_options_size);
+			goto done;
+		}
+		if (((const char16 *)options)[0]) {
+			ret = ustr2astrna((const char16 *)options,
+					  li->load_options_size);
+			if (unlikely(!ret)) {
+				log_warn("cannot decode LoadOptions");
+				goto done;
+			}
+			log_info("Command line from load options: %s", ret);
+			cmdline_set(ret, 0);
+			free(ret);
+		}
 	}
 	fs = NULL;
 	/* Network loaders may supply no device handle or filesystem protocol. */
