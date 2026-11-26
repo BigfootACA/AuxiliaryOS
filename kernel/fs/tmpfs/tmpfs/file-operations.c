@@ -234,7 +234,7 @@ static int tmpfs_readdir(file*fo,size_t index,char*name,size_t len,file_dirent_i
 }
 
 static int tmpfs_remove(file*fo){
-	tmpfs_node*n;
+	tmpfs_node*n,*parent;
 	tmpfs_super*sb=tmpfs_file_super(fo);
 	if(unlikely(!fo))RET(EINVAL);
 	if(unlikely(!sb||!(n=tmpfs_file_node(fo))))RET(EBADF);
@@ -244,6 +244,12 @@ static int tmpfs_remove(file*fo){
 		spinlock_unlock(&sb->lock);
 		RET(EBUSY);
 	}
+	parent=fo->parent?tmpfs_file_node(fo->parent):NULL;
+	if(unlikely(!parent||n->parent!=parent||
+		tmpfs_node_lookup(parent,fo->name)!=n)){
+		spinlock_unlock(&sb->lock);
+		RET(ENOENT);
+	}
 	// a folder has to be empty before it can go
 	if(n->type==FILE_FOLDER&&n->children){
 		spinlock_unlock(&sb->lock);
@@ -252,7 +258,6 @@ static int tmpfs_remove(file*fo){
 	tmpfs_dir_del(n->parent,n);
 	n->parent=NULL;
 	if(sb->nodes>0)sb->nodes--;
-	if(sb->bytes>=n->size)sb->bytes-=n->size;
 	spinlock_unlock(&sb->lock);
 	/*
 	 * Drop the reference the parent held. Handles that are still open keep
@@ -428,7 +433,6 @@ static int tmpfs_rename(file*fo,file*folder,const char*name,file*target,unsigned
 		tmpfs_dir_del(dir,old);
 		old->parent=NULL;
 		if(sb->nodes>0)sb->nodes--;
-		if(sb->bytes>=old->size)sb->bytes-=old->size;
 	}
 	tmpfs_dir_del(n->parent,n);
 	strlcpy(n->name,name,sizeof(n->name));

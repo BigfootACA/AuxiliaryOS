@@ -36,6 +36,8 @@ static int fs_self_test(void){
 	test_tmpfs_rename_cycle();
 	test_tmpfs_remove_race();
 	test_tmpfs_size_limit();
+	test_tmpfs_unlink_cases();
+	test_tmpfs_accounting();
 	test_tmpfs_large();
 	test_tmpfs_many();
 	test_tmpfs_large_dir();

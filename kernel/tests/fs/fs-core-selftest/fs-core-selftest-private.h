@@ -45,6 +45,8 @@ extern void test_private_mount_boundary(void);
 extern void test_tmpfs_rename_cycle(void);
 extern void test_tmpfs_remove_race(void);
 extern void test_tmpfs_size_limit(void);
+extern void test_tmpfs_unlink_cases(void);
+extern void test_tmpfs_accounting(void);
 extern void test_tmpfs_large(void);
 extern void test_tmpfs_large_dir(void);
 extern void test_tmpfs_many(void);

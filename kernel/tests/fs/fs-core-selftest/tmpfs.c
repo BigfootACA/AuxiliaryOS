@@ -495,3 +495,101 @@ done:
 	if(mounted)check(filesystem_umount(mount)==0,"size limit: unmount tmpfs");
 	file_unref(mount);
 }
+
+void test_tmpfs_unlink_cases(void){
+	file*mount=NULL,*a=NULL,*b=NULL,*stale=NULL,*mover=NULL,*moved=NULL;
+	bool mounted=false;
+	if(file_open(NULL,&mount,"/usr/lib",FILE_READ)!=0){
+		check(false,"unlink cases: open a mount point");
+		return;
+	}
+	if(filesystem_mount(mount,"tmpfs","unlink-cases",NULL,NULL)!=0){
+		check(false,"unlink cases: mount tmpfs");
+		file_unref(mount);
+		return;
+	}
+	mounted=true;
+	if(file_open(NULL,&a,"/usr/lib/a",FILE_READ|FILE_CREATE|FILE_DIR)!=0||
+		file_open(NULL,&b,"/usr/lib/b",FILE_READ|FILE_CREATE|FILE_DIR)!=0||
+		file_open(NULL,&stale,"/usr/lib/a/victim",FILE_READ|FILE_CREATE)!=0||
+		file_open(NULL,&mover,"/usr/lib/a/victim",FILE_PATH)!=0){
+		check(false,"unlink cases: create the cross-directory fixture");
+		goto done;
+	}
+	check(file_rename(mover,b,"victim")==0,
+		"unlink cases: move the victim after opening a stale handle");
+	check(file_remove(stale)!=0,
+		"unlink cases: stale handle cannot remove a renamed entry");
+	if(file_open(NULL,&moved,"/usr/lib/b/victim",FILE_PATH)==0){
+		check(file_remove(moved)==0,
+			"unlink cases: the moved entry remains removable by its new path");
+		file_unref(moved),moved=NULL;
+	}else check(false,"unlink cases: resolve the moved entry");
+done:
+	if(moved)file_unref(moved);
+	if(mover)file_unref(mover);
+	if(stale)file_unref(stale);
+	if(b)file_unref(b);
+	if(a)file_unref(a);
+	if(mounted)check(filesystem_umount(mount)==0,
+		"unlink cases: unmount tmpfs");
+	mounted=false;
+	file_unref(mount);
+}
+
+void test_tmpfs_accounting(void){
+	file*mount=NULL,*a=NULL,*b=NULL,*stale=NULL,*mover=NULL,*root=NULL;
+	bool mounted=false;
+	size_t wrote=0;
+	if(file_open(NULL,&mount,"/usr/lib",FILE_READ)!=0||
+		filesystem_mount_ex(mount,"tmpfs","accounting",NULL,0,"size=8",NULL)!=0){
+		check(false,"unlink accounting: mount an 8-byte tmpfs");
+		if(mount)file_unref(mount);
+		return;
+	}
+	mounted=true;
+	if(file_open(NULL,&a,"/usr/lib/a",FILE_RW|FILE_CREATE)!=0||
+		file_write(a,"12345678",8,&wrote)!=0||wrote!=8){
+		check(false,"unlink accounting: fill the first file");
+		goto done;
+	}
+	check(file_remove(a)==0,"unlink accounting: unlink an open file");
+	if(file_open(NULL,&b,"/usr/lib/b",FILE_RW|FILE_CREATE)!=0){
+		check(false,"unlink accounting: create the second file");
+		goto done;
+	}
+	wrote=0;
+	check(file_write(b,"x",1,&wrote)==ENOSPC&&!wrote,
+		"unlink accounting: an open unlinked file keeps its charge");
+	check(file_truncate(a,0)==0,"unlink accounting: truncate the unlinked file");
+	wrote=0;
+	check(file_write(b,"x",1,&wrote)==0&&wrote==1,
+		"unlink accounting: truncation releases only the old inode charge");
+	if(b)file_truncate(b,0);
+	wrote=0;
+	if(file_open(NULL,&root,"/usr/lib",FILE_READ|FILE_DIR)!=0||
+		file_open(NULL,&stale,"/usr/lib/old",FILE_RW|FILE_CREATE)!=0||
+		file_write(stale,"12345678",8,&wrote)!=0||wrote!=8||
+		file_open(NULL,&mover,"/usr/lib/new",FILE_RW|FILE_CREATE)!=0){
+		check(false,"unlink accounting: create the rename-overwrite fixture");
+		goto done;
+	}
+	check(file_rename(mover,root,"old")==0,
+		"unlink accounting: rename over a charged inode");
+	wrote=0;
+	check(file_write(mover,"x",1,&wrote)==ENOSPC&&!wrote,
+		"rename accounting: the replaced inode keeps its charge");
+	check(file_truncate(stale,0)==0,"rename accounting: truncate the replaced inode");
+	wrote=0;
+	check(file_write(mover,"x",1,&wrote)==0&&wrote==1,
+		"rename accounting: releasing the replaced inode charge permits growth");
+done:
+	if(root)file_unref(root);
+	if(mover)file_unref(mover);
+	if(stale)file_unref(stale);
+	if(b)file_unref(b);
+	if(a)file_unref(a);
+	if(mounted)check(filesystem_umount(mount)==0,
+		"unlink accounting: unmount tmpfs");
+	file_unref(mount);
+}

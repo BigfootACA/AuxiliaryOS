@@ -182,6 +182,11 @@ static void node_free(tmpfs_node*n){
 		free(attr->value);
 		free(attr);
 	}
+	if(sb){
+		spinlock_lock(&sb->lock);
+		if(sb->bytes>=n->size)sb->bytes-=n->size;
+		spinlock_unlock(&sb->lock);
+	}
 	free(n);
 	tmpfs_super_unref(sb);
 }
@@ -598,7 +603,6 @@ static int tmpfs_create_typed(
 			tmpfs_dir_del(dir,n);
 			n->parent=NULL;
 			if(sb->nodes>0)sb->nodes--;
-			if(sb->bytes>=n->size)sb->bytes-=n->size;
 			removed=true;
 		}
 		spinlock_unlock(&sb->lock);
