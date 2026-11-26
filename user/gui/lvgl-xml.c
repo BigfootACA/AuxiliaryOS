@@ -133,9 +133,18 @@ typedef struct xml_preflight_tag{
 	size_t begin,length;
 }xml_preflight_tag;
 
+typedef struct xml_preflight_attr{
+	size_t begin,length;
+}xml_preflight_attr;
+
 static bool xml_preflight_name_char(char character){
 	unsigned char c=(unsigned char)character;
 	return isalnum(c)||c=='_'||c=='-'||c=='.'||c==':';
+}
+
+static bool xml_preflight_name_start(char character){
+	unsigned char c=(unsigned char)character;
+	return isalpha(c)||c=='_'||c==':';
 }
 
 static size_t xml_preflight_name_end(
@@ -166,13 +175,17 @@ static int xml_preflight_special_end(
 }
 
 static int xml_preflight(const char*text,size_t length){
-	unsigned depth=0,nodes=0;
+	unsigned depth=0,nodes=0,roots=0;
 	xml_preflight_tag tags[XML_PREFLIGHT_DEPTH_MAX+1U];
 	for(size_t index=0;index<length;){
-		size_t end,begin,name_end,last;
+		size_t end,begin,name_end,last,attr_end;
 		int special_end;
 		char quote=0;
 		bool closing,self_closing=false;
+		unsigned attributes=0;
+		xml_preflight_attr attr_names[XML_ATTRIBUTE_MAX];
+		if(text[index]!='<'&&depth==0&&!isspace((unsigned char)text[index]))
+			return EINVAL;
 		if(text[index]!='<'){index++;continue;}
 		if(xml_prefix(text,length,index,"<!--",4)){
 			const char*mark=memmem(text+index+4,length-(index+4),"-->",3);
@@ -204,6 +217,7 @@ static int xml_preflight(const char*text,size_t length){
 		begin=index+(closing?2U:1U);
 		if(begin>=length||isspace((unsigned char)text[begin])||
 			text[begin]=='>'||text[begin]=='/')return EINVAL;
+		if(!xml_preflight_name_start(text[begin]))return EINVAL;
 		name_end=xml_preflight_name_end(text,length,begin);
 		if(name_end==begin)return EINVAL;
 		if(closing){
@@ -227,8 +241,10 @@ static int xml_preflight(const char*text,size_t length){
 				break;
 			}
 			begin=end;
+			if(!xml_preflight_name_start(text[begin]))return EINVAL;
 			end=xml_preflight_name_end(text,length,begin);
 			if(end==begin)return EINVAL;
+			attr_end=end;
 			while(end<length&&isspace((unsigned char)text[end]))end++;
 			if(end>=length||text[end]!='=')return EINVAL;
 			end++;
@@ -241,6 +257,13 @@ static int xml_preflight(const char*text,size_t length){
 			}
 			if(end>=length)return EINVAL;
 			end++;
+			for(unsigned other=0;other<attributes;other++)
+				if(attr_names[other].length==attr_end-begin&&
+					!memcmp(text+attr_names[other].begin,text+begin,
+						attr_names[other].length))return EINVAL;
+			if(attributes>=XML_ATTRIBUTE_MAX)return E2BIG;
+			attr_names[attributes++]=(xml_preflight_attr){
+				.begin=begin,.length=attr_end-begin};
 		}
 		if(end>=length||text[end]!='>')return EINVAL;
 		last=end;
@@ -250,6 +273,7 @@ static int xml_preflight(const char*text,size_t length){
 			while(last>name_end&&isspace((unsigned char)text[last-1]))last--;
 			self_closing=last>name_end&&text[last-1]=='/';
 			if(!xml_preflight_node(&nodes))return E2BIG;
+			if(!depth&&++roots>1U)return EINVAL;
 			if(!self_closing){
 				if(++depth>XML_PREFLIGHT_DEPTH_MAX)return E2BIG;
 				tags[depth-1]=(xml_preflight_tag){
@@ -259,7 +283,7 @@ static int xml_preflight(const char*text,size_t length){
 		}
 		index=end+1;
 	}
-	return depth?EINVAL:0;
+	return depth||roots!=1U?EINVAL:0;
 }
 
 static unsigned xml_object_count(const aux_lv_xml_doc*doc){

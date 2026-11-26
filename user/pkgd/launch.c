@@ -116,16 +116,36 @@ static int convert_layout(const char*source,char**output,size_t*length,package_u
 	remove_legacy_nodes(view);
 	text=mxmlSaveAllocString(tree,NULL);mxmlDelete(tree);if(!text)return -1;*output=text;*length=strlen(text);return 0;
 }
+static void package_runtime_cleanup(package_ui*ui){
+	if(!ui)return;
+	if(ui->ui){
+		aux_lv_script_ui_destroy(ui->ui);
+		ui->ui=NULL;
+	}
+	if(ui->engine.engine){
+		script_shutdown(&ui->engine);
+		script_lua.destroy(&ui->engine);
+	}
+	ui->engine=(script){.bus=-1};
+}
 static void package_cleanup(void*opaque){
-	package_ui*ui=opaque;if(ui->ui)aux_lv_script_ui_destroy(ui->ui);if(ui->engine.engine){script_shutdown(&ui->engine);script_lua.destroy(&ui->engine);}free(ui->xml);for(size_t i=0;i<ui->script_count;i++)free(ui->scripts[i].source);free(ui->scripts);memset(ui,0,sizeof(*ui));
+	package_ui*ui=opaque;
+	package_runtime_cleanup(ui);
+	if(!ui)return;
+	free(ui->xml);
+	for(size_t i=0;i<ui->script_count;i++)free(ui->scripts[i].source);
+	free(ui->scripts);
+	memset(ui,0,sizeof(*ui));
 }
 static void package_build(lv_obj_t*screen,void*opaque){
 	package_ui*ui=opaque;aux_lv_script_ui_diag diag;
+	package_runtime_cleanup(ui);
+	ui->failed=false;
 	ui->engine=(script){.bus=-1,.restricted=true};
 	if(script_lua.init(&ui->engine)<0){ui->failed=true;return;}
 	ui->ui=aux_lv_script_ui_load(&ui->engine,screen,ui->xml,ui->length,
 		"package.xml",NULL,0,NULL,&diag);
-	if(!ui->ui){ui->failed=true;package_cleanup(ui);return;}
+	if(!ui->ui){ui->failed=true;package_runtime_cleanup(ui);return;}
 	{
 		const aux_lv_script_ui_property_source source={
 			.alias="frameworkVersion",.path=PKGD_PATH,
@@ -133,13 +153,15 @@ static void package_build(lv_obj_t*screen,void*opaque){
 			.writer_uid=0,.check_writer=true,
 		};
 		if(aux_lv_script_ui_set_property_sources(ui->ui,&source,1)<0){
-			ui->failed=true;return;
+			ui->failed=true;package_runtime_cleanup(ui);return;
 		}
 	}
 	for(size_t i=0;i<ui->script_count;i++)
 		if(ui->scripts[i].autorun&&script_lua.eval(&ui->engine,
 			ui->scripts[i].source,ui->scripts[i].length,
-			ui->scripts[i].id,false)<0){ui->failed=true;return;}
+			ui->scripts[i].id,false)<0){
+			ui->failed=true;package_runtime_cleanup(ui);return;
+		}
 }
 static int package_tick(void*opaque){
 	package_ui*ui=opaque;

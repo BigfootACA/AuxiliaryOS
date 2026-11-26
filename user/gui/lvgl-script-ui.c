@@ -160,6 +160,19 @@ static void property_source_reset_applied(ui_property_source*source){
 	source->applied_string[0]=0;
 }
 
+static void property_source_reset_watch_state(ui_property_source*source){
+	if(!source)return;
+	source->online=false;
+	source->rebind=false;
+	source->seen=false;
+	source->pending=false;
+	source->invalid=false;
+	source->sequence=0;
+	source->pending_int=0;
+	source->pending_string[0]=0;
+	property_source_reset_applied(source);
+}
+
 static void property_source_free(ui_property_source*source){
 	if(!source)return;
 	if(source->watch>=0){
@@ -172,11 +185,13 @@ static void property_source_free(ui_property_source*source){
 
 static void property_sources_stop(aux_lv_script_ui*ui){
 	if(!ui)return;
-	for(size_t index=0;index<ui->source_count;index++)
+	for(size_t index=0;index<ui->source_count;index++){
 		if(ui->sources[index].watch>=0){
 			(void)ipcbus_close(ui->sources[index].watch);
 			ui->sources[index].watch=-1;
 		}
+		property_source_reset_watch_state(ui->sources+index);
+	}
 	if(ui->property_bus>=0){
 		(void)ipcbus_destroy(ui->property_bus);
 		ui->property_bus=-1;
@@ -206,6 +221,7 @@ static void property_source_maybe_stop(aux_lv_script_ui*ui,
 	if(source&&source->binding_count==0&&source->watch>=0){
 		(void)ipcbus_close(source->watch);
 		source->watch=-1;
+		property_source_reset_watch_state(source);
 	}
 	if(!ui)return;
 	for(size_t index=0;index<ui->source_count;index++)
@@ -354,11 +370,13 @@ static int property_pump(aux_lv_script_ui*ui){
 	for(size_t index=0;index<ui->source_count;index++){
 		ui_property_source*source=ui->sources+index;
 		if(!source->rebind)continue;
+		bool retry=source->rebind;
 		if(source->watch>=0){
 			(void)ipcbus_close(source->watch);
 			source->watch=-1;
 		}
-		if(property_watch(source)==0)source->rebind=false;
+		property_source_reset_watch_state(source);
+		if(property_watch(source)<0)source->rebind=retry;
 	}
 	return property_apply(ui);
 }
