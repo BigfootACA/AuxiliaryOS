@@ -195,7 +195,8 @@ static void notify_teardown_hook(qcom_smd_edge*edge){
 		fixture->notify_wait=wait_for_completion_timeout(
 			&fixture->ran,TEST_TIMEOUT_MS
 		);
-	}
+	}else if(fixture->hook_calls==2U)
+		fixture->observed_removing=edge->removing;
 }
 
 static void smd_notify_removal_case(void){
@@ -231,7 +232,6 @@ static void smd_notify_rollback_case(void){
 	fixture.edge.teardown_hook=notify_teardown_hook;
 	check(qcom_smd_unregister_edge(&fixture.edge)==EBUSY,
 		"an SMD edge rollback reports a retained busy channel");
-	fixture.observed_removing=fixture.edge.removing;
 	check(fixture.hook_calls>=2U&&!fixture.observed_removing,
 		"rollback clears removal under the edge lock before IRQ reenable");
 	check(fixture.notify_wait==ETIMEDOUT,
