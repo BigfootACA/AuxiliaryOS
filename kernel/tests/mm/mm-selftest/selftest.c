@@ -131,6 +131,7 @@ static int mm_self_test(void){
 	test_mlock_range_scope();
 	test_memtest();
 	mm_test_printk_latency();
+	test_workingset();
 	mm_page_dump();
 	mm_slab_dump();
 	vmalloc_dump();

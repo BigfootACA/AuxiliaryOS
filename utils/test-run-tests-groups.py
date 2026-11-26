@@ -287,6 +287,10 @@ expect_in irq-smp4 "$LOGDIR/all-smp4.log" '[0-9]+ interrupts serviced, 0 spuriou
                 self.run_shell(f'RUN_GROUP_LIST=({group}); group_runs_case {case} && '
                                '! group_runs_case kconf')
 
+    def test_workingset_group_is_explicit(self):
+        self.assertIn('if group_selected workingset;then', SOURCE)
+        self.assertNotIn('if [ "${RUN_TEST_GROUPS:-all}" != all ];then', SOURCE)
+
     def test_alias_selection_does_not_reenter_lookup(self):
         self.run_shell('FUNCNEST=2; RUN_GROUP_LIST=(gesture); '
                        'group_runs_case gesture2 && '
@@ -316,7 +320,6 @@ expect_in irq-smp4 "$LOGDIR/all-smp4.log" '[0-9]+ interrupts serviced, 0 spuriou
                                  ('verbose', 'all-smp4')]:
             self.assertEqual(self.run_shell(f'LOGDIR=/logs; expected_log {expected} /logs/{legacy}.log'),
                              f'/logs/{expected}.log')
-
     def test_registration_and_logs(self):
         self.run_shell('RUN_GROUP_LIST=(all); CASE_REGISTRY=(); '
                        'register_case all-smp1; register_case memtestdbg; '

@@ -556,6 +556,7 @@ VALID_GROUPS="$VALID_GROUPS backlight"
 VALID_GROUPS="$VALID_GROUPS standby"
 VALID_GROUPS="$VALID_GROUPS remoteproc-reference"
 VALID_GROUPS="$VALID_GROUPS battstats trace pdeath pdeath-zombie"
+VALID_GROUPS="$VALID_GROUPS workingset"
 
 validate_group_registry(){
 	local name base
@@ -4929,6 +4930,13 @@ esac
 expect_in "private-file-access" "$LOGDIR/private-file-access.log" \
 	'private file access self test done: [1-9][0-9]* passed, 0 failed' \
 	"kernel user access paths read private file contents"
+
+if group_selected workingset;then
+	run_case "workingset" 1 yes "loglevel=6 mm_selftest kernel_only_test"
+	expect_in "workingset" "$LOGDIR/workingset.log" \
+		'memory management self test done: [1-9][0-9]* passed, 0 failed' \
+		"page cache shadow refault accounting and promotion pass"
+fi
 
 run_case "busctl-scale" 1 yes "loglevel=6 rdinit=/bin/busctl-scale-selftest poweroff_after_test"
 expect_in "busctl-scale" "$LOGDIR/busctl-scale.log" \
