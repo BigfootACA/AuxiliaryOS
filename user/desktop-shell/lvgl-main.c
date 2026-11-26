@@ -32,6 +32,7 @@
 #include<gui/i18n.h>
 #include<gui/image.h>
 #include<gui/image-client.h>
+#include"../gui/lvgl-gfx2d.h"
 #include<gui/wm-client.h>
 #include<sys/mman.h>
 #include<errno.h>
@@ -937,8 +938,7 @@ static void shell_poll_wallpaper_power(shell_state*state,uint64_t now){
 		now<state->wallpaper_power_poll_ms))return;
 	state->wallpaper_power_poll_ms=now+SHELL_WALLPAPER_POWER_POLL_MS;
 	state->wallpaper_thermal_throttled=shell_wallpaper_thermal_throttled(NULL);
-	state->wallpaper_display_on=shell_wallpaper_display_on(NULL)&&
-		shell_wallpaper_display_on_bus(gui_bus());
+	state->wallpaper_display_on=shell_wallpaper_display_on_bus(gui_bus(),state->output);
 }
 
 static void shell_refresh_clock_text(void){
@@ -1613,7 +1613,7 @@ static bool shell_wallpaper_override(shell_prefs*prefs){
 
 static int shell_refresh_wallpaper(shell_state*state){
 	gui_wallpaper_state wallpaper;
-	lv_obj_t*screen,*next=NULL,*old;
+	lv_obj_t*screen,*next=NULL;
 	const lv_image_dsc_t*source;
 	int bus;
 	if(!state||(bus=gui_bus())<0||gui_wallpaper_read(bus,&wallpaper)<0)return -1;
@@ -1621,6 +1621,13 @@ static int shell_refresh_wallpaper(shell_state*state){
 		&state->prefs,wallpaper.image,wallpaper.preset)<0)return -1;
 	if(!state->window)return 0;
 	state->wallpaper_runtime=(shell_wallpaper_runtime){0};
+	if(state->wallpaper_object){
+		const lv_image_dsc_t*old=(const lv_image_dsc_t*)lv_image_get_src(state->wallpaper_object);
+		aux_lv_gfx2d_release_image(aux_lv_window_display(state->window),old?old->data:NULL);
+		lv_obj_del(state->wallpaper_object);
+		state->wallpaper_object=NULL;
+	}
+	shell_wallpaper_release();
 	screen=(lv_obj_t*)aux_lv_window_screen(state->window);
 	if(!screen)return -1;
 	source=shell_wallpaper_image(
@@ -1637,10 +1644,8 @@ static int shell_refresh_wallpaper(shell_state*state){
 		lv_obj_align(next,LV_ALIGN_TOP_LEFT,0,0);
 		lv_obj_move_to_index(next,0);
 	}
-	old=state->wallpaper_object;
 	state->wallpaper_object=next;
 	lv_obj_set_style_bg_color(screen,state->theme.background,0);
-	if(old)lv_obj_del(old);
 	return 0;
 }
 
@@ -1648,8 +1653,7 @@ static int shell_refresh_live_wallpaper(shell_state*state,uint64_t now_ms){
 	const lv_image_dsc_t*source;
 	shell_wallpaper_power_state power;
 	unsigned step;
-	if(!state||state->prefs.wallpaper!=SHELL_PREFS_WALLPAPER_LIVE||
-		!state->window||!state->wallpaper_object)return 0;
+	if(!state||state->prefs.wallpaper!=SHELL_PREFS_WALLPAPER_LIVE||!state->window)return 0;
 	if(state->locked){
 		state->wallpaper_runtime.next_frame_ms=0;
 		return 0;
@@ -1662,12 +1666,33 @@ static int shell_refresh_live_wallpaper(shell_state*state,uint64_t now_ms){
 		.display_on=state->wallpaper_display_on,
 	};
 	step=shell_wallpaper_runtime_step(&state->wallpaper_runtime,now_ms,&power);
-	if(!(step&SHELL_WALLPAPER_STEP_DRAW))return 0;
+	if(!(step&SHELL_WALLPAPER_STEP_DRAW)){
+		if((step&SHELL_WALLPAPER_STEP_PAUSED)&&state->wallpaper_object){
+			const lv_image_dsc_t*old=(const lv_image_dsc_t*)lv_image_get_src(state->wallpaper_object);
+			aux_lv_gfx2d_release_image(aux_lv_window_display(state->window),old?old->data:NULL);
+			lv_obj_del(state->wallpaper_object);
+			state->wallpaper_object=NULL;
+			shell_wallpaper_release();
+		}
+		return 0;
+	}
 	source=shell_wallpaper_image_at(
 		state->prefs.wallpaper,state->prefs.theme,state->width,state->height,
 		now_ms,false
 	);
 	if(!source)return -1;
+	if(!state->wallpaper_object){
+		lv_obj_t*screen=(lv_obj_t*)aux_lv_window_screen(state->window);
+		if(!screen)return -1;
+		state->wallpaper_object=lv_image_create(screen);
+		if(!state->wallpaper_object)return -1;
+		lv_obj_set_size(state->wallpaper_object,(int32_t)state->width,(int32_t)state->height);
+		lv_image_set_inner_align(state->wallpaper_object,LV_IMAGE_ALIGN_STRETCH);
+		lv_obj_add_flag(state->wallpaper_object,LV_OBJ_FLAG_IGNORE_LAYOUT);
+		lv_obj_clear_flag(state->wallpaper_object,LV_OBJ_FLAG_CLICKABLE);
+		lv_obj_align(state->wallpaper_object,LV_ALIGN_TOP_LEFT,0,0);
+		lv_obj_move_to_index(state->wallpaper_object,0);
+	}
 	lv_image_set_src(state->wallpaper_object,source);
 	lv_obj_invalidate(state->wallpaper_object);
 	if(step&SHELL_WALLPAPER_STEP_PRESENT){

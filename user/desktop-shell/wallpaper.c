@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include "wallpaper.h"
+#include <gui/live-wallpaper-client.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stddef.h>
@@ -23,6 +24,9 @@ static int wallpaper_cached_kind=-1;
 static uint32_t wallpaper_cached_w;
 static uint32_t wallpaper_cached_h;
 static uint64_t wallpaper_cached_frame;
+static live_wallpaper_client wallpaper_renderer={.bus=-1};
+static bool wallpaper_renderer_open;
+void shell_wallpaper_release(void);
 
 int shell_wallpaper_apply_service_state(
 	shell_prefs*prefs,bool image,shell_prefs_wallpaper preset
@@ -165,33 +169,30 @@ bool shell_wallpaper_display_on(const char*root){
 	return !found||!off;
 }
 
-bool shell_wallpaper_display_on_bus(int bus){
-	ipcbus_result listing={0};
-	bool found=false,on=true;
-	if(bus<0||ipcbus_list(bus,"/kernel/display/framebuffer",&listing)<0)
-		return true;
-	if(listing.status>=0)for(size_t index=0;
-		index<ipcbus_view_count(listing.value);index++){
-		ipcbus_view item=ipcbus_view_at(listing.value,index);
-		const char*name=ipcbus_view_string(
-			ipcbus_view_get(item,"name"),NULL
-		);
-		const char*path=ipcbus_view_string(
-			ipcbus_view_get(item,"path"),NULL
-		);
-		ipcbus_result state={0};
-		bool blanked;
-		if(!name||strcmp(name,"State")||!path||
-			ipcbus_read_property(bus,path,"State",&state)<0)continue;
-		if(state.status<0||!ipcbus_view_bool(
-			ipcbus_view_get(state.value,"blanked"),&blanked
-		)){ipcbus_result_release(bus,&state);continue;}
-		found=true;
-		if(blanked)on=false;
+bool shell_wallpaper_display_on_bus(int bus,unsigned output){
+	ipcbus_result state={.timeout_ms=50};
+	char path[96];
+	int written;
+	bool on;
+	if(bus<0)return true;
+	written=snprintf(path,sizeof(path),"/kernel/display/output%u",output);
+	if(written<0||(size_t)written>=sizeof(path)||
+		ipcbus_read_property(bus,path,"Power",&state)<0)return true;
+	if(state.status<0){
 		ipcbus_result_release(bus,&state);
+		return true;
 	}
-	ipcbus_result_release(bus,&listing);
-	return !found||on;
+	if(!ipcbus_view_bool(ipcbus_view_get(state.value,"power_on"),&on)){
+		ipcbus_result_release(bus,&state);
+		return true;
+	}
+	ipcbus_result_release(bus,&state);
+	return on;
+}
+
+bool shell_wallpaper_display_power_view(ipcbus_view value){
+	bool on;
+	return ipcbus_view_bool(ipcbus_view_get(value,"power_on"),&on)&&on;
 }
 
 void shell_wallpaper_event_handle(
@@ -278,12 +279,14 @@ static void wallpaper_put(uint32_t x,uint32_t y,wallpaper_rgb color){
 }
 
 static int wallpaper_render(
-	shell_prefs_wallpaper kind,uint32_t width,uint32_t height,uint32_t phase
+	shell_prefs_wallpaper kind,uint32_t width,uint32_t height
 ){
 	wallpaper_rgb top,bottom,glow_a,glow_b;
 	size_t stride,bytes;
 	uint32_t x,y;
 	if(!width||!height)return -1;
+	/* Live pixels are produced by live-wallpaperd, never on the shell thread. */
+	if(kind==SHELL_PREFS_WALLPAPER_LIVE)return -1;
 	if(width>UINT16_MAX||height>UINT16_MAX)return -1;
 	stride=(size_t)width*4U;
 	if(stride>UINT16_MAX||stride>UINT32_MAX/height||stride>SIZE_MAX/height)return -1;
@@ -306,18 +309,9 @@ static int wallpaper_render(
 			uint32_t second_x=width*4U/5U,second_y=height*2U/3U;
 			uint32_t first=wallpaper_blob(x,y,first_x,first_y,radius);
 			uint32_t second=wallpaper_blob(x,y,second_x,second_y,radius);
-			uint32_t motion=(x*3U+y*2U+phase*5U)&UINT8_MAX;
 			wallpaper_rgb color=wallpaper_lerp(row,glow_b,
-				kind==SHELL_PREFS_WALLPAPER_LIVE?((ht/12U+motion/4U)&UINT8_MAX):ht/12U
+					ht/12U
 			);
-			if(kind==SHELL_PREFS_WALLPAPER_LIVE){
-				first_x=width/5U+(phase*width/3U)/UINT8_MAX;
-				first_y=height/3U+(phase*height/5U)/UINT8_MAX;
-				second_x=width*4U/5U-(phase*width/4U)/UINT8_MAX;
-				second_y=height*2U/3U-(phase*height/6U)/UINT8_MAX;
-				first=wallpaper_blob(x,y,first_x,first_y,radius);
-				second=wallpaper_blob(x,y,second_x,second_y,radius);
-			}
 			color=wallpaper_lerp(color,glow_a,first/3U);
 			color=wallpaper_lerp(color,glow_b,second/4U);
 			wallpaper_put(x,y,color);
@@ -350,6 +344,44 @@ const lv_image_dsc_t *shell_wallpaper_image_at(
 	shell_prefs_wallpaper kind=wallpaper_resolve(wallpaper,theme);
 	uint64_t frame=0;
 	if(kind==SHELL_PREFS_WALLPAPER_SOLID)return NULL;
+	if(kind==SHELL_PREFS_WALLPAPER_LIVE){
+		size_t bytes=0;
+		if(power_save)return NULL;
+		if(!wallpaper_renderer_open){
+			if(live_wallpaper_client_open(&wallpaper_renderer)<0)return NULL;
+			wallpaper_renderer_open=true;
+		}
+		if(width>UINT16_MAX||height>UINT16_MAX||
+			(size_t)width>SIZE_MAX/(size_t)height/4U)return NULL;
+		bytes=(size_t)width*height*4U;
+		if(bytes>wallpaper_capacity){
+			uint8_t*next=realloc(wallpaper_pixels,bytes);
+			if(!next)return NULL;
+			wallpaper_pixels=next,wallpaper_capacity=bytes;
+		}
+		if(live_wallpaper_client_render(&wallpaper_renderer,width,height,
+			now_ms/SHELL_WALLPAPER_LIVE_FRAME_MS,wallpaper_pixels,
+			wallpaper_capacity,&bytes)<0){
+			wallpaper_renderer.timeouts++;
+			if(wallpaper_renderer.timeouts>=3){
+				live_wallpaper_client_close(&wallpaper_renderer);
+				wallpaper_renderer_open=false;
+			}
+				shell_wallpaper_release();
+				return NULL;
+		}
+		wallpaper_renderer.timeouts=0;
+		wallpaper_w=width;
+		wallpaper_dsc.header.magic=LV_IMAGE_HEADER_MAGIC;
+		wallpaper_dsc.header.cf=LV_COLOR_FORMAT_XRGB8888;
+		wallpaper_dsc.header.flags=0;
+		wallpaper_dsc.header.w=width,wallpaper_dsc.header.h=height;
+		wallpaper_dsc.header.stride=(uint16_t)(width*4U);
+		wallpaper_dsc.header.reserved_2=0;
+		wallpaper_dsc.data_size=(uint32_t)bytes;
+		wallpaper_dsc.data=wallpaper_pixels;
+		return &wallpaper_dsc;
+	}
 	if(kind==SHELL_PREFS_WALLPAPER_LIVE&&!power_save)
 		frame=now_ms/SHELL_WALLPAPER_LIVE_FRAME_MS;
 	if(wallpaper_cached_kind==(int)kind&&
@@ -357,10 +389,24 @@ const lv_image_dsc_t *shell_wallpaper_image_at(
 		wallpaper_cached_frame==frame&&
 		wallpaper_dsc.data)
 		return &wallpaper_dsc;
-	if(wallpaper_render(kind,width,height,(uint32_t)(frame&UINT8_MAX))<0)return NULL;
+	if(wallpaper_render(kind,width,height)<0)return NULL;
 	wallpaper_cached_kind=(int)kind;
 	wallpaper_cached_w=width;
 	wallpaper_cached_h=height;
 	wallpaper_cached_frame=frame;
 	return &wallpaper_dsc;
 }
+
+void shell_wallpaper_release(void){
+	if(wallpaper_renderer_open){
+		live_wallpaper_client_close(&wallpaper_renderer);
+		wallpaper_renderer_open=false;
+	}
+	free(wallpaper_pixels);
+	wallpaper_pixels=NULL,wallpaper_capacity=0,wallpaper_w=0;
+	wallpaper_dsc=(lv_image_dsc_t){0};
+	wallpaper_cached_kind=-1,wallpaper_cached_w=0,wallpaper_cached_h=0;
+	wallpaper_cached_frame=0;
+}
+
+size_t shell_wallpaper_resource_bytes(void){return wallpaper_capacity;}

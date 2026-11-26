@@ -3,6 +3,7 @@
 
 #define TAG "qcom-dsi"
 #include"qcom-dsi-host.h"
+#include<kernel/interaction/display/display-frame.h>
 #include<errno.h>
 #include<string.h>
 #include<libfdt.h>
@@ -158,6 +159,7 @@ static int dsi_bridge_enable(display_bridge *bridge, const display_timing *mode)
 		dsi_link_unlock();
 	}
 	if (!r && !dsi_link_lock()) {
+		(void)display_frame_power_set(d->dev,true);
 		dsi_log_ready_state(d);
 		dsi_log_ready_state(peer);
 		dsi_link_unlock();
@@ -211,6 +213,8 @@ int dsi_bridge_stop(qcom_dsi *d)
 		d->panel_cleanup_pending = true;
 		dsi_link_unlock();
 	}
+	if (!r)
+		(void)display_frame_power_set(d->dev,false);
 	return r;
 }
 

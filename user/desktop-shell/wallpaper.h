@@ -59,7 +59,10 @@ extern unsigned shell_wallpaper_runtime_step(
 /* Read Linux thermal, framebuffer and backlight state; missing sysfs is benign. */
 extern bool shell_wallpaper_thermal_throttled(const char*root);
 extern bool shell_wallpaper_display_on(const char*root);
-extern bool shell_wallpaper_display_on_bus(int bus);
+extern bool shell_wallpaper_display_on_bus(int bus,unsigned output);
+extern bool shell_wallpaper_display_power_view(ipcbus_view value);
+extern void shell_wallpaper_release(void);
+extern size_t shell_wallpaper_resource_bytes(void);
 
 /* Apply service state without loading or saving the wider shell preferences. */
 extern int shell_wallpaper_apply_service_state(

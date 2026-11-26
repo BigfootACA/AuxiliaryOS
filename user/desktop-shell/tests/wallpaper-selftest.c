@@ -53,8 +53,6 @@ int main(void){
 		SHELL_PREFS_WALLPAPER_AURORA,SHELL_PREFS_THEME_DARK,3840,2160
 	);
 	const lv_image_dsc_t*again;
-	const lv_image_dsc_t*live;
-	uint32_t live_hash,paused_hash;
 	shell_prefs_init(&service_prefs);
 	service_prefs.mode=SHELL_PREFS_MODE_MOBILE;
 	check(shell_wallpaper_apply_service_state(
@@ -109,25 +107,35 @@ int main(void){
 		!shell_wallpaper_power_save(true,false,21)&&
 		shell_wallpaper_power_save(true,false,20),
 		"live wallpaper power saving only pauses for an unplugged low battery");
-	live=shell_wallpaper_image_at(
+	check(!shell_wallpaper_image_at(
 		SHELL_PREFS_WALLPAPER_LIVE,SHELL_PREFS_THEME_DARK,320,180,0,false
-	);
-	live_hash=image_checksum(live);
-	check(live&&live_hash&&image_checksum(shell_wallpaper_image_at(
-		SHELL_PREFS_WALLPAPER_LIVE,SHELL_PREFS_THEME_DARK,320,180,200,false
-	))!=live_hash,
-		"live wallpaper draws a different frame as time advances");
-	paused_hash=image_checksum(shell_wallpaper_image_at(
-		SHELL_PREFS_WALLPAPER_LIVE,SHELL_PREFS_THEME_DARK,320,180,1000,true
-	));
-	check(paused_hash&&image_checksum(shell_wallpaper_image_at(
-		SHELL_PREFS_WALLPAPER_LIVE,SHELL_PREFS_THEME_DARK,320,180,2000,true
-	))==paused_hash,
-		"power saving freezes live wallpaper frames");
-	check(image_checksum(shell_wallpaper_image_at(
-		SHELL_PREFS_WALLPAPER_LIVE,SHELL_PREFS_THEME_DARK,320,180,2200,false
-	))!=paused_hash,
-		"live wallpaper resumes after power saving ends");
+	)&&shell_wallpaper_resource_bytes()==0,
+		"the shell never renders live pixels inline when the isolated renderer is absent");
+	shell_wallpaper_release();
+	check(shell_wallpaper_resource_bytes()==0,
+		"renderer teardown releases the wallpaper CPU backing");
+	{
+		ipcbus_writer power;
+		const void*data;
+		size_t length;
+		ipcbus_view value;
+		ipcbus_writer_init(&power,NULL,0);
+		ipcbus_write_map_begin(&power); ipcbus_write_key(&power,"power_on");
+		ipcbus_write_bool(&power,true); ipcbus_write_map_end(&power);
+		check(!ipcbus_writer_finish(&power,&data,&length)&&
+			shell_wallpaper_display_power_view(
+				value=ipcbus_view_root(data,length,NULL)),
+			"output power state accepts an explicit on transition");
+		ipcbus_writer_fini(&power);
+		ipcbus_writer_init(&power,NULL,0);
+		ipcbus_write_map_begin(&power); ipcbus_write_key(&power,"power_on");
+		ipcbus_write_bool(&power,false); ipcbus_write_map_end(&power);
+		check(!ipcbus_writer_finish(&power,&data,&length)&&
+			!shell_wallpaper_display_power_view(
+				ipcbus_view_root(data,length,NULL)),
+			"output power state rejects an explicit off transition");
+		ipcbus_writer_fini(&power);
+	}
 	{
 		shell_wallpaper_power_state power={
 			.battery_present=true,.charging=false,.percent=80,
@@ -215,7 +223,7 @@ int main(void){
 		check(!setup&&!shell_wallpaper_thermal_throttled(root)&&
 			shell_wallpaper_display_on(root),
 			"malformed optional Linux power state fails open without drawing a false pause");
-		check(shell_wallpaper_display_on_bus(-1),
+		check(shell_wallpaper_display_on_bus(-1,0),
 			"an unavailable display bus does not pause wallpaper updates");
 		snprintf(path,sizeof(path),"%s/class/graphics/fb0/blank",root);
 		(void)unlink(path);

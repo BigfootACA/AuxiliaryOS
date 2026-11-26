@@ -1086,6 +1086,20 @@ int aux_lv_gfx2d_flush(void*display){
 	return 0;
 }
 
+void aux_lv_gfx2d_release_image(void*display,const void*data){
+	if(!unit||!data)return;
+	for(aux_gfx_target*t=unit->targets;t;t=t->next)if(t->display==display){
+		if(flush_target(t)<0)return;
+		for(unsigned i=0;i<CACHE_SIZE;i++)if(t->images[i].key==data){
+			if(t->images[i].bo.id)(void)gui_gfx2d_bo_release(t->client,&t->images[i].bo);
+			if(t->images[i].raw.id)(void)gui_gfx2d_bo_release(t->client,&t->images[i].raw);
+			free(t->images[i].shadow);
+			t->images[i]=(aux_gfx_image){0};
+		}
+		return;
+	}
+}
+
 static int32_t destroy(lv_draw_unit_t*base){
 	aux_gfx_unit*u=(aux_gfx_unit*)base;
 	for(unsigned i=0;i<u->software_count;i++)u->software[i].base->dispatch_cb=u->software[i].dispatch;

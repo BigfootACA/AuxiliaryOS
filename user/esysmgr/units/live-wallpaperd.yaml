@@ -1,0 +1,23 @@
+name: live-wallpaperd
+type: service
+description: Isolated live wallpaper renderer
+after:
+  - confd
+wanted-by:
+  - user
+before:
+  - desktop-session
+restart:
+  mode: always
+  delay: 1
+  limit: 0
+service:
+  mode: foreground
+  security:
+    role: service
+  bus-own: [/desktop/live-wallpaper]
+  startup-pipe: true
+  console: log
+  actions:
+    start:
+      command: /bin/desktopd live-wallpaperd

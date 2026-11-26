@@ -133,6 +133,8 @@ target-user-desktop-shell-wallpaper-selftest += \
 target-user-desktop-shell-wallpaper-selftest += \
 	$(O)/user/gui/shell-prefs.c.o
 target-user-desktop-shell-wallpaper-selftest += \
+	$(O)/user/libgui.so
+target-user-desktop-shell-wallpaper-selftest += \
 	$(O)/user/libconf.so
 
 target-flags-user-desktop-shell-tests-wallpaper-selftest.c.o += \

@@ -13,6 +13,7 @@ int wallpaperd_main(int argc,char**argv);
 int assistive_applet_main(int argc,char**argv);
 int open_main(int argc,char**argv);
 int app_registry_main(int argc,char**argv);
+int live_wallpaperd_main(int argc,char**argv);
 
 static const multicall_applet applets[]={
 	{"desktop-session",desktop_session_main},
@@ -27,6 +28,7 @@ static const multicall_applet applets[]={
 	{"assistive",assistive_applet_main},
 	{"open",open_main},
 	{"app-registry",app_registry_main},
+	{"live-wallpaperd",live_wallpaperd_main},
 	{NULL,NULL},
 };
 

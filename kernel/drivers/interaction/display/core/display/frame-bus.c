@@ -92,6 +92,7 @@ static void frame_bus_timing(ipcbus_writer*w,const display_frame_state*state){
 	frame_bus_number(w,"target_rate",state->rate_millihz);
 	frame_bus_number(w,"done_count",state->done_count);
 	frame_bus_number(w,"done_ns",state->done_ns);
+	frame_bus_number(w,"power_generation",state->power_generation);
 	ipcbus_write_key(w,"source");
 	ipcbus_write_string(w,frame_source_name(state->source));
 	ipcbus_write_key(w,"clock");
@@ -100,6 +101,8 @@ static void frame_bus_timing(ipcbus_writer*w,const display_frame_state*state){
 	ipcbus_write_bool(w,state->source==DISPLAY_FRAME_TE||state->source==DISPLAY_FRAME_VBLANK);
 	ipcbus_write_key(w,"connected");
 	ipcbus_write_bool(w,state->connected);
+	ipcbus_write_key(w,"power_on");
+	ipcbus_write_bool(w,state->power_on);
 	frame_bus_number(w,"error",state->error);
 }
 
@@ -531,6 +534,7 @@ static int frame_bus_add(device*dev){
 	PROPERTY("VrrCapable","vrr_capable");
 	PROPERTY("VrrMinRate","vrr_min_millihz");
 	PROPERTY("VrrMaxRate","vrr_max_millihz");
+	PROPERTY("Power","power_on");
 #undef PROPERTY
 	if(r){frame_bus_release(output);return r;}
 	mutex_lock_uninterruptible(&frame_bus_lock);

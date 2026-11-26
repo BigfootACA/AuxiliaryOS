@@ -18,6 +18,7 @@
 #include<kernel/video/screen.h>
 #include<kernel/task/task.h>
 #include<kernel/interaction/display/display-core.h>
+#include<kernel/interaction/display/display-frame.h>
 #include "fbdev.h"
 
 /* How long a read or write waits for a composition or mode change to let the buffer go. */
@@ -339,7 +340,10 @@ int fbdev_blank(fbdev*fb,bool blank){
 	state=info.state;
 	state.visible=!blank;
 	if(!(r=display_layer_set_owned_state(fb->layer,&state,fb)))r=fbdev_refresh(fb);
-	if(!r)fb->blanked=blank;
+	if(!r){
+		fb->blanked=blank;
+		(void)display_frame_power_set(fb->display,!blank);
+	}
 out:
 	mutex_unlock(&fb->lock);
 	return r;

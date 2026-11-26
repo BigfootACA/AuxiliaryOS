@@ -96,7 +96,8 @@ int display_frame_init(display_device*display){
 	struct display_frame_clock*clock=zalloc(sizeof(*clock));
 	if(!clock)return ENOMEM;
 	spinlock_init(&clock->lock);
-	clock->state.generation=1,clock->state.connected=true;
+	clock->state.generation=1,clock->state.power_generation=1;
+	clock->state.connected=true,clock->state.power_on=true;
 	clock->state.rate_millihz=display->modes[display->current_mode].refresh_millihz;
 	clock->state.mode_id=display->modes[display->current_mode].id;
 	INIT_WORK(&clock->work,frame_work);
@@ -153,6 +154,24 @@ int display_frame_get(device*dev,display_frame_state*state){
 	*state=clock->state;
 	spinlock_unlock_irqrestore(&clock->lock,flags);
 	return state->connected?0:ENODEV;
+}
+
+int display_frame_power_set(device*dev,bool on){
+	display_device*display=display_from_device(dev);
+	struct display_frame_clock*clock=display?display->frame_clock:NULL;
+	if(!clock)return ENODEV;
+	uintn_t flags=spinlock_lock_irqsave(&clock->lock);
+	if(clock->state.power_on==on){
+		spinlock_unlock_irqrestore(&clock->lock,flags);
+		return 0;
+	}
+	clock->state.power_on=on;
+	if(!++clock->state.power_generation)clock->state.power_generation=1;
+	clock->state.generation++;
+	frame_advance(clock);
+	spinlock_unlock_irqrestore(&clock->lock,flags);
+	queue_work(system_wq,&clock->work);
+	return 0;
 }
 
 int display_frame_listen(device*dev,display_frame_listener*listener){

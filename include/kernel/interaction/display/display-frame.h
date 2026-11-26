@@ -21,10 +21,11 @@ typedef enum display_frame_event{
 
 typedef struct display_frame_state{
 	uint64_t generation,sequence,event_sequence,timestamp_ns,done_count,done_ns;
+	uint64_t power_generation;
 	uint32_t rate_millihz,mode_id;
 	display_frame_source source;
 	int error;
-	bool connected;
+	bool connected,power_on;
 }display_frame_state;
 
 typedef struct display_frame_listener display_frame_listener;
@@ -45,6 +46,8 @@ extern int display_frame_request(display_frame_listener*listener,uint64_t genera
 	uint64_t cookie,uint64_t earliest_ns);
 extern void display_frame_cancel(display_frame_listener*listener,uint64_t cookie);
 extern int display_frame_get(device*dev,display_frame_state*state);
+/* Publish the output-specific panel/backlight power state without touching scanout. */
+extern int display_frame_power_set(device*dev,bool on);
 /* IRQ-safe; a timing pulse and completed consumption are separate inputs. */
 extern void display_frame_tick(device*dev,display_frame_source source,uint64_t timestamp_ns);
 extern void display_frame_done(device*dev,uint64_t timestamp_ns,int error);
