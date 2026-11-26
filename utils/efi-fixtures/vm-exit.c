@@ -18,6 +18,9 @@
 #ifndef EFI_VM_PROVIDER_FLOOD
 #define EFI_VM_PROVIDER_FLOOD 0
 #endif
+#ifndef EFI_VM_PROVIDER_BAD_CONTRACT
+#define EFI_VM_PROVIDER_BAD_CONTRACT 0
+#endif
 #ifndef EFI_VM_PROVIDER_CALLS
 #define EFI_VM_PROVIDER_CALLS 1
 #endif
@@ -84,7 +87,11 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 		register uint64_t x8 __asm__("x8")=UINT64_C(132);
 		register uint64_t x9 __asm__("x9")=UINT64_MAX;
 		register uint64_t x10 __asm__("x10")=UINT64_MAX;
-#if EFI_VM_PROVIDER_FLOOD
+#if EFI_VM_PROVIDER_BAD_CONTRACT
+		x8=0;
+		__asm__ volatile("hvc #0xef10":"+r"(x0),"+r"(x8),"+r"(x9),"+r"(x10)::"memory");
+		if(x0!=EFI_INVALID_PARAMETER)return EFI_COMPROMISED_DATA;
+#elif EFI_VM_PROVIDER_FLOOD
 		__asm__ volatile("hvc #0xef10":"+r"(x0),"+r"(x8),"+r"(x9),"+r"(x10)::"memory");
 #else
 		__asm__ volatile("hvc #0":"+r"(x0),"+r"(x8),"+r"(x9),"+r"(x10)::"memory");

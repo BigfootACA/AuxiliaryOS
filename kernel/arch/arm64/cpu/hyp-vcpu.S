@@ -18,6 +18,7 @@
 	(1<<5)|(1<<4)|(1<<3)|(1<<2)|(1<<1)|(1<<0))
 #define GUEST_CPTR ((1<<30)|(1<<20)|(1<<13)|(1<<12)|(1<<9)|(1<<8)|0xff)
 #define HCR_TPU_BIT 24
+#define GUEST_PMUSERENR 1
 #define GUEST_MDCR ((1<<27)|(1<<19)|(1<<14)|(1<<11)|(1<<10)|(1<<9)|(1<<8)|(1<<6)|(1<<5))
 #define MDCR_TDE (1<<8)
 #define GUEST_ICH_HCR ((1<<14)|(1<<12)|(1<<11)|(1<<10))
@@ -304,6 +305,7 @@ hyp_vcpu_run_common:
 	save_hyp hstr_el2, NHYP_HSTR
 	save_hyp mdscr_el1, NHYP_MDSCR
 	save_hyp pmuserenr_el0, NHYP_PMUSER
+	save_hyp pmselr_el0, NHYP_PMSELR
 	tst x22, #NFEAT_NV_FAULT_TRAPS
 	b.eq .Lvcpu_save_no_fault_traps
 	save_hyp S3_4_C1_C1_4, NHYP_HFGRTR
@@ -361,9 +363,11 @@ hyp_vcpu_run_common:
 .Lvcpu_debug_trap:
 	msr mdcr_el2, x1
 	/* Keep physical EL0 PMU access enabled only so MDCR_EL2.TPM can
-	 * deliver it to this EL2 bank; the frontend owns the guest view. */
-	mov x1, #1
+	 * deliver it to this EL2 bank; the frontend owns the guest view.
+	 * Leave CR/ER clear because QEMU checks them before TPM. */
+	mov x1, #GUEST_PMUSERENR
 	msr pmuserenr_el0, x1
+	msr pmselr_el0, xzr
 	mov x1, #0xffff
 	msr hstr_el2, x1
 	tst x22, #NFEAT_NV_FAULT_TRAPS
@@ -431,8 +435,12 @@ hyp_vcpu_run_common:
 	and x3, x3, x4
 	cmp x3, x4
 	b.ne .Lvcpu_pou_ready
-	/* S1/S2 checks apply to VA operations. All-I invalidation uses the
-	 * installed guest VMID and HCR.FB, as in the trapped path. */
+	/* As in KVM's HCR_GUEST_FLAGS, VA maintenance uses the guest VMID and
+	 * the installed S1/S2 tables. An IPA outside the guest's Stage-2
+	 * mapping faults before any physical cache line is touched; no TPU
+	 * domain restriction is needed. IC IALLU is local to this PE. The
+	 * broadcast IC IALLUIS form affects instruction caches across the
+	 * inner-shareable domain but cannot expose another agent's data. */
 	bic x1, x1, #(1<<HCR_TPU_BIT)
 .Lvcpu_pou_ready:
 	tbz x2, #NRUN_NV_EL2_BIT, .Lvcpu_hcr_ready

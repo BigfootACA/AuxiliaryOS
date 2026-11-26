@@ -32,5 +32,13 @@ struct arm64_guest_machine{
 extern int arm64_guest_machine_timer(arm64_guest_machine*machine,arm64_native_state*state);
 extern int arm64_guest_machine_sysreg(arm64_guest_machine*machine,arm64_native_state*state,uint64_t esr);
 extern int arm64_guest_machine_mmio(arm64_guest_machine*machine,arm64_native_state*state,const virt_exit*exit);
+extern int arm64_guest_machine_undefined(arm64_native_state*state);
+/* Handle one trapped PMU register. Returns zero after emulating it or
+ * injecting the architectural undefined exception, or ENOENT if the encoding
+ * is not in the PMU register space.
+ */
+extern int arm64_guest_pmu_access(
+	arm64_emulated_pmu*pmu,arm64_native_state*state,uint16_t reg,unsigned rt,bool write
+);
 
 #endif

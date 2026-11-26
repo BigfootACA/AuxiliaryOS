@@ -142,10 +142,13 @@ int arm64_guest_machine_start(arm64_guest_machine*machine,const arm64_emulated_p
 	machine->pmu=*pmu;
 	arm64_native_debug*bank=&machine->debug_bank;
 	bank->id=arm64_native_debug_id();
-	if(!bank->id)return 0;
-	int error=virt_vcpu_set_state_group(machine->cpu,VIRT_STATE_GROUP_ARM64_DEBUG,bank,sizeof(*bank));
-	if(error)bank->id=0;
-	else arm64_guest_cpu_set_debug_id(machine->model,bank->id);
+	int error=0;
+	if(bank->id){
+		error=virt_vcpu_set_state_group(machine->cpu,VIRT_STATE_GROUP_ARM64_DEBUG,bank,sizeof(*bank));
+		if(error)bank->id=0;
+		else arm64_guest_cpu_set_debug_id(machine->model,bank->id);
+	}
+	arm64_guest_cpu_set_pmu_id(machine->model);
 	return error==ENOTSUP?0:error;
 }
 
@@ -171,7 +174,7 @@ static void log_rejected_trap(arm64_guest_machine*machine,const char*kind,const 
 			(unsigned long long)state->x[0]);
 }
 
-static int forward_breakpoint(arm64_native_state*state,uint64_t esr){
+static int forward_exception(arm64_native_state*state,uint64_t esr,bool require_base){
 	uint64_t offset,base=state->sys[NATIVE_VBAR];
 	switch(state->pstate&31){
 		case ARM64_NATIVE_PSTATE_EL0:offset=ARM64_EMULATED_LOWER_A64_SYNC;break;
@@ -179,13 +182,25 @@ static int forward_breakpoint(arm64_native_state*state,uint64_t esr){
 		case ARM64_NATIVE_PSTATE_EL1H:offset=ARM64_EMULATED_SPX_SYNC;break;
 		default:return EINVAL;
 	}
-	if(!base||(base&(ARM64_EMULATED_VECTOR_ALIGNMENT-1))||base>UINT64_MAX-offset)return EACCES;
+	if((require_base&&!base)||(base&(ARM64_EMULATED_VECTOR_ALIGNMENT-1))||base>UINT64_MAX-offset)return EACCES;
 	state->sys[NATIVE_ESR]=esr;
 	state->sys[NATIVE_ELR]=state->pc;
 	state->sys[NATIVE_SPSR]=state->pstate;
 	state->pstate=(state->pstate&ARM64_EMULATED_NZCV_MASK)|ARM64_EMULATED_DAIF_MASK|ARM64_NATIVE_PSTATE_EL1H;
 	state->pc=base+offset;
 	return 0;
+}
+
+static int forward_breakpoint(arm64_native_state*state,uint64_t esr){
+	return forward_exception(state,esr,true);
+}
+
+int arm64_guest_machine_undefined(arm64_native_state*state){
+	/* An AArch64 undefined instruction reports EC=0x00 with IL=1 and
+	 * leaves ELR pointing at the faulting word.
+	 */
+	uint64_t esr=((uint64_t)ESR_EC_UNKNOWN<<26)|(UINT64_C(1)<<25);
+	return forward_exception(state,esr,false);
 }
 
 int arm64_guest_machine_run(

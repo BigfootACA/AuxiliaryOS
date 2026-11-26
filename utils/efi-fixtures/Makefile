@@ -35,6 +35,10 @@ $(O)/utils/efi-fixtures/vm-provider-flood.c.o: $(TOPDIR)/utils/efi-fixtures/vm-e
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -DEFI_VM_PROVIDER_EXIT=1 -DEFI_VM_PROVIDER_FLOOD=1 -DEFI_VM_PROVIDER_CALLS=16 -c $< -o $@
 
+$(O)/utils/efi-fixtures/vm-provider-bad.c.o: $(TOPDIR)/utils/efi-fixtures/vm-exit.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_VM_PROVIDER_EXIT=1 -DEFI_VM_PROVIDER_BAD_CONTRACT=1 -c $< -o $@
+
 $(O)/utils/efi-fixtures/device-path-probe.c.o: $(TOPDIR)/utils/efi-fixtures/device-path-probe.c \
 	$(TOPDIR)/include/efi/protocols/device_path_utils.h $(TOPDIR)/include/efi/protocols/device_path_to_text.h \
 	$(TOPDIR)/include/efi/protocols/device_path_from_text.h

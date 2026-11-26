@@ -2,9 +2,12 @@
 
 #define TAG "efi-arm64-pmu-test"
 #include"../../uefi/execution/execution-private.h"
+#include"../../virt/arm64/guest-machine-private.h"
 #include<arch/arm64/emulated-pmu.h>
 #include<kernel/tests/selftest.h>
+#include<reference/esr.h>
 #include<errno.h>
+#include<string.h>
 
 static unsigned passed,failed;
 
@@ -59,9 +62,10 @@ static void model_tests(void){
 	check(read(&first,ARM64_EMULATED_PMOVSSET,27)==ARM64_EMULATED_PMU_CYCLE_MASK,"cycle reset does not clear sticky overflow");
 	check(!arm64_emulated_pmu_write(&first,ARM64_EMULATED_PMOVSCLR,27,ARM64_EMULATED_PMU_CYCLE_MASK),"clear overflow using W1C");
 	check(read(&first,ARM64_EMULATED_PMOVSSET,27)==0,"overflow clears only through status control");
-	uint64_t old_tick=first.last_tick,old_count=first.cycle_count;
-	check(arm64_emulated_pmu_write(&first,ARM64_EMULATED_PMINTENSET,30,ARM64_EMULATED_PMU_CYCLE_MASK)==ENOTSUP&&
-		first.last_tick==old_tick&&first.cycle_count==old_count,"reject unimplemented IRQ delivery without mutating PMU state");
+	check(!arm64_emulated_pmu_write(&first,ARM64_EMULATED_PMINTENSET,30,ARM64_EMULATED_PMU_CYCLE_MASK)&&
+		read(&first,ARM64_EMULATED_PMINTENSET,30)==ARM64_EMULATED_PMU_CYCLE_MASK&&
+		!arm64_emulated_pmu_write(&first,ARM64_EMULATED_PMINTENCLR,30,ARM64_EMULATED_PMU_CYCLE_MASK)&&
+		read(&first,ARM64_EMULATED_PMINTENCLR,30)==0,"PMINTEN exposes only the implemented cycle mask");
 	check(read(&first,ARM64_EMULATED_PMCEID0,27)==0&&read(&first,ARM64_EMULATED_PMCEID1,27)==0,"do not advertise programmable hardware events");
 	check(!arm64_emulated_pmu_init(&first,0,UINT32_MAX,UINT32_MAX),"support maximum32-bit source and cycle frequencies");
 	enable(&first,0);
@@ -74,9 +78,61 @@ static void model_tests(void){
 		read(&first,ARM64_EMULATED_PMOVSSET,UINT64_MAX)==ARM64_EMULATED_PMU_CYCLE_MASK,"long samples preserve modular count and detect multiple wraps");
 }
 
+static void reset_guest_state(arm64_native_state*state,unsigned mode){
+	memset(state,0,sizeof(*state));
+	state->pc=UINT64_C(0x2000);
+	state->pstate=mode;
+	state->sys[NATIVE_VBAR]=UINT64_C(0x8000);
+}
+
+static bool undefined_at(const arm64_native_state*state,uint64_t pc,uint64_t vector){
+	uint64_t esr=state->sys[NATIVE_ESR];
+	return state->pc==vector&&state->sys[NATIVE_ELR]==pc&&
+		((esr>>26)&63)==ESR_EC_UNKNOWN&&(esr&(UINT64_C(1)<<25))&&
+		(state->pstate&31)==ARM64_NATIVE_PSTATE_EL1H;
+}
+
+static void trap_tests(void){
+	const uint16_t pmccntr=ARM64_CPU_SYSREG(3,3,9,13,0);
+	const uint16_t pmxevcntr=ARM64_CPU_SYSREG(3,3,9,13,2);
+	const uint16_t pmevcntr0=ARM64_CPU_SYSREG(3,3,14,8,0);
+	arm64_emulated_pmu pmu;
+	arm64_native_state state;
+	check(!arm64_emulated_pmu_init(&pmu,0,3,1),"initialize guest-visible PMU state");
+	reset_guest_state(&state,ARM64_NATIVE_PSTATE_EL0);
+	state.x[5]=UINT64_C(0xdeadbeef);
+	check(!arm64_guest_pmu_access(&pmu,&state,pmccntr,5,false)&&
+		undefined_at(&state,UINT64_C(0x2000),UINT64_C(0x8400))&&state.x[5]==UINT64_C(0xdeadbeef),
+		"EL0 PMU access with EN clear injects undefined at the guest vector");
+	pmu.user_access=ARM64_EMULATED_PMU_USERENR_EN|ARM64_EMULATED_PMU_USERENR_CR;
+	reset_guest_state(&state,ARM64_NATIVE_PSTATE_EL0);
+	check(!arm64_guest_pmu_access(&pmu,&state,pmccntr,5,false)&&state.pc==UINT64_C(0x2004),
+		"enabled EL0 cycle counter access is emulated without an exception");
+	pmu.user_access=ARM64_EMULATED_PMU_USERENR_EN|ARM64_EMULATED_PMU_USERENR_ER;
+	pmu.selected=0;
+	reset_guest_state(&state,ARM64_NATIVE_PSTATE_EL0);
+	check(!arm64_guest_pmu_access(&pmu,&state,pmxevcntr,5,false)&&
+		undefined_at(&state,UINT64_C(0x2000),UINT64_C(0x8400)),
+		"an unavailable selected event counter injects undefined");
+	reset_guest_state(&state,ARM64_NATIVE_PSTATE_EL1H);
+	check(!arm64_guest_pmu_access(&pmu,&state,pmevcntr0,5,false)&&
+		undefined_at(&state,UINT64_C(0x2000),UINT64_C(0x8200)),
+		"an unsupported programmable counter injects undefined instead of a host error");
+	arm64_emulated_pmu_init(&pmu,0,3,1);
+	check(!arm64_emulated_pmu_write(&pmu,ARM64_EMULATED_PMCR,0,
+		ARM64_EMULATED_PMCR_ENABLE|ARM64_EMULATED_PMCR_DIVIDE|
+		ARM64_EMULATED_PMCR_EXPORT|ARM64_EMULATED_PMCR_RESET_EVENTS|
+		ARM64_EMULATED_PMCR_RESET_CYCLE)&&
+		read(&pmu,ARM64_EMULATED_PMCR,0)==
+		(ARM64_EMULATED_PMCR_ENABLE|ARM64_EMULATED_PMCR_DIVIDE|
+		 ARM64_EMULATED_PMCR_EXPORT|ARM64_EMULATED_PMCR_LONG_CYCLE),
+		"PMCR preserves writable controls, N stays zero, and C/P read as commands");
+}
+
 static int model_selftest(void){
 	passed=failed=0;
 	model_tests();
+	trap_tests();
 	log_info("ARM64 virtual PMU self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

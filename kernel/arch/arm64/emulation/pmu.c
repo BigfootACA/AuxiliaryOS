@@ -21,8 +21,17 @@ bool arm64_emulated_pmu_decode(uint16_t encoding,arm64_emulated_pmu_register*reg
 		case ARM64_CPU_SYSREG(3,3,9,12,7):*reg=ARM64_EMULATED_PMCEID1;return true;
 		case ARM64_CPU_SYSREG(3,3,9,12,5):*reg=ARM64_EMULATED_PMSELR;return true;
 		case ARM64_CPU_SYSREG(3,3,9,13,1):*reg=ARM64_EMULATED_PMXEVTYPER;return true;
+		case ARM64_CPU_SYSREG(3,3,9,13,2):*reg=ARM64_EMULATED_PMXEVCNTR;return true;
 		default:return false;
 	}
+}
+
+bool arm64_emulated_pmu_is_register(uint16_t encoding){
+	unsigned op0=(encoding>>14)&3,op1=(encoding>>11)&7;
+	unsigned crn=(encoding>>7)&15,crm=(encoding>>3)&15;
+	if(op0!=3)return false;
+	if(op1==3&&(crn==9||crn==14))return true;
+	return op1==0&&crn==9&&crm==14;
 }
 
 int arm64_emulated_pmu_init(
@@ -35,6 +44,7 @@ int arm64_emulated_pmu_init(
 	pmu->last_tick=now;
 	pmu->control=ARM64_EMULATED_PMCR_LONG_CYCLE;
 	pmu->level=ARM64_EMULATED_PMU_EL1;
+	pmu->selected=0;
 	pmu->initialized=true;
 	return 0;
 }
@@ -54,6 +64,13 @@ static void advance(arm64_emulated_pmu*pmu,uint64_t now){
 	if(!enabled||(pmu->filter&excluded))return;
 	bool overflow=seconds>(UINT64_MAX-remainder)/pmu->cycle_hz;
 	uint64_t cycles=seconds*pmu->cycle_hz+remainder;
+	if(pmu->control&ARM64_EMULATED_PMCR_DIVIDE){
+		uint64_t total=cycles;
+		if(total>UINT64_MAX-pmu->divide_fraction){total=UINT64_MAX;overflow=true;}
+		else total+=pmu->divide_fraction;
+		cycles=total/64;
+		pmu->divide_fraction=total%64;
+	}else pmu->divide_fraction=0;
 	if(cycles>UINT64_MAX-pmu->cycle_count)overflow=true;
 	pmu->cycle_count+=cycles;
 	if(overflow)pmu->overflow|=ARM64_EMULATED_PMU_CYCLE_MASK;
@@ -71,16 +88,18 @@ int arm64_emulated_pmu_read(
 ){
 	if(!pmu||!pmu->initialized||!value||(unsigned)reg>=ARM64_EMULATED_PMU_REGISTER_COUNT)return EINVAL;
 	if(reg==ARM64_EMULATED_PMXEVTYPER&&pmu->selected!=31)return ENOTSUP;
+	if(reg==ARM64_EMULATED_PMXEVCNTR&&pmu->selected!=31)return ENOTSUP;
 	advance(pmu,now);
 	switch(reg){
 		case ARM64_EMULATED_PMCR:*value=pmu->control;break;
 		case ARM64_EMULATED_PMCCNTR:*value=pmu->cycle_count;break;
+		case ARM64_EMULATED_PMXEVCNTR:*value=pmu->cycle_count;break;
 		case ARM64_EMULATED_PMCNTENSET:case ARM64_EMULATED_PMCNTENCLR:*value=pmu->enabled;break;
 		case ARM64_EMULATED_PMCCFILTR:case ARM64_EMULATED_PMXEVTYPER:*value=pmu->filter;break;
 		case ARM64_EMULATED_PMOVSSET:case ARM64_EMULATED_PMOVSCLR:*value=pmu->overflow;break;
 		case ARM64_EMULATED_PMUSERENR:*value=pmu->user_access;break;
 		case ARM64_EMULATED_PMSELR:*value=pmu->selected;break;
-		case ARM64_EMULATED_PMINTENSET:case ARM64_EMULATED_PMINTENCLR:
+		case ARM64_EMULATED_PMINTENSET:case ARM64_EMULATED_PMINTENCLR:*value=pmu->interrupt_enable;break;
 		case ARM64_EMULATED_PMCEID0:case ARM64_EMULATED_PMCEID1:*value=0;break;
 		default:return EINVAL;
 	}
@@ -92,15 +111,24 @@ int arm64_emulated_pmu_write(
 ){
 	if(!pmu||!pmu->initialized||(unsigned)reg>=ARM64_EMULATED_PMU_REGISTER_COUNT)return EINVAL;
 	if(reg==ARM64_EMULATED_PMCEID0||reg==ARM64_EMULATED_PMCEID1)return EACCES;
-	if(reg==ARM64_EMULATED_PMINTENSET&&(value&ARM64_EMULATED_PMU_CYCLE_MASK))return ENOTSUP;
 	if(reg==ARM64_EMULATED_PMXEVTYPER&&pmu->selected!=31)return ENOTSUP;
+	if(reg==ARM64_EMULATED_PMXEVCNTR&&pmu->selected!=31)return ENOTSUP;
 	advance(pmu,now);
 	switch(reg){
-		case ARM64_EMULATED_PMCR:
-			if(value&ARM64_EMULATED_PMCR_RESET_CYCLE)pmu->cycle_count=0;
-			pmu->control=(value&ARM64_EMULATED_PMCR_ENABLE)|ARM64_EMULATED_PMCR_LONG_CYCLE;
+		case ARM64_EMULATED_PMCR:{
+			if(value&ARM64_EMULATED_PMCR_RESET_CYCLE){
+				pmu->cycle_count=0;
+				pmu->divide_fraction=0;
+			}
+			uint64_t control=(value&(ARM64_EMULATED_PMCR_ENABLE|ARM64_EMULATED_PMCR_DIVIDE|
+				ARM64_EMULATED_PMCR_EXPORT|ARM64_EMULATED_PMCR_DISABLE_NONINVASIVE))|
+				ARM64_EMULATED_PMCR_LONG_CYCLE;
+			if((control^pmu->control)&ARM64_EMULATED_PMCR_DIVIDE)pmu->divide_fraction=0;
+			pmu->control=control;
 			break;
+		}
 		case ARM64_EMULATED_PMCCNTR:pmu->cycle_count=value;break;
+		case ARM64_EMULATED_PMXEVCNTR:pmu->cycle_count=value;break;
 		case ARM64_EMULATED_PMCNTENSET:pmu->enabled|=value&ARM64_EMULATED_PMU_CYCLE_MASK;break;
 		case ARM64_EMULATED_PMCNTENCLR:pmu->enabled&=~(value&ARM64_EMULATED_PMU_CYCLE_MASK);break;
 		case ARM64_EMULATED_PMOVSSET:pmu->overflow|=value&ARM64_EMULATED_PMU_CYCLE_MASK;break;
@@ -110,7 +138,8 @@ int arm64_emulated_pmu_write(
 			break;
 		case ARM64_EMULATED_PMUSERENR:pmu->user_access=(uint32_t)(value&15U);break;
 		case ARM64_EMULATED_PMSELR:pmu->selected=(unsigned)(value&31U);break;
-		case ARM64_EMULATED_PMINTENSET:case ARM64_EMULATED_PMINTENCLR:break;
+		case ARM64_EMULATED_PMINTENSET:pmu->interrupt_enable|=value&ARM64_EMULATED_PMU_CYCLE_MASK;break;
+		case ARM64_EMULATED_PMINTENCLR:pmu->interrupt_enable&=~(value&ARM64_EMULATED_PMU_CYCLE_MASK);break;
 		default:return EINVAL;
 	}
 	return 0;

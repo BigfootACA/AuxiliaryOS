@@ -113,6 +113,20 @@ void arm64_guest_cpu_set_debug_id(arm64_guest_cpu*model,uint64_t id){
 	spinlock_unlock_irqrestore(&model->lock,flags);
 }
 
+void arm64_guest_cpu_set_pmu_id(arm64_guest_cpu*model){
+	uintn_t flags=spinlock_lock_irqsave(&model->lock);
+	int index=index_of(GUEST_DFR0);
+	if(index>=0){
+		/* PMUVer=IMP with PMCR.N=0 describes the owned cycle counter
+		 * without advertising programmable event counters.
+		 */
+		uint64_t value=(model->values[index]&~(UINT64_C(15)<<8))|(UINT64_C(1)<<8);
+		model->values[index]=value;
+		model->limits[index]=value;
+	}
+	spinlock_unlock_irqrestore(&model->lock,flags);
+}
+
 unsigned arm64_guest_cpu_reg_count(void){
 	return ARRAY_SIZE(ids);
 }

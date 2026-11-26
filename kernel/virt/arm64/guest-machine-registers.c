@@ -26,19 +26,42 @@ static int timer_register(arm64_native_state*state,uint16_t reg,uint64_t*value,b
 	return 0;
 }
 
-static int pmu_register(arm64_emulated_pmu*pmu,const arm64_native_state*state,uint16_t reg,uint64_t*value,bool write){
+int arm64_guest_pmu_access(
+	arm64_emulated_pmu*pmu,arm64_native_state*state,uint16_t reg,unsigned rt,bool write
+){
 	arm64_emulated_pmu_register target;
-	if(!arm64_emulated_pmu_decode(reg,&target))return ENOENT;
+	if(!arm64_emulated_pmu_is_register(reg))return ENOENT;
+	if(!arm64_emulated_pmu_decode(reg,&target))return arm64_guest_machine_undefined(state);
 	bool user=(state->pstate&15)==ARM64_NATIVE_PSTATE_EL0;
+	uint64_t value=rt==31?0:state->x[rt];
 	if(user){
-		if(target==ARM64_EMULATED_PMUSERENR){if(write)return EACCES;}
-		else if(!(pmu->user_access&1)&&
-			!(target==ARM64_EMULATED_PMCCNTR&&!write&&(pmu->user_access&4)))return EACCES;
+		bool permitted;
+		switch(target){
+			case ARM64_EMULATED_PMUSERENR:permitted=!write;break;
+			case ARM64_EMULATED_PMCCNTR:
+				permitted=(pmu->user_access&
+					(ARM64_EMULATED_PMU_USERENR_EN|ARM64_EMULATED_PMU_USERENR_CR))==
+					(ARM64_EMULATED_PMU_USERENR_EN|ARM64_EMULATED_PMU_USERENR_CR);break;
+			case ARM64_EMULATED_PMXEVCNTR:
+			case ARM64_EMULATED_PMSELR:
+				permitted=(pmu->user_access&
+					(ARM64_EMULATED_PMU_USERENR_EN|ARM64_EMULATED_PMU_USERENR_ER))==
+					(ARM64_EMULATED_PMU_USERENR_EN|ARM64_EMULATED_PMU_USERENR_ER);break;
+			case ARM64_EMULATED_PMINTENSET:case ARM64_EMULATED_PMINTENCLR:permitted=false;break;
+			default:permitted=!!(pmu->user_access&ARM64_EMULATED_PMU_USERENR_EN);break;
+		}
+		if(!permitted)return arm64_guest_machine_undefined(state);
 	}
+	if((target==ARM64_EMULATED_PMXEVCNTR||target==ARM64_EMULATED_PMXEVTYPER)&&pmu->selected!=31)
+		return arm64_guest_machine_undefined(state);
 	uint64_t now=arm_read_cntvct();
 	int error=arm64_emulated_pmu_set_level(pmu,now,user?ARM64_EMULATED_PMU_EL0:ARM64_EMULATED_PMU_EL1);
-	if(error)return error;
-	return write?arm64_emulated_pmu_write(pmu,target,now,*value):arm64_emulated_pmu_read(pmu,target,now,value);
+	if(error)return arm64_guest_machine_undefined(state);
+	error=write?arm64_emulated_pmu_write(pmu,target,now,value):arm64_emulated_pmu_read(pmu,target,now,&value);
+	if(error)return arm64_guest_machine_undefined(state);
+	if(!write&&rt!=31)state->x[rt]=value;
+	state->pc+=4;
+	return 0;
 }
 
 int arm64_guest_machine_timer(arm64_guest_machine*machine,arm64_native_state*state){
@@ -83,10 +106,11 @@ int arm64_guest_machine_sysreg(arm64_guest_machine*machine,arm64_native_state*st
 	unsigned rt=(esr>>5)&31;
 	bool write=!(esr&1);
 	uint64_t value=rt==31?0:state->x[rt];
+	int pmu=arm64_guest_pmu_access(&machine->pmu,state,reg,rt,write);
+	if(pmu!=ENOENT)return pmu;
 	int error=debug_register(machine,reg,&value,write);
 	if(error==ENOENT)error=arm64_guest_cpu_access(machine->model,state,reg,&value,write);
 	if(error==ENOENT)error=timer_register(state,reg,&value,write);
-	if(error==ENOENT)error=pmu_register(&machine->pmu,state,reg,&value,write);
 	if(error==ENOENT){
 		arm64_native_sysreg bank;
 		switch(reg){

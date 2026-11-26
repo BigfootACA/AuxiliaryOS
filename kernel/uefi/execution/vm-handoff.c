@@ -147,6 +147,12 @@ void efi_vm_run(efi_execution*image,task*owner,cpu_context*context){
 				state.x[0]=result_status;
 				state.x[8]=state.x[9]=state.x[10]=0;
 				error=virt_vcpu_set_state(thread->vcpu,&state,sizeof(state));
+			}else if(!error){
+				log_warn("EFI VM Runtime %llu rejected provider HVC x8=%#llx",
+					(unsigned long long)domain->id,(unsigned long long)state.x[8]);
+				state.x[0]=EFI_INVALID_PARAMETER;
+				state.x[8]=state.x[9]=state.x[10]=0;
+				error=virt_vcpu_set_state(thread->vcpu,&state,sizeof(state));
 			}
 		}
 		if(error==EAGAIN||error==EBUSY){

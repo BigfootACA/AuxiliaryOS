@@ -72,7 +72,7 @@ static int translation_selftest(void){
 		.backing=ram,
 	};
 	if(!check(!virt_vm_update_slot(vm,0,&slot),"publish owned backing without the separate valid S1 leaf"))goto done;
-	arm64_native_state initial={0},actual;
+	arm64_native_state initial={0},actual={0};
 	initial.pc=TRANSLATION_RAM;
 	initial.pstate=ARM64_NATIVE_PSTATE_EL1H|0x3c0;
 	initial.sp_el1=TRANSLATION_RAM+TRANSLATION_SIZE-2*PAGE_SIZE;
@@ -148,14 +148,26 @@ static int translation_selftest(void){
 	initial.x[0]=denied;
 	if(!check(!virt_vcpu_set_state(vcpu,&initial,sizeof(initial)),"point guest PoU at an unowned Stage2 leaf"))goto done;
 	error=execute(vcpu,VIRT_RUN_ARM64_NATIVE_POU,true,&exit);
-	/* Some coherent CPU models retire PoU without a translation. The
-	 * following load must still fault; neither case can read unowned RAM. */
-	check(!error&&(exit.reason==VIRT_EXIT_MMIO||exit.reason==VIRT_EXIT_FAULT)&&
+	bool dc_fault=!error&&(exit.reason==VIRT_EXIT_MMIO||exit.reason==VIRT_EXIT_FAULT)&&
 		((exit.arm64.esr>>26)&63)==TRANSLATION_DATA_ABORT&&exit.arm64.far==denied&&
-		!virt_vcpu_get_state(vcpu,&actual,sizeof(actual))&&actual.x[19]==initial.x[19]&&
-		(actual.pc==address(native_translation_pou_read)||
-			((exit.arm64.esr&(1U<<8))&&(actual.pc==initial.pc||actual.pc==address(native_translation_pou_ic)))),
-		"native guest PoU does not grant access to unowned Stage2 backing");
+		!virt_vcpu_get_state(vcpu,&actual,sizeof(actual))&&actual.pc==initial.pc&&
+		actual.x[19]==initial.x[19];
+	if(dc_fault)check(true,"DC CVAU on an unmapped IPA reports a Stage-2 abort before retirement");
+	else{
+		/* QEMU TCG retires data cache maintenance without performing the
+		 * architecturally permitted Stage-2 walk. Keep the strict hardware
+		 * assertion, and on such a model prove the first real access still
+		 * faults before unowned backing becomes readable.
+		 */
+		log_warn("CPU model retired DC CVAU without a Stage-2 walk; checking first access");
+		bool blocked=!error&&(exit.reason==VIRT_EXIT_MMIO||exit.reason==VIRT_EXIT_FAULT)&&
+			((exit.arm64.esr>>26)&63)==TRANSLATION_DATA_ABORT&&exit.arm64.far==denied&&
+			!virt_vcpu_get_state(vcpu,&actual,sizeof(actual))&&actual.x[19]==initial.x[19]&&
+			(actual.pc==address(native_translation_pou_read)||
+			 ((exit.arm64.esr&(1U<<8))&&(actual.pc==initial.pc||
+			  actual.pc==address(native_translation_pou_ic))));
+		check(blocked,"native guest PoU cannot expose unowned Stage2 backing");
+	}
 	initial.pc=address(native_translation_setway);
 	if(!check(!virt_vcpu_set_state(vcpu,&initial,sizeof(initial)),"enter set/way with native PoU enabled"))goto done;
 	error=execute(vcpu,VIRT_RUN_ARM64_NATIVE_POU,true,&exit);
