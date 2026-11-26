@@ -116,6 +116,7 @@ struct remoteproc{
 	remoteproc_state state;
 	remoteproc_crash_type last_crash;
 	unsigned crash_count;
+	unsigned firmware_defer_count;
 	int last_error;
 	bool auto_boot;
 	bool recovery_disabled;

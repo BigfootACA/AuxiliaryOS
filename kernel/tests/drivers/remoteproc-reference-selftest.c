@@ -380,6 +380,52 @@ static void stop_failure_test(unsigned*passed,unsigned*failed){
 		"remove the stop failure fixture",passed,failed);
 }
 
+static int defer_request(remoteproc*rproc,const firmware**out,const char*name){
+	(void)out;
+	(void)name;
+	return *(int*)rproc->private;
+}
+
+static int defer_noop(remoteproc*rproc){
+	(void)rproc;
+	return 0;
+}
+
+static const remoteproc_ops defer_ops={
+	.request_firmware=defer_request,
+	.load=load,
+	.start=defer_noop,
+	.stop=defer_noop,
+};
+
+static void firmware_defer_test(unsigned*passed,unsigned*failed){
+	static const int errors[]={ENXIO,ENODEV,EPROBE_DEFER};
+	for(size_t index=0;index<ARRAY_SIZE(errors);index++){
+		device dev={0};
+		remoteproc rproc;
+		int error=errors[index];
+		strlcpy(dev.id,"remoteproc-firmware-defer-test",sizeof(dev.id));
+		stop_check(!remoteproc_init(&rproc,&dev,"remoteproc-firmware-defer-test",
+			&defer_ops,"defer-test.mdt",&error,false),
+			"initialize the firmware defer fixture",passed,failed);
+		stop_check(!remoteproc_register(&rproc),
+			"register the firmware defer fixture",passed,failed);
+		if(!rproc.registered)continue;
+		for(unsigned attempt=1;attempt<=2U;attempt++)
+			stop_check(remoteproc_boot(&rproc)==EPROBE_DEFER&&
+				remoteproc_get_state(&rproc)==REMOTEPROC_OFFLINE&&
+				rproc.last_error==EPROBE_DEFER,
+				"defer unavailable firmware while retries remain",passed,failed);
+		stop_check(remoteproc_boot(&rproc)==ENODEV&&
+			remoteproc_get_state(&rproc)==REMOTEPROC_FAILED&&
+			rproc.last_error==ENODEV&&rproc.registered,
+			"bound firmware defers become a retained failed processor",
+			passed,failed);
+		stop_check(!remoteproc_unregister(&rproc),
+			"remove the terminal firmware defer fixture",passed,failed);
+	}
+}
+
 static bool capture_firmware_error(log_level level,const char*text,size_t len,void*data){
 	struct firmware_errors*errors=data;
 	static const char remoteproc_prefix[]="remoteproc ";
@@ -818,6 +864,7 @@ static int remoteproc_reference_selftest(void){
 	}
 	if(rproc.registered)(void)remoteproc_unregister(&rproc);
 	stop_failure_test(&passed,&failed);
+	firmware_defer_test(&passed,&failed);
 	{
 		remoteproc alias;
 		device alias_dev={0};
