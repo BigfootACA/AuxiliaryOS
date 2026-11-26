@@ -38,6 +38,7 @@ struct mst_fixture {
 	bool fail_table_prepare;
 	bool fail_disable;
 	bool fail_act;
+	bool fail_edid;
 	bool corrupt_reply;
 	bool invalid;
 	bool valid_edid;
@@ -156,6 +157,12 @@ static int fixture_reply(struct mst_fixture *fixture)
 		    request[6] != 0x50 || request[7] != 128)
 			return EPROTO;
 		fixture->edid_port = request[1] >> 4;
+		if (fixture->fail_edid) {
+			reply[0] |= 0x80;
+			reply[17] = 4;
+			fixture->response_size = 19;
+			return fixture_chunk(fixture);
+		}
 		reply[1] = fixture->edid_port;
 		reply[2] = 128;
 		for (i = 0; i < 128; i++)
@@ -1119,11 +1126,19 @@ static int mst_selftest(void)
 	      "rediscover a terminal after it is replugged");
 	check(!display_dp_mst_port_power(&fixture->mst, 1, true),
 	      "power the selected downstream PHY through its branch request");
-	check(!display_dp_mst_read_edid(&fixture->mst, 1, 0, edid) && fixture->reads == 1,
+	error = display_dp_mst_read_edid(&fixture->mst, 1, 0, edid);
+	check(!error && fixture->reads == 1,
 	      "read remote EDID through a fragmented I2C sideband reply");
-	for (i = 0; i < sizeof(edid); i++)
-		content &= edid[i] == (i ^ 0x5a);
-	check(content, "preserve every byte across remote EDID reply chunks");
+	if (!error) {
+		for (i = 0; i < sizeof(edid); i++)
+			content &= edid[i] == (i ^ 0x5a);
+		check(content, "preserve every byte across remote EDID reply chunks");
+	}
+	fixture->fail_edid = true;
+	memset(edid, 0xa5, sizeof(edid));
+	check(display_dp_mst_read_edid(&fixture->mst, 1, 0, edid) == EREMOTEIO,
+	      "report a failed EDID transfer without inspecting its output buffer");
+	fixture->fail_edid = false;
 	check(!display_dp_mst_payload_prepare(&fixture->mst, &payload) &&
 	      payload.local && !payload.remote && fixture->local_slots == 14,
 	      "stage local timeslots before ACT and remote allocation");
