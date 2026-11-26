@@ -16,6 +16,26 @@ static char test_path[64];
 
 static unsigned passed,failed;
 
+struct thermal_save_fault{
+	int errors[3];
+	unsigned next;
+};
+
+static struct thermal_save_fault*notification_save_fault;
+
+static int notification_state_write_fault(thermal_service*service,
+	ipcbus_writer*writer){
+	int error=EIO;
+	if(notification_save_fault){
+		if(notification_save_fault->next<3)
+			error=notification_save_fault->errors[
+				notification_save_fault->next++];
+		errno=error;
+		return -1;
+	}
+	return ipcbus_property_set_writer(service->notification_state,writer);
+}
+
 typedef struct thermal_test_order thermal_test_order;
 typedef struct thermal_test_event thermal_test_event;
 
@@ -358,6 +378,19 @@ static int write_temperature_error(int prop,int64_t error){
 	return result;
 }
 
+static int write_temperature_missing_error(int prop){
+	ipcbus_writer writer;
+	int result;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"value_mc");ipcbus_write_int(&writer,125000);
+	ipcbus_write_key(&writer,"sample_ns");ipcbus_write_int(&writer,1);
+	ipcbus_write_map_end(&writer);
+	result=ipcbus_property_set_writer(prop,&writer);
+	ipcbus_writer_fini(&writer);
+	return result;
+}
+
 static int create_temperature(int bus,const char*path,int64_t value){
 	int prop=ipcbus_create_property(bus,path,"Temperature",IPCBUS_PROP_READONLY,
 		NULL,NULL,NULL);
@@ -386,6 +419,22 @@ static int write_trips(int prop,const char*const*types,
 		ipcbus_write_key(&writer,"writable");ipcbus_write_bool(&writer,false);
 		ipcbus_write_map_end(&writer);
 	}
+	ipcbus_write_array_end(&writer);
+	result=ipcbus_property_set_writer(prop,&writer);
+	ipcbus_writer_fini(&writer);
+	return result;
+}
+
+static int write_malformed_trips(int prop){
+	ipcbus_writer writer;
+	int result;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_array_begin(&writer);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"index");ipcbus_write_int(&writer,0);
+	ipcbus_write_key(&writer,"type");ipcbus_write_string(&writer,"critical");
+	ipcbus_write_key(&writer,"temperature_mc");ipcbus_write_int(&writer,125000);
+	ipcbus_write_map_end(&writer);
 	ipcbus_write_array_end(&writer);
 	result=ipcbus_property_set_writer(prop,&writer);
 	ipcbus_writer_fini(&writer);
@@ -441,6 +490,25 @@ static void source_close(thermal_test_source*source){
 	if(source->bus>=0)ipcbus_destroy(source->bus);
 	memset(source,0,sizeof(*source));
 	source->bus=source->info=source->temperature=source->trips=-1;
+}
+
+static bool status_is_unavailable_at_level(thermal_service*service,
+	uint32_t level){
+	thermal_snapshot*snapshot=calloc(1,sizeof(*snapshot));
+	bool result=false;
+	if(!snapshot||!service||thermal_client_status(service->bus,test_path,snapshot)){
+		free(snapshot);
+		return false;
+	}
+	for(size_t index=0;index<snapshot->count;index++){
+		thermal_status*status=&snapshot->zones[index];
+		if(strcmp(status->path,TEST_ZONE_PATH))continue;
+		result=snapshot->level==level&&status->level==level&&
+			!status->available&&status->throttled;
+		break;
+	}
+	free(snapshot);
+	return result;
 }
 
 static int source_inject(thermal_test_source*source,thermal_service*service,
@@ -1489,9 +1557,9 @@ static void test_notification_provider_reappear(void){
 	check(service.notified&&service.notified[0].level==THERMAL_LEVEL_THROTTLED,
 		"a missing snapshot alone does not clear the notification baseline");
 	check(inject_hangup_path(&service,TEST_ZONE_PATH "/Info")==0&&
-		service.notified&&
+		service.notified&&service.notification_hangup_count>0&&
 		!service.notified[0].path[0],
-		"a provider HANGUP clears the removed zone state");
+		"a provider HANGUP clears the baseline and retains its tombstone");
 	check(source_open_named(&source,TEST_ZONE_PATH,"event-zone",85000,
 	   types,temperatures,states,1)==0,"the provider re-registers");
 	check(thermal_service_refresh(&service)==0,
@@ -2533,6 +2601,83 @@ close_temperature_failure:
 	free(snapshot);
 }
 
+static void test_fail_safe_sensor_paths(void){
+	thermal_service service={.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,
+		.notification_state=-1,.active=true};
+	thermal_test_source source={.bus=-1,.info=-1,.temperature=-1,.trips=-1};
+	static const char*const types[]={"passive","critical"};
+	static const int64_t temperatures[]={95000,125000};
+	static const bool states[]={true,true};
+	bool info_unavailable=false;
+	if(source_open(&source,125000,types,temperatures,states,2)||
+	   open_service_path(&service,55)){
+		check(false,"the fail-safe sensor source and service open");
+		goto close_fail_safe_sensor;
+	}
+	check(status_is_unavailable_at_level(&service,THERMAL_LEVEL_CRITICAL)==false&&
+		service.snapshot->level==THERMAL_LEVEL_CRITICAL,
+		"the fail-safe sensor starts with critical severity");
+	info_unavailable=ipcbus_close(source.info)==0;
+	source.info=-1;
+	check(info_unavailable,"the fail-safe Info read can be made unavailable");
+	check(info_unavailable&&thermal_service_refresh(&service)==0&&
+		status_is_unavailable_at_level(&service,THERMAL_LEVEL_CRITICAL),
+		"an Info read failure preserves critical severity");
+	source.info=create_property(source.bus,TEST_ZONE_PATH,"Info","type",
+		"event-zone");
+	check(source.info>=0&&thermal_service_refresh(&service)==0,
+		"the fail-safe Info property is restored");
+	check(write_temperature_missing_error(source.temperature)==0&&
+		thermal_service_refresh(&service)==0&&
+		status_is_unavailable_at_level(&service,THERMAL_LEVEL_CRITICAL),
+		"a malformed Temperature schema preserves critical severity");
+	check(write_temperature(source.temperature,125000)==0&&
+		write_malformed_trips(source.trips)==0&&
+		thermal_service_refresh(&service)==0&&
+		status_is_unavailable_at_level(&service,THERMAL_LEVEL_CRITICAL),
+		"a malformed trip preserves critical severity");
+	check(write_trips(source.trips,types,temperatures,states,2)==0&&
+		thermal_service_refresh(&service)==0&&
+		service.snapshot->level==THERMAL_LEVEL_CRITICAL&&
+		service.snapshot->zones[0].available,
+		"the fail-safe sensor recovers after valid data returns");
+close_fail_safe_sensor:
+	if(service.active)check(thermal_service_close(&service)==0,
+		"the fail-safe sensor service closes");
+	source_close(&source);
+}
+
+static void test_restart_sensor_failure_preserves_critical(void){
+	thermal_service service={.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,
+		.notification_state=-1,.active=true};
+	thermal_test_source source={.bus=-1,.info=-1,.temperature=-1,.trips=-1};
+	static const char*const types[]={"critical"};
+	static const int64_t temperatures[]={125000};
+	if(source_open(&source,125000,types,temperatures,(const bool[]){true},1)||
+	   open_service_path(&service,56)){
+		check(false,"the restart fail-safe source and service open");
+		goto close_restart_fail_safe;
+	}
+	check(service.snapshot->level==THERMAL_LEVEL_CRITICAL,
+		"the restart fail-safe starts with critical severity");
+	check(thermal_service_poll(&service,0)>=0&&!service.notification_pending,
+		"the restart fail-safe persists the critical notification baseline");
+	check(thermal_service_close(&service)==0,
+		"the restart fail-safe service stops cleanly");
+	service=(thermal_service){.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,
+		.notification_state=-1,.active=true};
+	check(write_temperature_missing_error(source.temperature)==0&&
+		open_service_path(&service,56)==0,
+		"the restart fail-safe service reopens with a malformed sensor");
+	if(service.active)check(status_is_unavailable_at_level(&service,
+		THERMAL_LEVEL_CRITICAL),
+		"restart preserves persisted critical severity on sensor failure");
+close_restart_fail_safe:
+	if(service.active)check(thermal_service_close(&service)==0,
+		"the restart fail-safe service closes");
+	source_close(&source);
+}
+
 static void test_tombstone_retry_backoff(void){
 	thermal_service service={.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,
 		.notification_state=-1,.active=true};
@@ -2540,6 +2685,7 @@ static void test_tombstone_retry_backoff(void){
 	static const char*const types[]={"passive"};
 	static const int64_t temperatures[]={95000};
 	static const bool states[]={false};
+	struct thermal_save_fault fault={.errors={EACCES,EIO,EINVAL}};
 	int saved_notification;
 	int original_error=0;
 	int first_result;
@@ -2562,23 +2708,27 @@ static void test_tombstone_retry_backoff(void){
 		"the tombstone-backoff provider returns");
 	saved_notification=service.notification_state;
 	service.notification_state=service.events;
+	notification_save_fault=&fault;
+	service.notification_state_write=notification_state_write_fault;
 	errno=0;
 	first_result=thermal_service_refresh(&service);
 	original_error=errno;
-	check(first_result<0&&original_error>0&&original_error!=-1&&
+	check(first_result<0&&original_error==EACCES&&fault.next==2&&
 		service.notification_pending&&service.notification_retry_delay_ms>=250&&
 		service.notification_retry_at_ms>0,
-		"a failed tombstone consume preserves errno and starts backoff");
+		"a failed tombstone consume preserves errno and starts one backoff step");
 	for(unsigned attempt=0;attempt<10;attempt++){
 		service.notification_retry_at_ms=0;
 		errno=0;
-		check(thermal_service_refresh(&service)<0&&errno==original_error&&
+		check(thermal_service_refresh(&service)<0&&errno>0&&
 			service.notification_retry_delay_ms>=previous&&
 			service.notification_retry_delay_ms<=30000,
 			"a failed tombstone consume increases bounded backoff");
 		previous=service.notification_retry_delay_ms;
 	}
 	check(previous==30000,"tombstone retry backoff has a fixed upper bound");
+	notification_save_fault=NULL;
+	service.notification_state_write=NULL;
 	service.notification_state=saved_notification;
 close_tombstone_backoff:
 	if(service.active)check(thermal_service_close(&service)==0,
@@ -2621,7 +2771,9 @@ static void test_real_provider_name_lifecycle(void){
 		(void)ipcbus_poll(service.bus,100);
 	check(service.notification_hangup_count>0&&service.notified&&
 		!service.notified[0].path[0],
-		"the real provider bus HANGUP reaches the service and clears baseline");
+		"the real provider bus HANGUP clears baseline and retains tombstone");
+	check(status_is_unavailable_at_level(&service,THERMAL_LEVEL_THROTTLED),
+		"the real provider HANGUP preserves the held status as unavailable");
 	check(source_open_named(&source,TEST_ZONE_PATH,"event-zone",95000,
 		types,temperatures,(const bool[]){true},1)==0,
 		"the real provider registers again at the same severity");
@@ -2729,6 +2881,8 @@ int main(int argc,char**argv){
 	test_notification_provider_reappear();
 	test_refresh_downgrade_and_lost();
 	test_temperature_failure_preserves_critical();
+	test_fail_safe_sensor_paths();
+	test_restart_sensor_failure_preserves_critical();
 	test_tombstone_retry_backoff();
 	test_real_provider_name_lifecycle();
 	result=printf("thermal status selftest: %u passed, %u failed\n",

@@ -41,6 +41,7 @@ struct thermal_service{
 	unsigned notification_hangup_count;
 	char (*notification_hangup_paths)[THERMAL_PATH_MAX];
 	struct thermal_notify_state*notified;
+	int (*notification_state_write)(thermal_service*service,ipcbus_writer*writer);
 };
 
 extern int thermal_service_open(thermal_service*service,const char*path);
