@@ -26,6 +26,7 @@ struct thermal_service{
 	char source[THERMAL_PATH_MAX];
 	int bus;
 	int events;
+	int names;
 	int changed;
 	int status;
 	int notification_state;

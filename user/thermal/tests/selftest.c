@@ -564,12 +564,12 @@ static void close_event_source(thermal_test_source*source,
 }
 
 static void test_service_close_partial(void){
-	thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1,.notification_state=-1};
+	thermal_service service={.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,.notification_state=-1};
 	check(thermal_service_open_source(&service,NULL,TEST_SOURCE)<0,
 		"an invalid open is rejected before service initialization");
 	check(thermal_service_close(&service)==0,
 		"closing after an open-before-initialization failure is safe");
-	service=(thermal_service){.bus=-1,.events=-1,.changed=-1,.status=-1,.notification_state=-1};
+	service=(thermal_service){.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,.notification_state=-1};
 	service.snapshot=calloc(1,sizeof(*service.snapshot));
 	service.notification_state=0;
 	check(thermal_service_close(&service)==0,
@@ -577,7 +577,7 @@ static void test_service_close_partial(void){
 }
 
 static void test_notification_state_immediate_save(void){
-	thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1,
+	thermal_service service={.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,
 		.notification_state=-1,.active=true};
 	thermal_test_source source={.bus=-1,.info=-1,.temperature=-1,.trips=-1};
 	static const char*const types[]={"passive"};
@@ -608,7 +608,7 @@ close_service:
 }
 
 static void test_restart_global_notification_state(void){
-	thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1,
+	thermal_service service={.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,
 		.notification_state=-1,.active=true};
 	thermal_test_source source={.bus=-1,.info=-1,.temperature=-1,.trips=-1};
 	thermal_test_event event={.service=&service};
@@ -643,7 +643,7 @@ static void test_restart_global_notification_state(void){
 		"LOST global reconciliation is saved immediately");
 	check(thermal_service_close(&service)==0,
 		"the unavailable LOST service closes before restart");
-	service=(thermal_service){.bus=-1,.events=-1,.changed=-1,.status=-1,
+	service=(thermal_service){.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,
 		.notification_state=-1,.active=true};
 	check(open_service_path(&service,23)==0,
 		"the unavailable LOST service reopens");
@@ -668,7 +668,7 @@ static void test_restart_global_notification_state(void){
 			"recovered global reconciliation emits one Changed");
 		check(thermal_service_close(&service)==0,
 			"the recovered LOST service closes before HANGUP coverage");
-		service=(thermal_service){.bus=-1,.events=-1,.changed=-1,
+		service=(thermal_service){.bus=-1,.events=-1,.names=-1,.changed=-1,
 			.status=-1,.notification_state=-1,.active=true};
 		check(open_service_path(&service,24)==0,
 			"the unavailable HANGUP service opens");
@@ -691,7 +691,7 @@ static void test_restart_global_notification_state(void){
 				"HANGUP global reconciliation is saved immediately");
 			check(thermal_service_close(&service)==0,
 				"the unavailable HANGUP service closes before restart");
-			service=(thermal_service){.bus=-1,.events=-1,.changed=-1,
+			service=(thermal_service){.bus=-1,.events=-1,.names=-1,.changed=-1,
 				.status=-1,.notification_state=-1,.active=true};
 			check(open_service_path(&service,24)==0,
 				"the unavailable HANGUP service reopens");
@@ -748,7 +748,7 @@ static void test_notification_state_schema(void){
 		return;
 	}
 	for(size_t index=0;index<sizeof(bad_fixtures)/sizeof(bad_fixtures[0]);index++){
-		thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1,
+		thermal_service service={.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,
 			.notification_state=-1,.active=true};
 		unsigned test_id=30+(unsigned)index;
 		check(open_service_path(&service,test_id)==0,
@@ -758,7 +758,7 @@ static void test_notification_state_schema(void){
 			bad_fixtures[index])==0,
 			"the schema fixture writes corrupted persistent state");
 		abandon_service(&service);
-		service=(thermal_service){.bus=-1,.events=-1,.changed=-1,.status=-1,
+		service=(thermal_service){.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,
 			.notification_state=-1,.active=true};
 		check(open_service_path(&service,test_id)==0,
 			"malformed persistent state is discarded without blocking startup");
@@ -774,7 +774,7 @@ static void test_notification_state_schema(void){
 		}
 	}
 	{
-		thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1,
+		thermal_service service={.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,
 			.notification_state=-1,.active=true};
 		ipcbus_writer writer;
 		bool pending,reconcile_all,zone_pending;
@@ -795,7 +795,7 @@ static void test_notification_state_schema(void){
 		}
 	}
 	{
-		thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1,
+		thermal_service service={.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,
 			.notification_state=-1,.active=true};
 		bool found=false;
 		uint32_t level=THERMAL_LEVEL_NONE;
@@ -808,7 +808,7 @@ static void test_notification_state_schema(void){
 			check(write_notification_state_fixture(service.notification_state,
 				STATE_LEGACY_ARRAY)==0,"the legacy array state writes");
 			abandon_service(&service);
-			service=(thermal_service){.bus=-1,.events=-1,.changed=-1,
+			service=(thermal_service){.bus=-1,.events=-1,.names=-1,.changed=-1,
 				.status=-1,.notification_state=-1,.active=true};
 			check(open_service_path(&service,40)==0,
 				"the legacy array state is discarded without blocking startup");
@@ -828,7 +828,7 @@ static void test_notification_state_schema(void){
 			"the legacy state source returns to baseline");
 	}
 	{
-		thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1,
+		thermal_service service={.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,
 			.notification_state=-1,.active=true};
 		bool pending,reconcile_all,zone_pending;
 		uint32_t level=THERMAL_LEVEL_NONE;
@@ -842,7 +842,7 @@ static void test_notification_state_schema(void){
 			check(write_notification_state_fixture(service.notification_state,
 				STATE_R12_MAP)==0,"the r12 three-key state writes");
 			abandon_service(&service);
-			service=(thermal_service){.bus=-1,.events=-1,.changed=-1,
+			service=(thermal_service){.bus=-1,.events=-1,.names=-1,.changed=-1,
 				.status=-1,.notification_state=-1,.active=true};
 			check(open_service_path(&service,45)==0,
 				"the r12 three-key state is discarded on restart");
@@ -863,7 +863,7 @@ static void test_notification_state_schema(void){
 		}
 	}
 	{
-		thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1,
+		thermal_service service={.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,
 			.notification_state=-1,.active=true};
 		check(open_service_path(&service,41)==0,
 			"the retry-delay state service opens");
@@ -871,7 +871,7 @@ static void test_notification_state_schema(void){
 			check(write_notification_state_fixture(service.notification_state,
 				STATE_VALID_MAP)==0,"the retry-delay state writes");
 			abandon_service(&service);
-			service=(thermal_service){.bus=-1,.events=-1,.changed=-1,
+			service=(thermal_service){.bus=-1,.events=-1,.names=-1,.changed=-1,
 				.status=-1,.notification_state=-1,.active=true};
 			check(open_service_path(&service,41)==0,
 				"the retry-delay state reopens");
@@ -884,7 +884,7 @@ static void test_notification_state_schema(void){
 		}
 	}
 	{
-		thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1,
+		thermal_service service={.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,
 			.notification_state=-1,.active=true};
 		check(write_temperature(source.temperature,95000)==0&&
 			write_trips(source.trips,types,temperatures,(const bool[]){true},1)==0,
@@ -896,7 +896,7 @@ static void test_notification_state_schema(void){
 				STATE_RETRY_REMAINING)==0,
 				"the remaining retry deadline state writes");
 			abandon_service(&service);
-			service=(thermal_service){.bus=-1,.events=-1,.changed=-1,
+			service=(thermal_service){.bus=-1,.events=-1,.names=-1,.changed=-1,
 				.status=-1,.notification_state=-1,.active=true};
 			check(open_service_path(&service,46)==0,
 				"the retry-deadline state reopens");
@@ -915,7 +915,7 @@ static void test_notification_state_schema(void){
 }
 
 static void test_notification_mutation_persistence(void){
-	thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1,
+	thermal_service service={.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,
 		.notification_state=-1,.active=true};
 	thermal_test_source source={.bus=-1,.info=-1,.temperature=-1,.trips=-1};
 	thermal_test_event event={.service=&service};
@@ -957,7 +957,7 @@ static void test_notification_mutation_persistence(void){
 		"the falling source becomes unavailable before the crash simulation");
 	if(handle>=0){ipcbus_close(handle);handle=-1;}
 	abandon_service(&service);
-	service=(thermal_service){.bus=-1,.events=-1,.changed=-1,.status=-1,
+	service=(thermal_service){.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,
 		.notification_state=-1,.active=true};
 	check(open_service_path(&service,42)==0,
 		"the falling mutation service reopens after crash-like abort");
@@ -983,7 +983,7 @@ close_mutation:
 }
 
 static void test_hangup_removal_persistence(void){
-	thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1,
+	thermal_service service={.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,
 		.notification_state=-1,.active=true};
 	thermal_test_source source={.bus=-1,.info=-1,.temperature=-1,.trips=-1};
 	thermal_test_event event={.service=&service};
@@ -1025,7 +1025,7 @@ static void test_hangup_removal_persistence(void){
 	service.status=saved_status;
 	if(handle>=0){ipcbus_close(handle);handle=-1;}
 	abandon_service(&service);
-	service=(thermal_service){.bus=-1,.events=-1,.changed=-1,.status=-1,
+	service=(thermal_service){.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,
 		.notification_state=-1,.active=true};
 	check(open_service_path(&service,43)==0,
 		"the HANGUP removal service reopens after crash-like abort");
@@ -1054,7 +1054,7 @@ close_hangup:
 }
 
 static void test_hangup_tombstone_persistence(void){
-	thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1,
+	thermal_service service={.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,
 		.notification_state=-1,.active=true};
 	thermal_test_source source={.bus=-1,.info=-1,.temperature=-1,.trips=-1};
 	thermal_test_event event={.service=&service};
@@ -1090,7 +1090,7 @@ static void test_hangup_tombstone_persistence(void){
 	if(handle>=0){ipcbus_close(handle);handle=-1;}
 	abandon_service(&service);
 	source_close(&source);
-	service=(thermal_service){.bus=-1,.events=-1,.changed=-1,.status=-1,
+	service=(thermal_service){.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,
 		.notification_state=-1,.active=true};
 	check(open_service_path(&service,47)==0,
 		"the fallback HANGUP service reopens after interruption");
@@ -1119,7 +1119,7 @@ close_tombstone:
 }
 
 static void test_event_ordering(void){
-	thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1,.notification_state=-1,.active=true};
+	thermal_service service={.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,.notification_state=-1,.active=true};
 	thermal_test_source source={.bus=-1,.info=-1,.temperature=-1,.trips=-1};
 	thermal_test_order order={0};
 	thermal_test_event event={.service=&service,.order=&order};
@@ -1164,7 +1164,7 @@ static void test_batched_dts_events(void){
 	static const int64_t temperatures[]={95000,120000,125000,
 		55000,65000,75000};
 	static const bool states[]={true,true,true,true,true,true};
-	thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1,.notification_state=-1,.active=true};
+	thermal_service service={.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,.notification_state=-1,.active=true};
 	thermal_test_source source={.bus=-1,.info=-1,.temperature=-1,.trips=-1};
 	thermal_test_event event={.service=&service};
 	int client=-1,handle=-1,initial_count=0;
@@ -1205,7 +1205,7 @@ static void test_notification_severity(void){
 	static const char*const throttled_types[]={"passive"};
 	static const int64_t throttled_temperatures[]={95000};
 	static const bool throttled_states[]={true};
-	thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1,.notification_state=-1,.active=true};
+	thermal_service service={.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,.notification_state=-1,.active=true};
 	thermal_test_source source={.bus=-1,.info=-1,.temperature=-1,.trips=-1};
 	thermal_test_event event={.service=&service};
 	int client=-1,handle=-1;
@@ -1255,7 +1255,7 @@ close_event_source:
 }
 
 static void test_second_zone_notification(void){
-	thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1,.notification_state=-1,.active=true};
+	thermal_service service={.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,.notification_state=-1,.active=true};
 	thermal_test_source first={.bus=-1,.info=-1,.temperature=-1,.trips=-1};
 	thermal_test_source second={.bus=-1,.info=-1,.temperature=-1,.trips=-1};
 	thermal_test_event event={.service=&service};
@@ -1350,7 +1350,7 @@ close_event_source:
 }
 
 static void test_notification_zone_lifecycle(void){
-	thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1,.notification_state=-1,.active=true};
+	thermal_service service={.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,.notification_state=-1,.active=true};
 	thermal_test_source first={.bus=-1,.info=-1,.temperature=-1,.trips=-1};
 	thermal_test_source second={.bus=-1,.info=-1,.temperature=-1,.trips=-1};
 	thermal_test_event event={.service=&service};
@@ -1454,7 +1454,7 @@ static void test_notification_zone_lifecycle(void){
 }
 
 static void test_notification_provider_reappear(void){
-	thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1,.notification_state=-1,.active=true};
+	thermal_service service={.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,.notification_state=-1,.active=true};
 	thermal_test_source source={.bus=-1,.info=-1,.temperature=-1,.trips=-1};
 	thermal_test_event event={.service=&service};
 	int client=-1,handle=-1;
@@ -1513,7 +1513,7 @@ close_event_source:
 }
 
 static void test_refresh_downgrade_and_lost(void){
-	thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1,.notification_state=-1,.active=true};
+	thermal_service service={.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,.notification_state=-1,.active=true};
 	thermal_test_source source={.bus=-1,.info=-1,.temperature=-1,.trips=-1};
 	thermal_test_event event={.service=&service};
 	static const char*const critical_types[]={"passive","critical"};
@@ -1578,7 +1578,7 @@ close_event_source:
 }
 
 static void test_refresh_failure(void){
-	thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1,.notification_state=-1,.active=true};
+	thermal_service service={.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,.notification_state=-1,.active=true};
 	thermal_test_source source={.bus=-1,.info=-1,.temperature=-1,.trips=-1};
 	thermal_test_event event={.service=&service};
 	static const char*const types[]={"passive"};
@@ -1669,7 +1669,7 @@ close_event_source:
 }
 
 static void test_restart_notification_state(void){
-	thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1,.notification_state=-1,.active=true};
+	thermal_service service={.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,.notification_state=-1,.active=true};
 	thermal_test_source source={.bus=-1,.info=-1,.temperature=-1,.trips=-1};
 	thermal_test_event event={.service=&service};
 	static const char*const types[]={"passive"};
@@ -1700,7 +1700,7 @@ static void test_restart_notification_state(void){
 	service.changed=saved_changed;
 	check(thermal_service_close(&service)==0,
 		"the failed notification service closes");
-	service=(thermal_service){.bus=-1,.events=-1,.changed=-1,.status=-1,.notification_state=-1,.active=true};
+	service=(thermal_service){.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,.notification_state=-1,.active=true};
 	check(open_service_path(&service,21)==0,
 		"the throttled source service reopens");
 	if(service.active){
@@ -1723,7 +1723,7 @@ static void test_restart_notification_state(void){
 			"restart does not repeat an already delivered state");
 		check(thermal_service_close(&service)==0,
 			"the delivered notification service closes");
-		service=(thermal_service){.bus=-1,.events=-1,.changed=-1,.status=-1,.notification_state=-1,
+		service=(thermal_service){.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,.notification_state=-1,
 			.active=true};
 		check(open_service_path(&service,21)==0,
 			"the delivered notification service reopens again");
@@ -1750,7 +1750,7 @@ close_event_source:
 }
 
 static void test_restart_rising_notification(void){
-	thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1,
+	thermal_service service={.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,
 		.notification_state=-1,.active=true};
 	thermal_test_source source={.bus=-1,.info=-1,.temperature=-1,.trips=-1};
 	thermal_test_event event={.service=&service};
@@ -1776,7 +1776,7 @@ static void test_restart_rising_notification(void){
 		"the provider rises while the service is stopped next");
 	check(thermal_service_close(&service)==0,
 		"the service stops while the provider stays alive");
-	service=(thermal_service){.bus=-1,.events=-1,.changed=-1,.status=-1,
+	service=(thermal_service){.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,
 		.notification_state=-1,.active=true};
 	check(open_service_path(&service,25)==0,
 		"the service restarts after the offline rise");
@@ -1809,7 +1809,7 @@ close_offline_rise:
 }
 
 static void test_restart_new_throttled_notification(void){
-	thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1,
+	thermal_service service={.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,
 		.notification_state=-1,.active=true};
 	thermal_test_source source={.bus=-1,.info=-1,.temperature=-1,.trips=-1};
 	thermal_test_event event={.service=&service};
@@ -1835,7 +1835,7 @@ static void test_restart_new_throttled_notification(void){
 	}
 	check(source.info>=0&&source.temperature>=0&&source.trips>=0,
 		"the throttled zone registers while the service is stopped");
-	service=(thermal_service){.bus=-1,.events=-1,.changed=-1,.status=-1,
+	service=(thermal_service){.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,
 		.notification_state=-1,.active=true};
 	check(open_service_path(&service,27)==0,
 		"the service restarts after a new throttled zone registers");
@@ -1867,7 +1867,7 @@ close_new_zone:
 }
 
 static void test_hangup_notification_save_failure(void){
-	thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1,
+	thermal_service service={.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,
 		.notification_state=-1,.active=true};
 	thermal_test_source source={.bus=-1,.info=-1,.temperature=-1,.trips=-1};
 	thermal_test_event event={.service=&service};
@@ -1911,7 +1911,7 @@ static void test_hangup_notification_save_failure(void){
 	if(handle>=0){ipcbus_close(handle);handle=-1;}
 	check(thermal_service_close(&service)==0,
 		"the HANGUP save-failure service closes after retry");
-	service=(thermal_service){.bus=-1,.events=-1,.changed=-1,.status=-1,
+	service=(thermal_service){.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,
 		.notification_state=-1,.active=true};
 	check(open_service_path(&service,28)==0,
 		"the HANGUP save-failure service reopens while the provider is absent");
@@ -1945,7 +1945,7 @@ close_save_failure:
 }
 
 static void test_v2_state_rebuild_notification(void){
-	thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1,
+	thermal_service service={.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,
 		.notification_state=-1,.active=true};
 	thermal_test_source source={.bus=-1,.info=-1,.temperature=-1,.trips=-1};
 	thermal_test_event event={.service=&service};
@@ -1964,7 +1964,7 @@ static void test_v2_state_rebuild_notification(void){
 	check(write_notification_state_fixture(service.notification_state,
 		STATE_V2)==0,"the v2 fixture writes");
 	abandon_service(&service);
-	service=(thermal_service){.bus=-1,.events=-1,.changed=-1,.status=-1,
+	service=(thermal_service){.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,
 		.notification_state=-1,.active=true};
 	check(open_service_path(&service,29)==0,
 		"the v2 state is discarded without blocking startup");
@@ -1995,7 +1995,7 @@ close_v2_state:
 }
 
 static void test_notification_permissions(void){
-	thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1,
+	thermal_service service={.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,
 		.notification_state=-1,.active=true};
 	int client=-1;
 	client=ipcbus_create();
@@ -2028,7 +2028,7 @@ close_permissions:
 }
 
 static void test_lost_refresh_retry(void){
-	thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1,.notification_state=-1,.active=true};
+	thermal_service service={.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,.notification_state=-1,.active=true};
 	thermal_test_source source={.bus=-1,.info=-1,.temperature=-1,.trips=-1};
 	thermal_test_event event={.service=&service};
 	static const char*const types[]={"passive"};
@@ -2101,7 +2101,7 @@ close_event_source:
 }
 
 static void test_publish_retry(void){
-	thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1,.notification_state=-1};
+	thermal_service service={.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,.notification_state=-1};
 	thermal_snapshot*snapshot=calloc(1,sizeof(*snapshot));
 	static const char*const types[]={"passive"};
 	const int64_t temperatures[]={95000};
@@ -2146,7 +2146,7 @@ close_service:
 }
 
 static void test_malformed_zone(void){
-	thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1,.notification_state=-1};
+	thermal_service service={.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,.notification_state=-1};
 	thermal_snapshot*snapshot=calloc(1,sizeof(*snapshot));
 	int fixture=-1,valid_info=-1,valid_temperature=-1,valid_trips=-1;
 	int malformed_info=-1,malformed_temperature=-1,malformed_trips=-1,opened=0;
@@ -2424,7 +2424,7 @@ static void test_capacity_aggregation(void){
 }
 
 static void test_discovery_capacity(void){
-	thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1,.notification_state=-1};
+	thermal_service service={.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,.notification_state=-1};
 	thermal_snapshot*snapshot=calloc(1,sizeof(*snapshot));
 	char path[128];
 	int handles[65][3];
@@ -2497,8 +2497,156 @@ close_service:
 	free(snapshot);
 }
 
+static void test_temperature_failure_preserves_critical(void){
+	thermal_service service={.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,
+		.notification_state=-1,.active=true};
+	thermal_test_source source={.bus=-1,.info=-1,.temperature=-1,.trips=-1};
+	thermal_snapshot*snapshot=calloc(1,sizeof(*snapshot));
+	static const char*const types[]={"passive","critical"};
+	static const int64_t temperatures[]={95000,125000};
+	static const bool states[]={true,true};
+	if(!snapshot||source_open(&source,125000,types,temperatures,states,2)||
+	   open_service_path(&service,52)){
+		check(false,"the critical temperature-failure source and service open");
+		goto close_temperature_failure;
+	}
+	check(thermal_client_status(service.bus,test_path,snapshot)==0&&
+		snapshot->level==THERMAL_LEVEL_CRITICAL&&snapshot->zones[0].available,
+		"the held critical status is initially authoritative");
+	check(write_temperature_error(source.temperature,5)==0,
+		"the critical temperature read fails");
+	check(thermal_service_refresh(&service)==0&&
+		thermal_client_status(service.bus,test_path,snapshot)==0&&
+		snapshot->level==THERMAL_LEVEL_CRITICAL&&
+		snapshot->zones[0].level==THERMAL_LEVEL_CRITICAL&&
+		!snapshot->zones[0].available&&snapshot->zones[0].throttled,
+		"a failed temperature read preserves the held critical status");
+	check(write_temperature(source.temperature,125000)==0&&
+		thermal_service_refresh(&service)==0&&
+		thermal_client_status(service.bus,test_path,snapshot)==0&&
+		snapshot->level==THERMAL_LEVEL_CRITICAL&&snapshot->zones[0].available,
+		"the critical status becomes fresh again after recovery");
+close_temperature_failure:
+	if(service.active)check(thermal_service_close(&service)==0,
+		"the critical temperature-failure service closes");
+	source_close(&source);
+	free(snapshot);
+}
+
+static void test_tombstone_retry_backoff(void){
+	thermal_service service={.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,
+		.notification_state=-1,.active=true};
+	thermal_test_source source={.bus=-1,.info=-1,.temperature=-1,.trips=-1};
+	static const char*const types[]={"passive"};
+	static const int64_t temperatures[]={95000};
+	static const bool states[]={false};
+	int saved_notification;
+	int original_error=0;
+	int first_result;
+	unsigned previous=0;
+	if(source_open(&source,85000,types,temperatures,states,1)||
+	   open_service_path(&service,53)){
+		check(false,"the tombstone-backoff source and service open");
+		goto close_tombstone_backoff;
+	}
+	check(write_temperature(source.temperature,95000)==0&&
+		write_trips(source.trips,types,temperatures,(const bool[]){true},1)==0&&
+		source_inject(&source,&service,"passive",0,95000,53)==0,
+		"the tombstone-backoff provider establishes a baseline");
+	source_close(&source);
+	check(inject_hangup_path(&service,TEST_ZONE_PATH "/Info")==0&&
+		service.notification_hangup_count==1,
+		"the tombstone-backoff provider leaves a tombstone");
+	check(source_open_named(&source,TEST_ZONE_PATH,"event-zone",95000,
+		types,temperatures,(const bool[]){true},1)==0,
+		"the tombstone-backoff provider returns");
+	saved_notification=service.notification_state;
+	service.notification_state=service.events;
+	errno=0;
+	first_result=thermal_service_refresh(&service);
+	original_error=errno;
+	check(first_result<0&&original_error>0&&original_error!=-1&&
+		service.notification_pending&&service.notification_retry_delay_ms>=250&&
+		service.notification_retry_at_ms>0,
+		"a failed tombstone consume preserves errno and starts backoff");
+	for(unsigned attempt=0;attempt<10;attempt++){
+		service.notification_retry_at_ms=0;
+		errno=0;
+		check(thermal_service_refresh(&service)<0&&errno==original_error&&
+			service.notification_retry_delay_ms>=previous&&
+			service.notification_retry_delay_ms<=30000,
+			"a failed tombstone consume increases bounded backoff");
+		previous=service.notification_retry_delay_ms;
+	}
+	check(previous==30000,"tombstone retry backoff has a fixed upper bound");
+	service.notification_state=saved_notification;
+close_tombstone_backoff:
+	if(service.active)check(thermal_service_close(&service)==0,
+		"the tombstone-backoff service closes");
+	source_close(&source);
+}
+
+static void test_real_provider_name_lifecycle(void){
+	thermal_service service={.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,
+		.notification_state=-1,.active=true};
+	thermal_test_source source={.bus=-1,.info=-1,.temperature=-1,.trips=-1};
+	thermal_test_event event={.service=&service};
+	static const char*const types[]={"passive"};
+	static const int64_t temperatures[]={95000};
+	int client=-1,handle=-1;
+	unsigned attempt;
+	client=ipcbus_create();
+	check(client>=0,"the real-provider lifecycle App opens");
+	event.client=client;
+	if(client<0)goto close_real_provider;
+	if(source_open(&source,85000,types,temperatures,(const bool[]){false},1)||
+	   open_service_path(&service,54)){
+		check(false,"the real-provider source and service open");
+		goto close_real_provider;
+	}
+	while(ipcbus_poll(service.bus,0)>0);
+	handle=thermal_client_subscribe(client,test_path,test_event,&event);
+	check(handle>=0,"the real-provider lifecycle App subscribes");
+	if(handle<0)goto close_real_provider;
+	check(ipcbus_poll(client,100)==1,
+		"the real-provider lifecycle subscription is observed");
+	check(write_temperature(source.temperature,95000)==0&&
+		write_trips(source.trips,types,temperatures,(const bool[]){true},1)==0&&
+		source_inject(&source,&service,"passive",0,95000,54)==0,
+		"the real provider first reaches throttled severity");
+	wait_for_changed(&event,1);
+	check(event.count==1,"the real provider first severity emits Changed");
+	source_close(&source);
+	for(attempt=0;attempt<20&&service.notification_hangup_count==0;attempt++)
+		(void)ipcbus_poll(service.bus,100);
+	check(service.notification_hangup_count>0&&service.notified&&
+		!service.notified[0].path[0],
+		"the real provider bus HANGUP reaches the service and clears baseline");
+	check(source_open_named(&source,TEST_ZONE_PATH,"event-zone",95000,
+		types,temperatures,(const bool[]){true},1)==0,
+		"the real provider registers again at the same severity");
+	for(attempt=0;attempt<40&&event.count<2;attempt++){
+		(void)ipcbus_poll(service.bus,100);
+		while(ipcbus_poll(client,0)>0);
+	}
+	check(event.count==2,
+		"the real provider UP lifecycle emits exactly one replacement Changed");
+	for(attempt=0;attempt<5;attempt++){
+		(void)ipcbus_poll(service.bus,0);
+		while(ipcbus_poll(client,0)>0);
+	}
+	check(event.count==2,
+		"the real provider replacement does not repeat Changed");
+close_real_provider:
+	if(handle>=0)ipcbus_close(handle);
+	if(service.active)check(thermal_service_close(&service)==0,
+		"the real-provider lifecycle service closes");
+	if(client>=0)ipcbus_destroy(client);
+	source_close(&source);
+}
+
 static void test_service(void){
-	thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1,.notification_state=-1};
+	thermal_service service={.bus=-1,.events=-1,.names=-1,.changed=-1,.status=-1,.notification_state=-1};
 	thermal_snapshot*snapshot=calloc(1,sizeof(*snapshot));
 	ipcbus_result result={0};
 	int fixture=-1,info=-1,temperature=-1,trips=-1;
@@ -2521,6 +2669,7 @@ static void test_service(void){
 	      !strcmp(snapshot->zones[0].path,TEST_ZONE_PATH)&&
 	      !strcmp(snapshot->zones[0].zone,"test-owner-zone"),
 		"the service accepts the real zone path and reports its tripped level");
+	while(ipcbus_poll(service.bus,0)>0);
 	check(thermal_service_poll(&service,0)==0,
 		"an idle service poll does not fail");
 	check(ipcbus_read_property(service.bus,test_path,"Status",&result)==0,
@@ -2579,6 +2728,9 @@ int main(int argc,char**argv){
 	test_notification_zone_lifecycle();
 	test_notification_provider_reappear();
 	test_refresh_downgrade_and_lost();
+	test_temperature_failure_preserves_critical();
+	test_tombstone_retry_backoff();
+	test_real_provider_name_lifecycle();
 	result=printf("thermal status selftest: %u passed, %u failed\n",
 		passed,failed);
 	if(result<0||fflush(stdout)||result<0)return 1;
