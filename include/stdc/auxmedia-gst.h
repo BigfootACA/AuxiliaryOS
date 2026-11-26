@@ -18,6 +18,7 @@
 
 #define AUX_MEDIA_GST_ELEMENT_SOURCE 0x01U
 #define AUX_MEDIA_GST_ELEMENT_SINK 0x02U
+#define AUX_MEDIA_GST_SOURCE_CONTINUE 0x01U
 
 typedef struct aux_media_gst_caps{
 	uint32_t struct_size;
@@ -26,6 +27,8 @@ typedef struct aux_media_gst_caps{
 	const char*format;
 	uint32_t width;
 	uint32_t height;
+	/* Maximum coded stream bytes, including the frame header. */
+	uint32_t max_coded_size;
 	uint32_t framerate_num;
 	uint32_t framerate_den;
 }aux_media_gst_caps;
@@ -94,10 +97,11 @@ extern int aux_media_gst_source_register(aux_media_gst_source*source,
 	uint16_t slot,const char*role,int fd,uint64_t size);
 extern int aux_media_gst_source_unregister(aux_media_gst_source*source,
 	uint16_t slot);
-/* EINPROGRESS means GIVE_FRAME was accepted; retry with the same frame slot. */
+/* CONTINUE appends to the armed frame; otherwise a new frame is armed. */
+/* EINPROGRESS means GIVE_FRAME was accepted; retry with CONTINUE. */
 extern int aux_media_gst_source_submit(aux_media_gst_source*source,
 	uint16_t bitstream_slot,uint16_t frame_slot,uint32_t bytes,uint64_t pts,
-	uint64_t user_data);
+	uint64_t user_data,uint32_t flags);
 extern int aux_media_gst_source_pull(aux_media_gst_source*source,
 	aux_media_gst_completion*completion,int timeout_ms);
 extern void aux_media_gst_source_close(aux_media_gst_source*source);
