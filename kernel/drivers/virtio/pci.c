@@ -301,6 +301,26 @@ static int vp_notify_worker(void*context){
 	return 0;
 }
 
+#ifdef CONFIG_FULL_SELFTEST
+typedef void(*vp_reset_test_fn)(struct virtio_pci*vp,bool before,void*private);
+static vp_reset_test_fn vp_reset_test_hook;
+static void*vp_reset_test_private;
+struct vp_reset_probe{
+	unsigned reads;
+};
+
+static void vp_reset_probe(struct virtio_pci*vp,bool before,void*private){
+	struct vp_reset_probe*probe=private;
+	if(before){
+		mmio_write8(vp->common.base+COMMON_STATUS,1);
+		return;
+	}
+	if(++probe->reads>=3)mmio_write8(vp->common.base+COMMON_STATUS,0);
+}
+#endif
+
+static void vp_reset(virtio_device*vdev);
+
 /*
  * The notify cache, checked without a device: queues set up over a RAM
  * notify region are notified from several tasks at once, and the common
@@ -375,6 +395,18 @@ int virtio_pci_notify_selftest(void){
 		*(uint16_t*)(region+12)==VP_NOTIFY_CACHE+1U,
 		"an uncached queue notified as %u",*(uint16_t*)(region+12)
 	);
+	#ifdef CONFIG_FULL_SELFTEST
+	{
+		struct vp_reset_probe probe={0};
+		vp.common.base=(uint8_t*)common,vp.common.length=sizeof(common);
+		vdev.priv=&vp;
+		vp_reset_test_hook=vp_reset_probe,vp_reset_test_private=&probe;
+		vp_reset(&vdev);
+		vp_reset_test_hook=NULL,vp_reset_test_private=NULL;
+		vp_check(probe.reads>=3&&mmio_read8(vp.common.base+COMMON_STATUS)==0,
+			"VirtIO PCI reset polls until device status is zero");
+	}
+	#endif
 	#undef vp_check
 	return failed?EIO:0;
 }
@@ -382,8 +414,17 @@ int virtio_pci_notify_selftest(void){
 static void vp_reset(virtio_device*vdev){
 	struct virtio_pci*vp=vdev->priv;
 	uintn_t flags;
+	uint8_t status;
 	vp_set_status(vdev,0);
-	(void)vp_get_status(vdev);
+	#ifdef CONFIG_FULL_SELFTEST
+	if(vp_reset_test_hook)vp_reset_test_hook(vp,true,vp_reset_test_private);
+	#endif
+	do{
+		status=vp_get_status(vdev);
+	#ifdef CONFIG_FULL_SELFTEST
+		if(vp_reset_test_hook)vp_reset_test_hook(vp,false,vp_reset_test_private);
+	#endif
+	}while(status);
 	/* The reset disabled every queue: their addresses are stale. */
 	flags=spinlock_lock_irqsave(&vp->common_lock);
 	memzero(vp->notify_addr,sizeof(vp->notify_addr));
