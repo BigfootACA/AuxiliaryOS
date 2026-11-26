@@ -71,6 +71,23 @@ struct fastrpc_dma_entry {
 	int fd;
 };
 
+static void fastrpc_dma_entry_init(struct fastrpc_dma_entry *entry,
+					   fd_table *table, file *file, int fd)
+{
+	/* The table identifies the descriptor owner but must not keep it alive. */
+	entry->table = table;
+	entry->file = file_ref(file);
+	entry->fd = fd;
+}
+
+static void fastrpc_dma_entry_release(struct fastrpc_dma_entry *entry)
+{
+	if (!entry)
+		return;
+	file_unref(entry->file);
+	memzero(entry, sizeof(*entry));
+}
+
 struct fastrpc_context {
 	fastrpc_channel *channel;
 	fastrpc_user *user;
@@ -151,16 +168,16 @@ int fastrpc_test_dma_table_ownership(void)
 	fd_table *owner = fdtable_new();
 	fd_table *other = owner ? fdtable_clone(owner) : NULL;
 	file *buffer = file_new();
-	struct fastrpc_dma_entry entry = {
-	    .table = owner,
-	    .file = buffer,
-	    .fd = 7,
-	};
+	struct fastrpc_dma_entry entry = {0};
 	int r = EIO;
 
-	if (owner && other && buffer &&
-	    !fastrpc_dma_entry_stale(&entry, other, NULL))
-		r = 0;
+	if (owner && other && buffer) {
+		fastrpc_dma_entry_init(&entry, owner, buffer, 7);
+		if (owner->refcnt == 1 &&
+		    !fastrpc_dma_entry_stale(&entry, other, NULL))
+			r = 0;
+	}
+	fastrpc_dma_entry_release(&entry);
 	if (buffer)
 		file_unref(buffer);
 	if (other)
@@ -2006,8 +2023,7 @@ static int fastrpc_device_close(file *fo)
 			 strerror(release_error));
 	(void)mutex_lock_uninterruptible(&user->dma_lock);
 	for (size_t i = 0; i < user->dma_count; i++) {
-		file_unref(user->dma[i].file);
-		fdtable_unref(user->dma[i].table);
+		fastrpc_dma_entry_release(&user->dma[i]);
 	}
 	user->dma_count = 0;
 	mutex_unlock(&user->dma_lock);
@@ -2049,8 +2065,7 @@ static int fastrpc_alloc_dma(fastrpc_user *user, mm_struct *mm, uint64_t value)
 			i++;
 			continue;
 		}
-		file_unref(user->dma[i].file);
-		fdtable_unref(user->dma[i].table);
+		fastrpc_dma_entry_release(&user->dma[i]);
 		user->dma_count--;
 		memmove(&user->dma[i], &user->dma[i + 1],
 			(user->dma_count - i) * sizeof(user->dma[0]));
@@ -2069,9 +2084,9 @@ static int fastrpc_alloc_dma(fastrpc_user *user, mm_struct *mm, uint64_t value)
 		r = -fd;
 		goto unlock;
 	}
-	user->dma[user->dma_count].table = fdtable_ref(table);
-	user->dma[user->dma_count].file = file_ref(dma_file);
-	user->dma[user->dma_count++].fd = fd;
+	fastrpc_dma_entry_init(&user->dma[user->dma_count], table,
+				       dma_file, fd);
+	user->dma_count++;
 	request.fd = fd;
 	if (fastrpc_user_write(mm, value, &request, sizeof(request))) {
 		r = EFAULT;
@@ -2086,8 +2101,7 @@ static int fastrpc_alloc_dma(fastrpc_user *user, mm_struct *mm, uint64_t value)
 	goto unlock;
 fail:
 	fd_unreserve(fd);
-	fdtable_unref(user->dma[user->dma_count - 1].table);
-	file_unref(user->dma[user->dma_count - 1].file);
+	fastrpc_dma_entry_release(&user->dma[user->dma_count - 1]);
 	user->dma_count--;
 	file_unref(dma_file);
 unlock:
@@ -2119,8 +2133,7 @@ static int fastrpc_free_dma(fastrpc_user *user, int fd)
 		r = fd_close_exact(fd, user->dma[i].file);
 		if (r)
 			break;
-		file_unref(user->dma[i].file);
-		fdtable_unref(user->dma[i].table);
+		fastrpc_dma_entry_release(&user->dma[i]);
 		user->dma_count--;
 		memmove(&user->dma[i], &user->dma[i + 1],
 			(user->dma_count - i) * sizeof(user->dma[0]));
