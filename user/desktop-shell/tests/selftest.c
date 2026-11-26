@@ -27,6 +27,18 @@ static void check(bool condition,const char*message){
 	printf("FAIL: %s\n",message);
 }
 
+static const desktop_shell_controller_item*controller_emitted;
+static size_t controller_emitted_index;
+
+static bool controller_emit(
+	void*opaque,const desktop_shell_controller_item*item,size_t index
+){
+	(void)opaque;
+	controller_emitted=item;
+	controller_emitted_index=index;
+	return true;
+}
+
 static void test_axis_navigation(void){
 	int64_t vertical=0,horizontal=0;
 	check(desktop_shell_axis_steps(&vertical,&horizontal,REL_WHEEL_HI_RES,60)==0&&
@@ -376,6 +388,43 @@ static void test_keyboard_grid(void){
 
 static void test_controller_keyboard(void){
 	desktop_shell_controller_action action;
+	desktop_shell_controller_session session;
+	const desktop_shell_controller_profile*profile=
+		desktop_shell_controller_profile_default();
+	controller_emitted=NULL;
+	controller_emitted_index=DESKTOP_SHELL_KEYBOARD_NO_INDEX;
+	check(desktop_shell_controller_profile_validate(profile)&&
+		profile->columns==11&&profile->item_count==42&&
+		profile->items[0].action==DESKTOP_SHELL_CONTROLLER_ITEM_KEY&&
+		profile->items[41].action==DESKTOP_SHELL_CONTROLLER_ITEM_CANCEL,
+		"controller profile validates data-driven layout, labels, and controls");
+	desktop_shell_controller_session_init(&session,profile);
+	check(desktop_shell_controller_session_show(&session,42)&&session.visible&&
+		session.target_window==42&&session.selected==0,
+		"controller IME show establishes an authorized target and first focus");
+	check(desktop_shell_controller_session_event(
+		&session,DESKTOP_SHELL_CONTROLLER_RIGHT,true,controller_emit,NULL
+	)&&session.selected==1,
+		"controller IME D-pad movement changes the focused profile item");
+	check(desktop_shell_controller_session_event(
+		&session,DESKTOP_SHELL_CONTROLLER_ACTIVATE,true,controller_emit,NULL
+	)&&controller_emitted==&profile->items[1]&&controller_emitted_index==1,
+		"controller IME confirm emits the focused profile item to its target");
+	controller_emitted=NULL;
+	check(desktop_shell_controller_session_event(
+		&session,DESKTOP_SHELL_CONTROLLER_BACKSPACE,true,controller_emit,NULL
+	)&&!controller_emitted&&session.visible,
+		"controller IME delete emits a target edit action without changing focus");
+	check(desktop_shell_controller_session_event(
+		&session,DESKTOP_SHELL_CONTROLLER_CANCEL,true,controller_emit,NULL
+	)&&!session.visible&&!session.target_window,
+		"controller IME cancel hides the surface and clears its target");
+	check(!desktop_shell_controller_session_event(
+		&session,DESKTOP_SHELL_CONTROLLER_ACTIVATE,false,controller_emit,NULL
+	),"controller IME ignores a release after hide without target delivery");
+	check(desktop_shell_controller_session_show(&session,43)&&
+		session.selected==0&&session.target_window==43,
+		"controller IME show restores first focus after a cancelled session");
 	check(desktop_shell_controller_action_for_key(
 		BTN_DPAD_LEFT,&action)&&action==DESKTOP_SHELL_CONTROLLER_LEFT,
 		"gamepad left selects the previous on-screen key");

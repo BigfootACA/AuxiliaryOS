@@ -212,6 +212,23 @@ static void test_output_event_waits(void){
 		"an output event that never arrives expires with an error");
 }
 
+static void test_send_key_authorization(void){
+	wm_state state={.ime_visible=true,.ime_target=77};
+	gui_window_manager_window target={.id=77,.owner_pid=1234};
+	gui_window_manager_window other={.id=78,.owner_pid=1234};
+	check(wm_send_key_allowed(&state,&target,1234,1000),
+		"SendKey permits an application to send only to its own window");
+	check(!wm_send_key_allowed(&state,&target,4321,1000),
+		"SendKey rejects a normal caller targeting another application");
+	check(wm_send_key_allowed(&state,&target,4321,0),
+		"the privileged IME broker may send only to the active IME target");
+	check(!wm_send_key_allowed(&state,&other,4321,0),
+		"the privileged IME broker cannot target a different window ID");
+	state.ime_visible=false;
+	check(!wm_send_key_allowed(&state,&target,4321,0),
+		"hiding the IME revokes its broker injection authorization");
+}
+
 static uint32_t wm_mock_action_number(const char*name){
 	static const char*const names[]={
 		[WM_TEST_ACTIVATE]="activate",[WM_TEST_MOVE]="move",[WM_TEST_RESIZE]="resize",
@@ -3170,6 +3187,7 @@ int main(int argc,char**argv){
 	test_frameless_birth_pin();
 	test_claim_restart_race();
 	test_output_event_waits();
+	test_send_key_authorization();
 	test_launcher_restack();
 	test_snapshot_capture();
 	test_frame_state();

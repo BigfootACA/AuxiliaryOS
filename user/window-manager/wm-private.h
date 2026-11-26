@@ -635,7 +635,11 @@ extern int wm_owned_window(wm_state*state,const ipcbus_message*message,uint32_t 
 extern int32_t wm_on_authorize_shell(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata);
 extern int32_t wm_on_attach_shell(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata);
 /* Presses and releases code for window id, which takes the keyboard focus to get it. */
-extern int wm_tap_key(wm_state*state,wm_window_ref target,uint32_t code);
+	extern int wm_tap_key(wm_state*state,wm_window_ref target,uint32_t code);
+extern bool wm_send_key_allowed(
+	const wm_state*state,const gui_window_manager_window*window,
+	int32_t caller_pid,uint32_t caller_uid
+);
 extern int wm_handle_global_key(wm_state*state,const struct window_event*event);
 extern int wm_manager_activate(wm_state*state,uint32_t id,bool activate_desktop);
 extern int wm_manager_restack_ref(wm_state*state,wm_window_ref target);

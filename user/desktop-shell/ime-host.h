@@ -5,13 +5,12 @@
 
 #include<gui/lvgl-window.h>
 #include<gui/shell-prefs.h>
+#include"controller-keyboard.h"
 #include<lvgl.h>
 #include<stdbool.h>
 #include<stdint.h>
 
-#define SHELL_IME_CONTROLLER_COLUMNS 11U
-#define SHELL_IME_CONTROLLER_SHIFT (3U*SHELL_IME_CONTROLLER_COLUMNS)
-#define SHELL_IME_CONTROLLER_KEYS (SHELL_IME_CONTROLLER_SHIFT+9U)
+#define SHELL_IME_CONTROLLER_KEYS 64U
 
 typedef struct shell_ime shell_ime;
 
@@ -32,6 +31,8 @@ struct shell_ime{
 	size_t selected;
 	lv_obj_t*keys[SHELL_IME_CONTROLLER_KEYS];
 	uint32_t target_window;
+	const desktop_shell_controller_profile*controller_profile;
+	desktop_shell_controller_session controller_session;
 };
 
 extern int shell_ime_open(

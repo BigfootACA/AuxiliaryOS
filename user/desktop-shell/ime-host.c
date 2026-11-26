@@ -44,79 +44,89 @@ static void shell_ime_cancel(shell_ime*ime){
 	shell_ime_hide(ime);
 }
 
-enum shell_ime_controller_key{
-	SHELL_IME_CONTROLLER_SHIFT_KEY=SHELL_IME_CONTROLLER_SHIFT,
-	SHELL_IME_CONTROLLER_SYMBOLS,
-	SHELL_IME_CONTROLLER_SPACE,
-	SHELL_IME_CONTROLLER_LEFT,
-	SHELL_IME_CONTROLLER_RIGHT,
-	SHELL_IME_CONTROLLER_DELETE,
-	SHELL_IME_CONTROLLER_ENTER,
-	SHELL_IME_CONTROLLER_DONE,
-	SHELL_IME_CONTROLLER_CANCEL,
-};
-
 static void shell_ime_controller_labels(shell_ime*ime){
-	static const char letters[]="qwertyuiop-" "asdfghjkl;'" "zxcvbnm,./_";
-	static const char symbols[]="1234567890" "+&/*=%!?#<>" "\\@$(){}[];\"'";
-	static const char*const controls[]={
-		"Shift","Symbols","Space","Left","Right","Delete","Enter","Done","Cancel",
-	};
-	const char*map=ime->symbols?symbols:letters;
-	for(size_t index=0;index<SHELL_IME_CONTROLLER_KEYS;index++){
+	const desktop_shell_controller_profile*profile=ime->controller_profile;
+	for(size_t index=0;profile&&index<profile->item_count;index++){
+		const desktop_shell_controller_item*item=&profile->items[index];
 		lv_obj_t*label=lv_obj_get_child(ime->keys[index],0);
-		if(index<SHELL_IME_CONTROLLER_SHIFT){
-			char text[]={ime->upper&&!ime->symbols?
-				(char)toupper((unsigned char)map[index]):map[index],0};
-			lv_label_set_text(label,text);
-		}else{
-			const char*text=controls[index-SHELL_IME_CONTROLLER_SHIFT];
-			if(index==SHELL_IME_CONTROLLER_SYMBOLS&&ime->symbols)text="Letters";
-			lv_label_set_text(label,text);
+		const char*text=item->label;
+		char upper[2];
+		if(item->action==DESKTOP_SHELL_CONTROLLER_ITEM_KEY&&ime->symbols&&item->alternate)
+			text=item->alternate;
+		if(item->action==DESKTOP_SHELL_CONTROLLER_ITEM_SYMBOLS&&ime->symbols)
+			text=item->alternate?item->alternate:item->label;
+		if(item->action==DESKTOP_SHELL_CONTROLLER_ITEM_KEY&&ime->upper&&!ime->symbols){
+			upper[0]=(char)toupper((unsigned char)text[0]);
+			upper[1]=0;
+			text=upper;
 		}
+		lv_label_set_text(label,text);
 	}
 }
 
 static void shell_ime_controller_focus(shell_ime*ime,size_t selected){
-	if(selected>=SHELL_IME_CONTROLLER_KEYS)return;
+	if(!ime->controller_profile||selected>=ime->controller_profile->item_count)return;
 	lv_obj_remove_state(ime->keys[ime->selected],LV_STATE_FOCUSED);
 	ime->selected=selected;
 	lv_obj_add_state(ime->keys[selected],LV_STATE_FOCUSED);
+}
+
+static bool shell_ime_controller_emit(
+	void*opaque,const desktop_shell_controller_item*item,size_t index
+){
+	shell_ime*ime=opaque;
+	uint32_t code;
+	bool shift;
+	(void)index;
+	if(!ime||!ime->visible)return false;
+	if(!item){
+		shell_ime_send(ime,KEY_BACKSPACE,false);
+		return true;
+	}
+	switch(item->action){
+	case DESKTOP_SHELL_CONTROLLER_ITEM_SHIFT:
+		ime->upper=!ime->upper;
+		shell_ime_controller_labels(ime);
+		return true;
+	case DESKTOP_SHELL_CONTROLLER_ITEM_SYMBOLS:
+		ime->symbols=!ime->symbols;
+		shell_ime_controller_labels(ime);
+		return true;
+	case DESKTOP_SHELL_CONTROLLER_ITEM_SPACE:code=KEY_SPACE;shift=false;break;
+	case DESKTOP_SHELL_CONTROLLER_ITEM_LEFT:code=KEY_LEFT;shift=false;break;
+	case DESKTOP_SHELL_CONTROLLER_ITEM_RIGHT:code=KEY_RIGHT;shift=false;break;
+	case DESKTOP_SHELL_CONTROLLER_ITEM_DELETE:code=KEY_BACKSPACE;shift=false;break;
+	case DESKTOP_SHELL_CONTROLLER_ITEM_ENTER:code=KEY_ENTER;shift=false;break;
+	case DESKTOP_SHELL_CONTROLLER_ITEM_DONE:
+		shell_ime_send(ime,KEY_ENTER,false);
+		shell_ime_cancel(ime);
+		return true;
+	case DESKTOP_SHELL_CONTROLLER_ITEM_CANCEL:
+		shell_ime_cancel(ime);
+		return true;
+	case DESKTOP_SHELL_CONTROLLER_ITEM_KEY:
+		if(!desktop_shell_keyboard_key_for_label(
+			ime->symbols&&item->alternate?item->alternate:item->label,&code,&shift
+		))return false;
+		if(ime->upper&&!ime->symbols)shift=true;
+		break;
+	default:return false;
+	}
+	shell_ime_send(ime,code,shift);
+	return true;
 }
 
 static void shell_ime_controller_activate(lv_event_t*event){
 	shell_ime*ime=lv_event_get_user_data(event);
 	lv_obj_t*button=lv_event_get_current_target(event);
 	size_t index=(size_t)(uintptr_t)lv_obj_get_user_data(button);
-	uint32_t code;
-	bool shift;
-	if(!ime||!ime->visible)return;
+	if(!ime||!ime->visible||!ime->controller_profile||
+		index>=ime->controller_profile->item_count)return;
 	shell_ime_controller_focus(ime,index);
-	switch(index){
-	case SHELL_IME_CONTROLLER_SHIFT_KEY:
-		ime->upper=!ime->upper;
-		shell_ime_controller_labels(ime);
-		break;
-	case SHELL_IME_CONTROLLER_SYMBOLS:
-		ime->symbols=!ime->symbols;
-		shell_ime_controller_labels(ime);
-		break;
-	case SHELL_IME_CONTROLLER_SPACE:shell_ime_send(ime,KEY_SPACE,false);break;
-	case SHELL_IME_CONTROLLER_LEFT:shell_ime_send(ime,KEY_LEFT,false);break;
-	case SHELL_IME_CONTROLLER_RIGHT:shell_ime_send(ime,KEY_RIGHT,false);break;
-	case SHELL_IME_CONTROLLER_DELETE:shell_ime_send(ime,KEY_BACKSPACE,false);break;
-	case SHELL_IME_CONTROLLER_ENTER:shell_ime_send(ime,KEY_ENTER,false);break;
-	case SHELL_IME_CONTROLLER_DONE:
-		shell_ime_send(ime,KEY_ENTER,false);
-		shell_ime_cancel(ime);
-		break;
-	case SHELL_IME_CONTROLLER_CANCEL:shell_ime_cancel(ime);break;
-	default:
-		if(desktop_shell_keyboard_key_for_label(
-			lv_label_get_text(lv_obj_get_child(button,0)),&code,&shift
-		))shell_ime_send(ime,code,shift);
-		break;
-	}
+	(void)desktop_shell_controller_session_event(
+		&ime->controller_session,DESKTOP_SHELL_CONTROLLER_ACTIVATE,true,
+		shell_ime_controller_emit,ime
+	);
 }
 
 static int shell_ime_controller_build(shell_ime*ime,lv_obj_t*screen){
@@ -124,7 +134,8 @@ static int shell_ime_controller_build(shell_ime*ime,lv_obj_t*screen){
 	lv_obj_set_style_pad_all(screen,6,0);
 	lv_obj_set_style_pad_row(screen,4,0);
 	lv_obj_set_flex_flow(screen,LV_FLEX_FLOW_COLUMN);
-	for(size_t index=0;index<SHELL_IME_CONTROLLER_KEYS;){
+	const desktop_shell_controller_profile*profile=ime->controller_profile;
+	for(size_t index=0;profile&&index<profile->item_count;){
 		lv_obj_t*row=lv_obj_create(screen);
 		if(!row)return -1;
 		lv_obj_remove_style_all(row);
@@ -132,8 +143,8 @@ static int shell_ime_controller_build(shell_ime*ime,lv_obj_t*screen){
 		lv_obj_set_flex_grow(row,1);
 		lv_obj_set_flex_flow(row,LV_FLEX_FLOW_ROW);
 		lv_obj_set_style_pad_column(row,4,0);
-		for(size_t col=0;col<SHELL_IME_CONTROLLER_COLUMNS&&
-			index<SHELL_IME_CONTROLLER_KEYS;col++,index++){
+		for(size_t col=0;col<profile->columns&&
+			index<profile->item_count;col++,index++){
 			lv_obj_t*button=lv_button_create(row);
 			lv_obj_t*label=button?lv_label_create(button):NULL;
 			if(!label)return -1;
@@ -165,44 +176,15 @@ static void shell_ime_controller_event(
 ){
 	shell_ime*ime=opaque;
 	desktop_shell_controller_action action;
-	uint32_t code;
-	if(!ime||!ime->controller||!ime->visible||!event||
-		event->type!=WINDOW_EVENT_KEYBOARD_KEY||
-		event->input.input_value!=1)return;
-	if(event->input.input_code==BTN_DPAD_LEFT||
-		event->input.input_code==BTN_DPAD_RIGHT||
-		event->input.input_code==BTN_DPAD_UP||
-		event->input.input_code==BTN_DPAD_DOWN){
-		desktop_shell_keyboard_grid_direction direction;
-		switch(event->input.input_code){
-		case BTN_DPAD_LEFT:direction=DESKTOP_SHELL_KEYBOARD_GRID_LEFT;break;
-		case BTN_DPAD_RIGHT:direction=DESKTOP_SHELL_KEYBOARD_GRID_RIGHT;break;
-		case BTN_DPAD_UP:direction=DESKTOP_SHELL_KEYBOARD_GRID_UP;break;
-		default:direction=DESKTOP_SHELL_KEYBOARD_GRID_DOWN;break;
-		}
-		shell_ime_controller_focus(ime,desktop_shell_keyboard_grid_move(
-			ime->selected,SHELL_IME_CONTROLLER_KEYS,
-			SHELL_IME_CONTROLLER_COLUMNS,
-			DESKTOP_SHELL_KEYBOARD_GRID_ROW_MAJOR,direction
-		));
-		return;
-	}
-	if(event->input.input_code==BTN_SOUTH||
-		event->input.input_code==BTN_NORTH){
-		lv_obj_send_event(ime->keys[ime->selected],LV_EVENT_CLICKED,NULL);
-		return;
-	}
-	if(event->input.input_code==BTN_WEST||event->input.input_code==BTN_START){
-		shell_ime_cancel(ime);
-		return;
-	}
+	if(!ime||!ime->controller||!event||
+		event->type!=WINDOW_EVENT_KEYBOARD_KEY)return;
 	if(!desktop_shell_controller_action_for_key(
 		event->input.input_code,&action
 	))return;
-	if(action==DESKTOP_SHELL_CONTROLLER_BACKSPACE)code=KEY_BACKSPACE;
-	else if(action==DESKTOP_SHELL_CONTROLLER_ACTIVATE)code=KEY_ENTER;
-	else return;
-	shell_ime_send(ime,code,false);
+	(void)desktop_shell_controller_session_event(
+		&ime->controller_session,action,event->input.input_value!=0,
+		shell_ime_controller_emit,ime
+	);
 	(void)window;
 }
 
@@ -298,6 +280,12 @@ int shell_ime_open(
 	ime->height=height;
 	ime->y=y;
 	ime->wm_path=wm_path?wm_path:WM_BUS_PATH;
+	if(controller){
+		ime->controller_profile=desktop_shell_controller_profile_default();
+		desktop_shell_controller_session_init(
+			&ime->controller_session,ime->controller_profile
+		);
+	}
 	options=(struct aux_lv_window_create){
 		.output=output,
 		.x=0,
@@ -379,6 +367,15 @@ void shell_ime_set_geometry(
 void shell_ime_show(shell_ime*ime,uint32_t target_window,uint64_t birth){
 	if(!ime||!ime->window)return;
 	if(ime->visible&&ime->target_window==target_window)return;
+	if(ime->controller&&!desktop_shell_controller_session_show(
+		&ime->controller_session,target_window
+	))return;
+	if(ime->controller){
+		ime->upper=false;
+		ime->symbols=false;
+		shell_ime_controller_labels(ime);
+		shell_ime_controller_focus(ime,0);
+	}
 	ime->visible=true;
 	ime->target_window=target_window;
 	if(target_window&&!ime->controller)
@@ -399,6 +396,9 @@ void shell_ime_show(shell_ime*ime,uint32_t target_window,uint64_t birth){
 
 void shell_ime_hide(shell_ime*ime){
 	if(!ime||!ime->window||!ime->visible)return;
+	if(ime->controller)desktop_shell_controller_session_hide(
+		&ime->controller_session
+	);
 	if(ime->controller&&ime->target_window)(void)gui_wm_client_activate(
 		ime->wm_path,ime->target_window
 	);
