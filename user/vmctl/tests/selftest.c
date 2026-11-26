@@ -24,7 +24,6 @@ static int server_operation = -1;
 static uint64_t server_due;
 static uint64_t server_revision = 1;
 static char server_target[16];
-static unsigned int server_action;
 
 static void set_status(const char *state);
 static void set_operation(const char *state, int error);
@@ -111,7 +110,6 @@ static int operation_method(int bus, ipcbus_call *call,
 {
 	ipcbus_value *value = ipcbus_value_map();
 	const char *method = data;
-	unsigned int action = ++server_action;
 	(void)bus;
 	if (!value)
 		return -ENOMEM;
@@ -120,23 +118,24 @@ static int operation_method(int bus, ipcbus_call *call,
 		strcpy(server_target, "running");
 	else
 		strcpy(server_target, "stopped");
-	if (action == 5 && server_status >= 0) {
-		ipcbus_close(server_status);
-		server_status = -1;
-	}
-	if (action == 1) {
-		server_due = 0;
-	} else if (action == 3) {
-		set_operation("failed", EIO);
-		server_due = 0;
-	} else if (action == 5) {
-		ipcbus_value_free(value);
-		return -ENOENT;
-	} else {
+	/* Every non-immediate mode starts away from the target and publishes the
+	 * terminal state only after the method has answered. */
+	if (!strcmp(method, "Start"))
+		set_status("stopped");
+	else
+		set_status("running");
+	set_operation("pending", 0);
+	server_due = 0;
+	if (server_mode == 'c') {
 		server_revision++;
 		set_status(server_target);
 		set_operation("committed", 0);
-		server_due = 0;
+	} else if (server_mode == 'd' || server_mode == 'f' ||
+		   server_mode == 'g' || server_mode == 'l') {
+		server_due = monotonic_ms() + 80;
+	} else if (server_mode == 'w') {
+		/* The client deadline must include the method reply itself. */
+		(void)usleep(100000);
 	}
 	ipcbus_value_set(value, "operation",
 			ipcbus_value_string(SERVICE "/operations/1"));
@@ -212,8 +211,6 @@ static void set_operation(const char *state, int error)
 
 static void progress_server(void)
 {
-	char mode;
-
 	if (server_due && monotonic_ms() >= server_due) {
 		server_due = 0;
 		if (server_mode == 'g') {
@@ -222,14 +219,21 @@ static void progress_server(void)
 				server_status = -1;
 			}
 		} else if (server_mode == 'f') {
-			set_operation("failed", EIO);
+			set_operation("cancelled", ECANCELED);
+		} else if (server_mode == 'l') {
+			/* Overflow the watcher queue before publishing the authoritative
+			 * terminal value.  vmctl must reread Status after LOST. */
+			for (unsigned int i = 0; i < 400; i++)
+				set_status("transitioning");
+			server_revision++;
+			set_status(server_target);
+			set_operation("committed", 0);
 		} else {
 			server_revision++;
 			set_status(server_target);
 			set_operation("committed", 0);
 		}
 	}
-	(void)mode;
 }
 
 static void server_loop(int ready, int stop)
@@ -286,10 +290,11 @@ static void server_loop(int ready, int stop)
 		(void)!write(ready, "x", 1);
 		close(ready);
 		while (!server_stop) {
-			char mode;
+			char mode = 0;
 
-			(void)read(stop, &mode, 1);
-			if (mode == 'c' || mode == 't' || mode == 'f' || mode == 'g')
+			if (read(stop, &mode, 1) == 1 &&
+			    (mode == 'c' || mode == 'd' || mode == 't' ||
+			     mode == 'f' || mode == 'g' || mode == 'l' || mode == 'w'))
 				server_mode = mode;
 			if (ipcbus_poll(bus, 25) < 0 && errno != EINTR)
 				break;
@@ -367,6 +372,38 @@ static bool diagnostic(struct vmctl_context *context, int argc, char **argv,
 	return result == 2 && strstr(output, needle) != NULL;
 }
 
+static int dispatch_capture(struct vmctl_context *context, int argc, char **argv,
+				    char *output, size_t size, uint64_t *elapsed)
+{
+	int pipefd[2], saved, result;
+	uint64_t start;
+	ssize_t length;
+
+	if (pipe(pipefd) < 0)
+		return 1;
+	saved = dup(STDOUT_FILENO);
+	if (saved < 0 || dup2(pipefd[1], STDOUT_FILENO) < 0) {
+		close(pipefd[0]);
+		close(pipefd[1]);
+		return 1;
+	}
+	close(pipefd[1]);
+	start = monotonic_ms();
+	result = vmctl_dispatch(context, argc, argv);
+	fflush(stdout);
+	if (elapsed)
+		*elapsed = monotonic_ms() - start;
+	(void)dup2(saved, STDOUT_FILENO);
+	close(saved);
+	length = read(pipefd[0], output, size ? size - 1 : 0);
+	close(pipefd[0]);
+	if (length < 0)
+		return 1;
+	if (size)
+		output[length] = 0;
+	return result;
+}
+
 int main(void)
 {
 	struct vmctl_context context = {
@@ -416,18 +453,62 @@ int main(void)
 	check(vmctl_dispatch(&context, 4,
 			(char *[]){ "start", "1", "--timeout", "10" }) ==
 		  VMCTL_EXIT_TIMEOUT, "start timeout has a distinct exit code");
-	choose_mode(stop_fd, 'c');
-	check(vmctl_dispatch(&context, 4,
-			(char *[]){ "start", "1", "--timeout", "100" }) == 0,
-		  "start waits for running state");
+	choose_mode(stop_fd, 'd');
+	{
+		char output[128];
+		uint64_t elapsed;
+		int result = dispatch_capture(&context, 4,
+			(char *[]){ "start", "1", "--timeout", "200" },
+			output, sizeof(output), &elapsed);
+
+		check(result == 0 && elapsed >= 50 &&
+		      strstr(output, SERVICE "/operations/1") != NULL,
+		      "start waits for a delayed running state before printing");
+	}
 	choose_mode(stop_fd, 'f');
 	check(vmctl_dispatch(&context, 4,
 			(char *[]){ "start", "1", "--timeout", "100" }) ==
 		  VMCTL_EXIT_FAILED, "start failure has a distinct exit code");
-	choose_mode(stop_fd, 'c');
+	choose_mode(stop_fd, 'd');
+	{
+		char output[128];
+		uint64_t elapsed;
+		int result = dispatch_capture(&context, 4,
+			(char *[]){ "stop", SERVICE "/vms/1", "--timeout", "200" },
+			output, sizeof(output), &elapsed);
+
+		check(result == 0 && elapsed >= 50 &&
+		      strstr(output, SERVICE "/operations/1") != NULL,
+		      "stop waits for a delayed stopped state on a full path");
+	}
+	choose_mode(stop_fd, 'l');
+	{
+		char output[128];
+		uint64_t elapsed;
+		int result = dispatch_capture(&context, 4,
+			(char *[]){ "start", "1", "--timeout", "300" },
+			output, sizeof(output), &elapsed);
+
+		check(result == 0 && elapsed >= 50 &&
+		      strstr(output, SERVICE "/operations/1") != NULL,
+		      "LOST property events resynchronize to authoritative Status");
+	}
+	choose_mode(stop_fd, 'w');
+	{
+		char output[128];
+		uint64_t elapsed;
+		int result = dispatch_capture(&context, 4,
+			(char *[]){ "start", "1", "--timeout", "20" },
+			output, sizeof(output), &elapsed);
+
+		check(result == VMCTL_EXIT_TIMEOUT && elapsed < 80,
+		      "method reply is bounded by the whole command deadline");
+		(void)usleep(150000);
+	}
+	choose_mode(stop_fd, 'g');
 	check(vmctl_dispatch(&context, 4,
-			(char *[]){ "stop", SERVICE "/vms/1", "--timeout", "100" }) == 0,
-		  "stop accepts a full VM path and waits for stopped state");
+			(char *[]){ "start", "1", "--timeout", "200" }) ==
+		  VMCTL_EXIT_GONE, "VM HANGUP during wait has a distinct exit code");
 	check(vmctl_dispatch(&context, 2, (char *[]){ "start", "99" }) ==
 		  VMCTL_EXIT_GONE,
 		  "reject unknown start VM");
@@ -450,6 +531,10 @@ int main(void)
 	check(vmctl_dispatch(&context, 5,
 			(char *[]){ "create", "guest", image, "--hold-ms", "1" }) == 0,
 		  "create accepts bounded hold option after operands");
+	check(diagnostic(&context, 5,
+			(char *[]){ "create", "guest", image, "--hold-ms", "0" },
+			"--hold-ms has an invalid value"),
+		  "create rejects an unbounded zero hold-ms");
 	{
 		char *indefinite[] = { "create", "guest", image, "--hold" };
 		pid_t holder = fork();
