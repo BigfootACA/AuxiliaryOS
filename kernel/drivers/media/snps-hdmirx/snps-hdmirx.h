@@ -156,14 +156,17 @@ struct snps_hdmirx{
 	bool interlaced;
 	bool streaming;
 	bool stream_ever_started;
+	bool completed_valid;
 	bool dma_error_latched;
 	bool pending_valid;
+	uint64_t stream_generation;
 	hdmirx_file*stream_owner;
 };
 
 struct hdmirx_file{
 	snps_hdmirx*rx;
 	uint64_t last_sequence;
+	uint64_t last_generation;
 };
 
 extern const uint8_t hdmirx_default_edid[256];

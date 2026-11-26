@@ -271,6 +271,7 @@ static void test_poll(void){
 	mask=hdmirx_poll(&f.fo,NULL);
 	check(!(mask&(POLLIN|POLLRDNORM|POLLPRI)),
 		"an idle receiver is not readable");
+	f.rx.completed_valid=true;
 	f.rx.sequence=1;
 	mask=hdmirx_poll(&f.fo,NULL);
 	check((mask&(POLLIN|POLLRDNORM))==(POLLIN|POLLRDNORM)&&
@@ -285,6 +286,68 @@ static void test_poll(void){
 	f.rx.streaming=false;
 	mask=hdmirx_poll(&f.fo,NULL);
 	check(mask&POLLHUP,"a stopped stream wakes poll waiters with hangup");
+	f.rx.streaming=true;
+	f.rx.stream_generation=2;
+	f.opened.last_generation=1;
+	f.opened.last_sequence=0;
+	f.rx.sequence=1;
+	f.rx.completed_valid=false;
+	mask=hdmirx_poll(&f.fo,NULL);
+	check(!(mask&(POLLIN|POLLRDNORM)),
+		"a restarted stream is not readable before its first completed frame");
+	fixture_free(&f);
+}
+
+static void test_preopen_first_frame(void){
+	struct hdmirx_test_fixture f;
+	file reader={.flags=FILE_READ|FILE_NONBLOCK};
+	file owner={.flags=FILE_READ|FILE_WRITE};
+	struct hdmirx_frame_event event;
+	size_t done=0;
+	off_t pos=0;
+	uint32_t mask;
+	bool started=false;
+	int r,stop=EIO;
+	if(!fixture_init(&f)){
+		check(false,"allocate pre-open reader fixture");
+		return;
+	}
+	f.rx.ready=true;
+	f.rx.power_present=true;
+	f.rx.plugged=true;
+	f.rx.signal_locked=true;
+	f.rx.timing.height=2;
+	f.rx.capture=f.regs;
+	f.rx.capture_dma=0;
+	f.rx.capture_size=PAGE_SIZE;
+	r=hdmirx_open(&reader,&f.rx);
+	if(r){
+		check(false,"open a reader before stream start");
+		fixture_free(&f);
+		return;
+	}
+	r=hdmirx_open(&owner,&f.rx);
+	if(!r)r=hdmirx_ioctl(&owner,HDMIRX_IOC_STREAM_ON,0,NULL,NULL);
+	started=!r;
+	if(started){
+		f.rx.line_flag_count=HDMIRX_FILTER_FRAMES+1U;
+		f.rx.pending_valid=true;
+		mmio_write32(f.regs+DMA_STATUS1,HDMIRX_DMA_IDLE_INT);
+		check(hdmirx_dma_irq(0,&f.rx),
+			"complete the first frame after production stream start");
+	}
+	mask=hdmirx_poll(&reader,NULL);
+	r=hdmirx_read_event(&reader,&event,sizeof(event),&done,&pos);
+	check((mask&(POLLIN|POLLRDNORM))==(POLLIN|POLLRDNORM),
+		"a pre-open reader sees the first completed frame in a new generation");
+	check(started&&!r&&done==sizeof(event)&&event.sequence==1,
+		"a pre-open reader receives the first completed frame");
+	if(started)stop=hdmirx_ioctl(&owner,HDMIRX_IOC_STREAM_OFF,0,NULL,NULL);
+	check(!started||!stop,"stop the production stream after the pre-open read");
+	if(owner.private)hdmirx_close(&owner);
+	hdmirx_close(&reader);
+	f.rx.capture=NULL;
+	f.rx.capture_size=0;
 	fixture_free(&f);
 }
 
@@ -312,6 +375,7 @@ REGISTER_DRIVER_SELFTEST(hdmirx_dma,"hdmirx-dma","HDMI RX DMA interrupt ordering
 static int hdmirx_poll_selftest(void){
 	passed=failed=0;
 	test_poll();
+	test_preopen_first_frame();
 	log_info("HDMI RX poll: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

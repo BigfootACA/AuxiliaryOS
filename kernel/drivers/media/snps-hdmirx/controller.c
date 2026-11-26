@@ -264,6 +264,7 @@ void hdmirx_stop_stream_locked(snps_hdmirx*rx,bool reset_dma){
 	state=spinlock_lock_irqsave(&rx->state_lock);
 	rx->streaming=false;
 	rx->pending_valid=false;
+	rx->completed_valid=false;
 	rx->stream_owner=NULL;
 	spinlock_unlock_irqrestore(&rx->state_lock,state);
 	spinlock_unlock_irqrestore(&rx->dma_lock,flags);
@@ -346,6 +347,9 @@ int hdmirx_start_stream_locked(snps_hdmirx*rx,hdmirx_file*owner){
 	rx->active_buffer=0;
 	rx->pending_buffer=1;
 	rx->completed_buffer=0;
+	rx->completed_valid=false;
+	rx->stream_generation++;
+	if(!rx->stream_generation)rx->stream_generation=1;
 	rx->line_flag_count=0;
 	rx->pending_valid=false;
 	line=rx->interlaced?rx->timing.height/4U:rx->timing.height/2U;
@@ -362,6 +366,10 @@ int hdmirx_start_stream_locked(snps_hdmirx*rx,hdmirx_file*owner){
 	rx->streaming=true;
 	rx->stream_ever_started=true;
 	rx->stream_owner=owner;
+	if(owner){
+		owner->last_generation=rx->stream_generation;
+		owner->last_sequence=rx->sequence;
+	}
 	rx->dma_error_latched=false;
 	spinlock_unlock_irqrestore(&rx->state_lock,state);
 	hdmirx_update(rx,DMA_CONFIG6,HDMIRX_DMA_EN,HDMIRX_DMA_EN);

@@ -311,6 +311,7 @@ int hdmirx_open(file*fo,void*data){
 	rx->users++;
 	opened->rx=rx;
 	opened->last_sequence=rx->sequence;
+	opened->last_generation=rx->stream_generation;
 	spinlock_unlock_irqrestore(&rx->state_lock,flags);
 	fo->private=opened;
 	return 0;
@@ -342,6 +343,13 @@ int hdmirx_close(file*fo){
 	return 0;
 }
 
+static void hdmirx_sync_reader_generation(
+	hdmirx_file*opened,snps_hdmirx*rx
+){
+	if(rx->completed_valid&&opened->last_generation!=rx->stream_generation)
+		opened->last_generation=rx->stream_generation;
+}
+
 static int hdmirx_read_event_common(file*fo,mm_struct*mm,uintn_t user,void*buffer,size_t length,size_t*done){
 	hdmirx_file*opened=fo?fo->private:NULL;
 	snps_hdmirx*rx=opened?opened->rx:NULL;
@@ -352,7 +360,9 @@ static int hdmirx_read_event_common(file*fo,mm_struct*mm,uintn_t user,void*buffe
 	*done=0;
 	if(length<sizeof(event))return EINVAL;
 	flags=spinlock_lock_irqsave(&rx->state_lock);
-	while(rx->ready&&!rx->removing&&opened->last_sequence==rx->sequence){
+	while(rx->ready&&!rx->removing){
+		hdmirx_sync_reader_generation(opened,rx);
+		if(rx->completed_valid&&opened->last_sequence!=rx->sequence)break;
 		if(!rx->streaming){
 			spinlock_unlock_irqrestore(&rx->state_lock,flags);
 			return EPIPE;
@@ -382,6 +392,7 @@ static int hdmirx_read_event_common(file*fo,mm_struct*mm,uintn_t user,void*buffe
 		.flags=hdmirx_status_flags_locked(rx),
 	};
 	opened->last_sequence=rx->sequence;
+	opened->last_generation=rx->stream_generation;
 	spinlock_unlock_irqrestore(&rx->state_lock,flags);
 	if(mm){
 		if(mm_copy_to_user(mm,user,&event,sizeof(event))!=0)return EFAULT;
@@ -411,8 +422,11 @@ uint32_t hdmirx_poll(file*fo,poll_table*table){
 	uintn_t flags=spinlock_lock_irqsave(&rx->state_lock);
 	if(!rx->ready||rx->removing)mask|=POLLHUP;
 	else{
-		if(opened->last_sequence!=rx->sequence)
-			mask|=POLLIN|POLLRDNORM;
+		if(rx->completed_valid){
+			hdmirx_sync_reader_generation(opened,rx);
+			if(opened->last_sequence!=rx->sequence)
+				mask|=POLLIN|POLLRDNORM;
+		}
 		if(rx->cec_used)mask|=POLLPRI;
 		if(rx->dma_error_latched)mask|=POLLERR;
 		else if(rx->stream_ever_started&&!rx->streaming)mask|=POLLHUP;

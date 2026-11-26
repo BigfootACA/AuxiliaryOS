@@ -11,6 +11,7 @@ static void hdmirx_mark_signal_change_irq(snps_hdmirx*rx){
 	rx->signal_locked=false;
 	rx->signal_dirty=true;
 	rx->pending_valid=false;
+	rx->completed_valid=false;
 	rx->stream_owner=NULL;
 	spinlock_unlock_irqrestore(&rx->state_lock,state);
 	spinlock_unlock_irqrestore(&rx->dma_lock,flags);
@@ -117,6 +118,7 @@ bool hdmirx_dma_irq(unsigned irq,void*argument){
 			rx->active_buffer=rx->pending_buffer;
 			rx->pending_valid=false;
 			if(rx->line_flag_count>HDMIRX_FILTER_FRAMES){
+				rx->completed_valid=true;
 				rx->sequence++;
 				rx->frame_timestamp_ms=timer_read_milliseconds();
 				wake=true;
