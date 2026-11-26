@@ -186,7 +186,7 @@ static int fixture_reply(struct mst_fixture *fixture)
 			reply[3 + 62] = 0x10;
 			reply[3 + 63] = 0x60;
 			reply[3 + 64] = 0xa2;
-			reply[3 + 65] = 0x00;
+			reply[3 + 65] = 0x28;
 			reply[3 + 71] = 0x18;
 			for (i = 0; i < 127; i++)
 				sum += reply[3 + i];
@@ -1186,7 +1186,8 @@ static int mst_port_selftest(void)
 		{ .selected = 1, .valid_edid = true, .no_mst_cap = true },
 		{ .requested = 2, .selected = 2, .valid_edid = true },
 		{ .selected = 2, .valid_edid = true, .mode_on_second = true },
-		{ .selected = 2, .valid_edid = true, .reject_powerdown = true },
+		{ .selected = 2, .valid_edid = true, .mode_on_second = true,
+		  .reject_powerdown = true },
 		{ .requested = 3, .valid_edid = true },
 		{ .requested = 1, .unplugged = true, .valid_edid = true },
 		{ .requested = 2 },
@@ -1871,10 +1872,13 @@ static int retire_selftest(void)
 		!dp->events_quiescing && dp->clock_phases == phases && !fixture->power_offs,
 		"event teardown cannot bypass a failed stream drain after void callbacks");
 	__atomic_store_n(&fixture->allow_drain, true, __ATOMIC_RELEASE);
+	task_msleep(2);
 	require(qcom_dp_mst_release_payload(dp) == ETIMEDOUT && !dp->mst_drain_pending &&
 		dp->payload.local && dp->payload.retiring && dp->payload.sink_removed &&
 		dp->mst_source_programmed && dp->mst.slots_used == slots,
 		"confirmed VCPF still retains slots when the source ACT times out");
+	require(fixture->drain_signals >= 2,
+		"arm each VCPF drain completion for its fresh request");
 	qcom_dp_bridge_post_disable(&dp->bridge);
 	require(dp->clock_phases == phases && dp->phy_powered && !fixture->power_offs &&
 		dp->payload.local,
@@ -1893,8 +1897,6 @@ static int retire_selftest(void)
 		  (DP_INTR_MST0_VCPF_SENT << DP_INTR_MASK_SHIFT)) &&
 		(fixture->ahb[REG_DP_INTR_STATUS5 / 4] & (BIT(3) << DP_INTR_MASK_SHIFT)),
 		"poll only stream zero completion while preserving the other interrupt mask");
-	require(fixture->drain_signals >= 2,
-		"arm each VCPF drain completion for its fresh request");
 	qcom_dp_bridge_post_disable(&dp->bridge);
 	require(dp->clock_phases == BIT(QCOM_DP_CLOCK_CORE) && dp->phy_powered &&
 		!fixture->power_offs,
