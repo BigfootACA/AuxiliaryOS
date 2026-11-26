@@ -123,6 +123,7 @@ struct qcom_smd_edge{
 	bool irq_registered;
 	bool busy;
 	bool removing;
+	void(*teardown_hook)(qcom_smd_edge*edge);
 };
 
 struct qcom_smd_channel{

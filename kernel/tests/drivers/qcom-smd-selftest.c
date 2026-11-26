@@ -49,6 +49,7 @@ typedef struct smd_race{
 typedef struct smd_notify_fixture{
 	qcom_smd_edge edge;
 	completion ran;
+	int result;
 }smd_notify_fixture;
 
 static unsigned passed,failed;
@@ -183,6 +184,11 @@ static void removing_notify_work(work_struct*work){
 	complete(&fixture->ran);
 }
 
+static void notify_teardown_hook(qcom_smd_edge*edge){
+	smd_notify_fixture*fixture=container_of(edge,smd_notify_fixture,edge);
+	fixture->result=qcom_smd_edge_notify(edge);
+}
+
 static void smd_notify_removal_case(void){
 	smd_notify_fixture fixture={0};
 	completion_init(&fixture.ran,"smd-removing-notify");
@@ -193,6 +199,25 @@ static void smd_notify_removal_case(void){
 		"an SMD IRQ notification is rejected after edge removal starts");
 	check(wait_for_completion_timeout(&fixture.ran,TEST_TIMEOUT_MS)==ETIMEDOUT,
 		"an SMD IRQ cannot queue work on a removing edge");
+	(void)cancel_work_sync(&fixture.edge.work);
+}
+
+static void smd_notify_rollback_case(void){
+	smd_notify_fixture fixture={0};
+	qcom_smd_channel channel={0};
+	completion_init(&fixture.ran,"smd-rollback-notify");
+	spinlock_init(&fixture.edge.lock);
+	INIT_WORK(&fixture.edge.work,removing_notify_work);
+	fixture.edge.channels=&channel;
+	channel.edge=&fixture.edge;
+	channel.removing=true;
+	fixture.edge.teardown_hook=notify_teardown_hook;
+	check(qcom_smd_unregister_edge(&fixture.edge)==EBUSY,
+		"an SMD edge rollback reports a retained busy channel");
+	check(fixture.result==ENODEV,
+		"rollback notification sees removal state under the edge lock");
+	check(wait_for_completion_timeout(&fixture.ran,TEST_TIMEOUT_MS)==ETIMEDOUT,
+		"rollback notification does not queue work");
 	(void)cancel_work_sync(&fixture.edge.work);
 }
 
@@ -540,6 +565,7 @@ static int smd_lifecycle_cases(void){
 
 static int qcom_smd_selftest(void){
 	smd_notify_removal_case();
+	smd_notify_rollback_case();
 	smd_irq_handshake_cases();
 	smd_word_copy_cases();
 	smd_ring_cases();
