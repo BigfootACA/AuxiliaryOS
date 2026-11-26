@@ -385,6 +385,45 @@ static void smp2p_item_name(uint8_t*item,unsigned index,const char*name){
 	memcpy(item+SMP2P_ENTRY_OFFSET(index),name,length);
 }
 
+static void smp2p_outbound_name_case(bool duplicate){
+	static const char wire_name[SMP2P_ENTRY_NAME_SIZE]="wlan_ep_power_s";
+	uint8_t outbound[SMP2P_ITEM_SIZE];
+	fdt tree=zalloc(TEST_FDT_SIZE);
+	device dev={.id="smp2p-outbound-test",.of.fdt=&tree};
+	qcom_smp2p smp2p={.dev=&dev,.out=outbound,.out_size=sizeof(outbound)};
+	int node,r;
+
+	if(!check(tree!=NULL,"allocate the SMP2P outbound DT"))return;
+	r=fdt_create_empty_tree(tree,TEST_FDT_SIZE);
+	dev.of.node=r?:fdt_add_subnode(tree,0,"smp2p");
+	node=dev.of.node<0?dev.of.node:fdt_add_subnode(tree,dev.of.node,"wlan-out");
+	if(node>=0)r=fdt_setprop_string(tree,node,"qcom,entry-name","wlan_ep_power_save");
+	else r=node;
+	if(!r)r=fdt_setprop_u32(tree,node,"#qcom,smem-state-cells",1);
+	if(!r&&duplicate){
+		node=fdt_add_subnode(tree,dev.of.node,"other-wlan-out");
+		r=node<0?node:fdt_setprop_string(tree,node,"qcom,entry-name","wlan_ep_power_sync");
+	}
+	if(!check(!r,"build the SMP2P outbound provider nodes"))goto out;
+
+	smp2p_item_init(outbound,SMP2P_MAX_ENTRIES,0,SMP2P_MAX_VERSION);
+	r=smp2p_parse_entries(&smp2p);
+	if(duplicate){
+		check(r==EEXIST,"reject outbound DT names that collide on the wire");
+		check(smp2p_read_le16(outbound+SMP2P_VALID_ENTRIES_OFFSET)==1,
+			"a colliding name does not publish a second SMEM slot");
+	}else if(check(!r,"accept an outbound DT name longer than the SMEM field")){
+		check(smp2p.outbound_count==1&&smp2p.entries&&smp2p.entries->state,
+			"the long outbound name registers its SMEM state provider");
+		check(smp2p_read_le16(outbound+SMP2P_VALID_ENTRIES_OFFSET)==1&&
+			!memcmp(outbound+SMP2P_ENTRY_OFFSET(0),wire_name,sizeof(wire_name)),
+			"the long name publishes 15 bytes and a NUL in the SMEM slot");
+	}
+	smp2p_probe_cleanup(&smp2p);
+out:
+	free(tree);
+}
+
 static int smp2p_validate_cases(void){
 	uint8_t item[SMP2P_ITEM_SIZE];
 	qcom_smp2p smp2p={
@@ -596,6 +635,8 @@ static int smsm_state_cases(void){
 }
 
 static int qcom_smem_state_selftest(void){
+	smp2p_outbound_name_case(false);
+	smp2p_outbound_name_case(true);
 	smp2p_state_cases();
 	smp2p_cases();
 	smsm_state_cases();

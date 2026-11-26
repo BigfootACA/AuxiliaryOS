@@ -130,6 +130,8 @@ extern void smp2p_write_le32(void*pointer,uint32_t value);
 extern int smp2p_kick(qcom_smp2p*smp2p);
 extern int smp2p_acquire_in(qcom_smp2p*smp2p);
 extern int smp2p_allocate_out(qcom_smp2p*smp2p);
+extern int smp2p_parse_entries(qcom_smp2p*smp2p);
+extern void smp2p_probe_cleanup(qcom_smp2p*smp2p);
 extern int smp2p_validate_in(qcom_smp2p*smp2p);
 extern int smp2p_match_inbound(qcom_smp2p*smp2p,bool initialize);
 extern bool smp2p_parent_irq(unsigned irq,void*argument);

@@ -60,10 +60,10 @@ static const gpio_ops smp2p_gpio_ops={
 };
 
 static bool smp2p_entry_duplicate(
-	qcom_smp2p*smp2p,const char name[16],bool inbound
+	qcom_smp2p*smp2p,const char name[SMP2P_ENTRY_NAME_SIZE],bool inbound
 ){
 	for(smp2p_entry*entry=smp2p->entries;entry;entry=entry->next)
-		if(entry->inbound==inbound&&memcmp(entry->name,name,16)==0)return true;
+		if(entry->inbound==inbound&&memcmp(entry->name,name,SMP2P_ENTRY_NAME_SIZE)==0)return true;
 	return false;
 }
 
@@ -146,6 +146,7 @@ static int smp2p_parse_entry(qcom_smp2p*smp2p,fdt tree,int node,bool legacy){
 	smp2p_entry*entry;
 	bool inbound;
 	int length,r;
+	size_t name_length;
 	uint32_t remote_pid;
 	if(!fdt_is_enabled(tree,node))return 0;
 	if(legacy){
@@ -153,13 +154,20 @@ static int smp2p_parse_entry(qcom_smp2p*smp2p,fdt tree,int node,bool legacy){
 		inbound=fdt_getprop(tree,node,"qcom,is-inbound",NULL)!=NULL;
 	}else inbound=fdt_getprop(tree,node,"interrupt-controller",NULL)!=NULL;
 	name=fdt_getprop(tree,node,"qcom,entry-name",&length);
-	if(!name||length<=1||strnlen(name,(size_t)length)>=(size_t)length||strnlen(name,(size_t)length)>=SMP2P_ENTRY_NAME_SIZE)return EINVAL;
+	if(!name||length<=1)return EINVAL;
+	name_length=strnlen(name,(size_t)length);
+	if(name_length==(size_t)length)return EINVAL;
+	if(name_length>=SMP2P_ENTRY_NAME_SIZE){
+		if(inbound||legacy)return EINVAL;
+		/* Linux terminates outbound DT names within the wire field. */
+		name_length=SMP2P_ENTRY_NAME_SIZE-1U;
+	}
 	if((inbound&&smp2p->inbound_count>=SMP2P_MAX_ENTRIES)||(!inbound&&smp2p->outbound_count>=SMP2P_MAX_ENTRIES))return ENOSPC;
 	if(unlikely(!(entry=zalloc(sizeof(*entry)))))return ENOMEM;
 	entry->smp2p=smp2p;
 	entry->of_node=node;
 	entry->inbound=inbound;
-	memcpy(entry->name,name,strnlen(name,(size_t)length));
+	memcpy(entry->name,name,name_length);
 	if(smp2p_entry_duplicate(smp2p,entry->name,inbound)){
 		free(entry);
 		return EEXIST;
@@ -183,7 +191,7 @@ static int smp2p_parse_entry(qcom_smp2p*smp2p,fdt tree,int node,bool legacy){
 	return 0;
 }
 
-static int smp2p_parse_entries(qcom_smp2p*smp2p){
+int smp2p_parse_entries(qcom_smp2p*smp2p){
 	fdt tree=of_node_get_fdt(&smp2p->dev->of);
 	int child,r;
 	if(unlikely(!tree))return ENODEV;
@@ -279,7 +287,7 @@ static void smp2p_free_entries(qcom_smp2p*smp2p){
 	smp2p->outbound_count=0;
 }
 
-static void smp2p_probe_cleanup(qcom_smp2p*smp2p){
+void smp2p_probe_cleanup(qcom_smp2p*smp2p){
 	if(!smp2p)return;
 	__atomic_store_n(&smp2p->removing,true,__ATOMIC_RELEASE);
 	(void)smp2p_unregister_parent(smp2p);
