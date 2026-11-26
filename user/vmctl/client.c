@@ -24,6 +24,8 @@
 static volatile sig_atomic_t hold_done;
 static unsigned int request_serial;
 
+static uint64_t vmctl_now_ms(void);
+
 static void hold_signal(int signal_number)
 {
 	(void)signal_number;
@@ -46,6 +48,49 @@ static int invalid_option(const char *option, const char *reason)
 {
 	fprintf(stderr, "vmctl: %s %s\n", option, reason);
 	return 2;
+}
+
+static int vmctl_report_result(const char *stage, int result)
+{
+	switch (result) {
+	case VMCTL_EXIT_TIMEOUT:
+		fprintf(stderr, "vmctl: %s: timed out\n", stage);
+		return VMCTL_EXIT_TIMEOUT;
+	case VMCTL_EXIT_GONE:
+		fprintf(stderr, "vmctl: %s: VM is gone\n", stage);
+		return VMCTL_EXIT_GONE;
+	case VMCTL_EXIT_FAILED:
+		fprintf(stderr, "vmctl: %s: operation failed\n", stage);
+		return VMCTL_EXIT_FAILED;
+	default:
+		fprintf(stderr, "vmctl: %s: internal or service failure\n", stage);
+		return VMCTL_EXIT_INTERNAL;
+	}
+}
+
+static int vmctl_error_result(const char *stage, int error)
+{
+	if (error == ETIMEDOUT)
+		return vmctl_report_result(stage, VMCTL_EXIT_TIMEOUT);
+	if (error == ENOENT || error == ESTALE || error == ESRCH)
+		return vmctl_report_result(stage, VMCTL_EXIT_GONE);
+	fprintf(stderr, "vmctl: %s: %s\n", stage, strerror(error));
+	return VMCTL_EXIT_INTERNAL;
+}
+
+static int vmctl_operation_error(const char *stage, int error)
+{
+	if (error == ETIMEDOUT)
+		return vmctl_report_result(stage, VMCTL_EXIT_TIMEOUT);
+	if (error == ENOENT || error == ESTALE || error == ESRCH)
+		return vmctl_report_result(stage, VMCTL_EXIT_GONE);
+	if (error == EBUSY || error == EALREADY || error == ECANCELED ||
+	    error == EACCES || error == EPERM || error == EINVAL ||
+	    error == ERANGE || error == ENOSPC || error == ENOTSUP ||
+	    error == EIO || error == EAGAIN)
+		return vmctl_report_result(stage, VMCTL_EXIT_FAILED);
+	fprintf(stderr, "vmctl: %s: %s\n", stage, strerror(error));
+	return VMCTL_EXIT_INTERNAL;
 }
 
 static bool parse_u64(const char *text, uint64_t *value)
@@ -140,6 +185,49 @@ static int read_value(struct vmctl_context *context, const char *path,
 	return 0;
 }
 
+static int vmctl_limited_context(const struct vmctl_context *context,
+					uint64_t deadline,
+					struct vmctl_context *limited)
+{
+	uint64_t now = vmctl_now_ms();
+	uint64_t remaining;
+
+	if (now >= deadline)
+		return ETIMEDOUT;
+	remaining = deadline - now;
+	if (remaining > INT_MAX)
+		remaining = INT_MAX;
+	if (!remaining)
+		remaining = 1;
+	*limited = *context;
+	limited->timeout_ms = (int)remaining;
+	return 0;
+}
+
+static int call_value_until(struct vmctl_context *context, uint64_t deadline,
+				    const char *path, const char *method,
+				    ipcbus_value *arguments, ipcbus_result *result)
+{
+	struct vmctl_context limited;
+	int error = vmctl_limited_context(context, deadline, &limited);
+
+	if (error)
+		return error;
+	return call_value(&limited, path, method, arguments, result);
+}
+
+static int read_value_until(struct vmctl_context *context, uint64_t deadline,
+				    const char *path, const char *property,
+				    ipcbus_result *result)
+{
+	struct vmctl_context limited;
+	int error = vmctl_limited_context(context, deadline, &limited);
+
+	if (error)
+		return error;
+	return read_value(&limited, path, property, result);
+}
+
 static int info(struct vmctl_context *context, uint64_t *epoch,
 		uint64_t *platform_generation)
 {
@@ -149,6 +237,38 @@ static int info(struct vmctl_context *context, uint64_t *epoch,
 	int error;
 
 	error = read_value(context, context->service, "Info", &result);
+	if (error)
+		return error;
+	value = result.value;
+	if (ipcbus_view_type(value) != IPCBUS_TYPE_MAP ||
+	    !ipcbus_view_int(ipcbus_view_get(value, "epoch"), &number) ||
+	    number < 1)
+		error = EPROTO;
+	else {
+		*epoch = (uint64_t)number;
+		if (platform_generation) {
+			if (!ipcbus_view_int(ipcbus_view_get(value,
+								"platform_generation"), &number) ||
+			    number < 0)
+				error = EPROTO;
+			else
+				*platform_generation = (uint64_t)number;
+		}
+	}
+	ipcbus_result_release(context->bus, &result);
+	return error;
+}
+
+static int info_until(struct vmctl_context *context, uint64_t deadline,
+			      uint64_t *epoch, uint64_t *platform_generation)
+{
+	ipcbus_result result;
+	ipcbus_view value;
+	int64_t number;
+	int error;
+
+	error = read_value_until(context, deadline, context->service, "Info",
+					&result);
 	if (error)
 		return error;
 	value = result.value;
@@ -296,6 +416,9 @@ struct vmctl_wait_state {
 	bool gone;
 	bool failed;
 	bool committed;
+	bool resync;
+	bool hangup;
+	bool malformed;
 	char state[24];
 };
 
@@ -318,24 +441,42 @@ static void vmctl_wait_event(int bus, int subscription,
 
 	(void)bus;
 	(void)subscription;
-	if (message->type == IPCBUS_MSG_HANGUP ||
-	    message->type == IPCBUS_MSG_LOST) {
-		wait->gone = true;
+	if (message->type == IPCBUS_MSG_HANGUP) {
+		if (wait->operation)
+			wait->resync = wait->hangup = true;
+		else
+			wait->gone = true;
 		return;
 	}
-	if (message->type != IPCBUS_MSG_UP &&
-	    message->type != IPCBUS_MSG_CHANGED)
+	if (message->type == IPCBUS_MSG_LOST ||
+	    message->type == IPCBUS_MSG_UP) {
+		wait->resync = true;
+		return;
+	}
+	if (message->type != IPCBUS_MSG_CHANGED)
 		return;
 	value = message->value;
+	if (ipcbus_view_type(value) != IPCBUS_TYPE_MAP) {
+		wait->malformed = true;
+		return;
+	}
 	state = ipcbus_view_string(ipcbus_view_get(value, "state"), NULL);
-	if (state && !strcmp(state, "failed"))
+	if (!state) {
+		wait->malformed = true;
+		return;
+	}
+	if (state && (!strcmp(state, "failed") ||
+		      (!wait->operation && !strcmp(state, "quarantined"))))
 		wait->failed = true;
+	if (state && !wait->operation && !strcmp(state, "destroyed"))
+		wait->gone = true;
 	if (state) {
 		strlcpy(wait->state, state, sizeof(wait->state));
 		if (wait->operation && !strcmp(state, "committed"))
 			wait->committed = true;
 	}
-	if (wait->operation && state && !strcmp(state, "failed"))
+	if (wait->operation && state && (!strcmp(state, "failed") ||
+							!strcmp(state, "cancelled")))
 		wait->failed = true;
 	if (wait->operation && ipcbus_view_type(ipcbus_view_get(value,
 								"error")) == IPCBUS_TYPE_MAP &&
@@ -345,60 +486,146 @@ static void vmctl_wait_event(int bus, int subscription,
 		wait->failed = true;
 }
 
+static int vmctl_wait_status(struct vmctl_context *context, uint64_t deadline,
+				     const char *path,
+				     struct vmctl_wait_state *wait)
+{
+	ipcbus_result result;
+	const char *state;
+	int error;
+
+	error = read_value_until(context, deadline, path, "Status", &result);
+	if (error)
+		return error;
+	if (ipcbus_view_type(result.value) != IPCBUS_TYPE_MAP) {
+		error = EPROTO;
+		goto out;
+	}
+	state = ipcbus_view_string(ipcbus_view_get(result.value, "state"),
+					   NULL);
+	if (!state) {
+		error = EPROTO;
+		goto out;
+	}
+	if (!wait->operation && !strcmp(state, "destroyed"))
+		wait->gone = true;
+	else if (!wait->operation && (!strcmp(state, "failed") ||
+						      !strcmp(state, "quarantined")))
+		wait->failed = true;
+	else if (wait->operation && (!strcmp(state, "failed") ||
+							!strcmp(state, "cancelled")))
+		wait->failed = true;
+	strlcpy(wait->state, state, sizeof(wait->state));
+	if (wait->operation && !strcmp(state, "committed"))
+		wait->committed = true;
+	if (wait->operation && ipcbus_view_type(ipcbus_view_get(result.value,
+									"error")) == IPCBUS_TYPE_MAP)
+		wait->failed = true;
+	error = 0;
+out:
+	ipcbus_result_release(context->bus, &result);
+	return error;
+}
+
 static int vmctl_wait_control(struct vmctl_context *context,
 				      const char *vm_path, const char *operation_path,
-				      const char *target, uint64_t timeout)
+				      const char *target, uint64_t deadline)
 {
 	struct vmctl_wait_state vm = { 0 }, operation = { .operation = true };
-	uint64_t end = vmctl_now_ms() + timeout;
 	int vm_watch, operation_watch;
+	int error = 0;
+	uint64_t snapshot_due = 0;
 
 	vm_watch = ipcbus_watch_property(context->bus, vm_path, "Status",
 					vmctl_wait_event, &vm);
 	if (vm_watch < 0)
-		return errno == ENOENT ? VMCTL_EXIT_GONE : 1;
+		return errno == ENOENT ? VMCTL_EXIT_GONE : VMCTL_EXIT_INTERNAL;
 	operation_watch = ipcbus_watch_property(context->bus, operation_path,
 							"Status", vmctl_wait_event,
 							&operation);
-	if (operation_watch < 0 && errno != ENOENT) {
+	if (operation_watch < 0) {
 		ipcbus_close(vm_watch);
-		return 1;
+		return errno == ENOENT ? VMCTL_EXIT_FAILED : VMCTL_EXIT_INTERNAL;
 	}
-	(void)ipcbus_poll(context->bus, 0);
+	if (ipcbus_poll(context->bus, 0) < 0 && errno != EINTR) {
+		error = VMCTL_EXIT_INTERNAL;
+		goto out;
+	}
 	for (;;) {
-		uint64_t now = vmctl_now_ms();
+		uint64_t now;
 		int wait_ms;
 
+		now = vmctl_now_ms();
 		if (vm.gone)
 			break;
 		if (vm.failed || operation.failed)
 			break;
-		if (!strcmp(vm.state, target)) {
-			ipcbus_close(vm_watch);
-			if (operation_watch >= 0)
-				ipcbus_close(operation_watch);
-			return 0;
-		}
-		if (now >= end)
+		if (vm.malformed || operation.malformed) {
+			error = VMCTL_EXIT_INTERNAL;
 			break;
-		wait_ms = (int)(end - now);
+		}
+		if (vm.resync || operation.resync) {
+			vm.resync = false;
+			operation.resync = false;
+			error = vmctl_wait_status(context, deadline, vm_path, &vm);
+			if (error)
+				break;
+			if (!strcmp(vm.state, target)) {
+				error = 0;
+				break;
+			}
+			error = vmctl_wait_status(context, deadline, operation_path,
+							  &operation);
+			if (error == ENOENT || error == ESTALE || error == ESRCH) {
+				if (operation.hangup && !strcmp(vm.state, target))
+					operation.committed = true;
+				else
+					operation.failed = true;
+				error = 0;
+			} else if (error)
+				break;
+		}
+		if (now >= snapshot_due) {
+			error = vmctl_wait_status(context, deadline, vm_path, &vm);
+			if (error)
+				break;
+			if (!strcmp(vm.state, target)) {
+				error = 0;
+				break;
+			}
+			error = vmctl_wait_status(context, deadline, operation_path,
+							  &operation);
+			if (error)
+				break;
+			snapshot_due = now + 25;
+		}
+		if (now >= deadline)
+			break;
+		wait_ms = (int)(deadline - now);
 		if (wait_ms > 100)
 			wait_ms = 100;
 		if (ipcbus_poll(context->bus, wait_ms) < 0 && errno != EINTR) {
-			ipcbus_close(vm_watch);
-			if (operation_watch >= 0)
-				ipcbus_close(operation_watch);
-			return 1;
+			error = VMCTL_EXIT_INTERNAL;
+			break;
 		}
 	}
+	if (error == ETIMEDOUT)
+		error = VMCTL_EXIT_TIMEOUT;
+	else if (error)
+		error = error == ENOENT || error == ESTALE || error == ESRCH ?
+			VMCTL_EXIT_GONE : VMCTL_EXIT_INTERNAL;
+	else if (vm.gone)
+		error = VMCTL_EXIT_GONE;
+	else if (vm.failed || operation.failed)
+		error = VMCTL_EXIT_FAILED;
+	else if (vmctl_now_ms() >= deadline)
+		error = VMCTL_EXIT_TIMEOUT;
+	else
+		error = VMCTL_EXIT_INTERNAL;
+out:
 	ipcbus_close(vm_watch);
-	if (operation_watch >= 0)
-		ipcbus_close(operation_watch);
-	if (vm.gone)
-		return VMCTL_EXIT_GONE;
-	if (vm.failed || operation.failed)
-		return VMCTL_EXIT_FAILED;
-	return VMCTL_EXIT_TIMEOUT;
+	ipcbus_close(operation_watch);
+	return error;
 }
 
 static int make_config(ipcbus_value *config, uint64_t cpus, uint64_t memory,
@@ -479,7 +706,8 @@ static int create_command(struct vmctl_context *context, int argc, char **argv)
 		} else if (!strcmp(argv[option], "--hold-ms")) {
 			if (option + 1 >= argc)
 				return invalid_option("--hold-ms", "requires a value");
-			if (!parse_u64(argv[++option], &hold_ms) || hold_ms > 60000)
+			if (!parse_u64(argv[++option], &hold_ms) || !hold_ms ||
+			    hold_ms > 60000)
 				return invalid_option("--hold-ms", "has an invalid value");
 			hold = true;
 		} else {
@@ -625,6 +853,7 @@ static int control_command(struct vmctl_context *context, const char *method,
 	uint64_t instance, epoch;
 	int64_t revision;
 	uint64_t timeout = context->timeout_ms;
+	uint64_t command_start = vmctl_now_ms(), deadline;
 	ipcbus_result status, result;
 	ipcbus_value *arguments;
 	int error;
@@ -633,7 +862,7 @@ static int control_command(struct vmctl_context *context, const char *method,
 		return invalid("missing VM instance");
 	error = vm_path(context, argv[0], path, sizeof(path), &instance);
 	if (error)
-		return fail("invalid VM instance", error);
+		return invalid("invalid VM instance");
 	for (int i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "--timeout")) {
 			if (i + 1 >= argc)
@@ -645,57 +874,66 @@ static int control_command(struct vmctl_context *context, const char *method,
 		}
 		return invalid_option(argv[i], "is not valid for this command");
 	}
-	error = info(context, &epoch, NULL);
+	deadline = command_start + timeout;
+	error = info_until(context, deadline, &epoch, NULL);
 	if (error)
-		return fail("read vmmgrd Info", error);
-	error = read_value(context, path, "Status", &status);
+		return vmctl_error_result("read vmmgrd Info", error);
+	error = read_value_until(context, deadline, path, "Status", &status);
 	if (error) {
 		if (error == ENOENT || error == ESTALE || error == ESRCH)
-			return VMCTL_EXIT_GONE;
-		return fail("read VM Status", error);
+			return vmctl_report_result("read VM Status", VMCTL_EXIT_GONE);
+		return vmctl_error_result("read VM Status", error);
 	}
 	if (!ipcbus_view_int(ipcbus_view_get(status.value, "revision"),
 				     &revision) || revision < 1) {
 		ipcbus_result_release(context->bus, &status);
-		return fail("VM Status: malformed reply", EPROTO);
+		return vmctl_report_result("VM Status: malformed reply",
+						VMCTL_EXIT_INTERNAL);
 	}
 	ipcbus_result_release(context->bus, &status);
 	error = request_name(request, sizeof(request));
 	if (error)
-		return fail("make request id", error);
+		return vmctl_error_result("make request id", error);
 	arguments = ipcbus_value_map();
 	if (!arguments)
-		return fail("allocate control request", ENOMEM);
+		return vmctl_error_result("allocate control request", ENOMEM);
 	ipcbus_value_set(arguments, "epoch", ipcbus_value_int((int64_t)epoch));
 	ipcbus_value_set(arguments, "instance", ipcbus_value_int((int64_t)instance));
 	ipcbus_value_set(arguments, "request", ipcbus_value_string(request));
 	if (!strcmp(method, "Start"))
 		ipcbus_value_set(arguments, "expected_revision",
 				ipcbus_value_int(revision));
-	else if (!strcmp(method, "Stop"))
+	else if (!strcmp(method, "Stop")) {
+		uint64_t remaining = vmctl_now_ms() >= deadline ? 0 :
+			deadline - vmctl_now_ms();
+
+		if (!remaining) {
+			ipcbus_value_free(arguments);
+			return vmctl_report_result(method, VMCTL_EXIT_TIMEOUT);
+		}
 		ipcbus_value_set(arguments, "timeout_ms",
-				ipcbus_value_int((int64_t)(timeout > 10000 ? 10000 :
-									 timeout)));
-	error = call_value(context, path, method, arguments, &result);
+				ipcbus_value_int((int64_t)(remaining > 10000 ?
+									  10000 : remaining)));
+	}
+	error = call_value_until(context, deadline, path, method, arguments,
+					&result);
 	ipcbus_value_free(arguments);
-	if (error == ENOENT || error == ESTALE || error == ESRCH)
-		return VMCTL_EXIT_GONE;
 	if (error)
-		return fail(method, error);
+		return vmctl_operation_error(method, error);
 	if (!error) {
 		const char *operation = ipcbus_view_string(ipcbus_view_get(
 									result.value, "operation"), NULL);
 		int wait_error;
 
 		if (!operation)
-			wait_error = EPROTO;
+			wait_error = VMCTL_EXIT_INTERNAL;
 		else
 			wait_error = vmctl_wait_control(context, path, operation,
 							!strcmp(method, "Start") ?
-							"running" : "stopped", timeout);
+								"running" : "stopped", deadline);
 		if (wait_error) {
 			ipcbus_result_release(context->bus, &result);
-			return wait_error;
+			return vmctl_report_result(method, wait_error);
 		}
 		if (context->json)
 			print_result(context, result.value);
@@ -769,7 +1007,7 @@ static int console_command(struct vmctl_context *context, int argc, char **argv)
 		return invalid("usage: vmctl console INSTANCE|PATH");
 	error = vm_path(context, argv[0], path, sizeof(path), &instance);
 	if (error)
-		return fail("invalid VM instance", error);
+		return invalid("invalid VM instance");
 	error = info(context, &epoch, NULL);
 	if (error)
 		return fail("read vmmgrd Info", error);

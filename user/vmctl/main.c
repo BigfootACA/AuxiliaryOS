@@ -13,10 +13,12 @@ static void usage(void)
 	      "  vmctl list\n"
 	      "  vmctl create NAME KERNEL [CREATE_OPTIONS]\n"
 	      "    CREATE_OPTIONS: --memory BYTES --cpus N --cmdline TEXT\n"
-	      "      --serial pl011|ns16550 --console --hold --hold-ms MS\n"
+	      "      --serial pl011|ns16550 --console --hold --hold-ms 1..60000\n"
 	      "  vmctl start INSTANCE|PATH [--timeout MS]\n"
 	      "  vmctl stop INSTANCE|PATH [--timeout MS]\n"
-	      "  vmctl console INSTANCE|PATH\n", stderr);
+	      "  vmctl console INSTANCE|PATH\n"
+	      "exit status: 1 internal, 2 syntax, 3 timeout, 4 VM gone, 5 operation failure\n",
+	      stderr);
 }
 
 int vmctl_main(int argc, char **argv)

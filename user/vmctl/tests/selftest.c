@@ -341,11 +341,13 @@ static int start_server(int *stop)
 static void choose_mode(int control, char mode)
 {
 	(void)!write(control, &mode, 1);
-	(void)usleep(20000);
+	/* Let the server consume the mode before the next method call. */
+	(void)usleep(100000);
 }
 
-static bool diagnostic(struct vmctl_context *context, int argc, char **argv,
-			       const char *needle)
+static bool diagnostic_result(struct vmctl_context *context, int argc,
+				      char **argv, int expected,
+				      const char *needle)
 {
 	int pipefd[2], saved, result;
 	char output[256] = { 0 };
@@ -369,7 +371,13 @@ static bool diagnostic(struct vmctl_context *context, int argc, char **argv,
 	if (length < 0)
 		return false;
 	output[length] = 0;
-	return result == 2 && strstr(output, needle) != NULL;
+	return result == expected && strstr(output, needle) != NULL;
+}
+
+static bool diagnostic(struct vmctl_context *context, int argc, char **argv,
+			       const char *needle)
+{
+	return diagnostic_result(context, argc, argv, 2, needle);
 }
 
 static int dispatch_capture(struct vmctl_context *context, int argc, char **argv,
@@ -453,6 +461,10 @@ int main(void)
 	check(vmctl_dispatch(&context, 4,
 			(char *[]){ "start", "1", "--timeout", "10" }) ==
 		  VMCTL_EXIT_TIMEOUT, "start timeout has a distinct exit code");
+	check(diagnostic_result(&context, 4,
+			(char *[]){ "start", "1", "--timeout", "10" },
+			VMCTL_EXIT_TIMEOUT, "timed out"),
+		  "timeout reports its fixed exit code and diagnostic");
 	choose_mode(stop_fd, 'd');
 	{
 		char output[128];
@@ -590,6 +602,9 @@ int main(void)
 		  "reject incomplete create");
 	check(vmctl_dispatch(&context, 1, (char *[]){ "unknown" }) == 2,
 		  "reject unknown command");
+	check(vmctl_dispatch(&context, 2,
+			(char *[]){ "start", "/other-service/vms/1" }) == 2,
+		  "reject an invalid VM path as syntax");
 	check(vmctl_dispatch(&context, 1, (char *[]){ "start", }) == 2,
 		  "reject missing command argument");
 	ipcbus_destroy(context.bus);

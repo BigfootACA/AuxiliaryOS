@@ -7,6 +7,7 @@
 
 #define VMCTL_SERVICE_PATH "/system/vmmgrd"
 
+#define VMCTL_EXIT_INTERNAL 1
 #define VMCTL_EXIT_TIMEOUT 3
 #define VMCTL_EXIT_GONE 4
 #define VMCTL_EXIT_FAILED 5
