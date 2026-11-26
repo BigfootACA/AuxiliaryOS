@@ -27,6 +27,7 @@
 #include<regex.h>
 #include<fnmatch.h>
 #include<unistd.h>
+#include<wchar.h>
 #include<sys/mount.h>
 #include<sys/stat.h>
 #include<sys/statfs.h>
@@ -4530,6 +4531,20 @@ static void test_mremap(void){
 		MREMAP_MAYMOVE|MREMAP_DONTUNMAP)==MAP_FAILED&&errno==EINVAL,
 		"mremap rejects an unsupported dontunmap flag");
 	check(syscall(SYS_MUNMAP,(uintn_t)q,4*PAGE)==0,"munmap the remapped region");
+}
+
+static void test_mbsnrtowcs(void){
+	const char input[]="\xc3\xa9";
+	const char*source=input;
+	wchar_t output[2]={0};
+	size_t result;
+	errno=0;
+	result=mbsnrtowcs(output,&source,1,1,NULL);
+	check(result==(size_t)-2&&source==input+1,
+		"mbsnrtowcs reports and consumes an incomplete UTF-8 prefix");
+	result=mbsnrtowcs(output,&source,1,1,NULL);
+	check(result==1&&output[0]==0xe9&&source==input+2,
+		"mbsnrtowcs resumes an incomplete UTF-8 character with internal state");
 }
 
 /* Receive one SCM_RIGHTS descriptor sent by send_fd_message(). */
@@ -16572,6 +16587,8 @@ int main(int argc,char**argv){
 		}groups[]={
 			{"syscall-benchmark",test_syscall_benchmark},
 			{ "sched-yield", test_sched_yield },
+			{"mbsnrtowcs",test_mbsnrtowcs},
+			{"mremap",test_mremap},
 			{"writev",test_writev_message_boundaries},
 			{"readv",test_readv_message_boundaries},
 			{"pipe-atomic",test_pipe_atomic_write},
@@ -16704,6 +16721,7 @@ int main(int argc,char**argv){
 	RUN_TEST(test_heap);
 	RUN_TEST(test_mmap);
 	RUN_TEST(test_mremap);
+	RUN_TEST(test_mbsnrtowcs);
 	RUN_TEST(test_memfd);
 	RUN_TEST(test_positional_io);
 	RUN_TEST(test_sysv_shm);
