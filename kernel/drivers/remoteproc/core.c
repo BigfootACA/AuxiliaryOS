@@ -26,6 +26,8 @@
 #include<kernel/remoteproc/remoteproc.h>
 #include<kernel/task/task.h>
 
+#define REMOTEPROC_MAX_FIRMWARE_DEFERS 2U
+
 static spinlock registry_lock;
 static remoteproc*processors;
 static unsigned next_remoteproc_index;
@@ -688,9 +690,17 @@ static int remoteproc_boot_attempt(remoteproc*rproc,bool*reported){
 	device_trace_probe(rproc->dev,"remoteproc-firmware-request");
 	if((r=remoteproc_request_firmware(rproc,&fw,remoteproc_firmware_name(rproc),rproc->firmware_fallback_name))!=0){
 		if(r==ENXIO||r==ENODEV||r==EPROBE_DEFER){
-			r=EPROBE_DEFER;
-			remoteproc_set_result(rproc,REMOTEPROC_OFFLINE,r);
-			goto out;
+			if(rproc->firmware_defer_count++<REMOTEPROC_MAX_FIRMWARE_DEFERS){
+				r=EPROBE_DEFER;
+				remoteproc_set_result(rproc,REMOTEPROC_OFFLINE,r);
+				goto out;
+			}
+			r=ENODEV;
+			dev_error(
+				rproc->dev,"remoteproc %s firmware remained unavailable: %s",
+				rproc->name,strerror(r)
+			);
+			goto failed;
 		}
 		dev_error(
 			rproc->dev,"remoteproc %s missing firmware %s: %s",
@@ -702,6 +712,7 @@ static int remoteproc_boot_attempt(remoteproc*rproc,bool*reported){
 	rproc->stop_crashed=false;
 	if(rproc->ops->prepare&&(r=rproc->ops->prepare(rproc))!=0)goto failed;
 	rproc->prepared=true;
+	rproc->firmware_defer_count=0;
 	device_trace_probe(rproc->dev,"remoteproc-load");
 	if((r=rproc->ops->load(rproc,fw))!=0){
 		dev_error(
