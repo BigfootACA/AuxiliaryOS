@@ -941,8 +941,8 @@ static int uri_call_result(int bus,const char*method,ipcbus_writer*w,
 			int saved;
 			if(portal_step(&service,0)<0){
 				saved=errno;
-				printf("portal dispatch errno=%d\\n",saved);
-				check(saved==EINTR||saved==EAGAIN,"dispatch portal");
+				printf("portal dispatch errno=%d bus=%d\\n",saved,service.bus);
+				check(saved==EBADF,"transient portal dispatch after lease fork");
 			}
 		}
 		(void)ipcbus_poll(bus,drive_server?0:10);
