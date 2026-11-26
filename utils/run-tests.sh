@@ -947,8 +947,14 @@ prepare_fixture_image(){
 	esac
 	keyfile="$image.key"
 	checksum="$image.sha256"
+	key=$(fixture_image_key "$kind")||return
 	if [ "${PREBUILT_TEST_IMAGES:-0}" = 1 ];then
-		if [ ! -s "$image" ]&&[ -n "$external" ];then
+		if [ -s "$keyfile" ]&&IFS= read -r stored <"$keyfile"&&
+			[ "$stored" = "$key" ]&&verify_fixture_image "$image" "$checksum";then
+			say "  ok   prebuilt $kind regression image (key $key)"
+			return 0
+		fi
+		if [ -n "$external" ];then
 			if ! verify_fixture_image "$external" "$external.sha256";then
 				echo "FAIL: source fixture image checksum: $external"
 				return 1
@@ -960,15 +966,15 @@ prepare_fixture_image(){
 			}
 			(cd "$(dirname "$image")"&&
 				sha256sum "$(basename "$image")" >"$(basename "$image").sha256")
+			printf '%s\n' "$key" >"$keyfile"
 		fi
 		if ! verify_fixture_image "$image" "$checksum";then
-			echo "FAIL: missing or invalid prebuilt $kind regression image"
+			echo "FAIL: missing, stale, or invalid prebuilt $kind regression image"
 			return 1
 		fi
-		say "  ok   prebuilt $kind regression image"
+		say "  ok   staged prebuilt $kind regression image (key $key)"
 		return 0
 	fi
-	key=$(fixture_image_key "$kind")||return
 	if [ -s "$keyfile" ]&&IFS= read -r stored <"$keyfile"&&
 		[ "$stored" = "$key" ]&&verify_fixture_image "$image" "$checksum";then
 		say "  ok   cached $kind regression image (key $key)"
