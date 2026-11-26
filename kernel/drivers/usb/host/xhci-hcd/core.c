@@ -62,12 +62,14 @@ static void xhci_trace_failure(xhci_controller *xhci, const char *stage, int err
 	dev_debug(xhci->dev,
 		 "xHCI trace stage=%s error=%d version=%#x hcc=%#x"
 		 " op=%#zx rt=%#zx db=%#zx"
-		 " run=%u swquiet=%u started=%u registered=%u irq=%u/%u/%u mode=%u mem=%#x"
+			 " run=%u swquiet=%u retained=%u dead=%u started=%u registered=%u"
+			 " irq=%u/%u/%u mode=%u mem=%#x"
 		 " cmd=%#" FMT_H64 " event=%#" FMT_H64 " dcbaa=%#" FMT_H64
 		 " erst=%#" FMT_H64,
 		 stage, error, xhci->version, xhci->hcc_params,
 		 op_offset, runtime_offset, doorbell_offset, xhci->running,
-		 xhci->dma_quiesced, xhci->hcd.started, xhci->hcd.bus.registered,
+			xhci->dma_quiesced, xhci->dma_retained, xhci->dead,
+			xhci->hcd.started, xhci->hcd.bus.registered,
 		 xhci->irq.irq, xhci->irq.registered, xhci->irq.vectors,
 		 xhci->pdev ? xhci->pdev->irq_mode : 0, memory,
 		 xhci->command_ring.dma, xhci->event_ring.dma, xhci->dcbaa_dma,
@@ -161,70 +163,289 @@ static void xhci_trace_run_state(xhci_controller *xhci)
 	errno = saved_errno;
 }
 
-static int xhci_wait32(xhci_controller *xhci, const char *stage,
-		       void *reg, uint32_t mask, uint32_t expected,
-		       unsigned int timeout_ms)
-{
-	uint64_t deadline = timer_is_initialized() ?
-		timer_read_milliseconds() + timeout_ms : 0;
-	unsigned spins = timeout_ms ? timeout_ms * 100000U : 100000U;
-	uint32_t value;
-	int r = 0;
-
-	for (;;) {
-		value = mmio_read32(reg);
-		if (value == UINT32_MAX) {
-			r = ENODEV;
-			break;
-		}
-		if ((value & mask) == expected)
-			break;
-		if ((deadline && timer_read_milliseconds() >= deadline) ||
-			(!deadline && !--spins)) {
-			r = ETIMEDOUT;
-			break;
-		}
-		cpu_relax();
-	}
-
-	if (r) {
-		if (!strcmp(stage, "run"))
-			xhci_trace_run_state(xhci);
-		xhci_trace_failure(xhci, stage, r);
-	}
-	return r;
-}
-
 typedef uint32_t(*xhci_reset_read_fn)(void*ctx,void*reg);
 typedef void(*xhci_reset_write_fn)(void*ctx,void*reg,uint32_t value);
 typedef int(*xhci_reset_wait_fn)(void*ctx,const char*stage,void*reg,
 	uint32_t mask,uint32_t expected,unsigned timeout);
+typedef int(*xhci_reset_sync_fn)(void*ctx,unsigned timeout);
+typedef void(*xhci_reset_unlock_fn)(void*ctx);
+
+typedef enum xhci_quiesce_result{
+	XHCI_QUIESCED,
+	XHCI_HALTED_ONLY,
+	XHCI_UNREACHABLE,
+}xhci_quiesce_result;
+
+#define XHCI_WAIT_MAX_POLLS 1000000U
+
+typedef enum xhci_wait_kind{
+	XHCI_WAIT_COMMAND,
+	XHCI_WAIT_STATUS,
+	XHCI_WAIT_COUNTER,
+}xhci_wait_kind;
+
+typedef struct xhci_poll_io{
+	void*ctx;
+	xhci_reset_read_fn read;
+	bool(*clock_ready)(void*ctx);
+	uint64_t(*clock)(void*ctx);
+	void(*relax)(void*ctx);
+	uint64_t max_polls;
+}xhci_poll_io;
+
+static uint32_t xhci_poll_mmio_read(void*ctx,void*reg){
+	(void)ctx;
+	return mmio_read32(reg);
+}
+
+static bool xhci_poll_timer_ready(void*ctx){
+	(void)ctx;
+	return timer_is_initialized();
+}
+
+static uint64_t xhci_poll_timer_read(void*ctx){
+	(void)ctx;
+	return timer_read_milliseconds();
+}
+
+static void xhci_poll_relax(void*ctx){
+	(void)ctx;
+	cpu_relax();
+}
+
+static int xhci_wait32_poll(xhci_controller*xhci,const char*stage,void*reg,
+	xhci_wait_kind kind,uint32_t mask,uint32_t expected,unsigned timeout_ms,
+	const xhci_poll_io*io){
+	uint64_t start=0,deadline=0,now;
+	uint64_t polls=0;
+	uint64_t max_polls;
+	uint32_t value;
+	bool timed;
+	int r=0;
+	if(!io||!io->read||!io->relax)RET(EINVAL);
+	max_polls=io->max_polls?io->max_polls:XHCI_WAIT_MAX_POLLS;
+	timed=io->clock_ready&&io->clock_ready(io->ctx);
+	if(timed){
+		if(!io->clock)RET(EINVAL);
+		start=io->clock(io->ctx);
+		if((uint64_t)timeout_ms>UINT64_MAX-start)RET(EOVERFLOW);
+		deadline=start+timeout_ms;
+	}
+	for(;;){
+		if(polls>=max_polls){
+			r=ETIMEDOUT;
+			break;
+		}
+		switch(kind){
+			case XHCI_WAIT_COMMAND:
+				value=io->read(io->ctx,reg);
+				if(value==UINT32_MAX){
+					r=ENODEV;
+					break;
+				}
+				break;
+			case XHCI_WAIT_STATUS:
+				value=io->read(io->ctx,reg);
+				if(value==UINT32_MAX){
+					r=ENODEV;
+					break;
+				}
+				break;
+			case XHCI_WAIT_COUNTER:
+				value=io->read(io->ctx,reg);
+				break;
+			default:
+				r=EINVAL;
+				break;
+		}
+		if(r||(value&mask)==expected)break;
+		if(timed){
+			now=io->clock(io->ctx);
+			if(now<start)r=EOVERFLOW;
+			else if(now>=deadline)r=ETIMEDOUT;
+			if(r)break;
+		}
+		polls++;
+		io->relax(io->ctx);
+	}
+	if(r){
+		if(!strcmp(stage,"run"))xhci_trace_run_state(xhci);
+		xhci_trace_failure(xhci,stage,r);
+	}
+	return r;
+}
+
+static int xhci_wait32(xhci_controller*xhci,const char*stage,void*reg,
+	xhci_wait_kind kind,uint32_t mask,uint32_t expected,unsigned timeout_ms){
+	const xhci_poll_io io={
+		.ctx=xhci,
+		.read=xhci_poll_mmio_read,
+		.clock_ready=xhci_poll_timer_ready,
+		.clock=xhci_poll_timer_read,
+		.relax=xhci_poll_relax,
+	};
+	return xhci_wait32_poll(xhci,stage,reg,kind,mask,expected,timeout_ms,&io);
+}
 
 typedef struct xhci_reset_io{
 	void*ctx;
 	xhci_reset_read_fn read;
 	xhci_reset_write_fn write;
 	xhci_reset_wait_fn wait;
+	xhci_reset_sync_fn sync_commands;
+	xhci_reset_sync_fn sync_interrupts;
+	xhci_reset_unlock_fn unlock_commands;
 }xhci_reset_io;
 
-static int xhci_halt_reset_sequence(xhci_controller*xhci,
-	const xhci_reset_io*io,unsigned halt_timeout,unsigned reset_timeout){
-	uint32_t command;
+static uint32_t xhci_poll_interrupt_readers(void*ctx,void*reg){
+	xhci_controller*xhci=ctx;
+	(void)reg;
+	return __atomic_load_n(&xhci->interrupt_readers,__ATOMIC_ACQUIRE);
+}
+
+static int xhci_reset_mmio_sync_commands(void*ctx,unsigned timeout){
+	xhci_controller*xhci=ctx;
+	return mutex_lock_uninterruptible_timeout(&xhci->command_lock,timeout);
+}
+
+static void xhci_reset_mmio_unlock_commands(void*ctx){
+	xhci_controller*xhci=ctx;
+	mutex_unlock(&xhci->command_lock);
+}
+
+static int xhci_reset_mmio_sync_interrupts(void*ctx,unsigned timeout){
+	xhci_controller*xhci=ctx;
+	const xhci_poll_io io={
+		.ctx=xhci,
+		.read=xhci_poll_interrupt_readers,
+		.clock_ready=xhci_poll_timer_ready,
+		.clock=xhci_poll_timer_read,
+		.relax=xhci_poll_relax,
+	};
+	return xhci_wait32_poll(xhci,"interrupt-readers",&xhci->interrupt_readers,
+		XHCI_WAIT_COUNTER,UINT32_MAX,0,timeout,&io);
+}
+
+static xhci_quiesce_result xhci_halt_reset_sequence(xhci_controller*xhci,
+	const xhci_reset_io*io,unsigned halt_timeout,unsigned reset_timeout,
+	int*error_out){
+	xhci_quiesce_result result=XHCI_UNREACHABLE;
+	uint32_t command,status,iman;
+	int r=0;
+	bool commands_locked=false;
+
+	if(error_out)*error_out=0;
+	if(!xhci||!xhci->op||!xhci->runtime||!io||!io->read||!io->write||
+		!io->wait||(io->sync_commands&&!io->unlock_commands)){
+		r=EINVAL;
+		goto out;
+	}
+	xhci->dma_quiesced=false;
+	__atomic_store_n(&xhci->hcd.handoff_closed,true,__ATOMIC_SEQ_CST);
+	if(io->sync_commands){
+		r=io->sync_commands(io->ctx,reset_timeout);
+		if(r)goto out;
+		commands_locked=true;
+	}
+	__atomic_store_n(&xhci->submissions_blocked,true,__ATOMIC_SEQ_CST);
+	__atomic_store_n(&xhci->irq_quiescing,true,__ATOMIC_SEQ_CST);
+	__atomic_store_n(&xhci->running,false,__ATOMIC_RELEASE);
 
 	command=io->read(io->ctx,xhci->op);
-	if(command==UINT32_MAX)RET(ENODEV);
+	if(command==UINT32_MAX){
+		r=ENODEV;
+		goto out;
+	}
 	io->write(io->ctx,xhci->op,
 		command&~(XHCI_CMD_RUN|XHCI_CMD_INTERRUPT_MASK));
-	CHKRET(io->wait(io->ctx,"halt",xhci->op+4,XHCI_STS_HALTED,
-		XHCI_STS_HALTED,halt_timeout));
 	command=io->read(io->ctx,xhci->op);
-	if(command==UINT32_MAX)RET(ENODEV);
+	if(command==UINT32_MAX){
+		r=ENODEV;
+		goto out;
+	}
+	if(command&(XHCI_CMD_RUN|XHCI_CMD_INTERRUPT_MASK)){
+		r=EBUSY;
+		goto out;
+	}
+	iman=io->read(io->ctx,xhci->runtime+0x20);
+	if(iman==UINT32_MAX){
+		r=ENODEV;
+		goto out;
+	}
+	io->write(io->ctx,xhci->runtime+0x20,iman&~XHCI_IMAN_ENABLE);
+	iman=io->read(io->ctx,xhci->runtime+0x20);
+	if(iman==UINT32_MAX){
+		r=ENODEV;
+		goto out;
+	}
+	if(iman&XHCI_IMAN_ENABLE){
+		r=EBUSY;
+		goto out;
+	}
+	if(io->sync_interrupts&&
+		(r=io->sync_interrupts(io->ctx,halt_timeout))!=0)goto out;
+	r=io->wait(io->ctx,"halt",xhci->op+4,XHCI_STS_HALTED,
+		XHCI_STS_HALTED,halt_timeout);
+	if(r)goto out;
+
+	status=io->read(io->ctx,xhci->op+4);
+	if(status==UINT32_MAX){
+		r=ENODEV;
+		goto out;
+	}
+	if(!(status&XHCI_STS_HALTED)){
+		r=EBUSY;
+		goto out;
+	}
+	result=XHCI_HALTED_ONLY;
+	command=io->read(io->ctx,xhci->op);
+	if(command==UINT32_MAX){
+		r=ENODEV;
+		result=XHCI_UNREACHABLE;
+		goto out;
+	}
 	io->write(io->ctx,xhci->op,
 		(command&~(XHCI_CMD_RUN|XHCI_CMD_INTERRUPT_MASK))|XHCI_CMD_RESET);
-	CHKRET(io->wait(io->ctx,"reset",xhci->op,XHCI_CMD_RESET,0,reset_timeout));
-	CHKRET(io->wait(io->ctx,"ready-after-reset",xhci->op+4,XHCI_STS_CNR,0,
-		reset_timeout));
-	return 0;
+	r=io->wait(io->ctx,"reset",xhci->op,XHCI_CMD_RESET,0,reset_timeout);
+	if(r){
+		if(r==ETIMEDOUT)r=EIO;
+		if(r==ENODEV)result=XHCI_UNREACHABLE;
+		goto out;
+	}
+	r=io->wait(io->ctx,"ready-after-reset",xhci->op+4,XHCI_STS_CNR,0,
+		reset_timeout);
+	if(r){
+		if(r==ENODEV)result=XHCI_UNREACHABLE;
+		goto out;
+	}
+	xhci->dma_quiesced=true;
+	result=XHCI_QUIESCED;
+out:
+	if(xhci&&result!=XHCI_QUIESCED){
+		uint32_t fallback;
+		xhci->dma_quiesced=false;
+		__atomic_store_n(&xhci->submissions_blocked,true,__ATOMIC_SEQ_CST);
+		__atomic_store_n(&xhci->irq_quiescing,true,__ATOMIC_SEQ_CST);
+		__atomic_store_n(&xhci->running,false,__ATOMIC_RELEASE);
+		if(io&&io->read&&io->write&&xhci->op&&xhci->runtime){
+			fallback=io->read(io->ctx,xhci->op);
+			if(fallback!=UINT32_MAX){
+				io->write(io->ctx,xhci->op,
+					fallback&~(XHCI_CMD_RUN|XHCI_CMD_INTERRUPT_MASK));
+				(void)io->read(io->ctx,xhci->op);
+			}
+			fallback=io->read(io->ctx,xhci->runtime+0x20);
+			if(fallback!=UINT32_MAX){
+				io->write(io->ctx,xhci->runtime+0x20,
+					fallback&~XHCI_IMAN_ENABLE);
+				(void)io->read(io->ctx,xhci->runtime+0x20);
+			}
+		}
+	}
+	if(commands_locked)io->unlock_commands(io->ctx);
+	if(error_out)*error_out=r;
+	if(r&&xhci)xhci_trace_failure(xhci,"halt-reset",r);
+	return result;
 }
 
 static uint32_t xhci_reset_mmio_read(void*ctx,void*reg){
@@ -239,18 +460,64 @@ static void xhci_reset_mmio_write(void*ctx,void*reg,uint32_t value){
 
 static int xhci_reset_mmio_wait(void*ctx,const char*stage,void*reg,
 	uint32_t mask,uint32_t expected,unsigned timeout){
-	return xhci_wait32(ctx,stage,reg,mask,expected,timeout);
+	xhci_controller*xhci=ctx;
+	xhci_wait_kind kind=reg==xhci->op?XHCI_WAIT_COMMAND:XHCI_WAIT_STATUS;
+	return xhci_wait32(xhci,stage,reg,kind,mask,expected,timeout);
 }
 
-static int xhci_halt_reset_timeout(xhci_controller*xhci,
-	unsigned halt_timeout,unsigned reset_timeout){
+static xhci_quiesce_result xhci_halt_reset_timeout(xhci_controller*xhci,
+	unsigned halt_timeout,unsigned reset_timeout,int*error_out){
 	const xhci_reset_io io={
 		.ctx=xhci,
 		.read=xhci_reset_mmio_read,
 		.write=xhci_reset_mmio_write,
 		.wait=xhci_reset_mmio_wait,
+		.sync_commands=xhci_reset_mmio_sync_commands,
+		.sync_interrupts=xhci_reset_mmio_sync_interrupts,
+		.unlock_commands=xhci_reset_mmio_unlock_commands,
 	};
-	return xhci_halt_reset_sequence(xhci,&io,halt_timeout,reset_timeout);
+	return xhci_halt_reset_sequence(xhci,&io,halt_timeout,reset_timeout,
+		error_out);
+}
+
+typedef void(*xhci_memory_release_fn)(void*ctx,xhci_controller*xhci);
+
+static void xhci_release_controller_memory_real(void*ctx,xhci_controller*xhci){
+	(void)ctx;
+	xhci_free_controller_memory(xhci);
+}
+
+static void xhci_mark_retained(xhci_controller*xhci,bool clear_master){
+	bool was_retained;
+	if(!xhci)return;
+	was_retained=__atomic_load_n(&xhci->dma_retained,__ATOMIC_ACQUIRE);
+	__atomic_store_n(&xhci->dma_quiesced,false,__ATOMIC_RELEASE);
+	__atomic_store_n(&xhci->dma_retained,true,__ATOMIC_RELEASE);
+	__atomic_store_n(&xhci->dead,true,__ATOMIC_RELEASE);
+	__atomic_store_n(&xhci->submissions_blocked,true,__ATOMIC_SEQ_CST);
+	__atomic_store_n(&xhci->irq_quiescing,true,__ATOMIC_SEQ_CST);
+	__atomic_store_n(&xhci->running,false,__ATOMIC_RELEASE);
+	__atomic_store_n(&xhci->hcd.handoff_closed,true,__ATOMIC_SEQ_CST);
+	if(clear_master&&xhci->pdev)pci_clear_master(xhci->pdev);
+	if(!xhci->pdev&&!was_retained)
+		log_warn("xHCI: DMA retained, controller not quiesced");
+}
+
+static void xhci_record_quiesce_result(xhci_controller*xhci,
+	xhci_quiesce_result result,bool clear_master){
+	if(!xhci)return;
+	if(result==XHCI_QUIESCED){
+		__atomic_store_n(&xhci->dma_quiesced,true,__ATOMIC_RELEASE);
+		return;
+	}
+	xhci_mark_retained(xhci,clear_master);
+}
+
+static void xhci_release_controller_memory(xhci_controller*xhci,
+	xhci_memory_release_fn release,void*ctx){
+	if(!xhci||!release||!__atomic_load_n(&xhci->dma_quiesced,__ATOMIC_ACQUIRE)||
+		__atomic_load_n(&xhci->dma_retained,__ATOMIC_ACQUIRE))return;
+	release(ctx,xhci);
 }
 
 static bool xhci_force_32bit_dma(const pci_dev*pdev){
@@ -302,6 +569,12 @@ static void write64(void*reg,uint64_t value){
 	mmio_write32((uint8_t*)reg+4,(uint32_t)(value>>32));
 }
 
+static bool xhci_irq_read_allowed(xhci_controller*xhci){
+	return xhci&&__atomic_load_n(&xhci->running,__ATOMIC_ACQUIRE)&&
+		!__atomic_load_n(&xhci->irq_quiescing,__ATOMIC_ACQUIRE)&&
+		!__atomic_load_n(&xhci->dead,__ATOMIC_ACQUIRE);
+}
+
 static bool xhci_irq_handler(unsigned irq,void*arg){
 	xhci_controller*xhci=arg;
 	uint32_t status;
@@ -310,8 +583,17 @@ static bool xhci_irq_handler(unsigned irq,void*arg){
 	(void)irq;
 	if(unlikely(!xhci||!xhci->op||!xhci->runtime))return false;
 	__atomic_add_fetch(&xhci->interrupt_readers,1,__ATOMIC_SEQ_CST);
+	if(!xhci_irq_read_allowed(xhci)){
+		__atomic_sub_fetch(&xhci->interrupt_readers,1,__ATOMIC_SEQ_CST);
+		return false;
+	}
 	status=mmio_read32(xhci->op+4);
 	iman=mmio_read32(xhci->runtime+0x20);
+	if(status==UINT32_MAX||iman==UINT32_MAX){
+		xhci_mark_retained(xhci,false);
+		__atomic_sub_fetch(&xhci->interrupt_readers,1,__ATOMIC_SEQ_CST);
+		return true;
+	}
 	pending=status&XHCI_STS_IRQ_MASK;
 	if(!(pending||(iman&XHCI_IMAN_PENDING))){
 		bool handled=xhci->pdev&&xhci->pdev->irq_mode!=PCI_IRQ_LEGACY;
@@ -371,45 +653,131 @@ static int xhci_legacy_handoff(xhci_controller*xhci){
 	return 0;
 }
 
-static int xhci_halt_reset(xhci_controller*xhci){
-	return xhci_halt_reset_timeout(xhci,XHCI_MAX_HALT_MS,XHCI_RESET_LONG_MS);
+static xhci_quiesce_result xhci_halt_reset(xhci_controller*xhci,int*error_out){
+	return xhci_halt_reset_timeout(xhci,XHCI_MAX_HALT_MS,
+		XHCI_RESET_LONG_MS,error_out);
 }
 
+static int xhci_start(usb_hcd*hcd);
+
 #if defined(CONFIG_FULL_SELFTEST)
+#define XHCI_TEST_DMA_FREE_COUNT 5U
+
 typedef struct xhci_reset_fixture{
 	uint32_t*regs;
+	xhci_controller*xhci;
 	bool reset_timeout;
 	bool cnr_timeout;
 	bool reset_seen;
+	bool command_lost_on_reset;
+	bool status_lost_on_reset;
+	bool lose_halt;
+	bool status_lost_after_halt;
+	bool command_lost_after_halt;
+	bool command_drain_seen;
+	bool irq_drain_seen;
+	bool command_drain_timeout;
+	bool irq_drain_timeout;
+	uint32_t iman_last_write;
+	uint64_t clock_ms;
+	unsigned poll_reads;
+	unsigned free_calls;
+	unsigned dma_frees;
+	bool timer_ready;
+	xhci_poll_io poll;
 }xhci_reset_fixture;
 
 static uint32_t xhci_reset_fixture_read(void*ctx,void*reg){
 	xhci_reset_fixture*fixture=ctx;
-	return reg==fixture->regs?fixture->regs[0]:fixture->regs[1];
+	if(reg==fixture->regs)return fixture->regs[0];
+	if(reg==fixture->regs+8)return fixture->regs[8];
+	return fixture->regs[1];
 }
 
 static void xhci_reset_fixture_write(void*ctx,void*reg,uint32_t value){
 	xhci_reset_fixture*fixture=ctx;
+	if(reg==fixture->regs+8){
+		fixture->iman_last_write=value;
+		fixture->regs[8]=value&~XHCI_IMAN_PENDING;
+		return;
+	}
 	if(reg!=fixture->regs)return;
 	fixture->regs[0]=value;
 	if(value&XHCI_CMD_RESET){
 		fixture->reset_seen=true;
+		if(fixture->command_lost_on_reset){
+			fixture->regs[0]=UINT32_MAX;
+			return;
+		}
 		if(fixture->reset_timeout)return;
 		fixture->regs[0]&=~XHCI_CMD_RESET;
 		fixture->regs[1]=XHCI_STS_HALTED;
 		if(fixture->cnr_timeout)fixture->regs[1]|=XHCI_STS_CNR;
+		if(fixture->status_lost_on_reset)fixture->regs[1]=UINT32_MAX;
 	}
+}
+
+static uint32_t xhci_reset_fixture_poll_read(void*ctx,void*reg){
+	xhci_reset_fixture*fixture=ctx;
+	fixture->poll_reads++;
+	return xhci_reset_fixture_read(ctx,reg);
+}
+
+static bool xhci_reset_fixture_clock_ready(void*ctx){
+	return ((xhci_reset_fixture*)ctx)->timer_ready;
+}
+
+static uint64_t xhci_reset_fixture_clock(void*ctx){
+	xhci_reset_fixture*fixture=ctx;
+	return fixture->clock_ms++;
+}
+
+static void xhci_reset_fixture_relax(void*ctx){
+	(void)ctx;
 }
 
 static int xhci_reset_fixture_wait(void*ctx,const char*stage,void*reg,
 	uint32_t mask,uint32_t expected,unsigned timeout){
 	xhci_reset_fixture*fixture=ctx;
-	uint32_t value=xhci_reset_fixture_read(ctx,reg);
+	xhci_wait_kind kind=reg==fixture->regs?XHCI_WAIT_COMMAND:XHCI_WAIT_STATUS;
+	int r;
+	r=xhci_wait32_poll(fixture->xhci,stage,reg,kind,mask,expected,timeout,
+		&fixture->poll);
+	if(!r&&!strcmp(stage,"halt")){
+		if(fixture->lose_halt)fixture->regs[1]=0;
+		if(fixture->status_lost_after_halt)fixture->regs[1]=UINT32_MAX;
+		if(fixture->command_lost_after_halt)fixture->regs[0]=UINT32_MAX;
+	}
+	return r;
+}
+
+static int xhci_reset_fixture_sync_commands(void*ctx,unsigned timeout){
+	xhci_reset_fixture*fixture=ctx;
 	(void)timeout;
-	if(!strcmp(stage,"reset")&&fixture->reset_timeout)return ETIMEDOUT;
-	if(!strcmp(stage,"ready-after-reset")&&fixture->cnr_timeout)return ETIMEDOUT;
-	if(value==UINT32_MAX)return ENODEV;
-	return (value&mask)==expected?0:ETIMEDOUT;
+	fixture->command_drain_seen=__atomic_load_n(
+		&fixture->xhci->hcd.handoff_closed,__ATOMIC_SEQ_CST);
+	if(fixture->command_drain_timeout)return ETIMEDOUT;
+	return fixture->command_drain_seen?0:EBUSY;
+}
+
+static int xhci_reset_fixture_sync_interrupts(void*ctx,unsigned timeout){
+	xhci_reset_fixture*fixture=ctx;
+	(void)timeout;
+	fixture->irq_drain_seen=__atomic_load_n(
+		&fixture->xhci->irq_quiescing,__ATOMIC_SEQ_CST);
+	if(fixture->irq_drain_timeout)return ETIMEDOUT;
+	return fixture->irq_drain_seen?0:EBUSY;
+}
+
+static void xhci_reset_fixture_unlock_commands(void*ctx){
+	(void)ctx;
+}
+
+static void xhci_reset_fixture_free(void*ctx,xhci_controller*xhci){
+	xhci_reset_fixture*fixture=ctx;
+	(void)xhci;
+	fixture->free_calls++;
+	fixture->dma_frees+=XHCI_TEST_DMA_FREE_COUNT;
 }
 
 static bool xhci_reset_selftest_check(bool condition,const char*description,
@@ -423,57 +791,264 @@ static bool xhci_reset_selftest_check(bool condition,const char*description,
 }
 
 static int xhci_reset_selftest(void){
-	uint32_t regs[2];
-	xhci_controller xhci={.op=(uint8_t*)regs};
-	xhci_reset_fixture fixture={.regs=regs};
+	uint32_t regs[9];
+	xhci_controller xhci={
+		.op=(uint8_t*)regs,
+		.runtime=(uint8_t*)regs,
+		.dma_quiesced=false,
+	};
+	xhci_controller outcome;
+	pci_dev dummy_pdev={0};
+	xhci_reset_fixture fixture={.regs=regs,.xhci=&xhci,.timer_ready=true};
 	xhci_reset_io io={
 		.ctx=&fixture,
 		.read=xhci_reset_fixture_read,
 		.write=xhci_reset_fixture_write,
 		.wait=xhci_reset_fixture_wait,
+		.sync_commands=xhci_reset_fixture_sync_commands,
+		.sync_interrupts=xhci_reset_fixture_sync_interrupts,
+		.unlock_commands=xhci_reset_fixture_unlock_commands,
 	};
 	unsigned passed=0,failed=0;
+	const xhci_quiesce_result outcomes[]={
+		XHCI_QUIESCED,XHCI_HALTED_ONLY,XHCI_UNREACHABLE,
+	};
 	int error;
+	xhci_quiesce_result result;
+	fixture.poll=(xhci_poll_io){
+		.ctx=&fixture,
+		.read=xhci_reset_fixture_poll_read,
+		.clock_ready=xhci_reset_fixture_clock_ready,
+		.clock=xhci_reset_fixture_clock,
+		.relax=xhci_reset_fixture_relax,
+	};
+	xhci.hcd.handoff_closed=true;
+	regs[1]=XHCI_STS_EVENT_INTERRUPT;
+	regs[8]=XHCI_IMAN_PENDING;
+	bool irq_handled=xhci_irq_handler(0,&xhci);
+	xhci_reset_selftest_check(!irq_handled&&!xhci.interrupt_readers,
+		"stop IRQ MMIO reads after quiesce begins",&passed,&failed);
+	xhci.hcd.handoff_closed=false;
 
-	regs[0]=XHCI_CMD_RUN|XHCI_CMD_INTERRUPT_MASK;
+	regs[0]=XHCI_CMD_RUN|XHCI_CMD_INTERRUPT_MASK|BIT(18);
 	regs[1]=XHCI_STS_HALTED|XHCI_STS_CNR;
-	error=xhci_halt_reset_sequence(&xhci,&io,32,100);
+	regs[8]=XHCI_IMAN_ENABLE|XHCI_IMAN_PENDING;
+	result=xhci_halt_reset_sequence(&xhci,&io,32,100,&error);
 	xhci_reset_selftest_check(fixture.reset_seen,"issue HCRST while CNR is set",
 		&passed,&failed);
-	xhci_reset_selftest_check(!error&&!(regs[0]&(XHCI_CMD_RUN|XHCI_CMD_INTERRUPT_MASK|
+	xhci_reset_selftest_check(result==XHCI_QUIESCED&&!error&&
+		!(regs[0]&(XHCI_CMD_RUN|XHCI_CMD_INTERRUPT_MASK|
 		XHCI_CMD_RESET))&&!(regs[1]&XHCI_STS_CNR),
 		"complete halt, reset and CNR sequence",&passed,&failed);
+	xhci_reset_selftest_check(regs[0]&BIT(18),"preserve reserved command bits",
+		&passed,&failed);
+	xhci_reset_selftest_check(!(fixture.iman_last_write&XHCI_IMAN_ENABLE)&&
+		!(regs[8]&XHCI_IMAN_ENABLE),"disable interrupter before reset",
+		&passed,&failed);
+	xhci_reset_selftest_check(xhci.dma_quiesced&&xhci.irq_quiescing&&
+		xhci.submissions_blocked&&xhci.hcd.handoff_closed&&
+		fixture.command_drain_seen&&fixture.irq_drain_seen,
+		"quiesce DMA, IRQ and submissions on reset",
+		&passed,&failed);
+
+	fixture.command_drain_timeout=true;
+	regs[0]=XHCI_CMD_RUN|XHCI_CMD_INTERRUPT_MASK;
+	regs[1]=XHCI_STS_HALTED;
+	regs[8]=XHCI_IMAN_ENABLE;
+	fixture.reset_seen=false;
+	xhci.dma_quiesced=true;
+	result=xhci_halt_reset_sequence(&xhci,&io,5,5,&error);
+	xhci_reset_selftest_check(result==XHCI_UNREACHABLE&&
+		error==ETIMEDOUT&&!fixture.reset_seen&&!xhci.dma_quiesced&&
+		!(regs[0]&(XHCI_CMD_RUN|XHCI_CMD_INTERRUPT_MASK))&&
+		!(regs[8]&XHCI_IMAN_ENABLE),
+		"fail closed when command submission drain times out",
+		&passed,&failed);
+	fixture.command_drain_timeout=false;
+
+	fixture.irq_drain_timeout=true;
+	regs[0]=XHCI_CMD_RUN|XHCI_CMD_INTERRUPT_MASK;
+	regs[1]=XHCI_STS_HALTED;
+	regs[8]=XHCI_IMAN_ENABLE;
+	fixture.reset_seen=false;
+	xhci.dma_quiesced=true;
+	result=xhci_halt_reset_sequence(&xhci,&io,5,5,&error);
+	xhci_reset_selftest_check(result==XHCI_UNREACHABLE&&
+		error==ETIMEDOUT&&!fixture.reset_seen&&!xhci.dma_quiesced&&
+		!(regs[0]&(XHCI_CMD_RUN|XHCI_CMD_INTERRUPT_MASK))&&
+		!(regs[8]&XHCI_IMAN_ENABLE),
+		"fail closed when IRQ readers do not drain",
+		&passed,&failed);
+	fixture.irq_drain_timeout=false;
 
 	regs[0]=0;
 	regs[1]=XHCI_STS_HALTED;
+	regs[8]=0;
+	xhci.dma_quiesced=true;
+	xhci.dma_retained=false;
+	xhci.dead=false;
 	fixture.reset_seen=false;
 	fixture.reset_timeout=true;
-	error=xhci_halt_reset_sequence(&xhci,&io,5,1);
-	xhci_reset_selftest_check(error==ETIMEDOUT,"report reset timeout",
+	result=xhci_halt_reset_sequence(&xhci,&io,5,1,&error);
+	xhci_reset_selftest_check(error==EIO,"report reset timeout distinctly",
+		&passed,&failed);
+	xhci_reset_selftest_check(result==XHCI_HALTED_ONLY&&!xhci.dma_quiesced,
+		"retain DMA safety on reset timeout",
 		&passed,&failed);
 
 	fixture.reset_timeout=false;
 	fixture.cnr_timeout=true;
 	regs[0]=0;
 	regs[1]=XHCI_STS_HALTED|XHCI_STS_CNR;
+	regs[8]=0;
+	xhci.dma_quiesced=true;
 	fixture.reset_seen=false;
-	error=xhci_halt_reset_sequence(&xhci,&io,32,5);
+	result=xhci_halt_reset_sequence(&xhci,&io,32,5,&error);
 	xhci_reset_selftest_check(fixture.reset_seen,"finish reset before CNR wait",
 		&passed,&failed);
-	xhci_reset_selftest_check(error==ETIMEDOUT,"report CNR timeout",
+	xhci_reset_selftest_check(result==XHCI_HALTED_ONLY&&error==ETIMEDOUT,
+		"report distinct CNR timeout",
 		&passed,&failed);
+	xhci_reset_selftest_check(!xhci.dma_quiesced,"retain DMA safety on ready timeout",
+		&passed,&failed);
+
+	fixture.cnr_timeout=false;
+	fixture.lose_halt=true;
+	regs[0]=0;
+	regs[1]=XHCI_STS_HALTED;
+	regs[8]=0;
+	fixture.reset_seen=false;
+	result=xhci_halt_reset_sequence(&xhci,&io,5,5,&error);
+	xhci_reset_selftest_check(result==XHCI_UNREACHABLE&&error==EBUSY&&
+		!fixture.reset_seen,
+		"reject HCRST when HCH clears before reset",&passed,&failed);
+
+	fixture.lose_halt=false;
+	fixture.status_lost_after_halt=true;
+	regs[0]=0;
+	regs[1]=XHCI_STS_HALTED;
+	regs[8]=0;
+	fixture.reset_seen=false;
+	result=xhci_halt_reset_sequence(&xhci,&io,5,5,&error);
+	xhci_reset_selftest_check(result==XHCI_UNREACHABLE&&error==ENODEV&&
+		!fixture.reset_seen,
+		"reject inaccessible status before HCRST",&passed,&failed);
+
+	fixture.status_lost_after_halt=false;
+	fixture.command_lost_after_halt=true;
+	regs[0]=0;
+	regs[1]=XHCI_STS_HALTED;
+	regs[8]=0;
+	fixture.reset_seen=false;
+	result=xhci_halt_reset_sequence(&xhci,&io,5,5,&error);
+	xhci_reset_selftest_check(result==XHCI_UNREACHABLE&&error==ENODEV&&
+		!fixture.reset_seen,
+		"reject inaccessible command before HCRST",&passed,&failed);
 
 	regs[0]=UINT32_MAX;
 	regs[1]=XHCI_STS_HALTED;
+	regs[8]=0;
+	fixture.command_lost_after_halt=false;
 	fixture.cnr_timeout=false;
-	error=xhci_halt_reset_sequence(&xhci,&io,5,5);
+	result=xhci_halt_reset_sequence(&xhci,&io,5,5,&error);
 	xhci_reset_selftest_check(error==ENODEV,"report an inaccessible command register",
 		&passed,&failed);
 	regs[0]=0;
 	regs[1]=UINT32_MAX;
-	error=xhci_halt_reset_sequence(&xhci,&io,5,5);
+	regs[2]=0;
+	result=xhci_halt_reset_sequence(&xhci,&io,5,5,&error);
 	xhci_reset_selftest_check(error==ENODEV,"report an inaccessible status register",
 		&passed,&failed);
+
+	fixture.command_lost_on_reset=true;
+	regs[0]=0;
+	regs[1]=XHCI_STS_HALTED;
+	regs[8]=0;
+	fixture.reset_seen=false;
+	result=xhci_halt_reset_sequence(&xhci,&io,5,5,&error);
+	xhci_reset_selftest_check(result==XHCI_UNREACHABLE&&error==ENODEV&&
+		fixture.reset_seen,"fail closed on lost command after HCRST",
+		&passed,&failed);
+
+	fixture.command_lost_on_reset=false;
+	fixture.status_lost_on_reset=true;
+	regs[0]=0;
+	regs[1]=XHCI_STS_HALTED;
+	regs[8]=0;
+	fixture.reset_seen=false;
+	result=xhci_halt_reset_sequence(&xhci,&io,5,5,&error);
+	xhci_reset_selftest_check(result==XHCI_UNREACHABLE&&error==ENODEV&&
+		fixture.reset_seen,"fail closed on lost status after HCRST",
+		&passed,&failed);
+	fixture.status_lost_on_reset=false;
+
+	fixture.timer_ready=true;
+	fixture.clock_ms=UINT64_MAX-1U;
+	fixture.poll_reads=0;
+	regs[1]=0;
+	error=xhci_wait32_poll(&xhci,"deadline-overflow",regs+1,
+		XHCI_WAIT_STATUS,XHCI_STS_HALTED,XHCI_STS_HALTED,5,&fixture.poll);
+	xhci_reset_selftest_check(error==EOVERFLOW&&!fixture.poll_reads,
+		"reject overflowed poll deadline before polling",&passed,&failed);
+	fixture.timer_ready=false;
+	fixture.poll.max_polls=3;
+	fixture.poll_reads=0;
+	regs[1]=0;
+	error=xhci_wait32_poll(&xhci,"bounded-poll",regs+1,
+		XHCI_WAIT_STATUS,XHCI_STS_HALTED,XHCI_STS_HALTED,5,&fixture.poll);
+	xhci_reset_selftest_check(error==ETIMEDOUT&&fixture.poll_reads==3,
+		"bound polling when no clock is available",&passed,&failed);
+	fixture.poll.max_polls=0;
+	regs[0]=UINT32_MAX;
+	fixture.poll_reads=0;
+	error=xhci_wait32_poll(&xhci,"command-unreachable",regs,
+		XHCI_WAIT_COMMAND,XHCI_CMD_RESET,0,5,&fixture.poll);
+	xhci_reset_selftest_check(error==ENODEV&&fixture.poll_reads==1,
+		"reject all-ones command MMIO",&passed,&failed);
+	regs[1]=UINT32_MAX;
+	fixture.poll_reads=0;
+	error=xhci_wait32_poll(&xhci,"status-unreachable",regs+1,
+		XHCI_WAIT_STATUS,XHCI_STS_HALTED,0,5,&fixture.poll);
+	xhci_reset_selftest_check(error==ENODEV&&fixture.poll_reads==1,
+		"reject all-ones status MMIO",&passed,&failed);
+
+	for(unsigned i=0;i<ARRAY_SIZE(outcomes);i++){
+		unsigned pci_object_frees=0;
+		memzero(&outcome,sizeof(outcome));
+		outcome.pdev=&dummy_pdev;
+		outcome.hcd.data=&outcome;
+		fixture.free_calls=0;
+		fixture.dma_frees=0;
+		xhci_record_quiesce_result(&outcome,outcomes[i],false);
+		xhci_release_controller_memory(&outcome,xhci_reset_fixture_free,
+			&fixture);
+		xhci_reset_selftest_check(fixture.dma_frees==
+			(outcomes[i]==XHCI_QUIESCED?XHCI_TEST_DMA_FREE_COUNT:0)&&
+			fixture.free_calls==(outcomes[i]==XHCI_QUIESCED?1U:0U),
+			"free DMA only after complete quiesce",&passed,&failed);
+		xhci_reset_selftest_check(outcome.dma_quiesced==
+			(outcomes[i]==XHCI_QUIESCED)&&
+			outcome.dead==(outcomes[i]!=XHCI_QUIESCED)&&
+			outcome.dma_retained==(outcomes[i]!=XHCI_QUIESCED),
+			"set dead and retained for incomplete quiesce",
+			&passed,&failed);
+		if(outcomes[i]!=XHCI_QUIESCED){
+			xhci_reset_selftest_check(xhci_start(&outcome.hcd)==EIO,
+				"reject start after permanent retention",&passed,&failed);
+			if(!xhci_pci_should_retain(&outcome))pci_object_frees++;
+			xhci_reset_selftest_check(xhci_pci_should_retain(&outcome)&&
+				!pci_object_frees,
+				"retain PCI controller on remove after failure",
+				&passed,&failed);
+				xhci_reset_selftest_check(xhci_pci_remove_retains(&outcome)&&
+					xhci_pci_should_retain(&outcome),
+					"PCI remove keeps retained controller and DMA",
+					&passed,&failed);
+			xhci_reset_selftest_check(xhci_controller_destroy(&outcome)==EIO,
+				"retain controller object during destroy",&passed,&failed);
+		}else xhci_reset_selftest_check(!xhci_pci_should_retain(&outcome),
+			"allow PCI controller release after quiesce",&passed,&failed);
+	}
 	log_info("xHCI reset self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }
@@ -487,6 +1062,7 @@ static int xhci_program(xhci_controller*xhci){
 	uint32_t page_sizes=mmio_read32(xhci->op+8);
 	unsigned page_bit=PAGE_SIZE_BITS-12;
 	if(page_bit>=16||!(page_sizes&BIT(page_bit)))RET(ENOTSUP);
+	xhci->dma_quiesced=false;
 	write64(xhci->op+0x18,xhci->command_ring.dma|1U);
 	write64(xhci->op+0x30,xhci->dcbaa_dma);
 	mmio_write32(xhci->op+0x38,(mmio_read32(xhci->op+0x38)&~0xffU)|xhci->max_slots);
@@ -496,11 +1072,11 @@ static int xhci_program(xhci_controller*xhci){
 	write64(xhci->runtime+0x30,xhci->erst_dma);
 	write64(xhci->runtime+0x38,xhci->event_ring.dma|BIT(3));
 	mem_barrier();
-	xhci->dma_quiesced=false;
 	mmio_write32(xhci->op,mmio_read32(xhci->op)|XHCI_CMD_RUN);
 	CHKRET(xhci_wait32(xhci, "run",
-			   xhci->op + 4, XHCI_STS_HALTED, 0, 1000));
+			   xhci->op + 4, XHCI_WAIT_STATUS,XHCI_STS_HALTED,0,1000));
 	if(mmio_read32(xhci->op+4)&XHCI_STS_FATAL)RET(EIO);
+	__atomic_store_n(&xhci->irq_quiescing,false,__ATOMIC_RELEASE);
 	xhci->running=true;
 	for(unsigned port=1;port<=xhci->max_ports;port++){
 		uint8_t*reg=xhci->op+0x400+(port-1U)*0x10;
@@ -520,16 +1096,25 @@ static void xhci_enable_interrupts(xhci_controller*xhci){
 
 static int xhci_start(usb_hcd*hcd){
 	xhci_controller*xhci=hcd?hcd->data:NULL;
+	xhci_quiesce_result result;
 	uint32_t hcs2;
 	int r;
-	if(unlikely(!xhci||!xhci->base))RET(EINVAL);
+	if(unlikely(!xhci))RET(EINVAL);
+	if(__atomic_load_n(&xhci->dead,__ATOMIC_ACQUIRE)||
+		__atomic_load_n(&xhci->dma_retained,__ATOMIC_ACQUIRE))RET(EIO);
+	if(unlikely(!xhci->base))RET(EINVAL);
 	r = xhci_legacy_handoff(xhci);
 	if (r) {
+		xhci_quiesce_result quiesce_result;
+		int quiesce_error=0;
 		xhci_trace_failure(xhci, "legacy-handoff", r);
+		quiesce_result=xhci_halt_reset(xhci,&quiesce_error);
+		xhci_record_quiesce_result(xhci,quiesce_result,true);
 		return r;
 	}
-	if((r=xhci_halt_reset(xhci))!=0)return r;
-	xhci->dma_quiesced=true;
+	result=xhci_halt_reset(xhci,&r);
+	xhci_record_quiesce_result(xhci,result,true);
+	if(result!=XHCI_QUIESCED)return r?r:EIO;
 	hcs2=mmio_read32(xhci->base+8);
 	xhci->scratchpad_count=((hcs2>>27)&0x1fU)|((hcs2>>16)&0x3e0U);
 	r = xhci_alloc_controller_memory(xhci);
@@ -538,32 +1123,32 @@ static int xhci_start(usb_hcd*hcd){
 		return r;
 	}
 	if((r=xhci_program(xhci))!=0){
-		int halt_r;
-		mmio_write32(xhci->op,mmio_read32(xhci->op)&~(XHCI_CMD_RUN|XHCI_CMD_INTERRUPT_ENABLE));
-		halt_r = xhci_wait32(xhci, "run-failure-halt",
-				     xhci->op + 4, XHCI_STS_HALTED, XHCI_STS_HALTED, 1000);
-		xhci->running=false;
-		xhci->dma_quiesced=halt_r==0;
-		if(!halt_r)xhci_free_controller_memory(xhci);
+		int quiesce_error=0;
+		result=xhci_halt_reset(xhci,&quiesce_error);
+		xhci_record_quiesce_result(xhci,result,true);
+		if(result==XHCI_QUIESCED)
+			xhci_release_controller_memory(xhci,
+				xhci_release_controller_memory_real,NULL);
 		return r;
 	}
+	__atomic_store_n(&xhci->submissions_blocked,false,__ATOMIC_RELEASE);
+	__atomic_store_n(&xhci->hcd.handoff_closed,false,__ATOMIC_RELEASE);
 	return 0;
 }
 
 static void xhci_stop(usb_hcd*hcd){
 	xhci_controller*xhci=hcd?hcd->data:NULL;
+	xhci_quiesce_result result;
 	int r=0;
 	if(!xhci)return;
-	if(xhci->op){
-		mmio_write32(xhci->op,mmio_read32(xhci->op)&~(XHCI_CMD_RUN|XHCI_CMD_INTERRUPT_ENABLE));
-		if(xhci->runtime)mmio_write32(xhci->runtime+0x20,XHCI_IMAN_PENDING);
-		r = xhci_wait32(xhci, "stop",
-				 xhci->op + 4, XHCI_STS_HALTED, XHCI_STS_HALTED, 1000);
-		mmio_write32(xhci->op+4,XHCI_STS_IRQ_MASK);
-	}
-	xhci->running=false;
-	xhci->dma_quiesced=r==0;
-	if(xhci->dma_quiesced)xhci_free_controller_memory(xhci);
+	if(__atomic_load_n(&xhci->dma_retained,__ATOMIC_ACQUIRE)||
+		__atomic_load_n(&xhci->dead,__ATOMIC_ACQUIRE))return;
+	if(__atomic_load_n(&xhci->dma_quiesced,__ATOMIC_ACQUIRE))return;
+	result=xhci_halt_reset(xhci,&r);
+	xhci_record_quiesce_result(xhci,result,true);
+	if(result==XHCI_QUIESCED)
+		xhci_release_controller_memory(xhci,
+			xhci_release_controller_memory_real,NULL);
 }
 
 int xhci_reset_root_port(xhci_controller*xhci,unsigned port,usb_speed*speed){
@@ -663,10 +1248,14 @@ int xhci_controller_init(
 	int r;
 	if(unlikely(!xhci))RET(EINVAL);
 	memzero(xhci,sizeof(*xhci));
+	/* No controller DMA exists until start programs the reset controller. */
 	xhci->dma_quiesced=true;
 	if(unlikely(!dev||!base||length<0x420||!name||!name[0]))RET(EINVAL);
 	xhci->dev=dev;
 	xhci->pdev=pdev;
+	xhci->hcd.data=xhci;
+	mutex_init(&xhci->command_lock,name);
+	mutex_init(&xhci->event_lock,name);
 	xhci->base=base;
 	xhci->length=length;
 	dev_verbose(dev,"xHCI init: base=%p length=0x%zx",base,length);
@@ -703,8 +1292,6 @@ int xhci_controller_init(
 	xhci->doorbells=(uint8_t*)base+dboff;
 	xhci->port_protocols=zalloc(sizeof(*xhci->port_protocols)*xhci->max_ports);
 	if(!xhci->port_protocols)RET(ENOMEM);
-	mutex_init(&xhci->command_lock,name);
-	mutex_init(&xhci->event_lock,name);
 	if((r=xhci_parse_protocols(xhci))!=0){
 		free(xhci->port_protocols);
 		xhci->port_protocols=NULL;
@@ -712,7 +1299,6 @@ int xhci_controller_init(
 	}
 	dev_verbose(dev,"xHCI init: protocols parsed");
 	xhci->hcd.ops=&xhci_ops;
-	xhci->hcd.data=xhci;
 	xhci->hcd.dev=dev;
 	strlcpy(xhci->hcd.bus.name,name,sizeof(xhci->hcd.bus.name));
 	xhci->hcd.bus.busnum=-1;
@@ -737,35 +1323,39 @@ int xhci_controller_init(
 }
 
 int xhci_controller_destroy(xhci_controller*xhci){
-	bool isolated=false;
 	int r;
 	if(!xhci)return EINVAL;
-	if(xhci->hcd.bus.registered){
-		if((r=usb_unregister_hcd(&xhci->hcd))!=0)return r;
+	if(__atomic_load_n(&xhci->dma_retained,__ATOMIC_ACQUIRE)||
+		__atomic_load_n(&xhci->dead,__ATOMIC_ACQUIRE)){
+		if(xhci->pdev)pci_clear_master(xhci->pdev);
+		return EIO;
 	}
-	else if(xhci->op&&!xhci->dma_quiesced)xhci_stop(&xhci->hcd);
-	/* An embedded DWC3 instance has no isolation owned by this object.  Keep
-	 * its DMA allocations and make teardown retryable until Halted is observed. */
-	if(!xhci->dma_quiesced&&!xhci->platform_resources&&!xhci->pci_enabled)
-		return EBUSY;
+	if(!__atomic_load_n(&xhci->dma_quiesced,__ATOMIC_ACQUIRE)&&xhci->op)
+		xhci_stop(&xhci->hcd);
+	if(__atomic_load_n(&xhci->dma_retained,__ATOMIC_ACQUIRE)||
+		__atomic_load_n(&xhci->dead,__ATOMIC_ACQUIRE)||
+		!__atomic_load_n(&xhci->dma_quiesced,__ATOMIC_ACQUIRE)){
+		if(!__atomic_load_n(&xhci->dma_retained,__ATOMIC_ACQUIRE))
+			xhci_mark_retained(xhci,true);
+		return EIO;
+	}
+	if(xhci->hcd.bus.registered&&
+		(r=usb_unregister_hcd(&xhci->hcd))!=0)return r;
 	usb_hcd_irq_release(&xhci->irq);
 	if(xhci->platform_resources){
 		r = usb_hcd_resources_release_checked(&xhci->resources);
 		if (r)
 			return r;
 		xhci->platform_resources=false;
-		isolated=true;
 	}
 	if(xhci->pci_enabled&&xhci->pdev){
 		pci_clear_master(xhci->pdev);
 		pci_disable_device(xhci->pdev);
 		xhci->pci_enabled=false;
-		isolated=true;
 	}
-	if(isolated||xhci->dma_quiesced){
-		xhci_free_quarantined_devices(xhci);
-		xhci_free_controller_memory(xhci);
-	}
+	xhci_free_quarantined_devices(xhci);
+	xhci_release_controller_memory(xhci,
+		xhci_release_controller_memory_real,NULL);
 	free(xhci->port_protocols);
 	xhci->port_protocols=NULL;
 	return 0;

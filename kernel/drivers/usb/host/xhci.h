@@ -234,6 +234,10 @@ typedef struct xhci_controller{
 	uint8_t max_endpoint_interval;
 	bool running;
 	bool dma_quiesced;
+	bool dma_retained;
+	bool dead;
+	bool irq_quiescing;
+	bool submissions_blocked;
 	bool platform_resources;
 	bool pci_enabled;
 	bool force_32bit_dma;
@@ -260,6 +264,8 @@ extern int xhci_handoff_stop(void*prepared,uint64_t timeout_ms);
 
 extern int xhci_controller_init(xhci_controller*xhci,device*dev,pci_dev*pdev,void*base,size_t length,const char*name);
 extern int xhci_controller_destroy(xhci_controller*xhci);
+extern bool xhci_pci_should_retain(const xhci_controller*xhci);
+extern bool xhci_pci_remove_retains(xhci_controller*xhci);
 extern int xhci_scan_ports(xhci_controller*xhci);
 extern int xhci_parse_protocols(xhci_controller*xhci);
 extern usb_speed xhci_speed_from_id(const xhci_controller*xhci,unsigned port,unsigned speed_id);
