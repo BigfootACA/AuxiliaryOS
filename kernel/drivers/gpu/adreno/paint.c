@@ -106,6 +106,11 @@ int adreno_paint_check(const gfx2d_op*op){
 	if(gfx_bo_alias(op->src,op->dst)||op->dst->width>16384||op->dst->height>16384||
 		(op->dst->stride&3U)||(op->src&&(op->src->stride&3U)&&op->cmd.op!=GFX2D_MASK))return ENOTSUP;
 	if((error=format(op->dst->format,false,&value)))return error;
+	if (op->src &&
+	    (op->src->format == FORMAT_BGR565 ||
+	     op->src->format == FORMAT_RGB565) &&
+	    op->cmd.op != GFX2D_CONVERT)
+		return ENOTSUP;
 	if(op->src&&op->src->format!=FORMAT_BGR565&&op->src->format!=FORMAT_RGB565)
 		return format(op->src->format,op->cmd.op==GFX2D_MASK,&value);
 	return 0;

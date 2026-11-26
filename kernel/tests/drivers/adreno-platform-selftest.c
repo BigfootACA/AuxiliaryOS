@@ -3,6 +3,7 @@
 #include"../../drivers/gpu/adreno/platform.h"
 #include"../../drivers/gpu/adreno/screen.h"
 #include"../../drivers/gpu/adreno/gfx2d.h"
+#include"../../drivers/gpu/adreno/paint.h"
 #include"../../drivers/soc/qcom/smem/qcom-smem.h"
 #include<libfdt.h>
 #include<kernel/tests/selftest.h>
@@ -618,6 +619,43 @@ static void cache_tests(void){
 	cache_alias_tests(&dst);
 }
 
+static void paint_format_tests(void)
+{
+	uint8_t source[4] = { 0 }, destination[4] = { 0 };
+	gfx_bo src = {
+		.width = 1, .height = 1, .stride = 4, .size = sizeof(source),
+		.format = FORMAT_RGB565, .cpu = source,
+	};
+	gfx_bo dst = {
+		.width = 1, .height = 1, .stride = 4,
+		.size = sizeof(destination), .format = FORMAT_RGBA8888,
+		.cpu = destination, .writable = true,
+	};
+	gfx2d_op op = {
+		.cmd = {
+			.op = GFX2D_BLEND,
+			.from = { 0, 0, 1, 1 },
+			.to = { 0, 0, 1, 1 },
+			.alpha = 255,
+		},
+		.src = &src,
+		.dst = &dst,
+	};
+
+	check(adreno_paint_check(&op) == ENOTSUP,
+		"reject RGB565 blend sources without an unpack shader");
+	src.format = FORMAT_BGR565;
+	check(adreno_paint_check(&op) == ENOTSUP,
+		"reject BGR565 blend sources without an unpack shader");
+	op.cmd.op = GFX2D_CONVERT;
+	src.format = FORMAT_RGB565;
+	check(!adreno_paint_check(&op),
+		"allow RGB565 conversion through its unpack shader");
+	src.format = FORMAT_BGR565;
+	check(!adreno_paint_check(&op),
+		"allow BGR565 conversion through its unpack shader");
+}
+
 static int adreno_platform_selftest(void){
 	passed=failed=0;
 	adreno_level rates[]={{.khz=600000U},{.dependency=UINT32_MAX},
@@ -649,6 +687,7 @@ static int adreno_platform_selftest(void){
 	missing_partition_test();
 	remoteproc_firmware_state_test();
 	smem_tests();screen_tests();lifecycle_tests();resource_defer_tests();binding_tests();mainline_binding_tests();cache_tests();
+	paint_format_tests();
 	log_info("Adreno platform self test: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }
