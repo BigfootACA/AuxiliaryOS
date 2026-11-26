@@ -38,7 +38,7 @@ static void test_names(void){
 		{QCA_WCN3988,0x40000000,0x0100,"qca/apbtfw08.tlv","qca/apnv08.bin"},
 		{QCA_WCN3990,0x40000000,0x0100,"qca/crbtfw10.tlv","qca/crnv10.bin"},
 		{QCA_WCN3991,0x40014320,0x0100,"qca/crbtfw10.tlv","qca/crnv10u.bin"},
-		{QCA_WCN3998,0x40000000,0x0100,"qca/crbtfw02.tlv","qca/crnv02.bin"},
+		{QCA_WCN3998,0x40000000,0x1000,"qca/crbtfw20.tlv","qca/crnv20.bin"},
 		{QCA_WCN6750,0x40000000,0x0100,"qca/msbtfw10.mbn","qca/msnv10.bin"},
 		{QCA_WCN6855,0x40000000,0x0100,"qca/wcnhpbtfw10.tlv","qca/wcnhpnv10.bin"},
 	};
@@ -52,6 +52,10 @@ static void test_names(void){
 		check(data&&data->supply_count>0&&data->patch_stem&&data->nvm_stem,
 			"SoC match carries power and firmware resource data");
 	}
+	version=(struct qca_btsoc_version){.rom_ver=0x0100,.soc_id=0x00001200};
+	check(!qca_get_firmware_name(name,sizeof(name),QCA_WCN6855,version,NULL,0,true)&&
+		!strcmp(name,"qca/wcnhpnv10g.bin"),
+		"WCN6855 GlobalFoundries NVM variant is selected");
 	version=(struct qca_btsoc_version){.product_id=0x21,.rom_ver=0x0200,.soc_id=0x40210200};
 	check(!qca_get_firmware_name(name,sizeof(name),QCA_WCN7860,version,NULL,0,false)&&
 		!strcmp(name,"qca/brhbtfw20.mbn"),"reported Brahma tuple selects its ELF patch");
@@ -135,6 +139,26 @@ static void test_overrides(void){
 	hci_free_dev(hdev);
 }
 
+static void test_protocol(void){
+	struct hci_dev h={.cmd_error=EIO};
+	uint8_t good[]={0,0x28},wrong[]={0,0x27},status[]={1,0x28};
+	uint8_t tlv[]={0,4},short_tlv[]={0};
+	check(qca_command_result(&h,0)==EIO,
+		"ordinary HCI command status is not swallowed");
+	check(qca_command_result(&h,EINVAL)==EINVAL,
+		"ordinary HCI transport errors are preserved");
+	check(!qca_validate_vendor_response(0x28,good,sizeof(good)),
+		"vendor patch-config response matches its request");
+	check(qca_validate_vendor_response(0x28,wrong,sizeof(wrong))==EPROTO,
+		"vendor response rejects an unrelated request type");
+	check(qca_validate_vendor_response(0x28,status,sizeof(status))==ENOTSUP,
+		"vendor response rejects a nonzero result");
+	check(!qca_validate_vendor_response(0x1e,tlv,sizeof(tlv)),
+		"vendor TLV response has the complete shape");
+	check(qca_validate_vendor_response(0x1e,short_tlv,sizeof(short_tlv))==EPROTO,
+		"vendor TLV response rejects a short packet");
+}
+
 static void test_formats(void){
 	struct qca_fw_config config={.type=ELF_TYPE_PATCH,.user_baud_rate=17};
 	uint8_t elf[52]={0x7f,'E','L','F',1,1,1};
@@ -162,6 +186,11 @@ static void test_formats(void){
 		"nested NVM enables IBS and deep sleep at the requested baud");
 	bt_put_le16(tags+20,2);
 	check(qca_tlv_check_data(&config,nvm,sizeof(nvm))==EINVAL,"short transport tags are rejected");
+	bt_put_le16(tags+20,3);
+	config.nvm_baud_index=3;
+	check(qca_tlv_check_data(&config,nvm,sizeof(nvm))==EINVAL,
+		"baud index cannot write past a short HCI tag");
+	config.nvm_baud_index=0;
 	bt_put_le16(tags+20,3);bt_put_le16(tags+35,12);
 	check(qca_tlv_check_data(&config,nvm,sizeof(nvm))==EINVAL,"tag payload cannot overrun its enclosing NVM");
 	bt_put_le16(tags+35,11);nvm[5]=57;
@@ -227,6 +256,15 @@ static int power_fixture(struct qca_model*m,const char*compatible,
 	if(node<0||fdt_setprop_string(m->tree,node,"compatible",compatible))return EINVAL;
 	for(unsigned i=0;i<count;i++)if(i!=missing&&fdt_setprop_u32(m->tree,node,supply_names[i],1))return EINVAL;
 	m->consumer.of=(of_node){.fdt=&m->tree,.node=node};
+	if(missing==0){
+		struct qca_power_resources resources={};
+		int actual=qca_get_direct_resources(&m->consumer,
+			!strcmp(compatible,"qcom,wcn3950-bt")?QCA_WCN3950:
+			!strcmp(compatible,"qcom,wcn3988-bt")?QCA_WCN3988:
+			!strcmp(compatible,"qcom,wcn7850-bt")?QCA_WCN7850:QCA_WCN7860,
+			&resources);
+		if(!actual)return EIO;
+	}
 	return qca_validate_direct_resources(&m->consumer,
 		!strcmp(compatible,"qcom,wcn3950-bt")?QCA_WCN3950:
 		!strcmp(compatible,"qcom,wcn3988-bt")?QCA_WCN3988:
@@ -817,6 +855,7 @@ static int qca_selftest(void){
 	passed=failed=0;
 	test_names();
 	test_urls();
+	test_protocol();
 	test_formats();
 	test_overrides();
 	test_power_resources();

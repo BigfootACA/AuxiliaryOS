@@ -101,6 +101,7 @@ static int cmd_sync(struct hci_dev*hdev,uint16_t opcode,unsigned plen,const void
 	hdev->cmd_seq++;
 	hdev->pending=true;
 	hdev->pending_opcode=opcode;
+	hdev->pending_param0=plen&&param?((const uint8_t*)param)[0]:0;
 	hdev->pending_scan=opcode==HCI_OP_LE_SET_SCAN_ENABLE&&plen&&((const uint8_t*)param)[0];
 	hdev->cmd_error=0;
 	hdev->reply=NULL;

@@ -74,17 +74,40 @@ const struct qca_btsoc_data*qca_btsoc_get_data(enum qca_btsoc_type type){
 	return &qca_btsoc_data[type];
 }
 
+int qca_validate_vendor_response(uint8_t request,const uint8_t*data,unsigned len){
+	if(!data)return EPROTO;
+	if(!len||data[0])return len? hci_status_errno(data[0]):EPROTO;
+	switch(request){
+		case EDL_PATCH_VER_REQ_CMD:
+			return len==14&&data[1]==2?0:EPROTO;
+		case EDL_PATCH_TLV_REQ_CMD:
+			return len==2&&data[1]==4?0:EPROTO;
+		case 0x20:
+			return len>=3&&data[1]==0x20&&data[2]<=len-3?0:EPROTO;
+		case EDL_GET_BID_REQ_CMD:
+			return len>=5&&data[1]==EDL_GET_BID_REQ_CMD?0:EPROTO;
+		case 0x28:
+			return len==2&&data[1]==0x28?0:EPROTO;
+		default:return EPROTO;
+	}
+}
+
+int qca_command_result(struct hci_dev*hdev,int transport_result){
+	return transport_result?:hdev?hdev->cmd_error:EINVAL;
+}
+
 static unsigned qca_rom_version(const struct qca_btsoc_data*data,
 	struct qca_btsoc_version version){
 	uint8_t shift=data->rom_shift;
-	return ((version.rom_ver&0x0f00)>>shift)|(version.rom_ver&0x0f);
+	uint16_t mask=data->type==QCA_WCN3998?0xf000:0x0f00;
+	return ((version.rom_ver&mask)>>shift)|(version.rom_ver&0x0f);
 }
 
 int qca_read_soc_version_for_type(struct hci_dev*hdev,struct qca_btsoc_version*version,
 	enum qca_btsoc_type type){
 	uint8_t command=EDL_PATCH_VER_REQ_CMD;
 	struct sk_buff*skb=NULL;
-	int r=hci_cmd_sync(hdev,EDL_PATCH_CMD_OPCODE,1,&command,HCI_INIT_TIMEOUT,&skb);
+	int r=qca_command_result(hdev,hci_cmd_sync(hdev,EDL_PATCH_CMD_OPCODE,1,&command,HCI_INIT_TIMEOUT,&skb));
 	if(r)return r;
 	const uint8_t*p;
 	const struct qca_btsoc_data*data=qca_btsoc_get_data(type);
@@ -146,10 +169,13 @@ int qca_tlv_check_data(struct qca_fw_config*config,uint8_t*data,size_t size){
 		switch(tag){
 			case 2:if(len!=6)return EINVAL;memcpy(config->bdaddr,value,6);break;
 			case 17:
+				{
+					unsigned index=config->nvm_baud_index?config->nvm_baud_index:1U;
 				if(len<3)return EINVAL;
+				if(index>=len)return EINVAL;
 				value[0]|=0x80;
-				value[config->nvm_baud_index ? config->nvm_baud_index : 1U]=
-					config->user_baud_rate;
+				value[index]=config->user_baud_rate;
+				}
 				break;
 			case 27:
 				if(!len)return EINVAL;
@@ -170,10 +196,10 @@ static int qca_tlv_send_segment(struct hci_dev*hdev,const uint8_t*data,unsigned 
 	command[1]=size;
 	memcpy(command+2,data,size);
 	if(!ack)return hci_cmd_send(hdev,EDL_PATCH_CMD_OPCODE,size+2,command);
-	int r=hci_cmd_sync(hdev,EDL_PATCH_CMD_OPCODE,size+2,command,HCI_INIT_TIMEOUT,&skb);
+	int r=qca_command_result(hdev,hci_cmd_sync(hdev,EDL_PATCH_CMD_OPCODE,size+2,command,HCI_INIT_TIMEOUT,&skb));
 	if(!r){
 		if(vendor_events){
-			if(skb->len<2||skb->data[0]||skb->data[1]!=4)r=EPROTO;
+			r=qca_validate_vendor_response(EDL_PATCH_TLV_REQ_CMD,skb->data,skb->len);
 		}else if(skb->len!=2||skb->data[0]||skb->data[1]!=EDL_PATCH_TLV_REQ_CMD)r=EPROTO;
 	}
 	kfree_skb(skb);
@@ -297,7 +323,7 @@ done:
 static int qca_read_fw_id(struct hci_dev*hdev,uint16_t*id){
 	uint8_t command=EDL_GET_BID_REQ_CMD;
 	struct sk_buff*skb=NULL;
-	int r=hci_cmd_sync(hdev,EDL_PATCH_CMD_OPCODE,1,&command,HCI_INIT_TIMEOUT,&skb);
+	int r=qca_command_result(hdev,hci_cmd_sync(hdev,EDL_PATCH_CMD_OPCODE,1,&command,HCI_INIT_TIMEOUT,&skb));
 	if(!r){
 		if(skb->len<5||skb->data[0]||skb->data[1]!=command)r=EPROTO;
 		else *id=((uint16_t)skb->data[3]<<8)|skb->data[4];
@@ -309,7 +335,7 @@ static int qca_read_fw_id(struct hci_dev*hdev,uint16_t*id){
 static int qca_read_fw_build_info(struct hci_dev*hdev){
 	uint8_t command=EDL_GET_BUILD_INFO_CMD;
 	struct sk_buff*skb=NULL;
-	int r=hci_cmd_sync(hdev,EDL_PATCH_CMD_OPCODE,1,&command,HCI_INIT_TIMEOUT,&skb);
+	int r=qca_command_result(hdev,hci_cmd_sync(hdev,EDL_PATCH_CMD_OPCODE,1,&command,HCI_INIT_TIMEOUT,&skb));
 	if(!r&&(skb->len<3||skb->data[0]||skb->data[1]!=command||skb->data[2]>skb->len-3))r=EPROTO;
 	kfree_skb(skb);
 	return r;
@@ -349,6 +375,8 @@ int qca_get_firmware_name(char*out,size_t size,enum qca_btsoc_type type,
 		else if(version.soc_id==0x40075130)variant="s";
 	}
 	if(nvm&&type==QCA_WCN3991&&version.soc_id==0x40014320)variant="u";
+	if(nvm&&type==QCA_WCN6855&&
+		(version.soc_id&0x0000ff00)==0x00001200)variant="g";
 	if(type==QCA_WCN7860&&version.product_id==0x21&&version.soc_id==0x40210200&&version.rom_ver==0x0200)
 		stem=nvm?"brhbtnv":"brhbtfw";
 	if(!name&&nvm&&variant[0]){
@@ -422,7 +450,13 @@ int qca_uart_setup(struct hci_dev*hdev,uint8_t baud,enum qca_btsoc_type type,
 		version.product_id,version.soc_id,version.rom_ver,config.fwname);
 	if(type==QCA_WCN6750){
 		uint8_t command[]={0x28,1,0,0,0};
-		if((r=hci_cmd_sync(hdev,EDL_PATCH_CMD_OPCODE,sizeof(command),command,HCI_INIT_TIMEOUT,NULL)))return r;
+		struct sk_buff*reply=NULL;
+		if((r=qca_command_result(hdev,hci_cmd_sync(hdev,EDL_PATCH_CMD_OPCODE,sizeof(command),command,HCI_INIT_TIMEOUT,&reply))))return r;
+		if(!reply||qca_validate_vendor_response(0x28,reply->data,reply->len)){
+			kfree_skb(reply);
+			return EPROTO;
+		}
+		kfree_skb(reply);
 	}
 	if((r=qca_download_firmware(hdev,&config))&&type==QCA_WCN6750){
 		config.type=TLV_TYPE_PATCH;
@@ -442,7 +476,7 @@ int qca_uart_setup(struct hci_dev*hdev,uint8_t baud,enum qca_btsoc_type type,
 	}
 	if(r)return r;
 	msleep(10);
-	if(data->board_id&&(r=qca_read_fw_id(hdev,&id)))return r;
+	if(data->board_id)qca_read_fw_id(hdev,&id);
 	config.type=TLV_TYPE_NVM;
 	config.nvm_baud_index=data->nvm_baud_index;
 	if((r=qca_get_firmware_name(config.fwname,sizeof(config.fwname),type,version,nvm,id,true)))return r;
@@ -452,17 +486,18 @@ int qca_uart_setup(struct hci_dev*hdev,uint8_t baud,enum qca_btsoc_type type,
 	r=qca_download_firmware(hdev,&config);
 	if(r&&type==QCA_WCN6855&&!nvm){
 		unsigned rom=qca_rom_version(data,version);
+		const char*variant=(version.soc_id&0x0000ff00)==0x00001200?"g":"";
 		int n=id&&id!=0xffff?snprintf(config.fwname,sizeof(config.fwname),
-			"qca/hpnv%02x.b%02x",rom,id):snprintf(config.fwname,sizeof(config.fwname),
-			"qca/hpnv%02x.bin",rom);
+			"qca/hpnv%02x%s.b%02x",rom,variant,id):snprintf(config.fwname,sizeof(config.fwname),
+			"qca/hpnv%02x%s.bin",rom,variant);
 		if(n<0||(size_t)n>=sizeof(config.fwname))return ENAMETOOLONG;
 		r=qca_download_firmware(hdev,&config);
 	}
 	if(r)return r;
 	uint8_t logging[]={0x14,0};
 	if(type==QCA_WCN6750||type==QCA_WCN6855||type==QCA_WCN3991||type==QCA_WCN7850||type==QCA_WCN7860)
-		if((r=hci_cmd_sync(hdev,0xfc17,2,logging,HCI_INIT_TIMEOUT,NULL)))return r;
-	if((r=hci_cmd_sync(hdev,HCI_OP_RESET,0,NULL,HCI_INIT_TIMEOUT,NULL)))return r;
+		if((r=qca_command_result(hdev,hci_cmd_sync(hdev,0xfc17,2,logging,HCI_INIT_TIMEOUT,NULL))))return r;
+	if((r=qca_command_result(hdev,hci_cmd_sync(hdev,HCI_OP_RESET,0,NULL,HCI_INIT_TIMEOUT,NULL))))return r;
 	if((r=qca_check_bdaddr(hdev,&config)))return r;
 	if(type==QCA_WCN3991||type==QCA_WCN6750||type==QCA_WCN6855||type==QCA_WCN7850||type==QCA_WCN7860)
 		return qca_read_fw_build_info(hdev);

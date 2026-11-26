@@ -41,6 +41,7 @@ struct hci_dev{
 	task*mgmt_owner;
 	rfkill radio;
 	uint16_t pending_opcode;
+	uint8_t pending_param0;
 	unsigned ncmd;
 	uint64_t cmd_seq;
 	int cmd_error;

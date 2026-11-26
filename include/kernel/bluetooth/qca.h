@@ -130,6 +130,8 @@ extern int qca_read_soc_version(struct hci_dev*hdev,struct qca_btsoc_version*ver
 extern int qca_read_soc_version_for_type(struct hci_dev*hdev,struct qca_btsoc_version*version,
 	enum qca_btsoc_type type);
 extern int qca_tlv_check_data(struct qca_fw_config*config,uint8_t*data,size_t size);
+extern int qca_validate_vendor_response(uint8_t request,const uint8_t*data,unsigned len);
+extern int qca_command_result(struct hci_dev*hdev,int transport_result);
 extern int qca_download_firmware(struct hci_dev*hdev,struct qca_fw_config*config);
 extern int qca_get_firmware_name(char*out,size_t size,enum qca_btsoc_type type,
 	struct qca_btsoc_version version,const char*name,uint16_t id,bool nvm);

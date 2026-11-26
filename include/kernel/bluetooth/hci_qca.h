@@ -25,4 +25,6 @@ extern int qca_serdev_unregister(struct hci_dev*hdev);
 extern bool qca_serdev_has_controller(device*host);
 extern int qca_type_from_compatible(const char*compatible);
 extern int qca_validate_direct_resources(device*dev,enum qca_btsoc_type type);
+extern int qca_get_direct_resources(device*dev,enum qca_btsoc_type type,
+	struct qca_power_resources*r);
 #endif
