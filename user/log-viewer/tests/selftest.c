@@ -53,11 +53,38 @@ static void test_model(void){
 	log_viewer_model model={0};
 	char*text=strdup(test_log);
 	size_t warnings=0,errors=0;
+	uint64_t source_epoch;
 	check(log_viewer_parse_level("WARN",4)==LOG_VIEWER_LEVEL_WARNING&&
 		log_viewer_parse_level("info",4)==LOG_VIEWER_LEVEL_INFO&&!log_viewer_parse_level("window 2",8),
 		"level words are recognized and other words are not");
 	check(text&&log_viewer_model_set(&model,text,strlen(text))==0&&model.count==6,
 		"the log splits into its lines, an unterminated last one included");
+	source_epoch=model.source_epoch;
+	check(source_epoch!=0,"a loaded log receives a source generation");
+	{
+		char*replacement=strdup(test_log);
+		check(replacement&&log_viewer_model_set(&model,replacement,strlen(test_log))==0&&
+			model.source_epoch!=source_epoch,
+			"reloading identical text still changes the source generation");
+	}
+	{
+		size_t lines=LOG_VIEWER_LINES_MAX+100U,capacity=lines*64U,used=0;
+		char*tail=malloc(capacity);
+		if(tail)for(size_t index=0;index<lines;index++){
+			int written=snprintf(tail+used,capacity-used,"[%04zu.000000] INFO: line %zu\n",index,index);
+			if(written<0||(size_t)written>=capacity-used){free(tail);tail=NULL;break;}
+			used+=(size_t)written;
+		}
+		check(tail&&log_viewer_model_set(&model,tail,used)==0&&
+			model.count==LOG_VIEWER_LINES_MAX&&model.lines[0].sequence==101U&&
+			model.lines[LOG_VIEWER_LINES_MAX-1U].sequence==lines,
+			"tail truncation keeps a bounded model with source-local line positions");
+		if(tail){
+			char*replacement=strdup(test_log);
+			check(replacement&&log_viewer_model_set(&model,replacement,strlen(test_log))==0,
+				"restores the small log after the truncation fixture");
+		}
+	}
 	if(model.count==6){
 		check(!strcmp(model.lines[0].time,"0.000000")&&!strcmp(model.lines[0].message,"Booting kernel on CPU 0")&&
 			model.lines[0].level==LOG_VIEWER_LEVEL_INFO&&!strcmp(model.lines[1].message,"window 2 node 1 focused"),
@@ -173,10 +200,71 @@ static void test_window(void){
 		check(log_viewer_ui_reload(&ui)==0&&ui.matching==137&&ui.page_count==3&&
 			ui.page==1&&ui.row_count==64,
 			"the first page holds only the configured number of matching lines");
+		{
+			const struct window_accessibility_node*newest=window_fake_accessibility_find(
+				&window_mock,"Newest",WINDOW_ACCESSIBILITY_ROLE_BUTTON);
+			lv_obj_t*row;
+			lv_group_t*group=lv_group_get_default();
+			lv_obj_update_layout(ui.table);
+			lv_obj_scroll_to_y(ui.table,0,LV_ANIM_OFF);
+			(void)aux_m3_recycler_refresh(ui.recycler);
+			row=log_row(0);
+			if(row&&group){
+				lv_group_add_obj(group,row);
+				lv_group_focus_obj(row);
+			}
+			check(row&&group&&lv_group_get_focused(group)==row,
+				"row 0 is focused before the Newest recycle");
+			int32_t before=lv_obj_get_scroll_bottom(ui.table);
+			int dispatch_result;
+			if(newest)window_fake_accessibility_action(&window_mock,newest->id,
+				WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
+			dispatch_result=aux_lv_window_dispatch_input(window);
+			check(newest&&before>0&&dispatch_result==0&&lv_obj_get_scroll_bottom(ui.table)==0,
+				"Newest moves a scrolled log viewer to the end");
+			lv_obj_update_layout(ui.table);
+			lv_obj_scroll_to_y(ui.table,LV_COORD_MAX,LV_ANIM_OFF);
+			(void)aux_m3_recycler_refresh(ui.recycler);
+			check(row&&group&&lv_group_get_focused(group)!=row,
+				"recycled log rows do not remain in the keyboard focus group");
+		}
 		check(log_viewer_ui_set_page(&ui,3)==0&&ui.page==3&&ui.row_count==9,
 			"the final page holds the remaining matching lines");
 		check(log_viewer_ui_set_page(&ui,99)==0&&ui.page==3,
 			"a page past the end clamps to the final page");
+		check(log_viewer_ui_set_page(&ui,1)==0&&ui.row_count==64,
+			"the first long page remains available after viewport actions");
+		{
+			FILE*rotated;
+			lv_obj_t*row;
+			uint64_t old_key=0,new_key=0;
+			rotated=fopen(TEST_LOG_PATH,"w");
+			if(rotated)for(unsigned index=0;index<LOG_VIEWER_LINES_MAX+100U;index++)
+				fprintf(rotated,"[%04u.000000] INFO: retained line %u\n",index,index);
+			if(rotated)(void)fclose(rotated);
+			check(rotated&&log_viewer_ui_reload(&ui)==0&&
+				ui.model.count==LOG_VIEWER_LINES_MAX,
+				"a rotated long log keeps only its bounded newest tail");
+			lv_obj_update_layout(ui.table);
+			lv_obj_scroll_to_y(ui.table,0,LV_ANIM_OFF);
+			(void)aux_m3_recycler_refresh(ui.recycler);
+			row=log_row(0);
+			if(row)(void)aux_m3_recycler_item(row,NULL,&old_key,NULL);
+			rotated=fopen(TEST_LOG_PATH,"w");
+			if(rotated)for(unsigned index=0;index<LOG_VIEWER_LINES_MAX+100U;index++)
+				fprintf(rotated,"[%04u.000000] INFO: rotated line %u\n",index,index);
+			if(rotated)(void)fclose(rotated);
+			check(rotated&&log_viewer_ui_reload(&ui)==0&&ui.model.count==LOG_VIEWER_LINES_MAX,
+				"reloading a same-sized long log replaces its source snapshot");
+			lv_obj_update_layout(ui.table);
+			lv_obj_scroll_to_y(ui.table,0,LV_ANIM_OFF);
+			(void)aux_m3_recycler_refresh(ui.recycler);
+			row=log_row(0);
+			if(row)(void)aux_m3_recycler_item(row,NULL,&new_key,NULL);
+			check(old_key&&new_key&&old_key!=new_key&&
+				!strcmp(log_row_text(0,1),"rotated line 100"),
+				"a replaced tail gets a new source key even when line positions repeat");
+		}
 	}
 	ui.path="/missing/log";
 	check(log_viewer_ui_reload(&ui)<0&&strstr(lv_label_get_text(ui.status),"/missing/log"),

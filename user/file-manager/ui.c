@@ -98,6 +98,7 @@ static uint64_t files_row_hash(size_t index,gui_file_manager_model*model){
 	entry=&model->entries[index];
 	hash=files_hash(hash,files_main.manager?files_main.manager->current_path:"",\
 		files_main.manager?strlen(files_main.manager->current_path):0);
+	hash=files_hash(hash,&model->source_epoch,sizeof(model->source_epoch));
 	hash=files_hash(hash,entry->name,strlen(entry->name));
 	hash=files_hash(hash,&entry->inode,sizeof(entry->inode));
 	hash=files_hash(hash,&entry->type,sizeof(entry->type));
@@ -239,8 +240,7 @@ static void files_row_clicked(lv_event_t*event){
 	}
 	files_main.press_holder=NULL;
 	if(holder&&files_main.last_click_holder&&
-		(files_main.last_click_holder!=holder||files_main.last_click_key!=key||
-		 files_main.last_click_ticket!=ticket))
+		(files_main.last_click_holder!=holder||files_main.last_click_key!=key))
 		files_main.last_click_index=SIZE_MAX;
 	if(files_main.touch_input){
 		if(model->selected_count)
@@ -257,8 +257,7 @@ static void files_row_clicked(lv_event_t*event){
 	}
 	if(files_main.last_click_index==index&&files_main.last_click_holder==holder&&
 		files_main.last_click_key==key&&files_main.last_click_ticket==ticket&&
-		(files_main.last_click_ticket||
-		 files_main.last_click_listing==files_main.listing)&&
+		files_main.last_click_listing==files_main.listing&&
 		lv_tick_elaps(files_main.last_click_tick)<=FILE_MANAGER_DOUBLE_CLICK_MS){
 		files_main.last_click_index=SIZE_MAX;
 		files_main.last_click_holder=NULL;
@@ -390,6 +389,7 @@ static uint64_t files_listing_key(const gui_file_manager*manager){
 	uint64_t hash=UINT64_C(0xcbf29ce484222325);
 	uint32_t view[4]={model->view_mode,model->sort_field,model->sort_direction,model->show_hidden};
 	hash=files_hash(hash,manager->current_path,strlen(manager->current_path));
+	hash=files_hash(hash,&model->source_epoch,sizeof(model->source_epoch));
 	hash=files_hash(hash,view,sizeof(view));
 	hash=files_hash(hash,&model->page_start,sizeof(model->page_start));
 	hash=files_hash(hash,&model->count,sizeof(model->count));
@@ -436,7 +436,8 @@ static int files_row_find(uint64_t key,size_t*index,void*opaque){
 }
 
 static lv_obj_t*files_row_create(lv_obj_t*parent,void*opaque){
-	lv_obj_t*row=aux_m3_list_item(parent,NULL,"","");
+	/* Keep the icon slot in the pooled subtree; bind replaces its glyph. */
+	lv_obj_t*row=aux_m3_list_item(parent,LV_SYMBOL_FILE,"","");
 	(void)opaque;
 	if(row)files_watch_row(row,0);
 	return row;
@@ -448,12 +449,15 @@ static int files_row_bind(
 	gui_file_manager_model*model=opaque;
 	const gui_file_manager_entry*entry;
 	char details[64];
+	char accessible[GUI_FILE_MANAGER_NAME_MAX+sizeof(details)+2U];
 	if(index>=model->count||files_row_key(index,opaque)!=key)return -(errno=EAGAIN);
 	entry=&model->entries[index];
 	files_entry_details(entry,details,sizeof(details));
 	aux_m3_list_item_set_headline(row,entry->name);
 	aux_m3_list_item_set_supporting(row,details);
 	aux_m3_list_item_set_selected(row,entry->selected);
+	snprintf(accessible,sizeof(accessible),"%s %s",entry->name,details);
+	(void)aux_lv_set_accessible_name(row,accessible);
 	if(lv_obj_get_child(row,0))lv_label_set_text(lv_obj_get_child(row,0),files_entry_icon(entry));
 	(void)ticket;
 	return 0;
@@ -463,15 +467,13 @@ static void files_row_unbind(
 	lv_obj_t*row,size_t index,uint64_t key,uint64_t ticket,void*opaque
 ){
 	(void)index,(void)key,(void)ticket,(void)opaque;
-	if(files_main.press_holder==row)files_main.press_holder=NULL;
-	if(files_main.last_click_holder==row){
-		files_main.last_click_holder=NULL;
-		files_main.last_click_index=SIZE_MAX;
-	}
+	/* Keep press/click provenance until the release event consumes it.  A
+	 * rebind changes the ticket, so a late release fails closed. */
 	if(row){
 		aux_m3_list_item_set_headline(row,"");
 		aux_m3_list_item_set_supporting(row,NULL);
 		aux_m3_list_item_set_selected(row,false);
+		(void)aux_lv_set_accessible_name(row,NULL);
 	}
 }
 
@@ -482,7 +484,7 @@ static void files_row_destroy(lv_obj_t*row,void*opaque){
 static aux_m3_recycler_model files_recycler_model(void){
 	gui_file_manager_model*model=&files_main.manager->model;
 	return (aux_m3_recycler_model){
-		.count=model->count,.epoch=model->generation?:1,.revision=model->generation?:1,
+		.count=model->count,.epoch=model->source_epoch?:1,.revision=model->generation?:1,
 		.min_height=aux_m3_dp(56),.estimate_height=aux_m3_dp(72),.max_height=aux_m3_dp(4096),
 		.gap=0,.layout_revision=1,.key_at=files_row_key,.find=files_row_find,
 		.create=files_row_create,.bind=files_row_bind,.unbind=files_row_unbind,
@@ -527,6 +529,8 @@ static void files_draw_rows(void){
 	}else if(model->count>8U){
 		aux_m3_recycler_model recycler_model;
 		holder=aux_m3_list(files_main.content);
+		lv_obj_set_height(holder,LV_PCT(100));
+		lv_obj_set_flex_grow(holder,1);
 		files_main.row_list=holder;
 		recycler_model=files_recycler_model();
 		files_main.recycler=aux_m3_recycler_create(holder,&recycler_model);
@@ -899,8 +903,16 @@ static void files_sync(void*unused){
 		lv_obj_scroll_to_y(files_main.content,0,LV_ANIM_OFF);
 		files_set_collapsed(false);
 	}
-	if(files_main.recycler&&listing==files_main.listing)
-		(void)aux_m3_recycler_invalidate(files_main.recycler);
+	if(files_main.recycler&&listing==files_main.listing){
+		/* Selection changes do not change row identity.  Rebinding here would
+		 * retire the click ticket between the two halves of a double click. */
+		for(int32_t child=0;child<lv_obj_get_child_count(files_main.row_list);child++){
+			lv_obj_t*row=lv_obj_get_child(files_main.row_list,child);
+			size_t index;
+			if(aux_m3_recycler_item(row,&index,NULL,NULL)==0&&index<model->count)
+				aux_m3_list_item_set_selected(row,model->entries[index].selected);
+		}
+	}
 	else for(size_t index=0;index<files_main.row_count&&index<model->count;index++)
 		aux_m3_list_item_set_selected(files_rows[index],model->entries[index].selected);
 	if(files_main.follow_cursor&&files_main.recycler&&model->selection_cursor<model->count){
@@ -1046,6 +1058,10 @@ void files_build(lv_obj_t*screen,void*opaque){
 	lv_obj_remove_flag(files_main.bar,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_remove_flag(files_main.bar,LV_OBJ_FLAG_CLICKABLE);
 	files_sync(NULL);
+	/* The first build happens before flex layout; size the viewport before
+	 * asking the recycler for its initial visible holders. */
+	lv_obj_update_layout(screen);
+	if(files_main.recycler)(void)aux_m3_recycler_refresh(files_main.recycler);
 }
 
 static void files_track_modifier(uint16_t code,bool down){

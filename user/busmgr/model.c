@@ -332,7 +332,12 @@ static void on_name(int bus,int watch,const ipcbus_message*message,void*opaque){
 	(void)bus,(void)watch;
 	if(message->type==IPCBUS_MSG_LOST)message_log(model,message);
 	if(message->type==IPCBUS_MSG_LOST||message->type==IPCBUS_MSG_UP||
-		message->type==IPCBUS_MSG_HANGUP)model->refresh_due=true;
+		message->type==IPCBUS_MSG_HANGUP){
+		if(message->type!=IPCBUS_MSG_UP){
+			if(++model->source_epoch==0)model->source_epoch=1;
+		}
+		model->refresh_due=true;
+	}
 }
 
 static void on_property(int bus,int watch,const ipcbus_message*message,void*opaque){
@@ -689,6 +694,7 @@ int busmgr_model_init(busmgr_model*model,int bus){
 	if(!model||bus<0){errno=EINVAL;return -1;}
 	memset(model,0,sizeof(*model));
 	model->bus=bus,model->name_watch=model->property_watch=model->channel_watch=-1;
+	model->source_epoch=1;
 	model->list_path="/bus";
 	model->call_handle=-1;
 	model->name_watch=ipcbus_watch_names(bus,"/",on_name,model);

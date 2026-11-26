@@ -35,7 +35,8 @@ static void registry_value_pressed(lv_event_t*event){
 static bool registry_tree_press_valid(
 	registry_editor_app*app,lv_obj_t*item,uint64_t key,uint64_t ticket
 ){
-	if(!app->tree_press_holder)return ticket&&aux_m3_recycler_ticket_valid(item,ticket);
+	if(!app->tree_press_holder)
+		return ticket&&aux_m3_recycler_ticket_valid(item,ticket);
 	return app->tree_press_holder==item&&app->tree_press_key==key&&
 		app->tree_press_ticket==ticket&&aux_m3_recycler_ticket_valid(item,ticket);
 }
@@ -43,7 +44,8 @@ static bool registry_tree_press_valid(
 static bool registry_value_press_valid(
 	registry_editor_app*app,lv_obj_t*item,uint64_t key,uint64_t ticket
 ){
-	if(!app->value_press_holder)return ticket&&aux_m3_recycler_ticket_valid(item,ticket);
+	if(!app->value_press_holder)
+		return ticket&&aux_m3_recycler_ticket_valid(item,ticket);
 	return app->value_press_holder==item&&app->value_press_key==key&&
 		app->value_press_ticket==ticket&&aux_m3_recycler_ticket_valid(item,ticket);
 }
@@ -112,10 +114,12 @@ int registry_editor_init(registry_editor_app*app,const char*path){
 
 void registry_editor_destroy(registry_editor_app*app){
 	if(!app)return;
+	app->screen=NULL;
 	if(app->dialog)aux_lv_dialog_close(app->dialog);
 	free(app->dialog_context),app->dialog_context=NULL;
 	if(app->pending)(void)lv_async_call_cancel(registry_render_async,app);
 	if(app->lists_pending)(void)lv_async_call_cancel(registry_lists_async,app);
+	app->pending=false,app->lists_pending=false;
 	aux_m3_recycler_destroy(app->tree_recycler);
 	aux_m3_recycler_destroy(app->value_recycler);
 	registry_clear_refs(app);
@@ -657,8 +661,6 @@ static void registry_value_unbind(
 	lv_obj_t*item,size_t index,uint64_t key,uint64_t ticket,void*opaque
 ){
 	(void)index,(void)key,(void)ticket,(void)opaque;
-	registry_editor_app*app=opaque;
-	if(app->value_press_holder==item)app->value_press_holder=NULL;
 	if(item){
 		aux_m3_list_item_set_headline(item,"");
 		aux_m3_list_item_set_supporting(item,NULL);
@@ -714,8 +716,6 @@ static void registry_tree_unbind(
 	lv_obj_t*item,size_t index,uint64_t key,uint64_t ticket,void*opaque
 ){
 	(void)index,(void)key,(void)ticket,(void)opaque;
-	registry_editor_app*app=opaque;
-	if(app->tree_press_holder==item)app->tree_press_holder=NULL;
 	if(item){
 		aux_m3_list_item_set_selected(item,false);
 		(void)aux_lv_set_accessible_name(item,NULL);

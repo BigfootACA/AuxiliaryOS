@@ -57,6 +57,7 @@ struct log_viewer_model{
 	char*text;
 	size_t length;
 	size_t capacity;
+	uint64_t source_epoch;
 	log_viewer_line*lines;
 	size_t count;
 	size_t line_capacity;

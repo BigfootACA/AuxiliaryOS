@@ -69,6 +69,10 @@ int log_viewer_model_set(log_viewer_model*model,char*text,size_t length){
 	}
 	if(model->text!=text)free(model->text);
 	model->text=text,model->length=length,model->capacity=length;
+	/* A reload is a new source snapshot.  Sequence numbers alone are only
+	 * meaningful within this generation, especially after tail truncation. */
+	model->source_epoch++;
+	if(!model->source_epoch)model->source_epoch=1;
 	model->count=0;
 	for(size_t start=0,line=0;start<length;line++){
 		char*end=memchr(text+start,'\n',length-start);

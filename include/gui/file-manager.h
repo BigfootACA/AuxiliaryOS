@@ -176,7 +176,7 @@ struct gui_file_manager_model{
 	bool show_hidden;
 	bool source_done;
 	uint64_t page_start;
-	uint64_t generation;
+	uint64_t generation,source_epoch;
 };
 
 struct gui_file_manager_confirmation{

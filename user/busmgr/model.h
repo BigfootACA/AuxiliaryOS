@@ -93,6 +93,7 @@ typedef struct busmgr_model{
 	bool refresh_due,tree_dirty,tree_selection_dirty,details_dirty,log_dirty,call_dirty;
 	bool call_pending;
 	bool channel_listening;
+	uint64_t source_epoch;
 	bool mobile;
 }busmgr_model;
 

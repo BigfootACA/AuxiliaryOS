@@ -67,7 +67,7 @@ struct busmgr_ui{
 	aux_m3_recycler*tree_recycler;
 	busmgr_tree_row*tree_rows;
 	size_t tree_row_count,tree_row_capacity,tree_shown;
-	uint64_t tree_epoch,tree_revision;
+	uint64_t tree_revision;
 	lv_obj_t*tree_press_holder;
 	uint64_t tree_press_key,tree_press_ticket;
 	lv_obj_t*filter;
@@ -225,7 +225,9 @@ static void tree_target_clicked(lv_event_t*event){
 		busmgr_main.tree_press_holder=NULL;
 		return;
 	}
-	if(busmgr_main.tree_press_holder!=item||busmgr_main.tree_press_key!=key||
+	if(!busmgr_main.tree_press_holder){
+		if(!ticket||!aux_m3_recycler_ticket_valid(item,ticket))return;
+	}else if(busmgr_main.tree_press_holder!=item||busmgr_main.tree_press_key!=key||
 		busmgr_main.tree_press_ticket!=ticket||
 		!aux_m3_recycler_ticket_valid(item,busmgr_main.tree_press_ticket)){
 		busmgr_main.tree_press_holder=NULL;
@@ -320,7 +322,6 @@ static void tree_row_unbind(
 	lv_obj_t*item,size_t index,uint64_t key,uint64_t ticket,void*opaque
 ){
 	(void)index,(void)key,(void)ticket,(void)opaque;
-	busmgr_main.tree_press_holder=NULL;
 	if(item){
 		aux_m3_list_item_set_selected(item,false);
 		(void)aux_lv_set_accessible_name(item,NULL);
@@ -394,7 +395,9 @@ static int refresh_tree(void){
 	busmgr_main.tree_empty=!busmgr_main.tree_shown;
 	if(busmgr_main.tree_recycler&&aux_m3_recycler_set_model(busmgr_main.tree_recycler,&(aux_m3_recycler_model){
 		.count=busmgr_main.tree_empty?1:busmgr_main.tree_row_count,
-		.epoch=++busmgr_main.tree_epoch?:1,.revision=++busmgr_main.tree_revision,
+		/* Keep the source epoch stable so a refresh can restore a stable-ID
+		 * anchor; revision still forces visible rows to rebind. */
+		.epoch=busmgr_main.model->source_epoch,.revision=++busmgr_main.tree_revision,
 		.min_height=aux_m3_dp(56),.estimate_height=aux_m3_dp(72),
 		.max_height=aux_m3_dp(72),.gap=lv_obj_get_style_pad_row(busmgr_main.tree,0),
 		.layout_revision=1,.key_at=tree_row_key,.find=tree_row_find,

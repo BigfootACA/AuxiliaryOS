@@ -422,6 +422,11 @@ int busmgr_selftest(int bus){
 		free(model);
 		model=NULL;
 		check(open_fds()==fds_before,"releases a failed model initialization");
+	}else{
+		uint64_t epoch=model->source_epoch;
+		check(epoch!=0,"initializes a nonzero bus source epoch");
+		check(busmgr_refresh(model)==0&&model->source_epoch==epoch,
+			"refresh keeps the source epoch for stable tree anchors");
 	}
 	test_refresh_failure_cleanup(bus);
 	test_name_watch_failure(bus);

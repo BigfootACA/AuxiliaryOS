@@ -760,11 +760,14 @@ struct aux_m3_recycler{
 	aux_m3_recycler_slot*slots;
 	size_t slot_count,first,last;
 	aux_m3_recycler_height_entry heights[AUX_M3_RECYCLER_CACHE];
-	uint64_t height_stamp,next_ticket;
+	uint64_t height_stamp;
 	bool updating;
 };
 
 static aux_m3_recycler*aux_m3_recycler_all;
+/* A ticket must stay invalid after a recycler or holder address is reused. */
+static uint64_t aux_m3_recycler_ticket_serial;
+static bool aux_m3_recycler_ticket_exhausted;
 
 static void aux_m3_recycler_unlink(aux_m3_recycler*list){
 	if(!list)return;
@@ -973,6 +976,8 @@ static void aux_m3_recycler_slot_unbind(aux_m3_recycler_slot*slot){
 		LV_STATE_USER_4);
 	lv_obj_add_flag(slot->holder,LV_OBJ_FLAG_HIDDEN);
 	lv_obj_set_pos(slot->holder,0,0);
+	/* A recycled row is never a keyboard focus target. */
+	lv_group_remove_obj(slot->holder);
 }
 
 static void aux_m3_recycler_slot_destroy(aux_m3_recycler_slot*slot){
@@ -1039,8 +1044,9 @@ static int aux_m3_recycler_bind_slot(
 	if(aux_m3_recycler_key(list,index,&key)<0)return -1;
 	aux_m3_recycler_slot_unbind(slot);
 	aux_m3_recycler_slot_owner(slot,&list->model);
-	ticket=++list->next_ticket;
-	if(!ticket){
+	if(aux_m3_recycler_ticket_exhausted||
+		!(ticket=++aux_m3_recycler_ticket_serial)){
+		aux_m3_recycler_ticket_exhausted=true;
 		aux_m3_recycler_slot_destroy(slot);
 		return -(errno=EOVERFLOW);
 	}

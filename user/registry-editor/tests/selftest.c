@@ -544,6 +544,22 @@ static void test_window(void){
 		aux_m3_recycler_holder_count(app.tree_recycler)<=128&&
 		aux_m3_recycler_holder_count(app.value_recycler)<=128&&value_row(0),
 		"the key tree and value list show the hive");
+	if(app.tree&&lv_obj_get_child_count(app.tree)>0){
+		lv_obj_t*row=lv_obj_get_child(app.tree,0);
+		lv_obj_send_event(row,LV_EVENT_PRESSED,NULL);
+		lv_obj_send_event(row,LV_EVENT_CLICKED,NULL);
+		registry_editor_build(screen,&app);
+		(void)lv_timer_handler();
+		check(app.tree&&app.tree_recycler&&!app.pending&&!app.lists_pending,
+			"rebuilding immediately after a queued registry selection cancels stale callbacks");
+	}
+	if(value_row(0)){
+		lv_obj_t*row=value_row(0);
+		lv_obj_send_event(row,LV_EVENT_PRESSED,NULL);
+		(void)aux_m3_recycler_invalidate(app.value_recycler);
+		lv_obj_send_event(row,LV_EVENT_CLICKED,NULL);
+		check(!app.dialog,"a release after value rebind cannot activate the new value");
+	}
 	check(find_button("Import registry file")&&find_button("Export registry file")&&
 		find_button("New key")&&find_button("New value")&&
 		find_button("Edit value")&&find_button("Delete key")&&
@@ -558,6 +574,7 @@ static void test_window(void){
 		char*expected=strdup(app.keys[2].path);
 		lv_obj_t*extra=lv_obj_create(app.tree);
 		lv_obj_move_to_index(extra,0);
+		lv_obj_send_event(target,LV_EVENT_PRESSED,NULL);
 		lv_obj_send_event(target,LV_EVENT_CLICKED,NULL);
 		check(expected&&app.selected&&!strcmp(app.selected,expected)&&
 			!strcmp(app.keys[2].path,expected),
@@ -640,7 +657,8 @@ static void test_window(void){
 			check(false,"value key scroll materializes the requested row");
 			continue;
 		}
-		lv_obj_send_event(item,LV_EVENT_CLICKED,NULL);
+			lv_obj_send_event(item,LV_EVENT_PRESSED,NULL);
+			lv_obj_send_event(item,LV_EVENT_CLICKED,NULL);
 		check(app.dialog&&app.edit_name&&(!is_multi?strlen(app.edit_name)==399:true),
 			"editor retains the complete value name");
 		if(app.dialog){
@@ -768,12 +786,24 @@ static void test_window(void){
 		lv_textarea_set_text(app.input,"DestroyedForm");
 		lv_obj_send_event(app.input,LV_EVENT_READY,NULL);
 	}
+	{
+		bool queued=false;
+		if(app.tree&&lv_obj_get_child_count(app.tree)>0){
+			lv_obj_t*row=lv_obj_get_child(app.tree,0);
+			lv_obj_send_event(row,LV_EVENT_PRESSED,NULL);
+			lv_obj_send_event(row,LV_EVENT_CLICKED,NULL);
+			queued=app.pending||app.lists_pending;
+		}
+		registry_editor_destroy(&app);
+		(void)lv_timer_handler();
+		check(queued&&!app.pending&&!app.lists_pending&&!app.screen,
+			"destroy cancels queued registry callbacks before their owner disappears");
+	}
 	aux_lv_window_destroy(window);
 	(void)lv_timer_handler();
 	check(!app.dialog&&!app.input&&!app.second_input&&
 		!regedit_node(&app.hive,"DestroyedForm",false),
 		"owner teardown cancels submission and clears form handles");
-	registry_editor_destroy(&app);
 	window_fake_fini(&window_mock);
 }
 

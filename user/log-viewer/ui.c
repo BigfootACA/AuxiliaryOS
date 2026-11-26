@@ -31,7 +31,8 @@ static lv_color_t log_viewer_level_color(log_viewer_level level){
 static uint64_t log_viewer_row_key(size_t index,void*opaque){
 	log_viewer_ui*ui=opaque;
 	if(index>=ui->row_count)return 0;
-	return ui->model.lines[ui->rows[index]].sequence?:index+1U;
+	return ((ui->model.source_epoch&UINT64_C(0xffffffff))<<32)|
+		(ui->model.lines[ui->rows[index]].sequence&UINT64_C(0xffffffff));
 }
 
 static int log_viewer_row_find(uint64_t key,size_t*index,void*opaque){
@@ -45,7 +46,9 @@ static int log_viewer_row_find(uint64_t key,size_t*index,void*opaque){
 
 static lv_obj_t*log_viewer_row_create(lv_obj_t*parent,void*opaque){
 	(void)opaque;
-	return aux_m3_list_item(parent,NULL,"","");
+	lv_obj_t*row=aux_m3_list_item(parent,NULL,"","");
+	if(row)lv_group_remove_obj(row);
+	return row;
 }
 
 static int log_viewer_row_bind(
@@ -134,6 +137,7 @@ static int log_viewer_show(log_viewer_ui*ui){
 	if(ui->status)lv_label_set_text(ui->status,ui->summary);
 	lv_obj_update_layout(ui->table);
 	lv_obj_scroll_to_y(ui->table,LV_COORD_MAX,LV_ANIM_OFF);
+	(void)aux_m3_recycler_refresh(ui->recycler);
 	return 0;
 }
 
@@ -199,7 +203,11 @@ static void log_viewer_slider_changed(lv_event_t*event){
 
 static void log_viewer_end_clicked(lv_event_t*event){
 	log_viewer_ui*ui=lv_event_get_user_data(event);
-	if(ui->recycler)(void)aux_m3_recycler_invalidate(ui->recycler);
+	if(ui->recycler){
+		lv_obj_update_layout(ui->table);
+	}
+	if(ui->table)lv_obj_scroll_to_y(ui->table,LV_COORD_MAX,LV_ANIM_OFF);
+	if(ui->recycler)(void)aux_m3_recycler_refresh(ui->recycler);
 }
 
 static void log_viewer_chip_clicked(lv_event_t*event){

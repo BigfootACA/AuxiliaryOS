@@ -88,11 +88,13 @@ void gui_file_manager_model_clear(gui_file_manager_model*model){
 	gui_file_manager_sort_direction direction;
 	gui_file_manager_view_mode view;
 	bool hidden;
-	uint64_t page_start,generation;
+	uint64_t page_start,generation,source_epoch;
 	if(!model)return;
 	field=model->sort_field,direction=model->sort_direction;
 	view=model->view_mode,hidden=model->show_hidden;
 	page_start=model->page_start,generation=model->generation+1;
+	source_epoch=model->source_epoch+1;
+	if(!source_epoch)source_epoch=1;
 	*model=(gui_file_manager_model){
 		.selection_anchor=SIZE_MAX,
 		.selection_cursor=SIZE_MAX,
@@ -102,6 +104,7 @@ void gui_file_manager_model_clear(gui_file_manager_model*model){
 		.show_hidden=hidden,
 		.page_start=page_start,
 		.generation=generation,
+		.source_epoch=source_epoch,
 	};
 }
 
