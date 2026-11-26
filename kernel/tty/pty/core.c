@@ -119,7 +119,7 @@ static bool pty_input_put(pty_pair*p,uint8_t value,bool eof,bool eol){
 	return true;
 }
 
-static bool pty_input_canonical_ready(const pty_pair*p){
+bool pty_input_canonical_ready(const pty_pair*p){
 	size_t i;
 	for(i=0;i<p->input_count;i++){
 		const pty_input_event*event=&p->input[
@@ -241,9 +241,23 @@ static bool pty_receive_char_locked(
 		return true;
 	}
 	if(canonical&&value==p->termios.c_cc[VEOF]){
+		if(p->input_count>=PTY_INPUT_SIZE&&!pty_input_canonical_ready(p))
+			p->input_count--;
 		if(!pty_input_put(p,0,true,false))return false;
 		*input_changed=true;
 		return true;
+	}
+	if(canonical&&p->input_count>=PTY_INPUT_SIZE-1&&
+		!pty_input_canonical_ready(p)){
+		if(value=='\n'){
+			if(p->input_count>=PTY_INPUT_SIZE)p->input_count--;
+		}else{
+			if(echo){
+				pty_output_echo(p,value);
+				*output_changed=true;
+			}
+			return true;
+		}
 	}
 	if(!pty_input_put(p,value,false,canonical&&value=='\n'))return false;
 	*input_changed=true;

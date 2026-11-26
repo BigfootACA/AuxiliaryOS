@@ -503,8 +503,36 @@ int pty_selftest(void)
 		if (base)
 			file_unref(base);
 	}
-	file_unref(master);
-	file_unref(slave);
-#undef check
-	return failed ? EIO : 0;
+	if (master)
+		file_unref(master);
+	if (slave)
+		file_unref(slave);
+	master = slave = NULL;
+	check(pty_open_pair(&master, &slave, false) == 0 && master && slave);
+	if (master && slave) {
+		uint8_t *line = malloc(PTY_INPUT_SIZE + 1);
+
+		if (line) {
+			memset(line, 'x', PTY_INPUT_SIZE);
+			master->flags |= FILE_NONBLOCK;
+			done = 0;
+			check(file_write(master, line, PTY_INPUT_SIZE, &done) == 0 &&
+			      done == PTY_INPUT_SIZE);
+			done = 0;
+			check(file_write(master, "\n", 1, &done) == 0 && done == 1);
+			slave->flags |= FILE_NONBLOCK;
+			done = 0;
+			check(file_read(slave, line, PTY_INPUT_SIZE + 1, &done) == 0 &&
+			      done == PTY_INPUT_SIZE &&
+			      line[PTY_INPUT_SIZE - 1] == '\n');
+			free(line);
+		} else {
+			failed++;
+		}
+		file_unref(master);
+		file_unref(slave);
+		master = slave = NULL;
+	}
+	#undef check
+	return failed?EIO:0;
 }
