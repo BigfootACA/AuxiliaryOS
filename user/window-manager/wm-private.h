@@ -93,6 +93,12 @@ typedef struct wm_icon_pool wm_icon_pool;
 typedef struct wm_frame_geometry wm_frame_geometry;
 typedef struct wm_border_drag wm_border_drag;
 typedef struct wm_snapshot wm_snapshot;
+typedef struct wm_window_ref wm_window_ref;
+
+struct wm_window_ref{
+	uint32_t id;
+	uint64_t birth;
+};
 
 struct wm_handheld_pause{
 	uint32_t window_id;
@@ -117,19 +123,20 @@ struct wm_handheld_pause_store{
 };
 
 struct wm_transient{
-	uint32_t id;
-	uint32_t parent_id;
+	wm_window_ref child;
+	wm_window_ref parent;
 	bool modal;
 	bool fill_parent;
 };
 
 struct wm_kiosk_hidden_window{
-	uint32_t id;
+	wm_window_ref target;
 	bool visible;
 	bool fullscreen;
 };
 
 struct wm_kiosk_restore_window{
+	wm_window_ref target;
 	uint32_t width;
 	uint32_t height;
 	int64_t x;
@@ -170,6 +177,7 @@ struct wm_frame_geometry{
 };
 
 typedef struct wm_gesture_extra{
+	uint64_t back_birth;
 	uint32_t back_id;
 	uint8_t back_opacity;
 	bool back_opacity_valid;
@@ -208,7 +216,7 @@ struct wm_border_drag{
 
 /* A finger that came down on a side edge of an application, which may be swiping in for Back. */
 typedef struct wm_edge_back{
-	uint32_t window_id;
+	wm_window_ref window;
 	uint32_t slot;
 	int64_t x;
 	int64_t y;
@@ -369,7 +377,7 @@ struct wm_state{
 	size_t configuration_capacity;
 	uint64_t configuration_revision;
 	/* Clients that asked for the whole output: no frame, no inset, over the chrome. */
-	uint32_t fullscreen_ids[WM_FULLSCREEN_MAX];
+	wm_window_ref fullscreen_refs[WM_FULLSCREEN_MAX];
 	size_t fullscreen_count;
 	struct wm_transient transients[WM_TRANSIENT_MAX];
 	size_t transient_count;
@@ -488,8 +496,9 @@ extern void wm_state_note_activity(
 	wm_state*state,const struct window_event*event
 );
 extern void wm_state_apply_layout(wm_state*state);
-extern uint32_t wm_state_transient_modal_leaf(const wm_state*state,uint32_t parent_id);
+extern wm_window_ref wm_state_transient_modal_leaf(const wm_state*state,wm_window_ref parent);
 extern void wm_state_transient_remove(wm_state*state,uint32_t id);
+extern void wm_state_forget_window(wm_state*state,wm_window_ref target);
 extern void wm_state_transient_position(
 	int64_t parent_x,int64_t parent_y,uint32_t parent_width,uint32_t parent_height,
 	uint32_t child_width,uint32_t child_height,int64_t*x,int64_t*y
@@ -622,7 +631,7 @@ extern int wm_owned_window(wm_state*state,const ipcbus_message*message,uint32_t 
 extern int32_t wm_on_authorize_shell(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata);
 extern int32_t wm_on_attach_shell(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata);
 /* Presses and releases code for window id, which takes the keyboard focus to get it. */
-extern int wm_tap_key(wm_state*state,uint32_t id,uint32_t code);
+extern int wm_tap_key(wm_state*state,wm_window_ref target,uint32_t code);
 extern int wm_handle_global_key(wm_state*state,const struct window_event*event);
 extern int wm_manager_activate(wm_state*state,uint32_t id,bool activate_desktop);
 extern int wm_restack_frame(wm_state*state,wm_frame*frame);

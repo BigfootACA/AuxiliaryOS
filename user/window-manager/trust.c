@@ -27,8 +27,6 @@ void wm_trust_init(wm_state*state){
 
 static void wm_trust_clear_shell(wm_state*state){
 	wm_trust*trust=&state->trust;
-	if(trust->shell_bus&&state->scene_property>=0)
-		(void)ipcbus_property_set_reader(state->scene_property,0,-1,0);
 	if(trust->shell_fd>=0)close(trust->shell_fd);
 	trust->shell_fd=-1;
 	trust->shell_tgid=0;
@@ -86,8 +84,6 @@ int32_t wm_on_attach_shell(int bus,ipcbus_call*call,const ipcbus_message*message
 	if(gui_window_client_manager_window(&state->manager,WINDOW_QUERY_BY_ID,0,(uint32_t)id,0,&window)<0)return -errno;
 	if(!wm_owner_matches(message,&window)||strcmp(window.title,"Desktop Shell"))return -EPERM;
 	if(window.birth!=(uint64_t)birth||(trust->shell_id&&(trust->shell_id!=id||trust->shell_birth!=window.birth)))return -ESTALE;
-	if(ipcbus_property_set_reader(state->scene_property,message->bus,trust->shell_fd,trust->shell_tgid)<0)
-		return -errno;
 	trust->shell_gid=message->gid;
 	trust->shell_bus=message->bus;
 	trust->shell_id=window.id;

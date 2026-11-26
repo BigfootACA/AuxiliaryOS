@@ -46,14 +46,9 @@ def check_principal(guest, output):
     assert [(row[0], row[3]) for row in groups if row[2] == gid] == [("gui-client", "")], groups
 
 
-def check_unbound_scene(guest, path):
-    try:
-        value = read(guest, path, "Scene")
-    except RuntimeError as error:
-        text = str(error).lower()
-        assert "permission denied" in text or "operation not permitted" in text, error
-    else:
-        raise AssertionError(f"unbound root bus read Scene: {len(value['tasks'])} task(s)")
+def check_root_scene(guest, path):
+    value = read(guest, path, "Scene")
+    assert isinstance(value, dict) and isinstance(value.get("tasks"), list), value
 
 
 def main():
@@ -75,10 +70,10 @@ def main():
         path = f'/desktop/wm/{outputs[0]["index"]}'
         if args.unbound_only:
             guest.command("calculator >/tmp/splitwin-calculator.log 2>&1 &")
-            check_unbound_scene(guest, path)
-            print(f"PASS splitwin Scene: SMP{args.smp}, unbound readers denied", flush=True)
+            check_root_scene(guest, path)
+            print(f"PASS splitwin Scene: SMP{args.smp}, root readers allowed", flush=True)
             return
-        check_unbound_scene(guest, path)
+        check_root_scene(guest, path)
         try:
             guest.command(f"busctl --json set {path} Scene null")
         except RuntimeError as error:
@@ -106,7 +101,7 @@ def main():
         first = wait_shell()
         guest.command(f"touch /tmp/splitwin-scene-shell-restart && rm {marker} && kill -TERM {first}")
         assert wait_shell() != first, "supervisor must replace the dead bound shell"
-        check_unbound_scene(guest, f"/desktop/wm/{secondary}")
+        check_root_scene(guest, f"/desktop/wm/{secondary}")
         print(f"PASS splitwin Scene: SMP{args.smp}, ownership, stale selection, read-only and LOST", flush=True)
     finally:
         if guest.process is not None:

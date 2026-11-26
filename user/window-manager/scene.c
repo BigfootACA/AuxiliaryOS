@@ -82,7 +82,8 @@ static void scene_title(char out[64],const char*title,size_t length){
 bool wm_scene_task_window(const wm_state*state,const gui_window_manager_window*window){
 	if(!window->birth||(window->flags&WINDOW_STATE_MANAGER)||wm_is_shell_chrome(window))return false;
 	for(size_t i=0;i<state->transient_count;i++)
-		if(state->transients[i].id==window->id)return false;
+		if(state->transients[i].child.id==window->id&&
+			state->transients[i].child.birth==window->birth)return false;
 	for(size_t i=0;i<state->frame_count;i++)
 		if(state->frames[i]&&state->frames[i]->frame_id==window->id)return false;
 	return window->width&&window->height&&window->x>=INT32_MIN&&window->x<=INT32_MAX&&window->y>=INT32_MIN&&window->y<=INT32_MAX;
@@ -144,7 +145,8 @@ static int scene_collect(wm_state*state,wm_scene*scene){
 		task.active=task.visible&&window.id==status.focused_id;
 		task.resizable=true;
 		for(size_t j=0;j<state->fullscreen_count;j++)
-			if(state->fullscreen_ids[j]==window.id)task.resizable=false;
+			if(state->fullscreen_refs[j].id==window.id&&
+				state->fullscreen_refs[j].birth==window.birth)task.resizable=false;
 		for(size_t j=0;j<state->frame_count;j++){
 			const wm_frame*frame=state->frames[j];
 			if(!frame||!frame->alive||frame->client_id!=window.id||frame->client_birth!=window.birth)continue;
@@ -222,7 +224,7 @@ int wm_scene_open(wm_state*state){
 	state->scene_rev=1;
 	scene_write(&writer,state->scene,state->scene_epoch,state->scene_rev);
 	state->scene_property=ipcbus_create_property_writer(
-		state->bus,state->bus_path,"Scene",IPCBUS_PROP_READONLY|IPCBUS_PROP_SCOPED,&writer,NULL,NULL
+		state->bus,state->bus_path,"Scene",IPCBUS_PROP_READONLY,&writer,NULL,NULL
 	);
 	ipcbus_writer_fini(&writer);
 	state->scene_dirty=true;

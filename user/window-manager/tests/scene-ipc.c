@@ -274,10 +274,15 @@ static void scene_changed(int bus,int handle,const ipcbus_message*message,void*o
 
 static bool scene_other_read_paths(int bus,const char*path){
 	ipcbus_result result={0};
-	if(ipcbus_read_properties(bus,path,&result)<0)return false;
-	bool hidden=result.status>=0&&!ipcbus_view_get(result.value,"Scene").at;
+	int watch;
+	bool visible;
+	if(ipcbus_read_property(bus,path,"Scene",&result)<0)return false;
+	visible=result.status>=0&&ipcbus_view_get(result.value,"epoch").at;
 	ipcbus_result_release(bus,&result);
-	return hidden&&scene_ipc_denied(ipcbus_watch_property(bus,path,"Scene",scene_changed,NULL));
+	watch=ipcbus_watch_property(bus,path,"Scene",scene_changed,NULL);
+	if(watch<0)return false;
+	(void)ipcbus_close(watch);
+	return visible;
 }
 
 static bool scene_overflow(const char*path,gui_window_client*window,const gui_window_info*info){
@@ -343,15 +348,18 @@ int wm_test_scene_shell(unsigned output){
 		goto out;
 	}
 	step="same shell process with a different bus";
-	if((other=ipcbus_create())<0||!scene_denied_read(other,path))goto out;
+	if((other=ipcbus_create())<0||!scene_other_read_paths(other,path))goto out;
 	step="aggregate and watched Scene reads";
 	if(!scene_other_read_paths(other,path))goto out;
 	step="same-UID child with inherited shell bus";
 	if((child=fork())<0)goto out;
 	if(!child){
-		if(scene_denied_read(bus,path))_exit(0);
-		fprintf(stderr,"splitwin inherited Scene read: %s\n",strerror(errno));
-		_exit(1);
+		uint64_t data[32];
+		struct ipcbus_prop_args args={
+			.path=(uintptr_t)path,.name=(uintptr_t)"Scene",
+			.data=(uintptr_t)data,.len=sizeof(data),
+		};
+		_exit(ipcbus_sys_property_get(bus,&args)>=0?0:1);
 	}
 	if(waitpid(child,&code,0)!=child||!WIFEXITED(code)||WEXITSTATUS(code))goto out;
 	step="same shell process and bus with changed EUID";
@@ -363,7 +371,7 @@ int wm_test_scene_shell(unsigned output){
 	step="bus close releases its target id";
 	if(!scene_bus_close(output,shell.path))goto out;
 	step="other output and forged attach";
-	if(!scene_denied_read(bus,WM_BUS_PATH)||
+	if(!scene_other_read_paths(bus,WM_BUS_PATH)||
 		!scene_ipc_denied(gui_wm_client_snapshot(WM_BUS_PATH,shell_info.id,shell_info.birth,1,1,pixels,sizeof(pixels),NULL)))goto out;
 	ipcbus_writer args;
 	ipcbus_result answer={0};

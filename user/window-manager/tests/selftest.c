@@ -301,7 +301,79 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 	const gui_window_manager_window*window;
 	ipcbus_writer*writer;
 	const char*value_key;
+	uint32_t id;
 	if(!strcmp(method,"ManagerSnapshot"))return wm_mock_snapshot(mock,args,answer);
+	if(!strcmp(method,"ManagerStatus")){
+		writer=gui_window_answer_begin(answer);
+		ipcbus_write_key(writer,"claimed");
+		ipcbus_write_bool(writer,true);
+		ipcbus_write_key(writer,"generation");
+		ipcbus_write_int(writer,1);
+		ipcbus_write_key(writer,"windows");
+		ipcbus_write_int(writer,0);
+		ipcbus_write_key(writer,"focused");
+		ipcbus_write_int(writer,0);
+		ipcbus_write_key(writer,"pointerX");
+		ipcbus_write_int(writer,0);
+		ipcbus_write_key(writer,"pointerY");
+		ipcbus_write_int(writer,0);
+		ipcbus_write_key(writer,"pointerPlaced");
+		ipcbus_write_bool(writer,false);
+		ipcbus_write_key(writer,"pointerVisible");
+		ipcbus_write_bool(writer,false);
+		return gui_window_answer_finish(answer);
+	}
+	if(!strcmp(method,"ManagerWindow")){
+		id=(uint32_t)wm_mock_number(args,"id");
+		writer=gui_window_answer_begin(answer);
+		ipcbus_write_key(writer,"index");
+		ipcbus_write_int(writer,0);
+		ipcbus_write_key(writer,"id");
+		ipcbus_write_int(writer,id);
+		ipcbus_write_key(writer,"desktop");
+		ipcbus_write_int(writer,0);
+		ipcbus_write_key(writer,"pid");
+		ipcbus_write_int(writer,1);
+		ipcbus_write_key(writer,"ownerTgid");
+		ipcbus_write_int(writer,1);
+		ipcbus_write_key(writer,"ownerUid");
+		ipcbus_write_int(writer,1);
+		ipcbus_write_key(writer,"ownerGid");
+		ipcbus_write_int(writer,1);
+		ipcbus_write_key(writer,"ownerBus");
+		ipcbus_write_int(writer,1);
+		ipcbus_write_key(writer,"birth");
+		ipcbus_write_int(writer,1);
+		ipcbus_write_key(writer,"x");
+		ipcbus_write_int(writer,0);
+		ipcbus_write_key(writer,"y");
+		ipcbus_write_int(writer,0);
+		ipcbus_write_key(writer,"z");
+		ipcbus_write_int(writer,0);
+		ipcbus_write_key(writer,"width");
+		ipcbus_write_int(writer,800);
+		ipcbus_write_key(writer,"height");
+		ipcbus_write_int(writer,600);
+		ipcbus_write_key(writer,"border");
+		ipcbus_write_int(writer,0);
+		ipcbus_write_key(writer,"format");
+		ipcbus_write_int(writer,WINDOW_FORMAT_ARGB8888);
+		ipcbus_write_key(writer,"opacity");
+		ipcbus_write_int(writer,255);
+		ipcbus_write_key(writer,"generation");
+		ipcbus_write_int(writer,1);
+		ipcbus_write_key(writer,"frame");
+		ipcbus_write_int(writer,0);
+		ipcbus_write_key(writer,"title");
+		ipcbus_write_string(writer,"mock");
+		ipcbus_write_key(writer,"visible");
+		ipcbus_write_bool(writer,true);
+		ipcbus_write_key(writer,"focused");
+		ipcbus_write_bool(writer,false);
+		ipcbus_write_key(writer,"manager");
+		ipcbus_write_bool(writer,false);
+		return gui_window_answer_finish(answer);
+	}
 	if(!strcmp(method,"ManagerClaim")){
 		mock->claim_calls++;
 		if(mock->claim_busy){
@@ -1822,14 +1894,14 @@ static void test_maximize_rollback(void){
 
 static void test_nested_transient_geometry(void){
 	static wm_state state={.transients={
-		{.id=20,.parent_id=10,.modal=true},
-		{.id=30,.parent_id=20,.modal=true},
-		{.id=40,.parent_id=30,.modal=true},
+		{.child={20,2},.parent={10,1},.modal=true},
+		{.child={30,3},.parent={20,2},.modal=true},
+		{.child={40,4},.parent={30,3},.modal=true},
 	},.transient_count=3};
 	int64_t x=0,y=0;
-	check(wm_state_transient_modal_leaf(&state,10)==40&&
-		wm_state_transient_modal_leaf(&state,20)==40&&
-		!wm_state_transient_modal_leaf(&state,40),
+	check(wm_state_transient_modal_leaf(&state,(wm_window_ref){10,1}).id==40&&
+		wm_state_transient_modal_leaf(&state,(wm_window_ref){20,2}).id==40&&
+		!wm_state_transient_modal_leaf(&state,(wm_window_ref){40,4}).id,
 		"activation follows the complete nested modal chain");
 	wm_state_transient_position(10,20,800,600,300,200,&x,&y);
 	check(x==260&&y==220,"transients center against the current parent geometry");
@@ -1839,9 +1911,9 @@ static void test_nested_transient_geometry(void){
 
 static void test_nested_transient_cleanup(void){
 	static wm_state state={.transients={
-		{.id=20,.parent_id=10,.modal=true},
-		{.id=30,.parent_id=20,.modal=true},
-		{.id=40,.parent_id=30,.modal=true},
+		{.child={20,2},.parent={10,1},.modal=true},
+		{.child={30,3},.parent={20,2},.modal=true},
+		{.child={40,4},.parent={30,3},.modal=true},
 	},.transient_count=3};
 	wm_state_transient_remove(&state,20);
 	check(!state.transient_count,"removing a transient owner clears its entire descendant chain");
@@ -1850,7 +1922,7 @@ static void test_nested_transient_cleanup(void){
 static void test_configuration_retry_path(void){
 	static wm_state state={0};
 	gui_window_manager_window window={
-		.id=17,.width=640,.height=480,.flags=WINDOW_STATE_VISIBLE,
+		.id=17,.birth=19,.width=640,.height=480,.flags=WINDOW_STATE_VISIBLE,
 		.owner_uid=4242,.owner_gid=4242,
 	};
 	int owner,channel;
@@ -1881,7 +1953,7 @@ static void test_configuration_retry_path(void){
 		state.configurations[0].bus.current.content_height==480&&
 		state.configurations[0].bus.current.height_dp==920,
 		"mobile content bounds stay within the window while size class area stays stable");
-	state.transients[0]=(struct wm_transient){.id=17,.parent_id=1};
+	state.transients[0]=(struct wm_transient){.child={17,19},.parent={1,2}};
 	state.transient_count=1;
 	check(wm_configuration_test_update(&state,&window)==0&&
 		state.configurations[0].bus.current.content_width==640&&
@@ -2573,7 +2645,7 @@ static void test_handheld_kiosk_input_policy(void)
 	static wm_state state;
 
 	static wm_action_mock mock;
-	wm_frame frame = { .client_id = 18, .alive = true, .visible = true };
+	wm_frame frame = { .client_id = 18, .client_birth = 2, .alive = true, .visible = true };
 	wm_frame *frames[] = { &frame };
 	ipcbus_message message = { .tgid = getpid(), .role = AUX_ROLE_SERVICE };
 	ipcbus_writer writer;
@@ -2601,7 +2673,7 @@ static void test_handheld_kiosk_input_policy(void)
 		.width = 800, .height = 600, .format = WINDOW_FORMAT_BGRA8888,
 	};
 	wm_test_windows[1] = (gui_window_manager_window) {
-		.id = frame.client_id, .flags = WINDOW_STATE_VISIBLE,
+		.id = frame.client_id, .birth = frame.client_birth, .flags = WINDOW_STATE_VISIBLE,
 		.width = 800, .height = 600, .format = WINDOW_FORMAT_BGRA8888,
 	};
 	state.frames = frames;
@@ -2824,6 +2896,22 @@ static void test_handheld_pause_production_recovery(void){
 	(void)unlink(path);
 }
 
+static void test_window_reference_lifetime(void){
+	static wm_state state={
+		.ime_target=7,.ime_target_birth=10,.ime_last_target=7,.ime_last_birth=10,
+		.ime_visible=true,.edge_back={.window={7,10},.active=true},
+		.fullscreen_refs={{7,10}},.fullscreen_count=1,
+		.transients={{.child={8,20},.parent={7,10},.modal=true}},.transient_count=1,
+	};
+	wm_state_forget_window(&state,(wm_window_ref){7,11});
+	check(state.fullscreen_count==1&&state.transient_count==1&&state.ime_target==7&&
+		state.edge_back.active,"a replacement birth cannot clear the live old reference");
+	wm_state_forget_window(&state,(wm_window_ref){7,10});
+	check(!state.fullscreen_count&&!state.transient_count&&!state.ime_target&&
+		!state.ime_last_target&&!state.edge_back.active,
+		"destroy, bus close and owner death cleanup clears every captured window reference");
+}
+
 extern int wm_test_scene_ipc(unsigned output);
 extern int wm_test_scene_shell(unsigned output);
 
@@ -2891,6 +2979,7 @@ int main(int argc,char**argv){
 	test_handheld_pause_groups();
 	test_handheld_pause_intents();
 	test_handheld_pause_production_recovery();
+	test_window_reference_lifetime();
 	if(failures){
 		printf("window-manager selftest: %u failure(s)\n",failures);
 		return 1;

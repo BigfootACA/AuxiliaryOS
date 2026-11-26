@@ -328,6 +328,7 @@ group_runs_case(){
 		uas-*)group_runs_case uas;;
 		qcom-scm-dload-default-smp1|qcom-scm-dload-off-smp1)group_runs_case qcom-scm-dload;;
 		splitwin-scene-smp1|splitwin-scene-smp4)group_runs_case splitwin;;
+		window-manager)group_runs_case window;;
 		*)return 1;;
 	esac
 }

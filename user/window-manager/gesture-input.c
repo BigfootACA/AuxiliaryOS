@@ -651,6 +651,7 @@ static int wm_gesture_back(
 			return -1;
 		}
 		extra->back_id=id;
+		extra->back_birth=window.birth;
 		extra->back_wait_revision=window.navigation_revision;
 		extra->back_wait_edge=result->edge;
 		extra->back_opacity=(uint8_t)window.opacity;
@@ -727,7 +728,7 @@ static int wm_gesture_back(
 				extra->back_waiting=false;
 				extra->back_opacity_valid=false;
 				extra->back_id=0;
-				if(wm_tap_key(state,id,KEY_BACK)<0)return -1;
+				if(wm_tap_key(state,(wm_window_ref){id,extra->back_birth},KEY_BACK)<0)return -1;
 				wm_gesture_finish(state);
 				return 0;
 			}
@@ -738,7 +739,7 @@ static int wm_gesture_back(
 			extra->back_id=0;
 			return 0;
 		}
-		if(wm_tap_key(state,id,KEY_BACK)<0)return -1;
+		if(wm_tap_key(state,(wm_window_ref){id,extra->back_birth},KEY_BACK)<0)return -1;
 		wm_gesture_finish(state);
 	}else if(result->action==WM_GESTURE_BACK_CANCEL){
 		if(extra->back_opacity_valid&&extra->back_id==id&&
@@ -794,7 +795,7 @@ int wm_handle_gesture_notice(wm_state*state,const struct window_event*event){
 		if(extra->back_opacity_valid&&extra->back_id)
 			(void)wm_manager_set_opacity(state,extra->back_id,extra->back_opacity);
 		if(!event->gesture.consumed&&extra->back_wait_window)
-			(void)wm_tap_key(state,extra->back_wait_window,KEY_BACK);
+			(void)wm_tap_key(state,(wm_window_ref){extra->back_wait_window,extra->back_birth},KEY_BACK);
 		extra->back_wait_gesture=0;
 		extra->back_wait_revision=0;
 		extra->back_wait_edge=0;

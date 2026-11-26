@@ -188,7 +188,7 @@ static void wm_edge_back_start(wm_state*state,const struct window_event*event){
 	if(gui_window_client_manager_window(&state->manager,WINDOW_QUERY_BY_ID,0,event->window_id,0,&window)<0)return;
 	if((window.flags&WINDOW_STATE_MANAGER)||wm_is_shell_chrome(&window))return;
 	state->edge_back=(wm_edge_back){
-		.window_id=window.id,
+		.window=(wm_window_ref){window.id,window.birth},
 		.slot=event->input.slot,
 		.x=x,
 		.y=event->input.global_y,
@@ -200,7 +200,8 @@ static void wm_edge_back_start(wm_state*state,const struct window_event*event){
 static void wm_edge_back_track(wm_state*state,const struct window_event*event){
 	int64_t dx=event->input.global_x-state->edge_back.x,dy=event->input.global_y-state->edge_back.y;
 	int64_t in=state->edge_back.from_left?dx:-dx;
-	uint32_t id=state->edge_back.window_id;
+	wm_window_ref target=state->edge_back.window;
+	uint32_t id=target.id;
 	if(!state->edge_back.active||state->edge_back.slot!=event->input.slot)return;
 	if(event->type!=WINDOW_EVENT_TOUCH_MOTION&&event->type!=WINDOW_EVENT_TOUCH_UP){
 		state->edge_back.active=false;
@@ -211,8 +212,12 @@ static void wm_edge_back_track(wm_state*state,const struct window_event*event){
 		return;
 	}
 	state->edge_back.active=false;
-	if(gui_window_client_manager_cancel_touches(&state->manager,id,++state->cookie)<0||wm_tap_key(state,id,KEY_BACK)<0)
+	state->manager.manager_target_id=target.id;
+	state->manager.manager_target_birth=target.birth;
+	if(gui_window_client_manager_cancel_touches(&state->manager,id,++state->cookie)<0||wm_tap_key(state,target,KEY_BACK)<0)
 		aux_log(AUX_LOG_WARN,"window-manager","back to window %u: %s",id,strerror(errno));
+	state->manager.manager_target_id=0;
+	state->manager.manager_target_birth=0;
 }
 
 int wm_handle_global_input(wm_state*state,const struct window_event*event){
