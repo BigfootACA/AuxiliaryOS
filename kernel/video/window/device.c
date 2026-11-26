@@ -91,10 +91,19 @@ static void window_reap_dead_owners(work_struct*work){
 		uintn_t flags=spinlock_lock_irqsave(&window_owner_lock);
 		for(window_client*client=window_owned_clients;client;client=client->owner_next){
 			if(window_client_owner_alive(client))continue;
-			spinlock_lock(&client->device->clients_lock);
-			if(window_client_get_locked(client))dead=client;
-			spinlock_unlock(&client->device->clients_lock);
-			if(dead)break;
+			/* The owner list itself holds a client reference.  Detach it
+			 * before dropping the list lock, then close using that reference;
+			 * this keeps the reaper from taking clients_lock under
+			 * window_owner_lock. */
+			window_client**entry;
+			for(entry=&window_owned_clients;*entry&&*entry!=client;entry=&(*entry)->owner_next);
+			if(*entry){
+				*entry=client->owner_next;
+				client->owner_next=NULL;
+				client->owner_listed=false;
+				dead=client;
+			}
+			break;
 		}
 		spinlock_unlock_irqrestore(&window_owner_lock,flags);
 		if(!dead)return;
@@ -102,6 +111,25 @@ static void window_reap_dead_owners(work_struct*work){
 	}
 }
 static DECLARE_WORK(window_owner_work,window_reap_dead_owners);
+
+static void window_client_owner_unlink(window_client*client){
+	window_client**entry;
+	uintn_t flags;
+	bool held=false;
+	if(!client)return;
+	flags=spinlock_lock_irqsave(&window_owner_lock);
+	if(client->owner_listed){
+		for(entry=&window_owned_clients;*entry&&*entry!=client;entry=&(*entry)->owner_next);
+		if(*entry){
+			*entry=client->owner_next;
+			client->owner_next=NULL;
+		}
+		client->owner_listed=false;
+		held=true;
+	}
+	spinlock_unlock_irqrestore(&window_owner_lock,flags);
+	if(held)window_client_put(client);
+}
 
 static void window_owner_exit(task_event_kind event,task*owner){
 	bool found=false;
@@ -926,6 +954,8 @@ static int window_client_watch(window_client*client,ipcbus_kcall*call){
 	else{
 		client->owner_next=window_owned_clients;
 		window_owned_clients=client;
+		client->owner_listed=true;
+		__atomic_add_fetch(&client->users,1U,__ATOMIC_ACQUIRE);
 	}
 	spinlock_unlock_irqrestore(&window_owner_lock,flags);
 	return r;
@@ -993,6 +1023,7 @@ static void window_client_close_ref(window_client*client,bool held){
 	if(held)window_client_put(client);
 	if(released)window_device_gesture_owner_changed(windowdev,&revoke);
 	mutex_unlock(&windowdev->endpoint_lifetime_lock);
+	window_client_owner_unlink(client);
 	if(released&&windowdev->display)display_scanout_release(windowdev->display,client);
 	if(released)window_device_publish_event(windowdev,WINDOW_EVENT_MANAGER_CLAIM_RELEASED);
 	window_device_accessibility_release_owner(client);
@@ -1005,11 +1036,6 @@ static void window_client_close_ref(window_client*client,bool held){
 		if(sched_is_enabled())task_yield();
 		else cpu_relax();
 	}
-	/* Open can still be installing the watches when an owner disappears. */
-	flags=spinlock_lock_irqsave(&window_owner_lock);
-	for(entry=&window_owned_clients;*entry&&*entry!=client;entry=&(*entry)->owner_next);
-	if(*entry)*entry=client->owner_next;
-	spinlock_unlock_irqrestore(&window_owner_lock,flags);
 	ipcbus_kwatch_cancel(client->watch);
 	client->watch=NULL;
 	/* Requests hold a client reference while they use the accessibility tree. */

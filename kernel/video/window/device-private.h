@@ -189,6 +189,7 @@ struct window_client{
 	bool event_frame_lost;
 	bool event_lost;
 	bool listed;
+	bool owner_listed;
 	bool has_window;
 	bool manager;
 	bool accessibility_owner;
