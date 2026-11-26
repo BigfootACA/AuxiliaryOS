@@ -152,7 +152,7 @@ static int malformed_if_range_case(void){
 	return result;
 }
 
-static int run_wget_fixture_mode(const char*output,const char*prefix){
+static int run_wget_fixture_mode(const char*output,const char*prefix,bool resume){
 	struct sockaddr_in address={.sin_family=AF_INET,.sin_addr={.s_addr=htonl(INADDR_LOOPBACK)}};
 	struct pollfd waiter;
 	char url[128];
@@ -185,6 +185,7 @@ static int run_wget_fixture_mode(const char*output,const char*prefix){
 		char*arguments[8];
 		int count=0;
 		arguments[count++]="wget",arguments[count++]="-q";
+		if(resume)arguments[count++]="-c";
 		if(prefix){
 			arguments[count++]="-P",arguments[count++]=(char*)prefix;
 		}else arguments[count++]="-O",arguments[count++]=(char*)output;
@@ -198,11 +199,15 @@ static int run_wget_fixture_mode(const char*output,const char*prefix){
 }
 
 static int run_wget_fixture(const char*output){
-	return run_wget_fixture_mode(output,NULL);
+	return run_wget_fixture_mode(output,NULL,false);
 }
 
 static int run_wget_prefix_fixture(const char*prefix){
-	return run_wget_fixture_mode(NULL,prefix);
+	return run_wget_fixture_mode(NULL,prefix,false);
+}
+
+static int run_wget_continue_fixture(const char*output){
+	return run_wget_fixture_mode(output,NULL,true);
 }
 
 static int run_wget_truncated_fixture(const char*output){
@@ -280,6 +285,15 @@ static int foreign_checkpoint_case(void){
 		if(got!=16||memcmp(content,"foreign-sidecar\n",16))result=1;
 		close(fd),fd=-1;
 	}
+	unlink(path);
+	if(!result&&run_wget_continue_fixture(path)!=0)result=1;
+	if(!result&&(fd=open(path,O_RDONLY|O_CLOEXEC))<0)result=1;
+	if(fd>=0){
+		got=read(fd,content,sizeof(content)-1);
+		if(got!=5||memcmp(content,"hello",5))result=1;
+		close(fd),fd=-1;
+	}
+	if(lstat(part,&info)<0||lstat(sidecar,&info)<0)result=1;
 	unlink(path);
 	if(!result&&run_wget_truncated_fixture(path)==0)result=1;
 	if(lstat(path,&info)==0||lstat(part,&info)<0||lstat(sidecar,&info)<0)result=1;
