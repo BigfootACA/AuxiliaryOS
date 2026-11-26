@@ -334,6 +334,13 @@ int scsi_rescan_target(scsi_host*h,unsigned target,unsigned lun){
 		r=EOVERFLOW;
 		goto done;
 	}
+	if(unlikely(sector_size!=d->sector_size)){
+		if((r=mutex_lock(&d->disk.raw_io_lock))!=0)goto done;
+		scsi_disk_update_policy(d,true,false);
+		mutex_unlock(&d->disk.raw_io_lock);
+		r=EINVAL;
+		goto done;
+	}
 	ratio=sector_size/BLOCK_SECTOR_SIZE;
 	if(unlikely(capacity>UINT64_MAX/ratio)){
 		r=EOVERFLOW;

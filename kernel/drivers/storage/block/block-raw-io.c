@@ -283,7 +283,14 @@ int blk_transaction_end_wait(gendisk*disk,void*owner){
 			&root->transaction_wait,&root->claim_lock
 		);
 		spinlock_unlock(&root->claim_lock);
-		if(r)return r;
+		if(r){
+			if(blk_transaction_end(disk,owner)){
+				warning("block transaction %s could not end after a failed wait",
+					root->raw_io_lock.wait.name);
+				return r;
+			}
+			return 0;
+		}
 	}
 }
 

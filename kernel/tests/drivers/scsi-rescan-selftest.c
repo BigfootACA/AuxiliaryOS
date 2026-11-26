@@ -99,6 +99,8 @@ static int scsi_rescan_partition_selftest(void){
 		"partition lengths start at their GPT sizes");
 	backend.blocks=RESCAN_BLOCKS,backend.sector_size=BLOCK_SECTOR_SIZE;
 	check(!scsi_rescan_target(h,0,0),"rescan without a media change");
+	if(p0&&p1)log_info("rescan capacities p0=%llu p1=%llu",
+		(unsigned long long)p0->capacity,(unsigned long long)p1->capacity);
 	check(p0&&p1&&p0->capacity==4U&&p1->capacity==4U,
 		"a no-op rescan preserves every partition length");
 	check(blk_write(p0,0,backend.data,BLOCK_SECTOR_SIZE)==0,
@@ -121,6 +123,12 @@ static int scsi_rescan_partition_selftest(void){
 	check(d->disk.capacity==RESCAN_BLOCKS&&d->sector_size==BLOCK_SECTOR_SIZE&&
 		p0&&p1&&p0->capacity==4U&&p1->capacity==4U,
 		"a rejected geometry change preserves the published state");
+	check(d->disk.read_only&&d->disk.hardware_read_only&&
+		d->write_protected&&!d->write_protected_known&&
+		p0&&p0->read_only&&p1&&p1->read_only,
+		"a rejected sector-size change fails the disk closed");
+	check(blk_write(&d->disk,0,backend.data,BLOCK_SECTOR_SIZE)==EROFS,
+		"a rejected sector-size change rejects writes");
 done:
 	if(d)scsi_device_put(d);
 	if(h){
