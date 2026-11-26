@@ -224,8 +224,8 @@ static int storage_readonly_selftest(void){
 	for(unsigned i=0;i<ARRAY_SIZE(cases);i++){
 		memzero(cdb,sizeof(cdb));cdb[0]=cases[i].op;
 		if(cdb[0]==3)cdb[4]=18;
-		if(cdb[0]==0x1a)cdb[1]=0x08,cdb[2]=0x3f,cdb[4]=4;
-		if(cdb[0]==0x5a)cdb[1]=0x08,cdb[2]=0x3f,cdb[8]=8;
+			if(cdb[0]==0x1a)cdb[1]=0x08,cdb[2]=0x3f,cdb[4]=4;
+			if(cdb[0]==0x5a)cdb[1]=0x08,cdb[2]=0x3f,cdb[8]=8;
 		if(cdb[0]==0x12)cdb[4]=36;
 		if(cdb[0]==0x9e)cdb[1]=0x10,cdb[13]=32;
 		if(cdb[0]==0xa0){unsigned n=cases[i].bytes;cdb[6]=n>>24;cdb[7]=n>>16;cdb[8]=n>>8;cdb[9]=n;}

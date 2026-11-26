@@ -18,6 +18,8 @@ int scsi_readonly_validate(const uint8_t*cdb,size_t cdb_size,unsigned direction,
 	switch(cdb[0]){
 		case 0x00:size=6;break;
 		case 0x03:size=6;allocation=18;expected[4]=18;break;
+		case 0x1a:size=6;allocation=4;expected[1]=0x08;expected[2]=0x3f;expected[4]=4;break;
+		case 0x5a:size=10;allocation=8;expected[1]=0x08;expected[2]=0x3f;expected[8]=8;break;
 		case 0x12:
 			size=6;
 			if(cdb_size!=size)return EROFS;
@@ -25,19 +27,6 @@ int scsi_readonly_validate(const uint8_t*cdb,size_t cdb_size,unsigned direction,
 			else if(cdb[1]==1&&(cdb[2]==0x80||cdb[2]==0x83))
 				allocation=255,expected[1]=1,expected[2]=cdb[2],expected[4]=255;
 			else return EROFS;
-			break;
-		case 0x1a:
-			/* MODE SENSE(6) of all pages with DBD, as the disk scan probes write protect. */
-			size=6;
-			if(cdb_size!=size||!cdb[4])return EROFS;
-			expected[1]=0x08,expected[2]=0x3f,expected[4]=cdb[4],allocation=cdb[4];
-			break;
-		case 0x5a:
-			size=10;
-			if(cdb_size!=size)return EROFS;
-			expected[1]=0x08,expected[2]=0x3f,expected[7]=cdb[7],expected[8]=cdb[8];
-			allocation=(size_t)cdb[7]<<8|cdb[8];
-			if(!allocation)return EROFS;
 			break;
 		case 0x25:size=10;allocation=8;break;
 		case 0x9e:size=16;allocation=32;expected[1]=0x10;expected[13]=32;break;
