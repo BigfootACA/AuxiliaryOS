@@ -15,6 +15,17 @@ config QCOM_SCM_DLOAD_VERIFY_OFF_ONLY
 	help
 	  Restrict this kernel's Qualcomm SCM download-mode writer to the
 	  verified off state. Non-zero requests are rejected before SCM IO.
+
+config QCOM_SCM
+	bool "Qualcomm Secure Channel Manager"
+	depends on QCOM_SOC
+	default QCOM_SOC
+	help
+	  Build the Qualcomm Secure Channel Manager provider.  It supplies
+	  secure firmware calls for CPU boot registration, firmware loading,
+	  memory ownership transfer and device lifecycle operations.  Keep
+	  this symbol separate from QCOM_SOC so callers can depend on the SCM
+	  implementation without selecting the broader Qualcomm services.
 config COMMON_CLK_QCOM
 	bool "Qualcomm clock controllers"
 	depends on ARM || ARM64 || RISCV
