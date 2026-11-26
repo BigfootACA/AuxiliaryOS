@@ -457,8 +457,8 @@ static int resume_case(void){
 	return result;
 }
 
-static int run_cancel_fixture(const char*output,int*cancel_status,bool*checkpoint,
-	bool*resumed){
+static int run_cancel_fixture(const char*output,int signal_number,int*cancel_status,
+	bool*checkpoint,bool*resumed){
 	struct sockaddr_in address={.sin_family=AF_INET,
 		.sin_addr={.s_addr=htonl(INADDR_LOOPBACK)}};
 	struct pollfd waiter;
@@ -546,7 +546,7 @@ static int run_cancel_fixture(const char*output,int*cancel_status,bool*checkpoin
 			}
 			if(!prefix)poll(NULL,0,10);
 		}
-		if(prefix)(void)kill(wget,SIGINT);
+		if(prefix)(void)kill(wget,signal_number);
 		else (void)kill(wget,SIGKILL);
 	}else (void)kill(wget,SIGKILL);
 	while(waitpid(wget,&first_status,0)<0&&errno==EINTR);
@@ -580,7 +580,7 @@ static int run_cancel_fixture(const char*output,int*cancel_status,bool*checkpoin
 	return second_status;
 }
 
-static int cancellation_case(void){
+static int cancellation_signal_case(int signal_number){
 	char root[128],path[160],part[176],sidecar[176];
 	char content[16]={0};
 	bool checkpoint=false,resumed=false;
@@ -590,9 +590,11 @@ static int cancellation_case(void){
 	snprintf(part,sizeof(part),"%s.part",path);
 	snprintf(sidecar,sizeof(sidecar),"%s.etag",path);
 	rmdir(root),mkdir(root,0700);
-	status=run_cancel_fixture(path,&cancel_status,&checkpoint,&resumed);
+	status=run_cancel_fixture(path,signal_number,&cancel_status,&checkpoint,&resumed);
 	test_check(&(struct test_result){0},checkpoint,
 		"cancel a download after committing a resumable prefix");
+	test_check(&(struct test_result){0},WIFEXITED(cancel_status)&&
+		WEXITSTATUS(cancel_status)==130,"return a cancellation status");
 	if(!checkpoint)result=1;
 	if(!result){
 		int fd=open(path,O_RDONLY|O_CLOEXEC),got=0;
@@ -603,6 +605,135 @@ static int cancellation_case(void){
 		if(!pass)result=1;
 	}
 	unlink(path),unlink(part),unlink(sidecar),rmdir(root);
+	return result;
+}
+
+static int cancellation_case(void){
+	int result=cancellation_signal_case(SIGINT);
+	if(!result)result=cancellation_signal_case(SIGTERM);
+	test_check(&(struct test_result){0},!result,
+		"stop HTTP transfer on SIGINT and SIGTERM");
+	return result;
+}
+
+static int multi_url_cancellation_case(void){
+	char root[128],first[160],second[160],url[2][128];
+	struct sockaddr_in address[2]={
+		{.sin_family=AF_INET,.sin_addr={.s_addr=htonl(INADDR_LOOPBACK)}},
+		{.sin_family=AF_INET,.sin_addr={.s_addr=htonl(INADDR_LOOPBACK)}},
+	};
+	struct pollfd waiter;
+	int ready[2]={-1,-1},listener[2]={-1,-1},one=1,status=0,result=0;
+	pid_t server=-1,wget=-1;
+	socklen_t length=sizeof(address[0]);
+	char marks[8]={0};
+	snprintf(root,sizeof(root),"/tmp/nettools-multi-cancel-%ld",(long)getpid());
+	snprintf(first,sizeof(first),"%s/first",root);
+	snprintf(second,sizeof(second),"%s/second",root);
+	rmdir(root),mkdir(root,0700);
+	if(pipe2(ready,O_CLOEXEC|O_NONBLOCK)<0||
+		(listener[0]=socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC,0))<0||
+		(listener[1]=socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC,0))<0||
+		setsockopt(listener[0],SOL_SOCKET,SO_REUSEADDR,&one,sizeof(one))<0||
+		setsockopt(listener[1],SOL_SOCKET,SO_REUSEADDR,&one,sizeof(one))<0||
+		bind(listener[0],(struct sockaddr*)&address[0],sizeof(address[0]))<0||
+		bind(listener[1],(struct sockaddr*)&address[1],sizeof(address[1]))<0||
+		listen(listener[0],1)<0||listen(listener[1],1)<0||
+		getsockname(listener[0],(struct sockaddr*)&address[0],&length)<0||
+		getsockname(listener[1],(struct sockaddr*)&address[1],&length)<0){
+		result=1;goto done;
+	}
+	if((server=fork())<0){result=1;goto done;}
+	if(!server){
+		static const char partial[]="HTTP/1.1 200 OK\r\nContent-Length: 10\r\n"
+			"ETag: \"multi\"\r\n\r\nhello";
+		static const char complete[]="HTTP/1.1 200 OK\r\nContent-Length: 6\r\n"
+			"ETag: \"second\"\r\n\r\nsecond";
+		struct pollfd fds[2]={
+			{.fd=listener[0],.events=POLLIN},{.fd=listener[1],.events=POLLIN}};
+		int peer=-1;
+		close(ready[0]);
+		if(poll(fds,1,3000)>0&&(fds[0].revents&POLLIN))
+			peer=accept4(listener[0],NULL,NULL,SOCK_CLOEXEC);
+		if(peer>=0){
+			char request[1024];
+			(void)read_request(peer,request,sizeof(request));
+			(void)write(peer,partial,strlen(partial));
+			(void)write(ready[1],"1",1);
+			poll(NULL,0,1000);
+			close(peer);
+		}
+		peer=-1;
+		fds[0].revents=fds[1].revents=0;
+		if(poll(fds+1,1,1500)>0&&(fds[1].revents&POLLIN))
+			peer=accept4(listener[1],NULL,NULL,SOCK_CLOEXEC);
+		if(peer>=0){
+			char request[1024];
+			(void)read_request(peer,request,sizeof(request));
+			(void)write(peer,complete,strlen(complete));
+			(void)write(ready[1],"2",1);
+			close(peer);
+		}
+		close(listener[0]),close(listener[1]),close(ready[1]),_exit(0);
+	}
+	close(ready[1]),ready[1]=-1;
+	snprintf(url[0],sizeof(url[0]),"http://127.0.0.1:%u/first",
+		(unsigned)ntohs(address[0].sin_port));
+	snprintf(url[1],sizeof(url[1]),"http://127.0.0.1:%u/second",
+		(unsigned)ntohs(address[1].sin_port));
+	if((wget=fork())<0){result=1;goto wait_server;}
+	if(!wget){
+		char*arguments[]={"wget","-q","-P",root,url[0],url[1],NULL};
+		_exit(wget_main(6,arguments));
+	}
+	close(listener[0]),listener[0]=-1;
+	close(listener[1]),listener[1]=-1;
+	waiter=(struct pollfd){.fd=ready[0],.events=POLLIN};
+	if(poll(&waiter,1,3000)<=0){result=1;kill(wget,SIGKILL);}
+	else{
+		char mark;
+		(void)read(ready[0],&mark,1);
+		for(unsigned attempt=0;attempt<200;attempt++){
+			char temporary[256];
+			struct stat info;
+			bool found=false;
+			for(unsigned number=0;number<100;number++){
+				snprintf(temporary,sizeof(temporary),"%s.part.%ld.%u",
+					first,(long)wget,number);
+				if(stat(temporary,&info)==0&&info.st_size>=5){found=true;break;}
+			}
+			if(found)break;
+			poll(NULL,0,10);
+		}
+		(void)kill(wget,SIGINT);
+	}
+	while(wget>0&&waitpid(wget,&status,0)<0&&errno==EINTR);
+	if(!WIFEXITED(status)||WEXITSTATUS(status)!=130)result=1;
+wait_server:
+	while(waitpid(server,&status,0)<0&&errno==EINTR);
+	while(read(ready[0],marks+strlen(marks),sizeof(marks)-strlen(marks)-1)>0);
+	if(strchr(marks,'2'))result=1;
+	{
+		struct stat info;
+		if(lstat(second,&info)==0)result=1;
+	}
+	test_check(&(struct test_result){0},!result,
+		"stop a cancelled multi-URL invocation before the next URL");
+done:
+	if(server>0)waitpid(server,&status,WNOHANG);
+	if(ready[0]>=0)close(ready[0]);
+	if(ready[1]>=0)close(ready[1]);
+	if(listener[0]>=0)close(listener[0]);
+	if(listener[1]>=0)close(listener[1]);
+	unlink(first),unlink(second);
+	{
+		char path[192];
+		snprintf(path,sizeof(path),"%s.part",first),unlink(path);
+		snprintf(path,sizeof(path),"%s.etag",first),unlink(path);
+		snprintf(path,sizeof(path),"%s.part",second),unlink(path);
+		snprintf(path,sizeof(path),"%s.etag",second),unlink(path);
+	}
+	rmdir(root);
 	return result;
 }
 
@@ -786,6 +917,7 @@ int test_http(void){
 	if(destination_case())summary.failed++;else summary.passed++;
 	if(resume_case())summary.failed++;else summary.passed++;
 	if(cancellation_case())summary.failed++;else summary.passed++;
+	if(multi_url_cancellation_case())summary.failed++;else summary.passed++;
 	if(url_case())summary.failed++;else summary.passed++;
 	if(deadline_case())summary.failed++;else summary.passed++;
 	if(address_policy_case())summary.failed++;else summary.passed++;

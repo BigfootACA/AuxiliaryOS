@@ -563,6 +563,9 @@ static ssize_t http_reader_read(http_reader*reader,void*buffer,size_t length){
 	unsigned char*out=buffer;
 	size_t copied=0;
 	while(length){
+		if(reader->cancelled&&reader->cancelled(reader->cancel_userdata)){
+			errno=ECANCELED;return -1;
+		}
 		if(reader->offset<reader->length){
 			size_t chunk=length<reader->length-reader->offset?length:
 				reader->length-reader->offset;
@@ -580,6 +583,9 @@ static int http_reader_exact(http_reader*reader,void*buffer,size_t length){
 	unsigned char*out=buffer;
 	size_t done=0;
 	while(done<length){
+		if(reader->cancelled&&reader->cancelled(reader->cancel_userdata)){
+			errno=ECANCELED;return -1;
+		}
 		ssize_t received=http_reader_read(reader,out+done,length-done);
 		if(received<0)return -1;
 		if(!received){errno=ECONNRESET;return -1;}
@@ -595,6 +601,9 @@ static int http_reader_line(http_reader*reader,char*line,size_t capacity){
 		unsigned char*newline;
 		size_t available,chunk;
 		if(reader->offset==reader->length){
+			if(reader->cancelled&&reader->cancelled(reader->cancel_userdata)){
+				errno=ECANCELED;return -1;
+			}
 			ssize_t received=http_connection_read(reader->connection,
 				reader->data,sizeof(reader->data));
 			if(received<0)return -1;
@@ -930,16 +939,25 @@ done:
 #undef APPEND
 }
 
-int http_write_all(int fd,const void*buffer,size_t length){
+int http_write_all_cancel(int fd,const void*buffer,size_t length,
+	http_cancel_fn cancelled,void*userdata){
 	const unsigned char*at=buffer;
 	while(length){
+		if(cancelled&&cancelled(userdata)){errno=ECANCELED;return -1;}
 		ssize_t written=write(fd,at,length);
-		if(written<0&&errno==EINTR)continue;
+		if(written<0&&errno==EINTR){
+			if(cancelled&&cancelled(userdata)){errno=ECANCELED;return -1;}
+			continue;
+		}
 		if(written<0)return -1;
 		if(!written){errno=EIO;return -1;}
 		at+=(size_t)written,length-=(size_t)written;
 	}
 	return 0;
+}
+
+int http_write_all(int fd,const void*buffer,size_t length){
+	return http_write_all_cancel(fd,buffer,length,NULL,NULL);
 }
 
 int http_copy_exact(http_reader*reader,int output,uint64_t length){
@@ -949,7 +967,8 @@ int http_copy_exact(http_reader*reader,int output,uint64_t length){
 		ssize_t received=http_reader_read(reader,buffer,wanted);
 		if(received<0)return -1;
 		if(!received){errno=ECONNRESET;return -1;}
-		if(output>=0&&http_write_all(output,buffer,(size_t)received)<0)return -1;
+		if(output>=0&&http_write_all_cancel(output,buffer,(size_t)received,
+			reader->cancelled,reader->cancel_userdata)<0)return -1;
 		length-=(uint64_t)received;
 	}
 	return 0;
@@ -980,6 +999,9 @@ int http_copy_chunked(http_reader*reader,int output,const http_options*options){
 	uint64_t copied=0;
 	for(;;){
 		uint64_t size;
+		if(reader->cancelled&&reader->cancelled(reader->cancel_userdata)){
+			errno=ECANCELED;return -1;
+		}
 		if(http_reader_line(reader,line,sizeof(reader->line))<0||
 			http_chunk_size(line,&size)<0){errno=EPROTO;return -1;}
 		if(options&&options->body_limit&&
@@ -1013,9 +1035,13 @@ int http_copy_chunked(http_reader*reader,int output,const http_options*options){
 int http_copy_to_eof(http_reader*reader,int output){
 	unsigned char*buffer=(unsigned char*)reader->line;
 	for(;;){
+		if(reader->cancelled&&reader->cancelled(reader->cancel_userdata)){
+			errno=ECANCELED;return -1;
+		}
 		ssize_t received=http_reader_read(reader,buffer,sizeof(reader->line));
 		if(received<0)return -1;
 		if(!received)return 0;
-		if(output>=0&&http_write_all(output,buffer,(size_t)received)<0)return -1;
+		if(output>=0&&http_write_all_cancel(output,buffer,(size_t)received,
+			reader->cancelled,reader->cancel_userdata)<0)return -1;
 	}
 }

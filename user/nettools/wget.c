@@ -50,6 +50,11 @@ static void wget_cancel_signal(int signal_number){
 	wget_cancelled=1;
 }
 
+static bool wget_cancel_requested(void*userdata){
+	(void)userdata;
+	return wget_cancelled!=0;
+}
+
 #if 0
 typedef struct wget_url{
 	char*host;
@@ -100,7 +105,7 @@ typedef struct wget_response{
 
 static void wget_help(void){
 	puts("Usage: wget [OPTION...] URL...\n\n"
-	     "Retrieve a file over HTTP, HTTPS, or FTP. HTTPS verifies the certificate\n"
+	     "Retrieve a file over HTTP or HTTPS. HTTPS verifies the certificate\n"
 	     "chain and server hostname by default.\n\n"
 	     "  -4, --inet4-only             connect using IPv4 only\n"
 	     "  -6, --inet6-only             connect using IPv6 only\n"
@@ -1132,19 +1137,6 @@ static int wget_open_regular(const wget_target*target,const char*name,int flags,
 	return fd;
 }
 
-static int wget_parse_port(const char*text,size_t length,uint16_t*port){
-	uint32_t value=0;
-	if(!length)return -1;
-	for(size_t index=0;index<length;index++){
-		if(text[index]<'0'||text[index]>'9'||value>UINT16_MAX/10U)return -1;
-		value=value*10U+(uint32_t)(text[index]-'0');
-		if(value>UINT16_MAX)return -1;
-	}
-	if(!value)return -1;
-	*port=(uint16_t)value;
-	return 0;
-}
-
 static bool wget_is_redirect(unsigned status){
 	return status==301||status==302||status==303||status==307||status==308;
 }
@@ -1233,147 +1225,6 @@ static bool wget_is_redirect(unsigned status){
 
 #endif
 
-typedef struct wget_ftp_url{
-	char*host;
-	char*user;
-	char*password;
-	char*path;
-	uint16_t port;
-}wget_ftp_url;
-
-static void wget_ftp_url_free(wget_ftp_url*url){
-	free(url->host),free(url->user),free(url->password),free(url->path);
-	memzero(url,sizeof(*url));
-}
-
-static int wget_hex_digit(unsigned char value){
-	if(value>='0'&&value<='9')return value-'0';
-	if(value>='a'&&value<='f')return value-'a'+10;
-	if(value>='A'&&value<='F')return value-'A'+10;
-	return -1;
-}
-
-static char*wget_percent_decode(const char*text,size_t length){
-	char*decoded=malloc(length+1);
-	size_t input=0,output=0;
-	if(!decoded)return NULL;
-	while(input<length){
-		unsigned char value=(unsigned char)text[input++];
-		if(value=='%'){
-			int high,low;
-			if(input+2>length||(high=wget_hex_digit((unsigned char)text[input]))<0||
-			   (low=wget_hex_digit((unsigned char)text[input+1]))<0){
-				free(decoded);errno=EINVAL;return NULL;
-			}
-			value=(unsigned char)((high<<4)|low),input+=2;
-		}
-		if(!value||value=='\r'||value=='\n'){
-			free(decoded);errno=EINVAL;return NULL;
-		}
-		decoded[output++]=(char)value;
-	}
-	decoded[output]=0;
-	return decoded;
-}
-
-static int wget_ftp_url_parse(const char*text,wget_ftp_url*url){
-	const char*authority=text+6,*authority_end,*path_start,*fragment;
-	const char*host_start,*host_end,*userinfo,*colon=NULL;
-	size_t path_length;
-	memzero(url,sizeof(*url));
-	url->port=21;
-	authority_end=authority+strcspn(authority,"/?#");
-	if(authority_end==authority){errno=EINVAL;return -1;}
-	userinfo=memchr(authority,'@',(size_t)(authority_end-authority));
-	if(userinfo){
-		const char*separator=memchr(authority,':',(size_t)(userinfo-authority));
-		size_t user_length=separator?(size_t)(separator-authority):
-			(size_t)(userinfo-authority);
-		if(!user_length||!(url->user=wget_percent_decode(authority,user_length)))
-			goto failed;
-		if(separator&&!(url->password=wget_percent_decode(separator+1,
-			(size_t)(userinfo-separator-1))))goto failed;
-		host_start=userinfo+1;
-	}else host_start=authority;
-	if(host_start>=authority_end)goto invalid;
-	if(*host_start=='['){
-		host_start++;
-		host_end=memchr(host_start,']',(size_t)(authority_end-host_start));
-		if(!host_end||host_end==host_start)goto invalid;
-		if(host_end+1<authority_end){
-			if(host_end[1]!=':')goto invalid;
-			colon=host_end+1;
-		}
-	}else{
-		colon=memchr(host_start,':',(size_t)(authority_end-host_start));
-		host_end=colon?colon:authority_end;
-	}
-	if(host_end==host_start||!(url->host=wget_percent_decode(
-		host_start,(size_t)(host_end-host_start))))goto failed;
-	if(colon&&wget_parse_port(colon+1,(size_t)(authority_end-colon-1),
-		&url->port)<0)goto invalid;
-	path_start=authority_end;
-	fragment=strchr(path_start,'#');
-	path_length=fragment?(size_t)(fragment-path_start):strlen(path_start);
-	if(!path_length||!strcmp(path_start,"/"))goto invalid;
-	if(!(url->path=wget_percent_decode(path_start,path_length)))goto failed;
-	return 0;
-invalid:
-	errno=EINVAL;
-failed:
-	wget_ftp_url_free(url);
-	return -1;
-}
-
-static int wget_fetch_ftp(const char*text,const wget_options*options){
-	wget_ftp_url url;
-	char port[8],*local=NULL,*name=NULL,*joined=NULL;
-	char*arguments[18];
-	int count=0,result;
-	if(wget_ftp_url_parse(text,&url)<0){net_error("invalid FTP URL '%s'",text);return 1;}
-	if(options->spider||options->post_body||options->header_count){
-		net_error("HTTP request options cannot be used with an FTP URL");
-		wget_ftp_url_free(&url);
-		return 2;
-	}
-	if(options->output)local=strdup(options->output);
-	else{
-		const char*base=strrchr(url.path,'/');
-		base=base?base+1:url.path;
-		if(!*base)goto invalid;
-		if(!(name=strdup(base)))goto failed;
-		if(options->directory_prefix&&strcmp(options->directory_prefix,".")){
-			if(asprintf(&joined,"%s%s%s",options->directory_prefix,
-				options->directory_prefix[strlen(options->directory_prefix)-1]=='/'?"":"/",
-				name)<0)goto failed;
-			local=joined,joined=NULL;
-		}else local=name,name=NULL;
-	}
-	if(!local)goto failed;
-	snprintf(port,sizeof(port),"%u",(unsigned)url.port);
-	arguments[count++]=(char*)"ftpget";
-	if(options->continue_download)arguments[count++]=(char*)"-c";
-	if(options->family==AF_INET)arguments[count++]=(char*)"-4";
-	else if(options->family==AF_INET6)arguments[count++]=(char*)"-6";
-	if(url.user){arguments[count++]=(char*)"-u";arguments[count++]=url.user;}
-	if(url.password){arguments[count++]=(char*)"-p";arguments[count++]=url.password;}
-	arguments[count++]=(char*)"-P";arguments[count++]=port;
-	arguments[count++]=(char*)"--";
-	arguments[count++]=url.host;
-	arguments[count++]=local;
-	arguments[count++]=url.path;
-	arguments[count]=NULL;
-	result=ftpget_main(count,arguments);
-	free(local),free(name),free(joined),wget_ftp_url_free(&url);
-	return result;
-invalid:
-	errno=EINVAL;
-failed:
-	net_perror("FTP URL");
-	free(local),free(name),free(joined),wget_ftp_url_free(&url);
-	return 1;
-}
-
 static int wget_url_key(const wget_url*url,char**key){
 	char*origin=NULL;
 	int result=http_url_origin(url,&origin);
@@ -1440,18 +1291,9 @@ static int wget_sync_directory(const wget_target*target){
 	return fsync(target->dirfd);
 }
 
-static int wget_discard_resume(const wget_target*target,const char*part,
-	const char*sidecar){
-	int result=0;
-	if(unlinkat(target->dirfd,part,0)<0&&errno!=ENOENT)result=-1;
-	if(unlinkat(target->dirfd,sidecar,0)<0&&errno!=ENOENT)result=-1;
-	if(!result&&wget_sync_directory(target)<0)result=-1;
-	return result;
-}
-
 static int wget_read_resume(const wget_target*target,const wget_url*url,
 	const wget_options*options,uint64_t*offset,uint64_t*total,char**etag,
-	char**last_modified){
+	char**last_modified,bool*checkpoint_validated){
 	char*sidecar=NULL,*part=NULL,*key=NULL,*content=NULL,*actual=NULL;
 	char*line[6]={0};
 	struct stat info,side_info;
@@ -1470,16 +1312,11 @@ static int wget_read_resume(const wget_target*target,const wget_url*url,
 		goto done;
 	}
 	if(info.st_size<=0){
-		if(wget_discard_resume(target,part,sidecar)<0)result=-1;
-		else result=0;
+		result=0;
 		goto done;
 	}
 	if((fd=wget_open_regular(target,sidecar,O_RDONLY,&side_info))<0){
-		if(errno==ENOENT){
-			if(wget_discard_resume(target,part,sidecar)<0)result=-1;
-			else result=0;
-			goto done;
-		}
+		if(errno==ENOENT){result=0;goto done;}
 		result=-1;goto done;
 	}
 	content=malloc(4096);
@@ -1515,16 +1352,14 @@ static int wget_read_resume(const wget_target*target,const wget_url*url,
 	*etag=strdup(line[1]);
 	*last_modified=!strcmp(line[4],"-")?NULL:strdup(line[4]);
 	if(!*etag||(!strcmp(line[4],"-")?false:!*last_modified)){result=-1;goto done;}
+	if(checkpoint_validated)*checkpoint_validated=true;
 	result=0;
 	goto done;
 	invalid_resume:
-	if(wget_discard_resume(target,part,sidecar)<0)result=-1;
-	else{
-		free(*etag);*etag=NULL;
-		free(*last_modified);*last_modified=NULL;
-		*offset=0;*total=0;
-		result=0;
-	}
+	free(*etag);*etag=NULL;
+	free(*last_modified);*last_modified=NULL;
+	*offset=0;*total=0;
+	result=0;
 	done:
 	{int saved=errno;if(fd>=0)close(fd);free(sidecar);free(key);free(content);free(actual);
 		if(result<0){free(*etag);*etag=NULL;free(*last_modified);*last_modified=NULL;
@@ -1578,10 +1413,12 @@ static int wget_copy_file(int source,int destination,uint64_t length){
 	int result=0;
 	if(!buffer)return -1;
 	while(length){
+		if(wget_cancel_requested(NULL)){errno=ECANCELED;result=-1;break;}
 		size_t wanted=length>8192U?8192U:(size_t)length;
 		ssize_t got=read(source,buffer,wanted);
 		if(got<0&&errno==EINTR)continue;
-		if(got<=0||http_write_all(destination,buffer,(size_t)got)<0){result=-1;break;}
+		if(got<=0||http_write_all_cancel(destination,buffer,(size_t)got,
+			wget_cancel_requested,NULL)<0){result=-1;break;}
 		length-=(uint64_t)got;
 	}
 	free(buffer);
@@ -1640,8 +1477,13 @@ static int wget_fetch(
 	wget_url url={0};
 	unsigned followed=0;
 	bool send_post=options->post_body!=NULL,retried_range=false,force_from_zero=false;
+	bool checkpoint_validated=false;
 	uint64_t attempt_deadline=http_now_ms()+WGET_ATTEMPT_DEFAULT;
-	if(!strncasecmp(text,"ftp://",6))return wget_fetch_ftp(text,options);
+	if(!strncasecmp(text,"ftp://",6)){
+		errno=EOPNOTSUPP;
+		net_perror("FTP URL is not supported by wget");
+		return 2;
+	}
 	if(wget_url_parse(text,&url)<0){net_error("invalid URL '%s'",text);return 1;}
 	for(;;){
 		wget_connection connection={0};
@@ -1650,6 +1492,7 @@ static int wget_fetch(
 		wget_response response={0};
 		char*filename=NULL,*etag=NULL,*last_modified=NULL,*temporary=NULL,*digest=NULL;
 		uint64_t resume_offset=0,resume_total=0;
+		bool resume_validated=false;
 		int output=-1,result=1;
 		bool close_output=false,keep_temporary=false;
 		http_options transport={
@@ -1673,14 +1516,13 @@ static int wget_fetch(
 			}
 			if(wget_target_open(filename,&target)<0){net_perror(filename);goto iteration_done;}
 			if(!send_post&&wget_read_resume(&target,&url,options,&resume_offset,
-				&resume_total,&etag,&last_modified)<0){
+				&resume_total,&etag,&last_modified,&resume_validated)<0){
 				net_perror("resume metadata");goto iteration_done;
 			}
+			checkpoint_validated|=resume_validated;
 			if(force_from_zero){
 				resume_offset=0,resume_total=0;free(etag),etag=NULL;
 				free(last_modified),last_modified=NULL;
-				if(wget_remove_sidecar(&target)<0&&errno!=ENOENT)
-					goto iteration_done;
 			}
 		}
 		request.has_range=resume_offset!=0,request.range_start=resume_offset;
@@ -1692,6 +1534,7 @@ static int wget_fetch(
 		}
 		if(!(reader=calloc(1,sizeof(*reader)))){net_error("out of memory");goto close;}
 		reader->connection=&connection;
+		reader->cancelled=wget_cancel_requested;
 		if(http_response_read(reader,&response,&transport)<0){
 			net_perror("HTTP response");goto close;
 		}
@@ -1715,9 +1558,11 @@ static int wget_fetch(
 			http_connection_close(&connection);
 				free(reader),http_response_free(&response),free(filename),free(etag),
 					free(last_modified),wget_target_free(&target);
+			checkpoint_validated=false;
 			wget_url_free(&url),url=redirect;
 			if(redirect_status==301||redirect_status==302||redirect_status==303)send_post=false;
 			retried_range=false;
+			if(wget_cancel_requested(NULL)){result=130;goto iteration_done;}
 			continue;
 		}
 		if((response.status==412||response.status==416)&&request.has_range&&!retried_range){
@@ -1754,6 +1599,7 @@ static int wget_fetch(
 		else if(response.chunked)result=http_copy_chunked(reader,output,&transport);
 		else if(response.have_content_length)result=http_copy_exact(reader,output,response.content_length);
 		else result=http_copy_to_eof(reader,output);
+		if(result==0&&wget_cancel_requested(NULL)){errno=ECANCELED;result=-1;}
 		if(result<0){
 			int saved=errno;
 			if(close_output&&fsync(output)==0&&close(output)==0){
@@ -1766,33 +1612,39 @@ static int wget_fetch(
 					temporary&&wget_stat_regular(&target,temporary,&info)==0&&
 					info.st_size>0&&(uint64_t)info.st_size<expected&&
 					wget_hash_file(&target,temporary,(uint64_t)info.st_size,&digest)==0&&
-					wget_target_name(&target,".part",&part)==0&&
-						wget_remove_sidecar(&target)==0&&
-						wget_sync_directory(&target)==0&&
-					wget_store_resume(&target,&url,&response,expected,
-							(uint64_t)info.st_size,digest)==0&&
-						renameat(target.dirfd,temporary,target.dirfd,part)==0&&
-						wget_sync_directory(&target)==0)keep_temporary=true;
-				if(!keep_temporary&&part){
-					unlinkat(target.dirfd,part,0);
-					wget_remove_sidecar(&target);
+					wget_target_name(&target,".part",&part)==0){
+					if(wget_store_resume(&target,&url,&response,expected,
+						(uint64_t)info.st_size,digest)==0){
+						checkpoint_validated=true;
+						if(renameat(target.dirfd,temporary,target.dirfd,part)==0&&
+							wget_sync_directory(&target)==0)
+							keep_temporary=true;
+					}
 				}
 				free(part);
 			}else if(close_output){close(output);close_output=false;}
-			errno=saved;net_perror("download");result=1;
+			errno=saved;net_perror("download");
+			result=saved==ECANCELED||wget_cancel_requested(NULL)?130:1;
 		}else if(close_output&&fsync(output)<0){net_perror("output sync");result=1;}
 		if(close_output&&close(output)<0){net_perror("output");result=1;}
 		close_output=false;
+		if(wget_cancel_requested(NULL)&&result==0)result=130;
 		if(!result&&temporary){
 			char*part=NULL;
 			if(wget_target_name(&target,".part",&part)<0){
 				net_perror("resume metadata");result=1;
-			}else if(options->continue_download&&wget_remove_sidecar(&target)<0&&errno!=ENOENT){
-				net_perror("resume metadata");result=1;
 			}else if(renameat2(target.dirfd,temporary,target.dirfd,target.name,
 				RENAME_NOREPLACE)<0||wget_sync_directory(&target)<0){
 				net_perror("publish");result=1;
-			}else unlinkat(target.dirfd,part,0);
+			}else if(options->continue_download&&checkpoint_validated){
+				if(unlinkat(target.dirfd,part,0)<0&&errno!=ENOENT){
+					net_perror("resume metadata");result=1;
+				}else if(wget_remove_sidecar(&target)<0&&errno!=ENOENT){
+					net_perror("resume metadata");result=1;
+				}else if(wget_sync_directory(&target)<0){
+					net_perror("resume metadata");result=1;
+				}
+			}
 			free(part);
 		}
 close:
@@ -1803,6 +1655,7 @@ close:
 		http_connection_close(&connection);
 iteration_done:
 		free(filename),wget_target_free(&target);
+		if(wget_cancel_requested(NULL))result=130;
 		wget_url_free(&url);
 		return result;
 retry_without_range:
@@ -1810,6 +1663,7 @@ retry_without_range:
 		free(reader),http_response_free(&response),free(etag),free(last_modified),
 			free(filename),free(temporary),free(digest),wget_target_free(&target);
 		http_connection_close(&connection);
+		if(wget_cancel_requested(NULL)){result=130;goto iteration_done;}
 		continue;
 	}
 }
@@ -1937,8 +1791,13 @@ int wget_main(int argc,char**argv){
 		net_perror("signal");result=1;goto done;
 	}
 	signals_installed=true;
-	for(int index=optind;index<argc;index++)
-		if(wget_fetch(argv[index],&options,tls)!=0)result=1;
+	for(int index=optind;index<argc;index++){
+		int fetch_result;
+		if(wget_cancel_requested(NULL)){result=130;break;}
+		fetch_result=wget_fetch(argv[index],&options,tls);
+		if(fetch_result!=0)result=fetch_result==130?130:1;
+		if(wget_cancel_requested(NULL)){result=130;break;}
+	}
 	goto done;
 bad_value:
 	net_error("invalid value for option near '%s'",optarg?:"");

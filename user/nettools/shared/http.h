@@ -42,6 +42,8 @@ typedef struct http_address{
 	socklen_t length;
 }http_address;
 
+typedef bool(*http_cancel_fn)(void*userdata);
+
 typedef int(*http_resolver_fn)(const char*host,const char*service,int family,
 	http_address*addresses,size_t*count,void*userdata);
 
@@ -77,6 +79,8 @@ typedef struct http_reader{
 	char line[HTTP_BUFFER_SIZE];
 	size_t offset;
 	size_t length;
+	http_cancel_fn cancelled;
+	void*cancel_userdata;
 }http_reader;
 
 typedef struct http_request{
@@ -135,6 +139,8 @@ extern int http_response_validate(const http_response*response,
 	const http_request*request,bool strict);
 
 extern int http_write_all(int fd,const void*buffer,size_t length);
+extern int http_write_all_cancel(int fd,const void*buffer,size_t length,
+	http_cancel_fn cancelled,void*userdata);
 extern int http_copy_exact(http_reader*reader,int output,uint64_t length);
 extern int http_copy_chunked(http_reader*reader,int output,const http_options*options);
 extern int http_copy_to_eof(http_reader*reader,int output);
