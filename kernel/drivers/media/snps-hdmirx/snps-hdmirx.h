@@ -201,6 +201,13 @@ extern void hdmirx_stop_stream_locked(snps_hdmirx*rx,bool reset_dma);
 extern void hdmirx_state_lock_test_set_hook(
 	void(*hook)(snps_hdmirx*rx,void*data),void*data
 );
+extern int hdmirx_publish_capture(snps_hdmirx*rx,void*capture,dma_addr_t dma,size_t size);
+extern int hdmirx_alloc_capture(snps_hdmirx*rx);
+extern void hdmirx_capture_test_set_hook(
+	void(*hook)(snps_hdmirx*rx,void*capture,dma_addr_t dma,void*data),void*data
+);
+extern void hdmirx_capture_test_set_size(size_t size);
+extern void hdmirx_release_capture(snps_hdmirx*rx);
 extern void hdmirx_dma_format_config(snps_hdmirx*rx);
 extern int hdmirx_start_stream_locked(snps_hdmirx*rx,hdmirx_file*owner);
 extern void hdmirx_program_buffer(snps_hdmirx*rx,unsigned index);

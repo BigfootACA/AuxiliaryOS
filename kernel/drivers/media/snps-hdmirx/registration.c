@@ -167,12 +167,7 @@ static int hdmirx_probe_cleanup(snps_hdmirx*rx){
 		hdmirx_disable_all_interrupts(rx);
 	}
 	if((r=hdmirx_unregister_irqs(rx))!=0)return r;
-	if(rx->capture){
-		dma_free_coherent(rx->dev,rx->capture_size,rx->capture,rx->capture_dma);
-		rx->capture=NULL;
-		rx->capture_dma=UINT64_MAX;
-		rx->capture_size=0;
-	}
+	hdmirx_release_capture(rx);
 	if(rx->index_reserved){
 		hdmirx_release_index(rx->index);
 		rx->index_reserved=false;
@@ -281,12 +276,7 @@ static int snps_hdmirx_remove(device*dev){
 	hdmirx_disable_all_interrupts(rx);
 	mutex_unlock(&rx->control_lock);
 	if((r=hdmirx_unregister_irqs(rx))!=0)return r;
-	if(rx->capture){
-		dma_free_coherent(rx->dev,rx->capture_size,rx->capture,rx->capture_dma);
-		rx->capture=NULL;
-		rx->capture_dma=UINT64_MAX;
-		rx->capture_size=0;
-	}
+	hdmirx_release_capture(rx);
 	if(rx->index_reserved){
 		hdmirx_release_index(rx->index);
 		rx->index_reserved=false;

@@ -2,7 +2,8 @@
 #include"snps-hdmirx.h"
 
 static void hdmirx_mark_signal_change_irq(snps_hdmirx*rx){
-	uintn_t flags,state;
+	uintn_t flags;
+	uintn_t state;
 	flags=spinlock_lock_irqsave(&rx->dma_lock);
 	hdmirx_update(rx,DMA_CONFIG6,HDMIRX_DMA_EN,0);
 	hdmirx_update(rx,DMA_CONFIG4,HDMIRX_DMA_IRQ_MASK,0);
@@ -88,7 +89,8 @@ bool hdmirx_dma_irq(unsigned irq,void*argument){
 	snps_hdmirx*rx=argument;
 	uint32_t status;
 	unsigned next=0;
-	uintn_t flags,state;
+	uintn_t flags;
+	uintn_t state;
 	bool program=false,wake=false;
 	(void)irq;
 	if(unlikely(!rx))return false;
@@ -108,7 +110,8 @@ bool hdmirx_dma_irq(unsigned irq,void*argument){
 		rx->dma_error_latched=true;
 		rx->dma_errors++;
 		rx->pending_valid=false;
-			rx->stream_owner=NULL;
+		rx->completed_valid=false;
+		rx->stream_owner=NULL;
 		spinlock_unlock_irqrestore(&rx->state_lock,state);
 		wake=true;
 	}else{

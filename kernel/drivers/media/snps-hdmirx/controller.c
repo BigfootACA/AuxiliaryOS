@@ -1,6 +1,23 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include"snps-hdmirx.h"
 
+static void(*hdmirx_capture_test_hook)(
+	snps_hdmirx*rx,void*capture,dma_addr_t dma,void*data
+);
+static void*hdmirx_capture_test_data;
+static size_t hdmirx_capture_test_size;
+
+void hdmirx_capture_test_set_hook(
+	void(*hook)(snps_hdmirx*rx,void*capture,dma_addr_t dma,void*data),void*data
+){
+	hdmirx_capture_test_data=data;
+	hdmirx_capture_test_hook=hook;
+}
+
+void hdmirx_capture_test_set_size(size_t size){
+	hdmirx_capture_test_size=size;
+}
+
 static void hdmirx_scdc_init(snps_hdmirx*rx){
 	hdmirx_update(
 		rx,I2C_SLAVE_CONFIG1,
@@ -295,21 +312,60 @@ void hdmirx_dma_format_config(snps_hdmirx*rx){
 	);
 }
 
-static int hdmirx_alloc_capture(snps_hdmirx*rx){
+int hdmirx_publish_capture(snps_hdmirx*rx,void*capture,dma_addr_t dma,size_t size){
 	dma_addr_t last;
-	if(rx->capture)return 0;
-	rx->capture=dma_alloc_coherent(rx->dev,HDMIRX_CAPTURE_SIZE,&rx->capture_dma);
-	if(!rx->capture)return ENOMEM;
-	rx->capture_size=HDMIRX_CAPTURE_SIZE;
-	last=rx->capture_dma+rx->capture_size-1U;
-	if(rx->capture_dma>UINT32_MAX||last>UINT32_MAX||last<rx->capture_dma){
-		dma_free_coherent(rx->dev,rx->capture_size,rx->capture,rx->capture_dma);
-		rx->capture=NULL;
-		rx->capture_dma=UINT64_MAX;
-		rx->capture_size=0;
-		return ERANGE;
+	uintn_t flags;
+	if(unlikely(!rx||!capture||!size))return EINVAL;
+	last=dma+size-1U;
+	if(dma>UINT32_MAX||last>UINT32_MAX||last<dma)return ERANGE;
+	flags=spinlock_lock_irqsave(&rx->state_lock);
+	if(rx->capture){
+		spinlock_unlock_irqrestore(&rx->state_lock,flags);
+		return EALREADY;
 	}
+	rx->capture=capture;
+	rx->capture_dma=dma;
+	rx->capture_size=size;
+	spinlock_unlock_irqrestore(&rx->state_lock,flags);
 	return 0;
+}
+
+int hdmirx_alloc_capture(snps_hdmirx*rx){
+	void*capture;
+	dma_addr_t capture_dma;
+	size_t capture_size=hdmirx_capture_test_size?:HDMIRX_CAPTURE_SIZE;
+	uintn_t flags;
+	int r;
+	flags=spinlock_lock_irqsave(&rx->state_lock);
+	if(rx->capture){
+		spinlock_unlock_irqrestore(&rx->state_lock,flags);
+		return 0;
+	}
+	spinlock_unlock_irqrestore(&rx->state_lock,flags);
+	capture=dma_alloc_coherent(rx->dev,capture_size,&capture_dma);
+	if(!capture)return ENOMEM;
+	if(hdmirx_capture_test_hook)
+		hdmirx_capture_test_hook(rx,capture,capture_dma,hdmirx_capture_test_data);
+	r=hdmirx_publish_capture(rx,capture,capture_dma,capture_size);
+	if(r)dma_free_coherent(rx->dev,capture_size,capture,capture_dma);
+	return r==EALREADY?0:r;
+}
+
+void hdmirx_release_capture(snps_hdmirx*rx){
+	void*capture;
+	dma_addr_t dma;
+	size_t size;
+	uintn_t flags;
+	if(unlikely(!rx))return;
+	flags=spinlock_lock_irqsave(&rx->state_lock);
+	capture=rx->capture;
+	dma=rx->capture_dma;
+	size=rx->capture_size;
+	rx->capture=NULL;
+	rx->capture_dma=UINT64_MAX;
+	rx->capture_size=0;
+	spinlock_unlock_irqrestore(&rx->state_lock,flags);
+	if(capture)dma_free_coherent(rx->dev,size,capture,dma);
 }
 
 void hdmirx_program_buffer(snps_hdmirx*rx,unsigned index){

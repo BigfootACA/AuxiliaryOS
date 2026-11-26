@@ -30,6 +30,23 @@ struct hdmirx_irq_test{
 	bool handled;
 };
 
+struct hdmirx_capture_race{
+	snps_hdmirx*rx;
+	completion first_allocated;
+	completion allow_first;
+	completion release_done;
+	void*first;
+	int first_result;
+};
+
+struct hdmirx_capture_worker{
+	struct hdmirx_capture_race*race;
+};
+
+struct hdmirx_capture_release_worker{
+	struct hdmirx_capture_race*race;
+};
+
 static int hdmirx_hold_control(void*argument){
 	struct hdmirx_lock_holder*holder=argument;
 	holder->result=mutex_lock(holder->lock);
@@ -84,6 +101,31 @@ dispose:
 out:
 	if(domain)(void)irq_domain_remove(domain);
 	return dispatched&&test->handled&&test->in_irq;
+}
+
+static void hdmirx_capture_pause(
+	snps_hdmirx*rx,void*capture,dma_addr_t dma,void*data
+){
+	struct hdmirx_capture_race*race=data;
+	(void)rx;
+	(void)dma;
+	race->first=capture;
+	complete(&race->first_allocated);
+	while(wait_for_completion(&race->allow_first)==EINTR){}
+}
+
+static int hdmirx_capture_alloc_worker(void*argument){
+	struct hdmirx_capture_worker*worker=argument;
+	int r=hdmirx_alloc_capture(worker->race->rx);
+	worker->race->first_result=r;
+	return r;
+}
+
+static int hdmirx_capture_release_worker(void*argument){
+	struct hdmirx_capture_release_worker*worker=argument;
+	hdmirx_release_capture(worker->race->rx);
+	complete(&worker->race->release_done);
+	return 0;
 }
 
 static void check(bool good,const char*message){
@@ -206,6 +248,62 @@ static void test_dma_error_owner(void){
 	mmio_write32(f.regs+DMA_STATUS1,HDMIRX_LOCK_DISABLE_INT);
 	check(hdmirx_dma_irq(0,&f.rx)&&!f.rx.streaming&&!f.rx.stream_owner,
 		"a DMA error stops streaming and clears its owner");
+	fixture_free(&f);
+}
+
+static void test_capture_publication(void){
+	struct hdmirx_test_fixture f;
+	struct hdmirx_capture_race race;
+	struct hdmirx_capture_worker first_worker;
+	struct hdmirx_capture_release_worker release_worker;
+	task*first=NULL,*release=NULL;
+	uintptr_t address=0;
+	bool first_started=false,release_started=false;
+	int first_join=EIO,release_join=EIO;
+	if(!fixture_init(&f)){
+		check(false,"allocate capture publication fixture");
+		return;
+	}
+	f.rx.ready=true;
+	race=(struct hdmirx_capture_race){.rx=&f.rx,.first_result=EIO};
+	completion_init(&race.first_allocated,"hdmirx-capture-first");
+	completion_init(&race.allow_first,"hdmirx-capture-release");
+	completion_init(&race.release_done,"hdmirx-capture-release-done");
+	first_worker=(struct hdmirx_capture_worker){.race=&race};
+	release_worker=(struct hdmirx_capture_release_worker){.race=&race};
+	hdmirx_capture_test_set_size(PAGE_SIZE);
+	hdmirx_capture_test_set_hook(hdmirx_capture_pause,&race);
+	first=task_create_kernel_ex("hdmirx-capture-first",hdmirx_capture_alloc_worker,
+		&first_worker,TASK_PRIORITY_DEFAULT,false);
+	if(first&&!task_start(first)){
+		first_started=true;
+		if(!selftest_wait_completion(&race.first_allocated)){
+			release=task_create_kernel_ex("hdmirx-capture-release",
+				hdmirx_capture_release_worker,&release_worker,
+				TASK_PRIORITY_DEFAULT,false);
+			if(release&&!task_start(release)){
+				release_started=true;
+				if(selftest_wait_completion(&race.release_done))
+					release_started=false;
+			}
+		}
+	}
+	complete(&race.allow_first);
+	if(first_started)first_join=task_join(first,NULL);
+	else if(first)task_free(first);
+	if(release_started)release_join=task_join(release,NULL);
+	else if(release)task_free(release);
+	hdmirx_capture_test_set_hook(NULL,NULL);
+	hdmirx_capture_test_set_size(0);
+	check(!first_join&&!release_join&&race.first&&f.rx.capture==race.first&&
+		race.first_result==0,
+		"production allocation survives a concurrent release race");
+	check(!hdmirx_map(&f.fo,&address,0,PAGE_SIZE,FILE_READ)&&
+		address==(uintptr_t)race.first,
+		"mmap observes the atomically published production allocation");
+	hdmirx_release_capture(&f.rx);
+	check(!f.rx.capture&&!f.rx.capture_size,
+		"clear capture publication before releasing its allocation");
 	fixture_free(&f);
 }
 
@@ -356,6 +454,7 @@ static int hdmirx_selftest(void){
 	test_state_lock_irqsave();
 	test_permissions();
 	test_dma_error_owner();
+	test_capture_publication();
 	test_close_owner();
 	log_info("HDMI RX permissions: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
