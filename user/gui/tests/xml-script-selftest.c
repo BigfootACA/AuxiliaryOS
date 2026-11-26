@@ -1163,6 +1163,34 @@ static void test_property_bridge(lv_obj_t*parent){
 	script_shutdown(&state);script_js.destroy(&state);
 }
 
+static void test_package_rebuild_lifecycle(lv_obj_t*parent){
+	static const char xml[]=
+		"<component><view name=\"root\"><lv_label name=\"label\" "
+		"text=\"package\"/></view></component>";
+	script state={.bus=-1,.restricted=true};
+	aux_lv_script_ui_diag diag;
+	aux_lv_script_ui*ui;
+	unsigned before=lv_obj_get_child_count(parent);
+	check(script_lua.init(&state)==0,
+		"a package rebuild starts its Lua engine");
+	ui=state.engine?load_bridge(&state,parent,xml,"",&diag):NULL;
+	check(ui!=NULL,"a package rebuild creates its script UI");
+	if(ui)aux_lv_script_ui_destroy(ui);
+	script_shutdown(&state);script_lua.destroy(&state);
+	check(state.engine==NULL&&state.bus==-1&&
+		lv_obj_get_child_count(parent)==before,
+		"a package rebuild releases the old UI and Lua engine");
+	ui=NULL;
+	state=(script){.bus=-1,.restricted=true};
+	check(script_lua.init(&state)==0&&
+		(state.engine?((ui=load_bridge(&state,parent,xml,"",&diag))!=NULL):false),
+		"the next package build starts with fresh runtime state");
+	if(ui)aux_lv_script_ui_destroy(ui);
+	script_shutdown(&state);script_lua.destroy(&state);
+	check(lv_obj_get_child_count(parent)==before,
+		"the rebuilt package UI leaves no stale widgets");
+}
+
 static void test_engine_api(
 	lv_obj_t*parent,const script_engine*engine,const char*source,const char*expected,
 	const char*message
@@ -1215,6 +1243,7 @@ int main(void){
 	test_bridge(display,screen);
 	test_close_in_callback(screen);
 	test_property_bridge(screen);
+	test_package_rebuild_lifecycle(screen);
 	test_engine_api(screen,&script_python,
 		"import sys\nsys.call('ui.text', sys.call('ui.find', 'label'), 'py')",
 		"py","MicroPython binds the same native UI API");
