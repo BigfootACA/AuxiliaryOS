@@ -30,6 +30,7 @@ struct mst_fixture {
 	unsigned int service_timeouts,reply_timeouts,ack_timeouts;
 	uint8_t sequence;
 	uint8_t local_slots;
+	uint8_t branch_slots;
 	bool enabled;
 	bool reject_allocation;
 	bool reject_removal;
@@ -103,6 +104,8 @@ static int fixture_reply(struct mst_fixture *fixture)
 	case DISPLAY_DP_MST_CLEAR_PAYLOAD_TABLE:
 		if (!fixture->request.header.broadcast || !fixture->request.header.path)
 			fixture->invalid = true;
+		fixture->clear_requests++;
+		fixture->branch_slots = 0;
 		fixture->response_size = 1;
 		break;
 	case DISPLAY_DP_MST_LINK_ADDRESS:
@@ -1090,8 +1093,13 @@ static int mst_selftest(void)
 	      "retry MST initialization after the branch becomes reachable");
 	check(!display_dp_mst_disable(&fixture->mst) && !fixture->enabled,
 	      "retire the retried MST initialization");
+	fixture->local_slots = 31;
+	fixture->branch_slots = 31;
+	fixture->clear_requests = 0;
 	check(!display_dp_mst_enable(&fixture->mst, false) && fixture->enabled,
 	      "enable MST and clear the real branch payload table");
+	check(!fixture->local_slots && !fixture->branch_slots && fixture->clear_requests,
+	      "clear stale local and branch payload state during enable");
 	check(!display_dp_mst_discover(&fixture->mst) &&
 	      fixture->mst.root.port_count == 3 &&
 	      fixture->mst.root.ports[0].input &&
