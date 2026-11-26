@@ -444,13 +444,13 @@ int qcom_smd_unregister_edge(qcom_smd_edge*edge){
 	free(edge);
 	return 0;
 restore:
-	if(edge->teardown_hook)edge->teardown_hook(edge);
-	if(edge->irq_registered)irq_enable(edge->irq);
 	{
 		uintn_t flags=spinlock_lock_irqsave(&edge->lock);
 		edge->removing=false;
 		spinlock_unlock_irqrestore(&edge->lock,flags);
 	}
+	if(edge->teardown_hook)edge->teardown_hook(edge);
+	if(edge->irq_registered)irq_enable(edge->irq);
 	spinlock_lock(&smd_edges_lock);
 	edge->removing=false;
 	spinlock_unlock(&smd_edges_lock);
