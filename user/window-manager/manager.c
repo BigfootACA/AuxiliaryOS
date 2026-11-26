@@ -293,7 +293,6 @@ static int wm_manager_query_ref(
 	if(target.birth&&window->birth!=target.birth){errno=ESTALE;return -1;}
 	return 0;
 }
-
 /*
  * Frame chrome has no wm_state at hand in every helper, so the Material
  * scheme of the saved theme is kept here and refreshed whenever the shell
@@ -843,33 +842,44 @@ int wm_dispatch_frame_request(wm_state*state,uint32_t type,uint32_t id){
 	}
 }
 
-static bool wm_frame_request_is_snap(uint32_t type){
-	return type>=WM_FRAME_REQUEST_SNAP_LEFT&&
-		type<=WM_FRAME_REQUEST_SNAP_BOTTOM_RIGHT;
+int wm_authorize_window_request(
+	wm_state*state,int32_t owner_pid,const ipcbus_message*message
+){
+	gui_window_manager_window shell;
+	if(!state||!message){errno=EINVAL;return -1;}
+	if(owner_pid==message->tgid||message->tgid==(int32_t)getpid())return 0;
+	if(!state->shell_window_id||gui_window_client_manager_window(
+		&state->manager,WINDOW_QUERY_BY_ID,0,state->shell_window_id,0,&shell
+	)<0){
+		errno=EPERM;
+		return -1;
+	}
+	if(shell.owner_pid==message->tgid)return 0;
+	errno=EPERM;
+	return -1;
 }
 
 static bool wm_frame_request_authorized(
 	wm_state*state,const wm_frame*frame,const ipcbus_message*message
 ){
-	gui_window_manager_window shell;
 	if(!state||!frame||!message)return false;
-	if(frame->owner_pid==message->tgid)return true;
-	/* The manager process itself is a privileged WM caller. */
-	if(message->tgid==(int32_t)getpid())return true;
-	if(!state->shell_window_id||gui_window_client_manager_window(
-		&state->manager,WINDOW_QUERY_BY_ID,0,state->shell_window_id,0,&shell
-	)<0)return false;
-	return shell.owner_pid==message->tgid;
+	return wm_authorize_window_request(state,frame->owner_pid,message)==0;
 }
 
 int wm_dispatch_frame_request_as(
 	wm_state*state,uint32_t type,uint32_t id,const ipcbus_message*message
 ){
 	wm_frame*frame;
+	gui_window_manager_window window;
 	if(!state||!message){errno=EINVAL;return -1;}
-	if(!wm_frame_request_is_snap(type))
-		return wm_dispatch_frame_request(state,type,id);
 	frame=wm_find_frame(state,id);
+	if(!frame&&type==WM_FRAME_REQUEST_MINIMIZE&&state->mobile_layout){
+		if(gui_window_client_manager_window(
+			&state->manager,WINDOW_QUERY_BY_ID,0,id,0,&window
+		)<0)return -1;
+		if(wm_authorize_window_request(state,window.owner_pid,message)<0)return -1;
+		return wm_dispatch_frame_request(state,type,id);
+	}
 	if(!frame){errno=ENOENT;return -1;}
 	if(!wm_frame_request_authorized(state,frame,message)){
 		errno=EPERM;

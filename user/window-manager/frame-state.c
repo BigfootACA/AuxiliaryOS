@@ -230,7 +230,7 @@ void wm_frame_observe_client(
 	border_changed=frame->client_border_width!=client->border_width;
 	if((frame->maximized||frame->snap!=WM_FRAME_SNAP_NONE)&&(
 		border_changed||!wm_frame_geometry_equal(&current,&observed)
-	)){
+	)&&!frame->chrome_pending){
 		frame->maximized=false;
 		frame->snap=WM_FRAME_SNAP_NONE;
 	}
@@ -496,6 +496,8 @@ static int wm_frame_snap_geometry(
 	wm_frame_geometry*target
 ){
 	uint32_t left_width,top_height;
+	uint32_t workarea_top,workarea_bottom;
+	uint64_t outer_height,top_outer,bottom_outer;
 	if(!state||!frame||!target){errno=EINVAL;return -1;}
 	if(snap<WM_FRAME_SNAP_LEFT||snap>WM_FRAME_SNAP_BOTTOM_RIGHT){
 		errno=EINVAL;
@@ -503,7 +505,16 @@ static int wm_frame_snap_geometry(
 	}
 	if(wm_frame_workspace_geometry(state,target)<0)return -1;
 	left_width=target->width/2U;
-	top_height=target->height/2U;
+	wm_state_workarea(state,&workarea_top,&workarea_bottom);
+	outer_height=(uint64_t)state->output_height-workarea_top-workarea_bottom;
+	top_outer=outer_height/2U;
+	bottom_outer=outer_height-top_outer;
+	if(top_outer<WM_TITLEBAR_CLIENT_OFFSET||
+		bottom_outer<WM_TITLEBAR_CLIENT_OFFSET){
+		errno=ENOSPC;
+		return -1;
+	}
+	top_height=(uint32_t)(top_outer-WM_TITLEBAR_CLIENT_OFFSET);
 	switch(snap){
 	case WM_FRAME_SNAP_LEFT:
 		target->width=left_width;
@@ -522,15 +533,21 @@ static int wm_frame_snap_geometry(
 		target->height=top_height;
 		break;
 	case WM_FRAME_SNAP_BOTTOM_LEFT:
-		target->y=wm_coordinate_add(target->y,top_height);
+		target->y=wm_coordinate_add(
+			(int64_t)workarea_top+(int64_t)top_outer,
+			WM_TITLEBAR_CLIENT_OFFSET
+		);
 		target->width=left_width;
-		target->height-=top_height;
+		target->height=(uint32_t)(bottom_outer-WM_TITLEBAR_CLIENT_OFFSET);
 		break;
 	case WM_FRAME_SNAP_BOTTOM_RIGHT:
 		target->x=wm_coordinate_add(target->x,left_width);
-		target->y=wm_coordinate_add(target->y,top_height);
+		target->y=wm_coordinate_add(
+			(int64_t)workarea_top+(int64_t)top_outer,
+			WM_TITLEBAR_CLIENT_OFFSET
+		);
 		target->width-=left_width;
-		target->height-=top_height;
+		target->height=(uint32_t)(bottom_outer-WM_TITLEBAR_CLIENT_OFFSET);
 		break;
 	default:
 		errno=EINVAL;
@@ -557,7 +574,24 @@ typedef struct wm_workarea_frame_state{
 	wm_frame_geometry geometry;
 	wm_frame_geometry normal;
 	bool normal_valid;
+	bool maximized;
+	wm_frame_snap snap;
+	bool chrome_pending;
 }wm_workarea_frame_state;
+
+static bool wm_drop_unfittable_placement(wm_state*state,wm_frame*frame){
+	int saved;
+	if(!frame||(!frame->maximized&&frame->snap==WM_FRAME_SNAP_NONE))return false;
+	frame->maximized=false;
+	frame->snap=WM_FRAME_SNAP_NONE;
+	if(frame->normal_valid&&state){
+		saved=errno;
+		(void)wm_frame_apply_geometry(state,frame,&frame->normal);
+		errno=saved;
+	}
+	frame->chrome_pending=true;
+	return true;
+}
 
 static int wm_reflow_snapped_frames(wm_state*state){
 	wm_workarea_frame_state*frames=NULL;
@@ -577,14 +611,23 @@ static int wm_reflow_snapped_frames(wm_state*state){
 				.geometry=wm_frame_current(frame),
 				.normal=frame->normal,
 				.normal_valid=frame->normal_valid,
+				.maximized=frame->maximized,
+				.snap=frame->snap,
+				.chrome_pending=frame->chrome_pending,
 			};
 		}
 	}
 	for(applied=0;applied<count;applied++){
 		wm_workarea_frame_state*snapshot=&frames[applied];
 		wm_frame_geometry target;
-		if(wm_frame_workarea_geometry(state,snapshot->frame,&target)<0||
-			wm_frame_apply_geometry(state,snapshot->frame,&target)<0)goto rollback;
+		if(wm_frame_workarea_geometry(state,snapshot->frame,&target)<0){
+			if(errno==ENOSPC&&wm_drop_unfittable_placement(state,snapshot->frame))continue;
+			goto rollback;
+		}
+		if(wm_frame_apply_geometry(state,snapshot->frame,&target)<0){
+			if(errno==ENOSPC&&wm_drop_unfittable_placement(state,snapshot->frame))continue;
+			goto rollback;
+		}
 		if(!snapshot->frame->maximized&&snapshot->frame->snap==WM_FRAME_SNAP_NONE)
 			wm_frame_capture_normal(snapshot->frame);
 	}
@@ -597,6 +640,9 @@ rollback:
 		(void)wm_frame_apply_geometry(state,snapshot->frame,&snapshot->geometry);
 		snapshot->frame->normal=snapshot->normal;
 		snapshot->frame->normal_valid=snapshot->normal_valid;
+		snapshot->frame->maximized=snapshot->maximized;
+		snapshot->frame->snap=snapshot->snap;
+		snapshot->frame->chrome_pending=snapshot->chrome_pending;
 	}
 	free(frames);
 	errno=saved;
@@ -622,6 +668,13 @@ static int wm_state_update_workarea(
 	reserved=(uint64_t)effective_top+WM_TITLEBAR_CLIENT_OFFSET+effective_bottom;
 	if(state->output_width<WM_MIN_CLIENT_WIDTH||
 		(uint64_t)state->output_height<reserved+WM_MIN_CLIENT_HEIGHT){
+		if(force){
+			for(size_t index=0;index<state->frame_count;index++){
+				wm_frame*frame=state->frames[index];
+				if(frame&&frame->alive)(void)wm_drop_unfittable_placement(state,frame);
+			}
+			return 0;
+		}
 		errno=ENOSPC;
 		return -1;
 	}
@@ -643,6 +696,9 @@ static int wm_state_update_workarea(
 				.geometry=wm_frame_current(frame),
 				.normal=frame->normal,
 				.normal_valid=frame->normal_valid,
+				.maximized=frame->maximized,
+				.snap=frame->snap,
+				.chrome_pending=frame->chrome_pending,
 			};
 		}
 		old_top=state->workarea_top;
@@ -655,8 +711,14 @@ static int wm_state_update_workarea(
 			wm_frame_geometry target;
 			wm_frame*frame=frames[applied].frame;
 			if(wm_tablet_split_contains(state,frame->client_id))continue;
-			if(wm_frame_workarea_geometry(state,frame,&target)<0||
-				wm_frame_apply_geometry(state,frame,&target)<0)goto rollback_frames;
+			if(wm_frame_workarea_geometry(state,frame,&target)<0){
+				if(errno==ENOSPC&&wm_drop_unfittable_placement(state,frame))continue;
+				goto rollback_frames;
+			}
+			if(wm_frame_apply_geometry(state,frame,&target)<0){
+				if(errno==ENOSPC&&wm_drop_unfittable_placement(state,frame))continue;
+				goto rollback_frames;
+			}
 			if(!frame->maximized&&frame->snap==WM_FRAME_SNAP_NONE)
 				wm_frame_capture_normal(frame);
 		}
@@ -673,6 +735,9 @@ static int wm_state_update_workarea(
 			(void)wm_frame_apply_geometry(state,snapshot->frame,&snapshot->geometry);
 			snapshot->frame->normal=snapshot->normal;
 			snapshot->frame->normal_valid=snapshot->normal_valid;
+			snapshot->frame->maximized=snapshot->maximized;
+			snapshot->frame->snap=snapshot->snap;
+			snapshot->frame->chrome_pending=snapshot->chrome_pending;
 		}
 		free(frames);
 		errno=saved;

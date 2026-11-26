@@ -3541,7 +3541,7 @@ static void test_frame_request_dispatch(void){
 	check(wm_dispatch_frame_request(
 		&state,WM_FRAME_REQUEST_SNAP_BOTTOM_RIGHT,11
 	)==0&&mock.count>=2&&frame.snap==WM_FRAME_SNAP_BOTTOM_RIGHT&&
-		frame.client_x==400&&frame.client_y==284,
+		frame.client_x==400&&frame.client_y==300,
 		"client identifiers dispatch bottom-right quarter placement");
 	memset(&mock,0,sizeof(mock));
 	check(wm_dispatch_frame_request(
@@ -3585,6 +3585,24 @@ static void test_frame_request_authorization(void){
 		&state,WM_FRAME_REQUEST_SNAP_LEFT,11,&message
 	)<0&&errno==EPERM&&!mock.count&&frame.snap==WM_FRAME_SNAP_NONE,
 		"an unrelated application cannot snap another process's window");
+	errno=0;
+	check(wm_dispatch_frame_request_as(
+		&state,WM_FRAME_REQUEST_MINIMIZE,11,&message
+	)<0&&errno==EPERM&&!mock.count,
+		"an unrelated application cannot minimize another process's window");
+	errno=0;
+	check(wm_dispatch_frame_request_as(
+		&state,WM_FRAME_REQUEST_TOGGLE_MAXIMIZE,11,&message
+	)<0&&errno==EPERM&&!mock.count,
+		"an unrelated application cannot maximize another process's window");
+	errno=0;
+	check(wm_dispatch_frame_request_as(
+		&state,WM_FRAME_REQUEST_RESTORE_OR_MINIMIZE,11,&message
+	)<0&&errno==EPERM&&!mock.count,
+		"an unrelated application cannot restore another process's window");
+	errno=0;
+	check(wm_authorize_window_request(&state,100,&message)<0&&errno==EPERM,
+		"the common window request gate rejects a foreign work-area caller");
 	message.tgid=100;
 	check(wm_dispatch_frame_request_as(
 		&state,WM_FRAME_REQUEST_SNAP_LEFT,11,&message
@@ -3600,7 +3618,7 @@ static void test_frame_request_authorization(void){
 		"the window manager process can snap a client window");
 }
 
-static void test_output_reflow(void){
+static void test_snap_output_reflow(void){
 	static wm_state state;
 	static wm_action_mock mock;
 	wm_frame frame={
@@ -3684,6 +3702,60 @@ static void test_output_reflow(void){
 		frame.client_x==0&&
 		frame.client_y==84&&frame.client_width==396&&frame.client_height==432,
 		"work-area changes reflow an existing half snap");
+
+	wm_mock_state_init(&state,&mock);
+	state.output_width=800;
+	state.output_height=600;
+	state.frames=frames;
+	state.frame_count=1;
+	frame=(wm_frame){
+		.client_id=11,.frame_id=22,.client_x=100,.client_y=120,
+		.client_width=400,.client_height=300,.client_border_width=WM_BORDER_WIDTH,
+		.visible=true,.alive=true,
+	};
+	check(wm_frame_toggle_snap(&state,&frame,WM_FRAME_SNAP_LEFT)==0,
+		"a small-workspace fallback starts from a snapped window");
+	state.output_width=100;
+	state.output_height=100;
+	memset(&mock,0,sizeof(mock));
+	check(wm_state_reflow_frames(&state)==0&&
+		frame.snap==WM_FRAME_SNAP_NONE&&!frame.maximized,
+		"an output too small for a snap clears placement without stopping the manager");
+	frame.snap=WM_FRAME_SNAP_LEFT;
+	memset(&mock,0,sizeof(mock));
+	check(wm_state_reflow_output(&state)==0&&
+		frame.snap==WM_FRAME_SNAP_NONE&&!frame.maximized,
+		"output refresh degrades an unfittable snap without stopping the manager");
+
+	shell_prefs_set_ui_dpi(SHELL_PREFS_DPI_DEFAULT);
+	wm_mock_state_init(&state,&mock);
+	shell_prefs_init(&state.prefs);
+	state.output_width=800;
+	state.output_height=600;
+	state.frames=frames;
+	state.frame_count=1;
+	frame=(wm_frame){
+		.client_id=11,.frame_id=22,.client_x=100,.client_y=120,
+		.client_width=400,.client_height=300,.client_border_width=WM_BORDER_WIDTH,
+		.visible=true,.alive=true,
+	};
+	check(wm_frame_toggle_snap(&state,&frame,WM_FRAME_SNAP_LEFT)==0,
+		"DPI reflow starts from a snapped window");
+	memset(&mock,0,sizeof(mock));
+	state.prefs.dpi=SHELL_PREFS_DPI_DEFAULT*2U;
+	wm_state_apply_layout(&state);
+	check(wm_state_reflow_output(&state)==0&&frame.snap==WM_FRAME_SNAP_LEFT,
+		"DPI changes preserve snap state through output reflow");
+	{
+		gui_window_manager_window stale={
+			.x=17,.y=99,.width=100,.height=100,
+			.border_width=WM_BORDER_WIDTH,
+		};
+		wm_frame_observe_client(&state,&frame,&stale);
+		check(frame.snap==WM_FRAME_SNAP_LEFT,
+			"the first post-DPI synchronization cannot clear a pending snap");
+	}
+	shell_prefs_set_ui_dpi(SHELL_PREFS_DPI_DEFAULT);
 }
 
 static void test_border_input(void){
@@ -3903,18 +3975,19 @@ static void test_snap_placement(void){
 	memset(&mock,0,sizeof(mock));
 	check(wm_frame_toggle_snap(&state,&frame,WM_FRAME_SNAP_TOP_LEFT)==0&&
 		mock.count==4&&wm_mock_resize(&mock,0,22,400,WM_TITLEBAR_HEIGHT)&&
-		wm_mock_resize(&mock,1,11,396,208)&&
+		wm_mock_resize(&mock,1,11,396,192)&&
 		wm_mock_move(&mock,2,22,0,40)&&wm_mock_move(&mock,3,11,0,72)&&
 		frame.snap==WM_FRAME_SNAP_TOP_LEFT&&frame.normal.x==100&&
-		frame.normal.y==120,
-		"top-left snap fits a decorated window into one quarter of the workspace");
+		frame.normal.y==120&&
+		frame.client_y-WM_TITLEBAR_CLIENT_OFFSET==WM_DESKTOP_PANEL_HEIGHT,
+		"top-left snap splits the workspace in frame coordinates");
 	memset(&mock,0,sizeof(mock));
 	check(wm_frame_toggle_snap(&state,&frame,WM_FRAME_SNAP_BOTTOM_RIGHT)==0&&
 		mock.count==4&&wm_mock_resize(&mock,0,22,401,WM_TITLEBAR_HEIGHT)&&
-		wm_mock_resize(&mock,1,11,397,208)&&
-		wm_mock_move(&mock,2,22,400,252)&&wm_mock_move(&mock,3,11,400,284)&&
+		wm_mock_resize(&mock,1,11,397,192)&&
+		wm_mock_move(&mock,2,22,400,268)&&wm_mock_move(&mock,3,11,400,300)&&
 		frame.snap==WM_FRAME_SNAP_BOTTOM_RIGHT&&frame.normal.x==100,
-		"bottom-right snap keeps the odd half-width remainder");
+		"bottom-right snap keeps the odd half-width remainder without titlebar overlap");
 	memset(&mock,0,sizeof(mock));
 	check(wm_frame_toggle_snap(&state,&frame,WM_FRAME_SNAP_BOTTOM_RIGHT)==0&&
 		mock.count==4&&frame.snap==WM_FRAME_SNAP_NONE&&frame.client_x==100&&
@@ -3973,7 +4046,7 @@ static void test_drag_edge_placement(void){
 	check(wm_frame_snap_at_edge(&state,&frame,0,0)==1&&mock.count==4&&
 		frame.snap==WM_FRAME_SNAP_TOP_LEFT&&!frame.maximized&&
 		frame.client_x==0&&frame.client_y==72&&frame.client_width==396&&
-		frame.client_height==208,
+		frame.client_height==192,
 		"drag placement snaps the top-left output corner to a quarter workspace");
 	check(wm_frame_restore_placement(&state,&frame)==0,
 		"top edge placement restores before layout policy checks");
@@ -3987,14 +4060,14 @@ static void test_drag_edge_placement(void){
 	memset(&mock,0,sizeof(mock));
 	check(wm_frame_snap_at_edge(&state,&frame,0,599)==1&&mock.count==4&&
 		frame.snap==WM_FRAME_SNAP_BOTTOM_LEFT&&frame.client_x==0&&
-		frame.client_y==284&&frame.client_width==396&&frame.client_height==208,
+		frame.client_y==300&&frame.client_width==396&&frame.client_height==192,
 		"drag placement snaps the bottom-left output corner to a quarter workspace");
 	check(wm_frame_restore_placement(&state,&frame)==0,
 		"bottom-left placement restores before the final corner");
 	memset(&mock,0,sizeof(mock));
 	check(wm_frame_snap_at_edge(&state,&frame,800,599)==1&&mock.count==4&&
 		frame.snap==WM_FRAME_SNAP_BOTTOM_RIGHT&&frame.client_x==400&&
-		frame.client_y==284&&frame.client_width==397&&frame.client_height==208,
+		frame.client_y==300&&frame.client_width==397&&frame.client_height==192,
 		"drag placement snaps the bottom-right corner to a quarter workspace");
 	check(wm_frame_restore_placement(&state,&frame)==0,
 		"bottom-right placement restores before the top edge");
@@ -4056,7 +4129,7 @@ static void test_snap_shortcuts(void){
 	event.input.input_code=KEY_UP;
 	check(wm_handle_global_key(&state,&event)==0&&mock.count>=2&&
 		frame.snap==WM_FRAME_SNAP_TOP_LEFT&&frame.client_x==0&&
-		frame.client_y==72&&frame.client_height==208,
+		frame.client_y==72&&frame.client_height==192,
 		"Meta+Up after a left snap selects the top-left quarter");
 	check(wm_frame_restore_placement(&state,&frame)==0,
 		"shortcut quarter placement restores its floating geometry");
@@ -4070,7 +4143,7 @@ static void test_snap_shortcuts(void){
 	event.input.input_code=KEY_DOWN;
 	check(wm_handle_global_key(&state,&event)==0&&mock.count==4&&
 		frame.snap==WM_FRAME_SNAP_BOTTOM_RIGHT&&frame.client_x==400&&
-		frame.client_y==284&&frame.client_height==208,
+		frame.client_y==300&&frame.client_height==192,
 		"Meta+Down after a right snap selects the bottom-right quarter");
 	check(wm_frame_restore_placement(&state,&frame)==0,
 		"shortcut bottom quarter restores its floating geometry");
@@ -6314,7 +6387,7 @@ int main(int argc,char**argv){
 	test_snap_placement();
 	test_drag_edge_placement();
 	test_snap_shortcuts();
-	test_output_reflow();
+	test_snap_output_reflow();
 	test_maximize_rollback();
 	test_nested_transient_geometry();
 	test_nested_transient_cleanup();

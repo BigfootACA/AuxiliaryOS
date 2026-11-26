@@ -644,6 +644,9 @@ extern int wm_dispatch_frame_request(wm_state*state,uint32_t type,uint32_t id);
 extern int wm_dispatch_frame_request_as(
 	wm_state*state,uint32_t type,uint32_t id,const ipcbus_message*message
 );
+extern int wm_authorize_window_request(
+	wm_state*state,int32_t owner_pid,const ipcbus_message*message
+);
 extern int wm_state_reflow_frames(wm_state*state);
 extern int wm_frame_compute_geometry(
 	const gui_window_manager_window*client,int64_t*fx,int64_t*fy,
