@@ -38,6 +38,7 @@
 #define EFI_NET_FRAGMENT_MAX 16U
 #define EFI_NET_ETH_HEADER 14U
 #define EFI_NET_WORKER_IDLE_MS 10U
+#define EFI_NET_IP6_NOTIFY_MS 100U
 
 typedef enum efi_net_method{
 	EFI_NET_SNP_START,
@@ -302,6 +303,8 @@ typedef struct efi_net_nic{
 	size_t dns_count;
 	efi_net_notify notify[efi_ip4_config2_data_type_maximum];
 	list*ip6_notify[efi_ip6_config_maximum];
+	uint64_t ip6_signature[efi_ip6_config_maximum];
+	bool ip6_signature_valid[efi_ip6_config_maximum];
 	uint16_t vlan_id[EFI_NET_VLAN_MAX];
 	uint8_t vlan_priority[EFI_NET_VLAN_MAX];
 	bool vlan_owned[EFI_NET_VLAN_MAX];
@@ -330,6 +333,7 @@ typedef struct efi_net_state{
 	bool worker_present;
 	bool worker_stopping;
 	bool worker_pending;
+	unsigned ip6_notify_count;
 }efi_net_state;
 
 extern void efi_net_nic_destroy(efi_domain*domain,efi_net_state*state,efi_net_nic*nic);
@@ -351,6 +355,7 @@ extern efi_status efi_net_snp(efi_domain*domain,efi_net_nic*nic,unsigned method,
 extern efi_status efi_net_adapter(efi_domain*domain,efi_net_nic*nic,unsigned method,const uint64_t*args);
 extern efi_status efi_net_config(efi_domain*domain,efi_net_nic*nic,unsigned method,const uint64_t*args);
 extern efi_status efi_net_ip6_config(efi_domain*domain,efi_net_nic*nic,unsigned method,const uint64_t*args);
+extern void efi_net_ip6_config_refresh(efi_domain*domain,efi_net_nic*nic);
 extern efi_status efi_net_ip4(efi_domain*domain,efi_net_child*child,unsigned method,const uint64_t*args);
 extern efi_status efi_net_udp4(efi_domain*domain,efi_net_child*child,unsigned method,const uint64_t*args);
 extern efi_status efi_net_tcp4(efi_domain*domain,efi_net_child*child,unsigned method,const uint64_t*args);

@@ -83,7 +83,8 @@ static unsigned notify_count(efi_net_state*state){
 	mutex_lock_uninterruptible(&state->lock);
 	for(list*l=list_first(state->nics);l;l=list_next(l)){
 		container_val(nic,l,efi_net_nic,node);
-		for(size_t i=0;i<efi_ip6_config_maximum;i++)count+=list_count(nic->ip6_notify[i]);
+		for(size_t i=0;i<efi_ip6_config_maximum;i++)
+			if(nic->ip6_notify[i])count+=list_count(nic->ip6_notify[i]);
 	}
 	mutex_unlock(&state->lock);
 	return count;

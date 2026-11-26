@@ -160,6 +160,93 @@ static efi_status read_view(efi_net_nic*nic,ipv6_interface_view*view){
 	return efi_net_errno(r);
 }
 
+static uint64_t signature_start(efi_ip6_config_data_type type){
+	return UINT64_C(0xcbf29ce484222325)^type;
+}
+
+static uint64_t signature_bytes(uint64_t hash,const void*data,size_t size){
+	const uint8_t*bytes=data;
+	for(size_t i=0;i<size;i++)hash=(hash^bytes[i])*UINT64_C(0x100000001b3);
+	return hash;
+}
+
+static bool config_signature(efi_net_nic*nic,efi_ip6_config_data_type type,uint64_t*signature){
+	uint64_t hash=signature_start(type);
+	if(type==efi_ip6_config_interface){
+		ip6_interface_lists*lists=malloc(sizeof(*lists));
+		if(!lists)return false;
+		ipv6_interface_view view={
+			.addresses=lists->addresses,.address_capacity=ARRAY_SIZE(lists->addresses),
+			.routes=lists->routes,.route_capacity=ARRAY_SIZE(lists->routes),
+		};
+		efi_status status=read_view(nic,&view);
+		if(status!=EFI_SUCCESS){
+			free(lists);
+			return false;
+		}
+		hash=signature_bytes(hash,nic->name,sizeof(nic->name));
+		hash=signature_bytes(hash,&nic->mode.if_type,sizeof(nic->mode.if_type));
+		hash=signature_bytes(hash,nic->mac,sizeof(nic->mac));
+		hash=signature_bytes(hash,&view.address_count,sizeof(view.address_count));
+		for(size_t i=0;i<view.address_count&&i<view.address_capacity;i++){
+			hash=signature_bytes(hash,&lists->addresses[i].address,sizeof(lists->addresses[i].address));
+			hash=signature_bytes(hash,&lists->addresses[i].prefix_length,sizeof(lists->addresses[i].prefix_length));
+		}
+		hash=signature_bytes(hash,&view.route_count,sizeof(view.route_count));
+		for(size_t i=0;i<view.route_count&&i<view.route_capacity;i++){
+			hash=signature_bytes(hash,&lists->routes[i].gateway,sizeof(lists->routes[i].gateway));
+			hash=signature_bytes(hash,&lists->routes[i].destination,sizeof(lists->routes[i].destination));
+			hash=signature_bytes(hash,&lists->routes[i].prefix_length,sizeof(lists->routes[i].prefix_length));
+		}
+		free(lists);
+		*signature=hash;
+		return true;
+	}
+	if(type==efi_ip6_config_dns_server){
+		struct in6_addr servers[IPV6_DNS_MAX];
+		ipv6_interface_view view={.dns=servers,.dns_capacity=ARRAY_SIZE(servers)};
+		if(read_view(nic,&view)!=EFI_SUCCESS)return false;
+		hash=signature_bytes(hash,&view.dns_count,sizeof(view.dns_count));
+		for(size_t i=0;i<view.dns_count&&i<view.dns_capacity;i++)
+			hash=signature_bytes(hash,&servers[i],sizeof(servers[i]));
+		*signature=hash;
+		return true;
+	}
+	if(type==efi_ip6_config_policy||type==efi_ip6_config_dup_addr_detect_transmits){
+		ipv6_interface_view view={0};
+		if(read_view(nic,&view)!=EFI_SUCCESS)return false;
+		if(type==efi_ip6_config_policy)hash=signature_bytes(hash,&view.automatic,sizeof(view.automatic));
+		else hash=signature_bytes(hash,&view.dad_transmits,sizeof(view.dad_transmits));
+		*signature=hash;
+		return true;
+	}
+	*signature=hash;
+	return true;
+}
+
+static void config_signal(efi_domain*domain,efi_net_nic*nic,efi_ip6_config_data_type type){
+	for(list*l=list_first(nic->ip6_notify[type]);l;l=list_next(l)){
+		container_val(notify,l,efi_net_ip6_notify,node);
+		if(notify->event)(void)efi_event_signal_pin(domain,notify->event);
+	}
+}
+
+void efi_net_ip6_config_refresh(efi_domain*domain,efi_net_nic*nic){
+	for(unsigned type=0;type<efi_ip6_config_maximum;type++){
+		if(!nic->ip6_notify[type])continue;
+		uint64_t signature;
+		if(!config_signature(nic,type,&signature))continue;
+		if(!nic->ip6_signature_valid[type]){
+			nic->ip6_signature[type]=signature;
+			nic->ip6_signature_valid[type]=true;
+			continue;
+		}
+		if(nic->ip6_signature[type]==signature)continue;
+		nic->ip6_signature[type]=signature;
+		config_signal(domain,nic,type);
+	}
+}
+
 static efi_status interface_info(efi_domain*domain,efi_net_nic*nic,const ip6_config_output*out){
 	ip6_interface_lists*lists=malloc(sizeof(*lists));
 	if(!lists)return EFI_OUT_OF_RESOURCES;
@@ -282,6 +369,9 @@ static efi_status config_register(efi_domain*domain,efi_net_nic*nic,const uint64
 	}
 	notify->handle=args[2];
 	list_obj_add(&nic->ip6_notify[args[1]],&notify->node);
+	nic->ip6_signature_valid[args[1]]=config_signature(nic,args[1],&nic->ip6_signature[args[1]]);
+	__atomic_add_fetch(&nic->state->ip6_notify_count,1,__ATOMIC_RELEASE);
+	efi_net_wake(nic->state);
 	return EFI_SUCCESS;
 }
 
@@ -295,6 +385,8 @@ static efi_status config_unregister(efi_domain*domain,efi_net_nic*nic,const uint
 		list_obj_strip(&nic->ip6_notify[args[1]],&notify->node);
 		efi_event_release(domain,notify->event);
 		free(notify);
+		if(nic->state->ip6_notify_count)
+			__atomic_sub_fetch(&nic->state->ip6_notify_count,1,__ATOMIC_RELEASE);
 		return EFI_SUCCESS;
 	}
 	return EFI_NOT_FOUND;

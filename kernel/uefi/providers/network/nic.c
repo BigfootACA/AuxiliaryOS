@@ -570,6 +570,7 @@ void efi_net_nic_put(efi_domain*domain,efi_net_state*state,efi_net_nic*nic){
 			list_obj_strip(&nic->ip6_notify[i],&notify->node);
 			efi_event_release(domain,notify->event);
 			free(notify);
+			__atomic_sub_fetch(&nic->state->ip6_notify_count,1,__ATOMIC_RELEASE);
 		}
 	}
 	if(nic->handle)efi_protocol_remove_handle(domain,nic->handle);
@@ -837,6 +838,7 @@ bool efi_net_process(efi_net_state*state){
 	mutex_lock_uninterruptible(&state->lock);
 	if(!state->quiescing)for(list*l=list_first(state->nics);l;l=list_next(l)){
 		container_val(nic,l,efi_net_nic,node);
+		efi_net_ip6_config_refresh(state->domain,nic);
 		for(list*c=list_first(nic->children);c;c=list_next(c)){
 			container_val(child,c,efi_net_child,node);
 			child_pump_one(child);
@@ -868,9 +870,11 @@ static int network_worker(void*context){
 	for(;;){
 		uintn_t flags=spinlock_lock_irqsave(&state->worker_lock);
 		while(!state->worker_stopping&&!state->worker_pending&&efi_event_live(domain)){
+			unsigned idle=retry?EFI_NET_WORKER_IDLE_MS:
+				(__atomic_load_n(&state->ip6_notify_count,__ATOMIC_ACQUIRE)?EFI_NET_IP6_NOTIFY_MS:0);
 			int r=sched_handoff_wait(
 				&state->worker_wait,&state->worker_lock,&flags,
-				retry?EFI_NET_WORKER_IDLE_MS:0
+				idle
 			);
 			if(r==ETIMEDOUT)break;
 			if(r){
