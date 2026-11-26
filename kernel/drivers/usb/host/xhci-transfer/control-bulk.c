@@ -261,7 +261,7 @@ int xhci_submit_urb(usb_hcd*hcd,usb_urb*urb){
 	bool reconfigure;
 	int r;
 	if(unlikely(!xhci||!xdev||!__atomic_load_n(&xhci->running,__ATOMIC_ACQUIRE)||
-		__atomic_load_n(&xhci->submissions_blocked,__ATOMIC_ACQUIRE)))RET(ENODEV);
+		__atomic_load_n(&xhci->submissions_blocked, __ATOMIC_ACQUIRE)))RET(ENODEV);
 	dci=urb->type==USB_TRANSFER_CONTROL?1:
 		(uint8_t)((urb->endpoint_address&USB_ENDPOINT_NUMBER_MASK)*2U+!!(urb->endpoint_address&USB_DIR_IN));
 	if(dci>=XHCI_MAX_ENDPOINT_CONTEXTS)RET(EINVAL);
@@ -280,7 +280,8 @@ int xhci_submit_urb(usb_hcd*hcd,usb_urb*urb){
 		if(extra&&extra!=dci)locked=2;
 	}
 	/* A preceding request may have quarantined this endpoint while we waited. */
-	if(!__atomic_load_n(&xhci->running,__ATOMIC_ACQUIRE))r=ENODEV;
+	if(!__atomic_load_n(&xhci->running,__ATOMIC_ACQUIRE)||
+		__atomic_load_n(&xhci->submissions_blocked, __ATOMIC_ACQUIRE))r=ENODEV;
 	else if(urb->type==USB_TRANSFER_CONTROL)r=submit_control(xhci,xdev,urb);
 	else if(urb->type==USB_TRANSFER_ISOCHRONOUS)r=xhci_submit_isochronous(xhci,xdev,urb);
 	else if(urb->type==USB_TRANSFER_BULK||urb->type==USB_TRANSFER_INTERRUPT)r=submit_normal(xhci,xdev,urb);
