@@ -426,7 +426,7 @@ static intn_t task_execve_common(
 	size_t cmdline_len=0;
 	const char*base;
 	exec_image image={0};
-	mm_struct*old,*mm=NULL;
+	mm_struct*old,*mm=NULL,*exec_lock_mm=NULL;
 	nsproxy*exec_namespaces=NULL;
 	fd_table*exec_files=NULL;
 	signal_handlers*exec_handlers=NULL;
@@ -436,6 +436,11 @@ static intn_t task_execve_common(
 		if(opened)file_unref(opened);
 		return -EINVAL;
 	}
+	if(unlikely((r=mutex_lock(&t->mm->exec_lock))!=0)){
+		if(opened)file_unref(opened);
+		return -r;
+	}
+	exec_lock_mm=t->mm;
 	/*
 	 * Decided before the image is loaded and before its threads end: what it
 	 * is told of its ids is what it gets, and an image run in a process that
@@ -514,6 +519,8 @@ static intn_t task_execve_common(
 	old_environ=t->environ;
 	t->environ=environ;
 	sched_lock_release();
+	mutex_unlock(&exec_lock_mm->exec_lock);
+	exec_lock_mm=NULL;
 	t->user_entry=image.entry;
 	t->user_stack=image.stack;
 	t->user_tls=0;
@@ -544,6 +551,7 @@ static intn_t task_execve_common(
 #endif
 fail:
 	if(creds_ready)security_cred_abort(&next_creds);
+	if(exec_lock_mm)mutex_unlock(&exec_lock_mm->exec_lock);
 	nsproxy_put(exec_namespaces);
 	free(cmdline);
 	task_environment_put(environ);

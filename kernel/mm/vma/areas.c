@@ -227,6 +227,7 @@ mm_struct*mm_new(void){
 	mm_struct*mm;
 	if(unlikely(!(mm=zalloc(sizeof(mm_struct)))))EPRET(ENOMEM);
 	mm->lock=(spinlock)spinlock_initiator;
+	mutex_init(&mm->exec_lock,"mm-exec");
 	mm->id=__atomic_add_fetch(&mm_id_next,1,__ATOMIC_RELAXED);
 	mm->refcnt=1;
 	mm->object_refs=1;

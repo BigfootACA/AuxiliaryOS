@@ -26,6 +26,7 @@
 #include<avltree.h>
 #include<hashmap.h>
 #include<kernel/core/spinlock.h>
+#include<kernel/task/sync.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/mm/pinned.h>
 #ifdef __cplusplus
@@ -158,6 +159,8 @@ struct mm_struct{
 	/* Pointer hints only, under lock; bounds/protection remain live. */
 	vm_area*lookup_areas[2];
 	spinlock lock;
+	/* Serializes exec commits among threads sharing this address space. */
+	mutex exec_lock;
 	int refcnt;
 	/* Object-only holds do not postpone release of the source page tables. */
 	unsigned object_refs;

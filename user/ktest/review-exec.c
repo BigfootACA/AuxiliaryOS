@@ -27,6 +27,8 @@ extern int __clone(
 #define check ktest_check
 #define EXEC_FILES_PATH "/tmp/ktest-review-exec-files"
 #define EXEC_PID_PATH "/tmp/ktest-review-exec-pid"
+#define EXEC_RACE_A "/tmp/ktest-review-exec-race-a"
+#define EXEC_RACE_B "/tmp/ktest-review-exec-race-b"
 
 struct exec_pid_fds{
 	int ready[2];
@@ -46,7 +48,7 @@ static int reap_child_timeout(pid_t pid,int*status,unsigned timeout_ms){
 	for(unsigned elapsed=0;elapsed<timeout_ms;elapsed+=10){
 		pid_t done=waitpid(pid,status,WNOHANG);
 		if(done==pid)return 0;
-		if(done<0)return -1;
+		if(done<0&&errno!=EINTR)return -1;
 		nanosleep(&pause,NULL);
 	}
 	return -1;
@@ -263,6 +265,16 @@ int review_exec_pid_after(const char*file,const char*ready_text){
 	close(fd);
 	if(write(ready,"r",1)!=1)return 4;
 	close(ready);
+	nanosleep(&pause,NULL);
+	return 0;
+}
+
+int review_exec_race_after(const char*file){
+	uint32_t ids[2]={getpid(),exec_tid()};
+	struct timespec pause={.tv_sec=2};
+	int fd=open(file,O_WRONLY|O_CREAT|O_TRUNC,0600);
+	if(fd<0||write(fd,ids,sizeof(ids))!=(ssize_t)sizeof(ids))return 1;
+	close(fd);
 	nanosleep(&pause,NULL);
 	return 0;
 }
@@ -573,4 +585,110 @@ void test_review_exec_pid(void){
 		"waitid follows a pidfd across non-leader exec");
 	run_exec_probe(exec_double_parent,
 		"pidfds follow two non-leader exec successors");
+}
+
+struct exec_race_state{
+	volatile int start;
+	volatile int ready;
+};
+
+struct exec_race_arg{
+	struct exec_race_state*state;
+	int marker;
+};
+
+static int exec_race_thread(void*argument){
+	struct exec_race_arg*arg=argument;
+	struct exec_race_state*state=arg->state;
+	char*argv[4];
+	__atomic_add_fetch(&state->ready,1,__ATOMIC_SEQ_CST);
+	while(!__atomic_load_n(&state->start,__ATOMIC_ACQUIRE))sched_yield();
+	argv[0]="ktest";
+	argv[1]="--review-exec-race-after";
+	argv[2]=arg->marker?EXEC_RACE_B:EXEC_RACE_A;
+	argv[3]=NULL;
+	execve("/usr/bin/ktest",argv,environ);
+	return 7;
+}
+
+static int exec_race_child(void){
+	static char stack_a[65536],stack_b[65536];
+	struct exec_race_state state={0};
+	struct exec_race_arg arg_a={&state,0},arg_b={&state,1};
+	pid_t first,second;
+	first=__clone(exec_race_thread,stack_a+sizeof(stack_a),
+		CLONE_VM|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD,
+		&arg_a,NULL,NULL,NULL);
+	second=__clone(exec_race_thread,stack_b+sizeof(stack_b),
+		CLONE_VM|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD,
+		&arg_b,NULL,NULL,NULL);
+	if(first<0||second<0)return 8;
+	while(__atomic_load_n(&state.ready,__ATOMIC_ACQUIRE)<2)sched_yield();
+	__atomic_store_n(&state.start,1,__ATOMIC_RELEASE);
+	for(;;)pause();
+}
+
+static bool exec_race_read(const char*path,uint32_t ids[2]){
+	int fd=open(path,O_RDONLY);
+	bool ok=false;
+	if(fd>=0&&read(fd,ids,sizeof(uint32_t)*2)==(ssize_t)(sizeof(uint32_t)*2))
+		ok=true;
+	if(fd>=0)close(fd);
+	return ok;
+}
+
+static int exec_race_parent(void){
+	struct pollfd event;
+	uint32_t ids_a[2]={0},ids_b[2]={0};
+	int go[2]={-1,-1},pidfd=-1,status=0,result=0;
+	bool a,b,owner=false,exited=false;
+	pid_t child;
+	char byte;
+	(void)unlink(EXEC_RACE_A);
+	(void)unlink(EXEC_RACE_B);
+	if(pipe(go))return 2;
+	child=fork();
+	if(child<0)return 3;
+	if(!child){
+		close(go[1]);
+		if(read(go[0],&byte,1)!=1)_exit(4);
+		close(go[0]);
+		_exit(exec_race_child());
+	}
+	close(go[0]);
+	pidfd=pidfd_open(child,0);
+	if(pidfd<0||write(go[1],"g",1)!=1){result=5;goto out;}
+	close(go[1]);go[1]=-1;
+	event=(struct pollfd){.fd=pidfd,.events=POLLIN};
+	if(poll(&event,1,15000)!=1||!(event.revents&POLLIN)){
+		result=6;
+		goto out;
+	}
+	if(waitpid(child,&status,WNOHANG)==child&&WIFEXITED(status)&&
+		WEXITSTATUS(status)==0)exited=true;
+	a=exec_race_read(EXEC_RACE_A,ids_a);
+	b=exec_race_read(EXEC_RACE_B,ids_b);
+	if(a&&!b)owner=ids_a[0]==(uint32_t)child&&ids_a[1]==(uint32_t)child;
+	if(b&&!a)owner=ids_b[0]==(uint32_t)child&&ids_b[1]==(uint32_t)child;
+	if(a==b)result|=1;
+	if(!owner)result|=2;
+	if(!exited)result|=4;
+	check(a!=b,"concurrent exec leaves one running image");
+	check(owner,"concurrent exec leaves one process owner");
+	check(exited,"concurrent exec keeps the pidfd on the surviving process");
+out:
+	if(child>0&&!exited){
+		kill(child,SIGKILL);
+		(void)waitpid(child,&status,0);
+	}
+	if(go[1]>=0)close(go[1]);
+	if(pidfd>=0)close(pidfd);
+	(void)unlink(EXEC_RACE_A);
+	(void)unlink(EXEC_RACE_B);
+	return result;
+}
+
+void test_review_exec_race(void){
+	run_exec_probe(exec_race_parent,
+		"concurrent exec leaves one owner and one running image");
 }

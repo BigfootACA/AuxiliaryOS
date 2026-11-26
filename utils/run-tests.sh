@@ -3596,7 +3596,7 @@ expect_in "writev" "$LOGDIR/writev.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' \
 	"writev keeps message boundaries for sockets and /dev/fuse"
 
-REVIEW_SCHED_GROUPS="${REVIEW_SCHED_GROUPS:-review-sched-cap-v2,review-sched-exec-pid,review-sched-killns}"
+REVIEW_SCHED_GROUPS="${REVIEW_SCHED_GROUPS:-review-sched-cap-v2,review-sched-exec-pid,review-sched-exec-race,review-sched-killns}"
 run_case "review-sched" 4 yes \
 	"loglevel=6 poweroff_after_test ktest_only=$REVIEW_SCHED_GROUPS"
 expect_in "review-sched" "$LOGDIR/review-sched.log" \
