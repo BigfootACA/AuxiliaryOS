@@ -1226,13 +1226,14 @@ static int mst_port_selftest(void)
 			goto out;
 		dp->variant = &variant;
 		dp->dev = &fixture->dev;
-		check(!qcom_dp_mst_probe(dp) && !fixture->enabled && !fixture->table_writes,
-		      "keep SST outputs outside MST topology probing");
-		dp->mst_only = dp->aux_registered = true;
-		dp->mst_preferred_port = cases[i].requested;
 		dp->ahb.length = REG_DP_INTR_STATUS5 + sizeof(uint32_t);
 		dp->link_regs.length = REG_DP_MST_ACT + sizeof(uint32_t);
 		display_dp_mst_init(&dp->mst, &fixture->aux);
+		dp->aux_registered = true;
+		check(!qcom_dp_mst_probe(dp) && !fixture->enabled && !fixture->table_writes,
+		      "keep SST outputs outside MST topology probing");
+		dp->mst_only = true;
+		dp->mst_preferred_port = cases[i].requested;
 		error = qcom_dp_mst_probe(dp);
 		selected = error == ENODEV && !dp->mst_port_powered;
 		if (cases[i].selected)
