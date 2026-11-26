@@ -160,20 +160,28 @@ static int finish_remove(struct user_store*s,unsigned index){
 	return user_store_commit(s,s->catalog.rev,&next);
 }
 
+static int verify_ready_home(struct user_store*s,const struct user_domain*d){
+	struct stat st;
+	uid_t uid=USER_UID_BASE+d->id;
+	int fd=open_home(s,d,&st);
+	if(fd<0)return fd;
+	close(fd);
+	if(st.st_uid!=uid||st.st_gid!=uid)return -EACCES;
+	return user_uid_available(uid);
+}
+
 static int reconcile(struct user_store*s){
 	const struct user_catalog*c=&s->catalog;
 	unsigned pending=c->count;
 	for(unsigned i=0;i<c->count;i++){
 		const struct user_domain*d=c->domains+i;
-		if(d->state!=DOMAIN_READY){pending=i;continue;}
-		struct stat st;
-		int fd=open_home(s,d,&st);
-		if(fd<0)return fd;
-		close(fd);
-		uid_t uid=USER_UID_BASE+d->id;
-		if(st.st_uid!=uid||st.st_gid!=uid)return -EACCES;
-		int r=user_uid_available(uid);
-		if(r)return r;
+		if(d->state==DOMAIN_READY){
+			int r=verify_ready_home(s,d);
+			if(r)return r;
+		}else{
+			if(pending!=c->count)return -EIO;
+			pending=i;
+		}
 	}
 	if(pending==c->count)return 0;
 	return c->domains[pending].state==DOMAIN_CREATING?

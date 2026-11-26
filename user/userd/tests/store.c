@@ -71,9 +71,9 @@ void test_user_store(void){
 	ktest_check(!r,"explicit initialization creates a fresh store");
 	if(r)goto out;
 	r=user_store_create(&s,s.catalog.rev,0,"One",&a);
-	if(!r)r=user_store_create(&s,s.catalog.rev,0,"Two",&b);
 	if(!r)r=user_store_create(&s,s.catalog.rev,a,"Work",&w);
-	ktest_check(!r&&a==1&&b==2&&w==3,"two full accounts and a distinct work identity");
+	if(!r)r=user_store_create(&s,s.catalog.rev,0,"Two",&b);
+	ktest_check(!r&&a==1&&w==2&&b==3,"two full accounts and a distinct work identity");
 	if(r)goto out;
 	uint64_t rev=s.catalog.rev;
 	ktest_check(denied_create(&s,a),"a managed UID cannot create users or read the catalog with inherited fds");
@@ -86,12 +86,37 @@ void test_user_store(void){
 	user_store_close(&s);
 	r=user_store_open(&s,var,home,0);
 	ktest_check(!r&&s.catalog.count==3&&s.catalog.high==3&&s.catalog.rev==rev&&
-		s.catalog.domains[2].quiet&&s.catalog.domains[2].parent==a,"reload preserves identities and initial work state");
+		s.catalog.domains[1].quiet&&s.catalog.domains[1].parent==a,"reload preserves identities and initial work state");
 	if(r)goto out;
-	r=user_store_remove(&s,rev,w);
+	struct user_catalog next=s.catalog;
+	next.domains[1].state=DOMAIN_DELETING;
+	next.domains[2].state=DOMAIN_DELETING;
+	ktest_check(user_store_commit(&s,rev,&next)==-EINVAL&&s.catalog.rev==rev,
+		"two pending retirements are rejected without changing the catalog");
+	next.domains[2].state=DOMAIN_READY;
+	r=user_store_commit(&s,rev,&next);
+	ktest_check(!r,"interrupt retirement of the middle domain after its intent is durable");
+	if(r)goto out;
+	user_store_close(&s);
+	fd=openat(home,"users/3",DIR);
+	if(fd<0||fchmod(fd,0755)<0){ktest_check(false,"change the later READY home mode");goto out;}
+	r=user_store_open(&s,var,home,0);
+	ktest_check(r==-EACCES&&s.metadata<0&&s.homes<0&&
+		!fstatat(home,"users/2",&after,AT_SYMLINK_NOFOLLOW)&&after.st_ino==next.domains[1].ino,
+		"a later invalid READY home prevents replay of the middle retirement");
+	if(r!=-EACCES)goto out;
+	if(fchmod(fd,0700)<0){ktest_check(false,"restore the later READY home mode");goto out;}
+	close(fd);fd=-1;
+	r=user_store_open(&s,var,home,0);
+	ktest_check(!r&&s.catalog.count==2&&s.catalog.rev==next.rev+1&&!user_catalog_find(&s.catalog,w)&&
+		fstatat(home,"users/2",&after,AT_SYMLINK_NOFOLLOW)<0&&errno==ENOENT&&as_owner(base,b,a,0),
+		"repairing the later home allows the middle retirement to replay exactly once");
 	if(!r)r=user_store_create(&s,s.catalog.rev,a,"Work",&replacement);
 	ktest_check(!r&&replacement>w&&!stat(marker,&after)&&before.st_ino==after.st_ino&&
 		as_owner(base,a,b,0),"retired serial stays retired and its parent's marker survives");
+	if(r)goto out;
+	r=user_store_remove(&s,s.catalog.rev,replacement);
+	ktest_check(!r&&!user_catalog_find(&s.catalog,replacement),"normal retirement removes the replacement domain");
 	if(r)goto out;
 	char name[16];
 	snprintf(name,sizeof(name),"%u",s.catalog.high+1);
@@ -108,7 +133,7 @@ void test_user_store(void){
 		!fstatat(s.homes,name,&after,AT_SYMLINK_NOFOLLOW)&&after.st_uid==42,
 		"creation never takes over an unfamiliar directory");
 	if(unlinkat(s.homes,name,AT_REMOVEDIR)<0)goto out;
-	struct user_catalog next=s.catalog;
+	next=s.catalog;
 	r=user_catalog_add(&next,0,"Interrupted");
 	if(!r)r=user_store_commit(&s,rev,&next);
 	if(!r){user_store_close(&s);r=user_store_open(&s,var,home,0);}
