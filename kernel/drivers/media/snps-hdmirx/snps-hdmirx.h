@@ -155,6 +155,7 @@ struct snps_hdmirx{
 	bool streaming;
 	bool dma_error_latched;
 	bool pending_valid;
+	hdmirx_file*stream_owner;
 };
 
 struct hdmirx_file{
@@ -203,6 +204,9 @@ extern int hdmirx_unregister_irqs(snps_hdmirx*rx);
 extern int hdmirx_initial_hw_setup(snps_hdmirx*rx);
 extern int hdmirx_open(file*fo,void*data);
 extern int hdmirx_close(file*fo);
+extern int hdmirx_ioctl(
+	file*fo,uint64_t action,uint64_t value,mm_struct*mm,intn_t*result
+);
 extern int hdmirx_read_event(
 	file*fo,void*buffer,size_t length,size_t*done,off_t*pos
 );

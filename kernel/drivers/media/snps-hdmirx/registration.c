@@ -69,12 +69,22 @@ static int hdmirx_ioctl_cec_receive(snps_hdmirx*rx,uint64_t value,mm_struct*mm){
 	return mm_copy_to_user(mm,(uintn_t)value,&message,sizeof(message))?EFAULT:0;
 }
 
-static int hdmirx_ioctl(file*fo,uint64_t action,uint64_t value,mm_struct*mm,intn_t*result){
+int hdmirx_ioctl(file*fo,uint64_t action,uint64_t value,mm_struct*mm,intn_t*result){
 	hdmirx_file*opened=fo?fo->private:NULL;
 	snps_hdmirx*rx=opened?opened->rx:NULL;
 	int r;
 	if(result)*result=0;
 	if(unlikely(!rx))return EBADF;
+	switch(action){
+		case HDMIRX_IOC_SET_EDID:
+		case HDMIRX_IOC_STREAM_ON:
+		case HDMIRX_IOC_STREAM_OFF:
+		case HDMIRX_IOC_CEC_SET_ADDRS:
+		case HDMIRX_IOC_CEC_TRANSMIT:
+			if(!file_has_flag(fo,FILE_WRITE))return EACCES;
+			break;
+		default:break;
+	}
 	switch(action){
 		case HDMIRX_IOC_GET_STATUS:return hdmirx_ioctl_get_status(rx,value,mm);
 		case HDMIRX_IOC_GET_EDID:return hdmirx_ioctl_get_edid(rx,value,mm);
@@ -82,10 +92,22 @@ static int hdmirx_ioctl(file*fo,uint64_t action,uint64_t value,mm_struct*mm,intn
 		case HDMIRX_IOC_STREAM_ON:
 			if((r=mutex_lock(&rx->control_lock))!=0)return r;
 			r=hdmirx_start_stream_locked(rx);
+			if(!r){
+				spinlock_lock(&rx->state_lock);
+				rx->stream_owner=opened;
+				spinlock_unlock(&rx->state_lock);
+			}
 			mutex_unlock(&rx->control_lock);
 			return r;
 		case HDMIRX_IOC_STREAM_OFF:
 			if((r=mutex_lock(&rx->control_lock))!=0)return r;
+			spinlock_lock(&rx->state_lock);
+			if(rx->streaming&&rx->stream_owner!=opened){
+				spinlock_unlock(&rx->state_lock);
+				mutex_unlock(&rx->control_lock);
+				return EPERM;
+			}
+			spinlock_unlock(&rx->state_lock);
 			hdmirx_stop_stream_locked(rx,false);
 			mutex_unlock(&rx->control_lock);
 			return 0;

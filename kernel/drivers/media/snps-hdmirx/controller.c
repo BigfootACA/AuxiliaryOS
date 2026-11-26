@@ -266,6 +266,7 @@ void hdmirx_stop_stream_locked(snps_hdmirx*rx,bool reset_dma){
 	spinlock_lock(&rx->state_lock);
 	rx->streaming=false;
 	rx->pending_valid=false;
+	rx->stream_owner=NULL;
 	spinlock_unlock(&rx->state_lock);
 	(void)wait_queue_wake_all(&rx->event_wait);
 }

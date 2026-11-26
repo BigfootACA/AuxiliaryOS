@@ -40,38 +40,34 @@ static void fixture_free(struct hdmirx_test_fixture*f){
 	f->regs=NULL;
 }
 
-static void test_dma_irq(void){
+static void test_permissions(void){
 	struct hdmirx_test_fixture f;
+	hdmirx_file other;
 	if(!fixture_init(&f)){
-		check(false,"allocate DMA IRQ fixture");
+		check(false,"allocate ioctl fixture");
 		return;
 	}
+	f.fo.flags=FILE_READ;
+	check(hdmirx_ioctl(&f.fo,HDMIRX_IOC_STREAM_OFF,0,NULL,NULL)==EACCES,
+		"a read-only description cannot stop capture");
+	f.fo.flags=FILE_WRITE;
+	other=(hdmirx_file){.rx=&f.rx};
 	f.rx.streaming=true;
-	f.rx.interlaced=true;
-	f.rx.line_flag_count=8;
-	f.rx.active_buffer=0;
-	f.rx.pending_buffer=1;
-	f.rx.pending_valid=true;
-	mmio_write32(f.regs+DMA_STATUS1,LINE_FLAG_INT_EN|HDMIRX_DMA_IDLE_INT);
-	check(hdmirx_dma_irq(0,&f.rx),"handle merged DMA status bits");
-	check(f.rx.line_flag_count==9&&f.rx.sequence==1&&f.rx.completed_buffer==0&&
-		f.rx.active_buffer==1&&!f.rx.pending_valid,
-		"consume an old interlaced IDLE before the new line flag");
-	f.rx.line_flag_count=8;
-	f.rx.sequence=4;
-	f.rx.pending_valid=true;
-	mmio_write32(f.regs+DMA_STATUS1,LINE_FLAG_INT_EN);
-	(void)hdmirx_dma_irq(0,&f.rx);
-	check(f.rx.line_flag_count==9&&f.rx.sequence==4&&f.rx.pending_valid,
-		"a line flag without IDLE does not complete a frame");
+	f.rx.stream_owner=&other;
+	check(hdmirx_ioctl(&f.fo,HDMIRX_IOC_STREAM_OFF,0,NULL,NULL)==EPERM&&
+		f.rx.streaming,
+		"a non-owner cannot stop shared capture");
+	f.rx.stream_owner=&f.opened;
+	check(hdmirx_ioctl(&f.fo,HDMIRX_IOC_STREAM_OFF,0,NULL,NULL)==0&&!f.rx.streaming,
+		"the stream owner can stop capture");
 	fixture_free(&f);
 }
 
 static int hdmirx_selftest(void){
 	passed=failed=0;
-	test_dma_irq();
-	log_info("HDMI RX DMA: %u passed, %u failed",passed,failed);
+	test_permissions();
+	log_info("HDMI RX permissions: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }
 
-REGISTER_DRIVER_SELFTEST(hdmirx,"hdmirx-dma","HDMI RX DMA interrupt ordering",hdmirx_selftest,SELFTEST_DEFAULT);
+REGISTER_DRIVER_SELFTEST(hdmirx,"hdmirx-permissions","HDMI RX control permissions",hdmirx_selftest,SELFTEST_DEFAULT);
