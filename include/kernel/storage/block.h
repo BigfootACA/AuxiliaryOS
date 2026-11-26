@@ -457,9 +457,13 @@ extern int blk_release_range_checked(
 /* Drop all claims owned by an open file description before its last fd dies. */
 extern void blk_release_holder(gendisk*disk,void*holder);
 extern int blk_transaction_begin(gendisk*disk,void*owner,sector_t start,sector_t count);
-extern void blk_transaction_end(gendisk*disk,void*owner);
-extern int blk_raw_write_begin_owner(gendisk*disk,void*token,void*owner);
-extern void blk_raw_write_end_owner(gendisk*disk,void*token,void*owner);
+extern int blk_transaction_end(gendisk*disk,void*owner);
+extern int blk_raw_write_begin_owner(
+	gendisk*disk,void*token,void*owner,bool*took_lock
+);
+extern void blk_raw_write_end_owner(
+	gendisk*disk,void*token,void*owner,bool took_lock
+);
 extern bool blk_claimed(gendisk*disk);
 extern bool blk_range_claimed(gendisk*disk,sector_t start,sector_t count);
 extern int blk_rescan_partitions(gendisk*disk);

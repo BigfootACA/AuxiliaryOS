@@ -35,7 +35,10 @@ efi_status efi_block_transfer(efi_block_request*request){
 	if(!request->size)return EFI_SUCCESS;
 	if(!request->block_size||request->block_size%BLOCK_SECTOR_SIZE)return EFI_DEVICE_ERROR;
 	bool write=request->action==EFI_MEDIA_WRITE;
-	if(write&&(r=blk_raw_write_begin_owner(disk,request,request)))return efi_block_errno(r);
+	bool took_lock=false;
+	if(write&&(r=blk_raw_write_begin_owner(
+		disk,request,request,&took_lock
+	)))return efi_block_errno(r);
 	size_t capacity=MAX((size_t)request->block_size,MIN(request->size,(size_t)EFI_BLOCK_TRANSFER_BYTES));
 	capacity=capacity/request->block_size*request->block_size;
 	void*bounce=memalign(MAX(request->io_align,sizeof(uintn_t)),capacity);
@@ -85,6 +88,6 @@ efi_status efi_block_transfer(efi_block_request*request){
 	}
 	free(bounce);
 done:
-	if(write)blk_raw_write_end_owner(disk,request,request);
+	if(write)blk_raw_write_end_owner(disk,request,request,took_lock);
 	return efi_block_errno(r);
 }

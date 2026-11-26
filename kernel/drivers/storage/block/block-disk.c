@@ -115,10 +115,11 @@ static int disk_write(
 ){
 	gendisk*d=fo?fo->private:NULL;
 	int r;
-	if((r=blk_raw_write_begin_file(d,fo)))return r;
+	bool took_lock;
+	if((r=blk_raw_write_begin_owner(d,fo,fo,&took_lock)))return r;
 	r=disk_io(fo,(void*)buff,len,done,true,fo,
 		blk_raw_write_is_unprotected(d,fo),pos);
-	blk_raw_write_end(d,fo);
+	blk_raw_write_end_owner(d,fo,fo,took_lock);
 	return r;
 }
 
@@ -295,8 +296,7 @@ static int disk_ioctl(
 				transaction.length_bytes/BLOCK_SECTOR_SIZE);
 		}
 		case INSTALL_BLOCK_TXN_END:
-			blk_transaction_end(d,fo);
-			return 0;
+				return blk_transaction_end(d,fo);
 		default:RET(ENOTTY);
 	}
 }
@@ -305,6 +305,7 @@ static int disk_close(file*fo){
 	gendisk*d=fo?fo->private:NULL;
 	disk_claim*claim=NULL;
 	bool last=false;
+	int transaction_r=0;
 	if(fo&&mutex_lock(&fo->pos_lock)==0){
 		claim = fo->block_claim;
 		if(claim&&d){
@@ -315,7 +316,7 @@ static int disk_close(file*fo){
 		mutex_unlock(&fo->pos_lock);
 	}
 	if(d){
-		blk_transaction_end(d,fo);
+		transaction_r=blk_transaction_end(d,fo);
 		if(!d->parent)(void)blk_partition_edit(fo,false);
 		spinlock_lock(&d->lifetime_lock);
 		WARN_ON(!d->openers);
@@ -327,7 +328,7 @@ static int disk_close(file*fo){
 	}
 	if(last&&d->ops&&d->ops->release)d->ops->release(d);
 	if(fo)fo->private=NULL;
-	return 0;
+	return transaction_r;
 }
 
 static void disk_last_fd(file*fo){

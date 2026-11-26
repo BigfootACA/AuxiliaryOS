@@ -7,6 +7,7 @@
 static gendisk root,part;
 static unsigned waits;
 static gendisk*target;
+static bool took_lock;
 
 int log_trace_errno(int err,const char*file,int line,const char*func){
 	(void)file;
@@ -58,11 +59,11 @@ static int interrupted_begin(gendisk*d){
 	char token;
 	target=d;
 	waits=0;
-	int r=blk_raw_write_begin_owner(d,&token,&token);
+	int r=blk_raw_write_begin_owner(d,&token,&token,&took_lock);
 	printf("%s: result=%d expected=%d waits=%u root_io=%u part_io=%u held=%d owner=%d\n",
 		d==&root?"disk":"partition",r,EINTR,waits,root.in_flight,part.in_flight,
 		root.raw_io_lock.held,root.raw_owner!=NULL);
-	return r!=EINTR||waits!=1||root.in_flight||part.in_flight||
+	return r!=EINTR||took_lock||waits!=1||root.in_flight||part.in_flight||
 		!root.raw_io_lock.held||root.raw_io_lock.lock.val||root.raw_owner||
 		root.claim_holder||root.claim_count||root.raw_claim_token||
 		root.transaction_owner||root.transaction_raw_token||root.transaction_raw_writers;
