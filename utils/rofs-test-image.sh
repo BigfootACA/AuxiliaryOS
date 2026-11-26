@@ -47,15 +47,17 @@ cleanup_image(){
 
 image_path(){
 	local disk="$1" index="$2" output="$3"
-	dd if="$disk" of="$output" bs=512 \
-		skip="${PARTITION_STARTS[$index]}" count="$SECTORS_PER_IMAGE" \
+	dd if="$disk" of="$output" bs=1M iflag=skip_bytes,count_bytes \
+		skip="$((PARTITION_STARTS[$index]*512))" \
+		count="$((SECTORS_PER_IMAGE*512))" \
 		status=none
 }
 
 write_image(){
 	local disk="$1" index="$2" image="$3"
-	dd if="$image" of="$disk" bs=512 seek="${PARTITION_STARTS[$index]}" \
-		conv=notrunc status=none
+	dd if="$image" of="$disk" bs=1M oflag=seek_bytes \
+		seek="$((PARTITION_STARTS[$index]*512))" \
+		conv=notrunc,sparse status=none
 }
 
 mount_exfat(){
@@ -82,12 +84,17 @@ create_tree(){
 	printf 'deep leaf fixture\n' >"$tree/deep/one/two/three/four/leaf.txt"
 	printf 'unicode fixture\n' >"$tree/$unicode"
 	truncate -s 2M "$tree/big.bin"
-	printf 'big-head\n'|dd of="$tree/big.bin" conv=notrunc status=none
-	printf 'big-middle\n'|dd of="$tree/big.bin" bs=1 seek=1048576 conv=notrunc status=none
-	printf 'big-tail\n'|dd of="$tree/big.bin" bs=1 seek=2097143 conv=notrunc status=none
+	printf 'big-head\n'|dd of="$tree/big.bin" bs=1M oflag=seek_bytes \
+		seek=0 conv=notrunc status=none
+	printf 'big-middle\n'|dd of="$tree/big.bin" bs=1M oflag=seek_bytes \
+		seek=1048576 conv=notrunc status=none
+	printf 'big-tail\n'|dd of="$tree/big.bin" bs=1M oflag=seek_bytes \
+		seek=2097143 conv=notrunc status=none
 	truncate -s 128K "$tree/sparse.bin"
-	printf 'head\n'|dd of="$tree/sparse.bin" conv=notrunc status=none
-	printf 'tail\n'|dd of="$tree/sparse.bin" bs=1 seek=131067 conv=notrunc status=none
+	printf 'head\n'|dd of="$tree/sparse.bin" bs=1M oflag=seek_bytes \
+		seek=0 conv=notrunc status=none
+	printf 'tail\n'|dd of="$tree/sparse.bin" bs=1M oflag=seek_bytes \
+		seek=131067 conv=notrunc status=none
 	yes 'f2fs compression fixture line 0123456789'|head -n 4096 >"$tree/compressed.txt"
 	python3 -c \
 		'import sys;sys.stdout.buffer.write(bytes((i*37+11)&255 for i in range(70001)))' \
@@ -133,7 +140,8 @@ ntfs_mark_compressed(){
 	read -r base size<<EOF
 $(ntfs_layout "$image")
 EOF
-	[ "$(dd if="$image" bs=1 skip=$((base+record*size)) count=4 status=none)" = FILE ]||return 1
+	[ "$(dd if="$image" bs=1M iflag=skip_bytes,count_bytes \
+		skip=$((base+record*size)) count=4 status=none)" = FILE ]||return 1
 	attr=$(od -An -tu2 -j$((base+record*size+20)) -N2 "$image")
 	[ "$(od -An -tx4 -j$((base+record*size+attr)) -N4 "$image"|tr -d ' ')" = 00000010 ]||return 1
 	data=$(od -An -tu2 -j$((base+record*size+attr+20)) -N2 "$image")
@@ -141,7 +149,8 @@ EOF
 	value=$(od -An -tx4 -j"$flags" -N4 "$image"|tr -d ' ')
 	value=$((0x$value|0x800))
 	printf "\\$(printf '%03o' $((value&255)))\\$(printf '%03o' $(((value>>8)&255)))\\$(printf '%03o' $(((value>>16)&255)))\\$(printf '%03o' $(((value>>24)&255)))"|
-		dd of="$image" bs=1 seek="$flags" conv=notrunc status=none
+		dd of="$image" bs=1M oflag=seek_bytes iflag=count_bytes \
+			count=4 seek="$flags" conv=notrunc status=none
 	return 0
 }
 
@@ -219,14 +228,16 @@ create_disk(){
 	image="$work/exfat.img"
 	create_exfat "$image" "$tree" "$work/mnt"
 	cp "$image" "$work/exfat-corrupt.img"
-	printf '\0\0'|dd of="$work/exfat-corrupt.img" bs=1 seek=510 conv=notrunc status=none
+	printf '\0\0'|dd of="$work/exfat-corrupt.img" bs=1M \
+		oflag=seek_bytes seek=510 conv=notrunc status=none
 	image="$work/ntfs.img"
 	create_ntfs "$image" "$tree" "$work/mnt"
 	cp "$image" "$work/ntfs-corrupt.img"
 	read -r corrupt _<<EOF
 $(ntfs_layout "$work/ntfs-corrupt.img")
 EOF
-	printf 'BAD!'|dd of="$work/ntfs-corrupt.img" bs=1 seek="$corrupt" conv=notrunc status=none
+	printf 'BAD!'|dd of="$work/ntfs-corrupt.img" bs=1M \
+		oflag=seek_bytes seek="$corrupt" conv=notrunc status=none
 	image="$work/f2fs.img"
 	create_f2fs "$image" "$source"
 	cp "$image" "$work/f2fs-corrupt.img"
