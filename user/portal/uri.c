@@ -33,6 +33,17 @@ static int token_make(char*out,size_t size,const char*kind,uint64_t id){
 	return 0;
 }
 
+static bool document_token_valid(const char*uri){
+	static const char prefix[]="content:aux/document-";
+	const char*at;
+	if(strncmp(uri,prefix,sizeof(prefix)-1))return false;
+	at=uri+sizeof(prefix)-1;
+	if(strlen(at)!=16)return false;
+	for(size_t i=0;i<16;i++)if(!((at[i]>='0'&&at[i]<='9')||
+		(at[i]>='a'&&at[i]<='f')||(at[i]>='A'&&at[i]<='F')))return false;
+	return true;
+}
+
 static portal_uri_document*document_find(portal*s,const char*uri){
 	for(size_t i=0;i<PORTAL_URI_MAX;i++)
 		if(s->documents[i].used&&!strcmp(s->documents[i].uri,uri))return &s->documents[i];
@@ -144,6 +155,7 @@ int portal_uri_grant_method(int bus,ipcbus_call*call,const ipcbus_message*msg,vo
 		(integer_field(msg->value,"request",&request,false)<0) || request<0)
 		return -EINVAL;
 	if(lifetime<1||lifetime>PORTAL_URI_LIFETIME_MAX)return -EINVAL;
+	if(!document_token_valid(document))return -EACCES;
 	if(!(d=document_find(s,document))||d->expires<=portal_now()||
 		d->owner_uid!=msg->uid||d->owner_bus!=msg->bus)return -EACCES;
 	flags=fcntl(d->fd,F_GETFL);
