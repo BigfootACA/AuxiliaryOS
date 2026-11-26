@@ -937,7 +937,14 @@ static int uri_call_result(int bus,const char*method,ipcbus_writer*w,
 	handle=ipcbus_call_method_async_writer(bus,service.path,method,w,0,uri_wait_done,r);
 	if(handle<0)return errno;
 	for(unsigned i=0;i<200&&!r->done;i++){
-		if(drive_server)check(portal_step(&service,0)==0,"dispatch portal");
+		if(drive_server){
+			int saved;
+			if(portal_step(&service,0)<0){
+				saved=errno;
+				printf("portal dispatch errno=%d\\n",saved);
+				check(saved==EINTR||saved==EAGAIN,"dispatch portal");
+			}
+		}
 		(void)ipcbus_poll(bus,drive_server?0:10);
 	}
 	if(!r->done){(void)ipcbus_close(handle);return ETIMEDOUT;}
