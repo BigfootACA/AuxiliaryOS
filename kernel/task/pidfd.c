@@ -22,6 +22,14 @@ typedef struct pidfd{
 
 static wait_queue pidfd_exit_waiters=wait_queue_initiator("pidfd-exit");
 
+static task*pidfd_task(task*t){
+	task*successor;
+	if(!t)return NULL;
+	while((successor=__atomic_load_n(&t->exec_successor,__ATOMIC_ACQUIRE)))
+		t=successor;
+	return t;
+}
+
 static int pidfd_close(file*fo){
 	pidfd*p=fo->private;
 	fo->private=NULL;
@@ -33,9 +41,11 @@ static int pidfd_close(file*fo){
 
 static uint32_t pidfd_poll(file*fo,poll_table*table){
 	pidfd*p=fo->private;
+	task*t;
 	poll_wait(fo,&pidfd_exit_waiters,table);
 	if(!p||!p->tsk)return POLLIN|POLLHUP;
-	return p->tsk->state==TASK_ZOMBIE||p->tsk->state==TASK_DEAD?
+	t=pidfd_task(p->tsk);
+	return t->state==TASK_ZOMBIE||t->state==TASK_DEAD?
 		POLLIN|POLLHUP:0;
 }
 
@@ -90,7 +100,7 @@ bool pidfd_is_file(const file*fo){
 task*pidfd_get_task(file*fo){
 	pidfd*p;
 	if(!pidfd_is_file(fo)||!(p=fo->private)||!p->tsk)return NULL;
-	return task_get(p->tsk);
+	return task_get(pidfd_task(p->tsk));
 }
 
 void pidfd_task_exit(task*tsk){

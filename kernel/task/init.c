@@ -327,6 +327,8 @@ task*task_new_idle(void){
 
 static void task_destroy(task*t){
 	/* The scheduler owner is gone, so only a final reference gets here. */
+	task*successor=__atomic_exchange_n(
+		&t->exec_successor,NULL,__ATOMIC_ACQ_REL);
 	PANIC_IF(__atomic_load_n(&t->refs,__ATOMIC_ACQUIRE)!=0,
 		"destroying task with %d references",t->refs);
 	security_task_free(t);
@@ -364,6 +366,7 @@ static void task_destroy(task*t){
 	t->environ=NULL;
 	t->state=TASK_DEAD;
 	free(t);
+	if(successor)task_put(successor);
 }
 
 task*task_get(task*t){

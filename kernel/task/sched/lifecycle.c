@@ -527,8 +527,14 @@ bool task_exec_thread_candidate(task*self,task*t){
  */
 void task_exec_kill_threads(task*self){
 	task*group[GROUP_KILL_BATCH];
+	task*leader;
 	size_t i,n;
 	if(unlikely(!self))return;
+	sched_lock_acquire();
+	leader=group_leader_locked(self);
+	if(leader!=self&&!__atomic_load_n(&leader->exec_successor,__ATOMIC_ACQUIRE))
+		__atomic_store_n(&leader->exec_successor,task_get(self),__ATOMIC_RELEASE);
+	sched_lock_release();
 	do{
 		list*l;
 		n=0;
@@ -556,11 +562,41 @@ void task_exec_kill_threads(task*self){
 	 * off its stack as well.
 	 */
 	for(;;){
-		bool alive;
+		bool alive,offcpu;
 		sched_lock_acquire();
 		alive=exec_group_alive_locked(self->tgid,self);
+		leader=group_leader_locked(self);
+		offcpu=leader==self||!leader->oncpu;
+		if(!alive&&offcpu&&leader!=self){
+			pid_t tid=self->pid;
+			uint64_t start=leader->start_ns;
+			for(size_t index=0;index<PID_NS_MAX;index++){
+				uint32_t swap=self->pid_numbers[index].nr;
+				self->pid_numbers[index].nr=leader->pid_numbers[index].nr;
+				leader->pid_numbers[index].nr=swap;
+			}
+			self->pid=leader->pid;
+			self->tgid=self->pid;
+			leader->pid=tid;
+			leader->tgid=self->pid;
+			self->ppid=leader->ppid;
+			self->pgid=leader->pgid;
+			self->sid=leader->sid;
+			self->ns_ppid=leader->ns_ppid;
+			self->ns_pgid=leader->ns_pgid;
+			self->ns_sid=leader->ns_sid;
+			self->start_ns=start;
+			self->detached=false;
+			list_obj_strip(&sched_tasks,&leader->all);
+			leader->reaped=true;
+			if(likely(__atomic_load_n(&sched_zombie_count,__ATOMIC_RELAXED)>0))
+				__atomic_sub_fetch(&sched_zombie_count,1,__ATOMIC_RELEASE);
+			sched_lock_release();
+			task_free(leader);
+			return;
+		}
 		sched_lock_release();
-		if(!alive)break;
+		if(!alive&&offcpu)break;
 		sched_handoff_checkpoint();
 		task_msleep(1);
 	}
@@ -675,7 +711,8 @@ static enum wait_event_kind task_wait_event_locked(
 static bool task_wait_child_locked(
 	task*cur,pid_namespace*ns,task*t,int which,pid_t id
 ){
-	if(!t||t==cur||t->pid!=t->tgid||t->ppid!=cur->tgid)return false;
+	if(!t||t==cur||t->ppid!=cur->tgid)return false;
+	if(which!=WAIT_P_PIDFD&&t->pid!=t->tgid)return false;
 	if(t->state==TASK_DEAD||t->reaped)return false;
 	if(!t->signals)return false;
 	switch(which){
@@ -698,6 +735,7 @@ intn_t task_waitid(int which,pid_t id,struct k_siginfo*info,int options){
 	bool child,switching,prepared,busy;
 	list*l;
 	task*cur=task_current(),*dead,*pinned=NULL;
+	file*pidfd_file=NULL;
 	wait_queue_entry entry;
 	wait_queue*queue=&task_child_wait;
 	enum wait_event_kind kind;
@@ -705,24 +743,33 @@ intn_t task_waitid(int which,pid_t id,struct k_siginfo*info,int options){
 	int status=0;
 	if(unlikely(!cur))return -ECHILD;
 	if(which==WAIT_P_PIDFD){
-		file*fo=fd_get(id);
-		if(!fo)return -EBADF;
-		if(!pidfd_is_file(fo)){
-			file_unref(fo);
+		pidfd_file=fd_get(id);
+		if(!pidfd_file)return -EBADF;
+		if(!pidfd_is_file(pidfd_file)){
+			file_unref(pidfd_file);
+			pidfd_file=NULL;
 			return -EBADF;
 		}
-		pinned=pidfd_get_task(fo);
-		file_unref(fo);
-		if(!pinned)return -EINVAL;
 	}
 	ns=pid_ns_active_get(cur);
 	if(!ns){
-		if(pinned)task_put(pinned);
+		if(pidfd_file)file_unref(pidfd_file);
 		return -ECHILD;
 	}
 	for(;;){
 		child=switching=busy=false,dead=NULL,kind=WAIT_EVENT_NONE;
 		prepared=!(options&WAIT_NOHANG)&&wait_queue_prepare_many(&entry,&queue,1,10,true)==0;
+		if(pidfd_file){
+			task*next=pidfd_get_task(pidfd_file);
+			if(!next){
+				if(prepared)wait_queue_cancel_prepared();
+				pid_ns_put(ns);
+				file_unref(pidfd_file);
+				return -EINVAL;
+			}
+			if(pinned)task_put(pinned);
+			pinned=next;
+		}
 		sched_lock_acquire();
 		if(pinned){
 			if(task_wait_child_locked(cur,ns,pinned,which,id)){
@@ -761,11 +808,13 @@ intn_t task_waitid(int which,pid_t id,struct k_siginfo*info,int options){
 			if(pinned)task_put(pinned);
 			if(dead)task_free(dead);
 			pid_ns_put(ns);
+			if(pidfd_file)file_unref(pidfd_file);
 			return 0;
 		}
 		if(!child){
 			if(pinned)task_put(pinned);
 			pid_ns_put(ns);
+			if(pidfd_file)file_unref(pidfd_file);
 			return -ECHILD;
 		}
 		if(kind==WAIT_EVENT_BUSY||switching){
@@ -775,12 +824,14 @@ intn_t task_waitid(int which,pid_t id,struct k_siginfo*info,int options){
 		if(options&WAIT_NOHANG){
 			if(pinned)task_put(pinned);
 			pid_ns_put(ns);
+			if(pidfd_file)file_unref(pidfd_file);
 			return 0;
 		}
 		if(prepared){
 			if(wait_queue_sleep_prepared()!=0){
 				if(pinned)task_put(pinned);
 				pid_ns_put(ns);
+				if(pidfd_file)file_unref(pidfd_file);
 				return -EINTR;
 			}
 			continue;
@@ -789,6 +840,7 @@ intn_t task_waitid(int which,pid_t id,struct k_siginfo*info,int options){
 		if(task_msleep_interruptible(10)!=0){
 			if(pinned)task_put(pinned);
 			pid_ns_put(ns);
+			if(pidfd_file)file_unref(pidfd_file);
 			return -EINTR;
 		}
 	}

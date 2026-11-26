@@ -199,6 +199,8 @@ struct task{
 	int errno_value;
 	/* Linux thread-group id. Process leaders have tgid == pid. */
 	pid_t tgid;
+	/* Live leader that took this task's PID during a non-leader exec. */
+	struct task*exec_successor;
 	/*
 	 * Mount namespace path lookup asked the syscall dispatcher to restart
 	 * this call after an active mount move cleared. The dispatcher owns

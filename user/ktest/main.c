@@ -313,6 +313,7 @@ extern void test_syscall_linux(void);
 extern void test_cgroup(void);
 extern void test_namespace(void);
 extern void test_review_cap_v2(void);
+extern void test_review_exec_pid(void);
 extern void test_numa(void);
 extern void test_security_p0_priv(void);
 extern void test_seccomp(void);
@@ -16355,6 +16356,11 @@ int main(int argc,char**argv){
 	extern int ktest_exec_sighand_parent(void);
 	extern int ktest_exec_sighand_after(const char*child);
 	extern int ktest_time_ns_absolute_sleep(void);
+	extern int review_exec_pid_after(
+		const char*file,const char*ready);
+	extern int review_exec_double_after(
+		const char*first,const char*control,const char*final);
+	extern int review_exec_double_final_after(const char*ready);
 	extern int ktest_pid_orphan_probe(void);
 	extern int ktest_pid_ppid_probe(void);
 	if(argc==2&&!strcmp(argv[1],"--file-caps-probe"))
@@ -16410,6 +16416,12 @@ int main(int argc,char**argv){
 		return ktest_exec_sighand_after(argv[2]);
 	if(argc==2&&!strcmp(argv[1],"--clock-nanosleep-timens"))
 		return ktest_time_ns_absolute_sleep();
+	if(argc==4&&!strcmp(argv[1],"--review-exec-pid-after"))
+		return review_exec_pid_after(argv[2],argv[3]);
+	if(argc==5&&!strcmp(argv[1],"--review-exec-double-after"))
+		return review_exec_double_after(argv[2],argv[3],argv[4]);
+	if(argc==3&&!strcmp(argv[1],"--review-exec-double-final"))
+		return review_exec_double_final_after(argv[2]);
 	if(argc==2&&!strcmp(argv[1],"--pid-orphan-probe"))
 		return ktest_pid_orphan_probe();
 	if(argc==2&&!strcmp(argv[1],"--pid-ppid-probe"))
@@ -16568,6 +16580,7 @@ int main(int argc,char**argv){
 			{"file-lock", test_file_lock},
 			{"namespace",test_namespace},{"numa",test_numa},
 			{"review-sched-cap-v2",test_review_cap_v2},
+			{"review-sched-exec-pid",test_review_exec_pid},
 			{"role", test_roles},
 			{"creds",test_creds},{"fsperm",test_fsperm},{"toolbox-ps",test_toolbox_ps_fields},
 			{"vfs-parity",test_vfs_parity},
