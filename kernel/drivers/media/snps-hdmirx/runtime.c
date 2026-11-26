@@ -1,6 +1,16 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include"snps-hdmirx.h"
 
+static void(*hdmirx_state_lock_test_hook)(snps_hdmirx*rx,void*data);
+static void*hdmirx_state_lock_test_data;
+
+void hdmirx_state_lock_test_set_hook(
+	void(*hook)(snps_hdmirx*rx,void*data),void*data
+){
+	hdmirx_state_lock_test_data=data;
+	hdmirx_state_lock_test_hook=hook;
+}
+
 static int hdmirx_debounce_power(snps_hdmirx*rx,bool*present){
 	unsigned asserted=0;
 	int value;
@@ -17,12 +27,12 @@ static int hdmirx_debounce_power(snps_hdmirx*rx,bool*present){
 
 static int hdmirx_plugin_locked(snps_hdmirx*rx){
 	int r;
-	spinlock_lock(&rx->state_lock);
+	uintn_t flags=spinlock_lock_irqsave(&rx->state_lock);
 	if(rx->plugged){
-		spinlock_unlock(&rx->state_lock);
+		spinlock_unlock_irqrestore(&rx->state_lock,flags);
 		return 0;
 	}
-	spinlock_unlock(&rx->state_lock);
+	spinlock_unlock_irqrestore(&rx->state_lock,flags);
 	if((r=hdmirx_submodule_init(rx))!=0)return r;
 	hdmirx_update(rx,SCDC_CONFIG,POWERPROVIDED,POWERPROVIDED);
 	if((r=hdmirx_phy_config(rx))!=0){
@@ -33,33 +43,33 @@ static int hdmirx_plugin_locked(snps_hdmirx*rx){
 		return r;
 	}
 	hdmirx_signal_interrupts(rx,true);
-	spinlock_lock(&rx->state_lock);
+	flags=spinlock_lock_irqsave(&rx->state_lock);
 	rx->plugged=true;
 	rx->signal_dirty=true;
-	spinlock_unlock(&rx->state_lock);
+	spinlock_unlock_irqrestore(&rx->state_lock,flags);
 	dev_debug(rx->dev,"HDMI source detected");
 	return 0;
 }
 
 static void hdmirx_unplug_locked(snps_hdmirx*rx){
 	bool plugged;
-	spinlock_lock(&rx->state_lock);
+	uintn_t flags=spinlock_lock_irqsave(&rx->state_lock);
 	plugged=rx->plugged;
-	spinlock_unlock(&rx->state_lock);
+	spinlock_unlock_irqrestore(&rx->state_lock,flags);
 	if(!plugged)return;
 	hdmirx_stop_stream_locked(rx,true);
 	hdmirx_update(rx,SCDC_CONFIG,POWERPROVIDED,0);
 	hdmirx_signal_interrupts(rx,false);
 	hdmirx_update(rx,PHY_CONFIG,HDMI_DISABLE|PHY_RESET|PHY_PDDQ,HDMI_DISABLE);
 	hdmirx_write(rx,PHYCREG_CONFIG0,0);
-	spinlock_lock(&rx->state_lock);
+	flags=spinlock_lock_irqsave(&rx->state_lock);
 	rx->plugged=false;
 	rx->signal_locked=false;
 	rx->signal_dirty=false;
 	rx->hdmi_mode=false;
 	rx->tmds_clk_ratio=false;
 	memzero(&rx->timing,sizeof(rx->timing));
-	spinlock_unlock(&rx->state_lock);
+	spinlock_unlock_irqrestore(&rx->state_lock,flags);
 	(void)wait_queue_wake_all(&rx->event_wait);
 	dev_debug(rx->dev,"HDMI source removed");
 }
@@ -112,11 +122,11 @@ static int hdmirx_refresh_signal_locked(snps_hdmirx*rx){
 	if(r)return r;
 	r=hdmirx_frame_layout(format,&timing,&stride_y,&stride_uv,&y_size,&uv_offset,&frame_size);
 	if(r)return r;
-	spinlock_lock(&rx->state_lock);
+	uintn_t flags=spinlock_lock_irqsave(&rx->state_lock);
 	was_streaming=rx->streaming;
-	spinlock_unlock(&rx->state_lock);
+	spinlock_unlock_irqrestore(&rx->state_lock,flags);
 	if(was_streaming)hdmirx_stop_stream_locked(rx,false);
-	spinlock_lock(&rx->state_lock);
+	flags=spinlock_lock_irqsave(&rx->state_lock);
 	rx->timing=timing;
 	rx->pixel_format=format;
 	rx->color_depth=depth;
@@ -129,7 +139,7 @@ static int hdmirx_refresh_signal_locked(snps_hdmirx*rx){
 	rx->hdmi_mode=hdmi_mode;
 	rx->signal_locked=true;
 	rx->signal_dirty=false;
-	spinlock_unlock(&rx->state_lock);
+	spinlock_unlock_irqrestore(&rx->state_lock,flags);
 	hdmirx_dma_format_config(rx);
 	dev_debug(
 		rx->dev,"locked %ux%u%s, %u-bit %s, %"FMT_U64" Hz",
@@ -155,13 +165,13 @@ int hdmirx_worker(void*argument){
 			continue;
 		}
 		if(mutex_lock(&rx->control_lock)!=0)break;
-		spinlock_lock(&rx->state_lock);
+		uintn_t flags=spinlock_lock_irqsave(&rx->state_lock);
 		old_present=rx->power_present;
 		rx->power_present=present;
 		plugged=rx->plugged;
 		locked=rx->signal_locked;
 		dirty=rx->signal_dirty;
-		spinlock_unlock(&rx->state_lock);
+		spinlock_unlock_irqrestore(&rx->state_lock,flags);
 		if(!present){
 			if(old_present||plugged)hdmirx_unplug_locked(rx);
 		}else{
@@ -169,10 +179,10 @@ int hdmirx_worker(void*argument){
 				dev_warn(rx->dev,"HDMI RX initialization failed: %s",strerror(r));
 			}else if(!hdmirx_hw_signal_locked(rx)){
 				if(locked)hdmirx_stop_stream_locked(rx,false);
-				spinlock_lock(&rx->state_lock);
+				flags=spinlock_lock_irqsave(&rx->state_lock);
 				rx->signal_locked=false;
 				rx->signal_dirty=true;
-				spinlock_unlock(&rx->state_lock);
+				spinlock_unlock_irqrestore(&rx->state_lock,flags);
 			}else if(dirty||!locked){
 				r=hdmirx_refresh_signal_locked(rx);
 				if(r&&r!=ENOLCK&&r!=ERANGE)
@@ -291,6 +301,8 @@ int hdmirx_open(file*fo,void*data){
 	opened=zalloc(sizeof(*opened));
 	if(unlikely(!opened))return ENOMEM;
 	flags=spinlock_lock_irqsave(&rx->state_lock);
+	if(hdmirx_state_lock_test_hook)
+		hdmirx_state_lock_test_hook(rx,hdmirx_state_lock_test_data);
 	if(!rx->ready||rx->removing){
 		spinlock_unlock_irqrestore(&rx->state_lock,flags);
 		free(opened);
@@ -310,13 +322,13 @@ int hdmirx_close(file*fo){
 	uintn_t flags;
 	if(!opened)return 0;
 	if(opened->rx){
-		spinlock_lock(&opened->rx->state_lock);
+		uintn_t state=spinlock_lock_irqsave(&opened->rx->state_lock);
 		owner=opened->rx->stream_owner==opened;
-		spinlock_unlock(&opened->rx->state_lock);
+		spinlock_unlock_irqrestore(&opened->rx->state_lock,state);
 		if(owner&&mutex_lock_uninterruptible(&opened->rx->control_lock)==0){
-			spinlock_lock(&opened->rx->state_lock);
+			state=spinlock_lock_irqsave(&opened->rx->state_lock);
 			owner=opened->rx->stream_owner==opened;
-			spinlock_unlock(&opened->rx->state_lock);
+			spinlock_unlock_irqrestore(&opened->rx->state_lock,state);
 			if(owner)hdmirx_stop_stream_locked(opened->rx,false);
 			mutex_unlock(&opened->rx->control_lock);
 		}
@@ -396,7 +408,7 @@ uint32_t hdmirx_poll(file*fo,poll_table*table){
 	if(unlikely(!rx))return POLLNVAL;
 	poll_wait_key(fo,&rx->event_wait,table,
 		POLLIN|POLLRDNORM|POLLPRI|POLLERR|POLLHUP);
-	spinlock_lock(&rx->state_lock);
+	uintn_t flags=spinlock_lock_irqsave(&rx->state_lock);
 	if(!rx->ready||rx->removing)mask|=POLLHUP;
 	else{
 		if(opened->last_sequence!=rx->sequence)
@@ -404,7 +416,7 @@ uint32_t hdmirx_poll(file*fo,poll_table*table){
 		if(rx->cec_used)mask|=POLLPRI;
 		if(rx->dma_error_latched)mask|=POLLERR;
 	}
-	spinlock_unlock(&rx->state_lock);
+	spinlock_unlock_irqrestore(&rx->state_lock,flags);
 	return mask;
 }
 

@@ -60,6 +60,7 @@
 #define HDMIRX_FILTER_FRAMES 6U
 #define HDMIRX_CEC_QUEUE_SIZE 16U
 #define HDMIRX_POLL_INTERVAL_MS 50U
+#define HDMIRX_STATE_LOCK_IRQSAFE 1U
 #define HDMIRX_MAX_WIDTH 4096U
 #define HDMIRX_MAX_HEIGHT 2160U
 #define HDMIRX_MAX_FRAME_SIZE ((size_t)HDMIRX_MAX_WIDTH*HDMIRX_MAX_HEIGHT*3U)
@@ -193,6 +194,9 @@ extern int hdmirx_frame_layout(
 extern void hdmirx_disable_all_interrupts(snps_hdmirx*rx);
 extern void hdmirx_signal_interrupts(snps_hdmirx*rx,bool enable);
 extern void hdmirx_stop_stream_locked(snps_hdmirx*rx,bool reset_dma);
+extern void hdmirx_state_lock_test_set_hook(
+	void(*hook)(snps_hdmirx*rx,void*data),void*data
+);
 extern void hdmirx_dma_format_config(snps_hdmirx*rx);
 extern int hdmirx_start_stream_locked(snps_hdmirx*rx,hdmirx_file*owner);
 extern void hdmirx_program_buffer(snps_hdmirx*rx,unsigned index);

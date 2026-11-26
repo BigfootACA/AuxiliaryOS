@@ -4,13 +4,14 @@
 static int hdmirx_ioctl_set_edid(snps_hdmirx*rx,uint64_t value,mm_struct*mm){
 	struct hdmirx_edid edid;
 	bool streaming;
+	uintn_t flags;
 	int r;
 	if(unlikely(!mm||!value))return EFAULT;
 	if(mm_copy_from_user(mm,&edid,(uintn_t)value,sizeof(edid)))return EFAULT;
 	if((r=mutex_lock(&rx->control_lock))!=0)return r;
-	spinlock_lock(&rx->state_lock);
+	flags=spinlock_lock_irqsave(&rx->state_lock);
 	streaming=rx->streaming;
-	spinlock_unlock(&rx->state_lock);
+	spinlock_unlock_irqrestore(&rx->state_lock,flags);
 	if(streaming)r=EBUSY;
 	else r=hdmirx_set_edid_locked(rx,&edid);
 	mutex_unlock(&rx->control_lock);
@@ -95,14 +96,15 @@ int hdmirx_ioctl(file*fo,uint64_t action,uint64_t value,mm_struct*mm,intn_t*resu
 			mutex_unlock(&rx->control_lock);
 			return r;
 		case HDMIRX_IOC_STREAM_OFF:
+			uintn_t flags;
 			if((r=mutex_lock(&rx->control_lock))!=0)return r;
-			spinlock_lock(&rx->state_lock);
+			flags=spinlock_lock_irqsave(&rx->state_lock);
 			if(rx->streaming&&rx->stream_owner!=opened){
-				spinlock_unlock(&rx->state_lock);
+				spinlock_unlock_irqrestore(&rx->state_lock,flags);
 				mutex_unlock(&rx->control_lock);
 				return EPERM;
 			}
-			spinlock_unlock(&rx->state_lock);
+			spinlock_unlock_irqrestore(&rx->state_lock,flags);
 			hdmirx_stop_stream_locked(rx,false);
 			mutex_unlock(&rx->control_lock);
 			return 0;
@@ -225,11 +227,11 @@ static int snps_hdmirx_probe(device*dev){
 		rx->worker=NULL;
 		goto fail;
 	}
-	spinlock_lock(&rx->state_lock);
+	uintn_t flags=spinlock_lock_irqsave(&rx->state_lock);
 	rx->ready=true;
 	rx->removing=false;
 	rx->signal_dirty=true;
-	spinlock_unlock(&rx->state_lock);
+	spinlock_unlock_irqrestore(&rx->state_lock,flags);
 	r=devfs_register(
 		rx->name,FILE_CHAR,makedev(HDMIRX_CHAR_MAJOR,rx->index),
 		S_IRUSR|S_IWUSR|S_IRGRP|S_IWGRP,&hdmirx_fops,rx

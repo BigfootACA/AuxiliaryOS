@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "../../drivers/media/snps-hdmirx/snps-hdmirx.h"
 #include <kernel/tests/selftest.h>
+#include <kernel/soc/cpu.h>
 #include <kernel/task/signal.h>
 
 struct hdmirx_test_fixture{
@@ -18,6 +19,17 @@ struct hdmirx_lock_holder{
 	int result;
 };
 
+struct hdmirx_state_lock_test{
+	snps_hdmirx*rx;
+	bool irq_masked;
+};
+
+struct hdmirx_irq_test{
+	struct hdmirx_test_fixture*fixture;
+	bool in_irq;
+	bool handled;
+};
+
 static int hdmirx_hold_control(void*argument){
 	struct hdmirx_lock_holder*holder=argument;
 	holder->result=mutex_lock(holder->lock);
@@ -27,6 +39,51 @@ static int hdmirx_hold_control(void*argument){
 		mutex_unlock(holder->lock);
 	}
 	return 0;
+}
+
+static void hdmirx_state_lock_probe(snps_hdmirx*rx,void*data){
+	struct hdmirx_state_lock_test*test=data;
+	if(test&&test->rx==rx)test->irq_masked=!irq_enabled();
+}
+
+static bool hdmirx_test_dma_irq(unsigned irq,void*argument){
+	struct hdmirx_irq_test*test=argument;
+	cpu*current=cpu_get_current();
+	(void)irq;
+	test->in_irq=current&&current->irq_frame&&!irq_enabled();
+	test->handled=hdmirx_dma_irq(0,&test->fixture->rx);
+	return test->handled;
+}
+
+static bool hdmirx_call_dma_irq(
+	struct hdmirx_test_fixture*f,struct hdmirx_irq_test*test
+){
+	static irq_chip chip={.name="hdmirx-irq-test"};
+	irq_domain*domain=NULL;
+	cpu_context frame={0};
+	cpu*current=cpu_get_current();
+	cpu_context*outer=current->irq_frame;
+	uintn_t flags;
+	unsigned irq;
+	bool dispatched=false,registered=false;
+	test->fixture=f;
+	domain=irq_domain_create("hdmirx-irq-test",NULL,-1,1,&chip,NULL,NULL,NULL,0);
+	if(!domain||irq_domain_create_mapping(domain,0,IRQ_TYPE_LEVEL_HIGH,&irq))goto out;
+	if(irq_register(irq,hdmirx_test_dma_irq,test,"hdmirx-irq-test"))goto dispose;
+	registered=true;
+	irq_enable(irq);
+	flags=irq_save();
+	current->irq_frame=&frame;
+	dispatched=irq_dispatch_domain(domain,0,0);
+	current->irq_frame=outer;
+	irq_restore(flags);
+	irq_disable(irq);
+dispose:
+	if(registered)(void)irq_unregister_handler(irq,hdmirx_test_dma_irq,test);
+	(void)irq_domain_dispose_mapping(irq);
+out:
+	if(domain)(void)irq_domain_remove(domain);
+	return dispatched&&test->handled&&test->in_irq;
 }
 
 static void check(bool good,const char*message){
@@ -84,6 +141,35 @@ static void test_dma_irq(void){
 	check(f.rx.line_flag_count==9&&f.rx.sequence==4&&f.rx.pending_valid,
 		"a line flag without IDLE does not complete a frame");
 	fixture_free(&f);
+}
+
+static void test_state_lock_irqsave(void){
+	struct hdmirx_test_fixture*f=zalloc(sizeof(*f));
+	struct hdmirx_state_lock_test probe;
+	struct hdmirx_irq_test irq_test={0};
+	file opened={0};
+	bool opened_ok;
+	check(HDMIRX_STATE_LOCK_IRQSAFE==1U,
+		"HDMI RX state-lock users follow the IRQ-safe contract");
+	if(!f||!fixture_init(f)){
+		check(false,"allocate state-lock fixture");
+		free(f);
+		return;
+	}
+	f->rx.ready=true;
+	mmio_write32(f->regs+DMA_STATUS1,LINE_FLAG_INT_EN);
+	probe=(struct hdmirx_state_lock_test){.rx=&f->rx};
+	hdmirx_state_lock_test_set_hook(hdmirx_state_lock_probe,&probe);
+	opened_ok=!hdmirx_open(&opened,&f->rx);
+	hdmirx_state_lock_test_set_hook(NULL,NULL);
+	check(opened_ok,"open through the production state-lock caller");
+	check(probe.irq_masked,
+		"the production state lock masks local IRQs before an IRQ can run");
+	check(hdmirx_call_dma_irq(f,&irq_test),
+		"run the HDMI RX DMA production caller from IRQ context");
+	if(opened.private)hdmirx_close(&opened);
+	fixture_free(f);
+	free(f);
 }
 
 static void test_permissions(void){
@@ -199,6 +285,7 @@ static void test_poll(void){
 
 static int hdmirx_selftest(void){
 	passed=failed=0;
+	test_state_lock_irqsave();
 	test_permissions();
 	test_dma_error_owner();
 	test_close_owner();

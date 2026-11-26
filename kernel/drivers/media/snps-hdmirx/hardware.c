@@ -227,10 +227,11 @@ static int hdmirx_phy_write(snps_hdmirx*rx,uint32_t phy_reg,uint32_t value){
 
 void hdmirx_tmds_ratio_config(snps_hdmirx*rx){
 	bool ratio=!!(hdmirx_read(rx,SCDC_REGBANK_STATUS1)&SCDC_TMDSBITCLKRATIO);
+	uintn_t flags;
 	hdmirx_update(rx,PHY_CONFIG,TMDS_CLOCK_RATIO,ratio?TMDS_CLOCK_RATIO:0);
-	spinlock_lock(&rx->state_lock);
+	flags=spinlock_lock_irqsave(&rx->state_lock);
 	rx->tmds_clk_ratio=ratio;
-	spinlock_unlock(&rx->state_lock);
+	spinlock_unlock_irqrestore(&rx->state_lock,flags);
 }
 
 int hdmirx_phy_config(snps_hdmirx*rx){
