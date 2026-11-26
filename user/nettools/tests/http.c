@@ -9,8 +9,15 @@
 #include<sys/socket.h>
 #include<sys/stat.h>
 #include<sys/wait.h>
+#include<syscall.h>
 #include<time.h>
 #include<unistd.h>
+
+#if defined(__x86_64__)
+#define TEST_SYS_LINKAT 265
+#else
+#define TEST_SYS_LINKAT 37
+#endif
 
 static int response_case(const char*raw,const http_request*request,bool strict,
 	bool expected,const char*name){
@@ -279,6 +286,133 @@ static int foreign_checkpoint_case(void){
 	test_check(&(struct test_result){0},!result,
 		"preserve foreign checkpoints on non-continue success and failure");
 	unlink(path),unlink(part),unlink(sidecar),rmdir(root);
+	return result;
+}
+
+static int ftp_rejection_fixture(const char*output,bool resume,bool*connected){
+	struct sockaddr_in address={.sin_family=AF_INET,.sin_addr={.s_addr=htonl(INADDR_LOOPBACK)}};
+	struct pollfd waiter;
+	char url[128];
+	int signal_pipe[2],listener=-1,one=1,status=0,result=0;
+	pid_t server;
+	socklen_t length=sizeof(address);
+	if(connected)*connected=false;
+	if(pipe2(signal_pipe,O_CLOEXEC|O_NONBLOCK)<0)return -1;
+	if((listener=socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC,0))<0||
+		setsockopt(listener,SOL_SOCKET,SO_REUSEADDR,&one,sizeof(one))<0||
+		bind(listener,(struct sockaddr*)&address,sizeof(address))<0||
+		listen(listener,1)<0||getsockname(listener,(struct sockaddr*)&address,&length)<0){
+		if(listener>=0)close(listener);
+		close(signal_pipe[0]),close(signal_pipe[1]);
+		return -1;
+	}
+	if((server=fork())<0){close(listener),close(signal_pipe[0]),close(signal_pipe[1]);return -1;}
+	if(!server){
+		int peer=-1;
+		close(signal_pipe[0]);
+		waiter=(struct pollfd){.fd=listener,.events=POLLIN};
+		if(poll(&waiter,1,1500)>0)peer=accept4(listener,NULL,NULL,SOCK_CLOEXEC);
+		if(peer>=0){
+			(void)write(signal_pipe[1],"1",1);
+			close(peer);
+		}
+		close(listener),close(signal_pipe[1]),_exit(0);
+	}
+	close(signal_pipe[1]),signal_pipe[1]=-1,close(listener),listener=-1;
+	snprintf(url,sizeof(url),"ftp://127.0.0.1:%u/object",ntohs(address.sin_port));
+	{
+		char*arguments[8];
+		int count=0;
+		arguments[count++]="wget",arguments[count++]="-q";
+		if(resume)arguments[count++]="-c";
+		arguments[count++]="-O",arguments[count++]=(char*)output;
+		arguments[count++]=url,arguments[count]=NULL;
+		result=wget_main(count,arguments);
+	}
+	if(connected){
+		char mark;
+		*connected=read(signal_pipe[0],&mark,1)==1;
+	}
+	close(signal_pipe[0]);
+	while(waitpid(server,&status,0)<0&&errno==EINTR);
+	return result;
+}
+
+static int ftp_boundary_case(void){
+	char root[128],path[160],alias[176],outside[160],outside_dir[160];
+	char part[176],sidecar[176];
+	char content[32]={0};
+	struct stat info;
+	bool connected=false;
+	int result=0,fd=-1,got,ftp_result;
+	snprintf(root,sizeof(root),"/tmp/nettools-ftp-boundary-%ld",(long)getpid());
+	snprintf(path,sizeof(path),"%s/result",root);
+	snprintf(alias,sizeof(alias),"%s/alias",root);
+	snprintf(outside_dir,sizeof(outside_dir),"%s-outside",root);
+	snprintf(outside,sizeof(outside),"%s/value",outside_dir);
+	snprintf(part,sizeof(part),"%s.part",path);
+	snprintf(sidecar,sizeof(sidecar),"%s.etag",path);
+	rmdir(root),rmdir(outside_dir),mkdir(root,0700),mkdir(outside_dir,0700);
+	fd=open(path,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
+	if(fd<0||write(fd,"existing",8)!=8)result=1;
+	if(fd>=0)close(fd),fd=-1;
+	ftp_result=ftp_rejection_fixture(path,false,&connected);
+	if(ftp_result==0||connected)result=1;
+	if(!result&&(fd=open(path,O_RDONLY|O_CLOEXEC))<0)result=1;
+	if(fd>=0){
+		got=read(fd,content,sizeof(content)-1);
+		if(got!=8||memcmp(content,"existing",8))result=1;
+		close(fd),fd=-1;
+	}
+	unlink(path);
+	fd=open(outside,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
+	if(fd<0||write(fd,"outside",7)!=7)result=1;
+	if(fd>=0)close(fd),fd=-1;
+	snprintf(path,sizeof(path),"%s/link",root);
+	if(symlink(outside,path)<0)result=1;
+	ftp_result=ftp_rejection_fixture(path,false,&connected);
+	if(ftp_result==0||connected)result=1;
+	if(!result&&(fd=open(outside,O_RDONLY|O_CLOEXEC))<0)result=1;
+	if(fd>=0){
+		got=read(fd,content,sizeof(content)-1);
+		if(got!=7||memcmp(content,"outside",7))result=1;
+		close(fd),fd=-1;
+	}
+	unlink(path),unlink(outside);
+	snprintf(path,sizeof(path),"%s/hard",root);
+	snprintf(alias,sizeof(alias),"%s/alias",root);
+	fd=open(path,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
+	if(fd<0||write(fd,"hardlink",8)!=8)result=1;
+	if(fd>=0)close(fd),fd=-1;
+	if(syscall(TEST_SYS_LINKAT,AT_FDCWD,path,AT_FDCWD,alias,0)<0){
+		fd=open(alias,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
+		if(fd<0||write(fd,"hardlink",8)!=8)result=1;
+		if(fd>=0)close(fd),fd=-1;
+	}
+	ftp_result=ftp_rejection_fixture(path,false,&connected);
+	if(ftp_result==0||connected)result=1;
+	if(!result&&(fd=open(alias,O_RDONLY|O_CLOEXEC))<0)result=1;
+	if(fd>=0){
+		got=read(fd,content,sizeof(content)-1);
+		if(got!=8||memcmp(content,"hardlink",8))result=1;
+		close(fd),fd=-1;
+	}
+	unlink(path),unlink(alias);
+	snprintf(path,sizeof(path),"%s/resume",root);
+	snprintf(part,sizeof(part),"%s.part",path);
+	snprintf(sidecar,sizeof(sidecar),"%s.etag",path);
+	fd=open(part,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
+	if(fd<0||write(fd,"old-prefix",10)!=10)result=1;
+	if(fd>=0)close(fd),fd=-1;
+	fd=open(sidecar,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
+	if(fd<0||write(fd,"old-state\n",10)!=10)result=1;
+	if(fd>=0)close(fd),fd=-1;
+	ftp_result=ftp_rejection_fixture(path,true,&connected);
+	if(ftp_result==0||connected)result=1;
+	if(lstat(part,&info)<0||lstat(sidecar,&info)<0)result=1;
+	test_check(&(struct test_result){0},!result,
+		"reject FTP before symlink, hardlink, overwrite, or resume I/O");
+	unlink(path),unlink(part),unlink(sidecar),rmdir(root),rmdir(outside_dir);
 	return result;
 }
 
@@ -1000,6 +1134,7 @@ int test_http(void){
 	if(malformed_if_range_case())summary.failed++;else summary.passed++;
 	if(destination_case())summary.failed++;else summary.passed++;
 	if(foreign_checkpoint_case())summary.failed++;else summary.passed++;
+	if(ftp_boundary_case())summary.failed++;else summary.passed++;
 	if(resume_case())summary.failed++;else summary.passed++;
 	if(cancellation_case())summary.failed++;else summary.passed++;
 	if(multi_url_cancellation_case())summary.failed++;else summary.passed++;
