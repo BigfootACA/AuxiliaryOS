@@ -45,7 +45,7 @@ typedef struct window_endpoint_read_task{
 typedef struct window_endpoint_read_gate{
 	completion entered,release;
 	bool entered_once;
-	bool lock_held;
+	bool lock_held,lifetime_lock_held;
 }window_endpoint_read_gate;
 
 typedef struct window_endpoint_close_task{
@@ -72,6 +72,7 @@ static void window_endpoint_read_gate_fn(window_device*windowdev,void*private){
 	window_endpoint_read_gate*gate=private;
 	if(__atomic_exchange_n(&gate->entered_once,true,__ATOMIC_ACQ_REL))return;
 	gate->lock_held=mutex_is_locked(&windowdev->lock);
+	gate->lifetime_lock_held=mutex_is_locked(&windowdev->endpoint_lifetime_lock);
 	complete_all(&gate->entered);
 	(void)wait_for_completion_uninterruptible(&gate->release);
 }
@@ -485,6 +486,120 @@ void test_window_endpoint_property(void){
 			outputs[0].window->endpoint_read_hook_data=NULL;
 			if(property)ipcbus_property_put(property);
 		}
+	/* A foreign getter must not make its EACCES result the owner's result. */
+	{
+		window_endpoint_read_gate gate={0};
+		window_endpoint_read_task foreign={.bus=app_b_id,.uid=0,.gid=0};
+		window_endpoint_read_task owner={.bus=app_a_id,.uid=0,.gid=0};
+		ipcbus_property*property;
+		task*foreign_worker=NULL,*owner_worker=NULL;
+		strlcpy(foreign.path,outputs[0].path,sizeof(foreign.path));
+		strlcpy(owner.path,outputs[0].path,sizeof(owner.path));
+		completion_init(&gate.entered,"window-endpoint-b-first-entered");
+		completion_init(&gate.release,"window-endpoint-b-first-release");
+		completion_init(&foreign.done,"window-endpoint-b-first-foreign-done");
+		completion_init(&owner.done,"window-endpoint-b-first-owner-done");
+		property=window_endpoint_property_ref(outputs[0].path);
+		outputs[0].window->endpoint_read_hook=window_endpoint_read_gate_fn;
+		outputs[0].window->endpoint_read_hook_data=&gate;
+		foreign_worker=window_endpoint_start_read(&foreign);
+		window_endpoint_check(foreign_worker&&!selftest_wait_completion(&gate.entered),
+			"foreign endpoint getter enters before the owner joins");
+		owner_worker=window_endpoint_start_read(&owner);
+		window_endpoint_check(owner_worker!=NULL,
+			"owner endpoint reader joins a foreign getter in flight");
+		if(property){
+			unsigned waiters=0;
+			selftest_wait_loop_state("B-first getter has two caller waiters",
+				"read_waiters=%u",waiters){
+				spinlock_lock(&property->read_state);
+				waiters=property->read_waiters;
+				spinlock_unlock(&property->read_state);
+				if(waiters>=2)break;
+				task_yield();
+			}
+		}
+		complete_all(&gate.release);
+		if(foreign_worker)window_endpoint_check(!selftest_wait_completion(&foreign.done),
+			"foreign B-first endpoint reader completes after release");
+		if(owner_worker)window_endpoint_check(!selftest_wait_completion(&owner.done),
+			"owner B-first endpoint reader completes after release");
+		if(foreign_worker)window_endpoint_check(!selftest_task_join(foreign_worker,NULL)&&
+			foreign.result==EACCES,
+			"foreign B-first getter is denied by endpoint ownership");
+		if(owner_worker)window_endpoint_check(!selftest_task_join(owner_worker,NULL)&&
+			!owner.result&&owner.id==outputs[0].record.id,
+			"owner retries in its own context after foreign EACCES");
+		outputs[0].window->endpoint_read_hook=NULL;
+		outputs[0].window->endpoint_read_hook_data=NULL;
+		if(property)ipcbus_property_put(property);
+	}
+	/* Caller-scoped refreshes do not give up when several foreign buses join. */
+	{
+		enum{CHURN=5};
+		ipcbus_kconn*foreign_bus[CHURN]={0};
+		uint64_t foreign_id[CHURN]={0};
+		window_endpoint_read_task foreign[CHURN]={0},owner={.bus=app_a_id,.uid=0,.gid=0};
+		task*foreign_worker[CHURN]={0},*owner_worker=NULL;
+		window_endpoint_read_gate gate={0};
+		ipcbus_property*property=NULL;
+		unsigned started=0;
+		strlcpy(owner.path,outputs[0].path,sizeof(owner.path));
+		completion_init(&gate.entered,"window-endpoint-churn-entered");
+		completion_init(&gate.release,"window-endpoint-churn-release");
+		completion_init(&owner.done,"window-endpoint-churn-owner-done");
+		for(unsigned index=0;index<CHURN;index++){
+			completion_init(&foreign[index].done,"window-endpoint-churn-done");
+			window_endpoint_check(
+				!ipcbus_kconn_create(IPCBUS_POOL_MIN,&foreign_bus[index]),
+				"create a caller for the endpoint refresh churn");
+			if(!foreign_bus[index])continue;
+			foreign_id[index]=((ipcbus_conn*)foreign_bus[index])->id;
+			foreign[index].bus=foreign_id[index],foreign[index].uid=0,foreign[index].gid=0;
+			strlcpy(foreign[index].path,outputs[0].path,sizeof(foreign[index].path));
+		}
+		property=window_endpoint_property_ref(outputs[0].path);
+		outputs[0].window->endpoint_read_hook=window_endpoint_read_gate_fn;
+		outputs[0].window->endpoint_read_hook_data=&gate;
+		for(unsigned index=0;index<CHURN;index++){
+			if(!foreign_bus[index])continue;
+			foreign_worker[index]=window_endpoint_start_read(&foreign[index]);
+			if(foreign_worker[index])started++;
+			if(index==0)window_endpoint_check(
+				foreign_worker[index]&&!selftest_wait_completion(&gate.entered),
+				"caller churn starts with a gated foreign getter");
+		}
+		owner_worker=window_endpoint_start_read(&owner);
+		if(property){
+			unsigned waiters=0;
+			selftest_wait_loop_state("caller churn has all refresh waiters",
+				"read_waiters=%u",waiters){
+				spinlock_lock(&property->read_state);
+				waiters=property->read_waiters;
+				spinlock_unlock(&property->read_state);
+				if(waiters>=started+(owner_worker?1U:0U))break;
+				task_yield();
+			}
+		}
+		complete_all(&gate.release);
+		for(unsigned index=0;index<CHURN;index++)if(foreign_worker[index])
+			window_endpoint_check(!selftest_wait_completion(&foreign[index].done),
+				"foreign caller churn reader completes");
+		if(owner_worker)window_endpoint_check(!selftest_wait_completion(&owner.done),
+			"owner caller churn reader completes");
+		for(unsigned index=0;index<CHURN;index++)if(foreign_worker[index])
+			window_endpoint_check(!selftest_task_join(foreign_worker[index],NULL)&&
+				foreign[index].result==EACCES,
+				"foreign caller churn reader gets its own EACCES");
+		if(owner_worker)window_endpoint_check(!selftest_task_join(owner_worker,NULL)&&
+			!owner.result&&owner.id==outputs[0].record.id,
+			"owner caller churn reader never gives up with EAGAIN");
+		outputs[0].window->endpoint_read_hook=NULL;
+		outputs[0].window->endpoint_read_hook_data=NULL;
+		if(property)ipcbus_property_put(property);
+		for(unsigned index=0;index<CHURN;index++)
+			if(foreign_bus[index])ipcbus_kconn_destroy(foreign_bus[index]);
+	}
 		/* A teardown started during a read must wait for the endpoint lifetime lock. */
 		{
 			window_endpoint_read_gate gate={0};
@@ -505,15 +620,16 @@ void test_window_endpoint_property(void){
 			closer=window_endpoint_start_close(&close);
 			window_endpoint_check(closer&&!selftest_wait_completion(&close.started),
 				"client teardown starts while endpoint read is held");
-			selftest_wait_loop("client teardown reaches the ownership unlink"){
-				if(!window_endpoint_client_listed(outputs[0].window,owner_a))break;
-				task_yield();
-			}
-			window_endpoint_check(gate.lock_held&&close.done.done==0,
+			window_endpoint_check(window_endpoint_client_listed(outputs[0].window,owner_a)&&
+				gate.lock_held&&gate.lifetime_lock_held&&close.done.done==0,
 				"endpoint read holds the lifetime lock against client teardown");
 			complete_all(&gate.release);
 			if(reader)window_endpoint_check(!selftest_wait_completion(&read.done),
 				"endpoint read completes after teardown is released");
+			selftest_wait_loop("client teardown reaches the ownership unlink"){
+				if(!window_endpoint_client_listed(outputs[0].window,owner_a))break;
+				task_yield();
+			}
 			if(closer)window_endpoint_check(!selftest_wait_completion(&close.done),
 				"client teardown completes after endpoint read");
 			if(reader)window_endpoint_check(!selftest_task_join(reader,NULL)&&!read.result,

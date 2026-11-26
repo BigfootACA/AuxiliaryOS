@@ -283,6 +283,8 @@ static int simplefb_probe(device*dev){
 	}
 	fb->mode=(display_mode){
 		.id=0,
+		/* Firmware scanout has no pulse source; the core grants on demand. */
+		.refresh_millihz=0,
 		.width=width,
 		.height=height,
 		.stride=stride,

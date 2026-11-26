@@ -474,14 +474,14 @@ int ipcbus_property_refresh(ipcbus_property*found,ipcbus_pvalue**value,const ipc
 	if(given)wanted=*given;
 	else ipcbus_read_current(&wanted,NULL);
 	/*
-	 * A getter runs once for everyone waiting, and its result serves them
-	 * unless it was made for another caller. Whoever finds one running
-	 * joins it rather than waiting for it to end and asking again.
+	 * A getter runs once for everyone waiting, and its result serves callers
+	 * in the same context. A different caller joins the wait, then starts
+	 * its own refresh after the shared result has been consumed.
 	 */
-	for(unsigned attempt=0;attempt<4;){
+	for(;;){
 		int r=0;
 		uint64_t gen;
-		bool used=false;
+		bool used=false,retry_caller=false;
 		spinlock_lock(&found->read_state);
 		if(!found->read){
 			spinlock_unlock(&found->read_state);
@@ -501,7 +501,6 @@ int ipcbus_property_refresh(ipcbus_property*found,ipcbus_pvalue**value,const ipc
 				task_yield();
 				continue;
 			}
-			attempt++;
 			ipcbus_pvalue_put(found->read_value);
 			found->read_value=NULL;
 			found->reading=true;
@@ -510,7 +509,7 @@ int ipcbus_property_refresh(ipcbus_property*found,ipcbus_pvalue**value,const ipc
 			found->read_ctx_set=true;
 			completion_reinit(&found->read_done);
 			queue_work(read_wq,&found->read_work);
-		}else attempt++;
+		}
 		gen=found->read_gen;
 		found->read_waiters++;
 		spinlock_unlock(&found->read_state);
@@ -519,13 +518,15 @@ int ipcbus_property_refresh(ipcbus_property*found,ipcbus_pvalue**value,const ipc
 		if(found->test_read_wait)found->test_read_wait(r,found->test_read_data);
 		spinlock_lock(&found->read_state);
 		if(!--found->read_waiters)wait_queue_wake_all(&found->read_idle);
-		if(!r&&gen==found->read_gen&&reuse_read(found,&wanted)){
-			r=found->read_result;
-			if(!r){
-				ipcbus_pvalue_put(*value);
-				*value=ipcbus_pvalue_get(found->read_value);
-				used=true;
-			}
+		if(!r&&gen==found->read_gen){
+			if(reuse_read(found,&wanted)){
+				r=found->read_result;
+				if(!r){
+					ipcbus_pvalue_put(*value);
+					*value=ipcbus_pvalue_get(found->read_value);
+					used=true;
+				}
+			}else retry_caller=true;
 		}
 		bool report=r==ETIMEDOUT&&found->reading&&
 			__atomic_exchange_n(&found->read_error,r,__ATOMIC_ACQ_REL)!=r;
@@ -534,6 +535,7 @@ int ipcbus_property_refresh(ipcbus_property*found,ipcbus_pvalue**value,const ipc
 			found->entry->key,found->entry->name,r);
 		if(r)return r;
 		if(used)return 0;
+		if(retry_caller)continue;
 	}
 	log_debug("ipcbus: refresh gave up path=%s name=%s bus=%u",found->entry->key,
 		found->entry->name,(unsigned)wanted.bus);

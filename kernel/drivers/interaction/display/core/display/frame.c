@@ -15,10 +15,13 @@ int display_frame_interval_ns(uint32_t rate_millihz,uint64_t*out){
 }
 
 int display_frame_delay_ms(uint32_t rate_millihz,bool hardware,uint64_t*out){
-	uint64_t delay;
+	uint64_t interval,delay;
+	int r;
 	if(!out)return EINVAL;
 	if(!rate_millihz)return EAGAIN;
-	delay=MAX(1ULL,1000000ULL/rate_millihz);
+	if((r=display_frame_interval_ns(rate_millihz,&interval))!=0)return r;
+	if(interval>UINT64_MAX-999999ULL)return EOVERFLOW;
+	delay=MAX(1ULL,(interval+999999ULL)/1000000ULL);
 	if(hardware){
 		if(delay>UINT64_MAX/3ULL)return EOVERFLOW;
 		delay*=3ULL;
@@ -124,6 +127,8 @@ int display_frame_init(display_device*display){
 	clock->state.generation=1,clock->state.power_generation=1;
 	clock->state.connected=true,clock->state.power_on=true;
 	clock->state.rate_millihz=display->modes[display->current_mode].refresh_millihz;
+	/* Outputs without a hardware pulse source start with software grants. */
+	if(!clock->state.rate_millihz)clock->state.source=DISPLAY_FRAME_SOFTWARE;
 	clock->state.mode_id=display->modes[display->current_mode].id;
 	INIT_WORK(&clock->work,frame_work);
 	INIT_DELAYED_WORK(&clock->fallback,frame_fallback);
@@ -162,8 +167,9 @@ void display_frame_mode_changed(display_device*display){
 	if(!clock)return;
 	uintn_t flags=spinlock_lock_irqsave(&clock->lock);
 	clock->state.generation++;
-	clock->state.source=DISPLAY_FRAME_NONE,clock->state.error=0;
 	clock->state.rate_millihz=display->modes[display->current_mode].refresh_millihz;
+	clock->state.source=clock->state.rate_millihz?DISPLAY_FRAME_NONE:DISPLAY_FRAME_SOFTWARE;
+	clock->state.error=0;
 	clock->state.mode_id=display->modes[display->current_mode].id;
 	for(display_frame_listener*l=clock->listeners;l;l=l->next)l->pending=false;
 	frame_advance(clock);
@@ -245,7 +251,8 @@ int display_frame_request(display_frame_listener*listener,uint64_t generation,ui
 		uint32_t rate=clock->state.rate_millihz;
 		bool hardware=clock->state.source==DISPLAY_FRAME_TE||clock->state.source==DISPLAY_FRAME_VBLANK;
 		uint64_t delay;
-		if((r=display_frame_delay_ms(rate,hardware,&delay))!=0)goto out;
+		if(!rate&&!hardware)delay=0;
+		else if((r=display_frame_delay_ms(rate,hardware,&delay))!=0)goto out;
 		listener->cookie=cookie,listener->earliest_ns=earliest_ns,listener->pending=true;
 		listener->requested_sequence=clock->state.sequence;
 		uint64_t now=display_frame_now_ns();
@@ -275,7 +282,9 @@ void display_frame_tick(device*dev,display_frame_source source,uint64_t timestam
 	uintn_t flags=spinlock_lock_irqsave(&clock->lock);
 	if(!clock->stopping){
 		uint64_t generation=clock->state.generation;
-		if(timestamp_ns<clock->state.timestamp_ns)clock->state.error=ERANGE;
+		if(timestamp_ns<clock->state.timestamp_ns||
+			(timestamp_ns==UINT64_MAX&&clock->state.timestamp_ns==UINT64_MAX))
+			clock->state.error=ERANGE;
 		else{
 			frame_sequence(clock);
 			clock->state.source=source,clock->state.timestamp_ns=timestamp_ns,clock->state.error=0;

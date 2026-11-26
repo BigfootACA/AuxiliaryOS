@@ -377,13 +377,17 @@ static int window_bus_endpoint_read(
 	display_record record;
 	int r;
 	if(unlikely(!windowdev))return ENODEV;
-	if((r=mutex_lock_uninterruptible(&windowdev->lock))!=0)return r;
+	if((r=mutex_lock_uninterruptible(&windowdev->endpoint_lifetime_lock))!=0)return r;
+	if((r=mutex_lock_uninterruptible(&windowdev->lock))!=0){
+		mutex_unlock(&windowdev->endpoint_lifetime_lock);
+		return r;
+	}
+	if(windowdev&&windowdev->endpoint_read_hook)
+		windowdev->endpoint_read_hook(windowdev,windowdev->endpoint_read_hook_data);
 	if(read&&!read->kernel&&!window_device_bus_owned(windowdev,read->bus)){
 		r=EACCES;
 		goto out;
 	}
-	if(windowdev&&windowdev->endpoint_read_hook)
-		windowdev->endpoint_read_hook(windowdev,windowdev->endpoint_read_hook_data);
 	if(!windowdev->display){r=ENODEV;goto out;}
 	if(!(display=display_from_device(windowdev->display))||!display->endpoint){r=ENODEV;goto out;}
 	if((r=display_endpoint_record_get(display->endpoint,&record))!=0)goto out;
@@ -392,6 +396,7 @@ static int window_bus_endpoint_read(
 	r=ipcbus_write_int(w,(int64_t)record.id);
 out:
 	mutex_unlock(&windowdev->lock);
+	mutex_unlock(&windowdev->endpoint_lifetime_lock);
 	return r;
 }
 

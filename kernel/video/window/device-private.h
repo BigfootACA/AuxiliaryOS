@@ -37,6 +37,7 @@ typedef void(*window_endpoint_read_hook)(window_device*windowdev,void*data);
 
 struct window_device{
 	mutex lock;
+	mutex endpoint_lifetime_lock;
 	mutex clipboard_lock;
 	mutex clipboard_update_lock;
 	spinlock clients_lock;

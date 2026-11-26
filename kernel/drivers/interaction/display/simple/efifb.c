@@ -40,6 +40,8 @@ static int efifb_probe(device*dev){
 	if(unlikely(!efi_screen.phys_base))RET(ENXIO);
 	fb->mode=(display_mode){
 		.id=0,
+		/* Firmware scanout has no pulse source; the core grants on demand. */
+		.refresh_millihz=0,
 		.width=efi_screen.width,
 		.height=efi_screen.height,
 		.stride=efi_screen.stride,

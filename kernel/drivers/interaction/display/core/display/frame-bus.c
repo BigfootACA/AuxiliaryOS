@@ -65,6 +65,10 @@ static void frame_bus_number(ipcbus_writer*w,const char*key,uint64_t value){
 	ipcbus_write_int(w,(int64_t)value);
 }
 
+static uint64_t frame_bus_time(uint64_t value){
+	return MIN(value,(uint64_t)INT64_MAX);
+}
+
 static int frame_bus_reply(ipcbus_kcall*call,ipcbus_writer*w){
 	const void*data;
 	size_t length;
@@ -89,11 +93,11 @@ static void frame_bus_timing(ipcbus_writer*w,const display_frame_state*state){
 	frame_bus_number(w,"generation",state->generation);
 	frame_bus_number(w,"sequence",state->sequence);
 	frame_bus_number(w,"event_seq",state->event_sequence);
-	frame_bus_number(w,"timestamp_ns",state->timestamp_ns);
+	frame_bus_number(w,"timestamp_ns",frame_bus_time(state->timestamp_ns));
 	frame_bus_number(w,"current_rate",state->rate_millihz);
 	frame_bus_number(w,"target_rate",state->rate_millihz);
 	frame_bus_number(w,"done_count",state->done_count);
-	frame_bus_number(w,"done_ns",state->done_ns);
+	frame_bus_number(w,"done_ns",frame_bus_time(state->done_ns));
 	frame_bus_number(w,"power_generation",state->power_generation);
 	frame_bus_number(w,"interval_ns",interval);
 	ipcbus_write_key(w,"source");
@@ -232,7 +236,8 @@ static void frame_bus_notify(display_frame_listener*listener,display_frame_event
 	ipcbus_write_string(&w,type);
 	uint64_t interval=0;
 	(void)display_frame_interval_ns(state->rate_millihz,&interval);
-	uint64_t target=state->timestamp_ns>UINT64_MAX-interval?UINT64_MAX:state->timestamp_ns+interval;
+	uint64_t target=state->timestamp_ns>INT64_MAX-interval?INT64_MAX:
+		state->timestamp_ns+interval;
 	frame_bus_number(&w,"target_ns",target);
 	frame_bus_number(&w,"deadline_ns",target);
 	ipcbus_write_map_end(&w);
@@ -399,6 +404,7 @@ static int frame_bus_request(ipcbus_kcall*call,void*private){
 	r=frame_bus_uint(args,"generation",&generation);
 	if(!r)r=frame_bus_uint(args,"cookie",&cookie);
 	if(!r)r=frame_bus_uint(args,"earliest_ns",&earliest);
+	if(!r&&earliest>INT64_MAX)r=EINVAL;
 	if(!r)r=display_frame_request(&client->listener,generation,cookie,earliest);
 	frame_client_put(client);
 	return r?-r:0;

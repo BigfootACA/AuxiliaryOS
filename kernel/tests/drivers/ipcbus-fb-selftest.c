@@ -151,7 +151,7 @@ static bool wait_scanout_released(device*dev){
 static int ipcbus_fb_selftest(void){
 	static display_mode mode={
 		.width=FB_TEST_WIDTH,.height=FB_TEST_HEIGHT,.stride=FB_TEST_STRIDE,
-		.buffer_length=FB_TEST_BYTES,.format=FORMAT_BGRA8888,.refresh_millihz=60000,
+		.buffer_length=FB_TEST_BYTES,.format=FORMAT_BGRA8888,.refresh_millihz=0,
 	};
 	display_device display={0};
 	device dev={
@@ -174,6 +174,12 @@ static int ipcbus_fb_selftest(void){
 	   dev.id)))goto out;
 	if((r=display_device_init(&display,&dev,pixels,sizeof(pixels),&mode,1,0)))
 		goto out;
+	{
+		display_frame_state frame;
+		check(!display_frame_get(&dev,&frame)&&frame.rate_millihz==0&&
+			frame.source==DISPLAY_FRAME_SOFTWARE,
+			"zero-rate production framebuffer starts with a software frame source");
+	}
 	if((r=get(object,"Info",&root))){
 		check(false,"read framebuffer Info");
 		goto unregister;
@@ -193,6 +199,9 @@ static int ipcbus_fb_selftest(void){
 	if((r=get(object,"State",&root)))check(false,"read initial State");
 	else check(ipcbus_view_type(ipcbus_view_get(root,"owner"))==
 		IPCBUS_TYPE_NULL,"initial owner is NULL");
+	if(!get(object,"Mode",&root))
+		check(ipcbus_view_int(ipcbus_view_get(root,"refresh_millihz"),&number)&&
+			number==0,"firmware framebuffer production mode keeps an unknown refresh rate");
 	check(scanout_released(&dev),"scanout starts unclaimed");
 	if((r=open_session(NULL,object,session,sizeof(session),&instance))){
 		check(false,"Acquire framebuffer session");

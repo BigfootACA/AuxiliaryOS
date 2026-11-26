@@ -387,6 +387,7 @@ static int window_lifecycle_selftest(void){
 	f->windowdev.registered=true;
 	spinlock_init(&f->windowdev.clients_lock);
 	mutex_init(&f->windowdev.lock,"window-lifecycle");
+	mutex_init(&f->windowdev.endpoint_lifetime_lock,"window-lifecycle-endpoint");
 	window_device_clipboard_init(&f->windowdev);
 	if((r=window_compositor_create(&f->dev,&f->windowdev.compositor)))goto out;
 	#if CONFIG_FULL_SELFTEST

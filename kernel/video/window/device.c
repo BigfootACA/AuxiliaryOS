@@ -831,10 +831,12 @@ void window_client_close(window_client*client){
 	int r=0;
 	if(unlikely(!client))return;
 	windowdev=client->device;
+	if((r=mutex_lock_uninterruptible(&windowdev->endpoint_lifetime_lock))!=0)return;
 	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
 	/* Closed once, whether by Close or by its bus going. */
 	if(client->closing){
 		spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
+		mutex_unlock(&windowdev->endpoint_lifetime_lock);
 		return;
 	}
 	client->closing=true;
@@ -876,9 +878,11 @@ void window_client_close(window_client*client){
 		window_device_manager_scene_changed(windowdev);
 		window_device_schedule_retired_reap(windowdev);
 		log_warn("deferred window close cleanup: %s",strerror(r));
+		mutex_unlock(&windowdev->endpoint_lifetime_lock);
 		return;
 	}
 	window_client_free(client);
+	mutex_unlock(&windowdev->endpoint_lifetime_lock);
 }
 
 static void window_device_reap_retired(window_device*windowdev){
@@ -952,6 +956,7 @@ static int window_device_attach(device*display){
 	windowdev->manager_generation=1;
 	windowdev->accessibility_generation=1;
 	mutex_init(&windowdev->lock,"window-device");
+	mutex_init(&windowdev->endpoint_lifetime_lock,"window-endpoint-lifetime");
 	window_device_clipboard_init(windowdev);
 	spinlock_init(&windowdev->clients_lock);
 	snprintf(windowdev->path,sizeof(windowdev->path),WINDOW_BUS_PREFIX "%u",index);
@@ -1010,30 +1015,41 @@ static int window_device_detach(device*display){
 	compositor=windowdev->compositor;
 	seat=windowdev->seat;
 	mutex_unlock(&windowdev->lock);
-	/* No call runs on it once its methods are gone. */
+	/* Property destruction drains readers before this lifetime lock is taken. */
 	window_bus_unregister(windowdev);
+	if((r=mutex_lock(&windowdev->endpoint_lifetime_lock))!=0)return r;
 	while(__atomic_load_n(&windowdev->input_users,__ATOMIC_ACQUIRE)){
 		if(sched_is_enabled())task_yield();
 		else cpu_relax();
 	}
 	if(seat){
 		r=window_seat_shutdown(seat);
-		if(r&&r!=ENODEV&&r!=EOVERFLOW)return r;
+		if(r&&r!=ENODEV&&r!=EOVERFLOW){
+			mutex_unlock(&windowdev->endpoint_lifetime_lock);
+			return r;
+		}
 		r=window_seat_destroy(seat);
-		if(r&&r!=ENODEV)return r;
+		if(r&&r!=ENODEV){
+			mutex_unlock(&windowdev->endpoint_lifetime_lock);
+			return r;
+		}
 		(void)mutex_lock_uninterruptible(&windowdev->lock);
 		if(windowdev->seat==seat)windowdev->seat=NULL;
 		mutex_unlock(&windowdev->lock);
 	}
 	window_device_clipboard_destroy(windowdev);
 	r=window_compositor_destroy(compositor);
-	if(r&&r!=ENODEV)return r;
+	if(r&&r!=ENODEV){
+		mutex_unlock(&windowdev->endpoint_lifetime_lock);
+		return r;
+	}
 	window_device_registry_remove(windowdev);
 	(void)mutex_lock_uninterruptible(&windowdev->lock);
 	windowdev->compositor=NULL;
 	windowdev->display=NULL;
 	windowdev->teardown_complete=true;
 	mutex_unlock(&windowdev->lock);
+	mutex_unlock(&windowdev->endpoint_lifetime_lock);
 	free(windowdev);
 	return 0;
 }

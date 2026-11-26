@@ -82,6 +82,7 @@ void test_gfx2d_bus(void){
 	int r;
 	if(!t){check(false,"gfx2d allocates bus test state");return;}
 	mutex_init(&t->dev.lock,"gfx2d-bus-test");
+	mutex_init(&t->dev.endpoint_lifetime_lock,"gfx2d-bus-test-endpoint");
 	spinlock_init(&t->dev.clients_lock);
 	window_device_clipboard_init(&t->dev);
 	r=display_device_init_private(&display_state.display,&display_device,display_pixels,

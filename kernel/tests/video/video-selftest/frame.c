@@ -59,8 +59,16 @@ void test_display_frame_events(void){
 	f->display.display.frame_clock->state.rate_millihz=0;
 	spinlock_unlock_irqrestore(&f->display.display.frame_clock->lock,rate_flags);
 	int zero_rate=display_frame_request(&f->listener,before.generation,16,0);
-	check(zero_rate==EAGAIN&&!f->listener.pending,
-		"a zero refresh rate rejects a frame request without leaving it pending");
+	check(!zero_rate,"a zero refresh software output accepts a frame request");
+	if(!zero_rate){
+		check(flush_delayed_work(&f->display.display.frame_clock->fallback)&&
+			!f->listener.pending&&f->grants==1&&f->cookie==16&&
+			f->state.source==DISPLAY_FRAME_SOFTWARE,
+			"a zero refresh output receives a core software grant");
+		check(!display_frame_get(&f->dev,&before),
+			"software grant publishes a current frame snapshot");
+		f->grants=0,f->done=0,f->changed=0,f->lost=0;
+	}
 	uint64_t interval=0,delay=0;
 	check(!display_frame_interval_ns(0,&interval)&&interval==0,
 		"an unknown refresh rate exposes an unknown interval");
@@ -68,10 +76,32 @@ void test_display_frame_events(void){
 		"one millihertz uses the exact nanosecond interval");
 	check(!display_frame_interval_ns(UINT32_MAX,&interval)&&interval>0,
 		"the maximum refresh rate has a positive bounded interval");
+	check(!display_frame_delay_ms(1,false,&delay)&&delay==1000000,
+		"one millihertz delay preserves the full rounded interval");
 	check(display_frame_delay_ms(0,false,&delay)==EAGAIN,
 		"an unknown refresh rate has no fabricated frame delay");
+	check(!display_frame_delay_ms(60000,false,&delay)&&delay==17,
+		"60 Hz software delay rounds the frame interval upward");
+	check(!display_frame_delay_ms(120000,false,&delay)&&delay==9,
+		"120 Hz software delay rounds the frame interval upward");
+	check(!display_frame_delay_ms(UINT32_MAX,false,&delay)&&delay==1,
+		"the maximum software rate keeps a one millisecond minimum");
+	check(!display_frame_delay_ms(60000,true,&delay)&&delay==51,
+		"60 Hz hardware delay keeps the checked multiplier after rounding");
 	check(!display_frame_delay_ms(UINT32_MAX,true,&delay)&&delay==3,
 		"hardware delay multiplication remains bounded at maximum rate");
+	rate_flags=spinlock_lock_irqsave(&f->display.display.frame_clock->lock);
+	f->display.display.frame_clock->state.source=DISPLAY_FRAME_TE;
+	f->display.display.frame_clock->state.rate_millihz=0;
+	f->listener.pending=false;
+	spinlock_unlock_irqrestore(&f->display.display.frame_clock->lock,rate_flags);
+	check(display_frame_request(&f->listener,before.generation,22,0)==EAGAIN&&
+		!f->listener.pending,
+		"a zero-rate hardware source rejects a request without pending state");
+	rate_flags=spinlock_lock_irqsave(&f->display.display.frame_clock->lock);
+	f->display.display.frame_clock->state.source=DISPLAY_FRAME_NONE;
+	f->display.display.frame_clock->state.rate_millihz=60000;
+	spinlock_unlock_irqrestore(&f->display.display.frame_clock->lock,rate_flags);
 	rate_flags=spinlock_lock_irqsave(&f->display.display.frame_clock->lock);
 	f->display.display.frame_clock->state.rate_millihz=60000;
 	f->listener.pending=false;
@@ -116,6 +146,20 @@ void test_display_frame_events(void){
 	flush_work(&f->display.display.frame_clock->work);
 	check(!display_frame_get(&f->dev,&before)&&before.sequence==1&&before.generation!=after.generation,
 		"counter wrap creates a new generation instead of signed sequence comparisons");
+	uintn_t rollback_flags=spinlock_lock_irqsave(&f->display.display.frame_clock->lock);
+	f->display.display.frame_clock->state.timestamp_ns=UINT64_MAX-1;
+	f->display.display.frame_clock->state.source=DISPLAY_FRAME_TE;
+	f->display.display.frame_clock->state.error=0;
+	spinlock_unlock_irqrestore(&f->display.display.frame_clock->lock,rollback_flags);
+	display_frame_tick(&f->dev,DISPLAY_FRAME_TE,UINT64_MAX-2);
+	flush_work(&f->display.display.frame_clock->work);
+	check(!display_frame_get(&f->dev,&after)&&after.error==ERANGE,
+		"a clock rollback reports ERANGE instead of publishing a backwards timestamp");
+	rollback_flags=spinlock_lock_irqsave(&f->display.display.frame_clock->lock);
+	f->display.display.frame_clock->state.timestamp_ns=0;
+	f->display.display.frame_clock->state.source=DISPLAY_FRAME_NONE;
+	f->display.display.frame_clock->state.error=0;
+	spinlock_unlock_irqrestore(&f->display.display.frame_clock->lock,rollback_flags);
 	display_frame_unlisten(&f->listener);
 	check(!f->listener.clock,"unsubscribe drains callback lifetime");
 	check(!display_device_unregister(&f->display.display),"frame clock tears down with the fake output");
@@ -415,6 +459,37 @@ void test_display_frame_bus(void){
 		int64_t cookie=0;
 		check(ipcbus_view_int(ipcbus_view_get(value,"cookie"),&cookie)&&cookie==77,
 			"event preserves its one-shot demand cookie");
+		uint32_t release=ent.handle;
+		(void)ipcbus_kconn_recv(conn,&release,1,NULL,0,0,&count);
+	}
+	r=frame_test_call(conn,path,"GetState",(uint64_t)client,(uint64_t)generation,
+		reply,sizeof(reply),&length,&status);
+	value=ipcbus_view_root(reply,length,NULL);
+	if(!r&&!status)ipcbus_view_int(ipcbus_view_get(value,"generation"),&generation);
+	r=frame_test_call(conn,path,"RequestFrame",(uint64_t)client,(uint64_t)generation,
+		reply,sizeof(reply),&length,&status);
+	check(!r&&!status,"RequestFrame accepts a demand at the timestamp ceiling");
+	uintn_t ceiling_flags=spinlock_lock_irqsave(&f->display.display.frame_clock->lock);
+	f->display.display.frame_clock->state.timestamp_ns=UINT64_MAX;
+	spinlock_unlock_irqrestore(&f->display.display.frame_clock->lock,ceiling_flags);
+	display_frame_tick(&f->dev,DISPLAY_FRAME_TE,UINT64_MAX);
+	flush_work(&f->display.display.frame_clock->work);
+	display_frame_state ceiling_state;
+	check(!display_frame_get(&f->dev,&ceiling_state)&&ceiling_state.error==ERANGE,
+		"frame source rollback after UINT64_MAX is rejected");
+	ceiling_flags=spinlock_lock_irqsave(&f->display.display.frame_clock->lock);
+	f->display.display.frame_clock->state.error=0;
+	f->display.display.frame_clock->state.timestamp_ns=UINT64_MAX;
+	f->display.display.frame_clock->state.source=DISPLAY_FRAME_TE;
+	spinlock_unlock_irqrestore(&f->display.display.frame_clock->lock,ceiling_flags);
+	count=0;
+	r=selftest_wait_recv(conn,NULL,0,&ent,1,&count);
+	if(!r&&count&&ent.type==IPCBUS_MSG_EVENT){
+		value=ipcbus_kconn_value(conn,&ent);
+		int64_t target=0;
+		check(ipcbus_view_int(ipcbus_view_get(value,"target_ns"),&target)&&
+			target==INT64_MAX,
+			"frame event clamps target time at the timestamp ceiling");
 		uint32_t release=ent.handle;
 		(void)ipcbus_kconn_recv(conn,&release,1,NULL,0,0,&count);
 	}
