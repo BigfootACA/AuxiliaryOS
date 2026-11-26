@@ -258,6 +258,7 @@ static int task_ref_hook_sync_test(task*current){
 	task_ref_sync_check check={.current=current};
 	task*worker=NULL;
 	unsigned cpus[2];
+	uint64_t deadline;
 	int result=0,code=EIO;
 	if(!task_ref_find_cpus(cpus,ARRAYLEN(cpus)))return ENOTSUP;
 	worker=task_create_kernel_ex("task-ref-sync",task_ref_sync_worker,&check,
@@ -266,12 +267,20 @@ static int task_ref_hook_sync_test(task*current){
 	check.holder=worker;
 	task_ref_test_set_hook(task_ref_sync_hook,&check);
 	if(task_start(worker))goto out;
-	selftest_wait_while(!__atomic_load_n(&check.entered,__ATOMIC_ACQUIRE))cpu_relax();
+	deadline=timer_read_milliseconds()+1000;
+	while(!__atomic_load_n(&check.entered,__ATOMIC_ACQUIRE)&&
+		timer_read_milliseconds()<deadline)task_msleep(1);
+	if(!__atomic_load_n(&check.entered,__ATOMIC_ACQUIRE)){
+		log_error("hook sync worker did not enter before the deadline");
+		result=EIO;
+		goto join;
+	}
 	task_ref_test_set_hook(NULL,NULL);
 	if(__atomic_load_n(&check.active,__ATOMIC_ACQUIRE)){
 		log_error("hook replacement returned while the old callback was active");
 		result=EIO;
 	}
+join:
 	if(selftest_task_join(worker,&code)||code)result=EIO;
 	worker=NULL;
 out:
