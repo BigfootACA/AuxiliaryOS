@@ -37,7 +37,8 @@ struct zram_device{
 	compressor_stream*compress_stream;
 	compressor_stream*decompress_stream;
 	compressor*codec;
-	size_t pages,used_pages,pool_size,mem_limit;
+	bool decompress_ready;
+	size_t pages,used_pages,pool_size,resident_bytes,mem_limit;
 	zram_stats stats;
 };
 
@@ -82,13 +83,13 @@ retry:
 	}
 }
 
-static void zram_pool_compact_locked(zram_device*z){
+static void zram_pool_compact_locked(zram_device*z,size_t index){
 	size_t next=0;
 	for(;;){
 		zram_slot*best=NULL;
 		for(size_t i=0;i<z->pages;i++){
 			zram_slot*slot=&z->slots[i];
-			if(!(slot->flags&ZRAM_SLOT_USED)||!slot->size||
+			if(i==index||!(slot->flags&ZRAM_SLOT_USED)||!slot->size||
 				slot->offset<next)
 				continue;
 			if(!best||slot->offset<best->offset)best=slot;
@@ -104,9 +105,14 @@ static void zram_pool_compact_locked(zram_device*z){
 
 static int zram_pool_alloc_locked(zram_device*z,size_t index,size_t size,
 	size_t*offset){
+	size_t used=0;
 	int r=zram_pool_find_locked(z,index,size,offset);
 	if(!r)return 0;
-	zram_pool_compact_locked(z);
+	for(size_t i=0;i<z->pages;i++)
+		if(i!=index&&(z->slots[i].flags&ZRAM_SLOT_USED))
+			used+=z->slots[i].size;
+	if(size>z->pool_size-used)return ENOSPC;
+	zram_pool_compact_locked(z,index);
 	return zram_pool_find_locked(z,index,size,offset);
 }
 
@@ -114,7 +120,6 @@ static void zram_slot_drop_locked(zram_device*z,zram_slot*slot){
 	if(!(slot->flags&ZRAM_SLOT_USED))return;
 	if(z->stats.orig_data_size>=PAGE_SIZE)z->stats.orig_data_size-=PAGE_SIZE;
 	if(z->stats.compr_data_size>=slot->size)z->stats.compr_data_size-=slot->size;
-	if(z->stats.mem_used_total>=slot->size)z->stats.mem_used_total-=slot->size;
 	if(z->stats.pages_stored)z->stats.pages_stored--;
 	if(slot->flags&ZRAM_SLOT_SAME){
 		if(z->stats.same_pages)z->stats.same_pages--;
@@ -158,7 +163,7 @@ static int zram_stream_decompress_locked(zram_device*z,const void*data,
 	compressor_io io={.input=data,.input_size=size,.output=out,.output_size=PAGE_SIZE};
 	compressor_step step;
 	int r;
-	if(!z->decompress_stream)return ENOTSUP;
+	if(!z->decompress_stream||!z->decompress_ready)return ENOTSUP;
 	if((r=compressor_stream_reset(z->decompress_stream)))return r;
 	for(;;){
 		r=compressor_stream_process(z->decompress_stream,&io,&step);
@@ -208,11 +213,7 @@ static int zram_store_locked(zram_device*z,size_t index,const void*data){
 		flags=ZRAM_SLOT_USED|ZRAM_SLOT_HUGE;
 	}else flags=ZRAM_SLOT_USED;
 	if(size>PAGE_SIZE)return EFBIG;
-	{
-		size_t old=slot->flags&ZRAM_SLOT_USED?slot->size:0;
-		if(z->stats.mem_used_total<old||
-			size>z->mem_limit-(z->stats.mem_used_total-old))return ENOSPC;
-	}
+	if(z->mem_limit<z->resident_bytes)return ENOSPC;
 	{
 		size_t offset;
 		r=zram_pool_alloc_locked(z,index,size,&offset);
@@ -228,9 +229,7 @@ static int zram_store_locked(zram_device*z,size_t index,const void*data){
 	z->stats.orig_data_size+=PAGE_SIZE;
 	z->stats.compr_data_size+=size;
 	z->stats.pages_stored++;
-	z->stats.mem_used_total+=size;
 	if(flags&ZRAM_SLOT_HUGE)z->stats.huge_pages++;
-	z->stats.mem_used_max=MAX(z->stats.mem_used_max,z->stats.mem_used_total);
 	return 0;
 }
 
@@ -345,7 +344,12 @@ static int zram_streams_init(zram_device*z){
 		&opts,&z->decompress_stream))){
 		compressor_stream_close(z->compress_stream);
 		z->compress_stream=NULL;
-	}
+	}else if((r=compressor_stream_prepare(z->decompress_stream,15))){
+		compressor_stream_close(z->decompress_stream);
+		compressor_stream_close(z->compress_stream);
+		z->decompress_stream=NULL;
+		z->compress_stream=NULL;
+	}else z->decompress_ready=true;
 	return r;
 }
 
@@ -357,7 +361,10 @@ int zram_create(const char*name,dev_t dev,size_t bytes,zram_device**out){
 	if(!(z=zalloc(sizeof(*z))))return ENOMEM;
 	z->pages=bytes/PAGE_SIZE;
 	z->pool_size=bytes;
-	z->mem_limit=bytes;
+	if(z->pages>SIZE_MAX/sizeof(*z->slots)){
+		r=EOVERFLOW;
+		goto fail;
+	}
 	z->slots=calloc(z->pages,sizeof(*z->slots));
 	z->pool=zalloc(bytes);
 	z->compress_buffer=malloc(PAGE_SIZE);
@@ -367,6 +374,11 @@ int zram_create(const char*name,dev_t dev,size_t bytes,zram_device**out){
 		goto fail;
 	}
 	if((r=zram_streams_init(z)))goto fail;
+	z->resident_bytes=sizeof(*z)+z->pages*sizeof(*z->slots)+
+		bytes+2U*PAGE_SIZE+
+		compressor_stream_memory(z->compress_stream)+
+		compressor_stream_memory(z->decompress_stream);
+	z->mem_limit=z->resident_bytes;
 	spinlock_init(&z->lock);
 	blk_queue_init(&z->queue);
 	strlcpy(z->disk.name,name,sizeof(z->disk.name));
@@ -378,7 +390,9 @@ int zram_create(const char*name,dev_t dev,size_t bytes,zram_device**out){
 	z->disk.queue=&z->queue;
 	z->disk.ops=&zram_ops;
 	z->disk.private=z;
-	z->stats.mem_limit=bytes;
+	z->stats.mem_used_total=z->resident_bytes;
+	z->stats.mem_used_max=z->resident_bytes;
+	z->stats.mem_limit=z->mem_limit;
 	if((r=add_disk(&z->disk)))goto fail;
 	*out=z;
 	return 0;
@@ -405,6 +419,8 @@ int zram_reset(zram_device*z){
 	for(size_t i=0;i<z->pages;i++)memzero(&z->slots[i],sizeof(z->slots[i]));
 	z->used_pages=0;
 	memzero(&z->stats,sizeof(z->stats));
+	z->stats.mem_used_total=z->resident_bytes;
+	z->stats.mem_used_max=z->resident_bytes;
 	z->stats.mem_limit=z->mem_limit;
 	spinlock_unlock(&z->lock);
 	return 0;
@@ -412,10 +428,10 @@ int zram_reset(zram_device*z){
 
 int zram_set_mem_limit(zram_device*z,size_t bytes){
 	if(!z)return EINVAL;
-	if(!bytes)bytes=z->pages*PAGE_SIZE;
-	if(bytes>z->pool_size)return EINVAL;
+	if(!bytes)bytes=z->resident_bytes;
+	if(bytes>z->resident_bytes)return EINVAL;
 	spinlock_lock(&z->lock);
-	if(bytes<z->stats.mem_used_total){
+	if(bytes<z->resident_bytes){
 		spinlock_unlock(&z->lock);
 		return EBUSY;
 	}
@@ -440,6 +456,15 @@ int zram_get_stats(const zram_device*z,zram_stats*out){
 	*out=device->stats;
 	spinlock_unlock(&device->lock);
 	return 0;
+}
+
+bool zram_decompress_ready(const zram_device*z){
+	return z&&z->decompress_ready;
+}
+
+size_t zram_decompress_allocations(const zram_device*z){
+	return z&&z->decompress_stream?
+		compressor_stream_allocations(z->decompress_stream):0;
 }
 
 int zram_store_page(zram_device*z,size_t index,const void*data){
@@ -471,10 +496,7 @@ int zram_clone_page(zram_device*z,size_t from,size_t to){
 	else if(from!=to){
 		src=&z->slots[from],dst=&z->slots[to];
 		if(!(src->flags&ZRAM_SLOT_USED))zram_slot_drop_locked(z,dst);
-		else if(z->stats.mem_used_total<
-			(dst->flags&ZRAM_SLOT_USED?dst->size:0)||
-			src->size>z->mem_limit-(z->stats.mem_used_total-
-			(dst->flags&ZRAM_SLOT_USED?dst->size:0)))r=ENOSPC;
+		else if(z->mem_limit<z->resident_bytes)r=ENOSPC;
 		else{
 			size_t offset=0;
 			if(src->size&&(r=zram_pool_alloc_locked(z,to,src->size,
@@ -489,9 +511,6 @@ int zram_clone_page(zram_device*z,size_t from,size_t to){
 				z->stats.orig_data_size+=PAGE_SIZE;
 				z->stats.compr_data_size+=src->size;
 				z->stats.pages_stored++;
-				z->stats.mem_used_total+=src->size;
-				z->stats.mem_used_max=MAX(z->stats.mem_used_max,
-					z->stats.mem_used_total);
 				if(src->flags&ZRAM_SLOT_SAME)z->stats.same_pages++;
 				if(src->flags&ZRAM_SLOT_HUGE)z->stats.huge_pages++;
 			}

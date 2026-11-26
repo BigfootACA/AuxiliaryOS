@@ -15,6 +15,7 @@ typedef struct zram_device zram_device;
 typedef struct zram_stats{
 	uint64_t orig_data_size;
 	uint64_t compr_data_size;
+	/* Resident pool, metadata, buffers and codec workspaces owned by zram. */
 	uint64_t mem_used_total;
 	uint64_t mem_limit;
 	uint64_t mem_used_max;
@@ -35,6 +36,8 @@ extern int zram_set_mem_limit(zram_device*zram,size_t bytes);
 extern size_t zram_disksize(const zram_device*zram);
 extern size_t zram_pages(const zram_device*zram);
 extern int zram_get_stats(const zram_device*zram,zram_stats*out);
+extern bool zram_decompress_ready(const zram_device*zram);
+extern size_t zram_decompress_allocations(const zram_device*zram);
 
 /* Page operations are used by the anonymous swap backend. */
 extern int zram_store_page(zram_device*zram,size_t index,const void*data);

@@ -98,6 +98,9 @@ extern int compressor_decompress(compressor*c,const compressor_options*opts,comp
  * MEMBER reports a valid next member when NO_CONCAT is set. */
 extern int compressor_stream_open(compressor*c,compressor_operation op,
 	const compressor_options*opts,compressor_stream**out);
+extern int compressor_stream_prepare(compressor_stream*s,unsigned window);
+extern size_t compressor_stream_memory(const compressor_stream*s);
+extern size_t compressor_stream_allocations(const compressor_stream*s);
 extern int compressor_stream_process(compressor_stream*s,compressor_io*io,
 	compressor_step*step);
 extern int compressor_stream_finish(compressor_stream*s,compressor_io*io,

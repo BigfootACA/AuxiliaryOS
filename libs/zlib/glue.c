@@ -18,12 +18,15 @@
 typedef struct zlib_context{
 	z_stream stream;
 	compressor_operation op;
+	size_t allocations;
 	bool ended;
 }zlib_context;
 
 static voidpf zlib_alloc(voidpf opaque,uInt items,uInt size){
-	(void)opaque;
-	return malloc((size_t)items*size);
+	zlib_context*context=opaque;
+	void*address=malloc((size_t)items*size);
+	if(address)context->allocations++;
+	return address;
 }
 
 static void zlib_free(voidpf opaque,voidpf address){
@@ -60,6 +63,7 @@ static int zlib_open(void**out,compressor_operation op,int window,int level,
 	context->op=op;
 	context->stream.zalloc=zlib_alloc;
 	context->stream.zfree=zlib_free;
+	context->stream.opaque=context;
 	if(op==COMPRESSOR_OP_COMPRESS){
 		r=deflateInit2(&context->stream,level==COMPRESSOR_LEVEL_DEFAULT?Z_DEFAULT_COMPRESSION:level,
 			Z_DEFLATED,-window,8,Z_DEFAULT_STRATEGY);
@@ -168,6 +172,11 @@ static int zlib_reset(void*data){
 	return zlib_open_status(r);
 }
 
+static size_t zlib_allocations(const void*data){
+	const zlib_context*context=data;
+	return context?context->allocations:0;
+}
+
 static void zlib_close(void*data){
 	zlib_context*context=data;
 	if(!context)return;
@@ -183,6 +192,7 @@ static const compressor_codec_ops zlib_ops={
 	.process=zlib_process,
 	.finish=zlib_finish,
 	.reset=zlib_reset,
+	.allocations=zlib_allocations,
 	.close=zlib_close,
 };
 

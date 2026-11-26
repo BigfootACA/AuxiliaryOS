@@ -5,6 +5,7 @@
 #include<compress.h>
 #include<crc.h>
 #include<errno.h>
+#include<stdlib.h>
 #include<stdint.h>
 #include<stddef.h>
 #include<stdbool.h>
@@ -14,6 +15,11 @@
 #include<kernel/tests/selftest.h>
 #include"../fixtures/compress-vectors.h"
 #include"../../../kernel/lib/compress/internal.h"
+#define Z_PREFIX 1
+#define Z_SOLO 1
+#define ZLIB_CONST 1
+#include"../../../libs/zlib/upstream/zlib.h"
+#undef crc32
 
 static unsigned passed,failed;
 
@@ -98,6 +104,167 @@ static int stream_decode(compressor*c,const void*in,size_t in_len,void*out,size_
 	compressor_stream_close(s);
 	*used=out_pos;
 	return r;
+}
+
+static int prepared_stream_decode(compressor*c,const void*in,size_t in_len,
+	void*out,size_t out_len,size_t*used,size_t*prepared,
+	size_t*allocations)
+{
+	compressor_options opts;
+	compressor_stream*s=NULL;
+	compressor_io io={0};
+	compressor_step step=COMPRESSOR_STEP_MORE;
+	uint8_t byte;
+	size_t in_pos=0,out_pos=0;
+	bool finishing=false;
+	int r;
+	*used=0;
+	*prepared=0;
+	*allocations=0;
+	if((r=compressor_options_init(c,&opts)))return r;
+	opts.output_limit=out_len;
+	if((r=compressor_stream_open(c,COMPRESSOR_OP_DECOMPRESS,&opts,&s)))return r;
+	if((r=compressor_stream_prepare(s,0)))goto out;
+	*prepared=compressor_stream_allocations(s);
+	for(;;){
+		if(!io.input_size&&!finishing&&in_pos<in_len){
+			io.input=(const uint8_t*)in+in_pos;
+			io.input_size=1;
+			io.input_used=0;
+		}
+		io.output=&byte;
+		io.output_size=1;
+		io.output_used=0;
+		r=finishing?compressor_stream_finish(s,&io,&step):
+			compressor_stream_process(s,&io,&step);
+		if(io.output_used){
+			if(out_pos>=out_len){r=ENOSPC;break;}
+			((uint8_t*)out)[out_pos++]=byte;
+		}
+		if(io.input_size&&io.input_used==io.input_size){
+			in_pos+=io.input_size;
+			io.input_size=0;
+			io.input_used=0;
+		}
+		if(r)break;
+		if(step==COMPRESSOR_STEP_DONE||step==COMPRESSOR_STEP_MEMBER)break;
+		if(step==COMPRESSOR_STEP_OUTPUT)continue;
+		if(step!=COMPRESSOR_STEP_INPUT){r=EIO;break;}
+		if(finishing){r=EIO;break;}
+		if(io.input_size){
+			if(in_pos+io.input_size<in_len){io.input_size++;continue;}
+			finishing=true;
+			continue;
+		}
+		if(in_pos>=in_len)finishing=true;
+	}
+out:
+	if(s)*allocations=compressor_stream_allocations(s);
+	compressor_stream_close(s);
+	*used=out_pos;
+	return r;
+}
+
+#define ZLIB_DIRECT_GUARD 32U
+#define ZLIB_DIRECT_SLACK (32U<<10)
+
+typedef struct zlib_direct_allocation{
+	size_t size;
+	uint8_t before[ZLIB_DIRECT_GUARD];
+}zlib_direct_allocation;
+
+static bool zlib_direct_corrupted;
+
+static voidpf zlib_direct_zalloc(voidpf opaque,uInt items,uInt size){
+	zlib_direct_allocation*allocation;
+	size_t bytes,total;
+	(void)opaque;
+	if(items&&size>SIZE_MAX/items)return NULL;
+	bytes=(size_t)items*size;
+	if(bytes>SIZE_MAX-sizeof(*allocation)-ZLIB_DIRECT_GUARD-
+		ZLIB_DIRECT_SLACK)return NULL;
+	total=sizeof(*allocation)+bytes+ZLIB_DIRECT_GUARD+ZLIB_DIRECT_SLACK;
+	allocation=malloc(total);
+	if(!allocation)return NULL;
+	allocation->size=bytes;
+	memset(allocation->before,0xa5,sizeof(allocation->before));
+	memset((uint8_t*)(allocation+1)+bytes,0x5a,ZLIB_DIRECT_GUARD);
+	return allocation+1;
+}
+
+static void zlib_direct_zfree(voidpf opaque,voidpf address){
+	zlib_direct_allocation*allocation;
+	uint8_t*guard;
+	(void)opaque;
+	if(!address)return;
+	allocation=(zlib_direct_allocation*)((uint8_t*)address-
+		sizeof(*allocation));
+	guard=(uint8_t*)address+allocation->size;
+	for(size_t i=0;i<sizeof(allocation->before);i++)
+		if(allocation->before[i]!=0xa5)zlib_direct_corrupted=true;
+	for(size_t i=0;i<ZLIB_DIRECT_GUARD;i++)
+		if(guard[i]!=0x5a)zlib_direct_corrupted=true;
+	free(allocation);
+}
+
+static void zlib_direct_zero_window_test(const void*encoded,size_t encoded_len,
+	const void*expected,size_t expected_len){
+	z_stream stream={0};
+	static uint8_t output[32769];
+	int init,inflate_result=Z_STREAM_ERROR,end=Z_STREAM_ERROR;
+	size_t output_used=0;
+	bool ok;
+	stream.zalloc=zlib_direct_zalloc;
+	stream.zfree=zlib_direct_zfree;
+	stream.next_in=(const Bytef*)encoded;
+	stream.avail_in=(uInt)encoded_len;
+	zlib_direct_corrupted=false;
+	init=inflateInit2(&stream,0);
+	if(init==Z_OK){
+		do{
+			output_used=(size_t)stream.total_out;
+			if(output_used>=sizeof(output))break;
+			stream.next_out=output+output_used;
+			stream.avail_out=(uInt)((sizeof(output)-output_used)<4096?
+				sizeof(output)-output_used:4096);
+			inflate_result=inflate(&stream,Z_NO_FLUSH);
+		}while(inflate_result==Z_OK&&stream.avail_out==0);
+		end=inflateEnd(&stream);
+	}
+	ok=init==Z_OK&&inflate_result==Z_STREAM_END&&end==Z_OK&&
+		stream.total_out==(uLong)expected_len&&
+		!memcmp(output,expected,expected_len)&&!zlib_direct_corrupted;
+	log_info("inflateInit2(0): init=%d inflate=%d end=%d output=%lu guard=%s",
+		init,inflate_result,end,stream.total_out,
+		zlib_direct_corrupted?"corrupt":"intact");
+	check(ok,"inflateInit2(0) decodes a 32 KiB window without corruption");
+}
+
+static void zlib_zero_window_tests(void){
+	compressor*zlib=compressor_get_by_name("zlib");
+	static uint8_t input[32768],encoded[65536],output[32768];
+	compressor_options opts;
+	compressor_io io;
+	size_t encoded_used=0,used=0,prepared=0,allocations=0;
+	int r;
+	check(zlib!=NULL,"register zlib for zero-window stream test");
+	if(!zlib)return;
+	for(size_t i=0;i<sizeof(input);i++)input[i]=(uint8_t)i;
+	compressor_options_init(zlib,&opts);
+	opts.output_limit=sizeof(encoded);
+	io=(compressor_io){.input=input,.input_size=sizeof(input),
+		.output=encoded,.output_size=sizeof(encoded)};
+	r=compressor_compress(zlib,&opts,&io);
+	encoded_used=io.output_used;
+	check(!r&&encoded_used>0&&(encoded[0]>>4)==7,
+		"produce a zlib stream with a 32 KiB header window");
+	if(r)return;
+	r=prepared_stream_decode(zlib,encoded,encoded_used,output,sizeof(output),
+		&used,&prepared,&allocations);
+	check(!r&&!prepared&&allocations>0&&used==sizeof(input)&&
+		!memcmp(input,output,sizeof(input)),
+		"prepared stream decodes a large window without allocation");
+	zlib_direct_zero_window_test(encoded,encoded_used,input,sizeof(input));
 }
 
 static void vector_tests(void){
@@ -783,6 +950,7 @@ static void stream_test(void){
 static int compress_selftest(void){
 	passed=failed=0;
 	vector_tests();
+	zlib_zero_window_tests();
 	lz4_zstd_tests();
 	allocator_tests();
 	next_codec_tests();

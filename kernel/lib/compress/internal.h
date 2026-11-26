@@ -21,6 +21,7 @@ typedef struct compressor_codec_ops{
 	int(*process)(void*context,compressor_io*io,compressor_step*step,bool*end);
 	int(*finish)(void*context,compressor_io*io,compressor_step*step,bool*end);
 	int(*reset)(void*context);
+	size_t(*allocations)(const void*context);
 	void(*close)(void*context);
 }compressor_codec_ops;
 

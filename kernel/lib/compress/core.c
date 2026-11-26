@@ -491,6 +491,25 @@ int compressor_stream_open(compressor*c,compressor_operation op,
 	return 0;
 }
 
+int compressor_stream_prepare(compressor_stream*s,unsigned window){
+	if(!s||s->op!=COMPRESSOR_OP_DECOMPRESS||
+		s->state!=COMPRESSOR_STREAM_HEADER)return EINVAL;
+	/* A zero window is selected from a framed stream header. */
+	if(!window)return 0;
+	if(s->codec_ctx)return 0;
+	return compressor_codec_open(s,window);
+}
+
+size_t compressor_stream_memory(const compressor_stream*s){
+	if(!s||!s->codec||!s->codec->memory)return 0;
+	return sizeof(*s)+s->codec->memory(s->op);
+}
+
+size_t compressor_stream_allocations(const compressor_stream*s){
+	if(!s||!s->codec_ctx||!s->codec||!s->codec->ops->allocations)return 0;
+	return s->codec->ops->allocations(s->codec_ctx);
+}
+
 int compressor_stream_process(compressor_stream*s,compressor_io*io,compressor_step*step){
 	int r;
 	if(!s||!step||(r=io_validate(io))){errno=EINVAL;return EINVAL;}
