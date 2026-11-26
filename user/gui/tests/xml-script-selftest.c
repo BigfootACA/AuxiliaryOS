@@ -754,6 +754,24 @@ static void test_limits(lv_obj_t*parent){
 	check(!doc&&diag.error==EINVAL&&diag.preflight_failed,
 		"invalid element names are rejected before DOM construction");
 	aux_lv_xml_close(doc);
+	doc=load_xml(parent,
+		"<component><view name=\"root\" name=\"duplicate\"/></component>",
+		"<duplicate-attribute.xml>",NULL,&diag);
+	check(!doc&&diag.error==EINVAL&&diag.preflight_failed,
+		"duplicate attributes are rejected before DOM construction");
+	aux_lv_xml_close(doc);
+	doc=load_xml(parent,
+		"<component><view name=\"root\" text=\"&unknown\"/></component>",
+		"<invalid-entity.xml>",NULL,&diag);
+	check(!doc&&diag.error==EINVAL&&diag.preflight_failed,
+		"invalid entities are rejected before DOM construction");
+	aux_lv_xml_close(doc);
+	doc=load_xml(parent,
+		"<component><!-- bad--comment --><view name=\"root\"/></component>",
+		"<invalid-comment.xml>",NULL,&diag);
+	check(!doc&&diag.error==EINVAL&&diag.preflight_failed,
+		"invalid comments are rejected before DOM construction");
+	aux_lv_xml_close(doc);
 	check(lv_obj_get_child_count(parent)==0,"failed limit loads leave no widgets");
 }
 
