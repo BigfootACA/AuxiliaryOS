@@ -683,6 +683,10 @@ static int remoteproc_boot_attempt(remoteproc*rproc,bool*reported){
 		else rproc->power++;
 		goto out;
 	}
+	if(state==REMOTEPROC_FAILED&&rproc->resources_retained){
+		r=EBUSY;
+		goto out;
+	}
 	if(state!=REMOTEPROC_OFFLINE&&state!=REMOTEPROC_FAILED){
 		r=EBUSY;
 		goto out;

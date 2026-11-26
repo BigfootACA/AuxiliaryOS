@@ -397,6 +397,12 @@ static void stop_failure_test(unsigned*passed,unsigned*failed){
 				terminal.registered&&terminal_fixture.started,
 				"terminal stop failure publishes failed with resources retained",
 				passed,failed);
+			stop_check(remoteproc_boot(&terminal)==EBUSY&&
+				remoteproc_get_state(&terminal)==REMOTEPROC_FAILED&&
+				terminal.resources_retained&&terminal_fixture.started&&
+				terminal_fixture.stop_calls==3U,
+				"reject boot while stop resources remain retained",
+				passed,failed);
 			terminal_fixture.stop_fail=false;
 			stop_check(!remoteproc_shutdown(&terminal)&&
 				!remoteproc_unregister(&terminal),
