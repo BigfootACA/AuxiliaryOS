@@ -50,6 +50,7 @@ typedef struct smd_notify_fixture{
 	qcom_smd_edge edge;
 	completion ran;
 	int result;
+	int notify_wait;
 	unsigned hook_calls;
 	bool observed_removing;
 }smd_notify_fixture;
@@ -189,8 +190,12 @@ static void removing_notify_work(work_struct*work){
 static void notify_teardown_hook(qcom_smd_edge*edge){
 	smd_notify_fixture*fixture=container_of(edge,smd_notify_fixture,edge);
 	fixture->hook_calls++;
-	if(fixture->hook_calls==1U)
+	if(fixture->hook_calls==1U){
 		fixture->result=qcom_smd_edge_notify(edge);
+		fixture->notify_wait=wait_for_completion_timeout(
+			&fixture->ran,TEST_TIMEOUT_MS
+		);
+	}
 }
 
 static void smd_notify_removal_case(void){
@@ -207,6 +212,8 @@ static void smd_notify_removal_case(void){
 		"teardown publishes removal before the edge work cancellation");
 	check(fixture.hook_calls>=1U&&fixture.result==ENODEV,
 		"a teardown notification is rejected after edge removal starts");
+	check(fixture.notify_wait==ETIMEDOUT,
+		"a rejected teardown notification does not complete queued work");
 	check(wait_for_completion_timeout(&fixture.ran,TEST_TIMEOUT_MS)==ETIMEDOUT,
 		"an SMD IRQ cannot queue work on a removing edge");
 	(void)cancel_work_sync(&fixture.edge.work);
@@ -227,6 +234,8 @@ static void smd_notify_rollback_case(void){
 	fixture.observed_removing=fixture.edge.removing;
 	check(fixture.hook_calls>=2U&&!fixture.observed_removing,
 		"rollback clears removal under the edge lock before IRQ reenable");
+	check(fixture.notify_wait==ETIMEDOUT,
+		"rollback notification does not complete queued work");
 	check(wait_for_completion_timeout(&fixture.ran,TEST_TIMEOUT_MS)==ETIMEDOUT,
 		"rollback notification does not queue work");
 	(void)cancel_work_sync(&fixture.edge.work);
