@@ -50,6 +50,7 @@
 #define FASTRPC_TIMEOUT_MS 10000U
 #define FASTRPC_REAP_GRACE_MS (2U * FASTRPC_TIMEOUT_MS)
 #define FASTRPC_MAX_DMA_BUFFS 64U
+#define FASTRPC_MAX_TIMED_OUT_CONTEXTS 32U
 typedef struct fastrpc_channel fastrpc_channel;
 typedef struct fastrpc_user fastrpc_user;
 typedef struct fastrpc_context fastrpc_context;
@@ -57,6 +58,10 @@ typedef struct fastrpc_buffer_map fastrpc_buffer_map;
 
 static void fastrpc_channel_put(fastrpc_channel *channel);
 static int fastrpc_pool_free(fastrpc_channel *channel);
+static void fastrpc_context_reap(work_struct *work);
+static void fastrpc_context_destroy(fastrpc_context *context);
+static void fastrpc_context_unquarantine_locked(fastrpc_context *context);
+static void fastrpc_context_quarantine(fastrpc_context *context);
 
 struct fastrpc_buffer_map {
 	uint64_t user;
@@ -106,6 +111,8 @@ struct fastrpc_context {
 	bool timed_out;
 	bool dying;
 	bool payload_pool;
+	bool quarantined;
+	fastrpc_context *next_quarantine;
 };
 
 struct fastrpc_pool {
@@ -132,6 +139,7 @@ struct fastrpc_channel {
 	spinlock lock;
 	struct fastrpc_pool pool;
 	struct fastrpc_context *contexts[FASTRPC_CTX_MAX];
+	fastrpc_context *quarantine;
 	fastrpc_channel *next;
 	uint64_t next_context;
 	uint32_t next_client;
@@ -149,6 +157,7 @@ struct fastrpc_user {
 	mutex dma_lock;
 	struct fastrpc_dma_entry dma[FASTRPC_MAX_DMA_BUFFS];
 	size_t dma_count;
+	unsigned int timed_out;
 	unsigned int refs;
 	int32_t client_id;
 	unsigned int process_domain;
@@ -1329,11 +1338,17 @@ static int fastrpc_response_callback(rpmsg_device *rpdev,
 	slot = fastrpc_context_slot(response->ctx);
 	if (slot < ARRAY_SIZE(channel->contexts))
 		context = channel->contexts[slot];
+	if (!context)
+		for (context = channel->quarantine; context;
+		     context = context->next_quarantine)
+			if (context->id == response->ctx)
+				break;
 	if (context && context->id == response->ctx && !context->completed) {
 		r = fastrpc_protocol_response(context->id, data, length,
 					     &remote_result);
 		if (r)
 			goto out;
+		fastrpc_context_unquarantine_locked(context);
 		context->remote_result = remote_result;
 		context->completed = true;
 		complete(&context->done);
@@ -1356,6 +1371,10 @@ static int fastrpc_context_add(fastrpc_context *context)
 	if (channel->removing || !channel->rpdev) {
 		spinlock_unlock_irqrestore(&channel->lock, flags);
 		return ENODEV;
+	}
+	if (context->user->timed_out >= FASTRPC_MAX_TIMED_OUT_CONTEXTS) {
+		spinlock_unlock_irqrestore(&channel->lock, flags);
+		return EBUSY;
 	}
 	for (slot = 1; slot < ARRAY_SIZE(channel->contexts); slot++)
 		if (!channel->contexts[slot])
@@ -1390,6 +1409,48 @@ static bool fastrpc_context_claim(fastrpc_context *context)
 	return true;
 }
 
+static void fastrpc_context_unquarantine_locked(fastrpc_context *context)
+{
+	fastrpc_channel *channel = context->channel;
+	fastrpc_context **at;
+
+	if (!context->quarantined)
+		return;
+	for (at = &channel->quarantine; *at; at = &(*at)->next_quarantine)
+		if (*at == context) {
+			*at = context->next_quarantine;
+			break;
+		}
+	context->next_quarantine = NULL;
+	context->quarantined = false;
+	if (context->user->timed_out)
+		context->user->timed_out--;
+}
+
+static void fastrpc_context_quarantine(fastrpc_context *context)
+{
+	fastrpc_channel *channel = context->channel;
+	uint64_t flags = spinlock_lock_irqsave(&channel->lock);
+	unsigned int slot = fastrpc_context_slot(context->id);
+
+	if (!context->dying && !context->quarantined &&
+	    slot < ARRAY_SIZE(channel->contexts) &&
+	    channel->contexts[slot] == context) {
+		channel->contexts[slot] = NULL;
+		context->quarantined = true;
+		context->user->timed_out++;
+		context->next_quarantine = channel->quarantine;
+		channel->quarantine = context;
+	}
+	spinlock_unlock_irqrestore(&channel->lock, flags);
+}
+
+static void fastrpc_context_timeout(fastrpc_context *context)
+{
+	context->timed_out = true;
+	fastrpc_context_quarantine(context);
+}
+
 static bool fastrpc_context_reap_ready(const fastrpc_context *context)
 {
 	return context && context->completed;
@@ -1397,12 +1458,43 @@ static bool fastrpc_context_reap_ready(const fastrpc_context *context)
 
 int fastrpc_test_timeout_retention(void)
 {
-	fastrpc_context context = {0};
+	fastrpc_channel *channel = zalloc(sizeof(*channel));
+	fastrpc_context *context = zalloc(sizeof(*context));
+	fastrpc_user user = {0};
+	uint64_t flags;
+	bool pending = false;
 
-	if (fastrpc_context_reap_ready(&context))
-		return EIO;
-	context.completed = true;
-	return fastrpc_context_reap_ready(&context) ? 0 : EIO;
+	if (!channel || !context) {
+		free(context);
+		free(channel);
+		return ENOMEM;
+	}
+	channel->lock = (spinlock)spinlock_initiator;
+	mutex_init(&channel->tx_lock, "qcom-fastrpc-timeout");
+	channel->refs = 2;
+	context->channel = channel;
+	user.channel = channel;
+	user.refs = 2;
+	context->user = &user;
+	context->id = fastrpc_context_id(1, 1, 0);
+	channel->contexts[1] = context;
+	INIT_DELAYED_WORK(&context->reaper, fastrpc_context_reap);
+	fastrpc_context_reap(&context->reaper.work);
+	pending = delayed_work_pending(&context->reaper);
+	(void)cancel_delayed_work_sync(&context->reaper);
+	fastrpc_context_timeout(context);
+	if (channel->contexts[1] || channel->quarantine != context ||
+	    user.timed_out != 1)
+		pending = true;
+	flags = spinlock_lock_irqsave(&channel->lock);
+	fastrpc_context_unquarantine_locked(context);
+	spinlock_unlock_irqrestore(&channel->lock, flags);
+	if (channel->quarantine || user.timed_out)
+		pending = true;
+	channel->refs = 1;
+	fastrpc_context_destroy(context);
+	fastrpc_channel_put(channel);
+	return pending ? EIO : 0;
 }
 
 static int fastrpc_attach_iommu(fastrpc_channel *channel)
@@ -1439,6 +1531,10 @@ static int fastrpc_attach_iommu(fastrpc_channel *channel)
 static void fastrpc_context_destroy(fastrpc_context *context)
 {
 	fastrpc_user *user;
+	uint64_t flags = spinlock_lock_irqsave(&context->channel->lock);
+
+	fastrpc_context_unquarantine_locked(context);
+	spinlock_unlock_irqrestore(&context->channel->lock, flags);
 
 	(void)cancel_delayed_work_sync(&context->reaper);
 	if (context->payload && context->payload_pool)
@@ -1485,6 +1581,13 @@ static size_t fastrpc_context_drain(fastrpc_channel *channel,
 		channel->contexts[i] = NULL;
 		pending[count++] = context;
 	}
+	while (channel->quarantine && count < cap) {
+		fastrpc_context *context = channel->quarantine;
+
+		fastrpc_context_unquarantine_locked(context);
+		context->dying = true;
+		pending[count++] = context;
+	}
 	spinlock_unlock_irqrestore(&channel->lock, flags);
 	return count;
 }
@@ -1499,8 +1602,6 @@ static void fastrpc_context_reap(work_struct *work)
 	(void)mutex_lock_uninterruptible(&channel->tx_lock);
 	if (fastrpc_context_reap_ready(context))
 		fastrpc_context_free(context);
-	else
-		schedule_delayed_work(&context->reaper, FASTRPC_REAP_GRACE_MS);
 	mutex_unlock(&channel->tx_lock);
 	fastrpc_channel_put(channel);
 }
@@ -1821,7 +1922,7 @@ static int fastrpc_send_context(fastrpc_context *context,
 	r = wait_for_completion_timeout(&context->done, FASTRPC_TIMEOUT_MS);
 	if (r) {
 		/* The DSP may still access the payload after the wait fails. */
-		context->timed_out = true;
+		fastrpc_context_timeout(context);
 		schedule_delayed_work(&context->reaper, FASTRPC_REAP_GRACE_MS);
 	}
 	return r;
