@@ -17,6 +17,7 @@
 #include"signal-lock-test.h"
 #endif
 #include<kernel/security/security.h>
+#include<kernel/ns/pid.h>
 
 static spinlock signal_handlers_ref_lock=spinlock_initiator;
 
@@ -551,8 +552,20 @@ int signal_kill_many(pid_t pgid,int sig,task*sender){
 	size_t n=0,cap=0,i;
 	pid_t*pids=NULL;
 	int sent=0,denied=0;
+	pid_namespace*ns=NULL;
+	task*leader=NULL;
 	list*l;
 	if(unlikely(sig<0||sig>NSIG))RET(EINVAL);
+	if(sender)ns=pid_ns_active_get(sender);
+	if(pgid>0){
+		if(ns&&ns->level>0)
+			leader=task_find_ns_get(ns,(uint32_t)pgid,false);
+		else leader=task_find_get(pgid);
+		if(!leader){
+			pid_ns_put(ns);
+			RET(ESRCH);
+		}
+	}
 	// count, then collect into room for that many, which may since have grown
 	for(;;){
 		size_t want=0;
@@ -560,7 +573,16 @@ int signal_kill_many(pid_t pgid,int sig,task*sender){
 		if((l=list_first(sched_tasks)))do{
 			container_val(t,l,task,all);
 			if(t->state==TASK_ZOMBIE||t->state==TASK_DEAD||!t->signals)continue;
-			if(pgid>0?t->pgid!=pgid:(t->tgid==1||(sender&&t->tgid==sender->tgid)))continue;
+			if(pgid>0){
+				if(!leader||t->pgid!=leader->tgid)continue;
+				if(ns&&!task_tgid_nr(t,ns))continue;
+			}else{
+				if(sender&&t->tgid==sender->tgid)continue;
+				if(ns){
+					uint32_t nr=task_tgid_nr(t,ns);
+					if(!nr||nr<=1)continue;
+				}else if(t->tgid==1)continue;
+			}
 			if(want<cap)pids[want]=t->pid;
 			want++;
 		}while((l=list_next(l)));
@@ -571,7 +593,11 @@ int signal_kill_many(pid_t pgid,int sig,task*sender){
 		}
 		free(pids);
 		cap=want+16;
-		if(!(pids=malloc(cap*sizeof(*pids))))RET(ENOMEM);
+		if(!(pids=malloc(cap*sizeof(*pids)))){
+			if(leader)task_put(leader);
+			pid_ns_put(ns);
+			RET(ENOMEM);
+		}
 	}
 	for(i=0;i<n;i++){
 		task*t=task_find_get(pids[i]);
@@ -581,6 +607,8 @@ int signal_kill_many(pid_t pgid,int sig,task*sender){
 		else if(!sig||!signal_send(t,sig,SI_USER,0))sent++;
 		task_put(t);
 	}
+	if(leader)task_put(leader);
+	pid_ns_put(ns);
 	free(pids);
 	return sent?0:denied?:ESRCH;
 }
