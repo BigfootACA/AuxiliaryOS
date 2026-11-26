@@ -204,8 +204,7 @@ desktop-shell-taskbar-selftest: \
 .PHONY: desktop-shell-taskbar-selftest
 
 target-user-desktop-shell-handheld-selftest += \
-	$(O)/user/desktop-shell/tests/handheld-selftest.c.o
-target-user-desktop-shell-handheld-selftest += \
+	$(O)/user/desktop-shell/tests/handheld-selftest.c.o \
 	$(O)/user/desktop-shell/handheld-shell.c.o
 
 $(O)/user/desktop-shell-handheld-selftest.elf: \

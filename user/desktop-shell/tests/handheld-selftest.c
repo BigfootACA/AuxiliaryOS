@@ -230,11 +230,43 @@ static void test_profiles(void){
 		"unknown power profiles are rejected");
 }
 
+static void test_policy_edges(void){
+	desktop_shell_handheld handheld;
+	check(desktop_shell_handheld_init(&handheld,1280,720,true,true)==0,
+		"policy fixture initializes in landscape");
+	check(desktop_shell_handheld_is_press_edge(1)&&
+		!desktop_shell_handheld_is_press_edge(2)&&
+		!desktop_shell_handheld_is_press_edge(0),
+		"reserved actions ignore evdev repeat and release values");
+	check(desktop_shell_handheld_is_touch_code(EV_KEY,BTN_TOUCH)&&
+		desktop_shell_handheld_is_touch_code(EV_ABS,ABS_MT_POSITION_X)&&
+		desktop_shell_handheld_is_touch_code(EV_SYN,SYN_REPORT)&&
+		!desktop_shell_handheld_is_touch_code(EV_KEY,KEY_POWER)&&
+		!desktop_shell_handheld_is_touch_code(EV_KEY,KEY_VOLUMEUP),
+		"touchscreen side keys remain shell keys");
+	check(desktop_shell_handheld_input_target(42,7)==42&&
+		desktop_shell_handheld_input_target(0,7)==7,
+		"raw input follows the current focused modal leaf");
+	handheld.phase=DESKTOP_SHELL_HANDHELD_PAUSED;
+	handheld.input_generation=9;
+	handheld.checkpoint_generation=9;
+	handheld.saved_focus=42;
+	check(desktop_shell_handheld_cancel_overlay(&handheld)==0&&
+		handheld.phase==DESKTOP_SHELL_HANDHELD_ACTIVE&&
+		handheld.input_generation==10&&handheld.checkpoint_generation==0&&
+		!handheld.saved_focus,
+		"Home/tasks cancellation returns a paused shell to usable active state");
+	check(desktop_shell_handheld_cancel_overlay(&handheld)==0&&
+		handheld.phase==DESKTOP_SHELL_HANDHELD_ACTIVE,
+		"cancelling an already active overlay is harmless");
+}
+
 int main(void){
 	test_init_and_mapping();
 	test_lifecycle();
 	test_input_routes();
 	test_profiles();
+	test_policy_edges();
 	if(failures){
 		printf("desktop-shell-handheld: %u passed, %u failed\n",checks-failures,failures);
 		return 1;

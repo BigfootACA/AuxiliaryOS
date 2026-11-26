@@ -106,6 +106,18 @@ extern int desktop_shell_handheld_save_context(
 extern int desktop_shell_handheld_set_controller(
 	desktop_shell_handheld*handheld,bool connected
 );
+/* Reserved shell actions are edge triggered; repeats remain app input. */
+extern bool desktop_shell_handheld_is_press_edge(int32_t value);
+/* Identify contact events on a touchscreen without claiming side keys. */
+extern bool desktop_shell_handheld_is_touch_code(uint16_t type,uint16_t code);
+/* Prefer the WM's current modal/focused leaf over a stale task parent. */
+extern uint32_t desktop_shell_handheld_input_target(
+	uint32_t focused_window,uint32_t fallback_window
+);
+/* Leave a pause/suspend overlay safely when navigation abandons the task. */
+extern int desktop_shell_handheld_cancel_overlay(
+	desktop_shell_handheld*handheld
+);
 extern bool desktop_shell_handheld_shell_gestures_allowed(
 	const desktop_shell_handheld*handheld,bool app_focused
 );

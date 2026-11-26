@@ -37,6 +37,7 @@
 #include<unistd.h>
 #include<sys/epoll.h>
 #include<sys/prctl.h>
+#include<sys/reboot.h>
 #include<ipcbus.h>
 #include"esysmgr.h"
 
@@ -414,6 +415,17 @@ static int32_t on_shutdown(int b,ipcbus_call*call,const ipcbus_message*msg,void*
 		return 0;
 	}
 	return reply_error(call,EINVAL,"the request is {action: poweroff, reboot or halt}");
+}
+
+/* Suspend is a power-service request; stopping the service graph would make
+ * resume impossible, so the kernel handles the reversible transition. */
+static int32_t on_suspend(int b,ipcbus_call*call,const ipcbus_message*msg,void*ud){
+	(void)b;(void)ud;
+	if(!from_root(call,msg))return 0;
+	ipcbus_reply(call,0,NULL);
+	if(reboot(RB_SW_SUSPEND)<0)
+		mgr_log(LOG_ERR,"system suspend failed: %s",strerror(errno));
+	return 0;
 }
 
 /* ------------------------------------------------------------- activation */
@@ -933,7 +945,8 @@ int bus_init(void){
 	if((e=method("StartBound",on_start_bound,NULL)))goto fail;
 	if((e=method("WatchClient",on_watch_client,NULL)))goto fail;
 	if((e=method("Enable",on_enable,(void*)&enabling[1]))||(e=method("Disable",on_enable,(void*)&enabling[0]))||
-		(e=method("DaemonReload",on_daemon_reload,NULL))||(e=method("Shutdown",on_shutdown,NULL)))goto fail;
+		(e=method("DaemonReload",on_daemon_reload,NULL))||(e=method("Shutdown",on_shutdown,NULL))||
+		(e=method("Suspend",on_suspend,NULL)))goto fail;
 	if(test_boot||test_mode){
 		e=method("TestDropBounding",on_test_drop_bounding,NULL);
 		if(e)goto fail;

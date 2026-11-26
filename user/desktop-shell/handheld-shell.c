@@ -248,6 +248,39 @@ int desktop_shell_handheld_set_controller(
 	return 0;
 }
 
+bool desktop_shell_handheld_is_press_edge(int32_t value){
+	return value==1;
+}
+
+bool desktop_shell_handheld_is_touch_code(uint16_t type,uint16_t code){
+	if(type==EV_KEY)return code==BTN_TOUCH||
+		(code>=BTN_TOOL_PEN&&code<=BTN_TOOL_QUINTTAP);
+	if(type==EV_ABS)return code==ABS_MT_SLOT||code==ABS_MT_TRACKING_ID||
+		code==ABS_MT_POSITION_X||code==ABS_MT_POSITION_Y||
+		code==ABS_MT_PRESSURE||code==ABS_MT_TOOL_TYPE;
+	return type==EV_SYN;
+}
+
+uint32_t desktop_shell_handheld_input_target(
+	uint32_t focused_window,uint32_t fallback_window
+){
+	return focused_window?:fallback_window;
+}
+
+int desktop_shell_handheld_cancel_overlay(
+	desktop_shell_handheld*handheld
+){
+	if(!handheld){errno=EINVAL;return -1;}
+	if(handheld->phase==DESKTOP_SHELL_HANDHELD_ACTIVE)return 0;
+	handheld->phase=DESKTOP_SHELL_HANDHELD_ACTIVE;
+	handheld->input_generation=handheld->input_generation+1U?:1U;
+	handheld->checkpoint_generation=0;
+	handheld->saved_focus=0;
+	handheld->saved_view=0;
+	handheld->gesture_generation=handheld->gesture_generation+1U?:1U;
+	return 0;
+}
+
 bool desktop_shell_handheld_shell_gestures_allowed(
 	const desktop_shell_handheld*handheld,bool app_focused
 ){
