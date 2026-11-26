@@ -18,6 +18,11 @@ extern int bt_profile_channel_open(struct hci_conn*conn,
 	enum bt_profile_channel_kind kind,ipcbus_kcall*owner,struct file**out);
 extern int bt_profile_channel_mtu(struct file*file,uint16_t*imtu,uint16_t*omtu);
 extern void bt_profile_channel_close(struct hci_conn*conn,int error);
+extern void bt_profile_channel_security_lost(struct hci_conn*conn,int error);
 extern unsigned bt_profile_channel_count(struct hci_conn*conn);
+
+#ifdef CONFIG_FULL_SELFTEST
+extern void bt_profile_channel_test_set_hook(void(*hook)(struct hci_conn*conn));
+#endif
 
 #endif

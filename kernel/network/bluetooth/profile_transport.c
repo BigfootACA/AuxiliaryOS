@@ -17,6 +17,14 @@
 #define BT_PROFILE_RX_BYTES (16U*1024U)
 #define BT_PROFILE_OPEN_TIMEOUT 3000U
 
+#ifdef CONFIG_FULL_SELFTEST
+static void(*profile_test_hook)(struct hci_conn*conn);
+
+void bt_profile_channel_test_set_hook(void(*hook)(struct hci_conn*conn)){
+	profile_test_hook=hook;
+}
+#endif
+
 struct bt_profile_channel{
 	struct kref ref;
 	struct hci_conn*conn;
@@ -90,7 +98,7 @@ static void channel_bus_gone(uint64_t bus,void*priv){
 
 static bool channel_owner_allowed(const struct bt_profile_channel*c){
 	task*t=task_current();
-	if(!c->owner_bound||!c->owner_bus)return true;
+	if(!c->owner_bound||!c->owner_bus)return false;
 	if(!t||t->euid!=c->owner_uid||t->tgid!=c->owner_tgid)return false;
 	if(c->owner_role==AUX_ROLE_SERVICE&&
 		(t->aux_role!=AUX_ROLE_SERVICE||strcmp(t->aux_role_unit,c->owner_unit)))return false;
@@ -255,7 +263,7 @@ static const file_operations channel_file_ops={
 static int channel_bind_owner(struct bt_profile_channel*c,ipcbus_kcall*call){
 	uid_t uid;
 	ipcbus_kread read;
-	if(!call)return 0;
+	if(!call)return EACCES;
 	ipcbus_kcall_creds(call,&uid,NULL);ipcbus_kcall_read(call,&read);
 	if(!read.bus)return EINVAL;
 	c->owner_bound=true;c->owner_bus=read.bus;c->owner_uid=uid;c->owner_tgid=read.tgid;
@@ -265,7 +273,8 @@ static int channel_bind_owner(struct bt_profile_channel*c,ipcbus_kcall*call){
 		if(!t||strcmp(t->aux_role_unit,"bluetoothd"))return EACCES;
 		strlcpy(c->owner_unit,t->aux_role_unit,sizeof(c->owner_unit));
 	}
-	return ipcbus_kcall_watch_bus(call,channel_bus_gone,c,&c->watch);
+	int r=ipcbus_kcall_watch_bus(call,channel_bus_gone,c,&c->watch);
+	return r;
 }
 
 int bt_profile_channel_open(struct hci_conn*conn,
@@ -278,8 +287,6 @@ int bt_profile_channel_open(struct hci_conn*conn,
 	if(out)*out=NULL;
 	if(!conn||!out||kind>=BT_PROFILE_CHANNEL_COUNT)return EINVAL;
 	if(conn->le)return EOPNOTSUPP;
-	if(conn->closed||conn->security_failed||!conn->encrypted||
-		(conn->require_mitm&&!conn->authenticated))return EACCES;
 	if(!(psm=channel_psm(kind)))return EINVAL;
 	if(!(c=zalloc(sizeof(*c))))return ENOMEM;
 	kref_init(&c->ref);c->conn=conn;c->kind=kind;c->psm=psm;
@@ -288,8 +295,14 @@ int bt_profile_channel_open(struct hci_conn*conn,
 	completion_init(&c->configured,"bluetooth-profile-config");skb_queue_head_init(&c->rx);
 	kref_get(&conn->ref);
 	if((r=channel_bind_owner(c,owner)))goto fail;
+#ifdef CONFIG_FULL_SELFTEST
+	if(profile_test_hook)profile_test_hook(conn);
+#endif
 	mutex_lock_uninterruptible(&conn->profile_lock);
-	if(conn->profile_channels[kind])r=EBUSY;
+	if(conn->closed)r=ENOTCONN;
+	else if(conn->security_failed||!conn->encrypted||
+		(conn->require_mitm&&!conn->authenticated))r=EACCES;
+	else if(conn->profile_channels[kind])r=EBUSY;
 	else{conn->profile_channels[kind]=c;kref_get(&c->ref);r=0;}
 	mutex_unlock(&conn->profile_lock);
 	if(r)goto fail;
@@ -308,6 +321,11 @@ int bt_profile_channel_open(struct hci_conn*conn,
 		goto fail_file;
 	}
 	spinlock_lock(&c->lock);r=c->dead?c->error:0;spinlock_unlock(&c->lock);
+	if(r)goto fail_file;
+	mutex_lock_uninterruptible(&conn->profile_lock);
+	if(conn->closed||conn->security_failed||!conn->encrypted||
+		(conn->require_mitm&&!conn->authenticated))r=EACCES;
+	mutex_unlock(&conn->profile_lock);
 	if(r)goto fail_file;
 	*out=fo;return 0;
 fail_file:
@@ -342,6 +360,17 @@ void bt_profile_channel_close(struct hci_conn*conn,int error){
 		if(!c)continue;
 		channel_revoke(c,error?:ENOTCONN);channel_remove_conn(c);channel_put(c);
 	}
+}
+
+void bt_profile_channel_security_lost(struct hci_conn*conn,int error){
+	if(!conn)return;
+	mutex_lock_uninterruptible(&conn->profile_lock);
+	conn->security_failed=true;
+	conn->encrypted=false;
+	conn->authenticated=false;
+	conn->pairing=false;
+	mutex_unlock(&conn->profile_lock);
+	bt_profile_channel_close(conn,error);
 }
 
 unsigned bt_profile_channel_count(struct hci_conn*conn){

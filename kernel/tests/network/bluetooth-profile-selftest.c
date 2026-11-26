@@ -9,6 +9,7 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/task/task-api.h>
+#include"../../ipc/ipcbus/ipcbus-private.h"
 
 static unsigned passed,failed;
 static bool check(bool ok,const char*text){if(ok)passed++;else failed++,log_error("FAIL: %s",text);return ok;}
@@ -95,6 +96,95 @@ struct profile_peer{
 	uint8_t led;
 	unsigned rejected;
 };
+
+static int open_profile_call(struct hci_conn*conn,ipcbus_kconn*bus,
+		const char*kind,uint64_t serial,uid_t uid,uint8_t role,file**out){
+	uint64_t request[32],reply[64];
+	const void*data=NULL;
+	size_t length=0;
+	ipcbus_writer writer;
+	ipcbus_method*method=NULL;
+	ipcbus_kread read={0};
+	ipcbus_kcall call={0};
+	perm_cred cred={.uid=uid,.gid=0};
+	task*t=task_current();
+	ipcbus_sender who={.role=role,.uid=uid,.gid=0,.bus=bus?bus->id:0};
+	int32_t status=0;
+	int r;
+	if(out)*out=NULL;
+	if(!conn||!bus||!kind||!out)return EINVAL;
+	ipcbus_writer_init(&writer,request,sizeof(request));
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"Handle");ipcbus_write_int(&writer,conn->handle);
+	ipcbus_write_key(&writer,"Connection");ipcbus_write_int(&writer,serial);
+	ipcbus_write_key(&writer,"Kind");ipcbus_write_string(&writer,kind);
+	ipcbus_write_map_end(&writer);
+	r=ipcbus_writer_finish(&writer,&data,&length);
+	if(!r)r=ipcbus_call_lookup(conn->hdev->path,"OpenProfileChannel",NULL,&method);
+	if(!r){
+		if(t){who.pid=t->pid;who.tgid=t->tgid;who.sid=t->sid;
+			read=(ipcbus_kread){.uid=uid,.gid=0,.pid=t->pid,.tgid=t->tgid,
+				.bus=bus->id,.kernel=false};}
+		call=(ipcbus_kcall){.req=data,.req_len=length,.kreply=reply,
+			.cap=sizeof(reply),.caller=(ipcbus_conn*)bus,.cred=&cred,
+			.read=&read,.who=who};
+		r=ipcbus_kmethod_invoke(method,&call,&status);
+	}
+	if(method)ipcbus_method_put(method);
+	ipcbus_writer_fini(&writer);
+	if(!r)r=status<0?-status:status;
+	if(!r&&call.reply_nfiles==1){
+		*out=call.reply_files[0];call.reply_files[0]=NULL;call.reply_nfiles=0;
+	}else if(call.reply_nfiles){
+		ipcbus_files_put(call.reply_files,call.reply_nfiles);call.reply_nfiles=0;
+	}
+	return r;
+}
+
+struct foreign_profile_io{
+	file*file;
+	int write_result,read_result;
+	size_t writes,reads;
+};
+
+static int foreign_profile_write(void*data){
+	struct foreign_profile_io*io=data;
+	uint8_t packet[]={0x46,0x4f,0x52,0x45,0x49,0x47,0x4e};
+	io->write_result=file_write(io->file,packet,sizeof(packet),&io->writes);
+	uint8_t payload[16];
+	io->read_result=file_read(io->file,payload,sizeof(payload),&io->reads);
+	file_unref(io->file);io->file=NULL;
+	return 0;
+}
+
+struct profile_admit_race{
+	struct hci_conn*conn;
+	completion entered,release,done;
+};
+
+static struct profile_admit_race*active_admit_race;
+
+static void pause_profile_admit(struct hci_conn*conn){
+	struct profile_admit_race*r=active_admit_race;
+	if(!r||r->conn!=conn)return;
+	complete(&r->entered);
+	while(wait_for_completion(&r->release)==EINTR);
+}
+
+struct profile_open_worker{
+	struct hci_conn*conn;
+	ipcbus_kconn*bus;
+	struct file*file;
+	int result;
+};
+
+static int profile_open_task(void*data){
+	struct profile_open_worker*w=data;
+	task*t=task_current();
+	if(t){t->aux_role=AUX_ROLE_SERVICE;strlcpy(t->aux_role_unit,"bluetoothd",sizeof(t->aux_role_unit));}
+	w->result=open_profile_call(w->conn,w->bus,"signal",w->conn->serial,0,AUX_ROLE_SERVICE,&w->file);
+	return 0;
+}
 
 static int inject(struct profile_peer*t,unsigned cid,const uint8_t*data,unsigned len){
 	uint8_t packet[300];
@@ -211,6 +301,53 @@ static int send_packet(struct hci_dev*hdev,const struct sk_buff*skb,void*arg){
 static const struct hci_vhci_ops controller={.send=send_packet};
 static void drain(struct hci_dev*hdev){for(unsigned i=0;i<32;i++){flush_work(&hdev->acl_work);flush_work(&hdev->rx_work);hci_mgmt_flush(hdev);}}
 
+static void test_admission_race(struct profile_peer*t,struct hci_conn*unused){
+	ipcbus_kconn*bus=NULL;
+	struct hci_conn*conn=NULL;
+	bdaddr_t addr={{7,6,5,4,3,2}};
+	struct profile_open_worker worker={.result=EIO};
+	struct profile_admit_race race={0};
+	task*thread=NULL;
+	(void)unused;
+	if(!check(!hci_conn_complete(t->hdev,12,&addr,false),
+		"establish an independent ACL generation for the admission race"))return;
+	conn=hci_conn_lookup_handle(t->hdev,12);
+	if(!check(conn!=NULL,"lookup the independent admission-race ACL"))goto done;
+	conn->encrypted=true;worker.conn=conn;race.conn=conn;
+	completion_init(&race.entered,"profile-admit-entered");
+	completion_init(&race.release,"profile-admit-release");
+	completion_init(&race.done,"profile-admit-done");
+	if(!check(!ipcbus_kconn_create(0,&bus),"create a bus for the profile admission race"))goto done;
+	worker.bus=bus;active_admit_race=&race;
+	bt_profile_channel_test_set_hook(pause_profile_admit);
+	thread=task_create_kernel_ex("profile-admit-open",profile_open_task,&worker,
+		TASK_PRIORITY_DEFAULT,false);
+	if(thread&&task_start(thread)){task_free(thread);thread=NULL;}
+	if(!check(thread!=NULL,"start the OpenProfileChannel admission race"))goto done;
+	if(!check(!selftest_wait_completion(&race.entered),
+		"pause OpenProfileChannel after owner binding before publication"))goto done;
+	uint8_t loss[]={0,conn->handle,conn->handle>>8,0};
+	hci_vhci_event(t->hdev,8,loss,sizeof(loss));
+	flush_work(&t->hdev->rx_work);hci_mgmt_flush(t->hdev);
+	complete_all(&race.release);
+	while(task_join(thread,NULL)==EINTR){}
+	thread=NULL;
+	drain(t->hdev);
+	check((worker.result==EACCES||worker.result==ECONNRESET||worker.result==ENOTCONN)&&
+		!worker.file&&!bt_profile_channel_count(conn),
+		"security loss closes an admission paused before profile publication");
+done:
+	complete_all(&race.release);
+	if(thread)while(task_join(thread,NULL)==EINTR);
+	bt_profile_channel_test_set_hook(NULL);active_admit_race=NULL;
+	if(worker.file)file_unref(worker.file);
+	if(bus)ipcbus_kconn_destroy(bus);
+	if(conn){
+		if(!conn->closed){hci_conn_del(t->hdev,conn->handle);drain(t->hdev);}
+		hci_conn_put(conn);
+	}
+}
+
 static int restore_callback(struct hci_conn*conn,void*data){
 	struct profile_race*r=data;(void)conn;r->chan->ops=r->original;return 0;
 }
@@ -240,24 +377,45 @@ done:
 
 static void test_transport(struct profile_peer*t,struct hci_conn*conn,input_dev*input){
 	struct file*signal=NULL,*media=NULL,*duplicate=NULL;
+	ipcbus_kconn*bus=NULL;
+	task*self=task_current();
+	uint8_t saved_role=self?self->aux_role:AUX_ROLE_NONE;
+	uid_t saved_euid=self?self->euid:0;
+	char saved_unit[64]={0};
 	uint8_t packet[]={0x41,0x56,0x44,0x54,0x50};
 	uint8_t small[2],full[sizeof(packet)];
 	size_t done=0;
 	bool authenticated=conn->authenticated,mitm=conn->require_mitm;
+	if(self)strlcpy(saved_unit,self->aux_role_unit,sizeof(saved_unit));
+	check(!ipcbus_kconn_create(0,&bus),"create the profile owner bus");
+	if(self){self->euid=0;self->aux_role=AUX_ROLE_SERVICE;
+		strlcpy(self->aux_role_unit,"bluetoothd",sizeof(self->aux_role_unit));}
 	conn->encrypted=false;
-	check(bt_profile_channel_open(conn,BT_PROFILE_CHANNEL_SIGNAL,NULL,&duplicate)==EACCES&&duplicate==NULL,
+	check(bt_profile_channel_open(conn,BT_PROFILE_CHANNEL_SIGNAL,NULL,&duplicate)==EACCES&&
+		!duplicate,"profile channel open rejects a missing owner kcall");
+	check(open_profile_call(conn,bus,"signal",conn->serial,0,AUX_ROLE_SERVICE,&duplicate)==EACCES&&duplicate==NULL,
 		"profile channels reject an unencrypted ACL");
 	conn->encrypted=true;conn->require_mitm=true;conn->authenticated=false;
-	check(bt_profile_channel_open(conn,BT_PROFILE_CHANNEL_SIGNAL,NULL,&duplicate)==EACCES&&duplicate==NULL,
+	check(open_profile_call(conn,bus,"signal",conn->serial,0,AUX_ROLE_SERVICE,&duplicate)==EACCES&&duplicate==NULL,
 		"profile channels enforce the negotiated MITM requirement");
 	conn->require_mitm=mitm;conn->authenticated=authenticated;
-	check(!bt_profile_channel_open(conn,BT_PROFILE_CHANNEL_SIGNAL,NULL,&signal),
-		"open the first restricted profile signal channel");
+	check(open_profile_call(conn,bus,"signal",conn->serial,1000,AUX_ROLE_SERVICE,&duplicate)==EACCES&&
+		!duplicate,"OpenProfileChannel rejects a non-root owner");
+	check(open_profile_call(conn,bus,"signal",conn->serial,0,AUX_ROLE_NONE,&duplicate)==EACCES&&
+		!duplicate,"OpenProfileChannel rejects a non-service owner");
+	if(self)strlcpy(self->aux_role_unit,"not-bluetoothd",sizeof(self->aux_role_unit));
+	check(open_profile_call(conn,bus,"signal",conn->serial,0,AUX_ROLE_SERVICE,&duplicate)==EACCES&&
+		!duplicate,"OpenProfileChannel rejects a non-bluetoothd service unit");
+	if(self)strlcpy(self->aux_role_unit,"bluetoothd",sizeof(self->aux_role_unit));
+	check(open_profile_call(conn,bus,"signal",conn->serial+1,0,AUX_ROLE_SERVICE,&duplicate)==ENOTCONN&&
+		!duplicate,"OpenProfileChannel rejects a stale connection serial");
+	check(!open_profile_call(conn,bus,"signal",conn->serial,0,AUX_ROLE_SERVICE,&signal),
+		"OpenProfileChannel returns the first owner-bound signal FD");
 	check(signal&&bt_profile_channel_count(conn)==1,"one profile channel is owned by the ACL generation");
-	check(!bt_profile_channel_open(conn,BT_PROFILE_CHANNEL_MEDIA,NULL,&media)&&
+	check(!open_profile_call(conn,bus,"media",conn->serial,0,AUX_ROLE_SERVICE,&media)&&
 		bt_profile_channel_count(conn)==2,
 		"open a second same-PSM media channel without replacing signal");
-	check(bt_profile_channel_open(conn,BT_PROFILE_CHANNEL_SIGNAL,NULL,&duplicate)==EBUSY&&
+	check(open_profile_call(conn,bus,"signal",conn->serial,0,AUX_ROLE_SERVICE,&duplicate)==EBUSY&&
 		duplicate==NULL,"a duplicate profile kind cannot steal the existing CID");
 	if(signal&&media){
 		check(!file_write(signal,packet,sizeof(packet),&done)&&done==sizeof(packet),
@@ -273,6 +431,15 @@ static void test_transport(struct profile_peer*t,struct hci_conn*conn,input_dev*
 			!memcmp(full,packet,sizeof(packet)),"packet reads retain SDU boundaries");
 		check(file_read(media,full,sizeof(full),&done)==EACCES,
 			"media channels are write-only for future profile encoders");
+	struct foreign_profile_io io={.file=file_ref(signal),.write_result=EIO,.read_result=EIO};
+		task*foreign=task_create_kernel_ex("profile-forwarded-fd",foreign_profile_write,&io,
+			TASK_PRIORITY_DEFAULT,false);
+		if(foreign&&task_start(foreign)){task_free(foreign);foreign=NULL;}
+		check(foreign!=NULL,"start a foreign task holding a forwarded profile FD");
+		if(foreign)while(task_join(foreign,NULL)==EINTR);
+		else if(io.file){file_unref(io.file);io.file=NULL;}
+		check(io.write_result==EACCES&&io.writes==0&&io.read_result==EACCES&&io.reads==0,
+			"a forwarded profile FD rejects another task's read and write");
 		uint8_t oversized[673]={0};check(file_write(signal,oversized,sizeof(oversized),&done)==EMSGSIZE,
 			"writes above the negotiated OMTU are rejected before ACL queueing");
 		uint8_t report[]={0xa1,0,0,0,0,0,0,0,0};
@@ -289,9 +456,22 @@ static void test_transport(struct profile_peer*t,struct hci_conn*conn,input_dev*
 	}
 	if(duplicate)file_unref(duplicate);
 	if(media)file_unref(media);
-	if(signal)file_unref(signal);
 	drain(t->hdev);
-	check(bt_profile_channel_count(conn)==0,"closing all profile FDs restores the channel baseline");
+	check(bt_profile_channel_count(conn)==(signal?1U:0U),
+		"closing the media FD leaves only the held signal FD");
+	if(bus){
+		uint8_t after_bus[]={0x42};
+		ipcbus_kconn_destroy(bus);bus=NULL;drain(t->hdev);
+		check(signal==NULL||file_write(signal,after_bus,sizeof(after_bus),&done)==ECONNRESET,
+			"a bus disconnect revokes profile FD writes");
+		check(signal==NULL||file_read(signal,full,sizeof(full),&done)==ECONNRESET,
+			"a bus disconnect revokes profile FD reads");
+		check(bt_profile_channel_count(conn)==1,"bus death revokes but retains the held signal file");
+	}
+	if(signal)file_unref(signal);
+	if(!bus)check(!bt_profile_channel_count(conn),"closing all profile FDs restores the channel baseline");
+	if(self){self->euid=saved_euid;self->aux_role=saved_role;
+		strlcpy(self->aux_role_unit,saved_unit,sizeof(self->aux_role_unit));}
 }
 
 static void test_profile(bool le,bool incoming){
@@ -345,7 +525,11 @@ static void test_profile(bool le,bool incoming){
 	check(!hid_raw_request(input_get_drvdata(input),0,current,sizeof(current),0,true,&actual)&&actual==9&&current[3]==4,
 		"HID report reads return the remote payload with exactly one report-number slot");
 	if(!le&&!incoming)test_transport(t,conn,input);
-	if(!le&&!incoming){input_device_put(input);input=NULL;test_release(t,conn);}
+	if(!le&&!incoming){
+		input_device_put(input);input=NULL;
+		test_admission_race(t,conn);
+		test_release(t,conn);
+	}
 done:
 	if(input)input_device_put(input);
 	hci_conn_put(conn);

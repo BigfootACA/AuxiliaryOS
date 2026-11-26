@@ -231,9 +231,9 @@ void hci_mgmt_link(struct hci_conn*conn,bool connected){
 static int reject_security(struct hci_conn*c,int error){
 	if(c->closed)return ENOTCONN;
 	if(c->security_failed)return error;
-	c->security_failed=true;c->encrypted=c->authenticated=c->pairing=false;
+	c->pairing=false;
 	c->confirm_pending=c->passkey_pending=false;
-	bt_profile_close(c);bt_profile_channel_close(c,error);if(c->closed)return ENOTCONN;
+	bt_profile_close(c);bt_profile_channel_security_lost(c,error);if(c->closed)return ENOTCONN;
 	hci_mgmt_notify(c,"PairComplete",error,0);
 	uint8_t param[]={c->handle,c->handle>>8,5};
 	(void)hci_conn_cmd_sync(c,HCI_OP_DISCONNECT,sizeof(param),param,HCI_INIT_TIMEOUT,NULL);
@@ -277,7 +277,9 @@ static int security_event(struct hci_mgmt*m,struct mgmt_job*j){
 				r=hci_conn_cmd_sync(c,0x0413,3,param,HCI_INIT_TIMEOUT,NULL);
 				goto done;
 			}
-			c->encrypted=!p[0]&&(j->event==0x30||p[3]);
+				mutex_lock_uninterruptible(&c->profile_lock);
+				c->encrypted=!p[0]&&(j->event==0x30||p[3]);
+				mutex_unlock(&c->profile_lock);
 			if(c->encrypted&&c->require_mitm&&!c->authenticated&&!c->le)return reject_security(c,EACCES);
 			if(c->encrypted&&!c->le){
 				struct sk_buff*size=NULL;bt_put_le16(param,c->handle);
@@ -285,12 +287,16 @@ static int security_event(struct hci_mgmt*m,struct mgmt_job*j){
 				if(!r&&(!size||size->len!=4||bt_get_le16(size->data+1)!=c->handle||size->data[3]!=16))r=EACCES;
 				kfree_skb(size);
 				if(c->closed)return ENOTCONN;
-				if(r)c->encrypted=false;
+				if(r){
+					mutex_lock_uninterruptible(&c->profile_lock);
+					c->encrypted=false;
+					mutex_unlock(&c->profile_lock);
+				}
 			}
 			smp_encrypt_change(c,c->encrypted,hci_status_errno(p[0]));
 			hci_mgmt_notify(c,"Encrypted",r?:hci_status_errno(p[0]),c->encrypted);
 			if(!c->encrypted){
-				bt_profile_close(c);bt_profile_channel_close(c,EACCES);bt_put_le16(param,c->handle);param[2]=5;
+				bt_profile_close(c);bt_profile_channel_security_lost(c,EACCES);bt_put_le16(param,c->handle);param[2]=5;
 				hci_conn_cmd_sync(c,HCI_OP_DISCONNECT,3,param,HCI_INIT_TIMEOUT,NULL);
 			}
 			if(c->pairing&&c->le&&(!c->smp||c->smp->phase==SMP_DONE||c->smp->phase==SMP_FAILED)){
