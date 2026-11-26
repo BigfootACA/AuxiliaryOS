@@ -249,6 +249,72 @@ static bool hid_input_has_sync(input_dev*input){
 	return found;
 }
 
+static void hid_input_dial_descriptor_case(
+	const uint8_t*descriptor,size_t descriptor_length,
+	const uint8_t*report,unsigned expected_type,unsigned expected_code,
+	int expected_value,const char*message
+){
+	usb_hcd hcd={0};
+	usb_bus bus={.hcd=&hcd};
+	usb_device udev={.bus=&bus};
+	usb_interface interface={.udev=&udev};
+	hid_device*hid=calloc(1,sizeof(*hid));
+	input_event_data events[4];
+	size_t count=0;
+	int r;
+	if(unlikely(!hid)){
+		hid_input_check(false,"allocate the HID Dial descriptor fixture");
+		return;
+	}
+	hid->interface=&interface;
+	strncpy(hid->name,"hid-input-dial-test",sizeof(hid->name)-1U);
+	strncpy(hid->phys,"selftest/hid-dial",sizeof(hid->phys)-1U);
+	r=hid_parse_report(hid,descriptor,descriptor_length);
+	hid_input_check(r==0,"parse a HID Dial report descriptor");
+	if(!r)r=hidinput_connect(hid);
+	hid_input_check(r==0,"connect a HID Dial input from its descriptor");
+	if(!r){
+		hid_input_check(
+			input_test_capability(&hid->input,expected_type,expected_code),
+			message
+		);
+		r=hidinput_report(hid,(uint8_t*)report,1);
+		count=input_fetch_events(&hid->input,events,ARRAY_SIZE(events));
+		hid_input_check(
+			r==0&&count>=2&&events[0].type==expected_type&&
+			events[0].code==expected_code&&events[0].value==expected_value&&
+			events[count-1U].type==EV_SYN&&events[count-1U].code==SYN_REPORT,
+			message
+		);
+	}
+	hidinput_disconnect(hid);
+	hid_release_reports(hid);
+	free(hid);
+}
+
+static void hid_input_dial_descriptor_test(void){
+	static const uint8_t absolute_descriptor[]={
+		0x05,0x01,0x09,0x02,0xa1,0x01,
+		0x09,0x37,0x15,0x00,0x25,0x7f,0x75,0x08,0x95,0x01,0x81,0x02,
+		0xc0,
+	};
+	static const uint8_t relative_descriptor[]={
+		0x05,0x01,0x09,0x02,0xa1,0x01,
+		0x09,0x37,0x15,0x80,0x25,0x7f,0x75,0x08,0x95,0x01,0x81,0x06,
+		0xc0,
+	};
+	static const uint8_t absolute_report[]={42};
+	static const uint8_t relative_report[]={3};
+	hid_input_dial_descriptor_case(
+		absolute_descriptor,sizeof(absolute_descriptor),absolute_report,
+		EV_ABS,ABS_RUDDER,42,"an absolute HID Dial reports ABS_RUDDER"
+	);
+	hid_input_dial_descriptor_case(
+		relative_descriptor,sizeof(relative_descriptor),relative_report,
+		EV_REL,REL_DIAL,3,"a relative HID Dial reports REL_DIAL"
+	);
+}
+
 static void hid_input_multitouch_test(void){
 	static const uint8_t descriptor[]={
 		0x05,0x0d,0x09,0x04,0xa1,0x01,
@@ -385,7 +451,6 @@ static void hid_input_overflow_test(void){
 }
 
 static int hid_input_selftest(void){
-	hid_usage absolute_dial={.hid=HID_GD_DIAL};
 	hid_usage unknown={.hid=HID_UP_CONSUMER|0xffffU,.type=EV_KEY,.code=KEY_A,.mapped=true};
 	hid_usage ninth_button={.hid=HID_UP_BUTTON|9U,.type=EV_KEY,.code=KEY_A,.mapped=true};
 	input_dev*input;
@@ -411,8 +476,10 @@ static int hid_input_selftest(void){
 		HID_GD_DIAL,HID_MAIN_ITEM_VARIABLE|HID_MAIN_ITEM_RELATIVE,
 		0,EV_REL,REL_DIAL,"a relative HID Dial reports Linux dial detents"
 	);
-	hid_input_check(!hidinput_map_usage(&absolute_dial,HID_MAIN_ITEM_VARIABLE,0),
-		"an absolute Dial does not generate relative steps");
+	hid_input_check_mapping(
+		HID_GD_DIAL,HID_MAIN_ITEM_VARIABLE,
+		0,EV_ABS,ABS_RUDDER,"an absolute HID Dial reports Linux rudder coordinates"
+	);
 	hid_input_check_mapping(
 		HID_UP_BUTTON|8U,HID_MAIN_ITEM_VARIABLE,
 		HID_GD_MOUSE,EV_KEY,BTN_TASK,"HID Button 8 maps to the final standard mouse button"
@@ -505,6 +572,7 @@ static int hid_input_selftest(void){
 		input->kind==INPUT_DEVICE_REMOTE_CONTROL&&!input->properties,
 		"Consumer Control applications configure remote-control input"
 	);
+	hid_input_dial_descriptor_test();
 	hid_input_multitouch_test();
 	hid_input_report_id_test();
 	hid_input_overflow_test();

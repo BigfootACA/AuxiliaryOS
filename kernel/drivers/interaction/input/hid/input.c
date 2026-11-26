@@ -160,6 +160,7 @@ bool hidinput_map_usage(hid_usage*usage,unsigned flags,unsigned application){
 				break;
 				case HID_GD_DIAL&HID_USAGE_ID:
 					if(flags&HID_MAIN_ITEM_RELATIVE)usage->type=EV_REL,usage->code=REL_DIAL;
+					else usage->type=EV_ABS,usage->code=ABS_RUDDER;
 					break;
 				case 0x38U:usage->type=EV_REL,usage->code=REL_WHEEL;break;
 				case HID_GD_SYSTEM_POWER_DOWN&HID_USAGE_ID:usage->type=EV_KEY,usage->code=KEY_POWER;break;
