@@ -23,7 +23,10 @@ extern size_t mm_swap_capacity(void);
 extern size_t mm_swap_used(void);
 extern bool mm_swap_contains(mm_struct*mm,uintn_t va);
 extern int mm_swap_store(mm_struct*mm,uintn_t va,const void*page_data);
+extern int mm_swap_store_cgroup(mm_struct*mm,uintn_t va,const void*page_data,struct cgroup*cg);
 extern int mm_swap_read(mm_struct*mm,uintn_t va,void*page_data);
+extern struct cgroup*mm_swap_origin(mm_struct*mm,uintn_t va);
+extern void mm_swap_reparent_cgroup(struct cgroup*from,struct cgroup*to);
 extern bool mm_swap_discard(mm_struct*mm,uintn_t va);
 // every page of mm swapped out from [start, end) let go of: how many
 extern size_t mm_swap_discard_range(mm_struct*mm,uintn_t start,uintn_t end);

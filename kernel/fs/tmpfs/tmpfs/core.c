@@ -265,7 +265,7 @@ page*tmpfs_node_page(tmpfs_node*n,size_t off,bool create){
 bool tmpfs_node_drop_page(page*p){
 	tmpfs_node*n;
 	bool found=false;
-	if(!p||!(n=p->memory_reclaim_data)||!n->super)return false;
+	if(!p||!(n=cgroup_memory_file_data(p))||!n->super)return false;
 	spinlock_lock(&n->super->lock);
 	for(size_t i=0;i<n->page_slots;i++)if(n->pages[i]==p){
 		n->pages[i]=NULL;

@@ -52,10 +52,6 @@ void mark_free_block_locked(page*p,unsigned order){
 		memzero(p[i].slab_bitmap,sizeof(p[i].slab_bitmap));
 		p[i].owner_mm=NULL;
 		p[i].owner_va=0;
-		p[i].memory_cgroup=NULL;
-		p[i].memory_kind=0;
-		p[i].memory_reclaim=NULL;
-		p[i].memory_reclaim_data=NULL;
 		p[i].inuse=0;
 		p[i].objects=0;
 		p[i].user_mappings=p[i].user_executable_mappings=0;
@@ -260,10 +256,6 @@ static page*alloc_pages_locked(const mm_alloc_request_t*request){
 		p[i].cache=NULL,p[i].freelist=NULL;
 		memzero(p[i].slab_bitmap,sizeof(p[i].slab_bitmap));
 		p[i].owner_mm=NULL,p[i].owner_va=0;
-		p[i].memory_cgroup=NULL;
-		p[i].memory_kind=0;
-		p[i].memory_reclaim=NULL;
-		p[i].memory_reclaim_data=NULL;
 		p[i].inuse=0,p[i].objects=0;
 		p[i].user_mappings=p[i].user_executable_mappings=0;
 		p[i].kernel_executable_mappings=0;
@@ -341,10 +333,6 @@ page*mm_page_compact_finish(uintn_t start_pfn,unsigned order){
 		p[i].cache=NULL,p[i].freelist=NULL;
 		memzero(p[i].slab_bitmap,sizeof(p[i].slab_bitmap));
 		p[i].owner_mm=NULL,p[i].owner_va=0;
-		p[i].memory_cgroup=NULL;
-		p[i].memory_kind=0;
-		p[i].memory_reclaim=NULL;
-		p[i].memory_reclaim_data=NULL;
 		p[i].inuse=0,p[i].objects=0;
 		p[i].user_mappings=p[i].user_executable_mappings=0;
 		p[i].kernel_executable_mappings=0;

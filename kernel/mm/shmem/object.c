@@ -163,7 +163,7 @@ static page*shmem_page(shmem_object*object,size_t offset,bool create){
 static bool shmem_drop_page(page*p){
 	shmem_object*object;
 	bool found=false;
-	if(!p||!(object=p->memory_reclaim_data))return false;
+	if(!p||!(object=cgroup_memory_file_data(p)))return false;
 	spinlock_lock(&object->lock);
 	for(size_t i=0;i<object->page_slots;i++)if(object->pages[i]==p){
 		object->pages[i]=NULL;
@@ -248,6 +248,7 @@ static int shmem_write(
 	if(unlikely((r=shmem_offset_to_size((uint64_t)current,&offset))!=0))RET(r);
 	if(unlikely((uint64_t)to_write>SHMEM_SIZE_MAX-(uint64_t)current||
 		to_write>SIZE_MAX-offset))RET(EFBIG);
+	if(to_write&&cgroup_memory_prepare(PAGE_SIZE))RET(ENOMEM);
 	spinlock_lock(&object->lock);
 	left=to_write;
 	// sealed against growing: a write past the end does not happen at all
@@ -334,6 +335,7 @@ static int shmem_map_common(
 	if(unlikely((uint64_t)length>SHMEM_SIZE_MAX-(uint64_t)offset||
 		length>SIZE_MAX-map_offset))RET(EFBIG);
 	if(unlikely((map_offset%PAGE_SIZE)+length>PAGE_SIZE))RET(ENOTSUP);
+	if(cgroup_memory_prepare(PAGE_SIZE))RET(ENOMEM);
 	spinlock_lock(&object->lock);
 	if(unlikely(map_offset>=object->size||length>object->size-map_offset)){
 		spinlock_unlock(&object->lock);
@@ -481,9 +483,18 @@ int shmem_kmap(file*fo,uint64_t offset,size_t size,bool writable,shmem_kmapping*
 	m->npages=n;
 	file_ref(fo);
 	m->backing=fo;
+	if(cgroup_memory_prepare(PAGE_SIZE)){
+		file_unref(m->backing);
+		free(m);
+		RET(ENOMEM);
+	}
 	// a page at a time, so a large buffer does not keep the lock from faults for long
 	for(i=0;i<n&&!r;i++){
 		page*p=NULL;
+		if(cgroup_memory_prepare(PAGE_SIZE)){
+			r=ENOMEM;
+			break;
+		}
 		spinlock_lock(&object->lock);
 		if(offset+size>object->size)r=EINVAL;
 		else if(!(p=shmem_page(object,(first+i)*PAGE_SIZE,true)))r=ENOMEM;

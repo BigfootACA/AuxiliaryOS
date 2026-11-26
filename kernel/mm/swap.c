@@ -33,12 +33,14 @@
 #ifdef CONFIG_ZRAM
 #include<kernel/storage/zram.h>
 #endif
+#include<kernel/task/cgroup.h>
 
 #define MM_SWAP_SLOTS 256
 
 struct swap_slot{
 	mm_struct*mm;
 	uintn_t va;
+	cgroup*cg;
 	bool used;
 };
 
@@ -97,7 +99,9 @@ bool mm_swap_contains(mm_struct*mm,uintn_t va){
 	return found;
 }
 
-int mm_swap_store(mm_struct*mm,uintn_t va,const void*data){
+int mm_swap_store_cgroup(
+	mm_struct*mm,uintn_t va,const void*data,cgroup*cg
+){
 	int slot;
 	if(unlikely(!mm||!data))RET(EINVAL);
 	va=round_down(va,PAGE_SIZE);
@@ -118,13 +122,19 @@ int mm_swap_store(mm_struct*mm,uintn_t va,const void*data){
 		}
 	}else
 #endif
+	if(cg)cgroup_get(cg);
 	memcpy(swap_data[slot],data,PAGE_SIZE);
 	swap_slots[slot].mm=mm;
 	swap_slots[slot].va=va;
+	swap_slots[slot].cg=cg;
 	swap_slots[slot].used=true;
 	swap_used++;
 	spinlock_unlock(&swap_lock);
 	return 0;
+}
+
+int mm_swap_store(mm_struct*mm,uintn_t va,const void*data){
+	return mm_swap_store_cgroup(mm,va,data,NULL);
 }
 
 int mm_swap_read(mm_struct*mm,uintn_t va,void*data){
@@ -150,8 +160,21 @@ int mm_swap_read(mm_struct*mm,uintn_t va,void*data){
 	return 0;
 }
 
+cgroup*mm_swap_origin(mm_struct*mm,uintn_t va){
+	int slot;
+	cgroup*cg=NULL;
+	if(unlikely(!mm))return NULL;
+	va=round_down(va,PAGE_SIZE);
+	spinlock_lock(&swap_lock);
+	if((slot=find_slot_locked(mm,va))>=0&&swap_slots[slot].cg)
+		cg=cgroup_get(swap_slots[slot].cg);
+	spinlock_unlock(&swap_lock);
+	return cg;
+}
+
 bool mm_swap_discard(mm_struct*mm,uintn_t va){
 	int slot;
+	cgroup*cg=NULL;
 	if(unlikely(!mm))return false;
 	va=round_down(va,PAGE_SIZE);
 	spinlock_lock(&swap_lock);
@@ -162,15 +185,19 @@ bool mm_swap_discard(mm_struct*mm,uintn_t va){
 #ifdef CONFIG_ZRAM
 	if(swap_zram)zram_discard_page(swap_zram,(size_t)slot);
 #endif
+	cg=swap_slots[slot].cg;
 	memzero(&swap_slots[slot],sizeof(swap_slots[slot]));
 	if(swap_used>0)swap_used--;
 	spinlock_unlock(&swap_lock);
+	cgroup_put(cg);
 	return true;
 }
 
 size_t mm_swap_discard_range(mm_struct*mm,uintn_t start,uintn_t end){
 	size_t discarded=0;
 	unsigned i;
+	cgroup*dropped[MM_SWAP_SLOTS];
+	size_t ndropped=0;
 	if(unlikely(!mm||start>=end))return 0;
 	spinlock_lock(&swap_lock);
 	for(i=0;i<MM_SWAP_SLOTS;i++){
@@ -179,11 +206,13 @@ size_t mm_swap_discard_range(mm_struct*mm,uintn_t start,uintn_t end){
 		#ifdef CONFIG_ZRAM
 		if(swap_zram)zram_discard_page(swap_zram,i);
 		#endif
+		dropped[ndropped++]=swap_slots[i].cg;
 		memzero(&swap_slots[i],sizeof(swap_slots[i]));
 		if(swap_used>0)swap_used--;
 		discarded++;
 	}
 	spinlock_unlock(&swap_lock);
+	for(i=0;i<ndropped;i++)cgroup_put(dropped[i]);
 	return discarded;
 }
 
@@ -213,8 +242,10 @@ int mm_swap_clone_page(mm_struct*src,mm_struct*dst,uintn_t va){
 	}else
 #endif
 	memcpy(swap_data[to],swap_data[from],PAGE_SIZE);
+	if(swap_slots[from].cg)cgroup_get(swap_slots[from].cg);
 	swap_slots[to].mm=dst;
 	swap_slots[to].va=va;
+	swap_slots[to].cg=swap_slots[from].cg;
 	swap_slots[to].used=true;
 	swap_used++;
 	spinlock_unlock(&swap_lock);
@@ -242,14 +273,32 @@ int mm_swap_clone_range(mm_struct*src,mm_struct*dst,uintn_t start,uintn_t end){
 		}else
 		#endif
 		memcpy(swap_data[to],swap_data[i],PAGE_SIZE);
+		if(swap_slots[i].cg)cgroup_get(swap_slots[i].cg);
 		swap_slots[to].mm=dst;
 		swap_slots[to].va=swap_slots[i].va;
+		swap_slots[to].cg=swap_slots[i].cg;
 		swap_slots[to].used=true;
 		swap_used++;
 		copied++;
 	}
 	spinlock_unlock(&swap_lock);
 	return copied;
+}
+
+void mm_swap_reparent_cgroup(cgroup*from,cgroup*to){
+	unsigned i;
+	if(!from||!to||from==to)return;
+	for(i=0;i<MM_SWAP_SLOTS;i++){
+		bool moved=false;
+		spinlock_lock(&swap_lock);
+		if(swap_slots[i].used&&swap_slots[i].cg==from){
+			cgroup_get(to);
+			swap_slots[i].cg=to;
+			moved=true;
+		}
+		spinlock_unlock(&swap_lock);
+		if(moved)cgroup_put(from);
+	}
 }
 
 bool mm_swap_move(mm_struct*mm,uintn_t from,uintn_t to){

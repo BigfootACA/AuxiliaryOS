@@ -12,6 +12,7 @@
 #include<kernel/task/signal.h>
 #include"../../task/signal/signal-group.h"
 #include<kernel/security/security.h>
+#include<kernel/mm/swap.h>
 
 spinlock cgroup_lock=spinlock_initiator;
 cgroup cgroup_root={
@@ -220,17 +221,23 @@ int cgroup_mkdir(cgroup*parent,const char*name,cgroup**out){
 
 int cgroup_rmdir(cgroup*cg){
 	int r=0;
+	cgroup*parent=NULL;
 	if(cg==&cgroup_root)return EBUSY;
 	spinlock_lock(&cgroup_lock);
 	if(cg->removed)r=ENOENT;
-	else if(cg->children.count||cg->populated||cg->memory_current)r=EBUSY;
+	else if(cg->children.count||cg->populated)r=EBUSY;
 	else{
+		parent=cg->parent;
 		list_queue_remove(&cg->parent->children,&cg->sibling);
 		cg->removed=true;
 	}
 	spinlock_unlock(&cgroup_lock);
 	// the tree's reference
-	if(!r)cgroup_put(cg);
+	if(!r){
+		cgroup_memory_offline(cg,parent);
+		mm_swap_reparent_cgroup(cg,parent);
+		cgroup_put(cg);
+	}
 	return r;
 }
 

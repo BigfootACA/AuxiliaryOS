@@ -25,6 +25,18 @@ static bool area_has_permissions(vm_area *a, uint32_t permissions)
 static bool fault_remap_test;
 static task*fault_oom_test_task;
 
+static bool fault_memory_oom(mm_struct*mm,uintn_t addr){
+	cgroup*cg=mm?mm_swap_origin(mm,round_down(addr,PAGE_SIZE)):NULL;
+	bool handled;
+	if(!cg)cg=cgroup_current();
+	if(cg){
+		handled=cgroup_memory_oom(cg);
+		cgroup_put(cg);
+		return handled;
+	}
+	return oom_handle_allocation(0,MM_ALLOC_OOM);
+}
+
 void mm_user_fault_test_force_retries(bool enable){
 	fault_remap_test=enable;
 }
@@ -54,6 +66,7 @@ typedef struct file_fault_read{
 static int populate_page_storage_locked(mm_struct*mm,vm_area*a,uintn_t addr,file_fault_read*read){
 	int r;
 	page*p;
+	cgroup*origin=NULL;
 	uintn_t va;
 	void*dst;
 	bool swapped;
@@ -93,11 +106,16 @@ static int populate_page_storage_locked(mm_struct*mm,vm_area*a,uintn_t addr,file
 		if(unlikely(!(p=mempolicy_alloc_page(
 			a->mempolicy,(va-a->start)/PAGE_SIZE,true,MM_ALLOC_MOVABLE
 		))))return ENOMEM;
-		if(unlikely(cgroup_memory_charge_page(
+		origin=swapped?mm_swap_origin(mm,va):NULL;
+		r=origin?cgroup_memory_charge_page_to(
+			p,a->backing?CGROUP_MEMORY_FILE:CGROUP_MEMORY_ANON,origin
+		):cgroup_memory_charge_page(
 			p,a->backing?CGROUP_MEMORY_FILE:CGROUP_MEMORY_ANON
-		))){
+		);
+		cgroup_put(origin);
+		if(unlikely(r!=0)){
 			free_page(p);
-			return EACCES;
+			return r;
 		}
 		dst=page_to_virt(p);
 		if(swapped){
@@ -143,10 +161,11 @@ static int file_fault_read_prepare(file*backing,vm_area*a,uintn_t addr,file_faul
 	if(unlikely(!(read->page=mempolicy_alloc_page(
 		a->mempolicy,(va-a->start)/PAGE_SIZE,true,MM_ALLOC_MOVABLE
 	))))return ENOMEM;
-	if(unlikely(cgroup_memory_charge_page(read->page,CGROUP_MEMORY_FILE))){
+	int r=cgroup_memory_charge_page(read->page,CGROUP_MEMORY_FILE);
+	if(unlikely(r!=0)){
 		free_page(read->page);
 		read->page=NULL;
-		return EACCES;
+		return r;
 	}
 	memzero(page_to_virt(read->page),PAGE_SIZE);
 	read->backing=file_ref(backing);
@@ -234,6 +253,9 @@ static int mm_populate_page_internal(mm_struct*mm,vm_area*expected,uintn_t addr)
 	vm_area*current;
 	uintn_t va=round_down(addr,PAGE_SIZE);
 	if(unlikely(!mm))RET(EINVAL);
+	if(unlikely((r=cgroup_memory_prepare(PAGE_SIZE))!=0)){
+		return r;
+	}
 	file_fault_read read={0};
 	spinlock_lock(&mm->lock);
 	current=find_area_locked(mm,va);
@@ -287,6 +309,9 @@ static int prepare_user_access(mm_struct*mm,uintn_t addr,uint32_t permissions){
 		return mm_populate_user(mm,addr);
 	}
 	spinlock_unlock(&mm->lock);
+	if(cgroup_memory_prepare(PAGE_SIZE)!=0){
+		return ENOMEM;
+	}
 	return 0;
 }
 
@@ -589,6 +614,11 @@ bool mm_user_fault(fault_info*fi){
 	if(unlikely(!(t=task_current())||!(mm=t->mm)))return false;
 	if(unlikely(fi->addr>=VIRT_USER_END))return false;
 	while(attempts++<FILE_FAULT_READ_ATTEMPTS){
+		if(!read.prepared&&cgroup_memory_prepare(PAGE_SIZE)!=0){
+			r=ENOMEM;
+			handled=true;
+			goto read_done;
+		}
 		spinlock_lock(&mm->lock);
 		if(!(a=find_area_locked(mm,fi->addr)))goto out;
 		if(unlikely(fault_remap_test)){
@@ -668,9 +698,11 @@ out:
 	spinlock_unlock(&mm->lock);
 read_done:
 	file_fault_read_put(&read);
-	if(unlikely(r==ENOMEM)&&!oom_handle_allocation(0,MM_ALLOC_OOM))
-		/* A memory failure is not an address error. */
+	if(unlikely(r==ENOMEM)){
+		/* A memcg OOM is terminal for the faulting task, as in Linux. */
+		(void)fault_memory_oom(mm,fi->addr);
 		signal_raise(SIGKILL,SI_KERNEL,fi->addr);
+	}
 	return handled;
 }
 
@@ -714,10 +746,10 @@ static int break_cow_locked(mm_struct*mm,vm_area*a,uintn_t addr){
 		r=ENOMEM;
 		goto done;
 	}
-	if(unlikely(cgroup_memory_charge_page(new,CGROUP_MEMORY_ANON))){
+	r=cgroup_memory_charge_page(new,CGROUP_MEMORY_ANON);
+	if(unlikely(r!=0)){
 		free_page(new);
 		new=NULL;
-		r=EACCES;
 		goto done;
 	}
 	memcpy(page_to_virt(new),page_to_virt(old),PAGE_SIZE);

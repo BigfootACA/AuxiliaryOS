@@ -61,6 +61,14 @@ static int count_lines(const char*text){
 	return n;
 }
 
+static uint64_t event_value(const char*text,const char*name){
+	const char*p=strstr(text,name);
+	if(!p)return UINT64_MAX;
+	p+=strlen(name);
+	while(*p==' '||*p=='\t')p++;
+	return strtoull(p,NULL,10);
+}
+
 static void sleep_ms(unsigned ms){
 	struct timespec ts={.tv_sec=ms/1000,.tv_nsec=(int64_t)(ms%1000)*1000000};
 	while(nanosleep(&ts,&ts)<0&&errno==EINTR);
@@ -177,6 +185,38 @@ static int memory_member(int ready,int go){
 	return 0;
 }
 
+static int memory_file_member(void){
+	int fd;
+	static const char page[64];
+	if(write_file(GROUP "/cgroup.procs","0"))return 1;
+	fd=open("/tmp/ktest-memory-residual",O_CREAT|O_RDWR,0600);
+	if(fd<0)return 2;
+	if(write(fd,page,sizeof(page))!=(ssize_t)sizeof(page)){
+		close(fd);
+		return 3;
+	}
+	close(fd);
+	return 0;
+}
+
+static int memory_swap_member(int ready,int go){
+	char value=0x5a,text[128];
+	void*anon;
+	ssize_t n;
+	if(write_file(GROUP "/cgroup.procs","0"))return 1;
+	anon=mmap(NULL,4096,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+	if(anon==MAP_FAILED)return 2;
+	*(volatile char*)anon=value;
+	if(write(ready,"r",1)!=1)return 3;
+	if(read(go,text,1)!=1)return 4;
+	if(write_file(CG "/cgroup.procs","0"))return 5;
+	if(*(volatile char*)anon!=value)return 6;
+	n=read_file(GROUP "/memory.current",text,sizeof(text));
+	if(n<=0||write(ready,text,(size_t)n)!=n)return 7;
+	munmap(anon,4096);
+	return 0;
+}
+
 static void test_memory(void){
 	char buf[512],stat[256];
 	int ready[2],go[2],status=0;
@@ -193,8 +233,18 @@ static void test_memory(void){
 		"memory.max starts unlimited");
 	check(write_file(GROUP "/memory.max","not-a-limit")<0&&errno==EINVAL,
 		"memory.max rejects malformed limits");
+	check(write_file(GROUP "/memory.max","-1")<0&&errno==EINVAL,
+		"memory.max rejects negative limits");
+	check(write_file(GROUP "/memory.max","-2M")<0&&errno==EINVAL,
+		"memory.max rejects signed suffix limits");
+	check(write_file(GROUP "/memory.max","18446744073709551616")<0&&errno==EOVERFLOW,
+		"memory.max rejects overflowing limits");
 	check(write_file(GROUP "/memory.reclaim","0")<0&&errno==EINVAL,
 		"memory.reclaim rejects a zero request");
+	check(write_file(GROUP "/memory.reclaim","-1")<0&&errno==EINVAL,
+		"memory.reclaim rejects negative requests");
+	check(write_file(GROUP "/memory.reclaim","18446744073709551615")<0&&errno==EINVAL,
+		"memory.reclaim rejects the unlimited sentinel");
 	check(pipe(ready)==0&&pipe(go)==0,"synchronize a memory charge target");
 	child=fork();
 	if(!child)_exit(memory_member(ready[1],go[0]));
@@ -215,13 +265,45 @@ static void test_memory(void){
 		strtoull(buf,NULL,10)<=8192,
 		"lowering memory.max reclaims clean file pages");
 	check(read_file(GROUP "/memory.events",stat,sizeof(stat))>0&&
-		strstr(stat,"max ")&&strstr(stat,"oom "),
-		"memory.events reports limit pressure");
+		strstr(stat,"max ")&&strstr(stat,"oom ")&&strstr(stat,"oom_kill "),
+		"memory.events exposes limit and OOM counters");
 	write(go[1],"x",1);
 	check(waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status),
 		"a charged child releases its memory on exit");
 	close(ready[0]);
 	close(go[1]);
+	check(pipe(ready)==0&&pipe(go)==0,"synchronize a swap charge owner");
+	child=fork();
+	if(!child)_exit(memory_swap_member(ready[1],go[0]));
+	close(ready[1]);
+	close(go[0]);
+	check(child>0&&read(ready[0],buf,1)==1&&
+		write_file(GROUP "/memory.reclaim","4096")==0,
+		"memory.reclaim swaps an anonymous cgroup page");
+	write(go[1],"x",1);
+	ssize_t owner_bytes=child>0?read(ready[0],buf,sizeof(buf)-1):-1;
+	if(owner_bytes>0)buf[owner_bytes]=0;
+	check(owner_bytes>0&&strtoull(buf,NULL,10)>=4096,
+		"swap-in restores the original charge cgroup after a move");
+	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&
+		!WEXITSTATUS(status),"swap owner cleanup releases the restored page");
+	close(ready[0]);
+	close(go[1]);
+	check(write_file(GROUP "/memory.max","max")==0,
+		"the residual-cache removal test restores an unlimited limit");
+	child=fork();
+	if(!child)_exit(memory_file_member());
+	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&
+		!WEXITSTATUS(status),"a file-only charge survives its writer");
+	check(write_file(GROUP "/memory.reclaim","4096")==0,
+		"memory.reclaim drops an unmapped file page");
+	child=fork();
+	if(!child)_exit(memory_file_member());
+	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&
+		!WEXITSTATUS(status),"a second file-only charge can be re-created");
+	check(rmdir(GROUP)==0,"a cgroup reparents residual file charges on removal");
+	(void)unlink("/tmp/ktest-memory-residual");
+	check(mkdir(GROUP,0755)==0,"a removed memory cgroup can be recreated");
 	check(write_file(GROUP "/memory.max","0")==0,
 		"a zero memory.max is accepted");
 	child=fork();
@@ -231,9 +313,13 @@ static void test_memory(void){
 		if(blocked!=MAP_FAILED)*(volatile unsigned char*)blocked=1;
 		_exit(blocked==MAP_FAILED?0:1);
 	}
-	check(child>0&&waitpid(child,&status,0)==child&&
-		((WIFEXITED(status)&&WEXITSTATUS(status)==0)||WIFSIGNALED(status)),
-		"a fault over memory.max is rejected");
+	check(child>0&&waitpid(child,&status,0)==child&&WIFSIGNALED(status)&&
+		WTERMSIG(status)==SIGKILL,
+		"a hard-limit fault enters the memory OOM kill path");
+	check(read_file(GROUP "/memory.events",stat,sizeof(stat))>0&&
+		event_value(stat,"max ")>0&&event_value(stat,"oom ")>0&&
+		event_value(stat,"oom_kill ")>0,
+		"memory.events records max, OOM, and OOM kill events");
 	check(write_file(GROUP "/memory.max","max")==0,
 		"memory.max can be restored to unlimited");
 }

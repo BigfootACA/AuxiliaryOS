@@ -1282,12 +1282,15 @@ int task_environ_copy(task*t,mm_struct*mm,char*out,size_t cap,size_t*needed){
 mm_struct*task_mm_reclaim_begin(task*t){
 	mm_struct*mm=NULL;
 	task*cur=task_current();
+	mm_struct*current_mm=cur?cur->mm:NULL;
 	list*l;
 	if(unlikely(!t))return NULL;
 	sched_lock_acquire();
 	/* The current task may hold mm->lock or PTE pointers during allocation. */
 	if(t==cur||t->mm_reclaiming||!t->mm||t->mm_releasing||t->mm->reclaiming)goto out;
 	mm=t->mm;
+	/* A sibling sharing the caller's mm can be in its allocation path too. */
+	if(mm==current_mm)goto out;
 	/*
 	* Preflight every sharer before changing any state. One task still live
 	* on another CPU makes the whole address space unsafe to reclaim.
@@ -1295,6 +1298,7 @@ mm_struct*task_mm_reclaim_begin(task*t){
 	if((l=list_first(sched_tasks)))do{
 		container_val(peer,l,task,all);
 		if(peer->mm!=mm)continue;
+		if(peer->mm==current_mm)goto fail;
 		if(peer->mm_reclaiming||peer->mm_releasing)goto fail;
 		/* A blocked task still owns its CPU until sched_post_switch(). */
 		if(peer!=cur&&peer->oncpu)goto fail;

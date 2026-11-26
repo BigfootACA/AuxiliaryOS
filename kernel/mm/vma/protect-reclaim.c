@@ -258,15 +258,23 @@ static size_t reclaim_mm_locked(
 				if(!(p=phys_to_page(ADDR_FROM_PAGE(d->page))))continue;
 				if(cg&&!cgroup_memory_page_in(p,cg))continue;
 				int refs=page_ref_read(p);
-				if(refs!=1&&!(mode==MM_RECLAIM_FILE&&refs==2&&p->memory_reclaim))continue;
+				if(refs!=1&&!(mode==MM_RECLAIM_FILE&&refs==2&&
+					cgroup_memory_file_reclaimable(p)))continue;
 				if (mode == MM_RECLAIM_FILE &&
 				    has_bit(p->flags, PAGE_FLAG_PRIVATE_FILE_DIRTY))
 					continue;
 				mm_invalidation range={0};
 				if(mm_notify_begin_locked(mm,&range,va,va+PAGE_SIZE,MM_INVALIDATE_RECLAIM))continue;
-				if(mode==MM_RECLAIM_SWAP&&mm_swap_store(mm,va,page_to_virt(p))!=0){
+				if(mode==MM_RECLAIM_SWAP){
+					cgroup*origin=cgroup_memory_page_group(p);
+					int swap_error=mm_swap_store_cgroup(
+						mm,va,page_to_virt(p),origin
+					);
+					cgroup_put(origin);
+					if(swap_error!=0){
 					mm_notify_end_locked(&range);
 					continue;
+					}
 				}
 				if(mmu_unmap_virt(mm->root,va,PAGE_SIZE)!=0){
 					if(mode==MM_RECLAIM_SWAP)mm_swap_discard(mm,va);

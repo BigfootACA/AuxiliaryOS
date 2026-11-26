@@ -524,8 +524,6 @@ static void hotplug_remove_free_blocks_locked(mm_page_hotplug*range){
 		page*p=hotplug_page(range,i);
 		p->flags=0,p->refcount=0,p->order=0,p->cache=NULL,p->freelist=NULL;
 		p->owner_mm=NULL,p->owner_va=0,p->inuse=0,p->objects=0;
-		p->memory_cgroup=NULL,p->memory_kind=0;
-		p->memory_reclaim=NULL,p->memory_reclaim_data=NULL;
 		p->user_mappings=p->user_executable_mappings=0;
 		p->kernel_executable_mappings=0;
 		p->node.prev=p->node.next=NULL;

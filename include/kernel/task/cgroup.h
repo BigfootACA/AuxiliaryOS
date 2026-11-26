@@ -89,6 +89,13 @@ enum cgroup_memory_kind{
 extern int cgroup_memory_charge_page(
 	struct page*page,enum cgroup_memory_kind kind
 );
+extern int cgroup_memory_charge_page_to(
+	struct page*page,enum cgroup_memory_kind kind,struct cgroup*origin
+);
+extern struct cgroup*cgroup_memory_page_group(struct page*page);
+extern void cgroup_memory_offline(struct cgroup*cg,struct cgroup*parent);
+extern size_t cgroup_memory_reclaim_file_cache(struct cgroup*cg,size_t pages);
+extern bool cgroup_memory_oom(struct cgroup*cg);
 /* Make room before entering a fault path; returns ENOMEM at the hard limit. */
 extern int cgroup_memory_prepare(size_t bytes);
 extern void cgroup_memory_uncharge_page(struct page*page);
@@ -96,6 +103,8 @@ extern void cgroup_memory_transfer_page(struct page*from,struct page*to);
 extern void cgroup_memory_set_file_reclaim(
 	struct page*page,bool(*reclaim)(struct page*page),void*data
 );
+extern void*cgroup_memory_file_data(struct page*page);
+extern bool cgroup_memory_file_reclaimable(struct page*page);
 extern bool cgroup_memory_drop_file_cache(struct page*page);
 extern bool cgroup_memory_page_in(struct page*page,cgroup*root);
 extern size_t cgroup_memory_reclaim(cgroup*cg,size_t bytes);
