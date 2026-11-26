@@ -5,12 +5,54 @@
 #include<stdlib.h>
 
 static void window_accessibility_test_client_init(
-	window_client*client,window_device*windowdev,uint32_t id
+	window_client*client,window_device*windowdev,uint32_t id,
+	int32_t pid,uid_t uid,uint8_t role
 ){
 	window_client_init(client,windowdev);
 	client->window_id=id;
+	client->owner_pid=pid;
+	client->owner_uid=uid;
+	client->owner_role=role;
 	client->has_window=true;
 	client->listed=true;
+}
+
+static int window_accessibility_action_call(
+	window_client*client,uint32_t id,uint64_t generation,uint64_t node,uint32_t action
+){
+	window_request request={.device=client->device,.client=client};
+	ipcbus_writer args;
+	const void*data;
+	size_t length;
+	int r;
+	ipcbus_writer_init(&args,NULL,0);
+	ipcbus_write_map_begin(&args);
+	ipcbus_write_key(&args,"id");ipcbus_write_int(&args,id);
+	ipcbus_write_key(&args,"generation");ipcbus_write_int(&args,(int64_t)generation);
+	ipcbus_write_key(&args,"node");ipcbus_write_int(&args,(int64_t)node);
+	ipcbus_write_key(&args,"action");ipcbus_write_int(&args,action);
+	ipcbus_write_map_end(&args);
+	r=ipcbus_writer_finish(&args,&data,&length);
+	if(!r){request.args=ipcbus_view_root(data,length,NULL);r=window_method_accessibility_action(&request);}
+	ipcbus_writer_fini(&args);
+	return r;
+}
+
+static int window_accessibility_read_call(window_client*client,uint32_t id,uint64_t generation){
+	window_request request={.device=client->device,.client=client};
+	ipcbus_writer args;
+	const void*data;
+	size_t length;
+	int r;
+	ipcbus_writer_init(&args,NULL,0);
+	ipcbus_write_map_begin(&args);
+	ipcbus_write_key(&args,"id");ipcbus_write_int(&args,id);
+	ipcbus_write_key(&args,"generation");ipcbus_write_int(&args,(int64_t)generation);
+	ipcbus_write_map_end(&args);
+	r=ipcbus_writer_finish(&args,&data,&length);
+	if(!r){request.args=ipcbus_view_root(data,length,NULL);r=window_method_accessibility_read(&request);}
+	ipcbus_writer_fini(&args);
+	return r;
 }
 
 void test_window_accessibility(void){
@@ -31,8 +73,8 @@ void test_window_accessibility(void){
 	mutex_init(&windowdev.lock,"window-accessibility-test-device");
 	spinlock_init(&windowdev.clients_lock);
 	windowdev.accessibility_generation=1;
-	window_accessibility_test_client_init(application,&windowdev,801);
-	window_accessibility_test_client_init(assistive,&windowdev,WINDOW_UAPI_ID_AUTO);
+	window_accessibility_test_client_init(application,&windowdev,801,801,1001,AUX_ROLE_NONE);
+	window_accessibility_test_client_init(assistive,&windowdev,WINDOW_UAPI_ID_AUTO,802,1002,AUX_ROLE_NONE);
 	application->next=assistive;
 	windowdev.clients=application;
 	windowdev.client_count=2;
@@ -54,6 +96,18 @@ void test_window_accessibility(void){
 	application->accessibility_node_count=application->accessibility_nodes?1:0;
 	application->accessibility_text_length=application->accessibility_nodes?sizeof(text)-1:0;
 	application->accessibility_snapshot_generation=9;
+	check(window_accessibility_action_call(
+		assistive,application->window_id,application->accessibility_snapshot_generation,
+		7,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE
+	)==EPERM,"an app owner cannot action another app's accessibility node");
+	check(window_accessibility_read_call(
+		assistive,application->window_id,application->accessibility_snapshot_generation
+	)==EPERM,"an app owner cannot read another app's accessibility snapshot");
+	assistive->owner_role=AUX_ROLE_SERVICE;
+	check(window_accessibility_action_call(
+		assistive,application->window_id,application->accessibility_snapshot_generation,
+		7,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE
+	)==0,"an accessibility service may action another app's node");
 	window_device_accessibility_destroy(application,true);
 	check(
 		!application->accessibility_nodes&&!application->accessibility_text&&

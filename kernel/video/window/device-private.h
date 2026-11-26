@@ -131,6 +131,8 @@ struct window_client{
 	bool ui_notify_pending;
 	ipcbus_kwatch*watch;
 	int32_t owner_pid;
+	uid_t owner_uid;
+	uint8_t owner_role;
 	uint32_t id;
 	uint32_t window_id;
 	unsigned users;
@@ -246,7 +248,8 @@ extern int window_reply_shm(window_request*request,const char*key,file*memfd,uin
 
 /* --------------------------------------------------------------- clients */
 extern int window_client_create(
-	window_device*windowdev,uint64_t bus,int32_t pid,int32_t tgid,window_client**result
+	window_device*windowdev,uint64_t bus,int32_t pid,int32_t tgid,uid_t uid,
+	uint8_t role,window_client**result
 );
 /* A client of windowdev made from nothing, as window_client_create and the self tests make one. */
 extern void window_client_init(window_client*client,window_device*windowdev);

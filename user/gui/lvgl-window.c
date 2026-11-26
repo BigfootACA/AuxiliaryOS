@@ -1639,7 +1639,7 @@ static int aux_lv_dispatch_input_event(
 	if(event->type==WINDOW_EVENT_ACCESSIBILITY_ACTION){
 		lv_obj_t*screen=window->display?lv_display_get_screen_active(window->display):NULL;
 		if(window->accessibility&&screen)
-			(void)aux_lv_accessibility_perform(window->accessibility,screen,event);
+			(void)aux_lv_accessibility_perform(window->accessibility,screen,window->group,event);
 		if(window->client.activity&&window->client.mapping&&
 			window_activity_draws(window->client.activity))lv_refr_now(window->display);
 		return 0;

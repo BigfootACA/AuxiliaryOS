@@ -165,6 +165,16 @@ static bool accessibility_owner_locked(window_client*client){
 		client->accessibility_owner&&client->listed&&!client->closing&&!client->closed;
 }
 
+static bool accessibility_privileged(window_client*client){
+	return client&&client->owner_role==AUX_ROLE_SERVICE;
+}
+
+static bool accessibility_target_allowed(window_client*owner,window_client*target){
+	return owner&&target&&(accessibility_privileged(owner)||
+		(owner->owner_pid&&owner->owner_pid==target->owner_pid&&
+		owner->owner_uid==target->owner_uid));
+}
+
 static void accessibility_emit(
 	window_client*target,uint32_t change,uint64_t snapshot_generation,
 	uint64_t node_id,uint32_t action,int64_t value
@@ -294,7 +304,8 @@ int window_method_accessibility_claim(window_request*request){
 	uintn_t flags;
 	int r;
 	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
-	if(windowdev->accessibility_owner&&windowdev->accessibility_owner!=client)r=EBUSY;
+	if(!accessibility_privileged(client)&&!client->has_window)r=EPERM;
+	else if(windowdev->accessibility_owner&&windowdev->accessibility_owner!=client)r=EBUSY;
 	else{
 		windowdev->accessibility_owner=client;
 		client->accessibility_owner=true;
@@ -345,6 +356,7 @@ static int accessibility_find_target(
 		current++;
 	}
 	if(!r&&!target)r=ENOENT;
+	if(!r&&!accessibility_target_allowed(owner,target))r=EPERM;
 	if(!r&&!window_client_get_locked(target))r=ENOENT,target=NULL;
 	if(actual_index)*actual_index=current;
 	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);

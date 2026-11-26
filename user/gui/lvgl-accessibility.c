@@ -1217,18 +1217,24 @@ static lv_obj_t*aux_lv_accessibility_object(
 static int aux_lv_accessibility_focus_table_row(
 	lv_obj_t*table,lv_group_t*group,int32_t row
 ){
-	lv_table_t*data=(lv_table_t*)table;
+	lv_table_t*data;
 	lv_group_t*owner;
 	int32_t top,bottom,delta;
-	if(!table||row<0||(uint32_t)row>=data->row_cnt){errno=ENOENT;return -1;}
+	if(!table||!lv_obj_is_valid(table)){errno=ENOENT;return -1;}
+	data=(lv_table_t*)table;
+	if(row<0||(uint32_t)row>=data->row_cnt){errno=ENOENT;return -1;}
 	owner=lv_obj_get_group(table);
 	if(!owner)owner=group;
-	if(!owner)owner=lv_group_get_default();
-	if(owner){
-		if(!lv_obj_get_group(table))lv_group_add_obj(owner,table);
-		lv_group_focus_obj(table);
-	}
+	if(!owner){errno=ENOTSUP;return -1;}
 	data->row_act=(uint32_t)row,data->col_act=0;
+	if(!lv_obj_get_group(table))lv_group_add_obj(owner,table);
+	if(!lv_obj_is_valid(table)){errno=ENOENT;return -1;}
+	data=(lv_table_t*)table;
+	if((uint32_t)row>=data->row_cnt){errno=EAGAIN;return -1;}
+	lv_group_focus_obj(table);
+	if(!lv_obj_is_valid(table)){errno=ENOENT;return -1;}
+	data=(lv_table_t*)table;
+	if((uint32_t)row>=data->row_cnt){errno=EAGAIN;return -1;}
 	lv_obj_invalidate(table);
 	top=lv_obj_get_style_pad_top(table,LV_PART_MAIN)-lv_obj_get_scroll_y(table);
 	for(int32_t index=0;index<row;index++)top+=(int32_t)data->row_h[index];
@@ -1256,11 +1262,15 @@ static int aux_lv_accessibility_apply_focus(
 	}else{
 		owner=lv_obj_get_group(object);
 		if(!owner)owner=group;
-		if(owner){
-			if(!lv_obj_get_group(object))lv_group_add_obj(owner,object);
-			lv_group_focus_obj(object);
+		if(!owner){errno=ENOTSUP;return -1;}
+		if(!lv_obj_get_group(object))lv_group_add_obj(owner,object);
+		if(!lv_obj_is_valid(object)){errno=ENOENT;return -1;}
+		lv_group_focus_obj(object);
+		if(!lv_obj_is_valid(object)||lv_group_get_focused(owner)!=object){
+			errno=EAGAIN;
+			return -1;
 		}
-		if(lv_obj_is_valid(object))lv_obj_scroll_to_view_recursive(object,LV_ANIM_OFF);
+		lv_obj_scroll_to_view_recursive(object,LV_ANIM_OFF);
 	}
 	accessibility->dirty=true;
 	return 1;
@@ -1374,7 +1384,8 @@ static void aux_lv_accessibility_toggle(lv_obj_t*object){
 }
 
 int aux_lv_accessibility_perform(
-	aux_lv_accessibility*accessibility,lv_obj_t*screen,const struct window_event*event
+	aux_lv_accessibility*accessibility,lv_obj_t*screen,lv_group_t*group,
+	const struct window_event*event
 ){
 	lv_obj_t*object;
 	const gui_accessibility_node*node;
@@ -1407,12 +1418,15 @@ int aux_lv_accessibility_perform(
 	if(row>=0){
 		if(aux_lv_accessibility_table_action_valid(accessibility,object,node_index)<0)return -1;
 		accessibility->dirty=true;
+		if(event->accessibility.action==WINDOW_ACCESSIBILITY_ACTION_FOCUS)
+			return aux_lv_accessibility_focus_table_row(object,group,row);
 		return aux_lv_accessibility_table_row(object,row,event->accessibility.action);
 	}
 	switch(event->accessibility.action){
 	case WINDOW_ACCESSIBILITY_ACTION_FOCUS:
-		if(lv_obj_get_group(object))lv_group_focus_obj(object);
-		else lv_obj_scroll_to_view_recursive(object,LV_ANIM_OFF);
+			if(aux_lv_accessibility_apply_focus(
+				accessibility,screen,group,event->accessibility.node_id
+			)<0)return -1;
 		break;
 	case WINDOW_ACCESSIBILITY_ACTION_TOGGLE:
 		aux_lv_accessibility_toggle(object);

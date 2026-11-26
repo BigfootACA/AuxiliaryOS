@@ -31,6 +31,7 @@ static unsigned button_clicks;
 static unsigned label_clicks;
 static unsigned table_changes;
 static unsigned nested_button_clicks;
+static unsigned int table_focus_mutation_mode;
 static unsigned observed_events;
 static uint32_t observed_type;
 static unsigned dialog_completions;
@@ -155,6 +156,12 @@ static void table_changed(lv_event_t*event){
 static void nested_button_clicked(lv_event_t*event){
 	(void)event;
 	nested_button_clicks++;
+}
+
+static void table_focus_mutation(lv_event_t*event){
+	lv_obj_t*table=lv_event_get_current_target(event);
+	if(table_focus_mutation_mode==1)lv_table_set_row_cnt(table,1);
+	else if(table_focus_mutation_mode==2)lv_obj_delete(table);
 }
 
 static void dialog_done(void*opaque,aux_lv_dialog_response response,const char*text){
@@ -570,6 +577,40 @@ static __attribute__((noinline)) void test_accessibility_stage1_semantics(void){
 		"the menu item role keeps the button actions");
 	node=window_fake_accessibility_find(&mock,"Renamed",GUI_ACCESSIBILITY_ROLE_MENU_ITEM);
 	old_id=node?node->id:0;
+	lv_group_remove_obj(button);
+	window_fake_accessibility_action(&mock,old_id,WINDOW_ACCESSIBILITY_ACTION_FOCUS,0);
+	check(aux_lv_window_dispatch_input(window)==0&&
+		lv_group_get_focused(lv_group_get_default())==button,
+		"a focus action adds an ungrouped control to the window group");
+	{
+		aux_lv_accessibility*isolated=aux_lv_accessibility_create("isolated");
+		uint64_t isolated_generation=0;
+		const struct window_accessibility_node*isolated_node;
+		struct window_event isolated_event={0};
+		check(isolated&&aux_lv_accessibility_sync(
+			isolated,screen,aux_lv_window_client(window),true)>0&&
+			(isolated_node=window_fake_accessibility_find(
+				&mock,"Renamed",GUI_ACCESSIBILITY_ROLE_MENU_ITEM)),
+			"an isolated accessibility publisher prepares the no-group focus case");
+		if(isolated)isolated_generation=mock.accessibility_sets;
+		lv_group_remove_obj(button);
+		if(isolated&&isolated_node){
+			isolated_event.version=WINDOW_ABI_VERSION;
+			isolated_event.type=WINDOW_EVENT_ACCESSIBILITY_ACTION;
+			isolated_event.accessibility=(struct window_event_accessibility){
+				.snapshot_generation=isolated_generation,
+				.node_id=isolated_node->id,
+				.action=WINDOW_ACCESSIBILITY_ACTION_FOCUS,
+			};
+			errno=0;
+			check(aux_lv_accessibility_perform(
+				isolated,screen,NULL,&isolated_event
+			)<0&&errno==ENOTSUP,
+				"a focus action without an object or window group fails explicitly");
+		}
+		lv_group_add_obj(lv_group_get_default(),button);
+		aux_lv_accessibility_destroy(isolated);
+	}
 	old_generation=mock.accessibility_sets;
 	check(aux_lv_set_accessible_name(button,"Generation changed")==0,
 		"a metadata change creates a stale-action fixture");
@@ -713,6 +754,55 @@ static __attribute__((noinline)) void test_accessibility_stage1_semantics(void){
 		(node=window_fake_accessibility_find(&mock,"Row 50",WINDOW_ACCESSIBILITY_ROLE_LIST_ITEM))&&
 		(node->state&WINDOW_ACCESSIBILITY_STATE_FOCUSED),
 		"the focused table row is marked focused in the next tree");
+	{
+		lv_obj_t*mutation_table=lv_table_create(screen);
+		lv_obj_set_size(mutation_table,300,120);
+		lv_table_set_col_cnt(mutation_table,1);
+		lv_table_set_row_cnt(mutation_table,100);
+		for(uint32_t row=0;row<100;row++){
+			char row_name[32];
+			snprintf(row_name,sizeof(row_name),"Mutate row %u",row);
+			lv_table_set_cell_value(mutation_table,row,0,row_name);
+		}
+		lv_obj_add_event_cb(mutation_table,table_focus_mutation,LV_EVENT_FOCUSED,NULL);
+		lv_obj_update_layout(screen);
+		check(aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS)==0,
+			"the table focus mutation fixture is published");
+		node=window_fake_accessibility_find(&mock,"Mutate row 50",WINDOW_ACCESSIBILITY_ROLE_LIST_ITEM);
+		table_focus_mutation_mode=1;
+		if(node)window_fake_accessibility_action(&mock,node->id,WINDOW_ACCESSIBILITY_ACTION_FOCUS,0);
+		check(aux_lv_window_dispatch_input(window)==0&&lv_obj_is_valid(mutation_table),
+			"a focus callback shrinking a table is rejected without stale row access");
+		table_focus_mutation_mode=0;
+		check(aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS)==0&&
+			!window_fake_accessibility_find(&mock,"Mutate row 50",WINDOW_ACCESSIBILITY_ROLE_LIST_ITEM),
+			"a shrunken table rereads without its removed row");
+		lv_obj_delete(mutation_table);
+	}
+	{
+		lv_obj_t*deleted_table=lv_table_create(screen);
+		lv_obj_set_size(deleted_table,300,120);
+		lv_table_set_col_cnt(deleted_table,1);
+		lv_table_set_row_cnt(deleted_table,100);
+		for(uint32_t row=0;row<100;row++){
+			char row_name[32];
+			snprintf(row_name,sizeof(row_name),"Delete row %u",row);
+			lv_table_set_cell_value(deleted_table,row,0,row_name);
+		}
+		lv_obj_add_event_cb(deleted_table,table_focus_mutation,LV_EVENT_FOCUSED,NULL);
+		lv_obj_update_layout(screen);
+		check(aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS)==0,
+			"the table focus deletion fixture is published");
+		node=window_fake_accessibility_find(&mock,"Delete row 50",WINDOW_ACCESSIBILITY_ROLE_LIST_ITEM);
+		table_focus_mutation_mode=2;
+		if(node)window_fake_accessibility_action(&mock,node->id,WINDOW_ACCESSIBILITY_ACTION_FOCUS,0);
+		check(aux_lv_window_dispatch_input(window)==0&&!lv_obj_is_valid(deleted_table),
+			"a focus callback deleting a table leaves no dangling access");
+		table_focus_mutation_mode=0;
+		check(aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS)==0&&
+			!window_fake_accessibility_find(&mock,"Delete row 50",WINDOW_ACCESSIBILITY_ROLE_LIST_ITEM),
+			"a deleted table rereads without its stale rows");
+	}
 	{
 		second_table=lv_table_create(screen);
 		outside=lv_button_create(screen);
@@ -917,6 +1007,10 @@ static __attribute__((noinline)) void test_accessibility_stage1_semantics(void){
 	check(aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS)==0&&
 		!window_fake_accessibility_find(&mock,"Hidden fanout",WINDOW_ACCESSIBILITY_ROLE_BUTTON),
 		"a label fanout beyond the shared work budget drops its branch");
+	lv_obj_delete(fanout);
+	lv_obj_update_layout(screen);
+	check(aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS)==0,
+		"the hidden fanout fixture is removed before the control fanout test");
 	control_fanout=lv_button_create(screen);
 	lv_obj_set_size(control_fanout,120,40);
 	check(aux_lv_set_accessible_name(control_fanout,"Control fanout")==0,

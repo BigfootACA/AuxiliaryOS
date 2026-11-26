@@ -46,7 +46,8 @@ extern int aux_lv_accessibility_sync(
 );
 /* Carries out an accessibility action event on the object it names: 1 done, 0 not ours, -1 and errno. */
 extern int aux_lv_accessibility_perform(
-	aux_lv_accessibility*accessibility,lv_obj_t*screen,const struct window_event*event
+	aux_lv_accessibility*accessibility,lv_obj_t*screen,lv_group_t*group,
+	const struct window_event*event
 );
 /* The node an object becomes in the tree, for checks: role, and its name. */
 extern bool aux_lv_accessibility_describe(
