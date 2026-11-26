@@ -12,11 +12,14 @@ static bool handheld_profile_valid(desktop_shell_handheld_profile profile){
 
 static int handheld_event(
 	desktop_shell_handheld_event*event,
-	desktop_shell_handheld_action action,int32_t value
+	uint16_t type,uint16_t code,desktop_shell_handheld_action action,
+	int32_t value
 ){
 	if(!event){errno=EINVAL;return -1;}
 	*event=(desktop_shell_handheld_event){
 		.action=action,
+		.type=type,
+		.code=code,
 		.value=value,
 		.pressed=value!=0,
 	};
@@ -40,6 +43,7 @@ int desktop_shell_handheld_init(
 		.requested_profile=DESKTOP_SHELL_HANDHELD_PROFILE_BALANCED,
 		.effective_profile=DESKTOP_SHELL_HANDHELD_PROFILE_BALANCED,
 		.touch_secondary=touch_secondary,
+		.controller_connected=gamepad,
 	};
 	return 0;
 }
@@ -61,37 +65,55 @@ int desktop_shell_handheld_map_input(
 		if(value<0||value>2){errno=EINVAL;return -1;}
 		switch(code){
 		case BTN_DPAD_LEFT:return handheld_event(
-			event,DESKTOP_SHELL_HANDHELD_ACTION_FOCUS_LEFT,value
+			event,type,code,DESKTOP_SHELL_HANDHELD_ACTION_FOCUS_LEFT,value
 		);
 		case BTN_DPAD_RIGHT:return handheld_event(
-			event,DESKTOP_SHELL_HANDHELD_ACTION_FOCUS_RIGHT,value
+			event,type,code,DESKTOP_SHELL_HANDHELD_ACTION_FOCUS_RIGHT,value
 		);
 		case BTN_DPAD_UP:return handheld_event(
-			event,DESKTOP_SHELL_HANDHELD_ACTION_FOCUS_UP,value
+			event,type,code,DESKTOP_SHELL_HANDHELD_ACTION_FOCUS_UP,value
 		);
 		case BTN_DPAD_DOWN:return handheld_event(
-			event,DESKTOP_SHELL_HANDHELD_ACTION_FOCUS_DOWN,value
+			event,type,code,DESKTOP_SHELL_HANDHELD_ACTION_FOCUS_DOWN,value
 		);
 		case BTN_SOUTH:return handheld_event(
-			event,DESKTOP_SHELL_HANDHELD_ACTION_ACTIVATE,value
+			event,type,code,DESKTOP_SHELL_HANDHELD_ACTION_ACTIVATE,value
 		);
 		case BTN_EAST:return handheld_event(
-			event,DESKTOP_SHELL_HANDHELD_ACTION_BACK,value
+			event,type,code,DESKTOP_SHELL_HANDHELD_ACTION_BACK,value
 		);
 		case BTN_START:return handheld_event(
-			event,DESKTOP_SHELL_HANDHELD_ACTION_PAUSE,value
+			event,type,code,DESKTOP_SHELL_HANDHELD_ACTION_PAUSE,value
 		);
 		case BTN_SELECT:return handheld_event(
-			event,DESKTOP_SHELL_HANDHELD_ACTION_MENU,value
+			event,type,code,DESKTOP_SHELL_HANDHELD_ACTION_MENU,value
 		);
 		case KEY_HOMEPAGE:case KEY_HOME:return handheld_event(
-			event,DESKTOP_SHELL_HANDHELD_ACTION_HOME,value
+			event,type,code,DESKTOP_SHELL_HANDHELD_ACTION_HOME,value
 		);
 		case KEY_PAUSE:return handheld_event(
-			event,DESKTOP_SHELL_HANDHELD_ACTION_PAUSE,value
+			event,type,code,DESKTOP_SHELL_HANDHELD_ACTION_PAUSE,value
 		);
 		case KEY_SLEEP:case KEY_POWER:return handheld_event(
-			event,DESKTOP_SHELL_HANDHELD_ACTION_SUSPEND,value
+			event,type,code,DESKTOP_SHELL_HANDHELD_ACTION_SUSPEND,value
+		);
+		case BTN_TL:return handheld_event(
+			event,type,code,DESKTOP_SHELL_HANDHELD_ACTION_SHOULDER_LEFT,value
+		);
+		case BTN_TR:return handheld_event(
+			event,type,code,DESKTOP_SHELL_HANDHELD_ACTION_SHOULDER_RIGHT,value
+		);
+		case BTN_TL2:return handheld_event(
+			event,type,code,DESKTOP_SHELL_HANDHELD_ACTION_TRIGGER_LEFT,value
+		);
+		case BTN_TR2:return handheld_event(
+			event,type,code,DESKTOP_SHELL_HANDHELD_ACTION_TRIGGER_RIGHT,value
+		);
+		case BTN_THUMBL:return handheld_event(
+			event,type,code,DESKTOP_SHELL_HANDHELD_ACTION_STICK_LEFT,value
+		);
+		case BTN_THUMBR:return handheld_event(
+			event,type,code,DESKTOP_SHELL_HANDHELD_ACTION_STICK_RIGHT,value
 		);
 		default:return 0;
 		}
@@ -100,27 +122,39 @@ int desktop_shell_handheld_map_input(
 		switch(code){
 		case ABS_HAT0X:
 			if(value<0)return handheld_event(
-				event,DESKTOP_SHELL_HANDHELD_ACTION_FOCUS_LEFT,value
+				event,type,code,DESKTOP_SHELL_HANDHELD_ACTION_FOCUS_LEFT,value
 			);
 			if(value>0)return handheld_event(
-				event,DESKTOP_SHELL_HANDHELD_ACTION_FOCUS_RIGHT,value
+				event,type,code,DESKTOP_SHELL_HANDHELD_ACTION_FOCUS_RIGHT,value
 			);
 			return handheld_event(
-				event,DESKTOP_SHELL_HANDHELD_ACTION_NONE,value
+				event,type,code,DESKTOP_SHELL_HANDHELD_ACTION_NONE,value
 			);
 		case ABS_HAT0Y:
 			if(value<0)return handheld_event(
-				event,DESKTOP_SHELL_HANDHELD_ACTION_FOCUS_UP,value
+				event,type,code,DESKTOP_SHELL_HANDHELD_ACTION_FOCUS_UP,value
 			);
 			if(value>0)return handheld_event(
-				event,DESKTOP_SHELL_HANDHELD_ACTION_FOCUS_DOWN,value
+				event,type,code,DESKTOP_SHELL_HANDHELD_ACTION_FOCUS_DOWN,value
 			);
 			return handheld_event(
-				event,DESKTOP_SHELL_HANDHELD_ACTION_NONE,value
+				event,type,code,DESKTOP_SHELL_HANDHELD_ACTION_NONE,value
 			);
-		case ABS_X:case ABS_Y:case ABS_RX:case ABS_RY:
+		case ABS_X:case ABS_Y:
 			return handheld_event(
-				event,DESKTOP_SHELL_HANDHELD_ACTION_ANALOG,value
+				event,type,code,DESKTOP_SHELL_HANDHELD_ACTION_ANALOG,value
+			);
+		case ABS_RX:case ABS_RY:
+			return handheld_event(
+				event,type,code,DESKTOP_SHELL_HANDHELD_ACTION_ANALOG,value
+			);
+		case ABS_Z:
+			return handheld_event(
+				event,type,code,DESKTOP_SHELL_HANDHELD_ACTION_TRIGGER_LEFT,value
+			);
+		case ABS_RZ:
+			return handheld_event(
+				event,type,code,DESKTOP_SHELL_HANDHELD_ACTION_TRIGGER_RIGHT,value
 			);
 		default:return 0;
 		}
@@ -164,12 +198,20 @@ int desktop_shell_handheld_suspend(
 		errno=EBUSY;
 		return -1;
 	}
+	if(handheld->phase==DESKTOP_SHELL_HANDHELD_PAUSED){
+		handheld->phase=DESKTOP_SHELL_HANDHELD_SUSPENDED;
+		return 0;
+	}
 	if(handheld_checkpoint(handheld,checkpoint,opaque)<0)return -1;
 	handheld->phase=DESKTOP_SHELL_HANDHELD_SUSPENDED;
 	return 0;
 }
 
-int desktop_shell_handheld_resume(desktop_shell_handheld*handheld){
+int desktop_shell_handheld_resume(
+	desktop_shell_handheld*handheld,
+	desktop_shell_handheld_restore_fn restore,void*opaque
+){
+	uint32_t generation;
 	if(!handheld){errno=EINVAL;return -1;}
 	if(handheld->phase==DESKTOP_SHELL_HANDHELD_ACTIVE)return 0;
 	if(handheld->phase!=DESKTOP_SHELL_HANDHELD_PAUSED&&
@@ -177,8 +219,86 @@ int desktop_shell_handheld_resume(desktop_shell_handheld*handheld){
 		errno=EINVAL;
 		return -1;
 	}
+	if(!restore){errno=EINVAL;return -1;}
+	generation=handheld->input_generation+1U?:1U;
+	if(restore(opaque,generation,handheld->saved_focus,handheld->saved_view)<0)
+		return -1;
 	handheld->phase=DESKTOP_SHELL_HANDHELD_ACTIVE;
-	handheld->input_generation=handheld->input_generation+1U?:1U;
+	handheld->input_generation=generation;
+	handheld->gesture_generation=handheld->gesture_generation+1U?:1U;
+	return 0;
+}
+
+int desktop_shell_handheld_save_context(
+	desktop_shell_handheld*handheld,uint32_t focus,uint32_t view
+){
+	if(!handheld){errno=EINVAL;return -1;}
+	handheld->saved_focus=focus;
+	handheld->saved_view=view;
+	return 0;
+}
+
+int desktop_shell_handheld_set_controller(
+	desktop_shell_handheld*handheld,bool connected
+){
+	if(!handheld){errno=EINVAL;return -1;}
+	if(handheld->controller_connected==connected)return 0;
+	handheld->controller_connected=connected;
+	handheld->gesture_generation=handheld->gesture_generation+1U?:1U;
+	return 0;
+}
+
+bool desktop_shell_handheld_shell_gestures_allowed(
+	const desktop_shell_handheld*handheld,bool app_focused
+){
+	return handheld&&handheld->phase==DESKTOP_SHELL_HANDHELD_ACTIVE&&
+		!app_focused;
+}
+
+static bool handheld_action_reserved(desktop_shell_handheld_action action){
+	switch(action){
+	case DESKTOP_SHELL_HANDHELD_ACTION_HOME:
+	case DESKTOP_SHELL_HANDHELD_ACTION_MENU:
+	case DESKTOP_SHELL_HANDHELD_ACTION_PAUSE:
+	case DESKTOP_SHELL_HANDHELD_ACTION_SUSPEND:return true;
+	default:return false;
+	}
+}
+
+int desktop_shell_handheld_route_input(
+	desktop_shell_handheld*handheld,uint16_t type,uint16_t code,int32_t value,
+	bool controller,bool touch,bool app_focused,
+	desktop_shell_handheld_route*route,desktop_shell_handheld_event*event
+){
+	int mapped=0;
+	if(!handheld||!route||!event){errno=EINVAL;return -1;}
+	*route=DESKTOP_SHELL_HANDHELD_ROUTE_DROP;
+	*event=(desktop_shell_handheld_event){
+		.type=type,.code=code,.value=value,.pressed=value!=0,
+	};
+	if(touch){
+		if(!handheld->touch_secondary||
+			handheld->phase!=DESKTOP_SHELL_HANDHELD_ACTIVE)return 0;
+		*route=app_focused?DESKTOP_SHELL_HANDHELD_ROUTE_WINDOW:
+			DESKTOP_SHELL_HANDHELD_ROUTE_POINTER;
+		return 0;
+	}
+	if(!controller||!handheld->controller_connected)return 0;
+	if(type!=EV_KEY&&type!=EV_ABS&&type!=EV_SYN)return 0;
+	mapped=desktop_shell_handheld_map_input(
+		handheld,type,code,value,event
+	);
+	if(mapped<0)return -1;
+	if(mapped>0&&handheld_action_reserved(event->action)){
+		*route=DESKTOP_SHELL_HANDHELD_ROUTE_SHELL;
+		return 0;
+	}
+	if(handheld->phase!=DESKTOP_SHELL_HANDHELD_ACTIVE)return 0;
+	if(app_focused){
+		*route=DESKTOP_SHELL_HANDHELD_ROUTE_WINDOW;
+		return 0;
+	}
+	if(mapped>0)*route=DESKTOP_SHELL_HANDHELD_ROUTE_SHELL;
 	return 0;
 }
 

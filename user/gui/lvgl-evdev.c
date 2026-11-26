@@ -3,6 +3,7 @@
 #include<gui/lvgl-evdev.h>
 #include<errno.h>
 #include<string.h>
+#include<stdlib.h>
 #include<unistd.h>
 #include<fcntl.h>
 #include<sys/ioctl.h>
@@ -145,6 +146,29 @@ static int aux_lv_evdev_sync(aux_lv_evdev*input,aux_lv_window*window){
 static int aux_lv_evdev_handle(
 	aux_lv_evdev*input,aux_lv_window*window,const struct input_event*event
 ){
+	bool touch=input->is_touchscreen&&(
+		(event->type==EV_KEY&&event->code==BTN_TOUCH)||
+		(event->type==EV_ABS&&event->code>=ABS_MT_SLOT)
+	);
+	if(input->is_gamepad&&!touch){
+		if(event->type==EV_KEY&&event->code<=KEY_MAX){
+			uint8_t mask=(uint8_t)(1U<<(event->code%8U));
+			uint8_t*bits=&input->gamepad_keys[event->code/8U];
+			if(event->value)*bits|=mask;
+			else *bits&=(uint8_t)~mask;
+		}else if(event->type==EV_ABS&&event->code<=ABS_MAX){
+			uint8_t mask=(uint8_t)(1U<<(event->code%8U));
+			input->gamepad_axes[event->code/8U]|=mask;
+			input->gamepad_axis_values[event->code]=event->value;
+		}
+	}
+	if(input->event_handler){
+		int handled=input->event_handler(
+			input->event_handler_opaque,input,event
+		);
+		if(handled<0)return -1;
+		if(handled>0)return 0;
+	}
 	switch(event->type){
 	case EV_SYN:
 		if(event->code==SYN_REPORT)return aux_lv_evdev_sync(input,window);
@@ -156,14 +180,7 @@ static int aux_lv_evdev_handle(
 		}
 		return 0;
 	case EV_ABS:
-		if(input->event_handler){
-			int handled=input->event_handler(
-				input->event_handler_opaque,EV_ABS,event->code,event->value
-			);
-			if(handled<0)return -1;
-			if(handled>0)return 0;
-		}
-		if(input->gamepad&&(event->code==ABS_X||event->code==ABS_Y||
+		if(input->is_gamepad&&(event->code==ABS_X||event->code==ABS_Y||
 			event->code==ABS_RX||event->code==ABS_RY||event->code==ABS_HAT0X||
 			event->code==ABS_HAT0Y))
 			aux_lv_window_inject_gamepad_axis(
@@ -172,7 +189,7 @@ static int aux_lv_evdev_handle(
 				input->gamepad_abs_valid[event->code]?input->gamepad_maximum[event->code]:0,
 				(uint64_t)(uintptr_t)input
 			);
-		else if(input->gamepad&&(event->code==ABS_Z||event->code==ABS_RZ))return 0;
+		else if(input->is_gamepad&&(event->code==ABS_Z||event->code==ABS_RZ))return 0;
 		else if(event->code==ABS_X)aux_lv_evdev_abs_x(input,event->value);
 		else if(event->code==ABS_Y)aux_lv_evdev_abs_y(input,event->value);
 		else if(event->code==ABS_MT_SLOT){
@@ -223,27 +240,32 @@ static int aux_lv_evdev_handle(
 int aux_lv_evdev_open(
 	aux_lv_evdev*input,const char*path,uint32_t width,uint32_t height
 ){
-	struct input_absinfo x,y;
+	struct input_absinfo x,y,axis;
 	unsigned char event_bits[(EV_MAX+8U)/8U]={0};
 	unsigned char abs_bits[(ABS_MAX+8U)/8U]={0};
-	unsigned char rel_bits[(REL_MAX+8U)/8U]={0};
 	unsigned char key_bits[(KEY_MAX+8U)/8U]={0};
+	unsigned char rel_bits[(REL_MAX+8U)/8U]={0};
 	bool capabilities=false;
 	bool abs_axes=false;
+	bool key_capabilities=false;
+	int saved;
 	if(!input||!path||!path[0]||!width||!height){errno=EINVAL;return -1;}
 	if(width>INT32_MAX||height>INT32_MAX){errno=EOVERFLOW;return -1;}
 	memset(input,0,sizeof(*input));
 	input->fd=-1;
 	input->width=width;
 	input->height=height;
-	if((input->fd=open(path,O_RDONLY|O_NONBLOCK|O_CLOEXEC))<0)return -1;
+	if(!(input->path=strdup(path)))return -1;
+	if((input->fd=open(path,O_RDONLY|O_NONBLOCK|O_CLOEXEC))<0){
+		saved=errno;
+		free(input->path);
+		input->path=NULL;
+		errno=saved;
+		return -1;
+	}
+	(void)ioctl(input->fd,EVIOCGID,&input->device_id);
 	if(ioctl(input->fd,EVIOCGBIT(0,sizeof(event_bits)),event_bits)>=0){
 		capabilities=true;
-		if(aux_lv_evdev_bit(event_bits,sizeof(event_bits),EV_KEY)&&
-			ioctl(input->fd,EVIOCGBIT(EV_KEY,sizeof(key_bits)),key_bits)>=0)
-			input->gamepad=aux_lv_evdev_bit(key_bits,sizeof(key_bits),BTN_GAMEPAD)||
-				aux_lv_evdev_bit(key_bits,sizeof(key_bits),BTN_TL)||
-				aux_lv_evdev_bit(key_bits,sizeof(key_bits),BTN_TR);
 		input->has_rel=aux_lv_evdev_bit(event_bits,sizeof(event_bits),EV_REL)&&
 			ioctl(input->fd,EVIOCGBIT(EV_REL,sizeof(rel_bits)),rel_bits)>=0&&
 			(aux_lv_evdev_bit(rel_bits,sizeof(rel_bits),REL_X)||
@@ -252,20 +274,10 @@ int aux_lv_evdev_open(
 			aux_lv_evdev_bit(rel_bits,sizeof(rel_bits),REL_WHEEL_HI_RES)||
 			aux_lv_evdev_bit(rel_bits,sizeof(rel_bits),REL_HWHEEL)||
 			aux_lv_evdev_bit(rel_bits,sizeof(rel_bits),REL_HWHEEL_HI_RES));
+		key_capabilities=aux_lv_evdev_bit(event_bits,sizeof(event_bits),EV_KEY)&&
+			ioctl(input->fd,EVIOCGBIT(EV_KEY,sizeof(key_bits)),key_bits)>=0;
 		if(aux_lv_evdev_bit(event_bits,sizeof(event_bits),EV_ABS)&&
 			ioctl(input->fd,EVIOCGBIT(EV_ABS,sizeof(abs_bits)),abs_bits)>=0){
-			if(input->gamepad){
-				static const unsigned gamepad_axes[]={ABS_X,ABS_Y,ABS_RX,ABS_RY,ABS_HAT0X,ABS_HAT0Y,ABS_Z,ABS_RZ};
-				for(size_t index=0;index<sizeof(gamepad_axes)/sizeof(gamepad_axes[0]);index++){
-					unsigned code=gamepad_axes[index];
-					struct input_absinfo info;
-					if(aux_lv_evdev_bit(abs_bits,sizeof(abs_bits),code)&&ioctl(input->fd,EVIOCGABS(code),&info)==0){
-						input->gamepad_minimum[code]=info.minimum;
-						input->gamepad_maximum[code]=info.maximum;
-						input->gamepad_abs_valid[code]=true;
-					}
-				}
-			}
 			if(
 				aux_lv_evdev_bit(abs_bits,sizeof(abs_bits),ABS_X)&&
 				aux_lv_evdev_bit(abs_bits,sizeof(abs_bits),ABS_Y)&&
@@ -280,6 +292,36 @@ int aux_lv_evdev_open(
 				ioctl(input->fd,EVIOCGABS(ABS_MT_POSITION_Y),&y)==0
 			)abs_axes=true;
 		}
+	}
+	input->is_touchscreen=(key_capabilities&&
+		aux_lv_evdev_bit(key_bits,sizeof(key_bits),BTN_TOUCH))||
+		(aux_lv_evdev_bit(abs_bits,sizeof(abs_bits),ABS_MT_POSITION_X)&&
+		aux_lv_evdev_bit(abs_bits,sizeof(abs_bits),ABS_MT_POSITION_Y));
+	input->is_gamepad=key_capabilities&&(
+		aux_lv_evdev_bit(key_bits,sizeof(key_bits),BTN_GAMEPAD)||
+		aux_lv_evdev_bit(key_bits,sizeof(key_bits),BTN_JOYSTICK)||
+		aux_lv_evdev_bit(key_bits,sizeof(key_bits),BTN_DPAD_LEFT)||
+		aux_lv_evdev_bit(key_bits,sizeof(key_bits),BTN_TL)||
+		aux_lv_evdev_bit(key_bits,sizeof(key_bits),BTN_TR)||
+		aux_lv_evdev_bit(key_bits,sizeof(key_bits),BTN_START)
+	);
+	if(!input->is_gamepad&&!input->is_touchscreen&&
+		aux_lv_evdev_bit(abs_bits,sizeof(abs_bits),ABS_X)&&
+		aux_lv_evdev_bit(abs_bits,sizeof(abs_bits),ABS_Y)&&
+		(aux_lv_evdev_bit(abs_bits,sizeof(abs_bits),ABS_RX)||
+		aux_lv_evdev_bit(abs_bits,sizeof(abs_bits),ABS_HAT0X)))
+		input->is_gamepad=true;
+	if(input->is_gamepad){
+		for(unsigned code=0;code<=ABS_MAX;code++)
+			if(aux_lv_evdev_bit(abs_bits,sizeof(abs_bits),code)&&
+				ioctl(input->fd,EVIOCGABS(code),&axis)==0){
+				input->gamepad_minimum[code]=axis.minimum;
+				input->gamepad_maximum[code]=axis.maximum;
+				input->gamepad_abs_valid[code]=true;
+				input->gamepad_axis_neutral[code]=
+					code==ABS_Z||code==ABS_RZ||code==ABS_GAS||code==ABS_BRAKE?
+					axis.minimum:(int32_t)(((int64_t)axis.minimum+axis.maximum)/2);
+			}
 	}
 	if(!capabilities&&ioctl(input->fd,EVIOCGABS(ABS_X),&x)==0&&ioctl(input->fd,EVIOCGABS(ABS_Y),&y)==0){
 		input->abs_x_min=x.minimum;
@@ -322,7 +364,7 @@ void aux_lv_evdev_set_key_handler(
 
 void aux_lv_evdev_set_event_handler(
 	aux_lv_evdev*input,
-	int(*handler)(void*opaque,uint16_t type,uint16_t code,int32_t value),
+	aux_lv_evdev_event_handler_fn handler,
 	void*opaque
 ){
 	if(!input)return;
@@ -330,11 +372,63 @@ void aux_lv_evdev_set_event_handler(
 	input->event_handler_opaque=opaque;
 }
 
-void aux_lv_evdev_close(aux_lv_evdev*input){
+void aux_lv_evdev_disconnect(aux_lv_evdev*input){
 	if(!input)return;
 	if(input->fd>=0)(void)close(input->fd);
 	input->fd=-1;
 	input->partial_size=0;
+	input->pending=false;
+	input->pending_pressed=false;
+	input->touch_active=false;
+	input->touch_frame_active=false;
+	input->current_slot=0;
+	input->touch_slot=0;
+	input->pending_wheel=0;
+	input->pending_wheel_hi_res=0;
+	input->pending_hwheel=0;
+	input->pending_hwheel_hi_res=0;
+	memset(input->gamepad_keys,0,sizeof(input->gamepad_keys));
+	memset(input->gamepad_axes,0,sizeof(input->gamepad_axes));
+	memset(input->gamepad_axis_values,0,sizeof(input->gamepad_axis_values));
+}
+
+int aux_lv_evdev_reopen(aux_lv_evdev*input){
+	aux_lv_evdev replacement={0};
+	char*previous_path;
+	int(*key_handler)(void*,uint16_t,int32_t);
+	void*key_handler_opaque;
+	aux_lv_evdev_event_handler_fn event_handler;
+	void*event_handler_opaque;
+	uint32_t width,height;
+	uint64_t event_sequence,retry_after_ms;
+	if(!input||!input->path){errno=EINVAL;return -1;}
+	if(input->fd>=0)return 0;
+	previous_path=input->path;
+	width=input->width;
+	height=input->height;
+	key_handler=input->key_handler;
+	key_handler_opaque=input->key_handler_opaque;
+	event_handler=input->event_handler;
+	event_handler_opaque=input->event_handler_opaque;
+	event_sequence=input->event_sequence;
+	retry_after_ms=input->retry_after_ms;
+	if(aux_lv_evdev_open(&replacement,previous_path,width,height)<0)return -1;
+	replacement.key_handler=key_handler;
+	replacement.key_handler_opaque=key_handler_opaque;
+	replacement.event_handler=event_handler;
+	replacement.event_handler_opaque=event_handler_opaque;
+	replacement.event_sequence=event_sequence;
+	replacement.retry_after_ms=retry_after_ms;
+	*input=replacement;
+	free(previous_path);
+	return 0;
+}
+
+void aux_lv_evdev_close(aux_lv_evdev*input){
+	if(!input)return;
+	aux_lv_evdev_disconnect(input);
+	free(input->path);
+	input->path=NULL;
 	input->key_handler=NULL;
 	input->key_handler_opaque=NULL;
 	input->event_handler=NULL;
@@ -358,6 +452,7 @@ int aux_lv_evdev_poll(aux_lv_evdev*input,aux_lv_window*window){
 		input->partial_size+=(size_t)length;
 		if(input->partial_size<sizeof(struct input_event))continue;
 		memcpy(&event,input->partial,sizeof(event));
+		input->event_sequence=input->event_sequence+1U?:1U;
 		if(aux_lv_evdev_handle(input,window,&event)<0)return -1;
 		input->partial_size=0;
 		count++;

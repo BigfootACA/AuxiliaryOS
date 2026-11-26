@@ -32,6 +32,7 @@ static uint32_t window_device_input_type(window_seat_event_type type){
 		case WINDOW_SEAT_EVENT_TOUCH_UP:return WINDOW_EVENT_TOUCH_UP;
 		case WINDOW_SEAT_EVENT_TOUCH_CANCEL:return WINDOW_EVENT_TOUCH_CANCEL;
 		case WINDOW_SEAT_EVENT_GESTURE:return WINDOW_EVENT_GESTURE;
+		case WINDOW_SEAT_EVENT_DEVICE_INPUT:return WINDOW_EVENT_DEVICE_INPUT;
 	}
 	return 0;
 }
@@ -167,7 +168,7 @@ void window_device_seat_event(
 	for(window_client*client=windowdev->clients;client;client=client->next)
 		if(client->has_window&&client->window_id==event.window_id&&
 			window_client_get_locked(client)){target=client;break;}
-	if(windowdev->manager&&windowdev->manager!=target&&windowdev->manager->manager&&
+	if(!source->target_only&&windowdev->manager&&windowdev->manager!=target&&windowdev->manager->manager&&
 		windowdev->manager->listed&&window_client_get_locked(windowdev->manager))
 		manager=windowdev->manager;
 	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);

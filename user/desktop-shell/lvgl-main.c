@@ -378,6 +378,9 @@ typedef struct shell_state{
 	bool once;
 	bool running;
 	desktop_shell_handheld handheld;
+	lv_group_t*handheld_saved_group;
+	lv_obj_t*handheld_saved_focus;
+	bool handheld_saved_shade_open;
 	bool alt_pressed;
 	bool ctrl_pressed;
 	bool meta_pressed;
@@ -458,7 +461,7 @@ static shell_state shell_main;
 static int shell_handle_key(shell_state*state,uint16_t code,int32_t value);
 static int shell_evdev_key(void*opaque,uint16_t code,int32_t value);
 static int shell_evdev_event(
-	void*opaque,uint16_t type,uint16_t code,int32_t value
+	void*opaque,aux_lv_evdev*input,const struct input_event*event
 );
 static void shell_set_launcher_open(shell_state*state,bool open);
 static int shell_show_session_menu(shell_state*state);
@@ -476,6 +479,10 @@ static const lv_image_dsc_t*shell_pool_icon(
 static void shell_nav_home(lv_event_t*event);
 static void shell_set_shade_open(shell_state*state,bool open);
 static int shell_handheld_checkpoint(void*opaque,uint32_t generation);
+static int shell_handheld_restore(
+	void*opaque,uint32_t generation,uint32_t focus,uint32_t view
+);
+static void shell_handheld_neutralize_inputs(shell_state*state);
 static void shell_refresh_handheld_overlay(shell_state*state);
 static void shell_refresh_desktop_shortcut_widgets(shell_state*state);
 static void shell_refresh_desktop_top_widgets(shell_state*state);
@@ -2037,6 +2044,16 @@ static int shell_open_inputs(shell_state*state){
 			aux_lv_evdev_set_event_handler(input,shell_evdev_event,state);
 	}
 	desktop_shell_input_specs_clear(&state->pending_inputs);
+	if(shell_is_handheld(state)){
+		bool connected=false;
+		for(size_t index=0;index<state->input_count;index++)
+			if(state->inputs[index].is_gamepad&&state->inputs[index].fd>=0){
+				connected=true;
+				break;
+			}
+		if(desktop_shell_handheld_set_controller(&state->handheld,connected)<0)
+			return -1;
+	}
 	return 0;
 }
 
@@ -2307,6 +2324,7 @@ static int shell_push_view(shell_state*state,shell_mobile_view view){
 }
 
 static void shell_go_home(shell_state*state){
+	if(shell_is_handheld(state))shell_handheld_neutralize_inputs(state);
 	desktop_shell_mobile_history_clear(&state->mobile_history);
 	state->mobile_view=SHELL_MOBILE_HOME;
 	state->active_task=SIZE_MAX;
@@ -3227,6 +3245,7 @@ static void shell_nav_home(lv_event_t*event){
 static void shell_nav_tasks(lv_event_t*event){
 	(void)event;
 	if(shell_main.ui_mode!=SHELL_MODE_MOBILE)return;
+	if(shell_is_handheld(&shell_main))shell_handheld_neutralize_inputs(&shell_main);
 	shell_set_shade_open(&shell_main,false);
 	if(shell_push_view(&shell_main,SHELL_MOBILE_TASKS)<0){
 		fprintf(stderr,"desktop-shell: mobile history: %s\n",strerror(errno));
@@ -3465,25 +3484,33 @@ static int shell_cycle_window(shell_state*state){
 
 static int shell_handle_key(shell_state*state,uint16_t code,int32_t value){
 	bool pressed=value!=0;
+	aux_lv_window*input_window;
 	desktop_shell_handheld_event handheld_event;
 	if(!state||value<0||value>2){errno=EINVAL;return -1;}
+	input_window=state->window;
+	if(state->locked&&state->lock.window)input_window=state->lock.window;
+	else if(state->session_menu.active&&state->session_menu.window)
+		input_window=state->session_menu.window;
+	else if(state->ime.visible&&state->ime.window)input_window=state->ime.window;
+	else if(state->shade_overlay&&state->shade_window)
+		input_window=state->shade_window;
 	if(shell_is_handheld(state)&&desktop_shell_handheld_map_input(
 		&state->handheld,EV_KEY,code,value,&handheld_event)>0){
 		switch(handheld_event.action){
 		case DESKTOP_SHELL_HANDHELD_ACTION_FOCUS_LEFT:
-			aux_lv_window_inject_key(state->window,KEY_LEFT,value);
+			aux_lv_window_inject_key(input_window,KEY_LEFT,value);
 			return 0;
 		case DESKTOP_SHELL_HANDHELD_ACTION_FOCUS_RIGHT:
-			aux_lv_window_inject_key(state->window,KEY_RIGHT,value);
+			aux_lv_window_inject_key(input_window,KEY_RIGHT,value);
 			return 0;
 		case DESKTOP_SHELL_HANDHELD_ACTION_FOCUS_UP:
-			aux_lv_window_inject_key(state->window,KEY_UP,value);
+			aux_lv_window_inject_key(input_window,KEY_UP,value);
 			return 0;
 		case DESKTOP_SHELL_HANDHELD_ACTION_FOCUS_DOWN:
-			aux_lv_window_inject_key(state->window,KEY_DOWN,value);
+			aux_lv_window_inject_key(input_window,KEY_DOWN,value);
 			return 0;
 		case DESKTOP_SHELL_HANDHELD_ACTION_ACTIVATE:
-			aux_lv_window_inject_key(state->window,KEY_ENTER,value);
+			aux_lv_window_inject_key(input_window,KEY_ENTER,value);
 			return 0;
 		case DESKTOP_SHELL_HANDHELD_ACTION_BACK:
 			if(pressed)shell_nav_back(NULL);
@@ -3500,7 +3527,9 @@ static int shell_handle_key(shell_state*state,uint16_t code,int32_t value){
 					if(desktop_shell_handheld_pause(
 						&state->handheld,shell_handheld_checkpoint,state
 					)<0)return -1;
-				}else if(desktop_shell_handheld_resume(&state->handheld)<0)
+				}else if(desktop_shell_handheld_resume(
+					&state->handheld,shell_handheld_restore,state
+				)<0)
 					return -1;
 				shell_refresh_handheld_overlay(state);
 				(void)aux_lv_window_present(state->window);
@@ -3509,7 +3538,9 @@ static int shell_handle_key(shell_state*state,uint16_t code,int32_t value){
 		case DESKTOP_SHELL_HANDHELD_ACTION_SUSPEND:
 			if(pressed){
 				if(state->handheld.phase==DESKTOP_SHELL_HANDHELD_SUSPENDED){
-					if(desktop_shell_handheld_resume(&state->handheld)<0)
+					if(desktop_shell_handheld_resume(
+						&state->handheld,shell_handheld_restore,state
+					)<0)
 						return -1;
 					aux_lv_window_set_refresh(state->window,true);
 				}else{
@@ -3623,14 +3654,153 @@ static int shell_evdev_key(void*opaque,uint16_t code,int32_t value){
 	return shell_handle_key(state,code,value);
 }
 
+static uint64_t shell_evdev_timestamp_ms(const struct input_event*event){
+	uint64_t seconds,milliseconds;
+	if(!event||event->time.tv_sec<0||event->time.tv_usec<0)return 0;
+	seconds=(uint64_t)event->time.tv_sec;
+	if(seconds>UINT64_MAX/1000U)return 0;
+	milliseconds=seconds*1000U+(uint64_t)event->time.tv_usec/1000U;
+	return milliseconds;
+}
+
+static int shell_handheld_send_input(
+	shell_state*state,aux_lv_evdev*input,uint32_t window_id,uint32_t source_kind,
+	uint16_t type,uint16_t code,int32_t value,uint64_t timestamp,uint64_t sequence
+){
+	if(!state||!input||!window_id){errno=EINVAL;return -1;}
+	return gui_wm_client_send_input(
+		state->wm_path,window_id,source_kind,input->device_id.bustype,
+		input->device_id.vendor,input->device_id.product,input->device_id.version,
+		type,code,value,timestamp,sequence
+	);
+}
+
+static uint64_t shell_handheld_next_input_sequence(shell_state*state){
+	state->handheld.input_sequence=
+		state->handheld.input_sequence+1U?:1U;
+	return state->handheld.input_sequence;
+}
+
+static bool shell_evdev_bit(const uint8_t*bits,unsigned code){
+	return bits&&(bits[code/8U]&(uint8_t)(1U<<(code%8U)))!=0;
+}
+
+static void shell_handheld_neutralize_controller(
+	shell_state*state,aux_lv_evdev*input
+){
+	uint32_t window_id;
+	if(!state||!input||!input->is_gamepad)return;
+	window_id=input->forwarded_gamepad_window_id;
+	if(window_id){
+		for(unsigned code=0;code<=KEY_MAX;code++)
+			if(shell_evdev_bit(input->gamepad_keys,code)){
+				desktop_shell_handheld_event event;
+				int mapped=desktop_shell_handheld_map_input(
+					&state->handheld,EV_KEY,(uint16_t)code,0,&event
+				);
+				if(mapped>0&&(
+					event.action==DESKTOP_SHELL_HANDHELD_ACTION_HOME||
+					event.action==DESKTOP_SHELL_HANDHELD_ACTION_MENU||
+					event.action==DESKTOP_SHELL_HANDHELD_ACTION_PAUSE||
+					event.action==DESKTOP_SHELL_HANDHELD_ACTION_SUSPEND
+				))continue;
+				uint64_t sequence=shell_handheld_next_input_sequence(state);
+				if(shell_handheld_send_input(
+					state,input,window_id,WINDOW_INPUT_SOURCE_GAMEPAD,EV_KEY,
+					(uint16_t)code,0,shell_now_ms(),sequence
+				)<0&&errno!=EACCES&&errno!=ENOENT&&errno!=EAGAIN)
+					fprintf(stderr,"desktop-shell: release controller key: %s\n",strerror(errno));
+			}
+		for(unsigned code=0;code<=ABS_MAX;code++)
+			if(shell_evdev_bit(input->gamepad_axes,code)){
+				uint64_t sequence=shell_handheld_next_input_sequence(state);
+				if(shell_handheld_send_input(
+					state,input,window_id,WINDOW_INPUT_SOURCE_GAMEPAD,EV_ABS,
+					(uint16_t)code,input->gamepad_axis_neutral[code],shell_now_ms(),
+					sequence
+				)<0&&errno!=EACCES&&errno!=ENOENT&&errno!=EAGAIN)
+					fprintf(stderr,"desktop-shell: neutralize controller axis: %s\n",strerror(errno));
+			}
+		{
+			uint64_t sequence=shell_handheld_next_input_sequence(state);
+		if(shell_handheld_send_input(
+			state,input,window_id,WINDOW_INPUT_SOURCE_GAMEPAD,EV_SYN,SYN_REPORT,
+			0,shell_now_ms(),sequence
+		)<0&&errno!=EACCES&&errno!=ENOENT&&errno!=EAGAIN)
+			fprintf(stderr,"desktop-shell: finish controller reset: %s\n",strerror(errno));
+		}
+	}
+	input->forwarded_gamepad_window_id=0;
+	memset(input->gamepad_keys,0,sizeof(input->gamepad_keys));
+	memset(input->gamepad_axes,0,sizeof(input->gamepad_axes));
+	memset(input->gamepad_axis_values,0,sizeof(input->gamepad_axis_values));
+}
+
+static bool shell_evdev_is_touch_input(
+	aux_lv_evdev*input,const struct input_event*event
+){
+	bool touch_code;
+	if(!input->is_touchscreen)return false;
+	touch_code=(event->type==EV_KEY&&event->code==BTN_TOUCH)||
+		(event->type==EV_ABS&&(
+			event->code==ABS_MT_SLOT||event->code==ABS_MT_TRACKING_ID||
+			event->code==ABS_MT_POSITION_X||event->code==ABS_MT_POSITION_Y||
+			event->code==ABS_MT_PRESSURE||event->code==ABS_MT_TOOL_TYPE
+		));
+	if(!input->is_gamepad)return event->type==EV_SYN||event->type==EV_ABS||
+		(event->type==EV_KEY&&input->is_touchscreen);
+	if(touch_code)input->touch_frame_active=true;
+	if(event->type==EV_SYN&&input->touch_frame_active){
+		if(event->code==SYN_REPORT||event->code==SYN_DROPPED)
+			input->touch_frame_active=false;
+		return true;
+	}
+	return touch_code;
+}
+
 static int shell_evdev_event(
-	void*opaque,uint16_t type,uint16_t code,int32_t value
+	void*opaque,aux_lv_evdev*input,const struct input_event*raw
 ){
 	shell_state*state=opaque;
 	desktop_shell_handheld_event event;
-	if(!shell_is_handheld(state))return 0;
-	if(type==EV_ABS&&value==0&&(code==ABS_HAT0X||code==ABS_HAT0Y)){
-		if(code==ABS_HAT0X){
+	desktop_shell_handheld_route route;
+	bool touch,controller,app_focused;
+	uint32_t source_kind;
+	uint64_t timestamp;
+	int mapped;
+	if(!shell_is_handheld(state)||!input||!raw)return 0;
+	touch=shell_evdev_is_touch_input(input,raw);
+	controller=input->is_gamepad&&!touch;
+	if(!touch&&!controller)return 0;
+	app_focused=state->mobile_view==SHELL_MOBILE_APP&&state->active_window_id&&
+		!state->shade_open&&!state->launcher_open&&!state->session_menu.active&&
+		!state->locked&&!state->ime.visible;
+	if(desktop_shell_handheld_route_input(
+		&state->handheld,raw->type,raw->code,raw->value,controller,touch,
+		app_focused,&route,&event
+	)<0)return -1;
+	if(route==DESKTOP_SHELL_HANDHELD_ROUTE_WINDOW){
+		source_kind=controller?WINDOW_INPUT_SOURCE_GAMEPAD:
+			WINDOW_INPUT_SOURCE_TOUCHSCREEN;
+		timestamp=shell_evdev_timestamp_ms(raw);
+		if(shell_handheld_send_input(
+			state,input,state->active_window_id,source_kind,raw->type,raw->code,
+			raw->value,timestamp,shell_handheld_next_input_sequence(state)
+		)<0){
+			if(errno!=EACCES&&errno!=ENOENT&&errno!=EAGAIN)return -1;
+		}else if(controller)
+			input->forwarded_gamepad_window_id=state->active_window_id;
+		else input->forwarded_touch_window_id=state->active_window_id;
+		return 1;
+	}
+	if(touch)return route==DESKTOP_SHELL_HANDHELD_ROUTE_POINTER?0:1;
+	if(route==DESKTOP_SHELL_HANDHELD_ROUTE_SHELL&&raw->type==EV_KEY){
+		(void)shell_handle_key(state,raw->code,raw->value);
+		return 1;
+	}
+	if(route==DESKTOP_SHELL_HANDHELD_ROUTE_SHELL&&raw->type==EV_ABS){
+		if(raw->value==0&&(raw->code==ABS_HAT0X||raw->code==ABS_HAT0Y)){
+			if(raw->code==ABS_HAT0X){
 			aux_lv_window_inject_key(state->window,KEY_LEFT,0);
 			aux_lv_window_inject_key(state->window,KEY_RIGHT,0);
 		}else{
@@ -3639,24 +3809,23 @@ static int shell_evdev_event(
 		}
 		return 1;
 	}
-	if(desktop_shell_handheld_map_input(
-		&state->handheld,type,code,value,&event
-	)>0){
-		switch(event.action){
+		mapped=desktop_shell_handheld_map_input(
+			&state->handheld,raw->type,raw->code,raw->value,&event
+		);
+		if(mapped<0)return -1;
+		if(mapped>0)switch(event.action){
 		case DESKTOP_SHELL_HANDHELD_ACTION_FOCUS_LEFT:
-			aux_lv_window_inject_key(state->window,KEY_LEFT,value?1:0);return 1;
+			aux_lv_window_inject_key(state->window,KEY_LEFT,raw->value?1:0);return 1;
 		case DESKTOP_SHELL_HANDHELD_ACTION_FOCUS_RIGHT:
-			aux_lv_window_inject_key(state->window,KEY_RIGHT,value?1:0);return 1;
+			aux_lv_window_inject_key(state->window,KEY_RIGHT,raw->value?1:0);return 1;
 		case DESKTOP_SHELL_HANDHELD_ACTION_FOCUS_UP:
-			aux_lv_window_inject_key(state->window,KEY_UP,value?1:0);return 1;
+			aux_lv_window_inject_key(state->window,KEY_UP,raw->value?1:0);return 1;
 		case DESKTOP_SHELL_HANDHELD_ACTION_FOCUS_DOWN:
-			aux_lv_window_inject_key(state->window,KEY_DOWN,value?1:0);return 1;
-		case DESKTOP_SHELL_HANDHELD_ACTION_ANALOG:
-			return code==ABS_RX||code==ABS_RY;
+			aux_lv_window_inject_key(state->window,KEY_DOWN,raw->value?1:0);return 1;
 		default:break;
 		}
 	}
-	return 0;
+	return controller?1:0;
 }
 
 static void shell_search_focus(lv_event_t*event){
@@ -4378,6 +4547,15 @@ static void shell_gesture_event(lv_event_t*event){
 	bool gestures=shell_main.prefs.nav==SHELL_PREFS_NAV_GESTURES;
 	bool from_edge;
 	if(shell_main.ui_mode!=SHELL_MODE_MOBILE)return;
+	if(shell_is_handheld(&shell_main)&&
+		!desktop_shell_handheld_shell_gestures_allowed(
+			&shell_main.handheld,
+			shell_main.mobile_view==SHELL_MOBILE_APP&&shell_main.active_window_id
+		)){
+		shell_main.dragging_gesture=false;
+		shell_main.shade_dragging=false;
+		return;
+	}
 	/* A tap beside an open shade puts it away, as on a phone. */
 	if(shell_main.shade_open&&!shell_main.shade_dragging&&code==LV_EVENT_CLICKED){
 		shell_set_shade_open(&shell_main,false);
@@ -5224,15 +5402,89 @@ static void shell_refresh_mobile_workspace(shell_state*state){
 	shell_refresh_status_bar(state);
 }
 
+static void shell_handheld_reset_gestures(shell_state*state){
+	if(!state)return;
+	state->dragging_gesture=false;
+	state->shade_dragging=false;
+	state->press_x=0;
+	state->press_y=0;
+	state->press_ms=0;
+	state->shade_press_y=0;
+	state->handheld.gesture_generation=
+		state->handheld.gesture_generation+1U?:1U;
+}
+
+static int shell_handheld_send_pause_key(
+	shell_state*state,uint32_t window_id
+){
+	int press_result,press_error,release_result,release_error;
+	if(!window_id)return 0;
+	press_result=gui_wm_client_send_key(
+		state->wm_path,window_id,KEY_PAUSE,true
+	);
+	press_error=errno;
+	release_result=gui_wm_client_send_key(
+		state->wm_path,window_id,KEY_PAUSE,false
+	);
+	release_error=errno;
+	if(press_result<0){errno=press_error;return -1;}
+	if(release_result<0){errno=release_error;return -1;}
+	return 0;
+}
+
 static int shell_handheld_checkpoint(void*opaque,uint32_t generation){
 	shell_state*state=opaque;
+	uint32_t focus;
 	(void)generation;
-	if(!state)return -1;
-	if(!state->active_window_id)return 0;
-	/* The focused application receives the pause edge; durable state is its owner. */
-	return gui_wm_client_send_key(
-		state->wm_path,state->active_window_id,KEY_PAUSE,true
-	);
+	if(!state){errno=EINVAL;return -1;}
+	focus=state->mobile_view==SHELL_MOBILE_APP?state->active_window_id:0;
+	if(desktop_shell_handheld_save_context(
+		&state->handheld,focus,(uint32_t)state->mobile_view
+	)<0)return -1;
+	state->handheld_saved_group=lv_group_get_default();
+	state->handheld_saved_focus=state->handheld_saved_group?
+		lv_group_get_focused(state->handheld_saved_group):NULL;
+	state->handheld_saved_shade_open=state->shade_open;
+	shell_handheld_reset_gestures(state);
+	for(size_t index=0;index<state->input_count;index++)
+		shell_handheld_neutralize_controller(state,&state->inputs[index]);
+	if(state->shade_open)shell_set_shade_open(state,false);
+	if(shell_handheld_send_pause_key(state,focus)<0){
+		int saved=errno;
+		shell_set_shade_open(state,state->handheld_saved_shade_open);
+		shell_handheld_reset_gestures(state);
+		errno=saved;
+		return -1;
+	}
+	return 0;
+}
+
+static int shell_handheld_restore(
+	void*opaque,uint32_t generation,uint32_t focus,uint32_t view
+){
+	shell_state*state=opaque;
+	bool view_changed;
+	(void)generation;
+	if(!state||view>SHELL_MOBILE_TASKS){errno=EINVAL;return -1;}
+	if(view==SHELL_MOBILE_APP&&focus&&gui_wm_client_activate(
+		state->wm_path,focus
+	)<0)return -1;
+	if(view==SHELL_MOBILE_APP&&focus&&
+		shell_handheld_send_pause_key(state,focus)<0)return -1;
+	view_changed=state->mobile_view!=(shell_mobile_view)view;
+	state->mobile_view=(shell_mobile_view)view;
+	state->active_window_id=view==SHELL_MOBILE_APP?focus:0;
+	if(view_changed)shell_refresh_mobile_workspace(state);
+	if(state->handheld_saved_group){
+		lv_group_set_default(state->handheld_saved_group);
+		if(state->handheld_saved_focus&&
+			lv_obj_is_valid(state->handheld_saved_focus)&&
+			lv_obj_get_group(state->handheld_saved_focus)==state->handheld_saved_group)
+			lv_group_focus_obj(state->handheld_saved_focus);
+	}
+	shell_set_shade_open(state,state->handheld_saved_shade_open);
+	shell_handheld_reset_gestures(state);
+	return 0;
 }
 
 static void shell_refresh_handheld_overlay(shell_state*state){
@@ -6912,10 +7164,77 @@ fail_saved:
 	return -1;
 }
 
+static bool shell_has_open_gamepad(const shell_state*state){
+	if(!state)return false;
+	for(size_t index=0;index<state->input_count;index++)
+		if(state->inputs[index].is_gamepad&&state->inputs[index].fd>=0)return true;
+	return false;
+}
+
+static void shell_handheld_cancel_disconnected_touch(
+	shell_state*state,aux_lv_evdev*input
+){
+	uint32_t window_id=input?input->forwarded_touch_window_id:0;
+	if(!state||!input||!window_id||!input->is_touchscreen)return;
+	uint64_t sequence=shell_handheld_next_input_sequence(state);
+	if(shell_handheld_send_input(
+		state,input,window_id,WINDOW_INPUT_SOURCE_TOUCHSCREEN,EV_SYN,SYN_DROPPED,
+		0,shell_now_ms(),sequence
+	)<0&&errno!=EACCES&&errno!=ENOENT&&errno!=EAGAIN)return;
+	sequence=shell_handheld_next_input_sequence(state);
+	(void)shell_handheld_send_input(
+		state,input,window_id,WINDOW_INPUT_SOURCE_TOUCHSCREEN,EV_SYN,SYN_REPORT,
+		0,shell_now_ms(),sequence
+	);
+	input->forwarded_touch_window_id=0;
+}
+
+static void shell_handheld_neutralize_inputs(shell_state*state){
+	if(!state)return;
+	for(size_t index=0;index<state->input_count;index++){
+		shell_handheld_cancel_disconnected_touch(state,&state->inputs[index]);
+		shell_handheld_neutralize_controller(state,&state->inputs[index]);
+	}
+}
+
 static int shell_poll_inputs_to(shell_state*state,aux_lv_window*window){
 	int total=0;
 	for(size_t index=0;index<state->input_count;index++){
-		int count=aux_lv_evdev_poll(&state->inputs[index],window);
+		aux_lv_evdev*input=&state->inputs[index];
+		int count;
+		if(input->fd<0){
+			if(shell_now_ms()<input->retry_after_ms)continue;
+			if(aux_lv_evdev_reopen(input)<0){
+				input->retry_after_ms=shell_now_ms()+500U;
+				continue;
+			}
+			if(shell_is_handheld(state)&&input->is_gamepad){
+				(void)desktop_shell_handheld_set_controller(&state->handheld,true);
+				state->dragging_gesture=false;
+				state->shade_dragging=false;
+			}
+		}
+		count=aux_lv_evdev_poll(input,window);
+		if(count<0&&(errno==EPIPE||errno==ENODEV||errno==EIO||errno==ENXIO)){
+			if(shell_is_handheld(state)){
+				shell_handheld_cancel_disconnected_touch(state,input);
+				shell_handheld_neutralize_controller(state,input);
+				if(input->touch_active||input->pending_pressed)
+					aux_lv_window_inject_pointer(
+						window,input->pending_x,input->pending_y,false
+					);
+			}
+			aux_lv_evdev_disconnect(input);
+			input->retry_after_ms=shell_now_ms()+500U;
+			if(shell_is_handheld(state)){
+				if(input->is_gamepad)(void)desktop_shell_handheld_set_controller(
+					&state->handheld,shell_has_open_gamepad(state)
+				);
+				state->dragging_gesture=false;
+				state->shade_dragging=false;
+			}
+			continue;
+		}
 		if(count<0&&errno!=EAGAIN&&errno!=EWOULDBLOCK)return -1;
 		if(count>0)total+=count;
 	}

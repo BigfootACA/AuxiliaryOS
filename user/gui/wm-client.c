@@ -3,9 +3,12 @@
 #include<gui/wm-client.h>
 #include<gui/bus.h>
 #include<errno.h>
+#include<limits.h>
+#include<linux/input-event-codes.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/window.h>
 #include<unistd.h>
 #include<sys/mman.h>
 
@@ -280,6 +283,54 @@ int gui_wm_client_send_key(const char*path,uint32_t window_id,uint32_t keycode,b
 	ipcbus_write_bool(&writer,pressed);
 	ipcbus_write_map_end(&writer);
 	return wm_call(path,"SendKey",&writer,NULL,WM_CLIENT_TIMEOUT_MS);
+}
+
+int gui_wm_client_send_input(
+	const char*path,uint32_t window_id,uint32_t source_kind,
+	uint16_t source_bustype,uint16_t source_vendor,uint16_t source_product,
+	uint16_t source_version,uint16_t input_type,uint16_t input_code,
+	int32_t input_value,uint64_t timestamp_ms,uint64_t sequence
+){
+	ipcbus_writer writer;
+	if(!window_id||timestamp_ms>INT64_MAX||sequence>INT64_MAX||
+		(source_kind!=WINDOW_INPUT_SOURCE_GAMEPAD&&
+		source_kind!=WINDOW_INPUT_SOURCE_TOUCHSCREEN)||
+		(input_type!=EV_SYN&&input_type!=EV_KEY&&input_type!=EV_ABS)){
+		errno=EINVAL;
+		return -1;
+	}
+	if((input_type==EV_SYN&&(input_code>SYN_MAX||input_value!=0))||
+		(input_type==EV_KEY&&(input_code>KEY_MAX||input_value<0||input_value>2))||
+		(input_type==EV_ABS&&input_code>ABS_MAX)){
+		errno=EINVAL;
+		return -1;
+	}
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"id");
+	ipcbus_write_int(&writer,window_id);
+	ipcbus_write_key(&writer,"sourceKind");
+	ipcbus_write_int(&writer,source_kind);
+	ipcbus_write_key(&writer,"sourceBustype");
+	ipcbus_write_int(&writer,source_bustype);
+	ipcbus_write_key(&writer,"sourceVendor");
+	ipcbus_write_int(&writer,source_vendor);
+	ipcbus_write_key(&writer,"sourceProduct");
+	ipcbus_write_int(&writer,source_product);
+	ipcbus_write_key(&writer,"sourceVersion");
+	ipcbus_write_int(&writer,source_version);
+	ipcbus_write_key(&writer,"inputType");
+	ipcbus_write_int(&writer,input_type);
+	ipcbus_write_key(&writer,"inputCode");
+	ipcbus_write_int(&writer,input_code);
+	ipcbus_write_key(&writer,"inputValue");
+	ipcbus_write_int(&writer,input_value);
+	ipcbus_write_key(&writer,"timestampMs");
+	ipcbus_write_int(&writer,(int64_t)timestamp_ms);
+	ipcbus_write_key(&writer,"sequence");
+	ipcbus_write_int(&writer,(int64_t)sequence);
+	ipcbus_write_map_end(&writer);
+	return wm_call(path,"SendInput",&writer,NULL,WM_CLIENT_TIMEOUT_MS);
 }
 
 int gui_wm_client_ime_status(const char*path,gui_wm_ime_status*status){

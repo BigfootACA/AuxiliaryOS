@@ -126,6 +126,7 @@ static inline bool window_activity_accepts_input(enum window_activity_state stat
 #define WINDOW_EVENT_KEYBOARD_RESET     0x13U
 #define WINDOW_EVENT_GAMEPAD             0x14U
 #define WINDOW_EVENT_GAMEPAD_RESET       0x15U
+#define WINDOW_EVENT_DEVICE_INPUT       0x16U
 #define WINDOW_EVENT_POINTER_ENTER      0x20U
 #define WINDOW_EVENT_POINTER_LEAVE      0x21U
 #define WINDOW_EVENT_POINTER_MOTION     0x22U
@@ -276,7 +277,7 @@ enum window_accessibility_action{
 #define WINDOW_INPUT_SOURCE_TABLET         5U
 #define WINDOW_INPUT_SOURCE_BUTTONS        6U
 #define WINDOW_INPUT_SOURCE_REMOTE_CONTROL 7U
-#define WINDOW_INPUT_SOURCE_GAMEPAD       8U
+#define WINDOW_INPUT_SOURCE_GAMEPAD        8U
 
 #define WINDOW_INPUT_REGION_CLIENT        UINT32_C(0x00000001)
 #define WINDOW_INPUT_REGION_BORDER_LEFT   UINT32_C(0x00000002)

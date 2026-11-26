@@ -62,6 +62,13 @@ extern int gui_wm_client_send_key(const char*path,uint32_t window_id,uint32_t ke
 extern int gui_wm_client_choose_layout(
 	const char*path,uint32_t mode,uint32_t source_id,uint32_t target_id
 );
+/* Raw Linux gamepad/touch input for one window, including neutral and SYN values. */
+extern int gui_wm_client_send_input(
+	const char*path,uint32_t window_id,uint32_t source_kind,
+	uint16_t source_bustype,uint16_t source_vendor,uint16_t source_product,
+	uint16_t source_version,uint16_t input_type,uint16_t input_code,
+	int32_t input_value,uint64_t timestamp_ms,uint64_t sequence
+);
 typedef struct gui_wm_ime_status{
 	uint32_t window_id;
 	/* The on-screen keyboard should show. */

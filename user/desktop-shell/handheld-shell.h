@@ -24,6 +24,12 @@ typedef enum desktop_shell_handheld_action{
 	DESKTOP_SHELL_HANDHELD_ACTION_MENU,
 	DESKTOP_SHELL_HANDHELD_ACTION_PAUSE,
 	DESKTOP_SHELL_HANDHELD_ACTION_SUSPEND,
+	DESKTOP_SHELL_HANDHELD_ACTION_SHOULDER_LEFT,
+	DESKTOP_SHELL_HANDHELD_ACTION_SHOULDER_RIGHT,
+	DESKTOP_SHELL_HANDHELD_ACTION_TRIGGER_LEFT,
+	DESKTOP_SHELL_HANDHELD_ACTION_TRIGGER_RIGHT,
+	DESKTOP_SHELL_HANDHELD_ACTION_STICK_LEFT,
+	DESKTOP_SHELL_HANDHELD_ACTION_STICK_RIGHT,
 	DESKTOP_SHELL_HANDHELD_ACTION_ANALOG,
 }desktop_shell_handheld_action;
 
@@ -33,8 +39,17 @@ typedef enum desktop_shell_handheld_profile{
 	DESKTOP_SHELL_HANDHELD_PROFILE_PERFORMANCE,
 }desktop_shell_handheld_profile;
 
+typedef enum desktop_shell_handheld_route{
+	DESKTOP_SHELL_HANDHELD_ROUTE_DROP,
+	DESKTOP_SHELL_HANDHELD_ROUTE_SHELL,
+	DESKTOP_SHELL_HANDHELD_ROUTE_POINTER,
+	DESKTOP_SHELL_HANDHELD_ROUTE_WINDOW,
+}desktop_shell_handheld_route;
+
 typedef struct desktop_shell_handheld_event{
 	desktop_shell_handheld_action action;
+	uint16_t type;
+	uint16_t code;
 	int32_t value;
 	bool pressed;
 }desktop_shell_handheld_event;
@@ -44,14 +59,22 @@ typedef struct desktop_shell_handheld{
 	uint32_t height;
 	uint32_t input_generation;
 	uint32_t checkpoint_generation;
+	uint32_t saved_focus;
+	uint32_t saved_view;
+	uint32_t gesture_generation;
+	uint64_t input_sequence;
 	desktop_shell_handheld_phase phase;
 	desktop_shell_handheld_profile requested_profile;
 	desktop_shell_handheld_profile effective_profile;
 	bool touch_secondary;
+	bool controller_connected;
 }desktop_shell_handheld;
 
 typedef int(*desktop_shell_handheld_checkpoint_fn)(
 	void*opaque,uint32_t generation
+);
+typedef int(*desktop_shell_handheld_restore_fn)(
+	void*opaque,uint32_t generation,uint32_t focus,uint32_t view
 );
 
 extern int desktop_shell_handheld_init(
@@ -73,7 +96,24 @@ extern int desktop_shell_handheld_suspend(
 	desktop_shell_handheld*handheld,
 	desktop_shell_handheld_checkpoint_fn checkpoint,void*opaque
 );
-extern int desktop_shell_handheld_resume(desktop_shell_handheld*handheld);
+extern int desktop_shell_handheld_resume(
+	desktop_shell_handheld*handheld,
+	desktop_shell_handheld_restore_fn restore,void*opaque
+);
+extern int desktop_shell_handheld_save_context(
+	desktop_shell_handheld*handheld,uint32_t focus,uint32_t view
+);
+extern int desktop_shell_handheld_set_controller(
+	desktop_shell_handheld*handheld,bool connected
+);
+extern bool desktop_shell_handheld_shell_gestures_allowed(
+	const desktop_shell_handheld*handheld,bool app_focused
+);
+extern int desktop_shell_handheld_route_input(
+	desktop_shell_handheld*handheld,uint16_t type,uint16_t code,int32_t value,
+	bool controller,bool touch,bool app_focused,
+	desktop_shell_handheld_route*route,desktop_shell_handheld_event*event
+);
 extern int desktop_shell_handheld_set_profile(
 	desktop_shell_handheld*handheld,
 	desktop_shell_handheld_profile requested,

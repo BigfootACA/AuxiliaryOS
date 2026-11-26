@@ -90,6 +90,9 @@ void wm_state_note_activity(
 	 */
 	touch=state->touch_typing;
 	if(event->type==WINDOW_EVENT_TOUCH_DOWN)touch=true;
+	else if(event->type==WINDOW_EVENT_DEVICE_INPUT&&
+		event->input.source_kind==WINDOW_INPUT_SOURCE_TOUCHSCREEN&&
+		gui_window_event_is_activity(event))touch=true;
 	else if(event->input.input_value&&(
 		(event->type==WINDOW_EVENT_KEYBOARD_KEY&&event->input.source_kind==WINDOW_INPUT_SOURCE_KEYBOARD)||
 		event->type==WINDOW_EVENT_POINTER_BUTTON
@@ -3184,6 +3187,51 @@ static int32_t wm_on_choose_layout(
 	return 0;
 }
 
+static int32_t wm_on_send_input(
+	int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata
+){
+	wm_state*state=userdata;
+	gui_window_manager_status status;
+	struct window_event activity={
+		.type=WINDOW_EVENT_DEVICE_INPUT,
+		.flags=WINDOW_EVENT_GLOBAL,
+	};
+	uint32_t id,kind,bustype,vendor,product,version,type,code;
+	int64_t value,timestamp,sequence;
+	(void)bus;
+	if(wm_bus_window(message,&id)<0||
+		wm_bus_number(message,"sourceKind",WINDOW_INPUT_SOURCE_GAMEPAD,&kind)<0||
+		wm_bus_number(message,"sourceBustype",UINT16_MAX,&bustype)<0||
+		wm_bus_number(message,"sourceVendor",UINT16_MAX,&vendor)<0||
+		wm_bus_number(message,"sourceProduct",UINT16_MAX,&product)<0||
+		wm_bus_number(message,"sourceVersion",UINT16_MAX,&version)<0||
+		wm_bus_number(message,"inputType",EV_MAX,&type)<0||
+		wm_bus_number(message,"inputCode",UINT16_MAX,&code)<0||
+		!ipcbus_view_int(ipcbus_view_get(message->value,"inputValue"),&value)||
+		value<INT32_MIN||value>INT32_MAX||
+		!ipcbus_view_int(ipcbus_view_get(message->value,"timestampMs"),&timestamp)||
+		timestamp<0||
+		!ipcbus_view_int(ipcbus_view_get(message->value,"sequence"),&sequence)||
+		sequence<0)return wm_bus_error(call,EINVAL);
+	if(kind!=WINDOW_INPUT_SOURCE_GAMEPAD&&
+		kind!=WINDOW_INPUT_SOURCE_TOUCHSCREEN)return wm_bus_error(call,EINVAL);
+	if(gui_window_client_manager_status(&state->manager,&status)<0)
+		return wm_bus_error(call,errno);
+	if(status.focused_id!=id)return wm_bus_error(call,EACCES);
+	if(gui_window_client_manager_send_input(
+		&state->manager,id,kind,(uint16_t)bustype,(uint16_t)vendor,
+		(uint16_t)product,(uint16_t)version,(uint16_t)type,(uint16_t)code,
+		(int32_t)value,(uint64_t)timestamp,(uint64_t)sequence,++state->cookie
+	)<0)return wm_bus_error(call,errno);
+	activity.input.timestamp_ms=(uint64_t)timestamp;
+	activity.input.source_kind=kind;
+	activity.input.input_type=(uint16_t)type;
+	activity.input.input_code=(uint16_t)code;
+	activity.input.input_value=(int32_t)value;
+	wm_state_note_activity(state,&activity);
+	return 0;
+}
+
 static void wm_bus_activity(ipcbus_writer*writer,const wm_state*state){
 	ipcbus_writer_init(writer,NULL,0);
 	ipcbus_write_map_begin(writer);
@@ -3337,6 +3385,7 @@ static int wm_bus_open(wm_state*state){
 		{"InjectKey",wm_on_inject_key},
 		{"SendKey",wm_on_send_key},
 		{"ChooseLayout",wm_on_choose_layout},
+		{"SendInput",wm_on_send_input},
 		{"Snapshot",wm_on_snapshot},
 		{"Screenshot",wm_on_screenshot},
 		{"Icon",wm_on_icon},

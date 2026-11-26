@@ -39,6 +39,7 @@ enum window_seat_event_type{
 	WINDOW_SEAT_EVENT_TOUCH_MOTION,
 	WINDOW_SEAT_EVENT_TOUCH_UP,
 	WINDOW_SEAT_EVENT_TOUCH_CANCEL,
+	WINDOW_SEAT_EVENT_DEVICE_INPUT,
 	/* A private manager stream; never translated to an application event. */
 	WINDOW_SEAT_EVENT_GESTURE,
 };
@@ -72,7 +73,7 @@ struct window_seat_event{
 	input_id source_id;
 	uint64_t source_instance;
 	window_info target;
-	input_device_kind source_kind;
+	uint32_t source_kind;
 	int64_t global_x;
 	int64_t global_y;
 	int64_t local_x;
@@ -96,6 +97,7 @@ struct window_seat_event{
 	uint32_t gesture_contact_type;
 	bool has_source;
 	bool has_target;
+	bool target_only;
 };
 
 struct window_seat_state{
@@ -150,6 +152,10 @@ extern int window_seat_gesture_manager_overflow(
 	window_seat*seat,const window_seat_gesture_owner*owner
 );
 extern int window_seat_inject_key(window_seat*seat,uint32_t keycode,bool pressed);
+extern int window_seat_inject_device_input(
+	window_seat*seat,window*target,const input_event_data*input,
+	uint32_t source_kind,const input_id*source_id
+);
 /* TOUCH_CANCEL for every touch on win, whose rest then goes nowhere. */
 extern int window_seat_cancel_touches(window_seat*seat,window*win);
 extern int window_seat_set_pointer_position(window_seat*seat,int64_t x,int64_t y);

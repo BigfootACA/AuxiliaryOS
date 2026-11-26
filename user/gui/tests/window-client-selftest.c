@@ -561,6 +561,21 @@ static void test_manager(gui_window_client*client){
 		"border is sent");
 	check(gui_window_client_manager_inject_key(client,17,KEY_A,true,57)==0&&
 		!strcmp(arg_string("action"),"injectKey")&&arg_int("code")==KEY_A&&arg_int("pressed")==1,"keys are injected");
+	check(gui_window_client_manager_send_input(
+		client,17,WINDOW_INPUT_SOURCE_GAMEPAD,3,0x1234,0x5678,1,
+		EV_KEY,BTN_TL,2,1234,9,58
+	)==0&&!strcmp(arg_string("action"),"injectInput")&&
+		arg_int("sourceKind")==WINDOW_INPUT_SOURCE_GAMEPAD&&
+		arg_int("sourceVendor")==0x1234&&arg_int("sourceProduct")==0x5678&&
+		arg_int("inputType")==EV_KEY&&arg_int("inputCode")==BTN_TL&&
+		arg_int("inputValue")==2&&arg_int("timestampMs")==1234&&
+		arg_int("sequence")==9,
+		"targeted controller input preserves Linux identity, repeat and ordering");
+	errno=0;
+	check(gui_window_client_manager_send_input(
+		client,17,WINDOW_INPUT_SOURCE_GAMEPAD,3,0,0,0,EV_KEY,BTN_TL,3,1234,10,59
+	)<0&&errno==EINVAL,
+		"invalid Linux key values cannot enter the window input channel");
 	check(gui_window_client_manager_close_window(client,17)==0&&!strcmp(arg_string("action"),"close"),
 		"close is sent");
 	check(gui_window_client_manager_snapshot(
@@ -659,6 +674,35 @@ static void test_events(gui_window_client*client){
 		gui_window_client_next_event(client,&event)==1&&event.input.input_code==KEY_LEFTALT&&
 		gui_window_client_next_event(client,&event)==1&&event.input.input_code==KEY_TAB&&
 		gui_window_client_next_event(client,&event)==0,"Alt+Tab is the manager's and never reaches the window");
+	{
+		struct window_event raw[]={
+			{
+				.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_DEVICE_INPUT,
+				.flags=WINDOW_EVENT_HAS_SOURCE,
+				.input={.timestamp_ms=200,.sequence=41,
+					.source_kind=WINDOW_INPUT_SOURCE_GAMEPAD,
+					.source_bustype=3,.source_vendor=0x1234,.source_product=0x5678,
+					.input_type=EV_KEY,.input_code=BTN_TL,.input_value=2},
+			},
+			{
+				.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_DEVICE_INPUT,
+				.flags=WINDOW_EVENT_HAS_SOURCE,
+				.input={.timestamp_ms=201,.sequence=42,
+					.source_kind=WINDOW_INPUT_SOURCE_GAMEPAD,
+					.input_type=EV_SYN,.input_code=SYN_REPORT},
+			},
+		};
+		window_fake_events(&test.output,raw,sizeof(raw)/sizeof(raw[0]));
+		check(gui_window_client_next_event(client,&event)==1&&
+			event.type==WINDOW_EVENT_DEVICE_INPUT&&
+			event.input.input_type==EV_KEY&&event.input.input_code==BTN_TL&&
+			event.input.input_value==2&&event.input.sequence==41&&
+			event.input.source_vendor==0x1234&&
+			gui_window_client_next_event(client,&event)==1&&
+			event.input.input_type==EV_SYN&&event.input.input_code==SYN_REPORT&&
+			event.input.sequence==42,
+			"the focused window keeps raw controller identity and SYN frame order");
+	}
 	window_fake_events(&test.output,&(struct window_event){
 		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_CONFIGURE,
 	},1);

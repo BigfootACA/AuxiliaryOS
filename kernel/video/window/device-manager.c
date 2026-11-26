@@ -16,7 +16,8 @@
  *   ManagerAction {action, id, cookie?, ...}: activate {desktop?}, move {x,
  *                              y, defer?}, resize {width, height}, setDesktop
  *                              {desktop}, focus {desktop}, raise, lower, setVisible {visible},
- *                              close, injectKey {code, pressed}, setBorder
+ *                              close, injectKey {code, pressed}, injectInput
+ *                              {source, Linux type/code/value, timestamp, sequence}, setBorder
  *                              {width, argb}
  *   ManagerSnapshot {id, width, height, format, generation?, pixels}
  *                              {stride, copied, frame, generation}: the window
@@ -37,6 +38,7 @@
 #include<stdbool.h>
 #include<stdlib.h>
 #include<string.h>
+#include<linux/input-event-codes.h>
 #include<sys/window.h>
 #include<kernel/interaction/display/display.h>
 #include<kernel/interaction/input/input.h>
@@ -594,6 +596,8 @@ static int window_manager_flag(window_request*request,const char*key,bool*value)
 static int window_manager_perform(window_request*request,window_client*target,const char*action,uint64_t cookie){
 	uint32_t width,height,value;
 	int64_t x,y;
+	int64_t input_value;
+	uint64_t timestamp,sequence;
 	bool flag;
 	int r;
 	if(!strcmp(action,"activate")||!strcmp(action,"focus")){
@@ -648,6 +652,42 @@ static int window_manager_perform(window_request*request,window_client*target,co
 			(r=window_arg_require(window_arg_bool(request,"pressed",&flag))))return r;
 		if(!target->device||!target->device->seat)RET(ENODEV);
 		return window_seat_inject_key(target->device->seat,value,flag);
+	}
+	if(!strcmp(action,"injectInput")){
+		uint32_t source_kind,bustype,vendor,product,version,type,code;
+		input_id source_id;
+		input_event_data input;
+		if((r=window_arg_require(window_arg_u32(request,"sourceKind",&source_kind)))||
+			(r=window_arg_require(window_arg_u32(request,"sourceBustype",&bustype)))||
+			(r=window_arg_require(window_arg_u32(request,"sourceVendor",&vendor)))||
+			(r=window_arg_require(window_arg_u32(request,"sourceProduct",&product)))||
+			(r=window_arg_require(window_arg_u32(request,"sourceVersion",&version)))||
+			(r=window_arg_require(window_arg_u32(request,"inputType",&type)))||
+			(r=window_arg_require(window_arg_u32(request,"inputCode",&code)))||
+			(r=window_arg_require(window_arg_int(request,"inputValue",&input_value)))||
+			(r=window_arg_uint(request,"timestampMs",INT64_MAX,&timestamp))||
+			(r=window_arg_uint(request,"sequence",INT64_MAX,&sequence)))return r;
+		if((source_kind!=WINDOW_INPUT_SOURCE_GAMEPAD&&
+			source_kind!=WINDOW_INPUT_SOURCE_TOUCHSCREEN)||
+			bustype>UINT16_MAX||vendor>UINT16_MAX||product>UINT16_MAX||
+			version>UINT16_MAX||input_value<INT32_MIN||input_value>INT32_MAX||
+			!sequence)RET(EINVAL);
+		if((type==EV_SYN&&(code>SYN_MAX||input_value))||
+			(type==EV_KEY&&(code>KEY_MAX||input_value<0||input_value>2))||
+			(type==EV_ABS&&code>ABS_MAX)||
+			(type!=EV_SYN&&type!=EV_KEY&&type!=EV_ABS))RET(EINVAL);
+		if(!target->device||!target->device->seat)RET(ENODEV);
+		source_id=(input_id){
+			.bustype=(uint16_t)bustype,.vendor=(uint16_t)vendor,
+			.product=(uint16_t)product,.version=(uint16_t)version,
+		};
+		input=(input_event_data){
+			.timestamp_ms=timestamp,.sequence=sequence,.type=(uint16_t)type,
+			.code=(uint16_t)code,.value=(int32_t)input_value,
+		};
+		return window_seat_inject_device_input(
+			target->device->seat,target->win,&input,source_kind,&source_id
+		);
 	}
 	if(!strcmp(action,"cancelTouches")){
 		if(!target->device||!target->device->seat)RET(ENODEV);
@@ -721,7 +761,7 @@ int window_method_manager_action(window_request*request){
 		window_info before,after;
 		bool have_before=window_get_info(target->win,&before)==0;
 		r=window_manager_perform(request,target,action,cookie);
-		if(!r&&strcmp(action,"close")&&strcmp(action,"injectKey")){
+		if(!r&&strcmp(action,"close")&&strcmp(action,"injectKey")&&strcmp(action,"injectInput")){
 			bool changed=true,passive=window_ignores_input(target->win);
 			bool have_after=window_get_info(target->win,&after)==0;
 			if(have_before&&have_after)

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include<gui/activity.h>
+#include<linux/input-event-codes.h>
 #include<stdio.h>
 
 static unsigned failures;
@@ -39,6 +40,19 @@ static void test_event_classification(void){
 	check(gui_window_event_is_activity(&event)&&
 		gui_window_event_activity_ms(&event)==0,
 		"accessibility actions use their receiver's monotonic clock");
+	event=(struct window_event){
+		.type=WINDOW_EVENT_DEVICE_INPUT,
+		.input={.timestamp_ms=456,.source_kind=WINDOW_INPUT_SOURCE_GAMEPAD,
+			.input_type=EV_KEY,.input_code=BTN_TL,.input_value=2},
+	};
+	check(gui_window_event_is_activity(&event)&&
+		gui_window_event_activity_ms(&event)==456,
+		"controller repeats keep their targeted input timestamp");
+	event.input.input_type=EV_SYN;
+	event.input.input_code=SYN_REPORT;
+	event.input.input_value=0;
+	check(!gui_window_event_is_activity(&event),
+		"SYN_REPORT preserves packet order without extending idle time");
 }
 
 static void test_non_activity_events(void){

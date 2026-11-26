@@ -412,6 +412,30 @@ void test_window_device_input(void){
 		other->events[other->event_tail].input.input_code==KEY_A,
 		"unfocused keyboard keys reach only the manager global-input stream"
 	);
+	target->event_tail=target->event_count=0;
+	other->event_tail=other->event_count=0;
+	source.type=WINDOW_SEAT_EVENT_DEVICE_INPUT;
+	source.source_kind=WINDOW_INPUT_SOURCE_GAMEPAD;
+	source.input=(input_event_data){
+		.timestamp_ms=4321,.sequence=91,.type=EV_KEY,.code=0x138,.value=2,
+	};
+	source.target_only=true;
+	window_device_seat_event(NULL,&source,&windowdev);
+	check(
+		target->event_count==1&&other->event_count==0&&
+		target->events[target->event_tail].type==WINDOW_EVENT_DEVICE_INPUT&&
+		(target->events[target->event_tail].flags&WINDOW_EVENT_HAS_SOURCE)&&
+		(target->events[target->event_tail].flags&WINDOW_EVENT_HAS_TARGET)&&
+		!(target->events[target->event_tail].flags&WINDOW_EVENT_GLOBAL)&&
+		target->events[target->event_tail].input.source_kind==
+			WINDOW_INPUT_SOURCE_GAMEPAD&&
+		target->events[target->event_tail].input.input_code==0x138&&
+		target->events[target->event_tail].input.input_value==2&&
+		target->events[target->event_tail].input.sequence==91,
+		"raw gamepad input reaches its focused window without a global replay"
+	);
+	target->event_tail=target->event_count=0;
+	source.target_only=false;
 	source.has_target=true;
 	windowdev.manager=NULL;
 	other->manager=false;
