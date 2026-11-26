@@ -245,8 +245,11 @@ int display_dp_mst_enable(struct display_dp_mst *mst, bool required)
 	if (!error)
 		error = mst_transaction(mst, &mst->root.route, &request, 1,
 					false, &reply);
-	if (error && !mst_write_byte(mst, MST_CONTROL, 0))
+	if (error) {
+		/* Initialization is incomplete even when the rollback is ambiguous. */
+		(void)mst_write_byte(mst, MST_CONTROL, 0);
 		mst->enabled = false;
+	}
 out:
 	mutex_unlock(&mst->lock);
 	return error;

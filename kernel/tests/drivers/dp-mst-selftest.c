@@ -35,6 +35,7 @@ struct mst_fixture {
 	bool reject_removal;
 	bool fail_table_clear;
 	bool fail_table_prepare;
+	bool fail_disable;
 	bool fail_act;
 	bool corrupt_reply;
 	bool invalid;
@@ -227,8 +228,11 @@ static int fixture_transfer(display_dp_aux *aux, uint8_t request,
 	}
 	if (request != DISPLAY_DP_AUX_NATIVE_WRITE)
 		return -EINVAL;
-	if (address == 0x111 && length == 1)
+	if (address == 0x111 && length == 1) {
+		if (data[0] == 0 && fixture->fail_disable)
+			return -ETIMEDOUT;
 		fixture->enabled = data[0] != 0;
+	}
 	else if (address == 0x2c0 && length == 1) {
 		if (data[0] != 1)
 			return -EPROTO;
@@ -1021,6 +1025,17 @@ static int mst_selftest(void)
 	check(!display_dp_mst_disable(&fixture->mst) && !fixture->enabled,
 	      "retire the required topology without MSTM_CAP");
 	fixture->no_mst_cap = false;
+	fixture->reply_timeouts = 32;
+	fixture->fail_disable = true;
+	check(display_dp_mst_enable(&fixture->mst, false) == ETIMEDOUT &&
+	      !fixture->mst.enabled && fixture->enabled,
+	      "do not retain enabled state after an unrolled initialization failure");
+	fixture->reply_timeouts = 0;
+	fixture->fail_disable = false;
+	check(!display_dp_mst_enable(&fixture->mst, false) && fixture->mst.enabled,
+	      "retry MST initialization after the branch becomes reachable");
+	check(!display_dp_mst_disable(&fixture->mst) && !fixture->enabled,
+	      "retire the retried MST initialization");
 	check(!display_dp_mst_enable(&fixture->mst, false) && fixture->enabled,
 	      "enable MST and clear the real branch payload table");
 	check(!display_dp_mst_discover(&fixture->mst) &&
