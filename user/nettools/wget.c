@@ -1293,7 +1293,7 @@ static int wget_sync_directory(const wget_target*target){
 
 static int wget_read_resume(const wget_target*target,const wget_url*url,
 	const wget_options*options,uint64_t*offset,uint64_t*total,char**etag,
-	char**last_modified,bool*checkpoint_validated){
+	char**last_modified,bool*checkpoint_validated,bool*checkpoint_owned){
 	char*sidecar=NULL,*part=NULL,*key=NULL,*content=NULL,*actual=NULL;
 	char*line[6]={0};
 	struct stat info,side_info;
@@ -1303,12 +1303,18 @@ static int wget_read_resume(const wget_target*target,const wget_url*url,
 	if(total)*total=0;
 	if(etag)*etag=NULL;
 	if(last_modified)*last_modified=NULL;
+	if(checkpoint_owned)*checkpoint_owned=false;
 	if(!options->continue_download||!target||target->dirfd<0||
 		!offset||!total||!etag||!last_modified)return 0;
 	if(wget_target_name(target,".part",&part)<0||
 		wget_target_name(target,".etag",&sidecar)<0||wget_url_key(url,&key)<0)goto done;
 	if(wget_stat_regular(target,part,&info)<0){
-		if(errno==ENOENT){result=0;goto done;}
+		if(errno==ENOENT){
+			struct stat side_info;
+			if(wget_stat_regular(target,sidecar,&side_info)<0&&errno==ENOENT&&
+				checkpoint_owned)*checkpoint_owned=true;
+			result=0;goto done;
+		}
 		goto done;
 	}
 	if(info.st_size<=0){
@@ -1353,6 +1359,7 @@ static int wget_read_resume(const wget_target*target,const wget_url*url,
 	*last_modified=!strcmp(line[4],"-")?NULL:strdup(line[4]);
 	if(!*etag||(!strcmp(line[4],"-")?false:!*last_modified)){result=-1;goto done;}
 	if(checkpoint_validated)*checkpoint_validated=true;
+	if(checkpoint_owned)*checkpoint_owned=true;
 	result=0;
 	goto done;
 	invalid_resume:
@@ -1477,7 +1484,7 @@ static int wget_fetch(
 	wget_url url={0};
 	unsigned followed=0;
 	bool send_post=options->post_body!=NULL,retried_range=false,force_from_zero=false;
-	bool checkpoint_validated=false;
+	bool checkpoint_validated=false,checkpoint_owned=false;
 	uint64_t attempt_deadline=http_now_ms()+WGET_ATTEMPT_DEFAULT;
 	if(!strncasecmp(text,"ftp://",6)){
 		errno=EOPNOTSUPP;
@@ -1492,7 +1499,7 @@ static int wget_fetch(
 		wget_response response={0};
 		char*filename=NULL,*etag=NULL,*last_modified=NULL,*temporary=NULL,*digest=NULL;
 		uint64_t resume_offset=0,resume_total=0;
-		bool resume_validated=false;
+		bool resume_validated=false,resume_owned=false;
 		int output=-1,result=1;
 		bool close_output=false,keep_temporary=false;
 		http_options transport={
@@ -1516,10 +1523,12 @@ static int wget_fetch(
 			}
 			if(wget_target_open(filename,&target)<0){net_perror(filename);goto iteration_done;}
 			if(!send_post&&wget_read_resume(&target,&url,options,&resume_offset,
-				&resume_total,&etag,&last_modified,&resume_validated)<0){
+				&resume_total,&etag,&last_modified,&resume_validated,
+				&resume_owned)<0){
 				net_perror("resume metadata");goto iteration_done;
 			}
 			checkpoint_validated|=resume_validated;
+			checkpoint_owned|=resume_owned;
 			if(force_from_zero){
 				resume_offset=0,resume_total=0;free(etag),etag=NULL;
 				free(last_modified),last_modified=NULL;
@@ -1558,7 +1567,7 @@ static int wget_fetch(
 			http_connection_close(&connection);
 				free(reader),http_response_free(&response),free(filename),free(etag),
 					free(last_modified),wget_target_free(&target);
-			checkpoint_validated=false;
+			checkpoint_validated=false,checkpoint_owned=false;
 			wget_url_free(&url),url=redirect;
 			if(redirect_status==301||redirect_status==302||redirect_status==303)send_post=false;
 			retried_range=false;
@@ -1613,8 +1622,8 @@ static int wget_fetch(
 					info.st_size>0&&(uint64_t)info.st_size<expected&&
 					wget_hash_file(&target,temporary,(uint64_t)info.st_size,&digest)==0&&
 					wget_target_name(&target,".part",&part)==0){
-					if(wget_store_resume(&target,&url,&response,expected,
-						(uint64_t)info.st_size,digest)==0){
+						if(checkpoint_owned&&wget_store_resume(&target,&url,&response,expected,
+							(uint64_t)info.st_size,digest)==0){
 						checkpoint_validated=true;
 						if(renameat(target.dirfd,temporary,target.dirfd,part)==0&&
 							wget_sync_directory(&target)==0)
@@ -1636,7 +1645,7 @@ static int wget_fetch(
 			}else if(renameat2(target.dirfd,temporary,target.dirfd,target.name,
 				RENAME_NOREPLACE)<0||wget_sync_directory(&target)<0){
 				net_perror("publish");result=1;
-			}else if(options->continue_download&&checkpoint_validated){
+			}else if(options->continue_download&&checkpoint_owned){
 				if(unlinkat(target.dirfd,part,0)<0&&errno!=ENOENT){
 					net_perror("resume metadata");result=1;
 				}else if(wget_remove_sidecar(&target)<0&&errno!=ENOENT){
