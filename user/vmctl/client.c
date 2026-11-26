@@ -446,7 +446,7 @@ static int create_command(struct vmctl_context *context, int argc, char **argv)
 	int option;
 
 	if (argc < 2)
-		return invalid("usage: vmctl create NAME KERNEL [OPTIONS]");
+		return invalid("usage: vmctl create NAME KERNEL [CREATE_OPTIONS]");
 	name = argv[0];
 	kernel_path = argv[1];
 	for (option = 2; option < argc; option++) {
@@ -682,14 +682,6 @@ static int control_command(struct vmctl_context *context, const char *method,
 		return VMCTL_EXIT_GONE;
 	if (error)
 		return fail(method, error);
-	if (context->json)
-		print_result(context, result.value);
-	else {
-		const char *operation = ipcbus_view_string(ipcbus_view_get(
-									result.value, "operation"), NULL);
-		if (operation)
-			printf("%s\n", operation);
-	}
 	if (!error) {
 		const char *operation = ipcbus_view_string(ipcbus_view_get(
 									result.value, "operation"), NULL);
@@ -705,6 +697,10 @@ static int control_command(struct vmctl_context *context, const char *method,
 			ipcbus_result_release(context->bus, &result);
 			return wait_error;
 		}
+		if (context->json)
+			print_result(context, result.value);
+		else if (operation)
+			printf("%s\n", operation);
 	}
 	ipcbus_result_release(context->bus, &result);
 	return 0;
@@ -770,7 +766,7 @@ static int console_command(struct vmctl_context *context, int argc, char **argv)
 	if (context->json)
 		return invalid("--json cannot be used with console");
 	if (argc != 1)
-		return invalid("usage: vmctl console INSTANCE");
+		return invalid("usage: vmctl console INSTANCE|PATH");
 	error = vm_path(context, argv[0], path, sizeof(path), &instance);
 	if (error)
 		return fail("invalid VM instance", error);
