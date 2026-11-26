@@ -168,6 +168,93 @@ VALID_GROUPS="$VALID_GROUPS vmmgrd"
 VALID_GROUPS="$VALID_GROUPS gesture"
 VALID_GROUPS="$VALID_GROUPS gesture2"
 VALID_GROUPS="$VALID_GROUPS fd-flags"
+VALID_GROUPS="$VALID_GROUPS bare-smp1 bare-smp4"
+GROUP_CASES=()
+KNOWN_CASE_NAMES='all-kernel-smp1 all-smp1 all-smp4 efi-net nomap-smp1 nomap-smp4
+arm64-register-smp1 arm64-register-smp4 arm64-register-no-pmu arm64-pan
+arm64-pan-feat0 gunyah-smp4 gunyah-rpc-smp4 gunyah-backend-smp4 gunyah-vmm-model
+gunyah-kvm-isolation riscv-task-irq-smp1 riscv-task-irq-smp4 smccc-smp1 smccc-smp4
+irq-action-race-smp1 irq-action-race-smp4 dvfs-smp1 dvfs-smp4 virtio-gpu ramfb
+video-memory panic-before-timer fork-stress fileio private-file-access busctl-scale
+compress-user image-user compress-kernel compress-initramfs adb-reboot kconf
+esysmgr fuse confd nettools-smp2 nettools httpd sh script dlopen gui-lvgl
+gui-accessibility ff-focus-buttons gui-gfx2d settings bluetooth-backend regedit
+bcdedit hive-parsing registry-editor window-manager boot-config bare-smp1 bare-smp4
+memtest memtestdbg uefi uefi-smp4 bootmgrd-startup bootmgrd-selftest
+bootmgrd-writer'
+KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES gui-window-client gui-app-host ff-stopped-draw
+anr-ui-progress efi-nv-smp1 efi-el1-vhe-smp4"
+
+case_group(){
+	local name="$1"
+	case "$name" in
+		all-smp1|all-kernel-smp1|bootmem|initrd|bare|user|socket|init|drivers|fat|ext) echo all-smp1;;
+		exec|fd|signal|pipe|mmap|mm|logger) echo all-smp1;;
+		all-smp4|sched|serial) echo all-smp4;;
+		memtest|memtestdbg) echo memtest;;
+		multiuser-catalog) echo multiuser;;
+		dmabuf-smp*) echo dmabuf;;
+		wallpaperd|wallpaper-shell) echo wallpaper;;
+		gui-shell-prefs) echo settings;;
+		*) echo "$name";;
+	esac
+}
+
+case_groups(){
+	local name="$1" group
+	group=$(case_group "$name")
+	for group in $group;do
+		printf '%s\n' "$group"
+	done
+	case "$name" in
+		all-kernel-smp1)printf '%s\n' all-kernel;;
+		multiuser-catalog)printf '%s\n' multiuser;;
+		dmabuf-smp*)printf '%s\n' dmabuf;;
+		wallpaperd|wallpaper-shell)printf '%s\n' wallpaper;;
+		gui-shell-prefs)printf '%s\n' settings;;
+		nettools-smp2|nettools)printf '%s\n' nettools;;
+		arm64-mitigation-*)printf '%s\n' arm64-mitigation;;
+		arm64-register-*)printf '%s\n' arm64-register;;
+		nomap-smp*|nomap)printf '%s\n' nomap;;
+		fork-stress)printf '%s\n' fork;;
+		gunyah-rpc-smp4|gunyah-backend-smp4|gunyah-smp4)
+			printf '%s\n' gunyah;;
+		gunyah-vmm-model|gunyah-kvm-isolation)
+			printf '%s\n' gunyah;;
+		riscv-task-irq-*)printf '%s\n' riscv-task-irq;;
+		smccc-smp*)printf '%s\n' smccc;;
+		irq-action-race-*)printf '%s\n' irq-action-race;;
+		dvfs-smp*|dvfs)printf '%s\n' dvfs;;
+		image-user|image)printf '%s\n' image;;
+		compress-user|compress-kernel|compress-initramfs|compress)printf '%s\n' compress;;
+		memtestdbg|memtest)printf '%s\n' memtest;;
+		uefi-smp4|uefi)printf '%s\n' uefi;;
+		bare-smp1|bare-smp4|bare)printf '%s\n' bare;;
+		boot-config|boot)printf '%s\n' boot;;
+		panic-before-timer|panic)printf '%s\n' panic;;
+		product-programs|product)printf '%s\n' product;;
+		private-file-access|private)printf '%s\n' private;;
+		busctl-scale|busctl)printf '%s\n' busctl;;
+		adb-reboot|adb)printf '%s\n' adb;;
+		virtio-gpu|virtio)printf '%s\n' virtio;;
+		video-memory|video)printf '%s\n' video;;
+		hive-parsing|hive)printf '%s\n' hive;;
+		registry-editor|registry)printf '%s\n' registry;;
+		window-manager|window)printf '%s\n' window;;
+		ff-focus-buttons|ff)printf '%s\n' ff;;
+		gui-lvgl|gui-accessibility|gui-gfx2d|gui)printf '%s\n' gui;;
+		bootmgrd-startup|bootmgrd-selftest|bootmgrd-writer|bootmgrd)printf '%s\n' bootmgrd;;
+		arm64-pan|arm64-pan-feat0|arm64)printf '%s\n' arm64;;
+	esac
+	case "$name" in
+		ff-stopped-draw|ff-idle-wakeups)printf '%s\n' activity-lifecycle;;
+		ff-focus-buttons)printf '%s\n' gui;;
+	esac
+	for group in $VALID_GROUPS;do
+		case "$name" in "$group"-*)printf '%s\n' "$group";; esac
+	done
+}
+
 VALID_GROUPS="$VALID_GROUPS qcom-dsi"
 VALID_GROUPS="$VALID_GROUPS geni-spi-dma"
 VALID_GROUPS="$VALID_GROUPS splitwin"
@@ -175,12 +262,11 @@ VALID_GROUPS="$VALID_GROUPS task-misc"
 VALID_GROUPS="$VALID_GROUPS qcom-qmp-ufs"
 
 validate_group_registry(){
-	local name base group found
+	local name base
 	while IFS= read -r name;do
+		[ -n "$name" ]||continue
 		case "$name" in
 			'$@'|'$profile')continue;;
-		esac
-		case "$name" in
 			*'(){')continue;;
 		esac
 		base="${name%%\$*}"
@@ -217,20 +303,36 @@ validate_group_registry(){
 validate_group_registry
 
 RUN_GROUP_LIST=()
+GROUP_SELECTIONS=()
+if [ -n "${RUN_TEST_GROUPS+x}" ]&&[ -z "$RUN_TEST_GROUPS" ];then
+	echo "requested test selection is empty" >&2
+	exit 2
+fi
 OLDIFS=$IFS
 IFS=', '
 for RUN_GROUP in ${RUN_TEST_GROUPS:-all};do
+	[ -n "$RUN_GROUP" ]||{
+		echo "requested test selection is empty" >&2
+		exit 2
+	}
 	IFS=$OLDIFS
 	case " $VALID_GROUPS " in
-		*" $RUN_GROUP "*) RUN_GROUP_LIST+=("$RUN_GROUP");;
+		*" $RUN_GROUP "*) RUN_GROUP_LIST+=("$RUN_GROUP");GROUP_SELECTIONS+=("$RUN_GROUP");;
 		*) echo "unknown test group: $RUN_GROUP; valid groups: $VALID_GROUPS" >&2; exit 2;;
 	esac
 done
 IFS=$OLDIFS
+if [ "${#RUN_GROUP_LIST[@]}" = 0 ];then
+	echo "requested test selection is empty" >&2
+	exit 2
+fi
 
 TESTS=0
 FAILURES=0
 CASE_REGISTRY=()
+SELECTED_CASES=()
+EXECUTED_CASES=()
+CASE_LOGS=()
 
 TESTS=$((TESTS+1))
 if [ "$(printf 'XFAIL: expected\nFAIL: actual\n'|grep -cE "$FAILURE_LABEL_PATTERN")" = 1 ];then
@@ -256,49 +358,18 @@ run_background(){
 }
 
 register_case(){
-	local name="$1" group case_group
+	local name="$1" group group_name
 	case "$name" in
-		''|*[!A-Za-z0-9._-]*) echo "invalid test case name: $name" >&2; exit 2;;
+			''|*[!A-Za-z0-9._-]*) echo "invalid test case name: $name" >&2; exit 2;;
 	esac
+	case_is_registered "$name"||case_is_registered "$(case_group "$name")"||{
+		echo "test case '$name' has no entry in VALID_GROUPS" >&2
+		exit 2
+	}
 	CASE_REGISTRY+=("$name")
-	case "$name" in
-		all-smp1|initrd|bare|user|socket|init|drivers|fat|ext) case_group=all-smp1;;
-		exec|fd|signal|pipe|mmap|mm|logger) case_group=all-smp1;;
-		all-smp4|sched|serial) case_group=all-smp4;;
-		*) case_group="$name";;
-	esac
-	case "$name" in
-		memtestdbg) case_group=memtest;;
-		uefi-smp4) case_group=uefi;;
-		gunyah-rpc-smp4|gunyah-backend-smp4) case_group=gunyah;;
-		dvfs-smp1|dvfs-smp4) case_group=dvfs;;
-		ufs-write-smp1|ufs-write-persist-smp1|ufs-write-bench-smp1|ufs-write-lun-smp1) case_group=ufs-write;;
-		image-user) case_group=image;;
-		wallpaperd) case_group=wallpaper;;
-		gui-shell-prefs) case_group=settings;;
-		crypto-user) case_group=crypto;;
-		compress-user|compress-kernel|compress-initramfs) case_group=compress;;
-	esac
-	for group in "${RUN_GROUP_LIST[@]}";do
-		if [ "$group" = all ];then
-			continue
-		fi
-		if [ "$case_group" = "$group" ];then
-			return
-		fi
-		case "$name" in
-			"$group"-*)return;;
-		esac
-	done
-	for group in $VALID_GROUPS;do
-		case "$name" in
-			memtestdbg) [ "$group" = memtest ]&&return;;
-			wallpaperd|wallpaper-shell) [ "$group" = wallpaper ]&&return;;
-			"$group"|"$group"-*)return;;
-		esac
-	done
-	echo "test case '$name' has no entry in VALID_GROUPS" >&2
-	exit 2
+	group_runs_case "$name"||return 0
+	[ -n "${RUN_GROUP_LIST[*]:-}" ]||return 0
+	SELECTED_CASES+=("$name")
 }
 
 group_selected(){
@@ -322,9 +393,13 @@ expected_atomic_sleep_warnings(){
 }
 
 group_runs_case(){
-	local name="$1"
+	local name="$1" group
 	group_matches_case "$name"&&return 0
-	# Resolve aliases against selected groups without following other aliases.
+	for group in $(case_groups "$name");do
+		if group_selected "$group";then
+			return 0
+		fi
+	done
 	case "$name" in
 		video-memory)group_matches_case video;;
 		window-manager|window-caps)group_matches_case window;;
@@ -394,6 +469,20 @@ case "$name" in
 		*plain.log|*debug.log|*verbose.log) log="$LOGDIR/$base.log";;
 	esac
 	printf '%s\n' "$log"
+}
+
+record_case_log(){
+	local name="$1" log="$2"
+	log=$(expected_log "$name" "$log")
+	CASE_LOGS+=("$name:$log")
+}
+
+record_group_case(){
+	local name="$1"
+	case "$name" in
+		boot-config)GROUP_CASES+=("$name:boot");;
+		bare-smp1|bare-smp4)GROUP_CASES+=("$name:bare");;
+	esac
 }
 
 # Every boot may select only the adb gadget function. Drop older
@@ -847,6 +936,9 @@ run_case(){
 		FAILURES=$((FAILURES+1))
 		return 1
 	fi
+	record_case_log "$name" "$log"
+	record_group_case "$name"
+	EXECUTED_CASES+=("$name")
 	if ! grep -aq 'Powering off' "$log";then
 		echo "FAIL $name: did not reach poweroff"
 		FAILURES=$((FAILURES+1))
@@ -879,6 +971,8 @@ run_backtrace_case(){
 		return
 	}
 	TESTS=$((TESTS+1))
+	record_case_log "backtrace" "$LOGDIR/backtrace.log"
+	record_group_case "backtrace"
 	if ! make_dtb 1 "$dtb";then
 		echo "FAIL backtrace: cannot build a device tree"
 		FAILURES=$((FAILURES+1))
@@ -953,6 +1047,8 @@ run_early_panic_case(){
 	register_case "early-panic"
 	group_runs_case "early-panic"||return 0
 	TESTS=$((TESTS+1))
+	record_case_log "early-panic" "$LOGDIR/early-panic.log"
+	record_group_case "early-panic"
 	if ! make_dtb 1 "$dtb";then
 		echo "FAIL early-panic: cannot build a device tree"
 		FAILURES=$((FAILURES+1))
@@ -1004,6 +1100,8 @@ run_reboot_no_action_case(){
 	register_case "reboot-no-action"
 	group_runs_case "reboot-no-action"||return 0
 	TESTS=$((TESTS+1))
+	record_case_log "reboot-no-action" "$LOGDIR/reboot-no-action.log"
+	record_group_case "reboot-no-action"
 	if ! make_dtb 1 "$dtb";then
 		echo "FAIL reboot-no-action: cannot build a device tree"
 		FAILURES=$((FAILURES+1))
@@ -1077,6 +1175,9 @@ flush_cases(){
 		TESTS=$((TESTS+1))
 		cat "${CASE_RESULTS[$id]}"
 		[ "${CASE_STATUS[$id]}" = 0 ]||FAILURES=$((FAILURES+1))
+		record_case_log "${CASE_NAMES[$id]}" "$LOGDIR/${CASE_NAMES[$id]}.log"
+		record_group_case "${CASE_NAMES[$id]}"
+		EXECUTED_CASES+=("${CASE_NAMES[$id]}")
 	done
 	CASE_ORDER=()
 	CASE_PIDS=()
@@ -1132,8 +1233,13 @@ expect_in(){
 	register_case "$name"
 	group_runs_case "$name"||return 0
 	log=$(expected_log "$name" "$log")
+	record_case_log "$name" "$log"
+	record_group_case "$name"
 	TESTS=$((TESTS+1))
-	if grep -qE "$pattern" "$log";then
+	if [ ! -s "$log" ];then
+		echo "FAIL $name: missing log"
+		FAILURES=$((FAILURES+1))
+	elif grep -qE "$pattern" "$log";then
 		say "  ok   $name: $what"
 	else
 		echo "FAIL $name: $what"
@@ -1160,7 +1266,14 @@ expect_count(){
 	register_case "$name"
 	group_runs_case "$name"||return 0
 	log=$(expected_log "$name" "$log")
+	record_case_log "$name" "$log"
+	record_group_case "$name"
 	TESTS=$((TESTS+1))
+	if [ ! -s "$log" ];then
+		echo "FAIL $name: missing log"
+		FAILURES=$((FAILURES+1))
+		return
+	fi
 	count=$(grep -cE "$pattern" "$log")
 	if [ "$count" = "$expected" ];then
 		say "  ok   $name: $what"
@@ -1187,6 +1300,8 @@ run_uefi_case(){
 	local log="$LOGDIR/$name.log" esp="$LOGDIR/esp-$name"
 	register_case "$name"
 	group_selected "$name"||return 0
+	record_case_log "$name" "$log"
+	record_group_case "$name"
 	TESTS=$((TESTS+1))
 	if [ ! -f "$UEFI_CODE" ]||[ ! -f "$UEFI_VARS" ];then
 		say "  skip $name: no uefi firmware installed"
@@ -1481,6 +1596,7 @@ fi
 
 # The nested fixture runs select focused groups, so they do not run this check.
 if group_selected runner-groups;then
+	EXECUTED_CASES+=("runner-groups")
 	TESTS=$((TESTS+1))
 	if O="$BUILD_DIR" python3 "$TOPDIR/utils/test-run-tests-groups.py" \
 		>"$LOGDIR/runner-groups.log" 2>&1;then
@@ -3117,6 +3233,31 @@ if group_selected maxcpus;then
 fi
 
 # ---------------------------------------------------------------- summary
+for selection in "${GROUP_SELECTIONS[@]}";do
+	found=0
+	for name in "${SELECTED_CASES[@]}";do
+		group_runs_case "$name"&&{ found=1;break; }
+	done
+	[ "$found" = 1 ]&&continue
+	for name in "${EXECUTED_CASES[@]}";do
+		case "$selection" in
+			"$name"|all)found=1;break;;
+			"$name"-*)found=1;break;;
+		esac
+	done
+	[ "$found" = 1 ]||{
+		echo "FAIL: requested group '$selection' selected no cases"
+		FAILURES=$((FAILURES+1))
+	}
+done
+for pair in "${CASE_LOGS[@]}";do
+	name=${pair%%:*}
+	log=${pair#*:}
+	if [ ! -s "$log" ];then
+		echo "FAIL $name: selected case produced no log"
+		FAILURES=$((FAILURES+1))
+	fi
+done
 say ""
 if [ "$FAILURES" = 0 ];then
 	echo "PASS: $TESTS checks, 0 failures"

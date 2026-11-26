@@ -69,11 +69,13 @@ def process_fds(pid):
 
 def definitions():
     groups = '\n'.join(re.findall(r'^VALID_GROUPS=.*$', SOURCE, re.M))
-    names = ('validate_group_registry', 'register_case', 'group_selected',
-             'group_matches_case', 'group_runs_case', 'expected_log')
+    names = ('case_group', 'case_groups', 'case_is_registered',
+             'validate_group_registry', 'register_case', 'group_selected',
+             'group_matches_case', 'group_runs_case', 'expected_log',
+             'record_case_log')
     return groups + '\n' + '\n'.join(
-        match[0] for name in names
-        if (match := re.search(r'^' + name + r'\(\)\{\n.*?^\}', SOURCE, re.M | re.S)))
+        re.search(r'^' + name + r'\(\)\{\n.*?^\}', SOURCE, re.M | re.S)[0]
+        for name in names)
 
 
 class Groups(unittest.TestCase):
@@ -116,6 +118,8 @@ class Groups(unittest.TestCase):
                             ('media', 'media-gst'),
                             ('splitwin', 'splitwin-scene-smp1'),
                             ('splitwin', 'splitwin-scene-smp4'),
+                            ('boot', 'boot-config'), ('bare', 'bare-smp1'),
+                            ('bare', 'bare-smp4'), ('bare-smp4', 'bare-smp4'),
                             ('dmabuf', 'dmabuf-smp1'), ('dmabuf', 'dmabuf-smp4')]:
             with self.subTest(group=group):
                 self.run_shell(f'RUN_GROUP_LIST=({group}); group_runs_case {case} && '
@@ -146,6 +150,18 @@ class Groups(unittest.TestCase):
         validation = re.search(r'^RUN_GROUP_LIST=\(\)\n.*?^IFS=\$OLDIFS$',
                                SOURCE, re.M | re.S)[0]
         self.run_shell('RUN_TEST_GROUPS=unknown-group\n' + validation, ok=False)
+
+    def test_empty_selection_rejected(self):
+        self.run_shell('RUN_GROUP_LIST=(); '
+                       'if [ "${#RUN_GROUP_LIST[@]}" = 0 ];then '
+                       'echo "requested test selection is empty" >&2; exit 2; fi',
+                       ok=False)
+
+    def test_missing_case_log_rejected(self):
+        self.run_shell('CASE_LOGS=(case:/missing/log); '
+                       'for pair in "${CASE_LOGS[@]}";do '
+                       'name=${pair%%:*}; log=${pair#*:}; '
+                       '[ -s "$log" ] || exit 1; done', ok=False)
 
 
 class Runner(unittest.TestCase):
@@ -229,7 +245,11 @@ cpus = int(args[args.index('-smp') + 1])
 cmdline = args[args.index('-append') + 1]
 output = Path(args[args.index('-serial') + 1].removeprefix('file:'))
 text = f'Command line: {cmdline}\nstarted {cpus-1}/{cpus-1} secondary cpus\n'
-if 'driver_selftest=kconf' in cmdline:
+if 'driver_selftest=dvfs' in cmdline:
+    text += 'DVFS self test done: 1 passed, 0 failed\n'
+    if not os.environ.get('FAKE_MISSING_SUITE'):
+        text += 'SCMI cpufreq self test done: 1 passed, 0 failed\n'
+elif 'driver_selftest=kconf' in cmdline:
     passed = 0 if os.environ.get('FAKE_ZERO_PASSED') else 1
     text += f'kconf self test done: {passed} passed, 0 failed\n'
 elif 'rdinit=/bin/nettools-selftest' in cmdline:
@@ -262,25 +282,39 @@ elif 'driver_selftest=efi-el1,efi-identity,efi-translation-lease' in cmdline:
         if not os.environ.get('FAKE_MISSING_SUITE'):
             text += 'EFI translation lease self test done: 27 passed, 0 failed\n'
         text += 'kernel-only tests finished, powering off\n'
+elif 'rdinit=/bin/boot-config-selftest' in cmdline:
+    text += 'boot-config selftest: all checks passed\n'
+    if os.environ.get('FAKE_OMIT_LOG'):
+        text = ''
+elif 'rdinit=/bin' in cmdline:
+    text += 'all checks passed\n'
+elif 'kernel_only_test' in cmdline and 'memtest' not in cmdline:
+    text += 'mounted kifs (kifs) on /kifs\n'
 else:
     text += 'DVFS self test done: 1 passed, 0 failed\n'
     if not os.environ.get('FAKE_MISSING_SUITE'):
         text += 'SCMI cpufreq self test done: 1 passed, 0 failed\n'
 output.write_text(text + 'Powering off\n')
+if os.environ.get('FAKE_OMIT_LOG'):
+    output.unlink()
 ''')
         qemu.chmod(0o755)
         self.boots = self.directory / 'boots.jsonl'
-        self.env = dict(os.environ, PATH=f'{binary}:{os.environ["PATH"]}',
+        self.env = dict(os.environ, PATH=f'{binary}:{os.environ["PATH"]}', RUN_TEST_GROUPS='',
                         O=str(self.output), ARCH='arm64', QEMU=str(qemu),
                         QEMU_ACCEL='tcg', QEMU_CPU='cortex-a710',
                         PREBUILT_TEST_IMAGES='1', FAKE_BOOTS=str(self.boots))
 
-    def run_runner(self, group, missing=False, zero_passed=False):
-        env = dict(self.env, RUN_TEST_GROUPS=group)
+    def run_runner(self, group, missing=False, zero_passed=False, omit_log=False):
+        env = dict(self.env)
+        if group is not None:
+            env['RUN_TEST_GROUPS'] = group
         if missing:
             env['FAKE_MISSING_SUITE'] = '1'
         if zero_passed:
             env['FAKE_ZERO_PASSED'] = '1'
+        if omit_log:
+            env['FAKE_OMIT_LOG'] = '1'
         return subprocess.run(['bash', str(self.runner), '-k', '-j', '2'], env=env,
                               capture_output=True, text=True, timeout=30)
 
@@ -327,6 +361,31 @@ output.write_text(text + 'Powering off\n')
         result = self.run_runner('kconf', zero_passed=True)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn('FAIL kconf', result.stdout)
+
+    def test_real_runner_boot_group_runs_boot_config(self):
+        result = self.run_runner('boot')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(len(list(self.output.glob('kernel-tests.*/boot-config.log'))), 1)
+
+    def test_real_runner_bare_group_runs_both_smp_cases(self):
+        result = self.run_runner('bare')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(len(list(self.output.glob('kernel-tests.*/bare-smp*.log'))), 2)
+
+    def test_real_runner_case_name_selects_one_case(self):
+        result = self.run_runner('bare-smp4')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(len(list(self.output.glob('kernel-tests.*/bare-smp4.log'))), 1)
+
+    def test_real_runner_rejects_empty_selection(self):
+        result = self.run_runner(None)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn('requested test selection is empty', result.stdout + result.stderr)
+
+    def test_real_runner_rejects_missing_case_log(self):
+        result = self.run_runner('boot', omit_log=True)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('produced no log', result.stdout + result.stderr)
 
     def test_real_runner_runs_host_group(self):
         result = self.run_runner('runner-groups')
