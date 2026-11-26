@@ -27,6 +27,7 @@
 #include<kernel/task/task.h>
 
 #define REMOTEPROC_MAX_FIRMWARE_DEFERS 2U
+#define REMOTEPROC_MAX_STOP_FAILURES 3U
 
 static spinlock registry_lock;
 static remoteproc*processors;
@@ -786,7 +787,8 @@ static int remoteproc_shutdown_locked(remoteproc*rproc,bool exclusive){
 	remoteproc_state state=remoteproc_get_state(rproc);
 	int r;
 	if(state!=REMOTEPROC_RUNNING&&state!=REMOTEPROC_CRASHED&&
-	   state!=REMOTEPROC_STOPPING){
+	   state!=REMOTEPROC_STOPPING&&
+	   !(state==REMOTEPROC_FAILED&&rproc->resources_retained)){
 		return state==REMOTEPROC_OFFLINE||state==REMOTEPROC_FAILED?0:EBUSY;
 	}
 	if(!rproc->power)return EINVAL;
@@ -798,8 +800,10 @@ static int remoteproc_shutdown_locked(remoteproc*rproc,bool exclusive){
 		);
 		return EBUSY;
 	}
-	if(--rproc->power)return 0;
-	rproc->stop_crashed=state==REMOTEPROC_CRASHED;
+	if(state!=REMOTEPROC_STOPPING&&state!=REMOTEPROC_FAILED){
+		if(--rproc->power)return 0;
+		rproc->stop_crashed=state==REMOTEPROC_CRASHED;
+	}
 	remoteproc_set_result(rproc,REMOTEPROC_STOPPING,0);
 	remoteproc_stop_subdevices(rproc,rproc->stop_crashed);
 	if((r=rproc->ops->stop(rproc))!=0)
@@ -810,7 +814,13 @@ static int remoteproc_shutdown_locked(remoteproc*rproc,bool exclusive){
 		);
 	if(r){
 		rproc->power=1;
-		remoteproc_set_result(rproc,REMOTEPROC_STOPPING,r);
+		if(++rproc->stop_fail_count>=REMOTEPROC_MAX_STOP_FAILURES){
+			rproc->resources_retained=true;
+			remoteproc_set_result(rproc,REMOTEPROC_FAILED,r);
+			dev_error(rproc->dev,
+				"remoteproc %s stop failed permanently; resources retained: %s",
+				rproc->name,strerror(r));
+		}else remoteproc_set_result(rproc,REMOTEPROC_STOPPING,r);
 		return r;
 	}
 	rproc->started=false;
@@ -822,6 +832,8 @@ static int remoteproc_shutdown_locked(remoteproc*rproc,bool exclusive){
 	if(rproc->ops->unprepare)rproc->ops->unprepare(rproc);
 	remoteproc_unprepare_subdevices(rproc);
 	rproc->prepared=false;
+	rproc->stop_fail_count=0;
+	rproc->resources_retained=false;
 	remoteproc_set_result(rproc,REMOTEPROC_OFFLINE,0);
 	return 0;
 }
@@ -1035,7 +1047,8 @@ int remoteproc_unregister(remoteproc*rproc){
 	}
 	if(remoteproc_get_state(rproc)==REMOTEPROC_RUNNING||
 	   remoteproc_get_state(rproc)==REMOTEPROC_CRASHED||
-	   remoteproc_get_state(rproc)==REMOTEPROC_STOPPING){
+	   remoteproc_get_state(rproc)==REMOTEPROC_STOPPING||
+	   (remoteproc_get_state(rproc)==REMOTEPROC_FAILED&&rproc->resources_retained)){
 		/* Temporarily publish the object so shutdown can serialize normally. */
 		rproc->registered=true;
 		join_result=remoteproc_shutdown(rproc);
