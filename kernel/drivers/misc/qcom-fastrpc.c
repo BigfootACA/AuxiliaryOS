@@ -59,18 +59,27 @@ typedef struct fastrpc_buffer_map fastrpc_buffer_map;
 static spinlock fastrpc_lock = spinlock_initiator;
 static fastrpc_channel *fastrpc_channels;
 static fastrpc_channel *fastrpc_orphans;
+static fastrpc_user *fastrpc_users;
+static unsigned int fastrpc_dma_scan_generation;
 
 static void fastrpc_channel_put(fastrpc_channel *channel);
 static int fastrpc_pool_free(fastrpc_channel *channel);
+static bool fastrpc_user_get(fastrpc_user *user);
+static void fastrpc_user_put(fastrpc_user *user);
+static void fastrpc_user_publish(fastrpc_user *user);
 static void fastrpc_context_reap(work_struct *work);
 static void fastrpc_context_destroy(fastrpc_context *context);
 static void fastrpc_channel_unpublish(fastrpc_channel *channel);
 static void fastrpc_channel_orphan(fastrpc_channel *channel);
-static bool fastrpc_channel_try_release(fastrpc_channel *channel);
 static void fastrpc_orphan_reap(void);
 static int fastrpc_unregister_devfs(fastrpc_channel *channel);
 static void fastrpc_context_unquarantine_locked(fastrpc_context *context);
 static void fastrpc_context_quarantine(fastrpc_context *context);
+static void fastrpc_dma_table_teardown(fd_table *table);
+static int fastrpc_device_close(file *fo);
+
+static void (*fastrpc_test_channel_put_hook)(fastrpc_channel *channel);
+static unsigned int fastrpc_test_release_count;
 
 struct fastrpc_buffer_map {
 	uint64_t user;
@@ -160,7 +169,9 @@ struct fastrpc_channel {
 	bool iommu_owned;
 	bool removing;
 	bool orphan;
+	bool release_claimed;
 	fastrpc_channel *orphan_next;
+	unsigned int timed_out;
 };
 
 struct fastrpc_user {
@@ -168,12 +179,59 @@ struct fastrpc_user {
 	mutex dma_lock;
 	struct fastrpc_dma_entry dma[FASTRPC_MAX_DMA_BUFFS];
 	size_t dma_count;
-	unsigned int timed_out;
 	unsigned int refs;
 	int32_t client_id;
 	unsigned int process_domain;
 	bool attached;
+	bool closing;
+	bool released;
+	bool listed;
+	fastrpc_user *next_global;
+	unsigned int dma_scan;
 };
+
+static void fastrpc_dma_table_teardown(fd_table *table)
+{
+	uint64_t flags;
+	unsigned int generation;
+
+	if (!table)
+		return;
+	flags = spinlock_lock_irqsave(&fastrpc_lock);
+	if (++fastrpc_dma_scan_generation == 0)
+		fastrpc_dma_scan_generation = 1;
+	generation = fastrpc_dma_scan_generation;
+	spinlock_unlock_irqrestore(&fastrpc_lock, flags);
+	for (;;) {
+		fastrpc_user *user = NULL;
+
+		flags = spinlock_lock_irqsave(&fastrpc_lock);
+		for (fastrpc_user *at = fastrpc_users; at; at = at->next_global)
+			if (at->dma_scan != generation) {
+				at->dma_scan = generation;
+				if (fastrpc_user_get(at)) {
+					user = at;
+					break;
+				}
+			}
+		spinlock_unlock_irqrestore(&fastrpc_lock, flags);
+		if (!user)
+			break;
+		(void)mutex_lock_uninterruptible(&user->dma_lock);
+		for (size_t i = 0; i < user->dma_count;) {
+			if (user->dma[i].table != table) {
+				i++;
+				continue;
+			}
+			fastrpc_dma_entry_release(&user->dma[i]);
+			user->dma_count--;
+			memmove(&user->dma[i], &user->dma[i + 1],
+				(user->dma_count - i) * sizeof(user->dma[0]));
+		}
+		mutex_unlock(&user->dma_lock);
+		fastrpc_user_put(user);
+	}
+}
 
 static bool fastrpc_dma_entry_stale(const struct fastrpc_dma_entry *entry,
 					    fd_table *table, file *current)
@@ -188,16 +246,38 @@ int fastrpc_test_dma_table_ownership(void)
 	fd_table *owner = fdtable_new();
 	fd_table *other = owner ? fdtable_clone(owner) : NULL;
 	file *buffer = file_new();
-	struct fastrpc_dma_entry entry = {0};
+	fastrpc_channel *channel = zalloc(sizeof(*channel));
+	fastrpc_user *user = zalloc(sizeof(*user));
+	bool published = false;
 	int r = EIO;
 
-	if (owner && other && buffer) {
-		fastrpc_dma_entry_init(&entry, owner, buffer, 7);
+	if (owner && other && buffer && channel && user) {
+		channel->lock = (spinlock)spinlock_initiator;
+		channel->refs = 1;
+		user->channel = channel;
+		user->refs = 1;
+		mutex_init(&user->dma_lock, "qcom-fastrpc-dma-test");
+		fastrpc_user_publish(user);
+		published = true;
+		fastrpc_dma_entry_init(&user->dma[0], owner, buffer, 7);
+		user->dma_count = 1;
 		if (owner->refcnt == 1 &&
-		    !fastrpc_dma_entry_stale(&entry, other, NULL))
-			r = 0;
+		    !fastrpc_dma_entry_stale(&user->dma[0], other, NULL) &&
+		    !fdtable_register_teardown_hook(fastrpc_dma_table_teardown)) {
+			fdtable_unref(owner);
+			owner = NULL;
+			if (!user->dma_count)
+				r = 0;
+		}
 	}
-	fastrpc_dma_entry_release(&entry);
+	if (published) {
+		while (user->dma_count)
+			fastrpc_dma_entry_release(&user->dma[--user->dma_count]);
+		fastrpc_user_put(user);
+	} else {
+		free(user);
+		free(channel);
+	}
 	if (buffer)
 		file_unref(buffer);
 	if (other)
@@ -207,24 +287,13 @@ int fastrpc_test_dma_table_ownership(void)
 	return r;
 }
 
-static bool fastrpc_remove_devfs_keep_registration(int result)
-{
-	return result != 0;
-}
-
-struct fastrpc_devfs_test {
-	const char *name;
-	dev_t devt;
-	int unregister_result;
-};
+static unsigned int fastrpc_test_devfs_busy_seen;
+static void *fastrpc_test_devfs_open_data;
 
 static int fastrpc_test_devfs_open(file *fo, void *data)
 {
-	struct fastrpc_devfs_test *test = data;
-
 	(void)fo;
-	test->unregister_result = devfs_unregister(
-	    test->name, FILE_CHAR, test->devt);
+	fastrpc_test_devfs_open_data = data;
 	return 0;
 }
 
@@ -232,35 +301,95 @@ static const file_operations fastrpc_test_devfs_ops = {
 	.open = fastrpc_test_devfs_open,
 };
 
+struct fastrpc_devfs_busy_release {
+	const char *name;
+	dev_t devt;
+	char owner;
+	int result;
+};
+
+static int fastrpc_test_devfs_busy_worker(void *arg)
+{
+	struct fastrpc_devfs_busy_release *release = arg;
+
+	task_msleep(10);
+	release->result = devfs_cancel_unregister(
+		release->name, FILE_CHAR, release->devt, &release->owner);
+	return release->result;
+}
+
 int fastrpc_test_remove_devfs_busy(void)
 {
-	struct fastrpc_devfs_test test = {
-	    .name = "fastrpc-selftest-busy",
-	    .devt = makedev(FASTRPC_CHAR_MAJOR, 255),
-	    .unregister_result = 0,
+	const char *name = "fastrpc-selftest-busy";
+	const dev_t devt = makedev(FASTRPC_CHAR_MAJOR, 255);
+	struct fastrpc_devfs_busy_release release = {
+		.name = name,
+		.devt = devt,
+		.result = EIO,
 	};
-	file node = {
-	    .type = FILE_CHAR,
-	    .rdev = test.devt,
-	};
+	fastrpc_channel *channel = zalloc(sizeof(*channel));
+	fastrpc_channel *terminal = zalloc(sizeof(*terminal));
+	task *worker = NULL;
+	bool worker_started = false;
+	int worker_result = EIO;
 	int r;
-
-	r = devfs_register(test.name, FILE_CHAR, test.devt, 0400,
-			   &fastrpc_test_devfs_ops, &test);
-	if (r)
+	if (!channel || !terminal) {
+		free(terminal);
+		free(channel);
+		return ENOMEM;
+	}
+	r = devfs_register(name, FILE_CHAR, devt, 0400,
+			   &fastrpc_test_devfs_ops, NULL);
+	if (r) {
+		free(terminal);
+		free(channel);
 		return r;
-	r = devfs_bind(&node);
+	}
+	r = devfs_reserve_unregister(name, FILE_CHAR, devt, &release.owner);
 	if (r)
 		goto unregister;
-	if (test.unregister_result != EBUSY ||
-	    !fastrpc_remove_devfs_keep_registration(test.unregister_result)) {
+	worker = task_create_kernel_ex("fastrpc-devfs-busy",
+		fastrpc_test_devfs_busy_worker, &release,
+		TASK_PRIORITY_DEFAULT, false);
+	if (!worker) {
 		r = EIO;
 		goto unregister;
 	}
-	r = 0;
-unregister:
-	if (devfs_unregister(test.name, FILE_CHAR, test.devt) && !r)
+	if (task_start(worker)) {
+		task_free(worker);
+		worker = NULL;
 		r = EIO;
+		goto unregister;
+	}
+	worker_started = true;
+	strlcpy(channel->node_name, name, sizeof(channel->node_name));
+	channel->devt = devt;
+	channel->devfs_registered = true;
+	fastrpc_test_devfs_busy_seen = 0;
+	r = fastrpc_unregister_devfs(channel);
+	if (task_join(worker, &worker_result) || release.result ||
+	    !fastrpc_test_devfs_busy_seen || r || channel->devfs_registered)
+		r = EIO;
+	worker = NULL;
+unregister:
+	if (worker_started && worker)
+		(void)task_join(worker, &worker_result);
+	else if (worker)
+		task_free(worker);
+	if (release.result)
+		(void)devfs_cancel_unregister(name, FILE_CHAR, devt,
+					      &release.owner);
+	if (channel->devfs_registered &&
+	    devfs_unregister(name, FILE_CHAR, devt) && !r)
+		r = EIO;
+	terminal->devfs_registered = true;
+	terminal->node_name[0] = 'x';
+	terminal->node_name[1] = 0;
+	terminal->devt = makedev(FASTRPC_CHAR_MAJOR, 254);
+	if (fastrpc_unregister_devfs(terminal) || terminal->devfs_registered)
+		r = EIO;
+	free(terminal);
+	free(channel);
 	return r;
 }
 
@@ -279,20 +408,21 @@ static void fastrpc_channel_unpublish(fastrpc_channel *channel)
 
 static void fastrpc_channel_orphan(fastrpc_channel *channel)
 {
-	uint64_t flags;
+	uint64_t flags, channel_flags;
 
 	if (!channel)
 		return;
-	flags = spinlock_lock_irqsave(&channel->lock);
+	flags = spinlock_lock_irqsave(&fastrpc_lock);
+	channel_flags = spinlock_lock_irqsave(&channel->lock);
 	channel->removing = true;
 	channel->rpdev = NULL;
-	spinlock_unlock_irqrestore(&channel->lock, flags);
-	flags = spinlock_lock_irqsave(&fastrpc_lock);
 	if (!channel->orphan) {
+		channel->refs++;
 		channel->orphan = true;
 		channel->orphan_next = fastrpc_orphans;
 		fastrpc_orphans = channel;
 	}
+	spinlock_unlock_irqrestore(&channel->lock, channel_flags);
 	spinlock_unlock_irqrestore(&fastrpc_lock, flags);
 }
 
@@ -304,12 +434,65 @@ static void fastrpc_channel_get(fastrpc_channel *channel)
 	spinlock_unlock_irqrestore(&channel->lock, flags);
 }
 
-static void fastrpc_user_get(fastrpc_user *user)
+static bool fastrpc_user_get(fastrpc_user *user)
 {
 	uint64_t flags = spinlock_lock_irqsave(&user->channel->lock);
+	bool got = !user->released && user->refs;
 
-	user->refs++;
+	if (got)
+		user->refs++;
 	spinlock_unlock_irqrestore(&user->channel->lock, flags);
+	return got;
+}
+
+static void fastrpc_user_publish(fastrpc_user *user)
+{
+	uint64_t flags = spinlock_lock_irqsave(&fastrpc_lock);
+
+	user->next_global = fastrpc_users;
+	fastrpc_users = user;
+	user->listed = true;
+	spinlock_unlock_irqrestore(&fastrpc_lock, flags);
+}
+
+static void fastrpc_user_unpublish(fastrpc_user *user)
+{
+	uint64_t flags = spinlock_lock_irqsave(&fastrpc_lock);
+
+	if (user->listed) {
+		for (fastrpc_user **at = &fastrpc_users; *at;
+		     at = &(*at)->next_global)
+			if (*at == user) {
+				*at = user->next_global;
+				break;
+			}
+		user->next_global = NULL;
+		user->listed = false;
+	}
+	spinlock_unlock_irqrestore(&fastrpc_lock, flags);
+}
+
+static bool fastrpc_user_pending_context(fastrpc_user *user)
+{
+	fastrpc_channel *channel = user->channel;
+	uint64_t flags = spinlock_lock_irqsave(&channel->lock);
+	bool pending = false;
+
+	for (size_t i = 1; i < ARRAY_SIZE(channel->contexts); i++)
+		if (channel->contexts[i] && !channel->contexts[i]->dying &&
+		    channel->contexts[i]->user == user) {
+			pending = true;
+			break;
+		}
+	if (!pending)
+		for (fastrpc_context *context = channel->quarantine; context;
+		     context = context->next_quarantine)
+			if (!context->dying && context->user == user) {
+				pending = true;
+				break;
+			}
+	spinlock_unlock_irqrestore(&channel->lock, flags);
+	return pending;
 }
 
 static void fastrpc_user_put(fastrpc_user *user)
@@ -318,9 +501,13 @@ static void fastrpc_user_put(fastrpc_user *user)
 	uint64_t flags = spinlock_lock_irqsave(&channel->lock);
 	bool free_user = !--user->refs;
 
+	if (free_user)
+		user->released = true;
+
 	spinlock_unlock_irqrestore(&channel->lock, flags);
 	if (!free_user)
 		return;
+	fastrpc_user_unpublish(user);
 	free(user);
 	fastrpc_channel_put(channel);
 }
@@ -1048,6 +1235,35 @@ out:
 	return r;
 }
 
+static void fastrpc_test_reap_during_put(fastrpc_channel *channel)
+{
+	(void)channel;
+	fastrpc_orphan_reap();
+}
+
+static void fastrpc_test_note_channel_put(fastrpc_channel *channel)
+{
+	(void)channel;
+}
+
+int fastrpc_test_orphan_release_race(void)
+{
+	fastrpc_channel *channel = zalloc(sizeof(*channel));
+	int r;
+
+	if (!channel)
+		return ENOMEM;
+	channel->lock = (spinlock)spinlock_initiator;
+	channel->refs = 1;
+	fastrpc_channel_orphan(channel);
+	fastrpc_test_release_count = 0;
+	fastrpc_test_channel_put_hook = fastrpc_test_reap_during_put;
+	fastrpc_channel_put(channel);
+	fastrpc_test_channel_put_hook = NULL;
+	r = fastrpc_test_release_count == 1 ? 0 : EIO;
+	return r;
+}
+
 int fastrpc_test_fixed_pool_allocation(void)
 {
 	const fastrpc_direct_config config = {
@@ -1225,22 +1441,34 @@ static int fastrpc_pool_free(fastrpc_channel *channel)
 	return 0;
 }
 
-static bool fastrpc_channel_try_release(fastrpc_channel *channel)
+static int fastrpc_channel_claim_release(fastrpc_channel *channel)
 {
 	uint64_t flags;
 
 	if (!channel)
-		return false;
+		return -1;
 	flags = spinlock_lock_irqsave(&channel->lock);
 	if (channel->refs) {
 		spinlock_unlock_irqrestore(&channel->lock, flags);
-		return false;
+		return 0;
 	}
+	if (channel->release_claimed) {
+		spinlock_unlock_irqrestore(&channel->lock, flags);
+		return -1;
+	}
+	channel->release_claimed = true;
 	spinlock_unlock_irqrestore(&channel->lock, flags);
+	return 1;
+}
+
+static int fastrpc_channel_release_owned(fastrpc_channel *channel)
+{
+	uint64_t flags;
+
 	if (channel->devfs_registered && fastrpc_unregister_devfs(channel))
-		return false;
+		goto retry;
 	if (fastrpc_pool_free(channel))
-		return false;
+		goto retry;
 	if (channel->iommu_owned)
 		(void)iommu_detach_device(channel->dev);
 	flags = spinlock_lock_irqsave(&fastrpc_lock);
@@ -1253,8 +1481,17 @@ static bool fastrpc_channel_try_release(fastrpc_channel *channel)
 	channel->orphan_next = NULL;
 	channel->orphan = false;
 	spinlock_unlock_irqrestore(&fastrpc_lock, flags);
+	if (fastrpc_test_channel_put_hook)
+		fastrpc_test_release_count++;
 	free(channel);
 	return true;
+
+retry:
+	flags = spinlock_lock_irqsave(&channel->lock);
+	channel->release_claimed = false;
+	spinlock_unlock_irqrestore(&channel->lock, flags);
+	fastrpc_channel_orphan(channel);
+	return false;
 }
 
 static void fastrpc_orphan_reap(void)
@@ -1274,8 +1511,8 @@ static void fastrpc_orphan_reap(void)
 		spinlock_unlock_irqrestore(&fastrpc_lock, flags);
 		if (!channel)
 			return;
-		if (!fastrpc_channel_try_release(channel))
-			fastrpc_channel_orphan(channel);
+		/* The orphan-list reference keeps the channel alive until this put. */
+		fastrpc_channel_put(channel);
 	}
 }
 
@@ -1404,6 +1641,59 @@ static fastrpc_channel *fastrpc_channel_from_device(rpmsg_device *rpdev)
 	return channel;
 }
 
+static fastrpc_context *fastrpc_context_lookup_locked(
+	fastrpc_channel *channel, uint64_t id)
+{
+	unsigned int slot = fastrpc_context_slot(id);
+	fastrpc_context *context = NULL;
+
+	if (slot < ARRAY_SIZE(channel->contexts))
+		context = channel->contexts[slot];
+	if (context && context->id == id)
+		return context;
+	for (context = channel->quarantine; context;
+	     context = context->next_quarantine)
+		if (context->id == id)
+			return context;
+	return NULL;
+}
+
+int fastrpc_test_late_response_lookup(void)
+{
+	fastrpc_channel *channel = zalloc(sizeof(*channel));
+	fastrpc_context *old = zalloc(sizeof(*old));
+	fastrpc_context *current = zalloc(sizeof(*current));
+	fastrpc_context *found_old, *found_current;
+	uint64_t flags;
+	int r = 0;
+
+	if (!channel || !old || !current) {
+		free(current);
+		free(old);
+		free(channel);
+		return ENOMEM;
+	}
+	channel->lock = (spinlock)spinlock_initiator;
+	old->channel = channel;
+	old->id = fastrpc_context_id(1, 1, 0);
+	old->quarantined = true;
+	channel->quarantine = old;
+	channel->timed_out = 1;
+	current->channel = channel;
+	current->id = fastrpc_context_id(1, 2, 0);
+	channel->contexts[1] = current;
+	flags = spinlock_lock_irqsave(&channel->lock);
+	found_old = fastrpc_context_lookup_locked(channel, old->id);
+	found_current = fastrpc_context_lookup_locked(channel, current->id);
+	spinlock_unlock_irqrestore(&channel->lock, flags);
+	if (found_old != old || found_current != current)
+		r = EIO;
+	free(current);
+	free(old);
+	free(channel);
+	return r;
+}
+
 static int fastrpc_response_callback(rpmsg_device *rpdev,
 				     const void *data,
 				     size_t length,
@@ -1412,7 +1702,6 @@ static int fastrpc_response_callback(rpmsg_device *rpdev,
 {
 	fastrpc_channel *channel;
 	fastrpc_context *context = NULL;
-	unsigned int slot;
 	uint64_t flags;
 	int32_t remote_result;
 	int r = 0;
@@ -1436,15 +1725,8 @@ static int fastrpc_response_callback(rpmsg_device *rpdev,
 	}
 	if (response->ctx == FASTRPC_DSP_PD_NOTIFY_CTX)
 		goto out;
-	slot = fastrpc_context_slot(response->ctx);
-	if (slot < ARRAY_SIZE(channel->contexts))
-		context = channel->contexts[slot];
-	if (!context)
-		for (context = channel->quarantine; context;
-		     context = context->next_quarantine)
-			if (context->id == response->ctx)
-				break;
-	if (context && context->id == response->ctx && !context->completed) {
+	context = fastrpc_context_lookup_locked(channel, response->ctx);
+	if (context && !context->completed) {
 		r = fastrpc_protocol_response(context->id, data, length,
 					     &remote_result);
 		if (r)
@@ -1473,7 +1755,8 @@ static int fastrpc_context_add(fastrpc_context *context)
 		spinlock_unlock_irqrestore(&channel->lock, flags);
 		return ENODEV;
 	}
-	if (context->user->timed_out >= FASTRPC_MAX_TIMED_OUT_CONTEXTS) {
+	if (context->user->closing ||
+	    channel->timed_out >= FASTRPC_MAX_TIMED_OUT_CONTEXTS) {
 		spinlock_unlock_irqrestore(&channel->lock, flags);
 		return EBUSY;
 	}
@@ -1524,8 +1807,8 @@ static void fastrpc_context_unquarantine_locked(fastrpc_context *context)
 		}
 	context->next_quarantine = NULL;
 	context->quarantined = false;
-	if (context->user->timed_out)
-		context->user->timed_out--;
+	if (channel->timed_out)
+		channel->timed_out--;
 }
 
 static void fastrpc_context_quarantine(fastrpc_context *context)
@@ -1539,7 +1822,7 @@ static void fastrpc_context_quarantine(fastrpc_context *context)
 	    channel->contexts[slot] == context) {
 		channel->contexts[slot] = NULL;
 		context->quarantined = true;
-		context->user->timed_out++;
+		channel->timed_out++;
 		context->next_quarantine = channel->quarantine;
 		channel->quarantine = context;
 	}
@@ -1585,12 +1868,12 @@ int fastrpc_test_timeout_retention(void)
 	(void)cancel_delayed_work_sync(&context->reaper);
 	fastrpc_context_timeout(context);
 	if (channel->contexts[1] || channel->quarantine != context ||
-	    user.timed_out != 1)
+	    channel->timed_out != 1)
 		pending = true;
 	flags = spinlock_lock_irqsave(&channel->lock);
 	fastrpc_context_unquarantine_locked(context);
 	spinlock_unlock_irqrestore(&channel->lock, flags);
-	if (channel->quarantine || user.timed_out)
+	if (channel->quarantine || channel->timed_out)
 		pending = true;
 	channel->refs = 1;
 	fastrpc_context_destroy(context);
@@ -1655,6 +1938,45 @@ static void fastrpc_context_destroy(fastrpc_context *context)
 		fastrpc_user_put(user);
 }
 
+static fastrpc_context *fastrpc_context_take_user(fastrpc_user *user)
+{
+	fastrpc_channel *channel = user->channel;
+	uint64_t flags = spinlock_lock_irqsave(&channel->lock);
+
+	for (size_t i = 1; i < ARRAY_SIZE(channel->contexts); i++) {
+		fastrpc_context *context = channel->contexts[i];
+
+		if (!context || context->dying || context->user != user)
+			continue;
+		context->dying = true;
+		channel->contexts[i] = NULL;
+		spinlock_unlock_irqrestore(&channel->lock, flags);
+		return context;
+	}
+	for (fastrpc_context *context = channel->quarantine; context;
+	     context = context->next_quarantine) {
+		if (context->dying || context->user != user)
+			continue;
+		fastrpc_context_unquarantine_locked(context);
+		context->dying = true;
+		spinlock_unlock_irqrestore(&channel->lock, flags);
+		return context;
+	}
+	spinlock_unlock_irqrestore(&channel->lock, flags);
+	return NULL;
+}
+
+/* A successful DSP release makes every pending payload safe to drop. */
+static void fastrpc_context_drop_user(fastrpc_user *user, bool dsp_released)
+{
+	fastrpc_context *context;
+
+	if (!dsp_released)
+		return;
+	while ((context = fastrpc_context_take_user(user)) != NULL)
+		fastrpc_context_destroy(context);
+}
+
 static void fastrpc_context_free(fastrpc_context *context)
 {
 	if (!context)
@@ -1682,8 +2004,16 @@ static size_t fastrpc_context_drain(fastrpc_channel *channel,
 		channel->contexts[i] = NULL;
 		pending[count++] = context;
 	}
-	while (channel->quarantine && count < cap) {
-		fastrpc_context *context = channel->quarantine;
+	while (count < cap) {
+		fastrpc_context *context;
+		fastrpc_context **at;
+
+		for (at = &channel->quarantine; *at; at = &(*at)->next_quarantine)
+			if (!(*at)->dying)
+				break;
+		if (!*at)
+			break;
+		context = *at;
 
 		fastrpc_context_unquarantine_locked(context);
 		context->dying = true;
@@ -1712,15 +2042,18 @@ static void fastrpc_context_reap(work_struct *work)
  */
 int fastrpc_test_remove_drain(void)
 {
+	enum { DRAIN_CONTEXTS = FASTRPC_CTX_MAX + 1U };
 	fastrpc_channel *channel = zalloc(sizeof(*channel));
 	fastrpc_user *user = zalloc(sizeof(*user));
-	fastrpc_context *context = zalloc(sizeof(*context));
+	fastrpc_context **all = calloc(DRAIN_CONTEXTS, sizeof(*all));
 	fastrpc_context *pending[FASTRPC_CTX_MAX];
+	fastrpc_context *dying = NULL;
 	size_t count;
+	bool drained_dying = false;
 	int r = 0;
 
-	if (!channel || !user || !context) {
-		free(context);
+	if (!channel || !user || !all) {
+		free(all);
 		free(user);
 		free(channel);
 		return ENOMEM;
@@ -1729,29 +2062,89 @@ int fastrpc_test_remove_drain(void)
 	mutex_init(&channel->tx_lock, "qcom-fastrpc-remove-drain");
 	channel->refs = 2;
 	user->channel = channel;
-	user->refs = 1;
+	user->refs = FASTRPC_CTX_MAX + 1U;
 	mutex_init(&user->dma_lock, "qcom-fastrpc-remove-drain-dma");
-	context->channel = channel;
-	context->user = user;
-	fastrpc_user_get(user);
-	INIT_DELAYED_WORK(&context->reaper, fastrpc_context_reap);
-	context->id = fastrpc_context_id(1, 1, 0);
-	context->timed_out = true;
-	channel->contexts[1] = context;
-	fastrpc_user_put(user);
+	for (size_t i = 0; i < FASTRPC_CTX_MAX; i++) {
+		fastrpc_context *context = zalloc(sizeof(*context));
+
+		if (!context) {
+			for (size_t j = 0; j < i; j++)
+				free(all[j]);
+			free(all);
+			free(user);
+			free(channel);
+			return ENOMEM;
+		}
+		all[i] = context;
+		context->channel = channel;
+		context->user = user;
+		INIT_DELAYED_WORK(&context->reaper, fastrpc_context_reap);
+		context->id = fastrpc_context_id(
+			i < FASTRPC_CTX_MAX - 2U ? i + 1U : 1U,
+			i + 1U, 0);
+		if (i < FASTRPC_CTX_MAX - 2U)
+			channel->contexts[i + 1U] = context;
+		else {
+			context->quarantined = true;
+			if (i == FASTRPC_CTX_MAX - 1U) {
+				context->dying = true;
+				context->completed = true;
+				context->timed_out = true;
+				dying = context;
+			}
+			context->next_quarantine = channel->quarantine;
+			channel->quarantine = context;
+		}
+	}
+	channel->timed_out = 2;
+	/* A late response has completed the context while its reaper owns it. */
+	fastrpc_context_reap(&dying->reaper.work);
 
 	count = fastrpc_context_drain(channel, pending, ARRAY_SIZE(pending));
-	if (count != 1 || pending[0] != context || channel->contexts[1] ||
-	    !context->dying)
+	if (count != FASTRPC_CTX_MAX - 1U || channel->quarantine != dying ||
+	    !dying->dying || !dying->quarantined)
 		r = EBUSY;
-	/* The reaper that lost the race must decline the claimed context. */
-	if (fastrpc_context_claim(context))
-		r = EBUSY;
-	for (size_t i = 0; i < count; i++)
+	for (size_t i = 0; i < count; i++) {
+		if (pending[i] == dying)
+			drained_dying = true;
 		fastrpc_context_destroy(pending[i]);
-	if (channel->refs != 1)
+	}
+	if (!drained_dying) {
+		/* A reaper racing removal must decline the already dying context. */
+		fastrpc_context_free(dying);
+		if (channel->quarantine != dying)
+			r = EBUSY;
+		fastrpc_context_destroy(dying);
+	}
+	while (channel->quarantine)
+		fastrpc_context_destroy(channel->quarantine);
+	free(all);
+	if (channel->quarantine || channel->timed_out || user->refs != 1)
 		r = EBUSY;
+	fastrpc_user_put(user);
 	fastrpc_channel_put(channel);
+	return r;
+}
+
+int fastrpc_test_user_ref_lifetime(void)
+{
+	fastrpc_channel *channel = zalloc(sizeof(*channel));
+	fastrpc_user *user = zalloc(sizeof(*user));
+	int r = 0;
+
+	if (!channel || !user) {
+		free(user);
+		free(channel);
+		return ENOMEM;
+	}
+	channel->lock = (spinlock)spinlock_initiator;
+	user->channel = channel;
+	user->refs = 0;
+	fastrpc_user_get(user);
+	if (user->refs)
+		r = EBUSY;
+	free(user);
+	free(channel);
 	return r;
 }
 
@@ -1772,23 +2165,52 @@ int fastrpc_test_context_lifetime(void)
 	mutex_init(&channel->tx_lock, "qcom-fastrpc-lifecycle");
 	channel->refs = 2;
 	user->channel = channel;
-	user->refs = 1;
+	user->refs = 2;
 	mutex_init(&user->dma_lock, "qcom-fastrpc-lifecycle-dma");
 	context->channel = channel;
 	context->user = user;
 	fastrpc_user_get(user);
 	INIT_DELAYED_WORK(&context->reaper, fastrpc_context_reap);
 	context->id = fastrpc_context_id(1, 1, 0);
-	context->timed_out = true;
 	channel->contexts[1] = context;
 	fastrpc_user_put(user);
-	if (user->refs != 1)
+	if (user->refs != 2)
 		r = EBUSY;
-	context->remote_result = 17;
-	context->completed = true;
-	fastrpc_context_reap(&context->reaper.work);
-	if (channel->contexts[1] || channel->refs != 1)
+	user->refs = 0;
+	fastrpc_user_get(user);
+	if (user->refs != 0)
 		r = EBUSY;
+	user->refs = 2;
+	fastrpc_user_get(user);
+	fastrpc_context_timeout(context);
+	file close_file = {
+		.private = user,
+	};
+	int close_result = fastrpc_device_close(&close_file);
+	bool retained = channel->quarantine == context;
+	if (close_result != ETIMEDOUT || !retained || channel->contexts[1] != NULL ||
+	    channel->timed_out != 1 || channel->refs != 2 || user->refs != 2)
+		r = EBUSY;
+	if (retained) {
+		context->completed = true;
+		fastrpc_context_free(context);
+	}
+	if (channel->quarantine || channel->timed_out || user->refs != 1)
+		r = EBUSY;
+	fastrpc_user replacement = {
+		.channel = channel,
+		.refs = 1,
+	};
+	fastrpc_context blocked = {
+		.channel = channel,
+		.user = &replacement,
+	};
+	channel->rpdev = (rpmsg_device *)(uintptr_t)1;
+	channel->timed_out = FASTRPC_MAX_TIMED_OUT_CONTEXTS;
+	if (fastrpc_context_add(&blocked) != EBUSY)
+		r = EBUSY;
+	channel->timed_out = 0;
+	channel->refs = 1;
 	fastrpc_channel_put(channel);
 	return r;
 }
@@ -1852,7 +2274,10 @@ static int fastrpc_prepare_context(fastrpc_user *user,
 		return ENOMEM;
 	context->channel = channel;
 	context->user = user;
-	fastrpc_user_get(user);
+	if (!fastrpc_user_get(user)) {
+		free(context);
+		return ESHUTDOWN;
+	}
 	INIT_DELAYED_WORK(&context->reaper, fastrpc_context_reap);
 	context->nscalars = nscalars;
 	context->buffers = calloc(nscalars, sizeof(*context->buffers));
@@ -2150,7 +2575,7 @@ static int fastrpc_init_release(fastrpc_user *user)
 	int r;
 
 	if (!user->attached)
-		return 0;
+		return fastrpc_user_pending_context(user) ? ETIMEDOUT : 0;
 	args[0] = (struct fastrpc_invoke_args){
 	    .ptr = (uintptr_t)&client_id,
 	    .length = sizeof(client_id),
@@ -2191,6 +2616,7 @@ static int fastrpc_device_open(file *fo, void *data)
 	user->client_id = (int32_t)__atomic_add_fetch(
 	    &channel->next_client, 1, __ATOMIC_RELAXED);
 	mutex_init(&user->dma_lock, "qcom-fastrpc-dma");
+	fastrpc_user_publish(user);
 	fo->private = user;
 	return 0;
 }
@@ -2203,26 +2629,21 @@ static void fastrpc_channel_put(fastrpc_channel *channel)
 	if (!--channel->refs)
 		free_channel = true;
 	spinlock_unlock_irqrestore(&channel->lock, flags);
-	if (!free_channel)
-		return;
-	if (channel->orphan) {
-		(void)fastrpc_channel_try_release(channel);
-		return;
-	}
-	if (fastrpc_pool_free(channel)) {
-		fastrpc_channel_orphan(channel);
-		(void)fastrpc_channel_try_release(channel);
+	if (!free_channel) {
+		if (fastrpc_test_channel_put_hook)
+			fastrpc_test_channel_put_hook(channel);
 		return;
 	}
-	if (channel->iommu_owned)
-		(void)iommu_detach_device(channel->dev);
-	free(channel);
+	if (fastrpc_channel_claim_release(channel) <= 0)
+		return;
+	(void)fastrpc_channel_release_owned(channel);
 }
 
 static int fastrpc_device_close(file *fo)
 {
 	fastrpc_user *user = fo ? fo->private : NULL;
 	int release_error;
+	uint64_t flags;
 
 	if (!user)
 		return 0;
@@ -2230,6 +2651,10 @@ static int fastrpc_device_close(file *fo)
 	if (release_error)
 		dev_warn(user->channel->dev, "FastRPC release failed: %s",
 			 strerror(release_error));
+	flags = spinlock_lock_irqsave(&user->channel->lock);
+	user->closing = true;
+	spinlock_unlock_irqrestore(&user->channel->lock, flags);
+	fastrpc_context_drop_user(user, !release_error);
 	(void)mutex_lock_uninterruptible(&user->dma_lock);
 	for (size_t i = 0; i < user->dma_count; i++) {
 		fastrpc_dma_entry_release(&user->dma[i]);
@@ -2259,6 +2684,9 @@ static int fastrpc_alloc_dma(fastrpc_user *user, mm_struct *mm, uint64_t value)
 		r = EBADF;
 		goto unlock_table;
 	}
+	r = fdtable_register_teardown_hook(fastrpc_dma_table_teardown);
+	if (r)
+		goto unlock_table;
 	r = mutex_lock_uninterruptible(&user->dma_lock);
 	if (r)
 		goto unlock_table;
@@ -2534,11 +2962,11 @@ static int fastrpc_rpmsg_probe(rpmsg_device *rpdev)
 detach:
 	if (fastrpc_pool_free(channel)) {
 		fastrpc_channel_unpublish(channel);
-		fastrpc_channel_orphan(channel);
 		spinlock_lock(&channel->lock);
 		channel->refs = 0;
 		spinlock_unlock(&channel->lock);
-		(void)fastrpc_channel_try_release(channel);
+		fastrpc_channel_orphan(channel);
+		fastrpc_orphan_reap();
 		return r;
 	}
 	if (channel->iommu_owned)
@@ -2561,12 +2989,17 @@ static int fastrpc_unregister_devfs(fastrpc_channel *channel)
 				      channel->devt);
 		if (!r)
 			break;
-		if (r != EBUSY || !fastrpc_remove_devfs_keep_registration(r)) {
+		if (r != EBUSY && r != ENODEV) {
 			dev_warn(channel->dev,
 				 "cannot unregister FastRPC device: %s",
 				 strerror(r));
 			return r;
 		}
+		if (r == ENODEV)
+			break;
+#ifdef CONFIG_FULL_SELFTEST
+		fastrpc_test_devfs_busy_seen++;
+#endif
 		task_yield();
 	} while (true);
 	channel->devfs_registered = false;
@@ -2597,12 +3030,16 @@ static void fastrpc_rpmsg_remove(rpmsg_device *rpdev)
 	spinlock_unlock_irqrestore(&channel->lock, flags);
 	mutex_unlock(&channel->tx_lock);
 	fastrpc_channel_orphan(channel);
-	fastrpc_context *pending[FASTRPC_CTX_MAX];
-	size_t count = fastrpc_context_drain(channel, pending,
-		ARRAY_SIZE(pending));
+	for (;;) {
+		fastrpc_context *pending[FASTRPC_CTX_MAX];
+		size_t count = fastrpc_context_drain(channel, pending,
+			ARRAY_SIZE(pending));
 
-	for (size_t i = 0; i < count; i++)
-		fastrpc_context_destroy(pending[i]);
+		if (!count)
+			break;
+		for (size_t i = 0; i < count; i++)
+			fastrpc_context_destroy(pending[i]);
+	}
 	(void)fastrpc_unregister_devfs(channel);
 	fastrpc_channel_put(channel);
 }
@@ -2622,3 +3059,252 @@ static rpmsg_driver fastrpc_rpmsg_driver = {
 };
 
 REGISTER_RPMSG_DRIVER(fastrpc_rpmsg_driver);
+int fastrpc_test_remove_reaps_all(void)
+{
+	enum { CONTEXTS = FASTRPC_CTX_MAX + 1U };
+	fastrpc_channel *channel = zalloc(sizeof(*channel));
+	fastrpc_user *user = zalloc(sizeof(*user));
+	fastrpc_context **all = calloc(CONTEXTS, sizeof(*all));
+	rpmsg_device *rpdev = (rpmsg_device *)(uintptr_t)1;
+	int r = 0;
+
+	if (!channel || !user || !all) {
+		free(all);
+		free(user);
+		free(channel);
+		return ENOMEM;
+	}
+	channel->lock = (spinlock)spinlock_initiator;
+	mutex_init(&channel->tx_lock, "qcom-fastrpc-remove-all");
+	channel->refs = 2;
+	channel->rpdev = rpdev;
+	user->channel = channel;
+	user->refs = CONTEXTS + 1U;
+	for (size_t i = 0; i < CONTEXTS; i++) {
+		fastrpc_context *context = zalloc(sizeof(*context));
+
+		if (!context) {
+			for (size_t j = 0; j < i; j++)
+				free(all[j]);
+			free(all);
+			free(user);
+			free(channel);
+			return ENOMEM;
+		}
+		all[i] = context;
+		context->channel = channel;
+		context->user = user;
+		context->id = fastrpc_context_id(
+			i < FASTRPC_CTX_MAX - 1U ? i + 1U : 1U,
+			i + 1U, 0);
+		INIT_DELAYED_WORK(&context->reaper, fastrpc_context_reap);
+		if (i < FASTRPC_CTX_MAX - 1U)
+			channel->contexts[i + 1U] = context;
+		else {
+			context->quarantined = true;
+			context->next_quarantine = channel->quarantine;
+			channel->quarantine = context;
+		}
+	}
+	spinlock_lock(&fastrpc_lock);
+	channel->next = fastrpc_channels;
+	fastrpc_channels = channel;
+	spinlock_unlock(&fastrpc_lock);
+	fastrpc_rpmsg_remove(rpdev);
+	for (size_t i = 1; i < ARRAY_SIZE(channel->contexts); i++)
+		if (channel->contexts[i])
+			r = EIO;
+	if (channel->quarantine)
+		r = EIO;
+	for (size_t i = 1; i < ARRAY_SIZE(channel->contexts); i++) {
+		fastrpc_context *context = channel->contexts[i];
+
+		if (!context)
+			continue;
+		channel->contexts[i] = NULL;
+		fastrpc_context_destroy(context);
+	}
+	while (channel->quarantine)
+		fastrpc_context_destroy(channel->quarantine);
+	free(all);
+	if (user->refs != 1)
+		r = EIO;
+	fastrpc_test_release_count = 0;
+	fastrpc_test_channel_put_hook = fastrpc_test_note_channel_put;
+	fastrpc_user_put(user);
+	fastrpc_test_channel_put_hook = NULL;
+	if (fastrpc_test_release_count != 1)
+		r = EIO;
+	return r;
+}
+
+int fastrpc_test_late_response_callback(void)
+{
+	fastrpc_channel *channel = zalloc(sizeof(*channel));
+	fastrpc_context *old = zalloc(sizeof(*old));
+	fastrpc_context *current = zalloc(sizeof(*current));
+	rpmsg_device *rpdev = (rpmsg_device *)(uintptr_t)1;
+	fastrpc_wire_response response = {0};
+	int r = 0;
+
+	if (!channel || !old || !current) {
+		free(current);
+		free(old);
+		free(channel);
+		return ENOMEM;
+	}
+	channel->lock = (spinlock)spinlock_initiator;
+	channel->refs = 2;
+	channel->rpdev = rpdev;
+	old->channel = channel;
+	old->id = fastrpc_context_id(1, 1, 0);
+	old->quarantined = true;
+	completion_init(&old->done, "qcom-fastrpc-late-old");
+	channel->quarantine = old;
+	current->channel = channel;
+	current->id = fastrpc_context_id(1, 2, 0);
+	completion_init(&current->done, "qcom-fastrpc-late-current");
+	channel->contexts[1] = current;
+	response.ctx = old->id;
+	response.result = 17;
+	spinlock_lock(&fastrpc_lock);
+	channel->next = fastrpc_channels;
+	fastrpc_channels = channel;
+	spinlock_unlock(&fastrpc_lock);
+	if (fastrpc_response_callback(rpdev, &response, sizeof(response),
+				      NULL, 0) ||
+		!old->completed || current->completed || old->remote_result != 17)
+		r = EIO;
+	fastrpc_channel_unpublish(channel);
+	channel->contexts[1] = NULL;
+	channel->quarantine = NULL;
+	free(current);
+	free(old);
+	channel->rpdev = NULL;
+	channel->refs = 1;
+	fastrpc_channel_put(channel);
+	return r;
+}
+
+int fastrpc_test_dma_table_reclaim(void)
+{
+	const uintn_t address = UINT64_C(0x12000000);
+	task *current = task_current();
+	fd_table *original;
+	fd_table *owner = NULL;
+	mm_struct *mm = NULL;
+	fastrpc_channel *channel = NULL;
+	fastrpc_user *user = NULL;
+	bool published = false;
+	struct fastrpc_alloc_dma_buf request = {
+		.size = PAGE_SIZE,
+	};
+	int r = EIO;
+
+	if (!current)
+		return ENOMEM;
+	original = current->files;
+	owner = fdtable_new();
+	mm = mm_new();
+	channel = zalloc(sizeof(*channel));
+	user = zalloc(sizeof(*user));
+	if (!owner || !mm || !channel || !user)
+		goto out;
+	channel->lock = (spinlock)spinlock_initiator;
+	channel->refs = 1;
+	user->channel = channel;
+	user->refs = 1;
+	mutex_init(&user->dma_lock, "qcom-fastrpc-dma-reclaim");
+	fastrpc_user_publish(user);
+	published = true;
+	if (mm_map_area(mm, address, PAGE_SIZE, VM_READ | VM_WRITE,
+			VM_PRIVATE | VM_ANON, NULL, 0) ||
+	    mm_write_user(mm, address, &request, sizeof(request)))
+		goto cleanup;
+	current->files = owner;
+	r = fastrpc_alloc_dma(user, mm, address);
+	current->files = original;
+	if (r || user->dma_count != 1) {
+		r = EIO;
+		goto cleanup;
+	}
+	fdtable_unref(owner);
+	owner = NULL;
+	r = user->dma_count ? EIO : 0;
+cleanup:
+	current->files = original;
+	if (owner)
+		fdtable_unref(owner);
+	while (user->dma_count)
+		fastrpc_dma_entry_release(&user->dma[--user->dma_count]);
+	if (published) {
+		fastrpc_user_unpublish(user);
+		fastrpc_user_put(user);
+		user = NULL;
+		channel = NULL;
+	}
+out:
+	if (mm)
+		mm_unref(mm);
+	if (user)
+		free(user);
+	if (channel)
+		free(channel);
+	if (owner)
+		fdtable_unref(owner);
+	return r;
+}
+
+#ifdef CONFIG_FULL_SELFTEST
+int fastrpc_test_devfs_terminal_error(void)
+{
+	const char *name = "fastrpc-selftest-terminal";
+	const dev_t registered = makedev(FASTRPC_CHAR_MAJOR, 253);
+	fastrpc_channel *channel = zalloc(sizeof(*channel));
+	file *root = NULL;
+	file *node = NULL;
+	bool retained = false, opened = false;
+	int r, cleanup;
+
+	if (!channel)
+		return ENOMEM;
+	r = devfs_register(name, FILE_CHAR, registered, 0400,
+			   &fastrpc_test_devfs_ops, channel);
+	if (r)
+		goto free_channel;
+	if (file_open(NULL, &root, "/dev", FILE_READ) ||
+	    filesystem_test_set_superblock_readonly(root, true)) {
+		r = EIO;
+		goto out;
+	}
+	strlcpy(channel->node_name, name, sizeof(channel->node_name));
+	channel->devt = registered;
+	channel->devfs_registered = true;
+	fastrpc_test_devfs_open_data = NULL;
+	r = fastrpc_unregister_devfs(channel);
+	retained = r == EROFS && channel->devfs_registered;
+	if (root)
+		(void)filesystem_test_set_superblock_readonly(root, false);
+	if (retained &&
+	    !file_open(NULL, &node, "/dev/fastrpc-selftest-terminal",
+			FILE_READ) && node)
+		opened = fastrpc_test_devfs_open_data == channel;
+	if (!retained || !opened)
+		r = EIO;
+	else
+		r = 0;
+	if (node)
+		file_unref(node);
+out:
+	if (root) {
+		(void)filesystem_test_set_superblock_readonly(root, false);
+		file_unref(root);
+	}
+	cleanup = devfs_unregister(name, FILE_CHAR, registered);
+	if (cleanup && cleanup != ENODEV && !r)
+		r = cleanup;
+free_channel:
+	free(channel);
+	return r;
+}
+	#endif

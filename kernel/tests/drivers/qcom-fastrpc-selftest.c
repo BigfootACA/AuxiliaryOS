@@ -59,6 +59,7 @@ extern int fastrpc_test_pool_release_failure(void);
 extern int fastrpc_test_timeout_retention(void);
 extern int fastrpc_test_dma_table_ownership(void);
 extern int fastrpc_test_remove_devfs_busy(void);
+extern int fastrpc_test_remove_reaps_all(void);
 
 struct fastrpc_fixture {
 	uint32_t storage[1024];
@@ -334,6 +335,8 @@ static int qcom_fastrpc_selftest(void)
 	      "keep timed-out context state alive through close and late response");
 	check(!fastrpc_test_remove_drain(),
 	      "removal claims every context before a concurrent reaper frees it");
+	check(!fastrpc_test_remove_reaps_all(),
+	      "remove drains every timed-out context before releasing a channel");
 	r = fastrpc_select_domain(&fixture->fastrpc, &domain);
 	check(!r &&
 		  domain.domain == FASTRPC_DOMAIN_SDSP && !domain.secure &&

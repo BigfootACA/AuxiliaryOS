@@ -32,6 +32,7 @@ extern "C"{
 #endif
 typedef struct fd_entry fd_entry;
 typedef struct fd_table fd_table;
+typedef void (*fdtable_teardown_hook)(fd_table *table);
 
 /*
  * A fixed table. Concurrent iperf3 streams open roughly two descriptors per
@@ -94,6 +95,9 @@ extern fd_table*fdtable_ref(fd_table*t);
 extern void fdtable_unref(fd_table*t);
 /* Copy the live table into fresh and publish it without an allocation step. */
 extern void fdtable_install(fd_table**table,fd_table*fresh);
+
+/* Install the single subsystem hook run before a table is finally freed. */
+extern int fdtable_register_teardown_hook(fdtable_teardown_hook hook);
 
 // close every descriptor carrying FD_CLOEXEC after a successful execve
 extern void fdtable_close_exec(fd_table*t);

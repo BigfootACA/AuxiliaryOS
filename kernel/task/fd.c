@@ -47,6 +47,22 @@ void fd_flags_test_set_hook(void(*hook)(int fd)){
 	fd_flags_test_hook=hook;
 }
 #endif
+static spinlock fdtable_hook_lock = spinlock_initiator;
+static fdtable_teardown_hook fdtable_hook;
+
+int fdtable_register_teardown_hook(fdtable_teardown_hook hook)
+{
+	if (unlikely(!hook))
+		return EINVAL;
+	spinlock_lock(&fdtable_hook_lock);
+	if (fdtable_hook && fdtable_hook != hook) {
+		spinlock_unlock(&fdtable_hook_lock);
+		return EBUSY;
+	}
+	fdtable_hook = hook;
+	spinlock_unlock(&fdtable_hook_lock);
+	return 0;
+}
 
 fd_table*fdtable_new(void){
 	fd_table*t;
@@ -82,6 +98,7 @@ static fd_table*fdtable_pin(fd_table*t){
 static void fdtable_drop(fd_table*t,bool owner){
 	int i,left;
 	file**dead;
+	fdtable_teardown_hook hook;
 	if(unlikely(!t))return;
 	dead=zalloc(sizeof(*dead)*FD_MAX);
 	if(unlikely(!dead)){
@@ -98,6 +115,11 @@ static void fdtable_drop(fd_table*t,bool owner){
 		left=--t->refcnt;
 		spinlock_unlock(&t->lock);
 		if(left!=0)return;
+		spinlock_lock(&fdtable_hook_lock);
+		hook = fdtable_hook;
+		spinlock_unlock(&fdtable_hook_lock);
+		if (hook)
+			hook(t);
 		for(i=0;i<FD_MAX;i++){
 			file*f=t->fds[i].f;
 			t->fds[i].f=NULL;
@@ -136,6 +158,11 @@ static void fdtable_drop(fd_table*t,bool owner){
 		free(dead);
 		return;
 	}
+	spinlock_lock(&fdtable_hook_lock);
+	hook = fdtable_hook;
+	spinlock_unlock(&fdtable_hook_lock);
+	if (hook)
+		hook(t);
 	for(i=0;i<FD_MAX;i++)if(dead[i]){
 		(void)fd_flush(dead[i]);
 		file_record_close(dead[i], t);
