@@ -19,10 +19,13 @@ struct mst_fixture {
 	struct display_dp_mst_message request;
 	uint8_t response[DISPLAY_DP_MST_MESSAGE_SIZE];
 	uint8_t chunk[DISPLAY_DP_MST_CHUNK_SIZE];
+	uint8_t up_request[DISPLAY_DP_MST_CHUNK_SIZE];
+	uint8_t up_reply[DISPLAY_DP_MST_CHUNK_SIZE];
 	size_t response_size;
 	size_t response_offset;
 	size_t chunk_size;
 	size_t chunk_payload;
+	size_t up_request_size, up_reply_size;
 	unsigned int reads;
 	unsigned int allocations;
 	unsigned int removals;
@@ -46,6 +49,7 @@ struct mst_fixture {
 	bool no_mst_cap;
 	uint8_t guid_seed;
 	bool reject_mst_cap;
+	bool up_request_ready;
 	uint8_t mode_port;
 	uint8_t edid_port;
 	uint8_t powered_port;
@@ -242,7 +246,12 @@ static int fixture_transfer(display_dp_aux *aux, uint8_t request,
 				return -EIO;
 			data[0] = !fixture->no_mst_cap;
 		} else if (address == 0x2003 && length == 1)
-			data[0] = fixture->response_size ? 0x10 : 0;
+			data[0] = (fixture->response_size ? 0x10 : 0) |
+				(fixture->up_request_ready ? 0x20 : 0);
+		else if (address == 0x1600 && length <= sizeof(fixture->up_request)) {
+			memzero(data, length);
+			memcpy(data, fixture->up_request, MIN(length, fixture->up_request_size));
+		}
 		else if (address == 0x2c0 && length == 1) {
 			if (fixture->fail_act)
 				return -ETIMEDOUT;
@@ -277,6 +286,11 @@ static int fixture_transfer(display_dp_aux *aux, uint8_t request,
 			return -ETIMEDOUT;
 		fixture->table_writes++;
 		fixture->local_slots = data[0] ? data[2] : 0;
+	} else if (address == 0x2003 && length == 1 && data[0] == 0x20) {
+		fixture->up_request_ready = false;
+	} else if (address == 0x1200 && length <= sizeof(fixture->up_reply)) {
+		memcpy(fixture->up_reply, data, length);
+		fixture->up_reply_size = length;
 	} else if (address == 0x2003 && length == 1 && data[0] == 0x10) {
 		if (fixture->ack_timeouts) {
 			fixture->ack_timeouts--;
@@ -1105,6 +1119,42 @@ static int mst_selftest(void)
 	fixture->clear_requests = 0;
 	check(!display_dp_mst_enable(&fixture->mst, false) && fixture->enabled,
 	      "enable MST and clear the real branch payload table");
+	{
+		uint8_t up_body = 0x02, up_wire[DISPLAY_DP_MST_CHUNK_SIZE];
+		struct display_dp_mst_header up_header = {
+			.route.lct = 1, .first = true, .last = true,
+		};
+		struct display_dp_mst_header ack_header;
+		size_t up_used, ack_header_size;
+		bool changed;
+
+		check(!display_dp_mst_encode_chunk(&up_header, &up_body, 1,
+				up_wire, sizeof(up_wire), &up_used),
+			"encode an upstream connection status request");
+		memcpy(fixture->up_request, up_wire, up_used);
+		fixture->up_request_size = up_used;
+		fixture->up_reply_size = 0;
+		fixture->up_request_ready = true;
+		check(!display_dp_mst_poll(&fixture->mst, &changed) && changed &&
+			fixture->up_reply_size &&
+			!display_dp_mst_decode_chunk(fixture->up_reply,
+				fixture->up_reply_size, &ack_header, &ack_header_size) &&
+			ack_header.broadcast && !ack_header.path && ack_header.route.lct == 1 &&
+			ack_header.lcr == 6,
+			"ACK upstream status from the local primary branch route");
+		up_header.route.lct = 3;
+		up_header.route.rad[0] = 0xa5;
+		check(!display_dp_mst_encode_chunk(&up_header, &up_body, 1,
+				up_wire, sizeof(up_wire), &up_used),
+			"encode an upstream request with an untrusted route");
+		memcpy(fixture->up_request, up_wire, up_used);
+		fixture->up_request_size = up_used;
+		fixture->up_reply_size = 0;
+		fixture->up_request_ready = true;
+		check(display_dp_mst_poll(&fixture->mst, &changed) == EPROTO &&
+			!fixture->up_reply_size,
+			"reject an upstream request whose route is not the primary branch");
+	}
 	check(!fixture->local_slots && !fixture->branch_slots && fixture->clear_requests,
 	      "clear stale local and branch payload state during enable");
 	check(!display_dp_mst_discover(&fixture->mst) &&

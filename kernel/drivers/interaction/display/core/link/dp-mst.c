@@ -99,11 +99,18 @@ static int mst_up_request(struct display_dp_mst *mst)
 	reply = message.data[0] & 0x7f;
 	if (reply != 0x02 && reply != 0x13)
 		return ENOTSUP;
+	if (message.header.route.lct != mst->root.route.lct ||
+	    memcmp(message.header.route.rad, mst->root.route.rad,
+		   mst->root.route.lct / 2))
+		return EPROTO;
+	/* ACKs target our primary branch, never a route supplied by the sink. */
+	message.header.route = mst->root.route;
 	message.header.first = true;
 	message.header.last = true;
-	message.header.broadcast = false;
+	message.header.broadcast = true;
 	message.header.path = false;
-	message.header.lcr = message.header.route.lct - 1;
+	message.header.lcr = 6;
+	message.header.sequence = mst->sequence;
 	error = display_dp_mst_encode_chunk(&message.header, &reply, 1,
 					    wire, sizeof(wire), &used);
 	if (!error)
