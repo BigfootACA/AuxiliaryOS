@@ -19,6 +19,25 @@ static bool span(size_t size,uint64_t offset,uint64_t count){
 	return offset<=size&&count<=size-offset;
 }
 
+static int module_entry_check(
+	const Elf64_Shdr*section,const Elf64_Sym*symbol
+){
+	uint64_t minimum=1;
+	if(!section||!symbol||!span(section->sh_size,symbol->st_value,symbol->st_size))
+		return ENOEXEC;
+#if defined(__aarch64__)
+	minimum=sizeof(uint32_t);
+	if(symbol->st_value&(minimum-1))return ENOEXEC;
+#endif
+	return span(section->sh_size,symbol->st_value,minimum)?0:ENOEXEC;
+}
+
+#ifdef CONFIG_MODULE_SELFTEST
+int module_test_entry_check(const Elf64_Shdr*section,const Elf64_Sym*symbol){
+	return module_entry_check(section,symbol);
+}
+#endif
+
 static const char*string_at(const void*data,size_t size,size_t offset){
 	const char*string=data;
 	return offset<size&&memchr(string+offset,0,size-offset)?string+offset:NULL;
@@ -143,6 +162,7 @@ static int elf_symbols(module*m,module_elf*elf){
 			elf->symbols[i]=(uintptr_t)m->image+elf->offsets[s->st_shndx]+s->st_value;
 			if(!strcmp(name,"init_module")||!strcmp(name,"cleanup_module")){
 				if(!(section->sh_flags&SHF_EXECINSTR)||ELF64_ST_TYPE(s->st_info)!=STT_FUNC)return ENOEXEC;
+				if(module_entry_check(section,s))return ENOEXEC;
 				if(!strcmp(name,"init_module"))m->init=(void*)(uintptr_t)elf->symbols[i];
 				else m->exit=(void*)(uintptr_t)elf->symbols[i];
 			}

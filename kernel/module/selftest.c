@@ -218,6 +218,14 @@ static void test_invalid_images(void){
 		check(module_load("nonalloc",image,size,NULL)==ENOEXEC);
 		*symbol=saved;
 	}
+	Elf64_Sym*entry=find_symbol(image,size,"init_module");
+	if(entry&&entry->st_shndx<header->e_shnum){
+		Elf64_Sym saved=*entry;
+		entry->st_value=sections[entry->st_shndx].sh_size;
+		entry->st_size=0;
+		check(module_test_entry_check(&sections[entry->st_shndx],entry)==ENOEXEC);
+		*entry=saved;
+	}else check(false);
 	for(size_t i=0;i<header->e_shnum;i++)if(sections[i].sh_type==SHT_SYMTAB){
 		uint64_t sh_size=sections[i].sh_size;
 		sections[i].sh_size=0;
