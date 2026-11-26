@@ -257,7 +257,7 @@ static int fixture_transfer(display_dp_aux *aux, uint8_t request,
 	if (address == 0x111 && length == 1) {
 		if (data[0] == 0 && fixture->fail_disable)
 			return -ETIMEDOUT;
-		fixture->enabled = data[0] != 0;
+		fixture->enabled = !!(data[0] & 1);
 	}
 	else if (address == 0x2c0 && length == 1) {
 		if (data[0] != 1)
@@ -282,6 +282,8 @@ static int fixture_transfer(display_dp_aux *aux, uint8_t request,
 			memzero(&fixture->request, sizeof(fixture->request));
 		}
 	} else if (address >= 0x1000 && address + length <= 0x1030) {
+		if (!fixture->enabled)
+			return -EPROTO;
 		offset = address - 0x1000;
 		if (!offset)
 			fixture->chunk_size = 3 + (data[0] >> 4) / 2 +
@@ -1018,6 +1020,12 @@ static int mst_selftest(void)
 		.pbn = 532, .vcpi = 1, .start_slot = 1, .slots = 14, .port = 1,
 	};
 	uint8_t edid[128];
+	uint8_t command = DISPLAY_DP_MST_LINK_ADDRESS;
+	uint8_t wrong_enable = 0x02, wire[DISPLAY_DP_MST_CHUNK_SIZE];
+	struct display_dp_mst_header header = {
+		.route.lct = 1, .first = true, .last = true,
+	};
+	size_t used;
 	bool content = true;
 	unsigned int i;
 	int error;
@@ -1041,6 +1049,13 @@ static int mst_selftest(void)
 	if (error)
 		goto out;
 	display_dp_mst_init(&fixture->mst, &fixture->aux);
+	check(display_dp_aux_transfer(&fixture->aux, DISPLAY_DP_AUX_NATIVE_WRITE,
+			0x111, &wrong_enable, 1) == 1 &&
+		display_dp_mst_encode_chunk(&header, &command, 1, wire,
+			sizeof(wire), &used) == 0 &&
+		display_dp_aux_transfer(&fixture->aux, DISPLAY_DP_AUX_NATIVE_WRITE,
+			0x1000, wire, used) < 0,
+		"reject sideband traffic when MST_EN is not set");
 	fixture->no_mst_cap = true;
 	check(display_dp_mst_enable(&fixture->mst, false) == ENOTSUP &&
 	      !fixture->mst.enabled && !fixture->enabled && !fixture->table_writes,
