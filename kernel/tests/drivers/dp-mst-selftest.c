@@ -285,9 +285,14 @@ static int fixture_transfer(display_dp_aux *aux, uint8_t request,
 		if (!fixture->enabled)
 			return -EPROTO;
 		offset = address - 0x1000;
-		if (!offset)
+		if (!offset) {
+			size_t header_size = 3 + (data[0] >> 4) / 2;
+
+			if (length < header_size)
+				return -EPROTO;
 			fixture->chunk_size = 3 + (data[0] >> 4) / 2 +
 					      (data[1 + (data[0] >> 4) / 2] & 0x3f);
+		}
 		memcpy(fixture->chunk + offset, data, length);
 		if (offset + length == fixture->chunk_size) {
 			error = display_dp_mst_append_chunk(&fixture->request,
@@ -1022,6 +1027,7 @@ static int mst_selftest(void)
 	uint8_t edid[128];
 	uint8_t command = DISPLAY_DP_MST_LINK_ADDRESS;
 	uint8_t wrong_enable = 0x02, wire[DISPLAY_DP_MST_CHUNK_SIZE];
+	uint8_t truncated = 0x10;
 	struct display_dp_mst_header header = {
 		.route.lct = 1, .first = true, .last = true,
 	};
@@ -1056,6 +1062,11 @@ static int mst_selftest(void)
 		display_dp_aux_transfer(&fixture->aux, DISPLAY_DP_AUX_NATIVE_WRITE,
 			0x1000, wire, used) < 0,
 		"reject sideband traffic when MST_EN is not set");
+	fixture->enabled = true;
+	check(display_dp_aux_transfer(&fixture->aux, DISPLAY_DP_AUX_NATIVE_WRITE,
+			0x1000, &truncated, 1) == -EPROTO,
+		"reject a truncated initial sideband header");
+	fixture->enabled = false;
 	fixture->no_mst_cap = true;
 	check(display_dp_mst_enable(&fixture->mst, false) == ENOTSUP &&
 	      !fixture->mst.enabled && !fixture->enabled && !fixture->table_writes,
