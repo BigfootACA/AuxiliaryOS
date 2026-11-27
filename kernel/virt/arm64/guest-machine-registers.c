@@ -10,6 +10,8 @@ static int timer_register(arm64_native_state*state,uint16_t reg,uint64_t*value,b
 		case REG(3,3,14,0,0):if(!write)*value=virt_guest_counter_hz();return 0;
 		case REG(3,3,14,0,1):if(write)return ENOTSUP;*value=virt_guest_counter()-state->cntpoff;return 0;
 		case REG(3,3,14,0,2):if(write)return ENOTSUP;*value=virt_guest_counter()-state->cntvoff;return 0;
+		case REG(3,3,14,0,5):if(write)return ENOTSUP;*value=virt_guest_counter()-state->cntpoff;return 0;
+		case REG(3,3,14,0,6):if(write)return ENOTSUP;*value=virt_guest_counter()-state->cntvoff;return 0;
 		case REG(3,3,14,2,0):case REG(3,3,14,2,1):case REG(3,3,14,2,2):kind=0;break;
 		case REG(3,3,14,3,0):case REG(3,3,14,3,1):case REG(3,3,14,3,2):kind=1;break;
 		default:return ENOENT;
@@ -24,6 +26,10 @@ static int timer_register(arm64_native_state*state,uint16_t reg,uint64_t*value,b
 	}else if(offset==1)*value=(*control&3)|((*control&1)&&now>=*compare?4:0);
 	else *value=offset==2?*compare:(uint32_t)(*compare-now);
 	return 0;
+}
+
+static bool timer_group_register(uint16_t reg){
+	return ((reg>>14)&3)==3&&((reg>>11)&7)==3&&((reg>>7)&15)==14&&((reg>>3)&15)<8;
 }
 
 int arm64_guest_pmu_access(
@@ -112,6 +118,8 @@ int arm64_guest_machine_sysreg(arm64_guest_machine*machine,arm64_native_state*st
 	int error=debug_register(machine,reg,&value,write);
 	if(error==ENOENT)error=arm64_guest_cpu_access(machine->model,state,reg,&value,write);
 	if(error==ENOENT)error=timer_register(state,reg,&value,write);
+	if((error==ENOENT||error==ENOTSUP)&&timer_group_register(reg))
+		return arm64_guest_machine_undefined(state);
 	if(error==ENOENT){
 		arm64_native_sysreg bank;
 		switch(reg){

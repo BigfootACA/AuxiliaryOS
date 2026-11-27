@@ -160,11 +160,30 @@ static void machine_access_tests(void){
 	check(!arm64_guest_machine_sysreg(&machine,&state,
 		guest_sysreg_esr(ARM64_CPU_SYSREG(3,3,14,0,2),false,5))&&state.pc==UINT64_C(0x2004)&&
 		state.sys[NATIVE_ESR]==0,"guest CNTVCT_EL0 read reaches the generic timer path");
+	uint64_t before=virt_guest_counter();
+	reset_guest_state(&state,ARM64_NATIVE_PSTATE_EL0);
+	check(!arm64_guest_machine_sysreg(&machine,&state,
+		guest_sysreg_esr(ARM64_CPU_SYSREG(3,3,14,0,5),false,5))&&state.pc==UINT64_C(0x2004)&&
+		state.x[5]>=before&&state.x[5]<=virt_guest_counter(),
+		"guest CNTPCTSS_EL0 read returns the physical counter");
+	before=virt_guest_counter();
+	reset_guest_state(&state,ARM64_NATIVE_PSTATE_EL0);
+	check(!arm64_guest_machine_sysreg(&machine,&state,
+		guest_sysreg_esr(ARM64_CPU_SYSREG(3,3,14,0,6),false,5))&&state.pc==UINT64_C(0x2004)&&
+		state.x[5]>=before&&state.x[5]<=virt_guest_counter(),
+		"guest CNTVCTSS_EL0 read returns the virtual counter");
 	reset_guest_state(&state,ARM64_NATIVE_PSTATE_EL0);
 	state.x[5]=1;
 	check(!arm64_guest_machine_sysreg(&machine,&state,
 		guest_sysreg_esr(ARM64_CPU_SYSREG(3,3,14,2,1),true,5))&&state.pc==UINT64_C(0x2004)&&
 		state.sys[NATIVE_CNTP_CTL]==1,"guest CNTP_CTL_EL0 write arms the generic timer path");
+	reset_guest_state(&state,ARM64_NATIVE_PSTATE_EL0);
+	state.x[5]=UINT64_C(0xdeadbeef);
+	check(!arm64_guest_machine_sysreg(&machine,&state,
+		guest_sysreg_esr(ARM64_CPU_SYSREG(3,3,14,1,0),false,5))&&
+		state.pc==UINT64_C(0x8400)&&((state.sys[NATIVE_ESR]>>26)&63)==ESR_EC_UNKNOWN&&
+		state.x[5]==UINT64_C(0xdeadbeef),
+		"unhandled CRn=14 timer encoding injects UNDEF and keeps the VM alive");
 	reset_guest_state(&state,ARM64_NATIVE_PSTATE_EL1H);
 	check(!arm64_guest_machine_sysreg(&machine,&state,
 		guest_sysreg_esr(ARM64_CPU_SYSREG(3,0,9,12,0),false,5))&&state.pc==UINT64_C(0x2004)&&
