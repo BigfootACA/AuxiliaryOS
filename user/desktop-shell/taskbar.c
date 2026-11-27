@@ -189,3 +189,20 @@ enum desktop_shell_taskbar_action desktop_shell_taskbar_action_for(
 	(void)active_id;
 	return DESKTOP_SHELL_TASKBAR_ACTIVATE;
 }
+
+enum desktop_shell_taskbar_action desktop_shell_taskbar_action_for_focus(
+	const desktop_shell_taskbar_item*item,const struct wm_window_info*windows,
+	size_t window_count,uint32_t previous_focus_id,uint32_t current_focus_id
+){
+	const struct wm_window_info*window;
+	if(!item||item->window_index>=window_count||!windows)
+		return DESKTOP_SHELL_TASKBAR_LAUNCH;
+	window=&windows[item->window_index];
+	if(!window->id||(window->flags&WINDOW_STATE_VISIBLE)==0)
+		return DESKTOP_SHELL_TASKBAR_LAUNCH;
+	/* A shell focus handoff leaves current_focus_id empty; preserve the press focus. */
+	if(current_focus_id==window->id||
+		(!current_focus_id&&previous_focus_id==window->id))
+		return DESKTOP_SHELL_TASKBAR_MINIMIZE;
+	return DESKTOP_SHELL_TASKBAR_ACTIVATE;
+}

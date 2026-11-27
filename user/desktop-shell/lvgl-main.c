@@ -295,6 +295,8 @@ typedef struct shell_state{
 	int64_t horizontal_axis_remainder;
 	size_t active_task;
 	uint32_t active_window_id;
+	uint32_t focus_before_pointer_id;
+	bool focus_before_pointer_valid;
 	/* The application last started on a phone, until its window is known. */
 	pid_t launch_pid;
 	char kiosk_program[256];
@@ -404,6 +406,9 @@ static void shell_activate_taskbar_item(lv_event_t*event);
 static void shell_launch_taskbar(lv_event_t*event);
 static void shell_launch(lv_event_t*event);
 static int shell_panel_page_tasks(int steps);
+static uint32_t shell_taskbar_current_focus_id(
+	const shell_state*state,const struct wm_window_info*windows,size_t count
+);
 
 typedef struct shell_launcher_tile{
 	int32_t x;
@@ -2910,11 +2915,14 @@ static void shell_activate_task(lv_event_t*event){
 		fprintf(stderr,"desktop-shell: activate window %u: %s\n",id,strerror(errno));
 }
 
-static int shell_taskbar_activate_or_minimize_id(shell_state*state,uint32_t id){
+static int shell_taskbar_activate_or_minimize_id(
+	shell_state*state,uint32_t id,uint32_t press_focus_id,bool press_focus_valid
+){
 	struct wm_window_info*windows=NULL;
 	size_t count=0;
 	size_t found_index=SIZE_MAX;
 	enum desktop_shell_taskbar_action action;
+	uint32_t current_focus_id;
 	if(!state||!id){errno=EINVAL;return -1;}
 	if(shell_list_windows(state->wm_path,&windows,&count)<0)return -1;
 	for(size_t index=0;index<count;index++){
@@ -2924,11 +2932,16 @@ static int shell_taskbar_activate_or_minimize_id(shell_state*state,uint32_t id){
 		break;
 	}
 	if(found_index==SIZE_MAX){errno=ENOENT;return -1;}
-	/* The click may race a focus change; only a fresh focused list permits minimize. */
-	action=desktop_shell_taskbar_action_for(
-		&(desktop_shell_taskbar_item){.window_index=found_index},windows,count,
-		state->active_window_id
-	);
+	current_focus_id=shell_taskbar_current_focus_id(state,windows,count);
+	/* Pointer-down focus is authoritative when the shell handled the click. */
+	action=press_focus_valid?
+		desktop_shell_taskbar_action_for_focus(
+			&(desktop_shell_taskbar_item){.window_index=found_index},windows,count,
+			press_focus_id,current_focus_id
+		):desktop_shell_taskbar_action_for(
+			&(desktop_shell_taskbar_item){.window_index=found_index},windows,count,
+			state->active_window_id
+		);
 	free(windows);
 	if(action==DESKTOP_SHELL_TASKBAR_MINIMIZE){
 		if(gui_wm_client_minimize(state->wm_path,id)<0)return -1;
@@ -2941,9 +2954,31 @@ static int shell_taskbar_activate_or_minimize_id(shell_state*state,uint32_t id){
 	return shell_activate_task_id(id,NULL);
 }
 
+static uint32_t shell_taskbar_current_focus_id(
+	const shell_state*state,const struct wm_window_info*windows,size_t count
+){
+	uint32_t desktop;
+	if(!state||!windows)return 0;
+	desktop=shell_active_desktop_id(state);
+	for(size_t index=0;index<count;index++){
+		const struct wm_window_info*window=&windows[index];
+		if(window->desktop_id!=desktop||
+			(window->flags&(WINDOW_STATE_VISIBLE|WINDOW_STATE_FOCUSED))!=
+			(WINDOW_STATE_VISIBLE|WINDOW_STATE_FOCUSED)||
+			shell_is_shell_surface(window->title))continue;
+		return window->id;
+	}
+	return 0;
+}
+
 static void shell_activate_taskbar_item(lv_event_t*event){
 	uint32_t id=(uint32_t)(uintptr_t)lv_event_get_user_data(event);
-	if(shell_taskbar_activate_or_minimize_id(&shell_main,id)<0)
+	uint32_t press_focus_id=shell_main.focus_before_pointer_id;
+	bool press_focus_valid=shell_main.focus_before_pointer_valid;
+	shell_main.focus_before_pointer_valid=false;
+	if(shell_taskbar_activate_or_minimize_id(
+		&shell_main,id,press_focus_id,press_focus_valid
+	)<0)
 		fprintf(stderr,"desktop-shell: taskbar window %u: %s\n",id,strerror(errno));
 }
 
@@ -6325,7 +6360,7 @@ static int shell_execute_accessibility_command(
 		return 0;
 	case DESKTOP_SHELL_PRODUCTION_COMMAND_TASKBAR_WINDOW:
 		return shell_taskbar_activate_or_minimize_id(
-			state,(uint32_t)command->value
+			state,(uint32_t)command->value,state->active_window_id,false
 		);
 	case DESKTOP_SHELL_PRODUCTION_COMMAND_CLOSE_TASK:
 		return shell_close_task_id(state,(uint32_t)command->value);
@@ -6431,6 +6466,15 @@ static void shell_observe_window_event(
 	shell_note_window_activity(state,event);
 	if((event->type==WINDOW_EVENT_POINTER_BUTTON&&event->input.input_value)||
 		event->type==WINDOW_EVENT_TOUCH_DOWN){
+		struct wm_window_info*windows=NULL;
+		size_t count=0;
+		if(shell_list_windows(state->wm_path,&windows,&count)==0){
+			state->focus_before_pointer_id=shell_taskbar_current_focus_id(
+				state,windows,count
+			);
+			free(windows);
+		}else state->focus_before_pointer_id=state->active_window_id;
+		state->focus_before_pointer_valid=state->focus_before_pointer_id!=0;
 		/* A press on the bar, the dock or the wallpaper closes an open drawer; Apps toggles it. */
 		lv_area_t apps={0};
 		if(state->desktop_apps)lv_obj_get_coords(state->desktop_apps,&apps);
@@ -6498,6 +6542,7 @@ static int shell_open(shell_state*state){
 		.dpi=state->prefs.dpi?state->prefs.dpi:SHELL_PREFS_DPI_DEFAULT,
 		.title="Desktop Shell",
 		.disable_keypad=true,
+		.no_keyboard_focus=true,
 		/* Shown once painted, fading in: see shell_take_screen. */
 		.start_hidden=true,
 		.own_accessibility=true,

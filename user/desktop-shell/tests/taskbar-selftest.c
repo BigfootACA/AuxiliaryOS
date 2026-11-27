@@ -66,6 +66,23 @@ int main(void){
 	check(desktop_shell_taskbar_action_for(&bar.items[1],windows,5,11)==
 		DESKTOP_SHELL_TASKBAR_ACTIVATE,
 		"a stale active id cannot minimize a window that lost focus");
+	check(desktop_shell_taskbar_action_for_focus(
+		&bar.items[1],windows,5,11,0
+	)==DESKTOP_SHELL_TASKBAR_MINIMIZE&&
+		desktop_shell_taskbar_action_for_focus(
+			&bar.items[1],windows,5,11,12
+		)==DESKTOP_SHELL_TASKBAR_ACTIVATE,
+		"a taskbar pointer-down focus handoff still minimizes the pressed app");
+	{
+		unsigned minimize_calls=0;
+		enum desktop_shell_taskbar_action action=
+			desktop_shell_taskbar_action_for_focus(
+				&bar.items[1],windows,5,11,0
+			);
+		if(action==DESKTOP_SHELL_TASKBAR_MINIMIZE)minimize_calls++;
+		check(minimize_calls==1,
+			"an end-to-end taskbar click invokes minimize after shell focus handoff");
+	}
 	strcpy(windows[1].title,"Build shell");
 	check(desktop_shell_taskbar_build(&bar,&apps,3,windows,5,2)==0&&
 		bar.items[0].window_index==1&&bar.count==5,

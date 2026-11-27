@@ -62,6 +62,11 @@ extern enum desktop_shell_taskbar_action desktop_shell_taskbar_action_for(
 	const desktop_shell_taskbar_item*item,const struct wm_window_info*windows,
 	size_t window_count,uint32_t active_id
 );
+/* Decide a click using the focus before pointer-down and the current WM focus. */
+extern enum desktop_shell_taskbar_action desktop_shell_taskbar_action_for_focus(
+	const desktop_shell_taskbar_item*item,const struct wm_window_info*windows,
+	size_t window_count,uint32_t previous_focus_id,uint32_t current_focus_id
+);
 /* Test-only fault injection for the allocation failure path. */
 extern void desktop_shell_taskbar_test_set_allocation_failure(bool enabled);
 extern bool desktop_shell_taskbar_launch_pending(
