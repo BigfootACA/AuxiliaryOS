@@ -264,11 +264,12 @@ static void test_gamepad(aux_lv_window*window,lv_group_t*group){
 		unsigned before=clicks[0];
 		lv_group_focus_obj(first);
 		gamepad_event(window,EV_KEY,BTN_SOUTH,1,0,0,11);
+		gamepad_event(window,EV_KEY,BTN_TL,1,0,0,11);
 		gamepad_event(window,EV_SYN,SYN_DROPPED,0,0,0,11);
 		gamepad_event(window,EV_KEY,BTN_SOUTH,1,0,0,11);
 		gamepad_event(window,EV_KEY,BTN_SOUTH,0,0,0,11);
 		check(clicks[0]==before+2,
-			"gamepad reset releases a held button for the next press");
+			"gamepad reset releases a held button after an unmapped press");
 	}
 	lv_obj_t*keyboard_probe=lv_textarea_create(screen);
 	lv_textarea_set_one_line(keyboard_probe,true);
