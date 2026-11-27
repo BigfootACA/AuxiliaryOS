@@ -66,7 +66,10 @@ bool desktop_shell_launcher_state_transition(
 	char*search_query,size_t*search_length,size_t*selection
 ){
 	(void)from;
-	if(to!=DESKTOP_SHELL_LAUNCHER_CAR)return false;
+	if(to!=DESKTOP_SHELL_LAUNCHER_CAR)
+		return desktop_shell_car_home_state_normalize(
+			true,page_first,page_shown,count,search_query,search_length,selection
+		);
 	return desktop_shell_car_home_state_normalize(
 		false,page_first,page_shown,count,search_query,search_length,selection
 	);
