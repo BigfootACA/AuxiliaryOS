@@ -20,8 +20,9 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
-#include<kernel/pci/pci.h>
 #include<kernel/task/task-api.h>
+#include<kernel/time/timer.h>
+#include<kernel/pci/pci.h>
 #include<kernel/virtio/virtio.h>
 #include<kernel/virtio/virtio-internal.h>
 #include<platform.h>
@@ -57,6 +58,7 @@
 
 /* Queues with a cached notify address: notify runs for every frame. */
 #define VP_NOTIFY_CACHE             64
+#define VP_RESET_TIMEOUT_MS         1000U
 
 struct virtio_pci_region{
 	uint8_t*base;
@@ -307,6 +309,7 @@ static vp_reset_test_fn vp_reset_test_hook;
 static void*vp_reset_test_private;
 struct vp_reset_probe{
 	unsigned reads;
+	bool clear;
 };
 
 static void vp_reset_probe(struct virtio_pci*vp,bool before,void*private){
@@ -315,7 +318,7 @@ static void vp_reset_probe(struct virtio_pci*vp,bool before,void*private){
 		mmio_write8(vp->common.base+COMMON_STATUS,1);
 		return;
 	}
-	if(++probe->reads>=3)mmio_write8(vp->common.base+COMMON_STATUS,0);
+	if(probe->clear&&++probe->reads>=3)mmio_write8(vp->common.base+COMMON_STATUS,0);
 }
 #endif
 
@@ -397,7 +400,7 @@ int virtio_pci_notify_selftest(void){
 	);
 	#ifdef CONFIG_FULL_SELFTEST
 	{
-		struct vp_reset_probe probe={0};
+		struct vp_reset_probe probe={.clear=true};
 		vp.common.base=(uint8_t*)common,vp.common.length=sizeof(common);
 		vdev.priv=&vp;
 		vp_reset_test_hook=vp_reset_probe,vp_reset_test_private=&probe;
@@ -405,6 +408,12 @@ int virtio_pci_notify_selftest(void){
 		vp_reset_test_hook=NULL,vp_reset_test_private=NULL;
 		vp_check(probe.reads>=3&&mmio_read8(vp.common.base+COMMON_STATUS)==0,
 			"VirtIO PCI reset polls until device status is zero");
+		probe=(struct vp_reset_probe){.clear=false};
+		vp_reset_test_hook=vp_reset_probe,vp_reset_test_private=&probe;
+		vp_reset(&vdev);
+		vp_reset_test_hook=NULL,vp_reset_test_private=NULL;
+		vp_check(probe.reads&&mmio_read8(vp.common.base+COMMON_STATUS)==VIRTIO_STATUS_FAILED,
+			"VirtIO PCI reset fails after a bounded status wait");
 	}
 	#endif
 	#undef vp_check
@@ -415,6 +424,8 @@ static void vp_reset(virtio_device*vdev){
 	struct virtio_pci*vp=vdev->priv;
 	uintn_t flags;
 	uint8_t status;
+	uint64_t started=timer_is_initialized()?timer_read_milliseconds():0;
+	unsigned attempts=0;
 	vp_set_status(vdev,0);
 	#ifdef CONFIG_FULL_SELFTEST
 	if(vp_reset_test_hook)vp_reset_test_hook(vp,true,vp_reset_test_private);
@@ -424,6 +435,15 @@ static void vp_reset(virtio_device*vdev){
 	#ifdef CONFIG_FULL_SELFTEST
 		if(vp_reset_test_hook)vp_reset_test_hook(vp,false,vp_reset_test_private);
 	#endif
+		if(!status)break;
+		if((started&&timer_read_milliseconds()-started>=VP_RESET_TIMEOUT_MS)||
+			(!started&&++attempts>=VP_RESET_TIMEOUT_MS)){
+			vp_set_status(vdev,VIRTIO_STATUS_FAILED);
+			log_error("VirtIO PCI reset did not complete within %u ms",VP_RESET_TIMEOUT_MS);
+			break;
+		}
+		if(sched_is_enabled())task_msleep(1);
+		else cpu_relax();
 	}while(status);
 	/* The reset disabled every queue: their addresses are stale. */
 	flags=spinlock_lock_irqsave(&vp->common_lock);
