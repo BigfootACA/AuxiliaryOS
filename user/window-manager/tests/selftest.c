@@ -2325,7 +2325,6 @@ static void test_nested_transient_cleanup(void){
 	check(!state.transient_count,"removing a transient owner clears its entire descendant chain");
 }
 
-<<<<<<< HEAD
 static void test_configuration_retry_path(void){
 	static wm_state state={0};
 	gui_window_manager_window window={
@@ -3303,6 +3302,20 @@ static void test_handheld_pause_production_recovery(void){
 	(void)unlink(path);
 }
 
+static void test_replayed_touch_is_not_activity(void){
+	wm_state state={0};
+	struct window_event event={
+		.type=WINDOW_EVENT_TOUCH_DOWN,
+		.flags=WINDOW_EVENT_GLOBAL|UINT32_C(0x00000020),
+		.window_id=WINDOW_UAPI_ID_AUTO,
+		.input={.timestamp_ms=77,.global_x=400,.global_y=400,
+			.source_kind=WINDOW_INPUT_SOURCE_TOUCHSCREEN},
+	};
+	wm_state_note_activity(&state,&event);
+	check(!state.last_activity_ms,
+		"a replayed post-pass touch cannot advance manager activity");
+}
+
 static void test_window_reference_lifetime(void){
 	static wm_state state={
 		.ime_target=7,.ime_target_birth=10,.ime_last_target=7,.ime_last_birth=10,
@@ -3393,6 +3406,7 @@ int main(int argc,char**argv){
 	test_handheld_pause_groups();
 	test_handheld_pause_intents();
 	test_handheld_pause_production_recovery();
+	test_replayed_touch_is_not_activity();
 	test_window_reference_lifetime();
 	test_resize_preview_deferred_present();
 	test_resize_preview_present_path();
