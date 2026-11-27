@@ -135,6 +135,47 @@ static void trap_tests(void){
 		"PMCR preserves writable controls, N stays zero, and C/P read as commands");
 }
 
+static uint64_t guest_sysreg_esr(uint16_t reg,bool write,unsigned rt){
+	return ((uint64_t)ESR_EC_TRAP_SYS_REG_INS<<26)|(UINT64_C(1)<<25)|
+		((uint64_t)((reg>>14)&3)<<20)|((uint64_t)((reg>>11)&7)<<14)|
+		((uint64_t)((reg>>7)&15)<<10)|((uint64_t)((reg>>3)&15)<<1)|
+		((uint64_t)(reg&7)<<17)|((uint64_t)rt<<5)|(write?0:1);
+}
+
+static void machine_access_tests(void){
+	arm64_guest_cpu*model=arm64_guest_cpu_create(32,false);
+	arm64_guest_machine machine={0};
+	arm64_native_state state;
+	arm64_emulated_pmu pmu;
+	if(!check(model!=NULL,"create a guest CPU model for timer/PMU dispatch"))return;
+	check(!arm64_emulated_pmu_init(&pmu,0,3,1),"initialize the guest PMU for dispatch tests");
+	pmu.available=true;
+	machine.model=model;
+	machine.pmu=pmu;
+	reset_guest_state(&state,ARM64_NATIVE_PSTATE_EL0);
+	check(!arm64_guest_machine_sysreg(&machine,&state,
+		guest_sysreg_esr(ARM64_CPU_SYSREG(3,3,14,0,1),false,5))&&state.pc==UINT64_C(0x2004)&&
+		state.sys[NATIVE_ESR]==0,"guest CNTPCT_EL0 read reaches the generic timer path");
+	reset_guest_state(&state,ARM64_NATIVE_PSTATE_EL0);
+	check(!arm64_guest_machine_sysreg(&machine,&state,
+		guest_sysreg_esr(ARM64_CPU_SYSREG(3,3,14,0,2),false,5))&&state.pc==UINT64_C(0x2004)&&
+		state.sys[NATIVE_ESR]==0,"guest CNTVCT_EL0 read reaches the generic timer path");
+	reset_guest_state(&state,ARM64_NATIVE_PSTATE_EL0);
+	state.x[5]=1;
+	check(!arm64_guest_machine_sysreg(&machine,&state,
+		guest_sysreg_esr(ARM64_CPU_SYSREG(3,3,14,2,1),true,5))&&state.pc==UINT64_C(0x2004)&&
+		state.sys[NATIVE_CNTP_CTL]==1,"guest CNTP_CTL_EL0 write arms the generic timer path");
+	reset_guest_state(&state,ARM64_NATIVE_PSTATE_EL1H);
+	check(!arm64_guest_machine_sysreg(&machine,&state,
+		guest_sysreg_esr(ARM64_CPU_SYSREG(3,0,9,12,0),false,5))&&state.pc==UINT64_C(0x2004)&&
+		state.x[5]!=0,"guest PMCR_EL1 read is emulated instead of tearing down the VM");
+	reset_guest_state(&state,ARM64_NATIVE_PSTATE_EL1H);
+	check(!arm64_guest_machine_sysreg(&machine,&state,
+		guest_sysreg_esr(ARM64_CPU_SYSREG(3,0,9,13,0),false,5))&&state.pc==UINT64_C(0x2004),
+		"guest PMCCNTR_EL1 read is emulated instead of tearing down the VM");
+	arm64_guest_cpu_destroy(model);
+}
+
 static int model_selftest(void){
 	passed=failed=0;
 	if(!arm64_emulated_pmu_host_present()){
@@ -151,6 +192,7 @@ static int model_selftest(void){
 	}
 	model_tests();
 	trap_tests();
+	machine_access_tests();
 	log_info("ARM64 virtual PMU self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

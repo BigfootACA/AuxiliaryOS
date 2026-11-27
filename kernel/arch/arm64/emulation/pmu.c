@@ -28,6 +28,11 @@ bool arm64_emulated_pmu_decode(uint16_t encoding,arm64_emulated_pmu_register*reg
 		case ARM64_CPU_SYSREG(3,3,9,12,5):*reg=ARM64_EMULATED_PMSELR;return true;
 		case ARM64_CPU_SYSREG(3,3,9,13,1):*reg=ARM64_EMULATED_PMXEVTYPER;return true;
 		case ARM64_CPU_SYSREG(3,3,9,13,2):*reg=ARM64_EMULATED_PMXEVCNTR;return true;
+		case ARM64_CPU_SYSREG(3,0,9,12,0):*reg=ARM64_EMULATED_PMCR;return true;
+		case ARM64_CPU_SYSREG(3,0,9,13,0):*reg=ARM64_EMULATED_PMCCNTR;return true;
+		case ARM64_CPU_SYSREG(3,0,9,12,1):*reg=ARM64_EMULATED_PMCNTENSET;return true;
+		case ARM64_CPU_SYSREG(3,0,9,12,2):*reg=ARM64_EMULATED_PMCNTENCLR;return true;
+		case ARM64_CPU_SYSREG(3,0,9,12,5):*reg=ARM64_EMULATED_PMSELR;return true;
 		default:return false;
 	}
 }
@@ -36,8 +41,13 @@ bool arm64_emulated_pmu_is_register(uint16_t encoding){
 	unsigned op0=(encoding>>14)&3,op1=(encoding>>11)&7;
 	unsigned crn=(encoding>>7)&15,crm=(encoding>>3)&15;
 	if(op0!=3)return false;
-	if(op1==3&&(crn==9||crn==14))return true;
-	return op1==0&&crn==9&&crm==14;
+	if(op1==3){
+		if(crn==9)return true;
+		/* CRn=14 CRm0-3 is the generic timer; CRm8-15 is PMU. */
+		return crn==14&&crm>=8&&crm<=15;
+	}
+	/* EL1 PMU registers and profiling controls share CRn=9. */
+	return op1==0&&crn==9;
 }
 
 int arm64_emulated_pmu_init(
