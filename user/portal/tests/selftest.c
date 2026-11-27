@@ -403,6 +403,37 @@ static void chooser_symlink_swap(int bus){
 	rmdir(saved);rmdir(outside);
 }
 
+static void chooser_selected_symlink(int bus){
+	static char link_path[GUI_FILE_CHOOSER_PATH_MAX];
+	struct gui_file_chooser_options options={.mode=GUI_FILE_CHOOSER_OPEN,
+		.title="Choose fixture",.current_folder=chooser_directory,
+		.filters=chooser_filters,.filter_count=1,};
+	const struct window_accessibility_node*button;
+	gui_file_chooser_call*call;
+	snprintf(link_path,sizeof(link_path),"%s/selected-link.txt",chooser_directory);
+	check(!symlink(chooser_path,link_path),"create selected symlink fixture");
+	memset(&chooser_result,0,sizeof(chooser_result));chooser_result.fd=-1;
+	call=gui_file_chooser_request(bus,&options,chooser_done,&chooser_result);
+	check(call,"queue a chooser for a selected symlink");
+	for(unsigned i=0;i<20&&!service.window;i++)pump(bus);
+	button=window_fake_accessibility_find(&display,"selected-link.txt",
+		WINDOW_ACCESSIBILITY_ROLE_BUTTON);
+	check(button!=NULL,"chooser lists the selected symlink");
+	if(button)window_fake_accessibility_action(&display,button->id,
+		WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
+	pump(bus);
+	button=window_fake_accessibility_find(&display,"Open",
+		WINDOW_ACCESSIBILITY_ROLE_BUTTON);
+	check(button!=NULL,"chooser exposes Open for the selected symlink");
+	if(button)window_fake_accessibility_action(&display,button->id,
+		WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
+	for(unsigned i=0;i<12&&!chooser_result.done;i++)pump(bus);
+	check(chooser_result.done&&chooser_result.error==ELOOP&&chooser_result.fd<0,
+		"chooser rejects a selected symlink without following it");
+	if(service.count)portal_finish(&service,0,0,false,"choice");
+	pump(bus);unlink(link_path);
+}
+
 static void chooser_overwrite(int bus){
 	static char path[GUI_FILE_CHOOSER_PATH_MAX];
 	struct gui_file_chooser_options options={
@@ -1236,7 +1267,7 @@ static void file_chooser(void){
 			"same-uid sibling cannot revoke the owner's URI grant");
 		check(uri_child_action(&sibling,"child-source",5,bus).error==EACCES,
 			"same-uid sibling FinishTask call is denied");
-		child=uri_child_open(&sibling,owner_grant.uri,"delegated",
+		child=uri_child_open(&sibling,owner_grant.uri,"child-source",
 			PORTAL_URI_ACCESS_READ,bus);
 		check(!child.error,"same-uid sibling FinishTask cannot revoke a target grant");
 		owner_grant=uri_child_grant_task(&recipient,child_document,sibling.bus,
@@ -1328,6 +1359,7 @@ static void file_chooser(void){
 	check(fd<0&&errno==EACCES,"chooser directory opens respect caller permissions");
 	if(fd>=0)close(fd);
 	chooser_symlink_swap(bus);
+	chooser_selected_symlink(bus);
 	chooser_overwrite(bus);
 	chooser_save_symlink(bus);
 	chooser_overwrite_escape(bus);
