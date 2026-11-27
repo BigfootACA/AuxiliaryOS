@@ -574,6 +574,12 @@ void lv_anim_set_paused(lv_anim_t * a, bool paused)
 	if(!paused) a->last_timer_run = lv_tick_get();
 }
 
+void lv_anim_set_display(lv_anim_t * a, lv_display_t * display)
+{
+    if(a == NULL) return;
+    a->owner_display = display;
+}
+
 /**
  * Called when an animation is completed to do the necessary things
  * e.g. repeat, play back, delete etc.

@@ -469,6 +469,7 @@ void lv_obj_style_create_transition(lv_obj_t * obj, lv_part_t part, lv_state_t p
     lv_anim_set_values(&a, 0x00, 0xFF);
     lv_anim_set_duration(&a, tr_dsc->time);
     lv_anim_set_delay(&a, tr_dsc->delay);
+    lv_anim_set_display(&a, lv_obj_get_display(obj));
     lv_anim_set_path_cb(&a, tr_dsc->path_cb);
     lv_anim_set_early_apply(&a, false);
     lv_anim_set_user_data(&a, tr_dsc->user_data);

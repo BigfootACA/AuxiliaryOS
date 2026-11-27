@@ -321,6 +321,16 @@ static aux_lv_scene_animation*aux_lv_scene_animation_find(
 	return NULL;
 }
 
+/* Generic animations carry a display when their variable is not an object. */
+static lv_display_t*aux_lv_scene_animation_display(lv_anim_t*animation){
+	lv_obj_t*object;
+	if(!animation||!animation->var)return NULL;
+	if(animation->owner_display)return animation->owner_display;
+	object=(lv_obj_t*)animation->var;
+	if(lv_obj_is_valid(object))return lv_obj_get_display(object);
+	return NULL;
+}
+
 static int aux_lv_scene_animation_record(
 	aux_lv_window*window,lv_anim_t*animation,bool ambient_owned
 ){
@@ -1733,17 +1743,19 @@ int aux_lv_window_unregister_scene_timer(aux_lv_window*window,lv_timer_t*timer){
 int aux_lv_window_set_scene_animations_paused(aux_lv_window*window,bool paused){
 	lv_anim_t*animation;
 	if(!window||!window->alive||!window->display){errno=EINVAL;return -1;}
-	if(paused==window->scene_animations_paused)return 0;
+	if(!paused&&paused==window->scene_animations_paused)return 0;
 	if(paused)LV_LL_READ(&LV_GLOBAL_DEFAULT()->anim_state.anim_ll,animation){
-		lv_obj_t*object=(lv_obj_t*)animation->var;
-		if(!object||!lv_obj_is_valid(object)||
-			lv_obj_get_display(object)!=window->display)continue;
-		if(aux_lv_scene_animation_record(window,animation,true)<0)return -1;
+		if(aux_lv_scene_animation_display(animation)!=window->display)continue;
+		if(!aux_lv_scene_animation_find(window,animation)&&
+			aux_lv_scene_animation_record(window,animation,true)<0)return -1;
 	}
 	for(aux_lv_scene_animation*entry=window->scene_animations;entry;entry=entry->next){
 		if(!entry->animation)continue;
 		if(paused){
-			entry->saved_paused=entry->animation->paused;
+			if(!entry->ambient_owned){
+				entry->saved_paused=entry->animation->paused;
+				entry->ambient_owned=true;
+			}
 			if(!entry->saved_paused)lv_anim_set_paused(entry->animation,true);
 		}else{
 			lv_anim_set_paused(entry->animation,entry->saved_paused);

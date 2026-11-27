@@ -152,6 +152,7 @@ struct lv_anim_t {
     uint8_t start_cb_called : 1;  /**< Indicates that the `start_cb` was already called*/
     uint8_t early_apply  : 1;     /**< 1: Apply start value immediately even is there is `delay`*/
 	uint8_t paused : 1;            /**< 1: Keep the animation timeline frozen*/
+	lv_display_t * owner_display;  /**< Display that owns non-object animation state*/
 };
 
 /**********************
@@ -301,6 +302,9 @@ void lv_anim_set_early_apply(lv_anim_t * a, bool en);
 
 /** Pause or resume this animation without advancing its timeline. */
 void lv_anim_set_paused(lv_anim_t * a, bool paused);
+
+/** Associate a non-object animation with its display for scene ownership. */
+void lv_anim_set_display(lv_anim_t * a, lv_display_t * display);
 
 /**
  * Set the custom user data field of the animation.

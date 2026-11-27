@@ -47,6 +47,7 @@ extern int gui_watch_ambient_lvgl_set_power_hooks(
 );
 
 struct gui_watch_ambient_lvgl_owner{
+	uint32_t magic;
 	gui_watch_ambient_state*state;
 	gui_watch_ambient_lvgl_binding binding;
 	gui_watch_ambient_ipc ipc;

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include<gui/image-animation.h>
+#include<gui/lvgl-window.h>
 #include<errno.h>
 #include<stdlib.h>
 #include<string.h>
@@ -172,6 +173,17 @@ gui_image_animation_player*gui_image_animation_player_create_at(
 		errno=ENOMEM;
 		return NULL;
 	}
+	{
+		aux_lv_window*window=aux_lv_window_for_display(lv_obj_get_display(image));
+		if(window&&aux_lv_window_register_scene_timer(window,player->timer)<0){
+			int saved=errno;
+			lv_timer_delete(player->timer);
+			free(player->descriptors);
+			free(player);
+			errno=saved;
+			return NULL;
+		}
+	}
 	gui_animation_show_frame(player,0);
 	if(!player->playing)lv_timer_pause(player->timer);
 	memset(view,0,sizeof(*view));
@@ -309,10 +321,15 @@ bool gui_image_animation_ambient_paused(void){
 
 void gui_image_animation_player_destroy(gui_image_animation_player*player){
 	gui_image_animation_player**link;
+	aux_lv_window*window;
 	if(!player)return;
 	for(link=&gui_animation_players;*link&&*link!=player;link=&(*link)->next);
 	if(*link==player)*link=player->next;
-	if(player->timer)lv_timer_delete(player->timer);
+	window=player->image?aux_lv_window_for_display(lv_obj_get_display(player->image)):NULL;
+	if(player->timer){
+		if(window)(void)aux_lv_window_unregister_scene_timer(window,player->timer);
+		lv_timer_delete(player->timer);
+	}
 	lv_image_set_src(player->image,NULL);
 	free(player->descriptors);
 	gui_image_client_detach_animation(&player->view);

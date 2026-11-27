@@ -20,6 +20,10 @@ static bool ambient_policy_valid(const gui_watch_ambient_policy*policy){
 		policy->movement_period_ms<policy->update_period_ms||
 		!policy->movement_step_px)return false;
 	inset=(uint64_t)policy->safe_inset_px*2U;
+	if((uint64_t)policy->width>inset&&
+		policy->scene_width>=policy->width-inset)return false;
+	if((uint64_t)policy->height>inset&&
+		policy->scene_height>=policy->height-inset)return false;
 	return inset+(uint64_t)policy->scene_width<=policy->width&&
 		inset+(uint64_t)policy->scene_height<=policy->height;
 }
@@ -379,6 +383,26 @@ int gui_watch_ambient_force_stop(gui_watch_ambient_state*state){
 	}
 	if(!state->force_pending&&!state->active&&!state->suspended&&!state->locked)return 0;
 	if(state->transitioning){errno=EBUSY;return -1;}
+	if(state->force_pending){
+		state->transitioning=true;
+		if(state->hooks.panel_power(state->hooks_opaque,false)<0){
+			state->transitioning=false;
+			return -1;
+		}
+		state->resources.panel_on=false;
+		state->resources.screen_on=false;
+		state->resources.frame_authority=false;
+		state->active=false;
+		state->locked=false;
+		state->suspended=false;
+		state->screen_off=true;
+		state->have_saved=false;
+		state->have_screen_saved=false;
+		state->force_pending=false;
+		state->transitioning=false;
+		ambient_next_generation(state);
+		return 0;
+	}
 	state->inconsistent=false;
 	state->transitioning=true;
 	baseline=state->have_saved?state->saved_resources:state->resources;
@@ -725,9 +749,6 @@ void gui_watch_ambient_ipc_stop(gui_watch_ambient_ipc*server){
 			else if(server->state->suspended||server->state->locked||
 				server->state->force_pending)
 				(void)gui_watch_ambient_force_stop(server->state);
-			if(server->state->active||server->state->suspended||
-				server->state->locked||server->state->force_pending)
-				return;
 		}
 	}
 	if(server->leave_method>=0)(void)ipcbus_close(server->leave_method);
