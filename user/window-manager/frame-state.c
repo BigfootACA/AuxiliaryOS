@@ -519,7 +519,7 @@ typedef struct wm_workarea_frame_state{
 }wm_workarea_frame_state;
 
 static int wm_state_update_workarea(
-	wm_state*state,uint32_t top,uint32_t bottom,bool published
+	wm_state*state,uint32_t top,uint32_t bottom,bool published,bool force
 ){
 	wm_workarea_frame_state*frames=NULL;
 	uint32_t effective_top=published?top:WM_DEFAULT_WORKAREA_TOP_INSET;
@@ -536,7 +536,7 @@ static int wm_state_update_workarea(
 		errno=ENOSPC;
 		return -1;
 	}
-	if(state->workarea_published==published&&state->workarea_top==top&&
+	if(!force&&state->workarea_published==published&&state->workarea_top==top&&
 		state->workarea_bottom==bottom)return 0;
 	if(state->frame_count){
 		if(state->frame_count>SIZE_MAX/sizeof(*frames)){errno=EOVERFLOW;return -1;}
@@ -586,11 +586,18 @@ rollback:
 }
 
 int wm_state_set_workarea(wm_state*state,uint32_t top,uint32_t bottom){
-	return wm_state_update_workarea(state,top,bottom,true);
+	return wm_state_update_workarea(state,top,bottom,true,false);
 }
 
 int wm_state_reset_workarea(wm_state*state){
-	return wm_state_update_workarea(state,0,0,false);
+	return wm_state_update_workarea(state,0,0,false,false);
+}
+
+int wm_state_reflow_output(wm_state*state){
+	return wm_state_update_workarea(
+		state,state->workarea_top,state->workarea_bottom,
+		state->workarea_published,true
+	);
 }
 
 int wm_frame_set_visible(wm_state*state,wm_frame*frame,bool visible){

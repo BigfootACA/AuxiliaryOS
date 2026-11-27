@@ -507,6 +507,7 @@ extern int wm_state_set_workarea(
 	wm_state*state,uint32_t top,uint32_t bottom
 );
 extern int wm_state_reset_workarea(wm_state*state);
+extern int wm_state_reflow_output(wm_state*state);
 /* The insets windows keep clear of now: the shell's, or the defaults until it says. */
 extern void wm_state_workarea(const wm_state*state,uint32_t*top,uint32_t*bottom);
 extern int wm_frame_reserve(wm_state*state,size_t needed);
@@ -634,6 +635,7 @@ extern int32_t wm_on_attach_shell(int bus,ipcbus_call*call,const ipcbus_message*
 extern int wm_tap_key(wm_state*state,wm_window_ref target,uint32_t code);
 extern int wm_handle_global_key(wm_state*state,const struct window_event*event);
 extern int wm_manager_activate(wm_state*state,uint32_t id,bool activate_desktop);
+extern int wm_manager_restack_ref(wm_state*state,wm_window_ref target);
 extern int wm_restack_frame(wm_state*state,wm_frame*frame);
 extern int wm_icon_pool_get(
 	const char*name,uint32_t size,struct wm_icon_info*info,int*fd

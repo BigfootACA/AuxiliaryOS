@@ -59,7 +59,6 @@ static int wm_manager_move_ref(wm_state*state,wm_window_ref target,int64_t x,int
 static int wm_manager_resize_ref(wm_state*state,wm_window_ref target,uint32_t width,uint32_t height);
 static int wm_manager_set_visible_ref(wm_state*state,wm_window_ref target,bool visible);
 static int wm_manager_set_desktop_ref(wm_state*state,wm_window_ref target,uint32_t desktop_id);
-static int wm_manager_restack_ref(wm_state*state,wm_window_ref target);
 
 static bool wm_target_gone(int error){
 	return error==ESTALE||error==ENOENT;
@@ -1185,6 +1184,7 @@ static int wm_refresh_output(wm_state*state){
 	uint32_t output_dpi=0;
 	uint64_t now=wm_now_ms();
 	bool was_mobile=state->mobile_layout;
+	uint32_t old_width,old_height;
 	if(now<state->output_check_ms)return 0;
 	state->output_check_ms=now+250U;
 	if(gui_window_client_get_caps(&state->manager,&caps)<0)return -1;
@@ -1193,6 +1193,8 @@ static int wm_refresh_output(wm_state*state){
 		caps.width==state->output_width&&caps.height==state->output_height&&
 		output_dpi==state->output_dpi&&caps.width_mm==state->output_width_mm&&
 		caps.height_mm==state->output_height_mm)return 0;
+	old_width=state->output_width;
+	old_height=state->output_height;
 	state->output_generation=caps.output_generation;
 	wm_gesture_abort(state);
 	state->output_width=caps.width,state->output_height=caps.height;
@@ -1206,6 +1208,16 @@ static int wm_refresh_output(wm_state*state){
 	if(state->manager.manager_claimed&&wm_gesture_apply_regions(state)<0)return -1;
 	state->changes|=WM_CHANGE_WINDOWS;
 	if(wm_sync_all(state)<0&&errno!=EAGAIN)return -1;
+	if(old_width&&old_height&&
+		(old_width!=state->output_width||old_height!=state->output_height)){
+		if(wm_state_reflow_output(state)<0)return -1;
+		for(size_t index=0;index<state->fullscreen_count;index++){
+			wm_window_ref target=state->fullscreen_refs[index];
+			if(wm_manager_resize_ref(
+				state,target,state->output_width,state->output_height
+			)<0||wm_manager_move_ref(state,target,0,0)<0)return -1;
+		}
+	}
 	return wm_transient_recenter_all(state);
 }
 
@@ -1951,6 +1963,11 @@ typedef struct wm_manager_scope{
 static wm_manager_scope wm_manager_scope_begin_ref(wm_state*state,wm_window_ref target){
 	gui_window_client*manager=&state->manager;
 	wm_manager_scope saved={manager->manager_target_id,manager->manager_target_birth};
+	if(target.id&&target.birth){
+		manager->manager_target_id=target.id;
+		manager->manager_target_birth=target.birth;
+		return saved;
+	}
 	if(saved.id!=target.id||!saved.birth||
 		(target.birth&&saved.birth!=target.birth)){
 		wm_frame*frame=wm_find_frame(state,target.id);
@@ -2198,7 +2215,7 @@ int wm_manager_activate(wm_state*state,uint32_t id,bool activate_desktop){
 	return wm_manager_focus(state,id,activate_desktop,true);
 }
 
-static int wm_manager_restack_ref(wm_state*state,wm_window_ref target){
+int wm_manager_restack_ref(wm_state*state,wm_window_ref target){
 	wm_manager_scope saved=wm_manager_scope_begin_ref(state,target);
 	unsigned spins=0;
 	int r;

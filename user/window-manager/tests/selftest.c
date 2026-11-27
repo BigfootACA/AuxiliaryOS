@@ -105,6 +105,8 @@ struct wm_action_mock{
 	size_t back_count;
 	unsigned resolve_calls;
 	unsigned resolve_ealready_after;
+	uint64_t expected_birth;
+	uint64_t last_birth;
 };
 
 static unsigned failures;
@@ -302,6 +304,7 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 	ipcbus_writer*writer;
 	const char*value_key;
 	uint32_t id;
+	int64_t requested_birth=0;
 	if(!strcmp(method,"ManagerSnapshot"))return wm_mock_snapshot(mock,args,answer);
 	if(!strcmp(method,"ManagerStatus")){
 		writer=gui_window_answer_begin(answer);
@@ -325,6 +328,7 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 	}
 	if(!strcmp(method,"ManagerWindow")){
 		id=(uint32_t)wm_mock_number(args,"id");
+		(void)window_fake_arg_int(args,"birth",&requested_birth);
 		writer=gui_window_answer_begin(answer);
 		ipcbus_write_key(writer,"index");
 		ipcbus_write_int(writer,0);
@@ -343,7 +347,7 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		ipcbus_write_key(writer,"ownerBus");
 		ipcbus_write_int(writer,1);
 		ipcbus_write_key(writer,"birth");
-		ipcbus_write_int(writer,1);
+		ipcbus_write_int(writer,requested_birth>0?requested_birth:1);
 		ipcbus_write_key(writer,"x");
 		ipcbus_write_int(writer,0);
 		ipcbus_write_key(writer,"y");
@@ -544,6 +548,15 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 	if(mock->windows_valid&&record->action==WM_TEST_SET_BORDER&&
 		record->id==mock->client.id)
 		mock->client.border_width=record->width;
+	{
+		int64_t birth=0;
+		if(window_fake_arg_int(args,"birth",&birth)&&birth>0)
+			mock->last_birth=(uint64_t)birth;
+	}
+	if(mock->expected_birth&&mock->last_birth!=mock->expected_birth){
+		errno=ESTALE;
+		return -1;
+	}
 	if(mock->transient_failures&&record->action==mock->transient_action&&
 		record->id==mock->transient_id){
 		mock->transient_failures--;
@@ -903,6 +916,21 @@ static void test_cursor_restack_contention(void){
 		"a later frame synchronization completes the deferred cursor raise");
 }
 
+static void test_frameless_birth_pin(void){
+	wm_state state;
+	static wm_action_mock mock;
+	wm_mock_state_init(&state,&mock);
+	mock.expected_birth=7;
+	check(wm_manager_restack_ref(&state,(wm_window_ref){33,7})==0&&
+		mock.last_birth==7,
+		"frameless manager actions carry the exact target birth");
+	mock.expected_birth=8;
+	errno=0;
+	check(wm_manager_restack_ref(&state,(wm_window_ref){33,7})<0&&errno==ESTALE&&
+		mock.last_birth==7,
+		"an ID-reused frameless target rejects the stale manager action");
+}
+
 static void test_claim_restart_race(void){
 	static wm_state state;
 	static wm_action_mock mock;
@@ -1180,6 +1208,36 @@ static void test_workarea_reflow(void){
 		wm_mock_resize(&mock,1,11,796,420)&&!state.workarea_published&&
 		frame.client_y==72&&frame.client_height==420&&frame.maximized,
 		"shell removal returns maximized windows to the fallback workspace");
+}
+
+static void test_output_reflow(void){
+	wm_state state;
+	static wm_action_mock mock;
+	wm_frame frame={
+		.client_id=11,.frame_id=22,.client_x=0,.client_y=72,
+		.client_width=800,.client_height=424,.client_border_width=WM_BORDER_WIDTH,
+		.maximized=true,.visible=true,.alive=true,
+	};
+	wm_frame*frames[]={&frame};
+	wm_mock_state_init(&state,&mock);
+	state.output_width=800;state.output_height=600;
+	state.frames=frames;state.frame_count=1;
+	state.workarea_published=false;
+	state.output_width=1024;state.output_height=768;
+	check(wm_state_reflow_output(&state)==0&&mock.count==2&&
+		wm_mock_resize(&mock,0,22,1024,WM_TITLEBAR_HEIGHT)&&
+		wm_mock_resize(&mock,1,11,1020,588)&&
+		frame.maximized&&frame.client_width==1020&&frame.client_height==588,
+		"output resize reapplies maximized geometry to the new workspace");
+	memset(&mock,0,sizeof(mock));
+	frame.maximized=false;frame.snap=WM_FRAME_SNAP_LEFT;
+	frame.client_x=0;frame.client_y=72;frame.client_width=508;frame.client_height=524;
+	state.output_width=1000;state.output_height=700;
+	check(wm_state_reflow_output(&state)==0&&mock.count==2&&
+		wm_mock_resize(&mock,0,22,500,WM_TITLEBAR_HEIGHT)&&
+		wm_mock_resize(&mock,1,11,496,520)&&
+		frame.snap==WM_FRAME_SNAP_LEFT&&frame.client_width==496,
+		"output resize reapplies snapped geometry to the new workspace");
 }
 
 static void test_frame_move_bounds(void){
@@ -2945,6 +3003,7 @@ int main(int argc,char**argv){
 	test_back_begin_serialization();
 	test_idle_poll_policy();
 	test_cursor_restack_contention();
+	test_frameless_birth_pin();
 	test_claim_restart_race();
 	test_output_event_waits();
 	test_launcher_restack();
@@ -2952,6 +3011,7 @@ int main(int argc,char**argv){
 	test_frame_state();
 	test_workarea_state();
 	test_workarea_reflow();
+	test_output_reflow();
 	test_frame_move_bounds();
 	test_chrome_layout();
 	test_runtime_dpi();
