@@ -1179,7 +1179,7 @@ static int wm_transient_recenter_all(wm_state*state){
 	return 0;
 }
 
-static int wm_refresh_output(wm_state*state){
+int wm_refresh_output(wm_state*state){
 	gui_window_caps caps;
 	uint32_t output_dpi=0;
 	uint64_t now=wm_now_ms();
@@ -1207,17 +1207,29 @@ static int wm_refresh_output(wm_state*state){
 	if(wm_gesture_apply_config(state)<0)return -1;
 	if(state->manager.manager_claimed&&wm_gesture_apply_regions(state)<0)return -1;
 	state->changes|=WM_CHANGE_WINDOWS;
-	if(wm_sync_all(state)<0&&errno!=EAGAIN)return -1;
+	state->output_reflow_pending=old_width&&old_height&&
+		(old_width!=state->output_width||old_height!=state->output_height);
 	if(old_width&&old_height&&
 		(old_width!=state->output_width||old_height!=state->output_height)){
-		if(wm_state_reflow_output(state)<0)return -1;
+		if(wm_state_reflow_output(state)<0){
+			state->output_reflow_pending=false;
+			return -1;
+		}
 		for(size_t index=0;index<state->fullscreen_count;index++){
 			wm_window_ref target=state->fullscreen_refs[index];
 			if(wm_manager_resize_ref(
 				state,target,state->output_width,state->output_height
-			)<0||wm_manager_move_ref(state,target,0,0)<0)return -1;
+			)<0||wm_manager_move_ref(state,target,0,0)<0){
+				state->output_reflow_pending=false;
+				return -1;
+			}
 		}
 	}
+	if(wm_sync_all(state)<0&&errno!=EAGAIN){
+		state->output_reflow_pending=false;
+		return -1;
+	}
+	state->output_reflow_pending=false;
 	return wm_transient_recenter_all(state);
 }
 
@@ -1916,6 +1928,11 @@ static int wm_sync_client_into_frame(
 	bool have_frame=false;
 	if(!client){errno=EINVAL;return -1;}
 	target=(wm_frame_geometry){client->x,client->y,client->width,client->height};
+	if(state->output_reflow_pending&&
+		(frame->maximized||frame->snap!=WM_FRAME_SNAP_NONE))
+		target=(wm_frame_geometry){
+			frame->client_x,frame->client_y,frame->client_width,frame->client_height
+		};
 	{
 		wm_frame bounded=*frame;
 		bounded.client_border_width=client->border_width;
@@ -2640,7 +2657,15 @@ static int wm_update_frame_pinned(
 		return -1;
 	}
 	if(r<0)return r;
-	wm_frame_observe_client(state,frame,client);
+	if(state->output_reflow_pending&&
+		(frame->maximized||frame->snap!=WM_FRAME_SNAP_NONE)){
+		gui_window_manager_window expected=*client;
+		expected.x=frame->client_x;
+		expected.y=frame->client_y;
+		expected.width=frame->client_width;
+		expected.height=frame->client_height;
+		wm_frame_observe_client(state,frame,&expected);
+	}else wm_frame_observe_client(state,frame,client);
 	/* The manager focus may belong to either half of this logical window. */
 	frame->focused=was_focused;
 	maximized_changed=was_maximized!=frame->maximized;

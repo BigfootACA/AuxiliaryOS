@@ -315,6 +315,8 @@ struct wm_state{
 	uint64_t output_generation;
 	uint32_t rotation;
 	uint64_t output_check_ms;
+	/* A manager snapshot taken during output reflow may still carry old geometry. */
+	bool output_reflow_pending;
 	/* Density the output reports, 0 when unknown; resolves an automatic prefs.dpi. */
 	uint32_t output_dpi;
 	uint32_t output_width_mm;
@@ -490,6 +492,7 @@ extern int wm_state_wait_output_event(
 extern int wm_state_wait_busy(wm_state*state,int(*operation)(wm_state*));
 /* Claim the output, waiting for a previous manager's release if it is still closing. */
 extern int wm_claim_output(wm_state*state);
+extern int wm_refresh_output(wm_state*state);
 extern int wm_state_poll_timeout(const wm_state*state,int timeout_ms);
 extern int wm_state_reload_prefs(wm_state*state);
 extern void wm_state_note_activity(

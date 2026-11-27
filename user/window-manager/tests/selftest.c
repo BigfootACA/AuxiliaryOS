@@ -107,6 +107,9 @@ struct wm_action_mock{
 	unsigned resolve_ealready_after;
 	uint64_t expected_birth;
 	uint64_t last_birth;
+	window_fake*output;
+	bool sync_window;
+	gui_window_manager_window sync_info;
 };
 
 static unsigned failures;
@@ -297,6 +300,44 @@ static int wm_mock_snapshot(wm_action_mock*mock,ipcbus_view args,gui_window_answ
 	return gui_window_answer_finish(answer);
 }
 
+static int wm_mock_window_answer(
+	const gui_window_manager_window*window,gui_window_answer*answer
+){
+	ipcbus_writer*writer=gui_window_answer_begin(answer);
+	#define WM_MOCK_INT(_key,_value) do{ \
+		ipcbus_write_key(writer,_key);ipcbus_write_int(writer,_value); \
+	}while(0)
+	WM_MOCK_INT("index",0);
+	WM_MOCK_INT("id",window->id);
+	WM_MOCK_INT("desktop",window->desktop_id);
+	WM_MOCK_INT("pid",window->owner_pid);
+	WM_MOCK_INT("ownerTgid",window->owner_tgid);
+	WM_MOCK_INT("ownerUid",window->owner_uid);
+	WM_MOCK_INT("ownerGid",window->owner_gid);
+	WM_MOCK_INT("ownerBus",window->owner_bus);
+	WM_MOCK_INT("birth",window->birth);
+	WM_MOCK_INT("x",window->x);
+	WM_MOCK_INT("y",window->y);
+	WM_MOCK_INT("z",window->z);
+	WM_MOCK_INT("width",window->width);
+	WM_MOCK_INT("height",window->height);
+	WM_MOCK_INT("border",window->border_width);
+	WM_MOCK_INT("format",window->format);
+	WM_MOCK_INT("opacity",window->opacity);
+	WM_MOCK_INT("generation",window->generation);
+	WM_MOCK_INT("frame",window->frame);
+	ipcbus_write_key(writer,"title");
+	ipcbus_write_string(writer,window->title);
+	ipcbus_write_key(writer,"visible");
+	ipcbus_write_bool(writer,(window->flags&WINDOW_STATE_VISIBLE)!=0);
+	ipcbus_write_key(writer,"focused");
+	ipcbus_write_bool(writer,(window->flags&WINDOW_STATE_FOCUSED)!=0);
+	ipcbus_write_key(writer,"manager");
+	ipcbus_write_bool(writer,(window->flags&WINDOW_STATE_MANAGER)!=0);
+	#undef WM_MOCK_INT
+	return gui_window_answer_finish(answer);
+}
+
 static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_window_answer*answer){
 	wm_action_mock*mock=fake->hook_opaque;
 	wm_action_record*record;
@@ -313,7 +354,7 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		ipcbus_write_key(writer,"generation");
 		ipcbus_write_int(writer,1);
 		ipcbus_write_key(writer,"windows");
-		ipcbus_write_int(writer,0);
+		ipcbus_write_int(writer,mock->sync_window?1:0);
 		ipcbus_write_key(writer,"focused");
 		ipcbus_write_int(writer,0);
 		ipcbus_write_key(writer,"pointerX");
@@ -329,6 +370,7 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 	if(!strcmp(method,"ManagerWindow")){
 		id=(uint32_t)wm_mock_number(args,"id");
 		(void)window_fake_arg_int(args,"birth",&requested_birth);
+		if(mock->sync_window)return wm_mock_window_answer(&mock->sync_info,answer);
 		writer=gui_window_answer_begin(answer);
 		ipcbus_write_key(writer,"index");
 		ipcbus_write_int(writer,0);
@@ -557,6 +599,15 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		errno=ESTALE;
 		return -1;
 	}
+	if(mock->sync_window&&record->id==mock->sync_info.id){
+		if(record->action==WM_TEST_MOVE){
+			mock->sync_info.x=record->x;
+			mock->sync_info.y=record->y;
+		}else if(record->action==WM_TEST_RESIZE){
+			mock->sync_info.width=record->width;
+			mock->sync_info.height=record->height;
+		}
+	}
 	if(mock->transient_failures&&record->action==mock->transient_action&&
 		record->id==mock->transient_id){
 		mock->transient_failures--;
@@ -586,6 +637,7 @@ static void wm_mock_state_init(wm_state*state,wm_action_mock*mock){
 	output.caps.features|=WINDOW_FEATURE_MANAGER|WINDOW_FEATURE_MANAGER_SNAPSHOT;
 	output.hook=wm_mock_hook;
 	output.hook_opaque=mock;
+	mock->output=&output;
 	gui_window_client_init(&state->manager);
 	if(gui_window_client_set_ops(&state->manager,&window_fake_ops,&output)<0||
 		gui_window_client_open(&state->manager,0)<0)abort();
@@ -1238,6 +1290,40 @@ static void test_output_reflow(void){
 		wm_mock_resize(&mock,1,11,496,520)&&
 		frame.snap==WM_FRAME_SNAP_LEFT&&frame.client_width==496,
 		"output resize reapplies snapped geometry to the new workspace");
+}
+
+static void test_output_refresh_reflow(void){
+	wm_state state;
+	static wm_action_mock mock;
+	wm_frame frame={
+		.client_id=11,.frame_id=22,.client_x=0,.client_y=72,
+		.client_width=1020,.client_height=588,
+		.client_border_width=WM_BORDER_WIDTH,.client_birth=1,.frame_birth=2,
+		.maximized=true,.visible=true,.alive=true,
+	};
+	wm_frame*frames[]={&frame};
+	wm_mock_state_init(&state,&mock);
+	mock.sync_window=true;
+	mock.sync_info=(gui_window_manager_window){
+		.id=11,.birth=1,.owner_pid=1,.owner_tgid=1,.owner_uid=1,.owner_gid=1,
+		.owner_bus=1,.x=0,.y=72,.width=1020,.height=588,
+		.border_width=WM_BORDER_WIDTH,.format=WINDOW_FORMAT_ARGB8888,
+		.opacity=255,.generation=1,.flags=WINDOW_STATE_VISIBLE,
+		.title="mock",
+	};
+	mock.output->caps.width=800;
+	mock.output->caps.height=600;
+	mock.output->caps.output_generation=2;
+	state.output_width=1024;
+	state.output_height=768;
+	state.output_generation=1;
+	state.output_check_ms=0;
+	state.frames=frames;
+	state.frame_count=1;
+	check(wm_refresh_output(&state)==0&&frame.maximized&&frame.snap==WM_FRAME_SNAP_NONE&&
+		frame.client_width==796&&frame.client_height==420&&
+		mock.sync_info.width==796&&mock.sync_info.height==420,
+		"output shrink refresh preserves maximized placement through manager sync");
 }
 
 static void test_frame_move_bounds(void){
@@ -3012,6 +3098,7 @@ int main(int argc,char**argv){
 	test_workarea_state();
 	test_workarea_reflow();
 	test_output_reflow();
+	test_output_refresh_reflow();
 	test_frame_move_bounds();
 	test_chrome_layout();
 	test_runtime_dpi();
