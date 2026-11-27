@@ -1891,6 +1891,20 @@ static void test_navigation_state_revision(void){
 		"a focused-window navigation revision cannot replay a one-shot action");
 }
 
+static void test_replayed_touch_is_not_activity(void){
+	wm_state state={0};
+	struct window_event event={
+		.type=WINDOW_EVENT_TOUCH_DOWN,
+		.flags=WINDOW_EVENT_GLOBAL|UINT32_C(0x00000020),
+		.window_id=WINDOW_UAPI_ID_AUTO,
+		.input={.timestamp_ms=77,.global_x=400,.global_y=400,
+			.source_kind=WINDOW_INPUT_SOURCE_TOUCHSCREEN},
+	};
+	wm_state_note_activity(&state,&event);
+	check(!state.last_activity_ms,
+		"a replayed post-pass touch cannot advance manager activity");
+}
+
 int main(void){
 	test_frame_capacity();
 	test_activity_tracking();
@@ -1922,6 +1936,7 @@ int main(void){
 	test_gesture_policy_and_multitouch();
 	test_gesture_window_layout();
 	test_navigation_state_revision();
+	test_replayed_touch_is_not_activity();
 	if(failures){
 		printf("window-manager selftest: %u failure(s)\n",failures);
 		return 1;
