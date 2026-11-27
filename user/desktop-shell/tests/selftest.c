@@ -391,6 +391,19 @@ static void test_car_layout(void){
 	);
 	check(selection==0&&search_length==4&&!strcmp(search_query,"maps"),
 		"a visible search field keeps its query while normalizing selection");
+	selection=4;
+	memcpy(search_query,"route",6);
+	search_length=5;
+	check(desktop_shell_launcher_state_transition(
+		DESKTOP_SHELL_LAUNCHER_CAR,DESKTOP_SHELL_LAUNCHER_DESKTOP,
+		8,8,24,search_query,&search_length,&selection
+		)&&selection==8&&search_length==5&&!strcmp(search_query,"route"),
+		"Car page state moves to the visible desktop page with search preserved");
+	check(desktop_shell_launcher_state_transition(
+		DESKTOP_SHELL_LAUNCHER_DESKTOP,DESKTOP_SHELL_LAUNCHER_CAR,
+		4,4,24,search_query,&search_length,&selection
+		)&&selection==4&&!search_length&&!search_query[0],
+		"returning to Car clears hidden search and selects its visible page");
 }
 
 static void test_input_options(void){

@@ -59,3 +59,15 @@ bool desktop_shell_car_home_state_normalize(
 	}
 	return changed;
 }
+
+bool desktop_shell_launcher_state_transition(
+	desktop_shell_launcher_surface from,desktop_shell_launcher_surface to,
+	size_t page_first,size_t page_shown,size_t count,
+	char*search_query,size_t*search_length,size_t*selection
+){
+	(void)from;
+	if(to!=DESKTOP_SHELL_LAUNCHER_CAR)return false;
+	return desktop_shell_car_home_state_normalize(
+		false,page_first,page_shown,count,search_query,search_length,selection
+	);
+}

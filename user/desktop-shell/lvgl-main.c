@@ -8179,8 +8179,9 @@ static void shell_build_car_home(shell_state*state){
 	lv_obj_set_style_bg_color(state->mobile_workspace,state->theme.background,0);
 	lv_obj_set_style_bg_opa(state->mobile_workspace,LV_OPA_COVER,0);
 	search_reset=state->search_query_length>0;
-	(void)desktop_shell_car_home_state_normalize(
-		false,0,0,state->apps.filtered_count,state->search_query,
+	(void)desktop_shell_launcher_state_transition(
+		DESKTOP_SHELL_LAUNCHER_CAR,DESKTOP_SHELL_LAUNCHER_CAR,
+		0,0,state->apps.filtered_count,state->search_query,
 		&state->search_query_length,&state->launcher_selection
 	);
 	if(search_reset&&!state->search_query_length)shell_filter_apps(state);
@@ -8195,8 +8196,9 @@ static void shell_build_car_home(shell_state*state){
 	state->launcher_layout=(shell_launcher_layout){
 		.page=page,.columns=state->car_layout.columns
 	};
-	(void)desktop_shell_car_home_state_normalize(
-		false,page.first,page.shown,state->apps.filtered_count,state->search_query,
+	(void)desktop_shell_launcher_state_transition(
+		DESKTOP_SHELL_LAUNCHER_CAR,DESKTOP_SHELL_LAUNCHER_CAR,
+		page.first,page.shown,state->apps.filtered_count,state->search_query,
 		&state->search_query_length,&state->launcher_selection
 	);
 	grid=shell_create_mobile_layer(state->mobile_workspace);
@@ -8369,6 +8371,11 @@ static void shell_build_mobile_home(shell_state*state){
 		.columns=columns,
 		.dock_count=dock_count,
 	};
+	if(state->car_mode)(void)desktop_shell_launcher_state_transition(
+		DESKTOP_SHELL_LAUNCHER_CAR,DESKTOP_SHELL_LAUNCHER_MOBILE,
+		dock_count+page.first,page.shown,state->apps.filtered_count,
+		state->search_query,&state->search_query_length,&state->launcher_selection
+	);
 	grid=shell_create_mobile_layer(state->mobile_workspace);
 	lv_obj_set_size(grid,(int32_t)avail,(int32_t)MIN((uint64_t)rows*cell_h,(uint64_t)INT32_MAX));
 	lv_obj_align(grid,LV_ALIGN_TOP_MID,0,(int32_t)grid_top);
@@ -8477,6 +8484,11 @@ static void shell_refresh_desktop_launcher(shell_state*state){
 	}
 	layout.columns=columns;
 	state->launcher_layout=layout;
+	(void)desktop_shell_launcher_state_transition(
+		DESKTOP_SHELL_LAUNCHER_CAR,DESKTOP_SHELL_LAUNCHER_DESKTOP,
+		page.first,page.shown,state->apps.filtered_count,state->search_query,
+		&state->search_query_length,&state->launcher_selection
+	);
 	state->launcher_layout.query=shell_launcher_in_window(layout.query,origin_x,origin_y);
 	state->launcher_layout.previous=shell_launcher_in_window(layout.previous,origin_x,origin_y);
 	state->launcher_layout.next=shell_launcher_in_window(layout.next,origin_x,origin_y);
