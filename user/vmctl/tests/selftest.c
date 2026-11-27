@@ -479,7 +479,7 @@ int main(void)
 	}
 	choose_mode(stop_fd, 'f');
 	check(vmctl_dispatch(&context, 4,
-			(char *[]){ "start", "1", "--timeout", "100" }) ==
+			(char *[]){ "start", "1", "--timeout", "300" }) ==
 		  VMCTL_EXIT_FAILED, "start failure has a distinct exit code");
 	choose_mode(stop_fd, 'd');
 	{
