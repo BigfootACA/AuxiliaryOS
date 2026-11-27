@@ -120,8 +120,10 @@ uint64_t workingset_mapping_generation(const workingset_mapping*mapping){
 	return mapping->generation;
 }
 
-int workingset_mapping_discard_complete(workingset_mapping*mapping){
-	if(!mapping||!mapping->table||!mapping->generation)return EINVAL;
+int workingset_mapping_discard_complete(workingset_mapping*mapping,
+	uint64_t generation){
+	if(!mapping||!mapping->table||!mapping->generation||
+		generation!=mapping->generation)return EINVAL;
 	mapping->discard_complete=true;
 	return 0;
 }

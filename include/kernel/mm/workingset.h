@@ -60,7 +60,9 @@ extern void workingset_destroy(workingset*ws);
 extern int workingset_mapping_init(workingset_mapping*mapping,workingset*ws);
 extern void workingset_mapping_destroy(workingset_mapping*mapping);
 extern uint64_t workingset_mapping_generation(const workingset_mapping*mapping);
-extern int workingset_mapping_discard_complete(workingset_mapping*mapping);
+/* A completion for any other generation is stale and leaves the gate closed. */
+extern int workingset_mapping_discard_complete(workingset_mapping*mapping,
+	uint64_t generation);
 /* Returns zero when discard has not completed or generation space is exhausted. */
 extern uint64_t workingset_mapping_rotate(workingset_mapping*mapping);
 

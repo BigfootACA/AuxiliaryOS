@@ -35,12 +35,17 @@ static void test_workingset_shadow(void){
 		"two active mappings receive distinct generations");
 	check(!workingset_mapping_rotate(&mapping),
 		"a mapping cannot rotate before its discard completes");
-	check(!workingset_mapping_discard_complete(&mapping),
+	uint64_t discard_generation=generation;
+	check(!workingset_mapping_discard_complete(&mapping,discard_generation),
 		"a mapping records its own discard completion");
 	generation=workingset_mapping_rotate(&mapping);
 	check(generation!=0&&generation!=peer_generation&&
 		workingset_mapping_generation(&peer)==peer_generation,
 		"one mapping rotates without changing its peer generation");
+	check(workingset_mapping_discard_complete(&mapping,discard_generation)==EINVAL,
+		"a late completion for an old generation is rejected");
+	check(!workingset_mapping_rotate(&mapping),
+		"a stale completion cannot authorize the next rotation");
 	check(!workingset_evict(&ws,generation,6,0,true,&recorded,&eviction_age)&&
 		recorded&&eviction_age==0&&workingset_age_read(&ws,0)==1,
 		"eviction stores the age before advancing the clock");
@@ -117,7 +122,8 @@ static void test_workingset_shadow(void){
 			"lifecycle fixture leaves an old-generation shadow");
 		check(!workingset_mapping_rotate(&lifecycle_mapping),
 			"rotation before truncate or invalidate discard is rejected");
-		check(!workingset_mapping_discard_complete(&lifecycle_mapping),
+		check(!workingset_mapping_discard_complete(&lifecycle_mapping,
+			old_generation),
 			"discard completion authorizes generation rotation");
 		new_generation=workingset_mapping_rotate(&lifecycle_mapping);
 		check(new_generation!=0&&new_generation!=old_generation,
