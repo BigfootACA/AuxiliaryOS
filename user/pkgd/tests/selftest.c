@@ -2368,8 +2368,8 @@ static void running_instance_tests(const char*first,const char*hash){
 				result=pkgd_test_startup();
 				_exit(result<0&&!strcmp(pkgd_test_stage(),"startup-claim")?0:1);
 			}
-			check(failed>0&&child_exit(failed)==0&&kill(pid,0)==0&&
-				app_cgroup_attached(pid),
+			check(failed>0&&child_exit(failed)==0&&pkgd_test_running("hello-world")&&
+				kill(pid,0)==0&&app_cgroup_attached(pid),
 				"a failed second service claim leaves the current application alive");
 			pid_t restart=fork();
 			if(!restart)_exit(pkgd_test_reclaim_stale()==0?0:1);
