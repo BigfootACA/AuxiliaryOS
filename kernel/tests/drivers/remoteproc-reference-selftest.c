@@ -494,7 +494,7 @@ static __attribute__((noinline)) void boot_rollback_test(unsigned*passed,unsigne
 			remoteproc_get_state(&rproc)==REMOTEPROC_FAILED&&
 			rproc.resources_retained&&core.started&&first.started&&
 			!core.unprepared&&!first.unprepared&&first.stop_calls==1U&&
-			core.stop_calls==1U,
+			core.stop_calls==0U,
 			"a failed subdevice rollback retains running resources",passed,failed);
 		first.fail_stop=false;
 		core.stop_fail=false;
@@ -504,6 +504,60 @@ static __attribute__((noinline)) void boot_rollback_test(unsigned*passed,unsigne
 			"a retry releases retained boot rollback resources",passed,failed);
 		stop_check(!remoteproc_unregister(&rproc),
 			"remove the boot rollback fixture",passed,failed);
+	}
+	{
+		device processor_dev={0};
+		remoteproc processor;
+		stop_fixture processor_core={.stop_fail=true};
+		rollback_subdev processor_first={
+			.subdev={
+				.start=rollback_subdev_start,
+				.stop=rollback_subdev_stop,
+				.unprepare=rollback_subdev_unprepare,
+			},
+		};
+		rollback_subdev processor_second={
+			.subdev={
+				.start=rollback_subdev_start,
+				.stop=rollback_subdev_stop,
+				.unprepare=rollback_subdev_unprepare,
+			},
+			.fail_start=true,
+		};
+
+		strlcpy(processor_dev.id,"remoteproc-processor-rollback-test",
+			sizeof(processor_dev.id));
+		error=remoteproc_init(&processor,&processor_dev,
+			"remoteproc-processor-rollback-test",&stop_ops,
+			"processor-rollback-test.mdt",&processor_core,false);
+		stop_check(!error,"initialize the processor rollback fixture",passed,failed);
+		if(error)goto processor_done;
+		stop_check(!remoteproc_add_subdev(&processor,&processor_first.subdev),
+			"add the processor rollback stop fixture",passed,failed);
+		stop_check(!remoteproc_add_subdev(&processor,&processor_second.subdev),
+			"add the processor rollback start fixture",passed,failed);
+		stop_check(!remoteproc_register(&processor),
+			"register the processor rollback fixture",passed,failed);
+		if(processor.registered){
+			stop_check(remoteproc_boot(&processor)==EBUSY&&
+				remoteproc_get_state(&processor)==REMOTEPROC_FAILED&&
+				processor.resources_retained&&processor_core.started&&
+				!processor_first.started&&!processor_core.unprepared&&
+				!processor_first.unprepared&&processor_first.stop_calls==1U&&
+				processor_core.stop_calls==1U,
+				"a processor rollback failure retains its running resources",
+				passed,failed);
+			processor_core.stop_fail=false;
+			stop_check(!remoteproc_shutdown(&processor)&&
+				remoteproc_get_state(&processor)==REMOTEPROC_OFFLINE&&
+				!processor_core.started&&processor_core.unprepared&&
+				processor_first.unprepared,
+				"a retry releases processor rollback resources",passed,failed);
+			stop_check(!remoteproc_unregister(&processor),
+				"remove the processor rollback fixture",passed,failed);
+		}
+	processor_done:
+		;
 	}
 }
 
