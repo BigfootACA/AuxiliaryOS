@@ -785,7 +785,7 @@ static void test_limits(lv_obj_t*parent){
 		"uppercase hexadecimal entity prefixes are rejected in preflight");
 	aux_lv_xml_close(doc);
 	doc=load_xml(parent,
-		"<component><view name=\"root\" text=\x01\"/></component>",
+		"<component><view name=\"root\" text=\"\x01\"/></component>",
 		"<invalid-attribute-control.xml>",NULL,&diag);
 	check(!doc&&diag.error==EINVAL&&diag.preflight_failed,
 		"control characters in attributes are rejected in preflight");
