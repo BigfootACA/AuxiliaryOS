@@ -19,6 +19,7 @@
 #include<unistd.h>
 #include<lvgl.h>
 #include<linux/input-event-codes.h>
+#include<ipcbus.h>
 #include"window-fake.h"
 #include"../lvgl-accessibility.h"
 
@@ -47,12 +48,20 @@ static lv_obj_t*ambient_scene_anim_object;
 static lv_obj_t*ambient_other_anim_object;
 static int32_t ambient_scene_anim_value;
 static int32_t ambient_other_anim_value;
+static int32_t*ambient_nonobject_anim_value;
+static unsigned ambient_scene_timer_ticks;
 
 static void mock_input_event(const struct window_event*event);
 
 static void ambient_animation_exec(void*opaque,int32_t value){
 	if(opaque==ambient_scene_anim_object)ambient_scene_anim_value=value;
 	if(opaque==ambient_other_anim_object)ambient_other_anim_value=value;
+	if(opaque==ambient_nonobject_anim_value)*ambient_nonobject_anim_value=value;
+}
+
+static void ambient_scene_timer(lv_timer_t*timer){
+	(void)timer;
+	ambient_scene_timer_ticks++;
 }
 
 static void check(bool condition,const char*message){
@@ -192,7 +201,7 @@ static void test_watch_ambient_lvgl(void){
 		aux_lv_window_flush_damage_skipped(window)&&
 		aux_lv_window_scene_timers_paused(window)&&!aux_lv_window_timers_paused()&&
 		!aux_lv_window_input_enabled(window)&&
-		aux_lv_window_frame_authority(window),
+			!aux_lv_window_frame_authority(window),
 		"ambient lowers refresh and stops ordinary LVGL work");
 	{
 		int result=gui_watch_ambient_tick(&state,
@@ -211,7 +220,7 @@ static void test_watch_ambient_lvgl(void){
 	generation=gui_watch_ambient_generation(&state);
 	check(gui_watch_ambient_signal(&state,GUI_WATCH_AMBIENT_SIGNAL_SCREEN_ON,
 		generation,&event)==0&&aux_lv_window_screen_on(window)&&
-		aux_lv_window_frame_authority(window),
+		!aux_lv_window_frame_authority(window),
 		"LVGL screen-on restores the suspended ambient scene");
 	generation=gui_watch_ambient_generation(&state);
 	check(gui_watch_ambient_leave(&state,generation)==0&&
@@ -237,18 +246,28 @@ static void test_watch_ambient_owner(void){
 	static gui_watch_ambient_lvgl_owner owner;
 	static gui_watch_ambient_event event;
 	aux_lv_window*window;
+	static ipcbus_result result;
+	bool active=false;
+	int bus=-1,client=-1;
 
 	mock_reset();
+	bus=ipcbus_create();
+	client=ipcbus_create();
 	window=aux_lv_window_create(&options);
 	check(window!=NULL,"ambient owner creates one serialized LVGL controller");
 	if(!window)return;
-	check(gui_watch_ambient_init(&state,&policy,0)==0&&
+	check(bus>=0&&client>=0&&gui_watch_ambient_init(&state,&policy,0)==0&&
 		gui_watch_ambient_lvgl_owner_start(
-			&owner,&state,window,NULL,NULL,NULL,-1,(uid_t)-1)==0,
+			&owner,&state,window,NULL,NULL,NULL,bus,geteuid())==0,
 		"ambient owner binds power, input, poll and retirement observers");
 	check(gui_watch_ambient_lvgl_owner_enter(&owner,100)==0&&
 		gui_watch_ambient_active(&state)&&owner.next_deadline_ms>100&&
 		mock.presents>1,"owner enters and drives the immediate ambient frame");
+	check(ipcbus_read_property(client,GUI_WATCH_AMBIENT_IPC_PATH,
+		GUI_WATCH_AMBIENT_STATE_PROPERTY,&result)==0&&
+		ipcbus_view_bool(ipcbus_view_get(result.value,"active"),&active)&&active,
+		"owner entry publishes the committed IPCBUS State property");
+	ipcbus_result_release(client,&result);
 	check(gui_watch_ambient_lvgl_owner_poll(&owner,60100)==0&&mock.presents>2,
 		"the owner deadline drives a later low-frequency frame");
 	mock_input_event(&(struct window_event){
@@ -267,6 +286,8 @@ static void test_watch_ambient_owner(void){
 		!aux_lv_window_screen_on(window)&&state.screen_off,
 		"owner teardown while screen-off never revives the display");
 	aux_lv_window_destroy(window);
+	if(bus>=0)ipcbus_destroy(bus);
+	if(client>=0)ipcbus_destroy(client);
 }
 
 static void test_watch_ambient_animation_scope(void){
@@ -279,9 +300,13 @@ static void test_watch_ambient_animation_scope(void){
 		.ops=&window_fake_ops,.ops_opaque=&transient_parent_mock,
 	};
 	static lv_anim_t first_animation,second_animation;
+	lv_anim_t*nonobject_animation;
+	lv_timer_t*scene_timer=NULL;
 	aux_lv_window*first,*second;
 	lv_obj_t*first_object,*second_object;
 	int32_t first_before,second_before;
+	int32_t nonobject_value=0,nonobject_before;
+	unsigned timer_before;
 
 	mock_reset();
 	window_fake_init(&transient_parent_mock,160,160);
@@ -294,6 +319,11 @@ static void test_watch_ambient_animation_scope(void){
 	ambient_scene_anim_object=first_object;
 	ambient_other_anim_object=second_object;
 	ambient_scene_anim_value=ambient_other_anim_value=0;
+	ambient_nonobject_anim_value=&nonobject_value;
+	ambient_scene_timer_ticks=0;
+	scene_timer=lv_timer_create(ambient_scene_timer,10,NULL);
+	check(scene_timer&&aux_lv_window_register_scene_timer(first,scene_timer)==0,
+		"ambient registers a real scene timer");
 	lv_anim_init(&first_animation);
 	lv_anim_set_var(&first_animation,first_object);
 	lv_anim_set_exec_cb(&first_animation,ambient_animation_exec);
@@ -306,15 +336,43 @@ static void test_watch_ambient_animation_scope(void){
 	lv_anim_set_values(&second_animation,0,100);
 	lv_anim_set_duration(&second_animation,5000);
 	lv_anim_start(&second_animation);
+	lv_anim_t nonobject_template;
+	lv_anim_init(&nonobject_template);
+	lv_anim_set_var(&nonobject_template,&nonobject_value);
+	lv_anim_set_exec_cb(&nonobject_template,ambient_animation_exec);
+	lv_anim_set_values(&nonobject_template,0,100);
+	lv_anim_set_duration(&nonobject_template,5000);
+	nonobject_animation=lv_anim_start(&nonobject_template);
+	check(nonobject_animation&&aux_lv_window_register_scene_animation(first,nonobject_animation)==0,
+		"ambient registers a non-object LVGL animation");
 	aux_lv_tick(500);
 	aux_lv_timer_handler();
 	first_before=ambient_scene_anim_value;
+	second_before=ambient_other_anim_value;
+	nonobject_before=nonobject_value;
+	check(aux_lv_window_set_scene_timers_paused(first,true)==0,
+		"ambient pauses the registered scene timer");
+	timer_before=ambient_scene_timer_ticks;
+	aux_lv_tick(100);
+	aux_lv_timer_handler();
+	check(ambient_scene_timer_ticks==timer_before,
+		"a scene timer callback stops while ambient is paused");
+	check(aux_lv_window_set_scene_timers_paused(first,false)==0,
+		"ambient resumes the registered scene timer");
+	aux_lv_tick(20);
+	aux_lv_timer_handler();
+	check(ambient_scene_timer_ticks>0,
+		"a scene timer callback resumes after ambient");
+	first_before=ambient_scene_anim_value;
+	nonobject_before=nonobject_value;
 	second_before=ambient_other_anim_value;
 	check(aux_lv_window_set_scene_animations_paused(first,true)==0,
 		"ambient pauses generic LVGL animations for its window");
 	aux_lv_tick(200);
 	aux_lv_timer_handler();
-	check(ambient_scene_anim_value==first_before&&ambient_other_anim_value>second_before,
+	lv_anim_refr_now();
+	check(ambient_scene_anim_value==first_before&&nonobject_value==nonobject_before&&
+		ambient_other_anim_value>second_before,
 		"a second window keeps animating while ambient is paused");
 	check(aux_lv_window_set_scene_animations_paused(first,false)==0,
 		"ambient resumes generic LVGL animations without a time jump");
@@ -327,9 +385,11 @@ static void test_watch_ambient_animation_scope(void){
 out:
 	if(first)aux_lv_window_destroy(first);
 	if(second)aux_lv_window_destroy(second);
+	if(scene_timer)lv_timer_delete(scene_timer);
 	window_fake_fini(&transient_parent_mock);
 	ambient_scene_anim_object=NULL;
 	ambient_other_anim_object=NULL;
+	ambient_nonobject_anim_value=NULL;
 }
 
 static void button_clicked(lv_event_t*event){

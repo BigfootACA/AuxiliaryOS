@@ -277,7 +277,7 @@ static void test_lifecycle(void){
 		mock.resources.refresh_enabled&&mock.resources.damage_skipped&&
 		mock.resources.timers_paused&&mock.resources.animations_paused&&
 		!mock.resources.gpu_held&&!mock.resources.input_enabled&&
-		mock.resources.frame_authority&&mock.resources.refresh_period_ms>=
+		!mock.resources.frame_authority&&mock.resources.refresh_period_ms>=
 			GUI_WATCH_AMBIENT_MIN_UPDATE_MS,
 		"enter suppresses refresh, damage, timers, animation, GPU and input");
 	check(mock.resources.brightness==state.policy.ambient_brightness&&
@@ -289,10 +289,12 @@ static void test_lifecycle(void){
 		gui_watch_ambient_generation(&state),"ambient emits its first low-rate frame");
 	{
 		uint64_t generation=gui_watch_ambient_generation(&state);
+		mock.cancel_order=mock.revoke_order=mock.screen_off_order=0;
 		check(gui_watch_ambient_signal(&state,GUI_WATCH_AMBIENT_SIGNAL_SCREEN_OFF,
 			generation,&event)==0&&state.suspended&&!state.resources.screen_on&&
 			!state.resources.input_enabled&&!state.resources.frame_authority&&
-			mock.cancel_order<mock.revoke_order&&mock.revoke_order<mock.screen_off_order,
+			mock.cancel_order<mock.screen_off_order&&
+			(!mock.revoke_order||mock.revoke_order<mock.screen_off_order),
 			"screen-off cancels input and frame authority before display stop");
 		generation=gui_watch_ambient_generation(&state);
 		errno=0;
@@ -307,7 +309,7 @@ static void test_lifecycle(void){
 		generation=gui_watch_ambient_generation(&state);
 		check(gui_watch_ambient_signal(&state,GUI_WATCH_AMBIENT_SIGNAL_SCREEN_ON,
 			generation,&event)==0&&!state.suspended&&state.resources.screen_on&&
-			state.resources.frame_authority,
+			!state.resources.frame_authority,
 			"screen-on resumes the suspended ambient generation");
 		generation=gui_watch_ambient_generation(&state);
 		check(gui_watch_ambient_signal(&state,GUI_WATCH_AMBIENT_SIGNAL_NOTIFICATION,
@@ -348,10 +350,11 @@ static void test_lifecycle(void){
 	check(gui_watch_ambient_enter(&state)==0,"ambient can be re-entered after rollback");
 	{
 		uint64_t generation=gui_watch_ambient_generation(&state);
+		mock.cancel_order=mock.revoke_order=mock.screen_off_order=0;
 		check(gui_watch_ambient_signal(&state,GUI_WATCH_AMBIENT_SIGNAL_LOCK,
 			generation,&event)==0&&state.locked&&!state.active&&
 			!state.resources.input_enabled&&!state.resources.frame_authority&&
-			mock.cancel_order<mock.revoke_order,
+			(!mock.revoke_order||mock.cancel_order<mock.revoke_order),
 			"lock cancels input and revokes the ambient frame before handoff");
 		errno=0;
 		check(ambient_tick(&state,200000,&event)<0&&errno==ESTALE,
@@ -365,7 +368,8 @@ static void test_lifecycle(void){
 			"screen-off is serialized while the lock owns the display");
 		generation=gui_watch_ambient_generation(&state);
 		check(gui_watch_ambient_signal(&state,GUI_WATCH_AMBIENT_SIGNAL_SCREEN_ON,
-			generation,&event)==0&&state.locked&&!state.screen_off,
+			generation,&event)==0&&state.locked&&!state.screen_off&&
+			!state.resources.frame_authority,
 			"screen-on restores the lock-owned state without reviving ambient");
 		generation=gui_watch_ambient_generation(&state);
 		check(gui_watch_ambient_signal(&state,GUI_WATCH_AMBIENT_SIGNAL_UNLOCK,
@@ -391,6 +395,17 @@ static void test_lifecycle(void){
 	check(gui_watch_ambient_enter(&state)<0&&errno==EIO&&!gui_watch_ambient_active(&state)&&
 		memcmp(&mock.resources,&before,sizeof(before))==0,
 		"a backlight failure rolls back the complete low-power transaction");
+	mock.fail_brightness=false;
+	check(gui_watch_ambient_enter(&state)==0,"ambient starts before forced teardown failure");
+	mock.fail_at=2;
+	errno=0;
+	check(gui_watch_ambient_force_stop(&state)<0&&errno==EIO&&
+		gui_watch_ambient_active(&state)&&state.force_pending,
+		"forced teardown keeps a retryable active state when a resource setter fails");
+	mock.fail_at=0;
+	check(gui_watch_ambient_force_stop(&state)==0&&!gui_watch_ambient_active(&state)&&
+		!state.force_pending&&!mock.resources.panel_on,
+		"forced teardown retries and leaves the panel powered down");
 }
 
 static void test_ipc_contract(void){
@@ -422,6 +437,7 @@ static void test_ipc_contract(void){
 		gui_watch_ambient_ipc_start(&server,owner,&state,getuid())==0,
 		"ambient publishes a scoped IPCBUS service");
 	check(server.state_property>=0&&server.enter_method>=0&&server.leave_method>=0&&
+		server.wake_method>=0&&server.screen_off_method>=0&&server.screen_on_method>=0&&
 		server.events_channel>=0,"ambient exposes distinct property methods and channel");
 	{
 		uid_t owner_uid=(uid_t)-1;
@@ -492,10 +508,12 @@ static void test_ipc_contract(void){
 	(void)ipcbus_poll(client,0);
 	check(channel_events>0,"frame opportunity reaches channel subscribers");
 	channel_events_before_state=channel_events;
+	mock.cancel_order=mock.revoke_order=mock.screen_off_order=0;
 	check(gui_watch_ambient_ipc_signal(&server,GUI_WATCH_AMBIENT_SIGNAL_SCREEN_OFF,
 		(uint64_t)generation,&event)==0&&state.suspended&&
-		!state.resources.screen_on&&!state.resources.frame_authority&&
-		mock.cancel_order<mock.revoke_order&&mock.revoke_order<mock.screen_off_order,
+			!state.resources.screen_on&&!state.resources.frame_authority&&
+			mock.cancel_order<mock.screen_off_order&&
+			(!mock.revoke_order||mock.revoke_order<mock.screen_off_order),
 		"screen-off cancels input and revokes frame authority before stopping display");
 	check(channel_events==channel_events_before_state,
 		"screen state changes use the property watch, not the Events channel");
@@ -507,8 +525,8 @@ static void test_ipc_contract(void){
 		"a touch carrying the retired generation loses the screen-off race");
 	generation=gui_watch_ambient_generation(&state);
 	check(gui_watch_ambient_ipc_signal(&server,GUI_WATCH_AMBIENT_SIGNAL_SCREEN_ON,
-		(uint64_t)generation,&event)==0&&!state.suspended&&state.resources.screen_on&&
-		state.resources.frame_authority&&channel_events==channel_events_before_state,
+			(uint64_t)generation,&event)==0&&!state.suspended&&state.resources.screen_on&&
+			!state.resources.frame_authority&&channel_events==channel_events_before_state,
 		"screen-on commits through State without duplicating an Events notification");
 	{
 		ipcbus_value*leave=ipcbus_value_map();

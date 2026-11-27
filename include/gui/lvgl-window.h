@@ -12,6 +12,8 @@ extern "C"{
 #endif
 
 typedef struct aux_lv_window aux_lv_window;
+typedef struct lv_timer_t lv_timer_t;
+typedef struct lv_anim_t lv_anim_t;
 typedef void(*aux_lv_window_event_observer)(
 	void*opaque,aux_lv_window*window,const struct window_event*event
 );
@@ -27,6 +29,7 @@ typedef void(*aux_lv_window_present_observer)(
 /* A present observer destroyed the window; the caller must not use it again. */
 #define AUX_LV_WINDOW_DESTROYED 1
 typedef void(*aux_lv_window_destroy_observer)(void*opaque);
+typedef void(*aux_lv_window_retire_observer)(void*opaque);
 /* Runs on the LVGL owner thread before timer dispatch.  next_ms is the
  * owner's deadline and UINT32_MAX means that it has no deadline. */
 typedef int(*aux_lv_window_poll_observer)(
@@ -88,6 +91,10 @@ extern int aux_lv_window_set_transient(
 extern int aux_lv_window_set_destroy_observer(
 	aux_lv_window*window,aux_lv_window_destroy_observer observer,void*opaque
 );
+/* Runs before the display/client are released, while window hooks are live. */
+extern int aux_lv_window_set_retire_observer(
+	aux_lv_window*window,aux_lv_window_retire_observer observer,void*opaque
+);
 extern int aux_lv_window_set_input_observer(
 	aux_lv_window*window,aux_lv_window_event_observer observer,void*opaque
 );
@@ -115,6 +122,8 @@ extern int aux_lv_window_checkpoint(aux_lv_window*window);
 extern int aux_lv_window_dispatch_transients(aux_lv_window*window);
 extern int aux_lv_window_present(aux_lv_window*window);
 extern int aux_lv_window_present_full(aux_lv_window*window);
+/* Ambient owner present: ordinary application frame authority stays revoked. */
+extern int aux_lv_window_present_ambient(aux_lv_window*window);
 extern int aux_lv_window_refresh_rect(aux_lv_window*window,const gui_rect*rect);
 extern void aux_lv_window_set_dpi(aux_lv_window*window,uint32_t dpi);
 extern int aux_lv_window_set_partial_flush(aux_lv_window*window,bool enabled);
@@ -134,6 +143,11 @@ extern bool aux_lv_window_timers_paused(void);
 extern int aux_lv_window_set_scene_timers_paused(aux_lv_window*window,bool paused);
 extern bool aux_lv_window_scene_timers_paused(const aux_lv_window*window);
 extern int aux_lv_window_set_scene_animations_paused(aux_lv_window*window,bool paused);
+extern bool aux_lv_window_scene_animations_paused(const aux_lv_window*window);
+extern int aux_lv_window_register_scene_timer(aux_lv_window*window,lv_timer_t*timer);
+extern int aux_lv_window_unregister_scene_timer(aux_lv_window*window,lv_timer_t*timer);
+extern int aux_lv_window_register_scene_animation(aux_lv_window*window,lv_anim_t*animation);
+extern int aux_lv_window_unregister_scene_animation(aux_lv_window*window,lv_anim_t*animation);
 extern int aux_lv_window_set_input_enabled(aux_lv_window*window,bool enabled);
 extern bool aux_lv_window_input_enabled(const aux_lv_window*window);
 extern int aux_lv_window_cancel_input(aux_lv_window*window);

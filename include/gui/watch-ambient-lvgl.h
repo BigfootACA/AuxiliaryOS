@@ -6,6 +6,7 @@
 #include<gui/lvgl-window.h>
 #include<gui/watch-ambient.h>
 #include<lvgl.h>
+#include<pthread.h>
 
 typedef struct gui_watch_ambient_lvgl_binding gui_watch_ambient_lvgl_binding;
 typedef struct gui_watch_ambient_lvgl_owner gui_watch_ambient_lvgl_owner;
@@ -27,6 +28,7 @@ struct gui_watch_ambient_lvgl_binding{
 	void*power_opaque;
 	uint32_t brightness;
 	bool panel_on;
+	bool image_scope_entered;
 };
 
 /* Bind a Watch scene to the real LVGL window, animation, GPU and screen hooks. */
@@ -53,6 +55,12 @@ struct gui_watch_ambient_lvgl_owner{
 	uint64_t next_deadline_ms;
 	bool ipc_started;
 	bool attached;
+	pthread_t lvgl_thread;
+	pthread_mutex_t command_lock;
+	bool command_pending;
+	gui_watch_ambient_input command_action;
+	uint64_t command_now_ms;
+	uint64_t command_generation;
 };
 
 /* The owner serializes enter, wake, screen power and teardown on the LVGL thread. */

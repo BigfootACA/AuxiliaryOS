@@ -19,6 +19,9 @@
 #define GUI_WATCH_AMBIENT_EVENTS_CHANNEL "Events"
 #define GUI_WATCH_AMBIENT_ENTER_METHOD "Enter"
 #define GUI_WATCH_AMBIENT_LEAVE_METHOD "Leave"
+#define GUI_WATCH_AMBIENT_WAKE_METHOD "Wake"
+#define GUI_WATCH_AMBIENT_SCREEN_OFF_METHOD "ScreenOff"
+#define GUI_WATCH_AMBIENT_SCREEN_ON_METHOD "ScreenOn"
 
 typedef struct gui_watch_ambient_policy gui_watch_ambient_policy;
 typedef struct gui_watch_ambient_state gui_watch_ambient_state;
@@ -35,6 +38,9 @@ typedef enum gui_watch_ambient_input{
 	GUI_WATCH_AMBIENT_SIGNAL_NOTIFICATION,
 	GUI_WATCH_AMBIENT_SIGNAL_LOCK,
 	GUI_WATCH_AMBIENT_SIGNAL_UNLOCK,
+	GUI_WATCH_AMBIENT_SIGNAL_ENTER,
+	/* Internal owner action used for the authenticated Leave method. */
+	GUI_WATCH_AMBIENT_SIGNAL_LEAVE,
 }gui_watch_ambient_input;
 
 struct gui_watch_ambient_policy{
@@ -114,6 +120,7 @@ struct gui_watch_ambient_state{
 	bool owner_bound;
 	bool transitioning;
 	bool inconsistent;
+	bool force_pending;
 	uint64_t generation;
 	gui_watch_ambient_resources resources;
 	gui_watch_ambient_resources saved_resources;
@@ -166,8 +173,14 @@ struct gui_watch_ambient_ipc{
 	int events_channel;
 	int enter_method;
 	int leave_method;
+	int wake_method;
+	int screen_off_method;
+	int screen_on_method;
 	gui_watch_ambient_state*state;
 	uid_t authorized_uid;
+	void*owner_opaque;
+	int (*owner_enter)(void*opaque,uint64_t now_ms);
+	int (*owner_action)(void*opaque,gui_watch_ambient_input action,uint64_t generation);
 };
 
 extern int gui_watch_ambient_ipc_start(
@@ -175,6 +188,11 @@ extern int gui_watch_ambient_ipc_start(
 );
 extern void gui_watch_ambient_ipc_stop(gui_watch_ambient_ipc*server);
 extern int gui_watch_ambient_ipc_sync(gui_watch_ambient_ipc*server);
+extern int gui_watch_ambient_ipc_bind_owner(
+	gui_watch_ambient_ipc*server,void*opaque,
+	int (*enter)(void*,uint64_t),
+	int (*action)(void*,gui_watch_ambient_input,uint64_t)
+);
 extern int gui_watch_ambient_ipc_frame(
 	gui_watch_ambient_ipc*server,const gui_watch_ambient_event*event
 );

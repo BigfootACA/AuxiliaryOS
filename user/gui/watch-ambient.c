@@ -311,6 +311,7 @@ int gui_watch_ambient_enter_at(gui_watch_ambient_state*state,uint64_t now_ms){
 	target.animations_paused=true;
 	target.gpu_held=false;
 	target.input_enabled=false;
+	target.frame_authority=false;
 	target.brightness=state->policy.ambient_brightness;
 	target.panel_on=true;
 	if(ambient_resource_set(state,target)<0){
@@ -370,11 +371,13 @@ int gui_watch_ambient_leave(gui_watch_ambient_state*state,uint64_t generation){
 int gui_watch_ambient_force_stop(gui_watch_ambient_state*state){
 	gui_watch_ambient_resources target;
 	gui_watch_ambient_resources baseline;
+	int saved;
+	bool resource_failed;
 	if(!state||!state->initialized||!ambient_hooks_valid(&state->hooks)){
 		errno=EINVAL;
 		return -1;
 	}
-	if(!state->active&&!state->suspended&&!state->locked)return 0;
+	if(!state->force_pending&&!state->active&&!state->suspended&&!state->locked)return 0;
 	if(state->transitioning){errno=EBUSY;return -1;}
 	state->inconsistent=false;
 	state->transitioning=true;
@@ -387,15 +390,37 @@ int gui_watch_ambient_force_stop(gui_watch_ambient_state*state){
 	target.gpu_held=baseline.gpu_held;
 	target.input_enabled=false;
 	target.frame_authority=false;
+	target.screen_on=false;
 	target.brightness=state->resources.brightness;
-	target.panel_on=false;
-	if(ambient_resource_set(state,target)<0)state->inconsistent=true;
+	/* Panel power is a final fail-safe operation, outside rollback. */
+	target.panel_on=state->resources.panel_on;
+	resource_failed=ambient_resource_set(state,target)<0;
+	if(resource_failed)state->inconsistent=true;
+	if(state->hooks.panel_power(state->hooks_opaque,false)<0){
+		saved=errno;
+		state->inconsistent=true;
+		state->force_pending=true;
+		state->transitioning=false;
+		errno=saved;
+		return -1;
+	}
+	state->resources.panel_on=false;
+	state->resources.screen_on=false;
+	state->resources.frame_authority=false;
+	if(resource_failed){
+		state->screen_off=true;
+		state->force_pending=true;
+		state->transitioning=false;
+		errno=EIO;
+		return -1;
+	}
 	state->active=false;
 	state->locked=false;
 	state->suspended=false;
 	state->screen_off=true;
 	state->have_saved=false;
 	state->have_screen_saved=false;
+	state->force_pending=false;
 	state->transitioning=false;
 	ambient_next_generation(state);
 	return state->inconsistent?-1:0;
@@ -551,35 +576,87 @@ int gui_watch_ambient_ipc_sync(gui_watch_ambient_ipc*server){
 	return result;
 }
 
+int gui_watch_ambient_ipc_bind_owner(
+	gui_watch_ambient_ipc*server,void*opaque,
+	int (*enter)(void*,uint64_t),
+	int (*action)(void*,gui_watch_ambient_input,uint64_t)
+){
+	if(!server||!server->state||!enter||!action){errno=EINVAL;return -1;}
+	server->owner_opaque=opaque;
+	server->owner_enter=enter;
+	server->owner_action=action;
+	return 0;
+}
+
 static int32_t ambient_ipc_action(int bus,ipcbus_call*call,
-	const ipcbus_message*message,void*opaque,bool enter){
+	const ipcbus_message*message,void*opaque,gui_watch_ambient_input action){
 	gui_watch_ambient_ipc*server=opaque;
 	ipcbus_view view;
 	int64_t generation;
 	(void)bus;(void)call;
 	if(!server||!message||message->uid!=server->authorized_uid)return -EACCES;
 	view=message->value.at?ipcbus_view_get(message->value,"generation"):(ipcbus_view){0};
-	if(enter){
+	if(action==GUI_WATCH_AMBIENT_SIGNAL_ENTER){
 		if(view.at&&(!ipcbus_view_int(view,&generation)||generation<0||
 			(uint64_t)generation!=gui_watch_ambient_generation(server->state)))return -ESTALE;
+		if(server->owner_enter){
+			if(server->owner_enter(server->owner_opaque,server->state->last_ms)<0)
+				return -errno;
+			return 0;
+		}
 		if(gui_watch_ambient_enter(server->state)<0)return -errno;
 		return gui_watch_ambient_ipc_sync(server)<0?-errno:0;
 	}
-	if(!view.at||!ipcbus_view_int(view,&generation)||generation<0)return -EINVAL;
-	if(gui_watch_ambient_leave(server->state,(uint64_t)generation)<0)return -errno;
-	return gui_watch_ambient_ipc_sync(server)<0?-errno:0;
+	if(action==GUI_WATCH_AMBIENT_SIGNAL_LEAVE){
+		if(!view.at||!ipcbus_view_int(view,&generation)||generation<0)return -EINVAL;
+		if(server->owner_action)
+			return server->owner_action(server->owner_opaque,action,
+				(uint64_t)generation)<0?-errno:0;
+		if(gui_watch_ambient_leave(server->state,(uint64_t)generation)<0)return -errno;
+		return gui_watch_ambient_ipc_sync(server)<0?-errno:0;
+	}
+	if(action==GUI_WATCH_AMBIENT_SIGNAL_NOTIFICATION&&!view.at)
+		generation=(int64_t)gui_watch_ambient_generation(server->state);
+	else if(!view.at||!ipcbus_view_int(view,&generation)||generation<0)return -EINVAL;
+	if(server->owner_action)
+		return server->owner_action(server->owner_opaque,action,
+			(uint64_t)generation)<0?-errno:0;
+	if(gui_watch_ambient_ipc_signal(server,action,(uint64_t)generation,
+		&(gui_watch_ambient_event){0})<0)return -errno;
+	return 0;
 }
 
 static int32_t ambient_ipc_enter(
 	int bus,ipcbus_call*call,const ipcbus_message*message,void*opaque
 ){
-	return ambient_ipc_action(bus,call,message,opaque,true);
+	return ambient_ipc_action(bus,call,message,opaque,GUI_WATCH_AMBIENT_SIGNAL_ENTER);
 }
 
 static int32_t ambient_ipc_leave(
 	int bus,ipcbus_call*call,const ipcbus_message*message,void*opaque
 ){
-	return ambient_ipc_action(bus,call,message,opaque,false);
+	return ambient_ipc_action(bus,call,message,opaque,GUI_WATCH_AMBIENT_SIGNAL_LEAVE);
+}
+
+static int32_t ambient_ipc_wake(
+	int bus,ipcbus_call*call,const ipcbus_message*message,void*opaque
+){
+	return ambient_ipc_action(bus,call,message,opaque,
+		GUI_WATCH_AMBIENT_SIGNAL_NOTIFICATION);
+}
+
+static int32_t ambient_ipc_screen_off(
+	int bus,ipcbus_call*call,const ipcbus_message*message,void*opaque
+){
+	return ambient_ipc_action(bus,call,message,opaque,
+		GUI_WATCH_AMBIENT_SIGNAL_SCREEN_OFF);
+}
+
+static int32_t ambient_ipc_screen_on(
+	int bus,ipcbus_call*call,const ipcbus_message*message,void*opaque
+){
+	return ambient_ipc_action(bus,call,message,opaque,
+		GUI_WATCH_AMBIENT_SIGNAL_SCREEN_ON);
 }
 
 int gui_watch_ambient_ipc_start(
@@ -591,6 +668,7 @@ int gui_watch_ambient_ipc_start(
 	memset(server,0,sizeof(*server));
 	server->bus=bus;
 	server->state_property=server->events_channel=server->enter_method=server->leave_method=-1;
+	server->wake_method=server->screen_off_method=server->screen_on_method=-1;
 	server->state=state;
 	server->authorized_uid=authorized_uid;
 	if(!(value=ambient_ipc_state_value(state))){errno=ENOMEM;goto fail;}
@@ -607,10 +685,22 @@ int gui_watch_ambient_ipc_start(
 	server->leave_method=ipcbus_create_method(bus,GUI_WATCH_AMBIENT_IPC_PATH,
 		GUI_WATCH_AMBIENT_LEAVE_METHOD,ambient_ipc_leave,server);
 	if(server->leave_method<0)goto fail;
+	server->wake_method=ipcbus_create_method(bus,GUI_WATCH_AMBIENT_IPC_PATH,
+		GUI_WATCH_AMBIENT_WAKE_METHOD,ambient_ipc_wake,server);
+	if(server->wake_method<0)goto fail;
+	server->screen_off_method=ipcbus_create_method(bus,GUI_WATCH_AMBIENT_IPC_PATH,
+		GUI_WATCH_AMBIENT_SCREEN_OFF_METHOD,ambient_ipc_screen_off,server);
+	if(server->screen_off_method<0)goto fail;
+	server->screen_on_method=ipcbus_create_method(bus,GUI_WATCH_AMBIENT_IPC_PATH,
+		GUI_WATCH_AMBIENT_SCREEN_ON_METHOD,ambient_ipc_screen_on,server);
+	if(server->screen_on_method<0)goto fail;
 	if(ipcbus_chmod(server->state_property,0400)<0||
 		ipcbus_chmod(server->events_channel,0400)<0||
 		ipcbus_chmod(server->enter_method,0700)<0||
-		ipcbus_chmod(server->leave_method,0700)<0)goto fail;
+		ipcbus_chmod(server->leave_method,0700)<0||
+		ipcbus_chmod(server->wake_method,0700)<0||
+		ipcbus_chmod(server->screen_off_method,0700)<0||
+		ipcbus_chmod(server->screen_on_method,0700)<0)goto fail;
 	return 0;
 fail:
 	{
@@ -622,16 +712,33 @@ fail:
 }
 
 void gui_watch_ambient_ipc_stop(gui_watch_ambient_ipc*server){
+	bool pending;
 	if(!server)return;
-	if(server->state&&server->state->active){
-		if(gui_watch_ambient_leave(server->state,server->state->generation)<0)
-			(void)gui_watch_ambient_force_stop(server->state);
+	if(server->state){
+		pending=server->state->active||server->state->suspended||
+			server->state->locked||server->state->force_pending;
+		if(pending){
+			if(!server->state->suspended&&!server->state->locked&&
+				server->state->active&&
+				gui_watch_ambient_leave(server->state,server->state->generation)<0)
+				(void)gui_watch_ambient_force_stop(server->state);
+			else if(server->state->suspended||server->state->locked||
+				server->state->force_pending)
+				(void)gui_watch_ambient_force_stop(server->state);
+			if(server->state->active||server->state->suspended||
+				server->state->locked||server->state->force_pending)
+				return;
+		}
 	}
 	if(server->leave_method>=0)(void)ipcbus_close(server->leave_method);
 	if(server->enter_method>=0)(void)ipcbus_close(server->enter_method);
+	if(server->wake_method>=0)(void)ipcbus_close(server->wake_method);
+	if(server->screen_off_method>=0)(void)ipcbus_close(server->screen_off_method);
+	if(server->screen_on_method>=0)(void)ipcbus_close(server->screen_on_method);
 	if(server->events_channel>=0)(void)ipcbus_close(server->events_channel);
 	if(server->state_property>=0)(void)ipcbus_close(server->state_property);
 	server->leave_method=server->enter_method=server->events_channel=server->state_property=-1;
+	server->wake_method=server->screen_off_method=server->screen_on_method=-1;
 	server->state=NULL;
 }
 

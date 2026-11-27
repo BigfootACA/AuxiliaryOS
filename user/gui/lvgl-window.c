@@ -130,6 +130,8 @@ struct aux_lv_window{
 	bool gpu_enabled;
 	bool screen_on;
 	bool scene_timers_paused;
+	bool scene_animations_paused;
+	bool scene_refresh_saved_paused;
 	uint64_t ambient_cookie;
 	uint32_t refresh_period_ms;
 	bool profile;
@@ -158,12 +160,30 @@ struct aux_lv_window{
 	void*present_opaque;
 	aux_lv_window_destroy_observer destroy_observer;
 	void*destroy_opaque;
+	aux_lv_window_retire_observer retire_observer;
+	void*retire_opaque;
+	struct aux_lv_scene_timer*scene_timers;
+	struct aux_lv_scene_animation*scene_animations;
 	aux_lv_accessibility*accessibility;
 	unsigned callers;
 	bool destroying;
 	uint64_t render_at;
 	uint64_t frame_cookie;
 };
+
+typedef struct aux_lv_scene_timer{
+	struct aux_lv_scene_timer*next;
+	lv_timer_t*timer;
+	bool saved_paused;
+	bool ambient_owned;
+}aux_lv_scene_timer;
+
+typedef struct aux_lv_scene_animation{
+	struct aux_lv_scene_animation*next;
+	lv_anim_t*animation;
+	bool saved_paused;
+	bool ambient_owned;
+}aux_lv_scene_animation;
 
 static bool aux_lv_ready;
 static bool aux_lv_timers_paused;
@@ -276,10 +296,59 @@ uint32_t aux_lv_timer_handler(void){
 	return lv_timer_handler();
 }
 
+static bool aux_lv_scene_timer_owned(const aux_lv_window*window,const lv_timer_t*timer){
+	for(const aux_lv_scene_timer*entry=window?window->scene_timers:NULL;entry;entry=entry->next)
+		if(entry->timer==timer)return true;
+	return false;
+}
+
+static void aux_lv_scene_apply_timers(aux_lv_window*window,bool paused){
+	for(aux_lv_scene_timer*entry=window?window->scene_timers:NULL;entry;entry=entry->next){
+		if(!entry->timer)continue;
+		if(paused){
+			if(window->scene_timers_paused)continue;
+			entry->saved_paused=lv_timer_get_paused(entry->timer);
+			if(!entry->saved_paused)lv_timer_pause(entry->timer);
+		}else if(!entry->saved_paused)lv_timer_resume(entry->timer);
+	}
+}
+
+static aux_lv_scene_animation*aux_lv_scene_animation_find(
+	const aux_lv_window*window,lv_anim_t*animation
+){
+	for(aux_lv_scene_animation*entry=window?window->scene_animations:NULL;entry;entry=entry->next)
+		if(entry->animation==animation)return entry;
+	return NULL;
+}
+
+static int aux_lv_scene_animation_record(
+	aux_lv_window*window,lv_anim_t*animation,bool ambient_owned
+){
+	aux_lv_scene_animation*entry;
+	if(aux_lv_scene_animation_find(window,animation))return 0;
+	entry=calloc(1,sizeof(*entry));
+	if(!entry){errno=ENOMEM;return -1;}
+	entry->animation=animation;
+	entry->saved_paused=animation->paused;
+	entry->ambient_owned=ambient_owned;
+	entry->next=window->scene_animations;
+	window->scene_animations=entry;
+	return 0;
+}
+
+static void aux_lv_scene_animation_prune_ambient(aux_lv_window*window){
+	aux_lv_scene_animation**link=&window->scene_animations;
+	while(*link){
+		aux_lv_scene_animation*entry=*link;
+		if(!entry->ambient_owned){link=&entry->next;continue;}
+		*link=entry->next;
+		free(entry);
+	}
+}
+
 static void aux_lv_stop_animations(aux_lv_window*window){
 	if(window&&window->disable_animations)lv_anim_delete_all();
 }
-
 static void aux_lv_flush(
 	lv_display_t*display,const lv_area_t*area,uint8_t*px_map
 ){
@@ -895,6 +964,7 @@ void aux_lv_window_destroy(aux_lv_window*window){
 	if(!window||window->destroying)return;
 	/* Mark the object dead before LVGL deletion can dispatch callbacks. */
 	window->destroying=true;
+	if(window->retire_observer)window->retire_observer(window->retire_opaque);
 	window->alive=false;
 	for(entry=&aux_lv_windows;*entry&&*entry!=window;entry=&(*entry)->next);
 	if(*entry)*entry=window->next;
@@ -924,6 +994,16 @@ void aux_lv_window_destroy(aux_lv_window*window){
 		aux_lv_gfx2d_display_destroy(window->display);
 		lv_display_delete(window->display);
 		window->display=NULL;
+	}
+	while(window->scene_timers){
+		aux_lv_scene_timer*entry=window->scene_timers;
+		window->scene_timers=entry->next;
+		free(entry);
+	}
+	while(window->scene_animations){
+		aux_lv_scene_animation*entry=window->scene_animations;
+		window->scene_animations=entry->next;
+		free(entry);
 	}
 	gui_window_client_close(&window->client);
 	aux_lv_accessibility_destroy(window->accessibility);
@@ -974,6 +1054,14 @@ int aux_lv_window_set_destroy_observer(
 ){
 	if(!window||!window->alive){errno=EINVAL;return -1;}
 	window->destroy_observer=observer,window->destroy_opaque=opaque;
+	return 0;
+}
+
+int aux_lv_window_set_retire_observer(
+	aux_lv_window*window,aux_lv_window_retire_observer observer,void*opaque
+){
+	if(!window||!window->alive){errno=EINVAL;return -1;}
+	window->retire_observer=observer,window->retire_opaque=opaque;
 	return 0;
 }
 
@@ -1147,6 +1235,17 @@ int aux_lv_window_present_full(aux_lv_window*window){
 		result=window->destroying?AUX_LV_WINDOW_DESTROYED:0;
 		if(!--window->callers&&window->destroying)free(window);
 	}
+	return result;
+}
+
+int aux_lv_window_present_ambient(aux_lv_window*window){
+	bool authority;
+	int result;
+	if(!window||!window->alive){errno=EINVAL;return -1;}
+	authority=window->frame_authority;
+	window->frame_authority=true;
+	result=aux_lv_window_present_full(window);
+	window->frame_authority=authority;
 	return result;
 }
 
@@ -1585,7 +1684,16 @@ bool aux_lv_window_timers_paused(void){
 }
 
 int aux_lv_window_set_scene_timers_paused(aux_lv_window*window,bool paused){
+	lv_timer_t*refresh_timer;
 	if(!window||!window->alive){errno=EINVAL;return -1;}
+	refresh_timer=window->display?lv_display_get_refr_timer(window->display):NULL;
+	if(paused==window->scene_timers_paused)return 0;
+	if(paused&&refresh_timer)window->scene_refresh_saved_paused=lv_timer_get_paused(refresh_timer);
+	aux_lv_scene_apply_timers(window,paused);
+	if(refresh_timer){
+		if(paused)lv_timer_pause(refresh_timer);
+		else if(!window->scene_refresh_saved_paused)lv_timer_resume(refresh_timer);
+	}
 	window->scene_timers_paused=paused;
 	return 0;
 }
@@ -1594,15 +1702,85 @@ bool aux_lv_window_scene_timers_paused(const aux_lv_window*window){
 	return window&&window->scene_timers_paused;
 }
 
+int aux_lv_window_register_scene_timer(aux_lv_window*window,lv_timer_t*timer){
+	aux_lv_scene_timer*entry;
+	if(!window||!window->alive||!timer){errno=EINVAL;return -1;}
+	if(aux_lv_scene_timer_owned(window,timer))return 0;
+	entry=calloc(1,sizeof(*entry));
+	if(!entry){errno=ENOMEM;return -1;}
+	entry->timer=timer;
+	entry->next=window->scene_timers;
+	window->scene_timers=entry;
+	if(window->scene_timers_paused){
+		entry->saved_paused=lv_timer_get_paused(timer);
+		if(!entry->saved_paused)lv_timer_pause(timer);
+	}
+	return 0;
+}
+
+int aux_lv_window_unregister_scene_timer(aux_lv_window*window,lv_timer_t*timer){
+	aux_lv_scene_timer**link;
+	aux_lv_scene_timer*entry;
+	if(!window||!timer){errno=EINVAL;return -1;}
+	for(link=&window->scene_timers;*link&&(*link)->timer!=timer;link=&(*link)->next);
+	if(!*link){errno=ENOENT;return -1;}
+	entry=*link;
+	*link=entry->next;
+	free(entry);
+	return 0;
+}
+
 int aux_lv_window_set_scene_animations_paused(aux_lv_window*window,bool paused){
 	lv_anim_t*animation;
 	if(!window||!window->alive||!window->display){errno=EINVAL;return -1;}
-	LV_LL_READ(&LV_GLOBAL_DEFAULT()->anim_state.anim_ll,animation){
+	if(paused==window->scene_animations_paused)return 0;
+	if(paused)LV_LL_READ(&LV_GLOBAL_DEFAULT()->anim_state.anim_ll,animation){
 		lv_obj_t*object=(lv_obj_t*)animation->var;
 		if(!object||!lv_obj_is_valid(object)||
 			lv_obj_get_display(object)!=window->display)continue;
-		lv_anim_set_paused(animation,paused);
+		if(aux_lv_scene_animation_record(window,animation,true)<0)return -1;
 	}
+	for(aux_lv_scene_animation*entry=window->scene_animations;entry;entry=entry->next){
+		if(!entry->animation)continue;
+		if(paused){
+			entry->saved_paused=entry->animation->paused;
+			if(!entry->saved_paused)lv_anim_set_paused(entry->animation,true);
+		}else{
+			lv_anim_set_paused(entry->animation,entry->saved_paused);
+		}
+	}
+	if(!paused)aux_lv_scene_animation_prune_ambient(window);
+	window->scene_animations_paused=paused;
+	return 0;
+}
+
+bool aux_lv_window_scene_animations_paused(const aux_lv_window*window){
+	return window&&window->scene_animations_paused;
+}
+
+int aux_lv_window_register_scene_animation(aux_lv_window*window,lv_anim_t*animation){
+	aux_lv_scene_animation*entry;
+	if(!window||!window->alive||!animation){errno=EINVAL;return -1;}
+	for(entry=window->scene_animations;entry;entry=entry->next)
+		if(entry->animation==animation)return 0;
+	if(aux_lv_scene_animation_record(window,animation,false)<0)return -1;
+	entry=aux_lv_scene_animation_find(window,animation);
+	if(window->scene_animations_paused){
+		entry->saved_paused=animation->paused;
+		if(!entry->saved_paused)lv_anim_set_paused(animation,true);
+	}
+	return 0;
+}
+
+int aux_lv_window_unregister_scene_animation(aux_lv_window*window,lv_anim_t*animation){
+	aux_lv_scene_animation**link;
+	aux_lv_scene_animation*entry;
+	if(!window||!animation){errno=EINVAL;return -1;}
+	for(link=&window->scene_animations;*link&&(*link)->animation!=animation;link=&(*link)->next);
+	if(!*link){errno=ENOENT;return -1;}
+	entry=*link;
+	*link=entry->next;
+	free(entry);
 	return 0;
 }
 

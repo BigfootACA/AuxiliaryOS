@@ -5,6 +5,18 @@
 #include<errno.h>
 #include<string.h>
 
+static int ambient_owner_enter_local(
+	gui_watch_ambient_lvgl_owner*owner,uint64_t now_ms
+);
+static int ambient_owner_action_local(
+	gui_watch_ambient_lvgl_owner*owner,gui_watch_ambient_input action,
+	uint64_t generation
+);
+static int ambient_owner_queue(
+	gui_watch_ambient_lvgl_owner*owner,gui_watch_ambient_input action,
+	uint64_t now_ms,uint64_t generation
+);
+
 static aux_lv_window*ambient_lv_window(void*opaque){
 	gui_watch_ambient_lvgl_binding*binding=opaque;
 	return binding?binding->window:NULL;
@@ -31,14 +43,27 @@ static int ambient_lv_timers(void*opaque,bool paused){
 }
 
 static int ambient_lv_animations(void*opaque,bool paused){
+	gui_watch_ambient_lvgl_binding*binding=opaque;
 	aux_lv_window*window=ambient_lv_window(opaque);
 	int result;
-	if(!window){errno=EINVAL;return -1;}
+	if(!window||!binding){errno=EINVAL;return -1;}
 	result=aux_lv_window_set_scene_animations_paused(window,paused);
 	if(result<0)return result;
-	return paused?
-		gui_image_animation_pause_display(aux_lv_window_display(window)):
-		gui_image_animation_resume_display(aux_lv_window_display(window));
+	if(paused){
+		result=gui_image_animation_pause_display(aux_lv_window_display(window));
+		if(result<0){
+			(void)aux_lv_window_set_scene_animations_paused(window,false);
+			return result;
+		}
+		binding->image_scope_entered=true;
+		return 0;
+	}
+	if(binding->image_scope_entered){
+		result=gui_image_animation_resume_display(aux_lv_window_display(window));
+		if(result<0)return result;
+		binding->image_scope_entered=false;
+	}
+	return aux_lv_window_set_scene_animations_paused(window,false);
 }
 
 static int ambient_lv_gpu(void*opaque,bool held){
@@ -124,7 +149,7 @@ static int ambient_lv_render(void*opaque,const gui_watch_ambient_event*event,
 		lv_obj_invalidate(screen);
 	}
 	lv_refr_now((lv_display_t*)aux_lv_window_display(binding->window));
-	return aux_lv_window_present_full(binding->window);
+	return aux_lv_window_present_ambient(binding->window);
 }
 
 static int ambient_lv_restore(void*opaque){
@@ -132,11 +157,13 @@ static int ambient_lv_restore(void*opaque){
 	lv_obj_t*screen;
 	if(!binding||!binding->window){errno=EINVAL;return -1;}
 	screen=(lv_obj_t*)aux_lv_window_screen(binding->window);
+	if(binding->draw&&binding->draw(binding->opaque,screen,NULL,
+		gui_watch_ambient_background_argb())<0)return -1;
 	if(screen){
 		lv_obj_invalidate(screen);
 		lv_refr_now((lv_display_t*)aux_lv_window_display(binding->window));
 	}
-	return aux_lv_window_present_full(binding->window);
+	return aux_lv_window_present_ambient(binding->window);
 }
 
 int gui_watch_ambient_bind_lvgl(
@@ -170,8 +197,8 @@ int gui_watch_ambient_bind_lvgl(
 	resources=(gui_watch_ambient_resources){
 		.refresh_enabled=aux_lv_window_refresh_enabled(window),
 		.damage_skipped=aux_lv_window_flush_damage_skipped(window),
-		.timers_paused=aux_lv_window_timers_paused(),
-		.animations_paused=gui_image_animation_ambient_paused(),
+		.timers_paused=aux_lv_window_scene_timers_paused(window),
+		.animations_paused=aux_lv_window_scene_animations_paused(window),
 		.gpu_held=aux_lv_window_gpu_enabled(window),
 		.input_enabled=aux_lv_window_input_enabled(window),
 		.screen_on=aux_lv_window_screen_on(window),
@@ -180,7 +207,13 @@ int gui_watch_ambient_bind_lvgl(
 		.refresh_period_ms=aux_lv_window_refresh_period(window),
 	};
 	if(!resources.refresh_period_ms)resources.refresh_period_ms=LV_DEF_REFR_PERIOD;
-	return gui_watch_ambient_set_resources(state,&resources);
+	if(gui_watch_ambient_set_resources(state,&resources)<0){
+		int saved=errno;
+		(void)gui_watch_ambient_unbind(state);
+		errno=saved;
+		return -1;
+	}
+	return 0;
 }
 
 int gui_watch_ambient_lvgl_set_power_hooks(
@@ -208,6 +241,72 @@ static void ambient_owner_deadline(gui_watch_ambient_lvgl_owner*owner){
 		owner->state->next_update_ms:owner->state->next_movement_ms;
 }
 
+static int ambient_owner_enter_local(
+	gui_watch_ambient_lvgl_owner*owner,uint64_t now_ms
+){
+	if(!owner||!owner->attached||!owner->state){errno=EINVAL;return -1;}
+	if(gui_watch_ambient_enter_at(owner->state,now_ms)<0)return -1;
+	if(owner->ipc_started&&gui_watch_ambient_ipc_sync(&owner->ipc)<0)return -1;
+	ambient_owner_deadline(owner);
+	return gui_watch_ambient_lvgl_owner_poll(owner,now_ms);
+}
+
+static int ambient_owner_signal_local(
+	gui_watch_ambient_lvgl_owner*owner,gui_watch_ambient_input signal,
+	uint64_t generation,gui_watch_ambient_event*event
+){
+	gui_watch_ambient_event local_event;
+	if(!event)event=&local_event;
+	if(owner->ipc_started){
+		if(gui_watch_ambient_ipc_signal(&owner->ipc,signal,generation,event)<0)return -1;
+	}else if(gui_watch_ambient_signal(owner->state,signal,generation,event)<0)
+		return -1;
+	ambient_owner_deadline(owner);
+	return 0;
+}
+
+static int ambient_owner_action_local(
+	gui_watch_ambient_lvgl_owner*owner,gui_watch_ambient_input action,
+	uint64_t generation
+){
+	if(action==GUI_WATCH_AMBIENT_SIGNAL_ENTER)
+		return ambient_owner_enter_local(owner,owner->state->last_ms);
+	if(action==GUI_WATCH_AMBIENT_SIGNAL_LEAVE){
+		if(gui_watch_ambient_leave(owner->state,generation)<0)return -1;
+		if(owner->ipc_started&&gui_watch_ambient_ipc_sync(&owner->ipc)<0)return -1;
+		ambient_owner_deadline(owner);
+		return 0;
+	}
+	return ambient_owner_signal_local(owner,action,generation,NULL);
+}
+
+static int ambient_owner_ipc_action(
+	void*opaque,gui_watch_ambient_input action,uint64_t generation
+){
+	gui_watch_ambient_lvgl_owner*owner=opaque;
+	if(!pthread_equal(pthread_self(),owner->lvgl_thread))
+		return ambient_owner_queue(owner,action,owner->state->last_ms,generation);
+	return ambient_owner_action_local(owner,action,generation);
+}
+
+static int ambient_owner_queue(
+	gui_watch_ambient_lvgl_owner*owner,gui_watch_ambient_input action,
+	uint64_t now_ms,uint64_t generation
+){
+	if(pthread_mutex_lock(&owner->command_lock)!=0){errno=EDEADLK;return -1;}
+	if(owner->command_pending){
+		(void)pthread_mutex_unlock(&owner->command_lock);
+		errno=EBUSY;
+		return -1;
+	}
+	owner->command_pending=true;
+	owner->command_action=action;
+	owner->command_now_ms=now_ms;
+	owner->command_generation=generation;
+	(void)pthread_mutex_unlock(&owner->command_lock);
+	return 0;
+}
+
 int gui_watch_ambient_lvgl_owner_poll(
 	gui_watch_ambient_lvgl_owner*owner,uint64_t now_ms
 ){
@@ -215,6 +314,18 @@ int gui_watch_ambient_lvgl_owner_poll(
 	uint64_t generation;
 	int result;
 	if(!owner||!owner->attached||!owner->state){errno=EINVAL;return -1;}
+	if(pthread_mutex_lock(&owner->command_lock)!=0){errno=EDEADLK;return -1;}
+	if(owner->command_pending){
+		gui_watch_ambient_input action=owner->command_action;
+		uint64_t queued_now=owner->command_now_ms;
+		uint64_t queued_generation=owner->command_generation;
+		owner->command_pending=false;
+		(void)pthread_mutex_unlock(&owner->command_lock);
+		if(action==GUI_WATCH_AMBIENT_SIGNAL_ENTER)
+			owner->state->last_ms=queued_now;
+		if(ambient_owner_action_local(owner,action,queued_generation)<0)
+			owner->state->inconsistent=true;
+	}else (void)pthread_mutex_unlock(&owner->command_lock);
 	if(!gui_watch_ambient_active(owner->state)||owner->state->suspended){
 		owner->next_deadline_ms=UINT64_MAX;
 		return 0;
@@ -278,20 +389,44 @@ static void ambient_owner_input_observer(
 
 static void ambient_owner_destroy_observer(void*opaque){
 	gui_watch_ambient_lvgl_owner*owner=opaque;
+	int result;
 	if(!owner||!owner->attached)return;
-	owner->attached=false;
-	owner->window=NULL;
+	if(owner->state&&(owner->state->active||owner->state->suspended||
+		owner->state->locked||owner->state->force_pending)){
+		result=gui_watch_ambient_force_stop(owner->state);
+		if(result<0)return;
+	}
 	if(owner->ipc_started){
 		gui_watch_ambient_ipc_stop(&owner->ipc);
 		owner->ipc_started=false;
 	}
-	if(owner->state&&(owner->state->active||owner->state->suspended||owner->state->locked))
-		(void)gui_watch_ambient_force_stop(owner->state);
-	if(owner->state)(void)gui_watch_ambient_unbind(owner->state);
+	if(owner->state&&gui_watch_ambient_unbind(owner->state)<0)return;
+	owner->attached=false;
+	owner->window=NULL;
+}
+
+static void ambient_owner_retire_observer(void*opaque){
+	gui_watch_ambient_lvgl_owner*owner=opaque;
+	int result;
+	if(!owner||!owner->attached)return;
+	if(owner->state&&(owner->state->active||owner->state->suspended||
+		owner->state->locked||owner->state->force_pending)){
+		result=gui_watch_ambient_force_stop(owner->state);
+		if(result<0)return;
+	}
+	if(owner->ipc_started){
+		gui_watch_ambient_ipc_stop(&owner->ipc);
+		owner->ipc_started=false;
+	}
+	if(owner->state&&gui_watch_ambient_unbind(owner->state)<0)return;
+	owner->binding.window=NULL;
+	owner->window=NULL;
+	owner->attached=false;
 }
 
 static void ambient_owner_clear_observers(gui_watch_ambient_lvgl_owner*owner){
 	if(!owner||!owner->window||!aux_lv_window_alive(owner->window))return;
+	(void)aux_lv_window_set_retire_observer(owner->window,NULL,NULL);
 	(void)aux_lv_window_set_input_observer(owner->window,NULL,NULL);
 	(void)aux_lv_window_set_poll_observer(owner->window,NULL,NULL);
 	(void)aux_lv_window_set_destroy_observer(owner->window,NULL,NULL);
@@ -307,14 +442,18 @@ int gui_watch_ambient_lvgl_owner_start(
 		errno=EINVAL;
 		return -1;
 	}
+	if(owner->attached){errno=EBUSY;return -1;}
 	memset(owner,0,sizeof(*owner));
+	owner->lvgl_thread=pthread_self();
+	(void)pthread_mutex_init(&owner->command_lock,NULL);
 	owner->state=state;
 	owner->window=window;
 	owner->next_deadline_ms=UINT64_MAX;
 	if(gui_watch_ambient_bind_lvgl(
-		state,&owner->binding,window,draw,screen_power,opaque)<0)return -1;
+		state,&owner->binding,window,draw,screen_power,opaque)<0)goto fail;
 	owner->attached=true;
-	if(aux_lv_window_set_input_observer(window,ambient_owner_input_observer,owner)<0||
+	if(aux_lv_window_set_retire_observer(window,ambient_owner_retire_observer,owner)<0||
+		aux_lv_window_set_input_observer(window,ambient_owner_input_observer,owner)<0||
 		aux_lv_window_set_poll_observer(window,ambient_owner_poll_observer,owner)<0||
 		aux_lv_window_set_destroy_observer(window,ambient_owner_destroy_observer,owner)<0)
 		goto fail;
@@ -322,11 +461,27 @@ int gui_watch_ambient_lvgl_owner_start(
 		if(gui_watch_ambient_ipc_start(
 			&owner->ipc,bus,state,authorized_uid)<0)goto fail;
 		owner->ipc_started=true;
+		if(gui_watch_ambient_ipc_bind_owner(
+			&owner->ipc,owner,
+			(int(*)(void*,uint64_t))gui_watch_ambient_lvgl_owner_enter,
+			ambient_owner_ipc_action)<0)
+			goto fail;
 	}
 	return 0;
 fail:
+	{
+		int saved=errno;
+	if(owner->ipc_started){
+		gui_watch_ambient_ipc_stop(&owner->ipc);
+		owner->ipc_started=false;
+	}
 	ambient_owner_clear_observers(owner);
+	(void)aux_lv_window_set_retire_observer(window,NULL,NULL);
 	(void)gui_watch_ambient_unbind(state);
+	(void)pthread_mutex_destroy(&owner->command_lock);
+	memset(owner,0,sizeof(*owner));
+		errno=saved;
+	}
 	owner->attached=false;
 	return -1;
 }
@@ -335,9 +490,10 @@ int gui_watch_ambient_lvgl_owner_enter(
 	gui_watch_ambient_lvgl_owner*owner,uint64_t now_ms
 ){
 	if(!owner||!owner->attached||!owner->state){errno=EINVAL;return -1;}
-	if(gui_watch_ambient_enter_at(owner->state,now_ms)<0)return -1;
-	ambient_owner_deadline(owner);
-	return gui_watch_ambient_lvgl_owner_poll(owner,now_ms);
+	if(!pthread_equal(pthread_self(),owner->lvgl_thread))
+		return ambient_owner_queue(owner,GUI_WATCH_AMBIENT_SIGNAL_ENTER,
+			now_ms,gui_watch_ambient_generation(owner->state));
+	return ambient_owner_enter_local(owner,now_ms);
 }
 
 int gui_watch_ambient_lvgl_owner_signal(
@@ -347,12 +503,15 @@ int gui_watch_ambient_lvgl_owner_signal(
 	uint64_t generation;
 	int result;
 	if(!owner||!owner->attached||!owner->state||!event){errno=EINVAL;return -1;}
+	if(!pthread_equal(pthread_self(),owner->lvgl_thread)){
+			if(ambient_owner_queue(owner,signal,0,
+				gui_watch_ambient_generation(owner->state))<0)return -1;
+		memset(event,0,sizeof(*event));
+		return 0;
+	}
 	generation=gui_watch_ambient_generation(owner->state);
-	if(owner->ipc_started)
-		result=gui_watch_ambient_ipc_signal(&owner->ipc,signal,generation,event);
-	else result=gui_watch_ambient_signal(owner->state,signal,generation,event);
+	result=ambient_owner_signal_local(owner,signal,generation,event);
 	if(result<0)return -1;
-	ambient_owner_deadline(owner);
 	return 0;
 }
 
@@ -364,11 +523,14 @@ int gui_watch_ambient_lvgl_owner_stop(gui_watch_ambient_lvgl_owner*owner){
 			gui_watch_ambient_ipc_stop(&owner->ipc);
 			owner->ipc_started=false;
 		}
-		if(owner->state&&(owner->state->active||owner->state->suspended||owner->state->locked))
+			if(owner->state&&(owner->state->active||owner->state->suspended||
+				owner->state->locked||owner->state->force_pending))
 			if(gui_watch_ambient_force_stop(owner->state)<0)result=-1;
+		if(result<0)return result;
 		ambient_owner_clear_observers(owner);
 		if(owner->state&&gui_watch_ambient_unbind(owner->state)<0)result=-1;
 		owner->attached=false;
+			(void)pthread_mutex_destroy(&owner->command_lock);
 	}
 	owner->window=NULL;
 	owner->state=NULL;
