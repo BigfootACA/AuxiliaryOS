@@ -1431,7 +1431,7 @@ static void test_configuration_retry_path(void){
 	wm_state state={0};
 	gui_window_manager_window window={
 		.id=17,.width=640,.height=480,.flags=WINDOW_STATE_VISIBLE,
-		.owner_uid=(uint32_t)geteuid(),.owner_gid=(uint32_t)getegid(),
+		.owner_uid=4242,.owner_gid=4242,
 	};
 	int owner,channel;
 	uid_t object_uid;
