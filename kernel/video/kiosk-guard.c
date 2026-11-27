@@ -4,6 +4,7 @@
 #include<errno.h>
 #include<stdint.h>
 #include<stdbool.h>
+#include<string.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/log.h>
 #include<kernel/core/spinlock.h>
