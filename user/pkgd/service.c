@@ -195,6 +195,7 @@ static int policy_bus(int bus){return service_bus>=0?service_bus:bus;}
 
 static bool admit(void){
 	if(__atomic_exchange_n(&admitted,1,__ATOMIC_ACQUIRE)){errno=EBUSY;return false;}
+	request_canceled=false;
 	return true;
 }
 
@@ -202,7 +203,7 @@ static void release(void){__atomic_store_n(&admitted,0,__ATOMIC_RELEASE);}
 
 static bool request_alive(void){
 	if(service_bus>=0)(void)ipcbus_poll(service_bus,0);
-	if(request_canceled||(service_stop&&*service_stop)){errno=ECANCELED;return false;}
+	if(active_call&&(request_canceled||(service_stop&&*service_stop))){errno=ECANCELED;return false;}
 	return true;
 }
 
@@ -3398,7 +3399,7 @@ static int32_t dispatch(int bus,ipcbus_call*call,const ipcbus_message*msg,void*o
 	if(!admit())return -EBUSY;
 	active_call=ipcbus_call_id(call);request_canceled=false;
 	int32_t result=handler(bus,call,msg,opaque);
-	active_call=0;release();return result;
+	active_call=0;request_canceled=false;release();return result;
 }
 
 static void canceled(int bus,int method,const ipcbus_message*msg,void*opaque){
@@ -3798,6 +3799,8 @@ static int service_wait(int bus,const sigset_t*unblocked){
 static int service_run(volatile int*stop,const sigset_t*unblocked){
 	struct sigaction action={.sa_handler=app_child_signal};
 	const char*ready;int bus;
+	STAGE("startup");
+	service_stop=stop;
 	if(signal(SIGPIPE,SIG_IGN)==SIG_ERR)return -1;
 	sigemptyset(&action.sa_mask);
 	if(sigaction(SIGCHLD,&action,NULL)<0)return -1;
