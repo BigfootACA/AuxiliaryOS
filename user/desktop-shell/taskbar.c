@@ -175,6 +175,19 @@ size_t desktop_shell_taskbar_item_active_index(
 	return SIZE_MAX;
 }
 
+bool desktop_shell_taskbar_find_window_index(
+	const struct wm_window_info*windows,size_t window_count,uint32_t id,
+	uint32_t desktop,size_t*index
+){
+	if(!windows||!index||!id)return false;
+	for(size_t current=0;current<window_count;current++){
+		if(windows[current].id!=id||windows[current].desktop_id!=desktop)continue;
+		*index=current;
+		return true;
+	}
+	return false;
+}
+
 enum desktop_shell_taskbar_action desktop_shell_taskbar_action_for(
 	const desktop_shell_taskbar_item*item,const struct wm_window_info*windows,
 	size_t window_count,uint32_t active_id

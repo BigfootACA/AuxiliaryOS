@@ -67,6 +67,13 @@ int main(void){
 		desktop_shell_taskbar_action_for(&bar.items[2],windows,5,11)==
 		DESKTOP_SHELL_TASKBAR_LAUNCH,
 		"taskbar activation switches windows, minimizes the active one, and launches idle pins");
+	{
+		size_t stale_index=SIZE_MAX;
+		check(!desktop_shell_taskbar_find_window_index(
+			windows,5,999,2,&stale_index
+		)&&stale_index==SIZE_MAX,
+			"a stale taskbar id is rejected without transferring the window list");
+	}
 	windows[0].flags=WINDOW_STATE_VISIBLE;
 	check(desktop_shell_taskbar_item_active_index(&bar,windows,5,11)==SIZE_MAX,
 		"a visible but unfocused window leaves no selected taskbar item");

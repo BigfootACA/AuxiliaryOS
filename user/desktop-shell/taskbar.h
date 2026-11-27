@@ -69,6 +69,10 @@ extern enum desktop_shell_taskbar_action desktop_shell_taskbar_action_for_focus(
 	const desktop_shell_taskbar_item*item,const struct wm_window_info*windows,
 	size_t window_count,uint32_t previous_focus_id,uint32_t current_focus_id
 );
+extern bool desktop_shell_taskbar_find_window_index(
+	const struct wm_window_info*windows,size_t window_count,uint32_t id,
+	uint32_t desktop,size_t*index
+);
 extern int desktop_shell_taskbar_minimize_if_pressed(
 	const desktop_shell_taskbar_item*item,const struct wm_window_info*windows,
 	size_t window_count,uint32_t previous_focus_id,uint32_t current_focus_id,

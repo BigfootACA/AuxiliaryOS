@@ -2932,13 +2932,13 @@ static int shell_taskbar_activate_or_minimize_id(
 	bool did_minimize=false;
 	if(!state||!id){errno=EINVAL;return -1;}
 	if(shell_list_windows(state->wm_path,&windows,&count)<0)return -1;
-	for(size_t index=0;index<count;index++){
-		struct wm_window_info*window=&windows[index];
-		if(window->id!=id||window->desktop_id!=shell_active_desktop_id(state))continue;
-		found_index=index;
-		break;
+	if(!desktop_shell_taskbar_find_window_index(
+		windows,count,id,shell_active_desktop_id(state),&found_index
+	)){
+		free(windows);
+		errno=ENOENT;
+		return -1;
 	}
-	if(found_index==SIZE_MAX){errno=ENOENT;return -1;}
 	current_focus_id=shell_taskbar_current_focus_id(state,windows,count);
 	/* Pointer-down focus is authoritative when the shell handled the click. */
 	if(press_focus_valid){
