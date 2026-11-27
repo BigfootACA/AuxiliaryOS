@@ -66,6 +66,7 @@ static int cross_mount(file*fo,file**out){
 	if(alias){
 		file*source=alias->alias_of?:alias;
 		file*attached=file_new_alias(source,fo->parent,fo->name);
+		if(attached)attached->mount_id=alias->mount_id;
 		file_unref(alias);
 		if(unlikely(!attached)){
 			file_mount_put(mount);
@@ -99,6 +100,7 @@ static int cross_mount(file*fo,file**out){
 	if((old=file_driver(fo))&&old->fs_close&&fo->userdata)old->fs_close(fo);
 	if(fo->fs)filesystem_unref(fo->fs);
 	fo->fs=fs;
+	fo->mount_id=fs->mount_id;
 	fo->userdata=NULL;
 	if(fs->drv&&fs->drv->fs_mount&&unlikely((r=fs->drv->fs_mount(fs,fo))!=0)){
 		file_unref(*out);

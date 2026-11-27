@@ -2104,6 +2104,45 @@ stale_done:
 	if(free_target)file_unref(free_target);
 	if(other)file_unref(other);
 	if(first)file_unref(first);
+
+	/* Rebind the same root at the old path to exercise mount-edge identity. */
+	first=free_target=dest=stale=fresh=old_target=NULL;
+	first_fs=NULL;
+	if(file_create(d,&first,"flash-move-review-same-root",FILE_DIR|FILE_READ,0755)!=0||
+		file_create(d,&free_target,"flash-move-review-same-free",FILE_DIR|FILE_READ,0755)!=0||
+		file_create(d,&dest,"flash-move-review-same-dest",FILE_DIR|FILE_READ,0755)!=0||
+		filesystem_mount(first,"tmpfs","flash-move-review-same",NULL,&first_fs)!=0){
+		check(false,"move review: create same-root stale source");
+		goto same_root_done;
+	}
+	stale=file_ref(first);
+	check(filesystem_move(first,free_target)==0,
+		"move review: move same-root source away");
+	if(file_open(NULL,&old_target,"/usr/lib/flash-move-review-same-root",
+		FILE_PATH|FILE_DIR)==0){
+		check(filesystem_bind(first,old_target,false)==0,
+			"move review: rebind the same root at the stale path");
+		file_unref(old_target),old_target=NULL;
+	}else check(false,"move review: resolve same-root stale path");
+	check(filesystem_move(stale,dest)==EBUSY,
+		"MS_MOVE rejects a replacement edge with the same root");
+	if(file_open(NULL,&fresh,"/usr/lib/flash-move-review-same-root",
+		FILE_PATH|FILE_DIR)==0){
+		check(filesystem_umount(fresh)==0,"move review: unmount same-root replacement");
+		file_unref(fresh),fresh=NULL;
+	}
+	if(file_open(NULL,&fresh,"/usr/lib/flash-move-review-same-free",
+		FILE_PATH|FILE_DIR)==0){
+		check(filesystem_umount(fresh)==0,"move review: unmount same-root source");
+		file_unref(fresh),fresh=NULL;
+	}
+same_root_done:
+	if(fresh)file_unref(fresh);
+	if(old_target)file_unref(old_target);
+	if(stale)file_unref(stale);
+	if(dest)file_unref(dest);
+	if(free_target)file_unref(free_target);
+	if(first)file_unref(first);
 }
 
 typedef struct mount_detach_review{
@@ -2142,10 +2181,9 @@ void test_mount_detach_review(file*d){
 	check(r==0&&test.atomic,
 		"MNT_DETACH removes the selected subtree atomically");
 	if(file_open(NULL,&new_parent,parent_path,FILE_PATH|FILE_DIR)==0&&
-		filesystem_mount(new_parent,"tmpfs","flash-detach-review-new",NULL,
-		&parent_fs)==0){
+		filesystem_bind(parent,new_parent,false)==0){
 		check(filesystem_umount2(parent,MNT_DETACH)==EBUSY,
-			"MNT_DETACH rejects a stale mount handle at a reused path");
+			"MNT_DETACH rejects a replacement edge with the same root");
 		if(file_open(NULL,&view,parent_path,FILE_PATH|FILE_DIR)==0){
 			check(view->fs==parent_fs,
 				"a stale detach leaves the replacement mount attached");

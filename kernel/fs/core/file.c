@@ -142,6 +142,7 @@ file*file_new_child(file*parent,const char*name,file_type type){
 	f->parent=file_ref(parent);
 	f->fs=filesystem_ref(parent->fs);
 	f->mount=file_mount_ref(parent->mount);
+	f->mount_id=parent->mount_id;
 	f->url_view=parent->url_view;
 	return f;
 }
@@ -172,6 +173,7 @@ file*file_new_alias(file*source,file*parent,const char*name){
 	f->url_view=source->url_view;
 	f->rdev=source->rdev;
 	f->ino=source->ino;
+	f->mount_id=source->mount_id;
 	strlcpy(f->name,name,sizeof(f->name));
 	return f;
 }
@@ -194,6 +196,7 @@ file*file_new_mount_view(file*source,struct mount_entry*mount){
 	f->ino=source->ino;
 	f->f_mapping = source->f_mapping;
 	f->flags=source->flags;
+	f->mount_id=mount?file_mount_id(mount):source->mount_id;
 	strlcpy(f->name,source->name,sizeof(f->name));
 	file_set_mount(f,mount);
 	return f;

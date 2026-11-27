@@ -147,6 +147,7 @@ extern int filesystem_lookup_file_mount(
 );
 extern struct mount_entry*file_mount_ref(struct mount_entry*mount);
 extern void file_mount_put(struct mount_entry*mount);
+extern uint64_t file_mount_id(const struct mount_entry*mount);
 extern void file_set_mount(file*fo,struct mount_entry*mount);
 extern file*file_new_mount_view(file*source,struct mount_entry*mount);
 extern int file_mount_writer_get(file*fo);

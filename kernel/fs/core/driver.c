@@ -164,6 +164,10 @@ void file_mount_put(mount_entry*e){
 	if(e&&!__atomic_sub_fetch(&e->refs,1,__ATOMIC_ACQ_REL))free(e);
 }
 
+uint64_t file_mount_id(const mount_entry*e){
+	return e?e->id:0;
+}
+
 uint64_t file_mount_flags(const file*fo){
 	if(!fo||!fo->fs)return 0;
 	if(!fo->mount)return fo->fs->mount_flags|
@@ -299,7 +303,14 @@ static file*mount_entry_root_locked(mount_entry*entry){
 
 static bool mount_entry_matches_file_locked(mount_entry*entry,file*fo){
 	file*entry_root,*file_root;
-	if(unlikely(!entry||!fo||!entry->fs||entry->fs!=fo->fs))return false;
+	if(unlikely(!entry||!fo))return false;
+	if(entry->alias&&fo->mount!=entry){
+		return fo->mount_id==entry->id&&
+			entry->target_dev==(fo->fs?fo->fs->dev:0)&&
+			entry->target_ino==fo->ino&&entry->target_type==fo->type;
+	}
+	if(unlikely(!entry->fs||entry->fs!=fo->fs))return false;
+	if(fo->mount_id&&fo->mount_id!=entry->id)return false;
 	entry_root=mount_entry_root_locked(entry);
 	file_root=fo->alias_of?:fo;
 	return entry_root&&file_root&&entry_root->fs==file_root->fs&&
@@ -1355,9 +1366,10 @@ int filesystem_mount_namespace_clone(mnt_namespace*from,mnt_namespace*to){
 			mount_entry*src=container_of(l,mount_entry,list);
 			mount_entry*dst=copy[seen++];
 			dst->fs=filesystem_ref(src->fs);
-			dst->id=next_mount_id++;
-			if(unlikely(next_mount_id==0))next_mount_id=(UL(1)<<31)+1;
+			/* Mount IDs are namespace-local; preserve the edge identity. */
+			dst->id=src->id;
 			dst->alias=src->alias?file_ref(src->alias):NULL;
+			if(dst->alias)dst->alias->mount_id=dst->id;
 			dst->flags=src->flags;
 			dst->target_dev=src->target_dev;
 			dst->target_ino=src->target_ino;
@@ -1586,6 +1598,7 @@ static __attribute__((noinline)) int bind_descendant_mounts(
 		}
 		e->id=next_mount_id++;
 		if(unlikely(next_mount_id==0))next_mount_id=(UL(1)<<31)+1;
+		if(e->alias)e->alias->mount_id=e->id;
 		list_obj_add(&ns->mounts,&e->list);
 		mount_generation++;
 		spinlock_unlock(&mount_lock);
@@ -1732,6 +1745,8 @@ int filesystem_bind(file*source,file*target,bool recursive){
 	}while((l=list_next(l)));
 	e->id=next_mount_id++;
 	if(unlikely(next_mount_id==0))next_mount_id=(UL(1)<<31)+1;
+	target->mount_id=e->id;
+	e->alias->mount_id=e->id;
 	list_obj_add(&ns->mounts,&e->list);
 	mount_generation++;
 	spinlock_unlock(&mount_lock);
@@ -1762,7 +1777,8 @@ int filesystem_move(file*source,file*target){
 	char source_path[FILE_PATH_MAX],target_path[FILE_PATH_MAX];
 	char rebase_path[FILE_PATH_MAX];
 	char old_target_name[FILE_NAME_MAX];
-	file*root=NULL,*alias=NULL,*old=NULL;
+	char*leaf;
+	file*root=NULL,*parent=NULL,*alias=NULL,*old=NULL,*replacement=NULL;
 	mount_tree_move_update*updates=NULL;
 	size_t update_capacity=0,update_count=0,committed_descendants=0;
 	mount_entry*e;
@@ -1900,9 +1916,40 @@ int filesystem_move(file*source,file*target){
 	}
 	old=e->alias;
 	e->alias=alias,alias=NULL;
+	if(e->alias)e->alias->mount_id=e->id;
 	mount_generation++;
 	spinlock_unlock(&mount_lock);
 	if(old)file_unref(old),old=NULL;
+	for(size_t index=0;index<update_count;index++){
+		mount_entry*entry=updates[index].entry;
+		file*owner;
+		if(entry==e||!entry->alias)continue;
+		owner=entry->alias->alias_of;
+		if(!owner)continue;
+		strlcpy(rebase_path,entry->path,sizeof(rebase_path));
+		leaf=strrchr(rebase_path,'/');
+		if(!leaf||leaf==rebase_path||!leaf[1])continue;
+		*leaf++=0;
+		if(file_open(NULL,&parent,rebase_path,FILE_PATH|FILE_DIR|FILE_NOFOLLOW)){
+			log_warn("cannot rebase bind alias %s",entry->path);
+			continue;
+		}
+		replacement=file_new_alias(owner,parent,leaf);
+		file_unref(parent),parent=NULL;
+		if(!replacement){
+			log_warn("cannot allocate bind alias %s",entry->path);
+			continue;
+		}
+		replacement->mount_id=entry->id;
+		spinlock_lock(&mount_lock);
+		if(mount_lookup_locked(ns,entry->path)==entry){
+			old=entry->alias;
+			entry->alias=replacement,replacement=NULL;
+		}else old=NULL;
+		spinlock_unlock(&mount_lock);
+		if(old)file_unref(old);
+		if(replacement)file_unref(replacement),replacement=NULL;
+	}
 	notify_mount_change();
 	log_info("moved mount to %s",target_path);
 	r=0;
@@ -1923,8 +1970,10 @@ done:
 	if(move_active)mount_move_active_end();
 	if(updates)free(updates);
 	if(root)file_unref(root);
+	if(parent)file_unref(parent);
 	if(alias)file_unref(alias);
 	if(old)file_unref(old);
+	if(replacement)file_unref(replacement);
 	if(ns)ns_put(&ns->ns);
 	filesystem_mount_path_end();
 	return r;
@@ -2208,6 +2257,7 @@ static int filesystem_mount_ex_ns(
 	file_set_mount(at,e);
 	fs->mount_readonly=(fs->mount_flags&MS_RDONLY)&&
 		(drv->requires_device||!drv->fs_create);
+	at->mount_id=e->id;
 	spinlock_lock(&mount_lock);
 	e->flags=fs->mount_flags;
 	e->mounting=false;

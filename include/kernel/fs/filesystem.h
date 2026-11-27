@@ -468,6 +468,8 @@ struct file{
 	dev_t rdev;
 	/* Stable within the lifetime of the containing filesystem. */
 	uint64_t ino;
+	/* Namespace-scoped mount-edge identity for resolved handles. */
+	uint64_t mount_id;
 	// flags this handle was opened with
 	file_flag flags;
 	// generic position, used unless the driver implements fs_set_pos
