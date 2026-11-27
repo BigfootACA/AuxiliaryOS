@@ -123,7 +123,8 @@ static intn_t set_exec_role(task *t, uintn_t role, uintn_t unit_addr, uintn_t fl
 		t->aux_role_grant_accessibility = false;
 		return 0;
 	}
-	if (t->aux_role != AUX_ROLE_MANAGER || role != AUX_ROLE_SERVICE)
+	if (role != AUX_ROLE_SERVICE ||
+		(t->aux_role != AUX_ROLE_MANAGER && t->aux_role != AUX_ROLE_SERVICE))
 		return -EPERM;
 	if (unit_addr) {
 		r = mm_copy_str_from_user(t->mm, unit, unit_addr, sizeof(unit));
@@ -135,6 +136,12 @@ static intn_t set_exec_role(task *t, uintn_t role, uintn_t unit_addr, uintn_t fl
 		return -EINVAL;
 	}
 	if (!unit_is_kifs(t, unit))
+		return -EPERM;
+	if (t->aux_role == AUX_ROLE_SERVICE &&
+		(flags || !t->aux_role_instance || strcmp(t->aux_role_unit, unit) ||
+		 t->uid != t->aux_role_service_uid || t->euid != t->aux_role_service_uid ||
+		 t->suid != t->aux_role_service_uid || t->gid != t->aux_role_service_gid ||
+		 t->egid != t->aux_role_service_gid || t->sgid != t->aux_role_service_gid))
 		return -EPERM;
 	t->aux_role_pending = AUX_ROLE_SERVICE;
 	t->aux_role_instance = t->instance;
