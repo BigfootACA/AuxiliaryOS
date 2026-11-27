@@ -73,12 +73,16 @@ static void fastrpc_channel_unpublish(fastrpc_channel *channel);
 static void fastrpc_channel_orphan(fastrpc_channel *channel);
 static void fastrpc_orphan_reap(void);
 static int fastrpc_unregister_devfs(fastrpc_channel *channel);
+static void fastrpc_rpmsg_remove(rpmsg_device *rpdev);
 static void fastrpc_context_unquarantine_locked(fastrpc_context *context);
 static void fastrpc_context_quarantine(fastrpc_context *context);
 static void fastrpc_dma_table_teardown(fd_table *table);
+static int fastrpc_device_open(file *fo, void *data);
 static int fastrpc_device_close(file *fo);
 static void (*fastrpc_test_channel_put_hook)(fastrpc_channel *channel);
 static unsigned int fastrpc_test_release_count;
+static void (*fastrpc_test_open_hook)(fastrpc_channel *channel);
+static bool fastrpc_test_open_alloc_failure;
 
 struct fastrpc_buffer_map {
 	uint64_t user;
@@ -1245,6 +1249,11 @@ static void fastrpc_test_note_channel_put(fastrpc_channel *channel)
 	(void)channel;
 }
 
+static void fastrpc_test_open_remove(fastrpc_channel *channel)
+{
+	fastrpc_rpmsg_remove(channel->rpdev);
+}
+
 int fastrpc_test_orphan_release_race(void)
 {
 	fastrpc_channel *channel = zalloc(sizeof(*channel));
@@ -1261,6 +1270,42 @@ int fastrpc_test_orphan_release_race(void)
 	fastrpc_test_channel_put_hook = NULL;
 	r = fastrpc_test_release_count == 1 ? 0 : EIO;
 	return r;
+}
+
+int fastrpc_test_open_release_race(void)
+{
+	fastrpc_channel *channel = zalloc(sizeof(*channel));
+	file node = {0};
+	rpmsg_device *rpdev = (rpmsg_device *)(uintptr_t)1;
+	int r;
+	bool released;
+
+	if (!channel)
+		return ENOMEM;
+	channel->lock = (spinlock)spinlock_initiator;
+	mutex_init(&channel->tx_lock, "qcom-fastrpc-open-race");
+	channel->refs = 1;
+	channel->rpdev = rpdev;
+	spinlock_lock(&fastrpc_lock);
+	channel->next = fastrpc_channels;
+	fastrpc_channels = channel;
+	spinlock_unlock(&fastrpc_lock);
+	fastrpc_test_release_count = 0;
+	fastrpc_test_open_alloc_failure = true;
+	fastrpc_test_open_hook = fastrpc_test_open_remove;
+	fastrpc_test_channel_put_hook = fastrpc_test_note_channel_put;
+	r = fastrpc_device_open(&node, channel);
+	fastrpc_test_open_hook = NULL;
+	fastrpc_test_channel_put_hook = NULL;
+	released = fastrpc_test_release_count == 1;
+	if (!released && !fastrpc_test_release_count) {
+		fastrpc_test_channel_put_hook = fastrpc_test_note_channel_put;
+		fastrpc_channel_put(channel);
+		fastrpc_test_channel_put_hook = NULL;
+	}
+	if (r != ENOMEM || !released)
+		return EIO;
+	return 0;
 }
 
 int fastrpc_test_fixed_pool_allocation(void)
@@ -2603,11 +2648,15 @@ static int fastrpc_device_open(file *fo, void *data)
 	}
 	channel->refs++;
 	spinlock_unlock_irqrestore(&channel->lock, flags);
-	user = zalloc(sizeof(*user));
+	if (fastrpc_test_open_hook)
+		fastrpc_test_open_hook(channel);
+	if (fastrpc_test_open_alloc_failure) {
+		fastrpc_test_open_alloc_failure = false;
+		user = NULL;
+	} else
+		user = zalloc(sizeof(*user));
 	if (!user) {
-		flags = spinlock_lock_irqsave(&channel->lock);
-		channel->refs--;
-		spinlock_unlock_irqrestore(&channel->lock, flags);
+		fastrpc_channel_put(channel);
 		return ENOMEM;
 	}
 	user->channel = channel;
@@ -2622,14 +2671,17 @@ static int fastrpc_device_open(file *fo, void *data)
 
 static void fastrpc_channel_put(fastrpc_channel *channel)
 {
-	bool free_channel = false;
+	bool free_channel = false, orphan;
 	uint64_t flags = spinlock_lock_irqsave(&channel->lock);
 
 	if (!--channel->refs)
 		free_channel = true;
+	orphan = channel->orphan;
 	spinlock_unlock_irqrestore(&channel->lock, flags);
 	if (!free_channel) {
-		if (fastrpc_test_channel_put_hook)
+		if (orphan)
+			fastrpc_orphan_reap();
+		else if (fastrpc_test_channel_put_hook)
 			fastrpc_test_channel_put_hook(channel);
 		return;
 	}

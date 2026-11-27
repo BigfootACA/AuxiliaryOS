@@ -57,6 +57,8 @@ static bool fastrpc_node_permissions(void)
 }
 extern int fastrpc_test_fixed_pool_allocation(void);
 extern int fastrpc_test_pool_release_failure(void);
+extern int fastrpc_test_orphan_release_race(void);
+extern int fastrpc_test_open_release_race(void);
 extern int fastrpc_test_timeout_retention(void);
 extern int fastrpc_test_dma_table_ownership(void);
 extern int fastrpc_test_remove_devfs_busy(void);
@@ -451,6 +453,10 @@ static int qcom_fastrpc_selftest(void)
 	      "fit a fixed reserved-memory pool without an alignment overrun");
 	check(!fastrpc_test_pool_release_failure(),
 	      "retain an assigned pool when secure ownership restore fails");
+	check(!fastrpc_test_orphan_release_race(),
+	      "release an orphan channel only once when reaping races with close");
+	check(!fastrpc_test_open_release_race(),
+	      "release a channel after open allocation fails during removal");
 	check(!fastrpc_test_timeout_retention(),
 	      "retain a timed-out context until a response completes it");
 	check(!fastrpc_test_dma_table_ownership(),
