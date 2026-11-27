@@ -250,6 +250,12 @@ static int virtio_selftest(void){
 			t.used->idx=virtio_cpu_to_le16(6);
 			check(virtio_queue_get_buf(vq,&len)==NULL&&
 				virtio_queue_num_free(vq)==14);
+			check(virtio_queue_is_broken(vq)&&
+				virtio_queue_get_buf(vq,&len)==NULL&&
+				virtio_queue_num_free(vq)==14);
+			check(virtio_queue_is_broken(vq)&&
+				virtio_queue_get_buf(vq,&len)==NULL&&
+				virtio_queue_num_free(vq)==14);
 		}
 		virtio_queue_delete(vq);
 		check(!t.queue_ready);

@@ -150,6 +150,7 @@ extern void virtio_queue_disable_cb(virtio_queue*vq);
 extern bool virtio_queue_enable_cb(virtio_queue*vq);
 extern bool virtio_queue_interrupt(virtio_queue*vq);
 extern size_t virtio_queue_num_free(virtio_queue*vq);
+extern bool virtio_queue_is_broken(virtio_queue*vq);
 
 #ifdef __cplusplus
 }

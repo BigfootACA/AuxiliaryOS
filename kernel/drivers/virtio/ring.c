@@ -393,6 +393,10 @@ void*virtio_queue_get_buf(virtio_queue*vq,uint32_t*length){
 	if(length)*length=0;
 	if(unlikely(!sq))return NULL;
 	flags=spinlock_lock_irqsave(&sq->lock);
+	if(unlikely(sq->broken)){
+		spinlock_unlock_irqrestore(&sq->lock,flags);
+		return NULL;
+	}
 	sync_used_for_cpu(sq);
 	used_idx=virtio_le16_to_cpu(sq->used->idx);
 	if(sq->last_used_idx==used_idx){
@@ -480,4 +484,15 @@ size_t virtio_queue_num_free(virtio_queue*vq){
 	ret=sq->num_free;
 	spinlock_unlock_irqrestore(&sq->lock,flags);
 	return ret;
+}
+
+bool virtio_queue_is_broken(virtio_queue*vq){
+	struct virtio_split_queue*sq=virtio_split(vq);
+	bool broken;
+	uintn_t flags;
+	if(!sq)return true;
+	flags=spinlock_lock_irqsave(&sq->lock);
+	broken=sq->broken;
+	spinlock_unlock_irqrestore(&sq->lock,flags);
+	return broken;
 }

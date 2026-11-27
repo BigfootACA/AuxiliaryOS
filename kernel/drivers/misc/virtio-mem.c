@@ -120,7 +120,10 @@ static int virtio_mem_wait_response(virtio_mem*m){
 	uint32_t used=0;
 	int r;
 	if(!sched_is_enabled()){
-		while(!(cookie=virtio_queue_get_buf(m->vq,&used)))cpu_relax();
+		while(!(cookie=virtio_queue_get_buf(m->vq,&used))){
+			if(virtio_queue_is_broken(m->vq))RET(EIO);
+			cpu_relax();
+		}
 	}else{
 		do r=wait_for_completion_timeout(&m->response_done,VIRTIO_MEM_REQUEST_TIMEOUT_MS);
 		while(r==EINTR);

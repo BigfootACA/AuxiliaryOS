@@ -129,7 +129,13 @@ static int viommu_send(virtio_iommu_device*device,void*request,size_t length){
 	}
 	virtio_queue_kick(device->request_queue);
 	if(!sched_is_enabled()){
-		while(!(cookie=virtio_queue_get_buf(device->request_queue,&used)))cpu_relax();
+		while(!(cookie=virtio_queue_get_buf(device->request_queue,&used))){
+			if(virtio_queue_is_broken(device->request_queue)){
+				mutex_unlock(&device->request_lock);
+				return EIO;
+			}
+			cpu_relax();
+		}
 	}else{
 		while((r=wait_for_completion(&device->request_complete))==EINTR)
 			task_yield();

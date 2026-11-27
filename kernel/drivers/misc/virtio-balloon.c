@@ -178,9 +178,13 @@ static int vballoon_wait(virtio_balloon*b,virtio_queue*queue,size_t length){
 	uint32_t used=0;
 	int r;
 	if(!sched_is_enabled()){
-		while(!(cookie=virtio_queue_get_buf(queue,&used)))cpu_relax();
+		while(!(cookie=virtio_queue_get_buf(queue,&used))){
+			if(virtio_queue_is_broken(queue))RET(EIO);
+			cpu_relax();
+		}
 	}else{
 		while(!(cookie=virtio_queue_get_buf(queue,&used))){
+			if(virtio_queue_is_broken(queue))RET(EIO);
 			r=wait_for_completion(&b->completion);
 			if(r&&r!=EINTR)return r;
 			if(r==EINTR)task_yield();
