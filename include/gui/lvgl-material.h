@@ -213,6 +213,7 @@ extern int aux_m3_recycler_item(
 extern int aux_m3_recycler_ticket_valid(lv_obj_t*holder,uint64_t ticket);
 extern size_t aux_m3_recycler_holder_count(const aux_m3_recycler*list);
 extern size_t aux_m3_recycler_bound_count(const aux_m3_recycler*list);
+extern size_t aux_m3_recycler_active_count(void);
 extern void aux_m3_recycler_destroy(aux_m3_recycler*list);
 
 extern lv_obj_t*aux_m3_list_item_trailing(lv_obj_t*item);

@@ -973,7 +973,7 @@ static void aux_m3_recycler_slot_unbind(aux_m3_recycler_slot*slot){
 	lv_obj_remove_state(slot->holder,LV_STATE_CHECKED|LV_STATE_FOCUSED|
 		LV_STATE_FOCUS_KEY|LV_STATE_PRESSED|LV_STATE_HOVERED|LV_STATE_EDITED|
 		LV_STATE_SCROLLED|LV_STATE_USER_1|LV_STATE_USER_2|LV_STATE_USER_3|
-		LV_STATE_USER_4);
+		LV_STATE_USER_4|LV_STATE_DISABLED);
 	lv_obj_add_flag(slot->holder,LV_OBJ_FLAG_HIDDEN);
 	lv_obj_set_pos(slot->holder,0,0);
 	/* A recycled row is never a keyboard focus target. */
@@ -1204,6 +1204,8 @@ aux_m3_recycler*aux_m3_recycler_create(
 	if(aux_m3_recycler_sync(list,true)<0){
 		aux_m3_recycler_unlink(list);
 		for(size_t i=0;i<list->slot_count;i++)aux_m3_recycler_slot_destroy(&list->slots[i]);
+		if(list->tail&&list->list)lv_obj_delete(list->tail);
+		list->tail=NULL;
 		free(list->slots),free(list);
 		return NULL;
 	}
@@ -1348,6 +1350,12 @@ size_t aux_m3_recycler_bound_count(const aux_m3_recycler*list){
 	size_t count=0;
 	if(!list)return 0;
 	for(size_t i=0;i<list->slot_count;i++)if(list->slots[i].bound)count++;
+	return count;
+}
+
+size_t aux_m3_recycler_active_count(void){
+	size_t count=0;
+	for(aux_m3_recycler*list=aux_m3_recycler_all;list;list=list->next_global)count++;
 	return count;
 }
 

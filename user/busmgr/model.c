@@ -333,7 +333,7 @@ static void on_name(int bus,int watch,const ipcbus_message*message,void*opaque){
 	if(message->type==IPCBUS_MSG_LOST)message_log(model,message);
 	if(message->type==IPCBUS_MSG_LOST||message->type==IPCBUS_MSG_UP||
 		message->type==IPCBUS_MSG_HANGUP){
-		if(message->type!=IPCBUS_MSG_UP){
+		if(message->type==IPCBUS_MSG_HANGUP){
 			if(++model->source_epoch==0)model->source_epoch=1;
 		}
 		model->refresh_due=true;

@@ -323,6 +323,8 @@ static void tree_row_unbind(
 ){
 	(void)index,(void)key,(void)ticket,(void)opaque;
 	if(item){
+		aux_m3_list_item_set_headline(item,"");
+		aux_m3_list_item_set_supporting(item,NULL);
 		aux_m3_list_item_set_selected(item,false);
 		(void)aux_lv_set_accessible_name(item,NULL);
 	}

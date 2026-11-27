@@ -506,6 +506,7 @@ static void files_draw_rows(void){
 	}
 	lv_obj_clean(files_main.content);
 	files_main.row_count=0;
+	files_main.row_list=NULL;
 	if(!model->count){
 		lv_obj_t*empty=lv_obj_create(files_main.content);
 		lv_obj_set_size(empty,LV_PCT(100),LV_PCT(100));
@@ -531,10 +532,17 @@ static void files_draw_rows(void){
 		holder=aux_m3_list(files_main.content);
 		lv_obj_set_height(holder,LV_PCT(100));
 		lv_obj_set_flex_grow(holder,1);
-		files_main.row_list=holder;
 		recycler_model=files_recycler_model();
 		files_main.recycler=aux_m3_recycler_create(holder,&recycler_model);
-		files_main.row_count=model->count;
+		if(files_main.recycler){
+			files_main.row_list=holder;
+			files_main.row_count=model->count;
+		}else{
+			lv_obj_delete(holder);
+			(void)gui_file_manager_set_error(
+				files_main.manager,"show files",files_main.manager->current_path,ENOMEM
+			);
+		}
 		return;
 	}else holder=aux_m3_list(files_main.content);
 	for(size_t index=0;index<model->count;index++){

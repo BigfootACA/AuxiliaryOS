@@ -427,6 +427,21 @@ int busmgr_selftest(int bus){
 		check(epoch!=0,"initializes a nonzero bus source epoch");
 		check(busmgr_refresh(model)==0&&model->source_epoch==epoch,
 			"refresh keeps the source epoch for stable tree anchors");
+		{
+			int burst[512];
+			size_t burst_count=0;
+			char name[32];
+			model->refresh_due=false;
+			for(unsigned index=0;index<512U;index++){
+				snprintf(name,sizeof(name),"Burst%03u",index);
+				burst[burst_count]=ipcbus_create_method(bus,path,name,echo,NULL);
+				if(burst[burst_count]>=0)burst_count++;
+			}
+			for(unsigned index=0;index<64U;index++)if(ipcbus_poll(bus,0)<0)break;
+			check(burst_count>64U&&model->refresh_due&&model->source_epoch==epoch,
+				"a lost name notification refresh keeps the source epoch for tree anchors");
+			for(size_t index=0;index<burst_count;index++)(void)ipcbus_close(burst[index]);
+		}
 	}
 	test_refresh_failure_cleanup(bus);
 	test_name_watch_failure(bus);

@@ -323,6 +323,10 @@ void log_viewer_ui_build(lv_obj_t*screen,void*opaque){
 	static const char*const names[]={N_("First page"),N_("Previous page"),N_("Next page"),N_("Last page")};
 	lv_obj_t*bar,*button,*row;
 	ui->screen=screen;
+	if(ui->recycler){
+		aux_m3_recycler_destroy(ui->recycler);
+		ui->recycler=NULL;
+	}
 	lv_obj_remove_flag(screen,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_set_flex_flow(screen,LV_FLEX_FLOW_COLUMN);
 	bar=aux_m3_app_bar(screen,NULL,_("Log Viewer"));

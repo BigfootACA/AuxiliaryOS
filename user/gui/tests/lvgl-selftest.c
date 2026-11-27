@@ -1606,7 +1606,7 @@ typedef struct recycler_fixture{
 	unsigned creates,binds,unbinds,destroys;
 	unsigned lookups,measures;
 	uint64_t last_ticket,last_key;
-	bool zero_key,duplicate_key,variable,fail_bind;
+	bool zero_key,duplicate_key,variable,fail_bind,fail_create;
 }recycler_fixture;
 
 static uint64_t recycler_key(size_t index,void*opaque){
@@ -1634,6 +1634,7 @@ static int32_t recycler_measure(size_t index,uint64_t key,void*opaque){
 
 static lv_obj_t*recycler_create(lv_obj_t*parent,void*opaque){
 	recycler_fixture*fixture=opaque;
+	if(fixture->fail_create)return NULL;
 	lv_obj_t*holder=lv_obj_create(parent);
 	if(holder)fixture->creates++;
 	return holder;
@@ -1820,6 +1821,14 @@ static __attribute__((noinline)) void test_recycler(lv_obj_t*screen){
 			"deleting the parent tears down holders before late callbacks can run");
 		aux_m3_recycler_destroy(state);
 	}else check(false,"parent deletion fixture creates a recycler");
+
+	fixture=(recycler_fixture){.count=100,.fail_create=true};
+	model=recycler_model(&fixture);
+	list=lv_obj_create(screen),lv_obj_set_size(list,200,200),lv_obj_update_layout(list);
+	errno=0,state=aux_m3_recycler_create(list,&model),saved=errno;
+	check(!state&&saved==ENOMEM&&lv_obj_get_child_count(list)==0,
+		"a failed holder create removes the provisional tail and leaves no partial list");
+	lv_obj_delete(list);
 }
 
 static void mock_reset(void);
@@ -1910,6 +1919,13 @@ static __attribute__((noinline)) void test_accessibility_bridge(void){
 	check(slider_id!=0,"a slider becomes a node");
 	accessibility_action(window,save_id,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
 	check(button_clicks==clicks+1,"activating a button node clicks the LVGL button");
+	{
+		unsigned before=button_clicks;
+		window_fake_accessibility_action_generation(&mock,save_id,
+			WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0,0);
+		check(aux_lv_window_dispatch_input(window)==0&&button_clicks==before,
+			"an action from an invalidated accessibility snapshot cannot activate a rebound holder");
+	}
 	accessibility_action(window,wifi_id,WINDOW_ACCESSIBILITY_ACTION_TOGGLE,0);
 	check(lv_obj_has_state(toggle,LV_STATE_CHECKED)&&switch_changes==1,
 		"toggling a switch node flips the switch and tells its listeners");

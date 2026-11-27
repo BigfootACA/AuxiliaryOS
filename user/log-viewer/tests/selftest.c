@@ -267,6 +267,14 @@ static void test_window(void){
 		}
 	}
 	ui.path="/missing/log";
+	{
+		aux_m3_recycler*old_recycler=ui.recycler;
+		size_t recycler_count=aux_m3_recycler_active_count();
+		log_viewer_ui_build(screen,&ui);
+		check(old_recycler&&ui.recycler&&old_recycler!=ui.recycler&&
+			aux_m3_recycler_active_count()==recycler_count,
+			"rebuilding the log viewer destroys the previous recycler before replacing it");
+	}
 	check(log_viewer_ui_reload(&ui)<0&&strstr(lv_label_get_text(ui.status),"/missing/log"),
 		"a log that cannot be read says so");
 	log_viewer_ui_destroy(&ui);
