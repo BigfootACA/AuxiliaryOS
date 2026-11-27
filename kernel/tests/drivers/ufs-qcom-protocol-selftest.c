@@ -776,6 +776,27 @@ static int ufs_qcom_protocol_selftest(void){
 		      !q.crypto_profile.initialized,
 		      "a retried UFS release completes the interrupted cleanup");
 	}
+	{
+		pci_dev pdev={0};
+		device dev={0};
+		qcom_ufs*probe=zalloc(sizeof(*probe));
+		qcom_ice ice={.provider=true,.ready=true,.users=1};
+		int cleanup;
+		spinlock_init(&ice.lock);
+		probe->dev=&dev;
+		probe->ice=&ice,probe->crypto_initialized=true;
+		check(!blk_crypto_profile_init(&probe->crypto_profile,1),
+		      "allocate the PCI probe cleanup profile");
+		probe->crypto_profile.active_users=1;
+		pci_set_drvdata(&pdev,probe);
+		cleanup=ufs_pci_probe_cleanup(&pdev,probe,ENODEV);
+		check(cleanup==EBUSY&&pci_get_drvdata(&pdev)==probe,
+		      "retain a PCI UFS controller when probe cleanup is incomplete");
+		probe->crypto_profile.active_users=0;
+		check(ufs_pci_probe_cleanup(&pdev,probe,ENODEV)==ENODEV&&
+		      !pci_get_drvdata(&pdev),
+		      "retry PCI UFS probe cleanup before freeing the controller");
+	}
 
 	unsigned key=0,asc=0,ascq=0;
 	memzero(command.sense,sizeof(command.sense));

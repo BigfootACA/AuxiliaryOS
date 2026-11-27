@@ -22,6 +22,18 @@ static const qcom_ufs_cfg ufs_pci_cfg={
 	.generic=true,
 };
 
+int ufs_pci_probe_cleanup(pci_dev*pdev,qcom_ufs*q,int probe_error){
+	int release_error=qcom_ufs_release(q);
+	if(release_error){
+		dev_error(q->dev,"UFS probe cleanup deferred: %s",
+			strerror(release_error));
+		return release_error;
+	}
+	pci_set_drvdata(pdev,NULL);
+	free(q);
+	return probe_error;
+}
+
 static int ufs_pci_probe(pci_dev*pdev,const struct pci_device_id*id){
 	qcom_ufs*q;
 	int r;
@@ -34,6 +46,8 @@ static int ufs_pci_probe(pci_dev*pdev,const struct pci_device_id*id){
 		r=ENOMEM;
 		goto disable;
 	}
+	/* Keep the controller reachable if probe cleanup must be retried. */
+	pci_set_drvdata(pdev,q);
 	q->dev=pci_dma_device(pdev);
 	q->cfg=&ufs_pci_cfg;
 	q->base=pci_iomap(pdev,0);
@@ -52,8 +66,8 @@ static int ufs_pci_probe(pci_dev*pdev,const struct pci_device_id*id){
 	);
 	return 0;
 fail:
-	(void)qcom_ufs_release(q);
-	free(q);
+	r=ufs_pci_probe_cleanup(pdev,q,r);
+	if(pci_get_drvdata(pdev))return r;
 disable:
 	pci_clear_master(pdev);
 	pci_disable_device(pdev);

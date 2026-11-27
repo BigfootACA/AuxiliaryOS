@@ -24,6 +24,7 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
+#include<kernel/pci/pci.h>
 #include<kernel/soc/clock.h>
 #include<kernel/soc/dma.h>
 #include<kernel/soc/dma-handoff.h>
@@ -602,6 +603,7 @@ extern int qcom_ufs_handoff_stop(device*dev);
 extern int qcom_ufs_hw_init(qcom_ufs*q);
 extern int qcom_ufs_start(qcom_ufs*q);
 extern int qcom_ufs_release(qcom_ufs*q);
+extern int ufs_pci_probe_cleanup(pci_dev*pdev,qcom_ufs*q,int probe_error);
 extern const scsi_host_template qcom_ufs_scsi_template;
 
 #endif
