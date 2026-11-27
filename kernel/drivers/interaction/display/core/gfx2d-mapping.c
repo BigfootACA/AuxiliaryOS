@@ -17,6 +17,8 @@ int gfx2d_map_bo(gfx2d_engine*engine,gfx_bo*bo,bool write,void**out){
 	gfx_bo_mapping*mapping;
 	int error=0;
 	if((bo->memfd||bo->dma)&&write&&!bo->writable)return EACCES;
+	if (write && (error = gfx_bo_scanout_write_check(bo)))
+		return error;
 	if(!engine->ops->persistent_maps||(!bo->memfd&&!bo->dma))return engine->ops->map(engine,bo,write,out);
 	mutex_lock_uninterruptible(&mapping_lock);
 	for(mapping=bo->mappings;mapping;mapping=mapping->bo_next)

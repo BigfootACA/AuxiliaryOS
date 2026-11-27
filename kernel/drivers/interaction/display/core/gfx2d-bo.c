@@ -119,6 +119,22 @@ int gfx_bo_scanout_release(gfx_bo *bo, const void *owner)
 	return 0;
 }
 
+int gfx_bo_scanout_write_check(const gfx_bo *bo)
+{
+	uintn_t flags;
+	int r = 0;
+
+	if (!bo)
+		return EINVAL;
+	if (!bo->scanout_lock_initialized)
+		return 0;
+	flags = spinlock_lock_irqsave((spinlock *)&bo->scanout_lock);
+	if (bo->scanout_refs)
+		r = EBUSY;
+	spinlock_unlock_irqrestore((spinlock *)&bo->scanout_lock, flags);
+	return r;
+}
+
 static void gfx_bo_dma_unmap_locked(gfx_bo *bo, device *dev)
 {
 	gfx_bo_dma_mapping *mapping;

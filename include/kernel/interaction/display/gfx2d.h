@@ -114,6 +114,8 @@ extern void gfx_bo_dma_unmap(gfx_bo*bo,device*dev);
 extern bool gfx_bo_scanout_eligible(const gfx_bo*bo,device*dev);
 extern int gfx_bo_scanout_acquire(gfx_bo*bo,const void*owner);
 extern int gfx_bo_scanout_release(gfx_bo*bo,const void*owner);
+/* Writable producers must wait until direct scanout has retired. */
+extern int gfx_bo_scanout_write_check(const gfx_bo*bo);
 extern int gfx_bo_import(const ipcbus_kshm*shm,uint32_t width,uint32_t height,size_t stride,color_format fmt,gfx_bo**out);
 extern void gfx_bo_get(gfx_bo*bo);
 extern void gfx_bo_put(gfx_bo*bo);

@@ -537,6 +537,13 @@ static int direct_binding_test(struct scanout_fixture *fixture)
 		"a second owner cannot mutate or release an active scanout BO");
 	check(gfx_bo_cpu_acquire(source) == EBUSY,
 		"a BO retained by direct scanout cannot be returned to a CPU writer");
+	{
+		gfx2d_engine map_engine = { .name = "scanout-write-map", .ops = &copy_ops };
+		void *mapping = NULL;
+
+		check(gfx2d_map_bo(&map_engine, source, true, &mapping) == EBUSY,
+			"a non-owner writable gfx2d map is rejected during direct scanout");
+	}
 	if (r)
 		goto release_source;
 	check(pipe->scanout[pipe->staged_slot - 1].buffers[0].bo &&
