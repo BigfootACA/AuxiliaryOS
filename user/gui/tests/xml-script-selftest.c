@@ -767,6 +767,30 @@ static void test_limits(lv_obj_t*parent){
 		"invalid entities are rejected before DOM construction");
 	aux_lv_xml_close(doc);
 	doc=load_xml(parent,
+		"<component><view name=\"root\" text=\"&_x;\"/></component>",
+		"<invalid-entity-underscore.xml>",NULL,&diag);
+	check(!doc&&diag.error==EINVAL&&diag.preflight_failed,
+		"entity names with unsupported punctuation are rejected in preflight");
+	aux_lv_xml_close(doc);
+	doc=load_xml(parent,
+		"<component><view name=\"root\" text=\"&foo-bar;\"/></component>",
+		"<invalid-entity-dash.xml>",NULL,&diag);
+	check(!doc&&diag.error==EINVAL&&diag.preflight_failed,
+		"entity names with dashes are rejected in preflight");
+	aux_lv_xml_close(doc);
+	doc=load_xml(parent,
+		"<component><view name=\"root\" text=\"&#X41;\"/></component>",
+		"<invalid-entity-uppercase-hex.xml>",NULL,&diag);
+	check(!doc&&diag.error==EINVAL&&diag.preflight_failed,
+		"uppercase hexadecimal entity prefixes are rejected in preflight");
+	aux_lv_xml_close(doc);
+	doc=load_xml(parent,
+		"<component><view name=\"root\" text=\x01\"/></component>",
+		"<invalid-attribute-control.xml>",NULL,&diag);
+	check(!doc&&diag.error==EINVAL&&diag.preflight_failed,
+		"control characters in attributes are rejected in preflight");
+	aux_lv_xml_close(doc);
+	doc=load_xml(parent,
 		"<component><!-- bad--comment --><view name=\"root\"/></component>",
 		"<invalid-comment.xml>",NULL,&diag);
 	check(!doc&&diag.error==EINVAL&&diag.preflight_failed,

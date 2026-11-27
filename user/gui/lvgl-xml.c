@@ -128,29 +128,76 @@ static bool xml_prefix(const char*text,size_t length,size_t index,
 static bool xml_preflight_name_char(char character);
 static bool xml_preflight_name_start(char character);
 
+static bool xml_preflight_control(unsigned char character){
+	return character>=' '||character=='\n'||character=='\r'||character=='\t';
+}
+
+static bool xml_preflight_range(const char*text,size_t begin,size_t end){
+	for(;begin<end;begin++)
+		if(!xml_preflight_control((unsigned char)text[begin]))return false;
+	return true;
+}
+
+static bool xml_preflight_skip_space(
+	const char*text,size_t length,size_t*index
+){
+	while(*index<length&&isspace((unsigned char)text[*index])){
+		if(!xml_preflight_control((unsigned char)text[*index]))return false;
+		(*index)++;
+	}
+	return true;
+}
+
+static bool xml_preflight_codepoint(unsigned value){
+	return value==0x9U||value==0xaU||value==0xdU||
+		(value>=0x20U&&value<=0xd7ffU)||
+		(value>=0xe000U&&value<=0xfffdU)||
+		(value>=0x10000U&&value<=0x10ffffU);
+}
+
+static bool xml_preflight_named_entity(
+	const char*text,size_t begin,size_t length
+){
+	return (length==3U&&!memcmp(text+begin,"amp",3U))||
+		(length==2U&&(!memcmp(text+begin,"lt",2U)||
+			!memcmp(text+begin,"gt",2U)))||
+		(length==4U&&(!memcmp(text+begin,"quot",4U)||
+			!memcmp(text+begin,"apos",4U)));
+}
+
 static bool xml_preflight_entity(const char*text,size_t length,
 	size_t begin,size_t*after){
 	size_t index=begin+1;
 	if(begin>=length||text[begin]!='&'||index>=length)return false;
 	if(text[index]=='#'){
 		bool hexadecimal=false,have_digit=false;
+		unsigned value=0,base=10;
 		index++;
-		if(index<length&&(text[index]=='x'||text[index]=='X')){
-			hexadecimal=true;index++;
+		if(index<length&&text[index]=='x'){
+			hexadecimal=true;index++;base=16;
 		}
 		while(index<length&&text[index]!=';'){
 			unsigned char c=(unsigned char)text[index];
-			bool digit=hexadecimal?
-				((c>='0'&&c<='9')||(c>='a'&&c<='f')||
-				 (c>='A'&&c<='F')):(c>='0'&&c<='9');
-			if(!digit)return false;
+			bool valid=hexadecimal?
+				((c>='0'&&c<='9')||(c>='a'&&c<='f')):
+				(c>='0'&&c<='9');
+			unsigned digit;
+			if(!valid)return false;
+			digit=c<='9'?(unsigned)(c-'0'):
+				(unsigned)(c-'a'+10);
+			if(value>(0x10ffffU-digit)/base)return false;
+			value=value*base+digit;
 			have_digit=true;index++;
 		}
-		if(!have_digit||index>=length)return false;
+		if(!have_digit||index>=length||!xml_preflight_codepoint(value))
+			return false;
 	}else{
+		size_t name_begin=index;
 		if(!xml_preflight_name_start(text[index]))return false;
 		while(index<length&&xml_preflight_name_char(text[index]))index++;
-		if(index>=length||text[index]!=';')return false;
+		if(index>=length||text[index]!=';'||
+			!xml_preflight_named_entity(text,name_begin,index-name_begin))
+			return false;
 	}
 	if(after)*after=index+1;
 	return true;
@@ -193,6 +240,7 @@ static int xml_preflight_special_end(
 	unsigned subset=0;
 	for(size_t index=begin;index<length;index++){
 		char character=text[index];
+		if(!xml_preflight_control((unsigned char)character))return -1;
 		if(quote){
 			if(character==quote)quote=0;
 			continue;
@@ -230,6 +278,8 @@ static int xml_preflight(const char*text,size_t length){
 		if(xml_prefix(text,length,index,"<!--",4)){
 			const char*mark=memmem(text+index+4,length-(index+4),"-->",3);
 			if(!mark)return EINVAL;
+			if(!xml_preflight_range(text,index+4,(size_t)(mark-text)))
+				return EINVAL;
 			for(const char*body=text+index+4;body<mark;body++)
 				if(body+1<mark&&body[0]=='-'&&body[1]=='-')return EINVAL;
 			if(!xml_preflight_node(&nodes))return E2BIG;
@@ -239,6 +289,8 @@ static int xml_preflight(const char*text,size_t length){
 			const char*mark=memmem(text+index+9,length-(index+9),"]]>",3);
 			if(!depth)return EINVAL;
 			if(!mark)return EINVAL;
+			if(!xml_preflight_range(text,index+9,(size_t)(mark-text)))
+				return EINVAL;
 			if(!xml_preflight_node(&nodes))return E2BIG;
 			index=(size_t)(mark-text)+3;continue;
 		}
@@ -258,6 +310,8 @@ static int xml_preflight(const char*text,size_t length){
 				return EINVAL;
 			const char*mark=memmem(text+index+2,length-(index+2),"?>",2);
 			if(!mark)return EINVAL;
+			if(!xml_preflight_range(text,index+2,(size_t)(mark-text)))
+				return EINVAL;
 			if(!xml_preflight_node(&nodes))return E2BIG;
 			index=(size_t)(mark-text)+2;continue;
 		}
@@ -270,7 +324,7 @@ static int xml_preflight(const char*text,size_t length){
 		if(name_end==begin)return EINVAL;
 		if(closing){
 			end=name_end;
-			while(end<length&&isspace((unsigned char)text[end]))end++;
+				if(!xml_preflight_skip_space(text,length,&end))return EINVAL;
 			if(end>=length||text[end]!='>'||!depth||
 			   tags[depth-1].length!=name_end-begin||
 			   memcmp(text+tags[depth-1].begin,text+begin,name_end-begin))
@@ -279,12 +333,12 @@ static int xml_preflight(const char*text,size_t length){
 		}
 		end=name_end;
 		while(end<length){
-			while(end<length&&isspace((unsigned char)text[end]))end++;
+			if(!xml_preflight_skip_space(text,length,&end))return EINVAL;
 			if(end>=length)return EINVAL;
 			if(text[end]=='>')break;
 			if(text[end]=='/'){
 				end++;
-				while(end<length&&isspace((unsigned char)text[end]))end++;
+					if(!xml_preflight_skip_space(text,length,&end))return EINVAL;
 				if(end>=length||text[end]!='>')return EINVAL;
 				break;
 			}
@@ -293,13 +347,15 @@ static int xml_preflight(const char*text,size_t length){
 			end=xml_preflight_name_end(text,length,begin);
 			if(end==begin)return EINVAL;
 			attr_end=end;
-			while(end<length&&isspace((unsigned char)text[end]))end++;
+			if(!xml_preflight_skip_space(text,length,&end))return EINVAL;
 			if(end>=length||text[end]!='=')return EINVAL;
 			end++;
-			while(end<length&&isspace((unsigned char)text[end]))end++;
+			if(!xml_preflight_skip_space(text,length,&end))return EINVAL;
 			if(end>=length||(text[end]!='"'&&text[end]!='\''))return EINVAL;
 			quote=text[end++];
 			while(end<length&&text[end]!=quote){
+				if(!xml_preflight_control((unsigned char)text[end]))
+					return EINVAL;
 				if(text[end]=='<')return EINVAL;
 				if(text[end]=='&'){
 					size_t after;
