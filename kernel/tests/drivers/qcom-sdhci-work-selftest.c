@@ -165,24 +165,60 @@ static unsigned sdhci_cqe_allocs;
 typedef struct mmc_cancel_fixture{
 	mmc_host host;
 	device dev;
+	blk_crypto_profile profile;
 	unsigned aborts,prepares,finishes,ios_calls;
+	mmc_request*delayed_request;
 	mmc_request*accepted;
 	completion submitted;
+	void*caller_buffer;
+	mmc_crypto_ctx*caller_crypto;
 	bool complete_on_abort,finish_success;
-	bool complete_async;
+	bool complete_async,complete_on_request;
+	bool fill_bounce,fill_partial,fill_on_abort;
+	bool bounce_owned,crypto_owned;
+	uint8_t fill_pattern;
+	int request_error;
 }mmc_cancel_fixture;
 
 static int mmc_cancel_test_request(mmc_host*host,mmc_request*request){
 	mmc_cancel_fixture*fixture=container_of(host,mmc_cancel_fixture,host);
 	fixture->accepted=request;
-	if(fixture->complete_async)complete(&fixture->submitted);
+	if(fixture->fill_bounce&&request->data&&request->data->buf){
+		size_t length=request->data->blocks*request->data->blksz;
+		if(fixture->fill_partial&&length>1U)length/=2U;
+		memset(request->data->buf,fixture->fill_pattern,length);
+	}
+	if(fixture->complete_async){
+		complete(&fixture->submitted);
+		return 0;
+	}
+	if(fixture->complete_on_request){
+		if(fixture->request_error){
+			if(request->cmd)request->cmd->error=fixture->request_error;
+			if(request->data)request->data->error=fixture->request_error;
+		}
+		if(request->done)request->done(request);
+	}
 	return 0;
 }
 
 static int mmc_cancel_test_abort(mmc_host*host,mmc_request*request){
 	mmc_cancel_fixture*fixture=container_of(host,mmc_cancel_fixture,host);
 	fixture->aborts++;
-	if(fixture->complete_on_abort&&request->done)request->done(request);
+	if(fixture->fill_on_abort&&request->data&&request->data->buf)
+		memset(request->data->buf,fixture->fill_pattern,
+			request->data->blocks*request->data->blksz);
+	if(fixture->complete_on_abort&&request->done){
+		request->done(request);
+		return 0;
+	}
+	fixture->delayed_request=request;
+	if(request->data){
+		fixture->bounce_owned=request->data->buf&&
+			request->data->buf!=fixture->caller_buffer;
+		fixture->crypto_owned=request->data->crypto&&
+			request->data->crypto!=fixture->caller_crypto;
+	}
 	return 0;
 }
 
@@ -215,6 +251,15 @@ static int mmc_waiter_complete_task(void*argument){
 	return 0;
 }
 
+static void mmc_cancel_complete_late(mmc_cancel_fixture*fixture,uint8_t pattern){
+	mmc_request*request=fixture->delayed_request;
+	fixture->delayed_request=NULL;
+	if(request&&request->data&&request->data->buf)
+		memset(request->data->buf,pattern,
+			request->data->blocks*request->data->blksz);
+	if(request&&request->done)request->done(request);
+}
+
 static int mmc_cancel_test_crypto_prepare(mmc_host*host,mmc_request*request){
 	mmc_cancel_fixture*fixture=container_of(host,mmc_cancel_fixture,host);
 	(void)request;
@@ -230,29 +275,60 @@ static void mmc_cancel_test_crypto_finish(
 	fixture->finishes++,fixture->finish_success=success;
 }
 
+static blk_crypto_profile*mmc_cancel_test_crypto_profile(mmc_host*host){
+	return &container_of(host,mmc_cancel_fixture,host)->profile;
+}
+
+static int mmc_cancel_crypto_program(
+	blk_crypto_profile*profile,const blk_crypto_key*key,unsigned slot
+){
+	(void)profile,(void)key,(void)slot;
+	return 0;
+}
+
+static int mmc_cancel_crypto_evict(
+	blk_crypto_profile*profile,const blk_crypto_key*key,unsigned slot
+){
+	(void)profile,(void)key,(void)slot;
+	return 0;
+}
+
 static const mmc_host_ops mmc_cancel_test_ops={
 	.request=mmc_cancel_test_request,
 	.cancel_request=mmc_cancel_test_abort,
 	.set_ios=mmc_cancel_test_set_ios,
 	.crypto_prepare=mmc_cancel_test_crypto_prepare,
 	.crypto_finish=mmc_cancel_test_crypto_finish,
+	.crypto_profile=mmc_cancel_test_crypto_profile,
 };
 
-static void mmc_cancel_selftest(unsigned*passed,unsigned*failed){
+static __attribute__((noinline)) void mmc_cancel_selftest(
+	unsigned*passed,unsigned*failed
+){
 	mmc_cancel_fixture fixture={0};
 	mmc_command command={.opcode=17};
 	mmc_request request={.cmd=&command};
 	mmc_card card={0};
-	mmc_crypto_ctx crypto={.data_unit_size=512,.dun_bytes=4,.valid=true};
-	uint8_t buffer[512]={0};
+	mmc_crypto_ctx crypto={.data_unit_size=4096,.dun_bytes=8,.valid=true};
+	mmc_crypto_ctx slot_crypto={0};
+	blk_crypto_key key;
+	blk_crypto_keyslot*slot=NULL;
+	uint8_t key_bytes[BLK_CRYPTO_MAX_RAW_KEY_SIZE]={0};
+	uint8_t*buffer;
 	uint64_t elapsed,start;
 	task*current;
 	signal_state*saved,*signals;
 	int r;
 	#define cancel_check(ok,what) do{if(ok)(*passed)++;else{(*failed)++;log_error("FAIL: %s",what);}}while(0)
+	if(!(buffer=malloc(4096))){
+		cancel_check(false,"allocate the MMC cancellation buffer");
+		return;
+	}
+	memzero(buffer,4096);
+	key_bytes[0]=0x5a;
 	fixture.host=(mmc_host){.name="mmc-cancel-test",.dev=&fixture.dev,
 		.ops=&mmc_cancel_test_ops,
-		.max_blk_size=512,.max_blk_count=1,.bus_width=1};
+		.max_blk_size=512,.max_blk_count=8,.max_req_size=4096,.bus_width=1};
 	spinlock_init(&fixture.host.lock);
 	fixture.host.registered=true;
 	cancel_check(fixture.host.registered,"register cancellation fixture host");
@@ -270,7 +346,9 @@ static void mmc_cancel_selftest(unsigned*passed,unsigned*failed){
 		r=mmc_cancel_request(&fixture.host,&request,ETIMEDOUT);
 		cancel_check(r==ETIMEDOUT&&!request.core_active&&!request.core_completing,
 			"finish a deferred cancellation on the later driver handoff");
+		fixture.complete_on_abort=false;
 	}
+	fixture.delayed_request=NULL;
 	card.host=&fixture.host,card.block_size=512;
 	current=task_current(),saved=current?current->signals:NULL;
 	signals=signal_state_new();
@@ -284,11 +362,84 @@ static void mmc_cancel_selftest(unsigned*passed,unsigned*failed){
 	cancel_check(r==EINTR&&fixture.prepares==1&&fixture.aborts==1&&
 		fixture.finishes==1&&!fixture.finish_success,
 		"run crypto cleanup on an interrupted MMC cancellation");
+
+	fixture.complete_on_abort=false;
+	fixture.aborts=fixture.prepares=fixture.finishes=0;
+	fixture.finish_success=true;
+	fixture.delayed_request=NULL;
+	fixture.caller_buffer=buffer,fixture.caller_crypto=NULL;
+	fixture.bounce_owned=fixture.crypto_owned=false;
+	buffer[0]=0xa5;
+	start=timer_is_initialized()?timer_read_milliseconds():0;
+	r=mmc_read_blocks(&card,0,1,buffer);
+	elapsed=timer_is_initialized()?timer_read_milliseconds()-start:0;
+	cancel_check(r==ETIMEDOUT&&fixture.aborts==1&&
+		fixture.delayed_request!=NULL&&fixture.bounce_owned&&
+		elapsed>=MMC_REQUEST_TIMEOUT_MS+MMC_CANCEL_TIMEOUT_MS-100U&&
+		elapsed<MMC_REQUEST_TIMEOUT_MS+MMC_CANCEL_TIMEOUT_MS+2000U,
+		"return a bounded timeout when the driver never completes the request");
+	if(fixture.delayed_request){
+		buffer[1]=0xa5;
+		mmc_cancel_complete_late(&fixture,0x5a);
+		cancel_check(buffer[0]==0xa5&&buffer[1]==0xa5&&
+			fixture.finishes==1&&!fixture.finish_success&&
+			!fixture.host.active_requests&&!fixture.host.completing_requests,
+			"complete a late MMC read without touching the returned caller buffer");
+	}else cancel_check(false,"retain the deferred MMC request for late completion");
+
+	cancel_check(!blk_crypto_profile_init(&fixture.profile,1),
+		"initialise an MMC keyslot profile for deferred ownership");
+	fixture.profile.ll_ops.keyslot_program=mmc_cancel_crypto_program;
+	fixture.profile.ll_ops.keyslot_evict=mmc_cancel_crypto_evict;
+	fixture.profile.modes_supported[BLK_ENCRYPTION_MODE_AES_256_XTS]=4096U;
+	fixture.profile.max_dun_bytes_supported=8U;
+	fixture.profile.key_types_supported=BLK_CRYPTO_KEY_TYPE_RAW;
+	cancel_check(!blk_crypto_init_key(&key,key_bytes,sizeof(key_bytes),
+		BLK_CRYPTO_KEY_TYPE_RAW,BLK_ENCRYPTION_MODE_AES_256_XTS,8,4096),
+		"initialise an MMC keyslot test key");
+	cancel_check(!blk_crypto_get_keyslot(&fixture.profile,&key,&slot)&&slot,
+		"acquire a caller MMC keyslot");
+	fixture.aborts=fixture.prepares=fixture.finishes=0;
+	fixture.finish_success=true;
+	fixture.delayed_request=NULL;
+	fixture.caller_buffer=buffer,fixture.caller_crypto=&slot_crypto;
+	fixture.bounce_owned=fixture.crypto_owned=false;
+	slot_crypto=(mmc_crypto_ctx){
+		.key=&key,.slot=slot,
+		.slot_index=blk_crypto_keyslot_index(slot),
+		.data_unit_size=4096,.dun_bytes=8,.dun={7U,0U},.valid=true,
+	};
+	signals=signal_state_new();
+	if(!signals){cancel_check(false,"allocate a keyslot signal fixture");goto out;}
+	signals->pending=sigmask(SIGUSR1);
+	if(current)current->signals=signals;
+	r=mmc_read_blocks_crypto(&card,0,8,buffer,&slot_crypto);
+	if(current)current->signals=saved;
+	signal_state_free(signals);
+	cancel_check(r==ETIMEDOUT&&fixture.aborts==1&&fixture.prepares==1&&
+		fixture.finishes==0&&fixture.delayed_request!=NULL&&
+		fixture.bounce_owned&&fixture.crypto_owned,
+		"detach deferred MMC data, crypto, and keyslot from the caller");
+	if(slot){
+		blk_crypto_put_keyslot(slot);
+		slot=NULL;
+	}
+	cancel_check(blk_crypto_profile_destroy(&fixture.profile)==EBUSY,
+		"keep the deferred MMC keyslot pinned after the caller releases it");
+	buffer[0]=0xa5;
+	mmc_cancel_complete_late(&fixture,0x5a);
+	cancel_check(fixture.finishes==1&&!fixture.finish_success&&
+		buffer[0]==0xa5&&!fixture.host.active_requests&&
+		!fixture.host.completing_requests,
+		"finish a late encrypted MMC completion without touching caller state");
+	cancel_check(!blk_crypto_profile_destroy(&fixture.profile),
+		"release the pinned MMC keyslot after late deferred completion");
 	{
 		mmc_command cmd={.opcode=13};
 		mmc_command complete_cmd={.opcode=13};
 		task*completer=NULL;
 		int task_code=0;
+		uint8_t sentinel[512];
 		fixture.complete_async=true;
 		fixture.accepted=NULL;
 		completion_init(&fixture.submitted,"mmc-waiter-submitted");
@@ -322,10 +473,188 @@ static void mmc_cancel_selftest(unsigned*passed,unsigned*failed){
 		cancel_check(r==EIO&&!fixture.host.active_requests&&
 			!fixture.host.completing_requests&&complete_cmd.error==EIO,
 			"return the completion error that raced the cancellation deadline");
+		memset(sentinel,0xa5,sizeof(sentinel));
+		fixture.complete_on_request=true;
+		fixture.request_error=EIO;
+		fixture.fill_bounce=false;
+		fixture.fill_partial=false;
+		fixture.aborts=fixture.prepares=fixture.finishes=0;
+		r=mmc_read_blocks(&card,0,1,sentinel);
+		cancel_check(r==EIO&&sentinel[0]==0xa5&&sentinel[511]==0xa5&&
+			!fixture.host.active_requests,
+			"leave the caller buffer untouched on a failed read with an untouched bounce buffer");
+		memset(sentinel,0xa5,sizeof(sentinel));
+		fixture.fill_bounce=true;
+		fixture.fill_partial=true;
+		fixture.fill_pattern=0x5a;
+		r=mmc_read_blocks(&card,0,1,sentinel);
+		cancel_check(r==EIO&&sentinel[0]==0xa5&&sentinel[255]==0xa5&&
+			sentinel[511]==0xa5,
+			"leave the caller buffer untouched on a failed read with a partial bounce buffer");
+		fixture.fill_bounce=false;
+		fixture.fill_partial=false;
+		fixture.request_error=0;
+		fixture.complete_on_request=false;
+		memset(sentinel,0xa5,sizeof(sentinel));
+		signals=signal_state_new();
+		if(signals){
+			signals->pending=sigmask(SIGUSR1);
+			if(current)current->signals=signals;
+			fixture.complete_on_abort=true;
+			fixture.fill_on_abort=true;
+			fixture.fill_pattern=0x5a;
+			r=mmc_read_blocks(&card,0,1,sentinel);
+			if(current)current->signals=saved;
+			signal_state_free(signals);
+			cancel_check(r==EINTR&&sentinel[0]==0xa5&&
+				sentinel[511]==0xa5&&fixture.aborts==1,
+				"leave the caller buffer untouched when cancellation completes during grace");
+		}else cancel_check(false,
+			"allocate a cancellation bounce signal fixture");
+		fixture.complete_on_abort=false;
+		fixture.fill_on_abort=false;
+		{
+			mmc_cancel_fixture second={0};
+			mmc_command scope_cmd={.opcode=13};
+			mmc_data scope_data={.buf=sentinel,.blocks=1,.blksz=512,
+				.flags=MMC_DATA_READ};
+			second.host=(mmc_host){
+				.name="mmc-alloc-scope-test",.dev=&second.dev,
+				.ops=&mmc_cancel_test_ops,.max_blk_size=512,
+				.max_blk_count=8,.max_req_size=4096,
+			};
+			spinlock_init(&second.host.lock);
+			second.host.registered=true;
+			second.complete_on_request=true;
+			mmc_test_set_alloc_failure(&fixture.host,true);
+			r=mmc_send_cmd(&second.host,&scope_cmd,&scope_data);
+			mmc_test_set_alloc_failure(&fixture.host,false);
+			cancel_check(r==0&&second.host.registered&&
+				!second.host.active_requests&&!second.host.completing_requests,
+				"scope the MMC allocation failure switch to its synthetic host");
+		}
 	}
 	out:
+	if(slot)blk_crypto_put_keyslot(slot);
+	free(buffer);
 	fixture.host.registered=false;
 	#undef cancel_check
+}
+
+typedef struct mmc_crypto_owner_fixture{
+	qcom_sdhci sdhci;
+	uint8_t host_regs[0x300];
+	uint8_t cqe_regs[0x80];
+	mmc_host_ops ops;
+	mmc_request*retained;
+	unsigned requests,aborts;
+}mmc_crypto_owner_fixture;
+
+static mmc_crypto_owner_fixture*mmc_crypto_owner_of(mmc_host*host){
+	qcom_sdhci*sdhci=container_of(host,qcom_sdhci,host);
+	return container_of(sdhci,mmc_crypto_owner_fixture,sdhci);
+}
+
+static int mmc_crypto_owner_request(mmc_host*host,mmc_request*request){
+	mmc_crypto_owner_fixture*fixture=mmc_crypto_owner_of(host);
+	fixture->requests++;
+	if(fixture->retained)return EBUSY;
+	fixture->retained=request;
+	return 0;
+}
+
+static int mmc_crypto_owner_abort(mmc_host*host,mmc_request*request){
+	mmc_crypto_owner_fixture*fixture=mmc_crypto_owner_of(host);
+	(void)request;
+	fixture->aborts++;
+	return 0;
+}
+
+static __attribute__((noinline)) void mmc_crypto_owner_selftest(
+	unsigned*passed,unsigned*failed
+){
+	mmc_crypto_owner_fixture*fixture=zalloc(sizeof(*fixture));
+	mmc_card card={0};
+	mmc_crypto_ctx crypto_a={
+		.data_unit_size=4096,.dun_bytes=4,.slot_index=7,
+		.dun={0x11U},.valid=true,
+	};
+	mmc_crypto_ctx crypto_b={
+		.data_unit_size=4096,.dun_bytes=4,.slot_index=9,
+		.dun={0x22U},.valid=true,
+	};
+	uint8_t buf_a[512],buf_b[512];
+	signal_state*saved,*signals;
+	task*current;
+	uint32_t parm,dun;
+	int r;
+	#define owner_check(ok,what) do{if(ok)(*passed)++;else{(*failed)++;log_error("FAIL: %s",what);}}while(0)
+	if(!fixture){
+		owner_check(false,"allocate the MMC crypto ownership fixture");
+		return;
+	}
+	spinlock_init(&fixture->sdhci.lock);
+	fixture->sdhci.base=fixture->host_regs;
+	fixture->sdhci.cqe_base=fixture->cqe_regs;
+	fixture->sdhci.cqe_length=sizeof(fixture->cqe_regs);
+	fixture->sdhci.crypto_initialized=true;
+	fixture->ops=(mmc_host_ops){
+		.request=mmc_crypto_owner_request,
+		.cancel_request=mmc_crypto_owner_abort,
+		.crypto_prepare=qcom_sdhci_crypto_prepare,
+		.crypto_finish=qcom_sdhci_crypto_finish,
+	};
+	fixture->sdhci.host=(mmc_host){
+		.name="mmc-crypto-owner-test",.ops=&fixture->ops,
+		.max_blk_size=512,.max_blk_count=8,.max_req_size=4096,
+	};
+	spinlock_init(&fixture->sdhci.host.lock);
+	fixture->sdhci.host.registered=true;
+	card.host=&fixture->sdhci.host,card.block_size=512;
+	current=task_current(),saved=current?current->signals:NULL;
+	signals=signal_state_new();
+	if(!signals){
+		owner_check(false,"allocate an MMC crypto ownership signal fixture");
+		goto out;
+	}
+	signals->pending=sigmask(SIGUSR1);
+	if(current)current->signals=signals;
+	memset(buf_a,0xa5,sizeof(buf_a));
+	r=mmc_read_blocks_crypto(&card,0,1,buf_a,&crypto_a);
+	if(current)current->signals=saved;
+	signal_state_free(signals);
+	memcpy(&parm,fixture->cqe_regs+0x70,sizeof(parm));
+	memcpy(&dun,fixture->cqe_regs+0x74,sizeof(dun));
+	owner_check(r==ETIMEDOUT&&fixture->requests==1&&fixture->aborts==1&&
+		fixture->retained!=NULL&&(parm&BIT(8))&&(parm&0xffU)==7U&&
+		dun==0x11U&&buf_a[0]==0xa5&&buf_a[511]==0xa5,
+		"retain an encrypted MMC request and its controller crypto configuration");
+	memset(buf_b,0xa5,sizeof(buf_b));
+	r=mmc_read_blocks(&card,0,1,buf_b);
+	owner_check(r==EBUSY&&fixture->requests==1&&fixture->aborts==1&&
+		buf_b[0]==0xa5&&buf_b[511]==0xa5,
+		"reject a plaintext read while a retained encrypted request owns crypto");
+	r=mmc_read_blocks_crypto(&card,0,1,buf_b,&crypto_b);
+	memcpy(&parm,fixture->cqe_regs+0x70,sizeof(parm));
+	memcpy(&dun,fixture->cqe_regs+0x74,sizeof(dun));
+	owner_check(r==EBUSY&&fixture->requests==1&&fixture->aborts==1&&
+		(parm&BIT(8))&&(parm&0xffU)==7U&&dun==0x11U&&
+		buf_b[0]==0xa5&&buf_b[511]==0xa5,
+		"reject an encrypted read without programming over the retained crypto owner");
+	{
+		mmc_request*late=fixture->retained;
+		fixture->retained=NULL;
+		if(late&&late->done)late->done(late);
+	}
+	memcpy(&parm,fixture->cqe_regs+0x70,sizeof(parm));
+	owner_check(!parm&&!fixture->sdhci.crypto_owner&&
+		!fixture->sdhci.host.active_requests&&
+		!fixture->sdhci.host.completing_requests,
+		"clear crypto configuration only when its owner finishes");
+out:
+	fixture->sdhci.host.registered=false;
+	free(fixture);
+	#undef owner_check
 }
 
 static void*sdhci_cqe_test_alloc(cqhci_host*h,size_t size,dma_addr_t*dma){
@@ -385,6 +714,7 @@ static int qcom_sdhci_work_selftest(void){
 	#define check(ok,what) do{if(ok)passed++;else{failed++;log_error("FAIL: %s",what);}}while(0)
 	if(!sdhci||!regs||!dma||!buffer){free(sdhci),free(regs),free(dma);if(buffer)mm_mem_free(buffer);return ENOMEM;}
 	mmc_cancel_selftest(&passed,&failed);
+	mmc_crypto_owner_selftest(&passed,&failed);
 	sdhci->base=regs;
 	sdhci->host.name="sdhci-work-test";
 	sdhci->host.ops=&qcom_sdhci_mmc_ops;
@@ -441,7 +771,7 @@ static int qcom_sdhci_work_selftest(void){
 			sdhci->dev=&dma->consumer;
 			sdhci->host.dev=sdhci->dev;
 			sdhci->host.max_blk_size=512,sdhci->host.max_blk_count=64,sdhci->host.max_req_size=32768;
-			check(!mmc_add_host(&sdhci->host),"register the SDCC test host");
+				check(!mmc_add_host(&sdhci->host),"register the SDCC test host");
 			sdhci->adma=zalloc(QCOM_SDCC_ADMA_DESCS*sizeof(*sdhci->adma));
 			check(sdhci->adma!=NULL,"allocate ADMA descriptors for a valid transfer");
 			if(sdhci->adma)for(unsigned mode=0;mode<3;mode++){
@@ -887,7 +1217,7 @@ static int qcom_sdhci_work_selftest(void){
 			.cmd=&release_cmd,.done=sdhci_test_complete,.private=&done,
 		};
 		unsigned calls=done.calls;
-		qcom_sdhci_test_set_reset_hook(sdhci,sdhci_test_reset_ok);
+			qcom_sdhci_test_set_reset_hook(sdhci,sdhci_test_reset_ok);
 		r=qcom_sdhci_request(&sdhci->host,&release_request);
 		check(!r,"accept an SDHCI request before busy release");
 		if(!r){

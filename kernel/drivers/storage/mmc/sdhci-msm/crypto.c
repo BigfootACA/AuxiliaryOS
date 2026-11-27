@@ -86,23 +86,43 @@ static void qcom_sdhci_crypto_enable_once(qcom_sdhci*sdhci){
 int qcom_sdhci_crypto_prepare(mmc_host*host,mmc_request*mrq){
 	qcom_sdhci*sdhci=container_of(host,qcom_sdhci,host);
 	mmc_crypto_ctx*crypto=mrq&&mrq->data?mrq->data->crypto:NULL;
+	uintn_t flags;
 	int r;
 	if(!sdhci->crypto_initialized)return ENOTSUP;
 	/* The queued data path is not wired yet; never mis-program it. */
 	if(sdhci->cqe_initialized&&sdhci->cqe.enabled)return ENOTSUP;
 	if(!crypto||!crypto->valid)return 0;
 	if((r=qcom_sdhci_crypto_check_dun(crypto)))return r;
+	flags=spinlock_lock_irqsave(&sdhci->lock);
+	if(sdhci->crypto_owner&&sdhci->crypto_owner!=mrq){
+		spinlock_unlock_irqrestore(&sdhci->lock,flags);
+		return EBUSY;
+	}
+	if(sdhci->request&&sdhci->request!=mrq){
+		spinlock_unlock_irqrestore(&sdhci->lock,flags);
+		return EBUSY;
+	}
+	sdhci->crypto_owner=mrq;
 	qcom_sdhci_crypto_enable_once(sdhci);
 	qcom_sdhci_crypto_write_config(sdhci,crypto);
+	spinlock_unlock_irqrestore(&sdhci->lock,flags);
 	return 0;
 }
 
 void qcom_sdhci_crypto_finish(mmc_host*host,mmc_request*mrq,bool success){
 	qcom_sdhci*sdhci=container_of(host,qcom_sdhci,host);
-	(void)mrq,(void)success;
+	uintn_t flags;
+	(void)success;
 	if(!sdhci->crypto_initialized)return;
+	flags=spinlock_lock_irqsave(&sdhci->lock);
+	if(sdhci->crypto_owner!=mrq){
+		spinlock_unlock_irqrestore(&sdhci->lock,flags);
+		return;
+	}
 	/* A plaintext request must not inherit the previous CE and keyslot. */
 	qcom_sdhci_crypto_write_config(sdhci,NULL);
+	sdhci->crypto_owner=NULL;
+	spinlock_unlock_irqrestore(&sdhci->lock,flags);
 }
 
 blk_crypto_profile*qcom_sdhci_crypto_profile(mmc_host*host){
@@ -164,10 +184,17 @@ fail:
 
 int qcom_sdhci_crypto_release(qcom_sdhci *sdhci)
 {
+	uintn_t flags;
 	int r;
 
 	if (!sdhci)
 		return 0;
+	flags=spinlock_lock_irqsave(&sdhci->lock);
+	if(sdhci->crypto_owner){
+		spinlock_unlock_irqrestore(&sdhci->lock,flags);
+		return EBUSY;
+	}
+	spinlock_unlock_irqrestore(&sdhci->lock,flags);
 	if (sdhci->crypto_initialized) {
 		r = blk_crypto_profile_destroy(&sdhci->crypto);
 		if (r)

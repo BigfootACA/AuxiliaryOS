@@ -54,6 +54,7 @@ typedef struct emmc_test{
 	uint64_t crypto_dun[8];
 	bool crypto_fail;
 	bool crypto_finish_fail;
+	bool crypto_programmed;
 	uint32_t read_arg;
 	unsigned read_blocks;
 	uint32_t erase_start,erase_end,erase_arg;
@@ -224,12 +225,14 @@ static int emmc_test_crypto_prepare(mmc_host*host,mmc_request*mrq){
 	if(t->crypto_prepares<8)
 		t->crypto_dun[t->crypto_prepares]=ctx->dun[0];
 	t->crypto_prepares++;
+	t->crypto_programmed=true;
 	return t->crypto_fail?EIO:0;
 }
 
 static void emmc_test_crypto_finish(mmc_host*host,mmc_request*mrq,bool success){
 	emmc_test*t=container_of(host,emmc_test,host);
 	(void)mrq;
+	t->crypto_programmed=false;
 	t->crypto_finishes++;
 	if(!success)t->crypto_failures++;
 }
@@ -856,6 +859,22 @@ static void emmc_test_crypto(emmc_test*t){
 		t->crypto_failures==1&&t->count==0,
 		"a keyslot program failure cleans up without a card command");
 	t->crypto_fail=false;
+
+	t->count=t->crypto_prepares=t->crypto_finishes=0;
+	t->crypto_failures=0;
+	mmc_test_set_alloc_failure(&t->host,true);
+	r=mmc_read_blocks_crypto(t->host.card,0,8,buffer,&crypto);
+	check(r==ENOMEM&&t->crypto_prepares==1&&t->crypto_finishes==1&&
+		t->crypto_failures==1&&t->count==0&&!t->crypto_programmed&&
+		crypto.dun[0]==9U,
+		"clean up crypto configuration when deferred request allocation fails");
+	mmc_test_set_alloc_failure(&t->host,false);
+	t->count=t->crypto_prepares=t->crypto_finishes=0;
+	t->crypto_failures=0;
+	r=mmc_read_blocks(t->host.card,0,1,buffer);
+	check(!r&&!t->crypto_programmed&&t->crypto_prepares==0&&
+		t->crypto_failures==0,
+		"a plaintext command after allocation failure sees no programmed crypto");
 
 	plain_ops=emmc_test_ops;
 	plain_ops.crypto_prepare=NULL;

@@ -214,7 +214,9 @@ struct mmc_host{
 	bool resetting;
 	bool sdio_irq_enabled;
 	bool tuning;
+	mmc_request*reserved;
 #ifdef CONFIG_FULL_SELFTEST
+	bool test_alloc_failure;
 	void(*test_after_done)(mmc_host*host,mmc_request*mrq);
 	void(*test_before_cancel)(mmc_host*host,mmc_request*mrq);
 #endif
@@ -249,6 +251,8 @@ struct mmc_card{
 extern int mmc_add_host(mmc_host*host);
 extern int mmc_remove_host(mmc_host*host);
 extern int mmc_close_host(mmc_host*host);
+extern int mmc_reserve_host(mmc_host*host,mmc_request*mrq);
+extern void mmc_release_host(mmc_host*host,mmc_request*mrq);
 extern int mmc_submit_request(mmc_host*host,mmc_request*mrq);
 extern int mmc_cancel_request(mmc_host*host,mmc_request*mrq,int error);
 extern int mmc_set_ios(mmc_host*host,unsigned clock,unsigned bus_width,bool power);
@@ -266,6 +270,9 @@ extern void mmc_signal_sdio_irq(mmc_host*host);
 extern mmc_card*mmc_alloc_card(mmc_host*host);
 extern void mmc_free_card(mmc_card*card);
 extern int mmc_wait_for_req(mmc_host*host,mmc_request*mrq);
+#ifdef CONFIG_FULL_SELFTEST
+extern void mmc_test_set_alloc_failure(mmc_host*host,bool fail);
+#endif
 extern int mmc_send_cmd(mmc_host*host,mmc_command*cmd,mmc_data*data);
 extern int mmc_go_idle(mmc_host*host);
 extern int mmc_send_op_cond(mmc_host*host,uint32_t ocr,uint32_t*rocr);

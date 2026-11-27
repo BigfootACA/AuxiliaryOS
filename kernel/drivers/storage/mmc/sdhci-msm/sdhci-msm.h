@@ -310,6 +310,7 @@ struct qcom_sdhci{
 	dma_addr_t adma_dma;
 	dma_addr_t data_dma;
 	mmc_request *request;
+	mmc_request *crypto_owner;
 	workqueue *request_wq;
 	work_struct prepare_work;
 	work_struct complete_work;

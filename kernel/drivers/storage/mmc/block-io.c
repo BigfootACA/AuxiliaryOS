@@ -105,11 +105,6 @@ static int mmc_rw_blocks(
 		.stop=blocks>1?&stop:NULL,
 		.core_finish=mmc_crypto_finish_request,
 	};
-	if(crypto&&crypto->valid&&
-		(r=card->host->ops->crypto_prepare(card->host,&request))){
-		mmc_crypto_finish_request(card->host,&request,false);
-		return r;
-	}
 	r=mmc_wait_for_req(card->host,&request);
 	if(r)return r;
 	if((write||request.stop)&&card->host->ops->card_busy)

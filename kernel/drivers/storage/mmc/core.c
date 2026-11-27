@@ -111,13 +111,14 @@ int mmc_add_host(mmc_host*host){
 	host->signal_voltage=MMC_SIGNAL_VOLTAGE_330;
 	host->timing=MMC_TIMING_LEGACY;
 	host->registered=true,host->powered=false,host->removing=false;
-	host->unregistering=false;
+	host->unregistering=false,host->reserved=NULL;
 	host->ios_busy=false,host->resetting=false,host->sdio_irq_enabled=false;
 	host->tuning=false;
 	host->active_requests=0,host->completing_requests=0;
 	host->sdio_irq_handler=NULL,host->sdio_irq_arg=NULL;
 	host->sdio_irq_readers=0;
 #ifdef CONFIG_FULL_SELFTEST
+	host->test_alloc_failure=false;
 	host->test_after_done=NULL;
 	host->test_before_cancel=NULL;
 #endif
@@ -224,6 +225,27 @@ int mmc_close_host(mmc_host*host){
 	return r;
 }
 
+int mmc_reserve_host(mmc_host*host,mmc_request*mrq){
+	int r=0;
+	uintn_t flags;
+	if(unlikely(!host||!mrq))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&host->lock);
+	if(unlikely(!host->registered||host->removing))r=ENODEV;
+	else if(unlikely(host->reserved||host->active_requests||
+		host->completing_requests||host->resetting||host->ios_busy))r=EBUSY;
+	else host->reserved=mrq;
+	spinlock_unlock_irqrestore(&host->lock,flags);
+	return r;
+}
+
+void mmc_release_host(mmc_host*host,mmc_request*mrq){
+	uintn_t flags;
+	if(unlikely(!host||!mrq))return;
+	flags=spinlock_lock_irqsave(&host->lock);
+	if(host->reserved==mrq)host->reserved=NULL;
+	spinlock_unlock_irqrestore(&host->lock,flags);
+}
+
 static void mmc_request_done(mmc_request*mrq){
 	mmc_host*host;
 	void(*done)(mmc_request*mrq);
@@ -280,6 +302,7 @@ static void mmc_request_reject(mmc_host*host,mmc_request*mrq){
 		release_fn=mrq->core_release_fn,mrq->core_release_fn=NULL;
 		mrq->core_active=false,mrq->core_completing=false;
 		mrq->core_cancelled=false,mrq->core_cancel_error=0;
+		if(host->reserved==mrq)host->reserved=NULL;
 		if(unlikely(!host->active_requests))WARN_ON(true);
 		else host->active_requests--;
 	}
@@ -294,10 +317,12 @@ int mmc_submit_request(mmc_host*host,mmc_request*mrq){
 	if(mrq->data&&(!mrq->data->buf||!mrq->data->blocks||!mrq->data->blksz))RET(EINVAL);
 	flags=spinlock_lock_irqsave(&host->lock);
 	if(unlikely(!host->registered||host->removing))r=ENODEV;
+	else if(unlikely(host->reserved&&host->reserved!=mrq))r=EBUSY;
 	else if(unlikely(mrq->core_active||mrq->core_completing||host->resetting||host->ios_busy))r=EBUSY;
 	else if(unlikely(host->active_requests==UINT_MAX))r=EOVERFLOW;
 	else{
 		r=0;
+		if(host->reserved==mrq)host->reserved=NULL;
 		mrq->core_host=host,mrq->core_done=mrq->done;
 		mrq->core_private=mrq->private,mrq->core_active=true;
 		mrq->core_completing=false,mrq->core_cancelled=false;

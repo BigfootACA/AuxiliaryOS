@@ -10,6 +10,7 @@
 #include<string.h>
 #include<kernel/core/log.h>
 #include<kernel/core/kernel.h>
+#include<kernel/storage/block.h>
 #include<kernel/storage/mmc.h>
 #include<kernel/task/sync.h>
 #include<kernel/time/timer.h>
@@ -60,6 +61,11 @@ typedef struct mmc_sync_request{
 	mmc_request request;
 	mmc_command command,stop;
 	mmc_data data;
+	mmc_data caller_data;
+	mmc_crypto_ctx crypto;
+	blk_crypto_keyslot*keyslot;
+	void*bounce;
+	size_t bounce_length;
 	spinlock lock;
 	mmc_request*caller;
 	unsigned refs;
@@ -67,18 +73,32 @@ typedef struct mmc_sync_request{
 	bool completed;
 }mmc_sync_request;
 
-typedef struct mmc_async_sync_request{
-	completion done;
-	mmc_request request;
-	mmc_command cmd,stop;
-	mmc_data data;
-	void*buffer;
-	size_t bytes;
-	volatile uint32_t refs;
-}mmc_async_sync_request;
+#ifdef CONFIG_FULL_SELFTEST
+void mmc_test_set_alloc_failure(mmc_host*host,bool fail){
+	if(host)__atomic_store_n(&host->test_alloc_failure,fail,__ATOMIC_RELEASE);
+}
+
+static bool mmc_test_take_alloc_failure(mmc_host*host){
+	return host&&__atomic_exchange_n(&host->test_alloc_failure,false,
+		__ATOMIC_ACQ_REL);
+}
+#else
+static inline bool mmc_test_take_alloc_failure(mmc_host*host){
+	(void)host;
+	return false;
+}
+#endif
+
+static void mmc_sync_destroy(mmc_sync_request*sync){
+	if(!sync)return;
+	if(sync->keyslot)blk_crypto_put_keyslot(sync->keyslot);
+	free(sync->bounce);
+	free(sync);
+}
 
 static void mmc_sync_put(mmc_sync_request*sync){
-	if(sync&&__atomic_sub_fetch(&sync->refs,1,__ATOMIC_ACQ_REL)==0)free(sync);
+	if(sync&&__atomic_sub_fetch(&sync->refs,1,__ATOMIC_ACQ_REL)==0)
+		mmc_sync_destroy(sync);
 }
 
 static void mmc_sync_release(mmc_request*request){
@@ -101,103 +121,29 @@ static void mmc_sync_done(mmc_request*request){
 	caller=sync->caller;
 	sync->caller=NULL;
 	if(caller){
+		if(!result&&request->data&&sync->bounce&&
+			!(sync->data.flags&MMC_DATA_WRITE)&&
+			sync->caller_data.buf)
+			memcpy(sync->caller_data.buf,sync->bounce,sync->bounce_length);
 		if(caller->cmd)*caller->cmd=sync->command;
-		if(caller->data)*caller->data=sync->data;
+		if(caller->data){
+			mmc_data report=sync->data;
+			report.buf=sync->caller_data.buf;
+			report.crypto=sync->caller_data.crypto;
+			*caller->data=report;
+		}
 		if(caller->stop)*caller->stop=sync->stop;
 	}
 	spinlock_unlock_irqrestore(&sync->lock,flags);
 }
 
-static void mmc_async_sync_put(mmc_async_sync_request*sync){
-	if(__atomic_sub_fetch(&sync->refs,1,__ATOMIC_ACQ_REL))return;
-	free(sync->buffer);
-	free(sync);
-}
-
-static void mmc_async_sync_done(mmc_request*request){
-	mmc_async_sync_request*sync=request?request->private:NULL;
-	if(!sync)return;
-	mmc_async_sync_put(sync);
-}
-
-/* No-cancel hosts must not keep pointers into this caller's stack. */
-static int mmc_wait_for_req_no_cancel(mmc_host*host,mmc_request*request){
-	mmc_async_sync_request*sync;
-	int r,wait_result;
-	if(!(sync=zalloc(sizeof(*sync))))return ENOMEM;
-	completion_init(&sync->done,"mmc-async-cmd");
-	sync->cmd=*request->cmd;
-	if(request->stop)sync->stop=*request->stop;
-	if(request->data){
-		if(request->data->crypto){
-			free(sync);
-			return ENOTSUP;
-		}
-		if(request->data->blksz&&
-			request->data->blocks>SIZE_MAX/request->data->blksz){
-			free(sync);
-			return EOVERFLOW;
-		}
-		sync->bytes=request->data->blocks*request->data->blksz;
-		sync->data=*request->data;
-		if(sync->bytes){
-			if(!request->data->buf||!(sync->buffer=malloc(sync->bytes))){
-				free(sync->buffer),free(sync);
-				return request->data->buf?ENOMEM:EINVAL;
-			}
-			if(!(sync->data.flags&MMC_DATA_READ))
-				memcpy(sync->buffer,request->data->buf,sync->bytes);
-		}
-		sync->data.buf=sync->buffer;
-	}
-	sync->request=*request;
-	sync->request.cmd=&sync->cmd;
-	sync->request.stop=request->stop?&sync->stop:NULL;
-	sync->request.data=request->data?&sync->data:NULL;
-	sync->request.done=mmc_async_sync_done;
-	sync->request.private=sync;
-	sync->request.core_release=&sync->done;
-	__atomic_store_n(&sync->refs,2,__ATOMIC_RELEASE);
-	if((r=mmc_submit_request(host,&sync->request))){
-		mmc_async_sync_put(sync);
-		mmc_async_sync_put(sync);
-		return r;
-	}
-	wait_result=wait_for_completion_handoff_timeout(
-		&sync->done,mmc_request_timeout_ms
-	);
-	if(wait_result==ETIMEDOUT){
-		r=ETIMEDOUT;
-		request->cmd->error=r;
-		if(request->data)request->data->error=r;
-		if(request->stop)request->stop->error=r;
-		log_warn("MMC host %s cannot cancel timed out request",
-			host->name?:"?");
-	}else{
-		/* The host owns an accepted request, so a signal cannot fail it. */
-		if(wait_result)while(wait_for_completion_uninterruptible(&sync->done)!=0)task_yield();
-		*request->cmd=sync->cmd;
-		if(request->data){
-			request->data->error=sync->data.error;
-			if(sync->bytes&&(sync->data.flags&MMC_DATA_READ))
-				memcpy(request->data->buf,sync->buffer,sync->bytes);
-		}
-		if(request->stop)*request->stop=sync->stop;
-		r=request->cmd->error;
-		if(!r&&request->data)r=request->data->error;
-		if(!r&&request->stop)r=request->stop->error;
-	}
-	mmc_async_sync_put(sync);
-	return r;
-}
-
 int mmc_wait_for_req(mmc_host*host,mmc_request*request){
 	mmc_sync_request*sync;
+	mmc_data*data=NULL;
+	size_t length=0;
 	int r,wait_error;
 	uintn_t flags;
 	if(unlikely(!host||!request||!request->cmd))return EINVAL;
-	if(!host->ops||!host->ops->cancel_request)
-		return mmc_wait_for_req_no_cancel(host,request);
 	if(!(sync=zalloc(sizeof(*sync))))return ENOMEM;
 	sync->caller=request,sync->refs=2;
 	spinlock_init(&sync->lock);
@@ -205,11 +151,72 @@ int mmc_wait_for_req(mmc_host*host,mmc_request*request){
 	sync->request.core_release=&sync->done;
 	sync->request.core_release_fn=mmc_sync_release;
 	sync->command=*request->cmd,sync->request.cmd=&sync->command;
-	if(request->data)sync->data=*request->data,sync->request.data=&sync->data;
-	if(request->stop)sync->stop=*request->stop,sync->request.stop=&sync->stop;
 	completion_init(&sync->done,"mmc-cmd");
+	if(request->data){
+		data=request->data;
+		sync->data=*data,sync->caller_data=*data;
+		if(data->crypto){
+			sync->crypto=*data->crypto;
+			sync->data.crypto=&sync->crypto;
+		}
+		sync->request.data=&sync->data;
+	}
+	if(request->stop)sync->stop=*request->stop,sync->request.stop=&sync->stop;
+	if((r=mmc_reserve_host(host,&sync->request))){
+		mmc_sync_destroy(sync);
+		return r;
+	}
+	if(request->data&&data->crypto&&data->crypto->valid&&
+		host->ops->crypto_prepare){
+		if((r=host->ops->crypto_prepare(host,&sync->request))){
+			if(request->core_finish)
+				request->core_finish(host,&sync->request,false);
+			mmc_release_host(host,&sync->request);
+			mmc_sync_destroy(sync);
+			return r;
+		}
+	}
+	if(request->data){
+		if(data->buf&&data->blocks&&data->blksz&&
+			data->blocks<=SIZE_MAX/data->blksz){
+			length=data->blocks*data->blksz;
+			if(length){
+				if(mmc_test_take_alloc_failure(host)||
+					!(sync->bounce=malloc(length))){
+					if(request->core_finish)
+						request->core_finish(host,&sync->request,false);
+					mmc_release_host(host,&sync->request);
+					mmc_sync_destroy(sync);
+					return ENOMEM;
+				}
+				sync->bounce_length=length;
+				if(data->flags&MMC_DATA_WRITE)
+					memcpy(sync->bounce,data->buf,length);
+				sync->data.buf=sync->bounce;
+			}
+		}
+		if(sync->crypto.valid&&sync->crypto.slot&&sync->crypto.key&&
+			host->ops->crypto_profile){
+			blk_crypto_profile*profile=host->ops->crypto_profile(host);
+			if(profile){
+				r=blk_crypto_get_keyslot(
+					profile,sync->crypto.key,&sync->keyslot);
+				if(r){
+					if(request->core_finish)
+						request->core_finish(host,&sync->request,false);
+					mmc_release_host(host,&sync->request);
+					mmc_sync_destroy(sync);
+					return r;
+				}
+				sync->crypto.slot=sync->keyslot;
+				sync->crypto.slot_index=
+					blk_crypto_keyslot_index(sync->keyslot);
+			}
+		}
+	}
 	if((r=mmc_submit_request(host,&sync->request))){
 		if(request->core_finish)request->core_finish(host,&sync->request,false);
+		mmc_release_host(host,&sync->request);
 		if(__atomic_load_n(&sync->refs,__ATOMIC_ACQUIRE)==2)mmc_sync_put(sync);
 		mmc_sync_put(sync);
 		return r;
@@ -240,6 +247,7 @@ int mmc_wait_for_req(mmc_host*host,mmc_request*request){
 		mmc_sync_put(sync);
 		return r;
 	}
+	/* The deferred request owns every resource the driver can still touch. */
 	flags=spinlock_lock_irqsave(&sync->lock);
 	sync->caller=NULL;
 	spinlock_unlock_irqrestore(&sync->lock,flags);
