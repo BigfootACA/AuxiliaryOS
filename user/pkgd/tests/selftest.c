@@ -1796,6 +1796,78 @@ static bool app_cgroup_in(pid_t pid,const char*prefix){
 	return !strncmp(text,"0::/",4)&&!strncmp(text+4,prefix,strlen(prefix));
 }
 
+static pid_t uid_kill_test_target,uid_kill_test_replacement;
+static uid_t uid_kill_test_uid;
+
+static void uid_kill_test_reuse_pid(pid_t*pid,uid_t uid){
+	if(*pid==uid_kill_test_target&&uid==uid_kill_test_uid)
+		*pid=uid_kill_test_replacement;
+}
+
+static void app_uid_pidfd_test(void){
+	uid_t uid=pkgd_test_runtime();
+	int target_ready[2]={-1,-1},target_hold[2]={-1,-1};
+	int other_ready[2]={-1,-1},other_hold[2]={-1,-1};
+	pid_t target=-1,other=-1,reaped;
+	char byte='x';
+	int status=0;
+	unsigned found=0;
+	bool target_dead=false,other_alive=false,target_reaped=false,other_reaped=false;
+	if(uid<PKGD_APP_UID_BASE||uid>=PKGD_APP_UID_END||pipe(target_ready)<0||
+		pipe(target_hold)<0||pipe(other_ready)<0||pipe(other_hold)<0){
+		check(false,"create the uid-kill pidfd reuse fixture");
+		goto out;
+	}
+	target=fork();
+	if(!target){
+		close(target_ready[0]);close(target_hold[1]);
+		close(other_ready[0]);close(other_ready[1]);close(other_hold[0]);close(other_hold[1]);
+		if(setgroups(0,NULL)<0||setgid(uid)<0||setuid(uid)<0||
+			write(target_ready[1],&byte,1)!=1||read(target_hold[0],&byte,1)<0)_exit(1);
+		_exit(0);
+	}
+	if(target<0)goto out;
+	other=fork();
+	if(!other){
+		close(other_ready[0]);close(other_hold[1]);
+		close(target_ready[0]);close(target_ready[1]);close(target_hold[0]);close(target_hold[1]);
+		if(write(other_ready[1],&byte,1)!=1||read(other_hold[0],&byte,1)<0)_exit(1);
+		_exit(0);
+	}
+	if(other<0||read(target_ready[0],&byte,1)!=1||read(other_ready[0],&byte,1)!=1)goto out;
+	uid_kill_test_target=target,uid_kill_test_replacement=other,uid_kill_test_uid=uid;
+	pkgd_test_set_uid_kill_hook(uid_kill_test_reuse_pid);
+	int result=pkgd_test_uid_kill_once(uid,&found);
+	pkgd_test_set_uid_kill_hook(NULL);
+	for(unsigned attempt=0;attempt<1000;attempt++){
+		reaped=waitpid(target,&status,WNOHANG);
+		if(reaped==target){
+			target_reaped=true;target_dead=WIFSIGNALED(status)&&WTERMSIG(status)==SIGKILL;
+			break;
+		}
+		if(reaped<0){
+			target_reaped=errno==ECHILD;
+			if(errno!=EINTR)break;
+		}
+		usleep(1000);
+	}
+	reaped=waitpid(other,&status,WNOHANG);
+	other_reaped=reaped==other||(reaped<0&&errno==ECHILD);
+	other_alive=reaped==0;
+	check(!result&&found==1&&target_dead&&other_alive,
+		"pidfd uid quiesce targets the process inspected before PID reuse");
+out:
+	pkgd_test_set_uid_kill_hook(NULL);
+	if(target>0&&!target_reaped){(void)kill(target,SIGKILL);(void)waitpid(target,&status,0);}
+	if(other>0&&!other_reaped){(void)kill(other,SIGKILL);(void)waitpid(other,&status,0);}
+	for(size_t i=0;i<2;i++){
+		if(target_ready[i]>=0)close(target_ready[i]);
+		if(target_hold[i]>=0)close(target_hold[i]);
+		if(other_ready[i]>=0)close(other_ready[i]);
+		if(other_hold[i]>=0)close(other_hold[i]);
+	}
+}
+
 static void clear_large_test(void){
 	uid_t runtime=pkgd_test_runtime();
 	bool ok=runtime>=PKGD_APP_UID_BASE&&app_data_state("hello-world",runtime,true,false)==0;
@@ -1967,8 +2039,8 @@ static void clear_writer_test(const char*managed,bool at_root,const char*message
 	child=fork();
 	if(child==0){char byte='x';int fd;
 		close(wakeup[1]);close(ready[0]);
+		if(read(wakeup[0],&byte,1)!=1||byte!='r')_exit(2);
 		if(setgroups(0,NULL)<0||setgid(runtime)<0||setuid(runtime)<0)_exit(1);
-		if(read(wakeup[0],&byte,1)!=1)_exit(1);
 		fd=open(path,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
 		if(fd<0||write(fd,"late",4)!=4){if(fd>=0)close(fd);_exit(1);}
 		close(fd);if(write(ready[1],&byte,1)!=1)_exit(1);_exit(0);
@@ -2288,6 +2360,16 @@ static void running_instance_tests(const char*first,const char*hash){
 			"the first owner can launch while removal awaits approval");
 			if(pid>0)check(app_cgroup_in(pid,"pkgd-app-"),
 				"launched application is contained by its private cgroup");
+		if(pid>0){
+			pid_t restart=fork();
+			if(!restart)_exit(pkgd_test_reclaim_stale()==0?0:1);
+			check(restart>0&&child_exit(restart)==0,
+				"a restarted package service startup reclaims stale application scopes");
+			check(!pkgd_test_running("hello-world"),
+				"a stale application is removed from the running set after restart");
+			check(kill(pid,0)<0&&errno==ESRCH,
+				"a stale application process cannot survive package service restart");
+		}
 		check(answer_prompt(prompt,1)==0,"approve the first owner's removal");
 	}
 	if(started)pthread_join(thread,NULL);
@@ -2311,6 +2393,8 @@ static void running_instance_tests(const char*first,const char*hash){
 	restored_runtime=pkgd_test_runtime();
 	check(restored_runtime==original_runtime,
 		"reinstallation after removal keeps the indexed runtime identity");
+	check(app_data_state("hello-world",restored_runtime,true,true)==0,
+		"same-ID reinstallation creates a fresh empty runtime-owned data root");
 	check(!pkgd_test_running("hello-world"),
 		"reinstallation cannot observe the removed owner's application instance");
 	if(pid>0)check(kill(pid,0)<0&&errno==ESRCH,
@@ -3366,6 +3450,7 @@ static void service_tests(void){
 	granted_owner_tests(replacement_path);
 	launch_integrity_tests(install_path,hash);
 	app_identity_tests(install_path);
+	app_uid_pidfd_test();
 	pending_prompt_reads(remove_argv);
 	check(pkgd_test_stalled_pool(pkgd_test_launch)==0,
 		"four stalled installer readers cannot prevent an installed package launch");

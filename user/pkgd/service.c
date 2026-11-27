@@ -11,6 +11,7 @@
 #include<stddef.h>
 #include<errno.h>
 #include<fcntl.h>
+#include<limits.h>
 #include<signal.h>
 #include<stdarg.h>
 #include<stddef.h>
@@ -21,6 +22,7 @@
 #include<sys/mount.h>
 #include<sys/capability.h>
 #include<sys/mman.h>
+#include<sys/pidfd.h>
 #include<sys/prctl.h>
 #include<sys/stat.h>
 #include<sys/window.h>
@@ -215,6 +217,8 @@ static int app_data_remove(const char*id,uid_t uid,uint64_t expected_dev,uint64_
 static int transaction_write(const pkgd_transaction*transaction);
 static int app_data_rollback(const pkgd_transaction*transaction);
 static int transaction_remove_data(pkgd_transaction*transaction,bool recovery);
+static int app_uid_quiesce(uid_t uid);
+static int app_cgroup_reclaim_stale(void);
 static int clear_tree_at(
 	int dir,const char*parent_path,const char*name,bool remove_root,uid_t uid,
 	uint64_t expected_dev,uint64_t expected_ino
@@ -1997,6 +2001,7 @@ static int install_fd(int bus,uid_t uid,gid_t gid,int fd,bool override){
 	strcpy(transaction.old_root,old_root);
 	strcpy(transaction.data_id,record->manifest.id);
 	transaction.data_uid=record->runtime;
+	if(app_uid_quiesce(record->runtime)<0)goto done;
 	if(app_data_probe(&transaction)<0)goto done;
 	if(old_root[0]&&transient_name(transaction.trash,sizeof(transaction.trash),".trash-")<0)
 		goto done;
@@ -2098,6 +2103,7 @@ static int remove_id(int bus,uid_t uid,const char*id){
 	strcpy(transaction.old_root,record->root);
 	strcpy(transaction.data_id,record->manifest.id);
 	transaction.data_uid=record->runtime;
+	if(app_uid_quiesce(record->runtime)<0)goto done;
 	if(app_data_probe(&transaction)<0)goto done;
 	if(format(root_path,sizeof(root_path),"%s/%s",PKGD_STORE,transaction.root)<0||
 	   format(trash,sizeof(trash),"%s/%s",PKGD_STORE,transaction.trash)<0)goto done;
@@ -2325,7 +2331,112 @@ static int app_channels_create(int bus){
 	return 0;
 }
 
-#define PKGD_APP_CGROUP "/sys/fs/cgroup/pkgd-app-"
+#define PKGD_APP_CGROUP_ROOT "/sys/fs/cgroup"
+#define PKGD_APP_CGROUP_PREFIX "pkgd-app-"
+#define PKGD_APP_CGROUP PKGD_APP_CGROUP_ROOT "/" PKGD_APP_CGROUP_PREFIX
+
+static int process_uid(pid_t pid,uid_t*uid,bool*zombie){
+	char path[64],data[8192],*line,*end;size_t length=0;int result=-1,fd;
+	if(snprintf(path,sizeof(path),"/proc/%d/status",(int)pid)>=(int)sizeof(path)){
+		errno=EOVERFLOW;return -1;
+	}
+	if((fd=open(path,O_RDONLY|O_CLOEXEC))<0)return -1;
+	for(;;){
+		ssize_t got=read(fd,data+length,sizeof(data)-1U-length);
+		if(got<0){int saved=errno;close(fd);errno=saved;return -1;}
+		if(!got)break;
+		length+=(size_t)got;
+		if(length>=sizeof(data)-1U){close(fd);errno=EFBIG;return -1;}
+	}
+	close(fd);data[length]=0;
+	if(zombie)*zombie=false;
+	line=strstr(data,"\nUid:");
+	if(line)line+=5;
+	else if(strncmp(data,"Uid:",4)==0)line=data+4;
+	else {errno=EPROTO;goto done;}
+	while(*line==' '||*line=='\t')line++;
+	for(unsigned i=0;i<2;i++){
+		unsigned long value=strtoul(line,&end,10);
+		if(end==line||value>UINT_MAX){errno=EPROTO;goto done;}
+		if(i==1)*uid=(uid_t)value;
+		line=end;while(*line==' '||*line=='\t')line++;
+	}
+	line=strstr(data,"\nState:");
+	if(line&&zombie){line+=7;while(*line==' '||*line=='\t')line++;*zombie=*line=='Z';}
+	result=0;
+done:
+	return result;
+}
+
+#ifdef PKGD_TEST
+static void(*app_uid_kill_test_hook)(pid_t*pid,uid_t uid);
+
+void pkgd_test_set_uid_kill_hook(void(*hook)(pid_t*pid,uid_t uid)){
+	app_uid_kill_test_hook=hook;
+}
+#endif
+
+static int app_uid_kill_once(uid_t uid,unsigned*found){
+	struct pkgd_dir_entry entry;char names[8192];ssize_t length;int directory=-1,result=-1;
+	if(!found){errno=EINVAL;return -1;}
+	*found=0;
+	if((directory=open("/proc",O_RDONLY|O_DIRECTORY|O_CLOEXEC))<0)return -1;
+	while((length=getdents64(directory,names,sizeof(names)))>0){
+		size_t offset=0;
+		while(offset<(size_t)length){
+			pid_t pid;uid_t current=0;bool zombie=false;char*name;int pidfd;
+			memcpy(&entry,names+offset,offsetof(struct pkgd_dir_entry,name));
+			if(entry.record_length<offsetof(struct pkgd_dir_entry,name)+1U||
+			   entry.record_length>(size_t)length-offset){errno=EIO;goto done;}
+			name=names+offset+offsetof(struct pkgd_dir_entry,name);
+			offset+=entry.record_length;
+			if(!*name||strspn(name,"0123456789")!=strlen(name))continue;
+			pid=(pid_t)strtoul(name,NULL,10);
+			if(pid<=0||pid==getpid())continue;
+			pidfd=pidfd_open(pid,0);
+			if(pidfd<0){if(errno==ENOENT||errno==ESRCH)continue;goto done;}
+			if(process_uid(pid,&current,&zombie)<0){
+				int saved=errno;close(pidfd);
+				if(saved==ENOENT||saved==ESRCH)continue;
+				errno=saved;
+				goto done;
+			}
+			if(zombie||current!=uid){close(pidfd);continue;}
+#ifdef PKGD_TEST
+			if(app_uid_kill_test_hook)app_uid_kill_test_hook(&pid,current);
+#endif
+			if(pidfd_send_signal(pidfd,SIGKILL,NULL,0)<0){
+				int saved=errno;close(pidfd);
+				if(saved!=ESRCH){errno=saved;goto done;}
+				continue;
+			}
+			close(pidfd);
+			(*found)++;
+		}
+	}
+	if(length<0)goto done;
+	result=0;
+done:
+	{int saved=errno;close(directory);errno=saved;}
+	return result;
+}
+
+#ifdef PKGD_TEST
+int pkgd_test_uid_kill_once(uid_t uid,unsigned*found){
+	return app_uid_kill_once(uid,found);
+}
+#endif
+
+static int app_uid_quiesce(uid_t uid){
+	if(uid<PKGD_APP_UID_BASE||uid>=PKGD_APP_UID_END){errno=EINVAL;return -1;}
+	for(unsigned attempt=0;attempt<200;attempt++){
+		unsigned found;
+		if(app_uid_kill_once(uid,&found)<0)return -1;
+		if(!found)return 0;
+		(void)poll(NULL,0,10);
+	}
+	errno=ETIMEDOUT;return -1;
+}
 
 static int app_cgroup_write(const char*path,const char*value){
 	int fd,result=-1;size_t length=strlen(value),used=0;
@@ -2349,9 +2460,10 @@ static bool app_cgroup_populated(const char*path){
 	close(fd);text[length]=0;return strstr(text,"populated 1")!=NULL;
 }
 
-static int app_cgroup_create(pid_t pid,char*out,size_t size){
+static int app_cgroup_create(pid_t pid,const char*id,char*out,size_t size){
 	char procs[PKGD_PATH_MAX],value[24];
-	if(format(out,size,PKGD_APP_CGROUP "%u",(unsigned)pid)<0)return -1;
+	if(!id||!pkgd_identifier_valid(id)||
+	   format(out,size,PKGD_APP_CGROUP_ROOT "/" PKGD_APP_CGROUP_PREFIX "%s-%u",id,(unsigned)pid)<0)return -1;
 	if(mkdir(out,0755)<0)return -1;
 	if(format(procs,sizeof(procs),"%s/cgroup.procs",out)<0||
 	   format(value,sizeof(value),"%u",(unsigned)pid)<0||app_cgroup_write(procs,value)<0){
@@ -2405,6 +2517,30 @@ static int app_cgroup_stop(const char*path,bool force){
 	return 0;
 }
 
+static int app_cgroup_reclaim_stale(void){
+	char entries[8192];ssize_t length;int directory=-1,result=-1;
+	if((directory=open(PKGD_APP_CGROUP_ROOT,O_RDONLY|O_DIRECTORY|O_CLOEXEC))<0)return -1;
+	while((length=getdents64(directory,entries,sizeof(entries)))>0){
+		size_t offset=0;
+		while(offset<(size_t)length){
+			struct pkgd_dir_entry entry;char*name,path[PKGD_PATH_MAX];
+			memcpy(&entry,entries+offset,offsetof(struct pkgd_dir_entry,name));
+			if(entry.record_length<offsetof(struct pkgd_dir_entry,name)+1U||
+			   entry.record_length>(size_t)length-offset){errno=EIO;goto done;}
+			name=entries+offset+offsetof(struct pkgd_dir_entry,name);
+			offset+=entry.record_length;
+			if(strncmp(name,PKGD_APP_CGROUP_PREFIX,strlen(PKGD_APP_CGROUP_PREFIX)))continue;
+			if(format(path,sizeof(path),PKGD_APP_CGROUP_ROOT "/%s",name)<0)goto done;
+			if(app_cgroup_stop(path,true)<0&&errno!=ENOENT)goto done;
+		}
+	}
+	if(length<0)goto done;
+	result=0;
+done:
+	{int saved=errno;close(directory);errno=saved;}
+	return result;
+}
+
 static int child_stop(pid_t pid,bool force){
 	uint64_t deadline=now_ms()+(force?1000:2000);bool killed=force;
 	if(kill(pid,force?SIGKILL:SIGTERM)<0&&errno!=ESRCH)return -1;
@@ -2448,9 +2584,11 @@ static int package_stop(const char*id,bool force){
 	free(records);
 	launch_reap();
 	for(size_t i=0;i<child_count;){
+		int stopped=0;
 		if(strcmp(children[i].id,id)){i++;continue;}
-		if(app_cgroup_stop(children[i].cgroup,force)<0)return -1;
-		if(children[i].pid>0&&child_stop(children[i].pid,force)<0)return -1;
+		if(children[i].pid>0&&child_stop(children[i].pid,force)<0)stopped=-1;
+		if(children[i].cgroup[0]&&app_cgroup_stop(children[i].cgroup,force)<0)stopped=-1;
+		if(stopped<0)return -1;
 		(void)app_event(&children[i],"exited");
 		children[i]=children[--child_count];
 	}
@@ -2749,6 +2887,7 @@ static int package_clear(const char*id){
 	}
 	uid_t runtime=record->runtime;free(records);
 	if(package_stop(id,true)<0)return -1;
+	if(app_uid_quiesce(runtime)<0)return -1;
 	int dir=ensure_data_root();
 	if(dir<0)return errno==ENOENT?0:-1;
 	int result=clear_tree_at(dir,PKGD_DATA,id,false,runtime,0,0);
@@ -2943,7 +3082,7 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	}
 	close(dropped[0]);dropped[0]=-1;
 	if((delegated?app_cgroup_find(child,cgroup,sizeof(cgroup)):
-		app_cgroup_create(child,cgroup,sizeof(cgroup)))<0){
+		app_cgroup_create(child,id,cgroup,sizeof(cgroup)))<0){
 		int saved=errno;(void)child_stop(child,true);errno=saved;goto done;
 	}
 	if(admit_desktop_task(bus,child,uid,id)<0){
@@ -3408,6 +3547,7 @@ int pkgd_test_rollback_data(const char*id,uid_t uid){
 	transaction.data_files_created=true;transaction.data_cache_created=true;
 	result=app_data_rollback(&transaction);saved=errno;close(dir);errno=saved;return result;
 }
+int pkgd_test_reclaim_stale(void){return app_cgroup_reclaim_stale();}
 /* Runs Clear in this process, where the writer hook is set, not in the service. */
 int pkgd_test_clear_writer(const char*id,bool at_root,int wakeup,int ready){
 	int result,saved;
@@ -3667,6 +3807,7 @@ static int service_run(volatile int*stop,const sigset_t*unblocked){
 	   ipcbus_set_policy(bus,PKGD_PACKAGES_PATH,0,-1)<0||ipcbus_set_mode(bus,0555)<0){
 		ipcbus_destroy(bus);return -1;
 	}
+	if(app_cgroup_reclaim_stale()<0){ipcbus_destroy(bus);return -1;}
 	if(publish_policy(bus)<0){ipcbus_destroy(bus);return -1;}
 	if(store_ready()<0){ipcbus_destroy(bus);return -1;}
 	if(transaction_recover()<0){ipcbus_destroy(bus);return -1;}
