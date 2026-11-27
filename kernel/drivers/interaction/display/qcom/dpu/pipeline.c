@@ -288,6 +288,7 @@ static bool dpu_retire_frame_locked(qcom_dpu_pipe *pipe, bool *done)
 {
 	unsigned int old_slot, new_slot;
 	int defer_error;
+	bool direct_slot = false;
 
 	*done = false;
 	if (!pipe->frame_pending)
@@ -296,7 +297,11 @@ static bool dpu_retire_frame_locked(qcom_dpu_pipe *pipe, bool *done)
 		return false;
 	old_slot = pipe->active_slot;
 	new_slot = pipe->stop_pending ? 0 : pipe->pending_slot;
-	if (!pipe->stop_pending && !pipe->handoff_bound && old_slot && old_slot != new_slot) {
+	if (old_slot)
+		for (unsigned int i = 0; i < DPU_MAX_SOURCES; i++)
+			direct_slot |= pipe->scanout[old_slot - 1].buffers[i].direct;
+	if (!pipe->stop_pending && !pipe->handoff_bound && direct_slot &&
+	    old_slot && old_slot != new_slot) {
 		defer_error = dpu_scanout_defer_slot(pipe, old_slot);
 		if (defer_error)
 			return false;
