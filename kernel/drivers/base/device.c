@@ -46,26 +46,17 @@
 list_ext*drv_devices=NULL;
 static spinlock devs_lock=spinlock_initiator;
 
+static device**device_probe_snapshot(size_t*count);
+static void device_probe_snapshot_put(device**devices,size_t count);
+
 #ifdef CONFIG_FULL_SELFTEST
 void device_probe_test_hold_snapshot(completion*entered,completion*release){
-	device**devices=NULL;
-	size_t count=0,capacity=0,used=0;
-	list_ext*l;
-	spinlock_lock(&devs_lock);
-	for(l=list_first_ext(drv_devices);l;l=list_next_ext(l))capacity++;
-	spinlock_unlock(&devs_lock);
-	if(capacity)devices=malloc(capacity*sizeof(*devices));
-	if(devices){
-		spinlock_lock(&devs_lock);
-		for(l=list_first_ext(drv_devices);l&&used<capacity;l=list_next_ext(l))
-			devices[used++]=l->data;
-		spinlock_unlock(&devs_lock);
-		count=used;
-	}
+	device**devices;
+	size_t count;
+	devices=device_probe_snapshot(&count);
 	complete(entered);
 	while(wait_for_completion(release))task_yield();
-	free(devices);
-	(void)count;
+	device_probe_snapshot_put(devices,count);
 }
 #endif
 
@@ -521,42 +512,12 @@ void device_bus_snapshot_put(device**devices,size_t count){
 	free(devices);
 }
 
-static device**device_snapshot(size_t*count){
-	device**snapshot;
-	size_t capacity,used;
-	list_ext*l;
-	if(!count)return NULL;
-	*count=0;
-	for(;;){
-		capacity=0;
-		spinlock_lock(&devs_lock);
-		if((l=list_first_ext(drv_devices)))do{
-			capacity++;
-		}while((l=list_next_ext(l)));
-		spinlock_unlock(&devs_lock);
-		if(!capacity){
-			*count=0;
-			return NULL;
-		}
-		if(unlikely(capacity>SIZE_MAX/sizeof(*snapshot))){
-			errno=EOVERFLOW;
-			return NULL;
-		}
-		if(unlikely(!(snapshot=malloc(capacity*sizeof(*snapshot)))))return NULL;
-		used=0;
-		spinlock_lock(&devs_lock);
-		if((l=list_first_ext(drv_devices)))do{
-			if(used==capacity)break;
-			snapshot[used++]=l->data;
-		}while((l=list_next_ext(l)));
-		if(!l){
-			spinlock_unlock(&devs_lock);
-			*count=used;
-			return snapshot;
-		}
-		spinlock_unlock(&devs_lock);
-		free(snapshot);
-	}
+static device**device_probe_snapshot(size_t*count){
+	return device_bus_snapshot(count);
+}
+
+static void device_probe_snapshot_put(device**devices,size_t count){
+	device_bus_snapshot_put(devices,count);
 }
 
 device**device_observation_copy(size_t*count){
@@ -802,7 +763,7 @@ static bool device_absent_below(device*dev){
 static void device_report_not_started(void){
 	device**devices;
 	size_t total;
-	devices=device_snapshot(&total);
+	devices=device_probe_snapshot(&total);
 	for(size_t i=0;i<total;i++){
 		device*dev=devices[i];
 		if(dev&&dev->status==DEVICE_STARTED&&dev->domains_deferred)
@@ -814,7 +775,7 @@ static void device_report_not_started(void){
 		if(device_absent_below(dev))continue;
 		log_info("not started %s (%s): %s",dev->id,dev->driver->id,device_status_name(dev));
 	}
-	free(devices);
+	device_probe_snapshot_put(devices,total);
 }
 
 /*
@@ -860,8 +821,8 @@ static size_t probe_pass(bool include_stopped,size_t*started){
 	bool cont=false;
 	do{
 		cont=false;
-		free(devices);
-		devices=device_snapshot(&total);
+		device_probe_snapshot_put(devices,total);
+		devices=device_probe_snapshot(&total);
 		for(size_t i=0;i<total;i++){
 			device*dev=devices[i];
 			if(unlikely(!dev||!dev->driver))continue;
@@ -880,7 +841,7 @@ static size_t probe_pass(bool include_stopped,size_t*started){
 		/* Bus clients deferred on what this pass brought up (storage, suppliers). */
 		if((bound=retry_deferred_buses()))cont=true,cnt+=bound;
 	}while(cont);
-	free(devices);
+	device_probe_snapshot_put(devices,total);
 	*started=cnt;
 	return cnt;
 }
@@ -930,7 +891,7 @@ size_t device_probe_type_locked(driver_type type){
 	size_t total;
 	size_t cnt=0;
 	if(type==DRIVER_NONE)return 0;
-	devices=device_snapshot(&total);
+	devices=device_probe_snapshot(&total);
 	/* An interrupt controller commonly sits below /soc or /scb. Bring its
 	 * device-tree parent chain up first so an early type probe does not depend
 	 * on the later all-device traversal having visited those buses already. */
@@ -939,7 +900,7 @@ size_t device_probe_type_locked(driver_type type){
 		if(!dev||!dev->driver||dev->driver->type!=type||dev->status==DEVICE_STARTED)continue;
 		if(probe_with_parents(dev))cnt++;
 	}
-	free(devices);
+	device_probe_snapshot_put(devices,total);
 	return cnt;
 }
 
@@ -984,8 +945,8 @@ size_t device_probe_subtree(device*root){
 	if(!root)return 0;
 	do{
 		cont=false;
-		free(devices);
-		devices=device_snapshot(&total);
+		device_probe_snapshot_put(devices,total);
+		devices=device_probe_snapshot(&total);
 		for(size_t i=0;i<total;i++){
 			device*dev=devices[i];
 			if(!dev||!dev->driver||dev==root||!device_descends_from(dev,root))continue;
@@ -993,7 +954,7 @@ size_t device_probe_subtree(device*root){
 			if(probe_one(dev))cont=true,cnt++;
 		}
 	}while(cont);
-	free(devices);
+	device_probe_snapshot_put(devices,total);
 	return cnt;
 }
 
