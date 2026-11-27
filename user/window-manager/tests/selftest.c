@@ -1873,10 +1873,14 @@ static void test_gesture_window_layout(void){
 	wm_test_window_count=1;
 	wm_test_focused_id=11;
 	mock.count=0;
-	check(wm_gesture_split_windows(&state)==0&&wm_gesture_float_window(&state)==1,
-		"split refuses a missing peer while float remains reversible");
+	check(wm_gesture_split_windows(&state)==0&&wm_gesture_float_window(&state)==0&&
+		state.gesture_extra->layout_pending==2,
+		"split refuses a missing peer while float opens a chooser");
+	state.gesture_extra->layout_pending=0;
 	wm_test_window_count=2;
 	wm_test_capabilities[1]=WINDOW_WINDOW_CAPABILITY_RESIZE|WINDOW_WINDOW_CAPABILITY_FLOAT;
+	wm_test_capabilities[0]=WINDOW_WINDOW_CAPABILITY_RESIZE|
+		WINDOW_WINDOW_CAPABILITY_SPLIT|WINDOW_WINDOW_CAPABILITY_FLOAT;
 	mock.count=0;
 	check(wm_gesture_split_windows(&state)==0&&!mock.count&&
 		!state.gesture_extra->layout_pending,
@@ -1890,6 +1894,7 @@ static void test_gesture_window_layout(void){
 	wm_test_capabilities[0]=WINDOW_WINDOW_CAPABILITY_RESIZE|
 		WINDOW_WINDOW_CAPABILITY_SPLIT|WINDOW_WINDOW_CAPABILITY_FLOAT;
 	wm_test_window_count=1;
+	state.gesture_extra->layout_pending=0;
 	state.locked=true;
 	check(wm_gesture_split_windows(&state)==0&&wm_gesture_float_window(&state)==0,
 		"locked layout refuses both mobile geometry gestures");
