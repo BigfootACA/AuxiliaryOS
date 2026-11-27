@@ -257,6 +257,9 @@ static int retire_lifetime_test(struct review_fixture *fixture)
 					  &first_layer, 1);
 	if (!r)
 		r = dpu_crtc_ops.atomic_flush(&pipe->crtc);
+	log_info("qcom-dpu-zc-review: after-first active=%u pending=%u frame=%u staged=%u",
+		 pipe->active_slot, pipe->pending_slot, pipe->frame_pending,
+		 pipe->staged_slot);
 	if (!r) {
 		clear_flush(fixture);
 		inject_vsync(fixture);
@@ -267,6 +270,9 @@ static int retire_lifetime_test(struct review_fixture *fixture)
 					  &second_layer, 1);
 	if (!r)
 		r = dpu_crtc_ops.atomic_flush(&pipe->crtc);
+	log_info("qcom-dpu-zc-review: after-second-submit active=%u pending=%u frame=%u staged=%u",
+		 pipe->active_slot, pipe->pending_slot, pipe->frame_pending,
+		 pipe->staged_slot);
 	if (!r) {
 		clear_flush(fixture);
 		inject_vsync(fixture);
