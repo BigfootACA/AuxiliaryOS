@@ -21,7 +21,7 @@ typedef struct broken_wait_transport{
 	struct virtio_vring_desc*desc;
 	struct virtio_vring_avail*avail;
 	struct virtio_vring_used*used;
-	completion*wakeup;
+	completion*wakeup[2];
 }broken_wait_transport;
 
 static uint8_t broken_wait_status(virtio_device*vdev){
@@ -83,7 +83,7 @@ static void broken_wait_reset(virtio_device*vdev){
 static bool broken_wait_callback(virtio_queue*vq){
 	broken_wait_transport*t=vq&&vq->vdev?(broken_wait_transport*)vq->vdev:NULL;
 	if(!t)return false;
-	if(t->wakeup)complete_all(t->wakeup);
+	for(unsigned i=0;i<2;i++)if(t->wakeup[i])complete_all(t->wakeup[i]);
 	return true;
 }
 
@@ -124,9 +124,10 @@ static int broken_wait_selftest(void){
 	broken_wait_transport transport={.queue_size=8};
 	virtio_sg sg;
 	virtio_queue*queue=NULL;
-	broken_wait_call call={0};
+	broken_wait_call calls[2]={0};
 	uint8_t data[8]={0};
 	task*worker=NULL;
+	task*worker2=NULL;
 	uint32_t used=0;
 	int failed=0,passed=0;
 #define check(condition,message) do{ \
@@ -147,38 +148,54 @@ static int broken_wait_selftest(void){
 		.dma=(dma_addr_t)mm_virt_to_phys((uintn_t)data),
 		.dma_mapped=true,
 	};
-	check(!virtio_queue_add(queue,&sg,1,&call),"post a response buffer");
-	call.queue=queue;
-	call.expected=&call;
-	call.entered=completion_initiator("virtio-broken-wait-entered");
-	call.done=completion_initiator("virtio-broken-wait-done");
-	call.controller.receive_event=completion_initiator("virtio-broken-wait-event");
-	transport.wakeup=&call.controller.receive_event;
+	check(!virtio_queue_add(queue,&sg,1,&calls[0]),"post a response buffer");
+	for(unsigned i=0;i<2;i++){
+		calls[i].queue=queue;
+		calls[i].expected=&calls[i];
+		calls[i].entered=completion_initiator(i?"virtio-broken-wait-entered-2":"virtio-broken-wait-entered-1");
+		calls[i].done=completion_initiator(i?"virtio-broken-wait-done-2":"virtio-broken-wait-done-1");
+		calls[i].controller.receive_event=completion_initiator(i?"virtio-broken-wait-event-2":"virtio-broken-wait-event-1");
+		transport.wakeup[i]=&calls[i].controller.receive_event;
+	}
 	worker=task_create_kernel_ex(
-		"virtio-broken-wait",broken_wait_worker,&call,
+		"virtio-broken-wait-1",broken_wait_worker,&calls[0],
 		TASK_PRIORITY_DEFAULT,false
 	);
-	check(worker&&!task_start(worker),"start a caller waiting for a response");
+	check(worker&&!task_start(worker),"start the first caller waiting for a response");
+	worker2=task_create_kernel_ex(
+		"virtio-broken-wait-2",broken_wait_worker,&calls[1],
+		TASK_PRIORITY_DEFAULT,false
+	);
+	check(worker2&&!task_start(worker2),"start the second caller waiting for a response");
 	if(worker){
-		check(!wait_for_completion_timeout(&call.entered,100),"enter the blocking wait");
+		check(!wait_for_completion_timeout(&calls[0].entered,100),"enter the first blocking wait");
+		if(worker2)check(!wait_for_completion_timeout(&calls[1].entered,100),"enter the second blocking wait");
 		transport.used->ring[0].id=virtio_cpu_to_le32(UINT32_MAX);
 		transport.used->ring[0].len=0;
 		transport.used->idx=virtio_cpu_to_le16(1);
 		check(!virtio_queue_get_buf(queue,&used),"reject the malformed used descriptor");
-		if(wait_for_completion_timeout(&call.done,100)==ETIMEDOUT){
-			call.controller.stopping=true;
-			complete_all(&call.controller.receive_event);
+		for(unsigned i=0;i<2;i++)if(wait_for_completion_timeout(&calls[i].done,100)==ETIMEDOUT){
+			calls[i].controller.stopping=true;
+			complete_all(&calls[i].controller.receive_event);
 		}
-		check(!task_join(worker,NULL)&&call.result==EIO,
-			"wake every blocked caller and return EIO for a broken queue");
+		check(!task_join(worker,NULL)&&calls[0].result==EIO,
+			"wake the first blocked caller and return EIO for a broken queue");
 		worker=NULL;
+		if(worker2)check(!task_join(worker2,NULL)&&calls[1].result==EIO,
+			"wake the second blocked caller and return EIO for a broken queue");
+		worker2=NULL;
 	}
 out:
-	transport.wakeup=NULL;
+	transport.wakeup[0]=transport.wakeup[1]=NULL;
 	if(worker){
-		call.controller.stopping=true;
-		complete_all(&call.controller.receive_event);
+		calls[0].controller.stopping=true;
+		complete_all(&calls[0].controller.receive_event);
 		(void)task_join(worker,NULL);
+	}
+	if(worker2){
+		calls[1].controller.stopping=true;
+		complete_all(&calls[1].controller.receive_event);
+		(void)task_join(worker2,NULL);
 	}
 	if(queue)virtio_queue_delete(queue);
 	(void)virtio_unregister_device(&transport.vdev);
