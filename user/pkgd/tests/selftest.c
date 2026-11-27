@@ -2365,8 +2365,10 @@ static void running_instance_tests(const char*first,const char*hash){
 			usleep(100000);
 			pid_t failed=fork();
 			if(!failed){
+				int result;
 				pkgd_test_fault(1U<<PKGD_FAULT_STARTUP_CLAIM);
-				_exit(pkgd_test_startup()<0?0:1);
+				result=pkgd_test_startup();
+				_exit(result<0&&!strcmp(pkgd_test_stage(),"startup-claim")?0:1);
 			}
 			check(failed>0&&child_exit(failed)==0&&kill(pid,0)==0&&
 				app_cgroup_attached(pid),

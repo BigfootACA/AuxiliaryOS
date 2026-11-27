@@ -3627,6 +3627,7 @@ static int publish_policy(int bus){
 	uint64_t memory=memory_total_bytes();
 	pkgd_instance_policy policy;ipcbus_value*version=ipcbus_value_int(PKGD_FRAMEWORK_VERSION);
 	ipcbus_writer writer;const char*class_name;int result=-1;
+	STAGE("startup-claim");
 	if(FAULT(PKGD_FAULT_STARTUP_CLAIM)){errno=EBUSY;goto done;}
 	if(!version||pkgd_instance_policy_init(&policy,memory,1)<0)goto done;
 	if(ipcbus_create_property(bus,PKGD_PATH,"FrameworkVersion",IPCBUS_PROP_READONLY,version,NULL,NULL)<0)goto done;
