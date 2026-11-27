@@ -27,6 +27,7 @@ extern unsigned bt_profile_channel_test_live(void);
 extern unsigned bt_profile_channel_test_releases(void);
 extern unsigned bt_profile_channel_test_bad_put(void);
 extern void bt_profile_channel_test_reap(void);
+extern void bt_profile_channel_test_clear_owner(struct file*file);
 #endif
 
 #endif

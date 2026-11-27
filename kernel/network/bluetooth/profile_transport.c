@@ -45,6 +45,7 @@ void bt_profile_channel_test_reap(void){
 	for(unsigned i=0;i<profile_test_released_count;i++)free(profile_test_released[i]);
 	profile_test_released_count=0;
 }
+
 #endif
 
 struct bt_profile_channel{
@@ -71,6 +72,14 @@ struct bt_profile_channel{
 	char owner_unit[64];
 	ipcbus_kwatch*watch;
 };
+
+#ifdef CONFIG_FULL_SELFTEST
+void bt_profile_channel_test_clear_owner(file*fo){
+	struct bt_profile_channel*c=fo?fo->private:NULL;
+	if(!c)return;
+	c->owner_bound=false;c->owner_bus=0;
+}
+#endif
 
 static uint16_t channel_psm(enum bt_profile_channel_kind kind){
 	switch(kind){

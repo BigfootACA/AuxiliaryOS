@@ -376,7 +376,7 @@ done:
 }
 
 static void test_transport(struct profile_peer*t,struct hci_conn*conn,input_dev*input){
-	struct file*signal=NULL,*media=NULL,*duplicate=NULL;
+	struct file*signal=NULL,*media=NULL,*duplicate=NULL,*ownerless=NULL;
 	ipcbus_kconn*bus=NULL;
 	task*self=task_current();
 	uint8_t saved_role=self?self->aux_role:AUX_ROLE_NONE;
@@ -412,6 +412,25 @@ static void test_transport(struct profile_peer*t,struct hci_conn*conn,input_dev*
 	check(!open_profile_call(conn,bus,"signal",conn->serial,0,AUX_ROLE_SERVICE,&signal),
 		"OpenProfileChannel returns the first owner-bound signal FD");
 	check(signal&&bt_profile_channel_count(conn)==1,"one profile channel is owned by the ACL generation");
+	check(!open_profile_call(conn,bus,"sdp",conn->serial,0,AUX_ROLE_SERVICE,&ownerless),
+		"open an owner-bound SDP FD for owner lease checks");
+	bt_profile_channel_test_clear_owner(ownerless);
+	uint8_t owner_packet[]={0x4e,0x4f,0x42,0x55,0x53};
+	size_t owner_writes=0;
+	check(file_write(ownerless,owner_packet,sizeof(owner_packet),&owner_writes)==EACCES&&
+		owner_writes==0,"profile FD with no owner bus rejects owner I/O");
+	struct foreign_profile_io owner_io={.file=file_ref(ownerless),.write_result=EIO,.read_result=EIO};
+	task*owner_foreign=task_create_kernel_ex("profile-owner-identity",foreign_profile_write,
+		&owner_io,TASK_PRIORITY_DEFAULT,false);
+	if(owner_foreign&&task_start(owner_foreign)){task_free(owner_foreign);owner_foreign=NULL;}
+	check(owner_foreign!=NULL,"start a foreign task for owner identity checks");
+	if(owner_foreign)while(task_join(owner_foreign,NULL)==EINTR);
+	else if(owner_io.file){file_unref(owner_io.file);owner_io.file=NULL;}
+	check(owner_io.write_result==EACCES&&owner_io.writes==0&&
+		owner_io.read_result==EACCES&&owner_io.reads==0,
+		"euid/tgid/unit mismatches reject a profile FD");
+	if(ownerless)file_unref(ownerless);
+	drain(t->hdev);
 	check(!open_profile_call(conn,bus,"media",conn->serial,0,AUX_ROLE_SERVICE,&media)&&
 		bt_profile_channel_count(conn)==2,
 		"open a second same-PSM media channel without replacing signal");
