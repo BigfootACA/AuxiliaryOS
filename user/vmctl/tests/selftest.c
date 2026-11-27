@@ -23,6 +23,10 @@ static int server_status = -1;
 static int server_operation = -1;
 static uint64_t server_due;
 static uint64_t server_revision = 1;
+static uint64_t server_status_epoch = 7;
+static uint64_t server_status_instance = 1;
+static uint64_t server_operation_epoch = 7;
+static uint64_t server_operation_instance = 1;
 static char server_target[16];
 
 static void set_status(const char *state);
@@ -114,6 +118,10 @@ static int operation_method(int bus, ipcbus_call *call,
 	if (!value)
 		return -ENOMEM;
 	(void)message;
+	server_status_epoch = 7;
+	server_status_instance = 1;
+	server_operation_epoch = 7;
+	server_operation_instance = 1;
 	if (!strcmp(method, "Start"))
 		strcpy(server_target, "running");
 	else
@@ -131,12 +139,15 @@ static int operation_method(int bus, ipcbus_call *call,
 		set_status(server_target);
 		set_operation("committed", 0);
 	} else if (server_mode == 'd' || server_mode == 'f' ||
-		   server_mode == 'g' || server_mode == 'l') {
+		   server_mode == 'g' || server_mode == 'l' ||
+		   server_mode == 'r' || server_mode == 'o') {
 		server_due = monotonic_ms() + 80;
 	} else if (server_mode == 'w') {
 		/* The client deadline must include the method reply itself. */
 		(void)usleep(100000);
 	}
+	ipcbus_value_set(value, "epoch", ipcbus_value_int(7));
+	ipcbus_value_set(value, "instance", ipcbus_value_int(1));
 	ipcbus_value_set(value, "operation",
 			ipcbus_value_string(SERVICE "/operations/1"));
 	return reply_map(call, value);
@@ -172,8 +183,10 @@ static void set_status(const char *state)
 {
 	ipcbus_value *value = ipcbus_value_map();
 
-	ipcbus_value_set(value, "epoch", ipcbus_value_int(7));
-	ipcbus_value_set(value, "instance", ipcbus_value_int(1));
+	ipcbus_value_set(value, "epoch",
+			ipcbus_value_int((int64_t)server_status_epoch));
+	ipcbus_value_set(value, "instance",
+			ipcbus_value_int((int64_t)server_status_instance));
 	ipcbus_value_set(value, "revision",
 			ipcbus_value_int((int64_t)server_revision));
 	ipcbus_value_set(value, "state", ipcbus_value_string(state));
@@ -190,8 +203,10 @@ static void set_operation(const char *state, int error)
 	ipcbus_value *value = ipcbus_value_map();
 	ipcbus_value *failure = ipcbus_value_map();
 
-	ipcbus_value_set(value, "epoch", ipcbus_value_int(7));
-	ipcbus_value_set(value, "instance", ipcbus_value_int(1));
+	ipcbus_value_set(value, "epoch",
+			ipcbus_value_int((int64_t)server_operation_epoch));
+	ipcbus_value_set(value, "instance",
+			ipcbus_value_int((int64_t)server_operation_instance));
 	ipcbus_value_set(value, "revision", ipcbus_value_int(2));
 	ipcbus_value_set(value, "state", ipcbus_value_string(state));
 	ipcbus_value_set(value, "result", ipcbus_value_null());
@@ -220,12 +235,17 @@ static void progress_server(void)
 			}
 		} else if (server_mode == 'f') {
 			set_operation("cancelled", ECANCELED);
-		} else if (server_mode == 'l') {
+		} else if (server_mode == 'l' || server_mode == 'r' ||
+			   server_mode == 'o') {
 			/* Overflow the watcher queue before publishing the authoritative
 			 * terminal value.  vmctl must reread Status after LOST. */
 			for (unsigned int i = 0; i < 400; i++)
 				set_status("transitioning");
 			server_revision++;
+			if (server_mode == 'r')
+				server_status_instance = 2;
+			else if (server_mode == 'o')
+				server_operation_instance = 2;
 			set_status(server_target);
 			set_operation("committed", 0);
 		} else {
@@ -294,7 +314,8 @@ static void server_loop(int ready, int stop)
 
 			if (read(stop, &mode, 1) == 1 &&
 			    (mode == 'c' || mode == 'd' || mode == 't' ||
-			     mode == 'f' || mode == 'g' || mode == 'l' || mode == 'w'))
+			     mode == 'f' || mode == 'g' || mode == 'l' ||
+			     mode == 'o' || mode == 'r' || mode == 'w'))
 				server_mode = mode;
 			if (ipcbus_poll(bus, 25) < 0 && errno != EINTR)
 				break;
@@ -412,6 +433,39 @@ static int dispatch_capture(struct vmctl_context *context, int argc, char **argv
 	return result;
 }
 
+static bool zero_hold_rejected(struct vmctl_context *context,
+				       const char *image)
+{
+	char *arguments[] = { "create", "guest", (char *)image,
+				      "--hold-ms", "0" };
+	pid_t child = fork();
+
+	if (child < 0)
+		return false;
+	if (!child) {
+		struct vmctl_context child_context = *context;
+		int child_bus = ipcbus_create();
+		int result;
+
+		if (child_bus < 0)
+			_exit(1);
+		child_context.bus = child_bus;
+		result = vmctl_dispatch(&child_context, 5, arguments);
+		ipcbus_destroy(child_bus);
+		_exit(result);
+	}
+	for (unsigned int i = 0; i < 20; i++) {
+		int status;
+
+		if (waitpid(child, &status, WNOHANG) == child)
+			return WIFEXITED(status) && WEXITSTATUS(status) == 2;
+		(void)usleep(10000);
+	}
+	kill(child, SIGTERM);
+	waitpid(child, NULL, 0);
+	return false;
+}
+
 int main(void)
 {
 	struct vmctl_context context = {
@@ -505,6 +559,16 @@ int main(void)
 		      strstr(output, SERVICE "/operations/1") != NULL,
 		      "LOST property events resynchronize to authoritative Status");
 	}
+	choose_mode(stop_fd, 'r');
+	check(vmctl_dispatch(&context, 4,
+			(char *[]){ "start", "1", "--timeout", "300" }) ==
+		  VMCTL_EXIT_GONE,
+		  "LOST replacement VM identity is not accepted as success");
+	choose_mode(stop_fd, 'o');
+	check(vmctl_dispatch(&context, 4,
+			(char *[]){ "start", "1", "--timeout", "300" }) ==
+		  VMCTL_EXIT_GONE,
+		  "LOST replacement operation identity is not accepted as success");
 	choose_mode(stop_fd, 'w');
 	{
 		char output[128];
@@ -543,10 +607,8 @@ int main(void)
 	check(vmctl_dispatch(&context, 5,
 			(char *[]){ "create", "guest", image, "--hold-ms", "1" }) == 0,
 		  "create accepts bounded hold option after operands");
-	check(diagnostic(&context, 5,
-			(char *[]){ "create", "guest", image, "--hold-ms", "0" },
-			"--hold-ms has an invalid value"),
-		  "create rejects an unbounded zero hold-ms");
+	check(zero_hold_rejected(&context, image),
+	      "create rejects an unbounded zero hold-ms");
 	{
 		char *indefinite[] = { "create", "guest", image, "--hold" };
 		pid_t holder = fork();
