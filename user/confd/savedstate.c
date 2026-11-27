@@ -391,7 +391,7 @@ fail:saved=errno;if(fd>=0)close(fd);free(buffer);errno=saved;return -1;
 
 static int store_parse(confd_saved_state_store*store,const char*data,size_t size){
 	ipcbus_value*root=NULL;int saved=-1;
-	if(ipcbus_value_check(data,size,NULL))goto done;
+	if(ipcbus_value_check(data,size,NULL)){errno=EINVAL;goto done;}
 	root=ipcbus_value_from_view(ipcbus_view_root(data,size,NULL));
 	{
 		uint64_t version;
