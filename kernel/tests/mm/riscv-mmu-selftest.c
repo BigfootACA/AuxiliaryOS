@@ -67,8 +67,11 @@ static void vma_reservation_test(void){
 static void resident_protnone_walkers_test(void){
 	mm_struct*mm=mm_new(),*child=NULL;
 	uintn_t base=VIRT_USER_MMAP_BASE+32*PAGE_SIZE,moved;
+	uintn_t source_phys=0,moved_phys=0;
 	unsigned char vec=0;
 	uint32_t value=0x5a17c0de,read=0;
+	table_desc*leaf;
+	uint8_t level=0;
 	check(mm!=NULL,"create an address space for resident PROT_NONE walkers");
 	if(!mm)return;
 	check(!mm_map_area(mm,base,PAGE_SIZE,VM_READ|VM_WRITE,
@@ -80,6 +83,11 @@ static void resident_protnone_walkers_test(void){
 		"populate the resident PROT_NONE source page");
 	check(!mm_protect_area(mm,base,PAGE_SIZE,0),
 		"encode a resident page as PROT_NONE");
+	spinlock_lock(&mm->lock);
+	leaf=mmu_lookup_map_in(mm->root,base,&level);
+	if(leaf&&(leaf->valid||table_desc_protnone(leaf))&&level==MMU_LAST_LEVEL)
+		source_phys=ADDR_FROM_PAGE(leaf->page);
+	spinlock_unlock(&mm->lock);
 	check(!mm_mincore_pages(mm,base,PAGE_SIZE,&vec)&&vec==1,
 		"mincore reports a resident PROT_NONE page");
 	child=mm_clone(mm);
@@ -90,10 +98,18 @@ static void resident_protnone_walkers_test(void){
 			"clone preserves PROT_NONE data until permissions are restored");
 	}
 	moved=mm_remap_area(mm,base,PAGE_SIZE,2*PAGE_SIZE,true);
-	check(moved&&moved!=base&&
-		!mm_mincore_pages(mm,moved,PAGE_SIZE,&vec)&&vec==1&&
-		!mm_copy_from_user(mm,&read,moved,sizeof(read))&&read==value,
+	spinlock_lock(&mm->lock);
+	leaf=moved?mmu_lookup_map_in(mm->root,moved,&level):NULL;
+	if(leaf&&(leaf->valid||table_desc_protnone(leaf))&&level==MMU_LAST_LEVEL)
+		moved_phys=ADDR_FROM_PAGE(leaf->page);
+	spinlock_unlock(&mm->lock);
+	check(moved&&moved!=base&&moved_phys==source_phys&&
+		!mm_mincore_pages(mm,moved,PAGE_SIZE,&vec)&&vec==1,
 		"mremap moves a resident PROT_NONE page with its PFN");
+	check(moved&&!mm_protect_area(mm,moved,PAGE_SIZE,VM_READ|VM_WRITE),
+		"restore permissions on the moved PROT_NONE page before reading");
+	check(moved&&!mm_copy_from_user(mm,&read,moved,sizeof(read))&&read==value,
+		"mremap preserves data after restoring moved-page permissions");
 	if(moved)check(!mm_unmap_area(mm,moved,2*PAGE_SIZE),
 		"unmap retires the moved PROT_NONE page and its accounting");
 	mm_unref(child);
