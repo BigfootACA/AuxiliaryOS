@@ -571,12 +571,6 @@ static int remoteproc_start_subdevices(remoteproc*rproc){
 				"remoteproc %s subdevice start failed: %s",
 				rproc->name,strerror(r)
 			);
-			for(entry=entry->prev;entry;entry=entry->prev){
-				subdevice=container_of(entry,remoteproc_subdev,node);
-				if(subdevice->started&&subdevice->stop)
-					(void)subdevice->stop(subdevice,false);
-				subdevice->started=false;
-			}
 			return r;
 		}
 		subdevice->started=true;
@@ -619,6 +613,25 @@ static void remoteproc_unprepare_subdevices(remoteproc*rproc){
 		if(subdevice->unprepare)subdevice->unprepare(subdevice);
 		subdevice->prepared=false;
 	}
+}
+
+static int remoteproc_boot_rollback(remoteproc*rproc){
+	int error;
+	remoteproc_stop_subdevices(rproc,true);
+	error=rproc->ops->stop(rproc);
+	if(!error){
+		rproc->started=false;
+		return 0;
+	}
+	rproc->power=1;
+	rproc->resources_retained=true;
+	remoteproc_set_result(rproc,REMOTEPROC_FAILED,error);
+	dev_error(
+		rproc->dev,
+		"remoteproc %s boot rollback retained resources: %s",
+		rproc->name,strerror(error)
+	);
+	return error;
 }
 
 static int remoteproc_firmware_fallback(remoteproc*rproc,const firmware**fw,const char*name){
@@ -742,7 +755,7 @@ static int remoteproc_boot_attempt(remoteproc*rproc,bool*reported){
 	rproc->started=true;
 	device_trace_probe(rproc->dev,"remoteproc-subdevices");
 	if((r=remoteproc_start_subdevices(rproc))!=0){
-		int cleanup=rproc->ops->stop(rproc);
+		int cleanup=remoteproc_boot_rollback(rproc);
 		if(reported)*reported=true;
 		if(cleanup)
 			dev_error(
@@ -750,6 +763,7 @@ static int remoteproc_boot_attempt(remoteproc*rproc,bool*reported){
 				"remoteproc %s subdevice rollback failed: %s",
 				rproc->name,strerror(cleanup)
 			);
+		if(cleanup)goto retained;
 		goto failed;
 	}
 	uintn_t flags = spinlock_lock_irqsave(&rproc->state_lock);
@@ -763,14 +777,18 @@ static int remoteproc_boot_attempt(remoteproc*rproc,bool*reported){
 	}
 	spinlock_unlock_irqrestore(&rproc->state_lock, flags);
 	if (r) {
-		(void)remoteproc_stop_subdevices(rproc, true);
-		(void)rproc->ops->stop(rproc);
-		rproc->started=false;
+		if(remoteproc_boot_rollback(rproc))
+			goto retained;
 		goto failed;
 	}
 	release_firmware(fw);
 	mutex_unlock(&rproc->operation_lock);
 	return 0;
+retained:
+	device_trace_probe(rproc->dev,"remoteproc-rollback-retained");
+	release_firmware(fw);
+	mutex_unlock(&rproc->operation_lock);
+	return rproc->last_error;
 failed:
 	device_trace_probe(rproc->dev,"remoteproc-unprepare");
 	if(rproc->ops->unprepare)rproc->ops->unprepare(rproc);

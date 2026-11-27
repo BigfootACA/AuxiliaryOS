@@ -339,6 +339,40 @@ static const remoteproc_ops stop_ops={
 	.unprepare=stop_unprepare,
 };
 
+typedef struct rollback_subdev{
+	remoteproc_subdev subdev;
+	bool fail_start;
+	bool fail_stop;
+	bool started;
+	bool unprepared;
+	unsigned stop_calls;
+}rollback_subdev;
+
+static rollback_subdev*rollback_from_subdev(remoteproc_subdev*subdevice){
+	return container_of(subdevice,rollback_subdev,subdev);
+}
+
+static int rollback_subdev_start(remoteproc_subdev*subdevice){
+	rollback_subdev*fixture=rollback_from_subdev(subdevice);
+	if(fixture->fail_start)return EIO;
+	fixture->started=true;
+	return 0;
+}
+
+static int rollback_subdev_stop(remoteproc_subdev*subdevice,bool crashed){
+	rollback_subdev*fixture=rollback_from_subdev(subdevice);
+	(void)crashed;
+	fixture->stop_calls++;
+	if(fixture->fail_stop)return EBUSY;
+	fixture->started=false;
+	return 0;
+}
+
+static void rollback_subdev_unprepare(remoteproc_subdev*subdevice){
+	rollback_subdev*fixture=rollback_from_subdev(subdevice);
+	fixture->unprepared=true;
+}
+
 static void stop_check(
 	bool condition,const char*message,unsigned*passed,unsigned*failed
 ){
@@ -346,7 +380,7 @@ static void stop_check(
 	else (*failed)++,log_error("FAIL: %s",message);
 }
 
-static void stop_failure_test(unsigned*passed,unsigned*failed){
+static __attribute__((noinline)) void stop_failure_test(unsigned*passed,unsigned*failed){
 	device dev={0};
 	remoteproc rproc;
 	stop_fixture fixture={0};
@@ -408,6 +442,57 @@ static void stop_failure_test(unsigned*passed,unsigned*failed){
 				!remoteproc_unregister(&terminal),
 				"recover and remove after terminal stop failure",passed,failed);
 		}
+	}
+}
+
+static __attribute__((noinline)) void boot_rollback_test(unsigned*passed,unsigned*failed){
+	device dev={0};
+	remoteproc rproc;
+	stop_fixture core={.stop_fail=true};
+	rollback_subdev first={
+		.subdev={
+			.start=rollback_subdev_start,
+			.stop=rollback_subdev_stop,
+			.unprepare=rollback_subdev_unprepare,
+		},
+		.fail_stop=true,
+	};
+	rollback_subdev second={
+		.subdev={
+			.start=rollback_subdev_start,
+			.stop=rollback_subdev_stop,
+			.unprepare=rollback_subdev_unprepare,
+		},
+		.fail_start=true,
+	};
+	int error;
+
+	strlcpy(dev.id,"remoteproc-boot-rollback-test",sizeof(dev.id));
+	error=remoteproc_init(&rproc,&dev,"remoteproc-boot-rollback-test",&stop_ops,
+		"boot-rollback-test.mdt",&core,false);
+	stop_check(!error,"initialize the boot rollback fixture",passed,failed);
+	if(error)return;
+	stop_check(!remoteproc_add_subdev(&rproc,&first.subdev),
+		"add the rollback stop fixture",passed,failed);
+	stop_check(!remoteproc_add_subdev(&rproc,&second.subdev),
+		"add the failing start fixture",passed,failed);
+	stop_check(!remoteproc_register(&rproc),
+		"register the boot rollback fixture",passed,failed);
+	if(rproc.registered){
+		stop_check(remoteproc_boot(&rproc)==EBUSY&&
+			remoteproc_get_state(&rproc)==REMOTEPROC_FAILED&&
+			rproc.resources_retained&&core.started&&first.started&&
+			!core.unprepared&&!first.unprepared&&first.stop_calls==1U&&
+			core.stop_calls==1U,
+			"a failed subdevice rollback retains running resources",passed,failed);
+		first.fail_stop=false;
+		core.stop_fail=false;
+		stop_check(!remoteproc_shutdown(&rproc)&&
+			remoteproc_get_state(&rproc)==REMOTEPROC_OFFLINE&&
+			!core.started&&!first.started&&core.unprepared&&first.unprepared,
+			"a retry releases retained boot rollback resources",passed,failed);
+		stop_check(!remoteproc_unregister(&rproc),
+			"remove the boot rollback fixture",passed,failed);
 	}
 }
 
@@ -895,6 +980,7 @@ static int remoteproc_reference_selftest(void){
 	}
 	if(rproc.registered)(void)remoteproc_unregister(&rproc);
 	stop_failure_test(&passed,&failed);
+	boot_rollback_test(&passed,&failed);
 	firmware_defer_test(&passed,&failed);
 	{
 		remoteproc alias;
