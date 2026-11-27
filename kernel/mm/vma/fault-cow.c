@@ -25,16 +25,20 @@ static bool area_has_permissions(vm_area *a, uint32_t permissions)
 static bool fault_remap_test;
 static task*fault_oom_test_task;
 
-static bool fault_memory_oom(mm_struct*mm,uintn_t addr){
+static int fault_memory_oom(
+	mm_struct*mm,uintn_t addr,bool*requester_killed
+){
 	cgroup*cg=mm?mm_swap_origin(mm,round_down(addr,PAGE_SIZE)):NULL;
-	bool handled;
+	int victims;
 	if(!cg)cg=cgroup_current();
 	if(cg){
-		handled=cgroup_memory_oom(cg);
+		victims=cgroup_memory_oom_result(cg,task_current(),requester_killed);
 		cgroup_put(cg);
-		return handled;
+		return victims;
 	}
-	return oom_handle_allocation(0,MM_ALLOC_OOM);
+	(void)oom_handle_allocation(0,MM_ALLOC_OOM);
+	if(requester_killed)*requester_killed=true;
+	return 1;
 }
 
 void mm_user_fault_test_force_retries(bool enable){
@@ -253,10 +257,14 @@ static int mm_populate_page_internal(mm_struct*mm,vm_area*expected,uintn_t addr)
 	vm_area*current;
 	uintn_t va=round_down(addr,PAGE_SIZE);
 	if(unlikely(!mm))RET(EINVAL);
-	if(unlikely((r=cgroup_memory_prepare(PAGE_SIZE))!=0)){
-		return r;
-	}
 	file_fault_read read={0};
+	spinlock_lock(&mm->lock);
+	current=find_area_locked(mm,va);
+	if(unlikely(!current||(expected&&current!=expected)))r=expected?EINVAL:EFAULT;
+	else r=0;
+	spinlock_unlock(&mm->lock);
+	if(r)return r;
+	if(unlikely((r=cgroup_memory_prepare(PAGE_SIZE))!=0))return r;
 	spinlock_lock(&mm->lock);
 	current=find_area_locked(mm,va);
 	if(unlikely(!current||(expected&&current!=expected)))r=expected?EINVAL:EFAULT;
@@ -610,15 +618,12 @@ bool mm_user_fault(fault_info*fi){
 	unsigned attempts=0;
 	int r=EFAULT;
 	bool handled=false;
+	bool prepared=false;
 	if(unlikely(!fi||!fi->user))return false;
 	if(unlikely(!(t=task_current())||!(mm=t->mm)))return false;
 	if(unlikely(fi->addr>=VIRT_USER_END))return false;
+	retry_fault:
 	while(attempts++<FILE_FAULT_READ_ATTEMPTS){
-		if(!read.prepared&&cgroup_memory_prepare(PAGE_SIZE)!=0){
-			r=ENOMEM;
-			handled=true;
-			goto read_done;
-		}
 		spinlock_lock(&mm->lock);
 		if(!(a=find_area_locked(mm,fi->addr)))goto out;
 		if(unlikely(fault_remap_test)){
@@ -631,6 +636,18 @@ bool mm_user_fault(fault_info*fi){
 		if (fi->kind == FAULT_TRANSLATION && !fi->write && !fi->exec &&
 		    !area_has_permissions(a, VM_READ))
 			goto out;
+		if((fi->kind==FAULT_TRANSLATION||
+			(fi->kind==FAULT_PERMISSION&&fi->write&&has_bit(a->flags,VM_COW)))&&
+			!read.prepared&&!prepared){
+			spinlock_unlock(&mm->lock);
+			if(cgroup_memory_prepare(PAGE_SIZE)!=0){
+				r=ENOMEM;
+				handled=true;
+				goto read_done;
+			}
+			prepared=true;
+			continue;
+		}
 		if(fi->kind==FAULT_TRANSLATION&&
 			file_fault_read_needed(a,mm_swap_contains(mm,fi->addr))&&
 			!read.prepared){
@@ -699,9 +716,16 @@ out:
 read_done:
 	file_fault_read_put(&read);
 	if(unlikely(r==ENOMEM)){
-		/* A memcg OOM is terminal for the faulting task, as in Linux. */
-		(void)fault_memory_oom(mm,fi->addr);
-		signal_raise(SIGKILL,SI_KERNEL,fi->addr);
+		bool requester_killed=false;
+		int victims=fault_memory_oom(mm,fi->addr,&requester_killed);
+		if(requester_killed){
+			signal_raise(SIGKILL,SI_KERNEL,fi->addr);
+			handled=true;
+		}else if(victims&&attempts<FILE_FAULT_READ_ATTEMPTS){
+			handled=true;
+			prepared=false;
+			goto retry_fault;
+		}else handled=false;
 	}
 	return handled;
 }

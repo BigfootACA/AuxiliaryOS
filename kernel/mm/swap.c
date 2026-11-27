@@ -36,6 +36,7 @@
 #include<kernel/task/cgroup.h>
 
 #define MM_SWAP_SLOTS 256
+#define MM_FILE_CACHE_SLOTS 256
 
 struct swap_slot{
 	mm_struct*mm;
@@ -59,6 +60,17 @@ static void mm_swap_zram_init(void){
 }
 REGISTER_TASK_INIT(mm_swap_zram_init);
 #endif
+struct file_cache_slot{
+	void*owner;
+	size_t index;
+	cgroup*cg;
+	void(*owner_put)(void*);
+	bool used;
+};
+
+static struct file_cache_slot file_cache_slots[MM_FILE_CACHE_SLOTS];
+static uint8_t file_cache_data[MM_FILE_CACHE_SLOTS][PAGE_SIZE]
+	cdecl_attr(aligned(PAGE_SIZE));
 
 static int find_slot_locked(mm_struct*mm,uintn_t va){
 	unsigned i;
@@ -72,6 +84,131 @@ static int find_free_locked(void){
 	unsigned i;
 	for(i=0;i<MM_SWAP_SLOTS;i++)if(!swap_slots[i].used)return (int)i;
 	return -1;
+}
+
+static int file_cache_find_locked(void*owner,size_t index){
+	for(unsigned i=0;i<MM_FILE_CACHE_SLOTS;i++)
+		if(file_cache_slots[i].used&&file_cache_slots[i].owner==owner&&
+			file_cache_slots[i].index==index)return (int)i;
+	return -1;
+}
+
+int mm_file_cache_store(
+	void*owner,size_t index,const void*data,cgroup*cg,
+	void(*owner_put)(void*)
+){
+	int slot=-1;
+	if(!owner||!data)return EINVAL;
+	spinlock_lock(&swap_lock);
+	slot=file_cache_find_locked(owner,index);
+	if(slot>=0){
+		spinlock_unlock(&swap_lock);
+		return EEXIST;
+	}
+	if(slot<0)for(unsigned i=0;i<MM_FILE_CACHE_SLOTS;i++)
+		if(!file_cache_slots[i].used){slot=(int)i;break;}
+	if(slot<0){
+		spinlock_unlock(&swap_lock);
+		return ENOSPC;
+	}
+	if(!file_cache_slots[slot].used){
+		file_cache_slots[slot].owner=owner;
+		file_cache_slots[slot].index=index;
+		file_cache_slots[slot].cg=cg?cgroup_get(cg):NULL;
+		file_cache_slots[slot].owner_put=owner_put;
+		file_cache_slots[slot].used=true;
+	}
+	memcpy(file_cache_data[slot],data,PAGE_SIZE);
+	spinlock_unlock(&swap_lock);
+	return 0;
+}
+
+bool mm_file_cache_peek(void*owner,size_t index,cgroup**origin){
+	int slot;
+	if(origin)*origin=NULL;
+	if(!owner)return false;
+	spinlock_lock(&swap_lock);
+	slot=file_cache_find_locked(owner,index);
+	if(slot>=0&&origin&&file_cache_slots[slot].cg)
+		*origin=cgroup_get(file_cache_slots[slot].cg);
+	spinlock_unlock(&swap_lock);
+	return slot>=0;
+}
+
+bool mm_file_cache_take(void*owner,size_t index,void*data){
+	int slot;
+	cgroup*cg;
+	void(*owner_put)(void*)=NULL;
+	if(!owner||!data)return false;
+	spinlock_lock(&swap_lock);
+	slot=file_cache_find_locked(owner,index);
+	if(slot<0){
+		spinlock_unlock(&swap_lock);
+		return false;
+	}
+	memcpy(data,file_cache_data[slot],PAGE_SIZE);
+	cg=file_cache_slots[slot].cg;
+	owner_put=file_cache_slots[slot].owner_put;
+	memzero(&file_cache_slots[slot],sizeof(file_cache_slots[slot]));
+	spinlock_unlock(&swap_lock);
+	cgroup_put(cg);
+	if(owner_put)owner_put(owner);
+	return true;
+}
+
+void mm_file_cache_discard(void*owner,size_t index){
+	int slot;
+	cgroup*cg=NULL;
+	void(*owner_put)(void*)=NULL;
+	if(!owner)return;
+	spinlock_lock(&swap_lock);
+	slot=file_cache_find_locked(owner,index);
+	if(slot>=0){
+		cg=file_cache_slots[slot].cg;
+		owner_put=file_cache_slots[slot].owner_put;
+		memzero(&file_cache_slots[slot],sizeof(file_cache_slots[slot]));
+	}
+	spinlock_unlock(&swap_lock);
+	cgroup_put(cg);
+	if(owner_put)owner_put(owner);
+}
+
+void mm_file_cache_discard_owner(void*owner){
+	if(!owner)return;
+	for(;;){
+		cgroup*cg=NULL;
+		void(*owner_put)(void*)=NULL;
+		bool found=false;
+		spinlock_lock(&swap_lock);
+		for(unsigned i=0;i<MM_FILE_CACHE_SLOTS;i++)
+			if(file_cache_slots[i].used&&file_cache_slots[i].owner==owner){
+				cg=file_cache_slots[i].cg;
+				owner_put=file_cache_slots[i].owner_put;
+				memzero(&file_cache_slots[i],sizeof(file_cache_slots[i]));
+				found=true;
+				break;
+			}
+		spinlock_unlock(&swap_lock);
+		if(!found)break;
+		cgroup_put(cg);
+		if(owner_put)owner_put(owner);
+	}
+}
+
+void mm_file_cache_reparent_cgroup(cgroup*from,cgroup*to){
+	unsigned i;
+	if(!from||!to||from==to)return;
+	for(i=0;i<MM_FILE_CACHE_SLOTS;i++){
+		bool moved=false;
+		spinlock_lock(&swap_lock);
+		if(file_cache_slots[i].used&&file_cache_slots[i].cg==from){
+			cgroup_get(to);
+			file_cache_slots[i].cg=to;
+			moved=true;
+		}
+		spinlock_unlock(&swap_lock);
+		if(moved)cgroup_put(from);
+	}
 }
 
 size_t mm_swap_capacity(void){

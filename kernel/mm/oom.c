@@ -29,6 +29,7 @@
 #include<kernel/mm/page.h>
 #include<kernel/task/signal.h>
 #include<kernel/mm/oom.h>
+#include<kernel/task/cgroup.h>
 #include<platform.h>
 
 #define OOM_TASK_SNAPSHOT_MAX 128
@@ -118,14 +119,34 @@ task*oom_select_victim(task*requester){
 	return best;
 }
 
+static task*oom_select_victim_in(cgroup*root,task*requester){
+	task*snapshot[OOM_TASK_SNAPSHOT_MAX],*filtered[OOM_TASK_SNAPSHOT_MAX],*best;
+	size_t i,n=task_snapshot_get(snapshot,ARRAYLEN(snapshot)),count=0;
+	bool requester_in=requester&&cgroup_task_in(requester,root);
+	for(i=0;i<n;i++)
+		if(cgroup_task_in(snapshot[i],root))filtered[count++]=snapshot[i];
+	sched_lock_acquire();
+	best=oom_select_from(filtered,count,requester);
+	if(!best&&requester_in)
+		for(i=0;i<n;i++)if(snapshot[i]==requester){
+			best=requester;
+			break;
+		}
+	sched_lock_release();
+	for(i=0;i<n;i++)if(snapshot[i]!=best)task_put(snapshot[i]);
+	return best;
+}
+
 static bool oom_mark_victim(
 	task*t,size_t total,pid_t*pid,char*name,size_t name_len,
-size_t*mapped,uint64_t*score,int*adj,mm_struct**victim_mm
+	size_t*mapped,uint64_t*score,int*adj,mm_struct**victim_mm,
+	bool allow_empty,task*requester
 ){
 	bool marked=false;
 	if(unlikely(!t))return false;
 	sched_lock_acquire();
-	if(oom_task_eligible(t,NULL)&&!t->oom_victim&&!t->mm->oom_victim){
+	if((oom_task_eligible(t,NULL)||(allow_empty&&t==requester&&t->mm&&t->signals))&&
+		!t->oom_victim&&!t->mm->oom_victim){
 		if(victim_mm&&!(
 			*victim_mm=mm_ref(t->mm)
 		))goto out;
@@ -225,8 +246,11 @@ static void oom_end_event(void){
 	cpu_send();
 }
 
-bool oom_handle_allocation(unsigned order,uint32_t alloc_flags){
-	task*victim,*requester=task_current();
+static bool oom_handle_allocation_common(
+	cgroup*root,task*requester,unsigned order,uint32_t alloc_flags,
+	size_t*victims_out,bool*requester_killed
+){
+	task*victim;
 	task*victims[OOM_TASK_SNAPSHOT_MAX];
 	mm_struct*victim_mm=NULL;
 	uint64_t deadline,event=0,score=0;
@@ -237,6 +261,8 @@ bool oom_handle_allocation(unsigned order,uint32_t alloc_flags){
 	char name[64]="(none)";
 	const char*outcome="no-victim";
 	enum oom_begin_result begin;
+	if(victims_out)*victims_out=0;
+	if(requester_killed)*requester_killed=false;
 	if(unlikely(!has_bit(alloc_flags,MM_ALLOC_OOM)))return false;
 	if(unlikely(!sched_is_enabled()||!requester))return false;
 	before=mm_page_free_count();
@@ -244,10 +270,12 @@ bool oom_handle_allocation(unsigned order,uint32_t alloc_flags){
 	if(begin==OOM_BEGIN_RECURSIVE)return false;
 	if(begin==OOM_BEGIN_CONTENDER)return oom_wait_for_event();
 	total=mm_page_total_count();
-	if(unlikely(!(victim=oom_select_victim(requester))))goto report;
+	if(unlikely(!(victim=root?oom_select_victim_in(root,requester):
+		oom_select_victim(requester))))goto report;
 	/* Selection and metadata capture are serialized with task exit. */
 	if(unlikely(!oom_mark_victim(
-		victim,total,&pid,name,sizeof(name),&mapped,&score,&adj,&victim_mm
+		victim,total,&pid,name,sizeof(name),&mapped,&score,&adj,&victim_mm,
+		root!=NULL,requester
 	))){
 		outcome="stale-victim";
 		goto put;
@@ -263,6 +291,7 @@ bool oom_handle_allocation(unsigned order,uint32_t alloc_flags){
 		outcome="stale-victim";
 		goto clear_mm;
 	}
+	if(victims_out)*victims_out=1;
 	for(size_t i=0;i<victim_count;i++){
 		if(victims[i]==requester)self=true;
 		if(signal_send(victims[i],SIGKILL,SI_KERNEL,0)!=0)r=ESRCH;
@@ -282,6 +311,7 @@ bool oom_handle_allocation(unsigned order,uint32_t alloc_flags){
 		}
 		if(!released&&r)outcome="signal-failed";
 	}
+	if(requester_killed)*requester_killed=self;
 	if(self)outcome="self-kill";
 	else if(released)outcome="released";
 	else if(!r)outcome="release-timeout";
@@ -309,4 +339,21 @@ bool oom_handle_allocation(unsigned order,uint32_t alloc_flags){
 	oom_end_event();
 	/* Owner and contenders each get at most one post-event allocation retry. */
 	return marked||after>before;
+}
+
+bool oom_handle_allocation(unsigned order,uint32_t alloc_flags){
+	return oom_handle_allocation_common(
+		NULL,task_current(),order,alloc_flags,NULL,NULL
+	);
+}
+
+size_t oom_handle_allocation_in(
+	cgroup*cg,task*requester,unsigned order,uint32_t alloc_flags,
+	bool*requester_killed
+){
+	size_t victims=0;
+	(void)oom_handle_allocation_common(
+		cg,requester,order,alloc_flags,&victims,requester_killed
+	);
+	return victims;
 }

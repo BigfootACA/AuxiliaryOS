@@ -23,6 +23,7 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/mm/page.h>
+#include<kernel/mm/swap.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/fs/metadata.h>
 #include<kernel/time/timer.h>
@@ -61,6 +62,8 @@ struct tmpfs_node{
 	dev_t rdev;
 	uint64_t ino;
 	int refcnt;
+	unsigned cache_refs;
+	bool cache_releasing;
 	size_t size;
 	page**pages;
 	char*target;
@@ -100,7 +103,10 @@ typedef enum tmpfs_time_kind{
 }tmpfs_time_kind;
 
 extern void tmpfs_node_touch(tmpfs_node*n,tmpfs_time_kind kind);
+extern tmpfs_node*tmpfs_node_ref(tmpfs_node*n);
 extern void tmpfs_node_unref(tmpfs_node*n);
+extern void tmpfs_node_cache_ref(tmpfs_node*n);
+extern void tmpfs_node_cache_unref(void*data);
 extern void tmpfs_dir_add(tmpfs_node*dir,tmpfs_node*n);
 extern void tmpfs_dir_del(tmpfs_node*dir,tmpfs_node*n);
 extern tmpfs_node*tmpfs_node_lookup(tmpfs_node*dir,const char*name);

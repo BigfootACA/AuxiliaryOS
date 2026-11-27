@@ -236,6 +236,7 @@ int cgroup_rmdir(cgroup*cg){
 	if(!r){
 		cgroup_memory_offline(cg,parent);
 		mm_swap_reparent_cgroup(cg,parent);
+		mm_file_cache_reparent_cgroup(cg,parent);
 		cgroup_put(cg);
 	}
 	return r;
@@ -461,6 +462,20 @@ cgroup*cgroup_task_get(task*t){
 	cg=cgroup_get_locked(of_locked(t));
 	spinlock_unlock(&cgroup_lock);
 	return cg;
+}
+
+bool cgroup_task_in(task*t,cgroup*root){
+	bool found=false;
+	if(!t||!root)return false;
+	spinlock_lock(&cgroup_lock);
+	for(cgroup*cg=of_locked(t);cg;cg=cg->parent){
+		if(cg==root){
+			found=true;
+			break;
+		}
+	}
+	spinlock_unlock(&cgroup_lock);
+	return found;
 }
 
 cgroup*cgroup_current(void){

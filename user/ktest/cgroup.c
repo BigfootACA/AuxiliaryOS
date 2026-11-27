@@ -10,6 +10,7 @@
 #include<errno.h>
 #include<fcntl.h>
 #include<poll.h>
+#include<sched.h>
 #include<signal.h>
 #include<stdbool.h>
 #include<stdint.h>
@@ -28,6 +29,8 @@ extern void ktest_check(bool ok,const char*what);
 
 #define CG "/sys/fs/cgroup"
 #define GROUP CG "/ktest"
+#define MEMORY_OOM_VICTIM_REAP_MS 30000
+#define MEMORY_OOM_VICTIM_PAGES 16384
 
 #define MPOL_BIND 2
 #define MPOL_F_NODE (1U<<0)
@@ -72,6 +75,23 @@ static uint64_t event_value(const char*text,const char*name){
 static void sleep_ms(unsigned ms){
 	struct timespec ts={.tv_sec=ms/1000,.tv_nsec=(int64_t)(ms%1000)*1000000};
 	while(nanosleep(&ts,&ts)<0&&errno==EINTR);
+}
+
+static bool wait_child_for(pid_t pid,int*status,unsigned timeout_ms){
+	for(unsigned waited=0;waited<timeout_ms;waited+=10){
+		pid_t got=waitpid(pid,status,WNOHANG);
+		if(got==pid)return true;
+		if(got<0){
+			if(errno==EINTR)continue;
+			if(errno==ECHILD){
+				int probe=kill(pid,0),probe_errno=errno;
+				return probe<0&&probe_errno==ESRCH;
+			}
+			return false;
+		}
+		sleep_ms(10);
+	}
+	return false;
 }
 
 // a child that joins the group, and leaves three processes running in it, one detached by setsid
@@ -185,9 +205,27 @@ static int memory_member(int ready,int go){
 	return 0;
 }
 
+static int memory_file_member_at(const char*group,const char*path){
+	int fd;
+	static const unsigned char page[64]={
+		[0]=0xa7,[1]=0x3c,[2]=0x5d,[63]=0xe1
+	};
+	if(write_file(group,"0"))return 1;
+	fd=open(path,O_CREAT|O_RDWR|O_TRUNC,0600);
+	if(fd<0)return 2;
+	if(write(fd,page,sizeof(page))!=(ssize_t)sizeof(page)){
+		close(fd);
+		return 3;
+	}
+	close(fd);
+	return 0;
+}
+
 static int memory_file_member(void){
 	int fd;
-	static const char page[64];
+	static const unsigned char page[64]={
+		[0]=0xa7,[1]=0x3c,[2]=0x5d,[63]=0xe1
+	};
 	if(write_file(GROUP "/cgroup.procs","0"))return 1;
 	fd=open("/tmp/ktest-memory-residual",O_CREAT|O_RDWR,0600);
 	if(fd<0)return 2;
@@ -197,6 +235,274 @@ static int memory_file_member(void){
 	}
 	close(fd);
 	return 0;
+}
+
+static bool memory_file_contents(void){
+	unsigned char page[64]={0};
+	int fd=open("/tmp/ktest-memory-residual",O_RDONLY);
+	ssize_t n;
+	if(fd<0)return false;
+	n=read(fd,page,sizeof(page));
+	close(fd);
+	return n==(ssize_t)sizeof(page)&&page[0]==0xa7&&page[1]==0x3c&&
+		page[2]==0x5d&&page[63]==0xe1;
+}
+
+static int memory_shmem_member(int ready,int go){
+	unsigned char value=0x6b,*map;
+	int fd;
+	if(write_file(GROUP "/cgroup.procs","0"))return 1;
+	fd=memfd_create("ktest-memory-cache",0);
+	if(fd<0||ftruncate(fd,PAGE_SIZE))return 2;
+	map=mmap(NULL,PAGE_SIZE,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);
+	if(map==MAP_FAILED)return 3;
+	map[0]=value;
+	map[PAGE_SIZE-1]=0xd4;
+	munmap(map,PAGE_SIZE);
+	if(write(ready,"r",1)!=1)return 4;
+	if(read(go,&value,1)!=1)return 5;
+	map=mmap(NULL,PAGE_SIZE,PROT_READ,MAP_SHARED,fd,0);
+	if(map==MAP_FAILED)return 6;
+	if(map[0]!=0x6b||map[PAGE_SIZE-1]!=0xd4){
+		munmap(map,PAGE_SIZE);
+		close(fd);
+		return 7;
+	}
+	munmap(map,PAGE_SIZE);
+	close(fd);
+	return 0;
+}
+
+static int memory_oom_victim(int ready,int done){
+	void*map;
+	(void)done;
+	if(write_file(GROUP "/cgroup.procs","0"))return 1;
+	map=mmap(NULL,MEMORY_OOM_VICTIM_PAGES*PAGE_SIZE,
+		PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+	if(map==MAP_FAILED)return 2;
+	for(unsigned i=0;i<MEMORY_OOM_VICTIM_PAGES;i++)
+		((volatile unsigned char*)map)[i*PAGE_SIZE]=0x91+i;
+	if(syscall(228,(uintn_t)map,MEMORY_OOM_VICTIM_PAGES*PAGE_SIZE,0,0,0,0))return 3;
+	if(write(ready,"v",1)!=1)return 4;
+	for(int fd=3;fd<256;fd++)if(fd!=ready)close(fd);
+	for(;;)sched_yield();
+}
+
+static int memory_oom_contender(int ready,int go,int done){
+	void*map;
+	if(write_file(GROUP "/cgroup.procs","0"))return 1;
+	if(write(ready,"c",1)!=1)return 2;
+	if(read(go,&map,1)!=1)return 3;
+	map=mmap(NULL,PAGE_SIZE,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+	if(map==MAP_FAILED)return 4;
+	*(volatile unsigned char*)map=0x37;
+	if(write(done,"c",1)!=1)return 5;
+	return 0;
+}
+
+static int memory_limit_member(int ready){
+	static unsigned char page[PAGE_SIZE];
+	void*anon;
+	int fd;
+	if(write_file(GROUP "/cgroup.procs","0"))return 1;
+	fd=open("/tmp/ktest-memory-limit-race",O_CREAT|O_RDWR|O_TRUNC,0600);
+	if(fd<0)return 2;
+	for(unsigned i=0;i<64;i++)
+		if(write(fd,page,sizeof(page))!=(ssize_t)sizeof(page)){
+			close(fd);
+			return 3;
+		}
+	close(fd);
+	anon=mmap(NULL,PAGE_SIZE,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+	if(anon==MAP_FAILED)return 4;
+	*(volatile unsigned char*)anon=0x4a;
+	if(write(ready,"r",1)!=1)return 5;
+	sleep_ms(2000);
+	munmap(anon,PAGE_SIZE);
+	return 0;
+}
+
+static int memory_limit_lower(void){
+	return write_file(GROUP "/memory.max","0");
+}
+
+static int memory_limit_raise(void){
+	char text[64];
+	for(unsigned i=0;i<2000;i++){
+		if(read_file(GROUP "/memory.max",text,sizeof(text))>0&&
+			!strncmp(text,"0",1))break;
+		sleep_ms(1);
+	}
+	return write_file(GROUP "/memory.max","max");
+}
+
+static void test_memory_limit_race(void){
+	int ready[2],status=0;
+	char text[128];
+	pid_t child;
+	pid_t lower,raise;
+	uint64_t before,after;
+	check(pipe(ready)==0,"prepare a concurrent memory.max update");
+	child=fork();
+	if(!child)_exit(memory_limit_member(ready[1]));
+	close(ready[1]);
+	check(child>0&&read(ready[0],text,1)==1,
+		"a file and anonymous charge is ready for a limit race");
+	check(read_file(GROUP "/memory.events",text,sizeof(text))>0,
+		"read memory events before a concurrent limit update");
+	before=event_value(text,"oom ");
+	raise=fork();
+	if(!raise)_exit(memory_limit_raise());
+	lower=fork();
+	if(!lower)_exit(memory_limit_lower());
+	bool lower_done=wait_child_for(lower,&status,5000);
+	bool raise_done=wait_child_for(raise,&status,5000);
+	check(lower_done&&raise_done,
+		"raise memory.max while a lower-limit reclaim is active");
+	if(!lower_done){(void)kill(lower,SIGKILL);(void)waitpid(lower,&status,0);}
+	if(!raise_done){(void)kill(raise,SIGKILL);(void)waitpid(raise,&status,0);}
+	check(waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status)&&
+		read_file(GROUP "/memory.events",text,sizeof(text))>0&&
+		(after=event_value(text,"oom "))==before,
+		"a concurrent memory.max increase avoids stale-limit OOM");
+	(void)unlink("/tmp/ktest-memory-limit-race");
+	close(ready[0]);
+}
+
+static void test_memory_nested_offline(void){
+	static const char parent[]="/sys/fs/cgroup/ktest-parent";
+	static const char child_group[]="/sys/fs/cgroup/ktest-parent/child";
+	static const char path[]="/tmp/ktest-memory-nested";
+	int status=0,parent_fd;
+	pid_t child,remove_child,remove_parent;
+	char text[64],parent_control[128],child_procs[128],parent_current[128];
+	snprintf(parent_control,sizeof(parent_control),"%s/cgroup.subtree_control",parent);
+	snprintf(child_procs,sizeof(child_procs),"%s/cgroup.procs",child_group);
+	snprintf(parent_current,sizeof(parent_current),"%s/memory.current",parent);
+	check(write_file(GROUP "/cgroup.subtree_control","+memory")==0&&
+		mkdir(parent,0755)==0&&
+		write_file(parent_control,"+memory")==0&&
+		mkdir(child_group,0755)==0,
+		"prepare nested memory cgroups for removal");
+	child=fork();
+	if(!child)_exit(memory_file_member_at(child_procs,path));
+	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&
+		!WEXITSTATUS(status),"leave a residual charge in a nested cgroup");
+	parent_fd=open(parent_current,O_RDONLY);
+	remove_child=fork();
+	if(!remove_child)_exit(rmdir(child_group)==0?0:1);
+	remove_parent=fork();
+	if(!remove_parent){
+		for(unsigned i=0;i<1000;i++){
+			if(rmdir(parent)==0)_exit(0);
+			if(errno!=EBUSY)_exit(2);
+			sleep_ms(1);
+		}
+		_exit(3);
+	}
+	check(remove_child>0&&remove_parent>0&&
+		waitpid(remove_child,&status,0)==remove_child&&WIFEXITED(status)&&
+		!WEXITSTATUS(status)&&waitpid(remove_parent,&status,0)==remove_parent&&
+		WIFEXITED(status)&&!WEXITSTATUS(status),
+		"nested cgroup removal reparents residual charges to a live target");
+	if(parent_fd>=0){
+		lseek(parent_fd,0,SEEK_SET);
+		check(read(parent_fd,text,sizeof(text))>0&&strtoull(text,NULL,10)==0,
+			"an offline parent has no residual memory charge");
+		close(parent_fd);
+	}
+	(void)unlink(path);
+}
+
+static void test_memory_oom_contenders(void){
+	int victim_ready[2],victim_done[2],ready[2],contender_go[2];
+	int a_done[2],b_done[2],status=0,status_a=0,status_b=0;
+	pid_t victim,a,b;
+	char c,limit[64],installed[64];
+	check(pipe(victim_ready)==0&&pipe(victim_done)==0&&pipe(ready)==0&&
+		pipe(contender_go)==0&&pipe(a_done)==0&&pipe(b_done)==0,
+		"prepare concurrent memory OOM contenders");
+	victim=fork();
+	if(!victim)_exit(memory_oom_victim(victim_ready[1],victim_done[1]));
+	close(victim_ready[1]);
+	close(victim_done[1]);
+	check(victim>0&&read(victim_ready[0],&c,1)==1,
+		"a large resident cgroup victim is ready");
+	ssize_t current_bytes=read_file(GROUP "/memory.current",limit,sizeof(limit));
+	printf("  cgroup OOM setup current=%s",current_bytes>0?limit:"read-error\n");
+	check(current_bytes>0&&strtoull(limit,NULL,10)>=4*PAGE_SIZE&&
+		write_file(GROUP "/memory.max",limit)==0,
+		"the contender cgroup limit is installed");
+	check(read_file(GROUP "/memory.max",installed,sizeof(installed))>0&&
+		strtoull(installed,NULL,10)==strtoull(limit,NULL,10),
+		"the contender cgroup limit remains installed");
+	a=fork();
+	if(!a)_exit(memory_oom_contender(ready[1],contender_go[0],a_done[1]));
+	b=fork();
+	if(!b)_exit(memory_oom_contender(ready[1],contender_go[0],b_done[1]));
+	close(ready[1]);
+	close(contender_go[0]);
+	close(a_done[1]);
+	close(b_done[1]);
+	check(a>0&&b>0&&read(ready[0],&c,1)==1&&read(ready[0],&c,1)==1,
+		"both cgroup OOM contenders are waiting");
+	check(write(contender_go[1],"xx",2)==2,
+		"release both contenders for the hard-limit fault");
+	struct pollfd ap={.fd=a_done[0],.events=POLLIN|POLLHUP};
+	struct pollfd bp={.fd=b_done[0],.events=POLLIN|POLLHUP};
+	bool contender_a=poll(&ap,1,5000)>0&&wait_child_for(a,&status_a,5000);
+	bool contender_b=poll(&bp,1,5000)>0&&wait_child_for(b,&status_b,5000);
+	check(contender_a&&contender_b&&WIFEXITED(status_a)&&!WEXITSTATUS(status_a)&&
+		WIFEXITED(status_b)&&!WEXITSTATUS(status_b),
+		"non-victim OOM contenders retry their faults successfully");
+	if(!contender_a){
+		(void)kill(a,SIGKILL);
+		(void)waitpid(a,&status,WNOHANG);
+	}
+	if(!contender_b){
+		(void)kill(b,SIGKILL);
+		(void)waitpid(b,&status,WNOHANG);
+	}
+	/* A forked victim clones the full ktest address space; reap can take time. */
+	bool victim_dead=wait_child_for(victim,&status,MEMORY_OOM_VICTIM_REAP_MS);
+	int victim_probe=kill(victim,0),victim_probe_errno=errno;
+	bool victim_gone=!victim_dead&&victim_probe<0&&victim_probe_errno==ESRCH;
+	if(!victim_dead&&!victim_gone){
+		(void)kill(victim,SIGKILL);
+		(void)waitpid(victim,&status,WNOHANG);
+	}
+	close(victim_ready[0]);
+	close(victim_done[0]);
+	close(ready[0]);
+	close(contender_go[1]);
+	close(a_done[0]);
+	close(b_done[0]);
+}
+
+static void test_memory_invalid_fault(void){
+	char text[128];
+	int status=0;
+	pid_t child=fork();
+	if(!child){
+		if(write_file(GROUP "/cgroup.procs","0"))_exit(2);
+		sleep_ms(50);
+		*(volatile unsigned char*)(uintptr_t)0x12345000=1;
+		_exit(1);
+	}
+	check(child>0&&write_file(GROUP "/memory.max","0")==0,
+		"a zero memory.max is accepted");
+	check(read_file(GROUP "/memory.events",text,sizeof(text))>0,
+		"memory.events is readable before an invalid fault");
+	uint64_t oom=event_value(text,"oom ");
+	uint64_t kill=event_value(text,"oom_kill ");
+	check(child>0&&waitpid(child,&status,0)==child&&WIFSIGNALED(status)&&
+		WTERMSIG(status)==SIGSEGV,
+		"an unmapped fault at memory.max=0 remains an ordinary SIGSEGV");
+	check(read_file(GROUP "/memory.events",text,sizeof(text))>0&&
+		event_value(text,"oom ")==oom&&event_value(text,"oom_kill ")==kill,
+		"an invalid fault does not create OOM or OOM-kill events");
+	check(write_file(GROUP "/memory.max","max")==0,
+		"memory.max is restored after an invalid fault");
 }
 
 static int memory_swap_member(int ready,int go){
@@ -245,6 +551,7 @@ static void test_memory(void){
 		"memory.reclaim rejects negative requests");
 	check(write_file(GROUP "/memory.reclaim","18446744073709551615")<0&&errno==EINVAL,
 		"memory.reclaim rejects the unlimited sentinel");
+	test_memory_invalid_fault();
 	check(pipe(ready)==0&&pipe(go)==0,"synchronize a memory charge target");
 	child=fork();
 	if(!child)_exit(memory_member(ready[1],go[0]));
@@ -297,6 +604,21 @@ static void test_memory(void){
 		!WEXITSTATUS(status),"a file-only charge survives its writer");
 	check(write_file(GROUP "/memory.reclaim","4096")==0,
 		"memory.reclaim drops an unmapped file page");
+	check(memory_file_contents(),
+		"tmpfs file data survives an unmapped page reclaim");
+	check(pipe(ready)==0&&pipe(go)==0,
+		"synchronize a shmem cache reclaim");
+	child=fork();
+	if(!child)_exit(memory_shmem_member(ready[1],go[0]));
+	close(ready[1]);
+	close(go[0]);
+	check(child>0&&read(ready[0],buf,1)==1&&
+		write_file(GROUP "/memory.reclaim","4096")==0&&
+		write(go[1],"x",1)==1&&waitpid(child,&status,0)==child&&
+		WIFEXITED(status)&&!WEXITSTATUS(status),
+		"shmem data and owner lifetime survive file reclaim");
+	close(ready[0]);
+	close(go[1]);
 	child=fork();
 	if(!child)_exit(memory_file_member());
 	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&
@@ -304,8 +626,11 @@ static void test_memory(void){
 	check(rmdir(GROUP)==0,"a cgroup reparents residual file charges on removal");
 	(void)unlink("/tmp/ktest-memory-residual");
 	check(mkdir(GROUP,0755)==0,"a removed memory cgroup can be recreated");
+	test_memory_nested_offline();
+	test_memory_limit_race();
+	test_memory_oom_contenders();
 	check(write_file(GROUP "/memory.max","0")==0,
-		"a zero memory.max is accepted");
+		"install a zero hard limit for the final OOM fault");
 	child=fork();
 	if(!child){
 		if(write_file(GROUP "/cgroup.procs","0"))_exit(2);

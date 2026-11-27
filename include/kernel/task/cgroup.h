@@ -55,6 +55,7 @@ extern void cgroup_task_release(struct task*t);
 extern int cgroup_task_path(struct task*t,char*buf,size_t len);
 /* Referenced group a task is in, or the root. */
 extern cgroup*cgroup_task_get(struct task*t);
+extern bool cgroup_task_in(struct task*t,cgroup*root);
 /* Referenced group the current task is in, or NULL without a task. */
 extern cgroup*cgroup_current(void);
 extern cgroup*cgroup_root_get(void);
@@ -96,12 +97,19 @@ extern struct cgroup*cgroup_memory_page_group(struct page*page);
 extern void cgroup_memory_offline(struct cgroup*cg,struct cgroup*parent);
 extern size_t cgroup_memory_reclaim_file_cache(struct cgroup*cg,size_t pages);
 extern bool cgroup_memory_oom(struct cgroup*cg);
+extern int cgroup_memory_oom_result(
+	struct cgroup*cg,struct task*requester,bool*requester_killed
+);
 /* Make room before entering a fault path; returns ENOMEM at the hard limit. */
 extern int cgroup_memory_prepare(size_t bytes);
 extern void cgroup_memory_uncharge_page(struct page*page);
 extern void cgroup_memory_transfer_page(struct page*from,struct page*to);
 extern void cgroup_memory_set_file_reclaim(
 	struct page*page,bool(*reclaim)(struct page*page),void*data
+);
+extern void cgroup_memory_set_file_reclaim_ref(
+	struct page*page,bool(*reclaim)(struct page*page),void*data,
+	void(*put)(void*data)
 );
 extern void*cgroup_memory_file_data(struct page*page);
 extern bool cgroup_memory_file_reclaimable(struct page*page);

@@ -10,6 +10,8 @@
 
 #ifndef _KERNEL_SWAP_H
 #define _KERNEL_SWAP_H
+#include<stdbool.h>
+#include<stddef.h>
 #ifdef __cplusplus
 extern "C"{
 #endif
@@ -17,6 +19,16 @@ struct cgroup;
 
 #define MM_RECLAIM_FILE BIT(0)
 #define MM_RECLAIM_SWAP BIT(1)
+
+extern int mm_file_cache_store(
+	void*owner,size_t index,const void*data,struct cgroup*cg,
+	void(*owner_put)(void*)
+);
+extern bool mm_file_cache_peek(void*owner,size_t index,struct cgroup**origin);
+extern bool mm_file_cache_take(void*owner,size_t index,void*data);
+extern void mm_file_cache_discard(void*owner,size_t index);
+extern void mm_file_cache_discard_owner(void*owner);
+extern void mm_file_cache_reparent_cgroup(struct cgroup*from,struct cgroup*to);
 
 #if defined(HAVE_mm_struct)&&defined(HAVE_uintn_t)&&defined(HAVE_size_t)&&defined(HAVE_bool)
 extern size_t mm_swap_capacity(void);
