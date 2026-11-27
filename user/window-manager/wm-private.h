@@ -12,6 +12,7 @@
 #include<gui/lvgl-window.h>
 #include<gui/shell-prefs.h>
 #include<gui/tablet-shell.h>
+#include<gui/watch-shell.h>
 #include<gui/window-configuration.h>
 #include<gui/wm-client.h>
 #include<gui/wm-protocol.h>
@@ -342,6 +343,7 @@ struct wm_state{
 	/* Stored preference value before automatic output-density resolution. */
 	uint32_t configured_dpi;
 	shell_prefs prefs;
+	gui_watch_policy watch_policy;
 	gui_display_info display_info;
 	gui_fold_posture hinge_posture;
 	gui_fold_posture hinge_selection;

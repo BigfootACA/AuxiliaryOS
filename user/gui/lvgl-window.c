@@ -1925,13 +1925,19 @@ void aux_lv_window_set_disable_animations(aux_lv_window*window,bool disabled){
 }
 
 void aux_lv_window_set_refresh(aux_lv_window*window,bool enabled){
+	aux_lv_window_set_refresh_rate(window,enabled?60U:0U);
+}
+
+void aux_lv_window_set_refresh_rate(aux_lv_window*window,uint32_t hz){
 	lv_timer_t*timer;
 	if(!window||!window->display)return;
-	window->refresh_requested=enabled;
+	window->refresh_requested=hz!=0;
 	timer=lv_display_get_refr_timer(window->display);
 	if(!timer)return;
+	if(!hz){lv_timer_pause(timer);return;}
+	lv_timer_set_period(timer,1000U/hz?:1U);
 	/* Activity windows are driven by RequestFrame, never by a refresh timer. */
-	if(enabled&&!window->client.activity&&window->client.mapping)lv_timer_resume(timer);
+	if(!window->client.activity&&window->client.mapping)lv_timer_resume(timer);
 	else lv_timer_pause(timer);
 }
 

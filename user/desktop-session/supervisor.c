@@ -253,18 +253,24 @@ static size_t session_build_argv(
 		if(count==SIZE_MAX)return SIZE_MAX;
 		count=session_add_arg(arguments,capacity,count,service->wm_path);
 		if(count==SIZE_MAX)return SIZE_MAX;
-		count=session_add_arg(arguments,capacity,count,"--mode");
-		if(count==SIZE_MAX)return SIZE_MAX;
-		count=session_add_arg(arguments,capacity,count,options->mode);
-		if(count==SIZE_MAX)return SIZE_MAX;
-		count=session_add_arg(arguments,capacity,count,"--watch-shape");
-		if(count==SIZE_MAX)return SIZE_MAX;
-		count=session_add_arg(arguments,capacity,count,options->watch_shape);
-		if(count==SIZE_MAX)return SIZE_MAX;
-		count=session_add_arg(arguments,capacity,count,"--watch-input");
-		if(count==SIZE_MAX)return SIZE_MAX;
-		count=session_add_arg(arguments,capacity,count,options->watch_input);
-		if(count==SIZE_MAX)return SIZE_MAX;
+		if(options->mode_explicit){
+			count=session_add_arg(arguments,capacity,count,"--mode");
+			if(count==SIZE_MAX)return SIZE_MAX;
+			count=session_add_arg(arguments,capacity,count,options->mode);
+			if(count==SIZE_MAX)return SIZE_MAX;
+		}
+		if(options->watch_shape_explicit){
+			count=session_add_arg(arguments,capacity,count,"--watch-shape");
+			if(count==SIZE_MAX)return SIZE_MAX;
+			count=session_add_arg(arguments,capacity,count,options->watch_shape);
+			if(count==SIZE_MAX)return SIZE_MAX;
+		}
+		if(options->watch_input_explicit){
+			count=session_add_arg(arguments,capacity,count,"--watch-input");
+			if(count==SIZE_MAX)return SIZE_MAX;
+			count=session_add_arg(arguments,capacity,count,options->watch_input);
+			if(count==SIZE_MAX)return SIZE_MAX;
+		}
 		count=session_add_arg(arguments,capacity,count,"--nav");
 		if(count==SIZE_MAX)return SIZE_MAX;
 		count=session_add_arg(arguments,capacity,count,options->nav);

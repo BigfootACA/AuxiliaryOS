@@ -315,6 +315,8 @@ static int start_session(bool once,bool no_notifications,bool no_assistive){
 		add_fixture_display(&options,"7",7)<0)return -1;
 	if(add_fixture_input(&options,"/dev/input/event3",0,false)<0)return -1;
 	strcpy(options.mode,"mobile"),strcpy(options.theme,"light");
+	options.mode_explicit=true,options.watch_shape_explicit=true,
+		options.watch_input_explicit=true;
 	mock_reset();
 	if(desktop_session_init(&session,&options,&mock_process,&mock_clock,&mock)<0)return -1;
 	return desktop_session_start(&session);

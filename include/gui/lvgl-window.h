@@ -142,6 +142,7 @@ extern int aux_lv_window_set_eink_policy(aux_lv_window*window,bool enabled);
 extern void aux_lv_window_set_disable_animations(aux_lv_window*window,bool disabled);
 extern void aux_lv_window_become_default(aux_lv_window*window);
 extern void aux_lv_window_set_refresh(aux_lv_window*window,bool enabled);
+extern void aux_lv_window_set_refresh_rate(aux_lv_window*window,uint32_t hz);
 extern void aux_lv_window_set_present_interval(aux_lv_window*window,unsigned milliseconds);
 extern bool aux_lv_window_refresh_enabled(const aux_lv_window*window);
 extern int aux_lv_window_set_refresh_period(aux_lv_window*window,uint32_t period_ms);

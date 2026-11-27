@@ -144,17 +144,23 @@ static int session_parse_input_display(
 static int session_parse_mode(desktop_session_options*options,const char*text){
 	shell_prefs_mode mode;
 	if(shell_prefs_parse_mode(text,&mode)<0)return -1;
-	return session_copy(options->mode,sizeof(options->mode),text);
+	if(session_copy(options->mode,sizeof(options->mode),text)<0)return -1;
+	options->mode_explicit=true;
+	return 0;
 }
 
 static int session_parse_watch_shape(desktop_session_options*options,const char*text){
 	if(!text||(strcmp(text,"square")&&strcmp(text,"round"))){errno=EINVAL;return -1;}
-	return session_copy(options->watch_shape,sizeof(options->watch_shape),text);
+	if(session_copy(options->watch_shape,sizeof(options->watch_shape),text)<0)return -1;
+	options->watch_shape_explicit=true;
+	return 0;
 }
 
 static int session_parse_watch_input(desktop_session_options*options,const char*text){
 	if(!text||(strcmp(text,"touch")&&strcmp(text,"buttons")&&strcmp(text,"mixed"))){errno=EINVAL;return -1;}
-	return session_copy(options->watch_input,sizeof(options->watch_input),text);
+	if(session_copy(options->watch_input,sizeof(options->watch_input),text)<0)return -1;
+	options->watch_input_explicit=true;
+	return 0;
 }
 
 static int session_parse_theme(desktop_session_options*options,const char*text){

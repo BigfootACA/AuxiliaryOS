@@ -135,6 +135,8 @@
 #define SHELL_DOCK_PADDING_X shell_prefs_px(10U)
 #define SHELL_DOCK_PADDING_Y shell_prefs_px(6U)
 #define SHELL_ACTIVITY_RETRY_MS 1000U
+#define SHELL_WATCH_AMBIENT_IDLE_MS 30000U
+#define SHELL_WATCH_LOW_IDLE_MS 120000U
 #define SHELL_TRANSITION_MS 220U
 #define SHELL_SHADE_SCRIM_OPA 110
 #define SHELL_WORKAREA_RETRY_MS 250U
@@ -583,6 +585,8 @@ static shell_task_ref*shell_task_ref_attach(lv_obj_t*object,const struct wm_wind
 }
 static int shell_panel_page_tasks(int steps);
 static int shell_wait(shell_state*state,uint64_t clock_due);
+static void shell_enter_locked_ambient(shell_state*state,uint64_t ms);
+static void shell_check_idle_lock(shell_state*state,uint64_t ms);
 static void shell_build_mobile_tasks(shell_state*state);
 static uint32_t shell_taskbar_current_focus_id(
 	const shell_state*state,const struct wm_window_info*windows,size_t count
@@ -2464,15 +2468,35 @@ static int shell_watch_set_power(
 	shell_state*state,gui_watch_power_state target
 ){
 	gui_watch_power next;
-	if(!state||!state->watch_mode)return 0;
+	if(!state||(!state->watch_mode&&target!=GUI_WATCH_POWER_NORMAL))return 0;
 	if(gui_watch_power_transition(
 		&state->watch_power,target,state->width&&state->height,&next
 	)<0)return -1;
+	if(state->window){
+		aux_lv_window_set_gpu(state->window,next.gpu);
+		aux_lv_window_set_refresh_rate(state->window,next.refresh_hz);
+		if(!next.animations)lv_anim_delete_all();
+	}
 	state->watch_power=next;
-	if(state->window)aux_lv_window_set_refresh(
-		state->window,target!=GUI_WATCH_POWER_LOW
-	);
 	return 0;
+}
+
+static void shell_watch_idle_thresholds(
+	const shell_state*state,uint64_t*ambient_ms,uint64_t*low_ms
+){
+	uint64_t timeout=state->prefs.idle_lock_sec?
+		(uint64_t)state->prefs.idle_lock_sec*1000U:SHELL_WATCH_LOW_IDLE_MS;
+	*ambient_ms=state->prefs.idle_lock_sec?(timeout/2U?:1U):SHELL_WATCH_AMBIENT_IDLE_MS;
+	*low_ms=timeout;
+}
+
+static uint64_t shell_watch_next_power_deadline(const shell_state*state){
+	uint64_t ambient_ms,low_ms;
+	if(!state||!state->watch_mode||state->locked||!state->last_input_ms||
+		state->watch_power.state==GUI_WATCH_POWER_LOW)return 0;
+	shell_watch_idle_thresholds(state,&ambient_ms,&low_ms);
+	uint64_t delay=state->watch_power.state==GUI_WATCH_POWER_NORMAL?ambient_ms:low_ms;
+	return state->last_input_ms>UINT64_MAX-delay?UINT64_MAX:state->last_input_ms+delay;
 }
 
 static void shell_note_window_activity(
@@ -3053,7 +3077,8 @@ static void shell_build_watch_tasks(
 		count=visible;
 	}
 	list=lv_obj_create(workspace);
-	lv_obj_set_size(list,LV_PCT(100),LV_PCT(100));
+	lv_obj_set_size(list,LV_PCT(100),(int32_t)height);
+	lv_obj_set_pos(list,0,(int32_t)top);
 	lv_obj_set_style_bg_opa(list,LV_OPA_TRANSP,0);
 	lv_obj_set_style_border_width(list,0,0);
 	lv_obj_set_style_pad_all(list,0,0);
@@ -3095,6 +3120,21 @@ static int shell_build_watch_ui(shell_state*state,lv_obj_t*screen){
 	size_t count;
 	desktop_shell_launcher_page page;
 	if(gui_watch_layout_make(&display,&output,&layout)<0)return -1;
+	padding=shell_prefs_scale(6,state->prefs.dpi);
+	gap=shell_prefs_scale(4,state->prefs.dpi);
+	shell_filter_apps(state);
+	page=desktop_shell_launcher_page_make(
+		state->apps.filtered_count,layout.max_visible_apps,state->launcher_page
+	);
+	pager_h=page.paged?shell_prefs_scale(SHELL_MOBILE_PAGER_HEIGHT,state->prefs.dpi):0;
+	header_h=shell_prefs_scale(28U,state->prefs.dpi);
+	grid_h=layout.content.height>header_h+pager_h?
+		layout.content.height-header_h-pager_h:1U;
+	grid_width=layout.content.width>padding*2U?
+		layout.content.width-padding*2U:1U;
+	grid_height=grid_h>padding*2U?grid_h-padding*2U:1U;
+	if(gui_watch_grid_cells(&layout,grid_width,grid_height,0,gap,
+		&grid_width,&grid_height)<0)return -1;
 	state->watch_content=layout.content;
 	workspace=state->mobile_workspace;
 	if(workspace)shell_clear_children(workspace);
@@ -3106,8 +3146,6 @@ static int shell_build_watch_ui(shell_state*state,lv_obj_t*screen){
 	lv_obj_set_style_bg_color(workspace,state->theme.background,0);
 	lv_obj_set_style_bg_opa(workspace,LV_OPA_COVER,0);
 	lv_obj_set_style_border_width(workspace,0,0);
-	padding=shell_prefs_scale(6,state->prefs.dpi);
-	gap=shell_prefs_scale(4,state->prefs.dpi);
 	lv_obj_set_style_pad_all(workspace,(int32_t)padding,0);
 	/* The screen owns the one circular clip; a second clip would shrink the safe rect. */
 	lv_obj_set_style_radius(workspace,0,0);
@@ -3118,7 +3156,6 @@ static int shell_build_watch_ui(shell_state*state,lv_obj_t*screen){
 	shell_harden_chrome(workspace);
 	state->watch_notification_panel=NULL;
 	state->mobile_status=header=lv_obj_create(workspace);
-	header_h=shell_prefs_scale(28U,state->prefs.dpi);
 	lv_obj_set_size(header,LV_PCT(100),(int32_t)header_h);
 	lv_obj_align(header,LV_ALIGN_TOP_MID,0,0);
 	lv_obj_set_style_bg_opa(header,LV_OPA_TRANSP,0);
@@ -3137,20 +3174,8 @@ static int shell_build_watch_ui(shell_state*state,lv_obj_t*screen){
 		return 0;
 	}
 	if(state->watch_notification_open)return 0;
-	shell_filter_apps(state);
-	page=desktop_shell_launcher_page_make(
-		state->apps.filtered_count,layout.max_visible_apps,state->launcher_page
-	);
 	state->launcher_page=page.page;
 	state->launcher_layout=(shell_launcher_layout){.page=page};
-	pager_h=page.paged?shell_prefs_scale(SHELL_MOBILE_PAGER_HEIGHT,state->prefs.dpi):0;
-	grid_h=layout.content.height>header_h+pager_h?
-		layout.content.height-header_h-pager_h:1U;
-	grid_width=layout.content.width>padding*2U?
-		layout.content.width-padding*2U:1U;
-	grid_height=grid_h>padding*2U?grid_h-padding*2U:1U;
-	if(gui_watch_grid_cells(&layout,grid_width,grid_height,0,gap,
-		&grid_width,&grid_height)<0)return -1;
 	/* The helper returns cell dimensions; retain the parent dimensions separately. */
 	{
 		uint32_t cell_width=grid_width,cell_height=grid_height;
@@ -3253,6 +3278,11 @@ static int shell_show_lock(shell_state*state){
 	}
 	state->locked=true;
 	shell_touchpad_lock_changed(state,true);
+	if(state->watch_mode){
+		uint64_t now=shell_now_ms();
+		shell_enter_locked_ambient(state,now);
+		shell_check_idle_lock(state,now);
+	}
 	return 0;
 }
 
@@ -3515,7 +3545,7 @@ static bool shell_poll_notifications(shell_state*state){
 	return changed;
 }
 
-static void shell_refresh_mobile_workspace(shell_state*state);
+static int shell_refresh_mobile_workspace(shell_state*state);
 static void shell_refresh_desktop_launcher(shell_state*state);
 static lv_obj_t*shell_create_icon_tile(
 	shell_state*state,lv_obj_t*parent,const char*program,
@@ -4669,6 +4699,7 @@ static void shell_ensure_desktop_launcher(shell_state*state){
 		.partial_flush=state->eink_mode,
 		.eink_policy=state->eink_mode,
 		.disable_animations=state->eink_mode,
+		.activity=state->watch_mode,
 		.own_accessibility=true,
 		.event_observer=shell_observe_launcher_event,
 		.event_opaque=state,
@@ -6546,6 +6577,7 @@ static int shell_create_shade_window(shell_state*state){
 		.partial_flush=state->eink_mode,
 		.eink_policy=state->eink_mode,
 		.disable_animations=state->eink_mode,
+		.activity=state->watch_mode,
 		.start_hidden=true,
 	};
 	lv_obj_t*screen;
@@ -8156,6 +8188,7 @@ static void shell_refresh_mobile_workspace(shell_state*state){
 	else shell_hide_launch_overlay(state);
 	shell_refresh_mobile_nav(state);
 	shell_refresh_status_bar(state);
+	return 0;
 }
 
 static void shell_handheld_reset_gestures(shell_state*state){
@@ -9098,6 +9131,7 @@ static int shell_build_ui(shell_state*state){
 		shell_need_ttf_apply=false;
 	}else if(state->watch_mode){
 		if(shell_publish_watch_accessibility(state)<0)return -1;
+		shell_publish_workarea(state,true);
 	}else{
 		if(shell_publish_accessibility(state)<0)return -1;
 		shell_publish_workarea(state,true);
@@ -9868,6 +9902,14 @@ static int shell_publish_watch_accessibility(shell_state*state){
 		focus_activate,GUI_ACCESSIBILITY_ACTION_ACTIVATE,
 		DESKTOP_SHELL_PRODUCTION_COMMAND_TOGGLE_SHADE,0
 	)<0)return -1;
+	if(shell_accessibility_control(
+		state,DESKTOP_SHELL_PRODUCTION_ACCESSIBILITY_MAIN,
+		DESKTOP_SHELL_PRODUCTION_MOBILE_WORKSPACE_ID,
+		DESKTOP_SHELL_PRODUCTION_MAIN_WINDOW_ID,GUI_ACCESSIBILITY_ROLE_GROUP,
+		shell_accessibility_object_rect(state->mobile_workspace),"Workspace",NULL,NULL,
+		0,0,GUI_ACCESSIBILITY_ACTION_COUNT,
+		DESKTOP_SHELL_PRODUCTION_COMMAND_NONE,0
+	)<0)return -1;
 	if(state->watch_notification_open){
 		for(size_t index=0;index<state->notifications.count;index++){
 			uint32_t default_action=notification_default_action(
@@ -9905,12 +9947,20 @@ static int shell_publish_watch_accessibility(shell_state*state){
 		if(shell_accessibility_control(
 			state,DESKTOP_SHELL_PRODUCTION_ACCESSIBILITY_MAIN,
 			DESKTOP_SHELL_PRODUCTION_TASKS_ID,
-			DESKTOP_SHELL_PRODUCTION_MAIN_WINDOW_ID,GUI_ACCESSIBILITY_ROLE_LIST,
+			DESKTOP_SHELL_PRODUCTION_MOBILE_WORKSPACE_ID,GUI_ACCESSIBILITY_ROLE_LIST,
 			shell_accessibility_object_rect(state->mobile_workspace),"Tasks",NULL,NULL,
 			0,0,GUI_ACCESSIBILITY_ACTION_COUNT,
 			DESKTOP_SHELL_PRODUCTION_COMMAND_NONE,0
 		)<0)return -1;
 	}else{
+		if(shell_accessibility_control(
+			state,DESKTOP_SHELL_PRODUCTION_ACCESSIBILITY_MAIN,
+			DESKTOP_SHELL_PRODUCTION_MAIN_LAUNCHER_ID,
+			DESKTOP_SHELL_PRODUCTION_MOBILE_WORKSPACE_ID,GUI_ACCESSIBILITY_ROLE_LIST,
+			shell_accessibility_object_rect(state->mobile_app_grid),"Applications",NULL,NULL,
+			0,0,GUI_ACCESSIBILITY_ACTION_COUNT,
+			DESKTOP_SHELL_PRODUCTION_COMMAND_NONE,0
+		)<0)return -1;
 		for(size_t index=0;state->mobile_app_grid&&index<lv_obj_get_child_count(
 			state->mobile_app_grid);index++){
 			lv_obj_t*button=lv_obj_get_child(state->mobile_app_grid,(int32_t)index);
@@ -9928,6 +9978,19 @@ static int shell_publish_watch_accessibility(shell_state*state){
 				DESKTOP_SHELL_PRODUCTION_COMMAND_LAUNCH_APP,app_index
 			)<0)return -1;
 		}
+		if(shell_accessibility_page(
+			state,DESKTOP_SHELL_PRODUCTION_ACCESSIBILITY_MAIN,
+			DESKTOP_SHELL_PRODUCTION_MAIN_LAUNCHER_ID,
+			DESKTOP_SHELL_PRODUCTION_MAIN_LAUNCHER_PREVIOUS_ID,
+			DESKTOP_SHELL_PRODUCTION_MAIN_LAUNCHER_PAGE_ID,
+			DESKTOP_SHELL_PRODUCTION_MAIN_LAUNCHER_NEXT_ID,
+			&state->launcher_layout.page,
+			shell_accessibility_object_rect(state->mobile_app_previous),
+			shell_accessibility_object_rect(state->mobile_app_page),
+			shell_accessibility_object_rect(state->mobile_app_next),"Applications",
+			DESKTOP_SHELL_PRODUCTION_COMMAND_LAUNCHER_PREVIOUS,
+			DESKTOP_SHELL_PRODUCTION_COMMAND_LAUNCHER_NEXT
+		)<0)return -1;
 	}
 	return desktop_shell_production_accessibility_publish(
 		&state->accessibility,DESKTOP_SHELL_PRODUCTION_ACCESSIBILITY_MAIN,client
@@ -10125,6 +10188,8 @@ static int shell_reconfigure_output(shell_state*state){
 	old_notification_open=state->watch_notification_open;
 	old_shape=state->watch_shape;old_power=state->watch_power;
 	if(shell_build_ui(state)==0){
+		(void)shell_watch_set_power(state,state->watch_mode?
+			old_power.state:GUI_WATCH_POWER_NORMAL);
 		state->mobile_view=old_view;
 		state->mobile_history.count=old_depth;
 		state->watch_notification_open=old_notification_open;
@@ -10140,6 +10205,8 @@ static int shell_reconfigure_output(shell_state*state){
 	state->watch_shape=old_shape;state->watch_power=old_power;
 	shell_prefs_set_ui_dpi(state->prefs.dpi);
 	(void)shell_build_ui(state);
+	(void)shell_watch_set_power(state,old_watch_mode?
+		old_power.state:GUI_WATCH_POWER_NORMAL);
 	errno=saved;
 	return -1;
 }
@@ -10269,10 +10336,11 @@ static int shell_open(shell_state*state){
 		.partial_flush=state->eink_mode,
 		.eink_policy=state->eink_mode,
 		.disable_animations=state->eink_mode,
+		.activity=state->watch_mode,
 		/* Shown once painted, fading in: see shell_take_screen. */
 		.start_hidden=true,
 		/* Button Watch input needs LVGL's semantic focus navigation. */
-		.own_accessibility=!state->watch_mode||state->watch_buttons,
+		.own_accessibility=true,
 		.event_observer=shell_observe_window_event,
 		.event_opaque=state,
 	};
@@ -10297,6 +10365,12 @@ static int shell_open(shell_state*state){
 		state->window=NULL;
 		desktop_shell_desktop_list_clear(&state->desktops);
 		desktop_shell_desktop_list_clear(&state->desktop_scratch);
+		goto fail_saved;
+	}
+	if(state->watch_mode&&(shell_watch_set_power(state,GUI_WATCH_POWER_NORMAL)<0)){
+		saved=errno;
+		aux_lv_window_destroy(state->window);
+		state->window=NULL;
 		goto fail_saved;
 	}
 	shell_take_screen(state);
@@ -10743,6 +10817,8 @@ static int shell_wait(shell_state*state,uint64_t clock_due){
 	if(state->locked){
 		if(shell_window_ready(state->lock.window))return 0;
 		timeout=aux_lv_window_wait_limit(state->lock.window,timeout);
+		if(state->watch_mode&&state->ambient_ready)
+			shell_limit_wait(&timeout,now,state->ambient_owner.next_deadline_ms);
 	}else if(state->session_menu.active){
 		if(shell_window_ready(state->session_menu.window))return 0;
 		timeout=aux_lv_window_wait_limit(state->session_menu.window,timeout);
@@ -10776,6 +10852,8 @@ static int shell_wait(shell_state*state,uint64_t clock_due){
 		shell_limit_wait(&timeout,now,state->wallpaper_runtime.next_frame_ms);
 		if(state->wallpaper_state_watch<0)
 			shell_limit_wait(&timeout,now,state->wallpaper_watch_retry_ms);
+		if(state->watch_mode)
+			shell_limit_wait(&timeout,now,shell_watch_next_power_deadline(state));
 		if(state->prefs.lock_enabled&&state->prefs.idle_lock_sec){
 			uint64_t expiry=state->last_input_ms+(uint64_t)state->prefs.idle_lock_sec*1000U;
 			uint64_t retry=state->last_activity_query_ms+SHELL_ACTIVITY_RETRY_MS;
@@ -10998,22 +11076,23 @@ static void shell_enter_locked_ambient(shell_state*state,uint64_t ms){
 
 static void shell_check_idle_lock(shell_state*state,uint64_t ms){
 	uint64_t manager_activity_ms,timeout_ms;
-	if(state->locked||!state->prefs.idle_lock_sec)
-		return;
 	if(!state->last_input_ms){
 		state->last_input_ms=ms;
-		return;
+		if(!state->locked)return;
 	}
-	timeout_ms=(uint64_t)state->prefs.idle_lock_sec*1000ULL;
 	if(state->watch_mode){
+		uint64_t ambient_ms,low_ms;
 		gui_watch_power_state target=GUI_WATCH_POWER_NORMAL;
-		if(gui_activity_expired(ms,state->last_input_ms,timeout_ms))
+		shell_watch_idle_thresholds(state,&ambient_ms,&low_ms);
+		if(state->locked||gui_activity_expired(ms,state->last_input_ms,low_ms))
 			target=GUI_WATCH_POWER_LOW;
-		else if(gui_activity_expired(ms,state->last_input_ms,timeout_ms/2U?:1U))
+		else if(gui_activity_expired(ms,state->last_input_ms,ambient_ms))
 			target=GUI_WATCH_POWER_AMBIENT;
 		if(target!=state->watch_power.state)
 			(void)shell_watch_set_power(state,target);
 	}
+	if(state->locked||!state->prefs.idle_lock_sec)return;
+	timeout_ms=(uint64_t)state->prefs.idle_lock_sec*1000ULL;
 	if(!state->prefs.lock_enabled)return;
 	if(!gui_activity_expired(ms,state->last_input_ms,timeout_ms))return;
 	if(state->last_activity_query_ms&&!gui_activity_expired(
@@ -11032,7 +11111,7 @@ static void shell_check_idle_lock(shell_state*state,uint64_t ms){
 	if(!gui_activity_expired(ms,state->last_input_ms,timeout_ms))
 		return;
 	if(shell_show_lock(state)<0)return;
-	shell_enter_locked_ambient(state,ms);
+	if(!state->watch_mode)shell_enter_locked_ambient(state,ms);
 }
 
 static int shell_invalid_options(const char*name){
@@ -11267,8 +11346,6 @@ int desktop_shell_main(int argc,char**argv){
 		shell_main.prefs.cutout_w=cutout_prefs.cutout_w;
 		shell_main.prefs.cutout_h=cutout_prefs.cutout_h;
 	}
-	watch_shape=shell_main.prefs.watch_shape;
-	watch_input=shell_main.prefs.watch_input;
 	if(have_watch_shape)shell_main.prefs.watch_shape=watch_shape;
 	if(have_watch_input)shell_main.prefs.watch_input=watch_input;
 	shell_sync_from_prefs(&shell_main);
@@ -11900,6 +11977,27 @@ unsigned desktop_shell_touchpad_production_selftest(void){
 		transport.route_count!=1||transport.route_grabbed[0]||
 		transport.input_count<2||transport.input_value[0]!=0)
 		failures|=DESKTOP_SHELL_TOUCHPAD_TEST_IDLE_LOCK;
+	{
+		shell_state*watch=calloc(1,sizeof(*watch));
+		if(!watch)failures|=DESKTOP_SHELL_TOUCHPAD_TEST_IDLE_LOCK;
+		else{
+			watch->watch_mode=true;
+			watch->width=1,watch->height=1;
+			watch->last_input_ms=1;
+			watch->watch_power.state=GUI_WATCH_POWER_NORMAL;
+			shell_check_idle_lock(watch,1U+SHELL_WATCH_AMBIENT_IDLE_MS);
+			if(watch->locked||watch->watch_power.state!=GUI_WATCH_POWER_AMBIENT)
+				failures|=DESKTOP_SHELL_TOUCHPAD_TEST_IDLE_LOCK;
+			shell_check_idle_lock(watch,1U+SHELL_WATCH_LOW_IDLE_MS);
+			if(watch->locked||watch->watch_power.state!=GUI_WATCH_POWER_LOW)
+				failures|=DESKTOP_SHELL_TOUCHPAD_TEST_IDLE_LOCK;
+			watch->locked=true,watch->watch_power.state=GUI_WATCH_POWER_NORMAL;
+			shell_check_idle_lock(watch,2);
+			if(watch->watch_power.state!=GUI_WATCH_POWER_LOW)
+				failures|=DESKTOP_SHELL_TOUCHPAD_TEST_IDLE_LOCK;
+			free(watch);
+		}
+	}
 #endif
 
 	gui_wm_client_test_set_touchpad_hooks(NULL,NULL,NULL);

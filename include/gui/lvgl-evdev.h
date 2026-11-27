@@ -61,6 +61,8 @@ struct aux_lv_evdev{
 	int32_t gamepad_axis_neutral[ABS_MAX+1U];
 	int(*key_handler)(void*opaque,uint16_t code,int32_t value);
 	void*key_handler_opaque;
+	int(*axis_handler)(void*opaque,uint16_t code,int32_t value);
+	void*axis_handler_opaque;
 	aux_lv_evdev_event_handler_fn event_handler;
 	void*event_handler_opaque;
 };

@@ -278,6 +278,8 @@ int gui_watch_transaction_step(
 ){
 	if(!transaction){errno=EINVAL;return -1;}
 	if(!success){
+		if(transaction->step==GUI_WATCH_TXN_ROLLED_BACK||
+			transaction->step==GUI_WATCH_TXN_COMMITTED){errno=ESTALE;return -1;}
 		transaction->candidate=transaction->before;
 		transaction->step=GUI_WATCH_TXN_ROLLED_BACK;
 		transaction->committed=false;

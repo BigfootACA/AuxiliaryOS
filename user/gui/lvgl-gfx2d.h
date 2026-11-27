@@ -18,4 +18,5 @@ extern int aux_lv_gfx2d_get_stats(void*display,aux_lv_gfx2d_stats*out);
 extern int aux_lv_gfx2d_flush(void*display);
 extern bool aux_lv_gfx2d_active(void*display);
 extern void aux_lv_gfx2d_release_image(void*display,const void*data);
+extern void aux_lv_gfx2d_set_enabled(void*display,bool enabled);
 #endif

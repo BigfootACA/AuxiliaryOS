@@ -116,6 +116,7 @@ struct desktop_session_options{
 	char mode[16];
 	char watch_shape[8];
 	char watch_input[8];
+	bool mode_explicit;
 	bool watch_shape_explicit;
 	bool watch_input_explicit;
 	char theme[24];

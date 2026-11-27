@@ -935,6 +935,8 @@ void wm_note_bottom_edge(wm_state*state,int64_t global_y){
 	}
 }
 
+static int wm_target_focus_serial(wm_state*state,uint32_t id,uint64_t*serial);
+
 int wm_handle_global_key(wm_state*state,const struct window_event*event){
 	wm_frame*frame;
 	uint16_t code;
@@ -960,14 +962,16 @@ int wm_handle_global_key(wm_state*state,const struct window_event*event){
 	if(state->modal_id)return 0;
 	if(state->prefs.mode==SHELL_PREFS_MODE_WATCH&&state->shell_window_id){
 		gui_watch_focus_action action;
+		uint64_t focus_serial;
 		if(gui_watch_focus_action_for_key(
 			state->prefs.watch_input,(uint16_t)code,event->input.input_value,&action
 		)==0&&action!=GUI_WATCH_FOCUS_NONE){
+			if(wm_target_focus_serial(state,state->shell_window_id,&focus_serial)<0)return 0;
 			(void)gui_window_client_manager_inject_key(
-				&state->manager,state->shell_window_id,code,true,++state->cookie
+				&state->manager,state->shell_window_id,focus_serial,code,true,++state->cookie
 			);
 			(void)gui_window_client_manager_inject_key(
-				&state->manager,state->shell_window_id,code,false,++state->cookie
+				&state->manager,state->shell_window_id,focus_serial,code,false,++state->cookie
 			);
 			return 0;
 		}
@@ -1006,17 +1010,19 @@ int wm_handle_global_key(wm_state*state,const struct window_event*event){
 int wm_watch_route_axis(wm_state*state,const struct window_event*event){
 	gui_watch_focus_action action;
 	uint16_t code;
+	uint64_t focus_serial;
 	if(!state||!event||state->prefs.mode!=SHELL_PREFS_MODE_WATCH||
 		!state->shell_window_id)return 0;
 	if(gui_watch_focus_action_for_axis(
 		state->prefs.watch_input,(uint16_t)event->input.input_code,
 		event->input.input_value,&action
 	)<0||action==GUI_WATCH_FOCUS_NONE)return 0;
+	if(wm_target_focus_serial(state,state->shell_window_id,&focus_serial)<0)return 0;
 	code=action==GUI_WATCH_FOCUS_PREVIOUS?KEY_UP:KEY_DOWN;
 	if(gui_window_client_manager_inject_key(
-		&state->manager,state->shell_window_id,code,true,++state->cookie
+		&state->manager,state->shell_window_id,focus_serial,code,true,++state->cookie
 	)<0||gui_window_client_manager_inject_key(
-		&state->manager,state->shell_window_id,code,false,++state->cookie
+		&state->manager,state->shell_window_id,focus_serial,code,false,++state->cookie
 	)<0)return -1;
 	return 1;
 }
@@ -1155,8 +1161,22 @@ static bool wm_ime_wanted(const wm_state*state){
 
 static void wm_recompute_layout(wm_state*state){
 	gui_display_info info;
+	gui_watch_display watch_display;
 	uint32_t status,nav,gap;
 	if(!state)return;
+	state->watch_policy=(gui_watch_policy){0};
+	if(state->prefs.mode==SHELL_PREFS_MODE_WATCH){
+		watch_display=(gui_watch_display){
+			.width=state->output_width,.height=state->output_height,
+			.dpi=state->prefs.dpi,.shape=state->prefs.watch_shape,
+			.input=state->prefs.watch_input,
+		};
+		(void)gui_watch_policy_prepare(
+			&watch_display,&(gui_rect){
+				.width=state->output_width,.height=state->output_height,
+			},state->output_generation,&state->watch_policy
+		);
+	}
 	info=state->display_info;
 	info.width=state->output_width;
 	info.height=state->output_height;
@@ -1259,7 +1279,8 @@ bool wm_watch_app_fullscreen_allowed(
 	const wm_state*state,bool system_surface
 ){
 	if(!state)return false;
-	return state->prefs.mode!=SHELL_PREFS_MODE_WATCH||system_surface;
+	return state->prefs.mode!=SHELL_PREFS_MODE_WATCH||
+		(system_surface&&state->modal_id!=0);
 }
 
 int wm_watch_surface_rect(const wm_state*state,gui_rect*rect){
@@ -4565,10 +4586,13 @@ static void wm_show_next(wm_state*state){
  * A tool that draws over the whole output, such as a touch or screen test,
  * shows without a frame, at the output's origin and size, over the panels.
  */
-static int wm_show_fullscreen_window(wm_state*state,uint32_t id){
+static int wm_show_fullscreen_window(wm_state*state,uint32_t id,bool system_surface){
 	gui_window_manager_window window;
 	if(gui_window_client_manager_window(&state->manager,WINDOW_QUERY_BY_ID,0,id,0,&window)<0)
 		return -1;
+	if(state->prefs.mode==SHELL_PREFS_MODE_WATCH&&
+		!wm_watch_app_fullscreen_allowed(state,system_surface)&&
+		!wm_is_desktop_shell_surface(state,&window)){errno=EPERM;return -1;}
 	if((wm_is_shell_chrome(&window)&&window.role==WINDOW_ROLE_NONE&&
 		strcmp(window.title,"System request"))||
 		(!strcmp(window.title,"Handheld Overlay")&&window.role!=WINDOW_ROLE_SHELL)||
@@ -4668,7 +4692,7 @@ static int32_t wm_on_enter_kiosk(
 	}
 	state->kiosk_hidden_count=0;
 	wm_kiosk_hide_other_fullscreens(state,id);
-	if(wm_show_fullscreen_window(state,id)<0){
+	if(wm_show_fullscreen_window(state,id,false)<0){
 		state->kiosk_restore.valid=false;
 		return wm_bus_error(call,errno);
 	}
@@ -4752,7 +4776,7 @@ static int32_t wm_on_show_fullscreen(int bus,ipcbus_call*call,const ipcbus_messa
 		return wm_bus_error(call,errno);
 	if(wm_user_target(state,message,id,false,&window)<0)return wm_bus_error(call,errno);
 	if(message->uid&&!wm_owned_foreground(state,message,&window))return wm_bus_error(call,EPERM);
-	if(wm_show_fullscreen_window(state,id)<0)return wm_bus_error(call,errno);
+	if(wm_show_fullscreen_window(state,id,false)<0)return wm_bus_error(call,errno);
 	return 0;
 }
 
@@ -4898,14 +4922,16 @@ static int32_t wm_on_show_modal(int bus,ipcbus_call*call,const ipcbus_message*me
 		state->modal_return_id=status.focused_id;
 	if(state->lock_id&&!state->modal_id&&
 		gui_window_client_manager_set_modal(&state->manager,state->lock_id,false,++state->cookie)<0)return wm_bus_error(call,errno);
-	if(wm_show_fullscreen_window(state,id)<0||
+	uint32_t old_modal=state->modal_id;
+	if(!old_modal)state->modal_id=id;
+	if(wm_show_fullscreen_window(state,id,true)<0||
 		gui_window_client_manager_set_modal(&state->manager,id,true,++state->cookie)<0){
 		int saved=errno;
-		if(state->lock_id&&!state->modal_id)
+		state->modal_id=old_modal;
+		if(state->lock_id&&!old_modal)
 			(void)gui_window_client_manager_set_modal(&state->manager,state->lock_id,true,++state->cookie);
 		return wm_bus_error(call,saved);
 	}
-	state->modal_id=id;
 	wm_border_resize_cancel(state,state->border_drag.slot);
 	wm_gesture_abort(state);
 	return 0;
@@ -5788,7 +5814,7 @@ static void wm_prefs_saved(int bus,int watch,const ipcbus_message*message,void*u
 	wm_state*state=userdata;
 	shell_prefs old_prefs;
 	gui_watch_policy old_policy;
-	uint32_t old_status,old_nav,old_ime;
+	uint32_t old_status,old_nav,old_ime,old_configured_dpi;
 	bool old_mobile;
 	int saved;
 	(void)bus,(void)watch;
@@ -5796,17 +5822,34 @@ static void wm_prefs_saved(int bus,int watch,const ipcbus_message*message,void*u
 	old_prefs=state->prefs;old_policy=state->watch_policy;
 	old_status=state->status_h;old_nav=state->nav_h;old_ime=state->ime_h;
 	old_mobile=state->mobile_layout;
-	if(wm_state_reload_prefs(state)<0)return;
+	old_configured_dpi=state->configured_dpi;
+	if(wm_state_reload_prefs(state)<0){
+		saved=errno;
+		state->prefs=old_prefs;state->watch_policy=old_policy;
+		state->status_h=old_status;state->nav_h=old_nav;state->ime_h=old_ime;
+		state->mobile_layout=old_mobile;state->configured_dpi=old_configured_dpi;
+		shell_prefs_set_ui_dpi(state->prefs.dpi);
+		aux_m3_scheme_for(&wm_chrome_m3,state->prefs.theme);
+		wm_chrome_m3_ready=true;
+		wm_state_apply_layout(state);
+		(void)wm_gesture_apply_config(state);
+		if(state->manager.manager_claimed)(void)wm_gesture_apply_regions(state);
+		errno=saved;
+		return;
+	}
 	state->changes|=WM_CHANGE_PREFS;
 	wm_restyle_all_chrome(state);
 	if(wm_sync_all(state)<0){
 		saved=errno;
 		state->prefs=old_prefs;state->watch_policy=old_policy;
 		state->status_h=old_status;state->nav_h=old_nav;state->ime_h=old_ime;
-		state->mobile_layout=old_mobile;
+		state->mobile_layout=old_mobile;state->configured_dpi=old_configured_dpi;
 		shell_prefs_set_ui_dpi(state->prefs.dpi);
 		aux_m3_scheme_for(&wm_chrome_m3,state->prefs.theme);
 		wm_chrome_m3_ready=true;
+		wm_state_apply_layout(state);
+		(void)wm_gesture_apply_config(state);
+		if(state->manager.manager_claimed)(void)wm_gesture_apply_regions(state);
 		wm_restyle_all_chrome(state);
 		(void)wm_sync_all(state);
 		errno=saved;
