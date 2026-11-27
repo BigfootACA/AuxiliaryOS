@@ -8,6 +8,13 @@
 
 static unsigned failures;
 
+static int record_minimize(uint32_t id,void*opaque){
+	uint32_t*recorded=opaque;
+	if(!recorded||!id)return -1;
+	*recorded=id;
+	return 0;
+}
+
 static void check(bool condition,const char*message){
 	if(condition)return;
 	failures++;
@@ -74,14 +81,20 @@ int main(void){
 		)==DESKTOP_SHELL_TASKBAR_ACTIVATE,
 		"a taskbar pointer-down focus handoff still minimizes the pressed app");
 	{
-		unsigned minimize_calls=0;
-		enum desktop_shell_taskbar_action action=
-			desktop_shell_taskbar_action_for_focus(
-				&bar.items[1],windows,5,11,0
-			);
-		if(action==DESKTOP_SHELL_TASKBAR_MINIMIZE)minimize_calls++;
-		check(minimize_calls==1,
+		uint32_t minimized_id=0;
+		bool did_minimize=false;
+		check(desktop_shell_taskbar_minimize_if_pressed(
+			&bar.items[1],windows,5,11,0,record_minimize,&minimized_id,
+			&did_minimize
+		)==0&&did_minimize&&minimized_id==11,
 			"an end-to-end taskbar click invokes minimize after shell focus handoff");
+		minimized_id=0;
+		did_minimize=false;
+		check(desktop_shell_taskbar_minimize_if_pressed(
+			&bar.items[1],windows,5,11,12,record_minimize,&minimized_id,
+			&did_minimize
+		)==0&&!did_minimize&&!minimized_id,
+			"a different current focus prevents an accidental taskbar minimize");
 	}
 	strcpy(windows[1].title,"Build shell");
 	check(desktop_shell_taskbar_build(&bar,&apps,3,windows,5,2)==0&&

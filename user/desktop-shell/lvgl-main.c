@@ -2915,6 +2915,12 @@ static void shell_activate_task(lv_event_t*event){
 		fprintf(stderr,"desktop-shell: activate window %u: %s\n",id,strerror(errno));
 }
 
+static int shell_taskbar_minimize_window(uint32_t id,void*opaque){
+	shell_state*state=opaque;
+	if(!state||!id){errno=EINVAL;return -1;}
+	return gui_wm_client_minimize(state->wm_path,id);
+}
+
 static int shell_taskbar_activate_or_minimize_id(
 	shell_state*state,uint32_t id,uint32_t press_focus_id,bool press_focus_valid
 ){
@@ -2923,6 +2929,7 @@ static int shell_taskbar_activate_or_minimize_id(
 	size_t found_index=SIZE_MAX;
 	enum desktop_shell_taskbar_action action;
 	uint32_t current_focus_id;
+	bool did_minimize=false;
 	if(!state||!id){errno=EINVAL;return -1;}
 	if(shell_list_windows(state->wm_path,&windows,&count)<0)return -1;
 	for(size_t index=0;index<count;index++){
@@ -2934,14 +2941,28 @@ static int shell_taskbar_activate_or_minimize_id(
 	if(found_index==SIZE_MAX){errno=ENOENT;return -1;}
 	current_focus_id=shell_taskbar_current_focus_id(state,windows,count);
 	/* Pointer-down focus is authoritative when the shell handled the click. */
-	action=press_focus_valid?
-		desktop_shell_taskbar_action_for_focus(
+	if(press_focus_valid){
+		if(desktop_shell_taskbar_minimize_if_pressed(
 			&(desktop_shell_taskbar_item){.window_index=found_index},windows,count,
-			press_focus_id,current_focus_id
-		):desktop_shell_taskbar_action_for(
-			&(desktop_shell_taskbar_item){.window_index=found_index},windows,count,
-			state->active_window_id
-		);
+			press_focus_id,current_focus_id,shell_taskbar_minimize_window,state,
+			&did_minimize
+		)<0){
+			free(windows);
+			return -1;
+		}
+		if(did_minimize){
+			free(windows);
+			state->active_window_id=0;
+			state->active_title[0]=0;
+			state->task_page_follow_active=false;
+			shell_chrome_dirty=true;
+			return 0;
+		}
+		action=DESKTOP_SHELL_TASKBAR_ACTIVATE;
+	}else action=desktop_shell_taskbar_action_for(
+		&(desktop_shell_taskbar_item){.window_index=found_index},windows,count,
+		state->active_window_id
+	);
 	free(windows);
 	if(action==DESKTOP_SHELL_TASKBAR_MINIMIZE){
 		if(gui_wm_client_minimize(state->wm_path,id)<0)return -1;

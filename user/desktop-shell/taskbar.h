@@ -48,6 +48,8 @@ struct desktop_shell_taskbar_launches{
 	size_t count;
 };
 
+typedef int (*desktop_shell_taskbar_minimize_fn)(uint32_t id,void*opaque);
+
 extern int desktop_shell_taskbar_build(
 	desktop_shell_taskbar*bar,const desktop_shell_launcher_apps*apps,
 	size_t pinned_count,const struct wm_window_info*windows,size_t window_count,
@@ -66,6 +68,11 @@ extern enum desktop_shell_taskbar_action desktop_shell_taskbar_action_for(
 extern enum desktop_shell_taskbar_action desktop_shell_taskbar_action_for_focus(
 	const desktop_shell_taskbar_item*item,const struct wm_window_info*windows,
 	size_t window_count,uint32_t previous_focus_id,uint32_t current_focus_id
+);
+extern int desktop_shell_taskbar_minimize_if_pressed(
+	const desktop_shell_taskbar_item*item,const struct wm_window_info*windows,
+	size_t window_count,uint32_t previous_focus_id,uint32_t current_focus_id,
+	desktop_shell_taskbar_minimize_fn minimize,void*opaque,bool*did_minimize
 );
 /* Test-only fault injection for the allocation failure path. */
 extern void desktop_shell_taskbar_test_set_allocation_failure(bool enabled);

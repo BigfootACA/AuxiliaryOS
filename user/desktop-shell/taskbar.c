@@ -206,3 +206,25 @@ enum desktop_shell_taskbar_action desktop_shell_taskbar_action_for_focus(
 		return DESKTOP_SHELL_TASKBAR_MINIMIZE;
 	return DESKTOP_SHELL_TASKBAR_ACTIVATE;
 }
+
+int desktop_shell_taskbar_minimize_if_pressed(
+	const desktop_shell_taskbar_item*item,const struct wm_window_info*windows,
+	size_t window_count,uint32_t previous_focus_id,uint32_t current_focus_id,
+	desktop_shell_taskbar_minimize_fn minimize,void*opaque,bool*did_minimize
+){
+	enum desktop_shell_taskbar_action action;
+	uint32_t id;
+	if(did_minimize)*did_minimize=false;
+	action=desktop_shell_taskbar_action_for_focus(
+		item,windows,window_count,previous_focus_id,current_focus_id
+	);
+	if(action!=DESKTOP_SHELL_TASKBAR_MINIMIZE)return 0;
+	if(!item||item->window_index>=window_count||!windows||!minimize){
+		errno=EINVAL;
+		return -1;
+	}
+	id=windows[item->window_index].id;
+	if(minimize(id,opaque)<0)return -1;
+	if(did_minimize)*did_minimize=true;
+	return 0;
+}
