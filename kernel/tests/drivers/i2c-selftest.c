@@ -25,6 +25,10 @@
 #include "i2c-selftest.h"
 #include"../../drivers/connections/i2c/core/i2c-core-private.h"
 
+#ifdef CONFIG_FULL_SELFTEST
+extern int pca954x_test_busy_rollback(void);
+#endif
+
 #define DUMMY_EEPROM_ADDR  0x50
 #define DUMMY_REG_ADDR     0x2a
 #define DUMMY_SILENT_ADDR  0x60
@@ -358,12 +362,25 @@ static int i2c_selftest(void){
 		{.addr=DUMMY_EEPROM_ADDR,.flags=I2C_M_RD,.len=sizeof(read),.buf=read},
 	};
 	uint16_t word=0;
-	int r,done;
+	int r,done,failures=0;
 	if((r=i2c_dummy_register())!=0){log_error("i2c dummy register: %s",strerror(r));return r;}
 	if((r=i2c_register_driver(&dummy_client_driver))!=0&&r!=EEXIST)return r;
 	if((r=expect(d_regs->driver==&dummy_client_driver&&probe_count==1))!=0)return r;
-	if((r=test_i2c_enumerate_rollback())!=0){log_error("i2c enumerate rollback: %s",strerror(r));return r;}
-	if((r=test_i2c_rollback_failure())!=0){log_error("i2c rollback failure: %s",strerror(r));return r;}
+	#ifdef CONFIG_FULL_SELFTEST
+	if((r=pca954x_test_busy_rollback())!=0){
+		log_error("I2C pca954x busy rollback: named assertions failed");
+		failures++;
+	}
+	#endif
+	if((r=test_i2c_rollback_failure())!=0){
+		log_error("I2C busy rollback: retained adapter assertions failed");
+		failures++;
+	}
+	if((r=test_i2c_enumerate_rollback())!=0){
+		log_error("I2C enumeration rollback: named assertions failed");
+		failures++;
+	}
+	if(failures)return EIO;
 	if((r=test_i2c_bus_publish_rollback())!=0)return r;
 	if((r=i2c_smbus_write_byte_data(d_regs,0x10,5))!=0)return r;
 	if((r=i2c_smbus_read_byte_data(d_regs,0x10,&byte))!=0||byte!=5)return r?:EIO;

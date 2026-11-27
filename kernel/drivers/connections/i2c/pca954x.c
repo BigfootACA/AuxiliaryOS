@@ -252,3 +252,90 @@ static void pca954x_init(void){
 }
 
 KERNEL_CONSTRUCTOR(pca954x_init);
+
+#ifdef CONFIG_FULL_SELFTEST
+static int pca954x_test_xfer(i2c_adapter*adapter,i2c_msg*msgs,int num,int*done){
+	(void)adapter;
+	(void)msgs;
+	if(!done)return EINVAL;
+	*done=num;
+	return 0;
+}
+
+static uint32_t pca954x_test_functionality(i2c_adapter*adapter){
+	(void)adapter;
+	return I2C_FUNC_I2C;
+}
+
+int pca954x_test_busy_rollback(void){
+	static const i2c_algorithm algo={
+		.master_xfer=pca954x_test_xfer,
+		.functionality=pca954x_test_functionality,
+	};
+	uint64_t*storage;
+	fdt tree;
+	of_node bus_node={0};
+	i2c_adapter parent={.name="i2c-pca954x-test",.nr=-1,.algo=&algo};
+	i2c_client*pca;
+	i2c_client*owner;
+	i2c_adapter*child;
+	int bus,mux,channel,owned,r,child_nr=-1,failed=0;
+	storage=zalloc(sizeof(*storage)*512);
+	if(!storage)return ENOMEM;
+	tree=storage;
+	if(fdt_create_empty_tree(tree,sizeof(*storage)*512)){free(storage);return EINVAL;}
+	bus=fdt_add_subnode(tree,0,"i2c");
+	mux=fdt_add_subnode(tree,bus,"mux@70");
+	channel=fdt_add_subnode(tree,mux,"channel@0");
+	owned=fdt_add_subnode(tree,channel,"owned@40");
+	if(bus<0||mux<0||channel<0||owned<0){free(storage);return EINVAL;}
+	if(fdt_setprop_u32(tree,mux,"reg",0x70)||
+		fdt_setprop_string(tree,mux,"compatible","nxp,pca9548")||
+		fdt_setprop_u32(tree,channel,"reg",0)||
+		fdt_setprop_u32(tree,owned,"reg",0x40)){free(storage);return EINVAL;}
+	bus_node=(of_node){.fdt=tree,.node=bus};
+	parent.of_node=&bus_node;
+	if((r=i2c_add_adapter(&parent))!=0){free(storage);return r;}
+	pca=i2c_find_client(&parent,0x70);
+	child=i2c_get_adapter(parent.nr+1);
+	if(child)child_nr=child->nr;
+	owner=child?i2c_find_client(child,0x40):NULL;
+	if(child)i2c_put_adapter(child);
+	if(!pca||!child||!owner){
+		log_error("pca954x busy rollback FAIL: create mux child owner");
+		failed++;
+		goto cleanup;
+	}
+	owner->owned_users=1;
+	owner->dev=(device*)1;
+	r=i2c_unregister_client(pca);
+	if(r!=EBUSY||!pca->data){
+		log_error("pca954x busy rollback FAIL: retain mux owner on EBUSY");
+		failed++;
+	}else{
+		i2c_adapter*held=i2c_get_adapter(child_nr);
+		if(!held){
+		log_error("pca954x busy rollback FAIL: retain registered child adapter");
+		failed++;
+		}else i2c_put_adapter(held);
+	}
+	owner->owned_users=0;
+	owner->dev=NULL;
+	if(r==EBUSY){
+		r=i2c_unregister_client(pca);
+		if(r!=0){
+			log_error("pca954x busy rollback FAIL: retry child teardown");
+			failed++;
+		}else child=NULL;
+	}
+cleanup:
+	if(child&&child->registered){
+		owner=child?i2c_find_client(child,0x40):NULL;
+		if(owner)owner->owned_users=0,owner->dev=NULL;
+		if(i2c_del_adapter(child)!=0)failed++;
+	}
+	if(parent.registered&&(r=i2c_del_adapter(&parent))!=0)failed++,r=0;
+	free(storage);
+	return failed?EIO:0;
+}
+#endif

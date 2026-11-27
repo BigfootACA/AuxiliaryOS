@@ -22,6 +22,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>
+#include<kernel/task/workqueue.h>
 #include<kernel/core/driver.h>
 #include<kernel/connections/i2c.h>
 #include<kernel/core/sections.h>
@@ -65,9 +66,11 @@ typedef struct virtio_i2c{
 	i2c_adapter adapter;
 	completion complete;
 	spinlock state_lock;
+	delayed_work remove_work;
 	virtio_i2c_req*active;
 	size_t active_count;
 	size_t completed;
+	bool submit_done;
 }virtio_i2c;
 
 #ifdef CONFIG_FULL_SELFTEST
@@ -98,6 +101,37 @@ static void vi2c_stop_device(virtio_i2c*vi){
 	virtio_synchronize_interrupts(vi->vdev);
 	if(vq)virtio_queue_delete(vq);
 	vi->vq=NULL;
+}
+
+static void vi2c_remove_retry(work_struct*work){
+	virtio_i2c*vi=container_of(to_delayed_work(work),virtio_i2c,remove_work);
+	int r;
+#ifdef CONFIG_FULL_SELFTEST
+	completion*done=vi2c_remove_test_done;
+#endif
+	if(!vi->adapter.registered)goto finalize;
+	if((r=i2c_shutdown_adapter(&vi->adapter))!=0){
+		(void)schedule_delayed_work(&vi->remove_work,1);
+		return;
+	}
+finalize:
+	if(vi->vdev)vi->vdev->driver_data=NULL;
+	vi->vdev=NULL;
+	if(vi->adapter.release_pending){
+		if((r=i2c_finalize_adapter(&vi->adapter))!=0){
+			(void)schedule_delayed_work(&vi->remove_work,1);
+			return;
+		}
+	}else{
+#ifdef CONFIG_FULL_SELFTEST
+		if(done)complete(done);
+#endif
+		free(vi);
+		return;
+	}
+#ifdef CONFIG_FULL_SELFTEST
+	if(done)complete(done);
+#endif
 }
 
 static int vi2c_start_device(virtio_i2c*vi){
@@ -191,7 +225,7 @@ static bool vi2c_irq(virtio_queue*vq){
 			req->used_length=used;
 			req->done=true;
 			vi->completed++;
-			complete_now=vi->completed==vi->active_count;
+			complete_now=vi->submit_done&&vi->completed==vi->active_count;
 		}
 		spinlock_unlock_irqrestore(&vi->state_lock,flags);
 	}
@@ -229,21 +263,33 @@ static int vi2c_master_xfer(i2c_adapter*adapter,i2c_msg*msgs,int num,int*done){
 	vi->active=reqs;
 	vi->active_count=0;
 	vi->completed=0;
+	vi->submit_done=false;
 	spinlock_unlock_irqrestore(&vi->state_lock,flags);
 	completion_reinit(&vi->complete);
 	for(i=0;i<num;i++){
 		vi2c_prepare_req(&reqs[i],&msgs[i],i==num-1);
-		if(unlikely((add_error=vi2c_add_req(vi,&reqs[i],&msgs[i]))!=0))break;
+		flags=spinlock_lock_irqsave(&vi->state_lock);
+		vi->active_count=queued+1;
+		spinlock_unlock_irqrestore(&vi->state_lock,flags);
+		if(unlikely((add_error=vi2c_add_req(vi,&reqs[i],&msgs[i]))!=0)){
+			flags=spinlock_lock_irqsave(&vi->state_lock);
+			vi->active_count=queued;
+			spinlock_unlock_irqrestore(&vi->state_lock,flags);
+			break;
+		}
 		queued++;
 #ifdef CONFIG_FULL_SELFTEST
 		if(vi2c_submit_test_hook&&vi2c_submit_test_hook(vi->vdev,queued))
 			virtio_queue_kick(vi->vq);
 #endif
-		flags=spinlock_lock_irqsave(&vi->state_lock);
-		vi->active_count=queued;
-		spinlock_unlock_irqrestore(&vi->state_lock,flags);
 	}
 	if(queued){
+		flags=spinlock_lock_irqsave(&vi->state_lock);
+		vi->active_count=queued;
+		vi->submit_done=true;
+		bool complete_now=vi->completed==vi->active_count;
+		spinlock_unlock_irqrestore(&vi->state_lock,flags);
+		if(complete_now)complete(&vi->complete);
 		virtio_queue_kick(vi->vq);
 		if(unlikely((r=vi2c_wait(vi,adapter->timeout_ms))!=0)){
 			int recover=vi2c_recover(vi);
@@ -263,6 +309,7 @@ static int vi2c_master_xfer(i2c_adapter*adapter,i2c_msg*msgs,int num,int*done){
 	flags=spinlock_lock_irqsave(&vi->state_lock);
 	vi->active=NULL;
 	vi->active_count=vi->completed=0;
+	vi->submit_done=false;
 	spinlock_unlock_irqrestore(&vi->state_lock,flags);
 	free(reqs);
 	*done=completed;
@@ -294,6 +341,7 @@ static int vi2c_probe(virtio_device*vdev){
 	vdev->driver_data=vi;
 	completion_init(&vi->complete,"virtio-i2c");
 	spinlock_init(&vi->state_lock);
+	delayed_work_init(&vi->remove_work,vi2c_remove_retry);
 	if(unlikely((r=vi2c_start_device(vi))!=0))goto fail;
 	strlcpy(vi->adapter.name,"virtio-i2c",sizeof(vi->adapter.name));
 	vi->adapter.nr=-1;
@@ -333,8 +381,8 @@ static void vi2c_remove(virtio_device*vdev){
 		if(unlikely((r=i2c_shutdown_adapter(&vi->adapter))!=0)){
 			dev_warn(vdev->dev,"failed to shut down VirtIO I2C adapter: %s",strerror(r));
 			vi2c_stop_device(vi);
-			vi->vdev=NULL;
-			vdev->driver_data=NULL;
+			/* Keep the adapter owner until a later retry can finish teardown. */
+			(void)schedule_delayed_work(&vi->remove_work,1);
 			return;
 		}
 	}

@@ -21,10 +21,56 @@
 
 static bool aux_i2c_submit_hook(virtio_device*vdev,size_t queued){
 	struct aux_test_transport*t=(struct aux_test_transport*)vdev;
-	if(queued!=1)return false;
+	if(queued!=2)return false;
 	t->i2c_hold_after_first=true;
 	t->i2c_sync_irq=true;
 	return true;
+}
+
+static void aux_test_i2c_remove_lifetime(void){
+	struct aux_test_transport*t,*replacement;
+	i2c_adapter*adapter;
+	i2c_client*owner;
+	completion remove_done;
+	void*released;
+	int r;
+	t=zalloc(sizeof(*t));
+	aux_check(t!=NULL,"allocate a heap VirtIO I2C transport for removal");
+	if(!t)return;
+	aux_init(t,AUX_TEST_I2C,TEST_VIRTIO_ID_I2C,"virtio-i2c-heap-remove");
+	t->features|=BIT(0);
+	r=virtio_register_device(&t->vdev);
+	aux_check(r==0&&t->vdev.driver!=NULL,"bind heap VirtIO I2C transport");
+	adapter=virtio_i2c_get_adapter(&t->vdev);
+	owner=adapter?i2c_new_client_device(adapter,"virtio-heap-owner",0x62):NULL;
+	aux_check(adapter&&owner!=NULL,"create heap VirtIO I2C removal owner");
+	if(owner)owner->owned_users=1,owner->dev=(device*)1;
+	completion_init(&remove_done,"virtio-i2c-heap-remove-done");
+	virtio_i2c_test_set_remove_done(&remove_done);
+	r=virtio_unregister_device(&t->vdev);
+	aux_check(r==EBUSY,"refuse VirtIO I2C removal while a client owns the adapter");
+	if(r==EBUSY){
+		if(owner)owner->owned_users=0,owner->dev=NULL;
+		r=virtio_unregister_device(&t->vdev);
+		aux_check(r==0,"retry VirtIO I2C removal after the owner is released");
+		virtio_i2c_test_set_remove_done(NULL);
+		free(t);
+		return;
+	}
+	/* The pre-fix callback returned success and left a worker behind. */
+	if(owner)owner->owned_users=0,owner->dev=NULL;
+	released=t;
+	free(t);
+	replacement=zalloc(sizeof(*replacement));
+	aux_check(replacement==released,"reuse the released transport allocation");
+	if(replacement){
+		replacement->vdev.driver_data=(void*)1;
+		wait_for_completion_timeout(&remove_done,1000);
+		aux_check(replacement->vdev.driver_data==(void*)1,
+			"remove retry does not write after transport release");
+		free(replacement);
+	}
+	virtio_i2c_test_set_remove_done(NULL);
 }
 
 static void aux_test_i2c(void){
@@ -34,6 +80,7 @@ static void aux_test_i2c(void){
 	unsigned requests;
 	file*held=NULL,*missing=NULL;
 	i2c_client*remove_owner=NULL;
+	completion remove_done;
 	char path[32]={0};
 	uint8_t command[2]={0x10,0x55},read[4]={0};
 	const uint8_t block_write[]={0x33,0x03,0x11,0x22,0x33,0xc9};
@@ -118,15 +165,16 @@ static void aux_test_i2c(void){
 		aux_check(remove_owner!=NULL,"create a VirtIO I2C removal owner");
 		if(remove_owner)remove_owner->owned_users=1,remove_owner->dev=(device*)1;
 	}
-	completion remove_done;
 	completion_init(&remove_done,"virtio-i2c-remove-done");
 	virtio_i2c_test_set_remove_done(&remove_done);
-	bool remove_retained=t.vdev.driver_data!=NULL;
-	virtio_unregister_device(&t.vdev);
+	r=virtio_unregister_device(&t.vdev);
+	aux_check(r==EBUSY,
+		"refuse VirtIO I2C removal while an adapter client is owned");
 	if(remove_owner)remove_owner->owned_users=0,remove_owner->dev=NULL;
-	if(remove_retained)wait_for_completion_timeout(&remove_done,1000);
+	if(r==EBUSY)r=virtio_unregister_device(&t.vdev);
+	if(r!=EBUSY)wait_for_completion_timeout(&remove_done,1000);
 	virtio_i2c_test_set_remove_done(NULL);
-	aux_check(!t.queue_ready&&remove_retained&&t.vdev.driver_data==NULL,
+	aux_check(r==0&&!t.queue_ready&&t.vdev.driver_data==NULL,
 		"retry VirtIO I2C removal after shutdown is unblocked");
 	if(held){
 		done=-1;
@@ -138,6 +186,7 @@ static void aux_test_i2c(void){
 		if(missing)file_unref(missing);
 		file_unref(held);
 	}
+	aux_test_i2c_remove_lifetime();
 }
 
 static void aux_test_spi(void){
