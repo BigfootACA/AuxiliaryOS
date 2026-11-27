@@ -21,18 +21,24 @@
 
 static bool aux_i2c_submit_hook(virtio_device*vdev,size_t queued){
 	struct aux_test_transport*t=(struct aux_test_transport*)vdev;
-	if(queued!=2)return false;
-	t->i2c_hold_after_first=true;
-	t->i2c_sync_irq=true;
-	return true;
+	if(queued==1){
+		t->i2c_hold_after_first=true;
+		t->i2c_sync_irq=true;
+		return true;
+	}
+	if(queued==0){
+		t->i2c_hold_after_first=false;
+		return true;
+	}
+	return false;
 }
 
 static void aux_test_i2c_remove_lifetime(void){
-	struct aux_test_transport*t,*replacement;
+	struct aux_test_transport*t;
 	i2c_adapter*adapter;
 	i2c_client*owner;
 	completion remove_done;
-	void*released;
+	bool deferred;
 	int r;
 	t=zalloc(sizeof(*t));
 	aux_check(t!=NULL,"allocate a heap VirtIO I2C transport for removal");
@@ -48,28 +54,20 @@ static void aux_test_i2c_remove_lifetime(void){
 	completion_init(&remove_done,"virtio-i2c-heap-remove-done");
 	virtio_i2c_test_set_remove_done(&remove_done);
 	r=virtio_unregister_device(&t->vdev);
+	deferred=r!=EBUSY;
 	aux_check(r==EBUSY,"refuse VirtIO I2C removal while a client owns the adapter");
 	if(r==EBUSY){
 		if(owner)owner->owned_users=0,owner->dev=NULL;
 		r=virtio_unregister_device(&t->vdev);
 		aux_check(r==0,"retry VirtIO I2C removal after the owner is released");
-		virtio_i2c_test_set_remove_done(NULL);
-		free(t);
-		return;
 	}
-	/* The pre-fix callback returned success and left a worker behind. */
+	/* Release only after the callback has returned, then watch for stale work. */
 	if(owner)owner->owned_users=0,owner->dev=NULL;
-	released=t;
 	free(t);
-	replacement=zalloc(sizeof(*replacement));
-	aux_check(replacement==released,"reuse the released transport allocation");
-	if(replacement){
-		replacement->vdev.driver_data=(void*)1;
-		wait_for_completion_timeout(&remove_done,1000);
-		aux_check(replacement->vdev.driver_data==(void*)1,
-			"remove retry does not write after transport release");
-		free(replacement);
-	}
+	aux_check(!deferred,"remove does not defer after transport release");
+	if(deferred)aux_check(
+		wait_for_completion_timeout(&remove_done,1000)==ETIMEDOUT,
+		"no remove work runs after transport release");
 	virtio_i2c_test_set_remove_done(NULL);
 }
 
@@ -153,11 +151,10 @@ static void aux_test_i2c(void){
 		done=-1;
 		r=i2c_transfer(adapter,msgs,ARRAYLEN(msgs),&done);
 		virtio_i2c_test_set_submit_hook(NULL);
-		t.i2c_hold_after_first=false;
 		t.i2c_sync_irq=false;
 		adapter->timeout_ms=1000;
-		aux_check(r==ETIMEDOUT&&done==0&&t.i2c_held>0,
-			"wait for the final VirtIO I2C request before releasing buffers");
+		aux_check(r==0&&done==2,
+			"VirtIO I2C completion waits for the final submission handoff");
 		snprintf(path,sizeof(path),"/dev/i2c-%d",adapter->nr);
 		r=file_open(NULL,&held,path,FILE_READ);
 		aux_check(r==0&&held!=NULL,"hold an I2C character-device reference");

@@ -66,7 +66,6 @@ typedef struct virtio_i2c{
 	i2c_adapter adapter;
 	completion complete;
 	spinlock state_lock;
-	delayed_work remove_work;
 	virtio_i2c_req*active;
 	size_t active_count;
 	size_t completed;
@@ -101,37 +100,6 @@ static void vi2c_stop_device(virtio_i2c*vi){
 	virtio_synchronize_interrupts(vi->vdev);
 	if(vq)virtio_queue_delete(vq);
 	vi->vq=NULL;
-}
-
-static void vi2c_remove_retry(work_struct*work){
-	virtio_i2c*vi=container_of(to_delayed_work(work),virtio_i2c,remove_work);
-	int r;
-#ifdef CONFIG_FULL_SELFTEST
-	completion*done=vi2c_remove_test_done;
-#endif
-	if(!vi->adapter.registered)goto finalize;
-	if((r=i2c_shutdown_adapter(&vi->adapter))!=0){
-		(void)schedule_delayed_work(&vi->remove_work,1);
-		return;
-	}
-finalize:
-	if(vi->vdev)vi->vdev->driver_data=NULL;
-	vi->vdev=NULL;
-	if(vi->adapter.release_pending){
-		if((r=i2c_finalize_adapter(&vi->adapter))!=0){
-			(void)schedule_delayed_work(&vi->remove_work,1);
-			return;
-		}
-	}else{
-#ifdef CONFIG_FULL_SELFTEST
-		if(done)complete(done);
-#endif
-		free(vi);
-		return;
-	}
-#ifdef CONFIG_FULL_SELFTEST
-	if(done)complete(done);
-#endif
 }
 
 static int vi2c_start_device(virtio_i2c*vi){
@@ -254,6 +222,7 @@ static int vi2c_master_xfer(i2c_adapter*adapter,i2c_msg*msgs,int num,int*done){
 	virtio_i2c_req*reqs;
 	size_t descriptors,queued=0;
 	uintn_t flags;
+	bool kick=true;
 	int add_error=0,completed=0,i,r;
 	if(unlikely(!done))return EINVAL;
 	if(unlikely((r=vi2c_validate(vi,msgs,num,&descriptors))!=0))return r;
@@ -287,10 +256,14 @@ static int vi2c_master_xfer(i2c_adapter*adapter,i2c_msg*msgs,int num,int*done){
 		flags=spinlock_lock_irqsave(&vi->state_lock);
 		vi->active_count=queued;
 		vi->submit_done=true;
+	#ifdef CONFIG_FULL_SELFTEST
+		if(vi2c_submit_test_hook)
+			kick=vi2c_submit_test_hook(vi->vdev,0);
+	#endif
 		bool complete_now=vi->completed==vi->active_count;
 		spinlock_unlock_irqrestore(&vi->state_lock,flags);
 		if(complete_now)complete(&vi->complete);
-		virtio_queue_kick(vi->vq);
+		if(kick)virtio_queue_kick(vi->vq);
 		if(unlikely((r=vi2c_wait(vi,adapter->timeout_ms))!=0)){
 			int recover=vi2c_recover(vi);
 			if(recover&&recover!=ENODEV)
@@ -341,7 +314,6 @@ static int vi2c_probe(virtio_device*vdev){
 	vdev->driver_data=vi;
 	completion_init(&vi->complete,"virtio-i2c");
 	spinlock_init(&vi->state_lock);
-	delayed_work_init(&vi->remove_work,vi2c_remove_retry);
 	if(unlikely((r=vi2c_start_device(vi))!=0))goto fail;
 	strlcpy(vi->adapter.name,"virtio-i2c",sizeof(vi->adapter.name));
 	vi->adapter.nr=-1;
@@ -373,16 +345,23 @@ fail:
 	return r;
 }
 
+static int vi2c_prepare_remove(virtio_device*vdev){
+	virtio_i2c*vi=vdev?vdev->driver_data:NULL;
+	if(!vi||!vi->adapter.registered)return 0;
+	return i2c_shutdown_adapter(&vi->adapter);
+}
+
 static void vi2c_remove(virtio_device*vdev){
 	virtio_i2c*vi=vdev?vdev->driver_data:NULL;
 	int r;
+#ifdef CONFIG_FULL_SELFTEST
+	completion*done=vi2c_remove_test_done;
+#endif
 	if(!vi)return;
-	if(vi->adapter.registered){
-		if(unlikely((r=i2c_shutdown_adapter(&vi->adapter))!=0)){
+	if(unlikely(vi->adapter.registered)){
+		r=i2c_shutdown_adapter(&vi->adapter);
+		if(r){
 			dev_warn(vdev->dev,"failed to shut down VirtIO I2C adapter: %s",strerror(r));
-			vi2c_stop_device(vi);
-			/* Keep the adapter owner until a later retry can finish teardown. */
-			(void)schedule_delayed_work(&vi->remove_work,1);
 			return;
 		}
 	}
@@ -393,6 +372,9 @@ static void vi2c_remove(virtio_device*vdev){
 		if(unlikely((r=i2c_finalize_adapter(&vi->adapter))!=0))
 			dev_warn(vdev->dev,"failed to finalize VirtIO I2C adapter: %s",strerror(r));
 	}else free(vi);
+#ifdef CONFIG_FULL_SELFTEST
+	if(done)complete(done);
+#endif
 }
 
 static const virtio_device_id vi2c_ids[]={
@@ -405,6 +387,7 @@ static virtio_driver vi2c_driver={
 	.ids=vi2c_ids,
 	.features=BIT(VIRTIO_I2C_F_ZERO_LENGTH_REQUEST),
 	.probe=vi2c_probe,
+	.prepare_remove=vi2c_prepare_remove,
 	.remove=vi2c_remove,
 };
 

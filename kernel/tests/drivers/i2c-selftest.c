@@ -52,6 +52,11 @@ static int probe_count;
 static bool retry_test;
 static unsigned retry_calls,retry_delay_ms,retry_failures;
 
+static bool i2c_named_assert(bool condition,const char*name){
+	log_info("I2C_BUSY_ROLLBACK %s: %s",condition?"PASS":"FAIL",name);
+	return condition;
+}
+
 static int dummy_client_probe(i2c_client*client,const i2c_device_id*id){
 	(void)client;
 	(void)id;
@@ -269,7 +274,6 @@ static int test_i2c_rollback_failure(void){
 	fdt tree=storage;
 	of_node node={0};
 	i2c_adapter adapter={.name="i2c-rollback-failure",.nr=-1,.algo=&dummy_algo};
-	i2c_client*client;
 	char path[96];
 	uint8_t info[1024];
 	size_t info_len=0;
@@ -289,19 +293,21 @@ static int test_i2c_rollback_failure(void){
 	r=i2c_add_adapter(&adapter);
 	i2c_enumerate_test_fail_after(-1);
 	i2c_enumerate_test_hold_owner(false);
-	client=i2c_find_client(&adapter,0x40);
-	if(!client)client=i2c_find_client(&adapter,0x41);
-	if(r!=ENOMEM)failed++;
-	if(!adapter.registered)failed++;
+	if(!i2c_named_assert(r==ENOMEM,"enumeration reports the injected failure"))failed++;
+	if(!i2c_named_assert(adapter.registered,"busy rollback retains the adapter"))failed++;
 	for(i2c_client*it=clients;it;it=it->next)
 		if(it->adapter==&adapter&&it->owned_users)owned++;
-	if(!owned)failed++;
+	if(!i2c_named_assert(owned!=0,"busy rollback retains the owned child"))failed++;
 	if(snprintf(path,sizeof(path),"/kernel/i2c/%s",adapter.name)<=0)
-		failed++;
-	else if(ipcbus_kproperty_get(path,"Info",info,sizeof(info),&info_len,NULL)!=0)failed++;
+		failed++,i2c_named_assert(false,"busy rollback exposes the adapter registry");
+	else if(!i2c_named_assert(
+		ipcbus_kproperty_get(path,"Info",info,sizeof(info),&info_len,NULL)==0,
+		"busy rollback exposes the adapter registry"))failed++;
 	for(i2c_client*it=clients;it;it=it->next)
 		if(it->adapter==&adapter)it->owned_users=0,it->dev=NULL;
-	if(adapter.registered&&(r=i2c_del_adapter(&adapter))!=0)failed++;
+	if(adapter.registered&&
+		!i2c_named_assert((r=i2c_del_adapter(&adapter))==0,
+		"busy rollback retries teardown after owner release"))failed++;
 	return failed?EIO:0;
 }
 
