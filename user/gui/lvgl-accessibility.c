@@ -193,7 +193,10 @@ void aux_lv_accessibility_destroy(aux_lv_accessibility*accessibility){
 }
 
 void aux_lv_accessibility_invalidate(aux_lv_accessibility*accessibility){
-	if(accessibility)accessibility->dirty=true;
+	if(accessibility){
+		accessibility->dirty=true;
+		accessibility->published_generation=0;
+	}
 }
 
 bool aux_lv_accessibility_pending(const aux_lv_accessibility*accessibility){
