@@ -724,28 +724,35 @@ static int hash_cancel_case(void){
 	return result;
 }
 
+static int run_output_cancel_fixture(const char*output,int signal_number,
+	bool*saw_temp,bool*temp_clean);
+
 static int output_cancel_case(void){
-	char root[128],path[160];
-	bool pass=false;
+	static const int signals[]={SIGINT,SIGTERM};
+	char root[128],path[160],part[176],sidecar[176];
+	struct stat info;
+	int result=0;
 	snprintf(root,sizeof(root),"/tmp/nettools-output-cancel-%ld",(long)getpid());
 	snprintf(path,sizeof(path),"%s/result",root);
+	snprintf(part,sizeof(part),"%s.part",path);
+	snprintf(sidecar,sizeof(sidecar),"%s.etag",path);
 	rmdir(root),mkdir(root,0700);
-	for(unsigned threshold=1;threshold<32&&!pass;threshold++){
-		test_cancel_calls=0,test_cancel_after=threshold;
-		pass=run_wget_fixture(path)==130;
-		unlink(path);
-		for(unsigned number=0;number<100;number++){
-			char temporary[256];
-			snprintf(temporary,sizeof(temporary),"%s.part.%ld.%u",
-				path,(long)getpid(),number);
-			unlink(temporary);
-		}
+	for(unsigned index=0;index<sizeof(signals)/sizeof(signals[0]);index++){
+		bool saw_temp=false,temp_clean=false;
+		int status=run_output_cancel_fixture(path,signals[index],&saw_temp,
+			&temp_clean);
+		bool pass=WIFEXITED(status)&&WEXITSTATUS(status)==130&&saw_temp&&
+			temp_clean&&lstat(path,&info)<0&&lstat(part,&info)<0&&
+			lstat(sidecar,&info)<0;
+		test_check(&(struct test_result){0},pass,index?
+			"SIGTERM after output temp write leaves no published file":
+			"SIGINT after output temp write leaves no published file");
+		if(!pass)result=1;
+		unlink(path),unlink(part),unlink(sidecar);
 	}
 	test_cancel_after=0,test_cancel_calls=0;
-	test_check(&(struct test_result){0},pass,
-		"cancel at an output-copy safe point before publication");
-	unlink(path),rmdir(root);
-	return pass?0:1;
+	rmdir(root);
+	return result;
 }
 
 static int checkpoint_replace_fault_case(void){
@@ -908,6 +915,104 @@ static int run_cancel_fixture(const char*output,int signal_number,int*cancel_sta
 	while(waitpid(server,&status,0)<0&&errno==EINTR);
 	close(ready[0]);
 	return second_status;
+}
+
+static int run_output_cancel_fixture(const char*output,int signal_number,
+	bool*saw_temp,bool*temp_clean){
+	struct sockaddr_in address={.sin_family=AF_INET,
+		.sin_addr={.s_addr=htonl(INADDR_LOOPBACK)}};
+	struct pollfd waiter;
+	char url[128];
+	int ready[2],listener=-1,one=1,status=0,first_status=-1;
+	pid_t server=-1,wget=-1;
+	socklen_t length=sizeof(address);
+	if(saw_temp)*saw_temp=false;
+	if(temp_clean)*temp_clean=false;
+	if(pipe2(ready,O_CLOEXEC|O_NONBLOCK)<0)return -1;
+	if((listener=socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC,0))<0||
+		setsockopt(listener,SOL_SOCKET,SO_REUSEADDR,&one,sizeof(one))<0||
+		bind(listener,(struct sockaddr*)&address,sizeof(address))<0||
+		listen(listener,1)<0||getsockname(listener,(struct sockaddr*)&address,
+		&length)<0){
+		if(listener>=0)close(listener);
+		close(ready[0]),close(ready[1]);
+		return -1;
+	}
+	if((server=fork())<0){
+		close(listener),close(ready[0]),close(ready[1]);
+		return -1;
+	}
+	if(!server){
+		static const char first[]="HTTP/1.1 200 OK\r\nContent-Length: 10\r\n"
+			"ETag: \"output-cancel\"\r\n\r\nhello";
+		int peer=-1;
+		close(ready[0]);
+		waiter=(struct pollfd){.fd=listener,.events=POLLIN};
+		if(poll(&waiter,1,2000)>0)peer=accept4(listener,NULL,NULL,SOCK_CLOEXEC);
+		if(peer>=0){
+			char request[1024];
+			if(read_request(peer,request,sizeof(request))>0){
+				(void)write(peer,first,strlen(first));
+				(void)write(ready[1],"1",1);
+				poll(NULL,0,2000);
+			}
+			close(peer);
+		}
+		close(listener),close(ready[1]),_exit(0);
+	}
+	close(ready[1]);
+	snprintf(url,sizeof(url),"http://127.0.0.1:%u/object",ntohs(address.sin_port));
+	if((wget=fork())<0){
+		kill(server,SIGTERM),waitpid(server,NULL,0);
+		close(listener),close(ready[0]);
+		return -1;
+	}
+	if(!wget){
+		char*arguments[]={"wget","-q","-O",(char*)output,url,NULL};
+		_exit(wget_main(5,arguments));
+	}
+	close(listener);
+	waiter=(struct pollfd){.fd=ready[0],.events=POLLIN};
+	if(poll(&waiter,1,2000)>0){
+		char mark;
+		char temporary[256];
+		bool found=false;
+		(void)read(ready[0],&mark,1);
+		for(unsigned attempt=0;attempt<200&&!found;attempt++){
+			for(unsigned number=0;number<100;number++){
+				struct stat info;
+				snprintf(temporary,sizeof(temporary),"%s.part.%ld.%u",
+					output,(long)wget,number);
+				if(stat(temporary,&info)==0&&info.st_size>=5){
+					found=true;
+					break;
+				}
+			}
+			if(!found)poll(NULL,0,10);
+		}
+		if(found){
+			if(saw_temp)*saw_temp=true;
+			(void)kill(wget,signal_number);
+		}else (void)kill(wget,SIGKILL);
+	}else (void)kill(wget,SIGKILL);
+	while(waitpid(wget,&first_status,0)<0&&errno==EINTR);
+	if(temp_clean){
+		*temp_clean=true;
+		for(unsigned number=0;number<100;number++){
+			struct stat info;
+			char temporary[256];
+			snprintf(temporary,sizeof(temporary),"%s.part.%ld.%u",
+				output,(long)wget,number);
+			if(lstat(temporary,&info)==0){
+				*temp_clean=false;
+				break;
+			}
+		}
+	}
+	(void)kill(server,SIGTERM);
+	while(waitpid(server,&status,0)<0&&errno==EINTR);
+	close(ready[0]);
+	return first_status;
 }
 
 static int cancellation_signal_case(int signal_number){
