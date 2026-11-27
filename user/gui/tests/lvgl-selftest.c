@@ -1672,6 +1672,7 @@ static void mock_reset(void);
 static const struct window_accessibility_node*published_node(
 	const char*name,uint32_t role
 );
+static void dispatch_window_key(aux_lv_window*window,uint16_t code,int32_t value);
 
 static void accessibility_recycler_clicked(lv_event_t*event){
 	accessibility_recycler_fixture*fixture=lv_event_get_user_data(event);
@@ -1763,11 +1764,13 @@ static __attribute__((noinline)) void test_accessibility_recycler_rebind(void){
 	check(node!=NULL,"the initial recycler row is named in the accessibility snapshot");
 	check(state&&aux_m3_recycler_scroll_to_key(state,50,0)==0,
 		"scrolling the recycler rebinds its visible holders");
+	dispatch_window_key(window,KEY_TAB,1);
+	dispatch_window_key(window,KEY_TAB,0);
 	window_fake_accessibility_action_generation(
 		&mock,old_id,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0,old_generation
 	);
 	check(aux_lv_window_dispatch_input(window)==0&&fixture.activations==0,
-		"an old legal generation cannot activate a holder rebound to a new row");
+		"an old legal generation cannot activate a rebound holder after a non-publishing read");
 	if(state)aux_m3_recycler_destroy(state);
 	lv_obj_delete(list);
 	aux_lv_window_destroy(window);
