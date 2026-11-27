@@ -217,6 +217,11 @@ static int discover(int bus,const char*source,thermal_snapshot*snapshot,
 			goto append_status;
 		}
 		temperature=result_temperature.value,trips=result_trips.value;
+		if(ipcbus_view_type(trips)!=IPCBUS_TYPE_ARRAY){
+			retain_unavailable(status,old);
+			fprintf(stderr,"thermal-status: malformed Trips for %s\n",path);
+			goto append_status;
+		}
 		if(!integer(temperature,"error",&error)||error<INT_MIN||error>INT_MAX){
 			retain_unavailable(status,old);
 			fprintf(stderr,

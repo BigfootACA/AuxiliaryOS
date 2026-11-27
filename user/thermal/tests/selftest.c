@@ -441,6 +441,29 @@ static int write_malformed_trips(int prop){
 	return result;
 }
 
+enum malformed_trips_kind{
+	MALFORMED_TRIPS_SCALAR,
+	MALFORMED_TRIPS_STRING,
+	MALFORMED_TRIPS_MAP,
+};
+
+static int write_malformed_trips_container(int prop,
+	enum malformed_trips_kind kind){
+	ipcbus_writer writer;
+	int result;
+	ipcbus_writer_init(&writer,NULL,0);
+	if(kind==MALFORMED_TRIPS_SCALAR)ipcbus_write_int(&writer,1);
+	else if(kind==MALFORMED_TRIPS_STRING)
+		ipcbus_write_string(&writer,"not-an-array");
+	else{
+		ipcbus_write_map_begin(&writer);
+		ipcbus_write_map_end(&writer);
+	}
+	result=ipcbus_property_set_writer(prop,&writer);
+	ipcbus_writer_fini(&writer);
+	return result;
+}
+
 static int create_trips(int bus,const char*path,const char*const*types,
 	const int64_t*temperatures,const bool*tripped,size_t count){
 	int prop=ipcbus_create_property(bus,path,"Trips",IPCBUS_PROP_READONLY,
@@ -2636,6 +2659,17 @@ static void test_fail_safe_sensor_paths(void){
 		thermal_service_refresh(&service)==0&&
 		status_is_unavailable_at_level(&service,THERMAL_LEVEL_CRITICAL),
 		"a malformed trip preserves critical severity");
+	for(enum malformed_trips_kind kind=MALFORMED_TRIPS_SCALAR;
+		kind<=MALFORMED_TRIPS_MAP;kind++){
+		check(write_malformed_trips_container(source.trips,kind)==0&&
+			thermal_service_refresh(&service)==0&&
+			status_is_unavailable_at_level(&service,THERMAL_LEVEL_CRITICAL),
+			kind==MALFORMED_TRIPS_SCALAR?
+			"a scalar Trips container preserves critical severity":
+			kind==MALFORMED_TRIPS_STRING?
+			"a string Trips container preserves critical severity":
+			"an empty map Trips container preserves critical severity");
+	}
 	check(write_trips(source.trips,types,temperatures,states,2)==0&&
 		thermal_service_refresh(&service)==0&&
 		service.snapshot->level==THERMAL_LEVEL_CRITICAL&&
