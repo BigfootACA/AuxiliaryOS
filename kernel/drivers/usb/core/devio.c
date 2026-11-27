@@ -510,7 +510,8 @@ static int usbdev_ioctl(file*fo,uint64_t action,uint64_t value,mm_struct*mm,intn
 	if(unlikely(!usbdev_connected(state)))RET(ENODEV);
 	if(!usbdev_ioctl_needs_configuration_read(action))
 		return usbdev_ioctl_inner(fo,action,value,mm,result);
-	if((r=usb_device_begin_configuration_read(state->udev))!=0)return r;
+	r=usb_device_begin_configuration_read(state->udev);
+	if(r!=0)return r;
 	r=usbdev_ioctl_inner(fo,action,value,mm,result);
 	usb_device_end_configuration_read(state->udev);
 	return r;
