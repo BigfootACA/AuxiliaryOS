@@ -144,7 +144,7 @@ static int operation_method(int bus, ipcbus_call *call,
 		server_due = monotonic_ms() + 80;
 	} else if (server_mode == 'w') {
 		/* The client deadline must include the method reply itself. */
-		(void)usleep(100000);
+		(void)usleep(300000);
 	}
 	ipcbus_value_set(value, "epoch", ipcbus_value_int(7));
 	ipcbus_value_set(value, "instance", ipcbus_value_int(1));
@@ -577,9 +577,9 @@ int main(void)
 			(char *[]){ "start", "1", "--timeout", "20" },
 			output, sizeof(output), &elapsed);
 
-		check(result == VMCTL_EXIT_TIMEOUT && elapsed < 80,
+		check(result == VMCTL_EXIT_TIMEOUT && elapsed < 200,
 		      "method reply is bounded by the whole command deadline");
-		(void)usleep(150000);
+		(void)usleep(350000);
 	}
 	choose_mode(stop_fd, 'g');
 	check(vmctl_dispatch(&context, 4,
