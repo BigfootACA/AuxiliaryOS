@@ -1018,16 +1018,20 @@ static int uri_revoke(int bus,const char*uri){
 	return uri_revoke_mode(bus,uri,true);
 }
 
-static int uri_finish_task(int bus,const char*task){
+static int uri_finish_task_mode(int bus,const char*task,bool drive_server){
 	ipcbus_writer writer;
 	uri_wait_result reply={.fd=-1};
 	int error;
 	ipcbus_writer_init(&writer,NULL,0);ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer,"task");ipcbus_write_string(&writer,task);
 	ipcbus_write_map_end(&writer);
-	error=uri_call_result(bus,"FinishTask",&writer,&reply,true);
+	error=uri_call_result(bus,"FinishTask",&writer,&reply,drive_server);
 	ipcbus_writer_fini(&writer);
 	return error;
+}
+
+static int uri_finish_task(int bus,const char*task){
+	return uri_finish_task_mode(bus,task,true);
 }
 
 typedef struct uri_child_result{
@@ -1085,7 +1089,7 @@ static int uri_child_start(uri_child_session*s,int bus){
 					PORTAL_URI_DEFAULT_LIFETIME,reply.uri,sizeof(reply.uri),false);
 			}
 			if(request.operation==5)
-				reply.error=uri_finish_task(client,request.uri);
+				reply.error=uri_finish_task_mode(client,request.uri,false);
 			if(!reply.error&&fd>=0&&read(fd,reply.data,sizeof(reply.data)-1)<0)
 				reply.error=errno;
 			if(fd>=0)close(fd);
@@ -1222,8 +1226,8 @@ static void file_chooser(void){
 			"recipient app cannot re-grant a URI grant");
 		check(uri_child_action(&sibling,owner_grant.uri,2,bus).error==EACCES,
 			"same-uid sibling cannot revoke the owner's URI grant");
-		check(uri_child_action(&sibling,"child-source",5,bus).error==0,
-			"same-uid sibling FinishTask call returns without authority");
+		check(uri_child_action(&sibling,"child-source",5,bus).error==EACCES,
+			"same-uid sibling FinishTask call is denied");
 		child=uri_child_open(&sibling,owner_grant.uri,"delegated",
 			PORTAL_URI_ACCESS_READ,bus);
 		check(!child.error,"same-uid sibling FinishTask cannot revoke a target grant");
