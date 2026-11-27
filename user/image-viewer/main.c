@@ -52,6 +52,7 @@ int main(int argc,char**argv){
 	struct aux_lv_app_host host={
 		.domain="image-viewer",
 		.title=N_("Image Viewer"),
+		.application="image-viewer",
 		.build=viewer_build,
 		.event=viewer_event,
 	};

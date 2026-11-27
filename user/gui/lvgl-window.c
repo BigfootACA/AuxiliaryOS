@@ -748,6 +748,7 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 		.y=options->y,
 		.width=options->width,
 		.height=options->height,
+		.application=options->application,
 		.border_width=options->decorated?WM_BORDER_WIDTH:0,
 		.format=format,
 		.border_argb=options->decorated?WM_BORDER_INACTIVE_ARGB:0,

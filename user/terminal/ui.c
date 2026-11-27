@@ -842,6 +842,7 @@ int terminal_ui_open(terminal_ui*ui,uint32_t dpi,const gui_window_caps*caps,shel
 		.height=(uint32_t)height,
 		.dpi=dpi,
 		.title=ui->app.title,
+		.application="terminal",
 		.decorated=true,
 		.disable_keypad=true,
 		.disable_cursor=true,

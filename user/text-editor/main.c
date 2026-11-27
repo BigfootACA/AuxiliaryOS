@@ -45,6 +45,7 @@ int main(int argc,char**argv){
 	struct aux_lv_app_host host={
 		.domain="text-editor",
 		.title=N_("Text Editor"),
+		.application="text-editor",
 		.build=editor_build,
 		.event=editor_event,
 	};

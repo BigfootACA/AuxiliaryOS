@@ -2470,6 +2470,9 @@ static int32_t wm_on_list(int bus,ipcbus_call*call,const ipcbus_message*message,
 		wm_bus_int(&writer,"frame",(int64_t)window.frame);
 		ipcbus_write_key(&writer,"title");
 		ipcbus_write_stringn(&writer,window.title,strnlen(window.title,sizeof(window.title)));
+		ipcbus_write_key(&writer,"application");
+		ipcbus_write_stringn(&writer,window.application,
+			strnlen(window.application,sizeof(window.application)));
 		ipcbus_write_map_end(&writer);
 	}
 	ipcbus_write_array_end(&writer);

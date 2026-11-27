@@ -547,6 +547,7 @@ int bootmenu_ui_run(bootmenu_ui*ui){
 		.height=ui->height,
 		.dpi=ui->dpi,
 		.title=ui->app?_("Boot Manager"):"Boot Menu",
+		.application="bootmenu",
 		.decorated=ui->app,
 		.disable_cursor=ui->app,
 		/* At boot the window shows itself, faded in once painted; the app is shown with its frame. */

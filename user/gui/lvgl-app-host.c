@@ -13,6 +13,7 @@
 #include<linux/input-event-codes.h>
 #include<signal.h>
 #include<stdio.h>
+#include<stdlib.h>
 #include<string.h>
 
 static volatile int aux_lv_app_stopping;
@@ -215,6 +216,7 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 	aux_theme_pack*pack;
 	uint64_t rendered_generation=0;
 	uint32_t dpi,output_dpi=0;
+	const char*application;
 	int result=1;
 	bool window_live=false;
 	if(!host||!host->title||!host->width||!host->height||!host->build){
@@ -237,6 +239,8 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 	if(gui_window_output_dpi(host->output,&output_dpi)<0)output_dpi=0;
 	dpi=shell_prefs_resolve_dpi(dpi,output_dpi);
 	shell_prefs_set_ui_dpi(dpi);
+	application=host->application;
+	if(!application||!application[0])application=getenv("AUXILIARYOS_APPLICATION_ID");
 	create=(struct aux_lv_window_create){
 		.output=host->output,
 		.x=host->x,
@@ -245,6 +249,7 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 		.height=host->height,
 		.dpi=dpi,
 		.title=_(host->title),
+		.application=application,
 		.decorated=!host->fullscreen,
 		.fullscreen=host->fullscreen,
 		.disable_cursor=true,

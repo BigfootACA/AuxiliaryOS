@@ -230,6 +230,7 @@ int window_method_create(window_request*request){
 	uint32_t border=0,border_argb=0,opacity=UINT8_MAX;
 	int64_t x=0,y=0;
 	bool visible=false,no_input=false,no_keyboard_focus=false,uncached=false,monitor_ui=false,activity=false;
+	char application[WINDOW_APPLICATION_ID_MAX]={0};
 	window_config config;
 	window_info info;
 	window_desktop*desktop=NULL;
@@ -253,6 +254,7 @@ int window_method_create(window_request*request){
 	if((r=window_arg_bool(request,"noInput",&no_input))&&r!=ENOENT)return r;
 	if((r=window_arg_bool(request,"noKeyboardFocus",&no_keyboard_focus))&&r!=ENOENT)return r;
 	if((r=window_arg_bool(request,"monitorUi",&monitor_ui))&&r!=ENOENT)return r;
+	if((r=window_arg_string(request,"application",application,sizeof(application)))&&r!=ENOENT)return r;
 	if((r=window_format_from_value(format_value,&format))!=0)return r;
 	if(unlikely(!width||!height||opacity>UINT8_MAX||(activity&&visible)))RET(EINVAL);
 	if(client->win)RET(EBUSY);
@@ -283,6 +285,7 @@ int window_method_create(window_request*request){
 	client->win=win;
 	client->staging=staging;
 	client->uncached=uncached;
+	strlcpy(client->application,application,sizeof(client->application));
 	if((r=window_client_window_info_retry(win,&info))!=0){
 		(void)window_client_destroy_surface(client,false);
 		return r;

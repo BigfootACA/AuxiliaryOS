@@ -86,7 +86,7 @@ static bool wm_flag(ipcbus_view map,const char*key,bool*value){
 
 static int wm_window_read(ipcbus_view item,struct wm_window_info*info){
 	int64_t id,desktop,flags,pid,x,y,width,height,frame;
-	const char*title;
+	const char*title,*application;
 	size_t length;
 	if(!wm_number(item,"id",1,UINT32_MAX,&id)||!wm_number(item,"desktop",0,UINT32_MAX,&desktop)||
 		!wm_number(item,"flags",0,UINT32_MAX,&flags)||!wm_number(item,"pid",INT32_MIN,INT32_MAX,&pid)||
@@ -102,6 +102,13 @@ static int wm_window_read(ipcbus_view item,struct wm_window_info*info){
 	info->owner_pid=(int32_t)pid,info->x=x,info->y=y;
 	info->width=(uint32_t)width,info->height=(uint32_t)height,info->frame=(uint64_t)frame;
 	memcpy(info->title,title,length);
+	ipcbus_view application_view=ipcbus_view_get(item,"application");
+	application=ipcbus_view_string(application_view,&length);
+	if(application_view.at&&!application){errno=EPROTO;return -1;}
+	if(application){
+		if(length>=WINDOW_APPLICATION_ID_MAX){errno=EPROTO;return -1;}
+		memcpy(info->application,application,length);
+	}
 	return 0;
 }
 

@@ -66,6 +66,7 @@
 #define SHELL_PANEL_CLOCK_WIDTH shell_prefs_px(150U)
 #define SHELL_BATTERY_POLL_MS 10000U
 #define SHELL_WALLPAPER_POWER_POLL_MS 1000U
+#define SHELL_TASKBAR_PENDING_TIMEOUT_MS 5000U
 #define SHELL_PANEL_COMPACT_RIGHT_RESERVE shell_prefs_px(80U)
 #define SHELL_PANEL_SESSION_WIDTH shell_prefs_px(56U)
 #define SHELL_PANEL_SESSION_LEFT_GAP shell_prefs_px(8U)
@@ -299,6 +300,7 @@ typedef struct shell_state{
 	char kiosk_program[256];
 	bool kiosk_pending;
 	uint32_t kiosk_window_id;
+	desktop_shell_taskbar_launches taskbar_launches;
 	char active_title[64];
 	uint64_t task_signature;
 	bool task_signature_valid;
@@ -898,11 +900,15 @@ static int shell_taskbar_snapshot(
 	*count=shell_filter_task_windows(
 		*windows,*count,shell_active_desktop_id(state)
 	);
+	desktop_shell_taskbar_launch_reconcile(
+		&state->taskbar_launches,*windows,*count,shell_now_ms()
+	);
 	if(desktop_shell_taskbar_build(
 		bar,&state->apps,state->dock_count,*windows,*count,
 		shell_active_desktop_id(state)
 	)<0){
 		int saved=errno;
+		desktop_shell_taskbar_clear(bar);
 		free(*windows),*windows=NULL,*count=0;
 		errno=saved;
 		return -1;
@@ -2280,14 +2286,19 @@ static uint32_t shell_open_app_window(const char*program,char*title,size_t size)
 	const desktop_shell_launcher_app*app=NULL;
 	uint32_t found=0;
 	size_t count=0;
+	uint32_t desktop=shell_active_desktop_id(&shell_main);
 	for(size_t index=0;index<shell_main.apps.count&&!app;index++)
 		if(!strcmp(shell_main.apps.items[index].program,program))app=&shell_main.apps.items[index];
 	if(!app||shell_list_windows(shell_main.wm_path,&windows,&count)<0)return 0;
 	for(size_t index=0;index<count&&!found;index++){
 		const char*window_title=windows[index].title;
-		if(shell_is_shell_surface(window_title))continue;
-		if((!app->name||strcmp(window_title,app->name))&&
-		   strcmp(window_title,desktop_shell_launcher_app_title(app)))continue;
+		bool identity_match=app->id&&app->id[0]&&windows[index].application[0]&&
+			!strcmp(app->id,windows[index].application);
+		bool title_match=(!app->name||!strcmp(window_title,app->name))||
+			!strcmp(window_title,desktop_shell_launcher_app_title(app));
+		if(shell_is_shell_surface(window_title)||windows[index].desktop_id!=desktop||
+			(app->id&&app->id[0]&&windows[index].application[0]?
+				!identity_match:!title_match))continue;
 		found=windows[index].id;
 		snprintf(title,size,"%s",window_title);
 	}
@@ -2313,12 +2324,19 @@ static void shell_start_app(const char*program){
 	}
 	if(child==0){
 		char output[16];
+		const char*application=NULL;
 		int length;
 		char*arguments[]={
 			(char*)program,"--display",output,NULL,NULL,NULL,
 		};
 		length=snprintf(output,sizeof(output),"%u",shell_main.output);
 		if(length<0||(size_t)length>=sizeof(output))_exit(127);
+		for(size_t index=0;index<shell_main.apps.count;index++)
+			if(!strcmp(shell_main.apps.items[index].program,program)){
+				application=shell_main.apps.items[index].id;
+				break;
+			}
+		if(application&&setenv("AUXILIARYOS_APPLICATION_ID",application,1)<0)_exit(127);
 		if(!strncmp(program,"/bin/pkgd pkg ",14)){
 			char*line=strdup(program),*word,*save,*args[8];
 			size_t count=0;
@@ -2339,6 +2357,10 @@ static void shell_start_app(const char*program){
 	}
 	fprintf(stdout,"desktop-shell: launch %s pid %d\n",program,(int)child);
 	shell_main.launch_pid=child;
+	desktop_shell_taskbar_launch_add(
+		&shell_main.taskbar_launches,program,child,
+		shell_now_ms()+SHELL_TASKBAR_PENDING_TIMEOUT_MS
+	);
 	if(shell_main.ui_mode==SHELL_MODE_MOBILE){
 		/* The search that found it is done with the keyboard; an app that types asks again. */
 		(void)gui_wm_client_ime_hide(shell_main.wm_path);
@@ -2393,6 +2415,8 @@ static void shell_launch_taskbar(lv_event_t*event){
 	if(!program)return;
 	open=shell_open_app_window(program,title,sizeof(title));
 	if(open&&shell_activate_task_id(open,title)==0)return;
+	if(desktop_shell_taskbar_launch_pending(
+		&shell_main.taskbar_launches,program,shell_now_ms()))return;
 	shell_start_app(program);
 }
 
@@ -2409,7 +2433,10 @@ static int shell_panel_page_tasks(int steps){
 	struct wm_window_info*windows=NULL;
 	shell_taskbar_layout layout;
 	size_t count=0,page;
-	if(shell_taskbar_snapshot(&shell_main,&bar,&windows,&count)<0)return -1;
+	if(shell_taskbar_snapshot(&shell_main,&bar,&windows,&count)<0){
+		desktop_shell_taskbar_clear(&bar);
+		return -1;
+	}
 	layout=shell_taskbar_layout_make(shell_main.width,bar.count,shell_main.task_page);
 	desktop_shell_taskbar_clear(&bar);
 	free(windows);
@@ -2884,8 +2911,26 @@ static void shell_activate_task(lv_event_t*event){
 }
 
 static int shell_taskbar_activate_or_minimize_id(shell_state*state,uint32_t id){
+	struct wm_window_info*windows=NULL;
+	size_t count=0;
+	size_t found_index=SIZE_MAX;
+	enum desktop_shell_taskbar_action action;
 	if(!state||!id){errno=EINVAL;return -1;}
-	if(state->active_window_id==id){
+	if(shell_list_windows(state->wm_path,&windows,&count)<0)return -1;
+	for(size_t index=0;index<count;index++){
+		struct wm_window_info*window=&windows[index];
+		if(window->id!=id||window->desktop_id!=shell_active_desktop_id(state))continue;
+		found_index=index;
+		break;
+	}
+	if(found_index==SIZE_MAX){errno=ENOENT;return -1;}
+	/* The click may race a focus change; only a fresh focused list permits minimize. */
+	action=desktop_shell_taskbar_action_for(
+		&(desktop_shell_taskbar_item){.window_index=found_index},windows,count,
+		state->active_window_id
+	);
+	free(windows);
+	if(action==DESKTOP_SHELL_TASKBAR_MINIMIZE){
 		if(gui_wm_client_minimize(state->wm_path,id)<0)return -1;
 		state->active_window_id=0;
 		state->active_title[0]=0;
@@ -6903,6 +6948,9 @@ int desktop_shell_main(int argc,char**argv){
 			pid_t child;
 			int status;
 			while((child=waitpid(-1,&status,WNOHANG))>0){
+				desktop_shell_taskbar_launch_reap(
+					&shell_main.taskbar_launches,child
+				);
 				if(WIFSIGNALED(status))
 					fprintf(stderr,"desktop-shell: pid %d killed by signal %d\n",(int)child,WTERMSIG(status));
 				else if(WIFEXITED(status)&&WEXITSTATUS(status))

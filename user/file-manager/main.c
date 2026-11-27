@@ -43,6 +43,7 @@ int main(int argc,char**argv){
 	struct aux_lv_app_host host={
 		.domain="file-manager",
 		.title=N_("Files"),
+		.application="file-manager",
 		.build=files_build,
 		.event=files_event,
 		.back=files_back_step,

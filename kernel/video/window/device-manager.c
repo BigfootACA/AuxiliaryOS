@@ -358,6 +358,7 @@ int window_method_manager_window(window_request*request){
 		window_reply_int(request,"pid",target->owner_pid);
 		window_reply_uint(request,"uid",target->owner_uid);
 		window_reply_uint(request,"gid",target->owner_gid);
+		window_reply_string(request,"application",target->application);
 		window_reply_int(request,"x",info.config.x);
 		window_reply_int(request,"y",info.config.y);
 		window_reply_int(request,"z",info.z);

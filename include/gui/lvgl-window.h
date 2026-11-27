@@ -36,6 +36,7 @@ struct aux_lv_window_create{
 	uint32_t height;
 	uint32_t dpi;
 	const char*title;
+	const char*application;
 	bool decorated;
 	bool fullscreen;
 	bool disable_keypad;

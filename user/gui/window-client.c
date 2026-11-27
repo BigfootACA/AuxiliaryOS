@@ -1137,6 +1137,10 @@ int gui_window_client_create(
 	gui_window_arg_int(&args,"width",options->width);
 	gui_window_arg_int(&args,"height",options->height);
 	gui_window_arg_int(&args,"format",options->format);
+	if(options->application&&options->application[0]){
+		ipcbus_write_key(&args,"application");
+		ipcbus_write_string(&args,options->application);
+	}
 	gui_window_arg_int(&args,"x",options->x);
 	gui_window_arg_int(&args,"y",options->y);
 	gui_window_arg_int(&args,"desktop",options->desktop_id);
@@ -2096,6 +2100,7 @@ int gui_window_client_manager_status(
 static bool gui_window_parse_manager_window(ipcbus_view value,void*result){
 	gui_window_manager_window*window=result;
 	ipcbus_view probe=ipcbus_view_get(value,"uiProbe");
+	ipcbus_view application=ipcbus_view_get(value,"application");
 	bool visible,focused,manager,opaque=false,no_input=false;
 	uint32_t activity=0;
 	if(!gui_window_get_u32(value,"index",&window->index)||
@@ -2128,6 +2133,8 @@ static bool gui_window_parse_manager_window(ipcbus_view value,void*result){
 	if(ipcbus_view_get(value,"activityAck").at&&
 		!gui_window_get_uint(value,"activityAck",UINT64_MAX,&window->activity_ack))return false;
 	window->activity=activity;
+	if(application.at&&!gui_window_get_string(value,"application",
+		window->application,sizeof(window->application)))return false;
 	window->flags=(visible?WINDOW_STATE_VISIBLE:0)|(focused?WINDOW_STATE_FOCUSED:0)|
 		(manager?WINDOW_STATE_MANAGER:0)|(opaque?WINDOW_STATE_OPAQUE:0)|(no_input?WINDOW_STATE_NO_INPUT:0);
 	if(probe.at){

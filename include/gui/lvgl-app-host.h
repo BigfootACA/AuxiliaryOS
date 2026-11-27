@@ -52,6 +52,8 @@ struct aux_lv_app_host{
 	/* The program's gettext domain, and its title as written in its catalog. */
 	const char*domain;
 	const char*title;
+	/* Stable desktop-entry identity copied into the WM window list. */
+	const char*application;
 	bool once;
 	/* The whole output with no frame, as a test pattern takes it; width and height give its size. */
 	bool fullscreen;

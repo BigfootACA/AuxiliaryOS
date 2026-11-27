@@ -160,6 +160,7 @@ struct window_client{
 	uint8_t*activity_history;
 	bool uncached;
 	char title[WINDOW_TITLE_MAX];
+	char application[WINDOW_APPLICATION_ID_MAX];
 	bool event_overflow;
 	bool event_frame_lost;
 	bool event_lost;

@@ -11,7 +11,7 @@
  * The window manager of display N, on IPCBUS at WM_BUS_PREFIX "N":
  *
  *   List {system?}             [{id, desktop, flags, pid, x, y, width,
- *                              height, z, frame, title}, ...]
+ *                              height, z, frame, title, application}, ...]
  *                              system includes transient windows (root only)
  *   Activate, Close, Minimize, ToggleMaximize, SnapLeft, SnapRight {id}
  *   SetTransient {id, parent, modal}
@@ -88,6 +88,8 @@ struct wm_window_info{
 	uint32_t height;
 	uint64_t frame;
 	char title[WINDOW_TITLE_MAX];
+	/* Stable desktop-entry identity; empty for legacy or non-application windows. */
+	char application[WINDOW_APPLICATION_ID_MAX];
 };
 
 /*

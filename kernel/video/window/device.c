@@ -719,6 +719,7 @@ void window_client_init(window_client*client,window_device*windowdev){
 	client->ui_budget_ns=0;
 	client->ui_state=WINDOW_UI_PROBE_IDLE;
 	strlcpy(client->title,"application",sizeof(client->title));
+	client->application[0]=0;
 }
 
 /* The bus that opened a client closed: the client goes with it. */

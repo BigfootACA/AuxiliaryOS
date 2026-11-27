@@ -94,6 +94,8 @@ struct gui_window_create_options{
 	uint32_t flags;
 	bool monitor_ui;
 	uint32_t id;
+	/* Stable application identity; optional for older clients. */
+	const char*application;
 	uint32_t desktop_id;
 	int64_t x;
 	int64_t y;
@@ -200,6 +202,7 @@ struct gui_window_manager_window{
 	uint32_t activity_client;
 	uint64_t activity_revision,activity_ack;
 	char title[WINDOW_TITLE_MAX];
+	char application[WINDOW_APPLICATION_ID_MAX];
 	gui_window_ui_probe ui_probe;
 	bool ui_probe_valid;
 };
