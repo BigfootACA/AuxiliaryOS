@@ -283,19 +283,19 @@ int pca954x_test_busy_rollback(void){
 	storage=zalloc(sizeof(*storage)*512);
 	if(!storage)return ENOMEM;
 	tree=storage;
-	if(fdt_create_empty_tree(tree,sizeof(*storage)*512)){free(storage);return EINVAL;}
+	if(fdt_create_empty_tree(tree,sizeof(*storage)*512)){log_error("pca954x busy rollback FAIL: create FDT");free(storage);return EINVAL;}
 	bus=fdt_add_subnode(tree,0,"i2c");
 	mux=fdt_add_subnode(tree,bus,"mux@70");
 	channel=fdt_add_subnode(tree,mux,"channel@0");
 	owned=fdt_add_subnode(tree,channel,"owned@40");
-	if(bus<0||mux<0||channel<0||owned<0){free(storage);return EINVAL;}
+	if(bus<0||mux<0||channel<0||owned<0){log_error("pca954x busy rollback FAIL: create mux nodes");free(storage);return EINVAL;}
 	if(fdt_setprop_u32(tree,mux,"reg",0x70)||
 		fdt_setprop_string(tree,mux,"compatible","nxp,pca9548")||
 		fdt_setprop_u32(tree,channel,"reg",0)||
-		fdt_setprop_u32(tree,owned,"reg",0x40)){free(storage);return EINVAL;}
+		fdt_setprop_u32(tree,owned,"reg",0x40)){log_error("pca954x busy rollback FAIL: set mux properties");free(storage);return EINVAL;}
 	bus_node=(of_node){.fdt=tree,.node=bus};
 	parent.of_node=&bus_node;
-	if((r=i2c_add_adapter(&parent))!=0){free(storage);return r;}
+	if((r=i2c_add_adapter(&parent))!=0){log_error("pca954x busy rollback FAIL: add parent adapter");free(storage);return r;}
 	pca=i2c_find_client(&parent,0x70);
 	child=i2c_get_adapter(parent.nr+1);
 	if(child)child_nr=child->nr;
