@@ -67,7 +67,11 @@ static int ufs_pci_probe(pci_dev*pdev,const struct pci_device_id*id){
 	return 0;
 fail:
 	r=ufs_pci_probe_cleanup(pdev,q,r);
-	if(pci_get_drvdata(pdev))return r;
+	if(pci_get_drvdata(pdev)){
+		/* A failed cleanup is a bound, retryable probe state. */
+		dev_warn(q->dev,"UFS probe retained for cleanup retry: %s",strerror(r));
+		return 0;
+	}
 disable:
 	pci_clear_master(pdev);
 	pci_disable_device(pdev);

@@ -3,8 +3,59 @@
 #include "../../drivers/soc/qcom/ice/qcom-ice.h"
 #include<kernel/storage/ufs-readonly.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/pci/pci.h>
+#include"../../drivers/pci/pci-internal.h"
 
 static device ufs_release_test_dma;
+static device ufs_pci_test_dma;
+static uint8_t ufs_pci_test_registers[0x1000];
+
+static uint64_t ufs_pci_test_resource_len(const pci_dev*dev,unsigned bar){
+	(void)dev,(void)bar;
+	return sizeof(ufs_pci_test_registers);
+}
+
+static int ufs_pci_test_enable(pci_dev*dev){(void)dev;return 0;}
+static void ufs_pci_test_set_master(pci_dev*dev){(void)dev;}
+static void ufs_pci_test_clear_master(pci_dev*dev){(void)dev;}
+static void ufs_pci_test_disable(pci_dev*dev){(void)dev;}
+static void*ufs_pci_test_iomap(pci_dev*dev,unsigned bar){
+	(void)dev,(void)bar;
+	return ufs_pci_test_registers;
+}
+static device*ufs_pci_test_dma_device(const pci_dev*dev){return dev?dev->dev:NULL;}
+
+#define pci_resource_len ufs_pci_test_resource_len
+#define pci_enable_device ufs_pci_test_enable
+#define pci_set_master ufs_pci_test_set_master
+#define pci_clear_master ufs_pci_test_clear_master
+#define pci_disable_device ufs_pci_test_disable
+#define pci_iomap ufs_pci_test_iomap
+#define pci_dma_device ufs_pci_test_dma_device
+#define ufs_pci_probe_cleanup ufs_pci_test_probe_cleanup
+#define ufs_pci_probe ufs_pci_test_probe
+#define ufs_pci_quiesce ufs_pci_test_quiesce
+#define ufs_pci_remove ufs_pci_test_remove
+#define ufs_pci_ids ufs_pci_test_ids
+#define ufs_pci_driver ufs_pci_test_driver
+#undef REGISTER_PCI_DRIVER
+#define REGISTER_PCI_DRIVER(_driver)
+#include"../../drivers/storage/ufs/ufs-pci.c"
+#undef REGISTER_PCI_DRIVER
+#undef ufs_pci_driver
+#undef ufs_pci_ids
+#undef ufs_pci_remove
+#undef ufs_pci_quiesce
+#undef ufs_pci_probe
+#undef ufs_pci_probe_cleanup
+#undef pci_dma_device
+#undef pci_iomap
+#undef pci_disable_device
+#undef pci_clear_master
+#undef pci_set_master
+#undef pci_enable_device
+#undef pci_resource_len
+
 static uint8_t ufs_test_descriptors[QCOM_UFS_DESC_SIZE] __attribute__((aligned(1024)));
 static qcom_ufs_utrd ufs_test_mcq_sq[QCOM_UFS_MCQ_DEPTH] __attribute__((aligned(128)));
 static qcom_ufs_cqe ufs_test_mcq_cq[QCOM_UFS_MCQ_DEPTH] __attribute__((aligned(128)));
@@ -56,6 +107,44 @@ static void ufs_test_put_be16(uint8_t*destination,uint16_t value){
 static void ufs_test_put_be32(uint8_t*destination,uint32_t value){
 	value=ufs_be32(value);
 	memcpy(destination,&value,sizeof(value));
+}
+
+static int ufs_pci_probe_behavior_test(void){
+	pci_dev pdev={0};
+	pci_driver driver={0};
+	qcom_ufs*q;
+	int r;
+	(void)&ufs_pci_test_driver;
+	memzero(&ufs_pci_test_dma,sizeof(ufs_pci_test_dma));
+	memzero(ufs_pci_test_registers,sizeof(ufs_pci_test_registers));
+	strlcpy(ufs_pci_test_dma.id,"ufs-pci-behavior",sizeof(ufs_pci_test_dma.id));
+	pdev.dev=&ufs_pci_test_dma;
+	mmio_write32(ufs_pci_test_registers+UFS_REG_CAPABILITIES,0);
+	mmio_write32(ufs_pci_test_registers+UFS_REG_UTRL_DOORBELL,BIT(0));
+	r=ufs_pci_test_probe(&pdev,NULL);
+	q=pci_get_drvdata(&pdev);
+	if(r||!q||!dma_device_has_mappings(&ufs_pci_test_dma)){
+		log_error("FAIL: PCI probe did not retain a UFS binding with live DMA: r=%d q=%p",r,q);
+		if(q)free(q),pci_set_drvdata(&pdev,NULL);
+		return EIO;
+	}
+	driver.quiesce=ufs_pci_test_quiesce;
+	pdev.driver=&driver;
+	r=pci_quiesce_bound_device(&pdev);
+	if(r!=ETIMEDOUT||pci_get_drvdata(&pdev)!=q||
+		!dma_device_has_mappings(&ufs_pci_test_dma)){
+		log_error("FAIL: PCI quiesce dropped live UFS DMA or binding: r=%d",r);
+		mmio_write32(ufs_pci_test_registers+UFS_REG_UTRL_DOORBELL,0);
+		(void)ufs_pci_test_remove(&pdev);
+		return EIO;
+	}
+	mmio_write32(ufs_pci_test_registers+UFS_REG_UTRL_DOORBELL,0);
+	ufs_pci_test_remove(&pdev);
+	if(pci_get_drvdata(&pdev)||dma_device_has_mappings(&ufs_pci_test_dma)){
+		log_error("FAIL: UFS PCI retry did not release retained DMA");
+		return EIO;
+	}
+	return 0;
 }
 
 static int ufs_qcom_protocol_selftest(void){
@@ -777,27 +866,8 @@ static int ufs_qcom_protocol_selftest(void){
 		      !q.crypto_profile.initialized,
 		      "a retried UFS release completes the interrupted cleanup");
 	}
-	{
-		pci_dev pdev={0};
-		device dev={0};
-		qcom_ufs*probe=zalloc(sizeof(*probe));
-		qcom_ice ice={.provider=true,.ready=true,.users=1};
-		int cleanup;
-		spinlock_init(&ice.lock);
-		probe->dev=&dev;
-		probe->ice=&ice,probe->crypto_initialized=true;
-		check(!blk_crypto_profile_init(&probe->crypto_profile,1),
-		      "allocate the PCI probe cleanup profile");
-		probe->crypto_profile.active_users=1;
-		pci_set_drvdata(&pdev,probe);
-		cleanup=ufs_pci_probe_cleanup(&pdev,probe,ENODEV);
-		check(cleanup==EBUSY&&pci_get_drvdata(&pdev)==probe,
-		      "retain a PCI UFS controller when probe cleanup is incomplete");
-		probe->crypto_profile.active_users=0;
-		check(ufs_pci_probe_cleanup(&pdev,probe,ENODEV)==ENODEV&&
-		      !pci_get_drvdata(&pdev),
-		      "retry PCI UFS probe cleanup before freeing the controller");
-	}
+	check(!ufs_pci_probe_behavior_test(),
+		"retain a PCI UFS binding when probe cleanup must be retried");
 
 	unsigned key=0,asc=0,ascq=0;
 	memzero(command.sense,sizeof(command.sense));

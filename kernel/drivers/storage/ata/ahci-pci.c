@@ -150,6 +150,7 @@ static int ahci_probe(pci_dev*pdev,const struct pci_device_id*id){
 	}
 	h->host->hostdata=h,h->host->max_id=AHCI_MAX_PORTS,h->host->max_lun=1;
 	h->host->max_sectors=AHCI_BOUNCE_SIZE/BLOCK_SECTOR_SIZE;
+	pci_set_drvdata(pdev,h);
 	pci_set_master(pdev);
 	if((r=ahci_register_irq(h))!=0)goto ports;
 	for(unsigned i=0;i<AHCI_MAX_PORTS;i++){
@@ -173,23 +174,20 @@ static int ahci_probe(pci_dev*pdev,const struct pci_device_id*id){
 		goto ports;
 	}
 	if(unlikely((r=scsi_add_host(h->host,NULL))!=0))goto ports;
-	pci_set_drvdata(pdev,h);
 	if((r=scsi_scan_host(h->host))!=0)
 		log_warn("%s SCSI scan completed with error: %s",pdev->name,strerror(r));
 	if(unlikely(!h->host->device_count)){
 		r=ENODEV;
-		goto remove_host;
+		goto ports;
 	}
 	log_info("%s: AHCI, %u command slots, %u active ports%s",pdev->name,h->slots,online,h->supports_64bit?", 64-bit DMA":"");
 	return 0;
-remove_host:
-	pci_set_drvdata(pdev,NULL);
-	WARN_ON(scsi_remove_host(h->host)!=0);
 ports:
 	return ahci_probe_cleanup(pdev,h,r);
 disable:
 	pci_clear_master(pdev),pci_disable_device(pdev);
 fail:
+	pci_set_drvdata(pdev,NULL);
 	free(h);
 	return r;
 }
@@ -237,9 +235,7 @@ int ahci_hba_quiesce(ahci_hba*h){
 
 static int ahci_quiesce(pci_dev*pdev){
 	ahci_hba*h=pci_get_drvdata(pdev);
-	int r=ahci_hba_quiesce(h);
-	if(!r)pci_clear_master(pdev);
-	return r;
+	return ahci_hba_quiesce(h);
 }
 
 static const struct pci_device_id ahci_ids[]={
