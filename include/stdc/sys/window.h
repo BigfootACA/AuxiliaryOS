@@ -169,7 +169,6 @@ static inline bool window_activity_accepts_input(enum window_activity_state stat
 #define WINDOW_EVENT_MANAGER_CLAIM_RELEASED 0x47U
 #define WINDOW_EVENT_COMMIT_DONE            0x48U
 #define WINDOW_EVENT_FIRMWARE_RETIRED       0x49U
-<<<<<<< HEAD
 #define WINDOW_EVENT_MANAGER_ACTIVITY_ACK   0x4aU
 #define WINDOW_EVENT_GESTURE                 0x4cU
 
@@ -216,7 +215,7 @@ static inline bool window_activity_accepts_input(enum window_activity_state stat
 /* A frame opportunity reports a new clock generation instead of a grant. */
 #define WINDOW_EVENT_FRAME_CLOCK_CHANGED UINT32_C(0x00000040)
 /* A retained candidate was passed to the application after the manager deadline. */
-#define WINDOW_EVENT_GESTURE_REPLAY UINT32_C(0x00000080)
+#define WINDOW_EVENT_GESTURE_REPLAY UINT32_C(0x00000200)
 
 /* Capabilities used by the window manager's layout chooser. */
 #define WINDOW_WINDOW_CAPABILITY_RESIZE UINT32_C(0x00000001)
@@ -225,6 +224,22 @@ static inline bool window_activity_accepts_input(enum window_activity_state stat
 /* A commit requests an output-wide full refresh. */
 #define WINDOW_EVENT_COMMIT_FULL UINT32_C(0x00000080)
 #define WINDOW_EVENT_COMMIT_FAILED UINT32_C(0x00000100)
+static_assert(
+	(WINDOW_EVENT_OVERFLOW|WINDOW_EVENT_HAS_SOURCE|WINDOW_EVENT_HAS_TARGET|
+		WINDOW_EVENT_GLOBAL|WINDOW_EVENT_CONFIGURE_BUFFER_CHANGED|
+		WINDOW_EVENT_FRAME_LOST|WINDOW_EVENT_FRAME_CLOCK_CHANGED|
+		WINDOW_EVENT_COMMIT_FULL|WINDOW_EVENT_COMMIT_FAILED|
+		WINDOW_EVENT_GESTURE_REPLAY) == UINT32_C(0x000003ff),
+	"window event flag bits must be distinct"
+);
+
+/* A retained candidate was passed to the application after the manager deadline. */
+#define WINDOW_EVENT_GESTURE_REPLAY UINT32_C(0x00000080)
+
+/* Capabilities used by the window manager's layout chooser. */
+#define WINDOW_WINDOW_CAPABILITY_RESIZE UINT32_C(0x00000001)
+#define WINDOW_WINDOW_CAPABILITY_SPLIT  UINT32_C(0x00000002)
+#define WINDOW_WINDOW_CAPABILITY_FLOAT  UINT32_C(0x00000004)
 
 #define WINDOW_MANAGER_CLAIMED UINT32_C(0x00000001)
 #define WINDOW_MANAGER_POINTER UINT32_C(0x00000002)

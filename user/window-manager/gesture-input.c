@@ -510,6 +510,8 @@ int wm_gesture_split_windows(wm_state*state){
 	half=state->output_width/2U; height=state->output_height-state->status_h-bottom;
 	if(half<160U||height<160U)return 0;
 	ids[0]=focused.id; ids[1]=candidate.id;
+	confirm=extra->layout_pending==1U&&extra->layout_pending_ids[0]==ids[0]&&
+		extra->layout_pending_ids[1]==ids[1];
 	borders[0]=focused.border_width; borders[1]=candidate.border_width;
 	saved[0]=(wm_frame_geometry){focused.x,focused.y,focused.width,focused.height};
 	saved[1]=(wm_frame_geometry){candidate.x,candidate.y,candidate.width,candidate.height};
