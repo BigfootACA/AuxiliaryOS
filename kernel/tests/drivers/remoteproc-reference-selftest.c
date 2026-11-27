@@ -437,7 +437,18 @@ static __attribute__((noinline)) void stop_failure_test(unsigned*passed,unsigned
 				terminal_fixture.stop_calls==3U,
 				"reject boot while stop resources remain retained",
 				passed,failed);
+			stop_check(terminal.handoff.offline(&terminal.handoff)==EBUSY&&
+				remoteproc_get_state(&terminal)==REMOTEPROC_FAILED&&
+				terminal.resources_retained&&terminal_fixture.started&&
+				terminal_fixture.stop_calls==4U,
+				"handoff retries a terminal stop instead of declaring offline",
+				passed,failed);
 			terminal_fixture.stop_fail=false;
+			stop_check(!terminal.handoff.offline(&terminal.handoff)&&
+				remoteproc_get_state(&terminal)==REMOTEPROC_OFFLINE&&
+				!terminal.resources_retained&&!terminal.handoff_resume,
+				"handoff completes the recovered stop without resuming a failed processor",
+				passed,failed);
 			stop_check(!remoteproc_shutdown(&terminal)&&
 				!remoteproc_unregister(&terminal),
 				"recover and remove after terminal stop failure",passed,failed);

@@ -909,19 +909,20 @@ static int remoteproc_handoff_offline(device_handoff_offline*hook){
 	if((r=mutex_lock(&rproc->operation_lock))!=0)return r;
 	rproc->handoff_resume=false;
 	state=remoteproc_get_state(rproc);
-	if(state==REMOTEPROC_FAILED){
+	if(state==REMOTEPROC_FAILED&&!rproc->resources_retained){
 		r=remoteproc_failed_handoff_locked(rproc);
 		mutex_unlock(&rproc->operation_lock);
 		return r;
 	}
 	if(state!=REMOTEPROC_RUNNING&&state!=REMOTEPROC_CRASHED&&
-	   state!=REMOTEPROC_STOPPING&&state!=REMOTEPROC_LOADING){
+	   state!=REMOTEPROC_STOPPING&&state!=REMOTEPROC_LOADING&&
+	   !(state==REMOTEPROC_FAILED&&rproc->resources_retained)){
 		mutex_unlock(&rproc->operation_lock);
 		return 0;
 	}
 	if((r=remoteproc_shutdown_locked(rproc,true))==0){
 		/* A boot in progress finishes before shutdown takes the lock. */
-		rproc->handoff_resume=state!=REMOTEPROC_CRASHED;
+		rproc->handoff_resume=state!=REMOTEPROC_CRASHED&&state!=REMOTEPROC_FAILED;
 		dev_info(rproc->dev,"remote processor %s is offline for the handoff",rproc->name);
 	}
 	mutex_unlock(&rproc->operation_lock);
