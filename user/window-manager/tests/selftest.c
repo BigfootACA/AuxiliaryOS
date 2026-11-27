@@ -6,6 +6,7 @@
 #include<errno.h>
 #include<limits.h>
 #include<linux/input-event-codes.h>
+#include<linux/posix_acl_xattr.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
@@ -1437,6 +1438,8 @@ static void test_configuration_retry_path(void){
 	uid_t object_uid;
 	gid_t object_gid;
 	mode_t object_mode;
+	uint8_t acl[posix_acl_xattr_size(8)];
+	size_t acl_length=sizeof(acl);
 	state.output=0;
 	state.bus=owner=ipcbus_create();
 	state.prefs.dpi=160;
@@ -1446,7 +1449,8 @@ static void test_configuration_retry_path(void){
 		"window manager publishes the initial configuration");
 	if(owner<0||state.configuration_count!=1)goto out;
 	check(ipcbus_get_perm(state.configurations[0].bus.property,&object_uid,
-		&object_gid,&object_mode,NULL,NULL)==0&&object_mode==0440,
+		&object_gid,&object_mode,acl,&acl_length)==0&&
+		(object_mode&0400)&&acl_length==posix_acl_xattr_size(6),
 		"window configuration objects use the owner and shell ACL mask");
 	check(state.configurations[0].bus.current.content_height==480&&
 		state.configurations[0].bus.current.height_dp==480,
