@@ -156,6 +156,8 @@ struct window_seat_source{
 	input_event_data touchpad_change;
 	input_event_data dial_change;
 	int64_t dial_steps;
+	int absolute_dial_value;
+	bool absolute_dial_seen;
 	window_seat_axis vertical_axis;
 	window_seat_axis horizontal_axis;
 	int64_t relative_x;

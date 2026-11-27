@@ -100,6 +100,7 @@ static bool window_input_match(input_dev*source,void*data){
 		input_test_capability(source,EV_KEY,BTN_LEFT)||
 		input_test_capability(source,EV_REL,REL_X)||
 		input_test_capability(source,EV_REL,REL_DIAL)||
+		input_test_capability(source,EV_ABS,ABS_RUDDER)||
 		input_test_capability(source,EV_ABS,ABS_X)||
 		input_test_capability(source,EV_ABS,ABS_MT_POSITION_X);
 }
@@ -130,7 +131,8 @@ static void window_input_source_init(window_input_source*source,input_dev*device
 	source->relative=source->pointer&&
 		(input_test_capability(device,EV_REL,REL_X)||input_test_capability(device,EV_REL,REL_Y));
 	source->keyboard=window_input_is_keyboard(device,source->direct,source->pointer);
-	source->dial=input_test_capability(device,EV_REL,REL_DIAL);
+	source->dial=input_test_capability(device,EV_REL,REL_DIAL)||
+		input_test_capability(device,EV_ABS,ABS_RUDDER);
 	source->used=true;
 	window_input_source_count++;
 	window_input_generation++;

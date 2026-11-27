@@ -1350,6 +1350,8 @@ static void window_seat_dial_flush_locked(
 ){
 	window_seat_event event;
 	if(!source->dial_steps)return;
+	source->dial_change.type=EV_REL;
+	source->dial_change.code=REL_DIAL;
 	source->dial_change.value=window_seat_axis_value(source->dial_steps);
 	source->dial_steps=0;
 	if(!seat->keyboard_focus_valid)return;
@@ -1682,6 +1684,7 @@ static void window_seat_source_reset_locked(
 	}
 	window_seat_source_buttons_reset_locked(seat,source,input,batch);
 	source->dial_steps=0;
+	source->absolute_dial_seen=false;
 	if(source->gamepad&&seat->keyboard_focus_valid){
 		if(!input)input=&reset;
 		event=window_seat_event_create(seat,WINDOW_SEAT_EVENT_GAMEPAD,source->device,input);
@@ -1708,6 +1711,27 @@ static int window_seat_route_abs_locked(
 	window_seat*seat,window_seat_source*source,
 	const input_event_data*input,window_seat_batch*batch
 ){
+	if(input->code==ABS_RUDDER&&input_test_capability(source->device,EV_ABS,ABS_RUDDER)){
+		input_absinfo*info=&source->device->absinfo[ABS_RUDDER];
+		int64_t delta;
+		int64_t range;
+		if(!source->absolute_dial_seen){
+			source->absolute_dial_value=input->value;
+			source->absolute_dial_seen=true;
+			return 0;
+		}
+		delta=(int64_t)input->value-source->absolute_dial_value;
+		range=(int64_t)info->maximum-(int64_t)info->minimum+1;
+		if(range>1){
+			int64_t half=range/2;
+			if(delta>half)delta-=range;
+			else if(delta<-half)delta+=range;
+		}
+		source->absolute_dial_value=input->value;
+		source->dial_steps=window_seat_add_saturated(source->dial_steps,delta);
+		source->dial_change=*input;
+		return 0;
+	}
 	if(source->direct){
 		if(source->multitouch&&input->code==ABS_MT_SLOT){
 			if(input->value<0||input->value>=(int)ARRAY_SIZE(source->touches))RET(ERANGE);

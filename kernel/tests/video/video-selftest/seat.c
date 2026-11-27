@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"video-selftest-private.h"
+#include"../../../drivers/interaction/input/hid/hid.h"
 #include"../../../ipc/ipcbus/ipcbus-private.h"
 #include"../../../video/window/device-private.h"
 #include"../../../video/window/seat-private.h"
@@ -182,6 +183,73 @@ static int window_seat_test_input(
 	return window_seat_route_input(seat,source,&event);
 }
 
+static int window_seat_test_hid_report(
+	window_seat*seat,hid_device*hid,const uint8_t*report,
+	window_seat_test_state*state
+){
+	input_event_data*events=malloc(INPUT_EVENT_QUEUE_LEN*sizeof(*events));
+	size_t count;
+	int r=hidinput_report(hid,(uint8_t*)report,1);
+	if(!events)return ENOMEM;
+	if(r){free(events);return r;}
+	count=input_fetch_events(&hid->input,events,INPUT_EVENT_QUEUE_LEN);
+	for(size_t index=0;index<count;index++){
+		r=window_seat_route_input(seat,&hid->input,&events[index]);
+		if(r){free(events);return r;}
+	}
+	free(events);
+	(void)state;
+	return 0;
+}
+
+static bool window_seat_test_hid_absolute(
+	window_seat*seat,window_seat_test_state*state
+){
+	static const uint8_t descriptor[]={
+		0x05,0x01,0x09,0x02,0xa1,0x01,
+		0x09,0x37,0x15,0x00,0x25,0x7f,0x75,0x08,0x95,0x01,0x81,0x02,
+		0xc0,
+	};
+	static const uint8_t first[]={127};
+	static const uint8_t wrapped[]={0};
+	usb_hcd hcd={0};
+	usb_bus bus={.hcd=&hcd};
+	usb_device udev={.bus=&bus};
+	usb_interface interface={.udev=&udev};
+	hid_device*hid=calloc(1,sizeof(*hid));
+	bool seated=false,ok=false;
+	int r;
+	if(unlikely(!hid))return false;
+	hid->interface=&interface;
+	strncpy(hid->name,"window-hid-absolute-dial-test",sizeof(hid->name)-1U);
+	strncpy(hid->phys,"selftest/window-hid-dial",sizeof(hid->phys)-1U);
+	r=hid_parse_report(hid,descriptor,sizeof(descriptor));
+	if(!r)r=hidinput_connect(hid);
+	if(!r&&!input_test_capability(&hid->input,EV_ABS,ABS_RUDDER))r=EIO;
+	if(!r)r=window_seat_add_input(seat,&hid->input),seated=!r;
+	if(!r){
+		window_seat_test_reset(state);
+		r=window_seat_test_hid_report(seat,hid,first,state);
+		if(!r&&state->count)r=EIO;
+	}
+	if(!r){
+		window_seat_test_reset(state);
+		r=window_seat_test_hid_report(seat,hid,wrapped,state);
+		if(!r&&!(state->count==1&&
+			state->events[0].type==WINDOW_SEAT_EVENT_ROTARY&&
+			state->events[0].input.type==EV_REL&&
+			state->events[0].input.code==REL_DIAL&&
+			state->events[0].input.value==1&&
+			state->events[0].target.config.id==602))r=EIO;
+	}
+	ok=!r;
+	if(seated)(void)window_seat_remove_input(seat,&hid->input);
+	hidinput_disconnect(hid);
+	hid_release_reports(hid);
+	free(hid);
+	return ok;
+}
+
 void test_window_seat_routing(void){
 	static const window_config shell_config = {
 		.id = 606, .width = 12, .height = 8, .format = FORMAT_RGB888,
@@ -328,6 +396,7 @@ void test_window_seat_routing(void){
 		input_set_capability(second_mouse,EV_REL,REL_X)==0&&
 		input_set_capability(second_mouse,EV_REL,REL_Y)==0&&
 		input_set_capability(second_mouse,EV_REL,REL_DIAL)==0&&
+		input_set_abs_params(second_mouse,ABS_RUDDER,0,127,0,0,0)==0&&
 		input_set_capability(second_mouse,EV_KEY,BTN_LEFT)==0&&
 		input_set_capability(keyboard,EV_KEY,KEY_A)==0&&
 		input_set_capability(gamepad,EV_KEY,BTN_SOUTH)==0&&
@@ -497,6 +566,36 @@ void test_window_seat_routing(void){
 		routed->count==1&&routed->events[0].type==WINDOW_SEAT_EVENT_ROTARY&&
 		routed->events[0].target.config.id==602,
 		"a pointer-class device dial still follows keyboard focus"
+	);
+	window_seat_test_reset(routed);
+	check(
+		window_seat_test_input(seat,second_mouse,routed,EV_ABS,ABS_RUDDER,127)==0&&
+		window_seat_test_input(seat,second_mouse,routed,EV_SYN,SYN_REPORT,0)==0&&
+		routed->count==0,
+		"the first absolute Dial sample establishes a baseline without a rotary event"
+	);
+	window_seat_test_reset(routed);
+	check(
+		window_seat_test_input(seat,second_mouse,routed,EV_ABS,ABS_RUDDER,0)==0&&
+		window_seat_test_input(seat,second_mouse,routed,EV_SYN,SYN_REPORT,0)==0&&
+		routed->count==1&&routed->events[0].type==WINDOW_SEAT_EVENT_ROTARY&&
+		routed->events[0].input.type==EV_REL&&
+		routed->events[0].input.code==REL_DIAL&&
+		routed->events[0].input.value==1&&
+		routed->events[0].target.config.id==602,
+		"an absolute Dial wrap from max to zero becomes one focused rotary step"
+	);
+	window_seat_test_reset(routed);
+	check(
+		window_seat_test_input(seat,second_mouse,routed,EV_ABS,ABS_RUDDER,127)==0&&
+		window_seat_test_input(seat,second_mouse,routed,EV_SYN,SYN_REPORT,0)==0&&
+		routed->count==1&&routed->events[0].input.value==-1,
+		"an absolute Dial reverse wrap produces a negative rotary step"
+	);
+	window_seat_test_reset(routed);
+	check(
+		window_seat_test_hid_absolute(seat,routed),
+		"an absolute HID Dial descriptor reaches the focused window as rotary steps"
 	);
 	window_seat_test_reset(routed);
 	check(
