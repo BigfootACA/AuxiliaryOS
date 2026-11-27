@@ -350,7 +350,7 @@ int hci_stop_discovery_sync(struct hci_dev*hdev){
 int hci_unregister_dev(struct hci_dev*hdev){
 	int r;
 	if(!hdev||!hdev->registered)return EINVAL;
-	if((r=rfkill_unregister(&hdev->radio)))return r;
+	if(hdev->radio.registered&&(r=rfkill_unregister(&hdev->radio)))return r;
 	uintn_t flags=spinlock_lock_irqsave(&hdev->lock);
 	hdev->unregistering=true;
 	spinlock_unlock_irqrestore(&hdev->lock,flags);

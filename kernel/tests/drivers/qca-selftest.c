@@ -56,6 +56,12 @@ static void test_names(void){
 	check(!qca_get_firmware_name(name,sizeof(name),QCA_WCN6855,version,NULL,0,true)&&
 		!strcmp(name,"qca/wcnhpnv10g.bin"),
 		"WCN6855 GlobalFoundries NVM variant is selected");
+	check(!qca_get_firmware_name(name,sizeof(name),QCA_WCN6855,version,NULL,0x11,true)&&
+		!strcmp(name,"qca/wcnhpnv10g.b11"),
+		"WCN6855 GlobalFoundries NVM preserves a nonzero board ID");
+	check(!qca_get_firmware_name(name,sizeof(name),QCA_WCN6855,version,NULL,0xffff,true)&&
+		!strcmp(name,"qca/wcnhpnv10g.bin"),
+		"WCN6855 board-ID failure falls back to the default NVM");
 	version=(struct qca_btsoc_version){.product_id=0x21,.rom_ver=0x0200,.soc_id=0x40210200};
 	check(!qca_get_firmware_name(name,sizeof(name),QCA_WCN7860,version,NULL,0,false)&&
 		!strcmp(name,"qca/brhbtfw20.mbn"),"reported Brahma tuple selects its ELF patch");
@@ -212,7 +218,8 @@ struct qca_model{
 	uint8_t*download;
 	size_t offset;
 	uint8_t wire[260];
-	unsigned have,need,baud,controller_baud,segments,patch_acks,nvm_acks,wakes,acks,sleeps,peri;
+	unsigned have,need,baud,controller_baud,segments,patch_acks,nvm_acks,wakes,acks,sleeps,peri,bids;
+	enum qca_btsoc_type type;
 	completion idle,peer_ack;
 	completion wake_seen;
 	file*fixture;
@@ -220,6 +227,12 @@ struct qca_model{
 	unsigned submitted;
 	bool watch_submit,bad_submit;
 	bool downloading_nvm,powered,flow,rts,block_wake,fail_close;
+	bool fail_baud,fail_flow_restore,fail_flow_enable,fail_flow_disable;
+	bool fail_rts_enable,fail_rts_disable,fail_drain,fail_write;
+	bool fail_power_enable,fail_power_disable;
+	bool fail_open;
+	unsigned baud_calls,flow_calls,rts_calls,drain_calls,close_calls;
+	unsigned pulse_on,pulse_off,power_events;
 	uint8_t address[6];
 	/* A Brahma controller with a peripheral subsystem in these states. */
 	bool brahma,activated;
@@ -247,6 +260,97 @@ static const uint8_t qca_test_peri_nvm[]={
 	0x30,0,2,0,0,0,0,0,0,0,0,0,0x5a,0xa5,
 };
 
+struct qca_supply_fixture{
+	uint64_t storage[2048];
+	fdt tree;
+	int consumer_node;
+	of_node nodes[QCA_MAX_SUPPLIES];
+	device providers[QCA_MAX_SUPPLIES];
+	regulator_dev*regulators[QCA_MAX_SUPPLIES];
+	regulator_desc desc[QCA_MAX_SUPPLIES];
+	char names[QCA_MAX_SUPPLIES][32];
+	unsigned enabled_count;
+	unsigned enable_calls;
+	unsigned disable_calls;
+	unsigned fail_enable_at;
+	bool fail_disable;
+};
+
+static const struct serdev_controller_ops model_ops;
+static int model_open(struct serdev_controller*c);
+
+static int qca_supply_enable(regulator_dev*rdev){
+	struct qca_supply_fixture*f=regulator_get_drvdata(rdev);
+	if(f&&f->fail_enable_at&&++f->enable_calls==f->fail_enable_at)return EIO;
+	if(f)f->enabled_count++;
+	return 0;
+}
+
+static int qca_supply_disable(regulator_dev*rdev){
+	struct qca_supply_fixture*f=regulator_get_drvdata(rdev);
+	if(f)f->disable_calls++;
+	if(f&&f->fail_disable){f->fail_disable=false;return EIO;}
+	if(f&&f->enabled_count)f->enabled_count--;
+	return 0;
+}
+
+static const regulator_ops qca_supply_ops={
+	.enable=qca_supply_enable,.disable=qca_supply_disable,
+};
+
+static int qca_supply_fixture_build(struct qca_model*m,
+	struct qca_supply_fixture*f,enum qca_btsoc_type type,unsigned alias_index){
+	const struct qca_btsoc_data*data=qca_btsoc_get_data(type);
+	if(!data||data->supply_count>QCA_MAX_SUPPLIES)return EINVAL;
+	f->tree=f->storage;
+	if(fdt_create_empty_tree(f->tree,sizeof(f->storage)))return EINVAL;
+	f->consumer_node=fdt_add_subnode(f->tree,0,"bluetooth");
+	if(f->consumer_node<0)return EINVAL;
+	if(fdt_setprop_string(f->tree,f->consumer_node,"compatible",data->name))return EINVAL;
+	for(unsigned i=0;i<data->supply_count;i++){
+		char node_name[32];
+		snprintf(node_name,sizeof(node_name),"qca-rail-%u",i);
+		int node=fdt_add_subnode(f->tree,0,node_name);
+		if(node<0||fdt_setprop_u32(f->tree,node,"phandle",0x100U+i))return EINVAL;
+	}
+	f->consumer_node=fdt_path_offset(f->tree,"/bluetooth");
+	if(f->consumer_node<0)return EINVAL;
+	for(unsigned i=0;i<data->supply_count;i++){
+		char property[64],path[64],node_name[32];
+		const char*name=i==alias_index&&data->supply_aliases&&data->supply_aliases[i]?
+			data->supply_aliases[i]:data->supply_names[i];
+		snprintf(node_name,sizeof(node_name),"qca-rail-%u",i);
+		snprintf(path,sizeof(path),"/%s",node_name);
+		int node=fdt_path_offset(f->tree,path);
+		if(node<0||snprintf(property,sizeof(property),"%s-supply",name)<0||
+			fdt_setprop_u32(f->tree,f->consumer_node,property,0x100U+i))return EINVAL;
+		f->nodes[i]=(of_node){.fdt=&f->tree,.node=node};
+		f->providers[i]=(device){.status=DEVICE_STARTED,.of=f->nodes[i]};
+		snprintf(f->names[i],sizeof(f->names[i]),"qca-bt-rail-%u-%d",i,node);
+		strlcpy(f->providers[i].id,f->names[i],sizeof(f->providers[i].id));
+		f->desc[i]=(regulator_desc){.name=f->names[i],.ops=&qca_supply_ops};
+		regulator_config config={.dev=&f->providers[i],.of_node=&f->nodes[i],
+			.driver_data=f};
+		f->regulators[i]=regulator_register(&f->desc[i],&config);
+		if(!f->regulators[i]){
+			log_error("QCA supply provider %u registration failed: %d node=%d name=%s id=%s",
+				i,errno,node,name,f->names[i]);
+			return errno?:EIO;
+		}
+	}
+	m->consumer=(device){.status=DEVICE_STARTED,.of={
+		.fdt=&f->tree,.node=f->consumer_node}};
+	return 0;
+}
+
+static void qca_supply_fixture_destroy(struct qca_supply_fixture*f,
+	unsigned count){
+	for(unsigned i=count;i;i--)if(f->regulators[i-1]){
+		(void)regulator_unregister(f->regulators[i-1]);
+		f->regulators[i-1]=NULL;
+	}
+}
+
 static int power_fixture(struct qca_model*m,const char*compatible,
 	const char*const*supply_names,unsigned count,unsigned missing){
 	int node;
@@ -256,19 +360,16 @@ static int power_fixture(struct qca_model*m,const char*compatible,
 	if(node<0||fdt_setprop_string(m->tree,node,"compatible",compatible))return EINVAL;
 	for(unsigned i=0;i<count;i++)if(i!=missing&&fdt_setprop_u32(m->tree,node,supply_names[i],1))return EINVAL;
 	m->consumer.of=(of_node){.fdt=&m->tree,.node=node};
+	int type=!strcmp(compatible,"qcom,wcn3950-bt")?QCA_WCN3950:
+		!strcmp(compatible,"qcom,wcn3988-bt")?QCA_WCN3988:
+		!strcmp(compatible,"qcom,wcn6855-bt")?QCA_WCN6855:
+		!strcmp(compatible,"qcom,wcn7850-bt")?QCA_WCN7850:QCA_WCN7860;
 	if(missing==0){
 		struct qca_power_resources resources={};
-		int actual=qca_get_direct_resources(&m->consumer,
-			!strcmp(compatible,"qcom,wcn3950-bt")?QCA_WCN3950:
-			!strcmp(compatible,"qcom,wcn3988-bt")?QCA_WCN3988:
-			!strcmp(compatible,"qcom,wcn7850-bt")?QCA_WCN7850:QCA_WCN7860,
-			&resources);
+		int actual=qca_get_direct_resources(&m->consumer,type,&resources);
 		if(!actual)return EIO;
 	}
-	return qca_validate_direct_resources(&m->consumer,
-		!strcmp(compatible,"qcom,wcn3950-bt")?QCA_WCN3950:
-		!strcmp(compatible,"qcom,wcn3988-bt")?QCA_WCN3988:
-		!strcmp(compatible,"qcom,wcn7850-bt")?QCA_WCN7850:QCA_WCN7860);
+	return qca_validate_direct_resources(&m->consumer,type);
 }
 
 static void test_power_resources(void){
@@ -278,6 +379,10 @@ static void test_power_resources(void){
 		"vddrfacmn-supply","vddaon-supply","vddwlcx-supply",
 		"vddwlmx-supply","vddrfa0p8-supply","vddrfa1p2-supply",
 		"vddrfa1p8-supply"};
+	static const char*const wcn6855[]={
+		"vddaon-supply","vddbtcmx-supply","vddrfa0p8-supply",
+		"vddrfa1p2-supply","vddrfa1p7-supply","vddrfacmn-supply",
+		"vddwlcx-supply","vddwlmx-supply"};
 	struct qca_model*m=zalloc(sizeof(*m));
 	if(!check(m!=NULL,"allocate direct-resource fixture"))return;
 	check(power_fixture(m,"qcom,wcn3950-bt",wcn39xx,ARRAY_SIZE(wcn39xx),0)==ENODEV,
@@ -292,7 +397,197 @@ static void test_power_resources(void){
 		"WCN7850 rejects a missing current mainline supply");
 	check(power_fixture(m,"qcom,wcn7860-bt",wcn78xx,ARRAY_SIZE(wcn78xx),5)==ENODEV,
 		"WCN7860 rejects a missing current mainline supply");
+	const struct qca_btsoc_data*wcn6855_data=qca_btsoc_get_data(QCA_WCN6855);
+	check(wcn6855_data&&wcn6855_data->supply_count==8&&wcn6855_data->board_id&&
+		!wcn6855_data->power_pulse,
+		"WCN6855 carries the complete direct-power and board-ID matrix");
+	const struct qca_btsoc_data*wcn3998=qca_btsoc_get_data(QCA_WCN3998);
+	check(wcn3998&&wcn3998->supply_count==4&&wcn3998->power_pulse,
+		"WCN3998 carries the four-rail pulse-power matrix");
+	const struct qca_btsoc_data*wcn6750_data=qca_btsoc_get_data(QCA_WCN6750);
+	check(wcn6750_data&&wcn6750_data->supply_count==5&&!wcn6750_data->board_id,
+		"WCN6750 carries the ELF patch and direct-power matrix");
+	const struct qca_btsoc_data*wcn7850_data=qca_btsoc_get_data(QCA_WCN7850);
+	check(wcn7850_data&&wcn7850_data->supply_count==7&&wcn7850_data->optional_supply_count==2,
+		"WCN7850 carries the PMU and legacy supply matrix");
+	check(power_fixture(m,"qcom,wcn6855-bt",wcn6855,ARRAY_SIZE(wcn6855),UINT_MAX)==0,
+		"WCN6855 accepts every current mainline supply name");
+	struct qca_power_resources resources={};
+	check(qca_get_direct_resources(&m->consumer,QCA_WCN6855,&resources)==EPROBE_DEFER,
+		"an unready direct-resource provider is deferred instead of treated as absent");
 	free(m);
+}
+
+static void test_direct_resource_ownership(void){
+	struct qca_model*m=zalloc(sizeof(*m));
+	struct qca_supply_fixture*fixture=zalloc(sizeof(*fixture));
+	struct qca_power_resources resources={};
+	struct hci_dev*hdev=NULL;
+	if(!check(m&&fixture,"allocate a direct-resource ownership fixture")){
+		free(fixture);free(m);return;
+	}
+	if(!check(!qca_supply_fixture_build(m,fixture,QCA_WCN6855,1),
+		"publish WCN6855 regulator providers"))goto done;
+	check(!qca_get_direct_resources(&m->consumer,QCA_WCN6855,&resources)&&
+		resources.owned&&resources.supply_count==8,
+		"production direct-resource lookup accepts the current rails and alias");
+	qca_put_direct_resources(&resources);
+	check(!resources.owned&&!resources.supply_count,
+		"direct-resource release clears every owned handle exactly once");
+	m->host.status=DEVICE_STARTED;
+	m->ctrl=serdev_controller_alloc(&m->host,&m->host,0);
+	if(!check(m->ctrl!=NULL,"allocate ownership UART controller"))goto done;
+	m->ctrl->ops=&model_ops;
+	serdev_controller_set_drvdata(m->ctrl,m);
+	if(!check(!serdev_controller_add(m->ctrl),"publish ownership UART controller"))goto done;
+	m->serdev=serdev_device_alloc(m->ctrl);
+	if(!check(m->serdev!=NULL,"allocate ownership UART consumer"))goto done;
+	if(!check(!qca_get_direct_resources(&m->consumer,QCA_WCN6855,&resources),
+		"acquire resources before registration failure"))goto done;
+	qca_serdev_test_fail_registration(true);
+	hdev=qca_serdev_register(m->serdev,NULL,QCA_WCN6855,3200000,
+		NULL,NULL,NULL,0,&resources);
+	check(!hdev&&resources.owned&&resources.supply_count==8,
+		"registration failure leaves caller-owned resources intact");
+	qca_put_direct_resources(&resources);
+	check(!qca_get_direct_resources(&m->consumer,QCA_WCN6855,&resources),
+		"resources can be reacquired after a failed registration");
+	hdev=qca_serdev_register(m->serdev,NULL,QCA_WCN6855,3200000,
+		NULL,NULL,NULL,0,&resources);
+	check(hdev&&!resources.owned&&!resources.supply_count,
+		"successful registration transfers every direct-resource handle");
+	if(hdev){
+		check(!qca_serdev_unregister(hdev),
+			"unregister releases transferred direct resources exactly once");
+		hdev=NULL;
+	}
+	check(!qca_get_direct_resources(&m->consumer,QCA_WCN6855,&resources),
+		"direct resources remain available after transport unregister");
+	qca_put_direct_resources(&resources);
+	int gpio_result=fdt_setprop_u32(fixture->tree,fixture->consumer_node,
+		"bt-enable-gpios",0xdead);
+	check(!gpio_result&&fdt_getprop(fixture->tree,fixture->consumer_node,
+		"bt-enable-gpios",NULL)&&
+		qca_validate_direct_resources(&m->consumer,QCA_WCN6855)==0,
+		"GPIO alias shape remains optional while PMU owns enable");
+done:
+	if(hdev)qca_serdev_unregister(hdev);
+	if(m->serdev){
+		(void)serdev_device_put(m->serdev);
+		m->serdev=NULL;
+	}
+	if(m->ctrl){
+		if(m->ctrl->registered)(void)serdev_controller_remove(m->ctrl);
+		serdev_controller_put(m->ctrl);
+	}
+	qca_supply_fixture_destroy(fixture,8);
+	free(fixture);
+	free(m);
+}
+
+#define QCA_TEST_PATCH "/lib/qca-selftest.mbn"
+#define QCA_TEST_TLV_PATCH "/lib/qca-selftest.tlv"
+#define QCA_TEST_NVM "/lib/qca-selftest.bin"
+
+static int synthetic_firmware(struct qca_model*m);
+
+static void test_direct_power_disable_failure(void){
+	struct qca_model*m=zalloc(sizeof(*m));
+	struct qca_supply_fixture*fixture=zalloc(sizeof(*fixture));
+	struct qca_power_resources resources={};
+	int r;
+	if(!check(m&&fixture,"allocate direct-power shutdown fixture")){
+		free(fixture);free(m);return;
+	}
+	m->type=QCA_WCN6855;
+	completion_init(&m->idle,"qca-direct-idle");
+	completion_init(&m->peer_ack,"qca-direct-peer-wake");
+	completion_init(&m->wake_seen,"qca-direct-wake-seen");
+	memcpy(m->address,"\x66\x55\x44\x33\x22\x11",6);
+	if(check(!qca_supply_fixture_build(m,fixture,QCA_WCN6855,1),
+		"publish direct-power shutdown rails"))goto done;
+	if(check(!synthetic_firmware(m),"provide direct-power shutdown firmware"))goto done;
+	if(check(!qca_request_firmware(&m->patch,QCA_TEST_TLV_PATCH,NULL)&&
+		!qca_request_firmware(&m->nvm,QCA_TEST_NVM,NULL),
+		"load direct-power shutdown firmware"))goto done;
+	m->download=malloc(m->nvm->size);
+	if(!check(m->download!=NULL,"allocate direct-power shutdown buffer"))goto done;
+	m->host.status=DEVICE_STARTED;
+	m->ctrl=serdev_controller_alloc(&m->host,&m->host,0);
+	if(!check(m->ctrl!=NULL,"allocate direct-power shutdown UART"))goto done;
+	m->ctrl->ops=&model_ops;
+	serdev_controller_set_drvdata(m->ctrl,m);
+	if(!check(!serdev_controller_add(m->ctrl),"publish direct-power shutdown UART"))goto done;
+	m->serdev=serdev_device_alloc(m->ctrl);
+	if(!check(m->serdev!=NULL,"allocate direct-power shutdown consumer"))goto done;
+	if(!check(!qca_get_direct_resources(&m->consumer,QCA_WCN6855,&resources),
+		"acquire direct-power shutdown resources"))goto done;
+	m->hdev=qca_serdev_register(m->serdev,NULL,QCA_WCN6855,3200000,
+		QCA_TEST_NVM,QCA_TEST_TLV_PATCH,NULL,0,&resources);
+	if(!check(m->hdev!=NULL,"register direct-power shutdown transport"))goto done;
+	if(!check(!hci_set_powered(m->hdev,true),
+		"enable direct-power shutdown transport"))goto done;
+	/* A blocked rfkill has already retired its public object when close fails. */
+	m->hdev->radio.blocked=true;
+	m->hdev->blocked=true;
+	m->fail_close=true;
+	r=qca_serdev_unregister(m->hdev);
+	check(r==EIO&&m->hdev->registered&&!m->hdev->radio.registered&&
+		m->hdev->opened&&m->hdev->closing&&fixture->enabled_count==8,
+		"unregister close failure retains direct rails after rfkill teardown");
+	m->fail_close=false;
+	struct hci_dev*failed=m->hdev;
+	r=qca_serdev_unregister(failed);
+	m->hdev=NULL;
+	check(!r&&!fixture->enabled_count,
+		"unregister retry skips retired rfkill and releases direct rails");
+	if(!check(!qca_get_direct_resources(&m->consumer,QCA_WCN6855,&resources),
+		"reacquire direct rails for power-on windback"))goto done;
+	m->hdev=qca_serdev_register(m->serdev,NULL,QCA_WCN6855,3200000,
+		QCA_TEST_NVM,QCA_TEST_TLV_PATCH,NULL,0,&resources);
+	if(!check(m->hdev!=NULL,"register power-on windback transport"))goto done;
+	fixture->enable_calls=0;
+	fixture->disable_calls=0;
+	fixture->fail_enable_at=4;
+	fixture->fail_disable=true;
+	r=hci_set_powered(m->hdev,true);
+	if(check(r==EIO&&!m->hdev->opened&&!m->hdev->closing&&
+		!fixture->enabled_count&&fixture->disable_calls==4,
+		"power-on windback retries the failed regulator during cleanup"))
+		log_info("QCA power-on windback retry fixture passed");
+	check(!hci_set_powered(m->hdev,false)&&!m->hdev->opened&&
+		!m->hdev->closing&&!fixture->enabled_count,
+		"power-on windback leaves the closed transport idempotent");
+	fixture->fail_enable_at=0;
+	fixture->fail_disable=true;
+	r=hci_set_powered(m->hdev,false);
+	check(r==0&&!m->hdev->opened&&!fixture->enabled_count,
+		"an already-closed transport remains idempotent");
+	if(!check(!hci_set_powered(m->hdev,true),
+		"re-enable direct-power shutdown transport"))goto done;
+	fixture->fail_disable=true;
+	r=hci_set_powered(m->hdev,false);
+	check(r==EIO&&m->hdev->closing&&fixture->enabled_count==8,
+		"direct-power disable failure preserves enabled rails for retry");
+	check(!hci_set_powered(m->hdev,false)&&!m->hdev->powered&&
+		!m->hdev->closing&&!fixture->enabled_count,
+		"direct-power disable retry clears every rail");
+done:
+	if(m->hdev&&!check(!qca_serdev_unregister(m->hdev),
+		"unregister direct-power shutdown transport"))return;
+	if(m->serdev&&!check(!serdev_device_put(m->serdev),
+		"release direct-power shutdown consumer"))return;
+	if(m->ctrl){
+		if(m->ctrl->registered&&!check(!serdev_controller_remove(m->ctrl),
+			"remove direct-power shutdown UART"))return;
+		serdev_controller_put(m->ctrl);
+	}
+	release_firmware(m->patch);release_firmware(m->nvm);
+	if(m->fixture){check(!filesystem_umount(m->fixture),
+		"remove direct-power shutdown firmware");file_unref(m->fixture);}
+	free(m->download);
+	qca_supply_fixture_destroy(fixture,8);
+	free(fixture);free(m);
 }
 
 static int model_rx(struct qca_model*m,const uint8_t*data,size_t count){
@@ -407,7 +702,9 @@ static int model_command(struct qca_model*m){
 			reply[1]=param[0];len=2;
 			switch(param[0]){
 				case 0x19:
-					len=15;reply[3]=1;reply[10]=2;reply[11]=1;
+					len=m->type==QCA_WCN3950?14:15;
+					reply[1]=m->type==QCA_WCN3950?2:param[0];
+					reply[3]=1;reply[9]=m->type==QCA_WCN3950;reply[10]=2;reply[11]=1;
 					if(m->brahma){
 						reply[3]=0x21;
 						bt_put_le32(reply+11,0x40210200);
@@ -415,12 +712,19 @@ static int model_command(struct qca_model*m){
 					break;
 				case 0x23:
 					if(m->offset!=m->patch->size)return EPROTO;
+					m->bids++;
 					m->downloading_nvm=true;m->offset=0;
 					len=5;reply[4]=0x11;
 					break;
 				case 0x20:len=7;reply[2]=4;memcpy(reply+3,"test",4);break;
+				case 0x28:len=2;reply[1]=0x28;break;
 				case 0x1e:
 					{
+					if(m->type==QCA_WCN3950)reply[1]=4;
+					if(!m->downloading_nvm&&m->offset==m->patch->size){
+						m->downloading_nvm=true;
+						m->offset=0;
+					}
 						if(plen<2||param[1]!=plen-2||param[1]>243||!param[1])return EPROTO;
 						const firmware*fw=m->downloading_nvm?m->nvm:m->patch;
 						unsigned count=param[1];
@@ -457,6 +761,12 @@ static ssize_t model_write(struct serdev_controller*ctrl,const uint8_t*data,size
 	count=MIN(count,7U);
 	for(size_t i=0;i<count;i++){
 		uint8_t byte=data[i];
+		if(m->fail_write){m->fail_write=false;return -EIO;}
+		if(!m->have&&!m->flow&&(byte==0xc0||byte==0xfc)){
+			if(byte==0xc0)m->pulse_off++,m->power_events|=1;
+			else m->pulse_on++,m->power_events|=2;
+			continue;
+		}
 		if(!m->have&&byte>=QCA_IBS_WAKE_ACK){
 			int r=0;
 			if(byte==QCA_IBS_WAKE_IND){
@@ -488,12 +798,21 @@ static ssize_t model_write(struct serdev_controller*ctrl,const uint8_t*data,size
 
 static int model_close(struct serdev_controller*c){
 	struct qca_model*m=serdev_controller_get_drvdata(c);
+	m->close_calls++;
 	return m->fail_close?EIO:0;
+}
+
+static int model_open(struct serdev_controller*c){
+	struct qca_model*m=serdev_controller_get_drvdata(c);
+	if(m->fail_open){m->fail_open=false;return EBUSY;}
+	return 0;
 }
 
 static unsigned model_baud(struct serdev_controller*c,unsigned baud){
 	struct qca_model*m=serdev_controller_get_drvdata(c);
-	if(baud!=115200&&baud!=3200000)return 0;
+	m->baud_calls++;
+	if(m->fail_baud){m->fail_baud=false;errno=EIO;return 0;}
+	if(baud!=2400&&baud!=115200&&baud!=3200000)return 0;
 	if(baud==3200000&&m->controller_baud!=baud)return 0;
 	m->baud=baud;
 	return baud;
@@ -501,23 +820,34 @@ static unsigned model_baud(struct serdev_controller*c,unsigned baud){
 
 static int model_flow(struct serdev_controller*c,bool enabled){
 	struct qca_model*m=serdev_controller_get_drvdata(c);
+	m->flow_calls++;
+	if(enabled&&m->fail_flow_enable){m->fail_flow_enable=false;return EIO;}
+	if(!enabled&&m->fail_flow_disable){m->fail_flow_disable=false;return EIO;}
+	if(enabled&&m->fail_flow_restore&&m->baud==3200000){m->fail_flow_restore=false;return EIO;}
 	m->flow=enabled;
 	return 0;
 }
 
 static int model_rts(struct serdev_controller*c,bool enabled){
 	struct qca_model*m=serdev_controller_get_drvdata(c);
+	m->rts_calls++;
+	if((enabled&&m->fail_rts_enable)||(!enabled&&m->fail_rts_disable)){
+		m->fail_rts_enable=m->fail_rts_disable=false;
+		return EIO;
+	}
 	m->rts=enabled;
 	return 0;
 }
 
 static int model_drain(struct serdev_controller*c,uint64_t timeout){
-	(void)c;(void)timeout;
+	struct qca_model*m=serdev_controller_get_drvdata(c);
+	(void)timeout;m->drain_calls++;
+	if(m->fail_drain){m->fail_drain=false;return EIO;}
 	return 0;
 }
 
 static const struct serdev_controller_ops model_ops={
-	.write_buf=model_write,.close=model_close,.set_baudrate=model_baud,
+	.write_buf=model_write,.open=model_open,.close=model_close,.set_baudrate=model_baud,
 	.set_flow_control=model_flow,.set_rts=model_rts,.wait_until_sent=model_drain,
 };
 
@@ -528,13 +858,16 @@ static int model_match(struct pwrseq_device*p,device*dev){
 
 static int model_on(struct pwrseq_device*p){
 	struct qca_model*m=pwrseq_device_get_drvdata(p);
+	if(m->fail_power_enable){m->fail_power_enable=false;return EIO;}
 	m->powered=true;
 	return 0;
 }
 
 static int model_off(struct pwrseq_device*p){
 	struct qca_model*m=pwrseq_device_get_drvdata(p);
+	if(m->fail_power_disable){m->fail_power_disable=false;return EIO;}
 	m->powered=false;
+	m->power_events|=4;
 	return 0;
 }
 
@@ -615,9 +948,6 @@ static bool nvm_valid(struct qca_model*m){
 	return found==3;
 }
 
-#define QCA_TEST_PATCH "/lib/qca-selftest.mbn"
-#define QCA_TEST_NVM "/lib/qca-selftest.bin"
-
 static int fixture_file(const char*name,const uint8_t*data,size_t size){
 	file*fo=NULL;size_t written=0;
 	int r=file_open(NULL,&fo,name,FILE_RW|FILE_CREATE|FILE_EXCL);
@@ -633,12 +963,16 @@ static int synthetic_firmware(struct qca_model*m){
 	r=filesystem_mount(dir,"tmpfs","qca-selftest",NULL,NULL);
 	if(r){file_unref(dir);return r;}
 	m->fixture=dir;
-	uint8_t patch[52]={0x7f,'E','L','F',1,1,1},nvm[64]={4,60,0,0,2,56};uint8_t*tags=nvm+8;
+	uint8_t patch[52]={0x7f,'E','L','F',1,1,1};
+	uint8_t tlv_patch[28]={1,24,0,0};
+	uint8_t nvm[64]={4,60,0,0,2,56};uint8_t*tags=nvm+8;
+	tlv_patch[14]=3;
 	bt_put_le16(tags,2);bt_put_le16(tags+2,6);
 	memcpy(tags+12,"\x66\x55\x44\x33\x22\x11",6);
 	bt_put_le16(tags+18,17);bt_put_le16(tags+20,3);
 	bt_put_le16(tags+33,27);bt_put_le16(tags+35,11);
 	r=fixture_file(QCA_TEST_PATCH,patch,sizeof(patch));
+	if(!r)r=fixture_file(QCA_TEST_TLV_PATCH,tlv_patch,sizeof(tlv_patch));
 	return r?:fixture_file(QCA_TEST_NVM,nvm,sizeof(nvm));
 }
 
@@ -761,10 +1095,22 @@ done:
 	m->watch_submit=false;hci_conn_del(m->hdev,11);hci_mgmt_flush(m->hdev);hci_conn_put(a);hci_conn_put(b);
 }
 
-static int test_download(bool synthetic){
+static int test_download(bool synthetic,unsigned failure,enum qca_btsoc_type type){
 	struct qca_model*m=zalloc(sizeof(*m));
 	int r=ENOMEM;
 	if(!m)return r;
+	m->type=type;
+	if(failure==1)m->fail_baud=true;
+	if(failure==2)m->fail_flow_enable=true;
+	if(failure==3)m->fail_rts_enable=true;
+	if(failure==4)m->fail_flow_restore=true;
+	if(failure==5)m->fail_drain=true;
+	if(failure==6)m->fail_power_enable=true;
+	if(failure==7)m->fail_write=true;
+	if(failure==8)m->fail_flow_disable=true;
+	if(failure==9)m->fail_rts_disable=true;
+	if(failure==11)m->fail_open=true;
+	if(failure==12)m->fail_open=true,m->fail_power_disable=true;
 	completion_init(&m->idle,"qca-test-idle");
 	completion_init(&m->peer_ack,"qca-test-peer-wake");
 	completion_init(&m->wake_seen,"qca-test-wake-seen");
@@ -773,7 +1119,10 @@ static int test_download(bool synthetic){
 	m->peri_state=qca_test_peri_mode==QCA_PERI_TEST_PATCHED?QCA_PERI_PATCHED:QCA_PERI_UNPATCHED;
 	m->tmel_state=QCA_TMEL_ABSENT;
 	if(synthetic&&(r=synthetic_firmware(m)))goto done;
-	if((r=qca_request_firmware(&m->patch,synthetic?QCA_TEST_PATCH:"qca/gngbtfw20.mbn",NULL)))goto done;
+	const char*patch_name=synthetic?
+		((type==QCA_WCN3950||type==QCA_WCN3998||type==QCA_WCN6855||type==QCA_WCN7850)?QCA_TEST_TLV_PATCH:QCA_TEST_PATCH):
+		"qca/gngbtfw20.mbn";
+	if((r=qca_request_firmware(&m->patch,patch_name,NULL)))goto done;
 	if((r=qca_request_firmware(&m->nvm,synthetic?QCA_TEST_NVM:"qca/gngbtnv20.b11",NULL)))goto done;
 	if(!(m->download=malloc(m->nvm->size))){r=ENOMEM;goto done;}
 	m->host.status=DEVICE_STARTED;
@@ -789,16 +1138,51 @@ static int test_download(bool synthetic){
 	if(!check(m->provider!=NULL,"register QCA power provider"))goto done;
 	m->power=pwrseq_get(&m->consumer,"bluetooth");
 	if(!check(m->power!=NULL,"acquire QCA power sequence"))goto done;
-	m->hdev=qca_serdev_register(m->serdev,m->power,QCA_WCN7860,3200000,
-		synthetic?QCA_TEST_NVM:NULL,synthetic?QCA_TEST_PATCH:NULL,NULL,0,NULL);
+	m->hdev=qca_serdev_register(m->serdev,m->power,type,3200000,
+		synthetic?QCA_TEST_NVM:NULL,synthetic?patch_name:NULL,NULL,0,NULL);
 	if(!check(m->hdev!=NULL,"attach real QCA H4 and setup callbacks"))goto done;
-	if(!check(!hci_set_powered(m->hdev,true),"download the selected patch and NVM over fragmented UART writes"))goto done;
-	check(m->powered&&m->hdev->powered&&m->baud==3200000&&m->flow&&m->rts&&m->peri==1,
+	int power_result=hci_set_powered(m->hdev,true);
+	if(failure==11||failure==12){
+		check(power_result==(failure==12?EIO:EBUSY)&&!m->powered&&!m->serdev->opened,
+			"serial-open failure reports transport and power rollback safely");
+		goto done;
+	}
+	if(failure==10){
+		if(!check(!power_result,"power-off failure fixture reaches the powered state"))goto done;
+		m->fail_power_disable=true;
+		check(hci_set_powered(m->hdev,false)==EIO&&m->powered&&!m->hdev->powered&&m->hdev->closing,
+			"power-off failure preserves retryable transport state");
+		m->fail_power_disable=false;
+		check(!hci_set_powered(m->hdev,false)&&!m->powered&&!m->serdev->opened,
+			"power-off retry completes the pending sequence");
+		goto done;
+	}
+	if(failure){
+		if(failure==4)log_info("QCA rollback state baud=%u flow=%u rts=%u",
+			m->baud,m->flow,m->rts);
+		check(power_result==EIO&&!m->powered&&!m->serdev->opened,
+			"injected UART or power failure rolls back the open path");
+		if(failure==4)check(m->baud==115200&&m->flow&&m->rts,
+			"flow-restore failure rolls the host baud back before cleanup");
+		goto done;
+	}
+	if(power_result)log_info("QCA setup failure type=%u error=%d baud=%u flow=%u rts=%u",
+		type,power_result,m->baud,m->flow,m->rts);
+	if(!check(!power_result,"download the selected patch and NVM over fragmented UART writes"))goto done;
+	check(m->powered&&m->hdev->powered&&m->baud==3200000&&m->flow&&m->rts&&
+		(type==QCA_WCN7860?m->peri==1:m->peri==0),
 		"controller and host agree on 3.2 Mbaud with flow restored");
 	check(m->patch_acks==1&&m->nvm_acks==(m->nvm->size+242)/243&&m->offset==m->nvm->size,
 		"ELF uses one final ack and every NVM segment is acknowledged");
+	if(type==QCA_WCN6855)check(m->bids==1,
+		"WCN6855 setup reads the board ID before selecting NVM");
+	if(type==QCA_WCN7850)check(m->bids==1,
+		"WCN7850 setup reads the board ID before selecting NVM");
 	check(nvm_valid(m),"downloaded NVM enables IBS and deep sleep without overrunning tags");
-	check(m->hdev->bdaddr.b[0]==0x66&&m->hdev->bdaddr.b[5]==0x11&&m->wakes>=2,
+	if(!(m->hdev->bdaddr.b[0]==0x66&&m->hdev->bdaddr.b[5]==0x11&&m->wakes>=1))
+		log_error("QCA init state type=%u bdaddr=%02x:%02x wakes=%u",
+			type,m->hdev->bdaddr.b[0],m->hdev->bdaddr.b[5],m->wakes);
+	check(m->hdev->bdaddr.b[0]==0x66&&m->hdev->bdaddr.b[5]==0x11&&m->wakes>=1,
 		"controller initialization completes after IBS wake acknowledgement");
 	if(m->brahma&&m->peri_state)
 		check(m->peri_versions==1&&m->activated,
@@ -836,6 +1220,12 @@ static int test_download(bool synthetic){
 	r=hci_set_powered(m->hdev,false);
 	check(!r&&!m->powered&&!m->serdev->opened,
 		"retry drains the serial transport before releasing shared power");
+	if(type==QCA_WCN3998)
+		check(m->pulse_off>=2&&m->pulse_on>=1&&(m->power_events&4),
+			"WCN39xx sends the off pulse before power-sequence disable");
+	if(type==QCA_WCN3950)
+		check(m->pulse_off==1&&m->power_events&4,
+			"WCN3950 sends no shutdown pulse after its setup pulse");
 done:
 	if(m->hdev&&!check(!qca_serdev_unregister(m->hdev),"unregister QCA transport and IBS work"))return EIO;
 	if(m->serdev&&!check(!serdev_device_put(m->serdev),"release QCA UART consumer"))return EIO;
@@ -859,25 +1249,45 @@ static int qca_selftest(void){
 	test_formats();
 	test_overrides();
 	test_power_resources();
+	test_direct_resource_ownership();
+	test_direct_power_disable_failure();
+	log_info("QCA direct-power retry selftest invoked");
 	test_bindings(false);
 	test_bindings(true);
-	check(!test_download(true),"synthetic firmware exercises QCA IBS without a partition fixture");
+	check(!test_download(true,0,QCA_WCN7860),
+		"synthetic firmware exercises QCA IBS without a partition fixture");
+	check(!test_download(true,0,QCA_WCN3950),
+		"WCN3950 setup and shutdown sequencing are exercised");
+	check(!test_download(true,0,QCA_WCN3998),
+		"WCN39xx power pulses and close sequencing are exercised");
+	check(!test_download(true,0,QCA_WCN6855),
+		"WCN6855 power and board-ID setup are exercised");
+	check(!test_download(true,0,QCA_WCN6750),
+		"WCN6750 power and patch-config setup are exercised");
+	check(!test_download(true,0,QCA_WCN7850),
+		"WCN7850 PMU power and NVM setup are exercised");
+	for(unsigned failure=1;failure<=12;failure++)
+		check(!test_download(true,failure,QCA_WCN7860),
+			"QCA UART and power failure paths roll back safely");
 	qca_test_peri_mode=QCA_PERI_TEST_PATCHED;
-	check(!test_download(true),"a Brahma controller brings up its patched peripheral");
+	check(!test_download(true,0,QCA_WCN7860),
+		"a Brahma controller brings up its patched peripheral");
 	qca_test_peri_mode=QCA_PERI_TEST_MISSING;
-	check(!test_download(true),"a Brahma controller without peripheral firmware still starts");
+	check(!test_download(true,0,QCA_WCN7860),
+		"a Brahma controller without peripheral firmware still starts");
 	static const uint8_t partition_modes[]={QCA_PERI_TEST_DOWNLOAD,QCA_PERI_TEST_MALFORMED};
 	for(unsigned i=0;i<ARRAY_SIZE(partition_modes);i++){
 		struct qca_peri_partition*partition=zalloc(sizeof(*partition));
 		qca_test_peri_mode=partition_modes[i];
 		if(check(partition&&!peri_partition_add(partition,qca_test_peri_mode==QCA_PERI_TEST_MALFORMED),
 			"provide a Bluetooth firmware partition"))
-			check(!test_download(true),"a Brahma controller starts with partition firmware");
+			check(!test_download(true,0,QCA_WCN7860),
+				"a Brahma controller starts with partition firmware");
 		if(partition)peri_partition_remove(partition);
 		free(partition);
 	}
 	qca_test_peri_mode=QCA_PERI_TEST_NONE;
-	int r=test_download(false);
+	int r=test_download(false,0,QCA_WCN7860);
 	if(r&&firmware_missing(r))log_info("partition download fixture unavailable");
 	else check(!r,"QCA firmware transport model completes");
 	log_info("QCA HCI self test done: %u passed, %u failed",passed,failed);

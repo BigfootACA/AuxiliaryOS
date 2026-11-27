@@ -38,6 +38,7 @@ struct qca_btsoc_data{
 	bool vendor_events;
 	bool power_pulse;
 	bool peripheral_baud;
+	bool power_off_pulse;
 };
 
 extern const struct qca_btsoc_data qca_btsoc_data[];

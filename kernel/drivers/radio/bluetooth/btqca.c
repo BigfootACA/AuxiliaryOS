@@ -58,15 +58,15 @@ static const char*const qca_wcn7860_aliases[]={
 static const char*const qca_wcn78xx_optional_supplies[]={"vddio","vdddig"};
 
 const struct qca_btsoc_data qca_btsoc_data[]={
-	[QCA_WCN3950]={QCA_WCN3950,"wcn3950","cmbtfw","cmnv",qca_wcn39xx_supplies,ARRAY_SIZE(qca_wcn39xx_supplies),NULL,NULL,NULL,0,TLV_TYPE_PATCH,4,1,false,true,true,false},
-	[QCA_WCN3988]={QCA_WCN3988,"wcn3988","apbtfw","apnv",qca_wcn39xx_supplies,ARRAY_SIZE(qca_wcn39xx_supplies),NULL,NULL,NULL,0,TLV_TYPE_PATCH,5,2,false,true,true,false},
-	[QCA_WCN3990]={QCA_WCN3990,"wcn3990","crbtfw","crnv",qca_wcn39xx_supplies,ARRAY_SIZE(qca_wcn39xx_supplies),NULL,NULL,NULL,0,TLV_TYPE_PATCH,4,2,false,true,true,false},
-	[QCA_WCN3991]={QCA_WCN3991,"wcn3991","crbtfw","crnv",qca_wcn39xx_supplies,ARRAY_SIZE(qca_wcn39xx_supplies),NULL,NULL,NULL,0,TLV_TYPE_PATCH,4,1,false,false,true,false},
-	[QCA_WCN3998]={QCA_WCN3998,"wcn3998","crbtfw","crnv",qca_wcn39xx_supplies,ARRAY_SIZE(qca_wcn39xx_supplies),NULL,NULL,NULL,0,TLV_TYPE_PATCH,7,1,false,false,true,false},
-	[QCA_WCN6750]={QCA_WCN6750,"wcn6750","msbtfw","msnv",qca_wcn6750_supplies,ARRAY_SIZE(qca_wcn6750_supplies),NULL,qca_wcn6750_optional_supplies,qca_wcn6750_optional_aliases,ARRAY_SIZE(qca_wcn6750_optional_supplies),ELF_TYPE_PATCH,4,1,false,false,false,false},
-	[QCA_WCN6855]={QCA_WCN6855,"wcn6855","wcnhpbtfw","wcnhpnv",qca_wcn6855_supplies,ARRAY_SIZE(qca_wcn6855_supplies),qca_wcn6855_aliases,NULL,NULL,0,TLV_TYPE_PATCH,4,1,true,false,false,false},
-	[QCA_WCN7850]={QCA_WCN7850,"wcn7850","hmtbtfw","hmtnv",qca_wcn7850_supplies,ARRAY_SIZE(qca_wcn7850_supplies),qca_wcn7850_aliases,qca_wcn78xx_optional_supplies,NULL,ARRAY_SIZE(qca_wcn78xx_optional_supplies),TLV_TYPE_PATCH,4,1,true,false,false,false},
-	[QCA_WCN7860]={QCA_WCN7860,"wcn7860","gngbtfw","gngbtnv",qca_wcn7860_supplies,ARRAY_SIZE(qca_wcn7860_supplies),qca_wcn7860_aliases,qca_wcn78xx_optional_supplies,NULL,ARRAY_SIZE(qca_wcn78xx_optional_supplies),ELF_TYPE_PATCH,4,1,true,false,false,true},
+	[QCA_WCN3950]={QCA_WCN3950,"wcn3950","cmbtfw","cmnv",qca_wcn39xx_supplies,ARRAY_SIZE(qca_wcn39xx_supplies),NULL,NULL,NULL,0,TLV_TYPE_PATCH,4,1,false,true,true,false,false},
+	[QCA_WCN3988]={QCA_WCN3988,"wcn3988","apbtfw","apnv",qca_wcn39xx_supplies,ARRAY_SIZE(qca_wcn39xx_supplies),NULL,NULL,NULL,0,TLV_TYPE_PATCH,5,2,false,true,true,false,true},
+	[QCA_WCN3990]={QCA_WCN3990,"wcn3990","crbtfw","crnv",qca_wcn39xx_supplies,ARRAY_SIZE(qca_wcn39xx_supplies),NULL,NULL,NULL,0,TLV_TYPE_PATCH,4,2,false,true,true,false,true},
+	[QCA_WCN3991]={QCA_WCN3991,"wcn3991","crbtfw","crnv",qca_wcn39xx_supplies,ARRAY_SIZE(qca_wcn39xx_supplies),NULL,NULL,NULL,0,TLV_TYPE_PATCH,4,1,false,false,true,false,true},
+	[QCA_WCN3998]={QCA_WCN3998,"wcn3998","crbtfw","crnv",qca_wcn39xx_supplies,ARRAY_SIZE(qca_wcn39xx_supplies),NULL,NULL,NULL,0,TLV_TYPE_PATCH,7,1,false,false,true,false,true},
+	[QCA_WCN6750]={QCA_WCN6750,"wcn6750","msbtfw","msnv",qca_wcn6750_supplies,ARRAY_SIZE(qca_wcn6750_supplies),NULL,qca_wcn6750_optional_supplies,qca_wcn6750_optional_aliases,ARRAY_SIZE(qca_wcn6750_optional_supplies),ELF_TYPE_PATCH,4,1,false,false,false,false,false},
+	[QCA_WCN6855]={QCA_WCN6855,"wcn6855","wcnhpbtfw","wcnhpnv",qca_wcn6855_supplies,ARRAY_SIZE(qca_wcn6855_supplies),qca_wcn6855_aliases,NULL,NULL,0,TLV_TYPE_PATCH,4,1,true,false,false,false,false},
+	[QCA_WCN7850]={QCA_WCN7850,"wcn7850","hmtbtfw","hmtnv",qca_wcn7850_supplies,ARRAY_SIZE(qca_wcn7850_supplies),qca_wcn7850_aliases,qca_wcn78xx_optional_supplies,NULL,ARRAY_SIZE(qca_wcn78xx_optional_supplies),TLV_TYPE_PATCH,4,1,true,false,false,false,false},
+	[QCA_WCN7860]={QCA_WCN7860,"wcn7860","gngbtfw","gngbtnv",qca_wcn7860_supplies,ARRAY_SIZE(qca_wcn7860_supplies),qca_wcn7860_aliases,qca_wcn78xx_optional_supplies,NULL,ARRAY_SIZE(qca_wcn78xx_optional_supplies),ELF_TYPE_PATCH,4,1,true,false,false,true,false},
 };
 
 const struct qca_btsoc_data*qca_btsoc_get_data(enum qca_btsoc_type type){
@@ -380,7 +380,8 @@ int qca_get_firmware_name(char*out,size_t size,enum qca_btsoc_type type,
 	if(type==QCA_WCN7860&&version.product_id==0x21&&version.soc_id==0x40210200&&version.rom_ver==0x0200)
 		stem=nvm?"brhbtnv":"brhbtfw";
 	if(!name&&nvm&&variant[0]){
-		int n=snprintf(out,size,"qca/%s%02x%s.bin",stem,rom,variant);
+		int n=id&&id!=0xffff?snprintf(out,size,"qca/%s%02x%s.b%02x",
+			stem,rom,variant,id):snprintf(out,size,"qca/%s%02x%s.bin",stem,rom,variant);
 		return n<0||(size_t)n>=size?ENAMETOOLONG:0;
 	}
 	int r=firmware_name(out,size,name,stem,rom,id,nvm);
@@ -476,7 +477,10 @@ int qca_uart_setup(struct hci_dev*hdev,uint8_t baud,enum qca_btsoc_type type,
 	}
 	if(r)return r;
 	msleep(10);
-	if(data->board_id)qca_read_fw_id(hdev,&id);
+	if(data->board_id&&qca_read_fw_id(hdev,&id)){
+		dev_warn(&hdev->dev,"board-id read failed; using default NVM");
+		id=0;
+	}
 	config.type=TLV_TYPE_NVM;
 	config.nvm_baud_index=data->nvm_baud_index;
 	if((r=qca_get_firmware_name(config.fwname,sizeof(config.fwname),type,version,nvm,id,true)))return r;

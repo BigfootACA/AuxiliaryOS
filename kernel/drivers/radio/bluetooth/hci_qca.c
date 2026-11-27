@@ -35,7 +35,7 @@ struct qca_data{
 	work_struct wake_work;
 	delayed_work idle_work;
 	bool running,ibs,tx_awake,peri_status;
-	const struct qca_power_resources*borrowed_resources;
+	struct qca_power_resources owned_resources;
 	int error;
 	/* Vendor events of the peripheral bring-up, in arrival order. */
 	struct sk_buff_head peri_q;
@@ -50,6 +50,13 @@ struct qca_device{
 	struct qca_power_resources resources;
 	struct hci_dev*hdev;
 };
+
+static int qca_power_pulse(struct qca_data*q,bool on);
+static bool qca_test_registration_failure;
+
+void qca_serdev_test_fail_registration(bool fail){
+	qca_test_registration_failure=fail;
+}
 
 static int qca_type_from_node(device*dev){
 	const struct qca_btsoc_data*data=dev&&dev->of.match?dev->of.match->data:NULL;
@@ -92,12 +99,13 @@ int qca_validate_direct_resources(device*dev,enum qca_btsoc_type type){
 }
 
 static void qca_release_resources(struct qca_power_resources*r){
-	if(!r)return;
-	if(r->enable)gpiod_put(r->enable);
-	if(r->swctrl)gpiod_put(r->swctrl);
+	if(!r||!r->owned)return;
+	if(r->enable){gpiod_free(r->enable);gpiod_put(r->enable);}
+	if(r->swctrl){gpiod_free(r->swctrl);gpiod_put(r->swctrl);}
 	for(unsigned i=0;i<r->supply_count;i++)if(r->supplies[i])regulator_put(r->supplies[i]);
 	r->enable=r->swctrl=NULL;
 	r->supply_count=0;
+	r->owned=false;
 }
 
 int qca_get_direct_resources(device*dev,enum qca_btsoc_type type,
@@ -105,10 +113,12 @@ int qca_get_direct_resources(device*dev,enum qca_btsoc_type type,
 	const struct qca_btsoc_data*soc=qca_btsoc_get_data(type);
 	int error;
 	if(!dev||!soc||!r)return EINVAL;
+	r->owned=true;
 	for(unsigned i=0;i<soc->supply_count;i++){
 		errno=0;
 		r->supplies[i]=regulator_get_optional(dev,soc->supply_names[i]);
-		if(!r->supplies[i]&&soc->supply_aliases&&soc->supply_aliases[i]){
+		if(!r->supplies[i]&&errno==EPROBE_DEFER){error=errno;goto fail;}
+		if(!r->supplies[i]&&errno==ENODEV&&soc->supply_aliases&&soc->supply_aliases[i]){
 			errno=0;
 			r->supplies[i]=regulator_get_optional(dev,soc->supply_aliases[i]);
 		}
@@ -119,10 +129,12 @@ int qca_get_direct_resources(device*dev,enum qca_btsoc_type type,
 		unsigned index=r->supply_count;
 		errno=0;
 		r->supplies[index]=regulator_get_optional(dev,soc->optional_supply_names[i]);
-		if(!r->supplies[index]&&soc->optional_supply_aliases&&soc->optional_supply_aliases[i]){
+		if(!r->supplies[index]&&errno==EPROBE_DEFER){error=errno;goto fail;}
+		if(!r->supplies[index]&&errno==ENODEV&&soc->optional_supply_aliases&&soc->optional_supply_aliases[i]){
 			errno=0;
 			r->supplies[index]=regulator_get_optional(dev,soc->optional_supply_aliases[i]);
 		}
+		if(!r->supplies[index]&&errno==EPROBE_DEFER){error=errno;goto fail;}
 		if(r->supplies[index])r->supply_count++;
 	}
 	errno=0;
@@ -150,6 +162,10 @@ fail:
 	return error;
 }
 
+void qca_put_direct_resources(struct qca_power_resources*r){
+	qca_release_resources(r);
+}
+
 static bool qca_has_direct_binding(device*dev,const struct qca_btsoc_data*soc){
 	fdt tree=of_node_get_fdt(&dev->of);
 	char name[64];
@@ -169,15 +185,21 @@ static bool qca_has_direct_binding(device*dev,const struct qca_btsoc_data*soc){
 		fdt_getprop(tree,dev->of.node,"swctrl-gpios",NULL);
 }
 
-static void qca_disable_direct_power(struct qca_data*q){
-	if(q->enable)gpiod_set_value(q->enable,false);
+static int qca_disable_direct_power(struct qca_data*q){
+	int error=0,r;
+	if(q->enable&&(r=gpiod_set_value(q->enable,false))&&!error)error=r;
 	if(q->type==QCA_WCN6750||q->type==QCA_WCN6855)msleep(100);
 	while(q->enabled_supplies){
 		regulator*supply=q->supplies[q->enabled_supplies-1];
+		if(supply&&(r=regulator_disable(supply))){
+			if(!error)error=r;
+			break;
+		}
 		q->enabled_supplies--;
-		if(supply)regulator_disable(supply);
 	}
-	q->power_on=false;
+	if(q->swctrl)(void)gpiod_get_value(q->swctrl);
+	if(!error)q->power_on=false;
+	return error;
 }
 
 static int qca_enable_direct_power(struct qca_data*q){
@@ -185,13 +207,15 @@ static int qca_enable_direct_power(struct qca_data*q){
 	if(q->power_on)return 0;
 	for(unsigned i=0;i<q->supply_count;i++){
 		if(q->supplies[i]&&(r=regulator_enable(q->supplies[i]))){
-			while(q->enabled_supplies)regulator_disable(q->supplies[--q->enabled_supplies]);
+			q->power_on=true;
+			(void)qca_disable_direct_power(q);
 			return r;
 		}
 		q->enabled_supplies++;
 	}
 	if(q->enable&&(r=gpiod_direction_output(q->enable,false))){
-		while(q->enabled_supplies)regulator_disable(q->supplies[--q->enabled_supplies]);
+		q->power_on=true;
+		(void)qca_disable_direct_power(q);
 		return r;
 	}
 	q->power_on=true;
@@ -207,10 +231,10 @@ static int qca_power_disable(struct qca_data*q){
 	if(q->power){
 		int r=pwrseq_disable(q->power);
 		if(!r&&(q->type==QCA_WCN6750||q->type==QCA_WCN6855))msleep(100);
+		if(!r&&q->swctrl)(void)gpiod_get_value(q->swctrl);
 		return r;
 	}
-	qca_disable_direct_power(q);
-	return 0;
+	return qca_disable_direct_power(q);
 }
 
 static uint8_t qca_get_baudrate_value(unsigned speed){
@@ -359,8 +383,22 @@ static int qca_host_set_baudrate(struct qca_data*q,unsigned speed){
 	return (uint64_t)diff*100>2U*(uint64_t)speed?ERANGE:0;
 }
 
+static int qca_restore_flow(struct serdev_device*serdev,bool enabled){
+	int r=serdev_device_set_flow_control(serdev,enabled);
+	if(r)(void)serdev_device_set_flow_control(serdev,enabled);
+	return r;
+}
+
+static int qca_restore_rts(struct serdev_device*serdev,bool enabled){
+	int r=serdev_device_set_rts(serdev,enabled);
+	if(r)(void)serdev_device_set_rts(serdev,enabled);
+	return r;
+}
+
 static int qca_close(struct hci_dev*hdev){
 	struct qca_data*q=hci_get_drvdata(hdev);
+	int pulse=0;
+	if(q->soc->power_off_pulse&&q->running)pulse=qca_power_pulse(q,false);
 	__atomic_store_n(&q->running,false,__ATOMIC_RELEASE);
 	complete_all(&q->awake);
 	complete_all(&q->peri_event);
@@ -372,29 +410,35 @@ static int qca_close(struct hci_dev*hdev){
 	skb_queue_purge(&q->peri_q);
 	q->ibs=q->tx_awake=false;
 	__atomic_store_n(&q->peri_status,false,__ATOMIC_RELEASE);
-	return qca_power_disable(q);
+	int power=qca_power_disable(q);
+	return r?:pulse?:power;
 }
 
 static int qca_open(struct hci_dev*hdev){
 	struct qca_data*q=hci_get_drvdata(hdev);
-	int r;
+	int r,undo;
+	bool flow=false,rts=false;
 	__atomic_store_n(&q->error,0,__ATOMIC_RELEASE);
 	completion_reinit(&q->peri_event);
 	if((r=qca_power_enable(q)))return r;
 	if((r=serdev_device_open(q->hu.serdev))){
-		(void)qca_power_disable(q);
-		return r;
+		int power=qca_power_disable(q);
+		return power?:r;
 	}
 	__atomic_store_n(&q->running,true,__ATOMIC_RELEASE);
 	if((r=qca_host_set_baudrate(q,q->hu.init_speed)))goto fail;
 	if((r=serdev_device_set_flow_control(q->hu.serdev,true)))goto fail;
+	flow=true;
 	if((r=serdev_device_set_rts(q->hu.serdev,true)))goto fail;
+	rts=true;
 	return 0;
 fail:
 	__atomic_store_n(&q->running,false,__ATOMIC_RELEASE);
-	serdev_device_close(q->hu.serdev);
-	qca_power_disable(q);
-	return r;
+	if(rts&&(undo=qca_restore_rts(q->hu.serdev,false))&&!r)r=undo;
+	if(flow&&(undo=qca_restore_flow(q->hu.serdev,false))&&!r)r=undo;
+	int close=serdev_device_close(q->hu.serdev);
+	int power=qca_power_disable(q);
+	return r?:close?:power;
 }
 
 static int qca_send(struct hci_dev*hdev,struct sk_buff*skb){
@@ -690,31 +734,42 @@ static int qca_set_speed(struct qca_data*q,uint8_t baud){
 	struct serdev_device*serdev=q->hu.serdev;
 	unsigned old_baud=q->hu.init_speed;
 	uint8_t command[]={HCI_COMMAND_PKT,0x48,0xfc,1,baud};
+	bool changed=false;
 	int r=serdev_device_set_rts(serdev,false);
 	if(r)return r;
 	if(!(r=serdev_device_set_flow_control(serdev,false)))r=qca_write(q,command,sizeof(command));
 	if(!r)r=serdev_device_wait_until_sent(serdev,QCA_TX_TIMEOUT);
-	if(!r){msleep(10);r=qca_host_set_baudrate(q,q->hu.oper_speed);}
-	if(r)qca_host_set_baudrate(q,old_baud);
-	int undo=serdev_device_set_flow_control(serdev,true);
+	if(!r){msleep(10);r=qca_host_set_baudrate(q,q->hu.oper_speed);changed=!r;}
+	int undo=qca_restore_flow(serdev,true);
 	if(!r)r=undo;
-	undo=serdev_device_set_rts(serdev,true);
-	return r?:undo;
+	undo=qca_restore_rts(serdev,true);
+	if(!r)r=undo;
+	if(r&&changed){
+		undo=qca_host_set_baudrate(q,old_baud);
+		if(undo)r=undo;
+	}
+	return r;
 }
 
 static int qca_power_pulse(struct qca_data*q,bool on){
 	uint8_t pulse=on?0xfc:0xc0;
 	unsigned old_baud=q->hu.init_speed;
+	bool changed=false;
 	int r=qca_host_set_baudrate(q,on?old_baud:2400);
 	if(r)return r;
 	if((r=serdev_device_set_flow_control(q->hu.serdev,false)))goto restore;
 	r=qca_write(q,&pulse,1);
 	if(!r)r=serdev_device_wait_until_sent(q->hu.serdev,QCA_TX_TIMEOUT);
+	if(!r&&!on)msleep(5);
 	if(!r&&on)msleep(100);
 restore:
-	if(!r)r=qca_host_set_baudrate(q,old_baud);
-	if(serdev_device_set_flow_control(q->hu.serdev,true)&&!r)r=EIO;
-	if(r)qca_host_set_baudrate(q,old_baud);
+	if(!r&&on){r=qca_host_set_baudrate(q,old_baud);changed=!r;}
+	int undo=qca_restore_flow(q->hu.serdev,true);
+	if(!r)r=undo;
+	if(r&&(changed||!on)){
+		undo=qca_host_set_baudrate(q,old_baud);
+		if(undo)r=undo;
+	}
 	return r;
 }
 
@@ -733,6 +788,7 @@ static int qca_setup(struct hci_dev*hdev){
 		if((r=gpiod_set_value(q->enable,true)))return r;
 		msleep(50);
 	}
+	if(q->swctrl)(void)gpiod_get_value(q->swctrl);
 	if(q->soc->power_pulse&&(r=qca_power_pulse(q,true)))return r;
 	if(q->soc->power_pulse){
 		if((r=serdev_device_close(q->hu.serdev)))return r;
@@ -756,7 +812,7 @@ static int qca_setup(struct hci_dev*hdev){
 struct hci_dev*qca_serdev_register(struct serdev_device*serdev,struct pwrseq_desc*power,
 	enum qca_btsoc_type type,unsigned speed,const char*nvm,const char*patch,
 	const uint8_t*overrides,size_t overrides_size,
-	const struct qca_power_resources*resources){
+	struct qca_power_resources*resources){
 	struct hci_dev*hdev=NULL;
 	struct qca_data*q=NULL;
 	const struct qca_btsoc_data*soc=qca_btsoc_get_data(type);
@@ -773,6 +829,8 @@ struct hci_dev*qca_serdev_register(struct serdev_device*serdev,struct pwrseq_des
 	q->overrides=overrides;
 	q->overrides_size=overrides_size;
 	if(resources){
+		q->owned_resources=*resources;
+		if(!resources->owned){errno=EINVAL;goto fail;}
 		q->enable=resources->enable;q->swctrl=resources->swctrl;
 		q->supply_count=MIN(resources->supply_count,QCA_MAX_SUPPLIES);
 		for(unsigned i=0;i<q->supply_count;i++)q->supplies[i]=resources->supplies[i];
@@ -792,8 +850,18 @@ struct hci_dev*qca_serdev_register(struct serdev_device*serdev,struct pwrseq_des
 	hci_set_drvdata(hdev,q);
 	serdev_device_set_drvdata(serdev,q);
 	serdev_device_set_client_ops(serdev,&qca_serdev_ops);
+	if(qca_test_registration_failure){
+		qca_test_registration_failure=false;
+		r=EIO;
+		goto fail;
+	}
 	if(!(r=hci_register_dev(hdev))){
-		q->borrowed_resources=resources;
+		if(resources){
+			resources->enable=resources->swctrl=NULL;
+			memzero(resources->supplies,sizeof(resources->supplies));
+			resources->supply_count=0;
+			resources->owned=false;
+		}
 		return hdev;
 	}
 fail:
@@ -803,6 +871,7 @@ fail:
 	}
 	if(q){
 		if(!q->power&&q->power_on)qca_disable_direct_power(q);
+		q->owned_resources.owned=false;
 		if(q->wq)destroy_workqueue(q->wq);
 		free(q->nvm);free(q->patch);free(q);
 	}
@@ -813,10 +882,12 @@ fail:
 
 int qca_serdev_unregister(struct hci_dev*hdev){
 	struct qca_data*q=hci_get_drvdata(hdev);
-	int r=hci_unregister_dev(hdev);
-	if(r)return r;
+	int r;
+	if(!q->power&&!hdev->opened&&q->power_on&&
+		(r=qca_disable_direct_power(q)))return r;
+	if((r=hci_unregister_dev(hdev)))return r;
 	destroy_workqueue(q->wq);
-	if(!q->power&&q->power_on)qca_disable_direct_power(q);
+	qca_release_resources(&q->owned_resources);
 	serdev_device_set_drvdata(q->hu.serdev,NULL);
 	serdev_device_set_client_ops(q->hu.serdev,NULL);
 	skb_queue_purge(&q->peri_q);
