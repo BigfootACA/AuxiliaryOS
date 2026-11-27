@@ -296,7 +296,7 @@ static bool dpu_retire_frame_locked(qcom_dpu_pipe *pipe, bool *done)
 		return false;
 	old_slot = pipe->active_slot;
 	new_slot = pipe->stop_pending ? 0 : pipe->pending_slot;
-	if (!pipe->handoff_bound && old_slot && old_slot != new_slot) {
+	if (!pipe->stop_pending && !pipe->handoff_bound && old_slot && old_slot != new_slot) {
 		defer_error = dpu_scanout_defer_slot(pipe, old_slot);
 		if (defer_error)
 			return false;
