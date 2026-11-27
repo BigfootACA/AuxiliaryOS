@@ -39,7 +39,8 @@ static int scmi_virtio_status_to_errno(int32_t status){
 static bool scmi_virtio_queue_irq(virtio_queue*queue){
 	scmi_smc_data*data=queue&&queue->vdev?queue->vdev->driver_data:NULL;
 	if(unlikely(!data||queue!=data->virtio_tx))return false;
-	complete(&data->virtio_complete);
+	if(virtio_queue_is_broken(queue))complete_all(&data->virtio_complete);
+	else complete(&data->virtio_complete);
 	return true;
 }
 
@@ -51,6 +52,7 @@ static int scmi_virtio_wait(scmi_smc_data*data,uint32_t*used){
 	for(;;){
 		void*cookie=virtio_queue_get_buf(data->virtio_tx,used);
 		if(cookie)return cookie==data?0:EPROTO;
+		if(virtio_queue_is_broken(data->virtio_tx))return EIO;
 		if(__atomic_load_n(&data->virtio_removed,__ATOMIC_ACQUIRE))return ENODEV;
 		if((timed&&timer_read_milliseconds()>=deadline)||(!timed&&++spins>=SCMI_VIRTIO_TIMEOUT_SPINS))return ETIMEDOUT;
 		if(!sched_is_enabled()){

@@ -88,6 +88,7 @@ static bool vgpio_irq(virtio_queue*vq){
 			complete(&vg->complete);
 		}
 	}
+	if(virtio_queue_is_broken(vq))complete_all(&vg->complete);
 	return handled;
 }
 
@@ -118,6 +119,10 @@ static int vgpio_request(
 		r=wait_for_completion(&vg->complete);
 	}while(r==EINTR);
 	if(unlikely(r!=0))goto done;
+	if(unlikely(virtio_queue_is_broken(vg->vq))){
+		r=EIO;
+		goto done;
+	}
 	if(unlikely(!vg->done||vg->used_length!=sizeof(vg->response))){
 		r=EIO;
 		goto done;

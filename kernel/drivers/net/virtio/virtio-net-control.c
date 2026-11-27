@@ -71,9 +71,10 @@ static int vnet_control_command(
 	for(unsigned elapsed=0;elapsed<VNET_CTRL_TIMEOUT_MS;elapsed++){
 		flags=spinlock_lock_irqsave(&net->lock);
 		cookie=virtio_queue_get_buf(net->ctrlq,&used);
-		if(cookie||net->stopping){
+		if(!cookie&&virtio_queue_is_broken(net->ctrlq))r=EIO;
+		if(cookie||net->stopping||r==EIO){
 			spinlock_unlock_irqrestore(&net->lock,flags);
-			if(!cookie)r=ENODEV;
+			if(!cookie&&!r)r=ENODEV;
 			break;
 		}
 		r=wait_queue_wait_guarded_irqsave_timeout(

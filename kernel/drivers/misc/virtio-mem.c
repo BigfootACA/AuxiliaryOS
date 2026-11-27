@@ -111,7 +111,8 @@ static int virtio_mem_refresh_config(virtio_mem*m,uint64_t*plugged_out){
 static bool virtio_mem_queue_irq(virtio_queue*vq){
 	virtio_mem*m=vq&&vq->vdev?vq->vdev->driver_data:NULL;
 	if(unlikely(!m))return false;
-	complete(&m->response_done);
+	if(virtio_queue_is_broken(vq))complete_all(&m->response_done);
+	else complete(&m->response_done);
 	return true;
 }
 
@@ -129,6 +130,7 @@ static int virtio_mem_wait_response(virtio_mem*m){
 		while(r==EINTR);
 		if(r)return r;
 		cookie=virtio_queue_get_buf(m->vq,&used);
+		if(!cookie&&virtio_queue_is_broken(m->vq))RET(EIO);
 	}
 	if(unlikely(cookie!=m||used<sizeof(m->response)))RET(EPROTO);
 	return 0;

@@ -121,7 +121,8 @@ static int vballoon_write_actual(virtio_balloon*b){
 static bool vballoon_queue_irq(virtio_queue*vq){
 	virtio_balloon*b=vq&&vq->vdev?vq->vdev->driver_data:NULL;
 	if(unlikely(!b||!__atomic_load_n(&b->pending,__ATOMIC_ACQUIRE)))return false;
-	complete(&b->completion);
+	if(virtio_queue_is_broken(vq))complete_all(&b->completion);
+	else complete(&b->completion);
 	return true;
 }
 

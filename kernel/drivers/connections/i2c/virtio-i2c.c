@@ -183,6 +183,7 @@ static bool vi2c_irq(virtio_queue*vq){
 		spinlock_unlock_irqrestore(&vi->state_lock,flags);
 	}
 	if(complete_now)complete(&vi->complete);
+	if(virtio_queue_is_broken(vq))complete_all(&vi->complete);
 	return handled;
 }
 
@@ -191,6 +192,7 @@ static int vi2c_wait(virtio_i2c*vi,unsigned timeout_ms){
 	do{
 		r=wait_for_completion_timeout(&vi->complete,timeout_ms?:1000);
 	}while(r==EINTR);
+	if(!r&&virtio_queue_is_broken(vi->vq))return EIO;
 	return r;
 }
 

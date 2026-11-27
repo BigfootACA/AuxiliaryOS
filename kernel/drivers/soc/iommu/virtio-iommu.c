@@ -90,7 +90,8 @@ static bool viommu_request_irq(virtio_queue*queue){
 	virtio_iommu_device*device=queue&&queue->vdev?
 		queue->vdev->driver_data:NULL;
 	if(unlikely(!device||!device->request_pending))return false;
-	complete(&device->request_complete);
+	if(virtio_queue_is_broken(queue))complete_all(&device->request_complete);
+	else complete(&device->request_complete);
 	return true;
 }
 

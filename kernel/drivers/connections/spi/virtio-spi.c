@@ -90,6 +90,7 @@ typedef struct virtio_spi{
 	virtio_device*vdev;
 	virtio_queue*vq;
 	spi_controller controller;
+	virtio_spi_req*active;
 	uint32_t mode_func_supported;
 	uint32_t max_cs_hold_ns;
 	bool cs_change_supported;
@@ -104,6 +105,7 @@ static_assert(VIRTIO_SPI_CS_HIGH==SPI_CS_HIGH,"VirtIO SPI CS_HIGH bit mismatch")
 static_assert(VIRTIO_SPI_LSB_FIRST==SPI_LSB_FIRST,"VirtIO SPI LSB_FIRST bit mismatch");
 
 static bool vspi_irq(virtio_queue*vq){
+	virtio_spi*vs=vq&&vq->vdev?vq->vdev->driver_data:NULL;
 	virtio_spi_req*req;
 	uint32_t used;
 	bool handled=false;
@@ -113,6 +115,7 @@ static bool vspi_irq(virtio_queue*vq){
 		req->done=true;
 		complete(&req->complete);
 	}
+	if(virtio_queue_is_broken(vq)&&vs&&vs->active)complete_all(&vs->active->complete);
 	return handled;
 }
 
@@ -189,10 +192,12 @@ static int vspi_transfer_one(spi_controller*controller,spi_device*spi,spi_transf
 		.device_writes=true,
 	};
 	if(unlikely((r=virtio_queue_add(vs->vq,sg,count,&req))!=0))return r;
+	vs->active=&req;
 	virtio_queue_kick(vs->vq);
 	do{
 		r=wait_for_completion(&req.complete);
 	}while(r==EINTR);
+	vs->active=NULL;
 	if(unlikely(r!=0))return r;
 	return vspi_result(&req);
 }

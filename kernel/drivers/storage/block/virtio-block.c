@@ -226,6 +226,10 @@ static int vblk_submit_req(virtio_blk*blk,bio*b,uint32_t type){
 		}
 		cookie=vblk_take_completion(blk,&used);
 	}
+	if(!cookie&&virtio_queue_is_broken(blk->vq)){
+		r=EIO;
+		goto out;
+	}
 	if(unlikely(cookie!=b)){
 		log_debug("request completed with an invalid virtqueue cookie");
 		r=__atomic_load_n(&blk->removed,__ATOMIC_ACQUIRE)?ENODEV:EIO;
@@ -297,7 +301,8 @@ static bool vblk_irq(virtio_queue*vq){
 			}
 	}while(!virtio_queue_enable_cb(vq));
 	spinlock_unlock_irqrestore(&blk->completion_lock,flags);
-	if(req_done)
+	if(virtio_queue_is_broken(vq))complete_all(&blk->complete);
+	else if(req_done)
 		complete(&blk->complete);
 	return true;
 }

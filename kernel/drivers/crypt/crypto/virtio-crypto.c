@@ -105,8 +105,13 @@ static int vc_status_errno(uint32_t status){
 static bool vc_irq(virtio_queue*vq){
 	virtio_crypto*vc=vq&&vq->vdev?vq->vdev->driver_data:NULL;
 	if(unlikely(!vc||!vq))return false;
-	if(vq==vc->ctrlq)complete(&vc->ctrl_done);
-	else if(vq==vc->dataq)complete(&vc->data_done);
+	if(vq==vc->ctrlq){
+		if(virtio_queue_is_broken(vq))complete_all(&vc->ctrl_done);
+		else complete(&vc->ctrl_done);
+	}else if(vq==vc->dataq){
+		if(virtio_queue_is_broken(vq))complete_all(&vc->data_done);
+		else complete(&vc->data_done);
+	}
 	else return false;
 	return true;
 }
@@ -120,6 +125,7 @@ static int vc_wait_queue(
 	if(unlikely(!vc||!vq||!done||!expected))RET(EINVAL);
 	for(;;){
 		if((cookie=virtio_queue_get_buf(vq,&length)))break;
+		if(virtio_queue_is_broken(vq))RET(EIO);
 		if(!sched_is_enabled()){
 			cpu_relax();
 			continue;

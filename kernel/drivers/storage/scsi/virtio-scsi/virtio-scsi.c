@@ -117,6 +117,12 @@ static bool vscsi_drain_request_queue(virtio_scsi*scsi){
 		__atomic_store_n(&scsi->completed,true,__ATOMIC_RELEASE);
 		complete(&scsi->request_complete);
 	}
+	if(virtio_queue_is_broken(scsi->request_queue)){
+		scsi->completion_error=EIO;
+		__atomic_store_n(&scsi->completed,true,__ATOMIC_RELEASE);
+		complete_all(&scsi->request_complete);
+		handled=true;
+	}
 	return handled;
 }
 
@@ -278,7 +284,10 @@ static int vscsi_post_event(virtio_scsi_event_node*node){
 static bool vscsi_event_irq(virtio_queue*queue){
 	virtio_scsi*scsi=queue&&queue->vdev?queue->vdev->driver_data:NULL;
 	if(unlikely(!scsi||!scsi->event_queue))return false;
-	complete(&scsi->event_ready);
+	if(virtio_queue_is_broken(queue)){
+		__atomic_store_n(&scsi->stopping,true,__ATOMIC_RELEASE);
+		complete_all(&scsi->event_ready);
+	}else complete(&scsi->event_ready);
 	return true;
 }
 

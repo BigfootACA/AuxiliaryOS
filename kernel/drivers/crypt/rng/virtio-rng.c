@@ -36,7 +36,8 @@ typedef struct virtio_rng{
 static bool vrng_irq(virtio_queue*vq){
 	virtio_rng*rng=vq&&vq->vdev?vq->vdev->driver_data:NULL;
 	if(unlikely(!rng||!__atomic_load_n(&rng->pending,__ATOMIC_ACQUIRE)))return false;
-	complete(&rng->complete);
+	if(virtio_queue_is_broken(vq))complete_all(&rng->complete);
+	else complete(&rng->complete);
 	return true;
 }
 
@@ -49,6 +50,7 @@ static int vrng_complete(
 	for(;;){
 		cookie=virtio_queue_get_buf(rng->vq,&used);
 		if(cookie)break;
+		if(virtio_queue_is_broken(rng->vq))RET(EIO);
 		if(__atomic_load_n(&rng->removed,__ATOMIC_ACQUIRE))RET(ENODEV);
 		if(!wait)RET(EAGAIN);
 		if(!sched_is_enabled()){

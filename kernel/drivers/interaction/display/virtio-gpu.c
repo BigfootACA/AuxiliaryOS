@@ -73,7 +73,8 @@ static int vgpu_response_error(uint32_t type){
 bool vgpu_control_irq(virtio_queue*vq){
 	virtio_gpu_device*gpu=vq&&vq->vdev?vq->vdev->driver_data:NULL;
 	if(unlikely(!gpu||vq!=gpu->controlq))return false;
-	complete(&gpu->command_done);
+	if(virtio_queue_is_broken(vq))complete_all(&gpu->command_done);
+	else complete(&gpu->command_done);
 	return true;
 }
 
@@ -114,6 +115,10 @@ int vgpu_command(
 		started=timer_read_milliseconds();
 		cookie=NULL;
 		while(!(cookie=virtio_queue_get_buf(gpu->controlq,&used))){
+			if(virtio_queue_is_broken(gpu->controlq)){
+				r=EIO;
+				goto done;
+			}
 			if(!sleepable){
 				if(++spins>10000000U){
 					r=ETIMEDOUT;

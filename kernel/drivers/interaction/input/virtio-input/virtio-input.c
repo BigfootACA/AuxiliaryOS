@@ -297,7 +297,10 @@ static void virtio_input_drain_events(virtio_input*input){
 static bool virtio_input_queue_irq(virtio_queue*queue){
 	virtio_input*input=queue&&queue->vdev?queue->vdev->driver_data:NULL;
 	if(unlikely(!input))return false;
-	complete(&input->work_ready);
+	if(virtio_queue_is_broken(queue)){
+		__atomic_store_n(&input->stopping,true,__ATOMIC_RELEASE);
+		complete_all(&input->work_ready);
+	}else complete(&input->work_ready);
 	return true;
 }
 

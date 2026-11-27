@@ -62,6 +62,7 @@ int virtio_console_wait_used(
 	if(unlikely(!controller||!queue||!event||!expected))return EINVAL;
 	for(;;){
 		if((cookie=virtio_queue_get_buf(queue,used)))return cookie==expected?0:EPROTO;
+		if(virtio_queue_is_broken(queue))return EIO;
 		if(__atomic_load_n(&controller->stopping,__ATOMIC_ACQUIRE))return ECANCELED;
 		if(!sched_is_enabled()){
 			cpu_relax();
@@ -89,7 +90,15 @@ static bool virtio_console_queue_irq(virtio_queue*queue){
 	virtio_console_controller*controller=queue&&queue->vdev?queue->vdev->driver_data:NULL;
 	unsigned id;
 	if(unlikely(!controller))return false;
-	if(controller->multiport&&queue==controller->control_input_queue)complete(&controller->receive_event);
+	if(virtio_queue_is_broken(queue)){
+		if(controller->multiport&&queue==controller->control_output_queue)complete_all(&controller->control_tx_complete);
+		else if(virtio_console_queue_input(queue->index))complete_all(&controller->receive_event);
+		else{
+			id=virtio_console_queue_port(queue->index);
+			if(id<controller->max_ports&&controller->ports[id])
+				complete_all(&controller->ports[id]->tx_complete);
+		}
+	}else if(controller->multiport&&queue==controller->control_input_queue)complete(&controller->receive_event);
 	else if(controller->multiport&&queue==controller->control_output_queue)complete(&controller->control_tx_complete);
 	else if(virtio_console_queue_input(queue->index))complete(&controller->receive_event);
 	else{

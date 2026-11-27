@@ -200,6 +200,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-iommu-dt-selftest.
 target-kernel-tests-drivers += $(qcom_iommu_dt_fixture_objects)
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-tbu-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/virtio-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/virtio-broken-wait-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/uhci-selftest.c.o
 target-kernel-tests-drivers += $(if $(CONFIG_DISPLAY_VIRTIO_GPU),$(O)/kernel/tests/drivers/virtio-gpu-lifecycle-selftest.c.o)
 target-kernel-tests-drivers += $(if $(CONFIG_DISPLAY_ROCKCHIP),$(O)/kernel/tests/drivers/rockchip-vop2-dma-selftest.c.o)

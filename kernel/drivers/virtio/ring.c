@@ -383,6 +383,11 @@ broken:
 	return false;
 }
 
+static bool virtio_queue_break(struct virtio_split_queue*sq){
+	sq->broken=true;
+	return sq->pub.callback!=NULL;
+}
+
 void*virtio_queue_get_buf(virtio_queue*vq,uint32_t*length){
 	struct virtio_split_queue*sq=virtio_split(vq);
 	struct virtio_vring_used_elem*elem;
@@ -390,6 +395,7 @@ void*virtio_queue_get_buf(virtio_queue*vq,uint32_t*length){
 	void*cookie;
 	uint32_t write_length=0,used_length,used_head;
 	uintn_t flags;
+	bool(*broken_callback)(virtio_queue*vq)=NULL;
 	if(length)*length=0;
 	if(unlikely(!sq))return NULL;
 	flags=spinlock_lock_irqsave(&sq->lock);
@@ -407,20 +413,24 @@ void*virtio_queue_get_buf(virtio_queue*vq,uint32_t*length){
 	elem=&sq->used->ring[sq->last_used_idx%sq->size];
 	used_head=virtio_le32_to_cpu(elem->id);
 	if(unlikely(used_head>=sq->size)){
-		sq->broken=true;
+		if(virtio_queue_break(sq))broken_callback=sq->pub.callback;
 		spinlock_unlock_irqrestore(&sq->lock,flags);
+		if(broken_callback)broken_callback(&sq->pub);
 		return NULL;
 	}
 	head=(uint16_t)used_head;
 	if(unlikely(!sq->state[head].head||!sq->state[head].mapped)){
-		sq->broken=true;
+		if(virtio_queue_break(sq))broken_callback=sq->pub.callback;
 		spinlock_unlock_irqrestore(&sq->lock,flags);
+		if(broken_callback)broken_callback(&sq->pub);
 		return NULL;
 	}
 	cookie=sq->state[head].cookie;
 	used_length=virtio_le32_to_cpu(elem->len);
 	if(!free_chain(sq,head,&write_length)){
+		broken_callback=sq->pub.callback;
 		spinlock_unlock_irqrestore(&sq->lock,flags);
+		if(broken_callback)broken_callback(&sq->pub);
 		return NULL;
 	}
 	if(length)*length=MIN(used_length,write_length);

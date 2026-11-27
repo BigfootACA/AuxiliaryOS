@@ -59,6 +59,18 @@ static bool p9_transport_irq(virtio_queue*vq){
 		}
 		spinlock_unlock_irqrestore(&transport->active_lock,flags);
 	}
+	if(virtio_queue_is_broken(vq)){
+		p9_rpc_request*request;
+		flags=spinlock_lock_irqsave(&transport->active_lock);
+		request=transport->active;
+		if(request&&!request->finished){
+			request->status=EIO;
+			request->finished=true;
+			complete_all(&request->done);
+			handled=true;
+		}
+		spinlock_unlock_irqrestore(&transport->active_lock,flags);
+	}
 	return handled;
 }
 
@@ -155,6 +167,10 @@ int p9_rpc(
 	virtio_queue_kick(transport->vq);
 	if(!sched_is_enabled()){
 		while(!(cookie=virtio_queue_get_buf(transport->vq,&used))){
+			if(virtio_queue_is_broken(transport->vq)){
+				r=EIO;
+				goto out_active;
+			}
 			if(!__atomic_load_n(&transport->online,__ATOMIC_ACQUIRE)){
 				r=ENODEV;
 				goto out_active;
