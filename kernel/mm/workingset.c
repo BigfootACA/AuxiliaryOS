@@ -47,6 +47,15 @@ static uint64_t next_sequence(workingset*ws){
 	return value;
 }
 
+static uint64_t next_generation(workingset*ws){
+	uint64_t generation;
+	spinlock_lock(&ws->generation_lock);
+	if(ws->generation==UINT64_MAX)generation=0;
+	else generation=++ws->generation;
+	spinlock_unlock(&ws->generation_lock);
+	return generation;
+}
+
 static void stat_inc(uint64_t*value){
 	if(*value!=UINT64_MAX)(*value)++;
 }
@@ -79,7 +88,6 @@ int workingset_init(workingset*ws,size_t capacity,size_t node_count){
 	ws->set_count=sets;
 	ws->stripe_count=stripes;
 	ws->node_count=node_count;
-	ws->discard_complete=true;
 	ws->stats.shadow_slots_capacity=sets*WORKINGSET_WAYS;
 	return 0;
 }
@@ -92,28 +100,41 @@ void workingset_destroy(workingset*ws){
 	*ws=(workingset){0};
 }
 
-uint64_t workingset_generation_next(workingset*ws){
-	uint64_t generation=0;
-	if(!ws||!ws->slots)return 0;
-	spinlock_lock(&ws->generation_lock);
-	if((!ws->generation||ws->discard_complete)&&ws->generation!=UINT64_MAX){
-		generation=++ws->generation;
-		ws->discard_complete=false;
-	}
-	spinlock_unlock(&ws->generation_lock);
-	return generation;
+int workingset_mapping_init(workingset_mapping*mapping,workingset*ws){
+	uint64_t generation;
+	if(!mapping||!ws||!ws->slots)return EINVAL;
+	generation=next_generation(ws);
+	if(!generation)return EOVERFLOW;
+	*mapping=(workingset_mapping){
+		.table=ws,.generation=generation,.discard_complete=false,
+	};
+	return 0;
 }
 
-int workingset_discard_complete(workingset*ws,uint64_t generation){
-	if(!ws||!ws->slots||!generation)return EINVAL;
-	spinlock_lock(&ws->generation_lock);
-	if(ws->generation!=generation){
-		spinlock_unlock(&ws->generation_lock);
-		return EINVAL;
-	}
-	ws->discard_complete=true;
-	spinlock_unlock(&ws->generation_lock);
+void workingset_mapping_destroy(workingset_mapping*mapping){
+	if(mapping)*mapping=(workingset_mapping){0};
+}
+
+uint64_t workingset_mapping_generation(const workingset_mapping*mapping){
+	if(!mapping||!mapping->table)return 0;
+	return mapping->generation;
+}
+
+int workingset_mapping_discard_complete(workingset_mapping*mapping){
+	if(!mapping||!mapping->table||!mapping->generation)return EINVAL;
+	mapping->discard_complete=true;
 	return 0;
+}
+
+uint64_t workingset_mapping_rotate(workingset_mapping*mapping){
+	uint64_t generation;
+	if(!mapping||!mapping->table||!mapping->generation||
+		!mapping->discard_complete)return 0;
+	generation=next_generation(mapping->table);
+	if(!generation)return 0;
+	mapping->generation=generation;
+	mapping->discard_complete=false;
+	return generation;
 }
 
 uint64_t workingset_age_advance(workingset*ws,unsigned nid,uint64_t amount){

@@ -6,6 +6,9 @@ static void test_workingset_shadow(void){
 	workingset ws={};
 	workingset small={};
 	workingset lifecycle={};
+	workingset_mapping mapping={};
+	workingset_mapping peer={};
+	workingset_mapping lifecycle_mapping={};
 	workingset_stats stats;
 	workingset_stats small_stats;
 	uint64_t generation,eviction_age,refault_age;
@@ -22,8 +25,22 @@ static void test_workingset_shadow(void){
 		workingset_destroy(&ws);
 		return;
 	}
-	generation=workingset_generation_next(&ws);
-	check(generation!=0,"workingset publishes a nonzero generation");
+	check(!workingset_mapping_init(&mapping,&ws),
+		"workingset publishes a mapping generation");
+	check(!workingset_mapping_init(&peer,&ws),
+		"workingset keeps a second mapping generation");
+	generation=workingset_mapping_generation(&mapping);
+	uint64_t peer_generation=workingset_mapping_generation(&peer);
+	check(generation!=0&&peer_generation!=0&&generation!=peer_generation,
+		"two active mappings receive distinct generations");
+	check(!workingset_mapping_rotate(&mapping),
+		"a mapping cannot rotate before its discard completes");
+	check(!workingset_mapping_discard_complete(&mapping),
+		"a mapping records its own discard completion");
+	generation=workingset_mapping_rotate(&mapping);
+	check(generation!=0&&generation!=peer_generation&&
+		workingset_mapping_generation(&peer)==peer_generation,
+		"one mapping rotates without changing its peer generation");
 	check(!workingset_evict(&ws,generation,6,0,true,&recorded,&eviction_age)&&
 		recorded&&eviction_age==0&&workingset_age_read(&ws,0)==1,
 		"eviction stores the age before advancing the clock");
@@ -91,16 +108,18 @@ static void test_workingset_shadow(void){
 	check(!workingset_init(&lifecycle,4,1),
 		"workingset creates a lifecycle fixture");
 	if(lifecycle.slots){
-		uint64_t old_generation=workingset_generation_next(&lifecycle);
+		check(!workingset_mapping_init(&lifecycle_mapping,&lifecycle),
+			"lifecycle fixture publishes a mapping generation");
+		uint64_t old_generation=workingset_mapping_generation(&lifecycle_mapping);
 		uint64_t new_generation;
 		check(!workingset_evict(&lifecycle,old_generation,21,0,true,
 			&recorded,&eviction_age)&&recorded,
 			"lifecycle fixture leaves an old-generation shadow");
-		check(!workingset_generation_next(&lifecycle),
+		check(!workingset_mapping_rotate(&lifecycle_mapping),
 			"rotation before truncate or invalidate discard is rejected");
-		check(!workingset_discard_complete(&lifecycle,old_generation),
+		check(!workingset_mapping_discard_complete(&lifecycle_mapping),
 			"discard completion authorizes generation rotation");
-		new_generation=workingset_generation_next(&lifecycle);
+		new_generation=workingset_mapping_rotate(&lifecycle_mapping);
 		check(new_generation!=0&&new_generation!=old_generation,
 			"truncate or invalidate publishes a new generation after discard");
 		check(!workingset_refault(&lifecycle,new_generation,21,0,
@@ -111,7 +130,10 @@ static void test_workingset_shadow(void){
 	check(!workingset_init(&small,4,1),
 		"workingset creates a single-set collision fixture");
 	if(small.slots){
-		uint64_t small_generation=workingset_generation_next(&small);
+		workingset_mapping small_mapping={};
+		check(!workingset_mapping_init(&small_mapping,&small),
+			"collision fixture publishes a mapping generation");
+		uint64_t small_generation=workingset_mapping_generation(&small_mapping);
 		uint64_t small_age;
 		for(unsigned i=0;i<5;i++)
 			check(!workingset_evict(&small,small_generation,i,0,true,
@@ -128,7 +150,11 @@ static void test_workingset_shadow(void){
 			small_stats.shadow_slots_capacity==4&&
 			small_stats.shadow_conflict_drops==1,
 			"collision accounting remains bounded");
+		workingset_mapping_destroy(&small_mapping);
 	}
+	workingset_mapping_destroy(&lifecycle_mapping);
+	workingset_mapping_destroy(&peer);
+	workingset_mapping_destroy(&mapping);
 	workingset_destroy(&small);
 	workingset_destroy(&lifecycle);
 	workingset_destroy(&ws);
