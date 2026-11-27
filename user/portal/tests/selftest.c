@@ -1085,7 +1085,8 @@ static int uri_child_start(uri_child_session*s,int bus){
 			}
 			if(request.operation==4){
 				reply.error=uri_grant_mode(client,request.target_bus,request.uri,
-					1001,"delegated",PORTAL_URI_ACCESS_READ,
+					1001,request.task[0]?request.task:"delegated",
+					PORTAL_URI_ACCESS_READ,
 					PORTAL_URI_DEFAULT_LIFETIME,reply.uri,sizeof(reply.uri),false);
 			}
 			if(request.operation==5)
@@ -1136,12 +1137,13 @@ static uri_child_result uri_child_action(uri_child_session*s,const char*uri,
 	return result;
 }
 
-static uri_child_result uri_child_grant(uri_child_session*s,const char*uri,
-	uint64_t target_bus,int bus){
+static uri_child_result uri_child_grant_task(uri_child_session*s,const char*uri,
+	uint64_t target_bus,const char*task,int bus){
 	uri_child_request request={.operation=4,.target_bus=target_bus};
 	uri_child_result result={.error=ETIMEDOUT};
 	struct pollfd ready;
 	strlcpy(request.uri,uri,sizeof(request.uri));
+	strlcpy(request.task,task,sizeof(request.task));
 	if(write(s->command,&request,sizeof(request))!=(ssize_t)sizeof(request))return result;
 	for(unsigned i=0;i<500;i++){
 		ready=(struct pollfd){.fd=s->result,.events=POLLIN};
@@ -1149,6 +1151,11 @@ static uri_child_result uri_child_grant(uri_child_session*s,const char*uri,
 		if(poll(&ready,1,10)>0&&read(s->result,&result,sizeof(result))==(ssize_t)sizeof(result))return result;
 	}
 	return result;
+}
+
+static uri_child_result uri_child_grant(uri_child_session*s,const char*uri,
+	uint64_t target_bus,int bus){
+	return uri_child_grant_task(s,uri,target_bus,"delegated",bus);
 }
 
 static void uri_child_stop(uri_child_session*s){
@@ -1217,7 +1224,8 @@ static void file_chooser(void){
 			"register a child-owned document fixture");
 		if(child_document_fd>=0)close(child_document_fd),child_document_fd=-1;
 		check(!uri_child_start(&sibling,bus),"start same-uid sibling app lease");
-		owner_grant=uri_child_grant(&recipient,child_document,sibling.bus,bus);
+		owner_grant=uri_child_grant_task(&recipient,child_document,sibling.bus,
+			"child-source",bus);
 		check(!owner_grant.error&&owner_grant.uri[0],
 			"document owner can grant from its app lease");
 		check(uri_child_grant(&sibling,child_document,recipient.bus,bus).error==EACCES,
@@ -1231,7 +1239,8 @@ static void file_chooser(void){
 		child=uri_child_open(&sibling,owner_grant.uri,"delegated",
 			PORTAL_URI_ACCESS_READ,bus);
 		check(!child.error,"same-uid sibling FinishTask cannot revoke a target grant");
-		owner_grant=uri_child_grant(&recipient,child_document,sibling.bus,bus);
+		owner_grant=uri_child_grant_task(&recipient,child_document,sibling.bus,
+			"child-source",bus);
 		check(!owner_grant.error,"same-uid sibling FinishTask cannot clear an owner document");
 		check(uri_finish_task(bus,"child-source")==0,
 			"system clears the child-owned URI fixture");
