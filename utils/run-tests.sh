@@ -1013,6 +1013,8 @@ prepare_fixture_image(){
 	fi
 	mv -f -- "$tmp" "$image"
 	mv -f -- "$tmp.sha256" "$checksum"
+	(cd "$(dirname "$image")"&&
+		sha256sum "$(basename "$image")" >"$(basename "$checksum")")
 	printf '%s\n' "$key" >"$keyfile"
 	say "  ok   built $kind regression image (key $key)"
 }
