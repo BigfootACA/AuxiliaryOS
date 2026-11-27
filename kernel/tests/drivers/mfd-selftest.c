@@ -16,6 +16,7 @@
 #include<kernel/core/log.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/tests/selftest.h>
+#include"../../drivers/base/bus-private.h"
 
 typedef struct mfd_fixture{
 	of_tree*tree;
@@ -121,6 +122,63 @@ static void mfd_test_free_device(device*dev){
 	free(dev);
 }
 
+typedef struct mfd_snapshot_race{
+	device*parent;
+	completion snapshot_entered;
+	completion snapshot_release;
+	completion remove_started;
+	completion remove_done;
+	int remove_result;
+}mfd_snapshot_race;
+
+static int mfd_snapshot_worker(void*data){
+	mfd_snapshot_race*race=data;
+	device_probe_test_hold_snapshot(&race->snapshot_entered,&race->snapshot_release);
+	return 0;
+}
+
+static int mfd_remove_worker(void*data){
+	mfd_snapshot_race*race=data;
+	complete(&race->remove_started);
+	race->remove_result=mfd_remove_devices(race->parent);
+	complete(&race->remove_done);
+	return 0;
+}
+
+static int mfd_snapshot_lifetime_selftest(device*parent){
+	mfd_snapshot_race race={.parent=parent};
+	task*snapshot=NULL,*remove=NULL;
+	bool snapshot_started=false,remove_started=false;
+	int r=EIO;
+	completion_init(&race.snapshot_entered,"mfd-snapshot-entered");
+	completion_init(&race.snapshot_release,"mfd-snapshot-release");
+	completion_init(&race.remove_started,"mfd-snapshot-remove-started");
+	completion_init(&race.remove_done,"mfd-snapshot-remove-done");
+	snapshot=task_create_kernel_ex("mfd-snapshot-holder",mfd_snapshot_worker,
+		&race,TASK_PRIORITY_DEFAULT,false);
+	remove=task_create_kernel_ex("mfd-snapshot-remover",mfd_remove_worker,
+		&race,TASK_PRIORITY_HIGHEST,false);
+	if(!snapshot||!remove)goto out;
+	if(task_start(snapshot))goto out;
+	snapshot_started=true;
+	if(selftest_wait_completion(&race.snapshot_entered))goto out;
+	if(task_start(remove))goto out;
+	remove_started=true;
+	if(selftest_wait_completion(&race.remove_started))goto out;
+	if(wait_for_completion_timeout(&race.remove_done,100)!=ETIMEDOUT){
+		log_error("MFD removal completed while probe snapshot was held");
+		goto out;
+	}
+	r=0;
+out:
+	complete_all(&race.snapshot_release);
+	if(snapshot_started)task_join(snapshot,NULL);
+	else if(snapshot)task_free(snapshot);
+	if(remove_started)task_join(remove,NULL);
+	else if(remove)task_free(remove);
+	return r;
+}
+
 static int mfd_test_tree(mfd_fixture*f,of_backend backend){
 	f->buffer=zalloc(8192);
 	if(!f->buffer)return ENOMEM;
@@ -202,6 +260,9 @@ static int mfd_backend_selftest(of_backend backend){
 		"parent teardown excludes child registration before unpublication");
 	check(device_unregister(f->parent)==EBUSY,"concurrent parent removal cannot release another reservation");
 	mfd_remove_end(f->parent);
+	check(mfd_add_devices(f->parent,&mfd_parent_remove_cell,1)==0&&
+		!mfd_snapshot_lifetime_selftest(f->parent),
+		"probe snapshots retain MFD children until traversal completes");
 	check(mfd_add_devices(f->parent,&mfd_parent_remove_cell,1)==0,"register a child for parent teardown");
 	check(device_unregister(f->existing)==0,"remove a pre-existing child before its parent");
 	check(device_unregister(f->parent)==0,"parent unregister removes MFD children first");

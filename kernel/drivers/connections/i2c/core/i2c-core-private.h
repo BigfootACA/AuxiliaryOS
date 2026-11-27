@@ -31,5 +31,9 @@ bool i2c_remote_addr_busy_locked(i2c_adapter *adapter, uint16_t address);
 bool i2c_remote_adapter_busy_locked(i2c_adapter *adapter);
 extern i2c_driver*i2c_drivers;
 extern int i2c_bind_client(i2c_client*client);
+#ifdef CONFIG_FULL_SELFTEST
+extern void i2c_enumerate_test_fail_after(int children);
+extern void i2c_enumerate_test_hold_owner(bool hold);
+#endif
 
 #endif

@@ -216,6 +216,91 @@ fail:
 	return EIO;
 }
 
+static int test_i2c_enumerate_rollback(void){
+	uint64_t storage[256];
+	fdt tree=storage;
+	of_node node={0};
+	i2c_adapter adapter={.name="i2c-enumerate-rollback",.nr=-1,.algo=&dummy_algo};
+	i2c_adapter*found;
+	i2c_client*client;
+	file*held=NULL;
+	char path[32];
+	int bus,child,r,failed=0;
+	if(fdt_create_empty_tree(tree,sizeof(storage)))return EINVAL;
+	bus=fdt_add_subnode(tree,0,"i2c");
+	if(bus<0)return EINVAL;
+	child=fdt_add_subnode(tree,bus,"first@40");
+	if(child<0||fdt_setprop_u32(tree,child,"reg",0x40)||
+		fdt_setprop_string(tree,child,"compatible","i2c-enumerate-first"))return EINVAL;
+	child=fdt_add_subnode(tree,bus,"second@41");
+	if(child<0||fdt_setprop_u32(tree,child,"reg",0x41)||
+		fdt_setprop_string(tree,child,"compatible","i2c-enumerate-second"))return EINVAL;
+	node.fdt=&tree;
+	node.node=bus;
+	adapter.of_node=&node;
+	i2c_enumerate_test_fail_after(1);
+	r=i2c_add_adapter(&adapter);
+	i2c_enumerate_test_fail_after(-1);
+	if(r!=ENOMEM)failed++;
+	client=i2c_find_client(&adapter,0x40);
+	if(client)failed++;
+	found=i2c_get_adapter(adapter.nr);
+	if(found){
+		failed++;
+		i2c_put_adapter(found);
+	}
+	if(snprintf(path,sizeof(path),"/dev/i2c-%d",adapter.nr)<=0)return EIO;
+	r=file_open(NULL,&held,path,FILE_READ);
+	if(r!=ENOENT){
+		failed++;
+		if(held)file_unref(held);
+		held=NULL;
+	}
+	if(adapter.registered&&(r=i2c_del_adapter(&adapter))!=0)failed++;
+	return failed?EIO:0;
+}
+
+static int test_i2c_rollback_failure(void){
+	uint64_t storage[256];
+	fdt tree=storage;
+	of_node node={0};
+	i2c_adapter adapter={.name="i2c-rollback-failure",.nr=-1,.algo=&dummy_algo};
+	i2c_client*client;
+	char path[96];
+	uint8_t info[1024];
+	size_t info_len=0;
+	unsigned owned=0;
+	int bus,child,r,failed=0;
+	if(fdt_create_empty_tree(tree,sizeof(storage)))return EINVAL;
+	bus=fdt_add_subnode(tree,0,"i2c");
+	child=fdt_add_subnode(tree,bus,"owned@40");
+	if(bus<0||child<0||fdt_setprop_u32(tree,child,"reg",0x40)||
+		fdt_setprop_string(tree,child,"compatible","i2c-rollback-owned"))return EINVAL;
+	child=fdt_add_subnode(tree,bus,"failure@41");
+	if(child<0||fdt_setprop_u32(tree,child,"reg",0x41)||
+		fdt_setprop_string(tree,child,"compatible","i2c-rollback-failure"))return EINVAL;
+	node.fdt=&tree,node.node=bus,adapter.of_node=&node;
+	i2c_enumerate_test_hold_owner(true);
+	i2c_enumerate_test_fail_after(1);
+	r=i2c_add_adapter(&adapter);
+	i2c_enumerate_test_fail_after(-1);
+	i2c_enumerate_test_hold_owner(false);
+	client=i2c_find_client(&adapter,0x40);
+	if(!client)client=i2c_find_client(&adapter,0x41);
+	if(r!=ENOMEM)failed++;
+	if(!adapter.registered)failed++;
+	for(i2c_client*it=clients;it;it=it->next)
+		if(it->adapter==&adapter&&it->owned_users)owned++;
+	if(!owned)failed++;
+	if(snprintf(path,sizeof(path),"/kernel/i2c/%s",adapter.name)<=0)
+		failed++;
+	else if(ipcbus_kproperty_get(path,"Info",info,sizeof(info),&info_len,NULL)!=0)failed++;
+	for(i2c_client*it=clients;it;it=it->next)
+		if(it->adapter==&adapter)it->owned_users=0,it->dev=NULL;
+	if(adapter.registered&&(r=i2c_del_adapter(&adapter))!=0)failed++;
+	return failed?EIO:0;
+}
+
 static int test_i2c_bus_publish_rollback(void){
 	device bootstrap_dev={0};
 	i2c_adapter bootstrap={.name="i2c-publish-bootstrap",.nr=-1,.algo=&dummy_algo};
@@ -274,9 +359,11 @@ static int i2c_selftest(void){
 	};
 	uint16_t word=0;
 	int r,done;
-	if((r=i2c_dummy_register())!=0)return r;
+	if((r=i2c_dummy_register())!=0){log_error("i2c dummy register: %s",strerror(r));return r;}
 	if((r=i2c_register_driver(&dummy_client_driver))!=0&&r!=EEXIST)return r;
 	if((r=expect(d_regs->driver==&dummy_client_driver&&probe_count==1))!=0)return r;
+	if((r=test_i2c_enumerate_rollback())!=0){log_error("i2c enumerate rollback: %s",strerror(r));return r;}
+	if((r=test_i2c_rollback_failure())!=0){log_error("i2c rollback failure: %s",strerror(r));return r;}
 	if((r=test_i2c_bus_publish_rollback())!=0)return r;
 	if((r=i2c_smbus_write_byte_data(d_regs,0x10,5))!=0)return r;
 	if((r=i2c_smbus_read_byte_data(d_regs,0x10,&byte))!=0||byte!=5)return r?:EIO;

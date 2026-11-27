@@ -4899,7 +4899,7 @@ expect_in "drivers" "$LOGDIR/all-smp1.log" \
 	'VirtIO self-test: all checks passed' \
 	"the VirtIO framework selftest passes"
 expect_in "drivers" "$LOGDIR/all-smp1.log" \
-	'VirtIO auxiliary self test done: 37 passed, 0 failed' \
+	'VirtIO auxiliary self test done: 39 passed, 0 failed' \
 	"the VirtIO auxiliary driver selftest passes"
 if group_selected all||group_selected all-smp1;then
 	expect_in "fat" "$LOGDIR/all-smp1.log" \

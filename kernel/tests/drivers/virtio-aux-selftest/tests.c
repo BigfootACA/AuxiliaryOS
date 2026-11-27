@@ -19,12 +19,21 @@
 #include<kernel/virtio/virtio.h>
 #include<kernel/virtio/virtio-aux.h>
 
+static bool aux_i2c_submit_hook(virtio_device*vdev,size_t queued){
+	struct aux_test_transport*t=(struct aux_test_transport*)vdev;
+	if(queued!=1)return false;
+	t->i2c_hold_after_first=true;
+	t->i2c_sync_irq=true;
+	return true;
+}
+
 static void aux_test_i2c(void){
 	struct aux_test_transport without_feature,t;
 	i2c_adapter*adapter;
 	union i2c_smbus_data smbus={0};
 	unsigned requests;
 	file*held=NULL,*missing=NULL;
+	i2c_client*remove_owner=NULL;
 	char path[32]={0};
 	uint8_t command[2]={0x10,0x55},read[4]={0};
 	const uint8_t block_write[]={0x33,0x03,0x11,0x22,0x33,0xc9};
@@ -88,12 +97,37 @@ static void aux_test_i2c(void){
 		t.i2c_reply_pec=t.i2c_bad_pec=false;
 		r=i2c_smbus_xfer(adapter,0x50,0,I2C_SMBUS_READ,0x44,I2C_SMBUS_BLOCK_DATA,&smbus);
 		aux_check(r==ENOTSUP,"do not advertise unsupported SMBus block read");
+		virtio_i2c_test_set_submit_hook(aux_i2c_submit_hook);
+		t.i2c_hold_after_first=false;
+		t.i2c_sync_irq=false;
+		t.i2c_held=0;
+		t.requests=0;
+		adapter->timeout_ms=10;
+		done=-1;
+		r=i2c_transfer(adapter,msgs,ARRAYLEN(msgs),&done);
+		virtio_i2c_test_set_submit_hook(NULL);
+		t.i2c_hold_after_first=false;
+		t.i2c_sync_irq=false;
+		adapter->timeout_ms=1000;
+		aux_check(r==ETIMEDOUT&&done==0&&t.i2c_held>0,
+			"wait for the final VirtIO I2C request before releasing buffers");
 		snprintf(path,sizeof(path),"/dev/i2c-%d",adapter->nr);
 		r=file_open(NULL,&held,path,FILE_READ);
 		aux_check(r==0&&held!=NULL,"hold an I2C character-device reference");
+		remove_owner=i2c_new_client_device(adapter,"virtio-remove-owner",0x61);
+		aux_check(remove_owner!=NULL,"create a VirtIO I2C removal owner");
+		if(remove_owner)remove_owner->owned_users=1,remove_owner->dev=(device*)1;
 	}
+	completion remove_done;
+	completion_init(&remove_done,"virtio-i2c-remove-done");
+	virtio_i2c_test_set_remove_done(&remove_done);
+	bool remove_retained=t.vdev.driver_data!=NULL;
 	virtio_unregister_device(&t.vdev);
-	aux_check(!t.queue_ready&&t.vdev.driver_data==NULL&&(!held||!adapter->registered),"remove VirtIO I2C with an open descriptor");
+	if(remove_owner)remove_owner->owned_users=0,remove_owner->dev=NULL;
+	if(remove_retained)wait_for_completion_timeout(&remove_done,1000);
+	virtio_i2c_test_set_remove_done(NULL);
+	aux_check(!t.queue_ready&&remove_retained&&t.vdev.driver_data==NULL,
+		"retry VirtIO I2C removal after shutdown is unblocked");
 	if(held){
 		done=-1;
 		r=i2c_transfer(adapter,msgs,ARRAYLEN(msgs),&done);

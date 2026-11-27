@@ -15,6 +15,18 @@ i2c_adapter *i2c_adapters;
 i2c_client*clients;
 i2c_driver*i2c_drivers;
 static int next_adapter_nr;
+#ifdef CONFIG_FULL_SELFTEST
+static int enumerate_test_fail_after=-1;
+static bool enumerate_test_hold_owner;
+
+void i2c_enumerate_test_fail_after(int children){
+	enumerate_test_fail_after=children;
+}
+
+void i2c_enumerate_test_hold_owner(bool hold){
+	enumerate_test_hold_owner=hold;
+}
+#endif
 
 static int detach_client_locked(
 	i2c_client*client,i2c_driver**drv,bool*allocated
@@ -313,6 +325,10 @@ static int enumerate_children(i2c_adapter*adap){
 	if(!adap->of_node||(f=of_node_get_fdt(adap->of_node))==NULL)return 0;
 	if((off=fdt_first_subnode(f,adap->of_node->node))<0)return 0;
 	do{
+#ifdef CONFIG_FULL_SELFTEST
+		if(enumerate_test_fail_after==0)return ENOMEM;
+		if(enumerate_test_fail_after>0)enumerate_test_fail_after--;
+#endif
 		int len=0;
 		if(!fdt_is_enabled(f,off))continue;
 		if(fdt_getprop_u32(f,off,"reg",0,&addr)<0||addr>0x7f)continue;
@@ -331,6 +347,10 @@ static int enumerate_children(i2c_adapter*adap){
 			free(client);
 			if(errno)return errno;
 			return EIO;
+		}
+		if(enumerate_test_hold_owner){
+			client->owned_users=1;
+			client->dev=(device*)1;
 		}
 	}while((off=fdt_next_subnode(f,off))>=0);
 	return 0;

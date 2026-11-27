@@ -244,6 +244,10 @@ static void aux_notify_queue(virtio_device*vdev,uint16_t index){
 		struct aux_test_chain chain;
 		uint16_t head=virtio_le16_to_cpu(t->avail->ring[t->seen_avail%t->qsize]);
 		uint32_t used=0;
+		if(t->kind==AUX_TEST_I2C&&t->i2c_hold_after_first&&t->requests){
+			t->i2c_held=avail-t->seen_avail;
+			break;
+		}
 		if(aux_load_chain(t,head,&chain))switch(t->kind){
 			case AUX_TEST_I2C:used=aux_process_i2c(t,&chain);break;
 			case AUX_TEST_SPI:used=aux_process_spi(t,&chain);break;
@@ -257,7 +261,8 @@ static void aux_notify_queue(virtio_device*vdev,uint16_t index){
 		t->seen_avail++;
 	}
 	aux_device_write(t->used,sizeof(*t->used)+t->qsize*sizeof(struct virtio_vring_used_elem));
-	queue_work(system_wq,&t->irq_work);
+	if(t->i2c_sync_irq)virtio_interrupt_queues(&t->vdev);
+	else queue_work(system_wq,&t->irq_work);
 }
 
 static const virtio_transport_ops aux_ops={

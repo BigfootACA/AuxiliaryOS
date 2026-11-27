@@ -37,6 +37,7 @@
 #include<kernel/core/device-handoff.h>
 #include<kernel/power/power_domain.h>
 #include<kernel/tty/serial.h>
+#include<kernel/task/sync.h>
 #include"observation-private.h"
 #include"bus-private.h"
 #include<kernel/task/task.h>
@@ -44,6 +45,29 @@
 
 list_ext*drv_devices=NULL;
 static spinlock devs_lock=spinlock_initiator;
+
+#ifdef CONFIG_FULL_SELFTEST
+void device_probe_test_hold_snapshot(completion*entered,completion*release){
+	device**devices=NULL;
+	size_t count=0,capacity=0,used=0;
+	list_ext*l;
+	spinlock_lock(&devs_lock);
+	for(l=list_first_ext(drv_devices);l;l=list_next_ext(l))capacity++;
+	spinlock_unlock(&devs_lock);
+	if(capacity)devices=malloc(capacity*sizeof(*devices));
+	if(devices){
+		spinlock_lock(&devs_lock);
+		for(l=list_first_ext(drv_devices);l&&used<capacity;l=list_next_ext(l))
+			devices[used++]=l->data;
+		spinlock_unlock(&devs_lock);
+		count=used;
+	}
+	complete(entered);
+	while(wait_for_completion(release))task_yield();
+	free(devices);
+	(void)count;
+}
+#endif
 
 #define DEVICE_ID_HASH_WIDTH 16U
 #define DEVICE_ID_BUCKETS 1024U

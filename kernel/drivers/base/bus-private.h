@@ -11,6 +11,7 @@ enum{DRIVER_SCAN_FAIL_SNAPSHOT=1,DRIVER_SCAN_FAIL_ADD};
 extern void driver_scan_test_fail(unsigned stage);
 extern void driver_scan_test_resume(void);
 extern device*driver_scan_test_find(fdt tree,int offset);
+extern void device_probe_test_hold_snapshot(completion*entered,completion*release);
 #endif
 extern void device_bus_test_fail_publish(unsigned stage,const char*id);
 extern void device_bus_test_resume(void);

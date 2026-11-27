@@ -136,6 +136,9 @@ struct aux_test_transport{
 	uint32_t i2c_last_write_len;
 	bool i2c_reply_pec;
 	bool i2c_bad_pec;
+	bool i2c_hold_after_first;
+	bool i2c_sync_irq;
+	unsigned i2c_held;
 	test_spi_header spi_header;
 	uint8_t gpio_direction[4];
 	uint8_t gpio_value[4];

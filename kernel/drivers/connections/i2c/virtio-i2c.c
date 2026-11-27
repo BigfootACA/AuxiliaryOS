@@ -70,6 +70,19 @@ typedef struct virtio_i2c{
 	size_t completed;
 }virtio_i2c;
 
+#ifdef CONFIG_FULL_SELFTEST
+static bool(*vi2c_submit_test_hook)(virtio_device*vdev,size_t queued);
+static completion*vi2c_remove_test_done;
+
+void virtio_i2c_test_set_submit_hook(bool(*hook)(virtio_device*vdev,size_t queued)){
+	vi2c_submit_test_hook=hook;
+}
+
+void virtio_i2c_test_set_remove_done(completion*done){
+	vi2c_remove_test_done=done;
+}
+#endif
+
 static bool vi2c_irq(virtio_queue*vq);
 
 static void vi2c_release_adapter(i2c_adapter*adapter){
@@ -222,6 +235,10 @@ static int vi2c_master_xfer(i2c_adapter*adapter,i2c_msg*msgs,int num,int*done){
 		vi2c_prepare_req(&reqs[i],&msgs[i],i==num-1);
 		if(unlikely((add_error=vi2c_add_req(vi,&reqs[i],&msgs[i]))!=0))break;
 		queued++;
+#ifdef CONFIG_FULL_SELFTEST
+		if(vi2c_submit_test_hook&&vi2c_submit_test_hook(vi->vdev,queued))
+			virtio_queue_kick(vi->vq);
+#endif
 		flags=spinlock_lock_irqsave(&vi->state_lock);
 		vi->active_count=queued;
 		spinlock_unlock_irqrestore(&vi->state_lock,flags);
