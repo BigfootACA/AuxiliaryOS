@@ -594,6 +594,10 @@ extern int gui_window_client_manager_back(
 	gui_window_client*client,uint32_t window,uint64_t gesture,uint64_t revision,
 	uint32_t action,uint32_t progress,uint32_t edge
 );
+extern int gui_window_client_manager_back(
+	gui_window_client*client,uint64_t gesture,uint64_t revision,
+	uint32_t action,uint32_t progress,uint32_t edge
+);
 extern int gui_window_client_manager_snapshot(
 	gui_window_client*client,uint32_t id,uint64_t generation,
 	uint32_t width,uint32_t height,uint32_t format,void*buffer,size_t capacity,
