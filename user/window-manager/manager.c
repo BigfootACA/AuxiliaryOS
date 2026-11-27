@@ -59,6 +59,7 @@ static int wm_manager_move_ref(wm_state*state,wm_window_ref target,int64_t x,int
 static int wm_manager_resize_ref(wm_state*state,wm_window_ref target,uint32_t width,uint32_t height);
 static int wm_manager_set_visible_ref(wm_state*state,wm_window_ref target,bool visible);
 static int wm_manager_set_desktop_ref(wm_state*state,wm_window_ref target,uint32_t desktop_id);
+static void wm_destroy_frame(wm_state*state,wm_frame*frame);
 
 static bool wm_target_gone(int error){
 	return error==ESTALE||error==ENOENT;
@@ -1179,12 +1180,44 @@ static int wm_transient_recenter_all(wm_state*state){
 	return 0;
 }
 
+static int wm_prepare_output_reflow(wm_state*state){
+	if(!state)return -1;
+	/* A fullscreen reference can outlive its removal event; discard only an exact stale ref. */
+	for(size_t index=0;index<state->fullscreen_count;){
+		gui_window_manager_window window;
+		wm_window_ref target=state->fullscreen_refs[index];
+		if(wm_manager_query_ref(state,target,&window)==0){
+			index++;
+			continue;
+		}
+		if(!wm_target_gone(errno))return -1;
+		wm_state_forget_window(state,target);
+	}
+	/* Mobile output sync removes desktop chrome; do not ask workarea reflow to fit it. */
+	if(state->mobile_layout)return 0;
+	for(size_t index=0;index<state->frame_count;index++){
+		wm_frame*frame=state->frames[index];
+		gui_window_manager_window window;
+		wm_window_ref target;
+		if(!frame||!frame->alive)continue;
+		target=(wm_window_ref){frame->client_id,frame->client_birth};
+		if(wm_manager_query_ref(state,target,&window)==0)continue;
+		if(!wm_target_gone(errno))return -1;
+		wm_destroy_frame(state,frame);
+		wm_state_forget_window(state,target);
+		index--;
+	}
+	return 0;
+}
+
 int wm_refresh_output(wm_state*state){
 	gui_window_caps caps;
 	uint32_t output_dpi=0;
 	uint64_t now=wm_now_ms();
 	bool was_mobile=state->mobile_layout;
-	uint32_t old_width,old_height;
+	uint32_t old_width,old_height,old_dpi,old_prefs_dpi;
+	uint64_t old_generation;
+	bool old_mobile;
 	if(now<state->output_check_ms)return 0;
 	state->output_check_ms=now+250U;
 	if(gui_window_client_get_caps(&state->manager,&caps)<0)return -1;
@@ -1195,6 +1228,10 @@ int wm_refresh_output(wm_state*state){
 		caps.height_mm==state->output_height_mm)return 0;
 	old_width=state->output_width;
 	old_height=state->output_height;
+	old_generation=state->output_generation;
+	old_dpi=state->output_dpi;
+	old_prefs_dpi=state->prefs.dpi;
+	old_mobile=state->mobile_layout;
 	state->output_generation=caps.output_generation;
 	wm_gesture_abort(state);
 	state->output_width=caps.width,state->output_height=caps.height;
@@ -1211,26 +1248,34 @@ int wm_refresh_output(wm_state*state){
 		(old_width!=state->output_width||old_height!=state->output_height);
 	if(old_width&&old_height&&
 		(old_width!=state->output_width||old_height!=state->output_height)){
-		if(wm_state_reflow_output(state)<0){
-			state->output_reflow_pending=false;
-			return -1;
-		}
+		if(wm_prepare_output_reflow(state)<0)goto restore_output;
+		if(!state->mobile_layout&&wm_state_reflow_output(state)<0)goto restore_output;
 		for(size_t index=0;index<state->fullscreen_count;index++){
 			wm_window_ref target=state->fullscreen_refs[index];
 			if(wm_manager_resize_ref(
 				state,target,state->output_width,state->output_height
 			)<0||wm_manager_move_ref(state,target,0,0)<0){
-				state->output_reflow_pending=false;
-				return -1;
+				if(wm_target_gone(errno)){
+					wm_state_forget_window(state,target);
+					index--;
+					continue;
+				}
+				goto restore_output;
 			}
 		}
 	}
-	if(wm_sync_all(state)<0&&errno!=EAGAIN){
-		state->output_reflow_pending=false;
-		return -1;
-	}
+	if(wm_sync_all(state)<0)return -1;
 	state->output_reflow_pending=false;
 	return wm_transient_recenter_all(state);
+restore_output:
+	state->output_width=old_width;
+	state->output_height=old_height;
+	state->output_generation=old_generation;
+	state->output_dpi=old_dpi;
+	state->prefs.dpi=old_prefs_dpi;
+	state->mobile_layout=old_mobile;
+	wm_recompute_layout(state);
+	return -1;
 }
 
 static int wm_transient_follow_parent(wm_state*state,wm_window_ref parent_ref,unsigned depth){

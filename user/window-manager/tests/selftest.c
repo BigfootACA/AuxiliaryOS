@@ -110,6 +110,10 @@ struct wm_action_mock{
 	window_fake*output;
 	bool sync_window;
 	gui_window_manager_window sync_info;
+	gui_window_manager_window sync_windows[4];
+	size_t sync_count;
+	uint32_t stale_action_id;
+	int stale_action_error;
 };
 
 static unsigned failures;
@@ -354,7 +358,7 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		ipcbus_write_key(writer,"generation");
 		ipcbus_write_int(writer,1);
 		ipcbus_write_key(writer,"windows");
-		ipcbus_write_int(writer,mock->sync_window?1:0);
+		ipcbus_write_int(writer,mock->sync_count?mock->sync_count:(mock->sync_window?1:0));
 		ipcbus_write_key(writer,"focused");
 		ipcbus_write_int(writer,0);
 		ipcbus_write_key(writer,"pointerX");
@@ -370,6 +374,18 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 	if(!strcmp(method,"ManagerWindow")){
 		id=(uint32_t)wm_mock_number(args,"id");
 		(void)window_fake_arg_int(args,"birth",&requested_birth);
+		if(mock->sync_count){
+			uint32_t index=(uint32_t)wm_mock_number(args,"index");
+			const gui_window_manager_window*window=NULL;
+			if(window_fake_arg_int(args,"index",&requested_birth)&&
+				index<mock->sync_count)window=&mock->sync_windows[index];
+			else for(size_t item=0;item<mock->sync_count;item++)
+				if(mock->sync_windows[item].id==id&&
+					(!requested_birth||mock->sync_windows[item].birth==(uint64_t)requested_birth))
+					window=&mock->sync_windows[item];
+			if(!window){errno=ENOENT;return -1;}
+			return wm_mock_window_answer(window,answer);
+		}
 		if(mock->sync_window)return wm_mock_window_answer(&mock->sync_info,answer);
 		writer=gui_window_answer_begin(answer);
 		ipcbus_write_key(writer,"index");
@@ -607,6 +623,10 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 			mock->sync_info.width=record->width;
 			mock->sync_info.height=record->height;
 		}
+	}
+	if(mock->stale_action_id&&record->id==mock->stale_action_id){
+		errno=mock->stale_action_error?mock->stale_action_error:ENOENT;
+		return -1;
 	}
 	if(mock->transient_failures&&record->action==mock->transient_action&&
 		record->id==mock->transient_id){
@@ -1324,6 +1344,80 @@ static void test_output_refresh_reflow(void){
 		frame.client_width==796&&frame.client_height==420&&
 		mock.sync_info.width==796&&mock.sync_info.height==420,
 		"output shrink refresh preserves maximized placement through manager sync");
+}
+
+static void test_output_refresh_mobile_hotplug(void){
+	wm_state state;
+	static wm_action_mock mock;
+	wm_frame frame={
+		.client_id=11,.frame_id=22,.client_x=0,.client_y=72,
+		.client_width=1020,.client_height=588,
+		.client_border_width=WM_BORDER_WIDTH,.client_birth=1,.frame_birth=2,
+		.maximized=true,.visible=true,.alive=true,
+	};
+	wm_frame*frames[]={&frame};
+	wm_mock_state_init(&state,&mock);
+	mock.output->caps.width=480;
+	mock.output->caps.height=800;
+	mock.output->caps.output_generation=2;
+	state.output_width=1024;
+	state.output_height=768;
+	state.output_generation=1;
+	state.output_check_ms=0;
+	state.frames=frames;
+	state.frame_count=1;
+	check(wm_refresh_output(&state)==0&&state.mobile_layout&&state.frame_count==0,
+		"mobile output hotplug removes desktop chrome before reflow can reject its workspace");
+}
+
+static void test_output_refresh_stale_refs(void){
+	wm_state state;
+	static wm_action_mock mock;
+	wm_frame live={
+		.client_id=11,.frame_id=22,.client_x=0,.client_y=72,
+		.client_width=1020,.client_height=588,
+		.client_border_width=WM_BORDER_WIDTH,.client_birth=1,.frame_birth=2,
+		.maximized=true,.visible=true,.alive=true,
+	};
+	wm_frame stale={
+		.client_id=44,.frame_id=55,.client_x=0,.client_y=72,
+		.client_width=1020,.client_height=588,
+		.client_border_width=WM_BORDER_WIDTH,.client_birth=4,.frame_birth=5,
+		.maximized=true,.visible=true,.alive=true,
+	};
+	wm_frame*frames[]={&live,&stale};
+	wm_mock_state_init(&state,&mock);
+	mock.sync_count=2;
+	mock.sync_windows[0]=(gui_window_manager_window){
+		.id=11,.birth=1,.owner_pid=1,.owner_tgid=1,.owner_uid=1,.owner_gid=1,
+		.owner_bus=1,.x=0,.y=72,.width=796,.height=420,
+		.border_width=WM_BORDER_WIDTH,.format=WINDOW_FORMAT_ARGB8888,
+		.opacity=255,.generation=1,.flags=WINDOW_STATE_VISIBLE,.title="live",
+	};
+	mock.sync_windows[1]=(gui_window_manager_window){
+		.id=22,.birth=2,.owner_pid=0,.owner_tgid=1,.owner_uid=0,.owner_gid=0,
+		.owner_bus=1,.x=0,.y=40,.width=800,.height=32,
+		.border_width=0,.format=WINDOW_FORMAT_ARGB8888,
+		.opacity=255,.generation=1,.flags=WINDOW_STATE_VISIBLE|WINDOW_STATE_MANAGER,
+		.title="frame",
+	};
+	mock.output->caps.width=800;
+	mock.output->caps.height=600;
+	mock.output->caps.output_generation=2;
+	mock.stale_action_id=33;
+	mock.stale_action_error=ENOENT;
+	state.output_width=1024;
+	state.output_height=768;
+	state.output_generation=1;
+	state.output_check_ms=0;
+	state.frames=frames;
+	state.frame_count=2;
+	state.fullscreen_refs[0]=(wm_window_ref){33,9};
+	state.fullscreen_count=1;
+	check(wm_refresh_output(&state)==0&&state.frame_count==1&&state.frames[0]==&live&&
+		live.maximized&&live.client_width==796&&live.client_height==420&&
+		state.fullscreen_count==0,
+		"stale frame and fullscreen refs are removed before output reflow preserves live maximized geometry");
 }
 
 static void test_frame_move_bounds(void){
@@ -3099,6 +3193,8 @@ int main(int argc,char**argv){
 	test_workarea_reflow();
 	test_output_reflow();
 	test_output_refresh_reflow();
+	test_output_refresh_mobile_hotplug();
+	test_output_refresh_stale_refs();
 	test_frame_move_bounds();
 	test_chrome_layout();
 	test_runtime_dpi();
