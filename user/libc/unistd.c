@@ -51,8 +51,13 @@
 #define SYS_pipe2      59
 #define SYS_getdents64 61
 #define SYS_lseek      62
+#if defined(__arm__)
 #define SYS_llseek     140
 #define SYS_ftruncate64 194
+#else
+#define SYS_llseek     62
+#define SYS_ftruncate64 46
+#endif
 #define SYS_read       63
 #define SYS_write      64
 #define SYS_pread64    180
@@ -395,7 +400,11 @@ int ftruncate(int fd,off_t len){
 #if WORD_SIZE==4
 	return (int)sysret(syscall(
 		SYS_ftruncate64,(uintn_t)(intn_t)fd,
+		#if defined(__arm__)
+		0,(uintn_t)(uint32_t)len,(uintn_t)(uint32_t)((uint64_t)len>>32)
+		#else
 		(uintn_t)(uint32_t)len,(uintn_t)(uint32_t)((uint64_t)len>>32)
+		#endif
 	));
 #else
 	return (int)sysret(syscall(

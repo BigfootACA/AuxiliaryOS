@@ -350,10 +350,15 @@ syscall_result syscall_handle(cpu_context*ctx){
 	{
 		uintn_t nr=cpu->gregs[17];
 		if(ctx->arch==ARCH_RISCV32){
-			if(nr==140)nr=SYS_compat_llseek;
-			else if(nr==194)nr=SYS_compat_ftruncate64;
+			if(nr==SYS_lseek)nr=SYS_compat_llseek;
+			else if(nr==SYS_ftruncate)nr=SYS_compat_ftruncate64;
 		}
-		cpu->gregs[10]=(uintn_t)((nr==SYS_compat_llseek||nr==SYS_compat_ftruncate64)?
+		if(ctx->arch==ARCH_RISCV32&&nr==SYS_compat_ftruncate64)
+			cpu->gregs[10]=(uintn_t)syscall_dispatch_internal(nr,
+				cpu->gregs[10],0,cpu->gregs[11],cpu->gregs[12],
+				cpu->gregs[13],cpu->gregs[14]);
+		else cpu->gregs[10]=(uintn_t)((nr==SYS_compat_llseek||
+			nr==SYS_compat_ftruncate64)?
 			syscall_dispatch_internal(nr,cpu->gregs[10],cpu->gregs[11],
 			cpu->gregs[12],cpu->gregs[13],cpu->gregs[14],cpu->gregs[15]):
 			syscall_dispatch(nr,cpu->gregs[10],cpu->gregs[11],cpu->gregs[12],

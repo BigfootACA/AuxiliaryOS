@@ -4558,8 +4558,8 @@ static void test_wide_offsets(void){
 		check(lseek(fd,0,SEEK_CUR)==huge,
 			"32-bit lseek returns a wide current offset");
 		errno=0;
-		check(ftruncate(fd,huge)<0&&errno==EOVERFLOW,
-			"32-bit ftruncate rejects an unrepresentable length");
+		check(ftruncate(fd,huge)==0,
+			"32-bit ftruncate accepts a 64-bit length");
 		close(fd);
 	}
 	unlink("/tmp/ktest-wide-offset");

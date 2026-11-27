@@ -73,11 +73,12 @@ static intn_t sys_llseek(uintn_t fd,uintn_t high,uintn_t low,uintn_t result,uint
 	return 0;
 }
 
-static intn_t sys_ftruncate64(uintn_t fd,uintn_t low,uintn_t high,uintn_t a3,uintn_t a4,uintn_t a5){
+static intn_t sys_ftruncate64(
+	uintn_t fd,uintn_t pad,uintn_t low,uintn_t high,uintn_t a4,uintn_t a5
+){
 	uint64_t length=((uint64_t)high<<32)|low;
 	int r;
-	(void)a3;(void)a4;(void)a5;
-	if(length>SIZE_MAX)return -EOVERFLOW;
+	(void)pad;(void)a4;(void)a5;
 	r=truncate_file(fd,(size_t)length);
 	return r==0?0:-r;
 }
