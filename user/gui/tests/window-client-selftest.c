@@ -839,14 +839,14 @@ static void test_endpoint_resolver(void){
 	test_reset();
 }
 
-static void test_real_endpoint_syscall(void){
+static void test_real_endpoint_syscall(const char*path){
 	gui_window_client client;
 	uint64_t endpoint=0;
 	int foreign=-1;
 	ipcbus_result result={0};
 
 	gui_window_client_init(&client);
-	check(gui_window_client_open(&client,0)==0,
+	check(gui_window_client_open_path(&client,path)==0,
 		"real endpoint fixture opens a window through IPCBUS");
 	if(!gui_window_client_is_open(&client))return;
 	errno=0;
@@ -866,7 +866,11 @@ static void test_real_endpoint_syscall(void){
 		"real endpoint fixture closes its IPCBUS window");
 }
 
-int main(void){
+int main(int argc,char**argv){
+	if(argc==3&&!strcmp(argv[1],"--real-endpoint")){
+		test_real_endpoint_syscall(argv[2]);
+		return failures?1:0;
+	}
 	static gui_window_client client;
 	gui_window_client_init(&client);
 	test_reset();
@@ -888,7 +892,6 @@ int main(void){
 	test_destroy_close(&client);
 	test_external_destroy();
 	test_endpoint_resolver();
-	test_real_endpoint_syscall();
 	window_fake_fini(&test.output);
 	ipcbus_value_free(test.args);
 	if(failures){

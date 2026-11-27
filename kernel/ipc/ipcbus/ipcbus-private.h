@@ -980,6 +980,7 @@ extern int ipcbus_property_set_flags(ipcbus_property*prop,uint32_t flags);
  * cred, NULL for the kernel, may do want to it, else EACCES.
  */
 extern int ipcbus_property_lookup(const char*path,const char*name,const perm_cred*cred,uint32_t want,ipcbus_property**prop,ipcbus_pvalue**value);
+extern int ipcbus_property_lookup_read(const char*path,const char*name,const perm_cred*cred,uint32_t want,const ipcbus_kread*read,ipcbus_property**prop,ipcbus_pvalue**value);
 /*
  * Write a value: by the owner, or by someone else, cred, NULL for the
  * kernel, which the owner may have forbidden (EACCES) or kept to review:

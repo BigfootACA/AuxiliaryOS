@@ -358,6 +358,7 @@ static intn_t sys_ipcbus_property_get(uintn_t busfd,uintn_t uargs,uintn_t a2,uin
 	ipcbus_pvalue*value;
 	ipcbus_conn*conn;
 	perm_cred cred;
+	ipcbus_kread read;
 	size_t count;
 	file*bus;
 	int r,w;
@@ -376,7 +377,8 @@ static intn_t sys_ipcbus_property_get(uintn_t busfd,uintn_t uargs,uintn_t a2,uin
 	a.off=IPCBUS_OFF_NONE;
 	perm_cred_current(&cred);
 	cred.bus=conn->id;
-	if(!(r=ipcbus_property_lookup(path,name,&cred,PERM_READ,NULL,&value))){
+	ipcbus_read_current(&read,conn);
+	if(!(r=ipcbus_property_lookup_read(path,name,&cred,PERM_READ,&read,NULL,&value))){
 		a.version=value->version;
 		a.value_len=value->len;
 		a.pid=value->who.pid;

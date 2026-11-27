@@ -8,6 +8,8 @@
 #include<kernel/tests/ipcbus-wait.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/task/task-api.h>
+#include<kernel/task/exec.h>
+#include<kernel/task/handoff.h>
 #include<kernel/interaction/display/display.h>
 #include<kernel/interaction/display/display-frame.h>
 #include"../../video/window/device-private.h"
@@ -113,6 +115,20 @@ static ipcbus_property*window_endpoint_property_ref(const char*path){
 
 static void window_endpoint_check(bool valid,const char*message){
 	check(valid,message);
+}
+
+static void window_endpoint_real_syscall_test(const char*path){
+	char*argv[]={"gui-window-client-selftest","--real-endpoint",(char*)path,NULL};
+	char*envp[]={"PATH=/bin",NULL};
+	task*child=user_task_create_args("window-endpoint-real","/bin/ktests",argv,envp);
+	int code=-1,r;
+	window_endpoint_check(child!=NULL,"start the real endpoint syscall selftest");
+	if(!child)return;
+	r=task_start(child);
+	if(r){user_task_discard(child);window_endpoint_check(false,"start the real endpoint syscall task");return;}
+	r=task_join_handoff(child,&code);
+	window_endpoint_check(!r&&!code,
+		"the real endpoint syscall owner and foreign reads pass");
 }
 
 static bool window_endpoint_property(const char*path,uint64_t*id){
@@ -409,6 +425,7 @@ void test_window_endpoint_property(void){
 			"create the first app window owner");
 		window_endpoint_check(!window_client_create(outputs[1].window,app_b_id,22,&owner_b),
 			"create the second app window owner");
+		window_endpoint_real_syscall_test(outputs[0].path);
 		window_endpoint_check(output_reply&&
 			!ipcbus_kconn_call(app_a_bus,"/kernel/window","Outputs",NULL,0,
 			output_reply,256*sizeof(*output_reply),&output_reply_length,&output_status,0)&&!output_status,
