@@ -286,11 +286,21 @@ static bool dpu_frame_latched(qcom_dpu_pipe *pipe)
 
 static bool dpu_retire_frame_locked(qcom_dpu_pipe *pipe, bool *done)
 {
+	unsigned int old_slot, new_slot;
+	int defer_error;
+
 	*done = false;
 	if (!pipe->frame_pending)
 		return true;
 	if (!dpu_frame_latched(pipe))
 		return false;
+	old_slot = pipe->active_slot;
+	new_slot = pipe->stop_pending ? 0 : pipe->pending_slot;
+	if (old_slot && old_slot != new_slot) {
+		defer_error = dpu_scanout_defer_slot(pipe, old_slot);
+		if (defer_error)
+			return false;
+	}
 	if (!pipe->stop_pending) {
 		pipe->active_slot = pipe->pending_slot;
 		pipe->active_dma = UINT64_MAX;
