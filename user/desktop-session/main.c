@@ -39,16 +39,18 @@ static pid_t desktop_session_posix_spawn(
 	if(!child){
 		const char*accessibility_log=getenv("AUX_ACCESSIBILITY_LOG");
 		if(setpgid(0,0)<0)_exit(127);
-		if(desktop_session_service_is_accessibility(service_id)&&
-			prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_ACCESSIBILITY,0,0,0)<0)
-			_exit(127);
-		if(desktop_session_service_is_accessibility(service_id)&&
-			accessibility_log&&accessibility_log[0]){
-			int output=open(accessibility_log,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0600);
-			if(output<0||dup2(output,STDOUT_FILENO)<0||dup2(output,STDERR_FILENO)<0)
+		if(desktop_session_service_is_accessibility(service_id)){
+			if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_ACCESSIBILITY,0,0,0)<0)
 				_exit(127);
-			close(output);
-		}
+			if(accessibility_log&&accessibility_log[0]){
+				int output=open(accessibility_log,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0600);
+				if(output<0||dup2(output,STDOUT_FILENO)<0||dup2(output,STDERR_FILENO)<0)
+					_exit(127);
+				close(output);
+			}
+		}else if(service_id==DESKTOP_SESSION_SERVICE_SHELL&&
+			prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_SERVICE,"desktop-session",0,0)<0)
+			_exit(127);
 		execv(path,argv);
 		_exit(127);
 	}
