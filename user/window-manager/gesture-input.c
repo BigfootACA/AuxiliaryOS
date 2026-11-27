@@ -32,6 +32,88 @@ static int wm_gesture_back(
 	wm_state*state,const struct window_event*event,const wm_gesture_result*result
 );
 
+void wm_navigation_sync_window(
+	wm_state*state,const gui_window_manager_window*window
+){
+	bool changed;
+	if(!state)return;
+	changed=window&&(
+		state->navigation_immersive!=window->navigation_immersive||
+		state->navigation_handle_visible!=window->navigation_handle_visible||
+		state->navigation_back_handler!=window->navigation_back_handler);
+	if(!changed)return;
+	state->navigation_immersive=window->navigation_immersive;
+	state->navigation_handle_visible=window->navigation_handle_visible;
+	state->navigation_back_handler=window->navigation_back_handler;
+	state->navigation_revision++;
+	if(!state->navigation_revision)state->navigation_revision++;
+}
+
+void wm_gesture_back_timeout(wm_state*state){
+	wm_gesture_extra*extra;
+	if(!state)return;
+	extra=wm_gesture_extra_get(state,false);
+	if(!extra||!extra->back_waiting)return;
+	if(wm_now_ms()<extra->back_wait_deadline_ms)return;
+	if(state->manager.manager_claimed&&extra->back_wait_gesture&&
+		extra->back_wait_revision&&extra->back_wait_edge)
+		(void)gui_window_client_manager_back(
+			&state->manager,extra->back_wait_gesture,extra->back_wait_revision,
+			WINDOW_GESTURE_ACTION_BACK_CANCEL,0,extra->back_wait_edge
+		);
+	extra->back_waiting=false;
+	wm_gesture_abort(state);
+}
+
+static int wm_gesture_select_window_config(
+	wm_state*state,wm_gesture_state*gesture,uint32_t window_id
+){
+	wm_gesture_config config;
+	gui_window_manager_window window;
+	bool immersive;
+	if(!state||!gesture||gesture->active)return 0;
+	if(!window_id||window_id==WINDOW_UAPI_ID_AUTO)return 0;
+	if(gui_window_client_manager_window(
+		&state->manager,WINDOW_QUERY_BY_ID,0,window_id,0,&window
+	)<0)return errno==ENOENT?0:-1;
+	wm_navigation_sync_window(state,&window);
+	immersive=window.navigation_immersive;
+	if(gesture->config.immersive==immersive)return 0;
+	config=gesture->config;
+	config.immersive=immersive;
+	return wm_gesture_set_config(gesture,&config);
+}
+
+void wm_gesture_abort(wm_state*state){
+	wm_gesture_extra*extra;
+	if(!state)return;
+	extra=wm_gesture_extra_get(state,false);
+	if(extra&&extra->back_waiting&&state->manager.manager_claimed&&
+		extra->back_wait_gesture&&extra->back_wait_revision&&extra->back_wait_edge)
+		(void)gui_window_client_manager_back(
+			&state->manager,extra->back_wait_gesture,extra->back_wait_revision,
+			WINDOW_GESTURE_ACTION_BACK_CANCEL,0,extra->back_wait_edge
+		);
+	if(extra&&extra->back_opacity_valid&&extra->back_id){
+		if(wm_manager_set_opacity(
+			state,extra->back_id,extra->back_opacity
+		)<0&&errno!=ENOENT)
+			aux_log(AUX_LOG_WARN,"window-manager","restore Back preview: %s",strerror(errno));
+		extra->back_opacity_valid=false;
+		extra->back_id=0;
+	}
+	state->gesture_touches_cancelled=false;
+	state->edge_back.active=false;
+	if(extra){
+		extra->back_waiting=false;
+		extra->back_wait_gesture=0;
+		extra->back_wait_revision=0;
+		extra->back_wait_edge=0;
+		extra->back_wait_window=0;
+	}
+	if(state->gesture)wm_gesture_reset(state->gesture);
+}
+
 int wm_gesture_apply_config(wm_state*state){
 	wm_gesture_config config;
 	wm_gesture_state*gesture;
@@ -68,6 +150,10 @@ int wm_gesture_apply_regions(wm_state*state){
 	);
 }
 
+static bool wm_gesture_window_eligible(
+	wm_state*state,const gui_window_manager_window*window,uint32_t desktop
+);
+
 int wm_gesture_update_exclusions(wm_state*state,uint32_t window_id){
 	gui_window_manager_window window;
 	wm_gesture_rect regions[WM_GESTURE_EXCLUSION_MAX];
@@ -84,7 +170,7 @@ int wm_gesture_update_exclusions(wm_state*state,uint32_t window_id){
 			if(errno!=ENOENT)return -1;
 		}else {
 			size_t app_count=ARRAY_SIZE(app_regions);
-			if(gui_window_client_manager_gesture_exclusions(
+			if(gui_window_client_manager_gesture_exclusion(
 				&state->manager,WINDOW_QUERY_BY_ID,0,window_id,window.generation,
 				app_regions,&app_count
 			)<0)return -1;
@@ -132,11 +218,11 @@ static int wm_gesture_dispatch(
 	case WM_GESTURE_BACK_COMMIT:
 		return wm_gesture_back(state,event,result);
 	case WM_GESTURE_HOME:
-		state->launcher_requests++;
+		wm_navigation_publish(state,WM_NAV_ACTION_HOME,event->window_id);
 		state->changes|=WM_CHANGE_LAUNCHER;
 		wm_gesture_finish(state);return 0;
 	case WM_GESTURE_RECENTS:
-		state->task_requests++;
+		wm_navigation_publish(state,WM_NAV_ACTION_TASKS,event->window_id);
 		state->changes|=WM_CHANGE_LAUNCHER;
 		wm_gesture_finish(state);return 0;
 	case WM_GESTURE_QUICK_PREVIOUS:
@@ -144,14 +230,14 @@ static int wm_gesture_dispatch(
 		if(wm_gesture_quick_switch(state,result->action==WM_GESTURE_QUICK_NEXT)<0)return -1;
 		wm_gesture_finish(state);return 0;
 	case WM_GESTURE_REVEAL:
-		extra->reveal_requests++;
+		wm_navigation_publish(state,WM_NAV_ACTION_REVEAL,event->window_id);
 		state->changes|=WM_CHANGE_LAUNCHER;
 		wm_gesture_finish(state);return 0;
 	case WM_GESTURE_SPLIT:
 		{
 			int applied=wm_gesture_split_windows(state);
 			if(applied<0)return -1;
-			if(applied)state->layout_requests++;
+			if(applied)wm_navigation_publish(state,WM_NAV_ACTION_LAYOUT,event->window_id);
 			wm_gesture_finish(state);
 			return 0;
 		}
@@ -159,7 +245,7 @@ static int wm_gesture_dispatch(
 		{
 			int applied=wm_gesture_float_window(state);
 			if(applied<0)return -1;
-			if(applied)state->layout_requests++;
+			if(applied)wm_navigation_publish(state,WM_NAV_ACTION_LAYOUT,event->window_id);
 			wm_gesture_finish(state);
 			return 0;
 		}
@@ -186,8 +272,8 @@ int wm_gesture_quick_switch(wm_state*state,bool next){
 		index=(uint32_t)candidate_index;
 		if(gui_window_client_manager_window(
 			&state->manager,0,index,0,0,&candidate)<0)continue;
-		if(!(candidate.flags&WINDOW_STATE_VISIBLE)||
-			(candidate.flags&WINDOW_STATE_MANAGER)||candidate.id==status.focused_id)continue;
+		if(candidate.id==status.focused_id||
+			!wm_gesture_window_eligible(state,&candidate,candidate.desktop_id))continue;
 		if(gui_window_client_manager_activate(
 			&state->manager,candidate.id,false,++state->cookie
 		)<0)return -1;
@@ -265,14 +351,16 @@ int wm_gesture_split_windows(wm_state*state){
 	if(!state){errno=EINVAL;return -1;}
 	extra=wm_gesture_extra_get(state,true);
 	if(!extra)return -1;
-	if(!state->mobile_layout||state->locked||state->modal_id)return 0;
+	if(!state->mobile_layout||state->locked||state->modal_id||
+		!(state->manager.caps.features&WINDOW_FEATURE_BORDER))return 0;
 	if(extra->split_ids[0]||extra->split_ids[1])return wm_gesture_clear_layout(state);
 	if(extra->float_id)return 0;
 	if(gui_window_client_manager_status(&state->manager,&status)<0)return -1;
 	if(!status.focused_id||status.focused_id==WINDOW_UAPI_ID_AUTO)return 0;
 	if(gui_window_client_manager_window(&state->manager,WINDOW_QUERY_BY_ID,0,
 		status.focused_id,status.generation,&focused)<0)return errno==ENOENT?0:-1;
-	if(!wm_gesture_window_eligible(state,&focused,focused.desktop_id))return 0;
+	if(!wm_gesture_window_eligible(state,&focused,focused.desktop_id)||
+		focused.width<160U||focused.height<160U)return 0;
 	uint32_t index;
 	for(index=focused.index+1U;index<status.window_count;index++){
 		if(gui_window_client_manager_window(&state->manager,0,index,0,
@@ -280,7 +368,8 @@ int wm_gesture_split_windows(wm_state*state){
 			if(errno==EAGAIN)return -1;
 			continue;
 		}
-		if(wm_gesture_window_eligible(state,&candidate,focused.desktop_id))break;
+		if(wm_gesture_window_eligible(state,&candidate,focused.desktop_id)&&
+			candidate.width>=160U&&candidate.height>=160U)break;
 	}
 	if(index>=status.window_count)return 0;
 	bottom=state->nav_h+state->ime_h;
@@ -319,13 +408,15 @@ int wm_gesture_float_window(wm_state*state){
 	if(!state){errno=EINVAL;return -1;}
 	extra=wm_gesture_extra_get(state,true);
 	if(!extra)return -1;
-	if(!state->mobile_layout||state->locked||state->modal_id)return 0;
+	if(!state->mobile_layout||state->locked||state->modal_id||
+		!(state->manager.caps.features&WINDOW_FEATURE_BORDER))return 0;
 	if(extra->split_ids[0]||extra->split_ids[1])return 0;
 	if(gui_window_client_manager_status(&state->manager,&status)<0)return -1;
 	if(!status.focused_id||status.focused_id==WINDOW_UAPI_ID_AUTO)return 0;
 	if(gui_window_client_manager_window(&state->manager,WINDOW_QUERY_BY_ID,0,
 		status.focused_id,status.generation,&focused)<0)return errno==ENOENT?0:-1;
-	if(!wm_gesture_window_eligible(state,&focused,focused.desktop_id))return 0;
+	if(!wm_gesture_window_eligible(state,&focused,focused.desktop_id)||
+		focused.width<160U||focused.height<160U)return 0;
 	if(extra->float_id){
 		uint32_t old_id=extra->float_id;
 		int restored=wm_gesture_clear_layout(state);
@@ -370,8 +461,16 @@ static int wm_gesture_back(
 			return -1;
 		}
 		extra->back_id=id;
+		extra->back_wait_revision=window.navigation_revision;
+		extra->back_wait_edge=result->edge;
 		extra->back_opacity=(uint8_t)window.opacity;
 		extra->back_opacity_valid=true;
+		if(window.navigation_back_handler&&extra->back_wait_revision&&extra->back_wait_edge)
+			if(gui_window_client_manager_back(
+				&state->manager,result->gesture,extra->back_wait_revision,
+				WINDOW_GESTURE_ACTION_BACK_BEGIN,0,extra->back_wait_edge
+			)<0&&errno!=ENOTSUP)return -1;
+		if(window.navigation_back_handler)extra->back_wait_gesture=result->gesture;
 	}
 	if(!id||id==WINDOW_UAPI_ID_AUTO)return 0;
 	if(result->action==WM_GESTURE_BACK_PROGRESS&&extra->back_opacity_valid&&
@@ -381,6 +480,12 @@ static int wm_gesture_back(
 			(uint8_t)(extra->back_opacity-drop);
 		if(wm_manager_set_opacity(state,id,opacity)<0)return -1;
 	}
+	if(result->action==WM_GESTURE_BACK_PROGRESS&&extra->back_wait_gesture&&
+		gui_window_client_manager_back(
+			&state->manager,extra->back_wait_gesture,extra->back_wait_revision,
+			WINDOW_GESTURE_ACTION_BACK_PROGRESS,result->progress_milli,
+			extra->back_wait_edge
+		)<0&&errno!=ENOTSUP)return -1;
 	if(result->action==WM_GESTURE_BACK_PROGRESS&&
 		!state->gesture_touches_cancelled){
 		if(gui_window_client_manager_cancel_touches(
@@ -398,8 +503,30 @@ static int wm_gesture_back(
 		state->gesture_touches_cancelled=true;
 		if(extra->back_opacity_valid&&extra->back_id==id&&
 			wm_manager_set_opacity(state,id,extra->back_opacity)<0)return -1;
-		extra->back_opacity_valid=false;
-		extra->back_id=0;
+		if(extra->back_waiting) return 0;
+		if(state->manager.manager_claimed&&extra->back_wait_gesture){
+			int back_error=gui_window_client_manager_back(
+				&state->manager,extra->back_wait_gesture,extra->back_wait_revision,
+				WINDOW_GESTURE_ACTION_BACK_COMMIT,1000,extra->back_wait_edge
+			);
+			if(back_error<0&&errno!=ENOTSUP)return -1;
+			if(back_error<0&&errno==ENOTSUP){
+				extra->back_wait_gesture=0;
+				extra->back_wait_revision=0;
+				extra->back_wait_edge=0;
+				extra->back_opacity_valid=false;
+				extra->back_id=0;
+				if(wm_tap_key(state,id,KEY_BACK)<0)return -1;
+				wm_gesture_finish(state);
+				return 0;
+			}
+			extra->back_waiting=true;
+			extra->back_wait_window=id;
+			extra->back_wait_deadline_ms=wm_now_ms()+250U;
+			extra->back_opacity_valid=false;
+			extra->back_id=0;
+			return 0;
+		}
 		if(wm_tap_key(state,id,KEY_BACK)<0)return -1;
 		wm_gesture_finish(state);
 	}else if(result->action==WM_GESTURE_BACK_CANCEL){
@@ -409,6 +536,8 @@ static int wm_gesture_back(
 		extra->back_id=0;
 		wm_gesture_finish(state);
 	}
+	if(result->action==WM_GESTURE_BACK_BEGIN&&extra->back_id)
+		extra->back_wait_gesture=result->gesture;
 	return 0;
 }
 
@@ -418,6 +547,8 @@ int wm_handle_gesture(wm_state*state,const struct window_event*event){
 	if(!state||!event){errno=EINVAL;return -1;}
 	gesture=wm_gesture_state_get(state,true);
 	if(!gesture){errno=ENOMEM;return -1;}
+	if(event->type==WINDOW_EVENT_TOUCH_DOWN&&
+		wm_gesture_select_window_config(state,gesture,event->window_id)<0)return -1;
 	if(event->type==WINDOW_EVENT_TOUCH_DOWN&&!gesture->active&&
 		event->input.source_kind==WINDOW_INPUT_SOURCE_TOUCHSCREEN&&
 		state->mobile_layout&&state->prefs.nav==SHELL_PREFS_NAV_GESTURES&&
@@ -433,8 +564,37 @@ int wm_handle_gesture_notice(wm_state*state,const struct window_event*event){
 	if(!state||!event){errno=EINVAL;return -1;}
 	gesture=wm_gesture_state_get(state,true);
 	if(!gesture){errno=ENOMEM;return -1;}
+	if(event->gesture.action==WINDOW_GESTURE_ACTION_COMPLETE){
+		wm_gesture_extra*extra=wm_gesture_extra_get(state,false);
+		if(!extra||!extra->back_waiting||extra->back_wait_gesture!=event->gesture.gesture||
+			extra->back_wait_revision!=event->gesture.revision)return 0;
+		extra->back_waiting=false;
+		if(extra->back_opacity_valid&&extra->back_id)
+			(void)wm_manager_set_opacity(state,extra->back_id,extra->back_opacity);
+		if(!event->gesture.consumed&&extra->back_wait_window)
+			(void)wm_tap_key(state,extra->back_wait_window,KEY_BACK);
+		extra->back_wait_gesture=0;
+		extra->back_wait_revision=0;
+		extra->back_wait_edge=0;
+		extra->back_id=0;
+		extra->back_opacity_valid=false;
+		wm_gesture_finish(state);
+		return 0;
+	}
 	if(event->gesture.kind==WM_GESTURE_NOTICE_RESET){
-		wm_gesture_reset(gesture);return 0;
+		wm_gesture_abort(state);return 0;
+	}
+	if(event->gesture.contact_type==WINDOW_GESTURE_CONTACT_DOWN&&event->gesture.revision){
+		if(gesture->active&&gesture->revision&&
+			event->gesture.revision!=gesture->revision){
+			wm_gesture_abort(state);
+			return 0;
+		}
+		gesture->revision=event->gesture.revision;
+	}else if(gesture->active&&event->gesture.revision&&
+		event->gesture.revision!=gesture->revision){
+		wm_gesture_abort(state);
+		return 0;
 	}
 	touch.version=WINDOW_ABI_VERSION;
 	touch.flags=WINDOW_EVENT_GLOBAL|WINDOW_EVENT_HAS_TARGET;
@@ -456,6 +616,8 @@ int wm_handle_gesture_notice(wm_state*state,const struct window_event*event){
 		WINDOW_EVENT_TOUCH_UP:WINDOW_EVENT_TOUCH_MOTION;
 	break;
 	}
+	if(touch.type==WINDOW_EVENT_TOUCH_DOWN&&
+		wm_gesture_select_window_config(state,gesture,touch.window_id)<0)return -1;
 	if(touch.type==WINDOW_EVENT_TOUCH_DOWN&&!gesture->active&&
 		state->mobile_layout&&state->prefs.nav==SHELL_PREFS_NAV_GESTURES&&
 		wm_gesture_update_exclusions(state,touch.window_id)<0)return -1;

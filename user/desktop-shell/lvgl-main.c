@@ -353,13 +353,13 @@ typedef struct shell_state{
 	shell_wallpaper_runtime wallpaper_runtime;
 	lv_obj_t*wallpaper_object;
 	uint64_t ime_poll_after_ms;
-	uint32_t launcher_requests_seen;
-	bool launcher_requests_valid;
-	uint32_t task_requests_seen;
-	uint32_t layout_requests_seen;
-	uint32_t gesture_reveal_requests_seen;
-	bool gesture_requests_valid;
+	uint64_t navigation_epoch_seen;
+	uint64_t navigation_revision_seen;
+	bool navigation_state_valid;
+	bool navigation_immersive;
+	bool navigation_handle_visible;
 	bool gesture_chrome_revealed;
+	uint64_t gesture_chrome_revealed_until_ms;
 	/* The subscription to the manager's change notices, and the shell_wm_watch bits they set. */
 	int wm_watch;
 	bool wm_watching;
@@ -1903,51 +1903,49 @@ static void shell_refresh_gesture_chrome(shell_state*state);
  * count up here.
  */
 static void shell_poll_launcher_requests(shell_state*state,uint64_t now){
-	uint32_t requests=0,tasks=0,layouts=0,reveals=0;
+	gui_wm_navigation_state navigation;
 	if(!state||!state->window)return;
 	if(!shell_wm_due(
 		state,SHELL_WM_WATCH_LAUNCHER,now,&state->launcher_poll_after_ms,SHELL_LAUNCHER_POLL_MS
 	))return;
-	if(gui_wm_client_activity_status(
-		state->wm_path,NULL,&requests
-	)<0)return;
-	if(gui_wm_client_gesture_status_ex(state->wm_path,&tasks,&layouts,&reveals)<0)return;
-	if(!state->launcher_requests_valid){
-		state->launcher_requests_seen=requests;
-	state->launcher_requests_valid=true;
-		state->task_requests_seen=tasks;
-		state->layout_requests_seen=layouts;
-		state->gesture_reveal_requests_seen=reveals;
-		state->gesture_requests_valid=true;
+	if(gui_wm_client_navigation_state(state->wm_path,&navigation)<0)return;
+	state->navigation_immersive=navigation.immersive;
+	state->navigation_handle_visible=navigation.handle_visible;
+	if(!state->navigation_state_valid){
+		state->navigation_epoch_seen=navigation.epoch;
+		state->navigation_revision_seen=navigation.revision;
+		state->navigation_state_valid=true;
+		shell_refresh_gesture_chrome(state);
 		return;
 	}
-	if(!state->gesture_requests_valid){
-		state->task_requests_seen=tasks;
-		state->layout_requests_seen=layouts;
-		state->gesture_reveal_requests_seen=reveals;
-		state->gesture_requests_valid=true;
+	if(navigation.epoch!=state->navigation_epoch_seen){
+		state->navigation_epoch_seen=navigation.epoch;
+		state->navigation_revision_seen=navigation.revision;
+		shell_refresh_gesture_chrome(state);
+		return;
 	}
-	if(reveals!=state->gesture_reveal_requests_seen){
-		state->gesture_reveal_requests_seen=reveals;
+	if(navigation.revision==state->navigation_revision_seen)return;
+	state->navigation_revision_seen=navigation.revision;
+	switch(navigation.action){
+	case 1:
+		if(state->ui_mode==SHELL_MODE_MOBILE)shell_nav_home(NULL);
+		else {shell_launcher_want=!state->launcher_open;shell_launcher_want_valid=true;}
+	break;
+	case 2:
+		if(state->ui_mode==SHELL_MODE_MOBILE)shell_nav_tasks(NULL);
+	break;
+	case 3:
 		if(state->ui_mode==SHELL_MODE_MOBILE&&state->mobile_view==SHELL_MOBILE_APP){
 			state->gesture_chrome_revealed=true;
+			state->gesture_chrome_revealed_until_ms=shell_now_ms()+2000U;
 			shell_refresh_gesture_chrome(state);
 			(void)shell_present_blit(state->window);
 		}
+	break;
+	default:break;
 	}
-	if(tasks!=state->task_requests_seen){
-		state->task_requests_seen=tasks;
-		if(state->ui_mode==SHELL_MODE_MOBILE)shell_nav_tasks(NULL);
-	}
-	state->layout_requests_seen=layouts;
-	if(requests==state->launcher_requests_seen)return;
-	state->launcher_requests_seen=requests;
-	if(state->ui_mode==SHELL_MODE_MOBILE){
-		shell_nav_home(NULL);
-		return;
-	}
-	shell_launcher_want=!state->launcher_open;
-	shell_launcher_want_valid=true;
+	if(state->mobile_view==SHELL_MOBILE_APP)
+		shell_refresh_gesture_chrome(state);
 }
 
 static void shell_note_window_activity(
@@ -5031,8 +5029,15 @@ static void shell_refresh_mobile_nav(shell_state*state){
 }
 
 static void shell_refresh_gesture_chrome(shell_state*state){
+	uint64_t now=shell_now_ms();
+	lv_obj_t*indicator=NULL;
+	if(state->gesture_chrome_revealed&&state->gesture_chrome_revealed_until_ms&&
+		now>=state->gesture_chrome_revealed_until_ms){
+		state->gesture_chrome_revealed=false;
+		state->gesture_chrome_revealed_until_ms=0;
+	}
 	bool hidden=state->ui_mode==SHELL_MODE_MOBILE&&
-		state->prefs.nav==SHELL_PREFS_NAV_GESTURES&&state->prefs.gesture_immersive&&
+		state->prefs.nav==SHELL_PREFS_NAV_GESTURES&&state->navigation_immersive&&
 		state->mobile_view==SHELL_MOBILE_APP&&!state->gesture_chrome_revealed;
 	if(state->mobile_status){
 		if(hidden)lv_obj_add_flag(state->mobile_status,LV_OBJ_FLAG_HIDDEN);
@@ -5041,6 +5046,13 @@ static void shell_refresh_gesture_chrome(shell_state*state){
 	if(state->mobile_nav){
 		if(hidden)lv_obj_add_flag(state->mobile_nav,LV_OBJ_FLAG_HIDDEN);
 		else lv_obj_clear_flag(state->mobile_nav,LV_OBJ_FLAG_HIDDEN);
+		if(state->prefs.nav==SHELL_PREFS_NAV_GESTURES&&
+			lv_obj_get_child_count(state->mobile_nav)){
+			indicator=lv_obj_get_child(state->mobile_nav,0);
+			if(indicator&&state->navigation_handle_visible)
+				lv_obj_clear_flag(indicator,LV_OBJ_FLAG_HIDDEN);
+			else if(indicator)lv_obj_add_flag(indicator,LV_OBJ_FLAG_HIDDEN);
+		}
 	}
 }
 
@@ -6791,9 +6803,7 @@ static void shell_check_idle_lock(shell_state*state,uint64_t ms){
 		ms,state->last_activity_query_ms,SHELL_ACTIVITY_RETRY_MS
 	))return;
 	state->last_activity_query_ms=ms;
-	if(gui_wm_client_activity_status(
-		state->wm_path,&manager_activity_ms,NULL
-	)<0)return;
+	if(gui_wm_client_activity_status(state->wm_path,&manager_activity_ms)<0)return;
 	state->last_input_ms=gui_activity_merge(
 		state->last_input_ms,manager_activity_ms
 	);

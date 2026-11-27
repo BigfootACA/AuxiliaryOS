@@ -118,7 +118,8 @@ static void gesture_result(
 ){
 	if(!result)return;
 	*result=(wm_gesture_result){
-		.action=action,.gesture=state->gesture,.slot=slot,
+		.action=action,.gesture=state->gesture,.revision=state->revision,.slot=slot,
+		.edge=state->side_edge?(state->from_left?WINDOW_GESTURE_EDGE_LEFT:WINDOW_GESTURE_EDGE_RIGHT):0,
 		.peer_slot=peer,.progress_milli=progress,
 	};
 }
@@ -143,6 +144,7 @@ int wm_gesture_init(
 	memset(state,0,sizeof(*state));
 	state->config=*config;
 	if(!state->config.dpi)state->config.dpi=SHELL_PREFS_DPI_DEFAULT;
+	state->revision=1;
 	return 0;
 }
 
@@ -152,6 +154,8 @@ int wm_gesture_set_config(
 	if(!state||!gesture_config_valid(config)){errno=EINVAL;return -1;}
 	state->config=*config;
 	if(!state->config.dpi)state->config.dpi=SHELL_PREFS_DPI_DEFAULT;
+	state->revision++;
+	if(!state->revision)state->revision++;
 	wm_gesture_reset(state);
 	return 0;
 }
@@ -175,6 +179,8 @@ int wm_gesture_set_exclusions(
 	memset(state->exclusions,0,sizeof(state->exclusions));
 	if(count)memcpy(state->exclusions,rects,count*sizeof(*rects));
 	state->exclusion_count=count;
+	state->revision++;
+	if(!state->revision)state->revision++;
 	wm_gesture_reset(state);
 	return 0;
 }

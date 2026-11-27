@@ -130,6 +130,7 @@ static void window_seat_gesture_notice_locked(
 	);
 	event.gesture=seat->gesture.stream;
 	event.gesture_generation=seat->gesture.stream_owner.generation;
+	event.gesture_revision=seat->gesture.generation;
 	event.gesture_owner=seat->gesture.stream_owner.identity;
 	event.gesture_source=source?source->device:NULL;
 	event.gesture_kind=kind;
@@ -197,6 +198,7 @@ static void window_seat_gesture_cancel_prefix_locked(
 		);
 		event.gesture=seat->gesture.stream;
 		event.gesture_generation=seat->gesture.stream_owner.generation;
+		event.gesture_revision=seat->gesture.generation;
 		event.gesture_owner=seat->gesture.stream_owner.identity;
 		event.gesture_source=seat->gesture.source?seat->gesture.source->device:NULL;
 		event.gesture_target=true;
@@ -274,6 +276,7 @@ static bool window_seat_gesture_append_locked(
 		if(slot<32U)seat->gesture.delivered_slots|=BIT(slot);
 		delivered.gesture=seat->gesture.stream;
 		delivered.gesture_generation=seat->gesture.stream_owner.generation;
+		delivered.gesture_revision=seat->gesture.generation;
 		delivered.gesture_owner=seat->gesture.stream_owner.identity;
 		delivered.gesture_source=source->device;
 		delivered.gesture_target=true;
@@ -711,6 +714,9 @@ static void window_seat_gesture_pass_locked(
 	}
 	if(batch->overflow&&seat->gesture.source)
 		seat->gesture.source->gesture_quarantine_slots|=seat->gesture.slots;
+	window_seat_gesture_notice_locked(
+		seat,seat->gesture.source,NULL,NULL,WINDOW_SEAT_GESTURE_RESET,batch
+	);
 	window_seat_gesture_clear_locked(seat);
 }
 

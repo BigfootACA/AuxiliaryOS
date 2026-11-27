@@ -99,7 +99,9 @@ static struct window_event window_device_translate_gesture(
 		.serial=source->serial,
 		.gesture={
 			.gesture=source->gesture,
-			.serial=source->serial,
+			.schema=1,
+			.edge=0,
+			.revision=source->gesture_revision,
 			.timestamp_ms=source->input.timestamp_ms,
 			.global_x=source->global_x,
 			.global_y=source->global_y,

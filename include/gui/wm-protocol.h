@@ -59,7 +59,7 @@
  * The window list: a window came, went, moved, was retitled or took the focus.
  */
 #define WM_CHANGE_WINDOWS  UINT32_C(0x00000001)
-/* The launcher shortcut was seen; Activity has the new count. */
+/* A navigation action is published through NavigationState. */
 #define WM_CHANGE_LAUNCHER UINT32_C(0x00000002)
 #define WM_CHANGE_IME      UINT32_C(0x00000004)
 /* Someone asked for the saved preferences to be read again. */

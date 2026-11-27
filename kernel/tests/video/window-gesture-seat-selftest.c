@@ -241,6 +241,25 @@ static int __attribute__((noinline)) window_gesture_selftest(void){
 		"pass delivers one ordered DOWN and UP to the target app"
 	);
 
+	/* The deadline path must replay once and terminate the manager stream before
+	 * later motion or UP can be interpreted as a second system gesture. */
+	window_gesture_reset(&state);
+	(void)window_seat_set_gesture_owner(seat,&owner_a);
+	(void)window_seat_set_gesture_regions(seat,&region,1,false,&owner_a);
+	(void)window_gesture_contact(seat,&touch,0,15,20,200);
+	window_gesture_check(state.begin==1&&app_client.event_count==0,
+		"deadline candidate retains the initial contact");
+	manager_client.event_tail=manager_client.event_count=0;
+	other_client.event_tail=other_client.event_count=0;
+	seat->gesture.deadline_ms=1;
+	window_seat_gesture_timer_fn(&seat->gesture_timer);
+	window_gesture_check(state.reset==1&&app_client.event_count==1&&
+		app_client.events[app_client.event_tail].type==WINDOW_EVENT_TOUCH_DOWN,
+		"deadline pass replays one DOWN and emits a terminal manager reset");
+	(void)window_gesture_contact(seat,&touch,0,-1,60,200);
+	window_gesture_check(state.reset==1&&state.up==1,
+		"motion and UP after deadline pass cannot create another manager action");
+
 	window_gesture_reset(&state);
 	r=window_seat_set_gesture_regions(seat,&region,1,true,&owner_a);
 	window_gesture_check(!r,"provisional candidate mode installs");

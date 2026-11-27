@@ -344,6 +344,25 @@ int window_method_info(window_request*request){
 	window_reply_uint(request,"size",client->staging.buffer_size);
 	window_reply_uint(request,"mapSize",client->staging.map_size);
 	window_reply_uint(request,"generation",info.generation);
+	window_reply_key(request,"Navigation");
+	ipcbus_write_map_begin(&request->reply);
+	window_reply_uint(request,"schema",1);
+	window_reply_uint(request,"epoch",client->navigation_epoch);
+	window_reply_uint(request,"revision",client->navigation_revision);
+	window_reply_bool(request,"immersive",client->navigation_immersive);
+	window_reply_bool(request,"handleVisible",client->navigation_handle_visible);
+	window_reply_bool(request,"backHandler",client->navigation_back_handler);
+	ipcbus_write_map_end(&request->reply);
+	window_reply_key(request,"GestureExclusion");
+	ipcbus_write_map_begin(&request->reply);
+	window_reply_uint(request,"schema",1);
+	window_reply_uint(request,"epoch",client->gesture_exclusion_epoch);
+	window_reply_uint(request,"revision",client->gesture_exclusion_revision);
+	window_reply_blob(request,"requestedRects",client->gesture_exclusions,
+		client->gesture_exclusion_count*sizeof(client->gesture_exclusions[0]));
+	window_reply_blob(request,"effectiveRects",client->gesture_exclusions,
+		client->gesture_exclusion_count*sizeof(client->gesture_exclusions[0]));
+	ipcbus_write_map_end(&request->reply);
 	window_reply_uint(request,"frame",info.frame);
 	window_reply_bool(request,"visible",info.config.visible);
 	window_reply_bool(request,"noInput",info.config.input_ignore);
@@ -361,6 +380,15 @@ static void window_surface_changed(window_client*client){
 		window_device_manager_notify(client,WINDOW_EVENT_MANAGER_CHANGED);
 }
 
+static int window_client_require_owner(window_request*request){
+	pid_t pid=0,tgid=0;
+	if(!request||!request->client)return EINVAL;
+	ipcbus_kcall_sender(request->call,&pid,&tgid,NULL);
+	if(request->client->owner_pid&&pid&&request->client->owner_pid!=pid&&
+		request->client->owner_pid!=tgid)return EPERM;
+	return 0;
+}
+
 int window_method_move(window_request*request){
 	window_client*client=request->client;
 	int64_t x,y;
@@ -370,6 +398,8 @@ int window_method_move(window_request*request){
 	if(!client->win)RET(ENODEV);
 	if((r=window_move(client->win,x,y))!=0)return r;
 	if((r=window_client_queue_configure(client,window_request_cookie(request),0))!=0)return r;
+	client->gesture_exclusion_revision++;
+	if(!client->gesture_exclusion_revision)client->gesture_exclusion_revision++;
 	window_surface_changed(client);
 	return 0;
 }
@@ -417,6 +447,9 @@ int window_method_resize(window_request*request){
 	if((r=window_arg_require(window_arg_u32(request,"width",&width)))||
 		(r=window_arg_require(window_arg_u32(request,"height",&height))))return r;
 	if((r=window_client_resize(client,width,height,window_request_cookie(request)))!=0)return r;
+	client->gesture_exclusion_count=0;
+	client->gesture_exclusion_revision++;
+	if(!client->gesture_exclusion_revision)client->gesture_exclusion_revision++;
 	window_device_manager_notify(client,WINDOW_EVENT_MANAGER_CHANGED);
 	return client->activity?0:window_reply_buffer(request,&client->staging);
 }
@@ -561,12 +594,18 @@ int window_method_set_title(window_request*request){
 	return 0;
 }
 
-int window_method_set_gesture_exclusions(window_request*request){
+int window_method_set_gesture_exclusion(window_request*request){
 	window_client*client=request->client;
 	window_info info;
 	const void*blob=NULL;
 	size_t length=0,count;
+	uint32_t schema;
+	uint64_t expected;
 	int r;
+	if((r=window_client_require_owner(request)))return r;
+	if((r=window_arg_require(window_arg_u32(request,"schema",&schema)))||schema!=1)return r?:EINVAL;
+	if((r=window_arg_require(window_arg_uint(request,"expectedRevision",UINT64_MAX,&expected))))return r;
+	if(expected!=client->gesture_exclusion_revision)return ESTALE;
 	if(!client->win)RET(ENODEV);
 	if((r=window_arg_blob(request,"regions",&blob,&length))&&r!=ENOENT)return r;
 	if(length%sizeof(window_gesture_exclusion)||
@@ -584,8 +623,97 @@ int window_method_set_gesture_exclusions(window_request*request){
 	memset(client->gesture_exclusions,0,sizeof(client->gesture_exclusions));
 	if(length)memcpy(client->gesture_exclusions,blob,length);
 	client->gesture_exclusion_count=count;
+	client->gesture_exclusion_revision++;
+	if(!client->gesture_exclusion_revision)client->gesture_exclusion_revision++;
+	window_reply_key(request,"GestureExclusion");
+	ipcbus_write_map_begin(&request->reply);
+	window_reply_uint(request,"schema",1);
+	window_reply_uint(request,"epoch",client->gesture_exclusion_epoch);
+	window_reply_uint(request,"revision",client->gesture_exclusion_revision);
+	window_reply_blob(request,"requestedRects",client->gesture_exclusions,
+		client->gesture_exclusion_count*sizeof(client->gesture_exclusions[0]));
+	window_reply_blob(request,"effectiveRects",client->gesture_exclusions,
+		client->gesture_exclusion_count*sizeof(client->gesture_exclusions[0]));
+	ipcbus_write_map_end(&request->reply);
 	window_device_manager_notify(client,WINDOW_EVENT_MANAGER_CHANGED);
 	return 0;
+}
+
+static void window_navigation_reply(window_request*request,const window_client*client){
+	window_reply_key(request,"Navigation");
+	ipcbus_write_map_begin(&request->reply);
+	window_reply_uint(request,"schema",1);
+	window_reply_uint(request,"epoch",client->navigation_epoch);
+	window_reply_uint(request,"revision",client->navigation_revision);
+	window_reply_bool(request,"immersive",client->navigation_immersive);
+	window_reply_bool(request,"handleVisible",client->navigation_handle_visible);
+	window_reply_bool(request,"backHandler",client->navigation_back_handler);
+	ipcbus_write_map_end(&request->reply);
+}
+
+int window_method_set_navigation(window_request*request){
+	window_client*client=request->client;
+	uint32_t schema;
+	uint64_t expected;
+	bool immersive,handle_visible,back_handler;
+	int r;
+	if((r=window_client_require_owner(request)))return r;
+	if((r=window_arg_require(window_arg_u32(request,"schema",&schema)))||schema!=1)return r?:EINVAL;
+	if((r=window_arg_require(window_arg_uint(request,"expectedRevision",UINT64_MAX,&expected))))return r;
+	if((r=window_arg_require(window_arg_bool(request,"immersive",&immersive)))||
+		(r=window_arg_require(window_arg_bool(request,"handleVisible",&handle_visible)))||
+		(r=window_arg_require(window_arg_bool(request,"backHandler",&back_handler))))return r;
+	if(expected!=client->navigation_revision)return ESTALE;
+	if(!client->win)return ENODEV;
+	client->navigation_immersive=immersive;
+	client->navigation_handle_visible=handle_visible;
+	client->navigation_back_handler=back_handler;
+	client->navigation_revision++;
+	if(!client->navigation_revision)client->navigation_revision++;
+	window_navigation_reply(request,client);
+	window_device_manager_notify(client,WINDOW_EVENT_MANAGER_CHANGED);
+	return 0;
+}
+
+int window_method_complete_back(window_request*request){
+	window_client*client=request->client;
+	window_seat_state seat={.keyboard_focus_id=WINDOW_UAPI_ID_AUTO};
+	uint32_t schema;
+	uint64_t gesture,revision;
+	bool consumed;
+	window_client*manager=NULL;
+	uintn_t flags;
+	struct window_event event={0};
+	int r;
+	if((r=window_client_require_owner(request)))return r;
+	if((r=window_arg_require(window_arg_u32(request,"schema",&schema)))||schema!=1)return r?:EINVAL;
+	if((r=window_arg_require(window_arg_uint(request,"gesture",UINT64_MAX,&gesture)))||
+		(r=window_arg_require(window_arg_uint(request,"revision",UINT64_MAX,&revision)))||
+		(r=window_arg_require(window_arg_bool(request,"consumed",&consumed))))return r;
+	if(!client->win||!client->device->seat||
+		window_seat_get_state(client->device->seat,&seat)!=0||
+		seat.keyboard_focus_id!=client->window_id)return EPERM;
+	if(!client->back_pending||client->back_gesture!=gesture||client->back_revision!=revision)return ESTALE;
+	client->back_pending=false;
+	client->navigation_revision++;
+	if(!client->navigation_revision)client->navigation_revision++;
+	window_reply_bool(request,"accepted",true);
+	flags=spinlock_lock_irqsave(&client->device->clients_lock);
+	if(client->device->manager&&window_client_get_locked(client->device->manager))
+		manager=client->device->manager;
+	spinlock_unlock_irqrestore(&client->device->clients_lock,flags);
+	if(!manager)return ENODEV;
+	event=(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_GESTURE,
+		.flags=WINDOW_EVENT_GLOBAL|WINDOW_EVENT_HAS_TARGET,
+		.window_id=client->window_id,
+		.gesture={.gesture=gesture,.revision=revision,
+			.edge=client->back_edge,
+			.action=WINDOW_GESTURE_ACTION_COMPLETE,.consumed=consumed},
+	};
+	if(!window_client_queue_event_data_checked(manager,&event))r=EOVERFLOW;
+	window_client_put(manager);
+	return r;
 }
 
 int window_method_set_desktop(window_request*request){

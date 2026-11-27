@@ -73,14 +73,20 @@ typedef struct gui_wm_ime_status{
 
 extern int gui_wm_client_ime_status(const char*path,gui_wm_ime_status*status);
 extern int gui_wm_client_activity_status(
-	const char*path,uint64_t*timestamp_ms,uint32_t*launcher_requests
+	const char*path,uint64_t*timestamp_ms
 );
-extern int gui_wm_client_gesture_status(
-	const char*path,uint32_t*task_requests,uint32_t*layout_requests
-);
-extern int gui_wm_client_gesture_status_ex(
-	const char*path,uint32_t*task_requests,uint32_t*layout_requests,
-	uint32_t*reveal_requests
+typedef struct gui_wm_navigation_state{
+	uint32_t schema;
+	uint64_t epoch;
+	uint64_t revision;
+	uint32_t action;
+	uint32_t window_id;
+	bool immersive;
+	bool handle_visible;
+	bool back_handler;
+}gui_wm_navigation_state;
+extern int gui_wm_client_navigation_state(
+	const char*path,gui_wm_navigation_state*state
 );
 /*
  * Ask the manager for an icon. On success *fd is a read-only descriptor for

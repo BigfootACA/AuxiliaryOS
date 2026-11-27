@@ -786,10 +786,17 @@ int window_client_create(
 		}
 	}
 	if(!client->ui_task)client->ui_budget_ns=0;
+	client->gesture_exclusion_revision=1;
+	client->gesture_exclusion_epoch=0;
+	client->navigation_revision=1;
+	client->navigation_epoch=0;
+	client->navigation_handle_visible=true;
 	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
 	/* Ids come back only after every other one was used. */
 	do client->id=++windowdev->next_client_id;
 	while(!client->id);
+	client->gesture_exclusion_epoch=client->id;
+	client->navigation_epoch=client->id;
 	do client->ui_attachment=++windowdev->next_ui_attachment;
 	while(!client->ui_attachment);
 	if(snprintf(client->ui_probe_path,sizeof(client->ui_probe_path),

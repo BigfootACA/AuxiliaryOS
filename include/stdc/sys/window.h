@@ -157,6 +157,14 @@ static inline bool window_activity_accepts_input(enum window_activity_state stat
 #define WINDOW_GESTURE_CONTACT_MOTION  2U
 #define WINDOW_GESTURE_CONTACT_UP      3U
 #define WINDOW_GESTURE_CONTACT_CANCEL  4U
+#define WINDOW_GESTURE_ACTION_NONE     0U
+#define WINDOW_GESTURE_ACTION_BACK_BEGIN 1U
+#define WINDOW_GESTURE_ACTION_BACK_PROGRESS 2U
+#define WINDOW_GESTURE_ACTION_BACK_CANCEL 3U
+#define WINDOW_GESTURE_ACTION_BACK_COMMIT 4U
+#define WINDOW_GESTURE_ACTION_COMPLETE 5U
+#define WINDOW_GESTURE_EDGE_LEFT       1U
+#define WINDOW_GESTURE_EDGE_RIGHT      2U
 
 /* Keyboard lock state the seat keeps for all windows (window_event_input.locks). */
 #define WINDOW_LOCK_CAPS   UINT32_C(0x00000001)
@@ -388,17 +396,20 @@ struct window_event_activity{
 
 struct window_event_gesture{
 	__aligned_u64 gesture;
-	__aligned_u64 serial;
+	__u32 schema;
+	__u32 edge;
+	__aligned_u64 revision;
 	__aligned_u64 timestamp_ms;
 	__aligned_s64 global_x;
 	__aligned_s64 global_y;
 	__u32 kind;
 	__u32 slot;
 	__u32 source_kind;
-	__u32 reserved0;
+	__u32 action;
 	__u32 contact_type;
+	__u32 consumed;
+	__u32 progress_milli;
 	__aligned_u64 target_frame;
-	__aligned_u64 reserved[2];
 };
 
 struct window_event{

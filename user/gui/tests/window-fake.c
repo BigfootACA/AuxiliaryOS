@@ -161,6 +161,23 @@ static int window_fake_answer_info(window_fake*fake,gui_window_answer*answer){
 	window_fake_put_int(writer,"size",(int64_t)info->buffer_size);
 	window_fake_put_int(writer,"mapSize",(int64_t)window_fake_map_size(fake));
 	window_fake_put_int(writer,"generation",(int64_t)info->generation);
+	ipcbus_write_key(writer,"Navigation");
+	ipcbus_write_map_begin(writer);
+	window_fake_put_int(writer,"schema",1);
+	window_fake_put_int(writer,"epoch",info->id?:1);
+	window_fake_put_int(writer,"revision",info->navigation_revision?:1);
+	window_fake_put_bool(writer,"immersive",info->navigation_immersive);
+	window_fake_put_bool(writer,"handleVisible",info->navigation_handle_visible);
+	window_fake_put_bool(writer,"backHandler",info->navigation_back_handler);
+	ipcbus_write_map_end(writer);
+	ipcbus_write_key(writer,"GestureExclusion");
+	ipcbus_write_map_begin(writer);
+	window_fake_put_int(writer,"schema",1);
+	window_fake_put_int(writer,"epoch",info->id?:1);
+	window_fake_put_int(writer,"revision",1);
+	ipcbus_write_key(writer,"requestedRects");ipcbus_write_blob(writer,NULL,0);
+	ipcbus_write_key(writer,"effectiveRects");ipcbus_write_blob(writer,NULL,0);
+	ipcbus_write_map_end(writer);
 	window_fake_put_int(writer,"frame",(int64_t)info->frame);
 	window_fake_put_bool(writer,"visible",(info->flags&WINDOW_CREATE_VISIBLE)!=0);
 	window_fake_put_bool(writer,"noInput",(info->flags&WINDOW_CREATE_NO_INPUT)!=0);
@@ -295,6 +312,15 @@ static int window_fake_handle(window_fake*fake,const char*method,ipcbus_view arg
 		strcpy(fake->title,title);
 		return 0;
 	}
+	if(!strcmp(method,"SetGestureExclusion"))return 0;
+	if(!strcmp(method,"SetNavigation")){
+		fake->info.navigation_revision++;
+		fake->info.navigation_immersive=window_fake_arg_bool(args,"immersive",&flag)&&flag;
+		fake->info.navigation_handle_visible=window_fake_arg_bool(args,"handleVisible",&flag)&&flag;
+		fake->info.navigation_back_handler=window_fake_arg_bool(args,"backHandler",&flag)&&flag;
+		return 0;
+	}
+	if(!strcmp(method,"CompleteBack"))return 0;
 	if(!fake->created){errno=ENODEV;return -1;}
 	if(!strcmp(method,"Info"))return window_fake_answer_info(fake,answer);
 	if(!strcmp(method,"Buffer")){fake->buffers++;return window_fake_answer_buffer(fake,answer);}

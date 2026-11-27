@@ -121,7 +121,7 @@ void window_arg_shm_release(shmem_kmapping*mapping){
 
 /* -------------------------------------------------------------- answers */
 
-static void window_reply_key(window_request*request,const char*key){
+void window_reply_key(window_request*request,const char*key){
 	if(!request->replying){
 		ipcbus_writer_init(&request->reply,NULL,0);
 		ipcbus_write_map_begin(&request->reply);
@@ -256,7 +256,9 @@ static const window_method window_methods[]={
 	{"Damage",window_method_damage,0},
 	{"Present",window_method_present,0},
 	{"SetTitle",window_method_set_title,0},
-	{"SetGestureExclusions",window_method_set_gesture_exclusions,0},
+	{"SetGestureExclusion",window_method_set_gesture_exclusion,0},
+	{"SetNavigation",window_method_set_navigation,0},
+	{"CompleteBack",window_method_complete_back,0},
 	{"SetDesktop",window_method_set_desktop,0},
 	{"DesktopCreate",window_method_desktop_create,WINDOW_METHOD_OWNER},
 	{"DesktopDestroy",window_method_desktop_destroy,WINDOW_METHOD_OWNER},
@@ -278,6 +280,7 @@ static const window_method window_methods[]={
 	{"ManagerStatus",window_method_manager_status,WINDOW_METHOD_OWNER},
 	{"ManagerGestureRegions",window_method_manager_gesture_regions,WINDOW_METHOD_OWNER},
 	{"ManagerResolveGesture",window_method_manager_resolve_gesture,WINDOW_METHOD_OWNER},
+	{"ManagerBack",window_method_manager_back,WINDOW_METHOD_OWNER},
 	{"ManagerWindow",window_method_manager_window,WINDOW_METHOD_OWNER},
 	{"ManagerAction",window_method_manager_action,WINDOW_METHOD_OWNER},
 	{"ManagerSnapshot",window_method_manager_snapshot,WINDOW_METHOD_OWNER},

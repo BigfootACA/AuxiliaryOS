@@ -47,6 +47,8 @@ typedef struct wm_gesture_config{
 typedef struct wm_gesture_result{
 	enum wm_gesture_action action;
 	uint64_t gesture;
+	uint64_t revision;
+	uint32_t edge;
 	uint32_t slot;
 	uint32_t peer_slot;
 	uint32_t progress_milli;
@@ -66,6 +68,7 @@ typedef struct wm_gesture_contact{
 
 typedef struct wm_gesture_state{
 	wm_gesture_config config;
+	uint64_t revision;
 	wm_gesture_rect exclusions[WM_GESTURE_EXCLUSION_MAX];
 	size_t exclusion_count;
 	wm_gesture_contact contacts[2];

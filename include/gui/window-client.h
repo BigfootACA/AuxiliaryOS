@@ -144,6 +144,13 @@ struct gui_window_info{
 	uint64_t buffer_size;
 	uint64_t map_size;
 	uint64_t generation;
+	uint64_t gesture_exclusion_epoch;
+	uint64_t gesture_exclusion_revision;
+	uint64_t navigation_epoch;
+	uint64_t navigation_revision;
+	bool navigation_immersive;
+	bool navigation_handle_visible;
+	bool navigation_back_handler;
 	uint64_t frame;
 	bool focused;
 };
@@ -198,6 +205,13 @@ struct gui_window_manager_window{
 	uint32_t format;
 	uint32_t opacity;
 	uint64_t generation;
+	uint64_t gesture_exclusion_epoch;
+	uint64_t gesture_exclusion_revision;
+	uint64_t navigation_epoch;
+	uint64_t navigation_revision;
+	bool navigation_immersive;
+	bool navigation_handle_visible;
+	bool navigation_back_handler;
 	uint64_t frame;
 	enum window_activity_state activity;
 	uint32_t activity_client;
@@ -485,8 +499,16 @@ extern int gui_window_client_desktop_activate(gui_window_client*client,uint32_t 
 extern int gui_window_client_set_desktop(gui_window_client*client,uint32_t id);
 extern int gui_window_client_set_title(gui_window_client*client,const char*title);
 /* Edge-back exclusions in this window's local pixel coordinates. */
-extern int gui_window_client_set_gesture_exclusions(
-	gui_window_client*client,const window_gesture_exclusion*rects,size_t count
+extern int gui_window_client_set_gesture_exclusion(
+	gui_window_client*client,const window_gesture_exclusion*rects,size_t count,
+	uint64_t expected_revision
+);
+extern int gui_window_client_set_navigation(
+	gui_window_client*client,bool immersive,bool handle_visible,bool back_handler,
+	uint64_t expected_revision
+);
+extern int gui_window_client_complete_back(
+	gui_window_client*client,uint64_t gesture,uint64_t revision,bool consumed
 );
 extern int gui_window_client_clipboard_set_text(
 	gui_window_client*client,const char*text,size_t length,uint64_t*generation
@@ -516,9 +538,13 @@ extern int gui_window_client_manager_window(
 	gui_window_client*client,uint32_t flags,uint32_t index,uint32_t id,
 	uint64_t generation,gui_window_manager_window*window
 );
-extern int gui_window_client_manager_gesture_exclusions(
+extern int gui_window_client_manager_gesture_exclusion(
 	gui_window_client*client,uint32_t flags,uint32_t index,uint32_t id,
 	uint64_t generation,window_gesture_exclusion*rects,size_t*count
+);
+extern int gui_window_client_manager_back(
+	gui_window_client*client,uint64_t gesture,uint64_t revision,
+	uint32_t action,uint32_t progress,uint32_t edge
 );
 extern int gui_window_client_manager_snapshot(
 	gui_window_client*client,uint32_t id,uint64_t generation,

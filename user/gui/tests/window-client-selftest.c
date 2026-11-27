@@ -155,10 +155,27 @@ static int answer_manager_window(gui_window_answer*answer){
 	put_int(writer,"opacity",220);
 	put_int(writer,"generation",7);
 	put_int(writer,"frame",9);
+	ipcbus_write_key(writer,"GestureExclusion");
+	ipcbus_write_map_begin(writer);
+	put_int(writer,"schema",1);
+	put_int(writer,"epoch",17);
+	put_int(writer,"revision",1);
+	ipcbus_write_key(writer,"requestedRects");
+	ipcbus_write_blob(writer,test.gesture_exclusions,sizeof(test.gesture_exclusions));
+	ipcbus_write_key(writer,"effectiveRects");
+	ipcbus_write_blob(writer,test.gesture_exclusions,sizeof(test.gesture_exclusions));
+	ipcbus_write_map_end(writer);
+	ipcbus_write_key(writer,"Navigation");
+	ipcbus_write_map_begin(writer);
+	put_int(writer,"schema",1);
+	put_int(writer,"epoch",17);
+	put_int(writer,"revision",1);
+	put_bool(writer,"immersive",false);
+	put_bool(writer,"handleVisible",true);
+	put_bool(writer,"backHandler",false);
+	ipcbus_write_map_end(writer);
 	ipcbus_write_key(writer,"title");
 	ipcbus_write_string(writer,"Client");
-	ipcbus_write_key(writer,"gestureExclusions");
-	ipcbus_write_blob(writer,test.gesture_exclusions,sizeof(test.gesture_exclusions));
 	put_bool(writer,"visible",true);
 	put_bool(writer,"focused",true);
 	put_bool(writer,"manager",false);
@@ -292,7 +309,7 @@ static int test_hook(window_fake*fake,const char*method,ipcbus_view args,gui_win
 	if(!strcmp(method,"DesktopCreate")||!strcmp(method,"DesktopGet"))
 		return answer_desktop(answer,arg_has("index")?(uint32_t)arg_int("index")+1U:(uint32_t)arg_int("id"));
 	if(!strcmp(method,"DesktopDestroy")||!strcmp(method,"DesktopActivate")||!strcmp(method,"SetDesktop"))return 0;
-	if(!strcmp(method,"SetGestureExclusions"))return 0;
+	if(!strcmp(method,"SetGestureExclusion"))return 0;
 	if(!strcmp(method,"BootLogo"))return 0;
 	return WINDOW_FAKE_UNHANDLED;
 }
@@ -399,17 +416,17 @@ static void test_controls(gui_window_client*client){
 		window_gesture_exclusion valid={.x=2,.y=1,.width=6,.height=5};
 		window_gesture_exclusion invalid={.x=510,.y=4,.width=8,.height=5};
 		unsigned calls=test.output.calls;
-		check(gui_window_client_set_gesture_exclusions(client,&valid,1)==0&&
-			!strcmp(test.method,"SetGestureExclusions"),
+		check(gui_window_client_set_gesture_exclusion(client,&valid,1,1)==0&&
+			!strcmp(test.method,"SetGestureExclusion"),
 			"an app can publish a bounded local edge-back exclusion");
 		calls=test.output.calls;
 		errno=0;
-		check(gui_window_client_set_gesture_exclusions(client,&invalid,1)<0&&errno==EINVAL&&
+		check(gui_window_client_set_gesture_exclusion(client,&invalid,1,1)<0&&errno==EINVAL&&
 			test.output.calls==calls,
 			"an app cannot publish an exclusion outside its window");
 		errno=0;
-		check(gui_window_client_set_gesture_exclusions(
-			client,&valid,WINDOW_GESTURE_EXCLUSION_MAX+1U
+		check(gui_window_client_set_gesture_exclusion(
+			client,&valid,WINDOW_GESTURE_EXCLUSION_MAX+1U,1
 		)<0&&errno==EINVAL&&test.output.calls==calls,
 			"an app cannot exceed the exclusion rectangle limit");
 	}
@@ -500,12 +517,12 @@ static void test_manager(gui_window_client*client){
 		size_t count=2;
 		test.gesture_exclusions[0]=(window_gesture_exclusion){.x=1,.y=2,.width=3,.height=4};
 		test.gesture_exclusions[1]=(window_gesture_exclusion){.x=5,.y=6,.width=7,.height=8};
-		check(gui_window_client_manager_gesture_exclusions(
+		check(gui_window_client_manager_gesture_exclusion(
 			client,WINDOW_QUERY_BY_ID,0,17,7,regions,&count
 		)==0&&count==2&&regions[1].y==6&&regions[1].width==7,
 			"manager exclusion rectangles are queried separately from window metadata");
 		count=1;errno=0;
-		check(gui_window_client_manager_gesture_exclusions(
+		check(gui_window_client_manager_gesture_exclusion(
 			client,WINDOW_QUERY_BY_ID,0,17,7,regions,&count
 		)<0&&errno==ENOSPC&&count==2,
 			"manager exclusion query reports a short output buffer");

@@ -29,7 +29,7 @@
 #define WM_OUTPUT_ALL_EVENTS \
 	(WM_OUTPUT_CLAIM_RELEASED|WM_OUTPUT_COMMIT_DONE|WM_OUTPUT_FIRMWARE_RETIRED)
 
-static uint64_t wm_now_ms(void);
+uint64_t wm_now_ms(void);
 static int wm_manager_set_desktop(wm_state*state,uint32_t id,uint32_t desktop_id);
 static int wm_build_chrome(wm_state*state,wm_frame*frame);
 static void wm_cursor_close(wm_state*state);
@@ -65,6 +65,15 @@ static uint32_t wm_border_argb(bool focused){
 }
 static int wm_present_frame_chrome(wm_frame*frame);
 static void wm_modal_restore(wm_state*state);
+
+void wm_navigation_publish(wm_state*state,uint32_t action,uint32_t window_id){
+	if(!state)return;
+	state->navigation_action=action;
+	state->navigation_window=window_id;
+	state->navigation_revision++;
+	if(!state->navigation_revision)state->navigation_revision++;
+	state->changes|=WM_CHANGE_LAUNCHER;
+}
 
 void wm_state_note_activity(
 	wm_state*state,const struct window_event*event
@@ -448,7 +457,7 @@ void wm_note_bottom_edge(wm_state*state,int64_t global_y){
 	for(size_t index=0;index<state->frame_count;index++){
 		const wm_frame*frame=state->frames[index];
 		if(!frame||!frame->alive||!frame->visible||!frame->maximized)continue;
-		state->launcher_requests++;
+		wm_navigation_publish(state,WM_NAV_ACTION_HOME,0);
 		state->changes|=WM_CHANGE_LAUNCHER;
 		return;
 	}
@@ -489,7 +498,7 @@ int wm_handle_global_key(wm_state*state,const struct window_event*event){
 	 * shell reads the count from the activity status.
 	 */
 	if(code==KEY_MENU||(code==KEY_SPACE&&state->meta_pressed)){
-		state->launcher_requests++;
+		wm_navigation_publish(state,WM_NAV_ACTION_HOME,0);
 		state->changes|=WM_CHANGE_LAUNCHER;
 		return 0;
 	}
@@ -624,6 +633,7 @@ int wm_state_reload_prefs(wm_state*state){
 	bool was_mobile;
 	if(!state){errno=EINVAL;return -1;}
 	was_mobile=state->mobile_layout;
+	wm_gesture_abort(state);
 	if(shell_prefs_load(&state->prefs,NULL)<0&&errno!=ENOENT)return -1;
 	state->prefs.dpi=shell_prefs_resolve_dpi(state->prefs.dpi,state->output_dpi);
 	aux_m3_scheme_for(&wm_chrome_m3,state->prefs.theme);
@@ -775,6 +785,7 @@ static int wm_refresh_output(wm_state*state){
 		caps.width==state->output_width&&caps.height==state->output_height&&
 		dpi==state->output_dpi)return 0;
 	state->output_generation=caps.output_generation;
+	wm_gesture_abort(state);
 	state->output_width=caps.width,state->output_height=caps.height;
 	state->output_dpi=dpi;
 	state->prefs.dpi=shell_prefs_resolve_dpi(state->prefs.dpi,state->output_dpi);
@@ -1768,6 +1779,11 @@ static void wm_raise_if_focus_changed(wm_state*state){
 		state->changes|=WM_CHANGE_WINDOWS;
 	}
 	if(status.focused_id&&status.focused_id!=WINDOW_UAPI_ID_AUTO){
+		gui_window_manager_window navigation_window;
+		if(gui_window_client_manager_window(
+			&state->manager,WINDOW_QUERY_BY_ID,0,status.focused_id,0,
+			&navigation_window
+		)==0)wm_navigation_sync_window(state,&navigation_window);
 		focused=wm_find_frame(state,status.focused_id);
 		focus_id=focused?focused->client_id:status.focused_id;
 		if(focused&&status.focused_id==focused->frame_id){
@@ -2953,7 +2969,7 @@ static int32_t wm_on_show_modal(int bus,ipcbus_call*call,const ipcbus_message*me
 		return wm_bus_error(call,errno);
 	state->modal_id=id;
 	wm_border_resize_cancel(state,state->border_drag.slot);
-	state->edge_back.active=false;
+	wm_gesture_abort(state);
 	return 0;
 }
 
@@ -3144,19 +3160,23 @@ static int32_t wm_on_send_key(int bus,ipcbus_call*call,const ipcbus_message*mess
 }
 
 static void wm_bus_activity(ipcbus_writer*writer,const wm_state*state){
-	wm_gesture_extra*extra=state?state->gesture_extra:NULL;
 	ipcbus_writer_init(writer,NULL,0);
 	ipcbus_write_map_begin(writer);
 	wm_bus_int(writer,"timestamp",(int64_t)state->last_activity_ms);
-	/*
-	 * How many times the manager has seen the launcher shortcut since it
-	 * started, so one pressed over any window reaches the launcher without
-	 * the shell needing keyboard focus.
-	 */
-	wm_bus_int(writer,"launcherRequests",state->launcher_requests);
-	wm_bus_int(writer,"taskRequests",state->task_requests);
-	wm_bus_int(writer,"layoutRequests",state->layout_requests);
-	wm_bus_int(writer,"revealRequests",extra?extra->reveal_requests:0);
+	ipcbus_write_map_end(writer);
+}
+
+static void wm_bus_navigation(ipcbus_writer*writer,const wm_state*state){
+	ipcbus_writer_init(writer,NULL,0);
+	ipcbus_write_map_begin(writer);
+	wm_bus_int(writer,"schema",1);
+	wm_bus_int(writer,"epoch",(int64_t)state->navigation_epoch);
+	wm_bus_int(writer,"revision",(int64_t)state->navigation_revision);
+	wm_bus_int(writer,"action",state->navigation_action);
+	wm_bus_int(writer,"window",state->navigation_window);
+	wm_bus_bool(writer,"immersive",state->navigation_immersive);
+	wm_bus_bool(writer,"handleVisible",state->navigation_handle_visible);
+	wm_bus_bool(writer,"backHandler",state->navigation_back_handler);
 	ipcbus_write_map_end(writer);
 }
 
@@ -3252,7 +3272,6 @@ static void wm_output_event(
 }
 
 static int wm_bus_open(wm_state*state){
-	wm_gesture_extra*extra=state?state->gesture_extra:NULL;
 	static const struct{
 		const char*name;
 		ipcbus_method_cb callback;
@@ -3308,10 +3327,14 @@ static int wm_bus_open(wm_state*state){
 		ipcbus_writer_fini(&writer);
 		if(state->activity_property<0)return -1;
 		state->activity_shown_ms=state->last_activity_ms;
-		state->activity_shown_requests=state->launcher_requests;
-		extra->activity_shown_task_requests=state->task_requests;
-		extra->activity_shown_layout_requests=state->layout_requests;
-		extra->activity_shown_reveal_requests=extra->reveal_requests;
+		wm_bus_navigation(&writer,state);
+		state->navigation_property=ipcbus_create_property_writer(
+			state->bus,state->bus_path,"NavigationState",IPCBUS_PROP_READONLY,
+			&writer,NULL,NULL
+		);
+		ipcbus_writer_fini(&writer);
+		if(state->navigation_property<0)return -1;
+		state->navigation_shown_revision=state->navigation_revision;
 	}
 	for(size_t index=0;index<sizeof(methods)/sizeof(methods[0]);index++){
 		bool show=methods[index].callback==wm_on_show;
@@ -3330,22 +3353,20 @@ static int wm_bus_open(wm_state*state){
  * everything again, so the manager never waits on a slow reader.
  */
 static void wm_bus_notify(wm_state*state){
-	wm_gesture_extra*extra=state?state->gesture_extra:NULL;
 	ipcbus_writer writer;
 	uint32_t top,bottom;
 	if(state->activity_property>=0&&
-		(state->activity_shown_ms!=state->last_activity_ms||
-		state->activity_shown_requests!=state->launcher_requests||
-		extra->activity_shown_task_requests!=state->task_requests||
-		extra->activity_shown_layout_requests!=state->layout_requests||
-		extra->activity_shown_reveal_requests!=extra->reveal_requests)){
+		state->activity_shown_ms!=state->last_activity_ms){
 		wm_bus_activity(&writer,state);
 		if(ipcbus_property_set_writer(state->activity_property,&writer)==0)
-			state->activity_shown_ms=state->last_activity_ms,
-			state->activity_shown_requests=state->launcher_requests,
-			extra->activity_shown_task_requests=state->task_requests,
-			extra->activity_shown_layout_requests=state->layout_requests,
-			extra->activity_shown_reveal_requests=extra->reveal_requests;
+			state->activity_shown_ms=state->last_activity_ms;
+		ipcbus_writer_fini(&writer);
+	}
+	if(state->navigation_property>=0&&
+		state->navigation_shown_revision!=state->navigation_revision){
+		wm_bus_navigation(&writer,state);
+		if(ipcbus_property_set_writer(state->navigation_property,&writer)==0)
+			state->navigation_shown_revision=state->navigation_revision;
 		ipcbus_writer_fini(&writer);
 	}
 	wm_state_workarea(state,&top,&bottom);
@@ -3571,7 +3592,7 @@ static int wm_apply_dpi(wm_state*state){
 	return result;
 }
 
-static uint64_t wm_now_ms(void){
+uint64_t wm_now_ms(void){
 	struct timespec now;
 	if(clock_gettime(CLOCK_MONOTONIC,&now)<0)return 0;
 	return (uint64_t)now.tv_sec*1000U+(uint64_t)(now.tv_nsec/1000000L);
@@ -3684,9 +3705,13 @@ int wm_state_open(
 	if(!state||output>WINDOW_OUTPUT_INDEX_MAX){errno=EINVAL;return -1;}
 	memset(state,0,sizeof(*state));
 	if(!(state->gesture_extra=calloc(1,sizeof(*state->gesture_extra))))return -1;
+	state->navigation_property=-1;
+	state->navigation_epoch=((uint64_t)(uintptr_t)state^wm_now_ms());
+	if(!state->navigation_epoch)state->navigation_epoch=1;
 	state->output=output;
 	state->once=once;
 	state->bus=state->changed_channel=state->workarea_property=state->activity_property=-1;
+	state->navigation_property=-1;
 	state->output_event_subscription=-1;
 	if(bus_path&&bus_path[0])length=snprintf(state->bus_path,sizeof(state->bus_path),"%s",bus_path);
 	else length=snprintf(state->bus_path,sizeof(state->bus_path),WM_BUS_PREFIX "%u",output);
@@ -3729,6 +3754,7 @@ void wm_state_close(wm_state*state){
 	state->kiosk_hidden=NULL;
 	state->kiosk_hidden_count=0;
 	state->kiosk_hidden_capacity=0;
+	wm_gesture_abort(state);
 	for(size_t index=0;index<state->show_count;index++)
 		(void)ipcbus_reply(state->shows[index].call,-ECANCELED,NULL);
 	state->show_count=0;
@@ -3747,6 +3773,7 @@ void wm_state_close(wm_state*state){
 	wm_configuration_clear(state);
 	if(state->bus>=0)(void)ipcbus_destroy(state->bus);
 	state->bus=state->changed_channel=state->workarea_property=state->activity_property=-1;
+	state->navigation_property=-1;
 	state->output_event_subscription=-1;
 	if(state->manager.manager_claimed)(void)gui_window_client_manager_release(&state->manager);
 	(void)gui_window_client_close(&state->manager);
@@ -3785,6 +3812,7 @@ int wm_state_step(wm_state*state,int timeout_ms){
 	bool touch_typing_before;
 	bool pending;
 	if(!state||!state->running){errno=EINVAL;return -1;}
+	wm_gesture_back_timeout(state);
 	if(wm_refresh_output(state)<0&&errno!=EAGAIN)return -1;
 	started=wm_now_ms();
 	touch_typing_before=state->touch_typing;

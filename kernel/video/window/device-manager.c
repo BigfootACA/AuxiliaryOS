@@ -53,6 +53,11 @@ static bool window_manager_is_owner_locked(window_client*client){
 		client->listed&&!client->closing&&!client->closed;
 }
 
+static int window_manager_get(
+	window_client*manager,bool by_id,uint32_t key,uint64_t generation,
+	window_client**result,uint64_t*scene_generation,uint32_t*actual_index
+);
+
 void window_device_gesture_owner_changed(
 	window_device*windowdev,const window_seat_gesture_owner*owner
 ){
@@ -367,6 +372,49 @@ int window_method_manager_resolve_gesture(window_request*request){
 	return window_seat_resolve_gesture(windowdev->seat,gesture,claim,&owner);
 }
 
+int window_method_manager_back(window_request*request){
+	window_client*manager=request->client,*target=NULL;
+	window_seat_state seat={.keyboard_focus_id=WINDOW_UAPI_ID_AUTO};
+	uint64_t gesture,revision,progress=0,generation;
+	uint32_t action,edge;
+	uint32_t index;
+	struct window_event event={0};
+	int r;
+	if((r=window_manager_require(manager))!=0)return r;
+	if((r=window_arg_require(window_arg_uint(request,"gesture",UINT64_MAX,&gesture)))||
+		(r=window_arg_require(window_arg_uint(request,"revision",UINT64_MAX,&revision)))||
+		(r=window_arg_require(window_arg_u32(request,"action",&action)))||
+		(r=window_arg_require(window_arg_u32(request,"edge",&edge)))||
+		(r=window_arg_uint(request,"progress",1000,&progress)))return r;
+	if(action<WINDOW_GESTURE_ACTION_BACK_BEGIN||action>WINDOW_GESTURE_ACTION_BACK_COMMIT)
+		return EINVAL;
+	if(edge<WINDOW_GESTURE_EDGE_LEFT||edge>WINDOW_GESTURE_EDGE_RIGHT)return EINVAL;
+	if(!manager->device->seat||window_seat_get_state(manager->device->seat,&seat)!=0||
+		seat.keyboard_focus_id==WINDOW_UAPI_ID_AUTO)return ENOENT;
+	if((r=window_manager_get(manager,true,seat.keyboard_focus_id,0,&target,&generation,&index))!=0)
+		return r;
+	if(!target->navigation_back_handler){window_client_put(target);return ENOTSUP;}
+	if(revision!=target->navigation_revision){window_client_put(target);return ESTALE;}
+	if(action==WINDOW_GESTURE_ACTION_BACK_BEGIN){
+		target->back_gesture=gesture;
+		target->back_revision=revision;
+		target->back_edge=edge;
+		target->back_pending=true;
+	}
+	event=(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_GESTURE,
+		.flags=WINDOW_EVENT_GLOBAL|WINDOW_EVENT_HAS_TARGET,
+		.window_id=target->window_id,
+		.gesture={.gesture=gesture,.schema=1,.edge=edge,.revision=revision,.action=action,
+			.progress_milli=(uint32_t)progress,.target_frame=0},
+	};
+	if(action==WINDOW_GESTURE_ACTION_BACK_CANCEL)
+		target->back_pending=false;
+	if(!window_client_queue_event_data_checked(target,&event))r=EOVERFLOW;
+	window_client_put(target);
+	return r;
+}
+
 /*
  * A window of the scene, held, by its id or by its place among the windows:
  * what the manager names, while the scene is the generation it says.
@@ -467,8 +515,25 @@ int window_method_manager_window(window_request*request){
 		window_reply_uint(request,"opacity",info.config.opacity);
 		window_reply_uint(request,"generation",generation);
 		window_reply_uint(request,"frame",info.frame);
-		window_reply_blob(request,"gestureExclusions",target->gesture_exclusions,
+		window_reply_key(request,"GestureExclusion");
+		ipcbus_write_map_begin(&request->reply);
+		window_reply_uint(request,"schema",1);
+		window_reply_uint(request,"epoch",target->gesture_exclusion_epoch);
+		window_reply_uint(request,"revision",target->gesture_exclusion_revision);
+		window_reply_blob(request,"requestedRects",target->gesture_exclusions,
 			target->gesture_exclusion_count*sizeof(target->gesture_exclusions[0]));
+		window_reply_blob(request,"effectiveRects",target->gesture_exclusions,
+			target->gesture_exclusion_count*sizeof(target->gesture_exclusions[0]));
+		ipcbus_write_map_end(&request->reply);
+		window_reply_key(request,"Navigation");
+		ipcbus_write_map_begin(&request->reply);
+		window_reply_uint(request,"schema",1);
+		window_reply_uint(request,"epoch",target->navigation_epoch);
+		window_reply_uint(request,"revision",target->navigation_revision);
+		window_reply_bool(request,"immersive",target->navigation_immersive);
+		window_reply_bool(request,"handleVisible",target->navigation_handle_visible);
+		window_reply_bool(request,"backHandler",target->navigation_back_handler);
+		ipcbus_write_map_end(&request->reply);
 		window_reply_string(request,"title",target->title);
 		window_reply_bool(request,"visible",info.config.visible);
 		window_reply_bool(request,"focused",focused);

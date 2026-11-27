@@ -68,6 +68,11 @@ enum wm_frame_request{
 #define WM_TITLEBAR_CAP_HEIGHT (WM_TITLEBAR_RADIUS*2U)
 #define WM_DEFAULT_WORKAREA_TOP_INSET WM_DESKTOP_PANEL_HEIGHT
 #define WM_DEFAULT_WORKAREA_BOTTOM_INSET shell_prefs_px(104U)
+#define WM_NAV_ACTION_NONE 0U
+#define WM_NAV_ACTION_HOME 1U
+#define WM_NAV_ACTION_TASKS 2U
+#define WM_NAV_ACTION_REVEAL 3U
+#define WM_NAV_ACTION_LAYOUT 4U
 
 typedef struct wm_frame wm_frame;
 typedef struct wm_state wm_state;
@@ -119,10 +124,6 @@ struct wm_frame_geometry{
 };
 
 typedef struct wm_gesture_extra{
-	uint32_t activity_shown_task_requests;
-	uint32_t activity_shown_layout_requests;
-	uint32_t activity_shown_reveal_requests;
-	uint32_t reveal_requests;
 	uint32_t back_id;
 	uint8_t back_opacity;
 	bool back_opacity_valid;
@@ -133,6 +134,12 @@ typedef struct wm_gesture_extra{
 	wm_frame_geometry float_saved;
 	uint32_t float_border;
 	wm_frame_geometry float_geometry;
+	bool back_waiting;
+	uint64_t back_wait_gesture;
+	uint64_t back_wait_revision;
+	uint32_t back_wait_edge;
+	uint32_t back_wait_window;
+	uint64_t back_wait_deadline_ms;
 }wm_gesture_extra;
 
 struct wm_border_drag{
@@ -310,7 +317,15 @@ struct wm_state{
 	uint32_t workarea_shown_bottom;
 	int activity_property;
 	uint64_t activity_shown_ms;
-	uint32_t activity_shown_requests;
+	int navigation_property;
+	uint64_t navigation_epoch;
+	uint64_t navigation_revision;
+	uint64_t navigation_shown_revision;
+	uint32_t navigation_action;
+	uint32_t navigation_window;
+	bool navigation_immersive;
+	bool navigation_handle_visible;
+	bool navigation_back_handler;
 	wm_gesture_extra*gesture_extra;
 	aux_lv_window*cursor_window;
 	lv_obj_t*cursor_image;
@@ -334,9 +349,6 @@ struct wm_state{
 	/* Modifier state of the global key stream, for window shortcuts. */
 	bool alt_pressed;
 	bool meta_pressed;
-	uint32_t launcher_requests;
-	uint32_t task_requests;
-	uint32_t layout_requests;
 	bool gesture_touches_cancelled;
 	bool bottom_edge_armed;
 	bool ctrl_pressed;
@@ -353,6 +365,7 @@ extern int wm_state_set_rotation(wm_state*state,uint32_t rotation);
 
 /* bus_path: where on the bus to serve, WM_BUS_PREFIX and the output's index for NULL. */
 extern int wm_state_open(wm_state*state,unsigned output,const char*bus_path,bool once);
+extern uint64_t wm_now_ms(void);
 extern void wm_state_close(wm_state*state);
 extern int wm_state_step(wm_state*state,int timeout_ms);
 extern void wm_state_note_output_event(
@@ -462,6 +475,12 @@ extern int wm_resize_preview_show(
 extern void wm_resize_preview_hide(wm_state*state);
 extern int wm_handle_global_input(wm_state*state,const struct window_event*event);
 extern int wm_handle_gesture(wm_state*state,const struct window_event*event);
+extern void wm_gesture_abort(wm_state*state);
+extern void wm_navigation_publish(wm_state*state,uint32_t action,uint32_t window_id);
+extern void wm_navigation_sync_window(
+	wm_state*state,const gui_window_manager_window*window
+);
+extern void wm_gesture_back_timeout(wm_state*state);
 extern wm_gesture_state*wm_gesture_state_get(wm_state*state,bool create);
 extern wm_gesture_extra*wm_gesture_extra_get(wm_state*state,bool create);
 extern int wm_handle_gesture_notice(wm_state*state,const struct window_event*event);

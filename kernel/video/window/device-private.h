@@ -165,6 +165,17 @@ struct window_client{
 	char application[WINDOW_APPLICATION_ID_MAX];
 	window_gesture_exclusion gesture_exclusions[WINDOW_GESTURE_EXCLUSION_MAX];
 	size_t gesture_exclusion_count;
+	uint64_t gesture_exclusion_revision;
+	uint64_t gesture_exclusion_epoch;
+	uint64_t navigation_revision;
+	uint64_t navigation_epoch;
+	uint64_t back_gesture;
+	uint64_t back_revision;
+	uint32_t back_edge;
+	bool navigation_immersive;
+	bool navigation_handle_visible;
+	bool navigation_back_handler;
+	bool back_pending;
 	bool event_overflow;
 	bool event_frame_lost;
 	bool event_lost;
@@ -245,6 +256,7 @@ extern int window_arg_shm(
 extern void window_arg_shm_release(shmem_kmapping*mapping);
 /* An argument that must be there: as window_arg_*, but ENOENT reads as EINVAL. */
 extern int window_arg_require(int result);
+extern void window_reply_key(window_request*request,const char*key);
 
 /* -------------------------------------------------------------- answers */
 /* The answer is a map these add to; a method that writes none answers nothing. */
@@ -350,7 +362,9 @@ extern int window_method_restack(window_request*request);
 extern int window_method_damage(window_request*request);
 extern int window_method_present(window_request*request);
 extern int window_method_set_title(window_request*request);
-extern int window_method_set_gesture_exclusions(window_request*request);
+extern int window_method_set_gesture_exclusion(window_request*request);
+extern int window_method_set_navigation(window_request*request);
+extern int window_method_complete_back(window_request*request);
 extern int window_method_desktop_create(window_request*request);
 extern int window_method_desktop_destroy(window_request*request);
 extern int window_method_desktop_get(window_request*request);
@@ -364,6 +378,7 @@ extern int window_method_manager_release(window_request*request);
 extern int window_method_manager_status(window_request*request);
 extern int window_method_manager_gesture_regions(window_request*request);
 extern int window_method_manager_resolve_gesture(window_request*request);
+extern int window_method_manager_back(window_request*request);
 extern int window_method_manager_window(window_request*request);
 extern int window_method_manager_action(window_request*request);
 extern int window_method_manager_snapshot(window_request*request);

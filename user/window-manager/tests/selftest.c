@@ -273,9 +273,25 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		ipcbus_write_key(writer,"visible");ipcbus_write_bool(writer,(window->flags&WINDOW_STATE_VISIBLE)!=0);
 		ipcbus_write_key(writer,"focused");ipcbus_write_bool(writer,window->id==wm_test_focused_id);
 		ipcbus_write_key(writer,"manager");ipcbus_write_bool(writer,(window->flags&WINDOW_STATE_MANAGER)!=0);
-		ipcbus_write_key(writer,"gestureExclusions");
+		ipcbus_write_key(writer,"GestureExclusion");ipcbus_write_map_begin(writer);
+		ipcbus_write_key(writer,"schema");ipcbus_write_int(writer,1);
+		ipcbus_write_key(writer,"epoch");ipcbus_write_int(writer,17);
+		ipcbus_write_key(writer,"revision");ipcbus_write_int(writer,1);
+		ipcbus_write_key(writer,"requestedRects");
 		ipcbus_write_blob(writer,wm_test_exclusions,
 			wm_test_exclusion_count*sizeof(wm_test_exclusions[0]));
+		ipcbus_write_key(writer,"effectiveRects");
+		ipcbus_write_blob(writer,wm_test_exclusions,
+			wm_test_exclusion_count*sizeof(wm_test_exclusions[0]));
+		ipcbus_write_map_end(writer);
+		ipcbus_write_key(writer,"Navigation");ipcbus_write_map_begin(writer);
+		ipcbus_write_key(writer,"schema");ipcbus_write_int(writer,1);
+		ipcbus_write_key(writer,"epoch");ipcbus_write_int(writer,17);
+		ipcbus_write_key(writer,"revision");ipcbus_write_int(writer,1);
+		ipcbus_write_key(writer,"immersive");ipcbus_write_bool(writer,false);
+		ipcbus_write_key(writer,"handleVisible");ipcbus_write_bool(writer,true);
+		ipcbus_write_key(writer,"backHandler");ipcbus_write_bool(writer,false);
+		ipcbus_write_map_end(writer);
 		return gui_window_answer_finish(answer);
 	}
 	if(!strcmp(method,"ManagerWindow")){
@@ -407,41 +423,38 @@ static void test_frame_capacity(void){
 	free(state.frames);
 }
 
-static void activity_value(ipcbus_writer*writer,int64_t timestamp,int64_t requests){
+static void activity_value(ipcbus_writer*writer,int64_t timestamp){
 	ipcbus_writer_init(writer,NULL,0);
 	ipcbus_write_map_begin(writer);
 	ipcbus_write_key(writer,"timestamp");
 	ipcbus_write_int(writer,timestamp);
-	ipcbus_write_key(writer,"launcherRequests");
-	ipcbus_write_int(writer,requests);
 	ipcbus_write_map_end(writer);
 }
 static void test_activity_property(void){
 	char path[64];
 	ipcbus_writer writer;
 	uint64_t timestamp=0;
-	uint32_t requests=0;
 	int owner=ipcbus_create();
 	check(owner>=0,"open the activity snapshot owner");
 	if(owner<0)return;
 	snprintf(path,sizeof(path),"/test/wm-activity-%d",getpid());
-	activity_value(&writer,123,2);
+	activity_value(&writer,123);
 	int property=ipcbus_create_property_writer(owner,path,"Activity",IPCBUS_PROP_READONLY,&writer,NULL,NULL);
 	ipcbus_writer_fini(&writer);
 	check(property>=0,"publish a cached read-only activity snapshot");
 	if(property<0)goto out;
-	check(gui_wm_client_activity_status(path,&timestamp,&requests)==0&&timestamp==123&&requests==2,
+	check(gui_wm_client_activity_status(path,&timestamp)==0&&timestamp==123,
 		"activity reads finish without polling the manager's bus");
-	activity_value(&writer,987,7);
+	activity_value(&writer,987);
 	check(ipcbus_property_set_writer(property,&writer)==0,"update both activity counters together");
 	ipcbus_writer_fini(&writer);
-	check(gui_wm_client_activity_status(path,&timestamp,&requests)==0&&timestamp==987&&requests==7,
+	check(gui_wm_client_activity_status(path,&timestamp)==0&&timestamp==987,
 		"activity readers observe the latest cached snapshot");
-	activity_value(&writer,-1,7);
+	activity_value(&writer,-1);
 	check(ipcbus_property_set_writer(property,&writer)==0,"publish malformed activity for validation");
 	ipcbus_writer_fini(&writer);
 	errno=0;
-	check(gui_wm_client_activity_status(path,&timestamp,&requests)<0&&errno==EPROTO&&!timestamp&&!requests,
+	check(gui_wm_client_activity_status(path,&timestamp)<0&&errno==EPROTO&&!timestamp,
 		"malformed cached activity cannot escape to callers");
 out:
 	(void)ipcbus_destroy(owner);
