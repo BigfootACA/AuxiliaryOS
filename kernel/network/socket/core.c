@@ -312,6 +312,7 @@ static int socket_file_writev_user(
 	file*fo,struct mm_struct*mm,const kernel_iovec*iov,size_t count,size_t*written
 ){
 	socket_message message;
+	socket*sock;
 	size_t i,total=0;
 	if(written)*written=0;
 	if(unlikely(!mm))RET(EFAULT);
@@ -321,12 +322,14 @@ static int socket_file_writev_user(
 		total+=iov[i].length;
 	}
 	if(!total)return 0;
+	sock=socket_from_file(fo);
 	message=(socket_message){
 		.mm=mm,
 		.iov=(socket_iovec*)iov,
 		.iov_count=count,
 		.length=total,
-		.flags=has_bit(fo->flags,FILE_NONBLOCK)?MSG_DONTWAIT:0,
+		.flags=(has_bit(fo->flags,FILE_NONBLOCK)?MSG_DONTWAIT:0)|
+			(sock&&sock->type==SOCK_SEQPACKET?MSG_EOR:0),
 	};
 	return socket_sendmsg(socket_from_file(fo),&message,written);
 }

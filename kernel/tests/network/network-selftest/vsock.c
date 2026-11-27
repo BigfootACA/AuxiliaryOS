@@ -20,7 +20,10 @@
 #include<kernel/net/socket.h>
 #include<kernel/net/vsock.h>
 #include <kernel/task/poll.h>
+#include<kernel/task/fd.h>
+#include<kernel/task/syscall.h>
 #include<kernel/task/task.h>
+#include<kernel/mm/vma.h>
 #include"network-selftest-private.h"
 
 static bool vsock_test_defer_connect;
@@ -1652,6 +1655,51 @@ static int network_selftest_vsock_transport_reset(void){
 			!memcmp(vsock_test_send_data,send_payload,sizeof(send_payload)),
 			"fragment an AF_VSOCK seqpacket and mark only its final transport frame"
 		);
+		{
+			task*current=task_current();
+			mm_struct*old_mm=current?current->mm:NULL,*test_mm=NULL;
+			fd_table*old_files=current?current->files:NULL,*test_files=NULL;
+			struct{uintn_t base,len;}vectors[2]={
+				{.base=0x38001000,.len=4},{.base=0x38001004,.len=1},
+			};
+			static const char data[]="abcde";
+			file*held=NULL;
+			int fd=-1;
+			intn_t result=-EIO;
+			bool ready=current&&
+				(test_mm=mm_new())&&(test_files=fdtable_new())&&
+				mm_map_area(test_mm,0x38000000,2*PAGE_SIZE,
+					VM_READ|VM_WRITE,VM_PRIVATE|VM_ANON,NULL,0)==0&&
+				mm_write_user(test_mm,0x38000000,
+					vectors,sizeof(vectors))==0&&
+				mm_write_user(test_mm,0x38001000,data,sizeof(data)-1U)==0;
+			if(ready){
+				current->mm=test_mm;
+				current->files=test_files;
+				held=file_ref(accepted);
+				fd=fd_install(held,0,0);
+				if(fd<0){file_unref(held);held=NULL;}
+				vsock_test_send_reset();
+				result=fd<0?-EBADF:syscall_dispatch(
+					SYS_writev,(uintn_t)fd,0x38000000,2,0,0,0
+				);
+				check(result==(intn_t)(sizeof(data)-1U)&&
+					vsock_test_send_count==2U&&
+					vsock_test_send_flags[0]==0&&
+					vsock_test_send_flags[1]==
+						(VSOCK_TRANSPORT_SEQ_EOM|VSOCK_TRANSPORT_SEQ_EOR),
+					"writev marks the final AF_VSOCK seqpacket frame EOR");
+				if(fd>=0)fd_close(fd);
+				current->mm=old_mm;
+				current->files=old_files;
+				mm_unref(test_mm);
+				fdtable_unref(test_files);
+			}else{
+				check(false,"prepare an AF_VSOCK writev EOR syscall");
+				if(test_mm)mm_unref(test_mm);
+				if(test_files)fdtable_unref(test_files);
+			}
+		}
 		record_message=(socket_message){
 			.iov=&oversize_iov,
 			.iov_count=1,
