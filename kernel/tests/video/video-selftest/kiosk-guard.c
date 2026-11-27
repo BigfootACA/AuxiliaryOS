@@ -16,13 +16,15 @@ void test_kiosk_guard(void){
 	caller->aux_role=AUX_ROLE_MANAGER;
 	caller->aux_role_image=UINT64_C(1);
 	strlcpy(caller->aux_role_unit,"other-manager",sizeof(caller->aux_role_unit));
-	check(kiosk_guard_activate()==EPERM&&kiosk_guard_recover()==EPERM,
-		"manager-with-image cannot activate or recover kiosk");
+	check(kiosk_guard_activate() == EPERM &&
+		kiosk_guard_recover() == EPERM,
+	      "manager-with-image cannot activate or recover kiosk");
 	caller->aux_role=AUX_ROLE_SERVICE;
 	caller->aux_role_image=0;
 	strlcpy(caller->aux_role_unit,"kiosk-coordinatord",sizeof(caller->aux_role_unit));
-	check(kiosk_guard_activate()==EPERM&&kiosk_guard_recover()==EPERM,
-		"unit-only coordinator cannot activate or recover kiosk");
+	check(kiosk_guard_activate() == EPERM &&
+		kiosk_guard_recover() == EPERM,
+	      "unit-only coordinator cannot activate or recover kiosk");
 	caller->aux_role=role;
 	caller->aux_role_image=image;
 	strlcpy(caller->aux_role_unit,unit,sizeof(caller->aux_role_unit));
