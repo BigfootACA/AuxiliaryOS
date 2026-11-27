@@ -25,6 +25,7 @@
 #include<kernel/task/handoff.h>
 #include<kernel/task/workqueue.h>
 #include<kernel/interaction/input/input.h>
+#include<kernel/video/kiosk-guard.h>
 #include"stream/input-stream-private.h"
 
 static input_dev*input_devices;
@@ -636,6 +637,7 @@ static void input_dispatch_event(input_dev*dev,input_handler*source,unsigned typ
 	bool wake_repeat=false;
 	uintn_t flags;
 	int r;
+	if(kiosk_guard_input_check(source!=NULL))return;
 	if(unlikely(!dev||(r=input_device_get(dev))!=0))return;
 	if(!input_event_supported(dev,type,code,value))goto done;
 	flags=spinlock_lock_irqsave(&input_lock);

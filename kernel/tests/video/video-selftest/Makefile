@@ -14,5 +14,6 @@ target-kernel-tests-video-video-selftest += $(O)/kernel/tests/video/video-selfte
 target-kernel-tests-video-video-selftest += $(O)/kernel/tests/video/video-selftest/gfx2d-bus.c.o
 target-kernel-tests-video-video-selftest += $(O)/kernel/tests/video/video-selftest/selftest.c.o
 target-kernel-tests-video-video-selftest += $(O)/kernel/tests/video/video-selftest/seat.c.o
+target-kernel-tests-video-video-selftest += $(O)/kernel/tests/video/video-selftest/kiosk-guard.c.o
 $(O)/kernel/tests/video/video-selftest/builtin.a: $(target-kernel-tests-video-video-selftest)
 target-kernel-tests-video += $(O)/kernel/tests/video/video-selftest/builtin.a

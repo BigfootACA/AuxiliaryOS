@@ -18,6 +18,7 @@
 #include<kernel/task/poll.h>
 #include<kernel/task/task.h>
 #include<kernel/time/timer.h>
+#include<kernel/video/kiosk-guard.h>
 #include"evdev-private.h"
 
 static unsigned evdev_next_index;
@@ -30,6 +31,7 @@ static int evdev_open(file*fo,void*data){
 	evdev_client*client;
 	uintn_t flags;
 	if(!fo||!device)return EINVAL;
+	if(kiosk_guard_input_check(false))return EPERM;
 	if(!(client=zalloc(sizeof(*client))))return ENOMEM;
 	client->device=device;
 	client->clock_id=CLOCK_MONOTONIC;
@@ -92,6 +94,7 @@ static int evdev_read(
 	int r;
 	(void)pos;
 	if(!client||!done||(!buffer&&length))return EINVAL;
+	if(kiosk_guard_input_check(false))return EPERM;
 	*done=0;
 	if(!length){
 		flags=spinlock_lock_irqsave(&client->lock);
@@ -136,6 +139,7 @@ static int evdev_write(
 	uintn_t flags;
 	int r;
 	if(!client||!done||(!buffer&&length))return EINVAL;
+	if(kiosk_guard_input_check(true))return EPERM;
 	*done=0;
 	length=MIN(length,(size_t)EVDEV_WRITE_MAX);
 	if(length&&length<sizeof(*events))return EINVAL;
@@ -179,6 +183,7 @@ static uint32_t evdev_poll(file*fo,poll_table*table){
 	uint32_t mask=0;
 	uintn_t flags;
 	if(!client)return POLLNVAL;
+	if(kiosk_guard_input_check(false))return POLLERR|POLLHUP;
 	poll_wait_key(fo,&client->wait,table,POLLIN|POLLRDNORM|POLLOUT|POLLWRNORM|POLLERR|POLLHUP);
 	flags=spinlock_lock_irqsave(&client->lock);
 	if(client->revoked||client->disconnected)mask|=POLLHUP|POLLERR;
@@ -204,6 +209,7 @@ static int evdev_connect(input_dev*input,void*data){
 	uintn_t flags;
 	int r;
 	(void)data;
+	if(kiosk_guard_input_check(false))return EPERM;
 	if(!input||!input->name)return EINVAL;
 	if(!(device=zalloc(sizeof(*device))))return ENOMEM;
 	spinlock_init(&device->lock);
@@ -274,6 +280,7 @@ static void evdev_event_callback(input_dev*input,unsigned type,unsigned code,int
 	bool need_realtime=false,need_boottime=false;
 	uintn_t registry_flags,device_flags,client_flags;
 	(void)data;
+	if(kiosk_guard_input_check(false))return;
 	if(!input)return;
 	(void)evdev_event_init_clock(CLOCK_MONOTONIC,&monotonic,type,code,value);
 	realtime=monotonic;

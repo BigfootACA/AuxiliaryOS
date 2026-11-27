@@ -10,6 +10,7 @@
 #include<kernel/core/cmdline.h>
 #include<kernel/time/timer.h>
 #include<kernel/video/pixel-ops.h>
+#include<kernel/video/kiosk-guard.h>
 
 typedef struct display_layer_snapshot{
 	display_layer*layer;
@@ -380,6 +381,7 @@ int display_scanout_claim(device*dev,const void*owner,const char*name){
 	uintn_t flags;
 	int r=0;
 	if(unlikely(!display||!owner||!name||!*name))RET(EINVAL);
+	if((r=kiosk_guard_display_check(owner))!=0)return r;
 	flags=spinlock_lock_irqsave(&display->screen.lock);
 	if(unlikely(!display->registered||display->unregistering))r=ENODEV;
 	else if(display->scanout_owner&&display->scanout_owner!=owner)r=EBUSY;

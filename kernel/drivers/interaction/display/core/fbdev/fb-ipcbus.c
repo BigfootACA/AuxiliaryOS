@@ -22,6 +22,7 @@
 #include<kernel/task/workqueue.h>
 #include<kernel/interaction/display/display-frame.h>
 #include "fbdev.h"
+#include<kernel/video/kiosk-guard.h>
 
 #define FB_BUS_PATH "/kernel/display/framebuffer"
 #define FB_SESSION_NAME "session"
@@ -273,6 +274,7 @@ static int fb_session_enter(struct fb_session*session,ipcbus_kcall*call,
 	fbdev**out){
 	struct fb_ipcbus_object*object=session->object;
 	int r=0;
+	if((r=kiosk_guard_display_check(session))!=0)return r;
 	spinlock_lock(&object->lock);
 	if(ipcbus_kcall_bus(call)!=session->owner_bus)r=EACCES;
 	else if(session->closed)r=ESTALE;

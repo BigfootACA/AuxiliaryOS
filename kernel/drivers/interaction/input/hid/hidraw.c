@@ -23,6 +23,7 @@
 #include <kernel/fs/sysfs.h>
 #include<kernel/mm/vma.h>
 #include<kernel/usb/usb.h>
+#include<kernel/video/kiosk-guard.h>
 #include"hid.h"
 
 #define HIDRAW_MAJOR 245U
@@ -103,6 +104,7 @@ static int hidraw_open(file*fo,void*data){
 	hidraw_device*device=data;
 	hidraw_client*client;
 	if(unlikely(!fo||!device))return EINVAL;
+	if(kiosk_guard_input_check(false))return EPERM;
 	if(unlikely(!(client=zalloc(sizeof(*client)))))return ENOMEM;
 	mutex_init(&client->read_lock,"hidraw-read");
 	spinlock_lock(&device->lock);
@@ -175,6 +177,7 @@ static int hidraw_read(
 	int r;
 	(void)pos;
 	if(unlikely(!client||!read_count||(!buffer&&length)))return EINVAL;
+	if(kiosk_guard_input_check(false))return EPERM;
 	*read_count=0;
 	if((r=mutex_lock(&client->read_lock))!=0)return r;
 	if((r=hidraw_dequeue(fo,&packet))!=0){
@@ -198,6 +201,7 @@ static int hidraw_read_user(file*fo,struct mm_struct*mm,uintn_t buffer,size_t le
 	unsigned tail;
 	int r;
 	if(unlikely(!client||!device||!mm||!buffer||!read_count))return EINVAL;
+	if(kiosk_guard_input_check(false))return EPERM;
 	*read_count=0;
 	if((r=mutex_lock(&client->read_lock))!=0)return r;
 	spinlock_lock(&device->lock);
@@ -269,6 +273,7 @@ static int hidraw_write(
 	int r;
 	(void)pos;
 	if(unlikely(!writes||(!buffer&&length)))return EINVAL;
+	if(kiosk_guard_input_check(true))return EPERM;
 	*writes=0;
 	if(length<2U||length>HID_MAX_BUFFER_SIZE)return EINVAL;
 	if(!(copy=malloc(length)))return ENOMEM;
@@ -283,6 +288,7 @@ static int hidraw_write_user(file*fo,struct mm_struct*mm,uintn_t buffer,size_t l
 	uint8_t*copy;
 	int r;
 	if(unlikely(!mm||!buffer||!writes))return EINVAL;
+	if(kiosk_guard_input_check(true))return EPERM;
 	*writes=0;
 	if(length<2U||length>HID_MAX_BUFFER_SIZE)return EINVAL;
 	if(!(copy=malloc(length)))return ENOMEM;
@@ -297,6 +303,7 @@ static uint32_t hidraw_poll(file*fo,poll_table*table){
 	hidraw_device*device=client?client->device:NULL;
 	uint32_t mask=POLLOUT|POLLWRNORM;
 	if(!client||!device)return POLLNVAL;
+	if(kiosk_guard_input_check(false))return POLLERR|POLLHUP;
 	poll_wait_key(fo,&device->wait,table,POLLIN|POLLRDNORM|POLLERR|POLLHUP);
 	spinlock_lock(&device->lock);
 	if(client->head!=client->tail)mask|=POLLIN|POLLRDNORM;
@@ -374,6 +381,7 @@ static int hidraw_ioctl(file*fo,uint64_t action,uint64_t value,struct mm_struct*
 	int r=0;
 	if(result)*result=0;
 	if(unlikely(!client||!device))return EINVAL;
+	if(kiosk_guard_input_check(false))return EPERM;
 	if((r=mutex_lock(&device->io_lock))!=0)return r;
 	spinlock_lock(&device->lock);
 	hid=device->hid;

@@ -9,6 +9,7 @@
 #include<time.h>
 #include"evdev-private.h"
 #include<kernel/mm/vma.h>
+#include<kernel/video/kiosk-guard.h>
 
 static_assert(sizeof(evdev_ff_effect)==sizeof(input_ff_effect),"evdev force-feedback ABI mismatch");
 static_assert(offsetof(evdev_ff_effect,u)==offsetof(input_ff_effect,u),"evdev force-feedback union mismatch");
@@ -527,6 +528,7 @@ int evdev_ioctl(file*fo,uint64_t action,uint64_t value,struct mm_struct*mm,intn_
 	evdev_id id;
 	if(result)*result=0;
 	if(!client||!(device=client->device))return EBADF;
+	if(kiosk_guard_input_check(false))return EPERM;
 	if(action==EVIOCGRAB)return evdev_client_set_grab(client,value!=0);
 	if(action==EVIOCREVOKE)return evdev_client_revoke(client,value);
 	if(action==EVIOCSCLOCKID)return evdev_set_clock(client,value,mm);

@@ -19,6 +19,7 @@
 #include<kernel/task/task.h>
 #include<kernel/interaction/display/display-core.h>
 #include<kernel/interaction/display/display-frame.h>
+#include<kernel/video/kiosk-guard.h>
 #include "fbdev.h"
 
 /* How long a read or write waits for a composition or mode change to let the buffer go. */
@@ -28,6 +29,7 @@ static int fbdev_open(file*fo,void*data){
 	fbdev*fb=data;
 	int r;
 	if(unlikely(!fo||!fb))RET(ENODEV);
+	if((r=kiosk_guard_display_check(fb))!=0)return r;
 	CHKRET(mutex_lock(&fb->lock));
 	if(unlikely(!fb->registered||fb->unregistering||fb->teardown_complete))r=ENODEV;
 	else if(unlikely(fb->backend_owner&&fb->backend_owner!=fb))r=EBUSY;
@@ -99,6 +101,7 @@ int fbdev_lock(file*fo,fbdev**result){
 	int r;
 	if(result)*result=NULL;
 	if(unlikely(!fb||!result))RET(EBADF);
+	CHKRET(kiosk_guard_display_check(fb));
 	if(unlikely((r=mutex_lock(&fb->lock))!=0))return r;
 	if(unlikely(!fb->registered||!fb->layer||!fb->screen)){
 		mutex_unlock(&fb->lock);
