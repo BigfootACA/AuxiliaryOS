@@ -23,7 +23,7 @@ weak_func size_t mbsnrtowcs(wchar_t*wcs,const char**src,size_t n,size_t wn,mbsta
 	if(s)while(wn&&n){
 		l=mbrtowc(ws,s,n,st);
 		if(l==(size_t)-1){cnt=l;break;}
-		if(l==(size_t)-2){cnt=l,s+=n,n=0;break;}
+		if(l==(size_t)-2){s+=n,n=0;break;}
 		if(!l){s=0;break;}
 		s+=l,n-=l,ws++,wn--,cnt++;
 	}

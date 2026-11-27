@@ -4540,8 +4540,8 @@ static void test_mbsnrtowcs(void){
 	size_t result;
 	errno=0;
 	result=mbsnrtowcs(output,&source,1,1,NULL);
-	check(result==(size_t)-2&&source==input+1,
-		"mbsnrtowcs reports and consumes an incomplete UTF-8 prefix");
+	check(result==0&&source==input+1,
+		"mbsnrtowcs reports converted count for an incomplete UTF-8 prefix");
 	result=mbsnrtowcs(output,&source,1,1,NULL);
 	check(result==1&&output[0]==0xe9&&source==input+2,
 		"mbsnrtowcs resumes an incomplete UTF-8 character with internal state");
