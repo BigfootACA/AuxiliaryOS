@@ -785,6 +785,34 @@ static void test_limits(lv_obj_t*parent){
 		"uppercase hexadecimal entity prefixes are rejected in preflight");
 	aux_lv_xml_close(doc);
 	doc=load_xml(parent,
+		"<component><view name=\"root\"><lv_label name=\"label\" "
+			"text=\"&#x4A;\"/></view></component>",
+		"<uppercase-hex-digits.xml>",NULL,&diag);
+	check(doc&&aux_lv_xml_find(doc,"label")&&
+		!strcmp(lv_label_get_text(aux_lv_xml_find(doc,"label")),"J"),
+		"uppercase hexadecimal digits are accepted after lowercase x");
+	aux_lv_xml_close(doc);
+	doc=load_xml(parent,
+		"<component><view name=\"root\"><lv_label name=\"label\" "
+			"text=\"&#x20AC;\"/></view></component>",
+		"<uppercase-hex-euro.xml>",NULL,&diag);
+	check(doc&&aux_lv_xml_find(doc,"label")&&
+		!strcmp(lv_label_get_text(aux_lv_xml_find(doc,"label")),"€"),
+		"uppercase hexadecimal Unicode digits are accepted after lowercase x");
+	aux_lv_xml_close(doc);
+	doc=load_xml(parent,
+		"<component><view name=\"root\" text=\"&#x110000;\"/></component>",
+		"<invalid-entity-range.xml>",NULL,&diag);
+	check(!doc&&diag.error==EINVAL&&diag.preflight_failed,
+		"Unicode values above the XML range are rejected in preflight");
+	aux_lv_xml_close(doc);
+	doc=load_xml(parent,
+		"<component><view name=\"root\" text=\"&#xD800;\"/></component>",
+		"<invalid-entity-surrogate.xml>",NULL,&diag);
+	check(!doc&&diag.error==EINVAL&&diag.preflight_failed,
+		"UTF-16 surrogate values are rejected in preflight");
+	aux_lv_xml_close(doc);
+	doc=load_xml(parent,
 		"<component><view name=\"root\" text=\"\x01\"/></component>",
 		"<invalid-attribute-control.xml>",NULL,&diag);
 	check(!doc&&diag.error==EINVAL&&diag.preflight_failed,

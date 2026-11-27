@@ -179,12 +179,14 @@ static bool xml_preflight_entity(const char*text,size_t length,
 		while(index<length&&text[index]!=';'){
 			unsigned char c=(unsigned char)text[index];
 			bool valid=hexadecimal?
-				((c>='0'&&c<='9')||(c>='a'&&c<='f')):
+				((c>='0'&&c<='9')||(c>='a'&&c<='f')||
+				 (c>='A'&&c<='F')):
 				(c>='0'&&c<='9');
 			unsigned digit;
 			if(!valid)return false;
-			digit=c<='9'?(unsigned)(c-'0'):
-				(unsigned)(c-'a'+10);
+				digit=c<='9'?(unsigned)(c-'0'):
+				c>='a'?(unsigned)(c-'a'+10):
+				(unsigned)(c-'A'+10);
 			if(value>(0x10ffffU-digit)/base)return false;
 			value=value*base+digit;
 			have_digit=true;index++;
