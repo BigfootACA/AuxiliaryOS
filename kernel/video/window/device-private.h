@@ -182,6 +182,8 @@ struct window_client{
 	ipcbus_kproperty*ui_probe_property;
 	char ui_probe_path[IPCBUS_PATH_MAX];
 	bool ui_notify_pending;
+	ipcbus_kmethod*owner_lease;
+	char owner_lease_name[32];
 	ipcbus_kwatch*watch;
 	int32_t owner_pid;
 	uid_t owner_uid;

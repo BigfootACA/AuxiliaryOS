@@ -353,10 +353,14 @@ static void multimon_focus_and_route(
 ){
 	if(!model->migration)return;
 	for(uint32_t seat=0;seat<DESKTOP_MULTIMON_SEAT_MAX;seat++){
-		if(!(window->focused_seats&UINT32_C(1)<<seat))continue;
-		if(model->migration->restore_focus)
+		if((window->focused_seats&UINT32_C(1)<<seat)&&model->migration->restore_focus)
 			(void)model->migration->restore_focus(model->migration_opaque,seat,window->id);
-		if(model->migration->route_input)
+	}
+	if(window->input_seats&&model->migration->route_input){
+		uint32_t seat=0;
+		while(seat<DESKTOP_MULTIMON_SEAT_MAX&&
+			!(window->input_seats&(UINT32_C(1)<<seat)))seat++;
+		if(seat<DESKTOP_MULTIMON_SEAT_MAX)
 			(void)model->migration->route_input(
 				model->migration_opaque,seat,window->id,window->generation
 			);
@@ -401,7 +405,7 @@ static int multimon_migrate_window(
 				model->migration_opaque,&snapshot,fallback->id,
 				fallback->active_workspace,&target_rect,&replacement
 			);
-			if(!result&&replacement)window->id=replacement;
+			if(!result&&replacement)window->handle=replacement;
 		}
 	}
 	if(result){
@@ -419,8 +423,26 @@ static int multimon_migrate_window(
 	window->parked_generation=0;
 	window->parked=false;
 	window->placeholder=false;
-	window->pixel_rect=target_rect;
 	window->logical_rect=snapshot.logical_rect;
+	{
+		int64_t right,bottom;
+		if(desktop_multimon_logical_to_pixels(
+			model,fallback->id,target_rect.x,target_rect.y,
+			&window->pixel_rect.x,&window->pixel_rect.y
+		)<0||desktop_multimon_logical_to_pixels(
+			model,fallback->id,target_rect.x+(int64_t)target_rect.width,
+			target_rect.y+(int64_t)target_rect.height,&right,&bottom
+		)<0){
+			multimon_park_window(model,window,source);
+			window->migration=DESKTOP_MULTIMON_MIGRATION_FAILED;
+			window->migration_error=errno;
+			return 0;
+		}
+		window->pixel_rect.width=(uint32_t)(right-window->pixel_rect.x>0?
+			right-window->pixel_rect.x:1);
+		window->pixel_rect.height=(uint32_t)(bottom-window->pixel_rect.y>0?
+			bottom-window->pixel_rect.y:1);
+	}
 	window->input_frozen=false;
 	window->migration=DESKTOP_MULTIMON_MIGRATION_STABLE;
 	window->migration_error=0;
@@ -447,13 +469,14 @@ int desktop_multimon_remove_display(
 		if(fallback&&!fallback->present)fallback=NULL;
 	}
 	multimon_cancel_for_display(model,id);
-	display->present=false;
 	display->generation++;
 	if(!display->generation)display->generation=1;
 	for(size_t index=0;index<model->window_count;index++){
 		desktop_multimon_window*window=&model->windows[index];
 		if(window->display==id)multimon_migrate_window(model,window,display,fallback);
 	}
+	/* Keep the source live until every manager operation has completed. */
+	display->present=false;
 	multimon_bump(model);
 	return 0;
 }
@@ -543,12 +566,23 @@ uint32_t desktop_multimon_display_workspace(
 	return display&&display->present?display->active_workspace:DESKTOP_MULTIMON_DISPLAY_NONE;
 }
 
-int desktop_multimon_register_window_connection(
+int desktop_multimon_register_window_connection_rect(
 	desktop_multimon*model,uint32_t id,uint32_t handle,uint32_t display_id,
-	uint32_t workspace,pid_t owner_tgid,uint64_t owner_bus,uint64_t capability
+	uint32_t workspace,pid_t owner_tgid,uint64_t owner_bus,uint64_t capability,
+	const desktop_multimon_rect*pixel_rect,const desktop_multimon_rect*logical_rect
 ){
 	const desktop_multimon_display*display;
+	desktop_multimon_rect pixels={.width=1,.height=1};
+	desktop_multimon_rect logical={.width=1,.height=1};
 	if(!model||!id||!handle||!owner_bus){errno=EINVAL;return -1;}
+	if(pixel_rect){
+		if(!pixel_rect->width||!pixel_rect->height){errno=EINVAL;return -1;}
+		pixels=*pixel_rect;
+	}
+	if(logical_rect){
+		if(!logical_rect->width||!logical_rect->height){errno=EINVAL;return -1;}
+		logical=*logical_rect;
+	}
 	if(!capability){
 		capability=model->next_capability++;
 		if(!capability)capability=model->next_capability++;
@@ -566,10 +600,42 @@ int desktop_multimon_register_window_connection(
 		.id=id,.handle=handle,.display=display_id,.workspace=workspace,
 		.parked_display=DESKTOP_MULTIMON_DISPLAY_NONE,.generation=1,
 		.owner_tgid=owner_tgid,.owner_bus=owner_bus,.capability=capability,
-		.logical_rect=(desktop_multimon_rect){.width=1,.height=1},
-		.pixel_rect=(desktop_multimon_rect){.width=1,.height=1},
+		.logical_rect=logical,.pixel_rect=pixels,
+		.focused_seats=1U,.input_seats=1U,
 		.migration=DESKTOP_MULTIMON_MIGRATION_STABLE,
 	};
+	multimon_bump(model);
+	return 0;
+}
+
+int desktop_multimon_register_window_connection(
+	desktop_multimon*model,uint32_t id,uint32_t handle,uint32_t display,
+	uint32_t workspace,pid_t owner_tgid,uint64_t owner_bus,uint64_t capability
+){
+	return desktop_multimon_register_window_connection_rect(
+		model,id,handle,display,workspace,owner_tgid,owner_bus,capability,NULL,NULL
+	);
+}
+
+int desktop_multimon_set_window_rect(
+	desktop_multimon*model,uint32_t id,const desktop_multimon_rect*pixel_rect
+){
+	desktop_multimon_window*window;
+	desktop_multimon_rect logical;
+	int64_t right,bottom;
+	if(!model||!pixel_rect||!pixel_rect->width||!pixel_rect->height){errno=EINVAL;return -1;}
+	window=multimon_window(model,id);
+	if(!window){errno=ENOENT;return -1;}
+	if(desktop_multimon_pixels_to_logical(
+		model,window->display,pixel_rect->x,pixel_rect->y,&logical.x,&logical.y
+	)<0||desktop_multimon_pixels_to_logical(
+		model,window->display,pixel_rect->x+(int64_t)pixel_rect->width,
+		pixel_rect->y+(int64_t)pixel_rect->height,&right,&bottom
+	)<0)return -1;
+	logical.width=(uint32_t)(right-logical.x>0?right-logical.x:1);
+	logical.height=(uint32_t)(bottom-logical.y>0?bottom-logical.y:1);
+	window->pixel_rect=*pixel_rect;
+	window->logical_rect=logical;
 	multimon_bump(model);
 	return 0;
 }
@@ -686,27 +752,32 @@ static int desktop_multimon_prepare_move_internal(
 	if(target_workspace>=display->workspace_count){errno=EINVAL;return -1;}
 	for(size_t index=0;index<DESKTOP_MULTIMON_MAX_WINDOWS;index++)
 		if(model->moves[index].active&&model->moves[index].window_id==id){errno=EBUSY;return -1;}
-	if(!target_rect){
-		static const desktop_multimon_rect empty;
-		target_rect=&empty;
+	{
+		desktop_multimon_rect source_rect=target_rect&&target_rect->width&&target_rect->height?
+			*target_rect:window->logical_rect;
+		if(!source_rect.width||!source_rect.height){errno=EINVAL;return -1;}
+		for(size_t index=0;index<DESKTOP_MULTIMON_MAX_WINDOWS;index++)
+			if(!model->moves[index].active){
+				*move=(desktop_multimon_move){
+					.token=model->next_token++,.revision=model->revision,
+					.owner_bus=owner_bus,.owner_capability=capability,
+					.expires_at=now_ms+DESKTOP_MULTIMON_MOVE_TTL_MS,
+					.window_id=id,.source_display=window->display,
+					.source_workspace=window->workspace,.target_display=target_display,
+					.target_workspace=target_workspace,.owner_tgid=owner_tgid,
+					.source_rect=source_rect,
+					.status=DESKTOP_MULTIMON_MIGRATION_MOVING,
+					.operation=DESKTOP_MULTIMON_OPERATION_PENDING,.active=true,
+				};
+				if(desktop_multimon_transform_rect(
+					model,window->display,target_display,&source_rect,
+					&move->target_rect
+				)<0)return -1;
+				if(!move->token)move->token=model->next_token++;
+				model->moves[index]=*move;
+				return 0;
+			}
 	}
-	for(size_t index=0;index<DESKTOP_MULTIMON_MAX_WINDOWS;index++)
-		if(!model->moves[index].active){
-			*move=(desktop_multimon_move){
-				.token=model->next_token++,.revision=model->revision,
-				.owner_bus=owner_bus,.owner_capability=capability,
-				.expires_at=now_ms+DESKTOP_MULTIMON_MOVE_TTL_MS,
-				.window_id=id,.source_display=window->display,
-				.source_workspace=window->workspace,.target_display=target_display,
-				.target_workspace=target_workspace,.owner_tgid=owner_tgid,
-				.source_rect=window->logical_rect,.target_rect=*target_rect,
-				.status=DESKTOP_MULTIMON_MIGRATION_MOVING,
-				.operation=DESKTOP_MULTIMON_OPERATION_PENDING,.active=true,
-			};
-			if(!move->token)move->token=model->next_token++;
-			model->moves[index]=*move;
-			return 0;
-		}
 	errno=EBUSY;
 	return -1;
 }
@@ -784,6 +855,22 @@ static int desktop_multimon_commit_move_internal(
 	window->display=stored->target_display;
 	window->workspace=stored->target_workspace;
 	window->logical_rect=stored->target_rect;
+	{
+		int64_t right,bottom;
+		if(desktop_multimon_logical_to_pixels(
+			model,stored->target_display,stored->target_rect.x,
+			stored->target_rect.y,&window->pixel_rect.x,&window->pixel_rect.y
+		)<0||desktop_multimon_logical_to_pixels(
+			model,stored->target_display,
+			stored->target_rect.x+(int64_t)stored->target_rect.width,
+			stored->target_rect.y+(int64_t)stored->target_rect.height,
+			&right,&bottom
+		)<0)return -1;
+		window->pixel_rect.width=(uint32_t)(right-window->pixel_rect.x>0?
+			right-window->pixel_rect.x:1);
+		window->pixel_rect.height=(uint32_t)(bottom-window->pixel_rect.y>0?
+			bottom-window->pixel_rect.y:1);
+	}
 	window->generation++;
 	if(!window->generation)window->generation=1;
 	window->migration=DESKTOP_MULTIMON_MIGRATION_STABLE;
@@ -837,6 +924,7 @@ static int desktop_multimon_abort_move_internal(
 	stored->error=ECANCELED;
 	*move=*stored;
 	move->active=false;
+	multimon_bump(model);
 	return 0;
 }
 
@@ -845,6 +933,19 @@ int desktop_multimon_abort_move_connection(
 	uint64_t capability
 ){
 	return desktop_multimon_abort_move_internal(model,move,owner_bus,capability);
+}
+
+int desktop_multimon_get_move_connection(
+	const desktop_multimon*model,uint64_t token,uint64_t owner_bus,
+	uint64_t capability,desktop_multimon_move*move
+){
+	const desktop_multimon_move*found;
+	if(!model||!move||!owner_bus||!capability){errno=EINVAL;return -1;}
+	found=multimon_move_find((desktop_multimon*)model,token);
+	if(!found){errno=ENOENT;return -1;}
+	if(!multimon_move_owner_matches(found,owner_bus,capability)){errno=EPERM;return -1;}
+	*move=*found;
+	return 0;
 }
 
 int desktop_multimon_abort_move_owned(

@@ -44,6 +44,14 @@ typedef struct desktop_session_input desktop_session_input;
 typedef struct desktop_session_service desktop_session_service;
 typedef struct desktop_session desktop_session;
 
+typedef struct desktop_session_owner_watch{
+	uint32_t window;
+	uint64_t owner_bus;
+	int handle;
+	char path[DESKTOP_SESSION_WM_PATH_MAX];
+	char name[32];
+}desktop_session_owner_watch;
+
 enum desktop_session_service_id{
 	DESKTOP_SESSION_SERVICE_WINDOW_MANAGER,
 	DESKTOP_SESSION_SERVICE_NOTIFICATIONS,
@@ -212,6 +220,8 @@ struct desktop_session{
 	bool menu_continued;
 	bool window_validation_backend;
 	desktop_multimon multimon;
+	desktop_session_owner_watch owner_watches[DESKTOP_MULTIMON_MAX_WINDOWS];
+	size_t owner_watch_count;
 };
 
 extern void desktop_session_options_init(desktop_session_options*options);
@@ -222,6 +232,9 @@ extern int desktop_session_options_parse(
 extern void desktop_session_options_usage(const char*name);
 extern int desktop_session_display_add(
 	desktop_session_options*options,const char*text,unsigned display
+);
+extern int desktop_session_output_key(
+	char*key,size_t capacity,const char*connector,int64_t edid
 );
 /*
  * Whether the manager at wm_path, the process pid, published on bus that it
@@ -248,9 +261,16 @@ extern void desktop_session_destroy(desktop_session*session);
 extern int desktop_session_start(desktop_session*session);
 extern int desktop_session_update_displays(desktop_session*session);
 extern int desktop_session_sync_multimon(desktop_session*session);
+extern int desktop_session_publish_multimon(desktop_session*session);
 extern int desktop_session_validate_window(
 	desktop_session*session,uint32_t display,uint32_t handle,pid_t owner_tgid
 );
+extern int desktop_session_validate_window_lease(
+	desktop_session*session,uint32_t display,uint32_t handle,pid_t owner_tgid,
+	char*lease_name,size_t lease_capacity
+);
+extern size_t desktop_session_release_disconnected_windows(desktop_session*session);
+extern void desktop_session_owner_watches_destroy(desktop_session*session);
 extern int desktop_session_reap(desktop_session*session);
 extern int desktop_session_step(desktop_session*session);
 extern void desktop_session_request_stop(desktop_session*session,int signal_number);

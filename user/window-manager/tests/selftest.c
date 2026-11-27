@@ -5912,6 +5912,40 @@ static void test_safe_area_geometry(void){
 		"desktop windows keep their own placement when no fullscreen policy asks");
 }
 
+static void test_migration_client_reap(void){
+	wm_state*state=calloc(1,sizeof(*state));
+	struct window_event event={
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_DESTROYED,.window_id=91,
+	};
+	struct window_event received;
+	check(state!=NULL,"migration slot test allocates state");
+	if(!state)return;
+	state->running=true;
+	state->bus=-1;
+	gui_window_client_init(&state->manager);
+	state->manager.id=1;
+	gui_window_client_init(&state->migration_clients[0]);
+	state->migration_client_used[0]=true;
+	state->migration_clients[0].id=91;
+	state->migration_clients[0].events=calloc(
+		GUI_WINDOW_EVENT_QUEUE,sizeof(*state->migration_clients[0].events)
+	);
+	check(state->migration_clients[0].events!=NULL,
+		"migration event client allocates its event queue");
+	if(!state->migration_clients[0].events){free(state);return;}
+	event.window_id=92;
+	gui_window_client_deliver(&state->migration_clients[0],&event,1);
+	check(wm_state_step(state,0)==0&&state->migration_client_used[0],
+		"an unrelated destroyed window does not release a migration owner");
+	event.window_id=91;
+	gui_window_client_deliver(&state->migration_clients[0],&event,1);
+	check(wm_state_step(state,0)==0&&!state->migration_client_used[0],
+		"the destination destroy event releases its migration owner slot");
+	(void)received;
+	gui_window_client_close(&state->manager);
+	free(state);
+}
+
 int window_manager_activation_selftest_main(int argc,char**argv){
 	(void)argc;(void)argv;
 	test_idle_poll_policy();
@@ -5956,6 +5990,7 @@ int main(int argc,char**argv){
 	test_ready_object();
 	test_send_key_authorization();
 	test_launcher_restack();
+	test_migration_client_reap();
 	test_snapshot_capture();
 	test_frame_state();
 	test_workarea_state();

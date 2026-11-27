@@ -149,6 +149,23 @@ int gui_session_move_window_abort(const gui_session_operation_status*operation,u
 	return gui_session_operation_call("MoveWindowAbort",operation,capability);
 }
 
+int gui_session_move_window_status(
+	const gui_session_operation_status*operation,uint64_t capability,
+	gui_session_operation_status*status
+){
+	ipcbus_writer writer;ipcbus_result result={0};int bus;
+	if(!operation||!operation->token||!capability||!status){errno=EINVAL;return -1;}
+	ipcbus_writer_init(&writer,NULL,0);ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"token");ipcbus_write_int(&writer,(int64_t)operation->token);
+	ipcbus_write_key(&writer,"capability");ipcbus_write_int(&writer,(int64_t)capability);
+	ipcbus_write_map_end(&writer);
+	if(gui_session_call_writer("MoveWindowStatus",&writer,&result)<0)return -1;
+	bus=gui_bus();
+	if(gui_session_operation(&result,status)<0){ipcbus_result_release(bus,&result);return -1;}
+	ipcbus_result_release(bus,&result);
+	return 0;
+}
+
 int gui_session_watch_topology(ipcbus_event_cb callback,void*userdata){
 	int bus;
 	if(!callback){errno=EINVAL;return -1;}

@@ -12,11 +12,12 @@
  *   Shown                      a shell is on the screen
  *   RegisterWindow             {window,handle,display,workspace,capability}
  *                              -> placement; registration belongs to the bus
- *   UnregisterWindow           {window} (the registering tgid only)
+ *   UnregisterWindow           {window,capability} (the registering bus only)
  *   MoveWindowPrepare         {window,display,workspace,rect,revision,
  *                              capability} -> operation path
- *   MoveWindowCommit           {operation,capability} -> placement
- *   MoveWindowAbort            {operation,capability}
+ *   MoveWindowCommit           {token,capability} -> placement
+ *   MoveWindowAbort            {token,capability}
+ *   MoveWindowStatus           {token,capability} -> operation status
  *   SetWorkspace               {display,workspace,revision?} -> revision
  *
  *   Topology                   {revision,displays[]} property
@@ -83,6 +84,10 @@ extern int gui_session_move_window_commit(
 );
 extern int gui_session_move_window_abort(
 	const gui_session_operation_status*operation,uint64_t capability
+);
+extern int gui_session_move_window_status(
+	const gui_session_operation_status*operation,uint64_t capability,
+	gui_session_operation_status*status
 );
 extern int gui_session_watch_topology(ipcbus_event_cb callback,void*userdata);
 extern int gui_session_watch_windows(ipcbus_event_cb callback,void*userdata);

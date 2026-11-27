@@ -7,6 +7,8 @@
 #include<aux-log.h>
 #include<gui/image-protocol.h>
 #include<gui/session.h>
+#include<gui/window-client.h>
+#include<gui/wm-client.h>
 #include<gui/wm-protocol.h>
 #include<errno.h>
 #include<fcntl.h>
@@ -28,6 +30,7 @@ static volatile sig_atomic_t desktop_session_received_signal;
 static desktop_activity_wm_cache desktop_session_wm_cache={
 	.bus=-1,.activity_watch=-1,.scene_watch=-1
 };
+static int desktop_session_main_bus=-1;
 static desktop_saved_state_store desktop_session_saved_state={
 	.bus=-1,.methods={-1,-1,-1,-1}
 };
@@ -159,6 +162,116 @@ static uint64_t desktop_session_bus_id(const ipcbus_message*message){
 	return message&&message->bus?message->bus:0;
 }
 
+static int desktop_session_window_geometry(
+	desktop_session*session,uint32_t display,uint32_t handle,
+	desktop_multimon_rect*pixel_rect
+){
+	static struct wm_window_info windows[64];
+	size_t count=0;
+	char path[DESKTOP_SESSION_WM_PATH_MAX];
+	const desktop_session_display*entry;
+	if(!session||!pixel_rect){errno=EINVAL;return -1;}
+	entry=NULL;
+	for(size_t index=0;index<session->options->display_count;index++)
+		if(session->options->displays[index].id==display){entry=&session->options->displays[index];break;}
+	if(!entry||gui_wm_client_path(entry->transport_index,path,sizeof(path))<0)return -1;
+	if(gui_wm_client_scene_tasks(path,windows,sizeof(windows)/sizeof(windows[0]),&count)<0)return -1;
+	for(size_t index=0;index<count&&index<sizeof(windows)/sizeof(windows[0]);index++)
+		if(windows[index].id==handle){
+			*pixel_rect=(desktop_multimon_rect){
+				.x=windows[index].x,.y=windows[index].y,
+				.width=windows[index].width,.height=windows[index].height,
+			};
+			if(!pixel_rect->width||!pixel_rect->height){errno=EPROTO;return -1;}
+			return 0;
+		}
+	errno=ENOENT;
+	return -1;
+}
+
+/* The kernel closes a window client when its IPCBUS owner hangs up. Reconcile
+ * the manager list so a live process that merely closes its bus is released. */
+size_t desktop_session_release_disconnected_windows(desktop_session*session){
+	size_t released=0;
+	if(!session||!session->options)return 0;
+	for(size_t index=session->multimon.window_count;index;index--){
+		desktop_multimon_window window=session->multimon.windows[index-1U];
+		const desktop_session_display*display=NULL;
+		static struct wm_window_info listed[64];
+		size_t count=0;
+		char path[DESKTOP_SESSION_WM_PATH_MAX];
+		bool found=false;
+		for(size_t output=0;output<session->options->display_count;output++)
+			if(session->options->displays[output].id==window.display){
+				display=&session->options->displays[output];break;
+			}
+		if(!display||!display->present||gui_wm_client_path(
+			display->transport_index,path,sizeof(path))<0)continue;
+		if(gui_wm_client_scene_tasks(path,listed,sizeof(listed)/sizeof(listed[0]),&count)<0)continue;
+		for(size_t listed_index=0;listed_index<count&&listed_index<sizeof(listed)/sizeof(listed[0]);listed_index++)
+			if(listed[listed_index].id==window.handle){found=true;break;}
+		if(!found&&desktop_multimon_release_owner(&session->multimon,window.owner_bus))
+			released++;
+	}
+	return released;
+}
+
+static void desktop_session_owner_watch_remove(
+	desktop_session*session,size_t index
+){
+	if(!session||index>=session->owner_watch_count)return;
+	if(session->owner_watches[index].handle>=0)
+		(void)ipcbus_close(session->owner_watches[index].handle);
+	session->owner_watches[index]=session->owner_watches[--session->owner_watch_count];
+}
+
+static void desktop_session_owner_hangup(
+	int bus,int subscription,const ipcbus_message*message,void*userdata
+);
+
+static int desktop_session_owner_watch_add(
+	desktop_session*session,uint32_t window,uint64_t owner_bus,
+	const char*path,const char*name
+){
+	desktop_session_owner_watch*watch;
+	int handle;
+	if(!session||!path||!name||desktop_session_main_bus<0||
+		session->owner_watch_count>=DESKTOP_MULTIMON_MAX_WINDOWS){errno=ENOSPC;return -1;}
+	if((handle=ipcbus_watch_method(
+		desktop_session_main_bus,path,name,desktop_session_owner_hangup,session
+	))<0)return -1;
+	watch=&session->owner_watches[session->owner_watch_count++];
+	*watch=(desktop_session_owner_watch){.window=window,.owner_bus=owner_bus,.handle=handle};
+	strncpy(watch->path,path,sizeof(watch->path)-1U);
+	strncpy(watch->name,name,sizeof(watch->name)-1U);
+	return 0;
+}
+
+void desktop_session_owner_watches_destroy(desktop_session*session){
+	if(!session)return;
+	while(session->owner_watch_count)
+		desktop_session_owner_watch_remove(session,session->owner_watch_count-1U);
+}
+
+static void desktop_session_owner_hangup(
+	int bus,int subscription,const ipcbus_message*message,void*userdata
+){
+	desktop_session*session=userdata;
+	(void)bus;(void)subscription;
+	if(!session||!message||message->type!=IPCBUS_MSG_HANGUP||!message->path||!message->name)return;
+	for(size_t index=session->owner_watch_count;index;index--){
+		desktop_session_owner_watch*watch=&session->owner_watches[index-1U];
+		if(strcmp(watch->path,message->path)||strcmp(watch->name,message->name))continue;
+		uint64_t owner_bus=watch->owner_bus;
+		for(size_t remove=session->owner_watch_count;remove;remove--)
+			if(session->owner_watches[remove-1U].owner_bus==owner_bus)
+				desktop_session_owner_watch_remove(session,remove-1U);
+		(void)desktop_multimon_release_owner(&session->multimon,owner_bus);
+		(void)desktop_session_publish_multimon(session);
+		break;
+	}
+}
+
 static int desktop_session_bus_rect(
 	const ipcbus_message*message,const char*key,desktop_multimon_rect*rect
 ){
@@ -228,6 +341,8 @@ static int32_t desktop_session_on_register_window(
 	uint32_t window,handle,display,workspace;
 	uint64_t owner_bus,capability;
 	desktop_multimon_window state;
+	desktop_multimon_rect pixel_rect;
+	char lease_name[32];
 	(void)bus;
 	if(!desktop_session_bus_authorized(message))return desktop_session_bus_error(call,EACCES);
 	owner_bus=desktop_session_bus_id(message);
@@ -238,15 +353,34 @@ static int32_t desktop_session_on_register_window(
 		desktop_session_bus_u32(message,"workspace",DESKTOP_MULTIMON_MAX_WORKSPACES-1U,&workspace)<0)
 		return desktop_session_bus_error(call,EINVAL);
 	if(handle!=window)return desktop_session_bus_error(call,EINVAL);
-	if(desktop_session_validate_window(session,display,handle,desktop_session_bus_owner(message))<0)
+	if(desktop_session_validate_window_lease(session,display,handle,
+		desktop_session_bus_owner(message),lease_name,sizeof(lease_name))<0)
 		return desktop_session_bus_error(call,errno);
-	if(desktop_multimon_register_window_connection(
+	if(desktop_session_window_geometry(session,display,handle,&pixel_rect)<0)
+		return desktop_session_bus_error(call,ENOTSUP);
+	if(desktop_multimon_register_window_connection_rect(
 		&session->multimon,window,handle,display,workspace,
-		desktop_session_bus_owner(message),owner_bus,0
+		desktop_session_bus_owner(message),owner_bus,0,&pixel_rect,NULL
 	)<0)
 		return desktop_session_bus_error(call,errno);
 	if(desktop_multimon_window_capability(&session->multimon,window,owner_bus,&capability)<0)
 		return desktop_session_bus_error(call,errno);
+	{
+		char path[DESKTOP_SESSION_WM_PATH_MAX];
+		char lease_path[DESKTOP_SESSION_WM_PATH_MAX];
+		const desktop_session_display*entry=NULL;
+		for(size_t index=0;index<session->options->display_count;index++)
+			if(session->options->displays[index].id==display){entry=&session->options->displays[index];break;}
+		if(!entry||gui_wm_client_path(entry->transport_index,path,sizeof(path))<0||
+			gui_window_output_path(entry->transport_index,lease_path,sizeof(lease_path))<0||
+			desktop_session_owner_watch_add(session,window,owner_bus,lease_path,lease_name)<0){
+			int saved=errno;
+			(void)desktop_multimon_unregister_window_connection(&session->multimon,window,owner_bus,
+				capability);
+			errno=saved;
+			return desktop_session_bus_error(call,errno);
+		}
+	}
 	(void)desktop_session_publish_multimon(session);
 	if(desktop_multimon_get_window(&session->multimon,window,&state)<0){
 		int saved=errno;
@@ -274,6 +408,11 @@ static int32_t desktop_session_on_unregister_window(
 	if(desktop_multimon_unregister_window_connection(
 		&session->multimon,window,owner_bus,capability
 	)<0)return desktop_session_bus_error(call,errno);
+	for(size_t index=session->owner_watch_count;index;index--)
+		if(session->owner_watches[index-1U].window==window)
+		for(size_t remove=session->owner_watch_count;remove;remove--)
+			if(session->owner_watches[remove-1U].owner_bus==owner_bus)
+				desktop_session_owner_watch_remove(session,remove-1U);
 	(void)desktop_session_publish_multimon(session);
 	return 0;
 }
@@ -376,6 +515,35 @@ static int32_t desktop_session_on_move_window_abort(
 		return desktop_session_bus_error(call,errno);
 	(void)desktop_session_publish_multimon(session);
 	return 0;
+}
+
+static int32_t desktop_session_on_move_window_status(
+	int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata
+){
+	desktop_session*session=userdata;
+	desktop_multimon_move move={0};
+	ipcbus_writer writer;
+	uint64_t token,capability,owner_bus;
+	int result;
+	(void)bus;
+	owner_bus=desktop_session_bus_id(message);
+	if(!desktop_session_bus_authorized(message)||!owner_bus||
+		desktop_session_bus_u64(message,"token",&token,false)<0||
+		desktop_session_bus_u64(message,"capability",&capability,false)<0||
+	!session||desktop_multimon_get_move_connection(
+		&session->multimon,token,owner_bus,capability,&move
+	)<0)return desktop_session_bus_error(call,desktop_session_bus_authorized(message)?errno:EACCES);
+	ipcbus_writer_init(&writer,NULL,0);ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"token");ipcbus_write_int(&writer,(int64_t)move.token);
+	ipcbus_write_key(&writer,"revision");ipcbus_write_int(&writer,(int64_t)move.revision);
+	ipcbus_write_key(&writer,"owner");ipcbus_write_int(&writer,(int64_t)move.owner_bus);
+	ipcbus_write_key(&writer,"status");ipcbus_write_int(&writer,move.operation);
+	ipcbus_write_key(&writer,"error");ipcbus_write_int(&writer,move.error);
+	ipcbus_write_key(&writer,"expiresAt");ipcbus_write_int(&writer,(int64_t)move.expires_at);
+	ipcbus_write_map_end(&writer);
+	result=ipcbus_reply_writer(call,writer.error?-EIO:0,&writer);
+	ipcbus_writer_fini(&writer);
+	return result<0?-errno:0;
 }
 
 static int32_t desktop_session_on_workspace(
@@ -482,7 +650,7 @@ static void desktop_session_write_windows(
 	ipcbus_write_map_end(writer);
 }
 
-static int desktop_session_publish_multimon(desktop_session*session){
+int desktop_session_publish_multimon(desktop_session*session){
 	ipcbus_writer topology,windows;
 	ipcbus_value*event;
 	int result=0;
@@ -582,11 +750,6 @@ static int32_t desktop_session_on_shown(int bus,ipcbus_call*call,const ipcbus_me
 	return r<0?-errno:0;
 }
 
-/*
- * The session on the bus: Logout, Continue, Shown and
- * DesktopShown between the boot menu and the shells. -1 and errno without
- * it, which leaves the session running as before.
- */
 static int desktop_session_catalog_load(void){
 	gui_app_registry registry={0};
 	int result=-1,saved=0;
@@ -611,6 +774,7 @@ done:
 	return result;
 }
 
+/* Publish the session API before services start; -1 and errno leaves it running without a bus. */
 static int desktop_session_bus_open(desktop_session*session){
 	ipcbus_value*initial;
 	ipcbus_writer topology,windows;
@@ -660,6 +824,20 @@ static int desktop_session_bus_open(desktop_session*session){
 		ipcbus_create_method(bus,GUI_SESSION_PATH,"Logout",desktop_session_on_logout,NULL)<0||
 		ipcbus_create_method(bus,GUI_SESSION_PATH,"Continue",desktop_session_on_continue,NULL)<0||
 		ipcbus_create_method(bus,GUI_SESSION_PATH,"Shown",desktop_session_on_shown,NULL)<0||
+		ipcbus_create_method(bus,GUI_SESSION_PATH,"RegisterWindow",
+			desktop_session_on_register_window,session)<0||
+		ipcbus_create_method(bus,GUI_SESSION_PATH,"UnregisterWindow",
+			desktop_session_on_unregister_window,session)<0||
+		ipcbus_create_method(bus,GUI_SESSION_PATH,"MoveWindowPrepare",
+			desktop_session_on_move_window_prepare,session)<0||
+		ipcbus_create_method(bus,GUI_SESSION_PATH,"MoveWindowCommit",
+			desktop_session_on_move_window_commit,session)<0||
+		ipcbus_create_method(bus,GUI_SESSION_PATH,"MoveWindowAbort",
+			desktop_session_on_move_window_abort,session)<0||
+		ipcbus_create_method(bus,GUI_SESSION_PATH,"MoveWindowStatus",
+			desktop_session_on_move_window_status,session)<0||
+		ipcbus_create_method(bus,GUI_SESSION_PATH,"SetWorkspace",
+			desktop_session_on_workspace,session)<0||
 	#ifdef CONFIG_SELFTEST
 		ipcbus_create_method(bus,GUI_SESSION_PATH,"TestAppRead",
 			desktop_session_on_test_app,NULL)<0||
@@ -667,6 +845,15 @@ static int desktop_session_bus_open(desktop_session*session){
 		ipcbus_set_mode(bus,0444)<0||
 		(desktop_session_shown_property=ipcbus_create_property(
 			bus,GUI_SESSION_PATH,"DesktopShown",0,initial,NULL,NULL
+		))<0||
+		(desktop_session_topology_property=ipcbus_create_property_writer(
+			bus,GUI_SESSION_PATH,"Topology",IPCBUS_PROP_READONLY,&topology,NULL,NULL
+		))<0||
+		(desktop_session_windows_property=ipcbus_create_property_writer(
+			bus,GUI_SESSION_PATH,"Windows",IPCBUS_PROP_READONLY,&windows,NULL,NULL
+		))<0||
+		(desktop_session_state_channel=ipcbus_create_channel(
+			bus,GUI_SESSION_PATH,"desktop-session"
 		))<0||desktop_saved_state_open(&desktop_session_saved_state,bus)<0){
 		saved=errno;
 		desktop_activity_bus_close(&desktop_session_activity_bus);
@@ -680,6 +867,10 @@ static int desktop_session_bus_open(desktop_session*session){
 		ipcbus_writer_fini(&windows);
 		ipcbus_value_free(initial);
 		(void)ipcbus_destroy(bus);
+		desktop_session_shown_property=-1;
+		desktop_session_topology_property=-1;
+		desktop_session_windows_property=-1;
+		desktop_session_state_channel=-1;
 		errno=saved;
 		return -1;
 	}
@@ -701,7 +892,6 @@ static void desktop_session_bus_close(int bus){
 	(void)ipcbus_destroy(bus);
 }
 
-static int desktop_session_main_bus=-1;
 static bool desktop_session_images_up;
 static bool desktop_session_outputs_pending;
 

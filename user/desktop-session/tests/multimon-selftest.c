@@ -218,13 +218,13 @@ unsigned desktop_session_multimon_selftest(void){
 				&model,91,90,a,1,500,12,0)<0&&errno==EEXIST,
 				"a second registration cannot claim an already owned window handle");
 		migrated.logical_rect=(desktop_multimon_rect){.x=100,.y=80,.width=600,.height=400};
-		migrated.focused_seats=1U<<2;
-		migrated.input_seats=1U<<2;
+		migrated.focused_seats=(1U<<2)|(1U<<3);
+		migrated.input_seats=(1U<<2)|(1U<<3);
 		model.windows[0]=migrated;
 		check(desktop_multimon_remove_display(&model,a,b)==0&&
 			desktop_multimon_get_window(&model,90,&migrated)==0&&
 			migrated.display==b&&!migrated.parked&&mock.freeze==1&&mock.cancel==1&&
-			mock.move==1&&mock.focus==1&&mock.route==1,
+			mock.move==1&&mock.focus==2&&mock.route==1,
 			"hotplug freezes and cancels input, moves a real window, then restores focus and routing");
 		check(desktop_multimon_prepare_move_connection(
 			&model,90,a,0,NULL,model.revision,500,11,cap,10,&private_move

@@ -193,8 +193,79 @@ int gui_wm_client_activate(const char*path,uint32_t window_id,uint64_t birth){
 	return wm_call_target(path,"Activate",window_id,birth,NULL);
 }
 
+int gui_wm_client_focus(const char*path,uint32_t window_id){
+	return wm_call_window(path,"FocusWindow",window_id,NULL);
+}
+
 int gui_wm_client_close(const char*path,uint32_t window_id,uint64_t birth){
 	return wm_call_target(path,"Close",window_id,birth,NULL);
+}
+
+int gui_wm_client_move(
+	const char*path,uint32_t window_id,int64_t x,int64_t y,
+	uint32_t width,uint32_t height,uint32_t desktop
+){
+	ipcbus_writer writer;
+	if(!window_id||!width||!height){errno=EINVAL;return -1;}
+	ipcbus_writer_init(&writer,NULL,0);ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"id");ipcbus_write_int(&writer,window_id);
+	ipcbus_write_key(&writer,"x");ipcbus_write_int(&writer,x);
+	ipcbus_write_key(&writer,"y");ipcbus_write_int(&writer,y);
+	ipcbus_write_key(&writer,"width");ipcbus_write_int(&writer,width);
+	ipcbus_write_key(&writer,"height");ipcbus_write_int(&writer,height);
+	ipcbus_write_key(&writer,"desktop");ipcbus_write_int(&writer,desktop);
+	ipcbus_write_map_end(&writer);
+	return wm_call(path,"MoveWindow",&writer,NULL,WM_CLIENT_ACTION_TIMEOUT_MS);
+}
+
+int gui_wm_client_migrate(
+	const char*path,const char*source_path,uint32_t window_id,
+	int64_t x,int64_t y,uint32_t width,uint32_t height,uint32_t desktop,
+	uint32_t*replacement
+){
+	ipcbus_writer writer;ipcbus_result result={0};int64_t id;int bus;
+	if(!source_path||!window_id||!width||!height||!replacement){errno=EINVAL;return -1;}
+	ipcbus_writer_init(&writer,NULL,0);ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"id");ipcbus_write_int(&writer,window_id);
+	ipcbus_write_key(&writer,"sourcePath");ipcbus_write_string(&writer,source_path);
+	ipcbus_write_key(&writer,"x");ipcbus_write_int(&writer,x);
+	ipcbus_write_key(&writer,"y");ipcbus_write_int(&writer,y);
+	ipcbus_write_key(&writer,"width");ipcbus_write_int(&writer,width);
+	ipcbus_write_key(&writer,"height");ipcbus_write_int(&writer,height);
+	ipcbus_write_key(&writer,"desktop");ipcbus_write_int(&writer,desktop);
+	ipcbus_write_map_end(&writer);
+	if(wm_call(path,"MigrateWindow",&writer,&result,WM_CLIENT_ACTION_TIMEOUT_MS)<0)return -1;
+	bus=gui_bus();
+	if(!ipcbus_view_int(ipcbus_view_get(result.value,"id"),&id)||id<=0||id>UINT32_MAX){
+		ipcbus_result_release(bus,&result);errno=EPROTO;return -1;
+	}
+	*replacement=(uint32_t)id;
+	ipcbus_result_release(bus,&result);
+	return 0;
+}
+
+int gui_wm_client_freeze_input(const char*path,uint32_t window_id){
+	return wm_call_window(path,"FreezeInput",window_id,NULL);
+}
+
+int gui_wm_client_route_input(
+	const char*path,uint32_t window_id,uint64_t generation
+){
+	ipcbus_writer writer;
+	ipcbus_writer_init(&writer,NULL,0);ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"id");ipcbus_write_int(&writer,window_id);
+	ipcbus_write_key(&writer,"generation");ipcbus_write_int(&writer,(int64_t)generation);
+	ipcbus_write_map_end(&writer);
+	return wm_call(path,"RouteInput",&writer,NULL,WM_CLIENT_ACTION_TIMEOUT_MS);
+}
+
+int gui_wm_client_placeholder(const char*path,uint32_t window_id,bool visible){
+	ipcbus_writer writer;
+	ipcbus_writer_init(&writer,NULL,0);ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"id");ipcbus_write_int(&writer,window_id);
+	ipcbus_write_key(&writer,"visible");ipcbus_write_bool(&writer,visible);
+	ipcbus_write_map_end(&writer);
+	return wm_call(path,"Placeholder",&writer,NULL,WM_CLIENT_ACTION_TIMEOUT_MS);
 }
 
 int gui_wm_client_show(const char*path,uint32_t window_id){

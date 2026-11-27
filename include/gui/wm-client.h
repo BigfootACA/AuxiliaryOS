@@ -27,6 +27,21 @@ extern int gui_wm_client_scene_tasks(
 extern int gui_wm_client_attach_shell(const char*path,uint32_t id,uint64_t birth);
 extern int gui_wm_client_activate(const char*path,uint32_t window_id,uint64_t birth);
 extern int gui_wm_client_close(const char*path,uint32_t window_id,uint64_t birth);
+extern int gui_wm_client_focus(const char*path,uint32_t window_id);
+extern int gui_wm_client_move(
+	const char*path,uint32_t window_id,int64_t x,int64_t y,
+	uint32_t width,uint32_t height,uint32_t desktop
+);
+extern int gui_wm_client_migrate(
+	const char*path,const char*source_path,uint32_t window_id,
+	int64_t x,int64_t y,uint32_t width,uint32_t height,uint32_t desktop,
+	uint32_t*replacement
+);
+extern int gui_wm_client_freeze_input(const char*path,uint32_t window_id);
+extern int gui_wm_client_route_input(
+	const char*path,uint32_t window_id,uint64_t generation
+);
+extern int gui_wm_client_placeholder(const char*path,uint32_t window_id,bool visible);
 /* Shows a new window with its frame, so it never appears without one; -1 and errno without a manager. */
 extern int gui_wm_client_show(const char*path,uint32_t window_id);
 /* Shows a window over the whole output with no frame, above the panels. */

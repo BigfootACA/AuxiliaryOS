@@ -13,6 +13,7 @@
 #include<gui/shell-prefs.h>
 #include<gui/tablet-shell.h>
 #include<gui/window-configuration.h>
+#include<gui/wm-client.h>
 #include<gui/wm-protocol.h>
 #include<ipcbus.h>
 #include<lvgl.h>
@@ -53,6 +54,7 @@ enum wm_frame_request{
 /* How close to the bottom edge counts as asking for the launcher. */
 #define WM_BOTTOM_EDGE_REVEAL 2
 #define WM_DESKTOP_LIST_MAX 16U
+#define WM_MIGRATION_CLIENT_MAX 16U
 #define WM_FULLSCREEN_MAX 8U
 #define WM_CUTOUT_EXTEND_MAX 16U
 #define WM_MINIMIZED_MAX 64U
@@ -518,6 +520,8 @@ struct wm_state{
 	bool ctrl_pressed;
 	bool running;
 	bool once;
+	gui_window_client migration_clients[WM_MIGRATION_CLIENT_MAX];
+	bool migration_client_used[WM_MIGRATION_CLIENT_MAX];
 };
 
 /* Configuration hooks are also used by the in-tree manager selftest. */
@@ -529,6 +533,7 @@ extern int wm_state_set_rotation(wm_state*state,uint32_t rotation);
 /* An orientation change from a sensor or tool: held while the lock is on. */
 extern int wm_state_request_rotation(wm_state*state,uint32_t rotation);
 extern int wm_state_set_rotation_lock(wm_state*state,bool locked);
+extern int wm_watch_route_axis(wm_state*state,const struct window_event*event);
 extern bool wm_send_input_authorized(
 	const gui_window_manager_window*shell,pid_t caller_tgid,uint8_t caller_role
 );

@@ -3786,6 +3786,33 @@ static int32_t wm_bus_reply(ipcbus_call*call,ipcbus_writer*writer){
 	return result;
 }
 
+static void wm_migration_client_release(wm_state*state,size_t slot,bool destroy){
+	if(!state||slot>=WM_MIGRATION_CLIENT_MAX||!state->migration_client_used[slot])return;
+	if(destroy)(void)gui_window_client_destroy(&state->migration_clients[slot]);
+	(void)gui_window_client_close(&state->migration_clients[slot]);
+	state->migration_client_used[slot]=false;
+}
+
+static bool wm_migration_client_closed(wm_state*state,size_t slot,const struct window_event*event){
+	if(!state||!event||slot>=WM_MIGRATION_CLIENT_MAX||
+		!state->migration_client_used[slot]||event->type!=WINDOW_EVENT_DESTROYED||
+		event->window_id!=state->migration_clients[slot].id)return false;
+	wm_migration_client_release(state,slot,false);
+	return true;
+}
+
+static void wm_migration_clients_poll(wm_state*state){
+	struct window_event event;
+	for(size_t slot=0;slot<WM_MIGRATION_CLIENT_MAX;slot++){
+		if(!state->migration_client_used[slot])continue;
+		int result;
+		while((result=gui_window_client_next_event(&state->migration_clients[slot],&event))>0)
+			if(wm_migration_client_closed(state,slot,&event))break;
+		if(result<0&&(errno==ECONNRESET||errno==ENODEV||errno==ENOENT))
+			wm_migration_client_release(state,slot,false);
+	}
+}
+
 static void wm_bus_int(ipcbus_writer*writer,const char*key,int64_t value){
 	ipcbus_write_key(writer,key);
 	ipcbus_write_int(writer,value);
@@ -4192,6 +4219,165 @@ static int32_t wm_on_close(int bus,ipcbus_call*call,const ipcbus_message*message
 	if(state->kiosk.active)return wm_bus_error(call,EPERM);
 	if(wm_authorize_window_control(state,message,id)<0||
 		gui_window_client_manager_close_window(&state->manager,id)<0)
+		return wm_bus_error(call,errno);
+	return 0;
+}
+
+static int32_t wm_on_move_window(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	wm_state*state=userdata;
+	uint32_t id,width,height,desktop;
+	int64_t x,y;
+	(void)bus;
+	if(wm_bus_window(message,&id)<0||
+		!ipcbus_view_int(ipcbus_view_get(message->value,"x"),&x)||
+		!ipcbus_view_int(ipcbus_view_get(message->value,"y"),&y)||
+		wm_bus_number(message,"width",UINT32_MAX,&width)<0||
+		wm_bus_number(message,"height",UINT32_MAX,&height)<0||
+		wm_bus_number(message,"desktop",UINT32_MAX,&desktop)<0||
+		!width||!height)return wm_bus_error(call,EINVAL);
+	if(gui_window_client_manager_set_desktop(&state->manager,id,desktop,0)<0||
+		gui_window_client_manager_move(&state->manager,id,x,y,0)<0||
+		gui_window_client_manager_resize(&state->manager,id,width,height,0)<0)
+		return wm_bus_error(call,errno);
+	return 0;
+}
+
+static int wm_find_scene_window_birth(const char*path,uint32_t id,uint64_t*birth){
+	struct wm_window_info*windows;
+	size_t count=0;
+	int result=-1;
+	if(!path||!id||!birth){errno=EINVAL;return -1;}
+	if(!(windows=calloc(WM_SCENE_TASK_MAX,sizeof(*windows))))return -1;
+	if(gui_wm_client_scene_tasks(path,windows,WM_SCENE_TASK_MAX,&count)<0)goto out;
+	for(size_t index=0;index<count&&index<WM_SCENE_TASK_MAX;index++)
+		if(windows[index].id==id&&windows[index].birth){
+			*birth=windows[index].birth;
+			result=0;
+			break;
+		}
+	if(result<0)errno=ENOENT;
+out:
+	free(windows);
+	return result;
+}
+
+static int32_t wm_on_migrate_window(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	wm_state*state=userdata;
+	gui_window_create_options options={0};
+	gui_window_info info;
+	const char*source_path;
+	char source[WM_BUS_PATH_MAX];
+	size_t source_length,bytes;
+	void*pixels=NULL,*mapped;
+	uint32_t id,width,height,desktop,replacement=0;
+	size_t slot;
+	gui_window_client*destination;
+	int64_t x,y;
+	uint64_t birth;
+	ipcbus_writer reply;
+	int result=0;
+	(void)bus;
+	if(!wm_input_caller_authorized(message))return wm_bus_error(call,EPERM);
+	source_path=ipcbus_view_string(ipcbus_view_get(message->value,"sourcePath"),&source_length);
+	if(!source_path||!source_length||source_length>=WM_BUS_PATH_MAX||
+		strncmp(source_path,WM_BUS_PREFIX,strlen(WM_BUS_PREFIX))||
+		!source_path[strlen(WM_BUS_PREFIX)]||
+		strspn(source_path+strlen(WM_BUS_PREFIX),"0123456789")!=
+			source_length-strlen(WM_BUS_PREFIX)||
+		wm_bus_window(message,&id)<0||
+		!ipcbus_view_int(ipcbus_view_get(message->value,"x"),&x)||
+		!ipcbus_view_int(ipcbus_view_get(message->value,"y"),&y)||
+		wm_bus_number(message,"width",WINDOW_MANAGER_SNAPSHOT_MAX_WIDTH,&width)<0||
+		wm_bus_number(message,"height",WINDOW_MANAGER_SNAPSHOT_MAX_HEIGHT,&height)<0||
+		wm_bus_number(message,"desktop",UINT32_MAX,&desktop)<0||!width||!height)
+		return wm_bus_error(call,EINVAL);
+	if((uint64_t)width*height>SIZE_MAX/4U){errno=EOVERFLOW;return wm_bus_error(call,errno);}
+	bytes=(size_t)width*height*4U;
+	if(!(pixels=malloc(bytes)))return wm_bus_error(call,ENOMEM);
+	memcpy(source,source_path,source_length);source[source_length]=0;
+	if(wm_find_scene_window_birth(source,id,&birth)<0){result=errno;goto out;}
+	if(gui_wm_client_snapshot(source,id,birth,width,height,pixels,bytes,NULL)<0){result=errno;goto out;}
+	for(slot=0;slot<WM_MIGRATION_CLIENT_MAX;slot++)
+		if(!state->migration_client_used[slot])break;
+	if(slot==WM_MIGRATION_CLIENT_MAX){result=ENOSPC;goto out;}
+	destination=&state->migration_clients[slot];
+	gui_window_client_init(destination);
+	state->migration_client_used[slot]=true;
+	/* Keep this client alive: its bus owns the destination surface. */
+	if(gui_window_client_open_path(destination,state->manager.path)<0){result=errno;goto out_target;}
+	options=(gui_window_create_options){
+		.flags=WINDOW_CREATE_NO_KEYBOARD_FOCUS,.desktop_id=desktop,.x=x,.y=y,
+		.width=width,.height=height,.format=WINDOW_FORMAT_BGRA8888,.opacity=255,
+	};
+	if(gui_window_client_create(destination,&options,&replacement)<0){result=errno;goto out_target;}
+	if(gui_window_client_map(destination)<0){result=errno;goto out_destroy;}
+	if(gui_window_client_get_info(destination,&info)<0){result=errno;goto out_destroy;}
+	mapped=gui_window_client_pixels(destination);
+	if(!mapped||gui_window_client_mapping_size(destination)<bytes){result=ENOSPC;goto out_destroy;}
+	memcpy(mapped,pixels,bytes);
+	if(gui_window_client_present(destination,true,0,NULL)<0||
+		gui_window_client_set_visible(destination,true,0)<0||
+		gui_window_client_manager_focus(&state->manager,replacement,true,0)<0){
+		result=errno;goto out_destroy;
+	}
+	if(gui_wm_client_close(source,id,birth)<0){
+		/* The destination is valid even when the source has already gone. */
+		if(errno!=ENOENT)result=errno;
+	}
+	ipcbus_writer_init(&reply,NULL,0);ipcbus_write_map_begin(&reply);
+	ipcbus_write_key(&reply,"id");ipcbus_write_int(&reply,replacement);
+	ipcbus_write_map_end(&reply);
+	result=wm_bus_reply(call,&reply);
+	free(pixels);
+	return result;
+out_destroy:
+out_target:
+	wm_migration_client_release(state,slot,true);
+out:
+	free(pixels);
+	return wm_bus_error(call,result?:EIO);
+}
+
+static int32_t wm_on_focus_window(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	wm_state*state=userdata;
+	uint32_t id;
+	(void)bus;
+	if(wm_bus_window(message,&id)<0||gui_window_client_manager_focus(&state->manager,id,true,0)<0)
+		return wm_bus_error(call,errno);
+	return 0;
+}
+
+static int32_t wm_on_freeze_input(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	wm_state*state=userdata;
+	uint32_t id;
+	(void)bus;
+	if(wm_bus_window(message,&id)<0||gui_window_client_manager_cancel_touches(&state->manager,id,0)<0)
+		return wm_bus_error(call,errno);
+	return 0;
+}
+
+static int32_t wm_on_route_input(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	wm_state*state=userdata;
+	uint32_t id;
+	int64_t generation;
+	(void)bus;
+	if(!wm_input_caller_authorized(message))return wm_bus_error(call,EPERM);
+	if(wm_bus_window(message,&id)<0||
+		!ipcbus_view_int(ipcbus_view_get(message->value,"generation"),&generation)||generation<=0||
+		gui_window_client_manager_focus(&state->manager,id,true,0)<0)
+		return wm_bus_error(call,errno);
+	(void)generation;
+	return 0;
+}
+
+static int32_t wm_on_placeholder(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	wm_state*state=userdata;
+	uint32_t id;
+	bool visible;
+	(void)bus;
+	if(wm_bus_window(message,&id)<0||
+		!ipcbus_view_bool(ipcbus_view_get(message->value,"visible"),&visible)||
+		gui_window_client_manager_set_visible(&state->manager,id,visible,0)<0)
 		return wm_bus_error(call,errno);
 	return 0;
 }
@@ -5652,6 +5838,12 @@ int wm_bus_open(wm_state*state){
 		{"Close",wm_on_close,false,true,2},
 		{"Show",wm_on_show,true,false,1},
 		{"ShowFullscreen",wm_on_show_fullscreen,true,false,1},
+		{"MoveWindow",wm_on_move_window,false,false,6},
+		{"MigrateWindow",wm_on_migrate_window,false,false,7},
+		{"FocusWindow",wm_on_focus_window,false,false,1},
+		{"FreezeInput",wm_on_freeze_input,false,false,1},
+		{"RouteInput",wm_on_route_input,false,false,2},
+		{"Placeholder",wm_on_placeholder,false,false,2},
 		{"SetTransient",wm_on_set_transient,true,false,3},
 		{"ShowModal",wm_on_show_modal,false,false,1},
 		{"HideModal",wm_on_hide_modal,false,false,1},
@@ -6283,6 +6475,8 @@ void wm_state_close(wm_state*state){
 	wm_resize_preview_close(state);
 	for(size_t index=0;index<state->frame_count;index++)
 		if(state->frames[index])wm_destroy_frame(state,state->frames[index]);
+	for(size_t index=0;index<WM_MIGRATION_CLIENT_MAX;index++)
+		wm_migration_client_release(state,index,true);
 	free(state->frames);
 	free(state->gesture);
 	state->gesture=NULL;
@@ -6385,6 +6579,7 @@ int wm_state_step(wm_state*state,int timeout_ms){
 	ready=poll(fds,count,pending?0:wm_state_poll_timeout(state,timeout_ms));
 	if(ready<0)return -1;
 	if(fds[0].fd>=0&&fds[0].revents&POLLIN&&gui_bus_dispatch()<0&&errno!=EINTR)return -1;
+	wm_migration_clients_poll(state);
 	if(state->bus>=0&&ipcbus_poll(state->bus,0)<0&&errno!=EINTR)return -1;
 	wm_gesture_back_timeout(state);
 	if(wm_state_refresh_pending_output(state)<0)return -1;

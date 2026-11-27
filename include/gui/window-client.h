@@ -448,7 +448,10 @@ extern int gui_window_output_set_panel_power(unsigned output,bool on);
 /* Output N's pixel density. */
 extern int gui_window_output_dpi(unsigned output,uint32_t*dpi);
 /* Kernel validates an opaque window handle and reports its owner pid. */
-extern int gui_window_output_validate(unsigned output,uint32_t id,pid_t*owner_pid);
+extern int gui_window_output_validate(
+	unsigned output,uint32_t id,pid_t*owner_pid,
+	char*lease_name,size_t lease_capacity
+);
 /* The outputs there are, their indexes into outputs: how many, or -1 and errno. */
 extern int gui_window_client_create(
 	gui_window_client*client,const gui_window_create_options*options,uint32_t*id

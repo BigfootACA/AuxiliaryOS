@@ -216,6 +216,15 @@ extern int desktop_multimon_register_window_connection(
 	uint32_t workspace,pid_t owner_tgid,uint64_t owner_bus,
 	uint64_t capability
 );
+extern int desktop_multimon_register_window_connection_rect(
+	desktop_multimon*model,uint32_t id,uint32_t handle,uint32_t display,
+	uint32_t workspace,pid_t owner_tgid,uint64_t owner_bus,
+	uint64_t capability,const desktop_multimon_rect*pixel_rect,
+	const desktop_multimon_rect*logical_rect
+);
+extern int desktop_multimon_set_window_rect(
+	desktop_multimon*model,uint32_t id,const desktop_multimon_rect*pixel_rect
+);
 extern int desktop_multimon_window_capability(
 	const desktop_multimon*model,uint32_t id,uint64_t owner_bus,
 	uint64_t*capability
@@ -264,6 +273,10 @@ extern int desktop_multimon_abort_move_owned(
 extern int desktop_multimon_abort_move_connection(
 	desktop_multimon*model,desktop_multimon_move*move,uint64_t owner_bus,
 	uint64_t capability
+);
+extern int desktop_multimon_get_move_connection(
+	const desktop_multimon*model,uint64_t token,uint64_t owner_bus,
+	uint64_t capability,desktop_multimon_move*move
 );
 extern size_t desktop_multimon_release_owner(
 	desktop_multimon*model,uint64_t owner_bus

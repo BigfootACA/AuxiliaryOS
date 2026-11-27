@@ -37,6 +37,7 @@
 #include<stddef.h>
 #include<stdint.h>
 #include<stdbool.h>
+#include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
 #include<sys/window.h>
@@ -89,6 +90,12 @@ static int window_manager_require(window_client*client){
 	return manager?0:EPERM;
 }
 
+/* A read-only name whose lifetime is tied to the window owner's bus. */
+static int window_owner_lease_call(ipcbus_kcall*call,void*priv){
+	(void)call;(void)priv;
+	return ENOTSUP;
+}
+
 /* Validate an opaque window handle without claiming the compositor manager.
  * The session service uses the kernel-reported owner pid to bind registration. */
 int window_method_validate_window(window_request*request){
@@ -96,6 +103,7 @@ int window_method_validate_window(window_request*request){
 	window_client*target=NULL;
 	pid_t owner;
 	uintn_t flags;
+	int result=0;
 	if(window_arg_u32(request,"id",&id))return EINVAL;
 	flags=spinlock_lock_irqsave(&request->device->clients_lock);
 	for(window_client*entry=request->device->clients;entry;entry=entry->next)
@@ -109,9 +117,26 @@ int window_method_validate_window(window_request*request){
 	}
 	id=target->window_id;
 	owner=target->owner_pid;
+	if(!window_client_get_locked(target)){
+		spinlock_unlock_irqrestore(&request->device->clients_lock,flags);
+		return ECONNRESET;
+	}
 	spinlock_unlock_irqrestore(&request->device->clients_lock,flags);
+	if(!target->owner_lease){
+		if(snprintf(target->owner_lease_name,sizeof(target->owner_lease_name),
+			"OwnerLease-%u",target->id)<0||
+			(result=ipcbus_kmethod_create_mode_bus(
+				request->device->path,target->owner_lease_name,0,0444,
+				target->bus,window_owner_lease_call,NULL,&target->owner_lease
+			))!=0){
+			window_client_put(target);
+			return result?:EIO;
+		}
+	}
 	window_reply_uint(request,"id",id);
 	window_reply_int(request,"pid",owner);
+	window_reply_string(request,"lease",target->owner_lease_name);
+	window_client_put(target);
 	return 0;
 }
 
