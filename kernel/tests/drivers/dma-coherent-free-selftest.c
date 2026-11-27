@@ -1392,6 +1392,7 @@ static int dwc3_bounce_case(struct coherent_test *test)
 	uint8_t *buffer = mm_mem_alloc_align(PAGE_SIZE, 2 * PAGE_SIZE);
 	dwc3_ep *ep = NULL;
 	dwc3_request *retained = NULL;
+	dwc3_request *failed = NULL;
 	usb_request *request = NULL;
 	dma_addr_t dma, alias_dma, held_dma;
 	void *alias = NULL, *held_cpu = NULL;
@@ -1474,10 +1475,22 @@ static int dwc3_bounce_case(struct coherent_test *test)
 		"reserve an adjacent IOVA before growing the retained bounce buffer");
 	request->length = 2 * PAGE_SIZE;
 	request->actual = 0;
+	test->fail_unmap_at = test->unmaps + 1;
+	test->short_result = 0;
+	test->partial_unmap = true;
+	test->retained_failure = false;
+	coherent_check(test, dwc3_map_request(ep, dwc3_request_from_usb(request), false) == EIO &&
+		dwc3_request_from_usb(request)->retiring_bounce &&
+		!dwc3_request_from_usb(request)->dma_deferred,
+		"a failed growth unmap retains a caller-owned bounce allocation");
+	test->fail_unmap_at = 0;
+	test->short_result = 0;
+	test->partial_unmap = false;
+	test->retained_failure = false;
 	require(test, !dwc3_map_request(ep, dwc3_request_from_usb(request), false) &&
-		test->unmaps == unmaps + 1 &&
+		test->unmaps == unmaps + 2 &&
 		iommu_iova_to_phys_device(dev, request->dma + PAGE_SIZE) != UINT64_MAX,
-		"a larger request releases the old mapping and maps both pages");
+		"a retryable growth failure recovers and maps both pages");
 	dma = request->dma;
 	dwc3_unmap_request(gadget, dwc3_request_from_usb(request));
 	require(test, !dma_free_coherent_checked(dev, PAGE_SIZE, held_cpu, held_dma),
@@ -1512,6 +1525,37 @@ static int dwc3_bounce_case(struct coherent_test *test)
 		!iommu_find_iova_device(dev, 0x10000, 0x1ffff, 0x10000, &dma) &&
 		dma == 0x10000,
 		"hardware disconnect retires deferred bounce mappings");
+	{
+		usb_request *failed_usb = dwc3_ep_alloc_request_op(&ep->ep);
+
+		if (!failed_usb)
+			goto out;
+		failed = dwc3_request_from_usb(failed_usb);
+		failed_usb->buf = buffer;
+		failed_usb->length = 24;
+		require(test, !dwc3_map_request(ep, failed, true),
+			"allocate a second bounce request for free retry coverage");
+		dwc3_unmap_request(gadget, failed);
+		failed->request.length = 2 * PAGE_SIZE;
+		test->fail_unmap_at = test->unmaps + 1;
+		test->short_result = 0;
+		test->partial_unmap = true;
+		test->retained_failure = false;
+		coherent_check(test, dwc3_map_request(ep, failed, false) == EIO &&
+			failed->retiring_bounce && !failed->dma_deferred,
+			"growth failure leaves the request owned by its caller");
+		dwc3_ep_free_request_op(&ep->ep, failed_usb);
+		coherent_check(test, gadget->dma_deferred == failed,
+			"free request defers a retryable bounce retirement");
+		test->fail_unmap_at = 0;
+		test->short_result = 0;
+		test->partial_unmap = false;
+		test->retained_failure = false;
+		dwc3_device_event(gadget, DWC3_DEVICE_EVENT_DISCONNECT, 0);
+		require(test, !gadget->dma_deferred && !dma_device_has_mappings(dev),
+			"disconnect drains a request deferred after growth failure");
+		failed = NULL;
+	}
 	r = 0;
 out:
 	dma_iommu_test_set_map_hook(NULL);
@@ -1525,6 +1569,8 @@ out:
 	}
 	if (alias)
 		(void)dma_free_coherent_checked(dev, PAGE_SIZE, alias, alias_dma);
+	if (failed)
+		(void)dwc3_retry_deferred_dma(gadget);
 	if (held_cpu)
 		(void)dma_free_coherent_checked(dev, PAGE_SIZE, held_cpu, held_dma);
 	if (gadget)

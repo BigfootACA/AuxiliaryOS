@@ -338,7 +338,7 @@ int dwc3_map_request(dwc3_ep*ep,dwc3_request*request,bool direction_in){
 	dwc3_gadget*g=ep->gadget;
 	dma_direction direction=direction_in?DMA_TO_DEVICE:DMA_FROM_DEVICE;
 	uintn_t flags=spinlock_lock_irqsave(&g->lock);
-	bool deferred=request->dma_deferred||request->dma_retiring||request->retiring_bounce;
+	bool deferred = request->dma_deferred || request->dma_retiring;
 	spinlock_unlock_irqrestore(&g->lock,flags);
 	request->direction_in=direction_in;
 	request->mapped_owned=false;
