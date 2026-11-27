@@ -2361,6 +2361,14 @@ static void running_instance_tests(const char*first,const char*hash){
 			if(pid>0)check(app_cgroup_in(pid,"pkgd-app-"),
 				"launched application is contained by its private cgroup");
 		if(pid>0){
+			pid_t failed=fork();
+			if(!failed){
+				pkgd_test_fault(1U<<PKGD_FAULT_STARTUP_CLAIM);
+				_exit(pkgd_test_startup()<0?0:1);
+			}
+			check(failed>0&&child_exit(failed)==0&&kill(pid,0)==0&&
+				app_cgroup_attached(pid),
+				"a failed second service claim leaves the current application alive");
 			pid_t restart=fork();
 			if(!restart)_exit(pkgd_test_reclaim_stale()==0?0:1);
 			check(restart>0&&child_exit(restart)==0,

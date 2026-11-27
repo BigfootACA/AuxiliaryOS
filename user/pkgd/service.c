@@ -3807,8 +3807,8 @@ static int service_run(volatile int*stop,const sigset_t*unblocked){
 	   ipcbus_set_policy(bus,PKGD_PACKAGES_PATH,0,-1)<0||ipcbus_set_mode(bus,0555)<0){
 		ipcbus_destroy(bus);return -1;
 	}
-	if(app_cgroup_reclaim_stale()<0){ipcbus_destroy(bus);return -1;}
 	if(publish_policy(bus)<0){ipcbus_destroy(bus);return -1;}
+	if(app_cgroup_reclaim_stale()<0){ipcbus_destroy(bus);return -1;}
 	if(store_ready()<0){ipcbus_destroy(bus);return -1;}
 	if(transaction_recover()<0){ipcbus_destroy(bus);return -1;}
 	if(pkgd_security_init(bus)<0){ipcbus_destroy(bus);return -1;}
