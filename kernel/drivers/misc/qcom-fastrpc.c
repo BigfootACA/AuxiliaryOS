@@ -77,7 +77,6 @@ static void fastrpc_context_unquarantine_locked(fastrpc_context *context);
 static void fastrpc_context_quarantine(fastrpc_context *context);
 static void fastrpc_dma_table_teardown(fd_table *table);
 static int fastrpc_device_close(file *fo);
-
 static void (*fastrpc_test_channel_put_hook)(fastrpc_channel *channel);
 static unsigned int fastrpc_test_release_count;
 

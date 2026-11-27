@@ -19,6 +19,7 @@
 #include <kernel/tests/selftest.h>
 
 extern int fastrpc_test_context_lifetime(void);
+extern int fastrpc_test_user_ref_lifetime(void);
 extern int fastrpc_test_remove_drain(void);
 extern int fastrpc_test_register_node(const char *name, dev_t devt, bool secure);
 
@@ -335,6 +336,8 @@ static int qcom_fastrpc_selftest(void)
 	if (r)
 		goto out;
 	fastrpc_fd_ownership_test(&passed, &failed);
+	check(!fastrpc_test_user_ref_lifetime(),
+	      "do not revive a FastRPC user after its final reference is dropped");
 	check(!fastrpc_test_context_lifetime(),
 	      "keep timed-out context state alive through close and late response");
 	check(!fastrpc_test_remove_drain(),
