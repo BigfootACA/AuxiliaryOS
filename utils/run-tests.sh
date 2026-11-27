@@ -242,7 +242,7 @@ group_runs_case(){
 		arm64-mitigation-smp1|arm64-mitigation-smp4|arm64-mitigation-a72|arm64-mitigation-a710|arm64-mitigation-max)group_runs_case arm64-mitigation;;
 		arm64-register-smp1|arm64-register-smp4|arm64-register-no-pmu)group_runs_case arm64-register;;
 		nomap-smp1|nomap-smp4)group_runs_case nomap;;
-		gui-lvgl|gui-accessibility|ff-focus-buttons|gui-gfx2d)group_runs_case gui;;
+	gui-lvgl|gui-window-client|gui-accessibility|ff-focus-buttons|gui-gfx2d)group_runs_case gui;;
 		fork-stress)group_runs_case fork;;
 		gunyah-rpc-smp4|gunyah-backend-smp4)group_runs_case gunyah;;
 		riscv-task-irq-smp1|riscv-task-irq-smp4)group_runs_case riscv-task-irq;;
@@ -1756,6 +1756,12 @@ expect_in "anr-ui-progress" "$LOGDIR/anr-ui-progress.log" \
 expect_in "anr-ui-progress" "$LOGDIR/anr-ui-progress.log" \
 	'anr-ui-progress: production probe checkpoint passed' \
 	'the production window path retains and acknowledges one UI probe'
+
+run_case "gui-window-client" 1 yes \
+	"loglevel=6 rdinit=/bin/gui-window-client-selftest poweroff_after_test"
+expect_in "gui-window-client" "$LOGDIR/gui-window-client.log" \
+	'gui-window-client-selftest passed' \
+	'window client validates UTF-8 titles and window IPC state'
 
 run_case "gui-accessibility" 1 yes \
 	"loglevel=6 rdinit=/bin/gui-accessibility-selftest poweroff_after_test"

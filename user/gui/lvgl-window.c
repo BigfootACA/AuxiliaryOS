@@ -985,6 +985,7 @@ static void aux_lv_window_sync_accessibility(aux_lv_window*window){
 	lv_obj_t*screen;
 	int saved=errno;
 	if(!window->accessibility||!window->display)return;
+	aux_lv_accessibility_set_focus_available(window->accessibility,window->group!=NULL);
 	if((screen=lv_display_get_screen_active(window->display)))
 		(void)aux_lv_accessibility_sync(window->accessibility,screen,&window->client,false);
 	errno=saved;

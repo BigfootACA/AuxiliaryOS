@@ -24,6 +24,10 @@ extern void aux_lv_accessibility_destroy(aux_lv_accessibility*accessibility);
 extern void aux_lv_accessibility_invalidate(aux_lv_accessibility*accessibility);
 /* True while a change waits to be read: the window has to wake for it within the period. */
 extern bool aux_lv_accessibility_pending(const aux_lv_accessibility*accessibility);
+/* Whether this window has a group that can carry semantic focus actions. */
+extern void aux_lv_accessibility_set_focus_available(
+	aux_lv_accessibility*accessibility,bool available
+);
 /* Moves the semantic focus of the window and the LVGL group that shows it. */
 extern int aux_lv_accessibility_move_direction(
 	aux_lv_accessibility*accessibility,lv_obj_t*screen,lv_group_t*group,

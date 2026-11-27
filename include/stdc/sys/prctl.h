@@ -20,10 +20,12 @@
 #define PR_GET_NO_NEW_PRIVS    39
 #define PR_AUX_SET_EXEC_ROLE   0x415801
 #define PR_AUX_GRANT_ADMIN     1
+#define PR_AUX_GRANT_ACCESSIBILITY 2
 #define AUX_ROLE_NONE          0
 #define AUX_ROLE_SERVICE       1
 #define AUX_ROLE_ADMIN         2
 #define AUX_ROLE_MANAGER       3
+#define AUX_ROLE_ACCESSIBILITY 4
 #define PR_CAP_AMBIENT         47
 #define PR_CAP_AMBIENT_IS_SET  1
 #define PR_CAP_AMBIENT_RAISE   2

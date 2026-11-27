@@ -166,7 +166,10 @@ static bool accessibility_owner_locked(window_client*client){
 }
 
 static bool accessibility_privileged(window_client*client){
-	return client&&client->owner_role==AUX_ROLE_SERVICE;
+	return client&&(
+		client->owner_role==AUX_ROLE_ACCESSIBILITY ||
+		(client->owner_uid==0 && client->owner_role==AUX_ROLE_NONE)
+	);
 }
 
 static bool accessibility_target_allowed(window_client*owner,window_client*target){
@@ -304,7 +307,7 @@ int window_method_accessibility_claim(window_request*request){
 	uintn_t flags;
 	int r;
 	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
-	if(!accessibility_privileged(client)&&!client->has_window)r=EPERM;
+	if(!accessibility_privileged(client))r=EPERM;
 	else if(windowdev->accessibility_owner&&windowdev->accessibility_owner!=client)r=EBUSY;
 	else{
 		windowdev->accessibility_owner=client;

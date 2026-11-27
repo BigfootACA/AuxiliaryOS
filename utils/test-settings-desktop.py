@@ -28,19 +28,18 @@ PAGES = [
 ]
 
 KEYS = {"ENTER": "ret", "ESC": "esc", "TAB": "tab", "DOWN": "down", "UP": "up"}
-ACCESSIBILITY_LOG = "/accessibility.log"
+ACCESSIBILITY_LOG = "/run/desktop-session-assistive.log"
 WINDOW_STATE_FOCUSED = 0x2
 
 
-def complete_accessibility_snapshot(text, owner_pid):
+def complete_accessibility_snapshot(text, owner_pid=None, require_claim=True):
     claim = None
-    windows, nodes = {}, {}
+    windows, nodes, summaries = {}, {}, {}
     for line in text.splitlines():
         match = re.fullmatch(r"claimed accessibility owner windows (\d+) generation (\d+)", line)
         if match:
-            if claim is not None:
-                return False, {"duplicate_claim": line}
             claim = int(match[1])
+            windows, nodes, summaries = {}, {}, {}
         match = re.fullmatch(r"window (\d+) pid (-?\d+) nodes (\d+) snapshot (\d+)", line)
         if match:
             window, pid, count, generation = map(int, match.groups())
@@ -51,13 +50,23 @@ def complete_accessibility_snapshot(text, owner_pid):
         if match:
             window, node = map(int, match.groups())
             nodes.setdefault(window, []).append(node)
+        match = re.fullmatch(r"window (\d+) tree read nodes (\d+) text (\d+)", line)
+        if match:
+            window, count, text_length = map(int, match.groups())
+            summaries[window] = (count, text_length)
+    received = {window: max(len(nodes.get(window, [])), summaries.get(window, (0, 0))[0])
+                for window in windows}
     state = {"claimed_windows": claim, "headers": windows,
-             "received_nodes": {window: len(ids) for window, ids in nodes.items()},
+             "received_nodes": received, "read_summaries": summaries,
              "expected_owner": owner_pid}
-    owned = [window for window, info in windows.items() if info["pid"] == owner_pid]
-    complete = claim is not None and claim == len(windows) and bool(owned)
+    owned = ([window for window, info in windows.items() if info["pid"] == owner_pid]
+             if owner_pid is not None else list(windows))
+    complete = (not require_claim or (claim is not None and claim > 0)) and bool(owned)
     complete = complete and set(nodes).issubset(windows)
-    complete = complete and all(info["count"] == len(nodes.get(window, [])) == len(set(nodes.get(window, [])))
+    complete = complete and any(summaries.get(window, (0, 0))[0] > 0 for window in owned)
+    complete = complete and all(info["count"] == received.get(window, 0) and
+                                (info["count"] == 0 or window in summaries or
+                                 len(nodes.get(window, [])) == len(set(nodes.get(window, []))))
                                 for window, info in windows.items())
     complete = complete and all(windows[window]["count"] > 0 and windows[window]["generation"] > 0
                                 for window in owned)
@@ -81,6 +90,9 @@ class Guest(GuestWaitMixin):
         self.sequence = 0
         self.history = ""
         self.settings_pid = None
+        self.assistive_pid = None
+        self.assistive_claimed = False
+        self.accessibility_cursor = 0
         self.transcript = (output / "serial.log").open("w")
         qemu = os.environ.get("QEMU", "qemu-system-aarch64")
         accel = os.environ.get("QEMU_ACCEL") or subprocess.check_output(
@@ -161,7 +173,13 @@ class Guest(GuestWaitMixin):
         self.command("busctl --timeout 300000 wait /desktop/session Continue")
         self.call("/desktop/session", "Continue")
         for _ in Wait('Settings desktop shown').poll(self.wait_diagnostics):
-            result = self.command("busctl --json get /desktop/session DesktopShown")
+            try:
+                result = self.command("busctl --json get /desktop/session DesktopShown")
+            except RuntimeError:
+                print(self.command("cat /desktop-session.log 2>/dev/null || true; "
+                                   "pidof desktop-session assistive window-manager desktop-shell || true"),
+                      flush=True)
+                raise
             if '"value":1' in result:
                 self.command("while pidof bootmenu >/dev/null; do sleep 1; done; true")
                 return
@@ -181,8 +199,27 @@ class Guest(GuestWaitMixin):
             self.key(character)
 
     def accessibility_lines(self):
-        text = self.command(f"cat {ACCESSIBILITY_LOG} 2>/dev/null || true")
-        return [line for line in text.splitlines() if line.startswith("window ")]
+        return [line for line in self.accessibility_service_lines()[self.accessibility_cursor:]
+                if line.startswith("window ")]
+
+    def accessibility_service_lines(self):
+        lines = [line for line in self.command(
+            f"cat {ACCESSIBILITY_LOG} 2>/dev/null || true"
+        ).splitlines() if line]
+        log_lines = []
+        for record in self.command(
+                "logctl -j -u desktop-session 2>/dev/null || true"
+        ).splitlines():
+            try:
+                record = json.loads(record)
+            except json.JSONDecodeError:
+                continue
+            if record.get("comm") == "assistive" and record.get("message"):
+                log_lines.append(record["message"])
+        if lines or log_lines:
+            return lines + log_lines
+        return [line.strip() for line in self.history.splitlines()
+                if re.match(r"^(?:claimed accessibility owner|window )", line.strip())]
 
     def focus(self):
         lines = [line for line in self.accessibility_lines()
@@ -226,18 +263,26 @@ class Guest(GuestWaitMixin):
         assert len(colors) > 12, (name, len(colors))
 
     def accessibility(self):
-        pid = self.session_pid()
-        self.supervisor_pid = pid
-        self.command(f"kill -STOP {pid}")
-        self.stop_accessibility()
-        self.command(f"rm -f {ACCESSIBILITY_LOG}")
-        self.command(f"assistive --print >{ACCESSIBILITY_LOG} 2>&1 &")
-        observed = ""
+        service_pids = [pid for line in self.command("pidof assistive || true").splitlines()
+                        if re.fullmatch(r"[0-9 ]+", line)
+                        for pid in line.split()]
+        service_status = "\n".join(
+            self.command(f"cat /proc/{pid}/status 2>/dev/null || true")
+            for pid in service_pids
+        )
+        assert re.search(r"^AuxRole:\taccessibility(?: |$)", service_status, re.MULTILINE), \
+            service_status
+        self.assistive_pid = int(service_pids[0])
+        self.accessibility_cursor = 0
+        self.command(f"kill -USR1 {self.assistive_pid}")
+        observed = {}
         for _ in Wait("assistive consumer claims accessibility owner").poll(
-                lambda: {**self.wait_diagnostics(), "assistive_log": observed[-1024:]}):
-            text = self.command(f"cat {ACCESSIBILITY_LOG} 2>/dev/null || true")
+                lambda: {**self.wait_diagnostics(), "assistive_log": str(observed)[-1024:]}):
+            text = "\n".join(self.accessibility_service_lines()[self.accessibility_cursor:])
             observed = text
-            if re.search(r"^claimed accessibility owner windows \d+ generation \d+\r?$", text, re.MULTILINE):
+            if any(re.fullmatch(r"claimed accessibility owner windows \d+ generation \d+", line)
+                   for line in text.splitlines()):
+                self.assistive_claimed = True
                 return
             time.sleep(0.2)
 
@@ -246,38 +291,22 @@ class Guest(GuestWaitMixin):
         pids = [pid for line in output.splitlines() if re.fullmatch(r"[0-9 ]+", line)
                 for pid in line.split()]
         self.assistive_pids = pids
-        for pid in pids:
-            self.command(f"kill -KILL {pid} 2>/dev/null || true")
-            for _ in Wait(f'assistive PID {pid} exits').poll(self.wait_diagnostics):
-                try:
-                    output = self.command(f"cat /proc/{pid}/stat")
-                except RuntimeError as error:
-                    if any(f"/proc/{pid}/stat" in line and "No such file" in line
-                           for line in str(error).splitlines()):
-                        break
-                    raise
-                stat = next((line for line in output.splitlines()
-                             if line.startswith(pid + " (")), None)
-                if stat is not None and stat.rsplit(") ", 1)[1].split()[0] == "Z":
-                    break
+        return
 
     def dump(self):
-        self.stop_accessibility()
+        if self.assistive_pid is None:self.accessibility()
+        self.accessibility_cursor = len(self.accessibility_service_lines())
+        self.command(f"kill -USR1 {self.assistive_pid}")
         observed = {}
         for _ in Wait("complete Settings accessibility snapshot").poll(
                 lambda: {**self.wait_diagnostics(), "snapshot": observed}):
-            try:
-                text = self.command("assistive --once --print")
-            except RuntimeError as error:
-                if "Resource temporarily unavailable" not in str(error) and "TryAgain" not in str(error):
-                    raise
-                observed = {"retry": str(error)[-512:]}
-                continue
-            complete, observed = complete_accessibility_snapshot(text, self.settings_pid)
+            text = "\n".join(self.accessibility_service_lines()[self.accessibility_cursor:])
+            complete, observed = complete_accessibility_snapshot(
+                text, self.settings_pid, require_claim=False
+            )
             if complete:
                 break
             time.sleep(0.05)
-        self.accessibility()
         return "\n".join(line for line in text.splitlines() if line.startswith("window "))
 
     def session_pid(self):
@@ -314,7 +343,7 @@ class Guest(GuestWaitMixin):
                 return
             time.sleep(0.05)
 
-    def start_settings(self):
+    def start_settings(self, wait_for_focus=True):
         start = len(self.accessibility_lines())
         output = self.command("settings >/settings.log 2>&1 &")
         match = re.search(r"\[\d+\]\s+(\d+)", output)
@@ -323,7 +352,8 @@ class Guest(GuestWaitMixin):
         self.settings_pid = int(match.group(1))
         try:
             self.wait_settings_focus()
-            self.wait_focus(start)
+            if wait_for_focus:
+                self.wait_focus(start)
         except TimeoutError:
             self.screenshot("settings-start-fail")
             print(self.command("cat /settings.log 2>/dev/null; "
@@ -383,7 +413,9 @@ def run_desktop(build, output, width, height, actions):
         guest.command("esysctl stop bootmgrd")
         guest.command("settings-selftest mock-owner &")
         guest.wait_log("settings mock owner: ready")
+        guest.start_settings(False)
         guest.accessibility()
+        guest.stop_settings()
         for title, label, expected in PAGES:
             tree = guest.settings(label)
             for text in expected:

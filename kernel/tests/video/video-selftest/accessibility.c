@@ -55,6 +55,11 @@ static int window_accessibility_read_call(window_client*client,uint32_t id,uint6
 	return r;
 }
 
+static int window_accessibility_claim_call(window_client*client){
+	window_request request={.device=client->device,.client=client};
+	return window_method_accessibility_claim(&request);
+}
+
 void test_window_accessibility(void){
 	window_device windowdev={0};
 	window_client*application,*assistive;
@@ -78,8 +83,16 @@ void test_window_accessibility(void){
 	application->next=assistive;
 	windowdev.clients=application;
 	windowdev.client_count=2;
-	windowdev.accessibility_owner=assistive;
-	assistive->accessibility_owner=true;
+	application->has_window=true;
+	check(window_accessibility_claim_call(application)==EPERM,
+		"an ordinary app with its own window cannot claim the accessibility owner slot");
+	assistive->owner_role=AUX_ROLE_SERVICE;
+	check(window_accessibility_claim_call(assistive)==EPERM,
+		"an unrelated service cannot claim the accessibility owner slot");
+	assistive->owner_role=AUX_ROLE_ACCESSIBILITY;
+	check(window_accessibility_claim_call(assistive)==0&&
+		windowdev.accessibility_owner==assistive,
+		"the dedicated accessibility role can claim without creating a window");
 	if((node=malloc(sizeof(*node)))){
 		*node=(struct window_accessibility_node){
 			.id=7,
@@ -103,7 +116,6 @@ void test_window_accessibility(void){
 	check(window_accessibility_read_call(
 		assistive,application->window_id,application->accessibility_snapshot_generation
 	)==EPERM,"an app owner cannot read another app's accessibility snapshot");
-	assistive->owner_role=AUX_ROLE_SERVICE;
 	check(window_accessibility_action_call(
 		assistive,application->window_id,application->accessibility_snapshot_generation,
 		7,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE

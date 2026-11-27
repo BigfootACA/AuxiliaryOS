@@ -7,14 +7,16 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<stdbool.h>
 #include<sys/window.h>
 
 static assistive_consumer assistive_main;
 static volatile sig_atomic_t assistive_stopping;
+static volatile sig_atomic_t assistive_dump_requested;
 
 static void assistive_signal(int signal_number){
-	(void)signal_number;
-	assistive_stopping=1;
+	if(signal_number==SIGUSR1)assistive_dump_requested=1;
+	else assistive_stopping=1;
 }
 
 static void assistive_usage(const char*name){
@@ -75,6 +77,20 @@ static void assistive_announce_quiet(void*opaque,const char*line){
 	(void)line;
 }
 
+static bool assistive_accessibility_role(void){
+	FILE*status=fopen("/proc/self/status","r");
+	char line[256];
+	bool result=false;
+	if(!status)return false;
+	while(fgets(line,sizeof(line),status))
+		if(!strncmp(line,"AuxRole:\taccessibility",sizeof("AuxRole:\taccessibility")-1U)){
+			result=true;
+			break;
+		}
+	fclose(status);
+	return result;
+}
+
 int assistive_applet_main(int argc,char**argv){
 	unsigned output=0;
 	bool once=false,print=false;
@@ -84,12 +100,14 @@ int assistive_applet_main(int argc,char**argv){
 	if(parsed>0)return 0;
 	if(parsed<0){assistive_usage(argv[0]);return 2;}
 	if(signal(SIGINT,assistive_signal)==SIG_ERR||
-		signal(SIGTERM,assistive_signal)==SIG_ERR){
+		signal(SIGTERM,assistive_signal)==SIG_ERR||
+		signal(SIGUSR1,assistive_signal)==SIG_ERR){
 		fprintf(stderr,"assistive: signal: %s\n",strerror(errno));
 		return 1;
 	}
 	assistive_consumer_init(&assistive_main);
-	if(!once&&!print)assistive_consumer_set_announce(&assistive_main,assistive_announce_quiet,NULL);
+	if(!once&&!print&&!assistive_accessibility_role())
+		assistive_consumer_set_announce(&assistive_main,assistive_announce_quiet,NULL);
 	if(assistive_consumer_open(&assistive_main,output)<0||
 		assistive_consumer_claim(&assistive_main)<0||
 		assistive_consumer_dump(&assistive_main)<0){
@@ -99,6 +117,15 @@ int assistive_applet_main(int argc,char**argv){
 	}
 	result=0;
 	if(!once)while(!assistive_stopping&&!assistive_main.stop){
+		if(assistive_dump_requested){
+			assistive_dump_requested=0;
+			if(assistive_consumer_claim(&assistive_main)<0||
+				assistive_consumer_dump(&assistive_main)<0){
+				fprintf(stderr,"assistive: %s\n",strerror(errno));
+				result=1;
+				break;
+			}
+		}
 		int ready=assistive_consumer_poll(&assistive_main,250);
 		if(ready==0)continue;
 		if(ready<0){

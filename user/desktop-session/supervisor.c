@@ -105,6 +105,8 @@ static size_t session_build_argv(
 		if(count==SIZE_MAX)return SIZE_MAX;
 		count=session_add_arg(arguments,capacity,count,display);
 		if(count==SIZE_MAX)return SIZE_MAX;
+		count=session_add_arg(arguments,capacity,count,"--print");
+		if(count==SIZE_MAX)return SIZE_MAX;
 	}else{
 		count=session_add_arg(arguments,capacity,count,"/bin/desktop-shell");
 		if(count==SIZE_MAX)return SIZE_MAX;

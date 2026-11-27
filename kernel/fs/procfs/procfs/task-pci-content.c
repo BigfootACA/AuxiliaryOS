@@ -318,7 +318,8 @@ int build_task_text(text_buffer*b,const proc_node*n){
 				r = text_printf(b, "AuxRole:\t%s%s%s\n",
 					info.aux_role == 1 ? "service" :
 					info.aux_role == 2 ? "admin" :
-					info.aux_role == 3 ? "manager" : "none",
+					info.aux_role == 3 ? "manager" :
+					info.aux_role == 4 ? "accessibility" : "none",
 					info.aux_role_unit[0] ? " " : "", info.aux_role_unit);
 			}
 			break;

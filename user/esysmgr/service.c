@@ -97,6 +97,7 @@ typedef struct service{
 	bool role_service;
 	bool role_none;
 	bool grants_admin;
+	bool grants_accessibility;
 	bool startup_pipe;
 	svc_console console;
 	char*console_path;
@@ -416,6 +417,8 @@ static int service_parse(unit*u,const cfg*c,char*error,size_t len){
 		} else if (!strcmp(key, "security")) {
 			const char *role;
 			char **grants;
+			size_t grant_count;
+			bool grants_valid = true;
 			const cfg *grants_cfg = cfg_get(v, "grants");
 
 			if (v->kind != CFG_MAP)
@@ -430,12 +433,24 @@ static int service_parse(unit*u,const cfg*c,char*error,size_t len){
 			s->role_none = !strcmp(role, "none");
 			if (grants_cfg) {
 				grants = cfg_strings(grants_cfg);
-				if (!grants || (!grants[0] || grants[1] ||
-				    strcmp(grants[0], "admin"))) {
-					strv_free(grants);
-					FAIL("%s: security grants is [admin]", u->name);
+				grant_count = 0;
+				while (grants && grants[grant_count]) {
+					if (grant_count >= 2 ||
+						(strcmp(grants[grant_count], "admin") &&
+						 strcmp(grants[grant_count], "accessibility"))) {
+						grants_valid = false;
+						break;
+					}
+					grant_count++;
 				}
-				s->grants_admin = true;
+				if (!grants || !grants[0] || !grants_valid) {
+					strv_free(grants);
+					FAIL("%s: security grants is admin/accessibility", u->name);
+				}
+				s->grants_admin = !strcmp(grants[0], "admin") ||
+					(grants[1] && !strcmp(grants[1], "admin"));
+				s->grants_accessibility = !strcmp(grants[0], "accessibility") ||
+					(grants[1] && !strcmp(grants[1], "accessibility"));
 				strv_free(grants);
 			}
 		}else if(!strcmp(key,"actions")){
@@ -833,7 +848,8 @@ static void child_run(unit*u,service*s,svc_action*a,int err,int*fds,int nfds,int
 	}
 	if (s->role_service) {
 		if (prctl(PR_AUX_SET_EXEC_ROLE, AUX_ROLE_SERVICE, u->name,
-			s->grants_admin ? PR_AUX_GRANT_ADMIN : 0, 0) < 0) {
+			(s->grants_admin ? PR_AUX_GRANT_ADMIN : 0) |
+			(s->grants_accessibility ? PR_AUX_GRANT_ACCESSIBILITY : 0), 0) < 0) {
 			e = errno;
 			goto fail;
 		}

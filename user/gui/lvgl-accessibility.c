@@ -92,6 +92,7 @@ struct aux_lv_accessibility{
 	bool tree_matches_published;
 	bool published;
 	bool dirty;
+	bool focus_available;
 	/* The output has no accessibility: nothing is published, and nothing asked again. */
 	bool unsupported;
 };
@@ -145,10 +146,20 @@ aux_lv_accessibility*aux_lv_accessibility_create(const char*title){
 	}
 	accessibility->next_id=2;
 	accessibility->next_row_id=AUX_LV_ACCESSIBILITY_ROW_ID_BASE;
+	accessibility->focus_available=true;
 	accessibility->dirty=true;
 	accessibility->next=aux_lv_accessibilities;
 	aux_lv_accessibilities=accessibility;
 	return accessibility;
+}
+
+void aux_lv_accessibility_set_focus_available(
+	aux_lv_accessibility*accessibility,bool available
+){
+	if(!accessibility)return;
+	if(accessibility->focus_available==available)return;
+	accessibility->focus_available=available;
+	accessibility->dirty=true;
 }
 
 void aux_lv_accessibility_destroy(aux_lv_accessibility*accessibility){
@@ -792,7 +803,8 @@ static bool aux_lv_accessibility_node(
 	case GUI_ACCESSIBILITY_ROLE_BUTTON:
 	case GUI_ACCESSIBILITY_ROLE_MENU_ITEM:
 	case GUI_ACCESSIBILITY_ROLE_LIST_ITEM:
-		node->actions=GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS)|
+		node->actions=(accessibility->focus_available?
+			GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS):0)|
 			GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_ACTIVATE);
 		if(lv_obj_has_class(object,&lv_dropdown_class)){
 			char selected[128];
@@ -806,7 +818,8 @@ static bool aux_lv_accessibility_node(
 			node->actions|=GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_TOGGLE);
 		break;
 	case GUI_ACCESSIBILITY_ROLE_CHECKBOX:
-		node->actions=GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS)|
+		node->actions=(accessibility->focus_available?
+			GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS):0)|
 			GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_ACTIVATE)|
 			GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_TOGGLE);
 		if(lv_obj_has_class(object,&lv_checkbox_class))name=lv_checkbox_get_text(object);
@@ -822,7 +835,8 @@ static bool aux_lv_accessibility_node(
 			node->value_now=lv_slider_get_value(object);
 			node->value_minimum=lv_slider_get_min_value(object);
 			node->value_maximum=lv_slider_get_max_value(object);
-			node->actions=GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS)|
+			node->actions=(accessibility->focus_available?
+				GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS):0)|
 				GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_INCREMENT)|
 				GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_DECREMENT)|
 				GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_SET_VALUE);
@@ -839,7 +853,8 @@ static bool aux_lv_accessibility_node(
 		node->value_step=1;
 		break;
 	case GUI_ACCESSIBILITY_ROLE_TEXT_FIELD:
-		node->actions=GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS)|
+		node->actions=(accessibility->focus_available?
+			GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS):0)|
 			GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_ACTIVATE);
 		if(lv_textarea_get_password_mode(object)){
 			const char*masked="";
@@ -950,7 +965,8 @@ static void aux_lv_accessibility_table(
 			.role=GUI_ACCESSIBILITY_ROLE_LIST_ITEM,
 			.state=(data->row_act==index&&data->col_act!=LV_TABLE_CELL_NONE)?
 				GUI_ACCESSIBILITY_STATE_SELECTED:0,
-			.actions=GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS)|
+			.actions=(accessibility->focus_available?
+				GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS):0)|
 				GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_ACTIVATE),
 			.frame={shown.x1,shown.y1,(uint32_t)lv_area_get_width(&shown),(uint32_t)lv_area_get_height(&shown)},
 		};

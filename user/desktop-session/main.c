@@ -10,9 +10,11 @@
 #include<poll.h>
 #include<signal.h>
 #include<stdio.h>
+#include<stdlib.h>
 #include<string.h>
 #include<time.h>
 #include<unistd.h>
+#include<sys/prctl.h>
 #include<sys/wait.h>
 
 #define DESKTOP_SESSION_ERROR "org.auxiliaryos.session.Error."
@@ -32,7 +34,18 @@ static pid_t desktop_session_posix_spawn(
 	child=fork();
 	if(child<0)return -1;
 	if(!child){
+		const char*accessibility_log=getenv("AUX_ACCESSIBILITY_LOG");
 		if(setpgid(0,0)<0)_exit(127);
+		if(argv&&argv[0]&&!strcmp(argv[0],"/bin/assistive")&&
+			prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_ACCESSIBILITY,0,0,0)<0)
+			_exit(127);
+		if(argv&&argv[0]&&!strcmp(argv[0],"/bin/assistive")&&
+			accessibility_log&&accessibility_log[0]){
+			int output=open(accessibility_log,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0600);
+			if(output<0||dup2(output,STDOUT_FILENO)<0||dup2(output,STDERR_FILENO)<0)
+				_exit(127);
+			close(output);
+		}
 		execv(path,argv);
 		_exit(127);
 	}

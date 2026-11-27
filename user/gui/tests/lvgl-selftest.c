@@ -1054,6 +1054,33 @@ static __attribute__((noinline)) void test_accessibility_stage1_semantics(void){
 		aux_lv_accessibility_destroy(direct_accessibility);
 	}
 	aux_lv_window_destroy(window);
+	{
+		struct aux_lv_window_create no_group_options={
+			.width=320,.height=240,.title="no-group-focus",
+			.disable_keypad=true,.ops=&window_fake_ops,.ops_opaque=&mock,
+		};
+		aux_lv_window*no_group_window;
+		const struct window_accessibility_node*no_group_node;
+		mock_reset();
+		mock.caps.features|=WINDOW_FEATURE_ACCESSIBILITY;
+		no_group_window=aux_lv_window_create(&no_group_options);
+		check(no_group_window!=NULL,"a no-group accessibility window is created");
+		if(no_group_window){
+			lv_obj_t*no_group_screen=aux_lv_window_screen(no_group_window);
+			lv_obj_t*no_group_button=lv_button_create(no_group_screen);
+			lv_label_set_text(lv_label_create(no_group_button),"No group");
+			lv_obj_update_layout(no_group_screen);
+			check(aux_lv_window_present_full(no_group_window)==0,
+				"the no-group focus fixture is published");
+			no_group_node=window_fake_accessibility_find(
+				&mock,"No group",WINDOW_ACCESSIBILITY_ROLE_BUTTON
+			);
+			check(no_group_node&&!(no_group_node->actions&GUI_ACCESSIBILITY_ACTION_BIT(
+				WINDOW_ACCESSIBILITY_ACTION_FOCUS)),
+				"a window without a group does not advertise focus");
+			aux_lv_window_destroy(no_group_window);
+		}
+	}
 }
 
 static void observe_window_event(

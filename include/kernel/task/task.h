@@ -45,6 +45,7 @@ enum aux_role {
 	AUX_ROLE_SERVICE,
 	AUX_ROLE_ADMIN,
 	AUX_ROLE_MANAGER,
+	AUX_ROLE_ACCESSIBILITY,
 };
 
 enum task_scope{
@@ -407,6 +408,7 @@ struct task{
 	uint64_t aux_role_image;
 	char aux_role_unit[64];
 	bool aux_role_grant_admin;
+	bool aux_role_grant_accessibility;
 	uint32_t ngroups;
 	gid_t groups[TASK_NGROUPS];
 	/*

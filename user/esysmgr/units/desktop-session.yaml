@@ -20,8 +20,11 @@ restart:
   limit: 0
 service:
   mode: foreground
+  environs:
+    AUX_ACCESSIBILITY_LOG: /run/desktop-session-assistive.log
   security:
     role: service
+    grants: [accessibility]
   console: log
   actions:
     start:

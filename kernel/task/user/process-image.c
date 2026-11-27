@@ -9,7 +9,8 @@ static int exec_role_validate(task *t, const exec_image *image)
 {
 	if (!t)
 		return EINVAL;
-	if (t->aux_role_pending == AUX_ROLE_SERVICE && !image->kifs_ino)
+	if ((t->aux_role_pending == AUX_ROLE_SERVICE ||
+		t->aux_role_pending == AUX_ROLE_ACCESSIBILITY) && !image->kifs_ino)
 		return EPERM;
 	return 0;
 }
@@ -22,25 +23,31 @@ static void exec_role_install(task *t, const exec_image *image)
 		if(t->aux_role==AUX_ROLE_ADMIN)t->aux_role=AUX_ROLE_NONE;
 		if(t->aux_role_pending==AUX_ROLE_ADMIN)t->aux_role_pending=AUX_ROLE_NONE;
 		t->aux_role_grant_admin=false;
+		t->aux_role_grant_accessibility=false;
 	}
 	role = t->aux_role_pending;
 	if (role) {
 		t->aux_role = role;
 		t->aux_role_image = role == AUX_ROLE_MANAGER ? image->kifs_ino : 0;
 		t->aux_role_pending = AUX_ROLE_NONE;
-		if (role != AUX_ROLE_SERVICE)
+		if (role != AUX_ROLE_SERVICE && role != AUX_ROLE_ACCESSIBILITY)
 			t->aux_role_unit[0] = 0;
 		if (role != AUX_ROLE_SERVICE)
 			t->aux_role_grant_admin = false;
+		if (role != AUX_ROLE_SERVICE)
+			t->aux_role_grant_accessibility = false;
 		return;
 	}
 	if (t->aux_role == AUX_ROLE_MANAGER && image->kifs_ino &&
 		t->aux_role_image == image->kifs_ino)
 		return;
+	if (t->aux_role == AUX_ROLE_ACCESSIBILITY && image->kifs_ino)
+		return;
 	t->aux_role = AUX_ROLE_NONE;
 	t->aux_role_image = 0;
 	t->aux_role_unit[0] = 0;
 	t->aux_role_grant_admin = false;
+	t->aux_role_grant_accessibility = false;
 }
 
 static void image_context(cpu_context*ctx,const exec_image*image,bool execve){

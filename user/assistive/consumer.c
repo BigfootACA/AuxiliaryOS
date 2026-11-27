@@ -202,6 +202,12 @@ static int assistive_dump_window(
 		assistive_say(consumer,line);
 		return -1;
 	}
+	snprintf(
+		line,sizeof(line),"window %u tree read nodes %llu text %llu",
+		window->id,(unsigned long long)read.node_count,
+		(unsigned long long)read.text_length
+	);
+	assistive_say(consumer,line);
 	for(index=0;index<(size_t)read.node_count;index++)
 		if(assistive_announce_node(
 			consumer,window->id,&consumer->nodes[index],consumer->text,
