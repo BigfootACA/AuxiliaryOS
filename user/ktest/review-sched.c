@@ -214,3 +214,123 @@ void test_review_killpg(void){
 	if(!got)kill(-leader,SIGKILL);
 	close(ready[0]);close(go[1]);close(result[0]);
 }
+
+static int read_byte_timeout(int fd,char*out,int timeout_ms){
+	struct pollfd event={.fd=fd,.events=POLLIN};
+	if(poll(&event,1,timeout_ms)!=1)return -1;
+	return read(fd,out,1)==1?0:-1;
+}
+
+static int read_pid_timeout(int fd,pid_t*out,int timeout_ms){
+	struct pollfd event={.fd=fd,.events=POLLIN};
+	if(poll(&event,1,timeout_ms)!=1)return -1;
+	return read(fd,out,sizeof(*out))==(ssize_t)sizeof(*out)?0:-1;
+}
+
+static int killpg_ns_dinit(int ready,int go,int result){
+	char byte;
+	pid_t sibling=fork();
+	if(sibling<0)return 1;
+	if(!sibling){
+		sigset_t set,pending;
+		if(setpgid(0,0))_exit(1);
+		sigemptyset(&set);sigaddset(&set,SIGURG);
+		if(sigprocmask(SIG_BLOCK,&set,NULL))_exit(1);
+		if(write(ready,"r",1)!=1)_exit(2);
+		if(read(go,&byte,1)!=1)_exit(3);
+		if(killns_pending(&pending))_exit(4);
+		byte=sigismember(&pending,SIGURG)?'y':'n';
+		if(write(result,&byte,1)!=1)_exit(5);
+		_exit(0);
+	}
+	(void)waitpid(sibling,NULL,0);
+	return 0;
+}
+
+static int killpg_ns_cinit(void){
+	int qready[2],qgo[2],tready[2],tgo[2],tresult[2];
+	int sready[2],sgo[2],sresult[2],tpid[2],code=0;
+	pid_t q,t=-1,dmgr;
+	char byte;
+	if(pipe(qready)||pipe(qgo)||pipe(tready)||pipe(tgo)||pipe(tresult)||
+	   pipe(sready)||pipe(sgo)||pipe(sresult)||pipe(tpid))return 0xff;
+	q=fork();
+	if(q<0)return 0xff;
+	if(!q){
+		if(setpgid(0,0))_exit(1);
+		if(write(qready[1],"q",1)!=1)_exit(2);
+		if(read(qgo[0],&byte,1)!=1)_exit(3);
+		t=fork();
+		if(t<0)_exit(4);
+		if(!t){
+			sigset_t set,pending;
+			sigemptyset(&set);sigaddset(&set,SIGURG);
+			if(sigprocmask(SIG_BLOCK,&set,NULL))_exit(5);
+			if(write(tready[1],"r",1)!=1)_exit(6);
+			if(read(tgo[0],&byte,1)!=1)_exit(7);
+			if(killns_pending(&pending))_exit(8);
+			byte=sigismember(&pending,SIGURG)?'y':'n';
+			if(write(tresult[1],&byte,1)!=1)_exit(9);
+			_exit(0);
+		}
+		if(write(tpid[1],&t,sizeof(t))!=(ssize_t)sizeof(t))_exit(10);
+		_exit(0);
+	}
+	if(read_byte_timeout(qready[0],&byte,5000))return 0xff;
+	dmgr=fork();
+	if(dmgr<0)return 0xff;
+	if(!dmgr){
+		if(unshare(CLONE_NEWPID))_exit(1);
+		pid_t dinit=fork();
+		if(dinit<0)_exit(2);
+		if(!dinit)_exit(killpg_ns_dinit(sready[1],sgo[0],sresult[1]));
+		(void)waitpid(dinit,NULL,0);
+		_exit(0);
+	}
+	if(read_byte_timeout(sready[0],&byte,5000))code|=0x80;
+	if(write(qgo[1],"g",1)!=1){
+		code|=0x40;
+		kill(q,SIGKILL);
+	}
+	if(read_pid_timeout(tpid[0],&t,5000))code|=0x10;
+	if(read_byte_timeout(tready[0],&byte,5000)){
+		code|=0x20;
+		kill(t,SIGKILL);
+	}
+	(void)waitpid(q,NULL,0);
+	if(kill(-2,0))code|=1;
+	if(kill(-2,SIGURG))code|=2;
+	(void)write(tgo[1],"g",1);
+	(void)write(sgo[1],"g",1);
+	if(read_byte_timeout(tresult[0],&byte,5000)||byte!='y'){
+		code|=4;
+		if(t>0)kill(t,SIGKILL);
+	}
+	if(read_byte_timeout(sresult[0],&byte,5000)||byte!='n')code|=8;
+	if(t>0)(void)waitpid(t,NULL,0);
+	return code;
+}
+
+static int killpg_ns_outer(void){
+	int status;
+	pid_t init;
+	if(unshare(CLONE_NEWPID))return 0xff;
+	init=fork();
+	if(init<0)return 0xff;
+	if(!init)_exit(killpg_ns_cinit());
+	if(waitpid(init,&status,0)!=init)return 0xff;
+	return WIFEXITED(status)?WEXITSTATUS(status):0xff;
+}
+
+void test_review_killpg_ns(void){
+	int status,code=0xff;
+	pid_t outer=fork();
+	if(!outer)_exit(killpg_ns_outer());
+	if(outer>0&&waitpid(outer,&status,0)==outer&&WIFEXITED(status))
+		code=WEXITSTATUS(status);
+	check(!(code&1),"kill(-pgid,0) resolves the caller-namespace group");
+	check(!(code&2),"kill(-pgid) resolves the caller-namespace group");
+	check(!(code&4),"the caller-namespace member receives kill(-pgid)");
+	check(!(code&8),"a nested-namespace task with the same local pgid stays unsignaled");
+	check(!(code&0xf0),"the nested namespace test fixtures start");
+}

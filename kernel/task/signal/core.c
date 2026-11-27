@@ -560,17 +560,46 @@ int signal_kill_many(pid_t pgid,int sig,task*sender,bool global){
 	if(pgid>0){
 		if(global||!ns||ns->level==0)anchor=pgid;
 		else{
-			sched_lock_acquire();
-			if((l=list_first(sched_tasks)))do{
-				container_val(t,l,task,all);
+			size_t ncand=0,ccand=0,j;
+			pid_t*candidates=NULL;
+			for(;;){
+				size_t want=0;
+				sched_lock_acquire();
+				if((l=list_first(sched_tasks)))do{
+					container_val(t,l,task,all);
+					if(t->state==TASK_ZOMBIE||t->state==TASK_DEAD||
+					   !t->signals||t->pgid<=0)continue;
+					if(t->ns_pgid!=(uint32_t)pgid)continue;
+					if(!task_tgid_nr(t,ns))continue;
+					if(want<ccand)candidates[want]=t->pid;
+					want++;
+				}while((l=list_next(l)));
+				sched_lock_release();
+				if(want<=ccand){ncand=want;break;}
+				free(candidates);
+				ccand=want+16;
+				if(!(candidates=malloc(ccand*sizeof(*candidates)))){
+					pid_ns_put(ns);
+					RET(ENOMEM);
+				}
+			}
+			for(j=0;j<ncand&&!anchor;j++){
+				pid_namespace*tns;
+				task*t;
+				t=task_find_get(candidates[j]);
+				if(!t)continue;
 				if(t->state==TASK_ZOMBIE||t->state==TASK_DEAD||
-				   !t->signals||t->pgid<=0)continue;
-				if(t->ns_pgid!=(uint32_t)pgid)continue;
-				if(!task_tgid_nr(t,ns))continue;
-				anchor=t->pgid;
-				break;
-			}while((l=list_next(l)));
-			sched_lock_release();
+				   !t->signals||t->pgid<=0||
+				   t->ns_pgid!=(uint32_t)pgid||!task_tgid_nr(t,ns)){
+					task_put(t);
+					continue;
+				}
+				tns=pid_ns_active_get(t);
+				if(tns==ns)anchor=t->pgid;
+				pid_ns_put(tns);
+				task_put(t);
+			}
+			free(candidates);
 			if(!anchor){
 				pid_ns_put(ns);
 				RET(ESRCH);
