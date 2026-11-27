@@ -24,6 +24,7 @@
 #include<kernel/core/driver.h>
 #include<kernel/fs/sysfs.h>
 #include<kernel/time/rtc.h>
+#include"../../task/syscall_time/syscall-time-private.h"
 
 typedef struct rtc_state{
 	device*dev;
@@ -161,7 +162,7 @@ static int rtc_sysfs_remove(void){
 
 int rtc_register_ops(device*dev,const rtc_ops*ops){
 	int r;
-	uint64_t before,after,freq;
+	uint64_t before,after,freq,handoff_tick;
 	timespec base={0};
 	bool anchored=false;
 	if(unlikely(!dev||!ops||!ops->read_time))RET(EINVAL);
@@ -185,9 +186,11 @@ int rtc_register_ops(device*dev,const rtc_ops*ops){
 	rtc.freq=freq;
 	rtc.tick=before+(after-before)/2;
 	rtc.anchored=anchored;
+	handoff_tick=rtc.tick;
 	spinlock_unlock(&rtc_lock);
 	log_info("registered realtime clock %s",dev->id);
 	rtc_ipcbus_register(dev);
+	if(anchored)syscall_time_resync(&base,handoff_tick);
 	RET(0);
 }
 

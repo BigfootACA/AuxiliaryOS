@@ -99,6 +99,10 @@ run_case(){
 		grep -aqE 'scheduler self test done: [1-9][0-9]* passed, 0 failed' "$log"||return 1
 		return 0
 	fi
+	if [ "$name" = rtc ];then
+		grep -aq 'x86 RTC realtime self test passed' "$log"||return 1
+		return 0
+	fi
 	if [ "$name" = kernel ];then
 		grep -aq 'x86 map scope test: fresh/non-present maps 0 shootdowns; replace/protect/unmap/detach passed' "$log"||return 1
 		grep -aq 'x86 firmware selftest: bounds and unaligned table reads passed' "$log"||return 1
@@ -132,6 +136,7 @@ for test_case in ${X86_TEST_CASES:-kernel user desktop bootlogo-off tlb-timeout 
 		tlb-timeout)run_case tlb-timeout "loglevel=6 panic=0 console=ttyS0 x86_tlb_timeout_test mm_selftest kernel_only_test";;
 		late-ap)run_case late-ap "loglevel=6 panic=0 console=ttyS0 x86_smp_late_test kernel_only_test";;
 		scheduler)run_case scheduler "loglevel=6 bootlogo=0 console=ttyS0 sched_selftest kernel_only_test";;
+		rtc)run_case rtc "loglevel=6 console=ttyS0 driver_selftest=x86-rtc kernel_only_test";;
 		*)echo "unknown x86 case: $test_case" >&2;exit 2;;
 	esac
 done

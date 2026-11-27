@@ -17,6 +17,9 @@ target-kernel-tests += $(O)/kernel/tests/task/ns-lifetime-selftest.c.o
 target-kernel-tests += $(O)/kernel/tests/virt/run-seq-bound-selftest.c.o
 target-kernel-tests += $(O)/kernel/tests/virt/teardown-gate-selftest.c.o
 target-kernel-tests += $(O)/kernel/tests/virt/ioevent-ref-selftest.c.o
+ifneq ($(filter x86_64,$(ARCH)),)
+target-kernel-tests += $(O)/kernel/tests/drivers/x86-rtc-selftest.c.o
+endif
 target-kernel-tests += $(O)/kernel/tests/kernel/tty-console-policy-selftest.c.o
 target-kernel-tests += $(O)/kernel/tests/kernel/irq-action-race-selftest.c.o
 ifneq ($(filter $(ARCH),arm arm64),)

@@ -51,6 +51,7 @@ typedef struct realtime_clock_state{
 	int32_t tai;
 	bool nanoseconds;
 	bool anchored;
+	bool fallback;
 }realtime_clock_state;
 
 static spinlock realtime_lock=spinlock_initiator;
@@ -157,6 +158,7 @@ static int realtime_ensure(void){
 	timespec initial;
 	uint64_t tick,frequency;
 	int result;
+	bool fallback=false;
 	spinlock_lock(&realtime_lock);
 	if(realtime.anchored){
 		spinlock_unlock(&realtime_lock);
@@ -166,7 +168,10 @@ static int realtime_ensure(void){
 	frequency=timer_read_freq();
 	if(!frequency)RET(ENODEV);
 	result=rtc_read_time(&initial);
-	if(result==ENODEV)initial=(timespec){0};
+	if(result==ENODEV){
+		initial=(timespec){0};
+		fallback=true;
+	}
 	else if(result)return result;
 	if(initial.tv_nsec<0||initial.tv_nsec>=INT64_C(1000000000))RET(EINVAL);
 	tick=timer_read_tick();
@@ -176,9 +181,26 @@ static int realtime_ensure(void){
 		realtime.anchor_tick=tick;
 		realtime.frequency_hz=frequency;
 		realtime.anchored=true;
+		realtime.fallback=fallback;
 	}
 	spinlock_unlock(&realtime_lock);
 	return 0;
+}
+
+void syscall_time_resync(const timespec*value,uint64_t tick){
+	uint64_t frequency=timer_read_freq();
+	if(!value||!frequency||value->tv_nsec<0||
+		value->tv_nsec>=INT64_C(1000000000))return;
+	spinlock_lock(&realtime_lock);
+	if(!realtime.anchored||realtime.fallback){
+		realtime.base=*value;
+		realtime.anchor_tick=tick?tick:timer_read_tick();
+		realtime.frequency_hz=frequency;
+		realtime.phase_ns=0;
+		realtime.anchored=true;
+		realtime.fallback=false;
+	}
+	spinlock_unlock(&realtime_lock);
 }
 
 int syscall_time_read(timespec*result){
@@ -216,6 +238,7 @@ int syscall_time_set(const timespec*value){
 	realtime.frequency_hz=frequency;
 	realtime.phase_ns=0;
 	realtime.anchored=true;
+	realtime.fallback=false;
 	spinlock_unlock(&realtime_lock);
 	/* The clock is set either way; the RTC keeps it for the next boot. */
 	r=rtc_set_time(value);
@@ -340,6 +363,7 @@ int syscall_time_adjust(time_discipline_request*request){
 	}
 	now=timer_read_tick();
 	realtime_rebase_locked(now);
+	if(modes!=ADJ_OFFSET_SS_READ)realtime.fallback=false;
 	if(modes==ADJ_OFFSET_SS_READ){
 		legacy_offset=realtime.phase_ns/(int64_t)NSEC_PER_USEC;
 	}else{

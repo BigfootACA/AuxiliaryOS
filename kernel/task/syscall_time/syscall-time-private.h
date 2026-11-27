@@ -100,6 +100,7 @@ typedef struct time_discipline_request{
 
 extern int syscall_time_read(timespec*result);
 extern int syscall_time_set(const timespec*value);
+extern void syscall_time_resync(const timespec*value,uint64_t tick);
 extern int syscall_time_resolution(clockid_t clock,timespec*result);
 extern int syscall_time_adjust(time_discipline_request*request);
 extern void syscall_time_get_timezone(struct timezone*zone);
