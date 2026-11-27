@@ -1664,6 +1664,115 @@ static void recycler_destroy(lv_obj_t*holder,void*opaque){
 	fixture->destroys++;
 }
 
+typedef struct accessibility_recycler_fixture{
+	unsigned activations;
+}accessibility_recycler_fixture;
+
+static void mock_reset(void);
+static const struct window_accessibility_node*published_node(
+	const char*name,uint32_t role
+);
+
+static void accessibility_recycler_clicked(lv_event_t*event){
+	accessibility_recycler_fixture*fixture=lv_event_get_user_data(event);
+	if(fixture)fixture->activations++;
+}
+
+static lv_obj_t*accessibility_recycler_create(lv_obj_t*parent,void*opaque){
+	lv_obj_t*holder=lv_button_create(parent);
+	if(!holder)return NULL;
+	lv_label_set_text(lv_label_create(holder),"");
+	lv_obj_add_event_cb(holder,accessibility_recycler_clicked,LV_EVENT_CLICKED,opaque);
+	lv_obj_set_height(holder,40);
+	return holder;
+}
+
+static int accessibility_recycler_bind(
+	lv_obj_t*holder,size_t index,uint64_t key,uint64_t ticket,void*opaque
+){
+	char text[32];
+	(void)key,(void)ticket,(void)opaque;
+	snprintf(text,sizeof(text),"row-%zu",index);
+	lv_label_set_text(lv_obj_get_child(holder,0),text);
+	return 0;
+}
+
+static void accessibility_recycler_unbind(
+	lv_obj_t*holder,size_t index,uint64_t key,uint64_t ticket,void*opaque
+){
+	(void)holder,(void)index,(void)key,(void)ticket,(void)opaque;
+}
+
+static void accessibility_recycler_destroy(lv_obj_t*holder,void*opaque){
+	(void)holder,(void)opaque;
+}
+
+static uint64_t accessibility_recycler_key(size_t index,void*opaque){
+	(void)opaque;
+	return (uint64_t)index+1U;
+}
+
+static int accessibility_recycler_find(uint64_t key,size_t*index,void*opaque){
+	(void)opaque;
+	if(!key||key>100U){errno=ENOENT;return -1;}
+	if(index)*index=(size_t)key-1U;
+	return 0;
+}
+
+static __attribute__((noinline)) void test_accessibility_recycler_rebind(void){
+	struct aux_lv_window_create options={
+		.width=320,
+		.height=240,
+		.title="Recycler accessibility",
+		.ops=&window_fake_ops,
+		.ops_opaque=&mock,
+	};
+	accessibility_recycler_fixture fixture={0};
+	aux_m3_recycler_model model={
+		.count=100,.epoch=1,.revision=1,.min_height=40,
+		.estimate_height=40,.max_height=40,.layout_revision=1,
+		.key_at=accessibility_recycler_key,.find=accessibility_recycler_find,
+		.create=accessibility_recycler_create,.bind=accessibility_recycler_bind,
+		.unbind=accessibility_recycler_unbind,.destroy=accessibility_recycler_destroy,
+		.opaque=&fixture,
+	};
+	const struct window_accessibility_node*node;
+	aux_lv_window*window;
+	aux_m3_recycler*state;
+	lv_obj_t*screen,*list;
+	uint64_t old_generation,old_id;
+
+	mock_reset();
+	mock.caps.features|=WINDOW_FEATURE_ACCESSIBILITY;
+	window=aux_lv_window_create(&options);
+	check(window!=NULL,"an accessibility recycler window is created");
+	if(!window)return;
+	screen=aux_lv_window_screen(window);
+	list=lv_obj_create(screen);
+	lv_obj_set_pos(list,8,8);
+	lv_obj_set_size(list,280,80);
+	lv_obj_set_style_pad_all(list,0,0);
+	lv_obj_update_layout(screen);
+	state=aux_m3_recycler_create(list,&model);
+	lv_obj_update_layout(screen);
+	check(state!=NULL&&aux_lv_window_present(window)==0&&mock.accessibility_sets==1,
+		"an accessibility recycler publishes its initial snapshot");
+	node=published_node("row-0",GUI_ACCESSIBILITY_ROLE_BUTTON);
+	old_generation=mock.accessibility_sets;
+	old_id=node?node->id:0;
+	check(node!=NULL,"the initial recycler row is named in the accessibility snapshot");
+	check(state&&aux_m3_recycler_scroll_to_key(state,50,0)==0,
+		"scrolling the recycler rebinds its visible holders");
+	window_fake_accessibility_action_generation(
+		&mock,old_id,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0,old_generation
+	);
+	check(aux_lv_window_dispatch_input(window)==0&&fixture.activations==0,
+		"an old legal generation cannot activate a holder rebound to a new row");
+	if(state)aux_m3_recycler_destroy(state);
+	lv_obj_delete(list);
+	aux_lv_window_destroy(window);
+}
+
 static bool recycler_has_key(lv_obj_t*object,uint64_t key){
 	for(int32_t i=0;i<lv_obj_get_child_count(object);i++){
 		lv_obj_t*holder=lv_obj_get_child(object,i);
@@ -3833,6 +3942,7 @@ int main(int argc,char**argv){
 	test_transparent_window();
 	test_modal_transient_window();
 	test_accessibility_bridge();
+	test_accessibility_recycler_rebind();
 	test_accessibility_containers();
 	test_accessibility_stage1_red();
 	test_accessibility_stage1_semantics();

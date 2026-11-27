@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"lvgl-accessibility.h"
+#include<gui/lvgl-material.h>
 #include<gui/lvgl-window.h>
 #include<errno.h>
 #include<stdlib.h>
@@ -53,6 +54,11 @@ struct aux_lv_accessibility_table_identity{
 	uint32_t row_count;
 };
 
+typedef struct {
+	uint64_t key;
+	uint64_t ticket;
+} aux_lv_recycler_identity;
+
 struct aux_lv_accessibility{
 	struct aux_lv_accessibility*next;
 	char title[WINDOW_TITLE_MAX];
@@ -86,6 +92,8 @@ struct aux_lv_accessibility{
 	uint64_t hash;
 	uint64_t saved_hash;
 	uint64_t published_generation;
+	aux_lv_recycler_identity recycler[AUX_LV_ACCESSIBILITY_NODE_LIMIT];
+	aux_lv_recycler_identity published_recycler[AUX_LV_ACCESSIBILITY_NODE_LIMIT];
 	uint64_t last_ms;
 	size_t work_remaining;
 	bool label_collection_failed;
@@ -1045,12 +1053,24 @@ static uint64_t aux_lv_hash(uint64_t hash,const void*data,size_t length){
 	return hash;
 }
 
-static uint64_t aux_lv_accessibility_hash(const aux_lv_accessibility*accessibility){
+static aux_lv_recycler_identity aux_lv_accessibility_recycler_identity(lv_obj_t*object){
+	aux_lv_recycler_identity identity={0};
+
+	for(lv_obj_t*at=object;at;at=lv_obj_get_parent(at))
+		if(aux_m3_recycler_item(at,NULL,&identity.key,&identity.ticket)==0)break;
+	return identity;
+}
+
+static uint64_t aux_lv_accessibility_hash(aux_lv_accessibility*accessibility){
 	uint64_t hash=AUX_LV_ACCESSIBILITY_HASH_OFFSET;
 	hash=aux_lv_hash(hash,&accessibility->tree.count,sizeof(accessibility->tree.count));
 	hash=aux_lv_hash(hash,&accessibility->tree.rtl,sizeof(accessibility->tree.rtl));
 	for(size_t index=0;index<accessibility->tree.count;index++){
 		const gui_accessibility_node*node=&accessibility->nodes[index];
+		aux_lv_recycler_identity*identity=&accessibility->recycler[index];
+		*identity=aux_lv_accessibility_recycler_identity(accessibility->objects[index]);
+		hash=aux_lv_hash(hash,&identity->key,sizeof(identity->key));
+		hash=aux_lv_hash(hash,&identity->ticket,sizeof(identity->ticket));
 		hash=aux_lv_hash(hash,&node->id,sizeof(node->id));
 		hash=aux_lv_hash(hash,&node->parent_id,sizeof(node->parent_id));
 		hash=aux_lv_hash(hash,&node->role,sizeof(node->role));
@@ -1198,6 +1218,8 @@ int aux_lv_accessibility_sync(
 	}
 	accessibility->hash=hash,accessibility->published=true;
 	accessibility->published_generation=generation;
+	memcpy(accessibility->published_recycler,accessibility->recycler,
+		accessibility->tree.count*sizeof(accessibility->recycler[0]));
 	accessibility->tree_matches_published=true;
 	accessibility->dirty=false,accessibility->last_ms=now;
 	return 1;
@@ -1436,6 +1458,14 @@ int aux_lv_accessibility_perform(
 	if(!(object=aux_lv_accessibility_object(accessibility,screen,event->accessibility.node_id,&row))){
 		errno=ENOENT;
 		return -1;
+	}
+	{
+		aux_lv_recycler_identity current=aux_lv_accessibility_recycler_identity(object);
+		aux_lv_recycler_identity published=accessibility->published_recycler[node_index];
+		if(current.key!=published.key||current.ticket!=published.ticket){
+			errno=EAGAIN;
+			return -1;
+		}
 	}
 	if(lv_obj_has_state(object,LV_STATE_DISABLED)){errno=EACCES;return -1;}
 	if(row>=0){
