@@ -290,6 +290,14 @@ int ipcbus_kproperty_set_owner_bus(ipcbus_kproperty*prop,uint64_t bus){
 	return 0;
 }
 
+int ipcbus_kproperty_set_peer_bus(ipcbus_kproperty*prop,uint64_t bus){
+	if(!prop)return EINVAL;
+	spinlock_lock(&prop->entry->lock);
+	prop->perm.peer_bus=bus;
+	spinlock_unlock(&prop->entry->lock);
+	return 0;
+}
+
 int ipcbus_kproperty_get(const char*path,const char*name,void*buf,size_t cap,size_t*len,uint64_t*version){
 	ipcbus_pvalue*value;
 	int r;

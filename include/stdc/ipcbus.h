@@ -211,6 +211,8 @@ extern int ipcbus_set_mode(int bus,int mode);
 extern int ipcbus_chmod(int handle,mode_t mode);
 extern int ipcbus_chown(int handle,uid_t uid,gid_t gid);
 extern int ipcbus_set_acl(int handle,const void*acl,size_t len);
+extern int ipcbus_set_owner_bus(int handle,uint64_t bus);
+extern int ipcbus_set_peer_bus(int handle,uint64_t bus);
 extern int ipcbus_get_perm(int handle,uid_t*uid,gid_t*gid,mode_t*mode,void*acl,size_t*len);
 
 extern int ipcbus_create_channel(int bus,const char*path,const char*name);

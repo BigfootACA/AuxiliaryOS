@@ -4,6 +4,7 @@
 #include<gui/bus.h>
 #include<conf.h>
 #include<errno.h>
+#include<time.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
@@ -14,6 +15,18 @@ static uint64_t app_id(const char*app){
 	if(!app) return 0;
 	for(const unsigned char*p=(const unsigned char*)app;*p;p++)hash=(hash^*p)*UINT64_C(1099511628211);
 	return hash&INT64_MAX;
+}
+
+static uint64_t runtime_epoch(void){
+	static uint64_t value;
+	if(!value){
+		struct timespec now;
+		if(clock_gettime(CLOCK_MONOTONIC,&now)==0)
+			value=((uint64_t)now.tv_sec<<32)^(uint32_t)now.tv_nsec;
+		if(!value)value=((uint64_t)(uint32_t)getpid()<<32)^(uint64_t)getpid();
+		if(!value)value=1;
+	}
+	return value;
 }
 
 static int property_path(const char*app,uint64_t task,uint64_t activity,char*path,size_t size){
@@ -43,7 +56,7 @@ static ipcbus_value*base_args(const char*app,uint64_t task,uint64_t activity){
 	ipcbus_value*args=ipcbus_value_map();uid_t uid=getuid();
 	if(!args||add_key(args,"user",uid)<0||add_key(args,"app",app_id(app))<0||
 		add_key(args,"task",task)<0||add_key(args,"activity",activity)<0||
-		add_key(args,"runtimeEpoch",1)<0){ipcbus_value_free(args);return NULL;}
+		add_key(args,"runtimeEpoch",runtime_epoch())<0){ipcbus_value_free(args);return NULL;}
 	return args;
 }
 
@@ -103,6 +116,6 @@ int gui_saved_state_restore(const char*app,uint64_t task,uint64_t activity,int64
 
 int gui_saved_state_clear(const char*app,uint64_t task,uint64_t activity,uint64_t expected_revision){
 	ipcbus_value*args=base_args(app,task,activity);if(!args||expected_revision>INT64_MAX)return -1;
-	if(add_key(args,"runtimeEpoch",1)<0||add_key(args,"expectedRevision",expected_revision)<0){ipcbus_value_free(args);return -1;}
+	if(add_key(args,"runtimeEpoch",runtime_epoch())<0||add_key(args,"expectedRevision",expected_revision)<0){ipcbus_value_free(args);return -1;}
 	return call_state("DropActivity",args,NULL);
 }

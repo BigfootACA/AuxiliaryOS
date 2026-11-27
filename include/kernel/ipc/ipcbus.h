@@ -158,6 +158,7 @@ extern void ipcbus_kproperty_destroy(ipcbus_kproperty*prop);
 extern int ipcbus_kchannel_set_owner_bus(ipcbus_kchannel*ch,uint64_t bus);
 extern int ipcbus_kmethod_set_owner_bus(ipcbus_kmethod*m,uint64_t bus);
 extern int ipcbus_kproperty_set_owner_bus(ipcbus_kproperty*prop,uint64_t bus);
+extern int ipcbus_kproperty_set_peer_bus(ipcbus_kproperty*prop,uint64_t bus);
 /*
  * Anyone's property, from kernel code. get copies the value into buf,
  * 8 byte aligned; EMSGSIZE when it does not fit cap, *len is then its

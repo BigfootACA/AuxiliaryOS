@@ -1100,6 +1100,24 @@ static intn_t sys_ipcbus_ctl(uintn_t fd,uintn_t op,uintn_t uarg,uintn_t a3,uintn
 	if(!mm)return -ENOMEM;
 	if(op==IPCBUS_CTL_DESCRIBE)return -describe(mm,(int)(intn_t)fd,uarg);
 	if(op==IPCBUS_CTL_GET_PERM||op==IPCBUS_CTL_SET_PERM)return -perm_ctl(mm,(int)(intn_t)fd,op,uarg);
+	if(op==IPCBUS_CTL_OWNER_BUS){
+		struct ipcbus_owner_bus_args a;
+		file*fo=fd_get((int)(intn_t)fd);
+		if((r=mm_copy_from_user(mm,&a,uarg,sizeof(a))))return -r;
+		if(!fo)return -EBADF;
+		if(fo->ops!=&ipcbus_property_ops||!fo->private)r=EBADF;
+		else r=ipcbus_kproperty_set_owner_bus(fo->private,a.bus);
+		file_unref(fo);return -r;
+	}
+	if(op==IPCBUS_CTL_PEER_BUS){
+		struct ipcbus_peer_bus_args a;
+		file*fo=fd_get((int)(intn_t)fd);
+		if((r=mm_copy_from_user(mm,&a,uarg,sizeof(a))))return -r;
+		if(!fo)return -EBADF;
+		if(fo->ops!=&ipcbus_property_ops||!fo->private)r=EBADF;
+		else r=ipcbus_kproperty_set_peer_bus(fo->private,a.bus);
+		file_unref(fo);return -r;
+	}
 	if(op==IPCBUS_CTL_PATH_RESERVE||op==IPCBUS_CTL_PATH_RELEASE){
 		struct ipcbus_path_reserve_args args;
 		char path[IPCBUS_PATH_MAX],unit[64];

@@ -17,7 +17,7 @@ extern int unsetenv(const char*);
 #define DURABLE_FILE "/tmp/confd-savedstate-durable.bin"
 #define DURABLE_BACKUP DURABLE_FILE ".bak"
 #define QUOTA_FILE "/tmp/confd-savedstate-quota.bin"
-#define TEST_MAX_RECORDS 128U
+#define TEST_MAX_RECORDS 64U
 
 static uint64_t test_app_id(const char*name){
 	uint64_t hash=UINT64_C(1469598103934665603);
@@ -116,6 +116,42 @@ void confd_test_savedstate(void(*check)(bool,const char*)){
 		unlink(DURABLE_FILE);unlink(DURABLE_BACKUP);
 	}
 	{
+		confd_saved_state_store missing={0},missing_recovered={0};
+		confd_saved_state_key missing_key={1000,9003,1,1};
+		ipcbus_value *value=ipcbus_value_map(),*latest=ipcbus_value_map(),*missing_copy=NULL;
+		uint64_t missing_revision=0;
+		if(value)ipcbus_value_set(value,"value",ipcbus_value_string("backup"));
+		if(latest)ipcbus_value_set(latest,"value",ipcbus_value_string("latest"));
+		unlink(DURABLE_FILE);unlink(DURABLE_BACKUP);
+		TEST(confd_saved_state_init(&missing,DURABLE_FILE)==0&&
+			confd_saved_state_bind(&missing,&missing_key,1,1,3,3,1000,125,NULL)==0&&
+			confd_saved_state_arm(&missing,&missing_key,3,1,3,1000,125,NULL)==0,
+			"missing-current setup accepts a complete writer");
+		{
+			ipcbus_writer w;ipcbus_writer_init(&w,NULL,0);ipcbus_value_write(value,&w);
+			TEST(confd_saved_state_commit(&missing,&missing_key,3,1,0,1,
+				ipcbus_view_root(w.buf,w.len,NULL),3,1000,125,&missing_revision)==0,
+				"missing-current setup commits the first generation");
+			ipcbus_writer_fini(&w);
+		}
+		{
+			ipcbus_writer w;ipcbus_writer_init(&w,NULL,0);ipcbus_value_write(latest,&w);
+			TEST(confd_saved_state_arm(&missing,&missing_key,3,2,3,1000,125,NULL)==0&&
+				confd_saved_state_commit(&missing,&missing_key,3,2,1,1,
+					ipcbus_view_root(w.buf,w.len,NULL),3,1000,125,&missing_revision)==0&&
+				missing_revision==2,"missing-current setup rotates a complete backup");
+			ipcbus_writer_fini(&w);
+		}
+		confd_saved_state_fini(&missing);unlink(DURABLE_FILE);
+		TEST(confd_saved_state_init(&missing_recovered,DURABLE_FILE)==0&&
+			confd_saved_state_read(&missing_recovered,&missing_key,3,3,1000,125,
+				&schema,&generation,&missing_revision,&missing_copy)==0&&
+			missing_revision==1&&same_value(value,missing_copy),
+			"restart restores a complete backup when current is missing");
+		ipcbus_value_free(missing_copy);confd_saved_state_fini(&missing_recovered);
+		ipcbus_value_free(value);ipcbus_value_free(latest);unlink(DURABLE_FILE);unlink(DURABLE_BACKUP);
+	}
+	{
 		confd_saved_state_store fault={0},fault_recovered={0};
 		confd_saved_state_key fault_key={1000,9002,1,1};
 		ipcbus_value*value=ipcbus_value_map(),*fault_copy=NULL;uint64_t fault_revision=0;
@@ -148,7 +184,7 @@ void confd_test_savedstate(void(*check)(bool,const char*)){
 		unlink(QUOTA_FILE);
 		if(confd_saved_state_init(&quota,QUOTA_FILE)==0){
 			for(unsigned i=0;i<TEST_MAX_RECORDS+1U;i++){
-				quota_key.app=10000U+i;quota_key.activity=1U+i;
+				quota_key.user=1000U+i;quota_key.app=10000U+i;quota_key.activity=1U+i;
 				if(confd_saved_state_bind(&quota,&quota_key,1,1,1,100U+i,1000,200U+i,NULL)<0){
 					last_errno=errno;if(i!=TEST_MAX_RECORDS)all=false;break;
 				}
@@ -156,6 +192,99 @@ void confd_test_savedstate(void(*check)(bool,const char*)){
 		}else all=false;
 		TEST(all&&last_errno==E2BIG,"aggregate record quota rejects the next app checkpoint");
 		confd_saved_state_fini(&quota);unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");
+	}
+	{
+		confd_saved_state_store limits={0};
+		confd_saved_state_key limit_key={1000,9100,1,1};
+		bool task_ok=true,session_ok=true;int last_errno=0;
+		unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");
+		if(confd_saved_state_init(&limits,QUOTA_FILE)==0){
+			for(unsigned i=0;i<17U;i++){
+				limit_key.task=1;limit_key.activity=1U+i;
+				if(confd_saved_state_bind(&limits,&limit_key,1,1,1,1000U+i,1000,300U+i,NULL)<0){
+					last_errno=errno;if(i!=16U)task_ok=false;break;
+				}
+			}
+			for(unsigned i=0;i<16U&&session_ok;i++){
+				limit_key.task=2U+i;limit_key.activity=1;
+				if(confd_saved_state_bind(&limits,&limit_key,1,1,1,2000U+i,1000,400U+i,NULL)<0){
+					last_errno=errno;if(i!=15U)session_ok=false;
+				}
+			}
+		}else task_ok=session_ok=false;
+		TEST(task_ok&&session_ok&&last_errno==E2BIG,"task and session quotas reject the next checkpoint");
+		confd_saved_state_fini(&limits);unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");
+	}
+	{
+		confd_saved_state_store deleted={0},deleted_recovered={0};
+		confd_saved_state_key deleted_key={1000,9400,4,1};
+		ipcbus_value*value=ipcbus_value_map(),*deleted_copy=NULL;uint64_t deleted_revision=0;
+		if(value)ipcbus_value_set(value,"value",ipcbus_value_string("remove"));
+		unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");
+		TEST(confd_saved_state_init(&deleted,QUOTA_FILE)==0&&
+			confd_saved_state_bind(&deleted,&deleted_key,1,1,1,30,1000,701,NULL)==0&&
+			confd_saved_state_arm(&deleted,&deleted_key,1,1,30,1000,701,NULL)==0,
+			"app deletion setup accepts a checkpoint");
+		{
+			ipcbus_writer w;ipcbus_writer_init(&w,NULL,0);ipcbus_value_write(value,&w);
+			TEST(confd_saved_state_commit(&deleted,&deleted_key,1,1,0,1,
+				ipcbus_view_root(w.buf,w.len,NULL),30,1000,701,&deleted_revision)==0,
+				"app deletion setup commits a checkpoint");
+			ipcbus_writer_fini(&w);
+		}
+		TEST(confd_saved_state_drop_app(&deleted,1000,9400)==0,"app deletion removes current records");
+		confd_saved_state_fini(&deleted);
+		{
+			int fd=open(QUOTA_FILE,O_WRONLY|O_TRUNC|O_CLOEXEC);
+			if(fd>=0){(void)write(fd,"{broken",7);close(fd);}
+		}
+		TEST(confd_saved_state_init(&deleted_recovered,QUOTA_FILE)==0&&
+			confd_saved_state_read(&deleted_recovered,&deleted_key,1,30,1000,701,
+				&schema,&generation,&deleted_revision,&deleted_copy)==0&&!deleted_copy,
+			"deleted app state is absent from backup recovery");
+		ipcbus_value_free(deleted_copy);confd_saved_state_fini(&deleted_recovered);ipcbus_value_free(value);
+		unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");
+	}
+	{
+		confd_saved_state_store rebind={0};
+		confd_saved_state_key rebind_key={1000,9200,2,1};
+		bool old_rejected,new_ok;
+		unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");
+		old_rejected=confd_saved_state_init(&rebind,QUOTA_FILE)==0&&
+			confd_saved_state_bind(&rebind,&rebind_key,1,1,1,10,1000,501,NULL)==0&&
+			confd_saved_state_arm(&rebind,&rebind_key,1,1,10,1000,501,NULL)==0&&
+			confd_saved_state_bind(&rebind,&rebind_key,1,1,2,11,1000,502,NULL)==0&&
+			confd_saved_state_arm(&rebind,&rebind_key,1,2,11,1000,502,NULL)<0&&errno==ESTALE;
+		new_ok=confd_saved_state_arm(&rebind,&rebind_key,2,2,11,1000,502,NULL)==0;
+		TEST(old_rejected&&new_ok,"a newer runtime epoch fences the old writer and takes over");
+		confd_saved_state_fini(&rebind);unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");
+	}
+	{
+		confd_saved_state_store schema_store={0};
+		confd_saved_state_key schema_key={1000,9300,3,1};
+		ipcbus_value*schema_copy=NULL;uint64_t schema_revision=0;
+		unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");
+		TEST(confd_saved_state_init(&schema_store,QUOTA_FILE)==0&&
+			confd_saved_state_bind(&schema_store,&schema_key,1,1,1,20,1000,601,NULL)==0&&
+			confd_saved_state_arm(&schema_store,&schema_key,1,1,20,1000,601,NULL)==0&&
+			confd_saved_state_bind(&schema_store,&schema_key,2,1,2,21,1000,602,&schema_revision)==0&&
+			schema_revision==0&&confd_saved_state_read(&schema_store,&schema_key,2,21,1000,602,
+				&schema,&generation,&schema_revision,&schema_copy)==0&&!schema_copy,
+			"an incompatible schema starts a fresh checkpoint");
+		ipcbus_value_free(schema_copy);confd_saved_state_fini(&schema_store);unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");
+	}
+	{
+		int fd;bool swept;
+		unlink(STATE_FILE);unlink(STATE_FILE ".bak");
+		fd=open(STATE_FILE ".tmp.orphan",O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0600);
+		if(fd>=0){(void)write(fd,"orphan",6);close(fd);}
+		{
+			confd_saved_state_store sweep={0};
+			confd_saved_state_init(&sweep,STATE_FILE);confd_saved_state_fini(&sweep);
+		}
+		swept=access(STATE_FILE ".tmp.orphan",F_OK)<0&&errno==ENOENT;
+		TEST(swept,"startup removes orphan saved-state temporary files");
+		unlink(STATE_FILE);unlink(STATE_FILE ".bak");unlink(STATE_FILE ".tmp.orphan");
 	}
 	printf("confd savedstate: %u checks, %u failures\n",passed+failed,failed);
 	#undef TEST
@@ -269,6 +398,12 @@ void confd_test_savedstate_ipc(int bus,void(*check)(bool,const char*)){
 			if(!code&&(ipc_state_call(child_bus,"CommitSave",ipc_args_for(1001,editor_app,21,5,value,1,0),&child_result)<0||child_result.status<0))code=4;
 			ipcbus_result_release(child_bus,&child_result);
 			if(!code){
+				char property[IPCBUS_PATH_MAX];
+				state_property_path(1001,editor_app,21,5,property,sizeof(property));
+				if(ipcbus_read_property(child_bus,property,"State",&child_result)<0||child_result.status<0)code=6;
+				ipcbus_result_release(child_bus,&child_result);
+			}
+			if(!code){
 				int call_result=ipc_state_call(child_bus,"BindActivity",ipc_args_for(1001,
 					test_app_id("other"),21,6,NULL,1,0),&child_result);
 				if(call_result<0||child_result.status!=-EACCES)code=5;
@@ -288,8 +423,27 @@ void confd_test_savedstate_ipc(int bus,void(*check)(bool,const char*)){
 			"saved-state app identity rejects a same-UID unregistered app");
 		{
 			char path[IPCBUS_PATH_MAX];state_property_path(1001,editor_app,21,5,path,sizeof(path));
+		{
+			ipcbus_value*broker_args=ipc_args_for(1001,editor_app,21,5,NULL,1,0);
+			if(broker_args)ipcbus_value_set(broker_args,"runtimeEpoch",ipcbus_value_int(12));
+			r=ipc_state_call(bus,"BindActivity",broker_args,&result);
+			check(r==0&&result.status==0,"desktop broker binds a newer restore epoch");
+			ipcbus_result_release(bus,&result);
+		}
 			r=ipcbus_read_property(bus,path,"State",&result);
-			check(r==0,"registered app state property is published");ipcbus_result_release(bus,&result);
+		check(r==0&&ipcbus_view_type(result.value)==IPCBUS_TYPE_MAP,
+			"the registered desktop broker bus can read the app property");ipcbus_result_release(bus,&result);
+			{
+				pid_t sibling=fork();int sibling_status=255;
+				if(sibling==0){int sibling_bus;ipcbus_result sibling_result={0};
+					if(setgid(1001)<0||setuid(1001)<0||(sibling_bus=ipcbus_create())<0)_exit(1);
+					if(ipcbus_read_property(sibling_bus,path,"State",&sibling_result)<0&&errno==EACCES)_exit(0);
+					ipcbus_result_release(sibling_bus,&sibling_result);ipcbus_destroy(sibling_bus);_exit(1);
+				}
+				if(sibling>0)waitpid(sibling,&sibling_status,0);
+				check(sibling>0&&WIFEXITED(sibling_status)&&WEXITSTATUS(sibling_status)==0,
+					"an unregistered same-UID sibling cannot read saved-state properties");
+			}
 			check(conf_namespace_delete(bus,"app/editor")==0,"application removal reaches confd");
 			errno=0;r=ipcbus_read_property(bus,path,"State",&result);
 			check(r<0&&errno==ENOENT,"application removal drops all saved-state records");ipcbus_result_release(bus,&result);

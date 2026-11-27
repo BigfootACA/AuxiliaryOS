@@ -226,6 +226,36 @@ done:
 	free(temporary);free(backup);free(backup_temporary);free(parent);errno=saved;return r;
 }
 
+struct saved_state_dirent{
+	uint64_t ino;int64_t off;uint16_t reclen;uint8_t type;char name[];
+};
+
+static int sweep_temporary(const char*path){
+	char*parent=NULL,*base,*slash,buffer[2048];size_t base_len;ssize_t length;int dir=-1,saved=0;
+	if(!(parent=strdup(path)))return -1;
+	slash=strrchr(parent,'/');
+	if(slash){base=slash+1;if(slash==parent)slash[1]=0;else *slash=0;}
+	else{base=parent;parent=strdup(".");if(!parent)return -1;}
+	base_len=strlen(base);
+	if((dir=open(parent,O_RDONLY|O_DIRECTORY|O_CLOEXEC))<0){saved=errno;free(parent);if(saved==ENOENT)return 0;errno=saved;return -1;}
+	for(;(length=getdents64(dir,buffer,sizeof(buffer)))>0&&!saved;){
+		for(ssize_t off=0;off<length;){
+			struct saved_state_dirent*entry=(void*)(buffer+off);size_t header=offsetof(struct saved_state_dirent,name);char candidate[IPCBUS_PATH_MAX];int n;
+			if((size_t)(length-off)<header+1||entry->reclen<header+1||entry->reclen>(size_t)(length-off)||
+				!memchr(entry->name,0,entry->reclen-header)){saved=EIO;break;}
+			off+=entry->reclen;
+			if(!strcmp(entry->name,".")||!strcmp(entry->name,"..")||
+				strncmp(entry->name,base,base_len)||strncmp(entry->name+base_len,".tmp.",5))continue;
+			n=snprintf(candidate,sizeof(candidate),"%s/%s",parent,entry->name);
+			if(n<0||(size_t)n>=sizeof(candidate)){saved=ENAMETOOLONG;break;}
+			if(unlink(candidate)<0&&errno!=ENOENT){saved=errno;break;}
+		}
+	}
+	if(length<0&&!saved)saved=errno;
+	if(close(dir)<0&&!saved)saved=errno;
+	free(parent);errno=saved;return saved?-1:0;
+}
+
 static int value_size(const ipcbus_value*value,size_t*size){
 	ipcbus_writer writer;int r;
 	if(!value||!size){errno=EINVAL;return -1;}
@@ -240,7 +270,8 @@ static int store_quota_check(const confd_saved_state_store*store,size_t serializ
 	size_t count=0;
 	if(serialized_size>CONFD_SAVED_STATE_MAX_STORE_BYTES){errno=E2BIG;return -1;}
 	for(const saved_state_record*record=store->records;record;record=record->next){
-		size_t app_count=0,app_bytes=0;
+		size_t app_count=0,app_bytes=0,task_count=0,task_bytes=0;
+		bool first_task=true;
 		if(++count>CONFD_SAVED_STATE_MAX_RECORDS){errno=E2BIG;return -1;}
 		for(const saved_state_record*other=store->records;other;other=other->next)
 			if(other->key.user==record->key.user&&other->key.app==record->key.app){
@@ -248,6 +279,25 @@ static int store_quota_check(const confd_saved_state_store*store,size_t serializ
 				if(other->payload){size_t size;if(value_size(other->payload,&size)<0)return -1;
 					if(size>CONFD_SAVED_STATE_MAX_APP_BYTES-app_bytes){errno=E2BIG;return -1;}app_bytes+=size;}
 			}
+		for(const saved_state_record*other=store->records;other;other=other->next)
+			if(other->key.user==record->key.user&&
+				other->key.task==record->key.task){
+				if(++task_count>CONFD_SAVED_STATE_MAX_TASK_RECORDS){errno=E2BIG;return -1;}
+				if(other->payload){size_t size;if(value_size(other->payload,&size)<0)return -1;
+					if(size>CONFD_SAVED_STATE_MAX_TASK_BYTES-task_bytes){errno=E2BIG;return -1;}task_bytes+=size;}
+			}
+		for(const saved_state_record*other=store->records;other!=record;other=other->next)
+			if(other->key.user==record->key.user&&other->key.task==record->key.task){first_task=false;break;}
+		if(first_task){
+			size_t session_tasks=0;
+			for(const saved_state_record*task=store->records;task;task=task->next){
+				bool first=true;
+				if(task->key.user!=record->key.user)continue;
+				for(const saved_state_record*other=store->records;other!=task;other=other->next)
+					if(other->key.user==task->key.user&&other->key.task==task->key.task){first=false;break;}
+				if(first&&++session_tasks>CONFD_SAVED_STATE_MAX_SESSION_TASKS){errno=E2BIG;return -1;}
+			}
+		}
 	}
 	return 0;
 }
@@ -261,6 +311,17 @@ static int store_write(confd_saved_state_store*store){
 		store_quota_check(store,size)<0)goto done;
 	r=write_atomic(store->path,data,size,true);
 done:saved=errno;ipcbus_writer_fini(&writer);ipcbus_value_free(root);errno=saved;return r;
+}
+
+static int read_file_data(const char*path,char**data,size_t*size);
+
+static int store_refresh_backup(const confd_saved_state_store*store){
+	char*backup=NULL,*data=NULL;size_t size=0;int saved;
+	if(!store||!store->path)return 0;
+	if(asprintf(&backup,"%s.bak",store->path)<0)return -1;
+	if(read_file_data(store->path,&data,&size)<0){saved=errno;free(backup);errno=saved;return -1;}
+	if(write_atomic(backup,data,size,false)<0){saved=errno;free(data);free(backup);errno=saved;return -1;}
+	free(data);free(backup);return 0;
 }
 
 static int read_file_data(const char*path,char**data,size_t*size){
@@ -310,21 +371,21 @@ static int store_load_path(confd_saved_state_store*store,const char*path){
 static int store_load(confd_saved_state_store*store){
 	char*backup=NULL,*data=NULL;size_t size=0;int r,saved;
 	if(!store->path)return 0;
-	r=store_load_path(store,store->path);if(r>=0)return 0;saved=errno;
+	r=store_load_path(store,store->path);if(r==0)return 0;saved=errno;
 	if(asprintf(&backup,"%s.bak",store->path)<0)return -1;
 	r=store_load_path(store,backup);
 	if(r==0){
-		if(!read_file_data(backup,&data,&size)){
-			(void)write_atomic(store->path,data,size,false);free(data);
-		}
+		if(!read_file_data(backup,&data,&size)){if(write_atomic(store->path,data,size,false)<0){saved=errno;free(data);free(backup);errno=saved;return -1;}free(data);}
 		free(backup);return 0;
 	}
+	if(r==1){free(backup);return 0;}
 	free(backup);errno=saved;return -1;
 }
 
 int confd_saved_state_init(confd_saved_state_store*store,const char*path){
 	if(!store){errno=EINVAL;return -1;}memset(store,0,sizeof(*store));
 	if(path&&!(store->path=strdup(path)))return -1;
+	if(store->path&&sweep_temporary(store->path)<0){int saved=errno;confd_saved_state_fini(store);errno=saved;return -1;}
 	if(store_load(store)<0){int saved=errno;confd_saved_state_fini(store);errno=saved;return -1;}return 0;
 }
 
@@ -337,17 +398,29 @@ static int authorized(const saved_state_record*record,uint64_t epoch,uint64_t bu
 }
 
 int confd_saved_state_bind(confd_saved_state_store*store,const confd_saved_state_key*key,int64_t schema,uint64_t generation,uint64_t epoch,uint64_t bus,uid_t uid,pid_t tgid,uint64_t*revision){
-	saved_state_record*record=record_find(store,key);bool fresh=!record;int saved;uint64_t old_epoch,old_bus;uid_t old_uid;pid_t old_tgid;bool old_armed;
+	saved_state_record*record=record_find(store,key);bool fresh=!record,reset=false;int saved;uint64_t old_epoch,old_bus,old_generation,old_revision,old_save_command;uid_t old_uid;pid_t old_tgid;bool old_armed;int64_t old_schema;ipcbus_value*old_payload;
 	if(schema<=0||!epoch||!bus||!key){errno=EINVAL;return -1;}
 	if(!record){if(errno!=ENOENT)return -1;if(!(record=calloc(1,sizeof(*record))))return -1;record->key=*key;record->schema=schema;record->generation=generation;record->runtime_epoch=epoch;record->next=store->records;store->records=record;}
-	else if(record->schema!=schema||record->generation!=generation){errno=ESTALE;return -1;}
+	else if(record->schema!=schema||record->generation!=generation)reset=true;
 	if(!fresh&&record->writer_bus&&
 		(epoch<record->runtime_epoch||
 		(epoch==record->runtime_epoch&&
 		(record->writer_bus!=bus||record->writer_uid!=uid||record->writer_tgid!=tgid)))){errno=ESTALE;return -1;}
-	old_epoch=record->runtime_epoch;old_bus=record->writer_bus;old_uid=record->writer_uid;old_tgid=record->writer_tgid;old_armed=record->armed;
-	record->runtime_epoch=epoch;record->writer_bus=bus;record->writer_uid=uid;record->writer_tgid=tgid;record->armed=false;
-	if(store_write(store)<0){saved=errno;if(fresh){store->records=record->next;record_free(record);}else{record->runtime_epoch=old_epoch;record->writer_bus=old_bus;record->writer_uid=old_uid;record->writer_tgid=old_tgid;record->armed=old_armed;}errno=saved;return -1;}
+	old_schema=record->schema;old_generation=record->generation;old_epoch=record->runtime_epoch;old_bus=record->writer_bus;old_uid=record->writer_uid;old_tgid=record->writer_tgid;old_revision=record->revision;old_save_command=record->save_command;old_armed=record->armed;old_payload=record->payload;
+	record->schema=schema;record->generation=generation;record->runtime_epoch=epoch;record->writer_bus=bus;record->writer_uid=uid;record->writer_tgid=tgid;record->armed=false;
+	if(reset){record->revision=0;record->save_command=0;record->payload=NULL;}
+	if(store_write(store)<0){
+		saved=errno;
+		if(fresh){store->records=record->next;record_free(record);}
+		else{
+			record->schema=old_schema;record->generation=old_generation;record->runtime_epoch=old_epoch;
+			record->writer_bus=old_bus;record->writer_uid=old_uid;record->writer_tgid=old_tgid;
+			record->revision=old_revision;record->save_command=old_save_command;record->armed=old_armed;
+			record->payload=old_payload;
+		}
+		errno=saved;return -1;
+	}
+	if(!fresh&&reset)ipcbus_value_free(old_payload);
 	if(revision)*revision=record->revision;
 	return 0;
 }
@@ -435,7 +508,10 @@ int confd_saved_state_drop(confd_saved_state_store*store,const confd_saved_state
 	while(*at&&!key_equal(&(*at)->key,key))at=&(*at)->next;
 	if(!*at){errno=ENOENT;return -1;}
 	record=*at;
-	if(uid){if(authorized(record,epoch,bus,uid,tgid)<0)return -1;}
+	if(uid){
+		if(record->runtime_epoch==epoch){if(authorized(record,epoch,bus,uid,tgid)<0)return -1;}
+		else if(epoch<record->runtime_epoch||record->key.user!=(uint64_t)uid){errno=ESTALE;return -1;}
+	}
 	*at=record->next;
 	if(store_write(store)<0){record->next=*at;*at=record;return -1;}
 	record_free(record);return 0;
@@ -455,5 +531,6 @@ int confd_saved_state_drop_app(confd_saved_state_store*store,uid_t user,uint64_t
 		while(removed){saved_state_record*next=removed->next;removed->next=store->records;store->records=removed;removed=next;}
 		return -1;
 	}
+	if(store_refresh_backup(store)<0){records_free(removed);return -1;}
 	records_free(removed);return 0;
 }

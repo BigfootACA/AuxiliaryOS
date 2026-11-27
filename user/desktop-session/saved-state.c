@@ -7,6 +7,30 @@
 #include<errno.h>
 #include<stdio.h>
 #include<stdlib.h>
+#include<time.h>
+#include<unistd.h>
+
+static uint64_t desktop_runtime_epoch(void){
+	static uint64_t value;
+	if(!value){
+		struct timespec now;
+		if(clock_gettime(CLOCK_MONOTONIC,&now)==0)
+			value=(((uint64_t)now.tv_sec<<32)^(uint32_t)now.tv_nsec)&INT64_MAX;
+		if(!value)value=(((uint64_t)(uint32_t)getpid()<<32)^(uint64_t)getpid())&INT64_MAX;
+		if(!value)value=1;
+	}
+	return value;
+}
+
+static ipcbus_value*request_args(const ipcbus_message*m){
+	ipcbus_value*args=NULL;
+	if(!m||ipcbus_view_type(m->value)!=IPCBUS_TYPE_MAP||
+		!(args=ipcbus_value_from_view(m->value))||
+		ipcbus_value_set(args,"runtimeEpoch",ipcbus_value_int((int64_t)desktop_runtime_epoch()))<0){
+		ipcbus_value_free(args);return NULL;
+	}
+	return args;
+}
 
 static int property_path(ipcbus_view args,char*path,size_t size){
 	int64_t user,app,task,activity,length;
@@ -22,7 +46,7 @@ static int property_path(ipcbus_view args,char*path,size_t size){
 
 static int forward(desktop_saved_state_store*store,ipcbus_call*call,const ipcbus_message*m,const char*method){
 	ipcbus_value*args,*value;ipcbus_result result={0};int r,saved;
-	if(!m||ipcbus_view_type(m->value)!=IPCBUS_TYPE_MAP||!(args=ipcbus_value_from_view(m->value)))return -EINVAL;
+	if(!(args=request_args(m)))return -EINVAL;
 	r=ipcbus_call_method(store->bus,CONF_SAVED_STATE_PATH,method,args,&result);saved=errno;ipcbus_value_free(args);
 	if(r<0){errno=saved;return -errno;}
 	if(result.status<0){r=result.status;ipcbus_result_release(store->bus,&result);return r;}
@@ -33,19 +57,19 @@ static int forward(desktop_saved_state_store*store,ipcbus_call*call,const ipcbus
 static int32_t on_save(int bus,ipcbus_call*call,const ipcbus_message*m,void*userdata){
 	desktop_saved_state_store*store=userdata;ipcbus_value*args,*value;ipcbus_result result={0};int r,saved;
 	(void)bus;
-	if(!m||ipcbus_view_type(m->value)!=IPCBUS_TYPE_MAP||!(args=ipcbus_value_from_view(m->value)))return -EINVAL;
+	if(!(args=request_args(m)))return -EINVAL;
 	r=ipcbus_call_method(store->bus,CONF_SAVED_STATE_PATH,"BindActivity",args,&result);
 	ipcbus_value_free(args);
 	if(r<0)return -errno;
 	if(result.status<0){r=result.status;ipcbus_result_release(store->bus,&result);return r;}
 	ipcbus_result_release(store->bus,&result);
-	if(!(args=ipcbus_value_from_view(m->value)))return -ENOMEM;
+	if(!(args=request_args(m)))return -ENOMEM;
 	r=ipcbus_call_method(store->bus,CONF_SAVED_STATE_PATH,"ArmSave",args,&result);
 	ipcbus_value_free(args);
 	if(r<0)return -errno;
 	if(result.status<0){r=result.status;ipcbus_result_release(store->bus,&result);return r;}
 	ipcbus_result_release(store->bus,&result);
-	if(!(args=ipcbus_value_from_view(m->value)))return -ENOMEM;
+	if(!(args=request_args(m)))return -ENOMEM;
 	r=ipcbus_call_method(store->bus,CONF_SAVED_STATE_PATH,"CommitSave",args,&result);
 	ipcbus_value_free(args);
 	if(r<0)return -errno;
@@ -57,7 +81,7 @@ static int32_t on_save(int bus,ipcbus_call*call,const ipcbus_message*m,void*user
 static int32_t on_restore(int bus,ipcbus_call*call,const ipcbus_message*m,void*userdata){
 	desktop_saved_state_store*store=userdata;ipcbus_value*args,*value,*state=NULL,*metadata=NULL;ipcbus_result result={0};char path[IPCBUS_PATH_MAX];int r,saved;
 	(void)bus;
-	if(!m||ipcbus_view_type(m->value)!=IPCBUS_TYPE_MAP||!(args=ipcbus_value_from_view(m->value)))return -EINVAL;
+	if(!(args=request_args(m)))return -EINVAL;
 	r=ipcbus_call_method(store->bus,CONF_SAVED_STATE_PATH,"BindActivity",args,&result);
 	ipcbus_value_free(args);
 	if(r<0)return -errno;

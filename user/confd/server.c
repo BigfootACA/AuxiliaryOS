@@ -61,10 +61,14 @@ fail:
 	return NULL;
 }
 
-static int state_property_update(confd_server*s,const confd_saved_state_key*key){
+static int state_property_update(confd_server*s,const confd_saved_state_key*key,uint64_t owner_bus,uint64_t peer_bus){
 	confd_saved_state_property*p=state_property_find(s,key,true);ipcbus_value*payload=NULL,*metadata=NULL,*empty=NULL;
 	int64_t schema=0;uint64_t generation=0,revision=0;int saved;
 	if(!p)return -1;
+	if(owner_bus&&((ipcbus_set_owner_bus(p->state,owner_bus)<0)||
+		ipcbus_set_owner_bus(p->metadata,owner_bus)<0))return -1;
+	if(peer_bus&&((ipcbus_set_peer_bus(p->state,peer_bus)<0)||
+		ipcbus_set_peer_bus(p->metadata,peer_bus)<0))return -1;
 	if(confd_saved_state_snapshot(&s->saved_state,key,&schema,&generation,&revision,&payload)<0)return -1;
 	metadata=ipcbus_value_map();
 	if(!metadata||ipcbus_value_set(metadata,"schema",ipcbus_value_int(schema))<0||
@@ -210,21 +214,21 @@ static int32_t saved_state_dispatch(int bus,ipcbus_call*call,const ipcbus_messag
 		if(integer_arg(m->value,"schema",1,INT64_MAX,&schema,true)<=0||
 			state_uint_arg(m->value,"generation",&generation,true)<=0)return -EINVAL;
 		if(confd_saved_state_bind(&server->saved_state,&key,schema,generation,epoch,m->bus,m->uid,m->tgid,&revision)<0)return -errno;
-		if(state_property_update(server,&key)<0)return -errno;
+		if(state_property_update(server,&key,m->uid?m->bus:0,m->uid?0:m->bus)<0)return -errno;
 		return state_answer(call,revision);
 	}
 	if(state_uint_arg(m->value,"command",&command,true)<=0)return -EINVAL;
 	if(!strcmp(name,"ArmSave")){
 		if(confd_saved_state_arm(&server->saved_state,&key,epoch,command,m->bus,m->uid,m->tgid,&revision)<0)return -errno;
-		return state_property_update(server,&key)<0?-errno:state_answer(call,revision);
+		return state_property_update(server,&key,0,0)<0?-errno:state_answer(call,revision);
 	}
 	if(!strcmp(name,"CancelSave")){
 		if(confd_saved_state_cancel(&server->saved_state,&key,epoch,command,m->bus,m->uid,m->tgid,&revision)<0)return -errno;
-		return state_property_update(server,&key)<0?-errno:state_answer(call,revision);
+		return state_property_update(server,&key,0,0)<0?-errno:state_answer(call,revision);
 	}
 	if(!strcmp(name,"RevokeWriter")){
 		if(confd_saved_state_revoke(&server->saved_state,&key,epoch,m->bus,m->uid,m->tgid,&revision)<0)return -errno;
-		return state_property_update(server,&key)<0?-errno:state_answer(call,revision);
+		return state_property_update(server,&key,0,0)<0?-errno:state_answer(call,revision);
 	}
 	if(!strcmp(name,"CommitSave")){
 		ipcbus_view payload=ipcbus_view_get(m->value,"payload");
@@ -235,7 +239,7 @@ static int32_t saved_state_dispatch(int bus,ipcbus_call*call,const ipcbus_messag
 			ipcbus_value*value=ipcbus_value_map();
 			if(!value||ipcbus_value_set(value,"revision",ipcbus_value_int((int64_t)revision))<0||
 				ipcbus_value_set(value,"durable",ipcbus_value_bool(true))<0){ipcbus_value_free(value);return -ENOMEM;}
-			if(state_property_update(server,&key)<0){ipcbus_value_free(value);return -errno;}
+			if(state_property_update(server,&key,0,0)<0){ipcbus_value_free(value);return -errno;}
 			return answer(call,value);
 		}
 	}

@@ -158,6 +158,8 @@ typedef struct ipcbus_perm{
 	uint32_t gid;
 	// nonzero: only this bus may use the object, whatever its uid
 	uint64_t owner_bus;
+	// an explicitly delegated read bus, in addition to owner_bus
+	uint64_t peer_bus;
 	// permission bits; with a list, the group's are its mask
 	uint32_t mode;
 	perm_acl*acl;

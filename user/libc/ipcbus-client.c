@@ -561,6 +561,16 @@ int ipcbus_set_acl(int handle,const void*acl,size_t len){
 	return ipcbus_sys_ctl(handle,IPCBUS_CTL_SET_PERM,&a);
 }
 
+int ipcbus_set_owner_bus(int handle,uint64_t bus){
+	struct ipcbus_owner_bus_args a={.bus=bus};
+	return ipcbus_sys_ctl(handle,IPCBUS_CTL_OWNER_BUS,&a);
+}
+
+int ipcbus_set_peer_bus(int handle,uint64_t bus){
+	struct ipcbus_peer_bus_args a={.bus=bus};
+	return ipcbus_sys_ctl(handle,IPCBUS_CTL_PEER_BUS,&a);
+}
+
 int ipcbus_get_perm(int handle,uid_t*uid,gid_t*gid,mode_t*mode,void*acl,size_t*len){
 	struct ipcbus_perm_args a={.acl=(uintptr_t)acl,.acl_len=len?(uint32_t)MIN(*len,(size_t)UINT32_MAX):0};
 	int r=ipcbus_sys_ctl(handle,IPCBUS_CTL_GET_PERM,&a);

@@ -490,6 +490,8 @@ struct ipcbus_prop_many_args{
  * entries is kept as the mode alone.
  */
 #define IPCBUS_CTL_SET_PERM 7
+#define IPCBUS_CTL_OWNER_BUS 11
+#define IPCBUS_CTL_PEER_BUS 12
 #define IPCBUS_CTL_PATH_RESERVE 8
 #define IPCBUS_CTL_PATH_BIND 9
 #define IPCBUS_CTL_PATH_RELEASE 10
@@ -529,6 +531,14 @@ struct ipcbus_perm_args{
 	uint64_t acl;
 	uint32_t acl_len;
 	uint32_t reserved;
+};
+
+struct ipcbus_owner_bus_args{
+	uint64_t bus;
+};
+
+struct ipcbus_peer_bus_args{
+	uint64_t bus;
 };
 
 struct ipcbus_activate_failed{
