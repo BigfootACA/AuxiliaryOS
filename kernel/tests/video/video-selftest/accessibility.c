@@ -109,6 +109,7 @@ void test_window_accessibility(void){
 	application->accessibility_node_count=application->accessibility_nodes?1:0;
 	application->accessibility_text_length=application->accessibility_nodes?sizeof(text)-1:0;
 	application->accessibility_snapshot_generation=9;
+	assistive->owner_role=AUX_ROLE_NONE;
 	check(window_accessibility_action_call(
 		assistive,application->window_id,application->accessibility_snapshot_generation,
 		7,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE
@@ -116,6 +117,7 @@ void test_window_accessibility(void){
 	check(window_accessibility_read_call(
 		assistive,application->window_id,application->accessibility_snapshot_generation
 	)==EPERM,"an app owner cannot read another app's accessibility snapshot");
+	assistive->owner_role=AUX_ROLE_ACCESSIBILITY;
 	check(window_accessibility_action_call(
 		assistive,application->window_id,application->accessibility_snapshot_generation,
 		7,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE
