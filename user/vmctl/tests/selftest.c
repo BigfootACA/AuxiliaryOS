@@ -574,6 +574,7 @@ int main(void)
 			(char *[]){ "start", "1", "--timeout", "300" }) ==
 		  VMCTL_EXIT_GONE,
 		  "LOST replacement VM identity is not accepted as success");
+	choose_mode(stop_fd, 'c');
 	choose_mode(stop_fd, 'o');
 	check(vmctl_dispatch(&context, 4,
 			(char *[]){ "start", "1", "--timeout", "300" }) ==
