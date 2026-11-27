@@ -6,10 +6,12 @@
 #include<stdbool.h>
 #include<stdint.h>
 #include<kernel/core/log.h>
+#include<kernel/mm/numa.h>
 #include<kernel/task/handoff.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/task.h>
 #include<kernel/tests/selftest.h>
+#include"../../drivers/usb/core/usb-internal.h"
 #include"usb-selftest/usb-selftest-private.h"
 
 typedef struct usb_hcd_notify_smp_state{
