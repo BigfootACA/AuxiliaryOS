@@ -78,6 +78,7 @@ static struct window_event window_device_translate_input(const window_seat_event
 		event.flags|=WINDOW_EVENT_HAS_TARGET;
 		event.window_id=source->target.config.id;
 	}
+	if(source->gesture_replay)event.flags|=WINDOW_EVENT_GESTURE_REPLAY;
 	return event;
 }
 

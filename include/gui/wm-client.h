@@ -81,6 +81,8 @@ typedef struct gui_wm_navigation_state{
 	uint64_t revision;
 	uint32_t action;
 	uint32_t window_id;
+	uint32_t mode;
+	uint32_t changes;
 	bool immersive;
 	bool handle_visible;
 	bool back_handler;

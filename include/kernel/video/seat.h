@@ -89,6 +89,8 @@ struct window_seat_event{
 	/* Private source identity used to fail closed after a client queue error. */
 	input_dev*gesture_source;
 	bool gesture_target;
+	/* This contact was passed to the app after the manager deadline. */
+	bool gesture_replay;
 	uint32_t gesture_kind;
 	uint32_t gesture_contact_type;
 	bool has_source;

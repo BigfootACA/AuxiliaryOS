@@ -147,6 +147,7 @@ struct window_seat_source{
 	int absolute_y;
 	uint32_t pressed_buttons;
 	uint32_t gesture_quarantine_slots;
+	uint32_t gesture_replay_slots;
 	uint32_t touchpad_scroll_mask;
 	uint32_t touchpad_pointer_mask;
 	uint32_t touchpad_tap_seen;

@@ -119,6 +119,8 @@ static void gesture_result(
 	if(!result)return;
 	*result=(wm_gesture_result){
 		.action=action,.gesture=state->gesture,.revision=state->revision,.slot=slot,
+		.exclusion_epoch=state->exclusion_epoch,
+		.exclusion_revision=state->exclusion_revision,
 		.edge=state->side_edge?(state->from_left?WINDOW_GESTURE_EDGE_LEFT:WINDOW_GESTURE_EDGE_RIGHT):0,
 		.peer_slot=peer,.progress_milli=progress,
 	};
@@ -161,7 +163,8 @@ int wm_gesture_set_config(
 }
 
 int wm_gesture_set_exclusions(
-	wm_gesture_state*state,const wm_gesture_rect*rects,size_t count
+	wm_gesture_state*state,const wm_gesture_rect*rects,size_t count,
+	uint64_t epoch,uint64_t revision
 ){
 	if(!state||count>WM_GESTURE_EXCLUSION_MAX||(count&&!rects)){
 		errno=EINVAL;return -1;
@@ -179,6 +182,9 @@ int wm_gesture_set_exclusions(
 	memset(state->exclusions,0,sizeof(state->exclusions));
 	if(count)memcpy(state->exclusions,rects,count*sizeof(*rects));
 	state->exclusion_count=count;
+	if(!epoch||!revision){errno=EINVAL;return -1;}
+	state->exclusion_epoch=epoch;
+	state->exclusion_revision=revision;
 	state->revision++;
 	if(!state->revision)state->revision++;
 	wm_gesture_reset(state);

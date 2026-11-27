@@ -161,11 +161,14 @@ static int window_fake_answer_info(window_fake*fake,gui_window_answer*answer){
 	window_fake_put_int(writer,"size",(int64_t)info->buffer_size);
 	window_fake_put_int(writer,"mapSize",(int64_t)window_fake_map_size(fake));
 	window_fake_put_int(writer,"generation",(int64_t)info->generation);
+	window_fake_put_int(writer,"capabilities",7);
 	ipcbus_write_key(writer,"Navigation");
 	ipcbus_write_map_begin(writer);
 	window_fake_put_int(writer,"schema",1);
 	window_fake_put_int(writer,"epoch",info->id?:1);
 	window_fake_put_int(writer,"revision",info->navigation_revision?:1);
+	ipcbus_write_key(writer,"mode");ipcbus_write_string(writer,
+		info->navigation_immersive?"gestures":"buttons");
 	window_fake_put_bool(writer,"immersive",info->navigation_immersive);
 	window_fake_put_bool(writer,"handleVisible",info->navigation_handle_visible);
 	window_fake_put_bool(writer,"backHandler",info->navigation_back_handler);

@@ -98,8 +98,24 @@ static bool aux_lv_app_back(const struct aux_lv_app_host*host,aux_lv_window*wind
 /* The manager shows the window with its frame, or over the whole output; without one, the window shows itself. */
 static int aux_lv_app_show(const struct aux_lv_app_host*host,aux_lv_window*window){
 	char path[GUI_WINDOW_PATH_MAX];
+	gui_window_client*client=aux_lv_window_client(window);
 	if(gui_wm_client_path(host->output,path,sizeof(path))==0&&
-		(host->fullscreen?gui_wm_client_show_fullscreen:gui_wm_client_show)(path,aux_lv_window_id(window))==0)return 0;
+		(host->fullscreen?gui_wm_client_show_fullscreen:gui_wm_client_show)(path,aux_lv_window_id(window))==0){
+		gui_window_info info;
+		if(gui_window_client_get_info(client,&info)==0)
+			(void)gui_window_client_set_navigation(client,host->fullscreen,
+				info.navigation_handle_visible,host->back!=NULL,
+				info.navigation_epoch,info.navigation_revision);
+		return 0;
+	}
+	{
+		gui_window_info info;
+		if(gui_window_client_get_info(client,&info)<0)goto visible;
+		(void)gui_window_client_set_navigation(client,host->fullscreen,
+			info.navigation_handle_visible,host->back!=NULL,
+			info.navigation_epoch,info.navigation_revision);
+	}
+	visible:
 	return gui_window_client_set_visible(aux_lv_window_client(window),true,1);
 }
 

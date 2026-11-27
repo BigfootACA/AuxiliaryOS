@@ -217,6 +217,7 @@ static void wm_edge_back_track(wm_state*state,const struct window_event*event){
 
 int wm_handle_global_input(wm_state*state,const struct window_event*event){
 	if(!state||!event){errno=EINVAL;return -1;}
+	if(event->flags&WINDOW_EVENT_GESTURE_REPLAY)return 0;
 	if(!(event->flags&WINDOW_EVENT_GLOBAL))return 0;
 	if(state->kiosk.active&&event->window_id!=state->kiosk.window_id){
 		if(event->type==WINDOW_EVENT_TOUCH_DOWN||

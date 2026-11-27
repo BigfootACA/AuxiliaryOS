@@ -545,8 +545,10 @@ static void window_seat_touch_flush_locked(
 				(void)window_seat_gesture_append_locked(
 					seat,source,touch,&event,WINDOW_SEAT_GESTURE_UPDATE,batch
 				);
-			else if(touch->delivered)
+			else if(touch->delivered){
+				if(source->gesture_replay_slots&BIT(slot))event.gesture_replay=true;
 				(void)window_seat_batch_add(batch,&event);
+			}
 		}
 		if(!follow&&touch->active&&touch->delivered&&(touch->down_pending||touch->position_changed)){
 			follow=true;
@@ -575,8 +577,10 @@ static void window_seat_touch_flush_locked(
 				);
 				seat->gesture.slots&=~BIT(slot);
 			}else if(touch->delivered||touch->terminal_pending){
+				if(source->gesture_replay_slots&BIT(slot))event.gesture_replay=true;
 				(void)window_seat_batch_add(batch,&event);
 				if(seat->active_touches)seat->active_touches--;
+				source->gesture_replay_slots&=~BIT(slot);
 				touch->terminal_pending=false;
 				touch->delivered_gesture=0;
 				touch->delivered_gesture_source=NULL;
@@ -685,6 +689,7 @@ static void window_seat_gesture_pass_locked(
 		delivered.gesture_owner=seat->gesture.stream_owner.identity;
 		delivered.gesture_source=seat->gesture.source?seat->gesture.source->device:NULL;
 		delivered.gesture_target=true;
+		delivered.gesture_replay=true;
 		if(event->type==WINDOW_SEAT_EVENT_TOUCH_DOWN&&event->slot<32U&&
 			(seat->gesture.delivered_slots&BIT(event->slot))){
 			touch=window_seat_gesture_touch_locked(seat,event->slot);
@@ -714,6 +719,8 @@ static void window_seat_gesture_pass_locked(
 	}
 	if(batch->overflow&&seat->gesture.source)
 		seat->gesture.source->gesture_quarantine_slots|=seat->gesture.slots;
+	if(seat->gesture.source)
+		seat->gesture.source->gesture_replay_slots|=seat->gesture.slots;
 	window_seat_gesture_notice_locked(
 		seat,seat->gesture.source,NULL,NULL,WINDOW_SEAT_GESTURE_RESET,batch
 	);

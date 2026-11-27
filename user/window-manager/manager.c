@@ -81,6 +81,7 @@ void wm_state_note_activity(
 	uint64_t timestamp_ms;
 	bool touch;
 	if(!state||!event||!(event->flags&WINDOW_EVENT_GLOBAL)||
+		(event->flags&WINDOW_EVENT_GESTURE_REPLAY)||
 		!gui_window_event_is_activity(event))return;
 	/*
 	 * A finger on the screen makes a focused text field want the on-screen
@@ -2460,6 +2461,11 @@ static void wm_bus_bool(ipcbus_writer*writer,const char*key,bool value){
 	ipcbus_write_bool(writer,value);
 }
 
+static void wm_bus_string(ipcbus_writer*writer,const char*key,const char*value){
+	ipcbus_write_key(writer,key);
+	ipcbus_write_string(writer,value);
+}
+
 /* The Workarea property's value, into a writer the caller finishes with. */
 static void wm_bus_workarea(ipcbus_writer*writer,uint32_t top,uint32_t bottom){
 	ipcbus_writer_init(writer,NULL,0);
@@ -3174,6 +3180,8 @@ static void wm_bus_navigation(ipcbus_writer*writer,const wm_state*state){
 	wm_bus_int(writer,"revision",(int64_t)state->navigation_revision);
 	wm_bus_int(writer,"action",state->navigation_action);
 	wm_bus_int(writer,"window",state->navigation_window);
+	wm_bus_int(writer,"changes",state->changes);
+	wm_bus_string(writer,"mode",state->prefs.nav==SHELL_PREFS_NAV_GESTURES?"gestures":"buttons");
 	wm_bus_bool(writer,"immersive",state->navigation_immersive);
 	wm_bus_bool(writer,"handleVisible",state->navigation_handle_visible);
 	wm_bus_bool(writer,"backHandler",state->navigation_back_handler);

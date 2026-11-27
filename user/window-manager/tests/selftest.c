@@ -268,6 +268,7 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		ipcbus_write_key(writer,"format");ipcbus_write_int(writer,window->format);
 		ipcbus_write_key(writer,"opacity");ipcbus_write_int(writer,window->opacity);
 		ipcbus_write_key(writer,"generation");ipcbus_write_int(writer,7);
+		ipcbus_write_key(writer,"capabilities");ipcbus_write_int(writer,7);
 		ipcbus_write_key(writer,"frame");ipcbus_write_int(writer,1);
 		ipcbus_write_key(writer,"title");ipcbus_write_string(writer,window->title);
 		ipcbus_write_key(writer,"visible");ipcbus_write_bool(writer,(window->flags&WINDOW_STATE_VISIBLE)!=0);
@@ -288,6 +289,7 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		ipcbus_write_key(writer,"schema");ipcbus_write_int(writer,1);
 		ipcbus_write_key(writer,"epoch");ipcbus_write_int(writer,17);
 		ipcbus_write_key(writer,"revision");ipcbus_write_int(writer,1);
+		ipcbus_write_key(writer,"mode");ipcbus_write_string(writer,"buttons");
 		ipcbus_write_key(writer,"immersive");ipcbus_write_bool(writer,false);
 		ipcbus_write_key(writer,"handleVisible");ipcbus_write_bool(writer,true);
 		ipcbus_write_key(writer,"backHandler");ipcbus_write_bool(writer,false);
@@ -1685,13 +1687,13 @@ static void test_fullscreen_gestures(void){
 		result.action==WM_GESTURE_BACK_COMMIT,"edge swipe commits Back");
 
 	check(wm_gesture_set_config(&state,&config)==0&&
-		wm_gesture_set_exclusions(&state,&(wm_gesture_rect){.x=0,.y=0,.width=100,.height=2400},1)==0,
+		wm_gesture_set_exclusions(&state,&(wm_gesture_rect){.x=0,.y=0,.width=100,.height=2400},1,1,1)==0,
 		"gesture exclusion accepts bounded rectangle");
 	event=gesture_event(WINDOW_EVENT_TOUCH_DOWN,1900,3,1200,1,
 		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
 	check(wm_gesture_feed(&state,&event,&result)==0&&!state.active,
 		"excluded edge touch stays with the app");
-	check(wm_gesture_set_exclusions(&state,&(wm_gesture_rect){.x=0,.y=0,.width=0,.height=1},1)<0,
+	check(wm_gesture_set_exclusions(&state,&(wm_gesture_rect){.x=0,.y=0,.width=0,.height=1},1,1,1)<0,
 		"zero-area exclusion is rejected");
 	event=gesture_event(WINDOW_EVENT_TOUCH_DOWN,2000,3,1200,1,
 		WINDOW_INPUT_SOURCE_MOUSE);
@@ -1829,6 +1831,9 @@ static void test_gesture_window_layout(void){
 	wm_test_exclusions[0]=(window_gesture_exclusion){.x=1,.y=2,.width=3,.height=4};
 	wm_test_exclusions[1]=(window_gesture_exclusion){.x=5,.y=6,.width=7,.height=8};
 	wm_test_exclusion_count=2;
+	check(wm_gesture_split_windows(&state)==0&&mock.count==0&&
+		state.gesture_extra->layout_pending==1,
+		"split gesture opens a chooser without changing app geometry");
 	check(wm_gesture_split_windows(&state)==1&&state.gesture_extra->split_ids[0]==11&&
 		state.gesture_extra->split_ids[1]==12&&mock.count==6&&
 		wm_mock_action(&mock,0,WM_TEST_SET_BORDER,11,0)&&
@@ -1847,6 +1852,9 @@ static void test_gesture_window_layout(void){
 		"repeating split restores both saved geometries");
 	memset(&mock.actions,0,sizeof(mock.actions));
 	mock.count=0;
+	check(wm_gesture_float_window(&state)==0&&mock.count==0&&
+		state.gesture_extra->layout_pending==2,
+		"float gesture opens a chooser without changing app geometry");
 	check(wm_gesture_float_window(&state)==1&&state.gesture_extra->float_id==11&&mock.count==3&&
 		wm_mock_action(&mock,0,WM_TEST_SET_BORDER,11,0)&&
 		wm_mock_resize(&mock,1,11,750,1387)&&wm_mock_move(&mock,2,11,125,281),
@@ -1869,6 +1877,18 @@ static void test_gesture_window_layout(void){
 	state.gesture_extra->float_id=0;
 	wm_test_focused_id=0;
 	check(wm_gesture_float_window(&state)==0,"float refuses when no window has focus");
+}
+
+static void test_navigation_state_revision(void){
+	wm_state state={.navigation_revision=4,.navigation_action=WM_NAV_ACTION_HOME,
+		.navigation_window=11,.navigation_immersive=false,
+		.navigation_handle_visible=true,.navigation_back_handler=false};
+	gui_window_manager_window window={.id=12,.navigation_immersive=true,
+		.navigation_handle_visible=true,.navigation_back_handler=false};
+	wm_navigation_sync_window(&state,&window);
+	check(state.navigation_revision==5&&state.navigation_action==WM_NAV_ACTION_NONE&&
+		!state.navigation_window,
+		"a focused-window navigation revision cannot replay a one-shot action");
 }
 
 int main(void){
@@ -1901,6 +1921,7 @@ int main(void){
 	test_fullscreen_gestures();
 	test_gesture_policy_and_multitouch();
 	test_gesture_window_layout();
+	test_navigation_state_revision();
 	if(failures){
 		printf("window-manager selftest: %u failure(s)\n",failures);
 		return 1;

@@ -368,6 +368,10 @@ static void test_open_create(gui_window_client*client){
 		 sizeof(configuration_path))==0&&
 		!strcmp(configuration_path,"/desktop/wm/49/windows/17"),
 		"configuration paths use the created window id rather than the client handle");
+	check(client->info.navigation_epoch!=0&&
+		client->info.navigation_mode==WINDOW_NAVIGATION_MODE_BUTTONS&&
+		(client->info.capabilities&WINDOW_WINDOW_CAPABILITY_RESIZE),
+		"window metadata publishes a nonzero epoch, navigation mode and capabilities");
 	check(gui_window_client_map(client)==0&&gui_window_client_pixels(client)==test.output.pixels&&
 		gui_window_client_mapping_size(client)==4096&&test.output.maps==1&&!test.output.buffers,
 		"window client maps the buffer its creation shared without asking again");
@@ -416,17 +420,20 @@ static void test_controls(gui_window_client*client){
 		window_gesture_exclusion valid={.x=2,.y=1,.width=6,.height=5};
 		window_gesture_exclusion invalid={.x=510,.y=4,.width=8,.height=5};
 		unsigned calls=test.output.calls;
-		check(gui_window_client_set_gesture_exclusion(client,&valid,1,1)==0&&
+		check(gui_window_client_set_gesture_exclusion(client,&valid,1,
+			client->info.gesture_exclusion_epoch,1)==0&&
 			!strcmp(test.method,"SetGestureExclusion"),
 			"an app can publish a bounded local edge-back exclusion");
 		calls=test.output.calls;
 		errno=0;
-		check(gui_window_client_set_gesture_exclusion(client,&invalid,1,1)<0&&errno==EINVAL&&
+		check(gui_window_client_set_gesture_exclusion(client,&invalid,1,
+			client->info.gesture_exclusion_epoch,1)<0&&errno==EINVAL&&
 			test.output.calls==calls,
 			"an app cannot publish an exclusion outside its window");
 		errno=0;
 		check(gui_window_client_set_gesture_exclusion(
-			client,&valid,WINDOW_GESTURE_EXCLUSION_MAX+1U,1
+			client,&valid,WINDOW_GESTURE_EXCLUSION_MAX+1U,
+			client->info.gesture_exclusion_epoch,1
 		)<0&&errno==EINVAL&&test.output.calls==calls,
 			"an app cannot exceed the exclusion rectangle limit");
 	}
@@ -518,12 +525,12 @@ static void test_manager(gui_window_client*client){
 		test.gesture_exclusions[0]=(window_gesture_exclusion){.x=1,.y=2,.width=3,.height=4};
 		test.gesture_exclusions[1]=(window_gesture_exclusion){.x=5,.y=6,.width=7,.height=8};
 		check(gui_window_client_manager_gesture_exclusion(
-			client,WINDOW_QUERY_BY_ID,0,17,7,regions,&count
+			client,WINDOW_QUERY_BY_ID,0,17,7,regions,&count,NULL,NULL
 		)==0&&count==2&&regions[1].y==6&&regions[1].width==7,
 			"manager exclusion rectangles are queried separately from window metadata");
 		count=1;errno=0;
 		check(gui_window_client_manager_gesture_exclusion(
-			client,WINDOW_QUERY_BY_ID,0,17,7,regions,&count
+			client,WINDOW_QUERY_BY_ID,0,17,7,regions,&count,NULL,NULL
 		)<0&&errno==ENOSPC&&count==2,
 			"manager exclusion query reports a short output buffer");
 	}

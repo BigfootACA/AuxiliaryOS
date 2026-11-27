@@ -48,6 +48,8 @@ typedef struct wm_gesture_result{
 	enum wm_gesture_action action;
 	uint64_t gesture;
 	uint64_t revision;
+	uint64_t exclusion_epoch;
+	uint64_t exclusion_revision;
 	uint32_t edge;
 	uint32_t slot;
 	uint32_t peer_slot;
@@ -76,7 +78,10 @@ typedef struct wm_gesture_state{
 	uint64_t next_gesture;
 	uint64_t gesture;
 	uint64_t reveal_until_ms;
+	uint64_t exclusion_epoch;
+	uint64_t exclusion_revision;
 	uint64_t recents_since_ms;
+	uint32_t exclusion_window_id;
 	int64_t recents_x;
 	int64_t recents_y;
 	bool active;
@@ -100,7 +105,8 @@ extern int wm_gesture_set_config(
 	wm_gesture_state*state,const wm_gesture_config*config
 );
 extern int wm_gesture_set_exclusions(
-	wm_gesture_state*state,const wm_gesture_rect*rects,size_t count
+	wm_gesture_state*state,const wm_gesture_rect*rects,size_t count,
+	uint64_t epoch,uint64_t revision
 );
 extern void wm_gesture_reset(wm_gesture_state*state);
 extern int wm_gesture_feed(

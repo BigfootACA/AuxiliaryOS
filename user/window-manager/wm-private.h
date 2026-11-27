@@ -134,6 +134,8 @@ typedef struct wm_gesture_extra{
 	wm_frame_geometry float_saved;
 	uint32_t float_border;
 	wm_frame_geometry float_geometry;
+	uint32_t layout_pending;
+	uint32_t layout_pending_ids[2];
 	bool back_waiting;
 	uint64_t back_wait_gesture;
 	uint64_t back_wait_revision;
@@ -323,6 +325,9 @@ struct wm_state{
 	uint64_t navigation_shown_revision;
 	uint32_t navigation_action;
 	uint32_t navigation_window;
+	uint32_t gesture_window_id;
+	uint64_t gesture_exclusion_epoch;
+	uint64_t gesture_exclusion_revision;
 	bool navigation_immersive;
 	bool navigation_handle_visible;
 	bool navigation_back_handler;

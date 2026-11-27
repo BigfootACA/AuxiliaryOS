@@ -542,6 +542,18 @@ bool window_client_queue_event_data_checked(
 		return false;
 	}
 	event.serial=++client->next_serial;
+	/* RESET is the terminal fence for a passed candidate.  It must survive a
+	 * full manager queue, otherwise the manager could consume replayed input. */
+	if(source->type==WINDOW_EVENT_GESTURE&&
+		source->gesture.kind==WINDOW_SEAT_GESTURE_RESET){
+		client->event_tail=client->event_count=0;
+		client->event_overflow=false;
+		client->events[0]=event;
+		client->event_count=1;
+		spinlock_unlock(&client->event_lock);
+		window_client_schedule_events(client);
+		return true;
+	}
 	if(client->event_count){
 		unsigned last=(client->event_tail+client->event_count-1U)%WINDOW_EVENT_QUEUE_SIZE;
 		if(window_event_should_replace(&client->events[last],&event)){
@@ -791,6 +803,8 @@ int window_client_create(
 	client->navigation_revision=1;
 	client->navigation_epoch=0;
 	client->navigation_handle_visible=true;
+	client->capabilities=WINDOW_WINDOW_CAPABILITY_RESIZE|
+		WINDOW_WINDOW_CAPABILITY_SPLIT|WINDOW_WINDOW_CAPABILITY_FLOAT;
 	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
 	/* Ids come back only after every other one was used. */
 	do client->id=++windowdev->next_client_id;

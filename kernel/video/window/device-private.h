@@ -168,6 +168,7 @@ struct window_client{
 	uint64_t gesture_exclusion_revision;
 	uint64_t gesture_exclusion_epoch;
 	uint64_t navigation_revision;
+	uint32_t capabilities;
 	uint64_t navigation_epoch;
 	uint64_t back_gesture;
 	uint64_t back_revision;

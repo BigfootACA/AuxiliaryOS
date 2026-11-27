@@ -932,6 +932,8 @@ static bool gui_window_parse_info(ipcbus_view value,void*result){
 	gui_window_info*info=result;
 	bool visible,no_input,no_keyboard_focus;
 	uint64_t schema;
+	uint64_t capabilities;
+	char mode[16];
 	ipcbus_view navigation=ipcbus_view_get(value,"Navigation");
 	ipcbus_view exclusions=ipcbus_view_get(value,"GestureExclusion");
 	info->focused=false;
@@ -954,6 +956,7 @@ static bool gui_window_parse_info(ipcbus_view value,void*result){
 		!gui_window_get_uint(value,"size",UINT64_MAX,&info->buffer_size)||
 		!gui_window_get_uint(value,"mapSize",UINT64_MAX,&info->map_size)||
 		!gui_window_get_uint(value,"generation",UINT64_MAX,&info->generation)||
+		!gui_window_get_uint(value,"capabilities",UINT32_MAX,&capabilities)||
 		!gui_window_get_uint(value,"frame",UINT64_MAX,&info->frame)||
 		!gui_window_get_bool(value,"visible",&visible)||
 		!gui_window_get_bool(value,"noInput",&no_input)||
@@ -961,12 +964,17 @@ static bool gui_window_parse_info(ipcbus_view value,void*result){
 		!gui_window_get_uint(navigation,"schema",UINT32_MAX,&schema)||schema!=1||
 		!gui_window_get_uint(navigation,"epoch",UINT64_MAX,&info->navigation_epoch)||
 		!gui_window_get_uint(navigation,"revision",UINT64_MAX,&info->navigation_revision)||
+		!gui_window_get_string(navigation,"mode",mode,sizeof(mode))||
 		!gui_window_get_bool(navigation,"immersive",&info->navigation_immersive)||
 		!gui_window_get_bool(navigation,"handleVisible",&info->navigation_handle_visible)||
 		!gui_window_get_bool(navigation,"backHandler",&info->navigation_back_handler)||
 		!gui_window_get_uint(exclusions,"schema",UINT32_MAX,&schema)||schema!=1||
 		!gui_window_get_uint(exclusions,"epoch",UINT64_MAX,&info->gesture_exclusion_epoch)||
 		!gui_window_get_uint(exclusions,"revision",UINT64_MAX,&info->gesture_exclusion_revision))return false;
+	if(!strcmp(mode,"buttons"))info->navigation_mode=WINDOW_NAVIGATION_MODE_BUTTONS;
+	else if(!strcmp(mode,"gestures"))info->navigation_mode=WINDOW_NAVIGATION_MODE_GESTURES;
+	else return false;
+	info->capabilities=(uint32_t)capabilities;
 	info->flags=(visible?WINDOW_CREATE_VISIBLE:0)|(no_input?WINDOW_CREATE_NO_INPUT:0)|
 		(no_keyboard_focus?WINDOW_CREATE_NO_KEYBOARD_FOCUS:0);
 	return true;
@@ -1907,7 +1915,7 @@ int gui_window_client_set_title(gui_window_client*client,const char*title){
 
 int gui_window_client_set_gesture_exclusion(
 	gui_window_client*client,const window_gesture_exclusion*rects,size_t count,
-	uint64_t expected_revision
+	uint64_t expected_epoch,uint64_t expected_revision
 ){
 	gui_window_info info;
 	ipcbus_writer args;
@@ -1923,6 +1931,7 @@ int gui_window_client_set_gesture_exclusion(
 	}
 	gui_window_args(client,&args);
 	gui_window_arg_int(&args,"schema",1);
+	gui_window_arg_int(&args,"expectedEpoch",(int64_t)expected_epoch);
 	gui_window_arg_int(&args,"expectedRevision",(int64_t)expected_revision);
 	ipcbus_write_key(&args,"regions");
 	ipcbus_write_blob(&args,rects,count*sizeof(*rects));
@@ -1931,12 +1940,13 @@ int gui_window_client_set_gesture_exclusion(
 
 int gui_window_client_set_navigation(
 	gui_window_client*client,bool immersive,bool handle_visible,bool back_handler,
-	uint64_t expected_revision
+	uint64_t expected_epoch,uint64_t expected_revision
 ){
 	ipcbus_writer args;
 	if(gui_window_client_require_window(client)<0)return -1;
 	gui_window_args(client,&args);
 	gui_window_arg_int(&args,"schema",1);
+	gui_window_arg_int(&args,"expectedEpoch",(int64_t)expected_epoch);
 	gui_window_arg_int(&args,"expectedRevision",(int64_t)expected_revision);
 	gui_window_arg_bool(&args,"immersive",immersive);
 	gui_window_arg_bool(&args,"handleVisible",handle_visible);
@@ -1945,12 +1955,14 @@ int gui_window_client_set_navigation(
 }
 
 int gui_window_client_complete_back(
-	gui_window_client*client,uint64_t gesture,uint64_t revision,bool consumed
+	gui_window_client*client,uint64_t expected_epoch,uint64_t gesture,
+	uint64_t revision,bool consumed
 ){
 	ipcbus_writer args;
 	if(gui_window_client_require_window(client)<0||!gesture){errno=EINVAL;return -1;}
 	gui_window_args(client,&args);
 	gui_window_arg_int(&args,"schema",1);
+	gui_window_arg_int(&args,"expectedEpoch",(int64_t)expected_epoch);
 	gui_window_arg_int(&args,"gesture",(int64_t)gesture);
 	gui_window_arg_int(&args,"revision",(int64_t)revision);
 	gui_window_arg_bool(&args,"consumed",consumed);
@@ -2196,7 +2208,8 @@ static bool gui_window_parse_manager_window(ipcbus_view value,void*result){
 	bool visible,focused,manager,opaque=false,no_input=false;
 	uint32_t activity=0;
 	uint64_t exclusion_revision,navigation_revision;
-	uint64_t schema;
+	uint64_t schema,capabilities;
+	char mode[16];
 	bool navigation_immersive,navigation_handle_visible,navigation_back_handler;
 	ipcbus_view navigation=ipcbus_view_get(value,"Navigation");
 	ipcbus_view exclusions=ipcbus_view_get(value,"GestureExclusion");
@@ -2215,6 +2228,7 @@ static bool gui_window_parse_manager_window(ipcbus_view value,void*result){
 		!gui_window_get_u32(value,"format",&window->format)||
 		!gui_window_get_u32(value,"opacity",&window->opacity)||
 		!gui_window_get_uint(value,"generation",UINT64_MAX,&window->generation)||
+		!gui_window_get_uint(value,"capabilities",UINT32_MAX,&capabilities)||
 		!gui_window_get_uint(value,"frame",UINT64_MAX,&window->frame)||
 		!gui_window_get_string(value,"title",window->title,sizeof(window->title))||
 		!gui_window_get_bool(value,"visible",&visible)||
@@ -2244,11 +2258,16 @@ static bool gui_window_parse_manager_window(ipcbus_view value,void*result){
 		!gui_window_get_uint(navigation,"schema",UINT32_MAX,&schema)||schema!=1||
 		!gui_window_get_uint(navigation,"epoch",UINT64_MAX,&window->navigation_epoch)||
 		!gui_window_get_uint(navigation,"revision",UINT64_MAX,&navigation_revision)||
+		!gui_window_get_string(navigation,"mode",mode,sizeof(mode))||
 		!gui_window_get_bool(navigation,"immersive",&navigation_immersive)||
 		!gui_window_get_bool(navigation,"handleVisible",&navigation_handle_visible)||
 		!gui_window_get_bool(navigation,"backHandler",&navigation_back_handler))return false;
 	window->gesture_exclusion_revision=exclusion_revision;
+	window->capabilities=(uint32_t)capabilities;
 	window->navigation_revision=navigation_revision;
+	if(!strcmp(mode,"buttons"))window->navigation_mode=WINDOW_NAVIGATION_MODE_BUTTONS;
+	else if(!strcmp(mode,"gestures"))window->navigation_mode=WINDOW_NAVIGATION_MODE_GESTURES;
+	else return false;
 	window->navigation_immersive=navigation_immersive;
 	window->navigation_handle_visible=navigation_handle_visible;
 	window->navigation_back_handler=navigation_back_handler;
@@ -2259,7 +2278,8 @@ static void gui_window_args_target(ipcbus_writer*args,bool by_id,uint32_t index,
 
 int gui_window_client_manager_gesture_exclusion(
 	gui_window_client*client,uint32_t flags,uint32_t index,uint32_t id,
-	uint64_t generation,window_gesture_exclusion*rects,size_t*count
+	uint64_t generation,window_gesture_exclusion*rects,size_t*count,
+	uint64_t*epoch,uint64_t*revision
 ){
 	gui_window_answer answer;
 	ipcbus_writer args;
@@ -2270,6 +2290,8 @@ int gui_window_client_manager_gesture_exclusion(
 	if(!count||flags&~WINDOW_QUERY_BY_ID||(*count&&!rects)){
 		errno=EINVAL;return -1;
 	}
+	if(epoch)*epoch=0;
+	if(revision)*revision=0;
 	capacity=*count;
 	*count=0;
 	if(!gui_window_client_is_open(client)){errno=EBADF;return -1;}
@@ -2279,6 +2301,9 @@ int gui_window_client_manager_gesture_exclusion(
 	if((r=gui_window_call_open(client,"ManagerWindow",&args,&answer))<0)return -1;
 	{
 		ipcbus_view map=ipcbus_view_get(answer.value,"GestureExclusion");
+		uint64_t value;
+		if(epoch&&gui_window_get_uint(map,"epoch",UINT64_MAX,&value))*epoch=value;
+		if(revision&&gui_window_get_uint(map,"revision",UINT64_MAX,&value))*revision=value;
 		blob=ipcbus_view_get(map,"effectiveRects");
 	}
 	data=blob.at?ipcbus_view_blob(blob,&length):NULL;

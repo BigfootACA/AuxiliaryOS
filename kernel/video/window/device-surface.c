@@ -344,11 +344,13 @@ int window_method_info(window_request*request){
 	window_reply_uint(request,"size",client->staging.buffer_size);
 	window_reply_uint(request,"mapSize",client->staging.map_size);
 	window_reply_uint(request,"generation",info.generation);
+	window_reply_uint(request,"capabilities",client->capabilities);
 	window_reply_key(request,"Navigation");
 	ipcbus_write_map_begin(&request->reply);
 	window_reply_uint(request,"schema",1);
 	window_reply_uint(request,"epoch",client->navigation_epoch);
 	window_reply_uint(request,"revision",client->navigation_revision);
+	window_reply_string(request,"mode",client->navigation_immersive?"gestures":"buttons");
 	window_reply_bool(request,"immersive",client->navigation_immersive);
 	window_reply_bool(request,"handleVisible",client->navigation_handle_visible);
 	window_reply_bool(request,"backHandler",client->navigation_back_handler);
@@ -600,11 +602,13 @@ int window_method_set_gesture_exclusion(window_request*request){
 	const void*blob=NULL;
 	size_t length=0,count;
 	uint32_t schema;
-	uint64_t expected;
+	uint64_t expected_epoch,expected;
 	int r;
 	if((r=window_client_require_owner(request)))return r;
 	if((r=window_arg_require(window_arg_u32(request,"schema",&schema)))||schema!=1)return r?:EINVAL;
 	if((r=window_arg_require(window_arg_uint(request,"expectedRevision",UINT64_MAX,&expected))))return r;
+	if((r=window_arg_require(window_arg_uint(request,"expectedEpoch",UINT64_MAX,&expected_epoch))))return r;
+	if(expected_epoch!=client->gesture_exclusion_epoch)return ESTALE;
 	if(expected!=client->gesture_exclusion_revision)return ESTALE;
 	if(!client->win)RET(ENODEV);
 	if((r=window_arg_blob(request,"regions",&blob,&length))&&r!=ENOENT)return r;
@@ -645,6 +649,7 @@ static void window_navigation_reply(window_request*request,const window_client*c
 	window_reply_uint(request,"schema",1);
 	window_reply_uint(request,"epoch",client->navigation_epoch);
 	window_reply_uint(request,"revision",client->navigation_revision);
+	window_reply_string(request,"mode",client->navigation_immersive?"gestures":"buttons");
 	window_reply_bool(request,"immersive",client->navigation_immersive);
 	window_reply_bool(request,"handleVisible",client->navigation_handle_visible);
 	window_reply_bool(request,"backHandler",client->navigation_back_handler);
@@ -654,12 +659,14 @@ static void window_navigation_reply(window_request*request,const window_client*c
 int window_method_set_navigation(window_request*request){
 	window_client*client=request->client;
 	uint32_t schema;
-	uint64_t expected;
+	uint64_t expected_epoch,expected;
 	bool immersive,handle_visible,back_handler;
 	int r;
 	if((r=window_client_require_owner(request)))return r;
 	if((r=window_arg_require(window_arg_u32(request,"schema",&schema)))||schema!=1)return r?:EINVAL;
 	if((r=window_arg_require(window_arg_uint(request,"expectedRevision",UINT64_MAX,&expected))))return r;
+	if((r=window_arg_require(window_arg_uint(request,"expectedEpoch",UINT64_MAX,&expected_epoch))))return r;
+	if(expected_epoch!=client->navigation_epoch)return ESTALE;
 	if((r=window_arg_require(window_arg_bool(request,"immersive",&immersive)))||
 		(r=window_arg_require(window_arg_bool(request,"handleVisible",&handle_visible)))||
 		(r=window_arg_require(window_arg_bool(request,"backHandler",&back_handler))))return r;
@@ -679,7 +686,7 @@ int window_method_complete_back(window_request*request){
 	window_client*client=request->client;
 	window_seat_state seat={.keyboard_focus_id=WINDOW_UAPI_ID_AUTO};
 	uint32_t schema;
-	uint64_t gesture,revision;
+	uint64_t expected_epoch,gesture,revision;
 	bool consumed;
 	window_client*manager=NULL;
 	uintn_t flags;
@@ -689,7 +696,9 @@ int window_method_complete_back(window_request*request){
 	if((r=window_arg_require(window_arg_u32(request,"schema",&schema)))||schema!=1)return r?:EINVAL;
 	if((r=window_arg_require(window_arg_uint(request,"gesture",UINT64_MAX,&gesture)))||
 		(r=window_arg_require(window_arg_uint(request,"revision",UINT64_MAX,&revision)))||
+		(r=window_arg_require(window_arg_uint(request,"expectedEpoch",UINT64_MAX,&expected_epoch)))||
 		(r=window_arg_require(window_arg_bool(request,"consumed",&consumed))))return r;
+	if(expected_epoch!=client->navigation_epoch)return ESTALE;
 	if(!client->win||!client->device->seat||
 		window_seat_get_state(client->device->seat,&seat)!=0||
 		seat.keyboard_focus_id!=client->window_id)return EPERM;

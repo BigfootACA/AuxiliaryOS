@@ -20,6 +20,8 @@
 #define WINDOW_ACCESSIBILITY_NODE_MAX UINT32_C(1024)
 #define WINDOW_ACCESSIBILITY_TEXT_MAX UINT32_C(262144)
 #define WINDOW_GESTURE_EXCLUSION_MAX 8U
+#define WINDOW_NAVIGATION_MODE_BUTTONS 0U
+#define WINDOW_NAVIGATION_MODE_GESTURES 1U
 
 typedef struct window_gesture_exclusion{
 	int64_t x;
@@ -180,6 +182,13 @@ static inline bool window_activity_accepts_input(enum window_activity_state stat
 #define WINDOW_EVENT_FRAME_LOST UINT32_C(0x00000020)
 /* A frame opportunity reports a new clock generation instead of a grant. */
 #define WINDOW_EVENT_FRAME_CLOCK_CHANGED UINT32_C(0x00000040)
+/* A retained candidate was passed to the application after the manager deadline. */
+#define WINDOW_EVENT_GESTURE_REPLAY UINT32_C(0x00000080)
+
+/* Capabilities used by the window manager's layout chooser. */
+#define WINDOW_WINDOW_CAPABILITY_RESIZE UINT32_C(0x00000001)
+#define WINDOW_WINDOW_CAPABILITY_SPLIT  UINT32_C(0x00000002)
+#define WINDOW_WINDOW_CAPABILITY_FLOAT  UINT32_C(0x00000004)
 
 #define WINDOW_MANAGER_CLAIMED UINT32_C(0x00000001)
 #define WINDOW_MANAGER_POINTER UINT32_C(0x00000002)

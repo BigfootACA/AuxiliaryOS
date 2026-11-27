@@ -514,6 +514,7 @@ int window_method_manager_window(window_request*request){
 		window_reply_uint(request,"format",window_format_value(info.config.format));
 		window_reply_uint(request,"opacity",info.config.opacity);
 		window_reply_uint(request,"generation",generation);
+		window_reply_uint(request,"capabilities",target->capabilities);
 		window_reply_uint(request,"frame",info.frame);
 		window_reply_key(request,"GestureExclusion");
 		ipcbus_write_map_begin(&request->reply);
@@ -530,6 +531,7 @@ int window_method_manager_window(window_request*request){
 		window_reply_uint(request,"schema",1);
 		window_reply_uint(request,"epoch",target->navigation_epoch);
 		window_reply_uint(request,"revision",target->navigation_revision);
+		window_reply_string(request,"mode",target->navigation_immersive?"gestures":"buttons");
 		window_reply_bool(request,"immersive",target->navigation_immersive);
 		window_reply_bool(request,"handleVisible",target->navigation_handle_visible);
 		window_reply_bool(request,"backHandler",target->navigation_back_handler);
