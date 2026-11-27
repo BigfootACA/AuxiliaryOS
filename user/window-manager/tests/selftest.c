@@ -3302,7 +3302,7 @@ static void test_handheld_pause_production_recovery(void){
 	(void)unlink(path);
 }
 
-static void test_replayed_touch_is_not_activity(void){
+static void test_replayed_touch_activity(void){
 	wm_state state={0};
 	struct window_event event={
 		.type=WINDOW_EVENT_TOUCH_DOWN,
