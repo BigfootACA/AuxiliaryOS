@@ -275,6 +275,8 @@ struct window_seat_batch{
 };
 
 extern bool window_seat_valid_locked(window_seat*seat);
+extern void window_seat_reset_absolute_dials_locked(window_seat*seat);
+extern void window_seat_reset_absolute_dials(window_seat*seat);
 extern void window_seat_axis_accumulate(
 	window_seat_axis*axis,const input_event_data*input
 );

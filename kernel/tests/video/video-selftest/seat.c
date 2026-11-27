@@ -594,6 +594,20 @@ void test_window_seat_routing(void){
 	);
 	window_seat_test_reset(routed);
 	check(
+		window_seat_set_keyboard_focus(seat,bottom)==0,
+		"switching keyboard focus requests a fresh absolute Dial baseline"
+	);
+	window_seat_test_reset(routed);
+	check(
+		window_seat_test_input(seat,second_mouse,routed,EV_ABS,ABS_RUDDER,0)==0&&
+		window_seat_test_input(seat,second_mouse,routed,EV_SYN,SYN_REPORT,0)==0&&
+		routed->count==0,
+		"the first absolute Dial sample after focus switching is not stale motion"
+	);
+	check(window_seat_set_keyboard_focus(seat,top)==0,
+		"restoring keyboard focus preserves the fresh absolute Dial baseline");
+	window_seat_test_reset(routed);
+	check(
 		window_seat_test_hid_absolute(seat,routed),
 		"an absolute HID Dial descriptor reaches the focused window as rotary steps"
 	);

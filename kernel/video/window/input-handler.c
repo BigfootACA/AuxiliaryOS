@@ -316,7 +316,9 @@ static void window_input_reassign_roles(input_dev*device,window_device*target){
 	(void)window_seat_assign_input(target->seat,device);
 }
 
-static window_device*window_input_acquire_target(input_dev*device,bool relative){
+static window_device*window_input_acquire_target(
+	input_dev*device,bool relative,bool pointer_motion
+){
 	window_device*target,*confirmed;
 	for(unsigned attempt=0;attempt<3;attempt++){
 		window_input_source*source;
@@ -337,7 +339,7 @@ static window_device*window_input_acquire_target(input_dev*device,bool relative)
 		grabbed=source->touchpad_grabbed;
 		keyboard=source->keyboard;
 		preferred=source->preferred_index;
-		if(keyboard||source->dial)index=window_input_focus_output;
+		if(!pointer_motion&&(keyboard||source->dial))index=window_input_focus_output;
 		else if(relative&&window_input_pointer_output!=WINDOW_INPUT_OUTPUT_NONE)
 			index=window_input_pointer_output;
 		else index=source->output_index;
@@ -356,8 +358,8 @@ static window_device*window_input_acquire_target(input_dev*device,bool relative)
 			source&&!source->blocked&&generation==window_input_generation&&
 			confirmed==target
 		){
-			if(relative)window_input_pointer_output=target->index;
-			if(!keyboard)source->output_index=target->index;
+			if(relative&&pointer_motion)window_input_pointer_output=target->index;
+			if(!keyboard&&pointer_motion)source->output_index=target->index;
 			window_device_release_output(confirmed);
 			confirmed=NULL;
 			spinlock_unlock_irqrestore(&window_input_lock,flags);
@@ -480,30 +482,46 @@ static void window_input_route_dropped(window_device*target,input_dev*device,con
 }
 
 static void window_input_process_relative(window_input_frame*frame){
-	window_device*target;
+	window_device*pointer_target,*dial_target=NULL;
 	window_seat_state state;
 	input_event_data motion={0};
 	int64_t dx=0,dy=0,x,y;
-	bool moved=false;
-	int r;
-	if(unlikely(!(target=window_input_acquire_target(frame->device,true))))return;
+	bool moved=false,has_pointer=false,has_dial=false;
+	for(unsigned index=0;index<frame->count;index++){
+		input_event_data*event=&frame->events[index];
+		if((event->type==EV_REL&&event->code==REL_DIAL)||
+			(event->type==EV_ABS&&event->code==ABS_RUDDER))has_dial=true;
+		else if(event->type!=EV_SYN)has_pointer=true;
+	}
+	pointer_target=has_pointer?
+		window_input_acquire_target(frame->device,true,true):NULL;
+	if(has_dial)dial_target=window_input_acquire_target(frame->device,false,false);
+	if(unlikely(!pointer_target&&!dial_target))return;
 #ifdef CONFIG_FULL_SELFTEST
 	if(window_input_test_before_route)window_input_test_before_route(frame->device);
 #endif
 	if(unlikely(mutex_lock(&window_input_dispatch_lock)!=0)){
-		window_device_release_output(target);
+		if(dial_target)window_device_release_output(dial_target);
+		if(pointer_target)window_device_release_output(pointer_target);
 		return;
 	}
 	if(frame->suppress||window_input_touchpad_grabbed(frame->device)){
 		frame->suppress=true;
 		mutex_unlock(&window_input_dispatch_lock);
-		window_device_release_output(target);
+		if(dial_target)window_device_release_output(dial_target);
+		if(pointer_target)window_device_release_output(pointer_target);
 		return;
 	}
 	if(frame->dropped){
-		window_input_route_dropped(target,frame->device,&frame->events[frame->count-1U]);
+		if(pointer_target)window_input_route_dropped(
+			pointer_target,frame->device,&frame->events[frame->count-1U]
+		);
+		if(dial_target&&dial_target!=pointer_target)window_input_route_dropped(
+			dial_target,frame->device,&frame->events[frame->count-1U]
+		);
 		mutex_unlock(&window_input_dispatch_lock);
-		window_device_release_output(target);
+		if(dial_target)window_device_release_output(dial_target);
+		if(pointer_target)window_device_release_output(pointer_target);
 		return;
 	}
 	for(unsigned index=0;index<frame->count;index++){
@@ -514,21 +532,38 @@ static void window_input_process_relative(window_input_frame*frame){
 		motion=*event;
 		moved=true;
 	}
-	if(!moved)goto replay;
-	if(window_seat_get_state(target->seat,&state)!=0)goto replay;
+	if(!moved||!pointer_target)goto replay;
+	if(window_seat_get_state(pointer_target->seat,&state)!=0)goto replay;
 	x=window_input_add_saturated(state.pointer_x,dx);
 	y=window_input_add_saturated(state.pointer_y,dy);
-	if(window_input_resolve_pointer_output(&target,frame->device,&motion,&x,&y,NULL)!=0)goto replay;
-	(void)window_seat_route_pointer_position(target->seat,x,y,frame->device,&motion,true);
+	if(window_input_resolve_pointer_output(
+		&pointer_target,frame->device,&motion,&x,&y,NULL
+	)!=0)goto replay;
+	(void)window_seat_route_pointer_position(
+		pointer_target->seat,x,y,frame->device,&motion,true
+	);
 	replay:
 	for(unsigned index=0;index<frame->count;index++){
 		input_event_data*event=&frame->events[index];
+		window_device*target;
 		if(event->type==EV_REL&&(event->code==REL_X||event->code==REL_Y))continue;
-		r=window_seat_route_input(target->seat,frame->device,event);
-		if(r==ENODEV)break;
+		if(event->type==EV_SYN&&event->code==SYN_REPORT){
+			if(pointer_target){
+				(void)window_seat_route_input(pointer_target->seat,frame->device,event);
+			}
+			if(dial_target&&dial_target!=pointer_target){
+				(void)window_seat_route_input(dial_target->seat,frame->device,event);
+			}
+			continue;
+		}
+		target=(event->type==EV_REL&&event->code==REL_DIAL)||
+			(event->type==EV_ABS&&event->code==ABS_RUDDER)?dial_target:pointer_target;
+		if(!target)continue;
+		(void)window_seat_route_input(target->seat,frame->device,event);
 	}
 	mutex_unlock(&window_input_dispatch_lock);
-	window_device_release_output(target);
+	if(dial_target)window_device_release_output(dial_target);
+	if(pointer_target)window_device_release_output(pointer_target);
 }
 
 static void window_input_process_touchpad_handoff(
@@ -564,7 +599,7 @@ static void window_input_process_frame(window_input_frame*frame){
 		window_input_process_relative(frame);
 		return;
 	}
-	if(unlikely(!(target=window_input_acquire_target(frame->device,false)))){
+	if(unlikely(!(target=window_input_acquire_target(frame->device,false,false)))){
 		static unsigned missed;
 		if(__atomic_fetch_add(&missed,1,__ATOMIC_RELAXED)<8U)
 			log_verb("window-input: drop %s frame type=%u (no output)",
@@ -760,6 +795,15 @@ static void window_input_attach(input_dev*device,void*data){
 	if(device->kind==INPUT_DEVICE_KEYBOARD)window_device_manager_keyboards_changed();
 }
 
+static void window_input_reset_absolute_dials(void){
+	size_t cursor=0;
+	window_device*windowdev;
+	while((windowdev=window_device_acquire_next_output(&cursor))){
+		window_seat_reset_absolute_dials(windowdev->seat);
+		window_device_release_output(windowdev);
+	}
+}
+
 void window_input_remove_output(window_device*windowdev){
 	uintn_t flags;
 	if(unlikely(!windowdev))return;
@@ -787,6 +831,7 @@ void window_input_remove_output(window_device*windowdev){
 void window_input_focus_changed(window_device*windowdev,bool focused){
 	window_device*current,*old=NULL;
 	unsigned old_index=WINDOW_INPUT_OUTPUT_NONE;
+	bool changed=false;
 	uintn_t flags;
 	if(unlikely(!windowdev))return;
 	current=window_device_acquire_output(windowdev->index);
@@ -800,10 +845,12 @@ void window_input_focus_changed(window_device*windowdev,bool focused){
 			old_index=window_input_focus_output;
 			window_input_focus_output=windowdev->index;
 			window_input_generation++;
+			changed=true;
 		}
 	}else if(window_input_focus_output==windowdev->index){
 		window_input_focus_output=WINDOW_INPUT_OUTPUT_NONE;
 		window_input_generation++;
+		changed=true;
 	}
 	spinlock_unlock_irqrestore(&window_input_lock,flags);
 	if(old_index!=WINDOW_INPUT_OUTPUT_NONE&&(old=window_device_acquire_output(old_index))){
@@ -813,6 +860,7 @@ void window_input_focus_changed(window_device*windowdev,bool focused){
 	}
 	if(!focused&&old_index==WINDOW_INPUT_OUTPUT_NONE)
 		window_input_unassign_output_roles(windowdev,true);
+	if(changed)window_input_reset_absolute_dials();
 	window_device_release_output(current);
 }
 

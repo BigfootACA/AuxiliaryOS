@@ -1707,6 +1707,25 @@ static void window_seat_source_reset_locked(
 	source->gesture_replay_slots=0;
 }
 
+void window_seat_reset_absolute_dials_locked(window_seat*seat){
+	for(size_t index=0;index<seat->source_capacity;index++){
+		window_seat_source*source=&seat->sources[index];
+		if(!source->used)continue;
+		source->dial_steps=0;
+		source->absolute_dial_seen=false;
+	}
+}
+
+void window_seat_reset_absolute_dials(window_seat*seat){
+	window_compositor*compositor=seat?seat->compositor:NULL;
+	uintn_t flags;
+	if(unlikely(!compositor))return;
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	if(window_seat_valid_locked(seat)&&!seat->stopping)
+		window_seat_reset_absolute_dials_locked(seat);
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+}
+
 static int window_seat_route_abs_locked(
 	window_seat*seat,window_seat_source*source,
 	const input_event_data*input,window_seat_batch*batch

@@ -182,6 +182,7 @@ void window_seat_focus_locked(
 		window_seat_gesture_reset_locked(seat,batch);
 	seat->focus_generation++;
 	if(!seat->focus_generation)seat->focus_generation++;
+	window_seat_reset_absolute_dials_locked(seat);
 	if(seat->keyboard_focus_valid){
 		input_event_data reset={.type=EV_SYN,.code=SYN_DROPPED};
 		for(size_t index=0;index<seat->source_capacity;index++){
