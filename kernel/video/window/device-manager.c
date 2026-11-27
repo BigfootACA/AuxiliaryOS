@@ -186,20 +186,20 @@ void window_device_manager_activity_ack(window_client*client,uint64_t revision,b
 	}
 }
 
-void window_device_publish_event(window_device*windowdev,uint32_t type){
-	struct window_event event={
-		.version=WINDOW_ABI_VERSION,
-		.type=type,
-		.flags=WINDOW_EVENT_GLOBAL,
-		.window_id=WINDOW_UAPI_ID_AUTO,
-	};
+void window_device_publish_event_data(window_device*windowdev,const struct window_event*source){
+	struct window_event event;
 	ipcbus_writer writer;
 	const void*data;
 	uintn_t flags;
 	size_t length;
-	if(unlikely(!windowdev||!windowdev->events))return;
+	if(unlikely(!windowdev||!windowdev->events||!source))return;
+	event=*source;
+	event.version=WINDOW_ABI_VERSION;
+	event.flags|=WINDOW_EVENT_GLOBAL;
+	event.window_id=WINDOW_UAPI_ID_AUTO;
 	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
-	event.manager.generation=windowdev->manager_generation;
+	if(event.type!=WINDOW_EVENT_COMMIT_DONE)
+		event.manager.generation=windowdev->manager_generation;
 	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
 	if(!ipcbus_kchannel_listening(windowdev->events))return;
 	ipcbus_writer_init(&writer,NULL,0);
@@ -210,6 +210,16 @@ void window_device_publish_event(window_device*windowdev,uint32_t type){
 	if(!ipcbus_writer_finish(&writer,&data,&length))
 		(void)ipcbus_kchannel_send(windowdev->events,data,length);
 	ipcbus_writer_fini(&writer);
+}
+
+void window_device_publish_event(window_device*windowdev,uint32_t type){
+	struct window_event event={
+		.version=WINDOW_ABI_VERSION,
+		.type=type,
+		.flags=WINDOW_EVENT_GLOBAL,
+		.window_id=WINDOW_UAPI_ID_AUTO,
+	};
+	window_device_publish_event_data(windowdev,&event);
 }
 
 void window_device_manager_notify(window_client*client,uint32_t type){

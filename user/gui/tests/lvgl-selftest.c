@@ -1195,6 +1195,8 @@ static __attribute__((noinline)) void test_render_paths(void){
 		window=aux_lv_window_create(&options);
 		check(window!=NULL,"create each direct/partial render path");
 		if(!window)continue;
+		check(!aux_lv_window_client(window)->eink_output->enabled,
+			"partial_flush does not enable output E-ink policy");
 		screen=aux_lv_window_screen(window);
 		display=lv_obj_get_display(screen);
 		lv_obj_set_style_bg_opa(screen,LV_OPA_TRANSP,0);

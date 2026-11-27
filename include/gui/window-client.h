@@ -49,6 +49,7 @@ typedef struct gui_window_accessibility_status gui_window_accessibility_status;
 typedef struct gui_window_accessibility_window gui_window_accessibility_window;
 typedef struct gui_window_accessibility_read gui_window_accessibility_read;
 typedef struct gui_window_client gui_window_client;
+typedef struct gui_eink_output gui_eink_output;
 
 /*
  * What a call answered: value, a MAP, is readable until the client gives
@@ -129,6 +130,13 @@ struct gui_window_caps{
 	uint32_t form_factor;
 	/* Valid with WINDOW_FEATURE_SAFE_AREA: panel geometry in native pixel coordinates. */
 	gui_safe_area safe_area;
+	/* Output policy supplied by the display driver. */
+	bool eink;
+	uint32_t refresh_hz;
+	uint32_t update_ms;
+	uint32_t partial_limit;
+	uint32_t waveform_modes;
+	int32_t temperature_millidegrees;
 };
 
 struct gui_window_info{
@@ -365,9 +373,8 @@ struct gui_window_client{
 	int probe_subscription;
 	/* The transport's list of the clients it delivers to. */
 	gui_window_client*listen_next;
-	bool eink_enabled;
-	gui_eink_policy eink_policy;
-	gui_eink_state eink_state;
+	/* Shared output policy; all clients on one output point at one object. */
+	gui_eink_output*eink_output;
 	gui_rect eink_damage;
 	bool eink_damage_valid;
 	bool eink_damage_full;
@@ -499,11 +506,15 @@ extern int gui_window_client_request_frame(
 extern int gui_window_client_cancel_frame(gui_window_client*client,uint64_t cookie);
 /* Bind the client's presentation requests to an E-ink refresh policy. */
 extern int gui_window_client_set_eink(
+    gui_window_client*client,bool enabled
+);
+/* Bind the output policy used by every window on this output. */
+extern int gui_window_client_set_output_eink(
 	gui_window_client*client,bool enabled
 );
-/* Cancel the current E-ink request while retaining completed refresh history. */
+/* Cancel the current output refresh request while retaining history. */
 extern void gui_window_client_eink_cancel(gui_window_client*client);
-/* Discard a pending E-ink request and reset its refresh state. */
+/* Discard a pending output refresh request and reset its refresh state. */
 extern void gui_window_client_eink_retire(gui_window_client*client);
 extern int gui_window_client_blit2d_fill(
 	gui_window_client*client,const gui_rect*rect,uint32_t argb,uint64_t cookie

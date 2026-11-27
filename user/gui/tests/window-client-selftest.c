@@ -487,8 +487,34 @@ static void test_controls(gui_window_client*client){
 static void test_eink_present_lifecycle(gui_window_client*client){
 	gui_rect damage={1,1,2,2};
 	uint64_t frame;
-	check(gui_window_client_set_eink(client,true)==0,
+	struct window_event event;
+	test.output.caps.eink=true;
+	test.output.eink.capable=true;
+	test.output.eink.policy.refresh_hz=1;
+	test.output.eink.policy.update_ms=120;
+	test.output.eink.policy.partial_limit=3;
+	check(gui_window_client_set_output_eink(client,true)==0,
 		"E-ink policy binds to the window client");
+	{
+		ipcbus_writer args;
+		ipcbus_writer_init(&args,NULL,0);
+		ipcbus_write_map_begin(&args);
+		ipcbus_write_key(&args,"client");ipcbus_write_int(&args,client->id);
+		ipcbus_write_key(&args,"waveform");ipcbus_write_int(&args,1);
+		errno=0;
+		check(gui_window_client_call_writer(client,"SelectWaveform",&args,NULL)<0&&errno==EACCES,
+			"ordinary window clients cannot select an output waveform");
+	}
+	{
+		ipcbus_writer args;
+		ipcbus_writer_init(&args,NULL,0);
+		ipcbus_write_map_begin(&args);
+		ipcbus_write_key(&args,"client");ipcbus_write_int(&args,client->id);
+		ipcbus_write_key(&args,"profile");ipcbus_write_int(&args,1);
+		errno=0;
+		check(gui_window_client_call_writer(client,"SetPowerProfile",&args,NULL)<0&&errno==EACCES,
+			"ordinary window clients cannot set output power policy");
+	}
 	for(unsigned update=0;update<3;update++){
 		check(gui_window_client_damage(client,&damage,100+update)==0,
 			"E-ink damage is accepted before a partial present");
@@ -497,35 +523,49 @@ static void test_eink_present_lifecycle(gui_window_client*client){
 				client->eink_damage.x==1&&client->eink_damage.y==1&&
 				client->eink_damage.width==10&&client->eink_damage.height==5,
 				"damage rectangles merge before one E-ink request");
-		check(gui_window_client_present(client,false,300+update,&frame)==0&&
-			!test.output.last_present_full&&
-			client->eink_state.partial_updates==update+1&&
-			!client->eink_state.pending&&!client->eink_damage_valid,
-			"the first three E-ink requests remain partial");
 		sleep(2);
+		errno=0;
+		check(gui_window_client_present(client,false,300+update,&frame)<0&&errno==EINPROGRESS&&
+			!test.output.last_present_full&&client->eink_output->state.pending,
+			"the first three E-ink requests submit as pending partial updates");
+		sleep(1);
+		window_fake_events(&test.output,&(struct window_event){
+			.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_COMMIT_DONE,.frame=frame,
+		},1);
+		check(gui_window_client_next_event(client,&event)==1&&event.type==WINDOW_EVENT_COMMIT_DONE&&
+			client->eink_output->state.partial_updates==update+1&&
+			!client->eink_output->state.pending&&!client->eink_damage_valid,
+			"controller completion commits each partial update");
 	}
 	check(gui_window_client_damage(client,&damage,400)==0&&
-		gui_window_client_present(client,false,401,&frame)==0&&
-		test.output.last_present_full&&client->eink_state.partial_updates==0&&
-		client->eink_state.full_updates==1,
+		sleep(2)==0&&
+		gui_window_client_present(client,false,401,&frame)<0&&errno==EINPROGRESS&&
+		test.output.last_present_full&&client->eink_output->state.pending,
 		"gui_window_client_present promotes ghosting exhaustion to full refresh");
+	sleep(2);
+	window_fake_events(&test.output,&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_COMMIT_DONE,.frame=frame,
+	},1);
+	check(gui_window_client_next_event(client,&event)==1&&
+		client->eink_output->state.partial_updates==0&&client->eink_output->state.full_updates==1,
+		"a completed full refresh clears the output ghosting budget");
 	gui_window_client_eink_retire(client);
 	gui_window_client_eink_retire(client);
 	test.output.fail_method="Present";
 	test.output.fail_errno=ETIMEDOUT;
 	check(gui_window_client_damage(client,&damage,450)==0&&
 		gui_window_client_present(client,false,451,&frame)<0&&
-		!client->eink_damage_valid&&!client->eink_state.pending&&
-		client->eink_state.partial_updates==0,
+		!client->eink_damage_valid&&!client->eink_output->state.pending&&
+		client->eink_output->state.partial_updates==0,
 		"a failed Present cancels its merged damage without counting a refresh");
 	gui_window_client_eink_cancel(client);
-	check(!client->eink_damage_valid&&client->eink_state.partial_updates==0,
+	check(!client->eink_damage_valid&&client->eink_output->state.partial_updates==0,
 		"cancelling an already retired request remains idempotent");
 	check(gui_window_client_damage(client,&damage,500)==0&&
-		gui_window_client_present(client,false,501,&frame)==0&&
+		gui_window_client_present(client,false,501,&frame)<0&&errno==EINPROGRESS&&
 		!test.output.last_present_full,
 		"retiring a request clears ghosting and pacing state without a full refresh");
-	check(gui_window_client_set_eink(client,false)==0,
+	check(gui_window_client_set_output_eink(client,false)==0,
 		"disabling E-ink retires the client policy");
 }
 
@@ -947,16 +987,16 @@ static void test_external_destroy(void){
 		gui_window_client_create(&client,&(gui_window_create_options){
 			.id=WINDOW_UAPI_ID_AUTO,.width=4,.height=4,.format=WINDOW_FORMAT_ARGB8888,.opacity=255,
 		},NULL)==0&&gui_window_client_map(&client)==0&&
-		gui_window_client_set_eink(&client,true)==0&&
+		gui_window_client_set_output_eink(&client,true)==0&&
 		gui_window_client_damage(&client,&(gui_rect){0,0,1,1},70)==0&&
-		gui_window_client_present(&client,false,71,NULL)==0&&
-		client.eink_state.partial_updates==1,
+		gui_window_client_present(&client,false,71,NULL)<0&&errno==EINPROGRESS&&
+		client.eink_output->state.pending,
 		"output removal fixture has a completed E-ink request to retire");
 	window_fake_events(&test.output,&(struct window_event){
 		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_DESTROYED,.window_id=17,
 	},1);
 	check(gui_window_client_next_event(&client,&event)==1&&event.type==WINDOW_EVENT_DESTROYED&&
-		!client.created&&client.mapping&&!client.eink_state.partial_updates&&
+		!client.created&&client.mapping&&!client.eink_output->state.partial_updates&&
 		!client.eink_damage_valid,"external destroy retires E-ink state with the mapping");
 	check(gui_window_client_close(&client)==0&&!client.mapping&&test.output.unmaps==1,
 		"close releases the mapping of an externally destroyed window");

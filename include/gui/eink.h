@@ -8,6 +8,7 @@
 
 typedef struct gui_eink_policy gui_eink_policy;
 typedef struct gui_eink_state gui_eink_state;
+typedef struct gui_eink_output gui_eink_output;
 
 #define GUI_EINK_DEFAULT_REFRESH_HZ 1U
 #define GUI_EINK_DEFAULT_PARTIAL_LIMIT 3U
@@ -23,10 +24,28 @@ struct gui_eink_policy{
 
 struct gui_eink_state{
 	uint64_t submitted,completed;
+	uint64_t pending_cookie;
 	uint64_t complete_ms,last_complete_ms;
 	uint32_t partial_updates,full_updates;
 	bool pending,pending_full;
 };
+
+/* One state machine is shared by every window submitted to an output. */
+struct gui_eink_output{
+	gui_eink_policy policy;
+	gui_eink_state state;
+	uint64_t generation;
+	void*pending_owner;
+	uint32_t waveform;
+	uint32_t power_profile;
+	int32_t temperature_millidegrees;
+	bool capable;
+	bool enabled;
+};
+
+extern int gui_eink_output_init(
+	gui_eink_output*output,uint32_t width,uint32_t height,bool capable
+);
 
 extern int gui_eink_policy_init(
 	gui_eink_policy*policy,uint32_t width,uint32_t height
@@ -41,6 +60,9 @@ extern int gui_eink_begin(
 );
 extern int gui_eink_complete(
 	const gui_eink_policy*policy,gui_eink_state*state,uint64_t now_ms
+);
+extern int gui_eink_complete_event(
+	const gui_eink_policy*policy,gui_eink_state*state,bool full,uint64_t now_ms
 );
 extern int gui_eink_note_present(
 	const gui_eink_policy*policy,gui_eink_state*state,bool full,

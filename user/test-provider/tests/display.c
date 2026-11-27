@@ -21,6 +21,19 @@ static int display_request(struct provider_test*test,const char*event,int64_t no
 	return status;
 }
 
+static int display_action(struct provider_test*test,const char*event,int64_t output,
+	int64_t value,bool owner,ipcbus_result*reply){
+	ipcbus_value*args=provider_test_args(test);
+	if(!args)return -ENOMEM;
+	ipcbus_value_set(args,"event",ipcbus_value_string(event));
+	ipcbus_value_set(args,"output",ipcbus_value_int(output));
+	ipcbus_value_set(args,"owner",ipcbus_value_bool(owner));
+	ipcbus_value_set(args,!strcmp(event,"selectWaveform")?"waveform":"profile",ipcbus_value_int(value));
+	int status=provider_test_call(test,"Inject",args,reply);
+	ipcbus_value_free(args);
+	return status;
+}
+
 int provider_display_test(int argc,char**argv){
 	struct provider_test test;
 	ipcbus_result reply={0};
@@ -40,6 +53,19 @@ int provider_display_test(int argc,char**argv){
 		provider_test_int(watch,"refreshCapHz",60),"round Watch has a bounded refresh capability");
 	provider_test_expect(&test,provider_test_bool(eink,"eink",true)&&
 		provider_test_bool(eink,"animations",false),"E-ink advertises update-only presentation");
+	memset(&reply,0,sizeof(reply));
+	status=display_action(&test,"selectWaveform",22,1,false,&reply);
+	provider_test_expect(&test,status==-EACCES,"ordinary clients cannot select an output waveform");
+	ipcbus_result_release(test.bus,&reply);
+	memset(&reply,0,sizeof(reply));
+	status=display_action(&test,"setPowerProfile",22,1,false,&reply);
+	provider_test_expect(&test,status==-EACCES,"ordinary clients cannot set output power policy");
+	ipcbus_result_release(test.bus,&reply);
+	memset(&reply,0,sizeof(reply));
+	status=display_action(&test,"selectWaveform",22,1,true,&reply);
+	eink=ipcbus_view_at(ipcbus_view_get(reply.value,"displays"),1);
+	provider_test_expect(&test,status==0&&provider_test_int(eink,"selectedWaveform",1),
+		"the output owner selects a supported waveform");
 	ipcbus_result_release(test.bus,&reply);
 	memset(&reply,0,sizeof(reply));
 	status=display_request(&test,"present",1000,11,1,false,&reply);

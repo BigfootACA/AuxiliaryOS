@@ -72,6 +72,7 @@ enum window_pixel_format{
 #define WINDOW_FEATURE_PHYSICAL_SIZE UINT32_C(0x00010000)
 #define WINDOW_FEATURE_MANAGER_CAPTURE UINT32_C(0x00020000)
 #define WINDOW_FEATURE_SAFE_AREA UINT32_C(0x00040000)
+#define WINDOW_FEATURE_EINK          UINT32_C(0x00040000)
 
 /* Firmware form-factor policy supplied by the output device tree. */
 #define WINDOW_FORM_FACTOR_UNKNOWN 0U
@@ -206,6 +207,8 @@ static inline bool window_activity_accepts_input(enum window_activity_state stat
 #define WINDOW_WINDOW_CAPABILITY_RESIZE UINT32_C(0x00000001)
 #define WINDOW_WINDOW_CAPABILITY_SPLIT  UINT32_C(0x00000002)
 #define WINDOW_WINDOW_CAPABILITY_FLOAT  UINT32_C(0x00000004)
+/* A commit requests an output-wide full refresh. */
+#define WINDOW_EVENT_COMMIT_FULL UINT32_C(0x00000080)
 
 #define WINDOW_MANAGER_CLAIMED UINT32_C(0x00000001)
 #define WINDOW_MANAGER_POINTER UINT32_C(0x00000002)

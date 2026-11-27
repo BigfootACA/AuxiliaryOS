@@ -19,6 +19,7 @@
 #include<platform.h>
 #include<sys/window.h>
 #include<kernel/core/initdata.h>
+#include<kernel/core/of.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
 #include<kernel/task/task.h>
@@ -797,6 +798,7 @@ int window_client_destroy_surface(window_client*client,bool event){
 	bool notify=false;
 	int r=0;
 	if(unlikely(!client))RET(EINVAL);
+	window_eink_cancel_client(client->device,client);
 	if(client->win){
 		if((r=window_client_activity_finish(client))!=0)return r;
 		notify=window_device_manager_snapshot_event(
@@ -1131,12 +1133,27 @@ static int window_device_attach(device*display){
 	}
 	windowdev->display=display,windowdev->index=index;
 	delayed_work_init(&windowdev->retired_reap_work,window_device_retired_reap_work);
+	windowdev->eink_capable=of_read_bool(&display->of,"eink-display");
+	windowdev->eink_refresh_hz=windowdev->eink_capable?1:60;
+	windowdev->eink_update_ms=windowdev->eink_capable?120:1;
+	windowdev->eink_partial_limit=windowdev->eink_capable?3:0;
+	windowdev->eink_temperature_millidegrees=25000;
+	windowdev->eink_generation=1;
+	{
+		uint32_t value;
+		if(!of_read_u32(&display->of,"eink-refresh-hz",&value)&&value)windowdev->eink_refresh_hz=value;
+		if(!of_read_u32(&display->of,"eink-update-ms",&value)&&value)windowdev->eink_update_ms=value;
+		if(!of_read_u32(&display->of,"eink-partial-limit",&value))windowdev->eink_partial_limit=value;
+		if(!of_read_u32(&display->of,"eink-temperature-millidegrees",&value))
+			windowdev->eink_temperature_millidegrees=value>INT32_MAX?INT32_MAX:(int32_t)value;
+	}
 	windowdev->manager_generation=1;
 	windowdev->gesture_generation=1;
 	windowdev->manager_epoch=1;
 	windowdev->accessibility_generation=1;
 	mutex_init(&windowdev->lock,"window-device");
 	mutex_init(&windowdev->endpoint_lifetime_lock,"window-endpoint-lifetime");
+	mutex_init(&windowdev->eink_lock,"window-eink");
 	window_device_clipboard_init(windowdev);
 	spinlock_init(&windowdev->clients_lock);
 	snprintf(windowdev->path,sizeof(windowdev->path),WINDOW_BUS_PREFIX "%u",index);
@@ -1147,10 +1164,13 @@ static int window_device_attach(device*display){
 	if((r=window_device_registry_publish(windowdev))!=0)goto fail_seat;
 	if((r=window_input_add_output(windowdev))!=0)goto fail_registered;
 	if((r=window_bus_register(windowdev))!=0)goto fail_registered;
+	if((r=window_eink_register(windowdev))!=0)goto fail_registered;
 	window_bus_outputs_changed();
 	dev_info(display,"serving windows at %s",windowdev->path);
 	return 0;
 	fail_registered:
+	window_eink_unregister(windowdev);
+	window_bus_unregister(windowdev);
 	window_device_registry_remove(windowdev);
 	window_input_remove_output(windowdev);
 	while(__atomic_load_n(&windowdev->input_users,__ATOMIC_ACQUIRE)){
@@ -1198,6 +1218,7 @@ static int window_device_detach(device*display){
 	/* Property destruction drains readers before this lifetime lock is taken. */
 	window_bus_unregister(windowdev);
 	if((r=mutex_lock(&windowdev->endpoint_lifetime_lock))!=0)return r;
+	window_eink_unregister(windowdev);
 	while(__atomic_load_n(&windowdev->input_users,__ATOMIC_ACQUIRE)){
 		if(sched_is_enabled())task_yield();
 		else cpu_relax();
@@ -1237,8 +1258,11 @@ static int window_device_detach(device*display){
 static void window_device_display_notify(device*display,uint32_t event){
 	window_device*windowdev=window_device_acquire_display(display);
 	if(!windowdev)return;
-	if(event&DISPLAY_NOTIFY_COMMIT_DONE)
-		window_device_publish_event(windowdev,WINDOW_EVENT_COMMIT_DONE);
+	if(event&DISPLAY_NOTIFY_COMMIT_DONE){
+		struct window_event done={.type=WINDOW_EVENT_COMMIT_DONE};
+		window_eink_commit_done(windowdev,&done);
+		window_device_publish_event_data(windowdev,&done);
+	}
 	if(event&DISPLAY_NOTIFY_FIRMWARE_RETIRED)
 		window_device_publish_event(windowdev,WINDOW_EVENT_FIRMWARE_RETIRED);
 	window_device_release_output(windowdev);

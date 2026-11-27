@@ -279,6 +279,7 @@ int window_method_caps(window_request*request){
 		WINDOW_FEATURE_BLIT2D|WINDOW_FEATURE_MANAGER_SNAPSHOT|
 		WINDOW_FEATURE_MANAGER_CAPTURE|WINDOW_FEATURE_NO_KEYBOARD_FOCUS|
 		WINDOW_FEATURE_CONFIGURE_BUFFER_EVENTS;
+	if(windowdev->eink_capable)features|=WINDOW_FEATURE_EINK;
 	uint32_t width_mm=0,height_mm=0,dpi_x=0,dpi_y=0;
 	uint32_t form_factor=WINDOW_FORM_FACTOR_UNKNOWN;
 	display_safe_area safe_area;
@@ -348,6 +349,12 @@ int window_method_caps(window_request*request){
 			window_reply_array_uint(request,safe_area.corner_radius[index]);
 		window_reply_array_end(request);
 	}
+	window_reply_bool(request,"eink",windowdev->eink_capable);
+	window_reply_uint(request,"refreshHz",windowdev->eink_refresh_hz);
+	window_reply_uint(request,"updateMs",windowdev->eink_update_ms);
+	window_reply_uint(request,"partialLimit",windowdev->eink_partial_limit);
+	window_reply_uint(request,"waveformModes",windowdev->eink_capable?3:0);
+	window_reply_int(request,"temperatureMillidegrees",windowdev->eink_temperature_millidegrees);
 	return 0;
 }
 
@@ -752,15 +759,26 @@ int window_method_present(window_request*request){
 	window_client*client=request->client;
 	window_info info;
 	uint64_t cookie=window_request_cookie(request);
+	uint64_t predicted_frame=0;
 	bool full=false;
+	bool eink_reserved=false;
 	area dirty;
 	int r;
 	if((r=window_arg_bool(request,"full",&full))&&r!=ENOENT)return r;
 	if(unlikely(!client->win))RET(ENODEV);
 	if(!client->staging.memfd)RET(EAGAIN);
+	eink_reserved=request->device->eink_capable;
+	if(eink_reserved){
+		if((r=window_client_window_info_retry(client->win,&info))!=0)return r;
+		predicted_frame=info.frame+1;
+		if((r=window_eink_present_begin(request->device,&full,cookie,client->bus,
+			client->id,predicted_frame))!=0)return r;
+		window_eink_present_submitted(request->device,predicted_frame);
+	}
 	window_client_staging_settled(client);
 	if(full){
-		if((r=window_client_window_info_retry(client->win,&info))!=0)return r;
+		if(!eink_reserved&&(r=window_client_window_info_retry(client->win,&info))!=0)
+			goto fail_eink;
 		dirty=(area){{0,0},{info.config.width,info.config.height}};
 		r=window_client_upload(client,&dirty);
 		/* Composed only now that the buffer holds the client's frame. */
@@ -777,9 +795,35 @@ int window_method_present(window_request*request){
 		if(scr&&screen_get_dirty(scr,&dirty))r=window_present(client->win,&dirty);
 		else r=window_present(client->win,NULL);
 	}
-	if(r||(r=window_client_window_info_retry(client->win,&info))!=0)return r;
+	if(r||(r=window_client_window_info_retry(client->win,&info))!=0)goto fail_eink;
 	window_client_queue_event(client,WINDOW_EVENT_FRAME,0,cookie,info.frame);
 	window_reply_uint(request,"frame",info.frame);
+	if(eink_reserved)window_eink_present_submitted(request->device,info.frame);
+	return 0;
+	fail_eink:
+	if(eink_reserved)window_eink_present_abort(request->device);
+	return r;
+}
+
+int window_method_cancel_present(window_request*request){
+	window_device*windowdev=request?request->device:NULL;
+	uint64_t cookie=window_request_cookie(request);
+	if(!windowdev||!request->client)return EACCES;
+	mutex_lock_uninterruptible(&windowdev->eink_lock);
+	if(!windowdev->eink_pending||windowdev->eink_pending_cookie!=cookie||
+		windowdev->eink_pending_bus!=request->client->bus||
+		windowdev->eink_pending_client_id!=request->client->id){
+		mutex_unlock(&windowdev->eink_lock);
+		return ENOENT;
+	}
+	windowdev->eink_pending=false;
+	windowdev->eink_pending_full=false;
+	windowdev->eink_pending_frame=0;
+	windowdev->eink_pending_cookie=0;
+	windowdev->eink_pending_bus=0;
+	windowdev->eink_pending_client_id=0;
+	windowdev->eink_pending_generation=0;
+	mutex_unlock(&windowdev->eink_lock);
 	return 0;
 }
 

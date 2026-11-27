@@ -31,9 +31,11 @@ struct gui_window_listener{
 	int bus;
 	int subscription;
 	gui_window_client*clients;
+	gui_eink_output eink;
 };
 
 static void gui_window_client_eink_retire_state(gui_window_client*client);
+static void gui_window_client_eink_cancel_state(gui_window_client*client);
 
 static gui_window_listener*gui_window_listeners;
 static const gui_window_client_ops gui_window_default_ops;
@@ -101,11 +103,18 @@ static void gui_window_bus_events(int bus,int sub,const ipcbus_message*message,v
 	(void)bus,(void)sub;
 	switch(message->type){
 	case IPCBUS_MSG_EVENT:
-		if(!ipcbus_view_int(ipcbus_view_get(message->value,"client"),&id))return;
-		events=ipcbus_view_blob(ipcbus_view_get(message->value,"events"),&length);
+		if(ipcbus_view_int(ipcbus_view_get(message->value,"client"),&id)){
+			events=ipcbus_view_blob(ipcbus_view_get(message->value,"events"),&length);
+			if(!events||length%sizeof(struct window_event))return;
+			for(gui_window_client*client=listener->clients;client;client=client->listen_next)
+				if(client->id&&client->id==id)gui_window_client_deliver(client,events,length/sizeof(struct window_event));
+			break;
+		}
+		/* Output events, including controller commit completion, are shared. */
+		events=ipcbus_view_blob(ipcbus_view_get(message->value,"event"),&length);
 		if(!events||length%sizeof(struct window_event))return;
 		for(gui_window_client*client=listener->clients;client;client=client->listen_next)
-			if(client->id&&client->id==id)gui_window_client_deliver(client,events,length/sizeof(struct window_event));
+			gui_window_client_deliver(client,events,length/sizeof(struct window_event));
 		break;
 	case IPCBUS_MSG_LOST:
 		for(gui_window_client*client=listener->clients;client;client=client->listen_next)
@@ -168,6 +177,7 @@ static int gui_window_bus_listen(void*opaque,gui_window_client*client){
 	}
 	client->listen_next=listener->clients;
 	listener->clients=client;
+	client->eink_output=&listener->eink;
 	return 0;
 }
 
@@ -185,6 +195,8 @@ static void gui_window_bus_unlisten(void*opaque,gui_window_client*client){
 					(void)ipcbus_close(listener->subscription);
 				}
 				*link=listener->next;
+				for(gui_window_client*entry=listener->clients;entry;entry=entry->listen_next)
+					entry->eink_output=NULL;
 				free(listener);
 			}
 			return;
@@ -613,9 +625,7 @@ static void gui_window_client_reset_state(gui_window_client*client){
 	client->ui_probe_valid=false;
 	client->probe_subscription=-1;
 	client->listen_next=NULL;
-	client->eink_enabled=false;
-	client->eink_policy=(gui_eink_policy){0};
-	client->eink_state=(gui_eink_state){0};
+	client->eink_output=NULL;
 	client->eink_damage=(gui_rect){0};
 	client->eink_damage_valid=false;
 	client->eink_damage_full=false;
@@ -628,24 +638,32 @@ static void gui_window_client_eink_clear_damage(gui_window_client*client){
 }
 
 static void gui_window_client_eink_retire_state(gui_window_client*client){
-	if(!client||!client->eink_enabled)return;
-	(void)gui_eink_retire(&client->eink_policy,&client->eink_state);
-	gui_window_client_eink_clear_damage(client);
+	if(!client||!client->eink_output||!client->eink_output->enabled)return;
+	/* A window can disappear while the output history remains in force. */
+	gui_window_client_eink_cancel_state(client);
 }
 
 static void gui_window_client_eink_cancel_state(gui_window_client*client){
-	if(!client||!client->eink_enabled)return;
-	(void)gui_eink_cancel(&client->eink_policy,&client->eink_state);
+	ipcbus_writer args;
+	if(!client||!client->eink_output||!client->eink_output->enabled)return;
+	if(client->eink_output->state.pending&&client->eink_output->pending_owner&&
+		client->eink_output->pending_owner!=client)return;
+	if(client->eink_output->state.pending&&client->id){
+		gui_window_args(client,&args);
+		gui_window_arg_int(&args,"cookie",
+			(int64_t)client->eink_output->state.pending_cookie);
+		(void)gui_window_call(client,"CancelPresent",&args,NULL);
+	}
+	(void)gui_eink_cancel(&client->eink_output->policy,&client->eink_output->state);
+	client->eink_output->pending_owner=NULL;
 	gui_window_client_eink_clear_damage(client);
 }
 
 static int gui_window_client_eink_reconfigure(gui_window_client*client){
-	gui_eink_policy policy;
-	if(!client->eink_enabled)return 0;
-	if(gui_eink_policy_init(&policy,client->info.width,client->info.height)<0)
-		return -1;
-	gui_window_client_eink_retire_state(client);
-	client->eink_policy=policy;
+	if(!client->eink_output||!client->eink_output->enabled)return 0;
+	/* A resize retires only the in-flight request; output ghosting history stays. */
+	gui_window_client_eink_cancel_state(client);
+	gui_window_client_eink_clear_damage(client);
 	return 0;
 }
 
@@ -653,11 +671,15 @@ static int gui_window_client_eink_merge_damage(
 	gui_window_client*client,const gui_rect*rect
 ){
 	uint64_t right,bottom,old_right,old_bottom;
-	if(!client->eink_enabled)return 0;
-	if(gui_eink_merge(&client->eink_policy,&client->eink_state)<0)return -1;
+	if(!client->eink_output||!client->eink_output->enabled)return 0;
+	if(client->eink_output->state.pending){
+		if(client->eink_output->pending_owner!=client){errno=EBUSY;return -1;}
+		gui_window_client_eink_cancel_state(client);
+	}
+	if(gui_eink_merge(&client->eink_output->policy,&client->eink_output->state)<0)return -1;
 	if(!rect){
 		client->eink_damage=(gui_rect){
-			0,0,client->eink_policy.width,client->eink_policy.height
+			0,0,client->eink_output->policy.width,client->eink_output->policy.height
 		};
 		client->eink_damage_valid=true;
 		client->eink_damage_full=true;
@@ -815,7 +837,8 @@ static bool gui_window_parse_safe_area(ipcbus_view value,gui_safe_area*area){
 
 static bool gui_window_parse_caps(ipcbus_view value,void*result){
 	gui_window_caps*caps=result;
-	if(!(gui_window_get_u32(value,"features",&caps->features)&&
+	bool eink=false;
+	bool valid=gui_window_get_u32(value,"features",&caps->features)&&
 		gui_window_get_u32(value,"output",&caps->output_index)&&
 		gui_window_get_u32(value,"formats",&caps->supported_formats)&&
 		gui_window_get_u32(value,"format",&caps->preferred_format)&&
@@ -825,11 +848,45 @@ static bool gui_window_parse_caps(ipcbus_view value,void*result){
 		gui_window_get_u32(value,"widthMm",&caps->width_mm)&&
 		gui_window_get_u32(value,"heightMm",&caps->height_mm)&&
 		gui_window_get_u32(value,"dpiX",&caps->dpi_x)&&
-		gui_window_get_u32(value,"dpiY",&caps->dpi_y)))return false;
+		gui_window_get_u32(value,"dpiY",&caps->dpi_y)&&
+		(!ipcbus_view_get(value,"eink").at||
+			ipcbus_view_bool(ipcbus_view_get(value,"eink"),&eink));
+	if(!valid)return false;
+	caps->eink=eink;
 	if(!gui_window_get_u32(value,"formFactor",&caps->form_factor))
 		caps->form_factor=WINDOW_FORM_FACTOR_UNKNOWN;
-	if(!(caps->features&WINDOW_FEATURE_SAFE_AREA))return true;
-	return gui_window_parse_safe_area(value,&caps->safe_area);
+	if((caps->features&WINDOW_FEATURE_SAFE_AREA)&&
+		!gui_window_parse_safe_area(value,&caps->safe_area))return false;
+	return (!ipcbus_view_get(value,"refreshHz").at||
+		gui_window_get_u32(value,"refreshHz",&caps->refresh_hz))&&
+		(!ipcbus_view_get(value,"updateMs").at||gui_window_get_u32(value,"updateMs",&caps->update_ms))&&
+		(!ipcbus_view_get(value,"partialLimit").at||gui_window_get_u32(value,"partialLimit",&caps->partial_limit))&&
+		(!ipcbus_view_get(value,"waveformModes").at||gui_window_get_u32(value,"waveformModes",&caps->waveform_modes))&&
+		(!ipcbus_view_get(value,"temperatureMillidegrees").at||gui_window_get_s32(value,"temperatureMillidegrees",&caps->temperature_millidegrees));
+}
+
+static int gui_window_client_read_output_policy(gui_window_client*client){
+	ipcbus_result result={0};
+	int bus;
+	bool capable=false;
+	uint32_t refresh=0,update=0,limit=0;
+	if(!client||client->ops!=&gui_window_default_ops||!client->eink_output)return 0;
+	if((bus=gui_bus())<0)return -1;
+	if(ipcbus_read_property(bus,client->path,"Capabilities",&result)<0)return -1;
+	if(result.status<0){int saved=-result.status;ipcbus_result_release(bus,&result);errno=saved;return -1;}
+	if(!ipcbus_view_bool(ipcbus_view_get(result.value,"eink"),&capable)||
+		!gui_window_get_u32(result.value,"refreshHz",&refresh)||
+		!gui_window_get_u32(result.value,"updateMs",&update)||
+		!gui_window_get_u32(result.value,"partialLimit",&limit)){
+		ipcbus_result_release(bus,&result);errno=EPROTO;return -1;
+	}
+	ipcbus_result_release(bus,&result);
+	if(!client->eink_output->policy.width&&gui_eink_output_init(client->eink_output,client->caps.width,client->caps.height,capable)<0)return -1;
+	client->eink_output->capable=capable;
+	client->eink_output->policy.refresh_hz=refresh;
+	client->eink_output->policy.update_ms=update;
+	client->eink_output->policy.partial_limit=limit;
+	return 0;
 }
 
 int gui_window_client_get_caps(gui_window_client*client,gui_window_caps*caps){
@@ -838,6 +895,13 @@ int gui_window_client_get_caps(gui_window_client*client,gui_window_caps*caps){
 	gui_window_args(client,&args);
 	if(gui_window_call_parse(client,"Caps",&args,gui_window_parse_caps,&result)<0)return -1;
 	client->caps=result,client->caps_valid=true;
+	if(gui_window_client_read_output_policy(client)<0)return -1;
+	if(client->eink_output&&!client->eink_output->policy.width){
+		if(gui_eink_output_init(client->eink_output,result.width,result.height,result.eink)<0)return -1;
+		client->eink_output->policy.refresh_hz=result.refresh_hz?:GUI_EINK_DEFAULT_REFRESH_HZ;
+		client->eink_output->policy.update_ms=result.update_ms?:GUI_EINK_DEFAULT_UPDATE_MS;
+		client->eink_output->policy.partial_limit=result.partial_limit?:GUI_EINK_DEFAULT_PARTIAL_LIMIT;
+	}
 	if(caps)*caps=result;
 	return 0;
 }
@@ -1492,7 +1556,8 @@ int gui_window_client_resize(
 	if(mapped&&gui_window_client_unmap(client)<0)return -1;
 	if(gui_window_client_get_info(client,NULL)<0)return -1;
 	if(mapped&&gui_window_client_map(client)<0)return -1;
-	if(client->eink_enabled&&gui_window_client_eink_reconfigure(client)<0)return -1;
+	if(client->eink_output&&client->eink_output->enabled&&
+		gui_window_client_eink_reconfigure(client)<0)return -1;
 	return 0;
 }
 
@@ -1601,28 +1666,42 @@ int gui_window_client_present(
 ){
 	ipcbus_writer args;
 	uint64_t presented=0;
+	uint64_t requested_frame=0;
 	bool force_full=upload_full;
 	struct timespec now;
 	if(gui_window_client_require_window(client)<0)return -1;
 	if(client->mapping_stale){errno=EAGAIN;return -1;}
-	if(client->eink_enabled){
+	if(client->eink_output&&client->eink_output->enabled){
 		clock_gettime(CLOCK_MONOTONIC,&now);
 		if(!client->eink_damage_valid){
 			client->eink_damage=(gui_rect){
-				0,0,client->eink_policy.width,client->eink_policy.height
+				0,0,client->eink_output->policy.width,client->eink_output->policy.height
 			};
 			client->eink_damage_valid=true;
 			client->eink_damage_full=true;
 		}
 		force_full|=client->eink_damage_full||
 			gui_eink_full_refresh_due(
-				&client->eink_policy,&client->eink_state
+				&client->eink_output->policy,&client->eink_output->state
 			);
-		if(gui_eink_can_present(
-			&client->eink_policy,&client->eink_state,force_full,
-			client->info.frame+1,(uint64_t)now.tv_sec*1000U+
-				(uint64_t)now.tv_nsec/1000000U
-		)<0)return -1;
+		if(force_full){
+			client->eink_damage=(gui_rect){
+				0,0,client->eink_output->policy.width,
+				client->eink_output->policy.height
+			};
+			client->eink_damage_valid=true;
+			client->eink_damage_full=true;
+		}
+		requested_frame=client->info.frame+1;
+		if(gui_eink_begin(&client->eink_output->policy,&client->eink_output->state,
+			client->eink_damage.x,client->eink_damage.y,client->eink_damage.width,
+			client->eink_damage.height,force_full,requested_frame,
+			(uint64_t)now.tv_sec*1000U+(uint64_t)now.tv_nsec/1000000U)<0){
+			gui_window_client_eink_cancel_state(client);
+			return -1;
+		}
+		client->eink_output->state.pending_cookie=cookie;
+		client->eink_output->pending_owner=client;
 	}
 	gui_window_args(client,&args);
 	if(force_full)gui_window_arg_bool(&args,"full",true);
@@ -1632,41 +1711,40 @@ int gui_window_client_present(
 		gui_window_client_eink_cancel_state(client);
 		return -1;
 	}
+	if(client->eink_output&&client->eink_output->enabled&&presented!=requested_frame){
+		gui_window_client_eink_retire_state(client);
+		errno=ESTALE;
+		return -1;
+	}
+	if(client->eink_output&&client->eink_output->enabled){
+		gui_window_client_eink_clear_damage(client);
+	}
 	if(frame)*frame=presented;
 	if(client->info_valid)client->info.frame=presented;
-	if(client->eink_enabled){
-		clock_gettime(CLOCK_MONOTONIC,&now);
-		if(gui_eink_note_present(
-			&client->eink_policy,&client->eink_state,force_full,
-			presented,(uint64_t)now.tv_sec*1000U+
-				(uint64_t)now.tv_nsec/1000000U
-		)<0){
-			int saved=errno;
-			/* The output answered, but the policy could not retire that frame. */
-			gui_window_client_eink_retire_state(client);
-			errno=saved;
-			return -1;
-		}
-		gui_window_client_eink_clear_damage(client);
+	if(client->eink_output&&client->eink_output->enabled){
+		/* Present is submitted; only the output commit event completes it. */
+		errno=EINPROGRESS;
+		return -1;
 	}
 	return 0;
 }
 
-int gui_window_client_set_eink(
+int gui_window_client_set_output_eink(
 	gui_window_client*client,bool enabled
 ){
-	gui_eink_policy policy;
 	if(!client||!gui_window_client_is_open(client)){errno=EINVAL;return -1;}
+	if(!client->eink_output){errno=ENODEV;return -1;}
+	if(enabled&&!client->eink_output->capable){errno=EOPNOTSUPP;return -1;}
 	if(!enabled){
 		gui_window_client_eink_retire_state(client);
-		client->eink_enabled=false;
+		client->eink_output->enabled=false;
 		return 0;
 	}
 	if(!client->info_valid&&gui_window_client_get_info(client,NULL)<0)return -1;
-	if(gui_eink_policy_init(&policy,client->info.width,client->info.height)<0)return -1;
+	if(!client->eink_output->policy.width&&
+		gui_eink_output_init(client->eink_output,client->info.width,client->info.height,true)<0)return -1;
 	gui_window_client_eink_retire_state(client);
-	client->eink_policy=policy;
-	client->eink_enabled=true;
+	client->eink_output->enabled=true;
 	return 0;
 }
 
@@ -1704,7 +1782,9 @@ int gui_window_client_cancel_frame(gui_window_client*client,uint64_t cookie){
 	return 0;
 }
 void gui_window_client_eink_retire(gui_window_client*client){
-	gui_window_client_eink_retire_state(client);
+	if(!client||!client->eink_output||!client->eink_output->enabled)return;
+	gui_window_client_eink_cancel_state(client);
+	(void)gui_eink_retire(&client->eink_output->policy,&client->eink_output->state);
 }
 
 void gui_window_client_eink_cancel(gui_window_client*client){
@@ -1816,6 +1896,22 @@ static int gui_window_client_apply_event(
 		}else return 0;
 	}
 	else if(event->type==WINDOW_EVENT_FRAME&&client->info_valid)client->info.frame=event->frame;
+	else if(event->type==WINDOW_EVENT_COMMIT_DONE&&client->eink_output&&
+		client->eink_output->enabled&&client->eink_output->state.pending){
+		struct timespec now;
+		clock_gettime(CLOCK_MONOTONIC,&now);
+		if(client->eink_output->pending_owner!=client)return;
+		if((event->cookie&&event->cookie!=client->eink_output->state.pending_cookie)||
+			(event->frame&&event->frame!=client->eink_output->state.submitted))
+			gui_window_client_eink_retire_state(client);
+		else if(gui_eink_complete_event(&client->eink_output->policy,
+			&client->eink_output->state,
+			(event->flags&WINDOW_EVENT_COMMIT_FULL)!=0,
+			(uint64_t)now.tv_sec*1000U+(uint64_t)now.tv_nsec/1000000U)==0)
+			client->eink_output->pending_owner=NULL;
+		if(!client->eink_output->state.pending)
+			gui_window_client_eink_clear_damage(client);
+	}
 	else if(event->type==WINDOW_EVENT_DESTROYED){
 		/* The pixels stay mapped until the client lets them go. */
 		gui_window_client_eink_retire_state(client);

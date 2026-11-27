@@ -76,9 +76,11 @@ void window_fake_init(window_fake*fake,uint32_t width,uint32_t height){
 		.height=height,
 		.preferred_format=WINDOW_FORMAT_ARGB8888,
 		.output_generation=1,
+			.eink=false,
 	};
 	fake->info.format=WINDOW_FORMAT_ARGB8888;
 	fake->ui_probe=(gui_window_ui_probe){.attachment=77,.revision=1};
+	(void)gui_eink_output_init(&fake->eink,width,height,true);
 }
 
 /* A fake never set up, zeroed as a static one is, has no buffer: descriptor 0 is not its. */
@@ -91,6 +93,10 @@ void window_fake_fini(window_fake*fake){
 }
 
 void window_fake_events(window_fake*fake,const struct window_event*events,size_t count){
+	for(size_t index=0;index<count;index++)
+		if(events[index].type==WINDOW_EVENT_COMMIT_DONE&&fake->pending_frame&&
+			(!events[index].frame||events[index].frame==fake->pending_frame))
+			fake->info.frame=fake->pending_frame,fake->pending_frame=0;
 	if(fake->listener){
 		gui_window_client_deliver(fake->listener,events,count);
 		return;
@@ -381,9 +387,14 @@ static int window_fake_handle(window_fake*fake,const char*method,ipcbus_view arg
 		ipcbus_writer*writer=gui_window_answer_begin(answer);
 		fake->presents++;
 		fake->last_present_full=window_fake_arg_bool(args,"full",&flag)&&flag;
-		fake->info.frame=fake->presents;
+		if(fake->eink.enabled)fake->pending_frame=fake->presents;
+		else fake->info.frame=fake->presents;
 		window_fake_put_int(writer,"frame",fake->presents);
 		return gui_window_answer_finish(answer);
+	}
+	if(!strcmp(method,"CancelPresent")){
+		fake->pending_frame=0;
+		return 0;
 	}
 	if(!strcmp(method,"Move")){
 		if(!window_fake_arg_int(args,"x",&x)||!window_fake_arg_int(args,"y",&y)){errno=EINVAL;return -1;}
@@ -434,6 +445,10 @@ static int window_fake_call(
 		return -1;
 	}
 	if(fake->hook&&(r=fake->hook(fake,method,view,answer))!=WINDOW_FAKE_UNHANDLED)return r;
+	if(!strcmp(method,"SelectWaveform")||!strcmp(method,"SetPowerProfile")){
+		errno=EACCES;
+		return -1;
+	}
 	return window_fake_handle(fake,method,view,answer);
 }
 
@@ -488,6 +503,7 @@ static int window_fake_listen(void*opaque,gui_window_client*client){
 	window_fake*fake=opaque;
 	if(!fake->primary_listener)fake->primary_listener=client;
 	fake->listener=client;
+	client->eink_output=&fake->eink;
 	if(fake->held_count)gui_window_client_deliver(client,fake->held,fake->held_count);
 	fake->held_count=0;
 	return 0;

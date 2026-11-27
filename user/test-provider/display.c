@@ -7,6 +7,8 @@ struct test_display{
 	uint32_t width,height,refresh_hz;
 	uint64_t submitted,completed,complete_ms,last_complete_ms;
 	unsigned partials,full_updates;
+	uint32_t waveform,power_profile;
+	int32_t temperature_millidegrees;
 	bool round,eink,pending,pending_full;
 };
 
@@ -22,6 +24,7 @@ static int display_configure(struct test_provider*provider,ipcbus_view args){
 	memset(data,0,sizeof(*data));
 	data->displays[0]=(struct test_display){.width=eink?240:480,.height=eink?240:800,.round=eink,.refresh_hz=60};
 	data->displays[1]=(struct test_display){.width=eink?800:240,.height=eink?600:240,.round=!eink,.eink=eink,.refresh_hz=eink?1:30};
+	data->displays[1].temperature_millidegrees=25000;
 	return 1;
 }
 
@@ -30,7 +33,27 @@ static int display_inject(struct test_provider*provider,ipcbus_view args){
 	struct test_display*display=NULL;
 	int64_t output,frame,width,height;
 	bool full=false;
+	bool owner=false;
 	int changed=0;
+	if(test_provider_string(args,"event","selectWaveform")||
+		test_provider_string(args,"event","setPowerProfile")){
+		if(!test_provider_integer(args,"output",0,UINT32_MAX,&output)||
+			!ipcbus_view_bool(ipcbus_view_get(args,"owner"),&owner))return -EINVAL;
+		for(size_t index=0;index<provider->output_count;index++)
+			if(provider->outputs[index]==(uint32_t)output)display=&data->displays[index];
+		if(!display||!owner)return -EACCES;
+		if(!display->eink)return -EOPNOTSUPP;
+		if(test_provider_string(args,"event","selectWaveform")){
+			int64_t value;
+			if(!test_provider_integer(args,"waveform",0,2,&value))return -EINVAL;
+			display->waveform=(uint32_t)value;
+		}else{
+			int64_t value;
+			if(!test_provider_integer(args,"profile",0,2,&value))return -EINVAL;
+			display->power_profile=(uint32_t)value;
+		}
+		return 1;
+	}
 	if(test_provider_string(args,"event","tick")){
 		for(size_t index=0;index<2;index++){
 			display=&data->displays[index];
@@ -95,6 +118,12 @@ static void display_write(struct test_provider*provider,ipcbus_writer*writer){
 		test_provider_int(writer,"partialUpdates",display->partials);
 		test_provider_int(writer,"fullUpdates",display->full_updates);
 		test_provider_bool(writer,"fullRefreshDue",display->partials>=3);
+			ipcbus_write_key(writer,"waveforms");ipcbus_write_array_begin(writer);
+			if(display->eink){ipcbus_write_int(writer,0);ipcbus_write_int(writer,1);ipcbus_write_int(writer,2);}
+			ipcbus_write_array_end(writer);
+			test_provider_int(writer,"selectedWaveform",display->waveform);
+			test_provider_int(writer,"powerProfile",display->power_profile);
+			test_provider_int(writer,"temperatureMillidegrees",display->temperature_millidegrees);
 		ipcbus_write_map_end(writer);
 	}
 	ipcbus_write_array_end(writer);

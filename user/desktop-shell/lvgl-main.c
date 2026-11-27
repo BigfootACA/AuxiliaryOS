@@ -2259,7 +2259,7 @@ static void shell_apply_wallpaper(shell_state*state,lv_obj_t*screen){
 
 static int shell_apply_eink_policy(aux_lv_window*window,bool enabled){
 	if(!window)return 0;
-	if(aux_lv_window_set_partial_flush(window,enabled)<0)return -1;
+	if(aux_lv_window_set_eink_policy(window,enabled)<0)return -1;
 	aux_lv_window_set_disable_animations(window,enabled);
 	aux_lv_window_set_present_interval(window,enabled?
 		1000U/GUI_EINK_DEFAULT_REFRESH_HZ:16U);
@@ -3078,6 +3078,7 @@ static void shell_ensure_desktop_launcher(shell_state*state){
 		.start_hidden=true,
 		.transparent=true,
 		.partial_flush=state->eink_mode,
+		.eink_policy=state->eink_mode,
 		.disable_animations=state->eink_mode,
 		.own_accessibility=true,
 		.event_observer=shell_observe_launcher_event,
@@ -4365,6 +4366,7 @@ static int shell_create_shade_window(shell_state*state){
 		.disable_cursor=true,
 		.transparent=true,
 		.partial_flush=state->eink_mode,
+		.eink_policy=state->eink_mode,
 		.disable_animations=state->eink_mode,
 		.start_hidden=true,
 	};
@@ -7645,6 +7647,7 @@ static int shell_open(shell_state*state){
 		.disable_cursor=shell_is_handheld(state),
 		.no_keyboard_focus=!shell_is_handheld(state),
 		.partial_flush=state->eink_mode,
+		.eink_policy=state->eink_mode,
 		.disable_animations=state->eink_mode,
 		/* Shown once painted, fading in: see shell_take_screen. */
 		.start_hidden=true,

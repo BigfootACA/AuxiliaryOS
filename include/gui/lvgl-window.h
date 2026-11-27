@@ -50,6 +50,7 @@ struct aux_lv_window_create{
 	bool activity;
 	bool transparent;
 	bool partial_flush;
+	bool eink_policy;
 	bool disable_animations;
 	/*
 	 * The caller publishes the window's accessibility tree itself. Otherwise
@@ -104,6 +105,7 @@ extern int aux_lv_window_present_full(aux_lv_window*window);
 extern int aux_lv_window_refresh_rect(aux_lv_window*window,const gui_rect*rect);
 extern void aux_lv_window_set_dpi(aux_lv_window*window,uint32_t dpi);
 extern int aux_lv_window_set_partial_flush(aux_lv_window*window,bool enabled);
+extern int aux_lv_window_set_eink_policy(aux_lv_window*window,bool enabled);
 extern void aux_lv_window_set_disable_animations(aux_lv_window*window,bool disabled);
 extern void aux_lv_window_become_default(aux_lv_window*window);
 extern void aux_lv_window_set_refresh(aux_lv_window*window,bool enabled);

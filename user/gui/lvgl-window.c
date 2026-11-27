@@ -130,6 +130,7 @@ struct aux_lv_window{
 	uint64_t present_timeout_log_at;
 	bool skip_flush_damage;
 	bool partial_flush;
+	bool eink_policy;
 	bool disable_animations;
 	unsigned present_interval_ms;
 	uint64_t present_at_ms;
@@ -190,7 +191,6 @@ static int aux_lv_window_scroll_focused(
 	aux_lv_window*window,int32_t dx,int32_t dy
 );
 static int aux_lv_direct_buffer(aux_lv_window*window);
-static void aux_lv_sleep_ms(int milliseconds);
 
 static uint64_t aux_lv_now_ns(void){
 	struct timespec ts;
@@ -680,7 +680,7 @@ static int aux_lv_handle_event(aux_lv_window*window,const struct window_event*ev
 			aux_lv_reconfigure(window)<0)return -1;
 		break;
 	case WINDOW_EVENT_DESTROYED:
-		gui_window_client_eink_retire(&window->client);
+		gui_window_client_eink_cancel(&window->client);
 		window->alive=false;
 		break;
 	default:break;
@@ -781,7 +781,7 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 	window->transparent=options->transparent;
 	window->disable_animations=options->disable_animations;
 	window->alive=true;
-	if(options->partial_flush&&gui_window_client_set_eink(&window->client,true)<0)
+	if(options->eink_policy&&gui_window_client_set_output_eink(&window->client,true)<0)
 		goto fail;
 	const char*profile=getenv("AUX_LV_GFX2D_PROFILE");
 	window->profile=profile&&strcmp(profile,"0");
@@ -806,6 +806,7 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 	lv_display_set_flush_cb(window->display,aux_lv_flush);
 	lv_display_set_flush_wait_cb(window->display,aux_lv_flush_wait);
 	window->partial_flush=options->partial_flush;
+	window->eink_policy=options->eink_policy;
 	if(!options->activity&&aux_lv_buffers(window)<0)goto fail;
 	lv_display_add_event_cb(window->display,aux_lv_resolution_changed,
 		LV_EVENT_RESOLUTION_CHANGED,window);
@@ -1042,10 +1043,10 @@ int aux_lv_window_present(aux_lv_window*window){
 		clock_gettime(CLOCK_MONOTONIC,&now);
 		now_ms=(uint64_t)now.tv_sec*1000U+(uint64_t)now.tv_nsec/1000000U;
 		elapsed=now_ms>=window->present_at_ms?now_ms-window->present_at_ms:0;
-		if(elapsed<window->present_interval_ms)
-			aux_lv_sleep_ms((int)(window->present_interval_ms-elapsed));
+		if(elapsed<window->present_interval_ms)return 0;
 	}
-	if(gui_window_client_present(&window->client,window->present_timeouts!=0,0,&frame)<0)
+	if(gui_window_client_present(&window->client,window->present_timeouts!=0,0,&frame)<0&&
+		errno!=EINPROGRESS)
 		return aux_lv_window_present_error(window);
 	clock_gettime(CLOCK_MONOTONIC,&now);
 	window->present_at_ms=(uint64_t)now.tv_sec*1000U+
@@ -1076,10 +1077,9 @@ int aux_lv_window_present_full(aux_lv_window*window){
 		clock_gettime(CLOCK_MONOTONIC,&now);
 		now_ms=(uint64_t)now.tv_sec*1000U+(uint64_t)now.tv_nsec/1000000U;
 		elapsed=now_ms>=window->present_at_ms?now_ms-window->present_at_ms:0;
-		if(elapsed<window->present_interval_ms)
-			aux_lv_sleep_ms((int)(window->present_interval_ms-elapsed));
+		if(elapsed<window->present_interval_ms)return 0;
 	}
-	if(gui_window_client_present(&window->client,true,0,&frame)<0)
+	if(gui_window_client_present(&window->client,true,0,&frame)<0&&errno!=EINPROGRESS)
 		return aux_lv_window_present_error(window);
 	clock_gettime(CLOCK_MONOTONIC,&now);
 	window->present_at_ms=(uint64_t)now.tv_sec*1000U+
@@ -1455,20 +1455,16 @@ void aux_lv_window_become_default(aux_lv_window*window){
 }
 
 int aux_lv_window_set_partial_flush(aux_lv_window*window,bool enabled){
-	bool previous;
 	if(!window||!window->alive){errno=EINVAL;return -1;}
 	if(window->partial_flush==enabled)return 0;
-	previous=window->partial_flush;
 	window->partial_flush=enabled;
-	if(gui_window_client_set_eink(&window->client,enabled)<0){
-		window->partial_flush=previous;
-		return -1;
-	}
-	if(aux_lv_buffers(window)<0){
-		(void)gui_window_client_set_eink(&window->client,previous);
-		window->partial_flush=previous;
-		return -1;
-	}
+	return aux_lv_buffers(window);
+}
+
+int aux_lv_window_set_eink_policy(aux_lv_window*window,bool enabled){
+	if(!window||!window->alive){errno=EINVAL;return -1;}
+	if(gui_window_client_set_output_eink(&window->client,enabled)<0)return -1;
+	window->eink_policy=enabled;
 	return 0;
 }
 
@@ -1523,14 +1519,6 @@ int aux_lv_window_dispatch(aux_lv_window*window){
 
 static int aux_lv_ms_since(const struct timespec*then,const struct timespec*now){
 	return (int)((now->tv_sec-then->tv_sec)*1000L+(now->tv_nsec-then->tv_nsec)/1000000L);
-}
-
-static void aux_lv_sleep_ms(int milliseconds){
-	struct timespec pause;
-	if(milliseconds<=0)return;
-	pause.tv_sec=milliseconds/1000;
-	pause.tv_nsec=(long)(milliseconds%1000)*1000000L;
-	(void)nanosleep(&pause,NULL);
 }
 
 static bool aux_lv_event_needs_indev_sync(uint32_t type){
@@ -1959,7 +1947,16 @@ static int aux_lv_wait_ms(const aux_lv_window*window,uint32_t next_timer,int rem
 	if(aux_lv_accessibility_pending(window->accessibility)&&wait>(int)AUX_LV_ACCESSIBILITY_PERIOD_MS)
 		wait=(int)AUX_LV_ACCESSIBILITY_PERIOD_MS;
 	if(remaining>=0&&(wait<0||wait>remaining))wait=remaining;
-	return wait==0?1:wait;
+	if(window->needs_present&&window->present_interval_ms&&window->present_at_valid){
+		struct timespec now;
+		uint64_t now_ms,elapsed;
+		clock_gettime(CLOCK_MONOTONIC,&now);
+		now_ms=(uint64_t)now.tv_sec*1000U+(uint64_t)now.tv_nsec/1000000U;
+		elapsed=now_ms>=window->present_at_ms?now_ms-window->present_at_ms:0;
+		if(elapsed<window->present_interval_ms&&wait>(int)(window->present_interval_ms-elapsed))
+			wait=(int)(window->present_interval_ms-elapsed);
+	}
+	return wait<1?1:wait;
 }
 
 static int aux_lv_request_frame(aux_lv_window*window,uint32_t next_timer){
@@ -1988,9 +1985,9 @@ static int aux_lv_request_frame(aux_lv_window*window,uint32_t next_timer){
 int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 	struct window_event event;
 	int ready;
-	struct timespec start,now,tick_at,last_present,iter_at;
+	struct timespec start,now,tick_at,iter_at;
 	int remaining=timeout_ms;
-	int dt,pace,wait_ms;
+	int dt,wait_ms;
 	uint32_t next_timer;
 	bool paused;
 	bool last_present_valid=false;
@@ -2042,23 +2039,11 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 		}
 		aux_lv_stop_animations(window);
 		clock_gettime(CLOCK_MONOTONIC,&now);
-		flush=window->needs_present;
-		if(flush&&last_present_valid){
-			pace=(int)(window->present_interval_ms?:16U)-aux_lv_ms_since(&last_present,&now);
-			if(pace>0){
-				aux_lv_sleep_ms(pace);
-				clock_gettime(CLOCK_MONOTONIC,&now);
-			}
-		}
 		if((ready=aux_lv_window_present(window))<0)return -1;
 		if(ready==AUX_LV_WINDOW_DESTROYED)return AUX_LV_WINDOW_DESTROYED;
 		if(aux_lv_present_transients(window,0)<0)return -1;
 		if(aux_lv_request_frame(window,next_timer)<0)return -1;
 		if(window->client.mapping_stale)continue;
-		if(flush){
-			clock_gettime(CLOCK_MONOTONIC,&last_present);
-			last_present_valid=true;
-		}
 		clock_gettime(CLOCK_MONOTONIC,&now);
 		dt=aux_lv_ms_since(&tick_at,&now);
 		if(!paused&&dt>0){
@@ -2092,8 +2077,6 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 		if(wait_once)return 0;
 		if(timeout_ms!=0){
 			clock_gettime(CLOCK_MONOTONIC,&now);
-			pace=8-aux_lv_ms_since(&iter_at,&now);
-			if(pace>0)aux_lv_sleep_ms(pace);
 		}
 	}
 }
@@ -2125,7 +2108,6 @@ int aux_lv_window_idle(aux_lv_window*window,int timeout_ms){
 			if(aux_lv_window_dispatch_input(window)<0)return -1;
 			if(!window->alive)return 0;
 		}else if(ready<0&&errno!=EAGAIN&&errno!=ETIMEDOUT)return -1;
-		aux_lv_sleep_ms(8);
 		if(timeout_ms>0){
 			clock_gettime(CLOCK_MONOTONIC,&now);
 			if(aux_lv_ms_since(&start,&now)>=timeout_ms)return 0;

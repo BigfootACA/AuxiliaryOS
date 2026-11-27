@@ -1013,7 +1013,7 @@ static bool wm_eink_mode(const wm_state*state){
 static void wm_apply_eink_window_policy(wm_state*state,aux_lv_window*window){
 	bool eink=wm_eink_mode(state);
 	if(!window)return;
-	if(aux_lv_window_set_partial_flush(window,eink)<0)return;
+	if(aux_lv_window_set_eink_policy(window,eink)<0)return;
 	aux_lv_window_set_disable_animations(window,eink);
 	aux_lv_window_set_present_interval(window,eink?1000U/1U:16U);
 }
@@ -1045,11 +1045,11 @@ void wm_state_apply_layout(wm_state*state){
 	wm_recompute_layout(state);
 	if(state->resize_preview_window){
 		if(wm_eink_mode(state)){
-			(void)aux_lv_window_set_partial_flush(state->resize_preview_window,true);
+				(void)aux_lv_window_set_eink_policy(state->resize_preview_window,true);
 			aux_lv_window_set_disable_animations(state->resize_preview_window,true);
 			aux_lv_window_set_present_interval(state->resize_preview_window,1000U);
 		}else{
-			(void)aux_lv_window_set_partial_flush(state->resize_preview_window,false);
+				(void)aux_lv_window_set_eink_policy(state->resize_preview_window,false);
 			aux_lv_window_set_disable_animations(state->resize_preview_window,false);
 			aux_lv_window_set_present_interval(state->resize_preview_window,16U);
 		}

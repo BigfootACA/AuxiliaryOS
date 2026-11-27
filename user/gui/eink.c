@@ -3,6 +3,20 @@
 #include<gui/eink.h>
 #include<errno.h>
 
+int gui_eink_output_init(
+	gui_eink_output*output,uint32_t width,uint32_t height,bool capable
+){
+	if(!output||gui_eink_policy_init(&output->policy,width,height)<0)return -1;
+	*output=(gui_eink_output){
+		.policy=output->policy,
+		.generation=1,
+		.capable=capable,
+		.waveform=0,
+		.temperature_millidegrees=25000,
+	};
+	return 0;
+}
+
 int gui_eink_policy_init(
 	gui_eink_policy*policy,uint32_t width,uint32_t height
 ){
@@ -100,6 +114,24 @@ int gui_eink_complete(
 	if(now_ms<state->complete_ms){errno=EAGAIN;return -1;}
 	if(now_ms<state->last_complete_ms){errno=ESTALE;return -1;}
 	state->completed=state->submitted;
+	state->pending_cookie=0;
+	state->last_complete_ms=now_ms;
+	state->pending=false;
+	if(state->pending_full)state->partial_updates=0,state->full_updates++;
+	else state->partial_updates++;
+	state->pending_full=false;
+	return 0;
+}
+
+int gui_eink_complete_event(
+	const gui_eink_policy*policy,gui_eink_state*state,bool full,uint64_t now_ms
+){
+	if(!policy||!state){errno=EINVAL;return -1;}
+	if(!state->pending){errno=ENOENT;return -1;}
+	if(now_ms<state->last_complete_ms){errno=ESTALE;return -1;}
+	state->pending_full=state->pending_full||full;
+	state->completed=state->submitted;
+	state->pending_cookie=0;
 	state->last_complete_ms=now_ms;
 	state->pending=false;
 	if(state->pending_full)state->partial_updates=0,state->full_updates++;
@@ -132,6 +164,7 @@ int gui_eink_cancel(
 ){
 	if(!policy||!state){errno=EINVAL;return -1;}
 	if(state->pending)state->submitted=state->completed;
+	state->pending_cookie=0;
 	state->complete_ms=0;
 	state->pending=false;
 	state->pending_full=false;
