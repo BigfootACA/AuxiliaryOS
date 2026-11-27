@@ -427,24 +427,29 @@ bool tmpfs_node_drop_page(page*p,bool from_cache){
 	return found;
 }
 
-void tmpfs_node_truncate(tmpfs_super*sb,tmpfs_node*n,size_t size){
-	size_t i,first;
+void tmpfs_node_truncate(tmpfs_super*sb,tmpfs_node*n,uint64_t size){
+	size_t i;
+	uint64_t first;
+	uint64_t old_size=n->size;
 	// drop every page that is now entirely past the end
-	first=round_up(size,PAGE_SIZE)/PAGE_SIZE;
-	for(i=first;i<n->page_slots;i++){
-		if(n->pages[i]){
-			if(page_ref_dec(n->pages[i])==0)free_page(n->pages[i]);
-		}else mm_file_cache_discard(n,i);
-		n->pages[i]=NULL;
-	}
-	// zero the tail of the last surviving page so a regrow reads as zeroes
-	if(size%PAGE_SIZE&&size/PAGE_SIZE<n->page_slots){
-		page*p=n->pages[size/PAGE_SIZE];
-		if(p)memzero(page_to_virt(p)+(size%PAGE_SIZE),PAGE_SIZE-(size%PAGE_SIZE));
+	if(size<=SIZE_MAX){
+		first=size/PAGE_SIZE+!!(size%PAGE_SIZE);
+		for(i=first;i<n->page_slots;i++){
+			if(n->pages[i]){
+				if(page_ref_dec(n->pages[i])==0)free_page(n->pages[i]);
+			}else mm_file_cache_discard(n,i);
+			n->pages[i]=NULL;
+		}
+		// zero the tail of the last surviving page so a regrow reads as zeroes
+		if(size%PAGE_SIZE&&(size_t)size/PAGE_SIZE<n->page_slots){
+			page*p=n->pages[(size_t)size/PAGE_SIZE];
+			if(p)memzero(page_to_virt(p)+(size%PAGE_SIZE),PAGE_SIZE-(size%PAGE_SIZE));
+		}
 	}
 	if(sb){
-		if(sb->bytes>=n->size)sb->bytes-=n->size;
-		sb->bytes+=size;
+		if(old_size<=SIZE_MAX&&sb->bytes>=(size_t)old_size)
+			sb->bytes-=(size_t)old_size;
+		if(size<=SIZE_MAX)sb->bytes+=(size_t)size;
 	}
 	n->size=size;
 }

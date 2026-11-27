@@ -80,6 +80,25 @@ int file_get_size(file*fo,size_t*size){
 	return drv->fs_get_size(fo,size);
 }
 
+int file_get_size64(file*fo,uint64_t*size){
+	fs_driver*drv;
+	size_t narrow;
+	int r;
+	if(unlikely(!fo||!size))RET(EINVAL);
+	if(fo->ops&&fo->ops->get_size64){
+		*size=0;
+		return fo->ops->get_size64(fo,size);
+	}
+	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
+	if(drv->fs_get_size64){
+		*size=0;
+		return drv->fs_get_size64(fo,size);
+	}
+	if((r=file_get_size(fo,&narrow))!=0)return r;
+	*size=narrow;
+	return 0;
+}
+
 /*
  * Timestamps are optional: a filesystem that keeps none reports zeroes, the
  * same answer stat() gave everywhere before any of them did.
@@ -104,7 +123,7 @@ int file_get_times(file*fo,file_times*times){
 
 int file_seek(file*fo,off_t off,int whence,off_t*pos){
 	int r=0;
-	size_t size=0;
+	uint64_t size=0;
 	off_t base=0,want;
 	bool locked;
 	if(unlikely(!fo||!pos))RET(EINVAL);
@@ -117,12 +136,10 @@ int file_seek(file*fo,off_t off,int whence,off_t*pos){
 			r=file_get_pos(fo,&base);
 			break;
 		case SEEK_END:
-			r=file_get_size(fo,&size);
+			r=file_get_size64(fo,&size);
 			if(r==0){
-#if WORD_SIZE==8
 				if(size>INT64_MAX)r=EOVERFLOW;
 				else
-#endif
 				base=(off_t)size;
 			}
 			break;

@@ -762,7 +762,7 @@ static int p9_write_file(
 	return r;
 }
 
-static int p9_truncate_file(file*fo,size_t size){
+static int p9_truncate_file(file*fo,uint64_t size){
 	p9_file*state=fo?fo->userdata:NULL;
 	if(unlikely(!state))RET(EBADF);
 	if(unlikely(fo->type!=FILE_NORMAL))RET(EINVAL);

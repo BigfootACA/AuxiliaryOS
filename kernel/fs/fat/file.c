@@ -373,7 +373,7 @@ out:
 	return r;
 }
 
-int fat_file_truncate(file*fo,size_t requested){
+int fat_file_truncate(file*fo,uint64_t requested){
 	fat_node*node=fat_file_node(fo);
 	fat_super*sb=fat_file_super(fo);
 	uint32_t size,old_size,old_start,written=0;

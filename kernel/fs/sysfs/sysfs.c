@@ -315,7 +315,7 @@ static int sysfs_write(
 }
 
 /* Shell redirection opens with O_TRUNC; as on Linux, an attribute has no length to cut. */
-static int sysfs_truncate(file*fo,size_t size){
+static int sysfs_truncate(file*fo,uint64_t size){
 	const sysfs_attribute*attribute;
 	int error;
 	(void)size;

@@ -330,8 +330,9 @@ extern int ext_file_read(
 extern int ext_file_write(
 	file*fo,const void*buff,size_t len,size_t*done,off_t*pos
 );
-extern int ext_file_truncate(file*fo,size_t size);
+extern int ext_file_truncate(file*fo,uint64_t size);
 extern int ext_file_get_size(file*fo,size_t*size);
+extern int ext_file_get_size64(file*fo,uint64_t*size);
 extern int ext_file_get_metadata(file*fo,file_metadata*metadata);
 extern int ext_file_check_metadata(file*fo,const file_metadata*metadata);
 extern int ext_file_set_metadata(file*fo,const file_metadata*metadata);

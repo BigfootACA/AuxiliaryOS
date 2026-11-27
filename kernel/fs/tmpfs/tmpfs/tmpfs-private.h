@@ -68,7 +68,7 @@ struct tmpfs_node{
 	unsigned active_refs;
 	bool cache_releasing;
 	bool charge_releasing;
-	size_t size;
+	uint64_t size;
 	page**pages;
 	char*target;
 	size_t page_slots;
@@ -119,7 +119,7 @@ extern void tmpfs_dir_del(tmpfs_node*dir,tmpfs_node*n);
 extern tmpfs_node*tmpfs_node_lookup(tmpfs_node*dir,const char*name);
 extern page*tmpfs_node_page(tmpfs_node*n,size_t off,bool create);
 extern bool tmpfs_node_drop_page(page*p,bool from_cache);
-extern void tmpfs_node_truncate(tmpfs_super*sb,tmpfs_node*n,size_t size);
+extern void tmpfs_node_truncate(tmpfs_super*sb,tmpfs_node*n,uint64_t size);
 extern tmpfs_super*tmpfs_file_super(file*fo);
 extern tmpfs_node*tmpfs_file_node(file*fo);
 extern int tmpfs_mount(filesystem*fs,file*root);

@@ -619,7 +619,7 @@ static int fuse_setattr(file*fo,fuse_setattr_in*in){
 	return r;
 }
 
-static int fuse_truncate(file*fo,size_t size){
+static int fuse_truncate(file*fo,uint64_t size){
 	fuse_setattr_in in={.valid=FATTR_SIZE,.size=size};
 	fuse_file*state=fo->userdata;
 	task*t=task_current();

@@ -610,7 +610,7 @@ static int proc_write(
  * Shell redirection opens with O_TRUNC. As on Linux, a writable proc file
  * has no length to cut, so the request is accepted and ignored.
  */
-static int proc_truncate(file*fo,size_t size){
+static int proc_truncate(file*fo,uint64_t size){
 	proc_node*n;
 	(void)size;
 	if(unlikely(!fo||(n=fo->userdata)==NULL))RET(EINVAL);

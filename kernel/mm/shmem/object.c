@@ -453,10 +453,11 @@ static bool shmem_same_mapping(const file*mapped,const void*data){
 	return shmem_direct_mapping(mapped,data)||shmem_view_mapping(mapped,data);
 }
 
-static int shmem_truncate(file*fo,size_t size){
+static int shmem_truncate(file*fo,uint64_t size){
 	shmem_object*object=shmem_file_object(fo);
 	size_t old;
 	if(unlikely(!object))RET(EBADF);
+	if(unlikely(size>SIZE_MAX))RET(EFBIG);
 #if WORD_SIZE==8
 	if(unlikely(size>SHMEM_SIZE_MAX))RET(EFBIG);
 #endif

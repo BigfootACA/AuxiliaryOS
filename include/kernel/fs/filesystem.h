@@ -204,12 +204,13 @@ struct file_operations{
 	int(*map_ref)(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag,struct page**ref);
 	/* A special file can install referenced user mappings directly. */
 	int(*map_user)(file*fo,struct mm_struct*mm,uintn_t address,off_t offset,size_t length,uint32_t prot,uint32_t flags);
-	int(*truncate)(file*fo,size_t size);
+	int(*truncate)(file*fo,uint64_t size);
 	int(*sync)(file*fo);
 	size_t(*direct_alignment)(file*fo);
 	int(*set_pos)(file*fo,off_t pos);
 	int(*get_pos)(file*fo,off_t*pos);
 	int(*get_size)(file*fo,size_t*size);
+	int(*get_size64)(file*fo,uint64_t*size);
 	/*
 	 * Wall-clock timestamps for stat(). A filesystem that keeps none leaves
 	 * this NULL and reports zeroes, which is what every one of them did
@@ -355,13 +356,14 @@ struct fs_driver{
 	// name of entry number index inside the folder fo, ENOENT when done
 	int(*fs_readdir)(file*fo,size_t index,char*name,size_t len,file_dirent_info*info);
 	// set the file length, growing with zeroes or discarding the tail
-	int(*fs_truncate)(file*fo,size_t size);
+	int(*fs_truncate)(file*fo,uint64_t size);
 	// optional, the core keeps a position in file.pos when these are absent
 	/* Validate a generic position without taking ownership of its storage. */
 	int(*fs_check_pos)(file*fo,off_t pos);
 	int(*fs_set_pos)(file*fo,off_t pos);
 	int(*fs_get_pos)(file*fo,off_t*pos);
 	int(*fs_get_size)(file*fo,size_t*size);
+	int(*fs_get_size64)(file*fo,uint64_t*size);
 	/* Wall-clock timestamps for stat(); NULL when the format keeps none. */
 	int(*fs_get_times)(file*fo,file_times*times);
 	/* Persistent inode metadata; check never mutates the filesystem. */
@@ -794,7 +796,7 @@ extern int file_get_acl(file*fo,int type,void*buf,size_t cap,size_t*len);
 extern int file_set_acl(file*fo,int type,const void*data,size_t len);
 
 // kernel/fs/core/ops.c: set the length of a file
-extern int file_truncate(file*fo,size_t size);
+extern int file_truncate(file*fo,uint64_t size);
 extern bool file_mapping_uncached(file*fo);
 extern bool file_mapping_external(file*fo);
 
@@ -828,6 +830,7 @@ extern int file_add_pos(file*fo,int64_t pos);
 extern int file_get_pos(file*fo,off_t*pos);
 extern int file_get_pos_snapshot(file *fo, off_t *pos);
 extern int file_get_size(file*fo,size_t*pos);
+extern int file_get_size64(file*fo,uint64_t*size);
 extern int file_get_times(file*fo,file_times*times);
 extern int file_seek(file*fo,off_t off,int whence,off_t*pos);
 

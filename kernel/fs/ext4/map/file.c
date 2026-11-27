@@ -297,7 +297,7 @@ out:
 	return r;
 }
 
-int ext_file_truncate(file*fo,size_t size){
+int ext_file_truncate(file*fo,uint64_t size){
 	ext_super*sb=ext_file_super(fo);
 	ext_node*node=ext_file_node(fo);
 	fscrypt_inode_info*key=NULL;
@@ -367,13 +367,20 @@ out:
 }
 
 int ext_file_get_size(file*fo,size_t*size){
+	uint64_t wide=0;
+	int r=ext_file_get_size64(fo,&wide);
+	if(r)return r;
+	if(wide>SIZE_MAX)RET(EOVERFLOW);
+	*size=(size_t)wide;
+	return 0;
+}
+
+int ext_file_get_size64(file*fo,uint64_t*size){
 	ext_super*sb=ext_file_super(fo);
 	ext_node*node=ext_file_node(fo);
-	int r=0;
 	if(unlikely(!fo||!size||!sb||!node))RET(EINVAL);
 	mutex_lock(&sb->lock);
-	if(unlikely(node->size>SIZE_MAX))r=EOVERFLOW;
-	else *size=(size_t)node->size;
+	*size=node->size;
 	mutex_unlock(&sb->lock);
-	return r;
+	return 0;
 }

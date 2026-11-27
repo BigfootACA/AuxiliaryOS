@@ -332,7 +332,7 @@ static int ext_statfs_cb(filesystem*fs,struct statfs*st){
 	.fs_write=ext_file_write, \
 	.fs_readdir=ext_readdir_cb, \
 	.fs_truncate=ext_file_truncate, \
-	.fs_get_size=ext_file_get_size, \
+	.fs_get_size=ext_file_get_size,.fs_get_size64=ext_file_get_size64, \
 	.fs_get_metadata=ext_file_get_metadata, \
 	.fs_check_metadata=ext_file_check_metadata, \
 	.fs_set_metadata=ext_file_set_metadata, \

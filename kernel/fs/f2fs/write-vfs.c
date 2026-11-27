@@ -229,7 +229,7 @@ int f2fs_file_rename(file*fo,file*folder,const char*name,file*target,unsigned fl
 	return f2fs_file_rename_to(fo,folder,name,flags&FILE_RENAME_NOREPLACE);
 }
 
-int f2fs_file_truncate(file*fo,size_t size){
+int f2fs_file_truncate(file*fo,uint64_t size){
 	optical_node*node;
 	f2fs_ns_store store;
 	f2fs_ns_store_ops ops={0};

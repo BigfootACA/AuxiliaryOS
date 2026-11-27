@@ -607,7 +607,7 @@ mode_t file_get_mode(file*fo){
 	return type|(fo->mode&07777);
 }
 
-int file_truncate(file*fo,size_t size){
+int file_truncate(file*fo,uint64_t size){
 	fs_driver*drv;
 	file_perm_change*change;
 	int r;

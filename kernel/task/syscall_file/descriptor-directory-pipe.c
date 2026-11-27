@@ -41,7 +41,7 @@ static intn_t sys_lseek(uintn_t fd,uintn_t off,uintn_t whence,uintn_t a3,uintn_t
 	return r==0?(intn_t)pos:-r;
 }
 
-static int truncate_file(uintn_t fd,size_t len){
+static int truncate_file(uintn_t fd,uint64_t len){
 	int r;
 	file*fo;
 	if(!(fo=fd_get((int)fd)))return EBADF;
@@ -57,7 +57,7 @@ static int truncate_file(uintn_t fd,size_t len){
 static intn_t sys_ftruncate(uintn_t fd,uintn_t len,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if((intn_t)len<0)return -EINVAL;
-	int r=truncate_file(fd,(size_t)len);
+	int r=truncate_file(fd,(uint64_t)len);
 	return r==0?0:-r;
 }
 
@@ -79,7 +79,8 @@ static intn_t sys_ftruncate64(
 	uint64_t length=((uint64_t)high<<32)|low;
 	int r;
 	(void)pad;(void)a4;(void)a5;
-	r=truncate_file(fd,(size_t)length);
+	if(length>INT64_MAX)return -EINVAL;
+	r=truncate_file(fd,length);
 	return r==0?0:-r;
 }
 #endif

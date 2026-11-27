@@ -124,7 +124,7 @@ static bool same_tmpfs_mapping(const file*mapped,const void*data){
 	return mapped&&source&&mapped->fs==source->fs&&mapped->userdata==source->userdata;
 }
 
-static int tmpfs_truncate(file*fo,size_t size){
+static int tmpfs_truncate(file*fo,uint64_t size){
 	tmpfs_node*n;
 	tmpfs_super*sb=tmpfs_file_super(fo);
 	if(unlikely(!fo))RET(EINVAL);
@@ -132,8 +132,9 @@ static int tmpfs_truncate(file*fo,size_t size){
 	if(unlikely(!sb||!(n=tmpfs_file_node(fo))))RET(EBADF);
 	if(unlikely(n->type!=FILE_NORMAL))RET(EISDIR);
 	spinlock_lock(&sb->lock);
-	size_t old_size=n->size;
-	if(size>old_size&&size-old_size>sb->size_limit-sb->bytes){
+	uint64_t old_size=n->size;
+	if(size>old_size&&size<=SIZE_MAX&&
+		size-old_size>sb->size_limit-sb->bytes){
 		spinlock_unlock(&sb->lock);
 		RET(ENOSPC);
 	}
@@ -157,6 +158,15 @@ static int tmpfs_get_times(file*fo,file_times*times){
 }
 
 static int tmpfs_get_size(file*fo,size_t*size){
+	tmpfs_node*n;
+	if(unlikely(!fo||!size))RET(EINVAL);
+	if(unlikely(!(n=tmpfs_file_node(fo))))RET(EBADF);
+	if(unlikely(n->size>SIZE_MAX))RET(EOVERFLOW);
+	*size=(size_t)n->size;
+	return 0;
+}
+
+static int tmpfs_get_size64(file*fo,uint64_t*size){
 	tmpfs_node*n;
 	if(unlikely(!fo||!size))RET(EINVAL);
 	if(unlikely(!(n=tmpfs_file_node(fo))))RET(EBADF);
@@ -501,7 +511,7 @@ static fs_driver tmpfs_driver={
 	.fs_remove=tmpfs_remove,
 	.fs_move=tmpfs_move,
 	.fs_rename=tmpfs_rename,
-	.fs_get_size=tmpfs_get_size,
+	.fs_get_size=tmpfs_get_size,.fs_get_size64=tmpfs_get_size64,
 	.fs_get_times=tmpfs_get_times,
 	.fs_get_metadata=tmpfs_get_metadata,
 	.fs_set_metadata=tmpfs_set_metadata,
@@ -539,7 +549,7 @@ static fs_driver devtmpfs_driver={
 	.fs_remove=tmpfs_remove,
 	.fs_move=tmpfs_move,
 	.fs_rename=tmpfs_rename,
-	.fs_get_size=tmpfs_get_size,
+	.fs_get_size=tmpfs_get_size,.fs_get_size64=tmpfs_get_size64,
 	.fs_get_times=tmpfs_get_times,
 	.fs_map=tmpfs_map,
 	.fs_map_ref=tmpfs_map_ref,

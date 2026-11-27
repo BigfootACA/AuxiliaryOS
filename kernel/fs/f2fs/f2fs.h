@@ -277,7 +277,7 @@ extern int f2fs_file_link(file*source,file*parent,const char*name);
 extern int f2fs_file_get_nlink(file*fo,unsigned*links);
 extern int f2fs_file_move(file*fo,file*folder);
 extern int f2fs_file_rename(file*fo,file*folder,const char*name,file*target,unsigned flags);
-extern int f2fs_file_truncate(file*fo,size_t size);
+extern int f2fs_file_truncate(file*fo,uint64_t size);
 extern int f2fs_file_readlink(file*fo,char*target,size_t capacity,size_t*used);
 extern int f2fs_file_read(file*fo,void*data,size_t len,size_t*done,off_t*pos);
 extern int f2fs_file_write(file*fo,const void*data,size_t len,size_t*done,off_t*pos);

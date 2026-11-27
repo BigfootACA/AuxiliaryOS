@@ -263,7 +263,7 @@ extern int fat_file_read_cached(
 extern int fat_file_write(
 	file*fo,const void*buff,size_t len,size_t*done,off_t*pos
 );
-extern int fat_file_truncate(file*fo,size_t size);
+extern int fat_file_truncate(file*fo,uint64_t size);
 extern int fat_file_get_size(file*fo,size_t*size);
 extern int fat_file_get_metadata(file*fo,file_metadata*metadata);
 extern int fat_file_get_short_name(file*fo,uint8_t out[11]);

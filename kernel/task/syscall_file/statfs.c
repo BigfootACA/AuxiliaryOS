@@ -20,13 +20,13 @@
 int syscall_file_stat(file*fo,struct stat*status){
 	file_times times;
 	file_perm perm;
-	size_t size=0;
+	uint64_t size=0;
 	int r;
 	if(unlikely(!fo||!status))RET(EINVAL);
 	if((r=security_inode_getattr(fo)))return r;
 	memzero(status,sizeof(*status));
 	if((r=file_get_perm(fo,&perm)))return r;
-	if((fo->type==FILE_NORMAL||fo->type==FILE_SYMLINK)&&file_get_size(fo,&size)!=0)size=0;
+	if((fo->type==FILE_NORMAL||fo->type==FILE_SYMLINK)&&file_get_size64(fo,&size)!=0)size=0;
 	/* A filesystem that keeps no timestamps still reports zeroes. */
 	if(file_get_times(fo,&times)==0){
 		status->st_atime=times.access;

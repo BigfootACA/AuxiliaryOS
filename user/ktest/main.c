@@ -4550,9 +4550,17 @@ static void test_mbsnrtowcs(void){
 static void test_wide_offsets(void){
 #if WORD_SIZE==4
 	const off_t huge=((off_t)1<<32)+7;
+	const off_t last=((off_t)1<<32)-1;
+	struct stat status;
+	char marker='x',low_marker='l',value=0;
+	ssize_t low_read;
 	int fd=open("/tmp/ktest-wide-offset",O_CREAT|O_TRUNC|O_RDWR,0600);
 	check(fd>=0,"open a file for wide offset ABI checks");
 	if(fd>=0){
+		check(lseek(fd,7,SEEK_SET)==7,
+			"32-bit low-offset marker seeks successfully");
+		check(write(fd,&low_marker,1)==1,
+			"32-bit low-offset marker is written");
 		check(lseek(fd,huge,SEEK_SET)==huge,
 			"32-bit lseek preserves the high offset word");
 		check(lseek(fd,0,SEEK_CUR)==huge,
@@ -4560,6 +4568,20 @@ static void test_wide_offsets(void){
 		errno=0;
 		check(ftruncate(fd,huge)==0,
 			"32-bit ftruncate accepts a 64-bit length");
+		check(fstat(fd,&status)==0&&status.st_size==huge,
+			"32-bit ftruncate preserves the full 64-bit length");
+		check(lseek(fd,0,SEEK_END)==huge,
+			"32-bit lseek SEEK_END reports the full truncated length");
+		check(ftruncate(fd,last)==0,
+			"32-bit truncation to SIZE_MAX succeeds");
+		check(lseek(fd,7,SEEK_SET)==7,
+			"32-bit low-offset marker remains addressable");
+		low_read=read(fd,&value,1);
+		check(low_read==1&&value==low_marker,
+			"truncating a wide file to SIZE_MAX retains low-page data");
+		errno=0;
+		check(ftruncate(fd,-1)<0&&errno==EINVAL,
+			"32-bit ftruncate rejects a negative length");
 		close(fd);
 	}
 	unlink("/tmp/ktest-wide-offset");
