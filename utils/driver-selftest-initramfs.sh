@@ -39,7 +39,8 @@ for fixture in "${fixtures[@]}";do
 done
 media_probe="$BUILD_DIR/tests/linux-static/media-buffers-probe"
 cd "$TOPDIR"
-env -u QEMU_CPU make O="$BUILD_DIR" ARCH=arm64 -j8 "${targets[@]}" "$media_probe"
+env -u QEMU_CPU make O="$BUILD_DIR" ARCH=arm64 TEST_FIXTURES=1 TEST_PROVIDERS=1 \
+	-j8 "$BUILD_DIR/kifs.manifest" "${targets[@]}" "$media_probe"
 env -u QEMU_CPU O="$BUILD_DIR" bash utils/build-efi-hello-world.sh
 source_status_after="$(git -C "$TOPDIR" status --porcelain=v1 --ignored \
 	--untracked-files=all -- . ':(exclude)agents')"
@@ -55,9 +56,19 @@ if [ -n "$(git -C "$TOPDIR" status --porcelain=v1 --untracked-files=all \
 	git -C "$TOPDIR" status --short --untracked-files=all -- . ':(exclude)agents'
 	exit 1
 fi
+if [ -d "$root" ];then
+	find "$root" -type d -exec chmod u+rwx {} +
+	find "$root" -type f -exec chmod u+rw {} +
+fi
 rm -rf -- "${root:?}"
 mkdir -p "$root"
 (cd "$root" && cpio -idmu --quiet <"$BUILD_DIR/test-initramfs.cpio")
+find "$root" -type d -exec chmod u+rwx {} +
+find "$root" -type f -exec chmod u+rw {} +
+# KIFS creates writable-root aliases for immutable files. Remove any regular
+# overlay at those paths so the aliases remain the selected image identity.
+python3 "$TOPDIR/utils/test-driver-initramfs.py" --strip-tree \
+	"$root" "$BUILD_DIR/kifs.manifest"
 mkdir -p "$root/efi"
 cp "${targets[@]}" "$root/efi/"
 cp "$BUILD_DIR/edk2-hello/RELEASE_GCC5/AARCH64/HelloWorld.efi" "$root/efi/"
@@ -99,6 +110,8 @@ pack(){
 	(cd "$root" && find . -mindepth 1 | sort | cpio --create --quiet --owner=0:0 --format=newc) >"$1"
 }
 pack "$output"
+python3 "$TOPDIR/utils/test-driver-initramfs.py" \
+	"$output" "$BUILD_DIR/kifs.manifest"
 # The disk images are large and unpack into RAM; only the vdisk boot gets them.
 rm -f -- "${output%.cpio}.vdisk.cpio"
 if [ "${VDISK_FIXTURES:-0}" = 1 ];then
