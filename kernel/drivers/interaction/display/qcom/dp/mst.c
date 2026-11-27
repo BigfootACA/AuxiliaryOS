@@ -24,12 +24,13 @@ int qcom_dp_mst_port_power(qcom_dp *dp, uint8_t port, bool enabled)
 
 	if (!dp || port > 15)
 		return EINVAL;
+	if (enabled)
+		/* A sent power-up with no reply leaves the PHY state ambiguous. */
+		dp->mst_powered_ports |= BIT(port);
 	error = display_dp_mst_port_power(&dp->mst, port, enabled);
 	if (error)
 		return error;
-	if (enabled)
-		dp->mst_powered_ports |= BIT(port);
-	else
+	if (!enabled)
 		dp->mst_powered_ports &= ~BIT(port);
 	return 0;
 }

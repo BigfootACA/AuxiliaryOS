@@ -1233,7 +1233,7 @@ static int mst_port_selftest(void)
 	static const struct {
 		uint8_t requested, selected;
 		bool unplugged, valid_edid, no_mst_cap, mode_on_second;
-		bool reject_powerdown, retry_shutdown;
+		bool reject_powerdown, retry_shutdown, ambiguous_powerup;
 	} cases[] = {
 		{ .selected = 1, .valid_edid = true },
 		{ .selected = 1, .valid_edid = true, .no_mst_cap = true },
@@ -1243,6 +1243,7 @@ static int mst_port_selftest(void)
 		  .reject_powerdown = true },
 		{ .selected = 1, .valid_edid = true, .reject_powerdown = true,
 		  .retry_shutdown = true },
+		{ .selected = 1, .valid_edid = true, .ambiguous_powerup = true },
 		{ .requested = 3, .valid_edid = true },
 		{ .requested = 1, .unplugged = true, .valid_edid = true },
 		{ .requested = 2 },
@@ -1257,7 +1258,8 @@ static int mst_port_selftest(void)
 		goto out;
 	}
 	for (unsigned int i = 0; i < ARRAY_SIZE(cases); i++) {
-		bool read_edid = cases[i].selected || !cases[i].valid_edid;
+		bool read_edid = (cases[i].selected || !cases[i].valid_edid) &&
+			!cases[i].ambiguous_powerup;
 		unsigned int attempts = read_edid;
 
 		if (cases[i].mode_on_second ||
@@ -1274,7 +1276,9 @@ static int mst_port_selftest(void)
 		fixture->valid_edid = cases[i].valid_edid;
 		fixture->no_mst_cap = cases[i].no_mst_cap;
 		fixture->mode_port = cases[i].mode_on_second ? 2 : 0;
-		fixture->power_down_naks = cases[i].reject_powerdown;
+		fixture->service_timeouts = cases[i].ambiguous_powerup;
+		fixture->power_down_naks = cases[i].reject_powerdown +
+			(cases[i].ambiguous_powerup ? 2 : 0);
 		fixture->unplug_first = cases[i].unplugged;
 		fixture->aux = (display_dp_aux) {
 			.dev = &fixture->dev, .name = "mst-port-fixture",
@@ -1300,14 +1304,29 @@ static int mst_port_selftest(void)
 			selected = !error && dp->mst_port == cases[i].selected;
 		check(selected,
 		      "probe the requested terminal without selecting another port");
-		check(fixture->reads == attempts && fixture->edid_port == expected_port,
-		      "read EDID only from the admitted terminal");
-		check(fixture->power_ups == attempts &&
-		      fixture->powered_port == expected_port &&
-		      fixture->power_downs == attempts - !!cases[i].selected,
-		      "retain selected PHY power or roll back invalid EDID");
+		if (cases[i].ambiguous_powerup) {
+			check(error == ENODEV && fixture->reads == 0 && fixture->power_ups == 1 &&
+			      fixture->power_downs == 1 && fixture->powered_ports &&
+			      dp->mst_powered_ports,
+			      "retain cleanup after an ambiguous power-up failure");
+		} else {
+			check(fixture->reads == attempts && fixture->edid_port == expected_port,
+			      "read EDID only from the admitted terminal");
+			check(fixture->power_ups == attempts &&
+			      fixture->powered_port == expected_port &&
+			      fixture->power_downs == attempts - !!cases[i].selected,
+			      "retain selected PHY power or roll back invalid EDID");
+		}
 		error = qcom_dp_mst_shutdown(dp);
-		if (cases[i].retry_shutdown) {
+		if (cases[i].ambiguous_powerup) {
+			check(error == EREMOTEIO && fixture->powered_ports &&
+			      dp->mst_powered_ports,
+			      "retain ambiguous cleanup after a power-down NAK");
+			error = qcom_dp_mst_shutdown(dp);
+			check(!error && !fixture->powered_ports &&
+			      !dp->mst_powered_ports,
+			      "finish ambiguous cleanup on the second shutdown");
+		} else if (cases[i].retry_shutdown) {
 			check(error == EREMOTEIO && fixture->powered_ports &&
 			      dp->mst_powered_ports,
 			      "retain a selected port after a power-down NAK");
