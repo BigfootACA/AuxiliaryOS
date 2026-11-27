@@ -20,6 +20,13 @@
 #define AUX_MEDIA_GST_ELEMENT_SINK 0x02U
 #define AUX_MEDIA_GST_SOURCE_CONTINUE 0x01U
 #define AUX_MEDIA_GST_CAPS_INDEPENDENT_MAX 0x01U
+#define AUX_MEDIA_GST_SOURCE_TOKEN_MAP 16U
+
+typedef struct aux_media_gst_token_map{
+	uint64_t token,public_user_data;
+	uint8_t kind;
+	bool used;
+}aux_media_gst_token_map;
 
 typedef struct aux_media_gst_caps{
 	uint32_t struct_size;
@@ -72,10 +79,21 @@ typedef struct aux_media_gst_source{
 	uint32_t width,height;
 	uint32_t generation;
 	uint16_t bitstream_slot,frame_slot;
+	uint16_t staging_slot;
 	uint64_t bitstream_size,frame_size;
-	uint64_t frame_user_data;
+	uint64_t frame_user_data,frame_token,decode_token,decode_user_data;
+	uint32_t token_sequence;
+	int bitstream_fd,staging_fd;
+	void*bitstream_map,*staging_map;
+	int staging_fd_alt;
+	void*staging_map_alt;
+	aux_media_gst_token_map tokens[AUX_MEDIA_GST_SOURCE_TOKEN_MAP];
 	bool opened,configured,bitstream_registered,frame_registered,frame_armed;
+	bool staging_registered,decode_armed;
+	bool staging_alt_registered,decode_armed_alt;
 	bool bitstream_release_pending,frame_release_pending;
+	uint16_t staging_slot_alt;
+	uint64_t decode_token_alt;
 }aux_media_gst_source;
 
 typedef struct aux_media_gst_sink{
@@ -83,10 +101,13 @@ typedef struct aux_media_gst_sink{
 	uint32_t width,height;
 	uint32_t generation;
 	uint16_t frame_slot,bitstream_slot;
+	uint16_t staging_slot;
 	uint64_t frame_size,bitstream_size;
 	uint64_t encode_user_data;
+	int frame_fd,staging_fd;
+	void*frame_map,*staging_map;
 	bool opened,configured,frame_registered,bitstream_registered,encode_armed;
-	bool frame_release_pending,bitstream_release_pending;
+	bool staging_registered,frame_release_pending,bitstream_release_pending;
 }aux_media_gst_sink;
 
 extern int aux_media_gst_caps_check(const aux_media_gst_caps*caps);

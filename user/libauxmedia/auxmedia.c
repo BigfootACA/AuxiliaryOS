@@ -5,6 +5,7 @@
 #include<poll.h>
 #include<stdio.h>
 #include<stdlib.h>
+#include<sys/stat.h>
 #include<string.h>
 #include<unistd.h>
 #include<sys/mman.h>
@@ -24,6 +25,13 @@ static int call(aux_media_session*session,const char*name,ipcbus_writer*w,
 
 static bool power_of_two(uint32_t value){
 	return value>=2U&&!(value&(value-1U));
+}
+
+int aux_media_ring_fd_validate(int fd,size_t ring_size){
+	struct stat st;
+	if(fd<0||ring_size>AUX_MEDIA_RING_MAX_SIZE||fstat(fd,&st)<0||
+		st.st_size<0||(uint64_t)st.st_size<ring_size)return EPROTO;
+	return 0;
 }
 
 int aux_media_ring_validate(const aux_media_ring_hdr*hdr,size_t ring_size){
@@ -103,6 +111,10 @@ int aux_media_open(aux_media_session*session,const char*device,
 	if(session->ring_fd<0){
 		ipcbus_destroy(session->bus);
 		session->bus=-1;
+		return errno=EPROTO,-1;
+	}
+	if(aux_media_ring_fd_validate(session->ring_fd,session->ring_size)){
+		aux_media_close(session);
 		return errno=EPROTO,-1;
 	}
 	session->ring=mmap(NULL,session->ring_size,PROT_READ|PROT_WRITE,
@@ -217,8 +229,8 @@ bool aux_media_completion_pending(const aux_media_session*session,
 			session->ring+PAGE_SIZE+(uint64_t)session->hdr->sq_entries*
 			AUX_MEDIA_SQE_SIZE+(uint64_t)(at&(session->hdr->cq_entries-1))*
 			AUX_MEDIA_CQE_SIZE);
-		if(cqe->user_data==user_data&&
-			((cqe->flags&flags)||cqe->result))return true;
+		if(cqe->user_data==user_data&&(!flags||
+			(cqe->flags&flags)||cqe->result))return true;
 	}
 	return false;
 }

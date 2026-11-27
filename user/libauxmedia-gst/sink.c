@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include<errno.h>
+#include<fcntl.h>
+#include<sys/mman.h>
 #include<string.h>
+#include<unistd.h>
 #include<auxmedia-gst.h>
 #include<kernel/media/mtcodec.h>
 
@@ -8,6 +11,29 @@ static void sink_reset(aux_media_gst_sink*sink){
 	memset(sink,0,sizeof(*sink));
 	sink->session.bus=-1;
 	sink->session.ring_fd=-1;
+	sink->frame_fd=-1;
+	sink->staging_fd=-1;
+}
+
+static int sink_make_staging(aux_media_gst_sink*sink){
+	void*map;
+	sink->staging_fd=memfd_create("auxmedia-gst-sink-staging",MFD_CLOEXEC);
+	if(sink->staging_fd<0)return -1;
+	if(ftruncate(sink->staging_fd,(off_t)sink->frame_size)<0)goto fail;
+	map=mmap(NULL,sink->frame_size,PROT_READ|PROT_WRITE,
+		MAP_SHARED,sink->staging_fd,0);
+	if(map==MAP_FAILED)goto fail;
+	sink->staging_map=map;
+	if(aux_media_register(&sink->session,sink->staging_slot,"frame",
+		sink->staging_fd,sink->frame_size))goto fail_map;
+	sink->staging_registered=true;
+	return 0;
+fail_map:
+	munmap(sink->staging_map,sink->frame_size);
+	sink->staging_map=NULL;
+fail:
+	close(sink->staging_fd);sink->staging_fd=-1;
+	return -1;
 }
 
 int aux_media_gst_sink_open(aux_media_gst_sink*sink,
@@ -21,7 +47,7 @@ int aux_media_gst_sink_open(aux_media_gst_sink*sink,
 	if(aux_media_open(&sink->session,device,codec,"encode",width,height))
 		return -1;
 	sink->width=width;sink->height=height;sink->generation=1;
-	sink->frame_slot=64;sink->bitstream_slot=0;
+	sink->frame_slot=64;sink->staging_slot=65;sink->bitstream_slot=0;
 	sink->frame_size=(uint64_t)width*height;
 	sink->bitstream_size=(uint64_t)width*height*2U+MTCODEC_HEADER_SIZE;
 	sink->opened=true;
@@ -48,8 +74,20 @@ int aux_media_gst_sink_register(aux_media_gst_sink*sink,
 		(slot==sink->bitstream_slot&&size<sink->bitstream_size))
 		return errno=EINVAL,-1;
 	if(aux_media_register(&sink->session,slot,role,fd,size))return -1;
-	if(slot==sink->frame_slot)sink->frame_registered=true;
-	else sink->bitstream_registered=true;
+	if(slot==sink->frame_slot){
+		sink->frame_map=mmap(NULL,size,PROT_READ,MAP_SHARED,fd,0);
+		if(sink->frame_map==MAP_FAILED){
+			sink->frame_map=NULL;
+			(void)aux_media_unregister(&sink->session,slot);
+			return -1;
+		}
+		if(sink_make_staging(sink)){
+			munmap(sink->frame_map,size);sink->frame_map=NULL;
+			(void)aux_media_unregister(&sink->session,slot);
+			return -1;
+		}
+		sink->frame_registered=true;
+	}else sink->bitstream_registered=true;
 	return 0;
 }
 
@@ -80,9 +118,12 @@ int aux_media_gst_sink_submit(aux_media_gst_sink*sink,
 	if(sink->frame_release_pending||sink->bitstream_release_pending)
 		return errno=EBUSY,-1;
 	if(sink->encode_armed)return errno=EBUSY,-1;
+	if(!sink->frame_map||!sink->staging_map)return errno=EPROTO,-1;
+	memcpy(sink->staging_map,sink->frame_map,sink->frame_size);
 	aux_media_sqe encode={.opcode=AUX_MEDIA_OP_ENCODE,
 		.generation=sink->generation,.nr_slots=2,
-		.slots={frame_slot,bitstream_slot},.pts=pts,.user_data=user_data};
+		.slots={sink->staging_slot,bitstream_slot},.pts=pts,
+		.user_data=user_data};
 	if(aux_media_submit(&sink->session,&encode))return -1;
 	sink->encode_armed=true;sink->encode_user_data=user_data;
 	return 0;
@@ -114,5 +155,8 @@ int aux_media_gst_sink_pull(aux_media_gst_sink*sink,
 void aux_media_gst_sink_close(aux_media_gst_sink*sink){
 	if(!sink)return;
 	if(sink->opened)aux_media_close(&sink->session);
+	if(sink->frame_map)munmap(sink->frame_map,sink->frame_size);
+	if(sink->staging_map)munmap(sink->staging_map,sink->frame_size);
+	if(sink->staging_fd>=0)close(sink->staging_fd);
 	sink_reset(sink);
 }

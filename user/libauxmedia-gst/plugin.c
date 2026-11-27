@@ -37,6 +37,13 @@ static bool text_valid(const char*text,size_t limit){
 	return text&&*text&&strlen(text)<limit;
 }
 
+static uint64_t caps_min_coded_size(const aux_media_gst_caps*caps){
+	uint32_t width=caps->width,height=caps->height;
+	if(caps->flags&AUX_MEDIA_GST_CAPS_INDEPENDENT_MAX)
+		width=height=16;
+	return MTCODEC_HEADER_SIZE+(uint64_t)width*height*sizeof(int16_t);
+}
+
 int aux_media_gst_caps_check(const aux_media_gst_caps*caps){
 	if(!caps||caps->struct_size<sizeof(*caps)||
 		!text_valid(caps->media_type,64)||!text_valid(caps->codec,32)||
@@ -45,7 +52,7 @@ int aux_media_gst_caps_check(const aux_media_gst_caps*caps){
 		(caps->height&7U)||
 		caps->width<16||caps->height<16||
 		(caps->flags&~AUX_MEDIA_GST_CAPS_INDEPENDENT_MAX)||
-		!caps->max_coded_size||caps->max_coded_size<MTCODEC_HEADER_SIZE||
+		!caps->max_coded_size||caps->max_coded_size<caps_min_coded_size(caps)||
 		caps->max_coded_size>MTCODEC_MAX_STREAM||
 		(!(caps->flags&AUX_MEDIA_GST_CAPS_INDEPENDENT_MAX)&&
 			!mtcodec_stream_size_valid(caps->width,caps->height))||

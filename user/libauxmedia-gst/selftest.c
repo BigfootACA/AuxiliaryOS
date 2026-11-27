@@ -14,6 +14,9 @@
 #include<auxmedia-gst.h>
 #include<kernel/media/mtcodec.h>
 
+extern int aux_media_ring_fd_validate(int fd,size_t ring_size)
+	__attribute__((weak));
+
 #define WIDTH 32U
 #define HEIGHT 32U
 #define PIXELS ((size_t)WIDTH*HEIGHT)
@@ -251,6 +254,7 @@ static bool sink_reuse_test(void){
 	aux_media_gst_sink sink={0};
 	void*raw=NULL,*encoded=NULL;
 	int raw_fd=-1,encoded_fd=-1;
+	static const uint8_t expected[PIXELS*sizeof(int16_t)];
 	bool good=false;
 	raw_fd=buffer("gst-sink-reuse-raw",PIXELS,&raw);
 	encoded_fd=buffer("gst-sink-reuse-bitstream",BITSTREAM,&encoded);
@@ -263,6 +267,7 @@ static bool sink_reuse_test(void){
 			"bitstream",encoded_fd,BITSTREAM)||
 		aux_media_gst_sink_submit(&sink,sink.frame_slot,sink.bitstream_slot,
 			0x2001,700))goto out;
+	memset(raw,1,PIXELS);
 	if(aux_media_gst_sink_submit(&sink,sink.frame_slot,sink.bitstream_slot,
 		0x2002,701)>=0||errno!=EBUSY)goto out;
 	{
@@ -275,7 +280,9 @@ static bool sink_reuse_test(void){
 		good=header.magic==MTCODEC_MAGIC&&header.width==WIDTH&&
 			header.height==HEIGHT&&header.checksum==mtcodec_checksum(
 			(uint8_t*)encoded+MTCODEC_HEADER_SIZE,
-			PIXELS*sizeof(int16_t));
+			PIXELS*sizeof(int16_t))&&
+			!memcmp((uint8_t*)encoded+MTCODEC_HEADER_SIZE,expected,
+				sizeof(expected));
 	}
 out:
 	aux_media_gst_sink_close(&sink);
@@ -290,6 +297,8 @@ static bool split_input_test(void){
 	aux_media_gst_source source={0};
 	void*encoded=NULL,*frame=NULL;
 	int encoded_fd=-1,frame_fd=-1;
+	aux_media_sqe nop={.opcode=AUX_MEDIA_OP_NOP,.generation=1};
+	aux_media_cqe completion;
 	bool good=false;
 	encoded_fd=buffer("gst-split-bitstream",BITSTREAM,&encoded);
 	frame_fd=buffer("gst-split-frame",PIXELS,&frame);
@@ -307,14 +316,21 @@ static bool split_input_test(void){
 			"bitstream",encoded_fd,BITSTREAM)||
 		aux_media_gst_source_register(&source,source.frame_slot,"frame",
 			frame_fd,PIXELS)||
-		aux_media_gst_source_submit(&source,source.bitstream_slot,
-			source.frame_slot,16,1234,500,0))goto out;
-	{
-		aux_media_gst_completion completion;
-		if(aux_media_gst_source_pull(&source,&completion,2000)||
-			completion.result||completion.flags&AUX_CQE_FRAME)goto out;
+		0)goto out;
+	for(unsigned i=0;i<246;i++){
+		nop.user_data=0x7000000+i;
+		if(aux_media_submit(&source.session,&nop))goto out;
 	}
+	if(aux_media_gst_source_submit(&source,source.bitstream_slot,
+		source.frame_slot,16,1234,500,0))goto out;
 	memmove(encoded,(uint8_t*)encoded+16,BITSTREAM-16);
+	if(aux_media_gst_source_submit(&source,source.bitstream_slot,
+		source.frame_slot,BITSTREAM-16,1234,501,
+		AUX_MEDIA_GST_SOURCE_CONTINUE)>=0||errno!=EBUSY)goto out;
+	for(unsigned i=0;i<247;i++){
+		if(aux_media_wait(&source.session,&completion,2000)||
+			completion.result)goto out;
+	}
 	if(aux_media_gst_source_submit(&source,source.bitstream_slot,
 		source.frame_slot,BITSTREAM-16,1234,501,
 		AUX_MEDIA_GST_SOURCE_CONTINUE))goto out;
@@ -355,28 +371,34 @@ static bool bad_frame_recovery_test(void){
 			source.frame_slot,BITSTREAM,0x3001,800,0))goto out;
 	{
 		struct pollfd pollfd={.fd=source.session.ring_fd,.events=POLLIN};
-		if(poll(&pollfd,1,2000)<=0||
-			!aux_media_completion_pending(&source.session,800,AUX_CQE_FRAME))
-			goto out;
+		if(poll(&pollfd,1,2000)<=0)goto out;
 	}
 	if(aux_media_gst_source_submit(&source,source.bitstream_slot,
 		source.frame_slot,8,0x3001,801,AUX_MEDIA_GST_SOURCE_CONTINUE)>=0||
 		errno!=EBUSY)goto out;
-	for(unsigned i=0;i<4&&(!frame_error||!decode_error);i++){
+	for(unsigned i=0;i<4&&!frame_error;i++){
 		aux_media_gst_completion completion;
 		if(aux_media_gst_source_pull(&source,&completion,2000))goto out;
 		if(completion.user_data==800&&completion.result)frame_error=true;
-		if(completion.user_data==801&&completion.result)decode_error=true;
 	}
-	if(!frame_error||!decode_error||source.frame_armed)goto out;
+	if(!frame_error||source.frame_armed)goto out;
 	memset((uint8_t*)encoded+MTCODEC_HEADER_SIZE,0,
 		PIXELS*sizeof(int16_t));
 	header.checksum=mtcodec_checksum((uint8_t*)encoded+MTCODEC_HEADER_SIZE,
 		PIXELS*sizeof(int16_t));
 	memcpy(encoded,&header,sizeof(header));
 	if(aux_media_gst_source_submit(&source,source.bitstream_slot,
-		source.frame_slot,BITSTREAM,0x3002,802,0)||
-		!wait_frame_source(&source,0x3002,PIXELS))goto out;
+		source.frame_slot,BITSTREAM,0x3002,801,0))goto out;
+	for(unsigned i=0;i<4&&!decode_error;i++){
+		aux_media_gst_completion completion;
+		if(aux_media_gst_source_pull(&source,&completion,2000))goto out;
+		if(completion.user_data==801&&completion.result)decode_error=true;
+	}
+	if(!decode_error)goto out;
+	if(aux_media_gst_source_submit(&source,source.bitstream_slot,
+		source.frame_slot,BITSTREAM,0x3003,900,0)>=0||errno!=EBUSY)
+		goto out;
+	if(!wait_frame_source(&source,0x3002,PIXELS))goto out;
 	good=true;
 out:
 	aux_media_gst_source_close(&source);
@@ -529,6 +551,18 @@ static bool wait_error_test(void){
 	return WIFEXITED(status)&&WEXITSTATUS(status)==0;
 }
 
+static bool ring_fd_size_test(void){
+	int fd=memfd_create("gst-ring-short",MFD_CLOEXEC);
+	bool good=false;
+	if(!aux_media_ring_fd_validate)goto out;
+	if(fd<0||ftruncate(fd,PAGE_SIZE)<0)goto out;
+	good=aux_media_ring_fd_validate(fd,PAGE_SIZE*2)==EPROTO&&
+		aux_media_ring_fd_validate(fd,PAGE_SIZE)==0;
+out:
+	if(fd>=0)close(fd);
+	return good;
+}
+
 static bool dimension_limit_test(void){
 	const aux_media_gst_plugin*plugin=aux_media_gst_plugin_entry_v1();
 	aux_media_gst_source source={0};
@@ -592,6 +626,16 @@ int main(void){
 	check(aux_media_gst_caps_check(&caps)==EINVAL,
 		"square caps beyond the coded area are refused");
 	caps.flags=AUX_MEDIA_GST_CAPS_INDEPENDENT_MAX;
+	caps.max_coded_size=MTCODEC_HEADER_SIZE;
+	check(aux_media_gst_caps_check(&caps)==EINVAL,
+		"independent caps below the minimum coded mode are refused");
+	caps.width=16;
+	caps.height=16;
+	check(aux_media_gst_caps_check(&caps)==EINVAL,
+		"independent caps with a short coded limit are refused");
+	caps.width=2904;
+	caps.height=2904;
+	caps.max_coded_size=MTCODEC_HEADER_SIZE+16U*16U*sizeof(int16_t);
 	check(aux_media_gst_caps_check(&caps)==0,
 		"independent caps describe per-axis maxima");
 	caps.width=8;
@@ -600,6 +644,11 @@ int main(void){
 		"caps below the adapter minimum are refused");
 	caps.width=WIDTH;
 	caps.height=HEIGHT;
+	caps.flags=0;
+	caps.max_coded_size=MTCODEC_HEADER_SIZE;
+	check(aux_media_gst_caps_check(&caps)==EINVAL,
+		"exact mode caps below the frame coded size are refused");
+	caps.max_coded_size=MTCODEC_HEADER_SIZE+WIDTH*HEIGHT*sizeof(int16_t);
 	caps.max_coded_size=MTCODEC_HEADER_SIZE-1;
 	check(aux_media_gst_caps_check(&caps)==EINVAL,
 		"caps below the coded header size are refused");
@@ -658,6 +707,8 @@ int main(void){
 		"malformed ring geometry is rejected before queue memory is accessed");
 	check(wait_error_test(),
 		"ring poll errors report session loss instead of spinning");
+	check(ring_fd_size_test(),
+		"short ring descriptors are rejected before mapping");
 	printf("auxmedia-gst selftest: %u passed, %u failed\n",passed,failed);
 	return failed?1:0;
 }

@@ -19,6 +19,7 @@ typedef struct aux_media_session{
 
 extern int aux_media_open(aux_media_session*session,const char*device,
 	const char*codec,const char*direction,uint32_t width,uint32_t height);
+extern int aux_media_ring_fd_validate(int fd,size_t ring_size);
 extern int aux_media_ring_validate(const aux_media_ring_hdr*hdr,
 	size_t ring_size);
 extern int aux_media_configure(aux_media_session*session,uint32_t generation);

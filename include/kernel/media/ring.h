@@ -25,6 +25,7 @@ extern "C"{
 #define AUX_MEDIA_CQ_ENTRIES_DEFAULT 256
 #define AUX_MEDIA_PARAM_SIZE_DEFAULT (256*1024)
 #define AUX_MEDIA_META_SIZE_DEFAULT (64*1024)
+#define AUX_MEDIA_RING_MAX_SIZE (64ULL*1024U*1024U)
 #define AUX_MEDIA_FENCE_SLOTS 16
 /* int32 fd, written before the CQE that carries the same fd in aux32. */
 #define AUX_MEDIA_FENCE_OFFSET(seq) (((seq)%AUX_MEDIA_FENCE_SLOTS)*sizeof(int32_t))
