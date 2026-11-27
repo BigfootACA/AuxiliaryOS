@@ -30,7 +30,8 @@ static ipcbus_value*request_args(const ipcbus_message*m){
 	ipcbus_value*args=NULL;
 	if(!m||ipcbus_view_type(m->value)!=IPCBUS_TYPE_MAP||
 		!(args=ipcbus_value_from_view(m->value))||
-		ipcbus_value_set(args,"runtimeEpoch",ipcbus_value_int((int64_t)desktop_runtime_epoch()))<0){
+		ipcbus_value_set(args,"runtimeEpoch",ipcbus_value_int((int64_t)desktop_runtime_epoch()))<0||
+		ipcbus_value_set(args,"controller",ipcbus_value_bool(true))<0){
 		ipcbus_value_free(args);return NULL;
 	}
 	return args;

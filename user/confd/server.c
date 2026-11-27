@@ -213,6 +213,13 @@ static int state_uint_arg(ipcbus_view value,const char*name,uint64_t*out,bool re
 	return 1;
 }
 
+static int state_bool_arg(ipcbus_view value,const char*name,bool*out){
+	ipcbus_view field=ipcbus_view_get(value,name);bool result;
+	if(!field.at)return 0;
+	if(!ipcbus_view_bool(field,&result)){errno=EINVAL;return -1;}
+	*out=result;return 1;
+}
+
 static int32_t state_answer(ipcbus_call*call,uint64_t revision){
 	ipcbus_value*value=ipcbus_value_map();
 	if(!value||ipcbus_value_set(value,"revision",ipcbus_value_int((int64_t)revision))<0){ipcbus_value_free(value);return -ENOMEM;}
@@ -220,10 +227,11 @@ static int32_t state_answer(ipcbus_call*call,uint64_t revision){
 }
 
 static int32_t saved_state_dispatch(int bus,ipcbus_call*call,const ipcbus_message*m,void*userdata){
-	confd_method*method=userdata;confd_server*server=method->server;confd_saved_state_key key;uint64_t epoch,command,expected,revision,generation,owner_bus,peer_bus;int64_t schema;
+	confd_method*method=userdata;confd_server*server=method->server;confd_saved_state_key key;uint64_t epoch,command,expected,revision,generation,owner_bus,peer_bus;int64_t schema;bool controller=false;
 	const char*name=method->name;
 	(void)bus;
 	if(!m||ipcbus_view_type(m->value)!=IPCBUS_TYPE_MAP||state_key_args(m->value,&key)<0)return -EINVAL;
+	if(state_bool_arg(m->value,"controller",&controller)<0)return -EINVAL;
 	if(m->uid&&key.user!=(uint64_t)m->uid)return -EACCES;
 	if(state_app_authorized(server,&key,m)<0)return -errno;
 	if(!strcmp(name,"DropActivity")){
@@ -240,7 +248,7 @@ static int32_t saved_state_dispatch(int bus,ipcbus_call*call,const ipcbus_messag
 			state_uint_arg(m->value,"generation",&generation,true)<=0)return -EINVAL;
 		if(state_property_buses(server,&key,m,&owner_bus,&peer_bus)<0)return -errno;
 		/* The root broker publishes an app-owned property before the app binds. */
-		if((m->uid||!key.user)&&confd_saved_state_bind(&server->saved_state,&key,schema,generation,epoch,
+		if((m->uid||!key.user||controller)&&confd_saved_state_bind(&server->saved_state,&key,schema,generation,epoch,
 			m->bus,m->uid,m->tgid,&revision)<0)return -errno;
 		if(!m->uid&&key.user)revision=0;
 		if(state_property_update(server,&key,owner_bus,peer_bus)<0)return -errno;

@@ -349,6 +349,7 @@ static int backup_pending(const char*path){
 static int backup_mark_pending(const char*path){
 	char*marker=NULL;int r,saved;
 	if(backup_marker_path(path,&marker)<0)return -1;
+	if(access(marker,F_OK)==0){free(marker);return 0;}
 	r=write_atomic(marker,"pending",7,false);saved=errno;free(marker);errno=saved;return r;
 }
 
@@ -423,12 +424,11 @@ static int store_load(confd_saved_state_store*store){
 	r=store_load_path(store,store->path);
 	if(r==0){if(pending)return store_refresh_backup(store);return 0;}
 	saved=errno;
-	if(pending){if(r==1)errno=EIO;return -1;}
+	if(pending&&r!=1)return -1;
 	if(asprintf(&backup,"%s.bak",store->path)<0)return -1;
 	r=store_load_path(store,backup);
 	if(r==0){
 		if(!read_file_data(backup,&data,&size)){if(write_atomic(store->path,data,size,false)<0){saved=errno;free(data);free(backup);errno=saved;return -1;}free(data);}
-		if(pending&&backup_clear_pending(store->path)<0){saved=errno;free(backup);errno=saved;return -1;}
 		free(backup);return 0;
 	}
 	if(r==1&&saved==ENOENT){free(backup);if(pending)errno=EIO;return pending?-1:0;}
@@ -455,6 +455,7 @@ int confd_saved_state_bind(confd_saved_state_store*store,const confd_saved_state
 	if(schema<=0||!epoch||!bus||!key){errno=EINVAL;return -1;}
 	if(!record){if(errno!=ENOENT)return -1;if(!(record=calloc(1,sizeof(*record))))return -1;record->key=*key;record->schema=schema;record->generation=generation;record->runtime_epoch=epoch;record->next=store->records;store->records=record;}
 	else if(record->schema!=schema||record->generation!=generation)reset=true;
+	if(!fresh&&epoch<record->runtime_epoch){errno=ESTALE;return -1;}
 	if(!fresh&&record->fenced_epoch&&record->fenced_epoch==epoch&&
 		record->fenced_uid==uid&&record->fenced_tgid==tgid){errno=ESTALE;return -1;}
 	if(!fresh&&record->writer_bus&&
@@ -555,8 +556,9 @@ int confd_saved_state_revoke(confd_saved_state_store*store,const confd_saved_sta
 	saved_state_record*record=record_find(store,key);uint64_t old_bus;uid_t old_uid;pid_t old_tgid;bool old_armed;int saved;
 	if(!record||authorized(record,epoch,bus,uid,tgid)<0)return -1;
 	old_bus=record->writer_bus;old_uid=record->writer_uid;old_tgid=record->writer_tgid;old_armed=record->armed;
+	record->fenced_epoch=epoch;record->fenced_bus=bus;record->fenced_uid=uid;record->fenced_tgid=tgid;
 	record->writer_bus=0;record->writer_uid=0;record->writer_tgid=0;record->armed=false;
-	if(store_write(store)<0){saved=errno;record->writer_bus=old_bus;record->writer_uid=old_uid;record->writer_tgid=old_tgid;record->armed=old_armed;errno=saved;return -1;}
+	if(store_write(store)<0){saved=errno;record->fenced_epoch=0;record->fenced_bus=0;record->fenced_uid=0;record->fenced_tgid=0;record->writer_bus=old_bus;record->writer_uid=old_uid;record->writer_tgid=old_tgid;record->armed=old_armed;errno=saved;return -1;}
 	if(revision)*revision=record->revision;
 	return 0;
 }
