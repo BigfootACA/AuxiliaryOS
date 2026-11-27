@@ -26,6 +26,10 @@
 #include "i2c-selftest.h"
 #include"../../drivers/connections/i2c/core/i2c-core-private.h"
 
+#ifdef CONFIG_FULL_SELFTEST
+extern int pca954x_test_busy_rollback(void);
+#endif
+
 #define DUMMY_EEPROM_ADDR  0x50
 #define DUMMY_REG_ADDR     0x2a
 #define DUMMY_SILENT_ADDR  0x60
@@ -747,6 +751,10 @@ static int i2c_selftest(void){
 	#ifdef CONFIG_FULL_SELFTEST
 	if((r=test_pca954x_teardown_rollback())!=0){
 		log_error("I2C pca954x teardown rollback: named assertions failed");
+		failures++;
+	}
+	if((r=pca954x_test_busy_rollback())!=0){
+		log_error("I2C pca954x busy rollback: named assertions failed");
 		failures++;
 	}
 	#endif
