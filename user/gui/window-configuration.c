@@ -59,6 +59,18 @@ static void configuration_write_string(
 	ipcbus_write_string(writer,value);
 }
 
+static gui_size_class configuration_width_class(uint32_t dp){
+	if(dp<600U)return GUI_SIZE_CLASS_COMPACT;
+	if(dp<840U)return GUI_SIZE_CLASS_MEDIUM;
+	return GUI_SIZE_CLASS_EXPANDED;
+}
+
+static gui_size_class configuration_height_class(uint32_t dp){
+	if(dp<480U)return GUI_SIZE_CLASS_COMPACT;
+	if(dp<900U)return GUI_SIZE_CLASS_MEDIUM;
+	return GUI_SIZE_CLASS_EXPANDED;
+}
+
 int gui_window_configuration_validate(
 	const gui_window_configuration*configuration
 ){
@@ -66,7 +78,10 @@ int gui_window_configuration_validate(
 		configuration->revision>INT64_MAX||
 		configuration->output_generation>INT64_MAX||!configuration->width||
 		!configuration->height||!configuration->content_width||
-		!configuration->content_height||!configuration->dpi||
+		!configuration->content_height||
+		configuration->content_width>configuration->width||
+		configuration->content_height>configuration->height||
+		!configuration->dpi||
 		(configuration->rotation!=0&&configuration->rotation!=90&&
 			configuration->rotation!=180&&configuration->rotation!=270)||
 		!configuration_string_valid(configuration->desktop_type)||
@@ -95,15 +110,10 @@ int gui_window_configuration_validate(
 		return -1;
 	}
 	{
-		gui_layout_metrics metrics;
-		if(gui_layout_measure(
-			configuration->content_width,configuration->content_height,
-			configuration->dpi,
-			&metrics
-		)<0||metrics.width_dp!=configuration->width_dp||
-			metrics.height_dp!=configuration->height_dp||
-		metrics.width_class!=configuration->width_class||
-		metrics.height_class!=configuration->height_class||
+		if(configuration_width_class(configuration->width_dp)!=
+			configuration->width_class||
+			configuration_height_class(configuration->height_dp)!=
+			configuration->height_class||
 		(configuration->width==configuration->height&&
 			strcmp(configuration->orientation,"square"))||
 		(configuration->width>configuration->height&&

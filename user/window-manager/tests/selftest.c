@@ -1458,9 +1458,18 @@ static void test_configuration_retry_path(void){
 	state.mobile_layout=true,state.output_width=640,state.output_height=1000;
 	state.status_h=40,state.nav_h=40,state.ime_h=220;
 	check(wm_configuration_test_update(&state,&window)==0&&
-		state.configurations[0].bus.current.content_height==920&&
+		state.configurations[0].bus.current.content_width==640&&
+		state.configurations[0].bus.current.content_height==480&&
 		state.configurations[0].bus.current.height_dp==920,
-		"transient IME geometry does not change the stable size class area");
+		"mobile content bounds stay within the window while size class area stays stable");
+	state.transients[0]=(struct wm_transient){.id=17,.parent_id=1};
+	state.transient_count=1;
+	check(wm_configuration_test_update(&state,&window)==0&&
+		state.configurations[0].bus.current.content_width==640&&
+		state.configurations[0].bus.current.content_height==480&&
+		state.configurations[0].bus.current.height_dp==480,
+		"transient windows use their actual bounds for size class calculation");
+	state.transient_count=0;
 	state.mobile_layout=false,state.output_width=0,state.output_height=0;
 	state.rotation=180;
 	check(wm_configuration_test_update(&state,&window)==0&&

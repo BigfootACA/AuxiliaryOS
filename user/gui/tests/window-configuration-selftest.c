@@ -130,6 +130,11 @@ static void test_layout(void){
 	errno=0;
 	check(gui_window_configuration_validate(&invalid)<0&&errno==EINVAL,
 		"inconsistent density and size metadata are rejected");
+	invalid=sample(3);
+	invalid.content_height=901;
+	errno=0;
+	check(gui_window_configuration_validate(&invalid)<0&&errno==EINVAL,
+		"content bounds cannot exceed the window bounds");
 	check(gui_window_configuration_path("/desktop/wm/0",7,(char[32]){0},32)==0,
 		"window paths include the manager output and window id");
 	errno=0;

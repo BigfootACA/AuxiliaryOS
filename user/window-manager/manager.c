@@ -188,6 +188,9 @@ static void wm_configuration_clear(wm_state*state){
 	state->configuration_capacity=0;
 }
 
+static bool wm_is_fullscreen(const wm_state*state,uint32_t id);
+static int wm_transient_index(const wm_state*state,uint32_t id);
+
 static int wm_configuration_value(
 	wm_state*state,const gui_window_manager_window*window,
 	gui_window_configuration*configuration
@@ -200,16 +203,21 @@ static int wm_configuration_value(
 		return -1;
 	}
 	dpi=state->prefs.dpi?:SHELL_PREFS_DPI_DEFAULT;
-	/* IME geometry is transient; classing uses the persistent work area. */
+	/* Keep the published surface bounds current; IME and transient geometry
+	 * must never be replaced by the persistent mobile work area. */
 	uint32_t content_width=window->width;
 	uint32_t content_height=window->height;
-	if(state->mobile_layout){
+	uint32_t layout_width=content_width;
+	uint32_t layout_height=content_height;
+	if(state->mobile_layout&&!(window->flags&WINDOW_STATE_MANAGER)&&
+		!wm_is_shell_chrome(window)&&!wm_is_fullscreen(state,window->id)&&
+		wm_transient_index(state,window->id)<0){
 		uint32_t persistent_bottom=state->nav_h;
-		if(state->output_width)content_width=state->output_width;
+		if(state->output_width)layout_width=state->output_width;
 		if(state->output_height>state->status_h+persistent_bottom)
-			content_height=state->output_height-state->status_h-persistent_bottom;
+			layout_height=state->output_height-state->status_h-persistent_bottom;
 	}
-	if(gui_layout_measure(content_width,content_height,dpi,&metrics)<0)return -1;
+	if(gui_layout_measure(layout_width,layout_height,dpi,&metrics)<0)return -1;
 	desktop=state->mobile_layout?"phone":"desktop";
 	*configuration=(gui_window_configuration){
 		.output_generation=state->output_generation,
