@@ -1891,7 +1891,7 @@ static void test_navigation_state_revision(void){
 		"a focused-window navigation revision cannot replay a one-shot action");
 }
 
-static void test_replayed_touch_is_not_activity(void){
+static void test_replayed_touch_activity(void){
 	wm_state state={0};
 	struct window_event event={
 		.type=WINDOW_EVENT_TOUCH_DOWN,
@@ -1936,7 +1936,7 @@ int main(void){
 	test_gesture_policy_and_multitouch();
 	test_gesture_window_layout();
 	test_navigation_state_revision();
-	test_replayed_touch_is_not_activity();
+	test_replayed_touch_activity();
 	if(failures){
 		printf("window-manager selftest: %u failure(s)\n",failures);
 		return 1;
