@@ -4,6 +4,7 @@
 #include<gui/bus.h>
 #include<conf.h>
 #include<errno.h>
+#include<sys/random.h>
 #include<time.h>
 #include<stdio.h>
 #include<stdlib.h>
@@ -21,8 +22,11 @@ static uint64_t runtime_epoch(void){
 	static uint64_t value;
 	if(!value){
 		struct timespec now;
-		if(clock_gettime(CLOCK_MONOTONIC,&now)==0)
-			value=((uint64_t)now.tv_sec<<32)^(uint32_t)now.tv_nsec;
+		(void)now;
+		if(getrandom(&value,sizeof(value),GRND_NONBLOCK)==(ssize_t)sizeof(value))
+			value&=INT64_MAX;
+		else if(clock_gettime(CLOCK_MONOTONIC,&now)==0)
+			value=(((uint64_t)now.tv_sec<<32)^(uint32_t)now.tv_nsec)&INT64_MAX;
 		if(!value)value=((uint64_t)(uint32_t)getpid()<<32)^(uint64_t)getpid();
 		if(!value)value=1;
 	}

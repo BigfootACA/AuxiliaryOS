@@ -44,17 +44,20 @@ static int state_property_path(const confd_saved_state_key*key,char*path,size_t 
 }
 
 static confd_saved_state_property*state_property_find(confd_server*s,
-	const confd_saved_state_key*key,bool create){
+	const confd_saved_state_key*key,bool create,uint64_t owner_bus,uint64_t peer_bus){
 	confd_saved_state_property*p;
 	char path[IPCBUS_PATH_MAX];
 	for(p=s->state_properties;p;p=p->next)if(state_key_equal(&p->key,key))return p;
 	if(!create){errno=ENOENT;return NULL;}
+	if(!owner_bus){errno=EACCES;return NULL;}
 	if(!(p=calloc(1,sizeof(*p)))||state_property_path(key,path,sizeof(path))<0)goto fail;
 	p->state=p->metadata=-1;p->key=*key;
 	p->state=ipcbus_create_property(s->bus,path,"State",IPCBUS_PROP_READONLY,NULL,NULL,NULL);
-	if(p->state<0||ipcbus_chown(p->state,(uid_t)key->user,(gid_t)-1)<0||ipcbus_chmod(p->state,0400)<0)goto fail;
+	if(p->state<0||ipcbus_chown(p->state,(uid_t)key->user,(gid_t)-1)<0||ipcbus_chmod(p->state,0400)<0||
+		(peer_bus&&ipcbus_set_peer_bus(p->state,peer_bus)<0)||ipcbus_set_owner_bus(p->state,owner_bus)<0)goto fail;
 	p->metadata=ipcbus_create_property(s->bus,path,"Metadata",IPCBUS_PROP_READONLY,NULL,NULL,NULL);
-	if(p->metadata<0||ipcbus_chown(p->metadata,(uid_t)key->user,(gid_t)-1)<0||ipcbus_chmod(p->metadata,0400)<0)goto fail;
+	if(p->metadata<0||ipcbus_chown(p->metadata,(uid_t)key->user,(gid_t)-1)<0||ipcbus_chmod(p->metadata,0400)<0||
+		(peer_bus&&ipcbus_set_peer_bus(p->metadata,peer_bus)<0)||ipcbus_set_owner_bus(p->metadata,owner_bus)<0)goto fail;
 	p->next=s->state_properties;s->state_properties=p;return p;
 fail:
 	if(p){if(p->metadata>=0)ipcbus_close(p->metadata);if(p->state>=0)ipcbus_close(p->state);free(p);}
@@ -62,13 +65,13 @@ fail:
 }
 
 static int state_property_update(confd_server*s,const confd_saved_state_key*key,uint64_t owner_bus,uint64_t peer_bus){
-	confd_saved_state_property*p=state_property_find(s,key,true);ipcbus_value*payload=NULL,*metadata=NULL,*empty=NULL;
+	confd_saved_state_property*p=state_property_find(s,key,true,owner_bus,peer_bus);ipcbus_value*payload=NULL,*metadata=NULL,*empty=NULL;
 	int64_t schema=0;uint64_t generation=0,revision=0;int saved;
 	if(!p)return -1;
-	if(owner_bus&&((ipcbus_set_owner_bus(p->state,owner_bus)<0)||
-		ipcbus_set_owner_bus(p->metadata,owner_bus)<0))return -1;
 	if(peer_bus&&((ipcbus_set_peer_bus(p->state,peer_bus)<0)||
 		ipcbus_set_peer_bus(p->metadata,peer_bus)<0))return -1;
+	if(owner_bus&&((ipcbus_set_owner_bus(p->state,owner_bus)<0)||
+		ipcbus_set_owner_bus(p->metadata,owner_bus)<0))return -1;
 	if(confd_saved_state_snapshot(&s->saved_state,key,&schema,&generation,&revision,&payload)<0)return -1;
 	metadata=ipcbus_value_map();
 	if(!metadata||ipcbus_value_set(metadata,"schema",ipcbus_value_int(schema))<0||
@@ -81,6 +84,25 @@ static int state_property_update(confd_server*s,const confd_saved_state_key*key,
 		saved=errno;ipcbus_value_free(empty);ipcbus_value_free(payload);ipcbus_value_free(metadata);errno=saved;return -1;
 	}
 	ipcbus_value_free(empty);ipcbus_value_free(payload);ipcbus_value_free(metadata);return 0;
+}
+
+static int state_property_buses(confd_server*s,const confd_saved_state_key*key,
+	const ipcbus_message*m,uint64_t*owner_bus,uint64_t*peer_bus){
+	if(!s||!key||!m||!owner_bus||!peer_bus||!m->bus){errno=EACCES;return -1;}
+	*owner_bus=m->bus;*peer_bus=0;
+	if(!m->uid){
+		if(!key->user)return 0;
+		*owner_bus=0;
+		for(confd_client*client=s->namespaces.clients;client;client=client->next)
+			if(client->bus&&client->uid==(uid_t)key->user&&client->namespace_name&&
+				!strncmp(client->namespace_name,"app/",4)&&
+				confd_saved_state_app_id(client->namespace_name+4)==key->app){
+				*owner_bus=client->bus;break;
+			}
+		if(!*owner_bus){errno=EACCES;return -1;}
+		*peer_bus=m->bus;
+	}
+	return 0;
 }
 
 static void state_property_remove(confd_server*s,const confd_saved_state_key*key){
@@ -198,23 +220,30 @@ static int32_t state_answer(ipcbus_call*call,uint64_t revision){
 }
 
 static int32_t saved_state_dispatch(int bus,ipcbus_call*call,const ipcbus_message*m,void*userdata){
-	confd_method*method=userdata;confd_server*server=method->server;confd_saved_state_key key;uint64_t epoch,command,expected,revision,generation;int64_t schema;
+	confd_method*method=userdata;confd_server*server=method->server;confd_saved_state_key key;uint64_t epoch,command,expected,revision,generation,owner_bus,peer_bus;int64_t schema;
 	const char*name=method->name;
 	(void)bus;
 	if(!m||ipcbus_view_type(m->value)!=IPCBUS_TYPE_MAP||state_key_args(m->value,&key)<0)return -EINVAL;
 	if(m->uid&&key.user!=(uint64_t)m->uid)return -EACCES;
 	if(state_app_authorized(server,&key,m)<0)return -errno;
 	if(!strcmp(name,"DropActivity")){
-		if(m->uid){if(state_uint_arg(m->value,"runtimeEpoch",&epoch,true)<=0)return -EINVAL;}
-		if(confd_saved_state_drop(&server->saved_state,&key,m->uid?epoch:0,m->bus,m->uid,m->tgid)<0)return -errno;
+		if(m->uid){
+			if(state_uint_arg(m->value,"runtimeEpoch",&epoch,true)<=0||
+				state_uint_arg(m->value,"expectedRevision",&expected,true)<=0)return -EINVAL;
+		}else expected=UINT64_MAX;
+		if(confd_saved_state_drop_cas(&server->saved_state,&key,m->uid?epoch:0,expected,m->bus,m->uid,m->tgid)<0)return -errno;
 		state_property_remove(server,&key);return 0;
 	}
 	if(state_uint_arg(m->value,"runtimeEpoch",&epoch,true)<=0)return -EINVAL;
 	if(!strcmp(name,"BindActivity")){
 		if(integer_arg(m->value,"schema",1,INT64_MAX,&schema,true)<=0||
 			state_uint_arg(m->value,"generation",&generation,true)<=0)return -EINVAL;
-		if(confd_saved_state_bind(&server->saved_state,&key,schema,generation,epoch,m->bus,m->uid,m->tgid,&revision)<0)return -errno;
-		if(state_property_update(server,&key,m->uid?m->bus:0,m->uid?0:m->bus)<0)return -errno;
+		if(state_property_buses(server,&key,m,&owner_bus,&peer_bus)<0)return -errno;
+		/* The root broker publishes an app-owned property before the app binds. */
+		if((m->uid||!key.user)&&confd_saved_state_bind(&server->saved_state,&key,schema,generation,epoch,
+			m->bus,m->uid,m->tgid,&revision)<0)return -errno;
+		if(!m->uid&&key.user)revision=0;
+		if(state_property_update(server,&key,owner_bus,peer_bus)<0)return -errno;
 		return state_answer(call,revision);
 	}
 	if(state_uint_arg(m->value,"command",&command,true)<=0)return -EINVAL;

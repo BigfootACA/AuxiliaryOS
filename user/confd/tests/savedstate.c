@@ -44,7 +44,7 @@ void confd_test_savedstate(void(*check)(bool,const char*)){
 	ipcbus_value*payload=ipcbus_value_map(),*copy=NULL;uint64_t revision=0;int64_t schema=0;uint64_t generation=0;
 	unsigned passed=0,failed=0;
 	#define TEST(ok,name) do{bool result=(ok);check(result,name);if(result)passed++;else failed++;}while(0)
-	unlink(STATE_FILE);
+	unlink(STATE_FILE);unlink(STATE_FILE ".pending");unlink(DURABLE_FILE ".pending");unlink(QUOTA_FILE ".pending");
 	TEST(confd_saved_state_init(&store,STATE_FILE)==0,"state store starts with no checkpoint");
 	if(payload){ipcbus_value_set(payload,"edit",ipcbus_value_string("draft"));ipcbus_value_set(payload,"selection",ipcbus_value_int(7));ipcbus_value_set(payload,"scroll",ipcbus_value_int(12));}
 	{
@@ -72,7 +72,10 @@ void confd_test_savedstate(void(*check)(bool,const char*)){
 	TEST(confd_saved_state_revoke(&loaded,&key,7,9,1000,123,&revision)==0&&confd_saved_state_read(&loaded,&key,7,9,1000,123,&schema,&generation,&revision,&copy)<0&&errno==EACCES,"revoking the writer fences late app calls");
 	ipcbus_value_free(copy);copy=NULL;
 	TEST(confd_saved_state_drop(&loaded,&key,7,10,1000,123)<0&&errno==EACCES,"a copied bus cannot drop retained state");
-	TEST(confd_saved_state_bind(&loaded,&key,1,5,8,11,1000,123,NULL)==0&&confd_saved_state_drop(&loaded,&key,8,11,1000,123)==0&&confd_saved_state_read(&loaded,&key,8,11,1000,123,&schema,&generation,&revision,&copy)==0&&!copy,"close drops the retained checkpoint");
+	TEST(confd_saved_state_bind(&loaded,&key,1,5,8,11,1000,123,NULL)==0&&
+		confd_saved_state_drop(&loaded,&key,8,11,1000,123)==0&&
+		confd_saved_state_read(&loaded,&key,8,11,1000,123,&schema,&generation,&revision,&copy)==0&&!copy,
+		"close drops the retained checkpoint");
 	ipcbus_value_free(copy);confd_saved_state_fini(&loaded);ipcbus_value_free(payload);unlink(STATE_FILE);
 	{
 		confd_saved_state_store durable={0},recovered={0};
@@ -152,6 +155,18 @@ void confd_test_savedstate(void(*check)(bool,const char*)){
 		ipcbus_value_free(value);ipcbus_value_free(latest);unlink(DURABLE_FILE);unlink(DURABLE_BACKUP);
 	}
 	{
+		confd_saved_state_store broken={0};int fd;bool preserved;
+		unlink(STATE_FILE);unlink(STATE_FILE ".bak");
+		fd=open(STATE_FILE,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0600);
+		if(fd>=0){(void)write(fd,"{broken",7);close(fd);}
+		errno=0;
+		TEST(confd_saved_state_init(&broken,STATE_FILE)<0&&errno==EINVAL&&access(STATE_FILE,F_OK)==0,
+			"a malformed current without backup fails closed and is preserved");
+		preserved=access(STATE_FILE,F_OK)==0;
+		confd_saved_state_fini(&broken);unlink(STATE_FILE);unlink(STATE_FILE ".bak");
+		(void)preserved;
+	}
+	{
 		confd_saved_state_store fault={0},fault_recovered={0};
 		confd_saved_state_key fault_key={1000,9002,1,1};
 		ipcbus_value*value=ipcbus_value_map(),*fault_copy=NULL;uint64_t fault_revision=0;
@@ -216,7 +231,7 @@ void confd_test_savedstate(void(*check)(bool,const char*)){
 		confd_saved_state_fini(&limits);unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");
 	}
 	{
-		confd_saved_state_store deleted={0},deleted_recovered={0};
+		confd_saved_state_store deleted={0},deleted_retry={0},deleted_recovered={0};
 		confd_saved_state_key deleted_key={1000,9400,4,1};
 		ipcbus_value*value=ipcbus_value_map(),*deleted_copy=NULL;uint64_t deleted_revision=0;
 		if(value)ipcbus_value_set(value,"value",ipcbus_value_string("remove"));
@@ -232,8 +247,16 @@ void confd_test_savedstate(void(*check)(bool,const char*)){
 				"app deletion setup commits a checkpoint");
 			ipcbus_writer_fini(&w);
 		}
-		TEST(confd_saved_state_drop_app(&deleted,1000,9400)==0,"app deletion removes current records");
+		setenv("CONFD_SAVED_STATE_FAIL_BACKUP","1",1);
+		TEST(confd_saved_state_drop_app(&deleted,1000,9400)<0&&errno==EIO,
+			"app deletion reports a backup refresh failure after current removal");
+		unsetenv("CONFD_SAVED_STATE_FAIL_BACKUP");
 		confd_saved_state_fini(&deleted);
+		TEST(confd_saved_state_init(&deleted_retry,QUOTA_FILE)==0&&
+			confd_saved_state_drop_app(&deleted_retry,1000,9400)==0&&
+			access(QUOTA_FILE ".pending",F_OK)<0&&errno==ENOENT,
+			"restarting and retrying app deletion refreshes a stale backup");
+		confd_saved_state_fini(&deleted_retry);
 		{
 			int fd=open(QUOTA_FILE,O_WRONLY|O_TRUNC|O_CLOEXEC);
 			if(fd>=0){(void)write(fd,"{broken",7);close(fd);}
@@ -246,17 +269,50 @@ void confd_test_savedstate(void(*check)(bool,const char*)){
 		unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");
 	}
 	{
+		confd_saved_state_store crash={0},crash_recovered={0};
+		confd_saved_state_key crash_key={1000,9401,4,1};
+		ipcbus_value*value=ipcbus_value_map();
+		if(value)ipcbus_value_set(value,"value",ipcbus_value_string("crash"));
+		unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");unlink(QUOTA_FILE ".pending");
+		TEST(confd_saved_state_init(&crash,QUOTA_FILE)==0&&
+			confd_saved_state_bind(&crash,&crash_key,1,1,1,31,1000,702,NULL)==0&&
+			confd_saved_state_arm(&crash,&crash_key,1,1,31,1000,702,NULL)==0,
+			"backup retry crash setup accepts a checkpoint");
+		{
+			ipcbus_writer w;ipcbus_writer_init(&w,NULL,0);ipcbus_value_write(value,&w);
+			TEST(confd_saved_state_commit(&crash,&crash_key,1,1,0,1,
+				ipcbus_view_root(w.buf,w.len,NULL),31,1000,702,NULL)==0,
+				"backup retry crash setup commits a checkpoint");
+			ipcbus_writer_fini(&w);
+		}
+		setenv("CONFD_SAVED_STATE_FAIL_BACKUP","1",1);
+		TEST(confd_saved_state_drop_app(&crash,1000,9401)<0&&errno==EIO,
+			"backup retry crash leaves a pending refresh marker");
+		unsetenv("CONFD_SAVED_STATE_FAIL_BACKUP");confd_saved_state_fini(&crash);
+		{
+			int fd=open(QUOTA_FILE,O_WRONLY|O_TRUNC|O_CLOEXEC);
+			if(fd>=0){(void)write(fd,"{broken",7);close(fd);}
+		}
+		errno=0;
+		TEST(confd_saved_state_init(&crash_recovered,QUOTA_FILE)<0&&errno==EINVAL&&
+			access(QUOTA_FILE ".pending",F_OK)==0,
+			"a crashed backup refresh fails closed instead of reviving removed state");
+		confd_saved_state_fini(&crash_recovered);ipcbus_value_free(value);
+		unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");unlink(QUOTA_FILE ".pending");
+	}
+	{
 		confd_saved_state_store rebind={0};
 		confd_saved_state_key rebind_key={1000,9200,2,1};
 		bool old_rejected,new_ok;
 		unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");
 		old_rejected=confd_saved_state_init(&rebind,QUOTA_FILE)==0&&
-			confd_saved_state_bind(&rebind,&rebind_key,1,1,1,10,1000,501,NULL)==0&&
-			confd_saved_state_arm(&rebind,&rebind_key,1,1,10,1000,501,NULL)==0&&
+			confd_saved_state_bind(&rebind,&rebind_key,1,1,UINT64_C(0x7000000000000000),10,1000,501,NULL)==0&&
+			confd_saved_state_arm(&rebind,&rebind_key,UINT64_C(0x7000000000000000),1,10,1000,501,NULL)==0&&
 			confd_saved_state_bind(&rebind,&rebind_key,1,1,2,11,1000,502,NULL)==0&&
-			confd_saved_state_arm(&rebind,&rebind_key,1,2,11,1000,502,NULL)<0&&errno==ESTALE;
+			confd_saved_state_bind(&rebind,&rebind_key,1,1,UINT64_C(0x7000000000000000),10,1000,501,NULL)<0&&errno==ESTALE&&
+			confd_saved_state_arm(&rebind,&rebind_key,UINT64_C(0x7000000000000000),2,10,1000,501,NULL)<0&&errno==ESTALE;
 		new_ok=confd_saved_state_arm(&rebind,&rebind_key,2,2,11,1000,502,NULL)==0;
-		TEST(old_rejected&&new_ok,"a newer runtime epoch fences the old writer and takes over");
+		TEST(old_rejected&&new_ok,"a rebooted runtime with a lower epoch takes over and fences the old writer");
 		confd_saved_state_fini(&rebind);unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");
 	}
 	{
@@ -386,10 +442,15 @@ void confd_test_savedstate_ipc(int bus,void(*check)(bool,const char*)){
 			parents,1,false)==0,"register an application namespace for saved-state identity");
 		if(pipe(ready)==0&&pipe(go)==0&&pipe(status_pipe)==0)child=fork();
 		if(child==0){
-			char byte='x';int child_bus=-1,code=0;ipcbus_value*value=ipcbus_value_map();ipcbus_result child_result={0};
+			char byte='x';int child_bus=-1,code=0;ipcbus_value*value=ipcbus_value_map(),*watch=NULL;ipcbus_result child_result={0},watch_result={0};
 			close(ready[0]);close(go[1]);close(status_pipe[0]);
 			if(setgid(1001)<0||setuid(1001)<0||(child_bus=ipcbus_create())<0||
 				write(ready[1],&byte,1)!=1||read(go[0],&byte,1)!=1)_exit(1);
+			watch=ipcbus_value_map();
+			if(!watch||ipcbus_value_set(watch,"name",ipcbus_value_string("app/editor"))<0||
+				ipcbus_call_method(child_bus,CONF_BUS_PATH,"WatchNamespace",watch,&watch_result)<0||watch_result.status<0)_exit(1);
+			ipcbus_value_free(watch);ipcbus_result_release(child_bus,&watch_result);
+			if(write(ready[1],&byte,1)!=1||read(go[0],&byte,1)!=1)_exit(1);
 			if(value)ipcbus_value_set(value,"editor",ipcbus_value_string("private"));
 			if(ipc_state_call(child_bus,"BindActivity",ipc_args_for(1001,editor_app,21,5,NULL,1,0),&child_result)<0||child_result.status<0)code=2;
 			ipcbus_result_release(child_bus,&child_result);
@@ -397,6 +458,11 @@ void confd_test_savedstate_ipc(int bus,void(*check)(bool,const char*)){
 			ipcbus_result_release(child_bus,&child_result);
 			if(!code&&(ipc_state_call(child_bus,"CommitSave",ipc_args_for(1001,editor_app,21,5,value,1,0),&child_result)<0||child_result.status<0))code=4;
 			ipcbus_result_release(child_bus,&child_result);
+			if(!code){
+				int clear_result=ipc_state_call(child_bus,"DropActivity",ipc_args_for(1001,editor_app,21,5,NULL,1,0),&child_result);
+				if(clear_result<0||child_result.status!=-EAGAIN)code=7;
+				ipcbus_result_release(child_bus,&child_result);
+			}
 			if(!code){
 				char property[IPCBUS_PATH_MAX];
 				state_property_path(1001,editor_app,21,5,property,sizeof(property));
@@ -415,6 +481,11 @@ void confd_test_savedstate_ipc(int bus,void(*check)(bool,const char*)){
 			char byte='x';
 			close(ready[1]);close(go[0]);close(status_pipe[1]);
 			if(read(ready[0],&byte,1)==1&&conf_namespace_register_client(bus,child,1001,"app/editor")==0){
+				(void)write(go[1],&byte,1);(void)read(ready[0],&byte,1);
+				ipcbus_value*broker_args=ipc_args_for(1001,editor_app,21,5,NULL,12,0);
+				r=ipc_state_call(bus,"BindActivity",broker_args,&result);
+				check(r==0&&result.status==0,"root broker first bind assigns the registered app owner bus");
+				ipcbus_result_release(bus,&result);
 				(void)write(go[1],&byte,1);(void)read(status_pipe[0],&child_code,sizeof(child_code));
 			}
 			(void)waitpid(child,&status,0);
@@ -431,13 +502,19 @@ void confd_test_savedstate_ipc(int bus,void(*check)(bool,const char*)){
 			ipcbus_result_release(bus,&result);
 		}
 			r=ipcbus_read_property(bus,path,"State",&result);
-		check(r==0&&ipcbus_view_type(result.value)==IPCBUS_TYPE_MAP,
-			"the registered desktop broker bus can read the app property");ipcbus_result_release(bus,&result);
+			check(r==0&&ipcbus_view_type(result.value)==IPCBUS_TYPE_MAP,
+				"the registered desktop broker bus can read the app property");ipcbus_result_release(bus,&result);
+			r=ipcbus_read_property(bus,path,"Metadata",&result);
+			check(r==0&&ipcbus_view_type(result.value)==IPCBUS_TYPE_MAP,
+				"the registered desktop broker bus can read app metadata");ipcbus_result_release(bus,&result);
 			{
 				pid_t sibling=fork();int sibling_status=255;
 				if(sibling==0){int sibling_bus;ipcbus_result sibling_result={0};
 					if(setgid(1001)<0||setuid(1001)<0||(sibling_bus=ipcbus_create())<0)_exit(1);
-					if(ipcbus_read_property(sibling_bus,path,"State",&sibling_result)<0&&errno==EACCES)_exit(0);
+					if(ipcbus_read_property(sibling_bus,path,"State",&sibling_result)<0&&errno==EACCES){
+						ipcbus_result_release(sibling_bus,&sibling_result);
+						if(ipcbus_read_property(sibling_bus,path,"Metadata",&sibling_result)<0&&errno==EACCES)_exit(0);
+					}
 					ipcbus_result_release(sibling_bus,&sibling_result);ipcbus_destroy(sibling_bus);_exit(1);
 				}
 				if(sibling>0)waitpid(sibling,&sibling_status,0);

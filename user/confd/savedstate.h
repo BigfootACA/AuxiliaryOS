@@ -73,6 +73,10 @@ extern int confd_saved_state_drop(
 	confd_saved_state_store*store,const confd_saved_state_key*key,
 	uint64_t runtime_epoch,uint64_t bus,uid_t uid,pid_t tgid
 );
+extern int confd_saved_state_drop_cas(
+	confd_saved_state_store*store,const confd_saved_state_key*key,
+	uint64_t runtime_epoch,uint64_t expected_revision,uint64_t bus,uid_t uid,pid_t tgid
+);
 extern int confd_saved_state_drop_app(
 	confd_saved_state_store*store,uid_t user,uint64_t app
 );
