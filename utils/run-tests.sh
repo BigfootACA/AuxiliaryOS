@@ -212,7 +212,7 @@ VALID_GROUPS="$VALID_GROUPS nomap display-present"
 VALID_GROUPS="$VALID_GROUPS display-rate"
 VALID_GROUPS="$VALID_GROUPS nomap ufs-write"
 VALID_GROUPS="$VALID_GROUPS efi-storage-passthru"
-VALID_GROUPS="$VALID_GROUPS nomap"
+VALID_GROUPS="$VALID_GROUPS nomap fs-review"
 VALID_GROUPS="$VALID_GROUPS klog klog-detach"
 VALID_GROUPS="$VALID_GROUPS all-kernel"
 VALID_GROUPS="$VALID_GROUPS ufs-policy"
@@ -3744,6 +3744,11 @@ run_case "sensor-credential-drop" 1 yes \
 expect_in "sensor-credential-drop" "$LOGDIR/sensor-credential-drop.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' \
 	"sensor subscriptions stop after credentials change"
+run_case "fs-review" 1 yes \
+	"loglevel=6 poweroff_after_test ktest_only=fd,linux_devices,namespace"
+expect_in "fs-review" "$LOGDIR/fs-review.log" \
+	'ktest: [1-9][0-9]* passed, 0 failed' \
+	"filesystem review userspace groups run explicitly"
 
 run_case "mbsnrtowcs" 1 yes "loglevel=6 poweroff_after_test ktest_only=mbsnrtowcs"
 expect_in "mbsnrtowcs" "$LOGDIR/mbsnrtowcs.log" \

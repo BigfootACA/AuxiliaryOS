@@ -231,10 +231,108 @@ out:
 	free(input);free(test);
 	return r;
 }
+
+typedef struct zero_threshold_wait{
+	fuse_super*super;
+	completion entered,done;
+	int result;
+}zero_threshold_wait;
+
+static int zero_threshold_worker(void*data){
+	zero_threshold_wait*wait=data;
+	complete(&wait->entered);
+	wait->result=fuse_no_reply(wait->super,FUSE_LOOKUP,FUSE_ROOT_ID,NULL,0);
+	complete(&wait->done);
+	return wait->result;
+}
+
+static void zero_threshold_test(void){
+	enum{inventory_capacity=16};
+	fuse_connection_info*inventory=calloc(inventory_capacity,sizeof(*inventory));
+	fuse_connection_info info={0};
+	fuse_transport*transport=NULL;
+	fuse_super super={0};
+	zero_threshold_wait wait={.super=&super};
+	file*device=NULL;
+	task*worker=NULL;
+	uint64_t id=0;
+	uint8_t*input=malloc(FUSE_MAX_REQUEST);
+	size_t used=0,count;
+	int code,r;
+	bool started=false,joined=false;
+	if(!check(inventory!=NULL&&input!=NULL,"allocate the FUSE connection buffers"))goto done;
+	count=fuse_connection_inventory(inventory,inventory_capacity);
+	if(!check(!file_open(NULL,&device,"/dev/fuse",FILE_RW),
+		"open a real FUSE connection for zero-threshold admission"))goto done;
+	count=fuse_connection_inventory(inventory,inventory_capacity);
+	for(size_t index=0;index<MIN(count,inventory_capacity);index++)
+		if(inventory[index].id>id)id=inventory[index].id;
+	check(id&&fuse_connection_info_get(id,&info)==0&&info.connected,
+		"identify the real connected FUSE queue");
+	if(!id||!device)goto done;
+	r=fuse_dev_connect(device,&transport);
+	/* The device open is already a live connection; connect only for the core. */
+	if(r==EBUSY){
+		/* The selftest helper must connect before queueing requests. */
+		transport=NULL;
+	}
+	if(!transport){
+		check(false,"attach the real FUSE transport for zero threshold");
+		goto done;
+	}
+	super.transport=transport,super.next_unique=1,super.initialized=true;
+	r=fuse_connection_limits_set(id,1,0);
+	check(r==0,"set a real FUSE queue to max_background=1 and threshold=0");
+	if(r)goto done;
+	{
+		check(fuse_no_reply(&super,FUSE_LOOKUP,FUSE_ROOT_ID,NULL,0)==0,
+			"fill the real FUSE queue before the zero-threshold wait");
+	}
+	completion_init(&wait.entered,"fuse-zero-threshold-entered");
+	completion_init(&wait.done,"fuse-zero-threshold-done");
+	worker=task_create_kernel_ex("fuse-zero-threshold",zero_threshold_worker,
+		&wait,TASK_PRIORITY_DEFAULT,false);
+	if(!worker||task_start(worker)!=0){
+		if(worker)task_free(worker),worker=NULL;
+		check(false,"start the zero-threshold queue waiter");
+		goto done;
+	}
+	started=true;
+	check(wait_for_completion_timeout(&wait.entered,100)==0,
+		"zero-threshold worker starts on the real connection");
+	check(wait_for_completion_timeout(&wait.done,100)==ETIMEDOUT,
+		"a full real queue blocks with zero congestion threshold");
+	r=file_read(device,input,FUSE_MAX_REQUEST,&used);
+	check(!r&&used>=sizeof(fuse_in_header)&&
+		((fuse_in_header*)input)->opcode==FUSE_LOOKUP,
+		"drain the first real FUSE request to wake the waiter");
+	check(selftest_wait_completion(&wait.done)==0&&wait.result==0,
+		"zero threshold admits the waiter after the queue drains");
+	r=file_read(device,input,FUSE_MAX_REQUEST,&used);
+	check(!r&&used>=sizeof(fuse_in_header)&&
+		((fuse_in_header*)input)->opcode==FUSE_LOOKUP,
+		"the admitted zero-threshold request reaches the real daemon");
+done:
+	if(started&&!joined&&wait_for_completion_timeout(&wait.done,0)!=0&&device){
+		file_unref(device),device=NULL;
+	}
+	if(started){
+		joined=task_join(worker,&code)==0&&code==0;
+		if(!joined)check(false,"join the zero-threshold queue waiter");
+		worker=NULL;
+	}
+	if(worker)task_free(worker);
+	if(transport)transport->put(transport);
+	if(device)file_unref(device);
+	free(input);
+	free(inventory);
+}
+
 static int fuse_selftest(void){
 	int r;
 	passed=failed=0;
 	protocol_test();
+	zero_threshold_test();
 	r=abort_test();
 	if(!r){limits_test("fuse");limits_test("virtio-fs");}
 	log_info("fuse self test done: %u passed, %u failed",passed,failed);
