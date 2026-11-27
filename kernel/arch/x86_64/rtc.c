@@ -5,6 +5,7 @@
 #include<time.h>
 #include<platform.h>
 #include<kernel/core/driver.h>
+#include<kernel/core/initdata.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
 #include<kernel/core/spinlock.h>
@@ -104,7 +105,7 @@ static int cmos_set_time(device*dev,const timespec*time){
 	return 0;
 }
 
-void x86_rtc_init(void){
+static void x86_rtc_init(void){
 	size_t size;
 	uint64_t phys=acpi_boot_find_table("FACP",&size);
 	if(!phys||size<116)return;
@@ -115,3 +116,4 @@ void x86_rtc_init(void){
 	int result=rtc_register_ops(&cmos_device,&ops);
 	if(result)log_warn("CMOS RTC registration failed: %d",result);
 }
+REGISTER_TASK_INIT(x86_rtc_init);

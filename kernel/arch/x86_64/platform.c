@@ -412,8 +412,6 @@ int x86_platform_init(void){
 		ioapic_base+ioapic_count-1,lapic_frequency);
 	extern void x86_power_init(void);
 	x86_power_init();
-	extern void x86_rtc_init(void);
-	x86_rtc_init();
 	unsigned count=1;
 	for(unsigned id=0;id<256;id++)if(info.cpus[id]&&id!=destination){
 		if(count>=64)return ENOSPC;
