@@ -272,10 +272,13 @@ static int retire_lifetime_test(struct review_fixture *fixture)
 		inject_vsync(fixture);
 		r = dpu_crtc_ops.atomic_flush(&pipe->crtc);
 	}
-	log_info("qcom-dpu-zc-review: retire first-slot=%p first-map=%p active=%u result=%d",
-		 pipe->scanout[0].buffers[0].cpu, first.bo->dma_mapping,
+	log_info("qcom-dpu-zc-review: retire slot0=%p slot1=%p first=%p second=%p first-map=%p active=%u result=%d",
+		 pipe->scanout[0].buffers[0].cpu, pipe->scanout[1].buffers[0].cpu,
+		 first.bo->cpu, second.bo->cpu, first.bo->dma_mapping,
 		 pipe->active_slot, r);
-	check(!r && !pipe->scanout[0].buffers[0].cpu && first.bo->dma_mapping,
+	check(!r && first.bo->dma_mapping &&
+		  pipe->scanout[0].buffers[0].cpu != first.bo->cpu &&
+		  pipe->scanout[1].buffers[0].cpu != first.bo->cpu,
 	      "retired direct slot detaches while its DMA mapping remains owned");
 	pipe->mode_on = false;
 	pipe->frame_pending = false;
