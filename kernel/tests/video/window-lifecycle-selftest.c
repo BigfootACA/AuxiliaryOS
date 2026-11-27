@@ -11,6 +11,7 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/interaction/display/display.h>
 #include<kernel/video/window.h>
+#include"../../ipc/ipcbus/ipcbus-private.h"
 #include"../../video/window/device-private.h"
 #include"../../video/window/window-private.h"
 #include"../../drivers/interaction/display/core/display/frame-private.h"
@@ -296,6 +297,29 @@ static void test_first_present_gate(window_lifecycle_fixture*f){
 	window_client_close(client);
 }
 
+/* Invoke an owner-only method with a different sender, without a user bus. */
+static int call_as_nonowner(window_client*client,window_method_fn method,pid_t pid){
+	ipcbus_kcall kernel_call={.who={.pid=pid,.tgid=pid}};
+	window_request request={
+		.call=&kernel_call,.device=client->device,.client=client,
+	};
+	ipcbus_writer args;
+	const void*data;
+	size_t length;
+	int r;
+	ipcbus_writer_init(&args,NULL,0);
+	ipcbus_write_map_begin(&args);
+	ipcbus_write_map_end(&args);
+	r=ipcbus_writer_finish(&args,&data,&length);
+	if(!r){
+		request.args=ipcbus_view_root(data,length,NULL);
+		r=method(&request);
+	}
+	if(request.replying)ipcbus_writer_fini(&request.reply);
+	ipcbus_writer_fini(&args);
+	return r;
+}
+
 static int close_client(void*arg){window_client_close(arg);return 0;}
 
 static task*start_close(window_client*client){
@@ -407,6 +431,11 @@ static int window_lifecycle_selftest(void){
 	if(!window_client_find(&f->windowdev,second->id,2)){
 		window_client_close(second);second=NULL;r=ENOENT;goto out;
 	}
+	check(first->navigation_epoch&&first->gesture_exclusion_epoch&&
+		second->navigation_epoch&&second->gesture_exclusion_epoch&&
+		first->navigation_epoch!=second->navigation_epoch&&
+		first->gesture_exclusion_epoch!=second->gesture_exclusion_epoch,
+		"recreated window owners receive distinct nonzero navigation epochs");
 	r=call(first,window_method_manager_claim,0);
 	check(!r&&first->manager&&f->windowdev.manager==first&&owner_is(f,first),"first ManagerClaim owns manager and scanout");
 	r=call(second,window_method_manager_claim,0);
@@ -440,6 +469,22 @@ static int window_lifecycle_selftest(void){
 	(void)call(second,window_method_manager_release,0);
 	if((r=concurrent_close(f)))goto out;
 	if((r=call(second,window_method_create,1)))goto out;
+	{
+		uint64_t navigation_revision=second->navigation_revision;
+		uint64_t exclusion_revision=second->gesture_exclusion_revision;
+		uint32_t exclusion_count=second->gesture_exclusion_count;
+		check(call_as_nonowner(second,window_method_set_navigation,2000)==EPERM&&
+			second->navigation_revision==navigation_revision&&
+			!second->navigation_immersive&&!second->navigation_back_handler,
+			"a non-owner SetNavigation is rejected without state changes");
+		check(call_as_nonowner(second,window_method_set_gesture_exclusion,2000)==EPERM&&
+			second->gesture_exclusion_revision==exclusion_revision&&
+			second->gesture_exclusion_count==exclusion_count,
+			"a non-owner SetGestureExclusion is rejected without state changes");
+		check(call_as_nonowner(second,window_method_complete_back,2000)==EPERM&&
+			second->navigation_revision==navigation_revision&&!second->back_pending,
+			"a non-owner CompleteBack is rejected without side effects");
+	}
 	if((r=call(second,window_method_accessibility_set,2)))goto out;
 	struct window_accessibility_node*nodes=second->accessibility_nodes;
 	char*text=second->accessibility_text;

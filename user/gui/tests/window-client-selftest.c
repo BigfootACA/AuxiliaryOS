@@ -170,6 +170,8 @@ static int answer_manager_window(gui_window_answer*answer){
 	put_int(writer,"schema",1);
 	put_int(writer,"epoch",17);
 	put_int(writer,"revision",1);
+	ipcbus_write_key(writer,"mode");
+	ipcbus_write_string(writer,"buttons");
 	put_bool(writer,"immersive",false);
 	put_bool(writer,"handleVisible",true);
 	put_bool(writer,"backHandler",false);
@@ -309,7 +311,7 @@ static int test_hook(window_fake*fake,const char*method,ipcbus_view args,gui_win
 	if(!strcmp(method,"DesktopCreate")||!strcmp(method,"DesktopGet"))
 		return answer_desktop(answer,arg_has("index")?(uint32_t)arg_int("index")+1U:(uint32_t)arg_int("id"));
 	if(!strcmp(method,"DesktopDestroy")||!strcmp(method,"DesktopActivate")||!strcmp(method,"SetDesktop"))return 0;
-	if(!strcmp(method,"SetGestureExclusion"))return 0;
+	if(!strcmp(method,"SetGestureExclusion")||!strcmp(method,"SetNavigation"))return 0;
 	if(!strcmp(method,"BootLogo"))return 0;
 	return WINDOW_FAKE_UNHANDLED;
 }
@@ -436,6 +438,14 @@ static void test_controls(gui_window_client*client){
 			client->info.gesture_exclusion_epoch,1
 		)<0&&errno==EINVAL&&test.output.calls==calls,
 			"an app cannot exceed the exclusion rectangle limit");
+		check(gui_window_client_set_navigation(client,true,false,true,
+			client->info.navigation_epoch,client->info.navigation_revision)==0&&
+			!strcmp(test.method,"SetNavigation")&&arg_int("schema")==1&&
+			arg_int("expectedEpoch")==client->info.navigation_epoch&&
+			arg_int("expectedRevision")==client->info.navigation_revision&&
+			arg_int("immersive")==1&&arg_int("handleVisible")==0&&
+			arg_int("backHandler")==1,
+			"an app publishes versioned per-window navigation state");
 	}
 	memset(long_title,'x',sizeof(long_title)-1),long_title[sizeof(long_title)-1]=0;
 	errno=0;

@@ -75,6 +75,7 @@ static unsigned failures;
 static gui_window_manager_window wm_test_windows[4];
 static uint32_t wm_test_window_count;
 static uint32_t wm_test_focused_id;
+static uint32_t wm_test_capabilities[4];
 static bool wm_test_window_fixture;
 static window_gesture_exclusion wm_test_exclusions[2];
 static size_t wm_test_exclusion_count;
@@ -268,7 +269,8 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		ipcbus_write_key(writer,"format");ipcbus_write_int(writer,window->format);
 		ipcbus_write_key(writer,"opacity");ipcbus_write_int(writer,window->opacity);
 		ipcbus_write_key(writer,"generation");ipcbus_write_int(writer,7);
-		ipcbus_write_key(writer,"capabilities");ipcbus_write_int(writer,7);
+		ipcbus_write_key(writer,"capabilities");
+		ipcbus_write_int(writer,wm_test_capabilities[index]?:7);
 		ipcbus_write_key(writer,"frame");ipcbus_write_int(writer,1);
 		ipcbus_write_key(writer,"title");ipcbus_write_string(writer,window->title);
 		ipcbus_write_key(writer,"visible");ipcbus_write_bool(writer,(window->flags&WINDOW_STATE_VISIBLE)!=0);
@@ -1827,6 +1829,9 @@ static void test_gesture_window_layout(void){
 	strcpy(second->title,"second");
 	wm_test_window_count=2;
 	wm_test_focused_id=11;
+	wm_test_capabilities[0]=WINDOW_WINDOW_CAPABILITY_RESIZE|
+		WINDOW_WINDOW_CAPABILITY_SPLIT|WINDOW_WINDOW_CAPABILITY_FLOAT;
+	wm_test_capabilities[1]=wm_test_capabilities[0];
 	wm_test_window_fixture=true;
 	wm_test_exclusions[0]=(window_gesture_exclusion){.x=1,.y=2,.width=3,.height=4};
 	wm_test_exclusions[1]=(window_gesture_exclusion){.x=5,.y=6,.width=7,.height=8};
@@ -1865,6 +1870,20 @@ static void test_gesture_window_layout(void){
 		wm_mock_action(&mock,0,WM_TEST_SET_BORDER,11,0)&&
 		wm_mock_resize(&mock,1,11,900,1700)&&wm_mock_move(&mock,2,11,40,80),
 		"repeating float restores the focused app");
+	wm_test_window_count=2;
+	wm_test_capabilities[1]=WINDOW_WINDOW_CAPABILITY_RESIZE|WINDOW_WINDOW_CAPABILITY_FLOAT;
+	mock.count=0;
+	check(wm_gesture_split_windows(&state)==0&&!mock.count&&
+		!state.gesture_extra->layout_pending,
+		"split refuses a peer without the split capability");
+	wm_test_capabilities[1]=wm_test_capabilities[0];
+	wm_test_capabilities[0]=WINDOW_WINDOW_CAPABILITY_RESIZE|WINDOW_WINDOW_CAPABILITY_SPLIT;
+	mock.count=0;
+	check(wm_gesture_float_window(&state)==0&&!mock.count&&
+		!state.gesture_extra->layout_pending,
+		"float refuses an app without the float capability");
+	wm_test_capabilities[0]=WINDOW_WINDOW_CAPABILITY_RESIZE|
+		WINDOW_WINDOW_CAPABILITY_SPLIT|WINDOW_WINDOW_CAPABILITY_FLOAT;
 	wm_test_window_count=1;
 	wm_test_focused_id=11;
 	mock.count=0;
@@ -1889,6 +1908,38 @@ static void test_navigation_state_revision(void){
 	check(state.navigation_revision==5&&state.navigation_action==WM_NAV_ACTION_NONE&&
 		!state.navigation_window,
 		"a focused-window navigation revision cannot replay a one-shot action");
+	window.navigation_immersive=false;
+	window.navigation_handle_visible=false;
+	window.navigation_back_handler=true;
+	wm_navigation_sync_window(&state,&window);
+	check(state.navigation_revision==6&&!state.navigation_immersive&&
+		!state.navigation_handle_visible&&state.navigation_back_handler&&
+		state.navigation_action==WM_NAV_ACTION_NONE&&!state.navigation_window,
+		"navigation state follows the replacement window independently");
+}
+
+static void test_exclusion_revision_fence(void){
+	wm_gesture_config config;
+	wm_gesture_state state;
+	wm_gesture_result result;
+	struct window_event event;
+	wm_gesture_config_default(&config,1080,2400,160);
+	config.nav=SHELL_PREFS_NAV_GESTURES;
+	check(wm_gesture_init(&state,&config)==0&&
+		wm_gesture_set_exclusions(&state,NULL,0,7,1)==0,
+		"gesture exclusions carry an owner epoch and revision");
+	event=gesture_event(WINDOW_EVENT_TOUCH_DOWN,1,3,1200,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	(void)wm_gesture_feed(&state,&event,&result);
+	check(state.active&&result.exclusion_epoch==7&&result.exclusion_revision==1,
+		"a gesture records the exclusion revision that admitted its DOWN");
+	check(wm_gesture_set_exclusions(&state,NULL,0,7,2)==0&&!state.active,
+		"a rotation or resize revision cancels the retained gesture");
+	event=gesture_event(WINDOW_EVENT_TOUCH_MOTION,2,120,1200,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	check(wm_gesture_feed(&state,&event,&result)==0&&
+		result.action==WM_GESTURE_NONE,
+		"motion from the stale exclusion revision cannot commit Back");
 }
 
 static void test_replayed_touch_activity(void){
@@ -1936,6 +1987,7 @@ int main(void){
 	test_gesture_policy_and_multitouch();
 	test_gesture_window_layout();
 	test_navigation_state_revision();
+	test_exclusion_revision_fence();
 	test_replayed_touch_activity();
 	if(failures){
 		printf("window-manager selftest: %u failure(s)\n",failures);
