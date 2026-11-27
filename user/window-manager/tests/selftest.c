@@ -1427,6 +1427,57 @@ static void test_nested_transient_cleanup(void){
 	check(!state.transient_count,"removing a transient owner clears its entire descendant chain");
 }
 
+static void test_configuration_retry_path(void){
+	wm_state state={0};
+	gui_window_manager_window window={
+		.id=17,.width=640,.height=480,.flags=WINDOW_STATE_VISIBLE,
+		.owner_uid=(uint32_t)geteuid(),.owner_gid=(uint32_t)getegid(),
+	};
+	int owner,channel;
+	uid_t object_uid;
+	gid_t object_gid;
+	mode_t object_mode;
+	state.output=0;
+	state.bus=owner=ipcbus_create();
+	state.prefs.dpi=160;
+	state.output_generation=1;
+	check(owner>=0&&wm_configuration_test_update(&state,&window)==0&&
+		state.configuration_count==1,
+		"window manager publishes the initial configuration");
+	if(owner<0||state.configuration_count!=1)goto out;
+	check(ipcbus_get_perm(state.configurations[0].bus.property,&object_uid,
+		&object_gid,&object_mode,NULL,NULL)==0&&object_mode==0440,
+		"window configuration objects use the owner and shell ACL mask");
+	check(state.configurations[0].bus.current.content_height==480&&
+		state.configurations[0].bus.current.height_dp==480,
+		"configuration classing uses the committed window allocation");
+	state.mobile_layout=true,state.output_width=640,state.output_height=1000;
+	state.status_h=40,state.nav_h=40,state.ime_h=220;
+	check(wm_configuration_test_update(&state,&window)==0&&
+		state.configurations[0].bus.current.content_height==920&&
+		state.configurations[0].bus.current.height_dp==920,
+		"transient IME geometry does not change the stable size class area");
+	state.mobile_layout=false,state.output_width=0,state.output_height=0;
+	state.rotation=180;
+	check(wm_configuration_test_update(&state,&window)==0&&
+		state.configurations[0].bus.current.rotation==180,
+		"a rotation change with unchanged bounds publishes a configuration event");
+	window.width=641;
+	channel=state.configurations[0].bus.channel;
+	state.configurations[0].bus.channel=-1;
+	errno=0;
+	check(wm_configuration_test_update(&state,&window)<0&&
+		state.configurations[0].bus.event_pending&&errno==EBADF,
+		"a failed configuration event is retained by the manager path");
+	state.configurations[0].bus.channel=channel;
+	check(wm_configuration_test_update(&state,&window)==0&&
+		!state.configurations[0].bus.event_pending,
+		"the next manager synchronization retries the pending event");
+out:
+	wm_configuration_test_clear(&state);
+	if(owner>=0)ipcbus_destroy(owner);
+}
+
 int main(void){
 	test_frame_capacity();
 	test_activity_tracking();
@@ -1452,6 +1503,7 @@ int main(void){
 	test_maximize_rollback();
 	test_nested_transient_geometry();
 	test_nested_transient_cleanup();
+	test_configuration_retry_path();
 	if(failures){
 		printf("window-manager selftest: %u failure(s)\n",failures);
 		return 1;

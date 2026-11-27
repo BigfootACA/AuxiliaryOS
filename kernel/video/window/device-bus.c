@@ -201,8 +201,9 @@ static int window_method_open(window_request*request){
 	window_client*client;
 	pid_t pid=0,tgid=0,sid=0;
 	uid_t uid;
+	gid_t gid;
 	int r;
-	ipcbus_kcall_creds(request->call,&uid,NULL);
+	ipcbus_kcall_creds(request->call,&uid,&gid);
 	ipcbus_kcall_sender(request->call,&pid,&tgid,&sid);
 	(void)sid;
 	if(pid<=0||tgid<=0){
@@ -211,7 +212,7 @@ static int window_method_open(window_request*request){
 	}
 	if(pid<=0||tgid<=0)return EACCES;
 	if((r=window_client_create(
-		request->device,ipcbus_kcall_bus(request->call),pid,tgid,uid,
+		request->device,ipcbus_kcall_bus(request->call),pid,tgid,uid,gid,
 		ipcbus_kcall_role(request->call),&client
 	))!=0)return r;
 	if((r=window_client_watch(client,request->call))!=0){

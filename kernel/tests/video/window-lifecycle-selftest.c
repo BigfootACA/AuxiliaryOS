@@ -72,7 +72,7 @@ static void arm_close_probe(window_client*client){
 
 static void test_close_with_ui_probe(window_lifecycle_fixture*f){
 	window_client*client=NULL;
-	int r=window_client_create(&f->windowdev,10,1004,1004,0,AUX_ROLE_NONE,&client);
+	int r=window_client_create(&f->windowdev,10,1004,1004,0,0,AUX_ROLE_NONE,&client);
 	if(!r)r=call(client,window_method_create,1);
 	if(!r)arm_close_probe(client);
 	else check(false,"close fixture creates a window");
@@ -143,7 +143,7 @@ static void test_frame_request_before_clock_change(window_lifecycle_fixture*f){
 
 static void test_activity_finish_failure(window_lifecycle_fixture*f){
 	window_client*client=NULL;
-	int r=window_client_create(&f->windowdev,9,1003,1003,0,AUX_ROLE_NONE,&client);
+	int r=window_client_create(&f->windowdev,9,1003,1003,0,0,AUX_ROLE_NONE,&client);
 	if(!r)r=call(client,window_method_create,1);
 	if(!r)r=window_client_activity_create(client);
 	if(!r)r=window_client_activity_update(client,true,true);
@@ -290,7 +290,7 @@ static int concurrent_close(window_lifecycle_fixture*f){
 	for(unsigned i=0;i<16;i++){
 		window_client*client;
 		claim_race race={0};
-		int r=window_client_create(&f->windowdev,3,1002,1002,0,AUX_ROLE_NONE,&client);
+		int r=window_client_create(&f->windowdev,3,1002,1002,0,0,AUX_ROLE_NONE,&client);
 		if(r)return r;
 		race.client=window_client_find(&f->windowdev,client->id,3);
 		window_client*observer=window_client_find(&f->windowdev,client->id,3);
@@ -339,12 +339,12 @@ static int window_lifecycle_selftest(void){
 	test_frame_request_interleave(f);
 	test_frame_request_before_clock_change(f);
 	#endif
-	r=window_client_create(&f->windowdev,1,1000,1000,0,AUX_ROLE_NONE,&first);
+	r=window_client_create(&f->windowdev,1,1000,1000,0,0,AUX_ROLE_NONE,&first);
 	if(r)goto out;
 	if(!window_client_find(&f->windowdev,first->id,1)){
 		window_client_close(first);first=NULL;r=ENOENT;goto out;
 	}
-	r=window_client_create(&f->windowdev,2,1001,1001,0,AUX_ROLE_NONE,&second);
+	r=window_client_create(&f->windowdev,2,1001,1001,0,0,AUX_ROLE_NONE,&second);
 	if(r)goto out;
 	if(!window_client_find(&f->windowdev,second->id,2)){
 		window_client_close(second);second=NULL;r=ENOENT;goto out;

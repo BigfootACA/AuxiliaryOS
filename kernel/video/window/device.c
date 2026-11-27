@@ -717,7 +717,7 @@ static void window_client_bus_gone(uint64_t bus,void*priv){
 }
 
 int window_client_create(
-	window_device*windowdev,uint64_t bus,int32_t pid,int32_t tgid,uid_t uid,
+	window_device*windowdev,uint64_t bus,int32_t pid,int32_t tgid,uid_t uid,gid_t gid,
 	uint8_t role,window_client**result
 ){
 	window_client*client;
@@ -741,6 +741,7 @@ int window_client_create(
 	client->bus=bus;
 	client->owner_pid=pid;
 	client->owner_uid=uid;
+	client->owner_gid=gid;
 	client->owner_role=role;
 	client->owner_tgid=tgid;
 	client->ui_task=pid==tgid?task_find_get(pid):NULL;

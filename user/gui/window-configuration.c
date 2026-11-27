@@ -3,9 +3,12 @@
 #include <gui/window-configuration.h>
 #include <errno.h>
 #include <limits.h>
+#include <linux/posix_acl.h>
+#include <linux/posix_acl_xattr.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static bool configuration_string_valid(const char*value){
 	size_t length;
@@ -60,9 +63,12 @@ int gui_window_configuration_validate(
 	const gui_window_configuration*configuration
 ){
 	if(!configuration||!configuration->revision||
-		configuration->revision>INT64_MAX||!configuration->width||
-		!configuration->height||!configuration->width_dp||
-		!configuration->height_dp||!configuration->dpi||
+		configuration->revision>INT64_MAX||
+		configuration->output_generation>INT64_MAX||!configuration->width||
+		!configuration->height||!configuration->content_width||
+		!configuration->content_height||!configuration->dpi||
+		(configuration->rotation!=0&&configuration->rotation!=90&&
+			configuration->rotation!=180&&configuration->rotation!=270)||
 		!configuration_string_valid(configuration->desktop_type)||
 		!configuration_string_valid(configuration->orientation)||
 		!configuration_string_valid(configuration->posture)||
@@ -91,7 +97,8 @@ int gui_window_configuration_validate(
 	{
 		gui_layout_metrics metrics;
 		if(gui_layout_measure(
-			configuration->width,configuration->height,configuration->dpi,
+			configuration->content_width,configuration->content_height,
+			configuration->dpi,
 			&metrics
 		)<0||metrics.width_dp!=configuration->width_dp||
 			metrics.height_dp!=configuration->height_dp||
@@ -121,11 +128,17 @@ int gui_window_configuration_write(
 	}
 	ipcbus_write_map_begin(writer);
 	configuration_write_int(writer,"revision",(int64_t)configuration->revision);
+	configuration_write_int(writer,"outputGeneration",
+		(int64_t)configuration->output_generation);
 	ipcbus_write_key(writer,"boundsPx");ipcbus_write_map_begin(writer);
 	configuration_write_int(writer,"x",configuration->x);
 	configuration_write_int(writer,"y",configuration->y);
 	configuration_write_int(writer,"width",configuration->width);
 	configuration_write_int(writer,"height",configuration->height);
+	ipcbus_write_map_end(writer);
+	ipcbus_write_key(writer,"contentBoundsPx");ipcbus_write_map_begin(writer);
+	configuration_write_int(writer,"width",configuration->content_width);
+	configuration_write_int(writer,"height",configuration->content_height);
 	ipcbus_write_map_end(writer);
 	ipcbus_write_key(writer,"layoutSizeDp");ipcbus_write_map_begin(writer);
 	configuration_write_int(writer,"width",configuration->width_dp);
@@ -140,6 +153,7 @@ int gui_window_configuration_write(
 	configuration_write_string(writer,"posture",configuration->posture);
 	configuration_write_string(writer,"input",configuration->input);
 	configuration_write_int(writer,"dpi",configuration->dpi);
+	configuration_write_int(writer,"rotation",configuration->rotation);
 	ipcbus_write_map_end(writer);
 	return writer->error? -1:0;
 }
@@ -152,10 +166,10 @@ static bool configuration_view_int(
 }
 
 static int configuration_parse_size(
-	ipcbus_view map,const char*key,uint32_t*value
+	ipcbus_view map,const char*key,int64_t minimum,uint32_t*value
 ){
 	int64_t number;
-	if(!configuration_view_int(map,key,1,UINT32_MAX,&number)){errno=EPROTO;return -1;}
+	if(!configuration_view_int(map,key,minimum,UINT32_MAX,&number)){errno=EPROTO;return -1;}
 	*value=(uint32_t)number;
 	return 0;
 }
@@ -163,25 +177,30 @@ static int configuration_parse_size(
 int gui_window_configuration_parse(
 	ipcbus_view value,gui_window_configuration*configuration
 ){
-	ipcbus_view bounds,layout,size;
-	int64_t revision,x,y;
+	ipcbus_view bounds,content,layout,size;
+	int64_t revision,output_generation,x,y;
 	if(!configuration||ipcbus_view_type(value)!=IPCBUS_TYPE_MAP){errno=EPROTO;return -1;}
 	memset(configuration,0,sizeof(*configuration));
 	if(!configuration_view_int(value,"revision",1,INT64_MAX,&revision)||
+		!configuration_view_int(value,"outputGeneration",0,INT64_MAX,&output_generation)||
 		!(bounds=ipcbus_view_get(value,"boundsPx")).at||
+		!(content=ipcbus_view_get(value,"contentBoundsPx")).at||
 		!(layout=ipcbus_view_get(value,"layoutSizeDp")).at||
 		!(size=ipcbus_view_get(value,"sizeClass")).at||
 		!configuration_view_int(bounds,"x",INT64_MIN,INT64_MAX,&x)||
 		!configuration_view_int(bounds,"y",INT64_MIN,INT64_MAX,&y)||
-		configuration_parse_size(bounds,"width",&configuration->width)<0||
-		configuration_parse_size(bounds,"height",&configuration->height)<0||
-		configuration_parse_size(layout,"width",&configuration->width_dp)<0||
-		configuration_parse_size(layout,"height",&configuration->height_dp)<0||
+		configuration_parse_size(bounds,"width",1,&configuration->width)<0||
+		configuration_parse_size(bounds,"height",1,&configuration->height)<0||
+		configuration_parse_size(content,"width",1,&configuration->content_width)<0||
+		configuration_parse_size(content,"height",1,&configuration->content_height)<0||
+		configuration_parse_size(layout,"width",0,&configuration->width_dp)<0||
+		configuration_parse_size(layout,"height",0,&configuration->height_dp)<0||
 		!configuration_copy_string(value,"desktopType",configuration->desktop_type)||
 		!configuration_copy_string(value,"orientation",configuration->orientation)||
 		!configuration_copy_string(value,"posture",configuration->posture)||
 		!configuration_copy_string(value,"input",configuration->input)||
-		configuration_parse_size(value,"dpi",&configuration->dpi)<0||
+		configuration_parse_size(value,"dpi",1,&configuration->dpi)<0||
+		configuration_parse_size(value,"rotation",0,&configuration->rotation)<0||
 		gui_size_class_parse(ipcbus_view_string(ipcbus_view_get(size,"width"),NULL),
 			&configuration->width_class)<0||
 		gui_size_class_parse(ipcbus_view_string(ipcbus_view_get(size,"height"),NULL),
@@ -190,16 +209,63 @@ int gui_window_configuration_parse(
 		return -1;
 	}
 	configuration->revision=(uint64_t)revision;
+	configuration->output_generation=(uint64_t)output_generation;
 	configuration->x=x;
 	configuration->y=y;
 	if(gui_window_configuration_validate(configuration)<0){errno=EPROTO;return -1;}
 	return 0;
 }
 
+bool gui_window_configuration_equal(
+	const gui_window_configuration*left,const gui_window_configuration*right
+){
+	if(!left||!right)return false;
+	return left->revision==right->revision&&
+		left->output_generation==right->output_generation&&
+		left->x==right->x&&left->y==right->y&&
+		left->width==right->width&&left->height==right->height&&
+		left->content_width==right->content_width&&
+		left->content_height==right->content_height&&
+		left->width_dp==right->width_dp&&left->height_dp==right->height_dp&&
+		left->width_class==right->width_class&&
+		left->height_class==right->height_class&&
+		!strcmp(left->desktop_type,right->desktop_type)&&
+		!strcmp(left->orientation,right->orientation)&&
+		!strcmp(left->posture,right->posture)&&
+		!strcmp(left->input,right->input)&&left->dpi==right->dpi&&
+		left->rotation==right->rotation;
+}
+
 static int configuration_write_value(
 	const gui_window_configuration*configuration,ipcbus_writer*writer
 ){
 	return gui_window_configuration_write(writer,configuration);
+}
+
+int gui_window_configuration_set_access(
+	gui_window_configuration_bus*publisher,uint32_t uid,uint32_t gid
+){
+	struct{
+		struct posix_acl_xattr_header header;
+		struct posix_acl_xattr_entry entries[6];
+	}acl={
+		.header={POSIX_ACL_XATTR_VERSION},
+		.entries={
+			{ACL_USER_OBJ,ACL_READ,ACL_UNDEFINED_ID},
+			{ACL_USER,ACL_READ,uid},
+			{ACL_GROUP_OBJ,0,ACL_UNDEFINED_ID},
+			{ACL_GROUP,ACL_READ,gid},
+			{ACL_MASK,ACL_READ,ACL_UNDEFINED_ID},
+			{ACL_OTHER,0,ACL_UNDEFINED_ID},
+		},
+	};
+	if(!publisher||!publisher->initialized){errno=EINVAL;return -1;}
+	/* The named user is the app owner; the named group is the shell role. */
+	if(ipcbus_set_acl(publisher->property,&acl,sizeof(acl))<0||
+		ipcbus_set_acl(publisher->channel,&acl,sizeof(acl))<0||
+		ipcbus_chmod(publisher->property,0440)<0||
+		ipcbus_chmod(publisher->channel,0440)<0)return -1;
+	return 0;
 }
 
 int gui_window_configuration_publish_init(
@@ -232,7 +298,9 @@ int gui_window_configuration_publish_init(
 	publisher->bus=bus;
 	publisher->current=*configuration;
 	publisher->initialized=true;
-	if(ipcbus_chmod(publisher->property,0444)<0||ipcbus_chmod(publisher->channel,0444)<0){int saved=errno;gui_window_configuration_close(publisher);errno=saved;return -1;}
+	if(gui_window_configuration_set_access(
+		publisher,(uint32_t)geteuid(),(uint32_t)getegid()
+	)<0){int saved=errno;gui_window_configuration_close(publisher);errno=saved;return -1;}
 	return 0;
 }
 
@@ -243,7 +311,7 @@ int gui_window_configuration_publish(
 	ipcbus_writer writer;
 	if(!publisher||!publisher->initialized||!configuration||
 		gui_window_configuration_validate(configuration)<0){errno=EINVAL;return -1;}
-	if (!memcmp(&publisher->current, configuration, sizeof(*configuration))) {
+	if (gui_window_configuration_equal(&publisher->current, configuration)) {
 		if (!publisher->event_pending)
 			return 0;
 	} else if (configuration->revision <= publisher->current.revision) {

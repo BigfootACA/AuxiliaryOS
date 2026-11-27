@@ -200,14 +200,26 @@ static int wm_configuration_value(
 		return -1;
 	}
 	dpi=state->prefs.dpi?:SHELL_PREFS_DPI_DEFAULT;
-	if(gui_layout_measure(window->width,window->height,dpi,&metrics)<0)return -1;
+	/* IME geometry is transient; classing uses the persistent work area. */
+	uint32_t content_width=window->width;
+	uint32_t content_height=window->height;
+	if(state->mobile_layout){
+		uint32_t persistent_bottom=state->nav_h;
+		if(state->output_width)content_width=state->output_width;
+		if(state->output_height>state->status_h+persistent_bottom)
+			content_height=state->output_height-state->status_h-persistent_bottom;
+	}
+	if(gui_layout_measure(content_width,content_height,dpi,&metrics)<0)return -1;
 	desktop=state->mobile_layout?"phone":"desktop";
 	*configuration=(gui_window_configuration){
+		.output_generation=state->output_generation,
 		.x=window->x,.y=window->y,
 		.width=window->width,.height=window->height,
+		.content_width=content_width,.content_height=content_height,
 		.width_dp=metrics.width_dp,.height_dp=metrics.height_dp,
 		.width_class=metrics.width_class,.height_class=metrics.height_class,
 		.dpi=dpi,
+		.rotation=state->rotation,
 	};
 	snprintf(configuration->desktop_type,
 		sizeof(configuration->desktop_type),"%s",desktop);
@@ -237,7 +249,11 @@ static int wm_configuration_update(
 		gui_window_configuration old=entry->bus.current;
 		old.revision=0;
 		configuration.revision=0;
-		if(!memcmp(&old,&configuration,sizeof(old)))return 0;
+		if(gui_window_configuration_equal(&old,&configuration)){
+			if(!entry->bus.event_pending)return 0;
+			configuration.revision=entry->bus.current.revision;
+			return gui_window_configuration_publish(&entry->bus,&configuration);
+		}
 		configuration.revision=++state->configuration_revision;
 		return gui_window_configuration_publish(&entry->bus,&configuration);
 	}
@@ -253,6 +269,16 @@ static int wm_configuration_update(
 	if(gui_window_configuration_publish_init(
 		&entry->bus,state->bus,path,&configuration
 	)<0)return -1;
+	if((window->owner_uid||window->owner_gid)&&
+		gui_window_configuration_set_access(
+			/* The manager's effective group is its shell role. */
+			&entry->bus,window->owner_uid,(uint32_t)getegid()
+		)<0){
+		int saved=errno;
+		gui_window_configuration_close(&entry->bus);
+		errno=saved;
+		return -1;
+	}
 	entry->id=window->id;
 	state->configuration_count++;
 	return 0;
@@ -270,9 +296,26 @@ static int wm_configuration_sync(
 		if(present)index++;
 		else wm_configuration_remove(state,state->configurations[index].id);
 	}
-	for(uint32_t index=0;index<count;index++)
-		if(wm_configuration_update(state,&windows[index])<0)return -1;
+	for(uint32_t index=0;index<count;index++){
+		if(wm_configuration_update(state,&windows[index])<0){
+			struct wm_configuration_entry*entry=wm_configuration_find(
+				state,windows[index].id
+			);
+			/* A property commit is usable even when event delivery is retrying. */
+			if(!entry||!entry->bus.event_pending)return -1;
+		}
+	}
 	return 0;
+}
+
+int wm_configuration_test_update(
+	wm_state*state,const gui_window_manager_window*window
+){
+	return wm_configuration_update(state,window);
+}
+
+void wm_configuration_test_clear(wm_state*state){
+	wm_configuration_clear(state);
 }
 
 int wm_dispatch_frame_request(wm_state*state,uint32_t type,uint32_t id){
@@ -679,15 +722,18 @@ static int wm_transient_recenter_all(wm_state*state){
 
 static int wm_refresh_output(wm_state*state){
 	gui_window_caps caps;
+	uint32_t dpi;
 	uint64_t now=wm_now_ms();
 	if(now<state->output_check_ms)return 0;
 	state->output_check_ms=now+250U;
 	if(gui_window_client_get_caps(&state->manager,&caps)<0)return -1;
+	if(gui_window_caps_dpi(&caps,&dpi)<0)dpi=0;
 	if(caps.output_generation==state->output_generation&&
-		caps.width==state->output_width&&caps.height==state->output_height)return 0;
+		caps.width==state->output_width&&caps.height==state->output_height&&
+		dpi==state->output_dpi)return 0;
 	state->output_generation=caps.output_generation;
 	state->output_width=caps.width,state->output_height=caps.height;
-	if(gui_window_caps_dpi(&caps,&state->output_dpi)<0)state->output_dpi=0;
+	state->output_dpi=dpi;
 	state->prefs.dpi=shell_prefs_resolve_dpi(state->prefs.dpi,state->output_dpi);
 	wm_state_apply_layout(state);
 	state->changes|=WM_CHANGE_WINDOWS;
@@ -2086,6 +2132,19 @@ static int wm_sync_all(wm_state*state){
 				}
 			}
 		}
+		for(uint32_t index=0;index<count;index++){
+			gui_window_manager_window fresh;
+			if(windows[index].flags&WINDOW_STATE_MANAGER||
+				wm_is_frame_window(state,windows[index].id))continue;
+			if(gui_window_client_manager_window(
+				&state->manager,WINDOW_QUERY_BY_ID,0,windows[index].id,0,&fresh
+			)<0){
+				if(errno==ENOENT)continue;
+				free(windows);
+				return -1;
+			}
+			windows[index]=fresh;
+		}
 		if(gui_window_client_manager_status(&state->manager,&after)<0){
 			free(windows);
 			return -1;
@@ -2115,6 +2174,18 @@ static int wm_sync_all(wm_state*state){
 		state->manager_generation=after.generation;
 		return 0;
 	}
+}
+
+int wm_state_set_rotation(wm_state*state,uint32_t rotation){
+	if(!state||(rotation!=0&&rotation!=90&&rotation!=180&&rotation!=270)){
+		errno=EINVAL;
+		return -1;
+	}
+	if(state->rotation==rotation)return 0;
+	state->rotation=rotation;
+	state->changes|=WM_CHANGE_WINDOWS;
+	if(wm_sync_all(state)<0&&errno!=EAGAIN)return -1;
+	return 0;
 }
 
 static int wm_handle_manager_event(wm_state*state,const struct window_event*event){
@@ -2180,10 +2251,25 @@ static int wm_handle_manager_event(wm_state*state,const struct window_event*even
 		(void)wm_remove_client(state,window.id);
 		if(wm_apply_mobile_inset(state,&window)<0)return -1;
 	}
+	/* Resizing/insetting commits a new allocation asynchronously. */
+	if(!(window.flags&WINDOW_STATE_MANAGER)){
+		gui_window_manager_window fresh;
+		if(gui_window_client_manager_window(
+			&state->manager,WINDOW_QUERY_BY_ID,0,window.id,0,&fresh
+		)<0){
+			if(errno==ENOENT)return wm_sync_all(state);
+			return -1;
+		}
+		window=fresh;
+	}
 	state->manager_generation=event->manager.generation;
 	if(wm_transient_follow_parent(state,window.id,0)<0&&errno!=ENOENT)return -1;
 	if(wm_transient_recenter(state,window.id)<0)return -1;
-	if(wm_configuration_update(state,&window)<0)return -1;
+	if(wm_configuration_update(state,&window)<0){
+		struct wm_configuration_entry*entry=wm_configuration_find(state,window.id);
+		/* Keep the manager alive when only channel delivery needs a retry. */
+		if(!entry||!entry->bus.event_pending)return -1;
+	}
 	return 0;
 }
 
@@ -2624,6 +2710,14 @@ static int32_t wm_on_set_workarea(int bus,ipcbus_call*call,const ipcbus_message*
 	return wm_state_set_workarea(state,top,bottom)<0?wm_bus_error(call,errno):0;
 }
 
+static int32_t wm_on_set_rotation(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	uint32_t rotation;
+	(void)bus;
+	if(message->uid)return wm_bus_error(call,EACCES);
+	if(wm_bus_number(message,"rotation",270,&rotation)<0)return wm_bus_error(call,errno);
+	return wm_state_set_rotation(userdata,rotation)<0?wm_bus_error(call,errno):0;
+}
+
 static void wm_set_ime(wm_state*state,bool visible,uint32_t target){
 	state->ime_visible=visible;
 	state->ime_target=target;
@@ -2854,6 +2948,7 @@ static int wm_bus_open(wm_state*state){
 		{"RestoreOrMinimize",wm_on_restore_or_minimize},
 		{"ShowDesktop",wm_on_show_desktop},
 		{"SetWorkarea",wm_on_set_workarea},
+		{"SetRotation",wm_on_set_rotation},
 		{"ImeShow",wm_on_ime_show},
 		{"ImeHide",wm_on_ime_hide},
 		{"ImeRequest",wm_on_ime_request},

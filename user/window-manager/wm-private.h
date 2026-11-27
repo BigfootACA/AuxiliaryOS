@@ -206,6 +206,7 @@ struct wm_state{
 	uint32_t output_width;
 	uint32_t output_height;
 	uint64_t output_generation;
+	uint32_t rotation;
 	uint64_t output_check_ms;
 	/* Density the output reports, 0 when unknown; resolves an automatic prefs.dpi. */
 	uint32_t output_dpi;
@@ -295,6 +296,13 @@ struct wm_state{
 	bool running;
 	bool once;
 };
+
+/* Configuration hooks are also used by the in-tree manager selftest. */
+extern int wm_configuration_test_update(
+	wm_state*state,const gui_window_manager_window*window
+);
+extern void wm_configuration_test_clear(wm_state*state);
+extern int wm_state_set_rotation(wm_state*state,uint32_t rotation);
 
 /* bus_path: where on the bus to serve, WM_BUS_PREFIX and the output's index for NULL. */
 extern int wm_state_open(wm_state*state,unsigned output,const char*bus_path,bool once);

@@ -924,7 +924,7 @@ int gui_window_client_get_info(gui_window_client*client,gui_window_info*info){
 	return 0;
 }
 
-static int gui_window_client_configuration_path(
+int gui_window_client_configuration_path(
 	gui_window_client*client,char*path,size_t capacity
 ){
 	const char*prefix=GUI_WINDOW_ROOT "/";
@@ -937,8 +937,9 @@ static int gui_window_client_configuration_path(
 	text=client->path+strlen(prefix);
 	errno=0;
 	output=strtoul(text,&end,10);
-	if(errno||end==text||*end||output>WINDOW_OUTPUT_INDEX_MAX||!client->id){errno=EINVAL;return -1;}
-	length=snprintf(path,capacity,"/desktop/wm/%lu/windows/%u",output,client->id);
+	if(errno||end==text||*end||output>WINDOW_OUTPUT_INDEX_MAX||
+		!client->id||!client->created||!client->info.id){errno=EINVAL;return -1;}
+	length=snprintf(path,capacity,"/desktop/wm/%lu/windows/%u",output,client->info.id);
 	if(length<0||(size_t)length>=capacity){errno=ENAMETOOLONG;return -1;}
 	return 0;
 }
@@ -2054,6 +2055,8 @@ static bool gui_window_parse_manager_window(ipcbus_view value,void*result){
 		!gui_window_get_u32(value,"id",&window->id)||
 		!gui_window_get_u32(value,"desktop",&window->desktop_id)||
 		!gui_window_get_s32(value,"pid",&window->owner_pid)||
+		!gui_window_get_u32(value,"uid",&window->owner_uid)||
+		!gui_window_get_u32(value,"gid",&window->owner_gid)||
 		!gui_window_get_int(value,"x",&window->x)||
 		!gui_window_get_int(value,"y",&window->y)||
 		!gui_window_get_s32(value,"z",&window->z)||

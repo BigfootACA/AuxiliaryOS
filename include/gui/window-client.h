@@ -182,6 +182,8 @@ struct gui_window_manager_window{
 	uint32_t id;
 	uint32_t desktop_id;
 	int32_t owner_pid;
+	uint32_t owner_uid;
+	uint32_t owner_gid;
 	uint32_t width;
 	uint32_t height;
 	int64_t x;
@@ -373,6 +375,9 @@ extern int gui_window_client_create(
 );
 extern int gui_window_client_destroy(gui_window_client*client);
 extern int gui_window_client_get_info(gui_window_client*client,gui_window_info*info);
+extern int gui_window_client_configuration_path(
+	gui_window_client*client,char*path,size_t capacity
+);
 /* The WM-owned app configuration for this window, and its change channel. */
 extern int gui_window_client_get_configuration(
 	gui_window_client*client,gui_window_configuration*configuration

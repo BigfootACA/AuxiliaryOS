@@ -2,9 +2,11 @@
 
 #include <gui/window-configuration.h>
 #include <ipcbus.h>
+#include <linux/posix_acl_xattr.h>
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static unsigned failures;
@@ -18,10 +20,13 @@ static void check(bool condition,const char*message){
 static gui_window_configuration sample(uint64_t revision){
 	return (gui_window_configuration){
 		.revision=revision,
+		.output_generation=1,
 		.x=4,
 		.y=8,
 		.width=840,
 		.height=900,
+		.content_width=840,
+		.content_height=900,
 		.width_dp=840,
 		.height_dp=900,
 		.width_class=GUI_SIZE_CLASS_EXPANDED,
@@ -31,6 +36,7 @@ static gui_window_configuration sample(uint64_t revision){
 		.posture="flat",
 		.input="keyboard",
 		.dpi=160,
+		.rotation=0,
 	};
 }
 
@@ -58,14 +64,44 @@ static void on_configuration(
 	}
 }
 
+static int configuration_other_app_denied(const char*path){
+	pid_t child=fork();
+	int status;
+	if(child<0)return -1;
+	if(!child){
+		gui_window_configuration configuration;
+		int bus,watch;
+		if(setgroups(0,NULL)<0||setresgid(4243,4243,4243)<0||
+			setresuid(4243,4243,4243)<0)_exit(2);
+		bus=ipcbus_create();
+		if(bus<0)_exit(3);
+		errno=0;
+		if(gui_window_configuration_read(bus,path,&configuration)>=0||
+			errno!=EACCES)_exit(4);
+		errno=0;
+		watch=gui_window_configuration_watch(bus,path,on_configuration,NULL);
+		if(watch>=0||errno!=EACCES){
+			if(watch>=0)ipcbus_close(watch);
+			_exit(5);
+		}
+		ipcbus_destroy(bus);
+		_exit(0);
+	}
+	if(waitpid(child,&status,0)!=child||!WIFEXITED(status))return -1;
+	return WEXITSTATUS(status)?-1:0;
+}
+
 static void test_layout(void){
 	gui_layout_metrics metrics;
 	gui_window_configuration invalid={
-		.revision=1,.width=840,.height=900,.width_dp=840,.height_dp=900,
+		.revision=1,.output_generation=1,.width=840,.height=900,
+		.content_width=840,.content_height=900,
+		.width_dp=840,.height_dp=900,
 		.width_class=GUI_SIZE_CLASS_EXPANDED,.height_class=GUI_SIZE_CLASS_EXPANDED,
 		.desktop_type="desktop",.orientation="landscape",.posture="flat",
 		.input="keyboard",.dpi=160,
 	};
+	gui_window_configuration tiny=sample(2);
 	check(gui_layout_measure(599,479,160,&metrics)==0&&
 		metrics.width_class==GUI_SIZE_CLASS_COMPACT&&
 		metrics.height_class==GUI_SIZE_CLASS_COMPACT,
@@ -78,6 +114,13 @@ static void test_layout(void){
 		metrics.width_class==GUI_SIZE_CLASS_EXPANDED&&
 		metrics.height_class==GUI_SIZE_CLASS_EXPANDED,
 		"size classes include expanded lower boundaries");
+	tiny.width=tiny.height=tiny.content_width=tiny.content_height=1;
+	tiny.width_dp=tiny.height_dp=0;
+	tiny.width_class=tiny.height_class=GUI_SIZE_CLASS_COMPACT;
+	strcpy(tiny.orientation,"square");
+	tiny.dpi=480;
+	check(gui_window_configuration_validate(&tiny)==0,
+		"a one-pixel high-DPI window may legitimately measure as zero dp");
 	errno=0;
 	check(gui_layout_measure(0,480,160,&metrics)<0&&errno==EINVAL,
 		"zero window dimensions are rejected");
@@ -102,6 +145,11 @@ static void test_bus(void){
 	gui_window_configuration_bus publisher={0};
 	struct watch_state state={0};
 	int owner=-1,reader=-1,watch=-1;
+	uint8_t acl[ posix_acl_xattr_size(8) ];
+	size_t acl_length=sizeof(acl);
+	uid_t object_uid;
+	gid_t object_gid;
+	mode_t object_mode;
 	ipcbus_writer writer;
 	int result;
 
@@ -114,6 +162,16 @@ static void test_bus(void){
 	check(gui_window_configuration_publish_init(&publisher,owner,path,&first)==0,
 		"publish the initial configuration property and channel");
 	if(!publisher.initialized)goto out;
+	errno=0;
+	check(gui_window_configuration_set_access(&publisher,4242,4242)==0&&
+		ipcbus_get_perm(publisher.property,&object_uid,&object_gid,&object_mode,
+			acl,&acl_length)==0&&object_mode==0440&&acl_length==posix_acl_xattr_size(6),
+		"window configuration objects use owner and shell-role ACL entries");
+	check(configuration_other_app_denied(path)==0,
+		"another app cannot read or subscribe to a window configuration");
+	check(gui_window_configuration_set_access(
+		&publisher,(uint32_t)geteuid(),(uint32_t)getegid()
+	)==0,"restore the owning app and shell ACL for the window configuration");
 	check(gui_window_configuration_read(reader,path,&readback)==0&&
 		readback.revision==1&&readback.width_class==GUI_SIZE_CLASS_EXPANDED&&
 		!strcmp(readback.desktop_type,"desktop"),
@@ -134,14 +192,14 @@ static void test_bus(void){
 
 		publisher.channel = -1;
 		errno = 0;
-		check(gui_window_configuration_publish(&publisher, &failed) < 0 &&
+		check(gui_window_configuration_publish(&publisher,&failed)<0&&
 			errno == EBADF,
 			"an injected channel failure is reported");
 		publisher.channel = channel;
 		check(gui_window_configuration_read(reader, path, &readback) == 0 &&
 			readback.revision == 3 && publisher.current.revision == 3,
 			"a failed channel send keeps the property and cache aligned");
-		check(gui_window_configuration_publish(&publisher, &failed) == 0,
+		check(gui_window_configuration_publish(&publisher,&failed)==0,
 			"the failed configuration event can be retried");
 		check(ipcbus_poll(reader, 0) >= 1 && state.events == 2 &&
 			state.configuration.revision == 3,

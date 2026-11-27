@@ -142,6 +142,8 @@ static int answer_manager_window(gui_window_answer*answer){
 	put_int(writer,"id",17);
 	put_int(writer,"desktop",2);
 	put_int(writer,"pid",42);
+	put_int(writer,"uid",1001);
+	put_int(writer,"gid",1001);
 	put_int(writer,"x",-5);
 	put_int(writer,"y",6);
 	put_int(writer,"z",3);
@@ -322,6 +324,7 @@ static void test_open_create(gui_window_client*client){
 		.cookie=11,
 	};
 	uint32_t id=0,dpi=0;
+	char configuration_path[64];
 	errno=0;
 	check(gui_window_client_open(client,UINT32_MAX)<0&&errno==ERANGE&&!test.output.opens,
 		"window client reserves the all-ones output index as an internal sentinel");
@@ -340,6 +343,10 @@ static void test_open_create(gui_window_client*client){
 		client->info.border_width==2&&client->info.opacity==220&&client->buffer.fd>=0&&
 		client->buffer.writable&&client->buffer.size==4096,
 		"window client creates a surface, keeps its shared buffer and caches authoritative info");
+	check(gui_window_client_configuration_path(client,configuration_path,
+		 sizeof(configuration_path))==0&&
+		!strcmp(configuration_path,"/desktop/wm/49/windows/17"),
+		"configuration paths use the created window id rather than the client handle");
 	check(gui_window_client_map(client)==0&&gui_window_client_pixels(client)==test.output.pixels&&
 		gui_window_client_mapping_size(client)==4096&&test.output.maps==1&&!test.output.buffers,
 		"window client maps the buffer its creation shared without asking again");
@@ -464,6 +471,7 @@ static void test_manager(gui_window_client*client){
 	check(gui_window_client_manager_window(client,WINDOW_QUERY_BY_ID,0,17,7,&window)==0&&
 		arg_int("id")==17&&arg_int("generation")==7&&!arg_has("index")&&
 		window.flags==(WINDOW_STATE_VISIBLE|WINDOW_STATE_FOCUSED)&&window.x==-5&&window.owner_pid==42&&
+		window.owner_uid==1001&&window.owner_gid==1001&&
 		!strcmp(window.title,"Client"),"manager window lookup by id answers the window");
 	check(gui_window_client_manager_window(client,0,3,0,0,&window)==0&&arg_int("index")==3&&!arg_has("id")&&
 		!arg_has("generation"),"manager window lookup by place names the index");
