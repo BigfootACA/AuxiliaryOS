@@ -655,11 +655,7 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 				error = client->error;
 			break;
 		}
-		if (monotonic_ms() >= frame_deadline) {
-			error = tcp_cleanup(client, downloading) ? client->error :
-				ETIMEDOUT;
-			break;
-		}
+		/* The frame deadline ends when the command is accepted. */
 		reply[0] = 0;
 		error = loopback_reply(client, fd, reply, sizeof(reply),
 				       tcp_deadline_within(session_deadline,
@@ -685,8 +681,7 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 			}
 			owns_transfer = false;
 		}
-		if (!staged)
-			staged_deadline = 0;
+		staged_deadline = staged ? monotonic_ms() + limits->staged_ms : 0;
 		if (is_download && !strncmp(reply, "DATA", 4)) {
 			downloading = true;
 			owns_transfer = true;
