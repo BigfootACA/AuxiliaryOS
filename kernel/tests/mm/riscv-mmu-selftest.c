@@ -8,6 +8,7 @@
 #include<mmu.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/log.h>
+#include<kernel/mm/vma.h>
 #include<kernel/tests/selftest.h>
 
 #define TEST_VA SIZE_1GB
@@ -45,6 +46,60 @@ static bool block_maps_phys(mmu_table*root,uint64_t phys){
 	return true;
 }
 
+static void vma_reservation_test(void){
+	mm_struct*mm=mm_new();
+	uintn_t image=(uintn_t)image_phy_start;
+	size_t image_size=round_up((uintn_t)&kernel_end-(uintn_t)&kernel_start,PAGE_SIZE);
+	uintn_t blocked=image+image_size,got=0;
+	check(mm!=NULL,"create an address space for reserved-range placement");
+	if(!mm)return;
+	check(!mm_map_area(mm,blocked,PAGE_SIZE,VM_READ|VM_WRITE,
+		VM_PRIVATE|VM_ANON,NULL,0),
+		"place a VMA immediately after the reserved kernel image");
+	check(!mm_map_area_unmapped(mm,image+PAGE_SIZE,PAGE_SIZE,
+		VM_READ|VM_WRITE,VM_PRIVATE|VM_ANON,NULL,0,&got),
+		"find a non-fixed range from a hint inside the reserved image");
+	check(got!=blocked&&mm_find_area(mm,got)!=NULL,
+		"reserved-range skipping retries VMA collision checks");
+	mm_unref(mm);
+}
+
+static void resident_protnone_walkers_test(void){
+	mm_struct*mm=mm_new(),*child=NULL;
+	uintn_t base=VIRT_USER_MMAP_BASE+32*PAGE_SIZE,moved;
+	unsigned char vec=0;
+	uint32_t value=0x5a17c0de,read=0;
+	check(mm!=NULL,"create an address space for resident PROT_NONE walkers");
+	if(!mm)return;
+	check(!mm_map_area(mm,base,PAGE_SIZE,VM_READ|VM_WRITE,
+		VM_PRIVATE|VM_ANON,NULL,0)&&
+		!mm_map_area(mm,base+PAGE_SIZE,PAGE_SIZE,VM_READ|VM_WRITE,
+		VM_PRIVATE|VM_ANON,NULL,0),
+		"declare a resident page and a move blocker");
+	check(!mm_copy_to_user(mm,base,&value,sizeof(value)),
+		"populate the resident PROT_NONE source page");
+	check(!mm_protect_area(mm,base,PAGE_SIZE,0),
+		"encode a resident page as PROT_NONE");
+	check(!mm_mincore_pages(mm,base,PAGE_SIZE,&vec)&&vec==1,
+		"mincore reports a resident PROT_NONE page");
+	child=mm_clone(mm);
+	check(child!=NULL,"clone a resident PROT_NONE page");
+	if(child){
+		check(!mm_protect_area(child,base,PAGE_SIZE,VM_READ|VM_WRITE)&&
+			!mm_copy_from_user(child,&read,base,sizeof(read))&&read==value,
+			"clone preserves PROT_NONE data until permissions are restored");
+	}
+	moved=mm_remap_area(mm,base,PAGE_SIZE,2*PAGE_SIZE,true);
+	check(moved&&moved!=base&&
+		!mm_mincore_pages(mm,moved,PAGE_SIZE,&vec)&&vec==1&&
+		!mm_copy_from_user(mm,&read,moved,sizeof(read))&&read==value,
+		"mremap moves a resident PROT_NONE page with its PFN");
+	if(moved)check(!mm_unmap_area(mm,moved,2*PAGE_SIZE),
+		"unmap retires the moved PROT_NONE page and its accounting");
+	mm_unref(child);
+	mm_unref(mm);
+}
+
 static int run(void){
 	memory_map_flags rw={.num=MEM_FLAG_RW};
 	mmu_table*root=mmu_alloc_tbl();
@@ -55,6 +110,8 @@ static int run(void){
 	/* Isolate the walk from the live kernel root copied by mmu_alloc_tbl(). */
 	memzero(root->entry,PAGE_SIZE);
 	log_debug("=== RISC-V Sv39 mapping self test start ===");
+	vma_reservation_test();
+	resident_protnone_walkers_test();
 
 	check(mmu_map_virt_to_phy(root,
 		round_down((uintn_t)arch_trap_vector,PAGE_SIZE),TEST_PA,

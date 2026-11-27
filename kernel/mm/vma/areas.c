@@ -315,7 +315,7 @@ static void unmap_run(mm_struct*mm,uintn_t start,page**pages,size_t n){
 			uintn_t va=start+i*PAGE_SIZE;
 			uint8_t lvl;
 			table_desc*d=mmu_lookup_map_in(mm->root,va,&lvl);
-			if(d&&d->valid&&lvl==MMU_LAST_LEVEL)mmu_clear_page_leaf_deferred(d);
+			if(table_desc_present(d)&&lvl==MMU_LAST_LEVEL)mmu_clear_page_leaf_deferred(d);
 		}
 		whole=true;
 	}else{
@@ -351,7 +351,7 @@ static void unmap_area_pages(mm_struct*mm,vm_area*a){
 	size_t swapped=mm_swap_discard_range(mm,a->start,a->end);
 	mm->swapped_pages-=MIN(swapped,mm->swapped_pages);
 	for(va=a->start;va<a->end;){
-		if(!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!d->valid||lvl!=MMU_LAST_LEVEL){
+		if(!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!table_desc_present(d)||lvl!=MMU_LAST_LEVEL){
 			// a hole ends the run
 			unmap_run(mm,run_start,run,n);
 			n=0;
@@ -379,7 +379,7 @@ void unmap_file_area_locked(
 	for(uintn_t va=start;va<end;va+=PAGE_SIZE){
 		uint8_t level;
 		table_desc*d=mmu_lookup_map_in(mm->root,va,&level);
-		if(!d||!d->valid||level!=MMU_LAST_LEVEL)continue;
+		if(!table_desc_present(d)||level!=MMU_LAST_LEVEL)continue;
 		page*p=phys_to_page(ADDR_FROM_PAGE(d->page));
 		if(!even_cows&&has_bit(a->flags,VM_PRIVATE)&&p&&
 			!(p->flags&PAGE_FLAG_FILECACHE))continue;
@@ -560,15 +560,21 @@ uintn_t find_free_area_locked(mm_struct*mm,uintn_t hint,size_t len){
 	if(cur<VIRT_USER_START)cur=VIRT_USER_START;
 	uintn_t limit=VIRT_USER_STACK_TOP-VIRT_USER_STACK_SIZE;
 	if(cur>=limit||len>limit-cur)return 0;
-	if((l=list_first(mm->areas)))do{
-		container_val(a,l,vm_area,node);
-		// regions are sorted, so the first gap that fits is the lowest
-		if(a->end<=cur)continue;
-		if(a->start>=cur+len)break;
-		cur=a->end;
-		if(cur>=limit||len>limit-cur)return 0;
-	}while((l=list_next(l)));
-	while(!mm_arch_user_range_valid(cur,len)){
+	for(;;){
+		if((l=list_first(mm->areas)))do{
+			container_val(a,l,vm_area,node);
+			// regions are sorted, so the first gap that fits is the lowest
+			if(a->end<=cur)continue;
+			if(a->start>=cur+len)break;
+			cur=a->end;
+			if(cur>=limit||len>limit-cur)return 0;
+		}while((l=list_next(l)));
+		/*
+		 * Architecture-reserved holes can move the candidate past a VMA
+		 * that ended the first scan. Restart the sorted scan after every
+		 * such move so the returned range is free in both namespaces.
+		 */
+		if(mm_arch_user_range_valid(cur,len))break;
 		if(cur>limit-PAGE_SIZE)return 0;
 		cur+=PAGE_SIZE;
 		if(len>limit-cur)return 0;
@@ -1086,7 +1092,7 @@ int mm_mincore_pages(
 			RET(ENOMEM);
 		}
 		d=mmu_lookup_map_in(mm->root,cursor,&lvl);
-		vec[i]=(d&&d->valid&&lvl==MMU_LAST_LEVEL)?1:0;
+		vec[i]=(table_desc_present(d)&&lvl==MMU_LAST_LEVEL)?1:0;
 	}
 	spinlock_unlock(&mm->lock);
 	return 0;
@@ -1111,7 +1117,7 @@ int mm_unmap_pinned(mm_struct*mm,uintn_t address,size_t size){
 			uint8_t level=0;
 			table_desc*descriptor=mmu_lookup_map_in(mm->root,va,&level);
 			uintn_t physical=mm_pinned_phys_at(a->pinned,a->offset+va-a->start);
-			if(!descriptor||!descriptor->valid||level!=MMU_LAST_LEVEL||ADDR_FROM_PAGE(descriptor->page)!=physical){
+			if(!table_desc_present(descriptor)||level!=MMU_LAST_LEVEL||ADDR_FROM_PAGE(descriptor->page)!=physical){
 				r=EFAULT;
 				goto done;
 			}
@@ -1143,7 +1149,7 @@ done:
 static bool shared_page_present_locked(mm_struct*mm,uintn_t va){
 	uint8_t level=0;
 	table_desc*entry=mmu_lookup_map_in(mm->root,round_down(va,PAGE_SIZE),&level);
-	return entry&&entry->valid&&level==MMU_LAST_LEVEL&&mmu_leaf_user(entry);
+	return table_desc_present(entry)&&level==MMU_LAST_LEVEL&&mmu_leaf_user(entry);
 }
 
 int populate_shared_file_page_locked(

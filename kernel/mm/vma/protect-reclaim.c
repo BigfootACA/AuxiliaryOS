@@ -89,7 +89,7 @@ int mm_protect_area(mm_struct*mm,uintn_t start,size_t len,uint32_t prot){
 		// re-map whatever is already backed with the new permissions
 		for(va=a->start;va<a->end;va+=PAGE_SIZE){
 			if(!(d=mmu_lookup_map_in(mm->root,va,&lvl)))continue;
-			if((!d->valid&&!table_desc_protnone(d))||lvl!=MMU_LAST_LEVEL)continue;
+			if(!table_desc_present(d)||lvl!=MMU_LAST_LEVEL)continue;
 			phys=ADDR_FROM_PAGE(d->page);
 			p=phys_to_page(phys);
 			if(!p&&!has_bit(a->flags,VM_PFNMAP))continue;
@@ -97,7 +97,7 @@ int mm_protect_area(mm_struct*mm,uintn_t start,size_t len,uint32_t prot){
 				    has_bit(prot, VM_WRITE))
 					p->flags |= PAGE_FLAG_PRIVATE_FILE_DIRTY;
 			if(p&&gains_exec)cache_inv_ins(page_to_virt(p),PAGE_SIZE);
-			mmu_map_virt_to_phy(
+			r=mmu_map_virt_to_phy(
 				mm->root,va,p?page_to_phys(p):phys,PAGE_SIZE,
 				prot_to_type(prot),
 				// a shared page stays read only whatever was asked for
@@ -105,6 +105,7 @@ int mm_protect_area(mm_struct*mm,uintn_t start,size_t len,uint32_t prot){
 					prot_to_ro_flags(prot):
 					direct_file_map_flags(a,prot)
 			);
+			if(r)break;
 			arch_flush_tlb_after_map(va);
 		}
 	}while((l=n));
@@ -140,7 +141,7 @@ static int copy_page_mappings(mm_struct*mm,vm_area*a,uintn_t from,uintn_t to,siz
 	bool cow=has_bit(a->flags,VM_COW);
 	if(has_bit(a->flags,VM_PFNMAP))return 0;
 	for(off=0;off<len;off+=PAGE_SIZE){
-		if(!(d=mmu_lookup_map_in(mm->root,from+off,&lvl))||!d->valid||lvl!=MMU_LAST_LEVEL){
+		if(!(d=mmu_lookup_map_in(mm->root,from+off,&lvl))||!table_desc_present(d)||lvl!=MMU_LAST_LEVEL){
 			continue;
 		}
 		if(!(p=phys_to_page(ADDR_FROM_PAGE(d->page))))return EFAULT;
@@ -239,7 +240,7 @@ uintn_t mm_remap_area(
 	if(target&&!(target->flags&VM_SHARED))for(size_t off=0;off<old_len;off+=PAGE_SIZE){
 		uint8_t level=0;
 		table_desc*entry=mmu_lookup_map_in(mm->root,addr+off,&level);
-		if(entry&&entry->valid&&level==MMU_LAST_LEVEL)page_owner_set(phys_to_page(ADDR_FROM_PAGE(entry->page)),mm,addr+off);
+		if(table_desc_present(entry)&&level==MMU_LAST_LEVEL)page_owner_set(phys_to_page(ADDR_FROM_PAGE(entry->page)),mm,addr+off);
 	}
 done:
 	mm_notify_end_locked(&range);
@@ -271,7 +272,7 @@ static size_t reclaim_mm_locked(
 				if(!a->backing||has_bit(a->prot,VM_WRITE)||has_bit(a->flags,VM_PFNMAP))continue;
 			}else if(has_bit(a->flags,VM_SHARED))continue;
 			for(va=a->start;va<a->end&&reclaimed<target;va+=PAGE_SIZE){
-				if(!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!d->valid||lvl!=MMU_LAST_LEVEL)continue;
+				if(!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!table_desc_present(d)||lvl!=MMU_LAST_LEVEL)continue;
 				if(!(p=phys_to_page(ADDR_FROM_PAGE(d->page))))continue;
 				if(cg&&!cgroup_memory_page_in(p,cg))continue;
 				int refs=page_ref_read(p);

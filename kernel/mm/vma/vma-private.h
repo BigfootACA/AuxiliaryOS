@@ -45,6 +45,11 @@ static inline struct address_space*vma_file_mapping(const vm_area*a){
 #define table_desc_protnone(d) false
 #endif
 
+/* A resident leaf may be hardware-valid or a software PROT_NONE leaf. */
+static inline bool table_desc_present(const table_desc*d){
+	return d&&(d->valid||table_desc_protnone(d));
+}
+
 /*
  * Walking a region a page at a time, where to look next once va found no
  * page, d and lvl being what mmu_lookup_map_in() said of it: past the

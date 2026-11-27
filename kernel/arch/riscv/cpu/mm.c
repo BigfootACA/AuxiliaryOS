@@ -105,7 +105,7 @@ void mmu_free_tbl(mmu_table*t){
 }
 void mmu_free_item_rec(table_desc*d,uint8_t l){
 	mmu_table*n=NULL;
-	if(!d||!d->valid)return;
+	if(!d||(!d->valid&&!table_desc_protnone(d)))return;
 	if (l < (RISCV_MAX_LEVEL-1) && table_desc_table(d) &&
 	    (d->value&PTE_PRIVATE))
 		n=table_child(d);

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
+#include"../vma/vma-private.h"
 #include<defines.h>
 #include<errno.h>
 #include<stdint.h>
@@ -101,7 +102,7 @@ static int mempolicy_page_node(mm_struct*mm,uintn_t address){
 			ERET(EFAULT);
 		}
 		d=mmu_lookup_map_in(mm->root,round_down(address,PAGE_SIZE),&level);
-		if(d&&d->valid&&level==MMU_LAST_LEVEL){
+		if(table_desc_present(d)&&level==MMU_LAST_LEVEL){
 			leaf=true;
 			uintn_t phys=ADDR_FROM_PAGE(d->page);
 			page*p=phys_to_page(phys);

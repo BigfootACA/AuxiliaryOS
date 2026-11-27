@@ -183,7 +183,7 @@ static bool mm_populate_test_page_present(mm_struct*mm,uintn_t va){
 	table_desc*d;
 	uint8_t level;
 	d=mmu_lookup_map_in(mm->root,round_down(va,PAGE_SIZE),&level);
-	return d&&d->valid&&level==MMU_LAST_LEVEL&&mmu_leaf_user(d);
+	return table_desc_present(d)&&level==MMU_LAST_LEVEL&&mmu_leaf_user(d);
 }
 #endif
 
@@ -433,7 +433,7 @@ static int finish_filemap_fault_locked(
 ){
 	uint8_t level;
 	table_desc*d=mmu_lookup_map_in(mm->root,va,&level);
-	bool present=d&&d->valid&&level==MMU_LAST_LEVEL&&mmu_leaf_user(d);
+	bool present=table_desc_present(d)&&level==MMU_LAST_LEVEL&&mmu_leaf_user(d);
 	if(!m->size||index>(m->size-1)>>PAGE_SIZE_BITS)return ENXIO;
 	if(present&&(!write||mmu_leaf_writable(d)))return 0;
 	if(present)return break_cow_locked(mm,a,va);
@@ -578,7 +578,7 @@ static int populate_page_locked(mm_struct*mm,vm_area*area,uintn_t address,file_f
 	 * and would break code already running from that page.
 	 */
 	d=mmu_lookup_map_in(mm->root,base,&level);
-	if(d&&d->valid&&level==MMU_LAST_LEVEL&&mmu_leaf_user(d))return 0;
+	if(table_desc_present(d)&&level==MMU_LAST_LEVEL&&mmu_leaf_user(d))return 0;
 	int result=mm_notify_begin_locked(mm,&range,base,base+PAGE_SIZE,MM_INVALIDATE_POPULATE);
 	if(!result)result=populate_page_storage_locked(mm,area,address,read);
 	mm_notify_end_locked(&range);
@@ -589,7 +589,7 @@ static bool page_present_locked(mm_struct*mm,uintn_t va){
 	table_desc*d;
 	uint8_t level;
 	d=mmu_lookup_map_in(mm->root,round_down(va,PAGE_SIZE),&level);
-	return d&&d->valid&&level==MMU_LAST_LEVEL&&mmu_leaf_user(d);
+	return table_desc_present(d)&&level==MMU_LAST_LEVEL&&mmu_leaf_user(d);
 }
 
 static int mm_populate_page_internal(mm_struct*mm,vm_area*expected,uintn_t addr){
@@ -742,7 +742,7 @@ static bool file_source_matches_locked(mm_struct*mm,uintn_t va,uintptr_t source)
 	phys=mm_virt_to_phys(source);
 	if(phys==UINTN_MAX)return false;
 	d=mmu_lookup_map_in(mm->root,round_down(va,PAGE_SIZE),&level);
-	return d&&d->valid&&level==MMU_LAST_LEVEL&&
+	return table_desc_present(d)&&level==MMU_LAST_LEVEL&&
 		ADDR_FROM_PAGE(d->page)==round_down(phys,PAGE_SIZE);
 }
 
@@ -778,12 +778,12 @@ void*user_page_kaddr_locked(
 	uint8_t lvl;
 	table_desc*d;
 	uintn_t va=round_down(addr,PAGE_SIZE);
-	if((d=mmu_lookup_map_in(mm->root,va,&lvl))&&d->valid&&lvl==MMU_LAST_LEVEL&&mmu_leaf_user(d)){
+	if((d=mmu_lookup_map_in(mm->root,va,&lvl))&&table_desc_present(d)&&lvl==MMU_LAST_LEVEL&&mmu_leaf_user(d)){
 		// a shared page has to become private before it can be written
 		if(write&&a&&has_bit(a->flags,VM_COW)&&!mmu_leaf_writable(d)){
 			int error=break_cow_locked(mm,a,va);
 			if(error)EPRET(error);
-			if(!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!d->valid)
+			if(!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!table_desc_present(d))
 				return NULL;
 		}
 		if(user_page_needs_file_map(a)){
@@ -804,7 +804,7 @@ void*user_page_kaddr_locked(
 	}
 	int error=populate_page_locked(mm,a,va,NULL);
 	if(error)EPRET(error);
-	if(!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!d->valid)return NULL;
+	if(!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!table_desc_present(d))return NULL;
 	if(user_page_needs_file_map(a)){
 		errno=EAGAIN;
 		return NULL;
@@ -984,7 +984,7 @@ int mm_copy_from_user_nofault_locked(
 			RET(EFAULT);
 		}
 		d=mmu_lookup_map_in(mm->root,round_down(src+done,PAGE_SIZE),&level);
-		if(unlikely(!d||!d->valid||level!=3||!mmu_leaf_user(d))){
+		if(unlikely(!table_desc_present(d)||level!=3||!mmu_leaf_user(d))){
 			RET(EAGAIN);
 		}
 		k=(void*)mm_phys_to_virt(ADDR_FROM_PAGE(d->page));
@@ -1057,7 +1057,7 @@ int mm_copy_from_user_nofault(mm_struct*mm,void*dst,uintn_t src,size_t len){
 			continue;
 		}
 		d=mmu_lookup_map_in(mm->root,round_down(src+done,PAGE_SIZE),&level);
-		if(unlikely(!d||!d->valid||level!=3||!mmu_leaf_user(d))){
+		if(unlikely(!table_desc_present(d)||level!=3||!mmu_leaf_user(d))){
 			spinlock_unlock(&mm->lock);
 			RET(EAGAIN);
 		}
@@ -1278,12 +1278,12 @@ bool mm_user_fault(fault_info*fi){
 				table_desc*d=mmu_lookup_map_in(
 					mm->root,round_down(fi->addr,PAGE_SIZE),&level
 				);
-				if(d&&d->valid&&level==3&&mmu_leaf_writable(d)){
+				if(table_desc_present(d)&&level==3&&mmu_leaf_writable(d)){
 					r=0;
 					handled=true;
 					break;
 				}
-				if(d&&d->valid&&level==3){
+				if(table_desc_present(d)&&level==3){
 					page*p=phys_to_page(ADDR_FROM_PAGE(d->page));
 					if(p&&has_bit(p->flags,PAGE_FLAG_MIGRATING)){
 						spinlock_unlock(&mm->lock);
@@ -1367,7 +1367,7 @@ static int break_cow_locked(mm_struct*mm,vm_area*a,uintn_t addr){
 	mm_invalidation range={0};
 	uintn_t va=round_down(addr,PAGE_SIZE);
 	if(unlikely(!mm||!a))RET(EINVAL);
-	if(unlikely(!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!d->valid||lvl!=MMU_LAST_LEVEL))
+	if(unlikely(!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!table_desc_present(d)||lvl!=MMU_LAST_LEVEL))
 		RET(EFAULT);
 	if(unlikely(!(old=phys_to_page(ADDR_FROM_PAGE(d->page)))))RET(EFAULT);
 	if((r=mm_notify_begin_locked(mm,&range,va,va+PAGE_SIZE,MM_INVALIDATE_COW)))return r;
@@ -1555,7 +1555,7 @@ mm_struct*mm_clone(mm_struct*src){
 #ifdef CONFIG_MM_SELFTEST
 			dst->clone_walk_steps++;
 #endif
-			if(!(d=mmu_lookup_map_in(src->root,va,&lvl))||!d->valid||lvl!=MMU_LAST_LEVEL){
+			if(!(d=mmu_lookup_map_in(src->root,va,&lvl))||!table_desc_present(d)||lvl!=MMU_LAST_LEVEL){
 				va=mm_walk_next(va,d,lvl,a->end);
 				continue;
 			}

@@ -146,6 +146,24 @@ done:
 	mm_unref(mm);
 }
 
+static void resident_protnone_pin_test(void){
+	mm_pinned_region*region=mm_pinned_alloc(1);
+	mm_struct*mm=mm_new();
+	uintn_t base=VIRT_USER_MMAP_BASE+96*PAGE_SIZE;
+	bool ok=region&&mm;
+	check(ok,"create a pinned PROT_NONE lifecycle fixture");
+	if(!ok)goto done;
+	check(!mm_map_pinned(mm,base,region,0,PAGE_SIZE,VM_READ|VM_WRITE),
+		"map a pinned page for the PROT_NONE lifecycle");
+	check(!mm_protect_pinned(mm,base,PAGE_SIZE,0),
+		"protect a pinned resident page with PROT_NONE");
+	check(!mm_unmap_pinned(mm,base,PAGE_SIZE)&&!mm->mapped_pages,
+		"unmap recognizes and releases a pinned PROT_NONE leaf");
+done:
+	mm_unref(mm);
+	mm_pinned_unref(region);
+}
+
 static void scattered_tests(void){
 	mm_pinned_region*region=mm_pinned_alloc_scattered(4);
 	mm_struct*mm=mm_new(),*child=NULL;
@@ -182,6 +200,7 @@ static int pinned_selftest(void){
 	passed=failed=0;
 	lookup_lifetime_tests();
 	scattered_tests();
+	resident_protnone_pin_test();
 	check(region&&mm,"create pinned physical backing and an address space");
 	if(!region||!mm)goto done;
 	base=mm_pinned_phys(region);
