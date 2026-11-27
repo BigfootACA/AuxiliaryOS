@@ -228,16 +228,14 @@ static intn_t sys_kill(uintn_t pid,uintn_t sig,uintn_t a2,uintn_t a3,uintn_t a4,
 	task*cur=task_current();
 	if((intn_t)sig<0||sig>NSIG)return -EINVAL;
 	if(who==0){
-		pid_t pgrp;
 		if(!cur)return -ESRCH;
-		pgrp=cur->ns_pgid?(pid_t)cur->ns_pgid:cur->pgid;
-		return -signal_kill_many(pgrp,(int)sig,cur);
+		return -signal_kill_many(cur->pgid,(int)sig,cur,true);
 	}
 	// -1 is everyone but init and the caller, the way shutdown ends what is left
 	if(who<0){
 		// no process group has the most negative id's opposite
 		if(who==INT32_MIN)return -ESRCH;
-		return -signal_kill_many(who==-1?0:-who,(int)sig,cur);
+		return -signal_kill_many(who==-1?0:-who,(int)sig,cur,false);
 	}
 	ns=pid_ns_active_get(cur);
 	target=find_task_ns(ns,(uint32_t)who,false);

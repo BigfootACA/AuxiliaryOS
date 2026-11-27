@@ -4,6 +4,7 @@
  * capability ABI.
  */
 #include<errno.h>
+#include<poll.h>
 #include<stdbool.h>
 #include<stdint.h>
 #include<stdio.h>
@@ -168,4 +169,48 @@ void test_review_killns(void){
 	check(parent_ok,"kill(-1) in a child PID namespace leaves the caller outside the signal set");
 	sigprocmask(SIG_SETMASK,&old_mask,NULL);
 	sigaction(SIGWINCH,&old_action,NULL);
+}
+
+void test_review_killpg(void){
+	int ready[2],go[2],result[2],status;
+	struct pollfd event;
+	pid_t leader,member;
+	char byte;
+	sigset_t set;
+	bool got;
+	if(pipe(ready)||pipe(go)||pipe(result))return;
+	leader=fork();
+	if(leader<0)return;
+	if(!leader){
+		close(ready[0]);close(go[1]);close(result[0]);
+		if(setpgid(0,0))_exit(1);
+		member=fork();
+		if(member<0)_exit(2);
+		if(!member){
+			sigemptyset(&set);sigaddset(&set,SIGURG);
+			if(sigprocmask(SIG_BLOCK,&set,NULL))_exit(3);
+			if(write(ready[1],"r",1)!=1)_exit(4);
+			if(read(go[0],&byte,1)!=1)_exit(5);
+			sigset_t pending;
+			if(killns_pending(&pending))_exit(6);
+			byte=sigismember(&pending,SIGURG)?'y':'n';
+			if(write(result[1],&byte,1)!=1)_exit(7);
+			_exit(0);
+		}
+		_exit(0);
+	}
+	close(ready[1]);close(go[0]);close(result[1]);
+	(void)waitpid(leader,&status,0);
+	event=(struct pollfd){.fd=ready[0],.events=POLLIN};
+	if(poll(&event,1,5000)==1)(void)read(ready[0],&byte,1);
+	int probe=kill(-leader,0);
+	int sent=kill(-leader,SIGURG);
+	(void)write(go[1],"g",1);
+	event=(struct pollfd){.fd=result[0],.events=POLLIN};
+	got=poll(&event,1,5000)==1&&read(result[0],&byte,1)==1&&byte=='y';
+	check(probe==0,"kill(-pgid,0) finds a group after its leader is reaped");
+	check(sent==0,"kill(-pgid) reaches a group after its leader is reaped");
+	check(got,"a member receives kill(-pgid) after the leader is reaped");
+	if(!got)kill(-leader,SIGKILL);
+	close(ready[0]);close(go[1]);close(result[0]);
 }

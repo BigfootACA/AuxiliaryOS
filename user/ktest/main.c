@@ -316,6 +316,7 @@ extern void test_review_cap_v2(void);
 extern void test_review_exec_pid(void);
 extern void test_review_exec_race(void);
 extern void test_review_killns(void);
+extern void test_review_killpg(void);
 extern void test_numa(void);
 extern void test_security_p0_priv(void);
 extern void test_seccomp(void);
@@ -16588,6 +16589,7 @@ int main(int argc,char**argv){
 			{"review-sched-exec-pid",test_review_exec_pid},
 			{"review-sched-exec-race",test_review_exec_race},
 			{"review-sched-killns",test_review_killns},
+			{"review-sched-killpg",test_review_killpg},
 			{"role", test_roles},
 			{"creds",test_creds},{"fsperm",test_fsperm},{"toolbox-ps",test_toolbox_ps_fields},
 			{"vfs-parity",test_vfs_parity},

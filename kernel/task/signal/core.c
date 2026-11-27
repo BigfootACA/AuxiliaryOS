@@ -548,22 +548,33 @@ int signal_check_permission(const task*sender,const task*t,int sig){
 	return security_task_kill(sender,t,sig);
 }
 
-int signal_kill_many(pid_t pgid,int sig,task*sender){
+int signal_kill_many(pid_t pgid,int sig,task*sender,bool global){
 	size_t n=0,cap=0,i;
 	pid_t*pids=NULL;
 	int sent=0,denied=0;
 	pid_namespace*ns=NULL;
-	task*leader=NULL;
+	pid_t anchor=0;
 	list*l;
 	if(unlikely(sig<0||sig>NSIG))RET(EINVAL);
 	if(sender)ns=pid_ns_active_get(sender);
 	if(pgid>0){
-		if(ns&&ns->level>0)
-			leader=task_find_ns_get(ns,(uint32_t)pgid,false);
-		else leader=task_find_get(pgid);
-		if(!leader){
-			pid_ns_put(ns);
-			RET(ESRCH);
+		if(global||!ns||ns->level==0)anchor=pgid;
+		else{
+			sched_lock_acquire();
+			if((l=list_first(sched_tasks)))do{
+				container_val(t,l,task,all);
+				if(t->state==TASK_ZOMBIE||t->state==TASK_DEAD||
+				   !t->signals||t->pgid<=0)continue;
+				if(t->ns_pgid!=(uint32_t)pgid)continue;
+				if(!task_tgid_nr(t,ns))continue;
+				anchor=t->pgid;
+				break;
+			}while((l=list_next(l)));
+			sched_lock_release();
+			if(!anchor){
+				pid_ns_put(ns);
+				RET(ESRCH);
+			}
 		}
 	}
 	// count, then collect into room for that many, which may since have grown
@@ -574,7 +585,7 @@ int signal_kill_many(pid_t pgid,int sig,task*sender){
 			container_val(t,l,task,all);
 			if(t->state==TASK_ZOMBIE||t->state==TASK_DEAD||!t->signals)continue;
 			if(pgid>0){
-				if(!leader||t->pgid!=leader->tgid)continue;
+				if(t->pgid!=anchor)continue;
 				if(ns&&!task_tgid_nr(t,ns))continue;
 			}else{
 				if(sender&&t->tgid==sender->tgid)continue;
@@ -594,7 +605,6 @@ int signal_kill_many(pid_t pgid,int sig,task*sender){
 		free(pids);
 		cap=want+16;
 		if(!(pids=malloc(cap*sizeof(*pids)))){
-			if(leader)task_put(leader);
 			pid_ns_put(ns);
 			RET(ENOMEM);
 		}
@@ -607,7 +617,6 @@ int signal_kill_many(pid_t pgid,int sig,task*sender){
 		else if(!sig||!signal_send(t,sig,SI_USER,0))sent++;
 		task_put(t);
 	}
-	if(leader)task_put(leader);
 	pid_ns_put(ns);
 	free(pids);
 	return sent?0:denied?:ESRCH;

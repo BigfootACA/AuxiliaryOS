@@ -252,7 +252,7 @@ extern int signal_check_permission(const struct task*sender,const struct task*t,
  * init and sender's, that sender may signal. 0 when one got it, EPERM when
  * none could, ESRCH when there was none.
  */
-extern int signal_kill_many(pid_t pgid,int sig,struct task*sender);
+extern int signal_kill_many(pid_t pgid,int sig,struct task*sender,bool global);
 
 /*
  * kernel/task/signal.c: post a signal to the current task from a fault. The
