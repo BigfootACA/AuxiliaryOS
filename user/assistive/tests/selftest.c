@@ -108,6 +108,7 @@ static int mock_read_answer(assistive_mock*state,ipcbus_view args,gui_window_ans
 	if(text)(void)ipcbus_shm_unmap(&text_ref,text);
 	writer=gui_window_answer_begin(answer);
 	mock_put(writer,"id",state->window_id);
+	mock_put(writer,"windowGeneration",(int64_t)state->scene_generation);
 	mock_put(writer,"generation",(int64_t)state->snapshot_generation);
 	mock_put(writer,"nodeCount",1);
 	mock_put(writer,"textLength",(int64_t)state->text_length);
@@ -236,7 +237,7 @@ static void test_claim_dump_activate(void){
 		strstr(announcements[1],"window 17")&&
 		strstr(announcements[2],"button focused \"Launch\""),
 		"assistive dump enumerates windows and announces focused controls");
-	check(assistive_consumer_activate(&consumer,17,9,7,99)==0&&
+	check(assistive_consumer_activate(&consumer,17,5,9,7,99)==0&&
 		mock.last_action.node_id==7&&
 		mock.last_action.action==WINDOW_ACCESSIBILITY_ACTION_ACTIVATE&&
 		mock.last_action.cookie==99,
@@ -245,7 +246,7 @@ static void test_claim_dump_activate(void){
 		action<GUI_ACCESSIBILITY_ACTION_COUNT;action++){
 		value=action==GUI_ACCESSIBILITY_ACTION_SET_VALUE?-17:0;
 		check(assistive_consumer_action(
-			&consumer,17,9,7,action,value,100U+(uint64_t)action
+			&consumer,17,5,9,7,action,value,100U+(uint64_t)action
 		)==0&&mock.last_action.id==17&&
 			mock.last_action.generation==9&&mock.last_action.node_id==7&&
 			mock.last_action.action==(uint32_t)action&&
@@ -254,7 +255,7 @@ static void test_claim_dump_activate(void){
 			"assistive generic action forwards every accessibility operation");
 	}
 	check(assistive_consumer_action(
-		&consumer,17,9,7,GUI_ACCESSIBILITY_ACTION_COUNT,0,0
+		&consumer,17,5,9,7,GUI_ACCESSIBILITY_ACTION_COUNT,0,0
 	)<0&&errno==EINVAL,
 		"assistive generic action rejects operations outside the ABI");
 	test_complete_semantic_text(&consumer);

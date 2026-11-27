@@ -252,6 +252,7 @@ static int hook_accessibility(const char*method,ipcbus_view args,gui_window_answ
 		if(text)(void)ipcbus_shm_unmap(&text_ref,text);
 		writer=gui_window_answer_begin(answer);
 		put_int(writer,"id",17);
+		put_int(writer,"windowGeneration",5);
 		put_int(writer,"generation",(int64_t)test.snapshot_generation);
 		put_int(writer,"nodeCount",(int64_t)test.node_count);
 		put_int(writer,"textLength",(int64_t)test.text_length);
@@ -528,15 +529,17 @@ static void test_accessibility(gui_window_client*client){
 		window.snapshot_generation==2&&window.node_count==1&&window.text_length==6,
 		"accessibility window answers its snapshot");
 	check(gui_window_client_accessibility_read(
-		client,WINDOW_ACCESSIBILITY_QUERY_BY_ID,17,2,read_nodes,2,text,sizeof(text),&read
+		client,WINDOW_ACCESSIBILITY_QUERY_BY_ID,17,5,2,
+		read_nodes,2,text,sizeof(text),&read
 	)==0&&read.node_count==1&&read_nodes[0].id==7&&!memcmp(text,"Launch",6),
 		"accessibility read copies nodes and text through shared memory");
 	errno=0;
 	check(gui_window_client_accessibility_read(
-		client,WINDOW_ACCESSIBILITY_QUERY_BY_ID,17,1,read_nodes,2,text,sizeof(text),&read
+		client,WINDOW_ACCESSIBILITY_QUERY_BY_ID,17,5,1,
+		read_nodes,2,text,sizeof(text),&read
 	)<0&&errno==EAGAIN&&read.generation==2,"a stale snapshot read answers the current generation");
 	check(gui_window_client_accessibility_action(
-		client,17,2,7,GUI_ACCESSIBILITY_ACTION_ACTIVATE,0,60
+		client,17,5,2,7,GUI_ACCESSIBILITY_ACTION_ACTIVATE,0,60
 	)==0&&arg_int("node")==7&&arg_int("action")==GUI_ACCESSIBILITY_ACTION_ACTIVATE&&arg_int("cookie")==60,
 		"accessibility actions are sent");
 	check(gui_window_client_accessibility_release(client)==0&&!client->accessibility_claimed,

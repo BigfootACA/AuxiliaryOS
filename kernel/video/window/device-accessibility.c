@@ -418,18 +418,22 @@ int window_method_accessibility_read(window_request*request){
 	shmem_kmapping*node_mapping=NULL,*text_mapping=NULL;
 	void*nodes=NULL,*text=NULL;
 	size_t node_capacity=0,text_capacity=0;
-	uint64_t generation;
+	uint64_t generation,window_generation;
 	bool locked;
 	int r;
+	if((r=window_arg_require(window_arg_uint(
+		request,"windowGeneration",UINT64_MAX,&window_generation
+	))))return r;
 	if((r=window_arg_require(window_arg_uint(request,"generation",UINT64_MAX,&generation))))return r;
-	if(!generation)RET(EINVAL);
+	if(!window_generation||!generation)RET(EINVAL);
 	/* Either may be left out when the tree has none of it. */
 	if((r=window_arg_shm(request,"nodes",true,&node_mapping,&nodes,&node_capacity))&&r!=ENOENT)goto out;
 	if((r=window_arg_shm(request,"text",true,&text_mapping,&text,&text_capacity))&&r!=ENOENT)goto out;
-	if((r=accessibility_find_named(request,0,&target,NULL))!=0)goto out;
+	if((r=accessibility_find_named(request,window_generation,&target,NULL))!=0)goto out;
 	if((r=accessibility_lock(request,target,&locked))==0){
 		size_t node_bytes=target->accessibility_node_count*sizeof(*target->accessibility_nodes);
 		window_reply_uint(request,"id",target->window_id);
+		window_reply_uint(request,"windowGeneration",target->device->accessibility_generation);
 		window_reply_uint(request,"generation",target->accessibility_snapshot_generation);
 		window_reply_uint(request,"nodeCount",target->accessibility_node_count);
 		window_reply_uint(request,"textLength",target->accessibility_text_length);
@@ -453,19 +457,22 @@ int window_method_accessibility_action(window_request*request){
 	window_client*target=NULL;
 	const struct window_accessibility_node*node=NULL;
 	struct window_event event={0};
-	uint64_t generation,node_id,cookie=0;
+	uint64_t window_generation,generation,node_id,cookie=0;
 	uint32_t id,action;
 	int64_t value=0;
 	bool locked;
 	int r;
 	if((r=window_arg_require(window_arg_u32(request,"id",&id)))||
+		(r=window_arg_require(window_arg_uint(request,"windowGeneration",UINT64_MAX,&window_generation)))||
 		(r=window_arg_require(window_arg_uint(request,"generation",UINT64_MAX,&generation)))||
 		(r=window_arg_require(window_arg_uint(request,"node",UINT64_MAX,&node_id)))||
 		(r=window_arg_require(window_arg_u32(request,"action",&action))))return r;
 	if((r=window_arg_int(request,"value",&value))&&r!=ENOENT)return r;
 	if((r=window_arg_uint(request,"cookie",UINT64_MAX,&cookie))&&r!=ENOENT)return r;
-	if(action>=WINDOW_ACCESSIBILITY_ACTION_COUNT||!generation||!node_id)RET(EINVAL);
-	if((r=accessibility_find_target(request->client,id,0,true,&target,NULL))!=0)return r;
+	if(action>=WINDOW_ACCESSIBILITY_ACTION_COUNT||!window_generation||!generation||!node_id)RET(EINVAL);
+	if((r=accessibility_find_target(
+		request->client,id,window_generation,true,&target,NULL
+	))!=0)return r;
 	if((r=accessibility_lock(request,target,&locked))==0){
 		if(generation!=target->accessibility_snapshot_generation)r=EAGAIN;
 		else{

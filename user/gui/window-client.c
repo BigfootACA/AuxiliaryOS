@@ -2575,7 +2575,8 @@ int gui_window_client_accessibility_window(
 }
 
 int gui_window_client_accessibility_read(
-	gui_window_client*client,uint32_t flags,uint32_t id,uint64_t generation,
+	gui_window_client*client,uint32_t flags,uint32_t id,
+	uint64_t window_generation,uint64_t generation,
 	struct window_accessibility_node*nodes,size_t node_capacity,char*text,
 	size_t text_capacity,gui_window_accessibility_read*result
 ){
@@ -2585,7 +2586,7 @@ int gui_window_client_accessibility_read(
 	size_t node_bytes,text_offset;
 	void*shared=NULL;
 	int r,saved=0;
-	if(!result||flags&~WINDOW_ACCESSIBILITY_QUERY_BY_ID||!generation||
+	if(!result||flags&~WINDOW_ACCESSIBILITY_QUERY_BY_ID||!window_generation||!generation||
 		node_capacity>WINDOW_ACCESSIBILITY_NODE_MAX||text_capacity>WINDOW_ACCESSIBILITY_TEXT_MAX||
 		(node_capacity&&!nodes)||(text_capacity&&!text)){errno=EINVAL;return -1;}
 	if(gui_window_client_require_accessibility(client)<0)return -1;
@@ -2595,6 +2596,7 @@ int gui_window_client_accessibility_read(
 	if((node_bytes||text_capacity)&&gui_window_client_scratch(client,text_offset+text_capacity,&shared)<0)return -1;
 	gui_window_args(client,&args);
 	gui_window_args_target(&args,(flags&WINDOW_ACCESSIBILITY_QUERY_BY_ID)!=0,id,id);
+	gui_window_arg_int(&args,"windowGeneration",(int64_t)window_generation);
 	gui_window_arg_int(&args,"generation",(int64_t)generation);
 	if(node_bytes)gui_window_arg_scratch(client,&args,"nodes",0,node_bytes);
 	if(text_capacity)gui_window_arg_scratch(client,&args,"text",text_offset,text_capacity);
@@ -2607,11 +2609,13 @@ int gui_window_client_accessibility_read(
 		}
 	}
 	if(!gui_window_get_u32(answer.value,"id",&read.id)||
+		!gui_window_get_uint(answer.value,"windowGeneration",UINT64_MAX,&read.window_generation)||
 		!gui_window_get_uint(answer.value,"generation",UINT64_MAX,&read.generation)||
 		!gui_window_get_uint(answer.value,"nodeCount",WINDOW_ACCESSIBILITY_NODE_MAX,&read.node_count)||
 		!gui_window_get_uint(answer.value,"textLength",WINDOW_ACCESSIBILITY_TEXT_MAX,&read.text_length)||
 		((flags&WINDOW_ACCESSIBILITY_QUERY_BY_ID)&&read.id!=id)||!read.generation){
 		gui_window_answer_release(client,&answer);
+		if(saved==EAGAIN){errno=saved;return -1;}
 		errno=EPROTO;
 		return -1;
 	}
@@ -2626,14 +2630,16 @@ int gui_window_client_accessibility_read(
 }
 
 int gui_window_client_accessibility_action(
-	gui_window_client*client,uint32_t id,uint64_t generation,uint64_t node_id,
+	gui_window_client*client,uint32_t id,uint64_t window_generation,
+	uint64_t generation,uint64_t node_id,
 	gui_accessibility_action action,int64_t value,uint64_t cookie
 ){
 	ipcbus_writer args;
-	if(action>=GUI_ACCESSIBILITY_ACTION_COUNT||!generation||!node_id){errno=EINVAL;return -1;}
+	if(action>=GUI_ACCESSIBILITY_ACTION_COUNT||!window_generation||!generation||!node_id){errno=EINVAL;return -1;}
 	if(gui_window_client_require_accessibility(client)<0)return -1;
 	gui_window_args(client,&args);
 	gui_window_arg_int(&args,"id",id);
+	gui_window_arg_int(&args,"windowGeneration",(int64_t)window_generation);
 	gui_window_arg_int(&args,"generation",(int64_t)generation);
 	gui_window_arg_int(&args,"node",(int64_t)node_id);
 	gui_window_arg_int(&args,"action",(int64_t)action);

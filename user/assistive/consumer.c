@@ -151,7 +151,8 @@ static int assistive_node_hash(
 }
 
 static int assistive_read_window(
-	assistive_consumer*consumer,uint32_t window_id,uint64_t generation,
+	assistive_consumer*consumer,uint32_t window_id,uint64_t window_generation,
+	uint64_t generation,
 	gui_window_accessibility_read*result
 ){
 	int saved;
@@ -159,12 +160,13 @@ static int assistive_read_window(
 	if(assistive_ensure_buffers(consumer)<0)return -1;
 	for(;;){
 		if(gui_window_client_accessibility_read(
-			&consumer->client,WINDOW_ACCESSIBILITY_QUERY_BY_ID,window_id,generation,
+			&consumer->client,WINDOW_ACCESSIBILITY_QUERY_BY_ID,window_id,
+			window_generation,generation,
 			consumer->nodes,consumer->node_capacity,consumer->text,
 			consumer->text_capacity,result
 		)==0)return 0;
 		saved=errno;
-		if(saved==EAGAIN&&result->generation&&result->generation!=generation){
+			if(saved==EAGAIN&&result->generation&&result->generation!=generation){
 			generation=result->generation;
 			continue;
 		}
@@ -193,7 +195,7 @@ static int assistive_dump_window(
 	assistive_say(consumer,line);
 	if(!window->snapshot_generation||!window->node_count)return 0;
 	if(assistive_read_window(
-		consumer,window->id,window->snapshot_generation,&read
+		consumer,window->id,window->generation,window->snapshot_generation,&read
 	)<0){
 		snprintf(
 			line,sizeof(line),"window %u read failed: %s",
@@ -339,7 +341,7 @@ int assistive_consumer_handle_event(
 		a11y->generation,&window
 	)<0)return -1;
 	if(assistive_read_window(
-		consumer,event->window_id,a11y->snapshot_generation,&read
+		consumer,event->window_id,a11y->generation,a11y->snapshot_generation,&read
 	)<0)return -1;
 	for(size_t index=0;index<(size_t)read.node_count;index++){
 		const struct window_accessibility_node*node=&consumer->nodes[index];
@@ -363,22 +365,25 @@ int assistive_consumer_handle_event(
 }
 
 int assistive_consumer_action(
-	assistive_consumer*consumer,uint32_t window_id,uint64_t generation,
+	assistive_consumer*consumer,uint32_t window_id,uint64_t window_generation,
+	uint64_t generation,
 	uint64_t node_id,gui_accessibility_action action,int64_t value,
 	uint64_t cookie
 ){
 	if(!consumer||!consumer->claimed){errno=EINVAL;return -1;}
 	return gui_window_client_accessibility_action(
-		&consumer->client,window_id,generation,node_id,action,value,cookie
+		&consumer->client,window_id,window_generation,generation,
+		node_id,action,value,cookie
 	);
 }
 
 int assistive_consumer_activate(
-	assistive_consumer*consumer,uint32_t window_id,uint64_t generation,
+	assistive_consumer*consumer,uint32_t window_id,uint64_t window_generation,
+	uint64_t generation,
 	uint64_t node_id,uint64_t cookie
 ){
 	return assistive_consumer_action(
-		consumer,window_id,generation,node_id,
+		consumer,window_id,window_generation,generation,node_id,
 		GUI_ACCESSIBILITY_ACTION_ACTIVATE,0,cookie
 	);
 }

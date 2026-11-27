@@ -255,6 +255,7 @@ struct gui_window_accessibility_window{
 
 struct gui_window_accessibility_read{
 	uint32_t id;
+	uint64_t window_generation;
 	uint64_t generation;
 	uint64_t node_count;
 	uint64_t text_length;
@@ -552,12 +553,14 @@ extern int gui_window_client_accessibility_window(
 	uint64_t generation,gui_window_accessibility_window*window
 );
 extern int gui_window_client_accessibility_read(
-	gui_window_client*client,uint32_t flags,uint32_t id,uint64_t generation,
+	gui_window_client*client,uint32_t flags,uint32_t id,
+		uint64_t window_generation,uint64_t generation,
 	struct window_accessibility_node*nodes,size_t node_capacity,char*text,
 	size_t text_capacity,gui_window_accessibility_read*result
 );
 extern int gui_window_client_accessibility_action(
-	gui_window_client*client,uint32_t id,uint64_t generation,uint64_t node_id,
+	gui_window_client*client,uint32_t id,uint64_t window_generation,
+		uint64_t generation,uint64_t node_id,
 	gui_accessibility_action action,int64_t value,uint64_t cookie
 );
 

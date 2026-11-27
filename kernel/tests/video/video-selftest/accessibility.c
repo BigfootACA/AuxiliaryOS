@@ -18,7 +18,8 @@ static void window_accessibility_test_client_init(
 }
 
 static int window_accessibility_action_call(
-	window_client*client,uint32_t id,uint64_t generation,uint64_t node,uint32_t action
+	window_client*client,uint32_t id,uint64_t window_generation,
+	uint64_t generation,uint64_t node,uint32_t action
 ){
 	window_request request={.device=client->device,.client=client};
 	ipcbus_writer args;
@@ -28,6 +29,8 @@ static int window_accessibility_action_call(
 	ipcbus_writer_init(&args,NULL,0);
 	ipcbus_write_map_begin(&args);
 	ipcbus_write_key(&args,"id");ipcbus_write_int(&args,id);
+	ipcbus_write_key(&args,"windowGeneration");
+	ipcbus_write_int(&args,(int64_t)window_generation);
 	ipcbus_write_key(&args,"generation");ipcbus_write_int(&args,(int64_t)generation);
 	ipcbus_write_key(&args,"node");ipcbus_write_int(&args,(int64_t)node);
 	ipcbus_write_key(&args,"action");ipcbus_write_int(&args,action);
@@ -38,7 +41,9 @@ static int window_accessibility_action_call(
 	return r;
 }
 
-static int window_accessibility_read_call(window_client*client,uint32_t id,uint64_t generation){
+static int window_accessibility_read_call(
+	window_client*client,uint32_t id,uint64_t window_generation,uint64_t generation
+){
 	window_request request={.device=client->device,.client=client};
 	ipcbus_writer args;
 	const void*data;
@@ -47,6 +52,8 @@ static int window_accessibility_read_call(window_client*client,uint32_t id,uint6
 	ipcbus_writer_init(&args,NULL,0);
 	ipcbus_write_map_begin(&args);
 	ipcbus_write_key(&args,"id");ipcbus_write_int(&args,id);
+	ipcbus_write_key(&args,"windowGeneration");
+	ipcbus_write_int(&args,(int64_t)window_generation);
 	ipcbus_write_key(&args,"generation");ipcbus_write_int(&args,(int64_t)generation);
 	ipcbus_write_map_end(&args);
 	r=ipcbus_writer_finish(&args,&data,&length);
@@ -66,6 +73,10 @@ void test_window_accessibility(void){
 	struct window_accessibility_node*node;
 	char*owned_text=NULL;
 	struct window_event*event;
+	window_client*replacement=NULL;
+	struct window_accessibility_node*replacement_node=NULL;
+	char*replacement_text=NULL;
+	uint64_t old_window_generation;
 	static char text[]="Button";
 	application=malloc(sizeof(*application));
 	assistive=malloc(sizeof(*assistive));
@@ -111,17 +122,22 @@ void test_window_accessibility(void){
 	application->accessibility_snapshot_generation=9;
 	assistive->owner_role=AUX_ROLE_NONE;
 	check(window_accessibility_action_call(
-		assistive,application->window_id,application->accessibility_snapshot_generation,
+		assistive,application->window_id,windowdev.accessibility_generation,
+		application->accessibility_snapshot_generation,
 		7,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE
 	)==EPERM,"an app owner cannot action another app's accessibility node");
 	check(window_accessibility_read_call(
-		assistive,application->window_id,application->accessibility_snapshot_generation
+		assistive,application->window_id,windowdev.accessibility_generation,
+		application->accessibility_snapshot_generation
 	)==EPERM,"an app owner cannot read another app's accessibility snapshot");
 	assistive->owner_role=AUX_ROLE_ACCESSIBILITY;
 	check(window_accessibility_action_call(
-		assistive,application->window_id,application->accessibility_snapshot_generation,
+		assistive,application->window_id,windowdev.accessibility_generation,
+		application->accessibility_snapshot_generation,
 		7,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE
 	)==0,"an accessibility service may action another app's node");
+	old_window_generation=windowdev.accessibility_generation;
+	application->has_window=false,application->closing=true;
 	window_device_accessibility_destroy(application,true);
 	check(
 		!application->accessibility_nodes&&!application->accessibility_text&&
@@ -137,6 +153,47 @@ void test_window_accessibility(void){
 		event->accessibility.node_count==0,
 		"accessibility removal event carries the old snapshot generation and empty metadata"
 	);
+	if((replacement=malloc(sizeof(*replacement))))
+		window_accessibility_test_client_init(
+			replacement,&windowdev,801,803,1003,AUX_ROLE_NONE
+		);
+	if((replacement_node=malloc(sizeof(*replacement_node))))
+		*replacement_node=(struct window_accessibility_node){
+			.id=7,
+			.role=WINDOW_ACCESSIBILITY_ROLE_BUTTON,
+			.actions=WINDOW_ACCESSIBILITY_ACTION_BIT(WINDOW_ACCESSIBILITY_ACTION_ACTIVATE),
+			.name_offset=0,
+			.name_length=sizeof(text)-1,
+		};
+	if((replacement_text=malloc(sizeof(text))))memcpy(replacement_text,text,sizeof(text));
+	check(replacement&&replacement_node&&replacement_text,
+		"accessibility reuse fixture allocates a replacement window");
+	if(replacement&&replacement_node&&replacement_text){
+		replacement->next=assistive;
+		windowdev.clients=replacement,windowdev.client_count=2;
+		replacement->accessibility_nodes=replacement_node;
+		replacement->accessibility_text=replacement_text;
+		replacement->accessibility_node_count=1;
+		replacement->accessibility_text_length=sizeof(text)-1;
+		replacement->accessibility_snapshot_generation=9;
+		check(window_accessibility_action_call(
+			assistive,801,old_window_generation,9,7,
+			WINDOW_ACCESSIBILITY_ACTION_ACTIVATE
+		)==EAGAIN,
+			"a stale action is rejected after an explicit window id is reused");
+		check(window_accessibility_read_call(assistive,801,old_window_generation,9)==EAGAIN,
+			"a stale snapshot read is rejected after an explicit window id is reused");
+		check(window_accessibility_action_call(
+			assistive,801,windowdev.accessibility_generation,9,7,
+			WINDOW_ACCESSIBILITY_ACTION_ACTIVATE
+		)==0,
+			"a current action reaches the replacement window only with its generation");
+		window_device_accessibility_destroy(replacement,false);
+		windowdev.clients=assistive,windowdev.client_count=1;
+		free(replacement);
+	}else{
+		free(replacement_node),free(replacement_text),free(replacement);
+	}
 	window_device_accessibility_release_owner(assistive);
 	check(
 		!windowdev.accessibility_owner&&!assistive->accessibility_owner,
