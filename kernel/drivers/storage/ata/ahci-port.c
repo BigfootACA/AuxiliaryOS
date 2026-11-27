@@ -325,11 +325,17 @@ fail:
 	return r;
 }
 
+int ahci_port_quiesce(ahci_port*p){
+	if(unlikely(!p))return EINVAL;
+	p->online=false;
+	if(p->dma)return port_stop(p);
+	return 0;
+}
+
 void ahci_port_destroy(ahci_port*p){
 	if(unlikely(!p))return;
-	p->online=false;
 	/* The HBA owner clears PCI bus mastering before releasing these buffers. */
-	if(p->dma)(void)port_stop(p);
+	(void)ahci_port_quiesce(p);
 	if(p->bounce)dma_free_coherent(ahci_port_dma_device(p),AHCI_BOUNCE_SIZE,p->bounce,p->bounce_address);
 	if(p->dma)dma_free_coherent(ahci_port_dma_device(p),sizeof(*p->dma),p->dma,p->dma_address);
 	p->bounce=NULL,p->dma=NULL;

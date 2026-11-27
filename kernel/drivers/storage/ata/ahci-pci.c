@@ -158,6 +158,26 @@ static void ahci_remove(pci_dev*pdev){
 	log_warn("AHCI SCSI host retained after remove: %s",strerror(r));
 }
 
+int ahci_hba_quiesce(ahci_hba*h){
+	int r;
+	if(!h)return 0;
+	if(h->host&&h->host->registered){
+		r=scsi_remove_host(h->host);
+		if(r)return r;
+	}
+	for(unsigned i=0;i<AHCI_MAX_PORTS;i++)
+		if((r=ahci_port_quiesce(&h->ports[i]))!=0)return r;
+	destroy_ports(h);
+	return 0;
+}
+
+static int ahci_quiesce(pci_dev*pdev){
+	ahci_hba*h=pci_get_drvdata(pdev);
+	int r=ahci_hba_quiesce(h);
+	if(!r)pci_clear_master(pdev);
+	return r;
+}
+
 static const struct pci_device_id ahci_ids[]={
 	{
 		.vendor=PCI_ANY_ID,
@@ -174,6 +194,7 @@ static pci_driver ahci_driver={
 	.name="ahci",
 	.id_table=ahci_ids,
 	.probe=ahci_probe,
+	.quiesce=ahci_quiesce,
 	.remove=ahci_remove,
 };
 

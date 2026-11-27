@@ -150,6 +150,8 @@ struct ahci_hba{
 
 extern struct device*ahci_port_dma_device(const ahci_port*port);
 extern int ahci_port_init(ahci_port*port);
+extern int ahci_port_quiesce(ahci_port*port);
+extern int ahci_hba_quiesce(ahci_hba*hba);
 extern void ahci_port_destroy(ahci_port*port);
 extern int ahci_issue(
 	ahci_port*port,uint8_t command,uint64_t lba,
