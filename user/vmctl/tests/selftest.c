@@ -315,8 +315,18 @@ static void server_loop(int ready, int stop)
 			if (read(stop, &mode, 1) == 1 &&
 			    (mode == 'c' || mode == 'd' || mode == 't' ||
 			     mode == 'f' || mode == 'g' || mode == 'l' ||
-			     mode == 'o' || mode == 'r' || mode == 'w'))
+			     mode == 'o' || mode == 'r' || mode == 'w')) {
 				server_mode = mode;
+				if (mode == 'c') {
+					server_status_epoch = 7;
+					server_status_instance = 1;
+					server_operation_epoch = 7;
+					server_operation_instance = 1;
+					server_revision = 1;
+					set_status("stopped");
+					set_operation("pending", 0);
+				}
+			}
 			if (ipcbus_poll(bus, 25) < 0 && errno != EINTR)
 				break;
 			progress_server();
@@ -569,6 +579,7 @@ int main(void)
 			(char *[]){ "start", "1", "--timeout", "300" }) ==
 		  VMCTL_EXIT_GONE,
 		  "LOST replacement operation identity is not accepted as success");
+	choose_mode(stop_fd, 'c');
 	choose_mode(stop_fd, 'w');
 	{
 		char output[128];
