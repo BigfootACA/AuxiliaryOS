@@ -24,6 +24,13 @@
 #include"../../../drivers/usb/core/usb-internal.h"
 #include"usb-selftest-private.h"
 
+#ifdef CONFIG_FULL_SELFTEST
+static void usbdev_close_reader_hook(usb_device*udev,void*private){
+	bool*observed=private;
+	if(observed)*observed=udev&&udev->configuration_readers!=0;
+}
+#endif
+
 static __attribute__((noinline)) void test_usb_strings(usb_test_state*state,usb_device*udev){
 	blk_disk_identity*identity=zalloc(sizeof(*identity));
 	gendisk*disk=NULL;
@@ -523,6 +530,20 @@ static int usb_selftest(void){
 	}
 	check(usb_bulk_msg(udev,0x82,rx,sizeof(rx),NULL)==EINVAL,"reject a transfer helper used with the wrong endpoint type");
 	check(usb_interrupt_msg(udev,0x84,rx,sizeof(rx),1,NULL)==ENOENT,"reject a transfer to an absent endpoint");
+#ifdef CONFIG_FULL_SELFTEST
+	{
+		file*close_probe=NULL;
+		bool close_reader_observed=false;
+		check(!file_open(NULL,&close_probe,usbpath,FILE_RW)&&close_probe,
+			"open a second usbfs fd for close lifetime testing");
+		if(close_probe){
+			usbdev_set_close_test_hook(usbdev_close_reader_hook,&close_reader_observed);
+			file_unref(close_probe);
+			usbdev_set_close_test_hook(NULL,NULL);
+			check(close_reader_observed,"protect usbfs close with a configuration reader");
+		}
+	}
+#endif
 	memcpy(malformed,test_config_descriptor,sizeof(malformed));
 	malformed[18]=1;
 	check(usb_parse_configuration(&(usb_device){0},malformed,sizeof(malformed))==EINVAL,"reject a malformed endpoint descriptor chain");

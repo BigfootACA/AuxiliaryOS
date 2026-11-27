@@ -41,6 +41,14 @@ typedef struct usbdev_state{
 
 static spinlock usbdev_lock=spinlock_initiator;
 static usbdev_state*open_states;
+#ifdef CONFIG_FULL_SELFTEST
+static usbdev_close_test_hook close_test_hook;
+static void*close_test_private;
+void usbdev_set_close_test_hook(usbdev_close_test_hook hook,void*private){
+	close_test_hook=hook;
+	close_test_private=private;
+}
+#endif
 
 static dev_t usbdev_devt(const usb_device*udev){
 	unsigned value=((unsigned)udev->bus->busnum-1)*128+(udev->address-1);
@@ -92,6 +100,9 @@ static int usbdev_close(file*fo){
 		task_yield();
 		read_guard=usb_device_begin_configuration_read(state->udev);
 	}
+#ifdef CONFIG_FULL_SELFTEST
+	if(close_test_hook)close_test_hook(state->udev,close_test_private);
+#endif
 	if(!read_guard){
 		for(unsigned n=0;n<state->udev->num_interfaces;n++)
 			if(state->udev->interfaces[n].number<USBFS_MAX_CLAIMS&&(state->claimed&BIT(state->udev->interfaces[n].number)))
