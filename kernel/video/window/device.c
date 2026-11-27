@@ -737,6 +737,7 @@ int window_client_destroy_surface(window_client*client,bool event){
 	 */
 	window_staging_free(&client->staging);
 	window_staging_free(&client->retired_staging);
+	client->role=WINDOW_ROLE_NONE;
 	if(notify)window_device_manager_emit(client->device,&manager_event);
 	if(event)window_client_queue_event(client,WINDOW_EVENT_DESTROYED,0,0,0);
 	return 0;
@@ -823,6 +824,8 @@ int window_client_create(
 		window_client_close(client);
 		return ENAMETOOLONG;
 	}
+	client->birth=++windowdev->next_window_birth;
+	if(!client->birth)client->birth=++windowdev->next_window_birth;
 	client->next=windowdev->clients;
 	windowdev->clients=client;
 	client->listed=true;

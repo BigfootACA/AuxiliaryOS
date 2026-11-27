@@ -4,6 +4,19 @@
 #include"psci-firmware.h"
 #include<kernel/firmware/acpi-input.h>
 
+#if defined(__aarch64__)
+void arm64_psci_suspend_resume(void){
+	/* No CPU context restore exists in this tree; fail closed if firmware enters. */
+	kern_reboot_suspend_result(ENOTSUP);
+	cpu_freeze();
+}
+
+static void*psci_suspend_entry(void){
+	uintn_t physical=mm_virt_to_phys((uintn_t)arm64_psci_suspend_entry);
+	return physical==UINTN_MAX?NULL:(void*)physical;
+}
+#endif
+
 static void psci_reboot(kern_reboot_notify_data*d){
 	psci_ctx*ctx=d->data;
 	const char*type=NULL;
@@ -20,7 +33,13 @@ static void psci_reboot(kern_reboot_notify_data*d){
 			if(ctx->feat_sys_suspend){
 				psci_ret ret;
 				dev_debug(ctx->dev,"send psci system suspend request...");
-				ret=psci_sys_suspend(ctx,NULL,0);
+				ret=psci_sys_suspend(ctx,
+#if defined(__aarch64__)
+					psci_suspend_entry(),0
+#else
+					NULL,0
+#endif
+				);
 				if(ret!=PSCI_RET_SUCCESS){
 					kern_reboot_suspend_result(psci_ret_to_errno(ret,ENOTSUP));
 					dev_warn(ctx->dev,"psci system suspend failed");
@@ -38,7 +57,13 @@ static void psci_reboot(kern_reboot_notify_data*d){
 			if(ctx->feat_sys_suspend){
 				psci_ret ret;
 				dev_debug(ctx->dev,"send psci system suspend request...");
-				ret=psci_sys_suspend(ctx,NULL,0);
+				ret=psci_sys_suspend(ctx,
+#if defined(__aarch64__)
+					psci_suspend_entry(),0
+#else
+					NULL,0
+#endif
+				);
 				if(ret!=PSCI_RET_SUCCESS){
 					kern_reboot_suspend_result(psci_ret_to_errno(ret,ENOTSUP));
 					dev_warn(ctx->dev,"psci system suspend failed");

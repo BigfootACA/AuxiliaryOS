@@ -2475,7 +2475,9 @@ static void test_replayed_touch_activity(void){
 }
 
 static void test_handheld_input_authorization(void){
-	gui_window_manager_window shell={.id=7,.owner_pid=(int32_t)getpid()};
+	gui_window_manager_window shell={
+		.id=7,.owner_pid=(int32_t)getpid(),.birth=1,.role=WINDOW_ROLE_SHELL
+	};
 	strcpy(shell.title,"Desktop Shell");
 	shell.birth=1;
 	shell.role=WINDOW_ROLE_SHELL;
@@ -2489,6 +2491,9 @@ static void test_handheld_input_authorization(void){
 		"the handheld pause overlay is protected shell/global chrome");
 	check(!wm_send_input_authorized(&shell,getpid(),AUX_ROLE_SERVICE),
 		"an overlay title alone cannot grant the input broker capability");
+	shell.role=WINDOW_ROLE_NONE;
+	check(!wm_is_shell_chrome(&shell)&&!wm_send_input_authorized(&shell,getpid()),
+		"a same-title client without a stamped role is rejected");
 }
 
 int main(void){

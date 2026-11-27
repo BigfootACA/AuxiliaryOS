@@ -100,6 +100,10 @@ extern uint64_t psci_migrate_info_up_cpu(psci_ctx*psci);
 #endif
 #if defined(HAVE_uintn_t)
 extern int psci_sys_suspend(psci_ctx*psci,void*entry,uintn_t context);
+#if defined(__aarch64__)
+extern void arm64_psci_suspend_entry(void);
+extern void arm64_psci_suspend_resume(void);
+#endif
 #endif
 extern psci_ret psci_sys_cold_reset(psci_ctx*psci);
 extern psci_ret psci_sys_warm_reset(psci_ctx*psci);

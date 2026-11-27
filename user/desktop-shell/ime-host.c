@@ -116,6 +116,7 @@ int shell_ime_open(
 		.height=height,
 		.dpi=ime->dpi,
 		.title="System IME",
+		.role=WINDOW_ROLE_IME,
 		.no_keyboard_focus=true,
 	};
 	ime->window=aux_lv_window_create(&options);

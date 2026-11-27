@@ -60,6 +60,7 @@ struct window_device{
 	/* Private gesture ownership has its own lifetime, unlike scene revision. */
 	uint64_t gesture_generation;
 	uint64_t accessibility_generation;
+	uint64_t next_window_birth;
 	unsigned input_users;
 	unsigned index;
 	size_t client_count;
@@ -142,6 +143,8 @@ struct window_client{
 	uid_t owner_uid;
 	gid_t owner_gid;
 	uint8_t owner_role;
+	uint64_t birth;
+	uint32_t role;
 	uint32_t id;
 	uint32_t window_id;
 	unsigned users;

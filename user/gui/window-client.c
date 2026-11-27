@@ -1174,6 +1174,7 @@ int gui_window_client_create(
 	gui_window_arg_bool(&args,"noInput",(options->flags&WINDOW_CREATE_NO_INPUT)!=0);
 	gui_window_arg_bool(&args,"noKeyboardFocus",(options->flags&WINDOW_CREATE_NO_KEYBOARD_FOCUS)!=0);
 	if(activity)gui_window_arg_bool(&args,"activity",true);
+	if(options->role)gui_window_arg_int(&args,"role",options->role);
 	gui_window_arg_int(&args,"cookie",(int64_t)options->cookie);
 	if((r=gui_window_call(client,"Create",&args,&answer))==0){
 		if(!gui_window_get_u32(answer.value,"id",&created)){errno=EPROTO;r=-1;}
@@ -2213,6 +2214,8 @@ static bool gui_window_parse_manager_window(ipcbus_view value,void*result){
 	bool navigation_immersive,navigation_handle_visible,navigation_back_handler;
 	ipcbus_view navigation=ipcbus_view_get(value,"Navigation");
 	ipcbus_view exclusions=ipcbus_view_get(value,"GestureExclusion");
+	window->birth=0;
+	window->role=WINDOW_ROLE_NONE;
 	if(!gui_window_get_u32(value,"index",&window->index)||
 		!gui_window_get_u32(value,"id",&window->id)||
 		!gui_window_get_u32(value,"desktop",&window->desktop_id)||
@@ -2246,6 +2249,8 @@ static bool gui_window_parse_manager_window(ipcbus_view value,void*result){
 	window->activity=activity;
 	if(application.at&&!gui_window_get_string(value,"application",
 		window->application,sizeof(window->application)))return false;
+	(void)gui_window_get_uint(value,"birth",UINT64_MAX,&window->birth);
+	(void)gui_window_get_u32(value,"role",&window->role);
 	window->flags=(visible?WINDOW_STATE_VISIBLE:0)|(focused?WINDOW_STATE_FOCUSED:0)|
 		(manager?WINDOW_STATE_MANAGER:0)|(opaque?WINDOW_STATE_OPAQUE:0)|(no_input?WINDOW_STATE_NO_INPUT:0);
 	if(probe.at){

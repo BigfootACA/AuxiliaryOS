@@ -35,6 +35,7 @@ struct aux_lv_window_create{
 	uint32_t width;
 	uint32_t height;
 	uint32_t dpi;
+	uint32_t role;
 	const char*title;
 	const char*application;
 	bool decorated;

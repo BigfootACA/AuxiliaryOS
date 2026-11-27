@@ -285,7 +285,7 @@ int window_method_caps(window_request*request){
 int window_method_create(window_request*request){
 	window_client*client=request->client;
 	uint32_t width,height,format_value,desktop_id=WINDOW_UAPI_DESKTOP_ACTIVE,id=WINDOW_UAPI_ID_AUTO;
-	uint32_t border=0,border_argb=0,opacity=UINT8_MAX;
+	uint32_t border=0,border_argb=0,opacity=UINT8_MAX,role=WINDOW_ROLE_NONE;
 	int64_t x=0,y=0;
 	bool visible=false,no_input=false,no_keyboard_focus=false,uncached=false,monitor_ui=false,activity=false;
 	char application[WINDOW_APPLICATION_ID_MAX]={0};
@@ -313,6 +313,11 @@ int window_method_create(window_request*request){
 	if((r=window_arg_bool(request,"noKeyboardFocus",&no_keyboard_focus))&&r!=ENOENT)return r;
 	if((r=window_arg_bool(request,"monitorUi",&monitor_ui))&&r!=ENOENT)return r;
 	if((r=window_arg_string(request,"application",application,sizeof(application)))&&r!=ENOENT)return r;
+	if((r=window_arg_u32(request,"role",&role))&&r!=ENOENT)return r;
+	if(role>WINDOW_ROLE_IME)return EINVAL;
+	if(role&&(ipcbus_kcall_role(request->call)!=AUX_ROLE_SERVICE||
+		!task_current()||strcmp(task_current()->aux_role_unit,"desktop-session")))
+		return EACCES;
 	if((r=window_format_from_value(format_value,&format))!=0)return r;
 	if(unlikely(!width||!height||opacity>UINT8_MAX||(activity&&visible)))RET(EINVAL);
 	if(client->win)RET(EBUSY);
@@ -341,6 +346,7 @@ int window_method_create(window_request*request){
 		return r;
 	}
 	client->win=win;
+	client->role=role;
 	client->staging=staging;
 	client->uncached=uncached;
 	strlcpy(client->application,application,sizeof(client->application));

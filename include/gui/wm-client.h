@@ -72,8 +72,9 @@ extern int gui_wm_client_send_input(
 /* Brokered handheld lifecycle checkpoint; the WM also emits HandheldLifecycle. */
 extern int gui_wm_client_handheld_checkpoint(
 	const char*path,uint32_t window_id,uint32_t generation,const char*phase,
-	uint64_t*revision
+	uint64_t durable_revision,uint64_t*revision
 );
+extern int gui_wm_client_set_volume(const char*path,int32_t level);
 typedef struct gui_wm_ime_status{
 	uint32_t window_id;
 	/* The on-screen keyboard should show. */

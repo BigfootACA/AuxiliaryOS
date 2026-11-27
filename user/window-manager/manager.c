@@ -8,6 +8,7 @@
 #include<gui/lvgl-material.h>
 #include<gui/session.h>
 #include<gui/theme.h>
+#include<conf.h>
 #include<errno.h>
 #include<fcntl.h>
 #include<ipcbus.h>
@@ -538,12 +539,11 @@ static bool wm_is_fullscreen(const wm_state*state,uint32_t id){
 
 bool wm_is_shell_chrome(const gui_window_manager_window*window){
 	if(!window)return false;
-	return !strcmp(window->title,"Desktop Shell")||
+	return window->role==WINDOW_ROLE_SHELL||window->role==WINDOW_ROLE_IME||
 		!strcmp(window->title,"System request")||
 		!strcmp(window->title,"Notifications")||
 		!strcmp(window->title,"Window Frame")||
 		!strcmp(window->title,"Lock Screen")||
-		!strcmp(window->title,"System IME")||
 		!strcmp(window->title,"Apps Launcher")||
 		!strcmp(window->title,"Quick Settings")||
 		!strcmp(window->title,"Session")||
@@ -557,16 +557,16 @@ bool wm_send_input_authorized(
 	const gui_window_manager_window*shell,pid_t caller_tgid
 ){
 	return shell&&shell->id&&caller_tgid>0&&shell->owner_pid==caller_tgid&&
+		shell->role==WINDOW_ROLE_SHELL&&shell->birth&&
 		!strcmp(shell->title,"Desktop Shell");
 }
 
 bool wm_is_global_chrome(const gui_window_manager_window*window){
 	if(!window)return false;
-	return !strcmp(window->title,"Desktop Shell")||
+	return window->role==WINDOW_ROLE_SHELL||window->role==WINDOW_ROLE_IME||
 		!strcmp(window->title,"System request")||
 		!strcmp(window->title,"Notifications")||
 		!strcmp(window->title,"Lock Screen")||
-		!strcmp(window->title,"System IME")||
 		!strcmp(window->title,"Apps Launcher")||
 		!strcmp(window->title,"Quick Settings")||
 		!strcmp(window->title,"Session")||
@@ -605,16 +605,23 @@ static void wm_kiosk_record_hidden(
 static bool wm_is_desktop_shell_surface(
 	const wm_state*state,const gui_window_manager_window*window
 ){
-	return state&&window&&!strcmp(window->title,"Desktop Shell")&&
+	return state&&window&&window->role==WINDOW_ROLE_SHELL&&
 		window->x==0&&window->y==0&&window->width==state->output_width&&
 		window->height==state->output_height;
 }
 
-static int wm_select_shell_window(wm_state*state,uint32_t window_id){
+static int wm_select_shell_window(
+	wm_state*state,uint32_t window_id,int32_t owner_pid,uint64_t birth,bool shown
+){
 	if(!state){errno=EINVAL;return -1;}
-	if(state->shell_window_id==window_id)return 0;
+	if(state->shell_window_id==window_id&&state->shell_owner_pid==owner_pid&&
+		state->shell_window_birth==birth&&state->shell_window_shown==shown)return 0;
 	if(wm_state_reset_workarea(state)<0)return -1;
 	state->shell_window_id=window_id;
+	state->shell_owner_pid=window_id?owner_pid:0;
+	state->shell_window_birth=window_id?birth:0;
+	state->shell_window_role=window_id?WINDOW_ROLE_SHELL:WINDOW_ROLE_NONE;
+	state->shell_window_shown=window_id&&shown;
 	return 0;
 }
 
@@ -1676,8 +1683,19 @@ static int wm_restack_ime(wm_state*state){
 /* The keyboard rises as it shows, over whatever has the focus, and the pointer over it. */
 static void wm_note_ime_window(wm_state*state,const gui_window_manager_window*window){
 	bool shown=(window->flags&WINDOW_STATE_VISIBLE)!=0,raise=shown&&!state->ime_window_shown;
+	if(!shown||window->role!=WINDOW_ROLE_IME){
+		state->ime_window_id=0;
+		state->ime_window_birth=0;
+		state->ime_window_role=WINDOW_ROLE_NONE;
+		state->ime_owner_pid=0;
+		state->ime_window_shown=false;
+		return;
+	}
 	state->ime_window_id=window->id;
-	state->ime_window_shown=shown;
+	state->ime_window_birth=window->birth;
+	state->ime_window_role=WINDOW_ROLE_IME;
+	state->ime_owner_pid=window->owner_pid;
+	state->ime_window_shown=true;
 	if(raise&&wm_restack_ime(state)==0)(void)wm_restack_cursor(state);
 }
 
@@ -2182,23 +2200,39 @@ static int wm_sync_all(wm_state*state){
 	gui_window_manager_status before,after;
 	gui_window_manager_window*windows;
 	uint32_t apps_launcher_id,count,shell_window_id;
+	uint64_t shell_window_birth;
+	int32_t shell_owner_pid;
+	bool shell_window_shown;
 	if(wm_read_scene(state,&before,&windows)<0)return -1;
 	count=before.window_count;
 	{
 		apps_launcher_id=0;
 		shell_window_id=0;
+		shell_window_birth=0;
+		shell_owner_pid=0;
+		shell_window_shown=false;
+		state->ime_window_id=0;
+		state->ime_window_birth=0;
+		state->ime_window_role=WINDOW_ROLE_NONE;
+		state->ime_owner_pid=0;
+		state->ime_window_shown=false;
 		for(uint32_t index=0;index<count;index++){
 			if(wm_is_desktop_shell_surface(state,&windows[index])){
 				shell_window_id=windows[index].id;
+				shell_window_birth=windows[index].birth;
+				shell_owner_pid=windows[index].owner_pid;
+				shell_window_shown=(windows[index].flags&WINDOW_STATE_VISIBLE)!=0;
 			}
 			if(!strcmp(windows[index].title,WM_APPS_LAUNCHER_TITLE))
 				apps_launcher_id=windows[index].id;
-			if(!strcmp(windows[index].title,WM_IME_TITLE))wm_note_ime_window(state,&windows[index]);
+			if(windows[index].role==WINDOW_ROLE_IME)wm_note_ime_window(state,&windows[index]);
 		}
 		state->apps_launcher_id=apps_launcher_id;
 		if(!apps_launcher_id)state->launcher_restack_pending=false;
 		else if(state->cursor_id)state->cursor_restack_pending=true;
-		if(wm_select_shell_window(state,shell_window_id)<0){
+		if(wm_select_shell_window(
+			state,shell_window_id,shell_owner_pid,shell_window_birth,shell_window_shown
+		)<0){
 			free(windows);
 			return -1;
 		}
@@ -2369,11 +2403,17 @@ static int wm_handle_manager_event(wm_state*state,const struct window_event*even
 			state->apps_launcher_id=0;
 			state->launcher_restack_pending=false;
 		}
-		if(event->window_id==state->ime_window_id)state->ime_window_id=0,state->ime_window_shown=false;
+		if(event->window_id==state->ime_window_id){
+			state->ime_window_id=0;
+			state->ime_window_birth=0;
+			state->ime_window_role=WINDOW_ROLE_NONE;
+			state->ime_owner_pid=0;
+			state->ime_window_shown=false;
+		}
 		if(event->window_id==state->ime_last_target)state->ime_last_target=0;
 		state->manager_generation=event->manager.generation;
 		if(event->window_id==state->shell_window_id){
-			if(wm_select_shell_window(state,0)<0)return -1;
+			if(wm_select_shell_window(state,0,0,0,false)<0)return -1;
 			return wm_sync_all(state);
 		}
 		return 0;
@@ -2397,9 +2437,12 @@ static int wm_handle_manager_event(wm_state*state,const struct window_event*even
 		return 0;
 	}
 	if(wm_is_desktop_shell_surface(state,&window)){
-		if(wm_select_shell_window(state,window.id)<0)return -1;
+		if(wm_select_shell_window(
+			state,window.id,window.owner_pid,window.birth,
+			(window.flags&WINDOW_STATE_VISIBLE)!=0
+		)<0)return -1;
 	}else if(window.id==state->shell_window_id){
-		if(wm_select_shell_window(state,0)<0)return -1;
+		if(wm_select_shell_window(state,0,0,0,false)<0)return -1;
 	}
 	if(!strcmp(window.title,WM_APPS_LAUNCHER_TITLE)){
 		state->apps_launcher_id=window.id;
@@ -2408,7 +2451,8 @@ static int wm_handle_manager_event(wm_state*state,const struct window_event*even
 		state->apps_launcher_id=0;
 		state->launcher_restack_pending=false;
 	}
-	if(!strcmp(window.title,WM_IME_TITLE))wm_note_ime_window(state,&window);
+	if(window.role==WINDOW_ROLE_IME||!strcmp(window.title,WM_IME_TITLE))
+		wm_note_ime_window(state,&window);
 	if(state->kiosk.active&&window.id==state->kiosk.window_id){
 		if(wm_kiosk_enforce(state)<0&&errno!=ENOENT)return -1;
 	}else if(wm_should_decorate(state,&window)){
@@ -2707,8 +2751,9 @@ static int wm_show_fullscreen_window(wm_state*state,uint32_t id){
 	gui_window_manager_window window;
 	if(gui_window_client_manager_window(&state->manager,WINDOW_QUERY_BY_ID,0,id,0,&window)<0)
 		return -1;
-	if((wm_is_shell_chrome(&window)&&strcmp(window.title,"System request")&&
-		strcmp(window.title,"Handheld Overlay"))||
+	if((wm_is_shell_chrome(&window)&&window.role==WINDOW_ROLE_NONE&&
+		strcmp(window.title,"System request"))||
+		(!strcmp(window.title,"Handheld Overlay")&&window.role!=WINDOW_ROLE_SHELL)||
 		(window.flags&WINDOW_STATE_MANAGER)){errno=EPERM;return -1;}
 	if(!wm_is_fullscreen(state,id)){
 		if(state->fullscreen_count>=WM_FULLSCREEN_MAX){errno=ENOSPC;return -1;}
@@ -3265,14 +3310,15 @@ static int32_t wm_on_handheld_checkpoint(
 	if(wm_bus_window(message,&id)<0||
 		wm_bus_number(message,"generation",UINT32_MAX,&generation)<0||
 		!(phase=ipcbus_view_string(ipcbus_view_get(message->value,"phase"),NULL))||
+		!ipcbus_view_int(ipcbus_view_get(message->value,"revision"),&revision)||
 		!generation||!phase[0])return wm_bus_error(call,EINVAL);
+	if(revision<=0)return wm_bus_error(call,EINVAL);
 	if(!state->shell_window_id||gui_window_client_manager_window(
 		&state->manager,WINDOW_QUERY_BY_ID,0,state->shell_window_id,0,&shell
 	)<0||!wm_send_input_authorized(&shell,message->tgid))
 		return wm_bus_error(call,EACCES);
 	if(gui_window_client_manager_status(&state->manager,&status)<0||
 		status.focused_id!=id)return wm_bus_error(call,EACCES);
-	revision=(int64_t)(state->manager_generation?:1U);
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer,"method");ipcbus_write_string(&writer,"Checkpoint");
@@ -3280,9 +3326,8 @@ static int32_t wm_on_handheld_checkpoint(
 	wm_bus_int(&writer,"id",id);
 	wm_bus_int(&writer,"generation",generation);
 	ipcbus_write_key(&writer,"phase");ipcbus_write_string(&writer,phase);
-	wm_bus_bool(&writer,"accepted",true);
+	wm_bus_bool(&writer,"durable",true);
 	wm_bus_int(&writer,"revision",revision);
-	wm_bus_bool(&writer,"ack",true);
 	ipcbus_write_map_end(&writer);
 	if(writer.error){
 		int saved=writer.error;
@@ -3299,11 +3344,33 @@ static int32_t wm_on_handheld_checkpoint(
 	ipcbus_writer_fini(&writer);
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
-	wm_bus_bool(&writer,"accepted",true);
+	wm_bus_bool(&writer,"durable",true);
 	wm_bus_int(&writer,"revision",revision);
-	wm_bus_bool(&writer,"ack",true);
 	ipcbus_write_map_end(&writer);
 	return wm_bus_reply(call,&writer);
+}
+
+static int32_t wm_on_set_volume(
+	int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata
+){
+	wm_state*state=userdata;
+	gui_window_manager_window shell={0};
+	int64_t level;
+	ipcbus_value*value;
+	(void)bus;
+	if(!ipcbus_view_int(ipcbus_view_get(message->value,"level"),&level)||
+		level<-100||level>100)return wm_bus_error(call,EINVAL);
+	if(!state->shell_window_id||gui_window_client_manager_window(
+		&state->manager,WINDOW_QUERY_BY_ID,0,state->shell_window_id,0,&shell
+	)<0||!wm_send_input_authorized(&shell,message->tgid))
+		return wm_bus_error(call,EACCES);
+	value=ipcbus_value_int(level);
+	if(!value||state->volume_property<0||ipcbus_property_set(state->volume_property,value)<0){
+		int saved=errno;ipcbus_value_free(value);return wm_bus_error(call,saved?:EIO);
+	}
+	state->handheld_volume=(int32_t)level;
+	ipcbus_value_free(value);
+	return 0;
 }
 
 static void wm_bus_activity(ipcbus_writer*writer,const wm_state*state){
@@ -3461,6 +3528,7 @@ static int wm_bus_open(wm_state*state){
 		{"ChooseLayout",wm_on_choose_layout},
 		{"SendInput",wm_on_send_input},
 		{"HandheldCheckpoint",wm_on_handheld_checkpoint},
+		{"SetVolume",wm_on_set_volume},
 		{"Snapshot",wm_on_snapshot},
 		{"Screenshot",wm_on_screenshot},
 		{"Icon",wm_on_icon},
@@ -3492,6 +3560,15 @@ static int wm_bus_open(wm_state*state){
 		);
 		ipcbus_writer_fini(&writer);
 		if(state->activity_property<0)return -1;
+		{
+			ipcbus_value*value=ipcbus_value_int(0);
+			state->volume_property=ipcbus_create_property(
+				state->bus,state->bus_path,"Volume",IPCBUS_PROP_READONLY,value,NULL,NULL
+			);
+			ipcbus_value_free(value);
+			if(state->volume_property<0)return -1;
+			(void)ipcbus_chmod(state->volume_property,0444);
+		}
 		state->activity_shown_ms=state->last_activity_ms;
 		wm_bus_navigation(&writer,state);
 		state->navigation_property=ipcbus_create_property_writer(
@@ -3877,7 +3954,7 @@ int wm_state_open(
 	state->output=output;
 	state->once=once;
 	state->bus=state->changed_channel=state->handheld_channel=
-		state->workarea_property=state->activity_property=-1;
+		state->volume_property=state->workarea_property=state->activity_property=-1;
 	state->output_event_subscription=-1;
 	if(bus_path&&bus_path[0])length=snprintf(state->bus_path,sizeof(state->bus_path),"%s",bus_path);
 	else length=snprintf(state->bus_path,sizeof(state->bus_path),WM_BUS_PREFIX "%u",output);
@@ -3942,7 +4019,7 @@ void wm_state_close(wm_state*state){
 	wm_configuration_clear(state);
 	if(state->bus>=0)(void)ipcbus_destroy(state->bus);
 	state->bus=state->changed_channel=state->handheld_channel=
-		state->workarea_property=state->activity_property=-1;
+		state->volume_property=state->workarea_property=state->activity_property=-1;
 	state->navigation_property=-1;
 	state->output_event_subscription=-1;
 	if(state->manager.manager_claimed)(void)gui_window_client_manager_release(&state->manager);

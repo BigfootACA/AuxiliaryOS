@@ -106,6 +106,7 @@ struct gui_window_create_options{
 	uint32_t format;
 	uint32_t border_argb;
 	uint32_t opacity;
+	uint32_t role;
 	uint64_t cookie;
 };
 
@@ -198,6 +199,8 @@ struct gui_window_manager_window{
 	int32_t owner_pid;
 	uint32_t owner_uid;
 	uint32_t owner_gid;
+	uint64_t birth;
+	uint32_t role;
 	uint32_t width;
 	uint32_t height;
 	int64_t x;

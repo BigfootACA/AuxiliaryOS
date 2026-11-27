@@ -743,6 +743,7 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 			(options->activity?WINDOW_CREATE_ACTIVITY:0)|
 			(uncached?WINDOW_CREATE_UNCACHED:0),
 		.id=WINDOW_UAPI_ID_AUTO,
+		.role=options->role,
 		.desktop_id=WINDOW_UAPI_DESKTOP_ACTIVE,
 		.x=options->x,
 		.y=options->y,

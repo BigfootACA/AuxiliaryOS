@@ -36,6 +36,7 @@
 #include<gui/image-client.h>
 #include"../gui/lvgl-gfx2d.h"
 #include<gui/wm-client.h>
+#include<gui/saved-state.h>
 #include<sys/mman.h>
 #include<errno.h>
 #include<fcntl.h>
@@ -321,6 +322,7 @@ typedef struct shell_state{
 	desktop_shell_battery battery;
 	/* Handheld volume is a shell-owned control; apps never receive its keys. */
 	int32_t handheld_volume;
+	uint64_t handheld_state_revision;
 	uint64_t battery_poll_ms;
 	bool shade_open;
 	/*
@@ -3603,10 +3605,14 @@ static int shell_handle_key(shell_state*state,uint16_t code,int32_t value){
 			}
 			return 0;
 		case DESKTOP_SHELL_HANDHELD_ACTION_VOLUME_DOWN:
-				if(edge&&state->handheld_volume>-100)state->handheld_volume--;
+				if(edge&&state->handheld_volume>-100&&
+					gui_wm_client_set_volume(state->wm_path,state->handheld_volume-1)==0)
+					state->handheld_volume--;
 				return 0;
 		case DESKTOP_SHELL_HANDHELD_ACTION_VOLUME_UP:
-				if(edge&&state->handheld_volume<100)state->handheld_volume++;
+				if(edge&&state->handheld_volume<100&&
+					gui_wm_client_set_volume(state->wm_path,state->handheld_volume+1)==0)
+					state->handheld_volume++;
 				return 0;
 		default:break;
 		}
@@ -5476,6 +5482,7 @@ static int shell_handheld_checkpoint(void*opaque,uint32_t generation){
 	shell_state*state=opaque;
 	uint32_t focus;
 	uint64_t revision;
+	ipcbus_value*saved_state;
 	if(!state){errno=EINVAL;return -1;}
 	focus=state->mobile_view==SHELL_MOBILE_APP?
 		desktop_shell_handheld_input_target(
@@ -5500,8 +5507,20 @@ static int shell_handheld_checkpoint(void*opaque,uint32_t generation){
 	shell_handheld_reset_gestures(state);
 	shell_handheld_neutralize_inputs(state);
 	if(state->shade_open)shell_set_shade_open(state,false);
+	if(!(saved_state=ipcbus_value_map())||
+		ipcbus_value_set(saved_state,"focus",ipcbus_value_int(focus))<0||
+		ipcbus_value_set(saved_state,"view",ipcbus_value_int(state->mobile_view))<0||
+		ipcbus_value_set(saved_state,"generation",ipcbus_value_int(generation))<0||
+		ipcbus_value_set(saved_state,"phase",ipcbus_value_string("paused"))<0||
+		gui_saved_state_save("handheld",focus?:1,1,1,state->handheld_state_revision,
+			saved_state,&state->handheld_state_revision)<0){
+		ipcbus_value_free(saved_state);
+		errno=EIO;
+		return -1;
+	}
+	ipcbus_value_free(saved_state);
 	if(focus&&gui_wm_client_handheld_checkpoint(
-		state->wm_path,focus,generation,"paused",&revision
+		state->wm_path,focus,generation,"paused",state->handheld_state_revision,&revision
 	)<0){
 		int saved=errno;
 		shell_set_shade_open(state,state->handheld_saved_shade_open);
@@ -5542,7 +5561,7 @@ static int shell_handheld_restore(
 		state->wm_path,focus
 	)<0)return -1;
 	if(view==SHELL_MOBILE_APP&&focus&&gui_wm_client_handheld_checkpoint(
-		state->wm_path,focus,generation,"resumed",&revision
+		state->wm_path,focus,generation,"resumed",state->handheld_state_revision,&revision
 	)<0)return -1;
 	view_changed=state->mobile_view!=(shell_mobile_view)view;
 	state->mobile_view=(shell_mobile_view)view;
@@ -5567,6 +5586,7 @@ static int shell_create_handheld_overlay(shell_state*state){
 		.height=state->height,
 		.dpi=state->prefs.dpi?state->prefs.dpi:SHELL_PREFS_DPI_DEFAULT,
 		.title=SHELL_HANDHELD_OVERLAY_TITLE,
+		.role=WINDOW_ROLE_SHELL,
 		.decorated=false,
 		.fullscreen=true,
 		.disable_keypad=false,
@@ -7261,6 +7281,7 @@ static int shell_open(shell_state*state){
 		.height=caps.height,
 		.dpi=state->prefs.dpi?state->prefs.dpi:SHELL_PREFS_DPI_DEFAULT,
 		.title="Desktop Shell",
+		.role=WINDOW_ROLE_SHELL,
 		.fullscreen=shell_is_handheld(state),
 		.disable_keypad=!shell_is_handheld(state),
 		.disable_cursor=shell_is_handheld(state),

@@ -280,10 +280,18 @@ struct wm_state{
 	bool ime_requested;
 	/* The window whose field asked for the keyboard last, kept once the field lets go. */
 	uint32_t ime_last_target;
+	uint64_t ime_target_birth;
 	/* The on-screen keyboard's window, kept over the applications while it shows. */
 	uint32_t ime_window_id;
+	uint64_t ime_window_birth;
+	uint32_t ime_window_role;
+	int32_t ime_owner_pid;
 	bool ime_window_shown;
 	uint32_t shell_window_id;
+	uint64_t shell_window_birth;
+	uint32_t shell_window_role;
+	int32_t shell_owner_pid;
+	bool shell_window_shown;
 	uint32_t apps_launcher_id;
 	uint32_t workarea_top;
 	uint32_t workarea_bottom;
@@ -319,6 +327,8 @@ struct wm_state{
 	int bus;
 	int changed_channel;
 	int handheld_channel;
+	int volume_property;
+	int32_t handheld_volume;
 	/* Output events seen while waiting for a commit or claim handoff. */
 	int output_event_subscription;
 	uint32_t output_events;
