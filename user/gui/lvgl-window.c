@@ -1248,6 +1248,10 @@ static uint16_t aux_lv_gamepad_key(uint16_t code,int direction){
 	return direction>0?BTN_DPAD_DOWN:BTN_DPAD_UP;
 }
 
+static bool aux_lv_window_inject_key_result(
+	aux_lv_window*window,uint16_t code,int32_t value
+);
+
 void aux_lv_window_inject_gamepad_axis(
 	aux_lv_window*window,uint16_t code,int32_t value,
 	int32_t minimum,int32_t maximum,uint64_t source_serial
@@ -1288,7 +1292,9 @@ static void aux_lv_window_gamepad_reset(
 		for(size_t button=0;button<source->button_count;button++)
 			if(window->active_gamepad_serial==source->serial&&
 				window->active_gamepad_code==source->buttons[button]){
-				aux_lv_window_inject_key(window,source->buttons[button],0);
+				(void)aux_lv_window_inject_key_result(
+					window,source->buttons[button],0
+				);
 				window->active_gamepad_serial=0;
 				window->active_gamepad_code=0;
 			}
@@ -1305,8 +1311,10 @@ static void aux_lv_window_inject_gamepad_key(
 	if(value){
 		if(source->button_count<ARRAY_SIZE(source->buttons))
 			source->buttons[source->button_count++]=code;
-		window->active_gamepad_serial=source->serial;
-		window->active_gamepad_code=code;
+		if(aux_lv_window_inject_key_result(window,code,value)){
+			window->active_gamepad_serial=source->serial;
+			window->active_gamepad_code=code;
+		}
 	}else{
 		for(size_t index=0;index<source->button_count;index++)
 			if(source->buttons[index]==code){
@@ -1315,40 +1323,42 @@ static void aux_lv_window_inject_gamepad_key(
 			}
 		if(window->active_gamepad_serial==source->serial&&
 			window->active_gamepad_code==code){
-			aux_lv_window_inject_key(window,code,0);
+			(void)aux_lv_window_inject_key_result(window,code,0);
 			window->active_gamepad_serial=0;
 			window->active_gamepad_code=0;
 			return;
 		}
 	}
-	aux_lv_window_inject_key(window,code,value);
+	(void)aux_lv_window_inject_key_result(window,code,value);
 }
 
-void aux_lv_window_inject_key(aux_lv_window*window,uint16_t code,int32_t value){
+static bool aux_lv_window_inject_key_result(
+	aux_lv_window*window,uint16_t code,int32_t value
+){
 	uint8_t modifier;
 	uint32_t key;
-	if(!window||!window->alive||!window->keypad)return;
-	if(value<0||value>2)return;
+	if(!window||!window->alive||!window->keypad)return false;
+	if(value<0||value>2)return false;
 	if((modifier=aux_lv_modifier_for_key(code))){
 		if(value)window->modifiers|=modifier;
 		else window->modifiers&=(uint8_t)~modifier;
-		return;
+		return true;
 	}
 	if(code==KEY_CAPSLOCK){
 		if(value==1)window->caps_lock=!window->caps_lock;
-		return;
+		return true;
 	}
 	if(!value){
-		if(!window->key_active||window->last_key_code!=code)return;
+		if(!window->key_active||window->last_key_code!=code)return false;
 		window->key_pressed=false;
 		aux_lv_sync_keypad(window);
 		window->last_key_code=0;
-		return;
+		return true;
 	}
 	key=0;
 	if(!aux_lv_window_semantic_key(window,code,&key)&&
-		!(key=aux_lv_map_key(window,code)))return;
-	if(!key)return;
+		!(key=aux_lv_map_key(window,code)))return false;
+	if(!key)return false;
 	if(window->key_active&&(window->last_key_code!=code||value==2)){
 		window->key_pressed=false;
 		aux_lv_sync_keypad(window);
@@ -1358,6 +1368,11 @@ void aux_lv_window_inject_key(aux_lv_window*window,uint16_t code,int32_t value){
 	window->key_pressed=true;
 	window->key_active=true;
 	aux_lv_sync_keypad(window);
+	return true;
+}
+
+void aux_lv_window_inject_key(aux_lv_window*window,uint16_t code,int32_t value){
+	(void)aux_lv_window_inject_key_result(window,code,value);
 }
 
 void aux_lv_window_get_pointer(
