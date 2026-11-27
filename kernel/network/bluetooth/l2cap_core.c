@@ -1,6 +1,14 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include<kernel/bluetooth/l2cap.h>
 
+#ifdef CONFIG_FULL_SELFTEST
+static int l2cap_test_connect_error;
+
+void l2cap_chan_test_fail_next_connect(int error){
+	__atomic_store_n(&l2cap_test_connect_error,error?:EIO,__ATOMIC_RELEASE);
+}
+#endif
+
 static uint8_t next_ident(struct l2cap_conn*conn){if(!++conn->ident)conn->ident++;return conn->ident;}
 
 int l2cap_send(struct hci_conn*conn,uint16_t cid,const void*data,unsigned len){
@@ -81,6 +89,10 @@ struct l2cap_chan*l2cap_chan_connect(struct hci_conn*conn,uint16_t psm,const str
 	c->hcon=conn;c->psm=psm;c->ops=ops;c->data=data;
 	c->imtu=L2CAP_MAX_MTU;c->omtu=L2CAP_DEFAULT_MTU;
 	kref_init(&c->ref);kref_get(&conn->ref);
+#ifdef CONFIG_FULL_SELFTEST
+	r=__atomic_exchange_n(&l2cap_test_connect_error,0,__ATOMIC_ACQ_REL);
+	if(r)goto release;
+#endif
 	struct l2cap_conn*l=conn->l2cap;
 	if((r=mutex_lock(&l->lock)))goto release;
 	if(l->closed||l->count==16){r=l->closed?ENOTCONN:ENOSPC;goto unlock;}

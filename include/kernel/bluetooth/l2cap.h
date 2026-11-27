@@ -55,6 +55,9 @@ extern void l2cap_recv_acldata(struct hci_conn*conn,struct sk_buff*skb);
 extern int l2cap_send(struct hci_conn*conn,uint16_t cid,const void*data,unsigned len);
 extern struct l2cap_chan*l2cap_chan_connect(struct hci_conn*conn,uint16_t psm,
 	const struct l2cap_ops*ops,void*data);
+#ifdef CONFIG_FULL_SELFTEST
+extern void l2cap_chan_test_fail_next_connect(int error);
+#endif
 extern int l2cap_chan_send(struct l2cap_chan*chan,const void*data,unsigned len);
 extern int l2cap_chan_close(struct l2cap_chan*chan);
 extern void l2cap_chan_put(struct l2cap_chan*chan);

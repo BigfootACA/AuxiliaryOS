@@ -470,6 +470,30 @@ static void test_transport(struct profile_peer*t,struct hci_conn*conn,input_dev*
 	}
 	if(signal)file_unref(signal);
 	if(!bus)check(!bt_profile_channel_count(conn),"closing all profile FDs restores the channel baseline");
+	{
+		ipcbus_kconn*failed_bus=NULL;
+		struct file*failed=NULL;
+		unsigned live=bt_profile_channel_test_live();
+		unsigned releases=bt_profile_channel_test_releases();
+		unsigned bad_put=bt_profile_channel_test_bad_put();
+		log_info("failure-injected OpenProfileChannel L2CAP connect case begins");
+		if(check(!ipcbus_kconn_create(0,&failed_bus),
+			"create an owner bus for the failed L2CAP admission")){
+			l2cap_chan_test_fail_next_connect(ENOBUFS);
+			int r=open_profile_call(conn,failed_bus,"signal",conn->serial,0,
+				AUX_ROLE_SERVICE,&failed);
+			check(r==ENOBUFS&&!failed,
+				"a failed L2CAP connect rejects OpenProfileChannel without a file");
+			check(!bt_profile_channel_count(conn),
+				"a failed L2CAP connect removes the unpublished profile slot");
+			check(bt_profile_channel_test_live()==live&&
+				bt_profile_channel_test_releases()==releases+1&&
+				bt_profile_channel_test_bad_put()==bad_put,
+				"a failed L2CAP connect releases once without a second profile put");
+		}
+		if(failed)file_unref(failed);
+		if(failed_bus)ipcbus_kconn_destroy(failed_bus);
+	}
 	if(self){self->euid=saved_euid;self->aux_role=saved_role;
 		strlcpy(self->aux_role_unit,saved_unit,sizeof(self->aux_role_unit));}
 }
@@ -545,6 +569,7 @@ static int profile_selftest(void){
 	check(bt_sdp_hid_descriptor(good,sizeof(good)-1,&out,&size)==EPROTO,"truncated SDP elements cannot expose partial descriptors");
 	test_profile(false,false);test_profile(true,false);test_profile(false,true);
 	log_info("Bluetooth HID profiles self test done: %u passed, %u failed",passed,failed);
+	bt_profile_channel_test_reap();
 	return failed?EIO:0;
 }
 REGISTER_DRIVER_SELFTEST(bluetooth_profile,"bluetooth-profile","Bluetooth SDP HIDP and HoG",profile_selftest,SELFTEST_DEFAULT);

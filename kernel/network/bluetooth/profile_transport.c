@@ -19,9 +19,31 @@
 
 #ifdef CONFIG_FULL_SELFTEST
 static void(*profile_test_hook)(struct hci_conn*conn);
+static unsigned profile_test_live;
+static unsigned profile_test_releases;
+static unsigned profile_test_bad_put;
+static void*profile_test_released[128];
+static unsigned profile_test_released_count;
 
 void bt_profile_channel_test_set_hook(void(*hook)(struct hci_conn*conn)){
 	profile_test_hook=hook;
+}
+
+unsigned bt_profile_channel_test_live(void){
+	return __atomic_load_n(&profile_test_live,__ATOMIC_ACQUIRE);
+}
+
+unsigned bt_profile_channel_test_releases(void){
+	return __atomic_load_n(&profile_test_releases,__ATOMIC_ACQUIRE);
+}
+
+unsigned bt_profile_channel_test_bad_put(void){
+	return __atomic_load_n(&profile_test_bad_put,__ATOMIC_ACQUIRE);
+}
+
+void bt_profile_channel_test_reap(void){
+	for(unsigned i=0;i<profile_test_released_count;i++)free(profile_test_released[i]);
+	profile_test_released_count=0;
 }
 #endif
 
@@ -38,7 +60,10 @@ struct bt_profile_channel{
 	struct sk_buff_head rx;
 	unsigned rx_bytes;
 	int error;
-	bool dead,owner_bound;
+	bool dead,owner_bound,l2cap_ref_held;
+#ifdef CONFIG_FULL_SELFTEST
+	bool test_released;
+#endif
 	uint64_t owner_bus;
 	uid_t owner_uid;
 	pid_t owner_tgid;
@@ -69,13 +94,43 @@ static void channel_revoke(struct bt_profile_channel*c,int error);
 
 static void channel_release(struct kref*ref){
 	struct bt_profile_channel*c=container_of(ref,struct bt_profile_channel,ref);
+#ifdef CONFIG_FULL_SELFTEST
+	__atomic_store_n(&c->test_released,true,__ATOMIC_RELEASE);
+#endif
 	if(c->watch){ipcbus_kwatch_cancel(c->watch);c->watch=NULL;}
 	if(c->conn){hci_conn_put(c->conn);c->conn=NULL;}
 	spinlock_lock(&c->lock);channel_purge_locked(c);spinlock_unlock(&c->lock);
+#ifdef CONFIG_FULL_SELFTEST
+	__atomic_sub_fetch(&profile_test_live,1,__ATOMIC_RELEASE);
+	__atomic_add_fetch(&profile_test_releases,1,__ATOMIC_RELEASE);
+	if(profile_test_released_count<ARRAY_SIZE(profile_test_released))
+		profile_test_released[profile_test_released_count++]=c;
+	return;
+#endif
 	free(c);
 }
 
-static void channel_put(struct bt_profile_channel*c){if(c)kref_put(&c->ref,channel_release);}
+static void channel_put(struct bt_profile_channel*c){
+	if(!c)return;
+#ifdef CONFIG_FULL_SELFTEST
+	if(__atomic_load_n(&c->test_released,__ATOMIC_ACQUIRE)){
+		__atomic_add_fetch(&profile_test_bad_put,1,__ATOMIC_RELEASE);return;
+	}
+#endif
+	kref_put(&c->ref,channel_release);
+}
+
+static void channel_drop_l2cap_ref(struct bt_profile_channel*c){
+	bool put=false;
+	if(!c)return;
+	spinlock_lock(&c->lock);
+	if(c->l2cap_ref_held){
+		c->l2cap_ref_held=false;
+		put=true;
+	}
+	spinlock_unlock(&c->lock);
+	if(put)channel_put(c);
+}
 
 static void channel_remove_conn(struct bt_profile_channel*c){
 	struct hci_conn*conn=c->conn;
@@ -151,7 +206,7 @@ static void channel_recv(struct l2cap_chan*chan,struct sk_buff*skb){
 
 static void channel_l2cap_release(struct l2cap_chan*chan){
 	struct bt_profile_channel*c=chan?chan->data:NULL;
-	channel_put(c);
+	channel_drop_l2cap_ref(c);
 }
 
 static const struct l2cap_ops channel_ops={
@@ -289,6 +344,9 @@ int bt_profile_channel_open(struct hci_conn*conn,
 	if(conn->le)return EOPNOTSUPP;
 	if(!(psm=channel_psm(kind)))return EINVAL;
 	if(!(c=zalloc(sizeof(*c))))return ENOMEM;
+#ifdef CONFIG_FULL_SELFTEST
+	__atomic_add_fetch(&profile_test_live,1,__ATOMIC_ACQUIRE);
+#endif
 	kref_init(&c->ref);c->conn=conn;c->kind=kind;c->psm=psm;
 	spinlock_init(&c->lock);c->read_wait=(wait_queue)wait_queue_initiator("bluetooth-profile-read");
 	c->write_wait=(wait_queue)wait_queue_initiator("bluetooth-profile-write");
@@ -311,9 +369,10 @@ int bt_profile_channel_open(struct hci_conn*conn,
 	fo->flags=FILE_RW|FILE_NONBLOCK;
 	if(kind==BT_PROFILE_CHANNEL_MEDIA)fo->flags=FILE_WRITE|FILE_NONBLOCK;
 	fo->ops=&channel_file_ops;fo->private=c;c->file=fo;
-	if(!(chan=l2cap_chan_connect(conn,psm,&channel_ops,c))){r=errno?:ENOMEM;goto fail_file;}
-	/* Keep the channel's private state alive until every admitted callback is done. */
+	/* The L2CAP release callback owns this reference on every outcome. */
 	kref_get(&c->ref);
+	spinlock_lock(&c->lock);c->l2cap_ref_held=true;spinlock_unlock(&c->lock);
+	if(!(chan=l2cap_chan_connect(conn,psm,&channel_ops,c))){r=errno?:ENOMEM;goto fail_file;}
 	c->chan=chan;
 	if((r=wait_for_completion_timeout(&c->configured,BT_PROFILE_OPEN_TIMEOUT))!=0){
 		if(r==ETIMEDOUT)r=ETIMEDOUT;
@@ -332,6 +391,7 @@ fail_file:
 	if(fo){fo->private=NULL;file_unref(fo);fo=NULL;}
 	if(chan){spinlock_lock(&c->lock);if(c->chan==chan)c->chan=NULL;spinlock_unlock(&c->lock);
 		l2cap_chan_close(chan);l2cap_chan_put(chan);chan=NULL;}
+	else channel_drop_l2cap_ref(c);
 fail_link:
 	channel_revoke(c,r?:ENOTCONN);channel_remove_conn(c);
 fail:
