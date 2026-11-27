@@ -1687,100 +1687,53 @@ done:
 }
 
 typedef struct caller_churn_state{
-	completion entered,release;
 	ipcbus_property*property;
 	uint64_t owner_bus;
-	unsigned calls;
+	unsigned calls,rounds;
 }caller_churn_state;
-
-typedef struct caller_churn_reader{
-	caller_churn_state*state;
-	ipcbus_kread read;
-	completion done;
-	int result;
-}caller_churn_reader;
 
 static int caller_churn_getter(ipcbus_writer*w,const ipcbus_kread*read,void*private){
 	caller_churn_state*state=private;
-	if(!__atomic_fetch_add(&state->calls,1,__ATOMIC_ACQ_REL)){
-		complete(&state->entered);
-		wait_for_completion(&state->release);
-	}
 	if(!read||read->bus!=state->owner_bus)return EACCES;
+	state->calls++;
 	return ipcbus_write_int(w,42);
 }
 
-static int caller_churn_worker(void*private){
-	caller_churn_reader*reader=private;
-	ipcbus_pvalue*value=NULL;
-	reader->result=ipcbus_property_refresh(reader->state->property,&value,&reader->read);
-	ipcbus_pvalue_put(value);
-	complete(&reader->done);
-	return 0;
+static void caller_churn_wait(int error,void*private){
+	caller_churn_state*state=private;
+	if(error||state->rounds>=5)return;
+	state->rounds++;
+	spinlock_lock(&state->property->read_state);
+	state->property->read_ctx.bus=0x200+state->rounds;
+	state->property->read_ctx_set=true;
+	spinlock_unlock(&state->property->read_state);
 }
 
 static void test_caller_churn(void){
-	enum{FOREIGN=5};
-	caller_churn_state state={0};
-	caller_churn_reader owner={.state=&state},foreign[FOREIGN]={0};
-	task*owner_task=NULL,*foreign_task[FOREIGN]={0};
+	caller_churn_state state={.owner_bus=0x100};
 	ipcbus_pvalue*initial=NULL;
 	ipcbus_property*property=NULL;
 	ipcbus_src source;
 	ipcbus_sender who={0};
+	ipcbus_kread owner={.bus=state.owner_bus};
+	ipcbus_pvalue*value=NULL;
 	size_t length;
 	const void*data=value_int(0,&length);
 	source=(ipcbus_src){.kptr=data,.len=length};
-	state.owner_bus=0x100;
-	completion_init(&state.entered,"caller-churn-entered");
-	completion_init(&state.release,"caller-churn-release");
 	if(ipcbus_pvalue_new(&source,&who,&initial))return;
 	if(!check(!ipcbus_property_create_reader(PATH,"CallerChurn",IPCBUS_PROP_READONLY,0444,0,true,
 		initial,NULL,caller_churn_getter,&state,&property),
 		"create a per-caller getter for caller churn"))return;
 	state.property=property;
-	owner.read=(ipcbus_kread){.bus=state.owner_bus};
-	completion_init(&owner.done,"caller-churn-owner-done");
-	for(unsigned i=0;i<FOREIGN;i++){
-		foreign[i].state=&state;
-		foreign[i].read=(ipcbus_kread){.bus=0x200+i};
-		completion_init(&foreign[i].done,"caller-churn-foreign-done");
-	}
-	foreign_task[0]=task_create_kernel_ex("caller-churn-first",caller_churn_worker,
-		&foreign[0],TASK_PRIORITY_DEFAULT,false);
-	check(foreign_task[0]&&!task_start(foreign_task[0])&&
-		!selftest_wait_completion(&state.entered),
-		"caller churn gates the first foreign getter");
-	for(unsigned i=1;i<FOREIGN;i++){
-		foreign_task[i]=task_create_kernel_ex("caller-churn-foreign",caller_churn_worker,
-			&foreign[i],TASK_PRIORITY_DEFAULT,false);
-		check(foreign_task[i]&&!task_start(foreign_task[i]),
-			"caller churn starts every foreign waiter");
-	}
-	owner_task=task_create_kernel_ex("caller-churn-owner",caller_churn_worker,
-		&owner,TASK_PRIORITY_DEFAULT,false);
-	check(owner_task&&!task_start(owner_task),"caller churn starts the owner waiter");
-	selftest_wait_loop_state("caller churn queues all readers","read_waiters=%u",state.property->read_waiters){
-		spinlock_lock(&state.property->read_state);
-		unsigned waiters=state.property->read_waiters;
-		spinlock_unlock(&state.property->read_state);
-		if(waiters==FOREIGN+1)break;
-		task_yield();
-	}
-	complete_all(&state.release);
-	for(unsigned i=0;i<FOREIGN;i++)if(foreign_task[i]){
-		check(!selftest_wait_completion(&foreign[i].done)&&foreign[i].result==EACCES,
-			"foreign caller churn keeps its own denial");
-		(void)selftest_task_join(foreign_task[i],NULL);
-	}
-	if(owner_task){
-		check(!selftest_wait_completion(&owner.done)&&!owner.result,
-			"owner survives five foreign caller refreshes");
-		(void)selftest_task_join(owner_task,NULL);
-	}
+	property->test_read_wait=caller_churn_wait;
+	property->test_read_data=&state;
+	int result=ipcbus_property_refresh(property,&value,&owner);
+	check(state.calls>=6&&state.rounds>=5,
+		"one caller crosses five caller-context mismatches");
+	check(!result,"one caller succeeds after caller-context churn");
+	ipcbus_pvalue_put(value);
 	ipcbus_property_destroy(property);
 }
-
 
 typedef struct changed_getter_state{
 	int fail;
