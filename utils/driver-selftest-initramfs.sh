@@ -58,13 +58,10 @@ if [ -n "$(git -C "$TOPDIR" status --porcelain=v1 --untracked-files=all \
 fi
 if [ -d "$root" ];then
 	find "$root" -type d -exec chmod u+rwx {} +
-	find "$root" -type f -exec chmod u+rw {} +
 fi
 rm -rf -- "${root:?}"
 mkdir -p "$root"
 (cd "$root" && cpio -idmu --quiet <"$BUILD_DIR/test-initramfs.cpio")
-find "$root" -type d -exec chmod u+rwx {} +
-find "$root" -type f -exec chmod u+rw {} +
 # KIFS creates writable-root aliases for immutable files. Remove any regular
 # overlay at those paths so the aliases remain the selected image identity.
 python3 "$TOPDIR/utils/test-driver-initramfs.py" --strip-tree \
@@ -118,4 +115,5 @@ if [ "${VDISK_FIXTURES:-0}" = 1 ];then
 	python3 "$TOPDIR/utils/vdisk-fixtures.py" "$root/vdisk-fixtures"
 	pack "${output%.cpio}.vdisk.cpio"
 fi
-rm -rf "$root"
+find "$root" -type d -exec chmod u+rwx {} +
+rm -rf -- "${root:?}"

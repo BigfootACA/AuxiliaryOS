@@ -128,7 +128,7 @@ ifeq ($(CONFIG_FUSE_FS),y)
 test-applets += fuse-api-test fuse-hello fuse-passthrough
 endif
 ifeq ($(CONFIG_SELFTEST),y)
-test-programs += nettools-selftest netd-wifi-selftest iw-selftest netctl-wifi-selftest thermal-status-selftest
+test-programs += nettools-selftest netd-wifi-selftest iw-selftest netctl-wifi-selftest thermal-status-selftest role-probe
 ifeq ($(CONFIG_USB_GADGET),y)
 test-programs += mtpd-selftest
 endif
@@ -164,9 +164,6 @@ test-initramfs-deps += $(O)/user/pkgd.stripped.elf
 test-initramfs-deps += $(O)/user/apphost.stripped.elf
 test-initramfs-deps += $(O)/user/confd-test.stripped.elf
 test-initramfs-deps += $(O)/user/coro-selftest.stripped.elf
-ifeq ($(CONFIG_SELFTEST),y)
-test-initramfs-deps += $(O)/user/role-probe.stripped.elf
-endif
 qcom-remoteproc-dir := $(O)/qcom-remoteproc-fixtures
 QCOM_RPROC_DTS ?= $(if $(strip $(LINUX_SRC)),$(LINUX_SRC),/mnt/linux-mainline)
 qcom-remoteproc-missing := $(shell if [ ! -s "$(qcom-remoteproc-dir)/fixtures.list" ]; then echo yes; \
@@ -379,9 +376,6 @@ endif
 	@cp $(TOPDIR)/user/libauxinstall/tests/chunks.aead $(TEST_INITRAMFS_DIR)/auxinstall-chunks.aead
 	@for app in $(test-programs);do cp $(O)/user/$$app.stripped.elf $(TEST_INITRAMFS_DIR)/usr/bin/$$app;done
 	@for type in warm cold;do ln -sfn bootmgrd-shutdown-test $(TEST_INITRAMFS_DIR)/usr/bin/bootmgrd-$$type-test;done
-ifeq ($(CONFIG_SELFTEST),y)
-	@cp $(O)/user/role-probe.stripped.elf $(TEST_INITRAMFS_DIR)/usr/bin/role-probe
-endif
 	@cp $(O)/user/coro-selftest.stripped.elf $(TEST_INITRAMFS_DIR)/usr/bin/coro-selftest-child
 	@cp $(O)/user/fsbench-init.stripped.elf $(TEST_INITRAMFS_DIR)/usr/bin/fsbench-init
 	@cp $(TOPDIR)/utils/console-scrollback-gui-test.sh \
