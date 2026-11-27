@@ -82,6 +82,8 @@ struct usb_hcd{
 	unsigned submitters;
 	unsigned enumerators;
 	unsigned event_notifiers;
+	spinlock notifier_lock;
+	bool event_admission;
 	usb_hcd*next;
 	bool started;
 	bool stopping;

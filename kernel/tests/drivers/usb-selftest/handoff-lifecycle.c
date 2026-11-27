@@ -76,6 +76,12 @@ void test_usb_hcd_release_lifetime(void){
 	if(!verify(race.unregister_task&&!task_start(race.unregister_task),"start HCD unregister while a submitter is active"))goto done;
 	for(unsigned i=0;i<100&&!race.state.hcd.stopping;i++)task_msleep(1);
 	verify(race.state.hcd.stopping,"the HCD enters stopping before the final submitter release");
+	{
+		unsigned notifications=race.notifications;
+		usb_hcd_notify_event(&race.state.hcd,false);
+		verify(race.notifications==notifications,
+			"reject a new HCD notification after teardown starts");
+	}
 	race.release_task=task_create_kernel_ex("usb-hcd-release",release_worker,&race,TASK_PRIORITY_DEFAULT,false);
 	if(race.release_task&&!task_start(race.release_task))
 		entered=!wait_for_completion_timeout(&race.release_entered,100);

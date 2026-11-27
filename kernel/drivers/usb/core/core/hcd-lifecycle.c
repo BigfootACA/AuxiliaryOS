@@ -108,25 +108,26 @@ static void usb_hcd_notify_event_body(usb_hcd*hcd,bool port_change){
 
 static void usb_hcd_notify_event_done(usb_hcd*hcd){
 	bool wake=false;
-	spinlock_lock(&usb_lock);
+	uintn_t flags=spinlock_lock_irqsave(&hcd->notifier_lock);
 	if(WARN_ON(!hcd->event_notifiers)){
-		spinlock_unlock(&usb_lock);
+		spinlock_unlock_irqrestore(&hcd->notifier_lock,flags);
 		return;
 	}
 	if(!--hcd->event_notifiers&&__atomic_load_n(&hcd->stopping,__ATOMIC_ACQUIRE))wake=true;
-	spinlock_unlock(&usb_lock);
+	spinlock_unlock_irqrestore(&hcd->notifier_lock,flags);
 	if(wake)(void)wait_queue_wake_all(&hcd->event_wait);
 }
 
 void usb_hcd_notify_event(usb_hcd*hcd,bool port_change){
+	uintn_t flags;
 	if(!hcd)return;
-	spinlock_lock(&usb_lock);
-	if(WARN_ON(hcd->event_notifiers==UINT_MAX)){
-		spinlock_unlock(&usb_lock);
+	flags=spinlock_lock_irqsave(&hcd->notifier_lock);
+	if(!hcd->event_admission||WARN_ON(hcd->event_notifiers==UINT_MAX)){
+		spinlock_unlock_irqrestore(&hcd->notifier_lock,flags);
 		return;
 	}
 	hcd->event_notifiers++;
-	spinlock_unlock(&usb_lock);
+	spinlock_unlock_irqrestore(&hcd->notifier_lock,flags);
 	usb_hcd_notify_event_body(hcd,port_change);
 	usb_hcd_notify_event_done(hcd);
 }
@@ -166,10 +167,13 @@ int usb_hcd_acquire_urb(usb_urb*urb,usb_hcd**out,usb_device**device_out){
 
 void usb_hcd_release_device(usb_hcd*hcd,usb_device*udev){
 	bool wake=false;
+	uintn_t notifier_flags;
 	if(unlikely(!hcd||!udev))return;
+	notifier_flags=spinlock_lock_irqsave(&hcd->notifier_lock);
 	spinlock_lock(&usb_lock);
 	if(WARN_ON(!hcd->submitters||!udev->submitters)){
 		spinlock_unlock(&usb_lock);
+		spinlock_unlock_irqrestore(&hcd->notifier_lock,notifier_flags);
 		return;
 	}
 	hcd->submitters--;
@@ -179,6 +183,7 @@ void usb_hcd_release_device(usb_hcd*hcd,usb_device*udev){
 		else hcd->event_notifiers++,wake=true;
 	}
 	spinlock_unlock(&usb_lock);
+	spinlock_unlock_irqrestore(&hcd->notifier_lock,notifier_flags);
 	if(wake){
 		usb_hcd_notify_event_body(hcd,false);
 		usb_hcd_notify_event_done(hcd);
@@ -206,10 +211,13 @@ int usb_hcd_begin_enumeration(usb_hcd*hcd){
 
 void usb_hcd_end_enumeration(usb_hcd*hcd){
 	bool wake=false;
+	uintn_t notifier_flags;
 	if(unlikely(!hcd))return;
+	notifier_flags=spinlock_lock_irqsave(&hcd->notifier_lock);
 	spinlock_lock(&usb_lock);
 	if(WARN_ON(!hcd->enumerators)){
 		spinlock_unlock(&usb_lock);
+		spinlock_unlock_irqrestore(&hcd->notifier_lock,notifier_flags);
 		return;
 	}
 	hcd->enumerators--;
@@ -218,6 +226,7 @@ void usb_hcd_end_enumeration(usb_hcd*hcd){
 		else hcd->event_notifiers++,wake=true;
 	}
 	spinlock_unlock(&usb_lock);
+	spinlock_unlock_irqrestore(&hcd->notifier_lock,notifier_flags);
 	if(wake){
 		usb_hcd_notify_event_body(hcd,false);
 		usb_hcd_notify_event_done(hcd);
@@ -233,6 +242,8 @@ static int usb_register_hcd_impl(usb_hcd*hcd){
 	hcd->started=false,hcd->stopping=false,hcd->active_urb=NULL;
 	hcd->handoff_closed=false;
 	hcd->submitters=0,hcd->enumerators=0,hcd->event_notifiers=0;
+	spinlock_init(&hcd->notifier_lock);
+	hcd->event_admission=true;
 	hcd->bus.hcd=hcd;
 	memzero(hcd->bus.address_map,sizeof(hcd->bus.address_map));
 	mutex_init(&hcd->io_lock,hcd->bus.name);
@@ -351,31 +362,39 @@ static int usb_unregister_hcd_impl(usb_hcd*hcd){
 	if(unlikely(usb_callback_conflicts_hcd(hcd)))RET(EDEADLK);
 	/* A pending signal must not strand a controller after teardown starts. */
 	if(unlikely((r=usb_hcd_scan_lock_uninterruptible(hcd))!=0))return r;
-	spinlock_lock(&usb_lock);
+	{
+		uintn_t notifier_flags=spinlock_lock_irqsave(&hcd->notifier_lock);
+		spinlock_lock(&usb_lock);
 	if(!hcd->bus.registered){
 		spinlock_unlock(&usb_lock);
+		spinlock_unlock_irqrestore(&hcd->notifier_lock,notifier_flags);
 		r=ENOENT;
 		goto done;
 	}
 	__atomic_store_n(&hcd->stopping,true,__ATOMIC_RELEASE);
 	spinlock_unlock(&usb_lock);
+		hcd->event_admission=false;
+		spinlock_unlock_irqrestore(&hcd->notifier_lock,notifier_flags);
+	}
 	poll_stopped=!!hcd->poll_task;
 	if(unlikely((r=usb_hcd_stop_poller(hcd))!=0))goto done;
 	spinlock_lock(&hcd->state_lock);
 	for(active=hcd->active_urb;active;active=active->active_next)
 		__atomic_store_n(&active->cancel_requested,true,__ATOMIC_RELEASE);
 	spinlock_unlock(&hcd->state_lock);
-	usb_hcd_notify_event(hcd,false);
+	(void)wait_queue_wake_all(&hcd->event_wait);
 	/* Reject later submissions and drain requests which raced with stopping. */
 	if((r=mutex_lock_uninterruptible(&hcd->io_lock))!=0)goto done;
 	mutex_unlock(&hcd->io_lock);
 	while(true){
 		unsigned enumerators,submitters,event_notifiers;
+		uintn_t notifier_flags=spinlock_lock_irqsave(&hcd->notifier_lock);
 		spinlock_lock(&usb_lock);
 		submitters=hcd->submitters;
 		enumerators=hcd->enumerators;
 		event_notifiers=hcd->event_notifiers;
 		spinlock_unlock(&usb_lock);
+		spinlock_unlock_irqrestore(&hcd->notifier_lock,notifier_flags);
 		if(!submitters&&!enumerators&&!event_notifiers)break;
 		if(sched_is_enabled())(void)wait_queue_wait_timeout(&hcd->event_wait,1);
 		else cpu_relax();
@@ -430,9 +449,12 @@ done:
 	if(io_locked)mutex_unlock(&hcd->io_lock);
 	if(r&&hcd->bus.registered){
 		int restart;
+		uintn_t notifier_flags=spinlock_lock_irqsave(&hcd->notifier_lock);
 		spinlock_lock(&usb_lock);
 		__atomic_store_n(&hcd->stopping,false,__ATOMIC_RELEASE);
 		spinlock_unlock(&usb_lock);
+		hcd->event_admission=true;
+		spinlock_unlock_irqrestore(&hcd->notifier_lock,notifier_flags);
 		if(poll_stopped&&!hcd->poll_task&&(restart=usb_hcd_start_poller(hcd))!=0)r=restart;
 	}
 	usb_hcd_scan_unlock(hcd);
