@@ -2003,15 +2003,16 @@ static int exec_retry_write(file*f,bool dynamic,const char*interp){
 	exec_retry_ehdr eh={0};
 	exec_retry_phdr ph[2]={0};
 	size_t interp_len=dynamic?strlen(interp)+1:0;
+	bool interpreter = f && !strcmp(f->name, "ld.so");
 	size_t image_size=2*PAGE_SIZE+interp_len;
 	memcpy(eh.e_ident,ELFMAG,SELFMAG);
 	eh.e_ident[EI_CLASS]=EXEC_RETRY_ELF_CLASS;
 	eh.e_ident[EI_DATA]=ELFDATA2LSB;
 	eh.e_ident[EI_VERSION]=EV_CURRENT;
-	eh.e_type=ET_EXEC;
+	eh.e_type = interpreter ? ET_DYN : ET_EXEC;
 	eh.e_machine=ELF_NATIVE_MACHINE;
 	eh.e_version=EV_CURRENT;
-	eh.e_entry=0x400000;
+	eh.e_entry = interpreter ? 0 : 0x400000;
 	eh.e_phoff=sizeof(eh);
 	eh.e_ehsize=sizeof(eh);
 	eh.e_phentsize=sizeof(ph[0]);
@@ -2019,7 +2020,7 @@ static int exec_retry_write(file*f,bool dynamic,const char*interp){
 	ph[0].p_type=PT_LOAD;
 	ph[0].p_flags=PF_R|PF_X;
 	ph[0].p_offset=PAGE_SIZE;
-	ph[0].p_vaddr=0x400000;
+	ph[0].p_vaddr = interpreter ? 0 : 0x400000;
 	ph[0].p_filesz=1;
 	ph[0].p_memsz=1;
 	ph[0].p_align=PAGE_SIZE;
