@@ -511,13 +511,12 @@ $(O)/user/ktests/gui-gfx2d-selftest.o:  $(O)/user/ktests/obj/user/gui/tests/gfx2
 ktests-aggregates += $(O)/user/ktests/gui-gfx2d-selftest.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so
 
-$(O)/user/ktests/pkgd-selftest.o:  $(O)/user/ktests/obj/user/pkgd/tests/selftest.c.o $(O)/user/ktests/obj/user/pkgd/tests/service.c.o $(O)/user/ktests/obj/user/pkgd/tests/snapshot.c.o $(O)/user/ktests/obj/user/pkgd/manifest.c.o $(O)/user/ktests/obj/user/pkgd/archive.c.o $(O)/user/ktests/obj/user/pkgd/security.c.o $(O)/user/ktests/obj/user/pkgd/snapshot.c.o
+$(O)/user/ktests/pkgd-selftest.o:  $(O)/user/ktests/obj/user/pkgd/tests/selftest.c.o $(O)/user/ktests/obj/user/pkgd/tests/service.c.o $(O)/user/ktests/obj/user/pkgd/tests/snapshot.c.o $(O)/user/ktests/obj/user/pkgd/manifest.c.o $(O)/user/ktests/obj/user/pkgd/archive.c.o $(O)/user/ktests/obj/user/pkgd/security.c.o $(O)/user/ktests/obj/user/pkgd/snapshot.c.o $(O)/user/pkgd/launch.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
 	@$(call objcopy-applet,pkgd_selftest_main)
 ktests-aggregates += $(O)/user/ktests/pkgd-selftest.o
-
 target-flags-user-pkgd-tests-window-selftest.c.o += \
 	$(target-flags-user-pkgd-launch) -I$(TOPDIR)/user/pkgd -fno-lto
 $(O)/user/ktests/pkgd-window-selftest.o:  $(O)/user/ktests/obj/user/pkgd/tests/window-selftest.c.o $(O)/user/ktests/obj/user/pkgd/manifest.c.o
@@ -526,6 +525,8 @@ $(O)/user/ktests/pkgd-window-selftest.o:  $(O)/user/ktests/obj/user/pkgd/tests/w
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
 	@$(call objcopy-applet,pkgd_window_selftest_main)
 ktests-aggregates += $(O)/user/ktests/pkgd-window-selftest.o
+ktests-libs += $(O)/user/libguiscript.so $(O)/user/libscript.so \
+	$(O)/user/libgui.so $(O)/user/liblvgl.so
 ktests-external-objs += $(O)/libs/mxml/mxml-attr.c.o $(O)/libs/mxml/mxml-entity.c.o $(O)/libs/mxml/mxml-file.c.o $(O)/libs/mxml/mxml-get.c.o $(O)/libs/mxml/mxml-index.c.o $(O)/libs/mxml/mxml-node.c.o $(O)/libs/mxml/mxml-private.c.o $(O)/libs/mxml/mxml-search.c.o $(O)/libs/mxml/mxml-set.c.o $(O)/libs/mxml/mxml-string.c.o
 ktests-libs += $(O)/user/libcompress.so $(O)/libs/libzip/builtin.a $(O)/user/libcjson.so $(O)/libs/mbedtls/builtin.a $(O)/libs/mxml/builtin.a
 
