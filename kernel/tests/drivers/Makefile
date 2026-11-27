@@ -210,6 +210,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/compress-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/image-backend-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/virtio-vsock-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/virtio-console-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/usb-hcd-notify-smp-selftest.c.o
 ifeq ($(ARCH),arm64)
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/arm64-cache-plan-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/arm64-icache-policy-selftest.c.o
