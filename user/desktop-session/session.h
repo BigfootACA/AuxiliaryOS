@@ -13,6 +13,7 @@
 /* The unit the shell runs as, which the session's unit file lists in AUX_WM_INPUT_CALLERS. */
 #define DESKTOP_SESSION_SHELL_UNIT "desktop-session"
 #define DESKTOP_SESSION_DISPLAY_TEXT_MAX 16U
+#define DESKTOP_SESSION_DISPLAY_KEY_MAX DESKTOP_MULTIMON_DISPLAY_KEY_MAX
 #define DESKTOP_SESSION_WM_PATH_MAX 64U
 #define DESKTOP_SESSION_RESTART_LIMIT 3U
 #define DESKTOP_SESSION_RESTART_WINDOW_MS 10000U
@@ -38,6 +39,7 @@ typedef struct desktop_session_process_ops desktop_session_process_ops;
 typedef struct desktop_session_clock_ops desktop_session_clock_ops;
 typedef struct desktop_session_output_ops desktop_session_output_ops;
 typedef struct desktop_session_display desktop_session_display;
+typedef struct desktop_session_output desktop_session_output;
 typedef struct desktop_session_input desktop_session_input;
 typedef struct desktop_session_service desktop_session_service;
 typedef struct desktop_session desktop_session;
@@ -62,13 +64,36 @@ static inline bool desktop_session_service_is_accessibility(
 
 struct desktop_session_display{
 	char text[DESKTOP_SESSION_DISPLAY_TEXT_MAX];
+	char key[DESKTOP_SESSION_DISPLAY_KEY_MAX];
 	unsigned id;
 	/* The output's generation, which a new mode or rotation advances. */
 	uint64_t generation;
 	bool generation_known;
+	unsigned transport_index;
+	uint64_t attach_generation;
+	desktop_multimon_rect geometry;
+	desktop_multimon_rect workarea;
+	uint32_t logical_dpi;
+	uint32_t physical_dpi;
+	uint32_t ui_scale_milli;
+	uint32_t font_scale_milli;
 	bool present;
 	/* Its services restart once to lay out a changed size. */
 	bool relayout;
+};
+
+struct desktop_session_output{
+	char key[DESKTOP_SESSION_DISPLAY_KEY_MAX];
+	unsigned transport_index;
+	uint64_t attach_generation;
+	desktop_multimon_rect geometry;
+	desktop_multimon_rect workarea;
+	uint32_t logical_dpi;
+	uint32_t physical_dpi;
+	uint32_t ui_scale_milli;
+	uint32_t font_scale_milli;
+	uint32_t workspace_count;
+	bool present;
 };
 
 struct desktop_session_input{
@@ -136,6 +161,8 @@ struct desktop_session_output_ops{
 	int(*list)(void*opaque,unsigned*outputs,size_t capacity);
 	/* As list, also giving each output's generation, UINT64_MAX when unknown; optional. */
 	int(*list_generations)(void*opaque,unsigned*outputs,uint64_t*generations,size_t capacity);
+	/* Stable connector/EDID snapshots.  list remains for old test providers. */
+	int(*snapshot)(void*opaque,desktop_session_output*outputs,size_t capacity);
 };
 
 struct desktop_session_service{
@@ -183,6 +210,7 @@ struct desktop_session{
 	bool finished;
 	/* The boot menu chose the desktop: shells start under it, which goes once one shows. */
 	bool menu_continued;
+	bool window_validation_backend;
 	desktop_multimon multimon;
 };
 
@@ -220,6 +248,9 @@ extern void desktop_session_destroy(desktop_session*session);
 extern int desktop_session_start(desktop_session*session);
 extern int desktop_session_update_displays(desktop_session*session);
 extern int desktop_session_sync_multimon(desktop_session*session);
+extern int desktop_session_validate_window(
+	desktop_session*session,uint32_t display,uint32_t handle,pid_t owner_tgid
+);
 extern int desktop_session_reap(desktop_session*session);
 extern int desktop_session_step(desktop_session*session);
 extern void desktop_session_request_stop(desktop_session*session,int signal_number);

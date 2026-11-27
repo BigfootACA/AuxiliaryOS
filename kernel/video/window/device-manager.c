@@ -89,6 +89,32 @@ static int window_manager_require(window_client*client){
 	return manager?0:EPERM;
 }
 
+/* Validate an opaque window handle without claiming the compositor manager.
+ * The session service uses the kernel-reported owner pid to bind registration. */
+int window_method_validate_window(window_request*request){
+	uint32_t id;
+	window_client*target=NULL;
+	pid_t owner;
+	uintn_t flags;
+	if(window_arg_u32(request,"id",&id))return EINVAL;
+	flags=spinlock_lock_irqsave(&request->device->clients_lock);
+	for(window_client*entry=request->device->clients;entry;entry=entry->next)
+		if(entry->has_window&&!entry->closing&&entry->window_id==id){
+			target=entry;
+			break;
+		}
+	if(!target){
+		spinlock_unlock_irqrestore(&request->device->clients_lock,flags);
+		return ENOENT;
+	}
+	id=target->window_id;
+	owner=target->owner_pid;
+	spinlock_unlock_irqrestore(&request->device->clients_lock,flags);
+	window_reply_uint(request,"id",id);
+	window_reply_int(request,"pid",owner);
+	return 0;
+}
+
 static void window_manager_reply_status(window_request*request){
 	window_client*client=request->client;
 	window_device*windowdev=client->device;

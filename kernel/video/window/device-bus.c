@@ -341,6 +341,7 @@ static const window_method window_methods[]={
 	{"ManagerTouchpad",window_method_manager_touchpad,WINDOW_METHOD_MANAGER},
 	{"ManagerSnapshot",window_method_manager_snapshot,WINDOW_METHOD_MANAGER},
 	{"ManagerCapture",window_method_manager_capture,WINDOW_METHOD_MANAGER},
+	{"ValidateWindow",window_method_validate_window,WINDOW_METHOD_NO_CLIENT|WINDOW_METHOD_NO_LOCK|WINDOW_METHOD_OWNER},
 	{"ClipboardSet",window_method_clipboard_set,0},
 	{"ClipboardQuery",window_method_clipboard_query,0},
 	{"ClipboardRead",window_method_clipboard_read,0},

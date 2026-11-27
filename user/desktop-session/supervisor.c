@@ -1,6 +1,19 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"session.h"
+#include<gui/window-client.h>
+#define DESKTOP_SESSION_WEAK __attribute__((weak))
+extern void gui_window_client_init(gui_window_client*) DESKTOP_SESSION_WEAK;
+extern int gui_window_client_open(gui_window_client*,unsigned) DESKTOP_SESSION_WEAK;
+extern int gui_window_client_close(gui_window_client*) DESKTOP_SESSION_WEAK;
+extern int gui_window_client_manager_cancel_touches(gui_window_client*,uint32_t,uint64_t) DESKTOP_SESSION_WEAK;
+extern int gui_window_client_manager_move(gui_window_client*,uint32_t,int64_t,int64_t,uint64_t) DESKTOP_SESSION_WEAK;
+extern int gui_window_client_create(gui_window_client*,const gui_window_create_options*,uint32_t*) DESKTOP_SESSION_WEAK;
+extern int gui_window_client_manager_window(gui_window_client*,uint32_t,uint32_t,uint32_t,uint64_t,gui_window_manager_window*) DESKTOP_SESSION_WEAK;
+extern int gui_window_client_manager_set_visible(gui_window_client*,uint32_t,bool,uint64_t) DESKTOP_SESSION_WEAK;
+extern int gui_window_client_manager_close_window(gui_window_client*,uint32_t) DESKTOP_SESSION_WEAK;
+extern int gui_window_client_manager_focus(gui_window_client*,uint32_t,bool,uint64_t) DESKTOP_SESSION_WEAK;
+extern int gui_window_output_validate(unsigned,uint32_t,pid_t*) DESKTOP_SESSION_WEAK;
 #include<gui/wm-protocol.h>
 #include<errno.h>
 #include<ipcbus.h>
@@ -19,6 +32,139 @@ static desktop_session_service*session_service_for_pid(
 		if(session->services[index].running&&session->services[index].pid==pid)
 			return &session->services[index];
 	return NULL;
+}
+
+static const desktop_session_display*session_display_by_id(
+	const desktop_session*session,uint32_t id
+){
+	for(size_t index=0;index<session->options->display_count;index++)
+		if(session->options->displays[index].id==id)return &session->options->displays[index];
+	return NULL;
+}
+
+static unsigned session_display_transport(const desktop_session_display*display){
+	return display->transport_index||display->id==0?display->transport_index:display->id;
+}
+
+static int session_migration_client(
+	const desktop_session*session,uint32_t display,gui_window_client*client
+){
+	const desktop_session_display*entry=session_display_by_id(session,display);
+	if(!entry||!entry->present){errno=ENODEV;return -1;}
+	if(!gui_window_client_init||!gui_window_client_open||!gui_window_client_close){errno=ENOTSUP;return -1;}
+	gui_window_client_init(client);
+	return gui_window_client_open(client,entry->transport_index);
+}
+
+static int session_migration_freeze(void*opaque,const desktop_multimon_window*window){
+	desktop_session*session=opaque;
+	gui_window_client client;
+	int result;
+	if(!window||window->display==DESKTOP_MULTIMON_DISPLAY_NONE)return 0;
+	if(session_migration_client(session,window->display,&client)<0)return -1;
+	result=gui_window_client_manager_cancel_touches(&client,window->handle,0);
+	(void)gui_window_client_close(&client);
+	return result;
+}
+
+static int session_migration_cancel(void*opaque,const desktop_multimon_window*window){
+	return session_migration_freeze(opaque,window);
+}
+
+static int session_migration_move(void*opaque,const desktop_multimon_window*window,
+	uint32_t display,uint32_t workspace,const desktop_multimon_rect*rect){
+	desktop_session*session=opaque;
+	gui_window_client client;
+	int result;
+	(void)workspace;
+	if(!window||!rect)return EINVAL;
+	if(session_migration_client(session,display,&client)<0)return errno;
+	result=gui_window_client_manager_move(
+		&client,window->handle,rect->x,rect->y,window->generation
+	);
+	(void)gui_window_client_close(&client);
+	return result<0?errno:0;
+}
+
+static int session_migration_create(void*opaque,const desktop_multimon_window*window,
+	uint32_t display,uint32_t workspace,const desktop_multimon_rect*rect,
+	uint32_t*replacement){
+	desktop_session*session=opaque;
+	gui_window_client client;
+	gui_window_create_options options={0};
+	gui_window_manager_window source={0};
+	uint32_t id;
+	if(!window||!rect||!replacement)return EINVAL;
+	if(session_migration_client(session,display,&client)<0)return errno;
+	options=(gui_window_create_options){
+		.flags=WINDOW_CREATE_VISIBLE,.desktop_id=workspace,.x=rect->x,.y=rect->y,
+		.width=rect->width?:1U,.height=rect->height?:1U,
+		.format=WINDOW_FORMAT_BGRA8888,.opacity=255,
+	};
+	if(gui_window_client_create(&client,&options,&id)<0){
+		int saved=errno;(void)gui_window_client_close(&client);return saved;
+	}
+	if(gui_window_client_manager_window(&client,WINDOW_QUERY_BY_ID,0,window->handle,0,&source)==0)
+		(void)gui_window_client_manager_set_visible(&client,id,true,0);
+	*replacement=id;
+	(void)gui_window_client_close(&client);
+	return 0;
+}
+
+static int session_migration_retire(void*opaque,const desktop_multimon_window*window){
+	desktop_session*session=opaque;
+	gui_window_client client;
+	if(!window||window->display==DESKTOP_MULTIMON_DISPLAY_NONE)return 0;
+	if(session_migration_client(session,window->display,&client)<0)return errno;
+	int result=gui_window_client_manager_close_window(&client,window->handle);
+	(void)gui_window_client_close(&client);
+	return result<0?errno:0;
+}
+
+static int session_migration_focus(void*opaque,uint32_t seat,uint32_t window){
+	desktop_session*session=opaque;
+	gui_window_client client;
+	(void)seat;
+	for(size_t index=0;index<session->multimon.window_count;index++)
+		if(session->multimon.windows[index].id==window){
+			if(session_migration_client(session,session->multimon.windows[index].display,&client)<0)return -1;
+			int result=gui_window_client_manager_focus(&client,window,true,0);
+			(void)gui_window_client_close(&client);
+			return result;
+		}
+	errno=ENOENT;
+	return -1;
+}
+
+static int session_migration_route(void*opaque,uint32_t seat,uint32_t window,uint64_t generation){
+	(void)opaque,(void)seat,(void)window,(void)generation;
+	return 0;
+}
+
+static int session_migration_placeholder(void*opaque,const desktop_multimon_window*window,bool visible){
+	(void)opaque,(void)window,(void)visible;
+	return 0;
+}
+
+static const desktop_multimon_migration_ops session_migration_ops={
+	.freeze_input=session_migration_freeze,.cancel_input=session_migration_cancel,
+	.move_window=session_migration_move,.create_destination=session_migration_create,
+	.retire_window=session_migration_retire,.restore_focus=session_migration_focus,
+	.route_input=session_migration_route,.show_placeholder=session_migration_placeholder,
+};
+
+int desktop_session_validate_window(
+	desktop_session*session,uint32_t display,uint32_t handle,pid_t owner_tgid
+){
+	pid_t kernel_owner;
+	const desktop_session_display*entry;
+	if(!session||!handle){errno=EINVAL;return -1;}
+	if(!session->window_validation_backend){errno=ENOTSUP;return -1;}
+	entry=session_display_by_id(session,display);
+	if(!entry||!entry->present||!gui_window_output_validate){errno=ENOTSUP;return -1;}
+	if(gui_window_output_validate(entry->transport_index,handle,&kernel_owner)<0)return -1;
+	if(owner_tgid<=0||kernel_owner!=owner_tgid){errno=EPERM;return -1;}
+	return 0;
 }
 
 static int session_status_code(int status){
@@ -396,19 +542,29 @@ static bool session_has_pending_shell(const desktop_session*session){
 }
 
 static int session_sync_multimon(desktop_session*session){
-	uint32_t ids[DESKTOP_MULTIMON_MAX_DISPLAYS];
-	bool present[DESKTOP_MULTIMON_MAX_DISPLAYS];
+	static desktop_multimon_output outputs[DESKTOP_MULTIMON_MAX_DISPLAYS];
 	size_t count;
 	if(!session||!session->options){errno=EINVAL;return -1;}
 	count=session->options->display_count;
-	if(count>sizeof(ids)/sizeof(ids[0])){errno=E2BIG;return -1;}
+	if(count>sizeof(outputs)/sizeof(outputs[0])){errno=E2BIG;return -1;}
+	memset(outputs,0,sizeof(outputs));
 	for(size_t index=0;index<count;index++){
-		ids[index]=session->options->displays[index].id;
-		present[index]=session->options->displays[index].present;
+		const desktop_session_display*display=&session->options->displays[index];
+		desktop_multimon_output*output=&outputs[index];
+		strncpy(output->key,display->key,sizeof(output->key)-1U);
+		output->transport_index=session_display_transport(display);
+		if(!output->key[0])snprintf(output->key,sizeof(output->key),"legacy:%u",output->transport_index);
+		output->generation=display->attach_generation;
+		output->geometry=display->geometry;
+		output->workarea=display->workarea;
+		output->logical_dpi=display->logical_dpi;
+		output->physical_dpi=display->physical_dpi;
+		output->ui_scale_milli=display->ui_scale_milli;
+		output->font_scale_milli=display->font_scale_milli;
+		output->workspace_count=DESKTOP_MULTIMON_MAX_WORKSPACES/2U;
+		output->present=display->present;
 	}
-	return desktop_multimon_sync(
-		&session->multimon,ids,present,count,DESKTOP_MULTIMON_MAX_WORKSPACES/2U
-	);
+	return desktop_multimon_sync_outputs(&session->multimon,outputs,count);
 }
 
 static int session_output_presence(desktop_session*session,uint64_t now){
@@ -466,7 +622,7 @@ static int session_add_service(
 	/* Where the display's manager serves on the bus, which its shell is told. */
 	length=snprintf(
 		service->wm_path,sizeof(service->wm_path),WM_BUS_PREFIX "%u",
-		session->options->displays[display_index].id
+		session_display_transport(&session->options->displays[display_index])
 	);
 	if(length<0||(size_t)length>=sizeof(service->wm_path)){errno=ENAMETOOLONG;return -1;}
 	return 0;
@@ -480,7 +636,7 @@ static bool session_options_valid(const desktop_session_options*options){
 		(options->input_count&&!options->inputs))return false;
 	for(size_t index=0;index<options->display_count;index++){
 		if(!options->displays[index].text[0]||
-			options->displays[index].id>WINDOW_OUTPUT_INDEX_MAX)return false;
+			options->displays[index].id==UINT32_MAX)return false;
 		for(size_t previous=0;previous<index;previous++)
 			if(options->displays[previous].id==options->displays[index].id)return false;
 	}
@@ -569,6 +725,8 @@ int desktop_session_init(
 	session->options=options,session->process=process,session->clock=clock;
 	session->backend_opaque=opaque;
 	desktop_multimon_init(&session->multimon);
+	desktop_multimon_set_migration_ops(&session->multimon,&session_migration_ops,session);
+	session->window_validation_backend=gui_window_output_validate!=NULL;
 	if(options->supervisor_pid>0){
 		int length=snprintf(
 			session->supervisor_pid,sizeof(session->supervisor_pid),"%lld",
@@ -745,6 +903,8 @@ int desktop_session_step(desktop_session*session){
 	if(!session||!session->started){errno=EINVAL;return -1;}
 	if(desktop_session_reap(session)<0)return -1;
 	if(session_now(session,&now)<0)return -1;
+	(void)desktop_multimon_expire_moves(&session->multimon,now);
+	(void)desktop_multimon_release_dead_owners(&session->multimon);
 	if(!session->stopping&&session_output_presence(session,now)<0)return -1;
 	if(!session->stopping&&session_start_due(session,now)<0)return -1;
 	if(!session->stopping)session_bind_shells(session,now);

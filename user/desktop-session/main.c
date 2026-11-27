@@ -155,6 +155,29 @@ static pid_t desktop_session_bus_owner(const ipcbus_message*message){
 	return message&&message->tgid>0?message->tgid:0;
 }
 
+static uint64_t desktop_session_bus_id(const ipcbus_message*message){
+	return message&&message->bus?message->bus:0;
+}
+
+static int desktop_session_bus_rect(
+	const ipcbus_message*message,const char*key,desktop_multimon_rect*rect
+){
+	ipcbus_view value;
+	int64_t number;
+	if(!message||!rect){errno=EINVAL;return -1;}
+	value=ipcbus_view_get(message->value,key);
+	if(!value.at){*rect=(desktop_multimon_rect){0};return 0;}
+	if(!ipcbus_view_int(ipcbus_view_get(value,"x"),&number))return errno=EINVAL,-1;
+	rect->x=number;
+	if(!ipcbus_view_int(ipcbus_view_get(value,"y"),&number))return errno=EINVAL,-1;
+	rect->y=number;
+	if(!ipcbus_view_int(ipcbus_view_get(value,"width"),&number)||number<=0||number>UINT32_MAX)return errno=EINVAL,-1;
+	rect->width=(uint32_t)number;
+	if(!ipcbus_view_int(ipcbus_view_get(value,"height"),&number)||number<=0||number>UINT32_MAX)return errno=EINVAL,-1;
+	rect->height=(uint32_t)number;
+	return 0;
+}
+
 static int desktop_session_bus_u32(
 	const ipcbus_message*message,const char*key,uint32_t maximum,uint32_t*value
 ){
@@ -190,6 +213,7 @@ static int32_t desktop_session_bus_reply_window(
 	ipcbus_write_key(&writer,"workspace");ipcbus_write_int(&writer,window->workspace);
 	ipcbus_write_key(&writer,"generation");ipcbus_write_int(&writer,window->generation);
 	ipcbus_write_key(&writer,"parked");ipcbus_write_bool(&writer,window->parked);
+	ipcbus_write_key(&writer,"capability");ipcbus_write_int(&writer,window->capability);
 	ipcbus_write_key(&writer,"revision");ipcbus_write_int(&writer,(int64_t)revision);
 	ipcbus_write_map_end(&writer);
 	result=ipcbus_reply_writer(call,writer.error?-EIO:0,&writer);
@@ -201,22 +225,33 @@ static int32_t desktop_session_on_register_window(
 	int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata
 ){
 	desktop_session*session=userdata;
-	uint32_t window,display,workspace;
+	uint32_t window,handle,display,workspace;
+	uint64_t owner_bus,capability;
 	desktop_multimon_window state;
 	(void)bus;
 	if(!desktop_session_bus_authorized(message))return desktop_session_bus_error(call,EACCES);
+	owner_bus=desktop_session_bus_id(message);
+	if(!owner_bus)return desktop_session_bus_error(call,EACCES);
 	if(!session||!session->options||desktop_session_bus_u32(message,"window",UINT32_MAX,&window)<0||
+		desktop_session_bus_u32(message,"handle",UINT32_MAX,&handle)<0||
 		desktop_session_bus_u32(message,"display",UINT32_MAX-1U,&display)<0||
 		desktop_session_bus_u32(message,"workspace",DESKTOP_MULTIMON_MAX_WORKSPACES-1U,&workspace)<0)
 		return desktop_session_bus_error(call,EINVAL);
-	if(desktop_multimon_register_window_owned(
-		&session->multimon,window,display,workspace,desktop_session_bus_owner(message)
+	if(handle!=window)return desktop_session_bus_error(call,EINVAL);
+	if(desktop_session_validate_window(session,display,handle,desktop_session_bus_owner(message))<0)
+		return desktop_session_bus_error(call,errno);
+	if(desktop_multimon_register_window_connection(
+		&session->multimon,window,handle,display,workspace,
+		desktop_session_bus_owner(message),owner_bus,0
 	)<0)
 		return desktop_session_bus_error(call,errno);
+	if(desktop_multimon_window_capability(&session->multimon,window,owner_bus,&capability)<0)
+		return desktop_session_bus_error(call,errno);
+	(void)desktop_session_publish_multimon(session);
 	if(desktop_multimon_get_window(&session->multimon,window,&state)<0){
 		int saved=errno;
-		(void)desktop_multimon_unregister_window_owned(
-			&session->multimon,window,desktop_session_bus_owner(message)
+		(void)desktop_multimon_unregister_window_connection(
+			&session->multimon,window,owner_bus,capability
 		);
 		errno=saved;
 		return desktop_session_bus_error(call,errno);
@@ -229,13 +264,17 @@ static int32_t desktop_session_on_unregister_window(
 ){
 	desktop_session*session=userdata;
 	uint32_t window;
+	uint64_t capability,owner_bus;
 	(void)bus;
 	if(!desktop_session_bus_authorized(message))return desktop_session_bus_error(call,EACCES);
-	if(!session||desktop_session_bus_u32(message,"window",UINT32_MAX,&window)<0)
+	owner_bus=desktop_session_bus_id(message);
+	if(!owner_bus||!session||desktop_session_bus_u32(message,"window",UINT32_MAX,&window)<0||
+		desktop_session_bus_u64(message,"capability",&capability,false)<0)
 		return desktop_session_bus_error(call,EINVAL);
-	if(desktop_multimon_unregister_window_owned(
-		&session->multimon,window,desktop_session_bus_owner(message)
+	if(desktop_multimon_unregister_window_connection(
+		&session->multimon,window,owner_bus,capability
 	)<0)return desktop_session_bus_error(call,errno);
+	(void)desktop_session_publish_multimon(session);
 	return 0;
 }
 
@@ -247,24 +286,28 @@ static int32_t desktop_session_on_move_window_prepare(
 	desktop_multimon_window state;
 	ipcbus_writer writer;
 	uint32_t window,display,workspace;
-	uint64_t revision;
+	uint64_t revision,owner_bus,capability,now_ms;
+	desktop_multimon_rect target_rect;
 	int result;
 	(void)bus;
 	if(!desktop_session_bus_authorized(message))return desktop_session_bus_error(call,EACCES);
+	owner_bus=desktop_session_bus_id(message);
 	if(!session||desktop_session_bus_u32(message,"window",UINT32_MAX,&window)<0||
 		desktop_session_bus_u32(message,"display",UINT32_MAX-1U,&display)<0||
 		desktop_session_bus_u32(message,"workspace",DESKTOP_MULTIMON_MAX_WORKSPACES-1U,&workspace)<0||
-		desktop_session_bus_u64(message,"revision",&revision,false)<0)
+		desktop_session_bus_u64(message,"revision",&revision,false)<0||
+		desktop_session_bus_u64(message,"capability",&capability,false)<0||
+		desktop_session_bus_rect(message,"rect",&target_rect)<0||!owner_bus||
+		desktop_session_posix_now(NULL,&now_ms)<0)
 		return desktop_session_bus_error(call,EINVAL);
-	if(desktop_multimon_prepare_move_owned(
-		&session->multimon,window,display,workspace,revision,
-		desktop_session_bus_owner(message),&move
+	if(desktop_multimon_prepare_move_connection(
+		&session->multimon,window,display,workspace,
+		target_rect.width?&target_rect:NULL,revision,desktop_session_bus_owner(message),
+		owner_bus,capability,now_ms,&move
 	)<0)return desktop_session_bus_error(call,errno);
 	if(desktop_multimon_get_window(&session->multimon,window,&state)<0){
 		int saved=errno;
-		(void)desktop_multimon_abort_move_owned(
-			&session->multimon,&move,desktop_session_bus_owner(message)
-		);
+		(void)desktop_multimon_abort_move_connection(&session->multimon,&move,owner_bus,capability);
 		errno=saved;
 		return desktop_session_bus_error(call,errno);
 	}
@@ -275,14 +318,16 @@ static int32_t desktop_session_on_move_window_prepare(
 	ipcbus_write_key(&writer,"window");ipcbus_write_int(&writer,state.id);
 	ipcbus_write_key(&writer,"display");ipcbus_write_int(&writer,state.display);
 	ipcbus_write_key(&writer,"workspace");ipcbus_write_int(&writer,state.workspace);
+	ipcbus_write_key(&writer,"status");ipcbus_write_int(&writer,move.operation);
+	ipcbus_write_key(&writer,"owner");ipcbus_write_int(&writer,(int64_t)move.owner_bus);
+	ipcbus_write_key(&writer,"expiresAt");ipcbus_write_int(&writer,(int64_t)move.expires_at);
+	ipcbus_write_key(&writer,"error");ipcbus_write_int(&writer,move.error);
 	ipcbus_write_map_end(&writer);
 	result=ipcbus_reply_writer(call,writer.error?-EIO:0,&writer);
 	ipcbus_writer_fini(&writer);
 	if(result<0){
 		int saved=errno;
-		(void)desktop_multimon_abort_move_owned(
-			&session->multimon,&move,desktop_session_bus_owner(message)
-		);
+		(void)desktop_multimon_abort_move_connection(&session->multimon,&move,owner_bus,capability);
 		errno=saved;
 	}
 	return result<0?-errno:0;
@@ -294,16 +339,19 @@ static int32_t desktop_session_on_move_window_commit(
 	desktop_session*session=userdata;
 	desktop_multimon_move move={0};
 	desktop_multimon_window state;
-	uint64_t token;
+	uint64_t token,capability,owner_bus;
 	(void)bus;
-	if(!desktop_session_bus_authorized(message)||
-		desktop_session_bus_u64(message,"token",&token,false)<0)
+	owner_bus=desktop_session_bus_id(message);
+	if(!desktop_session_bus_authorized(message)||!owner_bus||
+		desktop_session_bus_u64(message,"token",&token,false)<0||
+		desktop_session_bus_u64(message,"capability",&capability,false)<0)
 		return desktop_session_bus_error(call,desktop_session_bus_authorized(message)?EINVAL:EACCES);
 	move.token=token,move.active=true;
-	if(!session||desktop_multimon_commit_move_owned(
-		&session->multimon,&move,desktop_session_bus_owner(message)
+	if(!session||desktop_multimon_commit_move_connection(
+		&session->multimon,&move,owner_bus,capability
 	)<0)
 		return desktop_session_bus_error(call,errno);
+	(void)desktop_session_publish_multimon(session);
 	if(desktop_multimon_get_window(&session->multimon,move.window_id,&state)<0)
 		return desktop_session_bus_error(call,errno);
 	return desktop_session_bus_reply_window(call,&state,session->multimon.revision);
@@ -314,16 +362,19 @@ static int32_t desktop_session_on_move_window_abort(
 ){
 	desktop_session*session=userdata;
 	desktop_multimon_move move={0};
-	uint64_t token;
+	uint64_t token,capability,owner_bus;
 	(void)bus;
-	if(!desktop_session_bus_authorized(message)||
-		desktop_session_bus_u64(message,"token",&token,false)<0)
+	owner_bus=desktop_session_bus_id(message);
+	if(!desktop_session_bus_authorized(message)||!owner_bus||
+		desktop_session_bus_u64(message,"token",&token,false)<0||
+		desktop_session_bus_u64(message,"capability",&capability,false)<0)
 		return desktop_session_bus_error(call,desktop_session_bus_authorized(message)?EINVAL:EACCES);
 	move.token=token,move.active=true;
-	if(!session||desktop_multimon_abort_move_owned(
-		&session->multimon,&move,desktop_session_bus_owner(message)
+	if(!session||desktop_multimon_abort_move_connection(
+		&session->multimon,&move,owner_bus,capability
 	)<0)
 		return desktop_session_bus_error(call,errno);
+	(void)desktop_session_publish_multimon(session);
 	return 0;
 }
 
@@ -342,6 +393,7 @@ static int32_t desktop_session_on_workspace(
 		desktop_session_bus_u64(message,"revision",&expected,true)<0||
 		desktop_multimon_set_workspace(&session->multimon,display,workspace,expected,&revision)<0)
 		return desktop_session_bus_error(call,errno);
+	(void)desktop_session_publish_multimon(session);
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer,"display");ipcbus_write_int(&writer,display);
@@ -359,6 +411,109 @@ static gui_activity_catalog desktop_session_catalog;
 static gui_activity_session*desktop_session_activity;
 static struct desktop_activity_bus desktop_session_activity_bus;
 static int desktop_session_identity_bus=-1;
+static int desktop_session_topology_property=-1;
+static int desktop_session_windows_property=-1;
+static int desktop_session_state_channel=-1;
+
+static void desktop_session_write_rect(
+	ipcbus_writer*writer,const char*key,const desktop_multimon_rect*rect
+){
+	ipcbus_write_key(writer,key);
+	ipcbus_write_map_begin(writer);
+	ipcbus_write_key(writer,"x");ipcbus_write_int(writer,rect->x);
+	ipcbus_write_key(writer,"y");ipcbus_write_int(writer,rect->y);
+	ipcbus_write_key(writer,"width");ipcbus_write_int(writer,rect->width);
+	ipcbus_write_key(writer,"height");ipcbus_write_int(writer,rect->height);
+	ipcbus_write_map_end(writer);
+}
+
+static void desktop_session_write_topology(
+	ipcbus_writer*writer,const desktop_multimon*model
+){
+	ipcbus_write_map_begin(writer);
+	ipcbus_write_key(writer,"revision");ipcbus_write_int(writer,(int64_t)model->revision);
+	ipcbus_write_key(writer,"displays");ipcbus_write_array_begin(writer);
+	for(size_t index=0;index<model->display_count;index++){
+		const desktop_multimon_display*display=&model->displays[index];
+		ipcbus_write_map_begin(writer);
+		ipcbus_write_key(writer,"id");ipcbus_write_int(writer,display->id);
+		ipcbus_write_key(writer,"key");ipcbus_write_string(writer,display->key);
+		ipcbus_write_key(writer,"transportIndex");ipcbus_write_int(writer,display->transport_index);
+		ipcbus_write_key(writer,"generation");ipcbus_write_int(writer,display->generation);
+		ipcbus_write_key(writer,"present");ipcbus_write_bool(writer,display->present);
+		ipcbus_write_key(writer,"workspace");ipcbus_write_int(writer,display->active_workspace);
+		ipcbus_write_key(writer,"workspaceCount");ipcbus_write_int(writer,display->workspace_count);
+		desktop_session_write_rect(writer,"geometry",&display->geometry);
+		desktop_session_write_rect(writer,"workarea",&display->workarea);
+		ipcbus_write_key(writer,"logicalDpi");ipcbus_write_int(writer,display->logical_dpi);
+		ipcbus_write_key(writer,"physicalDpi");ipcbus_write_int(writer,display->physical_dpi);
+		ipcbus_write_key(writer,"uiScale");ipcbus_write_int(writer,display->ui_scale_milli);
+		ipcbus_write_key(writer,"fontScale");ipcbus_write_int(writer,display->font_scale_milli);
+		ipcbus_write_map_end(writer);
+	}
+	ipcbus_write_array_end(writer);
+	ipcbus_write_map_end(writer);
+}
+
+static void desktop_session_write_windows(
+	ipcbus_writer*writer,const desktop_multimon*model
+){
+	ipcbus_write_map_begin(writer);
+	ipcbus_write_key(writer,"revision");ipcbus_write_int(writer,(int64_t)model->revision);
+	ipcbus_write_key(writer,"windows");ipcbus_write_array_begin(writer);
+	for(size_t index=0;index<model->window_count;index++){
+		const desktop_multimon_window*window=&model->windows[index];
+		ipcbus_write_map_begin(writer);
+		ipcbus_write_key(writer,"window");ipcbus_write_int(writer,window->id);
+		ipcbus_write_key(writer,"handle");ipcbus_write_int(writer,window->handle);
+		ipcbus_write_key(writer,"display");ipcbus_write_int(writer,window->display);
+		ipcbus_write_key(writer,"workspace");ipcbus_write_int(writer,window->workspace);
+		ipcbus_write_key(writer,"generation");ipcbus_write_int(writer,window->generation);
+		ipcbus_write_key(writer,"parked");ipcbus_write_bool(writer,window->parked);
+		ipcbus_write_key(writer,"placeholder");ipcbus_write_bool(writer,window->placeholder);
+		ipcbus_write_key(writer,"migration");ipcbus_write_int(writer,window->migration);
+		ipcbus_write_key(writer,"focusedSeats");ipcbus_write_int(writer,window->focused_seats);
+		ipcbus_write_key(writer,"inputSeats");ipcbus_write_int(writer,window->input_seats);
+		desktop_session_write_rect(writer,"logicalRect",&window->logical_rect);
+		desktop_session_write_rect(writer,"pixelRect",&window->pixel_rect);
+		ipcbus_write_map_end(writer);
+	}
+	ipcbus_write_array_end(writer);
+	ipcbus_write_map_end(writer);
+}
+
+static int desktop_session_publish_multimon(desktop_session*session){
+	ipcbus_writer topology,windows;
+	ipcbus_value*event;
+	int result=0;
+	if(!session)return -EINVAL;
+	if(desktop_session_topology_property>=0){
+		ipcbus_writer_init(&topology,NULL,0);
+		desktop_session_write_topology(&topology,&session->multimon);
+		if(topology.error)result=-topology.error;
+		else if(ipcbus_property_set_writer(desktop_session_topology_property,&topology)<0)result=-errno;
+		ipcbus_writer_fini(&topology);
+	}
+	if(desktop_session_windows_property>=0){
+		ipcbus_writer_init(&windows,NULL,0);
+		desktop_session_write_windows(&windows,&session->multimon);
+		if(windows.error)result=result?:-windows.error;
+		else if(ipcbus_property_set_writer(desktop_session_windows_property,&windows)<0)result=result?:-errno;
+		ipcbus_writer_fini(&windows);
+	}
+	if(desktop_session_state_channel>=0&&
+		(event=ipcbus_value_map())){
+		if(ipcbus_value_set(event,"revision",ipcbus_value_int((int64_t)session->multimon.revision))<0||
+			ipcbus_value_set(event,"topology",ipcbus_value_bool(true))<0||
+			ipcbus_value_set(event,"windows",ipcbus_value_bool(true))<0)
+			ipcbus_value_free(event);
+		else{
+			(void)ipcbus_send_channel(desktop_session_state_channel,event);
+			ipcbus_value_free(event);
+		}
+	}
+	return result;
+}
 
 #ifdef CONFIG_SELFTEST
 static void desktop_session_test_watch(int bus,int handle,
@@ -458,6 +613,7 @@ done:
 
 static int desktop_session_bus_open(desktop_session*session){
 	ipcbus_value*initial;
+	ipcbus_writer topology,windows;
 	int bus,saved;
 	if((bus=ipcbus_create())<0)return -1;
 	desktop_session_identity_bus=bus;
@@ -492,6 +648,10 @@ static int desktop_session_bus_open(desktop_session*session){
 		errno=saved;
 		return -1;
 	}
+	ipcbus_writer_init(&topology,NULL,0);
+	desktop_session_write_topology(&topology,&session->multimon);
+	ipcbus_writer_init(&windows,NULL,0);
+	desktop_session_write_windows(&windows,&session->multimon);
 	if(ipcbus_set_mode(bus,0500)<0||desktop_activity_bus_open(
 		&desktop_session_activity_bus,bus,GUI_SESSION_PATH,&desktop_session_catalog,
 		desktop_session_activity,desktop_activity_pkgd_identity,desktop_session_wm_state,
@@ -516,11 +676,15 @@ static int desktop_session_bus_open(desktop_session*session){
 		desktop_session_identity_bus=-1;
 		desktop_saved_state_close(&desktop_session_saved_state);
 		desktop_activity_wm_cache_close(&desktop_session_wm_cache);
+		ipcbus_writer_fini(&topology);
+		ipcbus_writer_fini(&windows);
 		ipcbus_value_free(initial);
 		(void)ipcbus_destroy(bus);
 		errno=saved;
 		return -1;
 	}
+	ipcbus_writer_fini(&topology);
+	ipcbus_writer_fini(&windows);
 	ipcbus_value_free(initial);
 	return bus;
 }
@@ -725,6 +889,7 @@ int desktop_session_main(int argc,char**argv){
 		desktop_session_options_destroy(&options);
 		return 1;
 	}
+	(void)desktop_session_publish_multimon(&session);
 	if(desktop_session_start(&session)<0){
 		aux_log(AUX_LOG_ERR,"desktop-session","start: %s",strerror(errno));
 		(void)desktop_session_shutdown(&session);

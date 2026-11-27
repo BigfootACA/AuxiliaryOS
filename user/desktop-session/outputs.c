@@ -12,12 +12,27 @@
 #define DESKTOP_SESSION_DISPLAY_INITIAL_CAPACITY 4U
 #define DESKTOP_SESSION_OUTPUT_MAX 64U
 
-/* The outputs the kernel lists at /kernel/window, as {index, path} each. */
-static int session_bus_output_list(void*opaque,unsigned*outputs,uint64_t*generations,size_t capacity){
+int desktop_session_output_key(
+	char*key,size_t capacity,const char*connector,int64_t edid
+){
+	int written;
+	if(!key||!capacity||!connector||!connector[0]){errno=EINVAL;return -1;}
+	written=snprintf(key,capacity,"connector:%s/edid:%lld",connector,(long long)edid);
+	if(written<0){errno=EIO;return -1;}
+	if((size_t)written>=capacity){errno=ENAMETOOLONG;return -1;}
+	return 0;
+}
+
+/* The kernel output transport carries the connector identity beside its
+ * current index.  The index is never used as the saved display identity. */
+static int session_bus_output_snapshot(
+	void*opaque,desktop_session_output*outputs,size_t capacity
+){
 	ipcbus_result result={0};
 	size_t count,found=0;
 	int bus,saved=0;
 	(void)opaque;
+	if(!outputs&&capacity){errno=EINVAL;return -1;}
 	if((bus=ipcbus_create())<0)return -1;
 	if(ipcbus_call_method(bus,"/kernel/window","Outputs",NULL,&result)<0){
 		saved=errno;
@@ -34,14 +49,35 @@ static int session_bus_output_list(void*opaque,unsigned*outputs,uint64_t*generat
 			ipcbus_view_get(result.value,"outputs"):result.value;
 		count=ipcbus_view_count(rows);
 		for(size_t index=0;index<count;index++){
-			int64_t output,generation;
-				ipcbus_view entry=ipcbus_view_at(rows,index);
-			if(!ipcbus_view_int(ipcbus_view_get(entry,"index"),&output)||
+			ipcbus_view item=ipcbus_view_at(rows,index);
+			const char*connector;
+			size_t length;
+			int64_t output,edid=0,generation=0,width=0,height=0,dpi_x=0,dpi_y=0,physical_dpi=0;
+			if(!ipcbus_view_int(ipcbus_view_get(item,"index"),&output)||
 				output<0||output>WINDOW_OUTPUT_INDEX_MAX)continue;
+			connector=ipcbus_view_string(ipcbus_view_get(item,"connector"),&length);
+			if(!connector||!length||length>INT_MAX){saved=EPROTO;break;}
 			if(found<capacity){
-				outputs[found]=(unsigned)output;
-				if(generations)generations[found]=ipcbus_view_int(ipcbus_view_get(entry,"generation"),
-					&generation)&&generation>=0?(uint64_t)generation:UINT64_MAX;
+				desktop_session_output*entry=&outputs[found];
+				memset(entry,0,sizeof(*entry));
+				(void)ipcbus_view_int(ipcbus_view_get(item,"edid"),&edid);
+				if(desktop_session_output_key(entry->key,sizeof(entry->key),connector,edid)<0){saved=errno;break;}
+				entry->transport_index=(unsigned)output;
+				entry->present=true;
+				entry->workspace_count=DESKTOP_MULTIMON_MAX_WORKSPACES/2U;
+				if(ipcbus_view_int(ipcbus_view_get(item,"generation"),&generation)&&generation>0)
+					entry->attach_generation=(uint64_t)generation;
+				if(ipcbus_view_int(ipcbus_view_get(item,"width"),&width)&&width>0&&width<=UINT32_MAX)
+					entry->geometry.width=(uint32_t)width;
+				if(ipcbus_view_int(ipcbus_view_get(item,"height"),&height)&&height>0&&height<=UINT32_MAX)
+					entry->geometry.height=(uint32_t)height;
+				entry->workarea=entry->geometry;
+				if(ipcbus_view_int(ipcbus_view_get(item,"dpi_x"),&dpi_x)&&dpi_x>0&&dpi_x<=UINT32_MAX)
+					entry->logical_dpi=(uint32_t)dpi_x;
+				if(ipcbus_view_int(ipcbus_view_get(item,"dpi_y"),&dpi_y)&&dpi_y>0&&dpi_y<=UINT32_MAX)
+					entry->physical_dpi=(uint32_t)dpi_y;
+				if(ipcbus_view_int(ipcbus_view_get(item,"physical_dpi"),&physical_dpi)&&physical_dpi>0&&physical_dpi<=UINT32_MAX)
+					entry->physical_dpi=(uint32_t)physical_dpi;
 			}
 			found++;
 		}
@@ -49,16 +85,24 @@ static int session_bus_output_list(void*opaque,unsigned*outputs,uint64_t*generat
 	ipcbus_result_release(bus,&result);
 	ipcbus_destroy(bus);
 	if(saved){errno=saved;return -1;}
+	if(found>capacity){errno=ENOSPC;return -1;}
 	if(found>INT_MAX){errno=EOVERFLOW;return -1;}
 	return (int)found;
 }
 
 static int session_bus_outputs(void*opaque,unsigned*outputs,size_t capacity){
-	return session_bus_output_list(opaque,outputs,NULL,capacity);
+	static desktop_session_output snapshots[DESKTOP_SESSION_OUTPUT_MAX];
+	int count;
+	if((count=session_bus_output_snapshot(opaque,snapshots,
+		DESKTOP_SESSION_OUTPUT_MAX))<0)return -1;
+	for(int index=0;index<count;index++)if((size_t)index<capacity)
+		outputs[index]=snapshots[index].transport_index;
+	return count;
 }
+
 static const desktop_session_output_ops session_bus_output_ops={
 	.list=session_bus_outputs,
-	.list_generations=session_bus_output_list,
+	.snapshot=session_bus_output_snapshot,
 };
 
 static bool session_has_display(
@@ -74,7 +118,7 @@ int desktop_session_display_add(
 ){
 	desktop_session_display*displays;
 	size_t capacity,length;
-	if(!options||!text||!text[0]||display>WINDOW_OUTPUT_INDEX_MAX){errno=EINVAL;return -1;}
+	if(!options||!text||!text[0]||display==UINT32_MAX){errno=EINVAL;return -1;}
 	length=strlen(text);
 	if(length>=sizeof(options->displays[0].text)){errno=ENAMETOOLONG;return -1;}
 	if(session_has_display(options,display)){errno=EEXIST;return -1;}
@@ -90,6 +134,10 @@ int desktop_session_display_add(
 		options->displays=displays,options->display_capacity=capacity;
 	}
 	options->displays[options->display_count]=(desktop_session_display){.id=display,.present=true};
+	options->displays[options->display_count].transport_index=display;
+	if(snprintf(options->displays[options->display_count].key,
+		sizeof(options->displays[options->display_count].key),
+		"legacy:%u",display)<0){errno=EOVERFLOW;return -1;}
 	memcpy(options->displays[options->display_count].text,text,length+1U);
 	options->display_count++;
 	return 0;
@@ -130,9 +178,62 @@ int desktop_session_refresh_displays(
 ){
 	unsigned outputs[DESKTOP_SESSION_OUTPUT_MAX];
 	uint64_t generations[DESKTOP_SESSION_OUTPUT_MAX];
+	static desktop_session_output snapshots[DESKTOP_SESSION_OUTPUT_MAX];
 	int count,saved=0;
 	if(!options){errno=EINVAL;return -1;}
 	if(!ops)ops=&session_bus_output_ops;
+	if(ops->snapshot){
+		if((count=ops->snapshot(opaque,snapshots,DESKTOP_SESSION_OUTPUT_MAX))<0)return -1;
+		if((size_t)count>DESKTOP_SESSION_OUTPUT_MAX){errno=E2BIG;return -1;}
+		for(size_t index=0;index<options->display_count;index++)options->displays[index].present=false;
+		for(int index=0;index<count&&!saved;index++){
+			desktop_session_output*snapshot=&snapshots[index];
+			desktop_session_display*display=NULL;
+			uint32_t id=0;
+			for(size_t slot=0;slot<options->display_count;slot++)
+				if(!strcmp(options->displays[slot].key,snapshot->key)){
+					display=&options->displays[slot];break;
+				}
+			if(!display){
+				uint32_t hash=UINT32_C(2166136261);
+				for(const unsigned char*text=(const unsigned char*)snapshot->key;*text;text++)
+					hash=(hash^*text)*UINT32_C(16777619);
+				id=hash?:1U;
+				for(;;id++){
+					bool used=false;
+					for(size_t slot=0;slot<options->display_count;slot++)
+						if(options->displays[slot].id==id)used=true;
+					if(!used)break;
+				}
+				char text[DESKTOP_SESSION_DISPLAY_TEXT_MAX];
+				if(options->display_count>=DESKTOP_SESSION_OUTPUT_MAX){saved=ENOSPC;break;}
+				if(snprintf(text,sizeof(text),"%u",snapshot->transport_index)<0||
+					(size_t)snprintf(text,sizeof(text),"%u",snapshot->transport_index)>=sizeof(text)||
+					desktop_session_display_add(options,text,id)<0){saved=errno?:EOVERFLOW;break;}
+				display=&options->displays[options->display_count-1U];
+				strncpy(display->key,snapshot->key,sizeof(display->key)-1U);
+			}
+			display->present=snapshot->present;
+			display->transport_index=snapshot->transport_index;
+			display->attach_generation=snapshot->attach_generation;
+			if(snapshot->attach_generation){
+				/* A known output with a new mode or rotation needs its services laid out again. */
+				if(display->generation_known&&display->generation!=snapshot->attach_generation)
+					display->relayout=true;
+				display->generation=snapshot->attach_generation,display->generation_known=true;
+			}
+			display->geometry=snapshot->geometry;
+			display->workarea=snapshot->workarea;
+			display->logical_dpi=snapshot->logical_dpi;
+			display->physical_dpi=snapshot->physical_dpi;
+			display->ui_scale_milli=snapshot->ui_scale_milli;
+			display->font_scale_milli=snapshot->font_scale_milli;
+			if(snprintf(display->text,sizeof(display->text),"%u",display->transport_index)<0)
+				saved=EOVERFLOW;
+		}
+		if(saved){errno=saved;return -1;}
+		return 0;
+	}
 	if(!ops->list&&!ops->list_generations){errno=EINVAL;return -1;}
 	for(size_t index=0;index<DESKTOP_SESSION_OUTPUT_MAX;index++)generations[index]=UINT64_MAX;
 	count=ops->list_generations?ops->list_generations(opaque,outputs,generations,DESKTOP_SESSION_OUTPUT_MAX):

@@ -46,6 +46,17 @@ unsigned desktop_session_output_selftest(void){
 	desktop_session_options options={0};
 	session_output_mock mock={.outputs=sparse,.count=sizeof(sparse)/sizeof(sparse[0])};
 	output_failures=0;
+	{
+		struct{char key[DESKTOP_SESSION_DISPLAY_KEY_MAX];uint32_t canary;} guarded;
+		char long_connector[DESKTOP_SESSION_DISPLAY_KEY_MAX+8];
+		memset(&guarded,0xaa,sizeof(guarded));
+		memset(long_connector,'/',sizeof(long_connector)-1U);
+		long_connector[sizeof(long_connector)-1U]=0;
+		errno=0;
+		output_check(desktop_session_output_key(guarded.key,sizeof(guarded.key),long_connector,7)<0&&
+			errno==ENAMETOOLONG&&guarded.canary==UINT32_C(0xaaaaaaaa),
+			"connector keys with slash and excess length are rejected without overwriting the key buffer");
+	}
 	desktop_session_options_init(&options);
 	output_check(desktop_session_discover_displays(&options,&mock_outputs,&mock)==0&&
 		options.display_count==3&&

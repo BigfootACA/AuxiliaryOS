@@ -1268,6 +1268,15 @@ static void test_signals_and_once(void){
 	check(stop_session()==7,"once mode preserves shell exit status");
 }
 
+static void test_window_validation_fail_closed(void){
+	check(start_session(false,true,true)==0,"validation fixture starts a desktop session");
+	session.window_validation_backend=false;
+	errno=0;
+	check(desktop_session_validate_window(&session,0,1,100)<0&&errno==ENOTSUP,
+		"window registration fails closed when the validated window backend is absent");
+	stop_session();
+}
+
 int main(void){
 	test_options();
 	failures+=desktop_session_output_selftest();
@@ -1285,6 +1294,7 @@ int main(void){
 	test_bootmenu_resources();
 	test_restart_limit();
 	test_signals_and_once();
+	test_window_validation_fail_closed();
 	desktop_session_destroy(&session);
 	desktop_session_options_destroy(&options);
 	if(failures){

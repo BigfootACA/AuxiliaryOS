@@ -6,6 +6,7 @@ target-user-desktop-session-core += $(O)/user/desktop-session/multimon.c.o
 
 target-user-desktop-session += $(O)/user/desktop-session/main.c.o
 target-user-desktop-session += $(target-user-desktop-session-core)
+target-user-desktop-session += $(O)/user/libgui.so
 
 $(O)/user/desktop-session.elf: $(target-user-desktop-session)
 
