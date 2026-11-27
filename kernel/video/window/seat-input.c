@@ -160,6 +160,13 @@ static void window_seat_gesture_notice_locked(
 			touch->y_valid?touch->global_y:seat->pointer_y,touch->region
 		);
 	}
+	if(kind==WINDOW_SEAT_GESTURE_RESET&&
+		seat->event_count>=ARRAY_SIZE(seat->events)){
+		/* RESET is a terminal fence; make room for it rather than dropping it. */
+		seat->event_tail=(seat->event_tail+1U)%ARRAY_SIZE(seat->events);
+		seat->event_count--;
+		batch->overflow=true;
+	}
 	(void)window_seat_batch_add(batch,&event);
 }
 
