@@ -28,3 +28,7 @@ target-flags-user-pkgd-launch += -I$(TOPDIR)/include -I$(TOPDIR)/include/stdc -I
 	-DLV_CONF_INCLUDE_SIMPLE -DLV_LVGL_H_INCLUDE_SIMPLE \
 	-fno-lto $(stack-warning-only)
 target-flags-user-pkgd-launch.c.o += $(target-flags-user-pkgd-launch)
+target-flags-user-pkgd-launch.c.o += -DPKGD_TEST
+target-user-pkgd-selftest += $(O)/user/pkgd/launch.c.o \
+	$(O)/user/libgui.so $(O)/user/libguiscript.so $(O)/user/libscript.so \
+	$(O)/user/liblvgl.so

@@ -16,6 +16,9 @@
 #define LAUNCH_MAX (2U*1024U*1024U)
 typedef struct package_script{char*source;size_t length;bool autorun;char id[128];char path[256];}package_script;
 typedef struct package_ui{char*xml;size_t length;aux_lv_script_ui*ui;script engine;bool failed;package_script*scripts;size_t script_count;}package_ui;
+#ifdef PKGD_TEST
+static unsigned package_runtime_cleanup_count;
+#endif
 static int read_package(int root,const char*entry,char**data,size_t*size){
 	struct stat st;int fd;size_t used=0;ssize_t n;char*out;char path[PKGD_PATH_MAX];
 	if(!entry||entry[0]!='/'){errno=EINVAL;return -1;}
@@ -118,6 +121,9 @@ static int convert_layout(const char*source,char**output,size_t*length,package_u
 }
 static void package_runtime_cleanup(package_ui*ui){
 	if(!ui)return;
+#ifdef PKGD_TEST
+	if(ui->ui||ui->engine.engine)package_runtime_cleanup_count++;
+#endif
 	if(ui->ui){
 		aux_lv_script_ui_destroy(ui->ui);
 		ui->ui=NULL;
@@ -128,6 +134,44 @@ static void package_runtime_cleanup(package_ui*ui){
 	}
 	ui->engine=(script){.bus=-1};
 }
+
+static void package_cleanup(void*opaque);
+static void package_build(lv_obj_t*screen,void*opaque);
+
+#ifdef PKGD_TEST
+int pkgd_test_package_rebuild(void){
+	static const char xml[]=
+		"<component><view name=\"root\"><lv_label name=\"label\" "
+		"text=\"package\"/></view></component>";
+	static uint32_t pixels[64U*64U];
+	package_ui ui={0};
+	lv_display_t*display=NULL;
+	lv_obj_t*screen;
+	unsigned before;
+	int result=-1;
+	lv_init();
+	display=lv_display_create(64,64);
+	if(!display)goto done;
+	lv_display_set_color_format(display,LV_COLOR_FORMAT_ARGB8888);
+	lv_display_set_buffers(display,pixels,NULL,sizeof(pixels),
+		LV_DISPLAY_RENDER_MODE_DIRECT);
+	screen=lv_display_get_screen_active(display);
+	ui.xml=strdup(xml);ui.length=strlen(xml);
+	if(!screen||!ui.xml)goto done;
+	before=package_runtime_cleanup_count;
+	package_build(screen,&ui);
+	if(ui.failed||!ui.ui||!ui.engine.engine)goto done;
+	package_build(screen,&ui);
+	if(ui.failed||!ui.ui||!ui.engine.engine||
+		package_runtime_cleanup_count!=before+1U)goto done;
+	result=0;
+done:
+	package_cleanup(&ui);
+	if(display)lv_display_delete(display);
+	lv_deinit();
+	return result;
+}
+#endif
 static void package_cleanup(void*opaque){
 	package_ui*ui=opaque;
 	package_runtime_cleanup(ui);
