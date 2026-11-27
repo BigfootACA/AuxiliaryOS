@@ -85,9 +85,18 @@ int file_get_size64(file*fo,uint64_t*size){
 	size_t narrow;
 	int r;
 	if(unlikely(!fo||!size))RET(EINVAL);
-	if(fo->ops&&fo->ops->get_size64){
-		*size=0;
-		return fo->ops->get_size64(fo,size);
+	if(fo->ops){
+		if(fo->ops->get_size64){
+			*size=0;
+			return fo->ops->get_size64(fo,size);
+		}
+		if(fo->ops->get_size){
+			*size=0;
+			r=fo->ops->get_size(fo,&narrow);
+			if(!r)*size=narrow;
+			return r;
+		}
+		return ENOTSUP;
 	}
 	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
 	if(drv->fs_get_size64){
