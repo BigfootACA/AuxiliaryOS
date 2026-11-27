@@ -140,6 +140,8 @@ struct i2c_mux{
 #endif
 
 #if defined(HAVE_i2c_adapter)
+/* Enumeration errors may leave an owned adapter registered when teardown is
+ * busy; callers retain it and must retry i2c_del_adapter(). */
 extern int i2c_add_adapter(i2c_adapter*adap);
 extern int i2c_del_adapter(i2c_adapter*adap);
 extern int i2c_shutdown_adapter(i2c_adapter*adap);

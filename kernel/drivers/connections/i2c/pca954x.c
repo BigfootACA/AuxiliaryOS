@@ -203,6 +203,8 @@ static int pca954x_probe(i2c_client*client,const i2c_device_id*id){
 	data->last=0;
 	if((r=i2c_mux_init(&data->mux,client->adapter,chip->channels,data,
 		pca954x_select,pca954x_deselect))!=0)goto fail;
+	/* Keep the mux owner attached until every child adapter is gone. */
+	client->data=data;
 	for(channel=0;channel<chip->channels;channel++){
 		of_node*child=pca954x_channel_node(data,channel,&node);
 		if((r=i2c_mux_add_adapter(&data->mux,channel,child))!=0)goto fail_mux;
@@ -212,7 +214,13 @@ static int pca954x_probe(i2c_client*client,const i2c_device_id*id){
 		client->name,client->addr,chip->channels);
 	return 0;
 fail_mux:
-	(void)i2c_mux_del_adapters(&data->mux);
+	if(i2c_mux_del_adapters(&data->mux)!=0){
+		/* Keep the client bound; remove retries while children stay owned. */
+		dev_warn(client->adapter->dev,
+			"mux child teardown deferred: %s",strerror(r));
+		return 0;
+	}
+	client->data=NULL;
 fail:
 	free(data);
 	return r;
@@ -222,7 +230,9 @@ static int pca954x_remove(i2c_client*client){
 	pca954x_data*data=client?client->data:NULL;
 	int r;
 	if(!data)return 0;
-	if((r=i2c_mux_del_adapters(&data->mux))!=0)return r;
+	if((r=i2c_mux_del_adapters(&data->mux))!=0){
+		return r;
+	}
 	client->data=NULL;
 	free(data);
 	return 0;

@@ -410,7 +410,11 @@ int i2c_add_adapter(i2c_adapter*adap){
 		(void)i2c_dev_remove_adapter(adap);
 		return r;
 	}
-	if((r=enumerate_children(adap)))i2c_bus_remove_adapter(adap);
+	if((r=enumerate_children(adap))){
+		/* A busy owner keeps the adapter published for a later retry. */
+		int rollback=i2c_del_adapter(adap);
+		if(rollback)return r;
+	}
 	return r;
 }
 

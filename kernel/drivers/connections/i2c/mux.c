@@ -87,6 +87,12 @@ int i2c_mux_add_adapter(i2c_mux*mux,unsigned channel,of_node*node){
 	adapter->retries=mux->parent->retries;
 	adapter->timeout_ms=mux->parent->timeout_ms;
 	if((r=i2c_add_adapter(adapter))!=0){
+		/* A registered adapter owns its child until teardown succeeds. */
+		if(adapter->registered){
+			mux->adapters[channel]=adapter;
+			mux->created++;
+			return r;
+		}
 		free(child);
 		return r;
 	}
