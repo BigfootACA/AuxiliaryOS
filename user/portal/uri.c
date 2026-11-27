@@ -220,16 +220,16 @@ int portal_uri_finish_task_method(int bus,ipcbus_call*call,const ipcbus_message*
 	if(msg->flags&IPCBUS_MSGF_NOREPLY)return -EINVAL;
 	if(ipcbus_view_type(msg->value)!=IPCBUS_TYPE_MAP||
 		string_field(msg->value,"task",task,sizeof(task),true)<0)return -EINVAL;
+	if(msg->uid)return -EACCES;
 	for(size_t i=0;i<PORTAL_URI_MAX;i++){
 		portal_uri_grant*g=&s->grants[i];
-		if(g->used&&!g->revoked&&(msg->uid==0||g->target_uid==msg->uid)&&
-			!strcmp(g->task,task)){
+		if(g->used&&!g->revoked&&!strcmp(g->task,task)){
 			grant_revoke(g);count++;
 		}
 	}
 	for(size_t i=0;i<PORTAL_URI_MAX;i++){
 		portal_uri_document*d=&s->documents[i];
-		if(d->used&&(msg->uid==0||d->owner_uid==msg->uid)&&!strcmp(d->task,task))
+		if(d->used&&!strcmp(d->task,task))
 			document_clear(d);
 	}
 	return reply_map(call,NULL,0,-1,count,-1);
