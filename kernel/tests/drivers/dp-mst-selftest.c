@@ -1233,7 +1233,7 @@ static int mst_port_selftest(void)
 	static const struct {
 		uint8_t requested, selected;
 		bool unplugged, valid_edid, no_mst_cap, mode_on_second;
-		bool reject_powerdown;
+		bool reject_powerdown, retry_shutdown;
 	} cases[] = {
 		{ .selected = 1, .valid_edid = true },
 		{ .selected = 1, .valid_edid = true, .no_mst_cap = true },
@@ -1241,6 +1241,8 @@ static int mst_port_selftest(void)
 		{ .selected = 2, .valid_edid = true, .mode_on_second = true },
 		{ .selected = 2, .valid_edid = true, .mode_on_second = true,
 		  .reject_powerdown = true },
+		{ .selected = 1, .valid_edid = true, .reject_powerdown = true,
+		  .retry_shutdown = true },
 		{ .requested = 3, .valid_edid = true },
 		{ .requested = 1, .unplugged = true, .valid_edid = true },
 		{ .requested = 2 },
@@ -1258,7 +1260,8 @@ static int mst_port_selftest(void)
 		bool read_edid = cases[i].selected || !cases[i].valid_edid;
 		unsigned int attempts = read_edid;
 
-		if (cases[i].mode_on_second || cases[i].reject_powerdown)
+		if (cases[i].mode_on_second ||
+		    (cases[i].reject_powerdown && !cases[i].retry_shutdown))
 			attempts = 2;
 		unsigned int expected_port = 0;
 		bool selected;
@@ -1304,6 +1307,12 @@ static int mst_port_selftest(void)
 		      fixture->power_downs == attempts - !!cases[i].selected,
 		      "retain selected PHY power or roll back invalid EDID");
 		error = qcom_dp_mst_shutdown(dp);
+		if (cases[i].retry_shutdown) {
+			check(error == EREMOTEIO && fixture->powered_ports &&
+			      dp->mst_powered_ports,
+			      "retain a selected port after a power-down NAK");
+			error = qcom_dp_mst_shutdown(dp);
+		}
 		check(!error && !dp->mst_port_powered && !fixture->enabled &&
 		      !fixture->powered_ports &&
 		      fixture->power_downs >= fixture->power_ups,
