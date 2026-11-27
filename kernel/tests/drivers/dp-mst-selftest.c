@@ -32,6 +32,7 @@ struct mst_fixture {
 	unsigned int table_writes;
 	unsigned int service_timeouts,reply_timeouts,ack_timeouts;
 	bool timeout_powerup_reply;
+	bool powerup_reply_timeout_active;
 	uint8_t sequence;
 	uint8_t local_slots;
 	uint8_t branch_slots;
@@ -149,11 +150,15 @@ static int fixture_reply(struct mst_fixture *fixture)
 			fixture->powered_ports |= BIT(request[1] >> 4);
 			if (fixture->timeout_powerup_reply) {
 				fixture->timeout_powerup_reply = false;
+				fixture->powerup_reply_timeout_active = true;
 				fixture->reply_timeouts = 10000;
 			}
 		} else {
 			fixture->power_downs++;
-			fixture->reply_timeouts = 0;
+			if (fixture->powerup_reply_timeout_active) {
+				fixture->powerup_reply_timeout_active = false;
+				fixture->reply_timeouts = 0;
+			}
 			if (fixture->power_down_naks) {
 				fixture->power_down_naks--;
 				reply[0] |= 0x80;
