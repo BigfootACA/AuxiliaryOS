@@ -174,6 +174,24 @@ void test_display_frame_events(void){
 	display_frame_done(&f->dev,display_frame_now_ns(),EIO);
 	flush_work(&f->display.display.frame_clock->work);
 	check(f->lost==1&&f->state.error==EIO,"consumption error remains observable without a fake frame");
+	uintn_t rollback_flags;
+	rollback_flags=spinlock_lock_irqsave(&f->display.display.frame_clock->lock);
+	f->display.display.frame_clock->state.timestamp_ns=0;
+	f->display.display.frame_clock->state.source=DISPLAY_FRAME_TE;
+	f->display.display.frame_clock->state.error=EIO;
+	f->listener.pending=false;
+	spinlock_unlock_irqrestore(&f->display.display.frame_clock->lock,rollback_flags);
+	display_frame_tick(&f->dev,DISPLAY_FRAME_TE,display_frame_now_ns());
+	flush_work(&f->display.display.frame_clock->work);
+	check(!display_frame_get(&f->dev,&after)&&after.error==0,
+		"a normal TE clears TimingLost after the clock recovers");
+	unsigned recovered_grants=f->grants;
+	check(!display_frame_request(&f->listener,after.generation,23,0),
+		"recovered timing accepts a new frame request");
+	display_frame_tick(&f->dev,DISPLAY_FRAME_TE,display_frame_now_ns());
+	flush_work(&f->display.display.frame_clock->work);
+	check(f->grants==recovered_grants+1&&f->cookie==23,
+		"a recovered clock grants the next pending frame");
 	uintn_t flags=spinlock_lock_irqsave(&f->display.display.frame_clock->lock);
 	f->display.display.frame_clock->state.sequence=UINT64_MAX;
 	spinlock_unlock_irqrestore(&f->display.display.frame_clock->lock,flags);
@@ -181,7 +199,7 @@ void test_display_frame_events(void){
 	flush_work(&f->display.display.frame_clock->work);
 	check(!display_frame_get(&f->dev,&before)&&before.sequence==1&&before.generation!=after.generation,
 		"counter wrap creates a new generation instead of signed sequence comparisons");
-	uintn_t rollback_flags=spinlock_lock_irqsave(&f->display.display.frame_clock->lock);
+	rollback_flags=spinlock_lock_irqsave(&f->display.display.frame_clock->lock);
 	f->display.display.frame_clock->state.timestamp_ns=UINT64_MAX-1;
 	f->display.display.frame_clock->state.source=DISPLAY_FRAME_TE;
 	f->display.display.frame_clock->state.error=0;
@@ -543,22 +561,22 @@ void test_display_frame_bus(void){
 	if(!r&&!status)ipcbus_view_int(ipcbus_view_get(value,"generation"),&generation);
 	r=frame_test_call(conn,path,"RequestFrame",(uint64_t)client,(uint64_t)generation,
 		reply,sizeof(reply),&length,&status);
-	check(!r&&!status,"RequestFrame accepts a demand at the timestamp ceiling");
+	check(!r&&!status,"RequestFrame accepts a demand near the timestamp ceiling");
 	uintn_t ceiling_flags=spinlock_lock_irqsave(&f->display.display.frame_clock->lock);
-	f->display.display.frame_clock->state.timestamp_ns=UINT64_MAX;
+	f->display.display.frame_clock->state.timestamp_ns=UINT64_MAX-1;
+	f->display.display.frame_clock->state.source=DISPLAY_FRAME_TE;
+	f->display.display.frame_clock->state.error=0;
 	spinlock_unlock_irqrestore(&f->display.display.frame_clock->lock,ceiling_flags);
 	display_frame_tick(&f->dev,DISPLAY_FRAME_TE,UINT64_MAX);
 	flush_work(&f->display.display.frame_clock->work);
 	display_frame_state ceiling_state;
-	check(!display_frame_get(&f->dev,&ceiling_state)&&ceiling_state.error==ERANGE,
-		"frame source rollback after UINT64_MAX is rejected");
-	ceiling_flags=spinlock_lock_irqsave(&f->display.display.frame_clock->lock);
-	f->display.display.frame_clock->state.error=0;
-	f->display.display.frame_clock->state.timestamp_ns=UINT64_MAX;
-	f->display.display.frame_clock->state.source=DISPLAY_FRAME_TE;
-	spinlock_unlock_irqrestore(&f->display.display.frame_clock->lock,ceiling_flags);
+	check(!display_frame_get(&f->dev,&ceiling_state)&&!ceiling_state.error&&
+		ceiling_state.timestamp_ns==UINT64_MAX,
+		"frame source reaches the timestamp ceiling without losing timing");
 	count=0;
 	r=selftest_wait_recv(conn,NULL,0,&ent,1,&count);
+	check(!r&&count&&ent.type==IPCBUS_MSG_EVENT,
+		"timestamp ceiling grant reaches the events channel");
 	if(!r&&count&&ent.type==IPCBUS_MSG_EVENT){
 		value=ipcbus_kconn_value(conn,&ent);
 		int64_t target=0;
@@ -568,6 +586,15 @@ void test_display_frame_bus(void){
 		uint32_t release=ent.handle;
 		(void)ipcbus_kconn_recv(conn,&release,1,NULL,0,0,&count);
 	}
+	ceiling_flags=spinlock_lock_irqsave(&f->display.display.frame_clock->lock);
+	f->display.display.frame_clock->state.timestamp_ns=UINT64_MAX;
+	f->display.display.frame_clock->state.source=DISPLAY_FRAME_TE;
+	f->display.display.frame_clock->state.error=0;
+	spinlock_unlock_irqrestore(&f->display.display.frame_clock->lock,ceiling_flags);
+	display_frame_tick(&f->dev,DISPLAY_FRAME_TE,UINT64_MAX);
+	flush_work(&f->display.display.frame_clock->work);
+	check(!display_frame_get(&f->dev,&ceiling_state)&&ceiling_state.error==ERANGE,
+		"frame source rollback after UINT64_MAX is rejected");
 	frame_test_irq_delivery(f,conn);
 out:
 	ipcbus_ksub_destroy(subscription);
