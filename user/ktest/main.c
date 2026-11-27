@@ -4579,6 +4579,17 @@ static void test_wide_offsets(void){
 		low_read=read(fd,&value,1);
 		check(low_read==1&&value==low_marker,
 			"truncating a wide file to SIZE_MAX retains low-page data");
+		check(lseek(fd,huge,SEEK_SET)==huge,
+			"32-bit I/O reaches the wide offset before the bounds check");
+		errno=0;
+		check(write(fd,&marker,1)<0&&errno==EOVERFLOW,
+			"32-bit write rejects an offset above SIZE_MAX");
+		errno=0;
+		check(read(fd,&value,1)<0&&errno==EOVERFLOW,
+			"32-bit read rejects an offset above SIZE_MAX");
+		check(lseek(fd,7,SEEK_SET)==7&&read(fd,&value,1)==1&&
+			value==low_marker,
+			"a rejected wide write does not wrap to a low offset");
 		errno=0;
 		check(ftruncate(fd,-1)<0&&errno==EINVAL,
 			"32-bit ftruncate rejects a negative length");

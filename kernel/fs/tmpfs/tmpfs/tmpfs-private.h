@@ -25,6 +25,7 @@
 #include<kernel/mm/page.h>
 #include<kernel/mm/swap.h>
 #include<kernel/fs/filesystem.h>
+#include<kernel/fs/tmpfs.h>
 #include<kernel/fs/metadata.h>
 #include<kernel/time/timer.h>
 #include<kernel/task/perm.h>

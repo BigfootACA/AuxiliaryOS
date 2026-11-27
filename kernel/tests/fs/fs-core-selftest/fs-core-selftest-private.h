@@ -48,6 +48,7 @@ extern void test_tmpfs_size_limit(void);
 extern void test_tmpfs_large(void);
 extern void test_tmpfs_large_dir(void);
 extern void test_tmpfs_many(void);
+extern void test_tmpfs_wide_offset(void);
 extern void test_zipfs(void);
 #ifdef CONFIG_MODULE_SELFTEST
 extern void test_module_restart(void);

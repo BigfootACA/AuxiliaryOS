@@ -39,6 +39,7 @@ static int fs_self_test(void){
 	test_tmpfs_large();
 	test_tmpfs_many();
 	test_tmpfs_large_dir();
+	test_tmpfs_wide_offset();
 	test_zipfs();
 	test_special_nodes();
 	check(pty_selftest()==0,"Unix98 PTY data flow and hangup semantics");

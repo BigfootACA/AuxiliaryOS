@@ -636,6 +636,13 @@ static int fuse_get_size(file*fo,size_t*out){
 	return r;
 }
 
+static int fuse_get_size64(file*fo,uint64_t*out){
+	fuse_attr attr;
+	int r=fuse_refresh(fo,&attr);
+	if(!r)*out=attr.size;
+	return r;
+}
+
 static int fuse_get_times(file*fo,file_times*out){
 	fuse_attr attr;
 	int r=fuse_refresh(fo,&attr);
@@ -773,7 +780,7 @@ static int fuse_statfs(filesystem*fs,struct statfs*st){
 	.fs_open=fuse_open,.fs_open_file=fuse_open_file,.fs_close=fuse_close,.fs_create=fuse_create,\
 	.fs_remove=fuse_remove,.fs_rename=fuse_rename,.fs_move=fuse_move,\
 	.fs_read=fuse_read,.fs_write=fuse_write,.fs_readdir=fuse_readdir,\
-	.fs_truncate=fuse_truncate,.fs_get_size=fuse_get_size,.fs_get_times=fuse_get_times,\
+	.fs_truncate=fuse_truncate,.fs_get_size=fuse_get_size,.fs_get_size64=fuse_get_size64,.fs_get_times=fuse_get_times,\
 	.fs_get_perm=fuse_get_perm,.fs_set_perm=fuse_set_perm,.fs_permission=fuse_permission,.fs_perm_mutex=fuse_perm_mutex,\
 	.fs_get_metadata=fuse_get_metadata,.fs_set_metadata=fuse_set_metadata,\
 	.fs_readlink=fuse_readlink,.fs_statfs=fuse_statfs,.fs_flush=fuse_flush,.fs_fsync=fuse_sync

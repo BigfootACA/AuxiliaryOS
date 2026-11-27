@@ -2,6 +2,47 @@
 #include "fs-core-selftest-private.h"
 #include <kernel/task/task-api.h>
 #include <kernel/task/signal.h>
+#include <kernel/fs/tmpfs.h>
+
+void test_tmpfs_wide_offset(void){
+	file*mount=NULL,*fo=NULL;
+	size_t narrowed=0,wrote=0;
+	unsigned char value=0;
+	uint64_t wide=UINT64_C(0x100000007);
+	check(tmpfs_offset_to_size(UINT32_MAX,UINT32_MAX,&narrowed)==0&&
+		narrowed==UINT32_MAX,
+		"wide-offset guard accepts the largest simulated 32-bit offset");
+	check(tmpfs_offset_to_size(wide,UINT32_MAX,&narrowed)==EOVERFLOW,
+		"wide-offset guard rejects a simulated 32-bit truncating offset");
+	if(sizeof(size_t)>=sizeof(uint64_t))return;
+	if(file_open(NULL,&mount,"/usr/lib",FILE_READ)!=0){
+		check(false,"wide-offset: open a mount point");
+		return;
+	}
+	if(filesystem_mount(mount,"tmpfs","wide-offset",NULL,NULL)!=0){
+		check(false,"wide-offset: mount tmpfs");
+		file_unref(mount);
+		return;
+	}
+	if(file_open(NULL,&fo,"/usr/lib/wide",FILE_RW|FILE_CREATE)!=0){
+		check(false,"wide-offset: create a file");
+		goto done;
+	}
+	check(file_truncate(fo,wide)==0,"wide-offset: truncate beyond 4 GiB");
+	check(file_get_size64(fo,&wide)==0&&wide==UINT64_C(0x100000007),
+		"wide-offset: retain the 64-bit file size");
+	wide=UINT64_C(0x100000007);
+	check(file_set_pos(fo,wide)==0,"wide-offset: seek to the large position");
+	wrote=0;
+	check(file_write(fo,"x",1,&wrote)==EOVERFLOW&&!wrote,
+		"wide-offset: reject write beyond the native address range");
+	check(file_pread(fo,7,&value,1)==0&&value==0,
+		"wide-offset: rejected write does not wrap to offset seven");
+done:
+	if(fo)file_unref(fo);
+	check(filesystem_umount(mount)==0,"wide-offset: unmount tmpfs");
+	file_unref(mount);
+}
 
 /*
  * A tmpfs file large enough to span several pages, filled with a pattern that

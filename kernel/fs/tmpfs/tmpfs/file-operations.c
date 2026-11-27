@@ -28,8 +28,10 @@ static int tmpfs_read_iter(file*fo,struct iov_iter*iter,off_t*pos){
 	if(unlikely(!fo||!iter))RET(EINVAL);
 	if(unlikely(!sb||!(n=tmpfs_file_node(fo))))RET(EBADF);
 	if(unlikely(n->type!=FILE_NORMAL))RET(EISDIR);
-	if(unlikely(file_io_offset(fo,pos)<0))RET(EINVAL);
-	off=(size_t)file_io_offset(fo,pos);
+	off_t at=file_io_offset(fo,pos);
+	if(unlikely(at<0))RET(EINVAL);
+	if(unlikely(tmpfs_offset_to_size((uint64_t)at,SIZE_MAX,&off)!=0))
+		RET(EOVERFLOW);
 	while(iov_iter_count(iter)){
 		if(signal_pending_fatal(task_current())){r=EINTR;break;}
 		spinlock_lock(&sb->lock);
@@ -67,10 +69,19 @@ static int tmpfs_write_iter(file*fo,struct iov_iter*iter,off_t*pos){
 	if(unlikely(!fo||!iter))RET(EINVAL);
 	if(unlikely(!sb||!(n=tmpfs_file_node(fo))))RET(EBADF);
 	if(unlikely(n->type!=FILE_NORMAL))RET(EISDIR);
-	if(unlikely(file_io_offset(fo,pos)<0))RET(EINVAL);
-	off=(size_t)file_io_offset(fo,pos);
+	off_t at=file_io_offset(fo,pos);
+	if(unlikely(at<0))RET(EINVAL);
+	spinlock_lock(&sb->lock);
+	if(unlikely(tmpfs_offset_to_size((uint64_t)at,SIZE_MAX,&off)!=0)){
+		spinlock_unlock(&sb->lock);
+		RET(EOVERFLOW);
+	}
 	left=iov_iter_count(iter);
-	if(unlikely(left>SIZE_MAX-off||left>(uint64_t)INT64_MAX-off))RET(EFBIG);
+	if(unlikely(left>SIZE_MAX-off||left>(uint64_t)INT64_MAX-off)){
+		spinlock_unlock(&sb->lock);
+		RET(EFBIG);
+	}
+	spinlock_unlock(&sb->lock);
 	while(left>0){
 		if(signal_pending_fatal(task_current())){r=EINTR;break;}
 		chunk=MIN(left,PAGE_SIZE-(off%PAGE_SIZE));
@@ -439,11 +450,16 @@ static int tmpfs_map_common(
 	if(unlikely(off<0))RET(EINVAL);
 	if(unlikely((off%PAGE_SIZE)+len>PAGE_SIZE))RET(ENOTSUP);
 	spinlock_lock(&sb->lock);
-	if(unlikely((size_t)off>=n->size||len>n->size-(size_t)off)){
+	size_t mapped;
+	if(unlikely(tmpfs_offset_to_size((uint64_t)off,SIZE_MAX,&mapped)!=0)){
+		spinlock_unlock(&sb->lock);
+		RET(EOVERFLOW);
+	}
+	if(unlikely(mapped>=n->size||len>n->size-mapped)){
 		spinlock_unlock(&sb->lock);
 		RET(EINVAL);
 	}
-	p=tmpfs_node_page(n,(size_t)off,has_bit(flag,FILE_WRITE));
+	p=tmpfs_node_page(n,mapped,has_bit(flag,FILE_WRITE));
 	if(p&&held){
 		if(unlikely(page_ref_inc(p)<=1)){
 			spinlock_unlock(&sb->lock);
@@ -453,7 +469,7 @@ static int tmpfs_map_common(
 	}
 	spinlock_unlock(&sb->lock);
 	if(unlikely(!p))RET(ENOENT);
-	*addr=(uintptr_t)page_to_virt(p)+((size_t)off%PAGE_SIZE);
+	*addr=(uintptr_t)page_to_virt(p)+(mapped%PAGE_SIZE);
 	return 0;
 }
 

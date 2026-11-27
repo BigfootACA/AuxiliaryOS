@@ -3,7 +3,9 @@
 #ifndef KERNEL_FS_TMPFS_H
 #define KERNEL_FS_TMPFS_H
 
+#include<errno.h>
 #include<stddef.h>
+#include<stdint.h>
 #include<kernel/fs/filesystem.h>
 
 extern int tmpfs_create_anon_file(size_t size,file**out);
@@ -18,5 +20,14 @@ typedef struct tmpfs_device_spec{
 }tmpfs_device_spec;
 extern int tmpfs_replace_devices_atomic(file*root,file*const*files,size_t count,
 	const tmpfs_device_spec*devices,size_t added);
+
+static inline int tmpfs_offset_to_size(
+	uint64_t offset,uint64_t limit,size_t*out
+){
+	if(!out)return EINVAL;
+	if(offset>limit)return EOVERFLOW;
+	*out=(size_t)offset;
+	return 0;
+}
 
 #endif

@@ -831,6 +831,17 @@ static int p9_size(file*fo,size_t*out){
 	return 0;
 }
 
+static int p9_size64(file*fo,uint64_t*out){
+	p9_file*state=fo?fo->userdata:NULL;
+	if(unlikely(!state||!out))RET(EINVAL);
+	if((fo->type==FILE_FOLDER)||(p9_getattr(state)!=0)){
+		*out=fo->type==FILE_FOLDER?0:state->size;
+		return 0;
+	}
+	*out=state->size;
+	return 0;
+}
+
 static int p9_check_pos(file*fo,off_t pos){
 	(void)fo;
 	return pos<0?EINVAL:0;
@@ -912,7 +923,7 @@ static fs_driver p9_driver={
 	.fs_symlink=p9_symlink_file,
 	.fs_readlink=p9_readlink_file,
 	.fs_check_pos=p9_check_pos,
-	.fs_get_size=p9_size,
+	.fs_get_size=p9_size,.fs_get_size64=p9_size64,
 };
 
 REGISTER_FILESYSTEM_DRIVER(p9_driver);
