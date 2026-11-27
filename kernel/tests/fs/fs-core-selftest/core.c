@@ -1971,6 +1971,197 @@ static void test_move_lookup_race(file*d){
 	if(mounted)file_unref(mounted);
 }
 
+typedef struct filesystem_move_review_race{
+	completion entered,release;
+	file*source,*target;
+	int result;
+}filesystem_move_review_race;
+
+static int filesystem_move_review_pause(void*data,size_t descendants){
+	filesystem_move_review_race*race=data;
+	(void)descendants;
+	complete(&race->entered);
+	(void)wait_for_completion(&race->release);
+	return 0;
+}
+
+static int filesystem_move_review_worker(void*data){
+	filesystem_move_review_race*race=data;
+	race->result=filesystem_move(race->source,race->target);
+	return 0;
+}
+
+void test_filesystem_move_review(file*d){
+	filesystem_move_review_race race={0};
+	file*source=NULL,*target=NULL,*child=NULL,*mountpoint=NULL,*view=NULL;
+	file*first=NULL,*other=NULL,*free_target=NULL,*old_target=NULL;
+	file*stale=NULL,*fresh=NULL,*dest=NULL;
+	filesystem*source_fs=NULL,*child_fs=NULL,*first_fs=NULL,*other_fs=NULL;
+	filesystem*lookup_fs=NULL;
+	task*worker=NULL;
+	int code,r;
+	bool started=false,joined=false,released=false;
+	const char*child_path="/usr/lib/flash-move-review-src/child/mnt";
+	const char*new_child_path="/usr/lib/flash-move-review-dst/child/mnt";
+
+	if(file_create(d,&source,"flash-move-review-src",FILE_DIR|FILE_READ,0755)!=0||
+		file_create(d,&target,"flash-move-review-dst",FILE_DIR|FILE_READ,0755)!=0||
+		filesystem_mount(source,"tmpfs","flash-move-review",NULL,&source_fs)!=0||
+		file_create(source,&child,"child",FILE_DIR|FILE_READ,0755)!=0||
+		file_create(child,&mountpoint,"mnt",FILE_DIR|FILE_READ,0755)!=0||
+		filesystem_mount(mountpoint,"tmpfs","flash-move-review-child",NULL,
+		&child_fs)!=0){
+		check(false,"move review: create the mount tree");
+		goto move_done;
+	}
+	completion_init(&race.entered,"filesystem-move-review-entered");
+	completion_init(&race.release,"filesystem-move-review-release");
+	race.source=source,race.target=target;
+	filesystem_set_move_commit_test_hook(filesystem_move_review_pause,&race);
+	worker=task_create_kernel_ex("filesystem-move-review",
+		filesystem_move_review_worker,&race,TASK_PRIORITY_DEFAULT,false);
+	if(!worker||task_start(worker)!=0){
+		if(worker)task_free(worker),worker=NULL;
+		check(false,"move review: start the worker");
+		goto move_release;
+	}
+	started=true;
+	check(wait_for_completion_timeout(&race.entered,1000)==0,
+		"MS_MOVE publishes a lookup retry window before table updates");
+	r=file_open(NULL,&view,child_path,FILE_PATH|FILE_DIR);
+	check(r==EAGAIN&&!view,
+		"a descendant lookup restarts while MS_MOVE is active");
+	if(view)file_unref(view),view=NULL;
+	check(filesystem_lookup_mount_checked(new_child_path,&lookup_fs)==EAGAIN&&
+		!lookup_fs,"the moved target lookup restarts while MS_MOVE is active");
+	if(lookup_fs)filesystem_unref(lookup_fs),lookup_fs=NULL;
+move_release:
+	filesystem_set_move_commit_test_hook(NULL,NULL);
+	if(!released)complete(&race.release),released=true;
+	if(started){
+		joined=task_join(worker,&code)==0&&code==0;
+		worker=NULL;
+	}
+	check(joined&&race.result==0,
+		"MS_MOVE commits after the lookup retry window closes");
+	if(joined&&file_open(NULL,&view,new_child_path,FILE_PATH|FILE_DIR)==0){
+		check(view->fs==child_fs,"MS_MOVE keeps the descendant mount identity");
+		check(filesystem_umount(view)==0,"move review: unmount the descendant");
+		file_unref(view),view=NULL;
+	}else check(false,"move review: resolve the moved descendant");
+	if(joined&&file_open(NULL,&view,"/usr/lib/flash-move-review-dst",
+		FILE_PATH|FILE_DIR)==0){
+		check(filesystem_umount(view)==0,"move review: unmount the moved source");
+		file_unref(view),view=NULL;
+	}else check(false,"move review: resolve the moved source");
+move_done:
+	filesystem_set_move_commit_test_hook(NULL,NULL);
+	if(!released)complete(&race.release);
+	if(worker)task_join(worker,NULL);
+	if(view)file_unref(view);
+	if(mountpoint)file_unref(mountpoint);
+	if(child)file_unref(child);
+	if(target)file_unref(target);
+	if(source)file_unref(source);
+
+	if(file_create(d,&first,"flash-move-review-stale",FILE_DIR|FILE_READ,0755)!=0||
+		file_create(d,&other,"flash-move-review-other",FILE_DIR|FILE_READ,0755)!=0||
+		file_create(d,&free_target,"flash-move-review-free",FILE_DIR|FILE_READ,0755)!=0||
+		file_create(d,&dest,"flash-move-review-dest",FILE_DIR|FILE_READ,0755)!=0||
+		filesystem_mount(first,"tmpfs","flash-move-review-stale",NULL,&first_fs)!=0||
+		filesystem_mount(other,"tmpfs","flash-move-review-other",NULL,&other_fs)!=0){
+		check(false,"move review: create stale source fixtures");
+		goto stale_done;
+	}
+	stale=file_ref(first);
+	check(filesystem_move(first,free_target)==0,
+		"move review: move the first source away from its old path");
+	if(file_open(NULL,&old_target,"/usr/lib/flash-move-review-stale",
+		FILE_PATH|FILE_DIR)==0){
+		check(filesystem_move(other,old_target)==0,
+			"move review: install a different mount at the stale path");
+		file_unref(old_target),old_target=NULL;
+	}else check(false,"move review: resolve the stale source path");
+	check(filesystem_move(stale,dest)==EBUSY,
+		"MS_MOVE rejects a stale source mount identity");
+	if(file_open(NULL,&fresh,"/usr/lib/flash-move-review-stale",
+		FILE_PATH|FILE_DIR)==0){
+		check(filesystem_umount(fresh)==0,
+			"move review: unmount the replacement source mount");
+		file_unref(fresh),fresh=NULL;
+	}
+	if(file_open(NULL,&fresh,"/usr/lib/flash-move-review-free",
+		FILE_PATH|FILE_DIR)==0){
+		check(filesystem_umount(fresh)==0,
+			"move review: unmount the first moved mount");
+		file_unref(fresh),fresh=NULL;
+	}
+stale_done:
+	if(fresh)file_unref(fresh);
+	if(old_target)file_unref(old_target);
+	if(stale)file_unref(stale);
+	if(dest)file_unref(dest);
+	if(free_target)file_unref(free_target);
+	if(other)file_unref(other);
+	if(first)file_unref(first);
+}
+
+typedef struct mount_detach_review{
+	const char*parent_path,*child_path;
+	bool atomic;
+}mount_detach_review;
+
+static void mount_detach_review_hook(void*data){
+	mount_detach_review*test=data;
+	filesystem*fs=NULL;
+	bool parent_clear,child_clear;
+	parent_clear=filesystem_lookup_mount_checked(test->parent_path,&fs)==0&&!fs;
+	if(fs)filesystem_unref(fs),fs=NULL;
+	child_clear=filesystem_lookup_mount_checked(test->child_path,&fs)==0&&!fs;
+	if(fs)filesystem_unref(fs);
+	test->atomic=parent_clear&&child_clear;
+}
+
+void test_mount_detach_review(file*d){
+	static const char parent_path[]="/usr/lib/flash-detach-review";
+	static const char child_path[]="/usr/lib/flash-detach-review/child";
+	file*parent=NULL,*child=NULL,*new_parent=NULL,*view=NULL;
+	filesystem*parent_fs=NULL,*child_fs=NULL;
+	mount_detach_review test={.parent_path=parent_path,.child_path=child_path};
+	int r;
+	if(file_create(d,&parent,"flash-detach-review",FILE_DIR|FILE_READ,0755)!=0||
+		filesystem_mount(parent,"tmpfs","flash-detach-review",NULL,&parent_fs)!=0||
+		file_create(parent,&child,"child",FILE_DIR|FILE_READ,0755)!=0||
+		filesystem_mount(child,"tmpfs","flash-detach-review-child",NULL,&child_fs)!=0){
+		check(false,"detach review: create the mount subtree");
+		goto done;
+	}
+	filesystem_set_umount_detach_test_hook(mount_detach_review_hook,&test);
+	r=filesystem_umount2(parent,MNT_DETACH);
+	filesystem_set_umount_detach_test_hook(NULL,NULL);
+	check(r==0&&test.atomic,
+		"MNT_DETACH removes the selected subtree atomically");
+	if(file_open(NULL,&new_parent,parent_path,FILE_PATH|FILE_DIR)==0&&
+		filesystem_mount(new_parent,"tmpfs","flash-detach-review-new",NULL,
+		&parent_fs)==0){
+		check(filesystem_umount2(parent,MNT_DETACH)==EBUSY,
+			"MNT_DETACH rejects a stale mount handle at a reused path");
+		if(file_open(NULL,&view,parent_path,FILE_PATH|FILE_DIR)==0){
+			check(view->fs==parent_fs,
+				"a stale detach leaves the replacement mount attached");
+			check(filesystem_umount2(view,MNT_DETACH)==0,
+				"detach review: remove the replacement mount");
+			file_unref(view),view=NULL;
+		}else check(false,"detach review: resolve the replacement mount");
+	}else check(false,"detach review: recreate the mount at the old path");
+done:
+	filesystem_set_umount_detach_test_hook(NULL,NULL);
+	if(view)file_unref(view);
+	if(new_parent)file_unref(new_parent);
+	if(child)file_unref(child);
+	if(parent)file_unref(parent);
+}
+
 #if __SIZEOF_POINTER__==4
 typedef Elf32_Ehdr exec_retry_ehdr;
 typedef Elf32_Phdr exec_retry_phdr;
@@ -3375,6 +3566,8 @@ void test_mount(void){
 	test_stale_mount_rename(d);
 	test_umount_rename(d);
 	test_move_lookup_race(d);
+	test_filesystem_move_review(d);
+	test_mount_detach_review(d);
 	test_exec_retry(d);
 	test_unix_restart(d);
 	test_syscall_path_restart(d);

@@ -106,6 +106,10 @@ typedef int(*filesystem_move_commit_test_hook)(void*,size_t);
 extern void filesystem_set_move_commit_test_hook(
 	filesystem_move_commit_test_hook hook,void*context
 );
+typedef void(*filesystem_umount_detach_test_hook)(void*);
+extern void filesystem_set_umount_detach_test_hook(
+	filesystem_umount_detach_test_hook hook,void*context
+);
 /* Test-only normalized view of every mount edge in the current namespace. */
 typedef struct filesystem_mount_tree_snapshot filesystem_mount_tree_snapshot;
 extern filesystem_mount_tree_snapshot*filesystem_mount_tree_snapshot_take(void);

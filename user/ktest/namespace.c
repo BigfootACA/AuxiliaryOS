@@ -1668,8 +1668,11 @@ static void test_mount_flags(void){
 	static const char dst[]="/run/nsflag-dst";
 	static const char file[]="/run/nsflag-src/file";
 	static const char exp[]="/run/nsflag-exp";
+	static const char parent[]="/run/nsflag-parent";
+	static const char child[]="/run/nsflag-parent/child";
 	int fd;
-	if(mkdir(src,0755)||mkdir(dst,0755)||mkdir(exp,0755))goto cleanup_dirs;
+	if(mkdir(src,0755)||mkdir(dst,0755)||mkdir(exp,0755)||
+		mkdir(parent,0755)||mkdir(child,0755))goto cleanup_dirs;
 	if(mount("tmpfs",src,"tmpfs",0,NULL))goto cleanup_dirs;
 	if((fd=open(file,O_CREAT|O_WRONLY,0600))>=0)close(fd);
 	check(mount(NULL,src,NULL,MS_REMOUNT|MS_RDONLY,NULL)==0,
@@ -1692,9 +1695,18 @@ static void test_mount_flags(void){
 	}
 	check(mount("tmpfs",exp,"tmpfs",0,NULL)==0,"mnt: detach mount");
 	check(umount2(exp,MNT_DETACH)==0,"mnt: lazy unmount");
+	if(mount("tmpfs",child,"tmpfs",0,NULL)==0){
+		check(umount2(parent,MNT_DETACH)<0&&errno==EINVAL,
+			"mnt: lazy unmount requires an exact mount point");
+		check(access(child,F_OK)==0,
+			"mnt: rejected lazy unmount keeps a child mount");
+		check(umount(child)==0,"mnt: child mount teardown");
+	}
 	check(umount(src)==0,"mnt: flag source teardown");
 cleanup_dirs:
 	(void)rmdir(exp);
+	(void)rmdir(child);
+	(void)rmdir(parent);
 	(void)rmdir(dst);
 	(void)rmdir(src);
 }
