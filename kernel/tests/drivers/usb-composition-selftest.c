@@ -680,8 +680,13 @@ static dwc3_request*wait_transfer_limited(composition_model*m,dwc3_ep*ep){
 }
 
 static bool finish_transfer(composition_model*m,dwc3_ep*ep,const void*data,size_t actual){
+	uintn_t flags=spinlock_lock_irqsave(&m->controller.lock);
 	dwc3_request*request=ep->active;
-	if(!request||actual>request->request.length)return false;
+	bool complete;
+	if(!request||actual>request->request.length){
+		spinlock_unlock_irqrestore(&m->controller.lock,flags);
+		return false;
+	}
 	if(data){
 		memcpy(request->request.buf,data,actual);
 		dma_sync_single_for_device(m->controller.dma_dev,request->request.dma,request->request.length,DMA_TO_DEVICE);
@@ -695,7 +700,9 @@ static bool finish_transfer(composition_model*m,dwc3_ep*ep,const void*data,size_
 		ep->trbs[i].ctrl&=~DWC3_TRB_CTRL_HWO;
 		remaining-=done;
 	}
-	return !remaining&&model_event(m,(ep->physical<<1)|(DWC3_DEPEVT_XFERCOMPLETE<<6)|(status<<12));
+	complete=!remaining;
+	spinlock_unlock_irqrestore(&m->controller.lock,flags);
+	return complete&&model_event(m,(ep->physical<<1)|(DWC3_DEPEVT_XFERCOMPLETE<<6)|(status<<12));
 }
 
 static void test_bulk_queue(composition_model*m){
@@ -2250,13 +2257,118 @@ static const fastboot_backend wire_backend_ops = {
 	.oem = wire_backend_oem,
 };
 
-static void fastboot_wire_endpoints(composition_model *m, dwc3_ep *in,
-				    dwc3_ep *out, dwc3_request **tx,
-				    dwc3_request **rx)
+static bool fastboot_wire_active(composition_model *m, dwc3_ep *in,
+				 dwc3_ep *out, bool need_read)
 {
 	uintn_t flags = spinlock_lock_irqsave(&m->controller.lock);
-	*tx = in->active;
-	*rx = out->active;
+	bool active = in->active || (!need_read && out->active);
+	spinlock_unlock_irqrestore(&m->controller.lock, flags);
+	return active;
+}
+
+static int fastboot_wire_claim_in(composition_model *m, dwc3_ep *in,
+				  uint8_t *buffer, size_t capacity,
+				  size_t *length, void **token)
+{
+	dwc3_request *request;
+	uintn_t flags = spinlock_lock_irqsave(&m->controller.lock);
+	request = in->active;
+	if (!request) {
+		spinlock_unlock_irqrestore(&m->controller.lock, flags);
+		return 0;
+	}
+	if (in->relay_owner) {
+		spinlock_unlock_irqrestore(&m->controller.lock, flags);
+		return -EBUSY;
+	}
+	if (request->request.length > capacity) {
+		spinlock_unlock_irqrestore(&m->controller.lock, flags);
+		return -E2BIG;
+	}
+	*length = request->request.length;
+	memcpy(buffer, request->request.buf, *length);
+	in->relay_owner = request;
+	in->relay_complete = false;
+	*token = request;
+	spinlock_unlock_irqrestore(&m->controller.lock, flags);
+	return 1;
+}
+
+static int fastboot_wire_claim_out(composition_model *m, dwc3_ep *out,
+				   const uint8_t *data, size_t available,
+				   size_t *length, void **token)
+{
+	dwc3_request *request;
+	uintn_t flags = spinlock_lock_irqsave(&m->controller.lock);
+	request = out->active;
+	if (!request) {
+		spinlock_unlock_irqrestore(&m->controller.lock, flags);
+		return 0;
+	}
+	if (out->relay_owner) {
+		spinlock_unlock_irqrestore(&m->controller.lock, flags);
+		return -EBUSY;
+	}
+	*length = MIN(request->request.length, available);
+	if (!*length) {
+		spinlock_unlock_irqrestore(&m->controller.lock, flags);
+		return -EIO;
+	}
+	memcpy(request->request.buf, data, *length);
+	out->relay_owner = request;
+	out->relay_complete = false;
+	*token = request;
+	spinlock_unlock_irqrestore(&m->controller.lock, flags);
+	return 1;
+}
+
+static bool fastboot_wire_finish(composition_model *m, dwc3_ep *ep,
+				 void *token, size_t actual)
+{
+	dwc3_request *request = token;
+	uintn_t flags = spinlock_lock_irqsave(&m->controller.lock);
+	bool claimed = ep->relay_owner == request && ep->active == request;
+	uint32_t raw = 0;
+	if (!claimed || actual > request->request.length) {
+		spinlock_unlock_irqrestore(&m->controller.lock, flags);
+		return false;
+	}
+	size_t remaining = actual;
+	for (unsigned i = 0; i < request->total_trbs; i++) {
+		size_t length = ep->trbs[i].size & DWC3_TRB_SIZE_MASK;
+		size_t done = MIN(length, remaining);
+		ep->trbs[i].size = (uint32_t)(length - done);
+		ep->trbs[i].ctrl &= ~DWC3_TRB_CTRL_HWO;
+		remaining -= done;
+	}
+	if (remaining) {
+		spinlock_unlock_irqrestore(&m->controller.lock, flags);
+		return false;
+	}
+	raw = (ep->physical << 1) | (DWC3_DEPEVT_XFERCOMPLETE << 6);
+	if (actual < request->request.length)
+		raw |= DWC3_DEPEVT_STATUS_SHORT << 12;
+	ep->relay_complete = true;
+	spinlock_unlock_irqrestore(&m->controller.lock, flags);
+	if (model_event(m, raw))
+		return true;
+	flags = spinlock_lock_irqsave(&m->controller.lock);
+	if (ep->relay_owner == request) {
+		ep->relay_owner = NULL;
+		ep->relay_complete = false;
+	}
+	spinlock_unlock_irqrestore(&m->controller.lock, flags);
+	return false;
+}
+
+static void fastboot_wire_abandon(composition_model *m, dwc3_ep *ep,
+				  void *token)
+{
+	uintn_t flags = spinlock_lock_irqsave(&m->controller.lock);
+	if (ep->relay_owner == token) {
+		ep->relay_owner = NULL;
+		ep->relay_complete = false;
+	}
 	spinlock_unlock_irqrestore(&m->controller.lock, flags);
 }
 
@@ -2268,16 +2380,14 @@ static int fastboot_wire_wait(composition_model *m, file *stream, dwc3_ep *in,
 	wait_queue_entry entries[ARRAY_SIZE(queues)];
 	poll_table table = { .queues = queues, .generations = gen,
 			     .capacity = ARRAY_SIZE(queues) };
-	dwc3_request *tx, *rx;
 	int r;
 
 	poll_wait_ref(&m->wire_ready, &table, NULL, NULL, NULL, false);
 	uint32_t events = file_poll(stream, &table);
-	fastboot_wire_endpoints(m, in, out, &tx, &rx);
 	if ((events & (POLLERR | POLLHUP)) ||
 	    (need_read && (events & POLLIN)) ||
-	    (need_write && (events & POLLOUT)) || tx ||
-	    (!need_read && rx) || table.error)
+	    (need_write && (events & POLLOUT)) ||
+	    fastboot_wire_active(m, in, out, need_read) || table.error)
 		return table.error;
 	r = wait_queue_prepare_many(entries, queues, table.count, 60000, true);
 	if (r)
@@ -2366,13 +2476,14 @@ static int fastboot_wire_run(composition_model *m, file *stream,
 	dwc3_ep *out = dwc3_ep_from_usb(f->endpoints[0]);
 	dwc3_ep *in = dwc3_ep_from_usb(f->endpoints[1]);
 	uint8_t *host = malloc(FASTBOOT_WIRE_FRAME_MAX);
+	uint8_t *reply = malloc(FASTBOOT_WIRE_REPLY_MAX);
 	uint8_t handshake[4];
 	uint8_t header[8];
 	size_t host_length = 0, host_filled = 0, host_offset = 0;
 	bool done_reply = false;
 	int r = 0;
 
-	if (!host) {
+	if (!host || !reply) {
 		r = ENOMEM;
 		goto out;
 	}
@@ -2404,25 +2515,30 @@ static int fastboot_wire_run(composition_model *m, file *stream,
 	log_info("fastboot USB relay handshake reply");
 	stream->flags |= FILE_NONBLOCK;
 	for (;;) {
-		dwc3_request *tx, *rx;
+		size_t length = 0;
+		void *token = NULL;
+		int claimed;
 		bool progress = false;
 		if (wire_stop_requested) {
 			r = ECANCELED;
 			break;
 		}
-		fastboot_wire_endpoints(m, in, out, &tx, &rx);
-		if (tx) {
-			size_t length = tx->request.length;
-			if (length > FASTBOOT_WIRE_REPLY_MAX) {
-				r = E2BIG;
+		claimed = fastboot_wire_claim_in(m, in, reply,
+						 FASTBOOT_WIRE_REPLY_MAX,
+						 &length, &token);
+		if (claimed < 0) {
+			r = -claimed;
+			break;
+		}
+		if (claimed) {
+			r = fastboot_wire_frame_write(stream, reply, length);
+			log_info("fastboot USB relay IN %zu", length);
+			if (r) {
+				fastboot_wire_abandon(m, in, token);
 				break;
 			}
-			r = fastboot_wire_frame_write(stream, tx->request.buf,
-						      length);
-			log_info("fastboot USB relay IN %zu", length);
-			if (r)
-				break;
-			if (!finish_transfer(m, in, NULL, length)) {
+			if (!fastboot_wire_finish(m, in, token, length)) {
+				fastboot_wire_abandon(m, in, token);
 				r = EIO;
 				break;
 			}
@@ -2430,19 +2546,29 @@ static int fastboot_wire_run(composition_model *m, file *stream,
 				done_reply = true;
 			progress = true;
 		}
-		if (rx && host_length && host_filled == host_length) {
-			size_t n = MIN(rx->request.length, host_filled - host_offset);
-			log_info("fastboot USB relay OUT %zu", n);
-			if (!finish_transfer(m, out, host + host_offset, n)) {
-				r = EIO;
+		if (host_length && host_filled == host_length) {
+			claimed = fastboot_wire_claim_out(m, out,
+							 host + host_offset,
+							 host_filled - host_offset,
+							 &length, &token);
+			if (claimed < 0) {
+				r = -claimed;
 				break;
 			}
-			host_offset += n;
-			if (host_offset == host_filled) {
-				host_filled = host_offset = 0;
-				host_length = 0;
+			if (claimed) {
+				log_info("fastboot USB relay OUT %zu", length);
+				if (!fastboot_wire_finish(m, out, token, length)) {
+					fastboot_wire_abandon(m, out, token);
+					r = EIO;
+					break;
+				}
+				host_offset += length;
+				if (host_offset == host_filled) {
+					host_filled = host_offset = 0;
+					host_length = 0;
+				}
+				progress = true;
 			}
-			progress = true;
 		}
 		if (!host_length) {
 			size_t used = 0;
@@ -2503,6 +2629,7 @@ static int fastboot_wire_run(composition_model *m, file *stream,
 		}
 	}
 out:
+	free(reply);
 	free(host);
 	return r;
 }
