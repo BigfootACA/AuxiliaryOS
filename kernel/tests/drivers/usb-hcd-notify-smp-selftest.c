@@ -19,6 +19,8 @@ typedef struct usb_hcd_notify_smp_state{
 	usb_device device;
 	completion release_done;
 	completion unregister_done;
+	completion workers_ready;
+	completion workers_go;
 	task*release_task;
 	task*unregister_task;
 	int unregister_result;
@@ -38,6 +40,8 @@ static void usb_hcd_notify_smp_check(
 
 static int usb_hcd_notify_smp_release(void*arg){
 	usb_hcd_notify_smp_state*test=arg;
+	complete(&test->workers_ready);
+	(void)wait_for_completion(&test->workers_go);
 	usb_hcd_release_device(&test->state.hcd,&test->device);
 	complete(&test->release_done);
 	return 0;
@@ -52,6 +56,8 @@ static int usb_hcd_notify_smp_unregister(void*arg){
 
 static int usb_hcd_notify_smp_notify(void*arg){
 	usb_hcd_notify_smp_state*test=arg;
+	complete(&test->workers_ready);
+	(void)wait_for_completion(&test->workers_go);
 	for(unsigned i=0;i<256;i++)usb_hcd_notify_event(&test->state.hcd,false);
 	return 0;
 }
@@ -71,6 +77,8 @@ static int usb_hcd_notify_smp_selftest(void){
 	test.device.submitters=1;
 	test.release_done=completion_initiator("usb-notify-smp-release");
 	test.unregister_done=completion_initiator("usb-notify-smp-unregister");
+	test.workers_ready=completion_initiator("usb-notify-smp-ready");
+	test.workers_go=completion_initiator("usb-notify-smp-go");
 	numa_cpu_mask(&online);
 	first=cpumask_first(&online);
 	second=first<0?-1:cpumask_next(&online,(unsigned)first);
@@ -116,6 +124,14 @@ static int usb_hcd_notify_smp_selftest(void){
 		&test,notify_task&&!task_bind_cpu(notify_task,second)&&
 		!task_start(notify_task),"start notifications on the second CPU"
 	);
+	if(test.release_task&&notify_task){
+		usb_hcd_notify_smp_check(
+			&test,!wait_for_completion_timeout(&test.workers_ready,1000)&&
+			!wait_for_completion_timeout(&test.workers_ready,1000),
+			"arm both CPU workers before the concurrent trigger"
+		);
+		complete_all(&test.workers_go);
+	}else complete_all(&test.workers_go);
 	if(test.release_task)usb_hcd_notify_smp_check(
 		&test,!wait_for_completion_timeout(&test.release_done,1000),
 		"complete the final release without deadlock"
