@@ -968,13 +968,97 @@ static void test_activity_input_epoch(gui_window_client*client){
 	printf("PASS: accessibility action cookie remains a correlation cookie across activity epochs\n");
 	client->activity=0;
 	client->activity_revision=0;
+static void test_present_completion_boundary(gui_window_client*client){
+	uint64_t frame=0;
+	int result;
+#ifdef WINDOW_FEATURE_EINK
+	struct window_event event;
+	check(gui_window_client_set_output_eink(client,true)==0,
+		"completion boundary enables the output policy");
+#else
+	check(gui_window_client_set_eink(client,true)==0,
+		"completion boundary enables the legacy policy fixture");
+#endif
+	errno=0;
+	result=gui_window_client_present(client,false,700,&frame);
+	check(result<0&&errno==EINPROGRESS,
+		"Present stays pending until the provider reports completion");
+#ifdef WINDOW_FEATURE_EINK
+	check(client->eink_output->state.pending,
+		"the production Present path records an in-flight request");
+	window_fake_events(&test.output,&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_COMMIT_DONE,
+		.cookie=700,.frame=frame,
+	},1);
+	check(gui_window_client_next_event(client,&event)==1&&
+		event.type==WINDOW_EVENT_COMMIT_DONE&&
+		!client->eink_output->state.pending,
+		"provider completion retires the pending Present");
+	gui_window_client_set_output_eink(client,false);
+#else
+	gui_window_client_set_eink(client,false);
+#endif
+}
+
+static void test_output_wide_overlap(gui_window_client*client){
+	gui_window_client peer;
+	gui_window_create_options options={
+		.id=WINDOW_UAPI_ID_AUTO,.width=4,.height=4,
+		.format=WINDOW_FORMAT_ARGB8888,.opacity=255,
+	};
+	gui_rect damage={0,0,1,1};
+	uint64_t frame=0;
+	#ifdef WINDOW_FEATURE_EINK
+	struct window_event event;
+	#endif
+	gui_window_client_init(&peer);
+	check(gui_window_client_set_ops(&peer,&window_fake_ops,&test.output)==0&&
+		gui_window_client_open(&peer,0)==0&&
+		gui_window_client_create(&peer,&options,NULL)==0&&
+		gui_window_client_map(&peer)==0,
+		"output overlap fixture opens a second window");
+#ifdef WINDOW_FEATURE_EINK
+	check(gui_window_client_set_output_eink(client,true)==0&&
+		gui_window_client_set_output_eink(&peer,true)==0,
+		"both windows bind the shared output policy");
+	gui_window_client_eink_retire(client);
+#else
+	check(gui_window_client_set_eink(client,true)==0&&
+		gui_window_client_set_eink(&peer,true)==0,
+		"both windows bind the legacy policy fixture");
+#endif
+	check(gui_window_client_damage(client,&damage,710)==0,
+		"the first output window queues damage");
+	errno=0;
+	check(gui_window_client_present(client,false,711,&frame)<0&&errno==EINPROGRESS,
+		"the first output window has an in-flight Present");
+	errno=0;
+	check(gui_window_client_damage(&peer,&damage,712)<0&&errno==EBUSY,
+		"a second window cannot overlap the output Present");
+#ifdef WINDOW_FEATURE_EINK
+	window_fake_events(&test.output,&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_COMMIT_DONE,
+		.cookie=711,.frame=frame,
+	},1);
+	(void)gui_window_client_next_event(client,&event);
+	gui_window_client_eink_cancel(client);
+	gui_window_client_set_output_eink(&peer,false);
+#else
+	gui_window_client_set_eink(&peer,false);
+	gui_window_client_set_eink(client,false);
+#endif
+	check(gui_window_client_close(&peer)==0,"output overlap fixture closes its peer");
+	test.output.listener=client;
+	test.output.primary_listener=client;
 }
 
 static void test_destroy_close(gui_window_client*client){
+	unsigned closes=test.output.closes;
 	check(gui_window_client_destroy(client)==0&&!client->created&&!client->mapping&&
 		test.output.destroys==1&&client->buffer.fd<0,"destroy lets the window and its buffer go");
-	check(gui_window_client_close(client)==0&&!gui_window_client_is_open(client)&&test.output.closes==1&&
-		!test.output.listener,"close closes the client and stops its events");
+	check(gui_window_client_close(client)==0&&!gui_window_client_is_open(client)&&
+		test.output.closes==closes+1&&!test.output.listener,
+		"close closes the client and stops its events");
 }
 
 static void test_external_destroy(void){
@@ -1105,6 +1189,8 @@ int main(int argc,char**argv){
 	test_resize(&client);
 	test_controls(&client);
 	test_eink_present_lifecycle(&client);
+	test_present_completion_boundary(&client);
+	test_output_wide_overlap(&client);
 	test_external_resize_after_map(&client);
 	test_desktops(&client);
 	test_clipboard(&client);
