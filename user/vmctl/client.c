@@ -587,6 +587,10 @@ static int vmctl_wait_control(struct vmctl_context *context,
 			} else if (error)
 				break;
 		}
+		if (!strcmp(vm.state, target)) {
+			reached = true;
+			break;
+		}
 		if (now >= snapshot_due) {
 			error = vmctl_wait_status(context, deadline, vm_path, &vm);
 			if (error)
