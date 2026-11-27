@@ -419,6 +419,10 @@ struct vmctl_wait_state {
 	bool resync;
 	bool hangup;
 	bool malformed;
+	bool identity_bad;
+	uint64_t epoch;
+	uint64_t instance;
+	uint64_t min_revision;
 	char state[24];
 };
 
@@ -429,6 +433,24 @@ static uint64_t vmctl_now_ms(void)
 	if (clock_gettime(CLOCK_MONOTONIC, &now) < 0)
 		return 0;
 	return (uint64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+static int vmctl_status_identity(ipcbus_view value,
+					 const struct vmctl_wait_state *wait)
+{
+	int64_t epoch, instance, revision;
+
+	if (ipcbus_view_type(value) != IPCBUS_TYPE_MAP ||
+	    !ipcbus_view_int(ipcbus_view_get(value, "epoch"), &epoch) ||
+	    !ipcbus_view_int(ipcbus_view_get(value, "instance"), &instance) ||
+	    !ipcbus_view_int(ipcbus_view_get(value, "revision"), &revision) ||
+	    epoch < 1 || instance < 1 || revision < 1)
+		return EPROTO;
+	if ((uint64_t)epoch != wait->epoch ||
+	    (uint64_t)instance != wait->instance ||
+	    (uint64_t)revision < wait->min_revision)
+		return ESTALE;
+	return 0;
 }
 
 static void vmctl_wait_event(int bus, int subscription,
@@ -456,6 +478,18 @@ static void vmctl_wait_event(int bus, int subscription,
 	if (message->type != IPCBUS_MSG_CHANGED)
 		return;
 	value = message->value;
+	{
+		int identity_error = vmctl_status_identity(value, wait);
+
+		if (identity_error == ESTALE) {
+			wait->identity_bad = true;
+			return;
+		}
+		if (identity_error) {
+			wait->malformed = true;
+			return;
+		}
+	}
 	if (ipcbus_view_type(value) != IPCBUS_TYPE_MAP) {
 		wait->malformed = true;
 		return;
@@ -497,10 +531,9 @@ static int vmctl_wait_status(struct vmctl_context *context, uint64_t deadline,
 	error = read_value_until(context, deadline, path, "Status", &result);
 	if (error)
 		return error;
-	if (ipcbus_view_type(result.value) != IPCBUS_TYPE_MAP) {
-		error = EPROTO;
+	error = vmctl_status_identity(result.value, wait);
+	if (error)
 		goto out;
-	}
 	state = ipcbus_view_string(ipcbus_view_get(result.value, "state"),
 					   NULL);
 	if (!state) {
@@ -529,13 +562,21 @@ out:
 
 static int vmctl_wait_control(struct vmctl_context *context,
 				      const char *vm_path, const char *operation_path,
-				      const char *target, uint64_t deadline)
+				      const char *target, uint64_t deadline,
+				      uint64_t epoch, uint64_t instance,
+				      uint64_t revision, uint64_t operation_instance)
 {
 	struct vmctl_wait_state vm = { 0 }, operation = { .operation = true };
 	int vm_watch, operation_watch;
 	int error = 0;
 	uint64_t snapshot_due = 0;
 	bool reached = false;
+
+	vm.epoch = operation.epoch = epoch;
+	vm.instance = instance;
+	vm.min_revision = revision;
+	operation.instance = operation_instance;
+	operation.min_revision = 1;
 
 	vm_watch = ipcbus_watch_property(context->bus, vm_path, "Status",
 					vmctl_wait_event, &vm);
@@ -559,6 +600,10 @@ static int vmctl_wait_control(struct vmctl_context *context,
 		now = vmctl_now_ms();
 		if (vm.gone)
 			break;
+		if (vm.identity_bad || operation.identity_bad) {
+			error = ESTALE;
+			break;
+		}
 		if (vm.failed || operation.failed)
 			break;
 		if (vm.malformed || operation.malformed) {
@@ -860,9 +905,10 @@ static int control_command(struct vmctl_context *context, const char *method,
 {
 	char path[256], request[65];
 	uint64_t instance, epoch;
-	int64_t revision;
+	int64_t revision, status_epoch, status_instance;
 	uint64_t timeout = context->timeout_ms;
 	uint64_t command_start = vmctl_now_ms(), deadline;
+	int64_t operation_instance;
 	ipcbus_result status, result;
 	ipcbus_value *arguments;
 	int error;
@@ -894,10 +940,19 @@ static int control_command(struct vmctl_context *context, const char *method,
 		return vmctl_error_result("read VM Status", error);
 	}
 	if (!ipcbus_view_int(ipcbus_view_get(status.value, "revision"),
-				     &revision) || revision < 1) {
+				     &revision) || revision < 1 ||
+	    !ipcbus_view_int(ipcbus_view_get(status.value, "epoch"),
+				     &status_epoch) || status_epoch < 1 ||
+	    !ipcbus_view_int(ipcbus_view_get(status.value, "instance"),
+				     &status_instance) || status_instance < 1) {
 		ipcbus_result_release(context->bus, &status);
 		return vmctl_report_result("VM Status: malformed reply",
 						VMCTL_EXIT_INTERNAL);
+	}
+	if ((uint64_t)status_epoch != epoch ||
+	    (uint64_t)status_instance != instance) {
+		ipcbus_result_release(context->bus, &status);
+		return vmctl_report_result("VM Status identity", VMCTL_EXIT_GONE);
 	}
 	ipcbus_result_release(context->bus, &status);
 	error = request_name(request, sizeof(request));
@@ -933,13 +988,17 @@ static int control_command(struct vmctl_context *context, const char *method,
 		const char *operation = ipcbus_view_string(ipcbus_view_get(
 									result.value, "operation"), NULL);
 		int wait_error;
-
-		if (!operation)
+		if (!operation ||
+		    !ipcbus_view_int(ipcbus_view_get(result.value, "instance"),
+					     &operation_instance) || operation_instance < 1)
 			wait_error = VMCTL_EXIT_INTERNAL;
 		else
 			wait_error = vmctl_wait_control(context, path, operation,
 							!strcmp(method, "Start") ?
-								"running" : "stopped", deadline);
+								"running" : "stopped", deadline,
+							epoch, instance, (uint64_t)revision,
+							(uint64_t)operation_instance);
+
 		if (wait_error) {
 			ipcbus_result_release(context->bus, &result);
 			return vmctl_report_result(method, wait_error);
