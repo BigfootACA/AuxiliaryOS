@@ -930,7 +930,8 @@ verify_fixture_image(){
 }
 
 prepare_fixture_image(){
-	local kind="$1" external="${2:-}" image keyfile checksum key stored script tmp
+	local kind="$1" external="${2:-}" image keyfile checksum key stored
+	local script tmp external_digest external_key
 	case "$kind" in
 		ext)
 		image="$EXT_PRISTINE"
@@ -949,51 +950,69 @@ prepare_fixture_image(){
 	checksum="$image.sha256"
 	key=$(fixture_image_key "$kind")||return
 	if [ "${PREBUILT_TEST_IMAGES:-0}" = 1 ];then
-		if [ -s "$keyfile" ]&&IFS= read -r stored <"$keyfile"&&
-			[ "$stored" = "$key" ]&&verify_fixture_image "$image" "$checksum";then
-			say "  ok   prebuilt $kind regression image (key $key)"
-			return 0
-		fi
 		if [ -n "$external" ];then
 			if ! verify_fixture_image "$external" "$external.sha256";then
 				echo "FAIL: source fixture image checksum: $external"
 				return 1
 			fi
+			read -r external_digest _ <"$external.sha256"
+			external_key="$key-$external_digest"
+			image="$TEST_IMAGE_DIR/$kind-regression.img.external-$external_digest"
+			keyfile="$image.key"
+			checksum="$image.sha256"
 			mkdir -p "$TEST_IMAGE_DIR"
-			cp --reflink=auto "$external" "$image"||{
-				echo "FAIL: stage prebuilt $kind regression image"
-				return 1
-			}
-			(cd "$(dirname "$image")"&&
-				sha256sum "$(basename "$image")" >"$(basename "$image").sha256")
-			printf '%s\n' "$key" >"$keyfile"
+			if [ ! -s "$image" ]||[ ! -s "$keyfile" ]||
+				! IFS= read -r stored <"$keyfile"||
+				[ "$stored" != "$external_key" ]||
+				! verify_fixture_image "$image" "$checksum";then
+				rm -f -- "$image" "$checksum" "$keyfile"
+				if ! cp --reflink=auto "$external" "$image";then
+					echo "FAIL: stage prebuilt $kind regression disk"
+					return 1
+				fi
+				(cd "$(dirname "$image")"&&
+					sha256sum "$(basename "$image")" >"$(basename "$image").sha256")
+				printf '%s\n' "$external_key" >"$keyfile"
+			fi
+			[ "$kind" != rofs ]||ROFS_SOURCE="$image"
+			return 0
 		fi
-		if ! verify_fixture_image "$image" "$checksum";then
-			echo "FAIL: missing, stale, or invalid prebuilt $kind regression image"
-			return 1
+		if [ -s "$keyfile" ]&&IFS= read -r stored <"$keyfile"&&
+			[ "$stored" = "$key" ]&&verify_fixture_image "$image" "$checksum";then
+			say "  ok   prebuilt $kind regression image (key $key)"
+			return 0
 		fi
-		say "  ok   staged prebuilt $kind regression image (key $key)"
-		return 0
-	fi
-	if [ -s "$keyfile" ]&&IFS= read -r stored <"$keyfile"&&
-		[ "$stored" = "$key" ]&&verify_fixture_image "$image" "$checksum";then
-		say "  ok   cached $kind regression image (key $key)"
-		return 0
+		echo "FAIL: missing, stale, or invalid prebuilt $kind regression image"
+		return 1
 	fi
 	if [ -n "$external" ];then
 		if ! verify_fixture_image "$external" "$external.sha256";then
 			echo "FAIL: source fixture image checksum: $external"
 			return 1
 		fi
+		read -r external_digest _ <"$external.sha256"
+		external_key="$key-$external_digest"
+		image="$TEST_IMAGE_DIR/$kind-regression.img.external-$external_digest"
+		keyfile="$image.key"
+		checksum="$image.sha256"
 		mkdir -p "$TEST_IMAGE_DIR"
-		rm -f -- "$image" "$checksum"
-		if ! cp --reflink=auto "$external" "$image";then
-			echo "FAIL: stage $kind regression image"
-			return 1
+		if [ ! -s "$image" ]||[ ! -s "$keyfile" ]||
+			! IFS= read -r stored <"$keyfile"||[ "$stored" != "$external_key" ];then
+			rm -f -- "$image" "$checksum" "$keyfile"
+			if ! cp --reflink=auto "$external" "$image";then
+				echo "FAIL: stage $kind regression image"
+				return 1
+			fi
+			(cd "$(dirname "$image")"&&
+				sha256sum "$(basename "$image")" >"$(basename "$image").sha256")
+			printf '%s\n' "$external_key" >"$keyfile"
 		fi
-		(cd "$(dirname "$image")"&&
-			sha256sum "$(basename "$image")" >"$(basename "$image").sha256")
-		printf '%s\n' "$key" >"$keyfile"
+		[ "$kind" != rofs ]||ROFS_SOURCE="$image"
+		return 0
+	fi
+	if [ -s "$keyfile" ]&&IFS= read -r stored <"$keyfile"&&
+		[ "$stored" = "$key" ]&&verify_fixture_image "$image" "$checksum";then
+		say "  ok   cached $kind regression image (key $key)"
 		return 0
 	fi
 
@@ -1087,6 +1106,7 @@ USB_DISK="$LOGDIR/usb-storage.img"
 TEST_IMAGE_DIR="$BUILD_DIR/test-images"
 EXT_PRISTINE="$TEST_IMAGE_DIR/ext-regression.img"
 ROFS_PRISTINE="$TEST_IMAGE_DIR/rofs-regression.img"
+ROFS_SOURCE="$ROFS_PRISTINE"
 
 # ---------------------------------------------------------------- device tree
 #
@@ -1414,7 +1434,7 @@ run_case(){
 	if [ "$name" = all-kernel-smp1 ];then
 		rofs_disk="$LOGDIR/$name.rofs.img"
 		ext_disk="$LOGDIR/$name.ext.img"
-		if ! copy_fixture_image "$ROFS_PRISTINE" "$ROFS_PRISTINE.sha256" "$rofs_disk" \
+		if ! copy_fixture_image "$ROFS_SOURCE" "$ROFS_SOURCE.sha256" "$rofs_disk" \
 			"$LOGDIR/$name-image.log"||
 		   ! copy_fixture_image "$EXT_PRISTINE" "$EXT_PRISTINE.sha256" "$ext_disk" \
 			"$LOGDIR/$name-image.log";then
@@ -2572,7 +2592,7 @@ if group_selected usb;then
 fi
 if group_selected rofs||group_runs_case all-smp1||group_runs_case all-kernel-smp1;then
 	if ! prepare_fixture_image rofs "${ROFS_TEST_DISK:-}"||
-		! copy_fixture_image "$ROFS_PRISTINE" "$ROFS_PRISTINE.sha256" \
+		! copy_fixture_image "$ROFS_SOURCE" "$ROFS_SOURCE.sha256" \
 			"$ROFS_DISK" "$LOGDIR/rofs-image.log";then
 		echo "FAIL: prepare read-only filesystem regression disk"
 		exit 1
