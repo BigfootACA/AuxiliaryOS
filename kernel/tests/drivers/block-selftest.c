@@ -512,6 +512,135 @@ static const block_device_operations block_test_probe_ops={
 	.submit=block_test_probe_submit,
 };
 
+typedef struct block_raw_io_test{
+	gendisk disk;
+	request_queue queue;
+	uint8_t*data;
+	size_t bytes,reads,writes,read_bytes,write_bytes;
+	size_t read_sizes[16],write_sizes[16];
+}block_raw_io_test;
+
+static int block_test_raw_io_submit(gendisk*disk,bio*b){
+	block_raw_io_test*test=disk?disk->private:NULL;
+	uint64_t offset;
+	size_t done=0;
+	if(!test||!b)return EINVAL;
+	if(b->op!=BIO_READ&&b->op!=BIO_WRITE)return EINVAL;
+	offset=b->sector*BLOCK_SECTOR_SIZE;
+	if(offset>test->bytes||b->bytes>test->bytes-(size_t)offset)return EIO;
+	if(b->op==BIO_READ){
+		test->reads++,test->read_bytes+=b->bytes;
+		if(test->reads<=sizeof(test->read_sizes)/sizeof(*test->read_sizes))
+			test->read_sizes[test->reads-1]=b->bytes;
+		for(size_t i=0;i<b->vec_count;i++){
+			memcpy(b->vecs[i].data,test->data+(size_t)offset+done,b->vecs[i].len);
+			done+=b->vecs[i].len;
+		}
+	}else{
+		test->writes++,test->write_bytes+=b->bytes;
+		if(test->writes<=sizeof(test->write_sizes)/sizeof(*test->write_sizes))
+			test->write_sizes[test->writes-1]=b->bytes;
+		for(size_t i=0;i<b->vec_count;i++){
+			memcpy(test->data+(size_t)offset+done,b->vecs[i].data,b->vecs[i].len);
+			done+=b->vecs[i].len;
+		}
+	}
+	bio_endio(b,0);
+	return 0;
+}
+
+static const block_device_operations block_test_raw_io_ops={
+	.submit=block_test_raw_io_submit,
+};
+
+static void block_test_raw_io_reset(block_raw_io_test*test){
+	test->reads=test->writes=test->read_bytes=test->write_bytes=0;
+	memzero(test->read_sizes,sizeof(test->read_sizes));
+	memzero(test->write_sizes,sizeof(test->write_sizes));
+}
+
+static bool block_test_raw_io_sizes(const size_t*sizes,size_t count,size_t bytes){
+	for(size_t i=0;i<count;i++)if(sizes[i]!=bytes)return false;
+	return true;
+}
+
+static void block_test_raw_io(void){
+	enum{BLOCKS=8192,SEGMENT_BYTES=128U*1024U,SOURCE_BYTES=1024U*1024U};
+	block_raw_io_test*test=calloc(1,sizeof(*test));
+	uint8_t*expected=NULL,*source=NULL;
+	file*handle=NULL;
+	size_t bytes=BLOCKS*BLOCK_SECTOR_SIZE,done;
+	if(!test){
+		check(false,"allocate raw I/O boundary fixture");
+		return;
+	}
+	test->bytes=bytes;
+	test->data=malloc(bytes);
+	expected=malloc(bytes);
+	source=malloc(SOURCE_BYTES);
+	if(!test->data||!expected||!source){
+		check(false,"allocate raw I/O boundary buffers");
+		goto out;
+	}
+	for(size_t i=0;i<bytes;i++)
+		test->data[i]=expected[i]=(uint8_t)(i*37U+11U);
+	memset(source,0x5a,SOURCE_BYTES);
+	blk_queue_init(&test->queue);
+	test->disk.max_raw_io_bytes=SEGMENT_BYTES;
+	test->disk.queue=&test->queue;
+	test->disk.ops=&block_test_raw_io_ops;
+	test->disk.private=test;
+	test->disk.capacity=BLOCKS;
+	test->disk.logical_block_size=BLOCK_SECTOR_SIZE;
+	test->disk.no_partition_scan=true;
+	test->disk.dev=makedev(243,32);
+	strlcpy(test->disk.name,"raw-io-segments",sizeof(test->disk.name));
+	if(add_disk(&test->disk)){
+		check(false,"publish the raw I/O boundary disk");
+		goto out;
+	}
+	blk_disk_probe_stop(&test->disk);
+	if(file_open(NULL,&handle,"/dev/raw-io-segments",FILE_RW)){
+		check(false,"open the raw I/O boundary disk");
+		goto out;
+	}
+	block_test_raw_io_reset(test);
+	check(!file_write_at(handle,1000,source,1000,&done)&&done==1000,
+		"write an unaligned raw range across two logical sectors");
+	memcpy(expected+1000,source,1000);
+	check(test->reads==2&&test->writes==3&&test->read_bytes==1024U&&
+		test->write_bytes==1536U&&block_test_raw_io_sizes(test->read_sizes,2,512U)&&
+		block_test_raw_io_sizes(test->write_sizes,3,512U),
+		"unaligned raw I/O reads only the two edge sectors");
+	check(!memcmp(test->data,expected,bytes),
+		"unaligned raw I/O preserves bytes outside the requested range");
+	block_test_raw_io_reset(test);
+	check(!file_write_at(handle,64U*1024U,source,256U*1024U,&done)&&
+		done==256U*1024U,"write raw data across a segment boundary");
+	memcpy(expected+64U*1024U,source,256U*1024U);
+	check(test->reads==0&&test->writes==2&&test->write_bytes==256U*1024U&&
+		block_test_raw_io_sizes(test->write_sizes,2,SEGMENT_BYTES),
+		"segment-crossing raw I/O splits at the queue segment budget");
+	check(!memcmp(test->data,expected,bytes),
+		"segment-crossing raw I/O preserves every byte");
+	block_test_raw_io_reset(test);
+	check(!file_write_at(handle,SOURCE_BYTES,source,SOURCE_BYTES,&done)&&
+		done==SOURCE_BYTES,"write raw data larger than the segment budget");
+	memcpy(expected+SOURCE_BYTES,source,SOURCE_BYTES);
+	check(test->reads==0&&test->writes==8&&test->write_bytes==SOURCE_BYTES&&
+		block_test_raw_io_sizes(test->write_sizes,8,SEGMENT_BYTES),
+		"raw I/O exceeding the segment budget stays queue-sized");
+	check(!memcmp(test->data,expected,bytes),
+		"oversized raw I/O preserves data across every queue request");
+out:
+	if(handle)file_unref(handle);
+	if(test->disk.registry_registered)del_disk(&test->disk);
+	free(source);
+	free(expected);
+	free(test->data);
+	free(test);
+}
+
 static int block_test_probe_remove(void*data){
 	block_probe_test*test=data;
 	test->removed=del_disk(&test->disk);
@@ -1555,6 +1684,7 @@ static void block_selftest(void){
 	block_test_fat_generation();
 	block_test_media_sequence();
 	block_test_links();
+	block_test_raw_io();
 	log_info("=== block self test: %"FMT_S" passed, %"FMT_S" failed ===",passed,failed);
 }
 
