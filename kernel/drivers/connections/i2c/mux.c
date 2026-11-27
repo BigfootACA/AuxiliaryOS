@@ -13,6 +13,14 @@
 #include<kernel/core/driver.h>
 #include<kernel/connections/i2c.h>
 
+#ifdef CONFIG_FULL_SELFTEST
+static int mux_test_fail_after=-1;
+
+void i2c_mux_test_fail_after(int adapters){
+	mux_test_fail_after=adapters;
+}
+#endif
+
 typedef struct i2c_mux_child i2c_mux_child;
 
 struct i2c_mux_child{
@@ -71,6 +79,10 @@ int i2c_mux_add_adapter(i2c_mux*mux,unsigned channel,of_node*node){
 	i2c_adapter*adapter;
 	int r;
 	if(unlikely(!mux||channel>=mux->channels||mux->adapters[channel]))RET(EINVAL);
+#ifdef CONFIG_FULL_SELFTEST
+	if(mux_test_fail_after==0)RET(ENOMEM);
+	if(mux_test_fail_after>0)mux_test_fail_after--;
+#endif
 	if(unlikely(!(child=zalloc(sizeof(*child)))))RET(ENOMEM);
 	child->mux=mux;
 	child->channel=channel;
