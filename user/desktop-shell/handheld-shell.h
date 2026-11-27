@@ -31,6 +31,8 @@ typedef enum desktop_shell_handheld_action{
 	DESKTOP_SHELL_HANDHELD_ACTION_STICK_LEFT,
 	DESKTOP_SHELL_HANDHELD_ACTION_STICK_RIGHT,
 	DESKTOP_SHELL_HANDHELD_ACTION_ANALOG,
+	DESKTOP_SHELL_HANDHELD_ACTION_VOLUME_DOWN,
+	DESKTOP_SHELL_HANDHELD_ACTION_VOLUME_UP,
 }desktop_shell_handheld_action;
 
 typedef enum desktop_shell_handheld_profile{

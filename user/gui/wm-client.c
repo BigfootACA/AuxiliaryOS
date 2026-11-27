@@ -333,6 +333,37 @@ int gui_wm_client_send_input(
 	return wm_call(path,"SendInput",&writer,NULL,WM_CLIENT_TIMEOUT_MS);
 }
 
+int gui_wm_client_handheld_checkpoint(
+	const char*path,uint32_t window_id,uint32_t generation,const char*phase,
+	uint64_t*revision
+){
+	ipcbus_writer writer;
+	ipcbus_result result={0};
+	ipcbus_view value;
+	int64_t number;
+	bool accepted,ack;
+	if(!window_id||!generation||!phase||!*phase){errno=EINVAL;return -1;}
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"id");ipcbus_write_int(&writer,window_id);
+	ipcbus_write_key(&writer,"generation");ipcbus_write_int(&writer,generation);
+	ipcbus_write_key(&writer,"phase");ipcbus_write_string(&writer,phase);
+	ipcbus_write_map_end(&writer);
+	if(wm_call(path,"HandheldCheckpoint",&writer,&result,WM_CLIENT_TIMEOUT_MS)<0)return -1;
+	value=result.value;
+	if(!ipcbus_view_bool(ipcbus_view_get(value,"accepted"),&accepted)||
+		!ipcbus_view_bool(ipcbus_view_get(value,"ack"),&ack)||
+		!ipcbus_view_int(ipcbus_view_get(value,"revision"),&number)||
+		!accepted||!ack||number<0){
+		ipcbus_result_release(gui_bus_current(),&result);
+		errno=EPROTO;
+		return -1;
+	}
+	if(revision)*revision=(uint64_t)number;
+	ipcbus_result_release(gui_bus_current(),&result);
+	return 0;
+}
+
 int gui_wm_client_ime_status(const char*path,gui_wm_ime_status*status){
 	ipcbus_result result={0};
 	int64_t id;

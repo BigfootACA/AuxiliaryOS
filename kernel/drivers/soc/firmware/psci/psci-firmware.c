@@ -8,15 +8,45 @@ static void psci_reboot(kern_reboot_notify_data*d){
 	psci_ctx*ctx=d->data;
 	const char*type=NULL;
 	psci_ret(*method)(psci_ctx *psci)=NULL;
+	if(d->mode==REBOOT_SUSPEND&&!ctx->feat_sys_suspend){
+		kern_reboot_suspend_result(ENOTSUP);
+		return;
+	}
 	if(ctx->real_version>=PSCI_VERSION(1,1))switch(d->mode){
 		case REBOOT_REBOOT_WARM:method=psci_sys_warm_reset;type="warm reboot";break;
 		case REBOOT_REBOOT_COLD:method=psci_sys_cold_reset;type="cold reboot";break;
 		case REBOOT_POWER_OFF:method=psci_sys_power_off;type="power off";break;
+		case REBOOT_SUSPEND:
+			if(ctx->feat_sys_suspend){
+				psci_ret ret;
+				dev_debug(ctx->dev,"send psci system suspend request...");
+				ret=psci_sys_suspend(ctx,NULL,0);
+				if(ret!=PSCI_RET_SUCCESS){
+					kern_reboot_suspend_result(psci_ret_to_errno(ret,ENOTSUP));
+					dev_warn(ctx->dev,"psci system suspend failed");
+				}
+				return;
+			}
+			kern_reboot_suspend_result(ENOTSUP);
+		break;
 		default:break;
 	}else if(ctx->real_version>=PSCI_VERSION(0,2))switch(d->mode){
 		case REBOOT_REBOOT_WARM:method=psci_sys_cold_reset;type="reboot";break;
 		case REBOOT_REBOOT_COLD:method=psci_sys_cold_reset;type="reboot";break;
 		case REBOOT_POWER_OFF:method=psci_sys_power_off;type="power off";break;
+		case REBOOT_SUSPEND:
+			if(ctx->feat_sys_suspend){
+				psci_ret ret;
+				dev_debug(ctx->dev,"send psci system suspend request...");
+				ret=psci_sys_suspend(ctx,NULL,0);
+				if(ret!=PSCI_RET_SUCCESS){
+					kern_reboot_suspend_result(psci_ret_to_errno(ret,ENOTSUP));
+					dev_warn(ctx->dev,"psci system suspend failed");
+				}
+				return;
+			}
+			kern_reboot_suspend_result(ENOTSUP);
+		break;
 		default:break;
 	}
 	if(!method||!type)return;

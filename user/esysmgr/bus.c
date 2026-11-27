@@ -37,7 +37,6 @@
 #include<unistd.h>
 #include<sys/epoll.h>
 #include<sys/prctl.h>
-#include<sys/reboot.h>
 #include<ipcbus.h>
 #include"esysmgr.h"
 
@@ -420,12 +419,14 @@ static int32_t on_shutdown(int b,ipcbus_call*call,const ipcbus_message*msg,void*
 /* Suspend is a power-service request; stopping the service graph would make
  * resume impossible, so the kernel handles the reversible transition. */
 static int32_t on_suspend(int b,ipcbus_call*call,const ipcbus_message*msg,void*ud){
+	int e;
 	(void)b;(void)ud;
 	if(!from_root(call,msg))return 0;
-	ipcbus_reply(call,0,NULL);
-	if(reboot(RB_SW_SUSPEND)<0)
-		mgr_log(LOG_ERR,"system suspend failed: %s",strerror(errno));
-	return 0;
+	/* The kernel power service performs the reversible transition and only then
+	 * does this method acknowledge the request. */
+	e=bus_kernel_call("/kernel/system","Suspend",NULL,NULL);
+	if(e)return reply_error(call,e,strerror(e));
+	return ipcbus_reply(call,0,NULL);
 }
 
 /* ------------------------------------------------------------- activation */

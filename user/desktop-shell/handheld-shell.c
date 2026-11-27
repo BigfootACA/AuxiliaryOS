@@ -97,6 +97,12 @@ int desktop_shell_handheld_map_input(
 		case KEY_SLEEP:case KEY_POWER:return handheld_event(
 			event,type,code,DESKTOP_SHELL_HANDHELD_ACTION_SUSPEND,value
 		);
+		case KEY_VOLUMEDOWN:return handheld_event(
+			event,type,code,DESKTOP_SHELL_HANDHELD_ACTION_VOLUME_DOWN,value
+		);
+		case KEY_VOLUMEUP:return handheld_event(
+			event,type,code,DESKTOP_SHELL_HANDHELD_ACTION_VOLUME_UP,value
+		);
 		case BTN_TL:return handheld_event(
 			event,type,code,DESKTOP_SHELL_HANDHELD_ACTION_SHOULDER_LEFT,value
 		);
@@ -293,7 +299,9 @@ static bool handheld_action_reserved(desktop_shell_handheld_action action){
 	case DESKTOP_SHELL_HANDHELD_ACTION_HOME:
 	case DESKTOP_SHELL_HANDHELD_ACTION_MENU:
 	case DESKTOP_SHELL_HANDHELD_ACTION_PAUSE:
-	case DESKTOP_SHELL_HANDHELD_ACTION_SUSPEND:return true;
+	case DESKTOP_SHELL_HANDHELD_ACTION_SUSPEND:
+	case DESKTOP_SHELL_HANDHELD_ACTION_VOLUME_DOWN:
+	case DESKTOP_SHELL_HANDHELD_ACTION_VOLUME_UP:return true;
 	default:return false;
 	}
 }

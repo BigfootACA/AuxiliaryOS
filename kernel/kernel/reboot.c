@@ -49,6 +49,11 @@ static bool reboot_stall_test;
 static bool reboot_no_action_test;
 /* Selftests: the notifier registry answers as it does once a reboot has begun. */
 static bool reboot_notify_test_frozen;
+static int reboot_suspend_error;
+
+void kern_reboot_suspend_result(int error){
+	if(error)__atomic_store_n(&reboot_suspend_error,error,__ATOMIC_RELEASE);
+}
 
 REGISTER_EARLY_CMDLINE(reboot_no_action_test){
 	.key="reboot_no_action_test",
@@ -121,12 +126,15 @@ int kern_reboot_with(kern_reboot_mode mode,const void*arg,size_t len){
 	bool action=false;
 	if(unlikely((arg==NULL)==(len>0)))RET(EINVAL);
 	if(mode!=REBOOT_REBOOT_COLD&&mode!=REBOOT_REBOOT_WARM&&
-		mode!=REBOOT_POWER_OFF&&mode!=REBOOT_HALT)RET(ENOTSUP);
+		mode!=REBOOT_POWER_OFF&&mode!=REBOOT_HALT&&mode!=REBOOT_SUSPEND)
+		RET(ENOTSUP);
 	unsigned flags=kern_reboot_watchdog_flags(mode,kern_reboot_watchdog_expired(),panicking);
 	uint64_t state=((uint64_t)REBOOT_PREPARING<<32)|flags;
 	if(!__atomic_compare_exchange_n(&reboot_exec,&expected,state,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))RET(EBUSY);
+	if(mode==REBOOT_SUSPEND)__atomic_store_n(&reboot_suspend_error,0,__ATOMIC_RELEASE);
 	reboot_trace(mode==REBOOT_REBOOT_WARM?"warm reset begin":
-		mode==REBOOT_REBOOT_COLD?"cold reset begin":"shutdown begin",0,NULL);
+		mode==REBOOT_REBOOT_COLD?"cold reset begin":
+		mode==REBOOT_SUSPEND?"suspend begin":"shutdown begin",0,NULL);
 	if(!panicking){
 		switch(mode){
 			case REBOOT_REBOOT_COLD:
@@ -140,6 +148,9 @@ int kern_reboot_with(kern_reboot_mode mode,const void*arg,size_t len){
 			case REBOOT_HALT:
 				log_alert("System halted");
 			break;
+				case REBOOT_SUSPEND:
+					log_alert("Suspending...");
+				break;
 			default:RET(ENOTSUP);
 		}
 		reboot_trace("console flush begin",0,NULL);
@@ -178,7 +189,19 @@ int kern_reboot_with(kern_reboot_mode mode,const void*arg,size_t len){
 	}while(np!=cp);
 	__atomic_store_n(&reboot_exec,((uint64_t)REBOOT_FINAL<<32)|flags,__ATOMIC_RELEASE);
 	reboot_trace("final action returned",0,NULL);
-	if(!action)reboot_freeze_without_action();
+	if(!action){
+		if(mode==REBOOT_SUSPEND){
+			__atomic_store_n(&reboot_exec,0,__ATOMIC_RELEASE);
+			RET(ENOTSUP);
+		}
+		reboot_freeze_without_action();
+	}
+	if(mode==REBOOT_SUSPEND){
+		int suspend_error=__atomic_load_n(&reboot_suspend_error,__ATOMIC_ACQUIRE);
+		/* PSCI returns here after wake; keep the running system alive. */
+		__atomic_store_n(&reboot_exec,0,__ATOMIC_RELEASE);
+		RET(suspend_error);
+	}
 	kernel_running=false;
 	cpu_freeze();
 	RET(0);

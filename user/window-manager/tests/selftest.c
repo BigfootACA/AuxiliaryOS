@@ -2474,6 +2474,23 @@ static void test_replayed_touch_activity(void){
 		"a replayed post-pass touch cannot advance manager activity");
 }
 
+static void test_handheld_input_authorization(void){
+	gui_window_manager_window shell={.id=7,.owner_pid=(int32_t)getpid()};
+	strcpy(shell.title,"Desktop Shell");
+	shell.birth=1;
+	shell.role=WINDOW_ROLE_SHELL;
+	shell.flags=WINDOW_STATE_VISIBLE;
+	check(wm_send_input_authorized(&shell,getpid(),AUX_ROLE_SERVICE),
+		"the desktop shell process is accepted as the raw input broker");
+	check(!wm_send_input_authorized(&shell,getpid()+1,AUX_ROLE_SERVICE),
+		"a spoofed client with a different tgid is rejected");
+	strcpy(shell.title,"Handheld Overlay");
+	check(wm_is_shell_chrome(&shell)&&wm_is_global_chrome(&shell),
+		"the handheld pause overlay is protected shell/global chrome");
+	check(!wm_send_input_authorized(&shell,getpid(),AUX_ROLE_SERVICE),
+		"an overlay title alone cannot grant the input broker capability");
+}
+
 int main(void){
 	test_frame_capacity();
 	test_activity_tracking();
@@ -2513,6 +2530,7 @@ int main(void){
 	test_exclusion_revision_fence();
 	test_output_physical_revision();
 	test_replayed_touch_activity();
+	test_handheld_input_authorization();
 	if(failures){
 		printf("window-manager selftest: %u failure(s)\n",failures);
 		return 1;

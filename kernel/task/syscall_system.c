@@ -79,6 +79,7 @@ static intn_t sys_reboot(
 		case LINUX_REBOOT_CMD_RESTART:r=kern_reboot(REBOOT_REBOOT_WARM);break;
 		case LINUX_REBOOT_CMD_HALT:r=kern_reboot(REBOOT_HALT);break;
 		case LINUX_REBOOT_CMD_POWER_OFF:r=kern_reboot(REBOOT_POWER_OFF);break;
+		case RB_SW_SUSPEND:r=kern_reboot(REBOOT_SUSPEND);break;
 		case RB_KEXEC:r=kexec_linux_execute();break;
 		case LINUX_REBOOT_CMD_RESTART2:
 			if(!mm||!argument)return -EFAULT;

@@ -19,6 +19,12 @@ static void check(bool condition,const char*message){
 typedef struct checkpoint_fixture{
 	unsigned calls;
 	uint32_t generation;
+	const char*method;
+	const char*channel;
+	const char*phase;
+	uint32_t revision;
+	bool accepted;
+	bool ack;
 	bool fail;
 }checkpoint_fixture;
 
@@ -46,6 +52,12 @@ static int checkpoint(void*opaque,uint32_t generation){
 	checkpoint_fixture*fixture=opaque;
 	fixture->calls++;
 	fixture->generation=generation;
+	fixture->method="Checkpoint";
+	fixture->channel="HandheldLifecycle";
+	fixture->phase="paused";
+	fixture->revision=generation;
+	fixture->accepted=true;
+	fixture->ack=true;
 	if(fixture->fail){errno=EIO;return -1;}
 	return 0;
 }
@@ -73,6 +85,14 @@ static void test_init_and_mapping(void){
 		&handheld,EV_KEY,BTN_START,1,&event)>0&&
 		event.action==DESKTOP_SHELL_HANDHELD_ACTION_PAUSE,
 		"the start button is reserved for in-game pause");
+	check(desktop_shell_handheld_map_input(
+		&handheld,EV_KEY,KEY_VOLUMEUP,1,&event)>0&&
+		event.action==DESKTOP_SHELL_HANDHELD_ACTION_VOLUME_UP,
+		"volume up is a shell-owned action");
+	check(desktop_shell_handheld_map_input(
+		&handheld,EV_KEY,KEY_VOLUMEDOWN,1,&event)>0&&
+		event.action==DESKTOP_SHELL_HANDHELD_ACTION_VOLUME_DOWN,
+		"volume down is a shell-owned action");
 	check(desktop_shell_handheld_map_input(
 		&handheld,EV_ABS,ABS_HAT0Y,-1,&event)>0&&
 		event.action==DESKTOP_SHELL_HANDHELD_ACTION_FOCUS_UP,
@@ -125,8 +145,11 @@ static void test_lifecycle(void){
 	fixture.fail=false;
 	check(desktop_shell_handheld_pause(&handheld,checkpoint,&fixture)==0&&
 		handheld.phase==DESKTOP_SHELL_HANDHELD_PAUSED&&fixture.generation==
-		handheld.checkpoint_generation,
-		"pause checkpoints before entering the paused phase");
+		handheld.checkpoint_generation&&fixture.accepted&&fixture.ack&&
+		!strcmp(fixture.method,"Checkpoint")&&
+		!strcmp(fixture.channel,"HandheldLifecycle")&&
+		!strcmp(fixture.phase,"paused")&&fixture.revision==fixture.generation,
+		"pause uses the checkpoint method/channel contract before entering paused");
 	check(desktop_shell_handheld_pause(&handheld,checkpoint,&fixture)==0&&
 		fixture.calls==2,
 		"repeated pause is idempotent without another checkpoint");
@@ -181,6 +204,14 @@ static void test_input_routes(void){
 		&handheld,EV_KEY,BTN_START,1,true,false,true,&route,&event
 	)==0&&route==DESKTOP_SHELL_HANDHELD_ROUTE_SHELL,
 		"trusted pause stays with the shell while a game has focus");
+	check(desktop_shell_handheld_route_input(
+		&handheld,EV_KEY,KEY_VOLUMEUP,1,true,false,true,&route,&event
+	)==0&&route==DESKTOP_SHELL_HANDHELD_ROUTE_SHELL,
+		"volume input cannot be injected into a focused application");
+	check(desktop_shell_handheld_route_input(
+		&handheld,EV_KEY,KEY_POWER,1,true,false,true,&route,&event
+	)==0&&route==DESKTOP_SHELL_HANDHELD_ROUTE_SHELL,
+		"power input remains a shell action while a game has focus");
 	check(desktop_shell_handheld_route_input(
 		&handheld,EV_ABS,ABS_MT_POSITION_X,123,true,true,true,&route,&event
 	)==0&&route==DESKTOP_SHELL_HANDHELD_ROUTE_WINDOW&&

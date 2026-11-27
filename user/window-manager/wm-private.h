@@ -318,6 +318,7 @@ struct wm_state{
 	/* The manager's own bus, which serves its methods; -1 until open. */
 	int bus;
 	int changed_channel;
+	int handheld_channel;
 	/* Output events seen while waiting for a commit or claim handoff. */
 	int output_event_subscription;
 	uint32_t output_events;
@@ -376,6 +377,10 @@ extern int wm_configuration_test_update(
 );
 extern void wm_configuration_test_clear(wm_state*state);
 extern int wm_state_set_rotation(wm_state*state,uint32_t rotation);
+extern bool wm_send_input_authorized(
+	const gui_window_manager_window*shell,pid_t caller_tgid
+);
+extern bool wm_is_global_chrome(const gui_window_manager_window*window);
 
 /* bus_path: where on the bus to serve, WM_BUS_PREFIX and the output's index for NULL. */
 extern int wm_state_open(wm_state*state,unsigned output,const char*bus_path,bool once);

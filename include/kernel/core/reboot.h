@@ -23,6 +23,8 @@ enum kern_reboot_mode{
 	REBOOT_EXECUTE     = 0xdff5ba914b4b4db2ULL,
 };
 extern int kern_reboot(kern_reboot_mode mode);
+/* A firmware action reports whether a reversible suspend was accepted. */
+extern void kern_reboot_suspend_result(int error);
 #if defined(HAVE_bool)
 extern bool kern_reboot_watchdog_enabled(void);
 extern bool kern_reboot_watchdog_expired(void);

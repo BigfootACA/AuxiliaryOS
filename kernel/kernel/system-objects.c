@@ -11,6 +11,7 @@
 #include<kernel/core/log.h>
 #include<kernel/core/reboot.h>
 #include<kernel/core/system-state.h>
+#include<kernel/core/reboot.h>
 #include<kernel/core/sysrq.h>
 #include<kernel/ipc/kobject-bus.h>
 #include<kernel/soc/cpu.h>
@@ -30,6 +31,12 @@ enum{
 static kobject_bus*system_bus;
 static void system_sample_workfn(work_struct*work);
 static DECLARE_DELAYED_WORK(system_sample_work,system_sample_workfn);
+
+static int system_suspend(ipcbus_kcall*call,void*data){
+	(void)call;(void)data;
+	/* Do not acknowledge until firmware accepts the reversible transition. */
+	return kern_reboot(REBOOT_SUSPEND);
+}
 
 static void system_schedule_sample(unsigned int id){
 	if(system_bus&&kobject_bus_listening(system_bus,id))
@@ -475,6 +482,7 @@ static const kobject_bus_method system_methods[]={
 	{.name="Sysrq",.call=system_sysrq,.mode=0500},
 	{.name="CancelRebootTimeout",.call=system_cancel_reboot_timeout,.mode=0500},
 	{.name="SetRebootTimeout",.call=system_set_reboot_timeout,.mode=0500},
+	{.name="Suspend",.call=system_suspend,.mode=0500},
 };
 static const kobject_bus_desc system_desc={
 	.properties=system_properties,.nproperties=ARRAY_SIZE(system_properties),
