@@ -128,6 +128,8 @@ grep -aq 'desktop smoke shell mobile once passed' "$LOG"||
 	fail "desktop-shell --mode mobile --once did not pass"
 grep -aq 'desktop smoke shell mobile gestures once passed' "$LOG"||
 	fail "desktop-shell mobile gestures --once did not pass"
+grep -aq 'desktop smoke shell handheld once passed' "$LOG"||
+	fail "desktop-shell handheld --once did not pass"
 grep -aq 'desktop smoke settings once passed' "$LOG"||
 	fail "settings --once did not pass"
 grep -aq 'desktop smoke text-editor once passed' "$LOG"||

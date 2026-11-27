@@ -287,6 +287,8 @@ static char*const desktop_smoke_argv[]={
 	"echo 'desktop smoke shell mobile once passed'; "
 	"/bin/desktop-shell --display 0 --mode mobile --nav gestures --theme light --once || exit 77; "
 	"echo 'desktop smoke shell mobile gestures once passed'; "
+	"/bin/desktop-shell --display 0 --mode handheld --once || exit 85; "
+	"echo 'desktop smoke shell handheld once passed'; "
 	"/bin/settings --display 0 --once || exit 78; "
 	"echo 'desktop smoke settings once passed'; "
 	"/bin/text-editor --display 0 --once || exit 79; "
