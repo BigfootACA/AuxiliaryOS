@@ -166,6 +166,22 @@ static void test_spatial_focus(aux_lv_window*window,lv_group_t*group){
 	}
 }
 
+static void test_gamepad_dpad_event(aux_lv_window*window,lv_group_t*group){
+	lv_obj_t*screen=aux_lv_window_screen(window);
+	lv_obj_t*first=button(screen,20,20,"D-pad One",0);
+	lv_obj_t*second=button(screen,20,80,"D-pad Two",1);
+	lv_obj_t*third=button(screen,20,140,"D-pad Three",2);
+	lv_obj_update_layout(screen);
+	lv_group_focus_obj(first);
+	gamepad_event(window,EV_KEY,BTN_DPAD_DOWN,1,0,0,33);
+	check(lv_group_get_focused(group)==second,
+		"a gamepad D-pad event moves focus exactly one control");
+	gamepad_event(window,EV_SYN,SYN_DROPPED,0,0,0,33);
+	lv_obj_delete(first);
+	lv_obj_delete(second);
+	lv_obj_delete(third);
+}
+
 static void test_activation(aux_lv_window*window,lv_group_t*group){
 	lv_obj_t*screen=aux_lv_window_screen(window);
 	lv_obj_t*first=lv_obj_get_child(screen,0);
@@ -339,6 +355,7 @@ int main(void){
 	group=lv_group_get_default();
 	check(group!=NULL,"the window owns a focus group");
 	if(group){
+		test_gamepad_dpad_event(window,group);
 		test_spatial_focus(window,group);
 		test_gamepad(window,group);
 		test_activation(window,group);
