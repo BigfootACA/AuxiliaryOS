@@ -145,6 +145,20 @@ void window_seat_focus_locked(
 		return;
 	}
 	if(seat->keyboard_focus_valid){
+		input_event_data reset={.type=EV_SYN,.code=SYN_DROPPED};
+		for(size_t index=0;index<seat->source_capacity;index++){
+			window_seat_source*current=&seat->sources[index];
+			if(!current->used||!current->gamepad)continue;
+			event=window_seat_event_create(
+				seat,WINDOW_SEAT_EVENT_GAMEPAD,current->device,&reset
+			);
+			event.source_instance=current->source_instance;
+			window_seat_fill_target(
+				&event,&seat->keyboard_focus_info,
+				seat->pointer_x,seat->pointer_y,0
+			);
+			(void)window_seat_batch_add(batch,&event);
+		}
 		event=window_seat_event_create(seat,WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_OUT,source,input);
 		window_seat_fill_target(&event,&seat->keyboard_focus_info,seat->pointer_x,seat->pointer_y,0);
 		(void)window_seat_batch_add(batch,&event);

@@ -77,6 +77,7 @@
 #define HID_GD_GAMEPAD  0x00010005U
 #define HID_GD_KEYBOARD 0x00010006U
 #define HID_GD_KEYPAD   0x00010007U
+#define HID_GD_MULTIAXIS 0x00010008U
 #define HID_GD_X        0x00010030U
 #define HID_GD_Y        0x00010031U
 #define HID_GD_Z        0x00010032U
@@ -211,6 +212,7 @@ extern input_id hid_get_id(hid_device*hid);
 extern device*hid_get_parent(hid_device*hid);
 extern void*hid_get_drvdata(hid_device*hid);
 extern bool hidinput_map_usage(hid_usage*usage,unsigned flags,unsigned application);
+extern int hidinput_hat_axis(int value,int minimum,int maximum,bool horizontal);
 extern void hidinput_configure_application(input_dev*input,unsigned application);
 extern int hidinput_mt_setup(hid_device*hid,unsigned*application);
 extern bool hidinput_mt_map_usage(hid_device*hid,hid_field*field,hid_usage*usage,unsigned application);

@@ -135,6 +135,8 @@ static void window_seat_source_init(
 ){
 	memzero(source,sizeof(*source));
 	source->device=device;
+	source->source_instance=++seat->next_source_instance;
+	if(!source->source_instance)source->source_instance=++seat->next_source_instance;
 	source->direct=(device->properties&INPUT_PROP_DIRECT)||device->kind==INPUT_DEVICE_TOUCHSCREEN;
 	source->multitouch=source->direct&&
 		input_test_capability(device,EV_ABS,ABS_MT_SLOT)&&
@@ -595,6 +597,7 @@ static void window_seat_gamepad_event_locked(
 	window_seat_event event;
 	if(!seat->keyboard_focus_valid)return;
 	event=window_seat_event_create(seat,WINDOW_SEAT_EVENT_GAMEPAD,source->device,input);
+	event.source_instance=source->source_instance;
 	window_seat_fill_target(
 		&event,&seat->keyboard_focus_info,seat->pointer_x,seat->pointer_y,0
 	);
@@ -655,6 +658,7 @@ static void window_seat_source_reset_locked(
 	if(source->gamepad&&seat->keyboard_focus_valid){
 		if(!input)input=&reset;
 		event=window_seat_event_create(seat,WINDOW_SEAT_EVENT_GAMEPAD,source->device,input);
+		event.source_instance=source->source_instance;
 		window_seat_fill_target(&event,&seat->keyboard_focus_info,seat->pointer_x,seat->pointer_y,0);
 		(void)window_seat_batch_add(batch,&event);
 	}else if(window_seat_source_is_keyboard(source)&&seat->keyboard_focus_valid){

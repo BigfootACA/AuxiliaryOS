@@ -81,6 +81,7 @@ struct window_seat_touch{
 
 struct window_seat_source{
 	input_dev*device;
+	uint64_t source_instance;
 	window_seat_touch touches[WINDOW_SEAT_MAX_TOUCH_SLOTS];
 	input_event_data buttons[WINDOW_SEAT_MAX_BUTTON_EVENTS];
 	input_event_data pointer_change;
@@ -151,6 +152,7 @@ struct window_seat{
 	unsigned event_tail;
 	unsigned event_count;
 	uint64_t next_serial;
+	uint64_t next_source_instance;
 	/* WINDOW_LOCK_*, toggled by lock keys from any keyboard of the seat. */
 	uint32_t locks;
 	/* The keyboard LEDs still have to show locks; done outside the compositor lock. */

@@ -162,7 +162,8 @@ static int aux_lv_evdev_handle(
 			aux_lv_window_inject_gamepad_axis(
 				window,event->code,event->value,
 				input->gamepad_abs_valid[event->code]?input->gamepad_minimum[event->code]:0,
-				input->gamepad_abs_valid[event->code]?input->gamepad_maximum[event->code]:0
+				input->gamepad_abs_valid[event->code]?input->gamepad_maximum[event->code]:0,
+				(uint64_t)(uintptr_t)input
 			);
 		else if(input->gamepad&&(event->code==ABS_Z||event->code==ABS_RZ))return 0;
 		else if(event->code==ABS_X)aux_lv_evdev_abs_x(input,event->value);

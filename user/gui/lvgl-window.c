@@ -27,6 +27,8 @@
 #define AUX_LV_PRESENT_LOG_MS 1000U
 /* The longest a live window sleeps with no LVGL timer due; input and the caller's timeout cut it short. */
 #define AUX_LV_IDLE_WAIT_MS 1000U
+#define AUX_LV_GAMEPAD_SOURCES 8U
+#define AUX_LV_GAMEPAD_BUTTONS 16U
 
 /*
  * A release that lands far away from its press is a drag, not a click. The
@@ -40,6 +42,14 @@ typedef enum aux_lv_press_kind{
 	AUX_LV_PRESS_POINTER,
 	AUX_LV_PRESS_TOUCH,
 }aux_lv_press_kind;
+
+typedef struct aux_lv_gamepad_source{
+	uint64_t serial;
+	int8_t direction[6];
+	uint16_t buttons[AUX_LV_GAMEPAD_BUTTONS];
+	unsigned button_count;
+	bool used;
+}aux_lv_gamepad_source;
 
 typedef enum aux_lv_modifier{
 	AUX_LV_MOD_LEFT_SHIFT=1U<<0,
@@ -107,6 +117,9 @@ struct aux_lv_window{
 	int8_t gamepad_ry_direction;
 	int8_t gamepad_hat_x_direction;
 	int8_t gamepad_hat_y_direction;
+	uint64_t active_gamepad_serial;
+	uint16_t active_gamepad_code;
+	aux_lv_gamepad_source gamepad_sources[AUX_LV_GAMEPAD_SOURCES];
 	bool caps_lock;
 	bool alive;
 	bool needs_present;
@@ -1200,49 +1213,115 @@ static int aux_lv_gamepad_direction(
 	return 0;
 }
 
+static aux_lv_gamepad_source*aux_lv_gamepad_source_get(
+	aux_lv_window*window,uint64_t serial,bool create
+){
+	aux_lv_gamepad_source*free_source=NULL;
+	if(!serial)serial=1;
+	for(size_t index=0;index<ARRAY_SIZE(window->gamepad_sources);index++){
+		aux_lv_gamepad_source*source=&window->gamepad_sources[index];
+		if(source->used&&source->serial==serial)return source;
+		if(!source->used&&!free_source)free_source=source;
+	}
+	if(!create||!free_source)return NULL;
+	memzero(free_source,sizeof(*free_source));
+	free_source->serial=serial;
+	free_source->used=true;
+	return free_source;
+}
+
+static int aux_lv_gamepad_axis_index(uint16_t code){
+	switch(code){
+	case ABS_X:return 0;
+	case ABS_Y:return 1;
+	case ABS_RX:return 2;
+	case ABS_RY:return 3;
+	case ABS_HAT0X:return 4;
+	case ABS_HAT0Y:return 5;
+	default:return -1;
+	}
+}
+
+static uint16_t aux_lv_gamepad_key(uint16_t code,int direction){
+	if(code==ABS_X||code==ABS_RX||code==ABS_HAT0X)
+		return direction>0?BTN_DPAD_RIGHT:BTN_DPAD_LEFT;
+	return direction>0?BTN_DPAD_DOWN:BTN_DPAD_UP;
+}
+
 void aux_lv_window_inject_gamepad_axis(
 	aux_lv_window*window,uint16_t code,int32_t value,
-	int32_t minimum,int32_t maximum
+	int32_t minimum,int32_t maximum,uint64_t source_serial
 ){
-	int8_t*state=NULL;
-	gui_accessibility_direction positive,negative;
+	aux_lv_gamepad_source*source;
+	int index;
+	int8_t*state;
 	int direction;
 	if(!window||!window->alive)return;
-	switch(code){
-	case ABS_X:state=&window->gamepad_x_direction;break;
-	case ABS_RX:state=&window->gamepad_rx_direction;break;
-	case ABS_HAT0X:state=&window->gamepad_hat_x_direction;break;
-	case ABS_Y:state=&window->gamepad_y_direction;break;
-	case ABS_RY:state=&window->gamepad_ry_direction;break;
-	case ABS_HAT0Y:state=&window->gamepad_hat_y_direction;break;
-	default:return;
-	}
+	if((index=aux_lv_gamepad_axis_index(code))<0)return;
+	if(!(source=aux_lv_gamepad_source_get(window,source_serial,true)))return;
+	state=&source->direction[index];
 	direction=aux_lv_gamepad_direction(value,code,minimum,maximum,*state);
 	if(direction==*state)return;
-	*state=(int8_t)direction;
-	if(code==ABS_X||code==ABS_RX||code==ABS_HAT0X){
-		positive=GUI_ACCESSIBILITY_DIRECTION_RIGHT;
-		negative=GUI_ACCESSIBILITY_DIRECTION_LEFT;
-	}else{
-		positive=GUI_ACCESSIBILITY_DIRECTION_DOWN;
-		negative=GUI_ACCESSIBILITY_DIRECTION_UP;
-	}
-	if(direction>0)aux_lv_window_inject_key(
-		window,positive==GUI_ACCESSIBILITY_DIRECTION_RIGHT?BTN_DPAD_RIGHT:BTN_DPAD_DOWN,1
+	if(*state)aux_lv_window_inject_key(
+		window,aux_lv_gamepad_key(code,*state),0
 	);
-	else if(direction<0)aux_lv_window_inject_key(
-		window,negative==GUI_ACCESSIBILITY_DIRECTION_LEFT?BTN_DPAD_LEFT:BTN_DPAD_UP,1
+	*state=(int8_t)direction;
+	if(direction)aux_lv_window_inject_key(
+		window,aux_lv_gamepad_key(code,direction),1
 	);
 }
 
-static void aux_lv_window_gamepad_reset(aux_lv_window*window){
+static void aux_lv_window_gamepad_reset(
+	aux_lv_window*window,uint64_t source_serial
+){
 	if(!window)return;
-	window->gamepad_x_direction=0;
-	window->gamepad_y_direction=0;
-	window->gamepad_rx_direction=0;
-	window->gamepad_ry_direction=0;
-	window->gamepad_hat_x_direction=0;
-	window->gamepad_hat_y_direction=0;
+	for(size_t index=0;index<ARRAY_SIZE(window->gamepad_sources);index++){
+		aux_lv_gamepad_source*source=&window->gamepad_sources[index];
+		if(!source->used||(source_serial&&source->serial!=source_serial))continue;
+		for(size_t axis=0;axis<ARRAY_SIZE(source->direction);axis++)
+			if(source->direction[axis]){
+				static const uint16_t codes[]={ABS_X,ABS_Y,ABS_RX,ABS_RY,ABS_HAT0X,ABS_HAT0Y};
+				aux_lv_window_inject_key(
+					window,aux_lv_gamepad_key(codes[axis],source->direction[axis]),0
+				);
+			}
+		for(size_t button=0;button<source->button_count;button++)
+			if(window->active_gamepad_serial==source->serial&&
+				window->active_gamepad_code==source->buttons[button]){
+				aux_lv_window_inject_key(window,source->buttons[button],0);
+				window->active_gamepad_serial=0;
+				window->active_gamepad_code=0;
+			}
+		memzero(source,sizeof(*source));
+	}
+}
+
+static void aux_lv_window_inject_gamepad_key(
+	aux_lv_window*window,uint16_t code,int32_t value,uint64_t source_serial
+){
+	aux_lv_gamepad_source*source;
+	if(!window)return;
+	if(!(source=aux_lv_gamepad_source_get(window,source_serial,value!=0)))return;
+	if(value){
+		if(source->button_count<ARRAY_SIZE(source->buttons))
+			source->buttons[source->button_count++]=code;
+		window->active_gamepad_serial=source->serial;
+		window->active_gamepad_code=code;
+	}else{
+		for(size_t index=0;index<source->button_count;index++)
+			if(source->buttons[index]==code){
+				source->buttons[index]=source->buttons[--source->button_count];
+				break;
+			}
+		if(window->active_gamepad_serial==source->serial&&
+			window->active_gamepad_code==code){
+			aux_lv_window_inject_key(window,code,0);
+			window->active_gamepad_serial=0;
+			window->active_gamepad_code=0;
+			return;
+		}
+	}
+	aux_lv_window_inject_key(window,code,value);
 }
 
 void aux_lv_window_inject_key(aux_lv_window*window,uint16_t code,int32_t value){
@@ -1568,23 +1647,26 @@ static int aux_lv_dispatch_input_event(
 	}
 	if(event->type==WINDOW_EVENT_GAMEPAD){
 		if(event->input.input_type==EV_KEY)
-			aux_lv_window_inject_key(
-				window,event->input.input_code,event->input.input_value
+			aux_lv_window_inject_gamepad_key(
+				window,event->input.input_code,event->input.input_value,
+				event->input.seat_serial
 			);
 		else if(event->input.input_type==EV_ABS)
 			aux_lv_window_inject_gamepad_axis(
 				window,event->input.input_code,event->input.input_value,
-				event->input.input_minimum,event->input.input_maximum
+				event->input.input_minimum,event->input.input_maximum,
+				event->input.seat_serial
 			);
 		return 0;
 	}
 	if(event->type==WINDOW_EVENT_GAMEPAD_RESET){
-		aux_lv_window_gamepad_reset(window);
-		aux_lv_keyboard_reset(window);
+		aux_lv_window_gamepad_reset(window,event->input.seat_serial);
 		return 0;
 	}
 	if(event->type==WINDOW_EVENT_KEYBOARD_FOCUS_OUT||
 		event->type==WINDOW_EVENT_KEYBOARD_RESET){
+		if(event->type==WINDOW_EVENT_KEYBOARD_FOCUS_OUT)
+		aux_lv_window_gamepad_reset(window,0);
 		aux_lv_keyboard_reset(window);
 		return 0;
 	}

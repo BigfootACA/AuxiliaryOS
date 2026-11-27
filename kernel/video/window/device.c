@@ -96,7 +96,9 @@ static bool window_event_same_source(
 		previous->input.source_bustype==event->input.source_bustype&&
 		previous->input.source_vendor==event->input.source_vendor&&
 		previous->input.source_product==event->input.source_product&&
-		previous->input.source_version==event->input.source_version;
+		previous->input.source_version==event->input.source_version&&
+		(previous->input.source_kind!=WINDOW_INPUT_SOURCE_GAMEPAD||
+			previous->input.seat_serial==event->input.seat_serial);
 }
 
 static bool window_event_should_replace(

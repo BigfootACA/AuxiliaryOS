@@ -92,14 +92,28 @@ static unsigned hidinput_gamepad_button(unsigned id,unsigned application){
 	return code<=KEY_MAX?code:0;
 }
 
+static bool hidinput_gamepad_application(unsigned application){
+	return application==HID_GD_GAMEPAD||application==HID_GD_JOYSTICK||
+		application==HID_GD_MULTIAXIS;
+}
+
 static unsigned hid_usage_application(hid_device*hid,hid_field*field){
 	int index;
+	unsigned application=0,physical=0;
 	if(!hid||!field||!field->maxusage||!hid->collection_count)return 0;
 	index=(int)field->usages[0].collection_index;
 	if(index<0||(unsigned)index>=hid->collection_count)return 0;
-	while(index>=0&&hid->collections[index].type!=HID_COLLECTION_APPLICATION)
+	while(index>=0){
+		if(hid->collections[index].type==HID_COLLECTION_APPLICATION){
+			application=hid->collections[index].usage;
+			break;
+		}
+		if(hid->collections[index].type==HID_COLLECTION_PHYSICAL&&
+			hidinput_gamepad_application(hid->collections[index].usage))
+			physical=hid->collections[index].usage;
 		index=hid->collections[index].parent_index;
-	return index>=0?hid->collections[index].usage:0;
+	}
+	return physical?:application;
 }
 
 bool hidinput_map_usage(hid_usage*usage,unsigned flags,unsigned application){
@@ -117,7 +131,7 @@ bool hidinput_map_usage(hid_usage*usage,unsigned flags,unsigned application){
 			}
 			break;
 		case HID_UP_BUTTON:
-			if(application==HID_GD_GAMEPAD||application==HID_GD_JOYSTICK){
+			if(hidinput_gamepad_application(application)){
 				unsigned code=hidinput_gamepad_button(id,application);
 				if(code)usage->type=EV_KEY,usage->code=code,usage->mapped=true;
 			}else if(id>=1U&&id<=BTN_TASK-BTN_LEFT+1U)
@@ -137,7 +151,7 @@ bool hidinput_map_usage(hid_usage*usage,unsigned flags,unsigned application){
 				case 0x34U:usage->type=EV_ABS,usage->code=ABS_RY;break;
 				case 0x35U:usage->type=EV_ABS,usage->code=ABS_RZ;break;
 				case 0x39U:
-					if(application==HID_GD_GAMEPAD||application==HID_GD_JOYSTICK){
+					if(hidinput_gamepad_application(application)){
 						usage->type=EV_ABS;
 						usage->code=ABS_HAT0X;
 						usage->code2=ABS_HAT0Y;
@@ -180,17 +194,18 @@ bool hidinput_map_usage(hid_usage*usage,unsigned flags,unsigned application){
 	return usage->mapped;
 }
 
-static int hidinput_hat_axis(int value,int minimum,bool horizontal){
-	int hat=value-minimum;
-	if(hat<0||hat>7)return 0;
-	if(horizontal){
-		if(hat==0||hat==1||hat==7)return 1;
-		if(hat==3||hat==4||hat==5)return -1;
-	}else{
-		if(hat==0||hat==1||hat==2)return -1;
-		if(hat==4||hat==5||hat==6)return 1;
-	}
-	return 0;
+int hidinput_hat_axis(int value,int minimum,int maximum,bool horizontal){
+	static const int8_t axis[][2]={
+		{0,0},{0,-1},{1,-1},{1,0},{1,1},{0,1},{-1,1},{-1,0},{-1,-1},
+	};
+	int64_t range,offset,direction;
+	if(maximum<=minimum)return 0;
+	range=(int64_t)maximum-(int64_t)minimum+1;
+	offset=(int64_t)value-(int64_t)minimum;
+	if(offset<0||offset>=range)return 0;
+	direction=offset*8/range+1;
+	if(direction<1||direction>8)return 0;
+	return axis[direction][horizontal?0:1];
 }
 
 void hidinput_configure_application(input_dev*input,unsigned application){
@@ -284,9 +299,11 @@ static bool hid_report_field(hid_device*hid,hid_field*field){
 				if(field->value[i]!=value){
 					if(usage->hat){
 						input_report_abs(&hid->input,usage->code,
-							hidinput_hat_axis(value,field->logical_minimum,true));
+							hidinput_hat_axis(value,field->logical_minimum,
+							field->logical_maximum,true));
 						input_report_abs(&hid->input,usage->code2,
-							hidinput_hat_axis(value,field->logical_minimum,false));
+							hidinput_hat_axis(value,field->logical_minimum,
+							field->logical_maximum,false));
 					}else input_report_abs(&hid->input,usage->code,value);
 				}
 				break;
@@ -318,6 +335,8 @@ static int hidinput_output_event(input_dev*input,unsigned type,unsigned code,int
 
 int hidinput_connect(hid_device*hid){
 	unsigned application=0;
+	bool has_gamepad=false;
+	bool has_multiaxis_axes=false,has_multiaxis_buttons=false;
 	input_id id;
 	int r;
 	if(unlikely(!hid))return EINVAL;
@@ -342,6 +361,8 @@ int hidinput_connect(hid_device*hid){
 			if(type==HID_INPUT_REPORT){
 				field_application=hid_usage_application(hid,field);
 				if(!application)application=field_application;
+				if(field_application==HID_GD_GAMEPAD||field_application==HID_GD_JOYSTICK)
+					has_gamepad=true;
 			}
 			for(unsigned ui=0;ui<field->maxusage;ui++){
 				hid_usage*usage=&field->usages[ui];
@@ -350,6 +371,15 @@ int hidinput_connect(hid_device*hid){
 				if(!usage->mapped||(type!=HID_INPUT_REPORT&&type!=HID_OUTPUT_REPORT))continue;
 				if(type==HID_OUTPUT_REPORT&&usage->type!=EV_LED)continue;
 				if((r=input_set_capability(&hid->input,usage->type,usage->code))!=0)return r;
+				if(field_application==HID_GD_MULTIAXIS){
+					if(usage->type==EV_KEY&&usage->code>=BTN_GAMEPAD)
+						has_multiaxis_buttons=true;
+					if(usage->type==EV_ABS&&
+						(usage->code==ABS_X||usage->code==ABS_Y||
+						 usage->code==ABS_RX||usage->code==ABS_RY||
+						 usage->code==ABS_HAT0X||usage->code==ABS_HAT0Y))
+						has_multiaxis_axes=true;
+				}
 				if(usage->type==EV_ABS){
 					int minimum=usage->hat?-1:field->logical_minimum;
 					int maximum=usage->hat?1:field->logical_maximum;
@@ -362,6 +392,8 @@ int hidinput_connect(hid_device*hid){
 	}
 	if(!hid->input.evbit[EV_KEY/64U]&&!hid->input.evbit[EV_REL/64U]&&!hid->input.evbit[EV_ABS/64U])return ENODEV;
 	hidinput_configure_application(&hid->input,application);
+	if(has_gamepad||(has_multiaxis_axes&&has_multiaxis_buttons))
+		hid->input.kind=INPUT_DEVICE_GAMEPAD, hid->input.properties=0;
 	if((r=hidinput_mt_configure(hid))!=0)return r;
 	if((r=input_register_device(&hid->input))!=0)return r;
 	hid->input_registered=true;

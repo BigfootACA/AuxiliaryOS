@@ -44,6 +44,7 @@ struct window_seat_event{
 	window_seat_event_type type;
 	input_event_data input;
 	input_id source_id;
+	uint64_t source_instance;
 	window_info target;
 	input_device_kind source_kind;
 	int64_t global_x;
