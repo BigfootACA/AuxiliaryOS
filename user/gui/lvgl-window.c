@@ -1315,6 +1315,7 @@ static void aux_lv_window_inject_gamepad_key(
 			window->active_gamepad_serial=source->serial;
 			window->active_gamepad_code=code;
 		}
+		return;
 	}else{
 		for(size_t index=0;index<source->button_count;index++)
 			if(source->buttons[index]==code){
