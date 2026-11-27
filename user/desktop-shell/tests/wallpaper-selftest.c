@@ -1,9 +1,12 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"../wallpaper.h"
+#include<gui/live-wallpaper-protocol.h>
 #include<gui/shell-prefs.h>
 #include<errno.h>
 #include<fcntl.h>
+#include<pthread.h>
+#include<sys/mman.h>
 #include<sys/stat.h>
 #include<stdio.h>
 #include<stdint.h>
@@ -31,6 +34,93 @@ static int write_text(const char*path,const char*text){
 
 static int make_dir(const char*path){
 	return mkdir(path,0755)<0&&errno!=EEXIST?-1:0;
+}
+
+typedef struct fake_renderer {
+	int bus;
+	int render;
+	int release;
+	int fd;
+	void*map;
+	size_t size;
+	volatile bool stop;
+	pthread_t thread;
+}fake_renderer;
+
+static int fake_number(ipcbus_view value,const char*key,int64_t*out){
+	return ipcbus_view_int(ipcbus_view_get(value,key),out)&&*out>=0?0:-1;
+}
+
+static int32_t fake_render(int bus,ipcbus_call*call,
+	const ipcbus_message*message,void*opaque){
+	fake_renderer*fake=opaque;
+	ipcbus_writer writer;
+	int64_t width,height,sequence;
+	size_t size;
+	(void)bus;
+	if(fake_number(message->value,"width",&width)||
+		fake_number(message->value,"height",&height)||
+		fake_number(message->value,"sequence",&sequence)||
+		width<1||height<1||width>1024||height>1024)return -EINVAL;
+	size=(size_t)width*(size_t)height*4U;
+	if(fake->map){munmap(fake->map,fake->size);close(fake->fd);fake->map=NULL;}
+	fake->fd=ipcbus_shm_create("wallpaper-test",size,&fake->map);
+	if(fake->fd<0)return -errno;
+	fake->size=size;
+	for(size_t i=0;i<size;i+=4){
+		uint8_t*p=(uint8_t*)fake->map+i;
+		p[0]=0x11;p[1]=0x22;p[2]=0x33;p[3]=0xff;
+	}
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"sequence");ipcbus_write_int(&writer,sequence);
+	ipcbus_write_key(&writer,"width");ipcbus_write_int(&writer,width);
+	ipcbus_write_key(&writer,"height");ipcbus_write_int(&writer,height);
+	ipcbus_write_key(&writer,"stride");ipcbus_write_int(&writer,width*4);
+	ipcbus_write_key(&writer,"bytes");ipcbus_write_int(&writer,(int64_t)size);
+	ipcbus_write_key(&writer,"pixels");ipcbus_write_shm(&writer,fake->fd,0,size,false);
+	ipcbus_write_map_end(&writer);
+	if(writer.error||ipcbus_reply_writer(call,0,&writer)<0){
+		ipcbus_writer_fini(&writer);return -errno;
+	}
+	ipcbus_writer_fini(&writer);
+	return 0;
+}
+
+static int32_t fake_release(int bus,ipcbus_call*call,
+	const ipcbus_message*message,void*opaque){
+	fake_renderer*fake=opaque;
+	(void)bus;(void)message;
+	if(fake->map){munmap(fake->map,fake->size);close(fake->fd);fake->map=NULL;fake->size=0;fake->fd=-1;}
+	return ipcbus_reply(call,0,NULL)<0?-errno:0;
+}
+
+static void*fake_loop(void*opaque){
+	fake_renderer*fake=opaque;
+	while(!fake->stop)if(ipcbus_poll(fake->bus,20)<0&&errno!=EINTR)break;
+	return NULL;
+}
+
+static int fake_start(fake_renderer*fake){
+	memset(fake,0,sizeof(*fake));fake->bus=fake->fd=-1;
+	if((fake->bus=ipcbus_create())<0||
+		(fake->render=ipcbus_create_method(fake->bus,LIVE_WALLPAPER_BUS_PATH,
+			"Render",fake_render,fake))<0||
+		(fake->release=ipcbus_create_method(fake->bus,LIVE_WALLPAPER_BUS_PATH,
+			"Release",fake_release,fake))<0||pthread_create(&fake->thread,NULL,fake_loop,fake)){
+		if(fake->bus>=0)ipcbus_destroy(fake->bus);
+		return -1;
+	}
+	return 0;
+}
+
+static void fake_stop(fake_renderer*fake){
+	if(!fake)return;
+	fake->stop=true;
+	if(fake->bus>=0)pthread_join(fake->thread,NULL);
+	if(fake->map)munmap(fake->map,fake->size);
+	if(fake->fd>=0)close(fake->fd);
+	if(fake->bus>=0)ipcbus_destroy(fake->bus);
 }
 
 int main(void){
@@ -103,6 +193,25 @@ int main(void){
 	shell_wallpaper_release();
 	check(shell_wallpaper_resource_bytes()==0,
 		"renderer teardown releases the wallpaper CPU backing");
+	{
+		fake_renderer fake;
+		const lv_image_dsc_t*live;
+		check(!fake_start(&fake),"a renderer service fixture starts on its own bus");
+		live=shell_wallpaper_image_at(
+			SHELL_PREFS_WALLPAPER_LIVE,SHELL_PREFS_THEME_DARK,320,180,100,false
+		);
+		check(live&&live->data&&live->data_size==320U*180U*4U&&
+			shell_wallpaper_resource_bytes()>0,
+			"the shell receives a nonzero frame from the isolated renderer");
+		check(!shell_wallpaper_image_at(
+			SHELL_PREFS_WALLPAPER_LIVE,SHELL_PREFS_THEME_DARK,320,180,101,true
+		)&&shell_wallpaper_resource_bytes()==0,
+			"power pause tears down a live frame's CPU backing");
+		shell_wallpaper_release();
+		check(shell_wallpaper_resource_bytes()==0&&fake.map==NULL,
+			"live wallpaper teardown remains idempotent after power pause");
+		fake_stop(&fake);
+	}
 	{
 		ipcbus_writer power;
 		const void*data;
@@ -183,9 +292,19 @@ int main(void){
 		setup|=make_dir(path);
 		snprintf(path,sizeof(path),"%s/class/graphics/fb0",root);
 		setup|=make_dir(path);
+		snprintf(path,sizeof(path),"%s/class/backlight",root);
+		setup|=make_dir(path);
+		snprintf(path,sizeof(path),"%s/class/backlight/backlight0",root);
+		setup|=make_dir(path);
 		snprintf(path,sizeof(path),"%s/class/thermal/cooling_device0/cur_state",root);
 		setup|=write_text(path,"0\n");
 		snprintf(path,sizeof(path),"%s/class/graphics/fb0/blank",root);
+		setup|=write_text(path,"0\n");
+		snprintf(path,sizeof(path),"%s/class/backlight/backlight0/brightness",root);
+		setup|=write_text(path,"100\n");
+		snprintf(path,sizeof(path),"%s/class/backlight/backlight0/actual_brightness",root);
+		setup|=write_text(path,"100\n");
+		snprintf(path,sizeof(path),"%s/class/backlight/backlight0/bl_power",root);
 		setup|=write_text(path,"0\n");
 		check(!setup&& !shell_wallpaper_thermal_throttled(root)&&
 			shell_wallpaper_display_on(root),
@@ -198,10 +317,26 @@ int main(void){
 		setup|=write_text(path,"1\n");
 		check(!setup&&!shell_wallpaper_display_on(root),
 			"a nonzero framebuffer blank state reports display off");
+		snprintf(path,sizeof(path),"%s/class/graphics/fb0/blank",root);
+		setup|=write_text(path,"0\n");
+		snprintf(path,sizeof(path),"%s/class/backlight/backlight0/brightness",root);
+		setup|=write_text(path,"0\n");
+		check(!setup&&!shell_wallpaper_display_on(root),
+			"zero backlight brightness reports display off");
+		snprintf(path,sizeof(path),"%s/class/backlight/backlight0/brightness",root);
+		setup|=write_text(path,"100\n");
+		snprintf(path,sizeof(path),"%s/class/backlight/backlight0/bl_power",root);
+		setup|=write_text(path,"4\n");
+		check(!setup&&!shell_wallpaper_display_on(root),
+			"disabled backlight power reports display off");
 		snprintf(path,sizeof(path),"%s/class/thermal/cooling_device0/cur_state",root);
 		setup|=write_text(path,"0\n");
 		snprintf(path,sizeof(path),"%s/class/graphics/fb0/blank",root);
 		setup|=write_text(path,"0\n");
+		snprintf(path,sizeof(path),"%s/class/backlight/backlight0/bl_power",root);
+		setup|=write_text(path,"0\n");
+		snprintf(path,sizeof(path),"%s/class/backlight/backlight0/brightness",root);
+		setup|=write_text(path,"100\n");
 		check(!setup&&!shell_wallpaper_thermal_throttled(root)&&
 			shell_wallpaper_display_on(root),
 			"thermal and display state readers recover when Linux state clears");
@@ -216,9 +351,19 @@ int main(void){
 			"an unavailable display bus does not pause wallpaper updates");
 		snprintf(path,sizeof(path),"%s/class/graphics/fb0/blank",root);
 		(void)unlink(path);
+		snprintf(path,sizeof(path),"%s/class/backlight/backlight0/brightness",root);
+		(void)unlink(path);
+		snprintf(path,sizeof(path),"%s/class/backlight/backlight0/actual_brightness",root);
+		(void)unlink(path);
+		snprintf(path,sizeof(path),"%s/class/backlight/backlight0/bl_power",root);
+		(void)unlink(path);
 		snprintf(path,sizeof(path),"%s/class/thermal/cooling_device0/cur_state",root);
 		(void)unlink(path);
 		snprintf(path,sizeof(path),"%s/class/graphics/fb0",root);
+		(void)rmdir(path);
+		snprintf(path,sizeof(path),"%s/class/backlight/backlight0",root);
+		(void)rmdir(path);
+		snprintf(path,sizeof(path),"%s/class/backlight",root);
 		(void)rmdir(path);
 		snprintf(path,sizeof(path),"%s/class/thermal/cooling_device0",root);
 		(void)rmdir(path);

@@ -1649,6 +1649,18 @@ static int shell_refresh_wallpaper(shell_state*state){
 	return 0;
 }
 
+static void shell_teardown_live_wallpaper(shell_state*state){
+	const lv_image_dsc_t*old;
+	if(!state)return;
+	if(state->wallpaper_object){
+		old=(const lv_image_dsc_t*)lv_image_get_src(state->wallpaper_object);
+		aux_lv_gfx2d_release_image(aux_lv_window_display(state->window),old?old->data:NULL);
+		lv_obj_del(state->wallpaper_object);
+		state->wallpaper_object=NULL;
+	}
+	shell_wallpaper_release();
+}
+
 static int shell_refresh_live_wallpaper(shell_state*state,uint64_t now_ms){
 	const lv_image_dsc_t*source;
 	shell_wallpaper_power_state power;
@@ -1656,6 +1668,7 @@ static int shell_refresh_live_wallpaper(shell_state*state,uint64_t now_ms){
 	if(!state||state->prefs.wallpaper!=SHELL_PREFS_WALLPAPER_LIVE||!state->window)return 0;
 	if(state->locked){
 		state->wallpaper_runtime.next_frame_ms=0;
+		shell_teardown_live_wallpaper(state);
 		return 0;
 	}
 	power=(shell_wallpaper_power_state){
@@ -1667,25 +1680,28 @@ static int shell_refresh_live_wallpaper(shell_state*state,uint64_t now_ms){
 	};
 	step=shell_wallpaper_runtime_step(&state->wallpaper_runtime,now_ms,&power);
 	if(!(step&SHELL_WALLPAPER_STEP_DRAW)){
-		if((step&SHELL_WALLPAPER_STEP_PAUSED)&&state->wallpaper_object){
-			const lv_image_dsc_t*old=(const lv_image_dsc_t*)lv_image_get_src(state->wallpaper_object);
-			aux_lv_gfx2d_release_image(aux_lv_window_display(state->window),old?old->data:NULL);
-			lv_obj_del(state->wallpaper_object);
-			state->wallpaper_object=NULL;
-			shell_wallpaper_release();
-		}
+		if(step&SHELL_WALLPAPER_STEP_PAUSED)shell_teardown_live_wallpaper(state);
 		return 0;
 	}
 	source=shell_wallpaper_image_at(
 		state->prefs.wallpaper,state->prefs.theme,state->width,state->height,
 		now_ms,false
 	);
-	if(!source)return -1;
+	if(!source){
+		shell_teardown_live_wallpaper(state);
+		return -1;
+	}
 	if(!state->wallpaper_object){
 		lv_obj_t*screen=(lv_obj_t*)aux_lv_window_screen(state->window);
-		if(!screen)return -1;
+		if(!screen){
+			shell_teardown_live_wallpaper(state);
+			return -1;
+		}
 		state->wallpaper_object=lv_image_create(screen);
-		if(!state->wallpaper_object)return -1;
+		if(!state->wallpaper_object){
+			shell_teardown_live_wallpaper(state);
+			return -1;
+		}
 		lv_obj_set_size(state->wallpaper_object,(int32_t)state->width,(int32_t)state->height);
 		lv_image_set_inner_align(state->wallpaper_object,LV_IMAGE_ALIGN_STRETCH);
 		lv_obj_add_flag(state->wallpaper_object,LV_OBJ_FLAG_IGNORE_LAYOUT);

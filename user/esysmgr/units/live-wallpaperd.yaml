@@ -13,6 +13,7 @@ restart:
   limit: 0
 service:
   mode: foreground
+  no-new-privileges: true
   security:
     role: service
   bus-own: [/desktop/live-wallpaper]
@@ -21,3 +22,5 @@ service:
   actions:
     start:
       command: /bin/desktopd live-wallpaperd
+      user: livewallpaper
+      group: livewallpaper

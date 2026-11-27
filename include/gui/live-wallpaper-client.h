@@ -8,6 +8,8 @@
 
 typedef struct live_wallpaper_client {
 	int bus;
+	int channel;
+	char channel_name[64];
 	uint64_t sequence;
 	unsigned timeouts;
 	bool available;

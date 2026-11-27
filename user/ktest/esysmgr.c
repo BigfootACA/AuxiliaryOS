@@ -34,6 +34,8 @@
 #include<sys/stat.h>
 #include<sys/un.h>
 #include<sys/wait.h>
+#include<gui/live-wallpaper-client.h>
+#include<gui/live-wallpaper-protocol.h>
 #include<ipcbus.h>
 
 extern void ktest_check(bool ok,const char*what);
@@ -1794,6 +1796,159 @@ static void test_service_accounts(void){
 		"the DHCP and DNS services are separate running units");
 }
 
+static ipcbus_value*live_render_args(int64_t sequence){
+	ipcbus_value*args=ipcbus_value_map();
+	if(!args)return NULL;
+	if(ipcbus_value_set(args,"width",ipcbus_value_int(8))<0||
+		ipcbus_value_set(args,"height",ipcbus_value_int(4))<0||
+		ipcbus_value_set(args,"frame",ipcbus_value_int(sequence))<0||
+		ipcbus_value_set(args,"sequence",ipcbus_value_int(sequence))<0){
+		ipcbus_value_free(args);
+		return NULL;
+	}
+	return args;
+}
+
+static int live_render_once(int client,int64_t sequence,bool release){
+	ipcbus_value*args=live_render_args(sequence);
+	ipcbus_result result={.timeout_ms=2000};
+	ipcbus_shm_ref shm={.fd=-1};
+	ipcbus_view value;
+	void*mapping=NULL;
+	int64_t number;
+	int status=-1;
+	if(!args)goto out;
+	if(ipcbus_call_method(client,LIVE_WALLPAPER_BUS_PATH,
+		"Render",args,&result)<0){
+		status=-errno;
+		goto out;
+	}
+	if(result.status<0){
+		status=result.status;
+		goto out_result;
+	}
+	value=result.value;
+	if(!ipcbus_view_shm(ipcbus_view_get(value,"pixels"),&shm)||
+		!ipcbus_view_int(ipcbus_view_get(value,"bytes"),&number)||
+		number!=8*4*4||ipcbus_view_take_shm(ipcbus_view_get(value,"pixels"),&shm)<0||
+		ipcbus_shm_map(&shm,false,&mapping)<0)goto out_result;
+	if(((uint8_t*)mapping)[3]!=UINT8_MAX||
+		(!((uint8_t*)mapping)[0]&&!((uint8_t*)mapping)[1]&&
+		!((uint8_t*)mapping)[2]))goto out_map;
+	status=0;
+out_map:
+	if(mapping)ipcbus_shm_unmap(&shm,mapping);
+	if(shm.fd>=0)close(shm.fd);
+out_result:
+	ipcbus_result_release(client,&result);
+	if(status||!release)goto out;
+	{
+		ipcbus_value*release_args=ipcbus_value_map();
+		ipcbus_result ack={.timeout_ms=2000};
+		if(!release_args||ipcbus_value_set(release_args,"sequence",
+			ipcbus_value_int(sequence))<0||
+			ipcbus_call_method(client,LIVE_WALLPAPER_BUS_PATH,"Release",
+				release_args,&ack)<0||ack.status<0){
+				status=ack.status<0?ack.status:-errno;
+				ipcbus_value_free(release_args);
+				ipcbus_result_release(client,&ack);
+		}else{
+			ipcbus_value_free(release_args);
+			ipcbus_result_release(client,&ack);
+		}
+	}
+out:
+	ipcbus_value_free(args);
+	return status;
+}
+
+static void test_live_wallpaper_service(void){
+	char uid[64]={0},gid[64]={0},state[32];
+	pid_t children[LIVE_WALLPAPER_QUEUE_DEPTH];
+	int status,client;
+	pid_t renderer_pid;
+	bool started;
+	get_field("live-wallpaperd","status",state,sizeof(state));
+	if(strcmp(state,"running")){
+		int start_result=call("Start","live-wallpaperd");
+		for(unsigned i=0;i<150&&strcmp(state,"running");i++){
+			sleep_ms(20);
+			get_field("live-wallpaperd","status",state,sizeof(state));
+		}
+		if(strcmp(state,"running")){
+			char reason[160]={0};
+			get_field("live-wallpaperd","reason",reason,sizeof(reason));
+			printf("  live-wallpaperd start=%d status=%s reason=%s\n",
+				start_result,state,reason);
+		}
+	}
+	started=!strcmp(state,"running");
+	renderer_pid=started?main_pid("live-wallpaperd"):0;
+	status_field(renderer_pid,"Uid",uid,sizeof(uid));
+	status_field(renderer_pid,"Gid",gid,sizeof(gid));
+	check(started&&strtoul(uid,NULL,10)==LIVE_WALLPAPER_UID&&
+		strtoul(gid,NULL,10)==LIVE_WALLPAPER_UID,
+		"live wallpaper renderer starts as its dedicated non-root account");
+	if(!started)return;
+	client=ipcbus_create();
+	check(client>=0&&live_render_once(client,1,true)==0,
+		"running renderer publishes both methods and returns a real frame");
+	if(client>=0)ipcbus_destroy(client);
+	{
+		pid_t denied=fork();
+		if(!denied){
+			int child=ipcbus_create();
+			if(child>=0&&setresuid(991,991,991)==0){
+				ipcbus_value*args=live_render_args(2);
+				ipcbus_result reply={.timeout_ms=500};
+				int denied_call=args&&ipcbus_call_method(child,LIVE_WALLPAPER_BUS_PATH,
+					"Render",args,&reply)<0&&errno==EACCES;
+				ipcbus_value_free(args);ipcbus_result_release(child,&reply);
+				ipcbus_destroy(child);_exit(denied_call?0:1);
+			}
+			_exit(1);
+		}
+		waitpid(denied,&status,0);
+		check(denied>0&&WIFEXITED(status)&&WEXITSTATUS(status)==0,
+			"a non-renderer UID is denied by the wallpaper method ACL");
+	}
+	{
+		live_wallpaper_client client_a={0},client_b={0};
+		int b_result;
+		check(!live_wallpaper_client_open(&client_a)&&
+			!live_wallpaper_client_open(&client_b),
+			"two desktop clients obtain independent renderer channels");
+		if(client_a.available&&client_b.available){
+			check(live_render_once(client_a.bus,401,false)==0&&
+				live_render_once(client_b.bus,501,false)==0&&
+				live_render_once(client_b.bus,502,false)==0,
+				"client A and client B hold distinct renderer slots");
+			live_wallpaper_client_close(&client_a);
+			b_result=live_render_once(client_b.bus,503,false);
+			check(b_result==0,
+				"client A hangup reclaims only A's renderer slot");
+			check(live_render_once(client_b.bus,504,false)==-EAGAIN&&
+				main_pid("live-wallpaperd")==renderer_pid,
+				"client B slots and the renderer survive client A hangup");
+		}
+		live_wallpaper_client_close(&client_a);
+		live_wallpaper_client_close(&client_b);
+	}
+	for(unsigned i=0;i<LIVE_WALLPAPER_QUEUE_DEPTH;i++){
+		children[i]=fork();
+		if(!children[i]){
+			int child=ipcbus_create();
+			_exit(child>=0&&live_render_once(child,100+i,false)==0?0:1);
+		}
+	}
+	for(unsigned i=0;i<LIVE_WALLPAPER_QUEUE_DEPTH;i++)waitpid(children[i],&status,0);
+	sleep_ms(LIVE_WALLPAPER_SLOT_LEASE_MS+100U);
+	client=ipcbus_create();
+	check(client>=0&&live_render_once(client,200,true)==0,
+		"renderer watchdog reclaims slots after a crashed client");
+	if(client>=0)ipcbus_destroy(client);
+}
+
 static void test_reload_leak(void){
 	long settled,after;
 	bool ok=true;
@@ -2102,6 +2257,7 @@ void test_esysmgr(void){
 	test_timer_times();
 	test_netd_ownership();
 	test_service_accounts();
+	test_live_wallpaper_service();
 	test_reload_leak();
 	test_scale();
 	test_esysctl();

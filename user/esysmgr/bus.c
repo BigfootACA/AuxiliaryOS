@@ -690,6 +690,7 @@ void bus_reserve_units(void){
 
 int bus_bind_unit(unit*target,int recipient,uint64_t lease_bus){
 	char**paths=service_bus_owned(target);
+	if(!lease_bus)lease_bus=ipcbus_bus_id(bus);
 	for(size_t index=0;paths&&paths[index];index++){
 		uint64_t generation;
 		if(ipcbus_reserve_path(bus,paths[index],target->name,&generation)<0)return errno;

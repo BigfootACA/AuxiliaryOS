@@ -152,7 +152,7 @@ if 'driver_selftest=kconf' in cmdline:
     passed = 0 if os.environ.get('FAKE_ZERO_PASSED') else 1
     text += f'kconf self test done: {passed} passed, 0 failed\n'
 elif 'rdinit=/bin/nettools-selftest' in cmdline:
-    text += 'nettools self test done: 10 suites passed, 0 failed\n'
+    text += 'nettools self test done: 16 suites passed, 0 failed\n'
 elif 'driver_selftest=arm64-stage1-nv,efi-nv,efi-translation-lease' in cmdline:
     text += 'ARM64 Stage1 NV registers self test done: 1 passed, 0 failed\n'
     text += 'EFI native EL2 self test done: 84 passed, 0 failed\n'
@@ -249,7 +249,7 @@ output.write_text(text + 'Powering off\n')
                                 for args in nettools_boots), [1, 2])
         nettools_logs = list(self.output.glob('kernel-tests.*/nettools.log'))
         self.assertEqual(len(nettools_logs), 1)
-        self.assertIn('nettools self test done: 10 suites passed, 0 failed',
+        self.assertIn('nettools self test done: 16 suites passed, 0 failed',
                       nettools_logs[0].read_text())
 
     def test_real_runner_executes_nv_smp1_under_tcg(self):

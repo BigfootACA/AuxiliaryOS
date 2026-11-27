@@ -28,6 +28,14 @@ static live_wallpaper_client wallpaper_renderer={.bus=-1};
 static bool wallpaper_renderer_open;
 void shell_wallpaper_release(void);
 
+static void shell_wallpaper_drop_pixels(void){
+	free(wallpaper_pixels);
+	wallpaper_pixels=NULL,wallpaper_capacity=0,wallpaper_w=0;
+	wallpaper_dsc=(lv_image_dsc_t){0};
+	wallpaper_cached_kind=-1,wallpaper_cached_w=0,wallpaper_cached_h=0;
+	wallpaper_cached_frame=0;
+}
+
 int shell_wallpaper_apply_service_state(
 	shell_prefs*prefs,bool image,shell_prefs_wallpaper preset
 ){
@@ -124,6 +132,45 @@ static bool shell_wallpaper_class_any_nonzero(
 	return active;
 }
 
+static bool shell_wallpaper_class_any_zero(
+	const char*root,const char*class_name,const char*prefix,
+	const char*attribute,bool*found
+){
+	const size_t minimum=offsetof(shell_wallpaper_dirent,name)+1U;
+	char directory[256];
+	char*buffer;
+	ssize_t length;
+	int fd;
+	bool inactive=false;
+	int written;
+	if(!root||!class_name||!attribute||!found)return false;
+	written=snprintf(directory,sizeof(directory),"%s/class/%s",root,class_name);
+	if(written<0||(size_t)written>=sizeof(directory))return false;
+	if((fd=open(directory,O_RDONLY|O_DIRECTORY|O_CLOEXEC))<0)return false;
+	buffer=malloc(2048U);
+	if(!buffer){(void)close(fd);return false;}
+	while((length=getdents64(fd,buffer,2048U))>0){
+		for(size_t offset=0;offset+minimum<=(size_t)length;){
+			shell_wallpaper_dirent*entry=(void*)(buffer+offset);
+			char path[512];
+			long long state;
+			size_t space;
+			if(entry->record_length<minimum||entry->record_length>(size_t)length-offset)break;
+			offset+=entry->record_length;
+			space=entry->record_length-offsetof(shell_wallpaper_dirent,name);
+			if(!memchr(entry->name,'\0',space)||entry->name[0]=='.'||
+				(prefix&&strncmp(entry->name,prefix,strlen(prefix))))continue;
+			written=snprintf(path,sizeof(path),"%s/%s/%s",directory,entry->name,attribute);
+			if(written<0||(size_t)written>=sizeof(path)||shell_wallpaper_read_number(path,&state)<0)continue;
+			*found=true;
+			if(state==0)inactive=true;
+		}
+	}
+	free(buffer);
+	(void)close(fd);
+	return inactive;
+}
+
 static int shell_wallpaper_read_text(
 	const char*path,char*text,size_t size
 ){
@@ -165,6 +212,12 @@ bool shell_wallpaper_display_on(const char*root){
 	);
 	off|=shell_wallpaper_class_any_nonzero(
 		root,"backlight",NULL,"bl_power",&found
+	);
+	off|=shell_wallpaper_class_any_zero(
+		root,"backlight",NULL,"brightness",&found
+	);
+	off|=shell_wallpaper_class_any_zero(
+		root,"backlight",NULL,"actual_brightness",&found
 	);
 	return !found||!off;
 }
@@ -346,7 +399,10 @@ const lv_image_dsc_t *shell_wallpaper_image_at(
 	if(kind==SHELL_PREFS_WALLPAPER_SOLID)return NULL;
 	if(kind==SHELL_PREFS_WALLPAPER_LIVE){
 		size_t bytes=0;
-		if(power_save)return NULL;
+		if(power_save){
+			shell_wallpaper_release();
+			return NULL;
+		}
 		if(!wallpaper_renderer_open){
 			if(live_wallpaper_client_open(&wallpaper_renderer)<0)return NULL;
 			wallpaper_renderer_open=true;
@@ -367,7 +423,7 @@ const lv_image_dsc_t *shell_wallpaper_image_at(
 				live_wallpaper_client_close(&wallpaper_renderer);
 				wallpaper_renderer_open=false;
 			}
-				shell_wallpaper_release();
+				shell_wallpaper_drop_pixels();
 				return NULL;
 		}
 		wallpaper_renderer.timeouts=0;
@@ -402,11 +458,7 @@ void shell_wallpaper_release(void){
 		live_wallpaper_client_close(&wallpaper_renderer);
 		wallpaper_renderer_open=false;
 	}
-	free(wallpaper_pixels);
-	wallpaper_pixels=NULL,wallpaper_capacity=0,wallpaper_w=0;
-	wallpaper_dsc=(lv_image_dsc_t){0};
-	wallpaper_cached_kind=-1,wallpaper_cached_w=0,wallpaper_cached_h=0;
-	wallpaper_cached_frame=0;
+	shell_wallpaper_drop_pixels();
 }
 
 size_t shell_wallpaper_resource_bytes(void){return wallpaper_capacity;}
