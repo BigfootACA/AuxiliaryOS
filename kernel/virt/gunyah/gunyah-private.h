@@ -53,7 +53,21 @@ typedef struct gh_rm_io{
 	uint64_t capabilities;
 }gh_rm_io;
 
-#define GH_RM_MAILBOX_QUEUE 4U
+#define GH_RM_MAILBOX_QUEUE (GH_RM_MAX_CONTINUATIONS+1U)
+
+typedef struct gh_rm_mailbox_queue{
+	spinlock lock;
+	uint8_t packets[GH_RM_MAILBOX_QUEUE][GH_RM_PACKET_SIZE];
+	size_t lengths[GH_RM_MAILBOX_QUEUE];
+	unsigned head,tail;
+	int error;
+}gh_rm_mailbox_queue;
+
+extern void gh_rm_mailbox_queue_init(gh_rm_mailbox_queue*queue);
+extern int gh_rm_mailbox_queue_push(gh_rm_mailbox_queue*queue,const void*packet,size_t length);
+extern int gh_rm_mailbox_queue_pop(gh_rm_mailbox_queue*queue,void*packet,size_t*length,bool*ready);
+extern void gh_rm_mailbox_release(mbox_chan**tx,mbox_chan**rx);
+extern int gh_rm_probe_test_late_failure(mbox_chan**tx,mbox_chan**rx);
 
 typedef struct gh_rm_vm gh_rm_vm;
 enum gh_vm_status{

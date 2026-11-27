@@ -600,6 +600,18 @@ static void device_tree(void){
 	check(gh_rm_dt_caps(&node,&tx,&rx)==EINVAL,"reject MMIO-shaped reg tuples for capability IDs");
 }
 
+typedef struct candidate_model{
+	gh_rm*rm;
+	fake_rm transport;
+	gh_rm_io_transport selected_transport;
+	uint64_t live_tx,live_rx;
+	unsigned probes;
+	unsigned mode;
+	bool bound;
+}candidate_model;
+
+static int validate_model(of_node*node,void*data);
+
 static void transport_selection(void){
 	static uint8_t tree[16384] __attribute__((aligned(8)));
 	static uint8_t downstream_tree[16384] __attribute__((aligned(8)));
@@ -629,10 +641,15 @@ static void transport_selection(void){
 	int downstream_parent=fdt_add_subnode(downstream_tree,0,"hypervisor");
 	if(!check(!fdt_setprop_string(downstream_tree,downstream_parent,"compatible",
 		"qcom,gunyah-hypervisor"),"set downstream hypervisor compatible"))return;
+	if(!check(!fdt_setprop_u32(downstream_tree,downstream_parent,"#address-cells",2)&&
+		!fdt_setprop_u32(downstream_tree,downstream_parent,"#size-cells",0),
+		"set downstream capability cell sizes"))return;
 	int downstream_child=fdt_add_subnode(downstream_tree,downstream_parent,
 		"resource-manager");
-	if(!check(!fdt_setprop_string(downstream_tree,downstream_child,"compatible",
-		"gunyah-resource-manager"),"set downstream resource manager compatible"))return;
+	static const char downstream_compatible[]="qcom,resource-manager-1-0\0qcom,resource-manager\0qcom,gunyah-message-queue\0qcom,haven-capability";
+	if(!check(!fdt_setprop(downstream_tree,downstream_child,"compatible",
+		downstream_compatible,sizeof(downstream_compatible)),
+		"set the downstream RM binding compatible list"))return;
 	fdt64_t downstream_caps[]={cpu_to_fdt64(0x123),cpu_to_fdt64(0x456)};
 	if(!check(!fdt_setprop(downstream_tree,downstream_child,"reg",downstream_caps,
 		sizeof(downstream_caps)),"set downstream capabilities"))return;
@@ -642,21 +659,91 @@ static void transport_selection(void){
 	fdt downstream_ptr=downstream_tree;
 	of_node downstream_node={.fdt=&downstream_ptr,.node=downstream_child};
 	int result=gh_rm_dt_transport(&downstream_node,&hyp,&transport);
-	check(!result,"downstream compatible selects mailbox transport");
-	check(transport==GH_RM_IO_TRANSPORT_MAILBOX_MSGQ,
-		"downstream compatible records the mailbox transport request");
+	check(!result,"downstream compatible selects capability message queues");
+	check(transport==GH_RM_IO_TRANSPORT_DIRECT_MSGQ,
+		"downstream compatible uses direct msgq without mailbox phandles");
+	candidate_model model={0};
+	model.rm=zalloc(sizeof(*model.rm));
+	model.live_tx=0x123;model.live_rx=0x456;
+	check(!!model.rm,"allocate downstream binding probe model");
+	if(model.rm){
+		of_node downstream_selected={0};
+		int select_result=gh_rm_dt_select(&downstream_node,&downstream_selected,validate_model,&model);
+		check(!select_result,"actual downstream RM candidate selection completes");
+		check(model.probes==1&&model.selected_transport==GH_RM_IO_TRANSPORT_DIRECT_MSGQ,
+			"actual downstream RM candidate selects direct msgq");
+		check(model.bound&&model.rm->self_vmid==3&&model.transport.sends==1&&
+			model.transport.receives>0,"actual downstream RM binding validates GET_VMID");
+		free(model.rm);
+	}
 	if(!check(!fdt_setprop_string(tree,parent,"compatible","gunyah-hypervisor"),
 		"restore mainline hypervisor compatible"))return;
 	if(!check(!fdt_setprop_string(tree,child,"gunyah,rm-transport","mailbox"),
 		"set mailbox transport request"))return;
-	check(!gh_rm_dt_transport(&node,&hyp,&transport)&&
+	check(gh_rm_dt_transport(&node,&hyp,&transport)==ENOTSUP&&
 		transport==GH_RM_IO_TRANSPORT_MAILBOX_MSGQ,
-		"mailbox DT property selects the ABI-neutral mailbox transport");
+		"mailbox DT property without TX/RX phandles fails explicitly");
 	if(!check(!fdt_setprop_string(tree,child,"gunyah,rm-transport","direct-msgq"),
 		"set direct transport request"))return;
 	hyp.features[0]=0;
 	check(gh_rm_dt_transport(&node,&hyp,&transport)==ENOTSUP,
 		"direct msgq is rejected when hypervisor capability is absent");
+}
+
+static int mailbox_test_send(mbox_chan*chan,const void*message,size_t length,uint64_t cookie){
+	(void)chan;(void)message;(void)length;(void)cookie;
+	return 0;
+}
+
+static void mailbox_transport(void){
+	static const mbox_chan_ops ops={.send_data=mailbox_test_send};
+	static mbox_chan channels[2];
+	static mbox_controller controller;
+	static gh_rm_mailbox_queue queue,overflow;
+	uint8_t packet[GH_RM_PACKET_SIZE],received[GH_RM_PACKET_SIZE];
+	size_t length;
+	bool ready;
+	int result;
+	gh_rm_mailbox_queue_init(&queue);
+	for(unsigned i=0;i<GH_RM_MAILBOX_QUEUE;i++){
+		memset(packet,(int)i,sizeof(packet));
+		packet[0]=0x21;packet[1]=(uint8_t)(i==GH_RM_MAILBOX_QUEUE-1?2:4);
+		check(!gh_rm_mailbox_queue_push(&queue,packet,sizeof(packet)),
+			"mailbox RX accepts every legal RM fragment up to the 63-fragment limit");
+	}
+	gh_rm_mailbox_queue_init(&overflow);
+	for(unsigned i=0;i<GH_RM_MAILBOX_QUEUE;i++)
+		check(!gh_rm_mailbox_queue_push(&overflow,packet,sizeof(packet)),
+			"mailbox RX fills its bounded queue before reporting overflow");
+	check(gh_rm_mailbox_queue_push(&overflow,packet,sizeof(packet))==ENOBUFS,
+		"mailbox RX reports overflow instead of silently dropping a 64th packet");
+	for(unsigned i=0;i<GH_RM_MAILBOX_QUEUE;i++){
+		length=sizeof(received);memset(received,0,sizeof(received));
+		result=gh_rm_mailbox_queue_pop(&queue,received,&length,&ready);
+		check(!result&&length==GH_RM_PACKET_SIZE&&received[0]==0x21&&
+			received[2]==(uint8_t)i,"mailbox RX preserves all 63 queued fragments in order");
+	}
+	length=sizeof(received);
+	check(gh_rm_mailbox_queue_pop(&queue,received,&length,&ready)==EAGAIN,
+		"mailbox RX reports empty only after draining every fragment");
+	memzero(channels,sizeof(channels));
+	memzero(&controller,sizeof(controller));
+	controller=(mbox_controller){.name="gunyah-mailbox-test",.chans=channels,.num_chans=2,.ops=&ops};
+	check(!mbox_controller_register(&controller),"register mailbox cleanup fixture");
+	mbox_client tx_client={0},rx_client={0};
+	mbox_spec tx_spec={.controller=&controller,.args_count=1,.args={0}};
+	mbox_spec rx_spec={.controller=&controller,.args_count=1,.args={1}};
+	mbox_chan*tx=mbox_request_channel_by_spec(&tx_client,&tx_spec);
+	mbox_chan*rx=mbox_request_channel_by_spec(&rx_client,&rx_spec);
+	check(tx&&rx,"acquire both mailbox channels before late probe failure");
+	check(gh_rm_probe_test_late_failure(&tx,&rx)==EIO&&!tx&&!rx&&
+		!channels[0].allocated&&!channels[1].allocated,
+		"late probe unwind releases both mailbox channels");
+	tx=mbox_request_channel_by_spec(&tx_client,&tx_spec);
+	rx=mbox_request_channel_by_spec(&rx_client,&rx_spec);
+	check(tx&&rx,"a failed probe can retry after mailbox channel unwind");
+	gh_rm_mailbox_release(&tx,&rx);
+	check(!mbox_controller_unregister(&controller),"remove mailbox cleanup fixture");
 }
 
 static void identification(void){
@@ -718,23 +805,26 @@ static void resource_inventory(void){
 	free(rm);
 }
 
-typedef struct candidate_model{
-	gh_rm*rm;
-	fake_rm transport;
-	uint64_t live_tx,live_rx;
-	unsigned probes;
-	unsigned mode;
-	bool bound;
-}candidate_model;
-
 static int validate_model(of_node*node,void*data){
 	candidate_model*m=data;
 	uint64_t tx,rx;
+	gh_hyp hyp={.features={GH_HYP_FEATURE_MSGQ}};
+	static gh_rm_io selected;
+	selected=fake_io_modern;
 	m->probes++;
 	int result=gh_rm_dt_caps(node,&tx,&rx);
 	if(result)return result;
+	fdt tree=of_node_get_fdt(node);
+	int parent=fdt_parent_offset(tree,node->node);
+	if(parent>=0&&(!fdt_node_check_compatible(tree,parent,"qcom,gunyah-hypervisor")||
+		!fdt_node_check_compatible(tree,parent,"qcom,haven-hypervisor")))hyp.legacy=true;
+	result=gh_rm_dt_transport(node,&hyp,&selected.transport);
+	if(result)return result;
+	m->selected_transport=selected.transport;
+	selected.source_tag=hyp.legacy?GH_RM_IO_SOURCE_DOWNSTREAM_DT:GH_RM_IO_SOURCE_MAINLINE_DT;
+	selected.capabilities=hyp.features[0];
 	m->transport=(fake_rm){.mode=m->mode};
-	gh_rm_init(m->rm,&fake_io_modern,&m->transport);
+	gh_rm_init(m->rm,&selected,&m->transport);
 	if(tx!=m->live_tx||rx!=m->live_rx)return EINVAL;
 	uint16_t vmid;
 	result=gh_rm_query_vmid(m->rm,&vmid);
@@ -861,6 +951,7 @@ static int rpc_selftest(void){
 	transactions();
 	device_tree();
 	transport_selection();
+	mailbox_transport();
 	identification();
 	resource_inventory();
 	duplicate_nodes();
