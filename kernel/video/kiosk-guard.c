@@ -4,16 +4,13 @@
 #include<errno.h>
 #include<stdint.h>
 #include<stdbool.h>
-#include<string.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/log.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/ipc/ipcbus.h>
-#include<kernel/task/task.h>
 #include<kernel/video/kiosk-guard.h>
 
 #define KIOSK_GUARD_PATH "/kernel/kiosk"
-#define KIOSK_COORDINATOR_UNIT "kiosk-coordinatord"
 
 static spinlock kiosk_guard_lock=spinlock_initiator;
 static kiosk_guard_status kiosk_guard={
@@ -24,18 +21,9 @@ static ipcbus_kmethod*kiosk_status_method;
 static ipcbus_kmethod*kiosk_activate_method;
 static ipcbus_kmethod*kiosk_recover_method;
 
-/*
- * The current tree has no kernel-issued coordinator capability or measured
- * service-image handoff.  Keep this false until that prerequisite exists;
- * unit strings and UIDs are never sufficient authorization.
- */
-static bool kiosk_coordinator_capability_available;
-
-static bool kiosk_coordinator(void){
-	task*caller=task_current();
-	return kiosk_coordinator_capability_available&&caller&&
-		caller->aux_role==AUX_ROLE_SERVICE&&
-		!strcmp(caller->aux_role_unit,KIOSK_COORDINATOR_UNIT);
+/* Stage 2 replaces this with validation of a kernel-issued capability. */
+static bool kiosk_coordinator_capability_valid(void){
+	return false;
 }
 
 static uint64_t kiosk_next(uint64_t value){
@@ -68,7 +56,7 @@ int kiosk_guard_input_check(bool synthetic){
 
 int kiosk_guard_activate(void){
 	uintn_t flags;
-	if(!kiosk_coordinator())return EPERM;
+	if(!kiosk_coordinator_capability_valid())return EPERM;
 	flags=spinlock_lock_irqsave(&kiosk_guard_lock);
 	if(kiosk_guard.state==KIOSK_GUARD_KIOSK_ACTIVE){
 		spinlock_unlock_irqrestore(&kiosk_guard_lock,flags);
@@ -84,7 +72,7 @@ int kiosk_guard_activate(void){
 
 int kiosk_guard_recover(void){
 	uintn_t flags;
-	if(!kiosk_coordinator())return EPERM;
+	if(!kiosk_coordinator_capability_valid())return EPERM;
 	flags=spinlock_lock_irqsave(&kiosk_guard_lock);
 	kiosk_guard.state=KIOSK_GUARD_RECOVERY_LOCKED;
 	kiosk_guard.generation=kiosk_next(kiosk_guard.generation);

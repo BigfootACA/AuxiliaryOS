@@ -1,14 +1,23 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"video-selftest-private.h"
+#include<kernel/ipc/ipcbus.h>
 #include<kernel/task/task.h>
 #include<kernel/video/kiosk-guard.h>
+
+static bool kiosk_ipc_denied(const char*method){
+	uint8_t reply[128];
+	size_t reply_len=0;
+	int status=0;
+	return !ipcbus_kconn_call(NULL,"/kernel/kiosk",method,NULL,0,
+		reply,sizeof(reply),&reply_len,&status,0)&&status==-EPERM;
+}
 
 void test_kiosk_guard(void){
 	task*caller=task_current();
 	uint8_t role=caller?caller->aux_role:AUX_ROLE_NONE;
 	uint64_t image=caller?caller->aux_role_image:0;
 	char unit[sizeof(caller->aux_role_unit)];
-	kiosk_guard_status status;
+	kiosk_guard_status status,baseline;
 	bool denied;
 
 	if (!caller) {
@@ -18,21 +27,26 @@ void test_kiosk_guard(void){
 	strlcpy(unit, caller->aux_role_unit, sizeof(unit));
 	denied = !kiosk_guard_status_get(&status) &&
 		status.state == KIOSK_GUARD_NORMAL && status.online_app_only;
-	check(denied,
+	check(denied && !kiosk_guard_status_get(&baseline) &&
+		!memcmp(&status,&baseline,sizeof(status)),
 	      "kiosk guard starts normal and advertises online-app-only");
 	caller->aux_role = AUX_ROLE_MANAGER;
 	caller->aux_role_image = UINT64_C(1);
 	strlcpy(caller->aux_role_unit, "other-manager",
 		sizeof(caller->aux_role_unit));
 	check(kiosk_guard_activate() == EPERM &&
-		kiosk_guard_recover() == EPERM,
+		kiosk_guard_recover() == EPERM && kiosk_ipc_denied("Activate") &&
+		kiosk_ipc_denied("Recover") && !kiosk_guard_status_get(&status) &&
+		!memcmp(&status,&baseline,sizeof(status)),
 	      "manager-with-image cannot activate or recover kiosk");
 	caller->aux_role = AUX_ROLE_SERVICE;
 	caller->aux_role_image = 0;
 	strlcpy(caller->aux_role_unit, "kiosk-coordinatord",
 		sizeof(caller->aux_role_unit));
 	check(kiosk_guard_activate() == EPERM &&
-		kiosk_guard_recover() == EPERM,
+		kiosk_guard_recover() == EPERM && kiosk_ipc_denied("Activate") &&
+		kiosk_ipc_denied("Recover") && !kiosk_guard_status_get(&status) &&
+		!memcmp(&status,&baseline,sizeof(status)),
 	      "unit-only coordinator cannot activate or recover kiosk");
 	caller->aux_role = role;
 	caller->aux_role_image = image;
