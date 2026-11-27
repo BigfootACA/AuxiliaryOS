@@ -712,6 +712,9 @@ static int multi_test(struct scanout_fixture *fixture)
 		return r;
 	memset(pixels, 0x9c, sizeof(pixels));
 	r = dpu_handoff_bind(pipe, 0x100000, 32, &saved);
+	check(!r && saved.slot && pipe->handoff_bound &&
+	      pipe->scanout[saved.slot - 1].buffers[0].cpu,
+	      "handoff keeps the saved scanout slot owned while its temporary frame retires");
 	check(!r && saved.multi && saved.slot && !pipe->multi && pipe->handoff_bound &&
 		      ((uint32_t *)pipe->scanout[saved.slot - 1].buffers[0].cpu)[0] == 0xff102030,
 	      "firmware handoff latches one plane while retaining the copied multi-plane payload");

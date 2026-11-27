@@ -286,21 +286,11 @@ static bool dpu_frame_latched(qcom_dpu_pipe *pipe)
 
 static bool dpu_retire_frame_locked(qcom_dpu_pipe *pipe, bool *done)
 {
-	unsigned int old_slot, new_slot;
-	int defer_error;
-
 	*done = false;
 	if (!pipe->frame_pending)
 		return true;
 	if (!dpu_frame_latched(pipe))
 		return false;
-	old_slot = pipe->active_slot;
-	new_slot = pipe->stop_pending ? 0 : pipe->pending_slot;
-	if (old_slot && old_slot != new_slot) {
-		defer_error = dpu_scanout_defer_slot(pipe, old_slot);
-		if (defer_error)
-			return false;
-	}
 	if (!pipe->stop_pending) {
 		pipe->active_slot = pipe->pending_slot;
 		pipe->active_dma = UINT64_MAX;
@@ -1605,9 +1595,10 @@ int dpu_handoff_bind(qcom_dpu_pipe *pipe, uint32_t address, uint32_t stride,
 	dpu_program_tile(pipe, mode, &layer, address, 0, tile_width);
 	if (pipe->split_peer)
 		dpu_program_tile(pipe->split_peer, mode, &layer, address, tile_width, tile_width);
+	/* Keep the saved slot in place while the temporary handoff frame is live. */
+	pipe->handoff_bound = true;
 	r = dpu_handoff_latch(pipe, 0, 0);
 	if (!r) {
-		pipe->handoff_bound = true;
 		return 0;
 	}
 	(void)dpu_handoff_unbind(pipe, saved);
