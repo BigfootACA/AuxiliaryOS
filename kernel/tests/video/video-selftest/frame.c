@@ -14,9 +14,12 @@ typedef struct frame_fixture{
 	display_test_state display;
 	device dev;
 	display_frame_listener listener;
+	display_frame_listener second_listener;
 	display_frame_state state;
 	uint64_t cookie;
 	unsigned grants,done,changed,lost;
+	unsigned second_grants;
+	uint64_t second_cookie;
 	uint32_t pixels[4];
 	spinlock pipeline_lock;
 	completion entered,release;
@@ -32,6 +35,10 @@ static void frame_test_event(display_frame_listener*listener,display_frame_event
 		(void)selftest_wait_completion(&f->release);
 	}
 	f->state=*state,f->cookie=cookie;
+	if(listener==&f->second_listener){
+		if(event==DISPLAY_FRAME_GRANT)f->second_grants++,f->second_cookie=cookie;
+		return;
+	}
 	if(event==DISPLAY_FRAME_GRANT)f->grants++;
 	else if(event==DISPLAY_FRAME_DONE)f->done++;
 	else if(event==DISPLAY_FRAME_CHANGED)f->changed++;
@@ -69,6 +76,34 @@ void test_display_frame_events(void){
 			"software grant publishes a current frame snapshot");
 		f->grants=0,f->done=0,f->changed=0,f->lost=0;
 	}
+	rate_flags=spinlock_lock_irqsave(&f->display.display.frame_clock->lock);
+	f->display.display.frame_clock->state.rate_millihz=60000;
+	f->display.display.frame_clock->state.source=DISPLAY_FRAME_NONE;
+	spinlock_unlock_irqrestore(&f->display.display.frame_clock->lock,rate_flags);
+	f->second_listener.notify=frame_test_event;
+	f->second_listener.private=f;
+	check(!display_frame_listen(&f->dev,&f->second_listener),
+		"a second listener shares the software frame clock");
+	uint64_t now=display_frame_now_ns();
+	uint64_t early=now;
+	uint64_t late=now>UINT64_MAX-1000000000ULL?UINT64_MAX:now+1000000000ULL;
+	check(!display_frame_request(&f->listener,before.generation,31,early),
+		"the first listener arms an early software deadline");
+	uint64_t first_due=f->display.display.frame_clock->fallback.timer.due;
+	check(!display_frame_request(&f->second_listener,before.generation,32,late),
+		"a later listener arms a later software deadline");
+	uint64_t second_due=f->display.display.frame_clock->fallback.timer.due;
+	check(second_due<=first_due,
+		"a later listener cannot postpone an earlier fallback deadline");
+	flush_delayed_work(&f->display.display.frame_clock->fallback);
+	flush_work(&f->display.display.frame_clock->work);
+	check(f->grants==1&&f->cookie==31&&!f->second_grants,
+		"the earliest listener is granted before the later listener");
+	display_frame_cancel(&f->second_listener,32);
+	display_frame_unlisten(&f->second_listener);
+	check(!display_frame_get(&f->dev,&before),
+		"the fairness grant publishes the current frame snapshot");
+	f->grants=0;
 	uint64_t interval=0,delay=0;
 	check(!display_frame_interval_ns(0,&interval)&&interval==0,
 		"an unknown refresh rate exposes an unknown interval");
@@ -166,8 +201,19 @@ void test_display_frame_events(void){
 	free(f);
 }
 
+static int frame_test_call_values_signed(ipcbus_kconn*conn,const char*path,const char*method,
+		int64_t client,int64_t generation,int64_t cookie,int64_t earliest,
+		void*reply,size_t capacity,size_t*length,int*status);
+
 static int frame_test_call(ipcbus_kconn*conn,const char*path,const char*method,
 	uint64_t client,uint64_t generation,void*reply,size_t capacity,size_t*length,int*status){
+	return frame_test_call_values_signed(conn,path,method,(int64_t)client,(int64_t)generation,
+		77,0,reply,capacity,length,status);
+}
+
+static int frame_test_call_values_signed(ipcbus_kconn*conn,const char*path,const char*method,
+		int64_t client,int64_t generation,int64_t cookie,int64_t earliest,
+		void*reply,size_t capacity,size_t*length,int*status){
 	uint64_t storage[128];
 	ipcbus_writer w;
 	const void*data;
@@ -177,8 +223,8 @@ static int frame_test_call(ipcbus_kconn*conn,const char*path,const char*method,
 #define NUMBER(_key,_value) do{ipcbus_write_key(&w,_key);ipcbus_write_int(&w,(int64_t)(_value));}while(0)
 	NUMBER("client",client);
 	NUMBER("generation",generation);
-	NUMBER("cookie",77);
-	NUMBER("earliest_ns",0);
+	NUMBER("cookie",cookie);
+	NUMBER("earliest_ns",earliest);
 #undef NUMBER
 	ipcbus_write_map_end(&w);
 	int r=ipcbus_writer_finish(&w,&data,&size);
@@ -444,23 +490,52 @@ void test_display_frame_bus(void){
 	r=frame_test_call(conn,path,"RequestFrame",(uint64_t)client,(uint64_t)generation,
 		reply,sizeof(reply),&length,&status);
 	check(!r&&!status,"RequestFrame accepts demand on its own bus");
-	display_frame_tick(&f->dev,DISPLAY_FRAME_TE,display_frame_now_ns());
-	flush_work(&f->display.display.frame_clock->work);
-	struct ipcbus_recv_ent ent;
-	for(unsigned i=0;i<4;i++){
-		r=selftest_wait_recv(conn,NULL,0,&ent,1,&count);
-		if(r||!count||ent.type==IPCBUS_MSG_EVENT)break;
-		uint32_t release=ent.handle;
-		(void)ipcbus_kconn_recv(conn,&release,1,NULL,0,0,&count);
+	bool cookies_ok=true;
+	r=frame_test_call_values_signed(conn,path,"RequestFrame",client,generation,0,0,
+		reply,sizeof(reply),&length,&status);
+	cookies_ok&=!r&&status==-EINVAL;
+	check(cookies_ok,"RequestFrame rejects a zero cookie");
+	r=frame_test_call_values_signed(conn,path,"RequestFrame",client,generation,-1,0,
+		reply,sizeof(reply),&length,&status);
+	cookies_ok&=!r&&status==-EINVAL;
+	check(!r&&status==-EINVAL,"RequestFrame rejects a negative cookie");
+	if(cookies_ok){
+		r=frame_test_call_values_signed(conn,path,"CancelFrame",client,generation,0,0,
+			reply,sizeof(reply),&length,&status);
+		cookies_ok&=!r&&status==-EINVAL;
+		check(!r&&status==-EINVAL,"CancelFrame rejects a zero cookie");
+		r=frame_test_call_values_signed(conn,path,"CancelFrame",client,generation,-1,0,
+			reply,sizeof(reply),&length,&status);
+		cookies_ok&=!r&&status==-EINVAL;
+		check(!r&&status==-EINVAL,"CancelFrame rejects a negative cookie");
+	}else{
+		check(false,"CancelFrame rejects a zero cookie");
+		check(false,"CancelFrame rejects a negative cookie");
 	}
-	check(!r&&count==1&&ent.type==IPCBUS_MSG_EVENT,"TE scheduling grant reaches the events channel");
-	if(!r&&count){
-		value=ipcbus_kconn_value(conn,&ent);
-		int64_t cookie=0;
-		check(ipcbus_view_int(ipcbus_view_get(value,"cookie"),&cookie)&&cookie==77,
-			"event preserves its one-shot demand cookie");
-		uint32_t release=ent.handle;
-		(void)ipcbus_kconn_recv(conn,&release,1,NULL,0,0,&count);
+	struct ipcbus_recv_ent ent;
+	if(cookies_ok){
+		display_frame_tick(&f->dev,DISPLAY_FRAME_TE,display_frame_now_ns());
+		flush_work(&f->display.display.frame_clock->work);
+	}else{
+		(void)frame_test_call_values_signed(conn,path,"CancelFrame",client,generation,77,0,
+			reply,sizeof(reply),&length,&status);
+	}
+	if(cookies_ok){
+		for(unsigned i=0;i<4;i++){
+			r=selftest_wait_recv(conn,NULL,0,&ent,1,&count);
+			if(r||!count||ent.type==IPCBUS_MSG_EVENT)break;
+			uint32_t release=ent.handle;
+			(void)ipcbus_kconn_recv(conn,&release,1,NULL,0,0,&count);
+		}
+		check(!r&&count==1&&ent.type==IPCBUS_MSG_EVENT,"TE scheduling grant reaches the events channel");
+		if(!r&&count){
+			value=ipcbus_kconn_value(conn,&ent);
+			int64_t cookie=0;
+			check(ipcbus_view_int(ipcbus_view_get(value,"cookie"),&cookie)&&cookie==77,
+				"event preserves its one-shot demand cookie");
+			uint32_t release=ent.handle;
+			(void)ipcbus_kconn_recv(conn,&release,1,NULL,0,0,&count);
+		}
 	}
 	r=frame_test_call(conn,path,"GetState",(uint64_t)client,(uint64_t)generation,
 		reply,sizeof(reply),&length,&status);

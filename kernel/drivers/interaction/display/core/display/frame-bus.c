@@ -56,6 +56,7 @@ static ipcbus_kmethod*frame_outputs_method;
 static int frame_bus_uint(ipcbus_view args,const char*key,uint64_t*value){
 	int64_t n;
 	if(!ipcbus_view_int(ipcbus_view_get(args,key),&n))return EINVAL;
+	if(n<0)return EINVAL;
 	*value=(uint64_t)n;
 	return 0;
 }
@@ -404,7 +405,7 @@ static int frame_bus_request(ipcbus_kcall*call,void*private){
 	r=frame_bus_uint(args,"generation",&generation);
 	if(!r)r=frame_bus_uint(args,"cookie",&cookie);
 	if(!r)r=frame_bus_uint(args,"earliest_ns",&earliest);
-	if(!r&&earliest>INT64_MAX)r=EINVAL;
+	if(!r&&!cookie)r=EINVAL;
 	if(!r)r=display_frame_request(&client->listener,generation,cookie,earliest);
 	frame_client_put(client);
 	return r?-r:0;
@@ -416,6 +417,7 @@ static int frame_bus_cancel(ipcbus_kcall*call,void*private){
 	int r;
 	if(!client)return -ENOENT;
 	r=frame_bus_uint(ipcbus_kcall_request(call),"cookie",&cookie);
+	if(!r&&!cookie)r=EINVAL;
 	if(!r)display_frame_cancel(&client->listener,cookie);
 	frame_client_put(client);
 	return r?-r:0;

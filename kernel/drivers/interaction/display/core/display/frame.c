@@ -52,6 +52,50 @@ static void frame_sequence(struct display_frame_clock*clock){
 	}
 }
 
+static uint64_t frame_deadline_ns(uint64_t now,uint64_t delay_ms){
+	uint64_t ns;
+	if(delay_ms>UINT64_MAX/1000000ULL)return UINT64_MAX;
+	ns=delay_ms*1000000ULL;
+	return now>UINT64_MAX-ns?UINT64_MAX:now+ns;
+}
+
+static uint64_t frame_delay_deadline(struct display_frame_clock*clock,
+	display_frame_listener*listener,uint64_t now){
+	uint64_t delay=0,delta;
+	uint32_t rate=clock->state.rate_millihz;
+	bool hardware=clock->state.source==DISPLAY_FRAME_TE||
+		clock->state.source==DISPLAY_FRAME_VBLANK;
+	if(rate||hardware){
+		if(display_frame_delay_ms(rate,hardware,&delay))return UINT64_MAX;
+	}
+	if(listener->earliest_ns>now){
+		delta=listener->earliest_ns-now;
+		delay=MAX(delay,delta/1000000ULL+(delta%1000000ULL!=0));
+	}
+	return frame_deadline_ns(now,delay);
+}
+
+static uint64_t frame_earliest_deadline(struct display_frame_clock*clock,uint64_t now){
+	uint64_t deadline=UINT64_MAX;
+	for(display_frame_listener*l=clock->listeners;l;l=l->next)if(l->pending){
+		uint64_t candidate=frame_delay_deadline(clock,l,now);
+		if(candidate<deadline)deadline=candidate;
+	}
+	return deadline;
+}
+
+static void frame_fallback_arm_locked(struct display_frame_clock*clock,
+	uint64_t now,uint64_t deadline,bool force){
+	uint64_t delay;
+	if(deadline==UINT64_MAX){clock->fallback_deadline_ns=0;return;}
+	if(!force&&clock->fallback_deadline_ns&&
+		clock->fallback_deadline_ns<=deadline&&delayed_work_pending(&clock->fallback))return;
+	clock->fallback_deadline_ns=deadline;
+	delay=deadline>now?(deadline-now)/1000000ULL+
+		((deadline-now)%1000000ULL!=0):0;
+	mod_delayed_work(system_wq,&clock->fallback,delay);
+}
+
 static void frame_work(work_struct*work){
 	struct display_frame_clock*clock=container_of_work(work,struct display_frame_clock,work);
 	for(;;){
@@ -87,6 +131,7 @@ static void frame_fallback(work_struct*work){
 	struct display_frame_clock*clock=container_of(to_delayed_work(work),struct display_frame_clock,fallback);
 	bool pending=false;
 	uintn_t flags=spinlock_lock_irqsave(&clock->lock);
+	clock->fallback_deadline_ns=0;
 	if(!clock->stopping){
 		for(display_frame_listener*l=clock->listeners;l;l=l->next)if(l->pending)pending=true;
 		uint64_t now=display_frame_now_ns();
@@ -99,22 +144,16 @@ static void frame_fallback(work_struct*work){
 			frame_advance(clock);
 			queue_work(system_wq,&clock->work);
 		}else if(pending&&hardware&&interval){
-			uint64_t delay_ms=0;
-			if(!display_frame_delay_ms(clock->state.rate_millihz,true,&delay_ms))
-				queue_delayed_work(system_wq,&clock->fallback,delay_ms);
+			frame_fallback_arm_locked(clock,now,
+				frame_earliest_deadline(clock,now),false);
 		}else if(pending&&!hardware){
 			frame_sequence(clock);
 			clock->state.timestamp_ns=now;
 			clock->state.source=DISPLAY_FRAME_SOFTWARE;
 			frame_advance(clock);
 			queue_work(system_wq,&clock->work);
-			uint64_t next=UINT64_MAX;
-			for(display_frame_listener*l=clock->listeners;l;l=l->next)
-				if(l->pending&&l->earliest_ns>now&&l->earliest_ns<next)next=l->earliest_ns;
-			if(next!=UINT64_MAX){
-				uint64_t delta=next-now;
-				queue_delayed_work(system_wq,&clock->fallback,delta/1000000U+(delta%1000000U!=0));
-			}
+			frame_fallback_arm_locked(clock,now,
+				frame_earliest_deadline(clock,now),false);
 		}
 	}
 	spinlock_unlock_irqrestore(&clock->lock,flags);
@@ -246,21 +285,20 @@ int display_frame_request(display_frame_listener*listener,uint64_t generation,ui
 	uintn_t flags=spinlock_lock_irqsave(&clock->lock);
 	if(clock->stopping||listener->clock!=clock)r=ENODEV;
 	else if(generation!=clock->state.generation)r=ESTALE;
+	else if(!cookie||cookie>INT64_MAX||earliest_ns>INT64_MAX)r=EINVAL;
 	else if(clock->state.error)r=clock->state.error;
 	else{
 		uint32_t rate=clock->state.rate_millihz;
 		bool hardware=clock->state.source==DISPLAY_FRAME_TE||clock->state.source==DISPLAY_FRAME_VBLANK;
-		uint64_t delay;
-		if(!rate&&!hardware)delay=0;
-		else if((r=display_frame_delay_ms(rate,hardware,&delay))!=0)goto out;
+		uint64_t now;
+		if(rate||hardware){
+			uint64_t delay;
+			if((r=display_frame_delay_ms(rate,hardware,&delay))!=0)goto out;
+		}
 		listener->cookie=cookie,listener->earliest_ns=earliest_ns,listener->pending=true;
 		listener->requested_sequence=clock->state.sequence;
-		uint64_t now=display_frame_now_ns();
-		if(earliest_ns>now){
-			uint64_t delta=earliest_ns-now;
-			delay=MAX(delay,delta/1000000ULL+(delta%1000000ULL!=0));
-		}
-		mod_delayed_work(system_wq,&clock->fallback,delay);
+		now=display_frame_now_ns();
+		frame_fallback_arm_locked(clock,now,frame_earliest_deadline(clock,now),false);
 	}
 	out:
 	spinlock_unlock_irqrestore(&clock->lock,flags);
@@ -271,7 +309,10 @@ void display_frame_cancel(display_frame_listener*listener,uint64_t cookie){
 	struct display_frame_clock*clock=listener?listener->clock:NULL;
 	if(!clock)return;
 	uintn_t flags=spinlock_lock_irqsave(&clock->lock);
+	if(!cookie||cookie>INT64_MAX){spinlock_unlock_irqrestore(&clock->lock,flags);return;}
 	if(listener->pending&&listener->cookie==cookie)listener->pending=false;
+	uint64_t now=display_frame_now_ns();
+	frame_fallback_arm_locked(clock,now,frame_earliest_deadline(clock,now),true);
 	spinlock_unlock_irqrestore(&clock->lock,flags);
 }
 

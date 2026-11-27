@@ -10,6 +10,7 @@ struct display_frame_clock{
 	display_frame_listener*listeners;
 	work_struct work;
 	delayed_work fallback;
+	uint64_t fallback_deadline_ns;
 	size_t count;
 	bool stopping;
 };
