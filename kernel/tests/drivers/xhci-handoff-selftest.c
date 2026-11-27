@@ -2,6 +2,7 @@
 
 #define TAG "xhci-handoff-test"
 #include"../../drivers/usb/host/xhci.h"
+#include"../../drivers/usb/host/xhci-transfer/xhci-transfer.h"
 #include"../../drivers/usb/core/usb-internal.h"
 #include<kernel/mm/pinned-range.h>
 #include<kernel/mm/mmio.h>
@@ -58,6 +59,137 @@ done:
 		check(!sched_handoff_destroy(handoff),"release the USB worker freeze transaction");
 	}
 	check(!usb_rescan_hcd(hcd),"ordinary USB port scanning remains available after freeze rollback");
+}
+
+typedef struct xhci_submission_urb_fixture{
+	usb_hcd*hcd;
+	usb_urb*urb;
+	completion done;
+	int result;
+}xhci_submission_urb_fixture;
+
+static int submission_urb_worker(void*arg){
+	xhci_submission_urb_fixture*fixture=arg;
+	fixture->result=xhci_submit_urb(fixture->hcd,fixture->urb);
+	complete(&fixture->done);
+	return fixture->result;
+}
+
+static void submission_scope_test(xhci_controller*xhci,usb_device*udev){
+	uint32_t doorbells[2]={0};
+	usb_endpoint endpoints[2]={0};
+	usb_urb urbs[2];
+	uint8_t buffers[2]={0};
+	xhci_device*xdev=zalloc(sizeof(*xdev));
+	xhci_submission_urb_fixture fixtures[2]={0};
+	task*workers[2]={0};
+	uint8_t*old_doorbells=xhci->doorbells;
+	void*old_hcd_data=xhci->hcd.data;
+	uint64_t started;
+	int codes[2]={0};
+
+	if(!check(xdev!=NULL,"allocate the concurrent submission device fixture"))goto done;
+	xdev->udev=udev;
+	xdev->slot_id=1;
+	xdev->speed_id=3;
+	udev->hcd_data=xdev;
+	xhci->hcd.data=xhci;
+	xhci->doorbells=(uint8_t*)doorbells;
+	xhci->running=true;
+	xhci->submissions_blocked=false;
+	xhci->hcc_params=BIT(0);
+	mutex_init(&xhci->submission_lock,"xhci-submission-scope");
+	mutex_init(&xhci->event_lock,"xhci-submission-events");
+	for(unsigned i=0;i<2;i++){
+		uint8_t address=i?0x82:0x01;
+		unsigned dci=i?5:2;
+		endpoints[i].desc.bEndpointAddress=address;
+		endpoints[i].desc.bmAttributes=USB_ENDPOINT_XFER_BULK;
+		endpoints[i].max_packet_size=64;
+		mutex_init(&xdev->endpoints[dci].transfer_lock,"xhci-submission-endpoint");
+		xdev->endpoints[dci].configured=true;
+		xdev->endpoints[dci].address=address;
+		xdev->endpoints[dci].dci=dci;
+		xdev->endpoints[dci].max_packet=64;
+		xdev->endpoints[dci].host_endpoint=&endpoints[i];
+		check(!xhci_ring_alloc(xhci,&xdev->endpoints[dci].ring,true),
+			"allocate the endpoint ring for concurrent submission");
+		usb_init_urb(&urbs[i]);
+		urbs[i].dev=udev;
+		urbs[i].endpoint=&endpoints[i];
+		urbs[i].type=USB_TRANSFER_BULK;
+		urbs[i].endpoint_address=address;
+		urbs[i].transfer_buffer=&buffers[i];
+		urbs[i].transfer_buffer_length=1;
+		urbs[i].timeout_ms=i?100:3000;
+		fixtures[i].hcd=&xhci->hcd;
+		fixtures[i].urb=&urbs[i];
+		completion_init(&fixtures[i].done,"xhci-submission-done");
+	}
+	workers[0]=task_create_kernel_ex("xhci-submission-first",submission_urb_worker,
+		&fixtures[0],TASK_PRIORITY_DEFAULT,false);
+	check(workers[0]!=NULL,"start the first production submission");
+	if(!workers[0])goto done;
+	if(!check(!usb_test_gate_arm(udev,workers[0],USB_TRANSFER_BULK,
+		urbs[0].endpoint_address,false,1,3000),
+		"arm the first production submission gate")){
+		task_free(workers[0]);
+		workers[0]=NULL;
+		goto done;
+	}
+	if(task_start(workers[0])){task_free(workers[0]);workers[0]=NULL;goto done;}
+	check(usb_test_gate_wait_entered(1000),
+		"first production submission reaches staged admission");
+	usb_test_gate_release(0);
+	usb_test_gate_disarm();
+	selftest_wait_while(!usb_test_gate_disarmed())task_msleep(1);
+	selftest_wait_while(mutex_is_locked(&xhci->submission_lock))task_msleep(1);
+	check(!fixtures[0].done.done,
+		"first endpoint remains in its bounded wait after publication");
+	xdev->endpoints[2].configured=false;
+	workers[1]=task_create_kernel_ex("xhci-submission-second",submission_urb_worker,
+		&fixtures[1],TASK_PRIORITY_DEFAULT,false);
+	if(!check(workers[1]!=NULL,"create the second production submission"))goto done;
+	if(!check(!usb_test_gate_arm(udev,workers[1],USB_TRANSFER_BULK,
+		urbs[1].endpoint_address,true,1,100),
+		"arm the second production submission gate")){
+		task_free(workers[1]);
+		workers[1]=NULL;
+		goto done;
+	}
+	started=timer_read_milliseconds();
+	if(task_start(workers[1])){
+		check(false,"start the second production submission");
+		task_free(workers[1]);
+		workers[1]=NULL;
+		goto done;
+	}
+	check(usb_test_gate_wait_entered(1000),
+		"second production submission reaches staged admission");
+	usb_test_gate_release(0);
+	usb_test_gate_disarm();
+	selftest_wait_while(!usb_test_gate_disarmed())task_msleep(1);
+	selftest_wait_while(mutex_is_locked(&xhci->submission_lock))task_msleep(1);
+	xdev->endpoints[5].configured=false;
+	check(!selftest_wait_completion(&fixtures[1].done),
+		"second endpoint submission completes while first transfer waits");
+	check(timer_read_milliseconds()-started<1000&&fixtures[1].result==ETIMEDOUT,
+		"second endpoint is not serialized behind the first URB wait");
+	check(!selftest_wait_completion(&fixtures[0].done),
+		"first endpoint eventually completes its bounded wait");
+done:
+	usb_test_gate_disarm();
+	selftest_wait_while(!usb_test_gate_disarmed())task_msleep(1);
+	for(unsigned i=0;i<2;i++)if(workers[i])
+		check(!task_join(workers[i],&codes[i]),"join concurrent submission worker");
+	if(xdev)for(unsigned i=0;i<2;i++){
+		unsigned dci=i?5:2;
+		xhci_ring_free(xhci,&xdev->endpoints[dci].ring);
+	}
+	udev->hcd_data=NULL;
+	xhci->doorbells=old_doorbells;
+	xhci->hcd.data=old_hcd_data;
+	free(xdev);
 }
 
 static void gate_tests(xhci_controller*xhci,usb_device*udev){
@@ -182,6 +314,7 @@ static int selftest(void){
 	if(!check(udev!=NULL,"allocate a device associated with the fixture bus"))goto done;
 	udev->enumerating=true;
 	gate_tests(xhci,udev);
+	submission_scope_test(xhci,udev);
 	poller_freeze(&xhci->hcd);
 	if(!stop_tests(xhci,memory,true))goto report;
 	stop_tests(xhci,memory,false);

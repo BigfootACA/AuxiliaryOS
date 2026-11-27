@@ -59,6 +59,8 @@ typedef struct xhci_iso_deadline{
 
 extern int xhci_bounce_map(xhci_controller*xhci,usb_urb*urb,bool in,xhci_bounce*bounce);
 extern void xhci_bounce_unmap(xhci_controller*xhci,usb_urb*urb,xhci_bounce*bounce,bool success);
+extern int xhci_submission_begin(xhci_controller*xhci);
+extern void xhci_submission_end(xhci_controller*xhci);
 extern size_t xhci_trb_chunk(dma_addr_t dma,size_t remaining);
 extern unsigned xhci_trb_count(dma_addr_t dma,size_t length);
 extern int xhci_wait_td(

@@ -6,6 +6,22 @@
 
 #include "xhci-transfer.h"
 
+int xhci_submission_begin(xhci_controller*xhci){
+	int r;
+	if(!xhci)return EINVAL;
+	if((r=mutex_lock_uninterruptible(&xhci->submission_lock))!=0)return r;
+	if(!__atomic_load_n(&xhci->running,__ATOMIC_ACQUIRE)||
+		__atomic_load_n(&xhci->submissions_blocked,__ATOMIC_ACQUIRE)){
+		mutex_unlock(&xhci->submission_lock);
+		return ENODEV;
+	}
+	return 0;
+}
+
+void xhci_submission_end(xhci_controller*xhci){
+	if(xhci)mutex_unlock(&xhci->submission_lock);
+}
+
 static void bounce_unmap_iso(
 	xhci_controller*xhci,usb_urb*urb,
 	xhci_bounce*bounce
@@ -243,6 +259,22 @@ static int iso_queue_available(
 	return 0;
 }
 
+static int iso_queue_available_publish(
+	xhci_controller*xhci,xhci_device*xdev,xhci_endpoint*ep,
+	usb_urb*urb,xhci_bounce*bounce,xhci_iso_td*tds,unsigned capacity,
+	unsigned*next,unsigned*used,bool*added
+){
+	int r=xhci_submission_begin(xhci);
+	if(r)return r;
+	r=iso_queue_available(xhci,ep,urb,bounce,tds,capacity,next,used,added);
+	if(!r&&*added){
+		mem_barrier();
+		mmio_write32(xhci->doorbells+xdev->slot_id*4U,ep->dci);
+	}
+	xhci_submission_end(xhci);
+	return r;
+}
+
 static int iso_find_td(
 	const xhci_endpoint*ep,const xhci_iso_td*tds,
 	unsigned limit,dma_addr_t pointer,unsigned*position
@@ -403,14 +435,13 @@ int xhci_submit_isochronous(xhci_controller*xhci,xhci_device*xdev,usb_urb*urb){
 		r=ENOSPC;
 		goto done;
 	}
-	r=iso_queue_available(xhci,ep,urb,&bounce,tds,capacity,&next,&used,&added);
+	r=iso_queue_available_publish(xhci,xdev,ep,urb,&bounce,tds,capacity,
+		&next,&used,&added);
 	if(r!=0)goto abort;
 	if(!added){
 		r=ENOSPC;
 		goto abort;
 	}
-	mem_barrier();
-	mmio_write32(xhci->doorbells+xdev->slot_id*4U,ep->dci);
 	while(completed<urb->number_of_packets){
 		xhci_trb event={0};
 		dma_addr_t pointer;
@@ -453,12 +484,9 @@ int xhci_submit_isochronous(xhci_controller*xhci,xhci_device*xdev,usb_urb*urb){
 			goto done;
 		}
 		if(!terminal)continue;
-		r=iso_queue_available(xhci,ep,urb,&bounce,tds,capacity,&next,&used,&added);
+		r=iso_queue_available_publish(xhci,xdev,ep,urb,&bounce,tds,capacity,
+			&next,&used,&added);
 		if(r!=0)goto abort;
-		if(added){
-			mem_barrier();
-			mmio_write32(xhci->doorbells+xdev->slot_id*4U,ep->dci);
-		}
 	}
 	r=0;
 	goto done;

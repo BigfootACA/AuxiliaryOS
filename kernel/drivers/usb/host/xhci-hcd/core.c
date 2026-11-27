@@ -337,13 +337,23 @@ static int xhci_reset_mmio_sync_events(void*ctx,unsigned timeout){
 	return 0;
 }
 
+static int xhci_close_handoff(xhci_controller*xhci){
+	int r;
+	if(!xhci)return EINVAL;
+	r=usb_hcd_handoff_close(&xhci->hcd);
+	if(!r)return 0;
+	if(r!=ENODEV||xhci->hcd.bus.registered)return r;
+	__atomic_store_n(&xhci->hcd.handoff_closed,true,__ATOMIC_SEQ_CST);
+	return 0;
+}
+
 static xhci_quiesce_result xhci_halt_reset_sequence(xhci_controller*xhci,
 	const xhci_reset_io*io,unsigned halt_timeout,unsigned reset_timeout,
 	int*error_out){
 	xhci_quiesce_result result=XHCI_UNREACHABLE;
 	uint32_t command,status,iman;
 	int r=0;
-	bool commands_locked=false;
+	bool submissions_locked=false,commands_locked=false;
 
 	if(error_out)*error_out=0;
 	if(!xhci||!xhci->op||!xhci->runtime||!io||!io->read||!io->write||
@@ -352,7 +362,11 @@ static xhci_quiesce_result xhci_halt_reset_sequence(xhci_controller*xhci,
 		goto out;
 	}
 	xhci->dma_quiesced=false;
-	__atomic_store_n(&xhci->hcd.handoff_closed,true,__ATOMIC_SEQ_CST);
+	r=mutex_lock_uninterruptible_timeout(&xhci->submission_lock,reset_timeout);
+	if(r)goto out;
+	submissions_locked=true;
+	r=xhci_close_handoff(xhci);
+	if(r)goto out;
 	if(io->sync_commands){
 		r=io->sync_commands(io->ctx,reset_timeout);
 		if(r)goto out;
@@ -456,6 +470,7 @@ out:
 		}
 	}
 	if(commands_locked)io->unlock_commands(io->ctx);
+	if(submissions_locked)mutex_unlock(&xhci->submission_lock);
 	if(error_out)*error_out=r;
 	if(r&&xhci)xhci_trace_failure(xhci,"halt-reset",r);
 	return result;
@@ -693,6 +708,7 @@ typedef struct xhci_reset_fixture{
 	bool command_drain_seen;
 	bool irq_drain_seen;
 	bool event_drain_seen;
+	bool submission_gate_held;
 	bool reset_before_event_drain;
 	bool command_drain_timeout;
 	bool irq_drain_timeout;
@@ -773,7 +789,11 @@ static int xhci_reset_fixture_wait(void*ctx,const char*stage,void*reg,
 
 static int xhci_reset_fixture_sync_commands(void*ctx,unsigned timeout){
 	xhci_reset_fixture*fixture=ctx;
+	int lock_result;
 	(void)timeout;
+	lock_result=mutex_trylock(&fixture->xhci->submission_lock);
+	fixture->submission_gate_held=lock_result!=0;
+	if(!lock_result)mutex_unlock(&fixture->xhci->submission_lock);
 	fixture->command_drain_seen=__atomic_load_n(
 		&fixture->xhci->hcd.handoff_closed,__ATOMIC_SEQ_CST);
 	if(fixture->command_drain_timeout)return ETIMEDOUT;
@@ -838,6 +858,9 @@ static int xhci_reset_selftest(void){
 		.unlock_commands=xhci_reset_fixture_unlock_commands,
 	};
 	unsigned passed=0,failed=0;
+	mutex_init(&xhci.submission_lock,"xhci-reset-selftest");
+	mutex_init(&xhci.command_lock,"xhci-reset-selftest");
+	mutex_init(&xhci.event_lock,"xhci-reset-selftest");
 	const xhci_quiesce_result outcomes[]={
 		XHCI_QUIESCED,XHCI_HALTED_ONLY,XHCI_UNREACHABLE,
 	};
@@ -878,6 +901,10 @@ static int xhci_reset_selftest(void){
 		fixture.command_drain_seen&&fixture.irq_drain_seen&&
 		fixture.event_drain_seen&&!fixture.reset_before_event_drain,
 		"quiesce DMA, IRQ, events and submissions on reset",
+		&passed,&failed);
+	xhci_reset_selftest_check(fixture.submission_gate_held&&
+		!mutex_is_locked(&xhci.submission_lock),
+		"hold submission admission through reset sequencing",
 		&passed,&failed);
 
 	fixture.command_drain_timeout=true;
@@ -1032,6 +1059,9 @@ static int xhci_reset_selftest(void){
 			.dma_retained=true,
 			.dead=true,
 		};
+		mutex_init(&retry.submission_lock,"xhci-reset-selftest");
+		mutex_init(&retry.command_lock,"xhci-reset-selftest");
+		mutex_init(&retry.event_lock,"xhci-reset-selftest");
 		fixture.xhci=&retry;
 		fixture.reset_seen=false;
 		fixture.event_drain_seen=false;
@@ -1123,6 +1153,9 @@ static int xhci_reset_selftest(void){
 			.dma_retained=true,
 			.dead=true,
 		};
+		mutex_init(&retry.submission_lock,"xhci-reset-selftest");
+		mutex_init(&retry.command_lock,"xhci-reset-selftest");
+		mutex_init(&retry.event_lock,"xhci-reset-selftest");
 		fixture.xhci=&retry;
 		fixture.reset_seen=false;
 		fixture.event_drain_seen=false;
@@ -1348,6 +1381,7 @@ int xhci_controller_init(
 	xhci->pdev=pdev;
 	xhci->hcd.data=xhci;
 	mutex_init(&xhci->command_lock,name);
+	mutex_init(&xhci->submission_lock,name);
 	mutex_init(&xhci->event_lock,name);
 	xhci->base=base;
 	xhci->length=length;

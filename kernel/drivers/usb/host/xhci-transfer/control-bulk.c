@@ -72,6 +72,7 @@ static int submit_control(xhci_controller*xhci,xhci_device*xdev,usb_urb*urb){
 	bool in=!!(urb->setup_packet.bRequestType&USB_DIR_IN);
 	bool dma_safe=true;
 	bool completed=false;
+	bool submission_locked=false;
 	size_t actual=0;
 	int r;
 	if(
@@ -82,15 +83,18 @@ static int submit_control(xhci_controller*xhci,xhci_device*xdev,usb_urb*urb){
 	}
 	CHKRET(xhci_update_ep0(xhci,xdev));
 	if((r=xhci_bounce_map(xhci,urb,in,&bounce))!=0)return r;
+	if((r=xhci_submission_begin(xhci))!=0)goto done;
+	submission_locked=true;
 	r = xhci_build_control_td(xhci, xdev, &urb->setup_packet, bounce.dma,
 				  bounce.length, &td);
-	if (r)
-		goto done;
-	r = xhci_ring_publish(xhci, &ep->ring, td.setup);
-	if (r)
-		goto done;
-	mem_barrier();
-	mmio_write32(xhci->doorbells+xdev->slot_id*4U,1);
+	if(!r)r=xhci_ring_publish(xhci,&ep->ring,td.setup);
+	if(!r){
+		mem_barrier();
+		mmio_write32(xhci->doorbells+xdev->slot_id*4U,1);
+	}
+	xhci_submission_end(xhci);
+	submission_locked=false;
+	if(r)goto done;
 	if(bounce.length){
 		r = xhci_wait_td(xhci, xdev, &ep->ring, 1, td.first_data, td.status,
 				 td.status, bounce.length, &actual, &completed, urb,
@@ -129,6 +133,7 @@ static int submit_control(xhci_controller*xhci,xhci_device*xdev,usb_urb*urb){
 		(urb->setup_packet.bRequest==USB_REQ_SET_CONFIGURATION||urb->setup_packet.bRequest==USB_REQ_SET_INTERFACE)
 	)r=xhci_drop_endpoints(xhci,xdev);
 done:
+	if(submission_locked)xhci_submission_end(xhci);
 	if(dma_safe)xhci_bounce_unmap(xhci,urb,&bounce,r==0);
 	/* Endpoint-owned pages remain pinned with the quarantined device. */
 	else if(bounce.cpu&&!bounce.endpoint_owned){
@@ -150,6 +155,7 @@ static int submit_normal(xhci_controller*xhci,xhci_device*xdev,usb_urb*urb){
 	bool in=!!(urb->endpoint_address&USB_DIR_IN);
 	bool dma_safe=true;
 	bool completed=false;
+	bool submission_locked=false;
 	bool zero_packet;
 	unsigned count;
 	unsigned ring_enqueue;
@@ -180,6 +186,8 @@ static int submit_normal(xhci_controller*xhci,xhci_device*xdev,usb_urb*urb){
 		r=EMSGSIZE;
 		goto done;
 	}
+	if((r=xhci_submission_begin(xhci))!=0)goto done;
+	submission_locked=true;
 	remaining=bounce.length;
 	for(unsigned i=0;i<count;i++){
 		xhci_trb*queued;
@@ -208,13 +216,19 @@ static int submit_normal(xhci_controller*xhci,xhci_device*xdev,usb_urb*urb){
 		goto done;
 	}
 #endif
-	if((r=xhci_ring_publish(xhci,ring,first))!=0)goto done;
+	if((r=xhci_ring_publish(xhci,ring,first))!=0){
+		xhci_ring_rollback(xhci,ring,ring_enqueue,ring_cycle,first,count);
+		goto done;
+	}
 	mem_barrier();
 	mmio_write32(xhci->doorbells+xdev->slot_id*4U,ep->dci|(urb->stream_id<<16));
+	xhci_submission_end(xhci);
+	submission_locked=false;
 	r=xhci_wait_td(xhci,xdev,ring,ep->dci,first,last,in?0:last,bounce.length,&actual,&completed,urb,urb->timeout_ms);
 	urb->actual_length=actual;
 	if(r)dma_safe=xhci_recover_transfer(xhci,xdev,ep->dci,urb->stream_id,completed);
 done:
+	if(submission_locked)xhci_submission_end(xhci);
 #ifndef CONFIG_FULL_SELFTEST
 	(void)ring_enqueue;
 	(void)ring_cycle;
@@ -258,13 +272,19 @@ int xhci_submit_urb(usb_hcd*hcd,usb_urb*urb){
 	xhci_endpoint*ep;
 	uint8_t dci,extra;
 	unsigned locked=0;
-	bool reconfigure;
+	bool reconfigure=false;
 	int r;
-	if(unlikely(!xhci||!xdev||!__atomic_load_n(&xhci->running,__ATOMIC_ACQUIRE)||
-		__atomic_load_n(&xhci->submissions_blocked, __ATOMIC_ACQUIRE)))RET(ENODEV);
+	if(unlikely(!xhci||!xdev))RET(ENODEV);
+	if(unlikely(!__atomic_load_n(&xhci->running,__ATOMIC_ACQUIRE)||
+		__atomic_load_n(&xhci->submissions_blocked,__ATOMIC_ACQUIRE))){
+		return ENODEV;
+	}
 	dci=urb->type==USB_TRANSFER_CONTROL?1:
 		(uint8_t)((urb->endpoint_address&USB_ENDPOINT_NUMBER_MASK)*2U+!!(urb->endpoint_address&USB_DIR_IN));
-	if(dci>=XHCI_MAX_ENDPOINT_CONTEXTS)RET(EINVAL);
+	if(dci>=XHCI_MAX_ENDPOINT_CONTEXTS){
+		r=EINVAL;
+		goto unlock;
+	}
 	ep=&xdev->endpoints[dci];
 	reconfigure=control_reconfigures_endpoints(urb);
 	extra=control_halt_endpoint(urb);
@@ -274,7 +294,7 @@ int xhci_submit_urb(usb_hcd*hcd,usb_urb*urb){
 			locked++;
 		}
 	}else{
-		if((r=mutex_lock_uninterruptible(&ep->transfer_lock))!=0)return r;
+		if((r=mutex_lock_uninterruptible(&ep->transfer_lock))!=0)goto unlock;
 		locked=1;
 		if(extra&&extra!=dci&&(r=mutex_lock_uninterruptible(&xdev->endpoints[extra].transfer_lock))!=0)goto unlock;
 		if(extra&&extra!=dci)locked=2;

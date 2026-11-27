@@ -216,6 +216,7 @@ typedef struct xhci_controller{
 	xhci_port_protocol*port_protocols;
 	xhci_ring command_ring;
 	xhci_ring event_ring;
+	mutex submission_lock;
 	mutex command_lock;
 	mutex event_lock;
 	xhci_trb*pending_events;
