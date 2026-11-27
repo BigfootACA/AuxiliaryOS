@@ -114,7 +114,7 @@ int usb_device_begin_configuration_read(usb_device*udev){
 	int r=0;
 	if(unlikely(!udev))RET(EINVAL);
 	spinlock_lock(&usb_lock);
-	if((!udev->registered&&!udev->enumerating)||udev->unregistering)r=ENODEV;
+	if(!udev->registered&&!udev->enumerating)r=ENODEV;
 	else if(udev->configuring)r=EBUSY;
 	else if(udev->configuration_readers==UINT_MAX)r=EOVERFLOW;
 	else{

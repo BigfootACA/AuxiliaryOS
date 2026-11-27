@@ -81,14 +81,23 @@ static int usbdev_open(file*fo,void*data){
 
 static int usbdev_close(file*fo){
 	usbdev_state*state,**at;
+	int read_guard;
 	if(unlikely(!fo||!(state=fo->private)))RET(EINVAL);
 	spinlock_lock(&usbdev_lock);
 	for(at=&open_states;*at&&*at!=state;at=&(*at)->next);
 	if(*at)*at=state->next;
 	spinlock_unlock(&usbdev_lock);
-	for(unsigned n=0;n<state->udev->num_interfaces;n++)
-		if(state->udev->interfaces[n].number<USBFS_MAX_CLAIMS&&(state->claimed&BIT(state->udev->interfaces[n].number)))
-			usb_release_interface_claim(&state->udev->interfaces[n],state);
+	read_guard=usb_device_begin_configuration_read(state->udev);
+	while(read_guard==EBUSY){
+		task_yield();
+		read_guard=usb_device_begin_configuration_read(state->udev);
+	}
+	if(!read_guard){
+		for(unsigned n=0;n<state->udev->num_interfaces;n++)
+			if(state->udev->interfaces[n].number<USBFS_MAX_CLAIMS&&(state->claimed&BIT(state->udev->interfaces[n].number)))
+				usb_release_interface_claim(&state->udev->interfaces[n],state);
+		usb_device_end_configuration_read(state->udev);
+	}
 	fo->private=NULL;
 	usb_put_device(state->udev);
 	free(state);
