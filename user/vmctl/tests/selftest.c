@@ -27,6 +27,7 @@ static uint64_t server_status_epoch = 7;
 static uint64_t server_status_instance = 1;
 static uint64_t server_operation_epoch = 7;
 static uint64_t server_operation_instance = 1;
+static unsigned int server_operation_calls;
 static char server_target[16];
 
 static void set_status(const char *state);
@@ -118,6 +119,7 @@ static int operation_method(int bus, ipcbus_call *call,
 	if (!value)
 		return -ENOMEM;
 	(void)message;
+	server_operation_calls++;
 	server_status_epoch = 7;
 	server_status_instance = 1;
 	server_operation_epoch = 7;
@@ -208,6 +210,8 @@ static void set_operation(const char *state, int error)
 	ipcbus_value_set(value, "instance",
 			ipcbus_value_int((int64_t)server_operation_instance));
 	ipcbus_value_set(value, "revision", ipcbus_value_int(2));
+	ipcbus_value_set(value, "method_calls",
+				ipcbus_value_int((int64_t)server_operation_calls));
 	ipcbus_value_set(value, "state", ipcbus_value_string(state));
 	ipcbus_value_set(value, "result", ipcbus_value_null());
 	if (error) {
@@ -244,8 +248,13 @@ static void progress_server(void)
 			server_revision++;
 			if (server_mode == 'r')
 				server_status_instance = 2;
-			else if (server_mode == 'o')
+			else if (server_mode == 'o') {
 				server_operation_instance = 2;
+				/* Keep the VM away from its target so completion cannot bypass
+				 * the operation identity check. */
+				set_operation("committed", 0);
+				return;
+			}
 			set_status(server_target);
 			set_operation("committed", 0);
 		} else {
@@ -374,6 +383,28 @@ static void choose_mode(int control, char mode)
 	(void)!write(control, &mode, 1);
 	/* Let the server consume the mode before the next method call. */
 	(void)usleep(100000);
+}
+
+static bool read_operation_status(struct vmctl_context *context,
+					  int64_t *instance, int64_t *method_calls)
+{
+	ipcbus_result result;
+	int64_t value;
+	bool valid;
+
+	if (ipcbus_read_property(context->bus, SERVICE "/operations/1", "Status",
+					&result) < 0)
+		return false;
+	valid = ipcbus_view_int(ipcbus_view_get(result.value, "instance"),
+					&value);
+	if (valid && instance)
+		*instance = value;
+	valid = valid && ipcbus_view_int(ipcbus_view_get(result.value,
+								"method_calls"), &value);
+	if (valid && method_calls)
+		*method_calls = value;
+	ipcbus_result_release(context->bus, &result);
+	return valid;
 }
 
 static bool diagnostic_result(struct vmctl_context *context, int argc,
@@ -575,11 +606,21 @@ int main(void)
 		  VMCTL_EXIT_GONE,
 		  "LOST replacement VM identity is not accepted as success");
 	choose_mode(stop_fd, 'c');
-	choose_mode(stop_fd, 'o');
-	check(vmctl_dispatch(&context, 4,
-			(char *[]){ "start", "1", "--timeout", "300" }) ==
-		  VMCTL_EXIT_GONE,
-		  "LOST replacement operation identity is not accepted as success");
+	{
+		int64_t before_calls, after_calls, after_instance;
+		bool before = read_operation_status(&context, NULL, &before_calls);
+		int result;
+		bool after;
+
+		choose_mode(stop_fd, 'o');
+		result = vmctl_dispatch(&context, 4,
+				(char *[]){ "start", "1", "--timeout", "300" });
+		after = read_operation_status(&context, &after_instance,
+						&after_calls);
+		check(before && after && result == VMCTL_EXIT_GONE &&
+			      after_instance == 2 && after_calls > before_calls,
+			      "LOST replacement operation identity runs Start and rejects success");
+	}
 	choose_mode(stop_fd, 'c');
 	choose_mode(stop_fd, 'w');
 	{
