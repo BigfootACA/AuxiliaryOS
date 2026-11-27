@@ -37,10 +37,10 @@ void test_kiosk_guard(void){
 	denied = kiosk_guard_activate() == EPERM &&
 		kiosk_guard_recover() == EPERM && kiosk_ipc_denied("Activate") &&
 		kiosk_ipc_denied("Recover") && !kiosk_guard_status_get(&status) &&
-		!memcmp(&status,&baseline,sizeof(status));
+		!memcmp(&status, &baseline, sizeof(status));
 	check(denied,
 	      "manager-with-image cannot activate or recover kiosk");
-	if(denied)
+	if (denied)
 		log_info("kiosk guard selftest: manager-with-image IPC denied");
 	caller->aux_role = AUX_ROLE_SERVICE;
 	caller->aux_role_image = 0;
@@ -49,10 +49,10 @@ void test_kiosk_guard(void){
 	denied = kiosk_guard_activate() == EPERM &&
 		kiosk_guard_recover() == EPERM && kiosk_ipc_denied("Activate") &&
 		kiosk_ipc_denied("Recover") && !kiosk_guard_status_get(&status) &&
-		!memcmp(&status,&baseline,sizeof(status));
+		!memcmp(&status, &baseline, sizeof(status));
 	check(denied,
 	      "unit-only coordinator cannot activate or recover kiosk");
-	if(denied)
+	if (denied)
 		log_info("kiosk guard selftest: unit-only coordinator IPC denied");
 	caller->aux_role = role;
 	caller->aux_role_image = image;
