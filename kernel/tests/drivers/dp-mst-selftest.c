@@ -149,7 +149,7 @@ static int fixture_reply(struct mst_fixture *fixture)
 			fixture->powered_ports |= BIT(request[1] >> 4);
 			if (fixture->timeout_powerup_reply) {
 				fixture->timeout_powerup_reply = false;
-				fixture->reply_timeouts = 32;
+				fixture->reply_timeouts = 10000;
 			}
 		} else {
 			fixture->power_downs++;
