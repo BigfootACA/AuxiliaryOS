@@ -45,6 +45,15 @@ typedef struct wget_options{
 
 static volatile sig_atomic_t wget_cancelled;
 
+weak_func bool wget_test_cancel_hook(void){
+	return false;
+}
+
+weak_func int wget_test_checkpoint_fault(unsigned step){
+	(void)step;
+	return 0;
+}
+
 static void wget_cancel_signal(int signal_number){
 	(void)signal_number;
 	wget_cancelled=1;
@@ -52,7 +61,7 @@ static void wget_cancel_signal(int signal_number){
 
 static bool wget_cancel_requested(void*userdata){
 	(void)userdata;
-	return wget_cancelled!=0;
+	return wget_cancelled!=0||wget_test_cancel_hook();
 }
 
 #if 0
@@ -1267,9 +1276,11 @@ static int wget_hash_file(const wget_target*target,const char*name,
 		ssize_t got;
 		size_t wanted=left>8192U?8192U:(size_t)left;
 		if(!left)break;
+		if(wget_cancel_requested(NULL)){errno=ECANCELED;goto done;}
 		got=read(fd,buffer,wanted);
 		if(got<0&&errno==EINTR)continue;
 		if(got<=0||mbedtls_sha256_update(context,buffer,(size_t)got)<0)goto done;
+		if(wget_cancel_requested(NULL)){errno=ECANCELED;goto done;}
 		left-=(uint64_t)got;
 	}
 	if(mbedtls_sha256_finish(context,digest)<0||asprintf(&text,
@@ -1375,9 +1386,11 @@ static int wget_read_resume(const wget_target*target,const wget_url*url,
 }
 
 static int wget_store_resume(const wget_target*target,const wget_url*url,
-	const http_response*response,uint64_t total,uint64_t offset,const char*digest){
+	const http_response*response,uint64_t total,uint64_t offset,const char*digest,
+	char**staged){
 	char*sidecar=NULL,*key=NULL,*temporary=NULL,*content=NULL;
 	int fd=-1,result=-1;
+	if(staged)*staged=NULL;
 	if(!target||target->dirfd<0||!response||!response->etag||
 		response->etag_weak||!digest||wget_url_key(url,&key)<0){errno=EINVAL;goto done;}
 	if(!http_etag_valid(response->etag,true)||
@@ -1393,14 +1406,81 @@ static int wget_store_resume(const wget_target*target,const wget_url*url,
 		http_write_all(fd,content,strlen(content))<0||fchmod(fd,0600)<0||fsync(fd)<0||
 		close(fd)<0)goto done;
 	fd=-1;
-	if(renameat(target->dirfd,temporary,target->dirfd,sidecar)<0||
+	if(staged){
+		*staged=temporary;
+		temporary=NULL;
+	}else if(renameat(target->dirfd,temporary,target->dirfd,sidecar)<0||
 		wget_sync_directory(target)<0)goto done;
 	result=0;
 done:
 	{int saved=errno;
 		if(fd>=0)close(fd);
 		if(result<0&&temporary)unlinkat(target->dirfd,temporary,0);
+		if(result<0&&staged&&*staged){unlinkat(target->dirfd,*staged,0);free(*staged);*staged=NULL;}
 		free(sidecar);free(key);free(temporary);free(content);errno=saved;}
+	return result;
+}
+
+static int wget_commit_resume(const wget_target*target,const char*data_temp,
+	const char*sidecar_temp,bool old_owned){
+	char*part=NULL,*sidecar=NULL,*old_part=NULL,*old_sidecar=NULL;
+	bool old_part_moved=false,old_side_moved=false;
+	bool new_part_moved=false,new_side_moved=false;
+	int result=-1, fault;
+	if(!target||!data_temp||!sidecar_temp||
+		wget_target_name(target,".part",&part)<0||
+		wget_target_name(target,".etag",&sidecar)<0)goto done;
+	if(old_owned){
+		struct stat info;
+		if(wget_stat_regular(target,part,&info)<0||
+			wget_stat_regular(target,sidecar,&info)<0)goto done;
+		for(unsigned attempt=0;attempt<100;attempt++){
+			free(old_part),free(old_sidecar),old_part=NULL,old_sidecar=NULL;
+			if(asprintf(&old_part,"%s.old.%ld.%u",part,(long)getpid(),attempt)<0||
+				asprintf(&old_sidecar,"%s.old.%ld.%u",sidecar,(long)getpid(),attempt)<0)
+				goto done;
+			if(fstatat(target->dirfd,old_part,&info,AT_SYMLINK_NOFOLLOW)<0&&
+				errno==ENOENT&&fstatat(target->dirfd,old_sidecar,&info,
+				AT_SYMLINK_NOFOLLOW)<0&&errno==ENOENT)break;
+			if(attempt==99){errno=EEXIST;goto done;}
+		}
+	}
+	if(old_owned){
+		if(renameat(target->dirfd,part,target->dirfd,old_part)<0)goto rollback;
+		old_part_moved=true;
+		if(renameat(target->dirfd,sidecar,target->dirfd,old_sidecar)<0)goto rollback;
+		old_side_moved=true;
+		if(wget_sync_directory(target)<0)goto rollback;
+	}
+	if(renameat(target->dirfd,data_temp,target->dirfd,part)<0)goto rollback;
+	new_part_moved=true;
+	if(wget_sync_directory(target)<0)goto rollback;
+	fault=wget_test_checkpoint_fault(1);
+	if(fault){errno=fault;goto rollback;}
+	if(renameat(target->dirfd,sidecar_temp,target->dirfd,sidecar)<0)goto rollback;
+	new_side_moved=true;
+	if(wget_sync_directory(target)<0)goto rollback;
+	if(old_owned){
+		if(unlinkat(target->dirfd,old_part,0)<0||
+			unlinkat(target->dirfd,old_sidecar,0)<0||
+			wget_sync_directory(target)<0)goto done;
+	}
+	result=0;
+	goto done;
+rollback:
+	{
+		int saved=errno;
+		if(new_side_moved)unlinkat(target->dirfd,sidecar,0);
+		if(new_part_moved)unlinkat(target->dirfd,part,0);
+		if(old_side_moved)renameat(target->dirfd,old_sidecar,target->dirfd,sidecar);
+		if(old_part_moved)renameat(target->dirfd,old_part,target->dirfd,part);
+		wget_sync_directory(target);
+		errno=saved;
+	}
+done:
+	{int saved=errno;
+		if(result<0)unlinkat(target->dirfd,sidecar_temp,0);
+		free(part);free(sidecar);free(old_part);free(old_sidecar);errno=saved;}
 	return result;
 }
 
@@ -1526,6 +1606,7 @@ static int wget_fetch(
 				net_perror("resume metadata");goto iteration_done;
 			}
 			checkpoint_owned|=resume_owned;
+			if(wget_cancel_requested(NULL)){result=130;goto iteration_done;}
 			if(force_from_zero){
 				resume_offset=0,resume_total=0;free(etag),etag=NULL;
 				free(last_modified),last_modified=NULL;
@@ -1610,22 +1691,36 @@ static int wget_fetch(
 			int saved=errno;
 			if(close_output&&fsync(output)==0&&close(output)==0){
 				struct stat info;
-				char*part=NULL;
+				char*part=NULL,*sidecar_temp=NULL;
+				bool have_part=false,have_sidecar=false;
+				bool checkpoint_ready=false;
 				uint64_t expected=response.status==206?resume_offset+
 					response.content_length:response.content_length;
 				close_output=false;
-				if(options->continue_download&&response.etag&&!response.etag_weak&&
-					temporary&&wget_stat_regular(&target,temporary,&info)==0&&
-					info.st_size>0&&(uint64_t)info.st_size<expected&&
-					wget_hash_file(&target,temporary,(uint64_t)info.st_size,&digest)==0&&
-					wget_target_name(&target,".part",&part)==0){
-						if(checkpoint_owned&&wget_store_resume(&target,&url,&response,expected,
-							(uint64_t)info.st_size,digest)==0){
-						if(renameat(target.dirfd,temporary,target.dirfd,part)==0&&
-							wget_sync_directory(&target)==0)
-							keep_temporary=true;
-					}
+				if(wget_target_name(&target,".part",&part)<0)goto checkpoint_done;
+				have_part=wget_stat_regular(&target,part,&info)==0;
+				have_sidecar=wget_target_name(&target,".etag",&sidecar_temp)==0&&
+					wget_stat_regular(&target,sidecar_temp,&info)==0;
+				free(sidecar_temp),sidecar_temp=NULL;
+				if(options->continue_download&&response.etag&&!response.etag_weak&&temporary&&
+					wget_stat_regular(&target,temporary,&info)==0&&info.st_size>0&&
+					(uint64_t)info.st_size<expected){
+					sig_atomic_t pending_cancel=wget_cancelled;
+					if(pending_cancel)wget_cancelled=0;
+					if(wget_hash_file(&target,temporary,(uint64_t)info.st_size,&digest)==0&&
+						checkpoint_owned&&have_part==have_sidecar&&
+						wget_store_resume(&target,&url,&response,expected,
+						(uint64_t)info.st_size,digest,&sidecar_temp)==0)
+						checkpoint_ready=true;
+					if(pending_cancel)wget_cancelled=1;
 				}
+				if(checkpoint_ready){
+					if(wget_commit_resume(&target,temporary,sidecar_temp,have_part)==0)
+						keep_temporary=true;
+					else net_perror("checkpoint commit");
+				}
+			checkpoint_done:
+				free(sidecar_temp);
 				free(part);
 			}else if(close_output){close(output);close_output=false;}
 			errno=saved;net_perror("download");

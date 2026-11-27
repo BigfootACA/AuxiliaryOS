@@ -19,6 +19,19 @@
 #define TEST_SYS_LINKAT 37
 #endif
 
+static volatile unsigned test_cancel_calls;
+static volatile unsigned test_cancel_after;
+static volatile int test_checkpoint_fault;
+
+bool wget_test_cancel_hook(void){
+	if(!test_cancel_after)return false;
+	return ++test_cancel_calls>=test_cancel_after;
+}
+
+int wget_test_checkpoint_fault(unsigned step){
+	return step==1?test_checkpoint_fault:0;
+}
+
 static int response_case(const char*raw,const http_request*request,bool strict,
 	bool expected,const char*name){
 	int pair[2],result=-1;
@@ -689,6 +702,91 @@ static int resume_case(void){
 	return result;
 }
 
+static int hash_cancel_case(void){
+	char root[128],path[160],part[176],sidecar[176];
+	struct stat info;
+	bool observed=false;
+	int result=0;
+	snprintf(root,sizeof(root),"/tmp/nettools-hash-cancel-%ld",(long)getpid());
+	snprintf(path,sizeof(path),"%s/result",root);
+	snprintf(part,sizeof(part),"%s.part",path);
+	snprintf(sidecar,sizeof(sidecar),"%s.etag",path);
+	rmdir(root),mkdir(root,0700);
+	test_cancel_after=0,test_cancel_calls=0;
+	if(run_resume_fixture(path,true,&observed)==0||
+		lstat(part,&info)<0||lstat(sidecar,&info)<0)result=1;
+	test_cancel_calls=0,test_cancel_after=2;
+	if(!result&&(run_resume_fixture(path,false,&observed)!=130||observed))result=1;
+	test_cancel_after=0,test_cancel_calls=0;
+	test_check(&(struct test_result){0},!result,
+		"cancel during resume-prefix hash before opening the network");
+	unlink(path),unlink(part),unlink(sidecar),rmdir(root);
+	return result;
+}
+
+static int output_cancel_case(void){
+	char root[128],path[160];
+	bool pass=false;
+	snprintf(root,sizeof(root),"/tmp/nettools-output-cancel-%ld",(long)getpid());
+	snprintf(path,sizeof(path),"%s/result",root);
+	rmdir(root),mkdir(root,0700);
+	for(unsigned threshold=1;threshold<32&&!pass;threshold++){
+		test_cancel_calls=0,test_cancel_after=threshold;
+		pass=run_wget_fixture(path)==130;
+		unlink(path);
+		for(unsigned number=0;number<100;number++){
+			char temporary[256];
+			snprintf(temporary,sizeof(temporary),"%s.part.%ld.%u",
+				path,(long)getpid(),number);
+			unlink(temporary);
+		}
+	}
+	test_cancel_after=0,test_cancel_calls=0;
+	test_check(&(struct test_result){0},pass,
+		"cancel at an output-copy safe point before publication");
+	unlink(path),rmdir(root);
+	return pass?0:1;
+}
+
+static int checkpoint_replace_fault_case(void){
+	char root[128],path[160],part[176],sidecar[176],key[160],metadata[512];
+	char content[16]={0};
+	struct stat info;
+	bool observed=false;
+	int fd=-1,got,result=0,length;
+	snprintf(root,sizeof(root),"/tmp/nettools-checkpoint-fault-%ld",(long)getpid());
+	snprintf(path,sizeof(path),"%s/result",root);
+	snprintf(part,sizeof(part),"%s.part",path);
+	snprintf(sidecar,sizeof(sidecar),"%s.etag",path);
+	rmdir(root),mkdir(root,0700);
+	if(run_resume_fixture(path,true,&observed)==0)result=1;
+	fd=open(part,O_WRONLY|O_TRUNC|O_CLOEXEC);
+	if(fd<0||write(fd,"HELLO",5)!=5)result=1;
+	if(fd>=0)close(fd),fd=-1;
+	snprintf(key,sizeof(key),"http://127.0.0.1:%u/object",
+		(unsigned)resume_fixture_port);
+	length=snprintf(metadata,sizeof(metadata),"%s\n\"fixture\"\n10\n5\n-\n"
+		"3733cd977ff8eb18b987357e22ced99f46097f31ecb239e878ae63760e83e4d5\n",key);
+	fd=open(sidecar,O_WRONLY|O_TRUNC|O_CLOEXEC);
+	if(fd<0||length<0||(size_t)length>=sizeof(metadata)||
+		write(fd,metadata,(size_t)length)!=length)result=1;
+	if(fd>=0)close(fd),fd=-1;
+	test_checkpoint_fault=ENOSPC;
+	if(!result&&run_resume_fixture(path,true,&observed)==0)result=1;
+	test_checkpoint_fault=0;
+	if(lstat(part,&info)<0||lstat(sidecar,&info)<0)result=1;
+	if(!result&&(fd=open(part,O_RDONLY|O_CLOEXEC))<0)result=1;
+	if(fd>=0){
+		got=read(fd,content,sizeof(content)-1);
+		if(got!=5||memcmp(content,"HELLO",5))result=1;
+		close(fd),fd=-1;
+	}
+	test_check(&(struct test_result){0},!result,
+		"preserve an owned checkpoint pair across final publish failure");
+	unlink(path),unlink(part),unlink(sidecar),rmdir(root);
+	return result;
+}
+
 static int run_cancel_fixture(const char*output,int signal_number,int*cancel_status,
 	bool*checkpoint,bool*resumed){
 	struct sockaddr_in address={.sin_family=AF_INET,
@@ -1150,6 +1248,9 @@ int test_http(void){
 	if(foreign_checkpoint_case())summary.failed++;else summary.passed++;
 	if(ftp_boundary_case())summary.failed++;else summary.passed++;
 	if(resume_case())summary.failed++;else summary.passed++;
+	if(hash_cancel_case())summary.failed++;else summary.passed++;
+	if(output_cancel_case())summary.failed++;else summary.passed++;
+	if(checkpoint_replace_fault_case())summary.failed++;else summary.passed++;
 	if(cancellation_case())summary.failed++;else summary.passed++;
 	if(multi_url_cancellation_case())summary.failed++;else summary.passed++;
 	if(url_case())summary.failed++;else summary.passed++;
