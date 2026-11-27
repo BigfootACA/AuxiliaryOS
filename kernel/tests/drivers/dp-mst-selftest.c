@@ -31,6 +31,7 @@ struct mst_fixture {
 	unsigned int removals;
 	unsigned int table_writes;
 	unsigned int service_timeouts,reply_timeouts,ack_timeouts;
+	bool timeout_powerup_service;
 	uint8_t sequence;
 	uint8_t local_slots;
 	uint8_t branch_slots;
@@ -146,6 +147,10 @@ static int fixture_reply(struct mst_fixture *fixture)
 			fixture->powered_port = request[1] >> 4;
 			fixture->power_ups++;
 			fixture->powered_ports |= BIT(request[1] >> 4);
+			if (fixture->timeout_powerup_service) {
+				fixture->timeout_powerup_service = false;
+				fixture->service_timeouts = 1;
+			}
 		} else {
 			fixture->power_downs++;
 			if (fixture->power_down_naks) {
@@ -1243,7 +1248,8 @@ static int mst_port_selftest(void)
 		  .reject_powerdown = true },
 		{ .selected = 1, .valid_edid = true, .reject_powerdown = true,
 		  .retry_shutdown = true },
-		{ .selected = 1, .valid_edid = true, .ambiguous_powerup = true },
+		{ .requested = 1, .selected = 1, .valid_edid = true,
+		  .ambiguous_powerup = true },
 		{ .requested = 3, .valid_edid = true },
 		{ .requested = 1, .unplugged = true, .valid_edid = true },
 		{ .requested = 2 },
@@ -1276,7 +1282,7 @@ static int mst_port_selftest(void)
 		fixture->valid_edid = cases[i].valid_edid;
 		fixture->no_mst_cap = cases[i].no_mst_cap;
 		fixture->mode_port = cases[i].mode_on_second ? 2 : 0;
-		fixture->service_timeouts = cases[i].ambiguous_powerup;
+		fixture->timeout_powerup_service = cases[i].ambiguous_powerup;
 		fixture->power_down_naks = cases[i].reject_powerdown +
 			(cases[i].ambiguous_powerup ? 2 : 0);
 		fixture->unplug_first = cases[i].unplugged;
