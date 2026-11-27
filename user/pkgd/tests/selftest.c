@@ -2361,6 +2361,8 @@ static void running_instance_tests(const char*first,const char*hash){
 			if(pid>0)check(app_cgroup_in(pid,"pkgd-app-"),
 				"launched application is contained by its private cgroup");
 		if(pid>0){
+			check(kill(pid,SIGCONT)==0,"resume the live application before startup testing");
+			usleep(100000);
 			pid_t failed=fork();
 			if(!failed){
 				pkgd_test_fault(1U<<PKGD_FAULT_STARTUP_CLAIM);
