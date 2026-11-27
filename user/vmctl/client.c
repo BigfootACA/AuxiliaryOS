@@ -535,6 +535,7 @@ static int vmctl_wait_control(struct vmctl_context *context,
 	int vm_watch, operation_watch;
 	int error = 0;
 	uint64_t snapshot_due = 0;
+	bool reached = false;
 
 	vm_watch = ipcbus_watch_property(context->bus, vm_path, "Status",
 					vmctl_wait_event, &vm);
@@ -571,6 +572,7 @@ static int vmctl_wait_control(struct vmctl_context *context,
 			if (error)
 				break;
 			if (!strcmp(vm.state, target)) {
+				reached = true;
 				error = 0;
 				break;
 			}
@@ -590,6 +592,7 @@ static int vmctl_wait_control(struct vmctl_context *context,
 			if (error)
 				break;
 			if (!strcmp(vm.state, target)) {
+				reached = true;
 				error = 0;
 				break;
 			}
@@ -618,6 +621,8 @@ static int vmctl_wait_control(struct vmctl_context *context,
 		error = VMCTL_EXIT_GONE;
 	else if (vm.failed || operation.failed)
 		error = VMCTL_EXIT_FAILED;
+	else if (reached)
+		error = 0;
 	else if (vmctl_now_ms() >= deadline)
 		error = VMCTL_EXIT_TIMEOUT;
 	else
