@@ -318,7 +318,8 @@ static void vp_reset_probe(struct virtio_pci*vp,bool before,void*private){
 		mmio_write8(vp->common.base+COMMON_STATUS,1);
 		return;
 	}
-	if(probe->clear&&++probe->reads>=3)mmio_write8(vp->common.base+COMMON_STATUS,0);
+	if(++probe->reads >= 3 && probe->clear)
+		mmio_write8(vp->common.base + COMMON_STATUS, 0);
 }
 #endif
 
