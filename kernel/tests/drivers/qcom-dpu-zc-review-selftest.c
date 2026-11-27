@@ -288,18 +288,21 @@ static int retire_lifetime_test(struct review_fixture *fixture)
 
 static int qcom_dpu_zc_review_selftest(void)
 {
-	struct review_fixture fixture = { 0 };
+	struct review_fixture *fixture = zalloc(sizeof(*fixture));
 	int r;
 
+	if (!fixture)
+		return ENOMEM;
 	passed = failed = 0;
-	r = fixture_init(&fixture);
+	r = fixture_init(fixture);
 	if (!r)
-		r = writable_map_test(&fixture);
+		r = writable_map_test(fixture);
 	if (!r)
-		r = geometry_gate_test(&fixture);
+		r = geometry_gate_test(fixture);
 	if (!r)
-		r = retire_lifetime_test(&fixture);
-	fixture_cleanup(&fixture);
+		r = retire_lifetime_test(fixture);
+	fixture_cleanup(fixture);
+	free(fixture);
 	log_info("DPU zero-copy review self test done: %u passed, %u failed",
 		 passed, failed);
 	return r ?: (failed ? EIO : 0);
