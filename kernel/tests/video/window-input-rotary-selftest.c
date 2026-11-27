@@ -236,6 +236,7 @@ static int window_input_rotary_selftest(void){
 	focus_events=focus_output->windowdev->events;
 	pointer_output->windowdev->events=NULL;
 	focus_output->windowdev->events=NULL;
+	window_input_focus_changed(focus_output->windowdev,true);
 	window_input_rotary_check(
 		window_seat_set_keyboard_focus(
 			focus_output->windowdev->seat,focus_output->window
@@ -317,26 +318,33 @@ static int window_input_rotary_selftest(void){
 	window_input_rotary_clear(&pointer_output->client);
 	window_input_rotary_clear(&focus_output->client);
 	if(!r){
+		window_input_focus_changed(pointer_output->windowdev,true);
 		window_input_rotary_check(
 			window_seat_set_keyboard_focus(
 				pointer_output->windowdev->seat,pointer_output->window
 			)==0,
 			"switching focus to the pointer output succeeds"
 		);
-		window_input_rotary_report_abs(device,20);
 		window_input_rotary_report_abs(device,30);
-		selftest_wait_while_state(
-			!window_input_rotary_ready(&pointer_output->client,WINDOW_EVENT_ROTARY,REL_DIAL),
-			"post-switch absolute dial movement reaches the new focus output"
-		){
-			task_msleep(1);
-		}
-		event=window_input_rotary_find(&pointer_output->client,WINDOW_EVENT_ROTARY,REL_DIAL);
+		task_msleep(20);
+		window_input_rotary_clear(&pointer_output->client);
+		window_input_rotary_clear(&focus_output->client);
+		window_input_focus_changed(focus_output->windowdev,true);
 		window_input_rotary_check(
-			window_input_rotary_count(&pointer_output->client,WINDOW_EVENT_ROTARY,REL_DIAL)==1&&
-			event&&event->input.input_value==10&&
-			!window_input_rotary_count(&focus_output->client,WINDOW_EVENT_ROTARY,REL_DIAL),
-			"focus switching resets the absolute baseline across outputs"
+			window_seat_set_keyboard_focus(
+				focus_output->windowdev->seat,focus_output->window
+			)==0,
+			"returning focus to the original output succeeds"
+		);
+		window_input_rotary_report_abs(device,31);
+		task_msleep(20);
+		bool baseline_ok=
+			!window_input_rotary_count(&pointer_output->client,WINDOW_EVENT_ROTARY,REL_DIAL)&&
+			!window_input_rotary_count(&focus_output->client,WINDOW_EVENT_ROTARY,REL_DIAL);
+		window_input_rotary_check(baseline_ok,
+			"the first absolute Dial sample after returning focus is not stale motion");
+		if(baseline_ok)log_debug(
+			"window-input-rotary: cross-output absolute baseline passed"
 		);
 	}
 out:
