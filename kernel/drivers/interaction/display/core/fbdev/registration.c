@@ -185,6 +185,24 @@ static bool fbdev_mapping_matches(const file*fo,const void*data){
 	return fo&&fo->ops==&fbdev_fops&&fo->private==data;
 }
 
+void fbdev_kiosk_guard_transition(void){
+	fbdev*items[FB_MAX];
+	size_t count=0;
+	spinlock_lock(&fbdev_registry_lock);
+	for(unsigned i=0;i<FB_MAX&&count<ARRAY_SIZE(items);i++)
+		if(framebuffers[i]&&framebuffers[i]!=(fbdev*)(uintptr_t)1)
+			items[count++]=framebuffers[i];
+	spinlock_unlock(&fbdev_registry_lock);
+	for(size_t i=0;i<count;i++){
+		fbdev*fb=items[i];
+		if(!fb)continue;
+		(void)mutex_lock_uninterruptible(&fb->lock);
+		fb->map_generation++;
+		mutex_unlock(&fb->lock);
+		(void)mm_invalidate_file_mappings(fbdev_mapping_matches,fb);
+	}
+}
+
 static int fbdev_detach(device*display){
 	fbdev*fb;
 	const void*backend_owner;

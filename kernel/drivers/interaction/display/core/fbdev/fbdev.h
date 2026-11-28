@@ -47,6 +47,7 @@ struct fbdev{
 	bool dma_allocation;
 	bool backend_is_bus;
 	bool blanked;
+	uint64_t map_generation;
 };
 
 typedef struct fbdev_info{
@@ -70,5 +71,6 @@ extern int fbdev_blank(fbdev*fb,bool blank);
 extern int fbdev_pan(fbdev*fb,size_t xoffset,size_t yoffset);
 extern int fb_ipcbus_register(fbdev*fb);
 extern void fb_ipcbus_unregister(fbdev*fb);
+extern void fbdev_kiosk_guard_transition(void);
 
 #endif

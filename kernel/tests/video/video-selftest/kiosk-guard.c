@@ -26,10 +26,23 @@ void test_kiosk_guard(void){
 	}
 	strlcpy(unit, caller->aux_role_unit, sizeof(unit));
 	denied = !kiosk_guard_status_get(&status) &&
-		status.state == KIOSK_GUARD_NORMAL && status.online_app_only;
+		status.state == KIOSK_GUARD_NORMAL &&
+		status.profile == KIOSK_GUARD_PROFILE_NORMAL &&
+		!status.online_app_only;
 	check(denied && !kiosk_guard_status_get(&baseline) &&
 		!memcmp(&status,&baseline,sizeof(status)),
-	      "kiosk guard starts normal and advertises online-app-only");
+	      "ordinary boot profile starts normal without online-only policy");
+	denied = kiosk_guard_boot_unavailable() == 0 &&
+		!kiosk_guard_status_get(&status) &&
+		status.state == KIOSK_GUARD_RECOVERY_LOCKED &&
+		status.profile == KIOSK_GUARD_PROFILE_ONLINE_ONLY &&
+		status.online_app_only && kiosk_guard_display_check(NULL) == EPERM &&
+		kiosk_guard_input_check(false) == EPERM;
+	check(denied,
+	      "unavailable kiosk boot profile fences display and input");
+	if (denied)
+		log_info("kiosk guard selftest: unavailable profile fenced raw paths");
+	baseline=status;
 	caller->aux_role = AUX_ROLE_MANAGER;
 	caller->aux_role_image = UINT64_C(1);
 	strlcpy(caller->aux_role_unit, "other-manager",

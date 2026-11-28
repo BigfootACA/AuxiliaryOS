@@ -21,6 +21,7 @@
 #include <kernel/mm/vma.h>
 #include <kernel/task/fd.h>
 #include <kernel/task/sync.h>
+#include <kernel/video/kiosk-guard.h>
 
 #define HBTP_CHAR_MAJOR 247U
 #define HBTP_INPUT_NAME "hbtp_input"
@@ -129,6 +130,8 @@ int hbtp_report_touch(hbtp_device *hbtp, const struct hbtp_input_mt *frame,
 	if (!hbtp || !frame || frame->num_touches < 0 ||
 	    frame->num_touches > (int32_t)HBTP_MAX_FINGER)
 		return EINVAL;
+	if (kiosk_guard_input_check(true))
+		return EPERM;
 	r = mutex_lock_uninterruptible(&hbtp->lock);
 	if (r)
 		return r;
@@ -183,6 +186,8 @@ int hbtp_report_key(hbtp_device *hbtp, const struct hbtp_input_key *key)
 	if (!hbtp || !key || key->code > KEY_MAX ||
 	    !input_test_capability(&hbtp->input, EV_KEY, key->code))
 		return EINVAL;
+	if (kiosk_guard_input_check(true))
+		return EPERM;
 	r = mutex_lock_uninterruptible(&hbtp->lock);
 	if (r)
 		return r;
@@ -203,6 +208,8 @@ static int hbtp_input_open(file *fo, void *data)
 
 	if (!fo || hbtp != &hbtp_input)
 		return EINVAL;
+	if (kiosk_guard_input_check(false))
+		return EPERM;
 	r = mutex_lock_uninterruptible(&hbtp->lock);
 	if (r)
 		return r;
@@ -246,6 +253,8 @@ static int hbtp_input_ioctl(file *fo, uint64_t command, uint64_t value,
 
 	if (!hbtp || !result)
 		return EINVAL;
+	if (kiosk_guard_input_check(true))
+		return EPERM;
 	*result = 0;
 	switch (command) {
 	case HBTP_SET_ABSPARAM:
@@ -307,7 +316,7 @@ static void hbtp_input_init(void)
 {
 	hbtp_device_init(&hbtp_input);
 	int r = devfs_register(HBTP_INPUT_NAME, FILE_CHAR,
-			       makedev(HBTP_CHAR_MAJOR, 0), 0666,
+		       makedev(HBTP_CHAR_MAJOR, 0), 0600,
 			       &hbtp_input_ops, &hbtp_input);
 
 	if (r)

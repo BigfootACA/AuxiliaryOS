@@ -42,6 +42,7 @@
 #include<kernel/interaction/input/input.h>
 #include<kernel/video/color.h>
 #include<kernel/video/seat.h>
+#include<kernel/video/kiosk-guard.h>
 #include<kernel/video/window.h>
 #include"device-private.h"
 #include"window-private.h"
@@ -224,6 +225,7 @@ int window_method_manager_claim(window_request*request){
 	window_device*windowdev=client->device;
 	uintn_t flags;
 	int r=0;
+	if((r=kiosk_guard_display_check(client))!=0)return r;
 	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
 	if(client->closing||client->closed||!client->listed)r=EBADF;
 	else if(windowdev->manager&&windowdev->manager!=client)r=EBUSY;
@@ -465,6 +467,7 @@ static int window_manager_perform(window_request*request,window_client*target,co
 	}
 	if(!strcmp(action,"close"))return window_client_destroy_surface(target,true);
 	if(!strcmp(action,"injectKey")){
+		if((r=kiosk_guard_input_check(true))!=0)return r;
 		if((r=window_arg_require(window_arg_u32(request,"code",&value)))||
 			(r=window_arg_require(window_arg_bool(request,"pressed",&flag))))return r;
 		if(!target->device||!target->device->seat)RET(ENODEV);
@@ -522,6 +525,7 @@ int window_method_manager_action(window_request*request){
 	uint32_t id;
 	bool locked=false;
 	int r;
+	if((r=kiosk_guard_display_check(request->client))!=0)return r;
 	if((r=window_arg_require(window_arg_string(request,"action",action,sizeof(action))))||
 		(r=window_arg_require(window_arg_u32(request,"id",&id))))return r;
 	if((r=window_arg_uint(request,"cookie",UINT64_MAX,&cookie))&&r!=ENOENT)return r;
@@ -570,6 +574,7 @@ int window_method_manager_snapshot(window_request*request){
 	size_t bytes,stride,size,capacity;
 	bool locked=false;
 	int r;
+	if((r=kiosk_guard_display_check(request->client))!=0)return r;
 	if((r=window_arg_require(window_arg_u32(request,"id",&id)))||
 		(r=window_arg_require(window_arg_u32(request,"width",&width)))||
 		(r=window_arg_require(window_arg_u32(request,"height",&height)))||
@@ -612,6 +617,7 @@ int window_method_manager_capture(window_request*request){
 	uint32_t format_value;
 	size_t bytes,width,height,stride,size,capacity;
 	int r;
+	if((r=kiosk_guard_display_check(request->client))!=0)return r;
 	if((r=window_arg_require(window_arg_u32(request,"format",&format_value))))return r;
 	CHKRET(window_manager_require(request->client));
 	CHKRET(window_format_from_value(format_value,&format));

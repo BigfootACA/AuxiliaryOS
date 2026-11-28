@@ -11,8 +11,22 @@ typedef enum kiosk_guard_state{
 	KIOSK_GUARD_RECOVERY_LOCKED,
 }kiosk_guard_state;
 
+typedef enum kiosk_guard_profile{
+	KIOSK_GUARD_PROFILE_NORMAL=0,
+	KIOSK_GUARD_PROFILE_ONLINE_ONLY,
+	KIOSK_GUARD_PROFILE_KIOSK,
+}kiosk_guard_profile;
+
+typedef struct kiosk_guard_boot_policy{
+	/* Set only by a kernel-verified boot handoff; userspace cannot set this. */
+	bool verified;
+	bool kiosk;
+	bool online_only;
+}kiosk_guard_boot_policy;
+
 typedef struct kiosk_guard_status{
 	kiosk_guard_state state;
+	kiosk_guard_profile profile;
 	uint64_t generation;
 	uint64_t display_epoch;
 	uint64_t input_epoch;
@@ -26,5 +40,6 @@ extern int kiosk_guard_status_get(kiosk_guard_status*status);
 extern int kiosk_guard_activate(void);
 extern int kiosk_guard_recover(void);
 extern int kiosk_guard_boot_unavailable(void);
+extern int kiosk_guard_boot_handoff(const kiosk_guard_boot_policy*policy);
 
 #endif

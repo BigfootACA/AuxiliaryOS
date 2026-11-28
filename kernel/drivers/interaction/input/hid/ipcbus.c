@@ -18,6 +18,7 @@
 #include<kernel/task/sync.h>
 #include<kernel/task/workqueue.h>
 #include<kernel/time/timer.h>
+#include<kernel/video/kiosk-guard.h>
 #include"hid.h"
 
 #define HID_BUS_PATH "/kernel/hid"
@@ -86,6 +87,7 @@ struct hid_ipcbus_object{
 	ipcbus_kmethod*open;
 	work_struct changed_work;
 	bool removed;
+	struct hid_ipcbus_object*global_next;
 };
 
 static spinlock hid_pointer_lock=spinlock_initiator;
@@ -94,6 +96,7 @@ static workqueue*hid_event_wq,*hid_destroy_wq;
 static ipcbus_collection hid_root;
 static uint64_t next_object,next_instance,next_session;
 static bool hid_root_ready;
+static struct hid_ipcbus_object*hid_objects;
 
 static int hid_root_prepare(void){
 	int r=0;
@@ -339,6 +342,7 @@ static int hid_session_state_read(ipcbus_writer*w,const ipcbus_kread*read,
 	struct hid_session*session=priv;
 	struct hid_ipcbus_object*object=session->object;
 	unsigned queued=0;
+	if(kiosk_guard_input_check(false))return EPERM;
 	spinlock_lock(&object->lock);
 	for(unsigned at=session->tail;at!=session->head;
 	    at=(at+1U)%HID_EVENT_CAPACITY)
@@ -374,6 +378,7 @@ static int hid_session_enter(struct hid_session*session,ipcbus_kcall*call,
 	hid_device**out){
 	struct hid_ipcbus_object*object=session->object;
 	int r=0;
+	if((r=kiosk_guard_input_check(false))!=0)return r;
 	spinlock_lock(&object->lock);
 	if(ipcbus_kcall_bus(call)!=session->owner_bus)r=EACCES;
 	else if(session->closed)r=ESTALE;
@@ -595,6 +600,13 @@ static void hid_session_wake_work(work_struct*work){
 		uint64_t sequence;
 		unsigned report_id;
 		spinlock_lock(&object->lock);
+		if(kiosk_guard_input_check(false)){
+			session->closed=true;
+			session->head=session->tail=0;
+			session->wake_pending=false;
+			spinlock_unlock(&object->lock);
+			break;
+		}
 		hid=object->hid;
 		if(session->closed||session->stopping||!hid||
 		   session->tail==session->head){
@@ -722,6 +734,7 @@ fail:
 }
 
 static int hid_object_open_call(ipcbus_kcall*call,void*priv){
+	if(kiosk_guard_input_check(false))return -EPERM;
 	return hid_session_create(priv,call);
 }
 
@@ -733,6 +746,7 @@ static int hid_object_snapshot_call(ipcbus_kcall*call,void*priv){
 	const void*data;
 	size_t length;
 	int r;
+	if((r=kiosk_guard_input_check(false))!=0)return -r;
 	if(!name||!request.at||ipcbus_view_type(request)!=IPCBUS_TYPE_MAP)
 		return -EINVAL;
 	if(!strcmp(name,"ReportDescriptor")){
@@ -772,6 +786,7 @@ void hid_ipcbus_report(hid_device*hid,const uint8_t*data,size_t length){
 	hid_report_packet*packet;
 	uint64_t generation;
 	if(!hid||!data||!length)return;
+	if(kiosk_guard_input_check(false))return;
 	spinlock_lock(&hid_pointer_lock);
 	object=hid->ipcbus;
 	if(object)hid_object_get(object);
@@ -809,6 +824,26 @@ void hid_ipcbus_report(hid_device*hid,const uint8_t*data,size_t length){
 	(void)queue_work(hid_event_wq?hid_event_wq:system_wq,
 		&object->changed_work);
 	hid_object_put(object);
+}
+
+void hid_ipcbus_guard_transition(void){
+	struct hid_ipcbus_object*object;
+	spinlock_lock(&hid_pointer_lock);
+	for(object=hid_objects;object;object=object->global_next){
+		spinlock_lock(&object->lock);
+		for(struct hid_session*session=object->sessions;session;
+			session=session->next){
+			session->closed=true;
+			for(unsigned i=0;i<HID_EVENT_CAPACITY;i++){
+				hid_packet_put(session->queue[i]);
+				session->queue[i]=NULL;
+			}
+			session->head=session->tail=0;
+			session->wake_pending=false;
+		}
+		spinlock_unlock(&object->lock);
+	}
+	spinlock_unlock(&hid_pointer_lock);
 }
 
 static void hid_object_members_destroy(struct hid_ipcbus_object*object){
@@ -884,7 +919,11 @@ static int hid_object_create(hid_device*hid){
 	   (uint32_t)instance)))goto fail;
 	spinlock_lock(&hid_pointer_lock);
 	if(hid->ipcbus)r=EEXIST;
-	else hid->ipcbus=object;
+	else{
+		hid->ipcbus=object;
+		object->global_next=hid_objects;
+		hid_objects=object;
+	}
 	spinlock_unlock(&hid_pointer_lock);
 	if(r){
 		ipcbus_collection_remove(&hid_root,object->path);
@@ -919,10 +958,13 @@ int hid_ipcbus_path(hid_device*hid,char*buffer,size_t size){
 
 void hid_ipcbus_disconnect(hid_device*hid){
 	struct hid_ipcbus_object*object;
+	struct hid_ipcbus_object**link;
 	if(!hid)return;
 	spinlock_lock(&hid_pointer_lock);
 	object=hid->ipcbus;
 	hid->ipcbus=NULL;
+	for(link=&hid_objects;*link&&*link!=object;link=&(*link)->global_next);
+	if(*link)*link=object->global_next;
 	spinlock_unlock(&hid_pointer_lock);
 	if(!object)return;
 	spinlock_lock(&object->lock);

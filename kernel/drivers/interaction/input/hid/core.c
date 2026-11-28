@@ -2,6 +2,7 @@
 #include"hid.h"
 #include<stdlib.h>
 #include<string.h>
+#include<kernel/video/kiosk-guard.h>
 
 input_id hid_get_id(hid_device*hid){
 	if(hid->id.bustype)return hid->id;
@@ -54,6 +55,7 @@ void hid_destroy_device(hid_device*hid){
 
 int hid_input_report(hid_device*hid,uint8_t*data,size_t len){
 	if(!hid||!hid->input_registered||!data)return ENODEV;
+	if(kiosk_guard_input_check(false))return EPERM;
 	hidraw_report_event(hid,data,len);
 	hid_ipcbus_report(hid,data,len);
 	return hidinput_report(hid,data,len);
@@ -61,6 +63,7 @@ int hid_input_report(hid_device*hid,uint8_t*data,size_t len){
 
 int hid_raw_request(hid_device*hid,unsigned id,uint8_t*data,size_t len,unsigned type,bool get,size_t*actual){
 	if(!hid||!data||!len||!actual||type>HID_FEATURE_REPORT||id>255)return EINVAL;
+	if(kiosk_guard_input_check(!get))return EPERM;
 	if(hid->ll_driver)return hid->ll_driver->raw_request?
 		hid->ll_driver->raw_request(hid,id,data,len,type,get,actual):ENOTSUP;
 	return hid->interface?usbhid_raw_request(hid,id,data,len,type,get,actual):ENOTSUP;

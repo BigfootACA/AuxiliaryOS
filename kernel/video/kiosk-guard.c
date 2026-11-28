@@ -15,12 +15,15 @@
 
 static spinlock kiosk_guard_lock=spinlock_initiator;
 static kiosk_guard_status kiosk_guard={
-	.state=KIOSK_GUARD_NORMAL,.generation=1,.display_epoch=1,
-	.input_epoch=1,.online_app_only=true,
+	.state=KIOSK_GUARD_NORMAL,.profile=KIOSK_GUARD_PROFILE_NORMAL,
+	.generation=1,.display_epoch=1,.input_epoch=1,.online_app_only=false,
 };
 static ipcbus_kmethod*kiosk_status_method;
 static ipcbus_kmethod*kiosk_activate_method;
 static ipcbus_kmethod*kiosk_recover_method;
+
+extern void fbdev_kiosk_guard_transition(void);
+extern void hid_ipcbus_guard_transition(void);
 
 /* Stage 2 replaces this with validation of a kernel-issued capability. */
 static bool kiosk_coordinator_capability_valid(void){
@@ -30,6 +33,11 @@ static bool kiosk_coordinator_capability_valid(void){
 static uint64_t kiosk_next(uint64_t value){
 	value++;
 	return value?:1;
+}
+
+static void kiosk_guard_fence_devices(void){
+	fbdev_kiosk_guard_transition();
+	hid_ipcbus_guard_transition();
 }
 
 int kiosk_guard_status_get(kiosk_guard_status*status){
@@ -68,6 +76,7 @@ int kiosk_guard_activate(void){
 	kiosk_guard.display_epoch=kiosk_next(kiosk_guard.display_epoch);
 	kiosk_guard.input_epoch=kiosk_next(kiosk_guard.input_epoch);
 	spinlock_unlock_irqrestore(&kiosk_guard_lock,flags);
+	kiosk_guard_fence_devices();
 	return 0;
 }
 
@@ -80,17 +89,39 @@ int kiosk_guard_recover(void){
 	kiosk_guard.display_epoch=kiosk_next(kiosk_guard.display_epoch);
 	kiosk_guard.input_epoch=kiosk_next(kiosk_guard.input_epoch);
 	spinlock_unlock_irqrestore(&kiosk_guard_lock,flags);
+	kiosk_guard_fence_devices();
 	return 0;
 }
 
 int kiosk_guard_boot_unavailable(void){
 	uintn_t flags=spinlock_lock_irqsave(&kiosk_guard_lock);
 	kiosk_guard.online_app_only=true;
+	kiosk_guard.profile=KIOSK_GUARD_PROFILE_ONLINE_ONLY;
 	kiosk_guard.state=KIOSK_GUARD_RECOVERY_LOCKED;
 	kiosk_guard.generation=kiosk_next(kiosk_guard.generation);
 	kiosk_guard.display_epoch=kiosk_next(kiosk_guard.display_epoch);
 	kiosk_guard.input_epoch=kiosk_next(kiosk_guard.input_epoch);
 	spinlock_unlock_irqrestore(&kiosk_guard_lock,flags);
+	kiosk_guard_fence_devices();
+	return 0;
+}
+
+int kiosk_guard_boot_handoff(const kiosk_guard_boot_policy*policy){
+	uintn_t flags;
+	if(!policy||!policy->verified||
+		(!policy->kiosk&&!policy->online_only))
+		return kiosk_guard_boot_unavailable();
+	flags=spinlock_lock_irqsave(&kiosk_guard_lock);
+	kiosk_guard.profile=policy->kiosk?KIOSK_GUARD_PROFILE_KIOSK:
+		KIOSK_GUARD_PROFILE_ONLINE_ONLY;
+	kiosk_guard.online_app_only=policy->online_only;
+	/* Stage 1 has no issuer, so a verified kiosk policy still fences. */
+	kiosk_guard.state=KIOSK_GUARD_RECOVERY_LOCKED;
+	kiosk_guard.generation=kiosk_next(kiosk_guard.generation);
+	kiosk_guard.display_epoch=kiosk_next(kiosk_guard.display_epoch);
+	kiosk_guard.input_epoch=kiosk_next(kiosk_guard.input_epoch);
+	spinlock_unlock_irqrestore(&kiosk_guard_lock,flags);
+	kiosk_guard_fence_devices();
 	return 0;
 }
 
@@ -104,6 +135,7 @@ static int kiosk_reply_status(ipcbus_kcall*call){
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer,"state");ipcbus_write_int(&writer,status.state);
+	ipcbus_write_key(&writer,"profile");ipcbus_write_int(&writer,status.profile);
 	ipcbus_write_key(&writer,"generation");ipcbus_write_int(&writer,status.generation);
 	ipcbus_write_key(&writer,"display_epoch");ipcbus_write_int(&writer,status.display_epoch);
 	ipcbus_write_key(&writer,"input_epoch");ipcbus_write_int(&writer,status.input_epoch);
