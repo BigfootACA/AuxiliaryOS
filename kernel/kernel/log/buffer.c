@@ -111,7 +111,7 @@ static list_ext*flush_cb=NULL;
 static log_level min_level=LOG_INFO;
 static void(*state_observer)(void*);
 static void*state_observer_priv;
-#if CONFIG_FULL_SELFTEST
+#if defined(CONFIG_FULL_SELFTEST) && CONFIG_FULL_SELFTEST
 static void(*test_irq_hook)(void*);
 static void*test_irq_data;
 static uintn_t test_irq_cpu;

@@ -10,7 +10,8 @@ target-flags-libs-mxml += \
 	-I$(TOPDIR)/libs/mxml \
 	-Wno-unused-parameter \
 	-Wno-sign-compare \
-	-Wno-implicit-fallthrough
+	-Wno-implicit-fallthrough \
+	-Wno-undef
 # Reading a file keeps a 4 KiB buffer on the stack (thread default 256 KiB),
 # so like stb's GIF loader it is built outside LTO with a matching stack bound.
 target-flags-libs-mxml += -fno-lto $(call stack-limit,16384)

@@ -19,7 +19,7 @@ enum log_test_irq_stage{
 	LOG_TEST_RECORD_BEGIN,LOG_TEST_RECORD_END,LOG_TEST_RECORD_GAP,
 };
 extern void log_test_set_irq_hook(unsigned stage,void(*hook)(void*),void*data);
-#if CONFIG_FULL_SELFTEST
+#if defined(CONFIG_FULL_SELFTEST) && CONFIG_FULL_SELFTEST
 extern void log_test_fill_records(size_t count,size_t bytes);
 extern bool log_test_write(log_level level,const char*str,size_t len);
 #endif

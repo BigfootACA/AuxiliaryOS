@@ -11,7 +11,7 @@ target-libs-tinycc := $(O)/libs/tinycc/adapter.c.o
 tinycc-src := $(O)/libs/tinycc/src
 tinycc-patches := $(sort $(wildcard $(TOPDIR)/libs/tinycc/patches/*.patch))
 target-flags-libs-tinycc += -DUSER -fPIC -fno-lto -ffunction-sections -fdata-sections \
-	-std=gnu11 -Wno-error -Wno-unused-parameter -Wno-unused-function \
+	-std=gnu11 -Wno-error -Wno-undef -Wno-strict-prototypes -Wno-unused-parameter -Wno-unused-function \
 	-Wno-implicit-fallthrough -Wno-missing-field-initializers \
 	-Wno-missing-braces -Wno-unused-variable $(stack-unlimited) \
 	$(tcc-target-flag) -I$(TOPDIR)/kernel/lib/math/include \
@@ -53,5 +53,5 @@ tcc-runtime-objects := $(O)/libs/tinycc/upstream/lib/$(tcc-runtime).c.o \
 $(tcc-runtime-objects): $(TOPDIR)/libs/tinycc/Makefile $(TOPDIR)/libs/tinycc/compat.h
 $(O)/libs/tinycc/libtcc1.a: $(tcc-runtime-objects)
 	@rm -f $@
-	$(AR) rcs $@ $^
+	$(AR) $(archive-plugin-flags) rcs $@ $^
 endif

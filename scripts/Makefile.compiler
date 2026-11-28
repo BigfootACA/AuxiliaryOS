@@ -1,0 +1,61 @@
+# SPDX-License-Identifier: LGPL-3.0-or-later
+#
+# Compiler capability helpers.  Keep this file free of target-specific policy;
+# the warning table and the toolchain probe consume these helpers.
+
+# GCC eligibility is capability based.  Keep the variables for callers that
+# inspect the interface, but never reject a version by number.
+arm64-gcc-versions :=
+arm64-gcc-version-names :=
+
+cc-version-script := $(TOPDIR)/scripts/cc-version.sh
+cc-version-info := $(shell sh $(cc-version-script) c $(CC) 2>/dev/null)
+cc-family := $(word 1,$(cc-version-info))
+cc-version-num := $(word 2,$(cc-version-info))
+cc-version := $(word 3,$(cc-version-info))
+
+cc-driver = $(if $(filter c++,$(1)),$(CXX),$(CC))
+
+# Probe an empty translation unit with the same language and driver family as
+# the eventual recipe.  A failed probe deliberately expands to the fallback;
+# the mandatory policy is rejected by probe-toolchain.sh before any target
+# object is built.
+define __cc-option
+$(shell printf 'int compiler_option_probe;\n' | \
+	$(call cc-driver,$(1)) -Werror -x $(1) $(2) -c -o /dev/null - \
+	>/dev/null 2>&1 && printf '%s' '$(2)' || printf '%s' '$(3)')
+endef
+cc-option = $(call __cc-option,$(1),$(2),$(3))
+
+# Test the positive spelling before emitting a negative warning spelling.  In
+# particular, GCC accepts unknown -Wno-* options while no other diagnostic is
+# produced, which would make a blanket negative table silently ineffective.
+define __cc-disable-warning
+$(shell printf 'int compiler_warning_probe;\n' | \
+	$(call cc-driver,$(1)) -Werror -W$(2) -x $(1) -c -o /dev/null - \
+	>/dev/null 2>&1 && printf '%s' '-Wno-$(2)')
+endef
+cc-disable-warning = $(call __cc-disable-warning,$(1),$(2))
+
+gcc-version-in = $(shell if [ "$(cc-family)" = gcc ] && \
+	test "$(cc-version-num)" -ge "$(1)" 2>/dev/null && \
+	test "$(cc-version-num)" -lt "$(2)" 2>/dev/null; then printf y; fi)
+
+ifeq ($(cc-family),gcc)
+cc-is-gcc := y
+else ifeq ($(cc-family),clang)
+cc-is-clang := y
+endif
+
+# These are the tools used for archives and symbol scans.  The probe fills in
+# the plugin path for GCC LTO; empty values keep native and Clang paths clean.
+lto-plugin ?=
+archive-plugin-flags ?=
+nm-plugin-flags ?=
+ranlib-plugin-flags ?=
+
+toolchain-version-list := $(if $(cc-version),$(cc-version))
+
+.PHONY: toolchain-versions
+toolchain-versions:
+	@printf '%s\n' $(toolchain-version-list)

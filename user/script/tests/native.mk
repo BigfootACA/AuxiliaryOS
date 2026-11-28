@@ -29,7 +29,7 @@ $(O)/alloca.o: $(TOPDIR)/libs/tinycc/upstream/lib/alloca.S | $(O)
 $(O)/va_list.o: $(TOPDIR)/libs/tinycc/upstream/lib/va_list.c | $(O)
 	$(NATIVE_CC) -O2 -fPIC -fno-stack-protector -c $< -o $@
 $(O)/libtcc1.a: $(O)/runtime.o $(O)/alloca.o $(if $(filter X86_64,$(NATIVE_TARGET)),$(O)/va_list.o)
-	$(AR) rcs $@ $^
+	$(AR) $(archive-plugin-flags) rcs $@ $^
 $(O)/sdk.stamp: $(script-sdk-headers) $(TOPDIR)/libs/tinycc/sdk.mk | $(O)
 	mkdir -p $(O)/include/sys
 	cp $(filter-out %/sys/types.h,$(script-sdk-headers)) $(O)/include/

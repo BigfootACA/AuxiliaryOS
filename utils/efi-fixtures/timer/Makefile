@@ -24,6 +24,6 @@ $(efi-timer-dir)/timer-arch-fault.c.o: $(TOPDIR)/utils/efi-fixtures/timer-arch-p
 
 efi-timer-probes := $(efi-timer-dir)/timer-arch-probe.elf $(efi-timer-dir)/timer-arch-fault.elf
 $(efi-timer-probes): $(efi-timer-dir)/%.elf: $(efi-timer-dir)/%.c.o $(efi-timer-dir)/timer-arch-driver.bin.o $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
-	+$(CC) -flto=jobserver -ffixed-x18 -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+	+$(CC) $(lto-link-flags) -ffixed-x18 -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
 		-Wl,-u,memcpy,-u,memset -Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
 		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@

@@ -49,7 +49,7 @@ else ifneq ($(filter riscv64 riscv32,$(ARCH)),)
 AS             = clang --target=$(ARCH)
 AR             = llvm-ar
 CC             = clang --target=$(ARCH)
-CXX            = clang++ --target=$(ARCH) -fuse-ld=lld
+CXX            = clang++ --target=$(ARCH) -fuse-ld=lld -Wno-unused-command-line-argument
 CPP            = $(CC) -E
 CCLD           = $(CXX) -fuse-ld=lld
 NM             = llvm-nm
@@ -60,10 +60,13 @@ STRIP          = llvm-strip
 LD             = ld.lld
 endif
 LINK          ?= linux
-LTO           ?= 1
+include $(TOPDIR)/scripts/Makefile.compiler
+include $(TOPDIR)/scripts/Makefile.warn
+
+# GCC arm64 is opt-in for LTO.  Keep the existing ThinLTO default for Clang
+# and the non-arm64 targets.
+LTO           ?= $(if $(and $(filter arm64,$(ARCH)),$(filter gcc,$(cc-family))),0,1)
 LTO_JOBS      ?= 8
-cc-version    := $(shell $(CC) --version 2>/dev/null | head -n1)
-cc-family     := $(if $(findstring clang,$(cc-version)),clang,gcc)
 gcc-only      = $(if $(filter gcc,$(cc-family)),$(1))
 clang-only    = $(if $(filter clang,$(cc-family)),$(1))
 ifeq ($(cc-family),clang)
@@ -82,11 +85,11 @@ STRIP          = $(CROSS_COMPILE)strip
 CCLD           = $(CROSS_COMPILE)g++
 LD             = $(CROSS_COMPILE)ld
 endif
-ifneq ($(shell test $(LTO_JOBS) -gt 0 2>/dev/null&&printf yes),yes)
-override LTO_JOBS := 8
+ifneq ($(filter 0 1,$(LTO)),$(LTO))
+$(error LTO must be 0 or 1 (got $(LTO)))
 endif
-ifeq ($(shell test $(LTO_JOBS) -gt 8 2>/dev/null&&printf yes),yes)
-override LTO_JOBS := 8
+ifneq ($(shell test '$(LTO_JOBS)' -ge 1 2>/dev/null && test '$(LTO_JOBS)' -le 8 2>/dev/null && printf yes),yes)
+$(error LTO_JOBS must be a decimal value from 1 to 8 (got $(LTO_JOBS)))
 endif
 default-ldflags := $(LDFLAGS) -EL -z noexecstack
 default-cflags := $(CFLAGS) \
@@ -95,6 +98,7 @@ default-cflags := $(CFLAGS) \
 	-Wno-sign-compare \
 	-Wno-type-limits \
 	-Wno-unused-label \
+	$(native-c-warnflags) \
 	-fshort-wchar
 default-cxxflags := $(CXXFLAGS) \
 	-std=gnu++20 \
@@ -102,6 +106,7 @@ default-cxxflags := $(CXXFLAGS) \
 	-Wno-sign-compare \
 	-Wno-type-limits \
 	-Wno-unused-label \
+	$(native-cxx-warnflags) \
 	-fno-exceptions -fno-rtti \
 	-fshort-wchar
 include-arch-dir := $(ARCH)
@@ -149,7 +154,7 @@ no-loop-vectorize = $(call gcc-only,-fno-tree-loop-vectorize) \
 stack-unlimited = $(call gcc-only,-Wno-stack-usage) \
 	$(call clang-only,-Wno-frame-larger-than)
 default-ccflags += \
-	$(call gcc-only,-Werror=stack-usage=4096 -Wno-lto-type-mismatch)
+	$(call gcc-only,-Werror=stack-usage=4096)
 endif
 ifneq ($(filter riscv64 riscv32,$(ARCH)),)
 default-ccflags += $(call clang-only,-Wno-error=atomic-alignment \
@@ -190,6 +195,25 @@ LDS = $(O)/kernel/arch/$(arch-link-dir)/link/$(LINK)/kernel.lds
 export ARCH
 export TOPDIR
 export O
+toolchain-only-goal := $(filter toolchain-versions toolchain-check compiler-policy,$(MAKECMDGOALS))
+toolchain-stamp := $(O)/.toolchain-check
+
+$(toolchain-stamp): .FORCE
+	@mkdir -p $(@D)
+	@$(TOPDIR)/scripts/probe-toolchain.sh "$(O)" "$(ARCH)" "$(CC)" "$(CXX)" \
+		"$(CCLD)" "$(AS)" "$(AR)" "$(RANLIB)" "$(NM)" "$(LD)" "$(LTO)" \
+		"$(OPTIMIZE)" "$(LTO_JOBS)" > $@.new
+	@printf '%s\n' ok >$@.state
+	@if [ -f $@ ]&&cmp -s $@.state $@;then rm -f $@.new $@.state;else mv -f $@.state $@;rm -f $@.new;fi
+
+.PHONY: toolchain-check
+toolchain-check: $(toolchain-stamp)
+	@cat $(O)/.toolchain-info
+
+.PHONY: compiler-policy
+compiler-policy: $(toolchain-stamp)
+	@printf 'CC_FAMILY=%s\nC_FLAGS=%s\nCXX_FLAGS=%s\n' \
+		'$(cc-family)' '$(native-c-warnflags)' '$(native-cxx-warnflags)'
 
 all: $(O)/kernel.kern.gz kernel.kern initramfs.cpio test-initramfs.cpio compile_commands.json
 
@@ -203,6 +227,7 @@ include $(TOPDIR)/initramfs/Makefile
 build-object-targets := $(sort $(filter $(O)/%.o,$(foreach name,$(filter target-%,$(.VARIABLES)),$($(name))) \
 	$(foreach name,$(module-names),$(module-objects-$(name))) $(module-common-objects)))
 build-dependency-files := $(patsubst %.o,%.d,$(build-object-targets))
+
 -include $(O)/*.d $(build-dependency-files)
 
 ifeq (,$(findstring -display,$(default-qemu-flags)))
@@ -221,23 +246,57 @@ default-cxxflags += -O$(OPTIMIZE)
 ifneq ($(OPTIMIZE),0)
 ifneq ($(LTO),0)
 ifeq ($(cc-family),clang)
-default-ccflags += -flto=thin
 default-ldflags += -Wl,--thinlto-jobs=$(LTO_JOBS)
+lto-compile-flags := -flto=thin
 else
-default-ccflags += -flto=$(LTO_JOBS)
+default-ldflags += -flto=$(LTO_JOBS) -fuse-linker-plugin -Werror=lto-type-mismatch
+lto-compile-flags := -flto=$(LTO_JOBS) -fno-fat-lto-objects
 endif
+else
+lto-compile-flags := -fno-lto
 endif
+else
+lto-compile-flags := -fno-lto
 endif
 else
 default-cflags += -O0
 default-cxxflags += -O0
+lto-compile-flags := -fno-lto
 endif
+default-cflags += $(lto-compile-flags)
+default-cxxflags += $(lto-compile-flags)
+
+ifeq ($(LTO),0)
+lto-link-flags := -fno-lto
+else ifeq ($(cc-family),gcc)
+lto-link-flags := -flto=$(LTO_JOBS) -fuse-linker-plugin -Werror=lto-type-mismatch
+else
+lto-link-flags := -flto=thin -Wl,--thinlto-jobs=$(LTO_JOBS)
+endif
+
+ifeq ($(cc-family),gcc)
+ifeq ($(LTO),1)
+lto-plugin := $(shell $(CC) -print-file-name=liblto_plugin.so 2>/dev/null)
+archive-plugin-flags := --plugin $(lto-plugin)
+nm-plugin-flags := --plugin $(lto-plugin)
+ranlib-plugin-flags := --plugin $(lto-plugin)
+endif
+endif
+
+# Assembly, linker-script preprocessing, and DT preprocessing must never carry
+# IR-producing options.  C/C++ recipes continue to use default-ccflags.
+default-asm-ccflags := $(filter-out -flto -flto=%,$(default-ccflags))
 
 build-options-stamp := $(O)/.build-options
 build-options-value := \
 	ARCH=$(ARCH)|CROSS_COMPILE=$(CROSS_COMPILE)| \
-	CC=$(CC)|CC_VERSION=$(cc-version)|CXX=$(CXX)|CPP=$(CPP)|AS=$(AS)|LINK=$(LINK)| \
+	CC=$(CC)|CC_FAMILY=$(cc-family)|CC_VERSION=$(cc-version)|CC_VERSION_NUM=$(cc-version-num)| \
+	CC_TARGET=$(shell $(CC) -dumpmachine 2>/dev/null)|CXX=$(CXX)|CPP=$(CPP)|AS=$(AS)| \
+	AR=$(AR)|RANLIB=$(RANLIB)|NM=$(NM)|LD=$(LD)|CCLD=$(CCLD)|LINK=$(LINK)| \
 	OPTIMIZE=$(OPTIMIZE)|LTO=$(LTO)|LTO_JOBS=$(LTO_JOBS)| \
+	LTO_MODE=$(if $(filter 0,$(LTO)),none,$(if $(filter gcc,$(cc-family)),gcc,thin))| \
+	LTO_PLUGIN=$(lto-plugin)|TOOLCHAIN_ID=$(shell { $(CC) --version 2>/dev/null; $(CXX) --version 2>/dev/null; $(AR) --version 2>/dev/null; $(LD) --version 2>/dev/null; } | sha256sum | cut -c1-64)| \
+	POLICY_ID=$(shell sha256sum $(TOPDIR)/Makefile $(TOPDIR)/scripts/Makefile.compiler $(TOPDIR)/scripts/Makefile.warn | sha256sum | cut -c1-64)| \
 	CFLAGS=$(default-cflags)|CXXFLAGS=$(default-cxxflags)| \
 	CCFLAGS=$(default-ccflags)|INCS=$(default-incs)
 
@@ -250,10 +309,27 @@ $(build-version-stamp): .FORCE
 	@git describe --tags --always --dirty >$@.new 2>/dev/null || printf '%s\n' trunk >$@.new
 	@if [ -f $@ ]&&cmp -s $@.new $@;then rm -f $@.new;else mv -f $@.new $@;fi
 
-$(build-options-stamp): .FORCE
+$(build-options-stamp): .FORCE $(toolchain-stamp)
 	@mkdir -p $(@D)
-	@printf '%s\n' '$(build-options-value)' > $@.new
+	@printf '%s\n' '$(build-options-value)' | python3 -c \
+		'import sys; s=sys.stdin.read().rstrip("\\n"); s=s.replace("%", "%25").replace("|", "%7C").replace("\\r", "%0D").replace("\\n", "%0A"); print(s)' > $@.new
 	@if [ -f $@ ]&&cmp -s $@.new $@;then rm -f $@.new;else mv -f $@.new $@;fi
+
+# Explicit fixture and guest recipes do not use the generic %.c.o rule.  Their
+# output lists are collected after the included Makefiles have expanded, with
+# implicit patterns excluded so GNU Make never mixes normal and pattern rules.
+efi-direct-target-files := $(patsubst $(TOPDIR)/utils/efi-fixtures/%.c,\
+	$(O)/utils/efi-fixtures/%.c.o,$(wildcard $(TOPDIR)/utils/efi-fixtures/*.c))
+efi-direct-target-files += $(patsubst $(TOPDIR)/utils/efi-fixtures/%.S,\
+	$(O)/utils/efi-fixtures/%.S.o,$(wildcard $(TOPDIR)/utils/efi-fixtures/*.S))
+efi-direct-target-files += $(O)/utils/efi-fixtures/el2-context.elf
+efi-direct-target-files += $(foreach name,$(filter efi-%,$(.VARIABLES)),\
+	$(foreach target,$($(name)),$(if $(findstring %,$(target)),,$(filter $(O)/utils/efi-fixtures/%,$(target)))))
+kvm-linux-target-files := $(O)/utils/kvm-linux/smp-workload.c.o \
+	$(O)/utils/kvm-linux/smp-workload.elf
+target-preflight-files := $(sort $(build-object-targets) \
+	$(efi-direct-target-files) $(kvm-linux-target-files))
+$(target-preflight-files): $(toolchain-stamp) $(build-options-stamp)
 
 $(module-vermagic-header): $(KCONFIG_AUTOCONFIG) $(build-version-stamp) $(build-options-stamp)
 	@mkdir -p $(@D)
@@ -289,7 +365,7 @@ $(O)/%.S.o: %.S $(O)/include/config.h $(O)/utils/print-folder $(build-options-st
 	@DST=$$(realpath --relative-to=$(O) $@);\
 	echo "  CC      $${DST}";\
 	FLAGS="$(foreach var,$(shell $(O)/utils/print-folder $@),$(target-flags-$(var)))";\
-	CMD="$(CC) -MMD $(default-incs) $(default-ccflags) $${FLAGS} -D_ASM_FILE -c $< -o $@";\
+	CMD="$(CC) -MMD $(default-incs) $(default-asm-ccflags) $${FLAGS} -D_ASM_FILE -c $< -o $@";\
 	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
 
 $(O)/%.s.o: %.s $(build-options-stamp)
@@ -303,22 +379,22 @@ $(O)/%.lds: %.lds.S $(O)/include/config.h $(O)/utils/print-folder $(build-option
 	@DIR=$$(dirname $@);mkdir -p $${DIR}
 	@DST=$$(realpath --relative-to=$(O) $@);\
 	echo "  CPP     $${DST}";\
-	CMD="$(CPP) -MMD $(default-incs) $(default-ccflags) -D_ASM_FILE $< -o $@";\
+	CMD="$(CPP) -MMD $(default-incs) $(default-asm-ccflags) -D_ASM_FILE $< -o $@";\
 	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
 
-$(O)/%.a: $(KCONFIG_AUTOCONFIG)
+$(O)/%.a: $(KCONFIG_AUTOCONFIG) $(toolchain-stamp) $(build-options-stamp)
 	@mkdir -p $(dir $@)
 	@echo "  AR      $$(realpath --relative-to=$(O) $@)"
 	@rm -f $@
-	@$(AR) cDPrST $@ $(filter %.o %.a,$^)
-	@$(RANLIB) $@
+	@$(AR) $(archive-plugin-flags) cDPrST $@ $(filter %.o %.a,$^)
+	@$(RANLIB) $(ranlib-plugin-flags) $@
 	@(for i in $(filter %.o %.a,$^);do case $$i in *.a)echo '-include' $$(dirname $$i)/\*.d;;*.o)echo '-include' $${i%.o}.d;;esac;done)>$@.d
 
 $(O)/%.dtb: %.dts
 	@DIR=$$(dirname $@);mkdir -p $${DIR}
 	@DST=$$(realpath --relative-to=$(O) $@);\
 	echo "  CPP     $${DST}";\
-	CMD="$(CPP) -x assembler-with-cpp -MMD $(default-incs) $(default-ccflags) -D_ASM_FILE $< -o $@.tmp";\
+	CMD="$(CPP) -x assembler-with-cpp -MMD $(default-incs) $(default-asm-ccflags) -D_ASM_FILE $< -o $@.tmp";\
 	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst;\
 	echo "  DTC     $${DST}";\
 	dtc -I dts -O dtb -o $@ $@.tmp
@@ -334,7 +410,7 @@ $(O)/%.dtb.o: $(O)/%.dtb $(O)/include/config.h $(build-options-stamp) \
 	  printf '.incbin "%s"\n' "$<";\
 	  printf '.global %s_end\n%s_end:\n' "$${NAME}" "$${NAME}";\
 	} > "$${SRC}";\
-	CMD="$(CC) $(default-incs) $(default-ccflags) -D_ASM_FILE -c $${SRC} -o $@";\
+	CMD="$(CC) $(default-incs) $(default-asm-ccflags) -D_ASM_FILE -c $${SRC} -o $@";\
 	echo "  CC      $${DST}";\
 	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst;\
 	R=$$?;rm -f "$${SRC}";exit $$R

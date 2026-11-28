@@ -102,7 +102,7 @@ static void print_reg(cpu_context_aarch64*cpu){
 	log_emerg("  FAR: "FMT_ADR,cpu->far);
 	log_emerg("  ESR: EC 0x%02"FMT_H64" IL 0x%02"FMT_H64" ISS 0x%02"FMT_H64,ec,il,iss);
 	log_emerg("  Current EL SCTLR: 0x%"FMT_H64,arm_read_sctlr().value);
-	#if !IS_ENABLED(DISABLE_FLOAT)
+	#if !defined(CONFIG_DISABLE_FLOAT) || !CONFIG_DISABLE_FLOAT
 	#define V(_n) cpu->v##_n[1],cpu->v##_n[0]
 	log_emerg("CPU Float Pointer Registers");
 	log_emerg("  V0:  0x%016"FMT_H64"%016"FMT_H64" V1:  0x%016"FMT_H64"%016"FMT_H64,V(0),V(1));

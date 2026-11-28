@@ -41,7 +41,7 @@ $(O)/kernel.sym.cmd: $(O)/kernel.a $(TOPDIR)/kernel/Makefile $(kernel-arch-makef
 	@for i in $(required-symbols);do\
 		echo "-Wl,-u,$${i}";\
 	done >> "$@"
-	@$(NM) "$<" | awk '$$3 ~ "^_initdata.*"{print "-Wl,-u,"$$3}' >> "$@"
+	@$(NM) $(nm-plugin-flags) "$<" | awk '$$3 ~ "^_initdata.*"{print "-Wl,-u,"$$3}' >> "$@"
 
 $(O)/kernel/kernel/symbols.S.o: $(TOPDIR)/kernel/kernel/symbols.S \
 	$(O)/include/config.h $(O)/utils/print-folder $(build-options-stamp)

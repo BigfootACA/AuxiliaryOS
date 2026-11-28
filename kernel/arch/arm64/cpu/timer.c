@@ -146,7 +146,7 @@ static int arm_timer_set_next_event(uint64_t cycles,clockevent_device*event){
 	return 0;
 }
 
-#if CONFIG_FULL_SELFTEST
+#if defined(CONFIG_FULL_SELFTEST) && CONFIG_FULL_SELFTEST
 int arm_arch_timer_test_program(uint64_t cycles,uint64_t*before,uint64_t*programmed,uint64_t*after){
 	clockevent_device*event=clockevent_get_current();
 	if(!event||event->set_next_event!=arm_timer_set_next_event)return ENOTSUP;

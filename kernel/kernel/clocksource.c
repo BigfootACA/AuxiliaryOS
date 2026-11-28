@@ -319,7 +319,7 @@ static clockevent_cpu*clockevent_cpu_get(clockevent_device*event){
 	return &clockevent_cpus[c->index];
 }
 
-#if CONFIG_FULL_SELFTEST
+#if defined(CONFIG_FULL_SELFTEST) && CONFIG_FULL_SELFTEST
 bool clockevent_test_snapshot(uint64_t*frequency,uint64_t*tick,uint64_t*armed){
 	clockevent_device*event=clockevent_get_current();
 	clockevent_cpu*state=event?clockevent_cpu_get(event):NULL;

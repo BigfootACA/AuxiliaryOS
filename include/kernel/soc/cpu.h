@@ -32,8 +32,8 @@ extern int cpus_start_all(void);
 extern int cpu_start(cpu*c);
 extern cpu_ops*cpu_ops_lookup(const char*name);
 #if defined(PAGE_SIZE)
-extern cpu*cpus_phys_map[PAGE_SIZE/sizeof(cpu*)];
-extern cpu*cpus_virt_map[PAGE_SIZE/sizeof(cpu*)];
+extern cpu*cpus_phys_map[PAGE_SIZE/sizeof(cpu*)] cdecl_attr(aligned(PAGE_SIZE));
+extern cpu*cpus_virt_map[PAGE_SIZE/sizeof(cpu*)] cdecl_attr(aligned(PAGE_SIZE));
 extern cpu*cpu_get_current(void);
 extern cpu*arch_get_cpu_pointer(void);
 extern void arch_set_cpu_pointer(cpu*c);

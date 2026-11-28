@@ -10,8 +10,13 @@ extern "C"{
 #define SEEK_SET 0
 #define SEEK_CUR 1
 #define SEEK_END 2
+#ifdef USER
 extern int usleep(unsigned);
 extern unsigned sleep(unsigned);
+#else
+extern void usleep(uint64_t);
+extern void sleep(uint64_t);
+#endif
 extern void _exit(int status) __attribute__((__noreturn__));
 extern int pause(void);
 extern char*optarg;

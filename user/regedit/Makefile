@@ -14,11 +14,11 @@ target-user-regedit-selftest += $(O)/user/gui/tests/hive-fixture.c.o
 target-user-regedit-selftest += $(O)/user/libhivex.so
 target-flags-user-regedit-tests-selftest.c.o += \
 	-I$(TOPDIR)/libs/hivex/include -I$(TOPDIR)/libs/hivex/lib \
-	-I$(TOPDIR)/libs/hivex/compat
+	-I$(TOPDIR)/libs/hivex/compat -Wno-undef
 target-flags-user-gui-tests-hive-fixture.c.o += -I$(TOPDIR)/libs/hivex/include
 target-user-hive-parsing += $(O)/user/regedit/tests/hive-parsing.c.o
 target-user-hive-parsing += $(O)/user/gui/tests/hive-fixture.c.o
 target-user-hive-parsing += $(O)/user/libhivex.so
 target-flags-user-regedit-tests-hive-parsing.c.o += \
 	-I$(TOPDIR)/libs/hivex/include -I$(TOPDIR)/libs/hivex/lib \
-	-I$(TOPDIR)/libs/hivex/compat
+	-I$(TOPDIR)/libs/hivex/compat -Wno-undef

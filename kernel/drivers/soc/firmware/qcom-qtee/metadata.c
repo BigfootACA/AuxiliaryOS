@@ -21,7 +21,7 @@ int qcom_keymint_metadata_probe(void*data,const uint8_t*wrapped,size_t size){
 	bound=true;
 	r=blk_crypto_readonly_start(v);
 	log_debug("volatile metadata slot start r=%d",r);
-#if CONFIG_F2FS_FS
+#if defined(CONFIG_F2FS_FS) && CONFIG_F2FS_FS
 	if(!r)r=f2fs_readonly_probe(&v->disk);
 #else
 	if(!r)r=ENOTSUP;

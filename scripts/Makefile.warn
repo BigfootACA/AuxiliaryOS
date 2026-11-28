@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: LGPL-3.0-or-later
+#
+# The native warning contract for arm64 GCC builds.  Every option is probed in
+# the language in which it is used; the toolchain check turns a missing
+# mandatory option into an actionable error before the first target object.
+
+native-c-warnflags :=
+native-cxx-warnflags :=
+ifeq ($(ARCH),arm64)
+ifeq ($(cc-family),gcc)
+native-c-warnflags += \
+	$(call cc-option,c,-Wundef) \
+	$(call cc-option,c,-Wcast-function-type) \
+	$(call cc-option,c,-Werror=return-type) \
+	$(call cc-option,c,-Werror=date-time) \
+	$(call cc-option,c,-Werror=implicit-function-declaration) \
+	$(call cc-option,c,-Werror=implicit-int) \
+	$(call cc-option,c,-Werror=strict-prototypes) \
+	$(call cc-option,c,-Werror=incompatible-pointer-types)
+native-cxx-warnflags += \
+	$(call cc-option,c++,-Wundef) \
+	$(call cc-option,c++,-Wcast-function-type) \
+	$(call cc-option,c++,-Werror=return-type) \
+	$(call cc-option,c++,-Werror=date-time)
+endif
+endif

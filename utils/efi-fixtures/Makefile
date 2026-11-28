@@ -6,9 +6,11 @@ efi-basetools-stamp := $(efi-basetools)/stamp
 $(efi-basetools-stamp): efi-basetools-force
 	@HOSTCC="$(HOSTCC)" HOSTCXX="$(HOSTCXX)" bash $(TOPDIR)/utils/build-edk2-basetools.sh \
 		"$(O)" "$(EDK2_DIR)" >/dev/null
-efi-fixture-flags := -std=gnu23 -ffreestanding -fshort-wchar -nostdinc -flto -O2 -fno-pic -fno-pie -fno-stack-protector \
+EFI_GENFW ?= $(EDK2_DIR)/BaseTools/Source/C/bin/GenFw
+efi-fixture-flags = -std=gnu23 -ffreestanding -fshort-wchar -nostdinc $(lto-compile-flags) -O2 -fno-pic -fno-pie -fno-stack-protector \
 	-fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -ffixed-x18 \
-	-I$(TOPDIR)/include -I$(TOPDIR)/include/stdc -I$(TOPDIR)/include/arch/arm64 -DPAGE_SIZE_BITS=12 -Wall -Wextra -Werror
+	-I$(TOPDIR)/include -I$(TOPDIR)/include/stdc -I$(TOPDIR)/include/arch/arm64 -DPAGE_SIZE_BITS=12 \
+	-Wall -Wextra -Werror $(native-c-warnflags)
 
 $(O)/utils/efi-fixtures/vm-exit.c.o: $(TOPDIR)/utils/efi-fixtures/vm-exit.c
 	@mkdir -p $(@D)
@@ -109,7 +111,7 @@ $(addprefix $(O)/utils/efi-fixtures/,$(addsuffix .c.o,$(efi-nv-fixture-names))):
 efi-nv-fixture-targets := $(addprefix $(O)/utils/efi-fixtures/,$(addsuffix .elf,$(efi-nv-fixture-names)))
 $(efi-nv-fixture-targets): $(O)/utils/efi-fixtures/%.elf: $(O)/utils/efi-fixtures/%.c.o \
 	$(O)/utils/efi-fixtures/nv-fault.S.o $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
-	+$(CC) -flto=jobserver -ffixed-x18 -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+	+$(CC) $(lto-link-flags) -ffixed-x18 -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
 		-Wl,-u,memcpy,-u,memset -Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
 		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
 
@@ -123,7 +125,7 @@ $(O)/utils/efi-fixtures/el2-context.S.o: $(TOPDIR)/utils/efi-fixtures/el2-contex
 
 $(O)/utils/efi-fixtures/el2-context.elf: $(O)/utils/efi-fixtures/el2-context.c.o \
 	$(O)/utils/efi-fixtures/el2-context.S.o $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
-	+$(CC) -flto=jobserver -ffixed-x18 -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+	+$(CC) $(lto-link-flags) -ffixed-x18 -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
 		-Wl,-u,memcpy,-u,memset -Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
 		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
 
@@ -166,7 +168,7 @@ $(O)/utils/efi-fixtures/compare-block.c.o: $(TOPDIR)/libc/memory/memcmp.c
 efi-compare-bench-objects := $(O)/utils/efi-fixtures/compare-bench.c.o $(O)/utils/efi-fixtures/compare-block.c.o
 
 $(O)/utils/efi-fixtures/compare-bench.elf: $(efi-compare-bench-objects) $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
-	+$(CC) -flto=jobserver -ffixed-x18 -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+	+$(CC) $(lto-link-flags) -ffixed-x18 -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
 		-Wl,-u,memcpy,-u,memset -Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
 		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
 
@@ -207,7 +209,7 @@ $(O)/utils/efi-fixtures/fv2-hook.bin.o: $(O)/utils/efi-fixtures/fv2-hook.efi
 efi-fv2-fixture-targets := $(O)/utils/efi-fixtures/fv2-probe.elf $(O)/utils/efi-fixtures/fv2-fault.elf
 $(efi-fv2-fixture-targets): $(O)/utils/efi-fixtures/%.elf: $(O)/utils/efi-fixtures/%.c.o \
 	$(O)/utils/efi-fixtures/fv2-hook.bin.o $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
-	+$(CC) -flto=jobserver -ffixed-x18 -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+	+$(CC) $(lto-link-flags) -ffixed-x18 -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
 		-Wl,-u,memcpy,-u,memset -Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
 		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
 
@@ -233,7 +235,7 @@ $(O)/utils/efi-fixtures/cached-register.S.o: $(TOPDIR)/utils/efi-fixtures/cached
 
 $(O)/utils/efi-fixtures/cached-register-probe.elf: $(O)/utils/efi-fixtures/cached-register-probe.c.o \
 	$(O)/utils/efi-fixtures/cached-register.S.o $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
-	+$(CC) -flto=jobserver -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+	+$(CC) $(lto-link-flags) -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
 		-Wl,-u,memcpy,-u,memset -Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
 		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
 
@@ -319,7 +321,7 @@ $(O)/utils/efi-fixtures/mmu-hvc.S.o: $(TOPDIR)/utils/efi-fixtures/mmu-hvc.S $(TO
 efi-mmu-hvc-fixtures := $(O)/utils/efi-fixtures/mmu-hvc-handoff.elf $(O)/utils/efi-fixtures/mmu-hvc-handoff-off.elf
 $(efi-mmu-hvc-fixtures): $(O)/utils/efi-fixtures/%.elf: $(O)/utils/efi-fixtures/%.c.o \
 	$(O)/utils/efi-fixtures/mmu-hvc.S.o $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
-	+$(CC) -flto=jobserver -ffixed-x18 -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+	+$(CC) $(lto-link-flags) -ffixed-x18 -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
 		-Wl,-u,memcpy,-u,memset -Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
 		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
 
@@ -375,7 +377,7 @@ efi-exception-fixtures := $(O)/utils/efi-fixtures/exception-probe.elf $(O)/utils
 	$(O)/utils/efi-fixtures/exception-return-fault.elf
 $(efi-exception-fixtures): $(O)/utils/efi-fixtures/%.elf: $(O)/utils/efi-fixtures/%.c.o \
 	$(O)/utils/efi-fixtures/exception-handler.S.o $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
-	+$(CC) -flto=jobserver -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+	+$(CC) $(lto-link-flags) -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
 		-Wl,-u,memcpy,-u,memset -Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
 		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
 
@@ -477,11 +479,11 @@ $(efi-extract-blob-targets): $(O)/utils/efi-fixtures/%.o: $(O)/utils/efi-fixture
 efi-extract-native-targets := $(addprefix $(O)/utils/efi-fixtures/,$(addsuffix .elf,extraction-probe extraction-fault extraction-removed))
 $(efi-extract-native-targets): $(O)/utils/efi-fixtures/%.elf: $(O)/utils/efi-fixtures/%.c.o \
 	$(O)/utils/efi-fixtures/extraction-driver.bin.o $(efi-extract-blob-targets) $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
-	+$(CC) -flto=jobserver -ffixed-x18 -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+	+$(CC) $(lto-link-flags) -ffixed-x18 -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
 		-Wl,-u,memcpy,-u,memset -Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
 		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
 
-uefi-decompress-host-flags := -std=gnu23 -O1 -g -flto -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer
+uefi-decompress-host-flags := -std=gnu23 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer
 uefi-decompress-host-objects := $(addprefix $(O)/utils/efi-fixtures/host-,$(addsuffix .c.o,bitstream huffman decode))
 $(O)/utils/efi-fixtures/decompress-host-test.c.o: $(TOPDIR)/utils/efi-fixtures/decompress-host-test.c $(TOPDIR)/include/uefi-decompress.h
 	@mkdir -p $(@D)
@@ -493,7 +495,7 @@ $(uefi-decompress-host-objects): $(O)/utils/efi-fixtures/host-%.c.o: $(TOPDIR)/k
 	$(HOSTCC) $(uefi-decompress-host-flags) -I$(TOPDIR)/include -c $< -o $@
 
 $(O)/utils/efi-fixtures/decompress-host-test: $(O)/utils/efi-fixtures/decompress-host-test.c.o $(uefi-decompress-host-objects)
-	+$(HOSTCC) -flto=jobserver -fsanitize=address,undefined $^ -o $@
+	+$(HOSTCC) -fsanitize=address,undefined $^ -o $@
 
 $(O)/utils/efi-fixtures/hii-database-probe.c.o: $(TOPDIR)/utils/efi-fixtures/hii-database-probe.c
 	@mkdir -p $(@D)
@@ -553,7 +555,7 @@ $(O)/utils/efi-fixtures/font-ex-image-fault.c.o: $(TOPDIR)/utils/efi-fixtures/fo
 efi-font-ex-targets := $(O)/utils/efi-fixtures/font-ex-probe.elf $(O)/utils/efi-fixtures/font-ex-fault.elf $(O)/utils/efi-fixtures/font-ex-image-fault.elf
 $(efi-font-ex-targets): $(O)/utils/efi-fixtures/%.elf: $(O)/utils/efi-fixtures/%.c.o \
 	$(O)/utils/efi-fixtures/font-generator-driver.bin.o $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
-	+$(CC) -flto=jobserver -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+	+$(CC) $(lto-link-flags) -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
 		-Wl,-u,memcpy,-u,memset -Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
 		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
 
@@ -587,7 +589,7 @@ efi-config-routing-targets := $(O)/utils/efi-fixtures/config-routing-probe.elf $
 	$(O)/utils/efi-fixtures/config-routing-route-fault.elf
 $(efi-config-routing-targets): $(O)/utils/efi-fixtures/%.elf: $(O)/utils/efi-fixtures/%.c.o \
 	$(O)/utils/efi-fixtures/config-access-driver.bin.o $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
-	+$(CC) -flto=jobserver -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+	+$(CC) $(lto-link-flags) -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
 		-Wl,-u,memcpy,-u,memset -Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
 		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
 
@@ -630,7 +632,7 @@ $(O)/utils/efi-fixtures/image-ex-fault.c.o: $(TOPDIR)/utils/efi-fixtures/image-e
 efi-image-ex-targets := $(O)/utils/efi-fixtures/image-ex-probe.elf $(O)/utils/efi-fixtures/image-ex-fault.elf
 $(efi-image-ex-targets): $(O)/utils/efi-fixtures/%.elf: $(O)/utils/efi-fixtures/%.c.o \
 	$(O)/utils/efi-fixtures/image-decoder-driver.bin.o $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
-	+$(CC) -flto=jobserver -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+	+$(CC) $(lto-link-flags) -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
 		-Wl,-u,memcpy,-u,memset -Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
 		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
 
@@ -657,7 +659,7 @@ $(O)/utils/efi-fixtures/hii-probe.c.o: $(TOPDIR)/utils/efi-fixtures/hii-probe.c 
 efi-hii-child-targets := $(O)/utils/efi-fixtures/hii-app.elf $(O)/utils/efi-fixtures/hii-driver.elf
 $(efi-hii-child-targets): $(O)/utils/efi-fixtures/%.elf: $(O)/utils/efi-fixtures/%.c.o \
 	$(O)/utils/efi-fixtures/hii-resource.S.o $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
-	+$(CC) -flto=jobserver -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+	+$(CC) $(lto-link-flags) -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
 		-Wl,-u,memcpy,-u,memset \
 		-Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
 		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
@@ -673,7 +675,7 @@ $(O)/utils/efi-fixtures/hii-driver.bin.o: $(O)/utils/efi-fixtures/hii-driver.efi
 
 $(O)/utils/efi-fixtures/hii-probe.elf: $(O)/utils/efi-fixtures/hii-probe.c.o $(O)/utils/efi-fixtures/hii-app.bin.o \
 	$(O)/utils/efi-fixtures/hii-driver.bin.o $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
-	+$(CC) -flto=jobserver -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+	+$(CC) $(lto-link-flags) -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
 		-Wl,-u,memcpy,-u,memset \
 		-Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
 		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
@@ -699,7 +701,7 @@ $(O)/utils/efi-fixtures/load-source-child.bin.o: $(O)/utils/efi-fixtures/load-so
 efi-load-source-targets := $(O)/utils/efi-fixtures/load-source-probe.elf $(O)/utils/efi-fixtures/load-source-fault.elf
 $(efi-load-source-targets): $(O)/utils/efi-fixtures/%.elf: $(O)/utils/efi-fixtures/%.c.o \
 	$(O)/utils/efi-fixtures/load-source-child.bin.o $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
-	+$(CC) -flto=jobserver -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+	+$(CC) $(lto-link-flags) -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
 		-Wl,-u,memcpy,-u,memset \
 		-Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
 		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
@@ -724,7 +726,7 @@ $(O)/utils/efi-fixtures/edid-driver.bin.o: $(O)/utils/efi-fixtures/edid-driver.e
 
 $(O)/utils/efi-fixtures/edid-probe.elf: $(O)/utils/efi-fixtures/edid-probe.c.o $(O)/utils/efi-fixtures/edid-driver.bin.o \
 	$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
-	+$(CC) -flto=jobserver -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+	+$(CC) $(lto-link-flags) -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
 		-Wl,-u,memcpy,-u,memset \
 		-Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
 		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
@@ -821,7 +823,7 @@ efi-image-parent-targets := $(O)/utils/efi-fixtures/image-parent.elf $(O)/utils/
 
 $(efi-image-parent-targets): $(O)/utils/efi-fixtures/%.elf: $(O)/utils/efi-fixtures/%.c.o $(efi-image-parent-blobs) \
 	$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
-	+$(CC) -flto=jobserver -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+	+$(CC) $(lto-link-flags) -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
 		-Wl,-u,memcpy,-u,memset \
 		-Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
 		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
@@ -862,7 +864,7 @@ efi-binding-parent-objects := $(O)/utils/efi-fixtures/binding-parent.c.o $(O)/ut
 
 $(O)/utils/efi-fixtures/binding-parent.elf: $(efi-binding-parent-objects) $(O)/utils/efi-fixtures/binding-driver.bin.o \
 	$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
-	+$(CC) -flto=jobserver -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+	+$(CC) $(lto-link-flags) -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
 		-Wl,-u,memcpy,-u,memset \
 		-Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
 		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
@@ -881,7 +883,7 @@ efi-binding-concurrent-targets := $(O)/utils/efi-fixtures/binding-holder.elf $(O
 
 $(efi-binding-concurrent-targets): $(O)/utils/efi-fixtures/%.elf: $(O)/utils/efi-fixtures/%.c.o \
 	$(O)/utils/efi-fixtures/binding-driver.bin.o $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
-	+$(CC) -flto=jobserver -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+	+$(CC) $(lto-link-flags) -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
 		-Wl,-u,memcpy,-u,memset \
 		-Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
 		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
@@ -913,7 +915,7 @@ efi-dispatch-producer-targets := $(O)/utils/efi-fixtures/dispatch-producer.elf $
 
 $(efi-dispatch-producer-targets): $(O)/utils/efi-fixtures/%.elf: $(O)/utils/efi-fixtures/%.c.o \
 	$(O)/utils/efi-fixtures/dispatch-driver.bin.o $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
-	+$(CC) -flto=jobserver -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+	+$(CC) $(lto-link-flags) -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
 		-Wl,-u,memcpy,-u,memset \
 		-Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
 		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
@@ -937,7 +939,7 @@ efi-file-probe-objects := $(O)/utils/efi-fixtures/file-probe.c.o $(O)/utils/efi-
 	$(O)/utils/efi-fixtures/file-async.c.o
 
 $(O)/utils/efi-fixtures/file-probe.elf: $(efi-file-probe-objects) $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
-	+$(CC) -flto=jobserver -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+	+$(CC) $(lto-link-flags) -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
 		-Wl,-u,memcpy,-u,memset \
 		-Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
 		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
@@ -961,7 +963,7 @@ efi-block-probe-objects := $(O)/utils/efi-fixtures/block-probe.c.o $(O)/utils/ef
 	$(O)/utils/efi-fixtures/block-tokens.c.o
 
 $(O)/utils/efi-fixtures/block-probe.elf: $(efi-block-probe-objects) $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
-	+$(CC) -flto=jobserver -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+	+$(CC) $(lto-link-flags) -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
 		-Wl,-u,memcpy,-u,memset \
 		-Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
 		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
@@ -986,7 +988,7 @@ $(O)/utils/efi-fixtures/discovery-driver.bin.o: $(O)/utils/efi-fixtures/discover
 
 $(O)/utils/efi-fixtures/discovery-producer.elf: $(O)/utils/efi-fixtures/discovery-producer.c.o $(O)/utils/efi-fixtures/discovery-driver.bin.o \
 	$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
-	+$(CC) -flto=jobserver -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+	+$(CC) $(lto-link-flags) -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
 		-Wl,-u,memcpy,-u,memset \
 		-Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
 		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
@@ -1007,7 +1009,7 @@ efi-console-probe-objects := $(O)/utils/efi-fixtures/console-probe.c.o $(O)/util
 	$(O)/utils/efi-fixtures/console-keynotify.c.o
 
 $(O)/utils/efi-fixtures/console-probe.elf: $(efi-console-probe-objects) $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
-	+$(CC) -flto=jobserver -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+	+$(CC) $(lto-link-flags) -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
 		-Wl,-u,memcpy,-u,memset \
 		-Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
 		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
@@ -1022,7 +1024,7 @@ $(O)/utils/efi-fixtures/hash2-probe.c.o: $(TOPDIR)/utils/efi-fixtures/hash2-prob
 	$(CC) $(efi-fixture-flags) -c $< -o $@
 
 $(O)/utils/efi-fixtures/hash2-probe.elf: $(O)/utils/efi-fixtures/hash2-probe.c.o $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
-	+$(CC) -flto=jobserver -ffixed-x18 -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+	+$(CC) $(lto-link-flags) -ffixed-x18 -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
 		-Wl,-u,memcpy,-u,memset -Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
 		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
 
@@ -1050,7 +1052,7 @@ efi-memory-attribute-fixtures := $(addprefix $(O)/utils/efi-fixtures/,memory-att
 	memory-attribute-ro-fault.elf memory-attribute-nx-fault.elf memory-attribute-rp-fault.elf)
 
 $(efi-memory-attribute-fixtures): %.elf: %.c.o $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
-	+$(CC) -flto=jobserver -ffixed-x18 -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+	+$(CC) $(lto-link-flags) -ffixed-x18 -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
 		-Wl,-u,memcpy,-u,memset -Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
 		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
 
@@ -1084,7 +1086,7 @@ efi-memory-context-fixtures := $(addprefix $(O)/utils/efi-fixtures/,memory-attri
 	memory-attribute-context-foreign-fault.elf memory-attribute-image-ro-fault.elf)
 
 $(efi-memory-context-fixtures): %.elf: %.c.o $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
-	+$(CC) -flto=jobserver -ffixed-x18 -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+	+$(CC) $(lto-link-flags) -ffixed-x18 -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
 		-Wl,-u,memcpy,-u,memset -Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
 		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
 
@@ -1093,12 +1095,12 @@ $(O)/utils/efi-fixtures/rng-absent.c.o: $(TOPDIR)/utils/efi-fixtures/rng-probe.c
 	$(CC) $(efi-fixture-flags) -DEFI_RNG_EXPECT_ABSENT -c $< -o $@
 
 $(O)/utils/efi-fixtures/rng-probe.elf: $(O)/utils/efi-fixtures/rng-probe.c.o $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
-	+$(CC) -flto=jobserver -ffixed-x18 -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+	+$(CC) $(lto-link-flags) -ffixed-x18 -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
 		-Wl,-u,memcpy,-u,memset -Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
 		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
 
 $(O)/utils/efi-fixtures/rng-absent.elf: $(O)/utils/efi-fixtures/rng-absent.c.o $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
-	+$(CC) -flto=jobserver -ffixed-x18 -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+	+$(CC) $(lto-link-flags) -ffixed-x18 -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
 		-Wl,-u,memcpy,-u,memset -Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
 		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
 
@@ -1113,7 +1115,7 @@ $(O)/utils/efi-fixtures/serial-transfers.c.o: $(TOPDIR)/utils/efi-fixtures/seria
 efi-serial-probe-objects := $(O)/utils/efi-fixtures/serial-probe.c.o $(O)/utils/efi-fixtures/serial-transfers.c.o
 
 $(O)/utils/efi-fixtures/serial-probe.elf: $(efi-serial-probe-objects) $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
-	+$(CC) -flto=jobserver -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+	+$(CC) $(lto-link-flags) -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
 		-Wl,-u,memcpy,-u,memset \
 		-Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
 		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
@@ -1135,13 +1137,13 @@ efi-input-probe-objects := $(O)/utils/efi-fixtures/input-probe.c.o $(O)/utils/ef
 	$(O)/utils/efi-fixtures/input-pointer.c.o
 
 $(O)/utils/efi-fixtures/input-probe.elf: $(efi-input-probe-objects) $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
-	+$(CC) -flto=jobserver -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+	+$(CC) $(lto-link-flags) -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
 		-Wl,-u,memcpy,-u,memset \
 		-Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
 		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
 
 $(O)/utils/efi-fixtures/%.elf: $(O)/utils/efi-fixtures/%.c.o $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
-	+$(CC) -flto=jobserver -ffixed-x18 -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+	+$(CC) $(lto-link-flags) -ffixed-x18 -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
 		-Wl,-u,memcpy,-u,memset \
 		-Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
 		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@

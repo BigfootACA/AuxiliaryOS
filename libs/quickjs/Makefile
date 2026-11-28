@@ -3,7 +3,7 @@ target-libs-quickjs := $(addprefix $(O)/libs/quickjs/upstream/,$(addsuffix .c.o,
 quickjs-src := $(O)/libs/quickjs/src
 quickjs-patches := $(sort $(wildcard $(TOPDIR)/libs/quickjs/patches/*.patch))
 target-flags-libs-quickjs += -DUSER -DNDEBUG -D__wasi__ -D__STDC_NO_ATOMICS__=1 \
-	-fPIC -fno-lto -ffunction-sections -fdata-sections -std=gnu11 -Wno-error \
+	-fPIC -fno-lto -ffunction-sections -fdata-sections -std=gnu11 -Wno-error -Wno-undef \
 	-Wno-implicit-fallthrough $(stack-unlimited) \
 	-I$(TOPDIR)/kernel/lib/math/include -U__linux__ \
 	-include $(TOPDIR)/kernel/lib/math/include/math-extra.h \

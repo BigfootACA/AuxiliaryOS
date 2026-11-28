@@ -7,7 +7,7 @@ target-user-script-backend := \
 	$(addprefix $(O)/user/script/,$(addsuffix .c.o,backend value javascript lua python $(script-native) $(script-wasm)))
 target-user-script-backend += $(O)/libs/quickjs.a $(O)/libs/lua.a $(O)/libs/micropython.a \
 	$(script-native-libs) $(script-wasm-libs) $(O)/user/libmath.a
-target-flags-user-script += -fPIC
+target-flags-user-script += -fPIC -Wno-undef
 target-flags-user-script += -DSCRIPT_TEST
 target-flags-user-script += -I$(TOPDIR)/libs/lua/upstream -I$(TOPDIR)/libs/quickjs/upstream \
 	-I$(TOPDIR)/libs/micropython \

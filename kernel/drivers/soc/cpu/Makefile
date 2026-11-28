@@ -1,5 +1,10 @@
 target-kernel-drivers-soc-cpu += $(O)/kernel/drivers/soc/cpu/cpu.c.o
 target-kernel-drivers-soc-cpu += $(O)/kernel/drivers/soc/cpu/cpu-power.c.o
+# The global CPU maps are shared through a forward declaration and their
+# page-aligned definition; keep this ABI boundary native for GCC LTO.
+cpu-map-sources := $(shell grep -rl 'cpus_\(virt\|phys\)_map' \
+	$(TOPDIR)/kernel --include='*.c')
+$(foreach source,$(cpu-map-sources),$(eval target-flags-$(subst /,-,$(patsubst $(TOPDIR)/%,%,$(source))).o += -fno-lto))
 include $(TOPDIR)/kernel/drivers/soc/cpu/cpufreq/Makefile
 target-kernel-drivers-soc-cpu += $(O)/kernel/drivers/soc/cpu/cpufreq/builtin.a
 ifneq ($(filter arm arm64,$(ARCH)),)

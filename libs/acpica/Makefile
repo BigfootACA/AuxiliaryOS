@@ -1,7 +1,9 @@
 acpica-components := \
 	tables namespace parser dispatcher executer events hardware resources utilities
+ifeq ($(toolchain-only-goal),)
 ifeq ($(wildcard $(TOPDIR)/libs/acpica/upstream/source/components/tables/tbinstal.c),)
 $(error ACPICA submodule is not initialized; run git submodule update --init libs/acpica/upstream)
+endif
 endif
 acpica-sources := $(foreach component,$(acpica-components), \
 	$(wildcard $(TOPDIR)/libs/acpica/upstream/source/components/$(component)/*.c))

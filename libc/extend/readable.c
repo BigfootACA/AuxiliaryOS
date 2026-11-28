@@ -31,7 +31,7 @@ const char*readable_int_units(char*buf,size_t len,uint64_t val,const char**units
 	return buf;
 }
 
-#if IS_ENABLED(DISABLE_FLOAT)
+#if defined(CONFIG_DISABLE_FLOAT) && CONFIG_DISABLE_FLOAT
 const char*readable_float_units(char*buf,size_t len,uint64_t val,const char**units,size_t blk){
 	return readable_int_units(buf,len,val,units,blk)
 }

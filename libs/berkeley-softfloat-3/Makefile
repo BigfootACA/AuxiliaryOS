@@ -83,7 +83,7 @@ $(softfloat-test-elf): $(TOPDIR)/libs/berkeley-softfloat-3/tests/start.S \
 .PHONY: softfloat-selftest
 softfloat-selftest: $(softfloat-test-elf)
 	@while read -r sym;do \
-		$(NM) -g --defined-only $(O)/libs/berkeley-softfloat-3/builtin.a | \
+		$(NM) $(nm-plugin-flags) -g --defined-only $(O)/libs/berkeley-softfloat-3/builtin.a | \
 			grep -q " T $${sym}$$" || { echo "missing ABI symbol: $${sym}";exit 1;}; \
 	done < $(TOPDIR)/libs/berkeley-softfloat-3/tests/abi-symbols.txt
 	@timeout 30 $(QEMU) -M virt -cpu cortex-a15 -nographic -semihosting \
