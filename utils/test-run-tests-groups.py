@@ -72,6 +72,7 @@ def definitions():
     known = re.search(r'^KNOWN_CASE_NAMES=.*?^bootmgrd-writer\'',
                       SOURCE, re.M | re.S)[0]
     names = ('case_group', 'case_groups', 'case_is_registered',
+             'case_dependencies', 'group_dependency_runs_case',
              'of_case_baseline', 'validate_of_selection',
              'validate_group_registry', 'select_groups', 'register_case',
              'group_selected', 'group_matches_case', 'group_runs_case',
@@ -135,6 +136,15 @@ class Groups(unittest.TestCase):
                        '! group_runs_case irq-smp1')
         self.run_shell('RUN_GROUP_LIST=(irq); group_runs_case irq-smp1 && '
                        'group_runs_case irq-smp4')
+
+    def test_exact_irq_selection_pulls_producers(self):
+        self.run_shell('RUN_GROUP_LIST=(irq-smp1); '
+                       'group_runs_case all-kernel-smp1 && '
+                       'group_runs_case all-smp1 && '
+                       '! group_runs_case all-smp4')
+        self.run_shell('RUN_GROUP_LIST=(irq-smp4); '
+                       'group_runs_case all-smp4 && '
+                       '! group_runs_case all-smp1')
 
     def test_irq_checks_have_matching_logs_for_each_selection(self):
         script = r'''
@@ -413,6 +423,11 @@ elif 'driver_selftest=of-policy' in cmdline:
     text += ('OF boot inventory: 1 devices, 0 failed\n'
              f'of-tree: {backend}: fake\n'
              'boot device: fake\n')
+elif 'driver_selftest=irq' in cmdline:
+    text += ('scheduler self test done: 1 passed, 0 failed\n'
+             '[    1.000] INFO: switching CPU 1 to scheduler\n'
+             'irq-selftest: irq 27/hw 100 arch_sys_timer: 1 interrupts (enabled)\n'
+             '100 interrupts serviced, 0 spurious\n')
 elif 'rdinit=/bin/boot-config-selftest' in cmdline:
     text += 'boot-config selftest: all checks passed\n'
     if os.environ.get('FAKE_OMIT_LOG'):
@@ -425,6 +440,14 @@ else:
     text += 'DVFS self test done: 1 passed, 0 failed\n'
     if not os.environ.get('FAKE_MISSING_SUITE'):
         text += 'SCMI cpufreq self test done: 1 passed, 0 failed\n'
+    drivers = next((arg.split('=', 1)[1].split(',') for arg in cmdline.split()
+                    if arg.startswith('driver_selftest=')), [])
+    if 'all' in drivers:
+        text += 'page metadata covers pfn 0-1023\nmemory management self test done: 1 passed, 0 failed\n'
+    if 'i2c' in drivers:
+        text += ('interrupt controller: gic-v3\n'
+                 'clockevent: arch_sys_timer irq 27 at 100 Hz\n'
+                 'pass: the cpu comes back from a task that never yields\n')
 output.write_text(text + 'Powering off\n')
 if os.environ.get('FAKE_OMIT_LOG'):
     output.unlink()
@@ -555,6 +578,32 @@ if os.environ.get('FAKE_OMIT_LOG'):
         self.assertTrue((logs[0] / 'of-api-high-auto-smp1.log').is_file())
         self.assertTrue((logs[0] / 'of-api-high-auto-smp1.devices').is_file())
         self.assertFalse((logs[0] / 'of-api-smp4.log').exists())
+
+    def test_real_runner_mm_uses_kernel_log(self):
+        result = self.run_runner('mm')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        logs, = self.output.glob('kernel-tests.*')
+        self.assertTrue((logs / 'all-kernel-smp1.log').is_file())
+        self.assertIn('memory management self test done:', (logs / 'all-smp1.log').read_text())
+        self.assertFalse((logs / 'all-smp4.log').exists())
+
+    def test_real_runner_exact_irq_smp1_runs_its_producer(self):
+        result = self.run_runner('irq-smp1')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn('missing log', result.stdout)
+        logs = list(self.output.glob('kernel-tests.*'))
+        self.assertEqual(len(logs), 1)
+        self.assertTrue((logs[0] / 'all-smp1.log').is_file())
+        self.assertFalse((logs[0] / 'all-smp4.log').exists())
+
+    def test_real_runner_exact_irq_smp4_runs_its_producer(self):
+        result = self.run_runner('irq-smp4')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn('missing log', result.stdout)
+        logs = list(self.output.glob('kernel-tests.*'))
+        self.assertEqual(len(logs), 1)
+        self.assertTrue((logs[0] / 'all-smp4.log').is_file())
+        self.assertFalse((logs[0] / 'all-smp1.log').exists())
 
     def test_real_runner_reports_zero_group_alongside_working_group(self):
         result = self.run_runner('boot,of-api')

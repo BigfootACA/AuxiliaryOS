@@ -283,6 +283,14 @@ VALID_GROUPS="$VALID_GROUPS splitwin"
 VALID_GROUPS="$VALID_GROUPS task-misc"
 VALID_GROUPS="$VALID_GROUPS qcom-qmp-ufs"
 
+case_dependencies(){
+	case "$1" in
+		irq-smp1)printf '%s\n' all-smp1;;
+		irq-smp4)printf '%s\n' all-smp4;;
+		all-smp1)printf '%s\n' all-kernel-smp1;;
+	esac
+}
+
 of_case_selected(){
 	local name
 	group_selected of-api&&return 0
@@ -484,8 +492,22 @@ expected_atomic_sleep_warnings(){
 	python3 "$TOPDIR/utils/atomic-warning-check.py" "$1" "${CONFIG_DEBUG_ATOMIC_SLEEP:-n}"
 }
 
+group_dependency_runs_case(){
+	local source="$1" target="$2" seen="${3:-}" group
+	case " $seen " in
+		*" $source "*)return 1;;
+	esac
+	seen="${seen:+$seen }$source"
+	[ "$source" = "$target" ]&&return 0
+	for group in $(case_dependencies "$source");do
+		[ "$group" = "$target" ]&&return 0
+		group_dependency_runs_case "$group" "$target" "$seen"&&return 0
+	done
+	return 1
+}
+
 group_runs_case(){
-	local name="$1" group
+	local name="$1" group selected
 	group_matches_case "$name"&&return 0
 	for group in $(case_groups "$name");do
 		if group_selected "$group";then
@@ -531,8 +553,20 @@ group_runs_case(){
 		qcom-scm-dload-default-smp1|qcom-scm-dload-off-smp1)group_matches_case qcom-scm-dload;;
 		splitwin-scene-smp1|splitwin-scene-smp4)group_matches_case splitwin;;
 		gui-cutout-window)group_matches_case gui-cutout;;
-		*)return 1;;
+		*);;
 	esac
+	# Exact cases can name a producer. Follow that dependency direction only
+	# for producer cases, so an assertion group such as mm does not acquire
+	# unrelated irq assertions merely because it shares all-smp1.
+	case "$name" in
+		all-kernel-smp1|all-smp1|all-smp4)
+			for selected in "${RUN_GROUP_LIST[@]}";do
+				group_dependency_runs_case "$selected" "$name"&&return 0
+			done;;
+		irq-smp1|irq-smp4)
+			group_selected irq&&return 0;;
+	esac
+	return 1
 }
 
 EFI_GRUB_KVM=0
