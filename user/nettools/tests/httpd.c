@@ -258,7 +258,7 @@ static ipcbus_value*config_value(bool extra){
 	if(!(value=script_route("/deny","js",HTTPD_TEST_ROOT "/deny.js"))||
 		!map_set(routes,"deny",value))return NULL;
 	if(!(value=script_route("/allow","js",HTTPD_TEST_ROOT "/allow.js"))||
-		!map_integer(value,"uid",0))return NULL;
+		!map_integer(value,"uid",HTTPD_DEFAULT_SCRIPT_UID))return NULL;
 	permissions=ipcbus_value_array();
 	if(!permissions||ipcbus_value_append(permissions,ipcbus_value_string("/network"))<0||
 		!map_set(value,"permissions",permissions)||!map_set(routes,"allow",value))return NULL;
@@ -280,7 +280,7 @@ static ipcbus_value*config_value(bool extra){
 	if(!(value=script_route("/fds","c",HTTPD_TEST_ROOT "/fds.c"))||
 		!map_bool(value,"trusted",true)||!map_set(routes,"fds",value))return NULL;
 	if(!(value=script_route("/isolate","c",HTTPD_TEST_ROOT "/isolate.c"))||
-		!map_bool(value,"trusted",true)||!map_integer(value,"uid",0)||
+		!map_bool(value,"trusted",true)||!map_integer(value,"uid",HTTPD_DEFAULT_SCRIPT_UID)||
 		!map_integer(value,"memory_bytes",128U*1024U*1024U)||
 		!map_set(routes,"isolate",value))return NULL;
 	if(extra){
@@ -501,7 +501,7 @@ static bool config_default_listener(int bus){
 	if(!(route=script_route("/fds","c",HTTPD_TEST_ROOT "/fds.c"))||
 		!map_bool(route,"trusted",true)||!map_set(routes,"fds",route))goto fail;
 	if(!(route=script_route("/isolate","c",HTTPD_TEST_ROOT "/isolate.c"))||
-		!map_bool(route,"trusted",true)||!map_integer(route,"uid",0)||
+		!map_bool(route,"trusted",true)||!map_integer(route,"uid",HTTPD_DEFAULT_SCRIPT_UID)||
 		!map_integer(route,"memory_bytes",128U*1024U*1024U)||
 		!map_set(routes,"isolate",route))goto fail;
 	if(!map_string(root,"mime",GUI_MIME_DATABASE_PATH)||!map_set(root,"routes",routes))
@@ -509,6 +509,27 @@ static bool config_default_listener(int bus){
 	return config_publish(bus,root);
 fail:
 	ipcbus_value_free(root);return false;
+}
+
+static bool config_rejects_privileged_route(int bus){
+	static const int64_t identities[]={0,1};
+	bool ok=true;
+	for(size_t i=0;i<sizeof(identities)/sizeof(*identities);i++){
+		ipcbus_value*root=config_value(false),*routes,*route;
+		httpd_config*loaded;
+		if(!root||(routes=ipcbus_value_get(root,"routes"))==NULL||
+			!(route=script_route("/invalid-identity","js",HTTPD_TEST_ROOT "/js.js"))||
+			!map_integer(route,"uid",identities[i])||
+			!map_set(routes,"invalid-identity",route)||!config_publish(bus,root)){
+			ok=false;
+			continue;
+		}
+		errno=0;
+		loaded=httpd_config_load(bus);
+		ok=ok&&!loaded&&errno==EACCES;
+		if(loaded)httpd_config_unref(loaded);
+	}
+	return ok&&config_with_extra(bus,false);
 }
 
 static bool make_test_secret(int bus){
@@ -1611,7 +1632,8 @@ static void test_limits_and_permissions(void){
 	bool allow_ok=result==0&&response_a.status==200&&response_a.body&&
 		!strcmp((char*)response_a.body,"allowed-value");
 	if(!allow_ok)dump_response("allow", &response_a);
-	check(allow_ok,"declared confd permission is available to the script");
+	check(!allow_ok&&response_a.status==403,
+		"a non-root script cannot access the system namespace");
 	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
 		"GET /large HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
 		&response_a)==0&&response_a.status==500,
@@ -2445,6 +2467,8 @@ int main(int argc,char**argv){
 		bool configured=config_with_extra(bus,false);
 		int config_error=errno;
 		check(configured,"publish initial httpd configuration");
+		check(config_rejects_privileged_route(bus),
+			"routes with root or out-of-range identities are rejected");
 		if(!configured)printf("httpd selftest: configuration error: %s\n",strerror(config_error));
 		setenv("HTTPD_TEST_INHERITED_MARKER",HTTPD_TEST_INHERITED_MARKER,1);
 		char*const help[]={"/bin/httpd","--help",NULL};

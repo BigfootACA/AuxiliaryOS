@@ -265,6 +265,11 @@ static int parse_permissions(const ipcbus_value*value,httpd_route*route){
 	return 0;
 }
 
+static bool script_identity_allowed(uint64_t identity){
+	return identity==HTTPD_DEFAULT_SCRIPT_UID||
+		(identity>=HTTPD_SCRIPT_APP_UID_MIN&&identity<=HTTPD_SCRIPT_APP_UID_MAX);
+}
+
 static int parse_route(const ipcbus_value*value,const char*default_path,
 	const httpd_auth*global_auth,bool default_prefix,httpd_route*route){
 	const char*string;
@@ -329,8 +334,11 @@ static int parse_route(const ipcbus_value*value,const char*default_path,
 		route->uid=(uid_t)uid;route->set_uid=true;
 	}
 	if(gid!=UINT64_MAX){
-		if(gid>UINT32_MAX){errno=EINVAL;return -1;}
+		if(gid>UINT32_MAX||!script_identity_allowed(gid)){errno=EACCES;return -1;}
 		route->gid=(gid_t)gid;route->set_gid=true;
+	}
+	if(!script_identity_allowed(route->uid)||!script_identity_allowed(route->gid)){
+		errno=EACCES;return -1;
 	}
 	return 0;
 }
