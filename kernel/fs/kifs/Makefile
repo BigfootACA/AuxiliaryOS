@@ -1,5 +1,5 @@
 TEST_FIXTURES ?=
-kifs-programs := esysmgr busmgr confd logd pkgd bootd ktools nettools desktopd \
+kifs-programs := esysmgr busmgr confd logd pkgd apphost bootd ktools nettools desktopd \
 	calculator calendar log-viewer file-manager text-editor image-viewer \
 	terminal mount-manager settings confmgr bootmenu \
 	abootimg acpi boot-linux clipboard pointer-test \

@@ -8,17 +8,16 @@
 #include<fcntl.h>
 #include<signal.h>
 #include<stdarg.h>
-#include<stddef.h>
 #include<stdint.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
 #include<sys/mount.h>
+#include<sys/capability.h>
 #include<sys/mman.h>
 #include<sys/prctl.h>
 #include<sys/stat.h>
 #include<sys/wait.h>
-#include<sys/window.h>
 #include<poll.h>
 #include<time.h>
 #include<unistd.h>
@@ -1594,9 +1593,9 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	pkgd_record*records=NULL,*record=NULL;size_t count=0;
 	const pkgd_config*app=NULL;const char*activity=requested;
 	const pkgd_activity*selected=NULL;
-	char activity_path[PKGD_PATH_MAX],root_path[PKGD_PATH_MAX];
-	char fd_text[24],uid_text[24],gid_text[24],appns[CONF_PATH_MAX];
-	char*args[8];int rootfd=-1,zipfd=-1,result=-1,ready[2]={-1,-1},dropped[2]={-1,-1};pid_t child;
+	char root_path[PKGD_PATH_MAX];
+	char fd_text[24],appns[CONF_PATH_MAX];
+	char*args[4];int rootfd=-1,result=-1,ready[2]={-1,-1},dropped[2]={-1,-1};pid_t child;
 	launch_reap();
 	if(child_count>=PKGD_MAX){errno=EAGAIN;return -1;}
 	if(index_load(&records,&count)<0||record_find(records,count,id,&record)<0)goto done;
@@ -1607,7 +1606,6 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	for(size_t i=0;i<record->manifest.activity_count;i++)
 		if(!strcmp(record->manifest.activities[i].id,activity)){selected=&record->manifest.activities[i];break;}
 	if(!selected||selected->view[0]!='/'){errno=EINVAL;goto done;}
-	if(format(activity_path,sizeof(activity_path),"%s",selected->view+1)<0){errno=EINVAL;goto done;}
 	if(format(root_path,sizeof(root_path),"%s/%s",PKGD_STORE,record->root)<0)goto done;
 	rootfd=open(root_path,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
 	if(rootfd<0)goto done;
@@ -1616,14 +1614,8 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	pkgd_manifest*verified=verified_manifest(bus,record);
 	if(!verified)goto done;
 	free(verified);
-	zipfd=openat(rootfd,"zipfs",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
-	if(zipfd<0)goto done;
-	if(fcntl(zipfd,F_SETFD,0)<0)goto done;
-	if(format(fd_text,sizeof(fd_text),"%d",zipfd)<0||
-	   format(uid_text,sizeof(uid_text),"%u",(unsigned)uid)<0||
-	   format(gid_text,sizeof(gid_text),"%u",(unsigned)gid)<0){errno=EINVAL;goto done;}
-	args[0]="/bin/pkgd";args[1]="apphost";args[2]=fd_text;args[3]=activity_path;
-	args[4]=(char*)record->manifest.id;args[5]=uid_text;args[6]=gid_text;args[7]=NULL;
+	if(format(fd_text,sizeof(fd_text),"%d",3)<0){errno=EINVAL;goto done;}
+	args[0]="/bin/apphost";args[1]=fd_text;args[2]=(char*)selected->id;args[3]=NULL;
 	if(app_namespace_name(id,appns,sizeof(appns))<0){errno=ENAMETOOLONG;goto done;}
 	if(pipe2(ready,O_CLOEXEC)<0||pipe2(dropped,O_CLOEXEC)<0)goto done;
 	child=fork();
@@ -1631,14 +1623,23 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	if(!child){
 		char byte;
 		char*const empty_env[]={NULL};
+		struct __user_cap_header_struct cap_header={
+			.version=_LINUX_CAPABILITY_VERSION_3,
+			.pid=0,
+		};
+		struct __user_cap_data_struct no_caps[2]={{0}};
 		close(ready[1]);close(dropped[0]);
-		if(prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)<0||setgroups(0,NULL)<0||
-		   setgid(gid)<0||setuid(uid)<0||signal(SIGPIPE,SIG_DFL)==SIG_ERR)_exit(127);
+		if(prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)<0||
+		   setgroups(0,NULL)<0||setgid(gid)<0||setuid(uid)<0||
+		   capset(&cap_header,no_caps)<0||
+		   prctl(PR_CAP_AMBIENT,PR_CAP_AMBIENT_CLEAR_ALL,0,0,0)<0||
+		   signal(SIGPIPE,SIG_DFL)==SIG_ERR)_exit(127);
 		if(write(dropped[1],"x",1)!=1)_exit(127);
 		close(dropped[1]);
 		struct pollfd waiting={.fd=ready[0],.events=POLLIN};
 		if(poll(&waiting,1,15000)<=0)_exit(127);
 		if(read(ready[0],&byte,1)!=1)_exit(127);
+		if(dup2(rootfd,3)<0||fcntl(3,F_SETFD,0)<0||close_range(4,~0U,0)<0)_exit(127);
 #ifdef PKGD_TEST
 		if(test_hold_launch&&raise(SIGSTOP)<0)_exit(127);
 #endif
@@ -1666,7 +1667,6 @@ done:
 	if(ready[1]>=0)close(ready[1]);
 	if(dropped[0]>=0)close(dropped[0]);
 	if(dropped[1]>=0)close(dropped[1]);
-	if(zipfd>=0)close(zipfd);
 	if(rootfd>=0)close(rootfd);
 	free(records);return result;
 }

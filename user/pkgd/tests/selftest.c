@@ -1596,8 +1596,6 @@ int main(int argc,char**argv){
 	}
 	manifest_tests();
 	fixture_tests();
-	check(pkgd_test_package_rebuild()==0,
-		"package rebuild releases the previous UI and Lua engine");
 	printf("pkgd selftest: %u checks, %u failures\n",checks,failures);
 	return failures?1:0;
 }

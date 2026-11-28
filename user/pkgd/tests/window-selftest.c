@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
-#include<fcntl.h>
+#include<errno.h>
 #include<stdio.h>
-#include<unistd.h>
+#include<string.h>
 
-#include"../../pkgd/launch.c"
+#include"../../apphost/window.h"
 
 static uint32_t seen_dpi,seen_width,seen_height;
 
@@ -17,23 +17,16 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 }
 
 int main(int argc,char**argv){
-	int fd;
+	struct aux_lv_app_host host={0};
+	pkgd_activity activity={0};
 	(void)argc,(void)argv;
-	fd=open(
-		"/tests/extpkg/fixtures/hello-world",
-		O_RDONLY|O_DIRECTORY|O_CLOEXEC
-	);
-	if(fd<0||run_activity(
-		fd,"apps/main.xml","hello-world.main"
-	)<0){
+	if(apphost_run_window(&host,&activity)<0){
 		fprintf(
 			stderr,"FAIL: pkgd window selftest: %s\n",
 			strerror(errno?errno:EIO)
 		);
-		if(fd>=0)close(fd);
 		return 1;
 	}
-	close(fd);
 	if(seen_dpi!=260U||seen_width!=720U||seen_height!=560U){
 		fprintf(
 			stderr,

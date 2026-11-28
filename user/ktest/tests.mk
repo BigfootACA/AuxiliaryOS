@@ -541,15 +541,15 @@ $(O)/user/ktests/gui-gfx2d-selftest.o:  $(O)/user/ktests/obj/user/gui/tests/gfx2
 ktests-aggregates += $(O)/user/ktests/gui-gfx2d-selftest.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so
 
-$(O)/user/ktests/pkgd-selftest.o:  $(O)/user/ktests/obj/user/pkgd/tests/selftest.c.o $(O)/user/ktests/obj/user/pkgd/tests/service.c.o $(O)/user/ktests/obj/user/pkgd/tests/snapshot.c.o $(O)/user/ktests/obj/user/pkgd/manifest.c.o $(O)/user/ktests/obj/user/pkgd/tests/launch.c.o $(O)/user/ktests/obj/user/pkgd/archive.c.o $(O)/user/ktests/obj/user/pkgd/security.c.o $(O)/user/ktests/obj/user/pkgd/snapshot.c.o
+$(O)/user/ktests/pkgd-selftest.o:  $(O)/user/ktests/obj/user/pkgd/tests/selftest.c.o $(O)/user/ktests/obj/user/pkgd/tests/service.c.o $(O)/user/ktests/obj/user/pkgd/tests/snapshot.c.o $(O)/user/ktests/obj/user/pkgd/manifest.c.o $(O)/user/ktests/obj/user/pkgd/archive.c.o $(O)/user/ktests/obj/user/pkgd/security.c.o $(O)/user/ktests/obj/user/pkgd/snapshot.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
 	@$(call objcopy-applet,pkgd_selftest_main)
 ktests-aggregates += $(O)/user/ktests/pkgd-selftest.o
 target-flags-user-pkgd-tests-window-selftest.c.o += \
-	$(target-flags-user-pkgd-launch) -I$(TOPDIR)/user/pkgd -fno-lto
-$(O)/user/ktests/pkgd-window-selftest.o:  $(O)/user/ktests/obj/user/pkgd/tests/window-selftest.c.o $(O)/user/ktests/obj/user/pkgd/manifest.c.o
+	$(target-flags-user-apphost) -fno-lto
+$(O)/user/ktests/pkgd-window-selftest.o: $(O)/user/ktests/obj/user/pkgd/tests/window-selftest.c.o $(O)/user/ktests/obj/user/apphost/window.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)

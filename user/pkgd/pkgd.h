@@ -73,7 +73,6 @@ extern int pkgd_test_stalled_file(int(*install)(int));
 extern int pkgd_test_stalled_pool(int(*probe)(void));
 extern int pkgd_test_launch(void);
 extern pid_t pkgd_test_launch_as(uid_t uid,gid_t gid);
-extern int pkgd_test_package_rebuild(void);
 extern int pkgd_test_running(const char*id);
 extern int pkgd_test_install_as(uid_t uid,gid_t gid,int fd);
 extern int pkgd_test_remove_as(uid_t uid,const char*id);

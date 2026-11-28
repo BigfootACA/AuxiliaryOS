@@ -12,9 +12,8 @@ $(O)/user/pkgd/tests/service.c.o $(O)/user/ktests/obj/user/pkgd/tests/service.c.
 target-flags-user-pkg += $(target-flags-user-pkgd)
 target-user-pkgd += $(O)/user/pkgd/main.c.o $(O)/user/pkgd/dispatch.c.o
 target-user-pkgd += $(O)/user/pkgd/cli.c.o $(O)/user/pkgd/android.c.o
-target-user-pkgd += $(O)/user/pkgd/launch.c.o $(O)/user/multicall.c.o
+target-user-pkgd += $(O)/user/multicall.c.o
 target-user-pkgd += $(target-user-pkgd-core) $(O)/user/libcjson.so $(O)/libs/mbedtls/builtin.a
-target-user-pkgd += $(O)/user/libgui.so $(O)/user/libguiscript.so $(O)/user/libscript.so
 pkgd-mxml-objects := $(patsubst $(TOPDIR)/%.c,$(O)/%.c.o,$(sort $(wildcard $(TOPDIR)/libs/mxml/mxml-*.c)))
 target-user-pkgd-selftest += $(O)/user/pkgd/tests/selftest.c.o $(O)/user/pkgd/tests/service.c.o $(O)/user/pkgd/tests/snapshot.c.o \
 	$(target-user-pkgd-base) $(O)/user/libcompress.so $(O)/libs/libzip/builtin.a \
@@ -22,13 +21,3 @@ target-user-pkgd-selftest += $(O)/user/pkgd/tests/selftest.c.o $(O)/user/pkgd/te
 target-user-pkgd-core += $(pkgd-mxml-objects)
 $(O)/user/pkgd.elf: $(target-user-pkgd)
 target-user += $(O)/user/pkgd.stripped.elf
-target-flags-user-pkgd-launch += -I$(TOPDIR)/include -I$(TOPDIR)/include/stdc -I$(TOPDIR)/libs/mxml \
-	-I$(TOPDIR)/libs/cjson/upstream \
-	-I$(TOPDIR)/libs/lvgl -I$(TOPDIR)/libs/lvgl/src -I$(TOPDIR)/user \
-	-DLV_CONF_INCLUDE_SIMPLE -DLV_LVGL_H_INCLUDE_SIMPLE \
-	-fno-lto $(stack-warning-only)
-target-flags-user-pkgd-launch.c.o += $(target-flags-user-pkgd-launch)
-target-flags-user-pkgd-tests-launch.c.o += $(target-flags-user-pkgd-launch) -DPKGD_TEST
-target-user-pkgd-selftest += $(O)/user/pkgd/tests/launch.c.o \
-	$(O)/user/libgui.so $(O)/user/libguiscript.so $(O)/user/libscript.so \
-	$(O)/user/liblvgl.so
