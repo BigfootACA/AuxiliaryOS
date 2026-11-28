@@ -314,6 +314,10 @@ typedef struct ipcbus_path_security{
 	list lease_node;
 }ipcbus_path_security;
 
+static inline bool ipcbus_path_is_bound(const ipcbus_path_security*security){
+	return security&&security->owner&&security->lease;
+}
+
 /*
  * Kernel code waiting for a bus to close, as a compositor holding what a
  * client made: on the bus's list until it closes or is cancelled. Held by

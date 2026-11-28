@@ -14,15 +14,19 @@ static int path_selftest(void){
 	task*caller=task_current();
 	uint8_t original=caller->aux_role;
 	char original_unit[64];
+	const char*other_path="/system/test-path-lease-other";
 	uint64_t generation=0;
+	uint64_t bound_generation=0;
+	uint64_t other_generation=0;
 	int error=0;
 	ipcbus_conn*manager=ipcbus_conn_new(0,true,&error);
 	ipcbus_conn*owner=ipcbus_conn_new(0,true,&error);
 	ipcbus_conn*lease=ipcbus_conn_new(0,true,&error);
 	ipcbus_conn*sibling=ipcbus_conn_new(0,true,&error);
+	ipcbus_conn*revoked=ipcbus_conn_new(0,true,&error);
 	strlcpy(original_unit,caller->aux_role_unit,sizeof(original_unit));
 	passed=failed=0;
-	if(!check(manager&&owner&&lease&&sibling,"create reservation test connections"))goto out;
+	if(!check(manager&&owner&&lease&&sibling&&revoked,"create reservation test connections"))goto out;
 	caller->aux_role=AUX_ROLE_MANAGER;
 	if(!check(!ipcbus_path_reserve(manager,path,"path-test",&generation),"reserve a namespace node"))goto out;
 	check(ipcbus_path_bind(manager,owner,path,lease->id,generation+1)==ESTALE,"reject a stale binding generation");
@@ -37,9 +41,15 @@ static int path_selftest(void){
 	if(!ipcbus_entry_get(IPCBUS_KIND_PATH,path,"",false,&entry)){
 		spinlock_lock(&ipcbus_ns_lock);
 		ipcbus_conn*saved_lease=entry->security->lease;
+		bound_generation=entry->security->generation;
+		entry->security->owner_generation=entry->security->generation;
 		entry->security->lease=NULL;
 		spinlock_unlock(&ipcbus_ns_lock);
-		check(ipcbus_path_claim(owner,path)==ECONNRESET,
+		caller->aux_role=AUX_ROLE_MANAGER;
+		check(ipcbus_path_bind(manager,sibling,path,lease->id,bound_generation)==ECONNRESET,
+			"path bind rejects an incomplete lease binding");
+		caller->aux_role=AUX_ROLE_SERVICE;
+		check(ipcbus_path_claim(owner,path)==EACCES,
 			"publication rejects a missing path lease");
 		spinlock_lock(&ipcbus_ns_lock);
 		entry->security->lease=saved_lease;
@@ -51,11 +61,26 @@ static int path_selftest(void){
 		spinlock_unlock(&ipcbus_ns_lock);
 		ipcbus_entry_put(entry);
 	}else check(false,"find reserved node");
+	caller->aux_role=AUX_ROLE_MANAGER;
+	check(!ipcbus_path_reserve(manager,other_path,"path-test",&other_generation),
+		"reserve a second namespace node for lease rejection");
+	check(ipcbus_path_bind(manager,sibling,other_path,0,other_generation)==ECONNRESET,
+		"reject an empty lease bus");
+	if(revoked)ipcbus_conn_shutdown(revoked);
+	check(ipcbus_path_bind(manager,sibling,other_path,revoked->id,other_generation)==ECONNRESET,
+		"reject a revoked lease bus");
+	check(ipcbus_path_bind(manager,sibling,other_path,sibling->id,other_generation)==EINVAL,
+		"reject the recipient's own lease bus");
+	check(ipcbus_path_bind(manager,owner,other_path,sibling->id,other_generation)==EINVAL,
+		"reject a second lease for an already bound owner");
+	check(ipcbus_path_bind(manager,sibling,path,manager->id,bound_generation)==EBUSY,
+		"reject another lease on an owned path");
 	ipcbus_conn_shutdown(lease);
 	check(owner->closed,"closing a distinct lifetime grantor shuts its publication connection");
 	check(!owner->lease_bus&&ipcbus_path_claim(owner,path)==ECONNRESET,
 		"closing a lifetime grantor revokes naming rights before provider cleanup");
-	caller->aux_role=AUX_ROLE_MANAGER;
+	check(!ipcbus_path_release(manager,other_path,"path-test",other_generation),
+		"release the second reservation after lease rejection");
 	check(!ipcbus_path_reserve(manager,path,"path-test",&generation),"reservation survives owner loss");
 	check(!ipcbus_path_release(manager,path,"path-test",generation),"unit removal releases its reservation");
 	check(!ipcbus_path_reserve(manager,path,"path-test",&generation),"reserve again with a new generation");
@@ -65,7 +90,7 @@ static int path_selftest(void){
 out:
 	caller->aux_role=original;
 	strlcpy(caller->aux_role_unit,original_unit,sizeof(caller->aux_role_unit));
-	ipcbus_conn*connections[]={manager,owner,lease,sibling};
+	ipcbus_conn*connections[]={manager,owner,lease,sibling,revoked};
 	for(size_t index=0;index<ARRAY_SIZE(connections);index++)if(connections[index]){
 		ipcbus_conn_shutdown(connections[index]);
 		ipcbus_conn_put(connections[index]);

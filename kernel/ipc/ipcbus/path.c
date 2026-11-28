@@ -142,12 +142,15 @@ int ipcbus_path_bind(ipcbus_conn*manager,ipcbus_conn*recipient,const char*path,u
 	ipcbus_conn*lease;
 	int result;
 	if(!manager_role())return EPERM;
+	if(!manager||!recipient||!path)return EINVAL;
 	if((result=ipcbus_entry_get(IPCBUS_KIND_PATH,path,"",false,&entry)))return result;
 	spinlock_lock(&ipcbus_ns_lock);
 	ipcbus_path_security*security=entry->security;
 	if(!security)result=ENOENT;
 	else if(security->manager!=manager)result=EPERM;
 	else if(security->generation!=generation)result=ESTALE;
+	else if((security->owner&&!security->lease)||(!security->owner&&security->lease))
+		result=ECONNRESET;
 	else if(__atomic_load_n(&recipient->closed,__ATOMIC_ACQUIRE))result=ECONNRESET;
 	else if(!(lease=find_connection(lease_bus)))result=ECONNRESET;
 	else if(lease==recipient)result=EINVAL;
@@ -219,6 +222,7 @@ int ipcbus_path_release(ipcbus_conn*manager,const char*path,const char*unit,uint
 static int authorize(ipcbus_path_security*security,ipcbus_conn*connection,task*caller){
 	if(__atomic_load_n(&connection->closed,__ATOMIC_ACQUIRE))return ECONNRESET;
 	if(!caller||caller->aux_role!=AUX_ROLE_SERVICE||strcmp(caller->aux_role_unit,security->unit))return EACCES;
+	if(!ipcbus_path_is_bound(security))return EACCES;
 	if(security->owner!=connection||security->owner_generation!=security->generation)return EACCES;
 	if(!security->lease)return ECONNRESET;
 	if(__atomic_load_n(&security->lease->closed,__ATOMIC_ACQUIRE)||
