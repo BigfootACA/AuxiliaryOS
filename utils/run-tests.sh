@@ -1983,10 +1983,10 @@ fi
 if [ "${CONFIG_FUSE_FS:-n}" = y ];then
 	run_case "fuse" 2 yes "loglevel=6 poweroff_after_test driver_selftest=fuse ktest_only=fuse"
 	expect_in "fuse" "$LOGDIR/fuse.log" \
-		'fuse self test done: [1-9][0-9]* passed, 0 failed' \
+		'(fuse self test done:|ktest:)[[:space:]]*[1-9][0-9]* passed, 0 failed' \
 		"FUSE protocol validation and kernel abort tests pass"
 	expect_in "fuse" "$LOGDIR/fuse.log" \
-		'ktest: [1-9][0-9]* passed, 0 failed' \
+		'libfuse API tests: [1-9][0-9]* passed, 0 failed' \
 		"FUSE daemon mounts, POSIX operations, busy unmount and pending I/O abort work"
 else
 	say "  skip fuse: CONFIG_FUSE_FS is not enabled"
@@ -2120,6 +2120,11 @@ run_case "gui-window-configuration" 1 yes \
 expect_in "gui-window-configuration" "$LOGDIR/gui-window-configuration.log" \
 	'window configuration selftest: all checks passed' \
 	'window configuration property and change channel expose app layout state'
+run_case "gui-window-client" 1 yes \
+	"loglevel=6 rdinit=/bin/gui-window-client-selftest poweroff_after_test"
+expect_in "gui-window-client" "$LOGDIR/gui-window-client.log" \
+	'watch Caps discriminated clip: passed' \
+	'Caps publishes a discriminated clip and GUI retains it'
 run_case "gui-cutout" 1 yes \
 	"loglevel=6 rdinit=/bin/gui-cutout-selftest poweroff_after_test"
 expect_in "gui-cutout" "$LOGDIR/gui-cutout.log" \
@@ -2136,6 +2141,18 @@ run_case "desktop-shell-taskbar" 1 yes \
 expect_in "desktop-shell-taskbar" "$LOGDIR/desktop-shell-taskbar.log" \
 	'taskbar selftest: all checks passed' \
 	'pinned applications, running windows, activation and minimization model pass'
+
+run_case "gui-cutout-kernel" 1 yes \
+	"loglevel=6 driver_selftest=display-safe-area rdinit=/bin/gui-cutout-selftest poweroff_after_test"
+expect_in "gui-cutout-kernel" "$LOGDIR/gui-cutout-kernel.log" \
+	'display panel safe-area DT parsing passed' \
+	'kernel rounds, masks and rejects invalid safe geometry'
+
+run_case "gui-cutout-dsi" 1 yes \
+	"loglevel=6 driver_selftest=qcom-dsi rdinit=/bin/gui-cutout-selftest poweroff_after_test"
+expect_in "gui-cutout-dsi" "$LOGDIR/gui-cutout-dsi.log" \
+	'watch downstream DSI safe geometry: passed' \
+	'downstream DSI retains panel geometry through connector setup'
 
 run_case "gui-accessibility" 1 yes \
 	"loglevel=6 rdinit=/bin/gui-accessibility-selftest poweroff_after_test"

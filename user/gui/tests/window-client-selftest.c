@@ -376,6 +376,7 @@ static void test_open_create(gui_window_client*client){
 		area.corner_radius[0]==12&&area.clip.kind==GUI_CLIP_CIRCLE&&
 		area.clip.cx==400&&area.clip.radius==300,
 		"window client exposes the panel cutout geometry from Caps");
+	puts("watch Caps discriminated clip: passed");
 	errno=0;
 	check(gui_window_client_open(client,0)<0&&errno==EBUSY,"an open window client refuses a second output");
 	check(gui_window_client_create(client,&options,&id)==0&&id==17&&

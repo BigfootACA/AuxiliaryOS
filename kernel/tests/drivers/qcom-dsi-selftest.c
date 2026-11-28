@@ -353,6 +353,7 @@ static int qcom_dsi_downstream_binding_selftest(void){
 		d->connector.safe_area.clip.radius==1200&&
 		d->connector.safe_area.corner_radius[0]==24,
 		"retain downstream panel geometry for connector publication");
+	log_info("watch downstream DSI safe geometry: passed");
 	check(d->downstream&&d->downstream_active,"select active downstream display wrapper");
 	check(d->downstream_controller_index==0&&d->downstream_intf_id==2,"map DSI1 to DPU interface 2");
 	check(d->downstream_panel_valid&&d->mode_flags==MIPI_DSI_CLOCK_NON_CONTINUOUS&&
