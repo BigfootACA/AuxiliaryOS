@@ -48,6 +48,13 @@ enum boot_acpi_origin{
 	BOOT_ACPI_ORIGIN_MAX = UINT32_MAX,
 };
 
+enum boot_kiosk_policy{
+	BOOT_KIOSK_POLICY_NONE,
+	BOOT_KIOSK_POLICY_ONLINE_ONLY,
+	BOOT_KIOSK_POLICY_KIOSK,
+	BOOT_KIOSK_POLICY_MAX = UINT32_MAX,
+};
+
 struct boot_framebuffer_info{
 	uint64_t address;
 	uint32_t width;
@@ -69,6 +76,8 @@ struct boot_info{
 	uint32_t dt_origin;
 	uint32_t acpi_origin;
 	uint32_t acpi_error;
+	uint32_t kiosk_policy;
+	bool kiosk_policy_verified;
 	uint64_t dt_address;
 	uint64_t dt_size;
 	uint64_t acpi_root;
@@ -100,6 +109,8 @@ extern void boot_info_set_efi(
 	uint32_t descriptor_size,uint32_t descriptor_version
 );
 extern void boot_info_set_initrd(uint64_t start,uint64_t end);
+extern void boot_info_set_kiosk_policy(enum boot_kiosk_policy policy,
+	bool verified);
 extern int boot_info_select(void);
 extern bool boot_info_dt_is_hardware(int node);
 extern bool boot_info_acpi_forced(void);

@@ -2,6 +2,7 @@
 #include"video-selftest-private.h"
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/task/task.h>
+#include<kernel/core/boot-info.h>
 #include<kernel/video/kiosk-guard.h>
 
 static bool kiosk_ipc_denied(const char*method){
@@ -17,7 +18,7 @@ void test_kiosk_guard(void){
 	uint8_t role=caller?caller->aux_role:AUX_ROLE_NONE;
 	uint64_t image=caller?caller->aux_role_image:0;
 	char unit[sizeof(caller->aux_role_unit)];
-	kiosk_guard_status status,baseline;
+	kiosk_guard_status status,baseline,normal;
 	bool denied;
 
 	if (!caller) {
@@ -32,6 +33,19 @@ void test_kiosk_guard(void){
 	check(denied && !kiosk_guard_status_get(&baseline) &&
 		!memcmp(&status,&baseline,sizeof(status)),
 	      "ordinary boot profile starts normal without online-only policy");
+	normal=baseline;
+	check(!kiosk_guard_boot_init() && !kiosk_guard_status_get(&status) &&
+		!memcmp(&status,&baseline,sizeof(status)),
+	      "production boot handoff keeps an ordinary profile normal");
+	uint32_t saved_policy=boot_info.kiosk_policy;
+	bool saved_verified=boot_info.kiosk_policy_verified;
+	boot_info_set_kiosk_policy(BOOT_KIOSK_POLICY_KIOSK,false);
+	check(!kiosk_guard_boot_init() && !kiosk_guard_status_get(&status) &&
+		status.state==KIOSK_GUARD_RECOVERY_LOCKED &&
+		status.profile==KIOSK_GUARD_PROFILE_ONLINE_ONLY && status.online_app_only,
+	      "production kiosk handoff without measured proof is recovery locked");
+	boot_info.kiosk_policy=saved_policy;
+	boot_info.kiosk_policy_verified=saved_verified;
 	denied = kiosk_guard_boot_unavailable() == 0 &&
 		!kiosk_guard_status_get(&status) &&
 		status.state == KIOSK_GUARD_RECOVERY_LOCKED &&
@@ -70,4 +84,8 @@ void test_kiosk_guard(void){
 	caller->aux_role = role;
 	caller->aux_role_image = image;
 	strlcpy(caller->aux_role_unit, unit, sizeof(caller->aux_role_unit));
+	check(!kiosk_guard_selftest_restore(&normal) &&
+		!kiosk_guard_status_get(&status) &&
+		!memcmp(&status,&normal,sizeof(status)),
+	      "kiosk guard selftest restores the global guard for later drivers");
 }

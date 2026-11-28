@@ -118,6 +118,7 @@ extern int ipcbus_kchannel_send_to(ipcbus_kchannel*ch,uint64_t bus,const void*da
  */
 extern int ipcbus_kchannel_send_files(ipcbus_kchannel*ch,uint64_t bus,const void*data,size_t len,struct file*const*files,size_t nfiles);
 extern void ipcbus_kchannel_destroy(ipcbus_kchannel*ch);
+extern void ipcbus_kchannel_revoke(ipcbus_kchannel*ch);
 
 extern int ipcbus_kmethod_create(const char*path,const char*name,ipcbus_kmethod_fn fn,void*priv,ipcbus_kmethod**out);
 // returns once no handler is running any more

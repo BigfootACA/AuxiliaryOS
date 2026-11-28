@@ -17,6 +17,7 @@
 #include<kernel/task/sync.h>
 #include<kernel/task/workqueue.h>
 #include<kernel/time/timer.h>
+#include<kernel/video/kiosk-guard.h>
 
 #define INPUT_BUS_PATH "/kernel/input"
 #define INPUT_SESSION_NAME "session"
@@ -104,6 +105,8 @@ static uint64_t input_event_timestamp_ns(clockid_t clock,uint64_t timestamp_ms);
 static void input_session_masks_free(uint64_t*masks[EV_CNT]);
 static void input_session_destroy(struct input_session*session);
 static void input_objects_sync(void);
+
+void input_ipcbus_guard_transition(void);
 
 static mutex input_objects_lock=mutex_initiator("input-ipcbus");
 static mutex input_sync_lock=mutex_initiator("input-ipcbus-sync");
@@ -422,6 +425,7 @@ static void input_object_event(input_dev*dev,unsigned type,unsigned code,
 	struct input_object*object=data;
 	uint64_t generation;
 	(void)dev;(void)type;(void)code;(void)value;
+	if(kiosk_guard_input_check(false))return;
 	generation=__atomic_add_fetch(&object->generation,1,__ATOMIC_ACQ_REL);
 	if(generation>INT64_MAX)__atomic_store_n(&object->generation,1,
 		__ATOMIC_RELEASE);
@@ -436,7 +440,7 @@ static void input_object_changed_work(work_struct*work){
 	const void*data;
 	size_t length;
 	uint64_t generation;
-	if(!object->changed)return;
+	if(!object->changed||kiosk_guard_input_check(false))return;
 	generation=__atomic_load_n(&object->generation,__ATOMIC_ACQUIRE);
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
@@ -465,10 +469,27 @@ static void input_session_close_locked(struct input_session*session){
 	if(!session->refs)input_session_queue_destroy(session);
 }
 
+void input_ipcbus_guard_transition(void){
+	mutex_lock_uninterruptible(&input_objects_lock);
+	for(struct input_object*object=input_objects;object;object=object->next)
+		while(object->sessions){
+			struct input_session*session=object->sessions;
+			__atomic_store_n(&session->stopping,true,__ATOMIC_RELEASE);
+			if(session->subscription){
+				input_stream_state state;
+				(void)input_stream_reset(session->subscription,UINT32_MAX,&state);
+			}
+			ipcbus_kchannel_revoke(session->events);
+			input_session_close_locked(session);
+		}
+	mutex_unlock(&input_objects_lock);
+}
+
 static int input_session_enter(struct input_session*session,input_dev**out){
 	input_dev*dev=NULL;
 	int r=0;
 	*out=NULL;
+	if(kiosk_guard_input_check(false))return EPERM;
 	mutex_lock_uninterruptible(&input_objects_lock);
 	if(session->closed)r=ESTALE;
 	else if(!(dev=input_endpoint_device(session->endpoint)))r=ENODEV;
@@ -511,7 +532,8 @@ static void input_session_event_work(work_struct*work){
 	input_event_data events[16];
 	size_t read=0;
 	int r=0;
-	if(__atomic_load_n(&session->stopping,__ATOMIC_ACQUIRE)||
+	if(kiosk_guard_input_check(false)||
+	   __atomic_load_n(&session->stopping,__ATOMIC_ACQUIRE)||
 	   !session->events)return;
 	mutex_lock_uninterruptible(&session->stream_lock);
 	if(session->closed)goto out;
@@ -542,7 +564,8 @@ static void input_session_event_work(work_struct*work){
 			ipcbus_write_key(&w,"code");ipcbus_write_int(&w,events[i].code);
 			ipcbus_write_key(&w,"value");ipcbus_write_int(&w,events[i].value);
 			ipcbus_write_map_end(&w);
-			if(!ipcbus_writer_finish(&w,&data,&length))
+			if(!ipcbus_writer_finish(&w,&data,&length)&&
+			   !kiosk_guard_input_check(false)&&session->events)
 				(void)ipcbus_kchannel_send(session->events,data,length);
 			ipcbus_writer_fini(&w);
 		}
@@ -602,6 +625,7 @@ static int input_session_state_read(ipcbus_writer*w,const ipcbus_kread*read,
 	void*priv){
 	struct input_session*session=priv;
 	(void)read;
+	if(kiosk_guard_input_check(false))return EPERM;
 	return input_session_write_state(w,session,0,false);
 }
 
@@ -683,6 +707,7 @@ static int input_session_configuration_read(ipcbus_writer*w,
 	const ipcbus_kread*read,void*priv){
 	struct input_session*session=priv;
 	(void)read;
+	if(kiosk_guard_input_check(false))return EPERM;
 	mutex_lock_uninterruptible(&session->stream_lock);
 	ipcbus_write_map_begin(w);
 	ipcbus_write_key(w,"clock");
@@ -734,6 +759,7 @@ static int input_session_configuration_review(ipcbus_kproperty*prop,
 	uint32_t types=0;
 	int r;
 	(void)prop;(void)pid;
+	if(kiosk_guard_input_check(true))return EPERM;
 	if(!value.at||ipcbus_view_type(value)!=IPCBUS_TYPE_MAP)return EINVAL;
 	if((r=input_clock_parse(ipcbus_view_get(value,"clock"),&clock)))goto out;
 	if((r=input_session_masks_parse(ipcbus_view_get(value,"event_masks"),
@@ -1378,6 +1404,7 @@ fail:
 static int input_object_open_call(ipcbus_kcall*call,void*priv){
 	struct input_object*object=priv;
 	int r;
+	if(kiosk_guard_input_check(false))return -EPERM;
 	if((r=input_session_create(object,call)))return r;
 	return 0;
 }
@@ -1391,6 +1418,7 @@ static int input_object_snapshot_call(ipcbus_kcall*call,void*priv){
 	const void*data;
 	size_t length;
 	int r=ENODEV;
+	if(kiosk_guard_input_check(false))return -EPERM;
 	if(!dev)return -ENODEV;
 	if(!name||!request.at||ipcbus_view_type(request)!=IPCBUS_TYPE_MAP){
 		r=EINVAL;

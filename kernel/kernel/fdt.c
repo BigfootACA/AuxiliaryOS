@@ -94,6 +94,19 @@ void kernel_check_fdt(void){
 	if((str=fdt_stringlist_get(fdt_virt_address,ret,"model",0,&len)))
 		if(boot_info.dt_kind!=BOOT_DT_TRANSPORT)
 			log_info("Machine model: %*s",len,str);
+	int chosen=fdt_path_offset(fdt_virt_address,"/chosen");
+	if(chosen>=0){
+		const char*profile=fdt_getprop(fdt_virt_address,chosen,
+			"auxiliaryos,kiosk-profile",&len);
+		if(profile){
+			enum boot_kiosk_policy policy=BOOT_KIOSK_POLICY_NONE;
+			if(!strcmp(profile,"kiosk"))
+				policy=BOOT_KIOSK_POLICY_KIOSK;
+			else if(!strcmp(profile,"online-only"))
+				policy=BOOT_KIOSK_POLICY_ONLINE_ONLY;
+			boot_info_set_kiosk_policy(policy,false);
+		}
+	}
 	kernel_fdt_import_cmdline(fdt_virt_address);
 	PANIC_IF(boot_info_select()!=0,"select firmware source failed");
 	boot_info_publish();

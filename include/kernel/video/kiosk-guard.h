@@ -41,5 +41,8 @@ extern int kiosk_guard_activate(void);
 extern int kiosk_guard_recover(void);
 extern int kiosk_guard_boot_unavailable(void);
 extern int kiosk_guard_boot_handoff(const kiosk_guard_boot_policy*policy);
+extern int kiosk_guard_boot_init(void);
+/* Only video selftests may restore the guard after a local fence exercise. */
+extern int kiosk_guard_selftest_restore(const kiosk_guard_status*status);
 
 #endif

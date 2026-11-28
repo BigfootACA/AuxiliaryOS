@@ -57,6 +57,10 @@ void ipcbus_kchannel_destroy(ipcbus_kchannel*ch){
 	ipcbus_channel_destroy(ch);
 }
 
+void ipcbus_kchannel_revoke(ipcbus_kchannel*ch){
+	ipcbus_channel_revoke(ch);
+}
+
 int ipcbus_kmethod_create(const char*path,const char*name,ipcbus_kmethod_fn fn,void*priv,ipcbus_kmethod**out){
 	return ipcbus_kmethod_create_ex(path,name,0,fn,priv,out);
 }

@@ -143,6 +143,16 @@ void boot_info_set_initrd(uint64_t start,uint64_t end){
 	boot_info.initrd_end=end;
 }
 
+void boot_info_set_kiosk_policy(enum boot_kiosk_policy policy,bool verified){
+	if(policy>BOOT_KIOSK_POLICY_KIOSK){
+		boot_info.kiosk_policy=BOOT_KIOSK_POLICY_NONE;
+		boot_info.kiosk_policy_verified=false;
+		return;
+	}
+	boot_info.kiosk_policy=policy;
+	boot_info.kiosk_policy_verified=verified;
+}
+
 int boot_info_select(void){
 	int root=fdt_address?fdt_path_offset(fdt_address,"/"):-1;
 	enum acpi_option option=acpi_option();

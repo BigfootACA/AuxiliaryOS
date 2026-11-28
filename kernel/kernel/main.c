@@ -56,6 +56,7 @@
 #include<kernel/soc/cpu.h>
 #include<kernel/interaction/display/display.h>
 #include<kernel/video/bootlogo.h>
+#include<kernel/video/kiosk-guard.h>
 #include<config.h>
 #include<platform.h>
 #include"test.h"
@@ -315,6 +316,8 @@ void kernel_main(void){
 
 	// validate device tree
 	kernel_check_fdt();
+	/* Apply only the immutable boot policy captured before userspace exists. */
+	PANIC_IF(kiosk_guard_boot_init()!=0,"initialize kiosk boot policy failed: %s",strerr);
 
 	// early cmdline
 	cmdline_call_setup(INITDATA_EARLY_CMDLINE);

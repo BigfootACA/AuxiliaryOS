@@ -905,6 +905,7 @@ extern int ipcbus_perm_change(ipcbus_entry*e,ipcbus_perm*perm,const perm_cred*cr
 // channel.c
 extern int ipcbus_channel_create(file*bus,const char*path,const char*name,uint32_t mode,ipcbus_channel**out);
 extern void ipcbus_channel_destroy(ipcbus_channel*ch);
+extern void ipcbus_channel_revoke(ipcbus_channel*ch);
 extern int ipcbus_channel_send(ipcbus_channel*ch,const ipcbus_msg*msg);
 /*
  * kind is IPCBUS_KIND_CHANNEL, or the property or method to watch: EACCES

@@ -9,6 +9,7 @@
 #include<kernel/core/log.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/ipc/ipcbus.h>
+#include<kernel/core/boot-info.h>
 #include<kernel/video/kiosk-guard.h>
 
 #define KIOSK_GUARD_PATH "/kernel/kiosk"
@@ -24,6 +25,8 @@ static ipcbus_kmethod*kiosk_recover_method;
 
 extern void fbdev_kiosk_guard_transition(void);
 extern void hid_ipcbus_guard_transition(void);
+extern void hidraw_kiosk_guard_transition(void);
+extern void input_ipcbus_guard_transition(void);
 
 /* Stage 2 replaces this with validation of a kernel-issued capability. */
 static bool kiosk_coordinator_capability_valid(void){
@@ -38,6 +41,8 @@ static uint64_t kiosk_next(uint64_t value){
 static void kiosk_guard_fence_devices(void){
 	fbdev_kiosk_guard_transition();
 	hid_ipcbus_guard_transition();
+	hidraw_kiosk_guard_transition();
+	input_ipcbus_guard_transition();
 }
 
 int kiosk_guard_status_get(kiosk_guard_status*status){
@@ -121,6 +126,27 @@ int kiosk_guard_boot_handoff(const kiosk_guard_boot_policy*policy){
 	kiosk_guard.display_epoch=kiosk_next(kiosk_guard.display_epoch);
 	kiosk_guard.input_epoch=kiosk_next(kiosk_guard.input_epoch);
 	spinlock_unlock_irqrestore(&kiosk_guard_lock,flags);
+	kiosk_guard_fence_devices();
+	return 0;
+}
+
+int kiosk_guard_boot_init(void){
+	kiosk_guard_boot_policy policy;
+	if(boot_info.kiosk_policy==BOOT_KIOSK_POLICY_NONE)return 0;
+	policy=(kiosk_guard_boot_policy){
+		.verified=boot_info.kiosk_policy_verified,
+		.kiosk=boot_info.kiosk_policy==BOOT_KIOSK_POLICY_KIOSK,
+		.online_only=boot_info.kiosk_policy==BOOT_KIOSK_POLICY_ONLINE_ONLY,
+	};
+	return kiosk_guard_boot_handoff(&policy);
+}
+
+int kiosk_guard_selftest_restore(const kiosk_guard_status*status){
+	if(!status)return EINVAL;
+	spinlock_lock(&kiosk_guard_lock);
+	kiosk_guard=*status;
+	spinlock_unlock(&kiosk_guard_lock);
+	/* Fences are idempotent and remove handles created by the exercise. */
 	kiosk_guard_fence_devices();
 	return 0;
 }

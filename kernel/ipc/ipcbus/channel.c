@@ -306,6 +306,31 @@ void ipcbus_channel_destroy(ipcbus_channel*ch){
 	free(ch);
 }
 
+void ipcbus_channel_revoke(ipcbus_channel*ch){
+	ipcbus_entry*e;
+	list_queue trash=list_queue_initiator;
+	if(!ch)return;
+	e=ch->entry;
+	spinlock_lock(&e->lock);
+	for(list*l=e->subs.head;l;l=list_next(l)){
+		ipcbus_sub*sub=container_of(l,ipcbus_sub,enode);
+		ipcbus_conn*conn=sub->conn;
+		spinlock_lock(&conn->lock);
+		for(list*q=conn->queue.head;q;){
+			list*next=list_next(q);
+			ipcbus_qnode*node=container_of(q,ipcbus_qnode,node);
+			if(node->kind==IPCBUS_Q_DESC){
+				ipcbus_desc*d=container_of(node,ipcbus_desc,q);
+				if(d->sub==sub)ipcbus_conn_discard_locked(conn,d,&trash);
+			}
+			q=next;
+		}
+		spinlock_unlock(&conn->lock);
+		ipcbus_conn_flush(conn,&trash);
+	}
+	spinlock_unlock(&e->lock);
+}
+
 ipcbus_sub*ipcbus_sub_new(ipcbus_conn*conn,ipcbus_entry*e,uint64_t cookie){
 	ipcbus_sub*sub;
 	static uint64_t last_serial;

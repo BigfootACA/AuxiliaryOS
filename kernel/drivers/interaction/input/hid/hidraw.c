@@ -46,6 +46,7 @@ struct hidraw_device{
 	hidraw_client*clients;
 	unsigned minor;
 	unsigned refs;
+	unsigned guard_refs;
 	char name[FILE_NAME_MAX];
 	char path[64];
 	bool connected;
@@ -92,7 +93,7 @@ static void hidraw_client_release(hidraw_client*client){
 }
 
 static void hidraw_device_release(hidraw_device*device){
-	if(!device||device->connected||device->refs||device->registered)return;
+	if(!device||device->connected||device->refs||device->guard_refs||device->registered)return;
 	spinlock_lock(&hidraw_lock);
 	if(device->minor<HIDRAW_MAX_DEVICES&&hidraw_devices[device->minor]==device)
 		hidraw_devices[device->minor]=NULL;
@@ -601,8 +602,14 @@ void hidraw_report_event(hid_device*hid,const uint8_t*data,size_t length){
 	hidraw_packet*packet;
 	bool queued=false;
 	if(!device||!data||!length)return;
+	if(kiosk_guard_input_check(false))return;
 	if(!(packet=hidraw_packet_create(data,length)))return;
 	spinlock_lock(&device->lock);
+	if(kiosk_guard_input_check(false)){
+		spinlock_unlock(&device->lock);
+		hidraw_packet_put(packet);
+		return;
+	}
 	for(hidraw_client*client=device->clients;client;client=client->next){
 		unsigned next=(client->head+1U)%HIDRAW_BUFFER_SIZE;
 		if(client->revoked||next==client->tail)continue;
@@ -615,4 +622,40 @@ void hidraw_report_event(hid_device*hid,const uint8_t*data,size_t length){
 	if(queued)wait_queue_wake(&device->wait);
 	spinlock_unlock(&device->lock);
 	hidraw_packet_put(packet);
+}
+
+void hidraw_kiosk_guard_transition(void){
+	hidraw_device*held[HIDRAW_MAX_DEVICES];
+	size_t count=0;
+	spinlock_lock(&hidraw_lock);
+	for(unsigned i=0;i<HIDRAW_MAX_DEVICES;i++){
+		hidraw_device*device=hidraw_devices[i];
+		if(!device)continue;
+		spinlock_lock(&device->lock);
+		device->guard_refs++;
+		spinlock_unlock(&device->lock);
+		held[count++]=device;
+	}
+	spinlock_unlock(&hidraw_lock);
+	for(size_t i=0;i<count;i++){
+		hidraw_device*device=held[i];
+		spinlock_lock(&device->lock);
+		for(hidraw_client*client=device->clients;client;client=client->next){
+			client->revoked=true;
+			for(unsigned n=0;n<HIDRAW_BUFFER_SIZE;n++){
+				hidraw_packet_put(client->packets[n]);
+				client->packets[n]=NULL;
+			}
+			client->head=client->tail=0;
+		}
+		spinlock_unlock(&device->lock);
+		wait_queue_wake_all(&device->wait);
+		bool release=false;
+		spinlock_lock(&device->lock);
+		if(device->guard_refs)device->guard_refs--;
+		release=!device->connected&&!device->refs&&!device->guard_refs&&
+			!device->registered;
+		spinlock_unlock(&device->lock);
+		if(release)hidraw_device_release(device);
+	}
 }

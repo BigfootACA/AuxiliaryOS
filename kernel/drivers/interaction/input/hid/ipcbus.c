@@ -633,7 +633,8 @@ static void hid_session_wake_work(work_struct*work){
 		ipcbus_write_key(&w,"data");
 		ipcbus_write_blob(&w,packet->data,packet->length);
 		ipcbus_write_map_end(&w);
-		if(!ipcbus_writer_finish(&w,&data,&length))
+		if(!ipcbus_writer_finish(&w,&data,&length)&&
+		   !kiosk_guard_input_check(false)&&session->events)
 			(void)ipcbus_kchannel_send(session->events,data,length);
 		ipcbus_writer_fini(&w);
 		hid_packet_put(packet);
@@ -794,6 +795,12 @@ void hid_ipcbus_report(hid_device*hid,const uint8_t*data,size_t length){
 	if(!object)return;
 	packet=hid_packet_create(data,length);
 	spinlock_lock(&object->lock);
+	if(kiosk_guard_input_check(false)){
+		spinlock_unlock(&object->lock);
+		if(packet)hid_packet_put(packet);
+		hid_object_put(object);
+		return;
+	}
 	for(struct hid_session*session=object->sessions;session;
 	    session=session->next){
 		unsigned next;
@@ -840,6 +847,7 @@ void hid_ipcbus_guard_transition(void){
 			}
 			session->head=session->tail=0;
 			session->wake_pending=false;
+			ipcbus_kchannel_revoke(session->events);
 		}
 		spinlock_unlock(&object->lock);
 	}

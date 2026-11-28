@@ -235,6 +235,7 @@ extern int usbhid_raw_request(
 extern int hidraw_connect(hid_device*hid);
 extern void hidraw_disconnect(hid_device*hid);
 extern void hidraw_report_event(hid_device*hid,const uint8_t*data,size_t length);
+extern void hidraw_kiosk_guard_transition(void);
 extern int hid_ipcbus_connect(hid_device*hid);
 extern void hid_ipcbus_disconnect(hid_device*hid);
 extern void hid_ipcbus_report(hid_device*hid,const uint8_t*data,size_t length);

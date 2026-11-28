@@ -13,6 +13,7 @@
 #include<kernel/core/log.h>
 #include<kernel/task/task.h>
 #include<kernel/task/handoff.h>
+#include<kernel/video/kiosk-guard.h>
 #include<kernel/usb/usb.h>
 #include"hid.h"
 
@@ -102,6 +103,7 @@ static int usbhid_worker(void*argument){
 		r=usb_submit_urb(&urb);
 		if(__atomic_load_n(&hid->stopping,__ATOMIC_ACQUIRE))break;
 		if(!r&&urb.actual_length){
+			if(kiosk_guard_input_check(false))continue;
 			hidraw_report_event(hid,hid->input_buffer,urb.actual_length);
 			(void)hidinput_report(hid,hid->input_buffer,urb.actual_length);
 		}
