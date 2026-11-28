@@ -157,6 +157,129 @@ static int hinge_snapshot_reader(void *data)
 	return 0;
 }
 
+static void hinge_dt_config_test(const driver *driver)
+{
+	static struct sensor_sim source;
+	static struct sensor_sim_dt fixture;
+	static const struct sensor_channel_spec channel = {
+		.type = SENSOR_TYPE_HINGE_ANGLE,
+		.flags = SENSOR_CH_PROCESSED,
+		.scale = { 1, 1 },
+	};
+	device *consumer = NULL;
+	ipcbus_view state;
+	fdt32_t thresholds[] = {
+		cpu_to_fdt32(20), cpu_to_fdt32(50),
+		cpu_to_fdt32(100), cpu_to_fdt32(160),
+	};
+	fdt32_t deadband = cpu_to_fdt32(5);
+	int result = ENOMEM;
+	int64_t angle = -1, initial_revision = -1, current_revision = -1;
+
+	if (sensor_sim_init(&source, &channel, 1) ||
+	    sensor_sim_dt_init(&fixture, &source, false))
+		goto out;
+	if (fdt_setprop(fixture.tree, fixture.consumer.node,
+			"fold-angle-thresholds-deg", thresholds, sizeof(thresholds)) ||
+	    fdt_setprop(fixture.tree, fixture.consumer.node,
+			"fold-deadband-deg", &deadband, sizeof(deadband)))
+		goto out;
+	source.raw[0] = 25000000;
+	if (device_register(drv_system, source.dev) || sensor_sim_register(&source))
+		goto out;
+	consumer = device_create_by_driver(driver);
+	if (!consumer)
+		goto out;
+	consumer->of = fixture.consumer;
+	result = hinge_fold_provider_probe(consumer);
+	if (!result) {
+		result = property(consumer, "HingeState", &state);
+		if (!result && (!ipcbus_view_int(ipcbus_view_get(state, "angle"),
+						  &angle) ||
+					 !ipcbus_view_int(ipcbus_view_get(state, "revision"),
+						  &initial_revision)))
+			result = EINVAL;
+		check(!result && angle == 25 &&
+		      !strcmp(ipcbus_view_string(ipcbus_view_get(state, "posture"),
+						      NULL), "book"),
+		      "DT thresholds drive the initial posture");
+		source.raw[0] = 28000000;
+		task_msleep(100);
+		check(!property(consumer, "HingeState", &state) &&
+		      ipcbus_view_int(ipcbus_view_get(state, "revision"),
+					      &current_revision) &&
+		      ipcbus_view_int(ipcbus_view_get(state, "angle"), &angle) &&
+		      current_revision == initial_revision && angle == 25,
+		      "DT deadband suppresses a small movement");
+		source.raw[0] = 56000000;
+		task_msleep(100);
+		check(!property(consumer, "HingeState", &state) &&
+		      ipcbus_view_int(ipcbus_view_get(state, "angle"), &angle) &&
+		      angle == 56 &&
+		      !strcmp(ipcbus_view_string(ipcbus_view_get(state, "posture"),
+						      NULL), "tabletop"),
+		      "DT deadband accepts a larger movement");
+		hinge_fold_provider_remove(consumer);
+	}
+out:
+	if (consumer) {
+		device_mem_free_all(consumer);
+		free(consumer->data);
+		free(consumer);
+	}
+	sensor_sim_destroy(&source, &fixture);
+}
+
+static void hinge_invalid_dt_test(const driver *driver, bool invalid_deadband)
+{
+	static struct sensor_sim source;
+	static struct sensor_sim_dt fixture;
+	static const struct sensor_channel_spec channel = {
+		.type = SENSOR_TYPE_HINGE_ANGLE,
+		.flags = SENSOR_CH_PROCESSED,
+		.scale = { 1, 1 },
+	};
+	fdt32_t thresholds[] = {
+		cpu_to_fdt32(20), cpu_to_fdt32(50), cpu_to_fdt32(100),
+	};
+	fdt32_t deadband = cpu_to_fdt32(0);
+	device *consumer = NULL;
+	int result = ENOMEM;
+	bool unpublished = false;
+
+	if (sensor_sim_init(&source, &channel, 1) ||
+	    sensor_sim_dt_init(&fixture, &source, false))
+		goto out;
+	if (invalid_deadband ?
+	    fdt_setprop(fixture.tree, fixture.consumer.node,
+			"fold-deadband-deg", &deadband, sizeof(deadband)) :
+	    fdt_setprop(fixture.tree, fixture.consumer.node,
+			"fold-angle-thresholds-deg", thresholds, sizeof(thresholds)))
+		goto out;
+	source.raw[0] = 45000000;
+	if (device_register(drv_system, source.dev) || sensor_sim_register(&source))
+		goto out;
+	consumer = device_create_by_driver(driver);
+	if (!consumer)
+		goto out;
+	consumer->of = fixture.consumer;
+	result = hinge_fold_provider_probe(consumer);
+	unpublished = !sensor_ipcbus_path(
+		&((hinge_fold_test_state *)consumer->data)->sensor);
+out:
+	check(result == EINVAL && unpublished,
+	      invalid_deadband ? "reject malformed DT deadband" :
+				 "reject malformed DT angle thresholds");
+	if (consumer) {
+		if (!result)
+			hinge_fold_provider_remove(consumer);
+		device_mem_free_all(consumer);
+		free(consumer->data);
+		free(consumer);
+	}
+	sensor_sim_destroy(&source, &fixture);
+}
+
 static void invalid_scale_test(const driver *driver)
 {
 	static struct sensor_sim source;
@@ -530,6 +653,32 @@ static int hinge_fold_selftest(void)
 		      denied_getter(consumer, "Posture") &&
 		      denied_getter(consumer, "Angle"),
 	      "hinge outputs deny non-root reads");
+	source.error = EIO;
+	task_msleep(180);
+	check(!property(consumer, "HingeState", &state) &&
+	      !ipcbus_view_bool(ipcbus_view_get(state, "available"), &available) &&
+	      !available && ipcbus_view_is_null(ipcbus_view_get(state, "angle")) &&
+	      !strcmp(ipcbus_view_string(ipcbus_view_get(state, "posture"), NULL),
+		      "unknown"),
+	      "sustained EIO expires the valid hinge snapshot");
+	check(ipcbus_view_int(ipcbus_view_get(state, "revision"), &before),
+	      "EIO expiry publishes a revision");
+	task_msleep(140);
+	check(!property(consumer, "HingeState", &state) &&
+	      ipcbus_view_int(ipcbus_view_get(state, "revision"), &after) &&
+	      after == before && sensor_watch_alive(hinge_watch) == 0,
+	      "EIO does not churn revisions or kill downstream watches");
+	source.error = 0;
+	source.raw[0] = 45000000;
+	for (unsigned int attempt = 0; attempt < 20; attempt++) {
+		if (!property(consumer, "HingeState", &state) &&
+		    ipcbus_view_bool(ipcbus_view_get(state, "available"), &available) &&
+		    available)
+			break;
+		task_msleep(20);
+	}
+	check(available && sensor_watch_alive(hinge_watch) == 0,
+	      "a fresh valid sample restores the existing watch");
 	consumer2 = device_create_by_driver(driver);
 	check(!!consumer2, "allocate a second hinge consumer");
 	if (consumer2) {
@@ -824,6 +973,9 @@ static int hinge_fold_selftest(void)
 	invalid_processed_scale_test(driver);
 	invalid_scale_test(driver);
 	converted_source_test(driver);
+	hinge_dt_config_test(driver);
+	hinge_invalid_dt_test(driver, false);
+	hinge_invalid_dt_test(driver, true);
 	{
 		device *failure = device_create_by_driver(driver);
 		int result = ENOMEM;
