@@ -14,6 +14,7 @@
 #include <kernel/sensors/sensor.h>
 #include <kernel/task/sync.h>
 #include <kernel/task/task.h>
+#include <kernel/time/timer.h>
 
 typedef struct hinge_snapshot {
 	bool available;
@@ -39,6 +40,8 @@ typedef struct hinge_fold {
 	bool stop_rebind;
 	bool available;
 	bool have_previous;
+	unsigned int rebind_failures;
+	uint64_t rebind_next_ms;
 	uint64_t revision;
 	int64_t angle;
 	int64_t previous;
@@ -126,7 +129,7 @@ static int hinge_read(struct sensor_device *sensor, unsigned channel,
 		return ENODEV;
 	snapshot = hinge_get_snapshot(fold);
 	if (!snapshot.available)
-		return ENODEV;
+		return EAGAIN;
 	*value = snapshot.angle * 1000000;
 	return 0;
 }
@@ -303,12 +306,29 @@ static int hinge_rebind_worker(void *data)
 {
 	hinge_fold *fold = data;
 	for (;;) {
+		uint64_t now, delay;
+		int r;
+
 		task_msleep(20);
 		if (__atomic_load_n(&fold->stop_rebind, __ATOMIC_ACQUIRE))
 			return 0;
 		if (fold->watch && sensor_watch_alive(fold->watch) == 0)
 			continue;
-		(void)hinge_fold_provider_rebind(fold->dev);
+		now = timer_read_milliseconds();
+		if (fold->rebind_next_ms && now < fold->rebind_next_ms)
+			continue;
+		r = hinge_fold_provider_rebind(fold->dev);
+		if (!r) {
+			fold->rebind_failures = 0;
+			fold->rebind_next_ms = 0;
+			continue;
+		}
+		if (fold->rebind_failures < 6)
+			fold->rebind_failures++;
+		delay = 20ULL << fold->rebind_failures;
+		if (delay > 1000)
+			delay = 1000;
+		fold->rebind_next_ms = timer_deadline(now, delay);
 	}
 }
 
@@ -352,7 +372,8 @@ static int hinge_source_validate(struct sensor_channel *source)
 	r = sensor_channel_get_scale(source, &scale, &offset);
 	if (r)
 		return r;
-	if (scale.num <= 0 || !scale.den || offset)
+	(void)offset;
+	if (scale.num <= 0 || !scale.den)
 		return EINVAL;
 	return 0;
 }
@@ -361,6 +382,7 @@ static int hinge_rebind_source(hinge_fold *fold, struct sensor_channel *source)
 {
 	struct sensor_watch *watch = NULL;
 	hinge_snapshot snapshot;
+	bool changed;
 	int r;
 	if (fold->watch)
 		sensor_watch_cancel(fold->watch);
@@ -370,13 +392,16 @@ static int hinge_rebind_source(hinge_fold *fold, struct sensor_channel *source)
 	fold->source = source;
 	mutex_lock_uninterruptible(&fold->update_lock);
 	mutex_lock_uninterruptible(&fold->state_lock);
+	changed = fold->available;
 	fold->available = false;
 	fold->have_previous = false;
 	fold->posture = "unknown";
-	fold->revision++;
+	if (changed)
+		fold->revision++;
 	snapshot = hinge_snapshot_locked(fold);
 	mutex_unlock(&fold->state_lock);
-	hinge_publish(fold, &snapshot);
+	if (changed)
+		hinge_publish(fold, &snapshot);
 	mutex_unlock(&fold->update_lock);
 	r = hinge_sample(fold);
 	if (r) {

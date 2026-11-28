@@ -87,6 +87,24 @@ struct hinge_snapshot_test {
 	bool coherent;
 };
 
+struct hinge_watch_test {
+	unsigned int samples;
+	unsigned int gone;
+};
+
+static void hinge_downstream_event(struct sensor_watch *watch,
+				   const struct sensor_event *event, void *private)
+{
+	struct hinge_watch_test *test = private;
+	(void)watch;
+	if (!event || !test)
+		return;
+	if (event->kind == SENSOR_EVENT_SAMPLE)
+		test->samples++;
+	else if (event->kind == SENSOR_EVENT_GONE)
+		test->gone++;
+}
+
 static void hinge_snapshot_pause(void *data)
 {
 	struct hinge_snapshot_test *test = data;
@@ -243,6 +261,7 @@ static void converted_source_test(const driver *driver)
 		.type = SENSOR_TYPE_HINGE_ANGLE,
 		.flags = SENSOR_CH_RAW | SENSOR_CH_PROCESSED,
 		.scale = { 1000000, 1 },
+		.offset = 1000000,
 	};
 	device *consumer = NULL;
 	ipcbus_view angle_view;
@@ -269,8 +288,8 @@ static void converted_source_test(const driver *driver)
 		hinge_fold_provider_remove(consumer);
 	}
 out:
-	check(!result && angle == 45,
-	      "accept a raw source converted to microdegrees by its scale");
+	check(!result && angle == 46,
+	      "accept a raw source converted by scale and offset");
 	if (consumer) {
 		device_mem_free_all(consumer);
 		free(consumer->data);
@@ -343,6 +362,9 @@ static int hinge_fold_selftest(void)
 	ipcbus_kconn *events = NULL;
 	ipcbus_ksub *subscription = NULL;
 	ipcbus_view state, posture;
+	struct sensor_channel *hinge_channel = NULL;
+	struct sensor_watch *hinge_watch = NULL;
+	struct hinge_watch_test hinge_watch_state = { 0 };
 	int64_t angle = 0, revision = 0;
 	int64_t before, after;
 	bool available;
@@ -389,6 +411,17 @@ static int hinge_fold_selftest(void)
 				      &angle) &&
 		      angle == 45,
 	      "hinge provider publishes the initial state");
+	hinge_channel = sensor_channel_get_device(
+		&((hinge_fold_test_state *)consumer->data)->sensor, 0);
+	check(hinge_channel && !sensor_channel_watch(hinge_channel,
+			&(struct sensor_watch_config){
+				.kind = SENSOR_WATCH_PERIODIC,
+				.period_ns = 20000000ULL,
+			}, hinge_downstream_event, &hinge_watch_state, &hinge_watch),
+		  "watch the hinge output channel");
+	if (hinge_channel)
+		sensor_channel_put(hinge_channel);
+	hinge_channel = NULL;
 	check(denied_getter(consumer, "HingeState") &&
 		      denied_getter(consumer, "Posture") &&
 		      denied_getter(consumer, "Angle"),
@@ -546,6 +579,8 @@ static int hinge_fold_selftest(void)
 		check(!available,
 		      "source disappearance clears the hinge state");
 		source.raw[0] = cycle ? 12000000 : 45000000;
+		if (cycle)
+			source.error = EIO;
 		if (!cycle) {
 			snapshot = (struct hinge_snapshot_test){ .consumer = consumer };
 			completion_init(&snapshot.entered, "hinge-update-entered");
@@ -557,6 +592,19 @@ static int hinge_fold_selftest(void)
 		}
 		check(!sensor_sim_register(&source),
 		      "register the source again");
+		if (cycle) {
+			int64_t retry_revision = 0, retry_after = 0;
+			(void)property(consumer, "HingeState", &state);
+			(void)ipcbus_view_int(ipcbus_view_get(state, "revision"),
+					     &retry_revision);
+			task_msleep(150);
+			(void)property(consumer, "HingeState", &state);
+			(void)ipcbus_view_int(ipcbus_view_get(state, "revision"),
+					     &retry_after);
+			check(retry_after == retry_revision,
+			      "failed rebind does not publish repeated revisions");
+			source.error = 0;
+		}
 		if (!cycle) {
 			if (!wait_for_completion_timeout(&snapshot.entered, 2000)) {
 				reader = task_create_kernel_ex("hinge-state-reader",
@@ -594,6 +642,8 @@ static int hinge_fold_selftest(void)
 		check(available && angle == (cycle ? 12 : 45),
 		      "source reappearance restores hinge state");
 	}
+	check(hinge_watch_state.samples > 0 && !hinge_watch_state.gone,
+	      "downstream hinge watch survives temporary source unavailability");
 	hinge_event_sequence_test(events);
 	invalid_source_test(driver, &(struct sensor_channel_spec){
 		.type = SENSOR_TYPE_TEMPERATURE,
@@ -633,6 +683,8 @@ static int hinge_fold_selftest(void)
 		      "failed worker start unwinds without joining");
 	}
 out:
+	if (hinge_watch)
+		sensor_watch_cancel(hinge_watch);
 	if (subscription)
 		ipcbus_ksub_destroy(subscription);
 	if (events)
