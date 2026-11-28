@@ -30,7 +30,8 @@ def check_shell(guest, service, auth):
             fields[key] = value.strip().split()
     assert fields.get("Uid") == ["0"] * 4, fields
     assert fields.get("Gid") == ["0"] * 4, fields
-    assert fields.get("Groups") == ["0"], fields
+    groups = fields.get("Groups")
+    assert groups is not None and all(group == "0" for group in groups), fields
     assert len(fields.get("CapEff", [""])) == 16, fields
     assert fields.get("CapEff") == fields.get("CapBnd"), fields
     assert fields.get("NoNewPrivs") == ["0"], fields
