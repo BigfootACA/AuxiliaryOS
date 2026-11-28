@@ -10,17 +10,60 @@
 #include<kernel/virt/engine.h>
 #include<kernel/soc/mailbox.h>
 
-typedef struct gh_hyp{
-	uint64_t api;
-	uint64_t features[3];
-	bool legacy;
-}gh_hyp;
-
 typedef struct gh_hyp_status{
 	uint64_t raw;
 	bool valid;
 	bool queue_ready;
 }gh_hyp_status;
+
+enum gh_entry{
+	GH_ENTRY_NONE,
+	GH_ENTRY_SMCCC,
+	GH_ENTRY_RAW,
+};
+
+typedef struct gh_ident{
+	uint64_t api;
+	uint64_t features[3];
+	enum gh_entry entry;
+}gh_ident;
+
+typedef struct gh_run_reply gh_run_reply;
+
+typedef struct gh_hcall_ops{
+	enum gh_entry entry;
+	int(*identify)(gh_ident*ident);
+	int(*send)(const gh_ident*ident,uint64_t cap,const void*packet,size_t length,
+		bool push,gh_hyp_status*status);
+	int(*recv)(const gh_ident*ident,uint64_t cap,void*packet,size_t*length,
+		gh_hyp_status*status);
+	int(*run)(const gh_ident*ident,uint64_t cap,const uint64_t resume[3],
+		gh_run_reply*reply);
+	int(*bell)(const gh_ident*ident,uint64_t cap,uint64_t flags);
+	int(*find_info)(const gh_ident*ident,uint64_t*address,size_t*size);
+}gh_hcall_ops;
+
+#define GH_ABI_MSGQ	(1ULL<<0)
+#define GH_ABI_PROXY	(1ULL<<1)
+#define GH_ABI_BELL	(1ULL<<2)
+#define GH_ABI_SHARE	(1ULL<<3)
+#define GH_ABI_LEND	(1ULL<<4)
+#define GH_ABI_MMIO	(1ULL<<5)
+
+typedef struct gh_abi{
+	virt_engine_kind kind;
+	const gh_hcall_ops*hc;
+	const void*wire;
+	uint64_t ops_mask;
+}gh_abi;
+
+typedef struct gh_hyp{
+	uint64_t api;
+	uint64_t features[3];
+	bool legacy;
+	gh_ident ident;
+	const gh_hcall_ops*ops;
+}gh_hyp;
 
 typedef enum gh_rm_io_source{
 	GH_RM_IO_SOURCE_UNKNOWN,
@@ -84,6 +127,7 @@ typedef struct gh_rm{
 	gh_rm_io_source source_tag;
 	gh_rm_io_transport transport;
 	uint64_t capabilities;
+	const void*codec;
 	gh_rm_message message;
 	uint32_t sequence;
 	uint32_t generation;
@@ -119,10 +163,10 @@ struct gh_rm_vm{
 	void(*memory_changed)(gh_rm_vm*vm,const gh_rm_memory_note*note);
 };
 
-typedef struct gh_run_reply{
+struct gh_run_reply{
 	uint64_t state;
 	uint64_t data[3];
-}gh_run_reply;
+};
 
 typedef struct gh_rm_resource{
 	unsigned type;
@@ -155,9 +199,16 @@ typedef struct gh_host{
 	bool legacy;
 	bool extents;
 	bool doorbells;
+	uint64_t ops_mask;
+	const gh_abi*abi;
 	uint64_t initial_owners;
 	unsigned refs;
 }gh_host;
+
+extern const gh_hcall_ops gh_hcall_smccc_ops;
+extern const gh_hcall_ops gh_hcall_raw_ops;
+extern int gh_identify(gh_ident*ident);
+extern int gh_abi_from_ident(const gh_ident*ident,gh_abi*abi);
 
 extern int gh_hyp_identify(gh_hyp*hyp,bool legacy);
 extern int gh_hyp_send(const gh_hyp*hyp,uint64_t cap,const void*packet,size_t length,bool push,gh_hyp_status*status);

@@ -721,7 +721,7 @@ static int run_cpu(void*backend,unsigned budget,virt_exit*exit){
 			break;
 		case 3:exit->reason=VIRT_EXIT_INTERRUPT;break;
 		case 4:case 5:{
-			if(vm->host->legacy)return ENOTSUP;
+			if(!(vm->host->ops_mask&GH_ABI_MMIO))return ENOTSUP;
 			uint64_t size=reply.data[1];
 			if((size!=1&&size!=2&&size!=4&&size!=8)||reply.data[0]>UINT64_MAX-size){break_vm(vm);return EPROTO;}
 			cpu->pending=true;
@@ -808,8 +808,11 @@ static int probe_kind(virt_engine_kind kind,virt_engine_info*info){
 	uint64_t counter=arm_read_cntfrq();
 	gunyah_platform.counter_hz=counter?counter:1;
 	*info=(virt_engine_info){.platform=&gunyah_platform,.architecture=VIRT_ARCH_ARM64,.run_model=VIRT_RUN_PROXY,
-		.capabilities=VIRT_CAP_IMAGE_BOOT|VIRT_CAP_DEDICATED_MEMORY|(host->doorbells?VIRT_CAP_DOORBELL:0)|
-			VIRT_CAP_MEMORY_SHARE|VIRT_CAP_MEMORY_LEND|(host->legacy?0:VIRT_CAP_MMIO_COMPLETION),
+		.capabilities=VIRT_CAP_IMAGE_BOOT|VIRT_CAP_DEDICATED_MEMORY|
+			((host->ops_mask&GH_ABI_BELL)?VIRT_CAP_DOORBELL:0)|
+			((host->ops_mask&GH_ABI_SHARE)?VIRT_CAP_MEMORY_SHARE:0)|
+			((host->ops_mask&GH_ABI_LEND)?VIRT_CAP_MEMORY_LEND:0)|
+			((host->ops_mask&GH_ABI_MMIO)?VIRT_CAP_MMIO_COMPLETION:0),
 		.max_vcpus=GH_CPUS,.min_ipa_bits=32,.max_ipa_bits=48,.max_memory_size=GH_CHUNK_SIZE*GH_CHUNKS};
 	gh_host_put(host);
 	return 0;

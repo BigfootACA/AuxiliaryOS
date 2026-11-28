@@ -762,6 +762,23 @@ static void identification(void){
 		"retain identify results when message queues are unavailable");
 }
 
+static void abi_policy(void){
+	gh_ident ident={.api=BIT(15)|1,.features={BIT(1)|BIT(2)|BIT(5),0,0},
+		.entry=GH_ENTRY_SMCCC};
+	gh_abi abi={0};
+	check(!gh_abi_from_ident(&ident,&abi)&&abi.kind==VIRT_ENGINE_GUNYAH_UPSTREAM&&
+		abi.hc==&gh_hcall_smccc_ops&&(abi.ops_mask&(GH_ABI_MSGQ|GH_ABI_PROXY|GH_ABI_BELL|GH_ABI_SHARE|GH_ABI_LEND))==
+		(GH_ABI_MSGQ|GH_ABI_PROXY|GH_ABI_BELL|GH_ABI_SHARE|GH_ABI_LEND)&&
+		!(abi.ops_mask&GH_ABI_MMIO),
+		"SMCCC identity exposes only the common capability subset without a stable profile");
+	ident.entry=GH_ENTRY_RAW;
+	check(!gh_abi_from_ident(&ident,&abi)&&abi.kind==VIRT_ENGINE_GUNYAH_DOWNSTREAM&&
+		abi.hc==&gh_hcall_raw_ops&&!(abi.ops_mask&GH_ABI_MMIO),
+		"raw identity keeps the legacy entry separate and does not infer modern MMIO");
+	ident.entry=GH_ENTRY_NONE;
+	check(gh_abi_from_ident(&ident,&abi)==EINVAL,"an unidentified entry cannot select an engine");
+}
+
 static void resource_inventory(void){
 	gh_rm*rm=zalloc(sizeof(*rm));
 	if(!check(!!rm,"allocate read-only resource query fixture"))return;
@@ -953,6 +970,7 @@ static int rpc_selftest(void){
 	transport_selection();
 	mailbox_transport();
 	identification();
+	abi_policy();
 	resource_inventory();
 	duplicate_nodes();
 	log_info("Gunyah RM RPC self test done: %u passed, %u failed",passed,failed);

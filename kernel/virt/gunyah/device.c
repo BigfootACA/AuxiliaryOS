@@ -16,6 +16,8 @@
 
 typedef struct gh_device{
 	gh_hyp hyp;
+	gh_ident ident;
+	gh_abi abi;
 	gh_hyp_status tx_status,rx_status;
 	bool attempted;
 	int probe_result;
@@ -456,9 +458,12 @@ static void receive_irq(unsigned irq,void*data){
 gh_host*gh_host_get(virt_engine_kind kind){
 	if(mutex_lock(&primary_lock))return NULL;
 	gh_host*host=primary?&primary->host:test_host;
-	if(host&&((primary&&!(primary->hyp.features[0]&BIT(5)))||
-		(kind==VIRT_ENGINE_GUNYAH_UPSTREAM&&host->legacy)||
-		(kind==VIRT_ENGINE_GUNYAH_DOWNSTREAM&&!host->legacy)))host=NULL;
+	if(host&&primary&&!(primary->abi.ops_mask&GH_ABI_PROXY))host=NULL;
+	if(host&&kind!=VIRT_ENGINE_AUTO){
+		bool downstream=host->abi?host->abi->kind==VIRT_ENGINE_GUNYAH_DOWNSTREAM:host->legacy;
+		if((kind==VIRT_ENGINE_GUNYAH_UPSTREAM&&downstream)||
+			(kind==VIRT_ENGINE_GUNYAH_DOWNSTREAM&&!downstream))host=NULL;
+	}
 	if(host)__atomic_add_fetch(&host->refs,1,__ATOMIC_RELAXED);
 	mutex_unlock(&primary_lock);
 	return host;
@@ -473,7 +478,12 @@ int gh_host_test_install(gh_host*host){
 	int result=mutex_lock(&primary_lock);
 	if(result)return result;
 	if(primary||test_host)result=EBUSY;
-	else{test_host=host;__atomic_add_fetch(&host->refs,1,__ATOMIC_RELAXED);}
+	else{
+		test_host=host;
+		if(!host->ops_mask)host->ops_mask=GH_ABI_MSGQ|GH_ABI_PROXY|GH_ABI_BELL|
+			GH_ABI_SHARE|GH_ABI_LEND|GH_ABI_MMIO;
+		__atomic_add_fetch(&host->refs,1,__ATOMIC_RELAXED);
+	}
 	mutex_unlock(&primary_lock);
 	return result;
 }
@@ -523,12 +533,11 @@ static int probe(device*dev){
 	if(data->attempted&&data->probe_result)return data->probe_result;
 	int result=gh_rm_dt_caps(&dev->of,&data->tx,&data->rx);
 	if(result)return result;
-	fdt tree=of_node_get_fdt(&dev->of);
-	int parent=fdt_parent_offset(tree,dev->of.node);
 	log_info("identifying hypervisor for RM");
 	result=gh_hyp_identify(&data->hyp,false);
-	if(result==ENODEV&&(!fdt_node_check_compatible(tree,parent,"qcom,gunyah-hypervisor")||
-		!fdt_node_check_compatible(tree,parent,"qcom,haven-hypervisor")))result=gh_hyp_identify(&data->hyp,true);
+	if(result)return result;
+	data->ident=data->hyp.ident;
+	result=gh_abi_from_ident(&data->ident,&data->abi);
 	if(result)return result;
 	data->attempted=true;
 	data->probe_result=gh_rm_dt_select(&dev->of,&data->node,validate_candidate,dev);
@@ -538,6 +547,7 @@ static int probe(device*dev){
 	}
 	data->host=(gh_host){.rm=&data->rm,.ops=&host_ops,.data=data,.legacy=data->hyp.legacy,
 		.extents=!data->hyp.legacy&&(data->hyp.features[0]&BIT(6)),.doorbells=data->hyp.features[0]&BIT(1),
+		.ops_mask=data->abi.ops_mask,.abi=&data->abi,
 		.initial_owners=UINT64_C(1)<<QCOM_SCM_VMID_HLOS};
 	unsigned irq;
 	irq_type type;
@@ -557,7 +567,8 @@ static int probe(device*dev){
 	else primary=data;
 	mutex_unlock(&primary_lock);
 	if(result)goto fail;
-	log_info("hypervisor API v%u (%s), RM RPC v1 available",(unsigned)(data->hyp.api&0x3fff),data->hyp.legacy?"downstream":"SMCCC");
+	log_info("hypervisor API v%u (entry=%u), RM RPC v1 available",(unsigned)(data->hyp.api&0x3fff),
+		(unsigned)data->ident.entry);
 	return 0;
 fail:
 	return probe_fail(data,result);
