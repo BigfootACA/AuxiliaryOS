@@ -62,6 +62,12 @@ typedef struct display_driver display_driver;
 typedef struct display_client display_client;
 struct display_client_pending;
 typedef struct backlight_device backlight_device;
+typedef struct display_commit display_commit;
+struct display_commit{
+	uint64_t cookie;
+	uint64_t generation;
+	bool valid,deferred;
+};
 typedef void(*display_layer_storage_changed_fn)(
 	display_layer*layer,const void*owner
 );
@@ -232,8 +238,9 @@ struct display_driver{
 struct display_client{
 	int(*added)(device*dev);
 	int(*removed)(device*dev);
-	/* A completed output commit or firmware handoff retirement. */
+	/* Firmware handoff retirement; commit completion has its token callback. */
 	void(*notify)(device*dev,uint32_t event);
+	void(*commit_done)(device*dev,uint64_t cookie,uint64_t generation,int status);
 	display_client*next;
 	display_client*previous;
 	struct display_client_pending*pending;
@@ -259,6 +266,7 @@ struct display_device{
 	size_t fenced_width,fenced_height,fenced_stride;
 	color_format fenced_format;
 	spinlock layer_lock;
+	spinlock commit_lock;
 	mutex overlay_lock;
 	atomic_t screen_references;
 	device*dev;
@@ -288,6 +296,7 @@ struct display_device{
 	const void*console_owner;
 	/* Overlays such as the cursor stay off: the primary screen's owner draws the whole picture for now. */
 	bool overlays_held;
+	display_commit commit;
 	/* Exclusive scanout claimant, protected by screen.lock. */
 	const void*scanout_owner;
 	char scanout_name[64];
@@ -467,6 +476,16 @@ extern int display_client_register(display_client*client);
 /* EBUSY while added() or removed() is running on this client. */
 extern int display_client_unregister(display_client*client);
 extern void display_notify(device*dev,uint32_t event);
+/* A window Present reserves one provider completion token on this output. */
+extern int display_commit_begin(device*dev,uint64_t cookie,uint64_t generation);
+extern bool display_commit_defer(device*dev);
+extern bool display_commit_snapshot(device*dev,display_commit*commit);
+extern bool display_commit_is_deferred(device*dev);
+extern bool display_commit_take(device*dev,display_commit*commit);
+extern bool display_commit_cancel(device*dev,uint64_t cookie,uint64_t generation);
+extern void display_commit_complete(
+	device*dev,const display_commit*commit,int status
+);
 #endif
 extern int display_software_compose(
 	screen*output,const display_layer_view*layers,

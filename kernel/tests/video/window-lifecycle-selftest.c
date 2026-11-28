@@ -29,6 +29,8 @@ typedef struct window_lifecycle_fixture{
 	display_mode mode;
 	device dev;
 	window_device windowdev;
+<<<<<<< HEAD
+	area flushed;
 	fdt32_t of_storage[256];
 	fdt of_tree;
 	uint8_t pixels[16*16*4];
@@ -45,6 +47,7 @@ static void named_check(bool good,const char*message){
 	check(good,message);
 	if(good)log_debug("PASS: %s",message);
 }
+#define check_named named_check
 
 static int call(window_client*client,window_method_fn method,unsigned arguments);
 
@@ -217,7 +220,10 @@ static void test_frame_request_interleave(window_lifecycle_fixture*f){
 #endif
 
 static int window_lifecycle_flush(device*dev,const area*dirty){
-	(void)dev,(void)dirty;
+	window_lifecycle_fixture*f=container_of(
+		(display_device*)dev->data,window_lifecycle_fixture,display
+	);
+	if(f&&dirty)f->flushed=*dirty;
 	return 0;
 }
 
@@ -257,6 +263,9 @@ static int call(window_client*client,window_method_fn method,unsigned arguments)
 	}else if(arguments==2){
 		ipcbus_write_key(&args,"nodes");ipcbus_write_blob(&args,&node,sizeof(node));
 		ipcbus_write_key(&args,"text");ipcbus_write_blob(&args,"press",5);
+	}else if(arguments==3){
+		ipcbus_write_key(&args,"full");ipcbus_write_bool(&args,true);
+		ipcbus_write_key(&args,"cookie");ipcbus_write_int(&args,1);
 	}
 	ipcbus_write_map_end(&args);
 	if(!(r=ipcbus_writer_finish(&args,&data,&length))){
@@ -406,6 +415,36 @@ static bool owner_is(window_lifecycle_fixture*f,window_client*client){
 	return !display_scanout_get(&f->dev,&owner,NULL,0)&&owner==client;
 }
 
+static void check_eink_capability_snapshot(window_lifecycle_fixture*f){
+	window_request request={.device=&f->windowdev};
+	ipcbus_writer args;
+	const void*args_data,*reply_data;
+	size_t args_length,reply_length;
+	ipcbus_view value;
+	int64_t waveform_modes;
+	bool temperature_supported;
+	int r;
+	ipcbus_writer_init(&args,NULL,0);
+	ipcbus_write_map_begin(&args);
+	ipcbus_write_map_end(&args);
+	r=ipcbus_writer_finish(&args,&args_data,&args_length);
+	if(!r){
+		request.args=ipcbus_view_root(args_data,args_length,NULL);
+		r=window_method_caps(&request);
+	}
+	if(!r&&request.replying){
+		ipcbus_write_map_end(&request.reply);
+		r=ipcbus_writer_finish(&request.reply,&reply_data,&reply_length);
+	}
+	value=!r?ipcbus_view_root(reply_data,reply_length,NULL):(ipcbus_view){0};
+	check_named(!r&&ipcbus_view_int(ipcbus_view_get(value,"waveformModes"),&waveform_modes)&&
+		waveform_modes==0,"E-ink capabilities advertise no unsupported waveform modes");
+	check_named(!r&&ipcbus_view_bool(ipcbus_view_get(value,"temperatureSupported"),&temperature_supported)&&
+		!temperature_supported,"E-ink capabilities mark temperature as unsupported without a provider");
+	if(request.replying)ipcbus_writer_fini(&request.reply);
+	ipcbus_writer_fini(&args);
+}
+
 static void clear_failed_claim(window_client*client){
 	window_device*wd=client->device;
 	uintn_t flags=spinlock_lock_irqsave(&wd->clients_lock);
@@ -514,6 +553,11 @@ static int window_lifecycle_selftest(void){
 	mutex_init(&f->windowdev.endpoint_lifetime_lock,"window-lifecycle-endpoint");
 	window_device_clipboard_init(&f->windowdev);
 	caps_memory_regression(f);
+	f->windowdev.eink_capable=true;
+	f->windowdev.eink_refresh_hz=1;
+	f->windowdev.eink_update_ms=120;
+	check_eink_capability_snapshot(f);
+	f->windowdev.eink_capable=false;
 	if((r=window_compositor_create(&f->dev,&f->windowdev.compositor)))goto out;
 	#ifdef CONFIG_FULL_SELFTEST
 	test_ui_probe_create_failure(f);
@@ -592,6 +636,11 @@ static int window_lifecycle_selftest(void){
 			second->navigation_revision==navigation_revision&&!second->back_pending,
 			"a non-owner CompleteBack is rejected without side effects");
 	}
+	f->flushed=(area){{0,0},{0,0}};
+	r=call(second,window_method_present,4);
+	check_named(!r&&f->flushed.s.x==0&&f->flushed.s.y==0&&
+		f->flushed.d.x==16&&f->flushed.d.y==16,
+		"a full Present commits the complete output scene");
 	if((r=call(second,window_method_accessibility_set,2)))goto out;
 	if((r=window_client_resize(second,8,8,1)))goto out;
 	check(second->staging.memfd&&second->staging.mapping&&second->retired_staging.memfd&&

@@ -71,6 +71,17 @@ static __attribute__((noinline)) bool packed_accessibility_text_valid(const wind
 	return true;
 }
 
+static bool cmdline_has(const char*needle){
+	char buffer[1024];
+	int fd,length;
+	if(!needle||(fd=open("/proc/cmdline",O_RDONLY))<0)return false;
+	length=(int)read(fd,buffer,sizeof(buffer)-1U);
+	close(fd);
+	if(length<=0)return false;
+	buffer[length]=0;
+	return strstr(buffer,needle)!=NULL;
+}
+
 static void test_direct_evdev_wheel(
 	aux_lv_window*window,lv_obj_t*scroll,int32_t expected_step
 ){
@@ -1417,6 +1428,41 @@ static __attribute__((noinline)) void test_frame_request_timeout(void){
 		"a timed-out frame request leaves the poll and the window working");
 	check(aux_lv_window_poll(window,0)==0,"the poll after a frame request timeout succeeds");
 	lv_timer_delete(timer);
+}
+
+static void test_shared_pending_present(void){
+	struct aux_lv_window_create options={
+		.width=64,.height=64,.title="shared-pending",
+		.start_hidden=true,.eink_policy=true,
+		.ops=&window_fake_ops,.ops_opaque=&mock,
+	};
+	aux_lv_window*window;
+	gui_window_client*client;
+	struct window_event event;
+	mock_reset();
+	mock.caps.eink=true;
+	window=aux_lv_window_create(&options);
+	check(window!=NULL,"an LVGL E-ink window is created for a shared pending output");
+	if(!window)return;
+	client=aux_lv_window_client(window);
+	check(aux_lv_window_present_full(window)==0&&client->eink_output->state.pending&&
+		client->eink_output->state.pending_cookie!=0
+#ifdef GUI_EINK_PROVIDER_GENERATION
+		&&client->eink_output->state.pending_generation!=0
+#endif
+		,
+		"the LVGL production path leaves the first output Present in flight");
+	errno=0;
+	check(aux_lv_window_present_full(window)==0&&
+		client->eink_output->state.pending,
+		"LVGL defers shared-output EBUSY while preserving the pending frame");
+	window_fake_events(&mock,&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_COMMIT_DONE,
+		.frame=mock.pending_frame,
+	},1);
+	check(gui_window_client_next_event(client,&event)==1&&
+		!client->eink_output->state.pending&&aux_lv_window_present_full(window)==0,
+		"LVGL retries the deferred Present after provider completion");
 	aux_lv_window_destroy(window);
 }
 
@@ -1929,6 +1975,12 @@ out:
 
 int main(int argc,char**argv){
 	if(argc==2&&!strcmp(argv[1],"--desktop-probe"))return test_desktop_dialogs();
+	if(cmdline_has("gui_lvgl_eink_only")){
+		mock_reset();
+		test_shared_pending_present();
+		printf("gui-lvgl-eink-selftest %s\n",failures?"failed":"passed");
+		return failures?1:0;
+	}
 	aux_lv_window*window;
 	lv_obj_t*screen;
 	lv_obj_t*button;
@@ -2222,6 +2274,7 @@ int main(int argc,char**argv){
 	test_present_timeouts();
 	test_active_poll_waits();
 	test_frame_request_timeout();
+	test_shared_pending_present();
 	test_direct_frame();
 	test_render_paths();
 	if(failures){

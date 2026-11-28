@@ -42,17 +42,7 @@ static int display_inject(struct test_provider*provider,ipcbus_view args){
 		for(size_t index=0;index<provider->output_count;index++)
 			if(provider->outputs[index]==(uint32_t)output)display=&data->displays[index];
 		if(!display||!owner)return -EACCES;
-		if(!display->eink)return -EOPNOTSUPP;
-		if(test_provider_string(args,"event","selectWaveform")){
-			int64_t value;
-			if(!test_provider_integer(args,"waveform",0,2,&value))return -EINVAL;
-			display->waveform=(uint32_t)value;
-		}else{
-			int64_t value;
-			if(!test_provider_integer(args,"profile",0,2,&value))return -EINVAL;
-			display->power_profile=(uint32_t)value;
-		}
-		return 1;
+		return -EOPNOTSUPP;
 	}
 	if(test_provider_string(args,"event","tick")){
 		for(size_t index=0;index<2;index++){
@@ -119,7 +109,6 @@ static void display_write(struct test_provider*provider,ipcbus_writer*writer){
 		test_provider_int(writer,"fullUpdates",display->full_updates);
 		test_provider_bool(writer,"fullRefreshDue",display->partials>=3);
 			ipcbus_write_key(writer,"waveforms");ipcbus_write_array_begin(writer);
-			if(display->eink){ipcbus_write_int(writer,0);ipcbus_write_int(writer,1);ipcbus_write_int(writer,2);}
 			ipcbus_write_array_end(writer);
 			test_provider_int(writer,"selectedWaveform",display->waveform);
 			test_provider_int(writer,"powerProfile",display->power_profile);

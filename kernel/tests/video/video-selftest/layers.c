@@ -602,6 +602,15 @@ void test_window_borders(void){
 		window_compositor_commit(compositor)==0,
 		"decorated windows initialize a kernel-owned frame around the client"
 	);
+	test.flushed=(area){{0,0},{0,0}};
+	{
+		bool full_refresh=window_compositor_commit_full(compositor)==0&&
+			test.flushed.s.x==0&&test.flushed.s.y==0&&
+			test.flushed.d.x==10&&test.flushed.d.y==10;
+		check(full_refresh,
+			"full compositor commit damages and flushes the complete output");
+		if(full_refresh)log_info("PASS: full compositor commit damages and flushes the complete output");
+	}
 	check(
 		window_get_info(first,&info)==0&&info.config.width==3&&
 		info.config.height==2&&info.config.border_width==1&&

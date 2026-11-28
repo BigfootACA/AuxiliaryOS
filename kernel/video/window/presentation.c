@@ -102,6 +102,19 @@ int window_compositor_commit(window_compositor*compositor){
 	return r;
 }
 
+int window_compositor_commit_full(window_compositor*compositor){
+	screen*output;
+	area full;
+	int r;
+	if(unlikely(!compositor||!compositor->display))return EINVAL;
+	if(!(output=display_get_screen(compositor->display)))return ENODEV;
+	full=(area){{0,0},{output->width,output->height}};
+	r=screen_mark_dirty(output,&full);
+	display_put_screen(output);
+	if(r)return r;
+	return window_compositor_commit(compositor);
+}
+
 int window_present(window*win,const area*dirty){
 	screen*scr=window_surface_screen(win);
 	area full;

@@ -93,16 +93,35 @@ void window_fake_fini(window_fake*fake){
 }
 
 void window_fake_events(window_fake*fake,const struct window_event*events,size_t count){
+	struct window_event*normalized;
+	if(count&&!(normalized=malloc(count*sizeof(*normalized))))return;
+	if(!count)normalized=NULL;
+	for(size_t index=0;index<count;index++){
+		normalized[index]=events[index];
+		if(normalized[index].type==WINDOW_EVENT_COMMIT_DONE&&
+			!normalized[index].serial)
+			normalized[index].serial=fake->pending_generation;
+		if(normalized[index].type==WINDOW_EVENT_COMMIT_DONE&&
+			!normalized[index].cookie)
+			normalized[index].cookie=fake->pending_cookie;
+		if(normalized[index].type==WINDOW_EVENT_COMMIT_DONE&&
+			!normalized[index].frame)
+			normalized[index].frame=fake->pending_frame;
+	}
 	for(size_t index=0;index<count;index++)
-		if(events[index].type==WINDOW_EVENT_COMMIT_DONE&&fake->pending_frame&&
-			(!events[index].frame||events[index].frame==fake->pending_frame))
+		if(normalized[index].type==WINDOW_EVENT_COMMIT_DONE&&fake->pending_frame&&
+			(!normalized[index].cookie||normalized[index].cookie==fake->pending_cookie)&&
+			(!normalized[index].serial||normalized[index].serial==fake->pending_generation)&&
+			(!normalized[index].frame||normalized[index].frame==fake->pending_frame))
 			fake->info.frame=fake->pending_frame,fake->pending_frame=0;
 	if(fake->listener){
-		gui_window_client_deliver(fake->listener,events,count);
+		gui_window_client_deliver(fake->listener,normalized,count);
+		free(normalized);
 		return;
 	}
 	for(size_t index=0;index<count&&fake->held_count<WINDOW_FAKE_HELD_EVENTS;index++)
-		fake->held[fake->held_count++]=events[index];
+		fake->held[fake->held_count++]=normalized[index];
+	free(normalized);
 }
 
 static void window_fake_put_int(ipcbus_writer*writer,const char*key,int64_t value){
@@ -180,6 +199,10 @@ static int window_fake_answer_caps(window_fake*fake,gui_window_answer*answer){
 			ipcbus_write_int(writer,fake->caps.safe_area.corner_radius[index]);
 		ipcbus_write_array_end(writer);
 	}
+	window_fake_put_int(writer,"waveformModes",fake->caps.waveform_modes);
+	window_fake_put_bool(writer,"temperatureSupported",fake->caps.temperature_supported);
+	if(fake->caps.temperature_supported)
+		window_fake_put_int(writer,"temperatureMillidegrees",fake->caps.temperature_millidegrees);
 	return gui_window_answer_finish(answer);
 }
 
@@ -385,15 +408,23 @@ static int window_fake_handle(window_fake*fake,const char*method,ipcbus_view arg
 	}
 	if(!strcmp(method,"Present")){
 		ipcbus_writer*writer=gui_window_answer_begin(answer);
+		int64_t cookie=0;
 		fake->presents++;
 		fake->last_present_full=window_fake_arg_bool(args,"full",&flag)&&flag;
-		if(fake->eink.enabled)fake->pending_frame=fake->presents;
+		if(fake->eink.enabled){
+			fake->pending_frame=fake->presents;
+			if(window_fake_arg_int(args,"cookie",&cookie)&&cookie>=0)
+				fake->pending_cookie=(uint64_t)cookie;
+			else fake->pending_cookie=0;
+			fake->pending_generation=++fake->eink.generation;
+		}
 		else fake->info.frame=fake->presents;
 		window_fake_put_int(writer,"frame",fake->presents);
+		if(fake->eink.enabled)window_fake_put_int(writer,"generation",fake->pending_generation);
 		return gui_window_answer_finish(answer);
 	}
 	if(!strcmp(method,"CancelPresent")){
-		fake->pending_frame=0;
+		fake->pending_frame=0,fake->pending_cookie=0,fake->pending_generation=0;
 		return 0;
 	}
 	if(!strcmp(method,"Move")){
@@ -446,7 +477,7 @@ static int window_fake_call(
 	}
 	if(fake->hook&&(r=fake->hook(fake,method,view,answer))!=WINDOW_FAKE_UNHANDLED)return r;
 	if(!strcmp(method,"SelectWaveform")||!strcmp(method,"SetPowerProfile")){
-		errno=EACCES;
+		errno=fake->output_owner?EOPNOTSUPP:EACCES;
 		return -1;
 	}
 	return window_fake_handle(fake,method,view,answer);

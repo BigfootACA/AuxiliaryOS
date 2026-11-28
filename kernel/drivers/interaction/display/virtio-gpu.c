@@ -386,10 +386,64 @@ static void vgpu_area_join(area*into,const area*extra){
 
 static int vgpu_host_present(virtio_gpu_output*output,const area*dirty){
 	int r;
+	if(output&&output->test_present)return output->test_present(output,dirty);
 	if((r=vgpu_transfer(output,dirty))!=0)return r;
 	if((r=vgpu_flush_resource(output,dirty))!=0)return r;
 	output->present_count++;
 	return 0;
+}
+
+bool vgpu_complete_batch(
+	virtio_gpu_output*output,const vgpu_present_batch*batch,int status
+){
+	display_commit commit;
+	if(!batch||!batch->commit_valid)return false;
+	commit=batch->commit;
+	if(!display_commit_take(output->dev,&commit))return false;
+	display_frame_done(output->dev,display_frame_now_ns(),status);
+	display_commit_complete(output->dev,&commit,status);
+	return true;
+}
+
+static void vgpu_present_drop_pending(virtio_gpu_output*output,int status){
+	vgpu_present_batch*batch,*next;
+	uintn_t flags;
+	if(!output)return;
+	flags=spinlock_lock_irqsave(&output->present_lock);
+	batch=output->present_head;
+	output->present_head=output->present_tail=NULL;
+	spinlock_unlock_irqrestore(&output->present_lock,flags);
+	while(batch){
+		next=batch->next;
+		vgpu_complete_batch(output,batch,status);
+		free(batch);
+		batch=next;
+	}
+}
+
+static bool vgpu_batch_same_commit(
+	const vgpu_present_batch*batch,const display_commit*commit,bool valid
+){
+	return batch&&batch->commit_valid==valid&&
+		(!valid||(
+			batch->commit.cookie==commit->cookie&&
+			batch->commit.generation==commit->generation
+		));
+}
+
+static int vgpu_present_worker_batch(
+	virtio_gpu_output*output,vgpu_present_batch*batch
+){
+	int r;
+	if(!output||!batch)return EINVAL;
+	if(__atomic_load_n(&output->present_stop,__ATOMIC_ACQUIRE)||
+		!output->gpu||!output->resource_ready){
+		vgpu_complete_batch(output,batch,ENODEV);
+		return ENODEV;
+	}
+	r=vgpu_host_present(output,&batch->dirty);
+	if(!vgpu_complete_batch(output,batch,r)&&!r)return EIO;
+	return r;
 }
 
 static int vgpu_present_worker(void*arg){
@@ -399,10 +453,10 @@ static int vgpu_present_worker(void*arg){
 	__atomic_store_n(&output->present_running,true,__ATOMIC_RELEASE);
 	log_debug("virtio-gpu present worker running");
 	while(!__atomic_load_n(&output->present_stop,__ATOMIC_ACQUIRE)){
-		area dirty;
+		vgpu_present_batch*batch;
 		uintn_t flags;
 		flags=spinlock_lock_irqsave(&output->present_lock);
-		while(!output->present_pending&&!__atomic_load_n(&output->present_stop,__ATOMIC_ACQUIRE)){
+		while(!output->present_head&&!__atomic_load_n(&output->present_stop,__ATOMIC_ACQUIRE)){
 			r=sched_handoff_wait(
 				&output->present_wait,&output->present_lock,&flags,1000
 			);
@@ -415,20 +469,20 @@ static int vgpu_present_worker(void*arg){
 			spinlock_unlock_irqrestore(&output->present_lock,flags);
 			break;
 		}
-		dirty=output->present_dirty;
-		output->present_pending=false;
+		batch=output->present_head;
+		output->present_head=batch->next;
+		if(!output->present_head)output->present_tail=NULL;
+		batch->next=NULL;
 		spinlock_unlock_irqrestore(&output->present_lock,flags);
 		if(timer_is_initialized()&&sched_is_enabled())
 			task_msleep(VGPU_PRESENT_PERIOD_MS);
-		if(__atomic_load_n(&output->present_stop,__ATOMIC_ACQUIRE))break;
-		flags=spinlock_lock_irqsave(&output->present_lock);
-		if(output->present_pending){
-			vgpu_area_join(&dirty,&output->present_dirty);
-			output->present_pending=false;
+		if(__atomic_load_n(&output->present_stop,__ATOMIC_ACQUIRE)){
+			vgpu_complete_batch(output,batch,ENODEV);
+			free(batch);
+			break;
 		}
-		spinlock_unlock_irqrestore(&output->present_lock,flags);
-		if(!output->gpu||!output->resource_ready)continue;
-		(void)vgpu_host_present(output,&dirty);
+		r=vgpu_present_worker_batch(output,batch);
+		free(batch);
 	}
 	__atomic_store_n(&output->present_running,false,__ATOMIC_RELEASE);
 	RET(0);
@@ -453,6 +507,8 @@ static void vgpu_capture(virtio_gpu_output*output){
 
 static int vgpu_display_flush(device*dev,const area*dirty){
 	virtio_gpu_output*output=dev?dev->data:NULL;
+	vgpu_present_batch*batch;
+	display_commit commit={0};
 	area clipped;
 	uintn_t flags;
 	bool async;
@@ -462,15 +518,53 @@ static int vgpu_display_flush(device*dev,const area*dirty){
 	clipped.d.y=MIN(clipped.d.y,output->mode.height);
 	if(unlikely(clipped.s.x>=clipped.d.x||clipped.s.y>=clipped.d.y))RET(ERANGE);
 	vgpu_capture(output);
-	async=output->present_worker&&__atomic_load_n(&output->present_running,__ATOMIC_ACQUIRE)&&sched_is_enabled();
+	async=output->test_worker||(
+		output->present_worker&&
+		__atomic_load_n(&output->present_running,__ATOMIC_ACQUIRE)&&sched_is_enabled()
+	);
 	if(!async)
 		return vgpu_host_present(output,&clipped);
+	if(unlikely(!(batch=malloc(sizeof(*batch)))))RET(ENOMEM);
+	batch->dirty=clipped,batch->next=NULL;
+	batch->commit_valid=display_commit_snapshot(dev,&commit);
+	if(batch->commit_valid)batch->commit=commit;
 	flags=spinlock_lock_irqsave(&output->present_lock);
-	if(output->present_pending)vgpu_area_join(&output->present_dirty,&clipped);
-	else output->present_dirty=clipped,output->present_pending=true;
+	if(output->present_tail&&vgpu_batch_same_commit(
+		output->present_tail,&commit,batch->commit_valid
+	)){
+		vgpu_area_join(&output->present_tail->dirty,&clipped);
+		spinlock_unlock_irqrestore(&output->present_lock,flags);
+		free(batch);
+		return 0;
+	}
+	if(output->present_tail)output->present_tail->next=batch;
+	else output->present_head=batch;
+	output->present_tail=batch;
 	(void)wait_queue_wake(&output->present_wait);
 	spinlock_unlock_irqrestore(&output->present_lock,flags);
 	RET(0);
+}
+
+int vgpu_test_flush_worker(virtio_gpu_output*output,const area*dirty){
+	vgpu_present_batch*batch;
+	uintn_t flags;
+	int r;
+	if(!output||!output->dev||!dirty)return EINVAL;
+	output->test_worker=true;
+	r=vgpu_display_flush(output->dev,dirty);
+	output->test_worker=false;
+	if(r)return r;
+	flags=spinlock_lock_irqsave(&output->present_lock);
+	batch=output->present_head;
+	if(batch){
+		output->present_head=batch->next;
+		if(!output->present_head)output->present_tail=NULL;
+	}
+	spinlock_unlock_irqrestore(&output->present_lock,flags);
+	if(!batch)return EIO;
+	r=vgpu_present_worker_batch(output,batch);
+	free(batch);
+	return r;
 }
 
 static bool vgpu_mode_equal(const display_mode*a,const display_mode*b){
@@ -581,6 +675,7 @@ void vgpu_present_stop(virtio_gpu_output*output){
 		r=task_join(output->present_worker,NULL);
 	}while(r==EINTR);
 	output->present_worker=NULL;
+	vgpu_present_drop_pending(output,ENODEV);
 }
 
 void vgpu_present_quiesce(virtio_gpu_output*output){
@@ -599,7 +694,7 @@ int vgpu_present_start(virtio_gpu_output*output){
 	if(!output)return EINVAL;
 	if(output->present_worker)return 0;
 	output->present_stop=false;
-	output->present_pending=false;
+	output->present_head=output->present_tail=NULL;
 	output->present_worker=task_create_kernel_ex(
 		"virtio-gpu-present",vgpu_present_worker,output,TASK_PRIORITY_DEFAULT,false
 	);

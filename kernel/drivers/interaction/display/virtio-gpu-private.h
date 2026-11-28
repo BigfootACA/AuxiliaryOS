@@ -20,6 +20,16 @@
 
 typedef struct virtio_gpu_device virtio_gpu_device;
 typedef struct virtio_gpu_output virtio_gpu_output;
+typedef struct vgpu_present_batch vgpu_present_batch;
+#define VGPU_PRESENT_WORKER_TEST 1
+typedef int(*vgpu_test_present_hook)(virtio_gpu_output*output,const area*dirty);
+
+struct vgpu_present_batch{
+	area dirty;
+	display_commit commit;
+	vgpu_present_batch*next;
+	bool commit_valid;
+};
 
 struct virtio_gpu_device{
 	virtio_device*vdev;
@@ -72,11 +82,13 @@ struct virtio_gpu_output{
 	bool scanout_enabled;
 	spinlock present_lock;
 	wait_queue present_wait;
-	area present_dirty;
-	bool present_pending;
+	vgpu_present_batch*present_head;
+	vgpu_present_batch*present_tail;
 	bool present_running;
 	bool present_stop;
 	task*present_worker;
+	vgpu_test_present_hook test_present;
+	bool test_worker;
 };
 
 extern bool vgpu_control_irq(virtio_queue*vq);
@@ -91,6 +103,11 @@ extern void vgpu_output_destroy(virtio_gpu_output*output);
 extern int vgpu_present_start(virtio_gpu_output*output);
 extern void vgpu_present_stop(virtio_gpu_output*output);
 extern void vgpu_present_quiesce(virtio_gpu_output*output);
+/* Complete one queued batch with its captured provider token. */
+extern bool vgpu_complete_batch(
+	virtio_gpu_output*output,const vgpu_present_batch*batch,int status
+);
+extern int vgpu_test_flush_worker(virtio_gpu_output*output,const area*dirty);
 extern void vgpu_present_resume(virtio_gpu_output*output);
 extern int vgpu_read_edid(virtio_gpu_output*output);
 extern void vgpu_config_changed(virtio_device*vdev);

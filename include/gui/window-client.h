@@ -136,6 +136,7 @@ struct gui_window_caps{
 	uint32_t update_ms;
 	uint32_t partial_limit;
 	uint32_t waveform_modes;
+	bool temperature_supported;
 	int32_t temperature_millidegrees;
 };
 

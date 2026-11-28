@@ -48,6 +48,7 @@ static void named_check(bool condition,const char*message){
 	check(condition,message);
 	if(condition)printf("PASS: %s\n",message);
 }
+#define check_named named_check
 
 /* An argument of the last call the hook saw. */
 static int64_t arg_int(const char*key){
@@ -515,6 +516,28 @@ static void test_eink_present_lifecycle(gui_window_client*client){
 		check(gui_window_client_call_writer(client,"SetPowerProfile",&args,NULL)<0&&errno==EACCES,
 			"ordinary window clients cannot set output power policy");
 	}
+	test.output.output_owner=true;
+	{
+		ipcbus_writer args;
+		ipcbus_writer_init(&args,NULL,0);
+		ipcbus_write_map_begin(&args);
+		ipcbus_write_key(&args,"client");ipcbus_write_int(&args,client->id);
+		ipcbus_write_key(&args,"waveform");ipcbus_write_int(&args,1);
+		errno=0;
+		check_named(gui_window_client_call_writer(client,"SelectWaveform",&args,NULL)<0&&errno==EOPNOTSUPP,
+			"the output owner is told waveform control is unsupported");
+	}
+	{
+		ipcbus_writer args;
+		ipcbus_writer_init(&args,NULL,0);
+		ipcbus_write_map_begin(&args);
+		ipcbus_write_key(&args,"client");ipcbus_write_int(&args,client->id);
+		ipcbus_write_key(&args,"profile");ipcbus_write_int(&args,1);
+		errno=0;
+		check_named(gui_window_client_call_writer(client,"SetPowerProfile",&args,NULL)<0&&errno==EOPNOTSUPP,
+			"the output owner is told power control is unsupported");
+	}
+	test.output.output_owner=false;
 	for(unsigned update=0;update<3;update++){
 		check(gui_window_client_damage(client,&damage,100+update)==0,
 			"E-ink damage is accepted before a partial present");
@@ -537,7 +560,7 @@ static void test_eink_present_lifecycle(gui_window_client*client){
 			!client->eink_output->state.pending&&!client->eink_damage_valid,
 			"controller completion commits each partial update");
 	}
-	check(gui_window_client_damage(client,&damage,400)==0&&
+	check_named(gui_window_client_damage(client,&damage,400)==0&&
 		sleep(2)==0&&
 		gui_window_client_present(client,false,401,&frame)<0&&errno==EINPROGRESS&&
 		test.output.last_present_full&&client->eink_output->state.pending,
@@ -546,7 +569,7 @@ static void test_eink_present_lifecycle(gui_window_client*client){
 	window_fake_events(&test.output,&(struct window_event){
 		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_COMMIT_DONE,.frame=frame,
 	},1);
-	check(gui_window_client_next_event(client,&event)==1&&
+	check_named(gui_window_client_next_event(client,&event)==1&&
 		client->eink_output->state.partial_updates==0&&client->eink_output->state.full_updates==1,
 		"a completed full refresh clears the output ghosting budget");
 	gui_window_client_eink_retire(client);
@@ -968,8 +991,10 @@ static void test_activity_input_epoch(gui_window_client*client){
 	printf("PASS: accessibility action cookie remains a correlation cookie across activity epochs\n");
 	client->activity=0;
 	client->activity_revision=0;
+}
+
 static void test_present_completion_boundary(gui_window_client*client){
-	uint64_t frame=0;
+	uint64_t frame=0,stale_frame;
 	int result;
 #ifdef WINDOW_FEATURE_EINK
 	struct window_event event;
@@ -986,11 +1011,38 @@ static void test_present_completion_boundary(gui_window_client*client){
 #ifdef WINDOW_FEATURE_EINK
 	check(client->eink_output->state.pending,
 		"the production Present path records an in-flight request");
+	stale_frame=frame;
+	gui_window_client_eink_cancel(client);
+	check_named(gui_window_client_damage(client,&(gui_rect){1,1,1,1},701)==0&&
+		sleep(2)==0&&gui_window_client_present(client,false,701,&frame)<0&&
+		errno==EINPROGRESS&&client->eink_output->state.pending,
+		"replacement Present B is pending after explicit cancellation of A");
 	window_fake_events(&test.output,&(struct window_event){
 		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_COMMIT_DONE,
-		.cookie=700,.frame=frame,
+		.cookie=700,.frame=stale_frame,
 	},1);
-	check(gui_window_client_next_event(client,&event)==1&&
+	check_named(gui_window_client_next_event(client,&event)==1&&event.cookie==700&&
+		client->eink_output->state.pending&&
+		client->eink_output->state.pending_cookie==701,
+		"stale provider completion A cannot complete replacement Present B");
+#ifdef GUI_EINK_PROVIDER_GENERATION
+	window_fake_events(&test.output,&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_COMMIT_DONE,
+		.cookie=701,.serial=client->eink_output->state.pending_generation-1,
+		.frame=frame,
+	},1);
+	check_named(gui_window_client_next_event(client,&event)==1&&
+		client->eink_output->state.pending,
+		"a matching cookie with a stale provider generation cannot complete Present B");
+#else
+	check_named(false,
+		"a matching cookie with a stale provider generation cannot complete Present B");
+#endif
+	window_fake_events(&test.output,&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_COMMIT_DONE,
+		.cookie=701,.frame=frame,
+	},1);
+	check_named(gui_window_client_next_event(client,&event)==1&&
 		event.type==WINDOW_EVENT_COMMIT_DONE&&
 		!client->eink_output->state.pending,
 		"provider completion retires the pending Present");
@@ -1027,14 +1079,18 @@ static void test_output_wide_overlap(gui_window_client*client){
 		gui_window_client_set_eink(&peer,true)==0,
 		"both windows bind the legacy policy fixture");
 #endif
-	check(gui_window_client_damage(client,&damage,710)==0,
+	check_named(gui_window_client_damage(client,&damage,710)==0,
 		"the first output window queues damage");
 	errno=0;
-	check(gui_window_client_present(client,false,711,&frame)<0&&errno==EINPROGRESS,
+	check_named(gui_window_client_present(client,false,711,&frame)<0&&errno==EINPROGRESS,
 		"the first output window has an in-flight Present");
 	errno=0;
 	check(gui_window_client_damage(&peer,&damage,712)<0&&errno==EBUSY,
 		"a second window cannot overlap the output Present");
+	errno=0;
+	check_named(gui_window_client_damage(client,&damage,713)<0&&errno==EBUSY&&
+		client->eink_output->state.pending&&!strcmp(test.output.last_method,"Present"),
+		"damage during an in-flight Present preserves the sent request");
 #ifdef WINDOW_FEATURE_EINK
 	window_fake_events(&test.output,&(struct window_event){
 		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_COMMIT_DONE,

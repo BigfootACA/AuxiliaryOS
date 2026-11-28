@@ -63,9 +63,13 @@ int provider_display_test(int argc,char**argv){
 	ipcbus_result_release(test.bus,&reply);
 	memset(&reply,0,sizeof(reply));
 	status=display_action(&test,"selectWaveform",22,1,true,&reply);
-	eink=ipcbus_view_at(ipcbus_view_get(reply.value,"displays"),1);
-	provider_test_expect(&test,status==0&&provider_test_int(eink,"selectedWaveform",1),
-		"the output owner selects a supported waveform");
+	provider_test_expect(&test,status==-EOPNOTSUPP,
+		"the output owner is told waveform control is unsupported");
+	ipcbus_result_release(test.bus,&reply);
+	memset(&reply,0,sizeof(reply));
+	status=display_action(&test,"setPowerProfile",22,1,true,&reply);
+	provider_test_expect(&test,status==-EOPNOTSUPP,
+		"the output owner is told power control is unsupported");
 	ipcbus_result_release(test.bus,&reply);
 	memset(&reply,0,sizeof(reply));
 	status=display_request(&test,"present",1000,11,1,false,&reply);

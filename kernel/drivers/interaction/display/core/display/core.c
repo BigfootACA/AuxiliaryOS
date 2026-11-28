@@ -227,6 +227,112 @@ void display_notify(device*dev,uint32_t event){
 	}
 }
 
+int display_commit_begin(device*dev,uint64_t cookie,uint64_t generation){
+	display_device*display=display_from_device(dev);
+	uintn_t flags;
+	if(!display||!generation)return EINVAL;
+	flags=spinlock_lock_irqsave(&display->commit_lock);
+	if(display->commit.valid){
+		spinlock_unlock_irqrestore(&display->commit_lock,flags);
+		return EBUSY;
+	}
+	display->commit=(display_commit){.cookie=cookie,.generation=generation,.valid=true};
+	spinlock_unlock_irqrestore(&display->commit_lock,flags);
+	return 0;
+}
+
+bool display_commit_defer(device*dev){
+	display_device*display=display_from_device(dev);
+	uintn_t flags;
+	bool deferred=false;
+	if(!display)return false;
+	flags=spinlock_lock_irqsave(&display->commit_lock);
+	if(display->commit.valid)display->commit.deferred=true,deferred=true;
+	spinlock_unlock_irqrestore(&display->commit_lock,flags);
+	return deferred;
+}
+
+bool display_commit_snapshot(device*dev,display_commit*commit){
+	display_device*display=display_from_device(dev);
+	uintn_t flags;
+	bool snapped=false;
+	if(!display||!commit)return false;
+	flags=spinlock_lock_irqsave(&display->commit_lock);
+	if(display->commit.valid){
+		*commit=display->commit;
+		display->commit.deferred=true;
+		snapped=true;
+	}
+	spinlock_unlock_irqrestore(&display->commit_lock,flags);
+	return snapped;
+}
+
+bool display_commit_is_deferred(device*dev){
+	display_device*display=display_from_device(dev);
+	uintn_t flags;
+	bool deferred=false;
+	if(!display)return false;
+	flags=spinlock_lock_irqsave(&display->commit_lock);
+	deferred=display->commit.valid&&display->commit.deferred;
+	spinlock_unlock_irqrestore(&display->commit_lock,flags);
+	return deferred;
+}
+
+bool display_commit_take(device*dev,display_commit*commit){
+	display_device*display=display_from_device(dev);
+	uintn_t flags;
+	bool taken=false;
+	if(!display||!commit)return false;
+	flags=spinlock_lock_irqsave(&display->commit_lock);
+	/* Completion must always identify the batch that it is retiring. */
+	if(display->commit.valid&&commit->valid&&(
+		display->commit.cookie==commit->cookie&&
+		display->commit.generation==commit->generation)){
+		*commit=display->commit;
+		display->commit.valid=false;
+		taken=true;
+	}
+	spinlock_unlock_irqrestore(&display->commit_lock,flags);
+	return taken;
+}
+
+bool display_commit_cancel(device*dev,uint64_t cookie,uint64_t generation){
+	display_device*display=display_from_device(dev);
+	uintn_t flags;
+	bool canceled=false;
+	if(!display)return false;
+	flags=spinlock_lock_irqsave(&display->commit_lock);
+	if(display->commit.valid&&display->commit.cookie==cookie&&
+		display->commit.generation==generation){
+		display->commit.valid=false;
+		canceled=true;
+	}
+	spinlock_unlock_irqrestore(&display->commit_lock,flags);
+	return canceled;
+}
+
+void display_commit_complete(device*dev,const display_commit*commit,int status){
+	display_client*client,*next;
+	uintn_t flags;
+	if(!dev||!commit||!commit->valid)return;
+	flags=spinlock_lock_irqsave(&display_client_lock);
+	client=display_clients;
+	if(client)client->active++;
+	spinlock_unlock_irqrestore(&display_client_lock,flags);
+	while(client){
+		flags=spinlock_lock_irqsave(&display_client_lock);
+		next=client->next;
+		if(next)next->active++;
+		spinlock_unlock_irqrestore(&display_client_lock,flags);
+		if(client->commit_done)
+			client->commit_done(dev,commit->cookie,commit->generation,status);
+		flags=spinlock_lock_irqsave(&display_client_lock);
+		client->active--;
+		spinlock_unlock_irqrestore(&display_client_lock,flags);
+		client=next;
+	}
+}
+
 static void display_clients_work(work_struct*work){
 	display_device*display=container_of(work,display_device,client_work);
 	display_client_pending*item;
@@ -350,8 +456,21 @@ static void display_clients_notify(display_device*display){
 
 static void display_screen_flushed(screen*scr,int result){
 	display_device*display;
+	display_commit commit={0};
 	if(unlikely(!scr))return;
 	if(!(display=display_from_device(scr->owner)))return;
+	if(!result&&display_commit_is_deferred(display->dev)){
+		display_clients_schedule(display);
+		return;
+	}
+	/* Synchronous providers have no batch object; snapshot their exact token
+	 * before taking it so a stale completion can never consume a later Present. */
+	if(display_commit_snapshot(display->dev,&commit)&&
+		display_commit_take(display->dev,&commit)){
+		display_commit_complete(display->dev,&commit,result);
+		display_clients_schedule(display);
+		return;
+	}
 	if(result){
 		display_frame_done(display->dev,display_frame_now_ns(),result<0?-result:result);
 		return;
@@ -1761,6 +1880,7 @@ static int display_device_init_common(
 	display->screen.release=display_screen_release;
 	atomic_init(&display->screen_references);
 	spinlock_init(&display->layer_lock);
+	spinlock_init(&display->commit_lock);
 	mutex_init(&display->overlay_lock,"display-overlay");
 	display->dev=dev,display->modes=modes,display->mode_count=mode_count;
 	display->current_mode=current_mode,display->registered=true;

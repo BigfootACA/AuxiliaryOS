@@ -4643,6 +4643,11 @@ void wm_state_note_output_event(
 	}
 	state->output_events|=bit;
 	state->output_event_serial++;
+	if(bit==WM_OUTPUT_COMMIT_DONE&&state->resize_preview_pending_present){
+		state->resize_preview_retry_ms=0;
+		state->resize_preview_retry_backoff_ms=0;
+		(void)wm_resize_preview_retry(state);
+	}
 }
 
 static void wm_output_event(
@@ -5280,6 +5285,12 @@ int wm_state_poll_timeout(const wm_state*state,int timeout_ms){
 		int output_due=state->output_check_ms>now?(int)(state->output_check_ms-now):0;
 		if(limit<0||output_due<limit)limit=output_due;
 	}
+	if(state->resize_preview_pending_present){
+		uint64_t now=wm_now_ms();
+		int retry_due=state->resize_preview_retry_ms>now?
+			(int)(state->resize_preview_retry_ms-now):0;
+		if(limit<0||retry_due<limit)limit=retry_due;
+	}
 	return limit;
 }
 
@@ -5381,6 +5392,8 @@ int wm_state_step(wm_state*state,int timeout_ms){
 	if(state->cursor_window)(void)aux_lv_window_dispatch(state->cursor_window);
 	if(state->resize_preview_window)
 		(void)aux_lv_window_dispatch(state->resize_preview_window);
+	if(state->resize_preview_pending_present&&wm_resize_preview_retry(state)<0&&errno!=EAGAIN)
+		return -1;
 	for(size_t index=0;index<state->frame_count;index++){
 		/* Callbacks may replace frames; acquire the live pointer afterwards. */
 		if(state->bus>=0&&ipcbus_poll(state->bus,0)<0&&errno!=EINTR)return -1;

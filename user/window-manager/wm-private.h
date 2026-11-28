@@ -24,6 +24,7 @@
 #define WM_BUS_PATH_MAX 256U
 /* How long an operation waits for the output event that retires its EBUSY. */
 #define WM_OUTPUT_EVENT_TIMEOUT_MS 2000U
+#define WM_RESIZE_PREVIEW_RETRY_API 1
 
 #define WM_RESTORE_RESULT_RESTORED  1U
 #define WM_RESTORE_RESULT_MINIMIZED 2U
@@ -378,6 +379,12 @@ struct wm_state{
 	wm_frame_geometry resize_preview_geometry;
 	uint32_t resize_preview_border_width;
 	bool resize_preview_visible;
+	bool resize_preview_pending_present;
+	bool resize_preview_pending_hide;
+	uint64_t resize_preview_retry_ms;
+	uint32_t resize_preview_retry_backoff_ms;
+	wm_frame_geometry resize_preview_pending_geometry;
+	uint32_t resize_preview_pending_border_width;
 	wm_frame**frames;
 	size_t frame_count;
 	size_t frame_capacity;
@@ -504,6 +511,8 @@ extern int wm_state_wait_busy(wm_state*state,int(*operation)(wm_state*));
 extern int wm_claim_output(wm_state*state);
 extern int wm_refresh_output(wm_state*state);
 extern int wm_state_poll_timeout(const wm_state*state,int timeout_ms);
+/* Retry an E-ink preview after the output's provider completion event. */
+extern int wm_resize_preview_retry(wm_state*state);
 extern int wm_state_reload_prefs(wm_state*state);
 extern void wm_state_note_activity(
 	wm_state*state,const struct window_event*event
@@ -599,6 +608,7 @@ extern void wm_resize_preview_close(wm_state*state);
 extern int wm_resize_preview_show(
 	wm_state*state,const wm_frame*frame,const wm_frame_geometry*geometry
 );
+extern bool wm_resize_preview_present_deferred(int error);
 extern void wm_resize_preview_hide(wm_state*state);
 extern int wm_handle_global_input(wm_state*state,const struct window_event*event);
 extern int wm_handle_gesture(wm_state*state,const struct window_event*event);

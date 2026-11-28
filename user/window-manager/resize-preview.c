@@ -4,6 +4,16 @@
 #include<errno.h>
 #include<limits.h>
 #include<string.h>
+#include<time.h>
+
+#define WM_RESIZE_PREVIEW_RETRY_MIN_MS 8U
+#define WM_RESIZE_PREVIEW_RETRY_MAX_MS 256U
+
+static uint64_t wm_preview_now_ms(void){
+	struct timespec now;
+	if(clock_gettime(CLOCK_MONOTONIC,&now)<0)return 0;
+	return (uint64_t)now.tv_sec*1000U+(uint64_t)(now.tv_nsec/1000000L);
+}
 
 typedef struct wm_preview_rect{
 	int64_t left;
@@ -11,6 +21,10 @@ typedef struct wm_preview_rect{
 	int64_t right;
 	int64_t bottom;
 }wm_preview_rect;
+
+bool wm_resize_preview_present_deferred(int error){
+	return error==EINPROGRESS||error==EAGAIN||error==EBUSY;
+}
 
 static int64_t wm_preview_add(int64_t value,uint64_t amount){
 	if(amount>(uint64_t)INT64_MAX)return INT64_MAX;
@@ -157,9 +171,41 @@ static int wm_preview_present(
 		dirty.bottom=MAX(dirty.bottom,old_rect->bottom);
 	}
 	if(!wm_preview_clip_rect(state,&dirty,&clipped))return 0;
-	if(gui_window_client_damage(client,&clipped,++state->cookie)<0||
-		gui_window_client_present(client,false,++state->cookie,&frame)<0)
-		return -1;
+	if(gui_window_client_damage(client,&clipped,++state->cookie)<0){
+		if(!wm_resize_preview_present_deferred(errno))return -1;
+		state->resize_preview_pending_present=true;
+		if(errno==EBUSY||errno==EAGAIN){
+			uint32_t backoff=state->resize_preview_retry_backoff_ms;
+			if(!backoff)backoff=WM_RESIZE_PREVIEW_RETRY_MIN_MS;
+			state->resize_preview_retry_ms=wm_preview_now_ms()+backoff;
+			if(backoff<WM_RESIZE_PREVIEW_RETRY_MAX_MS){
+				backoff*=2U;
+				if(backoff>WM_RESIZE_PREVIEW_RETRY_MAX_MS)
+					backoff=WM_RESIZE_PREVIEW_RETRY_MAX_MS;
+			}
+			state->resize_preview_retry_backoff_ms=backoff;
+		}
+		return 0;
+	}
+	if(gui_window_client_present(client,false,++state->cookie,&frame)<0){
+		if(!wm_resize_preview_present_deferred(errno))return -1;
+		state->resize_preview_pending_present=errno==EAGAIN||errno==EBUSY;
+		if(state->resize_preview_pending_present){
+			uint32_t backoff=state->resize_preview_retry_backoff_ms;
+			if(!backoff)backoff=WM_RESIZE_PREVIEW_RETRY_MIN_MS;
+			state->resize_preview_retry_ms=wm_preview_now_ms()+backoff;
+			if(backoff<WM_RESIZE_PREVIEW_RETRY_MAX_MS){
+				backoff*=2U;
+				if(backoff>WM_RESIZE_PREVIEW_RETRY_MAX_MS)
+					backoff=WM_RESIZE_PREVIEW_RETRY_MAX_MS;
+			}
+			state->resize_preview_retry_backoff_ms=backoff;
+		}
+		return 0;
+	}
+	state->resize_preview_pending_present=false;
+	state->resize_preview_retry_ms=0;
+	state->resize_preview_retry_backoff_ms=0;
 	return 0;
 }
 
@@ -212,12 +258,79 @@ int wm_resize_preview_open(wm_state*state){
 	return 0;
 }
 
+static int wm_resize_preview_retry_show(wm_state*state){
+	wm_preview_rect old_rect,new_rect;
+	uint32_t*pixels;
+	size_t stride;
+	gui_window_client*client;
+	bool have_old=state->resize_preview_visible;
+	if(wm_preview_rect_from_geometry(
+		&state->resize_preview_pending_geometry,
+		state->resize_preview_pending_border_width,&new_rect
+	)<0)return -1;
+	if(have_old&&wm_preview_rect_from_geometry(
+		&state->resize_preview_geometry,
+		state->resize_preview_border_width,&old_rect
+	)<0)return -1;
+	if(wm_preview_pixels(state,&pixels,&stride)<0)return -1;
+	if(have_old)wm_preview_draw_rect(state,pixels,stride,&old_rect,0);
+	wm_preview_draw_rect(state,pixels,stride,&new_rect,WM_BORDER_FOCUSED_ARGB);
+	if(wm_preview_present(state,have_old?&old_rect:NULL,&new_rect)<0)return -1;
+	if(state->resize_preview_pending_present)return 0;
+	client=aux_lv_window_client(state->resize_preview_window);
+	if(!have_old){
+		if(gui_window_client_restack(
+			client,WINDOW_RESTACK_RAISE,++state->cookie
+		)<0||gui_window_client_set_visible(
+			client,true,++state->cookie
+		)<0)return -1;
+	}
+	state->resize_preview_geometry=state->resize_preview_pending_geometry;
+	state->resize_preview_border_width=state->resize_preview_pending_border_width;
+	state->resize_preview_visible=true;
+	state->resize_preview_pending_hide=false;
+	return 0;
+}
+
+int wm_resize_preview_retry(wm_state*state){
+	wm_preview_rect rect;
+	uint32_t*pixels;
+	size_t stride;
+	gui_window_client*client;
+	if(!state||!state->resize_preview_window||
+		!state->resize_preview_pending_present)return 0;
+	if(state->resize_preview_retry_ms&&
+		wm_preview_now_ms()<state->resize_preview_retry_ms)return 0;
+	if(state->resize_preview_pending_hide){
+		if(wm_preview_rect_from_geometry(
+			&state->resize_preview_geometry,
+			state->resize_preview_border_width,&rect
+		)<0)return -1;
+		if(wm_preview_pixels(state,&pixels,&stride)<0)return -1;
+		wm_preview_draw_rect(state,pixels,stride,&rect,0);
+		if(wm_preview_present(state,NULL,&rect)<0)return -1;
+		if(state->resize_preview_pending_present)return 0;
+		client=aux_lv_window_client(state->resize_preview_window);
+		if(gui_window_client_set_visible(client,false,++state->cookie)<0)return -1;
+		state->resize_preview_visible=false;
+		state->resize_preview_pending_hide=false;
+		state->resize_preview_retry_ms=0;
+		state->resize_preview_retry_backoff_ms=0;
+		return 0;
+	}
+	return wm_resize_preview_retry_show(state);
+}
+
 void wm_resize_preview_close(wm_state*state){
 	if(!state||!state->resize_preview_window)return;
 	aux_lv_window_destroy(state->resize_preview_window);
 	state->resize_preview_window=NULL;
 	state->resize_preview_id=0;
 	state->resize_preview_visible=false;
+	state->resize_preview_pending_present=false;
+	state->resize_preview_pending_hide=false;
+	state->resize_preview_retry_ms=0;
+	state->resize_preview_retry_backoff_ms=0;
 }
 
 int wm_resize_preview_show(
@@ -230,6 +343,11 @@ int wm_resize_preview_show(
 	bool have_old;
 	if(!state||!frame||!geometry){errno=EINVAL;return -1;}
 	if(!state->resize_preview_window)return 0;
+	state->resize_preview_pending_hide=false;
+	state->resize_preview_pending_geometry=*geometry;
+	state->resize_preview_pending_border_width=frame->client_border_width;
+	if(state->resize_preview_pending_present)
+		return wm_resize_preview_retry(state);
 	if(wm_preview_rect_from_geometry(
 		geometry,frame->client_border_width,&new_rect
 	)<0)return -1;
@@ -239,7 +357,8 @@ int wm_resize_preview_show(
 			&state->resize_preview_geometry,
 			state->resize_preview_border_width,&old_rect
 		)<0)return -1;
-		if(wm_preview_rect_equal(&old_rect,&new_rect))return 0;
+		if(!state->resize_preview_pending_present&&
+			wm_preview_rect_equal(&old_rect,&new_rect))return 0;
 	}
 	if(wm_preview_pixels(state,&pixels,&stride)<0)return -1;
 	if(have_old)wm_preview_draw_rect(state,pixels,stride,&old_rect,0);
@@ -247,6 +366,7 @@ int wm_resize_preview_show(
 		state,pixels,stride,&new_rect,WM_BORDER_FOCUSED_ARGB
 	);
 	if(wm_preview_present(state,have_old?&old_rect:NULL,&new_rect)<0)return -1;
+	if(state->resize_preview_pending_present)return 0;
 	client=aux_lv_window_client(state->resize_preview_window);
 	if(!have_old){
 		if(gui_window_client_restack(
@@ -262,14 +382,12 @@ int wm_resize_preview_show(
 }
 
 void wm_resize_preview_hide(wm_state*state){
-	gui_window_client*client;
 	wm_preview_rect rect;
 	uint32_t*pixels;
 	size_t stride;
 	if(!state||!state->resize_preview_window||
 		!state->resize_preview_visible)return;
-	client=aux_lv_window_client(state->resize_preview_window);
-	(void)gui_window_client_set_visible(client,false,++state->cookie);
+	state->resize_preview_pending_hide=true;
 	if(wm_preview_rect_from_geometry(
 		&state->resize_preview_geometry,
 		state->resize_preview_border_width,&rect
@@ -277,5 +395,10 @@ void wm_resize_preview_hide(wm_state*state){
 		wm_preview_draw_rect(state,pixels,stride,&rect,0);
 		(void)wm_preview_present(state,NULL,&rect);
 	}
-	state->resize_preview_visible=false;
+	if(!state->resize_preview_pending_present){
+		gui_window_client*client=aux_lv_window_client(state->resize_preview_window);
+		(void)gui_window_client_set_visible(client,false,++state->cookie);
+		state->resize_preview_visible=false;
+		state->resize_preview_pending_hide=false;
+	}
 }

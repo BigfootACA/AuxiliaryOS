@@ -353,8 +353,10 @@ int window_method_caps(window_request*request){
 	window_reply_uint(request,"refreshHz",windowdev->eink_refresh_hz);
 	window_reply_uint(request,"updateMs",windowdev->eink_update_ms);
 	window_reply_uint(request,"partialLimit",windowdev->eink_partial_limit);
-	window_reply_uint(request,"waveformModes",windowdev->eink_capable?3:0);
-	window_reply_int(request,"temperatureMillidegrees",windowdev->eink_temperature_millidegrees);
+	window_reply_uint(request,"waveformModes",0);
+	window_reply_bool(request,"temperatureSupported",windowdev->eink_temperature_supported);
+	if(windowdev->eink_temperature_supported)
+		window_reply_int(request,"temperatureMillidegrees",windowdev->eink_temperature_millidegrees);
 	return 0;
 }
 
@@ -759,6 +761,7 @@ int window_method_present(window_request*request){
 	window_client*client=request->client;
 	window_info info;
 	uint64_t cookie=window_request_cookie(request);
+	uint64_t generation=0;
 	uint64_t predicted_frame=0;
 	bool full=false;
 	bool eink_reserved=false;
@@ -772,8 +775,12 @@ int window_method_present(window_request*request){
 		if((r=window_client_window_info_retry(client->win,&info))!=0)return r;
 		predicted_frame=info.frame+1;
 		if((r=window_eink_present_begin(request->device,&full,cookie,client->bus,
-			client->id,predicted_frame))!=0)return r;
-		window_eink_present_submitted(request->device,predicted_frame);
+			client->id,predicted_frame,&generation))!=0)return r;
+		if((r=display_commit_begin(request->device->display,cookie,generation))!=0){
+			window_eink_present_abort(request->device,cookie,generation);
+			return r;
+		}
+		window_eink_present_submitted(request->device,cookie,generation,predicted_frame);
 	}
 	window_client_staging_settled(client);
 	if(full){
@@ -783,7 +790,10 @@ int window_method_present(window_request*request){
 		r=window_client_upload(client,&dirty);
 		/* Composed only now that the buffer holds the client's frame. */
 		if(!r&&client->activity)r=window_set_content_pending(client->win,false);
-		if(!r)r=window_present(client->win,&dirty);
+		if(!r){
+			if(eink_reserved)r=window_compositor_commit_full(client->device->compositor);
+			else r=window_present(client->win,&dirty);
+		}
 	}else{
 		/*
 		 * Present this window into the one scanout. window_compositor_commit
@@ -798,10 +808,13 @@ int window_method_present(window_request*request){
 	if(r||(r=window_client_window_info_retry(client->win,&info))!=0)goto fail_eink;
 	window_client_queue_event(client,WINDOW_EVENT_FRAME,0,cookie,info.frame);
 	window_reply_uint(request,"frame",info.frame);
-	if(eink_reserved)window_eink_present_submitted(request->device,info.frame);
+	if(eink_reserved)window_reply_uint(request,"generation",generation);
+	if(eink_reserved)
+		window_eink_present_submitted(request->device,cookie,generation,info.frame);
 	return 0;
 	fail_eink:
-	if(eink_reserved)window_eink_present_abort(request->device);
+	if(eink_reserved)
+		window_eink_present_abort(request->device,cookie,generation);
 	return r;
 }
 
@@ -816,6 +829,8 @@ int window_method_cancel_present(window_request*request){
 		mutex_unlock(&windowdev->eink_lock);
 		return ENOENT;
 	}
+	display_commit_cancel(windowdev->display,windowdev->eink_pending_cookie,
+		windowdev->eink_pending_generation);
 	windowdev->eink_pending=false;
 	windowdev->eink_pending_full=false;
 	windowdev->eink_pending_frame=0;

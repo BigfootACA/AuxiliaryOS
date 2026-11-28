@@ -76,7 +76,10 @@ struct window_fake{
 	bool last_damage_full;
 	bool last_present_full;
 	gui_eink_output eink;
+	bool output_owner;
 	uint64_t pending_frame;
+	uint64_t pending_cookie;
+	uint64_t pending_generation;
 	char last_method[32];
 	/* fail_method fails fail_count times (or once when zero); the next map can fail with ENOMEM. */
 	const char*fail_method;

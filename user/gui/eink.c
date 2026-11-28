@@ -115,6 +115,7 @@ int gui_eink_complete(
 	if(now_ms<state->last_complete_ms){errno=ESTALE;return -1;}
 	state->completed=state->submitted;
 	state->pending_cookie=0;
+	state->pending_generation=0;
 	state->last_complete_ms=now_ms;
 	state->pending=false;
 	if(state->pending_full)state->partial_updates=0,state->full_updates++;
@@ -132,6 +133,7 @@ int gui_eink_complete_event(
 	state->pending_full=state->pending_full||full;
 	state->completed=state->submitted;
 	state->pending_cookie=0;
+	state->pending_generation=0;
 	state->last_complete_ms=now_ms;
 	state->pending=false;
 	if(state->pending_full)state->partial_updates=0,state->full_updates++;
@@ -165,6 +167,7 @@ int gui_eink_cancel(
 	if(!policy||!state){errno=EINVAL;return -1;}
 	if(state->pending)state->submitted=state->completed;
 	state->pending_cookie=0;
+	state->pending_generation=0;
 	state->complete_ms=0;
 	state->pending=false;
 	state->pending_full=false;

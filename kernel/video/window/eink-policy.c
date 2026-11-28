@@ -38,10 +38,8 @@ static int window_eink_property_read_id(
 		window_eink_number(w,"updateMs",windowdev->eink_update_ms);
 		window_eink_number(w,"partialLimit",windowdev->eink_partial_limit);
 		ipcbus_write_key(w,"waveforms"),ipcbus_write_array_begin(w);
-		if(windowdev->eink_capable){ipcbus_write_int(w,0);ipcbus_write_int(w,1);ipcbus_write_int(w,2);}
 		ipcbus_write_array_end(w);
 		ipcbus_write_key(w,"powerProfiles"),ipcbus_write_array_begin(w);
-		ipcbus_write_int(w,0);ipcbus_write_int(w,1);ipcbus_write_int(w,2);
 		ipcbus_write_array_end(w);
 		break;
 	case 2:
@@ -54,16 +52,20 @@ static int window_eink_property_read_id(
 		window_eink_number(w,"generation",windowdev->eink_generation);
 		break;
 	case 3:
+		ipcbus_write_key(w,"supported"),ipcbus_write_bool(w,false);
 		window_eink_number(w,"selected",windowdev->eink_waveform);
 		window_eink_number(w,"fullRefreshDue",windowdev->eink_partial_count>=windowdev->eink_partial_limit);
 		break;
 	case 4:
+		ipcbus_write_key(w,"supported"),ipcbus_write_bool(w,false);
 		window_eink_number(w,"requested",windowdev->eink_power_profile);
 		window_eink_number(w,"effective",windowdev->eink_power_profile);
 		window_eink_number(w,"revision",1);
 		break;
 	case 5:
-		window_eink_number(w,"millidegrees",windowdev->eink_temperature_millidegrees);
+		ipcbus_write_key(w,"supported"),ipcbus_write_bool(w,windowdev->eink_temperature_supported);
+		if(windowdev->eink_temperature_supported)
+			window_eink_number(w,"millidegrees",windowdev->eink_temperature_millidegrees);
 		window_eink_number(w,"revision",1);
 		break;
 	default:window_eink_map_end(w);return EINVAL;
@@ -109,7 +111,22 @@ int window_eink_register(window_device*windowdev){
 }
 
 void window_eink_unregister(window_device*windowdev){
+	uint64_t cookie=0,generation=0;
 	if(!windowdev)return;
+	mutex_lock_uninterruptible(&windowdev->eink_lock);
+	if(windowdev->eink_pending){
+		cookie=windowdev->eink_pending_cookie;
+		generation=windowdev->eink_pending_generation;
+		windowdev->eink_pending=false;
+		windowdev->eink_pending_full=false;
+		windowdev->eink_pending_frame=0;
+		windowdev->eink_pending_cookie=0;
+		windowdev->eink_pending_bus=0;
+		windowdev->eink_pending_client_id=0;
+		windowdev->eink_pending_generation=0;
+	}
+	mutex_unlock(&windowdev->eink_lock);
+	if(generation)display_commit_cancel(windowdev->display,cookie,generation);
 	if(windowdev->temperature)ipcbus_kproperty_destroy(windowdev->temperature),windowdev->temperature=NULL;
 	if(windowdev->power)ipcbus_kproperty_destroy(windowdev->power),windowdev->power=NULL;
 	if(windowdev->waveform)ipcbus_kproperty_destroy(windowdev->waveform),windowdev->waveform=NULL;
@@ -119,7 +136,7 @@ void window_eink_unregister(window_device*windowdev){
 
 static uint64_t window_eink_now_ms(void){return display_frame_now_ns()/UINT64_C(1000000);}
 
-int window_eink_present_begin(window_device*windowdev,bool*full,uint64_t cookie,uint64_t bus,uint32_t client_id,uint64_t frame){
+int window_eink_present_begin(window_device*windowdev,bool*full,uint64_t cookie,uint64_t bus,uint32_t client_id,uint64_t frame,uint64_t*generation){
 	uint64_t now,period;
 	int r=0;
 	if(!windowdev||!full||!windowdev->eink_capable)return 0;
@@ -141,14 +158,23 @@ int window_eink_present_begin(window_device*windowdev,bool*full,uint64_t cookie,
 		windowdev->eink_pending_client_id=client_id;
 		windowdev->eink_pending_frame=frame;
 		windowdev->eink_pending_generation=++windowdev->eink_generation;
+		if(generation)*generation=windowdev->eink_pending_generation;
 	}
 	mutex_unlock(&windowdev->eink_lock);
 	return r;
 }
 
-void window_eink_present_abort(window_device*windowdev){
+void window_eink_present_abort(
+	window_device*windowdev,uint64_t cookie,uint64_t generation
+){
 	if(!windowdev||!windowdev->eink_capable)return;
 	mutex_lock_uninterruptible(&windowdev->eink_lock);
+	if(!windowdev->eink_pending||
+		windowdev->eink_pending_cookie!=cookie||
+		windowdev->eink_pending_generation!=generation){
+		mutex_unlock(&windowdev->eink_lock);
+		return;
+	}
 	windowdev->eink_pending=false;
 	windowdev->eink_pending_full=false;
 	windowdev->eink_pending_frame=0;
@@ -157,42 +183,64 @@ void window_eink_present_abort(window_device*windowdev){
 	windowdev->eink_pending_client_id=0;
 	windowdev->eink_pending_generation=0;
 	mutex_unlock(&windowdev->eink_lock);
+	if(generation)display_commit_cancel(windowdev->display,cookie,generation);
 }
 
-void window_eink_present_submitted(window_device*windowdev,uint64_t frame){
+void window_eink_present_submitted(
+	window_device*windowdev,uint64_t cookie,uint64_t generation,uint64_t frame
+){
 	if(!windowdev||!windowdev->eink_capable)return;
 	mutex_lock_uninterruptible(&windowdev->eink_lock);
-	if(windowdev->eink_pending)windowdev->eink_pending_frame=frame;
+	if(windowdev->eink_pending&&windowdev->eink_pending_cookie==cookie&&
+		windowdev->eink_pending_generation==generation)
+		windowdev->eink_pending_frame=frame;
 	mutex_unlock(&windowdev->eink_lock);
 }
 
-void window_eink_commit_done(window_device*windowdev,struct window_event*event){
-	if(!windowdev||!event||!windowdev->eink_capable)return;
+bool window_eink_commit_done(
+	window_device*windowdev,struct window_event*event,
+	uint64_t cookie,uint64_t generation,int status
+){
+	bool accepted=false;
+	if(!windowdev||!event||!windowdev->eink_capable)return false;
 	mutex_lock_uninterruptible(&windowdev->eink_lock);
-	if(windowdev->eink_pending){
-		windowdev->eink_pending=false;
+	if(windowdev->eink_pending&&windowdev->eink_pending_generation==generation&&
+		windowdev->eink_pending_cookie==cookie){
+		accepted=true;
+		event->serial=windowdev->eink_pending_generation;
+		event->cookie=windowdev->eink_pending_cookie;
+		event->frame=windowdev->eink_pending_frame;
+		if(status){
+			event->flags|=WINDOW_EVENT_COMMIT_FAILED;
+			windowdev->eink_pending=false;
+		}else{
+			windowdev->eink_pending=false;
 		windowdev->eink_last_complete_ms=window_eink_now_ms();
 		if(windowdev->eink_pending_full)windowdev->eink_partial_count=0;
 		else windowdev->eink_partial_count++;
-		event->serial=windowdev->eink_pending_generation;
 		if(windowdev->eink_pending_full)event->flags|=WINDOW_EVENT_COMMIT_FULL;
-		event->cookie=windowdev->eink_pending_cookie;
-		event->frame=windowdev->eink_pending_frame;
+		}
 	}
-	windowdev->eink_pending_full=false;
-	windowdev->eink_pending_frame=0;
-	windowdev->eink_pending_cookie=0;
-	windowdev->eink_pending_bus=0;
-	windowdev->eink_pending_client_id=0;
-	windowdev->eink_pending_generation=0;
+	if(accepted){
+		windowdev->eink_pending_full=false;
+		windowdev->eink_pending_frame=0;
+		windowdev->eink_pending_cookie=0;
+		windowdev->eink_pending_bus=0;
+		windowdev->eink_pending_client_id=0;
+		windowdev->eink_pending_generation=0;
+	}
 	mutex_unlock(&windowdev->eink_lock);
+	return accepted;
 }
 
 void window_eink_cancel_client(window_device*windowdev,window_client*client){
+	uint64_t cookie=0,generation=0;
 	if(!windowdev||!client)return;
 	mutex_lock_uninterruptible(&windowdev->eink_lock);
 	if(windowdev->eink_pending&&windowdev->eink_pending_bus==client->bus&&
 		windowdev->eink_pending_client_id==client->id){
+		cookie=windowdev->eink_pending_cookie;
+		generation=windowdev->eink_pending_generation;
 		windowdev->eink_pending=false;
 		windowdev->eink_pending_full=false;
 		windowdev->eink_pending_frame=0;
@@ -202,6 +250,7 @@ void window_eink_cancel_client(window_device*windowdev,window_client*client){
 		windowdev->eink_pending_generation=0;
 	}
 	mutex_unlock(&windowdev->eink_lock);
+	if(generation)display_commit_cancel(windowdev->display,cookie,generation);
 }
 
 static int window_eink_owner(window_request*request){
@@ -224,10 +273,9 @@ int window_method_select_waveform(window_request*request){
 	if(r)return r;
 	if(!request->device->eink_capable)return EOPNOTSUPP;
 	if((r=window_arg_require(window_arg_uint(request,"waveform",2,(uint64_t*)&waveform))))return r;
-	mutex_lock_uninterruptible(&request->device->eink_lock);
-	request->device->eink_waveform=(uint32_t)waveform;
-	mutex_unlock(&request->device->eink_lock);
-	return 0;
+	(void)waveform;
+	/* The provider has no waveform control contract yet; never accept a no-op. */
+	return EOPNOTSUPP;
 }
 
 int window_method_set_power_profile(window_request*request){
@@ -236,8 +284,7 @@ int window_method_set_power_profile(window_request*request){
 	if(r)return r;
 	if(!request->device->eink_capable)return EOPNOTSUPP;
 	if((r=window_arg_require(window_arg_uint(request,"profile",2,(uint64_t*)&profile))))return r;
-	mutex_lock_uninterruptible(&request->device->eink_lock);
-	request->device->eink_power_profile=(uint32_t)profile;
-	mutex_unlock(&request->device->eink_lock);
-	return 0;
+	(void)profile;
+	/* The provider has no power-profile contract yet; never accept a no-op. */
+	return EOPNOTSUPP;
 }

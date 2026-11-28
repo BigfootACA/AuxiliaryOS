@@ -96,6 +96,8 @@ extern int window_compositor_find_desktop_index(
 	window_compositor*compositor,uint32_t index,window_desktop**desktop
 );
 extern int window_compositor_commit(window_compositor*compositor);
+/* Commit the active scene with damage covering the complete output. */
+extern int window_compositor_commit_full(window_compositor*compositor);
 extern int window_compositor_hit_test(
 	window_compositor*compositor,int64_t x,int64_t y,window_info*info
 );

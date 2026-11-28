@@ -673,8 +673,8 @@ static int gui_window_client_eink_merge_damage(
 	uint64_t right,bottom,old_right,old_bottom;
 	if(!client->eink_output||!client->eink_output->enabled)return 0;
 	if(client->eink_output->state.pending){
-		if(client->eink_output->pending_owner!=client){errno=EBUSY;return -1;}
-		gui_window_client_eink_cancel_state(client);
+		errno=EBUSY;
+		return -1;
 	}
 	if(gui_eink_merge(&client->eink_output->policy,&client->eink_output->state)<0)return -1;
 	if(!rect){
@@ -862,7 +862,10 @@ static bool gui_window_parse_caps(ipcbus_view value,void*result){
 		(!ipcbus_view_get(value,"updateMs").at||gui_window_get_u32(value,"updateMs",&caps->update_ms))&&
 		(!ipcbus_view_get(value,"partialLimit").at||gui_window_get_u32(value,"partialLimit",&caps->partial_limit))&&
 		(!ipcbus_view_get(value,"waveformModes").at||gui_window_get_u32(value,"waveformModes",&caps->waveform_modes))&&
-		(!ipcbus_view_get(value,"temperatureMillidegrees").at||gui_window_get_s32(value,"temperatureMillidegrees",&caps->temperature_millidegrees));
+		(!ipcbus_view_get(value,"temperatureSupported").at||
+			gui_window_get_bool(value,"temperatureSupported",&caps->temperature_supported))&&
+		(!ipcbus_view_get(value,"temperatureMillidegrees").at||
+			gui_window_get_s32(value,"temperatureMillidegrees",&caps->temperature_millidegrees));
 }
 
 static int gui_window_client_read_output_policy(gui_window_client*client){
@@ -1624,6 +1627,12 @@ int gui_window_client_damage(
 	int saved;
 	if(gui_window_client_require_window(client)<0)return -1;
 	if(client->mapping_stale){errno=EAGAIN;return -1;}
+	/* A provider cannot retract a wave already sent to the panel. */
+	if(client->eink_output&&client->eink_output->enabled&&
+		client->eink_output->state.pending){
+		errno=EBUSY;
+		return -1;
+	}
 	gui_window_args(client,&args);
 	if(gui_window_args_rect(&args,rect)<0){
 		ipcbus_writer_fini(&args);
@@ -1653,8 +1662,18 @@ int gui_window_client_damage(
 	return -1;
 }
 
-static bool gui_window_parse_frame(ipcbus_view value,void*result){
-	return gui_window_get_uint(value,"frame",UINT64_MAX,result);
+typedef struct gui_window_present_result{
+	uint64_t frame;
+	uint64_t generation;
+}gui_window_present_result;
+
+static bool gui_window_parse_present(ipcbus_view value,void*result){
+	gui_window_present_result*present=result;
+	ipcbus_view generation=ipcbus_view_get(value,"generation");
+	if(!gui_window_get_uint(value,"frame",UINT64_MAX,&present->frame))return false;
+	present->generation=0;
+	return !generation.at||gui_window_get_uint(value,"generation",UINT64_MAX,
+		&present->generation);
 }
 
 static bool gui_window_parse_frame_request(ipcbus_view value,void*result){
@@ -1665,7 +1684,7 @@ int gui_window_client_present(
 	gui_window_client*client,bool upload_full,uint64_t cookie,uint64_t*frame
 ){
 	ipcbus_writer args;
-	uint64_t presented=0;
+	gui_window_present_result present={0};
 	uint64_t requested_frame=0;
 	bool force_full=upload_full;
 	struct timespec now;
@@ -1697,7 +1716,10 @@ int gui_window_client_present(
 			client->eink_damage.x,client->eink_damage.y,client->eink_damage.width,
 			client->eink_damage.height,force_full,requested_frame,
 			(uint64_t)now.tv_sec*1000U+(uint64_t)now.tv_nsec/1000000U)<0){
-			gui_window_client_eink_cancel_state(client);
+			int saved=errno;
+			/* EBUSY is an in-flight provider request; EAGAIN is pacing. */
+			if(saved!=EBUSY&&saved!=EAGAIN)gui_window_client_eink_cancel_state(client);
+			errno=saved;
 			return -1;
 		}
 		client->eink_output->state.pending_cookie=cookie;
@@ -1706,21 +1728,27 @@ int gui_window_client_present(
 	gui_window_args(client,&args);
 	if(force_full)gui_window_arg_bool(&args,"full",true);
 	gui_window_arg_int(&args,"cookie",(int64_t)cookie);
-	if(gui_window_call_parse(client,"Present",&args,gui_window_parse_frame,&presented)<0){
+	if(gui_window_call_parse(client,"Present",&args,gui_window_parse_present,&present)<0){
 		/* A rejected request must not leave its merged damage queued. */
 		gui_window_client_eink_cancel_state(client);
 		return -1;
 	}
-	if(client->eink_output&&client->eink_output->enabled&&presented!=requested_frame){
+	if(client->eink_output&&client->eink_output->enabled&&present.frame!=requested_frame){
 		gui_window_client_eink_retire_state(client);
 		errno=ESTALE;
 		return -1;
 	}
 	if(client->eink_output&&client->eink_output->enabled){
+		if(!present.generation){
+			gui_window_client_eink_retire_state(client);
+			errno=EPROTO;
+			return -1;
+		}
+		client->eink_output->state.pending_generation=present.generation;
 		gui_window_client_eink_clear_damage(client);
 	}
-	if(frame)*frame=presented;
-	if(client->info_valid)client->info.frame=presented;
+	if(frame)*frame=present.frame;
+	if(client->info_valid)client->info.frame=present.frame;
 	if(client->eink_output&&client->eink_output->enabled){
 		/* Present is submitted; only the output commit event completes it. */
 		errno=EINPROGRESS;
@@ -1901,8 +1929,10 @@ static int gui_window_client_apply_event(
 		struct timespec now;
 		clock_gettime(CLOCK_MONOTONIC,&now);
 		if(client->eink_output->pending_owner!=client)return;
-		if((event->cookie&&event->cookie!=client->eink_output->state.pending_cookie)||
-			(event->frame&&event->frame!=client->eink_output->state.submitted))
+		if(event->cookie!=client->eink_output->state.pending_cookie||
+			event->serial!=client->eink_output->state.pending_generation||
+			event->frame!=client->eink_output->state.submitted)return;
+		else if(event->flags&WINDOW_EVENT_COMMIT_FAILED)
 			gui_window_client_eink_retire_state(client);
 		else if(gui_eink_complete_event(&client->eink_output->policy,
 			&client->eink_output->state,

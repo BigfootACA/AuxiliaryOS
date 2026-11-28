@@ -3,12 +3,18 @@
 #include<kernel/tests/ipcbus-wait.h>
 #include"video-selftest-private.h"
 #include"../../../drivers/interaction/display/core/display/frame-private.h"
+#include"../../../drivers/interaction/display/virtio-gpu-private.h"
 #include<kernel/interaction/display/display-endpoint.h>
 #include<kernel/ipc/ipcbus.h>
 #include<stdio.h>
+#include<string.h>
 #include<kernel/core/irq.h>
 #include<kernel/soc/cpu.h>
 #include<kernel/task/task-api.h>
+
+extern bool vgpu_complete_batch(
+	virtio_gpu_output*output,const vgpu_present_batch*batch,int status
+);
 
 typedef struct frame_fixture{
 	display_test_state display;
@@ -25,6 +31,16 @@ typedef struct frame_fixture{
 	completion entered,release;
 	bool slow,unsafe,irq_seen;
 }frame_fixture;
+
+ #ifdef VGPU_PRESENT_WORKER_TEST
+static unsigned frame_provider_flushes;
+
+static int frame_test_present(virtio_gpu_output*output,const area*dirty){
+	(void)dirty;
+	frame_provider_flushes++;
+	return memcmp(output->buffer,output->compose,output->buffer_size)?EILSEQ:0;
+}
+#endif
 
 static void frame_test_event(display_frame_listener*listener,display_frame_event event,
 	const display_frame_state*state,uint64_t cookie){
@@ -48,6 +64,10 @@ static void frame_test_event(display_frame_listener*listener,display_frame_event
 void test_display_frame_events(void){
 	frame_fixture*f=zalloc(sizeof(*f));
 	display_frame_state before,after;
+#ifdef VGPU_PRESENT_WORKER_TEST
+	virtio_gpu_output provider;
+	vgpu_present_batch batch_a,batch_b;
+#endif
 	int r;
 	check(f!=NULL,"frame event fixture allocation");
 	if(!f)return;
@@ -220,6 +240,63 @@ void test_display_frame_events(void){
 	f->display.display.frame_clock->state.source=DISPLAY_FRAME_NONE;
 	f->display.display.frame_clock->state.error=0;
 	spinlock_unlock_irqrestore(&f->display.display.frame_clock->lock,rollback_flags);
+	#ifdef VGPU_PRESENT_WORKER_TEST
+	provider=(virtio_gpu_output){.dev=&f->dev};
+	{
+		uint32_t compose[4]={0xA5A5A5A5U,0x5A5A5A5AU,0x11223344U,0x55667788U};
+		uint32_t transfer[4]={0};
+		device provider_dev={.driver=&display_test_driver.driver};
+		area dirty={{0,0},{2,2}};
+		provider=(virtio_gpu_output){
+			.dev=&provider_dev,.gpu=(virtio_gpu_device*)1,
+			.buffer=transfer,.compose=compose,.buffer_size=sizeof(transfer),
+			.mode=(display_mode){.width=2,.height=2,.stride=8,.buffer_length=sizeof(transfer),
+				.format=FORMAT_BGRA8888},
+			.resource_ready=true,.present_lock=spinlock_initiator,
+			.present_wait=wait_queue_initiator("frame-provider"),
+			.test_present=frame_test_present,
+		};
+		provider_dev.data=&provider;
+		r=display_device_init_private(
+			&provider.display,&provider_dev,transfer,sizeof(transfer),
+			&provider.mode,1,0
+		);
+		frame_provider_flushes=0;
+		check(!r,"provider flush fixture registers a display output");
+		check(!r&&display_commit_begin(&provider_dev,702,9)==0,
+			"provider flush captures Present token before worker submission");
+		check(!r&&vgpu_test_flush_worker(&provider,&dirty)==0&&
+			frame_provider_flushes==1&&transfer[0]==compose[0],
+			"real display flush captures a frame and the provider worker completes its exact token");
+		display_test_release(&provider.display);
+	}
+	#else
+	check(false,
+		"real display flush captures a frame and the provider worker completes its exact token");
+	#endif
+#ifdef VGPU_PRESENT_WORKER_TEST
+	provider=(virtio_gpu_output){.dev=&f->dev};
+	batch_a=(vgpu_present_batch){
+		.commit={.cookie=700,.generation=7,.valid=true},.commit_valid=true,
+	};
+	batch_b=(vgpu_present_batch){
+		.commit={.cookie=701,.generation=8,.valid=true},.commit_valid=true,
+	};
+	check(display_commit_begin(&f->dev,700,7)==0,
+		"provider batch reserves Present A's completion token");
+	check(display_commit_cancel(&f->dev,700,7)&&
+		!vgpu_complete_batch(&provider,&batch_a,0),
+		"canceling Present A prevents its provider worker from completing a later token");
+	check(display_commit_begin(&f->dev,701,8)==0&&
+		!display_commit_take(&f->dev,&(display_commit){0})&&
+		!vgpu_complete_batch(&provider,&batch_a,0)&&
+		vgpu_complete_batch(&provider,&batch_b,0),
+		"generic commit completion cannot consume an interleaved provider batch");
+#else
+	check(false,"provider batch reserves Present A's completion token");
+	check(false,"canceling Present A prevents its provider worker from completing a later token");
+	check(false,"generic commit completion cannot consume an interleaved provider batch");
+#endif
 	display_frame_unlisten(&f->listener);
 	check(!f->listener.clock,"unsubscribe drains callback lifetime");
 	check(!display_device_unregister(&f->display.display),"frame clock tears down with the fake output");

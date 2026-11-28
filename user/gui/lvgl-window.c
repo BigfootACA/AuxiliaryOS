@@ -135,6 +135,7 @@ struct aux_lv_window{
 	unsigned present_interval_ms;
 	uint64_t present_at_ms;
 	bool present_at_valid;
+	uint64_t present_cookie;
 	lv_display_rotation_t rotation;
 	bool transparent;
 	uint8_t*partial;
@@ -1011,7 +1012,10 @@ static int aux_lv_window_present_error(aux_lv_window*window){
 	struct timespec now={0};
 	uint64_t milliseconds;
 	int saved=errno;
-	if(saved==EAGAIN)return 0;
+	if(saved==EAGAIN||saved==EBUSY){
+		window->needs_present=true;
+		return 0;
+	}
 	if(saved!=ETIMEDOUT)return -1;
 	window->needs_present=true;
 	if(window->present_timeouts<AUX_LV_PRESENT_TIMEOUT_LIMIT)window->present_timeouts++;
@@ -1045,7 +1049,9 @@ int aux_lv_window_present(aux_lv_window*window){
 		elapsed=now_ms>=window->present_at_ms?now_ms-window->present_at_ms:0;
 		if(elapsed<window->present_interval_ms)return 0;
 	}
-	if(gui_window_client_present(&window->client,window->present_timeouts!=0,0,&frame)<0&&
+	if(!++window->present_cookie)++window->present_cookie;
+	if(gui_window_client_present(&window->client,window->present_timeouts!=0,
+		window->present_cookie,&frame)<0&&
 		errno!=EINPROGRESS)
 		return aux_lv_window_present_error(window);
 	clock_gettime(CLOCK_MONOTONIC,&now);
@@ -1079,7 +1085,8 @@ int aux_lv_window_present_full(aux_lv_window*window){
 		elapsed=now_ms>=window->present_at_ms?now_ms-window->present_at_ms:0;
 		if(elapsed<window->present_interval_ms)return 0;
 	}
-	if(gui_window_client_present(&window->client,true,0,&frame)<0&&errno!=EINPROGRESS)
+	if(!++window->present_cookie)++window->present_cookie;
+	if(gui_window_client_present(&window->client,true,window->present_cookie,&frame)<0&&errno!=EINPROGRESS)
 		return aux_lv_window_present_error(window);
 	clock_gettime(CLOCK_MONOTONIC,&now);
 	window->present_at_ms=(uint64_t)now.tv_sec*1000U+

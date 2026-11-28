@@ -2420,6 +2420,18 @@ run_case "gui-window-configuration" 1 yes \
 expect_in "gui-window-configuration" "$LOGDIR/gui-window-configuration.log" \
 	'window configuration selftest: all checks passed' \
 	'window configuration property and change channel expose app layout state'
+run_case "gui-lvgl-eink" 1 yes \
+	"loglevel=6 rdinit=/bin/gui-lvgl-selftest gui_lvgl_eink_only poweroff_after_test"
+expect_in "gui-lvgl-eink" "$LOGDIR/gui-lvgl-eink.log" \
+	'gui-lvgl-eink-selftest passed' \
+	'LVGL E-ink cookie and provider generation checks pass independently'
+
+run_case "ff-eink-static" 1 yes \
+	"loglevel=6 rdinit=/bin/ff-eink poweroff_after_test"
+expect_in "ff-eink-static" "$LOGDIR/ff-eink-static.log" \
+	'ff-eink: all checks passed' \
+	'E-ink policy keeps updates slow, bounded, and animation-free'
+
 run_case "gui-window-client" 1 yes \
 	"loglevel=6 rdinit=/bin/gui-window-client-selftest poweroff_after_test"
 expect_in "gui-window-client" "$LOGDIR/gui-window-client.log" \

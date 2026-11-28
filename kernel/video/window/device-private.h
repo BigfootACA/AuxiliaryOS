@@ -87,6 +87,7 @@ struct window_device{
 	uint32_t eink_waveform;
 	uint32_t eink_power_profile;
 	int32_t eink_temperature_millidegrees;
+	bool eink_temperature_supported;
 	uint64_t eink_generation;
 	uint64_t eink_pending_generation;
 	uint64_t eink_pending_frame;
@@ -431,10 +432,17 @@ extern int window_method_select_waveform(window_request*request);
 extern int window_method_set_power_profile(window_request*request);
 extern int window_eink_register(window_device*windowdev);
 extern void window_eink_unregister(window_device*windowdev);
-extern int window_eink_present_begin(window_device*windowdev,bool*full,uint64_t cookie,uint64_t bus,uint32_t client_id,uint64_t frame);
-extern void window_eink_present_abort(window_device*windowdev);
-extern void window_eink_present_submitted(window_device*windowdev,uint64_t frame);
-extern void window_eink_commit_done(window_device*windowdev,struct window_event*event);
+extern int window_eink_present_begin(window_device*windowdev,bool*full,uint64_t cookie,uint64_t bus,uint32_t client_id,uint64_t frame,uint64_t*generation);
+extern void window_eink_present_abort(
+	window_device*windowdev,uint64_t cookie,uint64_t generation
+);
+extern void window_eink_present_submitted(
+	window_device*windowdev,uint64_t cookie,uint64_t generation,uint64_t frame
+);
+extern bool window_eink_commit_done(
+	window_device*windowdev,struct window_event*event,
+	uint64_t cookie,uint64_t generation,int status
+);
 extern void window_eink_cancel_client(window_device*windowdev,window_client*client);
 extern int window_method_set_title(window_request*request);
 extern int window_method_set_gesture_exclusion(window_request*request);

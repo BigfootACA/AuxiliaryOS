@@ -162,6 +162,11 @@ static void check(bool condition,const char*message){
 	printf("FAIL: %s\n",message);
 }
 
+static void check_named(bool condition,const char*message){
+	check(condition,message);
+	if(condition)printf("PASS: %s\n",message);
+}
+
 static unsigned wait_calls;
 static unsigned wait_busy_count;
 static unsigned wait_event_count;
@@ -263,6 +268,93 @@ static void test_send_key_authorization(void){
 	target.flags&=~WINDOW_STATE_FOCUSED;
 	check(!wm_send_key_allowed(&state,&target,9001),
 		"an IME broker cannot send after its surface loses keyboard focus");
+	}
+
+static void test_resize_preview_deferred_present(void){
+	check_named(wm_resize_preview_present_deferred(EINPROGRESS)&&
+		wm_resize_preview_present_deferred(EAGAIN)&&
+		wm_resize_preview_present_deferred(EBUSY)&&
+		!wm_resize_preview_present_deferred(ETIMEDOUT),
+		"E-ink resize preview treats submitted, paced, and shared-output Present as deferred");
+}
+
+static void test_resize_preview_present_path(void){
+	static window_fake output;
+	struct aux_lv_window_create options={
+		.width=64,.height=64,.title="Resize Preview",.no_input=true,
+		.no_keyboard_focus=true,.start_hidden=true,.transparent=true,
+		.eink_policy=true,.ops=&window_fake_ops,.ops_opaque=&output,
+	};
+	wm_state state={.output_width=64,.output_height=64};
+	wm_frame frame={0};
+	wm_frame_geometry geometry={.x=4,.y=4,.width=16,.height=16},next={
+		.x=8,.y=8,.width=20,.height=20,
+	},again={.x=12,.y=12,.width=18,.height=18};
+	gui_window_client*client;
+	struct window_event event;
+	aux_lv_window*window;
+	int result;
+	window_fake_fini(&output);
+	window_fake_init(&output,64,64);
+	output.caps.supported_formats|=WINDOW_FORMAT_BIT(WINDOW_FORMAT_BGRA8888);
+	window=aux_lv_window_create(&options);
+	check_named(window!=NULL,"resize preview creates its production E-ink window");
+	if(!window){window_fake_fini(&output);return;}
+	state.resize_preview_window=window;
+	client=aux_lv_window_client(window);
+	errno=0;
+	result=wm_resize_preview_show(&state,&frame,&geometry);
+	check_named(result==0&&state.resize_preview_visible&&output.presents==1,
+		"resize preview accepts a submitted E-ink Present");
+	window_fake_events(&output,&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_COMMIT_DONE,
+		.frame=output.info.frame,
+	},1);
+	(void)gui_window_client_next_event(client,&event);
+	check_named(!client->eink_output->state.pending,
+		"resize preview provider completion retires its request");
+	output.fail_method="Present",output.fail_errno=EAGAIN;
+	errno=0;
+	result=wm_resize_preview_show(&state,&frame,&next);
+	check_named(result==0,"resize preview accepts the paced Present result");
+	check_named(state.resize_preview_visible,
+		"resize preview remains visible after a paced Present");
+	check_named(state.resize_preview_pending_present,
+		"resize preview keeps a paced production Present deferred");
+	output.fail_method=NULL;
+#ifdef WM_RESIZE_PREVIEW_RETRY_API
+	check_named(sleep(2)==0&&wm_resize_preview_retry(&state)==0&&
+		!state.resize_preview_pending_present&&output.presents==2,
+		"resize preview automatically retries a deferred Present");
+#else
+	check_named(false,"resize preview automatically retries a deferred Present");
+#endif
+	output.fail_method="Damage",output.fail_errno=EBUSY;
+	errno=0;
+	result=wm_resize_preview_show(&state,&frame,&again);
+	check_named(result==0&&state.resize_preview_visible,
+		"resize preview defers shared-output EBUSY damage without hiding");
+	check_named(state.resize_preview_pending_present,
+		"resize preview backs off after the first shared-output EBUSY");
+	wm_sleep_ms(20);
+	output.fail_method="Damage",output.fail_errno=EBUSY;
+#ifdef WM_RESIZE_PREVIEW_RETRY_API
+	check_named(wm_resize_preview_retry(&state)==0&&
+		state.resize_preview_pending_present,
+		"repeated shared-output EBUSY backs off without dropping the request");
+#else
+	check_named(false,"repeated shared-output EBUSY backs off without dropping the request");
+#endif
+#ifdef WM_RESIZE_PREVIEW_RETRY_API
+	output.fail_method=NULL;
+	wm_sleep_ms(4000);
+	check_named(wm_resize_preview_retry(&state)==0,
+		"deferred resize retry eventually presents the latest geometry");
+#else
+	check_named(false,"deferred resize retry eventually presents the latest geometry");
+#endif
+	wm_resize_preview_close(&state);
+	window_fake_fini(&output);
 }
 
 static uint32_t wm_mock_action_number(const char*name){
@@ -3243,6 +3335,8 @@ int main(int argc,char**argv){
 	test_claim_restart_race();
 	test_output_event_waits();
 	test_send_key_authorization();
+	test_resize_preview_deferred_present();
+	test_resize_preview_present_path();
 	test_launcher_restack();
 	test_snapshot_capture();
 	test_frame_state();

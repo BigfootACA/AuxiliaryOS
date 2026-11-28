@@ -1255,14 +1255,22 @@ static int window_device_detach(device*display){
 	return 0;
 }
 
+static void window_device_display_commit_done(
+	device*display,uint64_t cookie,uint64_t generation,int status
+){
+	window_device*windowdev=window_device_acquire_display(display);
+	if(!windowdev)return;
+	{
+		struct window_event done={.type=WINDOW_EVENT_COMMIT_DONE};
+		if(window_eink_commit_done(windowdev,&done,cookie,generation,status))
+			window_device_publish_event_data(windowdev,&done);
+	}
+	window_device_release_output(windowdev);
+}
+
 static void window_device_display_notify(device*display,uint32_t event){
 	window_device*windowdev=window_device_acquire_display(display);
 	if(!windowdev)return;
-	if(event&DISPLAY_NOTIFY_COMMIT_DONE){
-		struct window_event done={.type=WINDOW_EVENT_COMMIT_DONE};
-		window_eink_commit_done(windowdev,&done);
-		window_device_publish_event_data(windowdev,&done);
-	}
 	if(event&DISPLAY_NOTIFY_FIRMWARE_RETIRED)
 		window_device_publish_event(windowdev,WINDOW_EVENT_FIRMWARE_RETIRED);
 	window_device_release_output(windowdev);
@@ -1272,6 +1280,7 @@ static display_client window_display_client={
 	.added=window_device_attach,
 	.removed=window_device_detach,
 	.notify=window_device_display_notify,
+	.commit_done=window_device_display_commit_done,
 };
 
 static void window_device_init(void){

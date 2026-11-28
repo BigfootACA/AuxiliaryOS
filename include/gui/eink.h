@@ -13,6 +13,7 @@ typedef struct gui_eink_output gui_eink_output;
 #define GUI_EINK_DEFAULT_REFRESH_HZ 1U
 #define GUI_EINK_DEFAULT_PARTIAL_LIMIT 3U
 #define GUI_EINK_DEFAULT_UPDATE_MS 120U
+#define GUI_EINK_PROVIDER_GENERATION 1
 
 struct gui_eink_policy{
 	uint32_t width,height;
@@ -25,6 +26,7 @@ struct gui_eink_policy{
 struct gui_eink_state{
 	uint64_t submitted,completed;
 	uint64_t pending_cookie;
+	uint64_t pending_generation;
 	uint64_t complete_ms,last_complete_ms;
 	uint32_t partial_updates,full_updates;
 	bool pending,pending_full;
