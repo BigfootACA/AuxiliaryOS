@@ -155,7 +155,12 @@ static int evdev_write(
 	}
 	spinlock_unlock_irqrestore(&client->device->lock,flags);
 	for(i=0;i<count;i++){
-		input_inject_event(input,&evdev_handler,events[i].type,events[i].code,events[i].value);
+		r=input_inject_event_owned(input,&evdev_handler,client,
+			events[i].type,events[i].code,events[i].value);
+		if(r){
+			input_device_put(input);
+			return r;
+		}
 		*done=(i+1U)*sizeof(*events);
 	}
 	input_device_put(input);

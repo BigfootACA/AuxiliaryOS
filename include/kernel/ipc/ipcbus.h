@@ -95,6 +95,8 @@ typedef int(*ipcbus_kproperty_read_fn)(ipcbus_writer*w,const ipcbus_kread*read,v
 // kernel/ipc/ipcbus/kapi.c: 0 or a positive errno, EEXIST when taken
 extern int ipcbus_kchannel_create(const char*path,const char*name,ipcbus_kchannel**out);
 extern int ipcbus_kchannel_create_mode(const char*path,const char*name,uint32_t mode,ipcbus_kchannel**out);
+// created bound to owner_bus before the name appears
+extern int ipcbus_kchannel_create_mode_bus(const char*path,const char*name,uint32_t mode,uint64_t owner_bus,ipcbus_kchannel**out);
 extern bool ipcbus_kchannel_listening(ipcbus_kchannel*ch);
 extern bool ipcbus_kproperty_listening(ipcbus_kproperty*prop);
 extern int ipcbus_kmethod_create_ex(const char*path,const char*name,uint32_t flags,ipcbus_kmethod_fn fn,void*priv,ipcbus_kmethod**out);

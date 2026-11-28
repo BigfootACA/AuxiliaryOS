@@ -658,6 +658,7 @@ extern int input_unregister_handler(input_handler*handler);
 extern int input_grab_device(input_dev*dev,input_handler*handler);
 extern int input_release_device(input_dev*dev,input_handler*handler);
 extern void input_inject_event(input_dev*dev,input_handler*source,unsigned type,unsigned code,int value);
+extern int input_inject_event_owned(input_dev*dev,input_handler*source,void*ff_owner,unsigned type,unsigned code,int value);
 extern int input_set_capability(input_dev*dev,unsigned type,unsigned code);
 extern bool input_test_capability(input_dev*dev,unsigned type,unsigned code);
 extern int input_set_abs_params(
@@ -703,6 +704,7 @@ extern int input_ff_upload(input_dev*dev,input_ff_effect*effect,void*owner);
 extern int input_ff_erase(input_dev*dev,int effect_id,void*owner);
 extern void input_ff_flush(input_dev*dev,void*owner);
 extern int input_ff_event(input_dev*dev,unsigned type,unsigned code,int value);
+extern int input_ff_event_owned(input_dev*dev,unsigned type,unsigned code,int value,void*owner);
 extern int input_ff_play(input_dev*dev,int effect_id,int value,void*owner);
 extern size_t input_fetch_events(input_dev*dev,input_event_data*events,size_t count);
 extern void input_flush_events(input_dev*dev);

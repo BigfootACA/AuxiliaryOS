@@ -14,11 +14,16 @@ int ipcbus_kchannel_create(const char*path,const char*name,ipcbus_kchannel**out)
 }
 
 int ipcbus_kchannel_create_mode(const char*path,const char*name,uint32_t mode,ipcbus_kchannel**out){
+	return ipcbus_kchannel_create_mode_bus(path,name,mode,0,out);
+}
+
+int ipcbus_kchannel_create_mode_bus(const char*path,const char*name,uint32_t mode,
+	uint64_t owner_bus,ipcbus_kchannel**out){
 	int r;
 	if(!out)return EINVAL;
 	*out=NULL;
 	if((r=ipcbus_check_names(path,name)))return r;
-	return ipcbus_channel_create(NULL,path,name,mode,out);
+	return ipcbus_channel_create_bus(NULL,path,name,mode,owner_bus,out);
 }
 
 int ipcbus_kchannel_send(ipcbus_kchannel*ch,const void*data,size_t len){

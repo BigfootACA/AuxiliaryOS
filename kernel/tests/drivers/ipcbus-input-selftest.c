@@ -858,7 +858,7 @@ static void input_tests(void){
 			if(uploaded){
 				unsigned plays=ff_plays,erases=ff_erases;
 				check(play_effect(second_conn,second,endpoint,1)==EACCES&&
-					inject_ff(second_conn,second,endpoint,1)==0&&
+					inject_ff(second_conn,second,endpoint,1)==EACCES&&
 					ff_plays==plays,
 					"another effect owner cannot control this effect through PlayEffect or Inject");
 				check(inject_ff(conn,session,endpoint,1)==0&&

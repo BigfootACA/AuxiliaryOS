@@ -245,7 +245,8 @@ void ipcbus_entry_changed_locked(ipcbus_entry*e,bool up){
 	spinlock_unlock(&ipcbus_prefix_lock);
 }
 
-static int channel_create(file*bus,const char*path,const char*name,uint32_t mode,ipcbus_channel**out){
+static int channel_create(file*bus,const char*path,const char*name,uint32_t mode,
+	uint64_t owner_bus,ipcbus_channel**out){
 	ipcbus_channel*ch;
 	ipcbus_entry*e;
 	int r;
@@ -253,6 +254,7 @@ static int channel_create(file*bus,const char*path,const char*name,uint32_t mode
 	if(!(ch=zalloc(sizeof(*ch))))return ENOMEM;
 	if(bus)ipcbus_sender_current(&ch->owner,ipcbus_conn_from_file(bus));
 	ipcbus_perm_init(&ch->perm,bus?&ch->owner:NULL,mode);
+	ch->perm.owner_bus=owner_bus;
 	if((r=ipcbus_name_charge(bus!=NULL,path,&ch->charged))||(r=ipcbus_entry_get(IPCBUS_KIND_CHANNEL,path,name,true,&e))){
 		ipcbus_name_uncharge(&ch->charged);
 		ipcbus_perm_fini(&ch->perm);
@@ -281,18 +283,24 @@ static int channel_create(file*bus,const char*path,const char*name,uint32_t mode
 	return 0;
 }
 
-int ipcbus_channel_create(file*bus,const char*path,const char*name,uint32_t mode,ipcbus_channel**out){
+int ipcbus_channel_create_bus(file*bus,const char*path,const char*name,uint32_t mode,
+	uint64_t owner_bus,ipcbus_channel**out){
 	ipcbus_conn*conn=bus?ipcbus_conn_from_file(bus):NULL;
 	int r;
 	*out=NULL;
 	(void)mutex_lock_uninterruptible(&ipcbus_publication_lock);
 	r=conn&&!conn->kernel?ipcbus_path_claim(conn,path):0;
-	if(!r)r=channel_create(bus,path,name,mode,out);
+	if(!r)r=channel_create(bus,path,name,mode,owner_bus,out);
 	mutex_unlock(&ipcbus_publication_lock);
 	return r;
 }
 
 static void channel_stop(ipcbus_channel*ch);
+
+int ipcbus_channel_create(file*bus,const char*path,const char*name,uint32_t mode,
+	ipcbus_channel**out){
+	return ipcbus_channel_create_bus(bus,path,name,mode,0,out);
+}
 
 void ipcbus_channel_destroy(ipcbus_channel*ch){
 	ipcbus_entry*e;

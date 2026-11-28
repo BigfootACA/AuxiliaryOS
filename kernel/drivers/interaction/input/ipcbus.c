@@ -181,6 +181,13 @@ static int input_string_read(ipcbus_writer*w,const ipcbus_kread*read,
 	return ipcbus_write_string(w,value);
 }
 
+static int input_session_owner_bus_read(ipcbus_writer*w,
+	const ipcbus_kread*read,void*priv){
+	struct input_session*session=priv;
+	(void)read;
+	return ipcbus_write_int(w,session->owner_bus);
+}
+
 static int input_object_instance_read(ipcbus_writer*w,const ipcbus_kread*read,
 	void*priv){
 	struct input_object*object=priv;
@@ -494,11 +501,13 @@ void input_ipcbus_guard_transition(void){
 	mutex_unlock(&input_objects_lock);
 }
 
-static int input_session_enter(struct input_session*session,input_dev**out){
+static int input_session_enter(struct input_session*session,ipcbus_kcall*call,
+	input_dev**out){
 	input_dev*dev=NULL;
 	int r=0;
 	*out=NULL;
-	if(kiosk_guard_input_check(false))return EPERM;
+	if((r=kiosk_guard_input_check(false))!=0)return r;
+	if(ipcbus_kcall_bus(call)!=session->owner_bus)return EACCES;
 	mutex_lock_uninterruptible(&input_objects_lock);
 	if(session->closed)r=ESTALE;
 	else if(!(dev=input_endpoint_device(session->endpoint)))r=ENODEV;
@@ -817,7 +826,7 @@ static int input_session_grab_call(ipcbus_kcall*call,void*priv){
 	ipcbus_view value=ipcbus_view_get(request,"exclusive");
 	bool exclusive=false;
 	int r;
-	if((r=input_session_enter(session,&dev)))return -r;
+	if((r=input_session_enter(session,call,&dev)))return -r;
 	if(!request.at||ipcbus_view_type(request)!=IPCBUS_TYPE_MAP){r=EINVAL;goto out;}
 	if(!value.at||!ipcbus_view_bool(value,&exclusive)){r=EINVAL;goto out;}
 	if(exclusive){
@@ -840,7 +849,7 @@ static int input_session_inject_call(ipcbus_kcall*call,void*priv){
 	ipcbus_view events=ipcbus_view_get(ipcbus_kcall_request(call),"events");
 	size_t count=ipcbus_view_count(events);
 	int r;
-	if((r=input_session_enter(session,&dev)))return -r;
+	if((r=input_session_enter(session,call,&dev)))return -r;
 	if(!events.at||ipcbus_view_type(events)!=IPCBUS_TYPE_ARRAY){r=EINVAL;goto out;}
 	for(size_t i=0;i<count;i++){
 		ipcbus_view event=ipcbus_view_at(events,i);
@@ -852,8 +861,8 @@ static int input_session_inject_call(ipcbus_kcall*call,void*priv){
 			r=EINVAL;
 			break;
 		}
-		input_inject_event(dev,&session->handler,(unsigned)type,
-			(unsigned)code,(int)value);
+		if((r=input_inject_event_owned(dev,&session->handler,session,
+			(unsigned)type,(unsigned)code,(int)value)))break;
 	}
 out:
 	input_session_leave(session,dev);
@@ -866,7 +875,7 @@ static int input_session_repeat_call(ipcbus_kcall*call,void*priv){
 	ipcbus_view request=ipcbus_kcall_request(call);
 	int64_t delay,period;
 	int r;
-	if((r=input_session_enter(session,&dev)))return -r;
+	if((r=input_session_enter(session,call,&dev)))return -r;
 	if((r=input_arg_int(request,"delay_ms",0,UINT32_MAX,&delay))||
 	   (r=input_arg_int(request,"period_ms",0,UINT32_MAX,&period)))
 		goto out;
@@ -882,7 +891,7 @@ static int input_session_axis_call(ipcbus_kcall*call,void*priv){
 	ipcbus_view request=ipcbus_kcall_request(call);
 	int64_t code,value,minimum,maximum,fuzz,flat,resolution;
 	int r;
-	if((r=input_session_enter(session,&dev)))return -r;
+	if((r=input_session_enter(session,call,&dev)))return -r;
 	if((r=input_arg_int(request,"code",0,ABS_MAX,&code))||
 	   (r=input_arg_int(request,"value",INT32_MIN,INT32_MAX,&value))||
 	   (r=input_arg_int(request,"min",INT32_MIN,INT32_MAX,&minimum))||
@@ -914,7 +923,7 @@ static int input_session_keycode_call(ipcbus_kcall*call,void*priv){
 	bool have_index=index_view.at&&!ipcbus_view_is_null(index_view);
 	bool have_scan=scan_view.at&&!ipcbus_view_is_null(scan_view);
 	int r;
-	if((r=input_session_enter(session,&dev)))return -r;
+	if((r=input_session_enter(session,call,&dev)))return -r;
 	if(have_index==have_scan){r=EINVAL;goto out;}
 	if((r=input_arg_int(request,"keycode",0,KEY_MAX,&keycode)))goto out;
 	if(have_index){
@@ -948,7 +957,7 @@ static int input_session_resync_call(ipcbus_kcall*call,void*priv){
 	size_t length;
 	uint32_t types=0;
 	int r;
-	if((r=input_session_enter(session,&dev)))return -r;
+	if((r=input_session_enter(session,call,&dev)))return -r;
 	if(!request.at||ipcbus_view_type(request)!=IPCBUS_TYPE_MAP||
 	   !types_view.at||ipcbus_view_type(types_view)!=IPCBUS_TYPE_ARRAY){
 		r=EINVAL;
@@ -1097,11 +1106,13 @@ static int input_session_upload_effect_call(ipcbus_kcall*call,void*priv){
 	size_t length;
 	int64_t value;
 	int r;
-	if((r=input_session_enter(session,&dev)))return -r;
+	if((r=input_session_enter(session,call,&dev)))return -r;
 	if(!request.at||ipcbus_view_type(request)!=IPCBUS_TYPE_MAP||
-	   !parameters.at||ipcbus_view_type(parameters)!=IPCBUS_TYPE_MAP||
-	   (r=input_arg_int(request,"type",0,UINT16_MAX,
-	   &value)))goto out;
+	   !parameters.at||ipcbus_view_type(parameters)!=IPCBUS_TYPE_MAP){
+		r=EINVAL;
+		goto out;
+	}
+	if((r=input_arg_int(request,"type",0,UINT16_MAX,&value)))goto out;
 	effect.type=(uint16_t)value;
 	if((r=input_arg_int(request,"direction",0,UINT16_MAX,&value)))goto out;
 	effect.direction=(uint16_t)value;
@@ -1185,7 +1196,7 @@ static int input_session_erase_effect_call(ipcbus_kcall*call,void*priv){
 	input_dev*dev;
 	int64_t id;
 	int r;
-	if((r=input_session_enter(session,&dev)))return -r;
+	if((r=input_session_enter(session,call,&dev)))return -r;
 	if((r=input_arg_int(ipcbus_kcall_request(call),"id",0,INT16_MAX,&id)))
 		goto out;
 	r=input_ff_erase(dev,(int)id,session);
@@ -1200,7 +1211,7 @@ static int input_session_play_effect_call(ipcbus_kcall*call,void*priv){
 	ipcbus_view request=ipcbus_kcall_request(call);
 	int64_t id,count;
 	int r;
-	if((r=input_session_enter(session,&dev)))return -r;
+	if((r=input_session_enter(session,call,&dev)))return -r;
 	if((r=input_arg_int(request,"id",0,INT16_MAX,&id))||
 	   (r=input_arg_int(request,"count",0,INT32_MAX,&count)))goto out;
 	r=input_ff_play(dev,(int)id,(int)count,session);
@@ -1213,7 +1224,7 @@ static int input_session_revoke_call(ipcbus_kcall*call,void*priv){
 	struct input_session*session=priv;
 	input_dev*dev;
 	(void)call;
-	int r=input_session_enter(session,&dev);
+	int r=input_session_enter(session,call,&dev);
 	if(r)return -r;
 	mutex_lock_uninterruptible(&input_objects_lock);
 	input_session_close_locked(session);
@@ -1290,28 +1301,29 @@ static void input_session_handler_event(input_dev*dev,unsigned type,
 
 static int input_session_methods_create(struct input_session*session){
 	int r;
-	if((r=ipcbus_kmethod_create_mode(session->path,"Grab",0,0600,
+	uint64_t bus=session->owner_bus;
+	if((r=ipcbus_kmethod_create_mode_bus(session->path,"Grab",0,0600,bus,
 	   input_session_grab_call,session,&session->grab)))return r;
-	if((r=ipcbus_kmethod_create_mode(session->path,"Inject",0,0600,
+	if((r=ipcbus_kmethod_create_mode_bus(session->path,"Inject",0,0600,bus,
 	   input_session_inject_call,session,&session->inject)))return r;
-	if((r=ipcbus_kmethod_create_mode(session->path,"SetRepeat",0,0600,
+	if((r=ipcbus_kmethod_create_mode_bus(session->path,"SetRepeat",0,0600,bus,
 	   input_session_repeat_call,session,&session->set_repeat)))return r;
-	if((r=ipcbus_kmethod_create_mode(session->path,"SetAxis",0,0600,
+	if((r=ipcbus_kmethod_create_mode_bus(session->path,"SetAxis",0,0600,bus,
 	   input_session_axis_call,session,&session->set_axis)))return r;
-	if((r=ipcbus_kmethod_create_mode(session->path,"SetKeycode",0,0600,
+	if((r=ipcbus_kmethod_create_mode_bus(session->path,"SetKeycode",0,0600,bus,
 	   input_session_keycode_call,session,&session->set_keycode)))return r;
-	if((r=ipcbus_kmethod_create_mode(session->path,"Resync",0,0600,
+	if((r=ipcbus_kmethod_create_mode_bus(session->path,"Resync",0,0600,bus,
 	   input_session_resync_call,session,&session->resync)))return r;
-	if((r=ipcbus_kmethod_create_mode(session->path,"UploadEffect",0,0600,
+	if((r=ipcbus_kmethod_create_mode_bus(session->path,"UploadEffect",0,0600,bus,
 	   input_session_upload_effect_call,session,&session->upload_effect)))
 		return r;
-	if((r=ipcbus_kmethod_create_mode(session->path,"EraseEffect",0,0600,
+	if((r=ipcbus_kmethod_create_mode_bus(session->path,"EraseEffect",0,0600,bus,
 	   input_session_erase_effect_call,session,&session->erase_effect)))
 		return r;
-	if((r=ipcbus_kmethod_create_mode(session->path,"PlayEffect",0,0600,
+	if((r=ipcbus_kmethod_create_mode_bus(session->path,"PlayEffect",0,0600,bus,
 	   input_session_play_effect_call,session,&session->play_effect)))
 		return r;
-	return ipcbus_kmethod_create_mode(session->path,"Revoke",0,0600,
+	return ipcbus_kmethod_create_mode_bus(session->path,"Revoke",0,0600,bus,
 		input_session_revoke_call,session,&session->revoke);
 }
 
@@ -1346,43 +1358,26 @@ static int input_session_create(struct input_object*object,ipcbus_kcall*call){
 		.data=session,
 	};
 	if((r=input_register_handler(&session->handler)))goto fail;
-	if((r=ipcbus_kchannel_create_mode(session->path,"Events",0400,
+	if((r=ipcbus_kcall_watch_bus(call,input_session_gone,session,
+		&session->watch)))goto fail;
+	if((r=ipcbus_kchannel_create_mode_bus(session->path,"Events",0400,bus,
 	   &session->events)))goto fail;
-	ipcbus_writer_init(&w,NULL,0);
-	ipcbus_write_int(&w,bus);
-	r=w.error;
-	if(!r)r=ipcbus_writer_finish(&w,&data,&length);
-	if(!r)r=ipcbus_kproperty_create_mode(session->path,"OwnerBus",
-		IPCBUS_PROP_READONLY,0400,data,length,NULL,NULL,
-		&session->owner_bus_prop);
-	ipcbus_writer_fini(&w);
-	if(r)goto fail;
-	if((r=ipcbus_kproperty_create_lazy(session->path,"State",
-	   IPCBUS_PROP_READONLY,0400,NULL,input_session_state_read,session,
+	if((r=ipcbus_kproperty_create_lazy_bus(session->path,"OwnerBus",
+	   IPCBUS_PROP_READONLY,0400,bus,NULL,input_session_owner_bus_read,
+	   session,&session->owner_bus_prop)))goto fail;
+	if((r=ipcbus_kproperty_create_lazy_bus(session->path,"State",
+	   IPCBUS_PROP_READONLY,0400,bus,NULL,input_session_state_read,session,
 	   &session->state)))goto fail;
-	if((r=ipcbus_kproperty_create_lazy(session->path,"Configuration",
-	   IPCBUS_PROP_REVIEW,0600,input_session_configuration_review,
+	if((r=ipcbus_kproperty_create_lazy_bus(session->path,"Configuration",
+	   IPCBUS_PROP_REVIEW,0600,bus,input_session_configuration_review,
 	   input_session_configuration_read,session,&session->configuration)))
 		goto fail;
-	if((r=ipcbus_kproperty_create_lazy(session->path,"Capabilities",
-	   IPCBUS_PROP_READONLY,0400,NULL,input_session_capabilities_read,session,
+	if((r=ipcbus_kproperty_create_lazy_bus(session->path,"Capabilities",
+	   IPCBUS_PROP_READONLY,0400,bus,NULL,input_session_capabilities_read,session,
 	   &session->capabilities)))goto fail;
 	if((r=input_session_methods_create(session)))goto fail;
 	ipcbus_kproperty_set_owner_bus(session->owner_bus_prop,bus);
-	ipcbus_kproperty_set_owner_bus(session->state,bus);
-	ipcbus_kproperty_set_owner_bus(session->configuration,bus);
-	ipcbus_kproperty_set_owner_bus(session->capabilities,bus);
 	ipcbus_kchannel_set_owner_bus(session->events,bus);
-	ipcbus_kmethod_set_owner_bus(session->grab,bus);
-	ipcbus_kmethod_set_owner_bus(session->inject,bus);
-	ipcbus_kmethod_set_owner_bus(session->set_repeat,bus);
-	ipcbus_kmethod_set_owner_bus(session->set_axis,bus);
-	ipcbus_kmethod_set_owner_bus(session->set_keycode,bus);
-	ipcbus_kmethod_set_owner_bus(session->resync,bus);
-	ipcbus_kmethod_set_owner_bus(session->upload_effect,bus);
-	ipcbus_kmethod_set_owner_bus(session->erase_effect,bus);
-	ipcbus_kmethod_set_owner_bus(session->play_effect,bus);
-	ipcbus_kmethod_set_owner_bus(session->revoke,bus);
 	if((r=input_stream_subscribe(session->endpoint,INPUT_SESSION_CAPACITY,
 	   input_session_wake,session,&session->subscription,&initial)))goto fail;
 	mutex_lock_uninterruptible(&input_objects_lock);
@@ -1402,10 +1397,7 @@ static int input_session_create(struct input_object*object,ipcbus_kcall*call){
 	ipcbus_write_map_end(&w);
 	r=ipcbus_writer_finish(&w,&data,&length);
 	if(!r)r=ipcbus_kcall_reply(call,data,length);
-	if(!r)r=ipcbus_kcall_watch_bus(call,input_session_gone,session,
-		&session->watch);
 	ipcbus_writer_fini(&w);
-	if(r==EINVAL)r=0;
 	if(r){
 		mutex_lock_uninterruptible(&input_objects_lock);
 		input_session_close_locked(session);

@@ -629,16 +629,17 @@ static bool input_event_targets_device(unsigned type){
 	return type==EV_MSC||type==EV_LED||type==EV_SND||type==EV_REP||type==EV_FF||type==EV_PWR;
 }
 
-static void input_dispatch_event(input_dev*dev,input_handler*source,unsigned type,unsigned code,int value){
+static int input_dispatch_event(input_dev*dev,input_handler*source,void*ff_owner,unsigned type,unsigned code,int value){
 	input_event_data event;
 	input_handler*handlers[INPUT_HANDLER_MAX];
 	input_handler*grab=NULL;
 	size_t handler_count=0;
 	bool wake_repeat=false;
 	uintn_t flags;
-	int r;
-	if(kiosk_guard_input_check(source!=NULL))return;
-	if(unlikely(!dev||(r=input_device_get(dev))!=0))return;
+	int r,result=0;
+	if((r=kiosk_guard_input_check(source!=NULL))!=0)return r;
+	if(unlikely(!dev))return ENODEV;
+	if(unlikely((r=input_device_get(dev))!=0))return r;
 	if(!input_event_supported(dev,type,code,value))goto done;
 	flags=spinlock_lock_irqsave(&input_lock);
 	if(!dev->registered||(source&&(!source->registered||(dev->grab&&dev->grab!=source)))){
@@ -666,13 +667,13 @@ static void input_dispatch_event(input_dev*dev,input_handler*source,unsigned typ
 			handler->consume(dev,type,code,value,handler->data)){
 			for(size_t j=0;j<handler_count;j++)input_handler_put(handlers[j]);
 			input_device_put(dev);
-			return;
+			return 0;
 		}
 	}
 	if(!input_store_event(dev,&event,&wake_repeat))goto put_handlers;
 	if(wake_repeat)input_repeat_notify();
 	if(source&&input_event_targets_device(type)){
-		if(type==EV_FF)(void)input_ff_event(dev,type,code,value);
+		if(type==EV_FF)result=input_ff_event_owned(dev,type,code,value,ff_owner);
 		else if(dev->output_event)(void)dev->output_event(dev,type,code,value);
 	}
 	for(size_t i=0;i<handler_count;i++){
@@ -682,20 +683,25 @@ static void input_dispatch_event(input_dev*dev,input_handler*source,unsigned typ
 		input_handler_put(handler);
 	}
 	input_device_put(dev);
-	return;
+	return result;
 put_handlers:
 	for(size_t i=0;i<handler_count;i++)input_handler_put(handlers[i]);
 done:
 	input_device_put(dev);
+	return 0;
 }
 
 void input_event(input_dev*dev,unsigned type,unsigned code,int value){
-	input_dispatch_event(dev,NULL,type,code,value);
+	(void)input_dispatch_event(dev,NULL,NULL,type,code,value);
 }
 
 void input_inject_event(input_dev*dev,input_handler*source,unsigned type,unsigned code,int value){
-	if(unlikely(!source))return;
-	input_dispatch_event(dev,source,type,code,value);
+	(void)input_inject_event_owned(dev,source,NULL,type,code,value);
+}
+
+int input_inject_event_owned(input_dev*dev,input_handler*source,void*ff_owner,unsigned type,unsigned code,int value){
+	if(unlikely(!source))return EINVAL;
+	return input_dispatch_event(dev,source,ff_owner,type,code,value);
 }
 
 void input_report_key(input_dev*dev,unsigned code,bool pressed){

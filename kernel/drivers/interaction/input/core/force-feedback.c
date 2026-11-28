@@ -111,22 +111,19 @@ int input_ff_upload(input_dev*dev,input_ff_effect*effect,void*owner){
 
 int input_ff_erase(input_dev*dev,int effect_id,void*owner){
 	input_ff_device*ff;
-	int r;
+	int r,stop=0,erase=0;
 	if(!dev||!(ff=dev->ff))return ENODEV;
 	if((r=mutex_lock(&ff->lock))!=0)return r;
 	if((r=input_ff_owner_check(ff,effect_id,owner))!=0){
 		mutex_unlock(&ff->lock);
 		return r;
 	}
-	if(ff->playback)ff->playback(dev,(unsigned)effect_id,0);
-	if(ff->erase&&(r=ff->erase(dev,(unsigned)effect_id))!=0){
-		mutex_unlock(&ff->lock);
-		return r;
-	}
+	if(ff->playback)stop=ff->playback(dev,(unsigned)effect_id,0);
+	if(ff->erase)erase=ff->erase(dev,(unsigned)effect_id);
 	ff->owners[effect_id]=NULL;
 	memzero(&ff->effects[effect_id],sizeof(ff->effects[effect_id]));
 	mutex_unlock(&ff->lock);
-	return 0;
+	return erase?:stop;
 }
 
 void input_ff_flush(input_dev*dev,void*owner){
@@ -134,8 +131,8 @@ void input_ff_flush(input_dev*dev,void*owner){
 	if(!dev||!(ff=dev->ff)||mutex_lock_uninterruptible(&ff->lock)!=0)return;
 	for(unsigned id=0;id<ff->max_effects;id++)
 		if(ff->owners[id]&&(!owner||ff->owners[id]==owner)){
-			if(ff->playback)ff->playback(dev,id,0);
-			if(ff->erase&&ff->erase(dev,id)!=0)continue;
+			if(ff->playback)(void)ff->playback(dev,id,0);
+			if(ff->erase)(void)ff->erase(dev,id);
 			ff->owners[id]=NULL;
 			memzero(&ff->effects[id],sizeof(ff->effects[id]));
 		}
@@ -155,8 +152,10 @@ void input_ff_destroy(input_dev*dev){
 	free(ff);
 }
 
-int input_ff_event(input_dev*dev,unsigned type,unsigned code,int value){
+int input_ff_event_owned(input_dev*dev,unsigned type,unsigned code,int value,
+	void*owner){
 	input_ff_device*ff;
+	int r=0;
 	if(type!=EV_FF)return 0;
 	if(!dev||!(ff=dev->ff))return ENOSYS;
 	if(mutex_lock_uninterruptible(&ff->lock)!=0)return EINTR;
@@ -164,17 +163,24 @@ int input_ff_event(input_dev*dev,unsigned type,unsigned code,int value){
 		if(input_test_capability(dev,EV_FF,FF_GAIN)&&ff->set_gain&&value>=0&&value<=UINT16_MAX)
 			ff->set_gain(dev,(uint16_t)value);
 		mutex_unlock(&ff->lock);
-		return 0;
+		return r;
 	}
 	if(code==FF_AUTOCENTER){
 		if(input_test_capability(dev,EV_FF,FF_AUTOCENTER)&&ff->set_autocenter&&
 			value>=0&&value<=UINT16_MAX)ff->set_autocenter(dev,(uint16_t)value);
 		mutex_unlock(&ff->lock);
-		return 0;
+		return r;
 	}
-	if(ff->playback&&code<ff->max_effects&&ff->owners[code])ff->playback(dev,code,value);
+	if(ff->playback&&code<ff->max_effects&&ff->owners[code]){
+		if(owner&&ff->owners[code]!=owner)r=EACCES;
+		else r=ff->playback(dev,code,value);
+	}
 	mutex_unlock(&ff->lock);
-	return 0;
+	return r;
+}
+
+int input_ff_event(input_dev*dev,unsigned type,unsigned code,int value){
+	return input_ff_event_owned(dev,type,code,value,NULL);
 }
 
 int input_ff_play(input_dev*dev,int effect_id,int value,void*owner){
@@ -184,7 +190,7 @@ int input_ff_play(input_dev*dev,int effect_id,int value,void*owner){
 	if((r=mutex_lock(&ff->lock))!=0)return r;
 	if((r=input_ff_owner_check(ff,effect_id,owner))!=0||!ff->playback)
 		r=r?:EOPNOTSUPP;
-	else ff->playback(dev,(unsigned)effect_id,value);
+	else r=ff->playback(dev,(unsigned)effect_id,value);
 	mutex_unlock(&ff->lock);
 	return r;
 }
