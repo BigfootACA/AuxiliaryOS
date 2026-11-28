@@ -280,6 +280,25 @@ static int hinge_sample(hinge_fold *fold)
 static void hinge_event(struct sensor_watch *watch,
 			const struct sensor_event *event, void *private);
 
+static void hinge_stop_worker(hinge_fold *fold)
+{
+	task *worker;
+	bool started;
+
+	if (!fold)
+		return;
+	worker = fold->rebind_worker;
+	started = fold->rebind_started;
+	fold->rebind_worker = NULL;
+	fold->rebind_started = false;
+	if (!worker)
+		return;
+	if (started)
+		(void)task_join(worker, NULL);
+	else
+		task_free(worker);
+}
+
 static int hinge_rebind_worker(void *data)
 {
 	hinge_fold *fold = data;
@@ -409,14 +428,7 @@ static void hinge_cleanup(hinge_fold *fold)
 	if (!fold)
 		return;
 	__atomic_store_n(&fold->stop_rebind, true, __ATOMIC_RELEASE);
-	if (fold->rebind_worker) {
-		if (fold->rebind_started)
-			(void)task_join(fold->rebind_worker, NULL);
-		else
-			task_free(fold->rebind_worker);
-		fold->rebind_worker = NULL;
-		fold->rebind_started = false;
-	}
+	hinge_stop_worker(fold);
 	if (fold->watch)
 		sensor_watch_cancel(fold->watch);
 	fold->watch = NULL;
