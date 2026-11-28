@@ -87,7 +87,7 @@ static int state_property_update(confd_server*s,const confd_saved_state_key*key,
 }
 
 static int state_property_buses(confd_server*s,const confd_saved_state_key*key,
-	const ipcbus_message*m,uint64_t*owner_bus,uint64_t*peer_bus){
+	const ipcbus_message*m,bool controller,uint64_t*owner_bus,uint64_t*peer_bus){
 	if(!s||!key||!m||!owner_bus||!peer_bus||!m->bus){errno=EACCES;return -1;}
 	*owner_bus=m->bus;*peer_bus=0;
 	if(!m->uid){
@@ -99,7 +99,7 @@ static int state_property_buses(confd_server*s,const confd_saved_state_key*key,
 				confd_saved_state_app_id(client->namespace_name+4)==key->app){
 				*owner_bus=client->bus;break;
 			}
-		if(!*owner_bus){errno=EACCES;return -1;}
+		if(!*owner_bus){if(!controller){errno=EACCES;return -1;}*peer_bus=m->bus;return 0;}
 		*peer_bus=m->bus;
 	}
 	return 0;
@@ -248,7 +248,7 @@ static int32_t saved_state_dispatch(int bus,ipcbus_call*call,const ipcbus_messag
 	if(!strcmp(name,"BindActivity")){
 		if(integer_arg(m->value,"schema",1,INT64_MAX,&schema,true)<=0||
 			state_uint_arg(m->value,"generation",&generation,true)<=0)return -EINVAL;
-		if(state_property_buses(server,&key,m,&owner_bus,&peer_bus)<0)return -errno;
+		if(state_property_buses(server,&key,m,controller,&owner_bus,&peer_bus)<0)return -errno;
 		/* The root broker publishes an app-owned property before the app binds. */
 		if(m->uid||!key.user||controller){
 			int bind_result=controller?

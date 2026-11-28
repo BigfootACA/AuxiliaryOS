@@ -5,7 +5,6 @@
 #include<gui/saved-state.h>
 #include<gui/session.h>
 #include<errno.h>
-#include<sys/random.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<time.h>
@@ -15,11 +14,8 @@ static uint64_t desktop_runtime_epoch(void){
 	static uint64_t value;
 	if(!value){
 		struct timespec now;
-		(void)now;
-		if(getrandom(&value,sizeof(value),GRND_NONBLOCK)==(ssize_t)sizeof(value))
-			value&=INT64_MAX;
-		else if(clock_gettime(CLOCK_MONOTONIC,&now)==0)
-			value=(((uint64_t)now.tv_sec<<32)^(uint32_t)now.tv_nsec)&INT64_MAX;
+		if(clock_gettime(CLOCK_REALTIME,&now)==0)
+			value=((uint64_t)now.tv_sec*UINT64_C(1000000000)+(uint32_t)now.tv_nsec)&INT64_MAX;
 		if(!value)value=(((uint64_t)(uint32_t)getpid()<<32)^(uint64_t)getpid())&INT64_MAX;
 		if(!value)value=1;
 	}

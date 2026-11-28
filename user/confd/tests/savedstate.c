@@ -476,6 +476,22 @@ void confd_test_savedstate(void(*check)(bool,const char*)){
 		confd_saved_state_fini(&fence_limit);unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");
 	}
 	{
+		confd_saved_state_store reconnect={0};
+		confd_saved_state_key reconnect_key={1000,9252,2,1};
+		bool reconnect_ok=true;
+		unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");
+		if(confd_saved_state_init(&reconnect,QUOTA_FILE)<0||
+			confd_saved_state_bind(&reconnect,&reconnect_key,1,1,1,40,1000,540,NULL)<0)reconnect_ok=false;
+		for(uint64_t bus=40;reconnect_ok&&bus<48;bus++){
+			if(confd_saved_state_revoke(&reconnect,&reconnect_key,1,bus,1000,540+bus-40,NULL)<0)reconnect_ok=false;
+			else if(bus<47&&confd_saved_state_bind(&reconnect,&reconnect_key,1,1,1,bus+1,1000,540+bus-39,NULL)<0)reconnect_ok=false;
+		}
+		errno=0;
+		TEST(reconnect_ok&&confd_saved_state_bind(&reconnect,&reconnect_key,1,1,1,49,1000,549,NULL)<0&&errno==E2BIG,
+			"a revoked writer cannot bypass fence capacity with a new bus");
+		confd_saved_state_fini(&reconnect);unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");
+	}
+	{
 		confd_saved_state_store schema_store={0};
 		confd_saved_state_key schema_key={1000,9300,3,1};
 		ipcbus_value*schema_copy=NULL;uint64_t schema_revision=0;
@@ -689,6 +705,7 @@ void confd_test_savedstate_ipc(int bus,void(*check)(bool,const char*)){
 				check(r==0&&result.status==0,"controller SaveState commits a durable checkpoint");
 				ipcbus_result_release(bus,&result);ipcbus_value_free(controller_payload);
 			}
+			(void)conf_namespace_unregister_client(bus,child,1001);
 			{
 				ipcbus_value*args=ipc_args_for(1001,editor_app,21,5,NULL,14,0);
 				if(args)ipcbus_value_set(args,"runtimeEpoch",ipcbus_value_int(14));
