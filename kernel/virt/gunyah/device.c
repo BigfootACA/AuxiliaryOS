@@ -26,6 +26,7 @@ typedef struct gh_device{
 	uint64_t rx;
 	gh_rm_io io;
 	gh_rm_endpoint endpoint;
+	of_node endpoint_node;
 	gh_rm rm;
 	gh_rm_vm diagnostic_vm;
 	gh_host host;
@@ -47,6 +48,18 @@ static bool gh_rm_dt_is_resource_manager(fdt tree,int node){
 	return !fdt_node_check_compatible(tree,node,"gunyah-resource-manager")||
 		!fdt_node_check_compatible(tree,node,"qcom,resource-manager-1-0")||
 		!fdt_node_check_compatible(tree,node,"qcom,resource-manager");
+}
+
+static bool gh_rm_dt_is_hypervisor(fdt tree,int node){
+	return !fdt_node_check_compatible(tree,node,"gunyah-hypervisor")||
+		!fdt_node_check_compatible(tree,node,"qcom,gunyah-hypervisor")||
+		!fdt_node_check_compatible(tree,node,"qcom,haven-hypervisor");
+}
+
+static bool gh_rm_dt_has_child(fdt tree,int parent){
+	for(int node=fdt_first_subnode(tree,parent);node>=0;node=fdt_next_subnode(tree,node))
+		if(fdt_is_enabled(tree,node)&&gh_rm_dt_is_resource_manager(tree,node))return true;
+	return false;
 }
 
 void gh_rm_mailbox_queue_init(gh_rm_mailbox_queue*queue){
@@ -189,12 +202,17 @@ bool gh_rm_dt_vmid_reserved(of_node*node,uint16_t vmid){
 
 static int probe_check(device*dev){
 	gh_device*data=dev?dev->data:NULL;
-	if(!data)return EINVAL;
+	if(!data||!dev->of.fdt)return EINVAL;
+	fdt tree=of_node_get_fdt(&dev->of);
+	bool resource=gh_rm_dt_is_resource_manager(tree,dev->of.node);
+	bool hypervisor=gh_rm_dt_is_hypervisor(tree,dev->of.node);
+	if(!resource&&!hypervisor)return ENODEV;
+	/* A parent-only instance is the fallback for firmware with no RM child. */
+	if(hypervisor&&gh_rm_dt_has_child(tree,dev->of.node))return ENODEV;
 	gh_rm_endpoint endpoint;
 	int discovery=gh_rm_discover_fdt(of_node_get_fdt(&dev->of),&endpoint);
 	if(discovery!=0&&discovery!=ENODEV)return discovery;
 	if(!discovery)data->endpoint=endpoint;
-	fdt tree=of_node_get_fdt(&dev->of);
 	int length;
 	const void*boot=fdt_getprop(tree,0,"qcom,gunyah-boot-info",&length);
 	if(boot){gh_rm_boot_info info;if(gh_rm_parse_boot_info(boot,length,&info))return EPROTO;}
@@ -216,11 +234,13 @@ static int probe_check(device*dev){
 	}
 	result=mutex_lock(&primary_lock);
 	if(result)return result;
-	if(primary&&gh_rm_dt_same_irqs(&dev->of,&primary->node)){
+	if(primary&&primary->node.fdt!=dev->of.fdt){
+		/* A different live tree cannot share the one RM authority. */
+		result=ENODEV;
+	}else if(primary&&gh_rm_dt_same_irqs(&dev->of,&primary->node)){
 		if(of_node_get_fdt(&data->reported_peer)!=of_node_get_fdt(&primary->node)||
 			data->reported_peer.node!=primary->node.node){
-			dev_info(dev,"duplicate RM IRQ pair already bound to %s; skipping %s",
-				fdt_get_name(of_node_get_fdt(&primary->node),primary->node.node,NULL),dev->id);
+			dev_info(dev,"RM endpoint already bound; skipping duplicate candidate %s",dev->id);
 			data->reported_peer=primary->node;
 		}
 		result=ENODEV;
@@ -285,6 +305,73 @@ static int mailbox_setup(gh_device*dev,device*owner){
 	return 0;
 }
 
+static int discover_boot_dtbo(fdt tree,gh_rm_endpoint*out){
+	int length;
+	const void*direct=fdt_getprop(tree,0,"qcom,gunyah-rm-dtbo",&length);
+	if(direct){
+		int result=gh_rm_parse_boot_dtbo(direct,(size_t)length,out);
+		return result;
+	}
+	const void*boot=fdt_getprop(tree,0,"qcom,gunyah-boot-info",&length);
+	if(!boot)return ENODEV;
+	gh_rm_boot_info info={0};
+	int result=gh_rm_parse_boot_info(boot,(size_t)length,&info);
+	if(result)return result;
+	gh_rm_endpoint found={0};
+	unsigned matches=0;
+	for(unsigned i=0;i<info.dtbo_count;i++){
+		uintn_t mapping=mm_map_kernel_phy_mem(info.dtbo[i].base,info.dtbo[i].size,
+			MEM_FIRMWARE,(memory_map_flags){.num=MEM_FLAG_READABLE});
+		if(!mapping)return ENOMEM;
+		gh_rm_endpoint candidate={0};
+		result=fdt_check_full((const void*)mapping,info.dtbo[i].size)?EPROTO:
+			gh_rm_parse_boot_dtbo((const void*)mapping,info.dtbo[i].size,&candidate);
+		int unmap=mm_unmap_virt(mapping,info.dtbo[i].size);
+		if(!result&&unmap)result=unmap;
+		if(result==ENODEV)continue;
+		if(result)return result;
+		if(matches&&!gh_rm_endpoint_equal(&found,&candidate))return EPROTO;
+		found=candidate;matches++;
+	}
+	if(!matches)return ENODEV;
+	*out=found;
+	return 0;
+}
+
+static int discover_live_endpoint(fdt tree,gh_rm_endpoint*out,of_node*node){
+	int result=gh_rm_discover_fdt(tree,out);
+	if(result)return result;
+	if(node)*node=(of_node){0};
+	for(int offset=-1;(offset=fdt_next_node(tree,offset,NULL))>=0;){
+		of_node candidate={.fdt=&tree,.node=offset};
+		uint64_t tx,rx;
+		if(gh_rm_dt_caps(&candidate,&tx,&rx))continue;
+		int parent=fdt_parent_offset(tree,offset);
+		gh_rm_io_source source=parent>=0&&(!fdt_node_check_compatible(tree,parent,
+			"qcom,gunyah-hypervisor")||!fdt_node_check_compatible(tree,parent,
+			"qcom,haven-hypervisor"))?GH_RM_IO_SOURCE_DOWNSTREAM_DT:
+			GH_RM_IO_SOURCE_MAINLINE_DT;
+		if(source!=out->source_tag)continue;
+		gh_rm_io_transport transport=GH_RM_IO_TRANSPORT_DIRECT_MSGQ;
+		char*requested=of_read_string(&candidate,"gunyah,rm-transport",NULL);
+		if(requested){
+			if(!strcmp(requested,"mailbox"))transport=GH_RM_IO_TRANSPORT_MAILBOX_MSGQ;
+			else if(strcmp(requested,"direct-msgq")){free(requested);continue;}
+			free(requested);
+		}
+		if(transport!=out->transport)continue;
+		unsigned irqs[2],count=0;
+		irq_type types[2];
+		if(of_irq_get_array(&candidate,irqs,types,2,&count))continue;
+		if(count!=2||tx!=out->tx_cap||rx!=out->rx_cap||
+			irqs[0]!=out->tx_virq||irqs[1]!=out->rx_virq)continue;
+		out->tx_irq_type=types[0];out->rx_irq_type=types[1];
+		if(node)*node=candidate;
+		return 0;
+	}
+	return EPROTO;
+}
+
 static void mailbox_release(gh_device*dev){
 	if(!dev)return;
 	gh_rm_mailbox_release(&dev->mailbox_tx,&dev->mailbox_rx);
@@ -330,15 +417,6 @@ static bool vmid_reserved(void*data,uint16_t vmid){
 
 static const gh_rm_io io={.send=send_packet,.recv=recv_packet,.now=now_ms,.yield=yield,
 	.vmid_reserved=vmid_reserved};
-
-static gh_rm_io_source source_tag(of_node*node){
-	fdt tree=of_node_get_fdt(node);
-	int parent=fdt_parent_offset(tree,node->node);
-	if(parent>=0&&(!fdt_node_check_compatible(tree,parent,"qcom,gunyah-hypervisor")||
-		!fdt_node_check_compatible(tree,parent,"qcom,haven-hypervisor")))
-		return GH_RM_IO_SOURCE_DOWNSTREAM_DT;
-	return GH_RM_IO_SOURCE_MAINLINE_DT;
-}
 
 int gh_rm_dt_transport(of_node*node,const gh_hyp*hyp,gh_rm_io_transport*transport){
 	if(!node||!hyp||!transport)return EINVAL;
@@ -505,16 +583,27 @@ int gh_host_test_install(gh_host*host){
 	return result;
 }
 
-static int validate_candidate(of_node*node,void*opaque){
-	device*dev=opaque;
-	gh_device*data=dev->data;
-	int result=gh_rm_dt_caps(node,&data->tx,&data->rx);
-	if(result)return result;
-	data->node=*node;
+static int validate_endpoint(device*dev){
+	gh_device*data=dev?dev->data:NULL;
+	if(!data||!data->endpoint.tx_cap||!data->endpoint.rx_cap||
+		data->endpoint.tx_cap==UINT64_MAX||data->endpoint.rx_cap==UINT64_MAX||
+		data->endpoint.tx_cap==data->endpoint.rx_cap)return EPROTO;
+	data->tx=data->endpoint.tx_cap;
+	data->rx=data->endpoint.rx_cap;
+	data->node=data->endpoint_node.fdt?data->endpoint_node:dev->of;
 	data->io=io;
-	data->io.source_tag=data->endpoint.source_tag?:source_tag(node);
+	data->io.source_tag=data->endpoint.source_tag;
 	data->io.capabilities=data->hyp.features[0];
-	result=gh_rm_dt_transport(node,&data->hyp,&data->io.transport);
+	data->io.transport=data->endpoint.transport;
+	int result=0;
+	if(data->io.transport==GH_RM_IO_TRANSPORT_UNKNOWN&&data->endpoint_node.fdt)
+		result=gh_rm_dt_transport(&data->endpoint_node,&data->hyp,&data->io.transport);
+	else if(data->io.transport==GH_RM_IO_TRANSPORT_UNKNOWN){
+		if(!(data->hyp.features[0]&GH_HYP_FEATURE_MSGQ))result=ENOTSUP;
+		else data->io.transport=GH_RM_IO_TRANSPORT_DIRECT_MSGQ;
+	}
+	else if(data->io.transport==GH_RM_IO_TRANSPORT_DIRECT_MSGQ&&
+		!(data->hyp.features[0]&GH_HYP_FEATURE_MSGQ))result=ENOTSUP;
 	if(result){
 		dev_err(dev,"RM transport selection failed: %s",strerror(result));
 		return result;
@@ -548,14 +637,17 @@ static int validate_candidate(of_node*node,void*opaque){
 static int probe(device*dev){
 	gh_device*data=dev->data;
 	if(data->attempted&&data->probe_result)return data->probe_result;
-	int result=gh_rm_dt_caps(&dev->of,&data->tx,&data->rx);
-	if(result)return result;
+	int result;
 	log_info("identifying hypervisor for RM");
 	result=gh_hyp_identify(&data->hyp,false);
 	if(result)return result;
 	data->ident=data->hyp.ident;
 	result=gh_abi_from_ident(&data->ident,&data->abi);
 	if(result)return result;
+	fdt tree=of_node_get_fdt(&dev->of);
+	data->endpoint=(gh_rm_endpoint){0};
+	data->endpoint_node=(of_node){0};
+	bool found=false;
 	if(data->hyp.ops&&data->hyp.ops->find_info){
 		uint64_t address=0;size_t size=0;
 		result=data->hyp.ops->find_info(&data->hyp.ident,&address,&size);
@@ -564,11 +656,25 @@ static int probe(device*dev){
 				(memory_map_flags){.num=MEM_FLAG_READABLE});
 			if(!mapping)return ENOMEM;
 			result=gh_rm_parse_info_area((const void*)mapping,size,&data->endpoint);
-			if(result)return result;
+			int unmap=mm_unmap_virt(mapping,size);
+			if(!result&&unmap)result=unmap;
+			if(!result)found=true;
+			else if(result!=ENODEV)return result;
 		}else if(result!=ENOTSUP&&result!=ENODEV)return result;
 	}
+	if(!found){
+		result=discover_live_endpoint(tree,&data->endpoint,&data->endpoint_node);
+		if(!result)found=true;
+		else if(result!=ENODEV)return result;
+	}
+	if(!found){
+		result=discover_boot_dtbo(tree,&data->endpoint);
+		if(result)return result;
+		found=true;
+	}
+	if(!found)return ENODEV;
 	data->attempted=true;
-	data->probe_result=gh_rm_dt_select(&dev->of,&data->node,validate_candidate,dev);
+	data->probe_result=validate_endpoint(dev);
 	if(data->probe_result){
 		mailbox_release(data);
 		return data->probe_result;
@@ -579,7 +685,10 @@ static int probe(device*dev){
 		.initial_owners=UINT64_C(1)<<QCOM_SCM_VMID_HLOS};
 	unsigned irq;
 	irq_type type;
-	result=of_irq_get(&dev->of,1,&irq,&type);
+	irq=data->endpoint.rx_virq;
+	type=data->endpoint.rx_irq_type?:IRQ_TYPE_EDGE_RISING;
+	if(irq)result=0;
+	else result=of_irq_get(&data->node,1,&irq,&type);
 	if(result){dev_err(dev,"RM RX IRQ lookup failed: %s",strerror(result));goto fail;}
 	result=irq_set_type(irq,type);
 	if(result){dev_err(dev,"RM RX IRQ %u type setup failed: %s",irq,strerror(result));goto fail;}
@@ -621,16 +730,11 @@ static int probe_diagnostic(void){
 	if(!fdt_address)return ENOENT;
 	int node=-1;
 	while((node=fdt_next_node(fdt_address,node,NULL))>=0){
-		of_node of={.fdt=&fdt_address,.node=node};
-		if(!gh_rm_dt_is_resource_manager(fdt_address,node))continue;
-		uint64_t tx,rx;
-		int result=gh_rm_dt_caps(&of,&tx,&rx);
-		if(result==ENODEV)continue;
-		if(result)return result;
-		of_node selected;
-		result=gh_rm_dt_select(&of,&selected,NULL,NULL);
-		if(result)return result;
-		device*dev=device_find_by_node(fdt_address,selected.node);
+		bool resource=gh_rm_dt_is_resource_manager(fdt_address,node);
+		bool hypervisor=gh_rm_dt_is_hypervisor(fdt_address,node);
+		if(!resource&&!hypervisor)continue;
+		if(hypervisor&&gh_rm_dt_has_child(fdt_address,node))continue;
+		device*dev=device_find_by_node(fdt_address,node);
 		if(!dev)return ENODEV;
 		gh_device*data=dev->data;
 		if(data&&data->attempted&&data->probe_result)return data->probe_result;
@@ -714,6 +818,9 @@ int gh_identify_diagnostic(bool inventory){
 }
 
 static of_match matches[]={
+	{"gunyah-hypervisor",NULL},
+	{"qcom,gunyah-hypervisor",NULL},
+	{"qcom,haven-hypervisor",NULL},
 	{"gunyah-resource-manager",NULL},
 	{"qcom,resource-manager-1-0",NULL},
 	{"qcom,resource-manager",NULL},

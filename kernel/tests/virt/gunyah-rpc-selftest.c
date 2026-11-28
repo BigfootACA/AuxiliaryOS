@@ -820,7 +820,8 @@ static void semantic_codec(void){
 	check(gh_rm_codec_modern.encode_parcel(true,acl,1,overlap,2,false,modern,GH_RM_MAX_PAYLOAD,&used)==EINVAL,
 		"parcel codec rejects overlapping physical regions before transmission");
 	check(gh_rm_codec_modern.encode_parcel(true,acl,2,regions,2,false,modern,GH_RM_MAX_PAYLOAD,&used)==EINVAL&&
-		gh_rm_codec_modern.encode_parcel(false,acl,1,regions,2,false,modern,GH_RM_MAX_PAYLOAD,&used)==EINVAL,
+		gh_rm_codec_modern.encode_parcel(false,acl,1,regions,2,false,modern,GH_RM_MAX_PAYLOAD,&used)==EINVAL&&
+		gh_rm_codec_modern.encode_parcel(false,acl,3,regions,2,false,modern,GH_RM_MAX_PAYLOAD,&used)==EINVAL,
 		"lend and share ACL cardinality are enforced by the codec");
 	check(!gh_rm_codec_modern.encode_config(7,0,0x45678,0,0,0x1000,0x2000,modern,GH_RM_MAX_PAYLOAD,&used)&&used==40&&
 		gh_get_le16(modern)==7&&gh_get_le32(modern+4)==0x45678,

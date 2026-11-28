@@ -9,6 +9,7 @@
 #include<kernel/core/of.h>
 #include<kernel/virt/engine.h>
 #include<kernel/soc/mailbox.h>
+#include<call.h>
 
 typedef struct gh_hyp_status{
 	uint64_t raw;
@@ -26,6 +27,7 @@ typedef struct gh_ident{
 	uint64_t api;
 	uint64_t features[3];
 	enum gh_entry entry;
+	arm_call_method conduit;
 }gh_ident;
 
 typedef struct gh_run_reply gh_run_reply;
@@ -84,6 +86,7 @@ typedef struct gh_rm_endpoint{
 	gh_rm_io_transport transport;
 	uint64_t tx_cap,rx_cap;
 	uint32_t tx_virq,rx_virq;
+	irq_type tx_irq_type,rx_irq_type;
 	uint32_t tx_depth,rx_depth;
 	uint32_t tx_max_size,rx_max_size;
 }gh_rm_endpoint;

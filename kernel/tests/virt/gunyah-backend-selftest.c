@@ -16,7 +16,7 @@
 #include<string.h>
 
 enum fault{
-	FAULT_NONE,FAULT_ASSIGN,FAULT_ASSIGN_N,FAULT_SHARE,FAULT_SHARE_PROTOCOL,FAULT_HANDLE,FAULT_START,FAULT_STOP,
+	FAULT_NONE,FAULT_ASSIGN,FAULT_ASSIGN_N,FAULT_ASSIGN_ROLLBACK,FAULT_SHARE,FAULT_SHARE_PROTOCOL,FAULT_HANDLE,FAULT_START,FAULT_STOP,
 	FAULT_RESET,FAULT_RECLAIM,FAULT_RESTORE,FAULT_RESOURCE,FAULT_RUN,FAULT_WIDTH,FAULT_DEALLOC,FAULT_IRQ_CLEANUP,FAULT_START_LOST,
 	FAULT_INIT,FAULT_INIT_RESET,FAULT_IRQ_BUSY,FAULT_CONTEXT,FAULT_RECLAIM_BUSY,
 	FAULT_INIT_ASYNC,FAULT_INIT_ASYNC_EARLY,FAULT_READY_LOST,FAULT_CONTEXT_STATE,FAULT_START_STATE,
@@ -358,7 +358,7 @@ static int assign(void*data,uint64_t address,size_t size,uint64_t*owners,uint16_
 		else m->returned[i]=true;
 		m->restored++;
 		*owners=UINT64_C(1)<<3;
-		return m->fault==FAULT_RESTORE?EIO:0;
+		return m->fault==FAULT_RESTORE||m->fault==FAULT_ASSIGN_ROLLBACK?EIO:0;
 	}
 	if(*owners!=(UINT64_C(1)<<3))m->violation=true;
 	if(m->assigned>=ARRAY_SIZE(m->physical)){m->violation=true;return EINVAL;}
@@ -367,7 +367,8 @@ static int assign(void*data,uint64_t address,size_t size,uint64_t*owners,uint16_
 	m->spans[m->assigned++]=size;
 	m->assigned_bytes+=size;
 	*owners=(UINT64_C(1)<<58)|(lend?0:UINT64_C(1)<<3);
-	if(m->fault==FAULT_ASSIGN||(m->fault==FAULT_ASSIGN_N&&m->assigned==2))return EIO;
+	if(m->fault==FAULT_ASSIGN||
+		((m->fault==FAULT_ASSIGN_N||m->fault==FAULT_ASSIGN_ROLLBACK)&&m->assigned==2))return EIO;
 	return 0;
 }
 
@@ -646,6 +647,18 @@ static void failures(void){
 			if(vm)gh_engine_ops.destroy_vm(vm);
 			if(cpu)gh_engine_ops.destroy_vcpu(cpu);
 			check(!m->violation,"partial SCM assignment leaves later extents untouched");
+			if(m->host.refs)retain(m);else free(m);
+			continue;
+		}
+		if(fault==FAULT_ASSIGN_ROLLBACK){
+			check(result==EIO&&m->assigned>=2&&m->restored==1&&
+				gh_vm_owned_memory(vm)==FAULT_BYTES,
+				"a rollback failure quarantines the confirmed and failed extents");
+			check(gh_engine_ops.alloc_memory(vm,4096)==EIO,
+				"rollback uncertainty cannot be reused as fresh backing");
+			if(vm)gh_engine_ops.destroy_vm(vm);
+			if(cpu)gh_engine_ops.destroy_vcpu(cpu);
+			check(!m->violation,"rollback failure leaves later extents untouched");
 			if(m->host.refs)retain(m);else free(m);
 			continue;
 		}

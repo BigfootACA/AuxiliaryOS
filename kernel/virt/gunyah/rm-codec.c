@@ -22,7 +22,7 @@ static int encode_parcel(bool lend,const gh_rm_acl*acl,unsigned acl_count,
 	if(used)*used=0;
 	if(!dst||!used||!acl||!acl_count||acl_count>UINT16_MAX||
 		region_count>UINT16_MAX||region_count>512||regions_valid(regions,region_count)||
-		lend!=(acl_count==1))return EINVAL;
+		((lend&&acl_count!=1)||(!lend&&acl_count!=2)))return EINVAL;
 	if(acl_width!=2&&acl_width!=4)return EINVAL;
 	if(acl_count>UINT_MAX/4||region_count>(SIZE_MAX-24-(size_t)acl_count*4)/16)return EOVERFLOW;
 	size_t length=20+(size_t)acl_count*4+(size_t)region_count*16;

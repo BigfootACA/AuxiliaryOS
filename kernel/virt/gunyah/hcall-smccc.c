@@ -26,16 +26,30 @@ static int identify(gh_ident*ident){
 	arm_call_method method=arm_smccc_1_1_get_conduit();
 	if(method!=arm_call_method_smc&&method!=arm_call_method_hvc)return ENODEV;
 	arm_smccc_res uid={0};
+	bool used_hvc=method==arm_call_method_hvc;
 	if(method==arm_call_method_smc)
 		arm_smccc_smc(0x8600ff01U,0,0,0,0,0,0,0,&uid);
-	if(method==arm_call_method_hvc||!vendor_uid(&uid))
+	if(method==arm_call_method_hvc||!vendor_uid(&uid)){
 		arm_smccc_hvc(0x8600ff01U,0,0,0,0,0,0,0,&uid);
+		used_hvc=true;
+	}
 	if(!vendor_uid(&uid))return ENODEV;
+	if(used_hvc)method=arm_call_method_hvc;
 	arm_smccc_1_2_regs args={.a0=GH_CALL(0x8000)},res={0};
 	if(method==arm_call_method_smc)arm_smccc_1_2_smc(&args,&res);
 	else arm_smccc_1_2_hvc(&args,&res);
 	uint64_t features[]={res.a1,res.a2,res.a3};
-	return decode(ident,res.a0,features);
+	int result=decode(ident,res.a0,features);
+	if(!result)ident->conduit=method;
+	return result;
+}
+
+static int call_smccc(arm_call_method method,const arm_smccc_1_2_regs*args,
+	arm_smccc_1_2_regs*res){
+	if(method==arm_call_method_smc)arm_smccc_1_2_smc(args,res);
+	else if(method==arm_call_method_hvc)arm_smccc_1_2_hvc(args,res);
+	else return EINVAL;
+	return 0;
 }
 
 static int send(const gh_ident*ident,uint64_t cap,const void*packet,size_t length,
@@ -45,7 +59,8 @@ static int send(const gh_ident*ident,uint64_t cap,const void*packet,size_t lengt
 		length>GH_RM_PACKET_SIZE||cap==UINT64_MAX)return EINVAL;
 	arm_smccc_1_2_regs args={.a0=GH_CALL(0x801b),.a1=cap,.a2=length,
 		.a3=(uintptr_t)packet,.a4=push?1:0},res={0};
-	arm_smccc_1_2_hvc(&args,&res);
+	int result=call_smccc(ident->conduit,&args,&res);
+	if(result)return result;
 	if(status)*status=(gh_hyp_status){.raw=res.a0,.valid=true,
 		.queue_ready=res.a0==0&&!!res.a1};
 	return res.a0==GH_HYP_ERROR_MSGQ_FULL?EAGAIN:gh_hyp_error(res.a0);
@@ -58,11 +73,12 @@ static int recv(const gh_ident*ident,uint64_t cap,void*packet,size_t*length,
 		*length>GH_RM_PACKET_SIZE||cap==UINT64_MAX)return EINVAL;
 	arm_smccc_1_2_regs args={.a0=GH_CALL(0x801c),.a1=cap,.a2=(uintptr_t)packet,
 		.a3=*length},res={0};
-	arm_smccc_1_2_hvc(&args,&res);
+	int result=call_smccc(ident->conduit,&args,&res);
+	if(result)return result;
 	if(status)*status=(gh_hyp_status){.raw=res.a0,.valid=true,
 		.queue_ready=res.a0==0&&!!res.a2};
 	if(res.a0==GH_HYP_ERROR_MSGQ_EMPTY)return EAGAIN;
-	int result=gh_hyp_error(res.a0);
+	result=gh_hyp_error(res.a0);
 	if(result)return result;
 	if(res.a1>*length)return EPROTO;
 	*length=res.a1;
@@ -74,8 +90,9 @@ static int run(const gh_ident*ident,uint64_t cap,const uint64_t resume[3],
 	if(!ident||ident->entry!=GH_ENTRY_SMCCC||!resume||!reply||cap==UINT64_MAX)return EINVAL;
 	arm_smccc_1_2_regs args={.a0=GH_CALL(0x8065),.a1=cap,.a2=resume[0],
 		.a3=resume[1],.a4=resume[2]},res={0};
-	arm_smccc_1_2_hvc(&args,&res);
-	int result=gh_hyp_error(res.a0);
+	int result=call_smccc(ident->conduit,&args,&res);
+	if(result)return result;
+	result=gh_hyp_error(res.a0);
 	if(!result)*reply=(gh_run_reply){.state=res.a1,.data={res.a2,res.a3,res.a4}};
 	return result;
 }
@@ -83,15 +100,16 @@ static int run(const gh_ident*ident,uint64_t cap,const uint64_t resume[3],
 static int bell(const gh_ident*ident,uint64_t cap,uint64_t flags){
 	if(!ident||ident->entry!=GH_ENTRY_SMCCC||!flags||cap==UINT64_MAX)return EINVAL;
 	arm_smccc_1_2_regs args={.a0=GH_CALL(0x8012),.a1=cap,.a2=flags},res={0};
-	arm_smccc_1_2_hvc(&args,&res);
-	return gh_hyp_error(res.a0);
+	int result=call_smccc(ident->conduit,&args,&res);
+	return result?:gh_hyp_error(res.a0);
 }
 
 static int find_info(const gh_ident*ident,uint64_t*address,size_t*size){
 	if(!ident||ident->entry!=GH_ENTRY_SMCCC||!address||!size)return EINVAL;
 	arm_smccc_1_2_regs args={.a0=GH_CALL(0x806a)},res={0};
-	arm_smccc_1_2_hvc(&args,&res);
-	int result=gh_hyp_error(res.a0);
+	int result=call_smccc(ident->conduit,&args,&res);
+	if(result)return result;
+	result=gh_hyp_error(res.a0);
 	if(result)return result;
 	if(!res.a1||!res.a2||res.a2>1024*1024||res.a1>UINT64_MAX-res.a2)return EPROTO;
 	*address=res.a1;*size=res.a2;

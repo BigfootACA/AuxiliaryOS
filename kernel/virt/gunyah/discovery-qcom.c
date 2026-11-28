@@ -14,7 +14,7 @@ static int read_reg(fdt tree,int node,uint64_t*tx,uint64_t*rx){
 	return *tx&&*rx&&*tx!=*rx&&*tx!=UINT64_MAX&&*rx!=UINT64_MAX?0:EPROTO;
 }
 
-static int read_irqs(fdt tree,int node,uint32_t*tx,uint32_t*rx){
+static int read_irqs(fdt tree,int node,uint32_t*tx,uint32_t*rx,irq_type*tx_type,irq_type*rx_type){
 	int parent=fdt_parent_offset(tree,node),length;
 	const fdt32_t*irqs;
 	int cells_length;
@@ -26,6 +26,9 @@ static int read_irqs(fdt tree,int node,uint32_t*tx,uint32_t*rx){
 	if(fdt32_to_cpu(irqs[0])!=0||fdt32_to_cpu(irqs[3])!=0||
 		fdt32_to_cpu(irqs[1])>=4096||fdt32_to_cpu(irqs[4])>=4096)return EPROTO;
 	*tx=fdt32_to_cpu(irqs[1])+32;*rx=fdt32_to_cpu(irqs[4])+32;
+	if(tx_type)*tx_type=(irq_type)fdt32_to_cpu(irqs[2]);
+	if(rx_type)*rx_type=(irq_type)fdt32_to_cpu(irqs[5]);
+	if(tx_type&&rx_type&&(!*tx_type||!*rx_type))return EPROTO;
 	return *tx!=*rx?0:EPROTO;
 }
 
@@ -42,7 +45,8 @@ int gh_rm_parse_boot_dtbo(const void*data,size_t size,gh_rm_endpoint*out){
 		if(parent<0)continue;
 		if(endpoint.tx_cap)return EPROTO;
 		if(read_reg(tree,node,&endpoint.tx_cap,&endpoint.rx_cap)||
-			read_irqs(tree,node,&endpoint.tx_virq,&endpoint.rx_virq))return EPROTO;
+			read_irqs(tree,node,&endpoint.tx_virq,&endpoint.rx_virq,
+				&endpoint.tx_irq_type,&endpoint.rx_irq_type))return EPROTO;
 		endpoint.source_tag=GH_RM_IO_SOURCE_BOOT_INFO;
 		endpoint.transport=GH_RM_IO_TRANSPORT_DIRECT_MSGQ;
 	}
