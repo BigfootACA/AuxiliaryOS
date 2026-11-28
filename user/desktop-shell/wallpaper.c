@@ -24,6 +24,7 @@ static int wallpaper_cached_kind=-1;
 static uint32_t wallpaper_cached_w;
 static uint32_t wallpaper_cached_h;
 static uint64_t wallpaper_cached_frame;
+static unsigned wallpaper_render_failures;
 static live_wallpaper_client wallpaper_renderer={.bus=-1};
 static bool wallpaper_renderer_open;
 void shell_wallpaper_release(void);
@@ -34,6 +35,7 @@ static void shell_wallpaper_drop_pixels(void){
 	wallpaper_dsc=(lv_image_dsc_t){0};
 	wallpaper_cached_kind=-1,wallpaper_cached_w=0,wallpaper_cached_h=0;
 	wallpaper_cached_frame=0;
+	wallpaper_render_failures=0;
 }
 
 int shell_wallpaper_apply_service_state(
@@ -418,15 +420,21 @@ const lv_image_dsc_t *shell_wallpaper_image_at(
 		if(live_wallpaper_client_render(&wallpaper_renderer,width,height,
 			now_ms/SHELL_WALLPAPER_LIVE_FRAME_MS,wallpaper_pixels,
 			wallpaper_capacity,&bytes)<0){
-			wallpaper_renderer.timeouts++;
-			if(wallpaper_renderer.timeouts>=3){
-				live_wallpaper_client_close(&wallpaper_renderer);
-				wallpaper_renderer_open=false;
-			}
-				shell_wallpaper_drop_pixels();
-				return NULL;
+			wallpaper_renderer_open=wallpaper_renderer.available;
+			wallpaper_render_failures++;
+			if(wallpaper_render_failures>=3&&
+				!wallpaper_render(SHELL_PREFS_WALLPAPER_AURORA,width,height))
+				return &wallpaper_dsc;
+			if(wallpaper_dsc.data&&wallpaper_w==width&&
+				wallpaper_dsc.header.h==height)
+				return &wallpaper_dsc;
+			free(wallpaper_pixels);
+			wallpaper_pixels=NULL,wallpaper_capacity=0,wallpaper_w=0;
+			wallpaper_dsc=(lv_image_dsc_t){0};
+			return NULL;
 		}
 		wallpaper_renderer.timeouts=0;
+		wallpaper_render_failures=0;
 		wallpaper_w=width;
 		wallpaper_dsc.header.magic=LV_IMAGE_HEADER_MAGIC;
 		wallpaper_dsc.header.cf=LV_COLOR_FORMAT_XRGB8888;

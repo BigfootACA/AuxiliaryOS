@@ -2,6 +2,7 @@
 
 #include <gui/live-wallpaper-protocol.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <ipcbus.h>
 #include <poll.h>
@@ -13,6 +14,8 @@
 #include <string.h>
 #include <time.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include <linux/posix_acl.h>
 #include <linux/posix_acl_xattr.h>
@@ -32,6 +35,8 @@ typedef struct live_renderer {
 	int render_method;
 	int release_method;
 	int client_events;
+	int watchdog_fd;
+	pid_t watchdog_pid;
 } live_renderer;
 static volatile sig_atomic_t stopping;
 static void stop(int signal_number) { (void)signal_number; stopping = 1; }
@@ -109,6 +114,47 @@ static int restrict_method(int method) {
 	};
 	return ipcbus_set_acl(method, &acl, sizeof(acl));
 }
+typedef struct watchdog_message {
+	uint64_t deadline;
+	bool stop;
+} watchdog_message;
+
+static void watchdog_loop(int fd, pid_t parent)
+{
+	watchdog_message command = {0};
+	struct pollfd ready = {.fd = fd, .events = POLLIN};
+
+	for (;;) {
+		int timeout = -1;
+		if (command.deadline) {
+			uint64_t now = now_ms();
+			if (now >= command.deadline) {
+				(void)kill(parent, SIGKILL);
+				_exit(0);
+			}
+			timeout = (int)((command.deadline - now) > INT_MAX ?
+			INT_MAX : command.deadline - now);
+		}
+		if (poll(&ready, 1, timeout) < 0) {
+			if (errno == EINTR)
+				continue;
+			_exit(0);
+		}
+		if (!(ready.revents & POLLIN))
+			continue;
+		if (read(fd, &command, sizeof(command)) != sizeof(command) ||
+			command.stop)
+			_exit(0);
+	}
+}
+
+static int watchdog_send(int fd, uint64_t deadline, bool stop)
+{
+	watchdog_message command = {.deadline = deadline, .stop = stop};
+
+	return write(fd, &command, sizeof(command)) == sizeof(command) ? 0 : -1;
+}
+
 static int32_t render_call(int bus, ipcbus_call *call, const ipcbus_message *message, void *private) {
 	live_renderer *renderer = private;
 	live_slot *slot = NULL;
@@ -135,18 +181,29 @@ static int32_t render_call(int bus, ipcbus_call *call, const ipcbus_message *mes
 		if ((slot->fd = ipcbus_shm_create("live-wallpaper", size, &slot->map)) < 0) return reply_error(call, errno);
 		slot->size = size;
 	}
-	{
-		int error = draw(slot, (uint32_t)width, (uint32_t)height, (uint64_t)frame,
-			now_ms() + LIVE_WALLPAPER_RENDER_WATCHDOG_MS);
-		if (error) {
-			renderer->watchdog_expired = true;
-			return reply_error(call, error);
-		}
-	}
 	slot->sequence = (uint64_t)sequence;
 	slot->owner_bus = message->bus;
 	slot->lease_deadline_ms = now_ms() + LIVE_WALLPAPER_SLOT_LEASE_MS;
 	slot->busy = true;
+	if (watchdog_send(renderer->watchdog_fd,
+		now_ms() + LIVE_WALLPAPER_RENDER_WATCHDOG_MS, false) < 0)
+		{ slot->busy = false; return reply_error(call, EPIPE); }
+#ifdef CONFIG_SELFTEST
+	if (frame == INT64_MAX)
+		for (;;) (void)pause();
+	if (frame == INT64_MAX - 1U)
+		(void)usleep((LIVE_WALLPAPER_RENDER_WATCHDOG_MS - 50U) * 1000U);
+#endif
+	{
+		int error = draw(slot, (uint32_t)width, (uint32_t)height, (uint64_t)frame,
+			now_ms() + LIVE_WALLPAPER_RENDER_WATCHDOG_MS);
+		(void)watchdog_send(renderer->watchdog_fd, 0, false);
+		if (error) {
+			slot->busy = false;
+			renderer->watchdog_expired = true;
+			return reply_error(call, error);
+		}
+	}
 	ipcbus_writer_init(&writer, NULL, 0); ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer, "sequence"); ipcbus_write_int(&writer, sequence);
 	ipcbus_write_key(&writer, "width"); ipcbus_write_int(&writer, width);
@@ -178,10 +235,25 @@ int live_wallpaperd_main(int argc, char **argv) {
 		.slots = { { .fd = -1 }, { .fd = -1 }, { .fd = -1 } },
 		.render_method = -1, .release_method = -1,
 		.client_events = -1,
+		.watchdog_fd = -1, .watchdog_pid = -1,
 	};
-	int source, bus, result = 0;
+	int source, bus, result = 0, watchdog_pipe[2] = {-1, -1};
 	(void)argc; (void)argv;
-	if (signal(SIGTERM, stop) == SIG_ERR || signal(SIGINT, stop) == SIG_ERR) return 1;
+	if (signal(SIGTERM, stop) == SIG_ERR || signal(SIGINT, stop) == SIG_ERR ||
+		signal(SIGPIPE, SIG_IGN) == SIG_ERR) return 1;
+	if (pipe2(watchdog_pipe, O_CLOEXEC) < 0)
+		return 1;
+	renderer.watchdog_pid = fork();
+	if (renderer.watchdog_pid < 0)
+		return 1;
+	if (!renderer.watchdog_pid) {
+		close(watchdog_pipe[1]);
+		if (prctl(PR_SET_PDEATHSIG, SIGKILL) < 0 || getppid() == 1)
+			_exit(1);
+		watchdog_loop(watchdog_pipe[0], getppid());
+	}
+	close(watchdog_pipe[0]);
+	renderer.watchdog_fd = watchdog_pipe[1];
 	bus_text = getenv("ESYSMGR_BUS_FD");
 	if (!bus_text || !*bus_text) return 1;
 	errno = 0; source_fd = strtol(bus_text, &end, 10);
@@ -203,7 +275,7 @@ int live_wallpaperd_main(int argc, char **argv) {
 		restrict_method(renderer.release_method) < 0) {
 		fprintf(stderr, "live-wallpaperd: restrict methods: %s\n", strerror(errno));
 		result = 1;
-	} else if ((renderer.client_events = ipcbus_subscribe_prefix(
+	} else if ((renderer.client_events = ipcbus_watch_names(
 		bus, LIVE_WALLPAPER_CLIENT_PATH, client_event, &renderer)) < 0) {
 		fprintf(stderr, "live-wallpaperd: watch client events: %s\n", strerror(errno));
 		result = 1;
@@ -225,6 +297,12 @@ int live_wallpaperd_main(int argc, char **argv) {
 		if (renderer.watchdog_expired) result = 1;
 	}
 	if (renderer.client_events >= 0) (void)ipcbus_close(renderer.client_events);
+	if (renderer.watchdog_fd >= 0) {
+		(void)watchdog_send(renderer.watchdog_fd, 0, true);
+		(void)close(renderer.watchdog_fd);
+	}
+	if (renderer.watchdog_pid > 0)
+		(void)waitpid(renderer.watchdog_pid, NULL, 0);
 	(void)ipcbus_destroy(bus);
 	for (unsigned i = 0; i < LIVE_WALLPAPER_QUEUE_DEPTH; i++) { if (renderer.slots[i].map) (void)munmap(renderer.slots[i].map, renderer.slots[i].size); if (renderer.slots[i].fd >= 0) (void)close(renderer.slots[i].fd); }
 	return result;

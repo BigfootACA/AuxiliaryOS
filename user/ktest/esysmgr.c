@@ -1796,12 +1796,12 @@ static void test_service_accounts(void){
 		"the DHCP and DNS services are separate running units");
 }
 
-static ipcbus_value*live_render_args(int64_t sequence){
+static ipcbus_value*live_render_args_frame(int64_t sequence,int64_t frame){
 	ipcbus_value*args=ipcbus_value_map();
 	if(!args)return NULL;
 	if(ipcbus_value_set(args,"width",ipcbus_value_int(8))<0||
 		ipcbus_value_set(args,"height",ipcbus_value_int(4))<0||
-		ipcbus_value_set(args,"frame",ipcbus_value_int(sequence))<0||
+		ipcbus_value_set(args,"frame",ipcbus_value_int(frame))<0||
 		ipcbus_value_set(args,"sequence",ipcbus_value_int(sequence))<0){
 		ipcbus_value_free(args);
 		return NULL;
@@ -1809,8 +1809,16 @@ static ipcbus_value*live_render_args(int64_t sequence){
 	return args;
 }
 
-static int live_render_once(int client,int64_t sequence,bool release){
-	ipcbus_value*args=live_render_args(sequence);
+static ipcbus_value*live_render_args(int64_t sequence){
+	return live_render_args_frame(sequence,sequence);
+}
+
+static ipcbus_value*live_blocking_args(int64_t sequence){
+	return live_render_args_frame(sequence,INT64_MAX);
+}
+
+static int live_render_frame(int client,int64_t sequence,int64_t frame,bool release){
+	ipcbus_value*args=live_render_args_frame(sequence,frame);
 	ipcbus_result result={.timeout_ms=2000};
 	ipcbus_shm_ref shm={.fd=-1};
 	ipcbus_view value;
@@ -1862,6 +1870,10 @@ out:
 	return status;
 }
 
+static int live_render_once(int client,int64_t sequence,bool release){
+	return live_render_frame(client,sequence,sequence,release);
+}
+
 static void test_live_wallpaper_service(void){
 	char uid[64]={0},gid[64]={0},state[32];
 	pid_t children[LIVE_WALLPAPER_QUEUE_DEPTH];
@@ -1894,6 +1906,10 @@ static void test_live_wallpaper_service(void){
 	check(client>=0&&live_render_once(client,1,true)==0,
 		"running renderer publishes both methods and returns a real frame");
 	if(client>=0)ipcbus_destroy(client);
+	client=ipcbus_create();
+	check(client>=0&&live_render_frame(client,3,INT64_MAX-1U,true)==0,
+		"a legal slow render completes before the client deadline");
+	if(client>=0)ipcbus_destroy(client);
 	{
 		pid_t denied=fork();
 		if(!denied){
@@ -1921,9 +1937,11 @@ static void test_live_wallpaper_service(void){
 		if(client_a.available&&client_b.available){
 			check(live_render_once(client_a.bus,401,false)==0&&
 				live_render_once(client_b.bus,501,false)==0&&
-				live_render_once(client_b.bus,502,false)==0,
+				live_render_once(client_b.bus,502,false)==0&&
+				live_render_once(client_b.bus,503,false)==-EAGAIN,
 				"client A and client B hold distinct renderer slots");
 			live_wallpaper_client_close(&client_a);
+			sleep_ms(120);
 			b_result=live_render_once(client_b.bus,503,false);
 			check(b_result==0,
 				"client A hangup reclaims only A's renderer slot");
@@ -1937,16 +1955,42 @@ static void test_live_wallpaper_service(void){
 	for(unsigned i=0;i<LIVE_WALLPAPER_QUEUE_DEPTH;i++){
 		children[i]=fork();
 		if(!children[i]){
-			int child=ipcbus_create();
-			_exit(child>=0&&live_render_once(child,100+i,false)==0?0:1);
+			live_wallpaper_client child={0};
+			_exit(!live_wallpaper_client_open(&child)&&
+				live_render_once(child.bus,100+i,false)==0?0:1);
 		}
 	}
-	for(unsigned i=0;i<LIVE_WALLPAPER_QUEUE_DEPTH;i++)waitpid(children[i],&status,0);
-	sleep_ms(LIVE_WALLPAPER_SLOT_LEASE_MS+100U);
+	for(unsigned i=0;i<LIVE_WALLPAPER_QUEUE_DEPTH;i++){
+		waitpid(children[i],&status,0);
+		if(i==0)check(WIFEXITED(status)&&WEXITSTATUS(status)==0,
+			"crashed clients filled renderer slots before exit");
+	}
+	sleep_ms(200);
 	client=ipcbus_create();
 	check(client>=0&&live_render_once(client,200,true)==0,
-		"renderer watchdog reclaims slots after a crashed client");
+		"renderer reclaims every crashed client's slot before its lease expires");
 	if(client>=0)ipcbus_destroy(client);
+	{
+		pid_t before=main_pid("live-wallpaperd");
+		ipcbus_value*args=live_blocking_args(700);
+		ipcbus_result result={.timeout_ms=2000};
+		client=ipcbus_create();
+		check(client>=0&&args&&ipcbus_call_method(client,LIVE_WALLPAPER_BUS_PATH,
+			"Render",args,&result)<0,
+			"a blocked renderer call is interrupted by the external watchdog");
+		ipcbus_value_free(args);
+		if(client>=0){
+			ipcbus_result_release(client,&result);
+			ipcbus_destroy(client);
+		}
+		check(reaches("live-wallpaperd","running",5000)&&
+			main_pid("live-wallpaperd")>0&&main_pid("live-wallpaperd")!=before,
+			"a blocked renderer is killed and restarted by esysmgr");
+		client=ipcbus_create();
+		check(client>=0&&live_render_once(client,701,true)==0,
+			"a render succeeds after watchdog restart and slot recovery");
+		if(client>=0)ipcbus_destroy(client);
+	}
 }
 
 static void test_reload_leak(void){

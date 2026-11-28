@@ -196,6 +196,7 @@ int main(void){
 	{
 		fake_renderer fake;
 		const lv_image_dsc_t*live;
+		uint8_t previous_pixel;
 		check(!fake_start(&fake),"a renderer service fixture starts on its own bus");
 		live=shell_wallpaper_image_at(
 			SHELL_PREFS_WALLPAPER_LIVE,SHELL_PREFS_THEME_DARK,320,180,100,false
@@ -211,6 +212,31 @@ int main(void){
 		check(shell_wallpaper_resource_bytes()==0&&fake.map==NULL,
 			"live wallpaper teardown remains idempotent after power pause");
 		fake_stop(&fake);
+		check(!fake_start(&fake),"a renderer can be restarted for recovery testing");
+		live=shell_wallpaper_image_at(
+			SHELL_PREFS_WALLPAPER_LIVE,SHELL_PREFS_THEME_DARK,320,180,200,false
+		);
+		check(live&&live->data&&shell_wallpaper_resource_bytes()>0,
+			"a restarted renderer publishes another live frame");
+		previous_pixel=live->data[0];
+		fake_stop(&fake);
+		{
+			const lv_image_dsc_t*held=shell_wallpaper_image_at(
+				SHELL_PREFS_WALLPAPER_LIVE,SHELL_PREFS_THEME_DARK,320,180,201,false
+			);
+			check(held&&held->data&&held->data_size==320U*180U*4U&&
+				shell_wallpaper_resource_bytes()>0&&held->data[0]==previous_pixel,
+				"a transient renderer failure keeps the last successful frame");
+			held=shell_wallpaper_image_at(
+				SHELL_PREFS_WALLPAPER_LIVE,SHELL_PREFS_THEME_DARK,320,180,202,false
+			);
+			held=shell_wallpaper_image_at(
+				SHELL_PREFS_WALLPAPER_LIVE,SHELL_PREFS_THEME_DARK,320,180,203,false
+			);
+			check(held&&held->data&&held->data[0]!=previous_pixel,
+				"repeated renderer failures fall back to a static wallpaper");
+		}
+		shell_wallpaper_release();
 	}
 	{
 		ipcbus_writer power;

@@ -17,10 +17,9 @@ static int result_error(int bus, ipcbus_result *result) {
 }
 
 static int client_failure(live_wallpaper_client *client, int error) {
-	if (error == ETIMEDOUT || error == ECONNRESET || error == EPIPE) {
-		client->timeouts++;
-		if (client->timeouts >= 3) live_wallpaper_client_close(client);
-	}
+	client->timeouts++;
+	if (error != EAGAIN)
+		live_wallpaper_client_close(client);
 	errno = error;
 	return -1;
 }
@@ -59,10 +58,7 @@ int live_wallpaper_client_open(live_wallpaper_client *client) {
 
 void live_wallpaper_client_close(live_wallpaper_client *client) {
 	if (!client) return;
-	if (client->channel >= 0) {
-		(void)ipcbus_send_channel(client->channel, NULL);
-		(void)ipcbus_close(client->channel);
-	}
+	if (client->channel >= 0) (void)ipcbus_close(client->channel);
 	if (client->bus >= 0) (void)ipcbus_destroy(client->bus);
 	client->available = false;
 	client->bus = -1;
@@ -108,15 +104,15 @@ int live_wallpaper_client_render(live_wallpaper_client *client, uint32_t width,
 		(uint64_t)number != sequence || !ipcbus_view_shm(ipcbus_view_get(value, "pixels"), &shm) ||
 		!ipcbus_view_int(ipcbus_view_get(value, "bytes"), &number) || number < 0 ||
 		(uint64_t)number != (uint64_t)width * height * 4U || (uint64_t)number > capacity) {
-		ipcbus_result_release(bus, &result); errno = EPROTO; return -1;
+		ipcbus_result_release(bus, &result);
+		return client_failure(client, EPROTO);
 	}
 	if (ipcbus_view_take_shm(ipcbus_view_get(value, "pixels"), &shm) < 0 ||
 		ipcbus_shm_map(&shm, false, &mapping) < 0) {
 		saved = errno;
 		if (shm.fd >= 0) (void)close(shm.fd);
 		ipcbus_result_release(bus, &result);
-		errno = saved;
-		return -1;
+		return client_failure(client, saved);
 	}
 	memcpy(pixels, mapping, (size_t)number);
 	(void)ipcbus_shm_unmap(&shm, mapping); (void)close(shm.fd);
