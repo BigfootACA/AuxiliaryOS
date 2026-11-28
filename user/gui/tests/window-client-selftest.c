@@ -331,6 +331,9 @@ static void test_reset(void){
 	test.output.caps.output_index=WINDOW_CLIENT_HIGH_OUTPUT_INDEX;
 	test.output.caps.dpi_x=160,test.output.caps.dpi_y=161;
 	test.output.caps.safe_area.cutout_count=1;
+	test.output.caps.safe_area.clip=(gui_clip){
+		.kind=GUI_CLIP_CIRCLE,.cx=400,.cy=300,.radius=300,
+	};
 	test.output.caps.safe_area.cutouts[0]=(gui_cutout){
 		.x=120,.y=8,.width=48,.height=24,
 	};
@@ -370,7 +373,8 @@ static void test_open_create(gui_window_client*client){
 		"window client averages the output's physical density");
 	check(gui_window_caps_safe_area(&client->caps,&area)==0&&area.cutout_count==1&&
 		area.cutouts[0].x==120&&area.cutouts[0].height==24&&
-		area.corner_radius[0]==12,
+		area.corner_radius[0]==12&&area.clip.kind==GUI_CLIP_CIRCLE&&
+		area.clip.cx==400&&area.clip.radius==300,
 		"window client exposes the panel cutout geometry from Caps");
 	errno=0;
 	check(gui_window_client_open(client,0)<0&&errno==EBUSY,"an open window client refuses a second output");

@@ -638,7 +638,7 @@ int dsi_downstream_resolve(qcom_dsi*d){
 	if(!d->downstream_active)return 0;
 	d->downstream_panel_valid=true;
 	if((r=display_safe_area_parse(&d->downstream_panel,&d->connector.safe_area))!=0)
-		display_safe_area_clear(&d->connector.safe_area);
+		display_safe_area_invalidate(&d->connector.safe_area);
 	if(dsi_property_present(&d->downstream_panel,"qcom,dsi-ctrl-num")){
 		int count=of_count_u32(&d->downstream_panel,"qcom,dsi-ctrl-num");
 		bool found=false;

@@ -13,8 +13,15 @@ void display_safe_area_clear(display_safe_area*area){
 	if(area)memset(area,0,sizeof(*area));
 }
 
+void display_safe_area_invalidate(display_safe_area*area){
+	if(area){
+		memset(area,0,sizeof(*area));
+		area->invalid=true;
+	}
+}
+
 bool display_safe_area_empty(const display_safe_area*area){
-	if(!area)return true;
+	if(!area||area->invalid||area->cutout_count>DISPLAY_SAFE_AREA_CUTOUT_MAX)return false;
 	if(area->clip.kind!=DISPLAY_CLIP_UNKNOWN)return false;
 	for(size_t index=0;index<area->cutout_count;index++)
 		if(area->cutouts[index].width&&area->cutouts[index].height)return false;
@@ -83,52 +90,83 @@ static bool display_safe_area_clip_valid(const struct display_clip*clip,uint32_t
 	}
 }
 
+static bool display_safe_area_geometry_valid(
+	const display_safe_area*area,uint32_t width,uint32_t height
+){
+	if(!area||area->invalid||area->cutout_count>DISPLAY_SAFE_AREA_CUTOUT_MAX||
+		!display_safe_area_clip_valid(&area->clip,width,height))return false;
+	for(size_t index=0;index<area->cutout_count;index++){
+		const display_cutout*cutout=&area->cutouts[index];
+		if(!display_u32_range(cutout->x,cutout->width,width)||
+			!display_u32_range(cutout->y,cutout->height,height))return false;
+	}
+	if((uint64_t)area->corner_radius[0]+area->corner_radius[1]>width||
+		(uint64_t)area->corner_radius[3]+area->corner_radius[2]>width||
+		(uint64_t)area->corner_radius[0]+area->corner_radius[3]>height||
+		(uint64_t)area->corner_radius[1]+area->corner_radius[2]>height)return false;
+	return true;
+}
+
 int display_safe_area_validate(display_safe_area*area,uint32_t width,uint32_t height){
 	if(!area||!width||!height)return EINVAL;
-	if(!display_safe_area_clip_valid(&area->clip,width,height))return EINVAL;
-	for(size_t index=0;index<area->cutout_count;index++){
-		display_cutout*cutout=&area->cutouts[index];
-		if(!display_u32_range(cutout->x,cutout->width,width)||!display_u32_range(cutout->y,cutout->height,height))return EINVAL;
-	}
-	for(size_t index=0;index<DISPLAY_SAFE_AREA_CORNER_COUNT;index++)
-		if(area->corner_radius[index]>width||area->corner_radius[index]>height)return EINVAL;
-	return 0;
+	return display_safe_area_geometry_valid(area,width,height)?0:EINVAL;
 }
 
 static bool display_safe_area_corner_allowed(
 	const display_safe_area*area,uint32_t width,uint32_t height,uint32_t x,uint32_t y
 ){
 	uint64_t px=(uint64_t)x*2U+1U,py=(uint64_t)y*2U+1U;
-	uint64_t radius,dx,dy;
-	unsigned corner;
+	uint64_t radius;
+	uint32_t center_x,center_y;
+	bool left,right,top,bottom;
+	int64_t dx,dy;
 	if(!area)return true;
 	if(x>=width||y>=height)return false;
-	if(y<height/2U)corner=x<width/2U?0U:1U;
-	else corner=x<width/2U?3U:2U;
-	radius=area->corner_radius[corner];
+	left=x<area->corner_radius[0]||x<area->corner_radius[3];
+	right=x>=width-area->corner_radius[1]||x>=width-area->corner_radius[2];
+	top=y<area->corner_radius[0]||y<area->corner_radius[1];
+	bottom=y>=height-area->corner_radius[2]||y>=height-area->corner_radius[3];
+	if(!(left||right)||!(top||bottom))return true;
+	if(left&&top){
+		radius=area->corner_radius[0];
+		center_x=center_y=(uint32_t)radius;
+	}else if(right&&top){
+		radius=area->corner_radius[1];
+		center_x=width-(uint32_t)radius,center_y=(uint32_t)radius;
+	}else if(right&&bottom){
+		radius=area->corner_radius[2];
+		center_x=width-(uint32_t)radius,center_y=height-(uint32_t)radius;
+	}else{
+		radius=area->corner_radius[3];
+		center_x=(uint32_t)radius,center_y=height-(uint32_t)radius;
+	}
 	if(!radius)return true;
-	if(x>=radius&&x<width-radius&&y>=radius&&y<height-radius)return true;
-	dx=x<radius?(uint64_t)radius*2U-px:(px-(uint64_t)(width-radius)*2U);
-	dy=y<radius?(uint64_t)radius*2U-py:(py-(uint64_t)(height-radius)*2U);
-	return dx*dx+dy*dy>=(uint64_t)radius*radius*4U;
+	dx=(int64_t)px-(int64_t)center_x*2;
+	dy=(int64_t)py-(int64_t)center_y*2;
+	return (uint128_t)(dx<0?-dx:dx)*(uint128_t)(dx<0?-dx:dx)+
+		(uint128_t)(dy<0?-dy:dy)*(uint128_t)(dy<0?-dy:dy)<=
+		(uint128_t)radius*radius*4U;
 }
 
 bool display_safe_area_pixel_allowed(
 	const display_safe_area*area,uint32_t width,uint32_t height,
 	uint32_t x,uint32_t y
 ){
-	if(!width||!height||x>=width||y>=height)return false;
+	if(!width||!height||x>=width||y>=height||
+		(area&&!display_safe_area_geometry_valid(area,width,height)))return false;
 	if(area){
 		switch(area->clip.kind){
 		case DISPLAY_CLIP_RECT:
-			if(x<area->clip.x||y<area->clip.y||x>=area->clip.x+area->clip.width||y>=area->clip.y+area->clip.height)return false;
+			if(x<area->clip.x||y<area->clip.y||
+			x>=(uint64_t)area->clip.x+area->clip.width||
+			y>=(uint64_t)area->clip.y+area->clip.height)return false;
 		break;
 		case DISPLAY_CLIP_CIRCLE:{
 			int64_t dx=(int64_t)x*2+1-(int64_t)area->clip.cx*2;
 			int64_t dy=(int64_t)y*2+1-(int64_t)area->clip.cy*2;
 			uint64_t radius=(uint64_t)area->clip.radius*2U;
 			uint64_t adx=(uint64_t)(dx<0?-dx:dx),ady=(uint64_t)(dy<0?-dy:dy);
-			if(adx*adx+ady*ady>radius*radius)return false;
+			if((uint128_t)adx*adx+(uint128_t)ady*ady>(uint128_t)radius*radius)return false;
 		}break;
 		case DISPLAY_CLIP_UNKNOWN:break;
 		default:return false;
@@ -182,20 +220,31 @@ int display_safe_area_content_rect(
 ){
 	area base,best={0};
 	uint64_t best_area=0;
-	uint32_t xs[DISPLAY_SAFE_AREA_CUTOUT_MAX*2U+2U];
-	uint32_t ys[DISPLAY_SAFE_AREA_CUTOUT_MAX*2U+2U];
+	uint32_t xs[DISPLAY_SAFE_AREA_CUTOUT_MAX*2U+DISPLAY_SAFE_AREA_CORNER_COUNT*2U+2U];
+	uint32_t ys[DISPLAY_SAFE_AREA_CUTOUT_MAX*2U+DISPLAY_SAFE_AREA_CORNER_COUNT*2U+2U];
 	size_t xcount=0,ycount=0;
-	if(!safe_area||!rect||!width||!height)return EINVAL;
+	if(!safe_area||!rect||!width||!height||
+		!display_safe_area_geometry_valid(safe_area,width,height))return ENOSPC;
 	if(safe_area->clip.kind==DISPLAY_CLIP_UNKNOWN)base=(area){{0,0},{width,height}};
 	else if(safe_area->clip.kind==DISPLAY_CLIP_RECT)base=(area){{safe_area->clip.x,safe_area->clip.y},{safe_area->clip.x+safe_area->clip.width,safe_area->clip.y+safe_area->clip.height}};
 	else if(safe_area->clip.kind==DISPLAY_CLIP_CIRCLE){
 		uint64_t radius=safe_area->clip.radius,half=radius;
-		while(2ULL*half*half>radius*radius)half--;
+		while((uint128_t)2*half*half>(uint128_t)radius*radius)half--;
 		base=(area){{safe_area->clip.cx-(uint32_t)half,safe_area->clip.cy-(uint32_t)half},{safe_area->clip.cx+(uint32_t)half,safe_area->clip.cy+(uint32_t)half}};
 	}else return EINVAL;
-	if(!display_safe_area_rect_allowed(safe_area,width,height,&base))base=(area){{0,0},{width,height}};
 	xs[xcount++]=base.s.x;xs[xcount++]=base.d.x;
 	ys[ycount++]=base.s.y;ys[ycount++]=base.d.y;
+	if(safe_area->corner_radius[0]||safe_area->corner_radius[1]||
+		safe_area->corner_radius[2]||safe_area->corner_radius[3]){
+		uint32_t left=MAX(safe_area->corner_radius[0],safe_area->corner_radius[3]);
+		uint32_t right=MAX(safe_area->corner_radius[1],safe_area->corner_radius[2]);
+		uint32_t top=MAX(safe_area->corner_radius[0],safe_area->corner_radius[1]);
+		uint32_t bottom=MAX(safe_area->corner_radius[2],safe_area->corner_radius[3]);
+		if(left>base.s.x&&left<base.d.x)xs[xcount++]=left;
+		if(right<base.d.x&&right>base.s.x)xs[xcount++]=base.d.x-right;
+		if(top>base.s.y&&top<base.d.y)ys[ycount++]=top;
+		if(bottom<base.d.y&&bottom>base.s.y)ys[ycount++]=base.d.y-bottom;
+	}
 	for(size_t index=0;index<safe_area->cutout_count;index++){
 		const display_cutout*cutout=&safe_area->cutouts[index];
 		if(cutout->x>base.s.x&&cutout->x<base.d.x)xs[xcount++]=cutout->x;
@@ -215,7 +264,16 @@ int display_safe_area_content_rect(
 			}
 			if(blocked)continue;
 			candidate_area=(candidate.d.x-candidate.s.x)*(uint64_t)(candidate.d.y-candidate.s.y);
-			if(candidate_area>best_area||(candidate_area==best_area&&candidate.s.y<best.s.y))best=candidate,best_area=candidate_area;
+			if(candidate_area>best_area||(
+				candidate_area==best_area&&(
+					candidate.s.y<best.s.y||
+					(candidate.s.y==best.s.y&&(
+						candidate.s.x<best.s.x||
+						(candidate.s.x==best.s.x&&
+							candidate.d.x-candidate.s.x>best.d.x-best.s.x)
+					))
+				)
+			))best=candidate,best_area=candidate_area;
 		}
 	if(!best_area)return ENOSPC;
 	*rect=best;

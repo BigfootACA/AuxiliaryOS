@@ -10,12 +10,104 @@
 #include<kernel/core/log.h>
 #include<kernel/interaction/display/display.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/video/color.h>
 
 static unsigned failed;
 
 static void check(bool good,const char*what){
 	if(!good)log_error("FAIL: %s",what);
 	if(!good)failed++;
+}
+
+typedef struct display_safe_area_layer_fixture{
+	display_device display;
+	display_mode mode;
+	device dev;
+	uint8_t output[32U*32U*4U];
+	uint8_t ordinary[16U*16U*4U];
+	uint8_t trusted[32U*32U*4U];
+	unsigned flushes;
+}display_safe_area_layer_fixture;
+
+static int display_safe_area_layer_flush(device*dev,const area*dirty){
+	display_safe_area_layer_fixture*fixture=dev?dev->data:NULL;
+	if(!fixture||!dirty)return EINVAL;
+	fixture->flushes++;
+	return 0;
+}
+
+static const display_ops display_safe_area_layer_ops={
+	.flush=display_safe_area_layer_flush,
+};
+
+static display_driver display_safe_area_layer_driver={
+	.driver={
+		.id="display-safe-area-layer-selftest",
+		.name="Display safe-area layer self test",
+		.type=DRIVER_DISPLAY,
+	},
+	.ops=&display_safe_area_layer_ops,
+};
+
+static void display_safe_area_layer_test(void){
+	display_safe_area_layer_fixture fixture={
+		.mode={
+			.id=0,.width=32,.height=32,.stride=32U*4U,
+			.buffer_length=sizeof(fixture.output),.format=FORMAT_RGBA8888,
+		},
+		.dev={.driver=&display_safe_area_layer_driver.driver},
+	};
+	display_layer*ordinary=NULL,*trusted=NULL;
+	display_layer_state ordinary_state={
+		.x=8,.y=8,.z=1,.opacity=255,.visible=true,.opaque=true,
+	};
+	display_layer_state trusted_state={
+		.z=INT32_MIN+1,.opacity=255,.visible=true,.opaque=true,
+	};
+	display_safe_area safe={0};
+	uint8_t red[4],black[4];
+	int r;
+	safe.corner_radius[0]=8,safe.corner_radius[1]=8;
+	safe.corner_radius[2]=8,safe.corner_radius[3]=8;
+	fixture.display.safe_area=safe;
+	fixture.dev.data=&fixture;
+	memset(fixture.ordinary,0xff,sizeof(fixture.ordinary));
+	if(color_gen_pixel(FORMAT_RGBA8888,color_gen_argb(255,255,0,0),red)!=0||
+		color_gen_pixel(FORMAT_RGBA8888,color_gen_argb(255,0,0,0),black)!=0)return;
+	memset(fixture.trusted,0,sizeof(fixture.trusted));
+	for(size_t index=0;index<sizeof(fixture.trusted);index+=sizeof(red))
+		memcpy(fixture.trusted+index,red,sizeof(red));
+	r=display_device_init_private(
+		&fixture.display,&fixture.dev,fixture.output,sizeof(fixture.output),
+		&fixture.mode,1,0
+	);
+	check(!r,"initialize a rounded output for layer enforcement");
+	if(!r)r=display_layer_create_owned_with_state(
+		&fixture.dev,&ordinary,1,fixture.ordinary,sizeof(fixture.ordinary),
+		16,16,16U*4U,FORMAT_RGBA8888,&ordinary_state,&fixture
+	);
+	check(!r,"an ordinary surface fits the conservative rounded safe rectangle");
+	if(!r)check(display_layer_set_owned_surface(
+		ordinary,fixture.trusted,sizeof(fixture.trusted),32,32,32U*4U,
+		FORMAT_RGBA8888,false,&fixture
+	)==EACCES,"surface replacement cannot grow outside the safe rectangle");
+	if(!r)check(display_layer_set_owned_position(ordinary,0,0,&fixture)==EACCES,
+		"moving an ordinary surface into a rounded corner is rejected");
+	if(ordinary){
+		(void)display_layer_destroy_owned(ordinary,&fixture);
+		ordinary=NULL;
+	}
+	r=display_layer_create_owned_with_state(
+		&fixture.dev,&trusted,2,fixture.trusted,sizeof(fixture.trusted),
+		32,32,32U*4U,FORMAT_RGBA8888,&trusted_state,&fixture
+	);
+	check(!r,"the reserved trusted face layer may cover the panel mask");
+	if(!r)r=display_refresh(&fixture.dev);
+	check(!r&&!memcmp(fixture.output,black,sizeof(black))&&
+		!memcmp(fixture.output+16U*32U*4U,red,sizeof(red)),
+		"composition clears rounded corners while retaining the trusted face");
+	if(trusted)(void)display_layer_destroy_owned(trusted,&fixture);
+	if(fixture.display.registered)(void)display_device_unregister(&fixture.display);
 }
 
 static int display_safe_area_selftest(void){
@@ -81,6 +173,26 @@ static int display_safe_area_selftest(void){
 	check(!fdt_setprop(tree,offset,"auxiliaryos,visible-circle",short_circle,sizeof(short_circle))&&
 		display_safe_area_parse(&node,&area)==EINVAL,
 		"a truncated visible-circle property is rejected");
+	display_safe_area_clear(&area);
+	area.corner_radius[0]=20,area.corner_radius[1]=20;
+	area.corner_radius[2]=20,area.corner_radius[3]=20;
+	check(!display_safe_area_pixel_allowed(&area,240,240,0,0)&&
+		display_safe_area_pixel_allowed(&area,240,240,0,120)&&
+		display_safe_area_pixel_allowed(&area,240,240,10,10)&&
+		display_safe_area_content_rect(&area,240,240,&content)==0&&
+		content.s.x==20&&content.s.y==20&&content.d.x==220&&content.d.y==220,
+		"rounded corners reject the outer quarter and keep a conservative rectangle");
+	display_safe_area_invalidate(&area);
+	check(!display_safe_area_pixel_allowed(&area,240,240,120,120)&&
+		display_safe_area_content_rect(&area,240,240,&content)==ENOSPC,
+		"invalid geometry fails closed instead of becoming a full panel");
+	display_safe_area_clear(&area);
+	area.corner_radius[0]=200,area.corner_radius[1]=100;
+	check(display_safe_area_validate(&area,240,240)==EINVAL&&
+		!display_safe_area_pixel_allowed(&area,240,240,120,120)&&
+		display_safe_area_content_rect(&area,240,240,&content)==ENOSPC,
+		"overlapping corner radii fail closed");
+	display_safe_area_layer_test();
 	return failed?EINVAL:0;
 }
 

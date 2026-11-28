@@ -138,6 +138,7 @@ static int dsi_dma_handoff_stop(device*dev){
 static int qcom_dsi_probe(device *dev)
 {
 	qcom_dsi *d;
+	display_safe_area downstream_safe_area;
 	device_mem *resource;
 	of_node peer_node;
 	qcom_dsi *peer;
@@ -276,6 +277,7 @@ static int qcom_dsi_probe(device *dev)
 	if((r=display_bridge_register(d->pipeline,&d->bridge))!=0)goto fail_components;
 	d->bridge_registered=true;
 	d->host.bridge=&d->bridge;
+	downstream_safe_area=d->connector.safe_area;
 	d->connector=(display_connector){
 		.dev=dev,
 		.name="DSI-1",
@@ -284,6 +286,7 @@ static int qcom_dsi_probe(device *dev)
 		.bridge=&d->bridge,
 		.private=d,
 	};
+	d->connector.safe_area=downstream_safe_area;
 	if((r=display_connector_register(d->pipeline,&d->connector))!=0)goto fail_components;
 	d->connector_registered=true;
 	/*

@@ -250,7 +250,7 @@ int display_panel_register(display_panel*panel){
 			panel->width_mm=width,panel->height_mm=height;
 	}
 	if((r=display_safe_area_parse(&panel->dev->of,&panel->safe_area))!=0)
-		display_safe_area_clear(&panel->safe_area);
+		display_safe_area_invalidate(&panel->safe_area);
 	errno=0;
 	backlight=backlight_get_by_phandle(panel->dev,"backlight");
 	if(!backlight&&errno!=ENOENT)RET(errno?:EPROBE_DEFER);

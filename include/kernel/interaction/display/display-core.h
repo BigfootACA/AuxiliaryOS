@@ -126,6 +126,8 @@ typedef struct display_cutout{
 
 struct display_safe_area{
 	struct display_clip clip;
+	/* Set when optional geometry was malformed or cannot be trusted. */
+	bool invalid;
 	uint32_t cutout_count;
 	struct display_cutout cutouts[DISPLAY_SAFE_AREA_CUTOUT_MAX];
 	/* Top-left, top-right, bottom-right and bottom-left radii in pixels. */
@@ -313,6 +315,7 @@ extern int display_get_physical_size(device*dev,uint32_t*width_mm,uint32_t*heigh
 extern void display_device_set_safe_area(display_device*display,const display_safe_area*area);
 extern int display_get_safe_area(device*dev,display_safe_area*area);
 extern void display_safe_area_clear(display_safe_area*area);
+extern void display_safe_area_invalidate(display_safe_area*area);
 extern bool display_safe_area_empty(const display_safe_area*area);
 /* Parse the generic panel-node cutouts and rounded-corners properties. */
 extern int display_safe_area_parse(of_node*node,display_safe_area*area);

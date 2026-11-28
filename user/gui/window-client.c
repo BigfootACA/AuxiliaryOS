@@ -701,21 +701,27 @@ static bool gui_window_parse_safe_area(ipcbus_view value,gui_safe_area*area){
 	if(ipcbus_view_is_null(clip))area->clip.kind=GUI_CLIP_UNKNOWN;
 	else if(ipcbus_view_type(clip)!=IPCBUS_TYPE_MAP)return false;
 	else{
-		uint32_t kind;
-		if(!gui_window_get_u32(clip,"kind",&kind)||kind>GUI_CLIP_CIRCLE)return false;
-		area->clip.kind=(gui_clip_kind)kind;
-		if(kind==GUI_CLIP_RECT){
-			if(!gui_window_get_u32(clip,"x",&area->clip.x)||
-				!gui_window_get_u32(clip,"y",&area->clip.y)||
-				!gui_window_get_u32(clip,"width",&area->clip.width)||
-				!gui_window_get_u32(clip,"height",&area->clip.height)||
+		char kind[8];
+		ipcbus_view geometry;
+		if(!gui_window_get_string(clip,"kind",kind,sizeof(kind)))return false;
+		if(!strcmp(kind,"rect")){
+			geometry=ipcbus_view_get(clip,"rect");
+			if(ipcbus_view_type(geometry)!=IPCBUS_TYPE_MAP||
+				!gui_window_get_u32(geometry,"x",&area->clip.x)||
+				!gui_window_get_u32(geometry,"y",&area->clip.y)||
+				!gui_window_get_u32(geometry,"width",&area->clip.width)||
+				!gui_window_get_u32(geometry,"height",&area->clip.height)||
 				!area->clip.width||!area->clip.height)return false;
-		}else if(kind==GUI_CLIP_CIRCLE){
-			if(!gui_window_get_u32(clip,"cx",&area->clip.cx)||
-				!gui_window_get_u32(clip,"cy",&area->clip.cy)||
+			area->clip.kind=GUI_CLIP_RECT;
+		}else if(!strcmp(kind,"circle")){
+			geometry=ipcbus_view_get(clip,"center");
+			if(ipcbus_view_type(geometry)!=IPCBUS_TYPE_MAP||
+				!gui_window_get_u32(geometry,"x",&area->clip.cx)||
+				!gui_window_get_u32(geometry,"y",&area->clip.cy)||
 				!gui_window_get_u32(clip,"radius",&area->clip.radius)||
 				!area->clip.radius)return false;
-		}
+			area->clip.kind=GUI_CLIP_CIRCLE;
+		}else return false;
 	}
 	if(ipcbus_view_type(cutouts)!=IPCBUS_TYPE_ARRAY||
 		ipcbus_view_type(corners)!=IPCBUS_TYPE_ARRAY)return false;

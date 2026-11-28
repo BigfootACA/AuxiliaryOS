@@ -143,13 +143,19 @@ static int window_fake_answer_caps(window_fake*fake,gui_window_answer*answer){
 		if(fake->caps.safe_area.clip.kind==GUI_CLIP_UNKNOWN)ipcbus_write_null(writer);
 		else ipcbus_write_map_begin(writer);
 		if(fake->caps.safe_area.clip.kind==GUI_CLIP_RECT){
+			ipcbus_write_key(writer,"kind");ipcbus_write_string(writer,"rect");
+			ipcbus_write_key(writer,"rect");ipcbus_write_map_begin(writer);
 			ipcbus_write_key(writer,"x");ipcbus_write_int(writer,fake->caps.safe_area.clip.x);
 			ipcbus_write_key(writer,"y");ipcbus_write_int(writer,fake->caps.safe_area.clip.y);
 			ipcbus_write_key(writer,"width");ipcbus_write_int(writer,fake->caps.safe_area.clip.width);
 			ipcbus_write_key(writer,"height");ipcbus_write_int(writer,fake->caps.safe_area.clip.height);
+			ipcbus_write_map_end(writer);
 		}else if(fake->caps.safe_area.clip.kind==GUI_CLIP_CIRCLE){
-			ipcbus_write_key(writer,"cx");ipcbus_write_int(writer,fake->caps.safe_area.clip.cx);
-			ipcbus_write_key(writer,"cy");ipcbus_write_int(writer,fake->caps.safe_area.clip.cy);
+			ipcbus_write_key(writer,"kind");ipcbus_write_string(writer,"circle");
+			ipcbus_write_key(writer,"center");ipcbus_write_map_begin(writer);
+			ipcbus_write_key(writer,"x");ipcbus_write_int(writer,fake->caps.safe_area.clip.cx);
+			ipcbus_write_key(writer,"y");ipcbus_write_int(writer,fake->caps.safe_area.clip.cy);
+			ipcbus_write_map_end(writer);
 			ipcbus_write_key(writer,"radius");ipcbus_write_int(writer,fake->caps.safe_area.clip.radius);
 		}
 		if(fake->caps.safe_area.clip.kind!=GUI_CLIP_UNKNOWN)ipcbus_write_map_end(writer);

@@ -146,6 +146,12 @@ static int qcom_dsi_build_downstream_tree(fdt tree,size_t size,int*controller){
 	fdt32_t controller_ref=cpu_to_fdt32(0x100);
 	fdt32_t phy_ref=cpu_to_fdt32(0x101);
 	fdt32_t panel_ref=cpu_to_fdt32(0x102);
+	fdt32_t visible_circle[]={
+		cpu_to_fdt32(720),cpu_to_fdt32(1280),cpu_to_fdt32(1200),
+	};
+	fdt32_t rounded_corners[]={
+		cpu_to_fdt32(24),cpu_to_fdt32(24),cpu_to_fdt32(24),cpu_to_fdt32(24),
+	};
 	const fdt32_t reset_sequence[]={
 		cpu_to_fdt32(1),cpu_to_fdt32(10),
 		cpu_to_fdt32(0),cpu_to_fdt32(10),
@@ -182,6 +188,8 @@ static int qcom_dsi_build_downstream_tree(fdt tree,size_t size,int*controller){
 		fdt_setprop_string(tree,panel,"qcom,mdss-dsi-panel-type","dsi_cmd_mode")<0||
 		fdt_setprop_u32(tree,panel,"qcom,mdss-dsi-bpp",24)<0||
 		fdt_setprop_u32(tree,panel,"qcom,mdss-dsi-virtual-channel-id",0)<0||
+		fdt_setprop(tree,panel,"auxiliaryos,visible-circle",visible_circle,sizeof(visible_circle))<0||
+		fdt_setprop(tree,panel,"rounded-corners",rounded_corners,sizeof(rounded_corners))<0||
 		fdt_setprop(tree,panel,"qcom,mdss-dsi-reset-sequence",reset_sequence,sizeof(reset_sequence))<0||
 		fdt_setprop_string(tree,panel,"qcom,mdss-dsi-mode-sel-gpio-state","single_port")<0
 	)return EIO;
@@ -340,6 +348,11 @@ static int qcom_dsi_downstream_binding_selftest(void){
 	d->dev=&dev;
 	r=dsi_downstream_resolve(d);
 	check(r==0,"parse downstream DSI topology");
+	check(d->connector.safe_area.clip.kind==DISPLAY_CLIP_CIRCLE&&
+		d->connector.safe_area.clip.cx==720&&
+		d->connector.safe_area.clip.radius==1200&&
+		d->connector.safe_area.corner_radius[0]==24,
+		"retain downstream panel geometry for connector publication");
 	check(d->downstream&&d->downstream_active,"select active downstream display wrapper");
 	check(d->downstream_controller_index==0&&d->downstream_intf_id==2,"map DSI1 to DPU interface 2");
 	check(d->downstream_panel_valid&&d->mode_flags==MIPI_DSI_CLOCK_NON_CONTINUOUS&&

@@ -216,6 +216,11 @@ void window_reply_map_uint(window_request*request,const char*key,uint64_t value)
 	ipcbus_write_int(&request->reply,value>INT64_MAX?INT64_MAX:(int64_t)value);
 }
 
+void window_reply_map_string(window_request*request,const char*key,const char*value){
+	ipcbus_write_key(&request->reply,key);
+	ipcbus_write_string(&request->reply,value?value:"");
+}
+
 void window_reply_map_end(window_request*request){
 	ipcbus_write_map_end(&request->reply);
 }

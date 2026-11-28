@@ -281,7 +281,8 @@ int window_method_caps(window_request*request){
 	else width_mm=height_mm=dpi_x=dpi_y=0;
 	form_factor=window_form_factor_from_output(&windowdev->display->of);
 	if(!display_get_safe_area(windowdev->display,&safe_area)&&
-		!display_safe_area_empty(&safe_area))features|=WINDOW_FEATURE_SAFE_AREA;
+		!safe_area.invalid&&!display_safe_area_empty(&safe_area))
+		features|=WINDOW_FEATURE_SAFE_AREA;
 	else display_safe_area_clear(&safe_area);
 	window_reply_uint(request,"features",features);
 	window_reply_uint(request,"output",windowdev->index);
@@ -304,13 +305,19 @@ int window_method_caps(window_request*request){
 		if(safe_area.clip.kind==DISPLAY_CLIP_UNKNOWN)window_reply_null(request,"clip");
 		else window_reply_map_begin(request,"clip");
 		if(safe_area.clip.kind==DISPLAY_CLIP_RECT){
+			window_reply_map_string(request,"kind","rect");
+			window_reply_map_begin(request,"rect");
 			window_reply_map_uint(request,"x",safe_area.clip.x);
 			window_reply_map_uint(request,"y",safe_area.clip.y);
 			window_reply_map_uint(request,"width",safe_area.clip.width);
 			window_reply_map_uint(request,"height",safe_area.clip.height);
+			window_reply_map_end(request);
 		}else if(safe_area.clip.kind==DISPLAY_CLIP_CIRCLE){
-			window_reply_map_uint(request,"cx",safe_area.clip.cx);
-			window_reply_map_uint(request,"cy",safe_area.clip.cy);
+			window_reply_map_string(request,"kind","circle");
+			window_reply_map_begin(request,"center");
+			window_reply_map_uint(request,"x",safe_area.clip.cx);
+			window_reply_map_uint(request,"y",safe_area.clip.cy);
+			window_reply_map_end(request);
 			window_reply_map_uint(request,"radius",safe_area.clip.radius);
 		}
 		if(safe_area.clip.kind!=DISPLAY_CLIP_UNKNOWN)window_reply_map_end(request);

@@ -303,6 +303,7 @@ extern void window_reply_array_uint(window_request*request,uint64_t value);
 extern void window_reply_array_end(window_request*request);
 extern void window_reply_map_begin(window_request*request,const char*key);
 extern void window_reply_map_uint(window_request*request,const char*key,uint64_t value);
+extern void window_reply_map_string(window_request*request,const char*key,const char*value);
 extern void window_reply_map_end(window_request*request);
 /* Share a file as an SHM value of the answer: ENOSPC once two are shared. */
 extern int window_reply_shm(window_request*request,const char*key,file*memfd,uint64_t size,bool writable);

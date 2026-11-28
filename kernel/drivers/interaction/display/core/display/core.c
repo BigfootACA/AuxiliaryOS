@@ -412,6 +412,7 @@ void display_device_set_safe_area(display_device*display,const display_safe_area
 	count=area?MIN(area->cutout_count,DISPLAY_SAFE_AREA_CUTOUT_MAX):0;
 	display->safe_area=area?(display_safe_area){
 		.clip=area->clip,
+		.invalid=area->invalid,
 		.cutout_count=count,
 	}: (display_safe_area){0};
 	if(area)memcpy(
@@ -1656,7 +1657,7 @@ static int display_device_init_common(
 	if(modes[current_mode].width>UINT32_MAX||modes[current_mode].height>UINT32_MAX||
 		display_safe_area_validate(&safe_area,(uint32_t)modes[current_mode].width,
 			(uint32_t)modes[current_mode].height)!=0)
-		display_safe_area_clear(&safe_area);
+		display_safe_area_invalidate(&safe_area);
 	memzero(display,sizeof(*display));
 	display->width_mm=width_mm,display->height_mm=height_mm;
 	display->safe_area=safe_area;

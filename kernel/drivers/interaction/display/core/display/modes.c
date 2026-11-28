@@ -68,7 +68,7 @@ int display_mode_set(device*dev,size_t index){
 		if(mode->width>UINT32_MAX||mode->height>UINT32_MAX||
 			display_safe_area_validate(&next_safe_area,(uint32_t)mode->width,
 				(uint32_t)mode->height)!=0)
-			display_safe_area_clear(&next_safe_area);
+			display_safe_area_invalidate(&next_safe_area);
 		r=display_mode_required_size(mode,&required);
 		if(!r&&required>display->screen.buffer_size)r=ENOSPC;
 		if(!r){

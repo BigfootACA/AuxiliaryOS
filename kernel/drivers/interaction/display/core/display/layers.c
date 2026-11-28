@@ -66,11 +66,15 @@ static int display_layer_prepare_cpu(screen*scr){
 
 static int display_layer_check_allocation(
 	const display_device*display,const display_layer*layer,
-	const display_layer_state*state,size_t width,size_t height,bool primary
+	const display_layer_state*state,size_t width,size_t height,bool primary,
+	const void*owner
 ){
 	area safe;
 	if(!display||!state)return EINVAL;
-	if(primary||(layer&&layer->primary))return 0;
+	/* Owner-bound face planes are the only ordinary layers allowed to cover
+	 * the physical mask; their two reserved z values are not user-selectable. */
+	if(primary||(layer&&layer->primary)||
+		(owner&&(state->z==INT32_MIN||state->z==INT32_MIN+1)))return 0;
 	if(width>UINT32_MAX||height>UINT32_MAX)return EOVERFLOW;
 	if(display_safe_area_content_rect(&display->safe_area,
 		(uint32_t)display->screen.width,(uint32_t)display->screen.height,&safe)!=0)return ENOSPC;
@@ -106,7 +110,7 @@ static int display_layer_create_owned_int(
 	if((r=screen_init(
 		&layer->screen,buffer,buffer_length,width,height,stride,format
 	))!=0)goto fail;
-	if((r=display_layer_check_allocation(display,NULL,state,width,height,primary))!=0)goto fail;
+	if((r=display_layer_check_allocation(display,NULL,state,width,height,primary,owner))!=0)goto fail;
 	layer->screen.release=display_layer_screen_release;
 	layer->screen.prepare_cpu=display_layer_prepare_cpu;
 	atomic_init(&layer->references);
@@ -367,7 +371,7 @@ int display_layer_set_owned_state(display_layer*layer,const display_layer_state*
 	screen_flags=spinlock_lock_irqsave(&layer->screen.lock);
 	if(unlikely(!layer->registered))r=ENODEV;
 	else if(unlikely(display->screen.changing||display->screen.flushing||display->composing||layer->screen.changing||layer->screen.flushing))r=EBUSY;
-	else if((r=display_layer_check_allocation(display,layer,&next,layer->screen.width,layer->screen.height,false))!=0){}
+	else if((r=display_layer_check_allocation(display,layer,state,layer->screen.width,layer->screen.height,false,owner))!=0){}
 	else if(!display_layer_state_equal(&layer->state,&next)){
 		full=(area){{0,0},{layer->screen.width,layer->screen.height}};
 		r=display_damage_layer_locked(display,layer,&full);
@@ -435,7 +439,7 @@ static int display_layer_set_owned_position_int(
 		state=layer->state;
 		state.x=x;
 		state.y=y;
-		r=display_layer_check_allocation(display,layer,&state,layer->screen.width,layer->screen.height,false);
+		r=display_layer_check_allocation(display,layer,&state,layer->screen.width,layer->screen.height,false,owner);
 		if(r)goto out;
 		want_direct=display_primary_eligible_locked(display,layer,&state,display->layer_count);
 		if(layer->primary&&layer->direct!=want_direct){
@@ -579,6 +583,14 @@ static int display_layer_replace_surface(
 	if(unlikely(!layer->registered))r=ENODEV;
 	else if(unlikely(display->screen.changing||display->screen.flushing||display->composing||layer->screen.changing||layer->screen.flushing))r=EBUSY;
 	else{
+		r=display_layer_check_allocation(display,layer,&layer->state,width,height,false,owner);
+		if(r){
+			spinlock_unlock_irqrestore(&layer->screen.lock,screen_flags);
+			spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
+			spinlock_unlock_irqrestore(&display->screen.lock,flags);
+			mutex_unlock(&display->overlay_lock);
+			return r;
+		}
 		old_full=(area){{0,0},{layer->screen.width,layer->screen.height}};
 		old_buffer=layer->screen.buffer,old_buffer_size=layer->screen.buffer_size;
 		old_width=layer->screen.width,old_height=layer->screen.height;
