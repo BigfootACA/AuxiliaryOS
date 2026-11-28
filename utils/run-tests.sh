@@ -184,6 +184,11 @@ memtest memtestdbg uefi uefi-smp4 bootmgrd-startup bootmgrd-selftest
 bootmgrd-writer'
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES gui-window-client gui-app-host ff-stopped-draw
 anr-ui-progress efi-nv-smp1 efi-el1-vhe-smp4"
+OF_CASES='of-api-smp1 of-api-smp4 of-api-unflattened-smp1 of-api-unflattened-smp4
+of-api-blob-smp1 of-api-blob-smp4 of-api-fallback-smp1 of-api-fallback-smp4
+of-api-high-auto-smp1 of-api-high-auto-smp4 of-api-high-index-smp1
+of-api-high-index-smp4 of-api-high-fallback-smp1 of-api-high-fallback-smp4
+of-api-high-blob-smp1 of-api-high-blob-smp4'
 
 case_group(){
 	local name="$1"
@@ -278,6 +283,14 @@ VALID_GROUPS="$VALID_GROUPS splitwin"
 VALID_GROUPS="$VALID_GROUPS task-misc"
 VALID_GROUPS="$VALID_GROUPS qcom-qmp-ufs"
 
+of_case_selected(){
+	local name
+	group_selected of-api&&return 0
+	for name in $OF_CASES;do
+		group_selected "$name"&&return 0
+	done
+	return 1
+}
 case_is_registered(){
 	local name="$1" group known
 	for known in $KNOWN_CASE_NAMES;do
@@ -1883,15 +1896,20 @@ for cpus in 1 4;do
 		"reserved memory respects no-map and retains ordinary cacheable RAM"
 done
 
-if [ "$QEMU_ACCEL" = kvm ]&&group_selected of-api;then
+if [ "$QEMU_ACCEL" = kvm ]&&of_case_selected;then
 	OF_TESTS="driver_selftest=of-api-conformance,fdt-scan-bench,of-policy,of-unflattened,of-sync,of-boot,fdt,driver-remove kernel_only_test"
 	OF_BOOT="driver_selftest=of-policy,of-unflattened,of-boot,fdt,driver-remove kernel_only_test"
-	queue_case "of-api-smp1" 1 yes "loglevel=6 $OF_TESTS"
-	queue_case "of-api-smp4" 4 yes "loglevel=6 $OF_TESTS"
-	queue_case "of-api-unflattened-smp1" 1 yes "loglevel=6 of.backend=unflattened $OF_TESTS"
-	queue_case "of-api-unflattened-smp4" 4 yes "loglevel=6 of.backend=unflattened $OF_TESTS"
+	group_runs_case of-api-smp1&&
+		queue_case "of-api-smp1" 1 yes "loglevel=6 $OF_TESTS"
+	group_runs_case of-api-smp4&&
+		queue_case "of-api-smp4" 4 yes "loglevel=6 $OF_TESTS"
+	group_runs_case of-api-unflattened-smp1&&
+		queue_case "of-api-unflattened-smp1" 1 yes "loglevel=6 of.backend=unflattened $OF_TESTS"
+	group_runs_case of-api-unflattened-smp4&&
+		queue_case "of-api-unflattened-smp4" 4 yes "loglevel=6 of.backend=unflattened $OF_TESTS"
 	flush_cases
 	for profile in of-api-smp1 of-api-smp4 of-api-unflattened-smp1 of-api-unflattened-smp4;do
+		group_runs_case "$profile"||continue
 		expect_in "$profile" "$LOGDIR/$profile.log" \
 			'of API conformance: [1-9][0-9]* passed, 0 failed' \
 			"all three OF backends match the generated fixtures"
@@ -1915,6 +1933,7 @@ if [ "$QEMU_ACCEL" = kvm ]&&group_selected of-api;then
 		for mode in auto unflattened blob fallback high-auto high-index high-fallback high-blob;do
 			profile="of-api-$mode-smp$cpus"
 			[ "$mode" != auto ]||profile="of-api-smp$cpus"
+			group_runs_case "$profile"||continue
 			expect_in "$profile" "$LOGDIR/$profile.log" \
 				'OF boot inventory: [1-9][0-9]* devices, 0 failed' \
 				"OF device lookups match the boot registry"
@@ -1941,6 +1960,7 @@ if [ "$QEMU_ACCEL" = kvm ]&&group_selected of-api;then
 		done
 		for mode in unflattened blob fallback high-auto high-index high-fallback high-blob;do
 			profile="of-api-$mode-smp$cpus"
+			group_runs_case "$profile"||continue
 			TESTS=$((TESTS+1))
 			if [ -s "$LOGDIR/$profile.devices" ]&&diff -u \
 				"$LOGDIR/of-api-smp$cpus.devices" "$LOGDIR/$profile.devices";then
@@ -2892,10 +2912,15 @@ expect_in "all-kernel-smp1" "$LOGDIR/all-kernel-smp1.log" \
 	'EFI FormBrowser2 self test done: [1-9][0-9]* passed, 0 failed' \
 	"FormBrowser2 executes in the full suite"
 if group_runs_case all-smp1;then
-	FULL_BEHAVIOR_LOG="$LOGDIR/all-smp1.combined.log"
-	awk '/INFO: init: starting /{exit}{print}' "$LOGDIR/all-kernel-smp1.log" >"$FULL_BEHAVIOR_LOG"
-	cat "$LOGDIR/all-smp1.log" >>"$FULL_BEHAVIOR_LOG"
-	mv "$FULL_BEHAVIOR_LOG" "$LOGDIR/all-smp1.log"
+	if [ ! -s "$LOGDIR/all-kernel-smp1.log" ];then
+		echo "FAIL: missing all-kernel-smp1 producer log"
+		FAILURES=$((FAILURES+1))
+	else
+		FULL_BEHAVIOR_LOG="$LOGDIR/all-smp1.combined.log"
+		awk '/INFO: init: starting /{exit}{print}' "$LOGDIR/all-kernel-smp1.log" >"$FULL_BEHAVIOR_LOG"
+		cat "$LOGDIR/all-smp1.log" >>"$FULL_BEHAVIOR_LOG"
+		mv "$FULL_BEHAVIOR_LOG" "$LOGDIR/all-smp1.log"
+	fi
 fi
 
 # Without an initrd, which is a different root filesystem entirely. One and

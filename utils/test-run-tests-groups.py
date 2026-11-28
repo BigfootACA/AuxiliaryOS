@@ -114,8 +114,15 @@ class Groups(unittest.TestCase):
                        '! group_runs_case bare-smp1 && '
                        '! group_runs_case bare-smp4')
 
+    def test_assertion_groups_pull_kernel_producer(self):
+        for group in ('mm', 'drivers', 'fat'):
+            with self.subTest(group=group):
+                self.run_shell(f'RUN_GROUP_LIST=({group}); '
+                               'group_runs_case all-kernel-smp1 && '
+                               'group_runs_case all-smp1')
+
     def test_irq_selection_pulls_both_smp_producers(self):
-        self.run_shell('RUN_GROUP_LIST=(irq); ! group_runs_case all-kernel-smp1 && '
+        self.run_shell('RUN_GROUP_LIST=(irq); group_runs_case all-kernel-smp1 && '
                        'group_runs_case all-smp1 && group_runs_case all-smp4 && '
                        'group_runs_case irq')
 
@@ -148,6 +155,12 @@ class Groups(unittest.TestCase):
     def test_of_api_and_bluetooth_aliases(self):
         self.run_shell('RUN_GROUP_LIST=(of-api); group_runs_case of-api-smp1 && '
                        '! group_runs_case kconf')
+
+    def test_of_api_exact_case_is_not_another_case(self):
+        self.run_shell('RUN_GROUP_LIST=(of-api-smp4); '
+                       'group_runs_case of-api-smp4 && '
+                       '! group_runs_case of-api-smp1 && '
+                       '! group_runs_case of-api-high-auto-smp4')
         self.run_shell('RUN_GROUP_LIST=(bluetooth); '
                        'group_runs_case bluetooth-backend && '
                        '! group_runs_case kconf')
@@ -333,6 +346,13 @@ elif 'driver_selftest=efi-el1,efi-identity,efi-translation-lease' in cmdline:
         if not os.environ.get('FAKE_MISSING_SUITE'):
             text += 'EFI translation lease self test done: 27 passed, 0 failed\n'
         text += 'kernel-only tests finished, powering off\n'
+elif 'driver_selftest=of-api-conformance' in cmdline:
+    text += ('of API conformance: 1 passed, 0 failed\n'
+             'index budget=PASS scaling=PASS\n'
+             'unflattened budget=PASS scaling=PASS\n'
+             'OF boot inventory: 1 devices, 0 failed\n'
+             'of-tree: index: fake\n'
+             'boot device: fake\n')
 elif 'rdinit=/bin/boot-config-selftest' in cmdline:
     text += 'boot-config selftest: all checks passed\n'
     if os.environ.get('FAKE_OMIT_LOG'):
@@ -448,6 +468,15 @@ if os.environ.get('FAKE_OMIT_LOG'):
         self.assertEqual(len(logs), 1)
         self.assertFalse((logs[0] / 'uefi.log').exists())
         self.assertTrue((logs[0] / 'uefi-smp4.log').is_file())
+
+    def test_real_runner_exact_of_case_selects_one_case(self):
+        self.env['QEMU_ACCEL'] = 'kvm'
+        result = self.run_runner('of-api-smp1')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        logs = list(self.output.glob('kernel-tests.*'))
+        self.assertEqual(len(logs), 1)
+        self.assertTrue((logs[0] / 'of-api-smp1.log').is_file())
+        self.assertFalse(list(logs[0].glob('of-api-*.log'))[1:])
 
     def test_real_runner_reports_zero_group_alongside_working_group(self):
         result = self.run_runner('boot,of-api')
