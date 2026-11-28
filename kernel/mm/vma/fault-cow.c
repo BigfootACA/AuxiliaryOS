@@ -642,6 +642,9 @@ bool mm_user_fault(fault_info*fi){
 	while(attempts++<FILE_FAULT_READ_ATTEMPTS){
 		spinlock_lock(&mm->lock);
 		if(!(a=find_area_locked(mm,fi->addr)))goto out;
+		/* A translation fault outside the selected VMA is an access
+		 * violation; do not run memory preflight or enter cgroup OOM. */
+		if(unlikely(fi->addr<a->start||fi->addr>=a->end))goto out;
 		if(unlikely(fault_remap_test)){
 			spinlock_unlock(&mm->lock);
 			continue;

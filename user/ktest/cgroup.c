@@ -656,8 +656,8 @@ static void test_memory_invalid_fault(void){
 	int status=0;
 	pid_t child=fork();
 	if(!child){
-		if(write_file(GROUP "/cgroup.procs","0"))_exit(2);
 		sleep_ms(50);
+		if(write_file(GROUP "/cgroup.procs","0"))_exit(2);
 		*(volatile unsigned char*)(uintptr_t)0x12345000=1;
 		_exit(1);
 	}
