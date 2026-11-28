@@ -2143,13 +2143,13 @@ expect_in "desktop-shell-taskbar" "$LOGDIR/desktop-shell-taskbar.log" \
 	'pinned applications, running windows, activation and minimization model pass'
 
 run_case "gui-cutout-kernel" 1 yes \
-	"loglevel=6 driver_selftest=display-safe-area rdinit=/bin/gui-cutout-selftest poweroff_after_test"
+	"loglevel=6 driver_selftest=display_safe_area rdinit=/bin/gui-cutout-selftest poweroff_after_test"
 expect_in "gui-cutout-kernel" "$LOGDIR/gui-cutout-kernel.log" \
 	'display panel safe-area DT parsing passed' \
 	'kernel rounds, masks and rejects invalid safe geometry'
 
 run_case "gui-cutout-dsi" 1 yes \
-	"loglevel=6 driver_selftest=qcom-dsi rdinit=/bin/gui-cutout-selftest poweroff_after_test"
+	"loglevel=6 driver_selftest=qcom_dsi rdinit=/bin/gui-cutout-selftest poweroff_after_test"
 expect_in "gui-cutout-dsi" "$LOGDIR/gui-cutout-dsi.log" \
 	'watch downstream DSI safe geometry: passed' \
 	'downstream DSI retains panel geometry through connector setup'
