@@ -11,6 +11,8 @@
 #include<kernel/interaction/input/input.h>
 #include<kernel/interaction/input/input-stream.h>
 #include<kernel/ipc/ipcbus.h>
+#include<kernel/task/sync.h>
+#include<kernel/task/task-api.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/tests/ipcbus-wait.h>
 #include<kernel/video/kiosk-guard.h>
@@ -416,19 +418,27 @@ static int set_repeat(ipcbus_kconn*conn,const char*path,int delay,int period){
 }
 
 static unsigned ff_uploads,ff_plays,ff_erases;
-static int ff_last_id=-1,ff_last_value;
+static int ff_last_id=-1,ff_last_value,ff_play_error,ff_erase_error;
+static int ff_upload_error;
+static unsigned ff_last_type,ff_last_length,ff_last_delay;
+static int ff_last_strong,ff_last_weak;
 
 static int ff_upload(input_dev*dev,input_ff_effect*effect,
 	const input_ff_effect*old){
-	(void)dev;(void)effect;(void)old;
+	(void)dev;(void)old;
+	ff_last_type=effect->type;
+	ff_last_length=effect->replay.length;
+	ff_last_delay=effect->replay.delay;
+	ff_last_strong=effect->u.rumble.strong_magnitude;
+	ff_last_weak=effect->u.rumble.weak_magnitude;
 	ff_uploads++;
-	return 0;
+	return ff_upload_error;
 }
 
 static int ff_erase(input_dev*dev,unsigned effect_id){
 	(void)dev;(void)effect_id;
 	ff_erases++;
-	return 0;
+	return ff_erase_error;
 }
 
 static int ff_playback(input_dev*dev,unsigned effect_id,int value){
@@ -436,11 +446,12 @@ static int ff_playback(input_dev*dev,unsigned effect_id,int value){
 	ff_last_id=(int)effect_id;
 	ff_last_value=value;
 	ff_plays++;
-	return 0;
+	return ff_play_error;
 }
 
-static int upload_rumble(ipcbus_kconn*conn,const char*path,int strong,
-	int weak,int64_t*id){
+static int upload_rumble(ipcbus_kconn*conn,const char*path,int64_t strong,
+	int64_t weak,int64_t replay_length,int64_t delay,bool include_delay,
+	int64_t*id){
 	ipcbus_writer w;
 	const void*data;
 	size_t length;
@@ -449,6 +460,12 @@ static int upload_rumble(ipcbus_kconn*conn,const char*path,int strong,
 	ipcbus_write_map_begin(&w);
 	ipcbus_write_key(&w,"type");ipcbus_write_int(&w,FF_RUMBLE);
 	ipcbus_write_key(&w,"direction");ipcbus_write_int(&w,0x4000);
+	ipcbus_write_key(&w,"replay");ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"length_ms");ipcbus_write_int(&w,replay_length);
+	if(include_delay){
+		ipcbus_write_key(&w,"delay_ms");ipcbus_write_int(&w,delay);
+	}
+	ipcbus_write_map_end(&w);
 	ipcbus_write_key(&w,"parameters");ipcbus_write_map_begin(&w);
 	ipcbus_write_key(&w,"strong");ipcbus_write_int(&w,strong);
 	ipcbus_write_key(&w,"weak");ipcbus_write_int(&w,weak);
@@ -458,6 +475,52 @@ static int upload_rumble(ipcbus_kconn*conn,const char*path,int strong,
 	if((r=call(conn,path,"UploadEffect",data,length,&length)))return r;
 	return ipcbus_view_int(ipcbus_view_get(ipcbus_view_root(reply,reply_len,
 		NULL),"id"),id)?0:EBADMSG;
+}
+
+static int upload_container(ipcbus_kconn*conn,const char*path,unsigned kind){
+	ipcbus_writer w;
+	const void*data;
+	size_t length;
+	int r;
+	ipcbus_writer_init(&w,NULL,0);
+	if(!kind)ipcbus_write_int(&w,0);
+	else{
+		ipcbus_write_map_begin(&w);
+		ipcbus_write_key(&w,"type");ipcbus_write_int(&w,FF_RUMBLE);
+		ipcbus_write_key(&w,"direction");ipcbus_write_int(&w,0);
+		ipcbus_write_key(&w,"replay");
+		if(kind==1){ipcbus_write_map_begin(&w);ipcbus_write_map_end(&w);}
+		else ipcbus_write_int(&w,0);
+		if(kind!=2){
+			ipcbus_write_key(&w,"parameters");
+			if(kind==3)ipcbus_write_int(&w,0);
+			else{ipcbus_write_map_begin(&w);ipcbus_write_map_end(&w);}
+		}
+		ipcbus_write_map_end(&w);
+	}
+	if((r=finish(&w,&data,&length)))return r;
+	return call(conn,path,"UploadEffect",data,length,&length);
+}
+
+static int inject_ff(ipcbus_kconn*conn,const char*path,int64_t code,
+	int64_t value){
+	ipcbus_writer w;
+	const void*data;
+	size_t length;
+	int r;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"events");ipcbus_write_array_begin(&w);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"type");ipcbus_write_int(&w,EV_FF);
+	ipcbus_write_key(&w,"code");ipcbus_write_int(&w,code);
+	ipcbus_write_key(&w,"value");ipcbus_write_int(&w,value);
+	ipcbus_write_map_end(&w);
+	ipcbus_write_array_end(&w);
+	ipcbus_write_map_end(&w);
+	if(!(r=finish(&w,&data,&length)))
+		r=call(conn,path,"Inject",data,length,&length);
+	return r;
 }
 
 static int play_effect(ipcbus_kconn*conn,const char*path,int64_t id,
@@ -559,13 +622,13 @@ static void kiosk_input_behavior_test(ipcbus_kconn*owner,input_dev*dev,
 }
 
 static void input_tests(void){
-	ipcbus_kconn*conn=NULL,*second_conn=NULL;
+	ipcbus_kconn*conn=NULL,*second_conn=NULL,*third_conn=NULL;
 	ipcbus_ksub*subscription=NULL;
 	input_dev*dev=zalloc(sizeof(*dev));
 	input_event_row event;
 	ipcbus_view value,rows;
-	char path[64]={0},session[64]={0},second[64]={0};
-	int64_t number,effect_id;
+	char path[64]={0},session[64]={0},second[64]={0},third[64]={0};
+	int64_t number,effect_id=-1;
 	unsigned mode;
 	int r;
 	if(!dev){check(false,"allocate synthetic input device");return;}
@@ -730,21 +793,166 @@ static void input_tests(void){
 		ipcbus_view_int(ipcbus_view_get(value,"delay_ms"),&number)&&
 		number==300&&ipcbus_view_int(ipcbus_view_get(value,"period_ms"),
 		&number)&&number==40,"Repeat reflects committed timing");
-	check(!upload_rumble(conn,session,1000,500,&effect_id)&&effect_id>=0&&
-		ff_uploads==1,"upload a bounded rumble effect");
-	check(bad_condition(conn,session)==EINVAL,
-		"conditions require exactly two axes");
-	check(unsupported_effect(conn,session)==EOPNOTSUPP,
-		"an unsupported effect type is refused explicitly");
-	check(play_effect(second_conn,second,effect_id,1)==EACCES,
-		"only the effect owner may play it");
-	check(!play_effect(conn,session,effect_id,1)&&ff_plays==1&&
-		ff_last_id==effect_id&&ff_last_value==1,
-		"the owner plays its uploaded effect");
-	check(erase_effect(second_conn,second,effect_id)==EACCES,
-		"only the effect owner may erase it");
-	check(!erase_effect(conn,session,effect_id)&&ff_erases==1,
-		"the owner erases its uploaded effect");
+	check(upload_rumble(conn,session,1000,500,180,0,false,&effect_id)==EINVAL,
+		"a rumble replay requires both length and delay");
+	{
+		unsigned uploads=ff_uploads;
+		check(upload_container(conn,session,0)==EINVAL&&
+			upload_container(conn,session,1)==EINVAL&&
+			upload_container(conn,session,2)==EINVAL&&
+			upload_container(conn,session,3)==EINVAL&&ff_uploads==uploads,
+			"UploadEffect rejects non-map request, replay and parameters containers");
+		check(upload_rumble(conn,session,-1,0,100,0,true,&number)==EINVAL&&
+			upload_rumble(conn,session,65536,0,100,0,true,&number)==EINVAL&&
+			upload_rumble(conn,session,0,-1,100,0,true,&number)==EINVAL&&
+			upload_rumble(conn,session,0,65536,100,0,true,&number)==EINVAL&&
+			upload_rumble(conn,session,0,0,-1,0,true,&number)==EINVAL&&
+			upload_rumble(conn,session,0,0,65536,0,true,&number)==EINVAL&&
+			upload_rumble(conn,session,0,0,100,-1,true,&number)==EINVAL&&
+			upload_rumble(conn,session,0,0,100,65536,true,&number)==EINVAL&&
+			ff_uploads==uploads,
+			"UploadEffect rejects magnitude, length and delay overflow or negatives");
+	}
+	{
+		bool uploaded=check(!upload_rumble(
+			conn,session,1000,500,180,0,true,&effect_id
+		)&&effect_id>=0&&effect_id<(int64_t)dev->ff->max_effects&&
+			ff_uploads==1&&ff_last_type==FF_RUMBLE&&
+			ff_last_length==180&&ff_last_delay==0&&ff_last_strong==1000&&
+			ff_last_weak==500,
+			"upload a bounded rumble effect with a valid effect id");
+		check(bad_condition(conn,session)==EINVAL,
+			"conditions require exactly two axes");
+		check(unsupported_effect(conn,session)==EOPNOTSUPP,
+			"an unsupported effect type is refused explicitly");
+		if(uploaded){
+			check(upload_rumble(
+				second_conn,session,1000,500,180,0,true,&number
+			)==EACCES,"another bus cannot call session methods");
+			check(play_effect(second_conn,second,effect_id,1)==EACCES,
+				"only the effect owner may play it");
+			check(!play_effect(conn,session,effect_id,2)&&ff_plays==1&&
+				ff_last_id==effect_id&&ff_last_value==2,
+				"the owner plays its uploaded effect");
+			ff_play_error=ENODEV;
+			check(play_effect(conn,session,effect_id,1)==ENODEV&&ff_plays==2,
+				"a driver's synchronous playback error reaches PlayEffect");
+			ff_play_error=EIO;
+			check(play_effect(conn,session,effect_id,1)==EIO&&ff_plays==3,
+				"a driver's I/O playback error reaches PlayEffect");
+			ff_play_error=0;
+			check(erase_effect(second_conn,second,effect_id)==EACCES,
+				"only the effect owner may erase it");
+			check(!erase_effect(conn,session,effect_id)&&ff_erases==1,
+				"the owner erases its uploaded effect");
+			effect_id=-1;
+		}
+		{
+			int64_t endpoint=-1;
+			bool uploaded=check(!upload_rumble(
+				conn,session,0,UINT16_MAX,0,UINT16_MAX,true,&endpoint
+			)&&endpoint>=0&&endpoint<(int64_t)dev->ff->max_effects&&
+				ff_last_length==0&&ff_last_delay==UINT16_MAX&&
+				ff_last_strong==0&&ff_last_weak==UINT16_MAX,
+				"UploadEffect accepts legal magnitude and timing endpoints");
+			if(uploaded){
+				unsigned plays=ff_plays,erases=ff_erases;
+				check(play_effect(second_conn,second,endpoint,1)==EACCES&&
+					inject_ff(second_conn,second,endpoint,1)==0&&
+					ff_plays==plays,
+					"another effect owner cannot control this effect through PlayEffect or Inject");
+				check(inject_ff(conn,session,endpoint,1)==0&&
+					ff_plays==plays+1&&ff_last_id==endpoint&&ff_last_value==1,
+					"the effect owner controls it through raw FF Inject");
+				check(!erase_effect(conn,session,endpoint)&&ff_erases==erases+1,
+					"the endpoint effect is erased after the inject checks");
+			}
+		}
+	}
+	{
+		int64_t failed_id=-1;
+		ff_upload_error=EIO;
+		check(upload_rumble(conn,session,800,400,100,0,true,&failed_id)==EIO&&
+			failed_id==-1,
+			"a failed Upload leaves no effect id for cleanup");
+		ff_upload_error=0;
+	}
+	{
+		int64_t cleanup_id=-1;
+		unsigned plays_before,erases_before;
+		bool uploaded=check(!upload_rumble(
+			conn,session,800,400,100,0,true,&cleanup_id
+		),"upload an effect for erase-error cleanup");
+		ff_play_error=ENODEV;
+		ff_erase_error=EIO;
+		plays_before=ff_plays;
+		erases_before=ff_erases;
+		if(uploaded&&check(cleanup_id>=0&&
+		   cleanup_id<(int64_t)dev->ff->max_effects,
+		   "the erase-cleanup upload has a valid effect id")){
+			check(erase_effect(conn,session,cleanup_id)==EIO&&
+				ff_plays==plays_before+1&&ff_last_value==0&&
+				ff_erases==erases_before+1,
+				"erase stops and erases despite callback errors");
+			check(play_effect(conn,session,cleanup_id,1)==EINVAL,
+				"erase releases the owner/effect after callback errors");
+		}
+	}
+	{
+		int64_t flush_id=-1;
+		unsigned plays_before,erases_before;
+		bool uploaded=check(!upload_rumble(
+			conn,session,700,300,90,0,true,&flush_id
+		),"upload an effect for flush-error cleanup");
+		ff_play_error=ENODEV;
+		ff_erase_error=EIO;
+		plays_before=ff_plays;
+		erases_before=ff_erases;
+		input_ff_flush(dev,NULL);
+		if(uploaded&&check(flush_id>=0&&
+		   flush_id<(int64_t)dev->ff->max_effects,
+		   "the flush-cleanup upload has a valid effect id"))
+			check(ff_plays==plays_before+1&&ff_last_value==0&&
+				ff_erases==erases_before+1&&
+				dev->ff->owners[flush_id]==NULL&&
+				dev->ff->effects[flush_id].type==0,
+				"flush stops and erases despite errors and releases the effect");
+	}
+	{
+		int64_t session_id=-1;
+		bool opened=false,flushed=false;
+		ff_play_error=ENODEV;
+		ff_erase_error=EIO;
+		if(check(!ipcbus_kconn_create(0,&third_conn),
+		   "create a third input bus")){
+			opened=check(!open_session(
+				third_conn,path,third,sizeof(third)
+			),"open a third input session");
+			if(opened)opened=check(!upload_rumble(
+				third_conn,third,600,200,80,0,true,&session_id
+			),"upload an effect for session cleanup");
+		}
+		if(third_conn){
+			ipcbus_kconn_destroy(third_conn);
+			third_conn=NULL;
+		}
+		if(session_id>=0&&session_id<(int64_t)dev->ff->max_effects)
+			for(unsigned wait=0;wait<100U;wait++){
+				bool done=false;
+				if(mutex_lock(&dev->ff->lock)==0){
+					done=!dev->ff->owners[session_id]&&
+						dev->ff->effects[session_id].type==0;
+					mutex_unlock(&dev->ff->lock);
+				}
+				if(done){flushed=true;break;}
+				task_msleep(10);
+			}
+		check(opened&&session_id>=0&&
+			session_id<(int64_t)dev->ff->max_effects&&flushed,
+			"session destruction flushes the effect despite callback errors");
+	}
+	ff_play_error=0;
+	ff_erase_error=0;
 	kiosk_input_behavior_test(conn,dev,path);
 	kiosk_channel_revoke_behavior_test();
 	check(!input_unregister_device(dev),"remove synthetic input device");
@@ -754,6 +962,7 @@ static void input_tests(void){
 	check(r==ENOENT||r==ESTALE,"removal closes the input session");
 out:
 	if(subscription)ipcbus_ksub_destroy(subscription);
+	if(third_conn)ipcbus_kconn_destroy(third_conn);
 	if(second_conn)ipcbus_kconn_destroy(second_conn);
 	if(conn)ipcbus_kconn_destroy(conn);
 	if(dev){
