@@ -443,6 +443,20 @@ void confd_test_savedstate(void(*check)(bool,const char*)){
 		confd_saved_state_fini(&rebind);unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");
 	}
 	{
+		confd_saved_state_store interleave={0};
+		confd_saved_state_key interleave_key={1000,9201,2,1};
+		bool interleave_ok;
+		unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");
+		interleave_ok=confd_saved_state_init(&interleave,QUOTA_FILE)==0&&
+			confd_saved_state_bind(&interleave,&interleave_key,1,1,100,60,1000,610,NULL)==0&&
+			confd_saved_state_bind_controller(&interleave,&interleave_key,1,1,200,61,0,0,NULL)==0&&
+			confd_saved_state_bind(&interleave,&interleave_key,1,1,10,62,1000,611,NULL)==0&&
+			confd_saved_state_arm(&interleave,&interleave_key,10,2,62,1000,611,NULL)==0&&
+			confd_saved_state_bind_controller(&interleave,&interleave_key,1,1,5,63,0,0,NULL)==0;
+		TEST(interleave_ok,"app and controller epochs interleave across lower-epoch restarts");
+		confd_saved_state_fini(&interleave);unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");
+	}
+	{
 		confd_saved_state_store fenced={0};
 		confd_saved_state_key fenced_key={1000,9250,2,1};
 		bool revoke_ok,third_ok;
