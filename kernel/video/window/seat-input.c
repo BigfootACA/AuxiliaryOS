@@ -238,6 +238,12 @@ void window_seat_gesture_reset_locked(
 	window_seat_gesture_cancel_prefix_locked(seat,batch);
 	window_seat_gesture_notice_locked(seat,seat->gesture.source,NULL,NULL,
 		WINDOW_SEAT_GESTURE_RESET,batch);
+	if(seat->gesture.source){
+		/* RESET terminates the stream; no later contact may inherit replay
+		 * or quarantine state from the aborted stream. */
+		seat->gesture.source->gesture_replay_slots=0;
+		seat->gesture.source->gesture_quarantine_slots=0;
+	}
 	window_seat_gesture_clear_locked(seat);
 }
 
@@ -840,11 +846,18 @@ int window_seat_gesture_target_overflow(
 	else if(event->type==WINDOW_SEAT_EVENT_TOUCH_UP||
 		event->type==WINDOW_SEAT_EVENT_TOUCH_CANCEL){
 		source->gesture_quarantine_slots&=~BIT(event->slot);
+		source->gesture_replay_slots&=~BIT(event->slot);
 	}else{
 		source->gesture_quarantine_slots|=BIT(event->slot);
-		if(source->touches[event->slot].delivered_gesture==event->gesture)
-			source->touches[event->slot].delivered_gesture=0,
-			 source->touches[event->slot].delivered_gesture_source=NULL;
+		if(source->touches[event->slot].delivered_gesture==event->gesture){
+			/* The queue dropped an event after the app saw this contact. Send
+			 * a terminal cancel now, then clear both one-shot fences. */
+			window_seat_cancel_touch_locked(
+				seat,source,event->slot,&source->touches[event->slot].change,&batch
+			);
+			source->gesture_quarantine_slots&=~BIT(event->slot);
+			source->gesture_replay_slots&=~BIT(event->slot);
+		}
 	}
 	window_seat_batch_arm_locked(seat,&batch);
 	spinlock_unlock_irqrestore(&compositor->lock,flags);
@@ -1256,6 +1269,8 @@ static void window_seat_source_reset_locked(
 	source->absolute_x_changed=false;
 	source->absolute_y_changed=false;
 	source->pointer_changed=false;
+	source->gesture_quarantine_slots=0;
+	source->gesture_replay_slots=0;
 }
 
 static int window_seat_route_abs_locked(

@@ -28,6 +28,70 @@ wm_gesture_extra*wm_gesture_extra_get(wm_state*state,bool create){
 	return state->gesture_extra;
 }
 
+static void wm_gesture_clear_chooser(wm_gesture_extra*extra){
+	if(!extra)return;
+	extra->layout_pending=0;
+	extra->layout_pending_ids[0]=extra->layout_pending_ids[1]=0;
+	extra->layout_source_id=0;
+	extra->layout_selected_id=0;
+	extra->layout_target_count=0;
+	memzero(extra->layout_targets,sizeof(extra->layout_targets));
+}
+
+static int wm_gesture_open_chooser(
+	wm_state*state,uint32_t mode,uint32_t source,
+	const uint32_t*targets,size_t count
+){
+	wm_gesture_extra*extra=wm_gesture_extra_get(state,true);
+	if(!extra||!targets||!count||count>WM_LAYOUT_TARGET_MAX){errno=EINVAL;return -1;}
+	extra->layout_pending=mode;
+	extra->layout_source_id=source;
+	extra->layout_selected_id=0;
+	extra->layout_target_count=count;
+	memcpy(extra->layout_targets,targets,count*sizeof(targets[0]));
+	wm_navigation_publish(state,
+		mode==WM_LAYOUT_MODE_SPLIT?WM_NAV_ACTION_LAYOUT_SPLIT:
+		mode==WM_LAYOUT_MODE_FLOAT?WM_NAV_ACTION_LAYOUT_FLOAT:WM_NAV_ACTION_LAYOUT_QUICK,
+		source);
+	state->changes|=WM_CHANGE_LAUNCHER;
+	return 0;
+}
+
+static bool wm_gesture_chooser_target(
+	const wm_gesture_extra*extra,uint32_t source,uint32_t target
+){
+	if(!extra||!target||extra->layout_source_id!=source)return false;
+	for(size_t index=0;index<extra->layout_target_count;index++)
+		if(extra->layout_targets[index]==target)return true;
+	return false;
+}
+
+int wm_gesture_choose_layout(
+	wm_state*state,uint32_t mode,uint32_t source_id,uint32_t target_id
+){
+	wm_gesture_extra*extra;
+	if(!state||!source_id||!target_id){errno=EINVAL;return -1;}
+	extra=wm_gesture_extra_get(state,false);
+	if(!extra||extra->layout_pending!=mode||
+		!wm_gesture_chooser_target(extra,source_id,target_id)){
+		errno=ESTALE;return -1;
+	}
+	extra->layout_selected_id=target_id;
+	if(mode==WM_LAYOUT_MODE_QUICK){
+		if(gui_window_client_manager_activate(&state->manager,target_id,false,++state->cookie)<0)return -1;
+		wm_gesture_clear_chooser(extra);
+		wm_navigation_publish(state,WM_NAV_ACTION_LAYOUT_QUICK,source_id);
+		state->changes|=WM_CHANGE_WINDOWS;
+		return 1;
+	}
+	{
+		int applied=mode==WM_LAYOUT_MODE_SPLIT?
+			wm_gesture_split_windows(state):wm_gesture_float_window(state);
+		if(applied>0)wm_navigation_publish(state,WM_NAV_ACTION_LAYOUT,source_id);
+		return applied;
+	}
+}
+
 static int wm_gesture_back(
 	wm_state*state,const struct window_event*event,const wm_gesture_result*result
 );
@@ -184,8 +248,8 @@ int wm_gesture_update_exclusions(wm_state*state,uint32_t window_id){
 			if(rect->x<0||rect->y<0||!rect->width||!rect->height||
 				rect->width>UINT32_MAX||rect->height>UINT32_MAX||
 				window.x>INT64_MAX-rect->x||window.y>INT64_MAX-rect->y)continue;
-			left=window.x+rect->x;
-			top=window.y+rect->y;
+				left=window.x+(int64_t)window.border_width+rect->x;
+				top=window.y+(int64_t)window.border_width+rect->y;
 			if(left<-(int64_t)rect->width||top<-(int64_t)rect->height||
 				left>=(int64_t)state->output_width||top>=(int64_t)state->output_height)continue;
 			right=left+(int64_t)rect->width;
@@ -261,6 +325,8 @@ static int wm_gesture_dispatch(
 int wm_gesture_quick_switch(wm_state*state,bool next){
 	gui_window_manager_status status;
 	gui_window_manager_window current,candidate;
+	uint32_t targets[WM_LAYOUT_TARGET_MAX];
+	size_t target_count=0;
 	uint32_t current_index=0;
 	if(!state||gui_window_client_manager_status(&state->manager,&status)<0)return -1;
 	if(status.window_count<2||!status.focused_id)return 0;
@@ -279,12 +345,10 @@ int wm_gesture_quick_switch(wm_state*state,bool next){
 			&state->manager,0,index,0,0,&candidate)<0)continue;
 		if(candidate.id==status.focused_id||
 			!wm_gesture_window_eligible(state,&candidate,candidate.desktop_id))continue;
-		if(gui_window_client_manager_activate(
-			&state->manager,candidate.id,false,++state->cookie
-		)<0)return -1;
-		return 0;
+		if(target_count<WM_LAYOUT_TARGET_MAX)targets[target_count++]=candidate.id;
 	}
-	return 0;
+	if(!target_count)return 0;
+	return wm_gesture_open_chooser(state,WM_LAYOUT_MODE_QUICK,status.focused_id,targets,target_count);
 }
 
 static bool wm_gesture_window_eligible(
@@ -328,10 +392,10 @@ int wm_gesture_clear_layout(wm_state*state){
 	extra=wm_gesture_extra_get(state,false);
 	if(!extra)return 0;
 	if(extra->layout_pending){
-		extra->layout_pending=0;
-		extra->layout_pending_ids[0]=extra->layout_pending_ids[1]=0;
+		wm_gesture_clear_chooser(extra);
 		extra->split_ids[0]=extra->split_ids[1]=0;
 		extra->float_id=0;
+		wm_navigation_publish(state,WM_NAV_ACTION_NONE,0);
 		return 1;
 	}
 	split_ids[0]=extra->split_ids[0]; split_ids[1]=extra->split_ids[1];
@@ -357,10 +421,11 @@ int wm_gesture_clear_layout(wm_state*state){
 int wm_gesture_split_windows(wm_state*state){
 	wm_gesture_extra*extra;
 	gui_window_manager_status status;
-	gui_window_manager_window focused,candidate;
+	gui_window_manager_window focused,candidate={0};
 	wm_frame_geometry saved[2],target[2];
 	uint32_t ids[2],borders[2],half,height,bottom;
-	bool confirm;
+	uint32_t targets[WM_LAYOUT_TARGET_MAX];
+	size_t target_count=0;
 	if(!state){errno=EINVAL;return -1;}
 	extra=wm_gesture_extra_get(state,true);
 	if(!extra)return -1;
@@ -377,26 +442,41 @@ int wm_gesture_split_windows(wm_state*state){
 		focused.width<160U||focused.height<160U||
 		!(focused.capabilities&WINDOW_WINDOW_CAPABILITY_RESIZE)||
 		!(focused.capabilities&WINDOW_WINDOW_CAPABILITY_SPLIT))return 0;
-	uint32_t index;
-	for(index=focused.index+1U;index<status.window_count;index++){
+	if(extra->layout_pending==WM_LAYOUT_MODE_SPLIT){
+		if(extra->layout_source_id!=focused.id||
+			!wm_gesture_chooser_target(extra,focused.id,extra->layout_selected_id))return 0;
+		if(gui_window_client_manager_window(&state->manager,WINDOW_QUERY_BY_ID,0,
+			extra->layout_selected_id,status.generation,&candidate)<0)return errno==ENOENT?0:-1;
+		if(!wm_gesture_window_eligible(state,&candidate,focused.desktop_id)||
+			candidate.width<160U||candidate.height<160U||
+			!(candidate.capabilities&WINDOW_WINDOW_CAPABILITY_RESIZE)||
+			!(candidate.capabilities&WINDOW_WINDOW_CAPABILITY_SPLIT)){
+			errno=ESTALE;return -1;
+		}
+	}else for(uint32_t index=0;index<status.window_count;index++){
 		if(gui_window_client_manager_window(&state->manager,0,index,0,
 			status.generation,&candidate)<0){
 			if(errno==EAGAIN)return -1;
 			continue;
 		}
+		if(candidate.id==focused.id)continue;
 		if(wm_gesture_window_eligible(state,&candidate,focused.desktop_id)&&
 			candidate.width>=160U&&candidate.height>=160U&&
 			(candidate.capabilities&WINDOW_WINDOW_CAPABILITY_RESIZE)&&
-			(candidate.capabilities&WINDOW_WINDOW_CAPABILITY_SPLIT))break;
+			(candidate.capabilities&WINDOW_WINDOW_CAPABILITY_SPLIT)){
+			if(target_count<WM_LAYOUT_TARGET_MAX)targets[target_count++]=candidate.id;
+		}
 	}
-	if(index>=status.window_count)return 0;
+	if(extra->layout_pending!=WM_LAYOUT_MODE_SPLIT){
+		if(!target_count)return 0;
+		return wm_gesture_open_chooser(state,WM_LAYOUT_MODE_SPLIT,focused.id,targets,target_count);
+	}
+	if(!candidate.id)return 0;
 	bottom=state->nav_h+state->ime_h;
 	if(state->output_height<=state->status_h+bottom)return 0;
 	half=state->output_width/2U; height=state->output_height-state->status_h-bottom;
 	if(half<160U||height<160U)return 0;
 	ids[0]=focused.id; ids[1]=candidate.id;
-	confirm=extra->layout_pending==1U&&extra->layout_pending_ids[0]==ids[0]&&
-		extra->layout_pending_ids[1]==ids[1];
 	borders[0]=focused.border_width; borders[1]=candidate.border_width;
 	saved[0]=(wm_frame_geometry){focused.x,focused.y,focused.width,focused.height};
 	saved[1]=(wm_frame_geometry){candidate.x,candidate.y,candidate.width,candidate.height};
@@ -405,12 +485,7 @@ int wm_gesture_split_windows(wm_state*state){
 		state->output_width-half,height};
 	extra->split_saved[0]=saved[0]; extra->split_saved[1]=saved[1];
 	extra->split_border[0]=borders[0]; extra->split_border[1]=borders[1];
-	extra->layout_pending_ids[0]=ids[0]; extra->layout_pending_ids[1]=ids[1];
-	extra->layout_pending=confirm?0U:1U;
-	if(!confirm){
-		state->changes|=WM_CHANGE_WINDOWS;
-		return 0;
-	}
+	wm_gesture_clear_chooser(extra);
 	extra->split_ids[0]=ids[0]; extra->split_ids[1]=ids[1];
 	for(size_t index=0;index<2;index++){
 		if(gui_window_client_manager_set_border(&state->manager,ids[index],0,0,++state->cookie)<0||
@@ -428,10 +503,11 @@ int wm_gesture_split_windows(wm_state*state){
 int wm_gesture_float_window(wm_state*state){
 	wm_gesture_extra*extra;
 	gui_window_manager_status status;
-	gui_window_manager_window focused;
+	gui_window_manager_window focused,target_window={0};
 	wm_frame_geometry saved,target;
 	uint32_t bottom,width,height;
-	bool confirm;
+	uint32_t targets[WM_LAYOUT_TARGET_MAX];
+	size_t target_count=0;
 	if(!state){errno=EINVAL;return -1;}
 	extra=wm_gesture_extra_get(state,true);
 	if(!extra)return -1;
@@ -446,33 +522,50 @@ int wm_gesture_float_window(wm_state*state){
 		focused.width<160U||focused.height<160U||
 		!(focused.capabilities&WINDOW_WINDOW_CAPABILITY_RESIZE)||
 		!(focused.capabilities&WINDOW_WINDOW_CAPABILITY_FLOAT))return 0;
-	if(extra->float_id&&!extra->layout_pending){
-		uint32_t old_id=extra->float_id;
-		int restored=wm_gesture_clear_layout(state);
-		if(restored<0)return -1;
-		if(old_id==focused.id)return restored?restored:1;
+	if(extra->layout_pending!=WM_LAYOUT_MODE_FLOAT){
+		for(uint32_t index=0;index<status.window_count;index++){
+			if(gui_window_client_manager_window(&state->manager,0,index,0,
+				status.generation,&target_window)<0)continue;
+			if(!wm_gesture_window_eligible(state,&target_window,focused.desktop_id)||
+				target_window.width<160U||target_window.height<160U||
+				!(target_window.capabilities&WINDOW_WINDOW_CAPABILITY_RESIZE)||
+				!(target_window.capabilities&WINDOW_WINDOW_CAPABILITY_FLOAT))continue;
+			if(target_count<WM_LAYOUT_TARGET_MAX)targets[target_count++]=target_window.id;
+		}
+		if(!target_count)return 0;
+		return wm_gesture_open_chooser(state,WM_LAYOUT_MODE_FLOAT,focused.id,targets,target_count);
+	}
+	if(extra->layout_source_id!=focused.id){
+		errno=ESTALE;return -1;
+	}
+	if(!extra->layout_selected_id)return 0;
+	if(!wm_gesture_chooser_target(extra,focused.id,extra->layout_selected_id)){
+		errno=ESTALE;return -1;
+	}
+	if(gui_window_client_manager_window(&state->manager,WINDOW_QUERY_BY_ID,0,
+		extra->layout_selected_id,status.generation,&target_window)<0)
+		return errno==ENOENT?0:-1;
+	if(!wm_gesture_window_eligible(state,&target_window,focused.desktop_id)||
+		target_window.width<160U||target_window.height<160U||
+		!(target_window.capabilities&WINDOW_WINDOW_CAPABILITY_RESIZE)||
+		!(target_window.capabilities&WINDOW_WINDOW_CAPABILITY_FLOAT)){
+		errno=ESTALE;return -1;
 	}
 	bottom=state->nav_h+state->ime_h;
 	if(state->output_height<=state->status_h+bottom)return 0;
 	width=(uint32_t)(((uint64_t)state->output_width*3U)/4U);
 	height=(uint32_t)(((uint64_t)(state->output_height-state->status_h-bottom)*3U)/4U);
 	if(width<160U||height<160U)return 0;
-	saved=(wm_frame_geometry){focused.x,focused.y,focused.width,focused.height};
+	saved=(wm_frame_geometry){target_window.x,target_window.y,target_window.width,target_window.height};
 	target=(wm_frame_geometry){.x=(int64_t)(state->output_width-width)/2,
 		.y=(int64_t)state->status_h+(int64_t)(state->output_height-state->status_h-bottom-height)/2,
 		.width=width,.height=height};
 	extra->float_saved=saved;
-	extra->float_border=focused.border_width; extra->float_geometry=target;
-	confirm=extra->layout_pending==2U&&extra->layout_pending_ids[0]==focused.id;
-	extra->layout_pending_ids[0]=focused.id;
-	extra->layout_pending=confirm?0U:2U;
-	if(!confirm){
-		state->changes|=WM_CHANGE_WINDOWS;
-		return 0;
-	}
-	extra->float_id=focused.id;
-	if(gui_window_client_manager_set_border(&state->manager,focused.id,0,0,++state->cookie)<0||
-		wm_gesture_set_geometry(state,focused.id,&target)<0){
+	extra->float_border=target_window.border_width; extra->float_geometry=target;
+	wm_gesture_clear_chooser(extra);
+	extra->float_id=target_window.id;
+	if(gui_window_client_manager_set_border(&state->manager,target_window.id,0,0,++state->cookie)<0||
+		wm_gesture_set_geometry(state,target_window.id,&target)<0){
 		int saved_errno=errno;
 		(void)wm_gesture_clear_layout(state);
 		errno=saved_errno;

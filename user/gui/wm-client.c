@@ -321,6 +321,24 @@ int gui_wm_client_activity_status(
 	return 0;
 }
 
+int gui_wm_client_choose_layout(
+	const char*path,uint32_t mode,uint32_t source_id,uint32_t target_id
+){
+	ipcbus_writer writer;
+	if((mode!=WM_LAYOUT_MODE_SPLIT&&mode!=WM_LAYOUT_MODE_FLOAT&&
+		mode!=WM_LAYOUT_MODE_QUICK)||!source_id||!target_id){
+		errno=EINVAL;return -1;
+	}
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"schema");ipcbus_write_int(&writer,1);
+	ipcbus_write_key(&writer,"mode");ipcbus_write_int(&writer,mode);
+	ipcbus_write_key(&writer,"source");ipcbus_write_int(&writer,source_id);
+	ipcbus_write_key(&writer,"target");ipcbus_write_int(&writer,target_id);
+	ipcbus_write_map_end(&writer);
+	return wm_call(path,"ChooseLayout",&writer,NULL,WM_CLIENT_ACTION_TIMEOUT_MS);
+}
+
 int gui_wm_client_navigation_state(
 	const char*path,gui_wm_navigation_state*state
 ){
@@ -330,6 +348,7 @@ int gui_wm_client_navigation_state(
 	const char*mode_name;
 	size_t mode_length;
 	int bus;
+	ipcbus_view chooser;
 	if(!state){errno=EINVAL;return -1;}
 	*state=(gui_wm_navigation_state){0};
 	if((bus=gui_bus())<0)return -1;
@@ -345,6 +364,33 @@ int gui_wm_client_navigation_state(
 		!wm_flag(result.value,"handleVisible",&state->handle_visible)||
 		!wm_flag(result.value,"backHandler",&state->back_handler)){
 		wm_release(&result);errno=EPROTO;return -1;
+	}
+	chooser=ipcbus_view_get(result.value,"Chooser");
+	if(chooser.at){
+		int64_t value;
+		ipcbus_view targets;
+		if(!wm_number(chooser,"mode",0,UINT32_MAX,&value)){
+			wm_release(&result);errno=EPROTO;return -1;
+		}
+		state->layout_mode=(uint32_t)value;
+		if(!wm_number(chooser,"source",0,UINT32_MAX,&value)||value<0){
+			wm_release(&result);errno=EPROTO;return -1;
+		}
+		state->layout_source=(uint32_t)value;
+		if(!wm_number(chooser,"selected",0,UINT32_MAX,&value)||value<0){
+			wm_release(&result);errno=EPROTO;return -1;
+		}
+		state->layout_selected=(uint32_t)value;
+		targets=ipcbus_view_get(chooser,"targets");
+		if(ipcbus_view_type(targets)!=IPCBUS_TYPE_ARRAY||
+			ipcbus_view_count(targets)>sizeof(state->layout_targets)/sizeof(state->layout_targets[0])){
+			wm_release(&result);errno=EPROTO;return -1;
+		}
+		state->layout_target_count=ipcbus_view_count(targets);
+		for(size_t index=0;index<state->layout_target_count;index++)
+			if(!ipcbus_view_int(ipcbus_view_at(targets,index),&value)||value<0||value>UINT32_MAX){
+				wm_release(&result);errno=EPROTO;return -1;
+			}else state->layout_targets[index]=(uint32_t)value;
 	}
 	wm_release(&result);
 	state->schema=(uint32_t)schema;

@@ -523,8 +523,9 @@ int window_method_manager_window(window_request*request){
 		window_reply_uint(request,"revision",target->gesture_exclusion_revision);
 		window_reply_blob(request,"requestedRects",target->gesture_exclusions,
 			target->gesture_exclusion_count*sizeof(target->gesture_exclusions[0]));
-		window_reply_blob(request,"effectiveRects",target->gesture_exclusions,
-			target->gesture_exclusion_count*sizeof(target->gesture_exclusions[0]));
+			window_client_update_effective(target,&info);
+			window_reply_blob(request,"effectiveRects",target->gesture_exclusion_effective,
+				target->gesture_exclusion_effective_count*sizeof(target->gesture_exclusion_effective[0]));
 		ipcbus_write_map_end(&request->reply);
 		window_reply_key(request,"Navigation");
 		ipcbus_write_map_begin(&request->reply);

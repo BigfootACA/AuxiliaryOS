@@ -32,6 +32,7 @@
  *   Screenshot                 the same for the whole output as shown
  *   Icon {name, size}          {width, height, stride, pixels}
  *   Changed                    a channel: {changes}, WM_CHANGE_* bits
+ *   ChooseLayout {schema,mode,source,target}
  *
  * pixels is a read-only SHM value: BGRA8888 for snapshots, ARGB8888 for
  * icons, stride bytes a row. Every status is 0 or a negative errno.
@@ -66,6 +67,15 @@
 #define WM_CHANGE_PREFS    UINT32_C(0x00000008)
 #define WM_CHANGE_KIOSK    UINT32_C(0x00000010)
 #define WM_CHANGE_ALL      UINT32_C(0x0000001f)
+
+#define WM_LAYOUT_MODE_SPLIT 1U
+#define WM_LAYOUT_MODE_FLOAT 2U
+#define WM_LAYOUT_MODE_QUICK 3U
+
+#define WM_NAV_ACTION_LAYOUT_SPLIT 4U
+#define WM_NAV_ACTION_LAYOUT_FLOAT 5U
+#define WM_NAV_ACTION_LAYOUT_QUICK 6U
+#define WM_NAV_ACTION_LAYOUT 7U
 
 #define WM_SNAPSHOT_VERSION 1U
 

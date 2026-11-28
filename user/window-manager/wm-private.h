@@ -72,7 +72,8 @@ enum wm_frame_request{
 #define WM_NAV_ACTION_HOME 1U
 #define WM_NAV_ACTION_TASKS 2U
 #define WM_NAV_ACTION_REVEAL 3U
-#define WM_NAV_ACTION_LAYOUT 4U
+#define WM_LAYOUT_MODE_QUICK 3U
+#define WM_LAYOUT_TARGET_MAX 8U
 
 typedef struct wm_frame wm_frame;
 typedef struct wm_state wm_state;
@@ -136,6 +137,10 @@ typedef struct wm_gesture_extra{
 	wm_frame_geometry float_geometry;
 	uint32_t layout_pending;
 	uint32_t layout_pending_ids[2];
+	uint32_t layout_source_id;
+	uint32_t layout_selected_id;
+	uint32_t layout_targets[WM_LAYOUT_TARGET_MAX];
+	size_t layout_target_count;
 	bool back_waiting;
 	uint64_t back_wait_gesture;
 	uint64_t back_wait_revision;
@@ -493,8 +498,14 @@ extern int wm_gesture_apply_config(wm_state*state);
 extern int wm_gesture_apply_regions(wm_state*state);
 extern int wm_gesture_update_exclusions(wm_state*state,uint32_t window_id);
 extern int wm_gesture_quick_switch(wm_state*state,bool next);
+extern int wm_gesture_choose_layout(
+	wm_state*state,uint32_t mode,uint32_t source_id,uint32_t target_id
+);
 extern int wm_gesture_split_windows(wm_state*state);
 extern int wm_gesture_float_window(wm_state*state);
+extern int wm_gesture_choose_layout(
+	wm_state*state,uint32_t mode,uint32_t source_id,uint32_t target_id
+);
 extern int wm_gesture_clear_layout(wm_state*state);
 extern int wm_manager_move(wm_state*state,uint32_t id,int64_t x,int64_t y);
 extern int wm_manager_resize(

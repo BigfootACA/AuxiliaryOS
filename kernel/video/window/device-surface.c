@@ -166,6 +166,54 @@ static uint64_t window_request_cookie(window_request*request){
 	return cookie;
 }
 
+/* Keep requested rectangles in client coordinates, but expose the part that
+ * can actually reach the input surface after borders and output clipping. */
+void window_client_update_effective(
+	window_client*client,const window_info*info
+){
+	display_mode mode;
+	int64_t output_width,output_height,origin_x,origin_y;
+	int64_t visible_left,visible_top,visible_right,visible_bottom;
+	if(!client||!info)return;
+	client->gesture_exclusion_effective_count=0;
+	if(display_mode_current(client->device->display,NULL,&mode)!=0||
+		mode.width>(size_t)INT64_MAX||mode.height>(size_t)INT64_MAX){
+		output_width=(int64_t)info->config.width;
+		output_height=(int64_t)info->config.height;
+	}else{
+		output_width=(int64_t)mode.width;
+		output_height=(int64_t)mode.height;
+	}
+	origin_x=info->config.x+(int64_t)info->config.border_width;
+	origin_y=info->config.y+(int64_t)info->config.border_width;
+	visible_left=origin_x<0?-origin_x:0;
+	visible_top=origin_y<0?-origin_y:0;
+	visible_right=output_width-origin_x;
+	visible_bottom=output_height-origin_y;
+	if(visible_right>(int64_t)info->config.width)visible_right=info->config.width;
+	if(visible_bottom>(int64_t)info->config.height)visible_bottom=info->config.height;
+	if(visible_left<0)visible_left=0;
+	if(visible_top<0)visible_top=0;
+	if(visible_right<visible_left)visible_right=visible_left;
+	if(visible_bottom<visible_top)visible_bottom=visible_top;
+	for(size_t index=0;index<client->gesture_exclusion_count;index++){
+		const window_gesture_exclusion*requested=&client->gesture_exclusions[index];
+		int64_t left=requested->x,top=requested->y;
+		int64_t right=left+(int64_t)requested->width;
+		int64_t bottom=top+(int64_t)requested->height;
+		if(left<visible_left)left=visible_left;
+		if(top<visible_top)top=visible_top;
+		if(right>visible_right)right=visible_right;
+		if(bottom>visible_bottom)bottom=visible_bottom;
+		if(right<=left||bottom<=top)continue;
+		client->gesture_exclusion_effective[client->gesture_exclusion_effective_count++]=
+			(window_gesture_exclusion){
+				.x=(int32_t)left,.y=(int32_t)top,
+				.width=(uint32_t)(right-left),.height=(uint32_t)(bottom-top),
+			};
+	}
+}
+
 /* The window's buffer as an answer: shared with the client to draw into. */
 static int window_reply_buffer(window_request*request,const window_staging*staging){
 	window_reply_uint(request,"stride",staging->stride);
@@ -362,8 +410,9 @@ int window_method_info(window_request*request){
 	window_reply_uint(request,"revision",client->gesture_exclusion_revision);
 	window_reply_blob(request,"requestedRects",client->gesture_exclusions,
 		client->gesture_exclusion_count*sizeof(client->gesture_exclusions[0]));
-	window_reply_blob(request,"effectiveRects",client->gesture_exclusions,
-		client->gesture_exclusion_count*sizeof(client->gesture_exclusions[0]));
+	window_client_update_effective(client,&info);
+	window_reply_blob(request,"effectiveRects",client->gesture_exclusion_effective,
+		client->gesture_exclusion_effective_count*sizeof(client->gesture_exclusion_effective[0]));
 	ipcbus_write_map_end(&request->reply);
 	window_reply_uint(request,"frame",info.frame);
 	window_reply_bool(request,"visible",info.config.visible);
@@ -450,6 +499,7 @@ int window_method_resize(window_request*request){
 		(r=window_arg_require(window_arg_u32(request,"height",&height))))return r;
 	if((r=window_client_resize(client,width,height,window_request_cookie(request)))!=0)return r;
 	client->gesture_exclusion_count=0;
+	client->gesture_exclusion_effective_count=0;
 	client->gesture_exclusion_revision++;
 	if(!client->gesture_exclusion_revision)client->gesture_exclusion_revision++;
 	window_device_manager_notify(client,WINDOW_EVENT_MANAGER_CHANGED);
@@ -627,6 +677,7 @@ int window_method_set_gesture_exclusion(window_request*request){
 	memset(client->gesture_exclusions,0,sizeof(client->gesture_exclusions));
 	if(length)memcpy(client->gesture_exclusions,blob,length);
 	client->gesture_exclusion_count=count;
+	window_client_update_effective(client,&info);
 	client->gesture_exclusion_revision++;
 	if(!client->gesture_exclusion_revision)client->gesture_exclusion_revision++;
 	window_reply_key(request,"GestureExclusion");
@@ -636,8 +687,8 @@ int window_method_set_gesture_exclusion(window_request*request){
 	window_reply_uint(request,"revision",client->gesture_exclusion_revision);
 	window_reply_blob(request,"requestedRects",client->gesture_exclusions,
 		client->gesture_exclusion_count*sizeof(client->gesture_exclusions[0]));
-	window_reply_blob(request,"effectiveRects",client->gesture_exclusions,
-		client->gesture_exclusion_count*sizeof(client->gesture_exclusions[0]));
+	window_reply_blob(request,"effectiveRects",client->gesture_exclusion_effective,
+		client->gesture_exclusion_effective_count*sizeof(client->gesture_exclusion_effective[0]));
 	ipcbus_write_map_end(&request->reply);
 	window_device_manager_notify(client,WINDOW_EVENT_MANAGER_CHANGED);
 	return 0;

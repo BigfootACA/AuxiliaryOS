@@ -165,6 +165,8 @@ struct window_client{
 	char application[WINDOW_APPLICATION_ID_MAX];
 	window_gesture_exclusion gesture_exclusions[WINDOW_GESTURE_EXCLUSION_MAX];
 	size_t gesture_exclusion_count;
+	window_gesture_exclusion gesture_exclusion_effective[WINDOW_GESTURE_EXCLUSION_MAX];
+	size_t gesture_exclusion_effective_count;
 	uint64_t gesture_exclusion_revision;
 	uint64_t gesture_exclusion_epoch;
 	uint64_t navigation_revision;
@@ -192,6 +194,10 @@ struct window_client{
 	bool closing;
 	bool closed;
 };
+
+extern void window_client_update_effective(
+	window_client*client,const window_info*info
+);
 
 /*
  * One call on an output: its arguments, the client they name, and the

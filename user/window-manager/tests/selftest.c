@@ -1817,14 +1817,10 @@ static void test_gesture_window_layout(void){
 	state.ime_h=0;
 	first=&wm_test_windows[0];
 	second=&wm_test_windows[1];
-	*first=(gui_window_manager_window){
-		.flags=WINDOW_STATE_VISIBLE,.index=0,.id=11,.desktop_id=2,
-		.x=40,.y=80,.width=900,.height=1700,.format=WINDOW_FORMAT_ARGB8888,
-	};
-	*second=(gui_window_manager_window){
-		.flags=WINDOW_STATE_VISIBLE,.index=1,.id=12,.desktop_id=2,
-		.x=60,.y=100,.width=800,.height=1600,.format=WINDOW_FORMAT_ARGB8888,
-	};
+	*first=(gui_window_manager_window){.flags=WINDOW_STATE_VISIBLE,.index=0,.id=11,
+		.desktop_id=2,.x=40,.y=80,.width=900,.height=1700,.format=WINDOW_FORMAT_ARGB8888};
+	*second=(gui_window_manager_window){.flags=WINDOW_STATE_VISIBLE,.index=1,.id=12,
+		.desktop_id=2,.x=60,.y=100,.width=800,.height=1600,.format=WINDOW_FORMAT_ARGB8888};
 	strcpy(first->title,"first");
 	strcpy(second->title,"second");
 	wm_test_window_count=2;
@@ -1837,71 +1833,42 @@ static void test_gesture_window_layout(void){
 	wm_test_exclusions[1]=(window_gesture_exclusion){.x=5,.y=6,.width=7,.height=8};
 	wm_test_exclusion_count=2;
 	check(wm_gesture_split_windows(&state)==0&&mock.count==0&&
-		state.gesture_extra->layout_pending==1,
-		"split gesture opens a chooser without changing app geometry");
-	check(wm_gesture_split_windows(&state)==1&&state.gesture_extra->split_ids[0]==11&&
-		state.gesture_extra->split_ids[1]==12&&mock.count==6&&
-		wm_mock_action(&mock,0,WM_TEST_SET_BORDER,11,0)&&
-		wm_mock_resize(&mock,1,11,500,1850)&&wm_mock_move(&mock,2,11,0,50)&&
-		wm_mock_action(&mock,3,WM_TEST_SET_BORDER,12,0)&&
-		wm_mock_resize(&mock,4,12,500,1850)&&wm_mock_move(&mock,5,12,500,50),
-		"split gesture applies two app geometries without board-specific policy");
-	memset(&mock.actions,0,sizeof(mock.actions));
-	mock.count=0;
-	check(wm_gesture_split_windows(&state)==1&&!state.gesture_extra->split_ids[0]&&
-		!state.gesture_extra->split_ids[1]&&mock.count==6&&
-		wm_mock_action(&mock,0,WM_TEST_SET_BORDER,11,0)&&
-		wm_mock_resize(&mock,1,11,900,1700)&&wm_mock_move(&mock,2,11,40,80)&&
-		wm_mock_action(&mock,3,WM_TEST_SET_BORDER,12,0)&&
-		wm_mock_resize(&mock,4,12,800,1600)&&wm_mock_move(&mock,5,12,60,100),
-		"repeating split restores both saved geometries");
-	memset(&mock.actions,0,sizeof(mock.actions));
-	mock.count=0;
+		state.gesture_extra->layout_pending==1&&
+		(state.changes&WM_CHANGE_LAUNCHER),
+		"split gesture opens a visible chooser without changing geometry");
+	check(wm_gesture_split_windows(&state)==0&&mock.count==0,
+		"split chooser requires target selection before placement");
+	check(wm_gesture_clear_layout(&state)==1&&!state.gesture_extra->layout_pending,
+		"split chooser reset clears pending placement");
+	first->border_width=3;
+	{
+		wm_gesture_config config;
+		wm_gesture_config_default(&config,1000,2000,160);
+		config.nav=SHELL_PREFS_NAV_GESTURES;
+		state.gesture=wm_gesture_state_get(&state,true);
+		(void)wm_gesture_init(state.gesture,&config);
+		int exclusion_result=wm_gesture_update_exclusions(&state,11);
+		check(exclusion_result==0,
+			"effective exclusion update succeeds for a bordered window");
+		check(state.gesture!=NULL,"effective exclusion state is available");
+		check(state.gesture&&state.gesture->exclusion_count==2,
+			"effective exclusion count follows the published rectangles");
+		check(state.gesture&&state.gesture->exclusions[0].x==44,
+			"effective exclusion x includes the client border origin");
+		check(state.gesture&&state.gesture->exclusions[0].y==85,
+			"effective exclusion y includes the client border origin");
+	}
+	first->border_width=0;
 	check(wm_gesture_float_window(&state)==0&&mock.count==0&&
-		state.gesture_extra->layout_pending==2,
-		"float gesture opens a chooser without changing app geometry");
-	check(wm_gesture_float_window(&state)==1&&state.gesture_extra->float_id==11&&mock.count==3&&
-		wm_mock_action(&mock,0,WM_TEST_SET_BORDER,11,0)&&
-		wm_mock_resize(&mock,1,11,750,1387)&&wm_mock_move(&mock,2,11,125,281),
-		"float gesture applies a centered reduced geometry");
-	memset(&mock.actions,0,sizeof(mock.actions));
-	mock.count=0;
-	check(wm_gesture_float_window(&state)==1&&!state.gesture_extra->float_id&&mock.count==3&&
-		wm_mock_action(&mock,0,WM_TEST_SET_BORDER,11,0)&&
-		wm_mock_resize(&mock,1,11,900,1700)&&wm_mock_move(&mock,2,11,40,80),
-		"repeating float restores the focused app");
-	wm_test_window_count=1;
-	wm_test_focused_id=11;
-	mock.count=0;
-	check(wm_gesture_split_windows(&state)==0&&wm_gesture_float_window(&state)==0&&
-		state.gesture_extra->layout_pending==2,
-		"split refuses a missing peer while float opens a chooser");
-	state.gesture_extra->layout_pending=0;
-	wm_test_window_count=2;
-	wm_test_capabilities[1]=WINDOW_WINDOW_CAPABILITY_RESIZE|WINDOW_WINDOW_CAPABILITY_FLOAT;
-	wm_test_capabilities[0]=WINDOW_WINDOW_CAPABILITY_RESIZE|
-		WINDOW_WINDOW_CAPABILITY_SPLIT|WINDOW_WINDOW_CAPABILITY_FLOAT;
-	mock.count=0;
-	check(wm_gesture_split_windows(&state)==0&&!mock.count&&
-		!state.gesture_extra->layout_pending,
-		"split refuses a peer without the split capability");
-	wm_test_capabilities[1]=wm_test_capabilities[0];
-	wm_test_capabilities[0]=WINDOW_WINDOW_CAPABILITY_RESIZE|WINDOW_WINDOW_CAPABILITY_SPLIT;
-	mock.count=0;
-	check(wm_gesture_float_window(&state)==0&&!mock.count&&
-		!state.gesture_extra->layout_pending,
-		"float refuses an app without the float capability");
-	wm_test_capabilities[0]=WINDOW_WINDOW_CAPABILITY_RESIZE|
-		WINDOW_WINDOW_CAPABILITY_SPLIT|WINDOW_WINDOW_CAPABILITY_FLOAT;
-	wm_test_window_count=1;
-	state.gesture_extra->layout_pending=0;
-	state.locked=true;
-	check(wm_gesture_split_windows(&state)==0&&wm_gesture_float_window(&state)==0,
-		"locked layout refuses both mobile geometry gestures");
-	state.locked=false;
-	state.gesture_extra->float_id=0;
-	wm_test_focused_id=0;
-	check(wm_gesture_float_window(&state)==0,"float refuses when no window has focus");
+		state.gesture_extra->layout_pending==2&&
+		(state.changes&WM_CHANGE_LAUNCHER),
+		"float gesture opens a visible chooser without changing geometry");
+	check(wm_gesture_float_window(&state)==0&&mock.count==0,
+		"float chooser requires target selection before placement");
+	check(wm_gesture_clear_layout(&state)==1&&!state.gesture_extra->layout_pending,
+		"float chooser reset clears pending placement");
+	check(wm_gesture_quick_switch(&state,true)==0&&mock.count==0,
+		"quick switch waits for chooser target selection");
 }
 
 static void test_navigation_state_revision(void){

@@ -3165,6 +3165,21 @@ static int32_t wm_on_send_key(int bus,ipcbus_call*call,const ipcbus_message*mess
 	return 0;
 }
 
+static int32_t wm_on_choose_layout(
+	int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata
+){
+	wm_state*state=userdata;
+	uint32_t schema,mode,source,target;
+	(void)bus;
+	if(wm_bus_number(message,"schema",UINT32_MAX,&schema)<0||schema!=1||
+		wm_bus_number(message,"mode",UINT32_MAX,&mode)<0||
+		wm_bus_number(message,"source",UINT32_MAX,&source)<0||
+		wm_bus_number(message,"target",UINT32_MAX,&target)<0)
+		return wm_bus_error(call,errno?:EINVAL);
+	if(wm_gesture_choose_layout(state,mode,source,target)<0)return wm_bus_error(call,errno);
+	return 0;
+}
+
 static void wm_bus_activity(ipcbus_writer*writer,const wm_state*state){
 	ipcbus_writer_init(writer,NULL,0);
 	ipcbus_write_map_begin(writer);
@@ -3185,6 +3200,17 @@ static void wm_bus_navigation(ipcbus_writer*writer,const wm_state*state){
 	wm_bus_bool(writer,"immersive",state->navigation_immersive);
 	wm_bus_bool(writer,"handleVisible",state->navigation_handle_visible);
 	wm_bus_bool(writer,"backHandler",state->navigation_back_handler);
+	ipcbus_write_key(writer,"Chooser");
+	ipcbus_write_map_begin(writer);
+	wm_bus_int(writer,"mode",state->gesture_extra?state->gesture_extra->layout_pending:0);
+	wm_bus_int(writer,"source",state->gesture_extra?state->gesture_extra->layout_source_id:0);
+	wm_bus_int(writer,"selected",state->gesture_extra?state->gesture_extra->layout_selected_id:0);
+	ipcbus_write_key(writer,"targets");
+	ipcbus_write_array_begin(writer);
+	if(state->gesture_extra)for(size_t index=0;index<state->gesture_extra->layout_target_count;index++)
+		ipcbus_write_int(writer,state->gesture_extra->layout_targets[index]);
+	ipcbus_write_array_end(writer);
+	ipcbus_write_map_end(writer);
 	ipcbus_write_map_end(writer);
 }
 
@@ -3306,6 +3332,7 @@ static int wm_bus_open(wm_state*state){
 		{"ImeStatus",wm_on_ime_status},
 		{"InjectKey",wm_on_inject_key},
 		{"SendKey",wm_on_send_key},
+		{"ChooseLayout",wm_on_choose_layout},
 		{"Snapshot",wm_on_snapshot},
 		{"Screenshot",wm_on_screenshot},
 		{"Icon",wm_on_icon},

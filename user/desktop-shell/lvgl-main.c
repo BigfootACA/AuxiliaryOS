@@ -358,6 +358,8 @@ typedef struct shell_state{
 	bool navigation_state_valid;
 	bool navigation_immersive;
 	bool navigation_handle_visible;
+	uint32_t layout_chooser_mode;
+	uint32_t layout_chooser_source;
 	bool gesture_chrome_revealed;
 	uint64_t gesture_chrome_revealed_until_ms;
 	/* The subscription to the manager's change notices, and the shell_wm_watch bits they set. */
@@ -1911,6 +1913,8 @@ static void shell_poll_launcher_requests(shell_state*state,uint64_t now){
 	if(gui_wm_client_navigation_state(state->wm_path,&navigation)<0)return;
 	state->navigation_immersive=navigation.immersive;
 	state->navigation_handle_visible=navigation.handle_visible;
+	state->layout_chooser_mode=navigation.layout_mode;
+	state->layout_chooser_source=navigation.layout_source;
 	if(!state->navigation_state_valid){
 		state->navigation_epoch_seen=navigation.epoch;
 		state->navigation_revision_seen=navigation.revision;
@@ -1942,6 +1946,12 @@ static void shell_poll_launcher_requests(shell_state*state,uint64_t now){
 			(void)shell_present_blit(state->window);
 		}
 	break;
+		case WM_NAV_ACTION_LAYOUT_SPLIT:
+		case WM_NAV_ACTION_LAYOUT_FLOAT:
+		case WM_NAV_ACTION_LAYOUT_QUICK:
+		case WM_NAV_ACTION_LAYOUT:
+			if(state->ui_mode==SHELL_MODE_MOBILE)shell_nav_tasks(NULL);
+		break;
 	default:break;
 	}
 	if(state->mobile_view==SHELL_MOBILE_APP)
@@ -2946,6 +2956,13 @@ static void shell_activate_task(lv_event_t*event){
 	uint32_t id=(uint32_t)(uintptr_t)lv_event_get_user_data(event);
 	lv_obj_t*target=lv_event_get_current_target(event);
 	const char*title=shell_task_card_title(target);
+	if(shell_main.layout_chooser_mode){
+		if(gui_wm_client_choose_layout(
+			shell_main.wm_path,shell_main.layout_chooser_mode,
+			shell_main.layout_chooser_source,id
+		)<0)fprintf(stderr,"desktop-shell: choose layout target %u: %s\n",id,strerror(errno));
+		return;
+	}
 	if(shell_activate_task_id(id,title)<0)
 		fprintf(stderr,"desktop-shell: activate window %u: %s\n",id,strerror(errno));
 }
@@ -4845,6 +4862,20 @@ static void shell_build_mobile_tasks(shell_state*state){
 	lv_obj_set_style_bg_opa(grid,LV_OPA_TRANSP,0);
 	lv_obj_set_style_border_width(grid,0,0);
 	lv_obj_set_style_pad_all(grid,edge,0);
+	if(state->layout_chooser_mode){
+		lv_obj_t*chooser=lv_label_create(state->mobile_workspace);
+		lv_label_set_text(chooser,
+			state->layout_chooser_mode==WM_LAYOUT_MODE_FLOAT?
+				_("Choose an app to float"):
+			state->layout_chooser_mode==WM_LAYOUT_MODE_QUICK?
+				_("Choose an app to switch to"):
+				_("Choose an app for split screen"));
+		lv_obj_align(chooser,LV_ALIGN_TOP_MID,0,(int32_t)shell_prefs_scale(8,dpi));
+		lv_obj_set_style_text_color(chooser,state->theme.foreground,0);
+		lv_obj_set_style_text_font(chooser,aux_lv_font_normal(),0);
+		lv_obj_move_foreground(chooser);
+		lv_obj_set_style_pad_top(grid,(int32_t)shell_prefs_scale(42,dpi),0);
+	}
 	lv_obj_set_flex_flow(grid,LV_FLEX_FLOW_ROW);
 	lv_obj_set_flex_align(grid,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
 	lv_obj_set_style_pad_column(grid,(int32_t)shell_prefs_scale(24,dpi),0);

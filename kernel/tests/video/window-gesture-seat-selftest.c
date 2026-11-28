@@ -27,6 +27,8 @@ typedef struct window_gesture_state{
 	unsigned end;
 	unsigned reset;
 	uint64_t stream;
+	window_seat_event last_touch;
+	bool have_last_touch;
 	window_device*windowdev;
 }window_gesture_state;
 
@@ -65,6 +67,8 @@ static void window_gesture_reset(window_gesture_state*state){
 	state->end=0;
 	state->reset=0;
 	state->stream=0;
+	state->have_last_touch=false;
+	memzero(&state->last_touch,sizeof(state->last_touch));
 	if(state->windowdev){
 		window_client*client=state->windowdev->clients;
 		for(;client;client=client->next)
@@ -79,6 +83,10 @@ static void window_gesture_event(
 	(void)seat;
 	if(!state||!event)return;
 	state->count++;
+	if(event->type==WINDOW_SEAT_EVENT_TOUCH_DOWN&&event->gesture_target){
+		state->last_touch=*event;
+		state->have_last_touch=true;
+	}
 	if(state->windowdev)window_device_seat_event(seat,event,state->windowdev);
 	switch(event->type){
 	case WINDOW_SEAT_EVENT_TOUCH_DOWN:state->down++;break;
@@ -241,6 +249,30 @@ static int __attribute__((noinline)) window_gesture_selftest(void){
 		"pass delivers one ordered DOWN and UP to the target app"
 	);
 
+	/* Dropping a target event after delivery must terminate that app stream. */
+	window_gesture_reset(&state);
+	(void)window_seat_set_gesture_regions(seat,&region,1,false,&owner_a);
+	(void)window_gesture_contact(seat,&touch,0,16,20,200);
+	uint64_t overflow_stream=state.stream;
+	window_gesture_check(
+		!window_seat_resolve_gesture(seat,overflow_stream,false,&owner_a)&&
+			state.down==1&&state.have_last_touch,
+		"overflow case delivers its initial DOWN before the drop"
+	);
+	{
+		window_seat_event dropped=state.last_touch;
+		dropped.type=WINDOW_SEAT_EVENT_TOUCH_MOTION;
+		window_gesture_check(
+			!window_seat_gesture_target_overflow(seat,&dropped)&&state.cancel==1&&
+			!(seat->sources[0].gesture_replay_slots&BIT(0))&&
+			!(seat->sources[0].gesture_quarantine_slots&BIT(0)),
+			"target overflow emits a terminal cancel and clears replay quarantine"
+		);
+	}
+	(void)window_gesture_contact(seat,&touch,0,-1,60,200);
+	window_gesture_check(state.cancel==1&&state.up==0,
+		"a post-overflow UP cannot extend the cancelled stream");
+
 	/* The deadline path must replay once and terminate the manager stream before
 	 * later motion or UP can be interpreted as a second system gesture. */
 	window_gesture_reset(&state);
@@ -402,6 +434,11 @@ static int __attribute__((noinline)) window_gesture_selftest(void){
 	window_gesture_check(!r&&state.begin==1,"reset case starts a candidate");
 	r=window_gesture_route(seat,&touch,EV_SYN,SYN_DROPPED,0);
 	window_gesture_check(!r&&state.reset==1&&state.up==0,"SYN_DROPPED resets without replay");
+	window_gesture_check(
+		!seat->sources[0].gesture_replay_slots&&
+		!seat->sources[0].gesture_quarantine_slots,
+		"input reset clears replay and quarantine state"
+	);
 
 	window_gesture_check(
 		window_seat_set_gesture_regions(seat,NULL,WINDOW_SEAT_GESTURE_MAX_REGIONS+1U,false,&owner_b)==EINVAL,
