@@ -11,6 +11,7 @@ static bool check(bool good,const char*name){
 
 static int path_selftest(void){
 	const char*path="/system/test-path-lease";
+	const char*partial_path="/system/test-path-lease-partial";
 	task*caller=task_current();
 	uint8_t original=caller->aux_role;
 	char original_unit[64];
@@ -18,15 +19,20 @@ static int path_selftest(void){
 	uint64_t generation=0;
 	uint64_t bound_generation=0;
 	uint64_t other_generation=0;
+	uint64_t partial_generation=0;
+	uint64_t partial_release_generation=0;
 	int error=0;
 	ipcbus_conn*manager=ipcbus_conn_new(0,true,&error);
 	ipcbus_conn*owner=ipcbus_conn_new(0,true,&error);
 	ipcbus_conn*lease=ipcbus_conn_new(0,true,&error);
 	ipcbus_conn*sibling=ipcbus_conn_new(0,true,&error);
 	ipcbus_conn*revoked=ipcbus_conn_new(0,true,&error);
+	ipcbus_conn*partial_owner=ipcbus_conn_new(0,true,&error);
+	ipcbus_conn*partial_lease=ipcbus_conn_new(0,true,&error);
 	strlcpy(original_unit,caller->aux_role_unit,sizeof(original_unit));
 	passed=failed=0;
-	if(!check(manager&&owner&&lease&&sibling&&revoked,"create reservation test connections"))goto out;
+	if(!check(manager&&owner&&lease&&sibling&&revoked&&partial_owner&&partial_lease,
+		"create reservation test connections"))goto out;
 	caller->aux_role=AUX_ROLE_MANAGER;
 	if(!check(!ipcbus_path_reserve(manager,path,"path-test",&generation),"reserve a namespace node"))goto out;
 	check(ipcbus_path_bind(manager,owner,path,lease->id,generation+1)==ESTALE,"reject a stale binding generation");
@@ -85,12 +91,37 @@ static int path_selftest(void){
 	check(!ipcbus_path_release(manager,path,"path-test",generation),"unit removal releases its reservation");
 	check(!ipcbus_path_reserve(manager,path,"path-test",&generation),"reserve again with a new generation");
 	check(!ipcbus_path_bind(manager,sibling,path,manager->id,generation),"bind another publication connection");
+	check(!ipcbus_path_reserve(manager,partial_path,"path-test",&partial_generation),
+		"reserve a path for teardown fault injection");
+	check(!ipcbus_path_bind(manager,partial_owner,partial_path,partial_lease->id,partial_generation),
+		"bind the teardown fault-injection path");
+	ipcbus_entry*partial_entry=NULL;
+	if(!ipcbus_entry_get(IPCBUS_KIND_PATH,partial_path,"",false,&partial_entry)){
+		spinlock_lock(&ipcbus_ns_lock);
+		ipcbus_conn*saved_partial_lease=partial_entry->security->lease;
+		list_queue_remove(&saved_partial_lease->leases,&partial_entry->security->lease_node);
+		partial_entry->security->lease=NULL;
+		spinlock_unlock(&ipcbus_ns_lock);
+		ipcbus_conn_shutdown(partial_owner);
+		spinlock_lock(&ipcbus_ns_lock);
+		partial_release_generation=partial_entry->security->generation;
+		spinlock_unlock(&ipcbus_ns_lock);
+		check(partial_owner->closed&&!partial_owner->lease_bus&&
+			list_queue_empty(&partial_lease->leases),
+			"closing an owner with a missing lease fails closed");
+		check(ipcbus_path_claim(sibling,partial_path)==EACCES,
+			"an incomplete teardown binding remains denied");
+		ipcbus_conn_put(saved_partial_lease);
+		ipcbus_entry_put(partial_entry);
+	}else check(false,"find teardown fault-injection path");
+	check(!ipcbus_path_release(manager,partial_path,"path-test",partial_release_generation),
+		"release the teardown fault-injection path");
 	ipcbus_conn_shutdown(manager);
 	check(sibling->closed,"closing the reserving manager revokes its delegation");
 out:
 	caller->aux_role=original;
 	strlcpy(caller->aux_role_unit,original_unit,sizeof(caller->aux_role_unit));
-	ipcbus_conn*connections[]={manager,owner,lease,sibling,revoked};
+	ipcbus_conn*connections[]={manager,owner,lease,sibling,revoked,partial_owner,partial_lease};
 	for(size_t index=0;index<ARRAY_SIZE(connections);index++)if(connections[index]){
 		ipcbus_conn_shutdown(connections[index]);
 		ipcbus_conn_put(connections[index]);

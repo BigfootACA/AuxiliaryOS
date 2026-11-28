@@ -149,7 +149,7 @@ int ipcbus_path_bind(ipcbus_conn*manager,ipcbus_conn*recipient,const char*path,u
 	if(!security)result=ENOENT;
 	else if(security->manager!=manager)result=EPERM;
 	else if(security->generation!=generation)result=ESTALE;
-	else if((security->owner&&!security->lease)||(!security->owner&&security->lease))
+	else if((security->owner||security->lease)&&!ipcbus_path_is_bound(security))
 		result=ECONNRESET;
 	else if(__atomic_load_n(&recipient->closed,__ATOMIC_ACQUIRE))result=ECONNRESET;
 	else if(!(lease=find_connection(lease_bus)))result=ECONNRESET;
@@ -172,11 +172,17 @@ int ipcbus_path_bind(ipcbus_conn*manager,ipcbus_conn*recipient,const char*path,u
 }
 
 static void detach_owner(ipcbus_path_security*security,ipcbus_conn**owner,ipcbus_conn**lease){
+	bool bound=ipcbus_path_is_bound(security);
 	*owner=security->owner;
 	*lease=security->lease;
-	if(*owner){
+	if(bound){
 		list_queue_remove(&(*owner)->anchors,&security->owner_node);
 		list_queue_remove(&(*lease)->leases,&security->lease_node);
+	}else{
+		if(*owner)list_queue_remove(&(*owner)->anchors,&security->owner_node);
+		if(*lease)list_queue_remove(&(*lease)->leases,&security->lease_node);
+	}
+	if(*owner){
 		if(!(*owner)->anchors.head)__atomic_store_n(&(*owner)->lease_bus,0,__ATOMIC_RELEASE);
 	}
 	security->owner=NULL;
@@ -290,7 +296,7 @@ void ipcbus_path_disconnect(ipcbus_conn*connection){
 			ipcbus_path_security*security=revoke?
 				container_of(node,ipcbus_path_security,lease_node):
 				container_of(node,ipcbus_path_security,owner_node);
-			close_owner=revoke&&security->lease==connection;
+			close_owner=revoke&&ipcbus_path_is_bound(security)&&security->lease==connection;
 			detach_owner(security,&owner,&lease);
 		}
 		spinlock_unlock(&ipcbus_ns_lock);
