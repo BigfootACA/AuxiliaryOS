@@ -9,7 +9,7 @@ target-user-desktop-session += $(O)/user/desktop-session/main.c.o
 target-user-desktop-session += $(target-user-desktop-session-core)
 target-user-desktop-session += $(O)/user/libgui.so
 
-$(O)/user/desktop-session.elf: $(target-user-desktop-session) $(O)/user/libgui.so
+$(O)/user/desktop-session.elf: $(target-user-desktop-session) $(O)/user/libgui.so $(O)/user/libconf.so
 
 target-user-desktop-session-selftest += $(O)/user/desktop-session/tests/selftest.c.o
 target-user-desktop-session-selftest += $(O)/user/desktop-session/tests/output-selftest.c.o
@@ -18,7 +18,7 @@ target-user-desktop-session-selftest += $(target-user-desktop-session-core)
 target-user-desktop-session-selftest += $(O)/user/gui/shell-prefs.c.o
 target-user-desktop-session-selftest += $(O)/user/libconf.so
 
-$(O)/user/desktop-session-selftest.elf: $(target-user-desktop-session-selftest) $(O)/user/libgui.so
+$(O)/user/desktop-session-selftest.elf: $(target-user-desktop-session-selftest) $(O)/user/libgui.so $(O)/user/libconf.so
 
 $(O)/user/activity-lifecycle-selftest.elf: $(O)/user/desktop-session/tests/activity-lifecycle.c.o $(O)/user/gui/tests/window-fake.c.o $(O)/user/libgui.so $(O)/user/liblvgl.so
 target-flags-user-desktop-session-tests-activity-lifecycle.c.o += \
