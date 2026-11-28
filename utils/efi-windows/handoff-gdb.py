@@ -142,7 +142,7 @@ def _snapshot_graph(snapshot, domain, generation):
             name = 'RSDP'
             node_kind = 'rsdp'
         elif kind == 1:
-            name = bytes(node['signature']).decode('ascii')
+            name = ''.join(chr(int(node['signature'][offset])) for offset in range(4))
             node_kind = 'sdt'
         elif kind == 2:
             name = 'FACS'
@@ -235,7 +235,11 @@ def _efi_graph(domain, key):
         raise RuntimeError('EFI XSDT length is not aligned')
     for offset in range(36, len(xsdt), 8):
         target = _u64(xsdt, offset)
-        child = add(target)
+        child_data = _physical_bytes(target, 36)
+        signature = _signature(child_data)
+        if signature in ('XSDT', 'RSDT', 'DSDT', 'FACS', 'FPDT', 'UEFI', 'BERT'):
+            continue
+        child = add(target, signature=signature)
         nodes[xsdt_index]['edges'].append({'link': 'entry', 'to': child})
     for node in list(nodes):
         if node['signature'] == 'FACP':

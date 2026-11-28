@@ -388,12 +388,14 @@ def compare_graphs(kernel: Graph, efi: Graph) -> list[dict]:
         checks.append({"layer": "efi", "code": "root-count-mismatch", "expected": len(kernel.table_order()), "actual": len(efi.table_order())})
     # Match by XSDT order and same-signature instance, as required by the contract.
     for index, (left, right) in enumerate(zip(kernel.nodes, efi.nodes)):
-        if (left.kind, left.signature, left.instance, left.length) != (
-            right.kind, right.signature, right.instance, right.length
-        ):
+        same_shape = (left.kind, left.signature, left.instance) == (right.kind, right.signature, right.instance)
+        xsdt_reduction = left.signature == right.signature == "XSDT" and right.length <= left.length
+        if not same_shape or (left.length != right.length and not xsdt_reduction):
             checks.append({"layer": "efi", "code": "topology-mismatch", "offset": index, "expected": left.signature, "actual": right.signature})
             continue
-        if _zero_fields(left.data, _relocation_fields(left)) != _zero_fields(right.data, _relocation_fields(right)):
+        left_data = left.data[: right.length] if xsdt_reduction else left.data
+        right_data = right.data
+        if _zero_fields(left_data, _relocation_fields(Node(left.index, left.kind, left.signature, left.instance, left.address, len(left_data), left.digest, left.file, left_data, left.edges))) != _zero_fields(right_data, _relocation_fields(right)):
             differing = next((offset for offset, (a, b) in enumerate(zip(left.data, right.data)) if a != b), 0)
             checks.append({"layer": "efi", "code": "table-bytes-mismatch", "table": left.signature, "instance": left.instance, "offset": differing, "expected": sha256(left.data), "actual": sha256(right.data)})
         if checksum(right.data) and right.kind == "sdt":

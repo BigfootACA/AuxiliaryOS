@@ -1,0 +1,15 @@
+; SPDX-License-Identifier: LGPL-3.0-or-later
+LIBRARY KERNEL32.dll
+EXPORTS
+    CloseHandle
+    CreateFileA
+    DeleteFileA
+    EnumSystemFirmwareTables
+    FlushFileBuffers
+    GetCommandLineA
+    GetLastError
+    GetStdHandle
+    GetSystemFirmwareTable
+    MoveFileExA
+    ReadFile
+    WriteFile

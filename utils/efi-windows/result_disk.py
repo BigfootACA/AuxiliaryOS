@@ -16,6 +16,22 @@ DISK_SIZE = 64 * 1024 * 1024
 PARTITION_SECTORS = (DISK_SIZE - PARTITION_OFFSET) // SECTOR_SIZE
 
 
+def validate_probe(path):
+    """Check the helper is a PE32+ ARM64 image before it enters the guest."""
+    path = Path(path).resolve(strict=True)
+    data = path.read_bytes()
+    if len(data) < 0x40 or data[:2] != b"MZ":
+        raise RuntimeError("ACPI probe is not a PE image")
+    offset = struct.unpack_from("<I", data, 0x3c)[0]
+    if offset < 0x40 or offset + 24 > len(data) or data[offset : offset + 4] != b"PE\0\0":
+        raise RuntimeError("ACPI probe has no PE signature")
+    if struct.unpack_from("<H", data, offset + 4)[0] != 0xaa64:
+        raise RuntimeError("ACPI probe is not an ARM64 image")
+    if struct.unpack_from("<H", data, offset + 24)[0] != 0x20b:
+        raise RuntimeError("ACPI probe is not PE32+")
+    return path
+
+
 def image_spec(image):
     image = Path(image).resolve()
     with image.open("rb") as stream:
@@ -37,7 +53,7 @@ def image_spec(image):
     return f"{image}@@{PARTITION_OFFSET}"
 
 
-def create(image, batch, case_id, mkfs="mkfs.fat", mcopy="mcopy"):
+def create(image, batch, case_id, acpi_probe=None, mkfs="mkfs.fat", mcopy="mcopy"):
     image = Path(image)
     batch = Path(batch).resolve(strict=True)
     case_id = Path(case_id).resolve(strict=True)
@@ -55,7 +71,10 @@ def create(image, batch, case_id, mkfs="mkfs.fat", mcopy="mcopy"):
         check=True,
     )
     spec = image_spec(image)
-    for source, destination in ((batch, "::EFITEST.CMD"), (case_id, "::EFITEST.ID")):
+    sources = [(batch, "::EFITEST.CMD"), (case_id, "::EFITEST.ID")]
+    if acpi_probe is not None:
+        sources.append((validate_probe(acpi_probe), "::ACPIWIN.EXE"))
+    for source, destination in sources:
         subprocess.run([mcopy, "-i", spec, str(source), destination], check=True)
 
 
@@ -64,8 +83,14 @@ def run():
     parser.add_argument("image", type=Path)
     parser.add_argument("--batch", required=True, type=Path)
     parser.add_argument("--case-id", required=True, type=Path)
+    parser.add_argument("--acpi-probe", type=Path, help="ARM64 PE helper copied as ACPIWIN.EXE")
+    parser.add_argument("--validate-probe", type=Path, help="Validate an ARM64 PE helper and exit")
     args = parser.parse_args()
-    create(args.image, args.batch, args.case_id)
+    if args.validate_probe:
+        validate_probe(args.validate_probe)
+        print("PASS: ARM64 ACPI probe PE")
+        return
+    create(args.image, args.batch, args.case_id, args.acpi_probe)
     print(f"PROOF PARTITION: {image_spec(args.image)}")
 
 

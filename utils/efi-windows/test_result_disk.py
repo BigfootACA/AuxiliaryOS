@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import unittest
 
-from result_disk import create, image_spec, DISK_SIZE, PARTITION_LBA, PARTITION_OFFSET, PARTITION_SECTORS
+from result_disk import create, image_spec, validate_probe, DISK_SIZE, PARTITION_LBA, PARTITION_OFFSET, PARTITION_SECTORS
 
 
 @unittest.skipUnless(shutil.which("mkfs.fat") and shutil.which("mcopy"), "FAT host tools required")
@@ -74,6 +74,18 @@ class ResultDiskTest(unittest.TestCase):
             create(self.image, self.batch, self.case)
         with self.image.open("rb") as stream:
             self.assertEqual(stream.read(512), original)
+
+    def test_rejects_non_arm64_probe(self):
+        probe = self.directory / "probe.exe"
+        data = bytearray(0x100)
+        data[:2] = b"MZ"
+        struct.pack_into("<I", data, 0x3c, 0x40)
+        data[0x40:0x44] = b"PE\0\0"
+        struct.pack_into("<H", data, 0x44, 0x8664)
+        struct.pack_into("<H", data, 0x58, 0x20b)
+        probe.write_bytes(data)
+        with self.assertRaisesRegex(RuntimeError, "ARM64"):
+            validate_probe(probe)
 
 
 if __name__ == "__main__":

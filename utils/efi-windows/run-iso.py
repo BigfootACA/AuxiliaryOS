@@ -64,6 +64,8 @@ def run():
     parser.add_argument('--command-timeout', type=int, default=1800, help='Maximum native command observation seconds after EBS')
     parser.add_argument('--total-timeout', type=int, default=1800, help='Hard QEMU lifetime limit in seconds, including diagnostics')
     parser.add_argument('--boot-key-delay', type=float, default=5, help='Minimum continuous running seconds before observing the optical prompt')
+    parser.add_argument('--acpi-source', choices=('generated', 'incoming'), help='Require ACPIWIN proof for this source')
+    parser.add_argument('--acpi-probe', type=Path, help='ARM64 PE helper staged on the proof disk')
     parser.add_argument('--diagnostic-ram', action='append', type=diagnostic_ram, help='Actual physical RAM START:SIZE for read-only native diagnostics')
     parser.add_argument('command', nargs=argparse.REMAINDER)
     args = parser.parse_args()
@@ -74,7 +76,13 @@ def run():
         parser.error('missing QEMU command')
     directory = args.directory.resolve()
     source = Path(__file__).resolve().parent
-    environment = dict(os.environ, EFI_WINDOWS_DIRECTORY=str(directory), EFI_WINDOWS_LEVEL=str(args.target_level))
+    if args.acpi_source and (not args.acpi_probe or not args.acpi_probe.is_file()):
+        parser.error('--acpi-source requires an existing --acpi-probe')
+    environment = dict(os.environ, EFI_WINDOWS_DIRECTORY=str(directory), EFI_WINDOWS_LEVEL=str(args.target_level), EFI_WINDOWS_CASE=args.case)
+    if args.acpi_source:
+        environment['EFI_WINDOWS_ACPI'] = args.acpi_source
+    else:
+        environment.pop('EFI_WINDOWS_ACPI', None)
     if args.diagnostic_ram:
         environment['EFI_WINDOWS_RAM_RANGES'] = json.dumps(args.diagnostic_ram)
     else:
@@ -160,7 +168,7 @@ def run():
         commands = start(
             [sys.executable, str(source / 'command-console.py'), str(directory), '--result-image', str(directory / 'result.img'),
              '--case', args.case, '--version', args.version, '--cpus', '4', '--require-optical', '--snapshot',
-             '--timeout', str(args.command_timeout)],
+             '--timeout', str(args.command_timeout)] + (['--acpi-proof'] if args.acpi_source else []),
             'native-commands.log',
         )
         progress.record('native', deadline, owned, force=True)

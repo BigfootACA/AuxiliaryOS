@@ -14,6 +14,7 @@ from keyboard import EfiInputQmp, type_text
 from native_console import ConsoleNotReady, NativeConsole
 from result_disk import image_spec
 from verify_result import validate_result
+from acpi_graph import AcpiError, parse_windows_proof
 
 
 def cancelled(signum, _frame):
@@ -42,6 +43,7 @@ def run():
     parser.add_argument("--resume-console", action="store_true", help="Type the first attempt into an already focused command window")
     parser.add_argument("--timeout", type=float, default=300, help="Observation time in seconds; failed VMs remain alive")
     parser.add_argument("--snapshot", action="store_true", help="Keep this invocation's latest framebuffer image for diagnosis")
+    parser.add_argument("--acpi-proof", action="store_true", help="Require and extract ACPIWIN.BIN for this invocation")
     args = parser.parse_args()
     if not args.mcopy:
         parser.error("mcopy is required; set --mcopy to an existing host executable")
@@ -81,7 +83,31 @@ def run():
             if result.returncode == 0:
                 try:
                     optical = validate_result(result.stdout, args.case, args.version, args.require_optical, token, args.cpus)
+                    if args.acpi_proof:
+                        if result.stdout.splitlines().count(b"EFI-ACPI-DUMP-V1") != 1:
+                            raise RuntimeError("ACPI proof completion marker is missing")
+                        proof_result = subprocess.run(
+                            [args.mcopy, "-i", partition, "::ACPIWIN.BIN", "-"],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5,
+                        )
+                        if proof_result.returncode:
+                            raise RuntimeError("Windows did not publish ACPIWIN.BIN")
+                        try:
+                            proof = parse_windows_proof(proof_result.stdout, args.case, token)
+                        except AcpiError as error:
+                            raise RuntimeError("invalid Windows ACPI proof: " + str(error)) from error
+                        if not proof.records:
+                            raise RuntimeError("Windows ACPI proof contains no tables")
+                        proof_path = directory / "ACPIWIN.BIN"
+                        if proof_path.exists():
+                            raise RuntimeError("refusing to overwrite an ACPI proof from another invocation")
+                        proof_path.write_bytes(proof_result.stdout)
                 except RuntimeError as error:
+                    # Once this invocation has reached the command end marker,
+                    # a malformed ACPI proof is terminal.  Do not overwrite it
+                    # with a later command attempt or an older FAT result.
+                    if args.acpi_proof and result.stdout.count(("EFI-COMMAND-RUN-" + token).encode()) == 1 and b"EFI-WINPE-COMMAND-END" in result.stdout:
+                        raise
                     last_error = str(error)
                 else:
                     destination.write_bytes(result.stdout)

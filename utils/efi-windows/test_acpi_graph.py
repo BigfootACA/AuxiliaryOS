@@ -136,6 +136,29 @@ class GraphTest(unittest.TestCase):
         parsed = graph.parse_windows_proof(proof, self.case, "0123456789abcdef0123456789abcdef")
         self.assertEqual(parsed.records_for("DSDT"), [dsdt])
 
+    def test_dt_static_case_reports_static_pass(self):
+        case = {
+            "schema_version": 1,
+            "profile": "dt-static",
+            "case": self.case,
+            "source_expected": "generated",
+            "features": {name: False for name in ("pci_ecam", "iort_dma", "csrt_hal", "kd", "spcr", "pptt", "bgrt")},
+            "input_sha256": {},
+        }
+        (self.directory / "acpi-case.json").write_text(json.dumps(case), encoding="utf-8")
+        (self.directory / "acpi-resources.json").write_text(json.dumps({"schema_version": 1, "checks": []}), encoding="utf-8")
+        rows = []
+        for index, signature in enumerate(("FACP", "DSDT", "APIC", "GTDT"), 1):
+            name = f"acpi-static-{index:02d}.bin"
+            (self.directory / name).write_bytes(table(signature, b"\0"))
+            rows.append({"signature": signature, "instance": 1, "file": name})
+        (self.directory / "acpi-static.json").write_text(json.dumps({"schema_version": 1, "tables": rows}), encoding="utf-8")
+        checker_path = Path(__file__).with_name("acpi-check.py")
+        spec = importlib.util.spec_from_file_location("acpi_checker_static", checker_path)
+        checker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(checker)
+        self.assertEqual(checker.check(self.directory)["verdict"], "static-pass")
+
 
 class AcpiCheckImportTest(unittest.TestCase):
     def test_checker_module_is_importable_as_a_script(self):
