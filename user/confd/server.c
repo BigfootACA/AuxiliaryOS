@@ -65,6 +65,7 @@ fail:
 }
 
 static int state_property_update(confd_server*s,const confd_saved_state_key*key,uint64_t owner_bus,uint64_t peer_bus){
+	if(!owner_bus&&peer_bus)owner_bus=peer_bus;
 	confd_saved_state_property*p=state_property_find(s,key,true,owner_bus,peer_bus);ipcbus_value*payload=NULL,*metadata=NULL,*empty=NULL;
 	int64_t schema=0;uint64_t generation=0,revision=0;int saved;
 	if(!p)return -1;

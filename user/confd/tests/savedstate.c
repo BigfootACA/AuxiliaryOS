@@ -506,6 +506,22 @@ void confd_test_savedstate(void(*check)(bool,const char*)){
 		confd_saved_state_fini(&reconnect);unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");
 	}
 	{
+		confd_saved_state_store epoch_full={0};
+		confd_saved_state_key epoch_full_key={1000,9253,2,1};
+		bool full_ok=true;
+		unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");
+		if(confd_saved_state_init(&epoch_full,QUOTA_FILE)<0||
+			confd_saved_state_bind(&epoch_full,&epoch_full_key,1,1,1,70,1000,570,NULL)<0)full_ok=false;
+		for(uint64_t bus=70;full_ok&&bus<78;bus++){
+			if(confd_saved_state_revoke(&epoch_full,&epoch_full_key,1,bus,1000,570+bus-70,NULL)<0)full_ok=false;
+			else if(bus<77&&confd_saved_state_bind(&epoch_full,&epoch_full_key,1,1,1,bus+1,1000,571+bus-70,NULL)<0)full_ok=false;
+		}
+		errno=0;
+		TEST(full_ok&&confd_saved_state_bind(&epoch_full,&epoch_full_key,1,1,2,90,1000,590,NULL)<0&&errno==E2BIG,
+			"a new epoch cannot install a writer after fence history fills");
+		confd_saved_state_fini(&epoch_full);unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");
+	}
+	{
 		confd_saved_state_store schema_store={0};
 		confd_saved_state_key schema_key={1000,9300,3,1};
 		ipcbus_value*schema_copy=NULL;uint64_t schema_revision=0;
@@ -720,6 +736,15 @@ void confd_test_savedstate_ipc(int bus,void(*check)(bool,const char*)){
 				ipcbus_result_release(bus,&result);ipcbus_value_free(controller_payload);
 			}
 			(void)conf_namespace_unregister_client(bus,child,1001);
+			{
+				ipcbus_value*args=ipc_args_for(1001,editor_app,22,6,NULL,20,0);
+				if(args)ipcbus_value_set(args,"runtimeEpoch",ipcbus_value_int(20));
+				if(args)ipcbus_value_set(args,"controller",ipcbus_value_bool(true));
+				r=ipc_state_call(bus,"BindActivity",args,&result);
+				check(r==0&&result.status==0,
+					"controller restore creates a property after daemon state reset");
+				ipcbus_result_release(bus,&result);
+			}
 			{
 				ipcbus_value*args=ipc_args_for(1001,editor_app,21,5,NULL,14,0);
 				if(args)ipcbus_value_set(args,"runtimeEpoch",ipcbus_value_int(14));

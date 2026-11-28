@@ -522,8 +522,9 @@ static int saved_state_bind(confd_saved_state_store*store,const confd_saved_stat
 	if(!fresh&&record->writer_bus&&record->writer_bus==bus&&record->writer_uid==uid&&record->writer_tgid==tgid&&
 		epoch!=record->writer_epoch&&!controller){errno=ESTALE;return -1;}
 	if(!fresh&&fence_contains(record,epoch,bus,uid,tgid)){errno=ESTALE;return -1;}
-	if(!fresh&&!record->writer_bus&&record->fence_count&&epoch==record->runtime_epoch&&
-		record->fence_count==CONFD_SAVED_STATE_MAX_FENCES){errno=E2BIG;return -1;}
+	if(!fresh&&record->fence_count==CONFD_SAVED_STATE_MAX_FENCES&&
+		(!record->writer_bus||record->writer_epoch!=epoch||record->writer_bus!=bus||
+		record->writer_uid!=uid||record->writer_tgid!=tgid)){errno=E2BIG;return -1;}
 	if(!fresh&&record->writer_bus&&record->writer_epoch==epoch&&
 		(record->writer_bus!=bus||record->writer_uid!=uid||record->writer_tgid!=tgid)){errno=ESTALE;return -1;}
 	takeover=!fresh&&record->writer_bus&&
