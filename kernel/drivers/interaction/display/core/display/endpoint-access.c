@@ -11,7 +11,7 @@ int display_endpoint_access_begin(display_endpoint*endpoint,display_access*acces
 	if(r)return r;
 	device*dev=endpoint->backing;
 	screen*scr=NULL;
-	if(endpoint->suspended||!dev||!(scr=display_get_screen(dev)))r=ENODEV;
+	if(endpoint->invalidated||endpoint->suspended||!dev||!(scr=display_get_screen(dev)))r=ENODEV;
 	else if(!display_endpoint_ref(endpoint))r=EOVERFLOW;
 	if(r){
 		display_put_screen(scr);
@@ -47,7 +47,7 @@ int display_endpoint_suspend(display_endpoint*endpoint){
 void display_endpoint_resume(display_endpoint*endpoint){
 	if(!endpoint)return;
 	mutex_lock_uninterruptible(&endpoint->access_lock);
-	if(endpoint->backing)endpoint->suspended=false;
+	if(endpoint->backing&&!endpoint->invalidated)endpoint->suspended=false;
 	mutex_unlock(&endpoint->access_lock);
 }
 

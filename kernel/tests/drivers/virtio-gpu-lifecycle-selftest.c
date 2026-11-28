@@ -18,6 +18,7 @@ typedef struct gpu_transport{
 	struct virtio_vring_used*used;
 	uint16_t consumed;
 	uint8_t status;
+	uint32_t scanouts;
 	bool fail_queue,no_display;
 }gpu_transport;
 
@@ -67,9 +68,11 @@ static void notify_queue(virtio_device*vdev,uint16_t index){
 					VIRTIO_GPU_RESP_OK_DISPLAY_INFO:VIRTIO_GPU_RESP_OK_NODATA);
 				if(type==VIRTIO_GPU_CMD_GET_DISPLAY_INFO&&!t->no_display){
 					virtio_gpu_resp_display_info*info=(void*)response;
-					info->pmodes[0].enabled=virtio_cpu_to_le32(1);
-					info->pmodes[0].r.width=virtio_cpu_to_le32(64);
-					info->pmodes[0].r.height=virtio_cpu_to_le32(64);
+					for(uint32_t scanout=0;scanout<t->scanouts;scanout++){
+						info->pmodes[scanout].enabled=virtio_cpu_to_le32(1);
+						info->pmodes[scanout].r.width=virtio_cpu_to_le32(64+scanout);
+						info->pmodes[scanout].r.height=virtio_cpu_to_le32(64+scanout);
+					}
 				}
 			}
 			if(!(flags&VIRTIO_DESC_F_NEXT))break;
@@ -87,7 +90,7 @@ static void reset(virtio_device*vdev){((gpu_transport*)vdev)->status=0;}
 static int read_config(virtio_device*vdev,size_t offset,void*data,size_t length){
 	(void)vdev;
 	if(offset!=offsetof(virtio_gpu_config,num_scanouts)||length!=4)return EINVAL;
-	*(uint32_t*)data=virtio_cpu_to_le32(1);
+	*(uint32_t*)data=virtio_cpu_to_le32(((gpu_transport*)vdev)->scanouts);
 	return 0;
 }
 static const virtio_transport_ops transport_ops={
@@ -98,7 +101,7 @@ static const virtio_transport_ops transport_ops={
 static void init_transport(gpu_transport*t){
 	memzero(t,sizeof(*t));
 	t->vdev.ops=&transport_ops;t->vdev.device_id=VIRTIO_ID_GPU;
-	t->vdev.vendor_id=0xfeed;
+	t->vdev.vendor_id=0xfeed;t->scanouts=1;
 }
 static bool wait_responses(size_t count){
 	selftest_wait_while_state(vgpu_live_command_responses()!=count,
@@ -139,6 +142,31 @@ static int vgpu_lifecycle_selftest(void){
 		r=virtio_unregister_device(&t.vdev);
 		check(!r&&!t.vdev.driver_data&&!t.vdev.queues&&vgpu_live_command_responses()==baseline,
 			"repeated remove releases the response together with the GPU");
+	}
+	init_transport(&t);t.scanouts=2;
+	r=virtio_register_device(&t.vdev);
+	check(!r&&t.vdev.driver_data&&((virtio_gpu_device*)t.vdev.driver_data)->output_count==2,
+		"probe two independent VirtIO GPU scanouts");
+	if(!r){
+		virtio_gpu_device*gpu=t.vdev.driver_data;
+		virtio_gpu_output*first=gpu->outputs[0]?gpu->outputs[0]->data:NULL;
+		virtio_gpu_output*second=gpu->outputs[1]?gpu->outputs[1]->data:NULL;
+		display_record first_record={0},second_record={0};
+		check(first&&second&&display_endpoint_record_get(first->display.endpoint,&first_record)==0&&
+			display_endpoint_record_get(second->display.endpoint,&second_record)==0&&
+			first_record.attachment&&second_record.attachment&&
+			first_record.attachment!=second_record.attachment&&
+			first_record.scanout==DISPLAY_ENDPOINT_SCANOUT_INDEPENDENT&&
+			second_record.scanout==DISPLAY_ENDPOINT_SCANOUT_INDEPENDENT&&
+			!strncmp(first_record.connector_key,"virtio:",7)&&
+			!strncmp(second_record.connector_key,"virtio:",7)&&
+			strstr(first_record.connector_key,"#scanout=0")&&
+			strstr(second_record.connector_key,"#scanout=1")&&
+			strcmp(first_record.connector_key,second_record.connector_key),
+			"VirtIO scanouts publish distinct connector keys and attachment generations");
+		(void)virtio_unregister_device(&t.vdev);
+		check(!t.vdev.driver_data&&vgpu_live_command_responses()==baseline,
+			"removing independent VirtIO scanouts releases both endpoint lifetimes");
 	}
 	init_transport(&t);
 	r=virtio_register_device(&t.vdev);

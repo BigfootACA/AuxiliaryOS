@@ -31,6 +31,10 @@ typedef struct display_endpoint_fixture{
 
 extern bool display_endpoint_test_check(bool success,const char*description);
 extern display_endpoint_fixture*display_endpoint_test_create(const char*id);
+extern display_endpoint_fixture*display_endpoint_test_create_identity(
+	const char*id,const char*connector_key,display_endpoint_role role,
+	display_endpoint_scanout scanout
+);
 extern void display_endpoint_test_destroy(display_endpoint_fixture*fixture);
 extern void display_endpoint_test_lifetime(void);
 extern void display_endpoint_test_edid(void);

@@ -41,7 +41,10 @@ static int removed(device*dev){
 static display_client test_client={.added=added,.removed=removed};
 static bool test_client_registered;
 
-display_endpoint_fixture*display_endpoint_test_create(const char*id){
+display_endpoint_fixture*display_endpoint_test_create_identity(
+	const char*id,const char*connector_key,display_endpoint_role role,
+	display_endpoint_scanout scanout
+){
 	display_endpoint_fixture*fixture=zalloc(sizeof(*fixture));
 	int r=0;
 	if(!fixture)return NULL;
@@ -68,6 +71,8 @@ display_endpoint_fixture*display_endpoint_test_create(const char*id){
 	fixture->dev.res=&fixture->resource;
 	fixture->modes[0]=(display_mode){.id=0,.width=4,.height=4,.stride=16,.buffer_length=64,.format=FORMAT_BGRA8888};
 	fixture->modes[1]=(display_mode){.id=1,.width=2,.height=2,.stride=8,.buffer_length=16,.format=FORMAT_RGBA8888};
+	if((r=display_device_set_identity(&fixture->display,connector_key,role,scanout))!=0)
+		goto fail;
 	r=display_device_init(&fixture->display,&fixture->dev,fixture->pixels,sizeof(fixture->pixels),fixture->modes,2,0);
 	if(r){
 		goto fail;
@@ -77,6 +82,11 @@ fail:
 	free(fixture);
 	errno=r?:ENOMEM;
 	return NULL;
+}
+
+display_endpoint_fixture*display_endpoint_test_create(const char*id){
+	return display_endpoint_test_create_identity(id,NULL,
+		DISPLAY_ENDPOINT_ROLE_UNKNOWN,DISPLAY_ENDPOINT_SCANOUT_UNKNOWN);
 }
 
 void display_endpoint_test_destroy(display_endpoint_fixture*fixture){

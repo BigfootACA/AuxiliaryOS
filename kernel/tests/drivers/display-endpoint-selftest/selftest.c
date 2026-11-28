@@ -31,13 +31,17 @@ static void inventory_test(void){
 	display_endpoint*endpoint=display_endpoint_ref(fixture->display.endpoint);
 	display_record record={0};
 	uint64_t id=0;
+	uint64_t attachment=0;
 	if(!display_endpoint_test_check(
 		endpoint&&!display_endpoint_record_get(endpoint,&record),"copy registered display identity without a device pointer"
 	))goto done;
-	id=record.id;
+	id=record.id,attachment=record.attachment;
 	display_endpoint_test_check(
 		id&&record.connected&&record.mode_count==2&&record.current_mode==0&&record.mode_generation&&
+		record.attachment&&record.output_generation&&record.role==DISPLAY_ENDPOINT_ROLE_UNKNOWN&&
+		record.scanout==DISPLAY_ENDPOINT_SCANOUT_UNKNOWN&&
 		!strcmp(record.device_id,"display-endpoint-identity")&&!strcmp(record.driver_id,"display-endpoint-test")&&
+		!strcmp(record.connector_key,"of:/display-bus@2000/panel@1000")&&
 		!strcmp(record.physical_path,"/display-bus@2000/panel@1000")&&
 		!strcmp(record.bus_path,"/display-bus@2000")&&
 		record.bus_address==0x300000&&record.bus_length==0x1000,
@@ -119,7 +123,18 @@ static void inventory_test(void){
 	fixture=display_endpoint_test_create("display-endpoint-identity");
 	if(display_endpoint_test_check(fixture!=NULL,"reregister a backend with the same hardware identity")){
 		(void)display_endpoint_record_get(fixture->display.endpoint,&record);
-		display_endpoint_test_check(record.id>id,"reused hardware identity gets a new monotonic endpoint ID");
+		display_endpoint_test_check(record.id>id&&record.attachment>attachment&&
+			record.output_generation==1,"reused hardware identity gets new endpoint and attachment generations");
+	}
+	display_endpoint_test_destroy(fixture);
+	fixture=display_endpoint_test_create_identity("display-endpoint-identity-key",
+		"test:panel-1",DISPLAY_ENDPOINT_ROLE_INTERNAL,DISPLAY_ENDPOINT_SCANOUT_INDEPENDENT);
+	if(display_endpoint_test_check(fixture!=NULL,"publish driver-supplied connector identity")){
+		(void)display_endpoint_record_get(fixture->display.endpoint,&record);
+		display_endpoint_test_check(!strcmp(record.connector_key,"test:panel-1")&&
+			record.role==DISPLAY_ENDPOINT_ROLE_INTERNAL&&
+			record.scanout==DISPLAY_ENDPOINT_SCANOUT_INDEPENDENT,
+			"connector key, endpoint role and independent scanout survive publication");
 	}
 done:
 	display_endpoint_test_destroy(fixture);
@@ -148,14 +163,16 @@ static void operations_test(void){
 	display_endpoint_test_check(!display_endpoint_mode_set(endpoint,1)&&fixture->mode_calls==1,"mode transaction reaches the real hardware callback");
 	(void)display_endpoint_record_get(endpoint,&after);
 	display_endpoint_test_check(
-		after.current_mode==1&&after.mode_generation>before.mode_generation&&after.generation>before.generation,
+		after.current_mode==1&&after.mode_generation>before.mode_generation&&after.generation>before.generation&&
+		after.output_generation>before.output_generation,
 		"successful mode changes update copied current mode and inventory generation"
 	);
 	fixture->fail_mode=true;
 	display_endpoint_test_check(display_endpoint_mode_set(endpoint,0)==EIO,"hardware mode failure propagates without a fabricated success");
 	(void)display_endpoint_record_get(endpoint,&before);
 	display_endpoint_test_check(
-		before.current_mode==after.current_mode&&before.mode_generation==after.mode_generation,
+		before.current_mode==after.current_mode&&before.mode_generation==after.mode_generation&&
+		before.output_generation==after.output_generation,
 		"failed mode transaction leaves copied current geometry unchanged"
 	);
 	fixture->fail_mode=false;
@@ -200,6 +217,17 @@ static void operations_test(void){
 	display_endpoint_test_check(
 		display_endpoint_access_begin(NULL,&access)==EINVAL&&display_endpoint_access_begin(endpoint,NULL)==EINVAL,
 		"short-access contract rejects invalid endpoints and output leases"
+	);
+	(void)display_endpoint_record_get(endpoint,&before);
+	uint64_t inventory_generation=display_inventory_generation();
+	display_endpoint_test_check(!display_endpoint_invalidate(endpoint),
+		"endpoint invalidation succeeds before device unregister");
+	display_endpoint_test_check(
+		display_endpoint_access_begin(endpoint,&access)==ENODEV&&
+		display_endpoint_record_get(endpoint,&after)==0&&!after.connected&&
+		after.output_generation>before.output_generation&&
+		display_inventory_generation()>inventory_generation,
+		"invalidated endpoint rejects new hardware access and advances its output generation"
 	);
 	display_endpoint_test_destroy(fixture);
 	display_endpoint_test_check(

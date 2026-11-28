@@ -1857,6 +1857,8 @@ static int display_device_init_common(
 	uint32_t width_mm,height_mm;
 	display_safe_area safe_area;
 	device*dma_dev;
+	char connector_key[sizeof(display->connector_key)];
+	unsigned endpoint_role,endpoint_scanout;
 	bool invalid;
 	int r;
 	invalid=!display||!dev||!buffer||!buffer_length||!modes||!mode_count||current_mode>=mode_count;
@@ -1869,6 +1871,8 @@ static int display_device_init_common(
 	}
 	/* Clients open the device as soon as it is published, so its size must already be there. */
 	width_mm=display->width_mm,height_mm=display->height_mm;
+	memcpy(connector_key,display->connector_key,sizeof(connector_key));
+	endpoint_role=display->endpoint_role,endpoint_scanout=display->endpoint_scanout;
 	safe_area=display->safe_area;
 	if(modes[current_mode].width>UINT32_MAX||modes[current_mode].height>UINT32_MAX||
 		display_safe_area_validate(&safe_area,(uint32_t)modes[current_mode].width,
@@ -1879,6 +1883,8 @@ static int display_device_init_common(
 	display->width_mm=width_mm,display->height_mm=height_mm;
 	display->safe_area=safe_area;
 	display->dma_dev=dma_dev;
+	memcpy(display->connector_key,connector_key,sizeof(display->connector_key));
+	display->endpoint_role=endpoint_role,display->endpoint_scanout=endpoint_scanout;
 	if(width_mm)dev_info(
 		dev,"physical size %"FMT_U32"x%"FMT_U32" mm, %"FMT_U32"x%"FMT_U32" dpi",width_mm,height_mm,
 		(uint32_t)(((uint64_t)modes[current_mode].width*254U+width_mm*5U)/(width_mm*10U)),

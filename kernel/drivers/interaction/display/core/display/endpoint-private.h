@@ -25,6 +25,7 @@ struct display_endpoint{
 	unsigned references;
 	bool published;
 	bool suspended;
+	bool invalidated;
 	bool handoff_reserved;
 	struct display_handoff*handoff;
 };
@@ -35,6 +36,7 @@ extern int display_endpoint_suspend(display_endpoint*endpoint);
 extern void display_endpoint_resume(display_endpoint*endpoint);
 extern void display_endpoint_detach(display_device*display);
 extern void display_endpoint_mode_changed(display_device*display,size_t index,uint64_t mode_generation);
+extern int display_endpoint_invalidate(display_endpoint*endpoint);
 /* Caller holds the endpoint access mutex and has gated new access. */
 extern int display_surfaces_detach(display_endpoint*endpoint);
 extern void display_edid_blob_put(display_edid_blob*blob);

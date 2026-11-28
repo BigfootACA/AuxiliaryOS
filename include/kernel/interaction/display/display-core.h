@@ -235,6 +235,7 @@ struct display_driver{
 #if defined(HAVE_device)&&defined(HAVE_bool)
 #define DISPLAY_NOTIFY_COMMIT_DONE          0x1U
 #define DISPLAY_NOTIFY_FIRMWARE_RETIRED     0x2U
+#define DISPLAY_NOTIFY_ENDPOINT_REVOKED     0x4U
 struct display_client{
 	int(*added)(device*dev);
 	int(*removed)(device*dev);
@@ -300,6 +301,9 @@ struct display_device{
 	/* Exclusive scanout claimant, protected by screen.lock. */
 	const void*scanout_owner;
 	char scanout_name[64];
+	char connector_key[192];
+	unsigned endpoint_role;
+	unsigned endpoint_scanout;
 };
 #define HAVE_display_device
 

@@ -755,6 +755,14 @@ int vgpu_output_start(virtio_gpu_output*output,uint32_t width,uint32_t height){
 	(r=vgpu_flush_resource(output,&full))!=0)goto fail_scanout;
 	output->present_count++;
 	output->resource_ready=true;
+	{
+		char connector_key[DISPLAY_RECORD_CONNECTOR_KEY_MAX];
+		int written=snprintf(connector_key,sizeof(connector_key),"virtio:%s#scanout=%u",
+			dev->id,output->scanout_id);
+		if(written>=0&&(size_t)written<sizeof(connector_key))
+			(void)display_device_set_identity(&output->display,connector_key,
+				DISPLAY_ENDPOINT_ROLE_EXTERNAL,DISPLAY_ENDPOINT_SCANOUT_INDEPENDENT);
+	}
 	if((r=display_device_init(
 	&output->display,dev,output->compose,output->buffer_size,
 	output->modes,output->mode_count,0
@@ -803,7 +811,13 @@ int vgpu_output_stop(virtio_gpu_output*output){
 	if(output->display.registered){
 		/* A pinned client keeps the backing allocation alive until reconnect
 		 * can retry the teardown. The host scanout is already disabled. */
-		if((r=display_device_unregister(&output->display))!=0)return r;
+		if((r=display_device_unregister(&output->display))==EBUSY&&
+			output->display.endpoint){
+			/* Revoke routes before retrying a client-busy unregister. */
+			(void)display_endpoint_invalidate(output->display.endpoint);
+			r=display_device_unregister(&output->display);
+		}
+		if(r)return r;
 	}
 	if(output->gpu&&output->gpu->vdev&&output->buffer){
 		(void)vgpu_unref_resource(output);
