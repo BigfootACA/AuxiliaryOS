@@ -261,7 +261,7 @@ static void converted_source_test(const driver *driver)
 		.type = SENSOR_TYPE_HINGE_ANGLE,
 		.flags = SENSOR_CH_RAW | SENSOR_CH_PROCESSED,
 		.scale = { 1000000, 1 },
-		.offset = 1000000,
+		.offset = 1,
 	};
 	device *consumer = NULL;
 	ipcbus_view angle_view;
