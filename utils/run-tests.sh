@@ -565,6 +565,7 @@ group_runs_case(){
 		fi
 	done
 	case "$name" in
+		of-api-smp1|of-api-smp4|of-api-*)group_selected of-api;;
 		all-smp1)group_selected drivers;;
 		video-memory)group_matches_case video;;
 		window-manager|window-caps)group_matches_case window;;
