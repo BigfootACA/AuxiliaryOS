@@ -15,14 +15,33 @@
 #define BOOTMGR_PATH "/system/bootmgr"
 #define BOOTMGR_ENTRIES "Entries"
 #define SMBIOS_PATH "/kernel/firmware/smbios"
-#define DEVICES_PATH SETTINGS_KERNEL_ROOT "/devices"
+#define DEVICES_ROOT SETTINGS_KERNEL_ROOT "/devices"
 #define DEVICES_BLOCKS "Blocks"
 
-static settings_services services;
+static settings_services services={.bus=-1,.wifi_subscription=-1};
 static int notifications_subscription=-1;
+static char configured_root[SETTINGS_SERVICE_ROOT_MAX];
+static bool service_root_configured;
 
 settings_services*settings_services_state(void){
 	return &services;
+}
+
+int settings_services_set_root(const char*root){
+	size_t length;
+	if(services.bus>=0){errno=EBUSY;return -1;}
+	if(!root||root[0]!='/'||!root[1]){errno=EINVAL;return -1;}
+	length=strlen(root);
+	if(length>=sizeof(configured_root)){errno=ENAMETOOLONG;return -1;}
+	if(root[length-1]=='/'){errno=EINVAL;return -1;}
+	memcpy(configured_root,root,length+1U);
+	service_root_configured=true;
+	return 0;
+}
+
+static int service_path(char*out,size_t size,const char*suffix){
+	int length=snprintf(out,size,"%s%s",configured_root,suffix);
+	return length>=0&&(size_t)length<size?0:-1;
 }
 
 static void copy_text(char*out,size_t size,const char*text,size_t length){
@@ -144,22 +163,41 @@ static int list_path(
 
 void settings_services_init(void){
 	memset(&services,0,sizeof(services));
+	services.bus=-1;
+	if(service_root_configured){
+		if(service_path(services.wireless_root,sizeof(services.wireless_root),"/wireless")<0||
+			service_path(services.cpufreq_root,sizeof(services.cpufreq_root),"/cpufreq")<0||
+			service_path(services.devfreq_root,sizeof(services.devfreq_root),"/devfreq")<0||
+			service_path(services.devices_root,sizeof(services.devices_root),"/devices")<0){
+			errno=ENAMETOOLONG;
+			return;
+		}
+	}else{
+		copy_text(services.wireless_root,sizeof(services.wireless_root),
+			WIRELESS_ROOT,strlen(WIRELESS_ROOT));
+		copy_text(services.cpufreq_root,sizeof(services.cpufreq_root),
+			CPUFREQ_ROOT,strlen(CPUFREQ_ROOT));
+		copy_text(services.devfreq_root,sizeof(services.devfreq_root),
+			DEVFREQ_ROOT,strlen(DEVFREQ_ROOT));
+		copy_text(services.devices_root,sizeof(services.devices_root),
+			DEVICES_ROOT,strlen(DEVICES_ROOT));
+	}
 	services.bus=ipcbus_create();
 	services.wifi_subscription=-1;
 	notifications_subscription=-1;
 	services.notification_error=ENOENT;
 	if(services.bus<0)return;
-	(void)ipcbus_watch_properties(services.bus,WIRELESS_ROOT,service_changed,
+	(void)ipcbus_watch_properties(services.bus,services.wireless_root,service_changed,
 		(void*)(uintptr_t)SETTINGS_DIRTY_WIFI);
-	(void)ipcbus_watch_properties(services.bus,CPUFREQ_ROOT,service_changed,
+	(void)ipcbus_watch_properties(services.bus,services.cpufreq_root,service_changed,
 		(void*)(uintptr_t)SETTINGS_DIRTY_DVFS);
-	(void)ipcbus_watch_properties(services.bus,DEVFREQ_ROOT,service_changed,
+	(void)ipcbus_watch_properties(services.bus,services.devfreq_root,service_changed,
 		(void*)(uintptr_t)SETTINGS_DIRTY_DVFS);
 	(void)ipcbus_watch_properties(services.bus,"/system/log",service_changed,
 		(void*)(uintptr_t)SETTINGS_DIRTY_LOG_LEVEL);
 	(void)ipcbus_watch_properties(services.bus,BOOTMGR_PATH,service_changed,
 		(void*)(uintptr_t)SETTINGS_DIRTY_BOOT);
-	(void)ipcbus_watch_properties(services.bus,DEVICES_PATH,service_changed,
+	(void)ipcbus_watch_properties(services.bus,services.devices_root,service_changed,
 		(void*)(uintptr_t)SETTINGS_DIRTY_DEVICES);
 	(void)ipcbus_watch_properties(services.bus,SMBIOS_PATH,service_changed,
 		(void*)(uintptr_t)SETTINGS_DIRTY_SMBIOS);
@@ -206,7 +244,7 @@ static bool wifi_offers(const char*security){
 
 static bool wifi_discover(void){
 	char paths[1][SETTINGS_WIFI_PATH_MAX];
-	int found=list_path(WIRELESS_ROOT,"State",1,paths[0],sizeof(paths[0]));
+	int found=list_path(services.wireless_root,"State",1,paths[0],sizeof(paths[0]));
 	if(found<0){
 		if(errno!=ENOENT)services.refresh_error=errno;
 		return false;
@@ -618,8 +656,8 @@ void settings_services_refresh_dvfs(void){
 		}
 	}
 #endif
-	dvfs_read(CPUFREQ_ROOT,false,&services.dvfs_count);
-	dvfs_read(DEVFREQ_ROOT,true,&services.dvfs_count);
+	dvfs_read(services.cpufreq_root,false,&services.dvfs_count);
+	dvfs_read(services.devfreq_root,true,&services.dvfs_count);
 }
 
 int settings_services_set_governor(size_t index,const char*governor){
@@ -718,7 +756,7 @@ int settings_services_rescan_boot(void){
 
 void settings_services_refresh_blocks(void){
 	int64_t blocks;
-	services.blocks_present=services.bus>=0&&read_int(DEVICES_PATH,DEVICES_BLOCKS,&blocks)==0;
+	services.blocks_present=services.bus>=0&&read_int(services.devices_root,DEVICES_BLOCKS,&blocks)==0;
 	if(services.blocks_present)services.blocks=blocks;
 }
 

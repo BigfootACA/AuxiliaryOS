@@ -20,6 +20,8 @@
 #define SETTINGS_POWER_ROOT SETTINGS_KERNEL_ROOT "/power"
 #endif
 
+#define SETTINGS_SERVICE_ROOT_MAX 64U
+#define SETTINGS_SERVICE_PATH_MAX 96U
 #define SETTINGS_WIFI_MAX 32U
 #define SETTINGS_WIFI_PATH_MAX 96U
 #define SETTINGS_WIFI_SSID_MAX 32U
@@ -134,9 +136,15 @@ typedef struct settings_services{
 	bool blocks_present;
 	bool notifications_present;
 	int refresh_error;
+	char wireless_root[SETTINGS_SERVICE_PATH_MAX];
+	char cpufreq_root[SETTINGS_SERVICE_PATH_MAX];
+	char devfreq_root[SETTINGS_SERVICE_PATH_MAX];
+	char devices_root[SETTINGS_SERVICE_PATH_MAX];
 }settings_services;
 
 extern settings_services*settings_services_state(void);
+/* Selects the kernel service root before the UI opens its bus. */
+extern int settings_services_set_root(const char*root);
 /* Opens the shared bus; an unavailable bus leaves the service pages empty. */
 extern void settings_services_init(void);
 extern void settings_services_destroy(void);

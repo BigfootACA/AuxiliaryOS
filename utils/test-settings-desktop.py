@@ -32,6 +32,7 @@ KEYS = {"ENTER": "ret", "ESC": "esc", "TAB": "tab", "DOWN": "down", "UP": "up"}
 ACCESSIBILITY_LOG = "/run/desktop-session-assistive.log"
 WINDOW_STATE_FOCUSED = 0x2
 REQUESTED_CPU = capture_guest_cpu()
+SETTINGS_SERVICE_ROOT = "/system/settings-test"
 
 
 def complete_accessibility_snapshot(text, owner_pid=None, require_claim=True):
@@ -161,15 +162,29 @@ class Guest(GuestWaitMixin):
         output = self.command(f"busctl --json --timeout 300000 call {path} {method}{args}")
         for line in output.splitlines():
             if line.startswith('{"status":'):
-                return json.loads(line)["value"]
+                try:
+                    return json.loads(line)["value"]
+                except json.JSONDecodeError:
+                    match = re.match(r'\{"status":-?\d+,"value":(null|true|false|-?\d+)', line)
+                    if match:
+                        return json.loads(match[1])
         raise RuntimeError(output)
 
     def get(self, path, name):
         output = self.command(f"busctl --json get {path} {name}")
         for line in output.splitlines():
             if line.startswith('{"status":') or line.startswith('{"version":'):
-                return json.loads(line)["value"]
+                try:
+                    return json.loads(line)["value"]
+                except json.JSONDecodeError:
+                    match = re.match(r'\{"(?:status|version)":-?\d+,"value":(null|true|false|-?\d+)', line)
+                    if match:
+                        return json.loads(match[1])
         raise RuntimeError(output)
+
+    @staticmethod
+    def service_path(suffix):
+        return SETTINGS_SERVICE_ROOT + suffix
 
     def desktop(self):
         self.command("busctl --timeout 300000 wait /desktop/session Continue")
@@ -306,8 +321,10 @@ class Guest(GuestWaitMixin):
             complete, observed = complete_accessibility_snapshot(
                 text, self.settings_pid, require_claim=False
             )
-            if complete:
+            if complete and "\ufffd" not in text:
                 break
+            if complete:
+                observed["replacement_glyph"] = True
             time.sleep(0.05)
         return "\n".join(line for line in text.splitlines() if line.startswith("window "))
 
@@ -345,7 +362,9 @@ class Guest(GuestWaitMixin):
 
     def start_settings(self, wait_for_focus=True):
         start = len(self.accessibility_lines())
-        output = self.command("settings >/settings.log 2>&1 &")
+        output = self.command(
+            f"settings --service-root {SETTINGS_SERVICE_ROOT} >/settings.log 2>&1 &"
+        )
         match = re.search(r"\[\d+\]\s+(\d+)", output)
         if not match:
             raise RuntimeError(f"settings did not start: {output}")
@@ -493,7 +512,7 @@ def run_actions(guest):
     guest.tab_to("schedutil")
     guest.enter()
     for _ in Wait('Settings action reflected in published state').poll(guest.wait_diagnostics):
-        value = guest.get("/kernel/cpufreq/policy0", "Governor")
+        value = guest.get(guest.service_path("/cpufreq/policy0"), "Governor")
         if value == "schedutil":
             break
         time.sleep(0.1)

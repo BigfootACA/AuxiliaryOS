@@ -148,7 +148,7 @@ class Host:
         reply = self.receive(stream)
         if reply[0] == CNXN:
             return stream, True
-        assert reply[0:2] == (AUTH, 1) and reply[3] == token
+        assert reply[0:2] == (AUTH, 1) and len(reply[3]) == 20 and reply[3] != token
         self.send(stream, AUTH, 3, 0, self.public + b" portal-test\0")
         return stream, False
 
