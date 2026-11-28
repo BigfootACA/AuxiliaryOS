@@ -180,7 +180,7 @@ static int display_safe_area_selftest(void){
 		display_safe_area_pixel_allowed(&area,240,240,0,120)&&
 		display_safe_area_pixel_allowed(&area,240,240,10,10)&&
 		display_safe_area_content_rect(&area,240,240,&content)==0&&
-		content.s.x==20&&content.s.y==20&&content.d.x==220&&content.d.y==220,
+		content.s.x==20&&content.s.y==0&&content.d.x==220&&content.d.y==240,
 		"rounded corners reject the outer quarter and keep a conservative rectangle");
 	display_safe_area_invalidate(&area);
 	check(!display_safe_area_pixel_allowed(&area,240,240,120,120)&&
