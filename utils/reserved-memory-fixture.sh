@@ -31,6 +31,14 @@ fdtput -t s "$tree" /reserved-memory/dynamic label cont_splash_region
 fdtput -p -c "$tree" /reserved-memory/anywhere
 fdtput -t x "$tree" /reserved-memory/anywhere size 0 2000
 fdtput "$tree" /reserved-memory/anywhere no-map
+fdtput -p -c "$tree" /reserved-memory/full
+fdtput -t x "$tree" /reserved-memory/full size 0 2000
+fdtput -t x "$tree" /reserved-memory/full alloc-ranges 0 0 ffffffff ffffffff
+fdtput "$tree" /reserved-memory/full no-map
+fdtput -p -c "$tree" /reserved-memory/exact@74000000
+fdtput -t x "$tree" /reserved-memory/exact@74000000 size 0 400000
+fdtput -t x "$tree" /reserved-memory/exact@74000000 alloc-ranges 0 74000000 0 400000
+fdtput "$tree" /reserved-memory/exact@74000000 no-map
 fdtput -p -c "$tree" /reserved-memory/reusable@70010000
 fdtput -t x "$tree" /reserved-memory/reusable@70010000 reg 0 70010000 0 2000
 fdtput "$tree" /reserved-memory/reusable@70010000 reusable

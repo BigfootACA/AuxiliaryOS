@@ -32,6 +32,10 @@ static struct fdt_reserved_alloc*fdt_find_reserved_alloc(fdt tree,int off){
 	return NULL;
 }
 
+static bool fdt_reserved_overlap(uint64_t base,uint64_t size,uint64_t start,uint64_t length){
+	return size&&length&&base<start+length&&start<base+size;
+}
+
 static bool fdt_reserved_alloc_valid(fdt tree,int off,uint64_t base,uint64_t size){
 	uint64_t start,span,requested,alignment;
 	if(!size)return false;
@@ -262,7 +266,7 @@ void fdt_clear_reserved_allocs(fdt fdt){
 
 int fdt_get_reserved_reg(fdt fdt,int off,int index,uint64_t*base,uint64_t*size){
 	const void*prop;
-	uint64_t address=0,length=0,requested=0,alignment=0;
+	uint64_t address=0,length=0;
 	struct fdt_reserved_alloc*alloc;
 	int parent,ac,sc,len,item;
 	if(base)*base=0;
@@ -304,12 +308,9 @@ int fdt_get_reserved_reg(fdt fdt,int off,int index,uint64_t*base,uint64_t*size){
 			address=alloc->base;length=alloc->size;
 			goto done;
 		}
-		if(!fdt_get_reserved_alloc(fdt,off,0,&address,&length,&requested,&alignment))
+		if(!fdt_get_reserved_alloc(fdt,off,0,NULL,NULL,NULL,NULL))
 			return -FDT_ERR_BADVALUE;
-		prop=fdt_getprop(fdt,off,"alloc-ranges",&len);
-		/* A range equal to the request leaves exactly one possible placement. */
-		if(!prop||len!=item||length!=requested)return -FDT_ERR_NOTFOUND;
-		if(alignment&&(address&(alignment-1U)))return -FDT_ERR_BADVALUE;
+		return -FDT_ERR_NOTFOUND;
 	}
 done:
 	if (address > PHY_ADDR_MAX || length > UINT64_MAX - address ||
@@ -320,6 +321,35 @@ done:
 	if(base)*base=address;
 	if(size)*size=length;
 	return 0;
+}
+
+bool fdt_reserved_range_nomap(fdt fdt,int off,uint64_t base,uint64_t size){
+	const void*prop;
+	uint64_t start,length;
+	struct fdt_reserved_alloc*alloc;
+	int parent,ac,sc,len;
+	if(!size||base>UINT64_MAX-size||!fdt||off<0||!fdt_is_enabled(fdt,off))return false;
+	parent=fdt_parent_offset(fdt,off);
+	if(parent<0||parent!=fdt_path_offset(fdt,"/reserved-memory"))return false;
+	if(!fdt_is_enabled(fdt,parent)||!fdt_getprop(fdt,off,"no-map",NULL))return false;
+	ac=fdt_get_address_cells(fdt,parent);
+	sc=fdt_get_size_cells(fdt,parent);
+	if(ac<1||ac>2||sc<1||sc>2)return false;
+	prop=fdt_getprop(fdt,off,"reg",&len);
+	if(prop){
+		for(int index=0;!fdt_get_reserved_reg(fdt,off,index,&start,&length);index++)
+			if(fdt_reserved_overlap(base,size,start,length))return true;
+		return false;
+	}
+	if(len!=-FDT_ERR_NOTFOUND)return false;
+	alloc=fdt_find_reserved_alloc(fdt,off);
+	if(alloc&&fdt_reserved_alloc_valid(fdt,off,alloc->base,alloc->size))
+		return fdt_reserved_overlap(base,size,alloc->base,alloc->size);
+	for(int index=0;fdt_get_reserved_alloc(fdt,off,index,&start,&length,NULL,NULL);index++){
+		if(start==0&&length==UINT64_MAX)continue;
+		if(fdt_reserved_overlap(base,size,start,length))return true;
+	}
+	return false;
 }
 
 bool fdt_get_ranges(fdt fdt,int off,int index,uint64_t*base,uint64_t*target,uint64_t*size){

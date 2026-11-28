@@ -63,7 +63,7 @@ static bool mm_fdt_is_initrd_reservation(uint64_t start,uint64_t end,uint64_t ba
 }
 
 int mm_fdt_check_initrd_range(fdt tree,uintn_t start,size_t size){
-	uint64_t base,len,end,at;
+	uint64_t base,len,end,at,alloc_size,alignment;
 	int parent,node,count,ret;
 	bool has_ram,initrd_reserved=false;
 	if(!start||!size)return EINVAL;
@@ -96,6 +96,10 @@ int mm_fdt_check_initrd_range(fdt tree,uintn_t start,size_t size){
 		for(int i=0;!(ret=fdt_get_reserved_reg(tree,node,i,&base,&len));i++)
 			if(mm_fdt_initrd_overlap(start,end,base,len))return EACCES;
 		if(ret!=-FDT_ERR_NOTFOUND)return EINVAL;
+		for(int i=0;fdt_get_reserved_alloc(
+			tree,node,i,&base,&len,&alloc_size,&alignment
+		);i++)
+			if(len==alloc_size&&mm_fdt_initrd_overlap(start,end,base,len))return EACCES;
 	}
 	return node==-FDT_ERR_NOTFOUND?0:EINVAL;
 }
@@ -167,9 +171,11 @@ bool mm_fdt_range_nomap(uint64_t base,size_t size){
 	memory_map item;
 	if(!size||base>PHY_ADDR_MAX||size-1>PHY_ADDR_MAX-base||!fdt_address||fdt_check_header(fdt_address))return false;
 	if((parent=fdt_path_offset(fdt_address,"/reserved-memory"))<0)return false;
-	fdt_for_each_subnode(node,fdt_address,parent)
+	fdt_for_each_subnode(node,fdt_address,parent){
 		for(int index=0;!mm_fdt_reserved_map(fdt_address,node,index,&item);index++)
 			if(item.flags.bits.nomap&&item.base<base+size&&item.base+item.size>base)return true;
+		if(fdt_reserved_range_nomap(fdt_address,node,base,size))return true;
+	}
 	return false;
 }
 
@@ -220,11 +226,12 @@ static void mm_fdt_add_reserved_region(fdt fdt){
 	}
 }
 
-static bool mm_fdt_alloc_range(uint64_t start,uint64_t length,uint64_t size,uint64_t align,uint64_t*base){
+bool mm_fdt_alloc_range(uint64_t start,uint64_t length,uint64_t size,uint64_t align,bool nomap,uint64_t*base){
 	memory_map item;
-	uint64_t end,low,high,candidate=0;
+	uint64_t end,low,high,candidate=0,selected=0,conflict_end;
 	bool found=false;
 	if(!base||!length||!size||size>UINT64_MAX-(PAGE_SIZE-1U)||start>UINT64_MAX-length)return false;
+	if(nomap&&!mm_phy_early_alias_complete())return false;
 	if(align<PAGE_SIZE)align=PAGE_SIZE;
 	size=round_up(size,PAGE_SIZE);
 	end=start+length;
@@ -233,18 +240,44 @@ static bool mm_fdt_alloc_range(uint64_t start,uint64_t length,uint64_t size,uint
 		size_t run;
 		low=item.base>start?item.base:start;
 		high=item.base+item.size<end?item.base+item.size:end;
-		if(high<=low)continue;
+		if(high<=low||low>UINT64_MAX-(align-1))continue;
 		/* only inside what a kexec handover left usable (all of it otherwise) */
 		at=(uintn_t)low;
 		for(;(run=mm_usable_next(&at,(uintn_t)high));at+=run){
 			uint64_t run_low=round_up((uint64_t)at,align),run_high=(uint64_t)at+run;
 			if(run_high<run_low||run_high-run_low<size)continue;
 			candidate=round_down(run_high-size,align);
-			if(candidate>=run_low)found=true;
+			while(candidate>=run_low){
+				if(!nomap||!mm_phy_early_alias_conflicts(candidate,size)){
+					found=true;
+					selected=candidate;
+					break;
+				}
+				/*
+				 * Move to the lowest end of every overlapping alias, then
+				 * continue immediately below it. This skips disjoint and
+				 * huge aliases in a bounded number of steps.
+				 */
+				conflict_end=mm_phy_early_alias_limit(candidate,size);
+				if(conflict_end<=candidate){
+					if(candidate<align)break;
+					candidate=round_down(candidate-align,align);
+				}else{
+					if(conflict_end<size)break;
+					candidate=round_down(conflict_end-size,align);
+				}
+			}
 		}
 	}
-	if(found)*base=candidate;
+	if(found)*base=selected;
 	return found;
+}
+
+static void mm_fdt_nomap_reservation_failed(int error){
+	bool capacity=mm_phy_map_capacity_active();
+	(void)mm_phy_reservation_error(error);
+	if(capacity)panic("cannot fail-close dynamic reserved memory allocation (%d)",error);
+	mm_phy_map_require_complete();
 }
 
 void mm_fdt_alloc_reserved_memory(void){
@@ -260,21 +293,41 @@ void mm_fdt_alloc_reserved_memory(void){
 	}
 	if((r=fdt_first_subnode(fdt_address,rsv))>=0)do{
 		uint64_t start,length,size,alignment,base;
+		bool nomap;
 		if(!fdt_is_enabled(fdt_address,r))continue;
 		if(!fdt_get_reserved_alloc(fdt_address,r,0,&start,&length,&size,&alignment))continue;
+		nomap=fdt_getprop(fdt_address,r,"no-map",NULL)!=NULL;
 		log_debug("allocate dynamic reserved memory node %d",r);
 		for(int i=0;fdt_get_reserved_alloc(fdt_address,r,i,&start,&length,&size,&alignment);i++){
-			if(!mm_fdt_alloc_range(start,length,size,alignment,&base)){
-				log_warn("no free range for dynamic reserved memory %d",i);
-				continue;
+			if(!mm_fdt_alloc_range(start,length,size,alignment,nomap,&base)){
+				if(!nomap){
+					log_warn("mm-fdt: no free range for dynamic reserved memory %d",r);
+					continue;
+				}
+				log_error("no safe range for dynamic reserved memory node %d allocation %d",r,i);
+				mm_fdt_nomap_reservation_failed(ENOMEM);
+				return;
 			}
 			if(mm_fdt_reserve_region(i,base,size,mm_fdt_reserved_flags(fdt_address,r))!=0){
-				log_warn("cannot reserve dynamic reserved memory at 0x%"FMT_H64,base);
-				continue;
+				if(!nomap){
+					log_warn("mm-fdt: cannot reserve dynamic memory node %d",r);
+					continue;
+				}
+				log_error("cannot reserve dynamic memory at 0x%"FMT_H64,base);
+				mm_fdt_nomap_reservation_failed(ENOMEM);
+				return;
 			}
 			if(mm_phy_map_capacity_active()||fdt_set_reserved_alloc(fdt_address,r,base,size))
 				log_debug("reserved dynamic memory at 0x%"FMT_H64" size 0x%"FMT_H64,base,size);
-			else log_warn("cannot retain dynamic reserved region %d at 0x%"FMT_H64,r,base);
+			else{
+				if(!nomap){
+					log_warn("mm-fdt: cannot retain dynamic memory node %d",r);
+					continue;
+				}
+				log_error("cannot retain dynamic reserved region %d at 0x%"FMT_H64,r,base);
+				mm_fdt_nomap_reservation_failed(ENOMEM);
+				return;
+			}
 			break;
 		}
 	}while((r=fdt_next_subnode(fdt_address,r))>=0);

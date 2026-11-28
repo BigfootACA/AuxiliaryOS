@@ -287,7 +287,7 @@ VALID_GROUPS="$VALID_GROUPS task-ref-warn"
 VALID_GROUPS="$VALID_GROUPS timer-latency"
 VALID_GROUPS="$VALID_GROUPS klib"
 GROUP_CASES=()
-KNOWN_CASE_NAMES='all-kernel-smp1 all-smp1 all-smp4 efi-net nomap-smp1 nomap-smp4
+KNOWN_CASE_NAMES='all-kernel-smp1 all-smp1 all-smp4 efi-net nomap-smp1 nomap-smp4 nomap-failure-smp1
 fmreclaim-smp1
 kexec-unusable-smp1 kexec-unusable-marker kexec-unusable-badcrc
 arm64-register-smp1 arm64-register-smp4 arm64-register-no-pmu arm64-pan
@@ -322,6 +322,7 @@ of-api-high-auto-smp4 of-api-high-index-smp1 of-api-high-index-smp4
 of-api-high-fallback-smp1 of-api-high-fallback-smp4 of-api-high-blob-smp1
 of-api-high-blob-smp4 arm64-mitigation-smp1 arm64-mitigation-smp4
 arm64-mitigation-a72 arm64-mitigation-a710 arm64-mitigation-max"
+KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES alloc-ranges-failure-smp1"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES klib-crc32c klib-lzo klib-xxhash writeback-smp1"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES shmem-uncached-smp1 shmem-uncached-smp4"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES dcache tmpfs zipfs"
@@ -338,6 +339,7 @@ case_group(){
 		all-kernel-smp1) echo all-kernel;;
 		all-smp1|bootmem|initrd|bare|user|socket|init|drivers|fat) echo all-smp1;;
 		exec|fd|signal|pipe|mmap|mm|logger|plain|debug) echo all-smp1;;
+		nomap-failure-smp1|alloc-ranges-failure-smp1) echo mm;;
 		irq|irq-smp1|irq-smp4|irq-route) echo irq;;
 		all-smp4|sched|serial|verbose) echo all-smp4;;
 		bare-smp1|bare-smp4) echo bare;;
@@ -1472,7 +1474,7 @@ run_case(){
 	esac
 	case "$args" in *driver_selftest=all*)memory=512;;esac
 	case "$name" in all-kernel-smp1)memory=576;;esac
-	case "$name" in nomap-*)memory=1024;;esac
+	case "$name" in nomap-*|alloc-ranges-failure-*)memory=3072;;esac
 	case "$name" in kexec-unusable-*)memory=2048;;esac
 	case "$name" in display-present|display-rate)memory=512;;esac
 	case "$name" in anr-ui-progress|watch-ambient-shell)memory=512;;esac
@@ -2081,6 +2083,108 @@ run_kexec_unusable_panic_case(){
 		return 1
 	fi
 	say "  ok   $name: $what"
+}
+
+# An exact no-map request with no usable page must panic before the kernel
+# finishes booting; continuing would return the requested range to the RAM pool.
+run_nomap_failure_case(){
+	local name=nomap-failure-smp1
+	local log="$LOGDIR/nomap-failure-smp1.log"
+	local dtb="$LOGDIR/dtb-nomap-failure-smp1.dtb" boot_args pid
+	local panic_seen=0 allocation_continued=0 completed=0
+	register_case "$name"
+	group_runs_case "$name"||return 0
+	TESTS=$((TESTS+1))
+	record_case_log "$name" "$log"
+	record_group_case "$name"
+	if ! make_dtb 1 "$dtb" "${MACHINE[@]}" -m 3072||
+	   ! sh "$TOPDIR/utils/reserved-memory-fixture.sh" "$dtb"||
+	   ! sh "$TOPDIR/utils/reserved-memory-failure-fixture.sh" "$dtb" no-map;then
+		echo "FAIL $name: cannot prepare the unavailable no-map range"
+		FAILURES=$((FAILURES+1))
+		return 1
+	fi
+	boot_args=$(gadget_cmdline "loglevel=6 panic=-1")||{
+		echo "FAIL $name: cannot assemble a boot command line"
+		FAILURES=$((FAILURES+1))
+		return 1
+	}
+	run_background "$QEMU" "${MACHINE[@]}" -m 3072 -smp 1 \
+		-dtb "$dtb" -kernel "$BUILD_DIR/kernel.kern" \
+		-append "$boot_args" -serial "file:$log" >/dev/null 2>&1
+	pid=$!
+	for _ in $(seq 1 600);do
+		if grep -aq 'PANIC: PCI DMA not stopped: earlier physical memory reservation failed' "$log" 2>/dev/null;then
+			panic_seen=1
+			break
+		fi
+		if grep -aq 'no free range for dynamic reserved memory' "$log" 2>/dev/null;then
+			allocation_continued=1
+			break
+		fi
+		if grep -aq 'kernel boot completed' "$log" 2>/dev/null;then
+			completed=1
+			break
+		fi
+		kill -0 "$pid" 2>/dev/null||break
+		sleep 0.2
+	done
+	kill -0 "$pid" 2>/dev/null&&stop_qemu "$pid"
+	if [ "$panic_seen" != 1 ]||[ "$completed" = 1 ]||[ "$allocation_continued" = 1 ];then
+		echo "FAIL $name: boot did not stop on the unallocatable no-map request"
+		tail -20 "$log" 2>/dev/null|sed 's/^/      /'
+		FAILURES=$((FAILURES+1))
+		return 1
+	fi
+	say "  ok   $name: an unallocatable no-map reservation stops boot"
+}
+
+run_alloc_ranges_failure_case(){
+	local name=alloc-ranges-failure-smp1
+	local log="$LOGDIR/$name.log" dtb="$LOGDIR/dtb-$name.dtb" boot_args pid
+	local warning_seen=0 panic_seen=0 completed=0
+	register_case "$name"
+	group_runs_case "$name"||return 0
+	TESTS=$((TESTS+1))
+	record_case_log "$name" "$log"
+	record_group_case "$name"
+	if ! make_dtb 1 "$dtb" "${MACHINE[@]}" -m 3072||
+	   ! sh "$TOPDIR/utils/reserved-memory-fixture.sh" "$dtb"||
+	   ! sh "$TOPDIR/utils/reserved-memory-failure-fixture.sh" "$dtb";then
+		echo "FAIL $name: cannot prepare the unavailable ordinary range"
+		FAILURES=$((FAILURES+1))
+		return 1
+	fi
+	boot_args=$(gadget_cmdline "loglevel=6 panic=-1")||{
+		echo "FAIL $name: cannot assemble a boot command line"
+		FAILURES=$((FAILURES+1))
+		return 1
+	}
+	run_background "$QEMU" "${MACHINE[@]}" -m 3072 -smp 1 \
+		-dtb "$dtb" -kernel "$BUILD_DIR/kernel.kern" \
+		-append "$boot_args" -serial "file:$log" >/dev/null 2>&1
+	pid=$!
+	for _ in $(seq 1 600);do
+		grep -aq 'WARN: mm-fdt: no free range for dynamic reserved memory' "$log" 2>/dev/null&&warning_seen=1
+		if grep -aq 'PANIC:' "$log" 2>/dev/null;then
+			panic_seen=1
+			break
+		fi
+		if grep -aq 'kernel boot completed' "$log" 2>/dev/null;then
+			completed=1
+			break
+		fi
+		kill -0 "$pid" 2>/dev/null||break
+		sleep 0.2
+	done
+	kill -0 "$pid" 2>/dev/null&&stop_qemu "$pid"
+	if [ "$warning_seen" != 1 ]||[ "$panic_seen" = 1 ]||[ "$completed" != 1 ];then
+		echo "FAIL $name: an ordinary alloc-ranges failure did not warn and continue"
+		tail -20 "$log" 2>/dev/null|sed 's/^/      /'
+		FAILURES=$((FAILURES+1))
+		return 1
+	fi
+	say "  ok   $name: an ordinary alloc-ranges failure warns and continues boot"
 }
 
 run_panic_busy_case(){
@@ -3969,6 +4073,8 @@ done
 queue_case "fmreclaim-smp1" 1 yes "loglevel=6 driver_selftest=fmreclaim kernel_only_test"
 queue_case "kexec-unusable-smp1" 1 yes "loglevel=6 acpi=on mm_selftest mm_handover_only kernel_only_test"
 flush_cases
+run_nomap_failure_case
+run_alloc_ranges_failure_case
 run_klog_persist_cases
 run_klog_detach_case
 for cpus in 1 4;do

@@ -15,7 +15,10 @@
 #include<stdint.h>
 #include<stdbool.h>
 #include<limits.h>
+#include<libfdt.h>
 #include<kernel/core/log.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/sections.h>
 #include<kernel/mm/memory.h>
 
 /* kexec hand-over reclaim (arm64 fmreclaim.c); nothing elsewhere. */
@@ -25,6 +28,97 @@ weak_func size_t mm_fmreclaim_metadata_ranges(mm_fmreclaim_range*ranges,size_t c
 	(void)ranges;
 	(void)cap;
 	return 0;
+}
+
+/*
+ * Device resources can be mapped before the physical map exists. Keep the
+ * direct aliases they establish so the dynamic reserved-memory allocator
+ * cannot later hand the same RAM to a no-map node.
+ */
+#define EARLY_ALIAS_MAX 64
+static struct{
+	uint64_t base;
+	uint64_t end;
+}early_aliases[EARLY_ALIAS_MAX];
+static size_t early_alias_count;
+
+static bool mm_phy_early_alias_overlaps_ram(uint64_t base,uint64_t length){
+	uint64_t end,ram_base,ram_length;
+	bool has_ram=false;
+	if(!length||base>UINT64_MAX-length)return false;
+	if(!fdt_address||fdt_check_header(fdt_address))return true;
+	end=base+length;
+	for(int index=0;fdt_get_memory(fdt_address,index,&ram_base,&ram_length);index++){
+		if(!ram_length||ram_base>UINT64_MAX-ram_length)continue;
+		has_ram=true;
+		if(base<ram_base+ram_length&&ram_base<end)return true;
+	}
+	return !has_ram;
+}
+
+void mm_phy_early_alias_record_raw(uint64_t base,size_t len);
+
+void mm_phy_early_alias_record(uintn_t base,size_t len){
+	if(mm_phy_is_initialized())return;
+	mm_phy_early_alias_record_raw(base,len);
+}
+
+void mm_phy_early_alias_record_raw(uint64_t base,size_t len){
+	uint64_t start=base,end;
+	if(!len||start>UINT64_MAX-len||
+	   !mm_phy_early_alias_overlaps_ram(start,len))return;
+	end=start+len;
+	/* Coalesce touching or overlapping aliases so the fixed table stays useful. */
+	for(size_t i=0;i<early_alias_count;){
+		if(start>early_aliases[i].end||end<early_aliases[i].base){
+			i++;
+			continue;
+		}
+		if(start>early_aliases[i].base)start=early_aliases[i].base;
+		if(end<early_aliases[i].end)end=early_aliases[i].end;
+		early_aliases[i]=early_aliases[--early_alias_count];
+		i=0;
+	}
+	if(early_alias_count>=EARLY_ALIAS_MAX){
+		for(size_t i=0;i<early_alias_count;i++){
+			if(early_aliases[i].base<start)start=early_aliases[i].base;
+			if(early_aliases[i].end>end)end=early_aliases[i].end;
+		}
+		early_aliases[0].base=start;
+		early_aliases[0].end=end;
+		early_alias_count=1;
+		log_warn("early direct-map alias table full; using a conservative no-map allocation range");
+		return;
+	}
+	early_aliases[early_alias_count].base=start;
+	early_aliases[early_alias_count++].end=end;
+}
+
+void mm_phy_early_alias_clear(void){
+	early_alias_count=0;
+}
+
+bool mm_phy_early_alias_complete(void){
+	return true;
+}
+
+bool mm_phy_early_alias_conflicts(uint64_t base,uint64_t len){
+	uint64_t end;
+	if(!len||base>UINT64_MAX-len)return true;
+	end=base+len;
+	for(size_t i=0;i<early_alias_count;i++)
+		if(base<early_aliases[i].end&&end>early_aliases[i].base)return true;
+	return false;
+}
+
+uint64_t mm_phy_early_alias_limit(uint64_t base,uint64_t len){
+	uint64_t end,limit=UINT64_MAX;
+	if(!len||base>UINT64_MAX-len)return base;
+	end=base+len;
+	for(size_t i=0;i<early_alias_count;i++)
+		if(base<early_aliases[i].end&&end>early_aliases[i].base)
+			if(early_aliases[i].base<limit)limit=early_aliases[i].base;
+	return limit;
 }
 
 void mm_init(void){
@@ -117,6 +211,7 @@ uintn_t mm_map_kernel_phy_mem(uintn_t phys,size_t len,mem_type type,memory_map_f
 	 * small bogus pointer virt_off, which callers then used for MMIO.
 	 */
 	if(unlikely(virt==0))return 0;
+	if(type!=MEM_MMIO)mm_phy_early_alias_record(virt_base,virt_len);
 	return virt_off+virt;
 }
 

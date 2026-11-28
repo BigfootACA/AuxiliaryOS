@@ -27,36 +27,127 @@
 
 static unsigned passed,failed;
 static bool early_enabled;
-static uintn_t early_alias[4],early_physical;
+#define EARLY_TARGETS 4
+#define EARLY_ALIAS_PAGES 4
+static bool early_policy[EARLY_TARGETS];
+static uintn_t early_alias[EARLY_TARGETS][4],early_physical[EARLY_TARGETS];
+static size_t early_span[EARLY_TARGETS];
+#define DIRECT_TARGETS 2
+static bool direct_policy[DIRECT_TARGETS],direct_recorded[DIRECT_TARGETS];
+static uintn_t direct_physical[DIRECT_TARGETS];
+static size_t direct_span[DIRECT_TARGETS];
+static int reserved_tree(fdt tree,unsigned cells,size_t capacity);
+static void check(bool success,const char*description);
 #ifdef __aarch64__
 static bool early_remap_owned,early_remap_sparse,early_remap_accounted,early_remap_released;
 static void early_fdt_remap(memory_map*item);
 #endif
 
+static bool early_target(const char*path,memory_map*item){
+	uint64_t base,length,size,alignment;
+	int node;
+	if((node=fdt_path_offset(fdt_address,path))<0)return false;
+	if(!mm_fdt_reserved_map(fdt_address,node,0,item))
+		return item->flags.bits.nomap;
+	if(!fdt_getprop(fdt_address,node,"no-map",NULL)||
+	   !fdt_get_reserved_alloc(fdt_address,node,0,&base,&length,&size,&alignment))
+		return false;
+	memzero(item,sizeof(*item));
+	item->base=base,item->size=size,item->flags.num=MEM_FLAG_NOMAP;
+	return true;
+}
+
+static uintn_t fixture_memory_end(void){
+	uint64_t base,size,end=0;
+	for(int i=0;fdt_get_memory(fdt_address,i,&base,&size);i++){
+		if(!size||base>UINT64_MAX-size)continue;
+		if(base+size>end)end=base+size;
+	}
+	return end>UINTN_MAX?0:(uintn_t)end;
+}
+
 static void early_mapping(cmdline_argument*argument){
+	const char*paths[EARLY_TARGETS]={
+		"/reserved-memory/nomap@70000001",
+		"/reserved-memory/exact@74000000",
+		"/reserved-memory/anywhere",
+		"/reserved-memory/full",
+	};
+	const char*direct_paths[DIRECT_TARGETS]={
+		"/reserved-memory/direct-three@106000",
+		"/reserved-memory/direct-large@206000",
+	};
 	(void)argument;
-	int parent,node;
 	memory_map item;
 	if(early_enabled&&fdt_getprop(fdt_address,0,"auxiliaryos,reserved-memory-test",NULL)){
 		/* a driver that claims its pool before the reclaim */
 		of_node pool={.fdt=&fdt_address,.node=fdt_path_offset(fdt_address,"/reserved-memory/claimed@70020000")};
 		(void)of_reserved_memory_claim(&pool);
 	}
+	uintn_t end;
 	if(!early_enabled||mm_phy_is_initialized()||
 	   !fdt_getprop(fdt_address,0,"auxiliaryos,reserved-memory-test",NULL))return;
-	if((parent=fdt_path_offset(fdt_address,"/reserved-memory"))<0)return;
-	fdt_for_each_subnode(node,fdt_address,parent){
-		if(mm_fdt_reserved_map(fdt_address,node,0,&item)||!item.flags.bits.nomap)continue;
-		early_physical=item.base;
+	end=fixture_memory_end();
+	for(size_t target=0;target<EARLY_TARGETS;target++){
+		if(!early_target(paths[target],&item))continue;
+		early_physical[target]=round_down(item.base,PAGE_SIZE);
+		early_span[target]=2*PAGE_SIZE;
+		if(target>=2){
+			if(end<EARLY_ALIAS_PAGES*PAGE_SIZE)continue;
+			early_physical[target]=round_down(end-EARLY_ALIAS_PAGES*PAGE_SIZE,PAGE_SIZE);
+			early_span[target]=EARLY_ALIAS_PAGES*PAGE_SIZE;
+		}
+		early_policy[target]=mm_fdt_range_nomap(early_physical[target],early_span[target]);
 #ifdef __aarch64__
-		early_fdt_remap(&item);
+		if(target<2)early_fdt_remap(&item);
 #endif
 		mem_type types[]={MEM_MMIO,MEM_RESERVED,MEM_FIRMWARE,MEM_KERNEL};
 		for(size_t i=0;i<ARRAYLEN(types);i++)
-			early_alias[i]=mm_map_kernel_phy_mem(item.base+1,PAGE_SIZE,types[i],
+			early_alias[target][i]=mm_map_kernel_phy_mem(early_physical[target]+1,
+				target<2?PAGE_SIZE:early_span[target]-1,types[i],
 				(memory_map_flags){.num=MEM_FLAG_RW|MEM_FLAG_UNCACHED});
-		break;
 	}
+	for(size_t target=0;target<DIRECT_TARGETS;target++){
+		int node=fdt_path_offset(fdt_address,direct_paths[target]);
+		uint64_t base,length,size,alignment;
+		if(node<0||!fdt_get_reserved_alloc(fdt_address,node,0,&base,&length,&size,&alignment))continue;
+		direct_physical[target]=round_down(base,PAGE_SIZE);
+		direct_span[target]=round_up(size,PAGE_SIZE);
+		direct_policy[target]=mm_fdt_range_nomap(direct_physical[target],direct_span[target]);
+		mm_phy_early_alias_record(direct_physical[target],direct_span[target]);
+		direct_recorded[target]=mm_phy_early_alias_conflicts(direct_physical[target],direct_span[target]);
+	}
+}
+
+static int alias_allocations(void){
+	const fdt64_t three[]={cpu_to_fdt64(0x100000),cpu_to_fdt64(0x3000)};
+	const fdt64_t disjoint[]={cpu_to_fdt64(0x100000),cpu_to_fdt64(0x5000)};
+	const fdt64_t large[]={cpu_to_fdt64(0x200000),cpu_to_fdt64(0x100000)};
+	uint64_t allocated;
+	memory_map item;
+	mm_phy_map_reset();
+	mm_phy_map_reset();
+	mm_phy_early_alias_clear();
+	mm_add_phy_mem_simple("three",MEM_AVAILABLE,0x100000,0x3000,MEM_FLAG_RW);
+	mm_add_phy_mem_simple("three",MEM_RESERVED,0x102000,PAGE_SIZE,MEM_FLAG_RW|MEM_FLAG_NOMAP);
+	mm_phy_early_alias_record(0x102000,PAGE_SIZE);
+	check(mm_fdt_alloc_range(0x100000,0x3000,2*PAGE_SIZE,PAGE_SIZE,true,&allocated)&&allocated==0x100000,"three-page alias allocates 0x100000");
+	mm_phy_map_reset();
+	mm_phy_early_alias_clear();
+	mm_add_phy_mem_simple("disjoint",MEM_AVAILABLE,0x100000,0x5000,MEM_FLAG_RW);
+	mm_add_phy_mem_simple("disjoint",MEM_RESERVED,0x101000,PAGE_SIZE,MEM_FLAG_RW|MEM_FLAG_NOMAP);
+	mm_add_phy_mem_simple("disjoint",MEM_RESERVED,0x103000,PAGE_SIZE,MEM_FLAG_RW|MEM_FLAG_NOMAP);
+	mm_phy_early_alias_record(0x101000,PAGE_SIZE);mm_phy_early_alias_record(0x103000,PAGE_SIZE);
+	check(mm_fdt_alloc_range(0x100000,0x5000,PAGE_SIZE,PAGE_SIZE,true,&allocated)&&allocated==0x104000,"disjoint aliases allocate 0x104000");
+	mm_phy_map_reset();
+	mm_phy_early_alias_clear();
+	mm_add_phy_mem_simple("large",MEM_AVAILABLE,0x200000,0x100000,MEM_FLAG_RW);
+	mm_add_phy_mem_simple("large",MEM_RESERVED,0x240000,0xc0000,MEM_FLAG_RW|MEM_FLAG_NOMAP);
+	mm_phy_early_alias_record(0x240000,0xc0000);
+	check(mm_fdt_alloc_range(0x200000,0x100000,PAGE_SIZE,PAGE_SIZE,true,&allocated)&&allocated==0x23f000,"large alias allocates 0x23f000");
+	mm_phy_map_reset();(void)three;(void)disjoint;(void)large;(void)item;
+	(void)item;
+	return 0;
 }
 
 REGISTER_CMDLINE(nomap_fixture){
@@ -171,9 +262,18 @@ static int reservation_mapping(void){
 	if(fdt_setprop(tree,node,"no-map",NULL,0))goto out;
 	check(!mm_fdt_reserved_map(tree,node,0,&item)&&(item.flags.num&MEM_FLAG_NOMAP),
 	      "static no-map reservation excludes both boundary pages");
+	check(fdt_reserved_range_nomap(tree,node,0xc2000001,4096),
+	      "static no-map policy covers the declared range");
 	if(fdt_delprop(tree,node,"reg")||fdt_setprop_u64(tree,node,"size",PAGE_SIZE)||
-	   fdt_setprop(tree,node,"alloc-ranges",range,sizeof(range))||
-	   !fdt_set_reserved_alloc(tree,node,0xc2200000,PAGE_SIZE))goto out;
+	   fdt_setprop(tree,node,"alloc-ranges",range,sizeof(range)))goto out;
+	check(fdt_reserved_range_nomap(tree,node,0xc2000000,PAGE_SIZE),
+	      "unresolved dynamic no-map covers its alloc-ranges");
+	check(!fdt_reserved_range_nomap(tree,node,0xc2400000,PAGE_SIZE),
+	      "unresolved dynamic no-map stays within its alloc-ranges");
+	if(!fdt_set_reserved_alloc(tree,node,0xc2200000,PAGE_SIZE))goto out;
+	check(!fdt_reserved_range_nomap(tree,node,0xc2000000,PAGE_SIZE)&&
+	      fdt_reserved_range_nomap(tree,node,0xc2200000,PAGE_SIZE),
+	      "allocator placement narrows early no-map policy");
 	check(!mm_fdt_reserved_map(tree,node,0,&item)&&item.base==0xc2200000&&
 	      item.size==PAGE_SIZE&&(item.flags.num&MEM_FLAG_NOMAP),
 	      "dynamic no-map reservation retains the allocator placement");
@@ -231,6 +331,10 @@ static void linear_mapping(void){
 	mm_mmu_update(&item);
 	check(!mmu_lookup_map(mm_phys_to_virt(physical),&level),
 	      "no-map removes the kernel linear alias");
+	mm_phy_early_alias_record_raw(physical,PAGE_SIZE);
+	check(mm_phy_early_alias_conflicts(physical,PAGE_SIZE)&&
+	      mm_phy_early_alias_conflicts(physical,PAGE_SIZE),
+	      "raw early alias records retain the original physical base");
 	check(!mmu_lookup_map_in((void*)mm_phys_to_virt((uintn_t)mmu_linear_table),physical,&level),
 	      "no-map removes the identity alias");
 	check(mmu_lookup_map(mm_phys_to_virt(physical-PAGE_SIZE),&level)&&
@@ -259,20 +363,32 @@ static void boot_reservations(void){
 	check(early_remap_sparse,"FDT header probing leaves no direct alias of no-map RAM");
 	check(early_remap_accounted,"FDT remap retains only the full body mapping");
 	check(early_remap_released,"releasing the FDT body restores alias accounting");
-	for(size_t i=0;i<ARRAYLEN(early_alias);i++){
-		bool alias=early_alias[i]>=VIRT_VMALLOC_START&&early_alias[i]<VIRT_VMALLOC_END;
-		check(alias&&mmu_lookup_map(early_alias[i],&early_level)&&
-		      !mmu_lookup_map(mm_phys_to_virt(early_physical),&early_level),
-		      "every early caller type retains an explicit no-map alias");
-		if(alias)vfree((void*)(uintptr_t)round_down(early_alias[i],PAGE_SIZE));
-		early_alias[i]=0;
+	check(early_policy[0]&&early_policy[1],"early no-map policy covers static and exact dynamic ranges");
+	check(!early_policy[2]&&!early_policy[3],
+	      "unrestricted no-map requests keep direct mappings for allocator exclusion");
+	for(size_t target=0;target<EARLY_TARGETS;target++){
+		for(size_t i=0;i<ARRAYLEN(early_alias[target]);i++){
+			uintn_t alias_va=early_alias[target][i];
+			bool alias=alias_va>=VIRT_VMALLOC_START&&alias_va<VIRT_VMALLOC_END;
+			if(early_policy[target])check(alias&&mmu_lookup_map(alias_va,&early_level)&&
+			      !mmu_lookup_map(mm_phys_to_virt(early_physical[target]),&early_level),
+			      "bounded no-map candidates retain explicit aliases for every caller type");
+			else check(!alias&&mmu_lookup_map(alias_va,&early_level),
+			      "unrestricted no-map requests retain the early direct alias");
+			if(alias)vfree((void*)(uintptr_t)round_down(alias_va,PAGE_SIZE));
+			early_alias[target][i]=0;
+		}
 	}
 #endif
+	memory_map dynamic[8]={0};
+	size_t dynamic_count=0;
 	int parent=fdt_path_offset(fdt_address,"/reserved-memory"),node;
 	if(parent<0){check(false,"find boot reservation fixture");return;}
 	fdt_for_each_subnode(node,fdt_address,parent){
 		memory_map expected,actual;
 		int ret;
+		int length;
+		bool is_dynamic=!fdt_getprop(fdt_address,node,"reg",&length);
 		/* reusable pools may be given back already: reusable_claims() checks them */
 		if(fdt_getprop(fdt_address,node,"reusable",NULL))continue;
 		ret=mm_fdt_reserved_map(fdt_address,node,0,&expected);
@@ -282,6 +398,13 @@ static void boot_reservations(void){
 			check(false,"resolve boot reservation fixture placement");
 			continue;
 		}
+		if(is_dynamic&&expected.flags.bits.nomap&&dynamic_count<ARRAYLEN(dynamic)){
+			for(size_t i=0;i<dynamic_count;i++)
+				check(expected.base+expected.size<=dynamic[i].base||
+				      expected.base>=dynamic[i].base+dynamic[i].size,
+				      "dynamic no-map allocations do not overlap each other");
+			dynamic[dynamic_count++]=expected;
+		}
 		check(mm_lookup_phy_map_item(&actual,expected.base)&&actual.type==MEM_RESERVED&&
 		      actual.flags.bits.nomap==expected.flags.bits.nomap&&
 		      !mm_physical_managed(expected.base,expected.size),
@@ -290,6 +413,12 @@ static void boot_reservations(void){
 		bool splash=label&&!strcmp(label,"cont_splash_region");
 		check(actual.flags.bits.uncached==splash,
 		      "firmware framebuffer reservation carries Normal-NC");
+		if(expected.flags.bits.nomap&&!early_policy[2]){
+			for(size_t target=2;target<EARLY_TARGETS;target++)
+				check(expected.base+expected.size<=early_physical[target]||
+				      expected.base>=early_physical[target]+early_span[target],
+				      "dynamic no-map allocation avoids early direct-alias pages");
+		}
 #ifdef __aarch64__
 		uint8_t level;
 		for(uint64_t at=expected.base;at<expected.base+expected.size;at+=PAGE_SIZE){
@@ -433,6 +562,21 @@ static void reusable_claims(void){
 	check(of_reserved_memory_claim(&fixed)==0,
 	      "a pool that is not reusable is never refused");
 }
+static void direct_record_test(void){
+	memory_map item;
+	uint64_t allocated;
+	const fdt64_t range[]={cpu_to_fdt64(0x100000),cpu_to_fdt64(0x3000)};
+	mm_phy_map_reset();
+	mm_phy_early_alias_clear();
+	mm_add_phy_mem_simple("direct-three",MEM_AVAILABLE,0x100000,0x3000,MEM_FLAG_RW);
+	mm_add_phy_mem_simple("direct-three",MEM_RESERVED,0x102000,PAGE_SIZE,MEM_FLAG_RW|MEM_FLAG_NOMAP);
+	mm_phy_early_alias_record_raw(0x102000,PAGE_SIZE);
+	check(mm_fdt_alloc_range(0x100000,0x3000,2*PAGE_SIZE,PAGE_SIZE,true,&allocated)&&
+	      allocated==0x100000,"direct raw alias excludes only its own page");
+	(void)range,(void)item;
+	mm_phy_map_reset();
+	mm_phy_early_alias_clear();
+}
 
 static int reserved_selftest(void){
 	fdt tree=zalloc(4096);
@@ -453,18 +597,30 @@ static int reserved_selftest(void){
 		#define SET(_name,_data,_length) do{if(fdt_setprop(tree,node,_name,_data,_length))goto out;}while(0)
 		SET("size",requested+2-cells,cells*sizeof(fdt32_t));
 		SET("alloc-ranges",tuple,2*cells*sizeof(fdt32_t));
-		check(!fdt_get_reserved_reg(tree,node,0,&base,&size)&&base==0xc2000000&&size==0x400000,
-			"resolve a fixed allocation with the parent's cell widths");
+		check(fdt_get_reserved_reg(tree,node,0,&base,&size)==-FDT_ERR_NOTFOUND&&!base&&!size,
+			"an exact alloc-ranges request waits for the allocator");
+		check(fdt_get_reserved_alloc(tree,node,0,&base,&length,&size,&alignment)&&
+		      base==0xc2000000&&length==0x400000&&size==0x400000&&!alignment,
+			"report an exact allocation request with the parent's cell widths");
+		SET("no-map",NULL,0);
+		check(mm_fdt_check_initrd_range(tree,0xc2000000,PAGE_SIZE)==EACCES,
+			"reject an initrd that overlaps an exact no-map allocation window");
+		if(fdt_delprop(tree,node,"no-map"))goto out;
 		check(fdt_get_reserved_reg(tree,node,1,&base,&size)==-FDT_ERR_NOTFOUND&&!base&&!size,
 			"a single allocation has no second resource");
 		SET("alignment",requested+2-cells,cells*sizeof(fdt32_t));
-		check(!fdt_get_reserved_reg(tree,node,0,&base,&size),"accept an aligned fixed range");
+		check(fdt_get_reserved_alloc(tree,node,0,&base,&length,&size,&alignment)&&
+		      alignment==0x400000,"report an aligned allocation request");
 		requested[1]=cpu_to_fdt32(0x400001);
 		SET("alignment",requested+2-cells,cells*sizeof(fdt32_t));
-		check(fdt_get_reserved_reg(tree,node,0,&base,&size)==-FDT_ERR_BADVALUE,"reject non-power-of-two alignment");
+		check(!fdt_get_reserved_alloc(tree,node,0,&base,&length,&size,&alignment),
+			"reject non-power-of-two alignment");
 		requested[1]=cpu_to_fdt32(0x4000000);
 		SET("alignment",requested+2-cells,cells*sizeof(fdt32_t));
-		check(fdt_get_reserved_reg(tree,node,0,&base,&size)==-FDT_ERR_BADVALUE,"reject an unaligned fixed range");
+		check(fdt_get_reserved_alloc(tree,node,0,&base,&length,&size,&alignment),
+			"accept an allocation range whose start needs alignment");
+		check(!fdt_set_reserved_alloc(tree,node,0xc2000000,0x400000),
+			"reject an unaligned allocator placement");
 		if(fdt_delprop(tree,node,"alignment"))goto out;
 		requested[1]=cpu_to_fdt32(0x200000);
 		SET("size",requested+2-cells,cells*sizeof(fdt32_t));
@@ -548,10 +704,12 @@ static int reserved_selftest(void){
 	r=many_allocations();
 	if(!r)r=reservation_mapping();
 	if(!r)linear_mapping();
+	if(!r)direct_record_test();
 	if(!r)boot_reservations();
 	if(!r)reusable_claims();
 	if(!r)reusable_release();
 	if(!r)fragmented_hotplug();
+	if(!r)r=alias_allocations();
 	if(!r&&failed)r=EIO;
 out:
 	if(r&&!failed)failed++,log_error("FAIL: construct reserved-memory fixture");

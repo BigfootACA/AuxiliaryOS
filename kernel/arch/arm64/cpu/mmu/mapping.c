@@ -32,9 +32,13 @@ int mmu_map_virt_to_phy(
 	memory_map_flags flags
 ){
 	table_desc template={.value=0};
+	uint64_t mapped_phys;
+	size_t mapped_len;
 	if(unlikely(len<=0))RET(EINVAL);
 	if(unlikely(len>SIZE_MAX-(PAGE_SIZE-1)))RET(ERANGE);
 	len=round_up(len,PAGE_SIZE);
+	mapped_phys=phys;
+	mapped_len=len;
 	if(unlikely((uint64_t)len>(uint64_t)PHY_ADDR_MAX+1))RET(ERANGE);
 	if(unlikely(virt%PAGE_SIZE!=0))RET(EFAULT);
 	if(unlikely((uint64_t)len-1>UINT64_MAX-virt))RET(ERANGE);
@@ -57,6 +61,8 @@ int mmu_map_virt_to_phy(
 	if(physical)mm_inventory_write_end();
 	else mm_inventory_update_end();
 	if(kernel)spinlock_unlock_irqrestore(&arm64_kernel_mapping_lock,irq_flags);
+	if(!r&&!mm_phy_is_initialized())
+		mm_phy_early_alias_record_raw(mapped_phys,mapped_len);
 	return r;
 }
 

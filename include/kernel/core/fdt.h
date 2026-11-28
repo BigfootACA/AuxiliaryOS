@@ -34,6 +34,7 @@ extern bool fdt_get_reg(fdt fdt,int off,int index,uint64_t*base,uint64_t*size);
 extern bool fdt_get_reg_with_parent(fdt fdt,int off,int parent,int index,uint64_t*base,uint64_t*size);
 /* Zero for a tuple (size may be zero), -FDT_ERR_NOTFOUND for no physical memory, otherwise an error. */
 extern int fdt_get_reserved_reg(fdt fdt,int off,int index,uint64_t*base,uint64_t*size);
+extern bool fdt_reserved_range_nomap(fdt fdt,int off,uint64_t base,uint64_t size);
 extern bool fdt_get_reserved_alloc(fdt fdt,int off,int index,uint64_t*base,uint64_t*length,uint64_t*size,uint64_t*alignment);
 extern bool fdt_set_reserved_alloc(fdt fdt,int off,uint64_t base,uint64_t size);
 extern void fdt_clear_reserved_allocs(fdt fdt);
