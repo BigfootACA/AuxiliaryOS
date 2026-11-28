@@ -919,8 +919,12 @@ static int dpu_plane_prepare(display_plane *plane, display_crtc *crtc, const dis
 			return r;
 		dma = pipe->scanout[pipe->staged_slot - 1].buffers[0].dma;
 	} else {
+		r = dpu_scanout_release_deferred(pipe);
+		if (r)
+			return r;
 		pipe->staged_slot = 0;
 		pipe->staged_size = 0;
+		pipe->staged_direct = false;
 		pipe->staged_valid = true;
 	}
 	r = dpu_perf_prepare(pipe, mode, layer);

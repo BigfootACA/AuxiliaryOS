@@ -286,6 +286,30 @@ static int retire_lifetime_test(struct review_fixture *fixture)
 		  pipe->scanout[0].buffers[0].cpu != first.bo->cpu &&
 		  pipe->scanout[1].buffers[0].cpu != first.bo->cpu,
 	      "retired direct slot detaches while its DMA mapping remains owned");
+	if (!r) {
+		bool first_mapping = first.bo->dma_mapping;
+
+		r = dpu_plane_ops.commit(&pipe->plane, &pipe->crtc, &review_mode, NULL, 0);
+		if (!r)
+			r = dpu_crtc_ops.atomic_flush(&pipe->crtc);
+		log_info("qcom-dpu-zc-review: blank-submit active=%u pending=%u frame=%u "
+			 "first-map=%p second-map=%p result=%d",
+			 pipe->active_slot, pipe->pending_slot, pipe->frame_pending,
+			 first.bo->dma_mapping, second.bo->dma_mapping, r);
+		if (!r) {
+			clear_flush(fixture);
+			inject_vsync(fixture);
+			r = dpu_crtc_ops.atomic_flush(&pipe->crtc);
+		}
+		log_info("qcom-dpu-zc-review: blank-retire active=%u pending=%u frame=%u "
+			 "first-map=%p second-map=%p result=%d",
+			 pipe->active_slot, pipe->pending_slot, pipe->frame_pending,
+			 first.bo->dma_mapping, second.bo->dma_mapping, r);
+		check(first_mapping && !r && pipe->active_slot == 0 &&
+			  !pipe->pending_slot && !pipe->frame_pending &&
+			  !first.bo->dma_mapping && second.bo->dma_mapping,
+		      "blank retirement releases only the safe deferred direct mapping");
+	}
 	pipe->mode_on = false;
 	pipe->frame_pending = false;
 	cleanup_r = dpu_scanout_release(pipe);
