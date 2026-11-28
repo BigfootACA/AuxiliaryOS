@@ -13,10 +13,13 @@ from native_state import collect_current_thread, collect_native_bugcheck, collec
 from native_threads import collect_process_threads
 from native_memory import lower_memory, stage1_memory, NativeMemoryError, PhysicalRamReader
 from stopped_context import read_stopped_context
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from acpi_graph import sha256
 
 
 directory = Path(os.environ['EFI_WINDOWS_DIRECTORY'])
 expected_level = int(os.environ['EFI_WINDOWS_LEVEL'])
+case_id = (directory / 'EFITEST.ID').read_text(encoding='ascii').strip()
 symbols = {}
 ARM64_DIRECT_MAP_BASE = 0xffff800000000000
 ARM64_PAGE_SHIFT = 12
@@ -54,6 +57,212 @@ def save(name, data):
         json.dump(data, stream, indent=2)
         stream.write('\n')
     pending.rename(destination)
+
+
+def _gdb_bytes(address_value, size):
+    if size < 0 or size > 2 * 1024 * 1024:
+        raise RuntimeError('ACPI observation range is outside the bounded reader')
+    return bytes(gdb.selected_inferior().read_memory(int(address_value), size))
+
+
+def _physical_bytes(address_value, size):
+    if not address_value or address_value + size > 1 << 48:
+        raise RuntimeError('ACPI physical range is invalid')
+    return _gdb_bytes(ARM64_DIRECT_MAP_BASE + address_value, size)
+
+
+def _u32(data, offset):
+    return int.from_bytes(data[offset:offset + 4], 'little')
+
+
+def _u64(data, offset):
+    return int.from_bytes(data[offset:offset + 8], 'little')
+
+
+def _write_binary(name, data):
+    destination = directory / name
+    if destination.exists():
+        raise RuntimeError('refusing to overwrite ' + str(destination))
+    destination.write_bytes(data)
+    return name
+
+
+def _signature(data):
+    try:
+        return data[:4].decode('ascii')
+    except UnicodeDecodeError as error:
+        raise RuntimeError('ACPI signature is not ASCII') from error
+
+
+def _graph_manifest(case, domain, generation, source, role, nodes, root, **metadata):
+    rows = []
+    counts = {}
+    for index, node in enumerate(nodes):
+        signature = node['signature']
+        if node['kind'] == 'sdt':
+            counts[signature] = counts.get(signature, 0) + 1
+            instance = counts[signature]
+        else:
+            instance = 0
+        filename = f'acpi-{role}-{index:02d}.bin'
+        _write_binary(filename, node['data'])
+        rows.append({
+            'index': index, 'kind': node['kind'], 'signature': signature,
+            'instance': instance, 'address': node['address'],
+            'length': len(node['data']), 'sha256': sha256(node['data']),
+            'file': filename, 'edges': node.get('edges', []),
+        })
+    manifest = {
+        'schema_version': 1, 'case': case, 'domain_id': domain,
+        'generation': generation, 'source': source, 'root': root,
+        'nodes': rows,
+    }
+    manifest.update(metadata)
+    save(f'acpi-{role}.json', manifest)
+
+
+def _snapshot_graph(snapshot, domain, generation):
+    """Serialize the private acpi_snapshot while its GDB stop point is live."""
+    snapshot_type = snapshot.type.strip_typedefs()
+    byte_offset = int(next(field for field in snapshot_type.fields() if field.name == 'bytes').bitpos) // 8
+    graph = snapshot['graph']
+    count = int(graph['count'])
+    if count > 72:
+        raise RuntimeError('ACPI snapshot has too many nodes')
+    sizes = [int(graph['sizes'][index]) for index in range(2)]
+    base = int(snapshot.address) + byte_offset
+    nodes = []
+    for index in range(count):
+        node = graph['nodes'][index]
+        kind = int(node['kind'])
+        region = int(node['region'])
+        offset = int(node['offset']) + (sizes[0] if region else 0)
+        data = _gdb_bytes(base + offset, int(node['length']))
+        if kind == 0:
+            name = 'RSDP'
+            node_kind = 'rsdp'
+        elif kind == 1:
+            name = bytes(node['signature']).decode('ascii')
+            node_kind = 'sdt'
+        elif kind == 2:
+            name = 'FACS'
+            node_kind = 'facs'
+        else:
+            name = 'BGRT-image'
+            node_kind = 'asset'
+        nodes.append({'kind': node_kind, 'signature': name, 'address': int(node['source']), 'data': data, 'raw': node})
+    root_table = int(graph['root_table'])
+    root = int(graph['roots'][0]) if int(graph['root_count']) else root_table
+    if root_table >= count:
+        raise RuntimeError('ACPI snapshot root is outside its graph')
+    # The first node is always RSDP; graph edges are reconstructed from the
+    # saved bytes, never copied from a debugger-side declaration.
+    by_address = {node['address']: index for index, node in enumerate(nodes)}
+    for index, entry in enumerate(nodes):
+        raw = entry['raw']
+        edges = []
+        for link, field in (('dsdt', 'dsdt'), ('facs', 'facs'), ('asset', 'asset')):
+            target = int(raw[field])
+            if target != 0xFFFF:
+                if target >= count:
+                    raise RuntimeError('ACPI snapshot edge is outside its graph')
+                edges.append({'link': link, 'to': target})
+        if index == 0:
+            if root_table < count:
+                edges.append({'link': 'xsdt', 'to': root_table})
+        elif index == root_table:
+            entry_count = max(0, (len(entry['data']) - 36) // (8 if bool(graph['root64']) else 4))
+            for child in range(min(entry_count, int(graph['root_count']))):
+                target = int(graph['roots'][child])
+                if target < count:
+                    edges.append({'link': 'entry', 'to': target})
+        entry['edges'] = edges
+    provenance = 'generated' if int(snapshot['provenance']) else 'incoming'
+    _graph_manifest(case_id, domain, generation, provenance, 'kernel', nodes, 0)
+
+
+def _efi_acpi_address(domain):
+    acpi_guid = (0x8868E871, 0xE4F1, 0x11D3, (0xBC, 0x22, 0x00, 0x80, 0xC7, 0x3C, 0x88, 0x81))
+    count = int(domain['configuration_count'])
+    for index in range(min(count, 16)):
+        guid = domain['configuration_guids'][index]
+        if (int(guid['data1']), int(guid['data2']), int(guid['data3']), tuple(int(guid['data4'][i]) for i in range(8))) == acpi_guid:
+            return int(domain['configuration_addresses'][index])
+    raise RuntimeError('EFI ACPI configuration entry is missing')
+
+
+def _efi_graph(domain, key):
+    rsdp_address = _efi_acpi_address(domain)
+    rsdp = _physical_bytes(rsdp_address, 36)
+    if rsdp[:8] != b'RSD PTR ' or rsdp[15] < 2 or not _u64(rsdp, 24):
+        raise RuntimeError('EFI ACPI RSDP is invalid')
+    nodes = [{'kind': 'rsdp', 'signature': 'RSDP', 'address': rsdp_address, 'data': rsdp, 'edges': []}]
+    by_address = {rsdp_address: 0}
+
+    def add(address, kind='sdt', signature=None):
+        if address in by_address:
+            return by_address[address]
+        if kind == 'asset':
+            header = _physical_bytes(address, 14)
+            length = int.from_bytes(header[2:6], 'little')
+            minimum = 54
+        else:
+            header = _physical_bytes(address, 36 if kind == 'sdt' else 8)
+            length = _u32(header, 4)
+            minimum = 36 if kind == 'sdt' else 64
+        if length < minimum or length > 1024 * 1024:
+            raise RuntimeError('EFI ACPI table length is invalid')
+        data = _physical_bytes(address, length)
+        if kind == 'sdt':
+            actual = _signature(data)
+            if signature and actual != signature:
+                raise RuntimeError('EFI ACPI signature changed during capture')
+            name = actual
+        elif kind == 'facs':
+            name = 'FACS'
+        else:
+            name = 'BGRT-image'
+        index = len(nodes)
+        by_address[address] = index
+        nodes.append({'kind': kind, 'signature': name, 'address': address, 'data': data, 'edges': []})
+        return index
+
+    xsdt_address = _u64(rsdp, 24)
+    xsdt_index = add(xsdt_address, signature='XSDT')
+    nodes[0]['edges'].append({'link': 'xsdt', 'to': xsdt_index})
+    xsdt = nodes[xsdt_index]['data']
+    if (len(xsdt) - 36) % 8:
+        raise RuntimeError('EFI XSDT length is not aligned')
+    for offset in range(36, len(xsdt), 8):
+        target = _u64(xsdt, offset)
+        child = add(target)
+        nodes[xsdt_index]['edges'].append({'link': 'entry', 'to': child})
+    for node in list(nodes):
+        if node['signature'] == 'FACP':
+            data = node['data']
+            dsdt = _u64(data, 140) if len(data) >= 148 and _u64(data, 140) else _u32(data, 40)
+            facs = _u64(data, 132) if len(data) >= 140 and _u64(data, 132) else _u32(data, 36)
+            node['edges'].append({'link': 'dsdt', 'to': add(dsdt, signature='DSDT')})
+            if facs:
+                node['edges'].append({'link': 'facs', 'to': add(facs, 'facs')})
+        elif node['signature'] == 'BGRT' and len(node['data']) >= 48 and _u64(node['data'], 40):
+            node['edges'].append({'link': 'asset', 'to': add(_u64(node['data'], 40), 'asset')})
+    table = gdb.lookup_type('efi_execution_tables')
+    tables_pa = int(domain['tables'])
+    system_offset = int(next(field for field in table.fields() if field.name == 'system').bitpos) // 8
+    config_offset = int(next(field for field in table.fields() if field.name == 'configuration').bitpos) // 8
+    system_data = _physical_bytes(tables_pa + system_offset, gdb.lookup_type('efi_system_table').sizeof)
+    config_data = _physical_bytes(tables_pa + config_offset, int(domain['configuration_count']) * gdb.lookup_type('efi_configuration_table').sizeof)
+    _write_binary('acpi-efi-system.bin', system_data)
+    _write_binary('acpi-efi-config.bin', config_data)
+    descriptors = []
+    for index in range(min(int(domain['map_cache_count']), 256)):
+        descriptor = domain['map_cache'][index]
+        descriptors.append({'type': int(descriptor['type']), 'pa': int(descriptor['physical_start']['uintn']), 'pages': int(descriptor['pages']), 'attributes': int(descriptor['attribute'])})
+    source = json.loads((directory / 'acpi-kernel.json').read_text(encoding='utf-8'))['source']
+    _graph_manifest(case_id, int(domain['id']), int(domain['generation']), source, 'efi', nodes, 0,
+                    system_pa=tables_pa + system_offset, config_pa=tables_pa + config_offset,
+                    ebs_key=key, memory_map=descriptors)
 
 
 def trace_snapshot(storage, counter, capacity):
@@ -429,6 +638,36 @@ class Preparation(gdb.Breakpoint):
         return False
 
 
+class AcpiMaterialization(gdb.Breakpoint):
+    """Capture the pinned snapshot at the provider's private stop point."""
+    def stop(self):
+        try:
+            domain = gdb.Value(word('x0')).cast(gdb.lookup_type('efi_domain').pointer()).dereference()
+            snapshot = gdb.Value(word('x1')).cast(gdb.lookup_type('acpi_snapshot').pointer()).dereference()
+            generation = word('x2')
+            _snapshot_graph(snapshot, int(domain['id']), generation)
+            save('acpi-kernel-observed.json', {
+                'domain_id': int(domain['id']), 'generation': generation,
+                'source': json.loads((directory / 'acpi-kernel.json').read_text())['source'],
+            })
+        except (gdb.error, gdb.GdbError, OSError, RuntimeError, TypeError, ValueError, KeyError) as error:
+            save('acpi-kernel-error.json', {'error': str(error)})
+        return False
+
+
+class AcpiEbsObservation(gdb.Breakpoint):
+    """Capture the same domain's physical EFI graph at the final map key."""
+    def stop(self):
+        try:
+            domain = gdb.Value(word('x0')).cast(gdb.lookup_type('efi_domain').pointer()).dereference()
+            key = word('x1')
+            _efi_graph(domain, key)
+            save('acpi-efi-observed.json', {'domain_id': int(domain['id']), 'key': key})
+        except (gdb.error, gdb.GdbError, OSError, RuntimeError, TypeError, ValueError, KeyError) as error:
+            save('acpi-efi-error.json', {'error': str(error)})
+        return False
+
+
 class RetainedSnapshot(gdb.Breakpoint):
     def stop(self):
         binding = gdb.Value(word('x0')).cast(gdb.lookup_type('efi_retained_binding').pointer()).dereference()
@@ -667,6 +906,13 @@ class PageAllocationObserver(gdb.Breakpoint):
 if os.environ.get('EFI_WINDOWS_CAPTURE_ONLY') == '1':
     capture('native')
 else:
+    if os.environ.get('EFI_WINDOWS_ACPI') in ('generated', 'incoming'):
+        acpi_materialization = AcpiMaterialization(
+            f'*{address("efi_acpi_test_observe"):#x}', type=gdb.BP_HARDWARE_BREAKPOINT, internal=True,
+        )
+        acpi_ebs = AcpiEbsObservation(
+            f'*{address("efi_acpi_test_observe_ebs"):#x}', type=gdb.BP_HARDWARE_BREAKPOINT, internal=True,
+        )
     preparation = Preparation('*kexec_arm64_enter', type=gdb.BP_HARDWARE_BREAKPOINT, internal=True)
     abort = Abort('*efi_execution_abort', type=gdb.BP_HARDWARE_BREAKPOINT, internal=True)
     panic = Panic(f'*{address("panic"):#x}', type=gdb.BP_HARDWARE_BREAKPOINT, internal=True)

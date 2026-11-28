@@ -205,6 +205,13 @@ extern efi_status efi_service_protocol_path(efi_execution*image,const uint64_t*a
 extern int efi_configuration_populate_locked(efi_domain*domain,efi_execution_tables*tables,uintn_t physical,uintn_t*copies,size_t*pages);
 extern bool efi_configuration_reset_supported(const reset_handoff_state*reset);
 extern efi_status efi_configuration_refresh_memory_attributes(efi_domain*domain);
+#if defined(CONFIG_FULL_SELFTEST) && CONFIG_FULL_SELFTEST
+extern void efi_acpi_test_observe(const efi_domain *domain,
+	const acpi_snapshot *snapshot,
+	uint64_t generation,
+	const acpi_region regions[ACPI_REGION_COUNT]);
+extern void efi_acpi_test_observe_ebs(const efi_domain *domain, uint64_t key);
+#endif
 /* The register address of the published SPCR console; ENOENT without one. */
 extern int efi_configuration_console(efi_domain*domain,uint64_t*address);
 /* 0 when [base,base+size), in whole pages, lies inside one register block of

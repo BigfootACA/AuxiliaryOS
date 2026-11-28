@@ -112,6 +112,25 @@ static efi_status memory_attributes_locked(efi_domain*domain){
 	return EFI_OUT_OF_RESOURCES;
 }
 
+#if defined(CONFIG_FULL_SELFTEST) && CONFIG_FULL_SELFTEST
+/* Private, side-effect-free GDB stop point for the EFI ACPI evidence path. */
+__attribute__((noinline, used, externally_visible))
+void efi_acpi_test_observe(const efi_domain *domain,
+	const acpi_snapshot *snapshot,
+	uint64_t generation,
+	const acpi_region regions[ACPI_REGION_COUNT])
+{
+	asm volatile ("" : : "r" (domain), "r" (snapshot),
+		      "r" (generation), "r" (regions) : "memory");
+}
+
+__attribute__((noinline, used, externally_visible))
+void efi_acpi_test_observe_ebs(const efi_domain *domain, uint64_t key)
+{
+	asm volatile ("" : : "r" (domain), "r" (key) : "memory");
+}
+#endif
+
 efi_status efi_configuration_refresh_memory_attributes(efi_domain*domain){
 	if(!domain)return EFI_INVALID_PARAMETER;
 	mutex_lock_uninterruptible(&domain->lock);
@@ -166,15 +185,19 @@ static int publish_debug_image_info(efi_domain*domain,uintn_t*copies,size_t*page
 }
 
 static int populate_acpi(efi_domain*domain,uintn_t*copies,size_t*pages){
+	uint64_t generation = 0;
 	acpi_snapshot*source;
 	if(domain->handoff==EFI_HANDOFF_VM){
 #if defined(__aarch64__)
 		source=efi_vm_acpi_snapshot(domain->generation);
 		if(!source)return errno?:EINVAL;
+		generation = domain->generation;
 #else
 		return ENOTSUP;
 #endif
-	}else source=acpi_snapshot_get(NULL);
+	} else {
+		source = acpi_snapshot_get(&generation);
+	}
 	if(!source)return 0;
 	acpi_region regions[ACPI_REGION_COUNT]={0};
 	int error=0;
@@ -192,6 +215,10 @@ static int populate_acpi(efi_domain*domain,uintn_t*copies,size_t*pages){
 		regions[kind]=(acpi_region){.data=(void*)mm_phys_to_virt(copies[index]),.size=size,.physical=copies[index]};
 	}
 	error=acpi_snapshot_materialize(source,regions);
+#if defined(CONFIG_FULL_SELFTEST) && CONFIG_FULL_SELFTEST
+	if (!error)
+		efi_acpi_test_observe(domain, source, generation, regions);
+#endif
 done:
 	acpi_snapshot_unref(source);
 	return error;
