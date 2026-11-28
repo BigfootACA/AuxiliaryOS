@@ -327,6 +327,7 @@ struct wm_state{
 	int bus;
 	int changed_channel;
 	int handheld_channel;
+	int volume_channel;
 	int volume_property;
 	int32_t handheld_volume;
 	/* Output events seen while waiting for a commit or claim handoff. */
@@ -388,7 +389,7 @@ extern int wm_configuration_test_update(
 extern void wm_configuration_test_clear(wm_state*state);
 extern int wm_state_set_rotation(wm_state*state,uint32_t rotation);
 extern bool wm_send_input_authorized(
-	const gui_window_manager_window*shell,pid_t caller_tgid
+	const gui_window_manager_window*shell,pid_t caller_tgid,uint8_t caller_role
 );
 extern bool wm_is_global_chrome(const gui_window_manager_window*window);
 

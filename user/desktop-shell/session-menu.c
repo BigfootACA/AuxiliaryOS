@@ -424,6 +424,7 @@ int shell_session_menu_open(
 		.height=caps.height,
 		.dpi=menu->dpi,
 		.title="Session",
+		.role=WINDOW_ROLE_SHELL,
 		.decorated=false,
 		.transparent=true,
 		.own_accessibility=true,

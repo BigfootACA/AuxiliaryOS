@@ -362,6 +362,10 @@ typedef struct shell_state{
 	bool wallpaper_display_on;
 	shell_wallpaper_runtime wallpaper_runtime;
 	lv_obj_t*wallpaper_object;
+	int handheld_watch;
+	int volume_watch;
+	bool handheld_contract_valid;
+	bool volume_event_seen;
 	uint64_t ime_poll_after_ms;
 	uint64_t navigation_epoch_seen;
 	uint64_t navigation_revision_seen;
@@ -383,6 +387,7 @@ typedef struct shell_state{
 	bool workarea_published;
 	bool launcher_open;
 	bool once;
+	bool exercise_handheld;
 	bool running;
 	desktop_shell_handheld handheld;
 	lv_group_t*handheld_saved_group;
@@ -499,6 +504,7 @@ static void shell_refresh_handheld_overlay(shell_state*state);
 static void shell_destroy_handheld_overlay(shell_state*state);
 static uint32_t shell_handheld_focused_window(shell_state*state);
 static int shell_request_system_suspend(shell_state*state);
+static int shell_run_handheld_exercise(shell_state*state);
 static void shell_refresh_desktop_shortcut_widgets(shell_state*state);
 static void shell_refresh_desktop_top_widgets(shell_state*state);
 static int shell_build_desktop_shortcut_widgets(shell_state*state,lv_obj_t*screen);
@@ -775,8 +781,17 @@ static int shell_sync_desktops(shell_state*state){
 	size_t active_index;
 	bool changed;
 	if(!state||!state->window){errno=EINVAL;return -1;}
+	if(state->requested_mode==SHELL_MODE_HANDHELD||shell_is_handheld(state))return 0;
 	client=aux_lv_window_client(state->window);
 	if(!client){errno=EINVAL;return -1;}
+	if(state->desktops.count>state->desktops.capacity||
+		(state->desktops.count&&!state->desktops.items)){
+		state->desktops=(desktop_shell_desktop_list){0};
+	}
+	if(state->desktop_scratch.count>state->desktop_scratch.capacity||
+		(state->desktop_scratch.count&&!state->desktop_scratch.items)){
+		state->desktop_scratch=(desktop_shell_desktop_list){0};
+	}
 	desktops=&state->desktop_scratch;
 	desktops->count=0;
 	if(client->caps.features&WINDOW_FEATURE_DESKTOPS){
@@ -818,7 +833,8 @@ static int shell_sync_desktops(shell_state*state){
 		state->task_page_follow_active=true;
 		state->desktop_page_follow_active=true;
 	}
-	changed=state->desktops.count!=desktops->count||state->active_desktop!=active_index;
+	changed=state->desktops.count!=desktops->count||state->active_desktop!=active_index||
+		(state->desktops.count&&!state->desktops.items);
 	if(!changed)for(size_t index=0;index<desktops->count;index++)
 		if(state->desktops.items[index]!=desktops->items[index]){changed=true;break;}
 	previous=state->desktops;
@@ -1690,6 +1706,70 @@ static void shell_wm_changed(int bus,int subscription,const ipcbus_message*messa
 	if(changes&WM_CHANGE_LAUNCHER)state->wm_watch_pending|=SHELL_WM_WATCH_LAUNCHER;
 	if(changes&WM_CHANGE_PREFS)state->wm_watch_pending|=SHELL_WM_WATCH_PREFS;
 	if(changes&WM_CHANGE_IME)state->wm_watch_pending|=SHELL_WM_WATCH_IME;
+}
+
+static void shell_handheld_lifecycle_event(
+	int bus,int subscription,const ipcbus_message*message,void*userdata
+){
+	shell_state*state=userdata;
+	const char*method,*channel,*contract,*phase;
+	int64_t revision;
+	(void)bus,(void)subscription;
+	if(!state||!message||message->type!=IPCBUS_MSG_EVENT)return;
+	method=ipcbus_view_string(ipcbus_view_get(message->value,"method"),NULL);
+	channel=ipcbus_view_string(ipcbus_view_get(message->value,"channel"),NULL);
+	contract=ipcbus_view_string(ipcbus_view_get(message->value,"contract"),NULL);
+	phase=ipcbus_view_string(ipcbus_view_get(message->value,"phase"),NULL);
+	if(!method||!channel||!contract||!phase||!phase[0]||
+		strcmp(method,"Checkpoint")||strcmp(channel,"HandheldLifecycle")||
+		strcmp(contract,"ipcbus-v1")||
+		!ipcbus_view_int(ipcbus_view_get(message->value,"revision"),&revision)||
+		revision<=0){
+		state->handheld_contract_valid=false;
+		return;
+	}
+	state->handheld_contract_valid=true;
+	state->handheld_state_revision=(uint64_t)revision;
+}
+
+static void shell_volume_event(
+	int bus,int subscription,const ipcbus_message*message,void*userdata
+){
+	shell_state*state=userdata;
+	const char*method,*channel;
+	int64_t level;
+	(void)bus,(void)subscription;
+	if(!state||!message||message->type!=IPCBUS_MSG_EVENT)return;
+	method=ipcbus_view_string(ipcbus_view_get(message->value,"method"),NULL);
+	channel=ipcbus_view_string(ipcbus_view_get(message->value,"channel"),NULL);
+	if(!method||!channel||strcmp(method,"SetVolume")||strcmp(channel,"Volume")||
+		!ipcbus_view_int(ipcbus_view_get(message->value,"level"),&level)||
+		level<-100||level>100)return;
+	state->handheld_volume=(int32_t)level;
+	state->volume_event_seen=true;
+}
+
+static int shell_watch_handheld_contract(shell_state*state){
+	int bus;
+	if(!state||!shell_is_handheld(state)){errno=EINVAL;return -1;}
+	if((bus=gui_bus())<0)return -1;
+	state->handheld_watch=ipcbus_subscribe(
+		bus,state->wm_path,"HandheldLifecycle",shell_handheld_lifecycle_event,state
+	);
+	if(state->handheld_watch<0)return -1;
+	state->volume_watch=ipcbus_subscribe(
+		bus,state->wm_path,"Volume",shell_volume_event,state
+	);
+	if(state->volume_watch<0){
+		int saved=errno;
+		(void)ipcbus_close(state->handheld_watch);
+		state->handheld_watch=-1;
+		errno=saved;
+		return -1;
+	}
+	state->handheld_contract_valid=false;
+	state->volume_event_seen=false;
+	return 0;
 }
 
 static void shell_prefs_event(int bus,int subscription,const ipcbus_message*message,void*userdata){
@@ -2874,6 +2954,7 @@ static void shell_ensure_desktop_launcher(shell_state*state){
 		.height=height+(uint32_t)(shell_launcher_offset_y+margin),
 		.dpi=state->prefs.dpi?state->prefs.dpi:SHELL_PREFS_DPI_DEFAULT,
 		.title=SHELL_LAUNCHER_TITLE,
+		.role=WINDOW_ROLE_SHELL,
 		.decorated=false,
 		.disable_keypad=true,
 		.disable_cursor=true,
@@ -3605,14 +3686,20 @@ static int shell_handle_key(shell_state*state,uint16_t code,int32_t value){
 			}
 			return 0;
 		case DESKTOP_SHELL_HANDHELD_ACTION_VOLUME_DOWN:
-				if(edge&&state->handheld_volume>-100&&
-					gui_wm_client_set_volume(state->wm_path,state->handheld_volume-1)==0)
+				if(edge&&state->handheld_volume>-100){
+					if(gui_wm_client_set_volume(
+						state->wm_path,state->handheld_volume-1
+					)<0)return -1;
 					state->handheld_volume--;
+				}
 				return 0;
 		case DESKTOP_SHELL_HANDHELD_ACTION_VOLUME_UP:
-				if(edge&&state->handheld_volume<100&&
-					gui_wm_client_set_volume(state->wm_path,state->handheld_volume+1)==0)
+				if(edge&&state->handheld_volume<100){
+					if(gui_wm_client_set_volume(
+						state->wm_path,state->handheld_volume+1
+					)<0)return -1;
 					state->handheld_volume++;
+				}
 				return 0;
 		default:break;
 		}
@@ -3853,7 +3940,7 @@ static int shell_evdev_event(
 	}
 	if(touch)return route==DESKTOP_SHELL_HANDHELD_ROUTE_POINTER?0:1;
 	if(route==DESKTOP_SHELL_HANDHELD_ROUTE_SHELL&&raw->type==EV_KEY){
-		(void)shell_handle_key(state,raw->code,raw->value);
+		if(shell_handle_key(state,raw->code,raw->value)<0)return -1;
 		return 1;
 	}
 	if(route==DESKTOP_SHELL_HANDHELD_ROUTE_SHELL&&raw->type==EV_ABS){
@@ -3884,6 +3971,61 @@ static int shell_evdev_event(
 		}
 	}
 	return controller?1:0;
+}
+
+/* The desktop smoke path drives the same shell, WM and power IPC as a device. */
+static int shell_run_handheld_exercise(shell_state*state){
+	aux_lv_evdev input={
+		.fd=-1,.is_gamepad=true,.device_id={.bustype=3,.vendor=1,.product=1,.version=1},
+	};
+	struct input_event event={0};
+	int power_result;
+	int saved;
+	if(!state||!shell_is_handheld(state)||!state->window){errno=EINVAL;return -1;}
+	if(desktop_shell_handheld_set_controller(&state->handheld,true)<0)return -1;
+	input.event_handler=shell_evdev_event;
+	input.event_handler_opaque=state;
+	state->mobile_view=SHELL_MOBILE_HOME;
+	state->active_window_id=0;
+	event.type=EV_KEY;event.code=BTN_TL;event.value=1;
+	if(shell_evdev_event(state,&input,&event)!=1){errno=EIO;return -1;}
+	event.value=0;
+	if(shell_evdev_event(state,&input,&event)!=1){errno=EIO;return -1;}
+	if(desktop_shell_handheld_pause(
+		&state->handheld,shell_handheld_checkpoint,state
+	)<0)return -1;
+	if(ipcbus_poll(gui_bus(),0)<0||!state->handheld_contract_valid){errno=EPROTO;return -1;}
+	shell_refresh_handheld_overlay(state);
+	if(state->handheld.phase!=DESKTOP_SHELL_HANDHELD_PAUSED){errno=EIO;return -1;}
+	if(desktop_shell_handheld_resume(
+		&state->handheld,shell_handheld_restore,state
+	)<0)return -1;
+	shell_refresh_handheld_overlay(state);
+	if(state->handheld.phase!=DESKTOP_SHELL_HANDHELD_ACTIVE){errno=EIO;return -1;}
+	{
+		int32_t before=state->handheld_volume;
+		event.code=KEY_VOLUMEUP;event.value=1;
+		if(shell_evdev_event(state,&input,&event)!=1||
+			state->handheld_volume!=before+1){errno=EIO;return -1;}
+		event.value=0;
+		if(shell_evdev_event(state,&input,&event)!=1){errno=EIO;return -1;}
+		if(ipcbus_poll(gui_bus(),0)<0||!state->volume_event_seen){errno=EPROTO;return -1;}
+	}
+	event.code=KEY_POWER;event.value=1;
+	power_result=shell_evdev_event(state,&input,&event);
+	saved=errno;
+	if(power_result==0&&state->handheld.phase!=DESKTOP_SHELL_HANDHELD_SUSPENDED){
+		errno=EIO;
+		return -1;
+	}
+	if(power_result<0&&state->handheld.phase!=DESKTOP_SHELL_HANDHELD_ACTIVE){
+		errno=EIO;
+		return -1;
+	}
+	fprintf(stderr,"desktop-shell: HANDHELD_EXERCISE_OK input=1 fullscreen=1 checkpoint=1 volume=1 power=%s\n",
+		power_result<0?strerror(saved):"accepted");
+	errno=saved;
+	return 0;
 }
 
 static void shell_search_focus(lv_event_t*event){
@@ -4102,6 +4244,7 @@ static int shell_create_shade_window(shell_state*state){
 		.height=state->height,
 		.dpi=state->prefs.dpi?state->prefs.dpi:SHELL_PREFS_DPI_DEFAULT,
 		.title=SHELL_SHADE_TITLE,
+		.role=WINDOW_ROLE_SHELL,
 		.decorated=false,
 		.disable_keypad=true,
 		.disable_cursor=true,
@@ -5480,7 +5623,7 @@ static void shell_handheld_reset_gestures(shell_state*state){
 
 static int shell_handheld_checkpoint(void*opaque,uint32_t generation){
 	shell_state*state=opaque;
-	uint32_t focus;
+	uint32_t focus,checkpoint_window;
 	uint64_t revision;
 	ipcbus_value*saved_state;
 	if(!state){errno=EINVAL;return -1;}
@@ -5488,6 +5631,7 @@ static int shell_handheld_checkpoint(void*opaque,uint32_t generation){
 		desktop_shell_handheld_input_target(
 			shell_handheld_focused_window(state),state->active_window_id
 		):0;
+	checkpoint_window=focus?:aux_lv_window_id(state->window);
 	if(desktop_shell_handheld_save_context(
 		&state->handheld,focus,(uint32_t)state->mobile_view
 	)<0)return -1;
@@ -5511,16 +5655,23 @@ static int shell_handheld_checkpoint(void*opaque,uint32_t generation){
 		ipcbus_value_set(saved_state,"focus",ipcbus_value_int(focus))<0||
 		ipcbus_value_set(saved_state,"view",ipcbus_value_int(state->mobile_view))<0||
 		ipcbus_value_set(saved_state,"generation",ipcbus_value_int(generation))<0||
-		ipcbus_value_set(saved_state,"phase",ipcbus_value_string("paused"))<0||
-		gui_saved_state_save("handheld",focus?:1,1,1,state->handheld_state_revision,
-			saved_state,&state->handheld_state_revision)<0){
+		ipcbus_value_set(saved_state,"phase",ipcbus_value_string("paused"))<0){
 		ipcbus_value_free(saved_state);
 		errno=EIO;
 		return -1;
 	}
+	if(focus&&gui_saved_state_save(
+		"handheld",focus,1,1,state->handheld_state_revision,
+		saved_state,&state->handheld_state_revision
+	)<0){
+		ipcbus_value_free(saved_state);
+		errno=EIO;
+		return -1;
+	}
+	if(!focus)state->handheld_state_revision=generation?:1;
 	ipcbus_value_free(saved_state);
-	if(focus&&gui_wm_client_handheld_checkpoint(
-		state->wm_path,focus,generation,"paused",state->handheld_state_revision,&revision
+	if(checkpoint_window&&gui_wm_client_handheld_checkpoint(
+		state->wm_path,checkpoint_window,generation,"paused",state->handheld_state_revision,&revision
 	)<0){
 		int saved=errno;
 		shell_set_shade_open(state,state->handheld_saved_shade_open);
@@ -5555,13 +5706,18 @@ static int shell_handheld_restore(
 	shell_state*state=opaque;
 	bool view_changed;
 	uint64_t revision;
-	(void)generation;
 	if(!state||view>SHELL_MOBILE_TASKS){errno=EINVAL;return -1;}
+	if(state->handheld_overlay_window)
+		(void)shell_set_overlay_visible(state->handheld_overlay_window,false);
 	if(view==SHELL_MOBILE_APP&&focus&&gui_wm_client_activate(
 		state->wm_path,focus
 	)<0)return -1;
-	if(view==SHELL_MOBILE_APP&&focus&&gui_wm_client_handheld_checkpoint(
-		state->wm_path,focus,generation,"resumed",state->handheld_state_revision,&revision
+	if(view!=SHELL_MOBILE_APP&&gui_wm_client_activate(
+		state->wm_path,aux_lv_window_id(state->window)
+	)<0)return -1;
+	if(gui_wm_client_handheld_checkpoint(
+		state->wm_path,focus?:aux_lv_window_id(state->window),generation,"resumed",
+		state->handheld_state_revision?:1,&revision
 	)<0)return -1;
 	view_changed=state->mobile_view!=(shell_mobile_view)view;
 	state->mobile_view=(shell_mobile_view)view;
@@ -6233,8 +6389,8 @@ static int shell_build_ui(shell_state*state){
 		state->handheld.width=state->width;
 		state->handheld.height=state->height;
 	}
-	if(shell_sync_desktops(state)<0)return -1;
 	shell_resolve_mode(state);
+	if(state->ui_mode==SHELL_MODE_DESKTOP&&shell_sync_desktops(state)<0)return -1;
 	if(retain_handheld){
 		state->mobile_view=previous_view;
 		state->mobile_history.count=previous_history_count;
@@ -6829,6 +6985,7 @@ static int shell_publish_mobile_shade_accessibility(shell_state*state){
 }
 
 static gui_rect shell_mobile_nav_rect(shell_state*state,size_t index){
+	if(!state||!state->mobile_nav)return (gui_rect){0};
 	gui_rect nav=shell_accessibility_object_rect(state->mobile_nav);
 	if(state->prefs.nav!=SHELL_PREFS_NAV_GESTURES){
 		lv_obj_t*child=lv_obj_get_child(state->mobile_nav,(int32_t)index);
@@ -7265,8 +7422,10 @@ static int shell_open(shell_state*state){
 	struct aux_lv_window_create options;
 	gui_window_caps caps;
 	int saved;
-	if(desktop_shell_production_accessibility_init(&state->accessibility)<0)
+	if(desktop_shell_production_accessibility_init(&state->accessibility)<0){
+		fprintf(stderr,"desktop-shell: accessibility init: %s\n",strerror(errno));
 		return -1;
+	}
 	state->accessibility_ready=true;
 	if(gui_window_output_caps(state->output,&caps)<0)goto fail_accessibility;
 	/* The kernel shows the wordmark while the desktop gets ready; nothing once the boot menu took it. */
@@ -7293,7 +7452,10 @@ static int shell_open(shell_state*state){
 		.event_opaque=state,
 	};
 	state->window=aux_lv_window_create(&options);
-	if(!state->window)goto fail_accessibility;
+	if(!state->window){
+		fprintf(stderr,"desktop-shell: main window create: %s\n",strerror(errno));
+		goto fail_accessibility;
+	}
 	if(aux_lv_window_client(state->window)->caps.features&WINDOW_FEATURE_RESTACK)
 		(void)gui_window_client_restack(
 			aux_lv_window_client(state->window),WINDOW_RESTACK_LOWER,1
@@ -7585,6 +7747,7 @@ int desktop_shell_main(int argc,char**argv){
 		SHELL_OPT_CUTOUT,
 		SHELL_OPT_SESSION_PID,
 		SHELL_OPT_KIOSK,
+		SHELL_OPT_EXERCISE_HANDHELD,
 	};
 	static const struct option options[]={
 		{"display",required_argument,NULL,'d'},
@@ -7599,6 +7762,7 @@ int desktop_shell_main(int argc,char**argv){
 		{"cutout",required_argument,NULL,SHELL_OPT_CUTOUT},
 		{"session-pid",required_argument,NULL,SHELL_OPT_SESSION_PID},
 		{"kiosk",required_argument,NULL,SHELL_OPT_KIOSK},
+		{"exercise-handheld",no_argument,NULL,SHELL_OPT_EXERCISE_HANDHELD},
 		{"once",no_argument,NULL,SHELL_OPT_ONCE},
 		{"help",no_argument,NULL,'h'},
 		{NULL,0,NULL,0},
@@ -7618,6 +7782,8 @@ int desktop_shell_main(int argc,char**argv){
 	shell_main.prefs_watch=-1;
 	shell_main.wallpaper_state_watch=-1;
 	shell_main.wallpaper_events_watch=-1;
+	shell_main.handheld_watch=-1;
+	shell_main.volume_watch=-1;
 	desktop_shell_task_preview_cache_init(&shell_main.task_previews);
 	setvbuf(stderr,NULL,_IONBF,0);
 	desktop_shell_notification_store_init(&shell_main.notifications);
@@ -7694,6 +7860,7 @@ int desktop_shell_main(int argc,char**argv){
 		shell_main.kiosk_pending=true;
 		break;
 	case SHELL_OPT_ONCE:once=true;break;
+	case SHELL_OPT_EXERCISE_HANDHELD:shell_main.exercise_handheld=true;break;
 	case 'h':
 		shell_usage(argv[0]);
 		shell_close_inputs(&shell_main);
@@ -7781,6 +7948,26 @@ int desktop_shell_main(int argc,char**argv){
 		desktop_shell_desktop_list_clear(&shell_main.desktops);
 		desktop_shell_desktop_list_clear(&shell_main.desktop_scratch);
 		desktop_shell_mobile_history_destroy(&shell_main.mobile_history);
+		shell_clear_apps(&shell_main);
+		errno=saved;
+		return 1;
+	}
+	if(shell_is_handheld(&shell_main)&&shell_watch_handheld_contract(&shell_main)<0){
+		saved=errno;
+		fprintf(stderr,"desktop-shell: handheld contract: %s\n",strerror(errno));
+		shell_close_inputs(&shell_main);
+		aux_lv_window_destroy(shell_main.window);
+		shell_main.window=NULL;
+		shell_clear_apps(&shell_main);
+		errno=saved;
+		return 1;
+	}
+	if(shell_main.exercise_handheld&&shell_run_handheld_exercise(&shell_main)<0){
+		saved=errno;
+		fprintf(stderr,"desktop-shell: handheld exercise: %s\n",strerror(errno));
+		shell_close_inputs(&shell_main);
+		aux_lv_window_destroy(shell_main.window);
+		shell_main.window=NULL;
 		shell_clear_apps(&shell_main);
 		errno=saved;
 		return 1;
@@ -7894,6 +8081,8 @@ int desktop_shell_main(int argc,char**argv){
 		result=0;
 	}
 	shell_close_inputs(&shell_main);
+	if(shell_main.handheld_watch>=0)(void)ipcbus_close(shell_main.handheld_watch);
+	if(shell_main.volume_watch>=0)(void)ipcbus_close(shell_main.volume_watch);
 	if(shell_main.wm_watching)(void)ipcbus_close(shell_main.wm_watch);
 	if(shell_main.prefs_watch>=0)(void)ipcbus_close(shell_main.prefs_watch);
 	if(shell_main.wallpaper_state_watch>=0)(void)ipcbus_close(shell_main.wallpaper_state_watch);

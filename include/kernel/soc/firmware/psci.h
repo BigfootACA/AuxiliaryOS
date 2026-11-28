@@ -103,6 +103,9 @@ extern int psci_sys_suspend(psci_ctx*psci,void*entry,uintn_t context);
 #if defined(__aarch64__)
 extern void arm64_psci_suspend_entry(void);
 extern void arm64_psci_suspend_resume(void);
+extern uint64_t arm64_psci_system_suspend(
+	psci_ctx*psci,uint64_t function,void*entry,uintn_t context
+);
 #endif
 #endif
 extern psci_ret psci_sys_cold_reset(psci_ctx*psci);

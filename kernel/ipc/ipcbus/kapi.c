@@ -637,6 +637,10 @@ uint8_t ipcbus_kcall_role(const ipcbus_kcall*call){
 	return call?call->who.role:AUX_ROLE_NONE;
 }
 
+const char*ipcbus_kcall_role_unit(const ipcbus_kcall*call){
+	return call&&call->who.role==AUX_ROLE_SERVICE?call->who.role_unit:NULL;
+}
+
 // which of the call's descriptors a value of that type names, or -1
 static int kcall_slot(const ipcbus_kcall*call,ipcbus_view v,ipcbus_type type){
 	uint32_t index;

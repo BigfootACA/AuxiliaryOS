@@ -142,6 +142,7 @@ typedef struct ipcbus_pvalue ipcbus_pvalue;
 // who sent a message, as stamped in its header, or made an object
 typedef struct ipcbus_sender{
 	uint8_t role;
+	char role_unit[64];
 	int32_t pid;
 	int32_t tgid;
 	int32_t sid;

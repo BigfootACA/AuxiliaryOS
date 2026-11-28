@@ -1,0 +1,16 @@
+name: handheld-shell-smoke-handheld
+type: service
+description: QEMU handheld shell integration smoke
+requires:
+  - handheld-shell-smoke-wm
+after:
+  - handheld-shell-smoke-wm
+service:
+  mode: once
+  security:
+    role: service
+  console: log
+  actions:
+    start:
+      user: root
+      command: /bin/desktop-shell --display 0 --wm /desktop/wm/0 --mode handheld --exercise-handheld --once

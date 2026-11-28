@@ -1409,6 +1409,7 @@ static void message_of(ipcbus_lib*lib,const struct ipcbus_recv_ent*ent,ipcbus_me
 	msg->bus=h->bus;
 	msg->uid=h->uid;
 	msg->gid=h->gid;
+	msg->role=h->role;
 	msg->flags=h->flags;
 	msg->call_id=h->call_id;
 	if(h->name_len){

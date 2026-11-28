@@ -265,6 +265,7 @@ int shell_lock_open(
 		.height=caps.height,
 		.dpi=lock->dpi,
 		.title="Lock Screen",
+		.role=WINDOW_ROLE_SHELL,
 	};
 	lock->window=aux_lv_window_create(&options);
 	if(!lock->window)return -1;

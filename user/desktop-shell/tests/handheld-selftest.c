@@ -21,6 +21,7 @@ typedef struct checkpoint_fixture{
 	uint32_t generation;
 	const char*method;
 	const char*channel;
+	const char*contract;
 	const char*phase;
 	uint32_t revision;
 	bool accepted;
@@ -54,6 +55,7 @@ static int checkpoint(void*opaque,uint32_t generation){
 	fixture->generation=generation;
 	fixture->method="Checkpoint";
 	fixture->channel="HandheldLifecycle";
+	fixture->contract="ipcbus-v1";
 	fixture->phase="paused";
 	fixture->revision=generation;
 	fixture->accepted=true;
@@ -148,6 +150,7 @@ static void test_lifecycle(void){
 		handheld.checkpoint_generation&&fixture.accepted&&fixture.ack&&
 		!strcmp(fixture.method,"Checkpoint")&&
 		!strcmp(fixture.channel,"HandheldLifecycle")&&
+		!strcmp(fixture.contract,"ipcbus-v1")&&
 		!strcmp(fixture.phase,"paused")&&fixture.revision==fixture.generation,
 		"pause uses the checkpoint method/channel contract before entering paused");
 	check(desktop_shell_handheld_pause(&handheld,checkpoint,&fixture)==0&&

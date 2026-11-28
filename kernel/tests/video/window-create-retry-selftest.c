@@ -56,6 +56,37 @@ static void window_create_retry_check(bool valid,const char*message){
 	log_error("FAIL: %s",message);
 }
 
+static void window_create_retry_role_policy(void){
+	task*caller=zalloc(sizeof(*caller));
+	if(!caller){window_create_retry_check(false,"role policy fixture allocates");return;}
+	caller->name="desktop-session";
+	window_create_retry_check(
+		!window_role_authorized(WINDOW_ROLE_SHELL,caller),
+		"a renamed non-service caller cannot gain a shell role");
+	caller->aux_role=AUX_ROLE_SERVICE;
+	caller->aux_role_instance=1;
+	caller->aux_role_image=1;
+	strlcpy(caller->aux_role_unit,"desktop-session",sizeof(caller->aux_role_unit));
+	window_create_retry_check(
+		(window_role_authorized(WINDOW_ROLE_SHELL,caller)),
+		"the trusted desktop service gets the shell role");
+	strlcpy(caller->aux_role_unit,"spoofed",sizeof(caller->aux_role_unit));
+	window_create_retry_check(
+		!window_role_authorized(WINDOW_ROLE_SHELL,caller),
+		"a service from another unit cannot gain a shell role");
+	strlcpy(caller->aux_role_unit,"desktop-session",sizeof(caller->aux_role_unit));
+	caller->aux_role_image=0;
+	window_create_retry_check(
+		!window_role_authorized(WINDOW_ROLE_SHELL,caller),
+		"a service lease without an image binding cannot gain a shell role");
+	caller->aux_role_image=1;
+	caller->aux_role_unit[0]=0;
+	window_create_retry_check(
+		!window_role_authorized(WINDOW_ROLE_SHELL,caller),
+		"a service lease without a unit identity cannot gain a shell role");
+	free(caller);
+}
+
 static void window_create_retry_set_busy(window_compositor*compositor,bool busy){
 	uintn_t flags=spinlock_lock_irqsave(&compositor->lock);
 	compositor->committing=busy;
@@ -70,7 +101,9 @@ static int window_create_retry_release(void*arg){
 }
 
 /* A call as the bus makes it: arguments written as a value, the answer left unsent. */
-static int window_create_retry_call(window_client*client,window_method_fn method,bool create){
+static int window_create_retry_call(
+	window_client*client,window_method_fn method,bool create,uint32_t role
+){
 	window_request request={.device=client->device,.client=client};
 	ipcbus_writer args;
 	const void*data;
@@ -89,6 +122,10 @@ static int window_create_retry_call(window_client*client,window_method_fn method
 		ipcbus_write_int(&args,WINDOW_FORMAT_RGBA8888);
 		ipcbus_write_key(&args,"visible");
 		ipcbus_write_bool(&args,true);
+		if(role){
+			ipcbus_write_key(&args,"role");
+			ipcbus_write_int(&args,role);
+		}
 	}
 	ipcbus_write_map_end(&args);
 	if((r=ipcbus_writer_finish(&args,&data,&length))==0){
@@ -119,6 +156,7 @@ static int window_create_retry_selftest(void){
 	bool worker_started=false;
 	int r=0,join_result=0;
 	window_create_retry_failures=0;
+	window_create_retry_role_policy();
 	if(unlikely(!fixture))return ENOMEM;
 	fixture->state.mode=(display_mode){
 		.id=0,
@@ -139,6 +177,13 @@ static int window_create_retry_selftest(void){
 	if((r=window_compositor_create(&dev,&compositor))!=0)goto out;
 	fixture->windowdev.compositor=compositor;
 	if((r=window_compositor_active_desktop(compositor,&desktop))!=0)goto out;
+	r=window_create_retry_call(
+		&fixture->duplicate,window_method_create,true,WINDOW_ROLE_SHELL
+	);
+	window_create_retry_check(
+		r==EACCES&&!fixture->duplicate.win&&!fixture->duplicate.staging.buffer,
+		"a renamed non-service cannot create a privileged shell window"
+	);
 	window_create_retry_set_busy(compositor,true);
 	worker=task_create_kernel_ex(
 		"window-create-release",window_create_retry_release,compositor,
@@ -152,7 +197,7 @@ static int window_create_retry_selftest(void){
 		window_create_retry_check(false,"transient create retry worker starts");
 		goto out;
 	}
-	r=window_create_retry_call(&fixture->opened,window_method_create,true);
+	r=window_create_retry_call(&fixture->opened,window_method_create,true,0);
 	join_result=task_join(worker,NULL);
 	worker=NULL,worker_started=false;
 	window_create_retry_check(
@@ -174,19 +219,19 @@ static int window_create_retry_selftest(void){
 		window_create_retry_check(false,"transient damage retry worker starts");
 		goto out;
 	}
-	r=window_create_retry_call(&fixture->opened,window_method_damage,false);
+	r=window_create_retry_call(&fixture->opened,window_method_damage,false,0);
 	join_result=task_join(worker,NULL);
 	worker=NULL,worker_started=false;
 	window_create_retry_check(
 		r==0&&join_result==0,
 		"a transient compositor commit does not reject client damage"
 	);
-	r=window_create_retry_call(&fixture->opened,window_method_create,true);
+	r=window_create_retry_call(&fixture->opened,window_method_create,true,0);
 	window_create_retry_check(
 		r==EBUSY&&fixture->opened.win&&window_compositor_count(compositor)==1,
 		"a client that already owns a window still rejects another create"
 	);
-	r=window_create_retry_call(&fixture->duplicate,window_method_create,true);
+	r=window_create_retry_call(&fixture->duplicate,window_method_create,true,0);
 	window_create_retry_check(
 		r==EEXIST&&!fixture->duplicate.win&&!fixture->duplicate.staging.buffer&&
 		window_compositor_count(compositor)==1,

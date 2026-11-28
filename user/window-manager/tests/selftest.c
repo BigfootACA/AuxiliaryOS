@@ -9,6 +9,7 @@
 #include<limits.h>
 #include<linux/input-event-codes.h>
 #include<linux/posix_acl_xattr.h>
+#include<sys/prctl.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
@@ -2489,11 +2490,23 @@ static void test_handheld_input_authorization(void){
 	strcpy(shell.title,"Handheld Overlay");
 	check(wm_is_shell_chrome(&shell)&&wm_is_global_chrome(&shell),
 		"the handheld pause overlay is protected shell/global chrome");
-	check(!wm_send_input_authorized(&shell,getpid(),AUX_ROLE_SERVICE),
+	check(!wm_send_input_authorized(&shell,getpid(),AUX_ROLE_NONE),
 		"an overlay title alone cannot grant the input broker capability");
 	shell.role=WINDOW_ROLE_NONE;
-	check(!wm_is_shell_chrome(&shell)&&!wm_send_input_authorized(&shell,getpid()),
+	check(!wm_is_shell_chrome(&shell)&&!wm_send_input_authorized(&shell,getpid(),AUX_ROLE_SERVICE),
 		"a same-title client without a stamped role is rejected");
+	shell.role=WINDOW_ROLE_SHELL;
+	strcpy(shell.title,"Handheld Overlay");
+	check(!wm_send_input_authorized(&shell,getpid(),AUX_ROLE_SERVICE),
+		"the pause overlay role cannot impersonate the desktop shell broker");
+	shell.role=WINDOW_ROLE_NONE;
+	strcpy(shell.title,"Desktop Shell");
+	check(!wm_is_global_chrome(&shell)&&!wm_send_input_authorized(&shell,getpid(),AUX_ROLE_SERVICE),
+		"a plain client cannot enter the global chrome allowlist by title");
+	check(!prctl(PR_SET_NAME,"desktop-session")&&
+		!wm_send_input_authorized(&shell,getpid(),AUX_ROLE_NONE)&&
+		!prctl(PR_SET_NAME,"window-manager"),
+		"a non-service process renamed to the service cannot send raw input");
 }
 
 int main(void){

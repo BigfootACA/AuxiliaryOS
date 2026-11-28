@@ -51,6 +51,7 @@ if [ -z "${QEMU_CPU+x}" ];then
 	fi
 fi
 SMP="${QEMU_SMP:-1}"
+MEMORY="${QEMU_MEMORY:-256}"
 BOOTLOGO="${BOOTLOGO:-1}"
 MACHINE=(-machine "$QEMU_MACHINE" -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU"
 	-display none -no-reboot -device virtio-rng-pci)
@@ -80,7 +81,7 @@ fi
 [ -f "$BUILD_DIR/kernel.kern" ]||fail "missing $BUILD_DIR/kernel.kern"
 [ -f "$BUILD_DIR/test-initramfs.cpio" ]||fail "missing $BUILD_DIR/test-initramfs.cpio"
 
-"$QEMU" "${MACHINE[@]}" -smp "$SMP" -machine dumpdtb="$DTB" >/dev/null 2>&1||
+"$QEMU" "${MACHINE[@]}" -smp "$SMP" -m "$MEMORY" -machine dumpdtb="$DTB" >/dev/null 2>&1||
 	fail "cannot dump device tree"
 dtc -I dtb -O dtb -o "$DTB" "$DTB" 2>/dev/null||fail "dtc failed"
 [ -s "$DTB" ]||fail "empty device tree"
@@ -95,6 +96,7 @@ else
 	say "booting desktop smoke (accel=$QEMU_ACCEL cpu=$QEMU_CPU)"
 fi
 timeout 180 "$QEMU" "${MACHINE[@]}" -smp "$SMP" \
+	-m "$MEMORY" \
 	-dtb "$DTB" -kernel "$BUILD_DIR/kernel.kern" \
 	-initrd "$BUILD_DIR/test-initramfs.cpio" \
 	-device virtio-gpu-pci,xres=1024,yres=768 \
@@ -130,6 +132,8 @@ grep -aq 'desktop smoke shell mobile gestures once passed' "$LOG"||
 	fail "desktop-shell mobile gestures --once did not pass"
 grep -aq 'desktop smoke shell handheld once passed' "$LOG"||
 	fail "desktop-shell handheld --once did not pass"
+grep -aq 'HANDHELD_EXERCISE_OK input=1 fullscreen=1 checkpoint=1 volume=1 power=' "$LOG"||
+	fail "desktop-shell handheld integration exercise did not pass"
 grep -aq 'desktop smoke settings once passed' "$LOG"||
 	fail "settings --once did not pass"
 grep -aq 'desktop smoke text-editor once passed' "$LOG"||

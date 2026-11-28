@@ -391,6 +391,7 @@ extern int window_method_set_title(window_request*request);
 extern int window_method_set_gesture_exclusion(window_request*request);
 extern int window_method_set_navigation(window_request*request);
 extern int window_method_complete_back(window_request*request);
+extern bool window_role_authorized(uint32_t role,const task*caller);
 extern int window_method_desktop_create(window_request*request);
 extern int window_method_desktop_destroy(window_request*request);
 extern int window_method_desktop_get(window_request*request);

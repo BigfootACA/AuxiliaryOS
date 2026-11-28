@@ -13,7 +13,9 @@ kifs-test-units := role-probe test-role-service test-role-admin test-role-userns
 	test-role-admin-drop test-role-untrusted test-role-pending-admin-drop \
 	test-role-accessibility test-role-accessibility-other \
 	test-role-missing-user \
-	test-client-death-two test-client-death
+	test-client-death-two test-client-death \
+	ktest-run handheld-shell-smoke-wm handheld-shell-smoke-desktop \
+	handheld-shell-smoke-mobile handheld-shell-smoke-handheld
 kifs-test-programs := role-probe role-probe-other
 ifeq ($(TEST_PROVIDERS),1)
 kifs-programs += test-provider

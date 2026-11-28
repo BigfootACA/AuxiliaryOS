@@ -126,6 +126,7 @@ int window_manager_main(int argc,char**argv){
 		return 1;
 	}
 	if(wm_state_open(&wm_main_state,output,bus_path,once)<0){
+		fprintf(stderr,"window-manager: open failed: %s (%d)\n",strerror(errno),errno);
 		aux_log(AUX_LOG_ERR,"window-manager","%s",strerror(errno));
 		return 1;
 	}

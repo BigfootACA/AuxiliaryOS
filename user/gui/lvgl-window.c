@@ -721,8 +721,6 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 	)<0)goto fail;
 	if(gui_window_client_open(&window->client,options->output)<0)goto fail;
 	if(gui_window_client_get_caps(&window->client,&caps)<0)goto fail;
-	if(options->title&&(caps.features&WINDOW_FEATURE_TITLE)&&
-		gui_window_client_set_title(&window->client,options->title)<0)goto fail;
 	/*
 	 * LVGL's LV_COLOR_FORMAT_ARGB8888 stores pixels as B,G,R,A in memory
 	 * (lv_color32_t). That matches WINDOW_FORMAT_BGRA8888 on this platform,
@@ -759,6 +757,8 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 		.cookie=1,
 	};
 	if(gui_window_client_create(&window->client,&create,&id)<0)goto fail;
+	if(options->title&&(caps.features&WINDOW_FEATURE_TITLE)&&
+		gui_window_client_set_title(&window->client,options->title)<0)goto fail;
 	if(!options->activity&&aux_lv_initial_buffer(window,options)<0)goto fail;
 	window->window_id=id;
 	window->width=options->width;

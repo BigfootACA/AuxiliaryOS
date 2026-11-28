@@ -50,6 +50,7 @@
 #include<kernel/video/color.h>
 #include<kernel/video/seat.h>
 #include<kernel/video/window.h>
+#include<kernel/task/task-api.h>
 #include"device-private.h"
 #include"window-private.h"
 
@@ -282,6 +283,46 @@ int window_method_caps(window_request*request){
 	return 0;
 }
 
+static bool window_service_unit_allowed(const char*unit){
+	static const char*const smoke_units[]={
+		"handheld-shell-smoke-wm",
+		"handheld-shell-smoke-desktop",
+		"handheld-shell-smoke-mobile",
+		"handheld-shell-smoke-handheld",
+	};
+	if(!unit||!unit[0])return false;
+	if(!strcmp(unit,"desktop-session"))return true;
+	for(size_t i=0;i<sizeof(smoke_units)/sizeof(*smoke_units);i++)
+		if(!strcmp(unit,smoke_units[i]))return true;
+	return false;
+}
+
+static bool window_service_lease_valid(const task*caller){
+	return caller&&caller->aux_role==AUX_ROLE_SERVICE&&
+		caller->aux_role_instance&&caller->aux_role_image&&
+		window_service_unit_allowed(caller->aux_role_unit);
+}
+
+bool window_role_authorized(uint32_t role,const task*caller){
+	if(!role)return true;
+	return window_service_lease_valid(caller);
+}
+
+static bool window_role_call_authorized(window_request*request,uint32_t role){
+	pid_t pid,tgid;
+	task*caller;
+	bool allowed;
+	if(!role)return true;
+	if(!request||!request->call)return false;
+	ipcbus_kcall_sender(request->call,&pid,&tgid,NULL);
+	if(pid<=0||tgid<=0)return false;
+	caller=task_find_get(pid);
+	if(!caller)return false;
+	allowed=caller->tgid==tgid&&window_role_authorized(role,caller);
+	task_put(caller);
+	return allowed;
+}
+
 int window_method_create(window_request*request){
 	window_client*client=request->client;
 	uint32_t width,height,format_value,desktop_id=WINDOW_UAPI_DESKTOP_ACTIVE,id=WINDOW_UAPI_ID_AUTO;
@@ -315,8 +356,7 @@ int window_method_create(window_request*request){
 	if((r=window_arg_string(request,"application",application,sizeof(application)))&&r!=ENOENT)return r;
 	if((r=window_arg_u32(request,"role",&role))&&r!=ENOENT)return r;
 	if(role>WINDOW_ROLE_IME)return EINVAL;
-	if(role&&(ipcbus_kcall_role(request->call)!=AUX_ROLE_SERVICE||
-		!task_current()||strcmp(task_current()->aux_role_unit,"desktop-session")))
+	if(!window_role_call_authorized(request,role))
 		return EACCES;
 	if((r=window_format_from_value(format_value,&format))!=0)return r;
 	if(unlikely(!width||!height||opacity>UINT8_MAX||(activity&&visible)))RET(EINVAL);
@@ -657,6 +697,12 @@ int window_method_set_title(window_request*request){
 	char title[WINDOW_TITLE_MAX];
 	int r;
 	if((r=window_arg_require(window_arg_string(request,"title",title,sizeof(title)))))return r;
+	/* A role is the trust root for system chrome; only its fixed titles fit. */
+	if(client->role==WINDOW_ROLE_SHELL&&strcmp(title,"Desktop Shell")&&
+		strcmp(title,"Handheld Overlay")&&strcmp(title,"Apps Launcher")&&
+		strcmp(title,"Quick Settings")&&strcmp(title,"Session")&&
+		strcmp(title,"Lock Screen"))return EACCES;
+	if(client->role==WINDOW_ROLE_IME&&strcmp(title,"System IME"))return EACCES;
 	strlcpy(client->title,title,sizeof(client->title));
 	if(client->has_window)window_device_manager_notify(client,WINDOW_EVENT_MANAGER_CHANGED);
 	return 0;

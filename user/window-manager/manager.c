@@ -19,6 +19,7 @@
 #include<string.h>
 #include<time.h>
 #include<unistd.h>
+#include<sys/prctl.h>
 
 #define WM_CHROME_BUTTON_WIDTH shell_prefs_px(28U)
 #define WM_CHROME_BUTTON_HEIGHT shell_prefs_px(28U)
@@ -548,15 +549,17 @@ bool wm_is_shell_chrome(const gui_window_manager_window*window){
 		!strcmp(window->title,"Quick Settings")||
 		!strcmp(window->title,"Session")||
 		!strcmp(window->title,"Boot Menu")||
-		!strcmp(window->title,"Handheld Overlay")||
+		(window->role==WINDOW_ROLE_SHELL&&
+			!strcmp(window->title,"Handheld Overlay"))||
 		!strcmp(window->title,WM_RESIZE_PREVIEW_TITLE)||
 		!strcmp(window->title,"Pointer Cursor");
 }
 
 bool wm_send_input_authorized(
-	const gui_window_manager_window*shell,pid_t caller_tgid
+	const gui_window_manager_window*shell,pid_t caller_tgid,uint8_t caller_role
 ){
-	return shell&&shell->id&&caller_tgid>0&&shell->owner_pid==caller_tgid&&
+	return shell&&shell->id&&caller_tgid>0&&caller_role==AUX_ROLE_SERVICE&&
+		shell->owner_pid==caller_tgid&&
 		shell->role==WINDOW_ROLE_SHELL&&shell->birth&&
 		!strcmp(shell->title,"Desktop Shell");
 }
@@ -571,7 +574,8 @@ bool wm_is_global_chrome(const gui_window_manager_window*window){
 		!strcmp(window->title,"Quick Settings")||
 		!strcmp(window->title,"Session")||
 		!strcmp(window->title,"Boot Menu")||
-		!strcmp(window->title,"Handheld Overlay")||
+		(window->role==WINDOW_ROLE_SHELL&&
+			!strcmp(window->title,"Handheld Overlay"))||
 		!strcmp(window->title,WM_RESIZE_PREVIEW_TITLE)||
 		!strcmp(window->title,"Pointer Cursor");
 }
@@ -606,6 +610,7 @@ static bool wm_is_desktop_shell_surface(
 	const wm_state*state,const gui_window_manager_window*window
 ){
 	return state&&window&&window->role==WINDOW_ROLE_SHELL&&
+		!strcmp(window->title,"Desktop Shell")&&
 		window->x==0&&window->y==0&&window->width==state->output_width&&
 		window->height==state->output_height;
 }
@@ -2502,6 +2507,14 @@ static int32_t wm_bus_error(ipcbus_call*call,int error){
 	return -error;
 }
 
+/* A newly created shell may not have reached the manager event queue yet. */
+static int wm_require_shell_window(wm_state*state){
+	if(!state){errno=EINVAL;return -1;}
+	if(!state->shell_window_id&&wm_sync_all(state)<0)return -1;
+	if(!state->shell_window_id){errno=EACCES;return -1;}
+	return 0;
+}
+
 static int32_t wm_bus_reply(ipcbus_call*call,ipcbus_writer*writer){
 	int32_t result;
 	if(writer->error)result=wm_bus_error(call,writer->error);
@@ -3270,11 +3283,11 @@ static int32_t wm_on_send_input(
 		sequence<0)return wm_bus_error(call,EINVAL);
 	{
 		gui_window_manager_window shell={0};
-		if(!state->shell_window_id||gui_window_client_manager_window(
+		if(wm_require_shell_window(state)<0||gui_window_client_manager_window(
 			&state->manager,WINDOW_QUERY_BY_ID,0,state->shell_window_id,0,&shell
 		)<0)return wm_bus_error(call,EACCES);
 		/* Raw input is a shell/input-broker capability, not a focus capability. */
-		if(!wm_send_input_authorized(&shell,message->tgid))
+		if(!wm_send_input_authorized(&shell,message->tgid,message->role))
 			return wm_bus_error(call,EACCES);
 	}
 	if(kind!=WINDOW_INPUT_SOURCE_GAMEPAD&&
@@ -3313,9 +3326,9 @@ static int32_t wm_on_handheld_checkpoint(
 		!ipcbus_view_int(ipcbus_view_get(message->value,"revision"),&revision)||
 		!generation||!phase[0])return wm_bus_error(call,EINVAL);
 	if(revision<=0)return wm_bus_error(call,EINVAL);
-	if(!state->shell_window_id||gui_window_client_manager_window(
+	if(wm_require_shell_window(state)<0||gui_window_client_manager_window(
 		&state->manager,WINDOW_QUERY_BY_ID,0,state->shell_window_id,0,&shell
-	)<0||!wm_send_input_authorized(&shell,message->tgid))
+	)<0||!wm_send_input_authorized(&shell,message->tgid,message->role))
 		return wm_bus_error(call,EACCES);
 	if(gui_window_client_manager_status(&state->manager,&status)<0||
 		status.focused_id!=id)return wm_bus_error(call,EACCES);
@@ -3323,6 +3336,7 @@ static int32_t wm_on_handheld_checkpoint(
 	ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer,"method");ipcbus_write_string(&writer,"Checkpoint");
 	ipcbus_write_key(&writer,"channel");ipcbus_write_string(&writer,"HandheldLifecycle");
+	ipcbus_write_key(&writer,"contract");ipcbus_write_string(&writer,"ipcbus-v1");
 	wm_bus_int(&writer,"id",id);
 	wm_bus_int(&writer,"generation",generation);
 	ipcbus_write_key(&writer,"phase");ipcbus_write_string(&writer,phase);
@@ -3344,6 +3358,9 @@ static int32_t wm_on_handheld_checkpoint(
 	ipcbus_writer_fini(&writer);
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"method");ipcbus_write_string(&writer,"Checkpoint");
+	ipcbus_write_key(&writer,"channel");ipcbus_write_string(&writer,"HandheldLifecycle");
+	ipcbus_write_key(&writer,"contract");ipcbus_write_string(&writer,"ipcbus-v1");
 	wm_bus_bool(&writer,"durable",true);
 	wm_bus_int(&writer,"revision",revision);
 	ipcbus_write_map_end(&writer);
@@ -3360,17 +3377,41 @@ static int32_t wm_on_set_volume(
 	(void)bus;
 	if(!ipcbus_view_int(ipcbus_view_get(message->value,"level"),&level)||
 		level<-100||level>100)return wm_bus_error(call,EINVAL);
-	if(!state->shell_window_id||gui_window_client_manager_window(
+	if(wm_require_shell_window(state)<0||gui_window_client_manager_window(
 		&state->manager,WINDOW_QUERY_BY_ID,0,state->shell_window_id,0,&shell
-	)<0||!wm_send_input_authorized(&shell,message->tgid))
+	)<0||!wm_send_input_authorized(&shell,message->tgid,message->role))
 		return wm_bus_error(call,EACCES);
 	value=ipcbus_value_int(level);
 	if(!value||state->volume_property<0||ipcbus_property_set(state->volume_property,value)<0){
 		int saved=errno;ipcbus_value_free(value);return wm_bus_error(call,saved?:EIO);
 	}
 	state->handheld_volume=(int32_t)level;
+	if(state->volume_channel>=0){
+		ipcbus_writer writer;
+		ipcbus_writer_init(&writer,NULL,0);
+		ipcbus_write_map_begin(&writer);
+		wm_bus_int(&writer,"level",level);
+		ipcbus_write_key(&writer,"method");
+		ipcbus_write_string(&writer,"SetVolume");
+		ipcbus_write_key(&writer,"channel");
+		ipcbus_write_string(&writer,"Volume");
+		ipcbus_write_map_end(&writer);
+		if(!writer.error)(void)ipcbus_send_channel_writer(state->volume_channel,&writer);
+		ipcbus_writer_fini(&writer);
+	}
 	ipcbus_value_free(value);
-	return 0;
+	{
+		ipcbus_writer writer;
+		ipcbus_writer_init(&writer,NULL,0);
+		ipcbus_write_map_begin(&writer);
+		wm_bus_int(&writer,"level",level);
+		ipcbus_write_key(&writer,"method");
+		ipcbus_write_string(&writer,"SetVolume");
+		ipcbus_write_key(&writer,"channel");
+		ipcbus_write_string(&writer,"Volume");
+		ipcbus_write_map_end(&writer);
+		return wm_bus_reply(call,&writer);
+	}
 }
 
 static void wm_bus_activity(ipcbus_writer*writer,const wm_state*state){
@@ -3541,6 +3582,9 @@ static int wm_bus_open(wm_state*state){
 	if((state->changed_channel=ipcbus_create_channel(state->bus,state->bus_path,"Changed"))<0)return -1;
 	if((state->handheld_channel=ipcbus_create_channel(
 		state->bus,state->bus_path,"HandheldLifecycle"
+	))<0)return -1;
+	if((state->volume_channel=ipcbus_create_channel(
+		state->bus,state->bus_path,"Volume"
 	))<0)return -1;
 	if((state->output_event_subscription=ipcbus_subscribe(
 		state->bus,state->manager.path,"Events",wm_output_event,state
@@ -3953,7 +3997,7 @@ int wm_state_open(
 	if(!state->navigation_epoch)state->navigation_epoch=1;
 	state->output=output;
 	state->once=once;
-	state->bus=state->changed_channel=state->handheld_channel=
+	state->bus=state->changed_channel=state->handheld_channel=state->volume_channel=
 		state->volume_property=state->workarea_property=state->activity_property=-1;
 	state->output_event_subscription=-1;
 	if(bus_path&&bus_path[0])length=snprintf(state->bus_path,sizeof(state->bus_path),"%s",bus_path);
@@ -4018,7 +4062,7 @@ void wm_state_close(wm_state*state){
 	state->frame_count=0;
 	wm_configuration_clear(state);
 	if(state->bus>=0)(void)ipcbus_destroy(state->bus);
-	state->bus=state->changed_channel=state->handheld_channel=
+	state->bus=state->changed_channel=state->handheld_channel=state->volume_channel=
 		state->volume_property=state->workarea_property=state->activity_property=-1;
 	state->navigation_property=-1;
 	state->output_event_subscription=-1;

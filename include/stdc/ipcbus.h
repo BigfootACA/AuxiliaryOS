@@ -69,6 +69,8 @@ typedef struct ipcbus_message{
 	// the sender's effective ids, 0 for the kernel
 	uid_t uid;
 	gid_t gid;
+	// the sender's kernel service role, 0 for ordinary callers
+	uint8_t role;
 	// IPCBUS_MSGF_*
 	uint32_t flags;
 	// CALL and REPLY: the call's id on the bus that serves it, by which a monitor pairs the two

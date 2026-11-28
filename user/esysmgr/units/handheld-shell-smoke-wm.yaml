@@ -1,0 +1,12 @@
+name: handheld-shell-smoke-wm
+type: service
+description: QEMU handheld shell smoke window manager
+service:
+  mode: foreground
+  security:
+    role: service
+  console: log
+  actions:
+    start:
+      user: root
+      command: /bin/window-manager --display 0 --path /desktop/wm/0 --mode desktop
