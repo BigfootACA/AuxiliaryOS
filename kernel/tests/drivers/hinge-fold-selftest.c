@@ -114,6 +114,48 @@ static int hinge_snapshot_reader(void *data)
 	return 0;
 }
 
+static void invalid_scale_test(const driver *driver)
+{
+	static struct sensor_sim source;
+	static struct sensor_sim_dt fixture;
+	const struct sensor_channel_spec channel = {
+		.type = SENSOR_TYPE_HINGE_ANGLE,
+		.flags = SENSOR_CH_RAW | SENSOR_CH_PROCESSED,
+		.scale = { -1, 1 },
+	};
+	device *consumer = NULL;
+	int registration = ENOMEM, probe = ENOMEM;
+	bool unpublished = false;
+
+	if (sensor_sim_init(&source, &channel, 1) ||
+	    sensor_sim_dt_init(&fixture, &source, false))
+		goto out;
+	strcpy(source.dev->id, "hinge-invalid-direction");
+	source.raw[0] = 45000000;
+	if (device_register(drv_system, source.dev) ||
+	    (registration = sensor_sim_register(&source)))
+		goto out;
+	consumer = device_create_by_driver(driver);
+	if (!consumer)
+		goto out;
+	strcpy(consumer->id, "hinge-invalid-direction-consumer");
+	consumer->of = fixture.consumer;
+	probe = hinge_fold_provider_probe(consumer);
+	unpublished = !sensor_ipcbus_path(
+		&((hinge_fold_test_state *)consumer->data)->sensor);
+out:
+	check(registration == 0 && probe == EINVAL && unpublished,
+		  "reject a hinge source with a reversing scale");
+	if (consumer) {
+		if (!probe)
+			hinge_fold_provider_remove(consumer);
+		device_mem_free_all(consumer);
+		free(consumer->data);
+		free(consumer);
+	}
+	sensor_sim_destroy(&source, &fixture);
+}
+
 static void invalid_source_test(const driver *driver,
 				const struct sensor_channel_spec *channel,
 				const char *description)
@@ -564,6 +606,7 @@ static int hinge_fold_selftest(void)
 		.scale = { 1, 1 },
 	}, "reject a raw-only hinge source without publishing a provider");
 	invalid_processed_scale_test(driver);
+	invalid_scale_test(driver);
 	converted_source_test(driver);
 	{
 		device *failure = device_create_by_driver(driver);

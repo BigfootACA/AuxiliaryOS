@@ -340,12 +340,19 @@ static void hinge_gone(hinge_fold *fold)
 static int hinge_source_validate(struct sensor_channel *source)
 {
 	enum sensor_type type;
+	struct sensor_scale scale;
 	uint32_t flags;
+	int64_t offset;
 	int r = sensor_channel_get_info(source, &type, &flags);
 
 	if (r)
 		return r;
 	if (type != SENSOR_TYPE_HINGE_ANGLE || !(flags & SENSOR_CH_PROCESSED))
+		return EINVAL;
+	r = sensor_channel_get_scale(source, &scale, &offset);
+	if (r)
+		return r;
+	if (scale.num <= 0 || !scale.den || offset)
 		return EINVAL;
 	return 0;
 }

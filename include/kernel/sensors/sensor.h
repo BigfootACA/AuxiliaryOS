@@ -196,6 +196,8 @@ extern struct sensor_channel*sensor_channel_get_prop(struct device*consumer,cons
 extern struct sensor_channel*sensor_channel_get_of_registered(const struct of_phandle_args*args);
 extern void sensor_channel_put(struct sensor_channel*channel);
 extern int sensor_channel_get_info(struct sensor_channel*channel,enum sensor_type*type,uint32_t*flags);
+extern int sensor_channel_get_scale(struct sensor_channel*channel,
+	struct sensor_scale*scale,int64_t*offset);
 extern int sensor_channel_read(struct sensor_channel*channel,int64_t*micro);
 extern int sensor_channel_read_sample(struct sensor_channel*channel,int64_t*raw,int64_t*micro);
 extern struct sensor_device*sensor_channel_device(struct sensor_channel*channel);

@@ -557,6 +557,35 @@ int sensor_channel_get_info(struct sensor_channel*channel,enum sensor_type*type,
 	return r;
 }
 
+int sensor_channel_get_scale(struct sensor_channel*channel,
+	struct sensor_scale*scale,int64_t*offset){
+	sensor_core*core;
+	const struct sensor_channel_spec*spec;
+	int r=0;
+
+	if(!channel||!channel->sensor||!scale||!offset)
+		return EINVAL;
+	core=channel->core;
+	spinlock_lock(&sensor_lock);
+	if(!core->registered||core->unregistering){
+		spinlock_unlock(&sensor_lock);
+		return ENODEV;
+	}
+	__atomic_fetch_add(&core->calls,1,__ATOMIC_ACQ_REL);
+	spinlock_unlock(&sensor_lock);
+	if(channel->index>=channel->sensor->nchannels)
+		r=EINVAL;
+	else{
+		spec=&channel->sensor->channels[channel->index];
+		spinlock_lock(&sensor_lock);
+		*scale=core->scales[channel->index];
+		spinlock_unlock(&sensor_lock);
+		*offset=spec->offset;
+	}
+	__atomic_fetch_sub(&core->calls,1,__ATOMIC_ACQ_REL);
+	return r;
+}
+
 static int sensor_read_internal(struct sensor_channel*channel,int64_t*raw,int64_t*micro){
 	sensor_core*core;
 	const struct sensor_channel_spec*spec;
