@@ -650,6 +650,10 @@ static int rm_diagnostic(bool allocate,bool inventory){
 		result=ENODEV;
 		goto done;
 	}
+	log_info("RM qualification entry=%u source=%u transport=%u caps=0x%llx features=0x%llx/0x%llx/0x%llx",
+		(unsigned)dev->ident.entry,(unsigned)dev->rm.source_tag,(unsigned)dev->rm.transport,
+		(unsigned long long)dev->abi.ops_mask,(unsigned long long)dev->hyp.features[0],
+		(unsigned long long)dev->hyp.features[1],(unsigned long long)dev->hyp.features[2]);
 	uint16_t vmid=dev->rm.self_vmid;
 	if(vmid==UINT16_MAX)result=gh_rm_query_vmid(&dev->rm,&vmid);
 	if(result)goto done;

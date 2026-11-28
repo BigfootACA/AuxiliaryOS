@@ -136,3 +136,18 @@ Modern demand-paging and address-layout requests are 24 bytes each:
 These bytes are facts from the reference declarations.  They do not enable a
 modern-only operation on the downstream ABI; capability dispatch remains a
 later adapter/codec task.
+
+## Qualification record
+
+Runtime qualification records one row for each entry (`SMCCC`, `raw`), RM wire
+profile (`common-v1`, `modern`, `6.1`), source (`info-area`, live mainline DT,
+live downstream DT, boot-info DTBO), and transport (`direct-msgq`, `mailbox`).
+Each row records build and FDT hashes, firmware identity, feature words,
+capability pair, IRQs, GET_VMID status, inventory validation, empty VM
+allocation/deallocation, and remaining ownership state. A row without matching
+firmware is **未驗證**; model or QEMU results do not satisfy the firmware row.
+
+The guest gate requires a guest-generated RAM result, then STOP/RESET, RM parcel
+reclaim, SCM owner restoration, IRQ retirement, and a second create/boot/teardown.
+Unsupported bell or MMIO capabilities are recorded as **不適用**, while a
+firmware-advertised but unexecuted resource is **未驗證**.

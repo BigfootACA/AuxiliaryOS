@@ -24,6 +24,9 @@ int gh_guest_diagnostic(void){
 	if(!requested)return ENODEV;
 	virt_vm*vm=virt_vm_create(VIRT_ENGINE_AUTO,40);
 	if(!vm)return errno?:ENODEV;
+	virt_engine_info info={0};
+	if(!virt_vm_get_info(vm,&info))log_info("Gunyah guest qualification engine=%u caps=0x%x source/runtime firmware required",
+		(unsigned)info.kind,info.capabilities);
 	virt_vcpu*cpu=NULL;
 	void*tree=NULL;
 	int result=virt_vm_capability(vm,VIRT_CAP_IMAGE_BOOT|VIRT_CAP_MMIO_COMPLETION|VIRT_CAP_MEMORY_SHARE|VIRT_CAP_DOORBELL);
