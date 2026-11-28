@@ -54,7 +54,8 @@ static int usb_hcd_notify_smp_lock(void*arg){
 	complete(&test->lock_held);
 	while(!__atomic_load_n(&test->probe_go,__ATOMIC_ACQUIRE))cpu_relax();
 	test->notifier_trylock=spinlock_trylock(&test->state.hcd.notifier_lock);
-	if(!test->notifier_trylock)spinlock_unlock(&test->state.hcd.notifier_lock);
+	if(!test->notifier_trylock)
+		spinlock_unlock(&test->state.hcd.notifier_lock);
 	complete(&test->probe_done);
 	spinlock_unlock(&usb_lock);
 	return 0;
@@ -65,6 +66,8 @@ static int usb_hcd_notify_smp_selftest(void){
 	cpumask_t online;
 	int first,second,observer,binding=-1;
 	bool rebound=false;
+	bool probe_completed=false;
+	bool release_holds_notifier=false;
 	bool stopping=false;
 	strlcpy(test.state.hcd.bus.name,"usb-notify-smp-race",sizeof(test.state.hcd.bus.name));
 	test.state.hcd.bus.busnum=-1;
@@ -126,13 +129,21 @@ static int usb_hcd_notify_smp_selftest(void){
 			&test,!wait_for_completion_timeout(&test.release_started,1000),
 			"start the final release while usb_lock is held"
 		);
+		for(unsigned i=0;i<100&&!spinlock_locked(&test.state.hcd.notifier_lock);i++)
+			task_msleep(1);
+		release_holds_notifier=spinlock_locked(&test.state.hcd.notifier_lock)!=0;
 		__atomic_store_n(&test.probe_go,true,__ATOMIC_RELEASE);
+		probe_completed=!wait_for_completion_timeout(&test.probe_done,1000);
 		usb_hcd_notify_smp_check(
-			&test,!wait_for_completion_timeout(&test.probe_done,1000),
-			"probe notifier locking while usb_lock is held"
+			&test,probe_completed,
+			"complete the notifier lock probe"
 		);
 		usb_hcd_notify_smp_check(
-			&test,test.notifier_trylock==0,
+			&test,(test.notifier_trylock!=0)==release_holds_notifier,
+			"notifier probe agrees with the release lock state"
+		);
+		usb_hcd_notify_smp_check(
+			&test,!release_holds_notifier,
 			"the final release does not hold notifier_lock while waiting for usb_lock"
 		);
 	}
