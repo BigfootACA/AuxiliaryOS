@@ -6,6 +6,7 @@
 
 void test_tmpfs_wide_offset(void){
 	file*mount=NULL,*fo=NULL;
+	int low_read;
 	size_t narrowed=0,wrote=0,read_length=99;
 	unsigned char value=0;
 	uint64_t wide=UINT64_C(0x100000007);
@@ -31,6 +32,13 @@ void test_tmpfs_wide_offset(void){
 	check(ok,
 		"wide-offset range rejects a simulated 32-bit crossing read");
 	if(ok)log_info("wide-offset: PASS range rejects crossing read");
+	ok=tmpfs_write_range_to_size(UINT32_MAX-1,1,UINT32_MAX,&narrowed)==0&&
+		narrowed==UINT32_MAX-1;
+	check(ok,"wide-offset write path accepts the final addressable byte");
+	if(ok)log_info("wide-offset: PASS write accepts final addressable byte");
+	ok=tmpfs_write_range_to_size(UINT32_MAX,1,UINT32_MAX,&narrowed)==EFBIG;
+	check(ok,"wide-offset write path rejects an overflowing final offset");
+	if(ok)log_info("wide-offset: PASS write rejects overflowing final offset");
 	ok=tmpfs_read_range_to_size(UINT32_MAX,4,UINT32_MAX,UINT32_MAX,
 		&narrowed,&read_length)==0&&read_length==0;
 	check(ok,"wide-offset read path returns EOF at the final offset");
@@ -61,8 +69,15 @@ void test_tmpfs_wide_offset(void){
 	wrote=0;
 	check(file_write(fo,"x",1,&wrote)==EOVERFLOW&&!wrote,
 		"wide-offset: reject write beyond the native address range");
-	check(file_pread(fo,7,&value,1)==0&&value==0,
+	low_read=file_pread(fo,7,&value,1);
+	check(low_read==0,"wide-offset: low-offset read remains supported");
+	check(low_read==0&&value==0,
 		"wide-offset: rejected write does not wrap to offset seven");
+	check(file_set_pos(fo,UINT32_MAX)==0,
+		"wide-offset: seek to the final native offset");
+	wrote=0;
+	check(file_write(fo,"x",1,&wrote)==EFBIG&&!wrote,
+		"wide-offset: reject a write ending beyond the native range");
 done:
 	if(fo)file_unref(fo);
 	check(filesystem_umount(mount)==0,"wide-offset: unmount tmpfs");

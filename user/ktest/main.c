@@ -4587,8 +4587,11 @@ static void test_wide_offsets(void){
 		errno=0;
 		check(read(fd,&value,1)<0&&errno==EOVERFLOW,
 			"32-bit read rejects an offset above SIZE_MAX");
-		check(lseek(fd,7,SEEK_SET)==7&&read(fd,&value,1)==1&&
-			value==low_marker,
+		check(lseek(fd,7,SEEK_SET)==7,
+			"32-bit low-offset probe seeks successfully");
+		low_read=read(fd,&value,1);
+		check(low_read==1,"32-bit low-offset probe reads the preserved marker");
+		check(low_read==1&&value==low_marker,
 			"a rejected wide write does not wrap to a low offset");
 		check(ftruncate(fd,huge)==0,
 			"32-bit range probe restores the wide file size");
@@ -4608,6 +4611,13 @@ static void test_wide_offsets(void){
 			"32-bit short-read probe leaves one byte");
 		check(read(fd,&value,4)==1,
 			"32-bit read returns the one remaining byte");
+		check(ftruncate(fd,0)==0&&lseek(fd,last,SEEK_SET)==last,
+			"32-bit tail-write probe reaches the final file offset");
+		errno=0;
+		check(write(fd,&marker,1)<0&&errno==EFBIG,
+			"32-bit write rejects an end offset beyond SIZE_MAX");
+		check(lseek(fd,0,SEEK_END)==0,
+			"32-bit rejected tail write leaves the file size unchanged");
 		errno=0;
 		check(ftruncate(fd,-1)<0&&errno==EINVAL,
 			"32-bit ftruncate rejects a negative length");

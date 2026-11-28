@@ -79,7 +79,7 @@ static int tmpfs_write_iter(file*fo,struct iov_iter*iter,off_t*pos){
 	if(unlikely(at<0))RET(EINVAL);
 	left=iov_iter_count(iter);
 	spinlock_lock(&sb->lock);
-	range=tmpfs_offset_range_to_size((uint64_t)at,left,SIZE_MAX,&off);
+	range=tmpfs_write_range_to_size((uint64_t)at,left,SIZE_MAX,&off);
 	if(unlikely(range!=0)){
 		spinlock_unlock(&sb->lock);
 		RET(range);

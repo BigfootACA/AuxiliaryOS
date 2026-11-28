@@ -40,6 +40,16 @@ static inline int tmpfs_offset_range_to_size(
 	return 0;
 }
 
+static inline int tmpfs_write_range_to_size(
+	uint64_t offset,size_t length,uint64_t limit,size_t*out
+){
+	if(!out)return EINVAL;
+	if(offset>limit)return EOVERFLOW;
+	if((uint64_t)length>limit-offset)return EFBIG;
+	*out=(size_t)offset;
+	return 0;
+}
+
 static inline int tmpfs_read_range_to_size(
 	uint64_t offset,size_t requested,uint64_t file_size,uint64_t limit,
 	size_t*off,size_t*length
