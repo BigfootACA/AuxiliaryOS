@@ -71,7 +71,7 @@ class Host:
 
 
 class Forward:
-    def __init__(self, host, port, guest, authorized=True):
+    def __init__(self, host, port, guest, authorized=True, authenticate=True):
         self.host = host
         self.guest = guest
         self.destination = f"ADB authentication on port {port}"
@@ -88,20 +88,23 @@ class Forward:
             wait.fail(self.state())
         self.send(CNXN, 0x01000001, 4096, b"host::features=shell_v2;\0", wait=wait)
         command, _, _, token = self.receive(wait)
-        assert command == AUTH and len(token) == 20
-        try:
-            signature = subprocess.run(["openssl", "pkeyutl", "-sign", "-inkey", str(self.host.private),
-                                        "-pkeyopt", "digest:sha1"], input=token, check=True,
-                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                       timeout=wait.check(self.state())).stdout
-        except subprocess.TimeoutExpired:
-            wait.fail({**self.state(), "phase": "authentication signature"})
-        self.send(AUTH, 2, 0, signature, wait=wait)
-        reply = self.receive(wait)
-        if authorized:
-            assert reply[0] == CNXN
+        if not authenticate:
+            assert command == CNXN, command
         else:
-            assert reply[0] == AUTH and reply[1] == 1, reply
+            assert command == AUTH and len(token) == 20
+            try:
+                signature = subprocess.run(["openssl", "pkeyutl", "-sign", "-inkey", str(self.host.private),
+                                            "-pkeyopt", "digest:sha1"], input=token, check=True,
+                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                           timeout=wait.check(self.state())).stdout
+            except subprocess.TimeoutExpired:
+                wait.fail({**self.state(), "phase": "authentication signature"})
+            self.send(AUTH, 2, 0, signature, wait=wait)
+            reply = self.receive(wait)
+            if authorized:
+                assert reply[0] == CNXN
+            else:
+                assert reply[0] == AUTH and reply[1] == 1, reply
 
     @staticmethod
     def send_message(stream, command, arg0, arg1, payload=b""):
@@ -207,6 +210,20 @@ class Forward:
             pass
         finally:
             self.stream.close()
+
+    def service(self, destination):
+        self.open(destination)
+        output = bytearray()
+        wait = Wait(f"ADB service {destination}")
+        for _ in wait.poll(self.state):
+            command, arg0, arg1, payload = self.receive(wait)
+            if command == WRTE:
+                self.ack(command, arg0, arg1, wait)
+                output.extend(payload)
+            elif command == CLSE:
+                self.send(CLSE, self.local, self.device, wait=wait)
+                return bytes(output)
+        raise TimeoutError(f"ADB service {destination} did not close")
 
 
 def listening(guest, port):

@@ -1677,6 +1677,18 @@ expect_in "adb-reboot" "$LOGDIR/adb-reboot.log" \
 	'ADB reboot self test done: 2 passed, 0 failed' \
 	"a reboot request is not lost with its ADB session"
 
+if group_selected adb;then
+	TESTS=$((TESTS+1))
+	if O="$BUILD_DIR" QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" QEMU_CPU="$QEMU_CPU" \
+		python3 "$TOPDIR/utils/test-adb-service-creds.py" >"$LOGDIR/adb-service-creds.log" 2>&1;then
+		say "  ok   ADB shell credentials match the root baseline with auth on and off"
+	else
+		echo "FAIL adb service credentials"
+		cat "$LOGDIR/adb-service-creds.log"
+		FAILURES=$((FAILURES+1))
+	fi
+fi
+
 if [ "${CONFIG_FUSE_FS:-n}" = y ];then
 	run_case "fuse" 2 yes "loglevel=6 poweroff_after_test driver_selftest=fuse ktest_only=fuse"
 	expect_in "fuse" "$LOGDIR/fuse.log" \
