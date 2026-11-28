@@ -478,11 +478,15 @@ void free_pages(page*p,unsigned order){
 		WARN_ON(true);
 		return;
 	}
+	/* Uncharging can free its charge record and re-enter the allocator. */
+	flags=spinlock_lock_irqsave(&page_lock);
+	bad=(p->flags&(PAGE_FLAG_FREE|PAGE_FLAG_RANGE))||
+		!has_bit(p->flags,PAGE_FLAG_HEAD)||p->order!=order;
+	spinlock_unlock_irqrestore(&page_lock,flags);
+	if(!bad)cgroup_memory_uncharge_page(p);
 	flags=spinlock_lock_irqsave(&page_lock);
 	if((p->flags&(PAGE_FLAG_FREE|PAGE_FLAG_RANGE))||!has_bit(p->flags,PAGE_FLAG_HEAD)||p->order!=order)bad=true;
 	else{
-		/* Charges belong to the physical page, not to any one mapping. */
-		cgroup_memory_uncharge_page(p);
 		if(p->flags&PAGE_FLAG_UNCACHED)cache_inv_data(page_to_virt(p),PAGE_SIZE<<order);
 		mm_inventory_write_begin();
 		p->flags&=~(PAGE_FLAG_HEAD|PAGE_FLAG_SLAB);
