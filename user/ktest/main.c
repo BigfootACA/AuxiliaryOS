@@ -4600,6 +4600,14 @@ static void test_wide_offsets(void){
 		errno=0;
 		check(write(fd,&marker,4)<0&&errno==EFBIG,
 			"32-bit write rejects a range crossing the address limit");
+		check(ftruncate(fd,last)==0&&lseek(fd,last,SEEK_SET)==last,
+			"32-bit EOF probe reaches the final file offset");
+		check(read(fd,&value,4)==0,
+			"32-bit read at EOF returns zero bytes");
+		check(ftruncate(fd,last+1)==0&&lseek(fd,last,SEEK_SET)==last,
+			"32-bit short-read probe leaves one byte");
+		check(read(fd,&value,4)==1,
+			"32-bit read returns the one remaining byte");
 		errno=0;
 		check(ftruncate(fd,-1)<0&&errno==EINVAL,
 			"32-bit ftruncate rejects a negative length");

@@ -35,9 +35,26 @@ static inline int tmpfs_offset_range_to_size(
 ){
 	if(!out)return EINVAL;
 	if(offset>limit)return EOVERFLOW;
-	if((uint64_t)length>limit-offset)return EFBIG;
+	if(length&&((uint64_t)(length-1)>limit-offset))return EFBIG;
 	*out=(size_t)offset;
 	return 0;
+}
+
+static inline int tmpfs_read_range_to_size(
+	uint64_t offset,size_t requested,uint64_t file_size,uint64_t limit,
+	size_t*off,size_t*length
+){
+	uint64_t available;
+	if(!off||!length)return EINVAL;
+	if(offset>limit)return EOVERFLOW;
+	*off=(size_t)offset;
+	if(offset>=file_size){
+		*length=0;
+		return 0;
+	}
+	available=file_size-offset;
+	*length=available<requested?(size_t)available:requested;
+	return tmpfs_offset_range_to_size(offset,*length,limit,off);
 }
 
 #endif

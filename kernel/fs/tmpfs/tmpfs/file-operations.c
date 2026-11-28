@@ -30,9 +30,14 @@ static int tmpfs_read_iter(file*fo,struct iov_iter*iter,off_t*pos){
 	if(unlikely(n->type!=FILE_NORMAL))RET(EISDIR);
 	off_t at=file_io_offset(fo,pos);
 	if(unlikely(at<0))RET(EINVAL);
-	range=tmpfs_offset_range_to_size((uint64_t)at,
-		iov_iter_count(iter),SIZE_MAX,&off);
-	if(unlikely(range!=0))RET(range);
+	spinlock_lock(&sb->lock);
+	range=tmpfs_read_range_to_size((uint64_t)at,
+		iov_iter_count(iter),n->size,SIZE_MAX,&off,&left);
+	if(unlikely(range!=0)){
+		spinlock_unlock(&sb->lock);
+		RET(range);
+	}
+	spinlock_unlock(&sb->lock);
 	while(iov_iter_count(iter)){
 		if(signal_pending_fatal(task_current())){r=EINTR;break;}
 		spinlock_lock(&sb->lock);
