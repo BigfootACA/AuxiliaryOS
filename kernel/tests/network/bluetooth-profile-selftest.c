@@ -390,9 +390,11 @@ static void test_transport(struct profile_peer*t,struct hci_conn*conn,input_dev*
 	check(!ipcbus_kconn_create(0,&bus),"create the profile owner bus");
 	if(self){self->euid=0;self->aux_role=AUX_ROLE_SERVICE;
 		strlcpy(self->aux_role_unit,"bluetoothd",sizeof(self->aux_role_unit));}
-	conn->encrypted=false;
+	conn->encrypted=true;conn->require_mitm=false;
 	check(bt_profile_channel_open(conn,BT_PROFILE_CHANNEL_SIGNAL,NULL,&duplicate)==EACCES&&
-		!duplicate,"profile channel open rejects a missing owner kcall");
+		!duplicate,"owner==NULL profile opens are rejected");
+	if(duplicate){file_unref(duplicate);duplicate=NULL;drain(t->hdev);}
+	conn->encrypted=false;
 	check(open_profile_call(conn,bus,"signal",conn->serial,0,AUX_ROLE_SERVICE,&duplicate)==EACCES&&duplicate==NULL,
 		"profile channels reject an unencrypted ACL");
 	conn->encrypted=true;conn->require_mitm=true;conn->authenticated=false;
