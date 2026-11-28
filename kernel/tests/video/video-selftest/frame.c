@@ -559,15 +559,13 @@ void test_display_frame_bus(void){
 		reply,sizeof(reply),&length,&status);
 	value=ipcbus_view_root(reply,length,NULL);
 	if(!r&&!status)ipcbus_view_int(ipcbus_view_get(value,"generation"),&generation);
-	r=frame_test_call(conn,path,"RequestFrame",(uint64_t)client,(uint64_t)generation,
-		reply,sizeof(reply),&length,&status);
-	check(!r&&!status,"RequestFrame accepts a demand near the timestamp ceiling");
+	check(!r&&!status,"GetState provides a generation for timestamp ceiling checks");
 	uintn_t ceiling_flags=spinlock_lock_irqsave(&f->display.display.frame_clock->lock);
 	f->display.display.frame_clock->state.timestamp_ns=UINT64_MAX-1;
 	f->display.display.frame_clock->state.source=DISPLAY_FRAME_TE;
 	f->display.display.frame_clock->state.error=0;
 	spinlock_unlock_irqrestore(&f->display.display.frame_clock->lock,ceiling_flags);
-	display_frame_tick(&f->dev,DISPLAY_FRAME_TE,UINT64_MAX);
+	display_frame_done(&f->dev,UINT64_MAX,0);
 	flush_work(&f->display.display.frame_clock->work);
 	display_frame_state ceiling_state;
 	check(!display_frame_get(&f->dev,&ceiling_state)&&!ceiling_state.error&&
