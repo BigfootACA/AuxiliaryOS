@@ -65,6 +65,8 @@
 #include"../ktools/ipcbus-common.h"
 #include"access.h"
 
+extern int ktest_service_creds(void);
+
 extern char**environ;
 #ifndef CLOCK_MONOTONIC_RAW
 #define CLOCK_MONOTONIC_RAW 4
@@ -12192,6 +12194,8 @@ int main(int argc,char**argv){
 		printf("ktest esysmgr: %d passed, %d failed\n",passed,failed);
 		return failed==0?0:1;
 	}
+	if(argc==2&&!strcmp(argv[1],"--service-creds"))
+		return ktest_service_creds();
 	if(argc==2&&!strcmp(argv[1],"--boot"))return ktest_boot();
 	if(argc==2&&!strcmp(argv[1],"--esysmgr-ready"))return esysmgr_ready();
 	if(argc==2&&!strcmp(argv[1],"--esysmgr-echo"))return esysmgr_echo();

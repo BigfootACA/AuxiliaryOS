@@ -39,6 +39,7 @@
 #include<ipcbus.h>
 
 extern void ktest_check(bool ok,const char*what);
+extern int ktest_service_creds(void);
 #define check ktest_check
 
 #define MGR "/system/esysmgr"
@@ -2269,6 +2270,8 @@ void test_esysmgr(void){
 	check((bus=ipcbus_create())>=0,"a bus to talk to the manager");
 	if(bus>=0)ipcbus_set_timeout(bus,TEST_WAIT_MS);
 	check(reaches("default","started",10000),"the system has started");
+	check(ktest_service_creds()==0,
+		"production service credentials match their unit declarations");
 	test_roles();
 	test_gate();
 	test_foreground();
