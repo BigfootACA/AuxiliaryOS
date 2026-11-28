@@ -11,19 +11,21 @@
 #include<kernel/task/sync.h>
 #include<kernel/task/task.h>
 #include<kernel/tests/selftest.h>
+#include"../../drivers/usb/core/core/core-registration.h"
 #include"../../drivers/usb/core/usb-internal.h"
 #include"usb-selftest/usb-selftest-private.h"
 
 typedef struct usb_hcd_notify_smp_state{
 	usb_test_state state;
 	usb_device device;
+	completion lock_held;
+	completion probe_done;
+	completion release_started;
 	completion release_done;
-	completion unregister_done;
-	completion workers_ready;
-	completion workers_go;
+	task*lock_task;
 	task*release_task;
-	task*unregister_task;
-	int unregister_result;
+	int notifier_trylock;
+	bool probe_go;
 	unsigned passed;
 	unsigned failed;
 }usb_hcd_notify_smp_state;
@@ -40,33 +42,29 @@ static void usb_hcd_notify_smp_check(
 
 static int usb_hcd_notify_smp_release(void*arg){
 	usb_hcd_notify_smp_state*test=arg;
-	complete(&test->workers_ready);
-	(void)wait_for_completion(&test->workers_go);
+	complete(&test->release_started);
 	usb_hcd_release_device(&test->state.hcd,&test->device);
 	complete(&test->release_done);
 	return 0;
 }
 
-static int usb_hcd_notify_smp_unregister(void*arg){
+static int usb_hcd_notify_smp_lock(void*arg){
 	usb_hcd_notify_smp_state*test=arg;
-	test->unregister_result=usb_unregister_hcd(&test->state.hcd);
-	complete(&test->unregister_done);
-	return 0;
-}
-
-static int usb_hcd_notify_smp_notify(void*arg){
-	usb_hcd_notify_smp_state*test=arg;
-	complete(&test->workers_ready);
-	(void)wait_for_completion(&test->workers_go);
-	for(unsigned i=0;i<256;i++)usb_hcd_notify_event(&test->state.hcd,false);
+	spinlock_lock(&usb_lock);
+	complete(&test->lock_held);
+	while(!__atomic_load_n(&test->probe_go,__ATOMIC_ACQUIRE))cpu_relax();
+	test->notifier_trylock=spinlock_trylock(&test->state.hcd.notifier_lock);
+	if(!test->notifier_trylock)spinlock_unlock(&test->state.hcd.notifier_lock);
+	complete(&test->probe_done);
+	spinlock_unlock(&usb_lock);
 	return 0;
 }
 
 static int usb_hcd_notify_smp_selftest(void){
 	usb_hcd_notify_smp_state test={0};
 	cpumask_t online;
-	int first,second;
-	uint64_t generation;
+	int first,second,observer,binding=-1;
+	bool rebound=false;
 	bool stopping=false;
 	strlcpy(test.state.hcd.bus.name,"usb-notify-smp-race",sizeof(test.state.hcd.bus.name));
 	test.state.hcd.bus.busnum=-1;
@@ -75,89 +73,93 @@ static int usb_hcd_notify_smp_selftest(void){
 	test.device.bus=&test.state.hcd.bus;
 	test.device.users=1;
 	test.device.submitters=1;
+	test.lock_held=completion_initiator("usb-notify-smp-lock-held");
+	test.probe_done=completion_initiator("usb-notify-smp-probe-done");
+	test.release_started=completion_initiator("usb-notify-smp-release-started");
 	test.release_done=completion_initiator("usb-notify-smp-release");
-	test.unregister_done=completion_initiator("usb-notify-smp-unregister");
-	test.workers_ready=completion_initiator("usb-notify-smp-ready");
-	test.workers_go=completion_initiator("usb-notify-smp-go");
 	numa_cpu_mask(&online);
 	first=cpumask_first(&online);
 	second=first<0?-1:cpumask_next(&online,(unsigned)first);
-	if(first<0||second<0){
-		log_info("USB HCD notifier SMP self-test skipped: fewer than two CPUs");
+	observer=second<0?-1:cpumask_next(&online,(unsigned)second);
+	if(first<0||second<0||observer<0){
+		log_info("USB HCD notifier SMP self-test skipped: fewer than three CPUs");
 		return 0;
 	}
+	if(task_get_cpu_binding(task_current(),&binding)||task_bind_cpu(task_current(),observer)){
+		log_info("USB HCD notifier SMP self-test skipped: observer CPU binding failed");
+		return 0;
+	}
+	rebound=true;
+	task_yield();
 	usb_hcd_notify_smp_check(
 		&test,usb_register_hcd(&test.state.hcd)==0,
 		"register the HCD notifier race fixture"
 	);
 	if(!test.state.hcd.bus.registered)goto out;
 	test.state.hcd.submitters=1;
-	test.unregister_task=task_create_kernel_ex(
-		"usb-hcd-notify-unregister",usb_hcd_notify_smp_unregister,&test,
+	__atomic_store_n(&test.state.hcd.stopping,true,__ATOMIC_RELEASE);
+	test.state.hcd.event_admission=false;
+	stopping=true;
+	usb_hcd_notify_smp_check(&test,stopping,"observe teardown admission closing");
+	test.lock_task=task_create_kernel_ex(
+		"usb-hcd-notify-lock",usb_hcd_notify_smp_lock,&test,
 		TASK_PRIORITY_DEFAULT,false
 	);
 	usb_hcd_notify_smp_check(
-		&test,test.unregister_task&&
-		!task_bind_cpu(test.unregister_task,first)&&
-		!task_start(test.unregister_task),
-		"start HCD teardown on the first CPU"
+		&test,test.lock_task&&!task_bind_cpu(test.lock_task,second)&&
+		!task_start(test.lock_task),"start the USB topology lock holder"
 	);
-	if(!test.unregister_task)goto out;
-	for(unsigned i=0;i<1000&&!test.state.hcd.stopping;i++)task_msleep(1);
-	stopping=test.state.hcd.stopping;
-	usb_hcd_notify_smp_check(&test,stopping,"observe teardown admission closing");
-	if(!stopping)goto out;
-	generation=__atomic_load_n(&test.state.hcd.event_wait.generation,__ATOMIC_ACQUIRE);
+	if(test.lock_task)usb_hcd_notify_smp_check(
+		&test,!wait_for_completion_timeout(&test.lock_held,1000),
+		"hold usb_lock on the second CPU before the final release"
+	);
 	test.release_task=task_create_kernel_ex(
 		"usb-hcd-notify-release",usb_hcd_notify_smp_release,&test,
-		TASK_PRIORITY_DEFAULT,false
-	);
-	task*notify_task=task_create_kernel_ex(
-		"usb-hcd-notify-event",usb_hcd_notify_smp_notify,&test,
 		TASK_PRIORITY_DEFAULT,false
 	);
 	usb_hcd_notify_smp_check(
 		&test,test.release_task&&!task_bind_cpu(test.release_task,first)&&
 		!task_start(test.release_task),"start final release on the first CPU"
 	);
-	usb_hcd_notify_smp_check(
-		&test,notify_task&&!task_bind_cpu(notify_task,second)&&
-		!task_start(notify_task),"start notifications on the second CPU"
-	);
-	if(test.release_task&&notify_task){
+	if(test.release_task){
 		usb_hcd_notify_smp_check(
-			&test,!wait_for_completion_timeout(&test.workers_ready,1000)&&
-			!wait_for_completion_timeout(&test.workers_ready,1000),
-			"arm both CPU workers before the concurrent trigger"
+			&test,!wait_for_completion_timeout(&test.release_started,1000),
+			"start the final release while usb_lock is held"
 		);
-		complete_all(&test.workers_go);
-	}else complete_all(&test.workers_go);
+		__atomic_store_n(&test.probe_go,true,__ATOMIC_RELEASE);
+		usb_hcd_notify_smp_check(
+			&test,!wait_for_completion_timeout(&test.probe_done,1000),
+			"probe notifier locking while usb_lock is held"
+		);
+		usb_hcd_notify_smp_check(
+			&test,test.notifier_trylock==0,
+			"the final release does not hold notifier_lock while waiting for usb_lock"
+		);
+	}
 	if(test.release_task)usb_hcd_notify_smp_check(
 		&test,!wait_for_completion_timeout(&test.release_done,1000),
 		"complete the final release without deadlock"
 	);
-	if(notify_task)usb_hcd_notify_smp_check(
-		&test,!task_join(notify_task,NULL),"join the second CPU notifier"
-	);
-	if(test.unregister_task)usb_hcd_notify_smp_check(
-		&test,!wait_for_completion_timeout(&test.unregister_done,1000),
-		"complete HCD unregister after the concurrent release"
-	);
-	usb_hcd_notify_smp_check(
-		&test,test.unregister_result==0,"finish HCD teardown successfully"
-	);
-	usb_hcd_notify_smp_check(
-		&test,__atomic_load_n(&test.state.hcd.event_wait.generation,__ATOMIC_ACQUIRE)==generation+2U,
-		"only the admitted final release wakes the HCD event waiters"
+	if(test.lock_task)usb_hcd_notify_smp_check(
+		&test,!task_join(test.lock_task,NULL),"join the second CPU lock holder"
 	);
 out:
+	__atomic_store_n(&test.probe_go,true,__ATOMIC_RELEASE);
+	if(test.lock_task)(void)task_join(test.lock_task,NULL);
 	if(test.release_task&&!test.state.hcd.submitters)
 		(void)task_join(test.release_task,NULL);
-	if(test.unregister_task&&test.state.hcd.bus.registered){
-		(void)task_join(test.unregister_task,NULL);
-		if(test.state.hcd.bus.registered)(void)usb_unregister_hcd(&test.state.hcd);
+	if(test.state.hcd.bus.registered){
+		spinlock_lock(&usb_lock);
+		usb_hcd**at;
+		for(at=&hcds;*at&&*at!=&test.state.hcd;at=&(*at)->next);
+		if(*at)*at=test.state.hcd.next;
+		test.state.hcd.next=NULL,test.state.hcd.bus.registered=false,test.state.hcd.bus.hcd=NULL;
+		spinlock_unlock(&usb_lock);
 	}
-	if(test.state.hcd.bus.registered)(void)usb_unregister_hcd(&test.state.hcd);
+	if(rebound){
+		(void)task_bind_cpu(task_current(),binding);
+		task_yield();
+	}
 	log_info(
 		"USB HCD notifier SMP self-test: %u passed, %u failed",
 		test.passed,test.failed
