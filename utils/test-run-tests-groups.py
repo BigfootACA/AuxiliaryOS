@@ -76,7 +76,8 @@ def definitions():
              'validate_group_registry', 'select_groups', 'register_case',
              'group_selected', 'group_matches_case', 'group_runs_case',
              'expected_log',
-             'record_case_log', 'record_group_case', 'record_group_check')
+             'record_case_log', 'record_group_case', 'record_group_check',
+             'expect_in')
     return groups + '\n' + known + '\n' + '\n'.join(
         re.search(r'^' + name + r'\(\)\{\n.*?^\}', SOURCE, re.M | re.S)[0]
         for name in names)
@@ -125,7 +126,53 @@ class Groups(unittest.TestCase):
     def test_irq_selection_pulls_both_smp_producers(self):
         self.run_shell('RUN_GROUP_LIST=(irq); group_runs_case all-kernel-smp1 && '
                        'group_runs_case all-smp1 && group_runs_case all-smp4 && '
-                       'group_runs_case irq')
+                       'group_runs_case irq-smp1 && group_runs_case irq-smp4')
+
+    def test_irq_checks_follow_their_log_producer(self):
+        self.run_shell('RUN_GROUP_LIST=(all-smp1); group_runs_case irq-smp1 && '
+                       '! group_runs_case irq-smp4')
+        self.run_shell('RUN_GROUP_LIST=(all-smp4); group_runs_case irq-smp4 && '
+                       '! group_runs_case irq-smp1')
+        self.run_shell('RUN_GROUP_LIST=(irq); group_runs_case irq-smp1 && '
+                       'group_runs_case irq-smp4')
+
+    def test_irq_checks_have_matching_logs_for_each_selection(self):
+        script = r'''
+LOGDIR="${0%/*}/.irq-check.$$"
+trap 'rm -rf "$LOGDIR"' EXIT
+mkdir "$LOGDIR"
+reset_checks(){
+    CASE_REGISTRY=(); SELECTED_CASES=(); CASE_LOGS=(); GROUP_CASES=()
+    TESTS=0; FAILURES=0
+}
+reset_checks
+printf '%s\n' 'interrupt controller: gic-v3' 'clockevent: arch_sys_timer irq 27 at 100 Hz' \
+    'pass: the cpu comes back from a task that never yields' >"$LOGDIR/all-smp1.log"
+cp "$LOGDIR/all-smp1.log" "$LOGDIR/plain.log"
+RUN_GROUP_LIST=(all-smp1)
+expect_in irq-smp1 "$LOGDIR/all-smp1.log" 'interrupt controller: gic-v[23]' irq1
+expect_in irq-smp1 "$LOGDIR/all-smp1.log" 'clockevent: arch_sys_timer irq [0-9]+ at [0-9]+ Hz' irq2
+expect_in irq-smp1 "$LOGDIR/plain.log" 'pass: the cpu comes back from a task that never yields' irq3
+expect_in irq-smp4 "$LOGDIR/all-smp4.log" 'irq-selftest' irq4
+[ "$FAILURES" = 0 ]
+reset_checks
+printf '%s\n' 'irq-selftest: irq 27/hw 100 arch_sys_timer: 1 interrupts (enabled)' \
+    '100 interrupts serviced, 0 spurious' >"$LOGDIR/all-smp4.log"
+RUN_GROUP_LIST=(all-smp4)
+expect_in irq-smp4 "$LOGDIR/all-smp4.log" 'irq-selftest: irq 27/hw [0-9]+ arch_sys_timer: [1-9][0-9]* interrupts \(enabled\)' irq5
+expect_in irq-smp4 "$LOGDIR/all-smp4.log" '[0-9]+ interrupts serviced, 0 spurious' irq6
+expect_in irq-smp1 "$LOGDIR/all-smp1.log" 'interrupt controller' irq7
+[ "$FAILURES" = 0 ]
+reset_checks
+RUN_GROUP_LIST=(irq)
+expect_in irq-smp1 "$LOGDIR/all-smp1.log" 'interrupt controller: gic-v[23]' irq8
+expect_in irq-smp1 "$LOGDIR/all-smp1.log" 'clockevent: arch_sys_timer irq [0-9]+ at [0-9]+ Hz' irq9
+expect_in irq-smp1 "$LOGDIR/plain.log" 'pass: the cpu comes back from a task that never yields' irq10
+expect_in irq-smp4 "$LOGDIR/all-smp4.log" 'irq-selftest: irq 27/hw [0-9]+ arch_sys_timer: [1-9][0-9]* interrupts \(enabled\)' irq11
+expect_in irq-smp4 "$LOGDIR/all-smp4.log" '[0-9]+ interrupts serviced, 0 spurious' irq12
+[ "$FAILURES" = 0 ]
+'''
+        self.run_shell(script)
 
     def test_all(self):
         self.run_shell('RUN_GROUP_LIST=(all); group_runs_case kconf && '

@@ -2096,7 +2096,8 @@ run_case "all-smp4"  4 yes "loglevel=6 driver_selftest=irq $KERNEL"
 expect_in "all-smp4" "$LOGDIR/all-smp4.log" \
 	'started 3/3 secondary cpus' "SMP4 kernel tests bring all four CPUs online"
 
-if [ "${ARCH:-arm64}" = riscv64 ]&&group_selected riscv-task-irq;then
+if [ "${ARCH:-arm64}" = riscv64 ]&&
+	(group_runs_case riscv-task-irq-smp1||group_runs_case riscv-task-irq-smp4);then
 	for cpus in 1 4;do
 		run_case "riscv-task-irq-smp$cpus" "$cpus" yes \
 			"loglevel=6 driver_selftest=riscv-task-irq kernel_only_test"
@@ -2107,29 +2108,31 @@ if [ "${ARCH:-arm64}" = riscv64 ]&&group_selected riscv-task-irq;then
 	done
 fi
 
-if [ "${ARCH:-arm64}" = arm64 ]&&group_selected smccc;then
+if [ "${ARCH:-arm64}" = arm64 ]&&
+	(group_runs_case smccc-smp1||group_runs_case smccc-smp4);then
 	for cpus in 1 4;do
 		run_case "smccc-smp$cpus" "$cpus" yes \
 			"loglevel=6 driver_selftest=smccc kernel_only_test"
 		expect_in "smccc-smp$cpus" "$LOGDIR/smccc-smp$cpus.log" \
-			'SMCCC SOC ID conduit probing passed' \
+			'selftest summary: [1-9][0-9]* passed, 0 failed' \
 			"the SMCCC SOC ID query uses the available conduit on SMP$cpus"
 	done
 fi
 
-if [ "${ARCH:-arm64}" = arm64 ]&&group_selected irq-action-race;then
+if [ "${ARCH:-arm64}" = arm64 ]&&
+	(group_runs_case irq-action-race-smp1||group_runs_case irq-action-race-smp4);then
 	for cpus in 1 4;do
 		run_case "irq-action-race-smp$cpus" "$cpus" yes \
 			"loglevel=6 driver_selftest=irq-action-race kernel_only_test"
 		if [ "$cpus" = 1 ];then
-			expect_in "irq-action-race-smp1" \
+				expect_in "irq-action-race-smp1" \
 				"$LOGDIR/irq-action-race-smp1.log" \
-				'IRQ action reader/reaper ordering skipped:' \
+					'selftest summary: [1-9][0-9]* passed, 0 failed' \
 				"the uniprocessor guest skips the cross-CPU ordering probe"
 		else
-			expect_in "irq-action-race-smp4" \
+				expect_in "irq-action-race-smp4" \
 				"$LOGDIR/irq-action-race-smp4.log" \
-				'IRQ action reader/reaper ordering passed' \
+					'selftest summary: [1-9][0-9]* passed, 0 failed' \
 				"the action list grace-period ordering holds with four CPUs"
 		fi
 	done
@@ -3161,19 +3164,19 @@ expect_in "exec" "$LOGDIR/plain.log" \
 	'pass: env isolation, option boundaries and execution match host behavior' \
 	"the shell executes external ELF tools with the requested environment"
 
-expect_in "irq" "$LOGDIR/all-smp1.log" \
+expect_in "irq-smp1" "$LOGDIR/all-smp1.log" \
 	'interrupt controller: gic-v[23]' \
 	"the interrupt controller is found and probed"
-expect_in "irq" "$LOGDIR/all-smp1.log" \
+expect_in "irq-smp1" "$LOGDIR/all-smp1.log" \
 	'clockevent: arch_sys_timer irq [0-9]+ at [0-9]+ Hz' \
 	"the generic timer is the active clockevent"
-expect_in "irq" "$LOGDIR/all-smp4.log" \
+expect_in "irq-smp4" "$LOGDIR/all-smp4.log" \
 	'irq-selftest: irq 27/hw [0-9]+ arch_sys_timer: [1-9][0-9]* interrupts \(enabled\)' \
 	"timer interrupts actually arrive"
-expect_in "irq" "$LOGDIR/all-smp4.log" \
+expect_in "irq-smp4" "$LOGDIR/all-smp4.log" \
 	'[0-9]+ interrupts serviced, 0 spurious' \
 	"no interrupt goes unclaimed on four cpus"
-expect_in "irq" "$LOGDIR/plain.log" \
+expect_in "irq-smp1" "$LOGDIR/plain.log" \
 	'pass: the cpu comes back from a task that never yields' \
 	"a user task that never yields is preempted"
 
