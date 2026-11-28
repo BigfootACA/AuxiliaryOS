@@ -822,7 +822,12 @@ run_case(){
 	grep -aEq 'ACPI generation self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'ARM ACPI self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	if command -v iasl >/dev/null 2>&1;then
-		python3 utils/check-acpi-aml.py --log "$log" --output "$LOGDIR/$name-aml"
+		aml_graph_args=()
+		if [ -f "$LOGDIR/acpi-kernel.json" ];then aml_graph_args=(--graph "$LOGDIR");fi
+		python3 utils/check-acpi-aml.py --log "$log" --output "$LOGDIR/$name-aml" "${aml_graph_args[@]}"
+	fi
+	if [ -f "$LOGDIR/acpi-case.json" ];then
+		python3 utils/efi-windows/acpi-check.py --input "$LOGDIR" --output "$LOGDIR/$name-acpi-report.json"
 	fi
 	grep -aEq 'EFI configuration self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'physical inventory self test done: [1-9][0-9]* passed, 0 failed' "$log"
@@ -1285,7 +1290,12 @@ if [ "${SKIP_UEFI:-0}" != 1 ]&&[ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 	grep -aEq 'ACPI generation self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'ARM ACPI self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	if command -v iasl >/dev/null 2>&1;then
-		python3 utils/check-acpi-aml.py --log "$LOGDIR/uefi.log" --output "$LOGDIR/uefi-aml"
+		aml_graph_args=()
+		if [ -f "$LOGDIR/acpi-kernel.json" ];then aml_graph_args=(--graph "$LOGDIR");fi
+		python3 utils/check-acpi-aml.py --log "$LOGDIR/uefi.log" --output "$LOGDIR/uefi-aml" "${aml_graph_args[@]}"
+	fi
+	if [ -f "$LOGDIR/acpi-case.json" ];then
+		python3 utils/efi-windows/acpi-check.py --input "$LOGDIR" --output "$LOGDIR/uefi-acpi-report.json"
 	fi
 	grep -aEq 'EFI configuration self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI execution self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"

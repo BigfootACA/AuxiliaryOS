@@ -18,6 +18,8 @@ except ImportError:
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 ACPICA_BIN = ROOT / "libs/acpica/upstream/generate/unix/bin"
+MAX_LOG = 8 * 1024 * 1024
+MAX_AML = 2 * 1024 * 1024
 
 
 def default_tool(name):
@@ -31,6 +33,7 @@ def main():
     parser.add_argument("--output", type=pathlib.Path, required=True)
     parser.add_argument("--iasl", type=pathlib.Path, default=default_tool("iasl"))
     parser.add_argument("--acpiexec", type=pathlib.Path, default=default_tool("acpiexec"))
+    parser.add_argument("--timeout", type=float, default=30.0)
     parser.add_argument(
         "--graph",
         type=pathlib.Path,
@@ -42,6 +45,8 @@ def main():
             parser.error(
                 f"{tool} is missing; install acpica-tools or pass --iasl/--acpiexec"
             )
+    if args.timeout <= 0 or args.log.stat().st_size > MAX_LOG:
+        parser.error("AML log is too large or timeout is not positive")
     lines = args.log.read_bytes().replace(b"\r", b"").splitlines()
     payload = bytearray()
     tables = []
@@ -56,6 +61,8 @@ def main():
             if expected is None or checksum is not None:
                 raise RuntimeError("AML data outside an export")
             payload.extend(bytes.fromhex(match[1].decode()))
+            if len(payload) > MAX_AML:
+                raise RuntimeError("AML export exceeds the size limit")
         elif match := re.search(rb"AML export end: ([0-9a-f]{8})$", line):
             checksum = int(match[1], 16)
             if expected is None or len(payload) != expected or zlib.crc32(payload) != checksum:
@@ -81,8 +88,8 @@ def main():
         if any(expected.data != actual for expected, actual in zip(graph_tables, tables)):
             raise RuntimeError("AML export bytes do not match the ACPI graph")
     for index, table in enumerate(tables):
-        if table[:4] != b"DSDT" or sum(table) & 255:
-            raise RuntimeError("invalid exported DSDT identity/checksum")
+        if table[:4] not in (b"DSDT", b"SSDT") or sum(table) & 255:
+            raise RuntimeError("invalid exported AML identity/checksum")
         if int.from_bytes(table[4:8], "little") != len(table):
             raise RuntimeError("invalid exported DSDT length")
         directory = args.output if len(tables) == 1 else args.output / f"table-{index}"
@@ -91,14 +98,14 @@ def main():
         aml.write_bytes(table)
         prefix = directory / "kernel-dsdt"
         with (directory / "iasl.log").open("wb") as log:
-            subprocess.run([args.iasl, "-d", "-p", str(prefix), str(aml)], stdout=log, stderr=subprocess.STDOUT, check=True)
+            subprocess.run([args.iasl, "-d", "-p", str(prefix), str(aml)], stdout=log, stderr=subprocess.STDOUT, check=True, timeout=args.timeout)
             subprocess.run(
                 [args.iasl, "-tc", "-p", str(directory / "roundtrip"), str(prefix.with_suffix(".dsl"))],
-                stdout=log, stderr=subprocess.STDOUT, check=True,
+                stdout=log, stderr=subprocess.STDOUT, check=True, timeout=args.timeout,
             )
             subprocess.run(
                 [args.acpiexec, "-b", "quit", str(directory / "roundtrip.aml")],
-                stdout=log, stderr=subprocess.STDOUT, check=True,
+                stdout=log, stderr=subprocess.STDOUT, check=True, timeout=args.timeout,
             )
     print(f"PASS: ACPICA disassembled and recompiled {len(tables)} kernel DSDTs")
 

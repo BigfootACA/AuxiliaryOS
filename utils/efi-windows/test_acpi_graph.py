@@ -8,8 +8,10 @@ import importlib.util
 import json
 from pathlib import Path
 import struct
+import subprocess
 import tempfile
 import unittest
+import zlib
 
 import acpi_graph as graph
 
@@ -119,6 +121,92 @@ class GraphTest(unittest.TestCase):
         with self.assertRaises(graph.AcpiError):
             graph.Graph.from_manifest(self.directory, "acpi-kernel.json")
 
+    def test_fadt_mirror_disagreement_is_rejected(self):
+        self.make_graph()
+        path = self.directory / "acpi-kernel-02.bin"
+        data = bytearray(path.read_bytes())
+        struct.pack_into("<Q", data, 140, 0x4001)
+        data[9] = 0
+        data[9] = (-sum(data)) & 0xFF
+        path.write_bytes(data)
+        manifest_path = self.directory / "acpi-kernel.json"
+        raw = json.loads(manifest_path.read_text())
+        raw["nodes"][2]["sha256"] = hashlib.sha256(data).hexdigest()
+        manifest_path.write_text(json.dumps(raw))
+        with self.assertRaisesRegex(graph.AcpiError, "mirrors disagree"):
+            graph.Graph.from_manifest(self.directory, "acpi-kernel.json")
+
+    def test_namespace_missing_dependency_and_cycle_are_rejected(self):
+        current = self.make_graph()
+        (self.directory / "aml-namespace.json").write_text(json.dumps({"schema_version": 1, "devices": [
+            {"path": "\\_SB.A", "hid": "ACME0001", "uid": 0, "crs": [], "depends": ["\\_SB.MISSING"]},
+            {"path": "\\_SB.B", "hid": "ACME0001", "uid": 0, "crs": [], "depends": ["\\_SB.C"]},
+            {"path": "\\_SB.C", "hid": "ACME0002", "uid": 1, "crs": [], "depends": ["\\_SB.B"]},
+        ]}), encoding="utf-8")
+        errors = graph.validate_namespace(self.directory, current)
+        codes = {row["code"] for row in errors}
+        self.assertIn("missing-dependency", codes)
+        self.assertIn("dependency-cycle", codes)
+        self.assertIn("duplicate-hid-uid", codes)
+
+    def test_manifest_size_limit_is_checked_before_parse(self):
+        path = self.directory / "acpi-kernel.json"
+        path.write_text("{" + "x" * (graph.MAX_MANIFEST + 1) + "}")
+        with self.assertRaisesRegex(graph.AcpiError, "manifest size"):
+            graph.Graph.from_manifest(self.directory, "acpi-kernel.json")
+
+    def test_resource_expectation_without_table_evidence_fails_closed(self):
+        current = self.make_graph()
+        (self.directory / "acpi-resources.json").write_text(json.dumps({
+            "schema_version": 1,
+            "checks": [{"kind": "cpu", "node": "cpu0", "field": "cpu.uid", "expected": 7}],
+        }), encoding="utf-8")
+        checker_path = Path(__file__).with_name("acpi-check.py")
+        spec = importlib.util.spec_from_file_location("acpi_checker_resources", checker_path)
+        checker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(checker)
+        checks = []
+        self.assertFalse(checker._check_resource_values(current, self.directory, checks))
+        self.assertEqual(checks[0]["code"], "field-evidence-missing")
+
+    def test_aml_log_size_limit_rejects_untrusted_input(self):
+        log = self.directory / "aml.log"
+        log.write_bytes(b"x" * (8 * 1024 * 1024 + 1))
+        output = self.directory / "aml-out"
+        script = Path(__file__).parents[1] / "check-acpi-aml.py"
+        result = subprocess.run([
+            "python3", str(script), "--log", str(log), "--output", str(output),
+            "--iasl", "/bin/true", "--acpiexec", "/bin/true",
+        ], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("too large", result.stderr)
+
+    def test_efi_raw_configuration_bytes_are_rewalked(self):
+        efi = self.make_graph("efi", True)
+        system = bytearray(120)
+        struct.pack_into("<I", system, 12, 24)
+        struct.pack_into("<Q", system, 104, 1)
+        struct.pack_into("<Q", system, 112, 0x2000)
+        crc = zlib.crc32(system[:24]) & 0xffffffff
+        struct.pack_into("<I", system, 16, crc)
+        (self.directory / "acpi-efi-system.bin").write_bytes(system)
+        config = bytearray(graph.ACPI_GUID + struct.pack("<Q", efi.root_node.address))
+        (self.directory / "acpi-efi-config.bin").write_bytes(config)
+        descriptors = [(6, 0x1000, 4, 0), (9, 0x11000, 0x40, 0)]
+        memory = b"".join(struct.pack("<I4xQQQQ", row[0], row[1], 0, row[2], row[3]) for row in descriptors)
+        (self.directory / "acpi-efi-memory.bin").write_bytes(memory)
+        manifest_path = self.directory / "acpi-efi.json"
+        raw = json.loads(manifest_path.read_text())
+        raw["memory_map"] = [{"type": t, "pa": pa, "pages": pages, "attributes": attr} for t, pa, pages, attr in descriptors]
+        raw["memory_map_file"] = "acpi-efi-memory.bin"
+        manifest_path.write_text(json.dumps(raw))
+        efi = graph.Graph.from_manifest(self.directory, "acpi-efi.json")
+        efi.validate_efi_bytes(self.directory)
+        config[16:24] = struct.pack("<Q", 0x9999)
+        (self.directory / "acpi-efi-config.bin").write_bytes(config)
+        with self.assertRaisesRegex(graph.AcpiError, "ACPI GUID"):
+            efi.validate_efi_bytes(self.directory)
+
     def test_windows_proof_rejects_trailing_bytes_and_duplicates(self):
         dsdt = table("DSDT", b"\0")
         proof = graph.write_windows_proof(self.case, "0123456789abcdef0123456789abcdef", [b"DSDT"], {"DSDT": dsdt})
@@ -158,6 +246,29 @@ class GraphTest(unittest.TestCase):
         checker = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(checker)
         self.assertEqual(checker.check(self.directory)["verdict"], "static-pass")
+
+    def test_dt_static_resource_mismatch_is_not_a_pass(self):
+        case = {
+            "schema_version": 1, "profile": "dt-static", "case": self.case,
+            "source_expected": "generated",
+            "features": {name: False for name in ("pci_ecam", "iort_dma", "csrt_hal", "kd", "spcr", "pptt", "bgrt")},
+            "input_sha256": {},
+        }
+        (self.directory / "acpi-case.json").write_text(json.dumps(case), encoding="utf-8")
+        (self.directory / "acpi-resources.json").write_text(json.dumps({"schema_version": 1, "checks": [{"kind": "cpu", "node": "cpu0", "field": "cpu.uid", "expected": 9}]}), encoding="utf-8")
+        rows = []
+        for index, signature in enumerate(("FACP", "DSDT", "APIC", "GTDT"), 1):
+            name = f"acpi-static-{index:02d}.bin"
+            (self.directory / name).write_bytes(table(signature, b"\0"))
+            rows.append({"signature": signature, "instance": 1, "file": name})
+        (self.directory / "acpi-static.json").write_text(json.dumps({"schema_version": 1, "tables": rows}), encoding="utf-8")
+        checker_path = Path(__file__).with_name("acpi-check.py")
+        spec = importlib.util.spec_from_file_location("acpi_checker_resource_mismatch", checker_path)
+        checker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(checker)
+        report = checker.check(self.directory)
+        self.assertEqual(report["verdict"], "incomplete")
+        self.assertTrue(any(row["code"] == "field-evidence-missing" for row in report["checks"]))
 
 
 class AcpiCheckImportTest(unittest.TestCase):

@@ -28,6 +28,7 @@ try:
         parse_features,
         parse_windows_proof,
         sha256,
+        validate_namespace,
     )
 except ImportError:  # pragma: no cover - direct invocation from another cwd
     from utils.efi_windows.acpi_graph import (  # type: ignore
@@ -39,6 +40,7 @@ except ImportError:  # pragma: no cover - direct invocation from another cwd
         parse_features,
         parse_windows_proof,
         sha256,
+        validate_namespace,
     )
 
 
@@ -61,6 +63,10 @@ KNOWN_RESOURCE_FIELDS = {
     "device.clock",
     "device.reset",
     "device.power",
+    "aml.hid",
+    "aml.cid",
+    "aml.uid",
+    "aml.crs",
 }
 
 
@@ -155,6 +161,77 @@ def _check_resources(directory: Path, checks: list[dict]) -> bool:
     return complete
 
 
+def _table_values_from_nodes(nodes) -> dict[str, list[int]]:
+    values: dict[str, list[int]] = {}
+    for node in nodes:
+        data = node.data
+        if node.signature == "MCFG" and len(data) >= 52:
+            values.update({
+                "pcie.ecam": [int.from_bytes(data[36:44], "little")],
+                "pcie.segment": [int.from_bytes(data[44:46], "little")],
+                "pcie.bus_first": [data[46]], "pcie.bus_last": [data[47]],
+            })
+        elif node.signature == "GTDT" and len(data) >= 92:
+            values.update({
+                "timer.physical_ppi": [int.from_bytes(data[76:80], "little")],
+                "timer.virtual_ppi": [int.from_bytes(data[84:88], "little")],
+            })
+        elif node.signature == "APIC":
+            for offset in range(36, len(data) - 2):
+                if data[offset] == 0x0B and data[offset + 1] >= 80 and offset + data[offset + 1] <= len(data):
+                    values.setdefault("cpu.uid", []).append(int.from_bytes(data[offset + 8:offset + 12], "little"))
+                    values.setdefault("cpu.mpidr", []).append(int.from_bytes(data[offset + 56:offset + 64], "little"))
+                    values.setdefault("gic.version", []).append(3)
+                    offset += data[offset + 1] - 1
+        elif node.signature == "IORT" and len(data) >= 48:
+            values["iommu.stream_id"] = []
+            for offset in range(36, len(data) - 8, 4):
+                candidate = int.from_bytes(data[offset:offset + 4], "little")
+                if candidate and candidate < 0x10000:
+                    values["iommu.stream_id"].append(candidate)
+    return values
+
+
+def _table_values(graph: Graph) -> dict[str, list[int]]:
+    return _table_values_from_nodes(graph.table_order())
+
+
+def _check_resource_values(graph, directory: Path, checks: list[dict]) -> bool:
+    path = directory / "acpi-resources.json"
+    if not path.is_file():
+        raise MissingEvidence("acpi-resources.json is required")
+    resources = _obj(path)
+    if resources.get("schema_version") != 1 or not isinstance(resources.get("checks"), list):
+        raise AcpiError("invalid acpi-resources schema")
+    values = _table_values(graph) if isinstance(graph, Graph) else _table_values_from_nodes(graph)
+    namespace = {}
+    namespace_path = directory / "aml-namespace.json"
+    if namespace_path.is_file():
+        namespace_data = _obj(namespace_path)
+        namespace = {row.get("path"): row for row in namespace_data.get("devices", []) if isinstance(row, dict)}
+    complete = True
+    for row in resources["checks"]:
+        if not isinstance(row, dict) or not isinstance(row.get("field"), str) or "expected" not in row:
+            raise AcpiError("invalid resource check")
+        field = row["field"]
+        if field not in KNOWN_RESOURCE_FIELDS:
+            _add(checks, "resources", "unknown-field", expected=field)
+            complete = False
+            continue
+        actuals = values.get(field)
+        if field.startswith("aml."):
+            device = namespace.get(row.get("node"), {})
+            actual = device.get(field[4:]) if isinstance(device, dict) else None
+            actuals = actual if isinstance(actual, list) else [actual] if actual is not None else None
+        expected = row["expected"]
+        if actuals is None:
+            _add(checks, "resources", "field-evidence-missing", expected=field, actual=row.get("node"))
+            complete = False
+        elif expected not in actuals:
+            _add(checks, "resources", "value-mismatch", expected=expected, actual=actuals, table=field)
+    return complete
+
+
 def _static_case(directory: Path, case: dict) -> tuple[str, list[dict], list[dict]]:
     checks: list[dict] = []
     coverage: list[dict] = []
@@ -166,6 +243,7 @@ def _static_case(directory: Path, case: dict) -> tuple[str, list[dict], list[dic
     if manifest.get("schema_version") != 1 or not isinstance(manifest.get("tables"), list):
         raise AcpiError("invalid acpi-static schema")
     instances: dict[str, int] = {}
+    static_nodes = []
     for row in manifest["tables"]:
         if not isinstance(row, dict):
             raise AcpiError("invalid static table row")
@@ -183,6 +261,7 @@ def _static_case(directory: Path, case: dict) -> tuple[str, list[dict], list[dic
         if not path.is_file():
             raise MissingEvidence(f"missing static table {file}")
         data = path.read_bytes()
+        static_nodes.append(type("StaticNode", (), {"signature": signature, "data": data})())
         if len(data) < 36 or data[:4] != signature.encode("ascii") or int.from_bytes(data[4:8], "little") != len(data) or sum(data) & 0xFF:
             _add(checks, "static", "invalid-table", table=signature, instance=instance)
         coverage.append({"signature": signature, "instance": instance, "windows": "not-run"})
@@ -196,6 +275,8 @@ def _static_case(directory: Path, case: dict) -> tuple[str, list[dict], list[dic
     for signature in sorted(required):
         if signature not in instances:
             _add(checks, "static", "required-table-missing", table=signature, instance=1)
+    if not _check_resource_values(static_nodes, directory, checks):
+        return "incomplete", checks, coverage
     return ("static-pass" if not checks else "fail"), checks, coverage
 
 
@@ -209,10 +290,18 @@ def _qemu_case(directory: Path, case: dict) -> tuple[str, list[dict], list[dict]
     if case.get("source_expected") != kernel.source or kernel.source != efi.source:
         _add(checks, "efi", "source-provenance-mismatch", expected=case.get("source_expected"), actual=kernel.source)
     checks.extend(compare_graphs(kernel, efi))
+    try:
+        efi.validate_efi_bytes(directory)
+    except (AcpiError, MissingEvidence) as error:
+        _add(checks, "efi", "raw-efi-rewalk", actual=str(error))
+    checks.extend(validate_namespace(directory, kernel))
+    _check_resource_values(kernel, directory, checks)
     _check_table_semantics(kernel, features, checks)
     proof_path = directory / "ACPIWIN.BIN"
     if not proof_path.is_file():
         raise MissingEvidence("ACPIWIN.BIN is required")
+    if proof_path.stat().st_size > 2 * 1024 * 1024:
+        raise AcpiError("ACPIWIN.BIN exceeds the size limit")
     proof = parse_windows_proof(proof_path.read_bytes(), kernel.case)
     windows_checks, coverage = compare_windows_proof(efi, proof, features)
     checks.extend(windows_checks)

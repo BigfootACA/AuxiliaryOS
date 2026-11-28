@@ -15,14 +15,18 @@ from pathlib import Path
 import re
 import struct
 from typing import Iterable, Mapping, Sequence
+import zlib
 
 
 MAX_NODES = 72
 MAX_ROOTS = 64
 MAX_PROOF = 2 * 1024 * 1024
+MAX_MANIFEST = 1 * 1024 * 1024
+MAX_MEMORY_MAP = 256
 ACPI_GUID = bytes.fromhex("71e86888f1e4d311bc220080c73c8881")
 SIGNATURE_RE = re.compile(r"^[A-Z0-9_]{4}$")
 PROOF_MAGIC = b"ACPIWIN1"
+OPTIONAL_DISCARDED = {"FPDT", "UEFI", "BERT"}
 
 
 class AcpiError(ValueError):
@@ -61,6 +65,8 @@ def sha256(data: bytes) -> str:
 
 def _json_object(path: Path) -> dict:
     try:
+        if path.stat().st_size > MAX_MANIFEST:
+            raise AcpiError(f"{path.name} exceeds the manifest size limit")
         value = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError) as error:
         raise MissingEvidence(f"cannot read {path.name}: {error}") from error
@@ -213,7 +219,11 @@ class Graph:
                 expected_prefix = "kernel" if name == "acpi-kernel.json" else "efi"
                 if file != f"acpi-{expected_prefix}-{index:02d}.bin":
                     raise AcpiError(f"{name}: node file does not match its index")
+            if length > MAX_PROOF:
+                raise AcpiError("node length exceeds the ACPI evidence limit")
             try:
+                if (directory / file).stat().st_size > MAX_PROOF:
+                    raise AcpiError(f"{file} exceeds the ACPI evidence limit")
                 data = (directory / file).read_bytes()
             except OSError as error:
                 raise MissingEvidence(f"missing {file}: {error}") from error
@@ -240,6 +250,8 @@ class Graph:
         if memory_map is not None:
             if not isinstance(memory_map, list):
                 raise AcpiError("memory_map must be an array")
+            if len(memory_map) > MAX_MEMORY_MAP:
+                raise AcpiError("memory_map exceeds the descriptor limit")
             graph.memory_map = []
             for descriptor in memory_map:
                 if not isinstance(descriptor, dict):
@@ -277,6 +289,72 @@ class Graph:
                     raise AcpiError("invalid FACS")
         self._validate_edges_and_links()
 
+    def validate_efi_bytes(self, directory: Path) -> None:
+        """Rewalk the EFI System Table/configuration bytes, not the manifest."""
+        if self.system_pa is None or self.config_pa is None or self.ebs_key in (None, 0):
+            raise AcpiError("EFI graph is missing system/config/map metadata")
+        system_path = directory / "acpi-efi-system.bin"
+        config_path = directory / "acpi-efi-config.bin"
+        memory_name = self.metadata.get("memory_map_file")
+        if memory_name != "acpi-efi-memory.bin":
+            raise AcpiError("EFI graph is missing its raw memory map")
+        try:
+            system = system_path.read_bytes()
+            config = config_path.read_bytes()
+            memory = (directory / memory_name).read_bytes()
+        except OSError as error:
+            raise MissingEvidence(f"missing raw EFI evidence: {error}") from error
+        if len(system) > MAX_PROOF or len(config) > MAX_PROOF or len(memory) > MAX_PROOF:
+            raise AcpiError("raw EFI evidence exceeds the size limit")
+        if len(system) < 120 or len(system) % 8:
+            raise AcpiError("EFI System Table bytes are truncated")
+        # EFI_TABLE_HEADER: signature, revision, header size, CRC, reserved.
+        header_size = _u32(system, 12)
+        if header_size < 24 or header_size > len(system):
+            raise AcpiError("EFI System Table header size is invalid")
+        header = bytearray(system[:header_size])
+        expected_crc = _u32(header, 16)
+        header[16:20] = b"\0" * 4
+        if zlib.crc32(header) & 0xffffffff != expected_crc:
+            raise AcpiError("EFI System Table CRC mismatch")
+        entries = _u64(system, 104)
+        config_pointer = _u64(system, 112)
+        if config_pointer != self.config_pa or entries > MAX_ROOTS or len(config) != entries * 24:
+            raise AcpiError("EFI configuration table pointer/count mismatch")
+        acpi_entry = None
+        for index in range(entries):
+            raw_guid = config[index * 24:index * 24 + 16]
+            address = _u64(config, index * 24 + 16)
+            if raw_guid == ACPI_GUID:
+                if acpi_entry is not None:
+                    raise AcpiError("EFI publishes duplicate ACPI GUIDs")
+                acpi_entry = address
+        if acpi_entry != self.root_node.address:
+            raise AcpiError("EFI ACPI GUID does not point to the graph RSDP")
+        map_fields = []
+        if len(memory) != len(self.memory_map or []) * 40:
+            raise AcpiError("raw EFI memory map length mismatch")
+        for index in range(0, len(memory), 40):
+            descriptor = {
+                "type": _u32(memory, index),
+                "pa": _u64(memory, index + 8),
+                "pages": _u64(memory, index + 24),
+                "attributes": _u64(memory, index + 32),
+            }
+            if descriptor != (self.memory_map or [])[index // 40]:
+                raise AcpiError("EFI memory map manifest differs from raw descriptors")
+            map_fields.append(descriptor)
+        def covered(address, length, wanted):
+            return any(item["type"] == wanted and item["pa"] <= address and address + length <= item["pa"] + item["pages"] * 4096 for item in map_fields)
+        for node in self.nodes:
+            wanted = 10 if node.kind == "facs" else 9
+            if not covered(node.address, node.length, wanted):
+                raise AcpiError(f"{node.signature} is outside its EFI ACPI memory type")
+            if node.kind == "facs" and node.address % 64:
+                raise AcpiError("FACS is not 64-byte aligned")
+        if not covered(self.system_pa, len(system), 6) or not covered(self.config_pa, len(config), 6):
+            raise AcpiError("EFI System/configuration tables are not Runtime Services Data")
+
     def _validate_rsdp(self, node: Node) -> None:
         if node.data[:8] != b"RSD PTR " or len(node.data) < 36 or node.data[15] < 2:
             raise AcpiError("invalid ACPI 2.0 RSDP")
@@ -311,12 +389,28 @@ class Graph:
             if node.signature == "FACP":
                 if len(node.data) < 40:
                     raise AcpiError("FADT is too short")
-                dsdt = _u32(node.data, 40)
-                facs = _u32(node.data, 36)
-                if len(node.data) >= 148 and _u64(node.data, 140):
-                    dsdt = _u64(node.data, 140)
+                legacy_dsdt = _u32(node.data, 40)
+                legacy_facs = _u32(node.data, 36)
+                dsdt = legacy_dsdt
+                facs = legacy_facs
                 if len(node.data) >= 140 and _u64(node.data, 132):
-                    facs = _u64(node.data, 132)
+                    extended_facs = _u64(node.data, 132)
+                    if extended_facs > 0xffffffff and legacy_facs:
+                        raise AcpiError("high FACS address has a nonzero legacy mirror")
+                    if extended_facs <= 0xffffffff and legacy_facs != extended_facs:
+                        raise AcpiError("FADT FACS mirrors disagree")
+                    facs = extended_facs
+                if 140 <= len(node.data) < 148:
+                    raise AcpiError("FADT X_DSDT field is truncated")
+                if len(node.data) >= 148:
+                    extended_dsdt = _u64(node.data, 140)
+                    if not extended_dsdt:
+                        raise AcpiError("FADT X_DSDT is missing")
+                    if extended_dsdt > 0xffffffff and legacy_dsdt:
+                        raise AcpiError("high DSDT address has a nonzero legacy mirror")
+                    if extended_dsdt <= 0xffffffff and legacy_dsdt != extended_dsdt:
+                        raise AcpiError("FADT DSDT mirrors disagree")
+                    dsdt = extended_dsdt
                 self._check_link(node, "dsdt", dsdt, address_map, "DSDT")
                 if facs:
                     self._check_link(node, "facs", facs, address_map, "FACS")
@@ -384,10 +478,24 @@ def compare_graphs(kernel: Graph, efi: Graph) -> list[dict]:
     ):
         checks.append({"layer": "efi", "code": "domain-metadata-mismatch"})
         return checks
-    if len(kernel.table_order()) != len(efi.table_order()):
+    left_order = kernel.table_order()
+    right_order = efi.table_order()
+    if len(left_order) != len(right_order):
         checks.append({"layer": "efi", "code": "root-count-mismatch", "expected": len(kernel.table_order()), "actual": len(efi.table_order())})
-    # Match by XSDT order and same-signature instance, as required by the contract.
-    for index, (left, right) in enumerate(zip(kernel.nodes, efi.nodes)):
+    # Match root tables strictly by XSDT order and same-signature instance.
+    right_signatures = {node.signature for node in right_order}
+    left_order = [node for node in left_order if node.signature not in OPTIONAL_DISCARDED or node.signature in right_signatures]
+    if [(node.signature, node.instance) for node in left_order] != [(node.signature, node.instance) for node in right_order]:
+        checks.append({"layer": "efi", "code": "xsdt-order-mismatch"})
+    left_nodes = [kernel.root_node, kernel.xsdt] + sorted(
+        [node for node in kernel.nodes if node not in (kernel.root_node, kernel.xsdt) and node.kind != "asset" and (node.signature not in OPTIONAL_DISCARDED or node.signature in right_signatures)],
+        key=lambda node: (node.signature, node.instance, node.kind),
+    )
+    right_nodes = [efi.root_node, efi.xsdt] + sorted(
+        [node for node in efi.nodes if node not in (efi.root_node, efi.xsdt) and node.kind != "asset"],
+        key=lambda node: (node.signature, node.instance, node.kind),
+    )
+    for index, (left, right) in enumerate(zip(left_nodes, right_nodes)):
         same_shape = (left.kind, left.signature, left.instance) == (right.kind, right.signature, right.instance)
         xsdt_reduction = left.signature == right.signature == "XSDT" and right.length <= left.length
         if not same_shape or (left.length != right.length and not xsdt_reduction):
@@ -396,10 +504,17 @@ def compare_graphs(kernel: Graph, efi: Graph) -> list[dict]:
         left_data = left.data[: right.length] if xsdt_reduction else left.data
         right_data = right.data
         if _zero_fields(left_data, _relocation_fields(Node(left.index, left.kind, left.signature, left.instance, left.address, len(left_data), left.digest, left.file, left_data, left.edges))) != _zero_fields(right_data, _relocation_fields(right)):
-            differing = next((offset for offset, (a, b) in enumerate(zip(left.data, right.data)) if a != b), 0)
+            differing = next((offset for offset, (a, b) in enumerate(zip(left_data, right_data)) if a != b), 0)
             checks.append({"layer": "efi", "code": "table-bytes-mismatch", "table": left.signature, "instance": left.instance, "offset": differing, "expected": sha256(left.data), "actual": sha256(right.data)})
         if checksum(right.data) and right.kind == "sdt":
             checks.append({"layer": "efi", "code": "handoff-checksum", "table": right.signature, "instance": right.instance})
+    left_assets = [node for node in kernel.nodes if node.kind == "asset"]
+    right_assets = [node for node in efi.nodes if node.kind == "asset"]
+    if len(left_assets) != len(right_assets):
+        checks.append({"layer": "efi", "code": "asset-count-mismatch"})
+    for left, right in zip(left_assets, right_assets):
+        if left.length != right.length or left.data != right.data:
+            checks.append({"layer": "efi", "code": "asset-bytes-mismatch", "expected": sha256(left.data), "actual": sha256(right.data)})
     return checks
 
 
@@ -512,6 +627,64 @@ def parse_features(value: object) -> dict[str, bool]:
     if any(not isinstance(value[name], bool) for name in names):
         raise AcpiError("feature values must be booleans")
     return {name: value[name] for name in names}
+
+
+def validate_namespace(directory: Path, graph: Graph) -> list[dict]:
+    """Validate the AML namespace model emitted with a graph.
+
+    The producer may provide a compact ACPICA-derived namespace sidecar.  A
+    missing sidecar falls back to conservative AML token checks; it never
+    invents resource values from absent evidence.
+    """
+    path = directory / "aml-namespace.json"
+    if not path.is_file():
+        aml = b"".join(node.data for node in graph.table_order() if node.signature in ("DSDT", "SSDT"))
+        if any(token in aml for token in (b"_HID", b"_CID", b"_UID", b"_DEP", b"_CRS")):
+            return [{"layer": "aml", "code": "namespace-evidence-missing"}]
+        return []
+    data = _json_object(path)
+    if data.get("schema_version") != 1 or not isinstance(data.get("devices"), list):
+        raise AcpiError("invalid AML namespace schema")
+    devices = data["devices"]
+    names: set[str] = set()
+    hid_uids: set[str] = set()
+    deps: dict[str, list[str]] = {}
+    checks: list[dict] = []
+    for row in devices:
+        if not isinstance(row, dict) or not isinstance(row.get("path"), str):
+            raise AcpiError("invalid AML namespace device")
+        path_name = row["path"]
+        if path_name in names:
+            checks.append({"layer": "aml", "code": "duplicate-device", "actual": path_name})
+        names.add(path_name)
+        for required in ("hid", "uid", "crs"):
+            if required not in row:
+                checks.append({"layer": "aml", "code": "missing-namespace-object", "actual": path_name, "expected": required})
+        uid = row.get("uid")
+        if uid is not None:
+            key = f"{row.get('hid')}:{uid}"
+            if key in hid_uids:
+                checks.append({"layer": "aml", "code": "duplicate-hid-uid", "actual": key})
+            hid_uids.add(key)
+        depends = row.get("depends", [])
+        if not isinstance(depends, list) or any(not isinstance(item, str) for item in depends):
+            raise AcpiError("invalid AML _DEP")
+        deps[path_name] = depends
+    state: dict[str, int] = {}
+    def visit(name: str) -> None:
+        state[name] = 1
+        for target in deps.get(name, []):
+            if target not in deps:
+                checks.append({"layer": "aml", "code": "missing-dependency", "actual": target, "expected": name})
+            elif state.get(target) == 1:
+                checks.append({"layer": "aml", "code": "dependency-cycle", "actual": f"{name}->{target}"})
+            elif not state.get(target):
+                visit(target)
+        state[name] = 2
+    for name in deps:
+        if not state.get(name):
+            visit(name)
+    return checks
 
 
 def write_windows_proof(case: str, invocation: str, enum_ids: Sequence[bytes], records: Mapping[str, bytes]) -> bytes:

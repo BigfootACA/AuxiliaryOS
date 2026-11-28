@@ -46,6 +46,20 @@ def native_smp(directory):
             raise RuntimeError('PSCI did not record all three Windows AP starts')
 
 
+def check_acpi_case(directory):
+    checker = Path(__file__).with_name('acpi-check.py')
+    report = directory / 'acpi-report.json'
+    result = subprocess.run(
+        [sys.executable, str(checker), '--input', str(directory), '--output', str(report)],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120,
+    )
+    if result.returncode or not report.is_file():
+        raise RuntimeError('ACPI checker did not pass: ' + result.stdout[-1000:])
+    verdict = json.loads(report.read_text()).get('verdict')
+    if verdict != 'pass':
+        raise RuntimeError('ACPI checker verdict was ' + str(verdict))
+
+
 def handoff_level(handoff, requested):
     level = handoff['level']
     if level not in (1, 2) or handoff.get('loader_level') != level or requested not in (0, level):
@@ -181,6 +195,9 @@ def run():
             raise RuntimeError('Windows did not publish fresh native command/optical/SMP proof')
         capture_native()
         native_smp(directory)
+        if args.acpi_source:
+            check_acpi_case(directory)
+            print('WINDOWS-ACPI-PASS: EFI graph and Windows proof matched', flush=True)
         outcome = 'passed'
         print(f'PASS: Windows {args.version}, actual {args.execution}->EL{level}, four native CPUs, USB and original ISO', flush=True)
     except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired):

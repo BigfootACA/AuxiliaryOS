@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import struct
 
 import gdb
 
@@ -263,10 +264,12 @@ def _efi_graph(domain, key):
     for index in range(min(int(domain['map_cache_count']), 256)):
         descriptor = domain['map_cache'][index]
         descriptors.append({'type': int(descriptor['type']), 'pa': int(descriptor['physical_start']['uintn']), 'pages': int(descriptor['pages']), 'attributes': int(descriptor['attribute'])})
+    memory_data = b''.join(struct.pack('<I4xQQQQ', row['type'], row['pa'], 0, row['pages'], row['attributes']) for row in descriptors)
+    _write_binary('acpi-efi-memory.bin', memory_data)
     source = json.loads((directory / 'acpi-kernel.json').read_text(encoding='utf-8'))['source']
     _graph_manifest(case_id, int(domain['id']), int(domain['generation']), source, 'efi', nodes, 0,
                     system_pa=tables_pa + system_offset, config_pa=tables_pa + config_offset,
-                    ebs_key=key, memory_map=descriptors)
+                    ebs_key=key, memory_map=descriptors, memory_map_file='acpi-efi-memory.bin')
 
 
 def trace_snapshot(storage, counter, capacity):
