@@ -307,6 +307,7 @@ VALID_GROUPS="$VALID_GROUPS geni-spi-dma"
 VALID_GROUPS="$VALID_GROUPS splitwin"
 VALID_GROUPS="$VALID_GROUPS task-misc"
 VALID_GROUPS="$VALID_GROUPS qcom-qmp-ufs"
+VALID_GROUPS="$VALID_GROUPS vmmgr-runtime"
 
 case_dependencies(){
 	local group
@@ -608,6 +609,7 @@ group_runs_case(){
 		splitwin-scene-smp1|splitwin-scene-smp4)group_matches_case splitwin;;
 		gui-cutout-window)group_matches_case gui-cutout;;
 		bootmgrd-*)group_matches_case bootmgrd;;
+		vmmgr-runtime-oom)group_matches_case vmmgr-runtime; return;;
 		*);;
 	esac
 	# Exact cases can name a producer. Follow that dependency direction only
@@ -2810,6 +2812,35 @@ run_case "vmmgrd" 2 yes "loglevel=6 rdinit=/bin/vmmgrd-selftest poweroff_after_t
 expect_in "vmmgrd" "$LOGDIR/vmmgrd.log" \
 	'vmmgrd service: [1-9][0-9]* passed, 0 failed' \
 	"VM management ownership and creation gates pass"
+if group_selected vmmgr-runtime;then
+	record_group_check vmmgr-runtime
+	TESTS=$((TESTS+1))
+	RUNTIME_LOG="$LOGDIR/vmmgr-runtime-oom.log"
+	RUNTIME_RUN="$LOGDIR/vmmgr-runtime-oom-run"
+	if env -u QEMU_CPU -u AUX_SLOTS O="$BUILD_DIR" \
+		VMMGR_RUN_DIR="$RUNTIME_RUN" VMMGR_RUNTIME_CASE=oom \
+		VMMGR_TEST_DEADLINE_SECONDS=300 \
+		bash "$TOPDIR/utils/run-vmmgrd-tests.sh" >"$RUNTIME_LOG" 2>&1;then
+		say "  ok   vmmgr-runtime-oom: production run-page ENOMEM path"
+	else
+		echo "FAIL vmmgr-runtime-oom: production run-page ENOMEM path"
+		FAILURES=$((FAILURES+1))
+	fi
+	for OVERLAP_CASE in overlap-waitpid overlap-failed; do
+		TESTS=$((TESTS+1))
+		RUNTIME_LOG="$LOGDIR/vmmgr-runtime-$OVERLAP_CASE.log"
+		RUNTIME_RUN="$LOGDIR/vmmgr-runtime-$OVERLAP_CASE-run"
+		if env -u QEMU_CPU -u AUX_SLOTS O="$BUILD_DIR" \
+			VMMGR_RUN_DIR="$RUNTIME_RUN" VMMGR_RUNTIME_CASE="$OVERLAP_CASE" \
+			VMMGR_TEST_DEADLINE_SECONDS=300 \
+			bash "$TOPDIR/utils/run-vmmgrd-tests.sh" >"$RUNTIME_LOG" 2>&1;then
+			say "  ok   vmmgr-runtime-$OVERLAP_CASE: guest-exit and Stop converge"
+		else
+			echo "FAIL vmmgr-runtime-$OVERLAP_CASE: guest-exit and Stop converge"
+			FAILURES=$((FAILURES+1))
+		fi
+	done
+fi
 
 run_case "confd" 1 yes "loglevel=6 rdinit=/bin/confd-selftest poweroff_after_test"
 run_case "savedstate" 1 yes "loglevel=6 rdinit=/bin/confd-selftest poweroff_after_test"

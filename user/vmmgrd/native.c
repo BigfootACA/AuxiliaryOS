@@ -198,7 +198,7 @@ int vmmgr_native_stop(struct vmmgr_native *n, unsigned int timeout)
 int vmmgr_native_start(struct vmmgr_native *n, const struct vmmgr_request *r,
 		       const vm_platform *p, const void *image,
 		       size_t image_size, const void *dtb, size_t dtb_size,
-		       uint64_t entry_offset)
+		       uint64_t entry_offset, bool inject_oom)
 {
 	ipcbus_result reply = { 0 };
 	ipcbus_value *args = vmmgr_args();
@@ -322,7 +322,16 @@ int vmmgr_native_start(struct vmmgr_native *n, const struct vmmgr_request *r,
 							    1000;
 		page->expected_epoch = n->epoch;
 		__atomic_store_n(&page->request_seq, 1, __ATOMIC_RELEASE);
-		if (eventfd_write(n->cpus[i].submit, 1))
+		if (inject_oom) {
+			/* Test only: exercise the worker's real run-page error path. */
+			__atomic_store_n(&page->reason, AUX_VIRT_RUN_REASON_ERROR,
+					 __ATOMIC_RELAXED);
+			__atomic_store_n(&page->error, ENOMEM, __ATOMIC_RELAXED);
+			__atomic_store_n(&page->complete_seq, 1,
+					 __ATOMIC_RELEASE);
+			if (eventfd_write(n->cpus[i].complete, 1))
+				return errno;
+		} else if (eventfd_write(n->cpus[i].submit, 1))
 			return errno;
 	}
 	return 0;

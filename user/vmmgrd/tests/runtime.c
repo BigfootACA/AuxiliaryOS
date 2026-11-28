@@ -26,6 +26,11 @@ static unsigned event_oom_count;
 static bool event_exit_diagnostic;
 static int64_t event_error;
 static uint64_t event_sequence, event_last_sequence, event_time;
+static int guest_exit_notify = -1, guest_exit_proceed = -1;
+static int guest_exit_callback_notify = -1, guest_exit_callback_proceed = -1;
+static int guest_reaped_notify = -1;
+
+static void observe(int bus, int sub, const ipcbus_message *msg, void *data);
 
 static const char *runtime_test_case(void)
 {
@@ -52,7 +57,9 @@ static const char *runtime_test_case(void)
 			continue;
 		if (!strcmp(word + sizeof(prefix) - 1, "m1") ||
 		    !strcmp(word + sizeof(prefix) - 1, "m2") ||
-		    !strcmp(word + sizeof(prefix) - 1, "oom"))
+		    !strcmp(word + sizeof(prefix) - 1, "oom") ||
+		    !strcmp(word + sizeof(prefix) - 1, "overlap-waitpid") ||
+		    !strcmp(word + sizeof(prefix) - 1, "overlap-failed"))
 			strcpy(selected, word + sizeof(prefix) - 1);
 		break;
 	}
@@ -87,7 +94,8 @@ static int invoke(int bus, const char *path, const char *method,
 	return result->status;
 }
 
-static int action(int bus, const char *method, const char *request)
+static int action_timeout(int bus, const char *method, const char *request,
+			  unsigned int timeout)
 {
 	ipcbus_value *args = ipcbus_value_map();
 	ipcbus_result result = { 0 };
@@ -98,6 +106,8 @@ static int action(int bus, const char *method, const char *request)
 	if (!strcmp(method, "Start"))
 		ipcbus_value_set(args, "expected_revision",
 				 ipcbus_value_int(revision));
+	if (!strcmp(method, "Stop") && timeout)
+		ipcbus_value_set(args, "timeout_ms", ipcbus_value_int(timeout));
 	int status = invoke(bus, vm, method, args, &result);
 	const char *op = ipcbus_view_string(
 		ipcbus_view_get(result.value, "operation"), NULL);
@@ -113,6 +123,11 @@ static int action(int bus, const char *method, const char *request)
 	ipcbus_result_release(bus, &result);
 	ipcbus_value_free(args);
 	return status;
+}
+
+static int action(int bus, const char *method, const char *request)
+{
+	return action_timeout(bus, method, request, 0);
 }
 
 static bool state(int bus, const char *wanted)
@@ -233,6 +248,192 @@ static bool text(const char *expected)
 			return true;
 	}
 	return false;
+}
+
+static bool guest_marker(char expected)
+{
+	struct pollfd fd = { guest_exit_notify, POLLIN | POLLHUP, 0 };
+	char marker;
+
+	if (guest_exit_notify < 0 || poll(&fd, 1, 15000) <= 0 ||
+	    read(guest_exit_notify, &marker, 1) != 1)
+		return false;
+	return marker == expected;
+}
+
+static bool guest_exit_callback_marker(char expected)
+{
+	struct pollfd fd = { guest_exit_callback_notify, POLLIN | POLLHUP, 0 };
+	char marker;
+
+	if (guest_exit_callback_notify < 0 || poll(&fd, 1, 15000) <= 0 ||
+	    read(guest_exit_callback_notify, &marker, 1) != 1)
+		return false;
+	return marker == expected;
+}
+
+static bool guest_reaped_marker(void)
+{
+	struct pollfd fd = { guest_reaped_notify, POLLIN | POLLHUP, 0 };
+	char marker;
+
+	if (guest_reaped_notify < 0 || poll(&fd, 1, 15000) <= 0 ||
+	    read(guest_reaped_notify, &marker, 1) != 1)
+		return false;
+	return marker == 'W';
+}
+
+struct async_action {
+	bool done;
+	int status;
+};
+
+static void async_action_done(int bus, int handle, const ipcbus_message *msg,
+			      void *data)
+{
+	struct async_action *action = data;
+
+	(void)bus;
+	(void)handle;
+	action->status = msg->error ? -msg->error : msg->status;
+	action->done = true;
+}
+
+static int start_stop_async(int bus, struct async_action *action)
+{
+	ipcbus_value *args = ipcbus_value_map();
+
+	ipcbus_value_set(args, "epoch", ipcbus_value_int(epoch));
+	ipcbus_value_set(args, "instance", ipcbus_value_int(instance));
+	ipcbus_value_set(args, "request",
+			 ipcbus_value_string("stop-after-guest-exit"));
+	ipcbus_value_set(args, "timeout_ms", ipcbus_value_int(1));
+	action->done = false;
+	action->status = -ETIMEDOUT;
+	int call = ipcbus_call_method_async(bus, vm, "Stop", args, 5000,
+					   async_action_done, action);
+
+	ipcbus_value_free(args);
+	return call;
+}
+
+static bool reservation_released(int bus)
+{
+	for (unsigned int attempt = 0; attempt < 200; attempt++) {
+		if (!reserved(bus))
+			return true;
+		usleep(10000);
+	}
+	return false;
+}
+
+static bool find_lease_state(int bus, const char *wanted)
+{
+	for (unsigned int attempt = 0; attempt < 200; attempt++) {
+		if (state(bus, wanted))
+			return true;
+		usleep(10000);
+	}
+	return false;
+}
+
+static void guest_exit_stop_overlap(int bus, int image, bool wait_for_sweep)
+{
+	char lease_path[128];
+	bool released;
+	int sub, status;
+
+	snprintf(lease_path, sizeof(lease_path),
+		 "/test/vmmgrd/overlap/%d", getpid());
+	event_stopped = false;
+	status = create(bus, image, lease_path, "guest-exit-overlap");
+	check(!status && state(bus, "stopped"),
+	      "overlap creates a public VM before guest exit");
+	sub = bus >= 0 ? ipcbus_subscribe(bus, vm, "Events", observe, NULL) : -1;
+	check(sub >= 0 && !action(bus, "Console", "overlap-console") &&
+	      !action(bus, "Start", "overlap-start") && text("VMMGR_GUEST_READY\n"),
+	      "overlap starts a real worker through the public API");
+	check(serial >= 0 && write(serial, "q", 1) == 1,
+	      "overlap requests a real guest shutdown");
+	check(guest_marker('F'),
+	      "worker publishes guest-exit before its child exits");
+	if (wait_for_sweep) {
+		check(guest_exit_callback_marker('C'),
+		      "manager holds the guest-exit fact before its sweep");
+		check(guest_exit_proceed >= 0 && write(guest_exit_proceed, "x", 1) == 1,
+		      "test releases the worker after the guest-exit fact");
+		check(guest_marker('P'), "worker leaves the guest-exit gate");
+		check(guest_exit_callback_proceed >= 0 &&
+		      write(guest_exit_callback_proceed, "x", 1) == 1,
+		      "test releases the manager callback after waitpid");
+		for (unsigned int attempt = 0; attempt < 150 && !event_stopped;
+		     attempt++)
+			(void)ipcbus_poll(bus, 100);
+		check(state(bus, "stopped") || state(bus, "destroyed"),
+		      "authoritative Status records the committed guest exit");
+		check(guest_reaped_marker(), "daemon sweep observes the real worker waitpid");
+		released = reservation_released(bus);
+		check(released,
+		      "waitpid-first sweep releases the deferred guest-exit VM");
+		check(find_lease_state(bus, "destroyed"),
+		      "waitpid-first sweep publishes terminal VM teardown");
+	} else {
+		struct async_action stop;
+
+		check(guest_exit_callback_marker('C'),
+		      "manager holds guest-exit before the failed Stop ordering");
+		check(guest_exit_proceed >= 0 && write(guest_exit_proceed, "x", 1) == 1,
+		      "test lets the exited worker reach waitpid before Stop");
+		check(guest_marker('P'), "worker leaves the guest-exit gate before Stop");
+		int call = start_stop_async(bus, &stop);
+
+		check(call >= 0,
+		      "public Stop is queued after the worker exits");
+		check(guest_exit_callback_proceed >= 0 &&
+		      write(guest_exit_callback_proceed, "x", 1) == 1,
+		      "test releases the guest-exit callback for Stop ordering");
+		for (unsigned int attempt = 0; call >= 0 && !stop.done && attempt < 150;
+		     attempt++)
+			(void)ipcbus_poll(bus, 100);
+		check(state(bus, "stopped") || state(bus, "failed") ||
+		      state(bus, "destroyed"),
+		      "manager commits the guest-exit fact before Stop completion");
+		check(guest_reaped_marker(), "daemon sweep observes waitpid before Stop");
+		status = stop.done ? stop.status : -ETIMEDOUT;
+		check(status < 0,
+		      "Stop after guest-exit reports the exited worker failure");
+		check(state(bus, "failed") || state(bus, "destroyed"),
+		      "failed Stop preserves the terminal VM state");
+		released = reservation_released(bus);
+		check(released,
+		      "FAILED Stop still consumes guest-exit and releases the VM");
+	}
+	if (sub >= 0)
+		ipcbus_close(sub);
+	if (serial >= 0) {
+		close(serial);
+		serial = -1;
+	}
+	if (guest_exit_notify >= 0) {
+		close(guest_exit_notify);
+		guest_exit_notify = -1;
+	}
+	if (guest_exit_proceed >= 0) {
+		close(guest_exit_proceed);
+		guest_exit_proceed = -1;
+	}
+	if (guest_exit_callback_notify >= 0) {
+		close(guest_exit_callback_notify);
+		guest_exit_callback_notify = -1;
+	}
+	if (guest_exit_callback_proceed >= 0) {
+		close(guest_exit_callback_proceed);
+		guest_exit_callback_proceed = -1;
+	}
+	if (guest_reaped_notify >= 0) {
+		close(guest_reaped_notify);
+		guest_reaped_notify = -1;
+	}
 }
 
 static void observe(int bus, int sub, const ipcbus_message *msg, void *data)
@@ -714,10 +915,16 @@ int main(void)
 {
 	int ready[2], status, image;
 	int pidfd_notify[2] = { -1, -1 }, pidfd_proceed[2] = { -1, -1 };
+	int overlap_notify[2] = { -1, -1 }, overlap_proceed[2] = { -1, -1 };
+	int callback_notify[2] = { -1, -1 }, callback_proceed[2] = { -1, -1 };
+	int reaped_notify[2] = { -1, -1 };
 	const char *test_case = runtime_test_case();
 	bool case_m1 = !strcmp(test_case, "m1");
 	bool case_m2 = !strcmp(test_case, "m2");
 	bool case_oom = !strcmp(test_case, "oom");
+	bool case_overlap_waitpid = !strcmp(test_case, "overlap-waitpid");
+	bool case_overlap_failed = !strcmp(test_case, "overlap-failed");
+	bool case_overlap = case_overlap_waitpid || case_overlap_failed;
 	pid_t daemon;
 
 	printf("vmmgrd runtime: selected case=%s\n", test_case);
@@ -726,22 +933,49 @@ int main(void)
 #ifdef CONFIG_SELFTEST
 	if (pipe(pidfd_notify) || pipe(pidfd_proceed))
 		return 1;
+	if (case_overlap && (pipe(overlap_notify) || pipe(overlap_proceed) ||
+				     pipe(callback_notify) || pipe(callback_proceed) ||
+				     pipe(reaped_notify)))
+		return 1;
 #endif
 	daemon = fork();
 	if (!daemon) {
 		char fd[24], notify_fd[24], proceed_fd[24];
 		char *args[] = { "vmmgrd", "--allow-uid", "1001", "--allow-uid",
-				 "1002", NULL, NULL, NULL, NULL };
+				 "1002", NULL, NULL, NULL, NULL, NULL, NULL, NULL };
 
 		close(ready[0]);
 #ifdef CONFIG_SELFTEST
 		close(pidfd_notify[0]);
 		close(pidfd_proceed[1]);
-		if (case_m1 || case_oom) {
+		if (case_overlap) {
+			close(overlap_notify[0]);
+			close(overlap_proceed[1]);
+			snprintf(notify_fd, sizeof(notify_fd), "%d", overlap_notify[1]);
+			snprintf(proceed_fd, sizeof(proceed_fd), "%d", overlap_proceed[0]);
+			args[5] = "--test-guest-exit-gated";
+			args[6] = notify_fd;
+			args[7] = proceed_fd;
+			char callback_notify_fd[24], callback_proceed_fd[24];
+
+			close(callback_notify[0]);
+			close(callback_proceed[1]);
+				close(reaped_notify[0]);
+			snprintf(callback_notify_fd, sizeof(callback_notify_fd), "%d",
+				 callback_notify[1]);
+			snprintf(callback_proceed_fd, sizeof(callback_proceed_fd), "%d",
+				 callback_proceed[0]);
+			args[8] = callback_notify_fd;
+			args[9] = callback_proceed_fd;
+				static char reaped_notify_fd[24];
+				snprintf(reaped_notify_fd, sizeof(reaped_notify_fd), "%d",
+					 reaped_notify[1]);
+				args[10] = reaped_notify_fd;
+		} else if (case_m1 || case_oom) {
 			close(pidfd_notify[1]);
 			close(pidfd_proceed[0]);
 			if (case_oom)
-				args[5] = "--test-oom-once";
+				args[5] = "--test-run-oom-once";
 		} else {
 			snprintf(notify_fd, sizeof(notify_fd), "%d",
 				 pidfd_notify[1]);
@@ -751,6 +985,8 @@ int main(void)
 			args[6] = notify_fd;
 			args[7] = proceed_fd;
 		}
+#else
+		(void)case_overlap;
 #endif
 		snprintf(fd, sizeof(fd), "%d", ready[1]);
 		setenv("ESYSMGR_STARTUP_FD", fd, 1);
@@ -761,6 +997,18 @@ int main(void)
 #ifdef CONFIG_SELFTEST
 	close(pidfd_notify[1]);
 	close(pidfd_proceed[0]);
+	if (case_overlap) {
+		close(overlap_notify[1]);
+		close(overlap_proceed[0]);
+		guest_exit_notify = overlap_notify[0];
+		guest_exit_proceed = overlap_proceed[1];
+		close(callback_notify[1]);
+		close(callback_proceed[0]);
+		close(reaped_notify[1]);
+		guest_exit_callback_notify = callback_notify[0];
+		guest_exit_callback_proceed = callback_proceed[1];
+		guest_reaped_notify = reaped_notify[0];
+	}
 #endif
 	struct pollfd p = { ready[0], POLLIN, 0 };
 	char answer[3];
@@ -775,6 +1023,31 @@ int main(void)
 				  vmmgr_guest_end - vmmgr_guest_start) ==
 				    vmmgr_guest_end - vmmgr_guest_start,
 	      "prepare real guest image descriptor");
+	if (started && image >= 0 && case_overlap) {
+		int bus = ipcbus_create();
+
+		snprintf(life, sizeof(life), "/test/vmmgrd/overlap/%d", getpid());
+		int member = bus >= 0 ? ipcbus_create_method(
+			bus, life, "Lifetime", alive, NULL) : -1;
+
+		guest_exit_stop_overlap(bus, image, case_overlap_waitpid);
+		if (member >= 0)
+			ipcbus_close(member);
+		if (bus >= 0)
+			ipcbus_destroy(bus);
+		close(image);
+		kill(daemon, SIGTERM);
+		check(waitpid(daemon, &status, 0) == daemon && WIFEXITED(status) &&
+			!WEXITSTATUS(status), "overlap daemon shuts down cleanly");
+#ifdef CONFIG_SELFTEST
+		if (pidfd_notify[0] >= 0)
+			close(pidfd_notify[0]);
+		if (pidfd_proceed[1] >= 0)
+			close(pidfd_proceed[1]);
+#endif
+		printf("vmmgrd runtime: %u passed, %u failed\n", passed, failed);
+		return failed ? 1 : 0;
+	}
 	if (started && image >= 0 && case_oom) {
 		int bus = ipcbus_create();
 		int event_sub = -1;
@@ -793,13 +1066,14 @@ int main(void)
 		event_error = 0;
 		event_sub = bus >= 0 ? ipcbus_subscribe(bus, vm, "Events",
 								 observe, NULL) : -1;
-		check(!error && action(bus, "Start", "oom-transition") == -ENOMEM,
-			"OOM transition returns ENOMEM to the caller");
+		check(!error && action(bus, "Start", "oom-transition") == 0,
+			"start launches the worker before its run-page OOM report");
 		for (unsigned int i = 0; i < 20 && !event_oom; i++)
 			(void)ipcbus_poll(bus, 100);
 		check(event_sub >= 0 && event_oom && event_oom_count == 1 &&
-			event_oom_reason && event_error == ENOMEM,
-			"OOM event identifies one worker fault with reason and errno");
+			event_oom_reason && event_error == ENOMEM &&
+			!event_exit_diagnostic && !event_state_forbidden,
+			"run-page ENOMEM emits one OOM fact without a duplicate state event");
 		if (!ipcbus_read_property(bus, vm, "Status", &status_result)) {
 			ipcbus_view last_error = ipcbus_view_get(status_result.value,
 									 "last_error");

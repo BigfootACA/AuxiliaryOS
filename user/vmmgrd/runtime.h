@@ -43,7 +43,7 @@ int vmmgr_native_start(struct vmmgr_native *native,
 		       const struct vmmgr_request *request,
 		       const vm_platform *platform, const void *image,
 		       size_t image_size, const void *dtb, size_t dtb_size,
-		       uint64_t entry_offset);
+		       uint64_t entry_offset, bool inject_oom);
 int vmmgr_native_stop(struct vmmgr_native *native, unsigned int timeout);
 int vmmgr_runtime_open(struct vmmgr_server *server);
 int vmmgr_runtime_lease(struct vmmgr_server *server, const ipcbus_message *msg,

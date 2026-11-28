@@ -9,6 +9,7 @@
 #include <time.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 enum fault { NONE, NEGATIVE, HELD };
@@ -290,6 +291,152 @@ static ipcbus_value *create_args(int image)
 	vmmgr_string(lifetime, "member", "Alive");
 	ipcbus_value_set(args, "lifetime", lifetime);
 	return args;
+}
+
+static void pending_exit_after_stop_test(void)
+{
+	struct vmmgr_hooks hooks = {
+		.contained = true, .peer_live = peer,
+		.prepare = prepare, .release = release,
+		.data = &manager,
+	};
+	struct vmmgr_worker *slot;
+	struct vmmgr_vm *vm;
+	unsigned int released_before;
+	uint64_t revision;
+	char service[128];
+
+	snprintf(service, sizeof(service), "/test/vmmgrd-overlap/%d", getpid());
+	check(!vmmgr_server_open(&manager, service, &hooks),
+	      "publish isolated Stop and guest-exit race fixture");
+	if (manager.bus < 0)
+		return;
+	manager.runtime = true;
+	slot = &manager.workers[0];
+	vm = &manager.manager.vms[0];
+	released_before = released;
+	*slot = (struct vmmgr_worker){
+		.lease = 91, .instance = 9001, .link = -1,
+		.dead = true, .stopped = true, .guest_exit = true,
+	};
+	*vm = (struct vmmgr_vm){
+		.instance = slot->instance, .revision = 1,
+		.creator = { .process = slot->lease },
+		.state = VMMGR_STOPPED, .prepared = true,
+	};
+	revision = vm->revision;
+
+	/* Stop committed first; the worker's terminal fact is still pending. */
+	vmmgr_runtime_sweep(&manager);
+	check(vm->state == VMMGR_STOPPED &&
+		      !strcmp(vm->last_exit_kind, "guest-exit") &&
+		      !strcmp(vm->last_exit_reason, "guest-shutdown") &&
+		      vm->revision == revision + 1 && !slot->stopped &&
+		      !slot->guest_exit,
+	      "Stop state consumes one pending guest-exit fact");
+
+	vmmgr_runtime_sweep(&manager);
+	check(!slot->lease && vm->state == VMMGR_EMPTY &&
+		      released == released_before + 1,
+	      "settled guest-exit releases its lease and group on the next sweep");
+	check(!vmmgr_server_close(&manager),
+	      "close isolated Stop and guest-exit race fixture");
+}
+
+static void pending_exit_after_waitpid_test(void)
+{
+	struct vmmgr_hooks hooks = {
+		.contained = true, .peer_live = peer,
+		.prepare = prepare, .release = release,
+		.data = &manager,
+	};
+	struct vmmgr_worker *slot;
+	struct vmmgr_vm *vm;
+	unsigned int released_before;
+	char service[128];
+	pid_t child;
+	siginfo_t info = { 0 };
+
+	snprintf(service, sizeof(service), "/test/vmmgrd-waitpid/%d", getpid());
+	check(!vmmgr_server_open(&manager, service, &hooks),
+	      "publish real waitpid guest-exit regression fixture");
+	if (manager.bus < 0)
+		return;
+	manager.runtime = true;
+	slot = &manager.workers[0];
+	vm = &manager.manager.vms[0];
+	child = fork();
+	if (child == 0)
+		_exit(0);
+	check(child > 0, "spawn exited worker for waitpid regression");
+	if (child <= 0) {
+		(void)vmmgr_server_close(&manager);
+		return;
+	}
+	for (unsigned int attempt = 0; attempt < 200; attempt++) {
+		memset(&info, 0, sizeof(info));
+		if (!waitid(P_PID, child, &info, WEXITED | WNOHANG | WNOWAIT) &&
+		    info.si_pid == child)
+			break;
+		usleep(1000);
+	}
+	check(info.si_pid == child,
+	      "observe worker exit without consuming the production waitpid");
+	released_before = released;
+	*slot = (struct vmmgr_worker){
+		.lease = 92, .instance = 9002, .pid = child,
+		.gate = -1, .link = -1, .pidfd = -1,
+		.stopped = true, .guest_exit = true,
+	};
+	*vm = (struct vmmgr_vm){
+		.instance = slot->instance, .revision = 1,
+		.creator = { .process = slot->lease },
+		.state = VMMGR_STOPPED, .prepared = true,
+	};
+	vmmgr_runtime_sweep(&manager);
+	check(slot->pid == 0 && vm->state == VMMGR_STOPPED &&
+		      !slot->stopped && !slot->guest_exit,
+	      "waitpid-first sweep consumes the pending guest-exit fact");
+	vmmgr_runtime_sweep(&manager);
+	check(!slot->lease && vm->state == VMMGR_EMPTY &&
+		      released == released_before + 1,
+	      "waitpid-first terminal fact releases its lease and VM");
+	check(!vmmgr_server_close(&manager),
+	      "close real waitpid guest-exit regression fixture");
+}
+
+static void dead_worker_unknown_stop_test(void)
+{
+	struct vmmgr_hooks hooks = {
+		.contained = true, .peer_live = peer,
+		.prepare = prepare, .release = release, .data = &manager,
+	};
+	char service[128];
+	struct vmmgr_worker *slot;
+	struct vmmgr_vm *vm;
+
+	snprintf(service, sizeof(service), "/test/vmmgrd-unknown-stop/%d", getpid());
+	check(!vmmgr_server_open(&manager, service, &hooks),
+	      "publish unknown WorkerStopped cleanup fixture");
+	if (manager.bus < 0)
+		return;
+	manager.runtime = true;
+	slot = &manager.workers[0];
+	vm = &manager.manager.vms[0];
+	*slot = (struct vmmgr_worker){
+		.lease = 93, .instance = 9003, .link = -1,
+		.dead = true, .stopped = true,
+	};
+	*vm = (struct vmmgr_vm){
+		.instance = slot->instance, .revision = 1,
+		.creator = { .process = slot->lease },
+		.state = VMMGR_CREATING,
+	};
+	vmmgr_runtime_sweep(&manager);
+	check(!slot->lease && vm->state == VMMGR_EMPTY,
+	      "dead owner with an unknown stop reason releases a creating VM");
+	check(!vmmgr_server_close(&manager),
+	      "close unknown WorkerStopped cleanup fixture");
 }
 
 static void create_tests(int bus)
@@ -855,6 +1002,9 @@ int main(void)
 	create_tests(bus);
 	deferred_create_fd_test(bus);
 	deferred_owner_error_test(bus);
+	pending_exit_after_stop_test();
+	pending_exit_after_waitpid_test();
+	dead_worker_unknown_stop_test();
 out:
 	injected = NONE;
 	ipcbus_destroy(bus);

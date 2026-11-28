@@ -27,7 +27,10 @@ struct worker_process {
 	uint64_t manager;
 	void *image, *dtb;
 	size_t image_size, dtb_size;
-	bool exiting, running;
+	bool exiting, running, test_run_oom;
+#ifdef CONFIG_SELFTEST
+	int test_guest_exit_notify, test_guest_exit_proceed;
+#endif
 	char console[128];
 	uint64_t instance;
 	char manager_path[128];
@@ -203,7 +206,8 @@ static int control(int bus, ipcbus_call *call, const ipcbus_message *msg,
 		}
 		error = vmmgr_native_start(&w->native, &w->config, &w->platform,
 					   w->image, w->image_size, w->dtb,
-					   w->dtb_size, 0);
+					   w->dtb_size, 0, w->test_run_oom);
+		w->test_run_oom = false;
 		if (error) {
 			int cleanup = vmmgr_native_stop(&w->native, 5000);
 
@@ -249,39 +253,6 @@ static int control(int bus, ipcbus_call *call, const ipcbus_message *msg,
 
 		ipcbus_value_free(value);
 		return rc < 0 ? -errno : 0;
-	} else if (!strcmp(action, "Oom")) {
-#ifdef CONFIG_SELFTEST
-		ipcbus_value *args;
-
-		if (!w->running) {
-			args = vmmgr_args();
-			vmmgr_int(args, "instance", w->instance);
-			vmmgr_string(args, "reason", "oom");
-			if (ipcbus_call_method_oneway(w->native.bus, w->manager_path,
-					       "WorkerStopped", args) < 0)
-				error = errno;
-			ipcbus_value_free(args);
-			w->exiting = true;
-			return error ? -error : -ENOMEM;
-		}
-		error = vmmgr_native_stop(&w->native, 5000);
-		w->running = false;
-		console_close(w);
-		if (error)
-			return -error;
-		args = vmmgr_args();
-		vmmgr_int(args, "instance", w->instance);
-		vmmgr_string(args, "reason", "oom");
-		if (ipcbus_call_method_oneway(w->native.bus, w->manager_path,
-					       "WorkerStopped", args) < 0)
-			error = errno;
-		ipcbus_value_free(args);
-		w->exiting = true;
-		if (!error)
-			return -ENOMEM;
-#else
-		return -ENOTSUP;
-#endif
 	} else {
 		return -EINVAL;
 	}
@@ -361,6 +332,9 @@ static void worker_process(struct vmmgr_server *server,
 		_exit(1);
 	w->config = vm->config;
 	w->platform = server->platform;
+#ifdef CONFIG_SELFTEST
+	w->test_run_oom = server->test_run_oom_once;
+#endif
 	w->manager = server->manager.epoch;
 	w->instance = vm->instance;
 	strcpy(w->manager_path, server->path);
@@ -370,12 +344,24 @@ static void worker_process(struct vmmgr_server *server,
 		.stream = -1,
 		.stage = -1,
 	};
-	int keep[] = { gate, ready, vm->config.image_fd };
+	int keep[5] = { gate, ready, vm->config.image_fd };
+	unsigned int keep_count = 3;
+
+#ifdef CONFIG_SELFTEST
+	w->test_guest_exit_notify = -1;
+	w->test_guest_exit_proceed = -1;
+	if (server->test_guest_exit_once) {
+		w->test_guest_exit_notify = server->test_guest_exit_notify;
+		w->test_guest_exit_proceed = server->test_guest_exit_proceed;
+		keep[keep_count++] = w->test_guest_exit_notify;
+		keep[keep_count++] = w->test_guest_exit_proceed;
+	}
+#endif
 
 	/* Drop every inherited capability, including the manager's bus. */
 	for (unsigned int fd = 3, next; fd < UINT_MAX; fd = next + 1) {
 		next = UINT_MAX;
-		for (unsigned int i = 0; i < ARRAY_SIZE(keep); i++)
+		for (unsigned int i = 0; i < keep_count; i++)
 			if (keep[i] >= (int)fd && (unsigned int)keep[i] < next)
 				next = keep[i];
 		if (next > fd)
@@ -461,6 +447,25 @@ static void worker_process(struct vmmgr_server *server,
 						error = errno;
 					ipcbus_value_free(args);
 				}
+	#ifdef CONFIG_SELFTEST
+					if (!error && w->test_guest_exit_notify >= 0) {
+						char marker = 'F', proceed;
+						struct pollfd exit_gate = {
+							.fd = w->test_guest_exit_proceed,
+							.events = POLLIN,
+						};
+
+						if (write(w->test_guest_exit_notify, &marker, 1) != 1 ||
+						    poll(&exit_gate, 1, 10000) <= 0 ||
+						    read(w->test_guest_exit_proceed, &proceed, 1) != 1)
+							error = EIO;
+						else {
+							marker = 'P';
+							(void)write(w->test_guest_exit_notify, &marker, 1);
+							_exit(0);
+						}
+					}
+#endif
 				break;
 			}
 			if (page->error == ENOMEM) {
@@ -535,6 +540,16 @@ static int prepare(void *data, const struct vmmgr_vm *vm)
 		close(gate[1]);
 		worker_process(server, slot, vm, gate[0], ready[1]);
 	}
+#ifdef CONFIG_SELFTEST
+	server->test_run_oom_once = false;
+	if (server->test_guest_exit_once) {
+		close(server->test_guest_exit_notify);
+		close(server->test_guest_exit_proceed);
+		server->test_guest_exit_notify = -1;
+		server->test_guest_exit_proceed = -1;
+		server->test_guest_exit_once = false;
+	}
+#endif
 	close(ready[1]);
 	close(gate[0]);
 	slot->gate = gate[1];
@@ -597,13 +612,7 @@ int vmmgr_worker_call(struct vmmgr_server *server, uint64_t instance,
 	vmmgr_string(args, "action", method);
 	vmmgr_int(args, "timeout", timeout);
 	int error = vmmgr_rpc(server->bus, slot->path, "Control", args, &reply);
-	if (!strcmp(method, "Oom") && slot->group[0]) {
-		int drain = vmmgr_group_drain(slot->group, timeout);
-
-		if (!error && drain)
-			error = drain;
-	}
-	if (!strcmp(method, "Oom") && error == ENOMEM) {
+	if (!strcmp(method, "Start") && error == ENOMEM) {
 		slot->guest_oom = true;
 		slot->stopped = true;
 	}
@@ -714,6 +723,26 @@ static int worker_stopped(int bus, ipcbus_call *call, const ipcbus_message *msg,
 
 	if (!slot || slot->worker_bus != msg->bus)
 		return -EACCES;
+#ifdef CONFIG_SELFTEST
+	if (server->test_guest_exit_gate) {
+		char marker = 'C', proceed;
+		struct pollfd gate = {
+			.fd = server->test_guest_exit_callback_proceed,
+			.events = POLLIN,
+		};
+
+		if (write(server->test_guest_exit_callback_notify, &marker, 1) != 1 ||
+		    poll(&gate, 1, 10000) <= 0 ||
+		    read(server->test_guest_exit_callback_proceed, &proceed, 1) != 1) {
+			marker = 'X';
+			(void)write(server->test_guest_exit_callback_notify, &marker, 1);
+			return -EIO;
+		}
+		server->test_guest_exit_callback_notify = -1;
+		server->test_guest_exit_callback_proceed = -1;
+		server->test_guest_exit_gate = false;
+	}
+#endif
 	reason=ipcbus_view_string(ipcbus_view_get(msg->value,"reason"),NULL);
 	if(reason&&!strcmp(reason,"guest-exit"))slot->guest_exit=true;
 	if(reason&&!strcmp(reason,"oom"))slot->guest_oom=true;
@@ -752,6 +781,7 @@ void vmmgr_runtime_sweep(struct vmmgr_server *server)
 		struct vmmgr_worker *slot = &server->workers[i];
 		int status;
 		bool exited = false;
+		bool defer_revoke = false;
 
 		if (slot->lease && slot->pid > 0) {
 			pid_t waited;
@@ -763,23 +793,28 @@ void vmmgr_runtime_sweep(struct vmmgr_server *server)
 			    (waited < 0 && errno == ECHILD)) {
 				slot->pid = 0;
 				exited = true;
+				slot->dead = true;
+#ifdef CONFIG_SELFTEST
+				if (server->test_guest_exit_reaped_notify >= 0) {
+					char marker = 'W';
+
+					(void)write(server->test_guest_exit_reaped_notify,
+						    &marker, 1);
+					close(server->test_guest_exit_reaped_notify);
+					server->test_guest_exit_reaped_notify = -1;
+				}
+#endif
 			}
-		}
-		if (slot->lease && (slot->dead || exited) && !slot->stopped) {
-			slot->dead = true;
-			(void)vmmgr_revoke(&server->manager, slot->lease, 0);
-			if (!slot->instance)
-				vmmgr_lease_release(server, slot->lease);
 		}
 		if (slot->stopped) {
 			struct vmmgr *mgr = &server->manager;
+			bool had_guest_fact = slot->guest_exit || slot->guest_oom;
 
 			for (unsigned int j = 0; j < VMMGR_MAX_VMS; j++) {
 				struct vmmgr_vm *vm = &mgr->vms[j];
 
 				if (vm->instance != slot->instance || vm->busy)
 					continue;
-				bool committed = false;
 				if (slot->guest_oom) {
 					vm->state = VMMGR_FAILED;
 					vm->revision++;
@@ -790,8 +825,14 @@ void vmmgr_runtime_sweep(struct vmmgr_server *server)
 					mgr->hooks.update(mgr->hooks.objects, vm);
 					if (mgr->hooks.event)
 						mgr->hooks.event(mgr->hooks.data, vm, "oom", NULL);
-					committed = true;
-				} else if (slot->guest_exit && vm->state == VMMGR_RUNNING) {
+					defer_revoke = true;
+				} else if (slot->guest_exit &&
+					   (vm->state == VMMGR_RUNNING ||
+					    vm->state == VMMGR_STOPPED ||
+					    vm->state == VMMGR_FAILED)) {
+					/* Stop may have committed before the worker fact arrived.
+					 * Preserve the terminal fact and let the next sweep
+					 * finish lease/group teardown. */
 					vm->state = VMMGR_STOPPED;
 					vm->revision++;
 					strcpy(vm->last_exit_kind, "guest-exit");
@@ -801,15 +842,31 @@ void vmmgr_runtime_sweep(struct vmmgr_server *server)
 					mgr->hooks.update(mgr->hooks.objects, vm);
 					if (mgr->hooks.event)
 						mgr->hooks.event(mgr->hooks.data, vm, "guest-exit", NULL);
-					committed = true;
-				}
-				if (committed) {
-					slot->guest_exit = false;
-					slot->guest_oom = false;
-					slot->stopped = false;
+					defer_revoke = true;
 				}
 			}
+			/* Preserve a committed terminal event for the next sweep to tear
+			 * down its lease and group. Unknown or in-progress states revoke now.
+			 */
+			if (!had_guest_fact)
+				defer_revoke = false;
 		}
+		slot->guest_exit = false;
+		slot->guest_oom = false;
+		slot->stopped = false;
+		if (slot->lease && (slot->dead || exited) && !defer_revoke) {
+			uint64_t lease = slot->lease;
+			bool unprepared = !slot->instance;
+
+			slot->dead = true;
+			(void)vmmgr_revoke(&server->manager, lease, 0);
+			if (slot->lease == lease && unprepared)
+				vmmgr_lease_release(server, lease);
+			else if (slot->lease == lease) {
+				ipcbus_unlink_to_death(slot->link);
+				memset(slot, 0, sizeof(*slot));
+			}
+			}
 	}
 	vmmgr_creates_resume(server);
 }

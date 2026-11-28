@@ -57,19 +57,13 @@ int vmmgr_transition(struct vmmgr_server *server, uid_t uid, uint64_t epoch,
 	}
 	if (!error) {
 		worker_attempted = true;
-#ifdef CONFIG_SELFTEST
-		if (server->test_oom_once) {
-			server->test_oom_once = false;
-			worker_oom_signal = true;
-			error = vmmgr_worker_call(server, instance, "Oom", timeout, NULL);
-		} else
-#endif
-		if (!worker_oom_signal && !start && !prepared)
+		if (!start && !prepared)
 			error = 0;
-		else if (!worker_oom_signal)
+		else
 			error = vmmgr_worker_call(server, instance,
 					  start ? "Start" : "Stop", timeout,
 					  NULL);
+		worker_oom_signal = start && error == ENOMEM;
 	}
 	if (error && start && worker_attempted && !worker_oom_signal) {
 		int cleanup = mgr->hooks.release(mgr->hooks.data, vm);

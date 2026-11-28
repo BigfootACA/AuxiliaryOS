@@ -89,9 +89,60 @@ int main(int argc, char **argv)
 			continue;
 		}
 #ifdef CONFIG_SELFTEST
-		if (!strcmp(argv[i], "--test-oom-once")) {
-			server.test_oom_once = true;
+		if (!strcmp(argv[i], "--test-run-oom-once")) {
+			server.test_run_oom_once = true;
 			i++;
+			continue;
+		}
+		if (!strcmp(argv[i], "--test-guest-exit-once") &&
+		    i + 2 < argc) {
+			char *notify_end, *proceed_end;
+			long notify, proceed;
+
+			errno = 0;
+			notify = strtol(argv[i + 1], &notify_end, 10);
+			proceed = strtol(argv[i + 2], &proceed_end, 10);
+			if (errno || !*argv[i + 1] || *notify_end ||
+			    !*argv[i + 2] || *proceed_end || notify < 0 ||
+			    proceed < 0 || notify > INT_MAX || proceed > INT_MAX) {
+				error = EINVAL;
+				break;
+			}
+			server.test_guest_exit_once = true;
+			server.test_guest_exit_notify = notify;
+			server.test_guest_exit_proceed = proceed;
+			server.test_guest_exit_callback_notify = -1;
+			server.test_guest_exit_callback_proceed = -1;
+			i += 3;
+			continue;
+		}
+		if (!strcmp(argv[i], "--test-guest-exit-gated") &&
+		    i + 5 < argc) {
+			char *a_end, *b_end, *c_end, *d_end, *e_end;
+			long a, b, c, d, e;
+
+			errno = 0;
+			a = strtol(argv[i + 1], &a_end, 10);
+			b = strtol(argv[i + 2], &b_end, 10);
+			c = strtol(argv[i + 3], &c_end, 10);
+			d = strtol(argv[i + 4], &d_end, 10);
+			e = strtol(argv[i + 5], &e_end, 10);
+			if (errno || !*argv[i + 1] || *a_end || !*argv[i + 2] ||
+			    *b_end || !*argv[i + 3] || *c_end || !*argv[i + 4] ||
+			    *d_end || !*argv[i + 5] || *e_end || a < 0 || b < 0 ||
+			    c < 0 || d < 0 || e < 0 || a > INT_MAX || b > INT_MAX ||
+			    c > INT_MAX || d > INT_MAX || e > INT_MAX) {
+				error = EINVAL;
+				break;
+			}
+			server.test_guest_exit_once = true;
+			server.test_guest_exit_gate = true;
+			server.test_guest_exit_notify = a;
+			server.test_guest_exit_proceed = b;
+			server.test_guest_exit_callback_notify = c;
+			server.test_guest_exit_callback_proceed = d;
+			server.test_guest_exit_reaped_notify = e;
+			i += 6;
 			continue;
 		}
 		if (!strcmp(argv[i], "--test-pidfd-fail-once") &&

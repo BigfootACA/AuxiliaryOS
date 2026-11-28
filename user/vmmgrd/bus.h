@@ -69,8 +69,13 @@ struct vmmgr_server {
 #ifdef CONFIG_SELFTEST
 	bool test_force_owner_live;
 	bool test_fd_headroom_fail;
-	bool test_oom_once;
+	bool test_run_oom_once;
+	bool test_guest_exit_once;
+	bool test_guest_exit_gate;
 	bool test_pidfd_fail_once;
+	int test_guest_exit_notify, test_guest_exit_proceed;
+	int test_guest_exit_callback_notify, test_guest_exit_callback_proceed;
+	int test_guest_exit_reaped_notify;
 	int test_pidfd_notify, test_pidfd_proceed;
 #endif
 };
