@@ -18,6 +18,7 @@
 #include<kernel/interaction/display/display-handoff.h>
 #include<kernel/video/window-present.h>
 #include<kernel/task/task-api.h>
+#include<kernel/interaction/display/display-endpoint.h>
 
 #define DISPLAY_OUTPUT_INITIAL_MODE_CAPACITY 16U
 
@@ -1319,6 +1320,8 @@ int display_output_refresh_link(display_output *output,
 	mutex_unlock(&output->commit_lock);
 	/* Client removal may enter display operations, so hold no commit lock. */
 	if (output->display.registered) {
+		if(output->display.endpoint)
+			(void)display_endpoint_invalidate(output->display.endpoint);
 		error = display_device_unregister(&output->display);
 		if (error) {
 			display_link_modes_free(output->dma_dev, &next);
@@ -1680,6 +1683,8 @@ int display_output_deinit(display_output*output){
 	}
 	display_registered=output->display.registered;
 	mutex_unlock(&output->commit_lock);
+	if(display_registered&&output->display.endpoint)
+		(void)display_endpoint_invalidate(output->display.endpoint);
 	if(display_registered&&(r=display_device_unregister(&output->display))!=0){
 		(void)mutex_lock_uninterruptible(&output->commit_lock);
 		display_output_cancel_unregister_locked(output);

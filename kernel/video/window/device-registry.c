@@ -25,6 +25,25 @@ static size_t window_device_capacity;
 
 static window_device*window_device_get_locked(unsigned index);
 
+static window_device*window_device_get_live_locked(unsigned index){
+	window_device*windowdev=index<window_device_capacity?window_devices[index]:NULL;
+	if(!windowdev||windowdev==WINDOW_DEVICE_RESERVED||!windowdev->registered||
+		windowdev->unregistering)return NULL;
+	__atomic_add_fetch(&windowdev->input_users,1U,__ATOMIC_ACQUIRE);
+	return windowdev;
+}
+
+static bool window_device_identity_valid(window_device*windowdev){
+	display_device*display;
+	display_record record={0};
+	if(!windowdev||!windowdev->display)return false;
+	display=windowdev->display->data;
+	return display&&display->endpoint&&
+		!display_endpoint_record_get(display->endpoint,&record)&&record.connected&&
+		record.id==windowdev->endpoint_id&&record.attachment==windowdev->attachment_id&&
+		record.output_generation==windowdev->output_generation;
+}
+
 window_device*window_device_find(device*display){
 	window_device*result=NULL;
 	uintn_t flags=spinlock_lock_irqsave(&window_device_registry_lock);
@@ -52,6 +71,30 @@ window_device*window_device_acquire_display(device*display){
 	}
 	spinlock_unlock_irqrestore(&window_device_registry_lock,flags);
 	return windowdev;
+}
+
+window_device*window_device_acquire_display_any(device*display){
+	window_device*windowdev=NULL;
+	uintn_t flags=spinlock_lock_irqsave(&window_device_registry_lock);
+	for(size_t index=0;index<window_device_capacity;index++){
+		window_device*entry=window_devices[index];
+		if(entry&&entry!=WINDOW_DEVICE_RESERVED&&entry->display==display){
+			windowdev=window_device_get_live_locked((unsigned)index);
+			if(windowdev)break;
+		}
+	}
+	spinlock_unlock_irqrestore(&window_device_registry_lock,flags);
+	return windowdev;
+}
+
+bool window_device_registry_is_registered(window_device*windowdev){
+	bool registered=false;
+	uintn_t flags=spinlock_lock_irqsave(&window_device_registry_lock);
+	if(windowdev&&windowdev!=WINDOW_DEVICE_RESERVED&&windowdev->index<window_device_capacity&&
+		window_devices[windowdev->index]==windowdev)
+		registered=windowdev->registered&&!windowdev->unregistering;
+	spinlock_unlock_irqrestore(&window_device_registry_lock,flags);
+	return registered;
 }
 
 int window_device_registry_reserve(unsigned*result){
@@ -150,7 +193,7 @@ void window_device_registry_remove(window_device*windowdev){
 
 static bool window_device_routable_locked(window_device*windowdev){
 	return windowdev&&windowdev!=WINDOW_DEVICE_RESERVED&&windowdev->registered&&
-		!windowdev->unregistering&&windowdev->seat;
+		!windowdev->unregistering&&windowdev->seat&&window_device_identity_valid(windowdev);
 }
 
 static window_device*window_device_get_locked(unsigned index){

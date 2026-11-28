@@ -26,12 +26,16 @@ static int session_bus_outputs(void*opaque,unsigned*outputs,size_t capacity){
 		return -1;
 	}
 	if(result.status<0)saved=-result.status;
-	else if(ipcbus_view_type(result.value)!=IPCBUS_TYPE_ARRAY)saved=EPROTO;
+	else if(ipcbus_view_type(result.value)!=IPCBUS_TYPE_ARRAY&&
+		(ipcbus_view_type(result.value)!=IPCBUS_TYPE_MAP||
+		 ipcbus_view_type(ipcbus_view_get(result.value,"outputs"))!=IPCBUS_TYPE_ARRAY))saved=EPROTO;
 	else{
-		count=ipcbus_view_count(result.value);
+		ipcbus_view rows=ipcbus_view_type(result.value)==IPCBUS_TYPE_MAP?
+			ipcbus_view_get(result.value,"outputs"):result.value;
+		count=ipcbus_view_count(rows);
 		for(size_t index=0;index<count;index++){
 			int64_t output;
-			if(!ipcbus_view_int(ipcbus_view_get(ipcbus_view_at(result.value,index),"index"),&output)||
+			if(!ipcbus_view_int(ipcbus_view_get(ipcbus_view_at(rows,index),"index"),&output)||
 				output<0||output>WINDOW_OUTPUT_INDEX_MAX)continue;
 			if(found<capacity)outputs[found]=(unsigned)output;
 			found++;

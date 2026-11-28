@@ -356,6 +356,8 @@ static int window_bus_call(ipcbus_kcall*call,void*priv){
 	uint32_t id;
 	bool locked=false;
 	int r=0;
+	if(!window_device_registry_is_registered(request.device)&&strcmp(method->name,"Close"))
+		return -ENODEV;
 	if(!(method->flags&WINDOW_METHOD_NO_CLIENT)){
 		if((r=window_arg_require(window_arg_u32(&request,"client",&id)))!=0)return -r;
 		/* Only the bus that opened a client names it; to any other it is not there. */
@@ -392,17 +394,41 @@ static int window_bus_outputs(ipcbus_kcall*call,void*priv){
 	int r;
 	(void)priv;
 	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"inventoryGeneration");
+	ipcbus_write_int(&writer,(int64_t)display_inventory_generation());
+	ipcbus_write_key(&writer,"outputs");
 	ipcbus_write_array_begin(&writer);
 	while((windowdev=window_device_acquire_next_output(&cursor))){
+		display_record record={0};
+		display_device*display=windowdev->display?windowdev->display->data:NULL;
+		if(!display||!display->endpoint||display_endpoint_record_get(display->endpoint,&record)){
+			window_device_release_output(windowdev);
+			continue;
+		}
 		ipcbus_write_map_begin(&writer);
 		ipcbus_write_key(&writer,"index");
 		ipcbus_write_int(&writer,windowdev->index);
 		ipcbus_write_key(&writer,"path");
 		ipcbus_write_string(&writer,windowdev->path);
+		ipcbus_write_key(&writer,"endpoint");
+		ipcbus_write_int(&writer,(int64_t)record.id);
+		ipcbus_write_key(&writer,"attachment");
+		ipcbus_write_int(&writer,(int64_t)record.attachment);
+		ipcbus_write_key(&writer,"outputGeneration");
+		ipcbus_write_int(&writer,(int64_t)record.output_generation);
+		ipcbus_write_key(&writer,"connectorKey");
+		if(record.connector_key[0])ipcbus_write_string(&writer,record.connector_key);
+		else ipcbus_write_null(&writer);
+		ipcbus_write_key(&writer,"connected");
+		ipcbus_write_bool(&writer,record.connected);
+		ipcbus_write_key(&writer,"enabled");
+		ipcbus_write_bool(&writer,record.connected);
 		ipcbus_write_map_end(&writer);
 		window_device_release_output(windowdev);
 	}
 	ipcbus_write_array_end(&writer);
+	ipcbus_write_map_end(&writer);
 	if((r=ipcbus_writer_finish(&writer,&data,&length))==0)r=ipcbus_kcall_reply(call,data,length);
 	ipcbus_writer_fini(&writer);
 	return r?-r:0;
@@ -519,7 +545,18 @@ void window_bus_unregister(window_device*windowdev){
 static ipcbus_kchannel*window_outputs_changed;
 
 void window_bus_outputs_changed(void){
-	if(window_outputs_changed)(void)ipcbus_kchannel_send(window_outputs_changed,NULL,0);
+	ipcbus_writer writer;
+	const void*data;
+	size_t length;
+	if(!window_outputs_changed)return;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"inventoryGeneration");
+	ipcbus_write_int(&writer,(int64_t)display_inventory_generation());
+	ipcbus_write_map_end(&writer);
+	if(!ipcbus_writer_finish(&writer,&data,&length))
+		(void)ipcbus_kchannel_send(window_outputs_changed,data,length);
+	ipcbus_writer_fini(&writer);
 }
 
 int window_bus_init(void){

@@ -20,6 +20,7 @@
 #include<kernel/video/window.h>
 #include<kernel/interaction/display/display-frame.h>
 #include<kernel/interaction/display/gfx2d.h>
+#include<kernel/interaction/display/display-endpoint.h>
 
 #define WINDOW_EVENT_QUEUE_SIZE 128U
 /* Where an output's windows are served: WINDOW_BUS_PREFIX and its index. */
@@ -63,6 +64,12 @@ struct window_device{
 	uint64_t gesture_generation;
 	uint64_t accessibility_generation;
 	uint64_t next_window_birth;
+	uint64_t endpoint_id;
+	uint64_t attachment_id;
+	uint64_t output_generation;
+	unsigned endpoint_role;
+	unsigned endpoint_scanout;
+	char connector_key[192];
 	unsigned input_users;
 	unsigned index;
 	size_t client_count;
@@ -544,11 +551,14 @@ extern void window_device_registry_disable(window_device*windowdev);
 extern void window_device_registry_remove(window_device*windowdev);
 extern window_device*window_device_find(device*display);
 extern window_device*window_device_acquire_display(device*display);
+extern window_device*window_device_acquire_display_any(device*display);
+extern bool window_device_registry_is_registered(window_device*windowdev);
 extern window_device*window_device_acquire_output(unsigned index);
 extern window_device*window_device_acquire_first_output(void);
 extern window_device*window_device_acquire_next_output(size_t*cursor);
 extern window_device*window_device_acquire_adjacent_output(unsigned index,bool next);
 extern void window_device_release_output(window_device*windowdev);
+extern void window_device_revoke(window_device*windowdev);
 extern int window_input_add_output(window_device*windowdev);
 /* Show WINDOW_LOCK_* on the LEDs of every keyboard; may sleep, so never under a spinlock. */
 extern void window_input_set_leds(uint32_t locks);

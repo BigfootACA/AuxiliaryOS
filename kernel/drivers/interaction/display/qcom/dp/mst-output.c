@@ -126,6 +126,33 @@ static const display_connector_ops stream_connector_ops = {
 	.mode_valid = stream_connector_mode_valid,
 };
 
+static int stream_set_identity(qcom_dp_stream *stream,display_device *display){
+	static const char digits[]="0123456789abcdef";
+	const struct display_dp_mst_port *port=NULL;
+	char connector_key[DISPLAY_RECORD_CONNECTOR_KEY_MAX];
+	int written;
+	if(!stream||!display||!stream->dp||!stream->dp->dev)return EINVAL;
+	for(unsigned index=0;index<stream->dp->mst.root.port_count;index++)
+		if(stream->dp->mst.root.ports[index].number==stream->mst_port){
+			port=&stream->dp->mst.root.ports[index];
+			break;
+		}
+	written=snprintf(connector_key,sizeof(connector_key),"mst:%s#port=%u",
+		stream->dp->dev->id,stream->mst_port);
+	if(written<0||(size_t)written>=sizeof(connector_key))return ENAMETOOLONG;
+	if(port){
+		if((size_t)written+6U+sizeof(port->guid)*2U>=sizeof(connector_key))return ENAMETOOLONG;
+		memcpy(connector_key+written,"#guid=",6U);
+		for(size_t index=0;index<sizeof(port->guid);index++){
+			connector_key[written+6U+index*2U]=digits[port->guid[index]>>4];
+			connector_key[written+7U+index*2U]=digits[port->guid[index]&0xfU];
+		}
+		connector_key[written+6U+sizeof(port->guid)*2U]=0;
+	}
+	return display_device_set_identity(display,connector_key,
+		DISPLAY_ENDPOINT_ROLE_EXTERNAL,DISPLAY_ENDPOINT_SCANOUT_INDEPENDENT);
+}
+
 static int stream_release(qcom_dp_stream *stream, qcom_dp_stream_output *data)
 {
 	qcom_dp *dp = stream->dp;
@@ -239,6 +266,8 @@ static int stream_probe(device *dev)
 		goto fail;
 	stream->connector_registered = true;
 	stage = "output initialization";
+	if((r=stream_set_identity(stream,&data->output.display))!=0)
+		goto fail;
 	r = display_output_init(&data->output, dev, pipeline, stream->plane, stream->crtc,
 				&stream->encoder, &stream->connector, NULL, 0);
 	if (r)

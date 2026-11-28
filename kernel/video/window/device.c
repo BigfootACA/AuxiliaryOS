@@ -1178,6 +1178,8 @@ void window_device_reap_retired_test(window_device*windowdev){
 
 static int window_device_attach(device*display){
 	window_device*windowdev;
+	display_device*display_device=display?display->data:NULL;
+	display_record record={0};
 	unsigned index=0;
 	int r;
 	if (unlikely(!display || (display->status != DEVICE_PROBING &&
@@ -1186,6 +1188,13 @@ static int window_device_attach(device*display){
 	CHKRET(window_device_registry_reserve(&index));
 	if(unlikely(!(windowdev=zalloc(sizeof(*windowdev))))){
 		r=ENOMEM;
+		goto fail_index;
+	}
+	if(!display_device||!display_device->endpoint||
+		display_endpoint_record_get(display_device->endpoint,&record)!=0||
+		!record.connected){
+		r=ENODEV;
+		free(windowdev);
 		goto fail_index;
 	}
 	windowdev->display=display,windowdev->index=index;
@@ -1204,6 +1213,12 @@ static int window_device_attach(device*display){
 		if(!of_read_u32(&display->of,"eink-temperature-millidegrees",&value))
 			windowdev->eink_temperature_millidegrees=value>INT32_MAX?INT32_MAX:(int32_t)value;
 	}
+	windowdev->endpoint_id=record.id;
+	windowdev->attachment_id=record.attachment;
+	windowdev->output_generation=record.output_generation;
+	windowdev->endpoint_role=record.role;
+	windowdev->endpoint_scanout=record.scanout;
+	strlcpy(windowdev->connector_key,record.connector_key,sizeof(windowdev->connector_key));
 	windowdev->manager_generation=1;
 	windowdev->gesture_generation=1;
 	windowdev->manager_epoch=1;
@@ -1326,11 +1341,40 @@ static void window_device_display_commit_done(
 }
 
 static void window_device_display_notify(device*display,uint32_t event){
-	window_device*windowdev=window_device_acquire_display(display);
+	window_device*windowdev=(event&DISPLAY_NOTIFY_ENDPOINT_REVOKED)?
+		window_device_acquire_display_any(display):window_device_acquire_display(display);
 	if(!windowdev)return;
+	if(event&DISPLAY_NOTIFY_ENDPOINT_REVOKED)
+		window_device_revoke(windowdev);
+	if(event&DISPLAY_NOTIFY_COMMIT_DONE)
+		window_device_publish_event(windowdev,WINDOW_EVENT_COMMIT_DONE);
 	if(event&DISPLAY_NOTIFY_FIRMWARE_RETIRED)
 		window_device_publish_event(windowdev,WINDOW_EVENT_FIRMWARE_RETIRED);
 	window_device_release_output(windowdev);
+}
+
+void window_device_revoke(window_device*windowdev){
+	window_client*manager=NULL;
+	device*display=NULL;
+	uintn_t flags;
+	if(!windowdev)return;
+	(void)mutex_lock_uninterruptible(&windowdev->lock);
+	if(!windowdev->registered||windowdev->unregistering){
+		mutex_unlock(&windowdev->lock);
+		return;
+	}
+	window_device_registry_disable(windowdev);
+	window_input_remove_output(windowdev);
+	display=windowdev->display;
+	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
+	manager=windowdev->manager;
+	if(manager)manager->manager=false;
+	windowdev->manager=NULL;
+	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
+	mutex_unlock(&windowdev->lock);
+	if(manager)display_scanout_release(display,manager);
+	if(manager)window_device_publish_event(windowdev,WINDOW_EVENT_MANAGER_CLAIM_RELEASED);
+	window_bus_outputs_changed();
 }
 
 static display_client window_display_client={

@@ -3,6 +3,7 @@
 #define TAG "qcom-dp"
 #include"qcom-dp.h"
 #include<kernel/soc/dma.h>
+#include<stdio.h>
 
 static int dp_release(qcom_dp*dp){
 	bool restore_irq=false;
@@ -221,6 +222,18 @@ static int qcom_dp_probe(device*dev){
 	if((r=display_connector_register(pipeline,&dp->connector))!=0)goto fail;
 	dp->connector_registered=true;
 	stage = "output initialization";
+	{
+		char connector_key[DISPLAY_RECORD_CONNECTOR_KEY_MAX];
+		int written=snprintf(connector_key,sizeof(connector_key),
+			"qcom-dp:%s#connector=%s",dev->id,dp->connector.name);
+		if(written<0||(size_t)written>=sizeof(connector_key)){
+			r=ENAMETOOLONG;
+			goto fail;
+		}
+		if((r=display_device_set_identity(&dp->output.display,connector_key,
+			DISPLAY_ENDPOINT_ROLE_EXTERNAL,DISPLAY_ENDPOINT_SCANOUT_INDEPENDENT))!=0)
+			goto fail;
+	}
 	r=display_output_init(
 		&dp->output,
 		dev,
