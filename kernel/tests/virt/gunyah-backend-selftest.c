@@ -16,7 +16,7 @@
 #include<string.h>
 
 enum fault{
-	FAULT_NONE,FAULT_ASSIGN,FAULT_SHARE,FAULT_SHARE_PROTOCOL,FAULT_HANDLE,FAULT_START,FAULT_STOP,
+	FAULT_NONE,FAULT_ASSIGN,FAULT_ASSIGN_N,FAULT_SHARE,FAULT_SHARE_PROTOCOL,FAULT_HANDLE,FAULT_START,FAULT_STOP,
 	FAULT_RESET,FAULT_RECLAIM,FAULT_RESTORE,FAULT_RESOURCE,FAULT_RUN,FAULT_WIDTH,FAULT_DEALLOC,FAULT_IRQ_CLEANUP,FAULT_START_LOST,
 	FAULT_INIT,FAULT_INIT_RESET,FAULT_IRQ_BUSY,FAULT_CONTEXT,FAULT_RECLAIM_BUSY,
 	FAULT_INIT_ASYNC,FAULT_INIT_ASYNC_EARLY,FAULT_READY_LOST,FAULT_CONTEXT_STATE,FAULT_START_STATE,
@@ -367,7 +367,8 @@ static int assign(void*data,uint64_t address,size_t size,uint64_t*owners,uint16_
 	m->spans[m->assigned++]=size;
 	m->assigned_bytes+=size;
 	*owners=(UINT64_C(1)<<58)|(lend?0:UINT64_C(1)<<3);
-	return m->fault==FAULT_ASSIGN?EIO:0;
+	if(m->fault==FAULT_ASSIGN||(m->fault==FAULT_ASSIGN_N&&m->assigned==2))return EIO;
+	return 0;
 }
 
 static int run(void*data,uint64_t cap,const uint64_t resume[3],gh_run_reply*reply){
@@ -639,6 +640,15 @@ static void failures(void){
 		if(!check(!!m,"allocate independent fault model"))return;
 		void*vm=NULL,*cpu=NULL;
 		int result=prepare(m,&vm,&cpu,true,FAULT_BYTES);
+		if(fault==FAULT_ASSIGN_N){
+			check(result==EIO&&m->assigned>=2&&m->restored==1&&gh_vm_owned_memory(vm)==FAULT_BYTES,
+				"a later SCM assign failure rolls back only confirmed earlier extents");
+			if(vm)gh_engine_ops.destroy_vm(vm);
+			if(cpu)gh_engine_ops.destroy_vcpu(cpu);
+			check(!m->violation,"partial SCM assignment leaves later extents untouched");
+			if(m->host.refs)retain(m);else free(m);
+			continue;
+		}
 		if(fault==FAULT_SHARE_PROTOCOL)check(m->rm.poisoned&&m->shared&&m->assigned&&!m->restored,
 			"an unrecognized send status quarantines a possibly accepted lend without SCM restore");
 		if(fault==FAULT_RESOURCE)check(!m->irq.active,"malformed resource replies cannot publish host IRQs");

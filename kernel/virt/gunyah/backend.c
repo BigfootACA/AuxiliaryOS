@@ -41,7 +41,17 @@ typedef struct gh_extent{
 	uint64_t address;
 	size_t size;
 	uint64_t owners;
+	uint64_t original_owners;
+	uint64_t confirmed_owners;
+	unsigned state;
 }gh_extent;
+
+enum gh_extent_state{
+	GH_EXTENT_CONFIRMED,
+	GH_EXTENT_ASSIGNING,
+	GH_EXTENT_UNKNOWN,
+	GH_EXTENT_RESTORING,
+};
 
 typedef struct gh_cpu gh_cpu;
 
@@ -231,7 +241,8 @@ static int alloc_memory(void*backend,size_t size){
 			else{
 				if(vm->extent_count==GH_EXTENTS){free_memory(vm);return ENOSPC;}
 				vm->extents[vm->extent_count++]=(gh_extent){.address=address,.size=PAGE_SIZE,
-					.owners=vm->host->initial_owners};
+					.owners=vm->host->initial_owners,.original_owners=vm->host->initial_owners,
+					.confirmed_owners=vm->host->initial_owners,.state=GH_EXTENT_CONFIRMED};
 			}
 		}
 		vm->size+=bytes;
@@ -262,16 +273,34 @@ static int copy_memory(void*backend,size_t offset,void*data,size_t size,bool wri
 }
 
 static int assign(gh_vm*vm,bool reclaim){
+	unsigned changed=0;
 	for(unsigned i=0;i<vm->extent_count;i++){
 		gh_extent*c=&vm->extents[i];
-		if(reclaim&&c->owners==vm->host->initial_owners)continue;
-		int result=vm->host->ops->assign(vm->host->data,c->address,c->size,&c->owners,
+		if(reclaim&&c->state==GH_EXTENT_CONFIRMED&&c->confirmed_owners==c->original_owners)continue;
+		if(c->state==GH_EXTENT_UNKNOWN||c->state==GH_EXTENT_ASSIGNING)return EIO;
+		uint64_t owners=c->confirmed_owners;
+		c->state=reclaim?GH_EXTENT_RESTORING:GH_EXTENT_ASSIGNING;
+		int result=vm->host->ops->assign(vm->host->data,c->address,c->size,&owners,
 			vm->record.vmid,vm->lend,reclaim);
 		if(result){
+			c->state=GH_EXTENT_UNKNOWN;
 			log_error("VM %u SCM %s extent=%u size=0x%zx result=%d",vm->record.vmid,
 				reclaim?"restore":"assign",i,c->size,result);
+			if(!reclaim){
+				while(changed){
+					gh_extent*previous=&vm->extents[--changed];
+					uint64_t restored=previous->confirmed_owners;
+					previous->state=GH_EXTENT_RESTORING;
+					int rollback=vm->host->ops->assign(vm->host->data,previous->address,previous->size,
+						&restored,vm->record.vmid,vm->lend,true);
+					if(rollback){previous->state=GH_EXTENT_UNKNOWN;break_vm(vm);return rollback;}
+					previous->owners=previous->confirmed_owners=restored;
+					previous->state=GH_EXTENT_CONFIRMED;
+				}
+			}
 			break_vm(vm);return result;
 		}
+		c->owners=c->confirmed_owners=owners;c->state=GH_EXTENT_CONFIRMED;changed++;
 	}
 	if(reclaim)vm->accessible=true;
 	log_info("SCM memory ownership %s: %u extents, %zu bytes",reclaim?"restored":"assigned",
