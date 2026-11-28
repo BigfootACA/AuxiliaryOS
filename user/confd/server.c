@@ -232,6 +232,8 @@ static int32_t saved_state_dispatch(int bus,ipcbus_call*call,const ipcbus_messag
 	(void)bus;
 	if(!m||ipcbus_view_type(m->value)!=IPCBUS_TYPE_MAP||state_key_args(m->value,&key)<0)return -EINVAL;
 	if(state_bool_arg(m->value,"controller",&controller)<0)return -EINVAL;
+	if(controller&&m->uid)return -EACCES;
+	if(!m->uid&&key.user&&strcmp(name,"BindActivity")&&!controller)return -EACCES;
 	if(m->uid&&key.user!=(uint64_t)m->uid)return -EACCES;
 	if(state_app_authorized(server,&key,m)<0)return -errno;
 	if(!strcmp(name,"DropActivity")){
@@ -248,8 +250,14 @@ static int32_t saved_state_dispatch(int bus,ipcbus_call*call,const ipcbus_messag
 			state_uint_arg(m->value,"generation",&generation,true)<=0)return -EINVAL;
 		if(state_property_buses(server,&key,m,&owner_bus,&peer_bus)<0)return -errno;
 		/* The root broker publishes an app-owned property before the app binds. */
-		if((m->uid||!key.user||controller)&&confd_saved_state_bind(&server->saved_state,&key,schema,generation,epoch,
-			m->bus,m->uid,m->tgid,&revision)<0)return -errno;
+		if(m->uid||!key.user||controller){
+			int bind_result=controller?
+				confd_saved_state_bind_controller(&server->saved_state,&key,schema,generation,epoch,
+					m->bus,m->uid,m->tgid,&revision):
+				confd_saved_state_bind(&server->saved_state,&key,schema,generation,epoch,
+					m->bus,m->uid,m->tgid,&revision);
+			if(bind_result<0)return -errno;
+		}
 		if(!m->uid&&key.user)revision=0;
 		if(state_property_update(server,&key,owner_bus,peer_bus)<0)return -errno;
 		return state_answer(call,revision);

@@ -299,6 +299,70 @@ void confd_test_savedstate(void(*check)(bool,const char*)){
 		unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");unlink(QUOTA_FILE ".pending");
 	}
 	{
+		confd_saved_state_store cas={0};
+		confd_saved_state_key cas_key={1000,9404,4,1};
+		ipcbus_value*value=ipcbus_value_map(),*cas_copy=NULL;uint64_t cas_revision=0;
+		int64_t cas_schema=0;uint64_t cas_generation=0;
+		unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");unlink(QUOTA_FILE ".pending");
+		if(value)ipcbus_value_set(value,"value",ipcbus_value_string("cas"));
+		TEST(confd_saved_state_init(&cas,QUOTA_FILE)==0&&
+			confd_saved_state_bind(&cas,&cas_key,1,1,1,34,1000,705,NULL)==0&&
+			confd_saved_state_arm(&cas,&cas_key,1,1,34,1000,705,NULL)==0,
+			"clear CAS setup accepts a checkpoint");
+		{
+			ipcbus_writer w;ipcbus_writer_init(&w,NULL,0);ipcbus_value_write(value,&w);
+			TEST(confd_saved_state_commit(&cas,&cas_key,1,1,0,1,
+				ipcbus_view_root(w.buf,w.len,NULL),34,1000,705,&cas_revision)==0&&cas_revision==1,
+				"clear CAS setup commits a checkpoint");
+			ipcbus_writer_fini(&w);
+		}
+		TEST(confd_saved_state_drop_cas(&cas,&cas_key,1,0,34,1000,705)<0&&errno==EAGAIN&&
+			confd_saved_state_read(&cas,&cas_key,1,34,1000,705,&cas_schema,&cas_generation,
+				&cas_revision,&cas_copy)==0&&cas_copy&&cas_revision==1,
+			"a stale clear CAS keeps the checkpoint");
+		ipcbus_value_free(cas_copy);cas_copy=NULL;
+		TEST(confd_saved_state_drop_cas(&cas,&cas_key,1,1,34,1000,705)==0&&
+			confd_saved_state_read(&cas,&cas_key,1,34,1000,705,&cas_schema,&cas_generation,
+				&cas_revision,&cas_copy)==0&&!cas_copy,
+			"a matching clear CAS removes the checkpoint");
+		ipcbus_value_free(cas_copy);confd_saved_state_fini(&cas);ipcbus_value_free(value);
+		unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");unlink(QUOTA_FILE ".pending");
+	}
+	{
+		confd_saved_state_store stale={0},recovered={0};
+		confd_saved_state_key stale_key={1000,9405,4,1};
+		ipcbus_value*value=ipcbus_value_map(),*copy=NULL;int fd;int init_result;
+		int64_t stale_schema=0;uint64_t stale_generation=0,stale_revision=0;
+		unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");unlink(QUOTA_FILE ".pending");
+		if(value)ipcbus_value_set(value,"value",ipcbus_value_string("dirsync"));
+		TEST(confd_saved_state_init(&stale,QUOTA_FILE)==0&&
+			confd_saved_state_bind(&stale,&stale_key,1,1,1,35,1000,706,NULL)==0&&
+			confd_saved_state_arm(&stale,&stale_key,1,1,35,1000,706,NULL)==0,
+			"stale-backup fault setup accepts a checkpoint");
+		{
+			ipcbus_writer w;ipcbus_writer_init(&w,NULL,0);ipcbus_value_write(value,&w);
+			TEST(confd_saved_state_commit(&stale,&stale_key,1,1,0,1,
+				ipcbus_view_root(w.buf,w.len,NULL),35,1000,706,NULL)==0,
+				"stale-backup fault setup commits a checkpoint");
+			ipcbus_writer_fini(&w);
+		}
+		fd=open(QUOTA_FILE ".pending",O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0600);
+		if(fd>=0){(void)write(fd,"pending",7);close(fd);}
+		setenv("CONFD_SAVED_STATE_FAIL_DIRSYNC","final",1);
+		TEST(confd_saved_state_drop_app(&stale,1000,9405)<0&&errno==EIO,
+			"a directory-sync failure leaves the deletion fence pending");
+		unsetenv("CONFD_SAVED_STATE_FAIL_DIRSYNC");confd_saved_state_fini(&stale);
+		fd=open(QUOTA_FILE,O_WRONLY|O_TRUNC|O_CLOEXEC);
+		if(fd>=0){(void)write(fd,"{broken",7);close(fd);}
+		errno=0;init_result=confd_saved_state_init(&recovered,QUOTA_FILE);
+		if(init_result==0)(void)confd_saved_state_read(&recovered,&stale_key,1,35,1000,706,
+			&stale_schema,&stale_generation,&stale_revision,&copy);
+		TEST(init_result<0&&errno==EINVAL&&copy==NULL&&access(QUOTA_FILE ".pending",F_OK)==0,
+			"a stale backup cannot revive state after an existing clear fence");
+		ipcbus_value_free(copy);confd_saved_state_fini(&recovered);ipcbus_value_free(value);
+		unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");unlink(QUOTA_FILE ".pending");
+	}
+	{
 		confd_saved_state_store crash={0},crash_recovered={0};
 		confd_saved_state_key crash_key={1000,9401,4,1};
 		ipcbus_value*value=ipcbus_value_map();
@@ -369,11 +433,11 @@ void confd_test_savedstate(void(*check)(bool,const char*)){
 		bool old_rejected,new_ok;
 		unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");
 		old_rejected=confd_saved_state_init(&rebind,QUOTA_FILE)==0&&
-			confd_saved_state_bind(&rebind,&rebind_key,1,1,UINT64_C(0x7000000000000000),10,1000,501,NULL)==0&&
-			confd_saved_state_arm(&rebind,&rebind_key,UINT64_C(0x7000000000000000),1,10,1000,501,NULL)==0&&
+			confd_saved_state_bind(&rebind,&rebind_key,1,1,1,10,1000,501,NULL)==0&&
+			confd_saved_state_arm(&rebind,&rebind_key,1,1,10,1000,501,NULL)==0&&
 			confd_saved_state_bind(&rebind,&rebind_key,1,1,2,11,1000,502,NULL)==0&&
-			confd_saved_state_bind(&rebind,&rebind_key,1,1,UINT64_C(0x7000000000000000),10,1000,501,NULL)<0&&errno==ESTALE&&
-			confd_saved_state_arm(&rebind,&rebind_key,UINT64_C(0x7000000000000000),2,10,1000,501,NULL)<0&&errno==ESTALE;
+			confd_saved_state_bind(&rebind,&rebind_key,1,1,1,10,1000,501,NULL)<0&&errno==ESTALE&&
+			confd_saved_state_arm(&rebind,&rebind_key,1,2,10,1000,501,NULL)<0&&errno==ESTALE;
 		new_ok=confd_saved_state_arm(&rebind,&rebind_key,2,2,11,1000,502,NULL)==0;
 		TEST(old_rejected&&new_ok,"a rebooted runtime with a lower epoch takes over and fences the old writer");
 		confd_saved_state_fini(&rebind);unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");
@@ -387,12 +451,29 @@ void confd_test_savedstate(void(*check)(bool,const char*)){
 			confd_saved_state_bind(&fenced,&fenced_key,1,1,1,10,1000,501,NULL)==0&&
 			confd_saved_state_revoke(&fenced,&fenced_key,1,10,1000,501,NULL)==0&&
 			confd_saved_state_bind(&fenced,&fenced_key,1,1,1,10,1000,501,NULL)<0&&errno==ESTALE&&
-			confd_saved_state_bind(&fenced,&fenced_key,1,1,2,11,1000,502,NULL)==0;
+			confd_saved_state_bind(&fenced,&fenced_key,1,1,2,11,1000,502,NULL)==0&&
+			confd_saved_state_drop_cas(&fenced,&fenced_key,1,UINT64_MAX,10,1000,501)<0&&errno==ESTALE;
 		third_ok=confd_saved_state_bind(&fenced,&fenced_key,1,1,3,12,1000,503,NULL)==0&&
 			confd_saved_state_bind(&fenced,&fenced_key,1,1,1,10,1000,501,NULL)<0&&errno==ESTALE&&
 			confd_saved_state_bind(&fenced,&fenced_key,1,1,2,11,1000,502,NULL)<0&&errno==ESTALE;
 		TEST(revoke_ok&&third_ok,"revoke and repeated takeover fence every old writer");
+		TEST(confd_saved_state_drop_cas(&fenced,&fenced_key,1,0,10,1000,501)<0&&errno==ESTALE,
+			"an old writer cannot clear after a third takeover");
 		confd_saved_state_fini(&fenced);unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");
+	}
+	{
+		confd_saved_state_store fence_limit={0};
+		confd_saved_state_key fence_limit_key={1000,9251,2,1};
+		bool limit_ok=true;
+		unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");
+		if(confd_saved_state_init(&fence_limit,QUOTA_FILE)<0||
+			confd_saved_state_bind(&fence_limit,&fence_limit_key,1,1,1,20,1000,510,NULL)<0)limit_ok=false;
+		for(uint64_t epoch=2;limit_ok&&epoch<=9;epoch++)
+			if(confd_saved_state_bind(&fence_limit,&fence_limit_key,1,1,epoch,20+epoch,1000,510+epoch,NULL)<0)limit_ok=false;
+		errno=0;
+		TEST(limit_ok&&confd_saved_state_bind(&fence_limit,&fence_limit_key,1,1,10,30,1000,520,NULL)<0&&errno==E2BIG,
+			"fence history refuses an unsafe overflow");
+		confd_saved_state_fini(&fence_limit);unlink(QUOTA_FILE);unlink(QUOTA_FILE ".bak");
 	}
 	{
 		confd_saved_state_store schema_store={0};
@@ -601,7 +682,7 @@ void confd_test_savedstate_ipc(int bus,void(*check)(bool,const char*)){
 				check(r==0&&result.status==0,"controller save arm is authorized");
 				ipcbus_result_release(bus,&result);
 				if(controller_payload)ipcbus_value_set(controller_payload,"controller",ipcbus_value_string("save"));
-				args=ipc_args_for(1001,editor_app,21,5,controller_payload,13,0);
+				args=ipc_args_for(1001,editor_app,21,5,controller_payload,13,1);
 				if(args)ipcbus_value_set(args,"runtimeEpoch",ipcbus_value_int(13));
 				if(args)ipcbus_value_set(args,"controller",ipcbus_value_bool(true));
 				r=ipc_state_call(bus,"CommitSave",args,&result);
@@ -621,18 +702,6 @@ void confd_test_savedstate_ipc(int bus,void(*check)(bool,const char*)){
 				ipcbus_result_release(bus,&result);
 			}
 			{
-				ipcbus_value*args=ipc_args_for(1001,editor_app,21,5,NULL,15,0);
-				if(args)ipcbus_value_set(args,"runtimeEpoch",ipcbus_value_int(15));
-				if(args)ipcbus_value_set(args,"controller",ipcbus_value_bool(true));
-				r=ipc_state_call(bus,"BindActivity",args,&result);ipcbus_result_release(bus,&result);
-				args=ipc_args_for(1001,editor_app,21,5,NULL,15,0);
-				if(args)ipcbus_value_set(args,"runtimeEpoch",ipcbus_value_int(15));
-				if(args)ipcbus_value_set(args,"controller",ipcbus_value_bool(true));
-				r=ipc_state_call(bus,"DropActivity",args,&result);
-				check(r==0&&result.status==0,"controller ReclaimState drops the retained checkpoint");
-				ipcbus_result_release(bus,&result);
-			}
-			{
 				pid_t sibling=fork();int sibling_status=255;
 				if(sibling==0){int sibling_bus;ipcbus_result sibling_result={0};
 					if(setgid(1001)<0||setuid(1001)<0||(sibling_bus=ipcbus_create())<0)_exit(1);
@@ -645,6 +714,18 @@ void confd_test_savedstate_ipc(int bus,void(*check)(bool,const char*)){
 				if(sibling>0)waitpid(sibling,&sibling_status,0);
 				check(sibling>0&&WIFEXITED(sibling_status)&&WEXITSTATUS(sibling_status)==0,
 					"an unregistered same-UID sibling cannot read saved-state properties");
+			}
+			{
+				ipcbus_value*args=ipc_args_for(1001,editor_app,21,5,NULL,15,0);
+				if(args)ipcbus_value_set(args,"runtimeEpoch",ipcbus_value_int(15));
+				if(args)ipcbus_value_set(args,"controller",ipcbus_value_bool(true));
+				r=ipc_state_call(bus,"BindActivity",args,&result);ipcbus_result_release(bus,&result);
+				args=ipc_args_for(1001,editor_app,21,5,NULL,15,0);
+				if(args)ipcbus_value_set(args,"runtimeEpoch",ipcbus_value_int(15));
+				if(args)ipcbus_value_set(args,"controller",ipcbus_value_bool(true));
+				r=ipc_state_call(bus,"DropActivity",args,&result);
+				check(r==0&&result.status==0,"controller ReclaimState drops the retained checkpoint");
+				ipcbus_result_release(bus,&result);
 			}
 			check(conf_namespace_delete(bus,"app/editor")==0,"application removal reaches confd");
 			errno=0;r=ipcbus_read_property(bus,path,"State",&result);

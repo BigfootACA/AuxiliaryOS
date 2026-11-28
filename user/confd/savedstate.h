@@ -43,6 +43,11 @@ extern int confd_saved_state_bind(
 	int64_t schema,uint64_t generation,uint64_t runtime_epoch,
 	uint64_t bus,uid_t uid,pid_t tgid,uint64_t*revision
 );
+extern int confd_saved_state_bind_controller(
+	confd_saved_state_store*store,const confd_saved_state_key*key,
+	int64_t schema,uint64_t generation,uint64_t runtime_epoch,
+	uint64_t bus,uid_t uid,pid_t tgid,uint64_t*revision
+);
 extern int confd_saved_state_arm(
 	confd_saved_state_store*store,const confd_saved_state_key*key,
 	uint64_t runtime_epoch,uint64_t command,uint64_t bus,uid_t uid,pid_t tgid,
