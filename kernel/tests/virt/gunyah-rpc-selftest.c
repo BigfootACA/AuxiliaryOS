@@ -215,6 +215,9 @@ static void memory_codec(void){
 	m=(gh_rm_message){.id=GH_RM_MEM_SHARED,.data=shared,.size=44,.capacity=sizeof(shared),.type=3,.complete=true};
 	check(!gh_rm_memory_notification(&m,&note)&&note.vmid==3&&note.label==7&&note.tag==0xabcdef,
 		"decode a variable SHARED notification with ACL and region sizes");
+	gh_rm_note wire={0};
+	check(!gh_rm_codec_modern.decode_note(GH_RM_MEM_SHARED,shared,44,&wire)&&wire.vmid==3&&
+		wire.label==7&&wire.tag==0xabcdef,"production note codec validates SHARED sections");
 	for(size_t size=0;size<44;size++){
 		m.size=size;
 		check(gh_rm_memory_notification(&m,&note)==EPROTO,"reject every truncated SHARED notification");
@@ -790,6 +793,10 @@ static void discovery_codec(void){
 }
 
 static void semantic_codec(void){
+	static const uint8_t golden_share[60]={
+		0,0,0,0,0,0,0,0,2,0,0,0,3,0,7,0,7,0,7,0,
+		2,0,0,0,0,0,64,0,0,0,0,0,0,16,0,0,0,0,0,0,
+		0,16,64,0,0,0,0,0,0,16,0,0,0,0,0,0,0,0,0,0};
 	gh_rm_acl acl[]={{.vmid=3,.perm=7},{.vmid=7,.perm=7}};
 	gh_rm_region*regions=zalloc(513*sizeof(*regions));
 	if(!check(regions,"allocate semantic region vectors")){free(regions);return;}
@@ -799,8 +806,9 @@ static void semantic_codec(void){
 	if(!check(modern&&legacy,"allocate semantic codec vectors")){free(modern);free(legacy);free(regions);return;}
 	check(!gh_rm_codec_modern.encode_parcel(false,acl,2,regions,2,false,modern,GH_RM_MAX_PAYLOAD,&used)&&used==60&&
 		!gh_rm_codec_legacy.encode_parcel(false,acl,2,regions,2,false,legacy,GH_RM_MAX_PAYLOAD,&legacy_used)&&legacy_used==60&&
+		!memcmp(modern,golden_share,sizeof(golden_share))&&
 		modern[8]==2&&modern[10]==0&&gh_get_le32(legacy+8)==2&&legacy[10]==0,
-		"modern and legacy parcel codecs preserve sections while selecting ACL width");
+		"production parcel bytes match the independent common-vector fixture for both ACL widths");
 	check(gh_rm_codec_modern.encode_parcel(false,acl,2,regions,2,false,modern,59,&used)==EMSGSIZE&&
 		gh_rm_codec_modern.encode_parcel(false,acl,2,regions,2,false,modern,GH_RM_MAX_PAYLOAD,&used)==0&&
 		gh_rm_codec_modern.encode_append(0x45678,regions,513,true,modern,GH_RM_MAX_PAYLOAD,&used)==EINVAL,
@@ -811,6 +819,9 @@ static void semantic_codec(void){
 	gh_rm_region overlap[]={{.address=0x1000,.size=0x2000},{.address=0x2000,.size=0x1000}};
 	check(gh_rm_codec_modern.encode_parcel(true,acl,1,overlap,2,false,modern,GH_RM_MAX_PAYLOAD,&used)==EINVAL,
 		"parcel codec rejects overlapping physical regions before transmission");
+	check(gh_rm_codec_modern.encode_parcel(true,acl,2,regions,2,false,modern,GH_RM_MAX_PAYLOAD,&used)==EINVAL&&
+		gh_rm_codec_modern.encode_parcel(false,acl,1,regions,2,false,modern,GH_RM_MAX_PAYLOAD,&used)==EINVAL,
+		"lend and share ACL cardinality are enforced by the codec");
 	check(!gh_rm_codec_modern.encode_config(7,0,0x45678,0,0,0x1000,0x2000,modern,GH_RM_MAX_PAYLOAD,&used)&&used==40&&
 		gh_get_le16(modern)==7&&gh_get_le32(modern+4)==0x45678,
 		"config codec emits the fixed 40-byte little-endian request");
@@ -940,6 +951,13 @@ static void duplicate_nodes(void){
 	if(!check(!!rm,"allocate preferred RM candidate model"))return;
 	of_node selected;
 	candidate_model model={.rm=rm,.live_tx=caps[1][0],.live_rx=caps[1][1]};
+	check(gh_rm_dt_select(&first,&selected,validate_model,&model)==EPROTO&&!model.probes&&
+		!model.transport.calls,"conflicting same-IRQ RM caps fail closed before any TX");
+	for(unsigned i=0;i<2;i++){
+		fdt64_t reg[]={cpu_to_fdt64(caps[0][0]),cpu_to_fdt64(caps[0][1])};
+		fdt_setprop(tree,i?second.node:first.node,"reg",reg,sizeof(reg));
+	}
+	model=(candidate_model){.rm=rm,.live_tx=caps[0][0],.live_rx=caps[0][1]};
 	check(!gh_rm_dt_select(&first,&selected,validate_model,&model)&&selected.node==second.node&&
 		model.bound&&model.probes==1&&model.transport.calls==1&&rm->self_vmid==3&&
 		rm->reply_error_valid&&!rm->reply_error,"validate injected live candidate without sending on stale static caps");

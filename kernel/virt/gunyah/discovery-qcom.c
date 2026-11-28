@@ -18,8 +18,9 @@ static int read_irqs(fdt tree,int node,uint32_t*tx,uint32_t*rx){
 	int parent=fdt_parent_offset(tree,node),length;
 	const fdt32_t*irqs;
 	int cells_length;
+	if(parent<0)return EINVAL;
 	const fdt32_t*cells=fdt_getprop(tree,parent,"#interrupt-cells",&cells_length);
-	if(parent<0||!cells||cells_length!=4||fdt32_to_cpu(*cells)!=3)return EINVAL;
+	if(!cells||cells_length!=4||fdt32_to_cpu(*cells)!=3)return EINVAL;
 	irqs=fdt_getprop(tree,node,"interrupts",&length);
 	if(!irqs||length!=24)return EPROTO;
 	if(fdt32_to_cpu(irqs[0])!=0||fdt32_to_cpu(irqs[3])!=0||
@@ -35,7 +36,10 @@ int gh_rm_parse_boot_dtbo(const void*data,size_t size,gh_rm_endpoint*out){
 	if(!data||!out||size<sizeof(struct fdt_header)||fdt_check_full(data,size))return EINVAL;
 	while((node=fdt_node_offset_by_compatible(tree,node,"qcom,resource-manager"))>=0){
 		int parent=fdt_parent_offset(tree,node);
-		if(parent<0||fdt_node_check_compatible(tree,parent,"qcom,gunyah-hypervisor"))continue;
+		int status_length;
+		const char*status=fdt_getprop(tree,node,"status",&status_length);
+		if(status&&status_length>=8&&!strcmp(status,"disabled"))continue;
+		if(parent<0)continue;
 		if(endpoint.tx_cap)return EPROTO;
 		if(read_reg(tree,node,&endpoint.tx_cap,&endpoint.rx_cap)||
 			read_irqs(tree,node,&endpoint.tx_virq,&endpoint.rx_virq))return EPROTO;

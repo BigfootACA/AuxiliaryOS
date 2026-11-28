@@ -8,6 +8,7 @@
 #include<kernel/task/task-api.h>
 #include<kernel/core/irq-thread.h>
 #include<kernel/soc/qcom/scm.h>
+#include<kernel/mm/memory.h>
 #include<libfdt.h>
 #include<errno.h>
 #include<stdlib.h>
@@ -24,6 +25,7 @@ typedef struct gh_device{
 	uint64_t tx;
 	uint64_t rx;
 	gh_rm_io io;
+	gh_rm_endpoint endpoint;
 	gh_rm rm;
 	gh_rm_vm diagnostic_vm;
 	gh_host host;
@@ -127,7 +129,7 @@ int gh_rm_dt_caps(of_node*node,uint64_t*tx,uint64_t*rx){
 		fdt_node_check_compatible(tree,parent,"qcom,haven-hypervisor"))return ENODEV;
 	if(fdt_address_cells(tree,parent)!=2||fdt_size_cells(tree,parent)!=0)return EINVAL;
 	if(of_count_u64(node,"reg")!=2||of_read_u64_index(node,"reg",0,tx)<0||
-		of_read_u64_index(node,"reg",1,rx)<0||*tx==UINT64_MAX||*rx==UINT64_MAX||*tx==*rx)return EINVAL;
+		of_read_u64_index(node,"reg",1,rx)<0||!*tx||!*rx||*tx==UINT64_MAX||*rx==UINT64_MAX||*tx==*rx)return EINVAL;
 	return 0;
 }
 
@@ -188,6 +190,16 @@ bool gh_rm_dt_vmid_reserved(of_node*node,uint16_t vmid){
 static int probe_check(device*dev){
 	gh_device*data=dev?dev->data:NULL;
 	if(!data)return EINVAL;
+	gh_rm_endpoint endpoint;
+	int discovery=gh_rm_discover_fdt(of_node_get_fdt(&dev->of),&endpoint);
+	if(discovery!=0&&discovery!=ENODEV)return discovery;
+	if(!discovery)data->endpoint=endpoint;
+	fdt tree=of_node_get_fdt(&dev->of);
+	int length;
+	const void*boot=fdt_getprop(tree,0,"qcom,gunyah-boot-info",&length);
+	if(boot){gh_rm_boot_info info;if(gh_rm_parse_boot_info(boot,length,&info))return EPROTO;}
+	const void*dtbo=fdt_getprop(tree,0,"qcom,gunyah-rm-dtbo",&length);
+	if(dtbo){gh_rm_endpoint info;if(gh_rm_parse_boot_dtbo(dtbo,(size_t)length,&info))return EPROTO;}
 	of_node selected;
 	int result=gh_rm_dt_select(&dev->of,&selected,NULL,NULL);
 	if(result)return result;
@@ -258,7 +270,7 @@ static int mailbox_setup(gh_device*dev,device*owner){
 	unsigned count;
 	if(!dev||!owner)return EINVAL;
 	count=of_count_phandle_with_args(&owner->of,"mboxes","#mbox-cells");
-	if(count<2)return ENOTSUP;
+	if(count!=2)return count<2?ENOTSUP:EINVAL;
 	gh_rm_mailbox_queue_init(&dev->mailbox_queue);
 	dev->mailbox_tx_client=(mbox_client){.dev=owner,.name="gunyah-rm-tx",
 		.tx_tout_ms=1000,.con_priv=dev};
@@ -345,10 +357,10 @@ int gh_rm_dt_transport(of_node*node,const gh_hyp*hyp,gh_rm_io_transport*transpor
 		free(requested);
 	}
 	if(mailbox){
-		if(of_count_phandle_with_args(node,"mboxes","#mbox-cells")<2){
+		if(of_count_phandle_with_args(node,"mboxes","#mbox-cells")!=2){
 			log_error("RM DT requests mailbox transport without TX/RX mboxes");
 			*transport=GH_RM_IO_TRANSPORT_MAILBOX_MSGQ;
-			return ENOTSUP;
+			return of_count_phandle_with_args(node,"mboxes","#mbox-cells")<2?ENOTSUP:EINVAL;
 		}
 		*transport=GH_RM_IO_TRANSPORT_MAILBOX_MSGQ;
 		return 0;
@@ -500,7 +512,7 @@ static int validate_candidate(of_node*node,void*opaque){
 	if(result)return result;
 	data->node=*node;
 	data->io=io;
-	data->io.source_tag=source_tag(node);
+	data->io.source_tag=data->endpoint.source_tag?:source_tag(node);
 	data->io.capabilities=data->hyp.features[0];
 	result=gh_rm_dt_transport(node,&data->hyp,&data->io.transport);
 	if(result){
@@ -544,6 +556,17 @@ static int probe(device*dev){
 	data->ident=data->hyp.ident;
 	result=gh_abi_from_ident(&data->ident,&data->abi);
 	if(result)return result;
+	if(data->hyp.ops&&data->hyp.ops->find_info){
+		uint64_t address=0;size_t size=0;
+		result=data->hyp.ops->find_info(&data->hyp.ident,&address,&size);
+		if(!result){
+			uintn_t mapping=mm_map_kernel_phy_mem(address,size,MEM_FIRMWARE,
+				(memory_map_flags){.num=MEM_FLAG_READABLE});
+			if(!mapping)return ENOMEM;
+			result=gh_rm_parse_info_area((const void*)mapping,size,&data->endpoint);
+			if(result)return result;
+		}else if(result!=ENOTSUP&&result!=ENODEV)return result;
+	}
 	data->attempted=true;
 	data->probe_result=gh_rm_dt_select(&dev->of,&data->node,validate_candidate,dev);
 	if(data->probe_result){

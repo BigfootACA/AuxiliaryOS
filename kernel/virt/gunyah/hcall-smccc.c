@@ -24,14 +24,16 @@ static int decode(gh_ident*ident,uint64_t api,const uint64_t features[3]){
 static int identify(gh_ident*ident){
 	if(!ident)return EINVAL;
 	arm_call_method method=arm_smccc_1_1_get_conduit();
+	if(method!=arm_call_method_smc&&method!=arm_call_method_hvc)return ENODEV;
 	arm_smccc_res uid={0};
 	if(method==arm_call_method_smc)
 		arm_smccc_smc(0x8600ff01U,0,0,0,0,0,0,0,&uid);
-	if(method!=arm_call_method_smc||!vendor_uid(&uid))
+	if(method==arm_call_method_hvc||!vendor_uid(&uid))
 		arm_smccc_hvc(0x8600ff01U,0,0,0,0,0,0,0,&uid);
 	if(!vendor_uid(&uid))return ENODEV;
 	arm_smccc_1_2_regs args={.a0=GH_CALL(0x8000)},res={0};
-	arm_smccc_1_2_hvc(&args,&res);
+	if(method==arm_call_method_smc)arm_smccc_1_2_smc(&args,&res);
+	else arm_smccc_1_2_hvc(&args,&res);
 	uint64_t features[]={res.a1,res.a2,res.a3};
 	return decode(ident,res.a0,features);
 }
@@ -86,8 +88,14 @@ static int bell(const gh_ident*ident,uint64_t cap,uint64_t flags){
 }
 
 static int find_info(const gh_ident*ident,uint64_t*address,size_t*size){
-	(void)ident;(void)address;(void)size;
-	return ENOTSUP;
+	if(!ident||ident->entry!=GH_ENTRY_SMCCC||!address||!size)return EINVAL;
+	arm_smccc_1_2_regs args={.a0=GH_CALL(0x806a)},res={0};
+	arm_smccc_1_2_hvc(&args,&res);
+	int result=gh_hyp_error(res.a0);
+	if(result)return result;
+	if(!res.a1||!res.a2||res.a2>1024*1024||res.a1>UINT64_MAX-res.a2)return EPROTO;
+	*address=res.a1;*size=res.a2;
+	return 0;
 }
 
 const gh_hcall_ops gh_hcall_smccc_ops={

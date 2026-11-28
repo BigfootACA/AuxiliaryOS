@@ -3,6 +3,8 @@
 #include"gunyah-private.h"
 #include<errno.h>
 #include<string.h>
+#include<stdlib.h>
+#include<libfdt.h>
 
 #define GH_INFO_VALID BIT(31)
 #define GH_INFO_OWNER_RM 3U
@@ -18,18 +20,24 @@ int gh_rm_parse_info_area(const void*data,size_t size,gh_rm_endpoint*out){
 	uint64_t caps[2]={0};
 	uint32_t virqs[2]={0},depth[2]={0},max_size[2]={0};
 	unsigned found=0;
+	size_t directory_end=0;
 	if(!data||!out||size<16||size>1024*1024)return EINVAL;
 	for(size_t cursor=0;cursor+16<=size;cursor+=16){
+		uint32_t offset=gh_get_le32(bytes+cursor+8);
+		if(!offset)break;
+		directory_end=cursor+16;
+	}
+	if(!directory_end)return ENODEV;
+	for(size_t cursor=0;cursor<directory_end;cursor+=16){
 		uint16_t id=gh_get_le16(bytes+cursor);
 		uint16_t owner=gh_get_le16(bytes+cursor+2);
 		uint32_t length=gh_get_le32(bytes+cursor+4);
 		uint32_t offset=gh_get_le32(bytes+cursor+8);
 		uint32_t flags=gh_get_le32(bytes+cursor+12);
-		if(!id&&!owner&&!length&&!offset&&!flags)break;
-		if(!(flags&GH_INFO_VALID)||owner!=GH_INFO_OWNER_RM||id!=GH_INFO_ID_RM||found)return EPROTO;
-		if(!length||length<40||!range_ok(offset,length,size)||offset<16)return EPROTO;
+		if(!(flags&GH_INFO_VALID)||owner!=GH_INFO_OWNER_RM||id!=GH_INFO_ID_RM)continue;
+		if(found||length!=40||!range_ok(offset,length,size)||offset<directory_end)return EPROTO;
 		const uint8_t*p=bytes+offset;
-		if(length<40||gh_get_le64(p)==UINT64_MAX||gh_get_le64(p+8)==UINT64_MAX||
+		if(gh_get_le64(p)==UINT64_MAX||gh_get_le64(p+8)==UINT64_MAX||
 			!gh_get_le64(p)||!gh_get_le64(p+8))return EPROTO;
 		caps[0]=gh_get_le64(p);caps[1]=gh_get_le64(p+8);
 		virqs[0]=gh_get_le32(p+16);virqs[1]=gh_get_le32(p+20);
@@ -45,6 +53,35 @@ int gh_rm_parse_info_area(const void*data,size_t size,gh_rm_endpoint*out){
 		.transport=GH_RM_IO_TRANSPORT_DIRECT_MSGQ,.tx_cap=caps[0],.rx_cap=caps[1],
 		.tx_virq=virqs[0],.rx_virq=virqs[1],.tx_depth=depth[0],.rx_depth=depth[1],
 		.tx_max_size=max_size[0],.rx_max_size=max_size[1]};
+	return 0;
+}
+
+int gh_rm_discover_fdt(fdt tree,gh_rm_endpoint*out){
+	if(!tree||!out||fdt_check_header(tree))return EINVAL;
+	gh_rm_endpoint found={0};unsigned matches=0;
+	for(int node=-1;(node=fdt_next_node(tree,node,NULL))>=0;){
+		of_node candidate={.fdt=&tree,.node=node};
+		uint64_t tx,rx;
+		if(!gh_rm_dt_caps(&candidate,&tx,&rx)){
+			gh_rm_endpoint endpoint={.source_tag=GH_RM_IO_SOURCE_MAINLINE_DT,
+				.transport=GH_RM_IO_TRANSPORT_DIRECT_MSGQ,.tx_cap=tx,.rx_cap=rx};
+			int parent=fdt_parent_offset(tree,node);
+			if(parent>=0&&(!fdt_node_check_compatible(tree,parent,"qcom,gunyah-hypervisor")||
+				!fdt_node_check_compatible(tree,parent,"qcom,haven-hypervisor")))
+				endpoint.source_tag=GH_RM_IO_SOURCE_DOWNSTREAM_DT;
+			char*transport=of_read_string(&candidate,"gunyah,rm-transport",NULL);
+			if(transport){
+				if(!strcmp(transport,"mailbox"))endpoint.transport=GH_RM_IO_TRANSPORT_MAILBOX_MSGQ;
+				else if(strcmp(transport,"direct-msgq")){free(transport);return EINVAL;}
+				free(transport);
+			}
+			if(!matches)found=endpoint;
+			else if(!gh_rm_endpoint_equal(&found,&endpoint))return EPROTO;
+			matches++;
+		}
+	}
+	if(!matches)return ENODEV;
+	*out=found;
 	return 0;
 }
 

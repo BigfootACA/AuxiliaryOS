@@ -27,8 +27,10 @@ void gh_rm_init(gh_rm*rm,const gh_rm_io*io,void*data){
 static int notify(gh_rm*rm){
 	gh_rm_message*m=&rm->message;
 	if(m->id==GH_RM_MEM_SHARED||m->id==GH_RM_MEM_ACCEPTED||m->id==GH_RM_MEM_RELEASED){
-		gh_rm_memory_note note;
-		int result=gh_rm_memory_notification(m,&note);
+		gh_rm_note wire={0};
+		int result=rm->codec&&rm->codec->decode_note?rm->codec->decode_note(m->id,m->data,m->size,&wire):ENOTSUP;
+		gh_rm_memory_note note={.id=wire.id,.handle=wire.handle,.vmid=wire.vmid,.tag=wire.tag,.label=wire.label};
+		if(result==ENOTSUP)result=gh_rm_memory_notification(m,&note);
 		if(result){
 			log_error("memory notification 0x%08x seq=%u bytes=%zu result=%d",m->id,m->sequence,m->size,result);
 			return result;

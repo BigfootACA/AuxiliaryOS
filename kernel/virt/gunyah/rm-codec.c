@@ -19,10 +19,10 @@ static int regions_valid(const gh_rm_region*regions,unsigned count){
 static int encode_parcel(bool lend,const gh_rm_acl*acl,unsigned acl_count,
 	const gh_rm_region*regions,unsigned region_count,bool more,void*dst,size_t capacity,size_t*used,
 	unsigned acl_width){
-	(void)lend;
 	if(used)*used=0;
 	if(!dst||!used||!acl||!acl_count||acl_count>UINT16_MAX||
-		region_count>UINT16_MAX||region_count>512||regions_valid(regions,region_count))return EINVAL;
+		region_count>UINT16_MAX||region_count>512||regions_valid(regions,region_count)||
+		lend!=(acl_count==1))return EINVAL;
 	if(acl_width!=2&&acl_width!=4)return EINVAL;
 	if(acl_count>UINT_MAX/4||region_count>(SIZE_MAX-24-(size_t)acl_count*4)/16)return EOVERFLOW;
 	size_t length=20+(size_t)acl_count*4+(size_t)region_count*16;
@@ -94,14 +94,15 @@ static int decode_resources(const void*data,size_t size,gh_rm_resource*out,unsig
 	unsigned vcpus=0;
 	for(unsigned i=0;i<n;i++){
 		const uint8_t*r=p+4+i*44;unsigned type=r[0];
-		if(r[1]||type>GH_RM_RESOURCE_ADDR_SPACE){free(tmp);return EPROTO;}
+		if(r[1]||(type!=GH_RM_RESOURCE_BELL_TX&&type!=GH_RM_RESOURCE_BELL_RX&&
+			type!=GH_RM_RESOURCE_MSGQ_TX&&type!=GH_RM_RESOURCE_MSGQ_RX&&
+			type!=GH_RM_RESOURCE_VCPU&&type!=GH_RM_RESOURCE_MEM_EXTENT&&
+			type!=GH_RM_RESOURCE_ADDR_SPACE)){free(tmp);return EPROTO;}
 		tmp[i]=(gh_rm_resource){.type=type,.partner=gh_get_le16(r+2),.handle=gh_get_le32(r+4),
 			.label=gh_get_le32(r+8),.cap=gh_get_le64(r+12),.irq_handle=gh_get_le32(r+20),
 			.irq=gh_get_le32(r+24),.base=gh_get_le64(r+28),.size=gh_get_le64(r+36)};
-		if(type<=GH_RM_RESOURCE_VCPU){
-			if(!tmp[i].cap||tmp[i].cap==UINT64_MAX)return free(tmp),EPROTO;
-			for(unsigned j=0;j<i;j++)if(tmp[j].cap==tmp[i].cap)return free(tmp),EPROTO;
-		}
+		if(!tmp[i].cap||tmp[i].cap==UINT64_MAX)return free(tmp),EPROTO;
+		for(unsigned j=0;j<i;j++)if(tmp[j].cap==tmp[i].cap)return free(tmp),EPROTO;
 		if(type==GH_RM_RESOURCE_VCPU){
 			if(!valid_virq(tmp[i].irq)||tmp[i].label>=64)return free(tmp),EPROTO;
 			for(unsigned j=0;j<i;j++)if(tmp[j].type==type&&tmp[j].label==tmp[i].label)return free(tmp),EPROTO;
@@ -127,6 +128,15 @@ static int decode_note(uint32_t id,const void*data,size_t size,gh_rm_note*out){
 	if(id==GH_RM_MEM_ACCEPTED||id==GH_RM_MEM_RELEASED){
 		if(size!=12||gh_get_le16(p+6)||gh_get_le32(p)==UINT32_MAX)return EPROTO;
 		out->handle=gh_get_le32(p);out->vmid=gh_get_le16(p+4);out->tag=gh_get_le32(p+8);return 0;
+	}
+	if(id==GH_RM_MEM_SHARED){
+		gh_rm_message message={.data=(uint8_t*)data,.capacity=size,.size=size,.id=id,
+			.type=3,.complete=true};
+		gh_rm_memory_note note;
+		int result=gh_rm_memory_notification(&message,&note);
+		if(result)return result;
+		*out=(gh_rm_note){.id=id,.handle=note.handle,.vmid=note.vmid,.tag=note.tag,.label=note.label};
+		return 0;
 	}
 	return ENOTSUP;
 }
