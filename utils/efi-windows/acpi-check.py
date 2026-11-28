@@ -25,6 +25,7 @@ try:
         MissingEvidence,
         compare_graphs,
         compare_windows_proof,
+        MAX_MANIFEST,
         parse_features,
         parse_windows_proof,
         sha256,
@@ -37,6 +38,7 @@ except ImportError:  # pragma: no cover - direct invocation from another cwd
         MissingEvidence,
         compare_graphs,
         compare_windows_proof,
+        MAX_MANIFEST,
         parse_features,
         parse_windows_proof,
         sha256,
@@ -47,6 +49,7 @@ except ImportError:  # pragma: no cover - direct invocation from another cwd
 KNOWN_RESOURCE_FIELDS = {
     "cpu.uid",
     "cpu.mpidr",
+    "cpu.pair",
     "gic.version",
     "gic.distributor",
     "timer.physical_ppi",
@@ -67,11 +70,17 @@ KNOWN_RESOURCE_FIELDS = {
     "aml.cid",
     "aml.uid",
     "aml.crs",
+    "csrt.group_id",
 }
+MAX_INPUT_BYTES = 2 * 1024 * 1024
+MAX_RESOURCE_ROWS = 256
+MAX_RESULT_BYTES = 64 * 1024
 
 
 def _obj(path: Path) -> dict:
     try:
+        if path.stat().st_size > MAX_MANIFEST:
+            raise AcpiError(f"{path.name} exceeds the JSON size limit")
         value = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError) as error:
         raise MissingEvidence(f"cannot read {path.name}: {error}") from error
@@ -96,19 +105,23 @@ def _check_input_hashes(directory: Path, case: dict, checks: list[dict]) -> None
     hashes = case.get("input_sha256", {})
     if not isinstance(hashes, dict):
         raise AcpiError("input_sha256 must be an object")
+    if len(hashes) > MAX_RESOURCE_ROWS:
+        raise AcpiError("input_sha256 has too many entries")
     for name, expected in hashes.items():
         if not isinstance(name, str) or Path(name).name != name or not re.fullmatch(r"[0-9a-f]{64}", expected or ""):
             raise AcpiError("input_sha256 contains an invalid entry")
         path = directory / name
         if not path.is_file():
             raise MissingEvidence(f"missing hashed input {name}")
+        if path.stat().st_size > MAX_INPUT_BYTES:
+            raise AcpiError(f"hashed input {name} exceeds the size limit")
         actual = hashlib.sha256(path.read_bytes()).hexdigest()
         if actual != expected:
             _add(checks, "inputs", "sha256-mismatch", table=name, expected=expected, actual=actual)
 
 
 def _check_table_semantics(graph: Graph, features: dict[str, bool], checks: list[dict]) -> None:
-    tables = graph.table_order()
+    tables = graph.all_tables()
     by_name = {signature: [node for node in tables if node.signature == signature] for signature in {node.signature for node in tables}}
     for required in ("FACP", "DSDT", "APIC", "GTDT"):
         if not by_name.get(required):
@@ -132,12 +145,46 @@ def _check_table_semantics(graph: Graph, features: dict[str, bool], checks: list
                 _add(checks, "acpi", "hardware-reduced-flag", table="FACP", instance=1, expected=True, actual=False)
             if len(data) >= 148 and int.from_bytes(data[140:148], "little") == 0:
                 _add(checks, "acpi", "missing-x-dsdt", table="FACP", instance=1)
+            facs_address = int.from_bytes(data[132:140], "little") if len(data) >= 140 else int.from_bytes(data[36:40], "little")
+            if flags & (1 << 21) and (not facs_address or not any(
+                    node.kind == "facs" and node.address == facs_address for node in graph.nodes)):
+                _add(checks, "acpi", "low-power-s0-missing-facs", table="FACP", instance=1)
     # A root list must not contain duplicates for the singleton tables.
     for signature in ("FACP", "APIC", "GTDT", "MCFG"):
         if len(by_name.get(signature, [])) > 1:
             _add(checks, "acpi", "singleton-duplicate", table=signature, instance=2)
     # The graph parser has already checked byte identity, lengths and sums.  This
     # pass only checks fields whose expected values are supplied by resources.
+
+
+def _check_static_table_semantics(nodes, features: dict[str, bool], checks: list[dict]) -> None:
+    """Apply the graph-independent ACPI rules to a DT producer snapshot."""
+    by_name = {}
+    for node in nodes:
+        by_name.setdefault(node.signature, []).append(node)
+    fadt = by_name.get("FACP", [])
+    if len(fadt) == 1:
+        data = fadt[0].data
+        if len(data) < 140:
+            _add(checks, "static", "fadt-too-short", table="FACP", instance=1)
+            return
+        flags = int.from_bytes(data[112:116], "little")
+        if not flags & (1 << 20):
+            _add(checks, "static", "hardware-reduced-flag", table="FACP", instance=1, expected=True, actual=False)
+        if 140 <= len(data) < 148:
+            _add(checks, "static", "fadt-x-dsdt-truncated", table="FACP", instance=1)
+        elif len(data) >= 148:
+            legacy = int.from_bytes(data[40:44], "little")
+            extended = int.from_bytes(data[140:148], "little")
+            if not extended:
+                _add(checks, "static", "missing-x-dsdt", table="FACP", instance=1)
+            elif extended > 0xffffffff and legacy:
+                _add(checks, "static", "high-dsdt-legacy-mirror", table="FACP", instance=1)
+            elif extended <= 0xffffffff and legacy and legacy != extended:
+                _add(checks, "static", "dsdt-mirror-mismatch", table="FACP", instance=1)
+            facs = int.from_bytes(data[132:140], "little")
+            if flags & (1 << 21) and not facs:
+                _add(checks, "static", "low-power-s0-missing-facs", table="FACP", instance=1)
 
 
 def _check_resources(directory: Path, checks: list[dict]) -> bool:
@@ -147,6 +194,8 @@ def _check_resources(directory: Path, checks: list[dict]) -> bool:
     resources = _obj(path)
     if resources.get("schema_version") != 1 or not isinstance(resources.get("checks"), list):
         raise AcpiError("invalid acpi-resources schema")
+    if len(resources["checks"]) > MAX_RESOURCE_ROWS:
+        raise AcpiError("resource checks exceed the limit")
     complete = True
     for row in resources["checks"]:
         if not isinstance(row, dict) or not isinstance(row.get("kind"), str) or not isinstance(row.get("node"), str):
@@ -165,35 +214,87 @@ def _table_values_from_nodes(nodes) -> dict[str, list[int]]:
     values: dict[str, list[int]] = {}
     for node in nodes:
         data = node.data
-        if node.signature == "MCFG" and len(data) >= 52:
-            values.update({
-                "pcie.ecam": [int.from_bytes(data[36:44], "little")],
-                "pcie.segment": [int.from_bytes(data[44:46], "little")],
-                "pcie.bus_first": [data[46]], "pcie.bus_last": [data[47]],
-            })
-        elif node.signature == "GTDT" and len(data) >= 92:
-            values.update({
-                "timer.physical_ppi": [int.from_bytes(data[76:80], "little")],
-                "timer.virtual_ppi": [int.from_bytes(data[84:88], "little")],
-            })
+        if node.signature == "MCFG" and len(data) >= 60:
+            if (len(data) - 44) % 16:
+                continue
+            for offset in range(44, len(data), 16):
+                values.setdefault("pcie.ecam", []).append(int.from_bytes(data[offset:offset + 8], "little"))
+                values.setdefault("pcie.segment", []).append(int.from_bytes(data[offset + 8:offset + 10], "little"))
+                values.setdefault("pcie.bus_first", []).append(data[offset + 10])
+                values.setdefault("pcie.bus_last", []).append(data[offset + 11])
+        elif node.signature == "GTDT" and len(data) >= 68:
+            values.setdefault("timer.physical_ppi", []).append(int.from_bytes(data[56:60], "little"))
+            values.setdefault("timer.virtual_ppi", []).append(int.from_bytes(data[64:68], "little"))
         elif node.signature == "APIC":
-            for offset in range(36, len(data) - 2):
-                if data[offset] == 0x0B and data[offset + 1] >= 80 and offset + data[offset + 1] <= len(data):
-                    values.setdefault("cpu.uid", []).append(int.from_bytes(data[offset + 8:offset + 12], "little"))
-                    values.setdefault("cpu.mpidr", []).append(int.from_bytes(data[offset + 56:offset + 64], "little"))
+            offset = 36
+            while offset + 2 <= len(data):
+                length = data[offset + 1]
+                if length < 2 or offset + length > len(data):
+                    break
+                if data[offset] == 0x0B and length >= 80:
+                    uid = int.from_bytes(data[offset + 8:offset + 12], "little")
+                    mpidr = int.from_bytes(data[offset + 68:offset + 76], "little")
+                    values.setdefault("cpu.uid", []).append(uid)
+                    values.setdefault("cpu.mpidr", []).append(mpidr)
+                    values.setdefault("cpu.pair", []).append((uid, mpidr))
                     values.setdefault("gic.version", []).append(3)
-                    offset += data[offset + 1] - 1
-        elif node.signature == "IORT" and len(data) >= 48:
+                    values.setdefault("gic.distributor", []).append(int.from_bytes(data[offset + 32:offset + 40], "little"))
+                elif data[offset] == 0x0C and length >= 24:
+                    values.setdefault("gic.distributor", []).append(int.from_bytes(data[offset + 8:offset + 16], "little"))
+                offset += length
+        elif node.signature == "IORT" and len(data) >= 44:
             values["iommu.stream_id"] = []
-            for offset in range(36, len(data) - 8, 4):
-                candidate = int.from_bytes(data[offset:offset + 4], "little")
-                if candidate and candidate < 0x10000:
-                    values["iommu.stream_id"].append(candidate)
+            count = int.from_bytes(data[36:40], "little")
+            offset = int.from_bytes(data[40:44], "little")
+            nodes = []
+            cursor = offset
+            for _ in range(min(count, 64)):
+                if cursor + 16 > len(data):
+                    break
+                length = int.from_bytes(data[cursor + 1:cursor + 3], "little")
+                if length < 16 or cursor + length > len(data):
+                    break
+                mappings = int.from_bytes(data[cursor + 8:cursor + 12], "little")
+                mapping_offset = int.from_bytes(data[cursor + 12:cursor + 16], "little")
+                nodes.append((cursor, length, mappings, mapping_offset))
+                cursor += length
+            node_offsets = {item[0] for item in nodes}
+            for node_offset, length, mappings, mapping_offset in nodes:
+                if mappings and (mapping_offset < 16 or mapping_offset + mappings * 20 > length):
+                    values["iommu.stream_id"].clear()
+                    break
+                for item in range(min(mappings, 64)):
+                    pos = node_offset + mapping_offset + item * 20
+                    if pos + 20 <= len(data):
+                        base = int.from_bytes(data[pos:pos + 4], "little")
+                        id_count = int.from_bytes(data[pos + 4:pos + 8], "little")
+                        output_reference = int.from_bytes(data[pos + 12:pos + 16], "little")
+                        if output_reference not in node_offsets:
+                            values["iommu.stream_id"].clear()
+                            break
+                        for stream_id in range(min(id_count + 1, 64)):
+                            values["iommu.stream_id"].append(base + stream_id)
+        elif node.signature == "CSRT" and len(data) >= 56:
+            offset = 36
+            while offset + 20 <= len(data):
+                length = int.from_bytes(data[offset:offset + 4], "little")
+                shared = int.from_bytes(data[offset + 16:offset + 20], "little")
+                if length < 20 or shared < 24 or offset + length > len(data) or offset + 20 + shared > len(data):
+                    break
+                descriptor = offset + 20 + shared
+                group_end = offset + length
+                while descriptor + 12 <= group_end:
+                    descriptor_length = int.from_bytes(data[descriptor:descriptor + 4], "little")
+                    if descriptor_length < 12 or descriptor + descriptor_length > group_end:
+                        break
+                    values.setdefault("csrt.group_id", []).append(int.from_bytes(data[descriptor + 8:descriptor + 12], "little"))
+                    descriptor += descriptor_length
+                offset += length
     return values
 
 
 def _table_values(graph: Graph) -> dict[str, list[int]]:
-    return _table_values_from_nodes(graph.table_order())
+    return _table_values_from_nodes(graph.all_tables())
 
 
 def _check_resource_values(graph, directory: Path, checks: list[dict]) -> bool:
@@ -203,9 +304,14 @@ def _check_resource_values(graph, directory: Path, checks: list[dict]) -> bool:
     resources = _obj(path)
     if resources.get("schema_version") != 1 or not isinstance(resources.get("checks"), list):
         raise AcpiError("invalid acpi-resources schema")
+    if len(resources["checks"]) > MAX_RESOURCE_ROWS:
+        raise AcpiError("resource checks exceed the limit")
     values = _table_values(graph) if isinstance(graph, Graph) else _table_values_from_nodes(graph)
     namespace = {}
     namespace_path = directory / "aml-namespace.json"
+    if isinstance(graph, Graph):
+        namespace_checks = validate_namespace(directory, graph)
+        checks.extend(namespace_checks)
     if namespace_path.is_file():
         namespace_data = _obj(namespace_path)
         namespace = {row.get("path"): row for row in namespace_data.get("devices", []) if isinstance(row, dict)}
@@ -219,11 +325,20 @@ def _check_resource_values(graph, directory: Path, checks: list[dict]) -> bool:
             complete = False
             continue
         actuals = values.get(field)
-        if field.startswith("aml."):
+        if field.startswith("aml.") or field.startswith("device."):
             device = namespace.get(row.get("node"), {})
-            actual = device.get(field[4:]) if isinstance(device, dict) else None
+            resource_name = field[4:]
+            source = device.get(resource_name) if field.startswith("aml.") else device.get("resources", {}).get(resource_name) if isinstance(device, dict) and isinstance(device.get("resources"), dict) else None
+            actual = source
             actuals = actual if isinstance(actual, list) else [actual] if actual is not None else None
         expected = row["expected"]
+        if field == "cpu.uid" and isinstance(row.get("pair"), dict):
+            pair = row["pair"]
+            expected_pair = (expected, pair.get("mpidr"))
+            actuals = values.get("cpu.pair", [])
+            if expected_pair not in actuals:
+                _add(checks, "resources", "value-mismatch", expected=expected_pair, actual=actuals, table=field)
+            continue
         if actuals is None:
             _add(checks, "resources", "field-evidence-missing", expected=field, actual=row.get("node"))
             complete = False
@@ -260,6 +375,8 @@ def _static_case(directory: Path, case: dict) -> tuple[str, list[dict], list[dic
         path = directory / file
         if not path.is_file():
             raise MissingEvidence(f"missing static table {file}")
+        if path.stat().st_size > 2 * 1024 * 1024:
+            raise AcpiError(f"static table {file} exceeds the size limit")
         data = path.read_bytes()
         static_nodes.append(type("StaticNode", (), {"signature": signature, "data": data})())
         if len(data) < 36 or data[:4] != signature.encode("ascii") or int.from_bytes(data[4:8], "little") != len(data) or sum(data) & 0xFF:
@@ -275,6 +392,7 @@ def _static_case(directory: Path, case: dict) -> tuple[str, list[dict], list[dic
     for signature in sorted(required):
         if signature not in instances:
             _add(checks, "static", "required-table-missing", table=signature, instance=1)
+    _check_static_table_semantics(static_nodes, features, checks)
     if not _check_resource_values(static_nodes, directory, checks):
         return "incomplete", checks, coverage
     return ("static-pass" if not checks else "fail"), checks, coverage
@@ -292,9 +410,10 @@ def _qemu_case(directory: Path, case: dict) -> tuple[str, list[dict], list[dict]
     checks.extend(compare_graphs(kernel, efi))
     try:
         efi.validate_efi_bytes(directory)
-    except (AcpiError, MissingEvidence) as error:
+    except MissingEvidence as error:
+        raise
+    except AcpiError as error:
         _add(checks, "efi", "raw-efi-rewalk", actual=str(error))
-    checks.extend(validate_namespace(directory, kernel))
     _check_resource_values(kernel, directory, checks)
     _check_table_semantics(kernel, features, checks)
     proof_path = directory / "ACPIWIN.BIN"
@@ -302,14 +421,27 @@ def _qemu_case(directory: Path, case: dict) -> tuple[str, list[dict], list[dict]
         raise MissingEvidence("ACPIWIN.BIN is required")
     if proof_path.stat().st_size > 2 * 1024 * 1024:
         raise AcpiError("ACPIWIN.BIN exceeds the size limit")
-    proof = parse_windows_proof(proof_path.read_bytes(), kernel.case)
+    invocation = case.get("invocation")
+    result_path = directory / "EFIRESULT.TXT"
+    if result_path.is_file():
+        if result_path.stat().st_size > MAX_RESULT_BYTES:
+            raise AcpiError("EFIRESULT.TXT exceeds the size limit")
+        matches = re.findall(r"^EFI-COMMAND-RUN-([0-9a-f]{32})$", result_path.read_text(encoding="ascii", errors="strict"), re.MULTILINE)
+        if len(matches) != 1:
+            raise AcpiError("EFIRESULT.TXT has no unique invocation")
+        invocation = matches[0]
+    if not isinstance(invocation, str):
+        raise MissingEvidence("ACPI invocation token is required")
+    proof = parse_windows_proof(proof_path.read_bytes(), kernel.case, invocation)
     windows_checks, coverage = compare_windows_proof(efi, proof, features)
     checks.extend(windows_checks)
     # Required EFI metadata is part of the graph evidence, not optional JSON.
     for key in ("system_pa", "config_pa", "ebs_key", "memory_map"):
         if getattr(efi, key) is None:
             _add(checks, "efi", "missing-efi-metadata", expected=key)
-    return ("pass" if not checks else "fail"), checks, coverage
+    incomplete_codes = {"namespace-evidence-missing", "field-evidence-missing"}
+    verdict = "incomplete" if any(row.get("code") in incomplete_codes for row in checks) else ("pass" if not checks else "fail")
+    return verdict, checks, coverage
 
 
 def check(directory: Path) -> dict:

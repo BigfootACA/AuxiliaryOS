@@ -250,7 +250,7 @@ def _efi_graph(domain, key):
             node['edges'].append({'link': 'dsdt', 'to': add(dsdt, signature='DSDT')})
             if facs:
                 node['edges'].append({'link': 'facs', 'to': add(facs, 'facs')})
-        elif node['signature'] == 'BGRT' and len(node['data']) >= 48 and _u64(node['data'], 40):
+        elif node['signature'] == 'BGRT' and len(node['data']) >= 56 and _u64(node['data'], 40):
             node['edges'].append({'link': 'asset', 'to': add(_u64(node['data'], 40), 'asset')})
     table = gdb.lookup_type('efi_execution_tables')
     tables_pa = int(domain['tables'])
@@ -266,10 +266,12 @@ def _efi_graph(domain, key):
         descriptors.append({'type': int(descriptor['type']), 'pa': int(descriptor['physical_start']['uintn']), 'pages': int(descriptor['pages']), 'attributes': int(descriptor['attribute'])})
     memory_data = b''.join(struct.pack('<I4xQQQQ', row['type'], row['pa'], 0, row['pages'], row['attributes']) for row in descriptors)
     _write_binary('acpi-efi-memory.bin', memory_data)
+    _write_binary('acpi-efi-memory-key.bin', struct.pack('<Q', key))
     source = json.loads((directory / 'acpi-kernel.json').read_text(encoding='utf-8'))['source']
     _graph_manifest(case_id, int(domain['id']), int(domain['generation']), source, 'efi', nodes, 0,
                     system_pa=tables_pa + system_offset, config_pa=tables_pa + config_offset,
-                    ebs_key=key, memory_map=descriptors, memory_map_file='acpi-efi-memory.bin')
+                    ebs_key=key, memory_map=descriptors, memory_map_key=key,
+                    memory_map_file='acpi-efi-memory.bin')
 
 
 def trace_snapshot(storage, counter, capacity):

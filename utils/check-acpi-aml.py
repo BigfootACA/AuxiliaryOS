@@ -3,11 +3,15 @@
 """Validate the kernel's emitted AML with ACPICA's independent disassembler/compiler."""
 
 import argparse
+import os
 import pathlib
 import re
+import select
+import signal
 import shutil
 import subprocess
 import sys
+import time
 import zlib
 
 try:
@@ -20,11 +24,59 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 ACPICA_BIN = ROOT / "libs/acpica/upstream/generate/unix/bin"
 MAX_LOG = 8 * 1024 * 1024
 MAX_AML = 2 * 1024 * 1024
+MAX_TOOL_OUTPUT = 2 * 1024 * 1024
 
 
 def default_tool(name):
     host = shutil.which(name)
     return pathlib.Path(host) if host else ACPICA_BIN / name
+
+
+def run_tool(command, log, timeout):
+    """Run ACPICA with both a wall clock and captured-output bound."""
+    process = subprocess.Popen(
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
+    captured = bytearray()
+    failure = None
+    deadline = time.monotonic() + timeout
+    try:
+        while True:
+            if process.stdout is None:
+                raise RuntimeError("ACPICA output pipe is unavailable")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                failure = RuntimeError("ACPICA command timed out")
+                break
+            ready, _, _ = select.select([process.stdout], [], [], remaining)
+            if not ready:
+                failure = RuntimeError("ACPICA command timed out")
+                break
+            chunk = os.read(process.stdout.fileno(), 4096)
+            if not chunk:
+                break
+            if len(captured) + len(chunk) > MAX_TOOL_OUTPUT:
+                failure = RuntimeError("ACPICA output exceeds the size limit")
+                break
+            captured.extend(chunk)
+        if failure is not None:
+            os.killpg(process.pid, signal.SIGKILL)
+        try:
+            status = process.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            status = process.wait(timeout=1)
+    finally:
+        if process.stdout is not None:
+            process.stdout.close()
+        log.write(captured)
+    if failure is not None:
+        raise failure
+    if status:
+        raise subprocess.CalledProcessError(status, command)
 
 
 def main():
@@ -82,7 +134,7 @@ def main():
             graph_dir, graph_name = graph_path.parent, graph_path.name
         else:
             graph_dir, graph_name = graph_path, "acpi-kernel.json"
-        graph_tables = [node for node in Graph.from_manifest(graph_dir, graph_name).table_order() if node.signature in ("DSDT", "SSDT")]
+        graph_tables = [node for node in Graph.from_manifest(graph_dir, graph_name).all_tables() if node.signature in ("DSDT", "SSDT")]
         if len(graph_tables) != len(tables):
             raise RuntimeError("AML export count does not match the ACPI graph")
         if any(expected.data != actual for expected, actual in zip(graph_tables, tables)):
@@ -98,15 +150,12 @@ def main():
         aml.write_bytes(table)
         prefix = directory / "kernel-dsdt"
         with (directory / "iasl.log").open("wb") as log:
-            subprocess.run([args.iasl, "-d", "-p", str(prefix), str(aml)], stdout=log, stderr=subprocess.STDOUT, check=True, timeout=args.timeout)
-            subprocess.run(
+            run_tool([args.iasl, "-d", "-p", str(prefix), str(aml)], log, args.timeout)
+            run_tool(
                 [args.iasl, "-tc", "-p", str(directory / "roundtrip"), str(prefix.with_suffix(".dsl"))],
-                stdout=log, stderr=subprocess.STDOUT, check=True, timeout=args.timeout,
+                log, args.timeout,
             )
-            subprocess.run(
-                [args.acpiexec, "-b", "quit", str(directory / "roundtrip.aml")],
-                stdout=log, stderr=subprocess.STDOUT, check=True, timeout=args.timeout,
-            )
+            run_tool([args.acpiexec, "-b", "quit", str(directory / "roundtrip.aml")], log, args.timeout)
     print(f"PASS: ACPICA disassembled and recompiled {len(tables)} kernel DSDTs")
 
 
