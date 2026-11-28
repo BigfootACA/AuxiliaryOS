@@ -238,7 +238,7 @@ int qcom_smd_channel_destroy(qcom_smd_channel*channel){
 	mutex_unlock(&channel->tx_lock);
 	for(;;){
 		wait_event(&channel->drain_event,
-			atomic_load_explicit(&channel->users,memory_order_acquire)==0);
+			atomic_load_explicit(&channel->users, memory_order_acquire) == 0);
 		spinlock_lock(&channel->state_lock);
 		if(!channel->users){
 			spinlock_unlock(&channel->state_lock);

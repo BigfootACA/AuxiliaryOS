@@ -5,6 +5,8 @@
 
 set -eu
 
+warning_policy_file=$(dirname "$0")/Makefile.warn
+
 die()
 {
 	echo "toolchain-check: $*" >&2
@@ -32,6 +34,23 @@ case $lto in
 esac
 [ "$lto" = 0 ] || [ "$optimize" != 0 ] || \
 	die "LTO=1 requires OPTIMIZE to be non-zero (use LTO=0 for an unoptimized build)"
+[ -r "$warning_policy_file" ] || die "warning policy is missing: $warning_policy_file"
+
+policy_flags()
+{
+	awk -v language="$1" '$1 == "#" && $2 == "warning-policy" && \
+		$3 == language { print $4 }' "$warning_policy_file"
+}
+
+compiler_option_supported()
+{
+	language=$1
+	command=$2
+	shift 2
+	printf '%s\n' 'int compiler_option_probe;' |
+		sh -c "set -- $command; exec \"\$@\" -Werror $* -x '$language' -c -o /dev/null -" \
+		>/dev/null 2>&1
+}
 
 mkdir -p "$out"
 probe=$out/toolchain-probe
@@ -106,13 +125,11 @@ printf '%s\n' \
 	| sh -c "set -- $cxx_cmd; \"\$@\" -std=gnu++20 \
 		-Wno-unused-command-line-argument -Werror -x c++ \
 		-c -o '$probe/cxx20.o' -" \
-	>/dev/null 2>"$probe/cxx20.err" || die "C++20 target probe failed: $(cat "$probe/cxx20.err")"
+	>/dev/null 2>"$probe/cxx20.err" || \
+		die "C++20 target probe failed: $(cat "$probe/cxx20.err")"
 
 if [ "$arch" = arm64 ] && [ "$cc_family" = gcc ]; then
-	for flag in -Wundef -Wcast-function-type -Werror=return-type \
-		-Werror=date-time -Werror=implicit-function-declaration \
-		-Werror=implicit-int -Werror=strict-prototypes \
-		-Werror=incompatible-pointer-types; do
+	for flag in $(policy_flags c); do
 		printf '%s\n' 'int compiler_warning_probe;' |
 			sh -c "set -- $cc_cmd; exec \"\$@\" \
 				-std=gnu23 \
@@ -120,7 +137,7 @@ if [ "$arch" = arm64 ] && [ "$cc_family" = gcc ]; then
 			>/dev/null 2>"$probe/warning.err" || \
 			die "mandatory C warning option is unavailable: $flag"
 	done
-	for flag in -Wundef -Wcast-function-type -Werror=return-type -Werror=date-time; do
+	for flag in $(policy_flags 'c++'); do
 		printf '%s\n' 'int compiler_warning_probe;' |
 			sh -c "set -- $cxx_cmd; exec \"\$@\" \
 				-std=gnu++20 -Wno-unused-command-line-argument \
@@ -137,13 +154,15 @@ riscv64|riscv32) asm_instruction='addi x0, x0, 0';;
 arm) asm_instruction='mov r0, r0';;
 *) die "unsupported architecture for assembler probe: $arch";;
 esac
-case $as_cmd in
-*clang*) asm_options='-c -x assembler';;
-*) asm_options='';;
-esac
+if [ "$cc_family" = clang ]; then
+	asm_options='-c -x assembler'
+else
+	asm_options=''
+fi
 printf '%s\n' '.text' '.global compiler_asm_probe' 'compiler_asm_probe:' "$asm_instruction" \
 	| sh -c "set -- $as_cmd; \"\$@\" $asm_options -o '$probe/asm.o' -" \
-	>/dev/null 2>"$probe/asm.err" || die "assembler target probe failed: $(cat "$probe/asm.err")"
+	>/dev/null 2>"$probe/asm.err" || \
+		die "assembler target probe failed: $(cat "$probe/asm.err")"
 
 printf '%s\n' 'void compiler_link_probe(void) {}' \
 	| sh -c "set -- $cc_cmd; exec \"\$@\" -std=gnu23 -Werror -x c -c -o '$probe/link.o' -" \
@@ -216,11 +235,31 @@ tool_version()
 } > "$out/.toolchain-info.new"
 mv -f "$out/.toolchain-info.new" "$out/.toolchain-info"
 
+ lto_compile_flags=''
+ lto_link_flags=''
 if [ "$lto" = 1 ]; then
+	if [ "$cc_family" = clang ]; then
+		lto_compile_flags='-flto=thin'
+		lto_link_flags="-flto=thin -Wl,--thinlto-jobs=$lto_jobs"
+	fi
 	if [ "$cc_family" = gcc ]; then
-		plugin=$(sh -c "set -- $cc_cmd; exec \"\$@\" -print-file-name=liblto_plugin.so" 2>/dev/null) || \
+		lto_compile_flags="-flto=$lto_jobs -fno-fat-lto-objects"
+		compiler_option_supported c "$cc_cmd" "-flto=$lto_jobs" || \
+			die "CC does not support $lto_compile_flags"
+		compiler_option_supported c "$cc_cmd" -fno-fat-lto-objects || \
+			die "CC does not support $lto_compile_flags"
+		lto_link_flags="-flto=$lto_jobs"
+		if compiler_option_supported c++ "$ccld_cmd" -fuse-linker-plugin; then
+			lto_link_flags="$lto_link_flags -fuse-linker-plugin"
+		fi
+		if compiler_option_supported c++ "$ccld_cmd" -Werror=lto-type-mismatch; then
+			lto_link_flags="$lto_link_flags -Werror=lto-type-mismatch"
+		fi
+		plugin=$(sh -c "set -- $cc_cmd; exec \"\$@\" \
+			-print-file-name=liblto_plugin.so" 2>/dev/null) || \
 			die "CC cannot resolve liblto_plugin.so"
-		[ -r "$plugin" ] && [ -f "$plugin" ] || die "GCC LTO plugin is not readable: $plugin"
+		[ -r "$plugin" ] && [ -f "$plugin" ] || \
+			die "GCC LTO plugin is not readable: $plugin"
 		cxx_plugin=$(sh -c "set -- $cxx_cmd; exec \"\$@\" \
 			-print-file-name=liblto_plugin.so" 2>/dev/null) || true
 		ccld_plugin=$(sh -c "set -- $ccld_cmd; exec \"\$@\" \
@@ -233,6 +272,21 @@ if [ "$lto" = 1 ]; then
 		set -- $ranlib_cmd; ranlib=$1
 		set -- $nm_cmd; nm=$1
 		set -- $ccld_cmd; ccld=$1
+		ar_plugin_args=
+		ranlib_plugin_args=
+		nm_plugin_args=
+		if "$ar" --plugin "$plugin" --version >/dev/null 2>&1; then
+			ar_plugin_args="--plugin $plugin"
+		fi
+		if "$ranlib" --plugin "$plugin" --version >/dev/null 2>&1; then
+			ranlib_plugin_args="--plugin $plugin"
+		fi
+		if "$nm" --plugin "$plugin" --version >/dev/null 2>&1; then
+			nm_plugin_args="--plugin $plugin"
+		fi
+		printf 'AR_PLUGIN_FLAGS=%s\nRANLIB_PLUGIN_FLAGS=%s\n' \
+			"$ar_plugin_args" "$ranlib_plugin_args" >> "$out/.toolchain-info"
+		printf 'NM_PLUGIN_FLAGS=%s\n' "$nm_plugin_args" >> "$out/.toolchain-info"
 		cat > "$probe/lto-def.c" <<'EOF'
 void lto_archive_symbol(void) {}
 EOF
@@ -243,36 +297,36 @@ EOF
 		cat > "$probe/lto-cxx.cpp" <<'EOF'
 extern "C" void lto_cxx_symbol(void) {}
 EOF
-		$cc -flto="$lto_jobs" -fno-fat-lto-objects -O2 -c "$probe/lto-def.c" \
+		$cc $lto_compile_flags -O2 -c "$probe/lto-def.c" \
 			-o "$probe/lto-def.o" 2>"$probe/lto-def.err" || \
 			die "CC could not produce a slim LTO object: $(cat "$probe/lto-def.err")"
-		$cc -flto="$lto_jobs" -fno-fat-lto-objects -O2 -c "$probe/lto-ref.c" \
+		$cc $lto_compile_flags -O2 -c "$probe/lto-ref.c" \
 			-o "$probe/lto-ref.o" 2>"$probe/lto-ref.err" || \
 				die "CC could not produce the LTO reference object: \
 			$(cat "$probe/lto-ref.err")"
 		set -- $cxx_cmd
-		"$1" -flto="$lto_jobs" -fno-fat-lto-objects -O2 -c "$probe/lto-cxx.cpp" \
+		"$1" $lto_compile_flags -O2 -c "$probe/lto-cxx.cpp" \
 			-o "$probe/lto-cxx.o" 2>"$probe/lto-cxx.err" || \
 			die "CXX could not produce a slim LTO object: $(cat "$probe/lto-cxx.err")"
-		"$ar" --plugin "$plugin" cDPrST "$probe/liblto.a" \
+		"$ar" $ar_plugin_args cDPrST "$probe/liblto.a" \
 			"$probe/lto-def.o" "$probe/lto-cxx.o" \
 			2>"$probe/lto-ar.err" || \
 			die "AR could not index the slim LTO archive: $(cat "$probe/lto-ar.err")"
-		"$ranlib" --plugin "$plugin" "$probe/liblto.a" \
+		"$ranlib" $ranlib_plugin_args "$probe/liblto.a" \
 			2>"$probe/lto-ranlib.err" || \
 				die "RANLIB could not index the slim LTO archive: \
 			$(cat "$probe/lto-ranlib.err")"
-		"$nm" --plugin "$plugin" -g --defined-only "$probe/liblto.a" \
+		"$nm" $nm_plugin_args -g --defined-only "$probe/liblto.a" \
 			> "$probe/lto-nm.out" 2>"$probe/lto-nm.err" || \
 			die "NM could not read the slim LTO archive: $(cat "$probe/lto-nm.err")"
 		grep -q 'lto_archive_symbol' "$probe/lto-nm.out" || \
 			die "NM did not expose the slim archive symbol"
-		"$ccld" -flto="$lto_jobs" -fuse-linker-plugin -Werror=lto-type-mismatch \
+		"$ccld" $lto_link_flags \
 			-nostdlib -no-pie -Wl,--no-undefined -Wl,-e,lto_reference \
 			"$probe/lto-ref.o" "$probe/liblto.a" -o "$probe/lto.elf" \
 			2>"$probe/lto-link.err" || \
 			die "CCLD could not consume the slim archive: $(cat "$probe/lto-link.err")"
-		$cc -flto="$lto_jobs" -fuse-linker-plugin -Werror=lto-type-mismatch \
+		$cc $lto_link_flags \
 			-nostdlib -no-pie -Wl,--no-undefined -Wl,-e,lto_reference \
 			"$probe/lto-ref.o" "$probe/liblto.a" -o "$probe/lto-cc.elf" \
 			2>"$probe/lto-cc-link.err" || \
@@ -285,13 +339,13 @@ EOF
 void lto_mismatch(void);
 void lto_mismatch_reference(void) { lto_mismatch(); }
 EOF
-		$cc -flto="$lto_jobs" -fno-fat-lto-objects -O2 -c "$probe/lto-mismatch-def.c" \
+		$cc $lto_compile_flags -O2 -c "$probe/lto-mismatch-def.c" \
 			-o "$probe/lto-mismatch-def.o" 2>/dev/null || \
 			die "LTO mismatch definition probe failed"
-		$cc -flto="$lto_jobs" -fno-fat-lto-objects -O2 -c "$probe/lto-mismatch-ref.c" \
+		$cc $lto_compile_flags -O2 -c "$probe/lto-mismatch-ref.c" \
 			-o "$probe/lto-mismatch-ref.o" 2>/dev/null || \
 			die "LTO mismatch reference probe failed"
-		if "$ccld" -flto="$lto_jobs" -fuse-linker-plugin -Werror=lto-type-mismatch \
+		if "$ccld" $lto_link_flags \
 			-nostdlib -no-pie -Wl,-e,lto_mismatch_reference \
 			"$probe/lto-mismatch-def.o" "$probe/lto-mismatch-ref.o" \
 			-o "$probe/lto-mismatch.elf" >/dev/null 2>"$probe/lto-mismatch.err"; then
@@ -299,5 +353,12 @@ EOF
 		fi
 	fi
 fi
+
+if [ "$lto" = 0 ]; then
+	lto_link_flags='-fno-lto'
+	lto_compile_flags='-fno-lto'
+fi
+printf 'LTO_COMPILE_FLAGS=%s\nLTO_LINK_FLAGS=%s\n' \
+	"$lto_compile_flags" "$lto_link_flags" >> "$out/.toolchain-info"
 
 printf '%s\n' "$cc_family $cc_num $cc_dotted $cc_target"

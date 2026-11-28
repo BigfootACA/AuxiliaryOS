@@ -27,6 +27,13 @@ $(shell printf 'int compiler_option_probe;\n' | \
 endef
 cc-option = $(call __cc-option,$(1),$(2),$(3))
 
+toolchain-info-value = $(shell if [ -r "$(O)/.toolchain-info" ]; then \
+	awk -F= -v key="$(1)" '$$1 == key { sub(/^[^=]*=/, ""); print; exit }' \
+	"$(O)/.toolchain-info"; fi)
+
+gcc-lto-compile-flags = $(TOOLCHAIN_LTO_COMPILE_FLAGS)
+gcc-lto-link-flags = $(TOOLCHAIN_LTO_LINK_FLAGS)
+
 # Test the positive spelling before emitting a negative warning spelling.  In
 # particular, GCC accepts unknown -Wno-* options while no other diagnostic is
 # produced, which would make a blanket negative table silently ineffective.

@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: LGPL-3.0-or-later
+"""Regression test for the candidate matrix cell scheduler."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parent.parent
+RUNNER_PATH = ROOT / "utils/run-gcc-matrix.py"
+
+
+def load_runner():
+	spec = importlib.util.spec_from_file_location("run_gcc_matrix", RUNNER_PATH)
+	assert spec is not None and spec.loader is not None
+	module = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(module)
+	return module
+
+
+def main() -> int:
+	runner = load_runner()
+	toolchains = [
+		{
+			"arch": "arm64", "version": "same", "package_id": "arm-package",
+			"cross_compile": "", "cc": shutil.which("cc") or "cc",
+			"cxx": shutil.which("c++") or "c++",
+			"ccld": shutil.which("c++") or "c++",
+		},
+		{
+			"arch": "x86_64", "version": "same", "package_id": "x86-package",
+			"cross_compile": "", "cc": shutil.which("cc") or "cc",
+			"cxx": shutil.which("c++") or "c++",
+			"ccld": shutil.which("c++") or "c++",
+		},
+		{
+			"arch": "riscv64", "version": "same", "package_id": "rv-package",
+			"cross_compile": "", "cc": shutil.which("cc") or "cc",
+			"cxx": shutil.which("c++") or "c++",
+			"ccld": shutil.which("c++") or "c++",
+		},
+	]
+	test_root = Path(os.environ.get(
+		"GCC_MATRIX_TEST_DIR", ROOT / "agents" / ".gcc-matrix-test"
+	))
+	test_root.mkdir(parents=True, exist_ok=True)
+	try:
+		expected_commit = subprocess.check_output(
+			["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+		expected_tree = subprocess.check_output(
+			["git", "rev-parse", "HEAD^{tree}"], cwd=ROOT, text=True).strip()
+	except (OSError, subprocess.CalledProcessError):
+		expected_commit = os.environ["GCC_MATRIX_EXPECTED_COMMIT"]
+		expected_tree = os.environ["GCC_MATRIX_EXPECTED_TREE"]
+	with tempfile.TemporaryDirectory(prefix="cell-", dir=test_root) as directory:
+		root = Path(directory)
+		toolchain_file = root / "toolchains.json"
+		work = root / "work"
+		results = root / "results"
+		toolchain_file.write_text(json.dumps(toolchains), encoding="utf-8")
+		fake_bin = root / "bin"
+		fake_bin.mkdir()
+		fake_make = fake_bin / "make"
+		fake_make.write_text("\n".join([
+			"#!/bin/sh",
+			"set -eu",
+			"output=",
+			"has_all=0",
+			"has_defconfig=0",
+			"policy=0",
+			"last=",
+			"for argument in \"$@\"; do",
+			"        last=$argument",
+			"        case $argument in",
+			"        O=*) output=${argument#O=} ;;",
+			"        all) has_all=1 ;;",
+			"        full_defconfig) has_defconfig=1 ;;",
+			"        compiler-policy) policy=1 ;;",
+			"        esac",
+			"done",
+			"[ -n \"$output\" ]",
+			"mkdir -p \"$output\"",
+			"if [ \"$policy\" = 1 ]; then",
+			"        printf '%s\\n' 'CC_FAMILY=clang' 'C_FLAGS=-Wundef' 'CXX_FLAGS=-Wundef'",
+			"elif [ \"$has_all\" = 1 ]; then",
+			"        : >\"$output/kernel.elf\"",
+			"        : >\"$output/kernel.kern\"",
+			"        : >\"$output/test-initramfs-concat.cpio\"",
+			"elif [ \"$has_defconfig\" = 1 ]; then",
+			"        mkdir -p \"$output/include/config\"",
+			"        : >\"$output/include/config/auto.conf\"",
+			"elif [ \"$last\" = toolchain-check ]; then",
+			"        printf '%s\\n' 'CC_FAMILY=clang'",
+			"fi",
+			"" ]))
+		fake_make.chmod(0o755)
+		fake_git = fake_bin / "git"
+		fake_git.write_text("\n".join([
+			"#!/bin/sh",
+			"set -eu",
+			"case \"$1 $2\" in",
+			"  'rev-parse HEAD') printf '%s\\n' '" + expected_commit + "' ;;",
+			"  'rev-parse HEAD^{tree}') printf '%s\\n' '" + expected_tree + "' ;;",
+			"  *) echo 'unexpected git invocation' >&2; exit 2 ;;",
+			"esac",
+			"" ]))
+		fake_git.chmod(0o755)
+		calls: list[tuple[list[str], Path]] = []
+
+		real_command = runner.command
+
+		def recording_command(argv, *, cwd, env, log):
+			calls.append((list(argv), Path(log)))
+			return real_command(argv, cwd=cwd, env=env, log=log)
+
+		runner.command = recording_command
+		old_path = os.environ.get("PATH", "")
+		os.environ["PATH"] = f"{fake_bin}{os.pathsep}{old_path}"
+		old_argv = sys.argv
+		sys.argv = [
+			str(RUNNER_PATH), "--phase", "candidate",
+			"--toolchains", str(toolchain_file), "--work-dir", str(work),
+			"--results-dir", str(results),
+		]
+		try:
+			status = runner.main()
+		finally:
+			sys.argv = old_argv
+			os.environ["PATH"] = old_path
+		assert status == 0
+
+		expected = {(arch, lto) for arch in ("arm64", "x86_64", "riscv64")
+			for lto in (0, 1)}
+		seen = set()
+		for argv, log in calls:
+			if argv and argv[0] == "make" and "full_defconfig" in argv:
+				arch = next(value.split("=", 1)[1] for value in argv
+					if value.startswith("ARCH="))
+				lto = int(next(value.split("=", 1)[1] for value in argv
+					if value.startswith("LTO=")))
+				seen.add((arch, lto))
+		assert seen == expected
+
+		for arch, lto in sorted(expected):
+			cell = results / arch / "same" / f"lto{lto}"
+			result = json.loads((cell / "result.json").read_text(encoding="utf-8"))
+			assert result["arch"] == arch and result["lto"] == lto
+			assert result["status"] == "pass"
+			assert result["missing_artifacts"] == []
+			assert result["tree"]
+			assert result["tests"]["matrix_sha256"]
+			assert result["tests"]["policy_sha256"]
+			assert result["tests"]["warning_policy_sha256"]
+			assert set(result["cases"]) == {
+				"full_defconfig", "toolchain-check", "all", "compiler-policy",
+				"artifacts",
+			}
+			assert all(value == "pass" for value in result["cases"].values())
+			build_log = (cell / "build.log").read_text(encoding="utf-8")
+			assert "HEAD=" in build_log and "TREE=" in build_log
+			assert f"ARCH={arch}" in build_log and f"LTO={lto}" in build_log
+			assert "MATRIX_TEST_SHA256=" in build_log
+			assert "WARNING_POLICY_SHA256=" in build_log
+			assert not (work / arch / "same" / f"lto{lto}").exists()
+
+		policy_calls = [argv for argv, _ in calls if argv and
+			str(RUNNER_PATH.parent / "test-compiler-policy.py") in argv]
+		assert len(policy_calls) == len(expected)
+		for argv in policy_calls:
+			assert "--arch" in argv
+			assert argv[argv.index("--arch") + 1] in (
+				"arm64", "x86_64", "riscv64")
+		for arch, lto in expected:
+			assert any(
+				argv[argv.index("--arch") + 1] == arch and
+				argv[argv.index("--work-dir") + 1].endswith(
+					f"/{arch}/same/lto{lto}") and
+				f"lto{lto}" in " ".join(argv)
+				for argv, _ in calls if argv and any(
+					"test-compiler-policy.py" in item for item in argv)
+			)
+		assert sum(1 for argv, _ in calls if argv and argv[0] == "make" and
+			"toolchain-check" in argv) == len(expected)
+		assert sum(1 for argv, _ in calls if argv and argv[0] == "make" and
+			"all" in argv) == len(expected)
+
+	print("gcc matrix candidate retained every architecture x LTO cell")
+	return 0
+
+
+if __name__ == "__main__":
+	raise SystemExit(main())

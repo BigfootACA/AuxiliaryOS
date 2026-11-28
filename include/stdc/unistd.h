@@ -14,8 +14,8 @@ extern "C"{
 extern int usleep(unsigned);
 extern unsigned sleep(unsigned);
 #else
-extern void usleep(uint64_t);
-extern void sleep(uint64_t);
+extern void usleep(uint64_t microseconds);
+extern void sleep(uint64_t seconds);
 #endif
 extern void _exit(int status) __attribute__((__noreturn__));
 extern int pause(void);

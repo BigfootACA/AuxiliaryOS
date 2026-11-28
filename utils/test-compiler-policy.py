@@ -11,6 +11,7 @@ warning exception did not weaken the native policy.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 from pathlib import Path
 import shlex
@@ -19,6 +20,7 @@ import sys
 
 
 ROOT = Path(__file__).resolve().parent.parent
+POLICY_FILE = ROOT / "scripts" / "Makefile.warn"
 
 
 def command(value: str) -> list[str]:
@@ -49,6 +51,21 @@ def expect(result: subprocess.CompletedProcess[str], success: bool,
 			f"got {result.returncode}: {stream}")
 
 
+def policy_table() -> tuple[tuple[str, ...], tuple[str, ...], str]:
+	if not POLICY_FILE.is_file():
+		raise AssertionError(f"missing warning policy: {POLICY_FILE}")
+	by_language = {"c": [], "c++": []}
+	for line in POLICY_FILE.read_text(encoding="utf-8").splitlines():
+		fields = line.split()
+		if len(fields) < 4 or fields[:2] != ["#", "warning-policy"]:
+			continue
+		if fields[2] not in by_language:
+			raise AssertionError(f"malformed warning policy line: {line}")
+		by_language[fields[2]].append(fields[3])
+	return tuple(by_language["c"]), tuple(by_language["c++"]), hashlib.sha256(
+		POLICY_FILE.read_bytes()).hexdigest()
+
+
 def main() -> int:
 	parser = argparse.ArgumentParser()
 	parser.add_argument("--cc", default=os.environ.get("CC", "cc"))
@@ -59,6 +76,11 @@ def main() -> int:
 	parser.add_argument("--arch", default=os.environ.get("ARCH", "arm64"))
 	parser.add_argument("--version", default="")
 	args = parser.parse_args()
+	try:
+		required_c, required_cxx, policy_sha256 = policy_table()
+	except (AssertionError, OSError) as error:
+		print(f"compiler-policy: {error}", file=sys.stderr)
+		return 2
 	try:
 		cc = command(args.cc)
 		cxx = command(args.cxx)
@@ -84,12 +106,7 @@ def main() -> int:
 				policy[key] = value
 		c_flags = shlex.split(policy.get("C_FLAGS", ""))
 		cxx_flags = shlex.split(policy.get("CXX_FLAGS", ""))
-		required_c = ("-Wundef", "-Wcast-function-type", "-Werror=return-type",
-			"-Werror=date-time", "-Werror=implicit-function-declaration",
-			"-Werror=implicit-int", "-Werror=strict-prototypes",
-			"-Werror=incompatible-pointer-types")
-		required_cxx = ("-Wundef", "-Wcast-function-type", "-Werror=return-type",
-			"-Werror=date-time")
+		print(f"POLICY_SHA256={policy_sha256}")
 		if args.arch == "arm64" and "gcc" in policy_result.stdout:
 			for flag in required_c:
 				if flag not in c_flags:
@@ -97,8 +114,7 @@ def main() -> int:
 			for flag in required_cxx:
 				if flag not in cxx_flags:
 					raise AssertionError(f"production C++ policy is missing {flag}")
-			if any(flag in cxx_flags for flag in ("-Werror=implicit-int",
-					"-Werror=strict-prototypes", "-Werror=incompatible-pointer-types")):
+			if any(flag in cxx_flags for flag in set(required_c) - set(required_cxx)):
 				raise AssertionError("C-only warning leaked into C++ policy")
 
 		clean_c = run(cc, "int clean_c(void) { return 0; }\n", work / "clean-c",
@@ -107,6 +123,9 @@ def main() -> int:
 		clean_cxx = run(cxx, "consteval int clean_cxx() { return 0; }\n",
 			work / "clean-cxx", language="c++", extra=["-std=gnu++20", *cxx_flags])
 		expect(clean_cxx, True, "clean C++20 translation unit")
+		if not (args.arch == "arm64" and "gcc" in policy_result.stdout):
+			print("compiler-policy: non-arm64-GCC baseline corpus passed")
+			return 0
 
 		undef = run(cc, "#if UNKNOWN_POLICY_MACRO\n#endif\n",
 			work / "undef", language="c", extra=["-std=gnu23", *c_flags])

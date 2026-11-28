@@ -3,24 +3,34 @@
 # The native warning contract for arm64 GCC builds.  Every option is probed in
 # the language in which it is used; the toolchain check turns a missing
 # mandatory option into an actionable error before the first target object.
+# warning-policy c -Wundef
+# warning-policy c -Wcast-function-type
+# warning-policy c -Werror=return-type
+# warning-policy c -Werror=date-time
+# warning-policy c -Werror=implicit-function-declaration
+# warning-policy c -Werror=implicit-int
+# warning-policy c -Werror=strict-prototypes
+# warning-policy c -Werror=incompatible-pointer-types
+# warning-policy c++ -Wundef
+# warning-policy c++ -Wcast-function-type
+# warning-policy c++ -Werror=return-type
+# warning-policy c++ -Werror=date-time
+
+warning-policy-file := $(TOPDIR)/scripts/Makefile.warn
+warning-policy-c := $(shell awk '$$1 == "#" && $$2 == "warning-policy" && \
+	$$3 == "c" { print $$4 }' \
+	$(warning-policy-file))
+warning-policy-cxx := $(shell awk '$$1 == "#" && $$2 == "warning-policy" && \
+	$$3 == "c++" { print $$4 }' \
+	$(warning-policy-file))
 
 native-c-warnflags :=
 native-cxx-warnflags :=
 ifeq ($(ARCH),arm64)
 ifeq ($(cc-family),gcc)
-native-c-warnflags += \
-	$(call cc-option,c,-Wundef) \
-	$(call cc-option,c,-Wcast-function-type) \
-	$(call cc-option,c,-Werror=return-type) \
-	$(call cc-option,c,-Werror=date-time) \
-	$(call cc-option,c,-Werror=implicit-function-declaration) \
-	$(call cc-option,c,-Werror=implicit-int) \
-	$(call cc-option,c,-Werror=strict-prototypes) \
-	$(call cc-option,c,-Werror=incompatible-pointer-types)
-native-cxx-warnflags += \
-	$(call cc-option,c++,-Wundef) \
-	$(call cc-option,c++,-Wcast-function-type) \
-	$(call cc-option,c++,-Werror=return-type) \
-	$(call cc-option,c++,-Werror=date-time)
+native-c-warnflags += $(foreach flag,$(warning-policy-c), \
+	$(call cc-option,c,$(flag)))
+native-cxx-warnflags += $(foreach flag,$(warning-policy-cxx), \
+	$(call cc-option,c++,$(flag)))
 endif
 endif

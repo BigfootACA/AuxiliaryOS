@@ -5,7 +5,7 @@
 #include<stdint.h>
 #include<stdlib.h>
 #include<string.h>
-#if defined(__riscv)
+#if defined(__riscv) || defined(__x86_64__)
 static void libc_unsupported_ld(void){__builtin_trap();}
 void __addtf3(void){libc_unsupported_ld();}
 void __divtf3(void){libc_unsupported_ld();}

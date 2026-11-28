@@ -59,6 +59,12 @@ RANLIB         = llvm-ranlib
 STRIP          = llvm-strip
 LD             = ld.lld
 endif
+toolchain-info-mk := $(O)/.toolchain-info.mk
+toolchain-info-goal := $(filter-out clean %defconfig menuconfig oldconfig \
+	olddefconfig savedefconfig toolchain-versions,$(or $(MAKECMDGOALS),all))
+ifneq ($(strip $(toolchain-info-goal)),)
+-include $(toolchain-info-mk)
+endif
 LINK          ?= linux
 include $(TOPDIR)/scripts/Makefile.compiler
 include $(TOPDIR)/scripts/Makefile.warn
@@ -91,8 +97,8 @@ endif
 ifneq ($(shell test '$(LTO_JOBS)' -ge 1 2>/dev/null && test '$(LTO_JOBS)' -le 8 2>/dev/null && printf yes),yes)
 $(error LTO_JOBS must be a decimal value from 1 to 8 (got $(LTO_JOBS)))
 endif
-default-ldflags := $(LDFLAGS) -EL -z noexecstack
-default-cflags := $(CFLAGS) \
+default-ldflags = $(LDFLAGS) -EL -z noexecstack
+default-cflags = $(CFLAGS) \
 	-std=gnu23 \
 	-Wall -Wextra -Werror \
 	-Wno-sign-compare \
@@ -100,7 +106,7 @@ default-cflags := $(CFLAGS) \
 	-Wno-unused-label \
 	$(native-c-warnflags) \
 	-fshort-wchar
-default-cxxflags := $(CXXFLAGS) \
+default-cxxflags = $(CXXFLAGS) \
 	-std=gnu++20 \
 	-Wall -Wextra -Werror \
 	-Wno-sign-compare \
@@ -164,7 +170,7 @@ default-ccflags += $(call clang-only,-Wno-error=atomic-alignment \
 	-Wno-error=empty-body \
 	-Wno-error=implicit-const-int-float-conversion)
 endif
-default-ldflags := $(LDFLAGS) \
+default-ldflags = $(LDFLAGS) \
 	-nostartfiles \
 	-Wl,--no-undefined \
 	-Wl,--no-dynamic-linker \
@@ -197,14 +203,33 @@ export TOPDIR
 export O
 toolchain-only-goal := $(filter toolchain-versions toolchain-check compiler-policy,$(MAKECMDGOALS))
 toolchain-stamp := $(O)/.toolchain-check
+toolchain-input := $(O)/.toolchain-input
+toolchain-info-mk := $(O)/.toolchain-info.mk
 
-$(toolchain-stamp): .FORCE
+$(toolchain-input): .FORCE $(TOPDIR)/scripts/toolchain-input.sh
+	@mkdir -p $(@D)
+	@{ \
+		printf '%s\n' 'ARCH=$(ARCH)|LTO=$(LTO)|OPTIMIZE=$(OPTIMIZE)|LTO_JOBS=$(LTO_JOBS)'; \
+		printf '%s\n' 'CC=$(CC)' 'CXX=$(CXX)' 'CCLD=$(CCLD)' \
+			'AS=$(AS)' 'AR=$(AR)' 'RANLIB=$(RANLIB)' 'NM=$(NM)' 'LD=$(LD)'; \
+		sh $(TOPDIR)/scripts/toolchain-input.sh \
+			"$(CC)" "$(CXX)" "$(CCLD)" "$(AS)" "$(AR)" \
+			"$(RANLIB)" "$(NM)" "$(LD)"; \
+	} >$@.new
+	@if [ -f $@ ]&&cmp -s $@.new $@;then rm -f $@.new;else mv -f $@.new $@;fi
+
+$(toolchain-stamp): $(toolchain-input)
 	@mkdir -p $(@D)
 	@$(TOPDIR)/scripts/probe-toolchain.sh "$(O)" "$(ARCH)" "$(CC)" "$(CXX)" \
 		"$(CCLD)" "$(AS)" "$(AR)" "$(RANLIB)" "$(NM)" "$(LD)" "$(LTO)" \
 		"$(OPTIMIZE)" "$(LTO_JOBS)" > $@.new
-	@printf '%s\n' ok >$@.state
-	@if [ -f $@ ]&&cmp -s $@.state $@;then rm -f $@.new $@.state;else mv -f $@.state $@;rm -f $@.new;fi
+	@mv -f $@.new $@
+
+$(toolchain-info-mk): $(toolchain-stamp)
+	@{ printf '%s\n' '# generated from .toolchain-info'; \
+		awk -F= '/^(LTO_COMPILE_FLAGS|LTO_LINK_FLAGS|LTO_PLUGIN|AR_PLUGIN_FLAGS|RANLIB_PLUGIN_FLAGS|NM_PLUGIN_FLAGS)=/ { key=$$1; sub(/^[^=]*=/, ""); printf "TOOLCHAIN_%s := %s\n", key, $$0 }' \
+			$(O)/.toolchain-info; } >$@.new
+	@if [ -f $@ ]&&cmp -s $@.new $@;then rm -f $@.new;else mv -f $@.new $@;fi
 
 .PHONY: toolchain-check
 toolchain-check: $(toolchain-stamp)
@@ -214,6 +239,8 @@ toolchain-check: $(toolchain-stamp)
 compiler-policy: $(toolchain-stamp)
 	@printf 'CC_FAMILY=%s\nC_FLAGS=%s\nCXX_FLAGS=%s\n' \
 		'$(cc-family)' '$(native-c-warnflags)' '$(native-cxx-warnflags)'
+	@printf 'POLICY_SHA256=%s\n' \
+		'$(shell sha256sum $(TOPDIR)/scripts/Makefile.warn | cut -d" " -f1)'
 
 all: $(O)/kernel.kern.gz kernel.kern initramfs.cpio test-initramfs.cpio compile_commands.json
 
@@ -247,39 +274,39 @@ ifneq ($(OPTIMIZE),0)
 ifneq ($(LTO),0)
 ifeq ($(cc-family),clang)
 default-ldflags += -Wl,--thinlto-jobs=$(LTO_JOBS)
-lto-compile-flags := -flto=thin
+lto-compile-flags = -flto=thin
 else
-default-ldflags += -flto=$(LTO_JOBS) -fuse-linker-plugin -Werror=lto-type-mismatch
-lto-compile-flags := -flto=$(LTO_JOBS) -fno-fat-lto-objects
+default-ldflags += $(gcc-lto-link-flags)
+lto-compile-flags = $(gcc-lto-compile-flags)
 endif
 else
-lto-compile-flags := -fno-lto
+lto-compile-flags = -fno-lto
 endif
 else
-lto-compile-flags := -fno-lto
+lto-compile-flags = -fno-lto
 endif
 else
 default-cflags += -O0
 default-cxxflags += -O0
-lto-compile-flags := -fno-lto
+lto-compile-flags = -fno-lto
 endif
 default-cflags += $(lto-compile-flags)
 default-cxxflags += $(lto-compile-flags)
 
 ifeq ($(LTO),0)
-lto-link-flags := -fno-lto
+lto-link-flags = -fno-lto
 else ifeq ($(cc-family),gcc)
-lto-link-flags := -flto=$(LTO_JOBS) -fuse-linker-plugin -Werror=lto-type-mismatch
+lto-link-flags = $(gcc-lto-link-flags)
 else
-lto-link-flags := -flto=thin -Wl,--thinlto-jobs=$(LTO_JOBS)
+lto-link-flags = -flto=thin -Wl,--thinlto-jobs=$(LTO_JOBS)
 endif
 
 ifeq ($(cc-family),gcc)
 ifeq ($(LTO),1)
-lto-plugin := $(shell $(CC) -print-file-name=liblto_plugin.so 2>/dev/null)
-archive-plugin-flags := --plugin $(lto-plugin)
-nm-plugin-flags := --plugin $(lto-plugin)
-ranlib-plugin-flags := --plugin $(lto-plugin)
+lto-plugin = $(or $(TOOLCHAIN_LTO_PLUGIN),$(shell $(CC) -print-file-name=liblto_plugin.so 2>/dev/null))
+archive-plugin-flags = $(TOOLCHAIN_AR_PLUGIN_FLAGS)
+nm-plugin-flags = $(TOOLCHAIN_NM_PLUGIN_FLAGS)
+ranlib-plugin-flags = $(TOOLCHAIN_RANLIB_PLUGIN_FLAGS)
 endif
 endif
 
@@ -288,7 +315,7 @@ endif
 default-asm-ccflags := $(filter-out -flto -flto=%,$(default-ccflags))
 
 build-options-stamp := $(O)/.build-options
-build-options-value := \
+build-options-value = \
 	ARCH=$(ARCH)|CROSS_COMPILE=$(CROSS_COMPILE)| \
 	CC=$(CC)|CC_FAMILY=$(cc-family)|CC_VERSION=$(cc-version)|CC_VERSION_NUM=$(cc-version-num)| \
 	CC_TARGET=$(shell $(CC) -dumpmachine 2>/dev/null)|CXX=$(CXX)|CPP=$(CPP)|AS=$(AS)| \
@@ -296,7 +323,9 @@ build-options-value := \
 	OPTIMIZE=$(OPTIMIZE)|LTO=$(LTO)|LTO_JOBS=$(LTO_JOBS)| \
 	LTO_MODE=$(if $(filter 0,$(LTO)),none,$(if $(filter gcc,$(cc-family)),gcc,thin))| \
 	LTO_PLUGIN=$(lto-plugin)|TOOLCHAIN_ID=$(shell { $(CC) --version 2>/dev/null; $(CXX) --version 2>/dev/null; $(AR) --version 2>/dev/null; $(LD) --version 2>/dev/null; } | sha256sum | cut -c1-64)| \
-	POLICY_ID=$(shell sha256sum $(TOPDIR)/Makefile $(TOPDIR)/scripts/Makefile.compiler $(TOPDIR)/scripts/Makefile.warn | sha256sum | cut -c1-64)| \
+	POLICY_ID=$(shell sha256sum $(TOPDIR)/Makefile \
+		$(TOPDIR)/scripts/Makefile.compiler $(TOPDIR)/scripts/Makefile.warn | \
+		sha256sum | cut -c1-64)| \
 	CFLAGS=$(default-cflags)|CXXFLAGS=$(default-cxxflags)| \
 	CCFLAGS=$(default-ccflags)|INCS=$(default-incs)
 
@@ -319,7 +348,9 @@ $(build-options-stamp): .FORCE $(toolchain-stamp)
 # output lists are collected after the included Makefiles have expanded, with
 # implicit patterns excluded so GNU Make never mixes normal and pattern rules.
 efi-direct-target-files := $(patsubst $(TOPDIR)/utils/efi-fixtures/%.c,\
-	$(O)/utils/efi-fixtures/%.c.o,$(wildcard $(TOPDIR)/utils/efi-fixtures/*.c))
+	$(O)/utils/efi-fixtures/%.c.o,$(filter-out \
+	$(TOPDIR)/utils/efi-fixtures/decompress-host-test.c,\
+	$(wildcard $(TOPDIR)/utils/efi-fixtures/*.c)))
 efi-direct-target-files += $(patsubst $(TOPDIR)/utils/efi-fixtures/%.S,\
 	$(O)/utils/efi-fixtures/%.S.o,$(wildcard $(TOPDIR)/utils/efi-fixtures/*.S))
 efi-direct-target-files += $(O)/utils/efi-fixtures/el2-context.elf
