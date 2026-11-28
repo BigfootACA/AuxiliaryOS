@@ -21,7 +21,7 @@ static int tmpfs_close(file*fo){
 
 static int tmpfs_read_iter(file*fo,struct iov_iter*iter,off_t*pos){
 	size_t off,left,chunk,done=0;
-	int r=0;
+	int r=0,range;
 	page*p;
 	tmpfs_node*n;
 	tmpfs_super*sb=tmpfs_file_super(fo);
@@ -30,8 +30,9 @@ static int tmpfs_read_iter(file*fo,struct iov_iter*iter,off_t*pos){
 	if(unlikely(n->type!=FILE_NORMAL))RET(EISDIR);
 	off_t at=file_io_offset(fo,pos);
 	if(unlikely(at<0))RET(EINVAL);
-	if(unlikely(tmpfs_offset_to_size((uint64_t)at,SIZE_MAX,&off)!=0))
-		RET(EOVERFLOW);
+	range=tmpfs_offset_range_to_size((uint64_t)at,
+		iov_iter_count(iter),SIZE_MAX,&off);
+	if(unlikely(range!=0))RET(range);
 	while(iov_iter_count(iter)){
 		if(signal_pending_fatal(task_current())){r=EINTR;break;}
 		spinlock_lock(&sb->lock);
@@ -62,7 +63,7 @@ static int tmpfs_read_iter(file*fo,struct iov_iter*iter,off_t*pos){
 
 static int tmpfs_write_iter(file*fo,struct iov_iter*iter,off_t*pos){
 	size_t off,left,chunk,done=0;
-	int r=0;
+	int r=0,range;
 	page*p;
 	tmpfs_node*n;
 	tmpfs_super*sb=tmpfs_file_super(fo);
@@ -71,12 +72,13 @@ static int tmpfs_write_iter(file*fo,struct iov_iter*iter,off_t*pos){
 	if(unlikely(n->type!=FILE_NORMAL))RET(EISDIR);
 	off_t at=file_io_offset(fo,pos);
 	if(unlikely(at<0))RET(EINVAL);
-	spinlock_lock(&sb->lock);
-	if(unlikely(tmpfs_offset_to_size((uint64_t)at,SIZE_MAX,&off)!=0)){
-		spinlock_unlock(&sb->lock);
-		RET(EOVERFLOW);
-	}
 	left=iov_iter_count(iter);
+	spinlock_lock(&sb->lock);
+	range=tmpfs_offset_range_to_size((uint64_t)at,left,SIZE_MAX,&off);
+	if(unlikely(range!=0)){
+		spinlock_unlock(&sb->lock);
+		RET(range);
+	}
 	if(unlikely(left>SIZE_MAX-off||left>(uint64_t)INT64_MAX-off)){
 		spinlock_unlock(&sb->lock);
 		RET(EFBIG);

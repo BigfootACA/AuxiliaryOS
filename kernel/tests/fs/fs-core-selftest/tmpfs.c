@@ -9,11 +9,22 @@ void test_tmpfs_wide_offset(void){
 	size_t narrowed=0,wrote=0;
 	unsigned char value=0;
 	uint64_t wide=UINT64_C(0x100000007);
-	check(tmpfs_offset_to_size(UINT32_MAX,UINT32_MAX,&narrowed)==0&&
-		narrowed==UINT32_MAX,
-		"wide-offset guard accepts the largest simulated 32-bit offset");
-	check(tmpfs_offset_to_size(wide,UINT32_MAX,&narrowed)==EOVERFLOW,
+	bool ok=tmpfs_offset_to_size(UINT32_MAX,UINT32_MAX,&narrowed)==0&&
+		narrowed==UINT32_MAX;
+	check(ok,"wide-offset guard accepts the largest simulated 32-bit offset");
+	if(ok)log_info("wide-offset: PASS guard accepts largest 32-bit offset");
+	ok=tmpfs_offset_to_size(wide,UINT32_MAX,&narrowed)==EOVERFLOW;
+	check(ok,
 		"wide-offset guard rejects a simulated 32-bit truncating offset");
+	if(ok)log_info("wide-offset: PASS guard rejects truncating offset");
+	ok=tmpfs_offset_range_to_size(UINT32_MAX-1,1,UINT32_MAX,&narrowed)==0;
+	check(ok,
+		"wide-offset range accepts the final addressable byte");
+	if(ok)log_info("wide-offset: PASS range accepts final addressable byte");
+	ok=tmpfs_offset_range_to_size(UINT32_MAX-1,2,UINT32_MAX,&narrowed)==EFBIG;
+	check(ok,
+		"wide-offset range rejects a simulated 32-bit crossing read");
+	if(ok)log_info("wide-offset: PASS range rejects crossing read");
 	if(sizeof(size_t)>=sizeof(uint64_t))return;
 	if(file_open(NULL,&mount,"/usr/lib",FILE_READ)!=0){
 		check(false,"wide-offset: open a mount point");

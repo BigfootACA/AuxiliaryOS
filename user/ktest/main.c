@@ -4590,6 +4590,16 @@ static void test_wide_offsets(void){
 		check(lseek(fd,7,SEEK_SET)==7&&read(fd,&value,1)==1&&
 			value==low_marker,
 			"a rejected wide write does not wrap to a low offset");
+		check(ftruncate(fd,huge)==0,
+			"32-bit range probe restores the wide file size");
+		check(lseek(fd,((off_t)1<<32)-2,SEEK_SET)==((off_t)1<<32)-2,
+			"32-bit I/O reaches the final two-byte range");
+		errno=0;
+		check(read(fd,&value,4)<0&&errno==EFBIG,
+			"32-bit read rejects a range crossing the address limit");
+		errno=0;
+		check(write(fd,&marker,4)<0&&errno==EFBIG,
+			"32-bit write rejects a range crossing the address limit");
 		errno=0;
 		check(ftruncate(fd,-1)<0&&errno==EINVAL,
 			"32-bit ftruncate rejects a negative length");
