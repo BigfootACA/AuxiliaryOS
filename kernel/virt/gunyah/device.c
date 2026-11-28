@@ -44,8 +44,7 @@ static mutex primary_lock=mutex_initiator("gunyah-primary");
 static bool gh_rm_dt_is_resource_manager(fdt tree,int node){
 	return !fdt_node_check_compatible(tree,node,"gunyah-resource-manager")||
 		!fdt_node_check_compatible(tree,node,"qcom,resource-manager-1-0")||
-		!fdt_node_check_compatible(tree,node,"qcom,resource-manager")||
-		!fdt_node_check_compatible(tree,node,"qcom,gunyah-message-queue");
+		!fdt_node_check_compatible(tree,node,"qcom,resource-manager");
 }
 
 void gh_rm_mailbox_queue_init(gh_rm_mailbox_queue*queue){
@@ -161,7 +160,13 @@ int gh_rm_dt_select(of_node*seed,of_node*selected,int(*validate)(of_node*node,vo
 	while((node=fdt_next_node(tree,node,NULL))>=0){
 		of_node candidate={.fdt=seed->fdt,.node=node};
 		if(!gh_rm_dt_is_resource_manager(tree,node))continue;
-		if(node==seed->node||gh_rm_dt_same_irqs(&candidate,seed))*selected=candidate;
+		if(node==seed->node||gh_rm_dt_same_irqs(&candidate,seed)){
+			uint64_t candidate_tx,candidate_rx;
+			if(gh_rm_dt_caps(&candidate,&candidate_tx,&candidate_rx))return EPROTO;
+			if(selected->fdt&&gh_rm_dt_caps(selected,&tx,&rx)==0&&
+				(tx!=candidate_tx||rx!=candidate_rx))return EPROTO;
+			*selected=candidate;
+		}
 	}
 	if(node<0&&node!=-FDT_ERR_NOTFOUND)return EPROTO;
 	/* Firmware appends its current transport after any input-tree alias. */

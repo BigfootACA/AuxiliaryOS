@@ -762,6 +762,33 @@ static void identification(void){
 		"retain identify results when message queues are unavailable");
 }
 
+static void discovery_codec(void){
+	uint8_t area[128]={0};
+	gh_rm_endpoint endpoint={0};
+	gh_put_le16(area,0);gh_put_le16(area+2,3);gh_put_le32(area+4,40);
+	gh_put_le32(area+8,16);gh_put_le32(area+12,BIT(31));
+	gh_put_le64(area+16,0x100);gh_put_le64(area+24,0x200);
+	gh_put_le32(area+32,64);gh_put_le32(area+36,65);
+	gh_put_le32(area+40,2);gh_put_le32(area+44,240);
+	gh_put_le32(area+48,2);gh_put_le32(area+52,240);
+	check(!gh_rm_parse_info_area(area,sizeof(area),&endpoint)&&
+		endpoint.source_tag==GH_RM_IO_SOURCE_INFO_AREA&&endpoint.tx_cap==0x100&&
+		endpoint.rx_virq==65,"parse a bounded info-area RM endpoint");
+	area[44]=0;
+	check(gh_rm_parse_info_area(area,sizeof(area),&endpoint)==EPROTO,
+		"reject an info-area endpoint with a zero queue depth");
+	uint8_t boot[88]={0};
+	gh_put_le32(boot,UINT32_C(0xc06b0071));gh_put_le32(boot+4,1);
+	gh_put_le32(boot+8,88);gh_put_le32(boot+20,1);
+	gh_put_le64(boot+24,0x100000);gh_put_le64(boot+32,4096);
+	gh_rm_boot_info info={0};
+	check(!gh_rm_parse_boot_info(boot,sizeof(boot),&info)&&info.dtbo_count==1&&
+		info.dtbo[0].size==4096,"parse a bounded QCOM boot-info DTBO list");
+	gh_put_le64(boot+32,0);
+	check(gh_rm_parse_boot_info(boot,sizeof(boot),&info)==EPROTO,
+		"reject a zero-sized boot-info DTBO");
+}
+
 static void abi_policy(void){
 	gh_ident ident={.api=BIT(15)|1,.features={BIT(1)|BIT(2)|BIT(5),0,0},
 		.entry=GH_ENTRY_SMCCC};
@@ -971,6 +998,7 @@ static int rpc_selftest(void){
 	mailbox_transport();
 	identification();
 	abi_policy();
+	discovery_codec();
 	resource_inventory();
 	duplicate_nodes();
 	log_info("Gunyah RM RPC self test done: %u passed, %u failed",passed,failed);

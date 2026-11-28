@@ -79,6 +79,21 @@ typedef enum gh_rm_io_transport{
 	GH_RM_IO_TRANSPORT_MAILBOX_MSGQ,
 }gh_rm_io_transport;
 
+typedef struct gh_rm_endpoint{
+	gh_rm_io_source source_tag;
+	gh_rm_io_transport transport;
+	uint64_t tx_cap,rx_cap;
+	uint32_t tx_virq,rx_virq;
+	uint32_t tx_depth,rx_depth;
+	uint32_t tx_max_size,rx_max_size;
+}gh_rm_endpoint;
+
+typedef struct gh_rm_boot_info{
+	uint32_t version,size;
+	unsigned dtbo_count;
+	struct{uint64_t base,size;}dtbo[4];
+}gh_rm_boot_info;
+
 typedef struct gh_rm_io_status{
 	uint64_t raw;
 	bool valid;
@@ -230,6 +245,10 @@ extern int gh_rm_dt_caps(of_node*node,uint64_t*tx,uint64_t*rx);
 extern bool gh_rm_dt_same_irqs(of_node*node,of_node*bound);
 extern int gh_rm_dt_select(of_node*seed,of_node*selected,int(*validate)(of_node*node,void*data),void*data);
 extern int gh_rm_dt_transport(of_node*node,const gh_hyp*hyp,gh_rm_io_transport*transport);
+extern int gh_rm_parse_info_area(const void*data,size_t size,gh_rm_endpoint*out);
+extern int gh_rm_parse_boot_info(const void*data,size_t size,gh_rm_boot_info*out);
+extern int gh_rm_parse_boot_dtbo(const void*data,size_t size,gh_rm_endpoint*out);
+extern bool gh_rm_endpoint_equal(const gh_rm_endpoint*a,const gh_rm_endpoint*b);
 extern bool gh_rm_dt_vmid_reserved(of_node*node,uint16_t vmid);
 extern int gh_rm_diagnostic(void);
 extern int gh_irq_request(const irq_fwspec*spec,irq_handler handler,void*arg,gh_irq*out);
