@@ -14,6 +14,7 @@
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/tests/ipcbus-wait.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/task/exec.h>
 #include<kernel/task/task.h>
 #include<kernel/task/task-api.h>
 #include<sys/window.h>
