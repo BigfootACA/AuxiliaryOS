@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 set -eu
 
-# Requires a 1 GiB virt guest.
+# Requires a 3 GiB virt guest.
 tree=$1
 fdtput "$tree" / auxiliaryos,reserved-memory-test
 fdtput -p -c "$tree" /reserved-memory
@@ -51,6 +51,10 @@ fdtput -p -c "$tree" /reserved-memory/exact@74000000
 fdtput -t x "$tree" /reserved-memory/exact@74000000 size 0 400000
 fdtput -t x "$tree" /reserved-memory/exact@74000000 alloc-ranges 0 74000000 0 400000
 fdtput "$tree" /reserved-memory/exact@74000000 no-map
+fdtput -p -c "$tree" /reserved-memory/exact@c2000000
+fdtput -t x "$tree" /reserved-memory/exact@c2000000 size 0 400000
+fdtput -t x "$tree" /reserved-memory/exact@c2000000 alloc-ranges 0 c2000000 0 400000
+fdtput "$tree" /reserved-memory/exact@c2000000 no-map
 fdtput -p -c "$tree" /reserved-memory/reusable@70010000
 fdtput -t x "$tree" /reserved-memory/reusable@70010000 reg 0 70010000 0 2000
 fdtput "$tree" /reserved-memory/reusable@70010000 reusable

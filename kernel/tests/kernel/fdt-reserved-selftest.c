@@ -339,6 +339,11 @@ static void boot_reservations(void){
 	check(!mm_fdt_reserved_map(fdt_address,exact,0,&placement)&&placement.base==0x74000000&&
 	      placement.size==0x400000&&placement.flags.bits.nomap,
 	      "explicit early aliases leave the exact no-map window available");
+	exact=fdt_path_offset(fdt_address,"/reserved-memory/exact@c2000000");
+	check(!mm_fdt_reserved_map(fdt_address,exact,0,&placement)&&
+	      placement.base==0xc2000000&&placement.size==0x400000&&
+	      placement.flags.bits.nomap,
+	      "the fixed dynamic window resolves at its allocator placement");
 	check(disjoint_mapped,"establish the second disjoint early direct alias");
 	for(size_t i=0;i<ARRAYLEN(direct_cases);i++){
 		int node=fdt_path_offset(fdt_address,direct_cases[i].path);
