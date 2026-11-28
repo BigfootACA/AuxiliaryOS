@@ -120,11 +120,6 @@
 #define SHELL_MOBILE_DOCK_RADIUS 28U
 #define SHELL_MOBILE_NAV_BUTTON_WIDTH 72U
 #define SHELL_GESTURE_PAGE 48
-#define SHELL_GESTURE_EDGE 24
-#define SHELL_GESTURE_BACK 64
-#define SHELL_GESTURE_HOME 80
-#define SHELL_GESTURE_TASKS 140
-#define SHELL_GESTURE_FLING_MS 250U
 #define SHELL_TASK_MIN_WIDTH shell_prefs_px(96U)
 #define SHELL_TASK_MAX_WIDTH shell_prefs_px(160U)
 #define SHELL_TASK_GAP shell_prefs_px(4U)
@@ -4917,9 +4912,7 @@ static void shell_gesture_event(lv_event_t*event){
 	lv_event_code_t code=lv_event_get_code(event);
 	lv_indev_t*indev;
 	lv_point_t point;
-	int32_t dx,dy,edge,page;
-	bool gestures=shell_main.prefs.nav==SHELL_PREFS_NAV_GESTURES;
-	bool from_edge;
+	int32_t dx,dy,page;
 	if(shell_main.ui_mode!=SHELL_MODE_MOBILE)return;
 	if(shell_is_handheld(&shell_main)&&
 		!desktop_shell_handheld_shell_gestures_allowed(
@@ -4938,7 +4931,6 @@ static void shell_gesture_event(lv_event_t*event){
 	}
 	if(shell_main.shade_open||shell_main.shade_dragging)return;
 	indev=lv_indev_active();
-	edge=(int32_t)shell_prefs_scale(SHELL_GESTURE_EDGE,shell_main.prefs.dpi);
 	if(code==LV_EVENT_PRESSED){
 		if(!indev)return;
 		lv_indev_get_point(indev,&point);
@@ -4955,40 +4947,12 @@ static void shell_gesture_event(lv_event_t*event){
 	lv_indev_get_point(indev,&point);
 	dx=point.x-shell_main.press_x;
 	dy=point.y-shell_main.press_y;
-	from_edge=shell_main.press_x<=edge||shell_main.press_x>=(int32_t)shell_main.width-edge;
-	/* A sideways swipe across the home screen turns its page; gesture navigation keeps the edges for back. */
+	/* A sideways swipe across the home screen turns its page. */
 	page=(int32_t)shell_prefs_scale(SHELL_GESTURE_PAGE,shell_main.prefs.dpi);
-	if(shell_main.mobile_view==SHELL_MOBILE_HOME&&!(gestures&&from_edge)&&
+	if(shell_main.mobile_view==SHELL_MOBILE_HOME&&
 		(dx>page||dx<-page)&&(dx>0?dx:-dx)>(dy>0?dy:-dy)*2){
 		if(dx<0)shell_launcher_next(NULL);
 		else shell_launcher_previous(NULL);
-		return;
-	}
-	if(!gestures)return;
-	if(shell_main.press_x<=edge||
-		shell_main.press_x>=(int32_t)shell_main.width-edge){
-		int32_t need=(int32_t)shell_prefs_scale(SHELL_GESTURE_BACK,shell_main.prefs.dpi);
-		if((dx>need||dx<-need)&&((dx>0?dx:-dx)>(dy>0?dy:-dy))){
-			shell_nav_back(NULL);
-			return;
-		}
-	}
-	if(shell_main.press_y>=(int32_t)(shell_main.height-shell_main.nav_h-edge*2)||
-		shell_main.press_y>=(int32_t)shell_main.height-(int32_t)shell_prefs_scale(
-			SHELL_GESTURE_HOME,shell_main.prefs.dpi
-		)){
-		int32_t home=(int32_t)shell_prefs_scale(SHELL_GESTURE_HOME,shell_main.prefs.dpi);
-		int32_t tasks=(int32_t)shell_prefs_scale(SHELL_GESTURE_TASKS,shell_main.prefs.dpi);
-		/* A flick up goes home, however far; a slower, longer push holds out for the recents. */
-		bool fling=shell_now_ms()-shell_main.press_ms<SHELL_GESTURE_FLING_MS;
-		if(dy<-tasks&&!fling){
-			shell_nav_tasks(NULL);
-			return;
-		}
-		if(dy<-home){
-			shell_nav_home(NULL);
-			return;
-		}
 	}
 }
 

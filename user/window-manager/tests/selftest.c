@@ -2414,7 +2414,7 @@ static void test_kiosk_policy(void){
 	check(wm_kiosk_policy_enter(&policy,0)<0&&errno==EINVAL&&!policy.active,
 		"zero task identifiers cannot enter Kiosk");
 	state.kiosk=(wm_kiosk_policy){.active=true,.window_id=17};
-	check(wm_handle_global_input(&state,&event)==0&&!state.edge_back.active,
+	check(wm_handle_global_input(&state,&event)==0,
 		"Kiosk drops a touch that could begin a system gesture");
 	event=(struct window_event){
 		.type=WINDOW_EVENT_KEYBOARD_KEY,
@@ -3319,16 +3319,16 @@ static void test_replayed_touch_activity(void){
 static void test_window_reference_lifetime(void){
 	static wm_state state={
 		.ime_target=7,.ime_target_birth=10,.ime_last_target=7,.ime_last_birth=10,
-		.ime_visible=true,.edge_back={.window={7,10},.active=true},
+		.ime_visible=true,
 		.fullscreen_refs={{7,10}},.fullscreen_count=1,
 		.transients={{.child={8,20},.parent={7,10},.modal=true}},.transient_count=1,
 	};
 	wm_state_forget_window(&state,(wm_window_ref){7,11});
-	check(state.fullscreen_count==1&&state.transient_count==1&&state.ime_target==7&&
-		state.edge_back.active,"a replacement birth cannot clear the live old reference");
+	check(state.fullscreen_count==1&&state.transient_count==1&&state.ime_target==7,
+		"a replacement birth cannot clear the live old reference");
 	wm_state_forget_window(&state,(wm_window_ref){7,10});
 	check(!state.fullscreen_count&&!state.transient_count&&!state.ime_target&&
-		!state.ime_last_target&&!state.edge_back.active,
+		!state.ime_last_target,
 		"destroy, bus close and owner death cleanup clears every captured window reference");
 }
 
@@ -3350,6 +3350,54 @@ static void test_scene_owner(void){
 	caller.uid--;
 	surface.birth=0;
 	check(!wm_owner_matches(&caller,&surface),"a client without a live surface cannot authorize an action");
+}
+
+static void test_kernel_owned_gesture_route(void){
+	wm_state state;
+	wm_action_mock mock;
+	wm_frame frame={.client_id=11,.visible=true,.alive=true};
+	wm_frame*frames[]={&frame};
+	struct window_event event;
+	wm_test_window_fixture=true;
+	wm_test_window_count=1;
+	wm_test_focused_id=11;
+	wm_test_capabilities[0]=0;
+	wm_test_exclusion_count=0;
+	wm_test_windows[0]=(gui_window_manager_window){
+		.id=11,.desktop_id=0,.width=1080,.height=2400,
+		.flags=WINDOW_STATE_VISIBLE,
+	};
+	wm_mock_state_init(&state,&mock);
+	state.mobile_layout=true;
+	state.output_width=1080;
+	state.output_height=2400;
+	state.prefs.nav=SHELL_PREFS_NAV_GESTURES;
+	state.frames=frames;
+	state.frame_count=1;
+	check(wm_gesture_apply_config(&state)==0&&state.gesture&&state.gesture->active==false,
+		"manager raw-touch regression initializes the production recognizer");
+	event=gesture_event(WINDOW_EVENT_TOUCH_DOWN,1,540,2390,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	event.flags=WINDOW_EVENT_GLOBAL;
+	event.window_id=11;
+	check(wm_handle_global_input(&state,&event)==0&&!state.navigation_action&&
+		!state.gesture->active,
+		"manager raw touch does not start a second system gesture route");
+	event=gesture_event(WINDOW_EVENT_TOUCH_MOTION,2,540,2250,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	event.flags=WINDOW_EVENT_GLOBAL;
+	event.window_id=11;
+	check(wm_handle_global_input(&state,&event)==0&&!state.navigation_action&&
+		!state.gesture->active,
+		"manager raw motion cannot navigate after the kernel gate owns the stream");
+	event=gesture_event(WINDOW_EVENT_TOUCH_UP,3,540,2250,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	event.flags=WINDOW_EVENT_GLOBAL;
+	event.window_id=11;
+	check(wm_handle_global_input(&state,&event)==0&&
+		state.navigation_action==WM_NAV_ACTION_NONE&&!state.gesture->active,
+		"manager raw touch release leaves the recognizer idle");
+	wm_test_window_fixture=false;
 }
 
 int main(int argc,char**argv){
@@ -3407,6 +3455,7 @@ int main(int argc,char**argv){
 	test_handheld_pause_intents();
 	test_handheld_pause_production_recovery();
 	test_replayed_touch_is_not_activity();
+	test_kernel_owned_gesture_route();
 	test_window_reference_lifetime();
 	test_resize_preview_deferred_present();
 	test_resize_preview_present_path();

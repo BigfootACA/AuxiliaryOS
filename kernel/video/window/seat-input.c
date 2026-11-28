@@ -483,7 +483,8 @@ static void window_seat_source_init(
 	if(!source->source_generation)
 		source->source_generation=++seat->next_source_generation;
 	source->direct=(device->properties&INPUT_PROP_DIRECT)||device->kind==INPUT_DEVICE_TOUCHSCREEN;
-	source->trusted_direct=source->direct&&device->kind==INPUT_DEVICE_TOUCHSCREEN;
+	source->trusted_direct=(device->properties&INPUT_PROP_DIRECT)&&
+		device->kind==INPUT_DEVICE_TOUCHSCREEN;
 	source->multitouch=source->direct&&
 		input_test_capability(device,EV_ABS,ABS_MT_SLOT)&&
 		input_test_capability(device,EV_ABS,ABS_MT_POSITION_X)&&

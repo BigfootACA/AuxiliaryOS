@@ -171,55 +171,6 @@ static int wm_border_drag_update(
 	);
 }
 
-/*
- * Gesture navigation over an application: a swipe in from a side edge is
- * Back, as it is on the shell's own screens, which see their touches
- * themselves. The application sees the touch until the swipe is long enough
- * to be Back; then its touch is cancelled, so what the finger came down on
- * is not also clicked, and it gets Back instead.
- */
-static void wm_edge_back_start(wm_state*state,const struct window_event*event){
-	gui_window_manager_window window;
-	int64_t x=event->input.global_x,edge=(int64_t)WM_GESTURE_EDGE;
-	state->edge_back.active=false;
-	if(!state->mobile_layout||state->prefs.nav!=SHELL_PREFS_NAV_GESTURES)return;
-	if(x>edge&&x<(int64_t)state->output_width-edge)return;
-	if(!event->window_id||event->window_id==WINDOW_UAPI_ID_AUTO)return;
-	if(gui_window_client_manager_window(&state->manager,WINDOW_QUERY_BY_ID,0,event->window_id,0,&window)<0)return;
-	if((window.flags&WINDOW_STATE_MANAGER)||wm_is_shell_chrome(&window))return;
-	state->edge_back=(wm_edge_back){
-		.window=(wm_window_ref){window.id,window.birth},
-		.slot=event->input.slot,
-		.x=x,
-		.y=event->input.global_y,
-		.from_left=x<=edge,
-		.active=true,
-	};
-}
-
-static void wm_edge_back_track(wm_state*state,const struct window_event*event){
-	int64_t dx=event->input.global_x-state->edge_back.x,dy=event->input.global_y-state->edge_back.y;
-	int64_t in=state->edge_back.from_left?dx:-dx;
-	wm_window_ref target=state->edge_back.window;
-	uint32_t id=target.id;
-	if(!state->edge_back.active||state->edge_back.slot!=event->input.slot)return;
-	if(event->type!=WINDOW_EVENT_TOUCH_MOTION&&event->type!=WINDOW_EVENT_TOUCH_UP){
-		state->edge_back.active=false;
-		return;
-	}
-	if(in<(int64_t)WM_GESTURE_BACK||in<=(dy<0?-dy:dy)){
-		if(event->type==WINDOW_EVENT_TOUCH_UP)state->edge_back.active=false;
-		return;
-	}
-	state->edge_back.active=false;
-	state->manager.manager_target_id=target.id;
-	state->manager.manager_target_birth=target.birth;
-	if(gui_window_client_manager_cancel_touches(&state->manager,id,++state->cookie)<0||wm_tap_key(state,target,KEY_BACK)<0)
-		aux_log(AUX_LOG_WARN,"window-manager","back to window %u: %s",id,strerror(errno));
-	state->manager.manager_target_id=0;
-	state->manager.manager_target_birth=0;
-}
-
 int wm_handle_global_input(wm_state*state,const struct window_event*event){
 	if(!state||!event){errno=EINVAL;return -1;}
 	if(event->flags&WINDOW_EVENT_GESTURE_REPLAY)return 0;
@@ -265,24 +216,15 @@ int wm_handle_global_input(wm_state*state,const struct window_event*event){
 		wm_edge_back_start(state,event);
 		return wm_border_drag_start(state,event);
 	case WINDOW_EVENT_TOUCH_MOTION:
-		if(state->mobile_layout&&state->prefs.nav==SHELL_PREFS_NAV_GESTURES)
-			return wm_handle_gesture(state,event);
-		wm_edge_back_track(state,event);
 		if(state->border_drag.active&&
 			state->border_drag.slot!=event->input.slot)return 0;
 		return wm_border_drag_update(state,event);
 	case WINDOW_EVENT_TOUCH_UP:
-		if(state->mobile_layout&&state->prefs.nav==SHELL_PREFS_NAV_GESTURES)
-			return wm_handle_gesture(state,event);
-		wm_edge_back_track(state,event);
 		if(wm_border_resize_update(
 			state,event->input.slot,event->input.global_x,event->input.global_y
 		)<0)return -1;
 		return wm_border_resize_end(state,event->input.slot);
 	case WINDOW_EVENT_TOUCH_CANCEL:
-		if(state->mobile_layout&&state->prefs.nav==SHELL_PREFS_NAV_GESTURES)
-			return wm_handle_gesture(state,event);
-		wm_edge_back_track(state,event);
 		wm_border_resize_cancel(state,event->input.slot);
 		return 0;
 	default:return 0;

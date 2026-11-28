@@ -46,9 +46,6 @@ enum wm_frame_request{
 /* Desktops the manager will consider for a switching shortcut. */
 /* How close to the bottom edge counts as asking for the launcher. */
 #define WM_BOTTOM_EDGE_REVEAL 2
-/* Gesture navigation: how near a side a Back swipe starts, and how far in it goes; as the shell's. */
-#define WM_GESTURE_EDGE shell_prefs_px(24U)
-#define WM_GESTURE_BACK shell_prefs_px(64U)
 #define WM_DESKTOP_LIST_MAX 16U
 #define WM_FULLSCREEN_MAX 8U
 #define WM_TRANSIENT_MAX 64U
@@ -214,16 +211,6 @@ struct wm_border_drag{
 	bool active;
 };
 
-/* A finger that came down on a side edge of an application, which may be swiping in for Back. */
-typedef struct wm_edge_back{
-	wm_window_ref window;
-	uint32_t slot;
-	int64_t x;
-	int64_t y;
-	bool from_left;
-	bool active;
-}wm_edge_back;
-
 struct wm_frame{
 	int32_t owner_pid;
 	uint32_t client_id;
@@ -372,7 +359,6 @@ struct wm_state{
 	uint32_t lock_id,lock_return_id;
 	uint32_t modal_id,modal_return_id;
 	wm_border_drag border_drag;
-	wm_edge_back edge_back;
 	wm_gesture_state*gesture;
 	aux_lv_window*resize_preview_window;
 	uint32_t resize_preview_id;

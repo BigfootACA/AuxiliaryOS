@@ -201,7 +201,6 @@ void wm_gesture_abort(wm_state*state){
 		extra->back_id=0;
 	}
 	state->gesture_touches_cancelled=false;
-	state->edge_back.active=false;
 	if(extra){
 		extra->back_waiting=false;
 		extra->back_wait_gesture=0;
