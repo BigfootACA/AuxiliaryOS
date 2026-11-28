@@ -26,6 +26,7 @@ obj-y :=
 obj-y += ipcbus.c.o
 obj-y += qcom-hbtp.c.o
 obj-$(CONFIG_INPUT_QCOM_HAPTICS) += qcom-spmi-haptics.c.o
+obj-$(CONFIG_INPUT_QCOM_HAPTICS) += qcom-hv-haptics.c.o
 target-kernel-drivers-interaction-input += $(addprefix $(O)/kernel/drivers/interaction/input/,$(obj-y))
 $(O)/kernel/drivers/interaction/input/builtin.a: $(target-kernel-drivers-interaction-input)
 target-kernel-drivers-interaction += $(O)/kernel/drivers/interaction/input/builtin.a
