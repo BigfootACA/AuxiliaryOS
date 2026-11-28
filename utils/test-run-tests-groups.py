@@ -69,11 +69,14 @@ def process_fds(pid):
 
 def definitions():
     groups = '\n'.join(re.findall(r'^VALID_GROUPS=.*$', SOURCE, re.M))
+    known = re.search(r'^KNOWN_CASE_NAMES=.*?^bootmgrd-writer\'',
+                      SOURCE, re.M | re.S)[0]
     names = ('case_group', 'case_groups', 'case_is_registered',
-             'validate_group_registry', 'register_case', 'group_selected',
-             'group_matches_case', 'group_runs_case', 'expected_log',
-             'record_case_log')
-    return groups + '\n' + '\n'.join(
+             'validate_group_registry', 'select_groups', 'register_case',
+             'group_selected', 'group_matches_case', 'group_runs_case',
+             'expected_log',
+             'record_case_log', 'record_group_case', 'record_group_check')
+    return groups + '\n' + known + '\n' + '\n'.join(
         re.search(r'^' + name + r'\(\)\{\n.*?^\}', SOURCE, re.M | re.S)[0]
         for name in names)
 
@@ -104,6 +107,18 @@ class Groups(unittest.TestCase):
                                f'group_runs_case {case} && '
                                '! group_runs_case kconf')
 
+    def test_all_smp1_does_not_select_bare(self):
+        self.run_shell('RUN_GROUP_LIST=(all-smp1); '
+                       'group_runs_case all-kernel-smp1 && '
+                       'group_runs_case all-smp1 && '
+                       '! group_runs_case bare-smp1 && '
+                       '! group_runs_case bare-smp4')
+
+    def test_irq_selection_pulls_both_smp_producers(self):
+        self.run_shell('RUN_GROUP_LIST=(irq); ! group_runs_case all-kernel-smp1 && '
+                       'group_runs_case all-smp1 && group_runs_case all-smp4 && '
+                       'group_runs_case irq')
+
     def test_all(self):
         self.run_shell('RUN_GROUP_LIST=(all); group_runs_case kconf && '
                        'group_runs_case all-smp1 && group_runs_case memtestdbg && '
@@ -130,6 +145,13 @@ class Groups(unittest.TestCase):
                        'group_runs_case gesture2 && '
                        'RUN_GROUP_LIST=(all-kernel) && ! group_runs_case gesture2')
 
+    def test_of_api_and_bluetooth_aliases(self):
+        self.run_shell('RUN_GROUP_LIST=(of-api); group_runs_case of-api-smp1 && '
+                       '! group_runs_case kconf')
+        self.run_shell('RUN_GROUP_LIST=(bluetooth); '
+                       'group_runs_case bluetooth-backend && '
+                       '! group_runs_case kconf')
+
     def test_registration_and_logs(self):
         self.run_shell('RUN_GROUP_LIST=(all); CASE_REGISTRY=(); '
                        'register_case all-smp1; register_case memtestdbg; '
@@ -147,15 +169,29 @@ class Groups(unittest.TestCase):
         self.run_shell('RUN_GROUP_LIST=(all); register_case "invalid/name"', ok=False)
 
     def test_unknown_group_rejected(self):
-        validation = re.search(r'^RUN_GROUP_LIST=\(\)\n.*?^IFS=\$OLDIFS$',
-                               SOURCE, re.M | re.S)[0]
-        self.run_shell('RUN_TEST_GROUPS=unknown-group\n' + validation, ok=False)
+        self.run_shell('RUN_TEST_GROUPS=unknown-group; select_groups', ok=False)
+
+    def test_case_name_selection_is_exact(self):
+        self.run_shell('RUN_TEST_GROUPS=boot-config; select_groups; '
+                       '[ "${RUN_GROUP_LIST[0]}" = boot-config ]')
+        self.run_shell('RUN_TEST_GROUPS=boot-confg; select_groups', ok=False)
 
     def test_empty_selection_rejected(self):
-        self.run_shell('RUN_GROUP_LIST=(); '
-                       'if [ "${#RUN_GROUP_LIST[@]}" = 0 ];then '
-                       'echo "requested test selection is empty" >&2; exit 2; fi',
-                       ok=False)
+        self.run_shell('RUN_TEST_GROUPS=; select_groups', ok=False)
+
+    def test_per_group_zero_selection_is_not_masked(self):
+        self.run_shell('RUN_TEST_GROUPS=boot,of-api; select_groups; '
+                       'GROUP_CASES=(boot:boot-config); '
+                       'found=0; for pair in "${GROUP_CASES[@]}";do '
+                       '[ "${pair%%:*}" = boot ] && found=1; done; '
+                       '[ "$found" = 1 ]; found=0; '
+                       'for pair in "${GROUP_CASES[@]}";do '
+                       '[ "${pair%%:*}" = of-api ] && found=1; done; '
+                       '[ "$found" = 0 ]')
+
+    def test_host_group_is_recorded(self):
+        self.run_shell('GROUP_CASES=(); record_group_check early-userspace; '
+                       '[ "${GROUP_CASES[0]}" = early-userspace:host-check ]')
 
     def test_missing_case_log_rejected(self):
         self.run_shell('CASE_LOGS=(case:/missing/log); '
@@ -181,6 +217,10 @@ class Runner(unittest.TestCase):
         ownership = self.runner.parent / 'check-esysmgr-network-ownership.sh'
         ownership.write_text('#!/bin/sh\nexit 0\n')
         ownership.chmod(0o755)
+        for name in ('ext-test-image.sh', 'rofs-test-image.sh'):
+            image = self.runner.parent / name
+            image.write_text('#!/bin/sh\nif [ "$1" = create ]; then : >"$2"; fi\nexit 0\n')
+            image.chmod(0o755)
         self.output = self.directory / 'output'
         self.output.mkdir()
         for name in ('kernel.kern', 'initramfs.cpio', 'test-initramfs.cpio',
@@ -190,6 +230,7 @@ class Runner(unittest.TestCase):
             target = self.output / name
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text('fixture\n')
+        (self.output / 'driver-initramfs.cpio').write_text('fixture\n')
         binary = self.directory / 'bin'
         binary.mkdir()
         for name in ('aarch64-linux-gnu-gcc', 'cpio', 'dtc', 'readelf'):
@@ -242,8 +283,18 @@ for arg in args:
 with open(os.environ['FAKE_BOOTS'], 'a') as log:
     log.write(json.dumps(args) + '\n')
 cpus = int(args[args.index('-smp') + 1])
-cmdline = args[args.index('-append') + 1]
 output = Path(args[args.index('-serial') + 1].removeprefix('file:'))
+if '-append' not in args:
+    text = (f'Command line: usb_gadget_functions=adb\n'
+            'Booting kernel via UEFI Loader\n'
+            'loaded test-initramfs.cpio\n'
+            'UEFI runtime services: 0x1\n')
+    if cpus == 4:
+        text += 'secondary handoff isolated=1 published=1 online=4\n'
+    text += 'kernel-only tests finished, powering off\nPowering off\n'
+    output.write_text(text)
+    sys.exit(0)
+cmdline = args[args.index('-append') + 1]
 text = f'Command line: {cmdline}\nstarted {cpus-1}/{cpus-1} secondary cpus\n'
 if 'driver_selftest=dvfs' in cmdline:
     text += 'DVFS self test done: 1 passed, 0 failed\n'
@@ -303,7 +354,11 @@ if os.environ.get('FAKE_OMIT_LOG'):
         self.env = dict(os.environ, PATH=f'{binary}:{os.environ["PATH"]}', RUN_TEST_GROUPS='',
                         O=str(self.output), ARCH='arm64', QEMU=str(qemu),
                         QEMU_ACCEL='tcg', QEMU_CPU='cortex-a710',
-                        PREBUILT_TEST_IMAGES='1', FAKE_BOOTS=str(self.boots))
+                        PREBUILT_TEST_IMAGES='1', FAKE_BOOTS=str(self.boots),
+                        UEFI_CODE=str(self.directory / 'AAVMF_CODE.fd'),
+                        UEFI_VARS=str(self.directory / 'AAVMF_VARS.fd'))
+        (self.directory / 'AAVMF_CODE.fd').write_text('firmware\n')
+        (self.directory / 'AAVMF_VARS.fd').write_text('vars\n')
 
     def run_runner(self, group, missing=False, zero_passed=False, omit_log=False):
         env = dict(self.env)
@@ -376,6 +431,28 @@ if os.environ.get('FAKE_OMIT_LOG'):
         result = self.run_runner('bare-smp4')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(len(list(self.output.glob('kernel-tests.*/bare-smp4.log'))), 1)
+        self.assertFalse(list(self.output.glob('kernel-tests.*/bare-smp1.log')))
+
+    def test_real_runner_uefi_alias_runs_both_boots(self):
+        result = self.run_runner('uefi')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        logs = list(self.output.glob('kernel-tests.*'))
+        self.assertEqual(len(logs), 1)
+        self.assertTrue((logs[0] / 'uefi.log').is_file())
+        self.assertTrue((logs[0] / 'uefi-smp4.log').is_file())
+
+    def test_real_runner_uefi_case_name_selects_one_boot(self):
+        result = self.run_runner('uefi-smp4')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        logs = list(self.output.glob('kernel-tests.*'))
+        self.assertEqual(len(logs), 1)
+        self.assertFalse((logs[0] / 'uefi.log').exists())
+        self.assertTrue((logs[0] / 'uefi-smp4.log').is_file())
+
+    def test_real_runner_reports_zero_group_alongside_working_group(self):
+        result = self.run_runner('boot,of-api')
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("requested group 'of-api' selected no cases", result.stdout)
 
     def test_real_runner_rejects_empty_selection(self):
         result = self.run_runner(None)

@@ -189,8 +189,12 @@ case_group(){
 	local name="$1"
 	case "$name" in
 		all-smp1|all-kernel-smp1|bootmem|initrd|bare|user|socket|init|drivers|fat|ext) echo all-smp1;;
-		exec|fd|signal|pipe|mmap|mm|logger) echo all-smp1;;
-		all-smp4|sched|serial) echo all-smp4;;
+		exec|fd|signal|pipe|mmap|mm|logger|plain|debug) echo all-smp1;;
+		irq|irq-smp1|irq-smp4) echo irq;;
+		all-smp4|sched|serial|verbose) echo all-smp4;;
+		bare-smp1|bare-smp4) echo bare;;
+		of-api|of-api-*) echo of-api;;
+		bluetooth|bluetooth-backend) echo bluetooth;;
 		memtest|memtestdbg) echo memtest;;
 		multiuser-catalog) echo multiuser;;
 		dmabuf-smp*) echo dmabuf;;
@@ -202,10 +206,23 @@ case_group(){
 
 case_groups(){
 	local name="$1" group
-	group=$(case_group "$name")
-	for group in $group;do
-		printf '%s\n' "$group"
-	done
+	local smp1_groups='all-smp1 bootmem initrd user socket init drivers fat ext exec fd signal pipe mmap mm logger plain debug irq'
+	local smp4_groups='all-smp4 sched serial verbose irq'
+	case "$name" in
+		all-kernel-smp1)
+			printf '%s\n' all-kernel all-smp1;;
+		all-smp1)printf '%s\n' $smp1_groups;;
+		all-smp4)printf '%s\n' $smp4_groups;;
+		irq)printf '%s\n' all-smp1 all-smp4;;
+		irq-smp1)printf '%s\n' irq all-smp1;;
+		irq-smp4)printf '%s\n' irq all-smp4;;
+		bare-smp1|bare-smp4)printf '%s\n' bare;;
+		of-api-*)printf '%s\n' of-api;;
+		bluetooth-backend)printf '%s\n' bluetooth;;
+		*)
+			group=$(case_group "$name")
+			printf '%s\n' "$group";;
+	esac
 	case "$name" in
 		all-kernel-smp1)printf '%s\n' all-kernel;;
 		multiuser-catalog)printf '%s\n' multiuser;;
@@ -261,6 +278,25 @@ VALID_GROUPS="$VALID_GROUPS splitwin"
 VALID_GROUPS="$VALID_GROUPS task-misc"
 VALID_GROUPS="$VALID_GROUPS qcom-qmp-ufs"
 
+case_is_registered(){
+	local name="$1" group known
+	for known in $KNOWN_CASE_NAMES;do
+		[ "$known" = "$name" ]&&return 0
+	done
+	case "$name" in
+		nomap-smp\$cpus|arm64-register-smp\$cpus|riscv-task-irq-smp\$cpus|smccc-smp\$cpus|irq-action-race-smp\$cpus|dvfs-smp\$cpus)
+			return 0;;
+		of-api-*smp\$cpus)return 0;;
+	esac
+	for group in $VALID_GROUPS;do
+		[ "$group" = "$name" ]&&return 0
+		case "$name" in
+			"$group"-*)return 0;;
+		esac
+	done
+	return 1
+}
+
 validate_group_registry(){
 	local name base
 	while IFS= read -r name;do
@@ -302,30 +338,45 @@ validate_group_registry(){
 
 validate_group_registry
 
-RUN_GROUP_LIST=()
-GROUP_SELECTIONS=()
-if [ -n "${RUN_TEST_GROUPS+x}" ]&&[ -z "$RUN_TEST_GROUPS" ];then
-	echo "requested test selection is empty" >&2
-	exit 2
-fi
-OLDIFS=$IFS
-IFS=', '
-for RUN_GROUP in ${RUN_TEST_GROUPS:-all};do
-	[ -n "$RUN_GROUP" ]||{
+select_groups(){
+	local oldifs run_group
+	RUN_GROUP_LIST=()
+	GROUP_SELECTIONS=()
+	if [ -n "${RUN_TEST_GROUPS+x}" ]&&[ -z "$RUN_TEST_GROUPS" ];then
 		echo "requested test selection is empty" >&2
-		exit 2
-	}
-	IFS=$OLDIFS
-	case " $VALID_GROUPS " in
-		*" $RUN_GROUP "*) RUN_GROUP_LIST+=("$RUN_GROUP");GROUP_SELECTIONS+=("$RUN_GROUP");;
-		*) echo "unknown test group: $RUN_GROUP; valid groups: $VALID_GROUPS" >&2; exit 2;;
-	esac
-done
-IFS=$OLDIFS
-if [ "${#RUN_GROUP_LIST[@]}" = 0 ];then
-	echo "requested test selection is empty" >&2
-	exit 2
-fi
+		return 2
+	fi
+	oldifs=$IFS
+	IFS=', '
+	for run_group in ${RUN_TEST_GROUPS:-all};do
+		[ -n "$run_group" ]||{
+			echo "requested test selection is empty" >&2
+			IFS=$oldifs
+			return 2
+		}
+		IFS=$oldifs
+		if case " $VALID_GROUPS " in
+			*" $run_group "*)true;;
+			*)case_is_registered "$run_group";;
+		 esac
+		then
+			RUN_GROUP_LIST+=("$run_group")
+			GROUP_SELECTIONS+=("$run_group")
+		else
+			echo "unknown test group: $run_group; valid groups: $VALID_GROUPS" >&2
+			IFS=$oldifs
+			return 2
+		fi
+		IFS=', '
+	done
+	IFS=$oldifs
+	if [ "${#RUN_GROUP_LIST[@]}" = 0 ];then
+		echo "requested test selection is empty" >&2
+		return 2
+	fi
+}
+
+select_groups||exit $?
 
 TESTS=0
 FAILURES=0
@@ -362,7 +413,7 @@ register_case(){
 	case "$name" in
 			''|*[!A-Za-z0-9._-]*) echo "invalid test case name: $name" >&2; exit 2;;
 	esac
-	case_is_registered "$name"||case_is_registered "$(case_group "$name")"||{
+	case_is_registered "$name"||{
 		echo "test case '$name' has no entry in VALID_GROUPS" >&2
 		exit 2
 	}
@@ -478,11 +529,18 @@ record_case_log(){
 }
 
 record_group_case(){
-	local name="$1"
-	case "$name" in
-		boot-config)GROUP_CASES+=("$name:boot");;
-		bare-smp1|bare-smp4)GROUP_CASES+=("$name:bare");;
-	esac
+	local name="$1" group
+	for group in $(case_groups "$name");do
+		GROUP_CASES+=("$group:$name")
+	done
+	GROUP_CASES+=("$name:$name")
+	GROUP_CASES+=("all:$name")
+}
+
+record_group_check(){
+	local group="$1"
+	GROUP_CASES+=("$group:host-check")
+	GROUP_CASES+=("all:$group")
 }
 
 # Every boot may select only the adb gadget function. Drop older
