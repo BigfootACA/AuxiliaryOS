@@ -9,3 +9,4 @@ service:
   actions:
     start:
       execute: [/bin/role-probe, --pending-admin-drop, /proc/self/status, /run/role-pending-admin-drop]
+      user: root

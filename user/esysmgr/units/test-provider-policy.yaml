@@ -11,3 +11,4 @@ service:
   actions:
     start:
       execute: [/kifs/bin/test-provider, policy, ff-provider-policy]
+      user: root

@@ -11,3 +11,4 @@ service:
   actions:
     start:
       execute: [/kifs/bin/test-provider, topology, ff-provider-topology]
+      user: root

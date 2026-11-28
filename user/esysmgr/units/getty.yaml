@@ -17,3 +17,4 @@ service:
   actions:
     start:
       command: /usr/bin/getty 115200 console linux
+      user: root

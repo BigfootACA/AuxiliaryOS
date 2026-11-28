@@ -10,3 +10,4 @@ service:
   actions:
     start:
       command: /bin/role-probe /proc/self/status /run/role-probe
+      user: root

@@ -13,3 +13,4 @@ service:
   actions:
     start:
       execute: [/kifs/bin/test-provider, display, ff-provider-display]
+      user: root

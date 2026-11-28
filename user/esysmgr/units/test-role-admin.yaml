@@ -9,3 +9,4 @@ service:
   actions:
     start:
       execute: [/bin/role-probe, --admin, /proc/self/status, /run/role-admin]
+      user: root

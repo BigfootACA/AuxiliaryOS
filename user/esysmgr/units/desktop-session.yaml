@@ -31,3 +31,4 @@ service:
   actions:
     start:
       command: /bin/desktopd desktop-session --bootmenu
+      user: root

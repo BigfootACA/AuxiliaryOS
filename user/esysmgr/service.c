@@ -470,6 +470,8 @@ static int service_parse(unit*u,const cfg*c,char*error,size_t len){
 		uid_t uid=0,r;
 		bool root;
 		if(!a)continue;
+		if(s->role_service&&!a->user)
+			FAIL("%s: %s action must declare user",u->name,stage_names[st]);
 		if(a->user&&(r=lookup_user(a->user,&uid,NULL,NULL)))FAIL("%s: %s",u->name,strerror(r));
 		root=!a->user||!uid;
 		if(!root&&s->has_no_new_privs&&!s->no_new_privs)

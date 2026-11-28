@@ -18,3 +18,4 @@ service:
   actions:
     start:
       command: /bin/nettools bluetoothd
+      user: root

@@ -8,3 +8,4 @@ service:
   actions:
     start:
       execute: [/bin/role-probe, --userns, /proc/self/status, /run/role-userns]
+      user: root

@@ -8,3 +8,4 @@ service:
   actions:
     start:
       execute: [/bin/ktests, --role-probe, direct]
+      user: root

@@ -25,3 +25,4 @@ service:
   actions:
     start:
       command: /bin/desktopd app-registry
+      user: root

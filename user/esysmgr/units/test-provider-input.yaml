@@ -13,3 +13,4 @@ service:
   actions:
     start:
       execute: [/kifs/bin/test-provider, input, ff-provider-input]
+      user: root

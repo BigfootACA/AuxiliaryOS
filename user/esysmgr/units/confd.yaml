@@ -18,5 +18,7 @@ service:
   actions:
     start:
       command: /bin/confd
+      user: root
     start-post:
       execute: [/bin/busctl, call, /system/config, Load, '{"path":"/kifs/etc/confd","defaults":true}']
+      user: root

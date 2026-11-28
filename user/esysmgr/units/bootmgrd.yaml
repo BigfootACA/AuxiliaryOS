@@ -19,3 +19,4 @@ service:
   actions:
     start:
       command: /bin/bootd bootd
+      user: root
