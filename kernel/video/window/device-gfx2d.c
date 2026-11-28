@@ -33,6 +33,17 @@ static gfx_bo*window_gfx_bo_find(window_client*client,uint32_t id){
 	return NULL;
 }
 
+gfx2d_queue*window_gfx2d_queue_ref(window_client*client){
+	gfx2d_queue*queue=NULL;
+	uintn_t flags;
+	if(!client||client->closing||client->closed)return NULL;
+	flags=spinlock_lock_irqsave(&client->device->clients_lock);
+	if(!client->closing&&!client->closed&&client->gfx_queue)
+		queue=gfx2d_queue_get(client->gfx_queue);
+	spinlock_unlock_irqrestore(&client->device->clients_lock,flags);
+	return queue;
+}
+
 int window_gfx2d_bo_ref(window_client*client,uint32_t id,gfx_bo**result){
 	if(client->closing||client->closed)return ENODEV;
 	gfx_bo*bo=window_gfx_bo_find(client,id);
@@ -110,7 +121,7 @@ int window_method_bo_release(window_request*request){
 
 static int window_gfx2d_commands(window_request*request,bool check_only){
 	window_client*client=request->client,*owner=NULL;
-	gfx2d_queue*acquire=NULL,*queue;
+	gfx2d_queue*acquire=NULL,*queue=NULL;
 	gfx2d_op*ops;
 	const void*blob;
 	shmem_kmapping*mapping=NULL;
@@ -133,7 +144,7 @@ static int window_gfx2d_commands(window_request*request,bool check_only){
 	if(id){
 		owner=window_client_find(request->device,id,client->bus);
 		if(!owner)return ENOENT;
-		acquire=__atomic_load_n(&owner->gfx_queue,__ATOMIC_ACQUIRE);
+		acquire=window_gfx2d_queue_ref(owner);
 		if(!acquire){window_client_put(owner);return EINVAL;}
 	}
 	r=window_arg_blob(request,"ops",&blob,&length);
@@ -168,10 +179,21 @@ static int window_gfx2d_commands(window_request*request,bool check_only){
 	}
 	if(start)resolved=timer_read_tick();
 	if(check_only){r=gfx2d_check_batch(ops,count);goto free_ops;}
-	queue=__atomic_load_n(&client->gfx_queue,__ATOMIC_ACQUIRE);
+	queue=window_gfx2d_queue_ref(client);
 	if(!queue){
 		if(!(queue=gfx2d_queue_create())){r=ENOMEM;goto free_ops;}
-		__atomic_store_n(&client->gfx_queue,queue,__ATOMIC_RELEASE);
+		/* The owner reference is published while control_lock is held. */
+		uintn_t flags=spinlock_lock_irqsave(&client->device->clients_lock);
+		if(client->closing||client->closed){
+			spinlock_unlock_irqrestore(&client->device->clients_lock,flags);
+			gfx2d_queue_destroy(queue);
+			queue=NULL;
+			r=ENODEV;
+			goto free_ops;
+		}
+		client->gfx_queue=queue;
+		gfx2d_queue_get(queue);
+		spinlock_unlock_irqrestore(&client->device->clients_lock,flags);
 	}
 	r=gfx2d_submit(queue,ops,count,acquire,(uint64_t)seq,&release);
 	if(start)log_info("gfx2d IPC ops=%zu copy_us=%"FMT_U64" lookup_us=%"FMT_U64" queue_us=%"FMT_U64,
@@ -183,6 +205,8 @@ free_ops:
 	free(ops);
 out:
 	window_arg_shm_release(mapping);
+	if(queue)gfx2d_queue_put(queue);
+	if(acquire)gfx2d_queue_put(acquire);
 	if(owner)window_client_put(owner);
 	return r;
 }
@@ -207,10 +231,11 @@ int window_method_gfx2d_wait(window_request*request){
 	int64_t seq,timeout;
 	uint64_t hardware,software;
 	int r;
-	gfx2d_queue*q=__atomic_load_n(&request->client->gfx_queue,__ATOMIC_ACQUIRE);
+	gfx2d_queue*q;
 	CHKRET(window_arg_require(window_arg_int(request,"seq",&seq)));
 	CHKRET(window_arg_require(window_arg_int(request,"timeout",&timeout)));
 	if(timeout< -1||timeout>INT32_MAX)return EINVAL;
+	q=window_gfx2d_queue_ref(request->client);
 	if(!q)return EINVAL;
 	r=gfx2d_wait(q,(uint64_t)seq,(int)timeout);
 	if(!r){
@@ -218,12 +243,17 @@ int window_method_gfx2d_wait(window_request*request){
 		window_reply_uint(request,"hardware",hardware);
 		window_reply_uint(request,"software",software);
 	}
+	gfx2d_queue_put(q);
 	return r;
 }
 
 void window_gfx2d_close(window_client*client){
-	gfx2d_queue_destroy(client->gfx_queue);
+	gfx2d_queue*queue;
+	uintn_t flags=spinlock_lock_irqsave(&client->device->clients_lock);
+	queue=client->gfx_queue;
 	client->gfx_queue=NULL;
+	spinlock_unlock_irqrestore(&client->device->clients_lock,flags);
+	gfx2d_queue_destroy(queue);
 	if(!client->gfx)return;
 	while(client->gfx->bos){
 		window_gfx_bo*b=client->gfx->bos;

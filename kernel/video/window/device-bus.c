@@ -272,7 +272,8 @@ static const window_method window_methods[]={
 	{"Submit",window_method_gfx2d_submit,0},
 	{"Check",window_method_gfx2d_check,0},
 	{"Gfx2dInfo",window_method_gfx2d_info,WINDOW_METHOD_NO_CLIENT|WINDOW_METHOD_NO_LOCK},
-	{"Wait",window_method_gfx2d_wait,0},
+	/* Wait pins the producer, then sleeps without serialising new submits. */
+	{"Wait",window_method_gfx2d_wait,WINDOW_METHOD_NO_LOCK},
 	{"BootLogo",window_method_boot_logo,
 		WINDOW_METHOD_NO_CLIENT|WINDOW_METHOD_NO_LOCK|WINDOW_METHOD_OWNER},
 	{"ManagerClaim",window_method_manager_claim,WINDOW_METHOD_OWNER},

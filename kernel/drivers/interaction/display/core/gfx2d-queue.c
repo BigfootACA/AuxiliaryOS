@@ -69,7 +69,12 @@ int gfx2d_queue_fence(gfx2d_queue*q,uint64_t sequence,display_fence**out){
 	return 0;
 }
 
-static void gfx2d_queue_put(gfx2d_queue*q){
+gfx2d_queue*gfx2d_queue_get(gfx2d_queue*q){
+	if(q)__atomic_add_fetch(&q->refs,1U,__ATOMIC_RELAXED);
+	return q;
+}
+
+void gfx2d_queue_put(gfx2d_queue*q){
 	if(q&&!__atomic_sub_fetch(&q->refs,1U,__ATOMIC_ACQ_REL))free(q);
 }
 

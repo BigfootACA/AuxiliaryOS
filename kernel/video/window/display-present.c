@@ -36,13 +36,16 @@ int window_display_fence(device*dev,uint64_t bus,const char*path,uint32_t id,uin
 	display_fence**result){
 	window_device*output=window_device_acquire_display(dev);
 	window_client*client=NULL;
+	gfx2d_queue*queue=NULL;
 	int r=ENOENT;
 	if(!output)return ENODEV;
 	if(!strcmp(output->path,path))client=window_client_find(output,id,bus);
 	if(client){
 		mutex_lock_uninterruptible(&client->control_lock);
-		r=gfx2d_queue_fence(client->gfx_queue,sequence,result);
+		queue=window_gfx2d_queue_ref(client);
+		r=queue?gfx2d_queue_fence(queue,sequence,result):ENODEV;
 		mutex_unlock(&client->control_lock);
+		gfx2d_queue_put(queue);
 		window_client_put(client);
 	}
 	window_device_release_output(output);
