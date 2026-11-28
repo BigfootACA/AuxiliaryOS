@@ -1,4 +1,5 @@
 target-kernel-virt-gunyah += $(O)/kernel/virt/gunyah/rpc.c.o
+target-kernel-virt-gunyah += $(O)/kernel/virt/gunyah/rm-codec.c.o
 target-kernel-virt-gunyah += $(O)/kernel/virt/gunyah/rm.c.o
 target-kernel-virt-gunyah += $(O)/kernel/virt/gunyah/hypercall.c.o
 target-kernel-virt-gunyah += $(O)/kernel/virt/gunyah/hcall-smccc.c.o

@@ -100,6 +100,44 @@ typedef struct gh_rm_io_status{
 	bool queue_ready;
 }gh_rm_io_status;
 
+typedef enum gh_rm_wire_kind{
+	GH_RM_WIRE_COMMON_V1,
+	GH_RM_WIRE_MODERN,
+	GH_RM_WIRE_LEGACY,
+}gh_rm_wire_kind;
+
+typedef struct gh_rm_acl{
+	uint16_t vmid;
+	uint8_t perm;
+}gh_rm_acl;
+
+typedef struct gh_rm_region{
+	uint64_t address,size;
+}gh_rm_region;
+
+typedef struct gh_rm_resource gh_rm_resource;
+
+typedef struct gh_rm_note{
+	uint32_t id,handle,tag,label;
+	uint16_t vmid;
+}gh_rm_note;
+
+typedef struct gh_rm_codec{
+	gh_rm_wire_kind kind;
+	unsigned acl_width;
+	int(*encode_parcel)(bool lend,const gh_rm_acl*acl,unsigned acl_count,
+		const gh_rm_region*regions,unsigned region_count,bool more,
+		void*dst,size_t capacity,size_t*used);
+	int(*encode_append)(uint32_t handle,const gh_rm_region*regions,
+		unsigned region_count,bool last,void*dst,size_t capacity,size_t*used);
+	int(*encode_config)(uint16_t vmid,uint16_t auth,uint32_t handle,
+		uint64_t image_offset,uint64_t image_size,uint64_t dt_offset,
+		uint64_t dt_size,void*dst,size_t capacity,size_t*used);
+	int(*decode_resources)(const void*data,size_t size,gh_rm_resource*out,
+		unsigned limit,unsigned*count);
+	int(*decode_note)(uint32_t id,const void*data,size_t size,gh_rm_note*out);
+}gh_rm_codec;
+
 typedef struct gh_rm_io{
 	int(*send)(void*data,const void*packet,size_t length,bool push,gh_rm_io_status*status);
 	int(*recv)(void*data,void*packet,size_t*length,gh_rm_io_status*status);
@@ -142,7 +180,7 @@ typedef struct gh_rm{
 	gh_rm_io_source source_tag;
 	gh_rm_io_transport transport;
 	uint64_t capabilities;
-	const void*codec;
+	const gh_rm_codec*codec;
 	gh_rm_message message;
 	uint32_t sequence;
 	uint32_t generation;
@@ -183,14 +221,15 @@ struct gh_run_reply{
 	uint64_t data[3];
 };
 
-typedef struct gh_rm_resource{
+struct gh_rm_resource{
 	unsigned type;
 	uint16_t partner;
+	uint32_t handle;
 	uint32_t label;
 	uint64_t cap;
-	uint32_t irq;
+	uint32_t irq_handle,irq;
 	uint64_t base,size;
-}gh_rm_resource;
+};
 
 typedef struct gh_irq{
 	unsigned irq;
@@ -249,6 +288,8 @@ extern int gh_rm_parse_info_area(const void*data,size_t size,gh_rm_endpoint*out)
 extern int gh_rm_parse_boot_info(const void*data,size_t size,gh_rm_boot_info*out);
 extern int gh_rm_parse_boot_dtbo(const void*data,size_t size,gh_rm_endpoint*out);
 extern bool gh_rm_endpoint_equal(const gh_rm_endpoint*a,const gh_rm_endpoint*b);
+extern const gh_rm_codec gh_rm_codec_common,gh_rm_codec_modern,gh_rm_codec_legacy;
+extern const gh_rm_codec*gh_rm_codec_for_entry(enum gh_entry entry);
 extern bool gh_rm_dt_vmid_reserved(of_node*node,uint16_t vmid);
 extern int gh_rm_diagnostic(void);
 extern int gh_irq_request(const irq_fwspec*spec,irq_handler handler,void*arg,gh_irq*out);

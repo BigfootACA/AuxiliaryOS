@@ -18,6 +18,7 @@ void gh_rm_init(gh_rm*rm,const gh_rm_io*io,void*data){
 		rm->source_tag=io->source_tag;
 		rm->transport=io->transport;
 		rm->capabilities=io->capabilities;
+		rm->codec=&gh_rm_codec_common;
 	}
 	rm->self_vmid=UINT16_MAX;
 	gh_rm_message_init(&rm->message,rm->payload,sizeof(rm->payload));
@@ -290,24 +291,12 @@ int gh_rm_query_resources(gh_rm*rm,gh_rm_resource**resources,unsigned*count){
 	size_t length;
 	result=gh_rm_call(rm,GH_RM_VM_RESOURCES,request,sizeof(request),reply,GH_RM_MAX_PAYLOAD,&length);
 	if(result)goto done;
-	unsigned n=length>=4?gh_get_le32(reply):0;
-	if(length<4||n>(GH_RM_MAX_PAYLOAD-4)/44||length!=4+(size_t)n*44){
-		rm->poisoned=true;
-		result=EPROTO;
-		goto done;
-	}
-	if(n&&!(items=calloc(n,sizeof(*items)))){result=ENOMEM;goto done;}
-	for(unsigned i=0;i<n;i++){
-		uint8_t*p=reply+4+i*44;
-		if((p[0]!=GH_RM_RESOURCE_BELL_TX&&p[0]!=GH_RM_RESOURCE_BELL_RX&&
-			p[0]!=GH_RM_RESOURCE_MSGQ_TX&&p[0]!=GH_RM_RESOURCE_MSGQ_RX&&
-			p[0]!=GH_RM_RESOURCE_VCPU&&p[0]!=GH_RM_RESOURCE_MEM_EXTENT&&
-			p[0]!=GH_RM_RESOURCE_ADDR_SPACE)||p[1]){
-			rm->poisoned=true;result=EPROTO;goto done;
-		}
-		items[i]=(gh_rm_resource){.type=p[0],.partner=gh_get_le16(p+2),.label=gh_get_le32(p+8),
-			.cap=gh_get_le64(p+12),.irq=gh_get_le32(p+24),.base=gh_get_le64(p+28),.size=gh_get_le64(p+36)};
-	}
+	unsigned n=0;
+	const gh_rm_codec*codec=rm->codec?:&gh_rm_codec_common;
+	items=calloc((GH_RM_MAX_PAYLOAD-4)/44,sizeof(*items));
+	if(!items){result=ENOMEM;goto done;}
+	result=codec->decode_resources(reply,length,items,(GH_RM_MAX_PAYLOAD-4)/44,&n);
+	if(result){rm->poisoned=true;goto done;}
 	*resources=items;
 	*count=n;
 	items=NULL;

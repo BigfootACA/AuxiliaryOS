@@ -789,6 +789,35 @@ static void discovery_codec(void){
 		"reject a zero-sized boot-info DTBO");
 }
 
+static void semantic_codec(void){
+	gh_rm_acl acl[]={{.vmid=3,.perm=7},{.vmid=7,.perm=7}};
+	gh_rm_region*regions=zalloc(513*sizeof(*regions));
+	if(!check(regions,"allocate semantic region vectors")){free(regions);return;}
+	for(unsigned i=0;i<513;i++)regions[i]=(gh_rm_region){.address=0x400000+i*0x1000,.size=0x1000};
+	uint8_t*modern=zalloc(GH_RM_MAX_PAYLOAD),*legacy=zalloc(GH_RM_MAX_PAYLOAD);
+	size_t used=0,legacy_used=0;
+	if(!check(modern&&legacy,"allocate semantic codec vectors")){free(modern);free(legacy);free(regions);return;}
+	check(!gh_rm_codec_modern.encode_parcel(false,acl,2,regions,2,false,modern,GH_RM_MAX_PAYLOAD,&used)&&used==60&&
+		!gh_rm_codec_legacy.encode_parcel(false,acl,2,regions,2,false,legacy,GH_RM_MAX_PAYLOAD,&legacy_used)&&legacy_used==60&&
+		modern[8]==2&&modern[10]==0&&gh_get_le32(legacy+8)==2&&legacy[10]==0,
+		"modern and legacy parcel codecs preserve sections while selecting ACL width");
+	check(gh_rm_codec_modern.encode_parcel(false,acl,2,regions,2,false,modern,59,&used)==EMSGSIZE&&
+		gh_rm_codec_modern.encode_parcel(false,acl,2,regions,2,false,modern,GH_RM_MAX_PAYLOAD,&used)==0&&
+		gh_rm_codec_modern.encode_append(0x45678,regions,513,true,modern,GH_RM_MAX_PAYLOAD,&used)==EINVAL,
+		"parcel codec rejects short buffers and an oversized append atomically");
+	check(!gh_rm_codec_modern.encode_append(0x45678,regions,512,false,modern,GH_RM_MAX_PAYLOAD,&used)&&
+		used==12+512*16&&!gh_rm_codec_modern.encode_append(0x45678,regions+512,1,true,modern,GH_RM_MAX_PAYLOAD,&used),
+		"513 regions are emitted as a non-final 512 entry append plus a final entry");
+	gh_rm_region overlap[]={{.address=0x1000,.size=0x2000},{.address=0x2000,.size=0x1000}};
+	check(gh_rm_codec_modern.encode_parcel(true,acl,1,overlap,2,false,modern,GH_RM_MAX_PAYLOAD,&used)==EINVAL,
+		"parcel codec rejects overlapping physical regions before transmission");
+	check(!gh_rm_codec_modern.encode_config(7,0,0x45678,0,0,0x1000,0x2000,modern,GH_RM_MAX_PAYLOAD,&used)&&used==40&&
+		gh_get_le16(modern)==7&&gh_get_le32(modern+4)==0x45678,
+		"config codec emits the fixed 40-byte little-endian request");
+	free(modern);free(legacy);
+	free(regions);
+}
+
 static void abi_policy(void){
 	gh_ident ident={.api=BIT(15)|1,.features={BIT(1)|BIT(2)|BIT(5),0,0},
 		.entry=GH_ENTRY_SMCCC};
@@ -999,6 +1028,7 @@ static int rpc_selftest(void){
 	identification();
 	abi_policy();
 	discovery_codec();
+	semantic_codec();
 	resource_inventory();
 	duplicate_nodes();
 	log_info("Gunyah RM RPC self test done: %u passed, %u failed",passed,failed);
