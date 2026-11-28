@@ -25,10 +25,6 @@
 #include "i2c-selftest.h"
 #include"../../drivers/connections/i2c/core/i2c-core-private.h"
 
-#ifdef CONFIG_FULL_SELFTEST
-extern int pca954x_test_busy_rollback(void);
-#endif
-
 #define DUMMY_EEPROM_ADDR  0x50
 #define DUMMY_REG_ADDR     0x2a
 #define DUMMY_SILENT_ADDR  0x60
@@ -311,6 +307,131 @@ static int test_i2c_rollback_failure(void){
 	return failed?EIO:0;
 }
 
+static bool i2c_teardown_assert(bool condition,const char*name,int*failed){
+	log_info("I2C_PCA954X %s: %s",condition?"PASS":"FAIL",name);
+	if(!condition)(*failed)++;
+	return condition;
+}
+
+static int pca_test_xfer(i2c_adapter*adapter,i2c_msg*msgs,int num,int*done){
+	(void)adapter;
+	(void)msgs;
+	if(!done)return EINVAL;
+	*done=num;
+	return 0;
+}
+
+static uint32_t pca_test_functionality(i2c_adapter*adapter){
+	(void)adapter;
+	return I2C_FUNC_I2C;
+}
+
+static int test_pca954x_teardown_rollback(void){
+	uint64_t*storage;
+	fdt tree;
+	of_node mux_node={0};
+	i2c_adapter parent={
+		.name="i2c-pca9548-teardown-test",
+		.nr=-1,
+		.algo=&(const i2c_algorithm){
+			.master_xfer=pca_test_xfer,
+			.functionality=pca_test_functionality,
+		},
+	};
+	i2c_client*pca=NULL,*owner=NULL;
+	i2c_adapter*child=NULL;
+	int child_nr[8],mux,channel,owned,r,failed=0;
+	storage=zalloc(sizeof(*storage)*2048);
+	if(!storage)return ENOMEM;
+	tree=storage;
+	if(fdt_create_empty_tree(tree,sizeof(*storage)*2048)){
+		free(storage);
+		return EINVAL;
+	}
+	for(channel=0;channel<8;channel++)child_nr[channel]=-1;
+	mux=fdt_add_subnode(tree,0,"mux@70");
+	if(mux<0){free(storage);return EINVAL;}
+	for(channel=0;channel<8;channel++){
+		char name[24];
+		int node;
+		snprintf(name,sizeof(name),"channel@%x",channel);
+		node=fdt_add_subnode(tree,mux,name);
+		if(node<0||fdt_setprop_u32(tree,node,"reg",(uint32_t)channel)){
+			free(storage);
+			return EINVAL;
+		}
+	}
+	channel=fdt_subnode_offset(tree,mux,"channel@0");
+	owned=fdt_add_subnode(tree,channel,"owned@40");
+	if(channel<0||owned<0||fdt_setprop_u32(tree,owned,"reg",0x40)){
+		free(storage);
+		return EINVAL;
+	}
+	mux=fdt_subnode_offset(tree,0,"mux@70");
+	mux_node=(of_node){.fdt=&tree,.node=mux};
+	if((r=i2c_add_adapter(&parent))!=0){free(storage);return r;}
+	pca=zalloc(sizeof(*pca));
+	if(!pca){i2c_del_adapter(&parent);free(storage);return ENOMEM;}
+	strlcpy(pca->name,"pca9548",sizeof(pca->name));
+	pca->adapter=&parent;
+	pca->addr=0x70;
+	pca->of_node=mux_node;
+	pca->allocated=true;
+	i2c_enumerate_test_hold_owner(true);
+	r=i2c_register_client(pca);
+	i2c_enumerate_test_hold_owner(false);
+	if(!i2c_teardown_assert(r==0,"register eight-channel pca954x fixture",&failed))goto cleanup;
+	if(!i2c_teardown_assert(pca->driver!=NULL,
+		"bind eight-channel pca954x fixture",&failed))goto cleanup;
+	if(!i2c_teardown_assert(pca->data!=NULL,
+		"retain pca954x mux data before teardown",&failed))goto cleanup;
+	for(channel=0;channel<8;channel++){
+		child=i2c_get_adapter(parent.nr+channel+1);
+		if(child){
+			child_nr[channel]=child->nr;
+			if(channel==0)owner=i2c_find_client(child,0x40);
+			i2c_put_adapter(child);
+		}
+		i2c_teardown_assert(child!=NULL&&child->registered,
+			"publish every pca954x channel adapter",&failed);
+	}
+	i2c_teardown_assert(owner&&owner->owned_users,
+		"channel 0 owns a live child client",&failed);
+	r=i2c_unregister_client(pca);
+	i2c_teardown_assert(r==EBUSY,
+		"busy channel 0 refuses pca954x teardown",&failed);
+	i2c_teardown_assert(pca->driver!=NULL&&pca->data!=NULL,
+		"failed pca954x teardown keeps the driver bound",&failed);
+	for(channel=0;channel<8;channel++){
+		if(child_nr[channel]<0)continue;
+		child=i2c_get_adapter(child_nr[channel]);
+		i2c_teardown_assert(child&&child->registered,
+			"failed teardown restores every pca954x channel",&failed);
+		if(child)i2c_put_adapter(child);
+	}
+	if(owner)owner->owned_users=0,owner->dev=NULL;
+	r=i2c_unregister_client(pca);
+	i2c_teardown_assert(r==0,
+		"retry pca954x teardown after channel 0 release",&failed);
+	pca=NULL;
+	for(channel=0;channel<8;channel++){
+		if(child_nr[channel]<0)continue;
+		child=i2c_get_adapter(child_nr[channel]);
+		i2c_teardown_assert(!child,
+			"remove every pca954x channel after retry",&failed);
+		if(child)i2c_put_adapter(child);
+	}
+cleanup:
+	i2c_enumerate_test_hold_owner(false);
+	if(pca){
+		if(owner)owner->owned_users=0,owner->dev=NULL;
+		(void)i2c_unregister_client(pca);
+	}
+	if(parent.registered)(void)i2c_del_adapter(&parent);
+	free(storage);
+	return failed?EIO:0;
+}
+
 static int test_i2c_bus_publish_rollback(void){
 	device bootstrap_dev={0};
 	i2c_adapter bootstrap={.name="i2c-publish-bootstrap",.nr=-1,.algo=&dummy_algo};
@@ -373,8 +494,8 @@ static int i2c_selftest(void){
 	if((r=i2c_register_driver(&dummy_client_driver))!=0&&r!=EEXIST)return r;
 	if((r=expect(d_regs->driver==&dummy_client_driver&&probe_count==1))!=0)return r;
 	#ifdef CONFIG_FULL_SELFTEST
-	if((r=pca954x_test_busy_rollback())!=0){
-		log_error("I2C pca954x busy rollback: named assertions failed");
+	if((r=test_pca954x_teardown_rollback())!=0){
+		log_error("I2C pca954x teardown rollback: named assertions failed");
 		failures++;
 	}
 	#endif

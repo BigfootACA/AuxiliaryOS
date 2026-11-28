@@ -34,7 +34,6 @@ extern int i2c_bind_client(i2c_client*client);
 #ifdef CONFIG_FULL_SELFTEST
 extern void i2c_enumerate_test_fail_after(int children);
 extern void i2c_enumerate_test_hold_owner(bool hold);
-extern void i2c_mux_test_fail_after(int adapters);
 #endif
 
 #endif

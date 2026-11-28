@@ -58,13 +58,16 @@ struct i2c_adapter{
 	device*dev;
 	of_node*of_node;
 	mutex bus_lock;
+	completion transfer_idle;
 	i2c_adapter*next;
 	int retries;
 	unsigned timeout_ms;
 	unsigned users;
+	unsigned transfer_users;
 	i2c_adapter_release_fn release;
 	bool registered;
 	bool unregistering;
+	task *remove_task;
 	bool release_pending;
 	bool release_ready;
 };

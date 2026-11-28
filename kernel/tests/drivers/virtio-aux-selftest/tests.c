@@ -13,6 +13,7 @@
 #include"virtio-aux-selftest-private.h"
 #include<kernel/fs/filesystem.h>
 #include<kernel/core/log.h>
+#include<kernel/task/task-api.h>
 #include<kernel/connections/i2c.h>
 #include<kernel/connections/spi.h>
 #include<kernel/connections/gpio.h>
@@ -31,6 +32,135 @@ static bool aux_i2c_submit_hook(virtio_device*vdev,size_t queued){
 		return true;
 	}
 	return false;
+}
+
+static void aux_i2c_named_check(bool ok,const char*name){
+	log_info("VIRTIO_I2C %s: %s",ok?"PASS":"FAIL",name);
+	aux_check(ok,name);
+}
+
+typedef struct aux_i2c_remove_race{
+	struct aux_test_transport*transport;
+	i2c_adapter*adapter;
+	completion remove_entered;
+	completion remove_release;
+	completion transfer_done;
+	int remove_result;
+	int transfer_result;
+	int transfer_count;
+}aux_i2c_remove_race;
+
+static aux_i2c_remove_race*aux_i2c_remove_race_state;
+
+static int aux_i2c_remove_race_remove(i2c_client*client){
+	(void)client;
+	if(!aux_i2c_remove_race_state)return EINVAL;
+	complete(&aux_i2c_remove_race_state->remove_entered);
+	return wait_for_completion(&aux_i2c_remove_race_state->remove_release);
+}
+
+static const i2c_device_id aux_i2c_remove_race_ids[]={
+	{.name="virtio-i2c-remove-race"},
+	{},
+};
+
+static i2c_driver aux_i2c_remove_race_driver={
+	.name="virtio-i2c-remove-race",
+	.id_table=aux_i2c_remove_race_ids,
+	.remove=aux_i2c_remove_race_remove,
+};
+
+static int aux_i2c_remove_race_worker(void*data){
+	aux_i2c_remove_race*race=data;
+	race->remove_result=i2c_shutdown_adapter(race->adapter);
+	return 0;
+}
+
+static int aux_i2c_remove_race_transfer(void*data){
+	aux_i2c_remove_race*race=data;
+	uint8_t byte=0;
+	i2c_msg msg={.addr=0x50,.len=1,.buf=&byte};
+	int done=-1;
+	race->transfer_result=i2c_transfer(race->adapter,&msg,1,&done);
+	race->transfer_count=done;
+	complete(&race->transfer_done);
+	return 0;
+}
+
+static void aux_test_i2c_remove_race(void){
+	aux_i2c_remove_race race={0};
+	struct aux_test_transport*t;
+	i2c_client*client;
+	task*remove_task=NULL,*transfer_task=NULL;
+	unsigned requests;
+	int r;
+	t=zalloc(sizeof(*t));
+	aux_check(t!=NULL,"allocate a heap VirtIO I2C removal race transport");
+	if(!t)return;
+	race.transport=t;
+	aux_init(t,AUX_TEST_I2C,TEST_VIRTIO_ID_I2C,"virtio-i2c-remove-race");
+	t->features|=BIT(0);
+	r=virtio_register_device(&t->vdev);
+	aux_check(r==0&&t->vdev.driver!=NULL,"bind the VirtIO I2C removal race transport");
+	race.adapter=virtio_i2c_get_adapter(&t->vdev);
+	r=i2c_register_driver(&aux_i2c_remove_race_driver);
+	aux_check(r==0||r==EEXIST,"register the VirtIO I2C removal race driver");
+	client=race.adapter?i2c_new_client_device(race.adapter,
+		"virtio-i2c-remove-race",0x50):NULL;
+	aux_check(client&&client->driver==&aux_i2c_remove_race_driver,
+		"bind a client remove callback for the VirtIO I2C race");
+	if(!client){
+		if(t->vdev.driver)virtio_unregister_device(&t->vdev);
+		if(aux_i2c_remove_race_driver.registered)
+			(void)i2c_unregister_driver(&aux_i2c_remove_race_driver);
+		free(t);
+		return;
+	}
+	completion_init(&race.remove_entered,"virtio-i2c-remove-race-entered");
+	completion_init(&race.remove_release,"virtio-i2c-remove-race-release");
+	completion_init(&race.transfer_done,"virtio-i2c-remove-race-transfer-done");
+	requests=t->requests;
+	aux_i2c_remove_race_state=&race;
+	remove_task=task_create_kernel_ex("virtio-i2c-remove-race",
+		aux_i2c_remove_race_worker,&race,TASK_PRIORITY_DEFAULT,false);
+	aux_check(remove_task&&task_start(remove_task)==0,
+		"start VirtIO I2C removal while its client callback is held");
+	if(!remove_task||selftest_wait_completion(&race.remove_entered)!=0)goto out;
+	transfer_task=task_create_kernel_ex("virtio-i2c-racing-transfer",
+		aux_i2c_remove_race_transfer,&race,TASK_PRIORITY_DEFAULT,false);
+	aux_check(transfer_task&&task_start(transfer_task)==0,
+		"start a concurrent VirtIO I2C transfer during removal");
+	if(transfer_task)selftest_wait_completion(&race.transfer_done);
+	aux_i2c_named_check(transfer_task&&race.transfer_result==ENODEV&&race.transfer_count==0&&
+		t->requests==requests,
+		"remove admission rejects a concurrent transfer before VirtIO release");
+	complete_all(&race.remove_release);
+	if(remove_task){
+		(void)task_join(remove_task,NULL);
+		remove_task=NULL;
+	}
+	if(transfer_task){
+		(void)task_join(transfer_task,NULL);
+		transfer_task=NULL;
+	}
+	aux_i2c_named_check(race.remove_result==0&&t->queue_ready&&
+		t->vdev.driver_data!=NULL,
+		"I2C adapter removal drains before VirtIO transport release");
+	out:
+	if(remove_task){
+		complete_all(&race.remove_release);
+		(void)task_join(remove_task,NULL);
+	}
+	if(transfer_task)(void)task_join(transfer_task,NULL);
+	if(t->vdev.driver){
+		r=virtio_unregister_device(&t->vdev);
+		aux_i2c_named_check(r==0&&!t->queue_ready&&!t->vdev.driver_data,
+			"VirtIO I2C transport is released after the removal barrier");
+	}
+	aux_i2c_remove_race_state=NULL;
+	if(aux_i2c_remove_race_driver.registered)
+		(void)i2c_unregister_driver(&aux_i2c_remove_race_driver);
+	free(t);
 }
 
 static void aux_test_i2c_remove_lifetime(void){
@@ -153,7 +283,7 @@ static void aux_test_i2c(void){
 		virtio_i2c_test_set_submit_hook(NULL);
 		t.i2c_sync_irq=false;
 		adapter->timeout_ms=1000;
-		aux_check(r==0&&done==2,
+		aux_i2c_named_check(r==0&&done==2,
 			"VirtIO I2C completion waits for the final submission handoff");
 		snprintf(path,sizeof(path),"/dev/i2c-%d",adapter->nr);
 		r=file_open(NULL,&held,path,FILE_READ);
@@ -184,6 +314,7 @@ static void aux_test_i2c(void){
 		file_unref(held);
 	}
 	aux_test_i2c_remove_lifetime();
+	aux_test_i2c_remove_race();
 }
 
 static void aux_test_spi(void){

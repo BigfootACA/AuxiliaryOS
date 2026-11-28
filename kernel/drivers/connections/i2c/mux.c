@@ -13,14 +13,6 @@
 #include<kernel/core/driver.h>
 #include<kernel/connections/i2c.h>
 
-#ifdef CONFIG_FULL_SELFTEST
-static int mux_test_fail_after=-1;
-
-void i2c_mux_test_fail_after(int adapters){
-	mux_test_fail_after=adapters;
-}
-#endif
-
 typedef struct i2c_mux_child i2c_mux_child;
 
 struct i2c_mux_child{
@@ -79,10 +71,6 @@ int i2c_mux_add_adapter(i2c_mux*mux,unsigned channel,of_node*node){
 	i2c_adapter*adapter;
 	int r;
 	if(unlikely(!mux||channel>=mux->channels||mux->adapters[channel]))RET(EINVAL);
-#ifdef CONFIG_FULL_SELFTEST
-	if(mux_test_fail_after==0)RET(ENOMEM);
-	if(mux_test_fail_after>0)mux_test_fail_after--;
-#endif
 	if(unlikely(!(child=zalloc(sizeof(*child)))))RET(ENOMEM);
 	child->mux=mux;
 	child->channel=channel;
@@ -114,19 +102,37 @@ int i2c_mux_add_adapter(i2c_mux*mux,unsigned channel,of_node*node){
 }
 
 int i2c_mux_del_adapters(i2c_mux*mux){
+	i2c_adapter**removed;
+	unsigned removed_count=0,rollback_count;
 	int r=0,current;
 	if(unlikely(!mux))RET(EINVAL);
+	if(unlikely(!(removed=zalloc(sizeof(*removed)*mux->channels))))RET(ENOMEM);
 	for(current=(int)mux->channels-1;current>=0;current--){
 		i2c_adapter*adapter=mux->adapters[current];
-		i2c_mux_child*child;
 		if(!adapter)continue;
+		/* A failed rollback may leave the child owned but unregistered. */
+		if(!adapter->registered){
+			if((r=i2c_add_adapter(adapter))!=0)break;
+		}
 		if((r=i2c_del_adapter(adapter))!=0)break;
-		child=adapter->algo_data;
-		mux->adapters[current]=NULL;
+		removed[removed_count++]=adapter;
+	}
+	if(r){
+		rollback_count=removed_count;
+		while(rollback_count){
+			i2c_adapter*adapter=removed[--rollback_count];
+			if(i2c_add_adapter(adapter)!=0)break;
+		}
+		free(removed);
+		return r;
+	}
+	for(unsigned i=0;i<removed_count;i++){
+		i2c_mux_child*child=removed[i]->algo_data;
+		mux->adapters[child->channel]=NULL;
 		if(mux->created)mux->created--;
 		free(child);
 	}
-	if(r)return r;
+	free(removed);
 	free(mux->adapters);
 	mux->adapters=NULL;
 	mux->channels=0;
