@@ -22,9 +22,19 @@ $(tinycc-src)/.stamp: $(TOPDIR)/libs/tinycc/Makefile $(TOPDIR)/libs/tinycc/adapt
 	$(wildcard $(TOPDIR)/libs/tinycc/upstream/*.[ch])
 	@rm -rf $(tinycc-src)
 	@mkdir -p $(tinycc-src)/upstream
+	@if [ ! -f $(TOPDIR)/libs/tinycc/upstream/tccgen.c ];then \
+		echo "TinyCC upstream is not initialized; run git submodule update --init libs/tinycc/upstream" >&2; \
+		exit 1; \
+	fi
 	@cp $(TOPDIR)/libs/tinycc/adapter.c $(TOPDIR)/libs/tinycc/compat.h $(tinycc-src)/
 	@cp -a $(TOPDIR)/libs/tinycc/upstream/. $(tinycc-src)/upstream/
-	@for p in $(tinycc-patches);do patch -s -d $(tinycc-src) -p1 <$$p||exit;done
+	@for p in $(tinycc-patches);do \
+		if ! patch -s --forward --batch -d $(tinycc-src) -p1 <$$p;then \
+			patch -s --reverse --batch --dry-run -d $(tinycc-src) -p1 <$$p || { \
+				echo "TinyCC patch failed: $$p" >&2; exit 1; \
+			}; \
+		fi; \
+	done
 	@touch $@
 $(tinycc-src)/adapter.c: $(tinycc-src)/.stamp ;
 $(tinycc-src)/upstream/%: $(tinycc-src)/.stamp ;
