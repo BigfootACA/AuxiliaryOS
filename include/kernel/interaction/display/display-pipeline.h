@@ -208,6 +208,7 @@ struct display_connector{
 	/* Physical size of the attached sink in millimetres, 0 when unknown. */
 	uint32_t width_mm;
 	uint32_t height_mm;
+	display_safe_area safe_area;
 	void*private;
 };
 

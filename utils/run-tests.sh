@@ -125,6 +125,7 @@ VALID_GROUPS="$VALID_GROUPS sh script dlopen gui portal ff ff-handheld settings 
 VALID_GROUPS="$VALID_GROUPS gui-window-configuration"
 VALID_GROUPS="$VALID_GROUPS gui-xml"
 VALID_GROUPS="$VALID_GROUPS desktop-shell-taskbar"
+VALID_GROUPS="$VALID_GROUPS gui-cutout"
 VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fat fd exec mm"
 VALID_GROUPS="$VALID_GROUPS of-api uefi all-smp1 memtest initrd irq logger drivers user zram"
 VALID_GROUPS="$VALID_GROUPS riscv-task-irq smccc irq-action-race qcom-scm-dload"
@@ -324,6 +325,7 @@ group_runs_case(){
 		uas-*)group_matches_case uas;;
 		qcom-scm-dload-default-smp1|qcom-scm-dload-off-smp1)group_matches_case qcom-scm-dload;;
 		splitwin-scene-smp1|splitwin-scene-smp4)group_matches_case splitwin;;
+		gui-cutout-window)group_matches_case gui-cutout;;
 		*)return 1;;
 	esac
 }
@@ -2118,6 +2120,16 @@ run_case "gui-window-configuration" 1 yes \
 expect_in "gui-window-configuration" "$LOGDIR/gui-window-configuration.log" \
 	'window configuration selftest: all checks passed' \
 	'window configuration property and change channel expose app layout state'
+run_case "gui-cutout" 1 yes \
+	"loglevel=6 rdinit=/bin/gui-cutout-selftest poweroff_after_test"
+expect_in "gui-cutout" "$LOGDIR/gui-cutout.log" \
+	'cutout selftest: all checks passed' \
+	'safe areas cover no cutout, four rotations, rounded corners and invalid geometry'
+run_case "gui-cutout-window" 1 yes \
+	"loglevel=6 rdinit=/bin/window-manager-selftest poweroff_after_test"
+expect_in "gui-cutout-window" "$LOGDIR/gui-cutout-window.log" \
+	'window-manager safe-area checks passed' \
+	'fullscreen and normal windows follow the published safe-area insets'
 
 run_case "desktop-shell-taskbar" 1 yes \
 	"loglevel=6 rdinit=/bin/desktop-shell-taskbar-selftest poweroff_after_test"

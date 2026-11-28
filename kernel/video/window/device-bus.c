@@ -150,6 +150,11 @@ void window_reply_string(window_request*request,const char*key,const char*value)
 	ipcbus_write_string(&request->reply,value?value:"");
 }
 
+void window_reply_null(window_request*request,const char*key){
+	window_reply_key(request,key);
+	ipcbus_write_null(&request->reply);
+}
+
 void window_reply_blob(window_request*request,const char*key,const void*data,size_t length){
 	window_reply_key(request,key);
 	ipcbus_write_blob(&request->reply,data,length);
@@ -186,6 +191,33 @@ void window_reply_ui_probe_direct(window_request*request,window_client*client){
 	window_reply_uint(request,"serial",serial);
 	window_reply_uint(request,"dueNs",due);
 	window_reply_uint(request,"state",state);
+}
+
+void window_reply_array_begin(window_request*request,const char*key){
+	window_reply_key(request,key);
+	ipcbus_write_array_begin(&request->reply);
+}
+
+void window_reply_array_uint(window_request*request,uint64_t value){
+	ipcbus_write_int(&request->reply,value>INT64_MAX?INT64_MAX:(int64_t)value);
+}
+
+void window_reply_array_end(window_request*request){
+	ipcbus_write_array_end(&request->reply);
+}
+
+void window_reply_map_begin(window_request*request,const char*key){
+	window_reply_key(request,key);
+	ipcbus_write_map_begin(&request->reply);
+}
+
+void window_reply_map_uint(window_request*request,const char*key,uint64_t value){
+	ipcbus_write_key(&request->reply,key);
+	ipcbus_write_int(&request->reply,value>INT64_MAX?INT64_MAX:(int64_t)value);
+}
+
+void window_reply_map_end(window_request*request){
+	ipcbus_write_map_end(&request->reply);
 }
 
 int window_reply_shm(window_request*request,const char*key,file*memfd,uint64_t size,bool writable){

@@ -138,6 +138,36 @@ static int window_fake_answer_caps(window_fake*fake,gui_window_answer*answer){
 	window_fake_put_int(writer,"heightMm",fake->caps.height_mm);
 	window_fake_put_int(writer,"dpiX",fake->caps.dpi_x);
 	window_fake_put_int(writer,"dpiY",fake->caps.dpi_y);
+	if(fake->caps.features&WINDOW_FEATURE_SAFE_AREA){
+		ipcbus_write_key(writer,"clip");
+		if(fake->caps.safe_area.clip.kind==GUI_CLIP_UNKNOWN)ipcbus_write_null(writer);
+		else ipcbus_write_map_begin(writer);
+		if(fake->caps.safe_area.clip.kind==GUI_CLIP_RECT){
+			ipcbus_write_key(writer,"x");ipcbus_write_int(writer,fake->caps.safe_area.clip.x);
+			ipcbus_write_key(writer,"y");ipcbus_write_int(writer,fake->caps.safe_area.clip.y);
+			ipcbus_write_key(writer,"width");ipcbus_write_int(writer,fake->caps.safe_area.clip.width);
+			ipcbus_write_key(writer,"height");ipcbus_write_int(writer,fake->caps.safe_area.clip.height);
+		}else if(fake->caps.safe_area.clip.kind==GUI_CLIP_CIRCLE){
+			ipcbus_write_key(writer,"cx");ipcbus_write_int(writer,fake->caps.safe_area.clip.cx);
+			ipcbus_write_key(writer,"cy");ipcbus_write_int(writer,fake->caps.safe_area.clip.cy);
+			ipcbus_write_key(writer,"radius");ipcbus_write_int(writer,fake->caps.safe_area.clip.radius);
+		}
+		if(fake->caps.safe_area.clip.kind!=GUI_CLIP_UNKNOWN)ipcbus_write_map_end(writer);
+		ipcbus_write_key(writer,"cutoutRects");
+		ipcbus_write_array_begin(writer);
+		for(size_t index=0;index<fake->caps.safe_area.cutout_count;index++){
+			ipcbus_write_int(writer,fake->caps.safe_area.cutouts[index].x);
+			ipcbus_write_int(writer,fake->caps.safe_area.cutouts[index].y);
+			ipcbus_write_int(writer,fake->caps.safe_area.cutouts[index].width);
+			ipcbus_write_int(writer,fake->caps.safe_area.cutouts[index].height);
+		}
+		ipcbus_write_array_end(writer);
+		ipcbus_write_key(writer,"cornerRadii");
+		ipcbus_write_array_begin(writer);
+		for(size_t index=0;index<GUI_SAFE_AREA_CORNER_COUNT;index++)
+			ipcbus_write_int(writer,fake->caps.safe_area.corner_radius[index]);
+		ipcbus_write_array_end(writer);
+	}
 	return gui_window_answer_finish(answer);
 }
 

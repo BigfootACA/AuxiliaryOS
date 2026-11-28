@@ -1,4 +1,5 @@
 target-kernel-drivers-interaction-display-core-display += $(O)/kernel/drivers/interaction/display/core/display/core.c.o
+target-kernel-drivers-interaction-display-core-display += $(O)/kernel/drivers/interaction/display/core/display/safe-area.c.o
 target-kernel-drivers-interaction-display-core-display += $(O)/kernel/drivers/interaction/display/core/display/endpoint-inventory.c.o
 target-kernel-drivers-interaction-display-core-display += $(O)/kernel/drivers/interaction/display/core/display/endpoint-access.c.o
 target-kernel-drivers-interaction-display-core-display += $(O)/kernel/drivers/interaction/display/core/display/handoff.c.o

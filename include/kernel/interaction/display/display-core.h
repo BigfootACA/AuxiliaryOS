@@ -40,6 +40,7 @@ struct boot_screen{
 #endif
 
 typedef struct display_mode display_mode;
+typedef struct display_safe_area display_safe_area;
 typedef struct display_layer display_layer;
 typedef struct display_layer_state display_layer_state;
 typedef struct display_layer_info display_layer_info;
@@ -94,6 +95,42 @@ struct display_layer_geometry{
 };
 #define HAVE_display_layer_geometry
 #endif
+#define DISPLAY_SAFE_AREA_CUTOUT_MAX 4U
+#define DISPLAY_SAFE_AREA_CORNER_COUNT 4U
+
+enum display_clip_kind{
+	DISPLAY_CLIP_UNKNOWN=0,
+	DISPLAY_CLIP_RECT=1,
+	DISPLAY_CLIP_CIRCLE=2,
+};
+
+struct display_clip{
+	enum display_clip_kind kind;
+	/* RECT uses x/y/width/height; CIRCLE uses cx/cy/radius. */
+	uint32_t x;
+	uint32_t y;
+	uint32_t width;
+	uint32_t height;
+	uint32_t cx;
+	uint32_t cy;
+	uint32_t radius;
+};
+
+/* A non-display rectangle in the panel's native pixel coordinates. */
+typedef struct display_cutout{
+	uint32_t x;
+	uint32_t y;
+	uint32_t width;
+	uint32_t height;
+}display_cutout;
+
+struct display_safe_area{
+	struct display_clip clip;
+	uint32_t cutout_count;
+	struct display_cutout cutouts[DISPLAY_SAFE_AREA_CUTOUT_MAX];
+	/* Top-left, top-right, bottom-right and bottom-left radii in pixels. */
+	uint32_t corner_radius[DISPLAY_SAFE_AREA_CORNER_COUNT];
+};
 
 #if \
 	defined(HAVE_bool)&&\
@@ -233,6 +270,7 @@ struct display_device{
 	/* Physical size of the output in millimetres, 0 when unknown. */
 	uint32_t width_mm;
 	uint32_t height_mm;
+	struct display_safe_area safe_area;
 	bool registered;
 	bool unregistering;
 	struct display_client_pending*clients_pending;
@@ -270,6 +308,31 @@ extern int display_device_unregister(display_device*display);
 extern void display_device_set_physical_size(display_device*display,uint32_t width_mm,uint32_t height_mm);
 /* Physical size in millimetres; ENODATA when the output does not report it. */
 extern int display_get_physical_size(device*dev,uint32_t*width_mm,uint32_t*height_mm);
+/* Panel geometry the shell keeps content clear of; zero when the sink has
+ * no cutout or rounded corner. */
+extern void display_device_set_safe_area(display_device*display,const display_safe_area*area);
+extern int display_get_safe_area(device*dev,display_safe_area*area);
+extern void display_safe_area_clear(display_safe_area*area);
+extern bool display_safe_area_empty(const display_safe_area*area);
+/* Parse the generic panel-node cutouts and rounded-corners properties. */
+extern int display_safe_area_parse(of_node*node,display_safe_area*area);
+/* Validate geometry against the active native mode and clear invalid geometry. */
+extern int display_safe_area_validate(
+	display_safe_area*area,uint32_t width,uint32_t height
+);
+/* True when a native output pixel is in the panel's visible mask. */
+extern bool display_safe_area_pixel_allowed(
+	const display_safe_area*area,uint32_t width,uint32_t height,
+	uint32_t x,uint32_t y
+);
+/* Clear pixels outside the panel mask after composition. */
+extern int display_safe_area_mask(
+	const display_safe_area*area,screen*output,const struct area*dirty
+);
+/* Largest safe axis-aligned allocation rectangle for ordinary surfaces. */
+extern int display_safe_area_content_rect(
+	const display_safe_area*area,uint32_t width,uint32_t height,struct area*rect
+);
 /* Pixel density of the current mode along each axis, rounded to whole dots per inch. */
 extern int display_get_dpi(device*dev,uint32_t*dpi_x,uint32_t*dpi_y);
 /* Remove firmware framebuffers before a native driver takes over the scanout hardware. */

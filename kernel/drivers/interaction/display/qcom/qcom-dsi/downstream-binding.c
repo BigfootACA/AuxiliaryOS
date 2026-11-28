@@ -637,6 +637,23 @@ int dsi_downstream_resolve(qcom_dsi*d){
 	if((r=dsi_downstream_find_display(d))!=0)return r;
 	if(!d->downstream_active)return 0;
 	d->downstream_panel_valid=true;
+	if((r=display_safe_area_parse(&d->downstream_panel,&d->connector.safe_area))!=0)
+		display_safe_area_clear(&d->connector.safe_area);
+	if(dsi_property_present(&d->downstream_panel,"qcom,dsi-ctrl-num")){
+		int count=of_count_u32(&d->downstream_panel,"qcom,dsi-ctrl-num");
+		bool found=false;
+		if(count<1||count>2||of_read_u32(&d->dev->of,"cell-index",&cell))
+			return EINVAL;
+		for(int i=0;i<count;i++){
+			uint32_t id;
+			if(of_read_u32_index(&d->downstream_panel,"qcom,dsi-ctrl-num",i,&id)||id>1)
+				return EINVAL;
+			if(id==cell)
+				found=true;
+		}
+		if(!found)
+			return ENODEV;
+	}
 	if((r=dsi_downstream_parse_link(d))!=0)return r;
 	(void)of_read_u32(&d->dev->of,"cell-index",&cell);
 	d->downstream_intf_id=cell+1U;

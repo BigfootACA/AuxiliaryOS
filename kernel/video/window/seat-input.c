@@ -569,6 +569,21 @@ int window_seat_add_input(window_seat*seat,input_dev*device){
 	}
 }
 
+static bool window_seat_touch_allowed(
+	window_seat*seat,const window_seat_touch*touch
+){
+	display_device*display;
+	if(!seat||!touch||!seat->compositor)return false;
+	display=display_from_device(seat->compositor->display);
+	return display&&display->screen.width<=UINT32_MAX&&
+		display->screen.height<=UINT32_MAX&&touch->global_x>=0&&touch->global_y>=0&&
+		touch->global_x<(int64_t)display->screen.width&&
+		touch->global_y<(int64_t)display->screen.height&&
+		display_safe_area_pixel_allowed(&display->safe_area,
+			(uint32_t)display->screen.width,(uint32_t)display->screen.height,
+			(uint32_t)touch->global_x,(uint32_t)touch->global_y);
+}
+
 static void window_seat_touch_flush_locked(
 	window_seat*seat,window_seat_source*source,
 	window_seat_batch*batch
@@ -610,7 +625,8 @@ static void window_seat_touch_flush_locked(
 			}
 		}
 		if(touch->down_pending&&touch->active&&touch->x_valid&&touch->y_valid){
-			if(window_hit_test_locked(seat->compositor,touch->global_x,touch->global_y,NULL,&hit)==0){
+			if(window_seat_touch_allowed(seat,touch)&&
+				window_hit_test_locked(seat->compositor,touch->global_x,touch->global_y,NULL,&hit)==0){
 				touch->target_info=hit.window;
 				touch->target_id=hit.window.config.id;
 				touch->region=hit.region;
@@ -647,6 +663,11 @@ static void window_seat_touch_flush_locked(
 				}
 			}
 		}else if(touch->active&&touch->position_changed){
+			if(!window_seat_touch_allowed(seat,touch)){
+				if(window_seat_gesture_slot_locked(seat,source,slot))
+					window_seat_gesture_reset_locked(seat,batch);
+				window_seat_cancel_touch_locked(seat,source,slot,&touch->change,batch);
+			}else{
 			event=window_seat_event_create(
 				seat,WINDOW_SEAT_EVENT_TOUCH_MOTION,source->device,&touch->change
 			);
@@ -667,6 +688,7 @@ static void window_seat_touch_flush_locked(
 			else if(touch->delivered){
 				if(source->gesture_replay_slots&BIT(slot))event.gesture_replay=true;
 				(void)window_seat_batch_add(batch,&event);
+			}
 			}
 		}
 		if(!follow&&touch->active&&touch->delivered&&(touch->down_pending||touch->position_changed)){

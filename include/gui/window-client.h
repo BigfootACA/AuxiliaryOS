@@ -21,6 +21,7 @@
 #include<gui/accessibility.h>
 #include<gui/geometry.h>
 #include<gui/window-configuration.h>
+#include<gui/safe-area.h>
 
 #ifdef __cplusplus
 extern "C"{
@@ -125,6 +126,8 @@ struct gui_window_caps{
 	uint32_t dpi_y;
 	/* WINDOW_FORM_FACTOR_* policy from the output firmware description. */
 	uint32_t form_factor;
+	/* Valid with WINDOW_FEATURE_SAFE_AREA: panel geometry in native pixel coordinates. */
+	gui_safe_area safe_area;
 };
 
 struct gui_window_info{
@@ -410,6 +413,8 @@ extern int gui_window_answer_finish(gui_window_answer*answer);
 extern int gui_window_client_get_caps(gui_window_client*client,gui_window_caps*caps);
 /* Pixel density reported with WINDOW_FEATURE_PHYSICAL_SIZE; ENODATA when the output has no physical size. */
 extern int gui_window_caps_dpi(const gui_window_caps*caps,uint32_t*dpi);
+/* Copy the panel safe-area geometry a Caps answer reported. */
+extern int gui_window_caps_safe_area(const gui_window_caps*caps,gui_safe_area*area);
 /* Output N's capabilities: size, formats, density. */
 extern int gui_window_output_caps(unsigned output,gui_window_caps*caps);
 /* Output N's pixel density. */

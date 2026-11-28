@@ -684,6 +684,58 @@ int gui_window_output_path(unsigned output,char*path,size_t capacity){
 	return 0;
 }
 
+static bool gui_window_array_u32(ipcbus_view array,size_t index,uint32_t*value){
+	int64_t number;
+	if(!ipcbus_view_int(ipcbus_view_at(array,index),&number)||
+		number<0||number>UINT32_MAX)return false;
+	*value=(uint32_t)number;
+	return true;
+}
+
+static bool gui_window_parse_safe_area(ipcbus_view value,gui_safe_area*area){
+	ipcbus_view clip=ipcbus_view_get(value,"clip");
+	ipcbus_view cutouts=ipcbus_view_get(value,"cutoutRects");
+	ipcbus_view corners=ipcbus_view_get(value,"cornerRadii");
+	size_t count;
+	gui_safe_area_clear(area);
+	if(ipcbus_view_is_null(clip))area->clip.kind=GUI_CLIP_UNKNOWN;
+	else if(ipcbus_view_type(clip)!=IPCBUS_TYPE_MAP)return false;
+	else{
+		uint32_t kind;
+		if(!gui_window_get_u32(clip,"kind",&kind)||kind>GUI_CLIP_CIRCLE)return false;
+		area->clip.kind=(gui_clip_kind)kind;
+		if(kind==GUI_CLIP_RECT){
+			if(!gui_window_get_u32(clip,"x",&area->clip.x)||
+				!gui_window_get_u32(clip,"y",&area->clip.y)||
+				!gui_window_get_u32(clip,"width",&area->clip.width)||
+				!gui_window_get_u32(clip,"height",&area->clip.height)||
+				!area->clip.width||!area->clip.height)return false;
+		}else if(kind==GUI_CLIP_CIRCLE){
+			if(!gui_window_get_u32(clip,"cx",&area->clip.cx)||
+				!gui_window_get_u32(clip,"cy",&area->clip.cy)||
+				!gui_window_get_u32(clip,"radius",&area->clip.radius)||
+				!area->clip.radius)return false;
+		}
+	}
+	if(ipcbus_view_type(cutouts)!=IPCBUS_TYPE_ARRAY||
+		ipcbus_view_type(corners)!=IPCBUS_TYPE_ARRAY)return false;
+	count=ipcbus_view_count(cutouts);
+	if(count%4||count/4>GUI_SAFE_AREA_MAX_CUTOUTS||
+		ipcbus_view_count(corners)!=GUI_SAFE_AREA_CORNER_COUNT)return false;
+	area->cutout_count=(uint32_t)(count/4);
+	for(size_t index=0;index<area->cutout_count;index++){
+		gui_cutout*cutout=&area->cutouts[index];
+		if(!gui_window_array_u32(cutouts,index*4,&cutout->x)||
+			!gui_window_array_u32(cutouts,index*4+1,&cutout->y)||
+			!gui_window_array_u32(cutouts,index*4+2,&cutout->width)||
+			!gui_window_array_u32(cutouts,index*4+3,&cutout->height)||
+			!cutout->width||!cutout->height)return false;
+	}
+	for(size_t index=0;index<GUI_SAFE_AREA_CORNER_COUNT;index++)
+		if(!gui_window_array_u32(corners,index,&area->corner_radius[index]))return false;
+	return true;
+}
+
 static bool gui_window_parse_caps(ipcbus_view value,void*result){
 	gui_window_caps*caps=result;
 	if(!(gui_window_get_u32(value,"features",&caps->features)&&
@@ -699,7 +751,8 @@ static bool gui_window_parse_caps(ipcbus_view value,void*result){
 		gui_window_get_u32(value,"dpiY",&caps->dpi_y)))return false;
 	if(!gui_window_get_u32(value,"formFactor",&caps->form_factor))
 		caps->form_factor=WINDOW_FORM_FACTOR_UNKNOWN;
-	return true;
+	if(!(caps->features&WINDOW_FEATURE_SAFE_AREA))return true;
+	return gui_window_parse_safe_area(value,&caps->safe_area);
 }
 
 int gui_window_client_get_caps(gui_window_client*client,gui_window_caps*caps){
@@ -717,6 +770,13 @@ int gui_window_caps_dpi(const gui_window_caps*caps,uint32_t*dpi){
 	if(!(caps->features&WINDOW_FEATURE_PHYSICAL_SIZE)||!caps->dpi_x||!caps->dpi_y){errno=ENODATA;return -1;}
 	/* One density for both axes: square pixels differ only by rounding. */
 	*dpi=(caps->dpi_x+caps->dpi_y+1U)/2U;
+	return 0;
+}
+
+int gui_window_caps_safe_area(const gui_window_caps*caps,gui_safe_area*area){
+	if(!caps||!area){errno=EINVAL;return -1;}
+	if(!(caps->features&WINDOW_FEATURE_SAFE_AREA)){errno=ENODATA;return -1;}
+	*area=caps->safe_area;
 	return 0;
 }
 
@@ -1265,7 +1325,8 @@ int gui_window_client_sync_mapping(gui_window_client*client){
 	gui_window_info info;
 	if(gui_window_client_require_window(client)<0)return -1;
 	if(!client->mapping)return 0;
-	if(gui_window_client_get_info(client,&info)<0)return -1;
+	if(client->info_valid)info=client->info;
+	else if(gui_window_client_get_info(client,&info)<0)return -1;
 	if(!client->mapping_stale&&info.width==client->mapped_info.width&&
 		info.height==client->mapped_info.height&&
 		info.stride==client->mapped_info.stride&&

@@ -73,6 +73,7 @@ static int qcom_display_dt_selftest(void)
 		log_error("display fixture has invalid bounds");
 		return EINVAL;
 	}
+	memset(&d, 0, sizeof(d));
 	snprintf(selection, sizeof(selection), "msm_drm.dsi_display0=%s:",
 		 "qcom,mdss_dsi_rm692h0_1116_2480_amoled_cmd");
 	tree = (void *)start;
@@ -201,6 +202,7 @@ static int qcom_display_dt_selftest(void)
 	      "retain selected display clocks without duplicate providers");
 out:
 	free(specs);
+	memset(&d, 0, sizeof(d));
 	log_info("=== Qualcomm display DT self test: %u passed, %u failed ===",
 		 passed, failed);
 	return failed ? EIO : 0;

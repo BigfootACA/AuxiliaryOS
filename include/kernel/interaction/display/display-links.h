@@ -193,6 +193,7 @@ struct display_panel{
 	/* Active area in millimetres, 0 when unknown; DT width-mm/height-mm fill it otherwise. */
 	uint32_t width_mm;
 	uint32_t height_mm;
+	display_safe_area safe_area;
 	mutex lock;
 	/* Unfinished teardown stages, including partially failed activation. */
 	unsigned int cleanup_pending;

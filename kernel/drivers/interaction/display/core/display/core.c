@@ -406,6 +406,31 @@ void display_device_set_physical_size(display_device*display,uint32_t width_mm,u
 	__atomic_store_n(&display->height_mm,height_mm,__ATOMIC_RELAXED);
 }
 
+void display_device_set_safe_area(display_device*display,const display_safe_area*area){
+	uint32_t count;
+	if(unlikely(!display))return;
+	count=area?MIN(area->cutout_count,DISPLAY_SAFE_AREA_CUTOUT_MAX):0;
+	display->safe_area=area?(display_safe_area){
+		.clip=area->clip,
+		.cutout_count=count,
+	}: (display_safe_area){0};
+	if(area)memcpy(
+		display->safe_area.cutouts,area->cutouts,
+		count*sizeof(area->cutouts[0])
+	);
+	if(area)memcpy(
+		display->safe_area.corner_radius,area->corner_radius,
+		sizeof(display->safe_area.corner_radius)
+	);
+}
+
+int display_get_safe_area(device*dev,display_safe_area*area){
+	display_device*display=display_from_device(dev);
+	if(unlikely(!display||!area))RET(EINVAL);
+	*area=display->safe_area;
+	return 0;
+}
+
 int display_get_physical_size(device*dev,uint32_t*width_mm,uint32_t*height_mm){
 	display_device*display=display_from_device(dev);
 	uint32_t width,height;
@@ -447,7 +472,14 @@ bool display_layer_owner_matches(const display_layer*layer,const void*owner){
 
 bool display_hardware_layers(const display_device*display){
 	const display_driver*driver;
+	area safe;
 	if(unlikely(!display||!display->dev||!display->dev->driver))return false;
+	if(!display_safe_area_empty(&display->safe_area)){
+		if(display_safe_area_content_rect(&display->safe_area,
+			(uint32_t)display->screen.width,(uint32_t)display->screen.height,&safe)!=0||
+			safe.s.x||safe.s.y||safe.d.x!=display->screen.width||safe.d.y!=display->screen.height)
+			return false;
+	}
 	driver=(const display_driver*)display->dev->driver;
 	return driver->ops&&driver->ops->compose;
 }
@@ -1460,7 +1492,7 @@ static int display_screen_flush(screen*scr,const area*dirty){
 		uint64_t prepared=0,composed_at=0,flushed=0;
 		size_t base_count=0;
 		bool direct_scanout=false;
-		bool hardware=driver->ops&&driver->ops->compose;
+		bool hardware=display_hardware_layers(display);
 		CHKRET(display_snapshot_prepare(
 			display,&composed,&snapshots,&views,&count,
 			hardware
@@ -1519,6 +1551,7 @@ static int display_screen_flush(screen*scr,const area*dirty){
 			if(!r)r=stamp;
 		}
 		if(begin)composed_at=timer_read_tick();
+		if(!r)r=display_safe_area_mask(&display->safe_area,&display->screen,&composed);
 		if(!r&&driver->ops&&driver->ops->flush)
 			r=driver->ops->flush(display->dev,&composed);
 		if(begin)flushed=timer_read_tick();
@@ -1606,6 +1639,7 @@ static int display_device_init_common(
 ){
 	size_t i,j,required;
 	uint32_t width_mm,height_mm;
+	display_safe_area safe_area;
 	bool invalid;
 	int r;
 	invalid=!display||!dev||!buffer||!buffer_length||!modes||!mode_count||current_mode>=mode_count;
@@ -1618,8 +1652,14 @@ static int display_device_init_common(
 	}
 	/* Clients open the device as soon as it is published, so its size must already be there. */
 	width_mm=display->width_mm,height_mm=display->height_mm;
+	safe_area=display->safe_area;
+	if(modes[current_mode].width>UINT32_MAX||modes[current_mode].height>UINT32_MAX||
+		display_safe_area_validate(&safe_area,(uint32_t)modes[current_mode].width,
+			(uint32_t)modes[current_mode].height)!=0)
+		display_safe_area_clear(&safe_area);
 	memzero(display,sizeof(*display));
 	display->width_mm=width_mm,display->height_mm=height_mm;
+	display->safe_area=safe_area;
 	if(width_mm)dev_info(
 		dev,"physical size %"FMT_U32"x%"FMT_U32" mm, %"FMT_U32"x%"FMT_U32" dpi",width_mm,height_mm,
 		(uint32_t)(((uint64_t)modes[current_mode].width*254U+width_mm*5U)/(width_mm*10U)),

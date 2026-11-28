@@ -64,6 +64,23 @@ static int display_layer_prepare_cpu(screen*scr){
 	return gfx_bo_cpu_acquire(((display_layer*)scr)->bo);
 }
 
+static int display_layer_check_allocation(
+	const display_device*display,const display_layer*layer,
+	const display_layer_state*state,size_t width,size_t height,bool primary
+){
+	area safe;
+	if(!display||!state)return EINVAL;
+	if(primary||(layer&&layer->primary))return 0;
+	if(width>UINT32_MAX||height>UINT32_MAX)return EOVERFLOW;
+	if(display_safe_area_content_rect(&display->safe_area,
+		(uint32_t)display->screen.width,(uint32_t)display->screen.height,&safe)!=0)return ENOSPC;
+	if(state->x<0||state->y<0||
+		(uint64_t)state->x+width>safe.d.x||
+		(uint64_t)state->y+height>safe.d.y||
+		state->x<(int64_t)safe.s.x||state->y<(int64_t)safe.s.y)return EACCES;
+	return 0;
+}
+
 static int display_layer_create_owned_int(
 	device*dev,display_layer**result,uint32_t id,
 	void*buffer,size_t buffer_length,
@@ -89,6 +106,7 @@ static int display_layer_create_owned_int(
 	if((r=screen_init(
 		&layer->screen,buffer,buffer_length,width,height,stride,format
 	))!=0)goto fail;
+	if((r=display_layer_check_allocation(display,NULL,state,width,height,primary))!=0)goto fail;
 	layer->screen.release=display_layer_screen_release;
 	layer->screen.prepare_cpu=display_layer_prepare_cpu;
 	atomic_init(&layer->references);
@@ -349,6 +367,7 @@ int display_layer_set_owned_state(display_layer*layer,const display_layer_state*
 	screen_flags=spinlock_lock_irqsave(&layer->screen.lock);
 	if(unlikely(!layer->registered))r=ENODEV;
 	else if(unlikely(display->screen.changing||display->screen.flushing||display->composing||layer->screen.changing||layer->screen.flushing))r=EBUSY;
+	else if((r=display_layer_check_allocation(display,layer,&next,layer->screen.width,layer->screen.height,false))!=0){}
 	else if(!display_layer_state_equal(&layer->state,&next)){
 		full=(area){{0,0},{layer->screen.width,layer->screen.height}};
 		r=display_damage_layer_locked(display,layer,&full);
@@ -416,6 +435,8 @@ static int display_layer_set_owned_position_int(
 		state=layer->state;
 		state.x=x;
 		state.y=y;
+		r=display_layer_check_allocation(display,layer,&state,layer->screen.width,layer->screen.height,false);
+		if(r)goto out;
 		want_direct=display_primary_eligible_locked(display,layer,&state,display->layer_count);
 		if(layer->primary&&layer->direct!=want_direct){
 			r=display_primary_switch_locked(display,layer,want_direct);

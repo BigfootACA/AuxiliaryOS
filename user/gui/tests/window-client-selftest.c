@@ -327,9 +327,14 @@ static void test_reset(void){
 	window_fake_init(&test.output,800,600);
 	test.output.caps.features|=WINDOW_FEATURE_DESKTOPS|WINDOW_FEATURE_MANAGER|WINDOW_FEATURE_CLIPBOARD|
 		WINDOW_FEATURE_ACCESSIBILITY|WINDOW_FEATURE_MANAGER_SNAPSHOT|WINDOW_FEATURE_MANAGER_CAPTURE|
-		WINDOW_FEATURE_PHYSICAL_SIZE;
+		WINDOW_FEATURE_PHYSICAL_SIZE|WINDOW_FEATURE_SAFE_AREA;
 	test.output.caps.output_index=WINDOW_CLIENT_HIGH_OUTPUT_INDEX;
 	test.output.caps.dpi_x=160,test.output.caps.dpi_y=161;
+	test.output.caps.safe_area.cutout_count=1;
+	test.output.caps.safe_area.cutouts[0]=(gui_cutout){
+		.x=120,.y=8,.width=48,.height=24,
+	};
+	test.output.caps.safe_area.corner_radius[0]=12;
 	test.output.hook=test_hook;
 	test.clipboard_generation=1;
 	test.snapshot_generation=1;
@@ -350,6 +355,7 @@ static void test_open_create(gui_window_client*client){
 		.opacity=220,
 		.cookie=11,
 	};
+	gui_safe_area area;
 	uint32_t id=0,dpi=0;
 	char configuration_path[64];
 	errno=0;
@@ -362,6 +368,10 @@ static void test_open_create(gui_window_client*client){
 		"window client opens a high-index output's object and hears its events before it has a client");
 	check(gui_window_caps_dpi(&client->caps,&dpi)==0&&dpi==161,
 		"window client averages the output's physical density");
+	check(gui_window_caps_safe_area(&client->caps,&area)==0&&area.cutout_count==1&&
+		area.cutouts[0].x==120&&area.cutouts[0].height==24&&
+		area.corner_radius[0]==12,
+		"window client exposes the panel cutout geometry from Caps");
 	errno=0;
 	check(gui_window_client_open(client,0)<0&&errno==EBUSY,"an open window client refuses a second output");
 	check(gui_window_client_create(client,&options,&id)==0&&id==17&&

@@ -776,10 +776,16 @@ void test_display_framework(void){
 	display_test_state*state;
 	device dev={.driver=&display_test_driver.driver};
 	area first={{1,1},{2,2}},second={{0,0},{8,1}},dirty;
-	screen short_screen;
+	screen*short_screen;
 	state=malloc(sizeof(*state));
 	if(unlikely(!state)){
 		check(false,"display framework test allocates its device state");
+		return;
+	}
+	short_screen=malloc(sizeof(*short_screen));
+	if(unlikely(!short_screen)){
+		free(state);
+		check(false,"display framework test allocates its short screen");
 		return;
 	}
 	memzero(state,sizeof(*state));
@@ -810,7 +816,7 @@ void test_display_framework(void){
 	};
 	dev.data=state;
 	check(
-		screen_init(&short_screen,buffer,63,4,4,16,FORMAT_RGBA8888)==ENOSPC&&
+		screen_init(short_screen,buffer,63,4,4,16,FORMAT_RGBA8888)==ENOSPC&&
 		screen_required_size(4,4,15,FORMAT_RGBA8888,&required)==EINVAL&&display_mode_required_size(&invalid,&required)==EINVAL,
 		"stride and framebuffer length constraints are enforced"
 	);
@@ -862,6 +868,7 @@ void test_display_framework(void){
 	);
 	display_test_release(&state->display);
 	free(state);
+	free(short_screen);
 	test_display_client_lifecycle();
 	test_display_client_deferred();
 	test_display_client_unregister_pending();

@@ -376,8 +376,18 @@ void window_seat_pointer_update_locked(
 	window_hit_info hit;
 	window_info*target=NULL;
 	window_seat_event event;
+	display_device*display;
 	uint32_t region=0;
 	seat->pointer_x=x,seat->pointer_y=y;
+	display=display_from_device(seat->compositor->display);
+	if(seat->pointer_grab_valid&&display&&
+		(x<0||y<0||x>=(int64_t)display->screen.width||y>=(int64_t)display->screen.height||
+		!display_safe_area_pixel_allowed(&display->safe_area,
+			(uint32_t)display->screen.width,(uint32_t)display->screen.height,
+			(uint32_t)x,(uint32_t)y))){
+		window_seat_pointer_cancel_locked(seat,source,input,batch);
+		window_seat_pointer_leave_locked(seat,source,input,batch);
+	}
 	if(seat->pointer_grab_valid){
 		target=&seat->pointer_grab_info;
 		region=seat->pointer_grab_region;

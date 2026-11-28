@@ -294,9 +294,16 @@ extern void window_reply_uint(window_request*request,const char*key,uint64_t val
 extern void window_reply_int(window_request*request,const char*key,int64_t value);
 extern void window_reply_bool(window_request*request,const char*key,bool value);
 extern void window_reply_string(window_request*request,const char*key,const char*value);
+extern void window_reply_null(window_request*request,const char*key);
 extern void window_reply_blob(window_request*request,const char*key,const void*data,size_t length);
 extern void window_reply_ui_probe(window_request*request,window_client*client);
 extern void window_reply_ui_probe_direct(window_request*request,window_client*client);
+extern void window_reply_array_begin(window_request*request,const char*key);
+extern void window_reply_array_uint(window_request*request,uint64_t value);
+extern void window_reply_array_end(window_request*request);
+extern void window_reply_map_begin(window_request*request,const char*key);
+extern void window_reply_map_uint(window_request*request,const char*key,uint64_t value);
+extern void window_reply_map_end(window_request*request);
 /* Share a file as an SHM value of the answer: ENOSPC once two are shared. */
 extern int window_reply_shm(window_request*request,const char*key,file*memfd,uint64_t size,bool writable);
 

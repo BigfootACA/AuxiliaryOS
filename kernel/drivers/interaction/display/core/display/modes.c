@@ -49,6 +49,7 @@ int display_mode_set(device*dev,size_t index){
 	uintn_t flags,layer_flags;
 	const display_mode*mode;
 	const display_driver*driver;
+	display_safe_area next_safe_area;
 	display_layer*primary=NULL,*notify=NULL;
 	display_device*display=display_from_device(dev);
 	if(unlikely(!display))RET(EINVAL);
@@ -63,6 +64,11 @@ int display_mode_set(device*dev,size_t index){
 	else if(unlikely(!driver->ops||!driver->ops->set_mode))r=ENOTSUP;
 	else{
 		mode=&display->modes[index];
+		next_safe_area=display->safe_area;
+		if(mode->width>UINT32_MAX||mode->height>UINT32_MAX||
+			display_safe_area_validate(&next_safe_area,(uint32_t)mode->width,
+				(uint32_t)mode->height)!=0)
+			display_safe_area_clear(&next_safe_area);
 		r=display_mode_required_size(mode,&required);
 		if(!r&&required>display->screen.buffer_size)r=ENOSPC;
 		if(!r){
@@ -98,6 +104,7 @@ int display_mode_set(device*dev,size_t index){
 	}else{
 		display->screen.width=mode->width,display->screen.height=mode->height;
 		display->screen.stride=mode->stride,display->screen.format=mode->format;
+		display->safe_area=next_safe_area;
 		display->current_mode=index,display->screen.generation++;
 		mode_generation=display->screen.generation;
 		display->screen.dirty_valid=false;

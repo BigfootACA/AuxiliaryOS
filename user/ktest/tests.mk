@@ -568,6 +568,13 @@ $(O)/user/ktests/gui-shell-prefs-selftest.o:  $(O)/user/ktests/obj/user/gui/test
 ktests-aggregates += $(O)/user/ktests/gui-shell-prefs-selftest.o
 ktests-libs += $(O)/user/libconf.so
 
+$(O)/user/ktests/gui-cutout-selftest.o:  $(O)/user/ktests/obj/user/gui/tests/cutout-selftest.c.o $(O)/user/ktests/obj/user/gui/safe-area.c.o
+	@mkdir -p $(@D)
+	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
+	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
+	@$(call objcopy-applet,gui_cutout_selftest_main)
+ktests-aggregates += $(O)/user/ktests/gui-cutout-selftest.o
+
 $(O)/user/ktests/gui-css-selftest.o:  $(O)/user/ktests/obj/user/gui/tests/css-selftest.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
