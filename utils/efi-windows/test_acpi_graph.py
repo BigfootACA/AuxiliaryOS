@@ -1,0 +1,150 @@
+# SPDX-License-Identifier: LGPL-3.0-or-later
+"""Host tests for ACPI graph and Windows proof validation."""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import struct
+import tempfile
+import unittest
+
+import acpi_graph as graph
+
+
+def table(signature: str, payload: bytes = b"") -> bytes:
+    data = bytearray(signature.encode("ascii") + b"\0\0\0\0\2\0")
+    data.extend(b"AUXOS ")
+    data.extend(b"AUXOS   ")
+    data.extend(struct.pack("<I", 1))
+    data.extend(b"AUX ")
+    data.extend(struct.pack("<I", 1))
+    data.extend(payload)
+    struct.pack_into("<I", data, 4, len(data))
+    data[9] = (-sum(data)) & 0xFF
+    return bytes(data)
+
+
+def rsdp(xsdt: int, length: int = 36) -> bytes:
+    data = bytearray(b"RSD PTR " + b"\0" * 28)
+    data[8] = 0
+    data[9:15] = b"AUXOS "
+    data[15] = 2
+    struct.pack_into("<I", data, 16, 0)
+    struct.pack_into("<I", data, 20, length)
+    struct.pack_into("<Q", data, 24, xsdt)
+    data[8] = (-sum(data[:20])) & 0xFF
+    data[32] = (-sum(data)) & 0xFF
+    return bytes(data)
+
+
+def fadt(dsdt: int, facs: int = 0) -> bytes:
+    data = bytearray(table("FACP", b"\0" * 112))
+    struct.pack_into("<I", data, 36, facs & 0xFFFFFFFF)
+    struct.pack_into("<I", data, 40, dsdt & 0xFFFFFFFF)
+    struct.pack_into("<I", data, 112, 1 << 20)
+    struct.pack_into("<Q", data, 132, facs)
+    struct.pack_into("<Q", data, 140, dsdt)
+    data[9] = 0
+    data[9] = (-sum(data)) & 0xFF
+    return bytes(data)
+
+
+def manifest(directory: Path, prefix: str, case: str, nodes: list[dict], root: int = 0, source: str = "generated") -> None:
+    payload = {"schema_version": 1, "case": case, "domain_id": 4, "generation": 7, "source": source, "root": root, "nodes": nodes}
+    if prefix == "efi":
+        payload.update({"system_pa": 0x1000, "config_pa": 0x2000, "ebs_key": 9, "memory_map": []})
+    (directory / f"acpi-{prefix}.json").write_text(json.dumps(payload), encoding="utf-8")
+
+
+def write_nodes(directory: Path, prefix: str, values: list[tuple[str, str, int, bytes, list[dict]]]) -> list[dict]:
+    result = []
+    for index, (kind, signature, address, data, edges) in enumerate(values):
+        name = f"acpi-{prefix}-{index:02d}.bin"
+        (directory / name).write_bytes(data)
+        result.append({"index": index, "kind": kind, "signature": signature, "instance": 0 if kind in ("rsdp", "asset") else 1, "address": address, "length": len(data), "sha256": hashlib.sha256(data).hexdigest(), "file": name, "edges": edges})
+    return result
+
+
+class GraphTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.directory = Path(self.tmp.name)
+        self.case = "EFI-TEST-CASE-acpi-graph"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def make_graph(self, prefix="kernel", relocate=False):
+        dsdt_address = 0x3000 if not relocate else 0x13000
+        xsdt_address = 0x2000 if not relocate else 0x12000
+        fadt_address = 0x4000 if not relocate else 0x14000
+        dsdt = table("DSDT", b"\0")
+        fadt_data = fadt(dsdt_address)
+        xsdt_data = table("XSDT", struct.pack("<Q", fadt_address))
+        root_data = rsdp(xsdt_address)
+        nodes = write_nodes(self.directory, prefix, [
+            ("rsdp", "RSDP", 0x1000 if not relocate else 0x11000, root_data, [{"link": "xsdt", "to": 1}]),
+            ("sdt", "XSDT", xsdt_address, xsdt_data, [{"link": "entry", "to": 2}]),
+            ("sdt", "FACP", fadt_address, fadt_data, [{"link": "dsdt", "to": 3}]),
+            ("sdt", "DSDT", dsdt_address, dsdt, []),
+        ])
+        manifest(self.directory, prefix, self.case, nodes)
+        return graph.Graph.from_manifest(self.directory, f"acpi-{prefix}.json")
+
+    def test_relocated_graph_preserves_payload(self):
+        left = self.make_graph()
+        right = self.make_graph("efi", True)
+        self.assertEqual(graph.compare_graphs(left, right), [])
+
+    def test_bad_rsdp_checksum_is_rejected(self):
+        self.make_graph()
+        path = self.directory / "acpi-kernel-00.bin"
+        data = bytearray(path.read_bytes())
+        data[8] ^= 1
+        path.write_bytes(data)
+        with self.assertRaises(graph.AcpiError):
+            graph.Graph.from_manifest(self.directory, "acpi-kernel.json")
+
+    def test_bad_xsdt_pointer_is_rejected(self):
+        self.make_graph()
+        path = self.directory / "acpi-kernel-00.bin"
+        data = bytearray(path.read_bytes())
+        struct.pack_into("<Q", data, 24, 0x9999)
+        data[8] = (-sum(data[:20])) & 0xFF
+        data[32] = (-sum(data)) & 0xFF
+        path.write_bytes(data)
+        with self.assertRaises(graph.AcpiError):
+            graph.Graph.from_manifest(self.directory, "acpi-kernel.json")
+
+    def test_windows_proof_rejects_trailing_bytes_and_duplicates(self):
+        dsdt = table("DSDT", b"\0")
+        proof = graph.write_windows_proof(self.case, "0123456789abcdef0123456789abcdef", [b"DSDT"], {"DSDT": dsdt})
+        with self.assertRaises(graph.AcpiError):
+            graph.parse_windows_proof(proof + b"\0", self.case)
+        duplicate = bytearray(proof)
+        struct.pack_into("<I", duplicate, 16, 2)
+        duplicate.extend(b"DSDT" + struct.pack("<I", len(dsdt)) + dsdt)
+        with self.assertRaises(graph.AcpiError):
+            graph.parse_windows_proof(bytes(duplicate), self.case)
+
+    def test_windows_proof_round_trip(self):
+        dsdt = table("DSDT", b"\0")
+        proof = graph.write_windows_proof(self.case, "0123456789abcdef0123456789abcdef", [b"DSDT"], {"DSDT": dsdt})
+        parsed = graph.parse_windows_proof(proof, self.case, "0123456789abcdef0123456789abcdef")
+        self.assertEqual(parsed.records_for("DSDT"), [dsdt])
+
+
+class AcpiCheckImportTest(unittest.TestCase):
+    def test_checker_module_is_importable_as_a_script(self):
+        path = Path(__file__).with_name("acpi-check.py")
+        spec = importlib.util.spec_from_file_location("acpi_checker", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.assertTrue(callable(module.check))
+
+
+if __name__ == "__main__":
+    unittest.main()

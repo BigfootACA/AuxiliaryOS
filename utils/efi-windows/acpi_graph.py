@@ -1,0 +1,540 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: LGPL-3.0-or-later
+"""Strict ACPI graph and Windows proof primitives.
+
+The checker deliberately treats manifests as claims.  Every address, edge and
+digest is rebuilt from the bytes saved beside the manifest before it is used.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import hashlib
+import json
+from pathlib import Path
+import re
+import struct
+from typing import Iterable, Mapping, Sequence
+
+
+MAX_NODES = 72
+MAX_ROOTS = 64
+MAX_PROOF = 2 * 1024 * 1024
+ACPI_GUID = bytes.fromhex("71e86888f1e4d311bc220080c73c8881")
+SIGNATURE_RE = re.compile(r"^[A-Z0-9_]{4}$")
+PROOF_MAGIC = b"ACPIWIN1"
+
+
+class AcpiError(ValueError):
+    """A malformed or inconsistent ACPI artifact."""
+
+
+class MissingEvidence(AcpiError):
+    """An otherwise valid case did not provide a required observation."""
+
+
+def _u16(data: bytes, offset: int) -> int:
+    if offset < 0 or offset + 2 > len(data):
+        raise AcpiError("truncated u16")
+    return struct.unpack_from("<H", data, offset)[0]
+
+
+def _u32(data: bytes, offset: int) -> int:
+    if offset < 0 or offset + 4 > len(data):
+        raise AcpiError("truncated u32")
+    return struct.unpack_from("<I", data, offset)[0]
+
+
+def _u64(data: bytes, offset: int) -> int:
+    if offset < 0 or offset + 8 > len(data):
+        raise AcpiError("truncated u64")
+    return struct.unpack_from("<Q", data, offset)[0]
+
+
+def checksum(data: bytes) -> int:
+    return sum(data) & 0xFF
+
+
+def sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _json_object(path: Path) -> dict:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        raise MissingEvidence(f"cannot read {path.name}: {error}") from error
+    if not isinstance(value, dict):
+        raise AcpiError(f"{path.name} is not a JSON object")
+    return value
+
+
+def _integer(value, name: str, *, minimum=0, maximum=None) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise AcpiError(f"{name} must be an integer")
+    if value < minimum or (maximum is not None and value > maximum):
+        raise AcpiError(f"{name} is outside its allowed range")
+    return value
+
+
+def _signature(value, name="signature") -> str:
+    if not isinstance(value, str) or not SIGNATURE_RE.fullmatch(value):
+        raise AcpiError(f"invalid {name}")
+    return value
+
+
+def _basename(value: str) -> str:
+    if not isinstance(value, str) or Path(value).name != value:
+        raise AcpiError("node file must be a basename")
+    if not re.fullmatch(r"acpi-(?:kernel|efi)-[0-9]{2}\.bin", value):
+        raise AcpiError(f"invalid node file name: {value}")
+    return value
+
+
+@dataclass(frozen=True)
+class Edge:
+    link: str
+    to: int
+
+
+@dataclass
+class Node:
+    index: int
+    kind: str
+    signature: str
+    instance: int
+    address: int
+    length: int
+    digest: str
+    file: str
+    data: bytes = field(repr=False)
+    edges: tuple[Edge, ...] = ()
+
+    def edge(self, link: str) -> "Node | None":
+        values = [edge.to for edge in self.edges if edge.link == link]
+        if len(values) > 1:
+            raise AcpiError(f"node {self.index} has duplicate {link} edges")
+        return self.graph.nodes[values[0]] if values else None  # type: ignore[attr-defined]
+
+
+@dataclass
+class Graph:
+    case: str
+    domain_id: int
+    generation: int
+    source: str
+    root: int
+    nodes: list[Node]
+    system_pa: int | None = None
+    config_pa: int | None = None
+    ebs_key: int | None = None
+    memory_map: list[dict] | None = None
+    metadata: dict = field(default_factory=dict)
+
+    def __post_init__(self):
+        for node in self.nodes:
+            object.__setattr__(node, "graph", self)
+
+    @property
+    def root_node(self) -> Node:
+        try:
+            node = self.nodes[self.root]
+        except (IndexError, TypeError) as error:
+            raise AcpiError("graph root is out of range") from error
+        if node.kind != "rsdp":
+            raise AcpiError("graph root is not an RSDP")
+        return node
+
+    @property
+    def xsdt(self) -> Node:
+        links = [edge.to for edge in self.root_node.edges if edge.link == "xsdt"]
+        if len(links) != 1:
+            raise AcpiError("graph must contain one XSDT edge")
+        node = self.nodes[links[0]]
+        if node.signature != "XSDT" or node.kind != "sdt":
+            raise AcpiError("RSDP XSDT edge does not target XSDT")
+        return node
+
+    @property
+    def root_tables(self) -> list[Node]:
+        return [self.nodes[edge.to] for edge in self.xsdt.edges if edge.link == "entry"]
+
+    def by_signature(self, signature: str) -> list[Node]:
+        return [node for node in self.nodes if node.signature == signature]
+
+    @classmethod
+    def from_manifest(cls, directory: Path, name: str) -> "Graph":
+        manifest_path = directory / name
+        manifest = _json_object(manifest_path)
+        if manifest.get("schema_version") != 1:
+            raise AcpiError(f"{name}: unsupported schema version")
+        case = manifest.get("case")
+        if not isinstance(case, str) or not case:
+            raise AcpiError(f"{name}: invalid case")
+        source = manifest.get("source")
+        if source not in ("generated", "incoming"):
+            raise AcpiError(f"{name}: invalid source")
+        domain = _integer(manifest.get("domain_id"), "domain_id", maximum=(1 << 64) - 1)
+        generation = _integer(manifest.get("generation"), "generation", maximum=(1 << 64) - 1)
+        raw_nodes = manifest.get("nodes")
+        if not isinstance(raw_nodes, list) or not raw_nodes or len(raw_nodes) > MAX_NODES:
+            raise AcpiError(f"{name}: invalid node count")
+        nodes: list[Node] = []
+        for expected_index, raw in enumerate(raw_nodes):
+            if not isinstance(raw, dict):
+                raise AcpiError(f"{name}: node is not an object")
+            index = _integer(raw.get("index"), "node index", maximum=MAX_NODES - 1)
+            if index != expected_index:
+                raise AcpiError(f"{name}: node indices are not contiguous")
+            kind = raw.get("kind")
+            if kind not in ("rsdp", "sdt", "facs", "asset"):
+                raise AcpiError(f"{name}: invalid node kind")
+            signature = raw.get("signature")
+            if kind == "rsdp":
+                if signature != "RSDP":
+                    raise AcpiError("RSDP node has the wrong signature")
+            elif kind == "facs":
+                if signature != "FACS":
+                    raise AcpiError("FACS node has the wrong signature")
+            elif kind == "asset":
+                if signature != "BGRT-image":
+                    raise AcpiError("asset node has the wrong signature")
+            else:
+                signature = _signature(signature)
+            instance = _integer(raw.get("instance"), "node instance", maximum=MAX_ROOTS)
+            address = _integer(raw.get("address"), "node address", maximum=(1 << 64) - 1)
+            length = _integer(raw.get("length"), "node length", minimum=1, maximum=MAX_PROOF)
+            digest = raw.get("sha256")
+            if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+                raise AcpiError("node sha256 must be lowercase hexadecimal")
+            file = _basename(raw.get("file"))
+            if file != f"acpi-{name.removeprefix('acpi-').removesuffix('.json')}-" + f"{index:02d}.bin":
+                # A manifest may be named acpi-kernel.json/acpi-efi.json only.
+                expected_prefix = "kernel" if name == "acpi-kernel.json" else "efi"
+                if file != f"acpi-{expected_prefix}-{index:02d}.bin":
+                    raise AcpiError(f"{name}: node file does not match its index")
+            try:
+                data = (directory / file).read_bytes()
+            except OSError as error:
+                raise MissingEvidence(f"missing {file}: {error}") from error
+            if len(data) != length or sha256(data) != digest:
+                raise AcpiError(f"{file}: length or sha256 does not match manifest")
+            edges_raw = raw.get("edges", [])
+            if not isinstance(edges_raw, list):
+                raise AcpiError("node edges must be an array")
+            edges: list[Edge] = []
+            for edge in edges_raw:
+                if not isinstance(edge, dict) or edge.get("link") not in (
+                    "xsdt", "entry", "dsdt", "facs", "asset"
+                ):
+                    raise AcpiError("invalid graph edge")
+                to = _integer(edge.get("to"), "edge target", maximum=MAX_NODES - 1)
+                edges.append(Edge(edge["link"], to))
+            nodes.append(Node(index, kind, signature, instance, address, length, digest, file, data, tuple(edges)))
+        root = _integer(manifest.get("root"), "root", maximum=MAX_NODES - 1)
+        graph = cls(case, domain, generation, source, root, nodes)
+        graph.system_pa = _optional_uint(manifest, "system_pa")
+        graph.config_pa = _optional_uint(manifest, "config_pa")
+        graph.ebs_key = _optional_uint(manifest, "ebs_key")
+        memory_map = manifest.get("memory_map")
+        if memory_map is not None:
+            if not isinstance(memory_map, list):
+                raise AcpiError("memory_map must be an array")
+            graph.memory_map = []
+            for descriptor in memory_map:
+                if not isinstance(descriptor, dict):
+                    raise AcpiError("memory map descriptor is not an object")
+                graph.memory_map.append({
+                    key: _integer(descriptor.get(key), key, maximum=(1 << 64) - 1)
+                    for key in ("type", "pa", "pages", "attributes")
+                })
+        graph.metadata = manifest
+        graph.validate()
+        return graph
+
+    def validate(self) -> None:
+        if len(self.nodes) > MAX_NODES:
+            raise AcpiError("too many graph nodes")
+        self.root_node
+        self.xsdt
+        intervals = []
+        for node in self.nodes:
+            if node.address + node.length > 1 << 64:
+                raise AcpiError("ACPI address wraps")
+            for start, end, other in intervals:
+                if node.address < end and start < node.address + node.length:
+                    raise AcpiError(f"ACPI nodes {other} and {node.index} overlap")
+            intervals.append((node.address, node.address + node.length, node.index))
+            if node.kind == "sdt":
+                if len(node.data) < 36 or _u32(node.data, 4) != len(node.data):
+                    raise AcpiError(f"{node.signature} has an invalid header length")
+                if node.data[:4] != node.signature.encode("ascii") or checksum(node.data):
+                    raise AcpiError(f"{node.signature} has an invalid signature/checksum")
+            elif node.kind == "rsdp":
+                self._validate_rsdp(node)
+            elif node.kind == "facs":
+                if node.data[:4] != b"FACS" or _u32(node.data, 4) < 64 or _u32(node.data, 4) != len(node.data):
+                    raise AcpiError("invalid FACS")
+        self._validate_edges_and_links()
+
+    def _validate_rsdp(self, node: Node) -> None:
+        if node.data[:8] != b"RSD PTR " or len(node.data) < 36 or node.data[15] < 2:
+            raise AcpiError("invalid ACPI 2.0 RSDP")
+        if _u32(node.data, 20) != len(node.data) or checksum(node.data[:20]) or checksum(node.data):
+            raise AcpiError("invalid RSDP length/checksum")
+        if not _u64(node.data, 24):
+            raise AcpiError("ARM64 ACPI graph requires XSDT")
+
+    def _validate_edges_and_links(self) -> None:
+        if len([edge for edge in self.root_node.edges if edge.link == "xsdt"]) != 1:
+            raise AcpiError("RSDP must have one XSDT edge")
+        xsdt = self.xsdt
+        if _u64(self.root_node.data, 24) != xsdt.address:
+            raise AcpiError("RSDP XSDT pointer does not match the graph")
+        expected_entries = (len(xsdt.data) - 36) // 8
+        if len(xsdt.data) < 36 or (len(xsdt.data) - 36) % 8 or expected_entries != len(
+            [edge for edge in xsdt.edges if edge.link == "entry"]
+        ):
+            raise AcpiError("XSDT entry topology is inconsistent")
+        address_map = {node.address: node for node in self.nodes}
+        entry_edges = [edge for edge in xsdt.edges if edge.link == "entry"]
+        for index, edge in enumerate(entry_edges):
+            target = self.nodes[edge.to]
+            pointer = _u64(xsdt.data, 36 + index * 8)
+            if pointer != target.address:
+                raise AcpiError("XSDT entry does not match its node address")
+            if target.kind != "sdt" or target.signature in ("XSDT", "RSDT", "DSDT", "FACS"):
+                raise AcpiError("XSDT contains an invalid child")
+        for node in self.nodes:
+            if node.kind != "sdt":
+                continue
+            if node.signature == "FACP":
+                if len(node.data) < 40:
+                    raise AcpiError("FADT is too short")
+                dsdt = _u32(node.data, 40)
+                facs = _u32(node.data, 36)
+                if len(node.data) >= 148 and _u64(node.data, 140):
+                    dsdt = _u64(node.data, 140)
+                if len(node.data) >= 140 and _u64(node.data, 132):
+                    facs = _u64(node.data, 132)
+                self._check_link(node, "dsdt", dsdt, address_map, "DSDT")
+                if facs:
+                    self._check_link(node, "facs", facs, address_map, "FACS")
+            elif node.signature == "BGRT" and len(node.data) >= 48:
+                image = _u64(node.data, 40)
+                if image:
+                    self._check_link(node, "asset", image, address_map, "BGRT-image")
+
+    def _check_link(self, node: Node, link: str, address: int, address_map: Mapping[int, Node], expected: str) -> None:
+        matches = [edge for edge in node.edges if edge.link == link]
+        if len(matches) != 1 or matches[0].to >= len(self.nodes):
+            raise AcpiError(f"{node.signature} has a malformed {link} edge")
+        target = self.nodes[matches[0].to]
+        if address != target.address or target.signature != expected:
+            raise AcpiError(f"{node.signature} {link} pointer is inconsistent")
+
+    def table_order(self) -> list[Node]:
+        return self.root_tables
+
+
+def _optional_uint(value: Mapping, key: str) -> int | None:
+    if key not in value:
+        return None
+    return _integer(value[key], key, maximum=(1 << 64) - 1)
+
+
+def _field_slice(data: bytes, start: int, size: int) -> bytes:
+    if start + size > len(data):
+        raise AcpiError("relocation field is outside the table")
+    return data[start : start + size]
+
+
+def _zero_fields(data: bytes, fields: Iterable[tuple[int, int]]) -> bytes:
+    result = bytearray(data)
+    for offset, size in fields:
+        _field_slice(result, offset, size)
+        result[offset : offset + size] = b"\0" * size
+    return bytes(result)
+
+
+def _relocation_fields(node: Node) -> list[tuple[int, int]]:
+    if node.kind == "rsdp":
+        return [(16, 4), (24, 8), (8, 1), (32, 1)]
+    if node.kind != "sdt":
+        return []
+    fields = [(9, 1)]
+    if node.signature == "XSDT":
+        fields += [(4, 4), (36, len(node.data) - 36)]
+    elif node.signature == "FACP":
+        fields += [(36, 4), (40, 4)]
+        if len(node.data) >= 140:
+            fields.append((132, 8))
+        if len(node.data) >= 148:
+            fields.append((140, 8))
+    elif node.signature == "BGRT" and len(node.data) >= 48:
+        fields.append((40, 8))
+    return fields
+
+
+def compare_graphs(kernel: Graph, efi: Graph) -> list[dict]:
+    """Compare source and EBS graphs, allowing only specified relocations."""
+    checks: list[dict] = []
+    if (kernel.case, kernel.domain_id, kernel.generation, kernel.source) != (
+        efi.case, efi.domain_id, efi.generation, efi.source
+    ):
+        checks.append({"layer": "efi", "code": "domain-metadata-mismatch"})
+        return checks
+    if len(kernel.table_order()) != len(efi.table_order()):
+        checks.append({"layer": "efi", "code": "root-count-mismatch", "expected": len(kernel.table_order()), "actual": len(efi.table_order())})
+    # Match by XSDT order and same-signature instance, as required by the contract.
+    for index, (left, right) in enumerate(zip(kernel.nodes, efi.nodes)):
+        if (left.kind, left.signature, left.instance, left.length) != (
+            right.kind, right.signature, right.instance, right.length
+        ):
+            checks.append({"layer": "efi", "code": "topology-mismatch", "offset": index, "expected": left.signature, "actual": right.signature})
+            continue
+        if _zero_fields(left.data, _relocation_fields(left)) != _zero_fields(right.data, _relocation_fields(right)):
+            differing = next((offset for offset, (a, b) in enumerate(zip(left.data, right.data)) if a != b), 0)
+            checks.append({"layer": "efi", "code": "table-bytes-mismatch", "table": left.signature, "instance": left.instance, "offset": differing, "expected": sha256(left.data), "actual": sha256(right.data)})
+        if checksum(right.data) and right.kind == "sdt":
+            checks.append({"layer": "efi", "code": "handoff-checksum", "table": right.signature, "instance": right.instance})
+    return checks
+
+
+@dataclass(frozen=True)
+class WindowsProof:
+    case: str
+    invocation: str
+    enum_ids: tuple[bytes, ...]
+    records: tuple[tuple[str, bytes], ...]
+
+    def records_for(self, signature: str) -> list[bytes]:
+        return [data for name, data in self.records if name == signature]
+
+
+def parse_windows_proof(data: bytes, expected_case: str | None = None, expected_invocation: str | None = None) -> WindowsProof:
+    if len(data) > MAX_PROOF or len(data) < 20 or data[:8] != PROOF_MAGIC:
+        raise AcpiError("invalid ACPIWIN header")
+    case_length, invocation_length, enum_count, record_count = struct.unpack_from("<HHII", data, 8)
+    if not 1 <= case_length <= 160 or invocation_length != 32 or enum_count > MAX_ROOTS or record_count > MAX_ROOTS:
+        raise AcpiError("ACPIWIN count or token length is invalid")
+    offset = 20
+    end = offset + case_length + invocation_length + enum_count * 4
+    if end > len(data):
+        raise AcpiError("truncated ACPIWIN metadata")
+    try:
+        case = data[offset : offset + case_length].decode("ascii")
+        invocation = data[offset + case_length : offset + case_length + invocation_length].decode("ascii")
+    except UnicodeDecodeError as error:
+        raise AcpiError("ACPIWIN metadata is not ASCII") from error
+    if not case.startswith("EFI-TEST-CASE-") or "\r" in case or "\n" in case:
+        raise AcpiError("invalid ACPIWIN case")
+    if not re.fullmatch(r"[0-9a-f]{32}", invocation):
+        raise AcpiError("invalid ACPIWIN invocation")
+    if expected_case is not None and case != expected_case:
+        raise AcpiError("ACPIWIN case does not match this VM")
+    if expected_invocation is not None and invocation != expected_invocation:
+        raise AcpiError("ACPIWIN invocation does not match this run")
+    offset += case_length + invocation_length
+    enum_ids = tuple(data[offset + index * 4 : offset + (index + 1) * 4] for index in range(enum_count))
+    offset = end
+    records: list[tuple[str, bytes]] = []
+    seen: set[str] = set()
+    previous: bytes | None = None
+    for _ in range(record_count):
+        if offset + 8 > len(data):
+            raise AcpiError("truncated ACPIWIN record header")
+        raw_signature = data[offset : offset + 4]
+        length = _u32(data, offset + 4)
+        offset += 8
+        try:
+            signature = raw_signature.decode("ascii")
+        except UnicodeDecodeError as error:
+            raise AcpiError("non-ASCII ACPIWIN signature") from error
+        _signature(signature, "ACPIWIN signature")
+        if signature in seen or length < 36 or length > MAX_PROOF or offset + length > len(data):
+            raise AcpiError("invalid, duplicate or truncated ACPIWIN record")
+        if previous is not None and raw_signature < previous:
+            raise AcpiError("ACPIWIN records are not sorted by raw signature")
+        previous = raw_signature
+        table = data[offset : offset + length]
+        offset += length
+        if table[:4] != raw_signature or _u32(table, 4) != length or checksum(table):
+            raise AcpiError("ACPIWIN table has invalid length, signature or checksum")
+        seen.add(signature)
+        records.append((signature, table))
+    if offset != len(data):
+        raise AcpiError("ACPIWIN has trailing bytes")
+    return WindowsProof(case, invocation, enum_ids, tuple(records))
+
+
+def proof_id(signature: str) -> bytes:
+    return signature.encode("ascii")
+
+
+def compare_windows_proof(graph: Graph, proof: WindowsProof, features: Mapping[str, bool]) -> tuple[list[dict], list[dict]]:
+    checks: list[dict] = []
+    coverage: list[dict] = []
+    required = {"FACP", "DSDT", "APIC", "GTDT"}
+    if features.get("pci_ecam"):
+        required.add("MCFG")
+    if features.get("iort_dma"):
+        required.add("IORT")
+    if features.get("csrt_hal"):
+        required.add("CSRT")
+    table_nodes = [node for node in graph.table_order() if node.kind == "sdt"]
+    for signature in sorted({node.signature for node in table_nodes}):
+        instances = [node for node in table_nodes if node.signature == signature]
+        api = proof.records_for(signature)
+        if signature in required and not api:
+            checks.append({"layer": "windows", "code": "required-table-missing", "table": signature, "instance": 1})
+        for instance, node in enumerate(instances, 1):
+            visible = "bytes" if instance == 1 and api else "not-api-addressable"
+            coverage.append({"signature": signature, "instance": instance, "windows": visible})
+            if instance == 1:
+                if not api:
+                    continue
+                if api[0] != node.data:
+                    offset = next((index for index, (a, b) in enumerate(zip(api[0], node.data)) if a != b), min(len(api[0]), len(node.data)))
+                    checks.append({"layer": "windows", "code": "table-bytes-mismatch", "table": signature, "instance": 1, "offset": offset, "expected": sha256(node.data), "actual": sha256(api[0])})
+        enum_count = sum(1 for identifier in proof.enum_ids if identifier == proof_id(signature))
+        if len(instances) > 1 and enum_count not in (1, len(instances)):
+            checks.append({"layer": "windows", "code": "enum-instance-count", "table": signature, "expected": len(instances), "actual": enum_count})
+    return checks, coverage
+
+
+def parse_features(value: object) -> dict[str, bool]:
+    names = ("pci_ecam", "iort_dma", "csrt_hal", "kd", "spcr", "pptt", "bgrt")
+    if not isinstance(value, dict) or set(value) != set(names):
+        raise AcpiError("features must contain the fixed ACPI feature set")
+    if any(not isinstance(value[name], bool) for name in names):
+        raise AcpiError("feature values must be booleans")
+    return {name: value[name] for name in names}
+
+
+def write_windows_proof(case: str, invocation: str, enum_ids: Sequence[bytes], records: Mapping[str, bytes]) -> bytes:
+    """Build a canonical proof; used by host tests and fixture generation."""
+    if not isinstance(case, str) or not case.startswith("EFI-TEST-CASE-"):
+        raise AcpiError("invalid case")
+    if not re.fullmatch(r"[0-9a-f]{32}", invocation):
+        raise AcpiError("invalid invocation")
+    raw_ids = [bytes(identifier) for identifier in enum_ids]
+    if len(raw_ids) > MAX_ROOTS or any(len(identifier) != 4 for identifier in raw_ids):
+        raise AcpiError("invalid enum IDs")
+    items = sorted(records.items(), key=lambda item: item[0].encode("ascii"))
+    if len(items) > MAX_ROOTS:
+        raise AcpiError("too many proof records")
+    result = bytearray(struct.pack("<8sHHII", PROOF_MAGIC, len(case.encode()), 32, len(raw_ids), len(items)))
+    result.extend(case.encode("ascii"))
+    result.extend(invocation.encode("ascii"))
+    result.extend(b"".join(raw_ids))
+    for signature, table in items:
+        _signature(signature)
+        if len(table) < 36 or _u32(table, 4) != len(table) or checksum(table):
+            raise AcpiError("invalid proof table")
+        result.extend(signature.encode("ascii"))
+        result.extend(struct.pack("<I", len(table)))
+        result.extend(table)
+    if len(result) > MAX_PROOF:
+        raise AcpiError("proof is too large")
+    return bytes(result)

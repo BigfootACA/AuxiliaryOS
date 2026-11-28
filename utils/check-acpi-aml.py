@@ -7,7 +7,14 @@ import pathlib
 import re
 import shutil
 import subprocess
+import sys
 import zlib
+
+try:
+    sys.path.insert(0, str(pathlib.Path(__file__).with_name("efi-windows")))
+    from acpi_graph import Graph
+except ImportError:
+    Graph = None
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 ACPICA_BIN = ROOT / "libs/acpica/upstream/generate/unix/bin"
@@ -24,6 +31,11 @@ def main():
     parser.add_argument("--output", type=pathlib.Path, required=True)
     parser.add_argument("--iasl", type=pathlib.Path, default=default_tool("iasl"))
     parser.add_argument("--acpiexec", type=pathlib.Path, default=default_tool("acpiexec"))
+    parser.add_argument(
+        "--graph",
+        type=pathlib.Path,
+        help="Optional acpi-kernel.json/acpi-efi.json directory to bind AML to the graph",
+    )
     args = parser.parse_args()
     for tool in (args.iasl, args.acpiexec):
         if not tool.is_file():
@@ -54,6 +66,20 @@ def main():
             checksum = None
     if expected is not None or not tables:
         raise RuntimeError("incomplete AML export")
+    graph_tables = None
+    if args.graph:
+        if Graph is None:
+            raise RuntimeError("ACPI graph checker is unavailable")
+        graph_path = args.graph
+        if graph_path.is_file():
+            graph_dir, graph_name = graph_path.parent, graph_path.name
+        else:
+            graph_dir, graph_name = graph_path, "acpi-kernel.json"
+        graph_tables = [node for node in Graph.from_manifest(graph_dir, graph_name).table_order() if node.signature in ("DSDT", "SSDT")]
+        if len(graph_tables) != len(tables):
+            raise RuntimeError("AML export count does not match the ACPI graph")
+        if any(expected.data != actual for expected, actual in zip(graph_tables, tables)):
+            raise RuntimeError("AML export bytes do not match the ACPI graph")
     for index, table in enumerate(tables):
         if table[:4] != b"DSDT" or sum(table) & 255:
             raise RuntimeError("invalid exported DSDT identity/checksum")
