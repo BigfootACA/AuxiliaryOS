@@ -284,7 +284,8 @@ static size_t reclaim_mm_locked(
 				arch_flush_tlb_page(va);
 				page_owner_clear(p,mm,va);
 				refs=page_ref_dec(p);
-				if(mode==MM_RECLAIM_FILE&&refs==1&&cgroup_memory_drop_file_cache(p))
+				if(mode==MM_RECLAIM_FILE&&refs==1&&
+					cgroup_memory_drop_file_cache(p,false))
 					refs=page_ref_dec(p);
 				if(refs==0)free_page(p);
 				if(mm->mapped_pages>0)mm->mapped_pages--;

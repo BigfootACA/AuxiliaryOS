@@ -40,7 +40,7 @@ struct address_space;
 typedef struct kmem_cache kmem_cache;
 typedef struct mm_shrinker mm_shrinker;
 struct mm_struct;
-typedef bool(*page_memory_reclaim_fn)(struct page*page);
+typedef bool(*page_memory_reclaim_fn)(struct page*page,bool from_cache);
 /*
  * The cache is opaque, so the type is complete enough to declare against as
  * soon as the typedef exists. Without this the three kmem_cache_* prototypes

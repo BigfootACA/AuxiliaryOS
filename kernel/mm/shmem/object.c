@@ -45,7 +45,7 @@ typedef struct shmem_object{
 
 static const file_operations shmem_file_ops;
 static const file_operations shmem_uncached_ops;
-static bool shmem_drop_page(page*p);
+static bool shmem_drop_page(page*p,bool from_cache);
 
 static void shmem_object_destroy(shmem_object*object);
 static void shmem_object_unref(shmem_object*object);
@@ -214,7 +214,7 @@ static page*shmem_page(shmem_object*object,size_t offset,bool create){
 	return p;
 }
 
-static bool shmem_drop_page(page*p){
+static bool shmem_drop_page(page*p,bool from_cache){
 	shmem_object*object;
 	bool found=false;
 	cgroup*origin;
@@ -223,9 +223,10 @@ static bool shmem_drop_page(page*p){
 	spinlock_lock(&object->lock);
 	for(size_t i=0;i<object->page_slots;i++){
 		if(object->pages[i]!=p)continue;
+		if(page_ref_read(p)!=(from_cache?2:1))break;
 		shmem_object_cache_ref(object);
 		if(!mm_file_cache_store(
-			object,i,page_to_virt(p),origin,shmem_object_reclaim_put
+			object,i,page_to_virt(p),origin,shmem_object_cache_unref
 		)){
 			object->pages[i]=NULL;
 			found=true;
@@ -296,8 +297,13 @@ static int shmem_read(
 	while(left>0){
 		size_t chunk=MIN(left,PAGE_SIZE-(offset%PAGE_SIZE));
 		page*p=shmem_page(object,offset,false);
-		if(!p&&mm_file_cache_peek(object,offset/PAGE_SIZE,NULL))
+		bool cached=!p&&mm_file_cache_peek(object,offset/PAGE_SIZE,NULL);
+		if(cached)
 			p=shmem_page(object,offset,true);
+		if(!p&&cached){
+			spinlock_unlock(&object->lock);
+			RET(ENOMEM);
+		}
 		if(p)memcpy((uint8_t*)buffer+done,(uint8_t*)shmem_address(object,p,offset)+offset%PAGE_SIZE,chunk);
 		else memzero((uint8_t*)buffer+done,chunk);
 		offset+=chunk,done+=chunk,left-=chunk;

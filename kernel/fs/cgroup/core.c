@@ -225,9 +225,10 @@ int cgroup_rmdir(cgroup*cg){
 	if(cg==&cgroup_root)return EBUSY;
 	spinlock_lock(&cgroup_lock);
 	if(cg->removed)r=ENOENT;
-	else if(cg->children.count||cg->populated)r=EBUSY;
+	else if(cg->children.count||cg->offline_children||cg->populated)r=EBUSY;
 	else{
-		parent=cg->parent;
+		parent=cgroup_get_locked(cg->parent);
+		parent->offline_children++;
 		list_queue_remove(&cg->parent->children,&cg->sibling);
 		cg->removed=true;
 	}
@@ -237,6 +238,10 @@ int cgroup_rmdir(cgroup*cg){
 		cgroup_memory_offline(cg,parent);
 		mm_swap_reparent_cgroup(cg,parent);
 		mm_file_cache_reparent_cgroup(cg,parent);
+		spinlock_lock(&cgroup_lock);
+		if(parent->offline_children)parent->offline_children--;
+		spinlock_unlock(&cgroup_lock);
+		cgroup_put(parent);
 		cgroup_put(cg);
 	}
 	return r;

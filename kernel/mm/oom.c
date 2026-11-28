@@ -248,7 +248,7 @@ static void oom_end_event(void){
 
 static bool oom_handle_allocation_common(
 	cgroup*root,task*requester,unsigned order,uint32_t alloc_flags,
-	size_t*victims_out,bool*requester_killed
+	size_t*victims_out,bool*requester_killed,bool*retry
 ){
 	task*victim;
 	task*victims[OOM_TASK_SNAPSHOT_MAX];
@@ -263,12 +263,17 @@ static bool oom_handle_allocation_common(
 	enum oom_begin_result begin;
 	if(victims_out)*victims_out=0;
 	if(requester_killed)*requester_killed=false;
+	if(retry)*retry=false;
 	if(unlikely(!has_bit(alloc_flags,MM_ALLOC_OOM)))return false;
 	if(unlikely(!sched_is_enabled()||!requester))return false;
 	before=mm_page_free_count();
 	begin=oom_begin_event(requester,&event);
 	if(begin==OOM_BEGIN_RECURSIVE)return false;
-	if(begin==OOM_BEGIN_CONTENDER)return oom_wait_for_event();
+	if(begin==OOM_BEGIN_CONTENDER){
+		bool waited=oom_wait_for_event();
+		if(retry)*retry=waited;
+		return waited;
+	}
 	total=mm_page_total_count();
 	if(unlikely(!(victim=root?oom_select_victim_in(root,requester):
 		oom_select_victim(requester))))goto report;
@@ -343,17 +348,17 @@ static bool oom_handle_allocation_common(
 
 bool oom_handle_allocation(unsigned order,uint32_t alloc_flags){
 	return oom_handle_allocation_common(
-		NULL,task_current(),order,alloc_flags,NULL,NULL
+		NULL,task_current(),order,alloc_flags,NULL,NULL,NULL
 	);
 }
 
 size_t oom_handle_allocation_in(
 	cgroup*cg,task*requester,unsigned order,uint32_t alloc_flags,
-	bool*requester_killed
+	bool*requester_killed,bool*retry
 ){
 	size_t victims=0;
 	(void)oom_handle_allocation_common(
-		cg,requester,order,alloc_flags,&victims,requester_killed
+		cg,requester,order,alloc_flags,&victims,requester_killed,retry
 	);
 	return victims;
 }

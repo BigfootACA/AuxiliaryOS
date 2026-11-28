@@ -69,7 +69,18 @@ static tmpfs_node*node_ref(tmpfs_node*n){
 }
 
 static void tmpfs_node_reclaim_put(void*data){
-	tmpfs_node_unref(data);
+	tmpfs_node*n=data;
+	tmpfs_super*sb=n?n->super:NULL;
+	tmpfs_node_unref(n);
+	tmpfs_super_unref(sb);
+}
+
+void tmpfs_super_ref(tmpfs_super*sb){
+	if(sb)__atomic_add_fetch(&sb->refs,1,__ATOMIC_RELAXED);
+}
+
+void tmpfs_super_unref(tmpfs_super*sb){
+	if(sb&&__atomic_sub_fetch(&sb->refs,1,__ATOMIC_ACQ_REL)==0)free(sb);
 }
 
 static void node_free(tmpfs_node*n){
@@ -126,14 +137,18 @@ void tmpfs_node_unref(tmpfs_node*n){
 void tmpfs_node_cache_ref(tmpfs_node*n){
 	if(!n)return;
 	tmpfs_node_ref(n);
+	tmpfs_super_ref(n->super);
 	__atomic_add_fetch(&n->cache_refs,1,__ATOMIC_RELAXED);
 }
 
 void tmpfs_node_cache_unref(void*data){
 	tmpfs_node*n=data;
+	tmpfs_super*sb;
 	if(!n)return;
+	sb=n->super;
 	if(n->cache_refs)__atomic_sub_fetch(&n->cache_refs,1,__ATOMIC_RELAXED);
 	tmpfs_node_unref(n);
+	tmpfs_super_unref(sb);
 }
 
 void tmpfs_node_touch(tmpfs_node*n,tmpfs_time_kind kind){
@@ -293,6 +308,7 @@ page*tmpfs_node_page(tmpfs_node*n,size_t off,bool create){
 		return NULL;
 	}else memzero(page_to_virt(p),PAGE_SIZE);
 	tmpfs_node_ref(n);
+	tmpfs_super_ref(n->super);
 	cgroup_memory_set_file_reclaim_ref(
 		p,tmpfs_node_drop_page,n,tmpfs_node_reclaim_put
 	);
@@ -300,7 +316,7 @@ page*tmpfs_node_page(tmpfs_node*n,size_t off,bool create){
 	return p;
 }
 
-bool tmpfs_node_drop_page(page*p){
+bool tmpfs_node_drop_page(page*p,bool from_cache){
 	tmpfs_node*n;
 	bool found=false;
 	cgroup*origin;
@@ -309,6 +325,7 @@ bool tmpfs_node_drop_page(page*p){
 	spinlock_lock(&n->super->lock);
 	for(size_t i=0;i<n->page_slots;i++){
 		if(n->pages[i]!=p)continue;
+		if(page_ref_read(p)!=(from_cache?2:1))break;
 		tmpfs_node_cache_ref(n);
 		if(!mm_file_cache_store(n,i,page_to_virt(p),origin,tmpfs_node_cache_unref)){
 			n->pages[i]=NULL;
@@ -372,6 +389,7 @@ int tmpfs_mount(filesystem*fs,file*root){
 	if(!(sb=fs->userdata)){
 		// first mount of this filesystem, build its root directory
 		if(unlikely(!(sb=zalloc(sizeof(tmpfs_super)))))RET(ENOMEM);
+		sb->refs=1;
 		sb->lock=(spinlock)spinlock_initiator;
 	sb->root=tmpfs_node_new("",FILE_FOLDER,S_IRWXU|S_IRGRP|S_IXGRP|S_IROTH|S_IXOTH,1);
 		if(unlikely(!sb->root)){
@@ -396,7 +414,7 @@ int tmpfs_umount(filesystem*fs){
 	fs->userdata=NULL;
 	// the tree itself is released as the last handles drop their nodes
 	tmpfs_node_unref(sb->root);
-	free(sb);
+	tmpfs_super_unref(sb);
 	return 0;
 }
 

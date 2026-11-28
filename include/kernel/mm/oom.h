@@ -37,7 +37,7 @@ extern task*oom_select_victim(task*requester);
 extern bool oom_handle_allocation(unsigned order,uint32_t alloc_flags);
 extern size_t oom_handle_allocation_in(
 	struct cgroup*cg,struct task*requester,unsigned order,uint32_t alloc_flags,
-	bool*requester_killed
+	bool*requester_killed,bool*retry
 );
 
 #if defined(HAVE_uint64_t)

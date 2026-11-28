@@ -42,6 +42,7 @@ struct cgroup{
 	cgroup*parent;
 	list sibling;
 	list_queue children;
+	unsigned offline_children;
 	// live tasks right in it, and in it and below
 	size_t tasks;
 	size_t populated;

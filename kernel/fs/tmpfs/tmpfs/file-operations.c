@@ -38,10 +38,15 @@ static int tmpfs_read(file*fo,void*buff,size_t to_read,size_t*reads,off_t*pos){
 	left=MIN(to_read,n->size-off);
 	while(left>0){
 		chunk=MIN(left,PAGE_SIZE-(off%PAGE_SIZE));
+		bool cached=mm_file_cache_peek(n,off/PAGE_SIZE,NULL);
 		// a hole reads as zeroes rather than allocating a page
 		if((p=tmpfs_node_page(n,off,false))||
-			mm_file_cache_peek(n,off/PAGE_SIZE,NULL))
+			cached)
 			p=p?:tmpfs_node_page(n,off,true);
+		if(!p&&cached){
+			spinlock_unlock(&sb->lock);
+			RET(ENOMEM);
+		}
 		if(p)
 			memcpy(buff+done,page_to_virt(p)+(off%PAGE_SIZE),chunk);
 		else memzero(buff+done,chunk);

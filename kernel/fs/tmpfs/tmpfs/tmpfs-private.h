@@ -80,6 +80,7 @@ struct tmpfs_node{
 };
 
 struct tmpfs_super{
+	unsigned refs;
 	tmpfs_node*root;
 	spinlock lock;
 	uint64_t next_ino;
@@ -107,11 +108,13 @@ extern tmpfs_node*tmpfs_node_ref(tmpfs_node*n);
 extern void tmpfs_node_unref(tmpfs_node*n);
 extern void tmpfs_node_cache_ref(tmpfs_node*n);
 extern void tmpfs_node_cache_unref(void*data);
+extern void tmpfs_super_ref(tmpfs_super*sb);
+extern void tmpfs_super_unref(tmpfs_super*sb);
 extern void tmpfs_dir_add(tmpfs_node*dir,tmpfs_node*n);
 extern void tmpfs_dir_del(tmpfs_node*dir,tmpfs_node*n);
 extern tmpfs_node*tmpfs_node_lookup(tmpfs_node*dir,const char*name);
 extern page*tmpfs_node_page(tmpfs_node*n,size_t off,bool create);
-extern bool tmpfs_node_drop_page(page*p);
+extern bool tmpfs_node_drop_page(page*p,bool from_cache);
 extern void tmpfs_node_truncate(tmpfs_super*sb,tmpfs_node*n,size_t size);
 extern tmpfs_super*tmpfs_file_super(file*fo);
 extern tmpfs_node*tmpfs_file_node(file*fo);

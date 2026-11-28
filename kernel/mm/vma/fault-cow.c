@@ -26,18 +26,26 @@ static bool fault_remap_test;
 static task*fault_oom_test_task;
 
 static int fault_memory_oom(
-	mm_struct*mm,uintn_t addr,bool*requester_killed
+	mm_struct*mm,uintn_t addr,cgroup*prepared_limit,
+	bool*requester_killed,bool*retry_out
 ){
-	cgroup*cg=mm?mm_swap_origin(mm,round_down(addr,PAGE_SIZE)):NULL;
+	cgroup*cg=prepared_limit;
 	int victims;
+	bool retry=false;
+	if(retry_out)*retry_out=false;
+	if(!cg)cg=mm?mm_swap_origin(mm,round_down(addr,PAGE_SIZE)):NULL;
 	if(!cg)cg=cgroup_current();
 	if(cg){
-		victims=cgroup_memory_oom_result(cg,task_current(),requester_killed);
+		victims=cgroup_memory_oom_result(
+			cg,task_current(),requester_killed,&retry
+		);
 		cgroup_put(cg);
+		if(retry_out)*retry_out=retry;
 		return victims;
 	}
 	(void)oom_handle_allocation(0,MM_ALLOC_OOM);
 	if(requester_killed)*requester_killed=true;
+	if(retry_out)*retry_out=false;
 	return 1;
 }
 
@@ -60,6 +68,7 @@ typedef struct file_fault_read{
 	page*page;
 	size_t got;
 	bool prepared;
+	cgroup*oom_cgroup;
 }file_fault_read;
 
 /*
@@ -71,6 +80,7 @@ static int populate_page_storage_locked(mm_struct*mm,vm_area*a,uintn_t addr,file
 	int r;
 	page*p;
 	cgroup*origin=NULL;
+	cgroup**limit=read?&read->oom_cgroup:NULL;
 	uintn_t va;
 	void*dst;
 	bool swapped;
@@ -110,11 +120,13 @@ static int populate_page_storage_locked(mm_struct*mm,vm_area*a,uintn_t addr,file
 		if(unlikely(!(p=mempolicy_alloc_page(
 			a->mempolicy,(va-a->start)/PAGE_SIZE,true,MM_ALLOC_MOVABLE
 		))))return ENOMEM;
-		origin=swapped?mm_swap_origin(mm,va):NULL;
-		r=origin?cgroup_memory_charge_page_to(
-			p,a->backing?CGROUP_MEMORY_FILE:CGROUP_MEMORY_ANON,origin
-		):cgroup_memory_charge_page(
-			p,a->backing?CGROUP_MEMORY_FILE:CGROUP_MEMORY_ANON
+		enum cgroup_memory_kind kind=swapped?CGROUP_MEMORY_ANON:
+			(a->backing?CGROUP_MEMORY_FILE:CGROUP_MEMORY_ANON);
+		if(swapped)origin=mm_swap_origin(mm,va);
+		r=origin?cgroup_memory_charge_page_to_with_limit(
+			p,kind,origin,limit
+		):cgroup_memory_charge_page_with_limit(
+			p,kind,limit
 		);
 		cgroup_put(origin);
 		if(unlikely(r!=0)){
@@ -165,7 +177,9 @@ static int file_fault_read_prepare(file*backing,vm_area*a,uintn_t addr,file_faul
 	if(unlikely(!(read->page=mempolicy_alloc_page(
 		a->mempolicy,(va-a->start)/PAGE_SIZE,true,MM_ALLOC_MOVABLE
 	))))return ENOMEM;
-	int r=cgroup_memory_charge_page(read->page,CGROUP_MEMORY_FILE);
+	int r=cgroup_memory_charge_page_with_limit(
+		read->page,CGROUP_MEMORY_FILE,&read->oom_cgroup
+	);
 	if(unlikely(r!=0)){
 		free_page(read->page);
 		read->page=NULL;
@@ -205,6 +219,7 @@ static int file_fault_read_do(file_fault_read*read){
 static void file_fault_read_put(file_fault_read*read){
 	if(read&&read->backing)file_unref(read->backing);
 	if(read&&read->page)free_page(read->page);
+	if(read)cgroup_put(read->oom_cgroup);
 	if(read)memzero(read,sizeof(*read));
 }
 
@@ -619,6 +634,7 @@ bool mm_user_fault(fault_info*fi){
 	int r=EFAULT;
 	bool handled=false;
 	bool prepared=false;
+	cgroup*prepared_limit=NULL;
 	if(unlikely(!fi||!fi->user))return false;
 	if(unlikely(!(t=task_current())||!(mm=t->mm)))return false;
 	if(unlikely(fi->addr>=VIRT_USER_END))return false;
@@ -640,7 +656,7 @@ bool mm_user_fault(fault_info*fi){
 			(fi->kind==FAULT_PERMISSION&&fi->write&&has_bit(a->flags,VM_COW)))&&
 			!read.prepared&&!prepared){
 			spinlock_unlock(&mm->lock);
-			if(cgroup_memory_prepare(PAGE_SIZE)!=0){
+				if(cgroup_memory_prepare_for(PAGE_SIZE,&prepared_limit)!=0){
 				r=ENOMEM;
 				handled=true;
 				goto read_done;
@@ -714,19 +730,28 @@ bool mm_user_fault(fault_info*fi){
 out:
 	spinlock_unlock(&mm->lock);
 read_done:
+	if(unlikely(r==ENOMEM)&&!prepared_limit&&read.oom_cgroup){
+		prepared_limit=read.oom_cgroup;
+		read.oom_cgroup=NULL;
+	}
 	file_fault_read_put(&read);
 	if(unlikely(r==ENOMEM)){
 		bool requester_killed=false;
-		int victims=fault_memory_oom(mm,fi->addr,&requester_killed);
+		bool retry=false;
+		int victims=fault_memory_oom(
+				mm,fi->addr,prepared_limit,&requester_killed,&retry
+		);
+		prepared_limit=NULL;
 		if(requester_killed){
 			signal_raise(SIGKILL,SI_KERNEL,fi->addr);
 			handled=true;
-		}else if(victims&&attempts<FILE_FAULT_READ_ATTEMPTS){
+		}else if((victims||retry)&&attempts<FILE_FAULT_READ_ATTEMPTS){
 			handled=true;
 			prepared=false;
 			goto retry_fault;
 		}else handled=false;
 	}
+	cgroup_put(prepared_limit);
 	return handled;
 }
 

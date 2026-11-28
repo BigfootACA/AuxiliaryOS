@@ -30,7 +30,8 @@ extern void ktest_check(bool ok,const char*what);
 #define CG "/sys/fs/cgroup"
 #define GROUP CG "/ktest"
 #define MEMORY_OOM_VICTIM_REAP_MS 30000
-#define MEMORY_OOM_VICTIM_PAGES 16384
+#define MEMORY_OOM_VICTIM_PAGES 1024
+#define MEMORY_SCOPE_FAULT_PAGES 16
 
 #define MPOL_BIND 2
 #define MPOL_F_NODE (1U<<0)
@@ -288,6 +289,160 @@ static int memory_oom_victim(int ready,int done){
 	for(;;)sched_yield();
 }
 
+static int memory_scope_victim(const char*group,int ready){
+	void*map;
+	char procs[128];
+	snprintf(procs,sizeof(procs),"%s/cgroup.procs",group);
+	if(write_file(procs,"0"))return 1;
+	map=mmap(NULL,MEMORY_OOM_VICTIM_PAGES*PAGE_SIZE,
+		PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+	if(map==MAP_FAILED)return 2;
+	for(unsigned i=0;i<MEMORY_OOM_VICTIM_PAGES;i++)
+		((volatile unsigned char*)map)[i*PAGE_SIZE]=0x61+i;
+	if(syscall(228,(uintn_t)map,MEMORY_OOM_VICTIM_PAGES*PAGE_SIZE,0,0,0,0))return 3;
+	if(write(ready,"v",1)!=1)return 4;
+	for(;;)sched_yield();
+}
+
+static int memory_scope_fault(const char*group,int ready,int go,int done){
+	void*map;
+	char procs[128];
+	snprintf(procs,sizeof(procs),"%s/cgroup.procs",group);
+	if(write_file(procs,"0"))return 1;
+	if(write(ready,"f",1)!=1)return 2;
+	if(read(go,&map,1)!=1)return 3;
+	map=mmap(NULL,MEMORY_SCOPE_FAULT_PAGES*PAGE_SIZE,
+		PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+	if(map==MAP_FAILED)return 4;
+	for(unsigned i=0;i<MEMORY_SCOPE_FAULT_PAGES;i++)
+		((volatile unsigned char*)map)[i*PAGE_SIZE]=0x53+i;
+	if(write(done,"f",1)!=1)return 5;
+	return 0;
+}
+
+static void memory_parent_scope_body(void){
+	static const char parent[]="/sys/fs/cgroup/ktest-scope";
+	static const char child_a[]="/sys/fs/cgroup/ktest-scope/a";
+	static const char child_b[]="/sys/fs/cgroup/ktest-scope/b";
+	static const char control[]="/sys/fs/cgroup/ktest-scope/cgroup.subtree_control";
+	static const char parent_current[]="/sys/fs/cgroup/ktest-scope/memory.current";
+	static const char parent_max[]="/sys/fs/cgroup/ktest-scope/memory.max";
+	int vr[2],fr[2],go[2],done[2],status=0,status_f=0;
+	char limit[64];
+	pid_t victim,fault;
+	(void)rmdir(child_a);
+	(void)rmdir(child_b);
+	(void)rmdir(parent);
+	check(write_file(CG "/cgroup.subtree_control","+memory")==0&&
+		mkdir(parent,0755)==0&&write_file(control,"+memory")==0&&
+		mkdir(child_a,0755)==0&&mkdir(child_b,0755)==0,
+		"prepare a parent-scoped memory OOM hierarchy");
+	check(pipe(vr)==0&&pipe(fr)==0&&pipe(go)==0&&pipe(done)==0,
+		"prepare parent-scoped OOM synchronization");
+	victim=fork();
+	if(!victim)_exit(memory_scope_victim(child_b,vr[1]));
+	close(vr[1]);
+	check(victim>0&&read(vr[0],limit,1)==1&&
+		read_file(parent_current,limit,sizeof(limit))>0&&
+		write_file(parent_max,limit)==0,
+		"parent limit includes a resident sibling before the child fault");
+	fault=fork();
+	if(!fault)_exit(memory_scope_fault(child_a,fr[1],go[0],done[1]));
+	close(fr[1]);
+	close(go[0]);
+	close(done[1]);
+	check(fault>0&&read(fr[0],limit,1)==1&&write(go[1],"f",1)==1,
+		"release a child fault below the limited parent");
+	bool fault_done=wait_child_for(fault,&status_f,10000);
+	bool victim_done=wait_child_for(victim,&status,MEMORY_OOM_VICTIM_REAP_MS);
+	check(fault_done&&WIFEXITED(status_f)&&!WEXITSTATUS(status_f),
+		"parent-scoped OOM retries a child fault after selecting its sibling");
+	bool victim_gone=!victim_done&&kill(victim,0)<0&&errno==ESRCH;
+	check((victim_done&&WIFSIGNALED(status)&&WTERMSIG(status)==SIGKILL)||
+		victim_gone,
+		"parent-scoped OOM kills only a victim in the limited subtree");
+	if(!fault_done){(void)kill(fault,SIGKILL);(void)waitpid(fault,&status_f,0);}
+	if(victim_done||kill(victim,0)==0){
+		(void)kill(victim,SIGKILL);
+		(void)waitpid(victim,&status,0);
+	}
+	close(vr[0]);
+	close(fr[0]);
+	close(go[1]);
+	close(done[0]);
+	(void)write_file(parent_max,"max");
+	(void)rmdir(child_a);
+	(void)rmdir(child_b);
+	(void)rmdir(parent);
+}
+
+static void test_memory_parent_scope(void){
+	int status=0;
+	pid_t child=fork();
+	bool done;
+	if(!child){
+		memory_parent_scope_body();
+		_exit(0);
+	}
+	done=child>0&&wait_child_for(child,&status,60000);
+	check(done&&WIFEXITED(status),
+		"parent-scoped OOM test worker exits without a hang");
+	if(!done){
+		(void)kill(child,SIGKILL);
+		(void)waitpid(child,&status,0);
+	}
+}
+
+static void test_memory_swap_kind(void){
+	int fd=-1,ready[2],go[2],status=0;
+	char stat_before[256],stat_after[256],value=0x27;
+	uint64_t anon_before,file_before,anon_after,file_after;
+	void*map;
+	pid_t child;
+	check(pipe(ready)==0&&pipe(go)==0&&
+		(fd=memfd_create("ktest-memory-private",0))>=0&&
+		ftruncate(fd,PAGE_SIZE)==0&&write(fd,&value,1)==1,
+		"prepare a private file COW swap charge");
+	map=mmap(NULL,PAGE_SIZE,PROT_READ|PROT_WRITE,MAP_PRIVATE,fd,0);
+	check(map!=MAP_FAILED&&*(volatile unsigned char*)map==value,
+		"populate a private file mapping before COW");
+	child=fork();
+	if(!child){
+		if(write_file(GROUP "/cgroup.procs","0"))_exit(2);
+		*(volatile unsigned char*)map=0x72;
+		if(write(ready[1],"c",1)!=1)_exit(3);
+		if(read(go[0],&value,1)!=1)_exit(4);
+		if(*(volatile unsigned char*)map!=0x72)_exit(5);
+		_exit(0);
+	}
+	close(ready[1]);
+	close(go[0]);
+	check(child>0&&read(ready[0],&value,1)==1&&
+		read_file(GROUP "/memory.stat",stat_before,sizeof(stat_before))>0,
+		"create an anonymous COW page from the private file mapping");
+	anon_before=event_value(stat_before,"anon ");
+	file_before=event_value(stat_before,"file ");
+	munmap(map,PAGE_SIZE);
+	map=NULL;
+	int reclaim_result=write_file(GROUP "/memory.reclaim","4096");
+	pid_t child_result=write(go[1],"s",1)==1?child:-1;
+	check(reclaim_result==0&&child_result==child,
+		"swap a private COW page and restore its data");
+	check(read_file(GROUP "/memory.stat",stat_after,sizeof(stat_after))>0,
+		"read memory statistics after private COW swap-in");
+	anon_after=event_value(stat_after,"anon ");
+	file_after=event_value(stat_after,"file ");
+	check(anon_after>=anon_before&&file_after<=file_before+PAGE_SIZE,
+		"swap-in preserves the anonymous charge kind");
+	check(waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status),
+		"private COW child exits after its restored read");
+	if(child>0)while(waitpid(child,&status,WNOHANG)==child)break;
+	close(ready[0]);
+	close(go[1]);
+	if(map)munmap(map,PAGE_SIZE);
+	close(fd);
+}
+
 static int memory_oom_contender(int ready,int go,int done){
 	void*map;
 	if(write_file(GROUP "/cgroup.procs","0"))return 1;
@@ -307,7 +462,7 @@ static int memory_limit_member(int ready){
 	if(write_file(GROUP "/cgroup.procs","0"))return 1;
 	fd=open("/tmp/ktest-memory-limit-race",O_CREAT|O_RDWR|O_TRUNC,0600);
 	if(fd<0)return 2;
-	for(unsigned i=0;i<64;i++)
+	for(unsigned i=0;i<320;i++)
 		if(write(fd,page,sizeof(page))!=(ssize_t)sizeof(page)){
 			close(fd);
 			return 3;
@@ -320,6 +475,23 @@ static int memory_limit_member(int ready){
 	sleep_ms(2000);
 	munmap(anon,PAGE_SIZE);
 	return 0;
+}
+
+static void test_memory_large_reclaim(void){
+	int ready[2],status=0;
+	char text[8];
+	pid_t child;
+	check(pipe(ready)==0,"prepare a reclaim scan over 256 file pages");
+	child=fork();
+	if(!child)_exit(memory_limit_member(ready[1]));
+	close(ready[1]);
+	check(child>0&&read(ready[0],text,1)==1&&
+		write_file(GROUP "/memory.reclaim","1310720")==0,
+		"reclaim more than 256 file pages in one request");
+	check(waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status),
+		"large reclaim worker exits cleanly");
+	(void)unlink("/tmp/ktest-memory-limit-race");
+	close(ready[0]);
 }
 
 static int memory_limit_lower(void){
@@ -627,8 +799,11 @@ static void test_memory(void){
 	(void)unlink("/tmp/ktest-memory-residual");
 	check(mkdir(GROUP,0755)==0,"a removed memory cgroup can be recreated");
 	test_memory_nested_offline();
+	test_memory_large_reclaim();
 	test_memory_limit_race();
 	test_memory_oom_contenders();
+	test_memory_parent_scope();
+	test_memory_swap_kind();
 	check(write_file(GROUP "/memory.max","0")==0,
 		"install a zero hard limit for the final OOM fault");
 	child=fork();

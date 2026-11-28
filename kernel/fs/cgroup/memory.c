@@ -20,10 +20,12 @@ typedef struct memory_page_charge{
 	page_memory_reclaim_fn reclaim;
 	void*reclaim_data;
 	void(*reclaim_put)(void*data);
+	unsigned reclaim_generation;
 }memory_page_charge;
 
 #define MEMORY_PAGE_BUCKETS 256U
 static list_queue memory_page_charges[MEMORY_PAGE_BUCKETS];
+static unsigned memory_file_reclaim_generation;
 
 size_t cgroup_memory_reclaim_file_cache(cgroup*cg,size_t pages);
 
@@ -42,18 +44,39 @@ static memory_page_charge*page_charge_locked(page*page){
 	return NULL;
 }
 
-static bool limit_hit_locked(cgroup*cg,size_t bytes){
+static cgroup*limit_hit_locked(cgroup*cg,size_t bytes){
 	for(;cg;cg=cg->parent)
 		if(cg->memory_max!=SIZE_MAX&&
 			(bytes>cg->memory_max||cg->memory_current>cg->memory_max-bytes))
-			return true;
-	return false;
+			return cg;
+	return NULL;
 }
 
 static cgroup*memory_target_locked(cgroup*cg){
 	while(cg!=&cgroup_root&&cg->parent&&!cg->parent->memory_subtree)
 		cg=cg->parent;
 	return cg;
+}
+
+static cgroup*memory_live_target_locked(cgroup*cg){
+	for(;cg&&cg!=&cgroup_root;cg=cg->parent){
+		cgroup*target;
+		if(cg->removed)continue;
+		target=memory_target_locked(cg);
+		if(target==&cgroup_root)return NULL;
+		if(target&&!target->removed)return target;
+	}
+	return NULL;
+}
+
+cgroup*cgroup_memory_store_target(cgroup*origin){
+	cgroup*target;
+	if(!origin)return NULL;
+	spinlock_lock(&cgroup_lock);
+	target=memory_live_target_locked(origin);
+	if(target)cgroup_get_locked(target);
+	spinlock_unlock(&cgroup_lock);
+	return target;
 }
 
 static cgroup*memory_target(cgroup*cg){
@@ -134,24 +157,40 @@ size_t cgroup_memory_reclaim(cgroup*cg,size_t bytes){
 	return reclaim_group(cg,bytes);
 }
 
-int cgroup_memory_prepare(size_t bytes){
+int cgroup_memory_prepare_for(size_t bytes,cgroup**limit){
 	cgroup*cg=memory_target(cgroup_current());
-	bool hit;
+	cgroup*hit,*scope=NULL;
+	if(limit)*limit=NULL;
 	if(!cg)return 0;
 	spinlock_lock(&cgroup_lock);
 	hit=limit_hit_locked(cg,bytes);
+	if(hit)scope=cgroup_get_locked(hit);
 	spinlock_unlock(&cgroup_lock);
-	if(hit)reclaim_group(cg,bytes);
+	if(scope)reclaim_group(scope,bytes);
 	spinlock_lock(&cgroup_lock);
 	hit=limit_hit_locked(cg,bytes);
-	if(hit)event_max_locked(cg,false);
+	if(hit){
+		event_max_locked(hit,false);
+		if(limit)*limit=cgroup_get_locked(hit);
+	}
 	spinlock_unlock(&cgroup_lock);
+	if(scope)cgroup_put(scope);
 	cgroup_put(cg);
 	return hit?ENOMEM:0;
 }
 
-static int charge_page_to(page*page,enum cgroup_memory_kind kind,cgroup*cg){
+int cgroup_memory_prepare(size_t bytes){
+	cgroup*limit=NULL;
+	int r=cgroup_memory_prepare_for(bytes,&limit);
+	cgroup_put(limit);
+	return r;
+}
+
+static int charge_page_to(
+	page*page,enum cgroup_memory_kind kind,cgroup*cg,cgroup**limit
+){
 	memory_page_charge*charge;
+	if(limit)*limit=NULL;
 	if(!page||kind>CGROUP_MEMORY_FILE)return EINVAL;
 	if(!cg)return 0;
 	charge=malloc(sizeof(*charge));
@@ -183,8 +222,10 @@ static int charge_page_to(page*page,enum cgroup_memory_kind kind,cgroup*cg){
 		cgroup_put(cg);
 		return EALREADY;
 	}
-	if(limit_hit_locked(cg,PAGE_SIZE)){
-		event_max_locked(cg,false);
+	cgroup*hit=limit_hit_locked(cg,PAGE_SIZE);
+	if(hit){
+		event_max_locked(hit,false);
+		if(limit)*limit=cgroup_get_locked(hit);
 		spinlock_unlock(&cgroup_lock);
 		free(charge);
 		cgroup_put(cg);
@@ -196,6 +237,7 @@ static int charge_page_to(page*page,enum cgroup_memory_kind kind,cgroup*cg){
 	charge->reclaim=NULL;
 	charge->reclaim_data=NULL;
 	charge->reclaim_put=NULL;
+	charge->reclaim_generation=0;
 	list_queue_push(page_charge_bucket(page),&charge->node);
 	add_locked(cg,PAGE_SIZE,kind);
 	spinlock_unlock(&cgroup_lock);
@@ -205,14 +247,28 @@ static int charge_page_to(page*page,enum cgroup_memory_kind kind,cgroup*cg){
 
 int cgroup_memory_charge_page(page*page,enum cgroup_memory_kind kind){
 	cgroup*cg=memory_target(cgroup_current());
-	return charge_page_to(page,kind,cg);
+	return charge_page_to(page,kind,cg,NULL);
+}
+
+int cgroup_memory_charge_page_with_limit(
+	page*page,enum cgroup_memory_kind kind,cgroup**limit
+){
+	cgroup*cg=memory_target(cgroup_current());
+	return charge_page_to(page,kind,cg,limit);
 }
 
 int cgroup_memory_charge_page_to(
 	page*page,enum cgroup_memory_kind kind,cgroup*origin
 ){
 	cgroup*cg=origin?cgroup_get(origin):NULL;
-	return charge_page_to(page,kind,cg);
+	return charge_page_to(page,kind,cg,NULL);
+}
+
+int cgroup_memory_charge_page_to_with_limit(
+	page*page,enum cgroup_memory_kind kind,cgroup*origin,cgroup**limit
+){
+	cgroup*cg=origin?cgroup_get(origin):NULL;
+	return charge_page_to(page,kind,cg,limit);
 }
 
 void cgroup_memory_uncharge_page(page*page){
@@ -280,7 +336,7 @@ void cgroup_memory_set_file_reclaim_ref(
 	if(!installed&&put)put(data);
 }
 
-bool cgroup_memory_drop_file_cache(page*page){
+bool cgroup_memory_drop_file_cache(page*page,bool from_cache){
 	memory_page_charge*charge;
 	page_memory_reclaim_fn reclaim;
 	if(!page)return false;
@@ -292,7 +348,7 @@ bool cgroup_memory_drop_file_cache(page*page){
 	}
 	reclaim=charge->reclaim;
 	spinlock_unlock(&cgroup_lock);
-	return reclaim?reclaim(page):false;
+	return reclaim?reclaim(page,from_cache):false;
 }
 
 bool cgroup_memory_file_reclaimable(page*page){
@@ -342,6 +398,17 @@ cgroup*cgroup_memory_page_group(page*page){
 	return cg;
 }
 
+enum cgroup_memory_kind cgroup_memory_page_kind(page*page){
+	memory_page_charge*charge;
+	enum cgroup_memory_kind kind=CGROUP_MEMORY_ANON;
+	if(!page)return kind;
+	spinlock_lock(&cgroup_lock);
+	charge=page_charge_locked(page);
+	if(charge)kind=charge->kind;
+	spinlock_unlock(&cgroup_lock);
+	return kind;
+}
+
 static bool page_in_subtree_locked(cgroup*cg,cgroup*root){
 	for(;cg;cg=cg->parent)if(cg==root)return true;
 	return false;
@@ -349,7 +416,12 @@ static bool page_in_subtree_locked(cgroup*cg,cgroup*root){
 
 size_t cgroup_memory_reclaim_file_cache(cgroup*cg,size_t pages){
 	size_t reclaimed=0;
+	unsigned generation;
 	if(!cg||!pages)return 0;
+	spinlock_lock(&cgroup_lock);
+	generation=++memory_file_reclaim_generation;
+	if(!generation)generation=++memory_file_reclaim_generation;
+	spinlock_unlock(&cgroup_lock);
 	while(reclaimed<pages){
 		page*p=NULL;
 		spinlock_lock(&cgroup_lock);
@@ -357,7 +429,9 @@ size_t cgroup_memory_reclaim_file_cache(cgroup*cg,size_t pages){
 			for(list*l=memory_page_charges[bucket].head;l;l=l->next){
 				memory_page_charge*charge=container_of(l,memory_page_charge,node);
 				if(charge->kind!=CGROUP_MEMORY_FILE||!charge->reclaim||
-					!page_in_subtree_locked(charge->cg,cg))continue;
+					!page_in_subtree_locked(charge->cg,cg)||
+					charge->reclaim_generation==generation)continue;
+				charge->reclaim_generation=generation;
 				if(page_ref_inc(charge->page)>0){
 					p=charge->page;
 					if(page_ref_read(p)!=2){
@@ -369,7 +443,7 @@ size_t cgroup_memory_reclaim_file_cache(cgroup*cg,size_t pages){
 			}
 		spinlock_unlock(&cgroup_lock);
 		if(!p)break;
-		if(cgroup_memory_drop_file_cache(p)){
+		if(cgroup_memory_drop_file_cache(p,true)){
 			int refs=page_ref_dec(p);
 			if(refs>0&&page_ref_dec(p)==0)free_page(p);
 			reclaimed++;
@@ -386,19 +460,24 @@ void cgroup_memory_offline(cgroup*cg,cgroup*parent){
 		for(list*l=memory_page_charges[bucket].head;l;l=list_next(l)){
 			memory_page_charge*charge=container_of(l,memory_page_charge,node);
 			if(charge->cg!=cg)continue;
+			cgroup*target=memory_live_target_locked(parent);
 			sub_locked(cg,PAGE_SIZE,charge->kind);
-			add_locked(parent,PAGE_SIZE,charge->kind);
-			cgroup_get_locked(parent);
-			charge->cg=parent;
+			if(!target)target=&cgroup_root;
+			add_locked(target,PAGE_SIZE,charge->kind);
+			cgroup_get_locked(target);
+			charge->cg=target;
 			moved++;
 		}
 	spinlock_unlock(&cgroup_lock);
 	while(moved--)cgroup_put(cg);
 }
 
-int cgroup_memory_oom_result(cgroup*cg,task*requester,bool*requester_killed){
+int cgroup_memory_oom_result(
+	cgroup*cg,task*requester,bool*requester_killed,bool*retry
+){
 	size_t victims;
 	if(requester_killed)*requester_killed=false;
+	if(retry)*retry=false;
 	if(!cg||cg==&cgroup_root){
 		(void)oom_handle_allocation(0,MM_ALLOC_OOM);
 		if(requester_killed)*requester_killed=true;
@@ -408,7 +487,7 @@ int cgroup_memory_oom_result(cgroup*cg,task*requester,bool*requester_killed){
 	for(cgroup*walk=cg;walk;walk=walk->parent)walk->memory_events_oom++;
 	spinlock_unlock(&cgroup_lock);
 	victims=oom_handle_allocation_in(
-		cg,requester,0,MM_ALLOC_OOM,requester_killed
+		cg,requester,0,MM_ALLOC_OOM,requester_killed,retry
 	);
 	if(victims){
 		spinlock_lock(&cgroup_lock);
@@ -421,7 +500,7 @@ int cgroup_memory_oom_result(cgroup*cg,task*requester,bool*requester_killed){
 
 bool cgroup_memory_oom(cgroup*cg){
 	bool requester_killed=false;
-	(void)cgroup_memory_oom_result(cg,task_current(),&requester_killed);
+	(void)cgroup_memory_oom_result(cg,task_current(),&requester_killed,NULL);
 	return requester_killed;
 }
 
@@ -456,6 +535,7 @@ static int parse_limit(const char*buffer,size_t size,size_t*out){
 
 int cgroup_memory_set_max(cgroup*cg,const char*buffer,size_t size){
 	size_t max;
+	size_t installed_max,current;
 	bool over=false;
 	int r=EINVAL;
 	if(!cg)return r;
@@ -468,16 +548,25 @@ int cgroup_memory_set_max(cgroup*cg,const char*buffer,size_t size){
 	if(r)return r;
 	/* A lower limit takes effect by reclaiming what can be reclaimed now. */
 	spinlock_lock(&cgroup_lock);
-	size_t current=cg->memory_current;
+	current=cg->memory_current;
 	spinlock_unlock(&cgroup_lock);
 	if(max!=SIZE_MAX&&current>max)reclaim_group(cg,current-max);
 	spinlock_lock(&cgroup_lock);
-	if(max!=SIZE_MAX&&cg->memory_current>max){
+	installed_max=cg->memory_max;
+	if(installed_max!=SIZE_MAX&&cg->memory_current>installed_max){
 		event_max_locked(cg,false);
 		over=true;
 	}
 	spinlock_unlock(&cgroup_lock);
-	if(over)cgroup_memory_oom(cg);
+	if(over){
+		/* A concurrent writer may have raised the limit since the first
+		 * check; never enter OOM for a limit that is no longer installed. */
+		spinlock_lock(&cgroup_lock);
+		over=!cg->removed&&cg->memory_max!=SIZE_MAX&&
+			cg->memory_current>cg->memory_max;
+		spinlock_unlock(&cgroup_lock);
+		if(over)cgroup_memory_oom(cg);
+	}
 	return 0;
 }
 
