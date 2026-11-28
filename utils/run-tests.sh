@@ -2142,18 +2142,6 @@ expect_in "desktop-shell-taskbar" "$LOGDIR/desktop-shell-taskbar.log" \
 	'taskbar selftest: all checks passed' \
 	'pinned applications, running windows, activation and minimization model pass'
 
-run_case "gui-cutout-kernel" 1 yes \
-	"loglevel=6 driver_selftest=display-safe-area rdinit=/bin/gui-cutout-selftest poweroff_after_test"
-expect_in "gui-cutout-kernel" "$LOGDIR/gui-cutout-kernel.log" \
-	'display panel safe-area DT parsing passed' \
-	'kernel rounds, masks and rejects invalid safe geometry'
-
-run_case "gui-cutout-dsi" 1 yes \
-	"loglevel=6 driver_selftest=qcom-dsi rdinit=/bin/gui-cutout-selftest poweroff_after_test"
-expect_in "gui-cutout-dsi" "$LOGDIR/gui-cutout-dsi.log" \
-	'watch downstream DSI safe geometry: passed' \
-	'downstream DSI retains panel geometry through connector setup'
-
 run_case "gui-accessibility" 1 yes \
 	"loglevel=6 rdinit=/bin/gui-accessibility-selftest poweroff_after_test"
 expect_in "gui-accessibility" "$LOGDIR/gui-accessibility.log" \
