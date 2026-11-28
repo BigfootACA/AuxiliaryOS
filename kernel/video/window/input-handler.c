@@ -342,6 +342,16 @@ static window_device*window_input_acquire_target(input_dev*device,bool relative)
 			if(relative)window_input_pointer_output=target->index;
 			if(!keyboard)source->output_index=target->index;
 			spinlock_unlock_irqrestore(&window_input_lock,flags);
+			/* A source has one live role owner at a time. */
+			{
+				size_t other_cursor=0;
+				window_device*other;
+				while((other=window_device_acquire_next_output(&other_cursor))){
+					if(other->index!=target->index)
+						(void)window_seat_unassign_input(other->seat,device);
+					window_device_release_output(other);
+				}
+			}
 			/* Assignment is best effort: ordinary input remains available when
 			 * the bounded IME source table is full. */
 			(void)window_seat_assign_input(target->seat,device);
@@ -415,6 +425,7 @@ static int window_input_resolve_pointer_output(
 				*x=0;
 				break;
 			}
+			(void)window_seat_unassign_input(target->seat,device);
 			(void)window_seat_depart_pointer(target->seat,device,motion);
 			window_device_release_output(target);
 			target=next,output=next_output;
@@ -430,6 +441,7 @@ static int window_input_resolve_pointer_output(
 				*x=(int64_t)output.width-1;
 				break;
 			}
+			(void)window_seat_unassign_input(target->seat,device);
 			(void)window_seat_depart_pointer(target->seat,device,motion);
 			window_device_release_output(target);
 			target=next,output=next_output,*x=overshoot;
@@ -440,6 +452,7 @@ static int window_input_resolve_pointer_output(
 	}
 	*y=MIN(MAX(*y,0),(int64_t)output.height-1);
 	window_input_update_pointer_output(device,target);
+	(void)window_seat_assign_input(target->seat,device);
 	*target_result=target;
 	if(crossed)*crossed=changed;
 	return 0;
@@ -620,6 +633,34 @@ static void window_input_remove_source_from_outputs(input_dev*device){
 	}
 }
 
+static void window_input_unassign_output_roles(
+	window_device*windowdev,bool keyboards_only
+){
+	input_dev**devices=NULL;
+	size_t capacity=0,count=0;
+	uintn_t flags;
+	if(unlikely(!windowdev||!windowdev->seat))return;
+	flags=spinlock_lock_irqsave(&window_input_lock);
+	for(size_t index=0;index<window_input_source_capacity;index++){
+		window_input_source*source=&window_input_sources[index];
+		if(source->used&&(!keyboards_only||source->keyboard))capacity++;
+	}
+	spinlock_unlock_irqrestore(&window_input_lock,flags);
+	if(!capacity||unlikely(!(devices=zalloc(capacity*sizeof(*devices)))))return;
+	flags=spinlock_lock_irqsave(&window_input_lock);
+	for(size_t index=0;index<window_input_source_capacity&&count<capacity;index++){
+		window_input_source*source=&window_input_sources[index];
+		if(source->used&&(!keyboards_only||source->keyboard)&&
+			input_device_get(source->device)==0)devices[count++]=source->device;
+	}
+	spinlock_unlock_irqrestore(&window_input_lock,flags);
+	for(size_t index=0;index<count;index++){
+		(void)window_seat_unassign_input(windowdev->seat,devices[index]);
+		input_device_put(devices[index]);
+	}
+	free(devices);
+}
+
 static int window_input_connect(input_dev*device,void*data){
 	window_device*target;
 	size_t cursor=0;
@@ -727,6 +768,7 @@ void window_input_remove_output(window_device*windowdev){
 	}
 	window_input_generation++;
 	spinlock_unlock_irqrestore(&window_input_lock,flags);
+	window_input_unassign_output_roles(windowdev,false);
 }
 
 void window_input_focus_changed(window_device*windowdev,bool focused){
@@ -752,9 +794,12 @@ void window_input_focus_changed(window_device*windowdev,bool focused){
 	}
 	spinlock_unlock_irqrestore(&window_input_lock,flags);
 	if(old_index!=WINDOW_INPUT_OUTPUT_NONE&&(old=window_device_acquire_output(old_index))){
+		window_input_unassign_output_roles(old,true);
 		(void)window_seat_clear_keyboard_focus(old->seat);
 		window_device_release_output(old);
 	}
+	if(!focused&&old_index==WINDOW_INPUT_OUTPUT_NONE)
+		window_input_unassign_output_roles(windowdev,true);
 	window_device_release_output(current);
 }
 
@@ -801,9 +846,11 @@ int window_input_bind_output(input_dev*device,unsigned output_index){
 	if(!r&&pointer&&old_index!=WINDOW_INPUT_OUTPUT_NONE&&old_index!=output_index)
 		old=window_device_acquire_output(old_index);
 	if(old){
+		(void)window_seat_unassign_input(old->seat,device);
 		(void)window_seat_depart_pointer(old->seat,device,NULL);
 		window_device_release_output(old);
 	}
+	if(!r)(void)window_seat_assign_input(target->seat,device);
 	window_device_release_output(target);
 	input_device_put(device);
 	return r;
@@ -839,6 +886,7 @@ int window_input_unbind_output(input_dev*device){
 	if(!r&&pointer&&old_index!=WINDOW_INPUT_OUTPUT_NONE)
 		old=window_device_acquire_output(old_index);
 	if(old){
+		(void)window_seat_unassign_input(old->seat,device);
 		(void)window_seat_depart_pointer(old->seat,device,NULL);
 		window_device_release_output(old);
 	}

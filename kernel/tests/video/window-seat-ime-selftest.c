@@ -15,6 +15,7 @@
 #include<kernel/tests/ipcbus-wait.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/task/task.h>
+#include<kernel/task/task-api.h>
 #include<sys/window.h>
 
 /* Keep this fixture source buildable on the review base. */
@@ -25,6 +26,7 @@
 
 #define TEST_PATH_MAX 64U
 #define TEST_REPLY_WORDS 4096U
+#define TEST_BOUND_COUNT 65U
 
 static unsigned failures;
 static uint64_t property_reply[TEST_REPLY_WORDS];
@@ -222,6 +224,24 @@ static void test_drain(ipcbus_kconn*connection){
 		}
 }
 
+static int test_userspace_acl(const char*path,const char*operation){
+	char*argv[]={"/bin/ktest","--imeswitch-acl",(char*)path,
+		(char*)operation,NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	task*child;
+	int code=-1,r;
+	child=user_task_create_args("ime-acl-probe","/bin/ktest",argv,envp);
+	if(!child)return errno?:ENOMEM;
+	child->uid=child->euid=child->suid=1003;
+	child->gid=child->egid=child->sgid=1003;
+	if((r=task_start(child))!=0){
+		user_task_discard(child);
+		return r;
+	}
+	if((r=task_join(child,&code))!=0)return r;
+	return code==0?0:EACCES;
+}
+
 typedef struct test_display_fixture{
 	display_device display;
 	display_mode mode;
@@ -242,16 +262,28 @@ static display_driver test_display_driver={
 };
 
 static test_display_fixture test_fixture;
+static test_display_fixture test_fixture_second;
 static input_dev test_keyboard,test_remote,test_controller;
+static input_dev test_mouse,test_lifetime;
+static input_dev test_bound[TEST_BOUND_COUNT];
+static bool test_bound_registered[TEST_BOUND_COUNT];
+static uint64_t test_bound_ids[TEST_BOUND_COUNT];
+static char test_bound_names[TEST_BOUND_COUNT][32];
 
 static int window_seat_ime_selftest(void){
 	ipcbus_kconn*connection=NULL;
 	ipcbus_ksub*subscription=NULL;
 	char keyboard_path[TEST_PATH_MAX]={0},remote_path[TEST_PATH_MAX]={0};
-	char controller_path[TEST_PATH_MAX]={0},window_path[TEST_PATH_MAX]={0};
+	char lifetime_path[TEST_PATH_MAX]={0},lifetime_new_path[TEST_PATH_MAX]={0};
+	char controller_path[TEST_PATH_MAX]={0},mouse_path[TEST_PATH_MAX]={0};
+	char window_path[TEST_PATH_MAX]={0},second_window_path[TEST_PATH_MAX]={0};
 	uint64_t keyboard_id=0,remote_id=0,controller_id=0,client=0;
+	uint64_t mouse_id=0,lifetime_id=0,lifetime_new_id=0;
 	bool keyboard_registered=false,remote_registered=false,controller_registered=false;
-	bool display_registered=false;
+	bool display_registered=false,second_display_registered=false;
+	bool mouse_registered=false,lifetime_registered=false;
+	bool bound_full=false;
+	unsigned bound_registered_count=0;
 	int r;
 
 	failures=0;
@@ -259,9 +291,16 @@ static int window_seat_ime_selftest(void){
 	check(!r,"production IPCBus connection opens for IME role test");
 	if(r)return EIO;
 	memzero(&test_fixture,sizeof(test_fixture));
+	memzero(&test_fixture_second,sizeof(test_fixture_second));
 	memzero(&test_keyboard,sizeof(test_keyboard));
 	memzero(&test_remote,sizeof(test_remote));
 	memzero(&test_controller,sizeof(test_controller));
+	memzero(&test_mouse,sizeof(test_mouse));
+	memzero(&test_lifetime,sizeof(test_lifetime));
+	memzero(test_bound,sizeof(test_bound));
+	memzero(test_bound_registered,sizeof(test_bound_registered));
+	memzero(test_bound_ids,sizeof(test_bound_ids));
+	memzero(test_bound_names,sizeof(test_bound_names));
 	test_fixture.device=(device){
 		.driver=&test_display_driver.driver,
 		.data=&test_fixture.display,
@@ -276,8 +315,21 @@ static int window_seat_ime_selftest(void){
 	check(!r,"public display fixture publishes a production window output");
 	if(r)goto out;
 	display_registered=true;
+	test_fixture_second.device=(device){
+		.driver=&test_display_driver.driver,
+		.data=&test_fixture_second.display,
+		.status=DEVICE_STARTED,
+	};
+	test_fixture_second.mode=test_fixture.mode;
+	r=display_device_init(&test_fixture_second.display,
+		&test_fixture_second.device,test_fixture_second.pixels,
+		sizeof(test_fixture_second.pixels),&test_fixture_second.mode,1,0);
+	check(!r,"second production display fixture publishes a second output");
+	if(r)goto out;
+	second_display_registered=true;
 	/* This isolated fixture is the first production output in the guest. */
 	strlcpy(window_path,"/kernel/window/0",sizeof(window_path));
+	strlcpy(second_window_path,"/kernel/window/1",sizeof(second_window_path));
 	r=ipcbus_kconn_subscribe(connection,window_path,"Events",1,&subscription);
 	check(!r,"window event stream uses the production IPCBus channel");
 	if(r)goto out;
@@ -293,6 +345,10 @@ static int window_seat_ime_selftest(void){
 	r=test_client_call(connection,window_path,"ManagerClaim",client,&reply);
 	check(!r,"production window ManagerClaim authorizes the event observer");
 	if(r)goto out;
+	check(!test_userspace_acl(window_path,"read"),
+		"an unprivileged userspace reader is denied the InputModes property");
+	check(!test_userspace_acl(window_path,"claim"),
+		"an unprivileged userspace claimant is denied ManagerClaim");
 	test_drain(connection);
 
 	test_keyboard=(input_dev){.name="ime-ipc-keyboard",.kind=INPUT_DEVICE_KEYBOARD};
@@ -335,6 +391,56 @@ static int window_seat_ime_selftest(void){
 	check(!r&&keyboard_id<remote_id&&remote_id<controller_id,
 		"input object IDs are monotonic across role sources");
 
+	test_lifetime=(input_dev){.name="ime-ipc-lifetime",.kind=INPUT_DEVICE_KEYBOARD};
+	r=input_set_capability(&test_lifetime,EV_KEY,KEY_A);
+	if(!r)r=input_set_capability(&test_lifetime,EV_KEY,KEY_SPACE);
+	if(!r)r=input_set_capability(&test_lifetime,EV_KEY,KEY_ENTER);
+	if(!r)r=input_register_device(&test_lifetime);
+	if(!r)lifetime_registered=true;
+	if(!r)r=test_input_path(test_lifetime.name,lifetime_path,sizeof(lifetime_path),&lifetime_id);
+	check(!r,"first lifetime input registration publishes an ID");
+	if(lifetime_registered){
+		(void)input_unregister_device(&test_lifetime);
+		lifetime_registered=false;
+	}
+	test_lifetime=(input_dev){.name="ime-ipc-lifetime",.kind=INPUT_DEVICE_KEYBOARD};
+	r=input_set_capability(&test_lifetime,EV_KEY,KEY_A);
+	if(!r)r=input_set_capability(&test_lifetime,EV_KEY,KEY_SPACE);
+	if(!r)r=input_set_capability(&test_lifetime,EV_KEY,KEY_ENTER);
+	if(!r)r=input_register_device(&test_lifetime);
+	if(!r)lifetime_registered=true;
+	if(!r)r=test_input_path(test_lifetime.name,lifetime_new_path,
+		sizeof(lifetime_new_path),&lifetime_new_id);
+	check(!r&&lifetime_new_id>lifetime_id,
+		"unregister and register never reuse an input object ID");
+
+	for(unsigned index=0;index<TEST_BOUND_COUNT;index++){
+		snprintf(test_bound_names[index],sizeof(test_bound_names[index]),
+			"ime-ipc-bound-%u",index);
+		test_bound[index]=(input_dev){
+			.name=test_bound_names[index],.kind=INPUT_DEVICE_KEYBOARD,
+		};
+		(void)input_set_capability(&test_bound[index],EV_KEY,KEY_A);
+		(void)input_set_capability(&test_bound[index],EV_KEY,KEY_SPACE);
+		(void)input_set_capability(&test_bound[index],EV_KEY,KEY_ENTER);
+		if(input_register_device(&test_bound[index]))continue;
+		test_bound_registered[index]=true;
+		bound_registered_count++;
+		if(!test_input_path(test_bound[index].name,keyboard_path,
+			sizeof(keyboard_path),&test_bound_ids[index]))
+			input_report_key(&test_bound[index],KEY_A,true),input_sync(&test_bound[index]);
+	}
+	for(unsigned attempt=0;attempt<64&&test_modes_has_id(window_path,
+		test_bound_ids[0])==false;attempt++)task_yield();
+	for(unsigned attempt=0;attempt<64&&test_modes_has_id(window_path,
+		test_bound_ids[TEST_BOUND_COUNT-1U]);attempt++)task_yield();
+	bound_full=bound_registered_count==TEST_BOUND_COUNT&&
+		test_modes_has_id(window_path,test_bound_ids[0])&&
+		test_window_modes(window_path,&reply)==0&&
+		ipcbus_view_count(ipcbus_view_get(reply,"sources"))==64U&&
+		!test_modes_has_id(window_path,test_bound_ids[TEST_BOUND_COUNT-1U]);
+	check(bound_full,"the 65th role assignment hits the ENOSPC bound");
+
 	input_report_key(&test_keyboard,KEY_A,true);
 	input_sync(&test_keyboard);
 	check(test_window_key(connection,KEY_A),
@@ -362,12 +468,57 @@ static int window_seat_ime_selftest(void){
 		test_modes_has_role(window_path,"remote"),
 		"reattached input restores its role after a fresh routed event");
 
+	test_mouse=(input_dev){
+		.name="ime-ipc-pointer",.kind=INPUT_DEVICE_MOUSE,
+		.properties=INPUT_PROP_POINTER,
+	};
+	r=input_set_capability(&test_mouse,EV_REL,REL_X);
+	if(!r)r=input_set_capability(&test_mouse,EV_REL,REL_Y);
+	if(!r)r=input_register_device(&test_mouse);
+	if(!r)mouse_registered=true;
+	if(!r)r=test_input_path(test_mouse.name,mouse_path,sizeof(mouse_path),&mouse_id);
+	check(!r&&test_info_has_role(mouse_path,"pointer"),
+		"pointer source publishes its pointer role");
+	input_report_rel(&test_mouse,REL_X,1);
+	input_sync(&test_mouse);
+	for(unsigned attempt=0;attempt<32&&!test_modes_has_id(window_path,mouse_id);attempt++)task_yield();
+	uint64_t first_revision=0,first_after_revision=0,second_revision=0;
+	check(test_modes_has_id(window_path,mouse_id),
+		"pointer source starts on the first output");
+	if(!test_window_modes(window_path,&reply))
+		(void)ipcbus_view_int(ipcbus_view_get(reply,"inputRevision"),
+			(int64_t*)&first_revision);
+	/* A relative frame crossing the output boundary is the production handoff. */
+	input_report_rel(&test_mouse,REL_X,64);
+	input_sync(&test_mouse);
+	for(unsigned attempt=0;attempt<32&&!test_modes_has_id(second_window_path,mouse_id);attempt++)task_yield();
+	check(!test_modes_has_id(window_path,mouse_id)&&
+		test_modes_has_id(second_window_path,mouse_id),
+		"pointer handoff revokes the old seat role and assigns the new seat");
+	if(!test_window_modes(window_path,&reply))
+		(void)ipcbus_view_int(ipcbus_view_get(reply,"inputRevision"),
+			(int64_t*)&first_after_revision);
+	if(!test_window_modes(second_window_path,&reply))
+		(void)ipcbus_view_int(ipcbus_view_get(reply,"inputRevision"),
+			(int64_t*)&second_revision);
+	check(first_after_revision>first_revision&&second_revision>0,
+		"pointer handoff increments the output-local input revision");
+	input_set_attached(&test_mouse,false);
+	check(!test_modes_has_id(second_window_path,mouse_id),
+		"pointer departure and unbind revoke the output role");
+
 out:
 	if(client&&connection)(void)test_client_call(connection,window_path,"Close",client,NULL);
 	ipcbus_ksub_destroy(subscription);
 	if(controller_registered)(void)input_unregister_device(&test_controller);
 	if(remote_registered)(void)input_unregister_device(&test_remote);
 	if(keyboard_registered)(void)input_unregister_device(&test_keyboard);
+	if(mouse_registered)(void)input_unregister_device(&test_mouse);
+	if(lifetime_registered)(void)input_unregister_device(&test_lifetime);
+	for(unsigned index=0;index<TEST_BOUND_COUNT;index++)
+		if(test_bound_registered[index])
+			(void)input_unregister_device(&test_bound[index]);
+	if(second_display_registered)(void)display_device_unregister(&test_fixture_second.display);
 	if(display_registered)(void)display_device_unregister(&test_fixture.display);
 	ipcbus_kconn_destroy(connection);
 	return failures?EIO:0;

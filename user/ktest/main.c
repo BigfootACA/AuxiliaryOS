@@ -351,6 +351,37 @@ static void run_test(const char*name,void(*run)(void)){
 
 #define RUN_TEST(name) run_test(#name,name)
 
+static int ktest_imeswitch_acl(int argc,char**argv){
+	const char*path;
+	const char*operation;
+	int bus,result_code;
+	bool denied=false;
+	ipcbus_result result={0};
+	if(argc!=4)return 2;
+	path=argv[2],operation=argv[3];
+	if((bus=ipcbus_create())<0)return 4;
+	if(!strcmp(operation,"read")){
+		errno=0;
+		result_code=ipcbus_read_property(bus,path,"InputModes",&result);
+		denied=result_code<0&&errno==EACCES;
+	}else if(!strcmp(operation,"claim")){
+		ipcbus_value*args=ipcbus_value_map();
+		if(!args){ipcbus_close(bus);return 5;}
+		ipcbus_value_set(args,"client",ipcbus_value_int(1));
+		errno=0;
+		result_code=ipcbus_call_method(bus,path,"ManagerClaim",args,&result);
+		denied=result_code<0&&errno==EACCES;
+		ipcbus_value_free(args);
+	}else{
+		ipcbus_close(bus);
+		return 6;
+	}
+	ipcbus_result_release(bus,&result);
+	ipcbus_close(bus);
+	printf("imeswitch acl: operation=%s denied=%u\n",operation,denied?1U:0U);
+	return denied?0:1;
+}
+
 static int test_socket_poll_until(
 	int fd,short events,uint64_t deadline,short*result_events
 ){
@@ -17683,6 +17714,8 @@ int main(int argc,char**argv){
 		printf("ktest ipcbus: %d passed, %d failed\n",passed,failed);
 		return failed==0?0:1;
 	}
+	if(argc==4&&!strcmp(argv[1],"--imeswitch-acl"))
+		return ktest_imeswitch_acl(argc,argv);
 	if(argc==2&&!strcmp(argv[1],"--network-external")){
 		printf("ktest: external network transport regression is running\n");
 		test_external_inet_transport();
