@@ -52,6 +52,10 @@ static void frame_sequence(struct display_frame_clock*clock){
 	}
 }
 
+static void frame_cancel_pending(struct display_frame_clock*clock){
+	for(display_frame_listener*l=clock->listeners;l;l=l->next)l->pending=false;
+}
+
 static uint64_t frame_deadline_ns(uint64_t now,uint64_t delay_ms){
 	uint64_t ns;
 	if(delay_ms>UINT64_MAX/1000000ULL)return UINT64_MAX;
@@ -140,6 +144,7 @@ static void frame_fallback(work_struct*work){
 		bool hardware=clock->state.source==DISPLAY_FRAME_TE||clock->state.source==DISPLAY_FRAME_VBLANK;
 		uint64_t timeout=interval>UINT64_MAX/2ULL?UINT64_MAX:interval*2ULL;
 		if(pending&&hardware&&interval&&now>=clock->state.timestamp_ns&&now-clock->state.timestamp_ns>=timeout){
+			frame_cancel_pending(clock);
 			clock->state.error=ETIMEDOUT;
 			frame_advance(clock);
 			queue_work(system_wq,&clock->work);
@@ -324,8 +329,10 @@ void display_frame_tick(device*dev,display_frame_source source,uint64_t timestam
 	if(!clock->stopping){
 		uint64_t generation=clock->state.generation;
 		if(timestamp_ns<clock->state.timestamp_ns||
-			(timestamp_ns==UINT64_MAX&&clock->state.timestamp_ns==UINT64_MAX))
+			(timestamp_ns==UINT64_MAX&&clock->state.timestamp_ns==UINT64_MAX)){
+			frame_cancel_pending(clock);
 			clock->state.error=ERANGE;
+		}
 		else{
 			frame_sequence(clock);
 			clock->state.source=source,clock->state.timestamp_ns=timestamp_ns,clock->state.error=0;
@@ -347,6 +354,7 @@ void display_frame_done(device*dev,uint64_t timestamp_ns,int error){
 	if(!clock)return;
 	uintn_t flags=spinlock_lock_irqsave(&clock->lock);
 	if(!clock->stopping){
+		if(error)frame_cancel_pending(clock);
 		clock->state.error=error;
 		if(!error)clock->state.done_count++,clock->state.done_ns=timestamp_ns;
 		frame_advance(clock);

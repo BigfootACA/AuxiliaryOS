@@ -174,18 +174,25 @@ void test_display_frame_events(void){
 	display_frame_done(&f->dev,display_frame_now_ns(),EIO);
 	flush_work(&f->display.display.frame_clock->work);
 	check(f->lost==1&&f->state.error==EIO,"consumption error remains observable without a fake frame");
-	uintn_t rollback_flags;
-	rollback_flags=spinlock_lock_irqsave(&f->display.display.frame_clock->lock);
+	uintn_t rollback_flags=spinlock_lock_irqsave(&f->display.display.frame_clock->lock);
 	f->display.display.frame_clock->state.timestamp_ns=0;
 	f->display.display.frame_clock->state.source=DISPLAY_FRAME_TE;
-	f->display.display.frame_clock->state.error=EIO;
-	f->listener.pending=false;
+	f->display.display.frame_clock->state.error=0;
 	spinlock_unlock_irqrestore(&f->display.display.frame_clock->lock,rollback_flags);
+	check(!display_frame_request(&f->listener,after.generation,22,0),
+		"a hardware clock arms a frame before TimingLost");
+	check(flush_delayed_work(&f->display.display.frame_clock->fallback),
+		"a missing hardware pulse reports TimingLost");
+	flush_work(&f->display.display.frame_clock->work);
+	check(!display_frame_get(&f->dev,&after)&&after.error==ETIMEDOUT&&f->lost>=2,
+		"TimingLost exposes the hardware timeout");
+	unsigned recovered_grants=f->grants;
 	display_frame_tick(&f->dev,DISPLAY_FRAME_TE,display_frame_now_ns());
 	flush_work(&f->display.display.frame_clock->work);
 	check(!display_frame_get(&f->dev,&after)&&after.error==0,
 		"a normal TE clears TimingLost after the clock recovers");
-	unsigned recovered_grants=f->grants;
+	check(f->grants==recovered_grants,
+		"TimingLost recovery does not grant the stale pending frame");
 	check(!display_frame_request(&f->listener,after.generation,23,0),
 		"recovered timing accepts a new frame request");
 	display_frame_tick(&f->dev,DISPLAY_FRAME_TE,display_frame_now_ns());
@@ -560,19 +567,30 @@ void test_display_frame_bus(void){
 	value=ipcbus_view_root(reply,length,NULL);
 	if(!r&&!status)ipcbus_view_int(ipcbus_view_get(value,"generation"),&generation);
 	check(!r&&!status,"GetState provides a generation for timestamp ceiling checks");
+	r=frame_test_call(conn,path,"RequestFrame",(uint64_t)client,(uint64_t)generation,
+		reply,sizeof(reply),&length,&status);
+	check(!r&&!status,"timestamp ceiling fixture queues a frame request");
 	uintn_t ceiling_flags=spinlock_lock_irqsave(&f->display.display.frame_clock->lock);
 	f->display.display.frame_clock->state.timestamp_ns=UINT64_MAX-1;
 	f->display.display.frame_clock->state.source=DISPLAY_FRAME_TE;
 	f->display.display.frame_clock->state.error=0;
 	spinlock_unlock_irqrestore(&f->display.display.frame_clock->lock,ceiling_flags);
 	display_frame_done(&f->dev,UINT64_MAX,0);
+	ceiling_flags=spinlock_lock_irqsave(&f->display.display.frame_clock->lock);
+	f->display.display.frame_clock->state.timestamp_ns=UINT64_MAX;
+	spinlock_unlock_irqrestore(&f->display.display.frame_clock->lock,ceiling_flags);
 	flush_work(&f->display.display.frame_clock->work);
 	display_frame_state ceiling_state;
 	check(!display_frame_get(&f->dev,&ceiling_state)&&!ceiling_state.error&&
 		ceiling_state.timestamp_ns==UINT64_MAX,
 		"frame source reaches the timestamp ceiling without losing timing");
 	count=0;
-	r=selftest_wait_recv(conn,NULL,0,&ent,1,&count);
+	for(unsigned i=0;i<8;i++){
+		r=selftest_wait_recv(conn,NULL,0,&ent,1,&count);
+		if(r||!count||ent.type==IPCBUS_MSG_EVENT)break;
+		uint32_t release=ent.handle;
+		(void)ipcbus_kconn_recv(conn,&release,1,NULL,0,0,&count);
+	}
 	check(!r&&count&&ent.type==IPCBUS_MSG_EVENT,
 		"timestamp ceiling grant reaches the events channel");
 	if(!r&&count&&ent.type==IPCBUS_MSG_EVENT){
