@@ -1,0 +1,380 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#define TAG "window-seat-ime-test"
+#include<defines.h>
+#include<errno.h>
+#include<stdint.h>
+#include<stdlib.h>
+#include<stdio.h>
+#include<string.h>
+#include<kernel/core/log.h>
+#include<kernel/interaction/display/display.h>
+#include<kernel/interaction/input/input.h>
+#include<kernel/interaction/input/input-stream.h>
+#include<kernel/ipc/ipcbus.h>
+#include<kernel/tests/ipcbus-wait.h>
+#include<kernel/tests/selftest.h>
+#include<kernel/task/task.h>
+#include<sys/window.h>
+
+/* Keep this fixture source buildable on the review base. */
+#define TEST_KEY_OK 0x160U
+#define TEST_BTN_SOUTH 0x130U
+#define TEST_ABS_HAT0X 0x10U
+#define TEST_ABS_HAT0Y 0x11U
+
+#define TEST_PATH_MAX 64U
+#define TEST_REPLY_WORDS 4096U
+
+static unsigned failures;
+static uint64_t property_reply[TEST_REPLY_WORDS];
+static uint64_t call_reply[TEST_REPLY_WORDS];
+static uint64_t request_data[TEST_REPLY_WORDS];
+
+static void check(bool good,const char*message){
+	if(!good)failures++,log_error("FAIL: %s",message);
+}
+
+static int test_finish_writer(ipcbus_writer*w,const void**data,size_t*length){
+	int r=ipcbus_writer_finish(w,data,length);
+	if(!r&&*length>sizeof(request_data))r=EMSGSIZE;
+	if(!r)memcpy(request_data,*data,*length),*data=request_data;
+	ipcbus_writer_fini(w);
+	return r;
+}
+
+static int test_call(ipcbus_kconn*connection,const char*path,const char*name,
+	const void*data,size_t length,ipcbus_view*reply){
+	size_t reply_length=0;
+	int status=0,r;
+	r=selftest_wait_call(connection,path,name,data,length,call_reply,
+		sizeof(call_reply),&reply_length,&status,0);
+	if(r)return r;
+	if(status<0)return -status;
+	if(status)return status;
+	if(reply)*reply=ipcbus_view_root(call_reply,reply_length,NULL);
+	return 0;
+}
+
+static int test_empty_call(ipcbus_kconn*connection,const char*path,
+	const char*name,ipcbus_view*reply){
+	ipcbus_writer writer;
+	const void*data;
+	size_t length;
+	int r;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_map_end(&writer);
+	if(writer.error){
+		r=writer.error;
+		ipcbus_writer_fini(&writer);
+		return r;
+	}
+	r=test_finish_writer(&writer,&data,&length);
+	if(r)return r;
+	return test_call(connection,path,name,data,length,reply);
+}
+
+static int test_client_call(ipcbus_kconn*connection,const char*path,
+	const char*name,uint64_t client,ipcbus_view*reply){
+	ipcbus_writer writer;
+	const void*data;
+	size_t length;
+	int r;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"client");
+	ipcbus_write_int(&writer,client>INT64_MAX?INT64_MAX:(int64_t)client);
+	ipcbus_write_map_end(&writer);
+	if(writer.error){
+		r=writer.error;
+		ipcbus_writer_fini(&writer);
+		return r;
+	}
+	r=test_finish_writer(&writer,&data,&length);
+	if(r)return r;
+	return test_call(connection,path,name,data,length,reply);
+}
+
+static bool test_string_is(ipcbus_view value,const char*expected){
+	const char*actual=ipcbus_view_string(value,NULL);
+	return actual&&expected&&!strcmp(actual,expected);
+}
+
+static bool test_array_has_string(ipcbus_view array,const char*expected){
+	for(size_t index=0;index<ipcbus_view_count(array);index++)
+		if(test_string_is(ipcbus_view_at(array,index),expected))return true;
+	return false;
+}
+
+static int test_input_path(const char*name,char*path,size_t capacity,
+	uint64_t*id){
+	input_record*records=NULL;
+	size_t written=0,total=0;
+	int r;
+	if(!name||!path||!capacity||!id)return EINVAL;
+	r=input_inventory_snapshot(NULL,0,&written,&total);
+	if(r&&r!=ENOSPC)return r;
+	if(!total)return ENOENT;
+	if(!(records=malloc(total*sizeof(*records))))return ENOMEM;
+	r=input_inventory_snapshot(records,total,&written,&total);
+	if(r&&r!=ENOSPC)goto out;
+	r=ENOENT;
+	for(size_t index=0;index<written;index++)
+		if(!strcmp(records[index].name,name)){
+			if(snprintf(path,capacity,"/kernel/input/%llu",
+				(unsigned long long)records[index].id)>=(int)capacity){
+				r=ENAMETOOLONG;
+				break;
+			}
+			*id=records[index].id;
+			r=0;
+			break;
+		}
+out:
+	free(records);
+	return r;
+}
+
+static int test_input_info(const char*path,ipcbus_view*info){
+	size_t length=0;
+	int r=ipcbus_kproperty_get(path,"Info",property_reply,
+		sizeof(property_reply),&length,NULL);
+	if(!r&&info)*info=ipcbus_view_root(property_reply,length,NULL);
+	return r;
+}
+
+static bool test_info_has_role(const char*path,const char*role){
+	ipcbus_view info;
+	return !test_input_info(path,&info)&&
+		test_array_has_string(ipcbus_view_get(info,"imeRoles"),role);
+}
+
+static int test_window_modes(const char*path,ipcbus_view*modes){
+	size_t length=0;
+	int r=ipcbus_kproperty_get(path,"InputModes",property_reply,
+		sizeof(property_reply),&length,NULL);
+	if(!r&&modes)*modes=ipcbus_view_root(property_reply,length,NULL);
+	return r;
+}
+
+static bool test_modes_has_role(const char*path,const char*role){
+	ipcbus_view modes;
+	return !test_window_modes(path,&modes)&&
+		test_array_has_string(ipcbus_view_get(modes,"modes"),role);
+}
+
+static bool test_modes_has_id(const char*path,uint64_t wanted){
+	ipcbus_view modes,sources;
+	if(test_window_modes(path,&modes))return false;
+	sources=ipcbus_view_get(modes,"sources");
+	for(size_t index=0;index<ipcbus_view_count(sources);index++){
+		int64_t id=0;
+		if(ipcbus_view_int(ipcbus_view_get(ipcbus_view_at(sources,index),"id"),&id)&&
+			id>=0&&(uint64_t)id==wanted)return true;
+	}
+	return false;
+}
+
+static bool test_window_key(ipcbus_kconn*connection,unsigned code){
+	struct ipcbus_recv_ent entry;
+	size_t count=0;
+	int r;
+	for(unsigned attempt=0;attempt<4;attempt++){
+		count=0;
+		r=ipcbus_kconn_recv(connection,NULL,0,&entry,1,
+			(int)selftest_wait_budget(),&count);
+		if(r==ETIMEDOUT||r==EAGAIN)return false;
+		if(r||!count)continue;
+		if(entry.type==IPCBUS_MSG_EVENT){
+			ipcbus_view message=ipcbus_kconn_value(connection,&entry);
+			size_t length=0;
+			const uint8_t*blob=ipcbus_view_blob(
+				ipcbus_view_get(message,"events"),&length);
+			if(blob&&length%sizeof(struct window_event)==0)
+				for(size_t offset=0;offset<length;offset+=sizeof(struct window_event)){
+					const struct window_event*event=(const struct window_event*)(blob+offset);
+					if(event->type==WINDOW_EVENT_KEYBOARD_KEY&&
+						event->input.input_code==code&&event->input.input_value==1){
+						if(entry.off!=IPCBUS_OFF_NONE){
+							uint32_t handle=entry.handle;
+							(void)ipcbus_kconn_recv(connection,&handle,1,NULL,0,0,&count);
+						}
+						return true;
+					}
+				}
+		}
+		if(entry.off!=IPCBUS_OFF_NONE){
+			uint32_t handle=entry.handle;
+			(void)ipcbus_kconn_recv(connection,&handle,1,NULL,0,0,&count);
+		}
+	}
+	return false;
+}
+
+static void test_drain(ipcbus_kconn*connection){
+	struct ipcbus_recv_ent entry;
+	size_t count;
+	while(!ipcbus_kconn_recv(connection,NULL,0,&entry,1,0,&count)&&count)
+		if(entry.off!=IPCBUS_OFF_NONE){
+			uint32_t handle=entry.handle;
+			(void)ipcbus_kconn_recv(connection,&handle,1,NULL,0,0,&count);
+		}
+}
+
+typedef struct test_display_fixture{
+	display_device display;
+	display_mode mode;
+	device device;
+	uint8_t pixels[64*64*4];
+}test_display_fixture;
+
+static int test_display_flush(device*device,const area*dirty){
+	(void)device;
+	(void)dirty;
+	return 0;
+}
+
+static const display_ops test_display_ops={.flush=test_display_flush};
+static display_driver test_display_driver={
+	.driver={.id="window-seat-ime-selftest",.type=DRIVER_DISPLAY},
+	.ops=&test_display_ops,
+};
+
+static test_display_fixture test_fixture;
+static input_dev test_keyboard,test_remote,test_controller;
+
+static int window_seat_ime_selftest(void){
+	ipcbus_kconn*connection=NULL;
+	ipcbus_ksub*subscription=NULL;
+	char keyboard_path[TEST_PATH_MAX]={0},remote_path[TEST_PATH_MAX]={0};
+	char controller_path[TEST_PATH_MAX]={0},window_path[TEST_PATH_MAX]={0};
+	uint64_t keyboard_id=0,remote_id=0,controller_id=0,client=0;
+	bool keyboard_registered=false,remote_registered=false,controller_registered=false;
+	bool display_registered=false;
+	int r;
+
+	failures=0;
+	r=ipcbus_kconn_create(IPCBUS_POOL_MIN,&connection);
+	check(!r,"production IPCBus connection opens for IME role test");
+	if(r)return EIO;
+	memzero(&test_fixture,sizeof(test_fixture));
+	memzero(&test_keyboard,sizeof(test_keyboard));
+	memzero(&test_remote,sizeof(test_remote));
+	memzero(&test_controller,sizeof(test_controller));
+	test_fixture.device=(device){
+		.driver=&test_display_driver.driver,
+		.data=&test_fixture.display,
+		.status=DEVICE_STARTED,
+	};
+	test_fixture.mode=(display_mode){
+		.width=64,.height=64,.stride=64*4,
+		.buffer_length=sizeof(test_fixture.pixels),.format=FORMAT_BGRA8888,
+	};
+	r=display_device_init(&test_fixture.display,&test_fixture.device,test_fixture.pixels,
+		sizeof(test_fixture.pixels),&test_fixture.mode,1,0);
+	check(!r,"public display fixture publishes a production window output");
+	if(r)goto out;
+	display_registered=true;
+	/* This isolated fixture is the first production output in the guest. */
+	strlcpy(window_path,"/kernel/window/0",sizeof(window_path));
+	r=ipcbus_kconn_subscribe(connection,window_path,"Events",1,&subscription);
+	check(!r,"window event stream uses the production IPCBus channel");
+	if(r)goto out;
+	ipcbus_view reply;
+	r=test_empty_call(connection,window_path,"Open",&reply);
+	if(!r){
+		int64_t value=0;
+		if(!ipcbus_view_int(ipcbus_view_get(reply,"client"),&value)||value<=0)r=EBADMSG;
+		else client=(uint64_t)value;
+	}
+	check(!r&&client,"production window Open returns a scoped client");
+	if(r)goto out;
+	r=test_client_call(connection,window_path,"ManagerClaim",client,&reply);
+	check(!r,"production window ManagerClaim authorizes the event observer");
+	if(r)goto out;
+	test_drain(connection);
+
+	test_keyboard=(input_dev){.name="ime-ipc-keyboard",.kind=INPUT_DEVICE_KEYBOARD};
+	r=input_set_capability(&test_keyboard,EV_KEY,KEY_A);
+	if(!r)r=input_set_capability(&test_keyboard,EV_KEY,KEY_SPACE);
+	if(!r)r=input_set_capability(&test_keyboard,EV_KEY,KEY_ENTER);
+	if(!r)r=input_register_device(&test_keyboard);
+	if(!r)keyboard_registered=true;
+	check(!r,"typing keyboard publishes after capability setup");
+	if(!r)r=test_input_path(test_keyboard.name,keyboard_path,sizeof(keyboard_path),&keyboard_id);
+	check(!r,"typing keyboard gets a stable input object path");
+	check(!r&&!test_input_info(keyboard_path,&reply),
+		"input Info is readable through the production IPCBus property");
+	check(!r&&test_info_has_role(keyboard_path,"physical"),
+		"Info marshals the physical IME role");
+
+	test_remote=(input_dev){.name="ime-ipc-remote",.kind=INPUT_DEVICE_REMOTE_CONTROL};
+	r=input_set_capability(&test_remote,EV_KEY,KEY_LEFT);
+	if(!r)r=input_set_capability(&test_remote,EV_KEY,KEY_RIGHT);
+	if(!r)r=input_set_capability(&test_remote,EV_KEY,KEY_UP);
+	if(!r)r=input_set_capability(&test_remote,EV_KEY,KEY_DOWN);
+	if(!r)r=input_set_capability(&test_remote,EV_KEY,TEST_KEY_OK);
+	if(!r)r=input_register_device(&test_remote);
+	if(!r)remote_registered=true;
+	check(!r,"remote with the common OK selector registers");
+	if(!r)r=test_input_path(test_remote.name,remote_path,sizeof(remote_path),&remote_id);
+	check(!r&&test_info_has_role(remote_path,"remote"),
+		"Info classifies a remote with OK as a remote IME role");
+
+	test_controller=(input_dev){.name="ime-ipc-hat-controller",.kind=INPUT_DEVICE_GENERIC};
+	r=input_set_capability(&test_controller,EV_KEY,TEST_BTN_SOUTH);
+	if(!r)r=input_set_abs_params(&test_controller,TEST_ABS_HAT0X,-1,1,0,0,0);
+	if(!r)r=input_set_abs_params(&test_controller,TEST_ABS_HAT0Y,-1,1,0,0,0);
+	if(!r)r=input_register_device(&test_controller);
+	if(!r)controller_registered=true;
+	check(!r,"controller with Linux hat axes registers");
+	if(!r)r=test_input_path(test_controller.name,controller_path,sizeof(controller_path),&controller_id);
+	check(!r&&test_info_has_role(controller_path,"controller"),
+		"Info classifies hat axes with confirm as a controller IME role");
+	check(!r&&keyboard_id<remote_id&&remote_id<controller_id,
+		"input object IDs are monotonic across role sources");
+
+	input_report_key(&test_keyboard,KEY_A,true);
+	input_sync(&test_keyboard);
+	check(test_window_key(connection,KEY_A),
+		"a production input event reaches the window IPCBus event stream");
+	input_report_key(&test_remote,KEY_LEFT,true);
+	input_sync(&test_remote);
+	check(test_window_key(connection,KEY_LEFT),
+		"a routed remote event reaches the same production event stream");
+	check(test_modes_has_role(window_path,"physical")&&
+		test_modes_has_role(window_path,"remote")&&
+		test_modes_has_id(window_path,keyboard_id)&&
+		test_modes_has_id(window_path,remote_id),
+		"InputModes exposes assigned roles and source IDs through IPCBus");
+
+	input_set_attached(&test_remote,false);
+	check(!test_info_has_role(remote_path,"remote"),
+		"detached input Info withdraws its published IME role");
+	check(!test_modes_has_role(window_path,"remote")&&
+		!test_modes_has_id(window_path,remote_id),
+		"detached input is removed from the production InputModes snapshot");
+	input_set_attached(&test_remote,true);
+	input_report_key(&test_remote,KEY_LEFT,true);
+	input_sync(&test_remote);
+	check(test_info_has_role(remote_path,"remote")&&
+		test_modes_has_role(window_path,"remote"),
+		"reattached input restores its role after a fresh routed event");
+
+out:
+	if(client&&connection)(void)test_client_call(connection,window_path,"Close",client,NULL);
+	ipcbus_ksub_destroy(subscription);
+	if(controller_registered)(void)input_unregister_device(&test_controller);
+	if(remote_registered)(void)input_unregister_device(&test_remote);
+	if(keyboard_registered)(void)input_unregister_device(&test_keyboard);
+	if(display_registered)(void)display_device_unregister(&test_fixture.display);
+	ipcbus_kconn_destroy(connection);
+	return failures?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(
+	window_seat_ime,"window-seat-ime",
+	"window seat IME IPCBus role assignment self test",
+	window_seat_ime_selftest,SELFTEST_DEFAULT
+);

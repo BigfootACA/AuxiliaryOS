@@ -44,6 +44,7 @@ extern "C"{
 #define KEY_1          2
 #define KEY_A          30
 #define KEY_ENTER      28
+#define KEY_KPENTER    96
 #define KEY_LEFTCTRL   29
 #define KEY_LEFTSHIFT  42
 #define KEY_RIGHTSHIFT 54
@@ -134,6 +135,7 @@ extern "C"{
 #define KEY_VIDEO_NEXT 241
 #define KEY_BRIGHTNESS_AUTO 244
 #define KEY_SELECT     0x161
+#define KEY_OK         0x160
 #define KEY_GOTO       0x162
 #define KEY_INFO       0x166
 #define KEY_PROGRAM    0x16a
@@ -392,6 +394,7 @@ typedef struct input_ff_effect input_ff_effect;
 typedef struct input_ff_device input_ff_device;
 typedef struct input_event_data input_event_data;
 typedef enum input_device_kind input_device_kind;
+typedef enum input_ime_role input_ime_role;
 typedef struct touchscreen_properties touchscreen_properties;
 struct device;
 
@@ -406,6 +409,20 @@ enum input_device_kind{
 	INPUT_DEVICE_REMOTE_CONTROL,
 	INPUT_DEVICE_GAMEPAD,
 };
+
+/* Roles used by the desktop input-method selector. */
+enum input_ime_role{
+	INPUT_IME_ROLE_PHYSICAL,
+	INPUT_IME_ROLE_TOUCH,
+	INPUT_IME_ROLE_POINTER,
+	INPUT_IME_ROLE_REMOTE,
+	INPUT_IME_ROLE_CONTROLLER,
+	INPUT_IME_ROLE_COUNT,
+};
+
+#define INPUT_IME_ROLE_BIT(_role) BIT(_role)
+#define INPUT_IME_ROLE_MASK \
+	((1U<<INPUT_IME_ROLE_COUNT)-1U)
 
 struct input_id{
 	uint16_t bustype;
@@ -566,6 +583,8 @@ struct input_dev{
 	input_handler*grab;
 	input_id id;
 	input_device_kind kind;
+	/* Immutable capabilities used for output-local IME assignment. */
+	uint32_t ime_roles;
 	uint32_t properties;
 	uint64_t evbit[INPUT_BITMAP_WORDS(EV_MAX)];
 	uint64_t keybit[INPUT_BITMAP_WORDS(KEY_MAX)];
@@ -662,6 +681,10 @@ extern input_dev*input_find_device(const char*name);
 extern void input_set_attached(input_dev*dev,bool attached);
 extern bool input_is_typing_keyboard(input_dev*dev);
 extern unsigned input_count_typing_keyboards(void);
+/* Static role facts, or zero while an attached source is unavailable. */
+extern uint32_t input_get_ime_roles(input_dev*dev);
+extern const char*input_ime_role_name(input_ime_role role);
+extern int input_ime_role_from_name(const char*name,input_ime_role*role);
 extern int input_register_handler(input_handler*handler);
 extern int input_unregister_handler(input_handler*handler);
 extern int input_grab_device(input_dev*dev,input_handler*handler);

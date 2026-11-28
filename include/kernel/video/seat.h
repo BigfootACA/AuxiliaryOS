@@ -21,7 +21,11 @@ typedef struct window_seat_event window_seat_event;
 typedef struct window_seat_state window_seat_state;
 typedef struct window_seat_gesture_region window_seat_gesture_region;
 typedef struct window_seat_gesture_owner window_seat_gesture_owner;
+typedef struct window_seat_input_mode window_seat_input_mode;
+typedef struct window_seat_input_modes window_seat_input_modes;
 typedef enum window_seat_event_type window_seat_event_type;
+
+#define WINDOW_SEAT_INPUT_MODE_MAX 64U
 
 enum window_seat_event_type{
 	WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_IN,
@@ -113,6 +117,19 @@ struct window_seat_state{
 	bool pointer_visible;
 };
 
+struct window_seat_input_mode{
+	uint64_t id;
+	input_ime_role role;
+};
+
+struct window_seat_input_modes{
+	uint64_t attach_generation;
+	uint64_t input_revision;
+	uint32_t seat;
+	unsigned count;
+	window_seat_input_mode sources[WINDOW_SEAT_INPUT_MODE_MAX];
+};
+
 /*
  * Event callbacks run synchronously and may reenter the seat. The seat does
  * not hold the compositor lock while invoking them, but routing may originate
@@ -167,6 +184,18 @@ extern int window_seat_inject_key_to_window(
 /* TOUCH_CANCEL for every touch on win, whose rest then goes nowhere. */
 extern int window_seat_cancel_touches(window_seat*seat,window*win);
 extern int window_seat_set_pointer_position(window_seat*seat,int64_t x,int64_t y);
+/* Assign only the source's classified IME roles; ordinary input is unchanged. */
+extern int window_seat_assign_input_role(
+	window_seat*seat,input_dev*source,input_ime_role role
+);
+extern int window_seat_unassign_input_role(
+	window_seat*seat,input_dev*source,input_ime_role role
+);
+extern int window_seat_assign_input(window_seat*seat,input_dev*source);
+extern int window_seat_unassign_input(window_seat*seat,input_dev*source);
+extern int window_seat_get_input_modes(
+	window_seat*seat,window_seat_input_modes*modes
+);
 /* A routed source must remain alive until window_seat_remove_input(). */
 extern int window_seat_route_input(
 	window_seat*seat,input_dev*source,const input_event_data*event

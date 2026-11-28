@@ -70,6 +70,7 @@ void input_stream_bind_locked(input_dev*dev,input_endpoint*endpoint){
 	strlcpy(record->uniq,dev->uniq?:"",sizeof(record->uniq));
 	record->identity=dev->id;
 	record->kind=dev->kind;
+	record->ime_roles=dev->ime_roles;
 	record->properties=dev->properties;
 	memcpy(record->evbit,dev->evbit,sizeof(record->evbit));
 	memcpy(record->keybit,dev->keybit,sizeof(record->keybit));
@@ -131,6 +132,16 @@ void input_stream_unregister(input_endpoint*endpoint){
 	spinlock_unlock_irqrestore(&inventory_lock,flags);
 	if(generation)notify_inventory(generation);
 	input_endpoint_put(endpoint);
+}
+
+void input_stream_set_attached(input_dev*dev,bool attached){
+	input_endpoint*endpoint;
+	uintn_t flags;
+	if(!dev||(endpoint=dev->endpoint)==NULL)return;
+	flags=spinlock_lock_irqsave(&endpoint->lock);
+	if(endpoint->backing==dev&&endpoint->record.connected)
+		endpoint->record.ime_roles=attached?dev->ime_roles:0;
+	spinlock_unlock_irqrestore(&endpoint->lock,flags);
 }
 
 uint64_t input_inventory_generation(void){

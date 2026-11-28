@@ -18,6 +18,7 @@
 #include<kernel/core/log.h>
 #include<kernel/interaction/display/display.h>
 #include<kernel/interaction/input/input.h>
+#include<kernel/interaction/input/input-stream.h>
 #include<kernel/time/timer.h>
 #include<kernel/video/screen.h>
 #include<kernel/video/seat.h>
@@ -522,6 +523,190 @@ static window_seat_source*window_seat_find_source_locked(window_seat*seat,input_
 	if(!create||!available)return NULL;
 	window_seat_source_init(seat,available,device);
 	return available;
+}
+
+static void window_seat_input_revision_locked(window_seat*seat){
+	if(seat->input_revision>=INT64_MAX)seat->input_revision=1;
+	else seat->input_revision++;
+}
+
+static void window_seat_remove_ime_source_locked(
+	window_seat*seat,input_dev*device,input_ime_role role
+){
+	unsigned write=0;
+	bool changed=false;
+	for(unsigned index=0;index<seat->ime_source_count;index++){
+		window_seat_ime_source*entry=&seat->ime_sources[index];
+		if(entry->device==device&&entry->role==role){
+			changed=true;
+			continue;
+		}
+		if(write!=index)seat->ime_sources[write]=*entry;
+		write++;
+	}
+	if(changed){
+		memzero(&seat->ime_sources[write],
+			(seat->ime_source_count-write)*sizeof(seat->ime_sources[0]));
+		seat->ime_source_count=write;
+		window_seat_input_revision_locked(seat);
+	}
+}
+
+static void window_seat_insert_ime_source_locked(
+	window_seat*seat,input_dev*device,uint64_t id,input_ime_role role
+){
+	unsigned index=seat->ime_source_count++;
+	while(index&&(
+		seat->ime_sources[index-1].id>id||
+		(seat->ime_sources[index-1].id==id&&
+		 seat->ime_sources[index-1].role>role))){
+		seat->ime_sources[index]=seat->ime_sources[index-1];
+		index--;
+	}
+	seat->ime_sources[index]=(window_seat_ime_source){
+		.device=device,.id=id,.role=role,
+	};
+}
+
+int window_seat_assign_input_role_locked(
+	window_seat*seat,input_dev*device,input_ime_role role
+){
+	window_seat_source*source;
+	input_record record;
+	uint64_t id;
+	if(unlikely(!seat||!device||role>=INPUT_IME_ROLE_COUNT))return EINVAL;
+	if(!(source=window_seat_find_source_locked(seat,device,false)))return ENOENT;
+	if(!(input_get_ime_roles(device)&INPUT_IME_ROLE_BIT(role)))return ENOTSUP;
+	if(source->ime_roles&INPUT_IME_ROLE_BIT(role))return 0;
+	if(seat->ime_source_count>=WINDOW_SEAT_INPUT_MODE_MAX)return ENOSPC;
+	if(!device->endpoint||input_endpoint_record_get(device->endpoint,&record))return ENODEV;
+	id=record.id;
+	if(!id)return ENODEV;
+	source->ime_roles|=INPUT_IME_ROLE_BIT(role);
+	source->ime_id=id;
+	window_seat_insert_ime_source_locked(seat,device,id,role);
+	window_seat_input_revision_locked(seat);
+	return 0;
+}
+
+int window_seat_unassign_input_role_locked(
+	window_seat*seat,input_dev*device,input_ime_role role
+){
+	window_seat_source*source;
+	if(unlikely(!seat||!device||role>=INPUT_IME_ROLE_COUNT))return EINVAL;
+	if(!(source=window_seat_find_source_locked(seat,device,false)))return ENOENT;
+	if(!(source->ime_roles&INPUT_IME_ROLE_BIT(role)))return 0;
+	window_seat_remove_ime_source_locked(seat,device,role);
+	source->ime_roles&=~INPUT_IME_ROLE_BIT(role);
+	if(!source->ime_roles)source->ime_id=0;
+	return 0;
+}
+
+int window_seat_assign_input_locked(window_seat*seat,input_dev*device){
+	window_seat_source*source;
+	uint32_t roles;
+	unsigned missing=0;
+	if(unlikely(!seat||!device))return EINVAL;
+	roles=input_get_ime_roles(device);
+	if(!roles)return 0;
+	if(!(source=window_seat_find_source_locked(seat,device,false)))return ENOENT;
+	for(input_ime_role role=0;role<INPUT_IME_ROLE_COUNT;role++)
+		if((roles&INPUT_IME_ROLE_BIT(role))&&
+			!(source->ime_roles&INPUT_IME_ROLE_BIT(role)))missing++;
+	if(missing>WINDOW_SEAT_INPUT_MODE_MAX-seat->ime_source_count)return ENOSPC;
+	for(input_ime_role role=0;role<INPUT_IME_ROLE_COUNT;role++)
+		if(roles&INPUT_IME_ROLE_BIT(role)){
+			int r=window_seat_assign_input_role_locked(seat,device,role);
+			if(r)return r;
+		}
+	return 0;
+}
+
+int window_seat_unassign_input_locked(window_seat*seat,input_dev*device){
+	window_seat_source*source;
+	uint32_t roles;
+	if(unlikely(!seat||!device))return EINVAL;
+	if(!(source=window_seat_find_source_locked(seat,device,false)))return ENOENT;
+	roles=source->ime_roles;
+	for(input_ime_role role=0;role<INPUT_IME_ROLE_COUNT;role++)
+		if(roles&INPUT_IME_ROLE_BIT(role))
+			(void)window_seat_unassign_input_role_locked(seat,device,role);
+	return 0;
+}
+
+int window_seat_assign_input_role(
+	window_seat*seat,input_dev*device,input_ime_role role
+){
+	window_compositor*compositor=seat?seat->compositor:NULL;
+	uintn_t flags;
+	int r;
+	if(unlikely(!compositor||!device))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	if(unlikely(!window_seat_valid_locked(seat)||seat->stopping))r=ENODEV;
+	else r=window_seat_assign_input_role_locked(seat,device,role);
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	return r;
+}
+
+int window_seat_unassign_input_role(
+	window_seat*seat,input_dev*device,input_ime_role role
+){
+	window_compositor*compositor=seat?seat->compositor:NULL;
+	uintn_t flags;
+	int r;
+	if(unlikely(!compositor||!device))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	if(unlikely(!window_seat_valid_locked(seat)||seat->stopping))r=ENODEV;
+	else r=window_seat_unassign_input_role_locked(seat,device,role);
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	return r;
+}
+
+int window_seat_assign_input(window_seat*seat,input_dev*device){
+	window_compositor*compositor=seat?seat->compositor:NULL;
+	uintn_t flags;
+	int r;
+	if(unlikely(!compositor||!device))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	if(unlikely(!window_seat_valid_locked(seat)||seat->stopping))r=ENODEV;
+	else r=window_seat_assign_input_locked(seat,device);
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	return r;
+}
+
+int window_seat_unassign_input(window_seat*seat,input_dev*device){
+	window_compositor*compositor=seat?seat->compositor:NULL;
+	uintn_t flags;
+	int r;
+	if(unlikely(!compositor||!device))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	if(unlikely(!window_seat_valid_locked(seat)||seat->stopping))r=ENODEV;
+	else r=window_seat_unassign_input_locked(seat,device);
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	return r;
+}
+
+int window_seat_get_input_modes(window_seat*seat,window_seat_input_modes*modes){
+	window_compositor*compositor=seat?seat->compositor:NULL;
+	uintn_t flags;
+	if(unlikely(!compositor||!modes))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	if(unlikely(!window_seat_valid_locked(seat))){
+		spinlock_unlock_irqrestore(&compositor->lock,flags);
+		RET(ENODEV);
+	}
+	memzero(modes,sizeof(*modes));
+	modes->attach_generation=seat->attach_generation;
+	modes->input_revision=seat->input_revision;
+	modes->seat=seat->seat_id;
+	modes->count=seat->ime_source_count;
+	for(unsigned index=0;index<seat->ime_source_count;index++)
+		modes->sources[index]=(window_seat_input_mode){
+			.id=seat->ime_sources[index].id,
+			.role=seat->ime_sources[index].role,
+		};
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	return 0;
 }
 
 int window_seat_add_input(window_seat*seat,input_dev*device){
@@ -1602,6 +1787,7 @@ int window_seat_remove_input(window_seat*seat,input_dev*device){
 	else{
 		window_seat_validate_targets_locked(seat,device,NULL,&batch);
 		window_seat_source_reset_locked(seat,source,NULL,&batch);
+		(void)window_seat_unassign_input_locked(seat,device);
 		memzero(source,sizeof(*source));
 		seat->input_count--;
 	}
@@ -1651,10 +1837,12 @@ int window_seat_shutdown(window_seat*seat){
 			window_seat_source*source=&seat->sources[index];
 			if(!source->used)continue;
 			window_seat_source_reset_locked(seat,source,NULL,&batch);
+			(void)window_seat_unassign_input_locked(seat,source->device);
 			memzero(source,sizeof(*source));
 		}
 		seat->active_touches=0;
 		seat->input_count=0;
+		seat->ime_source_count=0;
 	}
 	window_seat_batch_arm_locked(seat,&batch);
 	spinlock_unlock_irqrestore(&compositor->lock,flags);

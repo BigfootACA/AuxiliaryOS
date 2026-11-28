@@ -41,6 +41,7 @@ extern input_endpoint*input_stream_prepare(void);
 extern void input_stream_bind_locked(input_dev*dev,input_endpoint*endpoint);
 extern int input_stream_register(input_endpoint*endpoint);
 extern void input_stream_unregister(input_endpoint*endpoint);
+extern void input_stream_set_attached(input_dev*dev,bool attached);
 extern void input_stream_publish_locked(input_dev*dev,const input_event_data*event);
 extern void input_stream_disconnect_locked(input_dev*dev);
 extern void input_stream_grab_locked(input_dev*dev,bool paused);

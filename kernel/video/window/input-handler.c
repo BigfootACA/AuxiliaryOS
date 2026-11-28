@@ -312,6 +312,10 @@ static window_device*window_input_acquire_target(input_dev*device,bool relative)
 			spinlock_unlock_irqrestore(&window_input_lock,flags);
 			return NULL;
 		}
+		if(device->detached){
+			spinlock_unlock_irqrestore(&window_input_lock,flags);
+			return NULL;
+		}
 		blocked=source->blocked;
 		grabbed=source->touchpad_grabbed;
 		keyboard=source->keyboard;
@@ -338,6 +342,9 @@ static window_device*window_input_acquire_target(input_dev*device,bool relative)
 			if(relative)window_input_pointer_output=target->index;
 			if(!keyboard)source->output_index=target->index;
 			spinlock_unlock_irqrestore(&window_input_lock,flags);
+			/* Assignment is best effort: ordinary input remains available when
+			 * the bounded IME source table is full. */
+			(void)window_seat_assign_input(target->seat,device);
 			window_device_release_output(confirmed);
 			return target;
 		}
@@ -677,7 +684,25 @@ static void window_input_disconnect(input_dev*device,void*data){
 }
 
 static void window_input_attach(input_dev*device,void*data){
+	size_t cursor=0;
+	window_device*target;
+	window_input_source*source;
+	uintn_t flags;
 	(void)data;
+	if(!device)return;
+	flags=spinlock_lock_irqsave(&window_input_lock);
+	source=window_input_find_source_locked(device);
+	if(source&&device->detached){
+		source->output_index=WINDOW_INPUT_OUTPUT_NONE;
+		source->preferred_index=WINDOW_INPUT_OUTPUT_NONE;
+		window_input_generation++;
+	}
+	spinlock_unlock_irqrestore(&window_input_lock,flags);
+	if(device->detached)
+		while((target=window_device_acquire_next_output(&cursor))){
+			(void)window_seat_unassign_input(target->seat,device);
+			window_device_release_output(target);
+		}
 	if(device->kind==INPUT_DEVICE_KEYBOARD)window_device_manager_keyboards_changed();
 }
 

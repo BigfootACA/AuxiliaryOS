@@ -22,6 +22,8 @@
 #include"window-private.h"
 #include"seat-private.h"
 
+static uint64_t window_seat_next_attach_generation;
+
 static int64_t window_seat_subtract_saturated(int64_t value,int64_t amount){
 	if(amount>0&&value<INT64_MIN+amount)return INT64_MIN;
 	if(amount<0&&value>INT64_MAX+amount)return INT64_MAX;
@@ -442,6 +444,11 @@ int window_seat_create(
 	seat->compositor=compositor;
 	seat->event=event;
 	seat->data=data;
+	seat->attach_generation=__atomic_add_fetch(
+		&window_seat_next_attach_generation,1,__ATOMIC_ACQ_REL
+	);
+	if(!seat->attach_generation)seat->attach_generation=1;
+	seat->input_revision=1;
 	seat->gesture_timer=ktimer_initiator(window_seat_gesture_timer_fn);
 	seat->keyboard_focus_id=WINDOW_SEAT_TARGET_NONE;
 	seat->pointer_focus_id=WINDOW_SEAT_TARGET_NONE;

@@ -10,9 +10,44 @@
 #include<stdint.h>
 #include<sys/window.h>
 #include<kernel/core/spinlock.h>
+#include<kernel/interaction/input/input.h>
 #include<kernel/video/seat.h>
 #include"device-private.h"
 #include"seat-private.h"
+
+int window_device_input_modes_read(
+	ipcbus_writer*w,const ipcbus_kread*read,void*priv
+){
+	window_device*windowdev=priv;
+	window_seat_input_modes modes;
+	bool role_seen[INPUT_IME_ROLE_COUNT]={0};
+	(void)read;
+	if(!windowdev||!windowdev->seat)return ENODEV;
+	if(window_seat_get_input_modes(windowdev->seat,&modes))return ENODEV;
+	ipcbus_write_map_begin(w);
+	ipcbus_write_key(w,"attachGeneration");ipcbus_write_int(w,modes.attach_generation);
+	ipcbus_write_key(w,"inputRevision");ipcbus_write_int(w,modes.input_revision);
+	ipcbus_write_key(w,"seat");ipcbus_write_int(w,modes.seat);
+	ipcbus_write_key(w,"modes");ipcbus_write_array_begin(w);
+	for(unsigned index=0;index<modes.count;index++){
+		input_ime_role role=modes.sources[index].role;
+		if(role>=INPUT_IME_ROLE_COUNT||role_seen[role])continue;
+		role_seen[role]=true;
+		ipcbus_write_string(w,input_ime_role_name(role));
+	}
+	ipcbus_write_array_end(w);
+	ipcbus_write_key(w,"sources");ipcbus_write_array_begin(w);
+	for(unsigned index=0;index<modes.count;index++){
+		ipcbus_write_map_begin(w);
+		ipcbus_write_key(w,"id");ipcbus_write_int(w,modes.sources[index].id);
+		ipcbus_write_key(w,"kind");
+		ipcbus_write_string(w,input_ime_role_name(modes.sources[index].role));
+		ipcbus_write_map_end(w);
+	}
+	ipcbus_write_array_end(w);
+	ipcbus_write_map_end(w);
+	return w->error;
+}
 
 static uint32_t window_device_input_type(window_seat_event_type type){
 	switch(type){

@@ -10,6 +10,7 @@ include $(TOPDIR)/kernel/tests/ipc/Makefile
 include $(TOPDIR)/kernel/tests/firmware/Makefile
 target-kernel-tests += $(O)/kernel/tests/selftest.c.o
 ifeq ($(CONFIG_SELFTEST),y)
+target-kernel-tests += $(O)/kernel/tests/video/window-seat-ime-selftest.c.o
 target-kernel-tests += $(target-kernel-tests-gunyah)
 target-kernel-tests += $(O)/kernel/tests/drivers/wakeup-selftest.c.o
 target-kernel-tests += $(O)/kernel/tests/drivers/sensor-core-selftest.c.o

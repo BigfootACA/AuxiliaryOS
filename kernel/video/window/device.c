@@ -1291,6 +1291,7 @@ static int window_device_attach(device*display){
 	if((r=window_seat_create(
 		windowdev->compositor,window_device_seat_event,windowdev,&windowdev->seat
 	))!=0)goto fail_compositor;
+	windowdev->seat->seat_id=index;
 	r = window_input_add_output(windowdev);
 	if (r)
 		goto fail_input;

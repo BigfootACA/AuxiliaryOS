@@ -547,6 +547,13 @@ int window_bus_register(window_device*windowdev){
 		window_bus_unregister(windowdev);
 		return r;
 	}
+	r=ipcbus_kproperty_create_lazy(windowdev->path,"InputModes",
+		IPCBUS_PROP_READONLY,0440,NULL,window_device_input_modes_read,
+		windowdev,&windowdev->input_modes);
+	if(r){
+		window_bus_unregister(windowdev);
+		return r;
+	}
 	for(size_t index=0;index<ARRAY_SIZE(window_methods);index++){
 		ipcbus_kmethod*method;
 		if((r=ipcbus_kmethod_create_mode(
@@ -578,6 +585,10 @@ void window_bus_unregister(window_device*windowdev){
 	if(windowdev->display_endpoint_id){
 		ipcbus_kproperty_destroy(windowdev->display_endpoint_id);
 		windowdev->display_endpoint_id=NULL;
+	}
+	if(windowdev->input_modes){
+		ipcbus_kproperty_destroy(windowdev->input_modes);
+		windowdev->input_modes=NULL;
 	}
 	free(windowdev->method_bindings);
 	windowdev->method_bindings=NULL;

@@ -242,6 +242,84 @@ bool input_test_capability(input_dev*dev,unsigned type,unsigned code){
 	return bitmap&&code<=maximum&&!!(bitmap[code/64U]&BIT(code%64U));
 }
 
+static bool input_ime_has_keys(input_dev*dev,const unsigned*keys,size_t count){
+	if(!dev||!keys)return false;
+	for(size_t index=0;index<count;index++)
+		if(!input_test_capability(dev,EV_KEY,keys[index]))return false;
+	return true;
+}
+
+static bool input_ime_has_any_key(input_dev*dev,const unsigned*keys,size_t count){
+	if(!dev||!keys)return false;
+	for(size_t index=0;index<count;index++)
+		if(input_test_capability(dev,EV_KEY,keys[index]))return true;
+	return false;
+}
+
+static uint32_t input_ime_derive_roles(input_dev*dev){
+	static const unsigned typing_keys[]={KEY_A,KEY_SPACE,KEY_ENTER};
+	static const unsigned remote_directions[]={KEY_LEFT,KEY_RIGHT,KEY_UP,KEY_DOWN};
+	static const unsigned remote_select[]={KEY_ENTER,KEY_KPENTER,KEY_OK,KEY_SELECT};
+	static const unsigned controller_keys[]={
+		BTN_DPAD_LEFT,BTN_DPAD_RIGHT,BTN_DPAD_UP,BTN_DPAD_DOWN,BTN_SOUTH
+	};
+	uint32_t roles=0;
+	bool direct,controller_dpad,controller_hat;
+	if(!dev)return 0;
+	direct=!!(dev->properties&INPUT_PROP_DIRECT)||dev->kind==INPUT_DEVICE_TOUCHSCREEN;
+	if(dev->kind==INPUT_DEVICE_KEYBOARD&&input_ime_has_keys(
+		dev,typing_keys,ARRAY_SIZE(typing_keys)))
+		roles|=INPUT_IME_ROLE_BIT(INPUT_IME_ROLE_PHYSICAL);
+	if(direct&&(
+		input_test_capability(dev,EV_ABS,ABS_X)||
+		input_test_capability(dev,EV_ABS,ABS_MT_POSITION_X)))
+		roles|=INPUT_IME_ROLE_BIT(INPUT_IME_ROLE_TOUCH);
+	if(!direct&&(
+		dev->kind==INPUT_DEVICE_MOUSE||dev->kind==INPUT_DEVICE_TOUCHPAD||
+		dev->kind==INPUT_DEVICE_TABLET||(dev->properties&INPUT_PROP_POINTER)||
+		input_test_capability(dev,EV_REL,REL_X)||
+		input_test_capability(dev,EV_REL,REL_Y)||
+		input_test_capability(dev,EV_ABS,ABS_X)||
+		input_test_capability(dev,EV_ABS,ABS_Y)))
+		roles|=INPUT_IME_ROLE_BIT(INPUT_IME_ROLE_POINTER);
+	if(dev->kind==INPUT_DEVICE_REMOTE_CONTROL&&
+		input_ime_has_keys(dev,remote_directions,ARRAY_SIZE(remote_directions))&&
+		input_ime_has_any_key(dev,remote_select,ARRAY_SIZE(remote_select)))
+		roles|=INPUT_IME_ROLE_BIT(INPUT_IME_ROLE_REMOTE);
+	controller_dpad=input_ime_has_keys(dev,controller_keys,ARRAY_SIZE(controller_keys));
+	controller_hat=input_test_capability(dev,EV_ABS,ABS_HAT0X)&&
+		input_test_capability(dev,EV_ABS,ABS_HAT0Y)&&
+		input_test_capability(dev,EV_KEY,BTN_SOUTH);
+	if(controller_dpad||controller_hat)
+		roles|=INPUT_IME_ROLE_BIT(INPUT_IME_ROLE_CONTROLLER);
+	return roles&INPUT_IME_ROLE_MASK;
+}
+
+uint32_t input_get_ime_roles(input_dev*dev){
+	return dev&&!dev->detached?dev->ime_roles:0;
+}
+
+const char*input_ime_role_name(input_ime_role role){
+	switch(role){
+		case INPUT_IME_ROLE_PHYSICAL:return "physical";
+		case INPUT_IME_ROLE_TOUCH:return "touch";
+		case INPUT_IME_ROLE_POINTER:return "pointer";
+		case INPUT_IME_ROLE_REMOTE:return "remote";
+		case INPUT_IME_ROLE_CONTROLLER:return "controller";
+		default:return NULL;
+	}
+}
+
+int input_ime_role_from_name(const char*name,input_ime_role*role){
+	if(!name||!role)return EINVAL;
+	for(input_ime_role candidate=0;candidate<INPUT_IME_ROLE_COUNT;candidate++)
+		if(!strcmp(name,input_ime_role_name(candidate))){
+			*role=candidate;
+			return 0;
+		}
+	return ENOENT;
+}
+
 int input_set_abs_params(input_dev*dev,unsigned code,int minimum,int maximum,int fuzz,int flat,int resolution){
 	input_absinfo*info;
 	int r;
@@ -292,6 +370,7 @@ int input_register_device(input_dev*dev){
 		(void)input_set_capability(dev,EV_REP,REP_DELAY);
 		(void)input_set_capability(dev,EV_REP,REP_PERIOD);
 	}
+	dev->ime_roles=input_ime_derive_roles(dev);
 	if((r=input_keymap_prepare(dev))!=0){
 		free(events);
 		input_keymap_release(dev);
@@ -429,6 +508,7 @@ void input_set_attached(input_dev*dev,bool attached){
 		if(dev->registered)handler_count=input_handler_snapshot_locked(handlers);
 	}
 	spinlock_unlock_irqrestore(&input_lock,flags);
+	input_stream_set_attached(dev,attached);
 	for(size_t i=0;i<handler_count;i++){
 		input_handler*handler=handlers[i];
 		if(handler_matches(handler,dev)&&handler->attach)handler->attach(dev,handler->data);

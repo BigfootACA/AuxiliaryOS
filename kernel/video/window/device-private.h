@@ -81,6 +81,7 @@ struct window_device{
 	uint64_t next_ui_attachment;
 	char path[WINDOW_BUS_PATH_MAX];
 	ipcbus_kchannel*events;
+	ipcbus_kproperty*input_modes;
 	ipcbus_kproperty*engines;
 	ipcbus_kproperty*display_endpoint_id;
 	ipcbus_kproperty*capabilities;
@@ -370,6 +371,9 @@ extern void window_client_queue_event(
 	window_client*client,uint32_t type,uint32_t flags,uint64_t cookie,uint64_t frame
 );
 extern void window_client_queue_event_data(window_client*client,const struct window_event*event);
+extern int window_device_input_modes_read(
+	ipcbus_writer*w,const ipcbus_kread*read,void*priv
+);
 extern bool window_client_queue_event_data_checked(
 	window_client*client,const struct window_event*event
 );

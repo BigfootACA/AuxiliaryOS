@@ -317,6 +317,11 @@ static int input_write_info(ipcbus_writer*w,input_dev*dev){
 	ipcbus_write_key(w,"vendor");ipcbus_write_int(w,record.identity.vendor);
 	ipcbus_write_key(w,"product");ipcbus_write_int(w,record.identity.product);
 	ipcbus_write_key(w,"version");ipcbus_write_int(w,record.identity.version);
+	ipcbus_write_key(w,"imeRoles");ipcbus_write_array_begin(w);
+	for(input_ime_role role=0;role<INPUT_IME_ROLE_COUNT;role++)
+		if(record.ime_roles&INPUT_IME_ROLE_BIT(role))
+			ipcbus_write_string(w,input_ime_role_name(role));
+	ipcbus_write_array_end(w);
 	ipcbus_write_map_end(w);
 	return w->error;
 }
@@ -519,6 +524,17 @@ static void input_object_event(input_dev*dev,unsigned type,unsigned code,
 	uint64_t generation;
 	(void)dev;(void)type;(void)code;(void)value;
 	if(kiosk_guard_input_check(false))return;
+	generation=__atomic_add_fetch(&object->generation,1,__ATOMIC_ACQ_REL);
+	if(generation>INT64_MAX)__atomic_store_n(&object->generation,1,
+		__ATOMIC_RELEASE);
+	(void)queue_work(input_event_wq?input_event_wq:system_wq,
+		&object->changed_work);
+}
+
+static void input_object_attach(input_dev*dev,void*data){
+	struct input_object*object=data;
+	uint64_t generation;
+	(void)dev;
 	generation=__atomic_add_fetch(&object->generation,1,__ATOMIC_ACQ_REL);
 	if(generation>INT64_MAX)__atomic_store_n(&object->generation,1,
 		__ATOMIC_RELEASE);
@@ -1697,6 +1713,7 @@ static int input_object_create(const input_record*record){
 	if(r)goto fail;
 	object->handler=(input_handler){
 		.match=input_object_match,
+		.attach=input_object_attach,
 		.event=input_object_event,
 		.data=object,
 	};

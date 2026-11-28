@@ -21,6 +21,7 @@ typedef struct input_record{
 	char uniq[INPUT_STREAM_NAME_MAX];
 	input_id identity;
 	input_device_kind kind;
+	uint32_t ime_roles;
 	uint32_t properties;
 	uint64_t evbit[INPUT_BITMAP_WORDS(EV_MAX)];
 	uint64_t keybit[INPUT_BITMAP_WORDS(KEY_MAX)];
@@ -75,6 +76,8 @@ extern input_dev*input_endpoint_device(input_endpoint*endpoint);
 extern bool input_endpoint_is_device(input_endpoint*endpoint,input_dev*dev);
 /* Metadata remains readable after unplug; no endpoint reference pins hardware. */
 extern int input_endpoint_record_get(input_endpoint*endpoint,input_record*record);
+/* Publish live attachment eligibility without changing endpoint identity. */
+extern void input_stream_set_attached(input_dev*dev,bool attached);
 extern int input_endpoint_state_get(input_endpoint*endpoint,input_stream_state*state);
 extern int input_endpoint_output(input_endpoint*endpoint,unsigned type,unsigned code,int value);
 extern int input_stream_subscribe(

@@ -25,6 +25,14 @@ typedef struct window_seat_axis window_seat_axis;
 typedef struct window_seat_touchpad_motion window_seat_touchpad_motion;
 typedef struct window_seat_touchpad_contact window_seat_touchpad_contact;
 typedef struct window_seat_touchpad_handoff window_seat_touchpad_handoff;
+
+typedef struct window_seat_ime_source window_seat_ime_source;
+
+struct window_seat_ime_source{
+	input_dev*device;
+	uint64_t id;
+	input_ime_role role;
+};
 typedef struct window_seat_gesture window_seat_gesture;
 
 struct window_seat_axis{
@@ -177,6 +185,8 @@ struct window_seat_source{
 	bool touchpad_tap_possible;
 	bool gamepad;
 	bool used;
+	uint32_t ime_roles;
+	uint64_t ime_id;
 };
 
 struct window_seat{
@@ -212,6 +222,11 @@ struct window_seat{
 	uint64_t next_gesture;
 	uint64_t next_source_generation;
 	uint64_t focus_generation;
+	uint64_t attach_generation;
+	uint64_t input_revision;
+	uint32_t seat_id;
+	window_seat_ime_source ime_sources[WINDOW_SEAT_INPUT_MODE_MAX];
+	unsigned ime_source_count;
 	/* WINDOW_LOCK_*, toggled by lock keys from any keyboard of the seat. */
 	uint32_t locks;
 	/* The keyboard LEDs still have to show locks; done outside the compositor lock. */
@@ -263,6 +278,14 @@ extern int window_seat_accept_touchpad_handoff(
 	window_seat*seat,input_dev*device,const window_seat_touchpad_handoff*handoff
 );
 extern int window_seat_add_input(window_seat*seat,input_dev*device);
+extern int window_seat_assign_input_role_locked(
+	window_seat*seat,input_dev*device,input_ime_role role
+);
+extern int window_seat_unassign_input_role_locked(
+	window_seat*seat,input_dev*device,input_ime_role role
+);
+extern int window_seat_assign_input_locked(window_seat*seat,input_dev*device);
+extern int window_seat_unassign_input_locked(window_seat*seat,input_dev*device);
 extern int window_seat_window_info_locked(
 	window_seat*seat,uint32_t id,window_info*info
 );
