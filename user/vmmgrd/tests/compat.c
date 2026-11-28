@@ -47,6 +47,8 @@ static int bank(int cpu,arm64_native_state*state,bool write){
 	return ioctl(cpu,write?AUX_VIRT_SET_STATE:AUX_VIRT_GET_STATE,&request);
 }
 
+extern char vmm_tiny_guest_start[],vmm_tiny_guest_end[];
+
 int main(int argc,char**argv){
 	const char*image=NULL,*dtb=NULL;
 	size_t memory=2*1024*1024;
@@ -80,7 +82,8 @@ int main(int argc,char**argv){
 	}
 	managed=!!(info.capabilities&AUX_VIRT_CAP_IMAGE_BOOT);
 	if(managed&&!image&&!memory_set)memory=model_guest?2*1024*1024:AUX_VIRT_TINY_MEMORY;
-	unsigned required=AUX_VIRT_CAP_MEMORY|(managed?(AUX_VIRT_CAP_MMIO|(image?0:AUX_VIRT_CAP_DOORBELL)):AUX_VIRT_CAP_STATE);
+	bool no_mmio_guest=managed&&!image&&!(info.capabilities&AUX_VIRT_CAP_MMIO);
+	unsigned required=AUX_VIRT_CAP_MEMORY|(managed?((image||!no_mmio_guest)?AUX_VIRT_CAP_MMIO:0):AUX_VIRT_CAP_STATE);
 	if(info.architecture!=1||(info.capabilities&required)!=required||memory>info.max_memory_size||(!managed&&(image||lend))){errno=ENOTSUP;goto done;}
 	if(managed&&!(info.capabilities&(lend?AUX_VIRT_CAP_LEND:AUX_VIRT_CAP_SHARE))){errno=ENOTSUP;goto done;}
 	printf("virt-vmm: engine %u, capabilities %#x, run model %u\n",info.engine,info.capabilities,info.run_model);
@@ -105,6 +108,7 @@ int main(int argc,char**argv){
 	uint64_t dtb_offset=image?memory-1024*1024:full_layout?AUX_VIRT_TINY_DTB_OFFSET:0x10000;
 	size_t dtb_size=image?memory-dtb_offset:full_layout?AUX_VIRT_TINY_DTB_SIZE:16384;
 	if(memory<dtb_offset+dtb_size){errno=EINVAL;goto done;}
+	uint64_t nonce=UINT64_C(0x47554e5941480001);
 	if(image){
 		if(load_file(vm,image,0,dtb_offset)||load_file(vm,dtb,dtb_offset,memory-dtb_offset))goto done;
 	}else{
@@ -112,7 +116,11 @@ int main(int argc,char**argv){
 		if(!tree)goto done;
 		int error=aux_virt_guest_fdt(tree,dtb_size,address,memory,1);
 		if(error){errno=error;goto done;}
-		if(memory_write(vm,0,vmm_guest_start,vmm_guest_end-vmm_guest_start)||memory_write(vm,dtb_offset,tree,dtb_size))goto done;
+		if(no_mmio_guest){
+			if(memory_write(vm,0,vmm_tiny_guest_start,vmm_tiny_guest_end-vmm_tiny_guest_start))goto done;
+			if(memory_write(vm,0x3000,&nonce,sizeof(nonce)))goto done;
+		}else if(memory_write(vm,0,vmm_guest_start,vmm_guest_end-vmm_guest_start))goto done;
+		if(memory_write(vm,dtb_offset,tree,dtb_size))goto done;
 	}
 	cpu=ioctl(vm,AUX_VIRT_CPU,0);
 	if(cpu<0)goto done;
@@ -141,7 +149,7 @@ int main(int argc,char**argv){
 		aux_virt_boot boot={.address=address,.entry=address,.dtb_offset=dtb_offset,
 			.dtb_size=dtb_size,.flags=lend?AUX_VIRT_BOOT_LEND:0};
 		if(ioctl(vm,AUX_VIRT_BOOT,&boot)<0)goto done;
-		if((info.capabilities&(AUX_VIRT_CAP_IRQFD|AUX_VIRT_CAP_IOEVENTFD))==(AUX_VIRT_CAP_IRQFD|AUX_VIRT_CAP_IOEVENTFD)){
+		if(!no_mmio_guest&&(info.capabilities&(AUX_VIRT_CAP_IRQFD|AUX_VIRT_CAP_IOEVENTFD))==(AUX_VIRT_CAP_IRQFD|AUX_VIRT_CAP_IOEVENTFD)){
 			kick=eventfd(0,EFD_NONBLOCK|EFD_CLOEXEC);
 			notify=eventfd(0,EFD_NONBLOCK|EFD_CLOEXEC);
 			if(kick<0||notify<0)goto done;
@@ -182,6 +190,10 @@ int main(int argc,char**argv){
 		}
 		if(run.reason==AUX_VIRT_EXIT_SHUTDOWN){shutdown=true;break;}
 		if(managed){
+			if(no_mmio_guest){
+				if(run.reason!=AUX_VIRT_EXIT_INTERRUPT&&run.reason!=5&&run.reason!=8){errno=EIO;goto done;}
+				continue;
+			}
 			run.flags=0;
 			if(run.reason==AUX_VIRT_EXIT_MMIO){
 				if(!run.write){errno=ENOTSUP;goto done;}
@@ -214,6 +226,11 @@ int main(int argc,char**argv){
 		}
 	}
 	if(!shutdown){errno=ETIMEDOUT;goto done;}
+	if(no_mmio_guest){
+		uint64_t response=0;
+		aux_virt_memory result_memory={.offset=0x4000,.address=(uintptr_t)&response,.size=sizeof(response)};
+		if(ioctl(vm,AUX_VIRT_READ,&result_memory)<0||response!=(nonce^0x5a)){errno=EIO;goto done;}
+	}
 	puts("VIRT_VMM_EXIT: shutdown");
 	fflush(stdout);
 	operation="events";
