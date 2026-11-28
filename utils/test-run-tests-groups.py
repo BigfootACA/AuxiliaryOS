@@ -72,6 +72,7 @@ def definitions():
     known = re.search(r'^KNOWN_CASE_NAMES=.*?^bootmgrd-writer\'',
                       SOURCE, re.M | re.S)[0]
     names = ('case_group', 'case_groups', 'case_is_registered',
+             'of_case_baseline', 'validate_of_selection',
              'validate_group_registry', 'select_groups', 'register_case',
              'group_selected', 'group_matches_case', 'group_runs_case',
              'expected_log',
@@ -188,6 +189,11 @@ class Groups(unittest.TestCase):
         self.run_shell('RUN_TEST_GROUPS=boot-config; select_groups; '
                        '[ "${RUN_GROUP_LIST[0]}" = boot-config ]')
         self.run_shell('RUN_TEST_GROUPS=boot-confg; select_groups', ok=False)
+
+    def test_exact_of_case_requires_its_baseline(self):
+        self.run_shell('RUN_TEST_GROUPS=of-api-high-auto-smp1; select_groups', ok=False)
+        self.run_shell('RUN_TEST_GROUPS=of-api-smp1,of-api-high-auto-smp1; '
+                       'select_groups; validate_of_selection')
 
     def test_empty_selection_rejected(self):
         self.run_shell('RUN_TEST_GROUPS=; select_groups', ok=False)
@@ -353,6 +359,13 @@ elif 'driver_selftest=of-api-conformance' in cmdline:
              'OF boot inventory: 1 devices, 0 failed\n'
              'of-tree: index: fake\n'
              'boot device: fake\n')
+elif 'driver_selftest=of-policy' in cmdline:
+    backend = ('unflattened' if 'of.backend=unflattened' in cmdline or
+               'of.backend=' not in cmdline else
+               'blob' if 'of.backend=blob' in cmdline else 'index')
+    text += ('OF boot inventory: 1 devices, 0 failed\n'
+             f'of-tree: {backend}: fake\n'
+             'boot device: fake\n')
 elif 'rdinit=/bin/boot-config-selftest' in cmdline:
     text += 'boot-config selftest: all checks passed\n'
     if os.environ.get('FAKE_OMIT_LOG'):
@@ -477,6 +490,24 @@ if os.environ.get('FAKE_OMIT_LOG'):
         self.assertEqual(len(logs), 1)
         self.assertTrue((logs[0] / 'of-api-smp1.log').is_file())
         self.assertFalse(list(logs[0].glob('of-api-*.log'))[1:])
+
+    def test_real_runner_rejects_exact_nonauto_of_without_baseline(self):
+        self.env['QEMU_ACCEL'] = 'kvm'
+        result = self.run_runner('of-api-high-auto-smp1')
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn('requires baseline', result.stdout + result.stderr)
+        self.assertFalse(self.boots.exists())
+
+    def test_real_runner_exact_nonauto_of_case_uses_selected_baseline(self):
+        self.env['QEMU_ACCEL'] = 'kvm'
+        result = self.run_runner('of-api-smp1,of-api-high-auto-smp1')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        logs = list(self.output.glob('kernel-tests.*'))
+        self.assertEqual(len(logs), 1)
+        self.assertTrue((logs[0] / 'of-api-smp1.log').is_file())
+        self.assertTrue((logs[0] / 'of-api-high-auto-smp1.log').is_file())
+        self.assertTrue((logs[0] / 'of-api-high-auto-smp1.devices').is_file())
+        self.assertFalse((logs[0] / 'of-api-smp4.log').exists())
 
     def test_real_runner_reports_zero_group_alongside_working_group(self):
         result = self.run_runner('boot,of-api')

@@ -310,6 +310,33 @@ case_is_registered(){
 	return 1
 }
 
+of_case_baseline(){
+	case "$1" in
+		of-api-*-smp1)printf '%s\n' of-api-smp1;;
+		of-api-*-smp4)printf '%s\n' of-api-smp4;;
+		*)return 1;;
+	esac
+}
+
+validate_of_selection(){
+	local name baseline selected selected_name
+	for name in "${GROUP_SELECTIONS[@]}";do
+		case "$name" in
+			of-api-smp1|of-api-smp4|of-api)continue;;
+			of-api-*-smp1|of-api-*-smp4)
+				baseline=$(of_case_baseline "$name")||continue
+				selected=0
+				for selected_name in "${GROUP_SELECTIONS[@]}";do
+					[ "$selected_name" = "$baseline" ]&&selected=1
+				done
+				[ "$selected" = 1 ]||{
+					echo "exact OF case '$name' requires baseline '$baseline' in the same selection" >&2
+					return 2
+				}
+			esac
+	done
+}
+
 validate_group_registry(){
 	local name base
 	while IFS= read -r name;do
@@ -387,6 +414,7 @@ select_groups(){
 		echo "requested test selection is empty" >&2
 		return 2
 	fi
+	validate_of_selection||return $?
 }
 
 select_groups||exit $?
