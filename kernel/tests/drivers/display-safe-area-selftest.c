@@ -50,13 +50,7 @@ static display_driver display_safe_area_layer_driver={
 };
 
 static void display_safe_area_layer_test(void){
-	display_safe_area_layer_fixture fixture={
-		.mode={
-			.id=0,.width=32,.height=32,.stride=32U*4U,
-			.buffer_length=sizeof(fixture.output),.format=FORMAT_RGBA8888,
-		},
-		.dev={.driver=&display_safe_area_layer_driver.driver},
-	};
+	static display_safe_area_layer_fixture fixture;
 	display_layer*ordinary=NULL,*trusted=NULL;
 	display_layer_state ordinary_state={
 		.x=8,.y=8,.z=1,.opacity=255,.visible=true,.opaque=true,
@@ -67,6 +61,12 @@ static void display_safe_area_layer_test(void){
 	display_safe_area safe={0};
 	uint8_t red[4],black[4];
 	int r;
+	memzero(&fixture,sizeof(fixture));
+	fixture.mode=(display_mode){
+		.id=0,.width=32,.height=32,.stride=32U*4U,
+		.buffer_length=sizeof(fixture.output),.format=FORMAT_RGBA8888,
+	};
+	fixture.dev=(device){.driver=&display_safe_area_layer_driver.driver};
 	safe.corner_radius[0]=8,safe.corner_radius[1]=8;
 	safe.corner_radius[2]=8,safe.corner_radius[3]=8;
 	fixture.display.safe_area=safe;
