@@ -101,12 +101,12 @@ int usb_disconnect_claim_interface(usb_interface*interface,void*owner,bool if_dr
 	if(driver){
 		r=usb_device_begin_interface_configuration(udev,interface);
 		if(unlikely(r!=0)){
-		spinlock_lock(&usb_lock);
-		if(interface->claim_owner==owner)interface->claim_owner=NULL;
-		interface->probing=false;
-		spinlock_unlock(&usb_lock);
-		usb_put_device(udev);
-		return r;
+			spinlock_lock(&usb_lock);
+			if(interface->claim_owner==owner)interface->claim_owner=NULL;
+			interface->probing=false;
+			spinlock_unlock(&usb_lock);
+			usb_put_device(udev);
+			return r;
 		}
 	}
 	if(driver&&unlikely((r=usb_unregister_children(udev))!=0)){
