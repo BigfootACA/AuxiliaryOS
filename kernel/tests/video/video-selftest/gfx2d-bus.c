@@ -13,6 +13,148 @@ typedef struct gfx2d_bus_test{
 	uint32_t client;
 }gfx2d_bus_test;
 
+typedef struct gfx2d_bus_gate{
+	completion entered,release;
+	bool hold;
+	unsigned batches;
+}gfx2d_bus_gate;
+
+typedef struct gfx2d_bus_call_task{
+	gfx2d_bus_test*test;
+	struct gfx2d_cmd command;
+	uint64_t sequence;
+	bool wait;
+	completion started,done;
+	int result;
+}gfx2d_bus_call_task;
+
+static int gfx2d_bus_gate_check(gfx2d_engine*engine,const gfx2d_op*op){
+	(void)engine,(void)op;
+	return 0;
+}
+
+static int gfx2d_bus_gate_batch(gfx2d_engine*engine,const gfx2d_binding*bindings,size_t count){
+	gfx2d_bus_gate*gate=engine->private_data;
+	gate->batches++;
+	if(__atomic_exchange_n(&gate->hold,false,__ATOMIC_ACQ_REL)){
+		complete(&gate->entered);
+		(void)wait_for_completion(&gate->release);
+	}
+	for(size_t i=0;i<count;i++){
+		int r=gfx2d_cpu_exec(bindings[i].op);
+		if(r)return r;
+	}
+	return 0;
+}
+
+static void gfx2d_bus_thread_int(ipcbus_writer*writer,const char*key,int64_t value){
+	ipcbus_write_key(writer,key);
+	ipcbus_write_int(writer,value);
+}
+
+static int gfx2d_bus_thread(void*argument){
+	gfx2d_bus_call_task*call=argument;
+	ipcbus_writer writer;
+	const void*data;
+	uint8_t reply[2048] __attribute__((aligned(8)));
+	size_t length,reply_length=0;
+	int status=0,r;
+	complete(&call->started);
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	gfx2d_bus_thread_int(&writer,"client",call->test->client);
+	if(call->wait){
+		ipcbus_write_key(&writer,"seq");
+		ipcbus_write_int(&writer,(int64_t)call->sequence);
+		ipcbus_write_key(&writer,"timeout");
+		ipcbus_write_int(&writer,2000);
+	}else{
+		ipcbus_write_key(&writer,"version");
+		ipcbus_write_int(&writer,GFX2D_ABI_VERSION);
+		ipcbus_write_key(&writer,"ops");
+		ipcbus_write_blob(&writer,&call->command,sizeof(call->command));
+	}
+	ipcbus_write_map_end(&writer);
+	r=ipcbus_writer_finish(&writer,&data,&length);
+	if(!r)r=ipcbus_kconn_call(call->test->conn,call->test->dev.path,
+		call->wait?"Wait":"Submit",data,length,reply,sizeof(reply),&reply_length,&status,0);
+	ipcbus_writer_fini(&writer);
+	call->result=r?:-status;
+	complete(&call->done);
+	return 0;
+}
+
+static task*gfx2d_bus_start(const char*name,int(*entry)(void*),void*argument){
+	task*thread=task_create_kernel_ex(name,entry,argument,TASK_PRIORITY_DEFAULT,false);
+	if(!thread||task_start(thread)){
+		if(thread)task_free(thread);
+		return NULL;
+	}
+	return thread;
+}
+
+static void gfx2d_bus_test_wait_lifetime(gfx2d_bus_test*t,
+	struct gfx2d_cmd command,uint64_t first_sequence){
+	gfx2d_bus_gate gate={0};
+	static const gfx2d_ops gate_ops={
+		.check_op=gfx2d_bus_gate_check,.batch=gfx2d_bus_gate_batch,
+	};
+	gfx2d_engine engine={
+		.name="gfx2d-bus-gate",.ops=&gate_ops,.caps=GFX2D_CAP_ALL,
+		.formats=GFX2D_FORMATS,.private_data=&gate,
+	};
+	gfx2d_bus_call_task first={.test=t,.command=command,.sequence=first_sequence+1};
+	gfx2d_bus_call_task second={.test=t,.command=command,.sequence=first_sequence+2};
+	gfx2d_bus_call_task wait={.test=t,.wait=true,.sequence=first_sequence+1};
+	task*first_task=NULL,*second_task=NULL,*wait_task=NULL;
+	bool second_done=false;
+	int r;
+	completion_init(&gate.entered,"gfx2d-bus-gate-entered");
+	completion_init(&gate.release,"gfx2d-bus-gate-release");
+	completion_init(&first.started,"gfx2d-bus-first-started");
+	completion_init(&first.done,"gfx2d-bus-first-done");
+	completion_init(&second.started,"gfx2d-bus-second-started");
+	completion_init(&second.done,"gfx2d-bus-second-done");
+	completion_init(&wait.started,"gfx2d-bus-wait-started");
+	completion_init(&wait.done,"gfx2d-bus-wait-done");
+	r=gfx2d_engine_register(&engine);
+	check(!r,"register a gated IPC gfx2d engine");
+	if(r)return;
+	gate.hold=true;
+	first_task=gfx2d_bus_start("gfx2d-bus-first",gfx2d_bus_thread,&first);
+	check(first_task&&!selftest_wait_completion(&first.started)&&
+		!selftest_wait_completion(&gate.entered),
+		"same-bus submit reaches a deterministic producer gate");
+	if(!first_task)goto out;
+	wait_task=gfx2d_bus_start("gfx2d-bus-wait",gfx2d_bus_thread,&wait);
+	second_task=gfx2d_bus_start("gfx2d-bus-second",gfx2d_bus_thread,&second);
+	check(wait_task&&second_task&&!selftest_wait_completion(&wait.started)&&
+		!selftest_wait_completion(&second.started),
+		"same-bus wait and submit calls start while a job is held");
+	if(wait_task&&second_task){
+		r=wait_for_completion_timeout(&second.done,20);
+		second_done=r!=ETIMEDOUT;
+		check(second_done&&second.result==0,
+			"a submit is not blocked by another client's producer wait lock");
+	}
+	complete_all(&gate.release);
+	if(first_task)check(!selftest_wait_completion(&first.done)&&first.result==0,
+		"the gated producer submit completes after its backend opens");
+	if(wait_task)check(!selftest_wait_completion(&wait.done)&&wait.result==0,
+		"a same-bus wait observes the submitted producer result");
+	if(second_task){
+		if(!second_done)check(!selftest_wait_completion(&second.done),
+			"a queued same-bus submit completes after the producer wait");
+		check(second.result==0,"a queued same-bus submit survives the producer wait");
+	}
+out:
+	complete_all(&gate.release);
+	if(first_task)task_join(first_task,NULL);
+	if(second_task)task_join(second_task,NULL);
+	if(wait_task)task_join(wait_task,NULL);
+	gfx2d_engine_unregister(&engine);
+}
+
 static void gfx2d_bus_int(gfx2d_bus_test*t,const char*key,int64_t value){
 	ipcbus_write_key(&t->writer,key);
 	ipcbus_write_int(&t->writer,value);
@@ -166,6 +308,7 @@ void test_gfx2d_bus(void){
 	seq=gfx2d_bus_number(t,"seq");
 	check(!r&&seq==1,"gfx2d Submit returns the first release sequence");
 	if(r)goto out;
+	gfx2d_bus_test_wait_lifetime(t,cmd,seq);
 	size_t bytes=GFX2D_MAX_OPS*sizeof(cmd);
 	r=shmem_file_create("gfx2d-commands",bytes,FILE_READ|FILE_WRITE,&commands);
 	if(!r)shmem_allow_sealing(commands);
@@ -181,7 +324,7 @@ void test_gfx2d_bus(void){
 		seq=gfx2d_bus_number(t,"seq");
 		memset(data,0xff,bytes);
 	}
-	check(!r&&seq==2,"gfx2d snapshots a shared command list larger than an IPC payload");
+	check(!r&&seq==4,"gfx2d snapshots a shared command list larger than an IPC payload");
 	if(r)goto out;
 	gfx2d_bus_begin(t);
 	gfx2d_bus_int(t,"bo",id);

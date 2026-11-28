@@ -91,11 +91,13 @@ int gui_gfx2d_bo_import(gui_window_client*client,const ipcbus_shm_ref*shm,
 }
 
 int gui_gfx2d_bo_release(gui_window_client*client,gui_gfx_bo*bo){
+	int saved=0;
 	if(!bo||!bo->id){errno=EINVAL;return -1;}
-	if(gfx2d_release(client,bo->id)<0)return -1;
+	if(gfx2d_release(client,bo->id)<0)saved=errno;
 	if(bo->cpu)(void)ipcbus_shm_unmap(&bo->shm,bo->cpu);
 	if(bo->shm.fd>=0)(void)close(bo->shm.fd);
 	*bo=(gui_gfx_bo){.shm.fd=-1};
+	if(saved){errno=saved;return -1;}
 	return 0;
 }
 

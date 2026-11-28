@@ -23,7 +23,7 @@ typedef struct gfx_fake{
 	unsigned images;
 	uint32_t image_values[64];
 	uint8_t mask_values[16];
-	bool validated,limited,reject_check;
+	bool validated,limited,reject_check,revoke_release;
 	struct{
 		int fd;
 		uint8_t*data;
@@ -137,7 +137,14 @@ static int gfx_hook(window_fake*fake,const char*method,ipcbus_view args,gui_wind
 		ipcbus_write_shm(writer,dup(state->buffers[id].fd),0,state->buffers[id].size,true);
 		return gui_window_answer_finish(answer);
 	}
-	if(!strcmp(method,"BoRelease"))return 0;
+	if(!strcmp(method,"BoRelease")){
+		if(state->revoke_release){
+			state->revoke_release=false;
+			errno=ENOENT;
+			return -1;
+		}
+		return 0;
+	}
 	if(!strcmp(method,"Submit")){
 		const void*data;
 		void*shared=NULL;
@@ -374,6 +381,15 @@ static void test_default_fill(void){
 	check(gui_gfx2d_record(&large,&command)<0&&errno==E2BIG,
 		"recording rejects commands beyond the list limit");
 	gui_gfx2d_fini(&large);
+	gui_gfx_bo revoked={.shm.fd=-1};
+	int revoked_fd=-1;
+	if(!gui_gfx2d_bo_create(aux_lv_window_client(window),4,4,0,FORMAT_BGRA8888,&revoked))
+		revoked_fd=revoked.shm.fd;
+	gfx.revoke_release=true;
+	result=gui_gfx2d_bo_release(aux_lv_window_client(window),&revoked);
+	check(result<0&&errno==ENOENT&&!revoked.id&&revoked.shm.fd<0&&
+		(revoked_fd<0||fcntl(revoked_fd,F_GETFD)<0),
+		"revoked gfx2d handles still close their local map and file");
 	lv_free(data);
 destroy:
 	lv_refr_set_disp_refreshing(NULL);

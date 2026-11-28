@@ -285,6 +285,9 @@ group_runs_case(){
 		esac
 	done
 	case "$name" in
+		video-memory)group_runs_case video;;
+		gui-gfx2d)group_runs_case gui;;
+		window-manager)group_runs_case window;;
 		all-kernel-smp1)group_runs_case all-smp1||group_runs_case all-kernel;;
 		multiuser-catalog)group_runs_case multiuser;;
 		nettools-smp2)group_runs_case nettools;;
