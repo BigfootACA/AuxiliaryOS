@@ -378,7 +378,8 @@ static int hinge_source_validate(struct sensor_channel *source)
 	r = sensor_channel_get_scale(source, &scale, &offset);
 	if (r)
 		return r;
-	if (scale.num <= 0 || !scale.den || offset)
+	(void)offset;
+	if (scale.num <= 0 || !scale.den)
 		return EINVAL;
 	return 0;
 }
