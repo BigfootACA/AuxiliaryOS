@@ -765,6 +765,14 @@ static void dpu_program_tile(
 	if(v->core_major<12){
 		uint32_t op=dpu_read(dpu,v->lm[index]+LM_OP_MODE);
 		dpu_block_write(dpu,v->lm[index],LM_OP_MODE,(op&(BIT(31)|BIT(30)))|BIT(1));
+	}else{
+		/*
+		 * Each mixer places its pipe in its own tile, from SSPP_OUT_XY 0. A right
+		 * mixer flag left by the firmware's source split would put that layer
+		 * outside the mixer and leave the tile at its border color.
+		 */
+		uint32_t op=dpu_read(dpu,v->lm[index]+LM_OP_MODE);
+		if(op&BIT(31))dpu_block_write(dpu,v->lm[index],LM_OP_MODE,op&~BIT(31));
 	}
 	dpu_ctl_route_dma(pipe,true);
 }
