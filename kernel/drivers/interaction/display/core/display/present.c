@@ -117,7 +117,10 @@ static int present_validate(display_present_queue*q,uint64_t generation,const gf
 	display_access access;
 	int r=display_endpoint_access_begin(q->endpoint,&access);
 	if(r)return r;
-	r=present_validate_device(access.device,generation,bo);
+	/* A rotated output only shows composed layers. */
+	display_device*display=display_from_device(access.device);
+	if(display&&display->rotation)r=ENOTSUP;
+	else r=present_validate_device(access.device,generation,bo);
 	display_endpoint_access_end(&access);
 	return r;
 }

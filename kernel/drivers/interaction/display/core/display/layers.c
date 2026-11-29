@@ -435,7 +435,7 @@ static int display_layer_set_owned_position_int(
 	))r=EBUSY;
 	else if(layer->state.x!=x||layer->state.y!=y){
 		full=(area){{0,0},{layer->screen.width,layer->screen.height}};
-		if(!software_overlay&&display_layer_map_area(display,layer,&full,&old_mapped))
+		if(!software_overlay&&display_layer_map_scanout(display,layer,&full,&old_mapped))
 			r=screen_mark_dirty_locked(&display->screen,&old_mapped);
 		if(r)goto out;
 		state=layer->state;
@@ -452,7 +452,7 @@ static int display_layer_set_owned_position_int(
 			old_state=layer->state,old_generation=layer->screen.generation;
 			layer->state=state;
 			layer->screen.generation++;
-			if(!software_overlay&&display_layer_map_area(display,layer,&full,&new_mapped))
+			if(!software_overlay&&display_layer_map_scanout(display,layer,&full,&new_mapped))
 				r=screen_mark_dirty_locked(&display->screen,&new_mapped);
 			if(r){
 				layer->state=old_state,layer->screen.generation=old_generation;
@@ -531,7 +531,7 @@ int display_layers_set_owned_visibility(const display_layer_visibility*updates,s
 		display_layer*layer=updates[i].layer;
 		area full={{0,0},{layer->screen.width,layer->screen.height}};
 		if(layer->state.visible==updates[i].visible)continue;
-		if(display_layer_map_area(display,layer,&full,&mapped))
+		if(display_layer_map_scanout(display,layer,&full,&mapped))
 			display_visibility_merge(&dirty,&mapped,&dirty_valid);
 	}
 	if(!r&&dirty_valid)r=screen_mark_dirty_locked(&display->screen,&dirty);

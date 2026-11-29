@@ -72,6 +72,7 @@ extern bool display_primary_eligible_locked(
 );
 extern int display_primary_switch_locked(display_device*display,display_layer*layer,bool direct);
 extern bool display_layer_map_area(const display_device*display,const display_layer*layer,const area*source,area*dest);
+extern bool display_layer_map_scanout(const display_device*display,const display_layer*layer,const area*source,area*dest);
 extern bool display_layer_state_equal(const display_layer_state*left,const display_layer_state*right);
 extern int display_damage_layer_locked(display_device*display,display_layer*layer,const area*local);
 extern int display_layer_screen_flush(screen*scr,const area*dirty);

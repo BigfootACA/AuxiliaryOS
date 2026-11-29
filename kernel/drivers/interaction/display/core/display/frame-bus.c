@@ -47,6 +47,8 @@ struct frame_bus{
 	ipcbus_kchannel*events;
 	ipcbus_kmethod*open,*close,*state,*mode,*watch,*request,*cancel,*rate;
 	ipcbus_kproperty*state_property;
+	/* Clockwise output rotation in degrees, watched for layout changes. */
+	ipcbus_kproperty*rotation_property;
 	frame_bus_property*properties;
 	frame_present_method*present_methods;
 };
@@ -148,6 +150,15 @@ static int frame_bus_state_write(ipcbus_writer*w,
 	ipcbus_write_string(w,rate_status);
 	frame_bus_number(w,"rate_error",(uint64_t)(int64_t)rate_error);
 	frame_bus_number(w,"current_mode",current.id);
+	{
+		uint32_t rotation=0;
+		size_t width=0,height=0;
+		(void)display_get_rotation(output->dev,&rotation);
+		(void)display_get_logical_size(output->dev,&width,&height);
+		frame_bus_number(w,"rotation",rotation);
+		frame_bus_number(w,"logical_width",width);
+		frame_bus_number(w,"logical_height",height);
+	}
 	frame_bus_number(w,"update_method",modes->update);
 	frame_bus_number(w,"link_count",modes->link_count);
 	ipcbus_write_key(w,"vrr_capable");
@@ -211,6 +222,36 @@ static int frame_bus_property_read(ipcbus_writer*w,
 	if(!r)r=ipcbus_write_view(w,ipcbus_view_get(ipcbus_view_root(data,length,NULL),property->key));
 	ipcbus_writer_fini(&snapshot);
 	return r;
+}
+
+/* Encode the output's current rotation and publish it, creating the property on first use. */
+static int frame_bus_rotation_publish(frame_bus*output){
+	ipcbus_writer w;
+	const void*data;
+	size_t length;
+	uint32_t rotation=0;
+	int r;
+	(void)display_get_rotation(output->dev,&rotation);
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_int(&w,rotation);
+	r=w.error?w.error:ipcbus_writer_finish(&w,&data,&length);
+	if(!r)r=output->rotation_property?
+		ipcbus_kproperty_set(output->rotation_property,data,length):
+		ipcbus_kproperty_create(output->path,"Rotation",IPCBUS_PROP_READONLY,data,length,
+			NULL,NULL,&output->rotation_property);
+	ipcbus_writer_fini(&w);
+	return r;
+}
+
+void display_frame_bus_rotation_changed(device*dev){
+	mutex_lock_uninterruptible(&frame_bus_lock);
+	for(frame_bus*output=frame_outputs;output;output=output->next)
+		if(output->dev==dev){
+			int r=frame_bus_rotation_publish(output);
+			if(r)log_warn("display rotation property: %s",strerror(r));
+			break;
+		}
+	mutex_unlock(&frame_bus_lock);
 }
 
 static int frame_bus_property_add(frame_bus*output,const char*name,const char*key){
@@ -518,6 +559,7 @@ static void frame_bus_release(frame_bus*output){
 	ipcbus_kmethod_destroy(output->cancel);
 	ipcbus_kmethod_destroy(output->rate);
 	ipcbus_kproperty_destroy(output->state_property);
+	ipcbus_kproperty_destroy(output->rotation_property);
 	while(output->properties){
 		frame_bus_property*property=output->properties;
 		output->properties=property->next;
@@ -577,9 +619,12 @@ static int frame_bus_add(device*dev){
 #undef PRESENT
 	if(!r)r=ipcbus_kproperty_create_lazy(output->path,"State",IPCBUS_PROP_READONLY,0444,
 		NULL,frame_bus_state_write,output,&output->state_property);
+	if(!r)r=frame_bus_rotation_publish(output);
 #define PROPERTY(_name,_key) do{if(!r)r=frame_bus_property_add(output,_name,_key);}while(0)
 	PROPERTY("Generation","generation");
 	PROPERTY("CurrentMode","current_mode");
+	PROPERTY("LogicalWidth","logical_width");
+	PROPERTY("LogicalHeight","logical_height");
 	PROPERTY("CurrentRate","current_rate");
 	PROPERTY("TargetRate","target_rate");
 	PROPERTY("Modes","modes");

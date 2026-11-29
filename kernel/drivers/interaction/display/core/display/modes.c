@@ -155,7 +155,7 @@ static int display_refresh_output(device*dev,bool nonblocking){
 		screen_flags=spinlock_lock_irqsave(&layer->screen.lock);
 		if(unlikely(!screen_check_locked(&layer->screen)))r=EINVAL;
 		else if(layer->screen.dirty_valid&&!layer->screen.flushing){
-			if(layer->state.visible&&display_layer_map_area(display,layer,&layer->screen.dirty,&mapped))
+			if(layer->state.visible&&display_layer_map_scanout(display,layer,&layer->screen.dirty,&mapped))
 				r=screen_mark_dirty_locked(&display->screen,&mapped);
 			else layer->screen.dirty_valid=false,layer->screen.frame++;
 		}

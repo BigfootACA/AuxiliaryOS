@@ -591,6 +591,10 @@ display_device*display_from_device(device*dev){
 	return display;
 }
 
+static bool display_rotation_swaps(uint32_t degrees){
+	return degrees==90||degrees==270;
+}
+
 void display_device_set_physical_size(display_device*display,uint32_t width_mm,uint32_t height_mm){
 	if(unlikely(!display))return;
 	/* A single known dimension cannot give a density for both axes. */
@@ -711,7 +715,175 @@ int display_get_dpi(device*dev,uint32_t*dpi_x,uint32_t*dpi_y){
 	y=((uint64_t)mode.height*254U+(uint64_t)height_mm*5U)/((uint64_t)height_mm*10U);
 	if(unlikely(!x||!y||x>UINT32_MAX||y>UINT32_MAX))RET(ERANGE);
 	*dpi_x=(uint32_t)x,*dpi_y=(uint32_t)y;
+	if(display_from_device(dev)&&display_rotation_swaps(display_from_device(dev)->rotation))
+		*dpi_x=(uint32_t)y,*dpi_y=(uint32_t)x;
 	return 0;
+}
+
+static bool display_rotation_valid(uint32_t degrees){
+	return degrees==0||degrees==90||degrees==180||degrees==270;
+}
+
+/* display->screen.lock held, or the display not yet published. */
+static void display_logical_dims(const display_device*display,uint64_t*width,uint64_t*height){
+	bool swap=display_rotation_swaps(display->rotation);
+	*width=swap?display->screen.height:display->screen.width;
+	*height=swap?display->screen.width:display->screen.height;
+}
+
+int display_device_set_rotation(display_device*display,uint32_t degrees){
+	int r=0;
+	bool changed=false;
+	area full;
+	uintn_t flags,layer_flags;
+	display_layer*primary,*notify=NULL;
+	if(unlikely(!display||!display_rotation_valid(degrees)))RET(EINVAL);
+	if(!display->registered){
+		display->rotation=degrees;
+		RET(0);
+	}
+	flags=spinlock_lock_irqsave(&display->screen.lock);
+	layer_flags=spinlock_lock_irqsave(&display->layer_lock);
+	if(display->rotation==degrees)r=0;
+	else if(unlikely(display->composing||display->screen.changing||display->screen.flushing))r=EBUSY;
+	else{
+		/* The rotated picture is composed apart from the scanout, so a direct primary moves off it. */
+		primary=display_primary_locked(display);
+		if(primary&&primary->direct&&degrees){
+			uintn_t primary_flags=spinlock_lock_irqsave(&primary->screen.lock);
+			r=display_primary_switch_locked(display,primary,false);
+			spinlock_unlock_irqrestore(&primary->screen.lock,primary_flags);
+			if(!r)notify=primary;
+		}
+		if(!r){
+			display->rotation=degrees;
+			display->screen.generation++;
+			full=(area){{0,0},{display->screen.width,display->screen.height}};
+			r=screen_mark_dirty_locked(&display->screen,&full);
+			changed=true;
+		}
+	}
+	spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
+	spinlock_unlock_irqrestore(&display->screen.lock,flags);
+	if(notify&&notify->storage_changed)
+		notify->storage_changed(notify,notify->owner);
+	if(changed){
+		dev_info(display->dev,"output rotation %"FMT_U32" degrees",degrees);
+		display_frame_bus_rotation_changed(display->dev);
+		display_clients_schedule(display);
+		/* Show the turned picture now rather than at the next damage. */
+		(void)display_refresh(display->dev);
+	}
+	return r;
+}
+
+int display_get_rotation(device*dev,uint32_t*degrees){
+	display_device*display=display_from_device(dev);
+	if(unlikely(!display||!degrees))RET(EINVAL);
+	*degrees=__atomic_load_n(&display->rotation,__ATOMIC_RELAXED);
+	RET(0);
+}
+
+int display_get_logical_size(device*dev,size_t*width,size_t*height){
+	uint64_t w,h;
+	uintn_t flags;
+	display_device*display=display_from_device(dev);
+	if(unlikely(!display||!width||!height))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&display->screen.lock);
+	display_logical_dims(display,&w,&h);
+	spinlock_unlock_irqrestore(&display->screen.lock,flags);
+	*width=(size_t)w,*height=(size_t)h;
+	RET(0);
+}
+
+bool display_area_to_scanout(const display_device*display,const area*logical,area*scanout){
+	uint64_t width,height,x0,y0,x1,y1;
+	area clipped;
+	if(unlikely(!display||!logical||!scanout))return false;
+	display_logical_dims(display,&width,&height);
+	clipped=*logical,area_fix(&clipped);
+	x0=clipped.s.x,y0=clipped.s.y;
+	x1=MIN(clipped.d.x,width),y1=MIN(clipped.d.y,height);
+	if(x0>=x1||y0>=y1)return false;
+	switch(display->rotation){
+	case 90:*scanout=(area){{height-y1,x0},{height-y0,x1}};break;
+	case 180:*scanout=(area){{width-x1,height-y1},{width-x0,height-y0}};break;
+	case 270:*scanout=(area){{y0,width-x1},{y1,width-x0}};break;
+	default:*scanout=(area){{x0,y0},{x1,y1}};break;
+	}
+	return true;
+}
+
+/* The logical area a scanout area shows; the inverse of display_area_to_scanout(). */
+static bool display_area_from_scanout(const display_device*display,const area*scanout,area*logical){
+	uint64_t width,height,x0,y0,x1,y1;
+	area clipped;
+	display_logical_dims(display,&width,&height);
+	clipped=*scanout,area_fix(&clipped);
+	x0=clipped.s.x,y0=clipped.s.y;
+	x1=MIN(clipped.d.x,display->screen.width),y1=MIN(clipped.d.y,display->screen.height);
+	if(x0>=x1||y0>=y1)return false;
+	switch(display->rotation){
+	case 90:*logical=(area){{y0,height-x1},{y1,height-x0}};break;
+	case 180:*logical=(area){{width-x1,height-y1},{width-x0,height-y0}};break;
+	case 270:*logical=(area){{width-y1,x0},{width-y0,x1}};break;
+	default:*logical=(area){{x0,y0},{x1,y1}};break;
+	}
+	return true;
+}
+
+/*
+ * Where layers compose: the scanout itself, or the logical picture of a
+ * rotated output, (re)allocated for the current mode. *fresh reports a
+ * picture with no content yet. Callers hold overlay_lock or composing.
+ */
+static screen*display_compose_target(display_device*display,bool*fresh){
+	uint64_t width,height;
+	size_t bytes,stride,required;
+	if(fresh)*fresh=false;
+	if(!display->rotation)return &display->screen;
+	display_logical_dims(display,&width,&height);
+	if(display->rotated.buffer&&display->rotated.buffer==display->rotated_buffer&&
+		display->rotated.width==width&&display->rotated.height==height&&
+		display->rotated.format==display->screen.format)
+		return &display->rotated;
+	bytes=color_format_bytes(display->screen.format);
+	if(unlikely(!bytes||!width||!height||width>SIZE_MAX/bytes)){errno=ENOTSUP;return NULL;}
+	stride=(size_t)width*bytes;
+	if(unlikely((size_t)height>SIZE_MAX/stride)){errno=EOVERFLOW;return NULL;}
+	required=stride*(size_t)height;
+	if(required>display->rotated_length){
+		void*buffer=zalloc(required);
+		if(unlikely(!buffer)){errno=ENOMEM;return NULL;}
+		free(display->rotated_buffer);
+		display->rotated_buffer=buffer,display->rotated_length=required;
+	}
+	display->rotated_valid=false;
+	if(screen_init(&display->rotated,display->rotated_buffer,display->rotated_length,
+		width,height,stride,display->screen.format)!=0)return NULL;
+	if(fresh)*fresh=true;
+	return &display->rotated;
+}
+
+/* Turn a composed logical area onto the scanout; *scanout gets the area to flush. */
+static int display_rotate_to_scanout(display_device*display,const area*logical,area*scanout){
+	screen*picture=&display->rotated,*output=&display->screen;
+	area clipped;
+	gfx_bo source,destination;
+	gfx2d_op op;
+	int r;
+	if(!display_area_to_scanout(display,logical,scanout))RET(ERANGE);
+	clipped=*logical,area_fix(&clipped);
+	clipped.d.x=MIN(clipped.d.x,picture->width),clipped.d.y=MIN(clipped.d.y,picture->height);
+	source=(gfx_bo){.cpu=picture->buffer,.size=picture->buffer_size,.width=picture->width,
+		.height=picture->height,.stride=picture->stride,.format=picture->format};
+	destination=(gfx_bo){.cpu=output->buffer,.size=output->buffer_size,.width=output->width,
+		.height=output->height,.stride=output->stride,.format=output->format,.writable=true};
+	op=(gfx2d_op){.src=&source,.dst=&destination,.cmd={.op=GFX2D_ROTATE,.rotation=display->rotation,
+		.from={clipped.s.x,clipped.s.y,clipped.d.x-clipped.s.x,clipped.d.y-clipped.s.y},
+		.to={scanout->s.x,scanout->s.y,scanout->d.x-scanout->s.x,scanout->d.y-scanout->s.y}}};
+	if((r=gfx2d_validate(&op))!=0)RET(r);
+	return gfx2d_execute(&op);
 }
 
 display_layer*display_layer_valid(display_layer*layer){
@@ -803,7 +975,7 @@ display_layer*display_primary_locked(display_device*display){
 }
 
 bool display_primary_eligible_locked(const display_device*display,const display_layer*layer,const display_layer_state*state,size_t layer_count){
-	return display&&layer&&state&&layer->primary&&layer_count==1&&
+	return display&&layer&&state&&layer->primary&&layer_count==1&&!display->rotation&&
 		state->visible&&state->opaque&&state->opacity==255&&
 		state->x==0&&state->y==0&&
 		!state->geometry.source_x&&!state->geometry.source_y&&
@@ -931,6 +1103,7 @@ static bool display_map_axis_geometry(int64_t position,
 }
 
 bool display_layer_map_area(const display_device*display,const display_layer*layer,const area*source,area*dest){
+	uint64_t width,height;
 	area local;
 	display_layer_geometry geometry;
 	if(unlikely(!display||!layer||!source||!dest))return false;
@@ -938,15 +1111,21 @@ bool display_layer_map_area(const display_device*display,const display_layer*lay
 	local.d.x=MIN(local.d.x,layer->screen.width);
 	local.d.y=MIN(local.d.y,layer->screen.height);
 	if(local.s.x>=local.d.x||local.s.y>=local.d.y)return false;
+	display_logical_dims(display,&width,&height);
 	geometry=layer->state.geometry;
 	if(display_layer_geometry_normalize(&geometry,layer->screen.width,layer->screen.height))
 		return false;
 	return display_map_axis_geometry(layer->state.x,geometry.source_x,
 		geometry.source_width,geometry.destination_width,local.s.x,local.d.x,
-		display->screen.width,&dest->s.x,&dest->d.x)&&
+		width,&dest->s.x,&dest->d.x)&&
 		display_map_axis_geometry(layer->state.y,geometry.source_y,
 		geometry.source_height,geometry.destination_height,local.s.y,local.d.y,
-		display->screen.height,&dest->s.y,&dest->d.y);
+		height,&dest->s.y,&dest->d.y);
+}
+
+bool display_layer_map_scanout(const display_device*display,const display_layer*layer,const area*source,area*dest){
+	area mapped;
+	return display_layer_map_area(display,layer,source,&mapped)&&display_area_to_scanout(display,&mapped,dest);
 }
 
 bool display_layer_state_equal(const display_layer_state*left,const display_layer_state*right){
@@ -959,7 +1138,7 @@ bool display_layer_state_equal(const display_layer_state*left,const display_laye
 
 int display_damage_layer_locked(display_device*display,display_layer*layer,const area*local){
 	area mapped;
-	if(!layer->state.visible||!display_layer_map_area(display,layer,local,&mapped))
+	if(!layer->state.visible||!display_layer_map_scanout(display,layer,local,&mapped))
 		RET(0);
 	return screen_mark_dirty_locked(&display->screen,&mapped);
 }
@@ -987,7 +1166,7 @@ int display_layer_screen_flush(screen*scr,const area*dirty){
 	layer_flags=spinlock_lock_irqsave(&display->layer_lock);
 	if(unlikely(!layer->registered||display->composing))r=EBUSY;
 	else if(unlikely(display->screen.changing||display->screen.flushing))r=EBUSY;
-	else if(layer->state.visible&&display_layer_map_area(display,layer,dirty,&mapped))
+	else if(layer->state.visible&&display_layer_map_scanout(display,layer,dirty,&mapped))
 		visible=true;
 	spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
 	spinlock_unlock_irqrestore(&display->screen.lock,output_flags);
@@ -1203,6 +1382,18 @@ static int display_scanout_flush(display_device*display,const area*dirty){
 	area clipped;
 	if(unlikely(!display||!dirty||!display->dev||!display->dev->driver))RET(ENODEV);
 	driver=(const display_driver*)display->dev->driver;
+	if(display->rotation){
+		/* Overlay damage is logical: turn it onto the scanout first. */
+		if(!display->rotated_valid){
+			/* Nothing composed yet: leave the whole picture to the next flush. */
+			clipped=(area){{0,0},{display->screen.width,display->screen.height}};
+			(void)screen_mark_dirty(&display->screen,&clipped);
+			RET(0);
+		}
+		CHKRET(display_rotate_to_scanout(display,dirty,&clipped));
+		if(!driver->ops||!driver->ops->flush)RET(0);
+		return driver->ops->flush(display->dev,&clipped);
+	}
 	if(!driver->ops||!driver->ops->flush)RET(0);
 	clipped=*dirty,area_fix(&clipped);
 	if(unlikely(clipped.s.x>=display->screen.width||clipped.s.y>=display->screen.height))RET(ERANGE);
@@ -1581,8 +1772,10 @@ static int display_overlay_ensure(display_layer*layer,uint64_t width,uint64_t he
 static int display_overlay_restore_one(display_device*display,display_layer*layer){
 	area rect;
 	size_t bytes;
+	screen*target;
 	if(!layer->overlay_under_valid||!layer->overlay_under)RET(0);
-	bytes=color_format_bytes(display->screen.format);
+	if(unlikely(!(target=display_compose_target(display,NULL))))RET(errno?:ENOMEM);
+	bytes=color_format_bytes(target->format);
 	if(unlikely(!bytes))RET(ENOTSUP);
 	rect=(area){
 		{layer->overlay_under_x,layer->overlay_under_y},
@@ -1592,14 +1785,14 @@ static int display_overlay_restore_one(display_device*display,display_layer*laye
 		}
 	};
 	area_fix(&rect);
-	rect.d.x=MIN(rect.d.x,display->screen.width);
-	rect.d.y=MIN(rect.d.y,display->screen.height);
+	rect.d.x=MIN(rect.d.x,target->width);
+	rect.d.y=MIN(rect.d.y,target->height);
 	if(rect.s.x>=rect.d.x||rect.s.y>=rect.d.y){
 		layer->overlay_under_valid=false;
 		RET(0);
 	}
 	CHKRET(display_overlay_copy(
-		&display->screen,&rect,layer->overlay_under,layer->overlay_under_stride,true
+		target,&rect,layer->overlay_under,layer->overlay_under_stride,true
 	));
 	layer->overlay_under_valid=false;
 	RET(0);
@@ -1609,14 +1802,16 @@ static int display_overlay_stamp_one(display_device*display,display_layer*layer,
 	area rect;
 	display_layer_view view;
 	size_t bytes;
+	screen*target;
 	if(!layer->state.visible||!display_overlay_map(display,layer,&rect))RET(0);
-	bytes=color_format_bytes(display->screen.format);
-	if(unlikely(!bytes||display->screen.format!=layer->screen.format))RET(ENOTSUP);
+	if(unlikely(!(target=display_compose_target(display,NULL))))RET(errno?:ENOMEM);
+	bytes=color_format_bytes(target->format);
+	if(unlikely(!bytes||target->format!=layer->screen.format))RET(ENOTSUP);
 	CHKRET(display_overlay_ensure(
 		layer,rect.d.x-rect.s.x,rect.d.y-rect.s.y,bytes
 	));
 	CHKRET(display_overlay_copy(
-		&display->screen,&rect,layer->overlay_under,layer->overlay_under_stride,false
+		target,&rect,layer->overlay_under,layer->overlay_under_stride,false
 	));
 	layer->overlay_under_x=rect.s.x;
 	layer->overlay_under_y=rect.s.y;
@@ -1639,7 +1834,7 @@ static int display_overlay_stamp_one(display_device*display,display_layer*layer,
 		.bo=layer->bo,
 	};
 	view.info.state.opaque=false;
-	CHKRET(display_software_blend(&display->screen,&view,&rect));
+	CHKRET(display_software_blend(target,&view,&rect));
 	if(painted)*painted=rect;
 	RET(0);
 }
@@ -1712,8 +1907,10 @@ static void display_overlay_end(display_device*display){
 static void display_overlay_retry(
 	display_device*display,const area*dirty,bool dirty_valid,int result
 ){
+	area scanout;
 	if(!display||!dirty||!dirty_valid||!result)return;
-	(void)screen_mark_dirty(&display->screen,dirty);
+	if(display_area_to_scanout(display,dirty,&scanout))
+		(void)screen_mark_dirty(&display->screen,&scanout);
 }
 
 int display_overlay_paint(display_layer*layer){
@@ -1822,7 +2019,7 @@ int display_overlay_move(display_layer*layer,int64_t x,int64_t y){
 
 static int display_screen_flush(screen*scr,const area*dirty){
 	int r=0;
-	area composed;
+	area composed,scanout;
 	size_t count=0;
 	display_device*display;
 	const display_driver*driver;
@@ -1839,11 +2036,31 @@ static int display_screen_flush(screen*scr,const area*dirty){
 		uint64_t prepared=0,composed_at=0,flushed=0;
 		size_t base_count=0;
 		bool direct_scanout=false;
-		bool hardware=display_hardware_layers(display);
-		CHKRET(display_snapshot_prepare(
+		bool rotated=display->rotation!=0;
+		bool hardware=!rotated&&display_hardware_layers(display);
+		screen*output=scr;
+		if(rotated){
+			bool fresh;
+			/* The logical picture is shared with overlay updates. */
+			(void)mutex_lock_uninterruptible(&display->overlay_lock);
+			output=display_compose_target(display,&fresh);
+			if(unlikely(!output))r=errno?:ENOMEM;
+			else if(fresh||!display->rotated_valid)
+				composed=(area){{0,0},{output->width,output->height}};
+			else if(!display_area_from_scanout(display,dirty,&composed))r=ERANGE;
+			if(r){
+				mutex_unlock(&display->overlay_lock);
+				return r==ERANGE?0:r;
+			}
+		}
+		r=display_snapshot_prepare(
 			display,&composed,&snapshots,&views,&count,
 			hardware
-		));
+		);
+		if(r){
+			if(rotated)mutex_unlock(&display->overlay_lock);
+			return r;
+		}
 		if(hardware&&driver->ops&&driver->ops->present&&driver->ops->present_check){
 			r=display_fenced_flush(display,views,count,&snapshots,count,
 				&composed);
@@ -1857,7 +2074,7 @@ static int display_screen_flush(screen*scr,const area*dirty){
 			r=0;
 		}
 		if(begin)prepared=timer_read_tick();
-		if(!hardware)
+		if(!hardware&&!rotated)
 			(void)mutex_lock_uninterruptible(&display->overlay_lock);
 		if(!hardware)r=display_overlay_restore_all(display,snapshots,count,&composed);
 		if(!r){
@@ -1865,14 +2082,14 @@ static int display_screen_flush(screen*scr,const area*dirty){
 			for(size_t i=0;i<count;i++){
 				if(!views[i].info.state.visible||!views[i].info.state.opacity)continue;
 				if(!hardware&&views[i].info.state.overlay)continue;
-				if(!hardware&&views[i].buffer==scr->buffer){
-					if(display_direct_view(scr,&views[i],1)){
+				if(!hardware&&views[i].buffer==output->buffer){
+					if(display_direct_view(output,&views[i],1)){
 						direct_scanout=true;
 						continue;
 					}
 				}
 				if(base_count!=i)views[base_count]=views[i];
-				if(views[base_count].info.format!=scr->format||
+				if(views[base_count].info.format!=output->format||
 					!views[base_count].info.state.opaque||
 					views[base_count].info.state.opacity!=255)
 					try_blit2d=false;
@@ -1881,33 +2098,40 @@ static int display_screen_flush(screen*scr,const area*dirty){
 			if(hardware){
 				r=driver->ops->compose(display->dev,views,base_count,&composed);
 				if(r==ENOTSUP||r==EBUSY)
-					r=display_software_compose(scr,views,base_count,&composed);
+					r=display_software_compose(output,views,base_count,&composed);
 			}
-			else if(display_direct_view(scr,views,base_count))r=0;
+			else if(display_direct_view(output,views,base_count))r=0;
 			else if(base_count){
 				if(try_blit2d){
-					r=blit2d_compose(scr,views,base_count,&composed);
+					r=blit2d_compose(output,views,base_count,&composed);
 					if(r==ENODEV||r==ENOTSUP||r==EBUSY)
-						r=display_software_compose(scr,views,base_count,&composed);
-				}else r=display_software_compose(scr,views,base_count,&composed);
+						r=display_software_compose(output,views,base_count,&composed);
+				}else r=display_software_compose(output,views,base_count,&composed);
 			}else if(direct_scanout)r=0;
-			else r=display_software_compose(scr,NULL,0,&composed);
+			else r=display_software_compose(output,NULL,0,&composed);
 		}
 		if(!hardware){
 			int stamp=display_overlay_stamp_all(display,snapshots,count,&composed);
 			if(!r)r=stamp;
 		}
 		if(begin)composed_at=timer_read_tick();
+		scanout=composed;
+		if(!r&&rotated){
+			r=display_rotate_to_scanout(display,&composed,&scanout);
+			if(!r&&composed.s.x==0&&composed.s.y==0&&
+				composed.d.x>=output->width&&composed.d.y>=output->height)
+				display->rotated_valid=true;
+		}
 		if(!r){
 			if(display_get_safe_area_snapshot(display->dev,&safe_area,
 				&safe_width,&safe_height)!=0)r=ENODEV;
 			else{
 				r=display_safe_area_mask_snapshot(&safe_area,&display->screen,
-					&composed,safe_width,safe_height);
+					&scanout,safe_width,safe_height);
 			}
 		}
 		if(!r&&driver->ops&&driver->ops->flush)
-			r=driver->ops->flush(display->dev,&composed);
+			r=driver->ops->flush(display->dev,&scanout);
 		if(begin)flushed=timer_read_tick();
 		if(!hardware)
 			mutex_unlock(&display->overlay_lock);
@@ -1970,7 +2194,11 @@ int display_capture(
 	if(unlikely(!width||!height))RET(EINVAL);
 	if(unlikely(!display->layers_managed))RET(ENOTSUP);
 	flags=spinlock_lock_irqsave(&display->screen.lock);
-	r=display->screen.width!=width||display->screen.height!=height?ESTALE:0;
+	{
+		uint64_t logical_width,logical_height;
+		display_logical_dims(display,&logical_width,&logical_height);
+		r=logical_width!=width||logical_height!=height?ESTALE:0;
+	}
 	spinlock_unlock_irqrestore(&display->screen.lock,flags);
 	if(r)RET(r);
 	CHKRET(screen_init(&output,buffer,buffer_size,width,height,stride,format));
@@ -1992,7 +2220,7 @@ static int display_device_init_common(
 	bool announce
 ){
 	size_t i,j,required;
-	uint32_t width_mm,height_mm;
+	uint32_t width_mm,height_mm,rotation;
 	display_safe_area safe_area;
 	device*dma_dev;
 	char connector_key[sizeof(display->connector_key)];
@@ -2008,7 +2236,7 @@ static int display_device_init_common(
 		for(j=0;j<i;j++)if(unlikely(modes[j].id==modes[i].id))RET(EEXIST);
 	}
 	/* Clients open the device as soon as it is published, so its size must already be there. */
-	width_mm=display->width_mm,height_mm=display->height_mm;
+	width_mm=display->width_mm,height_mm=display->height_mm,rotation=display->rotation;
 	memcpy(connector_key,display->connector_key,sizeof(connector_key));
 	endpoint_role=display->endpoint_role,endpoint_scanout=display->endpoint_scanout;
 	safe_area=display->safe_area;
@@ -2022,7 +2250,7 @@ static int display_device_init_common(
 	memzero(display,sizeof(*display));
 	display->panel_brightness=panel_brightness;
 	display->panel_power=panel_power;
-	display->width_mm=width_mm,display->height_mm=height_mm;
+	display->width_mm=width_mm,display->height_mm=height_mm,display->rotation=rotation;
 	display->safe_area=safe_area;
 	display->dma_dev=dma_dev;
 	memcpy(display->connector_key,connector_key,sizeof(display->connector_key));
@@ -2150,6 +2378,9 @@ int display_device_unregister(display_device*display){
 		spinlock_unlock_irqrestore(&display->screen.lock,flags);
 		display_compose_event(display);
 		while(atomic_read(&display->references))cpu_relax();
+		free(display->rotated_buffer);
+		display->rotated_buffer=NULL,display->rotated_length=0;
+		display->rotated.buffer=NULL,display->rotated_valid=false;
 	}
 	else goto cancel;
 	return r;

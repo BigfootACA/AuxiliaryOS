@@ -20,5 +20,7 @@ extern void display_frame_destroy(display_device*display);
 extern void display_frame_disconnect(display_device*display);
 extern void display_frame_mode_changed(display_device*display);
 extern void display_frame_bus_remove(device*dev);
+/* Publish a changed output rotation to watchers of its Rotation property. */
+extern void display_frame_bus_rotation_changed(device*dev);
 
 #endif

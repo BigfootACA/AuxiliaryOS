@@ -288,6 +288,14 @@ struct display_device{
 	uint32_t width_mm;
 	uint32_t height_mm;
 	struct display_safe_area safe_area;
+	/* Clockwise degrees (0, 90, 180, 270) that composed layers turn onto the scanout. */
+	uint32_t rotation;
+	/* Logical picture of a rotated output, composed before it is turned onto the scanout. */
+	screen rotated;
+	void*rotated_buffer;
+	size_t rotated_length;
+	/* The logical picture holds a full composition. */
+	bool rotated_valid;
 	bool registered;
 	bool unregistering;
 	struct display_client_pending*clients_pending;
@@ -334,6 +342,18 @@ extern int display_device_unregister(display_device*display);
  * display_device_init(), which keeps it and publishes the device with it.
  */
 extern void display_device_set_physical_size(display_device*display,uint32_t width_mm,uint32_t height_mm);
+/*
+ * Turn the composed layer picture clockwise by 0, 90, 180 or 270 degrees onto
+ * the scanout. Layers, their damage and input use the logical size, which
+ * swaps width and height for 90 and 270. Set it before display_device_init(),
+ * which keeps it, or later to change it.
+ */
+extern int display_device_set_rotation(display_device*display,uint32_t degrees);
+extern int display_get_rotation(device*dev,uint32_t*degrees);
+/* Width and height of the output as layers and input see them. */
+extern int display_get_logical_size(device*dev,size_t*width,size_t*height);
+/* Map an area of the logical picture to the scanout; false when it misses the output. */
+extern bool display_area_to_scanout(const display_device*display,const area*logical,area*scanout);
 /* Physical size in millimetres; ENODATA when the output does not report it. */
 extern int display_get_physical_size(device*dev,uint32_t*width_mm,uint32_t*height_mm);
 /* Panel geometry the shell keeps content clear of; zero when the sink has
@@ -485,6 +505,11 @@ extern int display_layer_geometry_normalize(
 );
 extern bool display_layer_geometry_is_identity(const display_layer_info*info);
 extern bool display_layer_map_area(
+	const display_device*display,const display_layer*layer,
+	const area*source,area*dest
+);
+/* As display_layer_map_area(), then mapped to scanout coordinates for output damage. */
+extern bool display_layer_map_scanout(
 	const display_device*display,const display_layer*layer,
 	const area*source,area*dest
 );
