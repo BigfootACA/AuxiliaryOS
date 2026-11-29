@@ -22,6 +22,7 @@ static int video_selftest(void){
 	test_display_hardware_layers();
 	test_display_primary_scanout();
 	test_display_owned_layer();
+	test_display_rotation();
 	test_blit2d_engine();
 	test_gfx2d();
 	test_gfx2d_cpu();
@@ -45,6 +46,7 @@ static int video_selftest(void){
 #ifdef CONFIG_FULL_SELFTEST
 	test_bootlogo_handoff();
 #endif
+	test_window_seat_rotation();
 	log_info("=== video self test done: %"FMT_S" passed, %"FMT_S" failed ===",passed,failed);
 	return failed?EIO:0;
 }

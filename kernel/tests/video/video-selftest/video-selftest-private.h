@@ -83,6 +83,8 @@ extern void test_display_present_bus(void);
 extern void test_display_fenced_scanout_bo(void);
 extern void test_display_hardware_layers(void);
 extern void test_display_owned_layer(void);
+extern void test_display_rotation(void);
+extern void test_window_seat_rotation(void);
 void test_blit2d_engine(void);
 extern void test_gfx2d(void);
 extern void test_gfx2d_cpu(void);

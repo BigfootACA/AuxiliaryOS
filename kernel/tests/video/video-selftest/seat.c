@@ -5,6 +5,7 @@
 #include"../../../video/window/device-private.h"
 #include"../../../video/window/seat-private.h"
 #include<sys/window.h>
+#include<stdio.h>
 #include<stdlib.h>
 
 #define WINDOW_SEAT_TEST_EVENTS 64U
@@ -940,4 +941,103 @@ void test_window_seat_routing(void){
 	free(touch);
 	free(gamepad);
 	free(second_gamepad);
+}
+
+/* Touch panels and tablets report against the scanout, so a rotated output turns their positions. */
+void test_window_seat_rotation(void){
+	static const uint32_t rotations[]={0,90,180,270};
+	/* The four corners of the 12x8 scanout ... */
+	static const int corner[4][2]={{0,0},{11,0},{0,7},{11,7}};
+	/* ... and where each lands on the logical output of every rotation. */
+	static const int64_t landed[4][4][2]={
+		{{0,0},{11,0},{0,7},{11,7}},
+		{{0,11},{0,0},{7,11},{7,0}},
+		{{11,7},{0,7},{11,0},{0,0}},
+		{{7,0},{7,11},{0,0},{0,11}},
+	};
+	uint8_t output[12*8*3]={0};
+	window_compositor*compositor=NULL;
+	window_seat*seat=NULL;
+	window*full=NULL;
+	window_seat_test_state*routed=zalloc(sizeof(*routed));
+	input_dev*touch=zalloc(sizeof(*touch)),*tablet=zalloc(sizeof(*tablet));
+	display_test_state display={
+		.modes={{
+			.id=0,.width=12,.height=8,.stride=12*3,.buffer_length=sizeof(output),
+			.format=FORMAT_RGB888,
+		}},
+	};
+	device dev={.driver=&display_test_driver.driver,.data=&display};
+	window_config full_config={
+		.id=701,.width=12,.height=8,.format=FORMAT_RGB888,.opacity=255,.visible=true,
+	};
+	int touch_id=20;
+	if(unlikely(!routed||!touch||!tablet)){
+		free(routed);free(touch);free(tablet);
+		check(false,"rotated seat test allocates its input state");
+		return;
+	}
+	touch->name="seat-rotation-touchscreen";
+	touch->kind=INPUT_DEVICE_TOUCHSCREEN;
+	touch->properties=INPUT_PROP_DIRECT;
+	tablet->name="seat-rotation-tablet";
+	tablet->kind=INPUT_DEVICE_TABLET;
+	check(
+		input_set_capability(touch,EV_KEY,BTN_TOUCH)==0&&
+		input_set_abs_params(touch,ABS_MT_SLOT,0,1,0,0,0)==0&&
+		input_set_abs_params(touch,ABS_MT_TRACKING_ID,-1,65535,0,0,0)==0&&
+		input_set_abs_params(touch,ABS_MT_POSITION_X,0,11,0,0,0)==0&&
+		input_set_abs_params(touch,ABS_MT_POSITION_Y,0,7,0,0,0)==0&&
+		input_set_abs_params(tablet,ABS_X,0,11,0,0,0)==0&&
+		input_set_abs_params(tablet,ABS_Y,0,7,0,0,0)==0&&
+		display_device_init(&display.display,&dev,output,sizeof(output),display.modes,1,0)==0&&
+		window_compositor_create(&dev,&compositor)==0&&
+		window_create(compositor,&full_config,&full)==0&&
+		window_seat_create(compositor,window_seat_test_event,routed,&seat)==0,
+		"a rotated seat test binds a touchscreen and a tablet to a 12x8 scanout"
+	);
+	for(size_t r=0;seat&&r<ARRAY_SIZE(rotations);r++){
+		bool swap=rotations[r]==90||rotations[r]==270;
+		char name[112];
+		/* The window fills the logical output of this rotation exactly. */
+		snprintf(name,sizeof(name),"rotation %u turns the output and fits a %dx%d window",
+			(unsigned)rotations[r],swap?8:12,swap?12:8);
+		check(display_set_rotation_override(&dev,true,rotations[r])==0&&
+			window_resize(full,swap?8:12,swap?12:8)==0,name);
+		for(size_t c=0;c<ARRAY_SIZE(corner);c++){
+			const window_seat_event*touches[2];
+			window_seat_state state;
+			bool sent;
+			window_seat_test_reset(routed);
+			sent=window_seat_test_input(seat,touch,routed,EV_ABS,ABS_MT_SLOT,0)==0&&
+				window_seat_test_input(seat,touch,routed,EV_ABS,ABS_MT_TRACKING_ID,touch_id++)==0&&
+				window_seat_test_input(seat,touch,routed,EV_ABS,ABS_MT_POSITION_X,corner[c][0])==0&&
+				window_seat_test_input(seat,touch,routed,EV_ABS,ABS_MT_POSITION_Y,corner[c][1])==0&&
+				window_seat_test_input(seat,touch,routed,EV_SYN,SYN_REPORT,0)==0;
+			snprintf(name,sizeof(name),"rotation %u turns scanout touch %d,%d into logical %d,%d",
+				(unsigned)rotations[r],corner[c][0],corner[c][1],
+				(int)landed[r][c][0],(int)landed[r][c][1]);
+			check(sent&&window_seat_test_touches(routed,touches,2)==1&&
+				touches[0]->type==WINDOW_SEAT_EVENT_TOUCH_DOWN&&touches[0]->target.config.id==701&&
+				touches[0]->global_x==landed[r][c][0]&&touches[0]->global_y==landed[r][c][1],name);
+			(void)window_seat_test_input(seat,touch,routed,EV_ABS,ABS_MT_TRACKING_ID,-1);
+			(void)window_seat_test_input(seat,touch,routed,EV_SYN,SYN_REPORT,0);
+			sent=window_seat_test_input(seat,tablet,routed,EV_ABS,ABS_X,corner[c][0])==0&&
+				window_seat_test_input(seat,tablet,routed,EV_ABS,ABS_Y,corner[c][1])==0&&
+				window_seat_test_input(seat,tablet,routed,EV_SYN,SYN_REPORT,0)==0;
+			snprintf(name,sizeof(name),"rotation %u turns scanout tablet %d,%d into logical %d,%d",
+				(unsigned)rotations[r],corner[c][0],corner[c][1],
+				(int)landed[r][c][0],(int)landed[r][c][1]);
+			check(sent&&window_seat_get_state(seat,&state)==0&&
+				state.pointer_x==landed[r][c][0]&&state.pointer_y==landed[r][c][1],name);
+		}
+	}
+	if(seat)(void)window_seat_destroy(seat);
+	if(full)(void)window_destroy(full);
+	if(compositor)(void)window_compositor_destroy(compositor);
+	(void)display_set_rotation_override(&dev,false,0);
+	display_test_release(&display.display);
+	free(routed);
+	free(touch);
+	free(tablet);
 }

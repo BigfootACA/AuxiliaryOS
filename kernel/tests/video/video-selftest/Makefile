@@ -7,6 +7,7 @@ target-kernel-tests-video-video-selftest += $(O)/kernel/tests/video/video-selfte
 target-kernel-tests-video-video-selftest += $(O)/kernel/tests/video/video-selftest/device-input.c.o
 target-kernel-tests-video-video-selftest += $(O)/kernel/tests/video/video-selftest/secure-input.c.o
 target-kernel-tests-video-video-selftest += $(O)/kernel/tests/video/video-selftest/layers.c.o
+target-kernel-tests-video-video-selftest += $(O)/kernel/tests/video/video-selftest/rotation.c.o
 target-kernel-tests-video-video-selftest += $(O)/kernel/tests/video/video-selftest/snapshot.c.o
 target-kernel-tests-video-video-selftest += $(O)/kernel/tests/video/video-selftest/blit2d.c.o
 target-kernel-tests-video-video-selftest += $(O)/kernel/tests/video/video-selftest/gfx2d.c.o
