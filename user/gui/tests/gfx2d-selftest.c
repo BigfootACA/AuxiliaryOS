@@ -23,7 +23,9 @@ typedef struct gfx_fake{
 	unsigned images;
 	uint32_t image_values[64];
 	uint8_t mask_values[16];
-	bool validated,limited,reject_check,revoke_release;
+	bool validated,limited,reject_check,revoke_release,real_revoke;
+	int revoke_error_fd;
+	uint32_t revoked_bo;
 	struct{
 		int fd;
 		uint8_t*data;
@@ -138,8 +140,26 @@ static int gfx_hook(window_fake*fake,const char*method,ipcbus_view args,gui_wind
 		return gui_window_answer_finish(answer);
 	}
 	if(!strcmp(method,"BoRelease")){
+		int64_t bo;
+		if(!window_fake_arg_int(args,"bo",&bo)||bo<=0||bo>=32){errno=EINVAL;return -1;}
+		if(state->real_revoke&&state->buffers[bo].data){
+			state->real_revoke=false;
+			state->revoke_error_fd=dup(state->buffers[bo].fd);
+			munmap(state->buffers[bo].data,state->buffers[bo].size);
+			close(state->buffers[bo].fd);
+			state->buffers[bo].data=NULL,state->buffers[bo].fd=-1;
+			state->revoked_bo=(uint32_t)bo;
+			return 0;
+		}
 		if(state->revoke_release){
 			state->revoke_release=false;
+			ipcbus_writer*writer=gui_window_answer_begin(answer);
+			if(!writer||state->revoke_error_fd<0)return -1;
+			ipcbus_write_key(writer,"bo");
+			ipcbus_write_int(writer,bo);
+			ipcbus_write_key(writer,"shm");
+			ipcbus_write_shm(writer,state->revoke_error_fd,0,state->buffers[bo].size,true);
+			(void)gui_window_answer_finish(answer);
 			errno=ENOENT;
 			return -1;
 		}
@@ -217,7 +237,7 @@ static int gfx_hook(window_fake*fake,const char*method,ipcbus_view args,gui_wind
 
 static void test_default_fill(void){
 	window_fake*fake;
-	gfx_fake gfx={.interruptions=3};
+	gfx_fake gfx={.interruptions=3,.revoke_error_fd=-1};
 	struct aux_lv_window_create options={.width=256,.height=256,.ops=&window_fake_ops};
 	aux_lv_window*window;
 	lv_display_t*display;
@@ -385,11 +405,26 @@ static void test_default_fill(void){
 	int revoked_fd=-1;
 	if(!gui_gfx2d_bo_create(aux_lv_window_client(window),4,4,0,FORMAT_BGRA8888,&revoked))
 		revoked_fd=revoked.shm.fd;
+	gfx.real_revoke=true;
+	gui_window_answer revoke_answer={0};
+	ipcbus_writer revoke_writer;
+	ipcbus_writer_init(&revoke_writer,NULL,0);
+	ipcbus_write_map_begin(&revoke_writer);
+	ipcbus_write_key(&revoke_writer,"client");
+	ipcbus_write_int(&revoke_writer,aux_lv_window_client(window)->id);
+	ipcbus_write_key(&revoke_writer,"bo");
+	ipcbus_write_int(&revoke_writer,revoked.id);
+	result=gui_window_client_call_writer(aux_lv_window_client(window),"BoRelease",
+		&revoke_writer,&revoke_answer);
+	gui_window_answer_release(aux_lv_window_client(window),&revoke_answer);
+	check(!result&&gfx.revoked_bo==revoked.id,
+		"same-bus BoRelease revokes an existing libgui buffer handle");
 	gfx.revoke_release=true;
 	result=gui_gfx2d_bo_release(aux_lv_window_client(window),&revoked);
 	check(result<0&&errno==ENOENT&&!revoked.id&&revoked.shm.fd<0&&
-		(revoked_fd<0||fcntl(revoked_fd,F_GETFD)<0),
-		"revoked gfx2d handles still close their local map and file");
+		(revoked_fd<0||fcntl(revoked_fd,F_GETFD)<0)&&
+		(gfx.revoke_error_fd<0||fcntl(gfx.revoke_error_fd,F_GETFD)<0),
+		"revoked gfx2d handles release the error answer and local map/file");
 	lv_free(data);
 destroy:
 	lv_refr_set_disp_refreshing(NULL);

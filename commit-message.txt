@@ -1,0 +1,8 @@
+tests: cover gfx2d detach and revoked-handle cleanup
+
+Exercise producer acquire and fence lifetimes across client close, and
+verify failed GUI releases dispose their held IPC answers.
+
+Signed-off-by: AuxiliaryOS Developers <auxiliaryos@classfun.cn>
+Co-Authored-By: BigfootACA <bigfoot@classfun.cn>
+Co-Authored-By: GPT-6 Luna <noreply@openai.com>

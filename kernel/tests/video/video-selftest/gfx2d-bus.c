@@ -2,6 +2,8 @@
 #include"video-selftest-private.h"
 #include"../../../video/window/device-private.h"
 #include<kernel/interaction/display/gfx2d.h>
+#include<kernel/interaction/display/display-present.h>
+#include<kernel/video/window-present.h>
 #include<stdlib.h>
 
 typedef struct gfx2d_bus_test{
@@ -14,14 +16,16 @@ typedef struct gfx2d_bus_test{
 }gfx2d_bus_test;
 
 typedef struct gfx2d_bus_gate{
-	completion entered,release;
-	bool hold;
+	completion entered,release,checked,release_check;
+	bool hold,hold_check;
 	unsigned batches;
 }gfx2d_bus_gate;
 
 typedef struct gfx2d_bus_call_task{
 	gfx2d_bus_test*test;
 	struct gfx2d_cmd command;
+	uint32_t client,acquire_client;
+	uint64_t acquire;
 	uint64_t sequence;
 	bool wait;
 	completion started,done;
@@ -29,7 +33,12 @@ typedef struct gfx2d_bus_call_task{
 }gfx2d_bus_call_task;
 
 static int gfx2d_bus_gate_check(gfx2d_engine*engine,const gfx2d_op*op){
-	(void)engine,(void)op;
+	gfx2d_bus_gate*gate=engine->private_data;
+	(void)op;
+	if(__atomic_exchange_n(&gate->hold_check,false,__ATOMIC_ACQ_REL)){
+		complete(&gate->checked);
+		(void)wait_for_completion(&gate->release_check);
+	}
 	return 0;
 }
 
@@ -62,7 +71,7 @@ static int gfx2d_bus_thread(void*argument){
 	complete(&call->started);
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
-	gfx2d_bus_thread_int(&writer,"client",call->test->client);
+	gfx2d_bus_thread_int(&writer,"client",call->client?:call->test->client);
 	if(call->wait){
 		ipcbus_write_key(&writer,"seq");
 		ipcbus_write_int(&writer,(int64_t)call->sequence);
@@ -71,6 +80,10 @@ static int gfx2d_bus_thread(void*argument){
 	}else{
 		ipcbus_write_key(&writer,"version");
 		ipcbus_write_int(&writer,GFX2D_ABI_VERSION);
+		if(call->acquire_client){
+			gfx2d_bus_thread_int(&writer,"acquire_client",call->acquire_client);
+			gfx2d_bus_thread_int(&writer,"acquire",(int64_t)call->acquire);
+		}
 		ipcbus_write_key(&writer,"ops");
 		ipcbus_write_blob(&writer,&call->command,sizeof(call->command));
 	}
@@ -153,6 +166,93 @@ out:
 	if(second_task)task_join(second_task,NULL);
 	if(wait_task)task_join(wait_task,NULL);
 	gfx2d_engine_unregister(&engine);
+}
+
+static void gfx2d_bus_test_close_acquire(gfx2d_bus_test*t,
+	struct gfx2d_cmd command,uint32_t source,uint64_t source_sequence){
+	gfx2d_bus_gate gate={0};
+	static const gfx2d_ops gate_ops={
+		.check_op=gfx2d_bus_gate_check,.batch=gfx2d_bus_gate_batch,
+	};
+	gfx2d_engine engine={
+		.name="gfx2d-bus-close-gate",.ops=&gate_ops,.caps=GFX2D_CAP_ALL,
+		.formats=GFX2D_FORMATS,.private_data=&gate,
+	};
+	gfx2d_bus_call_task call={
+		.test=t,.client=0,.command=command,
+		.acquire_client=source,.acquire=source_sequence,
+	};
+	window_client*source_client=NULL;
+	task*call_task=NULL;
+	display_fence*fence=NULL;
+	device display={0};
+	unsigned registry_index=0;
+	bool registry_reserved=false;
+	bool registry_published=false;
+	window_seat*saved_seat=t->dev.seat;
+	device*saved_display=t->dev.display;
+	unsigned saved_index=t->dev.index;
+	uint32_t saved=t->client,target=0,target_bo=0;
+	int r;
+	completion_init(&gate.checked,"gfx2d-bus-close-checked");
+	completion_init(&gate.release_check,"gfx2d-bus-close-release");
+	completion_init(&call.started,"gfx2d-bus-close-started");
+	completion_init(&call.done,"gfx2d-bus-close-done");
+	t->client=0;
+	gfx2d_bus_begin(t);
+	r=gfx2d_bus_call(t,"Open",NULL);
+	target=gfx2d_bus_number(t,"client");
+	check(!r&&target,"same-bus acquire fixture opens a second producer client");
+	if(r||!target)goto out;
+	t->client=target;
+	gfx2d_bus_layout(t);
+	r=gfx2d_bus_call(t,"BoCreate",NULL);
+	target_bo=gfx2d_bus_number(t,"bo");
+	check(!r&&target_bo,"same-bus acquire fixture creates the dependent BO");
+	if(r||!target_bo)goto out;
+	r=gfx2d_engine_register(&engine);
+	check(!r,"register a close/acquire lookup gate");
+	if(r)goto out;
+	gate.hold_check=true;
+	call.command.dst=target_bo;
+	call_task=gfx2d_bus_start("gfx2d-bus-close-acquire",gfx2d_bus_thread,&call);
+	check(call_task&&!selftest_wait_completion(&call.started)&&
+		!selftest_wait_completion(&gate.checked),
+		"acquire lookup reaches a gate before source detach");
+	if(!call_task)goto unregister;
+	source_client=window_client_find(&t->dev,source,t->conn->id);
+	check(source_client!=NULL,"source client remains addressable during acquire lookup");
+	if(source_client){
+		gfx2d_queue*source_queue=source_client->gfx_queue;
+		registry_reserved=source_queue&&!window_device_registry_reserve(&registry_index);
+		check(registry_reserved,
+			"source fence fixture publishes a routable window output");
+		if(registry_reserved){
+			t->dev.display=&display,t->dev.seat=(window_seat*)(uintptr_t)1;
+			t->dev.index=registry_index;
+			if(!window_device_registry_publish(&t->dev))registry_published=true;
+		}
+		check(registry_published&&!window_display_fence(&display,t->conn->id,t->dev.path,
+			source,source_sequence,&fence),
+			"a source producer fence is exported through the display path");
+	}
+	if(source_client)window_gfx2d_close(source_client);
+	complete_all(&gate.release_check);
+	check(!selftest_wait_completion(&call.done)&&!call.result,
+		"an already acquired dependency survives source close");
+	if(fence)check(!display_fence_wait(fence,1000),
+		"a producer fence completes after its source queue closes");
+unregister:
+	complete_all(&gate.release_check);
+	if(call_task)task_join(call_task,NULL);
+	if(source_client)window_client_put(source_client);
+	display_fence_put(fence);
+	if(registry_published)window_device_registry_remove(&t->dev);
+	else if(registry_reserved)window_device_registry_release(registry_index);
+	t->dev.display=saved_display,t->dev.seat=saved_seat,t->dev.index=saved_index;
+	gfx2d_engine_unregister(&engine);
+out:
+	t->client=saved;
 }
 
 static void gfx2d_bus_int(gfx2d_bus_test*t,const char*key,int64_t value){
@@ -343,6 +443,7 @@ void test_gfx2d_bus(void){
 	ipcbus_write_key(&t->writer,"ops");
 	ipcbus_write_blob(&t->writer,&cmd,GFX2D_V1_SIZE);
 	check(gfx2d_bus_call(t,"Submit",NULL)==ENOENT,"gfx2d rejects a released BO handle");
+	gfx2d_bus_test_close_acquire(t,cmd,t->client,seq);
 out:
 	if(profile_registered)gfx2d_engine_unregister(&engine);
 	if(mapping)shmem_kunmap(mapping);

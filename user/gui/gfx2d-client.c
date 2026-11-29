@@ -27,10 +27,13 @@ static int gfx2d_call(gui_window_client*client,const char*method,
 static int gfx2d_release(gui_window_client*client,uint32_t id){
 	ipcbus_writer w;
 	gui_window_answer answer={0};
+	int r,saved;
 	if(gfx2d_begin(client,&w)<0)return -1;
 	gfx2d_arg(&w,"bo",id);
-	if(gfx2d_call(client,"BoRelease",&w,&answer)<0)return -1;
+	r=gfx2d_call(client,"BoRelease",&w,&answer);
+	saved=errno;
 	gui_window_answer_release(client,&answer);
+	if(r){errno=saved;return -1;}
 	return 0;
 }
 
