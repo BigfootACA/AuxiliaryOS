@@ -160,11 +160,14 @@ int ipcbus_path_bind(ipcbus_conn*manager,ipcbus_conn*recipient,const char*path,u
 	else{
 		__atomic_store_n(&recipient->lease_bus,lease_bus,__ATOMIC_RELEASE);
 		security->owner=ipcbus_conn_get(recipient);
+		security->owner_ref=security->owner;
 		security->lease=ipcbus_conn_get(lease);
 		security->lease_queue=lease;
+		security->lease_ref=security->lease;
 		security->generation=++last_generation;
 		security->owner_generation=security->generation;
 		list_queue_push(&recipient->anchors,&security->owner_node);
+		security->owner_listed=true;
 		list_queue_push(&lease->leases,&security->lease_node);
 		security->lease_listed=true;
 	}
@@ -175,23 +178,26 @@ int ipcbus_path_bind(ipcbus_conn*manager,ipcbus_conn*recipient,const char*path,u
 
 static void detach_owner(ipcbus_path_security*security,ipcbus_conn**owner,ipcbus_conn**lease){
 	bool bound=ipcbus_path_is_bound(security);
-	ipcbus_conn*lease_queue=security->lease?:security->lease_queue;
-	*owner=security->owner;
-	*lease=lease_queue;
-	if(bound){
-		list_queue_remove(&(*owner)->anchors,&security->owner_node);
+	ipcbus_conn*owner_ref=security->owner_ref?:security->owner;
+	ipcbus_conn*lease_ref=security->lease_ref?:security->lease;
+	ipcbus_conn*owner_queue=bound?security->owner:owner_ref;
+	ipcbus_conn*lease_queue=bound?security->lease:
+		(security->lease_queue?:lease_ref);
+	*owner=owner_ref;
+	*lease=lease_ref;
+	if(security->owner_listed&&owner_queue)
+		list_queue_remove(&owner_queue->anchors,&security->owner_node);
+	if(security->lease_listed&&lease_queue)
 		list_queue_remove(&lease_queue->leases,&security->lease_node);
-	}else{
-		if(*owner)list_queue_remove(&(*owner)->anchors,&security->owner_node);
-		if(security->lease_listed&&lease_queue)
-			list_queue_remove(&lease_queue->leases,&security->lease_node);
-	}
-	if(*owner){
-		if(!(*owner)->anchors.head)__atomic_store_n(&(*owner)->lease_bus,0,__ATOMIC_RELEASE);
+	if(owner_ref&&!owner_ref->anchors.head){
+		__atomic_store_n(&owner_ref->lease_bus,0,__ATOMIC_RELEASE);
 	}
 	security->owner=NULL;
+	security->owner_ref=NULL;
+	security->owner_listed=false;
 	security->lease=NULL;
 	security->lease_queue=NULL;
+	security->lease_ref=NULL;
 	security->lease_listed=false;
 	security->owner_generation=0;
 	if(last_generation!=UINT64_MAX)security->generation=++last_generation;

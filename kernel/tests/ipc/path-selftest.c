@@ -22,6 +22,7 @@ static int path_selftest(void){
 	uint64_t partial_generation=0;
 	uint64_t partial_release_generation=0;
 	bool partial_owner_empty=false,partial_lease_empty=false;
+	bool partial_owner_ref=false,partial_lease_ref=false;
 	int error=0;
 	ipcbus_conn*manager=ipcbus_conn_new(0,true,&error);
 	ipcbus_conn*owner=ipcbus_conn_new(0,true,&error);
@@ -106,9 +107,12 @@ static int path_selftest(void){
 		partial_release_generation=partial_entry->security->generation;
 		partial_owner_empty=list_queue_empty(&partial_owner->anchors);
 		partial_lease_empty=list_queue_empty(&partial_lease->leases);
+		partial_owner_ref=partial_owner->refs==1;
+		partial_lease_ref=partial_lease->refs==1;
 		spinlock_unlock(&ipcbus_ns_lock);
 		check(partial_owner->closed&&!partial_owner->lease_bus&&partial_owner_empty&&
-			partial_lease_empty,"closing an owner unlinks a missing lease");
+			partial_lease_empty&&partial_owner_ref&&partial_lease_ref,
+			"closing an owner unlinks a missing lease and returns refs");
 		check(ipcbus_path_claim(sibling,partial_path)==EACCES,
 			"an incomplete teardown binding remains denied");
 		check(!ipcbus_path_release(manager,partial_path,"path-test",partial_release_generation),
@@ -117,9 +121,11 @@ static int path_selftest(void){
 		spinlock_lock(&ipcbus_ns_lock);
 		partial_owner_empty=list_queue_empty(&partial_owner->anchors);
 		partial_lease_empty=list_queue_empty(&partial_lease->leases);
+		partial_owner_ref=partial_owner->refs==1;
+		partial_lease_ref=partial_lease->refs==1;
 		spinlock_unlock(&ipcbus_ns_lock);
-		check(partial_owner_empty&&partial_lease_empty,
-			"closing owner then lease leaves both lists empty");
+		check(partial_owner_empty&&partial_lease_empty&&partial_owner_ref&&partial_lease_ref,
+			"closing owner then lease leaves lists empty and refs balanced");
 		ipcbus_entry_put(partial_entry);
 	}else check(false,"find teardown fault-injection path");
 	ipcbus_conn_shutdown(manager);

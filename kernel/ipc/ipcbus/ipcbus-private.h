@@ -309,10 +309,13 @@ typedef struct ipcbus_path_security{
 	ipcbus_conn*manager;
 	list manager_node;
 	ipcbus_conn*owner;
+	ipcbus_conn*owner_ref;
+	bool owner_listed;
 	list owner_node;
 	ipcbus_conn*lease;
 	/* Keep queue ownership while the binding endpoint is absent. */
 	ipcbus_conn*lease_queue;
+	ipcbus_conn*lease_ref;
 	bool lease_listed;
 	list lease_node;
 }ipcbus_path_security;
