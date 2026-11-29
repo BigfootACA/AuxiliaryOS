@@ -353,11 +353,11 @@ extern int device_unregister(device*dev);
 extern device**device_bus_snapshot(size_t*count);
 extern void device_bus_snapshot_put(device**devices,size_t count);
 /*
- * Selftest entry to the device scan's handling of described children: creates
- * the devices of node's described children under parent (NULL: the system),
- * as driver_scan_all() does, and returns how many exist, up to max in created.
+ * Selftest entry to the device scan: runs it on one node exactly as
+ * driver_scan_all() does for every node, and returns how many devices exist
+ * for node's described children, up to max of them in created.
  */
-extern int driver_scan_described_children(device*parent,of_node*node,device**created,int max);
+extern int driver_scan_test_node(of_node*node,device**created,int max);
 extern void device_retranslate(device*dev);
 extern void device_retranslate_locked(device*dev);
 extern void driver_scan_all(void);

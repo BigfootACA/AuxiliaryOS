@@ -313,12 +313,17 @@ static void scan_described(driver_scan_index*index,device*parent,of_node*node){
 	}
 }
 
-int driver_scan_described_children(device*parent,of_node*node,device**created,int max){
+int driver_scan_test_node(of_node*node,device**created,int max){
 	driver_scan_index index;
 	int count=0;
 	if(!node)return 0;
+	/*
+	 * The production scan of one node, as driver_scan_all() runs it for every
+	 * node: an existing device of node becomes the parent of what is created
+	 * below it, live children first, then described children.
+	 */
 	driver_scan_index_init(&index);
-	scan_described(&index,parent,node);
+	scan_driver(&index,drv_system,node);
 	for(int bus=0;bus<MACHINE_DESCRIPTION_BUS_COUNT;bus++){
 		of_node described[4];
 		int n=machine_description_children(node,bus,described,4);
