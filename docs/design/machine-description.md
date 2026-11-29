@@ -5,7 +5,8 @@ Status: design for review by two non-author model families; implementation
 starts only after this document is final. Revision 3 answered review round 1
 (appendix A); revision 4 answered round 2 (appendix B); revision 5 adds the
 boot-only kind and the `serial-port` row that the UART gamepad design needs
-(appendix C). The SMBIOS-only
+(appendix C); revision 6 replaces that row with described serdev children
+(appendix D). The SMBIOS-only
 mechanism it generalises is described in section 3. Rotation, its first
 `devices` consumer, depends on `feature/display-output-rotation` (section 7).
 
@@ -155,6 +156,48 @@ served to consumers.
   every fitted node.
 - Property names and units follow the DT binding they stand in for (for
   example `rotation` counts counter-clockwise like panel-common).
+- **Described children.** A `devices/<name>` entry may carry a container node,
+  `serdev-children`, whose subnodes describe devices wired under the target
+  the way a DT would place them as children (section 4.4).
+
+### 4.4 Described children
+
+A described child is a node written as it would be written under the target in
+a DT. It lives only in the description tree; it is never added to the live
+FDT (section 1).
+
+- **Content.**
+  - A `compatible`, which must be one of the compatibles the registry row
+    allows (section 8).
+  - Properties of the bus binding (for serdev, `serial-peripheral-props`) and
+    of the child's own binding.
+  - References to live nodes, written as path properties named `*-node`.
+- **Rejected properties.** Properties that a DT would write as phandle
+  references, or that need the DT parent, make the entry a resolution failure:
+  `pinctrl-*`, `interrupts`, `interrupts-extended`, `interrupt-parent`, `reg`,
+  `clocks`, `*-supply` and `*-gpios`. In the description tree a phandle would
+  resolve inside the description, and a parent walk would reach the
+  description's container, never the target.
+- **References.** Each `*-node` path is resolved against the live DT at
+  activation. It must name an enabled node, and an unresolvable one rejects the
+  entry. The result is cached as a live `of_node`.
+- **Which `of_*` calls work.** Every `of_*` call works inside the tree of the
+  node it is given, so on a described node:
+
+  | Call | On a described node |
+  |---|---|
+  | `of_read_*`, `of_property_read_bool`, `of_is_compatible`, `of_is_enabled`, `of_get_name`, `of_count_string`, `of_count_un` | Allowed; they read the child's own properties. |
+  | `of_get_path` | Returns the description path, which is only for diagnostics. |
+  | `of_find_node_by_phandle`, `of_parse_phandle_*`, `of_count_phandle_with_args` | Resolve inside the description only. They never reach a live node, and are not used for hardware references. |
+  | `of_irq_*`, `of_get_reg`, `of_get_ranges`, `of_translate_address`, `of_address_to_resource`, `of_get_*_cells`, `of_graph_*` | They walk the parent or `interrupt-parent`. They fail with `EINVAL` on a described node. |
+  | pinctrl, regulator, clock and GPIO lookups | Not on the described node; use the live node from `machine_description_ref()`. |
+
+- **Precedence.** If the target has live DT children of the same bus, the live
+  DT already states the wiring. The described children are then shadowed
+  (section 7) and listed in `Info`.
+- **Lifetime.** Described children are boot-only (section 6.3). They come only
+  from the embedded set, so their handles stay valid until shutdown, and no
+  reference is taken.
 
 ### 4.2 Resolution order
 
@@ -324,7 +367,8 @@ Consumers are of two kinds, fixed per property in section 8:
   per output.
 - **Boot-only facts** decide how a device is bound before driver probe and
   cannot be changed safely while the system runs: today the serial port of a
-  device that the DT does not place under its UART.
+  device that the DT does not place under its UART, as a described serdev
+  child (section 4.4).
   - Their value is read once, from the embedded description, before driver
     probe.
   - `Load`, `Clear` and a late `machine_dtb=` never change a boot-only value:
@@ -416,7 +460,7 @@ the description is a source it reads, never a second policy.
 |---|---|---|---|---|---|
 | `smbios`, standard types | firmware tables | `include/dt-bindings/firmware/smbios.h`, named form | description > generated baseline | atomic | regenerated in the same transaction |
 | `devices/*` `rotation` | display core | degrees, counter-clockwise, panel-common binding | section 7, user setting `/display/rotation/<device>` | eventual, per output | re-applied to outputs without a user setting; applied generation and per-output failure in `Info.consumers` |
-| `devices/*` `serial-port` | serial core (serdev claim) | DT path of the UART the target device is wired to; stands in for the serdev child placement that `bindings/serial/serial.yaml` defines | no DT property to shadow; a UART with serdev children is never claimed by it | boot-only | ignored until the next boot, listed in `Info` (docs/design/uart-gamepad-mcu.md §4) |
+| `devices/*` `serdev-children/*` | serdev core | Children of the target UART, as `bindings/serial/serial.yaml` places serdev children, with `serial-peripheral-props` and the child's own binding. Allowed compatibles: `auxiliaryos,uart-gamepad-mcu`. A `*-node` reference stands in for the phandle the binding would use. | Live DT children of the target shadow every described child. A target also claimed by the QCA legacy rule rejects them. | boot-only | ignored until the next boot, listed in `Info` (docs/design/uart-gamepad-mcu.md §4) |
 
 SMBIOS restrictions: only standard informational types in their named form are
 allowed. Raw data and OEM types 128 to 255 are rejected, because consumers such
@@ -428,6 +472,10 @@ naming its consumer and passing review.
 display (`docs/design/form-factor.md`), so if a description ever supplies it,
 it is a `devices` entry targeting that display's panel and only a default under
 the user's choice, never a machine-wide value.
+
+A described-children row names the compatibles it allows. Adding one is a
+registry change reviewed like a new property: its binding must be in the tree,
+and its driver must be generic. Otherwise a description could pick any driver.
 
 A new consumer or property is added to this table, with its binding, owner,
 precedence, kind and replacement behaviour, in the same change that first reads
@@ -462,6 +510,21 @@ int machine_description_node_read_u32(const of_node *node,
 	const char *property, uint32_t *value, uint64_t *generation);
 int machine_description_node_read_string(const of_node *node,
 	const char *property, char *buffer, size_t size, uint64_t *generation);
+
+/*
+ * Described children of a live node (section 4.4), from the boot-only set.
+ * Fills up to max handles into the description tree and returns the count;
+ * handles stay valid until shutdown. Shadowed or rejected children are not
+ * returned.
+ */
+int machine_description_children(const of_node *parent, const char *bus,
+	of_node *children, int max);
+/*
+ * The live node a described node names in its *-node property. ENOENT when
+ * node is a live DT node or has no such property.
+ */
+int machine_description_ref(const of_node *node, const char *property,
+	of_node *live);
 
 /* Replacement listeners of eventual consumers. */
 struct machine_description_listener {
@@ -588,6 +651,17 @@ with an embedded test description):
 - Rotation end to end: description entry applies at bind with confd not yet
   up; a confd setting arriving later overrides it and re-applies; deleting the
   setting returns to it.
+- Described children:
+  - a UART with only described children returns them, and becomes a serdev
+    controller (serdev core);
+  - live DT children shadow them;
+  - each rejected property, a disallowed compatible and an unresolvable
+    `*-node` reject the entry;
+  - each disallowed `of_*` call fails with `EINVAL` on a described node;
+  - `machine_description_ref()` returns the live node, and `ENOENT` for a
+    live node;
+  - a runtime `Load` or `Clear` that changes them changes nothing until the
+    next boot.
 - Live FDT bytes are unchanged after loading and every lookup.
 - Hardware: a machine whose vendor DT lacks a panel rotation boots with it from
   its embedded description, without a confd setting.
@@ -656,3 +730,20 @@ UART a microcontroller is wired to. Revision 5 adds:
   never changed by runtime sources;
 - the `devices/*` `serial-port` registry row (8), argued against the three
   tests of 2.2 through the serdev child binding it stands in for.
+
+## Appendix D. Revision 6: described serdev children
+
+Both reviews of the dependent gamepad design (round 4) found that the
+`serial-port` row bypassed the generic path: GENI asked a gamepad-specific
+predicate, and the driver bound the power node. The decision is that the
+device binds exactly like a DT serdev child. Revision 6:
+
+- replaces the `serial-port` row with `serdev-children` (8), argued against
+  2.2 through the serdev child binding;
+- describes the child in the description's own tree, never in the live FDT (1,
+  4.4);
+- defines which `of_*` calls work on a described node, and rejects properties
+  that would need a cross-tree phandle or a DT parent (4.4);
+- adds `machine_description_children()` and `machine_description_ref()` (9);
+- limits allowed child compatibles per row (8);
+- adds the tests (12).
