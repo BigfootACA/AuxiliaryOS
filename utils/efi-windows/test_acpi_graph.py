@@ -219,7 +219,12 @@ class GraphTest(unittest.TestCase):
 
     def test_namespace_sidecar_claims_must_match_aml_bytes(self):
         current = self.make_graph()
-        aml = b"".join(node.data for node in current.all_tables() if node.signature in ("DSDT", "SSDT"))
+        aml_nodes = list(current.root_tables)
+        for parent in current.root_tables:
+            for edge in parent.edges:
+                if edge.link == "dsdt":
+                    aml_nodes.append(current.nodes[edge.to])
+        aml = b"".join(node.data for node in aml_nodes if node.signature in ("DSDT", "SSDT"))
         (self.directory / "aml-namespace.json").write_text(json.dumps({
             "schema_version": 1, "aml_sha256": hashlib.sha256(aml).hexdigest(), "devices": [{
                 "path": "\\_SB0.DEV0", "hid": "FAKE0001", "uid": 9, "crs": [], "depends": [],
@@ -338,7 +343,7 @@ class GraphTest(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("acpi_checker_json_limit", checker_path)
         checker = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(checker)
-        (self.directory / "large.json").write_text(json.dumps({"payload": "x" * (checker.MAX_MANIFEST + 1)}), encoding="utf-8")
+        (self.directory / "large.json").write_text(json.dumps({"payload": "x" * (1024 * 1024 + 1)}), encoding="utf-8")
         with self.assertRaisesRegex(checker.AcpiError, "JSON size"):
             checker._obj(self.directory / "large.json")
 
@@ -365,7 +370,34 @@ class GraphTest(unittest.TestCase):
 
     def test_graph_aml_binding_includes_fadt_dsdt_child(self):
         current = self.make_graph()
-        self.assertEqual([node.signature for node in current.all_tables()], ["FACP", "DSDT"])
+        dsdt = current.nodes[3].data
+        log = self.directory / "aml.log"
+        log.write_bytes(
+            f"AML export begin: {len(dsdt)}\nAML export data: {dsdt.hex()}\n"
+            f"AML export end: {zlib.crc32(dsdt) & 0xffffffff:08x}\n".encode()
+        )
+        fake = self.directory / "fake-acpica"
+        fake.write_text("""#!/bin/sh
+prefix=
+prev=
+for arg in "$@"; do
+    if [ "$prev" = -p ]; then prefix=$arg; fi
+    prev=$arg
+done
+case "$1" in
+    -d) : > "$prefix.dsl";;
+    -tc) : > "$prefix.aml";;
+esac
+exit 0
+""", encoding="utf-8")
+        fake.chmod(0o755)
+        output = self.directory / "aml-out"
+        script = Path(__file__).parents[1] / "check-acpi-aml.py"
+        result = subprocess.run([
+            "python3", str(script), "--log", str(log), "--output", str(output),
+            "--iasl", str(fake), "--acpiexec", str(fake), "--graph", str(self.directory),
+        ], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_efi_raw_configuration_bytes_are_rewalked(self):
         efi = self.make_graph("efi", True)
