@@ -10,6 +10,8 @@
 #define HV_HAP_MIN_MS 10U
 #define HV_HAP_MAX_MS 250U
 #define HV_HAP_MIN_OFF_MS 100U
+#define HV_HAP_REVIEW_API 1
+#define HV_HAP_REVIEW_API 1
 
 typedef struct qcom_hv_hap_config{
 	uint16_t cfg,ptn,hbst;
@@ -31,7 +33,8 @@ typedef struct qcom_hv_haptics{
 	uint16_t duration_ms;
 	uint8_t amplitude;
 	uint64_t deadline_ms,cooldown_until_ms;
-	bool worker_started,registered,playing,quiescing,fault;
+	bool worker_started,registered,playing,quiescing,suspended,fault;
+	bool notifier_registered;
 }qcom_hv_haptics;
 
 extern int qcom_hv_hap_parse(of_node*node,qcom_hv_hap_config*config);
@@ -39,5 +42,9 @@ extern int qcom_hv_hap_upload(input_dev*dev,input_ff_effect*effect,
 	const input_ff_effect*old_effect);
 extern int qcom_hv_hap_playback(input_dev*dev,unsigned effect_id,int value);
 extern int qcom_hv_hap_step(qcom_hv_haptics*h,uint64_t now_ms);
+extern int qcom_hv_hap_validate_module(qcom_hv_haptics*h);
+extern int qcom_hv_hap_quiesce(qcom_hv_haptics*h);
+extern int qcom_hv_hap_suspend(qcom_hv_haptics*h);
+extern int qcom_hv_hap_resume(qcom_hv_haptics*h);
 
 #endif

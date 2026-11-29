@@ -66,7 +66,7 @@ int input_ff_create(input_dev*dev,unsigned max_effects){
 
 static int input_ff_owner_check(input_ff_device*ff,int effect_id,void*owner){
 	if(!ff||effect_id<0||(unsigned)effect_id>=ff->max_effects||!ff->owners[effect_id])return EINVAL;
-	if(owner&&ff->owners[effect_id]!=owner)return EACCES;
+	if(!owner||ff->owners[effect_id]!=owner)return EACCES;
 	return 0;
 }
 
@@ -75,6 +75,7 @@ int input_ff_upload(input_dev*dev,input_ff_effect*effect,void*owner){
 	input_ff_effect*old=NULL;
 	int id,r;
 	if(!dev||!(ff=dev->ff)||!effect)return ENODEV;
+	if(!owner)return EACCES;
 	if((r=input_ff_check_effect(dev,effect))!=0)return r;
 	if((r=input_ff_compatible_effect(ff,effect))!=0)return r;
 	if(!ff->upload||!ff->playback)return ENOTSUP;
@@ -172,7 +173,7 @@ int input_ff_event_owned(input_dev*dev,unsigned type,unsigned code,int value,
 		return r;
 	}
 	if(ff->playback&&code<ff->max_effects&&ff->owners[code]){
-		if(owner&&ff->owners[code]!=owner)r=EACCES;
+		if(!owner||ff->owners[code]!=owner)r=EACCES;
 		else r=ff->playback(dev,code,value);
 	}
 	mutex_unlock(&ff->lock);

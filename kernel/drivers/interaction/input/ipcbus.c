@@ -49,6 +49,7 @@ struct input_session{
 	work_struct wake_work;
 	work_struct destroy_work;
 	mutex stream_lock;
+	mutex operation_lock;
 	char path[64];
 	uint64_t instance;
 	uint64_t owner_bus;
@@ -469,6 +470,7 @@ static void input_object_changed_work(work_struct*work){
 
 static void input_session_destroy_work(work_struct*work);
 static void input_session_queue_destroy(struct input_session*session);
+static void input_session_close(struct input_session*session);
 
 static void input_session_close_locked(struct input_session*session){
 	struct input_session**link;
@@ -501,6 +503,46 @@ void input_ipcbus_guard_transition(void){
 	mutex_unlock(&input_objects_lock);
 }
 
+static void input_session_put_ref(struct input_session*session){
+	bool drop;
+	mutex_lock_uninterruptible(&input_objects_lock);
+	if(session->refs)session->refs--;
+	drop=session->closed&&!session->refs;
+	mutex_unlock(&input_objects_lock);
+	if(drop)input_session_queue_destroy(session);
+}
+
+static void input_session_close_active(struct input_session*session,input_dev*dev){
+	bool close;
+	mutex_lock_uninterruptible(&input_objects_lock);
+	close=!session->closed;
+	if(close)input_session_close_locked(session);
+	mutex_unlock(&input_objects_lock);
+	if(close&&dev)input_ff_flush(dev,session);
+}
+
+static void input_session_close(struct input_session*session){
+	input_dev*dev=NULL;
+	bool close;
+	mutex_lock_uninterruptible(&input_objects_lock);
+	close=!session->closed;
+	if(close){
+		/* Keep the object alive while the owner slot is synchronously flushed. */
+		session->refs++;
+		input_session_close_locked(session);
+	}
+	mutex_unlock(&input_objects_lock);
+	if(!close)return;
+	mutex_lock_uninterruptible(&session->operation_lock);
+	dev=input_endpoint_device(session->endpoint);
+	if(dev){
+		input_ff_flush(dev,session);
+		input_device_put(dev);
+	}
+	mutex_unlock(&session->operation_lock);
+	input_session_put_ref(session);
+}
+
 static int input_session_enter(struct input_session*session,ipcbus_kcall*call,
 	input_dev**out){
 	input_dev*dev=NULL;
@@ -516,25 +558,33 @@ static int input_session_enter(struct input_session*session,ipcbus_kcall*call,
 		*out=dev;
 	}
 	mutex_unlock(&input_objects_lock);
+	if(r)return r;
+	mutex_lock_uninterruptible(&session->operation_lock);
+	if(__atomic_load_n(&session->closed,__ATOMIC_ACQUIRE)){
+		mutex_unlock(&session->operation_lock);
+		input_device_put(dev);
+		input_session_put_ref(session);
+		return ESTALE;
+	}
+	*out=dev;
 	return r;
 }
 
 static void input_session_leave(struct input_session*session,input_dev*dev){
 	bool drop;
+	if(dev)input_device_put(dev);
+	mutex_unlock(&session->operation_lock);
 	mutex_lock_uninterruptible(&input_objects_lock);
 	if(session->refs)session->refs--;
 	drop=session->closed&&!session->refs;
 	mutex_unlock(&input_objects_lock);
-	if(dev)input_device_put(dev);
 	if(drop)input_session_queue_destroy(session);
 }
 
 static void input_session_gone(uint64_t bus,void*priv){
 	struct input_session*session=priv;
 	(void)bus;
-	mutex_lock_uninterruptible(&input_objects_lock);
-	input_session_close_locked(session);
-	mutex_unlock(&input_objects_lock);
+	input_session_close(session);
 }
 
 static void input_session_wake(void*context){
@@ -1226,9 +1276,7 @@ static int input_session_revoke_call(ipcbus_kcall*call,void*priv){
 	(void)call;
 	int r=input_session_enter(session,call,&dev);
 	if(r)return -r;
-	mutex_lock_uninterruptible(&input_objects_lock);
-	input_session_close_locked(session);
-	mutex_unlock(&input_objects_lock);
+	input_session_close_active(session,dev);
 	input_session_leave(session,dev);
 	return 0;
 }
@@ -1338,6 +1386,7 @@ static int input_session_create(struct input_object*object,ipcbus_kcall*call){
 	if(!(session=zalloc(sizeof(*session))))return -ENOMEM;
 	INIT_WORK(&session->wake_work,input_session_event_work);
 	mutex_init(&session->stream_lock,"input-session");
+	mutex_init(&session->operation_lock,"input-session-operation");
 	session->clock=CLOCK_MONOTONIC;
 	session->owner_bus=bus;
 	session->endpoint=input_endpoint_ref(object->endpoint);
@@ -1358,8 +1407,6 @@ static int input_session_create(struct input_object*object,ipcbus_kcall*call){
 		.data=session,
 	};
 	if((r=input_register_handler(&session->handler)))goto fail;
-	if((r=ipcbus_kcall_watch_bus(call,input_session_gone,session,
-		&session->watch)))goto fail;
 	if((r=ipcbus_kchannel_create_mode_bus(session->path,"Events",0400,bus,
 	   &session->events)))goto fail;
 	if((r=ipcbus_kproperty_create_lazy_bus(session->path,"OwnerBus",
@@ -1389,20 +1436,29 @@ static int input_session_create(struct input_object*object,ipcbus_kcall*call){
 	session->object=object;
 	session->next=object->sessions;
 	object->sessions=session;
+	/* Keep the creator alive until publication, watch arming and reply finish. */
+	session->refs=1;
 	mutex_unlock(&input_objects_lock);
+	if((r=ipcbus_kcall_watch_bus(call,input_session_gone,session,
+		&session->watch))){
+		input_session_close(session);
+		input_session_put_ref(session);
+		return -r;
+	}
+	if(__atomic_load_n(&session->closed,__ATOMIC_ACQUIRE))
+		r=ESTALE;
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
 	ipcbus_write_key(&w,"path");ipcbus_write_string(&w,session->path);
 	ipcbus_write_key(&w,"instance");ipcbus_write_int(&w,session->instance);
 	ipcbus_write_map_end(&w);
-	r=ipcbus_writer_finish(&w,&data,&length);
+	if(!r)r=ipcbus_writer_finish(&w,&data,&length);
 	if(!r)r=ipcbus_kcall_reply(call,data,length);
 	ipcbus_writer_fini(&w);
 	if(r){
-		mutex_lock_uninterruptible(&input_objects_lock);
-		input_session_close_locked(session);
-		mutex_unlock(&input_objects_lock);
+		input_session_close(session);
 	}
+	input_session_put_ref(session);
 	return -r;
 fail:
 	input_session_destroy(session);
@@ -1612,9 +1668,15 @@ static void input_objects_sync(void){
 		*link=object->next;
 		object->removed=true;
 		memcpy(path,object->path,sizeof(path));
-		while(object->sessions)
-			input_session_close_locked(object->sessions);
 		mutex_unlock(&input_objects_lock);
+		for(;;){
+			struct input_session*session;
+			mutex_lock_uninterruptible(&input_objects_lock);
+			session=object->sessions;
+			mutex_unlock(&input_objects_lock);
+			if(!session)break;
+			input_session_close(session);
+		}
 		ipcbus_collection_remove(&input_root,path);
 		input_object_destroy(object);
 		mutex_lock_uninterruptible(&input_objects_lock);

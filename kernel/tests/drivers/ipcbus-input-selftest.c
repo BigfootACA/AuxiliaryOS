@@ -553,6 +553,10 @@ static int erase_effect(ipcbus_kconn*conn,const char*path,int64_t id){
 	return r;
 }
 
+static int revoke_session(ipcbus_kconn*conn,const char*path){
+	return empty_call(conn,path,"Revoke");
+}
+
 static int bad_condition(ipcbus_kconn*conn,const char*path){
 	ipcbus_writer w;
 	const void*data;
@@ -623,6 +627,7 @@ static void kiosk_input_behavior_test(ipcbus_kconn*owner,input_dev*dev,
 
 static void input_tests(void){
 	ipcbus_kconn*conn=NULL,*second_conn=NULL,*third_conn=NULL;
+	ipcbus_kconn*early_conn=NULL;
 	ipcbus_ksub*subscription=NULL;
 	input_dev*dev=zalloc(sizeof(*dev));
 	input_event_row event;
@@ -708,6 +713,22 @@ static void input_tests(void){
 	if(!check(!ipcbus_kconn_create(0,&conn),"create input test bus"))goto out;
 	if(!check(!open_session(conn,path,session,sizeof(session)),
 	   "open an input session"))goto out;
+	{
+		char early_session[64]={0};
+		bool opened_early=check(!ipcbus_kconn_create(0,&early_conn),
+			"create the immediate-close bus");
+		if(opened_early)opened_early=check(!open_session(early_conn,path,
+			early_session,sizeof(early_session)),
+			"publish a session before immediate bus close");
+		if(early_conn){
+			ipcbus_kconn_destroy(early_conn);
+			early_conn=NULL;
+		}
+		task_msleep(10);
+		check(opened_early&&ipcbus_kproperty_get(early_session,"State",
+			reply,sizeof(reply),&reply_len,NULL)==ENOENT,
+			"immediate bus close destroys only the fully published session");
+	}
 	check(!list_mode(session,"State",IPCBUS_OBJ_PROPERTY,&mode)&&mode==0400,
 		"session State is private");
 	check(!list_mode(session,"Events",IPCBUS_OBJ_CHANNEL,&mode)&&mode==0400,
@@ -951,6 +972,26 @@ static void input_tests(void){
 			session_id<(int64_t)dev->ff->max_effects&&flushed,
 			"session destruction flushes the effect despite callback errors");
 	}
+	{
+		int64_t revoke_id=-1;
+		unsigned plays_before,erases_before;
+		ff_play_error=0;
+		ff_erase_error=0;
+		bool uploaded=check(!upload_rumble(second_conn,second,900,100,80,0,
+			true,&revoke_id),"upload an effect for synchronous revoke");
+		if(uploaded){
+			int revoke_result;
+			check(!play_effect(second_conn,second,revoke_id,1),
+				"start the effect before synchronous revoke");
+			plays_before=ff_plays;
+			erases_before=ff_erases;
+			revoke_result=revoke_session(second_conn,second);
+			check(!revoke_result&&
+				ff_plays==plays_before+1&&ff_last_value==0&&
+				ff_erases==erases_before+1&&dev->ff->owners[revoke_id]==NULL,
+				"revoke synchronously stops playback and releases its slot");
+		}
+	}
 	ff_play_error=0;
 	ff_erase_error=0;
 	kiosk_input_behavior_test(conn,dev,path);
@@ -963,6 +1004,7 @@ static void input_tests(void){
 out:
 	if(subscription)ipcbus_ksub_destroy(subscription);
 	if(third_conn)ipcbus_kconn_destroy(third_conn);
+	if(early_conn)ipcbus_kconn_destroy(early_conn);
 	if(second_conn)ipcbus_kconn_destroy(second_conn);
 	if(conn)ipcbus_kconn_destroy(conn);
 	if(dev){

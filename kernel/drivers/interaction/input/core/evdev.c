@@ -212,6 +212,7 @@ static const file_operations evdev_ops={
 static int evdev_connect(input_dev*input,void*data){
 	evdev_device*device;
 	uintn_t flags;
+	mode_t mode;
 	int r;
 	(void)data;
 	if(kiosk_guard_input_check(false))return EPERM;
@@ -224,9 +225,10 @@ static int evdev_connect(input_dev*input,void*data){
 	device->index=evdev_next_index++;
 	spinlock_unlock_irqrestore(&evdev_registry_lock,flags);
 	snprintf(device->name,sizeof(device->name),"input/event%u",device->index);
+	mode = input->evdev_mode ? input->evdev_mode : 0664;
 	r=devfs_register(
 		device->name,FILE_CHAR,makedev(EVDEV_MAJOR,device->index),
-		S_IRUSR|S_IWUSR|S_IRGRP|S_IWGRP|S_IROTH,&evdev_ops,device
+		mode, &evdev_ops, device
 	);
 	if(r){
 		free(device);

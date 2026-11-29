@@ -519,6 +519,21 @@ static void evdev_test_event_injection(void){
 	if(!(r=input_grab_device(device,&owner)))grabber=&owner;
 	evdev_test_check(grabber==&owner,"grab the injection test device from another handler");
 	if(r)goto cleanup;
+	{
+		unsigned plays=device_state.playbacks;
+		input_event(device,EV_FF,(unsigned)effect.id,3);
+		evdev_test_check(device_state.playbacks==plays,
+			"direct input events cannot drive an owned force-feedback slot");
+		evdev_test_check(
+			input_output_event(device,EV_FF,(unsigned)effect.id,3)==EACCES&&
+			device_state.playbacks==plays,
+			"the output path rejects a missing force-feedback owner");
+		input_inject_event(device,&owner,EV_FF,(unsigned)effect.id,3);
+		evdev_test_check(device_state.playbacks==plays,
+			"injected force-feedback rejects a missing slot owner");
+		input_flush_events(device);
+		owner_state.events=0;
+	}
 	input_inject_event(device,&source,EV_KEY,KEY_A,1);
 	evdev_test_check(
 		source_state.events==0&&owner_state.events==0&&
@@ -549,17 +564,25 @@ static void evdev_test_event_injection(void){
 	);
 	evdev_test_check(
 		!input_test_capability(device,EV_FF,(unsigned)effect.id)&&
-		device_state.playbacks==1&&device_state.last_effect==(unsigned)effect.id&&
-		device_state.last_value==3,
-		"treat an injected force-feedback code as an effect ID"
+		device_state.playbacks==0,
+		"treat an unowned injected force-feedback code as denied"
 	);
+#ifdef HV_HAP_REVIEW_API
+	input_inject_event_owned(device,&owner,&effect_owner,EV_FF,
+		(unsigned)effect.id,3);
+#else
+	input_ff_play(device,effect.id,3,&effect_owner);
+#endif
+	evdev_test_check(device_state.playbacks==1&&
+		device_state.last_effect==(unsigned)effect.id&&device_state.last_value==3,
+		"an explicitly owned injection drives the force-feedback slot");
 	(void)input_release_device(device,grabber);
 	grabber=NULL;
 	if(input_grab_device(device,&source)==0)grabber=&source;
 	input_inject_event(device,&source,EV_KEY,KEY_A,0);
 	evdev_test_check(
 		grabber==&source&&source_state.events==1&&source_state.last_type==EV_KEY&&
-		source_state.last_code==KEY_A&&source_state.last_value==0&&owner_state.events==9,
+			 source_state.last_code==KEY_A&&source_state.last_value==0&&owner_state.events==9,
 		"accept injection from the handler that owns the grab"
 	);
 cleanup:
@@ -874,8 +897,21 @@ static void evdev_test_force_feedback(void){
 	);
 	effect.type=FF_RUMBLE;
 	evdev_test_check(
-		input_output_event(device,EV_FF,0,3)==0&&state.playbacks==1&&state.last_value==3,
-		"play an uploaded effect through the input output path"
+		input_ff_event(device,EV_FF,0,3)==EACCES&&state.playbacks==0,
+		"reject a missing owner through the force-feedback event hook"
+	);
+	evdev_test_check(
+		input_output_event(device,EV_FF,0,3)==EACCES&&state.playbacks==0,
+		"reject a missing owner through the input output path"
+	);
+	evdev_test_check(
+#ifdef HV_HAP_REVIEW_API
+		input_ff_event_owned(device,EV_FF,0,3,&first_owner)==0&&
+#else
+		input_ff_play(device,0,3,&first_owner)==0&&
+#endif
+		state.playbacks==1&&state.last_value==3,
+		"play an uploaded effect through the owned force-feedback hook"
 	);
 	evdev_test_check(
 		input_output_event(device,EV_FF,FF_GAIN,0x3456)==0&&state.gain==0x3456,

@@ -559,6 +559,8 @@ struct input_dev{
 	struct device*dev;
 	void*driver_data;
 	void*evdev_data;
+	/* Zero keeps the evdev default; nonzero is the requested node mode. */
+	uint32_t evdev_mode;
 	struct input_endpoint*endpoint;
 	input_handler*grab;
 	input_id id;
