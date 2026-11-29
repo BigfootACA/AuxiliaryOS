@@ -381,6 +381,7 @@ static int window_seat_ime_selftest(void){
 
 	test_controller=(input_dev){.name="ime-ipc-hat-controller",.kind=INPUT_DEVICE_GENERIC};
 	r=input_set_capability(&test_controller,EV_KEY,TEST_BTN_SOUTH);
+	if(!r)r=input_set_capability(&test_controller,EV_KEY,KEY_ENTER);
 	if(!r)r=input_set_abs_params(&test_controller,TEST_ABS_HAT0X,-1,1,0,0,0);
 	if(!r)r=input_set_abs_params(&test_controller,TEST_ABS_HAT0Y,-1,1,0,0,0);
 	if(!r)r=input_register_device(&test_controller);
