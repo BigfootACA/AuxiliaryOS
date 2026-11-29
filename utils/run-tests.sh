@@ -251,6 +251,7 @@ VALID_GROUPS="$VALID_GROUPS android-images android-images-fixtures"
 VALID_GROUPS="$VALID_GROUPS jobsched"
 VALID_GROUPS="$VALID_GROUPS resqual"
 VALID_GROUPS="$VALID_GROUPS fastboot"
+VALID_GROUPS="$VALID_GROUPS desktop-radio"
 VALID_GROUPS="$VALID_GROUPS ff-car"
 VALID_GROUPS="$VALID_GROUPS recycler file-manager log-viewer"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4"
@@ -5852,6 +5853,20 @@ elif env -u QEMU_CPU O="$BUILD_DIR" QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" \
 else
 	echo "FAIL bluetooth-desktop: power, pairing or secret restore smoke"
 	tail -30 "$LOGDIR/bluetooth-desktop.log"
+	FAILURES=$((FAILURES+1))
+fi
+
+TESTS=$((TESTS+1))
+if ! group_selected desktop-radio;then
+	TESTS=$((TESTS-1))
+elif env -u QEMU_CPU O="$BUILD_DIR" QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" \
+	python3 "$TOPDIR/utils/test-desktop-shell-radio.py" --build "$BUILD_DIR" \
+	--output "$LOGDIR/desktop-shell-radio" \
+	>"$LOGDIR/desktop-shell-radio.log" 2>&1;then
+	say "  ok   desktop-shell-radio: no-net, virtio-net and Bluetooth fixtures"
+else
+	echo "FAIL desktop-shell-radio: radio tiles and service-backed toggles"
+	tail -30 "$LOGDIR/desktop-shell-radio.log"
 	FAILURES=$((FAILURES+1))
 fi
 
