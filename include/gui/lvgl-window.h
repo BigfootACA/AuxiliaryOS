@@ -49,6 +49,8 @@ struct aux_lv_window_create{
 	/* A desktop activity starts hidden and draws only while visible. */
 	bool activity;
 	bool transparent;
+	/* Placement capabilities declared to the kernel at Create time. */
+	uint32_t capabilities;
 	bool partial_flush;
 	bool eink_policy;
 	bool disable_animations;

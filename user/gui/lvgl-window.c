@@ -609,6 +609,9 @@ static void aux_lv_take_event_pointer(aux_lv_window*window,const struct window_e
 
 static int aux_lv_handle_event(aux_lv_window*window,const struct window_event*event){
 	switch(event->type){
+	case WINDOW_EVENT_GESTURE:
+		/* Back begin/progress/cancel/commit are consumed by the app observer. */
+		return 0;
 	case WINDOW_EVENT_POINTER_MOTION:
 	case WINDOW_EVENT_POINTER_ENTER:
 		if(window->press_kind==AUX_LV_PRESS_TOUCH)return 0;
@@ -765,6 +768,7 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 		/* Keep alpha-capable windows off the compositor's opaque fast path. */
 		.opacity=options->transparent?UINT8_MAX-1U:UINT8_MAX,
 		.monitor_ui=options->monitor_ui,
+		.capabilities=options->capabilities,
 		.cookie=1,
 	};
 	if(gui_window_client_create(&window->client,&create,&id)<0)goto fail;

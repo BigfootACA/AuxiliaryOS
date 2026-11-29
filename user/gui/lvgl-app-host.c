@@ -29,6 +29,9 @@ struct aux_lv_app_observer_state{
 	bool quit;
 	bool back;
 	bool presented;
+	bool back_commit;
+	uint64_t back_gesture;
+	uint64_t back_revision;
 };
 
 static void aux_lv_app_signal(int signal_number){
@@ -58,6 +61,12 @@ static void aux_lv_app_observe(
 		if(event->input.input_value==1)state->back=true;
 		return;
 	}
+	if(event->type==WINDOW_EVENT_GESTURE&&
+		event->gesture.action==WINDOW_GESTURE_ACTION_BACK_COMMIT){
+		state->back_commit=true;
+		state->back_gesture=event->gesture.gesture;
+		state->back_revision=event->gesture.revision;
+	}
 	if(!state->host->event)return;
 	result=state->host->event(event,state->host->opaque);
 	if(result<0)state->error=errno?:EIO;
@@ -82,18 +91,22 @@ static void aux_lv_app_presented(
  * Back the app had no step for: on a phone the window goes to the background
  * and stays in recents. True when the app asked to quit instead.
  */
-static bool aux_lv_app_back(const struct aux_lv_app_host*host,aux_lv_window*window,const shell_prefs*prefs){
+static enum aux_lv_app_back_result aux_lv_app_back(
+	const struct aux_lv_app_host*host,aux_lv_window*window,const shell_prefs*prefs
+){
 	const gui_window_caps*caps=&aux_lv_window_client(window)->caps;
 	char path[GUI_WINDOW_PATH_MAX];
 	switch(host->back?host->back(host->opaque):AUX_LV_APP_BACK_UNHANDLED){
-	case AUX_LV_APP_BACK_HANDLED:return false;
-	case AUX_LV_APP_BACK_QUIT:return true;
+	case AUX_LV_APP_BACK_HANDLED:return AUX_LV_APP_BACK_HANDLED;
+	case AUX_LV_APP_BACK_QUIT:return AUX_LV_APP_BACK_QUIT;
 	default:break;
 	}
-	if(!shell_prefs_mode_is_mobile(prefs->mode,caps->width,caps->height))return false;
+	if(!shell_prefs_mode_is_mobile(prefs->mode,caps->width,caps->height))
+		return AUX_LV_APP_BACK_UNHANDLED;
 	if(gui_wm_client_path(host->output,path,sizeof(path))==0)
 		(void)gui_wm_client_minimize(path,aux_lv_window_id(window),0);
-	return false;
+	/* The host's default background action is itself a consumed Back. */
+	return AUX_LV_APP_BACK_HANDLED;
 }
 
 /* The manager shows the window with its frame, or over the whole output; without one, the window shows itself. */
@@ -266,6 +279,9 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 		.application=application,
 		.decorated=!host->fullscreen,
 		.fullscreen=host->fullscreen,
+		.capabilities=host->capabilities?host->capabilities:
+			(host->fullscreen?0U:WINDOW_WINDOW_CAPABILITY_RESIZE|
+			 WINDOW_WINDOW_CAPABILITY_SPLIT|WINDOW_WINDOW_CAPABILITY_FLOAT),
 		.disable_cursor=true,
 			.monitor_ui=true,
 		.start_hidden=true,
@@ -341,8 +357,22 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 			(void)gui_bus_dispatch();
 			/* Closing the window from its frame ends the app as quitting does. */
 			if(!aux_lv_window_alive(window)){result=0;break;}
-			if(observer.error){errno=observer.error;result=-1;break;}
-			if(observer.quit||(host->once&&observer.presented)){result=0;break;}
+				if(observer.back_commit){
+					enum aux_lv_app_back_result back_result;
+					bool consumed;
+					observer.back_commit=false;
+					back_result=aux_lv_app_back(host,window,&prefs);
+					consumed=back_result!=AUX_LV_APP_BACK_UNHANDLED;
+					if(gui_window_client_complete_back(
+						client,client->info.navigation_epoch,observer.back_gesture,
+						observer.back_revision,consumed
+					)<0&&errno!=ESTALE&&errno!=EAGAIN){
+						result=-1;break;
+					}
+					if(back_result==AUX_LV_APP_BACK_QUIT){result=0;break;}
+				}
+				if(observer.error){errno=observer.error;result=-1;break;}
+				if(observer.quit||(host->once&&observer.presented)){result=0;break;}
 			if(!client->mapping)continue;
 			if(client->mapped_info.generation!=rendered_generation)
 				observer.redraw=true;
@@ -355,10 +385,10 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 			if(aux_lv_app_redrawing){
 				aux_lv_app_redrawing=0;observer.redraw=true;
 			}
-			if(observer.quit){result=0;break;}
+				if(observer.quit){result=0;break;}
 			if(observer.back){
 				observer.back=false;
-				if(aux_lv_app_back(host,window,&prefs)){result=0;break;}
+				if(aux_lv_app_back(host,window,&prefs)==AUX_LV_APP_BACK_QUIT){result=0;break;}
 			}
 			if(observer.redraw){
 				observer.redraw=false;

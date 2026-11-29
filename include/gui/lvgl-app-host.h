@@ -57,6 +57,8 @@ struct aux_lv_app_host{
 	bool once;
 	/* The whole output with no frame, as a test pattern takes it; width and height give its size. */
 	bool fullscreen;
+	/* Kernel-validated placement declaration; zero uses the normal app default. */
+	uint32_t capabilities;
 	/* Makes the widgets on screen; LVGL draws them and runs their input and timers. */
 	aux_lv_app_build_fn build;
 	aux_lv_app_event_fn event;

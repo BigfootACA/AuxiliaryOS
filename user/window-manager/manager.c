@@ -2923,7 +2923,7 @@ static int wm_sync_all(wm_state*state){
 	uint32_t apps_launcher_id,count,shell_window_id;
 	uint64_t shell_window_birth;
 	int32_t shell_owner_pid;
-	bool shell_window_shown,target_present;
+	bool shell_window_shown,target_present,locked;
 	uint32_t previous_ime_window_id;
 	previous_ime_window_id=state->ime_window_id;
 	target_present=false;
@@ -2948,6 +2948,7 @@ static int wm_sync_all(wm_state*state){
 		state->ime_window_role=WINDOW_ROLE_NONE;
 		state->ime_owner_pid=0;
 		state->ime_window_shown=false;
+		locked=false;
 		for(uint32_t index=0;index<count;index++){
 			if(state->ime_target&&windows[index].id==state->ime_target&&
 				windows[index].birth==state->ime_target_birth&&
@@ -2962,6 +2963,9 @@ static int wm_sync_all(wm_state*state){
 				apps_launcher_id=windows[index].id;
 			if(windows[index].role==WINDOW_ROLE_IME)
 				wm_note_ime_window(state,&windows[index]);
+			if((windows[index].flags&WINDOW_STATE_VISIBLE)&&(
+				!strcmp(windows[index].title,"Lock Screen")||
+				!strcmp(windows[index].title,"Boot Menu")))locked=true;
 		}
 		if(state->ime_visible&&!state->ime_window_id){
 			state->ime_visible=false;
@@ -2980,6 +2984,7 @@ static int wm_sync_all(wm_state*state){
 			state->ime_target_active=false;
 			state->ime_focus_active=false;
 		}
+		state->locked=locked;
 		state->apps_launcher_id=apps_launcher_id;
 		if(!apps_launcher_id)state->launcher_restack_pending=false;
 		else if(state->cursor_id)state->cursor_restack_pending=true;

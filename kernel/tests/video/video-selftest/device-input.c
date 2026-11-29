@@ -460,6 +460,33 @@ void test_window_device_input(void){
 	);
 	target->event_tail=target->event_count=0;
 	{
+		struct window_event commit={
+			.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_COMMIT_DONE,
+		};
+		struct window_event manager={
+			.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_MANAGER_CHANGED,
+		};
+		struct window_event border={
+			.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_TOUCH_MOTION,
+			.input={.region=WINDOW_INPUT_REGION_BORDER_LEFT},
+		};
+		struct window_event reset={
+			.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_GESTURE,
+			.gesture={.kind=WINDOW_SEAT_GESTURE_RESET},
+		};
+		window_client_queue_event_data(target,&commit);
+		window_client_queue_event_data(target,&manager);
+		window_client_queue_event_data(target,&border);
+		window_client_queue_event_data(target,&reset);
+		check(target->event_count==4&&
+			target->events[target->event_tail].type==WINDOW_EVENT_COMMIT_DONE&&
+			target->events[(target->event_tail+1U)%WINDOW_EVENT_QUEUE_SIZE].type==WINDOW_EVENT_MANAGER_CHANGED&&
+			target->events[(target->event_tail+2U)%WINDOW_EVENT_QUEUE_SIZE].type==WINDOW_EVENT_TOUCH_MOTION&&
+			target->events[(target->event_tail+3U)%WINDOW_EVENT_QUEUE_SIZE].gesture.kind==WINDOW_SEAT_GESTURE_RESET,
+			"a gesture reset is appended after queued commit, manager and border events");
+		target->event_tail=target->event_count=0;
+	}
+	{
 		struct window_event reset={
 			.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_GESTURE,
 			.gesture={.kind=WINDOW_SEAT_GESTURE_RESET},

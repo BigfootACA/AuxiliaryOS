@@ -123,6 +123,7 @@ static uint32_t wm_test_focused_id;
 static uint32_t wm_test_capabilities[4];
 static bool wm_test_window_fixture;
 static bool wm_test_back_handler;
+static bool wm_test_resolve_estale_end;
 static window_gesture_exclusion wm_test_exclusions[2];
 static size_t wm_test_exclusion_count;
 static wm_gesture_rect wm_test_regions[4];
@@ -3464,10 +3465,33 @@ static void test_claimed_back_progress_survives_resolve(void){
 	event.gesture.timestamp_ms=4;
 	check(wm_handle_gesture_notice(&state,&event)==0&&mock.resolve_calls==3&&
 		mock.back_count==1&&mock.backs[0].action==WINDOW_GESTURE_ACTION_BACK_COMMIT,
-		"an already claimed gesture stream still commits Back once");
+		"a final UP with a stale kernel claim still commits Back once");
+	event.gesture.action=WINDOW_GESTURE_ACTION_COMPLETE;
+	event.gesture.consumed=true;
+	check(wm_handle_gesture_notice(&state,&event)==0,
+		"a completed Back token returns to the idle gesture state");
+	event.gesture.action=WINDOW_GESTURE_ACTION_NONE;
+	event.gesture.kind=0;
+	event.gesture.contact_type=WINDOW_GESTURE_CONTACT_DOWN;
+	event.gesture.global_x=3;
+	event.gesture.timestamp_ms=10;
+	check(wm_handle_gesture_notice(&state,&event)==0,
+		"a second edge contact can start after a completed Back");
+	event.gesture.kind=1;
+	event.gesture.contact_type=WINDOW_GESTURE_CONTACT_MOTION;
+	event.gesture.global_x=60;
+	event.gesture.timestamp_ms=11;
+	check(wm_handle_gesture_notice(&state,&event)==0,
+		"a below-threshold Back motion remains cancellable");
+	event.gesture.kind=2;
+	event.gesture.contact_type=WINDOW_GESTURE_CONTACT_UP;
+	event.gesture.timestamp_ms=12;
+	check(wm_handle_gesture_notice(&state,&event)==0&&mock.back_count==2&&
+		mock.backs[1].action==WINDOW_GESTURE_ACTION_BACK_CANCEL,
+		"an uncommitted Back sends exactly one BACK_CANCEL to the app");
 	wm_test_back_handler=false;
 	wm_test_window_fixture=false;
-	}
+}
 
 int main(int argc,char**argv){
 	if(argc==2&&!strcmp(argv[1],"--scene-ipc"))return wm_test_scene_ipc(0);

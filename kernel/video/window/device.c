@@ -234,6 +234,46 @@ static bool window_event_is_input(uint32_t type){
 	}
 }
 
+static bool window_event_reset_protected(const struct window_event*event){
+	if(!event)return false;
+	switch(event->type){
+	case WINDOW_EVENT_MANAGER_ADDED:
+	case WINDOW_EVENT_MANAGER_REMOVED:
+	case WINDOW_EVENT_MANAGER_CHANGED:
+	case WINDOW_EVENT_MANAGER_CLAIM_RELEASED:
+	case WINDOW_EVENT_COMMIT_DONE:
+	case WINDOW_EVENT_FIRMWARE_RETIRED:
+		return true;
+	default:
+		return (event->input.region&(
+			WINDOW_INPUT_REGION_BORDER_LEFT|WINDOW_INPUT_REGION_BORDER_RIGHT|
+			WINDOW_INPUT_REGION_BORDER_TOP|WINDOW_INPUT_REGION_BORDER_BOTTOM))!=0;
+	}
+}
+
+static void window_client_drop_reset_victim(window_client*client){
+	unsigned offset;
+	bool found=false;
+	if(!client||client->event_count<WINDOW_EVENT_QUEUE_SIZE)return;
+	for(offset=0;offset<client->event_count;offset++){
+		unsigned index=(client->event_tail+offset)%WINDOW_EVENT_QUEUE_SIZE;
+		if(!window_event_reset_protected(&client->events[index])){
+			found=true;
+			break;
+		}
+	}
+	/* RESET is itself the terminal guarantee; if every slot is protected,
+	 * evict the oldest one rather than dropping RESET. */
+	if(!found)offset=0;
+	for(;offset+1U<client->event_count;offset++){
+		unsigned from=(client->event_tail+offset+1U)%WINDOW_EVENT_QUEUE_SIZE;
+		unsigned to=(client->event_tail+offset)%WINDOW_EVENT_QUEUE_SIZE;
+		client->events[to]=client->events[from];
+	}
+	client->event_count--;
+	client->event_overflow=true;
+}
+
 /*
  * Events reach the client's bus from a work, as sending may sleep and they
  * are queued from input paths that hold spinlocks. Whatever piled up goes
@@ -636,7 +676,8 @@ bool window_client_queue_event_data_checked(
 	}
 	event.serial=++client->next_serial;
 	/* RESET is the terminal fence for a passed candidate.  It must survive a
-	 * full manager queue, otherwise the manager could consume replayed input. */
+	 * full manager queue, otherwise the manager could consume replayed input.
+	 * Keep already queued manager/border/commit events ahead of that fence. */
 	if(source->type==WINDOW_EVENT_GESTURE&&
 		source->gesture.kind==WINDOW_SEAT_GESTURE_RESET){
 		client->event_tail=client->event_count=0;
