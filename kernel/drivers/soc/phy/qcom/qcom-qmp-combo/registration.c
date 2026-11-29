@@ -21,10 +21,7 @@ static int qmp_combo_typec_mux_set(
 	mode = dp.active ?
 		       (dp.usb3 ? QMPPHY_MODE_USB3DP : QMPPHY_MODE_DP_ONLY) :
 		       QMPPHY_MODE_USB3_ONLY;
-	if((r=mutex_lock(&qmp->lock))!=0)return r;
-	r=qmp_combo_reconfigure_locked(qmp,qmp->reverse,mode);
-	mutex_unlock(&qmp->lock);
-	return r;
+	return qmp_combo_typec_set_mode(qmp,mode);
 }
 
 const phy_ops qmp_combo_usb_phy_ops={
@@ -33,6 +30,7 @@ const phy_ops qmp_combo_usb_phy_ops={
 	.power_on=qmp_combo_usb_power_on,
 	.power_off=qmp_combo_usb_power_off,
 	.set_mode=qmp_combo_usb_set_mode,
+	.apply_usb_config=qmp_combo_apply_usb_config,
 };
 
 const phy_ops qmp_combo_dp_phy_ops={
@@ -382,10 +380,11 @@ static void qmp_combo_unregister_typec(struct qmp_combo*qmp){
 	if(qmp->typec_sw)typec_switch_unregister(qmp->typec_sw),qmp->typec_sw=NULL;
 }
 
-static int qmp_combo_register_typec(struct qmp_combo*qmp){
+static int qmp_combo_register_typec(struct qmp_combo*qmp,bool mux){
 	typec_switch_desc sw_desc={
 		.name="qmp-combo-orientation",
 		.set=qmp_combo_typec_switch_set,
+		.set_port=qmp_combo_typec_switch_set_port,
 		.driver_data=qmp,
 	};
 	typec_mux_desc mux_desc={
@@ -395,6 +394,7 @@ static int qmp_combo_register_typec(struct qmp_combo*qmp){
 	};
 	qmp->typec_sw=typec_switch_register(qmp->dev,&sw_desc);
 	if(!qmp->typec_sw)return errno?:EIO;
+	if(!mux)return 0;
 	qmp->typec_mux=typec_mux_register(qmp->dev,&mux_desc);
 	if(!qmp->typec_mux){
 		int r=errno?:EIO;
@@ -406,12 +406,13 @@ static int qmp_combo_register_typec(struct qmp_combo*qmp){
 
 int qmp_combo_probe(device*dev){
 	struct qmp_combo*qmp;
-	bool dynamic;
+	bool dynamic,legacy_switch;
 	int r;
 	if(unlikely(!dev||!(qmp=dev->data)||!dev->res))return EINVAL;
 	memzero(qmp,sizeof(*qmp)),qmp->dev=dev;
 	if((r=qmp_combo_select_match(dev,qmp))!=0)return r;
 	mutex_init(&qmp->lock,"qmp-combo");
+	qmp->config_wait=(wait_queue)wait_queue_initiator("qmp-combo-config");
 	if(qmp_combo_find_named_child(qmp,"usb3-phy",&qmp->usb_node)==0)
 		r=qmp_combo_parse_legacy(qmp);
 	else r=qmp_combo_parse_modern(qmp);
@@ -421,10 +422,14 @@ int qmp_combo_probe(device*dev){
 	qmp->qmpphy_mode=QMPPHY_MODE_USB3DP,qmp->reverse=false;
 	qmp->dp_lane_limit = 2;
 	if(!dynamic&&(r=qmp_combo_static_orientation(qmp))!=0)return r;
+	qmp->requested_mode=qmp->qmpphy_mode;
 	if((r=qmp_combo_get_resources(qmp))!=0)goto fail_resources;
+	legacy_switch=(qmp->legacy||qmp->downstream)&&
+		qmp->qmpphy_mode==QMPPHY_MODE_USB3DP;
 	if((r=qmp_combo_register_clocks(qmp))!=0)goto fail_resources;
 	if((r=qmp_combo_register_phys(qmp))!=0)goto fail_clocks;
-	if(dynamic&&(r=qmp_combo_register_typec(qmp))!=0)goto fail_phys;
+	if((dynamic||legacy_switch)&&(r=qmp_combo_register_typec(qmp,dynamic))!=0)goto fail_phys;
+	qmp->usb_lane.usb_orientation_events=qmp->typec_sw!=NULL;
 	dev_info(dev,"Qualcomm QMP USB3/DP combo PHY registered%s",qmp->legacy||qmp->downstream?" (legacy DT)":"");
 	return 0;
 fail_phys:

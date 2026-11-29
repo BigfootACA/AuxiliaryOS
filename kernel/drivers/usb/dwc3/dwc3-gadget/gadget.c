@@ -434,6 +434,16 @@ int dwc3_rearm_superspeed_locked(dwc3_gadget *g)
 	return dwc3_sync_speed_locked(g, USB_SPEED_UNKNOWN);
 }
 
+void dwc3_gadget_retry_superspeed(dwc3_gadget *g)
+{
+	uintn_t flags = spinlock_lock_irqsave(&g->lock);
+
+	g->ss_fallback = false;
+	g->ss_fallback_enumerated = false;
+	g->ss_training_ms = 0;
+	spinlock_unlock_irqrestore(&g->lock, flags);
+}
+
 void dwc3_program_dcfg_locked(dwc3_gadget*g){
 	uint32_t dcfg=dwc3_readl(g,DWC3_DCFG);
 	unsigned mdwidth=DWC3_GHWPARAMS0_MDWIDTH(g->hwparams0);

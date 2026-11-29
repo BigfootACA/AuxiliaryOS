@@ -111,6 +111,7 @@ struct typec_mux_state{
 };
 
 typedef int(*typec_switch_set_fn)(typec_switch_dev*sw,typec_orientation orientation);
+typedef int(*typec_switch_set_port_fn)(typec_switch_dev*sw,bool connected,typec_orientation orientation);
 typedef int(*typec_mux_set_fn)(typec_mux_dev*mux,const typec_mux_state*state);
 typedef int(*typec_retimer_set_fn)(typec_retimer_dev*retimer,const typec_retimer_state*state);
 
@@ -118,6 +119,7 @@ struct typec_switch_desc{
 	const char*name;
 	const of_node*of_node;
 	typec_switch_set_fn set;
+	typec_switch_set_port_fn set_port;
 	void*driver_data;
 };
 
@@ -139,8 +141,10 @@ extern typec_switch_dev*typec_switch_register(struct device*provider,const typec
 extern void typec_switch_unregister(typec_switch_dev*sw);
 extern typec_switch*typec_switch_get(struct device*consumer);
 extern typec_switch*typec_switch_get_node(const of_node*consumer);
+extern typec_switch*typec_switch_get_provider(const of_node*provider);
 extern void typec_switch_put(typec_switch*sw);
 extern int typec_switch_set(typec_switch*sw,typec_orientation orientation);
+extern int typec_switch_set_port(typec_switch*sw,bool connected,typec_orientation orientation);
 extern void typec_switch_set_drvdata(typec_switch_dev*sw,void*data);
 extern void*typec_switch_get_drvdata(typec_switch_dev*sw);
 

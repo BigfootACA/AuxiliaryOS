@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 #include"../../drivers/soc/phy/qcom/qcom-qmp-combo/qcom-qmp-combo.h"
 #include"../../drivers/soc/phy/qcom/qcom-qmp-combo/hardware-data.h"
+#include"../../drivers/soc/qcom/pmic-glink-altmode/pmic-glink-altmode.h"
 #include<kernel/tests/selftest.h>
 
 #define QMP_COMBO_TEST_WINDOW 0x400U
@@ -34,6 +35,145 @@ static const qmp_combo_match*qcom_qmp_combo_match(fdt tree,int node,of_match**ma
 	const driver*driver=driver_find_by_node(tree,node,match);
 	if(!driver||strcmp(driver->id,"qcom-qmp-combo-phy")!=0||!*match)return NULL;
 	return (*match)->data;
+}
+
+static int qmp_orientation_tree(fdt tree,size_t size,bool legacy){
+	const char*const paths[]={
+		"/glink","/glink/ucsi","/glink/altmode",
+		legacy?"/glink/ucsi/connector":"/glink/connector@1",
+		legacy?"/glink/ucsi/connector/port":"/glink/connector@1/port",
+		legacy?"/glink/ucsi/connector/port/endpoint":"/glink/connector@1/port/endpoint",
+		"/phy","/phy/usb3-phy",
+		legacy?"/usb":"/phy/port",
+		legacy?"/usb/port":"/phy/port/endpoint",
+		legacy?"/usb/port/endpoint":NULL,
+		legacy?"/usb/dwc3":NULL,
+		legacy?"/usb2-phy":NULL,
+	};
+	int node;
+	if(fdt_create_empty_tree(tree,size))return EINVAL;
+	for(unsigned i=0;i<ARRAY_SIZE(paths)&&paths[i];i++){
+		const char*name=strrchr(paths[i],'/');
+		int parent=name==paths[i]?0:fdt_path_offset_namelen(tree,paths[i],(int)(name-paths[i]));
+		if(parent<0||fdt_add_subnode(tree,parent,name+1)<0)return EINVAL;
+	}
+#define SET(_path,_fn,_name,_val) do{ \
+	node=fdt_path_offset(tree,_path); \
+	if(node<0||fdt_setprop_##_fn(tree,node,_name,_val))return EINVAL; \
+}while(0)
+	SET(paths[1],string,"compatible","qcom,ucsi-glink");
+	SET(paths[2],string,"compatible","qcom,altmode-glink");
+	SET(paths[5],u32,"phandle",1);
+	SET(paths[5],u32,"remote-endpoint",2);
+	SET(paths[legacy?10:9],u32,"phandle",2);
+	SET(paths[legacy?10:9],u32,"remote-endpoint",1);
+	if(legacy){
+		const fdt32_t phys[]={cpu_to_fdt32(4),cpu_to_fdt32(3)};
+		SET(paths[7],u32,"phandle",3);
+		SET(paths[12],u32,"phandle",4);
+		SET(paths[8],string,"compatible","qcom,dwc-usb3-msm");
+		SET(paths[11],string,"compatible","snps,dwc3");
+		node=fdt_path_offset(tree,paths[11]);
+		if(node<0||fdt_setprop(tree,node,"usb-phy",phys,sizeof(phys)))return EINVAL;
+	}else{
+		SET(paths[3],string,"compatible","usb-c-connector");
+		SET(paths[3],u32,"reg",1);
+		node=fdt_path_offset(tree,paths[6]);
+		if(node<0||fdt_setprop(tree,node,"orientation-switch",NULL,0))return EINVAL;
+	}
+#undef SET
+	return 0;
+}
+
+static void qmp_test_orientation(bool legacy,unsigned*passed,unsigned*failed){
+	static uint8_t storage[4096];
+	static qmp_combo_test_mem mem;
+	static struct qmp_combo qmp;
+	static const unsigned int regs[QPHY_LAYOUT_SIZE]={
+		[QPHY_PCS_POWER_DOWN_CONTROL]=4,
+	};
+	static const struct qmp_phy_cfg cfg={.regs=regs};
+	fdt tree=storage;
+	of_node ports[PMIC_GLINK_MAX_PORTS]={0};
+	device pmic={0},provider={0};
+	pmic_glink_altmode_port port={.active=true};
+	clk_fixed_rate pipe={0};
+	clk clock={0};
+	const typec_mux_state usb={.mode=TYPEC_STATE_USB};
+	const typec_switch_desc desc={
+		.set=qmp_combo_typec_switch_set,.driver_data=&qmp,
+	};
+	typec_switch_dev*sw;
+	unsigned index=legacy?0U:1U;
+	uint32_t value;
+	unsigned generation;
+	bool retrain;
+	int r;
+#define check(c,w) do{ \
+	if(c){(*passed)++;log_debug("pass: %s",w);} \
+	else{(*failed)++;log_error("FAIL: %s",w);} \
+}while(0)
+	r=qmp_orientation_tree(tree,sizeof(storage),legacy);
+	check(!r,"create Type-C connector and PHY fixture");
+	if(r)return;
+	pmic.of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/glink")};
+	provider.of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/phy")};
+	memzero(&qmp,sizeof(qmp));
+	memzero(&mem,sizeof(mem));
+	qmp.dev=&provider;
+	qmp.cfg=&cfg;
+	qmp.qmpphy_mode=QMPPHY_MODE_USB3DP;
+	qmp.usb_lane.private=&qmp;
+	clock.hw=clk_fixed_rate_init(&pipe,"qmp-test-pipe",125000000);
+	qmp.pipe_clk=&clock;
+	mutex_init(&qmp.lock,"qmp-orientation-test");
+	qmp.config_wait=(wait_queue)wait_queue_initiator("qmp-orientation-test");
+	qmp_combo_test_regions(&qmp,&mem);
+	sw=typec_switch_register(&provider,&desc);
+	check(sw,"register the fixture QMP orientation switch");
+	if(!sw)return;
+	r=pmic_glink_parse_ports(&pmic,ports);
+	check(!r&&ports[index].fdt,legacy?"discover nested vendor UCSI connector zero":
+		"retain indexed mainline PMIC GLINK connector");
+	if(ports[index].fdt)port.typec_switch=pmic_glink_get_switch(&pmic,&ports[index]);
+	check(port.typec_switch,legacy?"resolve vendor USB3 PHY through DWC3":
+		"resolve mainline orientation switch through graph");
+	if(!legacy&&ports[index].fdt){
+		port.dp_events=display_dp_event_source_register(&ports[index]);
+		check(port.dp_events,"register mainline connector display event source");
+		if(!port.dp_events)goto out;
+	}
+	r=qmp_combo_usb_init(&qmp.usb_lane);
+	check(!r,"start common QMP registers before connector orientation");
+	if(r)goto out;
+	check(!pmic_altmode_configure_port(NULL,&port,&usb,TYPEC_ORIENTATION_NORMAL,0)&&
+	      !qmp_combo_apply_usb_config(&qmp.usb_lane,&generation,&retrain)&&retrain&&
+	      !qmp_read(&qmp.com,QPHY_V3_DP_COM_TYPEC_CTRL,&value)&&value==SW_PORTSELECT_MUX,
+		"normal PMIC GLINK orientation selects USB3 lane A");
+	check(!pmic_altmode_configure_port(NULL,&port,&usb,TYPEC_ORIENTATION_REVERSE,0)&&
+	      !qmp_combo_apply_usb_config(&qmp.usb_lane,&generation,&retrain)&&retrain&&
+	      !qmp_read(&qmp.com,QPHY_V3_DP_COM_TYPEC_CTRL,&value)&&
+	      value==(SW_PORTSELECT_MUX|SW_PORTSELECT_VAL),
+		"reverse PMIC GLINK orientation selects USB3 lane B");
+	check(qmp.usb_lane.usb_orientation_generation==2,
+		"publish first known and changed orientation for DWC3 reconnect");
+	check(!pmic_altmode_configure_port(NULL,&port,&usb,TYPEC_ORIENTATION_REVERSE,0)&&
+	      !pmic_altmode_configure_port(NULL,&port,&usb,TYPEC_ORIENTATION_NONE,0)&&
+	      !qmp_read(&qmp.com,QPHY_V3_DP_COM_TYPEC_CTRL,&value)&&
+	      value==(SW_PORTSELECT_MUX|SW_PORTSELECT_VAL)&&
+	      qmp.usb_lane.usb_orientation_generation==2,
+		"duplicate and unknown orientation do not publish a reconnect");
+	check(!pmic_altmode_configure_port(NULL,&port,&usb,TYPEC_ORIENTATION_NORMAL,0)&&
+	      !qmp_combo_apply_usb_config(&qmp.usb_lane,&generation,&retrain)&&retrain&&
+	      !qmp_read(&qmp.com,QPHY_V3_DP_COM_TYPEC_CTRL,&value)&&value==SW_PORTSELECT_MUX&&
+	      qmp.usb_lane.usb_orientation_generation==3,
+		"reattach in normal orientation restores lane A and notifies DWC3");
+	qmp_combo_usb_exit(&qmp.usb_lane);
+out:
+	if(port.dp_events)display_dp_event_source_unregister(port.dp_events);
+	typec_switch_put(port.typec_switch);
+	typec_switch_unregister(sw);
+#undef check
 }
 
 static int qcom_qmp_combo_run(
@@ -227,6 +367,8 @@ static int qcom_qmp_combo_run(
 			"reject DP power-on without v10 DP callbacks");
 	}
 done:
+	qmp_test_orientation(true,passed,failed);
+	qmp_test_orientation(false,passed,failed);
 	log_info("=== Qualcomm QMP combo PHY self test: %u passed, %u failed ===",*passed,*failed);
 	#undef check
 	return *failed?EIO:0;

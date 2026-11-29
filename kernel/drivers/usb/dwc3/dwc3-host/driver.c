@@ -112,6 +112,10 @@ static int dwc3_connector_worker(void*arg){
 			int r=dwc3_apply_role(host,role);
 			if(r&&r!=ENODEV&&r!=EINTR&&!__atomic_load_n(&host->role_stopping,__ATOMIC_ACQUIRE))
 				dev_warn(host->dev,"failed to follow Type-C role %s: %s",usb_role_string(role),strerror(r));
+		}else if(dwc3_has_orientation_phy(host)){
+			int r=dwc3_refresh_orientation(host);
+			if(r&&r!=ENODEV&&r!=EINTR&&!__atomic_load_n(&host->role_stopping,__ATOMIC_ACQUIRE))
+				dev_warn(host->dev,"failed to reconnect after Type-C orientation change: %s",strerror(r));
 		}
 		if(!__atomic_load_n(&host->role_stopping,__ATOMIC_ACQUIRE))
 			(void)wait_queue_wait_timeout(&host->role_wait,100);
@@ -119,9 +123,9 @@ static int dwc3_connector_worker(void*arg){
 	return 0;
 }
 
-static int dwc3_start_connector_monitor(dwc3_host*host){
+int dwc3_start_connector_monitor(dwc3_host*host){
 	int r;
-	if(!host||(!host->connector_switch&&!host->legacy_extcon))return 0;
+	if(!host||(!host->connector_switch&&!host->legacy_extcon&&!dwc3_has_orientation_phy(host)))return 0;
 	__atomic_store_n(&host->role_stopping,false,__ATOMIC_RELEASE);
 	host->role_task=task_create_kernel_ex("dwc3-typec-role",dwc3_connector_worker,host,TASK_PRIORITY_DEFAULT,false);
 	if(!host->role_task)return errno?:ENOMEM;
@@ -133,7 +137,7 @@ static int dwc3_start_connector_monitor(dwc3_host*host){
 	return 0;
 }
 
-static int dwc3_stop_connector_monitor(dwc3_host*host){
+int dwc3_stop_connector_monitor(dwc3_host*host){
 	task*worker;
 	int r;
 	if(!host||(worker=host->role_task)==NULL)return 0;

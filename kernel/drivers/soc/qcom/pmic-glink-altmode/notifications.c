@@ -4,6 +4,24 @@
 #define TAG "qcom-pmic-glink-altmode"
 #include"pmic-glink-altmode.h"
 
+static void pmic_altmode_trace_rx(qcom_pmic_glink_altmode*altmode,const void*data,size_t length){
+	static const char hex[]="0123456789abcdef";
+	const uint8_t*bytes=data;
+	char raw[2U*sizeof(usbc_notify)+1U];
+	size_t count=MIN(length,sizeof(usbc_notify));
+	uintn_t flags=spinlock_lock_irqsave(&altmode->state_lock);
+	bool trace=altmode->traced_notifications<8U;
+	if(trace)altmode->traced_notifications++;
+	spinlock_unlock_irqrestore(&altmode->state_lock,flags);
+	if(!trace)return;
+	for(size_t i=0;i<count;i++){
+		raw[2U*i]=hex[bytes[i]>>4];
+		raw[2U*i+1U]=hex[bytes[i]&0xfU];
+	}
+	raw[2U*count]=0;
+	dev_info(altmode->dev,"PMIC GLINK altmode RX length=%zu bytes=%s%s",length,raw,count<length?"...":"");
+}
+
 static void pmic_altmode_receive(const void*data,size_t length,void*private){
 	qcom_pmic_glink_altmode*altmode=private;
 	const qcom_pmic_glink_header*header=data;
@@ -13,6 +31,7 @@ static void pmic_altmode_receive(const void*data,size_t length,void*private){
 	value=qcom_pmic_glink_le32_to_cpu(header->opcode);
 	opcode=(uint16_t)(value&0xffU);
 	svid=(uint16_t)(value>>16);
+	if(opcode!=USBC_CMD_WRITE_REQ)pmic_altmode_trace_rx(altmode,data,length);
 	switch(opcode){
 		case USBC_CMD_WRITE_REQ:
 			complete(&altmode->request_ack);
@@ -44,6 +63,7 @@ static void pmic_altmode_state(bool online,void*private){
 	}
 	altmode->online=online;
 	altmode->notifications_requested=false;
+	altmode->traced_notifications=0;
 	altmode->generation++;
 	event.generation=altmode->generation;
 	spinlock_unlock_irqrestore(&altmode->state_lock,flags);
@@ -71,39 +91,38 @@ static void pmic_altmode_put_ports(qcom_pmic_glink_altmode*altmode){
 	}
 }
 
-static int pmic_altmode_parse_ports(qcom_pmic_glink_altmode*altmode){
-	fdt tree=of_node_get_fdt(&altmode->dev->of);
-	int child,r;
-	if(!tree)return ENODEV;
-	fdt_for_each_subnode(child,tree,altmode->dev->of.node){
-		pmic_glink_altmode_port*port;
-		of_node node={
-			.fdt=altmode->dev->of.fdt,
-			.node=child,
-		};
-		uint32_t index;
-		if(!fdt_is_enabled(tree,child)||!of_is_compatible(&node,"usb-c-connector"))continue;
-		if((r=of_read_u32(&node,"reg",&index))!=0)return EINVAL;
-		if(index>=ARRAY_SIZE(altmode->ports)){
-			dev_warn(altmode->dev,"ignoring invalid PMIC GLINK port %u",index);
-			continue;
-		}
-		port=&altmode->ports[index];
-		if(port->active)return EEXIST;
-		port->node=node;
-		port->index=index;
-		errno=0;
-		port->typec_switch=typec_switch_get_node(&port->node);
+int pmic_altmode_get_route(device*dev,pmic_glink_altmode_port*port){
+	if(!port->typec_switch){
+		port->typec_switch=pmic_glink_get_switch(dev,&port->node);
 		if(!port->typec_switch&&errno)return errno;
-		errno=0;
+	}
+	if(!port->typec_mux){
 		port->typec_mux=typec_mux_get_node(&port->node);
 		if(!port->typec_mux&&errno)return errno;
-		errno=0;
+	}
+	if(!port->typec_retimer){
 		port->typec_retimer=typec_retimer_get_node(&port->node);
 		if(!port->typec_retimer&&errno)return errno;
-		port->dp_events = display_dp_event_source_register(&port->node);
-		if (!port->dp_events)
-			return errno ?: ENOMEM;
+	}
+	if(!port->dp_events&&(port->typec_mux||port->typec_retimer||
+	   of_is_compatible(&port->node,"usb-c-connector"))){
+		port->dp_events=display_dp_event_source_register(&port->node);
+		if(!port->dp_events)return errno?:ENOMEM;
+	}
+	return 0;
+}
+
+static int pmic_altmode_parse_ports(qcom_pmic_glink_altmode*altmode){
+	of_node nodes[PMIC_GLINK_MAX_PORTS]={0};
+	int r=pmic_glink_parse_ports(altmode->dev,nodes);
+	if(r)return r;
+	for(unsigned index=0;index<ARRAY_SIZE(nodes);index++){
+		pmic_glink_altmode_port*port=&altmode->ports[index];
+		if(!nodes[index].fdt)continue;
+		port->node=nodes[index];
+		port->index=index;
+		r=pmic_altmode_get_route(altmode->dev,port);
+		if(r&&r!=EPROBE_DEFER)return r;
 		port->active=true;
 	}
 	return 0;

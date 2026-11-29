@@ -26,14 +26,16 @@
 #include<kernel/usb/typec.h>
 #include<kernel/soc/qcom/pmic-glink.h>
 
-#define PMIC_GLINK_MAX_PORTS       3U
 #define PMIC_GLINK_UCSI_TIMEOUT_MS 5000U
 #define PMIC_GLINK_UCSI_POLL_MS    2U
+#define PMIC_GLINK_UCSI_ROUTE_RETRY_MS 250U
+#define PMIC_GLINK_UCSI_INITIAL_RETRIES 3U
+#define PMIC_GLINK_UCSI_LEGACY_POLL_MS 1000U
+#define UCSI_CONNECTOR_STATUS_SIZE 19U
 
 #define UC_UCSI_READ_BUF_REQ    0x11U
 #define UC_UCSI_WRITE_BUF_REQ   0x12U
 #define UC_UCSI_USBC_NOTIFY_IND 0x13U
-#define UC_NOTIFY_RECEIVER_UCSI 0U
 
 #define UCSI_VERSION_OFFSET     0U
 #define UCSI_CCI_OFFSET         4U
@@ -83,9 +85,18 @@ typedef struct pmic_glink_ucsi_port{
 	typec_switch*orientation_switch;
 	usb_role_switch*role_switch;
 	typec_orientation orientation;
+	typec_orientation logged_orientation;
+	const char*logged_source;
 	usb_role role;
+	uint8_t status[UCSI_CONNECTOR_STATUS_SIZE];
 	unsigned index;
+	size_t status_length;
+	bool routed;
+	bool routed_connected;
 	bool active;
+	bool prime_orientation;
+	bool retry_route;
+	bool use_role_switch;
 }pmic_glink_ucsi_port;
 
 typedef struct ucsi_read_request{
@@ -127,8 +138,12 @@ struct qcom_pmic_glink_ucsi{
 	task*worker;
 	uint64_t generation;
 	uint64_t initialized_generation;
+	uint64_t scan_at;
+	unsigned initial_retries;
+	unsigned notify_connector;
 	bool online;
 	bool notify_pending;
+	bool legacy_poll;
 	bool stopping;
 };
 
@@ -138,5 +153,9 @@ extern void pmic_ucsi_state_change(bool online,void*private);
 extern void pmic_ucsi_disconnect_all(qcom_pmic_glink_ucsi*ucsi);
 extern void pmic_ucsi_put_ports(qcom_pmic_glink_ucsi*ucsi);
 extern bool pmic_ucsi_node_seen(const of_node*nodes,unsigned count,const of_node*node);
+extern int pmic_ucsi_parse_ports(qcom_pmic_glink_ucsi*ucsi);
+extern int pmic_ucsi_update_status(qcom_pmic_glink_ucsi*ucsi,unsigned index,const uint8_t*status);
+extern int pmic_ucsi_get_orientation_gpio(qcom_pmic_glink_ucsi*ucsi,pmic_glink_ucsi_port*port);
+extern int pmic_ucsi_get_role_switch(pmic_glink_ucsi_port*port);
 
 #endif

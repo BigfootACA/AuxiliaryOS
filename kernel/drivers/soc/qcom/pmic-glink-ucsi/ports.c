@@ -28,28 +28,30 @@ static bool pmic_ucsi_has_role_switch(of_node*connector){
 	return false;
 }
 
-static int pmic_ucsi_get_orientation_gpio(qcom_pmic_glink_ucsi*ucsi,pmic_glink_ucsi_port*port){
+int pmic_ucsi_get_orientation_gpio(qcom_pmic_glink_ucsi*ucsi,pmic_glink_ucsi_port*port){
+	of_node usb;
 	int r;
 	errno=0;
 	port->orientation_gpio=gpiod_get_index_optional(ucsi->dev,"orientation",port->index,0);
+	if(!port->orientation_gpio&&errno==ENODEV&&pmic_glink_legacy_usb(&port->node,&usb)&&
+	   of_is_compatible(&usb,"qcom,dwc-usb3-msm"))
+		port->orientation_gpio=gpiod_get_index_optional_from_node(ucsi->dev,&usb,NULL,0,0);
 	if(!port->orientation_gpio){
 		r=errno;
 		if(r&&r!=ENODEV)return r;
 		errno=0;
 		return 0;
 	}
-	if((r=gpiod_request(port->orientation_gpio,"pmic-glink-ucsi-orientation"))!=0)return r;
-	return gpiod_direction_input(port->orientation_gpio);
+	r=gpiod_request(port->orientation_gpio,"pmic-glink-ucsi-orientation");
+	if(!r)r=gpiod_direction_input(port->orientation_gpio);
+	if(r){
+		gpiod_put(port->orientation_gpio);
+		port->orientation_gpio=NULL;
+	}
+	return r;
 }
 
-static int pmic_ucsi_get_typec_switch(pmic_glink_ucsi_port*port){
-	errno=0;
-	port->orientation_switch=typec_switch_get_node(&port->node);
-	if(!port->orientation_switch&&errno)return errno;
-	return 0;
-}
-
-static int pmic_ucsi_get_role_switch(pmic_glink_ucsi_port*port){
+int pmic_ucsi_get_role_switch(pmic_glink_ucsi_port*port){
 	bool required=pmic_ucsi_has_role_switch(&port->node);
 	int r;
 	errno=0;
@@ -62,31 +64,24 @@ static int pmic_ucsi_get_role_switch(pmic_glink_ucsi_port*port){
 	return 0;
 }
 
-static int pmic_ucsi_parse_ports(qcom_pmic_glink_ucsi*ucsi){
+int pmic_ucsi_parse_ports(qcom_pmic_glink_ucsi*ucsi){
+	of_node nodes[PMIC_GLINK_MAX_PORTS]={0};
 	fdt tree=device_get_fdt(ucsi->dev);
-	int child;
-	int r;
-	if(!tree)return ENODEV;
-	fdt_for_each_subnode(child,tree,ucsi->dev->of.node){
-		of_node node={
-			.fdt=ucsi->dev->of.fdt,
-			.node=child,
-		};
-		uint32_t index;
-		if(!fdt_is_enabled(tree,child)||!of_is_compatible(&node,"usb-c-connector"))continue;
-		if((r=of_read_u32(&node,"reg",&index))!=0)return r;
-		if(index>=ARRAY_SIZE(ucsi->ports))continue;
+	int r=pmic_glink_parse_ports(ucsi->dev,nodes);
+	if(r)return r;
+	for(unsigned index=0;index<ARRAY_SIZE(nodes);index++){
 		pmic_glink_ucsi_port*port=&ucsi->ports[index];
-		if(port->active)return EEXIST;
-		port->node=node;
+		if(!nodes[index].fdt)continue;
+		port->node=nodes[index];
 		port->index=index;
 		port->role=USB_ROLE_NONE;
 		port->orientation=TYPEC_ORIENTATION_NONE;
-		port->consumer.of=node;
-		if((r=pmic_ucsi_get_orientation_gpio(ucsi,port))!=0)return r;
-		if((r=pmic_ucsi_get_typec_switch(port))!=0)return r;
-		if((r=pmic_ucsi_get_role_switch(port))!=0)return r;
+		port->consumer.of=port->node;
+		/* Downstream DWC3 retains its extcon or fixed role policy. */
+		port->use_role_switch=fdt_parent_offset(tree,port->node.node)==ucsi->dev->of.node;
+		ucsi->legacy_poll|=!port->use_role_switch;
 		port->active=true;
+		port->prime_orientation=true;
 	}
 	return 0;
 }

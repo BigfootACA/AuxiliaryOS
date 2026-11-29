@@ -93,6 +93,7 @@ typedef struct dwc3_host{
 	usb_role current_role;
 	usb_role core_role;
 	int current_orientation;
+	unsigned orientation_generations[DWC3_PHY_NAME_COUNT];
 	mutex role_lock;
 	bool qcom;
 	bool xhci_active;
@@ -107,6 +108,7 @@ typedef struct dwc3_host{
 }dwc3_host;
 
 extern const char*const dwc3_phy_names[DWC3_PHY_NAME_COUNT];
+int dwc3_device_soft_reset(device *dev, uint8_t *base, size_t length, dwc3_gadget *gadget);
 extern bool dwc3_of_bool(device*dev,const char*name);
 extern int dwc3_qcom_prepare(device*dev,usb_hcd_resources*resources,qcom_dwc3_binding*binding);
 extern int dwc3_qcom_port_l2_status(
@@ -124,5 +126,9 @@ extern int dwc3_get_initial_role(
 extern phy_mode dwc3_role_phy_mode(usb_role role);
 extern unsigned dwc3_phy_orientation_submode(int orientation);
 extern int dwc3_apply_role(dwc3_host*host,usb_role requested);
+extern int dwc3_refresh_orientation(dwc3_host*host);
+extern bool dwc3_has_orientation_phy(const dwc3_host*host);
+extern int dwc3_start_connector_monitor(dwc3_host*host);
+extern int dwc3_stop_connector_monitor(dwc3_host*host);
 
 #endif

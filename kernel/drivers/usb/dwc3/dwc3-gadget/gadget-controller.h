@@ -482,7 +482,6 @@ extern const usb_gadget_ops dwc3_gadget_ops;
 
 extern bool dwc3_offset_valid(const dwc3_gadget*g,unsigned offset);
 extern uint32_t dwc3_readl(const dwc3_gadget*g,unsigned offset);
-extern void dwc3_writel(dwc3_gadget*g,unsigned offset,uint32_t value);
 extern bool dwc3_valid_id(uint32_t id);
 extern bool dwc3_classic(const dwc3_gadget*g);
 extern void dwc3_setup_event_moderation(dwc3_gadget*g);

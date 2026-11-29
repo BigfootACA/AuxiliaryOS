@@ -148,6 +148,7 @@ struct phy_ops{
 	void(*power_off)(phy*lane);
 	int(*set_mode)(phy*lane,phy_mode mode,unsigned submode);
 	int(*configure)(phy*lane,const void*options);
+	int(*apply_usb_config)(phy*lane,unsigned*generation,bool*retrain);
 	int (*exit_checked)(phy *lane);
 	int (*power_off_checked)(phy *lane);
 };
@@ -171,6 +172,8 @@ struct phy{
 	unsigned int active_ops;
 	unsigned int cleanup_pending;
 	unsigned int transition;
+	unsigned int usb_orientation_generation;
+	bool usb_orientation_events;
 };
 
 typedef phy*(*phy_xlate_fn)(
@@ -208,6 +211,8 @@ extern int phy_power_on(phy*lane);
 extern void phy_power_off(phy*lane);
 extern int phy_set_mode(phy*lane,phy_mode mode,unsigned submode);
 extern int phy_configure(phy*lane,const void*options);
+/* The USB controller must be quiesced before applying a pending PHY change. */
+extern int phy_apply_usb_config(phy*lane,unsigned*generation,bool*retrain);
 #endif
 
 #ifdef __cplusplus

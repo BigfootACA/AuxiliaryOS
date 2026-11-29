@@ -165,9 +165,29 @@ static int pmic_altmode_display_state(const typec_mux_state *state,
 	return 0;
 }
 
+enum pmic_altmode_switch_action {
+	ALTMODE_SWITCH_ORIENT,
+	ALTMODE_SWITCH_ATTACH,
+	ALTMODE_SWITCH_DETACH,
+	ALTMODE_SWITCH_KEEP,
+};
+
+static int pmic_altmode_switch(pmic_glink_altmode_port *port,
+			       typec_orientation orientation,
+			       enum pmic_altmode_switch_action action)
+{
+	if (action == ALTMODE_SWITCH_KEEP)
+		return 0;
+	if (action == ALTMODE_SWITCH_ORIENT)
+		return typec_switch_set(port->typec_switch, orientation);
+	return typec_switch_set_port(port->typec_switch,
+				     action == ALTMODE_SWITCH_ATTACH, orientation);
+}
+
 static int pmic_altmode_program_port(pmic_glink_altmode_port *port,
 				     const typec_mux_state *state,
-				     typec_orientation orientation)
+				     typec_orientation orientation,
+				     enum pmic_altmode_switch_action action)
 {
 	typec_mux_state safe = { .mode = TYPEC_STATE_SAFE };
 	int r;
@@ -178,7 +198,7 @@ static int pmic_altmode_program_port(pmic_glink_altmode_port *port,
 	r = typec_retimer_set(port->typec_retimer, &safe);
 	if (r)
 		return r;
-	r = typec_switch_set(port->typec_switch, orientation);
+	r = pmic_altmode_switch(port, orientation, action);
 	if (r)
 		return r;
 	r = typec_mux_set(port->typec_mux, state);
@@ -187,11 +207,12 @@ static int pmic_altmode_program_port(pmic_glink_altmode_port *port,
 	return typec_retimer_set(port->typec_retimer, state);
 }
 
-int pmic_altmode_configure_port(qcom_pmic_glink_altmode *altmode,
+static int pmic_altmode_configure(qcom_pmic_glink_altmode *altmode,
 				pmic_glink_altmode_port *port,
 				const typec_mux_state *state,
 				typec_orientation orientation,
-				uint64_t generation)
+				uint64_t generation,
+				enum pmic_altmode_switch_action action)
 {
 	display_dp_event next, inactive = { 0 };
 	pmic_altmode_event current = { .generation = generation };
@@ -200,18 +221,24 @@ int pmic_altmode_configure_port(qcom_pmic_glink_altmode *altmode,
 	bool changed;
 	int r;
 
-	if (!port || !port->active || !port->dp_events || !state ||
+	if (!port || !port->active || !state ||
 	    (generation && !altmode))
 		return EINVAL;
+	if (generation && !pmic_altmode_event_current(altmode, &current))
+		return ECANCELED;
+	if (!port->dp_events)
+		return pmic_altmode_switch(port, orientation, action);
 	r = pmic_altmode_display_state(state, orientation, &next);
 	if (r)
 		return r;
-	if (generation && !pmic_altmode_event_current(altmode, &current))
-		return ECANCELED;
 	changed = !port->state_valid || port->orientation != orientation ||
 		  port->svid != state->svid || port->mode != state->mode;
 	if (!changed) {
-		r = typec_mux_set(port->typec_mux, state);
+		r = 0;
+		if (action == ALTMODE_SWITCH_ATTACH || action == ALTMODE_SWITCH_DETACH)
+			r = pmic_altmode_switch(port, orientation, action);
+		if (!r)
+			r = typec_mux_set(port->typec_mux, state);
 		if (!r)
 			r = typec_retimer_set(port->typec_retimer, state);
 		if (!r && generation &&
@@ -236,14 +263,15 @@ int pmic_altmode_configure_port(qcom_pmic_glink_altmode *altmode,
 		r = ECANCELED;
 		goto abort;
 	}
-	r = pmic_altmode_program_port(port, state, orientation);
+	r = pmic_altmode_program_port(port, state, orientation, action);
 	if (!r && generation && !pmic_altmode_event_current(altmode, &current))
 		r = ECANCELED;
 	if (!r)
 		r = display_dp_event_commit(port->dp_events, lease, &next);
 	if (r) {
 		(void)pmic_altmode_program_port(port, &safe,
-						TYPEC_ORIENTATION_NONE);
+						TYPEC_ORIENTATION_NONE,
+						ALTMODE_SWITCH_ORIENT);
 		goto abort;
 	}
 	port->orientation = orientation;
@@ -257,29 +285,41 @@ abort:
 	return r;
 }
 
+int pmic_altmode_configure_port(qcom_pmic_glink_altmode *altmode,
+				pmic_glink_altmode_port *port,
+				const typec_mux_state *state,
+				typec_orientation orientation,
+				uint64_t generation)
+{
+	return pmic_altmode_configure(altmode, port, state, orientation,
+				      generation, ALTMODE_SWITCH_ORIENT);
+}
+
 int pmic_altmode_set_safe(pmic_glink_altmode_port *port)
 {
 	typec_mux_state state = { .mode = TYPEC_STATE_SAFE };
 
-	if (!port || !port->active)
+	if (!port || !port->active || !port->dp_events)
 		return 0;
-	return pmic_altmode_configure_port(NULL, port, &state,
-					   TYPEC_ORIENTATION_NONE, 0);
+	return pmic_altmode_configure(NULL, port, &state, TYPEC_ORIENTATION_NONE, 0,
+		port->orientation == TYPEC_ORIENTATION_NONE ? ALTMODE_SWITCH_KEEP :
+							     ALTMODE_SWITCH_ORIENT);
 }
 
 static void pmic_altmode_retry_port(pmic_glink_altmode_port *port,
 				    const pmic_altmode_event *event, int error)
 {
-	if ((error != EBUSY && error != EAGAIN && error != ETIMEDOUT &&
+	if (error != EPROBE_DEFER &&
+	    ((error != EBUSY && error != EAGAIN && error != ETIMEDOUT &&
 	     error != ECANCELED) ||
-	    port->retry_count >= PMIC_GLINK_MAX_RETRIES)
+	    port->retry_count >= PMIC_GLINK_MAX_RETRIES))
 		return;
 	port->retry = event ? *event :
 			      (pmic_altmode_event){
 				      .type = PMIC_ALTMODE_EVENT_STATE
 			      };
 	memzero(&port->retry.node, sizeof(port->retry.node));
-	port->retry_count++;
+	if(error!=EPROBE_DEFER)port->retry_count++;
 	port->retry_pending = true;
 }
 
@@ -329,7 +369,10 @@ static int pmic_altmode_enable_notifications(qcom_pmic_glink_altmode*altmode){
 	spinlock_unlock_irqrestore(&altmode->state_lock,flags);
 	if(!request)return 0;
 	r=pmic_altmode_request(altmode,ALTMODE_PAN_EN,0);
-	if(!r)return 0;
+	if(!r){
+		dev_info(altmode->dev,"PMIC GLINK altmode startup notifications enabled");
+		return 0;
+	}
 	flags=spinlock_lock_irqsave(&altmode->state_lock);
 	if(altmode->generation==generation)altmode->notifications_requested=false;
 	spinlock_unlock_irqrestore(&altmode->state_lock,flags);
@@ -342,9 +385,23 @@ static int pmic_altmode_apply(qcom_pmic_glink_altmode*altmode,const pmic_altmode
 	typec_displayport_data dp={0};
 	typec_thunderbolt_data tbt={0};
 	typec_enter_usb_data usb4={0};
+	enum pmic_altmode_switch_action action;
+	typec_orientation orientation;
 	uint32_t cable_speed;
 	int first=0,r;
 	if(event->port>=ARRAY_SIZE(altmode->ports)||!(port=&altmode->ports[event->port])->active)return ENODEV;
+	if(event->mux_ctrl>MUX_CTRL_STATE_TUNNELING)return ENOTSUP;
+	action=event->mux_ctrl==MUX_CTRL_STATE_NO_CONN?ALTMODE_SWITCH_DETACH:ALTMODE_SWITCH_ATTACH;
+	orientation=action==ALTMODE_SWITCH_DETACH?TYPEC_ORIENTATION_NONE:event->orientation;
+	if(orientation!=TYPEC_ORIENTATION_NONE&&port->reported_orientation!=orientation)
+		dev_info(altmode->dev,"Type-C orientation source=altmode connector=%u direction=%s",
+			port->index+1U,typec_orientation_string(orientation));
+	port->reported_orientation=orientation;
+	if((r=pmic_altmode_get_route(altmode->dev,port))!=0)return r;
+	if(!port->dp_events){
+		state.mode=TYPEC_STATE_USB;
+		return pmic_altmode_configure(altmode,port,&state,orientation,event->generation,action);
+	}
 	if(event->svid==USB_TYPEC_DP_SID){
 		if(event->mux_ctrl==MUX_CTRL_STATE_NO_CONN||!event->mode_valid){
 			state=(typec_mux_state){
@@ -432,8 +489,8 @@ static int pmic_altmode_apply(qcom_pmic_glink_altmode*altmode,const pmic_altmode
 		r = pmic_altmode_set_safe(port);
 		return r ?: first;
 	}
-	return pmic_altmode_configure_port(
-		altmode, port, &state, event->orientation, event->generation);
+	return pmic_altmode_configure(
+		altmode, port, &state, orientation, event->generation, action);
 }
 
 int pmic_altmode_worker(void*argument){
@@ -481,7 +538,8 @@ int pmic_altmode_worker(void*argument){
 				port->retry_count = 0;
 				r=pmic_altmode_apply(altmode,event);
 				pmic_altmode_retry_port(port, event, r);
-				if(r&&r!=ENOTSUP)dev_warn(altmode->dev,"failed to apply altmode state on port %u: %s",event->port,strerror(r));
+				if(r&&r!=ENOTSUP&&r!=EPROBE_DEFER)
+					dev_warn(altmode->dev,"failed to apply altmode state on port %u: %s",event->port,strerror(r));
 				r=pmic_altmode_request(altmode,ALTMODE_PAN_ACK,event->port);
 				if(r)dev_warn(altmode->dev,"failed to acknowledge altmode port %u: %s",event->port,strerror(r));
 			}
@@ -506,7 +564,7 @@ int pmic_altmode_worker(void*argument){
 				else
 					continue;
 				pmic_altmode_retry_port(port, &retry, r);
-				if (r)
+				if (r && r != EPROBE_DEFER)
 					dev_warn(
 						altmode->dev,
 						"altmode port %u retry failed: %s",

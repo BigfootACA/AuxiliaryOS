@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 #define TAG "qcom-qmp-combo-phy"
 #include"qcom-qmp-combo.h"
+#include<kernel/task/wait-event.h>
 
 static int qmp_v456_configure_dp_phy(struct qmp_combo*qmp){
 	const struct qmp_phy_cfg*cfg=qmp->cfg;
@@ -240,6 +241,7 @@ int qmp_combo_usb_init(phy*lane){
 	if(unlikely(!qmp))return EINVAL;
 	if((r=mutex_lock(&qmp->lock))!=0)return r;
 	r=qmp_combo_common_get(qmp);
+	if(!r)qmp->usb_initialized=true;
 	mutex_unlock(&qmp->lock);
 	return r;
 }
@@ -258,6 +260,7 @@ void qmp_combo_usb_exit(phy*lane){
 	if(!qmp||mutex_lock(&qmp->lock)!=0)return;
 	qmp_combo_usb_power_off_locked(qmp);
 	qmp_combo_common_put(qmp);
+	qmp->usb_initialized=false;
 	mutex_unlock(&qmp->lock);
 }
 
@@ -325,7 +328,7 @@ int qmp_combo_usb_set_mode(phy*lane,phy_mode mode,unsigned submode){
 	if(mode<PHY_MODE_USB_HOST||mode>PHY_MODE_USB_OTG)return ENOTSUP;
 	if(submode>PHY_USB_ORIENTATION_REVERSE)return EINVAL;
 	if((r=mutex_lock(&qmp->lock))!=0)return r;
-	if(submode==PHY_USB_ORIENTATION_UNKNOWN)r=0;
+	if(submode==PHY_USB_ORIENTATION_UNKNOWN||qmp->requested_orientation!=TYPEC_ORIENTATION_NONE)r=0;
 	else{
 		reverse=submode==PHY_USB_ORIENTATION_REVERSE;
 		r=qmp_combo_reconfigure_locked(qmp,reverse,qmp->qmpphy_mode);
@@ -510,9 +513,67 @@ int qmp_combo_reconfigure_locked(
 	return r;
 }
 
-int qmp_combo_typec_switch_set(
-	typec_switch_dev*sw,
-	typec_orientation orientation
+static int qmp_combo_apply_config_locked(struct qmp_combo*qmp,bool*retrain){
+	typec_orientation orientation=qmp->requested_orientation;
+	bool reverse=qmp->reverse;
+	int r;
+	if(orientation!=TYPEC_ORIENTATION_NONE)reverse=orientation==TYPEC_ORIENTATION_REVERSE;
+	r=qmp_combo_reconfigure_locked(qmp,reverse,qmp->requested_mode);
+	if(r)return r;
+	if(retrain)*retrain=qmp->detach_pending||(qmp->orientation_pending&&orientation!=TYPEC_ORIENTATION_NONE);
+	if(qmp->orientation_pending&&orientation!=TYPEC_ORIENTATION_NONE)
+		dev_info(qmp->dev,"Type-C orientation %s",typec_orientation_string(orientation));
+	qmp->orientation_pending=false;
+	qmp->detach_pending=false;
+	__atomic_store_n(&qmp->applied_generation,qmp->usb_lane.usb_orientation_generation,__ATOMIC_RELEASE);
+	(void)wait_queue_wake_all(&qmp->config_wait);
+	return 0;
+}
+
+int qmp_combo_apply_usb_config(phy*lane,unsigned*generation,bool*retrain){
+	struct qmp_combo*qmp=lane?lane->private:NULL;
+	int r;
+	if(!qmp||!generation||!retrain)return EINVAL;
+	if((r=mutex_lock(&qmp->lock))!=0)return r;
+	r=qmp_combo_apply_config_locked(qmp,retrain);
+	if(!r)*generation=qmp->applied_generation;
+	mutex_unlock(&qmp->lock);
+	return r;
+}
+
+int qmp_combo_typec_set_mode(struct qmp_combo*qmp,enum qmpphy_mode mode){
+	unsigned generation;
+	int r;
+	if((r=mutex_lock(&qmp->lock))!=0)return r;
+	if(!qmp->usb_initialized){
+		qmp->requested_mode=mode;
+		r=qmp_combo_apply_config_locked(qmp,NULL);
+		if(r)qmp->requested_mode=qmp->qmpphy_mode;
+		mutex_unlock(&qmp->lock);
+		return r;
+	}
+	if(qmp->dp_powered&&mode!=qmp->qmpphy_mode){
+		mutex_unlock(&qmp->lock);
+		return EBUSY;
+	}
+	if(qmp->requested_mode!=mode){
+		qmp->requested_mode=mode;
+		__atomic_add_fetch(&qmp->usb_lane.usb_orientation_generation,1,__ATOMIC_RELEASE);
+	}
+	generation=qmp->usb_lane.usb_orientation_generation;
+	mutex_unlock(&qmp->lock);
+	/* Finish routing before altmode publishes the new DP lease. */
+	r=wait_event_timeout(&qmp->config_wait,
+		(int)(__atomic_load_n(&qmp->applied_generation,__ATOMIC_ACQUIRE)-generation)>=0,2000);
+	if(r&&!mutex_lock_uninterruptible(&qmp->lock)){
+		if(qmp->requested_mode==mode)qmp->requested_mode=qmp->qmpphy_mode;
+		mutex_unlock(&qmp->lock);
+	}
+	return r;
+}
+
+static int qmp_combo_request_orientation(
+	typec_switch_dev*sw,typec_orientation orientation,bool report_port,bool connected
 ){
 	struct qmp_combo*qmp=typec_switch_get_drvdata(sw);
 	int r;
@@ -520,13 +581,30 @@ int qmp_combo_typec_switch_set(
 	if ((unsigned int)orientation > TYPEC_ORIENTATION_REVERSE)
 		return EINVAL;
 	if((r=mutex_lock(&qmp->lock))!=0)return r;
-	if (orientation == TYPEC_ORIENTATION_NONE)
-		r = qmp_combo_reconfigure_locked(qmp, qmp->reverse,
-						 QMPPHY_MODE_USB3_ONLY);
-	else
-		r = qmp_combo_reconfigure_locked(
-			qmp, orientation == TYPEC_ORIENTATION_REVERSE,
-			qmp->qmpphy_mode);
+	if(report_port){
+		if(qmp->typec_connected&&!connected){
+			qmp->detach_pending=true;
+			__atomic_add_fetch(&qmp->usb_lane.usb_orientation_generation,1,__ATOMIC_RELEASE);
+		}
+		qmp->typec_connected=connected;
+	}
+	if(!(report_port&&connected&&orientation==TYPEC_ORIENTATION_NONE)&&
+	   qmp->requested_orientation!=orientation){
+		qmp->requested_orientation=orientation;
+		qmp->orientation_pending=orientation!=TYPEC_ORIENTATION_NONE;
+		if(qmp->orientation_pending)
+			__atomic_add_fetch(&qmp->usb_lane.usb_orientation_generation,1,__ATOMIC_RELEASE);
+	}
+	/* Once USB is initialized, only its quiesced controller may apply it. */
+	r=qmp->usb_initialized?0:qmp_combo_apply_config_locked(qmp,NULL);
 	mutex_unlock(&qmp->lock);
 	return r;
+}
+
+int qmp_combo_typec_switch_set(typec_switch_dev*sw,typec_orientation orientation){
+	return qmp_combo_request_orientation(sw,orientation,false,false);
+}
+
+int qmp_combo_typec_switch_set_port(typec_switch_dev*sw,bool connected,typec_orientation orientation){
+	return qmp_combo_request_orientation(sw,orientation,true,connected);
 }

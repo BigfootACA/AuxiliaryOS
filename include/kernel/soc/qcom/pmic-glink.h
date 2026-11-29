@@ -10,6 +10,8 @@
 #include<stdint.h>
 
 typedef struct device device;
+typedef union of_node of_node;
+typedef struct typec_switch typec_switch;
 typedef struct qcom_pmic_glink qcom_pmic_glink;
 typedef struct qcom_pmic_glink_client qcom_pmic_glink_client;
 typedef struct qcom_pmic_glink_altmode qcom_pmic_glink_altmode;
@@ -51,6 +53,11 @@ extern qcom_pmic_glink_client*qcom_pmic_glink_client_register(
 );
 extern int qcom_pmic_glink_client_unregister(qcom_pmic_glink_client*client);
 extern int qcom_pmic_glink_send(qcom_pmic_glink_client*client,const void*data,size_t length);
+
+#define PMIC_GLINK_MAX_PORTS 3U
+extern int pmic_glink_parse_ports(device*dev,of_node*ports);
+extern bool pmic_glink_legacy_usb(const of_node*connector,of_node*usb);
+extern typec_switch*pmic_glink_get_switch(device*dev,const of_node*connector);
 
 extern qcom_pmic_glink_altmode*qcom_pmic_glink_altmode_register(qcom_pmic_glink*glink,device*dev);
 extern int qcom_pmic_glink_altmode_unregister(qcom_pmic_glink_altmode*altmode);

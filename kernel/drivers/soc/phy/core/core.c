@@ -606,6 +606,24 @@ int phy_set_mode(phy *lane, phy_mode mode, unsigned int submode)
 	return r;
 }
 
+int phy_apply_usb_config(phy *lane, unsigned *generation, bool *retrain)
+{
+	phy_provider *provider;
+	int r;
+
+	r = phy_begin(lane, false, &provider);
+	if (r)
+		return r;
+	if (lane->cleanup_pending)
+		r = EBUSY;
+	else if (!lane->ops || !lane->ops->apply_usb_config)
+		r = ENOTSUP;
+	else
+		r = lane->ops->apply_usb_config(lane, generation, retrain);
+	phy_end(provider, lane);
+	return r;
+}
+
 int phy_configure(phy *lane, const void *options)
 {
 	phy_provider *provider;

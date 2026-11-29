@@ -145,7 +145,8 @@ static int pmic_ucsi_ack(qcom_pmic_glink_ucsi*ucsi,uint64_t flags){
 }
 
 static int pmic_ucsi_command(
-	qcom_pmic_glink_ucsi*ucsi,uint64_t command,void*response,size_t response_size,bool connector_ack
+	qcom_pmic_glink_ucsi*ucsi,uint64_t command,void*response,size_t response_size,bool connector_ack,
+	size_t*response_length
 ){
 	uint64_t ack_flags=UCSI_ACK_COMMAND_COMPLETE;
 	uint32_t cci=0;
@@ -153,9 +154,13 @@ static int pmic_ucsi_command(
 	int r=pmic_ucsi_write_control(ucsi,command);
 	if(!r)r=pmic_ucsi_poll_cci(ucsi,UCSI_CCI_COMMAND_COMPLETE,&cci,response,response_size);
 	if(cci&UCSI_CCI_COMMAND_COMPLETE){
+		/* A scan can consume a pending change whose GLINK notification was lost. */
+		if((command&0xffU)==UCSI_GET_CONNECTOR_STATUS&&
+		   UCSI_CCI_CONNECTOR(cci)==((command>>16)&0x7fU))connector_ack=true;
 		if(!r&&connector_ack)ack_flags|=UCSI_ACK_CONNECTOR_CHANGE;
 		ack=pmic_ucsi_ack(ucsi,ack_flags);
 	}
+	if(!r&&!ack&&response_length)*response_length=UCSI_CCI_LENGTH(cci);
 	return r?:ack;
 }
 
@@ -164,7 +169,7 @@ static int pmic_ucsi_reset(qcom_pmic_glink_ucsi*ucsi){
 	int r;
 	if((r=pmic_ucsi_read_cci(ucsi,&cci))!=0)return r;
 	if(cci&UCSI_CCI_RESET_COMPLETE){
-		r=pmic_ucsi_command(ucsi,UCSI_SET_NOTIFICATION_ENABLE,NULL,0,false);
+		r=pmic_ucsi_command(ucsi,UCSI_SET_NOTIFICATION_ENABLE,NULL,0,false,NULL);
 		if(r&&r!=ETIMEDOUT)return r;
 	}
 	if((r=pmic_ucsi_write_control(ucsi,UCSI_PPM_RESET))!=0)return r;
@@ -181,43 +186,94 @@ static usb_role pmic_ucsi_role(const uint8_t*status){
 	return USB_ROLE_NONE;
 }
 
-static int pmic_ucsi_get_orientation(
-	qcom_pmic_glink_ucsi*ucsi,pmic_glink_ucsi_port*port,const uint8_t*status,typec_orientation*orientation
+static void pmic_ucsi_log_orientation(qcom_pmic_glink_ucsi*ucsi,pmic_glink_ucsi_port*port,
+	const char*source,typec_orientation orientation
 ){
-	int value;
-	if(!status||!(ucsi_get_le32(status)&UCSI_STATUS_CONNECTED)){
-		*orientation=TYPEC_ORIENTATION_NONE;
-		return 0;
-	}
-	if(port->orientation_gpio){
-		value=gpiod_get_value(port->orientation_gpio);
-		if(value!=0&&value!=1)return value;
-		*orientation=value?TYPEC_ORIENTATION_REVERSE:TYPEC_ORIENTATION_NORMAL;
-		return 0;
-	}
-	if(ucsi->version>=UCSI_VERSION_2_0){
-		*orientation=status[10]&BIT(6)?TYPEC_ORIENTATION_REVERSE:TYPEC_ORIENTATION_NORMAL;
-		return 0;
-	}
-	return ENOTSUP;
+	if(source&&(!port->logged_source||strcmp(port->logged_source,source)||port->logged_orientation!=orientation))
+		dev_info(ucsi->dev,"Type-C orientation source=%s connector=%u direction=%s",
+			source,port->index+1U,orientation==TYPEC_ORIENTATION_NONE?"unknown":
+			typec_orientation_string(orientation));
+	port->logged_source=source;
+	port->logged_orientation=orientation;
 }
 
-static int pmic_ucsi_set_orientation(
-	qcom_pmic_glink_ucsi*ucsi,pmic_glink_ucsi_port*port,const uint8_t*status
-){
+static int pmic_ucsi_gpio_orientation(qcom_pmic_glink_ucsi*ucsi,pmic_glink_ucsi_port*port,typec_orientation*orientation){
+	int r,value;
+	*orientation=TYPEC_ORIENTATION_NONE;
+	if(!port->orientation_gpio&&(r=pmic_ucsi_get_orientation_gpio(ucsi,port))!=0)return r;
+	if(!port->orientation_gpio)return 0;
+	value=gpiod_get_value(port->orientation_gpio);
+	if(value!=0&&value!=1)return value;
+	*orientation=value?TYPEC_ORIENTATION_REVERSE:TYPEC_ORIENTATION_NORMAL;
+	return 0;
+}
+
+static int pmic_ucsi_prime_orientation(qcom_pmic_glink_ucsi*ucsi,pmic_glink_ucsi_port*port){
 	typec_orientation orientation;
-	int r;
-	if(!port->active||!port->orientation_switch)return 0;
-	if((r=pmic_ucsi_get_orientation(ucsi,port,status,&orientation))!=0)return r==ENOTSUP?0:r;
-	if(port->orientation==orientation)return 0;
-	if((r=typec_switch_set(port->orientation_switch,orientation))!=0)return r;
+	int r=pmic_ucsi_gpio_orientation(ucsi,port,&orientation);
+	if(r||orientation==TYPEC_ORIENTATION_NONE)return r;
+	pmic_ucsi_log_orientation(ucsi,port,"ucsi-gpio",orientation);
+	if(!port->orientation_switch){
+		port->orientation_switch=pmic_glink_get_switch(ucsi->dev,&port->node);
+		if(!port->orientation_switch)return errno;
+	}
+	/* GPIO gives polarity before the PPM can report an attachment. */
+	r=typec_switch_set(port->orientation_switch,orientation);
+	if(r==ENODEV){
+		typec_switch_put(port->orientation_switch);
+		port->orientation_switch=NULL;
+		return EPROBE_DEFER;
+	}
+	return r;
+}
+
+static int pmic_ucsi_set_orientation(qcom_pmic_glink_ucsi*ucsi,pmic_glink_ucsi_port*port){
+	bool connected=!!(ucsi_get_le32(port->status)&UCSI_STATUS_CONNECTED);
+	typec_orientation orientation=TYPEC_ORIENTATION_NONE;
+	const char*source=NULL;
+	int r=0;
+	if(!connected&&!port->routed)return 0;
+	if(connected){
+		if((r=pmic_ucsi_gpio_orientation(ucsi,port,&orientation))!=0)return r;
+		if(orientation!=TYPEC_ORIENTATION_NONE){
+			source="ucsi-gpio";
+		}else if(ucsi->version>=UCSI_VERSION_2_0&&port->status_length>10U){
+			orientation=port->status[10]&BIT(6)?TYPEC_ORIENTATION_REVERSE:TYPEC_ORIENTATION_NORMAL;
+			source="ucsi-status";
+		}
+		if(!source)source="unavailable";
+		if(!port->orientation_switch){
+			port->orientation_switch=pmic_glink_get_switch(ucsi->dev,&port->node);
+			r=errno;
+		}
+	}
+	pmic_ucsi_log_orientation(ucsi,port,source,orientation);
+	if(r)return r;
+	if(!port->orientation_switch)return 0;
+	if(port->status_length&&port->routed&&port->routed_connected==connected&&
+	   port->orientation==orientation)return 0;
+	r=port->status_length?typec_switch_set_port(port->orientation_switch,connected,orientation):
+		typec_switch_set(port->orientation_switch,TYPEC_ORIENTATION_NONE);
+	if(r==ENODEV){
+		typec_switch_put(port->orientation_switch);
+		port->orientation_switch=NULL;
+		port->orientation=TYPEC_ORIENTATION_NONE;
+		port->routed=false;
+		return connected?EPROBE_DEFER:0;
+	}
+	if(r)return r;
 	port->orientation=orientation;
+	port->routed=port->status_length!=0;
+	port->routed_connected=connected;
 	return 0;
 }
 
 static int pmic_ucsi_set_role(qcom_pmic_glink_ucsi*ucsi,pmic_glink_ucsi_port*port,usb_role role){
 	int r;
-	if(!port->active||!port->role_switch)return 0;
+	if(!port->use_role_switch)return 0;
+	if(!port->role_switch&&role!=USB_ROLE_NONE&&
+	   (r=pmic_ucsi_get_role_switch(port))!=0)return r;
+	if(!port->role_switch)return 0;
 	if(port->role==role)return 0;
 	if((r=usb_role_switch_set_role(port->role_switch,role))!=0)return r;
 	dev_debug(ucsi->dev,"UCSI connector %u role %s",port->index+1U,usb_role_string(role));
@@ -225,26 +281,42 @@ static int pmic_ucsi_set_role(qcom_pmic_glink_ucsi*ucsi,pmic_glink_ucsi_port*por
 	return 0;
 }
 
-static int pmic_ucsi_set_path(
-	qcom_pmic_glink_ucsi*ucsi,pmic_glink_ucsi_port*port,const uint8_t*status,usb_role role
-){
-	int first=pmic_ucsi_set_orientation(ucsi,port,status);
-	int r=pmic_ucsi_set_role(ucsi,port,role);
-	return first?:r;
+static int pmic_ucsi_apply_status(qcom_pmic_glink_ucsi*ucsi,pmic_glink_ucsi_port*port){
+	int first,r;
+	first=pmic_ucsi_set_orientation(ucsi,port);
+	r=pmic_ucsi_set_role(ucsi,port,pmic_ucsi_role(port->status));
+	port->retry_route=first==EPROBE_DEFER||r==EPROBE_DEFER;
+	return (first==EPROBE_DEFER?0:first) ?:
+		(r==EPROBE_DEFER?0:r);
+}
+
+static int pmic_ucsi_store_status(qcom_pmic_glink_ucsi*ucsi,unsigned index,const uint8_t*status,size_t length){
+	pmic_glink_ucsi_port*port;
+	if(!ucsi||index>=ARRAY_SIZE(ucsi->ports))return EINVAL;
+	port=&ucsi->ports[index];
+	if(!port->active)return 0;
+	memzero(port->status,sizeof(port->status));
+	if(status)memcpy(port->status,status,MIN(length,sizeof(port->status)));
+	port->status_length=length;
+	return pmic_ucsi_apply_status(ucsi,port);
+}
+
+int pmic_ucsi_update_status(qcom_pmic_glink_ucsi*ucsi,unsigned index,const uint8_t*status){
+	return pmic_ucsi_store_status(ucsi,index,status,status?UCSI_CONNECTOR_STATUS_SIZE:0);
 }
 
 void pmic_ucsi_disconnect_all(qcom_pmic_glink_ucsi*ucsi){
 	for(unsigned i=0;i<ARRAY_SIZE(ucsi->ports);i++){
 		pmic_glink_ucsi_port*port=&ucsi->ports[i];
-		int r=pmic_ucsi_set_path(ucsi,port,NULL,USB_ROLE_NONE);
+		int r=pmic_ucsi_update_status(ucsi,i,NULL);
 		if(r)
 			dev_warn(ucsi->dev,"failed to disconnect UCSI connector %u: %s",port->index,strerror(r));
 	}
 }
 
 static int pmic_ucsi_query_port(qcom_pmic_glink_ucsi*ucsi,pmic_glink_ucsi_port*port,bool connector_ack){
-	uint8_t status[19]={0};
-	usb_role role;
+	uint8_t status[UCSI_CONNECTOR_STATUS_SIZE]={0};
+	size_t length;
 	int r;
 	if(!port->active){
 		if(connector_ack)return pmic_ucsi_ack(ucsi,UCSI_ACK_CONNECTOR_CHANGE);
@@ -255,24 +327,35 @@ static int pmic_ucsi_query_port(qcom_pmic_glink_ucsi*ucsi,pmic_glink_ucsi_port*p
 		UCSI_GET_CONNECTOR_STATUS|UCSI_CONNECTOR_NUMBER(port->index+1U),
 		status,
 		sizeof(status),
-		connector_ack
+		connector_ack,
+		&length
 	);
 	if(r)return r;
-	role=pmic_ucsi_role(status);
-	return pmic_ucsi_set_path(ucsi,port,status,role);
+	if(length<sizeof(uint32_t))return EPROTO;
+	if(!port->status_length||((ucsi_get_le32(port->status)^ucsi_get_le32(status))&UCSI_STATUS_CONNECTED))
+		dev_info(ucsi->dev,"UCSI connector %u status: %s (%zu bytes)",port->index+1U,
+			ucsi_get_le32(status)&UCSI_STATUS_CONNECTED?"connected":"disconnected",length);
+	return pmic_ucsi_store_status(ucsi,port->index,status,length);
 }
 
-static int pmic_ucsi_refresh(qcom_pmic_glink_ucsi*ucsi,unsigned connector,bool connector_ack){
+static void pmic_ucsi_scan(qcom_pmic_glink_ucsi*ucsi,bool initial){
+	bool unresolved=false;
 	int first=0;
-	if(connector){
-		if(connector>ARRAY_SIZE(ucsi->ports))return EPROTO;
-		return pmic_ucsi_query_port(ucsi,&ucsi->ports[connector-1U],connector_ack);
-	}
 	for(unsigned i=0;i<ARRAY_SIZE(ucsi->ports);i++){
-		int r=pmic_ucsi_query_port(ucsi,&ucsi->ports[i],false);
+		pmic_glink_ucsi_port*port=&ucsi->ports[i];
+		if(!port->active)continue;
+		int r=pmic_ucsi_query_port(ucsi,port,false);
+		unresolved|=r||!(ucsi_get_le32(port->status)&UCSI_STATUS_CONNECTED);
 		if(r&&!first)first=r;
 	}
-	return first;
+	if(initial&&first)
+		dev_warn(ucsi->dev,"initial UCSI connector status read failed: %s",strerror(first));
+	if(!unresolved)ucsi->initial_retries=0;
+	if(ucsi->initial_retries)
+		ucsi->scan_at=timer_read_milliseconds()+PMIC_GLINK_UCSI_ROUTE_RETRY_MS;
+	else if(ucsi->legacy_poll)
+		ucsi->scan_at=timer_read_milliseconds()+PMIC_GLINK_UCSI_LEGACY_POLL_MS;
+	else ucsi->scan_at=0;
 }
 
 static int pmic_ucsi_initialize(qcom_pmic_glink_ucsi*ucsi,uint64_t generation){
@@ -286,41 +369,72 @@ static int pmic_ucsi_initialize(qcom_pmic_glink_ucsi*ucsi,uint64_t generation){
 	/* UCSI 2.x and 3.x use the same enlarged GLINK transport buffer. */
 	if(ucsi->version<UCSI_VERSION_1_0)return ENOTSUP;
 	if((r=pmic_ucsi_reset(ucsi))!=0)return r;
-	if((r=pmic_ucsi_command(ucsi,notifications,NULL,0,false))!=0)return r;
-	if((r=pmic_ucsi_refresh(ucsi,0,false))!=0)return r;
+	if((r=pmic_ucsi_command(ucsi,notifications,NULL,0,false,NULL))!=0)return r;
 	ucsi->initialized_generation=generation;
-	dev_info(ucsi->dev,"PMIC GLINK UCSI %x.%02x initialized",ucsi->version>>8,ucsi->version&0xffU);
+	dev_info(ucsi->dev,"PMIC GLINK UCSI %x.%02x initialized; connector change notifications enabled",
+		ucsi->version>>8,ucsi->version&0xffU);
+	ucsi->initial_retries=PMIC_GLINK_UCSI_INITIAL_RETRIES;
+	pmic_ucsi_scan(ucsi,true);
 	return 0;
 }
 
-static int pmic_ucsi_process_notification(qcom_pmic_glink_ucsi*ucsi){
+static int pmic_ucsi_process_notification(qcom_pmic_glink_ucsi*ucsi,unsigned hint){
 	uint32_t cci;
 	unsigned connector;
 	int r;
 	if((r=pmic_ucsi_read_cci(ucsi,&cci))!=0)return r;
-	if(cci&UCSI_CCI_BUSY)return 0;
-	if(!(connector=UCSI_CCI_CONNECTOR(cci)))return 0;
+	for(unsigned retry=0;(cci&UCSI_CCI_BUSY)&&retry<3U;retry++){
+		task_msleep(PMIC_GLINK_UCSI_POLL_MS);
+		if((r=pmic_ucsi_read_cci(ucsi,&cci))!=0)return r;
+	}
+	if(cci&UCSI_CCI_BUSY)return EBUSY;
+	connector=UCSI_CCI_CONNECTOR(cci);
+	if(!connector&&!hint)return 0;
+	dev_info(ucsi->dev,"UCSI connector %u change (CCI %#x, notify %u)",connector?:hint,cci,hint);
+	/* Some PPMs expose the change only in the notification payload. */
+	if(!connector)return hint<=ARRAY_SIZE(ucsi->ports)?
+		pmic_ucsi_query_port(ucsi,&ucsi->ports[hint-1U],true):EPROTO;
 	if(connector>ARRAY_SIZE(ucsi->ports)){
 		r=pmic_ucsi_ack(ucsi,UCSI_ACK_CONNECTOR_CHANGE);
 		return r?:EPROTO;
 	}
-	return pmic_ucsi_refresh(ucsi,connector,true);
+	return pmic_ucsi_query_port(ucsi,&ucsi->ports[connector-1U],true);
 }
 
 int pmic_ucsi_worker(void*argument){
 	qcom_pmic_glink_ucsi*ucsi=argument;
 	for(;;){
 		uint64_t generation;
-		bool notify;
+		bool notify,retry=false;
+		unsigned hint;
+		uint64_t wait=0;
 		int r;
+		for(unsigned i=0;i<ARRAY_SIZE(ucsi->ports);i++){
+			pmic_glink_ucsi_port*port=&ucsi->ports[i];
+			if(port->prime_orientation){
+				r=pmic_ucsi_prime_orientation(ucsi,port);
+				port->prime_orientation=r==EPROBE_DEFER;
+				if(r&&r!=EPROBE_DEFER)
+					dev_warn(ucsi->dev,"failed to set initial orientation for connector %u: %s",i+1U,strerror(r));
+			}
+			retry|=port->prime_orientation||port->retry_route;
+		}
+		if(retry)wait=PMIC_GLINK_UCSI_ROUTE_RETRY_MS;
+		if(ucsi->scan_at){
+			uint64_t now=timer_read_milliseconds();
+			uint64_t delay=ucsi->scan_at>now?ucsi->scan_at-now:1U;
+			wait=wait?MIN(wait,delay):delay;
+		}
 		do{
-			r=wait_for_completion_handoff(&ucsi->event);
+			r=wait?wait_for_completion_handoff_timeout(&ucsi->event,wait):
+				wait_for_completion_handoff(&ucsi->event);
 		}while(r==EINTR);
-		if(r&&r!=ENOTSUP)return r;
+		if(r&&r!=ENOTSUP&&r!=ETIMEDOUT)return r;
 		if(__atomic_load_n(&ucsi->stopping,__ATOMIC_ACQUIRE))break;
 		if(!pmic_ucsi_state(ucsi,&generation)){
 			ucsi->version=0;
 			ucsi->initialized_generation=0;
+			ucsi->scan_at=0;
 			pmic_ucsi_disconnect_all(ucsi);
 			continue;
 		}
@@ -334,10 +448,21 @@ int pmic_ucsi_worker(void*argument){
 		}
 		uintn_t flags=spinlock_lock_irqsave(&ucsi->state_lock);
 		notify=ucsi->notify_pending;
+		hint=ucsi->notify_connector;
 		ucsi->notify_pending=false;
+		ucsi->notify_connector=0;
 		spinlock_unlock_irqrestore(&ucsi->state_lock,flags);
-		if(notify&&(r=pmic_ucsi_process_notification(ucsi))!=0)
+		if(notify&&(r=pmic_ucsi_process_notification(ucsi,hint))!=0)
 			dev_warn(ucsi->dev,"failed to process UCSI notification: %s",strerror(r));
+		if(ucsi->scan_at&&timer_read_milliseconds()>=ucsi->scan_at){
+			if(ucsi->initial_retries)ucsi->initial_retries--;
+			pmic_ucsi_scan(ucsi,false);
+		}
+		for(unsigned i=0;i<ARRAY_SIZE(ucsi->ports);i++){
+			pmic_glink_ucsi_port*port=&ucsi->ports[i];
+			if(port->retry_route&&(r=pmic_ucsi_apply_status(ucsi,port))!=0)
+				dev_warn(ucsi->dev,"failed to update connector %u route: %s",i+1U,strerror(r));
+		}
 	}
 	pmic_ucsi_disconnect_all(ucsi);
 	return 0;
@@ -385,9 +510,13 @@ void pmic_ucsi_receive(const void*data,size_t length,void*private){
 		case UC_UCSI_USBC_NOTIFY_IND:{
 			const ucsi_notify_indication*indication=data;
 			uintn_t flags;
-			if(length<sizeof(*indication)||ucsi_get_le32(&indication->receiver)!=UC_NOTIFY_RECEIVER_UCSI)break;
+			unsigned connector=length>=sizeof(*header)+sizeof(indication->notification)?
+				UCSI_CCI_CONNECTOR(ucsi_get_le32(&indication->notification)):0;
 			flags=spinlock_lock_irqsave(&ucsi->state_lock);
-			if(ucsi->online&&!ucsi->stopping)ucsi->notify_pending=true;
+			if(ucsi->online&&!ucsi->stopping){
+				ucsi->notify_pending=true;
+				if(connector)ucsi->notify_connector=connector;
+			}
 			spinlock_unlock_irqrestore(&ucsi->state_lock,flags);
 			complete(&ucsi->event);
 			break;
@@ -405,6 +534,7 @@ void pmic_ucsi_state_change(bool online,void*private){
 	if(!ucsi->stopping){
 		ucsi->online=online;
 		ucsi->notify_pending=false;
+		ucsi->notify_connector=0;
 		ucsi->generation++;
 	}
 	spinlock_unlock_irqrestore(&ucsi->state_lock,flags);

@@ -24,7 +24,6 @@
 #include <kernel/interaction/display/display-dp-events.h>
 #include<kernel/soc/qcom/pmic-glink.h>
 
-#define PMIC_GLINK_MAX_PORTS       3U
 #define PMIC_GLINK_MAX_EVENTS      64U
 #define PMIC_GLINK_REQUEST_TIMEOUT 5000U
 #define PMIC_GLINK_DRAIN_TIMEOUT 5000U
@@ -93,6 +92,7 @@ typedef struct pmic_glink_altmode_port {
 	typec_orientation orientation;
 	uint16_t svid;
 	unsigned long mode;
+	typec_orientation reported_orientation;
 	pmic_altmode_event retry;
 	unsigned int retry_count;
 	unsigned int index;
@@ -116,6 +116,7 @@ struct qcom_pmic_glink_altmode{
 	pmic_altmode_event*pending_state;
 	task*worker;
 	uint64_t generation;
+	unsigned traced_notifications;
 	bool online;
 	bool notifications_requested;
 	bool stopping;
@@ -156,6 +157,7 @@ extern int pmic_altmode_configure_port(qcom_pmic_glink_altmode *altmode,
 				       typec_orientation orientation,
 				       uint64_t generation);
 extern int pmic_altmode_worker(void*argument);
+extern int pmic_altmode_get_route(device*dev,pmic_glink_altmode_port*port);
 extern typec_orientation pmic_altmode_orientation(uint8_t orientation);
 extern void pmic_altmode_sc8180x_notify(qcom_pmic_glink_altmode*altmode,const void*data,size_t length);
 extern void pmic_altmode_sc8280xp_notify(qcom_pmic_glink_altmode*altmode,uint16_t svid,const void*data,size_t length);

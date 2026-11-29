@@ -237,6 +237,7 @@ struct qmp_combo{
 	phy_mode usb_mode;
 	phy_configure_opts_dp dp_opts;
 	unsigned dp_aux_cfg;
+	bool usb_initialized;
 	bool usb_powered;
 	bool dp_powered;
 	clk_fixed_rate pipe_fixed;
@@ -255,6 +256,13 @@ struct qmp_combo{
 	phy*phys[2];
 	phy_provider phy_provider;
 	typec_switch_dev*typec_sw;
+	typec_orientation requested_orientation;
+	enum qmpphy_mode requested_mode;
+	unsigned applied_generation;
+	bool orientation_pending;
+	bool detach_pending;
+	bool typec_connected;
+	wait_queue config_wait;
 	typec_mux_dev*typec_mux;
 	of_node usb_node;
 	of_node dp_node;
@@ -291,6 +299,9 @@ extern int qmp_combo_reconfigure_locked(struct qmp_combo*qmp,bool reverse,enum q
 extern int qmp_combo_get_resources(struct qmp_combo*qmp);
 extern void qmp_combo_put_resources(struct qmp_combo*qmp);
 extern int qmp_combo_typec_switch_set(typec_switch_dev*sw,typec_orientation orientation);
+extern int qmp_combo_typec_switch_set_port(typec_switch_dev*sw,bool connected,typec_orientation orientation);
+extern int qmp_combo_typec_set_mode(struct qmp_combo*qmp,enum qmpphy_mode mode);
+extern int qmp_combo_apply_usb_config(phy*lane,unsigned*generation,bool*retrain);
 extern int qmp_combo_usb_init(phy*lane);
 extern void qmp_combo_usb_exit(phy*lane);
 extern int qmp_combo_usb_power_on(phy*lane);

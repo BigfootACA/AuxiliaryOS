@@ -51,6 +51,7 @@ typec_switch_dev*typec_switch_register(device*provider,const typec_switch_desc*d
 	sw->node=node->node;
 	sw->name=desc->name&&desc->name[0]?desc->name:provider->id;
 	sw->set=desc->set;
+	sw->set_port=desc->set_port;
 	sw->driver_data=desc->driver_data;
 	sw->users=1;
 	mutex_init(&sw->lock,sw->name);
@@ -148,6 +149,30 @@ typec_switch*typec_switch_get(device*consumer){
 	return PSETERR(EINVAL);
 }
 
+typec_switch*typec_switch_get_provider(const of_node*provider){
+	fdt tree=provider?of_node_get_fdt((of_node*)provider):NULL;
+	typec_switch*handle;
+	typec_switch_dev*sw;
+	int r=0;
+	if(!tree)return PSETERR(EINVAL);
+	if(!(handle=zalloc(sizeof(*handle))))return PSETERR(ENOMEM);
+	spinlock_lock(&typec_switch_lock);
+	sw=typec_switch_find_locked(tree,provider->node);
+	if(!sw)r=ENODEV;
+	else if(sw->users==UINT_MAX)r=EOVERFLOW;
+	else{
+		sw->users++;
+		handle->devices[handle->count++]=sw;
+	}
+	spinlock_unlock(&typec_switch_lock);
+	if(r){
+		free(handle);
+		return PSETERR(r);
+	}
+	errno=0;
+	return handle;
+}
+
 void typec_switch_put(typec_switch*handle){
 	if(!handle)return;
 	for(unsigned i=0;i<handle->count;i++){
@@ -162,7 +187,7 @@ void typec_switch_put(typec_switch*handle){
 	free(handle);
 }
 
-int typec_switch_set(typec_switch*handle,typec_orientation orientation){
+static int typec_switch_apply(typec_switch*handle,typec_orientation orientation,bool report_port,bool connected){
 	if(unlikely(orientation<TYPEC_ORIENTATION_NONE||orientation>TYPEC_ORIENTATION_REVERSE))return EINVAL;
 	if(!handle)return 0;
 	for(unsigned i=0;i<handle->count;i++){
@@ -170,11 +195,21 @@ int typec_switch_set(typec_switch*handle,typec_orientation orientation){
 		int r=mutex_lock(&sw->lock);
 		if(r)return r;
 		if(!sw->registered||sw->unregistering)r=ENODEV;
+		else if(report_port&&sw->set_port)r=sw->set_port(sw,connected,orientation);
+		else if(report_port&&connected&&orientation==TYPEC_ORIENTATION_NONE)r=0;
 		else r=sw->set(sw,orientation);
 		mutex_unlock(&sw->lock);
 		if(r&&r!=ENOTSUP)return r;
 	}
 	return 0;
+}
+
+int typec_switch_set(typec_switch*handle,typec_orientation orientation){
+	return typec_switch_apply(handle,orientation,false,false);
+}
+
+int typec_switch_set_port(typec_switch*handle,bool connected,typec_orientation orientation){
+	return typec_switch_apply(handle,connected?orientation:TYPEC_ORIENTATION_NONE,true,connected);
 }
 
 void typec_switch_set_drvdata(typec_switch_dev*sw,void*data){

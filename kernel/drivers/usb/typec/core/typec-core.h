@@ -17,6 +17,7 @@ struct typec_switch_dev{
 	int node;
 	const char*name;
 	typec_switch_set_fn set;
+	typec_switch_set_port_fn set_port;
 	void*driver_data;
 	mutex lock;
 	typec_switch_dev*next;

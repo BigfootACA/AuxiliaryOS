@@ -27,6 +27,7 @@
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
 #include<kernel/remoteproc/rpmsg.h>
+#include<kernel/usb/typec.h>
 #include<kernel/soc/qcom/pmic-glink.h>
 
 #define PMIC_GLINK_ADSP_CHANNEL  "PMIC_RTR_ADSP_APPS"
@@ -322,6 +323,106 @@ static bool pmic_glink_has_child(device*dev,const char*compatible){
 	fdt_for_each_subnode(child,tree,dev->of.node)
 		if(fdt_is_enabled(tree,child)&&!fdt_node_check_compatible(tree,child,compatible))return true;
 	return false;
+}
+
+static bool pmic_glink_is_ucsi(fdt tree,int node){
+	return node>=0&&fdt_is_enabled(tree,node)&&
+		!fdt_node_check_compatible(tree,node,"qcom,ucsi-glink");
+}
+
+int pmic_glink_parse_ports(device*dev,of_node*ports){
+	fdt tree=of_node_get_fdt(&dev->of);
+	int child,ucsi=-1;
+	bool described=false;
+	if(!tree)return ENODEV;
+	fdt_for_each_subnode(child,tree,dev->of.node){
+		of_node node={.fdt=dev->of.fdt,.node=child};
+		uint32_t index;
+		if(pmic_glink_is_ucsi(tree,child))ucsi=child;
+		if(!of_is_enabled(&node)||!of_is_compatible(&node,"usb-c-connector"))continue;
+		described=true;
+		if(of_read_u32(&node,"reg",&index)!=0)return EINVAL;
+		if(index>=PMIC_GLINK_MAX_PORTS)continue;
+		if(ports[index].fdt)return EEXIST;
+		ports[index]=node;
+	}
+	if(described||ucsi<0)return 0;
+	fdt_for_each_subnode(child,tree,ucsi){
+		of_node node={.fdt=dev->of.fdt,.node=child};
+		const char*name=fdt_get_name(tree,child,NULL);
+		uint32_t index=0;
+		if(!of_is_enabled(&node)||!name||strncmp(name,"connector",9)||
+		   (name[9]&&name[9]!='@'))continue;
+		if((name[9]||fdt_getprop(tree,child,"reg",NULL))&&
+		   of_read_u32(&node,"reg",&index)!=0)return EINVAL;
+		if(index>=PMIC_GLINK_MAX_PORTS)continue;
+		if(ports[index].fdt)return EEXIST;
+		ports[index]=node;
+	}
+	return 0;
+}
+
+static bool pmic_glink_is_dwc3(of_node*node){
+	return of_is_compatible(node,"snps,dwc3")||
+		of_is_compatible(node,"synopsys,dwc3");
+}
+
+bool pmic_glink_legacy_usb(const of_node*connector,of_node*usb){
+	fdt tree=of_node_get_fdt((of_node*)connector);
+	of_node endpoint,previous;
+	bool have_previous=false;
+	if(!tree||!pmic_glink_is_ucsi(tree,fdt_parent_offset(tree,connector->node)))return false;
+	while(!of_graph_get_next_endpoint((of_node*)connector,have_previous?&previous:NULL,&endpoint)){
+		previous=endpoint;
+		have_previous=true;
+		if(of_graph_get_remote_port_parent(&endpoint,usb)||!of_is_enabled(usb))continue;
+		if(of_is_compatible(usb,"qcom,dwc-usb3-msm")||pmic_glink_is_dwc3(usb))return true;
+	}
+	return false;
+}
+
+typec_switch*pmic_glink_get_switch(device*dev,const of_node*connector){
+	of_phandle_args phy;
+	of_node usb,core;
+	fdt tree=of_node_get_fdt((of_node*)connector);
+	typec_switch*sw=typec_switch_get_node(connector);
+	int child,r;
+	(void)dev;
+	if(sw||errno||!pmic_glink_legacy_usb(connector,&usb))return sw;
+	core=usb;
+	if(!pmic_glink_is_dwc3(&core)){
+		fdt_for_each_subnode(child,tree,usb.node){
+			of_node node={.fdt=usb.fdt,.node=child};
+			if(of_is_enabled(&node)&&pmic_glink_is_dwc3(&node)){
+				core=node;
+				break;
+			}
+		}
+	}
+	r=of_parse_phandle_with_args_by_name(&core,"phys","#phy-cells","phy-names","usb3-phy",&phy);
+	if(r==ENOENT)r=of_parse_phandle_with_fixed_args(&core,"usb-phy",0,1,&phy);
+	if(r){
+		errno=r==ENOENT?0:r;
+		return NULL;
+	}
+	sw=typec_switch_get_provider(&phy.node);
+	if(!sw&&errno==ENODEV){
+		const char*name=fdt_get_name(tree,phy.node.node,NULL);
+		if(name&&!strncmp(name,"usb3-phy",8)&&(!name[8]||name[8]=='@')){
+			phy.node.node=fdt_parent_offset(tree,phy.node.node);
+			sw=typec_switch_get_provider(&phy.node);
+		}
+	}
+	if(!sw&&errno==ENODEV){
+		of_match*match=NULL;
+		const driver*supplier=driver_find_by_node(tree,phy.node.node,&match);
+		device*provider=device_find_by_node(tree,phy.node.node);
+		if(supplier&&!strcmp(supplier->id,"qcom-qmp-combo-phy")&&
+		   (!provider||provider->status!=DEVICE_STARTED)){
+			errno=EPROBE_DEFER;
+		}else errno=0;
+	}
+	return sw;
 }
 
 /* Downstream names the MCA charger protocol by an enabled child instead of a compatible. */
