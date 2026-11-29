@@ -22,6 +22,8 @@
 #include<kernel/core/driver.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/spinlock.h>
+#include<kernel/core/initdata.h>
+#include<kernel/ipc/ipcbus.h>
 #include<kernel/firmware/machine-description.h>
 
 extern const uint8_t machine_embedded_data[];
@@ -563,3 +565,81 @@ const char*machine_description_child_get_status(const of_node*child){
 	described_child*c=find_child(child);
 	return c&&c->status[0]?c->status:NULL;
 }
+
+/*
+ * /kernel/firmware/machine Info: the active description, its devices entries
+ * and every described child's outcome as its consumer reported it
+ * (Info.consumers, section 4.4). Read on demand, so it is always current.
+ */
+static ipcbus_kproperty*info_property;
+
+static const char*entry_state_name(enum entry_state state){
+	switch(state){
+	case ENTRY_RESOLVED:return "resolved";
+	case ENTRY_REJECTED:return "rejected";
+	default:return "inactive";
+	}
+}
+
+static int info_read(ipcbus_writer*w,const ipcbus_kread*read,void*priv){
+	struct machine_description*d=machine_description_get();
+	char statuses[MACHINE_DESCRIPTION_MAX_DEVICES][16];
+	(void)read;(void)priv;
+	ipcbus_write_map_begin(w);
+	ipcbus_write_key(w,"source");
+	ipcbus_write_string(w,d?"embedded":"none");
+	if(d){
+		const char*model=fdt_getprop(d->blob,0,"model",NULL);
+		ipcbus_write_key(w,"generation");
+		ipcbus_write_int(w,(int64_t)d->generation);
+		ipcbus_write_key(w,"model");
+		if(model)ipcbus_write_string(w,model);
+		else ipcbus_write_null(w);
+		ipcbus_write_key(w,"fitted");
+		ipcbus_write_array_begin(w);
+		for(size_t i=0;i<d->selection.fitted_count;i++)ipcbus_write_string(w,d->selection.fitted[i]);
+		ipcbus_write_array_end(w);
+		ipcbus_write_key(w,"entries");
+		ipcbus_write_array_begin(w);
+		for(int i=0;i<d->entry_count;i++){
+			ipcbus_write_map_begin(w);
+			ipcbus_write_key(w,"name");
+			ipcbus_write_string(w,d->entries[i].name);
+			ipcbus_write_key(w,"state");
+			ipcbus_write_string(w,entry_state_name(d->entries[i].state));
+			ipcbus_write_key(w,"reason");
+			ipcbus_write_string(w,d->entries[i].reason);
+			ipcbus_write_map_end(w);
+		}
+		ipcbus_write_array_end(w);
+		/* Statuses change after activation; copy them under the lock. */
+		spinlock_lock(&lock);
+		for(int i=0;i<d->child_count;i++)memcpy(statuses[i],d->children[i].status,sizeof(statuses[i]));
+		spinlock_unlock(&lock);
+		ipcbus_write_key(w,"consumers");
+		ipcbus_write_array_begin(w);
+		for(int i=0;i<d->child_count;i++){
+			const described_child*c=&d->children[i];
+			ipcbus_write_map_begin(w);
+			ipcbus_write_key(w,"entry");
+			ipcbus_write_string(w,d->entries[c->entry].name);
+			ipcbus_write_key(w,"child");
+			ipcbus_write_string(w,fdt_get_name(d->blob,c->node,NULL)?:"");
+			ipcbus_write_key(w,"status");
+			if(statuses[i][0])ipcbus_write_string(w,statuses[i]);
+			else ipcbus_write_null(w);
+			ipcbus_write_map_end(w);
+		}
+		ipcbus_write_array_end(w);
+	}
+	ipcbus_write_map_end(w);
+	machine_description_put(d);
+	return 0;
+}
+
+static void machine_bus_init(void){
+	int r=ipcbus_kproperty_create_lazy("/kernel/firmware/machine","Info",0,0444,NULL,info_read,NULL,&info_property);
+	if(r)log_warn("machine description Info: %s",strerror(r));
+}
+
+REGISTER_TASK_INIT(machine_bus_init);

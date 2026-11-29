@@ -66,6 +66,7 @@ static int check_properties(const void*blob,int node,const char*path,bool smbios
 
 static int check_entry(const void*blob,int entry,char*error,size_t error_size){
 	const char*name=fdt_get_name(blob,entry,NULL);
+	if(!name)FAIL("unnamed devices entry");
 	bool by_compatible=fdt_getprop(blob,entry,"target-compatible",NULL)!=NULL;
 	bool by_path=fdt_getprop(blob,entry,"target-path",NULL)!=NULL;
 	const char*match=fdt_getprop(blob,entry,"match",NULL);
@@ -84,6 +85,8 @@ int machine_description_validate(const void*blob,size_t size,char*error,size_t e
 	if(!blob||size<sizeof(struct fdt_header))FAIL("truncated description");
 	if(size>MACHINE_DESCRIPTION_MAX_SIZE)FAIL("description larger than %u bytes",MACHINE_DESCRIPTION_MAX_SIZE);
 	if(fdt_check_full(blob,size))FAIL("not a valid FDT");
+	/* Before version 17, libfdt names a node only if it holds a '/': every name must be readable. */
+	if(fdt_version(blob)<17)FAIL("FDT version %u is older than 17",(unsigned)fdt_version(blob));
 	bool legacy=!fdt_node_check_compatible(blob,0,MACHINE_DESCRIPTION_LEGACY_COMPATIBLE);
 	if(!legacy&&fdt_node_check_compatible(blob,0,MACHINE_DESCRIPTION_COMPATIBLE))
 		FAIL("root compatible is neither %s nor %s",MACHINE_DESCRIPTION_COMPATIBLE,MACHINE_DESCRIPTION_LEGACY_COMPATIBLE);
@@ -108,6 +111,7 @@ int machine_description_validate(const void*blob,size_t size,char*error,size_t e
 	int child;
 	fdt_for_each_subnode(child,blob,0){
 		const char*name=fdt_get_name(blob,child,NULL);
+		if(!name)FAIL("unnamed section");
 		if(is_match(name)){
 			int prop;
 			bool any=false;
@@ -141,11 +145,13 @@ int machine_description_fit(const void*blob,size_t size,const void*root,
 	if(!blob||size<sizeof(struct fdt_header)||fdt_check_header(blob)||fdt_totalsize(blob)>size||
 		fdt_check_full(blob,fdt_totalsize(blob)))return EINVAL;
 	if(root&&fdt_check_header(root))return EINVAL;
+	if(fdt_version(blob)<17)return EINVAL;
 	if(fitted)memset(fitted,0,sizeof(*fitted));
 	fdt_for_each_subnode(node,blob,0){
 		const char*name=fdt_get_name(blob,node,NULL);
 		int prop,score=INT_MAX-1;
 		bool fits=root!=NULL;
+		if(!name)return EINVAL;
 		if(!is_match(name))continue;
 		any=true;
 		fdt_for_each_property_offset(prop,blob,node){
