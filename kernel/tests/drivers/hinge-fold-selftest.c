@@ -792,7 +792,7 @@ static int hinge_fold_selftest(void)
 						0, 0, &count);
 	}
 	source.raw[0] = -1;
-	task_msleep(80);
+	task_msleep(40);
 	check(!property(consumer, "HingeState", &state) &&
 		      ipcbus_view_int(ipcbus_view_get(state, "revision"),
 				      &after) &&
