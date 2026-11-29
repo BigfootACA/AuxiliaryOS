@@ -128,6 +128,19 @@ static void test_roles(void)
 	unlink("/run/esysmgr/units/role-probe.yaml");
 	check(!call("DaemonReload", NULL),
 		"a trusted unit with no grants is accepted");
+	check(!access("/kifs/etc/esysmgr/units/test-role-missing-user.yaml",R_OK),
+		"the trusted missing-user role fixture is present");
+	if(!access("/kifs/etc/esysmgr/units/test-role-missing-user.yaml",R_OK)){
+		write_file("/etc/esysmgr/units/test-role-missing-user.yaml","");
+		check(!call("DaemonReload",NULL),
+			"mask the missing-user role fixture before testing it");
+		unlink("/etc/esysmgr/units/test-role-missing-user.yaml");
+		check(call("DaemonReload",NULL)<0,
+			"a trusted role service without an explicit user is refused");
+		write_file("/etc/esysmgr/units/test-role-missing-user.yaml","");
+		check(!call("DaemonReload",NULL),
+			"mask the refused missing-user role fixture");
+	}
 	if(!access("/kifs/etc/esysmgr/units/test-reservation-conflict.yaml",R_OK)){
 		unlink("/etc/esysmgr/units/test-reservation-conflict.yaml");
 		check(call("DaemonReload",NULL)<0,"a reservation conflict fails before committing a reload");

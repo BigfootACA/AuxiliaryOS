@@ -289,32 +289,25 @@ static bool check_unit(int bus,const char*name,unsigned long long full){
 	long long pid_value;
 	bool want_user,want_group,want_nnp=false,ok=false,hex_ok;
 	if(!args)return false;
-	if(!strncmp(name,"test-",5)||!strcmp(name,"role-probe")){
-		ipcbus_value_free(args);
-		return true;
-	}
 	ipcbus_value_set(args,"name",ipcbus_value_string(name));
 	if(ipcbus_call_method(bus,ESYSMGR_PATH,"Get",args,&result)<0||result.status<0)
 		goto done;
 	view=result.value;
 	{
+		const char*reported=ipcbus_view_string(ipcbus_view_get(view,"name"),NULL);
+		const char*type=ipcbus_view_string(ipcbus_view_get(view,"type"),NULL);
+		if(!reported||strcmp(reported,name)||!type||strcmp(type,"service"))
+			goto done;
+	}
+	{
 		const char*state=ipcbus_view_string(ipcbus_view_get(view,"status"),NULL);
-		if(!state||strcmp(state,"running")){
-			ipcbus_result_release(bus,&result);ipcbus_value_free(args);
-			return true;
-		}
+		if(!state||strcmp(state,"running"))goto done;
 	}
 	source=ipcbus_view_string(ipcbus_view_get(view,"source"),NULL);
-	if(!source||strncmp(source,UNIT_SOURCE_PREFIX,sizeof(UNIT_SOURCE_PREFIX)-1)){
-		ipcbus_result_release(bus,&result);ipcbus_value_free(args);
-		return true;
-	}
+	if(!source||strncmp(source,UNIT_SOURCE_PREFIX,sizeof(UNIT_SOURCE_PREFIX)-1))goto done;
 	unit_text=read_text(source);
 	if(!unit_text)goto done;
-	if(!source_role_service(unit_text)){
-		free(unit_text);ipcbus_result_release(bus,&result);ipcbus_value_free(args);
-		return true;
-	}
+	if(!source_role_service(unit_text))goto done;
 	view=ipcbus_view_get(view,"main-pid");
 	if(!ipcbus_view_int(view,&pid_value)||pid_value<=0)goto done;
 	want_user=start_action_value(unit_text,"user",user,sizeof(user));
@@ -354,6 +347,10 @@ done:
 }
 
 int ktest_service_creds(void){
+	static const char*const expected[] = {
+		"app-registry", "bluetoothd", "bootmgrd", "confd",
+		"getty", "logd", "portald",
+	};
 	ipcbus_result result={0};
 	int bus=ipcbus_create();
 	unsigned long long full;
@@ -364,16 +361,25 @@ int ktest_service_creds(void){
 		ipcbus_result_release(bus,&result);ipcbus_destroy(bus);return 1;
 	}
 	full=full_caps();
-	for(size_t i=0;i<ipcbus_view_count(result.value);i++){
-		ipcbus_view item=ipcbus_view_at(result.value,i);
-		const char*name=ipcbus_view_string(ipcbus_view_get(item,"name"),NULL);
-		const char*type=ipcbus_view_string(ipcbus_view_get(item,"type"),NULL);
-		if(name&&type&&!strcmp(type,"service")&&!check_unit(bus,name,full)){
-			printf("service-creds: check failed for %s\n",name);
+	for(size_t i=0;i<sizeof(expected)/sizeof(*expected);i++){
+		bool listed=false;
+		for(size_t j=0;j<ipcbus_view_count(result.value);j++){
+			ipcbus_view item=ipcbus_view_at(result.value,j);
+			const char*name=ipcbus_view_string(ipcbus_view_get(item,"name"),NULL);
+			const char*type=ipcbus_view_string(ipcbus_view_get(item,"type"),NULL);
+			if(name&&type&&!strcmp(name,expected[i])&&!strcmp(type,"service")){
+				listed=true;
+				break;
+			}
+		}
+		if(!listed||!check_unit(bus,expected[i],full)){
+			printf("service-creds: expected production role service missing or failed: %s\n",
+				expected[i]);
 			failures++;
 		}
 	}
 	ipcbus_result_release(bus,&result);ipcbus_destroy(bus);
-	printf("service-creds: %u failure(s), full CapBnd=%016llx\n",failures,full);
+	printf("service-creds: measured %zu expected production role services; %u failure(s), full CapBnd=%016llx\n",
+		sizeof(expected)/sizeof(*expected),failures,full);
 	return failures?1:0;
 }
