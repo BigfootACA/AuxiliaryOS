@@ -68,7 +68,7 @@ def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
             adapters = initial.get("Adapters", [])
             assert adapters, initial
             before = adapters[0]["Powered"]
-            guest.click(120, 100)
+            guest.click(300, 100)
             for _ in Wait("Bluetooth quick setting method").poll(
                     guest.wait_diagnostics):
                 current = state(guest).get("Adapters", [])
@@ -77,7 +77,7 @@ def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
                 guest.command("true")
             else:
                 raise AssertionError("Bluetooth quick setting did not change Powered")
-            guest.click(120, 100)
+            guest.click(300, 100)
             for _ in Wait("Bluetooth quick setting restore").poll(
                     guest.wait_diagnostics):
                 current = state(guest).get("Adapters", [])
