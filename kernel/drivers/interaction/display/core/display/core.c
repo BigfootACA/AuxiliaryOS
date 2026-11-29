@@ -724,9 +724,20 @@ struct display_rotated{
 	screen picture;
 	void*buffer;
 	size_t length;
+	/* Page-backed storage a 2D engine can map, NULL when buffer is plain memory. */
+	gfx_bo*bo;
 	/* The picture holds a full composition. */
 	bool valid;
+	/* How the last turn ran, kept to log each change once. */
+	bool turned,hardware;
+	int fallback;
 };
+
+static void display_rotated_storage_free(struct display_rotated*rotated){
+	if(rotated->bo)gfx_bo_put(rotated->bo);
+	else free(rotated->buffer);
+	rotated->bo=NULL,rotated->buffer=NULL,rotated->length=0;
+}
 
 static bool display_rotated_valid(const display_device*display){
 	return display->rotated&&display->rotated->valid;
@@ -832,7 +843,7 @@ static int display_rotation_apply(display_device*display){
 	spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
 	spinlock_unlock_irqrestore(&display->screen.lock,flags);
 	if(released){
-		free(released->buffer);
+		display_rotated_storage_free(released);
 		free(released);
 	}
 	if(notify&&notify->storage_changed)
@@ -1005,15 +1016,30 @@ static screen*display_compose_target(display_device*display,bool*fresh){
 		picture->width==width&&picture->height==height&&picture->format==display->screen.format)
 		return picture;
 	bytes=color_format_bytes(display->screen.format);
-	if(unlikely(!bytes||!width||!height||width>SIZE_MAX/bytes)){errno=ENOTSUP;return NULL;}
+	if(unlikely(!bytes||!width||!height||width>SIZE_MAX/bytes||width>UINT32_MAX||height>UINT32_MAX)){
+		errno=ENOTSUP;
+		return NULL;
+	}
 	stride=(size_t)width*bytes;
 	if(unlikely((size_t)height>SIZE_MAX/stride)){errno=EOVERFLOW;return NULL;}
 	required=stride*(size_t)height;
-	if(required>display->rotated->length){
-		void*buffer=zalloc(required);
+	{
+		/*
+		 * A new size gets new storage, sized exactly so a 2D engine sees the
+		 * picture's own bounds: page-backed when possible, plain otherwise.
+		 */
+		struct display_rotated old=*display->rotated;
+		gfx_bo*bo=NULL;
+		void*buffer=NULL;
+		if(gfx_bo_create_cached((uint32_t)width,(uint32_t)height,stride,display->screen.format,&bo)==0&&
+			bo->cpu&&bo->size>=required)buffer=bo->cpu;
+		else{
+			if(bo)gfx_bo_put(bo),bo=NULL;
+			buffer=zalloc(required);
+		}
 		if(unlikely(!buffer)){errno=ENOMEM;return NULL;}
-		free(display->rotated->buffer);
-		display->rotated->buffer=buffer,display->rotated->length=required;
+		display->rotated->bo=bo,display->rotated->buffer=buffer,display->rotated->length=required;
+		display_rotated_storage_free(&old);
 	}
 	display->rotated->valid=false;
 	if(screen_init(picture,display->rotated->buffer,display->rotated->length,
@@ -1022,80 +1048,26 @@ static screen*display_compose_target(display_device*display,bool*fresh){
 	return picture;
 }
 
-/* Destination (x,y) of a turned w x h rectangle shows source (sx,sy). */
-static inline void display_rotate_source(uint32_t rotation,uint64_t fw,uint64_t fh,
-	uint64_t x,uint64_t y,uint64_t*sx,uint64_t*sy){
-	*sx=rotation==90?y:fw-1U-y;
-	*sy=rotation==90?fh-1U-x:x;
+/* Log once each time the turn moves between a 2D engine and gfx2d's software, or for a new reason. */
+static void display_rotate_note(display_device*display,bool hardware,int fallback){
+	struct display_rotated*rotated=display->rotated;
+	if(rotated->turned&&rotated->hardware==hardware&&rotated->fallback==fallback)return;
+	rotated->turned=true,rotated->hardware=hardware,rotated->fallback=fallback;
+	if(hardware)dev_info(display->dev,"rotation turns on a 2D engine");
+	else if(fallback==ENOTSUP||fallback==EBUSY)
+		dev_info(display->dev,"rotation turns in gfx2d software on %d CPUs: no 2D engine takes the turn (%s)",
+			gfx2d_rotate_strip_count((uint32_t)display->screen.width,(uint32_t)display->screen.height),
+			strerror(fallback));
+	else dev_warn(display->dev,"rotation turns in gfx2d software: the 2D engine failed: %s",strerror(fallback));
 }
 
-/*
- * Turn whole 8x8 blocks of 32-bit pixels: read eight source rows of eight
- * pixels, then write them transposed into eight destination rows, so both
- * sides move in cache-line runs and no pixel goes through a sized memcpy.
- */
-#define DISPLAY_ROTATE_BLOCK 8U
-static void display_rotate_block32(
-	const uint8_t*src,size_t sstride,uint8_t*dst,size_t dstride,uint32_t rotation,
-	uint64_t fx,uint64_t fy,uint64_t fw,uint64_t fh,uint64_t tx,uint64_t ty,uint64_t bx,uint64_t by
-){
-	uint32_t block[DISPLAY_ROTATE_BLOCK][DISPLAY_ROTATE_BLOCK];
-	/* The block's source corner: columns sx0.., rows sy0.. */
-	uint64_t sx0=rotation==90?by:fw-by-DISPLAY_ROTATE_BLOCK;
-	uint64_t sy0=rotation==90?fh-bx-DISPLAY_ROTATE_BLOCK:bx;
-	for(unsigned k=0;k<DISPLAY_ROTATE_BLOCK;k++)
-		memcpy(block[k],src+(fy+sy0+k)*sstride+(fx+sx0)*4U,sizeof(block[k]));
-	for(unsigned j=0;j<DISPLAY_ROTATE_BLOCK;j++){
-		uint32_t row[DISPLAY_ROTATE_BLOCK];
-		for(unsigned i=0;i<DISPLAY_ROTATE_BLOCK;i++)
-			row[i]=rotation==90?block[DISPLAY_ROTATE_BLOCK-1U-i][j]:block[i][DISPLAY_ROTATE_BLOCK-1U-j];
-		memcpy(dst+(ty+by+j)*dstride+(tx+bx)*4U,row,sizeof(row));
-	}
+int display_rotation_last_turn(const display_device*display,bool*hardware,int*fallback){
+	if(unlikely(!display||!display->rotated||!display->rotated->turned))RET(ENOENT);
+	if(hardware)*hardware=display->rotated->hardware;
+	if(fallback)*fallback=display->rotated->fallback;
+	RET(0);
 }
 
-/*
- * Copy a clockwise turn of from (w x h) in picture into to on output, for one
- * pixel size. Quarter turns of 32-bit pixels go by 8x8 blocks, the ragged edge
- * and other sizes pixel by pixel; a half turn reverses rows.
- */
-static void display_rotate_copy(
-	const screen*picture,const screen*output,size_t bytes,uint32_t rotation,
-	uint64_t fx,uint64_t fy,uint64_t fw,uint64_t fh,uint64_t tx0,uint64_t ty0
-){
-	const uint8_t*src=picture->buffer;
-	uint8_t*dst=output->buffer;
-	uint64_t tw=rotation==180?fw:fh,th=rotation==180?fh:fw;
-	uint64_t full_w=0,full_h=0;
-	if(rotation==180){
-		for(uint64_t y=0;y<th;y++){
-			const uint8_t*from=src+(fy+fh-1U-y)*picture->stride+(fx+fw-1U)*bytes;
-			uint8_t*to=dst+(ty0+y)*output->stride+tx0*bytes;
-			if(bytes==4)for(uint64_t x=0;x<tw;x++,from-=4,to+=4){
-				uint32_t pixel;
-				memcpy(&pixel,from,4),memcpy(to,&pixel,4);
-			}else for(uint64_t x=0;x<tw;x++,from-=bytes,to+=bytes)memcpy(to,from,bytes);
-		}
-		return;
-	}
-	if(bytes==4){
-		full_w=tw-tw%DISPLAY_ROTATE_BLOCK,full_h=th-th%DISPLAY_ROTATE_BLOCK;
-		for(uint64_t by=0;by<full_h;by+=DISPLAY_ROTATE_BLOCK)
-			for(uint64_t bx=0;bx<full_w;bx+=DISPLAY_ROTATE_BLOCK)
-				display_rotate_block32(src,picture->stride,dst,output->stride,rotation,
-					fx,fy,fw,fh,tx0,ty0,bx,by);
-	}
-	/* What the blocks left: the right columns of every row, then the bottom rows. */
-	for(uint64_t y=0;y<th;y++){
-		uint8_t*row=dst+(ty0+y)*output->stride;
-		for(uint64_t x=y<full_h?full_w:0;x<tw;x++){
-			uint64_t sx,sy;
-			display_rotate_source(rotation,fw,fh,x,y,&sx,&sy);
-			memcpy(row+(tx0+x)*bytes,src+(fy+sy)*picture->stride+(fx+sx)*bytes,bytes);
-		}
-	}
-}
-
-/* Turn a composed logical area onto the scanout; *scanout gets the area to flush. */
 static int display_rotate_to_scanout(display_device*display,const area*logical,area*scanout){
 	screen*picture=&display->rotated->picture,*output=&display->screen;
 	area clipped;
@@ -1109,24 +1081,22 @@ static int display_rotate_to_scanout(display_device*display,const area*logical,a
 		.height=picture->height,.stride=picture->stride,.format=picture->format};
 	destination=(gfx_bo){.cpu=output->buffer,.size=output->buffer_size,.width=output->width,
 		.height=output->height,.stride=output->stride,.format=output->format,.writable=true};
-	op=(gfx2d_op){.src=&source,.dst=&destination,.cmd={.op=GFX2D_ROTATE,.rotation=display->rotation,
+	/* The picture's page-backed storage lets an engine that maps pages read it. */
+	op=(gfx2d_op){.src=display->rotated->bo?:&source,.dst=&destination,.cmd={.op=GFX2D_ROTATE,
+		.rotation=display->rotation,
 		.from={clipped.s.x,clipped.s.y,clipped.d.x-clipped.s.x,clipped.d.y-clipped.s.y},
 		.to={scanout->s.x,scanout->s.y,scanout->d.x-scanout->s.x,scanout->d.y-scanout->s.y}}};
 	if((r=gfx2d_validate(&op))!=0)RET(r);
 	/*
-	 * Neither buffer is an imported DMA buffer, so no gfx2d engine can take the
-	 * turn and gfx2d would fall back to its generic per-pixel CPU path. A plain
-	 * copy is enough when both sides share their format.
+	 * Always through gfx2d: a 2D engine when one takes the turn, gfx2d's own
+	 * software otherwise, so a new engine needs no change here.
 	 */
-	if(picture->format==output->format){
-		size_t bytes=color_format_bytes(picture->format);
-		if(bytes>=1&&bytes<=4){
-			display_rotate_copy(picture,output,bytes,display->rotation,
-				op.cmd.from.x,op.cmd.from.y,op.cmd.from.w,op.cmd.from.h,op.cmd.to.x,op.cmd.to.y);
-			RET(0);
-		}
+	if((r=gfx2d_accelerate(&op))==0){
+		display_rotate_note(display,true,0);
+		RET(0);
 	}
-	return gfx2d_execute(&op);
+	display_rotate_note(display,false,r);
+	return gfx2d_cpu_exec(&op);
 }
 
 display_layer*display_layer_valid(display_layer*layer){
@@ -2632,7 +2602,7 @@ int display_device_unregister(display_device*display){
 		spinlock_unlock_irqrestore(&display->screen.lock,flags);
 		display_compose_event(display);
 		while(atomic_read(&display->references))cpu_relax();
-		if(display->rotated)free(display->rotated->buffer);
+		if(display->rotated)display_rotated_storage_free(display->rotated);
 		free(display->rotated);
 		display->rotated=NULL;
 	}
