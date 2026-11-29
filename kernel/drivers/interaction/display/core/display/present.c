@@ -172,6 +172,8 @@ static int present_commit(display_present*p,display_frame_state*state,bool*enter
 	const display_driver*driver=(const display_driver*)access.device->driver;
 	uintn_t flags=spinlock_lock_irqsave(&access.screen->lock);
 	if(display->unregistering)r=ENODEV;
+	/* The output may have turned since submit: it then only shows composed layers. */
+	else if(display->rotation)r=ENOTSUP;
 	else if(access.screen->changing||
 		((access.screen->flushing||display->composing)&&!p->kernel_scene))r=EAGAIN;
 	else if(!driver->ops||!driver->ops->present)r=ENOTSUP;

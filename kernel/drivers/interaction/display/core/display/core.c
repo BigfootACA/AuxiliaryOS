@@ -749,6 +749,7 @@ static int display_rotation_apply(display_device*display){
 	area full;
 	uintn_t flags,layer_flags;
 	display_layer*primary,*notify=NULL;
+	struct display_rotated*released=NULL;
 	uint32_t degrees=display->rotation_setting?display->rotation_setting-1U:display->rotation_default;
 	if(!display->registered){
 		display->rotation=degrees;
@@ -774,9 +775,24 @@ static int display_rotation_apply(display_device*display){
 			r=screen_mark_dirty_locked(&display->screen,&full);
 			changed=true;
 		}
+		if(!r&&!degrees){
+			/* Back upright: a primary that fits the scanout scans out directly again. */
+			if(primary&&!primary->direct&&
+				display_primary_eligible_locked(display,primary,&primary->state,display->layer_count)){
+				uintn_t primary_flags=spinlock_lock_irqsave(&primary->screen.lock);
+				if(!display_primary_switch_locked(display,primary,true))notify=primary;
+				spinlock_unlock_irqrestore(&primary->screen.lock,primary_flags);
+			}
+			/* Nothing composes into the logical picture any more. */
+			released=display->rotated,display->rotated=NULL;
+		}
 	}
 	spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
 	spinlock_unlock_irqrestore(&display->screen.lock,flags);
+	if(released){
+		free(released->buffer);
+		free(released);
+	}
 	if(notify&&notify->storage_changed)
 		notify->storage_changed(notify,notify->owner);
 	if(changed){
@@ -784,8 +800,15 @@ static int display_rotation_apply(display_device*display){
 		display_frame_bus_rotation_changed(display->dev);
 		display_notify(display->dev,DISPLAY_NOTIFY_GEOMETRY_CHANGED);
 		display_clients_schedule(display);
-		/* Show the turned picture now rather than at the next damage. */
-		(void)display_refresh(display->dev);
+		/*
+		 * Show the turned picture now rather than at the next damage. EBUSY means
+		 * a flush is running, which composes the whole picture marked above.
+		 */
+		{
+			int refreshed=display_refresh(display->dev);
+			if(refreshed&&refreshed!=EBUSY)
+				dev_warn(display->dev,"refresh after rotation: %s",strerror(refreshed));
+		}
 	}
 	return r;
 }
@@ -1753,6 +1776,13 @@ static bool display_overlay_damage(const display_device*display,const display_la
 	return valid;
 }
 
+/* Refresh a logical area of the picture, which the output tracks on the scanout. */
+static int display_refresh_logical(display_device*display,const area*logical){
+	area scanout;
+	if(!display_area_to_scanout(display,logical,&scanout))RET(0);
+	return screen_refresh_replace(&display->screen,&scanout);
+}
+
 static bool display_overlay_has_peer(display_device*display,display_layer*layer){
 	bool found=false;
 	uintn_t flags=spinlock_lock_irqsave(&display->layer_lock);
@@ -1967,7 +1997,7 @@ int display_overlay_paint(display_layer*layer){
 	display=layer->display;
 	if(display_hardware_layers(display)){
 		full=(area){{0,0},{layer->screen.width,layer->screen.height}};
-		if(!display_layer_map_area(display,layer,&full,&mapped))RET(0);
+		if(!display_layer_map_scanout(display,layer,&full,&mapped))RET(0);
 		return screen_refresh_replace(&display->screen,&mapped);
 	}
 	(void)mutex_lock_uninterruptible(&display->overlay_lock);
@@ -1978,7 +2008,7 @@ int display_overlay_paint(display_layer*layer){
 		int result;
 		display->overlay_refreshing=true;
 		mutex_unlock(&display->overlay_lock);
-		result=dirty_valid?screen_refresh_replace(&display->screen,&dirty):0;
+		result=dirty_valid?display_refresh_logical(display,&dirty):0;
 		(void)mutex_lock_uninterruptible(&display->overlay_lock);
 		display_overlay_retry(display,&dirty,dirty_valid,result);
 		display->overlay_refreshing=false;
@@ -2025,7 +2055,7 @@ int display_overlay_move(display_layer*layer,int64_t x,int64_t y){
 			display_overlay_merge_damage(&dirty,&dirty_valid,&rect);
 		display->overlay_refreshing=true;
 		mutex_unlock(&display->overlay_lock);
-		result=dirty_valid?screen_refresh_replace(&display->screen,&dirty):0;
+		result=dirty_valid?display_refresh_logical(display,&dirty):0;
 		(void)mutex_lock_uninterruptible(&display->overlay_lock);
 		display_overlay_retry(display,&dirty,dirty_valid,result);
 		display->overlay_refreshing=false;
