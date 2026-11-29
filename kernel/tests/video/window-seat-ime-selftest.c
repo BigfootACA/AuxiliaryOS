@@ -455,6 +455,23 @@ static int window_seat_ime_selftest(void){
 	check(!r&&lifetime_new_id>lifetime_id,
 		"unregister and register never reuse an input object ID");
 
+	input_report_key(&test_keyboard,KEY_A,true);
+	input_sync(&test_keyboard);
+	input_report_key(&test_remote,KEY_LEFT,true);
+	input_sync(&test_remote);
+	input_report_key(&test_controller,TEST_BTN_SOUTH,true);
+	input_sync(&test_controller);
+	for(unsigned attempt=0;attempt<64&&(
+		!test_modes_has_id(window_path,keyboard_id)||
+		!test_modes_has_id(window_path,remote_id)||
+		!test_modes_has_id(window_path,controller_id));attempt++)
+		task_yield();
+	check(test_modes_has_id(window_path,keyboard_id)&&
+		test_modes_has_id(window_path,remote_id)&&
+		test_modes_has_id(window_path,controller_id),
+		"three production role sources are assigned before the bound test");
+	test_drain(connection);
+
 	for(unsigned index=0;index<TEST_BOUND_COUNT;index++){
 		snprintf(test_bound_names[index],sizeof(test_bound_names[index]),
 			"ime-ipc-bound-%u",index);
