@@ -260,6 +260,9 @@ static void gfx2d_bus_test_close_acquire(gfx2d_bus_test*t,
 	if(!call_task)goto unregister;
 	check(wait_for_completion_timeout(&hook.called,20)==0&&hook.closed,
 		"an acquire lookup pins the source queue before source close");
+	complete_all(&gate.release_check);
+	check(!selftest_wait_completion(&call.done)&&!call.result,
+		"an already acquired dependency survives source close");
 	target_client=window_client_find(&t->dev,target,t->conn->id);
 	check(target_client!=NULL,"target client remains addressable for fence lookup");
 	registry_reserved=target_client&&!window_device_registry_reserve(&registry_index);
@@ -276,9 +279,6 @@ static void gfx2d_bus_test_close_acquire(gfx2d_bus_test*t,
 		check(wait_for_completion_timeout(&hook.called,20)==0&&hook.closed,
 			"a fence lookup pins its queue across target close");
 	}
-	complete_all(&gate.release_check);
-	check(!selftest_wait_completion(&call.done)&&!call.result,
-		"an already acquired dependency survives source close");
 	if(fence)check(!display_fence_wait(fence,1000),
 		"a producer fence completes after its target queue closes");
 unregister:
