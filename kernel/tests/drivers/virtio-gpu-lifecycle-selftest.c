@@ -110,6 +110,18 @@ static bool wait_responses(size_t count){
 	}
 	return true;
 }
+
+static bool wait_outputs_ready(virtio_gpu_device *gpu, size_t count)
+{
+	selftest_wait_while_state(!gpu || gpu->output_count < count ||
+		!gpu->outputs[0] || !gpu->outputs[1] ||
+		!((virtio_gpu_output *)gpu->outputs[0]->data)->display.endpoint ||
+		!((virtio_gpu_output *)gpu->outputs[1]->data)->display.endpoint,
+		"outputs=%zu expected=%zu", gpu ? gpu->output_count : 0, count) {
+		task_yield();
+	}
+	return true;
+}
 static int dependent_prepare(device_handoff_participant*p,void**prepared){(void)p;*prepared=NULL;return 0;}
 static int dependent_step(device_handoff_participant*p,void*prepared){(void)p,(void)prepared;return 0;}
 static void dependent_release(device_handoff_participant*p,void*prepared){(void)p,(void)prepared;}
@@ -149,6 +161,7 @@ static int vgpu_lifecycle_selftest(void){
 		"probe two independent VirtIO GPU scanouts");
 	if(!r){
 		virtio_gpu_device*gpu=t.vdev.driver_data;
+		(void)wait_outputs_ready(gpu, 2);
 		virtio_gpu_output*first=gpu->outputs[0]?gpu->outputs[0]->data:NULL;
 		virtio_gpu_output*second=gpu->outputs[1]?gpu->outputs[1]->data:NULL;
 		display_record first_record={0},second_record={0};

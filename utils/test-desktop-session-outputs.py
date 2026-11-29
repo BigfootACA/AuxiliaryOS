@@ -43,6 +43,16 @@ def shell_pids(guest):
     return next(set(line.split()) for line in result.splitlines() if re.fullmatch(r"[0-9]+(?: [0-9]+)*", line))
 
 
+def output_rows(value):
+    if isinstance(value, list):
+        return value
+    assert isinstance(value, dict), value
+    assert value["inventoryGeneration"] > 0, value
+    rows = value.get("outputs")
+    assert isinstance(rows, list), value
+    return rows
+
+
 def wait_for(observe, ready, description):
     wait = Wait(description)
     while True:
@@ -65,7 +75,7 @@ def main():
                        initrd="test-initramfs.cpio",
                        cmdline="loglevel=6 usb_gadget_functions=adb driver_selftest=window-output-hotplug")
         guest.desktop()
-        initial = guest.call("/kernel/window", "Outputs")
+        initial = output_rows(guest.call("/kernel/window", "Outputs"))
         assert len(initial) == 1, initial
         primary = initial[0]["index"]
         guest.command(f"busctl --timeout 300000 wait /desktop/wm/{primary} Screenshot")
@@ -83,7 +93,7 @@ def main():
         guest.command(f"echo {primary} >/tmp/desktop-output-primary")
         guest.command("rm /bin/desktopd && ln -s /bin/desktop-output-gate /bin/desktopd")
         guest.call("/test/window-output", "Add")
-        outputs = guest.call("/kernel/window", "Outputs")
+        outputs = output_rows(guest.call("/kernel/window", "Outputs"))
         assert len(outputs) == 2, outputs
         late = next(item["index"] for item in outputs if item["index"] != primary)
         expected = {"window-manager", "assistive", "desktop-shell"}
@@ -92,7 +102,7 @@ def main():
                  "late children did not reach the gate before opening their output")
         assert owner_pid(guest, f"/desktop/wm/{late}", "Screenshot") is None
         guest.call("/test/window-output", "Remove")
-        assert guest.call("/kernel/window", "Outputs") == initial
+        assert output_rows(guest.call("/kernel/window", "Outputs")) == initial
         wait_for(lambda: listing(guest, "/test/desktop-output-gate"), lambda entries: not entries,
                  "removed output's children were not retired")
         assert session_pid(guest) == supervisor
@@ -100,7 +110,7 @@ def main():
         assert {path: owner_pid(guest, path) for path in shared} == shared
         guest.command("rm /tmp/desktop-output-primary")
         guest.call("/test/window-output", "Add")
-        outputs = guest.call("/kernel/window", "Outputs")
+        outputs = output_rows(guest.call("/kernel/window", "Outputs"))
         assert len(outputs) == 2, outputs
         late = next(item["index"] for item in outputs if item["index"] != primary)
         guest.command(f"busctl --timeout 300000 wait /desktop/wm/{late} Screenshot")
