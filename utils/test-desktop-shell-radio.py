@@ -53,6 +53,7 @@ def open_mobile_shade(guest):
 
 
 def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
+    output.mkdir(parents=True, exist_ok=True)
     guest = Desktop.__new__(Desktop)
     try:
         guest.__init__(build, output, qemu_args=qemu_args, cmdline=cmdline)
@@ -91,7 +92,8 @@ def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
             assert 'checkbox "Bluetooth"' not in tree, tree
             print(f"PASS desktop-shell-radio {name}: no false radio tiles", flush=True)
     finally:
-        guest.close()
+        if hasattr(guest, "process"):
+            guest.close()
 
 
 def main():
