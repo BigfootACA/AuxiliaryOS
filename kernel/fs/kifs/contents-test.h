@@ -2,6 +2,8 @@
 /* Immutable inventory used only by role-focused test builds. */
 #define KIFS_TEST_UNIT(id,name,file) \
 	KIFS_FILE(id,"/etc/esysmgr/units/"#name".yaml",UNITDIR,/file.yaml,0444)
+#define KIFS_TEST_MASKED_UNIT(id,name,file) \
+	KIFS_MASKED_FILE(id,"/etc/esysmgr/units/"#name".yaml",UNITDIR,/file.yaml,0444)
 #define KIFS_TEST_BIN(id,name,file) \
 	KIFS_FILE(id,"/bin/"#name,OUTDIR,/user/file.stripped.elf,0555)
 
@@ -14,9 +16,10 @@ KIFS_TEST_UNIT(unit_test_role_pending_admin_drop,test-role-pending-admin-drop,te
 KIFS_TEST_UNIT(unit_test_role_untrusted,test-role-untrusted,test-role-untrusted)
 KIFS_TEST_UNIT(unit_test_role_accessibility,test-role-accessibility,test-role-accessibility)
 KIFS_TEST_UNIT(unit_test_role_accessibility_other,test-role-accessibility-other,test-role-accessibility-other)
-KIFS_TEST_UNIT(unit_test_role_missing_user,test-role-missing-user,test-role-missing-user)
+KIFS_TEST_MASKED_UNIT(unit_test_role_missing_user,test-role-missing-user,test-role-missing-user)
 KIFS_TEST_BIN(role_probe,role-probe,role-probe)
 KIFS_TEST_BIN(role_probe_other,role-probe-other,role-probe)
 
 #undef KIFS_TEST_UNIT
+#undef KIFS_TEST_MASKED_UNIT
 #undef KIFS_TEST_BIN
