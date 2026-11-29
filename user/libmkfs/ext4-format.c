@@ -204,6 +204,7 @@ static int format_resize_inode(ext4_format_state*state){
 	uint32_t backups=0;
 	int error;
 	if(!(geometry->compat&EXT4_PROFILE_COMPAT_RESIZE_INODE))return 0;
+	if(!geometry->reserved_gdt)return 0;
 	for(uint32_t group=1;group<geometry->new_groups;group++)
 		if(mkfs_ext4_growth_has_super(geometry,group))backups++;
 	if(backups>EXT4_FORMAT_BLOCK/4)return EOPNOTSUPP;
