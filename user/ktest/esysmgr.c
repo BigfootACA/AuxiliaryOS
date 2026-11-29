@@ -131,6 +131,7 @@ static void test_roles(void)
 	check(!access("/kifs/etc/esysmgr/units/test-role-missing-user.yaml",R_OK),
 		"the trusted missing-user role fixture is present");
 	if(!access("/kifs/etc/esysmgr/units/test-role-missing-user.yaml",R_OK)){
+		unlink("/etc/esysmgr/units/test-role-missing-user.yaml");
 		write_file("/etc/esysmgr/units/test-role-missing-user.yaml","");
 		check(!call("DaemonReload",NULL),
 			"mask the missing-user role fixture before testing it");
