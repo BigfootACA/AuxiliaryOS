@@ -111,7 +111,7 @@ def check_services(guest, svc, enforcing):
         check_ids(svc, 2000)
         print("PASS ADB shell_v2 and exec use the shell UID and GID", flush=True)
 
-        tty = svc.service("shell:tty", keep=True)
+        tty = svc.service("shell,pty:tty", keep=True)
         assert tty.startswith(b"/dev/pts/") and tty.endswith(b"\n"), tty
         print("PASS enforcing ADB shell allocates /dev/pts/N and reports a tty",
               flush=True)
