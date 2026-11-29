@@ -41,6 +41,12 @@ enum desktop_session_service_id{
 	DESKTOP_SESSION_SERVICE_TYPE_COUNT,
 };
 
+static inline bool desktop_session_service_is_accessibility(
+	enum desktop_session_service_id service_id
+){
+	return service_id==DESKTOP_SESSION_SERVICE_ASSISTIVE;
+}
+
 struct desktop_session_display{
 	char text[DESKTOP_SESSION_DISPLAY_TEXT_MAX];
 	unsigned id;
@@ -75,7 +81,8 @@ struct desktop_session_options{
 
 struct desktop_session_process_ops{
 	pid_t(*spawn)(
-		void*opaque,const char*path,char*const argv[]
+		void*opaque,const char*path,char*const argv[],
+		enum desktop_session_service_id service_id
 	);
 	pid_t(*wait)(void*opaque,pid_t pid,int*status,int options);
 	int(*signal_group)(void*opaque,pid_t leader,int signal_number);

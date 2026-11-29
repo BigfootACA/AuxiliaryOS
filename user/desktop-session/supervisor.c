@@ -210,7 +210,7 @@ static int session_spawn(
 	count=session_build_argv(session,service,arguments,capacity);
 	if(count==SIZE_MAX){free(arguments);errno=E2BIG;return -1;}
 	pid=session->process->spawn(
-		session->backend_opaque,service->path,arguments
+		session->backend_opaque,service->path,arguments,service->id
 	);
 	saved=errno;
 	free(arguments);

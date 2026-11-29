@@ -97,6 +97,11 @@ void test_window_accessibility(void){
 	application->has_window=true;
 	check(window_accessibility_claim_call(application)==EPERM,
 		"an ordinary app with its own window cannot claim the accessibility owner slot");
+	assistive->has_window=false;
+	assistive->owner_role=AUX_ROLE_NONE;
+	check(window_accessibility_claim_call(assistive)==EPERM,
+		"a service without a kernel-stamped accessibility role cannot claim after exec");
+	assistive->has_window=true;
 	assistive->owner_role=AUX_ROLE_SERVICE;
 	check(window_accessibility_claim_call(assistive)==EPERM,
 		"an unrelated service cannot claim the accessibility owner slot");

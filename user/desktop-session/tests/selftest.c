@@ -36,6 +36,8 @@ struct session_mock{
 	pid_t next_pid;
 	session_mock_child children[SESSION_MOCK_CHILDREN];
 	char paths[SESSION_MOCK_CHILDREN][SESSION_MOCK_TEXT_CAPACITY];
+	enum desktop_session_service_id service_ids[SESSION_MOCK_CHILDREN];
+	bool role_requests[SESSION_MOCK_CHILDREN];
 	char arguments[SESSION_MOCK_CHILDREN][SESSION_MOCK_ARGUMENTS][
 		SESSION_MOCK_TEXT_CAPACITY
 	];
@@ -67,7 +69,10 @@ static void mock_reset(void){
 	mock.next_pid=100;
 }
 
-static pid_t mock_spawn(void*opaque,const char*path,char*const argv[]){
+static pid_t mock_spawn(
+	void*opaque,const char*path,char*const argv[],
+	enum desktop_session_service_id service_id
+){
 	session_mock*state=opaque;
 	size_t index=state->child_count;
 	if(state->fail_spawns){state->fail_spawns--;errno=EAGAIN;return -1;}
@@ -75,6 +80,8 @@ static pid_t mock_spawn(void*opaque,const char*path,char*const argv[]){
 	state->children[index]=(session_mock_child){.pid=state->next_pid++};
 	if(strlen(path)>=sizeof(state->paths[index])){errno=ENAMETOOLONG;return -1;}
 	strcpy(state->paths[index],path);
+	state->service_ids[index]=service_id;
+	state->role_requests[index]=desktop_session_service_is_accessibility(service_id);
 	while(argv[state->argument_counts[index]]){
 		size_t argument=state->argument_counts[index];
 		if(argument>=SESSION_MOCK_ARGUMENTS||
@@ -385,8 +392,11 @@ static void test_argv_and_optional_service(void){
 		!strcmp(mock.arguments[1][1],"--display")&&!strcmp(mock.arguments[1][2],"02"),
 		"primary notification service receives its display");
 	check(!strcmp(mock.paths[2],"/bin/desktopd")&&
-		mock.argument_counts[2]==3&&!strcmp(mock.arguments[2][0],"/bin/assistive")&&
-		!strcmp(mock.arguments[2][1],"--display")&&!strcmp(mock.arguments[2][2],"02"),
+		mock.role_requests[2]&&mock.argument_counts[2]==4&&
+		!strcmp(mock.arguments[2][0],"/bin/assistive")&&
+		!strcmp(mock.arguments[2][1],"--display")&&
+		!strcmp(mock.arguments[2][2],"02")&&
+		!strcmp(mock.arguments[2][3],"--print"),
 		"primary assistive service claims its display accessibility owner");
 	check(!strcmp(mock.paths[3],"/bin/desktopd")&&
 		mock.argument_counts[3]==15&&!strcmp(mock.arguments[3][0],"/bin/desktop-shell")&&
@@ -624,6 +634,19 @@ static void test_image_daemon(void){
 	stop_session();
 }
 
+static void test_spawn_identity(void){
+	char*forged[]={(char*)"/bin/assistive",NULL};
+	mock_reset();
+	check(mock_spawn(&mock,"/bin/desktopd",forged,
+		DESKTOP_SESSION_SERVICE_SHELL)>0&&
+		!mock.role_requests[0],
+		"a forged assistive argv never grants a non-assistive service role");
+	mock_reset();
+	check(mock_spawn(&mock,"/bin/desktopd",forged,
+		DESKTOP_SESSION_SERVICE_ASSISTIVE)>0&&mock.role_requests[0],
+		"the trusted assistive service id requests the accessibility role");
+}
+
 static void test_bootmenu_resources(void){
 	char path[]="/tmp/desktop-session-menu-XXXXXX";
 	int descriptor=mkstemp(path);
@@ -760,6 +783,7 @@ int main(void){
 	test_late_display();
 	test_output_removal();
 	test_image_daemon();
+	test_spawn_identity();
 	test_bootmenu();
 	test_bootmenu_resources();
 	test_restart_limit();

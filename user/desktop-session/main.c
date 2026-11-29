@@ -26,7 +26,8 @@ static void desktop_session_signal_handler(int signal_number){
 }
 
 static pid_t desktop_session_posix_spawn(
-	void*opaque,const char*path,char*const argv[]
+	void*opaque,const char*path,char*const argv[],
+	enum desktop_session_service_id service_id
 ){
 	pid_t child;
 	int saved,status;
@@ -36,10 +37,10 @@ static pid_t desktop_session_posix_spawn(
 	if(!child){
 		const char*accessibility_log=getenv("AUX_ACCESSIBILITY_LOG");
 		if(setpgid(0,0)<0)_exit(127);
-		if(argv&&argv[0]&&!strcmp(argv[0],"/bin/assistive")&&
+		if(desktop_session_service_is_accessibility(service_id)&&
 			prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_ACCESSIBILITY,0,0,0)<0)
 			_exit(127);
-		if(argv&&argv[0]&&!strcmp(argv[0],"/bin/assistive")&&
+		if(desktop_session_service_is_accessibility(service_id)&&
 			accessibility_log&&accessibility_log[0]){
 			int output=open(accessibility_log,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0600);
 			if(output<0||dup2(output,STDOUT_FILENO)<0||dup2(output,STDERR_FILENO)<0)

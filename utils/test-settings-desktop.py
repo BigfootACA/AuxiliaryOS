@@ -429,6 +429,23 @@ def run_desktop(build, output, width, height, actions):
         guest.close()
 
 
+def run_accessibility_only(build, output):
+    output.mkdir(parents=True)
+    guest = Guest(build, output, 1024, 768)
+    try:
+        guest.desktop()
+        guest.command("esysctl stop bootmgrd")
+        guest.command("settings-selftest mock-owner &")
+        guest.wait_log("settings mock owner: ready")
+        guest.start_settings(False)
+        guest.accessibility()
+        tree = guest.dump()
+        assert "window " in tree, "R4-1 tree read returned no windows"
+        print("R4_1_SERVICE_EXEC_CLAIM_TREE_PASS", flush=True)
+    finally:
+        guest.close()
+
+
 def run_actions(guest):
     guest.settings("Wi-Fi")
     guest.tab_to("Scan")
@@ -517,6 +534,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", default=os.environ.get("O", "build-codex"))
     parser.add_argument("--output")
+    parser.add_argument("--a11y-only", action="store_true")
     args = parser.parse_args()
     build = Path(args.build).resolve()
     output = Path(args.output).resolve() if args.output else build / "settings-desktop"
@@ -524,9 +542,12 @@ def main():
         shutil.rmtree(output)
     output.mkdir(parents=True)
     try:
-        run_desktop(build, output / "desktop", 1024, 768, True)
-        run_desktop(build, output / "mobile", 480, 800, False)
-        print("settings desktop: all checks passed", flush=True)
+        if args.a11y_only:
+            run_accessibility_only(build, output / "a11y")
+        else:
+            run_desktop(build, output / "desktop", 1024, 768, True)
+            run_desktop(build, output / "mobile", 480, 800, False)
+            print("settings desktop: all checks passed", flush=True)
     finally:
         print(f"artifacts: {output}", flush=True)
 
