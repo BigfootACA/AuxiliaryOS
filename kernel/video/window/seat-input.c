@@ -428,6 +428,7 @@ static window_seat_source*window_seat_find_source_locked(window_seat*seat,input_
 int window_seat_add_input(window_seat*seat,input_dev*device){
 	window_compositor*compositor=seat?seat->compositor:NULL;
 	window_seat_source*replacement=NULL,*retired=NULL;
+	window_seat_batch batch={.seat=seat};
 	size_t replacement_capacity=0;
 	uintn_t flags;
 	int r;
@@ -440,14 +441,18 @@ int window_seat_add_input(window_seat*seat,input_dev*device){
 			r=window_seat_find_source_locked(seat,device,true)?0:EFAULT;
 		}else if(unlikely(seat->input_count==UINT_MAX))r=EOVERFLOW;
 		else if(replacement&&replacement_capacity>seat->source_capacity){
+			if(seat->gesture.active)
+				window_seat_gesture_reset_locked(seat,&batch);
 			memcpy(replacement,seat->sources,seat->source_capacity*sizeof(*replacement));
 			retired=seat->sources;
 			seat->sources=replacement;
 			seat->source_capacity=replacement_capacity;
 			replacement=NULL;
 			r=window_seat_find_source_locked(seat,device,true)?0:EFAULT;
+			window_seat_batch_arm_locked(seat,&batch);
 		}else r=EAGAIN;
 		spinlock_unlock_irqrestore(&compositor->lock,flags);
+		window_seat_dispatch(seat,&batch);
 		free(retired);
 		retired=NULL;
 		if(r!=EAGAIN){

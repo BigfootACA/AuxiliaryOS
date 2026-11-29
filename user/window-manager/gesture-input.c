@@ -562,6 +562,7 @@ int wm_gesture_float_window(wm_state*state){
 		for(uint32_t index=0;index<status.window_count;index++){
 			if(gui_window_client_manager_window(&state->manager,0,index,0,
 				status.generation,&target_window)<0)continue;
+			if(target_window.id==focused.id)continue;
 			if(!wm_gesture_window_eligible(state,&target_window,focused.desktop_id)||
 				target_window.width<160U||target_window.height<160U||
 				!(target_window.capabilities&WINDOW_WINDOW_CAPABILITY_RESIZE)||

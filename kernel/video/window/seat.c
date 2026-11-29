@@ -147,6 +147,8 @@ void window_seat_focus_locked(
 		seat->keyboard_focus_info=*target;
 		return;
 	}
+	if(seat->gesture.active)
+		window_seat_gesture_reset_locked(seat,batch);
 	seat->focus_generation++;
 	if(!seat->focus_generation)seat->focus_generation++;
 	if(seat->keyboard_focus_valid){
@@ -429,12 +431,13 @@ int window_seat_destroy(window_seat*seat){
 	if(unlikely(!window_seat_valid_locked(seat)))r=ENODEV;
 	else if(seat->dispatching||seat->event_count)r=EBUSY;
 	else{
-		ktimer_cancel(&seat->gesture_timer);
 		compositor->seat=NULL;
 		seat->registered=false;
+		seat->stopping=true;
 	}
 	spinlock_unlock_irqrestore(&compositor->lock,flags);
 	if(!r){
+		ktimer_cancel(&seat->gesture_timer);
 		free(seat->sources);
 		free(seat);
 	}

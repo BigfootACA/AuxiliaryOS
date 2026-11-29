@@ -8,6 +8,9 @@
 #include<kernel/interaction/display/display.h>
 #include<kernel/interaction/input/input.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/task/sync.h>
+#include<kernel/task/task-api.h>
+#include<kernel/time/timer.h>
 #include<kernel/video/window.h>
 #include"../../video/window/device-private.h"
 #include"../../video/window/seat-private.h"
@@ -33,6 +36,38 @@ typedef struct window_gesture_state{
 }window_gesture_state;
 
 static unsigned window_gesture_failures;
+
+typedef struct window_gesture_destroy_race{
+	window_seat*seat;
+	completion entered;
+	completion release;
+	completion destroyed;
+	spinlock*lock;
+	bool destroy_started;
+	bool callback_saw_lock_busy;
+	int result;
+}window_gesture_destroy_race;
+
+static window_gesture_destroy_race*window_gesture_destroy_active;
+
+static void window_gesture_destroy_timer(ktimer*timer){
+	window_gesture_destroy_race*race=window_gesture_destroy_active;
+	(void)timer;
+	if(!race)return;
+	complete(&race->entered);
+	(void)selftest_wait_completion(&race->release);
+	while(!__atomic_load_n(&race->destroy_started,__ATOMIC_ACQUIRE))task_yield();
+	if(spinlock_trylock(race->lock))race->callback_saw_lock_busy=true;
+	else spinlock_unlock(race->lock);
+}
+
+static int window_gesture_destroy_worker(void*data){
+	window_gesture_destroy_race*race=data;
+	__atomic_store_n(&race->destroy_started,true,__ATOMIC_RELEASE);
+	race->result=window_seat_destroy(race->seat);
+	complete(&race->destroyed);
+	return 0;
+}
 
 static int window_gesture_flush(device*dev,const area*dirty){
 	(void)dev;
@@ -152,6 +187,15 @@ static int __attribute__((noinline)) window_gesture_selftest(void){
 		.opacity=255,
 		.visible=true,
 	};
+	static window_config focus_config={
+		.id=2,
+		.x=200,
+		.width=200,
+		.height=200,
+		.format=FORMAT_RGBA8888,
+		.opacity=255,
+		.visible=true,
+	};
 	static window_seat_gesture_region region={.x=0,.y=0,.width=100,.height=WINDOW_GESTURE_HEIGHT};
 	static window_device windowdev;
 	static window_client app_client,manager_client,other_client;
@@ -166,6 +210,7 @@ static int __attribute__((noinline)) window_gesture_selftest(void){
 	window_desktop*desktop=NULL;
 	window_seat*seat=NULL;
 	window*win=NULL;
+	window*focus_win=NULL;
 	void*buffer=NULL;
 	int r=0;
 
@@ -190,6 +235,7 @@ static int __attribute__((noinline)) window_gesture_selftest(void){
 	if((r=window_compositor_create(&dev,&compositor))!=0)goto out;
 	if((r=window_compositor_active_desktop(compositor,&desktop))!=0)goto out;
 	if((r=window_create_on_desktop(desktop,&config,&win))!=0)goto out;
+	if((r=window_create_on_desktop(desktop,&focus_config,&focus_win))!=0)goto out;
 	if((r=window_compositor_commit(compositor))!=0)goto out;
 	if((r=window_seat_create(compositor,window_gesture_event,&state,&seat))!=0)goto out;
 	if((r=input_set_capability(&touch,EV_ABS,ABS_MT_SLOT))!=0)goto out;
@@ -275,6 +321,7 @@ static int __attribute__((noinline)) window_gesture_selftest(void){
 
 	/* The deadline path must replay once and terminate the manager stream before
 	 * later motion or UP can be interpreted as a second system gesture. */
+	window_gesture_reset(&state);
 	window_gesture_reset(&state);
 	(void)window_seat_set_gesture_owner(seat,&owner_a);
 	(void)window_seat_set_gesture_regions(seat,&region,1,false,&owner_a);
@@ -452,6 +499,17 @@ static int __attribute__((noinline)) window_gesture_selftest(void){
 	);
 	(void)window_gesture_contact(seat,&touch,1,-1,20,200);
 	window_gesture_reset(&state);
+	(void)window_seat_set_gesture_owner(seat,&owner_a);
+	(void)window_seat_set_gesture_regions(seat,&region,1,false,&owner_a);
+	(void)window_gesture_contact(seat,&touch,0,19,20,200);
+	uint64_t focus_stale=state.stream;
+	window_gesture_check(
+		window_seat_clear_keyboard_focus(seat)==0&&
+			window_seat_resolve_gesture(seat,focus_stale,true,&owner_a)==ESTALE,
+		"focus change terminates a live gesture before its owner can resolve it"
+	);
+	(void)window_gesture_contact(seat,&touch,0,-1,20,200);
+	window_gesture_reset(&state);
 	r=window_gesture_contact(seat,&touch,0,5,20,200);
 	window_gesture_check(!r&&state.begin==1,"reset case starts a candidate");
 	/* Model a queued event left behind by the reset source. */
@@ -477,8 +535,67 @@ static int __attribute__((noinline)) window_gesture_selftest(void){
 	region.width=100;
 
 	window_gesture_check(window_seat_remove_input(seat,&touch)==0,"touch source detaches cleanly");
+	{
+		static input_dev expansion[16];
+		memzero(expansion,sizeof(expansion));
+		(void)window_seat_set_gesture_owner(seat,&owner_b);
+		(void)window_seat_set_gesture_regions(seat,&region,1,false,&owner_b);
+		(void)window_gesture_contact(seat,&touch,0,20,20,200);
+		for(unsigned index=0;index<ARRAY_SIZE(expansion);index++){
+			expansion[index].kind=INPUT_DEVICE_BUTTONS;
+			window_gesture_check(
+				window_seat_add_input(seat,&expansion[index])==0,
+				"input expansion accepts the next source while a gesture is live"
+			);
+		}
+		window_gesture_check(
+			!seat->gesture.active&&seat->source_capacity>=32U,
+			"source-table expansion terminates a live gesture before moving storage"
+		);
+		for(unsigned index=0;index<ARRAY_SIZE(expansion);index++)
+			(void)window_seat_remove_input(seat,&expansion[index]);
+		(void)window_gesture_contact(seat,&touch,0,-1,20,200);
+	}
+	{
+		window_gesture_destroy_race race={.seat=seat,.lock=&compositor->lock};
+		task*worker=NULL;
+		uintn_t flags;
+		completion_init(&race.entered,"gesture-destroy-timer-entered");
+		completion_init(&race.release,"gesture-destroy-timer-release");
+		completion_init(&race.destroyed,"gesture-destroy-worker-done");
+		window_gesture_destroy_active=&race;
+		seat->gesture_timer.fn=window_gesture_destroy_timer;
+		ktimer_arm(&seat->gesture_timer,timer_read_milliseconds());
+		window_gesture_check(
+			!selftest_wait_completion(&race.entered),
+			"gesture timer callback enters before seat destruction"
+		);
+		flags=spinlock_lock_irqsave(&compositor->lock);
+		worker=task_create_kernel_ex(
+			"gesture-destroy-worker",window_gesture_destroy_worker,&race,
+			TASK_PRIORITY_HIGHEST,false
+		);
+		if(worker&&task_start(worker))task_free(worker),worker=NULL;
+		spinlock_unlock_irqrestore(&compositor->lock,flags);
+		task_yield();
+		complete(&race.release);
+		if(worker){
+			window_gesture_check(
+				!selftest_wait_completion(&race.destroyed)&&race.result==0,
+				"seat destroy completes while a timer callback is waiting"
+			);
+			window_gesture_check(
+				!race.callback_saw_lock_busy,
+				"timer callback never waits on compositor lock during seat destroy"
+			);
+			(void)task_join(worker,NULL);
+			seat=NULL;
+			window_gesture_destroy_active=NULL;
+		}
+	}
 	out:
 	if(win)(void)window_destroy(win);
+	if(focus_win)(void)window_destroy(focus_win);
 	if(seat)(void)window_seat_destroy(seat);
 	if(compositor)(void)window_compositor_destroy(compositor);
 	if(state.display.registered)(void)display_device_unregister(&state.display);

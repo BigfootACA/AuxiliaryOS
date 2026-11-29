@@ -1884,6 +1884,11 @@ static void test_gesture_window_layout(void){
 	wm_test_focused_id=first->id;
 	memset(&mock.actions,0,sizeof(mock.actions));
 	mock.count=0;
+	wm_test_window_count=1;
+	check(wm_gesture_float_window(&state)==0&&
+		!state.gesture_extra->layout_pending&&mock.count==0,
+		"float chooser excludes the focused source when it is the only app");
+	wm_test_window_count=2;
 	check(wm_gesture_float_window(&state)==0&&
 		state.gesture_extra->layout_pending==WM_LAYOUT_MODE_FLOAT,
 		"float gesture opens a task chooser for the selected app");
