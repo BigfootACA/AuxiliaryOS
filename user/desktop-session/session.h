@@ -52,7 +52,12 @@ static inline bool desktop_session_service_is_accessibility(
 struct desktop_session_display{
 	char text[DESKTOP_SESSION_DISPLAY_TEXT_MAX];
 	unsigned id;
+	/* The output's generation, which a new mode or rotation advances. */
+	uint64_t generation;
+	bool generation_known;
 	bool present;
+	/* Its services restart once to lay out a changed size. */
+	bool relayout;
 };
 
 struct desktop_session_input{
@@ -110,6 +115,8 @@ struct desktop_session_clock_ops{
 struct desktop_session_output_ops{
 	/* The window outputs there are, the first capacity into outputs: how many, or -1 and errno. */
 	int(*list)(void*opaque,unsigned*outputs,size_t capacity);
+	/* As list, also giving each output's generation, UINT64_MAX when unknown; optional. */
+	int(*list_generations)(void*opaque,unsigned*outputs,uint64_t*generations,size_t capacity);
 };
 
 struct desktop_session_service{

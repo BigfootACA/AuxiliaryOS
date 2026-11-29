@@ -773,6 +773,55 @@ static void test_output_removal(void){
 	stop_session();
 }
 
+static int relayout_outputs(void*opaque,unsigned*outputs,uint64_t*generations,size_t capacity){
+	const uint64_t*generation=opaque;
+	if(capacity){
+		outputs[0]=0;
+		if(generations)generations[0]=*generation;
+	}
+	return 1;
+}
+
+static void test_output_relayout(void){
+	const desktop_session_output_ops listing={.list_generations=relayout_outputs};
+	uint64_t generation=5;
+	unsigned signals;
+	pid_t images,notifications;
+	reset_options(&options);
+	options.no_images=false;
+	mock_reset();
+	check(desktop_session_display_add(&options,"0",0)==0&&
+		desktop_session_init(&session,&options,&mock_process,&mock_clock,&mock)==0&&
+		desktop_session_start(&session)==0&&mock.spawn_count==5,
+		"relayout fixture starts one output and the shared services");
+	images=session.services[0].pid;
+	notifications=session.services[2].pid;
+	signals=mock.signal_count;
+	check(desktop_session_refresh_displays(&options,&listing,&generation)==0&&
+		desktop_session_update_displays(&session)==0&&desktop_session_step(&session)==0&&
+		mock.signal_count==signals&&options.displays[0].generation_known&&
+		options.displays[0].generation==5,
+		"the first listed generation is recorded without restarting anything");
+	check(desktop_session_refresh_displays(&options,&listing,&generation)==0&&
+		desktop_session_update_displays(&session)==0&&desktop_session_step(&session)==0&&
+		mock.signal_count==signals&&mock.spawn_count==5,
+		"an unchanged generation keeps every service running");
+	generation=6;
+	/* The primary output's notifications are laid out on it too, as for its removal. */
+	check(desktop_session_refresh_displays(&options,&listing,&generation)==0&&
+		desktop_session_update_displays(&session)==0&&mock.signal_count==signals+4&&
+		!options.displays[0].relayout,
+		"a new generation retires the output's four process groups once");
+	for(unsigned index=signals;index<mock.signal_count;index++)
+		check(mock.signal_pids[index]!=images,"relayout never signals imaged");
+	mock.now+=DESKTOP_SESSION_STOP_GRACE_MS;
+	check(desktop_session_step(&session)==0&&desktop_session_step(&session)==0&&
+		mock.spawn_count==9&&!session.stopping&&
+		session.services[0].pid==images&&session.services[2].pid!=notifications,
+		"the output's services start again at the new size while imaged keeps its PID");
+	stop_session();
+}
+
 static void test_image_daemon(void){
 	char*with[]={(char*)"desktop-session",(char*)"--display","0",NULL};
 	char*without[]={(char*)"desktop-session",(char*)"--display","0",(char*)"--no-image-daemon",NULL};
@@ -980,6 +1029,7 @@ int main(void){
 	test_argv_and_optional_service();
 	test_late_display();
 	test_output_removal();
+	test_output_relayout();
 	test_image_daemon();
 	test_spawn_identity();
 	test_bootmenu();

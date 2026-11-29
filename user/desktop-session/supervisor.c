@@ -329,7 +329,8 @@ static int session_output_presence(desktop_session*session,uint64_t now){
 	for(size_t index=0;index<session->service_count;index++){
 		desktop_session_service*service=&session->services[index];
 		if(service->id==DESKTOP_SESSION_SERVICE_IMAGES)continue;
-		if(!session->options->displays[service->display_index].present&&!service->retired){
+		if((!session->options->displays[service->display_index].present||
+			session->options->displays[service->display_index].relayout)&&!service->retired){
 			service->retired=true,service->enabled=false;
 			service->retire_deadline=now>UINT64_MAX-DESKTOP_SESSION_STOP_GRACE_MS?
 				UINT64_MAX:now+DESKTOP_SESSION_STOP_GRACE_MS;
@@ -355,6 +356,9 @@ static int session_output_presence(desktop_session*session,uint64_t now){
 			service->next_restart=0,service->retire_deadline=0;
 		}
 	}
+	/* Retired above; each comes back once stopped, at the new size. */
+	for(size_t index=0;index<session->options->display_count;index++)
+		session->options->displays[index].relayout=false;
 	return 0;
 }
 

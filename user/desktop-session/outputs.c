@@ -13,7 +13,7 @@
 #define DESKTOP_SESSION_OUTPUT_MAX 64U
 
 /* The outputs the kernel lists at /kernel/window, as {index, path} each. */
-static int session_bus_outputs(void*opaque,unsigned*outputs,size_t capacity){
+static int session_bus_output_list(void*opaque,unsigned*outputs,uint64_t*generations,size_t capacity){
 	ipcbus_result result={0};
 	size_t count,found=0;
 	int bus,saved=0;
@@ -34,10 +34,15 @@ static int session_bus_outputs(void*opaque,unsigned*outputs,size_t capacity){
 			ipcbus_view_get(result.value,"outputs"):result.value;
 		count=ipcbus_view_count(rows);
 		for(size_t index=0;index<count;index++){
-			int64_t output;
-			if(!ipcbus_view_int(ipcbus_view_get(ipcbus_view_at(rows,index),"index"),&output)||
+			int64_t output,generation;
+				ipcbus_view entry=ipcbus_view_at(rows,index);
+			if(!ipcbus_view_int(ipcbus_view_get(entry,"index"),&output)||
 				output<0||output>WINDOW_OUTPUT_INDEX_MAX)continue;
-			if(found<capacity)outputs[found]=(unsigned)output;
+			if(found<capacity){
+				outputs[found]=(unsigned)output;
+				if(generations)generations[found]=ipcbus_view_int(ipcbus_view_get(entry,"generation"),
+					&generation)&&generation>=0?(uint64_t)generation:UINT64_MAX;
+			}
 			found++;
 		}
 	}
@@ -48,8 +53,12 @@ static int session_bus_outputs(void*opaque,unsigned*outputs,size_t capacity){
 	return (int)found;
 }
 
+static int session_bus_outputs(void*opaque,unsigned*outputs,size_t capacity){
+	return session_bus_output_list(opaque,outputs,NULL,capacity);
+}
 static const desktop_session_output_ops session_bus_output_ops={
 	.list=session_bus_outputs,
+	.list_generations=session_bus_output_list,
 };
 
 static bool session_has_display(
@@ -120,11 +129,15 @@ int desktop_session_refresh_displays(
 	const desktop_session_output_ops*ops,void*opaque
 ){
 	unsigned outputs[DESKTOP_SESSION_OUTPUT_MAX];
+	uint64_t generations[DESKTOP_SESSION_OUTPUT_MAX];
 	int count,saved=0;
 	if(!options){errno=EINVAL;return -1;}
 	if(!ops)ops=&session_bus_output_ops;
-	if(!ops->list){errno=EINVAL;return -1;}
-	if((count=ops->list(opaque,outputs,DESKTOP_SESSION_OUTPUT_MAX))<0)return -1;
+	if(!ops->list&&!ops->list_generations){errno=EINVAL;return -1;}
+	for(size_t index=0;index<DESKTOP_SESSION_OUTPUT_MAX;index++)generations[index]=UINT64_MAX;
+	count=ops->list_generations?ops->list_generations(opaque,outputs,generations,DESKTOP_SESSION_OUTPUT_MAX):
+		ops->list(opaque,outputs,DESKTOP_SESSION_OUTPUT_MAX);
+	if(count<0)return -1;
 	if((size_t)count>DESKTOP_SESSION_OUTPUT_MAX)count=DESKTOP_SESSION_OUTPUT_MAX;
 	for(size_t index=0;index<options->display_count;index++)options->displays[index].present=false;
 	for(int index=0;index<count&&!saved;index++){
@@ -134,8 +147,16 @@ int desktop_session_refresh_displays(
 		written=snprintf(text,sizeof(text),"%u",outputs[index]);
 		if(written<0||(size_t)written>=sizeof(text))saved=EOVERFLOW;
 		else if(desktop_session_display_add(options,text,outputs[index])<0&&errno!=EEXIST)saved=errno;
-		for(size_t slot=0;slot<options->display_count;slot++)
-			if(options->displays[slot].id==outputs[index])options->displays[slot].present=true;
+		for(size_t slot=0;slot<options->display_count;slot++){
+			desktop_session_display*display=&options->displays[slot];
+			if(display->id!=outputs[index])continue;
+			display->present=true;
+			if(generations[index]==UINT64_MAX)continue;
+			/* A known output with a new mode or rotation needs its services laid out again. */
+			if(display->generation_known&&display->generation!=generations[index])
+				display->relayout=true;
+			display->generation=generations[index],display->generation_known=true;
+		}
 	}
 	if(saved){errno=saved;return -1;}
 	return 0;
