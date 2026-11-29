@@ -35,6 +35,7 @@ typedef struct hinge_fold {
 	ipcbus_kproperty *angle_property;
 	ipcbus_kchannel *changed;
 	struct sensor_watch *watch;
+	void *watch_context;
 	task *rebind_worker;
 	mutex state_lock;
 	mutex update_lock;
@@ -58,6 +59,11 @@ typedef struct hinge_fold {
 	uint32_t deadband;
 	const char *posture;
 } hinge_fold;
+
+typedef struct hinge_watch_context {
+	hinge_fold *fold;
+	uint64_t generation;
+} hinge_watch_context;
 
 #define HINGE_ERROR_TIMEOUT_NS UINT64_C(100000000)
 #define HINGE_RETRY_INITIAL_MS 20U
@@ -353,6 +359,34 @@ static int hinge_sample(hinge_fold *fold)
 static void hinge_event(struct sensor_watch *watch,
 			const struct sensor_event *event, void *private);
 
+static bool hinge_watch_current(hinge_watch_context *context)
+{
+	bool current;
+
+	if (!context || !context->fold)
+		return false;
+	mutex_lock_uninterruptible(&context->fold->state_lock);
+	current = context->generation == context->fold->generation;
+	mutex_unlock(&context->fold->state_lock);
+	return current;
+}
+
+static void hinge_cancel_watch(hinge_fold *fold)
+{
+	struct sensor_watch *watch;
+	hinge_watch_context *context;
+
+	if (!fold)
+		return;
+	watch = fold->watch;
+	context = fold->watch_context;
+	fold->watch = NULL;
+	fold->watch_context = NULL;
+	if (watch)
+		sensor_watch_cancel(watch);
+	free(context);
+}
+
 static void hinge_stop_worker(hinge_fold *fold)
 {
 	task *worker;
@@ -503,6 +537,7 @@ static int hinge_parse_config(hinge_fold *fold, device *dev)
 static int hinge_rebind_source(hinge_fold *fold, struct sensor_channel *source)
 {
 	struct sensor_watch *watch = NULL;
+	hinge_watch_context *context;
 	hinge_snapshot snapshot;
 	struct sensor_channel *old_source;
 	bool changed;
@@ -510,9 +545,7 @@ static int hinge_rebind_source(hinge_fold *fold, struct sensor_channel *source)
 
 	if (!fold || !source)
 		return EINVAL;
-	if (fold->watch)
-		sensor_watch_cancel(fold->watch);
-	fold->watch = NULL;
+	hinge_cancel_watch(fold);
 	old_source = fold->source;
 	fold->source = NULL;
 	if (old_source)
@@ -522,6 +555,16 @@ static int hinge_rebind_source(hinge_fold *fold, struct sensor_channel *source)
 	changed = fold->available;
 	fold->source = source;
 	fold->generation++;
+	context = malloc(sizeof(*context));
+	if (!context) {
+		mutex_unlock(&fold->state_lock);
+		mutex_unlock(&fold->update_lock);
+		sensor_channel_put(source);
+		fold->source = NULL;
+		return ENOMEM;
+	}
+	context->fold = fold;
+	context->generation = fold->generation;
 	fold->available = false;
 	fold->have_previous = false;
 	fold->error_active = false;
@@ -543,17 +586,19 @@ static int hinge_rebind_source(hinge_fold *fold, struct sensor_channel *source)
 					 .kind = SENSOR_WATCH_PERIODIC,
 					 .period_ns = 20000000ULL,
 				 },
-				 hinge_event, fold, &watch);
+					 hinge_event, context, &watch);
 	if (r) {
 		mutex_lock_uninterruptible(&fold->update_lock);
 		if (fold->source == source)
 			fold->source = NULL;
 		mutex_unlock(&fold->update_lock);
 		sensor_channel_put(source);
+		free(context);
 		return r;
 	}
 	mutex_lock_uninterruptible(&fold->update_lock);
 	fold->watch = watch;
+	fold->watch_context = context;
 	mutex_unlock(&fold->update_lock);
 	return 0;
 }
@@ -579,8 +624,11 @@ int hinge_fold_provider_rebind(device *dev)
 static void hinge_event(struct sensor_watch *watch,
 			const struct sensor_event *event, void *private)
 {
-	hinge_fold *fold = private;
+	hinge_watch_context *context = private;
+	hinge_fold *fold = context ? context->fold : NULL;
 	(void)watch;
+	if (!hinge_watch_current(context))
+		return;
 	if (event && event->kind == SENSOR_EVENT_GONE)
 		hinge_gone(fold);
 	else if (event && event->kind == SENSOR_EVENT_SAMPLE)
@@ -593,9 +641,7 @@ static void hinge_cleanup(hinge_fold *fold)
 		return;
 	__atomic_store_n(&fold->stop_rebind, true, __ATOMIC_RELEASE);
 	hinge_stop_worker(fold);
-	if (fold->watch)
-		sensor_watch_cancel(fold->watch);
-	fold->watch = NULL;
+	hinge_cancel_watch(fold);
 	if (fold->angle_property)
 		ipcbus_kproperty_destroy(fold->angle_property);
 	if (fold->posture_property)
@@ -618,6 +664,7 @@ static void hinge_cleanup(hinge_fold *fold)
 int hinge_fold_provider_probe(device *dev)
 {
 	hinge_fold *fold;
+	hinge_watch_context *context;
 	hinge_snapshot snapshot;
 	int r;
 	if (!dev || !dev->data)
@@ -673,14 +720,24 @@ int hinge_fold_provider_probe(device *dev)
 	r = hinge_sample(fold);
 	if (r)
 		goto fail;
+	context = malloc(sizeof(*context));
+	if (!context) {
+		r = ENOMEM;
+		goto fail;
+	}
+	context->fold = fold;
+	context->generation = fold->generation;
 	r = sensor_channel_watch(fold->source,
 				 &(struct sensor_watch_config){
 					 .kind = SENSOR_WATCH_PERIODIC,
 					 .period_ns = 20000000ULL,
 				 },
-				 hinge_event, fold, &fold->watch);
-	if (r)
+				 hinge_event, context, &fold->watch);
+	if (r) {
+		free(context);
 		goto fail;
+	}
+	fold->watch_context = context;
 	r = sensor_device_register(&fold->sensor);
 	if (r)
 		goto fail;
