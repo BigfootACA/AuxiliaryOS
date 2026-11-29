@@ -7,6 +7,7 @@
 #include<stdbool.h>
 #include<kernel/core/log.h>
 #include<kernel/mm/memory.h>
+#include<kernel/storage/block.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/task.h>
 #include<kernel/tests/selftest.h>
@@ -32,6 +33,7 @@ typedef struct broken_wait_transport{
 	int probe_result;
 	bool callback_called;
 	bool callback_lock_busy;
+	completion*kicked;
 }broken_wait_transport;
 
 static uint8_t broken_wait_status(virtio_device*vdev){
@@ -82,8 +84,9 @@ static void broken_wait_delete_queue(virtio_device*vdev,uint16_t index){
 }
 
 static void broken_wait_notify_queue(virtio_device*vdev,uint16_t index){
-	(void)vdev;
+	broken_wait_transport*t=(broken_wait_transport*)vdev;
 	(void)index;
+	if(t->kicked)complete(t->kicked);
 }
 
 static void broken_wait_reset(virtio_device*vdev){
@@ -140,6 +143,196 @@ static const virtio_transport_ops broken_wait_ops={
 	.reset=broken_wait_reset,
 };
 
+typedef struct broken_wait_vblk_call{
+	virtio_queue*queue;
+	bio request;
+	bio_vec vector;
+	uint8_t data[512];
+	completion done;
+	int result;
+	bool polling;
+}broken_wait_vblk_call;
+
+typedef struct broken_wait_irq_call{
+	virtio_queue*queue;
+	completion done;
+	bool result;
+}broken_wait_irq_call;
+
+static int broken_wait_vblk_worker(void*arg){
+	broken_wait_vblk_call*call=arg;
+	call->result=virtio_blk_submit_selftest(call->queue,&call->request,call->polling);
+	complete(&call->done);
+	return 0;
+}
+
+static int broken_wait_irq_worker(void*arg){
+	broken_wait_irq_call*call=arg;
+	call->result=virtio_queue_interrupt(call->queue);
+	complete(&call->done);
+	return 0;
+}
+
+static void broken_wait_check(bool good,const char*message,int*failed,int*passed){
+	if(good)(*passed)++;
+	else{
+		(*failed)++;
+		log_error("FAIL: %s",message);
+	}
+}
+
+static void broken_wait_transport_init(broken_wait_transport*t,uint32_t id){
+	t->queue_size=8;
+	t->vdev.ops=&broken_wait_ops;
+	t->vdev.device_id=id;
+	t->vdev.vendor_id=0x12345678;
+	spinlock_init(&t->driver_lock);
+}
+
+static bool broken_wait_vblk_irq_case(
+	broken_wait_transport*t,int*failed,int*passed
+){
+	completion kicked=completion_initiator("virtio-blk-irq-kicked");
+	broken_wait_vblk_call*submit=zalloc(sizeof(*submit));
+	broken_wait_irq_call*interrupt=zalloc(sizeof(*interrupt));
+	task*submit_task=NULL;
+	task*interrupt_task=NULL;
+	bool stuck=false;
+	if(!submit||!interrupt){
+		broken_wait_check(false,"allocate production virtio-blk IRQ fixture",failed,passed);
+		free(submit),free(interrupt);
+		return false;
+	}
+	t->kicked=&kicked;
+	submit->queue=t->queue;
+	submit->vector=(bio_vec){.data=submit->data,.len=sizeof(submit->data)};
+	submit->request=(bio){
+		.op=BIO_READ,.vecs=&submit->vector,.vec_count=1,.bytes=sizeof(submit->data),
+	};
+	submit->done=completion_initiator("virtio-blk-irq-submit-done");
+	submit_task=task_create_kernel_ex(
+		"virtio-blk-irq-submit",broken_wait_vblk_worker,submit,
+		TASK_PRIORITY_DEFAULT,false
+	);
+	broken_wait_check(submit_task&&!task_start(submit_task),
+		"start production virtio-blk IRQ submit",failed,passed);
+	if(!submit_task)goto out;
+	if(wait_for_completion_timeout(&kicked,100)==ETIMEDOUT){
+		broken_wait_check(false,"production virtio-blk IRQ submit was not kicked",
+			failed,passed);
+		goto out;
+	}
+	t->used->ring[0].id=virtio_cpu_to_le32(UINT32_MAX);
+	t->used->ring[0].len=0;
+	t->used->idx=virtio_cpu_to_le16(1);
+	interrupt->queue=t->queue;
+	interrupt->done=completion_initiator("virtio-blk-irq-trigger-done");
+	interrupt_task=task_create_kernel_ex(
+		"virtio-blk-irq-trigger",broken_wait_irq_worker,interrupt,
+		TASK_PRIORITY_DEFAULT,false
+	);
+	broken_wait_check(interrupt_task&&!task_start(interrupt_task),
+		"start production vblk_irq trigger",failed,passed);
+	if(!interrupt_task)goto out;
+	if(wait_for_completion_timeout(&interrupt->done,100)==ETIMEDOUT){
+		broken_wait_check(false,
+			"production vblk_irq drain exits after a broken queue",failed,passed);
+		stuck=true;
+		goto out;
+	}
+	broken_wait_check(!task_join(interrupt_task,NULL),
+		"join production vblk_irq trigger",failed,passed);
+	interrupt_task=NULL;
+	if(wait_for_completion_timeout(&submit->done,100)==ETIMEDOUT){
+		broken_wait_check(false,
+			"production vblk_irq wakes the pending submit",failed,passed);
+		stuck=true;
+		goto out;
+	}
+	broken_wait_check(!task_join(submit_task,NULL)&&submit->result==EIO&&
+		virtio_queue_is_broken(t->queue),
+		"production vblk_irq completes the pending request with EIO",failed,passed);
+	submit_task=NULL;
+out:
+	t->kicked=NULL;
+	if(interrupt_task&&!stuck){
+		if(wait_for_completion_timeout(&interrupt->done,100)==ETIMEDOUT)stuck=true;
+		else{(void)task_join(interrupt_task,NULL);interrupt_task=NULL;}
+	}
+	if(submit_task&&!stuck){
+		if(wait_for_completion_timeout(&submit->done,100)==ETIMEDOUT)stuck=true;
+		else{(void)task_join(submit_task,NULL);submit_task=NULL;}
+	}
+	if(!stuck){
+		virtio_queue_delete(t->queue);
+		t->queue=NULL;
+		free(submit),free(interrupt);
+	}
+	return stuck;
+}
+
+static bool broken_wait_vblk_poll_case(
+	broken_wait_transport*t,int*failed,int*passed
+){
+	completion kicked=completion_initiator("virtio-blk-poll-kicked");
+	broken_wait_vblk_call*submit=zalloc(sizeof(*submit));
+	task*submit_task=NULL;
+	bool stuck=false;
+	uint32_t used=0;
+	if(!submit){
+		broken_wait_check(false,"allocate production virtio-blk polling fixture",failed,passed);
+		return false;
+	}
+	t->kicked=&kicked;
+	submit->queue=t->queue;
+	submit->polling=true;
+	submit->vector=(bio_vec){.data=submit->data,.len=sizeof(submit->data)};
+	submit->request=(bio){
+		.op=BIO_READ,.vecs=&submit->vector,.vec_count=1,.bytes=sizeof(submit->data),
+	};
+	submit->done=completion_initiator("virtio-blk-poll-submit-done");
+	submit_task=task_create_kernel_ex(
+		"virtio-blk-poll-submit",broken_wait_vblk_worker,submit,
+		TASK_PRIORITY_DEFAULT,false
+	);
+	broken_wait_check(submit_task&&!task_start(submit_task),
+		"start production virtio-blk polling submit",failed,passed);
+	if(!submit_task)goto out;
+	if(wait_for_completion_timeout(&kicked,100)==ETIMEDOUT){
+		broken_wait_check(false,"production virtio-blk polling submit was not kicked",
+			failed,passed);
+		goto out;
+	}
+	t->used->ring[0].id=virtio_cpu_to_le32(UINT32_MAX);
+	t->used->ring[0].len=0;
+	t->used->idx=virtio_cpu_to_le16(1);
+	broken_wait_check(!virtio_queue_get_buf(t->queue,&used),
+		"mark the polling queue broken from malformed used data",failed,passed);
+	if(wait_for_completion_timeout(&submit->done,100)==ETIMEDOUT){
+		broken_wait_check(false,
+			"production vblk_submit_req polling returns EIO after a broken queue",
+			failed,passed);
+		stuck=true;
+		goto out;
+	}
+	broken_wait_check(!task_join(submit_task,NULL)&&submit->result==EIO&&
+		virtio_queue_is_broken(t->queue),
+		"production vblk_submit_req polling returns EIO",failed,passed);
+	submit_task=NULL;
+out:
+	t->kicked=NULL;
+	if(submit_task&&!stuck){
+		if(wait_for_completion_timeout(&submit->done,100)==ETIMEDOUT)stuck=true;
+		else{(void)task_join(submit_task,NULL);submit_task=NULL;}
+	}
+	if(!stuck){
+		virtio_queue_delete(t->queue);
+		t->queue=NULL;
+		free(submit);
+	}
+	return stuck;
+}
+
 typedef struct broken_wait_call{
 	virtio_console_controller controller;
 	completion entered;
@@ -162,6 +355,8 @@ static int broken_wait_worker(void*arg){
 }
 
 static int broken_wait_selftest(void){
+	broken_wait_transport*irq_transport=zalloc(sizeof(*irq_transport));
+	broken_wait_transport*poll_transport=zalloc(sizeof(*poll_transport));
 	broken_wait_transport transport={.queue_size=8};
 	virtio_sg sg;
 	virtio_queue*queue=NULL;
@@ -175,6 +370,27 @@ static int broken_wait_selftest(void){
 	if(!(condition)){failed++;log_error("FAIL: %s",message);} \
 	else passed++; \
 }while(0)
+	if(!irq_transport||!poll_transport){
+		check(false,"allocate production virtio-blk transports");
+		goto block_done;
+	}
+	broken_wait_transport_init(irq_transport,2);
+	irq_transport->queue=virtio_queue_create(&irq_transport->vdev,0,8);
+	check(irq_transport->queue!=NULL,"create production virtio-blk IRQ queue");
+	if(irq_transport->queue){
+		if(!broken_wait_vblk_irq_case(irq_transport,&failed,&passed))free(irq_transport);
+		else irq_transport=NULL;
+	}
+	broken_wait_transport_init(poll_transport,2);
+	poll_transport->queue=virtio_queue_create(&poll_transport->vdev,0,8);
+	check(poll_transport->queue!=NULL,"create production virtio-blk polling queue");
+	if(poll_transport->queue){
+		if(!broken_wait_vblk_poll_case(poll_transport,&failed,&passed))free(poll_transport);
+		else poll_transport=NULL;
+	}
+block_done:
+	if(irq_transport)free(irq_transport);
+	if(poll_transport)free(poll_transport);
 	transport.vdev.ops=&broken_wait_ops;
 	transport.vdev.device_id=0xfffd;
 	transport.vdev.vendor_id=0x12345678;

@@ -119,5 +119,7 @@ static inline struct virtio_split_queue*virtio_split(virtio_queue*vq){
  * logging what failed.
  */
 extern int virtio_pci_notify_selftest(void);
+struct bio;
+extern int virtio_blk_submit_selftest(virtio_queue*vq,struct bio*b,bool polling);
 
 #endif

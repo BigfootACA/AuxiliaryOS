@@ -76,6 +76,7 @@ typedef struct virtio_blk{
 	void*completed;
 	uint32_t completed_used;
 	bool removed;
+	bool selftest_polling;
 }virtio_blk;
 
 static spinlock vblk_disk_lock=spinlock_initiator;
@@ -209,7 +210,7 @@ static int vblk_submit_req(virtio_blk*blk,bio*b,uint32_t type){
 	 * completion. Poll the used ring for this boot-time request; ordinary I/O
 	 * continues to sleep on the interrupt-driven completion below.
 	 */
-	if(unlikely(!sched_is_enabled())){
+	if(unlikely(!sched_is_enabled()||blk->selftest_polling)){
 		while(!(cookie=vblk_take_completion(blk,&used))){
 			if(virtio_queue_is_broken(blk->vq)){
 				r=EIO;
@@ -311,6 +312,36 @@ static bool vblk_irq(virtio_queue*vq){
 	else if(req_done)
 		complete(&blk->complete);
 	return true;
+}
+
+int virtio_blk_submit_selftest(virtio_queue*vq,struct bio*b,bool polling){
+	virtio_device*vdev=vq?vq->vdev:NULL;
+	virtio_device*saved;
+	virtio_blk blk={
+		.vdev=vdev,
+		.vq=vq,
+		.bounce_size=VIRTIO_BLK_BOUNCE_SIZE,
+		.selftest_polling=polling,
+	};
+	int r=ENOMEM;
+	if(unlikely(!vdev||!vq||!b))return EINVAL;
+	blk.request=dma_alloc_coherent(vdev->dev,sizeof(*blk.request),&blk.request_dma);
+	blk.status=dma_alloc_coherent(vdev->dev,sizeof(*blk.status),&blk.status_dma);
+	blk.bounce=dma_alloc_coherent(vdev->dev,blk.bounce_size,&blk.bounce_dma);
+	if(unlikely(!blk.request||!blk.status||!blk.bounce))goto out;
+	completion_init(&blk.complete,"virtio-blk-selftest");
+	spinlock_init(&blk.completion_lock);
+	saved=vdev->driver_data;
+	vdev->driver_data=&blk;
+	virtio_queue_set_callback(vq,vblk_irq);
+	r=vblk_submit_req(&blk,b,VIRTIO_BLK_T_IN);
+	virtio_queue_set_callback(vq,NULL);
+	vdev->driver_data=saved;
+out:
+	if(blk.bounce)dma_free_coherent(vdev->dev,blk.bounce_size,blk.bounce,blk.bounce_dma);
+	if(blk.status)dma_free_coherent(vdev->dev,sizeof(*blk.status),blk.status,blk.status_dma);
+	if(blk.request)dma_free_coherent(vdev->dev,sizeof(*blk.request),blk.request,blk.request_dma);
+	return r;
 }
 
 static void vblk_free(virtio_blk*blk){
