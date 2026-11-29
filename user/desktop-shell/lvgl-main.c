@@ -4006,7 +4006,7 @@ static int shell_radio_set_bluetooth(
 static int shell_toggle_radio(shell_state*state,uintptr_t which){
 	int result;
 	if(which==SHELL_QUICK_WIFI)
-		result=shell_radio_set_wifi_blocked(state,state->wifi_enabled);
+		result=shell_radio_set_wifi_blocked(state,!state->wifi_blocked);
 	else if(which==SHELL_QUICK_BLUETOOTH){
 		if(!state->bluetooth_enabled&&state->bluetooth_blocked&&
 			shell_radio_set_bluetooth(state,"SetBlocked",false)<0)
