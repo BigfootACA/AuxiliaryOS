@@ -179,12 +179,6 @@ static bool test_modes_has_id(const char*path,uint64_t wanted){
 	return false;
 }
 
-static size_t test_window_mode_count(const char*path){
-	ipcbus_view modes;
-	return test_window_modes(path,&modes)?0:
-		ipcbus_view_count(ipcbus_view_get(modes,"sources"));
-}
-
 static bool test_window_key(ipcbus_kconn*connection,unsigned code){
 	struct ipcbus_recv_ent entry;
 	size_t count=0;
@@ -484,6 +478,16 @@ static int window_seat_ime_selftest(void){
 		test_modes_has_id(window_path,controller_id),
 		"three production role sources are assigned before the bound test");
 	test_drain(connection);
+	input_report_key(&test_keyboard,KEY_A,true);
+	input_sync(&test_keyboard);
+	for(unsigned attempt=0;attempt<64;attempt++)task_yield();
+	check(test_window_key(connection,KEY_A),
+		"a production input event reaches the window IPCBus event stream");
+	input_report_key(&test_remote,KEY_LEFT,true);
+	input_sync(&test_remote);
+	for(unsigned attempt=0;attempt<64;attempt++)task_yield();
+	check(test_window_key(connection,KEY_LEFT),
+		"a routed remote event reaches the same production event stream");
 
 	for(unsigned index=0;index<TEST_BOUND_COUNT;index++){
 		snprintf(test_bound_names[index],sizeof(test_bound_names[index]),
@@ -513,22 +517,10 @@ static int window_seat_ime_selftest(void){
 		test_window_modes(window_path,&reply)==0&&
 		ipcbus_view_count(ipcbus_view_get(reply,"sources"))==64U&&
 		!test_modes_has_id(window_path,test_bound_ids[TEST_BOUND_COUNT-1U]);
-	log_info("bound assignment: registered=%u modes=%zu first=%u last=%u",
-		bound_registered_count,test_window_mode_count(window_path),
-		test_modes_has_id(window_path,test_bound_ids[0])?1U:0U,
-		test_modes_has_id(window_path,test_bound_ids[TEST_BOUND_COUNT-1U])?1U:0U);
 	check(bound_full,"the 65th role assignment hits the ENOSPC bound");
 	for(unsigned attempt=0;attempt<64;attempt++)task_yield();
 	test_drain(connection);
 
-	input_report_key(&test_keyboard,KEY_A,true);
-	input_sync(&test_keyboard);
-	check(test_window_key(connection,KEY_A),
-		"a production input event reaches the window IPCBus event stream");
-	input_report_key(&test_remote,KEY_LEFT,true);
-	input_sync(&test_remote);
-	check(test_window_key(connection,KEY_LEFT),
-		"a routed remote event reaches the same production event stream");
 	check(test_modes_has_role(window_path,"physical")&&
 		test_modes_has_role(window_path,"remote")&&
 		test_modes_has_id(window_path,keyboard_id)&&
