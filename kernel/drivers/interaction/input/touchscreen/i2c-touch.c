@@ -7,6 +7,7 @@
 #include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
 #include<kernel/connections/pinctrl.h>
+#include<kernel/core/of-tree.h>
 
 int touch_read(i2c_touch*ts,const uint8_t*command,size_t length,void*data,size_t size){
 	i2c_client*client=ts->bus.client;
@@ -167,6 +168,30 @@ int touch_power(i2c_touch*ts){
 	return 0;
 }
 
+/*
+ * The pinctrl state a controller runs in, named by its node and never in
+ * code: the one pinctrl-names entry ending in "_active" (downstream nodes
+ * name theirs pmx_ts_active, pmx_sec_ts_active, ...), else "default". More
+ * than one such entry is EINVAL.
+ */
+int i2c_touch_active_state(of_node*node,char*out,size_t size){
+	static const char suffix[]="_active";
+	int count=of_count_string(node,"pinctrl-names");
+	bool found=false;
+	for(int i=0;i<count;i++){
+		char*name=of_read_string_index(node,"pinctrl-names",i,NULL);
+		size_t len=name?strlen(name):0;
+		if(len>sizeof(suffix)-1&&!strcmp(name+len-(sizeof(suffix)-1),suffix)){
+			if(found){free(name);return EINVAL;}
+			found=true;
+			strlcpy(out,name,size);
+		}
+		free(name);
+	}
+	if(!found)strlcpy(out,"default",size);
+	return 0;
+}
+
 static int touch_reset(i2c_touch*ts){
 	char name[48];
 	int r;
@@ -183,7 +208,9 @@ static int touch_reset(i2c_touch*ts){
 			return r==EBUSY?ENODEV:r;
 		}
 	}
-	r=pinctrl_select_state(ts->dev,ts->protocol->prefix?"pmx_ts_active":"default");
+	char state[64];
+	if((r=i2c_touch_active_state(&ts->dev->of,state,sizeof(state)))!=0)return r;
+	r=pinctrl_select_state(ts->dev,state);
 	if(r&&r!=ENOENT)return r;
 	if(!ts->reset){msleep(200);return 0;}
 	bool low=!!(gpiod_get_flags(ts->reset)&GPIO_ACTIVE_LOW);
@@ -219,6 +246,11 @@ static int touch_properties(i2c_touch*ts){
 	if((r=input_set_abs_params(&ts->input,ABS_MT_POSITION_X,0,ts->prop.max_x,0,0,0))!=0)return r;
 	if((r=input_set_abs_params(&ts->input,ABS_MT_POSITION_Y,0,ts->prop.max_y,0,0,0))!=0)return r;
 	if((r=touchscreen_parse_properties(&ts->input,true,&ts->prop))!=0)return r;
+	/*
+	 * The vendor "<prefix>,swap-x/y" properties are not interpreted: whether
+	 * they mirror, exchange or correct for the panel orientation is still to be
+	 * measured (docs/design/panel-input-binding.md section 5).
+	 */
 	if((r=input_set_abs_params(&ts->input,ABS_MT_PRESSURE,0,255,0,0,0))!=0)return r;
 	return input_mt_init_slots(&ts->input,ts->slots,INPUT_MT_DIRECT);
 }
@@ -239,7 +271,9 @@ int touch_probe(device*dev){
 	if((r=touch_detect(ts))!=0)goto fail;
 	memzero(&ts->input,sizeof(ts->input));
 	ts->input.name=ts->protocol->name;
-	ts->input.phys="input/ts";
+	/* Each controller is named by its DT path, so two of them are told apart. */
+	if(of_node_full_name(&dev->of,ts->phys,sizeof(ts->phys))<0)strlcpy(ts->phys,"input/ts",sizeof(ts->phys));
+	ts->input.phys=ts->phys;
 	ts->input.dev=dev;
 	ts->input.id.bustype=BUS_I2C;
 	ts->input.kind=INPUT_DEVICE_TOUCHSCREEN;

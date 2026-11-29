@@ -70,6 +70,9 @@ static const touch_protocol focal_mainline={
 
 static of_match focal_matches[]={
 	{"focaltech,focal",&touch_focal},
+	/* Downstream FocalTech V3 nodes; a second panel's controller adds "_sec". */
+	{"focaltech,fts_ts",&touch_focal},
+	{"focaltech,fts_ts_sec",&touch_focal},
 	{"ft,ft5x46_i2c",&touch_ft5x46},
 	{"focaltech,ft5452",&focal_mainline},
 	{"focaltech,ft8716",&focal_mainline},

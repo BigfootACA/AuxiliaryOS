@@ -34,6 +34,8 @@ typedef struct touch_protocol{
 
 struct i2c_touch{
 	device*dev;
+	/* The controller's DT path, its input device's phys. */
+	char phys[128];
 	i2c_device bus;
 	const touch_protocol*protocol;
 	void*chip;
@@ -59,6 +61,8 @@ extern int touch_write(i2c_touch*ts,const uint8_t*data,size_t size);
 extern int touch_read8(i2c_touch*ts,uint8_t reg,void*data,size_t size);
 extern int touch_write8(i2c_touch*ts,uint8_t reg,uint8_t value);
 extern int touch_detect(i2c_touch*ts);
+/* The "_active" pinctrl state of a controller node, or "default"; EINVAL when ambiguous. */
+extern int i2c_touch_active_state(of_node*node,char*out,size_t size);
 extern int touch_power(i2c_touch*ts);
 extern int touch_geometry(i2c_touch*ts);
 extern void touch_contact(i2c_touch*ts,unsigned slot,bool active,unsigned x,unsigned y,unsigned pressure);
