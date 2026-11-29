@@ -566,6 +566,14 @@ class GraphTest(unittest.TestCase):
         report = checker.check(self.directory)
         self.assertEqual(report["verdict"], "pass", report)
 
+    def test_run_iso_production_checker_accepts_complete_case(self):
+        self.make_qemu_case()
+        path = Path(__file__).with_name("run-iso.py")
+        spec = importlib.util.spec_from_file_location("run_iso_checker", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        module.check_acpi_case(self.directory)
+
     def test_qemu_case_rejects_stale_invocation_and_memory_type(self):
         self.make_qemu_case()
         checker_path = Path(__file__).with_name("acpi-check.py")
