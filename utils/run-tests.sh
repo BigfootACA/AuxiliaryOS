@@ -172,7 +172,7 @@ VALID_GROUPS="$VALID_GROUPS desktop-shell-taskbar"
 VALID_GROUPS="$VALID_GROUPS desktop-shell-network"
 VALID_GROUPS="$VALID_GROUPS desktop-app-e2e"
 VALID_GROUPS="$VALID_GROUPS gui-cutout"
-VALID_GROUPS="$VALID_GROUPS gui-rotation"
+VALID_GROUPS="$VALID_GROUPS gui-rotation desktop-rotation"
 VALID_GROUPS="$VALID_GROUPS gui-watch-ambient"
 VALID_GROUPS="$VALID_GROUPS gui-lvgl gui-watch-ambient gui-image-animation"
 VALID_GROUPS="$VALID_GROUPS gui-freetype"
@@ -337,6 +337,7 @@ case_groups(){
 	case "$name" in
 		all-kernel-smp1)
 			printf '%s\n' all-kernel all-smp1;;
+		desktop-rotation)printf '%s\n' gui-rotation;;
 		all-smp1)printf '%s\n' $smp1_groups;;
 		all-smp4)printf '%s\n' $smp4_groups;;
 		irq)printf '%s\n' all-smp1 all-smp4;;
@@ -5104,6 +5105,24 @@ run_case "esysmgr-config" 1 yes \
 expect_in "esysmgr-config" "$LOGDIR/esysmgr-config.log" \
 	'esysmgr config selftest: [1-9][0-9]* checks, 0 failures' \
 	'volatile secrets move into /data, retry after a failure and survive a confd restart'
+register_case "desktop-rotation"
+if group_runs_case "desktop-rotation";then
+	TESTS=$((TESTS+1))
+	CASE_LOGS+=("desktop-rotation:$LOGDIR/desktop-rotation.log")
+	record_group_case "desktop-rotation"
+	EXECUTED_CASES+=("desktop-rotation")
+	if env -u QEMU_CPU QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" \
+		GUEST_QEMU_CPU="$GUEST_QEMU_CPU" \
+		python3 "$TOPDIR/utils/test-desktop-rotation.py" --build "$BUILD_DIR" \
+		--output "$LOGDIR/desktop-rotation" \
+		>"$LOGDIR/desktop-rotation.log" 2>&1;then
+		say "  ok   desktop-rotation: rotation settings update Caps and restore the desktop"
+	else
+		echo "FAIL desktop-rotation: rotation settings did not update Caps or restore the desktop"
+		tail -30 "$LOGDIR/desktop-rotation.log"
+		FAILURES=$((FAILURES+1))
+	fi
+fi
 run_case "emulated-input" 1 yes \
 	"loglevel=6 emulated_input_test" input
 expect_in "emulated-input" "$LOGDIR/emulated-input.log" \
