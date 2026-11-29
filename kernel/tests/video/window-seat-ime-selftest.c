@@ -226,12 +226,12 @@ static void test_drain(ipcbus_kconn*connection){
 }
 
 static int test_userspace_acl(const char*path,const char*operation){
-	char*argv[]={"/bin/ktest","--imeswitch-acl",(char*)path,
-		(char*)operation,NULL};
+	char *argv[] = { "/usr/bin/ktest", "--imeswitch-acl", (char *)path,
+		(char *)operation, NULL };
 	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
 	task*child;
 	int code=-1,r;
-	child=user_task_create_args("ime-acl-probe","/bin/ktest",argv,envp);
+	child = user_task_create_args("ime-acl-probe", "/usr/bin/ktest", argv, envp);
 	if(!child)return errno?:ENOMEM;
 	child->uid=child->euid=child->suid=1003;
 	child->gid=child->egid=child->sgid=1003;
