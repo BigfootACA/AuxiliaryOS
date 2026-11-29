@@ -806,6 +806,12 @@ static int display_rotation_apply(display_device*display){
 		if(!r){
 			display->rotation=degrees;
 			display_geometry_publish(display);
+			/*
+			 * A turn to the opposite side keeps the picture's size, so it is
+			 * reused. Have its next composition cover the whole frame, rather
+			 * than rely on an area flush racing the full mark below to keep it.
+			 */
+			if(display->rotated)display->rotated->valid=false;
 			display->screen.generation++;
 			full=(area){{0,0},{display->screen.width,display->screen.height}};
 			r=screen_mark_dirty_locked(&display->screen,&full);
