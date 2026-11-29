@@ -287,8 +287,7 @@ static int mailbox_recv_packet(void*data,void*packet,size_t*length,gh_rm_io_stat
 }
 
 static device*mailbox_owner(device*fallback,device*selected){
-	(void)selected;
-	return fallback;
+	return selected?:fallback;
 }
 
 static device*endpoint_device(device*fallback,const of_node*selected){

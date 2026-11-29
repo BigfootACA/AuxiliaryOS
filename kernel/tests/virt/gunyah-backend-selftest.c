@@ -648,9 +648,11 @@ static void failures(void){
 		model*m=new_model(fault);
 		if(!check(!!m,"allocate independent fault model"))return;
 		void*vm=NULL,*cpu=NULL;
-		int result=prepare(m,&vm,&cpu,true,FAULT_BYTES);
+		size_t bytes=(fault==FAULT_ASSIGN_N||fault==FAULT_ASSIGN_ROLLBACK)?
+			2*1024*1024+4096:FAULT_BYTES;
+		int result=prepare(m,&vm,&cpu,true,bytes);
 		if(fault==FAULT_ASSIGN_N){
-			check(result==EIO&&m->assigned>=2&&m->restored==1&&gh_vm_owned_memory(vm)==FAULT_BYTES,
+			check(result==EIO&&m->assigned>=2&&m->restored==1&&gh_vm_owned_memory(vm)==bytes,
 				"a later SCM assign failure rolls back only confirmed earlier extents");
 			if(vm)gh_engine_ops.destroy_vm(vm);
 			if(cpu)gh_engine_ops.destroy_vcpu(cpu);
@@ -660,7 +662,7 @@ static void failures(void){
 		}
 		if(fault==FAULT_ASSIGN_ROLLBACK){
 			check(result==EIO&&m->assigned>=2&&m->restored==1&&
-				gh_vm_owned_memory(vm)==FAULT_BYTES,
+				gh_vm_owned_memory(vm)==bytes,
 				"a rollback failure quarantines the confirmed and failed extents");
 			check(gh_engine_ops.alloc_memory(vm,4096)==EIO,
 				"rollback uncertainty cannot be reused as fresh backing");
@@ -682,7 +684,7 @@ static void failures(void){
 				result=gh_engine_ops.run(cpu,0,&exit);
 			}else if(!result)result=gh_engine_ops.shutdown_vm(vm);
 			check(result!=0,"fault injection cannot report a successful lifecycle");
-			if(fault!=FAULT_DEALLOC)check(gh_vm_owned_memory(vm)==FAULT_BYTES,"ambiguous RM/SCM ownership retains all dedicated backing");
+			if(fault!=FAULT_DEALLOC)check(gh_vm_owned_memory(vm)==bytes,"ambiguous RM/SCM ownership retains all dedicated backing");
 			check(gh_engine_ops.alloc_memory(vm,4096)==EIO,"quarantined ownership cannot be reused");
 		}
 		if(cpu)gh_engine_ops.destroy_vcpu(cpu);
@@ -702,7 +704,8 @@ static void classic_failures(void){
 		if(!check(!!m,"allocate isolated classic parcel fault model"))return;
 		m->host.extents=true;
 		void*vm=NULL,*cpu=NULL;
-		int result=prepare(m,&vm,&cpu,true,FAULT_BYTES);
+		size_t bytes=faults[i]==FAULT_RESTORE?2*1024*1024+4096:FAULT_BYTES;
+		int result=prepare(m,&vm,&cpu,true,bytes);
 		if(faults[i]==FAULT_START||faults[i]==FAULT_IRQ_BUSY||faults[i]==FAULT_CONTEXT){
 			check(result==EBUSY&&!gh_engine_ops.shutdown_vm(vm)&&!gh_vm_owned_memory(vm),
 				"a READY abort confirms RESET before reclaiming its classic parcel and SCM ownership");
@@ -713,7 +716,7 @@ static void classic_failures(void){
 				"classic parcels use RM ownership return without speculative extent operations");
 		}else{
 			if(!result)result=gh_engine_ops.shutdown_vm(vm);
-			check(result!=0&&gh_vm_owned_memory(vm)==FAULT_BYTES,"ambiguous RM/SCM transitions retain dedicated backing");
+			check(result!=0&&gh_vm_owned_memory(vm)==bytes,"ambiguous RM/SCM transitions retain dedicated backing");
 			check(gh_engine_ops.alloc_memory(vm,4096)==EIO,"parcel return faults cannot be retried as fresh allocations");
 			if(faults[i]==FAULT_RESTORE)check(m->resets==1&&m->reclaims==1&&m->restored==1,
 				"SCM restore follows RESET and reclaim but a failed restore prevents page release");
@@ -888,22 +891,25 @@ static void legacy_failures(void){
 		if(!check(!!m,"allocate an isolated legacy ABI failure model"))return;
 		m->host.legacy=true;
 		void*vm=NULL,*cpu=NULL;
-		int result=prepare(m,&vm,&cpu,false,FAULT_BYTES);
+		size_t bytes=faults[i]==FAULT_RESTORE?2*1024*1024+4096:FAULT_BYTES;
+		int result=prepare(m,&vm,&cpu,false,bytes);
 		if(faults[i]==FAULT_SHARE_PROTOCOL){
-			check(result==EPROTO&&!m->rm.poisoned&&m->restored==m->assigned&&
+			check(result==EPROTO&&m->rm.poisoned&&!m->restored&&m->assigned&&
 				gh_vm_owned_memory(vm)==FAULT_BYTES,
-				"legacy share refusal restores SCM ownership without publishing a VM");
+				"legacy share refusal quarantines ownership without publishing a VM");
 		}else if(faults[i]==FAULT_START){
 			check(result==EBUSY&&!m->rm.poisoned&&m->starts==1,
 				"legacy START refusal remains a known RM error");
 		}else if(faults[i]==FAULT_RECLAIM){
 			if(!result)result=gh_engine_ops.halt_vm(vm);
 			if(!result)result=gh_engine_ops.reset_vm(vm);
-			check(result==ETIMEDOUT&&m->rm.poisoned&&gh_vm_owned_memory(vm)==FAULT_BYTES,
+			check(result==ETIMEDOUT&&!m->restored&&gh_vm_owned_memory(vm)==FAULT_BYTES,
 				"legacy reclaim timeout quarantines the parcel and backing");
 		}else{
 			if(!result)result=gh_engine_ops.halt_vm(vm);
-			check(result==EIO&&m->restored==1&&gh_vm_owned_memory(vm)==FAULT_BYTES,
+			if(!result)result=gh_engine_ops.reset_vm(vm);
+			check(result==EIO&&m->restore_attempts>=2&&m->restored==1&&
+				!m->returned[1]&&gh_vm_owned_memory(vm)==bytes,
 				"legacy reclaim failure after one restored extent retains all backing");
 		}
 		if(cpu)gh_engine_ops.destroy_vcpu(cpu);

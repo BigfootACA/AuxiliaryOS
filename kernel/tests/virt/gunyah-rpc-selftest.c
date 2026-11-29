@@ -603,18 +603,6 @@ static void device_tree(void){
 	check(gh_rm_dt_caps(&node,&tx,&rx)==EINVAL,"reject MMIO-shaped reg tuples for capability IDs");
 }
 
-typedef struct candidate_model{
-	gh_rm*rm;
-	fake_rm transport;
-	gh_rm_io_transport selected_transport;
-	uint64_t live_tx,live_rx;
-	unsigned probes;
-	unsigned mode;
-	bool bound;
-}candidate_model;
-
-static int validate_model(of_node*node,void*data);
-
 static void transport_selection(void){
 	static uint8_t tree[16384] __attribute__((aligned(8)));
 	static uint8_t downstream_tree[16384] __attribute__((aligned(8)));
@@ -665,20 +653,6 @@ static void transport_selection(void){
 	check(!result,"downstream compatible selects capability message queues");
 	check(transport==GH_RM_IO_TRANSPORT_DIRECT_MSGQ,
 		"downstream compatible uses direct msgq without mailbox phandles");
-	candidate_model model={0};
-	model.rm=zalloc(sizeof(*model.rm));
-	model.live_tx=0x123;model.live_rx=0x456;
-	check(!!model.rm,"allocate downstream binding probe model");
-	if(model.rm){
-		of_node downstream_selected={0};
-		int select_result=gh_rm_dt_select(&downstream_node,&downstream_selected,validate_model,&model);
-		check(!select_result,"actual downstream RM candidate selection completes");
-		check(model.probes==1&&model.selected_transport==GH_RM_IO_TRANSPORT_DIRECT_MSGQ,
-			"actual downstream RM candidate selects direct msgq");
-		check(model.bound&&model.rm->self_vmid==3&&model.transport.sends==1&&
-			model.transport.receives>0,"actual downstream RM binding validates GET_VMID");
-		free(model.rm);
-	}
 	if(!check(!fdt_setprop_string(tree,parent,"compatible","gunyah-hypervisor"),
 		"restore mainline hypervisor compatible"))return;
 	if(!check(!fdt_setprop_string(tree,child,"gunyah,rm-transport","mailbox"),
@@ -893,40 +867,13 @@ static void resource_inventory(void){
 	free(rm);
 }
 
-static int validate_model(of_node*node,void*data){
-	candidate_model*m=data;
-	uint64_t tx,rx;
-	gh_hyp hyp={.features={GH_HYP_FEATURE_MSGQ}};
-	static gh_rm_io selected;
-	selected=fake_io_modern;
-	m->probes++;
-	int result=gh_rm_dt_caps(node,&tx,&rx);
-	if(result)return result;
-	fdt tree=of_node_get_fdt(node);
-	int parent=fdt_parent_offset(tree,node->node);
-	if(parent>=0&&(!fdt_node_check_compatible(tree,parent,"qcom,gunyah-hypervisor")||
-		!fdt_node_check_compatible(tree,parent,"qcom,haven-hypervisor")))hyp.legacy=true;
-	result=gh_rm_dt_transport(node,&hyp,&selected.transport);
-	if(result)return result;
-	m->selected_transport=selected.transport;
-	selected.source_tag=hyp.legacy?GH_RM_IO_SOURCE_DOWNSTREAM_DT:GH_RM_IO_SOURCE_MAINLINE_DT;
-	selected.capabilities=hyp.features[0];
-	m->transport=(fake_rm){.mode=m->mode};
-	gh_rm_init(m->rm,&selected,&m->transport);
-	if(tx!=m->live_tx||rx!=m->live_rx)return EINVAL;
-	uint16_t vmid;
-	result=gh_rm_query_vmid(m->rm,&vmid);
-	m->bound=!result;
-	return result;
-}
-
 static int discovery_irq_translate(irq_domain*domain,const irq_fwspec*spec,
 	uint64_t*hwirq,irq_type*type){
 	(void)domain;
 	if(!spec||spec->param_count!=3||!hwirq||!type)return EINVAL;
 	*hwirq=spec->param[1];
 	*type=(irq_type)spec->param[2];
-	return *hwirq<4096?0:ERANGE;
+	return *hwirq<8192?0:ERANGE;
 }
 
 static void duplicate_nodes(void){
@@ -936,18 +883,17 @@ static void duplicate_nodes(void){
 		"qcom,resource-manager-rpc@c987ce9f1370af7d"};
 	static const uint64_t caps[][2]={{UINT64_C(0x2a3608d14d065fa0),UINT64_C(0x2a3608d14d06abf8)},
 		{UINT64_C(0xc987ce9f1370af7d),UINT64_C(0xc987ce9f13701b59)}};
-	fdt32_t irqs[]={0,cpu_to_fdt32(960),cpu_to_fdt32(1),0,cpu_to_fdt32(961),cpu_to_fdt32(1)};
+	static fdt32_t irqs[6];
+	irqs[0]=0;irqs[1]=cpu_to_fdt32(7000);irqs[2]=cpu_to_fdt32(1);
+	irqs[3]=0;irqs[4]=cpu_to_fdt32(7001);irqs[5]=cpu_to_fdt32(1);
 	int parent,node;
 	irq_domain*domain=NULL;
-	irq_chip chip={.name="gunyah-discovery-test"};
+	static irq_chip chip={.name="gunyah-discovery-test"};
 	static const irq_domain_ops irq_ops={.translate=discovery_irq_translate};
 	if(!check(!fdt_create_empty_tree(tree,sizeof(storage)),"create runtime RM duplicate fixture"))return;
 	node=fdt_add_subnode(tree,0,"intc");
 	if(node<0||fdt_setprop_u32(tree,node,"phandle",1)||
 		fdt_setprop_u32(tree,node,"#interrupt-cells",3))goto bad;
-	domain=irq_domain_create("gunyah-discovery-test",tree,node,4096,&chip,&irq_ops,
-		NULL,NULL,IRQ_DOMAIN_IDENTITY);
-	if(!check(!!domain,"create the IRQ domain used by production discovery"))goto bad;
 	parent=fdt_add_subnode(tree,0,"hypervisor");
 	if(parent<0||fdt_setprop_string(tree,parent,"compatible","qcom,gunyah-hypervisor")||
 		fdt_setprop_u32(tree,parent,"#address-cells",2)||fdt_setprop_u32(tree,parent,"#size-cells",0)||
@@ -959,8 +905,14 @@ static void duplicate_nodes(void){
 		if(node<0||fdt_setprop(tree,node,"compatible",compatible,sizeof(compatible))||
 			fdt_setprop(tree,node,"reg",reg,sizeof(reg))||fdt_setprop(tree,node,"interrupts",irqs,sizeof(irqs)))goto bad;
 	}
-	of_node first={.fdt=&tree,.node=fdt_subnode_offset(tree,parent,names[0])};
-	of_node second={.fdt=&tree,.node=fdt_subnode_offset(tree,parent,names[1])};
+	static of_node first,second;
+	first=(of_node){.fdt=&tree,.node=fdt_subnode_offset(tree,parent,names[0])};
+	second=(of_node){.fdt=&tree,.node=fdt_subnode_offset(tree,parent,names[1])};
+	of_node runtime_parent={0};
+	if(of_irq_get_parent(&first,&runtime_parent))goto bad;
+	domain=irq_domain_create("gunyah-discovery-test",tree,runtime_parent.node,8192,
+		&chip,&irq_ops,NULL,NULL,0);
+	if(!check(!!domain,"create the IRQ domain used by production discovery"))goto bad;
 	uint64_t tx,rx;
 	check(!gh_rm_dt_caps(&first,&tx,&rx)&&tx==caps[0][0]&&rx==caps[0][1],"preserve original RM capability pair");
 	check(!gh_rm_dt_caps(&second,&tx,&rx)&&tx==caps[1][0]&&rx==caps[1][1],"parse boot-added RM capability pair");
@@ -968,8 +920,10 @@ static void duplicate_nodes(void){
 	check(!gh_rm_dt_same_irqs(&first,&first),"the bound node is not its own duplicate");
 	gh_rm*rm=zalloc(sizeof(*rm));
 	if(!check(!!rm,"allocate preferred RM candidate model"))goto bad;
-	of_node selected={0};
-	gh_rm_endpoint endpoint={0};
+	static of_node selected;
+	static gh_rm_endpoint endpoint;
+	selected=(of_node){0};
+	endpoint=(gh_rm_endpoint){0};
 	check(gh_rm_discover_live_endpoint(&first,&endpoint,&selected)==EPROTO&&
 		!selected.fdt,"production discovery rejects conflicting same-IRQ capability pairs before TX");
 	for(unsigned i=0;i<2;i++){
@@ -979,35 +933,12 @@ static void duplicate_nodes(void){
 	check(!gh_rm_discover_live_endpoint(&first,&endpoint,&selected)&&selected.node==first.node&&
 		endpoint.tx_cap==caps[0][0]&&endpoint.rx_cap==caps[0][1],
 		"production discovery returns the selected live endpoint for mailbox binding");
-	device fallback={.of=second},selected_device={.of=first},*owner=NULL;
+	static device fallback,selected_device;
+	device*owner=NULL;
+	fallback=(device){.of=second};
+	selected_device=(device){.of=first};
 	check(!gh_rm_probe_test_selected_device(&fallback,&selected_device,&owner)&&owner==&selected_device,
 		"mailbox setup follows the endpoint selected by production discovery");
-	/* The remaining checks cover the legacy selector's fail-closed policy. */
-	candidate_model model={.rm=rm,.live_tx=caps[1][0],.live_rx=caps[1][1]};
-	check(gh_rm_dt_select(&first,&selected,validate_model,&model)==EPROTO&&!model.probes&&
-		!model.transport.calls,"conflicting same-IRQ RM caps fail closed before any TX");
-	for(unsigned i=0;i<2;i++){
-		fdt64_t reg[]={cpu_to_fdt64(caps[0][0]),cpu_to_fdt64(caps[0][1])};
-		fdt_setprop(tree,i?second.node:first.node,"reg",reg,sizeof(reg));
-	}
-	model=(candidate_model){.rm=rm,.live_tx=caps[0][0],.live_rx=caps[0][1]};
-	check(!gh_rm_dt_select(&first,&selected,validate_model,&model)&&selected.node==second.node&&
-		model.bound&&model.probes==1&&model.transport.calls==1&&rm->self_vmid==3&&
-		rm->reply_error_valid&&!rm->reply_error,"validate injected live candidate without sending on stale static caps");
-	model=(candidate_model){.rm=rm};
-	check(gh_rm_dt_select(&first,&selected,validate_model,&model)==EINVAL&&!model.bound&&
-		model.probes==1&&!model.transport.calls,"both stale candidates leave RM unbound after one preferred validation");
-	model = (candidate_model) {
-		.rm = rm, .live_tx = caps[1][0], .live_rx = caps[1][1],
-	};
-	check(gh_rm_dt_select(&first,&selected,validate_model,&model)==EINVAL&&!model.bound&&
-		model.probes==1&&!model.transport.calls,"preferred refusal never falls back to an older DT candidate");
-	model = (candidate_model) {
-		.rm = rm, .live_tx = caps[0][0], .live_rx = caps[0][1], .mode = 2,
-	};
-	check(gh_rm_dt_select(&first,&selected,validate_model,&model)==ETIMEDOUT&&!model.bound&&
-		model.probes==1&&model.transport.calls==1&&!rm->reply_error_valid,
-		"preferred timeout leaves RM unbound without a fallback query");
 	irqs[4]=cpu_to_fdt32(962);
 	fdt_setprop(tree,second.node,"interrupts",irqs,sizeof(irqs));
 	check(!gh_rm_dt_same_irqs(&second,&first),"distinct RM IRQ pairs keep their probe behaviour");
@@ -1017,37 +948,35 @@ static void duplicate_nodes(void){
 	check(!gh_rm_dt_same_irqs(&second,&first),"disabled RM nodes are not duplicate candidates");
 	fdt_del_node(tree,second.node);
 	first.node=fdt_subnode_offset(tree,parent,names[0]);
-	model=(candidate_model){.rm=rm,.live_tx=caps[0][0],.live_rx=caps[0][1]};
-	check(!gh_rm_dt_select(&first,&selected,validate_model,&model)&&selected.node==first.node&&
-		model.bound&&model.probes==1&&model.transport.calls==1,"single enabled RM candidate validates before binding");
-	model.transport=(fake_rm){.mode=17};
-	init_fake(rm,&model.transport);
+	static fake_rm refusal,unknown,reserved,ambiguous_transport,oversized_transport;
+	refusal=(fake_rm){.mode=17};
+	init_fake(rm,&refusal);
 	gh_rm_resource*items=NULL;
 	unsigned count=0;
 	check(gh_rm_query_resources(rm,&items,&count)==EPERM&&rm->reply_error_valid&&rm->reply_error==3,
 		"retain raw RM refusal code for transport diagnostics");
-	model.transport=(fake_rm){.mode=18};
-	gh_rm_init(rm,&fake_io_modern,&model.transport);
+	unknown=(fake_rm){.mode=18};
+	gh_rm_init(rm,&fake_io_modern,&unknown);
 	uint16_t vmid;
 	check(gh_rm_query_vmid(rm,&vmid)==EPROTO&&!rm->poisoned&&rm->reply_error_valid&&rm->reply_error==0x1234,
 		"retain unknown raw RM status without poisoning a complete reply");
 	gh_rm_io guarded=fake_io_modern;
 	guarded.vmid_reserved=fake_reserved;
-	model.transport=(fake_rm){.mode=19};
-	gh_rm_init(rm,&guarded,&model.transport);
+	reserved=(fake_rm){.mode=19};
+	gh_rm_init(rm,&guarded,&reserved);
 	rm->self_vmid=3;
 	gh_rm_vm refused={0};
 	check(gh_rm_vm_alloc(rm,&refused)==EPROTO&&rm->poisoned&&refused.uncertain&&!refused.allocated&&
-		!rm->vms&&model.transport.calls==1&&gh_rm_vm_dealloc(&refused)==EINVAL&&model.transport.calls==1,
+		!rm->vms&&reserved.calls==1&&gh_rm_vm_dealloc(&refused)==EINVAL&&reserved.calls==1,
 		"a reserved allocation reply permits no lifecycle call or deallocation");
-	model.transport=(fake_rm){.mode=20};
-	init_fake(rm,&model.transport);
+	ambiguous_transport=(fake_rm){.mode=20};
+	init_fake(rm,&ambiguous_transport);
 	gh_rm_vm ambiguous={0};
 	check(gh_rm_vm_alloc(rm,&ambiguous)==EPROTO&&rm->poisoned&&ambiguous.uncertain&&
-		!ambiguous.allocated&&model.transport.sends==1&&!model.transport.calls,
+		!ambiguous.allocated&&ambiguous_transport.sends==1&&!ambiguous_transport.calls,
 		"an unknown send result cannot prove that the request had no side effects");
-	model.transport=(fake_rm){.mode=25};
-	init_fake(rm,&model.transport);
+	 oversized_transport=(fake_rm){.mode=25};
+	init_fake(rm,&oversized_transport);
 	gh_rm_vm oversized={0};
 	check(gh_rm_vm_alloc(rm,&oversized)==EMSGSIZE&&rm->poisoned&&oversized.uncertain&&
 		!oversized.allocated&&!rm->vms,

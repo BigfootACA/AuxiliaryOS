@@ -105,6 +105,10 @@ static int decode_resources(const void*data,size_t size,gh_rm_resource*out,unsig
 			type == GH_RM_RESOURCE_MSGQ_TX || type == GH_RM_RESOURCE_MSGQ_RX ||
 			type == GH_RM_RESOURCE_VCPU || type == GH_RM_RESOURCE_MEM_EXTENT ||
 			type == GH_RM_RESOURCE_ADDR_SPACE;
+		if (!known) {
+			free(tmp);
+			return EPROTO;
+		}
 		bool needs_cap = type != GH_RM_RESOURCE_MEM_EXTENT &&
 			type != GH_RM_RESOURCE_ADDR_SPACE;
 		if (known && needs_cap && (!tmp[i].cap || tmp[i].cap == UINT64_MAX)) {
