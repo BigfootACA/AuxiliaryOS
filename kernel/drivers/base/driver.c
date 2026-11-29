@@ -38,6 +38,7 @@
 #include<platform.h>
 #include<kernel/core/device-handoff.h>
 #include<kernel/time/timer.h>
+#include<kernel/firmware/machine-description.h>
 #include"bus-private.h"
 #include"pm-private.h"
 
@@ -297,6 +298,12 @@ static void scan_driver(driver_scan_index*index,device*parent,of_node*node){
 	for(int r=of_get_next_child(node,NULL,&child);!r;
 		r=of_get_next_child(node,&child,&child))
 		scan_driver(index,parent,&child);
+	/* Described children (machine-description section 4.4) follow the live ones. */
+	for(int bus=0;bus<MACHINE_DESCRIPTION_BUS_COUNT;bus++){
+		of_node described[4];
+		int count=machine_description_children(node,bus,described,4);
+		for(int i=0;i<count&&i<4;i++)scan_driver(index,parent,&described[i]);
+	}
 	done:;
 }
 

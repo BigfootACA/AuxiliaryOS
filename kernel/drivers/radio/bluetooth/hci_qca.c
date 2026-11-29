@@ -478,7 +478,13 @@ static int qca_legacy_controller(fdt tree){
 
 bool qca_serdev_has_controller(device*host){
 	fdt tree=host?of_node_get_fdt(&host->of):NULL;
-	return tree&&qca_legacy_controller(tree)==host->of.node;
+	if(!tree||qca_legacy_controller(tree)!=host->of.node)return false;
+	/* The legacy rule only guesses; live or described children come first. */
+	if(serdev_controller_has_children(host)){
+		log_info("%s: legacy Bluetooth rule yields to the UART's children",host->id);
+		return false;
+	}
+	return true;
 }
 
 static int qca_host_set_baudrate(struct qca_data*q,unsigned speed){

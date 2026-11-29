@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
+#define TAG "serdev"
 #include<defines.h>
 #include<assert.h>
 #include<errno.h>
@@ -7,6 +8,8 @@
 #include<libfdt.h>
 #include<kernel/core/of.h>
 #include<kernel/tty/serdev.h>
+#include<kernel/core/log.h>
+#include<kernel/firmware/machine-description.h>
 #include<kernel/time/timer.h>
 
 static mutex controllers_lock=mutex_initiator("serdev-controllers");
@@ -20,13 +23,20 @@ bool serdev_controller_attached(device*host){
 	return found;
 }
 
-bool serdev_controller_has_children(device*host){
+static bool live_children(device*host){
 	fdt tree=host?of_node_get_fdt(&host->of):NULL;
 	int node;
 	if(!tree||host->of.node<0)return false;
 	fdt_for_each_subnode(node,tree,host->of.node)
 		if(fdt_is_enabled(tree,node)&&fdt_getprop(tree,node,"compatible",NULL))return true;
 	return false;
+}
+
+/* Live DT children, or children the machine description describes for the UART. */
+bool serdev_controller_has_children(device*host){
+	if(!host)return false;
+	return live_children(host)||
+		machine_description_children(&host->of,MACHINE_DESCRIPTION_BUS_SERDEV,NULL,0)>0;
 }
 
 struct serdev_controller*serdev_controller_alloc(device*host,device*parent,size_t size){
@@ -118,6 +128,12 @@ struct serdev_device*serdev_device_get_from_node(device*consumer,of_node*control
 		if(c->host->status!=DEVICE_STARTED||c->host->unregistering||c->host->remove_pending)continue;
 		if((controller||consumer->parent!=c->host)&&
 			(!tree||tree!=of_node_get_fdt(&c->host->of)||parent!=c->host->of.node))continue;
+		/* A legacy rule names its UART explicitly; children always win over it. */
+		if(controller&&serdev_controller_has_children(c->host)){
+			log_info("%s: legacy client yields to the UART's children",c->host->id);
+			errno=ENODEV;
+			break;
+		}
 		d=device_alloc_locked(c);
 		if(d)d->dev.of=consumer->of;
 		break;
