@@ -161,6 +161,21 @@ void test_display_present(void){
 	check(!r&&present_complete(p,false,EIO)&&present_complete(p,true,EIO)&&f->commits==2,
 		"producer failure never submits incomplete pixels");
 	display_present_put(p),p=NULL;
+	display_fence_put(producer);
+	producer=display_fence_create();
+	r=display_present_submit(q,clock.generation,a,&full,producer,0,150,&p);
+	{
+		unsigned commits=f->commits;
+		int turned=display_set_rotation_override(&f->dev,true,90);
+		ready.error=0;
+		(void)display_fence_signal(producer,&ready);
+		flush_workqueue(system_wq);
+		present_pulse(f,q);
+		check(!r&&!turned&&present_complete(p,false,ENOTSUP)&&f->commits==commits,
+			"a present queued before its output turned is refused at commit");
+		check(display_set_rotation_override(&f->dev,false,0)==0,"the present output turns back");
+	}
+	display_present_put(p),p=NULL;
 	*(uint32_t*)c->cpu=3,f->error=ETIMEDOUT;
 	r=display_present_submit(q,clock.generation,c,&full,NULL,0,16,&p);
 	display_present_queue_flush(q);
