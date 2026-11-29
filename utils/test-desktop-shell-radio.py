@@ -33,11 +33,19 @@ def accessibility(guest):
 
 
 def restart_without_assistive(guest):
+    previous = guest.command("pidof desktop-session || true").split()
+    supervisor = next((pid for pid in previous if pid.isdigit()), None)
     guest.command("esysctl stop desktop-session")
+    if supervisor:
+        for _ in Wait("old desktop-session exits").poll(guest.wait_diagnostics):
+            if "GONE" in guest.command(
+                    f"if kill -0 {supervisor} 2>/dev/null; then echo LIVE; else echo GONE; fi"):
+                break
     guest.command("desktop-session --no-assistive &")
     for _ in Wait("desktop-session replacement").poll(guest.wait_diagnostics):
-        if '"value":1' in guest.command(
-                "busctl --json get /desktop/session DesktopShown || true"):
+        shown = guest.command(
+            "busctl --json get /desktop/session DesktopShown || true")
+        if '"value":1' in shown and guest.command("pidof desktop-shell || true").strip():
             return
         time.sleep(0.1)
     raise TimeoutError("replacement desktop did not appear")
