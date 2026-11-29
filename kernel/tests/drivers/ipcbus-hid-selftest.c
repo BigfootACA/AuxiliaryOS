@@ -672,7 +672,7 @@ static int ipcbus_hid_selftest(void){
 	{
 		char behavior_session[160];
 		uint64_t behavior_instance;
-		if(!check(!open_session(conn,path2,behavior_session,
+		if(check(!open_session(conn,path2,behavior_session,
 			sizeof(behavior_session),&behavior_instance),
 			"reopen an input session for the kiosk production-path test"))
 			kiosk_hid_behavior_test(conn,second,behavior_session);

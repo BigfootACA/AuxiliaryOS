@@ -362,14 +362,16 @@ static int input_write_effects(ipcbus_writer*w,input_dev*dev){
 static int input_property_read(ipcbus_writer*w,const ipcbus_kread*read,
 	void*priv,unsigned property){
 	struct input_object*object=priv;
-	input_dev*dev=input_endpoint_device(object->endpoint);
+	input_dev*dev;
 	int r=ENODEV;
 	(void)read;
+	mutex_lock_uninterruptible(&input_objects_lock);
 	if(kiosk_guard_input_check(false)){
-		if(dev)input_device_put(dev);
-		return EPERM;
+		r=EPERM;
+		goto out;
 	}
-	if(!dev)return r;
+	dev=input_endpoint_device(object->endpoint);
+	if(!dev)goto out;
 	switch(property){
 		case 0:r=input_write_info(w,dev);break;
 		case 1:r=input_write_supported(w,dev,false,NULL);break;
@@ -399,6 +401,8 @@ static int input_property_read(ipcbus_writer*w,const ipcbus_kread*read,
 	}
 	if(!r&&kiosk_guard_input_check(false))r=EPERM;
 	input_device_put(dev);
+	out:
+	mutex_unlock(&input_objects_lock);
 	return r;
 }
 
@@ -629,9 +633,16 @@ static int input_session_write_state(ipcbus_writer*w,
 static int input_session_state_read(ipcbus_writer*w,const ipcbus_kread*read,
 	void*priv){
 	struct input_session*session=priv;
+	int r;
 	(void)read;
-	if(kiosk_guard_input_check(false))return EPERM;
-	return input_session_write_state(w,session,0,false);
+	mutex_lock_uninterruptible(&input_objects_lock);
+	if(kiosk_guard_input_check(false))r=EPERM;
+	else{
+		r=input_session_write_state(w,session,0,false);
+		if(!r&&kiosk_guard_input_check(false))r=EPERM;
+	}
+	mutex_unlock(&input_objects_lock);
+	return r;
 }
 
 static const char*input_clock_name(clockid_t clock){

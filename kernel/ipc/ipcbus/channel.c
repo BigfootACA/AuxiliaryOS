@@ -292,10 +292,12 @@ int ipcbus_channel_create(file*bus,const char*path,const char*name,uint32_t mode
 	return r;
 }
 
+static void channel_stop(ipcbus_channel*ch);
+
 void ipcbus_channel_destroy(ipcbus_channel*ch){
 	ipcbus_entry*e;
 	if(!ch)return;
-	ipcbus_channel_revoke(ch);
+	channel_stop(ch);
 	e=ch->entry;
 	spinlock_lock(&e->lock);
 	if(e->ch==ch){
@@ -335,6 +337,13 @@ static void channel_wait_senders(ipcbus_channel*ch){
 	spinlock_unlock(&ch->send_lock);
 }
 
+static void channel_stop(ipcbus_channel*ch){
+	spinlock_lock(&ch->send_lock);
+	ch->revoked=true;
+	spinlock_unlock(&ch->send_lock);
+	channel_wait_senders(ch);
+}
+
 static void channel_discard_sub_queue(ipcbus_sub*sub,list_queue*trash){
 	ipcbus_conn*conn=sub->conn;
 	spinlock_lock(&conn->lock);
@@ -356,12 +365,7 @@ void ipcbus_channel_revoke(ipcbus_channel*ch){
 	list_queue trash=list_queue_initiator;
 	if(!ch)return;
 	e=ch->entry;
-	spinlock_lock(&e->lock);
-	spinlock_lock(&ch->send_lock);
-	ch->revoked=true;
-	spinlock_unlock(&ch->send_lock);
-	spinlock_unlock(&e->lock);
-	channel_wait_senders(ch);
+	channel_stop(ch);
 	spinlock_lock(&e->lock);
 	for(list*l=e->subs.head;l;l=list_next(l)){
 		ipcbus_sub*sub=container_of(l,ipcbus_sub,enode);

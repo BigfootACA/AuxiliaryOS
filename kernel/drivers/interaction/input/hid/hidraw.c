@@ -98,16 +98,30 @@ static bool hidraw_packet_get(hidraw_packet*packet){
 static void hidraw_client_release(hidraw_client*client){
 	if(!client)return;
 	for(unsigned i=0;i<HIDRAW_BUFFER_SIZE;i++)hidraw_packet_put(client->packets[i]);
-	free(client);
 }
 
-static void hidraw_device_release(hidraw_device*device){
-	if(!device||device->connected||device->refs||device->guard_refs||device->registered)return;
+static void hidraw_device_hold(hidraw_device*device){
 	spinlock_lock(&hidraw_lock);
-	if(device->minor<HIDRAW_MAX_DEVICES&&hidraw_devices[device->minor]==device)
-		hidraw_devices[device->minor]=NULL;
+	spinlock_lock(&device->lock);
+	device->guard_refs++;
+	spinlock_unlock(&device->lock);
 	spinlock_unlock(&hidraw_lock);
-	free(device);
+}
+
+static void hidraw_device_put(hidraw_device*device){
+	bool release=false;
+	spinlock_lock(&hidraw_lock);
+	spinlock_lock(&device->lock);
+	if(device->guard_refs)device->guard_refs--;
+	if(!device->connected&&!device->refs&&!device->guard_refs&&
+	   !device->registered&&device->minor<HIDRAW_MAX_DEVICES&&
+	   hidraw_devices[device->minor]==device){
+		hidraw_devices[device->minor]=NULL;
+		release=true;
+	}
+	spinlock_unlock(&device->lock);
+	if(release)free(device);
+	spinlock_unlock(&hidraw_lock);
 }
 
 static int hidraw_open(file*fo,void*data){
@@ -132,18 +146,18 @@ static int hidraw_close(file*fo){
 	hidraw_client*client=fo?fo->private:NULL;
 	hidraw_device*device;
 	hidraw_client**at;
-	bool release=false;
 	if(!client||!(device=client->device))return EINVAL;
+	hidraw_device_hold(device);
 	spinlock_lock(&device->lock);
 	for(at=&device->clients;*at&&*at!=client;at=&(*at)->next);
 	if(*at)*at=client->next;
 	if(device->refs)device->refs--;
-	release=!device->connected&&!device->refs&&!device->registered;
 	spinlock_unlock(&device->lock);
 	(void)mutex_lock_uninterruptible(&client->read_lock);
 	hidraw_client_release(client);
 	mutex_unlock(&client->read_lock);
-	if(release)hidraw_device_release(device);
+	free(client);
+	hidraw_device_put(device);
 	fo->private=NULL;
 	return 0;
 }
@@ -592,11 +606,14 @@ int hidraw_connect(hid_device*hid){
 
 void hidraw_disconnect(hid_device*hid){
 	hidraw_device*device=hid?hid->hidraw:NULL;
-	bool release=false;
 	int r;
 	if(!device)return;
+	hidraw_device_hold(device);
 	hidraw_retire_descriptor(device);
-	if(mutex_lock_uninterruptible(&device->io_lock)!=0)return;
+	if(mutex_lock_uninterruptible(&device->io_lock)!=0){
+		hidraw_device_put(device);
+		return;
+	}
 	spinlock_lock(&device->lock);
 	device->connected=false,device->hid=NULL;
 	wait_queue_wake(&device->wait);
@@ -607,12 +624,11 @@ void hidraw_disconnect(hid_device*hid){
 	}while(r==EBUSY);
 	spinlock_lock(&device->lock);
 	device->registered=r!=0&&r!=ENODEV;
-	release=!device->refs&&!device->registered;
 	spinlock_unlock(&device->lock);
 	mutex_unlock(&device->io_lock);
 	hid->hidraw=NULL;
 	if(r&&r!=ENODEV)log_warn("%s: hidraw unregister failed: %s",hid->name,strerror(r));
-	if(release)hidraw_device_release(device);
+	hidraw_device_put(device);
 }
 
 void hidraw_report_event(hid_device*hid,const uint8_t*data,size_t length){
@@ -643,8 +659,6 @@ void hidraw_report_event(hid_device*hid,const uint8_t*data,size_t length){
 }
 
 void hidraw_kiosk_guard_transition(void){
-	hidraw_device*held[HIDRAW_MAX_DEVICES];
-	size_t count=0;
 	spinlock_lock(&hidraw_lock);
 	for(unsigned i=0;i<HIDRAW_MAX_DEVICES;i++){
 		hidraw_device*device=hidraw_devices[i];
@@ -652,11 +666,10 @@ void hidraw_kiosk_guard_transition(void){
 		spinlock_lock(&device->lock);
 		device->guard_refs++;
 		spinlock_unlock(&device->lock);
-		held[count++]=device;
 	}
-	spinlock_unlock(&hidraw_lock);
-	for(size_t i=0;i<count;i++){
-		hidraw_device*device=held[i];
+	for(unsigned i=0;i<HIDRAW_MAX_DEVICES;i++){
+		hidraw_device*device=hidraw_devices[i];
+		if(!device)continue;
 		spinlock_lock(&device->lock);
 		for(hidraw_client*client=device->clients;client;client=client->next){
 			client->revoked=true;
@@ -668,12 +681,15 @@ void hidraw_kiosk_guard_transition(void){
 		}
 		spinlock_unlock(&device->lock);
 		wait_queue_wake_all(&device->wait);
-		bool release=false;
 		spinlock_lock(&device->lock);
 		if(device->guard_refs)device->guard_refs--;
-		release=!device->connected&&!device->refs&&!device->guard_refs&&
+		bool release=!device->connected&&!device->refs&&!device->guard_refs&&
 			!device->registered;
 		spinlock_unlock(&device->lock);
-		if(release)hidraw_device_release(device);
+		if(release&&hidraw_devices[device->minor]==device){
+			hidraw_devices[device->minor]=NULL;
+			free(device);
+		}
 	}
+	spinlock_unlock(&hidraw_lock);
 }
