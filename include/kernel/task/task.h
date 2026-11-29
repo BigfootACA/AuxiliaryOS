@@ -407,6 +407,8 @@ struct task{
 	uint8_t aux_role_pending;
 	/* Kernel-stamped service instance carried across fork, never user supplied. */
 	uint64_t aux_role_instance;
+	uid_t aux_role_service_uid;
+	gid_t aux_role_service_gid;
 	uint64_t aux_role_image;
 	char aux_role_unit[64];
 	bool aux_role_grant_admin;

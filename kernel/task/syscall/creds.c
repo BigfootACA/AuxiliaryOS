@@ -48,6 +48,9 @@ void task_creds_copy(task*child,const task*parent){
 	child->keep_caps=parent->keep_caps;
 	child->no_new_privs=parent->no_new_privs;
 	child->aux_role = parent->aux_role;
+	child->aux_role_instance = parent->aux_role_instance;
+	child->aux_role_service_uid = parent->aux_role_service_uid;
+	child->aux_role_service_gid = parent->aux_role_service_gid;
 	child->aux_role_image = parent->aux_role_image;
 	strlcpy(child->aux_role_unit, parent->aux_role_unit, sizeof(child->aux_role_unit));
 	child->aux_role_pending = parent->aux_role_pending;
@@ -61,6 +64,9 @@ void task_aux_role_install(task *t, uint8_t role, const char *unit, bool grant_a
 	if (!t)
 		return;
 	t->aux_role = role;
+	t->aux_role_instance = role == AUX_ROLE_SERVICE ? t->instance : 0;
+	t->aux_role_service_uid = role == AUX_ROLE_SERVICE ? t->euid : 0;
+	t->aux_role_service_gid = role == AUX_ROLE_SERVICE ? t->egid : 0;
 	t->aux_role_image = 0;
 	t->aux_role_pending = false;
 	t->aux_role_grant_admin = role == AUX_ROLE_SERVICE && grant_admin;
@@ -162,6 +168,28 @@ static intn_t ids_set(task*t,uint32_t old_uid,uint32_t old_euid,
 		if(t->aux_role_pending==AUX_ROLE_ADMIN)
 			t->aux_role_pending=AUX_ROLE_NONE;
 		t->aux_role_grant_admin=false;
+	}
+	if(t->aux_role_service_uid!=t->uid||t->aux_role_service_uid!=t->euid||
+		t->aux_role_service_uid!=t->suid||t->aux_role_service_gid!=t->gid||
+		t->aux_role_service_gid!=t->egid||t->aux_role_service_gid!=t->sgid){
+		if(t->aux_role==AUX_ROLE_SERVICE||t->aux_role==AUX_ROLE_ACCESSIBILITY){
+			t->aux_role=AUX_ROLE_NONE;
+			t->aux_role_instance=0;
+			t->aux_role_service_uid=0;
+			t->aux_role_service_gid=0;
+			t->aux_role_image=0;
+			t->aux_role_unit[0]=0;
+		}
+		if(t->aux_role_pending==AUX_ROLE_SERVICE||
+			t->aux_role_pending==AUX_ROLE_ACCESSIBILITY){
+			t->aux_role_pending=AUX_ROLE_NONE;
+			t->aux_role_instance=0;
+			t->aux_role_service_uid=0;
+			t->aux_role_service_gid=0;
+			t->aux_role_image=0;
+			t->aux_role_unit[0]=0;
+		}
+		t->aux_role_grant_accessibility=false;
 	}
 	if(t->securebits&SECBIT_NO_SETUID_FIXUP)return 0;
 	if((!old_uid||!old_euid||!old_suid)&&t->uid&&t->euid&&t->suid){
@@ -268,6 +296,19 @@ static intn_t sys_setgroups(uintn_t size,uintn_t list,uintn_t a2,uintn_t a3,uint
 	if(size&&(r=mm_copy_from_user(t->mm,groups,list,size*sizeof(groups[0]))))return -r;
 	memcpy(t->groups,groups,size*sizeof(groups[0]));
 	t->ngroups=(uint32_t)size;
+	if(t->aux_role==AUX_ROLE_SERVICE||t->aux_role==AUX_ROLE_ACCESSIBILITY||
+		t->aux_role_pending==AUX_ROLE_SERVICE||
+		t->aux_role_pending==AUX_ROLE_ACCESSIBILITY){
+		t->aux_role=AUX_ROLE_NONE;
+		t->aux_role_pending=AUX_ROLE_NONE;
+		t->aux_role_instance=0;
+		t->aux_role_service_uid=0;
+		t->aux_role_service_gid=0;
+		t->aux_role_image=0;
+		t->aux_role_unit[0]=0;
+	}
+	t->aux_role_grant_admin=false;
+	t->aux_role_grant_accessibility=false;
 	task_note_change(t);
 	return 0;
 }

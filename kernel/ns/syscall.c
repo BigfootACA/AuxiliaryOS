@@ -60,6 +60,9 @@ static intn_t sys_unshare(uintn_t flags,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t
 	}
 	if (nsflags & CLONE_NEWUSER) {
 		tsk->aux_role = AUX_ROLE_NONE;
+		tsk->aux_role_instance = 0;
+		tsk->aux_role_service_uid = 0;
+		tsk->aux_role_service_gid = 0;
 		tsk->aux_role_pending = false;
 		tsk->aux_role_grant_admin = false;
 		tsk->aux_role_grant_accessibility = false;
@@ -131,6 +134,9 @@ static intn_t sys_setns(uintn_t fd,uintn_t nstype,uintn_t a2,uintn_t a3,uintn_t 
 	}
 	if (type->index == NS_USER) {
 		tsk->aux_role = AUX_ROLE_NONE;
+		tsk->aux_role_instance = 0;
+		tsk->aux_role_service_uid = 0;
+		tsk->aux_role_service_gid = 0;
 		tsk->aux_role_pending = false;
 		tsk->aux_role_grant_admin = false;
 		tsk->aux_role_grant_accessibility = false;

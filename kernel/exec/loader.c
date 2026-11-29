@@ -154,8 +154,12 @@ int exec_image_prepare_file(file*f,const exec_request*request,exec_image*image){
 	if(!request->no_set_id)exec_image_set_ids(f,image);
 	image->kifs_ino = file_is_kifs(f) ? f->ino : 0;
 	current = task_current();
-	image->role_secure = current && (current->aux_role_pending ||
-		(current->aux_role == AUX_ROLE_MANAGER && image->kifs_ino &&
+	image->role_secure = current &&
+		(current->aux_role_pending != AUX_ROLE_ACCESSIBILITY ||
+		 (image->kifs_ino && current->aux_role_image == image->kifs_ino)) &&
+		(current->aux_role_pending ||
+		((current->aux_role == AUX_ROLE_MANAGER ||
+		  current->aux_role == AUX_ROLE_ACCESSIBILITY) && image->kifs_ino &&
 		current->aux_role_image == image->kifs_ino));
 	if(request->format){
 		loader=exec_loader_new(request->format);

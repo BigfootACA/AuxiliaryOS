@@ -100,13 +100,24 @@ static intn_t set_exec_role(task *t, uintn_t role, uintn_t unit_addr, uintn_t fl
 		if (flags || !t->aux_role_grant_admin || (t->uid && t->euid && t->suid))
 			return -EPERM;
 		t->aux_role_pending = AUX_ROLE_ADMIN;
+		t->aux_role_instance = 0;
 		t->aux_role_grant_admin = false;
+		t->aux_role_service_uid = 0;
+		t->aux_role_service_gid = 0;
 		t->aux_role_unit[0] = 0;
 		return 0;
 	}
 	if (role == AUX_ROLE_ACCESSIBILITY) {
 		if (flags || t->aux_role != AUX_ROLE_SERVICE ||
-			!t->aux_role_grant_accessibility)
+			!t->aux_role_grant_accessibility || !t->aux_role_instance ||
+			!t->aux_role_unit[0] ||
+			t->uid != t->aux_role_service_uid ||
+			t->euid != t->aux_role_service_uid ||
+			t->suid != t->aux_role_service_uid ||
+			t->gid != t->aux_role_service_gid ||
+			t->egid != t->aux_role_service_gid ||
+			t->sgid != t->aux_role_service_gid ||
+			!unit_is_kifs(t, t->aux_role_unit))
 			return -EPERM;
 		t->aux_role_pending = AUX_ROLE_ACCESSIBILITY;
 		t->aux_role_grant_accessibility = false;
@@ -126,6 +137,9 @@ static intn_t set_exec_role(task *t, uintn_t role, uintn_t unit_addr, uintn_t fl
 	if (!unit_is_kifs(t, unit))
 		return -EPERM;
 	t->aux_role_pending = AUX_ROLE_SERVICE;
+	t->aux_role_instance = t->instance;
+	t->aux_role_service_uid = t->euid;
+	t->aux_role_service_gid = t->egid;
 	t->aux_role_grant_admin = (flags & PR_AUX_GRANT_ADMIN) != 0;
 	t->aux_role_grant_accessibility =
 		(flags & PR_AUX_GRANT_ACCESSIBILITY) != 0;
