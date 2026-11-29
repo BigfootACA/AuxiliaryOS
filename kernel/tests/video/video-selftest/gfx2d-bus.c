@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"video-selftest-private.h"
 #include"../../../video/window/device-private.h"
+#include"../../../ipc/ipcbus/ipcbus-private.h"
 #include<kernel/interaction/display/gfx2d.h>
 #include<kernel/interaction/display/display-present.h>
 #include<kernel/video/window-present.h>
@@ -31,6 +32,11 @@ typedef struct gfx2d_bus_call_task{
 	completion started,done;
 	int result;
 }gfx2d_bus_call_task;
+
+static void gfx2d_bus_begin(gfx2d_bus_test*t);
+static int gfx2d_bus_call(gfx2d_bus_test*t,const char*method,file*memfd);
+static uint64_t gfx2d_bus_number(gfx2d_bus_test*t,const char*key);
+static void gfx2d_bus_layout(gfx2d_bus_test*t);
 
 static int gfx2d_bus_gate_check(gfx2d_engine*engine,const gfx2d_op*op){
 	gfx2d_bus_gate*gate=engine->private_data;
