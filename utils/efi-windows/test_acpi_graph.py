@@ -167,10 +167,14 @@ class GraphTest(unittest.TestCase):
         struct.pack_into("<I", system, 16, crc)
         (self.directory / "acpi-efi-system.bin").write_bytes(system)
         (self.directory / "acpi-efi-config.bin").write_bytes(graph.ACPI_GUID + struct.pack("<Q", efi.root_node.address))
-        (self.directory / "acpi-efi-memory.bin").write_bytes(b"")
+        descriptors = [(6, 0x1000, 0x40, 0), (9, 0x11000, 0x40, 0)]
+        memory = b"".join(struct.pack("<I4xQQQQ", row[0], row[1], 0, row[2], row[3]) for row in descriptors)
+        (self.directory / "acpi-efi-memory.bin").write_bytes(memory)
         (self.directory / "acpi-efi-memory-key.bin").write_bytes(struct.pack("<Q", efi.ebs_key))
         raw = json.loads((self.directory / "acpi-efi.json").read_text())
-        raw.update({"memory_map": [], "memory_map_file": "acpi-efi-memory.bin", "memory_map_key": raw["ebs_key"]})
+        raw.update({"memory_map": [{"type": t, "pa": pa, "pages": pages, "attributes": attr}
+                                    for t, pa, pages, attr in descriptors],
+                    "memory_map_file": "acpi-efi-memory.bin", "memory_map_key": raw["ebs_key"]})
         (self.directory / "acpi-efi.json").write_text(json.dumps(raw))
         with self.assertRaisesRegex(graph.AcpiError, "signature"):
             graph.Graph.from_manifest(self.directory, "acpi-efi.json").validate_efi_bytes(self.directory)
@@ -197,7 +201,7 @@ class GraphTest(unittest.TestCase):
         manifest_path.write_text(json.dumps(raw))
         left = graph.Graph.from_manifest(self.directory, "acpi-kernel.json")
         efi = self.make_graph("efi", True)
-        self.assertFalse(any(row["code"] == "xsdt-order-mismatch" for row in graph.compare_graphs(left, efi)))
+        self.assertEqual(graph.compare_graphs(left, efi), [])
 
     def test_namespace_missing_dependency_and_cycle_are_rejected(self):
         current = self.make_graph()
@@ -319,7 +323,7 @@ class GraphTest(unittest.TestCase):
         mcfg[54:56] = bytes((2, 0xff))
         (self.directory / "acpi-resources.json").write_text(json.dumps({
             "schema_version": 1,
-            "checks": [{"kind": "pcie", "node": "pcie0", "field": "pcie.segment", "expected": 7}],
+            "checks": [{"kind": "pcie", "node": "pcie0", "field": "pcie.segment", "expected": 0}],
         }), encoding="utf-8")
         checker_path = Path(__file__).with_name("acpi-check.py")
         spec = importlib.util.spec_from_file_location("acpi_checker_resource_mismatch", checker_path)
@@ -328,6 +332,15 @@ class GraphTest(unittest.TestCase):
         checks = []
         self.assertTrue(checker._check_resource_values([Node("MCFG", bytes(mcfg))], self.directory, checks))
         self.assertEqual(checks[0]["code"], "value-mismatch")
+
+    def test_checker_json_input_limit_is_checked_before_read(self):
+        checker_path = Path(__file__).with_name("acpi-check.py")
+        spec = importlib.util.spec_from_file_location("acpi_checker_json_limit", checker_path)
+        checker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(checker)
+        (self.directory / "large.json").write_text(json.dumps({"payload": "x" * (checker.MAX_MANIFEST + 1)}), encoding="utf-8")
+        with self.assertRaisesRegex(checker.AcpiError, "JSON size"):
+            checker._obj(self.directory / "large.json")
 
     def test_aml_log_size_limit_rejects_untrusted_input(self):
         log = self.directory / "aml.log"
