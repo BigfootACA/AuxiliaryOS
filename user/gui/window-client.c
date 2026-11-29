@@ -686,7 +686,7 @@ int gui_window_output_path(unsigned output,char*path,size_t capacity){
 
 static bool gui_window_parse_caps(ipcbus_view value,void*result){
 	gui_window_caps*caps=result;
-	return gui_window_get_u32(value,"features",&caps->features)&&
+	if(!(gui_window_get_u32(value,"features",&caps->features)&&
 		gui_window_get_u32(value,"output",&caps->output_index)&&
 		gui_window_get_u32(value,"formats",&caps->supported_formats)&&
 		gui_window_get_u32(value,"format",&caps->preferred_format)&&
@@ -696,7 +696,10 @@ static bool gui_window_parse_caps(ipcbus_view value,void*result){
 		gui_window_get_u32(value,"widthMm",&caps->width_mm)&&
 		gui_window_get_u32(value,"heightMm",&caps->height_mm)&&
 		gui_window_get_u32(value,"dpiX",&caps->dpi_x)&&
-		gui_window_get_u32(value,"dpiY",&caps->dpi_y);
+		gui_window_get_u32(value,"dpiY",&caps->dpi_y)))return false;
+	if(!gui_window_get_u32(value,"formFactor",&caps->form_factor))
+		caps->form_factor=WINDOW_FORM_FACTOR_UNKNOWN;
+	return true;
 }
 
 int gui_window_client_get_caps(gui_window_client*client,gui_window_caps*caps){

@@ -6,8 +6,9 @@
 
 #if defined(__aarch64__)
 void arm64_psci_suspend_resume(void){
-	/* The assembly trampoline restores the interrupted notifier continuation. */
-	kern_reboot_suspend_result(0);
+	/* No CPU context restore exists in this tree; fail closed if firmware enters. */
+	kern_reboot_suspend_result(ENOTSUP);
+	cpu_freeze();
 }
 
 static void*psci_suspend_entry(void){

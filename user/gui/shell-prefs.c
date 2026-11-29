@@ -69,6 +69,17 @@ bool shell_prefs_mode_is_mobile(
 	return width<720U||height>width;
 }
 
+shell_prefs_form_factor shell_prefs_form_factor_from_output(
+	uint32_t width,uint32_t height,uint32_t width_mm,uint32_t height_mm
+){
+	uint64_t diagonal;
+	if(!width||!height||!width_mm||!height_mm)return SHELL_FORM_FACTOR_UNKNOWN;
+	diagonal=(uint64_t)width_mm*width_mm+(uint64_t)height_mm*height_mm;
+	if(width>height&&diagonal<=UINT64_C(220)*220)return SHELL_FORM_FACTOR_HANDHELD;
+	if(diagonal<=UINT64_C(400)*400)return SHELL_FORM_FACTOR_TABLET;
+	return SHELL_FORM_FACTOR_DESKTOP;
+}
+
 void shell_prefs_safe_area(
 	const shell_prefs*prefs,uint32_t width,uint32_t height,
 	uint32_t*status_h,uint32_t*nav_h

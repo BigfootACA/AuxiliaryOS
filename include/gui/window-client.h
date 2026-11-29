@@ -123,6 +123,8 @@ struct gui_window_caps{
 	uint32_t height_mm;
 	uint32_t dpi_x;
 	uint32_t dpi_y;
+	/* WINDOW_FORM_FACTOR_* policy from the output firmware description. */
+	uint32_t form_factor;
 };
 
 struct gui_window_info{

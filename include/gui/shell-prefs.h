@@ -51,6 +51,13 @@ typedef enum shell_prefs_wallpaper{
 	SHELL_PREFS_WALLPAPER_LIVE,
 }shell_prefs_wallpaper;
 
+typedef enum shell_prefs_form_factor{
+	SHELL_FORM_FACTOR_UNKNOWN,
+	SHELL_FORM_FACTOR_DESKTOP,
+	SHELL_FORM_FACTOR_HANDHELD,
+	SHELL_FORM_FACTOR_TABLET,
+}shell_prefs_form_factor;
+
 typedef struct shell_prefs{
 	shell_prefs_mode mode;
 	shell_prefs_theme theme;
@@ -91,6 +98,10 @@ extern uint32_t shell_prefs_ui_dpi(void);
 extern uint32_t shell_prefs_px(uint32_t base_px);
 extern bool shell_prefs_mode_is_mobile(
 	shell_prefs_mode mode,uint32_t width,uint32_t height
+);
+/* Classify an output from firmware physical size; unknown never guesses. */
+extern shell_prefs_form_factor shell_prefs_form_factor_from_output(
+	uint32_t width,uint32_t height,uint32_t width_mm,uint32_t height_mm
 );
 extern void shell_prefs_safe_area(
 	const shell_prefs*prefs,uint32_t width,uint32_t height,

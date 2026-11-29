@@ -6,7 +6,7 @@
  *
  *   Caps                       {features, output, formats, format, width,
  *                              height, generation, widthMm, heightMm, dpiX,
- *                              dpiY}: what the output is and offers
+ *                              dpiY, formFactor}: what the output is and offers
  *   Create {width, height, format, x?, y?, desktop?, id?, border?,
  *          borderArgb?, opacity?, visible?, noInput?, noKeyboardFocus?,
  *          activity?, cookie?} {id, stride, size, mapSize, pixels}
@@ -46,6 +46,7 @@
 #include<string.h>
 #include<sys/window.h>
 #include<kernel/interaction/display/display.h>
+#include<kernel/core/of.h>
 #include<kernel/video/bootlogo.h>
 #include<kernel/video/color.h>
 #include<kernel/video/seat.h>
@@ -252,6 +253,8 @@ int window_method_caps(window_request*request){
 		WINDOW_FEATURE_MANAGER_CAPTURE|WINDOW_FEATURE_NO_KEYBOARD_FOCUS|
 		WINDOW_FEATURE_CONFIGURE_BUFFER_EVENTS;
 	uint32_t width_mm=0,height_mm=0,dpi_x=0,dpi_y=0;
+	uint32_t form_factor=WINDOW_FORM_FACTOR_UNKNOWN;
+	const char*form_factor_name;
 	display_mode mode;
 	screen_info output_info;
 	screen*output=display_get_screen(windowdev->display);
@@ -264,6 +267,12 @@ int window_method_caps(window_request*request){
 	if(!display_get_physical_size(windowdev->display,&width_mm,&height_mm)&&
 		!display_get_dpi(windowdev->display,&dpi_x,&dpi_y))features|=WINDOW_FEATURE_PHYSICAL_SIZE;
 	else width_mm=height_mm=dpi_x=dpi_y=0;
+	form_factor_name=of_read_string(&windowdev->display->of,"form-factor",NULL);
+	if(form_factor_name){
+		if(!strcmp(form_factor_name,"desktop"))form_factor=WINDOW_FORM_FACTOR_DESKTOP;
+		else if(!strcmp(form_factor_name,"handheld"))form_factor=WINDOW_FORM_FACTOR_HANDHELD;
+		else if(!strcmp(form_factor_name,"tablet"))form_factor=WINDOW_FORM_FACTOR_TABLET;
+	}
 	window_reply_uint(request,"features",features);
 	window_reply_uint(request,"output",windowdev->index);
 	window_reply_uint(request,"formats",
@@ -280,6 +289,7 @@ int window_method_caps(window_request*request){
 	window_reply_uint(request,"heightMm",height_mm);
 	window_reply_uint(request,"dpiX",dpi_x);
 	window_reply_uint(request,"dpiY",dpi_y);
+	window_reply_uint(request,"formFactor",form_factor);
 	return 0;
 }
 

@@ -256,6 +256,7 @@ struct wm_state{
 	uint64_t last_activity_ms;
 	uint32_t output_width;
 	uint32_t output_height;
+	uint32_t form_factor;
 	uint64_t output_generation;
 	uint32_t rotation;
 	uint64_t output_check_ms;
@@ -326,10 +327,6 @@ struct wm_state{
 	/* The manager's own bus, which serves its methods; -1 until open. */
 	int bus;
 	int changed_channel;
-	int handheld_channel;
-	int volume_channel;
-	int volume_property;
-	int32_t handheld_volume;
 	/* Output events seen while waiting for a commit or claim handoff. */
 	int output_event_subscription;
 	uint32_t output_events;

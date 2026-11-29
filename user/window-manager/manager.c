@@ -636,9 +636,12 @@ static bool wm_ime_wanted(const wm_state*state){
 
 static void wm_recompute_layout(wm_state*state){
 	if(!state)return;
-	state->mobile_layout=shell_prefs_mode_is_mobile(
-		state->prefs.mode,state->output_width,state->output_height
-	);
+	state->mobile_layout=state->form_factor==WINDOW_FORM_FACTOR_HANDHELD||
+		(state->form_factor==WINDOW_FORM_FACTOR_UNKNOWN&&
+		state->prefs.mode==SHELL_PREFS_MODE_HANDHELD)||
+		(state->prefs.mode!=SHELL_PREFS_MODE_HANDHELD&&shell_prefs_mode_is_mobile(
+			state->prefs.mode,state->output_width,state->output_height
+		));
 	if(state->mobile_layout){
 		shell_prefs_safe_area(
 			&state->prefs,state->output_width,state->output_height,
@@ -3309,111 +3312,6 @@ static int32_t wm_on_send_input(
 	return 0;
 }
 
-static int32_t wm_on_handheld_checkpoint(
-	int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata
-){
-	wm_state*state=userdata;
-	gui_window_manager_window shell={0};
-	gui_window_manager_status status;
-	ipcbus_writer writer;
-	const char*phase;
-	uint32_t id,generation;
-	int64_t revision;
-	(void)bus;
-	if(wm_bus_window(message,&id)<0||
-		wm_bus_number(message,"generation",UINT32_MAX,&generation)<0||
-		!(phase=ipcbus_view_string(ipcbus_view_get(message->value,"phase"),NULL))||
-		!ipcbus_view_int(ipcbus_view_get(message->value,"revision"),&revision)||
-		!generation||!phase[0])return wm_bus_error(call,EINVAL);
-	if(revision<=0)return wm_bus_error(call,EINVAL);
-	if(wm_require_shell_window(state)<0||gui_window_client_manager_window(
-		&state->manager,WINDOW_QUERY_BY_ID,0,state->shell_window_id,0,&shell
-	)<0||!wm_send_input_authorized(&shell,message->tgid,message->role))
-		return wm_bus_error(call,EACCES);
-	if(gui_window_client_manager_status(&state->manager,&status)<0||
-		status.focused_id!=id)return wm_bus_error(call,EACCES);
-	ipcbus_writer_init(&writer,NULL,0);
-	ipcbus_write_map_begin(&writer);
-	ipcbus_write_key(&writer,"method");ipcbus_write_string(&writer,"Checkpoint");
-	ipcbus_write_key(&writer,"channel");ipcbus_write_string(&writer,"HandheldLifecycle");
-	ipcbus_write_key(&writer,"contract");ipcbus_write_string(&writer,"ipcbus-v1");
-	wm_bus_int(&writer,"id",id);
-	wm_bus_int(&writer,"generation",generation);
-	ipcbus_write_key(&writer,"phase");ipcbus_write_string(&writer,phase);
-	wm_bus_bool(&writer,"durable",true);
-	wm_bus_int(&writer,"revision",revision);
-	ipcbus_write_map_end(&writer);
-	if(writer.error){
-		int saved=writer.error;
-		ipcbus_writer_fini(&writer);
-		return wm_bus_error(call,saved);
-	}
-	if(state->handheld_channel<0||
-		ipcbus_send_channel_writer(state->handheld_channel,&writer)<0){
-		int saved=errno;
-		ipcbus_writer_fini(&writer);
-		errno=saved;
-		return wm_bus_error(call,saved);
-	}
-	ipcbus_writer_fini(&writer);
-	ipcbus_writer_init(&writer,NULL,0);
-	ipcbus_write_map_begin(&writer);
-	ipcbus_write_key(&writer,"method");ipcbus_write_string(&writer,"Checkpoint");
-	ipcbus_write_key(&writer,"channel");ipcbus_write_string(&writer,"HandheldLifecycle");
-	ipcbus_write_key(&writer,"contract");ipcbus_write_string(&writer,"ipcbus-v1");
-	wm_bus_bool(&writer,"durable",true);
-	wm_bus_int(&writer,"revision",revision);
-	ipcbus_write_map_end(&writer);
-	return wm_bus_reply(call,&writer);
-}
-
-static int32_t wm_on_set_volume(
-	int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata
-){
-	wm_state*state=userdata;
-	gui_window_manager_window shell={0};
-	int64_t level;
-	ipcbus_value*value;
-	(void)bus;
-	if(!ipcbus_view_int(ipcbus_view_get(message->value,"level"),&level)||
-		level<-100||level>100)return wm_bus_error(call,EINVAL);
-	if(wm_require_shell_window(state)<0||gui_window_client_manager_window(
-		&state->manager,WINDOW_QUERY_BY_ID,0,state->shell_window_id,0,&shell
-	)<0||!wm_send_input_authorized(&shell,message->tgid,message->role))
-		return wm_bus_error(call,EACCES);
-	value=ipcbus_value_int(level);
-	if(!value||state->volume_property<0||ipcbus_property_set(state->volume_property,value)<0){
-		int saved=errno;ipcbus_value_free(value);return wm_bus_error(call,saved?:EIO);
-	}
-	state->handheld_volume=(int32_t)level;
-	if(state->volume_channel>=0){
-		ipcbus_writer writer;
-		ipcbus_writer_init(&writer,NULL,0);
-		ipcbus_write_map_begin(&writer);
-		wm_bus_int(&writer,"level",level);
-		ipcbus_write_key(&writer,"method");
-		ipcbus_write_string(&writer,"SetVolume");
-		ipcbus_write_key(&writer,"channel");
-		ipcbus_write_string(&writer,"Volume");
-		ipcbus_write_map_end(&writer);
-		if(!writer.error)(void)ipcbus_send_channel_writer(state->volume_channel,&writer);
-		ipcbus_writer_fini(&writer);
-	}
-	ipcbus_value_free(value);
-	{
-		ipcbus_writer writer;
-		ipcbus_writer_init(&writer,NULL,0);
-		ipcbus_write_map_begin(&writer);
-		wm_bus_int(&writer,"level",level);
-		ipcbus_write_key(&writer,"method");
-		ipcbus_write_string(&writer,"SetVolume");
-		ipcbus_write_key(&writer,"channel");
-		ipcbus_write_string(&writer,"Volume");
-		ipcbus_write_map_end(&writer);
-		return wm_bus_reply(call,&writer);
-	}
-}
-
 static void wm_bus_activity(ipcbus_writer*writer,const wm_state*state){
 	ipcbus_writer_init(writer,NULL,0);
 	ipcbus_write_map_begin(writer);
@@ -3568,8 +3466,6 @@ static int wm_bus_open(wm_state*state){
 		{"SendKey",wm_on_send_key},
 		{"ChooseLayout",wm_on_choose_layout},
 		{"SendInput",wm_on_send_input},
-		{"HandheldCheckpoint",wm_on_handheld_checkpoint},
-		{"SetVolume",wm_on_set_volume},
 		{"Snapshot",wm_on_snapshot},
 		{"Screenshot",wm_on_screenshot},
 		{"Icon",wm_on_icon},
@@ -3580,12 +3476,6 @@ static int wm_bus_open(wm_state*state){
 	/* A bus of its own: the windows' waits serve the process's, and must not call the manager back. */
 	if((state->bus=ipcbus_create())<0)return -1;
 	if((state->changed_channel=ipcbus_create_channel(state->bus,state->bus_path,"Changed"))<0)return -1;
-	if((state->handheld_channel=ipcbus_create_channel(
-		state->bus,state->bus_path,"HandheldLifecycle"
-	))<0)return -1;
-	if((state->volume_channel=ipcbus_create_channel(
-		state->bus,state->bus_path,"Volume"
-	))<0)return -1;
 	if((state->output_event_subscription=ipcbus_subscribe(
 		state->bus,state->manager.path,"Events",wm_output_event,state
 	))<0)return -1;
@@ -3604,15 +3494,6 @@ static int wm_bus_open(wm_state*state){
 		);
 		ipcbus_writer_fini(&writer);
 		if(state->activity_property<0)return -1;
-		{
-			ipcbus_value*value=ipcbus_value_int(0);
-			state->volume_property=ipcbus_create_property(
-				state->bus,state->bus_path,"Volume",IPCBUS_PROP_READONLY,value,NULL,NULL
-			);
-			ipcbus_value_free(value);
-			if(state->volume_property<0)return -1;
-			(void)ipcbus_chmod(state->volume_property,0444);
-		}
 		state->activity_shown_ms=state->last_activity_ms;
 		wm_bus_navigation(&writer,state);
 		state->navigation_property=ipcbus_create_property_writer(
@@ -3997,8 +3878,7 @@ int wm_state_open(
 	if(!state->navigation_epoch)state->navigation_epoch=1;
 	state->output=output;
 	state->once=once;
-	state->bus=state->changed_channel=state->handheld_channel=state->volume_channel=
-		state->volume_property=state->workarea_property=state->activity_property=-1;
+	state->bus=state->changed_channel=state->workarea_property=state->activity_property=-1;
 	state->output_event_subscription=-1;
 	if(bus_path&&bus_path[0])length=snprintf(state->bus_path,sizeof(state->bus_path),"%s",bus_path);
 	else length=snprintf(state->bus_path,sizeof(state->bus_path),WM_BUS_PREFIX "%u",output);
@@ -4010,6 +3890,18 @@ int wm_state_open(
 	if(!(caps.features&WINDOW_FEATURE_MANAGER)){errno=ENOTSUP;goto fail;}
 	state->output_width=caps.width;
 	state->output_height=caps.height;
+	state->form_factor=caps.form_factor;
+	if(state->form_factor==WINDOW_FORM_FACTOR_UNKNOWN){
+		shell_prefs_form_factor detected=shell_prefs_form_factor_from_output(
+			caps.width,caps.height,caps.width_mm,caps.height_mm
+		);
+		if(detected==SHELL_FORM_FACTOR_DESKTOP)
+			state->form_factor=WINDOW_FORM_FACTOR_DESKTOP;
+		else if(detected==SHELL_FORM_FACTOR_HANDHELD)
+			state->form_factor=WINDOW_FORM_FACTOR_HANDHELD;
+		else if(detected==SHELL_FORM_FACTOR_TABLET)
+			state->form_factor=WINDOW_FORM_FACTOR_TABLET;
+	}
 	state->output_generation=caps.output_generation;
 	state->output_check_ms=wm_now_ms()+250U;
 	if(gui_window_caps_dpi(&caps,&state->output_dpi)<0)state->output_dpi=0;
@@ -4062,8 +3954,7 @@ void wm_state_close(wm_state*state){
 	state->frame_count=0;
 	wm_configuration_clear(state);
 	if(state->bus>=0)(void)ipcbus_destroy(state->bus);
-	state->bus=state->changed_channel=state->handheld_channel=state->volume_channel=
-		state->volume_property=state->workarea_property=state->activity_property=-1;
+	state->bus=state->changed_channel=state->workarea_property=state->activity_property=-1;
 	state->navigation_property=-1;
 	state->output_event_subscription=-1;
 	if(state->manager.manager_claimed)(void)gui_window_client_manager_release(&state->manager);

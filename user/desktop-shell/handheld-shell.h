@@ -9,7 +9,6 @@
 typedef enum desktop_shell_handheld_phase{
 	DESKTOP_SHELL_HANDHELD_ACTIVE,
 	DESKTOP_SHELL_HANDHELD_PAUSED,
-	DESKTOP_SHELL_HANDHELD_SUSPENDED,
 }desktop_shell_handheld_phase;
 
 typedef enum desktop_shell_handheld_action{
@@ -23,7 +22,6 @@ typedef enum desktop_shell_handheld_action{
 	DESKTOP_SHELL_HANDHELD_ACTION_HOME,
 	DESKTOP_SHELL_HANDHELD_ACTION_MENU,
 	DESKTOP_SHELL_HANDHELD_ACTION_PAUSE,
-	DESKTOP_SHELL_HANDHELD_ACTION_SUSPEND,
 	DESKTOP_SHELL_HANDHELD_ACTION_SHOULDER_LEFT,
 	DESKTOP_SHELL_HANDHELD_ACTION_SHOULDER_RIGHT,
 	DESKTOP_SHELL_HANDHELD_ACTION_TRIGGER_LEFT,
@@ -31,8 +29,6 @@ typedef enum desktop_shell_handheld_action{
 	DESKTOP_SHELL_HANDHELD_ACTION_STICK_LEFT,
 	DESKTOP_SHELL_HANDHELD_ACTION_STICK_RIGHT,
 	DESKTOP_SHELL_HANDHELD_ACTION_ANALOG,
-	DESKTOP_SHELL_HANDHELD_ACTION_VOLUME_DOWN,
-	DESKTOP_SHELL_HANDHELD_ACTION_VOLUME_UP,
 }desktop_shell_handheld_action;
 
 typedef enum desktop_shell_handheld_profile{
@@ -60,7 +56,7 @@ typedef struct desktop_shell_handheld{
 	uint32_t width;
 	uint32_t height;
 	uint32_t input_generation;
-	uint32_t checkpoint_generation;
+	uint32_t pause_generation;
 	uint32_t saved_focus;
 	uint32_t saved_view;
 	uint32_t gesture_generation;
@@ -72,7 +68,7 @@ typedef struct desktop_shell_handheld{
 	bool controller_connected;
 }desktop_shell_handheld;
 
-typedef int(*desktop_shell_handheld_checkpoint_fn)(
+typedef int(*desktop_shell_handheld_pause_fn)(
 	void*opaque,uint32_t generation
 );
 typedef int(*desktop_shell_handheld_restore_fn)(
@@ -92,11 +88,7 @@ extern int desktop_shell_handheld_map_input(
 );
 extern int desktop_shell_handheld_pause(
 	desktop_shell_handheld*handheld,
-	desktop_shell_handheld_checkpoint_fn checkpoint,void*opaque
-);
-extern int desktop_shell_handheld_suspend(
-	desktop_shell_handheld*handheld,
-	desktop_shell_handheld_checkpoint_fn checkpoint,void*opaque
+	desktop_shell_handheld_pause_fn pause,void*opaque
 );
 extern int desktop_shell_handheld_resume(
 	desktop_shell_handheld*handheld,

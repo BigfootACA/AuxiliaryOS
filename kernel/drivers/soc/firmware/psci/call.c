@@ -125,16 +125,10 @@ int psci_sys_suspend(psci_ctx*psci,void*entry,uintn_t context){
 	if(!psci->feat_sys_suspend)return psci_ret_not_supported;
 	if(unlikely(psci->real_version<PSCI_VERSION(1,0)))
 		return psci_ret_not_supported;
-	#if defined(__aarch64__)
-	return (psci_ret)(int32_t)arm64_psci_system_suspend(
-		psci,PSCI_FN_NATIVE(1_0,SYSTEM_SUSPEND),entry,context
-	);
-	#else
 	return psci_status_call(
 		psci,PSCI_FN_NATIVE(1_0,SYSTEM_SUSPEND),
 		(uintn_t)entry,context,0
 	);
-	#endif
 }
 
 psci_ret psci_features(psci_ctx*psci,uint32_t func_id){

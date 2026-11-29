@@ -44,6 +44,13 @@ static void test_defaults_and_round_trip(const char*path){
 		"configured dpi wins, otherwise the output density is clamped");
 	check(shell_prefs_px(34)==34&&shell_prefs_ui_dpi()==SHELL_PREFS_DPI_DEFAULT,
 		"chrome keeps base sizes until a density is set");
+	check(shell_prefs_form_factor_from_output(1280,720,160,90)==
+		SHELL_FORM_FACTOR_HANDHELD&&
+		shell_prefs_form_factor_from_output(1920,1080,530,300)==
+		SHELL_FORM_FACTOR_DESKTOP&&
+		shell_prefs_form_factor_from_output(1024,768,0,0)==
+		SHELL_FORM_FACTOR_UNKNOWN,
+		"form-factor policy uses firmware physical size and never guesses when absent");
 	shell_prefs_set_ui_dpi(SHELL_PREFS_DPI_DEFAULT*2U);
 	check(shell_prefs_px(34)==68&&shell_prefs_px(2)==4,"chrome scales with the ui dpi");
 	shell_prefs_set_ui_dpi(0);

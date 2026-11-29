@@ -16,18 +16,11 @@ static void check(bool condition,const char*message){
 	printf("FAIL: %s\n",message);
 }
 
-typedef struct checkpoint_fixture{
+typedef struct pause_fixture{
 	unsigned calls;
 	uint32_t generation;
-	const char*method;
-	const char*channel;
-	const char*contract;
-	const char*phase;
-	uint32_t revision;
-	bool accepted;
-	bool ack;
 	bool fail;
-}checkpoint_fixture;
+}pause_fixture;
 
 typedef struct restore_fixture{
 	unsigned calls;
@@ -49,17 +42,10 @@ static int restore_context(
 	return 0;
 }
 
-static int checkpoint(void*opaque,uint32_t generation){
-	checkpoint_fixture*fixture=opaque;
+static int pause_ui(void*opaque,uint32_t generation){
+	pause_fixture*fixture=opaque;
 	fixture->calls++;
 	fixture->generation=generation;
-	fixture->method="Checkpoint";
-	fixture->channel="HandheldLifecycle";
-	fixture->contract="ipcbus-v1";
-	fixture->phase="paused";
-	fixture->revision=generation;
-	fixture->accepted=true;
-	fixture->ack=true;
 	if(fixture->fail){errno=EIO;return -1;}
 	return 0;
 }
@@ -88,13 +74,13 @@ static void test_init_and_mapping(void){
 		event.action==DESKTOP_SHELL_HANDHELD_ACTION_PAUSE,
 		"the start button is reserved for in-game pause");
 	check(desktop_shell_handheld_map_input(
-		&handheld,EV_KEY,KEY_VOLUMEUP,1,&event)>0&&
-		event.action==DESKTOP_SHELL_HANDHELD_ACTION_VOLUME_UP,
-		"volume up is a shell-owned action");
+		&handheld,EV_KEY,KEY_VOLUMEUP,1,&event)==0&&
+		event.action==DESKTOP_SHELL_HANDHELD_ACTION_NONE,
+		"volume keys are unsupported without an audio consumer");
 	check(desktop_shell_handheld_map_input(
-		&handheld,EV_KEY,KEY_VOLUMEDOWN,1,&event)>0&&
-		event.action==DESKTOP_SHELL_HANDHELD_ACTION_VOLUME_DOWN,
-		"volume down is a shell-owned action");
+		&handheld,EV_KEY,KEY_VOLUMEDOWN,1,&event)==0&&
+		event.action==DESKTOP_SHELL_HANDHELD_ACTION_NONE,
+		"volume down is not claimed by the shell");
 	check(desktop_shell_handheld_map_input(
 		&handheld,EV_ABS,ABS_HAT0Y,-1,&event)>0&&
 		event.action==DESKTOP_SHELL_HANDHELD_ACTION_FOCUS_UP,
@@ -134,61 +120,46 @@ static void test_init_and_mapping(void){
 
 static void test_lifecycle(void){
 	desktop_shell_handheld handheld;
-	checkpoint_fixture fixture={0};
+	pause_fixture fixture={0};
 	restore_fixture restored={0};
 	check(desktop_shell_handheld_init(&handheld,1920,1080,true,false)==0,
 		"lifecycle fixture initializes");
 	fixture.fail=true;
 	errno=0;
-	check(desktop_shell_handheld_pause(&handheld,checkpoint,&fixture)<0&&
+	check(desktop_shell_handheld_pause(&handheld,pause_ui,&fixture)<0&&
 		errno==EIO&&handheld.phase==DESKTOP_SHELL_HANDHELD_ACTIVE&&fixture.calls==1&&
-		handheld.input_generation==1&&handheld.checkpoint_generation==0,
-		"checkpoint failure leaves phase and input generation unchanged");
+		handheld.input_generation==1&&handheld.pause_generation==0,
+		"pause callback failure leaves phase and input generation unchanged");
 	fixture.fail=false;
-	check(desktop_shell_handheld_pause(&handheld,checkpoint,&fixture)==0&&
+	check(desktop_shell_handheld_pause(&handheld,pause_ui,&fixture)==0&&
 		handheld.phase==DESKTOP_SHELL_HANDHELD_PAUSED&&fixture.generation==
-		handheld.checkpoint_generation&&fixture.accepted&&fixture.ack&&
-		!strcmp(fixture.method,"Checkpoint")&&
-		!strcmp(fixture.channel,"HandheldLifecycle")&&
-		!strcmp(fixture.contract,"ipcbus-v1")&&
-		!strcmp(fixture.phase,"paused")&&fixture.revision==fixture.generation,
-		"pause uses the checkpoint method/channel contract before entering paused");
-	check(desktop_shell_handheld_pause(&handheld,checkpoint,&fixture)==0&&
+		handheld.pause_generation,
+		"pause runs the shell UI callback before entering paused");
+	check(desktop_shell_handheld_pause(&handheld,pause_ui,&fixture)==0&&
 		fixture.calls==2,
-		"repeated pause is idempotent without another checkpoint");
-	{
-		uint32_t generation=handheld.input_generation;
-		check(desktop_shell_handheld_suspend(&handheld,checkpoint,&fixture)==0&&
-			handheld.phase==DESKTOP_SHELL_HANDHELD_SUSPENDED&&
-			fixture.calls==2&&handheld.input_generation==generation,
-			"suspending a paused game reuses its checkpoint without a second pause edge");
-	}
+		"repeated pause is idempotent without another callback");
 	check(desktop_shell_handheld_save_context(&handheld,42,2)==0&&
 		handheld.saved_focus==42&&handheld.saved_view==2,
-		"checkpoint keeps focused window and shell view");
+		"pause keeps focused window and shell view for UI restore");
 	restored.fail=true;
 	errno=0;
 	check(desktop_shell_handheld_resume(&handheld,NULL,NULL)<0&&errno==EINVAL&&
-		handheld.phase==DESKTOP_SHELL_HANDHELD_SUSPENDED,
+		handheld.phase==DESKTOP_SHELL_HANDHELD_PAUSED,
 		"resume without a restore callback fails closed");
 	check(desktop_shell_handheld_resume(&handheld,restore_context,&restored)<0&&
-		errno==EIO&&handheld.phase==DESKTOP_SHELL_HANDHELD_SUSPENDED&&
-		handheld.input_generation==handheld.checkpoint_generation,
-		"failed restore leaves suspended state and generation unchanged");
+		errno==EIO&&handheld.phase==DESKTOP_SHELL_HANDHELD_PAUSED&&
+		handheld.input_generation==handheld.pause_generation,
+		"failed restore leaves paused state and generation unchanged");
 	restored.fail=false;
 	check(desktop_shell_handheld_resume(&handheld,restore_context,&restored)==0&&
 		handheld.phase==DESKTOP_SHELL_HANDHELD_ACTIVE&&
-		handheld.input_generation!=handheld.checkpoint_generation&&
+		handheld.input_generation!=handheld.pause_generation&&
 		restored.focus==42&&restored.view==2&&
 		restored.generation==handheld.input_generation,
 		"resume restores focused window and view before publishing a new generation");
 	check(!desktop_shell_handheld_shell_gestures_allowed(&handheld,true)&&
 		desktop_shell_handheld_shell_gestures_allowed(&handheld,false),
 		"shell gestures stay disabled for a focused game and enabled on shell views");
-	errno=0;
-	check(desktop_shell_handheld_suspend(&handheld,NULL,NULL)<0&&errno==EINVAL&&
-		handheld.phase==DESKTOP_SHELL_HANDHELD_ACTIVE,
-		"suspend without a checkpoint callback fails closed");
 }
 
 static void test_input_routes(void){
@@ -209,12 +180,12 @@ static void test_input_routes(void){
 		"trusted pause stays with the shell while a game has focus");
 	check(desktop_shell_handheld_route_input(
 		&handheld,EV_KEY,KEY_VOLUMEUP,1,true,false,true,&route,&event
-	)==0&&route==DESKTOP_SHELL_HANDHELD_ROUTE_SHELL,
-		"volume input cannot be injected into a focused application");
+	)==0&&route==DESKTOP_SHELL_HANDHELD_ROUTE_DROP,
+		"unsupported volume input is dropped instead of reaching an application");
 	check(desktop_shell_handheld_route_input(
 		&handheld,EV_KEY,KEY_POWER,1,true,false,true,&route,&event
-	)==0&&route==DESKTOP_SHELL_HANDHELD_ROUTE_SHELL,
-		"power input remains a shell action while a game has focus");
+	)==0&&route==DESKTOP_SHELL_HANDHELD_ROUTE_DROP,
+		"power input is left to the power service instead of this shell");
 	check(desktop_shell_handheld_route_input(
 		&handheld,EV_ABS,ABS_MT_POSITION_X,123,true,true,true,&route,&event
 	)==0&&route==DESKTOP_SHELL_HANDHELD_ROUTE_WINDOW&&
@@ -283,11 +254,11 @@ static void test_policy_edges(void){
 		"raw input follows the current focused modal leaf");
 	handheld.phase=DESKTOP_SHELL_HANDHELD_PAUSED;
 	handheld.input_generation=9;
-	handheld.checkpoint_generation=9;
+	handheld.pause_generation=9;
 	handheld.saved_focus=42;
 	check(desktop_shell_handheld_cancel_overlay(&handheld)==0&&
 		handheld.phase==DESKTOP_SHELL_HANDHELD_ACTIVE&&
-		handheld.input_generation==10&&handheld.checkpoint_generation==0&&
+		handheld.input_generation==10&&handheld.pause_generation==0&&
 		!handheld.saved_focus,
 		"Home/tasks cancellation returns a paused shell to usable active state");
 	check(desktop_shell_handheld_cancel_overlay(&handheld)==0&&

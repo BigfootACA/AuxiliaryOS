@@ -38,7 +38,7 @@ int desktop_shell_handheld_init(
 		.width=width,
 		.height=height,
 		.input_generation=1,
-		.checkpoint_generation=0,
+		.pause_generation=0,
 		.phase=DESKTOP_SHELL_HANDHELD_ACTIVE,
 		.requested_profile=DESKTOP_SHELL_HANDHELD_PROFILE_BALANCED,
 		.effective_profile=DESKTOP_SHELL_HANDHELD_PROFILE_BALANCED,
@@ -94,15 +94,8 @@ int desktop_shell_handheld_map_input(
 		case KEY_PAUSE:return handheld_event(
 			event,type,code,DESKTOP_SHELL_HANDHELD_ACTION_PAUSE,value
 		);
-		case KEY_SLEEP:case KEY_POWER:return handheld_event(
-			event,type,code,DESKTOP_SHELL_HANDHELD_ACTION_SUSPEND,value
-		);
-		case KEY_VOLUMEDOWN:return handheld_event(
-			event,type,code,DESKTOP_SHELL_HANDHELD_ACTION_VOLUME_DOWN,value
-		);
-		case KEY_VOLUMEUP:return handheld_event(
-			event,type,code,DESKTOP_SHELL_HANDHELD_ACTION_VOLUME_UP,value
-		);
+		case KEY_SLEEP:case KEY_POWER:case KEY_VOLUMEDOWN:case KEY_VOLUMEUP:
+			return 0;
 		case BTN_TL:return handheld_event(
 			event,type,code,DESKTOP_SHELL_HANDHELD_ACTION_SHOULDER_LEFT,value
 		);
@@ -168,48 +161,28 @@ int desktop_shell_handheld_map_input(
 	return 0;
 }
 
-static int handheld_checkpoint(
+static int handheld_pause(
 	desktop_shell_handheld*handheld,
-	desktop_shell_handheld_checkpoint_fn checkpoint,void*opaque
+	desktop_shell_handheld_pause_fn pause,void*opaque
 ){
 	uint32_t generation;
-	if(!checkpoint){errno=EINVAL;return -1;}
+	if(!pause){errno=EINVAL;return -1;}
 	generation=handheld->input_generation+1U?:1U;
-	if(checkpoint(opaque,generation)<0)return -1;
-	handheld->checkpoint_generation=generation;
+	if(pause(opaque,generation)<0)return -1;
+	handheld->pause_generation=generation;
 	handheld->input_generation=generation;
 	return 0;
 }
 
 int desktop_shell_handheld_pause(
 	desktop_shell_handheld*handheld,
-	desktop_shell_handheld_checkpoint_fn checkpoint,void*opaque
+	desktop_shell_handheld_pause_fn pause,void*opaque
 ){
 	if(!handheld){errno=EINVAL;return -1;}
 	if(handheld->phase==DESKTOP_SHELL_HANDHELD_PAUSED)return 0;
 	if(handheld->phase!=DESKTOP_SHELL_HANDHELD_ACTIVE){errno=EBUSY;return -1;}
-	if(handheld_checkpoint(handheld,checkpoint,opaque)<0)return -1;
+	if(handheld_pause(handheld,pause,opaque)<0)return -1;
 	handheld->phase=DESKTOP_SHELL_HANDHELD_PAUSED;
-	return 0;
-}
-
-int desktop_shell_handheld_suspend(
-	desktop_shell_handheld*handheld,
-	desktop_shell_handheld_checkpoint_fn checkpoint,void*opaque
-){
-	if(!handheld){errno=EINVAL;return -1;}
-	if(handheld->phase==DESKTOP_SHELL_HANDHELD_SUSPENDED)return 0;
-	if(handheld->phase!=DESKTOP_SHELL_HANDHELD_ACTIVE&&
-		handheld->phase!=DESKTOP_SHELL_HANDHELD_PAUSED){
-		errno=EBUSY;
-		return -1;
-	}
-	if(handheld->phase==DESKTOP_SHELL_HANDHELD_PAUSED){
-		handheld->phase=DESKTOP_SHELL_HANDHELD_SUSPENDED;
-		return 0;
-	}
-	if(handheld_checkpoint(handheld,checkpoint,opaque)<0)return -1;
-	handheld->phase=DESKTOP_SHELL_HANDHELD_SUSPENDED;
 	return 0;
 }
 
@@ -220,8 +193,7 @@ int desktop_shell_handheld_resume(
 	uint32_t generation;
 	if(!handheld){errno=EINVAL;return -1;}
 	if(handheld->phase==DESKTOP_SHELL_HANDHELD_ACTIVE)return 0;
-	if(handheld->phase!=DESKTOP_SHELL_HANDHELD_PAUSED&&
-		handheld->phase!=DESKTOP_SHELL_HANDHELD_SUSPENDED){
+	if(handheld->phase!=DESKTOP_SHELL_HANDHELD_PAUSED){
 		errno=EINVAL;
 		return -1;
 	}
@@ -280,7 +252,7 @@ int desktop_shell_handheld_cancel_overlay(
 	if(handheld->phase==DESKTOP_SHELL_HANDHELD_ACTIVE)return 0;
 	handheld->phase=DESKTOP_SHELL_HANDHELD_ACTIVE;
 	handheld->input_generation=handheld->input_generation+1U?:1U;
-	handheld->checkpoint_generation=0;
+	handheld->pause_generation=0;
 	handheld->saved_focus=0;
 	handheld->saved_view=0;
 	handheld->gesture_generation=handheld->gesture_generation+1U?:1U;
@@ -298,10 +270,7 @@ static bool handheld_action_reserved(desktop_shell_handheld_action action){
 	switch(action){
 	case DESKTOP_SHELL_HANDHELD_ACTION_HOME:
 	case DESKTOP_SHELL_HANDHELD_ACTION_MENU:
-	case DESKTOP_SHELL_HANDHELD_ACTION_PAUSE:
-	case DESKTOP_SHELL_HANDHELD_ACTION_SUSPEND:
-	case DESKTOP_SHELL_HANDHELD_ACTION_VOLUME_DOWN:
-	case DESKTOP_SHELL_HANDHELD_ACTION_VOLUME_UP:return true;
+	case DESKTOP_SHELL_HANDHELD_ACTION_PAUSE:return true;
 	default:return false;
 	}
 }
@@ -326,6 +295,8 @@ int desktop_shell_handheld_route_input(
 	}
 	if(!controller||!handheld->controller_connected)return 0;
 	if(type!=EV_KEY&&type!=EV_ABS&&type!=EV_SYN)return 0;
+	if(type==EV_KEY&&(code==KEY_VOLUMEUP||code==KEY_VOLUMEDOWN||
+		code==KEY_POWER||code==KEY_SLEEP))return 0;
 	mapped=desktop_shell_handheld_map_input(
 		handheld,type,code,value,event
 	);
