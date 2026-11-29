@@ -3,9 +3,12 @@
 #define TAG "window-lifecycle-selftest"
 #include<defines.h>
 #include<errno.h>
+#include<libfdt.h>
 #include<stdint.h>
 #include<stdlib.h>
 #include<string.h>
+#include<kernel/mm/page.h>
+#include<kernel/core/of-tree.h>
 #include<kernel/task/task-api.h>
 #include<kernel/time/timer.h>
 #include<kernel/tests/selftest.h>
@@ -26,6 +29,8 @@ typedef struct window_lifecycle_fixture{
 	display_mode mode;
 	device dev;
 	window_device windowdev;
+	fdt32_t of_storage[256];
+	fdt of_tree;
 	uint8_t pixels[16*16*4];
 }window_lifecycle_fixture;
 
@@ -352,6 +357,43 @@ static void clear_failed_claim(window_client*client){
 	display_scanout_release(wd->display,client);
 }
 
+static void caps_memory_regression(window_lifecycle_fixture*f){
+	window_request request={.device=&f->windowdev};
+	size_t before,after;
+	const char*property;
+	bool stable=true;
+	int display;
+	if(fdt_create_empty_tree(f->of_storage,sizeof(f->of_storage))||
+		(display=fdt_add_subnode(f->of_storage,0,"display"))<0||
+		fdt_setprop_string(f->of_storage,display,"form-factor","handheld")){
+		check(false,"prepare a form-factor Caps fixture");
+		return;
+	}
+	f->of_tree=f->of_storage;
+	f->dev.of=(of_node){.fdt=&f->of_tree,.node=display};
+	f->windowdev.index=0;
+	property=of_property_string(&f->dev.of,"form-factor",0,NULL);
+	for(unsigned i=0;i<2048;i++)
+		stable=stable&&of_property_string(&f->dev.of,"form-factor",0,NULL)==property;
+	check(stable,"repeated Caps property reads borrow one DT string");
+	for(unsigned i=0;i<32;i++){
+		request.replying=false;
+		check(window_method_caps(&request)==0,"Caps accepts a form-factor output");
+		if(request.replying)ipcbus_writer_fini(&request.reply);
+	}
+	before=mm_page_free_count();
+	for(unsigned i=0;i<2048;i++){
+		request.replying=false;
+		if(window_method_caps(&request)!=0){
+			check(false,"repeated Caps calls remain successful");
+			break;
+		}
+		if(request.replying)ipcbus_writer_fini(&request.reply);
+	}
+	after=mm_page_free_count();
+	check(after>=before,"repeated Caps calls do not grow kernel memory");
+}
+
 typedef struct claim_race{
 	window_client*client;
 	completion start;
@@ -413,6 +455,7 @@ static int window_lifecycle_selftest(void){
 	mutex_init(&f->windowdev.lock,"window-lifecycle");
 	mutex_init(&f->windowdev.endpoint_lifetime_lock,"window-lifecycle-endpoint");
 	window_device_clipboard_init(&f->windowdev);
+	caps_memory_regression(f);
 	if((r=window_compositor_create(&f->dev,&f->windowdev.compositor)))goto out;
 	#if CONFIG_FULL_SELFTEST
 	test_close_with_ui_probe(f);

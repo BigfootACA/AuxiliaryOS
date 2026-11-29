@@ -14,6 +14,7 @@
 #include<ipcbus.h>
 #include<linux/input-event-codes.h>
 #include<poll.h>
+#include<signal.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
@@ -3312,6 +3313,63 @@ static int32_t wm_on_send_input(
 	return 0;
 }
 
+static int32_t wm_on_handheld_lifecycle(
+	int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata
+){
+	wm_state*state=userdata;
+	gui_window_manager_window shell={0},target={0};
+	gui_window_manager_status status;
+	const char*method,*channel,*contract;
+	ipcbus_writer writer;
+	uint32_t id,generation;
+	int signal_number;
+	(void)bus;
+	method=ipcbus_view_string(ipcbus_view_get(message->value,"method"),NULL);
+	channel=ipcbus_view_string(ipcbus_view_get(message->value,"channel"),NULL);
+	contract=ipcbus_view_string(ipcbus_view_get(message->value,"contract"),NULL);
+	if(!method||!channel||!contract||strcmp(channel,"HandheldLifecycle")||
+		strcmp(contract,"ipcbus-v1")||(
+		strcmp(method,"Pause")&&strcmp(method,"Resume"))||
+		wm_bus_window(message,&id)<0||wm_bus_number(message,"generation",UINT32_MAX,&generation)<0)
+		return wm_bus_error(call,EINVAL);
+	if(wm_require_shell_window(state)<0||gui_window_client_manager_window(
+		&state->manager,WINDOW_QUERY_BY_ID,0,state->shell_window_id,0,&shell
+	)<0||!wm_send_input_authorized(&shell,message->tgid,message->role))
+		return wm_bus_error(call,EACCES);
+	if(gui_window_client_manager_status(&state->manager,&status)<0||
+		(!strcmp(method,"Pause")&&status.focused_id!=id)||gui_window_client_manager_window(
+			&state->manager,WINDOW_QUERY_BY_ID,0,id,0,&target
+		)<0)return wm_bus_error(call,errno?:EACCES);
+	if(target.owner_pid<=0||target.owner_pid==shell.owner_pid||
+		!(target.flags&WINDOW_STATE_VISIBLE))
+		return wm_bus_error(call,EPERM);
+	signal_number=!strcmp(method,"Pause")?SIGSTOP:SIGCONT;
+	if(kill(target.owner_pid,signal_number)<0)return wm_bus_error(call,errno);
+	if(state->handheld_lifecycle_channel>=0){
+		ipcbus_writer event;
+		ipcbus_writer_init(&event,NULL,0);
+		ipcbus_write_map_begin(&event);
+		ipcbus_write_key(&event,"method");ipcbus_write_string(&event,method);
+		ipcbus_write_key(&event,"channel");ipcbus_write_string(&event,"HandheldLifecycle");
+		ipcbus_write_key(&event,"contract");ipcbus_write_string(&event,"ipcbus-v1");
+		wm_bus_int(&event,"id",id);
+		wm_bus_int(&event,"generation",generation);
+		wm_bus_bool(&event,"accepted",true);
+		ipcbus_write_map_end(&event);
+		(void)ipcbus_send_channel_writer(state->handheld_lifecycle_channel,&event);
+		ipcbus_writer_fini(&event);
+	}
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"method");ipcbus_write_string(&writer,method);
+	ipcbus_write_key(&writer,"channel");ipcbus_write_string(&writer,"HandheldLifecycle");
+	ipcbus_write_key(&writer,"contract");ipcbus_write_string(&writer,"ipcbus-v1");
+	wm_bus_bool(&writer,"accepted",true);
+	wm_bus_int(&writer,"generation",generation);
+	ipcbus_write_map_end(&writer);
+	return wm_bus_reply(call,&writer);
+}
+
 static void wm_bus_activity(ipcbus_writer*writer,const wm_state*state){
 	ipcbus_writer_init(writer,NULL,0);
 	ipcbus_write_map_begin(writer);
@@ -3466,6 +3524,7 @@ static int wm_bus_open(wm_state*state){
 		{"SendKey",wm_on_send_key},
 		{"ChooseLayout",wm_on_choose_layout},
 		{"SendInput",wm_on_send_input},
+		{"HandheldLifecycle",wm_on_handheld_lifecycle},
 		{"Snapshot",wm_on_snapshot},
 		{"Screenshot",wm_on_screenshot},
 		{"Icon",wm_on_icon},
@@ -3476,6 +3535,8 @@ static int wm_bus_open(wm_state*state){
 	/* A bus of its own: the windows' waits serve the process's, and must not call the manager back. */
 	if((state->bus=ipcbus_create())<0)return -1;
 	if((state->changed_channel=ipcbus_create_channel(state->bus,state->bus_path,"Changed"))<0)return -1;
+	if((state->handheld_lifecycle_channel=ipcbus_create_channel(
+		state->bus,state->bus_path,"HandheldLifecycle"))<0)return -1;
 	if((state->output_event_subscription=ipcbus_subscribe(
 		state->bus,state->manager.path,"Events",wm_output_event,state
 	))<0)return -1;
@@ -3878,7 +3939,8 @@ int wm_state_open(
 	if(!state->navigation_epoch)state->navigation_epoch=1;
 	state->output=output;
 	state->once=once;
-	state->bus=state->changed_channel=state->workarea_property=state->activity_property=-1;
+	state->bus=state->changed_channel=state->handheld_lifecycle_channel=
+		state->workarea_property=state->activity_property=-1;
 	state->output_event_subscription=-1;
 	if(bus_path&&bus_path[0])length=snprintf(state->bus_path,sizeof(state->bus_path),"%s",bus_path);
 	else length=snprintf(state->bus_path,sizeof(state->bus_path),WM_BUS_PREFIX "%u",output);

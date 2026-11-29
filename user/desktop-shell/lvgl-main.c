@@ -393,6 +393,7 @@ typedef struct shell_state{
 	uint32_t handheld_saved_focus_index;
 	bool handheld_saved_focus_index_valid;
 	bool handheld_saved_shade_open;
+	bool handheld_lifecycle_ok;
 	bool alt_pressed;
 	bool ctrl_pressed;
 	bool meta_pressed;
@@ -2380,6 +2381,12 @@ static int shell_push_view(shell_state*state,shell_mobile_view view){
 
 static void shell_go_home(shell_state*state){
 	if(shell_is_handheld(state)){
+		if(state->handheld.phase==DESKTOP_SHELL_HANDHELD_PAUSED&&
+			state->handheld.saved_focus)
+			if(gui_wm_client_handheld_lifecycle(
+				state->wm_path,state->handheld.saved_focus,"Resume",
+				state->handheld.pause_generation?:1U
+			)<0)return;
 		shell_handheld_neutralize_inputs(state);
 		(void)desktop_shell_handheld_cancel_overlay(&state->handheld);
 		shell_destroy_handheld_overlay(state);
@@ -3924,7 +3931,8 @@ static int shell_run_handheld_exercise(shell_state*state){
 	)<0)return -1;
 	shell_refresh_handheld_overlay(state);
 	if(state->handheld.phase!=DESKTOP_SHELL_HANDHELD_ACTIVE){errno=EIO;return -1;}
-	fprintf(stderr,"desktop-shell: HANDHELD_EXERCISE_OK app=1 input=1 fullscreen=1 pause=1 resume=1\n");
+	if(!state->handheld_lifecycle_ok){errno=EPROTO;return -1;}
+	fprintf(stderr,"desktop-shell: HANDHELD_EXERCISE_OK app=1 input=1 fullscreen=1 pause=1 resume=1 lifecycle=1\n");
 	return 0;
 }
 
@@ -5533,6 +5541,10 @@ static int shell_handheld_pause_ui(void*opaque,uint32_t generation){
 	if(desktop_shell_handheld_save_context(
 		&state->handheld,focus,(uint32_t)state->mobile_view
 	)<0)return -1;
+	if(focus&&gui_wm_client_handheld_lifecycle(
+		state->wm_path,focus,"Pause",generation
+	)<0)return -1;
+	if(focus)state->handheld_lifecycle_ok=true;
 	state->handheld_saved_group=lv_group_get_default();
 	state->handheld_saved_focus=state->handheld_saved_group?
 		lv_group_get_focused(state->handheld_saved_group):NULL;
@@ -5549,6 +5561,10 @@ static int shell_handheld_restore(
 	shell_state*state=opaque;
 	bool view_changed;
 	if(!state||view>SHELL_MOBILE_TASKS){errno=EINVAL;return -1;}
+	if(focus&&gui_wm_client_handheld_lifecycle(
+		state->wm_path,focus,"Resume",generation
+	)<0)return -1;
+	if(focus)state->handheld_lifecycle_ok=true;
 	if(state->handheld_overlay_window)
 		(void)shell_set_overlay_visible(state->handheld_overlay_window,false);
 	if(view==SHELL_MOBILE_APP&&focus&&gui_wm_client_activate(

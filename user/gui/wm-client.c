@@ -333,6 +333,45 @@ int gui_wm_client_send_input(
 	return wm_call(path,"SendInput",&writer,NULL,WM_CLIENT_TIMEOUT_MS);
 }
 
+int gui_wm_client_handheld_lifecycle(
+	const char*path,uint32_t window_id,const char*method,uint32_t generation
+){
+	ipcbus_result result={0};
+	ipcbus_view field;
+	const char*text;
+	int64_t reply_generation;
+	bool accepted;
+	ipcbus_writer writer;
+	if(!window_id||!method||!generation||
+		(strcmp(method,"Pause")&&strcmp(method,"Resume"))){
+		errno=EINVAL;
+		return -1;
+	}
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"id");ipcbus_write_int(&writer,window_id);
+	ipcbus_write_key(&writer,"method");ipcbus_write_string(&writer,method);
+	ipcbus_write_key(&writer,"channel");ipcbus_write_string(&writer,"HandheldLifecycle");
+	ipcbus_write_key(&writer,"contract");ipcbus_write_string(&writer,"ipcbus-v1");
+	ipcbus_write_key(&writer,"generation");ipcbus_write_int(&writer,generation);
+	ipcbus_write_map_end(&writer);
+	if(wm_call(path,"HandheldLifecycle",&writer,&result,WM_CLIENT_ACTION_TIMEOUT_MS)<0)return -1;
+	field=ipcbus_view_get(result.value,"accepted");
+	if(!ipcbus_view_bool(field,&accepted)||!accepted){
+		wm_release(&result);errno=EPROTO;return -1;
+	}
+	text=ipcbus_view_string(ipcbus_view_get(result.value,"method"),NULL);
+	if(!text||strcmp(text,method)){wm_release(&result);errno=EPROTO;return -1;}
+	text=ipcbus_view_string(ipcbus_view_get(result.value,"channel"),NULL);
+	if(!text||strcmp(text,"HandheldLifecycle")){wm_release(&result);errno=EPROTO;return -1;}
+	text=ipcbus_view_string(ipcbus_view_get(result.value,"contract"),NULL);
+	if(!text||strcmp(text,"ipcbus-v1")){wm_release(&result);errno=EPROTO;return -1;}
+	if(!ipcbus_view_int(ipcbus_view_get(result.value,"generation"),&reply_generation)||
+		reply_generation!=(int64_t)generation){wm_release(&result);errno=EPROTO;return -1;}
+	wm_release(&result);
+	return 0;
+}
+
 int gui_wm_client_ime_status(const char*path,gui_wm_ime_status*status){
 	ipcbus_result result={0};
 	int64_t id;

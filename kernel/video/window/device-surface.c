@@ -46,7 +46,7 @@
 #include<string.h>
 #include<sys/window.h>
 #include<kernel/interaction/display/display.h>
-#include<kernel/core/of.h>
+#include<kernel/core/of-tree.h>
 #include<kernel/video/bootlogo.h>
 #include<kernel/video/color.h>
 #include<kernel/video/seat.h>
@@ -241,6 +241,18 @@ static bool window_output_has_manager(window_device*device){
 	return claimed;
 }
 
+uint32_t window_form_factor_from_output(const of_node*node){
+	const char*name;
+	int length=0;
+	if(!node)return WINDOW_FORM_FACTOR_UNKNOWN;
+	name=of_property_string((of_node*)node,"form-factor",0,&length);
+	if(!name||length<=0)return WINDOW_FORM_FACTOR_UNKNOWN;
+	if(length==7&&!memcmp(name,"desktop",7))return WINDOW_FORM_FACTOR_DESKTOP;
+	if(length==8&&!memcmp(name,"handheld",8))return WINDOW_FORM_FACTOR_HANDHELD;
+	if(length==6&&!memcmp(name,"tablet",6))return WINDOW_FORM_FACTOR_TABLET;
+	return WINDOW_FORM_FACTOR_UNKNOWN;
+}
+
 int window_method_caps(window_request*request){
 	window_device*windowdev=request->device;
 	uint32_t features=WINDOW_FEATURE_MMAP|WINDOW_FEATURE_DAMAGE|
@@ -254,7 +266,6 @@ int window_method_caps(window_request*request){
 		WINDOW_FEATURE_CONFIGURE_BUFFER_EVENTS;
 	uint32_t width_mm=0,height_mm=0,dpi_x=0,dpi_y=0;
 	uint32_t form_factor=WINDOW_FORM_FACTOR_UNKNOWN;
-	const char*form_factor_name;
 	display_mode mode;
 	screen_info output_info;
 	screen*output=display_get_screen(windowdev->display);
@@ -267,12 +278,7 @@ int window_method_caps(window_request*request){
 	if(!display_get_physical_size(windowdev->display,&width_mm,&height_mm)&&
 		!display_get_dpi(windowdev->display,&dpi_x,&dpi_y))features|=WINDOW_FEATURE_PHYSICAL_SIZE;
 	else width_mm=height_mm=dpi_x=dpi_y=0;
-	form_factor_name=of_read_string(&windowdev->display->of,"form-factor",NULL);
-	if(form_factor_name){
-		if(!strcmp(form_factor_name,"desktop"))form_factor=WINDOW_FORM_FACTOR_DESKTOP;
-		else if(!strcmp(form_factor_name,"handheld"))form_factor=WINDOW_FORM_FACTOR_HANDHELD;
-		else if(!strcmp(form_factor_name,"tablet"))form_factor=WINDOW_FORM_FACTOR_TABLET;
-	}
+	form_factor=window_form_factor_from_output(&windowdev->display->of);
 	window_reply_uint(request,"features",features);
 	window_reply_uint(request,"output",windowdev->index);
 	window_reply_uint(request,"formats",

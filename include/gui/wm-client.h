@@ -69,6 +69,10 @@ extern int gui_wm_client_send_input(
 	uint16_t source_version,uint16_t input_type,uint16_t input_code,
 	int32_t input_value,uint64_t timestamp_ms,uint64_t sequence
 );
+/* Pause or resume the focused application through the WM lifecycle contract. */
+extern int gui_wm_client_handheld_lifecycle(
+	const char*path,uint32_t window_id,const char*method,uint32_t generation
+);
 typedef struct gui_wm_ime_status{
 	uint32_t window_id;
 	/* The on-screen keyboard should show. */

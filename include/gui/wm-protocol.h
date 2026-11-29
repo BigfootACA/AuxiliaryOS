@@ -14,6 +14,9 @@
  *                              height, z, frame, title, application}, ...]
  *                              system includes transient windows (root only)
  *   Activate, Close, Minimize, ToggleMaximize, SnapLeft, SnapRight {id}
+ *   HandheldLifecycle {id, method, channel, contract, generation}
+ *                              {accepted, method, channel, contract, generation}
+ *                              and a matching HandheldLifecycle channel event
  *   SetTransient {id, parent, modal}
  *   RestoreOrMinimize {id}     {minimized}
  *   ShowDesktop, ImeHide

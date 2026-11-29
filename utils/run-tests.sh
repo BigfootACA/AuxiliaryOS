@@ -287,7 +287,8 @@ group_runs_case(){
 	case "$name" in
 		video-memory)group_runs_case video;;
 		gui-gfx2d)group_runs_case gui;;
-		window-manager)group_runs_case window;;
+		window-manager|window-caps)group_runs_case window;;
+		ff-handheld-smoke)group_runs_case ff-handheld;;
 		all-kernel-smp1)group_runs_case all-smp1||group_runs_case all-kernel;;
 		multiuser-catalog)group_runs_case multiuser;;
 		nettools-smp2)group_runs_case nettools;;
@@ -605,6 +606,7 @@ run_case(){
 		ff-stopped-draw)memory=256;;
 		efi-nv-smp1)memory=256;;
 		efi-el1-vhe-smp4)memory=256;limit=240;;
+		ff-handheld-smoke)memory=512;;
 		all-smp1|all-kernel-smp1|ipcbus)memory=512;;
 		esysmgr|fork-stress)memory=512;;
 		fuse)memory=256;;
@@ -2052,6 +2054,13 @@ expect_in "ff-handheld" "$LOGDIR/ff-handheld.log" \
 	'desktop-shell-handheld: [1-9][0-9]* passed, 0 failed' \
 	'handheld fullscreen input and bounded pause/suspend state pass'
 
+run_case "ff-handheld-smoke" 1 yes \
+	"loglevel=6 desktop_smoke_test poweroff_after_test" gpu
+expect_in "ff-handheld-smoke" "$LOGDIR/ff-handheld-smoke.log" \
+	'DESKTOP_SMOKE_OK' \
+	'HANDHELD_EXERCISE_OK app=1 input=1 fullscreen=1 pause=1 resume=1 lifecycle=1' \
+	'desktop smoke executes the real handheld app, fullscreen, input and lifecycle path'
+
 run_case "gui-gfx2d" 2 yes "loglevel=6 rdinit=/bin/gui-gfx2d-selftest poweroff_after_test"
 expect_in "gui-gfx2d" "$LOGDIR/gui-gfx2d.log" \
 	'gui-gfx2d-selftest: [1-9][0-9]* passed, 0 failed' \
@@ -2165,6 +2174,12 @@ run_case "window-manager" 1 yes \
 expect_in "window-manager" "$LOGDIR/window-manager.log" \
 	'window-manager selftest: all checks passed' \
 	'nested transient modal chains and geometry helpers pass'
+
+run_case "window-caps" 1 yes \
+	"loglevel=6 driver_selftest=window-lifecycle kernel_only_test"
+expect_in "window-caps" "$LOGDIR/window-caps.log" \
+	'Window lifecycle self test done: [1-9][0-9]* passed, 0 failed' \
+	'repeated Caps calls retain borrowed form-factor strings without memory growth'
 
 run_case "boot-config" 1 yes \
 	"loglevel=6 rdinit=/bin/boot-config-selftest poweroff_after_test"

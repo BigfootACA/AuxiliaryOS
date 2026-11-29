@@ -327,6 +327,7 @@ struct wm_state{
 	/* The manager's own bus, which serves its methods; -1 until open. */
 	int bus;
 	int changed_channel;
+	int handheld_lifecycle_channel;
 	/* Output events seen while waiting for a commit or claim handoff. */
 	int output_event_subscription;
 	uint32_t output_events;
