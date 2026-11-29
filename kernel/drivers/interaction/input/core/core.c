@@ -41,6 +41,9 @@ static DECLARE_DELAYED_WORK(input_repeat_work,input_repeat);
 
 #define INPUT_HANDLER_MAX 64U
 
+static bool input_grab_transition_locked(input_dev*dev,input_handler*owner);
+static void input_grab_drain(input_dev*dev);
+
 static bool handler_matches(input_handler*handler,input_dev*dev){
 	return !handler->match||handler->match(dev,handler->data);
 }
@@ -359,6 +362,9 @@ int input_register_device(input_dev*dev){
 	completion_init(&dev->users_idle,"input-users");
 	dev->users=0;
 	dev->grab=NULL;
+	dev->grab_seq=0;
+	dev->grab_edge_head=dev->grab_edge_count=0;
+	dev->grab_edges_lost=0,dev->grab_notifying=false;
 	dev->events=events;
 	dev->event_head=dev->event_count=0;
 	dev->event_sequence=dev->dropped_events=0;
@@ -433,6 +439,7 @@ int input_unregister_device(input_dev*dev){
 	*at=dev->next,dev->next=NULL;
 	handler_count=input_handler_snapshot_locked(handlers);
 	event_flags=spinlock_lock_irqsave(&dev->event_lock);
+	bool drain=dev->grab&&input_grab_transition_locked(dev,NULL);
 	dev->registered=false;
 	endpoint=dev->endpoint;
 	input_stream_disconnect_locked(dev);
@@ -441,6 +448,8 @@ int input_unregister_device(input_dev*dev){
 	events=dev->events;
 	spinlock_unlock_irqrestore(&dev->event_lock,event_flags);
 	spinlock_unlock_irqrestore(&input_lock,flags);
+	/* Handlers learn that the grab ended before they are disconnected. */
+	if(drain)input_grab_drain(dev);
 	input_stream_unregister(endpoint);
 	if(wake_repeat)input_repeat_notify();
 	for(;;){
@@ -469,6 +478,61 @@ int input_unregister_device(input_dev*dev){
 	input_ff_destroy(dev);
 	input_keymap_release(dev);
 	return 0;
+}
+
+/*
+ * Every change of dev->grab goes through here, with input_lock and event_lock
+ * held: it records the edge and returns true when the caller must drain the
+ * edges once it has released both locks (it claimed grab_notifying).
+ */
+static bool input_grab_transition_locked(input_dev*dev,input_handler*owner){
+	dev->grab=owner;
+	input_stream_grab_locked(dev,owner!=NULL);
+	dev->grab_seq++;
+	if(dev->grab_edge_count==INPUT_GRAB_EDGES){
+		dev->grab_edge_head=(dev->grab_edge_head+1U)%INPUT_GRAB_EDGES;
+		dev->grab_edge_count--;
+		if(dev->grab_edges_lost<UINT32_MAX)dev->grab_edges_lost++;
+	}
+	unsigned at=(dev->grab_edge_head+dev->grab_edge_count)%INPUT_GRAB_EDGES;
+	dev->grab_edges[at]=(input_grab_edge){.seq=dev->grab_seq,.grabbed=owner!=NULL};
+	dev->grab_edge_count++;
+	if(dev->grab_notifying)return false;
+	dev->grab_notifying=true;
+	return true;
+}
+
+/*
+ * The drainer delivers the waiting edges one at a time, in seq order, with no
+ * core lock held. Its final empty check and the clearing of grab_notifying
+ * share one event_lock section, so an edge recorded meanwhile is either seen
+ * here or recorded by a caller that then drains it itself.
+ */
+static void input_grab_drain(input_dev*dev){
+	input_handler*handlers[INPUT_HANDLER_MAX];
+	for(;;){
+		uintn_t flags=spinlock_lock_irqsave(&input_lock);
+		uintn_t event_flags=spinlock_lock_irqsave(&dev->event_lock);
+		if(!dev->grab_edge_count){
+			dev->grab_notifying=false;
+			spinlock_unlock_irqrestore(&dev->event_lock,event_flags);
+			spinlock_unlock_irqrestore(&input_lock,flags);
+			return;
+		}
+		input_grab_edge edge=dev->grab_edges[dev->grab_edge_head];
+		uint32_t lost=dev->grab_edges_lost;
+		dev->grab_edge_head=(dev->grab_edge_head+1U)%INPUT_GRAB_EDGES;
+		dev->grab_edge_count--,dev->grab_edges_lost=0;
+		spinlock_unlock_irqrestore(&dev->event_lock,event_flags);
+		size_t count=input_handler_snapshot_locked(handlers);
+		spinlock_unlock_irqrestore(&input_lock,flags);
+		for(size_t i=0;i<count;i++){
+			input_handler*handler=handlers[i];
+			if(handler->grab_changed&&handler_matches(handler,dev))
+				handler->grab_changed(dev,edge.seq,edge.grabbed,lost,handler->data);
+			input_handler_put(handler);
+		}
+	}
 }
 
 int input_device_get(input_dev*dev){
@@ -541,7 +605,7 @@ unsigned input_count_typing_keyboards(void){
 int input_register_handler(input_handler*handler){
 	input_dev*dev;
 	uintn_t flags;
-	if(unlikely(!handler||(!handler->event&&!handler->event_data)))RET(EINVAL);
+	if(unlikely(!handler||(!handler->event&&!handler->event_data&&!handler->event_seq)))RET(EINVAL);
 	flags=spinlock_lock_irqsave(&input_lock);
 	for(input_handler*it=input_handlers;it;it=it->next)if(it==handler){
 		spinlock_unlock_irqrestore(&input_lock,flags);
@@ -592,15 +656,24 @@ int input_unregister_handler(input_handler*handler){
 	}
 	*at=handler->next,handler->registered=false,handler->unregistering=true;
 	input_handler_count--;
-	for(input_dev*current=input_devices;current;current=current->next){
-		uintn_t event_flags=spinlock_lock_irqsave(&current->event_lock);
-		if(current->grab==handler){
-			current->grab=NULL;
-			input_stream_grab_locked(current,false);
+	/* The implicit release of the handler's grabs is an ordinary transition. */
+	for(;;){
+		input_dev*grabbed=NULL;
+		bool drain=false;
+		for(input_dev*current=input_devices;current&&!grabbed;current=current->next){
+			uintn_t event_flags=spinlock_lock_irqsave(&current->event_lock);
+			if(current->grab==handler&&input_device_get_locked(current)){
+				drain=input_grab_transition_locked(current,NULL);
+				grabbed=current;
+			}
+			spinlock_unlock_irqrestore(&current->event_lock,event_flags);
 		}
-		spinlock_unlock_irqrestore(&current->event_lock,event_flags);
+		spinlock_unlock_irqrestore(&input_lock,flags);
+		if(!grabbed)break;
+		if(drain)input_grab_drain(grabbed);
+		input_device_put(grabbed);
+		flags=spinlock_lock_irqsave(&input_lock);
 	}
-	spinlock_unlock_irqrestore(&input_lock,flags);
 	for(;;){
 		unsigned callbacks;
 		flags=spinlock_lock_irqsave(&input_lock);
@@ -644,10 +717,10 @@ int input_grab_device(input_dev*dev,input_handler*handler){
 		return EBUSY;
 	}
 	uintn_t event_flags=spinlock_lock_irqsave(&dev->event_lock);
-	dev->grab=handler;
-	input_stream_grab_locked(dev,true);
+	bool drain=input_grab_transition_locked(dev,handler);
 	spinlock_unlock_irqrestore(&dev->event_lock,event_flags);
 	spinlock_unlock_irqrestore(&input_lock,flags);
+	if(drain)input_grab_drain(dev);
 	return 0;
 }
 
@@ -660,10 +733,10 @@ int input_release_device(input_dev*dev,input_handler*handler){
 		return EINVAL;
 	}
 	uintn_t event_flags=spinlock_lock_irqsave(&dev->event_lock);
-	dev->grab=NULL;
-	input_stream_grab_locked(dev,false);
+	bool drain=input_grab_transition_locked(dev,NULL);
 	spinlock_unlock_irqrestore(&dev->event_lock,event_flags);
 	spinlock_unlock_irqrestore(&input_lock,flags);
+	if(drain)input_grab_drain(dev);
 	return 0;
 }
 
@@ -732,6 +805,7 @@ static int input_dispatch_event(input_dev*dev,input_handler*source,void*ff_owner
 	input_event_data event;
 	input_handler*handlers[INPUT_HANDLER_MAX];
 	input_handler*grab=NULL;
+	uint64_t grab_seq=0;
 	size_t handler_count=0;
 	bool wake_repeat=false;
 	uintn_t flags;
@@ -748,6 +822,7 @@ static int input_dispatch_event(input_dev*dev,input_handler*source,void*ff_owner
 		goto done;
 	}
 	grab=dev->grab;
+	grab_seq=dev->grab_seq;
 	handler_count=input_handler_snapshot_locked(handlers);
 	spinlock_unlock_irqrestore(&input_lock,flags);
 	event=(input_event_data){
@@ -784,7 +859,8 @@ static int input_dispatch_event(input_dev*dev,input_handler*source,void*ff_owner
 	for(size_t i=0;i<handler_count;i++){
 		input_handler*handler=handlers[i];
 		if(handler_matches(handler,dev)&&(!grab||handler==grab)){
-			if(handler->event_data)handler->event_data(dev,&event,handler->data);
+			if(handler->event_seq)handler->event_seq(dev,type,code,value,grab_seq,handler->data);
+			else if(handler->event_data)handler->event_data(dev,&event,handler->data);
 			else handler->event(dev,type,code,value,handler->data);
 		}
 		input_handler_put(handler);

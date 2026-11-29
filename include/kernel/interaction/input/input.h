@@ -593,6 +593,13 @@ struct touchscreen_properties{
 	bool swap_x_y;
 };
 
+/* Grab edges waiting for their grab_changed callbacks (see input_handler). */
+#define INPUT_GRAB_EDGES 8U
+typedef struct input_grab_edge{
+	uint64_t seq;
+	bool grabbed;
+}input_grab_edge;
+
 struct input_dev{
 	const char*name;
 	const char*phys;
@@ -663,6 +670,17 @@ struct input_dev{
 	unsigned event_count;
 	uint64_t event_sequence;
 	uint64_t dropped_events;
+	/*
+	 * Every change of grab increments grab_seq and records its edge, under
+	 * input_lock and event_lock. One caller at a time (grab_notifying) then
+	 * delivers the edges in order, with no core lock held.
+	 */
+	uint64_t grab_seq;
+	input_grab_edge grab_edges[INPUT_GRAB_EDGES];
+	unsigned grab_edge_head;
+	unsigned grab_edge_count;
+	uint32_t grab_edges_lost;
+	bool grab_notifying;
 	input_dev*next;
 	bool registered;
 	/* The hardware is unplugged while its driver stays bound, like a detached keyboard cover. */
@@ -684,6 +702,13 @@ typedef bool(*input_consume_fn)(
 	input_dev*dev,unsigned type,unsigned code,
 	int value,void*data
 );
+typedef void(*input_event_seq_fn)(
+	input_dev*dev,unsigned type,unsigned code,
+	int value,uint64_t grab_seq,void*data
+);
+typedef void(*input_grab_changed_fn)(
+	input_dev*dev,uint64_t seq,bool grabbed,uint32_t lost,void*data
+);
 
 struct input_handler{
 	input_match_fn match;
@@ -694,8 +719,22 @@ struct input_handler{
 	input_event_fn event;
 	/* Optional: the event with the source it came from, instead of event. */
 	input_event_data_fn event_data;
+	/*
+	 * Optional, replaces event: also receives the device's grab_seq sampled
+	 * when the event was dispatched, with the grab owner it was routed by.
+	 */
+	input_event_seq_fn event_seq;
 	/* Optional: take an event before grab delivery, queues and other handlers. */
 	input_consume_fn consume;
+	/*
+	 * Optional: the device's grab changed. Called for every handler connected
+	 * to the device, the grabber included, one edge at a time in seq order,
+	 * with grabbed true when a handler now holds the grab. lost counts edges
+	 * dropped before this one because too many were waiting. Called with no
+	 * core lock held, but possibly under the caller's spinlocks: it must not
+	 * sleep, and it must not grab or release a device.
+	 */
+	input_grab_changed_fn grab_changed;
 	void*data;
 	input_handler*next;
 	completion callbacks_idle;
