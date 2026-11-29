@@ -5,6 +5,10 @@
 #include<string.h>
 #include<kernel/interaction/display/gfx2d.h>
 #include<kernel/video/pixel-ops.h>
+#include<kernel/soc/cpu.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/sync.h>
+#include<kernel/task/workqueue.h>
 
 int gfx2d_validate(const gfx2d_op*op){
 	const struct gfx2d_cmd*c;
@@ -95,6 +99,219 @@ static int gfx2d_alpha_byte(color_format fmt){
 	}
 }
 
+/*
+ * A plain quarter, half or no turn of one pixel size: destination rows are
+ * split into strips of whole 8-row blocks, run on every online CPU at once.
+ */
+#define GFX2D_ROTATE_BLOCK 8U
+/* Below this many pixels one CPU finishes before others could start. */
+#define GFX2D_ROTATE_PARALLEL_MIN (128U*1024U)
+
+typedef struct gfx2d_rotate_job{
+	const gfx_bo*src;
+	const gfx_bo*dst;
+	struct gfx2d_cmd c;
+	size_t bytes;
+}gfx2d_rotate_job;
+
+typedef struct gfx2d_rotate_strip{
+	work_struct work;
+	completion done;
+	const gfx2d_rotate_job*job;
+	uint32_t y0,y1;
+	bool queued;
+}gfx2d_rotate_strip;
+
+/* Destination (x,y) of the turned rectangle shows source (sx,sy) of from. */
+static inline void gfx2d_rotate_source(const struct gfx2d_cmd*c,uint32_t x,uint32_t y,uint32_t*sx,uint32_t*sy){
+	switch(c->rotation){
+	case 90:*sx=y,*sy=c->from.h-1U-x;break;
+	case 180:*sx=c->from.w-1U-x,*sy=c->from.h-1U-y;break;
+	case 270:*sx=c->from.w-1U-y,*sy=x;break;
+	default:*sx=x,*sy=y;break;
+	}
+}
+
+/*
+ * Eight source rows of eight 32-bit pixels, written transposed into eight
+ * destination rows: both sides move in cache-line runs.
+ */
+static void gfx2d_rotate_block32(const gfx2d_rotate_job*job,uint32_t bx,uint32_t by){
+	const struct gfx2d_cmd*c=&job->c;
+	uint32_t block[GFX2D_ROTATE_BLOCK][GFX2D_ROTATE_BLOCK];
+	/* The block's source corner: columns sx0.., rows sy0.. */
+	uint32_t sx0=c->rotation==90?by:c->from.w-by-GFX2D_ROTATE_BLOCK;
+	uint32_t sy0=c->rotation==90?c->from.h-bx-GFX2D_ROTATE_BLOCK:bx;
+	for(unsigned k=0;k<GFX2D_ROTATE_BLOCK;k++)
+		memcpy(block[k],gfx2d_pixel(job->src,c->from.x+sx0,c->from.y+sy0+k),sizeof(block[k]));
+	for(unsigned j=0;j<GFX2D_ROTATE_BLOCK;j++){
+		uint32_t row[GFX2D_ROTATE_BLOCK];
+		for(unsigned i=0;i<GFX2D_ROTATE_BLOCK;i++)
+			row[i]=c->rotation==90?block[GFX2D_ROTATE_BLOCK-1U-i][j]:block[i][GFX2D_ROTATE_BLOCK-1U-j];
+		memcpy(gfx2d_pixel(job->dst,c->to.x+bx,c->to.y+by+j),row,sizeof(row));
+	}
+}
+
+/* Destination rows [y0, y1); y0 is a multiple of the block height. */
+static void gfx2d_rotate_rows(const gfx2d_rotate_job*job,uint32_t y0,uint32_t y1){
+	const struct gfx2d_cmd*c=&job->c;
+	const size_t bytes=job->bytes;
+	uint32_t full_w=0,full_y=y0;
+	if(c->rotation==0||c->rotation==180){
+		for(uint32_t y=y0;y<y1;y++){
+			uint8_t*to=gfx2d_pixel(job->dst,c->to.x,c->to.y+y);
+			if(!c->rotation){
+				memcpy(to,gfx2d_pixel(job->src,c->from.x,c->from.y+y),c->to.w*bytes);
+				continue;
+			}
+			const uint8_t*from=gfx2d_pixel(job->src,c->from.x+c->from.w-1U,c->from.y+c->from.h-1U-y);
+			if(bytes==4)for(uint32_t x=0;x<c->to.w;x++,from-=4,to+=4){
+				uint32_t pixel;
+				memcpy(&pixel,from,4),memcpy(to,&pixel,4);
+			}else for(uint32_t x=0;x<c->to.w;x++,from-=bytes,to+=bytes)memcpy(to,from,bytes);
+		}
+		return;
+	}
+	if(bytes==4){
+		full_w=c->to.w-c->to.w%GFX2D_ROTATE_BLOCK;
+		for(;full_y+GFX2D_ROTATE_BLOCK<=y1;full_y+=GFX2D_ROTATE_BLOCK)
+			for(uint32_t bx=0;bx<full_w;bx+=GFX2D_ROTATE_BLOCK)
+				gfx2d_rotate_block32(job,bx,full_y);
+	}
+	/* What the blocks left: the right columns of their rows, then any rows below. */
+	for(uint32_t y=y0;y<y1;y++){
+		uint8_t*row=gfx2d_pixel(job->dst,c->to.x,c->to.y+y);
+		for(uint32_t x=y<full_y?full_w:0;x<c->to.w;x++){
+			uint32_t sx,sy;
+			gfx2d_rotate_source(c,x,y,&sx,&sy);
+			memcpy(row+x*bytes,gfx2d_pixel(job->src,c->from.x+sx,c->from.y+sy),bytes);
+		}
+	}
+}
+
+static void gfx2d_rotate_strip_work(work_struct*work){
+	gfx2d_rotate_strip*strip=container_of(work,gfx2d_rotate_strip,work);
+	gfx2d_rotate_rows(strip->job,strip->y0,strip->y1);
+	complete(&strip->done);
+}
+
+/*
+ * A plan only: workers are not bound to CPUs, so a CPU going offline after
+ * this count only changes how the rows are shared, never which get turned.
+ */
+static unsigned gfx2d_rotate_test_cpus;
+
+/* Selftests only: plan turns for this many CPUs instead of those online, 0 to stop. */
+void gfx2d_rotate_set_test_cpus(unsigned cpus){
+	__atomic_store_n(&gfx2d_rotate_test_cpus,cpus,__ATOMIC_RELAXED);
+}
+
+static unsigned gfx2d_online_cpus(void){
+	unsigned count=__atomic_load_n(&gfx2d_rotate_test_cpus,__ATOMIC_RELAXED);
+	if(count)return count;
+	for(size_t i=0;i<ARRAY_SIZE(cpus_virt_map);i++){
+		cpu*c=__atomic_load_n(&cpus_virt_map[i],__ATOMIC_ACQUIRE);
+		if(c&&__atomic_load_n(&c->status,__ATOMIC_ACQUIRE)==CPU_STATUS_RUNNING)count++;
+	}
+	return count?:1U;
+}
+
+/*
+ * Each queue is made with this many workers, within the workqueue limit, and
+ * as many queues as the most CPUs need, so every strip has a worker of its own.
+ */
+#define GFX2D_ROTATE_QUEUE_WORKERS 16U
+#define GFX2D_ROTATE_QUEUES ((CPU_MAX_COUNT+GFX2D_ROTATE_QUEUE_WORKERS-1U)/GFX2D_ROTATE_QUEUE_WORKERS)
+
+int gfx2d_rotate_strips(uint32_t width,uint32_t height,unsigned cpus){
+	uint32_t blocks=(height+GFX2D_ROTATE_BLOCK-1U)/GFX2D_ROTATE_BLOCK;
+	if((uint64_t)width*height<GFX2D_ROTATE_PARALLEL_MIN||!cpus)return 1;
+	return (int)MIN(MIN((uint32_t)cpus,blocks),(uint32_t)CPU_MAX_COUNT);
+}
+
+/* Strip 0 is the caller's; strip i > 0 goes to the queue this returns. */
+unsigned gfx2d_rotate_queue_for_strip(unsigned strip){
+	return strip?(strip-1U)/GFX2D_ROTATE_QUEUE_WORKERS:0;
+}
+
+int gfx2d_rotate_strip_count(uint32_t width,uint32_t height){
+	return gfx2d_rotate_strips(width,height,gfx2d_online_cpus());
+}
+
+/* Made on first use; a caller that loses the race to publish its queue drops it. */
+static workqueue*gfx2d_rotate_queue(unsigned index){
+	static workqueue*queues[GFX2D_ROTATE_QUEUES];
+	workqueue*wq,*expected=NULL;
+	if(index>=GFX2D_ROTATE_QUEUES)return NULL;
+	if((wq=__atomic_load_n(&queues[index],__ATOMIC_ACQUIRE)))return wq;
+	if(!(wq=alloc_workqueue("gfx2d-rotate",WQ_HIGHPRI,GFX2D_ROTATE_QUEUE_WORKERS)))return NULL;
+	if(!__atomic_compare_exchange_n(&queues[index],&expected,wq,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)){
+		destroy_workqueue(wq);
+		return expected;
+	}
+	return wq;
+}
+
+/*
+ * Rows [*y0, *y1) of strip index out of strips over height rows: the 8-row
+ * blocks are shared out evenly, so with at least as many blocks as strips
+ * every strip gets one or more and none is left idle.
+ */
+void gfx2d_rotate_strip_rows(uint32_t height,uint32_t strips,uint32_t index,uint32_t*y0,uint32_t*y1){
+	uint32_t blocks=(height+GFX2D_ROTATE_BLOCK-1U)/GFX2D_ROTATE_BLOCK;
+	if(!strips)strips=1;
+	*y0=MIN((uint32_t)((uint64_t)blocks*index/strips)*GFX2D_ROTATE_BLOCK,height);
+	*y1=MIN((uint32_t)((uint64_t)blocks*(index+1U)/strips)*GFX2D_ROTATE_BLOCK,height);
+}
+
+static gfx2d_rotate_stats gfx2d_rotate_last;
+static spinlock gfx2d_rotate_last_lock=spinlock_initiator;
+
+/* How the last parallel turn really ran: strips with rows, those queued, queues used. */
+void gfx2d_rotate_last_stats(gfx2d_rotate_stats*stats){
+	uintn_t flags=spinlock_lock_irqsave(&gfx2d_rotate_last_lock);
+	*stats=gfx2d_rotate_last;
+	spinlock_unlock_irqrestore(&gfx2d_rotate_last_lock,flags);
+}
+
+/* Strips the caller and every other online CPU run at once; the caller waits for all. */
+static void gfx2d_rotate_parallel(const gfx2d_rotate_job*job){
+	const uint32_t rows=job->c.to.h;
+	uint32_t strips=(uint32_t)gfx2d_rotate_strip_count(job->c.to.w,rows),y0,y1;
+	gfx2d_rotate_stats stats={.strips=1};
+	uint64_t queues_used=0;
+	uintn_t flags;
+	gfx2d_rotate_strip*work=NULL;
+	if(strips>1&&!(work=calloc(strips-1U,sizeof(*work))))strips=1;
+	for(uint32_t i=1;i<strips;i++){
+		gfx2d_rotate_strip*strip=&work[i-1U];
+		workqueue*wq=gfx2d_rotate_queue(gfx2d_rotate_queue_for_strip(i));
+		gfx2d_rotate_strip_rows(rows,strips,i,&strip->y0,&strip->y1);
+		strip->job=job;
+		completion_init(&strip->done,"gfx2d-rotate-strip");
+		INIT_WORK(&strip->work,gfx2d_rotate_strip_work);
+		/* Without its queue a strip is the caller's too, after its own. */
+		strip->queued=strip->y0<strip->y1&&wq&&queue_work(wq,&strip->work);
+		if(strip->y0<strip->y1)stats.strips++;
+		if(strip->queued){
+			stats.queued++;
+			queues_used|=UINT64_C(1)<<gfx2d_rotate_queue_for_strip(i);
+		}
+	}
+	gfx2d_rotate_strip_rows(rows,strips,0,&y0,&y1);
+	gfx2d_rotate_rows(job,y0,y1);
+	for(uint32_t i=1;i<strips;i++){
+		gfx2d_rotate_strip*strip=&work[i-1U];
+		if(strip->queued)(void)wait_for_completion_uninterruptible(&strip->done);
+		else if(strip->y0<strip->y1)gfx2d_rotate_rows(job,strip->y0,strip->y1);
+	}
+	for(;queues_used;queues_used&=queues_used-1U)stats.queues++;
+	flags=spinlock_lock_irqsave(&gfx2d_rotate_last_lock);
+	gfx2d_rotate_last=stats;
+	spinlock_unlock_irqrestore(&gfx2d_rotate_last_lock,flags);
+	free(work);
+}
+
 static int gfx2d_cpu_run(const gfx2d_op*op,bool fast){
 	struct gfx2d_cmd c;
 	gfx_bo view,*src,*dst;
@@ -107,6 +324,13 @@ static int gfx2d_cpu_run(const gfx2d_op*op,bool fast){
 	if(op->cmd.op>=GFX2D_ROUND_RECT)return gfx2d_paint_exec(op);
 	c=op->cmd,src=op->src,dst=op->dst;
 	bytes=color_format_bytes(dst->format);
+	/* A plain turn between buffers of one format: blocks, in parallel. */
+	if(fast&&c.op==GFX2D_ROTATE&&!c.flags&&bytes>=1&&bytes<=4&&src->format==dst->format&&
+		!gfx_bo_alias(src,dst)){
+		gfx2d_rotate_job job={.src=src,.dst=dst,.c=c,.bytes=bytes};
+		gfx2d_rotate_parallel(&job);
+		return 0;
+	}
 	if(src&&gfx_bo_alias(src,dst)){
 		size_t row=c.from.w*color_format_bytes(src->format);
 		if(!(snapshot=malloc(row*c.from.h)))return ENOMEM;

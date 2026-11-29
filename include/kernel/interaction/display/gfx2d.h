@@ -158,6 +158,19 @@ extern int gfx2d_engine_test_batch(gfx2d_engine*engine,const gfx2d_op*ops,size_t
 extern int gfx2d_accelerate_batch(const gfx2d_op*ops,size_t count);
 extern int gfx2d_check_batch(const gfx2d_op*ops,size_t count);
 extern int gfx2d_cpu_exec(const gfx2d_op*op);
+/* How many strips the CPU turns a width x height destination in. */
+extern int gfx2d_rotate_strip_count(uint32_t width,uint32_t height);
+/* The same plan for a given number of CPUs, and the queue each strip goes to. */
+extern int gfx2d_rotate_strips(uint32_t width,uint32_t height,unsigned cpus);
+extern unsigned gfx2d_rotate_queue_for_strip(unsigned strip);
+/* The destination rows of one strip, and how the last parallel turn really ran. */
+extern void gfx2d_rotate_strip_rows(uint32_t height,uint32_t strips,uint32_t index,uint32_t*y0,uint32_t*y1);
+typedef struct gfx2d_rotate_stats{
+	unsigned strips,queued,queues;
+}gfx2d_rotate_stats;
+extern void gfx2d_rotate_last_stats(gfx2d_rotate_stats*stats);
+/* Selftests only: plan turns for this many CPUs instead of those online, 0 to stop. */
+extern void gfx2d_rotate_set_test_cpus(unsigned cpus);
 extern int gfx2d_cpu_exec_c(const gfx2d_op*op);
 extern int gfx2d_execute(const gfx2d_op*op);
 /* One op on a 2D engine only, never the CPU; ENOTSUP or EBUSY leave dst unchanged. */
