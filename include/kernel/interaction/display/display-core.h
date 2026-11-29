@@ -330,6 +330,12 @@ struct display_device{
 	display_commit commit;
 	/* Logical picture of a rotated output, allocated while it is rotated. */
 	struct display_rotated*rotated;
+	/*
+	 * Set by the core before it calls the driver's flush: the frame being
+	 * flushed was composed into screen's buffer, not by the driver's compose,
+	 * so the driver must scan that buffer out. A rotated output always is.
+	 */
+	bool scanout_frame;
 	/* Exclusive scanout claimant, protected by screen.lock. */
 	const void*scanout_owner;
 	char scanout_name[64];

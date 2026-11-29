@@ -1605,6 +1605,7 @@ static int display_scanout_flush(display_device*display,const area*dirty){
 		}
 		CHKRET(display_rotate_to_scanout(display,dirty,&clipped));
 		if(!driver->ops||!driver->ops->flush)RET(0);
+		display->scanout_frame=true;
 		return driver->ops->flush(display->dev,&clipped);
 	}
 	if(!driver->ops||!driver->ops->flush)RET(0);
@@ -2350,8 +2351,11 @@ static int display_screen_flush(screen*scr,const area*dirty){
 					&scanout,safe_width,safe_height);
 			}
 		}
-		if(!r&&driver->ops&&driver->ops->flush)
+		if(!r&&driver->ops&&driver->ops->flush){
+			/* A software or rotated frame is in the scanout buffer; a hardware one is not. */
+			display->scanout_frame=!hardware;
 			r=driver->ops->flush(display->dev,&scanout);
+		}
 		if(begin)flushed=timer_read_tick();
 		if(!hardware)
 			mutex_unlock(&display->overlay_lock);
@@ -2389,6 +2393,7 @@ static int display_screen_flush(screen*scr,const area*dirty){
 		return r;
 	}
 	if(!driver->ops||!driver->ops->flush)RET(0);
+	display->scanout_frame=true;
 	return driver->ops->flush(display->dev,&composed);
 }
 

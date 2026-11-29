@@ -1525,7 +1525,19 @@ static int display_pipeline_flush(device*dev,const area*dirty){
 		goto out;
 	}
 	mode=&output->timings[output->current_mode];
-	if(!output->display.layers_managed||!output->hardware_composed){
+	/*
+	 * Scan the screen buffer out when the frame is in it: no layers, a frame the
+	 * core composed itself (a rotated output), or no hardware composition yet.
+	 * A hardware composition left from an earlier frame no longer applies then.
+	 */
+	if(!output->display.layers_managed||!output->hardware_composed||output->display.scanout_frame){
+		if(output->hardware_composed){
+			output->hardware_composed=false;
+			output->generation++;
+			/* The next hardware composition is announced again at INFO. */
+			output->composition_logged=false;
+			dev_info(dev,"display planes: scanning the screen buffer the core composed");
+		}
 		view=(display_layer_view){
 			.info={
 				.id=0,
