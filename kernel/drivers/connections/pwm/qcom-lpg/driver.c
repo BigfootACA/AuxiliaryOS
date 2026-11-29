@@ -324,6 +324,14 @@ static int lpg_probe(device*dev){
 	if(lpg->desc->triled_base&&
 		(r=spmi_device_init_at(dev,&lpg->spmi,lpg->desc->triled_base))!=0)return r;
 	lpg_make_name(lpg,lpg->chip_name,sizeof(lpg->chip_name),lpg->single_channel.base);
+	if(!lpg->single_channel.base){
+		/* Downstream trees can describe one LPG block with several sibling nodes. */
+		const char*node=fdt_get_name(device_get_fdt(dev),dev->of.node,NULL);
+		if(node&&*node){
+			strlcat(lpg->chip_name,"-",sizeof(lpg->chip_name));
+			strlcat(lpg->chip_name,node,sizeof(lpg->chip_name));
+		}
+	}
 	if(
 		(r=lpg_init_channels(lpg))!=0||(r=lpg_parse_dtest(lpg))!=0||
 		(r=lpg_init_triled(lpg))!=0||(r=lpg_apply_dtest(lpg))!=0||

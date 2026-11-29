@@ -8,9 +8,9 @@
 typedef struct led_fixture{
 	fdt tree;
 	uint64_t dt[1024];
-	device bus,pwmdev,rgbdev,flashdev,spmiflashdev;
+	device bus,pwmdev,ledctldev,rgbdev,flashdev,spmiflashdev;
 	spmi_controller spmi;
-	qcom_lpg lpg;
+	qcom_lpg lpg,ledctl;
 	uint8_t regs[0xf000],flash_regs[16];
 	i2c_adapter adapter;
 	i2c_client client;
@@ -118,7 +118,13 @@ static int led_fixture_dt(led_fixture*f){
 			   fdt_setprop_u32(f->tree,child,"qcom,duration-ms",500))return EINVAL;
 		}
 	}
+	/* A second LPG node on the same PMIC that only describes LEDs. */
+	node=fdt_add_subnode(f->tree,fdt_path_offset(f->tree,"/pmic"),"led-controller");
+	if(node<0||(child=fdt_add_subnode(f->tree,node,"led@1"))<0||
+	   fdt_setprop_u32(f->tree,child,"reg",1)||
+	   fdt_setprop_string(f->tree,child,"label","sibling-red"))return EINVAL;
 	f->pwmdev.of=(of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/pmic/pwm")};
+	f->ledctldev.of=(of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/pmic/led-controller")};
 	f->rgbdev.of=(of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/pmic/rgb")};
 	f->spmiflashdev.of=(of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/pmic/flash")};
 	return 0;
@@ -140,6 +146,7 @@ static int pmic_led_test(void){
 	unsigned passed=0,failed=0,fault;
 	int r=ENOMEM;
 	bool probed=false,provider=false,pwm_probed=false,active;
+	bool ledctl_provider=false,ledctl_probed=false;
 	if(!f)return r;
 	#define check(c) do{if(c)passed++;else{failed++;log_error("FAIL: %s",#c);}}while(0)
 	if(!drv||!pwm_driver||(r=led_fixture_dt(f))!=0)goto out;
@@ -217,6 +224,19 @@ static int pmic_led_test(void){
 	check(!lpg_pwm_pattern(&f->lpg.chip,&f->lpg.pwms[2],&state,no_table,3,
 		PWM_PATTERN_RAMP_UP|PWM_PATTERN_LOOP|PWM_PATTERN_NO_TABLE));
 	check(f->regs[0xb040+2*raw_start]==0xaa&&f->regs[0xb041+2*raw_start]==0xaa);
+	f->ledctldev.data=&f->ledctl;
+	f->ledctldev.driver=pwm_driver;
+	f->ledctldev.of.match=(of_match*)&pwm_match;
+	f->ledctldev.status=DEVICE_STARTED;
+	strcpy(f->ledctldev.id,"led-test-ledctl");
+	if((r=device_register(drv_system,&f->ledctldev))!=0)goto out;
+	ledctl_provider=true;
+	r=pwm_driver->probe(&f->ledctldev);
+	check(!r);
+	if(!r)ledctl_probed=true;
+	check(f->lpg.chip.registered&&f->ledctl.chip.registered&&
+		strcmp(f->lpg.chip.name,f->ledctl.chip.name)!=0);
+	check(led_find_device("sibling-red")!=NULL);
 	f->adapter=(i2c_adapter){.nr=-1,.algo=&i2c_ops,.algo_data=f};
 	strcpy(f->adapter.name,"flash-test");
 	if((r=i2c_add_adapter(&f->adapter))!=0)goto out;
@@ -254,6 +274,8 @@ out:
 	if(f->client.registered)check(!i2c_unregister_client(&f->client));
 	if(f->adapter.registered)check(!i2c_del_adapter(&f->adapter));
 	if(probed)check(!drv->remove(&f->rgbdev));
+	if(ledctl_probed)check(!pwm_driver->remove(&f->ledctldev));
+	if(ledctl_provider)check(!device_unregister(&f->ledctldev));
 	if(pwm_probed)check(!pwm_driver->remove(&f->pwmdev));
 	if(provider)check(!device_unregister(&f->pwmdev));
 	if(f->spmi.registered)check(!spmi_controller_unregister(&f->spmi));

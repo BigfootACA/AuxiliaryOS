@@ -123,7 +123,7 @@ struct qcom_lpg{
 	pwm_device pwms[LPG_MAX_CHANNELS];
 	lpg_channel channels[LPG_MAX_CHANNELS];
 	lpg_led leds[LPG_MAX_LEDS];
-	char chip_name[32];
+	char chip_name[48];
 	unsigned num_leds;
 	uint8_t triled_enabled;
 	bool chip_registered;
