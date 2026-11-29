@@ -364,6 +364,16 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		return -1;
 	}
 	if(mock->fail_at&&mock->count==mock->fail_at){errno=EIO;return -1;}
+	if(wm_test_window_fixture&&record->action==WM_TEST_SET_VISIBLE){
+		for(uint32_t index=0;index<wm_test_window_count;index++)
+			if(wm_test_windows[index].id==record->id){
+				if(record->value)wm_test_windows[index].flags|=WINDOW_STATE_VISIBLE;
+				else wm_test_windows[index].flags&=~WINDOW_STATE_VISIBLE;
+				break;
+			}
+	}
+	if(wm_test_window_fixture&&record->action==WM_TEST_ACTIVATE)
+		wm_test_focused_id=record->id;
 	return 0;
 }
 
@@ -1838,8 +1848,60 @@ static void test_gesture_window_layout(void){
 		"split gesture opens a visible chooser without changing geometry");
 	check(wm_gesture_split_windows(&state)==0&&mock.count==0,
 		"split chooser requires target selection before placement");
+	first->flags=second->flags=0;
+	wm_test_focused_id=0;
+	memset(&mock.actions,0,sizeof(mock.actions));
+	mock.count=0;
+	check(wm_gesture_choose_layout(
+		&state,WM_LAYOUT_MODE_SPLIT,first->id,second->id
+	)==1&&
+		(first->flags&WINDOW_STATE_VISIBLE)&&(second->flags&WINDOW_STATE_VISIBLE)&&
+		wm_test_focused_id==first->id&&mock.count==9&&
+		wm_mock_action(&mock,0,WM_TEST_SET_VISIBLE,first->id,1)&&
+		wm_mock_action(&mock,1,WM_TEST_SET_VISIBLE,second->id,1)&&
+		wm_mock_action(&mock,2,WM_TEST_ACTIVATE,first->id,0),
+		"task chooser selection restores hidden apps before split placement");
 	check(wm_gesture_clear_layout(&state)==1&&!state.gesture_extra->layout_pending,
-		"split chooser reset clears pending placement");
+		"selected split layout can be cancelled after task selection");
+	first->flags=second->flags=WINDOW_STATE_VISIBLE;
+	wm_test_focused_id=first->id;
+	memset(&mock.actions,0,sizeof(mock.actions));
+	mock.count=0;
+	check(wm_gesture_quick_switch(&state,true)==0&&
+		state.gesture_extra->layout_pending==WM_LAYOUT_MODE_QUICK,
+		"quick switch opens a task chooser for the next app");
+	first->flags=second->flags=0;
+	wm_test_focused_id=0;
+	memset(&mock.actions,0,sizeof(mock.actions));
+	mock.count=0;
+	check(wm_gesture_choose_layout(
+		&state,WM_LAYOUT_MODE_QUICK,first->id,second->id
+	)==1&&(second->flags&WINDOW_STATE_VISIBLE)&&wm_test_focused_id==second->id,
+		"task chooser selection reveals and activates the selected app");
+	check(!state.gesture_extra->layout_pending,
+		"task chooser selection clears its pending action");
+	first->flags=second->flags=WINDOW_STATE_VISIBLE;
+	wm_test_focused_id=first->id;
+	memset(&mock.actions,0,sizeof(mock.actions));
+	mock.count=0;
+	check(wm_gesture_float_window(&state)==0&&
+		state.gesture_extra->layout_pending==WM_LAYOUT_MODE_FLOAT,
+		"float gesture opens a task chooser for the selected app");
+	first->flags=second->flags=0;
+	wm_test_focused_id=0;
+	memset(&mock.actions,0,sizeof(mock.actions));
+	mock.count=0;
+	check(wm_gesture_choose_layout(
+		&state,WM_LAYOUT_MODE_FLOAT,first->id,second->id
+	)==1&&(first->flags&WINDOW_STATE_VISIBLE)&&
+		(second->flags&WINDOW_STATE_VISIBLE)&&wm_test_focused_id==first->id,
+		"task chooser selection restores hidden apps before float placement");
+	check(wm_gesture_clear_layout(&state)==1&&!state.gesture_extra->layout_pending,
+		"selected float layout can be cancelled after task selection");
+	first->flags=second->flags=WINDOW_STATE_VISIBLE;
+	wm_test_focused_id=first->id;
+	memset(&mock.actions,0,sizeof(mock.actions));
+	mock.count=0;
 	first->border_width=3;
 	{
 		wm_gesture_config config;

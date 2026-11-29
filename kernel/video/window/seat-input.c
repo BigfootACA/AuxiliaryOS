@@ -232,17 +232,20 @@ static void window_seat_gesture_cancel_prefix_locked(
 void window_seat_gesture_reset_locked(
 	window_seat*seat,window_seat_batch*batch
 ){
+	uint32_t slots;
 	if(!seat||!seat->gesture.active)return;
+	slots=seat->gesture.slots;
 	if(batch&&batch->overflow&&seat->gesture.source)
-		seat->gesture.source->gesture_quarantine_slots|=seat->gesture.slots;
+		seat->gesture.source->gesture_quarantine_slots|=slots;
 	window_seat_gesture_cancel_prefix_locked(seat,batch);
 	window_seat_gesture_notice_locked(seat,seat->gesture.source,NULL,NULL,
 		WINDOW_SEAT_GESTURE_RESET,batch);
 	if(seat->gesture.source){
-		/* RESET terminates the stream; no later contact may inherit replay
-		 * or quarantine state from the aborted stream. */
-		seat->gesture.source->gesture_replay_slots=0;
-		seat->gesture.source->gesture_quarantine_slots=0;
+		/* RESET only terminates this stream; other live contacts retain their
+		 * replay and quarantine fences until their own terminal event. */
+		seat->gesture.source->gesture_replay_slots&=~slots;
+		if(!batch||!batch->overflow)
+			seat->gesture.source->gesture_quarantine_slots&=~slots;
 	}
 	window_seat_gesture_clear_locked(seat);
 }

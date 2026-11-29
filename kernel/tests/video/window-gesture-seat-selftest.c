@@ -430,6 +430,28 @@ static int __attribute__((noinline)) window_gesture_selftest(void){
 	window_gesture_reset(&state);
 	(void)window_seat_set_gesture_owner(seat,&owner_b);
 	(void)window_seat_set_gesture_regions(seat,&region,1,false,&owner_b);
+	(void)window_gesture_contact(seat,&touch,0,17,20,200);
+	uint64_t retained_pass=state.stream;
+	window_gesture_check(
+		!window_seat_resolve_gesture(seat,retained_pass,false,&owner_b)&&
+			(seat->sources[0].gesture_replay_slots&BIT(0)),
+		"a passed touch keeps its replay fence until its terminal UP"
+	);
+	window_gesture_reset(&state);
+	(void)window_gesture_contact(seat,&touch,1,18,20,200);
+	window_gesture_check(state.begin==1,"a second slot starts a separate candidate");
+	window_gesture_check(
+		window_seat_set_gesture_regions(seat,&region,1,false,&owner_b)==0&&
+			(seat->sources[0].gesture_replay_slots&BIT(0)),
+		"reset preserves another live touch replay ownership"
+	);
+	(void)window_gesture_contact(seat,&touch,0,-1,20,200);
+	window_gesture_check(
+		!(seat->sources[0].gesture_replay_slots&BIT(0)),
+		"the preserved replay fence clears on that touch's terminal UP"
+	);
+	(void)window_gesture_contact(seat,&touch,1,-1,20,200);
+	window_gesture_reset(&state);
 	r=window_gesture_contact(seat,&touch,0,5,20,200);
 	window_gesture_check(!r&&state.begin==1,"reset case starts a candidate");
 	/* Model a queued event left behind by the reset source. */

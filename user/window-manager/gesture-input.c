@@ -66,6 +66,41 @@ static bool wm_gesture_chooser_target(
 	return false;
 }
 
+static int wm_gesture_reveal_chooser_targets(
+	wm_state*state,const wm_gesture_extra*extra,uint32_t mode,uint32_t target_id
+){
+	gui_window_manager_window source,target;
+	uint32_t required;
+	if(!state||!extra||!extra->layout_source_id||!target_id){errno=EINVAL;return -1;}
+	if(gui_window_client_manager_window(
+		&state->manager,WINDOW_QUERY_BY_ID,0,extra->layout_source_id,0,&source
+	)<0)return -1;
+	if(gui_window_client_manager_window(
+		&state->manager,WINDOW_QUERY_BY_ID,0,target_id,0,&target
+	)<0)return -1;
+	if(source.id==target.id||source.desktop_id!=target.desktop_id||
+		(source.flags&WINDOW_STATE_MANAGER)||(target.flags&WINDOW_STATE_MANAGER)||
+		source.id==state->shell_window_id||target.id==state->shell_window_id||
+		wm_is_shell_chrome(&source)||wm_is_shell_chrome(&target)){
+		errno=ESTALE;return -1;
+	}
+	required=mode==WM_LAYOUT_MODE_SPLIT?
+		WINDOW_WINDOW_CAPABILITY_SPLIT:WINDOW_WINDOW_CAPABILITY_FLOAT;
+	if(mode!=WM_LAYOUT_MODE_QUICK&&
+		(source.width<160U||source.height<160U||target.width<160U||
+		target.height<160U||!(source.capabilities&WINDOW_WINDOW_CAPABILITY_RESIZE)||
+		!(target.capabilities&WINDOW_WINDOW_CAPABILITY_RESIZE)||
+		!(source.capabilities&required)||!(target.capabilities&required))){
+		errno=ESTALE;return -1;
+	}
+	/* Task cards are shown after ShowDesktop hid their clients. Restore both
+	 * selected apps and put the source back under WM focus before placement. */
+	if(wm_manager_set_visible(state,source.id,true)<0||
+		wm_manager_set_visible(state,target.id,true)<0||
+		wm_manager_activate(state,source.id,false)<0)return -1;
+	return 0;
+}
+
 int wm_gesture_choose_layout(
 	wm_state*state,uint32_t mode,uint32_t source_id,uint32_t target_id
 ){
@@ -76,9 +111,10 @@ int wm_gesture_choose_layout(
 		!wm_gesture_chooser_target(extra,source_id,target_id)){
 		errno=ESTALE;return -1;
 	}
+	if(wm_gesture_reveal_chooser_targets(state,extra,mode,target_id)<0)return -1;
 	extra->layout_selected_id=target_id;
 	if(mode==WM_LAYOUT_MODE_QUICK){
-		if(gui_window_client_manager_activate(&state->manager,target_id,false,++state->cookie)<0)return -1;
+		if(wm_manager_activate(state,target_id,false)<0)return -1;
 		wm_gesture_clear_chooser(extra);
 		wm_navigation_publish(state,WM_NAV_ACTION_LAYOUT_QUICK,source_id);
 		state->changes|=WM_CHANGE_WINDOWS;
