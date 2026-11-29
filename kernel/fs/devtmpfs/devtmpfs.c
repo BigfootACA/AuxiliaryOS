@@ -312,7 +312,7 @@ REGISTER_TASK_INIT(devfs_worker_init);
 
 static bool devfs_user_context(void){
 	task*caller=task_current();
-	return caller&&caller->mm;
+	return caller && (caller->mm || caller->euid);
 }
 
 static void devfs_request_work(work_struct*work){
