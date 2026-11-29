@@ -1916,8 +1916,10 @@ static int display_device_init_common(
 		return errno?:ENOMEM;
 	}
 	INIT_WORK(&display->client_work,display_clients_work);
-	if(announce)display_clients_notify(display);
+	/* Window clients need the published identity before they attach. */
 	display_endpoint_publish(display);
+	if (announce)
+		display_clients_notify(display);
 	RET(0);
 }
 

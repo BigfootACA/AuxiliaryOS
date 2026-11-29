@@ -924,6 +924,13 @@ int vgpu_register_output(
 	* would recurse through parent->lock in device_register(). */
 	if((r=device_register(drv_system,dev))!=0)goto fail;
 	gpu->outputs[scanout]=dev;
+	/* Dynamic display children are not probed by the transport bus worker. */
+	r = driver_call_probe(dev);
+	if (r) {
+		gpu->outputs[scanout] = NULL;
+		(void)device_unregister(dev);
+		goto fail;
+	}
 	gpu->output_count++;
 	return 0;
 	fail:
