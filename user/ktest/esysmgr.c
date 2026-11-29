@@ -106,9 +106,13 @@ static int unit_role(const char *name)
 static void test_roles(void)
 {
 	char result[32], reason[256];
+	const char*missing_user="/etc/esysmgr/units/test-role-missing-user.yaml";
 	int status;
 	bool stopped;
 
+	unlink(missing_user);
+	check(!symlink("/dev/null",missing_user),
+		"mask the missing-user role fixture before loading units");
 	check(prctl(PR_AUX_SET_EXEC_ROLE, AUX_ROLE_SERVICE, "/tmp/ktest-role", 0, 0) < 0 &&
 		errno == EPERM,
 		"a non-manager cannot grant a role");
@@ -131,16 +135,13 @@ static void test_roles(void)
 	check(!access("/kifs/etc/esysmgr/units/test-role-missing-user.yaml",R_OK),
 		"the trusted missing-user role fixture is present");
 	if(!access("/kifs/etc/esysmgr/units/test-role-missing-user.yaml",R_OK)){
-		unlink("/etc/esysmgr/units/test-role-missing-user.yaml");
-		write_file("/etc/esysmgr/units/test-role-missing-user.yaml","");
-		check(!call("DaemonReload",NULL),
-			"mask the missing-user role fixture before testing it");
-		unlink("/etc/esysmgr/units/test-role-missing-user.yaml");
+		unlink(missing_user);
 		check(call("DaemonReload",NULL)<0,
 			"a trusted role service without an explicit user is refused");
-		write_file("/etc/esysmgr/units/test-role-missing-user.yaml","");
-		check(!call("DaemonReload",NULL),
+		check(!symlink("/dev/null",missing_user),
 			"mask the refused missing-user role fixture");
+		check(!call("DaemonReload",NULL),
+			"reload after masking the refused missing-user fixture");
 	}
 	if(!access("/kifs/etc/esysmgr/units/test-reservation-conflict.yaml",R_OK)){
 		unlink("/etc/esysmgr/units/test-reservation-conflict.yaml");
