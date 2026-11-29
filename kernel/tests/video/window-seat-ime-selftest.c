@@ -27,7 +27,7 @@
 
 #define TEST_PATH_MAX 64U
 #define TEST_REPLY_WORDS 4096U
-#define TEST_BOUND_COUNT 60U
+	#define TEST_BOUND_COUNT 61U
 
 static unsigned failures;
 static uint64_t property_reply[TEST_REPLY_WORDS];
@@ -461,6 +461,12 @@ static int window_seat_ime_selftest(void){
 		sizeof(lifetime_new_path),&lifetime_new_id);
 	check(!r&&lifetime_new_id>lifetime_id,
 		"unregister and register never reuse an input object ID");
+	input_report_key(&test_lifetime,KEY_A,true);
+	input_sync(&test_lifetime);
+	for(unsigned attempt=0;attempt<64&&!test_modes_has_id(window_path,lifetime_new_id);attempt++)
+		task_yield();
+	check(test_modes_has_id(window_path,lifetime_new_id),
+		"reused-name input is assigned through the production route");
 
 	input_report_key(&test_keyboard,KEY_A,true);
 	input_sync(&test_keyboard);
