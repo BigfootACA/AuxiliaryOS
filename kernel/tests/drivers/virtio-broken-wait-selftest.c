@@ -143,7 +143,7 @@ static const virtio_transport_ops broken_wait_ops={
 	.reset=broken_wait_reset,
 };
 
-typedef struct broken_wait_vblk_call{
+struct broken_wait_vblk_call{
 	virtio_queue*queue;
 	bio request;
 	bio_vec vector;
@@ -151,23 +151,23 @@ typedef struct broken_wait_vblk_call{
 	completion done;
 	int result;
 	bool polling;
-}broken_wait_vblk_call;
+};
 
-typedef struct broken_wait_irq_call{
+struct broken_wait_irq_call{
 	virtio_queue*queue;
 	completion done;
 	bool result;
-}broken_wait_irq_call;
+};
 
 static int broken_wait_vblk_worker(void*arg){
-	broken_wait_vblk_call*call=arg;
+	struct broken_wait_vblk_call*call=arg;
 	call->result=virtio_blk_submit_selftest(call->queue,&call->request,call->polling);
 	complete(&call->done);
 	return 0;
 }
 
 static int broken_wait_irq_worker(void*arg){
-	broken_wait_irq_call*call=arg;
+	struct broken_wait_irq_call*call=arg;
 	call->result=virtio_queue_interrupt(call->queue);
 	complete(&call->done);
 	return 0;
@@ -193,8 +193,8 @@ static bool broken_wait_vblk_irq_case(
 	broken_wait_transport*t,int*failed,int*passed
 ){
 	completion kicked=completion_initiator("virtio-blk-irq-kicked");
-	broken_wait_vblk_call*submit=zalloc(sizeof(*submit));
-	broken_wait_irq_call*interrupt=zalloc(sizeof(*interrupt));
+	struct broken_wait_vblk_call*submit=zalloc(sizeof(*submit));
+	struct broken_wait_irq_call*interrupt=zalloc(sizeof(*interrupt));
 	task*submit_task=NULL;
 	task*interrupt_task=NULL;
 	bool stuck=false;
@@ -275,7 +275,7 @@ static bool broken_wait_vblk_poll_case(
 	broken_wait_transport*t,int*failed,int*passed
 ){
 	completion kicked=completion_initiator("virtio-blk-poll-kicked");
-	broken_wait_vblk_call*submit=zalloc(sizeof(*submit));
+	struct broken_wait_vblk_call*submit=zalloc(sizeof(*submit));
 	task*submit_task=NULL;
 	bool stuck=false;
 	uint32_t used=0;
