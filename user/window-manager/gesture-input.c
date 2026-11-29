@@ -142,6 +142,8 @@ static bool wm_gesture_recoverable_error(int error){
 	case EOVERFLOW:
 	case ENODEV:
 	case EPIPE:
+	case ENOTSUP:
+	case ENOENT:
 		return true;
 	default:return false;
 	}
