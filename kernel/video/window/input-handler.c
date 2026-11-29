@@ -364,7 +364,6 @@ static window_device*window_input_acquire_target(input_dev*device,bool relative)
 				confirmed==target){
 				spinlock_unlock_irqrestore(&window_input_lock,flags);
 				if(confirmed)window_device_release_output(confirmed);
-				window_device_release_output(target);
 				return target;
 			}
 			spinlock_unlock_irqrestore(&window_input_lock,flags);
