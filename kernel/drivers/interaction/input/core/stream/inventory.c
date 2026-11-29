@@ -70,7 +70,7 @@ void input_stream_bind_locked(input_dev*dev,input_endpoint*endpoint){
 	strlcpy(record->uniq,dev->uniq?:"",sizeof(record->uniq));
 	record->identity=dev->id;
 	record->kind=dev->kind;
-	record->ime_roles=dev->ime_roles;
+	record->ime_roles=dev->detached?0:dev->ime_roles;
 	record->properties=dev->properties;
 	memcpy(record->evbit,dev->evbit,sizeof(record->evbit));
 	memcpy(record->keybit,dev->keybit,sizeof(record->keybit));

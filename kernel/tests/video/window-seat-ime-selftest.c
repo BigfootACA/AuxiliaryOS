@@ -18,6 +18,9 @@
 #include<kernel/task/task.h>
 #include<kernel/task/task-api.h>
 #include<sys/window.h>
+#ifdef INPUT_IME_ROLE_BIT
+#include"../../video/window/device-private.h"
+#endif
 
 /* Keep this fixture source buildable on the review base. */
 #define TEST_KEY_OK 0x160U
@@ -27,7 +30,7 @@
 
 #define TEST_PATH_MAX 64U
 #define TEST_REPLY_WORDS 4096U
-	#define TEST_BOUND_COUNT 61U
+#define TEST_BOUND_COUNT 61U
 
 static unsigned failures;
 static uint64_t property_reply[TEST_REPLY_WORDS];
@@ -148,9 +151,19 @@ static int test_input_info(const char*path,ipcbus_view*info){
 }
 
 static bool test_info_has_role(const char*path,const char*role){
-	ipcbus_view info;
-	return !test_input_info(path,&info)&&
-		test_array_has_string(ipcbus_view_get(info,"imeRoles"),role);
+	ipcbus_view info,roles;
+	if(test_input_info(path,&info))return false;
+	roles=ipcbus_view_get(info,"imeRoles");
+	return ipcbus_view_type(roles)==IPCBUS_TYPE_ARRAY&&
+		test_array_has_string(roles,role);
+}
+
+static bool test_info_roles_empty(const char*path){
+	ipcbus_view info,roles;
+	if(test_input_info(path,&info))return false;
+	roles=ipcbus_view_get(info,"imeRoles");
+	return ipcbus_view_type(roles)==IPCBUS_TYPE_ARRAY&&
+		ipcbus_view_count(roles)==0;
 }
 
 static int test_window_modes(const char*path,ipcbus_view*modes){
@@ -284,6 +297,7 @@ static int window_seat_ime_selftest(void){
 	bool display_registered=false,second_display_registered=false;
 	bool mouse_registered=false,lifetime_registered=false;
 	bool bound_full=false;
+	int assignment_error=ENOTSUP;
 	unsigned bound_registered_count=0;
 	int r;
 
@@ -381,7 +395,6 @@ static int window_seat_ime_selftest(void){
 
 	test_controller=(input_dev){.name="ime-ipc-hat-controller",.kind=INPUT_DEVICE_GENERIC};
 	r=input_set_capability(&test_controller,EV_KEY,TEST_BTN_SOUTH);
-	if(!r)r=input_set_capability(&test_controller,EV_KEY,KEY_ENTER);
 	if(!r)r=input_set_abs_params(&test_controller,TEST_ABS_HAT0X,-1,1,0,0,0);
 	if(!r)r=input_set_abs_params(&test_controller,TEST_ABS_HAT0Y,-1,1,0,0,0);
 	if(!r)r=input_register_device(&test_controller);
@@ -433,7 +446,9 @@ static int window_seat_ime_selftest(void){
 	check(!test_modes_has_id(second_window_path,mouse_id),
 		"pointer departure and unbind revoke the output role");
 
-	test_lifetime=(input_dev){.name="ime-ipc-lifetime",.kind=INPUT_DEVICE_KEYBOARD};
+	test_lifetime=(input_dev){
+		.name="ime-ipc-lifetime",.kind=INPUT_DEVICE_KEYBOARD,.detached=true,
+	};
 	r=input_set_capability(&test_lifetime,EV_KEY,KEY_A);
 	if(!r)r=input_set_capability(&test_lifetime,EV_KEY,KEY_SPACE);
 	if(!r)r=input_set_capability(&test_lifetime,EV_KEY,KEY_ENTER);
@@ -441,6 +456,11 @@ static int window_seat_ime_selftest(void){
 	if(!r)lifetime_registered=true;
 	if(!r)r=test_input_path(test_lifetime.name,lifetime_path,sizeof(lifetime_path),&lifetime_id);
 	check(!r,"first lifetime input registration publishes an ID");
+	check(!r&&test_info_roles_empty(lifetime_path),
+		"a source detached before registration publishes no IME role");
+	input_set_attached(&test_lifetime,true);
+	check(!r&&test_info_has_role(lifetime_path,"physical"),
+		"attaching a pre-detached source publishes its role facts");
 	if(lifetime_registered){
 		(void)input_unregister_device(&test_lifetime);
 		lifetime_registered=false;
@@ -488,6 +508,11 @@ static int window_seat_ime_selftest(void){
 	for(unsigned attempt=0;attempt<64;attempt++)task_yield();
 	check(test_window_key(connection,KEY_LEFT),
 		"a routed remote event reaches the same production event stream");
+	input_report_key(&test_controller,TEST_BTN_SOUTH,true);
+	input_sync(&test_controller);
+	for(unsigned attempt=0;attempt<64;attempt++)task_yield();
+	check(test_window_key(connection,TEST_BTN_SOUTH),
+		"a generic controller event reaches the production event stream");
 
 	for(unsigned index=0;index<TEST_BOUND_COUNT;index++){
 		snprintf(test_bound_names[index],sizeof(test_bound_names[index]),
@@ -518,6 +543,24 @@ static int window_seat_ime_selftest(void){
 		ipcbus_view_count(ipcbus_view_get(reply,"sources"))==64U&&
 		!test_modes_has_id(window_path,test_bound_ids[TEST_BOUND_COUNT-1U]);
 	check(bound_full,"the 65th role assignment hits the ENOSPC bound");
+	#ifdef INPUT_IME_ROLE_BIT
+	{
+		window_device*windowdev=window_device_acquire_display(&test_fixture.device);
+		if(windowdev){
+			assignment_error=window_seat_assign_input(
+				windowdev->seat,&test_bound[TEST_BOUND_COUNT-1U]);
+			window_device_release_output(windowdev);
+		}
+	}
+	#endif
+	check(assignment_error==ENOSPC,
+		"the production seat assignment returns ENOSPC for the 65th source");
+	test_drain(connection);
+	input_report_key(&test_bound[TEST_BOUND_COUNT-1U],KEY_A,true);
+	input_sync(&test_bound[TEST_BOUND_COUNT-1U]);
+	for(unsigned attempt=0;attempt<64;attempt++)task_yield();
+	check(test_window_key(connection,KEY_A),
+		"the 65th source keeps its ordinary production input route");
 	for(unsigned attempt=0;attempt<64;attempt++)task_yield();
 	test_drain(connection);
 

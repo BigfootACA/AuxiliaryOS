@@ -94,6 +94,7 @@ static bool window_input_match(input_dev*source,void*data){
 	if(unlikely(!source))return false;
 	if(source->kind!=INPUT_DEVICE_GENERIC)return true;
 	return (source->properties&(INPUT_PROP_POINTER|INPUT_PROP_DIRECT))||
+		(input_get_ime_roles(source)&INPUT_IME_ROLE_BIT(INPUT_IME_ROLE_CONTROLLER))||
 		input_test_capability(source,EV_KEY,KEY_ENTER)||
 		input_test_capability(source,EV_KEY,BTN_LEFT)||
 		input_test_capability(source,EV_REL,REL_X)||
@@ -299,6 +300,17 @@ static bool window_input_submit_event_locked(
 	return drain;
 }
 
+static void window_input_reassign_roles(input_dev*device,window_device*target){
+	size_t other_cursor=0;
+	window_device*other;
+	if(unlikely(!device||!target))return;
+	while((other=window_device_acquire_next_output(&other_cursor))){
+		if(other!=target)(void)window_seat_unassign_input(other->seat,device);
+		window_device_release_output(other);
+	}
+	(void)window_seat_assign_input(target->seat,device);
+}
+
 static window_device*window_input_acquire_target(input_dev*device,bool relative){
 	window_device*target,*confirmed;
 	for(unsigned attempt=0;attempt<3;attempt++){
@@ -341,22 +353,25 @@ static window_device*window_input_acquire_target(input_dev*device,bool relative)
 		){
 			if(relative)window_input_pointer_output=target->index;
 			if(!keyboard)source->output_index=target->index;
-			spinlock_unlock_irqrestore(&window_input_lock,flags);
-			/* A source has one live role owner at a time. */
-			{
-				size_t other_cursor=0;
-				window_device*other;
-				while((other=window_device_acquire_next_output(&other_cursor))){
-					if(other->index!=target->index)
-						(void)window_seat_unassign_input(other->seat,device);
-					window_device_release_output(other);
-				}
-			}
-			/* Assignment is best effort: ordinary input remains available when
-			 * the bounded IME source table is full. */
-			(void)window_seat_assign_input(target->seat,device);
 			window_device_release_output(confirmed);
-			return target;
+			confirmed=NULL;
+			spinlock_unlock_irqrestore(&window_input_lock,flags);
+			window_input_reassign_roles(device,target);
+			flags=spinlock_lock_irqsave(&window_input_lock);
+			source=window_input_find_source_locked(device);
+			confirmed=window_device_acquire_output(target->index);
+			if(source&&!source->blocked&&generation==window_input_generation&&
+				confirmed==target){
+				spinlock_unlock_irqrestore(&window_input_lock,flags);
+				if(confirmed)window_device_release_output(confirmed);
+				window_device_release_output(target);
+				return target;
+			}
+			spinlock_unlock_irqrestore(&window_input_lock,flags);
+			(void)window_seat_unassign_input(target->seat,device);
+			if(confirmed)window_device_release_output(confirmed);
+			window_device_release_output(target);
+			continue;
 		}
 		spinlock_unlock_irqrestore(&window_input_lock,flags);
 		if(confirmed)window_device_release_output(confirmed);
