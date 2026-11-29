@@ -182,6 +182,14 @@ static int display_safe_area_selftest(void){
 		display_safe_area_content_rect(&area,240,240,&content)==0&&
 		content.s.x==20&&content.s.y==0&&content.d.x==220&&content.d.y==240,
 		"rounded corners reject the outer quarter and keep a conservative rectangle");
+	display_safe_area_clear(&area);
+	area.corner_radius[0]=20,area.corner_radius[1]=0;
+	area.corner_radius[2]=0,area.corner_radius[3]=2;
+	check(display_safe_area_validate(&area,240,240)==0&&
+		display_safe_area_pixel_allowed(&area,240,240,5,239)&&
+		!display_safe_area_pixel_allowed(&area,240,240,0,239)&&
+		display_safe_area_pixel_allowed(&area,240,240,20,0),
+		"asymmetric adjacent corner radii select each pixel's own quadrant");
 	display_safe_area_invalidate(&area);
 	check(!display_safe_area_pixel_allowed(&area,240,240,120,120)&&
 		display_safe_area_content_rect(&area,240,240,&content)==ENOSPC,

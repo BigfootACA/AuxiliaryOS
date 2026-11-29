@@ -118,28 +118,25 @@ static bool display_safe_area_corner_allowed(
 	uint64_t px=(uint64_t)x*2U+1U,py=(uint64_t)y*2U+1U;
 	uint64_t radius;
 	uint32_t center_x,center_y;
-	bool left,right,top,bottom;
 	int64_t dx,dy;
 	if(!area)return true;
 	if(x>=width||y>=height)return false;
-	left=x<area->corner_radius[0]||x<area->corner_radius[3];
-	right=x>=width-area->corner_radius[1]||x>=width-area->corner_radius[2];
-	top=y<area->corner_radius[0]||y<area->corner_radius[1];
-	bottom=y>=height-area->corner_radius[2]||y>=height-area->corner_radius[3];
-	if(!(left||right)||!(top||bottom))return true;
-	if(left&&top){
+	/* Select a corner from the pixel's own quadrant.  Adjacent radii do
+	 * not enlarge that quadrant's square or make its circle apply to an
+	 * edge pixel outside the corner it describes. */
+	if(x<area->corner_radius[0]&&y<area->corner_radius[0]){
 		radius=area->corner_radius[0];
 		center_x=center_y=(uint32_t)radius;
-	}else if(right&&top){
+	}else if(x>=width-area->corner_radius[1]&&y<area->corner_radius[1]){
 		radius=area->corner_radius[1];
 		center_x=width-(uint32_t)radius,center_y=(uint32_t)radius;
-	}else if(right&&bottom){
+	}else if(x>=width-area->corner_radius[2]&&y>=height-area->corner_radius[2]){
 		radius=area->corner_radius[2];
 		center_x=width-(uint32_t)radius,center_y=height-(uint32_t)radius;
-	}else{
+	}else if(x<area->corner_radius[3]&&y>=height-area->corner_radius[3]){
 		radius=area->corner_radius[3];
 		center_x=(uint32_t)radius,center_y=height-(uint32_t)radius;
-	}
+	}else return true;
 	if(!radius)return true;
 	dx=(int64_t)px-(int64_t)center_x*2;
 	dy=(int64_t)py-(int64_t)center_y*2;
