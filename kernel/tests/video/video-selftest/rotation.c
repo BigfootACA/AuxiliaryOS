@@ -605,11 +605,6 @@ typedef struct rotation_snapshot_turn{
 	int result;
 	unsigned calls;
 	bool snapshot_ok;
-typedef struct rotation_snapshot_turn{
-	const display_device*display;
-	device*dev;
-	int result;
-	unsigned calls;
 }rotation_snapshot_turn;
 
 /* Turns the output while display_area_to_scanout() is between its read and its use. */
@@ -673,5 +668,8 @@ void test_display_rotation(void){
 	test_display_rotation_runtime(16,16,true);
 	test_display_rotation_snapshot();
 	test_display_rotation_opposite_partial();
+	test_display_rotation_engine();
+	test_gfx2d_rotation_software();
+	test_gfx2d_rotation_64_cpus();
 	test_display_rotation_primary();
 }
