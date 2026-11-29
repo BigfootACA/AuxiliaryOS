@@ -81,6 +81,7 @@ class Forward:
         self.local = 1
         self.device = 0
         self.incoming = []
+        self.authenticated = False
         wait = Wait(self.destination)
         try:
             self.stream = socket.create_connection(("127.0.0.1", port), timeout=wait.check(self.state()))
@@ -88,23 +89,23 @@ class Forward:
             wait.fail(self.state())
         self.send(CNXN, 0x01000001, 4096, b"host::features=shell_v2;\0", wait=wait)
         command, _, _, token = self.receive(wait)
-        if not authenticate:
-            assert command == CNXN, command
+        if not authenticate and command == CNXN:
+            return
+        assert command == AUTH and len(token) == 20
+        try:
+            signature = subprocess.run(["openssl", "pkeyutl", "-sign", "-inkey", str(self.host.private),
+                                        "-pkeyopt", "digest:sha1"], input=token, check=True,
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                       timeout=wait.check(self.state())).stdout
+        except subprocess.TimeoutExpired:
+            wait.fail({**self.state(), "phase": "authentication signature"})
+        self.send(AUTH, 2, 0, signature, wait=wait)
+        reply = self.receive(wait)
+        if authorized:
+            assert reply[0] == CNXN
+            self.authenticated = True
         else:
-            assert command == AUTH and len(token) == 20
-            try:
-                signature = subprocess.run(["openssl", "pkeyutl", "-sign", "-inkey", str(self.host.private),
-                                            "-pkeyopt", "digest:sha1"], input=token, check=True,
-                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                           timeout=wait.check(self.state())).stdout
-            except subprocess.TimeoutExpired:
-                wait.fail({**self.state(), "phase": "authentication signature"})
-            self.send(AUTH, 2, 0, signature, wait=wait)
-            reply = self.receive(wait)
-            if authorized:
-                assert reply[0] == CNXN
-            else:
-                assert reply[0] == AUTH and reply[1] == 1, reply
+            assert reply[0] == AUTH and reply[1] == 1, reply
 
     @staticmethod
     def send_message(stream, command, arg0, arg1, payload=b""):

@@ -69,6 +69,8 @@ def run(build, auth_off):
         guest.command("printf '\\n' >>/etc/adb/adb_keys; chmod 600 /etc/adb/adb_keys")
         guest.tcp("TcpStart", {"interface": "eth0", "port": 5555})
         service = adb.Forward(host, port, guest, authenticate=not auth_off)
+        if auth_off and service.authenticated:
+            print("ADB auth=off requested but transport required AUTH")
         check_shell(guest, service, auth_off)
     finally:
         if service:
