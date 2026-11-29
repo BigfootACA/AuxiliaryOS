@@ -129,7 +129,7 @@ static hinge_snapshot hinge_snapshot_locked(hinge_fold *fold)
 static bool hinge_snapshot_expired_locked(const hinge_fold *fold,
 						 uint64_t now)
 {
-	return fold->available && fold->last_valid_ns &&
+	return fold->available && fold->error_active && fold->last_valid_ns &&
 		now >= fold->last_valid_ns &&
 		now - fold->last_valid_ns >= HINGE_ERROR_TIMEOUT_NS;
 }

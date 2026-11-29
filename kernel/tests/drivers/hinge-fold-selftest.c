@@ -654,7 +654,14 @@ static int hinge_fold_selftest(void)
 		      denied_getter(consumer, "Angle"),
 	      "hinge outputs deny non-root reads");
 	source.error = EIO;
-	task_msleep(180);
+	available = true;
+	for (unsigned int attempt = 0; attempt < 50; attempt++) {
+		task_msleep(20);
+		if (!property(consumer, "HingeState", &state) &&
+		    ipcbus_view_bool(ipcbus_view_get(state, "available"), &available) &&
+		    !available)
+			break;
+	}
 	check(!property(consumer, "HingeState", &state) &&
 	      !ipcbus_view_bool(ipcbus_view_get(state, "available"), &available) &&
 	      !available && ipcbus_view_is_null(ipcbus_view_get(state, "angle")) &&
