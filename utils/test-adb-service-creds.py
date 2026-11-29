@@ -32,7 +32,8 @@ def check_shell(guest, service, auth):
     assert fields.get("Gid") == ["0"] * 4, fields
     groups = fields.get("Groups")
     assert groups is not None and all(group == "0" for group in groups), fields
-    assert len(fields.get("CapEff", [""])) == 16, fields
+    cap_eff = fields.get("CapEff")
+    assert cap_eff is not None and len(cap_eff) == 1 and len(cap_eff[0]) == 16, fields
     assert fields.get("CapEff") == fields.get("CapBnd"), fields
     assert fields.get("NoNewPrivs") == ["0"], fields
     assert fields.get("AuxRole") == ["none"], fields
