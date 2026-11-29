@@ -933,6 +933,79 @@ static screen*display_compose_target(display_device*display,bool*fresh){
 	return picture;
 }
 
+/* Destination (x,y) of a turned w x h rectangle shows source (sx,sy). */
+static inline void display_rotate_source(uint32_t rotation,uint64_t fw,uint64_t fh,
+	uint64_t x,uint64_t y,uint64_t*sx,uint64_t*sy){
+	*sx=rotation==90?y:fw-1U-y;
+	*sy=rotation==90?fh-1U-x:x;
+}
+
+/*
+ * Turn whole 8x8 blocks of 32-bit pixels: read eight source rows of eight
+ * pixels, then write them transposed into eight destination rows, so both
+ * sides move in cache-line runs and no pixel goes through a sized memcpy.
+ */
+#define DISPLAY_ROTATE_BLOCK 8U
+static void display_rotate_block32(
+	const uint8_t*src,size_t sstride,uint8_t*dst,size_t dstride,uint32_t rotation,
+	uint64_t fx,uint64_t fy,uint64_t fw,uint64_t fh,uint64_t tx,uint64_t ty,uint64_t bx,uint64_t by
+){
+	uint32_t block[DISPLAY_ROTATE_BLOCK][DISPLAY_ROTATE_BLOCK];
+	/* The block's source corner: columns sx0.., rows sy0.. */
+	uint64_t sx0=rotation==90?by:fw-by-DISPLAY_ROTATE_BLOCK;
+	uint64_t sy0=rotation==90?fh-bx-DISPLAY_ROTATE_BLOCK:bx;
+	for(unsigned k=0;k<DISPLAY_ROTATE_BLOCK;k++)
+		memcpy(block[k],src+(fy+sy0+k)*sstride+(fx+sx0)*4U,sizeof(block[k]));
+	for(unsigned j=0;j<DISPLAY_ROTATE_BLOCK;j++){
+		uint32_t row[DISPLAY_ROTATE_BLOCK];
+		for(unsigned i=0;i<DISPLAY_ROTATE_BLOCK;i++)
+			row[i]=rotation==90?block[DISPLAY_ROTATE_BLOCK-1U-i][j]:block[i][DISPLAY_ROTATE_BLOCK-1U-j];
+		memcpy(dst+(ty+by+j)*dstride+(tx+bx)*4U,row,sizeof(row));
+	}
+}
+
+/*
+ * Copy a clockwise turn of from (w x h) in picture into to on output, for one
+ * pixel size. Quarter turns of 32-bit pixels go by 8x8 blocks, the ragged edge
+ * and other sizes pixel by pixel; a half turn reverses rows.
+ */
+static void display_rotate_copy(
+	const screen*picture,const screen*output,size_t bytes,uint32_t rotation,
+	uint64_t fx,uint64_t fy,uint64_t fw,uint64_t fh,uint64_t tx0,uint64_t ty0
+){
+	const uint8_t*src=picture->buffer;
+	uint8_t*dst=output->buffer;
+	uint64_t tw=rotation==180?fw:fh,th=rotation==180?fh:fw;
+	uint64_t full_w=0,full_h=0;
+	if(rotation==180){
+		for(uint64_t y=0;y<th;y++){
+			const uint8_t*from=src+(fy+fh-1U-y)*picture->stride+(fx+fw-1U)*bytes;
+			uint8_t*to=dst+(ty0+y)*output->stride+tx0*bytes;
+			if(bytes==4)for(uint64_t x=0;x<tw;x++,from-=4,to+=4){
+				uint32_t pixel;
+				memcpy(&pixel,from,4),memcpy(to,&pixel,4);
+			}else for(uint64_t x=0;x<tw;x++,from-=bytes,to+=bytes)memcpy(to,from,bytes);
+		}
+		return;
+	}
+	if(bytes==4){
+		full_w=tw-tw%DISPLAY_ROTATE_BLOCK,full_h=th-th%DISPLAY_ROTATE_BLOCK;
+		for(uint64_t by=0;by<full_h;by+=DISPLAY_ROTATE_BLOCK)
+			for(uint64_t bx=0;bx<full_w;bx+=DISPLAY_ROTATE_BLOCK)
+				display_rotate_block32(src,picture->stride,dst,output->stride,rotation,
+					fx,fy,fw,fh,tx0,ty0,bx,by);
+	}
+	/* What the blocks left: the right columns of every row, then the bottom rows. */
+	for(uint64_t y=0;y<th;y++){
+		uint8_t*row=dst+(ty0+y)*output->stride;
+		for(uint64_t x=y<full_h?full_w:0;x<tw;x++){
+			uint64_t sx,sy;
+			display_rotate_source(rotation,fw,fh,x,y,&sx,&sy);
+			memcpy(row+(tx0+x)*bytes,src+(fy+sy)*picture->stride+(fx+sx)*bytes,bytes);
+		}
+	}
+}
+
 /* Turn a composed logical area onto the scanout; *scanout gets the area to flush. */
 static int display_rotate_to_scanout(display_device*display,const area*logical,area*scanout){
 	screen*picture=&display->rotated->picture,*output=&display->screen;
@@ -951,6 +1024,19 @@ static int display_rotate_to_scanout(display_device*display,const area*logical,a
 		.from={clipped.s.x,clipped.s.y,clipped.d.x-clipped.s.x,clipped.d.y-clipped.s.y},
 		.to={scanout->s.x,scanout->s.y,scanout->d.x-scanout->s.x,scanout->d.y-scanout->s.y}}};
 	if((r=gfx2d_validate(&op))!=0)RET(r);
+	/*
+	 * Neither buffer is an imported DMA buffer, so no gfx2d engine can take the
+	 * turn and gfx2d would fall back to its generic per-pixel CPU path. A plain
+	 * copy is enough when both sides share their format.
+	 */
+	if(picture->format==output->format){
+		size_t bytes=color_format_bytes(picture->format);
+		if(bytes>=1&&bytes<=4){
+			display_rotate_copy(picture,output,bytes,display->rotation,
+				op.cmd.from.x,op.cmd.from.y,op.cmd.from.w,op.cmd.from.h,op.cmd.to.x,op.cmd.to.y);
+			RET(0);
+		}
+	}
 	return gfx2d_execute(&op);
 }
 
