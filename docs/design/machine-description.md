@@ -3,7 +3,9 @@
 Design date: 2026-11-29. Source baseline: `0600aa64b` (`feature/sm8750`).
 Status: design for review by two non-author model families; implementation
 starts only after this document is final. Revision 3 answered review round 1
-(appendix A); revision 4 answers round 2 (appendix B). The SMBIOS-only
+(appendix A); revision 4 answered round 2 (appendix B); revision 5 adds the
+boot-only kind and the `serial-port` row that the UART gamepad design needs
+(appendix C). The SMBIOS-only
 mechanism it generalises is described in section 3. Rotation, its first
 `devices` consumer, depends on `feature/display-output-rotation` (section 7).
 
@@ -320,6 +322,16 @@ Consumers are of two kinds, fixed per property in section 8:
 - **Eventual consumers** apply the description to live hardware state, which
   can fail per target and cannot be prepared in advance: today panel rotation,
   per output.
+- **Boot-only facts** decide how a device is bound before driver probe and
+  cannot be changed safely while the system runs: today the serial port of a
+  device that the DT does not place under its UART.
+  - Their value is read once, from the embedded description, before driver
+    probe.
+  - `Load`, `Clear` and a late `machine_dtb=` never change a boot-only value:
+    the transaction still runs for the other properties, and `Info` lists the
+    boot-only change as ignored until the next boot.
+  - Because they come only from the embedded set, which is part of the kernel
+    image, their trust is the kernel's own (section 5.3).
 
 `Load` and `Clear` run one transaction:
 
@@ -404,6 +416,7 @@ the description is a source it reads, never a second policy.
 |---|---|---|---|---|---|
 | `smbios`, standard types | firmware tables | `include/dt-bindings/firmware/smbios.h`, named form | description > generated baseline | atomic | regenerated in the same transaction |
 | `devices/*` `rotation` | display core | degrees, counter-clockwise, panel-common binding | section 7, user setting `/display/rotation/<device>` | eventual, per output | re-applied to outputs without a user setting; applied generation and per-output failure in `Info.consumers` |
+| `devices/*` `serial-port` | serial core (serdev claim) | DT path of the UART the target device is wired to; stands in for the serdev child placement that `bindings/serial/serial.yaml` defines | no DT property to shadow; a UART with serdev children is never claimed by it | boot-only | ignored until the next boot, listed in `Info` (docs/design/uart-gamepad-mcu.md §4) |
 
 SMBIOS restrictions: only standard informational types in their named form are
 allowed. Raw data and OEM types 128 to 255 are rejected, because consumers such
@@ -633,3 +646,13 @@ setting.
 | 9 | `Clear` back to `machine_dtb=` conflicts with trust | `Clear` returns to the embedded selection (6.3) |
 | 10 | Description and firmware table generations mixed | Both kept apart and shown: `descriptionGeneration` and `tableGeneration` (6.4, 10) |
 | 11 | `fitted[8]` has no overflow rule | At most 8 `match-*` nodes, a structural check (4.1, 5.1, 6.1) |
+
+## Appendix C. Revision 5: a dependent design
+
+docs/design/uart-gamepad-mcu.md needs a machine fact that the DT lacks: which
+UART a microcontroller is wired to. Revision 5 adds:
+
+- the boot-only kind (6.3): read once from the embedded set before probe, and
+  never changed by runtime sources;
+- the `devices/*` `serial-port` registry row (8), argued against the three
+  tests of 2.2 through the serdev child binding it stands in for.
