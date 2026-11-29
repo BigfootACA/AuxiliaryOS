@@ -900,6 +900,13 @@ static int hinge_fold_selftest(void)
 	      !strcmp(ipcbus_view_string(ipcbus_view_get(state, "posture"), NULL),
 		      "folded"),
 	      "half-up rounding maps 14.5 degrees to the 15-degree boundary");
+	source.raw[0] = 15000000;
+	task_msleep(100);
+	check(!property(consumer, "HingeState", &state) &&
+	      ipcbus_view_int(ipcbus_view_get(state, "angle"), &angle) && angle == 15 &&
+	      !strcmp(ipcbus_view_string(ipcbus_view_get(state, "posture"), NULL),
+		      "folded"),
+	      "exact 15-degree boundary is folded");
 	source.raw[0] = 30000000;
 	task_msleep(100);
 	check(!property(consumer, "HingeState", &state) &&
