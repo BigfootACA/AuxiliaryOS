@@ -363,6 +363,34 @@ out_supply:
 		}
 	}
 	check(i2c_del_adapter(&f->adapter)==0);
+	/* The pinctrl state comes from the node: the one "_active" name, else "default". */
+	{
+		static uint8_t states[1024] __attribute__((aligned(8)));
+		static fdt states_handle=states;
+		char state[64];
+		fdt_create_empty_tree(states,sizeof(states));
+		int primary=fdt_add_subnode(states,0,"primary");
+		fdt_setprop(states,primary,"pinctrl-names","pmx_ts_active\0pmx_ts_suspend",29);
+		int second=fdt_add_subnode(states,0,"second");
+		fdt_setprop(states,second,"pinctrl-names","pmx_sec_ts_active\0pmx_sec_ts_suspend",37);
+		int mainline=fdt_add_subnode(states,0,"mainline");
+		fdt_setprop_string(states,mainline,"pinctrl-names","default");
+		int twice=fdt_add_subnode(states,0,"twice");
+		fdt_setprop(states,twice,"pinctrl-names","a_active\0b_active",18);
+		int none=fdt_add_subnode(states,0,"none");
+		of_node node={.fdt=&states_handle};
+		node.node=fdt_path_offset(states,"/primary");
+		check(!i2c_touch_active_state(&node,state,sizeof(state))&&!strcmp(state,"pmx_ts_active"));
+		node.node=fdt_path_offset(states,"/second");
+		check(!i2c_touch_active_state(&node,state,sizeof(state))&&!strcmp(state,"pmx_sec_ts_active"));
+		node.node=fdt_path_offset(states,"/mainline");
+		check(!i2c_touch_active_state(&node,state,sizeof(state))&&!strcmp(state,"default"));
+		node.node=fdt_path_offset(states,"/twice");
+		check(i2c_touch_active_state(&node,state,sizeof(state))==EINVAL);
+		node.node=fdt_path_offset(states,"/none");
+		check(!i2c_touch_active_state(&node,state,sizeof(state))&&!strcmp(state,"default"));
+		(void)primary;(void)second;(void)mainline;(void)twice;(void)none;
+	}
 	log_info("I2C touch self test: %u passed, %u failed",passed,failed);
 	free(f);
 	return failed?EIO:0;
