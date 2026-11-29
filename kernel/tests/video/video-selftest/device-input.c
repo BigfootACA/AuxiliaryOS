@@ -11,6 +11,7 @@ static void window_device_test_client_init(
 	client->window_id=id;
 	client->has_window=true;
 	client->listed=true;
+	client->ui_budget_ns=0;
 }
 
 void test_window_device_input(void){
@@ -108,6 +109,48 @@ void test_window_device_input(void){
 		other->events[other->event_tail].input.input_value==1,
 		"border pointer presses reach both the owning window and manager global-input stream"
 	);
+	target->ui_budget_ns=1000000000U;
+	target->ui_attachment=11;
+	target->ui_state=WINDOW_UI_PROBE_IDLE;
+	target->event_tail=target->event_count=0;
+	other->event_tail=other->event_count=0;
+	source.input.value=1;
+	window_device_seat_event(NULL,&source,&windowdev);
+	check(target->event_count==2&&target->events[target->event_tail].input.ui_expires_ns&&
+		target->events[(target->event_tail+1U)%WINDOW_EVENT_QUEUE_SIZE].type==WINDOW_EVENT_UI_PROBE&&
+		target->events[(target->event_tail+1U)%WINDOW_EVENT_QUEUE_SIZE].ui.attachment==11&&
+		other->event_count==2&&
+		other->events[(other->event_tail+1U)%WINDOW_EVENT_QUEUE_SIZE].type==WINDOW_EVENT_MANAGER_UI_PROGRESS&&
+		other->events[(other->event_tail+1U)%WINDOW_EVENT_QUEUE_SIZE].ui.attachment==11&&
+		!other->events[other->event_tail].input.ui_expires_ns,
+		"eligible input arms one retained UI probe after the input and tells the manager");
+	target->event_tail=target->event_count=0;
+	source.input.value=2;
+	window_device_seat_event(NULL,&source,&windowdev);
+	check(target->event_count==1&&!target->events[target->event_tail].input.ui_expires_ns,
+		"key repeats do not extend or arm a UI probe");
+	window_client_ui_cancel(target);
+	check(target->ui_state==WINDOW_UI_PROBE_CANCELLED,
+		"an independent input cancels the prior UI probe before its deadline");
+	target->ui_state=WINDOW_UI_PROBE_PENDING;
+	target->ui_due_ns=1;
+	window_client_ui_cancel(target);
+	check(target->ui_state==WINDOW_UI_PROBE_PENDING&&target->ui_due_ns==1,
+		"focus and pointer loss after the deadline retain the pending UI probe");
+	window_client_ui_revoke(target);
+	check(target->ui_state==WINDOW_UI_PROBE_CANCELLED,
+		"surface revocation clears a retained expired UI probe");
+	target->event_tail=target->event_count=0;
+	other->event_tail=other->event_count=0;
+	source.type=WINDOW_SEAT_EVENT_TOUCH_DOWN;
+	source.input.type=EV_ABS;
+	source.input.code=ABS_MT_TRACKING_ID;
+	source.input.value=6;
+	window_device_seat_event(NULL,&source,&windowdev);
+	check(target->event_count==2&&target->events[target->event_tail].input.ui_expires_ns&&
+		target->events[(target->event_tail+1U)%WINDOW_EVENT_QUEUE_SIZE].type==WINDOW_EVENT_UI_PROBE,
+		"touch down arms a UI probe independently of the transport event type");
+	target->ui_budget_ns=0;
 	target->event_tail=target->event_count=0;
 	other->event_tail=other->event_count=0;
 	source.type=WINDOW_SEAT_EVENT_POINTER_MOTION;

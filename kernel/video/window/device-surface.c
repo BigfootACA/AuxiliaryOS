@@ -409,6 +409,7 @@ int window_method_set_visible(window_request*request){
 	if((r=window_arg_require(window_arg_bool(request,"visible",&visible))))return r;
 	if(!client->win)RET(ENODEV);
 	if((r=window_set_visible(client->win,visible))!=0)return r;
+	if(!visible)window_client_ui_cancel(client);
 	if((r=window_client_queue_configure(client,window_request_cookie(request),0))!=0)return r;
 	window_surface_changed(client);
 	return 0;

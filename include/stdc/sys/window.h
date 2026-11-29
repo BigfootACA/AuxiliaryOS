@@ -10,7 +10,7 @@
 
 #include<linux/types.h>
 
-#define WINDOW_ABI_VERSION 2U
+#define WINDOW_ABI_VERSION 3U
 #define WINDOW_OUTPUT_INDEX_MAX UINT32_C(0xfffffffe)
 #define WINDOW_TITLE_MAX 64U
 #define WINDOW_EVENT_TITLE_MAX 48U
@@ -91,6 +91,13 @@ enum window_pixel_format{
 #define WINDOW_EVENT_ACCESSIBILITY_ACTION  0x45U
 /* The number of plugged-in typing keyboards changed (window_event_keyboards). */
 #define WINDOW_EVENT_KEYBOARDS_CHANGED     0x46U
+#define WINDOW_EVENT_UI_PROBE              0x0eU
+#define WINDOW_EVENT_MANAGER_UI_PROGRESS   0x4bU
+
+#define WINDOW_UI_PROBE_IDLE       0U
+#define WINDOW_UI_PROBE_PENDING    1U
+#define WINDOW_UI_PROBE_ACKED      2U
+#define WINDOW_UI_PROBE_CANCELLED  3U
 #define WINDOW_EVENT_MANAGER_CLAIM_RELEASED 0x47U
 #define WINDOW_EVENT_COMMIT_DONE            0x48U
 #define WINDOW_EVENT_FIRMWARE_RETIRED       0x49U
@@ -242,6 +249,23 @@ struct window_event_input{
 	__u32 locks;
 	__aligned_u64 target_frame;
 	__aligned_u64 seat_serial;
+	/* Nonzero only for input that arms the bound UI checkpoint. */
+	__aligned_u64 ui_expires_ns;
+};
+
+struct window_event_ui{
+	__aligned_u64 attachment;
+	__aligned_u64 serial;
+	__aligned_u64 revision;
+};
+
+struct window_ui_probe{
+	__aligned_u64 attachment;
+	__aligned_u64 revision;
+	__aligned_u64 serial;
+	__aligned_u64 due_ns;
+	__u32 state;
+	__u32 reserved;
 };
 
 struct window_event_manager{
@@ -308,6 +332,7 @@ struct window_event{
 		struct window_event_clipboard clipboard;
 		struct window_event_accessibility accessibility;
 		struct window_event_keyboards keyboards;
+		struct window_event_ui ui;
 		__aligned_u64 payload[12];
 	};
 };

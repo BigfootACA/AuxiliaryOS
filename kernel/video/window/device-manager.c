@@ -126,9 +126,11 @@ void window_device_manager_emit(window_device*windowdev,struct window_event*even
 	uintn_t flags;
 	if(unlikely(!windowdev||!event))return;
 	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
-	windowdev->manager_generation++;
-	if(unlikely(!windowdev->manager_generation))windowdev->manager_generation++;
-	event->manager.generation=windowdev->manager_generation;
+	if(event->type!=WINDOW_EVENT_MANAGER_UI_PROGRESS){
+		windowdev->manager_generation++;
+		if(unlikely(!windowdev->manager_generation))windowdev->manager_generation++;
+		event->manager.generation=windowdev->manager_generation;
+	}
 	if(window_manager_is_owner_locked(windowdev->manager)&&
 		window_client_get_locked(windowdev->manager))manager=windowdev->manager;
 	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
@@ -345,6 +347,7 @@ int window_method_manager_window(window_request*request){
 		window_reply_bool(request,"visible",info.config.visible);
 		window_reply_bool(request,"focused",focused);
 		window_reply_bool(request,"manager",target->manager);
+		window_reply_ui_probe(request,target);
 	}
 	if(locked)mutex_unlock(&target->control_lock);
 out:

@@ -121,7 +121,7 @@ static int concurrent_close(window_lifecycle_fixture*f){
 	for(unsigned i=0;i<16;i++){
 		window_client*client;
 		claim_race race={0};
-		int r=window_client_create(&f->windowdev,3,1002,&client);
+		int r=window_client_create(&f->windowdev,3,1002,1002,&client);
 		if(r)return r;
 		race.client=window_client_find(&f->windowdev,client->id,3);
 		window_client*observer=window_client_find(&f->windowdev,client->id,3);
@@ -164,11 +164,11 @@ static int window_lifecycle_selftest(void){
 	mutex_init(&f->windowdev.lock,"window-lifecycle");
 	window_device_clipboard_init(&f->windowdev);
 	if((r=window_compositor_create(&f->dev,&f->windowdev.compositor)))goto out;
-	if((r=window_client_create(&f->windowdev,1,1000,&first)))goto out;
+	if((r=window_client_create(&f->windowdev,1,1000,1000,&first)))goto out;
 	if(!window_client_find(&f->windowdev,first->id,1)){
 		window_client_close(first);first=NULL;r=ENOENT;goto out;
 	}
-	if((r=window_client_create(&f->windowdev,2,1001,&second)))goto out;
+	if((r=window_client_create(&f->windowdev,2,1001,1001,&second)))goto out;
 	if(!window_client_find(&f->windowdev,second->id,2)){
 		window_client_close(second);second=NULL;r=ENOENT;goto out;
 	}

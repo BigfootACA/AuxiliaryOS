@@ -153,6 +153,39 @@ void window_reply_blob(window_request*request,const char*key,const void*data,siz
 	ipcbus_write_blob(&request->reply,data,length);
 }
 
+void window_reply_ui_probe(window_request*request,window_client*client){
+	uint64_t attachment,revision,serial,due;
+	uint32_t state;
+	if(!request||!client)return;
+	spinlock_lock(&client->event_lock);
+	attachment=client->ui_attachment,revision=client->ui_revision;
+	serial=client->ui_serial,due=client->ui_due_ns,state=client->ui_state;
+	spinlock_unlock(&client->event_lock);
+	window_reply_key(request,"uiProbe");
+	ipcbus_write_map_begin(&request->reply);
+	ipcbus_write_key(&request->reply,"attachment");ipcbus_write_int(&request->reply,(int64_t)attachment);
+	ipcbus_write_key(&request->reply,"revision");ipcbus_write_int(&request->reply,(int64_t)revision);
+	ipcbus_write_key(&request->reply,"serial");ipcbus_write_int(&request->reply,(int64_t)serial);
+	ipcbus_write_key(&request->reply,"dueNs");ipcbus_write_int(&request->reply,(int64_t)due);
+	ipcbus_write_key(&request->reply,"state");ipcbus_write_int(&request->reply,(int64_t)state);
+	ipcbus_write_map_end(&request->reply);
+}
+
+void window_reply_ui_probe_direct(window_request*request,window_client*client){
+	uint64_t attachment,revision,serial,due;
+	uint32_t state;
+	if(!request||!client)return;
+	spinlock_lock(&client->event_lock);
+	attachment=client->ui_attachment,revision=client->ui_revision;
+	serial=client->ui_serial,due=client->ui_due_ns,state=client->ui_state;
+	spinlock_unlock(&client->event_lock);
+	window_reply_uint(request,"attachment",attachment);
+	window_reply_uint(request,"revision",revision);
+	window_reply_uint(request,"serial",serial);
+	window_reply_uint(request,"dueNs",due);
+	window_reply_uint(request,"state",state);
+}
+
 int window_reply_shm(window_request*request,const char*key,file*memfd,uint64_t size,bool writable){
 	if(unlikely(!memfd))RET(EINVAL);
 	if(request->file_count>=ARRAY_SIZE(request->files))RET(ENOSPC);
@@ -166,10 +199,13 @@ int window_reply_shm(window_request*request,const char*key,file*memfd,uint64_t s
 
 static int window_method_open(window_request*request){
 	window_client*client;
-	task*current=task_current();
+	pid_t pid=0,tgid=0,sid=0;
 	int r;
+	ipcbus_kcall_sender(request->call,&pid,&tgid,&sid);
+	(void)sid;
+	if(pid<=0||tgid<=0)return EACCES;
 	if((r=window_client_create(
-		request->device,ipcbus_kcall_bus(request->call),current?task_get_pid(current):0,&client
+		request->device,ipcbus_kcall_bus(request->call),pid,tgid,&client
 	))!=0)return r;
 	if((r=window_client_watch(client,request->call))!=0){
 		window_client_close(client);
@@ -240,6 +276,8 @@ static const window_method window_methods[]={
 	{"AccessibilityWindow",window_method_accessibility_window,WINDOW_METHOD_OWNER},
 	{"AccessibilityRead",window_method_accessibility_read,WINDOW_METHOD_OWNER},
 	{"AccessibilityAction",window_method_accessibility_action,WINDOW_METHOD_OWNER},
+	{"UiCheckpoint",window_method_ui_checkpoint,0},
+	{"UiProbe",window_method_ui_probe,0},
 };
 _Static_assert(ARRAY_SIZE(window_methods)<=WINDOW_BUS_METHOD_MAX,"window method table");
 

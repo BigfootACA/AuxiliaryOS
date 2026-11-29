@@ -22,17 +22,21 @@
 #include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
 #include<kernel/task/task.h>
+#include<kernel/mm/vma.h>
+#include<kernel/time/timer.h>
 #include<kernel/interaction/display/display.h>
 #include<kernel/video/window.h>
 #include"device-private.h"
 #include"seat-private.h"
 
-_Static_assert(sizeof(struct window_event)==128,"window event layout");
-_Static_assert(sizeof(struct window_event_input)==96,"window input event layout");
+_Static_assert(sizeof(struct window_event)==136,"window event layout");
+_Static_assert(sizeof(struct window_event_input)==104,"window input event layout");
 /* locks took the padding before target_frame; every other field kept its offset. */
 _Static_assert(offsetof(struct window_event_input,locks)==76,"window input event lock state");
 _Static_assert(offsetof(struct window_event_input,target_frame)==80,"window input event layout");
 _Static_assert(sizeof(struct window_event_manager)==96,"window manager event layout");
+
+#define WINDOW_UI_INPUT_BUDGET_NS UINT64_C(5000000000)
 
 /* Clients past this stay out: each holds a queue of events and a window's buffer. */
 #define WINDOW_CLIENT_MAX 4096U
@@ -123,6 +127,185 @@ static void window_client_event_work(work_struct*work){
 	free(batch);
 }
 
+static uint64_t window_ui_now_ns(void){
+	timespec now;
+	if(kernel_clock_gettime(CLOCK_MONOTONIC,&now)!=0)return 0;
+	if(now.tv_sec<0||(uint64_t)now.tv_sec>UINT64_MAX/1000000000U)return 0;
+	return (uint64_t)now.tv_sec*1000000000U+(uint64_t)now.tv_nsec;
+}
+
+static uint64_t window_ui_next(uint64_t value){
+	value++;
+	return value?value:1;
+}
+
+static void window_client_schedule_events(window_client*client);
+
+void window_client_ui_notify(window_client*client){
+	if(!client||!client->device)return;
+	struct window_event progress={
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_MANAGER_UI_PROGRESS,
+		.window_id=client->window_id,
+		.ui={.attachment=client->ui_attachment,.serial=client->ui_serial,
+			.revision=client->ui_revision},
+	};
+	window_device_manager_emit(client->device,&progress);
+}
+
+static bool window_client_ui_eligible(const struct window_event*event){
+	if(!event)return false;
+	if(event->type==WINDOW_EVENT_TOUCH_DOWN)return true;
+	if(event->type==WINDOW_EVENT_KEYBOARD_KEY||event->type==WINDOW_EVENT_POINTER_BUTTON)
+		return event->input.input_type==EV_KEY&&event->input.input_value==1;
+	return false;
+}
+
+void window_client_queue_input_event(window_client*client,const struct window_event*source){
+	struct window_event event,probe={
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_UI_PROBE,
+	};
+	uint64_t now,due=0;
+	bool armed=false;
+	unsigned index;
+	if(unlikely(!client||!source))return;
+	event=*source;
+	now=window_ui_now_ns();
+	spinlock_lock(&client->event_lock);
+	if(unlikely(client->closed)){spinlock_unlock(&client->event_lock);return;}
+	event.serial=++client->next_serial;
+	if(window_client_ui_eligible(&event)&&client->ui_budget_ns&&
+		client->ui_state!=WINDOW_UI_PROBE_PENDING&&now){
+		due=now>UINT64_MAX-client->ui_budget_ns?UINT64_MAX:now+client->ui_budget_ns;
+		client->ui_serial=event.serial;
+		client->ui_revision=window_ui_next(client->ui_revision);
+		client->ui_due_ns=due;
+		client->ui_state=WINDOW_UI_PROBE_PENDING;
+		event.input.ui_expires_ns=due;
+		armed=true;
+	}
+	if(client->event_count==WINDOW_EVENT_QUEUE_SIZE){
+		client->event_tail=(client->event_tail+1U)%WINDOW_EVENT_QUEUE_SIZE;
+		client->event_count--;
+		client->event_overflow=true;
+	}
+	if(client->event_overflow){event.flags|=WINDOW_EVENT_OVERFLOW;client->event_overflow=false;}
+	index=(client->event_tail+client->event_count)%WINDOW_EVENT_QUEUE_SIZE;
+	client->events[index]=event;
+	client->event_count++;
+	if(armed){
+		probe.window_id=client->window_id;
+		probe.serial=++client->next_serial;
+		probe.ui=(struct window_event_ui){
+			.attachment=client->ui_attachment,
+			.serial=client->ui_serial,
+			.revision=client->ui_revision,
+		};
+		if(client->event_count==WINDOW_EVENT_QUEUE_SIZE){
+			client->event_tail=(client->event_tail+1U)%WINDOW_EVENT_QUEUE_SIZE;
+			client->event_count--;
+			client->event_overflow=true;
+		}
+		if(client->event_overflow){probe.flags|=WINDOW_EVENT_OVERFLOW;client->event_overflow=false;}
+		index=(client->event_tail+client->event_count)%WINDOW_EVENT_QUEUE_SIZE;
+		client->events[index]=probe;
+		client->event_count++;
+	}
+	spinlock_unlock(&client->event_lock);
+	window_client_schedule_events(client);
+	if(armed)window_client_ui_notify(client);
+}
+
+void window_client_ui_cancel(window_client*client){
+	bool changed=false;
+	uint64_t now=window_ui_now_ns();
+	if(!client)return;
+	spinlock_lock(&client->event_lock);
+	if(client->ui_state==WINDOW_UI_PROBE_PENDING){
+		if(client->ui_due_ns&&(!now||now>=client->ui_due_ns)){
+			spinlock_unlock(&client->event_lock);
+			return;
+		}
+		client->ui_revision=window_ui_next(client->ui_revision);
+		client->ui_due_ns=0;
+		client->ui_state=WINDOW_UI_PROBE_CANCELLED;
+		changed=true;
+	}
+	spinlock_unlock(&client->event_lock);
+	if(changed)window_client_ui_notify(client);
+}
+
+void window_client_ui_revoke(window_client*client){
+	bool changed=false;
+	if(!client)return;
+	spinlock_lock(&client->event_lock);
+	if(client->ui_state==WINDOW_UI_PROBE_PENDING){
+		client->ui_revision=window_ui_next(client->ui_revision);
+		client->ui_due_ns=0;
+		client->ui_state=WINDOW_UI_PROBE_CANCELLED;
+		changed=true;
+	}
+	spinlock_unlock(&client->event_lock);
+	if(changed)window_client_ui_notify(client);
+}
+
+bool window_client_ui_expired(const window_client*client,uint64_t now_ns){
+	bool expired=false;
+	if(!client)return false;
+	spinlock_lock((spinlock*)&client->event_lock);
+	expired=client->ui_state==WINDOW_UI_PROBE_PENDING&&client->ui_due_ns&&
+		now_ns>=client->ui_due_ns;
+	spinlock_unlock((spinlock*)&client->event_lock);
+	return expired;
+}
+
+static int window_client_ui_authorized(window_request*request,window_client*client){
+	pid_t pid=0,tgid=0,sid=0;
+	mm_struct*mm;
+	if(!request||!client||!client->ui_task)return EACCES;
+	ipcbus_kcall_sender(request->call,&pid,&tgid,&sid);
+	(void)sid;
+	mm=ipcbus_kcall_mm(request->call);
+	if(pid!=client->owner_pid||tgid!=client->owner_tgid||pid!=tgid||!mm||mm->id!=client->ui_mm_id||
+		!client->ui_mm_id||client->ui_generation!=task_generation(client->ui_task))return EACCES;
+	return 0;
+}
+
+int window_client_ui_checkpoint(window_request*request){
+	window_client*client=request?request->client:NULL;
+	uint64_t attachment,serial,revision;
+	bool notify=false;
+	int r;
+	if(!client)return EBADF;
+	if((r=window_client_ui_authorized(request,client))!=0)return r;
+	if((r=window_arg_require(window_arg_uint(request,"attachment",UINT64_MAX,&attachment)))!=0)return r;
+	if((r=window_arg_require(window_arg_uint(request,"serial",UINT64_MAX,&serial)))!=0)return r;
+	spinlock_lock(&client->event_lock);
+	if(attachment!=client->ui_attachment||serial!=client->ui_serial)r=ESTALE;
+	else if(client->ui_state==WINDOW_UI_PROBE_PENDING){
+		client->ui_due_ns=0;
+		client->ui_state=WINDOW_UI_PROBE_ACKED;
+		notify=true;
+	}else if(client->ui_state!=WINDOW_UI_PROBE_ACKED)r=ESTALE;
+	if(!r)revision=client->ui_revision;
+	spinlock_unlock(&client->event_lock);
+	if(r)return r;
+	window_reply_uint(request,"revision",revision);
+	if(notify)window_client_ui_notify(client);
+	return 0;
+}
+
+int window_method_ui_checkpoint(window_request*request){
+	return window_client_ui_checkpoint(request);
+}
+
+int window_method_ui_probe(window_request*request){
+	if(!request||!request->client)return EBADF;
+	window_reply_ui_probe_direct(request,request->client);
+	return 0;
+}
+
 /* Send what is queued: not for an output with no channel yet, whose events wait in the queue. */
 static void window_client_schedule_events(window_client*client){
 	if(client->device&&client->device->events)(void)queue_work(system_wq,&client->event_work);
@@ -206,6 +389,7 @@ void window_client_unbind_surface(window_client*client){
 	window_device*windowdev=client?client->device:NULL;
 	uintn_t flags;
 	if(unlikely(!windowdev))return;
+	window_client_ui_revoke(client);
 	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
 	client->has_window=false;
 	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
@@ -310,6 +494,8 @@ void window_client_init(window_client*client,window_device*windowdev){
 	INIT_WORK(&client->event_work,window_client_event_work);
 	client->device=windowdev;
 	client->window_id=WINDOW_UAPI_ID_AUTO;
+	client->ui_budget_ns=WINDOW_UI_INPUT_BUDGET_NS;
+	client->ui_state=WINDOW_UI_PROBE_IDLE;
 	strlcpy(client->title,"application",sizeof(client->title));
 }
 
@@ -319,7 +505,9 @@ static void window_client_bus_gone(uint64_t bus,void*priv){
 	window_client_close(priv);
 }
 
-int window_client_create(window_device*windowdev,uint64_t bus,int32_t pid,window_client**result){
+int window_client_create(
+	window_device*windowdev,uint64_t bus,int32_t pid,int32_t tgid,window_client**result
+){
 	window_client*client;
 	uintn_t flags;
 	int r;
@@ -340,10 +528,24 @@ int window_client_create(window_device*windowdev,uint64_t bus,int32_t pid,window
 	window_client_init(client,windowdev);
 	client->bus=bus;
 	client->owner_pid=pid;
+	client->owner_tgid=tgid;
+	client->ui_task=pid==tgid?task_find_get(pid):NULL;
+	if(client->ui_task){
+		if(client->ui_task->pid!=client->ui_task->tgid){
+			task_put(client->ui_task);
+			client->ui_task=NULL;
+		}else{
+			if(client->ui_task->mm)client->ui_mm_id=client->ui_task->mm->id;
+			client->ui_generation=task_generation(client->ui_task);
+		}
+	}
+	if(!client->ui_task)client->ui_budget_ns=0;
 	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
 	/* Ids come back only after every other one was used. */
 	do client->id=++windowdev->next_client_id;
 	while(!client->id);
+	do client->ui_attachment=++windowdev->next_ui_attachment;
+	while(!client->ui_attachment);
 	client->next=windowdev->clients;
 	windowdev->clients=client;
 	client->listed=true;
@@ -360,6 +562,7 @@ int window_client_watch(window_client*client,ipcbus_kcall*call){
 static void window_client_free(window_client*client){
 	window_device*windowdev=client->device;
 	bool release;
+	if(client->ui_task)task_put(client->ui_task);
 	free(client);
 	(void)mutex_lock_uninterruptible(&windowdev->lock);
 	WARN_ON(!windowdev->client_count);

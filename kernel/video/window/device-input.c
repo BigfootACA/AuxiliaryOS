@@ -54,6 +54,7 @@ static struct window_event window_device_translate_input(const window_seat_event
 			.locks=source->locks,
 			.target_frame=source->target.frame,
 			.seat_serial=source->serial,
+			.ui_expires_ns=0,
 		},
 	};
 	if(source->has_source){
@@ -95,11 +96,18 @@ void window_device_seat_event(
 		manager=windowdev->manager;
 	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
 	if(target){
-		window_client_queue_event_data(target,&event);
+		if(source->type==WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_OUT||
+			source->type==WINDOW_SEAT_EVENT_POINTER_LEAVE||
+			source->type==WINDOW_SEAT_EVENT_POINTER_CANCEL||
+			source->type==WINDOW_SEAT_EVENT_TOUCH_CANCEL)
+			window_client_ui_cancel(target);
+		window_client_queue_input_event(target,&event);
 		window_client_put(target);
 	}
 	if(manager){
 		event.flags|=WINDOW_EVENT_GLOBAL;
+		/* Expiry belongs only to the targeted attachment, never the mirror. */
+		event.input.ui_expires_ns=0;
 		window_client_queue_event_data(manager,&event);
 		window_client_put(manager);
 	}

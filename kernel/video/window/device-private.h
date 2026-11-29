@@ -13,6 +13,7 @@
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/mm/shmem.h>
 #include<kernel/task/sync.h>
+#include<kernel/task/task-api.h>
 #include<kernel/task/workqueue.h>
 #include<kernel/video/color.h>
 #include<kernel/video/seat.h>
@@ -57,6 +58,7 @@ struct window_device{
 	unsigned index;
 	size_t client_count;
 	uint32_t next_client_id;
+	uint64_t next_ui_attachment;
 	char path[WINDOW_BUS_PATH_MAX];
 	ipcbus_kchannel*events;
 	ipcbus_kproperty*engines;
@@ -106,6 +108,16 @@ struct window_client{
 	unsigned event_count;
 	uint64_t next_serial;
 	uint64_t bus;
+	task*ui_task;
+	uint64_t ui_mm_id;
+	uint64_t ui_generation;
+	pid_t owner_tgid;
+	uint64_t ui_attachment;
+	uint64_t ui_revision;
+	uint64_t ui_serial;
+	uint64_t ui_due_ns;
+	uint64_t ui_budget_ns;
+	uint32_t ui_state;
 	ipcbus_kwatch*watch;
 	int32_t owner_pid;
 	uint32_t id;
@@ -205,11 +217,15 @@ extern void window_reply_int(window_request*request,const char*key,int64_t value
 extern void window_reply_bool(window_request*request,const char*key,bool value);
 extern void window_reply_string(window_request*request,const char*key,const char*value);
 extern void window_reply_blob(window_request*request,const char*key,const void*data,size_t length);
+extern void window_reply_ui_probe(window_request*request,window_client*client);
+extern void window_reply_ui_probe_direct(window_request*request,window_client*client);
 /* Share a file as an SHM value of the answer: ENOSPC once two are shared. */
 extern int window_reply_shm(window_request*request,const char*key,file*memfd,uint64_t size,bool writable);
 
 /* --------------------------------------------------------------- clients */
-extern int window_client_create(window_device*windowdev,uint64_t bus,int32_t pid,window_client**result);
+extern int window_client_create(
+	window_device*windowdev,uint64_t bus,int32_t pid,int32_t tgid,window_client**result
+);
 /* A client of windowdev made from nothing, as window_client_create and the self tests make one. */
 extern void window_client_init(window_client*client,window_device*windowdev);
 /* Tie a client to the bus making the call: once that bus closes, so does the client. */
@@ -224,6 +240,15 @@ extern void window_client_queue_event(
 	window_client*client,uint32_t type,uint32_t flags,uint64_t cookie,uint64_t frame
 );
 extern void window_client_queue_event_data(window_client*client,const struct window_event*event);
+extern void window_client_queue_input_event(
+	window_client*client,const struct window_event*event
+);
+extern void window_client_ui_notify(window_client*client);
+extern void window_client_ui_cancel(window_client*client);
+extern void window_client_ui_revoke(window_client*client);
+extern int window_client_ui_checkpoint(window_request*request);
+extern int window_method_ui_probe(window_request*request);
+extern bool window_client_ui_expired(const window_client*client,uint64_t now_ns);
 extern void window_client_bind_surface(window_client*client,uint32_t id);
 extern void window_client_unbind_surface(window_client*client);
 extern int window_client_queue_configure(window_client*client,uint64_t cookie,uint32_t flags);
@@ -288,6 +313,7 @@ extern int window_method_accessibility_status(window_request*request);
 extern int window_method_accessibility_window(window_request*request);
 extern int window_method_accessibility_read(window_request*request);
 extern int window_method_accessibility_action(window_request*request);
+extern int window_method_ui_checkpoint(window_request*request);
 
 /* ------------------------------------------------------------------ bus */
 /* An output's methods and Events channel, made as it comes and destroyed before it goes. */
