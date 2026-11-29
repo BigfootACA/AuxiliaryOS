@@ -124,6 +124,7 @@ static uint32_t wm_test_capabilities[4];
 static bool wm_test_window_fixture;
 static bool wm_test_back_handler;
 static bool wm_test_resolve_estale_end;
+static int wm_test_manager_error;
 static window_gesture_exclusion wm_test_exclusions[2];
 static size_t wm_test_exclusion_count;
 static wm_gesture_rect wm_test_regions[4];
@@ -2828,6 +2829,14 @@ static void test_gesture_window_layout(void){
 	state.prefs.nav=SHELL_PREFS_NAV_GESTURES;
 	state.prefs.dpi=160;
 	state.prefs.gesture_edge_width_dp=24;
+	state.mobile_layout=true;
+	state.output_width=1000;
+	state.output_height=2000;
+	mock.region_count=0;
+	check(wm_gesture_apply_regions(&state)==0&&mock.region_count==4&&
+		mock.regions[3].x==0&&mock.regions[3].y==0&&
+		mock.regions[3].width==1000&&mock.regions[3].height==24,
+		"mobile gesture regions include the top-edge float band");
 	check(wm_gesture_apply_config(&state)==0,
 		"exclusion test initializes the recognizer");
 	first->x=0,first->y=0,first->width=1000,first->height=2000;
@@ -3489,6 +3498,14 @@ static void test_claimed_back_progress_survives_resolve(void){
 	check(wm_handle_gesture_notice(&state,&event)==0&&mock.back_count==2&&
 		mock.backs[1].action==WINDOW_GESTURE_ACTION_BACK_CANCEL,
 		"an uncommitted Back sends exactly one BACK_CANCEL to the app");
+	wm_test_manager_error=EAGAIN;
+	event.gesture.kind=0;
+	event.gesture.contact_type=WINDOW_GESTURE_CONTACT_DOWN;
+	event.gesture.global_x=3;
+	event.gesture.timestamp_ms=20;
+	check(wm_handle_gesture_notice(&state,&event)==0,
+		"a legal manager race cancels Back without exiting the window manager");
+	wm_test_manager_error=0;
 	wm_test_back_handler=false;
 	wm_test_window_fixture=false;
 }
