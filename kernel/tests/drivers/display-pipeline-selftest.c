@@ -1695,6 +1695,124 @@ out:
 	return r;
 }
 
+#define PIPELINE_EXPECT(cond,name) do{ \
+	if(!(cond)){log_error("FAIL: %s",(name));r=EFAULT;goto out;} \
+	log_debug("PASS: %s",(name)); \
+}while(0)
+
+/*
+ * An output already scanning a layer buffer by hardware composition turns at
+ * runtime: its frames are then composed by the core into the scanout buffer,
+ * so the plane must scan that buffer until the output is upright again.
+ */
+static __attribute__((noinline)) int test_rotated_commits(void){
+	uint8_t scanout[64]={0};
+	uint8_t background_buffer[64];
+	display_layer*background=NULL;
+	display_layer_state background_state={.z=INT32_MIN,.opacity=255,.visible=true,.opaque=true};
+	bool initialized=false;
+	int owner=0;
+	int r=0,cleanup;
+	for(size_t i=0;i<sizeof(background_buffer);i++)background_buffer[i]=(uint8_t)(i*29U+3U);
+	if((r=display_device_init(
+		&test_output[1].display,&output_dev[1],scanout,sizeof(scanout),
+		test_output[1].modes,test_output[1].mode_count,0
+	))!=0)return r;
+	initialized=true;
+	test_plane[1].max_layers=1;
+	if((r=display_layer_create_owned_with_state(
+		&output_dev[1],&background,DISPLAY_LAYER_ID_AUTO,
+		background_buffer,sizeof(background_buffer),4,4,16,
+		FORMAT_BGRA8888,&background_state,&owner
+	))!=0)goto out;
+	state.plane_layer_count=0;
+	state.plane_buffers[0]=NULL;
+	PIPELINE_EXPECT(display_refresh(&output_dev[1])==0&&test_output[1].hardware_composed&&
+		state.plane_layer_count==1&&state.plane_buffers[0]==background_buffer,
+		"an upright output scans its one layer by hardware composition");
+	state.plane_buffers[0]=NULL;
+	PIPELINE_EXPECT(display_set_rotation_override(&output_dev[1],true,90)==0&&
+		!test_output[1].hardware_composed&&state.plane_layer_count==1&&state.plane_buffers[0]==scanout,
+		"turning a hardware-composed output scans the turned frame from the scanout buffer");
+	/* Logical (0,0) of the layer lands at scanout (3,0) when turned 90 degrees. */
+	PIPELINE_EXPECT(!memcmp(scanout+3U*4U,background_buffer,4),
+		"the scanout buffer holds the layer turned 90 degrees");
+	state.plane_buffers[0]=NULL;
+	PIPELINE_EXPECT(display_layer_refresh_owned_area(background,&(area){{0,0},{4,4}},&owner)==0&&
+		!test_output[1].hardware_composed&&state.plane_buffers[0]==scanout,
+		"a layer update on the turned output still scans the scanout buffer");
+	state.plane_buffers[0]=NULL;
+	PIPELINE_EXPECT(display_set_rotation_override(&output_dev[1],false,0)==0&&
+		display_refresh(&output_dev[1])==0&&test_output[1].hardware_composed&&
+		state.plane_buffers[0]==background_buffer,
+		"turning back upright returns the layer to hardware composition");
+	/*
+	 * Turned 90, logical (0,0) is scanout (3,0); turned 270 it is (0,3). Each
+	 * turn must leave the plane on the scanout buffer with the new picture.
+	 */
+	for(unsigned cycle=1;cycle<=3;cycle++){
+		char name[112];
+		state.plane_buffers[0]=NULL;
+		snprintf(name,sizeof(name),"cycle %u: turning 90 scans the turned frame from the scanout buffer",cycle);
+		PIPELINE_EXPECT(display_set_rotation_override(&output_dev[1],true,90)==0&&
+			!test_output[1].hardware_composed&&state.plane_buffers[0]==scanout&&
+			!memcmp(scanout+3U*4U,background_buffer,4),name);
+		state.plane_buffers[0]=NULL;
+		snprintf(name,sizeof(name),"cycle %u: turning 90 to 270 scans the frame turned the other way",cycle);
+		PIPELINE_EXPECT(display_set_rotation_override(&output_dev[1],true,270)==0&&
+			!test_output[1].hardware_composed&&state.plane_buffers[0]==scanout&&
+			!memcmp(scanout+3U*16U,background_buffer,4),name);
+		state.plane_buffers[0]=NULL;
+		snprintf(name,sizeof(name),"cycle %u: turning upright returns the layer to hardware composition",cycle);
+		PIPELINE_EXPECT(display_set_rotation_override(&output_dev[1],false,0)==0&&
+			display_refresh(&output_dev[1])==0&&test_output[1].hardware_composed&&
+			state.plane_buffers[0]==background_buffer,name);
+	}
+	/* A mode change while turned keeps the frame in the scanout buffer. */
+	state.plane_buffers[0]=NULL;
+	PIPELINE_EXPECT(display_set_rotation_override(&output_dev[1],true,90)==0&&
+		display_mode_set(&output_dev[1],1)==0&&display_refresh(&output_dev[1])==0&&
+		!test_output[1].hardware_composed&&state.plane_buffers[0]==scanout,
+		"a mode change while turned keeps scanning the scanout buffer");
+	state.plane_buffers[0]=NULL;
+	PIPELINE_EXPECT(display_mode_set(&output_dev[1],0)==0&&display_refresh(&output_dev[1])==0&&
+		!test_output[1].hardware_composed&&state.plane_buffers[0]==scanout&&
+		!memcmp(scanout+3U*4U,background_buffer,4),
+		"changing back to the first mode while turned scans the turned frame");
+	state.plane_buffers[0]=NULL;
+	PIPELINE_EXPECT(display_set_rotation_override(&output_dev[1],false,0)==0&&
+		display_refresh(&output_dev[1])==0&&test_output[1].hardware_composed&&
+		state.plane_buffers[0]==background_buffer,
+		"upright after the mode changes the layer is composed in hardware again");
+	/* A stopped output keeps no composition; started again it turns like a new one. */
+	PIPELINE_EXPECT(display_output_disable(&test_output[1])==0&&
+		!test_output[1].hardware_composed&&!test_output[1].active,
+		"stopping a hardware-composed output forgets its composition");
+	PIPELINE_EXPECT(display_output_set_timing(&test_output[1],0)==0&&test_output[1].active,
+		"the stopped output starts again");
+	state.plane_buffers[0]=NULL;
+	PIPELINE_EXPECT(display_set_rotation_override(&output_dev[1],true,90)==0&&
+		!test_output[1].hardware_composed&&state.plane_buffers[0]==scanout&&
+		!memcmp(scanout+3U*4U,background_buffer,4),
+		"turning the restarted output scans the turned frame");
+	state.plane_buffers[0]=NULL;
+	PIPELINE_EXPECT(display_set_rotation_override(&output_dev[1],false,0)==0&&
+		display_refresh(&output_dev[1])==0&&test_output[1].hardware_composed&&
+		state.plane_buffers[0]==background_buffer,
+		"turning the restarted output upright composes it in hardware again");
+out:
+	(void)display_set_rotation_override(&output_dev[1],false,0);
+	if(background){
+		cleanup=display_layer_destroy_owned(background,&owner);
+		if(!r&&cleanup)r=cleanup;
+	}
+	if(initialized){
+		cleanup=display_device_unregister(&test_output[1].display);
+		if(!r&&cleanup)r=cleanup;
+	}
+	return r;
+}
+
 struct link_update_test {
 	display_output *output;
 	unsigned int calls;
@@ -2126,6 +2244,7 @@ static int test_mode_commit(void){
 	CHKRET(display_output_detect(&test_output[1],&status));
 	CHKRET(display_output_set_timing(&test_output[1],0));
 	CHKRET(test_surface_commits());
+	CHKRET(test_rotated_commits());
 	CHKRET(test_link_updates(&test_output[1]));
 	CHKRET(test_checked_stops(&test_output[1]));
 	CHKRET(test_mode_catalogues(&test_output[1]));
