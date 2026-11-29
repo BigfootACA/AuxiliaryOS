@@ -2270,6 +2270,7 @@ static void test_privilege_failures(void)
 }
 
 void test_esysmgr(void){
+	const char*missing_user="/etc/esysmgr/units/test-role-missing-user.yaml";
 	printf("ktest: esysmgr\n");
 	check((bus=ipcbus_create())>=0,"a bus to talk to the manager");
 	if(bus>=0)ipcbus_set_timeout(bus,TEST_WAIT_MS);
