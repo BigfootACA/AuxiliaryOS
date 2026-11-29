@@ -44,17 +44,28 @@ static int fitting_root(const void*blob,void*root,size_t size){
 }
 
 static int check_smbios(const char*file,const void*blob,size_t size){
-	static unsigned char root[8192];
 	char error[160]="";
 	smbios_dt_result result={0};
 	if(fdt_subnode_offset(blob,0,"smbios")<0)return 0;
-	if(fitting_root(blob,root,sizeof(root))){fprintf(stderr,"%s: cannot build a fitting root\n",file);return 1;}
+	/* Room for every match-* property the description may carry, plus the CPU and memory. */
+	size_t room=size+16384;
+	unsigned char*root=malloc(room);
+	if(!root||fitting_root(blob,root,room)){
+		free(root);
+		fprintf(stderr,"%s: cannot build a fitting root\n",file);
+		return 1;
+	}
 	uint8_t*baseline=NULL;
 	size_t length=0;
-	if(smbios_generate_records(root,&baseline,&length)){fprintf(stderr,"%s: cannot generate a baseline\n",file);return 1;}
+	if(smbios_generate_records(root,&baseline,&length)){
+		free(root);
+		fprintf(stderr,"%s: cannot generate a baseline\n",file);
+		return 1;
+	}
 	int status=smbios_dt_build(blob,size,root,NULL,baseline,length,&result,error,sizeof(error));
 	free(result.data);
 	free(baseline);
+	free(root);
 	if(status)fprintf(stderr,"%s: smbios: %s\n",file,error[0]?error:"invalid");
 	return status?1:0;
 }

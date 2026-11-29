@@ -50,7 +50,7 @@ static int check_properties(const void*blob,int node,const char*path,bool smbios
 		const char*name;
 		int len;
 		const void*value=fdt_getprop_by_offset(blob,prop,&name,&len);
-		if(!value&&len<0)FAIL("%s: unreadable property",path);
+		if((!value&&len<0)||!name)FAIL("%s: unreadable property",path);
 		if(len>(int)MACHINE_DESCRIPTION_MAX_VALUE)FAIL("%s/%s: value longer than %u bytes",path,name,MACHINE_DESCRIPTION_MAX_VALUE);
 		if(smbios){
 			/* SMBIOS phandles only name tables, the direct children of /smbios. */
@@ -96,7 +96,10 @@ int machine_description_validate(const void*blob,size_t size,char*error,size_t e
 		if(depth>MACHINE_DESCRIPTION_MAX_DEPTH)FAIL("node deeper than %u levels",MACHINE_DESCRIPTION_MAX_DEPTH);
 		if(depth<=1)in_smbios=smbios>=0&&node==smbios;
 		if(fdt_get_path(blob,node,path,sizeof(path)))snprintf(path,sizeof(path),"(node %d)",node);
-		int r=check_properties(blob,node,path,in_smbios,in_smbios&&depth==2,error,error_size);
+		/* An SMBIOS table is a direct child of /smbios named table@N. */
+		const char*name=fdt_get_name(blob,node,NULL);
+		bool table=in_smbios&&depth==2&&name&&!strncmp(name,"table@",6)&&name[6];
+		int r=check_properties(blob,node,path,in_smbios,table,error,error_size);
 		if(r)return r;
 	}
 	if(node<0&&node!=-FDT_ERR_NOTFOUND)FAIL("not a valid FDT");
@@ -134,7 +137,9 @@ int machine_description_fit(const void*blob,size_t size,const void*root,
 	int node,best=INT_MAX;
 	size_t count=0;
 	bool any=false;
-	if(!blob||size<sizeof(struct fdt_header)||fdt_check_header(blob)||fdt_totalsize(blob)>size)return EINVAL;
+	/* The whole structure is checked before any property is read. */
+	if(!blob||size<sizeof(struct fdt_header)||fdt_check_header(blob)||fdt_totalsize(blob)>size||
+		fdt_check_full(blob,fdt_totalsize(blob)))return EINVAL;
 	if(root&&fdt_check_header(root))return EINVAL;
 	if(fitted)memset(fitted,0,sizeof(*fitted));
 	fdt_for_each_subnode(node,blob,0){
@@ -144,9 +149,10 @@ int machine_description_fit(const void*blob,size_t size,const void*root,
 		if(!is_match(name))continue;
 		any=true;
 		fdt_for_each_property_offset(prop,blob,node){
-			const char*key;
 			int len,other;
+			const char*key=NULL;
 			const char*p=fdt_getprop_by_offset(blob,prop,&key,&len);
+			if(!p||!key||len<0)return EINVAL;
 			const void*q=root?fdt_getprop(root,0,key,&other):NULL;
 			if(!strcmp(key,"compatible")){
 				if(!string_list(p,len))return EINVAL;
@@ -183,10 +189,11 @@ int machine_description_select(const void*data,size_t size,const void*root,
 		if(fdt_check_header(p))return found?(*out=best,0):EINVAL;
 		size_t n=fdt_totalsize(p),padded=(n+7)&~(size_t)7;
 		if(n<sizeof(struct fdt_header)||n>size)return found?(*out=best,0):EINVAL;
-		if(!machine_description_fit(p,n,root,&current)){
-			if(machine_description_validate(p,n,reason,sizeof(reason))){
-				if(rejected)rejected(p,reason);
-			}else if(!current.fallback){
+		/* Validation comes first: a malformed description is never parsed further. */
+		if(machine_description_validate(p,n,reason,sizeof(reason))){
+			if(rejected)rejected(p,reason);
+		}else if(!machine_description_fit(p,n,root,&current)){
+			if(!current.fallback){
 				*out=current;
 				return 0;
 			}else if(!found||current.rank<best.rank){

@@ -220,31 +220,39 @@ static void resolve_children(struct machine_description*d,int index){
 	entry*e=&d->entries[index];
 	const void*blob=d->blob,*live=live_blob();
 	int container,first=d->child_count;
+	/* Children per bus, over every container: a bus has one container. */
+	int containers[MACHINE_DESCRIPTION_BUS_COUNT]={0},children[MACHINE_DESCRIPTION_BUS_COUNT]={0};
 	if(e->target==console_node(live)){reject(e,"target is the console%s",NULL);goto fail;}
 	fdt_for_each_subnode(container,blob,e->node){
 		const char*name=fdt_get_name(blob,container,NULL);
 		const bus_registry*bus=NULL;
 		enum machine_description_bus which=0;
 		for(int b=0;b<MACHINE_DESCRIPTION_BUS_COUNT;b++)
-			if(!strcmp(buses[b].container,name)){bus=&buses[b];which=b;}
+			if(name&&!strcmp(buses[b].container,name)){bus=&buses[b];which=b;}
 		if(!bus){reject(e,"unknown container %s",name);goto fail;}
-		int child,count=0;
+		if(++containers[which]>1){reject(e,"%s appears twice",name);goto fail;}
+		int child;
 		fdt_for_each_subnode(child,blob,container){
 			const char*cname=fdt_get_name(blob,child,NULL);
-			if(++count>bus->max_children){reject(e,"%s holds more than one child",name);goto fail;}
+			if(++children[which]>bus->max_children){reject(e,"%s holds more than one child",name);goto fail;}
 			if(fdt_first_subnode(blob,child)>=0){reject(e,"%s has a subnode",cname);goto fail;}
-			const char*compatible=fdt_getprop(blob,child,"compatible",NULL);
-			const child_binding*binding=compatible?find_binding(bus,compatible):NULL;
-			if(!binding){reject(e,"compatible of %s is not allowed",cname);goto fail;}
+			/* Exactly one compatible string, and one the registry allows: no second
+			 * string can let another driver match. */
+			int clen;
+			const char*compatible=fdt_getprop(blob,child,"compatible",&clen);
+			bool single=compatible&&clen>0&&(size_t)clen==strnlen(compatible,(size_t)clen)+1;
+			const child_binding*binding=single?find_binding(bus,compatible):NULL;
+			if(!binding){reject(e,"compatible of %s is not exactly one allowed string",cname);goto fail;}
 			if(d->child_count>=MACHINE_DESCRIPTION_MAX_DEVICES){reject(e,"too many children%s",NULL);goto fail;}
 			described_child*c=&d->children[d->child_count];
 			memset(c,0,sizeof(*c));
 			c->entry=index,c->node=child,c->bus=which;
 			int prop;
 			fdt_for_each_property_offset(prop,blob,child){
-				const char*key;
+				const char*key=NULL;
 				int len;
 				const void*value=fdt_getprop_by_offset(blob,prop,&key,&len);
+				if(!value||!key){reject(e,"unreadable property%s",NULL);goto fail;}
 				if(!strcmp(key,"compatible"))continue;
 				const child_property*p=find_property(binding,key);
 				if(!p){reject(e,"property %s is not allowed",key);goto fail;}
@@ -273,8 +281,8 @@ static void resolve_children(struct machine_description*d,int index){
 fail:
 	/* A rejected entry keeps its children only to report them as rejected. */
 	for(int i=first;i<d->child_count;i++)snprintf(d->children[i].status,sizeof(d->children[i].status),"rejected");
-	int child;
-	fdt_for_each_subnode(container,blob,e->node)fdt_for_each_subnode(child,blob,container){
+	int box,child;
+	fdt_for_each_subnode(box,blob,e->node)fdt_for_each_subnode(child,blob,box){
 		bool known=false;
 		for(int i=first;i<d->child_count;i++)if(d->children[i].node==child)known=true;
 		if(known||d->child_count>=MACHINE_DESCRIPTION_MAX_DEVICES)continue;
@@ -351,13 +359,15 @@ static void resolve(struct machine_description*d){
 	}
 }
 
+/* A rejected blob may be malformed, so nothing is read from it: only its place is named. */
+static const uint8_t*select_data;
 static void rejected_description(const void*blob,const char*reason){
-	const char*model=fdt_getprop(blob,0,"model",NULL);
-	log_warn("description %s rejected: %s",model?model:"(unnamed)",reason);
+	log_warn("description at offset %zu rejected: %s",(size_t)((const uint8_t*)blob-select_data),reason);
 }
 
 static struct machine_description*activate(const void*data,size_t size,const void*root){
 	struct machine_description_selection selection;
+	select_data=data;
 	int r=machine_description_select(data,size,root,&selection,rejected_description);
 	if(r){
 		if(r!=ENOENT)log_warn("embedded description set is malformed");
