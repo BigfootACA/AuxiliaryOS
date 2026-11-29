@@ -37,15 +37,14 @@ typedef struct gfx2d_bus_call_task{
 typedef struct gfx2d_bus_close_hook{
 	window_client*client;
 	completion called;
-	bool armed,closed;
+	bool armed,closed,defer;
 }gfx2d_bus_close_hook;
 
 static void gfx2d_bus_close_hook_fn(window_client*client,gfx2d_queue*queue,void*data){
 	gfx2d_bus_close_hook*hook=data;
 	(void)queue;
 	if(client!=hook->client||!__atomic_exchange_n(&hook->armed,false,__ATOMIC_ACQ_REL))return;
-	window_gfx2d_close(client);
-	hook->closed=true;
+	if(!hook->defer)window_gfx2d_close(client),hook->closed=true;
 	complete(&hook->called);
 }
 #endif
@@ -273,11 +272,13 @@ static void gfx2d_bus_test_close_acquire(gfx2d_bus_test*t,
 		if(!window_device_registry_publish(&t->dev))registry_published=true;
 	}
 	if(target_client&&registry_published){
-		hook.client=target_client,hook.closed=false,hook.armed=true;
+		hook.client=target_client,hook.closed=false,hook.armed=true,hook.defer=true;
 		check(!window_display_fence(&display,t->conn->id,t->dev.path,target,
 			call.sequence,&fence),"a fence lookup reaches the pinned target queue");
 		check(wait_for_completion_timeout(&hook.called,20)==0&&hook.closed,
 			"a fence lookup pins its queue across target close");
+		window_gfx2d_close(target_client);
+		hook.closed=true;
 	}
 	if(fence)check(!display_fence_wait(fence,1000),
 		"a producer fence completes after its target queue closes");
