@@ -1391,6 +1391,7 @@ int display_output_refresh_link(display_output *output,
 		display_device_set_physical_size(&output->display, output->connector->width_mm,
 						 output->connector->height_mm);
 		display_device_set_safe_area(&output->display, &output->connector->safe_area);
+		(void)display_device_set_rotation(&output->display, output->connector->rotation);
 		error = display_device_init(&output->display, dev, next.scanout,
 					    next.size, next.modes, next.count, next.selected);
 	}
@@ -1969,6 +1970,7 @@ route:
 		display_device_set_physical_size(&output->display, connector->width_mm,
 						 connector->height_mm);
 		display_device_set_safe_area(&output->display, &connector->safe_area);
+		(void)display_device_set_rotation(&output->display, connector->rotation);
 		r = display_device_init(&output->display, dev, output->scanout,
 					max_size, output->modes, count, preferred);
 		if (r)

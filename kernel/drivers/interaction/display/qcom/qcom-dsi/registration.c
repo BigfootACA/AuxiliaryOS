@@ -351,7 +351,12 @@ static int dsi_output_start(qcom_dsi*d){
 		d->connector.width_mm=panel->width_mm;
 		d->connector.height_mm=panel->height_mm;
 		d->connector.safe_area=panel->safe_area;
-	}else dsi_downstream_physical_size(d,&d->connector.width_mm,&d->connector.height_mm);
+		d->connector.rotation=panel->rotation;
+	}else{
+		dsi_downstream_physical_size(d,&d->connector.width_mm,&d->connector.height_mm);
+		if(d->downstream&&display_of_read_rotation(&d->downstream_panel,&d->connector.rotation))
+			d->connector.rotation=0;
+	}
 	r=display_output_init(
 		&d->output,
 		dev,

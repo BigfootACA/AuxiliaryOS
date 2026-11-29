@@ -217,6 +217,8 @@ struct display_connector{
 	uint32_t width_mm;
 	uint32_t height_mm;
 	display_safe_area safe_area;
+	/* Clockwise rotation of the sink's picture, from its panel description. */
+	uint32_t rotation;
 	void*private;
 };
 

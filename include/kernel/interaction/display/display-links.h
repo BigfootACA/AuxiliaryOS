@@ -194,6 +194,8 @@ struct display_panel{
 	uint32_t width_mm;
 	uint32_t height_mm;
 	display_safe_area safe_area;
+	/* Clockwise output rotation from the DT rotation property, 0 when absent. */
+	uint32_t rotation;
 	mutex lock;
 	/* Unfinished teardown stages, including partially failed activation. */
 	unsigned int cleanup_pending;
@@ -234,6 +236,12 @@ extern int display_dsc_pack_pps(
 	const display_dsc_config*config,uint8_t pps[128]
 );
 extern int display_panel_register(display_panel*panel);
+/*
+ * Read a panel node's rotation property, which as in Linux panel-common counts
+ * counter-clockwise, and give the clockwise turn an output applies for it.
+ * ENOENT without the property, EINVAL for a value other than 0/90/180/270.
+ */
+extern int display_of_read_rotation(of_node*node,uint32_t*clockwise);
 extern int display_panel_unregister(display_panel*panel);
 extern display_panel*display_panel_find(of_node*node);
 extern int display_panel_prepare(display_panel*panel);

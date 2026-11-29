@@ -238,6 +238,15 @@ static void display_panel_attach_pending(display_panel*panel){
 	}
 }
 
+int display_of_read_rotation(of_node*node,uint32_t*clockwise){
+	uint32_t degrees;
+	if(unlikely(!node||!clockwise))RET(EINVAL);
+	if(of_read_u32(node,"rotation",&degrees))RET(ENOENT);
+	if(degrees!=0&&degrees!=90&&degrees!=180&&degrees!=270)RET(EINVAL);
+	*clockwise=(360U-degrees)%360U;
+	RET(0);
+}
+
 int display_panel_register(display_panel*panel){
 	display_panel*it;
 	backlight_device*backlight;
@@ -251,6 +260,8 @@ int display_panel_register(display_panel*panel){
 	}
 	if((r=display_safe_area_parse(&panel->dev->of,&panel->safe_area))!=0)
 		display_safe_area_invalidate(&panel->safe_area);
+	if(!panel->rotation&&display_of_read_rotation(&panel->dev->of,&panel->rotation)==EINVAL)
+		dev_warn(panel->dev,"ignoring an invalid rotation");
 	errno=0;
 	backlight=backlight_get_by_phandle(panel->dev,"backlight");
 	if(!backlight&&errno!=ENOENT)RET(errno?:EPROBE_DEFER);
