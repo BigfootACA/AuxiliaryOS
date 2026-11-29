@@ -6525,6 +6525,7 @@ if group_explicit desktop-idle;then
 		GUEST_QEMU_CPU="$GUEST_QEMU_CPU" \
 		python3 "$TOPDIR/utils/test-desktop-idle.py" --build "$BUILD_DIR" \
 		--mode desktop --mode mobile --mode handheld \
+		--task desktop-shell --task netd \
 		--exercise-recovery \
 		--output "$LOGDIR/desktop-idle" >"$LOGDIR/desktop-idle.log" 2>&1;then
 		say "  ok   desktop-idle: no process or kernel worker accumulated CPU ticks"

@@ -18,6 +18,18 @@ STAT = re.compile(r"^(\d+) \((.*)\) ([A-Za-z] .+)$")
 
 
 class IdleDesktop(desktop.Desktop):
+    def wait_netd_running(self, condition):
+        for _ in desktop.Wait(condition).poll(self.wait_diagnostics):
+            status = self.command("esysctl status netd")
+            main_pid = re.search(r"main-pid:\s*(\d+)", status)
+            if "status: running" in status and main_pid:
+                # netd is an applet in the nettools binary; esysmgr's main PID
+                # is the stable identity to track in /proc snapshots.
+                self.netd_pid = int(main_pid.group(1))
+                return
+            self.command("true")
+        raise RuntimeError("netd did not report a running main PID")
+
     def show_desktop(self, mode):
         self.command("busctl --timeout 300000 wait /system/config Set")
         self.call("/system/config", "Set", {"path": "/desktop/shell/mode", "value": mode})
@@ -62,7 +74,7 @@ class IdleDesktop(desktop.Desktop):
     def check_wifi_update(self):
         self.command("esysctl restart confd")
         self.command("esysctl restart netd")
-        time.sleep(2)
+        self.wait_netd_running("netd restarts before idle recovery checks")
         before = self.snapshot()
         time.sleep(2)
         after = self.snapshot()
@@ -73,15 +85,37 @@ class IdleDesktop(desktop.Desktop):
         print("PASS desktop service watches recover after owner restart", flush=True)
         self.wait_between_clock_updates()
         before = self.clock_pixels()
-        self.command("desktop-shell-network-selftest mock-radio &")
-        self.wait_log("desktop-shell mock radio: ready")
-        state = self.command("busctl --json get /system/network/Wifi/idle-test State")
-        assert '"authorized":true' in state, state
-        for _ in desktop.Wait("Wi-Fi glyph follows association", 5).poll(self.wait_diagnostics):
-            if self.clock_pixels() != before:
-                print("PASS desktop clock updated on Wi-Fi association", flush=True)
-                return
-            time.sleep(0.1)
+        self.command("esysctl stop netd")
+        for _ in desktop.Wait("netd stops for the radio fixture").poll(
+                self.wait_diagnostics):
+            if "status: stopped (success)" in self.command(
+                    "esysctl status netd"):
+                break
+            self.command("true")
+        mock_pid = 0
+        try:
+            output = self.command(
+                "desktop-shell-network-selftest mock-radio & echo $!")
+            pids = [line.strip() for line in output.splitlines()
+                    if line.strip().isdecimal()]
+            if not pids:
+                raise RuntimeError(f"mock radio did not start: {output!r}")
+            mock_pid = int(pids[-1])
+            self.wait_log("desktop-shell mock radio: ready")
+            state = self.command(
+                "busctl --json get /system/network/Wifi/idle-test State")
+            assert '"authorized":true' in state, state
+            for _ in desktop.Wait("Wi-Fi glyph follows association", 5).poll(
+                    self.wait_diagnostics):
+                if self.clock_pixels() != before:
+                    print("PASS desktop clock updated on Wi-Fi association", flush=True)
+                    return
+                time.sleep(0.1)
+        finally:
+            if mock_pid:
+                self.command(f"kill {mock_pid} 2>/dev/null || true")
+            self.command("esysctl start netd")
+            self.wait_netd_running("netd restarts after the radio fixture")
 
     def wallpaper_state(self):
         output = self.command("busctl --json get /desktop/wallpaper State")
@@ -137,6 +171,20 @@ class IdleDesktop(desktop.Desktop):
         finally:
             self.set_wallpaper("aurora")
 
+    def check_idle_wakeups(self):
+        before = self.snapshot()
+        time.sleep(5)
+        after = self.snapshot()
+        for name in ("desktop-shell", "netd"):
+            ticks = [
+                after[key] - before[key]
+                for key in before.keys() & after.keys()
+                if key[1] == name
+            ]
+            if not ticks or any(ticks):
+                raise RuntimeError(f"{name} woke while idle: {ticks}")
+        print("PASS desktop-shell and netd stay asleep while idle", flush=True)
+
     def snapshot(self):
         output = self.command(
             'echo "IDLE_SAMPLER $$"; set --; '
@@ -158,7 +206,10 @@ class IdleDesktop(desktop.Desktop):
             if pid == sampler[1]:
                 continue
             fields = tail.split()  # field 3 (state) is at index 0
-            tasks[(int(pid), name, int(fields[19]))] = int(fields[11]) + int(fields[12])
+            numeric_pid = int(pid)
+            if numeric_pid == getattr(self, "netd_pid", None):
+                name = "netd"
+            tasks[(numeric_pid, name, int(fields[19]))] = int(fields[11]) + int(fields[12])
         names = {name for _, name, _ in tasks}
         for name in ("desktop-shell", "window-manager", "esysmgr"):
             if name not in names:
@@ -204,6 +255,9 @@ def measure(args, mode):
     guest = IdleDesktop(args.build, args.output / mode, width, height, initrd="test-initramfs.cpio")
     try:
         guest.show_desktop(mode)
+        guest.netd_pid = None
+        guest.command("esysctl start netd")
+        guest.wait_netd_running("netd starts for idle sampling")
         if args.exercise_shell and mode == "mobile":
             guest.launch_mobile_app()
         time.sleep(15)
@@ -239,6 +293,7 @@ def measure(args, mode):
         if args.exercise_recovery and mode == "desktop":
             guest.check_wifi_update()
             guest.check_wallpaper_idle()
+            guest.check_idle_wakeups()
         return bool(failures)
     finally:
         guest.close()
