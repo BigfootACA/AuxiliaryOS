@@ -78,6 +78,7 @@ void window_fake_init(window_fake*fake,uint32_t width,uint32_t height){
 		.output_generation=1,
 	};
 	fake->info.format=WINDOW_FORMAT_ARGB8888;
+	fake->ui_probe=(gui_window_ui_probe){.attachment=77,.revision=1};
 }
 
 /* A fake never set up, zeroed as a static one is, has no buffer: descriptor 0 is not its. */
@@ -259,6 +260,27 @@ static int window_fake_handle(window_fake*fake,const char*method,ipcbus_view arg
 		return 0;
 	}
 	if(!strcmp(method,"Caps"))return window_fake_answer_caps(fake,answer);
+	if(!strcmp(method,"UiProbe")){
+		ipcbus_writer*writer=gui_window_answer_begin(answer);
+		window_fake_put_int(writer,"attachment",(int64_t)fake->ui_probe.attachment);
+		window_fake_put_int(writer,"revision",(int64_t)fake->ui_probe.revision);
+		window_fake_put_int(writer,"serial",(int64_t)fake->ui_probe.serial);
+		window_fake_put_int(writer,"dueNs",(int64_t)fake->ui_probe.due_ns);
+		window_fake_put_int(writer,"state",(int64_t)fake->ui_probe.state);
+		return gui_window_answer_finish(answer);
+	}
+	if(!strcmp(method,"UiCheckpoint")){
+		int64_t attachment=0,serial=0;
+		if(!window_fake_arg_int(args,"attachment",&attachment)||
+			!window_fake_arg_int(args,"serial",&serial)||
+			(uint64_t)attachment!=fake->ui_probe.attachment||
+			(uint64_t)serial!=fake->ui_probe.serial){errno=ESTALE;return -1;}
+		fake->ui_probe.state=WINDOW_UI_PROBE_ACKED;
+		fake->ui_probe.due_ns=0;
+		ipcbus_writer*writer=gui_window_answer_begin(answer);
+		window_fake_put_int(writer,"revision",(int64_t)fake->ui_probe.revision);
+		return gui_window_answer_finish(answer);
+	}
 	if(!strcmp(method,"Create"))return window_fake_create(fake,args,answer);
 	if(!strcmp(method,"SetTitle")){
 		const char*title=window_fake_arg_string(args,"title");

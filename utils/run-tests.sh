@@ -108,6 +108,7 @@ VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4"
 VALID_GROUPS="$VALID_GROUPS all-smp4 arm64-register"
 VALID_GROUPS="$VALID_GROUPS nomap"
 VALID_GROUPS="$VALID_GROUPS all-kernel"
+VALID_GROUPS="$VALID_GROUPS anr-ui"
 
 validate_group_registry(){
 	local name base group found
@@ -241,6 +242,7 @@ group_runs_case(){
 		dvfs-smp1|dvfs-smp4)group_runs_case dvfs;;
 		image-user)group_runs_case image;;
 		compress-user|compress-kernel|compress-initramfs)group_runs_case compress;;
+		anr-ui-progress)group_runs_case anr-ui;;
 		memtestdbg)group_runs_case memtest;;
 		uefi-smp4)group_runs_case uefi;;
 		*)return 1;;
@@ -515,6 +517,7 @@ run_case(){
 	esac
 	case "$args" in *driver_selftest=all*)memory=512;;esac
 	case "$name" in nomap-*)memory=1024;;esac
+	case "$name" in anr-ui-progress)memory=512;;esac
 	[ -z "$memory" ]||machine+=(-m "$memory")
 	TESTS=$((TESTS+1))
 	if ! make_dtb "$cpus" "$dtb" "${machine[@]}";then
@@ -1661,6 +1664,15 @@ run_case "gui-lvgl" 1 yes "loglevel=6 rdinit=/bin/gui-lvgl-selftest poweroff_aft
 expect_in "gui-lvgl" "$LOGDIR/gui-lvgl.log" \
 	'gui-lvgl-selftest passed' \
 	'LVGL window input and accessibility checks pass'
+
+run_case "anr-ui-progress" 1 yes \
+	"loglevel=6 rdinit=/bin/gui-anr-ui-selftest poweroff_after_test" gpu
+expect_in "anr-ui-progress" "$LOGDIR/anr-ui-progress.log" \
+	'gui-anr-ui-selftest passed' \
+	'real window input and UI checkpoint progress pass'
+expect_in "anr-ui-progress" "$LOGDIR/anr-ui-progress.log" \
+	'anr-ui-progress: production probe checkpoint passed' \
+	'the production window path retains and acknowledges one UI probe'
 
 run_case "gui-accessibility" 1 yes \
 	"loglevel=6 rdinit=/bin/gui-accessibility-selftest poweroff_after_test"

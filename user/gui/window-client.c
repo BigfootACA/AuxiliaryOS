@@ -79,11 +79,11 @@ static void gui_window_bus_events(int bus,int sub,const ipcbus_message*message,v
 		break;
 	case IPCBUS_MSG_LOST:
 		for(gui_window_client*client=listener->clients;client;client=client->listen_next)
-			gui_window_client_deliver_lost(client);
+			gui_window_client_deliver_lost(client),client->ui_probe_changed=true;
 		break;
 	case IPCBUS_MSG_HANGUP:
 		for(gui_window_client*client=listener->clients;client;client=client->listen_next)
-			client->hangup=true;
+			client->hangup=true,client->ui_probe_changed=true;
 		break;
 	default:break;
 	}
@@ -124,7 +124,9 @@ static void gui_window_bus_unlisten(void*opaque,gui_window_client*client){
 			client->listen_next=NULL;
 			if(!listener->clients){
 				/* A forked child's listener names the parent's connection, which it must leave alone. */
-				if(listener->bus==gui_bus_current())(void)ipcbus_close(listener->subscription);
+				if(listener->bus==gui_bus_current()){
+					(void)ipcbus_close(listener->subscription);
+				}
 				*link=listener->next;
 				free(listener);
 			}
@@ -269,6 +271,15 @@ static bool gui_window_get_string(ipcbus_view map,const char*key,char*value,size
 	return true;
 }
 
+static bool gui_window_parse_ui_probe(ipcbus_view value,void*result){
+	gui_window_ui_probe*probe=result;
+	return gui_window_get_uint(value,"attachment",UINT64_MAX,&probe->attachment)&&
+		gui_window_get_uint(value,"revision",UINT64_MAX,&probe->revision)&&
+		gui_window_get_uint(value,"serial",UINT64_MAX,&probe->serial)&&
+		gui_window_get_uint(value,"dueNs",UINT64_MAX,&probe->due_ns)&&
+		gui_window_get_u32(value,"state",&probe->state);
+}
+
 /* ---------------------------------------------------------- calls */
 
 /* Starts a call's arguments: a MAP naming the client, the rest to follow. */
@@ -342,6 +353,48 @@ static int gui_window_call_plain(gui_window_client*client,const char*method,ipcb
 	return gui_window_call_open(client,method,args,NULL);
 }
 
+int gui_window_client_ui_probe(gui_window_client*client,gui_window_ui_probe*probe){
+	gui_window_ui_probe parsed={0};
+	ipcbus_writer args;
+	gui_window_answer answer;
+	if(!client||!probe){errno=EINVAL;return -1;}
+	if(!gui_window_client_is_open(client)){errno=EBADF;return -1;}
+	gui_window_args(client,&args);
+	if(gui_window_call_open(client,"UiProbe",&args,&answer)<0)return -1;
+	if(!gui_window_parse_ui_probe(answer.value,&parsed)){
+		gui_window_answer_release(client,&answer);
+		errno=EPROTO;
+		return -1;
+	}
+	gui_window_answer_release(client,&answer);
+	client->ui_probe=parsed,client->ui_probe_valid=true,client->ui_probe_changed=false;
+	*probe=parsed;
+	return 0;
+}
+
+int gui_window_client_ui_checkpoint(
+	gui_window_client*client,uint64_t attachment,uint64_t serial,uint64_t*revision
+){
+	ipcbus_writer args;
+	gui_window_answer answer;
+	uint64_t value;
+	if(!client){errno=EINVAL;return -1;}
+	gui_window_args(client,&args);
+	gui_window_arg_int(&args,"attachment",(int64_t)attachment);
+	gui_window_arg_int(&args,"serial",(int64_t)serial);
+	if(gui_window_call_open(client,"UiCheckpoint",&args,&answer)<0)return -1;
+	if(!gui_window_get_uint(answer.value,"revision",UINT64_MAX,&value)){
+		gui_window_answer_release(client,&answer);
+		errno=EPROTO;
+		return -1;
+	}
+	gui_window_answer_release(client,&answer);
+	client->ui_probe.revision=value,client->ui_probe.state=WINDOW_UI_PROBE_ACKED;
+	client->ui_probe.due_ns=0,client->ui_probe_valid=true;
+	if(revision)*revision=value;
+	return 0;
+}
+
 /* A call whose answer's MAP is read by parse; EPROTO when it does not read. */
 static int gui_window_call_parse(
 	gui_window_client*client,const char*method,ipcbus_writer*args,
@@ -393,6 +446,7 @@ void gui_window_client_deliver_lost(gui_window_client*client){
 	if(!client)return;
 	if(client->info_valid)event.window_id=client->info.id;
 	gui_window_client_deliver(client,&event,1);
+	client->ui_probe_changed=true;
 }
 
 bool gui_window_client_has_events(const gui_window_client*client){
@@ -425,6 +479,9 @@ static void gui_window_client_reset_state(gui_window_client*client){
 	client->events=NULL;
 	client->event_head=client->event_count=0;
 	client->event_overflow=false;
+	client->ui_probe_changed=false;
+	client->ui_probe=(gui_window_ui_probe){0};
+	client->ui_probe_valid=false;
 	client->listen_next=NULL;
 }
 
@@ -1074,6 +1131,16 @@ static void gui_window_client_apply_event(
 			gui_window_client_forget_buffer(client);
 		}
 	}
+	else if(event->type==WINDOW_EVENT_UI_PROBE){
+		client->ui_probe=(gui_window_ui_probe){
+			.attachment=event->ui.attachment,
+			.serial=event->ui.serial,
+			.revision=event->ui.revision,
+			.state=WINDOW_UI_PROBE_PENDING,
+		};
+		client->ui_probe_valid=true;
+		client->ui_probe_changed=false;
+	}
 	else if(event->type==WINDOW_EVENT_FRAME&&client->info_valid)client->info.frame=event->frame;
 	else if(event->type==WINDOW_EVENT_DESTROYED){
 		/* The pixels stay mapped until the client lets them go. */
@@ -1129,6 +1196,20 @@ int gui_window_client_next_event(
 	int result;
 	if(!event){errno=EINVAL;return -1;}
 	if(!gui_window_client_is_open(client)){errno=EBADF;return -1;}
+	if(!client->event_count&&client->ui_probe_changed){
+		gui_window_ui_probe probe;
+		if(gui_window_client_ui_probe(client,&probe)==0){
+			/* A retained idle/cleared state needs no synthetic input event. */
+			if(probe.state!=WINDOW_UI_PROBE_PENDING)return 0;
+			*event=(struct window_event){
+				.version=WINDOW_ABI_VERSION,
+				.type=WINDOW_EVENT_UI_PROBE,
+				.window_id=client->info_valid?client->info.id:WINDOW_UAPI_ID_AUTO,
+				.ui={.attachment=probe.attachment,.serial=probe.serial,.revision=probe.revision},
+			};
+			return 1;
+		}
+	}
 	/* What has come and waits to be dispatched is the client's too. */
 	if(!client->event_count&&!client->hangup&&client->ops->wait(client->opaque,0)<0&&errno!=EINTR)return -1;
 	while((result=gui_window_client_pop_event(client,event))>0)
@@ -1423,6 +1504,7 @@ int gui_window_client_manager_status(
 
 static bool gui_window_parse_manager_window(ipcbus_view value,void*result){
 	gui_window_manager_window*window=result;
+	ipcbus_view probe=ipcbus_view_get(value,"uiProbe");
 	bool visible,focused,manager;
 	if(!gui_window_get_u32(value,"index",&window->index)||
 		!gui_window_get_u32(value,"id",&window->id)||
@@ -1444,6 +1526,10 @@ static bool gui_window_parse_manager_window(ipcbus_view value,void*result){
 		!gui_window_get_bool(value,"manager",&manager))return false;
 	window->flags=(visible?WINDOW_STATE_VISIBLE:0)|(focused?WINDOW_STATE_FOCUSED:0)|
 		(manager?WINDOW_STATE_MANAGER:0);
+	if(probe.at){
+		if(!gui_window_parse_ui_probe(probe,&window->ui_probe))return false;
+		window->ui_probe_valid=true;
+	}
 	return true;
 }
 

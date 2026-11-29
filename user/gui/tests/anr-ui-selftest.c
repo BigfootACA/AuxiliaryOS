@@ -1,0 +1,143 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include<gui/lvgl-window.h>
+#include<gui/window-client.h>
+#include<errno.h>
+#include<linux/input-event-codes.h>
+#include<lvgl.h>
+#include<pthread.h>
+#include<stdio.h>
+#include<string.h>
+
+static unsigned failures;
+static unsigned button_clicks;
+
+static void check(bool condition,const char*message){
+	if(condition)return;
+	failures++;
+	printf("FAIL: %s\n",message);
+}
+
+static void button_clicked(lv_event_t*event){
+	(void)event;
+	button_clicks++;
+}
+
+static int dispatch_window(aux_lv_window*window){
+	for(unsigned retry=0;retry<4;retry++)
+		if(aux_lv_window_dispatch_input(window)<0)return -1;
+	return 0;
+}
+
+typedef struct worker_checkpoint{
+	gui_window_client*client;
+	uint64_t attachment;
+	uint64_t serial;
+	int result;
+	int error;
+}worker_checkpoint;
+
+static void*worker_checkpoint_call(void*opaque){
+	worker_checkpoint*call=opaque;
+	uint64_t revision;
+	errno=0;
+	call->result=gui_window_client_ui_checkpoint(
+		call->client,call->attachment,call->serial,&revision
+	);
+	call->error=errno;
+	return NULL;
+}
+
+int main(void){
+	gui_window_client manager={0},peer={0};
+	aux_lv_window*window=NULL;
+	lv_obj_t*button=NULL;
+	gui_window_ui_probe first={0},second={0},after={0};
+	worker_checkpoint worker={0};
+	pthread_t thread;
+	uint32_t id=0;
+	bool manager_claimed=false,thread_started=false;
+
+	gui_window_client_init(&manager);
+	check(gui_window_client_open(&manager,0)==0,
+		"production ANR test opens a manager client on the real window bus");
+	if(!gui_window_client_is_open(&manager))goto out;
+	if(gui_window_client_manager_claim(&manager,NULL)==0)manager_claimed=true;
+	check(manager_claimed,"production ANR test claims the real output manager role");
+	window=aux_lv_window_create(&(struct aux_lv_window_create){
+		.output=0,.width=96,.height=64,.title="ANR production",
+		.decorated=false,.own_accessibility=false,
+	});
+	check(window!=NULL,"production ANR test creates a real LVGL window");
+	if(!window)goto out;
+	id=aux_lv_window_id(window);
+	button=lv_button_create(aux_lv_window_screen(window));
+	check(button!=NULL,"production ANR test creates a focused LVGL input");
+	if(!button)goto out;
+	lv_obj_set_size(button,80,40);
+	lv_obj_update_layout(aux_lv_window_screen(window));
+	lv_obj_add_event_cb(button,button_clicked,LV_EVENT_CLICKED,NULL);
+	lv_group_focus_obj(button);
+	check(gui_window_client_manager_focus(&manager,id,true,1)==0,
+		"production ANR test focuses the real client before injecting input");
+
+	gui_window_client_init(&peer);
+	check(gui_window_client_open(&peer,0)==0,
+		"production ANR test opens a second client on the same bus");
+	if(!gui_window_client_is_open(&peer))goto out;
+	check(gui_window_client_create(&peer,&(gui_window_create_options){
+		.id=WINDOW_UAPI_ID_AUTO,.width=32,.height=32,
+		.format=WINDOW_FORMAT_ARGB8888,.opacity=UINT8_MAX,
+	},NULL)==0,"production ANR test creates the second real client");
+	if(!peer.created)goto out;
+
+	check(gui_window_client_manager_inject_key(
+		&manager,id,KEY_ENTER,true,2
+	)==0&&dispatch_window(window)==0,
+		"production ANR test dispatches a held key and its probe");
+	check(gui_window_client_ui_probe(aux_lv_window_client(window),&first)==0&&
+		first.state==WINDOW_UI_PROBE_PENDING&&first.serial!=0,
+		"production ANR test reads the pending probe from its bound client");
+	check(gui_window_client_ui_probe(&peer,&second)==0&&
+		second.state==WINDOW_UI_PROBE_IDLE&&second.attachment!=first.attachment,
+		"same-bus clients keep independent retained probe state");
+
+	worker=(worker_checkpoint){
+		.client=aux_lv_window_client(window),.attachment=first.attachment,.serial=first.serial,
+	};
+	if(pthread_create(&thread,NULL,worker_checkpoint_call,&worker)==0)thread_started=true;
+	check(thread_started,"production ANR test starts a worker checkpoint attempt");
+	if(thread_started)pthread_join(thread,NULL);
+	check(worker.result<0&&worker.error==EACCES,
+		"a worker thread cannot acknowledge the UI leader's probe");
+
+	check(dispatch_window(window)==0&&aux_lv_window_checkpoint(window)==0,
+		"the common LVGL loop acknowledges the real probe");
+	check(gui_window_client_ui_probe(aux_lv_window_client(window),&after)==0&&
+		after.state==WINDOW_UI_PROBE_ACKED&&after.serial==first.serial&&
+		after.revision==first.revision,
+		"the real client retains the acknowledged serial and revision");
+
+	aux_lv_window_inject_key(window,KEY_ENTER,0);
+	check(aux_lv_timer_handler()>=0&&button_clicks==1,
+		"ordinary probe publication does not cancel held keyboard input");
+
+	gui_window_client_deliver_lost(aux_lv_window_client(window));
+	check(dispatch_window(window)==0&&aux_lv_window_checkpoint(window)==0,
+		"the real client resynchronizes after a lost event marker");
+	puts("anr-ui-progress: production probe checkpoint passed");
+
+out:
+	if(peer.created)(void)gui_window_client_destroy(&peer);
+	if(gui_window_client_is_open(&peer))(void)gui_window_client_close(&peer);
+	if(window)aux_lv_window_destroy(window);
+	if(manager_claimed)(void)gui_window_client_manager_release(&manager);
+	if(gui_window_client_is_open(&manager))(void)gui_window_client_close(&manager);
+	aux_lv_deinit();
+	if(failures){
+		printf("%u production ANR selftest failure(s)\n",failures);
+		return 1;
+	}
+	puts("gui-anr-ui-selftest passed");
+	return 0;
+}

@@ -82,6 +82,7 @@ struct window_fake{
 	char accessibility_text[WINDOW_FAKE_ACCESSIBILITY_TEXT];
 	size_t accessibility_count;
 	unsigned accessibility_sets;
+	gui_window_ui_probe ui_probe;
 };
 
 extern const gui_window_client_ops window_fake_ops;

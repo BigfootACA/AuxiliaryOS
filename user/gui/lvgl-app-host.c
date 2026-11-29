@@ -348,6 +348,10 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 					pack=aux_lv_app_rebuild(host,window,screen,pack);
 				}
 			}
+			if(aux_lv_window_checkpoint(window)<0){
+				result=-1;
+				break;
+			}
 			result=0;
 		}
 		if(prefs_watch>=0)(void)ipcbus_close(prefs_watch);

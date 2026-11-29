@@ -27,6 +27,7 @@ ifeq ($(CONFIG_MODULES),y)
 initramfs-deps += $(module-binaries) $(module-aliases) $(module-symbols)
 endif
 test-programs := ktests confd-test confctl display-refresh-test ff-focus-buttons
+test-programs += gui-anr-ui-selftest
 test-programs += console-scrollback-input
 test-programs += desktop-output-gate
 test-programs += bootmgrd-startup-test bootmgrd-efi-error-test

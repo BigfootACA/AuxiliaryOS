@@ -35,6 +35,7 @@ typedef struct gui_window_desktop gui_window_desktop;
 typedef struct gui_window_blit2d_status gui_window_blit2d_status;
 typedef struct gui_window_manager_status gui_window_manager_status;
 typedef struct gui_window_manager_window gui_window_manager_window;
+typedef struct gui_window_ui_probe gui_window_ui_probe;
 typedef struct gui_window_snapshot gui_window_snapshot;
 typedef struct gui_window_capture gui_window_capture;
 typedef struct gui_window_clipboard_status gui_window_clipboard_status;
@@ -163,6 +164,14 @@ struct gui_window_manager_status{
 	uint32_t keyboards;
 };
 
+struct gui_window_ui_probe{
+	uint64_t attachment;
+	uint64_t revision;
+	uint64_t serial;
+	uint64_t due_ns;
+	uint32_t state;
+};
+
 struct gui_window_manager_window{
 	/* WINDOW_STATE_*. */
 	uint32_t flags;
@@ -181,6 +190,8 @@ struct gui_window_manager_window{
 	uint64_t generation;
 	uint64_t frame;
 	char title[WINDOW_TITLE_MAX];
+	gui_window_ui_probe ui_probe;
+	bool ui_probe_valid;
 };
 
 struct gui_window_snapshot{
@@ -281,6 +292,9 @@ struct gui_window_client{
 	unsigned event_head;
 	unsigned event_count;
 	bool event_overflow;
+	bool ui_probe_changed;
+	gui_window_ui_probe ui_probe;
+	bool ui_probe_valid;
 	/* The transport's list of the clients it delivers to. */
 	gui_window_client*listen_next;
 };
@@ -341,6 +355,10 @@ extern void*gui_window_client_pixels(const gui_window_client*client);
 extern size_t gui_window_client_mapping_size(const gui_window_client*client);
 extern bool gui_window_client_event_replaces_buffer(
 	const gui_window_client*client,const struct window_event*event
+);
+extern int gui_window_client_ui_probe(gui_window_client*client,gui_window_ui_probe*probe);
+extern int gui_window_client_ui_checkpoint(
+	gui_window_client*client,uint64_t attachment,uint64_t serial,uint64_t*revision
 );
 extern int gui_window_client_move(
 	gui_window_client*client,int64_t x,int64_t y,uint64_t cookie

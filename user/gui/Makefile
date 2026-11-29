@@ -241,6 +241,19 @@ $(O)/user/gui-window-client-selftest.elf: $(target-user-gui-window-client-selfte
 gui-window-client-selftest: $(O)/user/gui-window-client-selftest.elf
 .PHONY: gui-window-client-selftest
 
+target-user-gui-anr-ui-selftest += $(O)/user/gui/tests/anr-ui-selftest.c.o
+target-user-gui-anr-ui-selftest += $(O)/user/libgui.so
+target-user-gui-anr-ui-selftest += $(O)/user/liblvgl.so
+target-flags-user-gui-tests-anr-ui-selftest.c.o += \
+	-DLV_CONF_INCLUDE_SIMPLE \
+	-DLV_LVGL_H_INCLUDE_SIMPLE \
+	-I$(TOPDIR)/libs/lvgl \
+	-I$(TOPDIR)/libs/lvgl/src
+$(O)/user/gui-anr-ui-selftest.elf: $(target-user-gui-anr-ui-selftest)
+
+gui-anr-ui-selftest: $(O)/user/gui-anr-ui-selftest.elf
+.PHONY: gui-anr-ui-selftest
+
 target-user-gui-activity-selftest += $(O)/user/gui/tests/activity-selftest.c.o
 target-user-gui-activity-selftest += $(O)/user/gui/activity.c.o
 

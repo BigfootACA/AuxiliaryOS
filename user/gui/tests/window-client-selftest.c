@@ -572,6 +572,31 @@ static void test_events(gui_window_client*client){
 		"a configure without a new buffer keeps the mapping");
 }
 
+static void test_ui_probe(gui_window_client*client){
+	gui_window_ui_probe probe={0};
+	uint64_t revision=0;
+	struct window_event events[]={
+		{.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
+			.input={.input_type=EV_KEY,.input_code=BTN_LEFT,.input_value=1,
+				.ui_expires_ns=UINT64_MAX}},
+		{.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_UI_PROBE,
+			.ui={.attachment=77,.serial=1,.revision=2}},
+	};
+	test.output.ui_probe=(gui_window_ui_probe){.attachment=77,.revision=2,.serial=1,
+		.state=WINDOW_UI_PROBE_PENDING,.due_ns=5};
+	check(gui_window_client_ui_probe(client,&probe)==0&&probe.state==WINDOW_UI_PROBE_PENDING&&
+		probe.attachment==77&&probe.serial==1,"window client reads its retained UI probe");
+	window_fake_events(&test.output,events,2);
+	check(gui_window_client_next_event(client,&(struct window_event){0})==1,
+		"window client receives the input probe pair");
+	check(gui_window_client_ui_checkpoint(client,77,1,&revision)==0&&revision==2&&
+		test.output.ui_probe.state==WINDOW_UI_PROBE_ACKED,
+		"window client acknowledges the exact pending UI serial");
+	errno=0;
+	check(gui_window_client_ui_checkpoint(client,77,9,NULL)<0&&errno==ESTALE,
+		"window client rejects an old or replaced UI serial");
+}
+
 static void test_destroy_close(gui_window_client*client){
 	check(gui_window_client_destroy(client)==0&&!client->created&&!client->mapping&&
 		test.output.destroys==1&&client->buffer.fd<0,"destroy lets the window and its buffer go");
@@ -616,6 +641,8 @@ int main(void){
 	test_manager(&client);
 	test_accessibility(&client);
 	test_events(&client);
+	test_ui_probe(&client);
+	puts("anr-ui-progress: probe checkpoint passed");
 	test_destroy_close(&client);
 	test_external_destroy();
 	window_fake_fini(&test.output);

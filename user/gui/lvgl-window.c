@@ -92,6 +92,12 @@ struct aux_lv_window{
 	uint8_t modifiers;
 	bool key_pressed;
 	bool key_active;
+	bool ui_probe_pending;
+	bool ui_probe_resync;
+	bool ui_expired;
+	uint64_t ui_attachment;
+	uint64_t ui_serial;
+	uint64_t ui_revision;
 	bool caps_lock;
 	bool alive;
 	bool needs_present;
@@ -156,6 +162,12 @@ static int aux_lv_window_scroll_focused(
 	aux_lv_window*window,int32_t dx,int32_t dy
 );
 static int aux_lv_direct_buffer(aux_lv_window*window);
+
+static uint64_t aux_lv_now_ns(void){
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC,&ts);
+	return (uint64_t)ts.tv_sec*1000000000U+(uint64_t)ts.tv_nsec;
+}
 
 static int aux_lv_buffer_size(uint32_t width,uint32_t height,size_t*size){
 	size_t stride;
@@ -1366,6 +1378,22 @@ static int aux_lv_dispatch_input_event(
 	bool down,cancel;
 	int handled;
 	if(!window||!event){errno=EINVAL;return -1;}
+	if(event->type==WINDOW_EVENT_UI_PROBE){
+		window->ui_attachment=event->ui.attachment;
+		window->ui_serial=event->ui.serial;
+		window->ui_revision=event->ui.revision;
+		window->ui_probe_pending=true;
+		if(event->flags&WINDOW_EVENT_OVERFLOW)window->ui_probe_resync=true;
+		return 0;
+	}
+	if(window->ui_expired&&aux_lv_event_is_input(event->type))return 0;
+	if(aux_lv_event_is_input(event->type)&&event->input.ui_expires_ns&&
+		aux_lv_now_ns()>=event->input.ui_expires_ns){
+		window->ui_expired=true;
+		aux_lv_pointer_cancel(window,window->pointer_pressed);
+		aux_lv_keyboard_reset(window);
+		return 0;
+	}
 	if(window->modal_children&&aux_lv_event_is_input(event->type))return 0;
 	/* A held-back motion reaches LVGL before anything queued after it. */
 	if(!aux_lv_event_keeps_motion(window,event))aux_lv_flush_motion(window);
@@ -1380,6 +1408,8 @@ static int aux_lv_dispatch_input_event(
 	if(event->flags&WINDOW_EVENT_OVERFLOW){
 		aux_lv_pointer_cancel(window,window->pointer_pressed);
 		aux_lv_keyboard_reset(window);
+		window->ui_probe_resync=true;
+		window->ui_expired=false;
 	}
 	if(event->type==WINDOW_EVENT_KEYBOARD_KEY){
 		/* The seat keeps Caps Lock for every window; its own key only changes that state. */
@@ -1532,6 +1562,38 @@ int aux_lv_window_dispatch_input(aux_lv_window*window){
 	if(aux_lv_dispatch_queued(window,true)<0)return -1;
 	if(!window->alive)return 0;
 	return aux_lv_dispatch_transient_events(window);
+}
+
+int aux_lv_window_checkpoint(aux_lv_window*window){
+	gui_window_ui_probe probe;
+	uint64_t revision;
+	int r;
+	if(!window||!window->alive)return 0;
+	if(window->ui_probe_resync||window->client.ui_probe_changed){
+		aux_lv_pointer_cancel(window,window->pointer_pressed);
+		aux_lv_keyboard_reset(window);
+		if((r=gui_window_client_ui_probe(&window->client,&probe))<0){
+			if(errno==ENOTSUP||errno==EACCES)return 0;
+			return -1;
+		}
+		window->ui_attachment=probe.attachment;
+		window->ui_serial=probe.serial;
+		window->ui_revision=probe.revision;
+		window->ui_probe_pending=probe.state==WINDOW_UI_PROBE_PENDING;
+		window->ui_probe_resync=false;
+	}
+	if(!window->ui_probe_pending)return 0;
+	r=gui_window_client_ui_checkpoint(
+		&window->client,window->ui_attachment,window->ui_serial,&revision
+	);
+	if(r<0){
+		if(errno==ESTALE){window->ui_probe_pending=false;window->ui_expired=false;return 0;}
+		return -1;
+	}
+	window->ui_revision=revision;
+	window->ui_probe_pending=false;
+	window->ui_expired=false;
+	return 0;
 }
 
 /*
