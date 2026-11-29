@@ -106,9 +106,13 @@ static int unit_role(const char *name)
 static void test_roles(void)
 {
 	char result[32], reason[256];
+	const char*missing_user="/etc/esysmgr/units/test-role-missing-user.yaml";
 	int status;
 	bool stopped;
 
+	unlink(missing_user);
+	check(!symlink("/dev/null",missing_user),
+		"mask the missing-user role fixture before loading units");
 	check(prctl(PR_AUX_SET_EXEC_ROLE, AUX_ROLE_SERVICE, "/tmp/ktest-role", 0, 0) < 0 &&
 		errno == EPERM,
 		"a non-manager cannot grant a role");
@@ -2311,6 +2315,7 @@ void test_esysmgr(void){
 	test_sessions();
 	check(!access("/kifs/etc/esysmgr/units/test-role-missing-user.yaml",R_OK),
 		"the trusted missing-user role fixture is present");
+	unlink(missing_user);
 	check(call("DaemonReload",NULL)<0,
 		"a trusted role service without an explicit user is refused");
 	ipcbus_destroy(bus);
