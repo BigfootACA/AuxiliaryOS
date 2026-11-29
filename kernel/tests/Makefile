@@ -12,6 +12,15 @@ target-kernel-tests += $(O)/kernel/tests/selftest.c.o
 ifeq ($(CONFIG_SELFTEST),y)
 target-kernel-tests += $(O)/kernel/tests/drivers/sensor-core-selftest.c.o
 target-kernel-tests += $(O)/kernel/tests/fixtures/sensor-sim.c.o
+
+# Keep the SCM policy fixtures available in reduced Qualcomm configurations.
+ifneq ($(CONFIG_FULL_SELFTEST),y)
+ifeq ($(CONFIG_QCOM_SOC),y)
+target-kernel-tests += $(O)/kernel/tests/drivers/qcom-scm-dload-selftest.c.o
+target-kernel-tests += $(O)/kernel/tests/drivers/qcom-scm-selftest.c.o
+target-kernel-tests += $(O)/kernel/tests/drivers/qcom-scm-boot-selftest.c.o
+endif
+endif
 target-kernel-tests += $(O)/kernel/tests/task/ns-core-selftest.c.o
 target-kernel-tests += $(O)/kernel/tests/task/ns-lifetime-selftest.c.o
 target-kernel-tests += $(O)/kernel/tests/virt/run-seq-bound-selftest.c.o

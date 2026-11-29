@@ -207,7 +207,6 @@ extern int qcom_scm_call_atomic(const qcom_scm_desc*desc,qcom_scm_res*res);
 extern bool qcom_scm_is_call_available(uint32_t service,uint32_t command);
 
 extern int qcom_scm_set_remote_state(uint32_t state,uint32_t id);
-extern int qcom_scm_set_download_mode(uint32_t mode);
 extern int qcom_scm_set_cold_boot_addr(uint64_t entry);
 extern int qcom_scm_set_warm_boot_addr(uint64_t entry);
 extern int qcom_scm_disable_pmic_arbiter(void);

@@ -7,6 +7,14 @@ config QCOM_SOC
 	help
 	  Command DB, GENI, RPMh, shared memory, GLINK, SCM and PMIC services
 	  shared by Qualcomm peripheral drivers.
+
+config QCOM_SCM_DLOAD_VERIFY_OFF_ONLY
+	bool "SCM download mode off-only verification guard"
+	depends on QCOM_SOC
+	default n
+	help
+	  Restrict this kernel's Qualcomm SCM download-mode writer to the
+	  verified off state. Non-zero requests are rejected before SCM IO.
 config COMMON_CLK_QCOM
 	bool "Qualcomm clock controllers"
 	depends on ARM || ARM64 || RISCV

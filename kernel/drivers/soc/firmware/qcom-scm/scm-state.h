@@ -35,6 +35,12 @@
 #define QCOM_SCM_SHM_SELF_OWNER_PERM_SHIFT 2U
 #define QCOM_SCM_SHM_NUM_VM_SHIFT          9U
 
+typedef enum qcom_scm_dload_source{
+	QCOM_SCM_DLOAD_DEFAULT,
+	QCOM_SCM_DLOAD_EXPLICIT,
+	QCOM_SCM_DLOAD_INVALID,
+}qcom_scm_dload_source;
+
 typedef struct qcom_scm_state{
 	device*dev;
 	clk*clocks[3];
@@ -58,6 +64,11 @@ typedef struct qcom_scm_state{
 	unsigned tzmem_external_pools;
 	uint32_t shm_bridge_vmid;
 	uint64_t dload_address;
+	int dload_dt_error;
+	qcom_scm_dload_source dload_source;
+	uint32_t dload_requested;
+	uint32_t dload_panic_mode;
+	bool dload_sdi_disable;
 	reset_controller reset;
 	bool ready;
 	bool removing;
@@ -84,16 +95,22 @@ extern int qcom_scm_call_state_with_transport(
 	qcom_scm_state*scm,const qcom_scm_desc*desc,qcom_scm_res*res,
 	bool atomic,bool clocks,const qcom_scm_test_transport*transport
 );
-extern uint32_t qcom_scm_download_mode;
 extern int qcom_scm_set_download_mode_state(qcom_scm_state*scm,uint32_t mode);
 extern int qcom_scm_set_download_mode_state_with_transport(
-	qcom_scm_state*scm,uint32_t mode,const qcom_scm_test_transport*transport
+	qcom_scm_state*scm,uint32_t mode,const qcom_scm_test_transport*transport,
+	uint32_t*bits
 );
 extern int qcom_scm_set_boot_addr_state_with_transport(
 	qcom_scm_state*scm,uint64_t entry,uint32_t cpu_mask,uint32_t flags,
 	const qcom_scm_test_transport*transport
 );
 extern int qcom_scm_parse_download_mode(const char*value,uint32_t*mode);
+extern qcom_scm_dload_source qcom_scm_select_download_mode(
+	const char*cmdline,uint32_t*mode
+);
+extern void qcom_scm_probe_download_mode(
+	qcom_scm_state*scm,const char*cmdline,const qcom_scm_test_transport*transport
+);
 extern void qcom_scm_panic_state(qcom_scm_state*scm,const qcom_scm_test_transport*transport);
 extern void qcom_scm_panic(void*data,unsigned event);
 extern void qcom_scm_shutdown_state(qcom_scm_state*scm,const qcom_scm_test_transport*transport);

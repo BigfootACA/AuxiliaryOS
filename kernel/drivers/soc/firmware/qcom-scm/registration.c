@@ -29,30 +29,6 @@
 #include<kernel/soc/watchdog.h>
 #include"tzmem.h"
 
-uint32_t qcom_scm_download_mode=QCOM_SCM_DLOAD_FULLDUMP;
-
-static void qcom_scm_download_mode_cmdline(cmdline_argument*argument){
-	uint32_t mode;
-	int r;
-	if(unlikely(!argument||!argument->value.str))return;
-	if((r=qcom_scm_parse_download_mode(argument->value.str,&mode))!=0)
-		log_warning("invalid qcom_scm.download_mode value '%s'",argument->value.str);
-	else qcom_scm_download_mode=mode;
-}
-
-REGISTER_EARLY_CMDLINE(qcom_scm_download_mode){
-	.key="qcom_scm.download_mode=",
-	.type=cmd_cb_str,
-	.callback.func=qcom_scm_download_mode_cmdline,
-};
-
-static void qcom_scm_setup_boot_mode(device*dev){
-	int r;
-	dev_info(dev,"download mode %u",qcom_scm_download_mode);
-	if((r=qcom_scm_set_download_mode(qcom_scm_download_mode))!=0)
-		dev_warning(dev,"failed to set download mode %u: %s",qcom_scm_download_mode,strerror(r));
-}
-
 int qcom_scm_get_clocks(qcom_scm_state*scm){
 	static const char*const names[]={"core","iface","bus"};
 	fdt tree=device_get_fdt(scm->dev);
@@ -203,7 +179,10 @@ static int qcom_scm_probe(device*dev){
 	if((r=qcom_scm_probe_convention(scm))!=0)goto fail;
 	if((r=qcom_scm_setup_tzmem_pool(scm))!=0)goto fail;
 	if((r=qcom_scm_setup_ext_pool(scm))!=0)goto fail;
-	if((r=qcom_scm_find_dload_address(scm))!=0)goto fail;
+	if((r=qcom_scm_find_dload_address(scm))!=0){
+		scm->dload_dt_error=r;
+		dev_error(dev,"invalid qcom,dload-mode resource: %s\n",strerror(r));
+	}
 	if((r=qcom_scm_setup_waitq(scm))!=0)goto fail;
 	if(!fallback){
 		scm->reset=(reset_controller){
@@ -218,18 +197,10 @@ static int qcom_scm_probe(device*dev){
 		if((r=reset_controller_register(&scm->reset))!=0)goto fail;
 		scm->reset_registered=true;
 	}
-	qcom_scm_state_set_ready(scm,true);
-	scm->dload_service_available=qcom_scm_is_call_available_state(scm,QCOM_SCM_SVC_BOOT,QCOM_SCM_BOOT_SET_DLOAD_MODE);
-	qcom_scm_setup_boot_mode(dev);
-	if(scm->dload_address){
-		if((r=kern_panic_notify_register(qcom_scm_panic,scm))==0)scm->panic_registered=true;
-		else dev_warning(dev,"failed to register panic notifier: %s",strerror(r));
-	}
-	if(((tree&&fdt_getprop(tree,dev->of.node,"qcom,sdi-enabled",NULL))||!qcom_scm_download_mode)&&
-		(r=qcom_scm_disable_sdi())!=0&&r!=ENOTSUP)
-		dev_warning(dev,"failed to disable SDI: %s",strerror(r));
-	if((r=kern_reboot_notify_register(REBOOT_PRIO_PRE,qcom_scm_reboot,scm))==0)scm->reboot_registered=true;
-	else dev_warning(dev,"failed to register reboot notifier: %s",strerror(r));
+	if(scm->dload_dt_error)
+		scm->dload_service_available=false;
+	else scm->dload_service_available=qcom_scm_is_call_available_state(scm,
+		QCOM_SCM_SVC_BOOT,QCOM_SCM_BOOT_SET_DLOAD_MODE);
 	dev_info(
 		dev,
 		"Qualcomm SCM%s using %s convention%s",
@@ -238,6 +209,18 @@ static int qcom_scm_probe(device*dev){
 		scm->irq_registered?" with wait-queue IRQ":""
 	);
 	if((r=device_dma_handoff_register(&scm->handoff,dev,NULL))!=0)goto fail;
+	if((r=kern_reboot_notify_register(REBOOT_PRIO_PRE,qcom_scm_reboot,scm))==0)
+		scm->reboot_registered=true;
+	else dev_error(dev,"failed to register reboot notifier: %s",strerror(r));
+	qcom_scm_probe_download_mode(scm,cmdline_get(),NULL);
+#ifndef CONFIG_QCOM_SCM_DLOAD_VERIFY_OFF_ONLY
+	if(scm->dload_address&&scm->dload_panic_mode){
+		if((r=kern_panic_notify_register(qcom_scm_panic,scm))==0)
+			scm->panic_registered=true;
+		else dev_warning(dev,"failed to register panic notifier: %s",strerror(r));
+	}
+#endif
+	qcom_scm_state_set_ready(scm,true);
 	/* As Linux qcom_scm_probe(): the hypervisor watchdog has no DT node of its own. */
 	if(!fallback&&(r=gunyah_watchdog_register(dev))!=0&&r!=ENODEV)
 		dev_warning(dev,"Gunyah watchdog unavailable: %s",strerror(r));

@@ -126,7 +126,7 @@ VALID_GROUPS="$VALID_GROUPS gui-xml"
 VALID_GROUPS="$VALID_GROUPS desktop-shell-taskbar"
 VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fat fd exec mm"
 VALID_GROUPS="$VALID_GROUPS of-api uefi all-smp1 memtest initrd irq logger drivers user zram"
-VALID_GROUPS="$VALID_GROUPS riscv-task-irq smccc irq-action-race"
+VALID_GROUPS="$VALID_GROUPS riscv-task-irq smccc irq-action-race qcom-scm-dload"
 VALID_GROUPS="$VALID_GROUPS signal pipe mmap poweroff bootmgrd sshd ext rofs backtrace"
 VALID_GROUPS="$VALID_GROUPS boot boot-linux window sched socket serial init plain debug verbose maxcpus"
 VALID_GROUPS="$VALID_GROUPS efi-net efi-nv efi-el1 bluetooth netdevice nettools image"
@@ -324,6 +324,7 @@ group_runs_case(){
 		efi-el1-vhe-smp4)group_runs_case efi-el1;;
 		gui-xml)group_runs_case gui;;
 		uas-*)group_runs_case uas;;
+		qcom-scm-dload-default-smp1|qcom-scm-dload-off-smp1)group_runs_case qcom-scm-dload;;
 		*)return 1;;
 	esac
 }
@@ -1401,6 +1402,23 @@ for cpus in 1 4;do
 	expect_in "dmabuf-smp$cpus" "$LOGDIR/dmabuf-smp$cpus.log" \
 		'sync-file close/signal race: 256 passed, 0 failed' "concurrent close and signal retain callback storage"
 done
+
+run_case "qcom-scm-dload-default-smp1" 1 yes \
+	"loglevel=6 driver_selftest=qcom-scm-dload,qcom-scm,qcom-scm-boot kernel_only_test"
+expect_in "qcom-scm-dload-default-smp1" "$LOGDIR/qcom-scm-dload-default-smp1.log" \
+	'Qualcomm SCM download mode self test: [1-9][0-9]* passed, 0 failed' \
+	"SCM download mode default policy fixture executes"
+expect_in "qcom-scm-dload-default-smp1" "$LOGDIR/qcom-scm-dload-default-smp1.log" \
+	'qcom-scm dload probe fixture source=0 requested=1 mode=1' \
+	"SCM default policy reaches a verified full-mode probe"
+run_case "qcom-scm-dload-off-smp1" 1 yes \
+	"loglevel=6 qcom_scm.download_mode=0 driver_selftest=qcom-scm-dload,qcom-scm,qcom-scm-boot kernel_only_test"
+expect_in "qcom-scm-dload-off-smp1" "$LOGDIR/qcom-scm-dload-off-smp1.log" \
+	'Qualcomm SCM download mode self test: [1-9][0-9]* passed, 0 failed' \
+	"SCM download mode explicit off fixture executes"
+expect_in "qcom-scm-dload-off-smp1" "$LOGDIR/qcom-scm-dload-off-smp1.log" \
+	'qcom-scm dload probe fixture source=1 requested=0 mode=0' \
+	"SCM explicit off policy reaches a verified off probe"
 
 run_case "efi-net" 4 no "loglevel=6 driver_selftest=efi-net,efi-net-regression,efi-net-ip6-config kernel_only_test" net
 expect_in "efi-net" "$LOGDIR/efi-net.log" \
