@@ -196,17 +196,9 @@ int window_hit_test_locked(
 	uint64_t local_x,local_y;
 	display_layer_info layer;
 	window_info current;
-	display_device*display;
-	display_safe_area safe_area;
-	uint32_t width,height;
 	if(target)*target=NULL;
 	if(unlikely(!compositor||!info))RET(EINVAL);
-	display=display_from_device(compositor->display);
-	if(!display)return ENODEV;
-	if(display_get_safe_area_snapshot(compositor->display,&safe_area,&width,&height)!=0)return ENODEV;
-	if(x<0||y<0||x>=(int64_t)width||y>=(int64_t)height||
-		!display_safe_area_pixel_allowed(&safe_area,width,height,
-			(uint32_t)x,(uint32_t)y))return ENOENT;
+	if(!window_output_pixel_allowed(compositor->display,x,y))return ENOENT;
 	for(window*win=compositor->windows;win;win=win->next){
 		if(
 			!win->registered||win->input_ignore||

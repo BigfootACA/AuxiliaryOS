@@ -383,18 +383,10 @@ void window_seat_pointer_update_locked(
 	window_hit_info hit;
 	window_info*target=NULL;
 	window_seat_event event;
-	display_device*display;
-	display_safe_area safe_area;
-	uint32_t width,height;
 	uint32_t region=0;
 	seat->pointer_x=x,seat->pointer_y=y;
-	display=display_from_device(seat->compositor->display);
-	if(display&&display_get_safe_area_snapshot(
-		seat->compositor->display,&safe_area,&width,&height)!=0)display=NULL;
-	if(seat->pointer_grab_valid&&display&&
-		(x<0||y<0||x>=(int64_t)width||y>=(int64_t)height||
-		!display_safe_area_pixel_allowed(&safe_area,width,height,
-			(uint32_t)x,(uint32_t)y))){
+	if(seat->pointer_grab_valid&&
+		!window_output_pixel_allowed(seat->compositor->display,x,y)){
 		window_seat_pointer_cancel_locked(seat,source,input,batch);
 		window_seat_pointer_leave_locked(seat,source,input,batch);
 	}
@@ -765,11 +757,8 @@ int window_seat_route_pointer_position(
 	if(unlikely(!window_seat_valid_locked(seat)||seat->stopping))r=ENODEV;
 	else if(unlikely(compositor->updating||compositor->committing))r=EBUSY;
 	else{
-		screen*output=display_get_screen(compositor->display);
-		if(!output)r=ENODEV;
-		else{
-			r=screen_get_info(output,&info);
-			display_put_screen(output);
+		{
+			r=window_output_logical_info(compositor->display,&info);
 			if(!r){
 				if(!info.width||!info.height)r=ENODEV;
 				else{

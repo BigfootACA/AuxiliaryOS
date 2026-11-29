@@ -77,15 +77,37 @@ void window_seat_axis_reset(window_seat_axis*axis){
 }
 
 static int window_seat_output_info(window_seat*seat,screen_info*info){
-	screen*output;
-	int r;
 	if(unlikely(!seat||!seat->compositor||!info))RET(ENODEV);
-	output=display_get_screen(seat->compositor->display);
-	if(unlikely(!output||!info))RET(ENODEV);
-	r=screen_get_info(output,info);
-	if(!r&&unlikely(!info->width||!info->height||info->width>(size_t)INT64_MAX||info->height>(size_t)INT64_MAX))r=ERANGE;
-	display_put_screen(output);
-	return r;
+	return window_output_logical_info(seat->compositor->display,info);
+}
+
+static uint32_t window_seat_rotation(window_seat*seat){
+	uint32_t rotation=0;
+	if(seat&&seat->compositor)(void)display_get_rotation(seat->compositor->display,&rotation);
+	return rotation;
+}
+
+/* A scanout point as the logical output shows it; width and height are logical. */
+static void window_seat_logical_point(
+	uint32_t rotation,size_t width,size_t height,int64_t sx,int64_t sy,int64_t*x,int64_t*y
+){
+	switch(rotation){
+	case 90:*x=sy,*y=(int64_t)height-1-sx;break;
+	case 180:*x=(int64_t)width-1-sx,*y=(int64_t)height-1-sy;break;
+	case 270:*x=(int64_t)width-1-sy,*y=sx;break;
+	default:*x=sx,*y=sy;break;
+	}
+}
+
+static void window_seat_scanout_point(
+	uint32_t rotation,size_t width,size_t height,int64_t x,int64_t y,int64_t*sx,int64_t*sy
+){
+	switch(rotation){
+	case 90:*sx=(int64_t)height-1-y,*sy=x;break;
+	case 180:*sx=(int64_t)width-1-x,*sy=(int64_t)height-1-y;break;
+	case 270:*sx=y,*sy=(int64_t)width-1-x;break;
+	default:*sx=x,*sy=y;break;
+	}
 }
 
 static int window_seat_gesture_contact_index_locked(
@@ -758,17 +780,10 @@ int window_seat_add_input(window_seat*seat,input_dev*device){
 static bool window_seat_touch_allowed(
 	window_seat*seat,const window_seat_touch*touch
 ){
-	display_device*display;
-	display_safe_area safe_area;
-	uint32_t width=0,height=0;
 	if(!seat||!touch||!seat->compositor)return false;
-	display=display_from_device(seat->compositor->display);
-	if(!display||display_get_safe_area_snapshot(
-		seat->compositor->display,&safe_area,&width,&height)!=0)return false;
-	return touch->global_x>=0&&touch->global_y>=0&&
-		touch->global_x<(int64_t)width&&touch->global_y<(int64_t)height&&
-		display_safe_area_pixel_allowed(&safe_area,width,height,
-			(uint32_t)touch->global_x,(uint32_t)touch->global_y);
+	return window_output_pixel_allowed(
+		seat->compositor->display,touch->global_x,touch->global_y
+	);
 }
 
 static void window_seat_touch_flush_locked(
@@ -922,6 +937,8 @@ static void window_seat_touch_flush_locked(
 			touch->tracking_id=-1;
 			touch->x_valid=false;
 			touch->y_valid=false;
+			touch->panel_x_valid=false;
+			touch->panel_y_valid=false;
 		}
 		touch->down_pending=false;
 		touch->up_pending=false;
@@ -1354,8 +1371,18 @@ static int window_seat_pointer_flush_locked(
 	}
 	vertical=window_seat_axis_resolve(&source->vertical_axis,&vertical_value,&vertical_change);
 	horizontal=window_seat_axis_resolve(&source->horizontal_axis,&horizontal_value,&horizontal_change);
-	if(source->absolute_x_changed)x=window_seat_map_axis(source->device,ABS_X,source->absolute_x,output.width);
-	if(source->absolute_y_changed)y=window_seat_map_axis(source->device,ABS_Y,source->absolute_y,output.height);
+	if(source->absolute_x_changed||source->absolute_y_changed){
+		/* Absolute devices report against the scanout, before the output rotation. */
+		uint32_t rotation=window_seat_rotation(seat);
+		bool swap=rotation==90||rotation==270;
+		int64_t sx,sy;
+		window_seat_scanout_point(rotation,output.width,output.height,x,y,&sx,&sy);
+		if(source->absolute_x_changed)
+			sx=window_seat_map_axis(source->device,ABS_X,source->absolute_x,swap?output.height:output.width);
+		if(source->absolute_y_changed)
+			sy=window_seat_map_axis(source->device,ABS_Y,source->absolute_y,swap?output.width:output.height);
+		window_seat_logical_point(rotation,output.width,output.height,sx,sy,&x,&y);
+	}
 	destination_x=window_seat_add_saturated(x,source->relative_x);
 	destination_y=window_seat_add_saturated(y,source->relative_y);
 	if(touchpad_handled){
@@ -1528,14 +1555,24 @@ static void window_seat_touch_position_locked(
 	window_seat_touch*touch=&source->touches[source->multitouch?source->current_slot:0];
 	screen_info output;
 	unsigned axis=source->multitouch?(code==ABS_MT_POSITION_X?ABS_MT_POSITION_X:ABS_MT_POSITION_Y):(code==ABS_X?ABS_X:ABS_Y);
+	uint32_t rotation;
+	bool swap;
+	int64_t x,y;
 	if(window_seat_output_info(seat,&output)!=0)return;
+	/* Touch panels report against the scanout; each logical axis follows one scanout axis. */
+	rotation=window_seat_rotation(seat),swap=rotation==90||rotation==270;
 	if(code==ABS_X||code==ABS_MT_POSITION_X){
-		touch->global_x=window_seat_map_axis(source->device,axis,input->value,output.width);
-		touch->x_valid=true;
+		touch->panel_x=window_seat_map_axis(source->device,axis,input->value,swap?output.height:output.width);
+		touch->panel_x_valid=true;
 	}else{
-		touch->global_y=window_seat_map_axis(source->device,axis,input->value,output.height);
-		touch->y_valid=true;
+		touch->panel_y=window_seat_map_axis(source->device,axis,input->value,swap?output.width:output.height);
+		touch->panel_y_valid=true;
 	}
+	window_seat_logical_point(rotation,output.width,output.height,touch->panel_x,touch->panel_y,&x,&y);
+	touch->x_valid=swap?touch->panel_y_valid:touch->panel_x_valid;
+	touch->y_valid=swap?touch->panel_x_valid:touch->panel_y_valid;
+	if(touch->x_valid)touch->global_x=x;
+	if(touch->y_valid)touch->global_y=y;
 	touch->position_changed=true;
 	touch->change=*input;
 }

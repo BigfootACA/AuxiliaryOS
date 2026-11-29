@@ -102,6 +102,10 @@ extern void window_end_scene_update(window_compositor*compositor);
 extern bool window_apply_pending_layer_states(window_compositor*compositor);
 extern void window_present_pending(window_compositor*compositor);
 extern int window_layer_mapped_area(window*win,area*mapped);
+/* The output's screen info at its logical size, which a rotation may swap. */
+extern int window_output_logical_info(device*display,screen_info*info);
+/* Test a point in logical output coordinates against the panel's safe area. */
+extern bool window_output_pixel_allowed(device*display,int64_t x,int64_t y);
 extern int window_refresh_transition(window*win,const area*old_area);
 extern void window_discard_deferred(window_compositor*compositor);
 extern int window_begin_commit(

@@ -921,8 +921,8 @@ int window_method_manager_capture(window_request*request){
 	CHKRET(window_manager_require(request->client));
 	CHKRET(window_format_from_value(format_value,&format));
 	if(!(output=display_get_screen(request->device->display)))RET(ENODEV);
-	width=output->width,height=output->height;
 	display_put_screen(output);
+	CHKRET(display_get_logical_size(request->device->display,&width,&height));
 	bytes=color_format_bytes(format);
 	if(!bytes||!width||!height||width>UINT32_MAX/bytes||height>UINT32_MAX)RET(EOVERFLOW);
 	stride=width*bytes;

@@ -268,6 +268,59 @@ uint32_t window_form_factor_from_output(const of_node*node){
 	return WINDOW_FORM_FACTOR_UNKNOWN;
 }
 
+static void window_safe_area_rotate_rect(
+	uint32_t rotation,uint32_t native_width,uint32_t native_height,
+	uint32_t*x,uint32_t*y,uint32_t*width,uint32_t*height
+){
+	uint32_t x0=*x,y0=*y,w=*width,h=*height;
+	uint32_t x1=x0+w,y1=y0+h;
+	switch(rotation){
+	case 90:*x=y0,*y=native_width-x1,*width=h,*height=w;break;
+	case 180:*x=native_width-x1,*y=native_height-y1;break;
+	case 270:*x=native_height-y1,*y=x0,*width=h,*height=w;break;
+	default:break;
+	}
+}
+
+/* Convert panel geometry from scanout coordinates to the output's logical axes. */
+static void window_safe_area_rotate(
+	display_safe_area*area,uint32_t rotation,uint32_t native_width,uint32_t native_height
+){
+	uint32_t corner[DISPLAY_SAFE_AREA_CORNER_COUNT];
+	if(!area||area->invalid||area->cutout_count>DISPLAY_SAFE_AREA_CUTOUT_MAX)return;
+	if(rotation!=90&&rotation!=180&&rotation!=270)return;
+	if(area->clip.kind==DISPLAY_CLIP_RECT)
+		window_safe_area_rotate_rect(rotation,native_width,native_height,
+			&area->clip.x,&area->clip.y,&area->clip.width,&area->clip.height);
+	else if(area->clip.kind==DISPLAY_CLIP_CIRCLE){
+		uint32_t cx=area->clip.cx,cy=area->clip.cy;
+		switch(rotation){
+		case 90:area->clip.cx=cy,area->clip.cy=native_width-1U-cx;break;
+		case 180:area->clip.cx=native_width-1U-cx,area->clip.cy=native_height-1U-cy;break;
+		case 270:area->clip.cx=native_height-1U-cy,area->clip.cy=cx;break;
+		}
+	}
+	for(size_t index=0;index<area->cutout_count;index++)
+		window_safe_area_rotate_rect(rotation,native_width,native_height,
+			&area->cutouts[index].x,&area->cutouts[index].y,
+			&area->cutouts[index].width,&area->cutouts[index].height);
+	memcpy(corner,area->corner_radius,sizeof(corner));
+	switch(rotation){
+	case 90:
+		area->corner_radius[0]=corner[1],area->corner_radius[1]=corner[2];
+		area->corner_radius[2]=corner[3],area->corner_radius[3]=corner[0];
+		break;
+	case 180:
+		area->corner_radius[0]=corner[2],area->corner_radius[1]=corner[3];
+		area->corner_radius[2]=corner[0],area->corner_radius[3]=corner[1];
+		break;
+	case 270:
+		area->corner_radius[0]=corner[3],area->corner_radius[1]=corner[0];
+		area->corner_radius[2]=corner[1],area->corner_radius[3]=corner[2];
+		break;
+	}
+}
+
 int window_method_caps(window_request*request){
 	window_device*windowdev=request->device;
 	uint32_t features=WINDOW_FEATURE_MMAP|WINDOW_FEATURE_DAMAGE|
@@ -285,6 +338,8 @@ int window_method_caps(window_request*request){
 	display_safe_area safe_area;
 	display_mode mode;
 	screen_info output_info;
+	uint32_t rotation=0;
+	size_t logical_width=0,logical_height=0;
 	int r;
 	if((r=display_get_output_snapshot(
 		windowdev->display,&safe_area,&mode,&output_info,
@@ -292,10 +347,22 @@ int window_method_caps(window_request*request){
 	))!=0)return r;
 	if(mode.width>UINT32_MAX||mode.height>UINT32_MAX)return EOVERFLOW;
 	if(mode.width!=output_info.width||mode.height!=output_info.height)return ESTALE;
-	if(width_mm&&height_mm&&
-		!window_caps_dpi(&mode,width_mm,height_mm,&dpi_x,&dpi_y))features|=WINDOW_FEATURE_PHYSICAL_SIZE;
-	else width_mm=height_mm=dpi_x=dpi_y=0;
+	if((r=display_get_logical_size(windowdev->display,&logical_width,&logical_height))!=0)return r;
+	if(logical_width>UINT32_MAX||logical_height>UINT32_MAX)return EOVERFLOW;
+	if((r=display_get_rotation(windowdev->display,&rotation))!=0)return r;
+	if(width_mm&&height_mm&&window_caps_dpi(&mode,width_mm,height_mm,&dpi_x,&dpi_y)==0){
+		features|=WINDOW_FEATURE_PHYSICAL_SIZE;
+		if(rotation==90||rotation==270){
+			uint32_t swap=width_mm;
+			width_mm=height_mm,height_mm=swap;
+			swap=dpi_x,dpi_x=dpi_y,dpi_y=swap;
+		}
+	}else width_mm=height_mm=dpi_x=dpi_y=0;
 	form_factor=window_form_factor_from_output(&windowdev->display->of);
+		window_safe_area_rotate(&safe_area,rotation,(uint32_t)mode.width,(uint32_t)mode.height);
+		if(display_safe_area_validate(&safe_area,(uint32_t)logical_width,
+			(uint32_t)logical_height)!=0)
+			display_safe_area_invalidate(&safe_area);
 	if(!safe_area.invalid&&!display_safe_area_empty(&safe_area))
 		features|=WINDOW_FEATURE_SAFE_AREA;
 	else display_safe_area_clear(&safe_area);
@@ -308,8 +375,9 @@ int window_method_caps(window_request*request){
 		WINDOW_FORMAT_BIT(WINDOW_FORMAT_BGRA8888)|WINDOW_FORMAT_BIT(WINDOW_FORMAT_RGBA8888)
 	);
 	window_reply_uint(request,"format",window_format_value(mode.format));
-	window_reply_uint(request,"width",mode.width);
-	window_reply_uint(request,"height",mode.height);
+	window_reply_uint(request,"width",logical_width);
+	window_reply_uint(request,"height",logical_height);
+	window_reply_uint(request,"rotation",rotation);
 	window_reply_uint(request,"generation",output_info.generation);
 	window_reply_uint(request,"widthMm",width_mm);
 	window_reply_uint(request,"heightMm",height_mm);

@@ -398,14 +398,8 @@ static int64_t window_input_add_saturated(int64_t value,int64_t increment){
 }
 
 static int window_input_output_info(window_device*windowdev,screen_info*info){
-	screen*output;
-	int r;
 	if(unlikely(!windowdev||!windowdev->display||!info))RET(ENODEV);
-	if(unlikely(!(output=display_get_screen(windowdev->display))))RET(ENODEV);
-	r=screen_get_info(output,info);
-	if(!r&&unlikely(!info->width||!info->height||info->width>(size_t)INT64_MAX||info->height>(size_t)INT64_MAX))r=ERANGE;
-	display_put_screen(output);
-	return r;
+	return window_output_logical_info(windowdev->display,info);
 }
 
 static void window_input_update_pointer_output(input_dev*device,window_device*target){

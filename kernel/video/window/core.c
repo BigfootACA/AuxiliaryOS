@@ -54,6 +54,43 @@ static void window_replay_work(work_struct*work){
 	if(present)window_present_pending(compositor);
 }
 
+int window_output_logical_info(device*display,screen_info*info){
+	screen*output;
+	size_t width,height;
+	int r;
+	if(unlikely(!display||!info))RET(ENODEV);
+	if(unlikely(!(output=display_get_screen(display))))RET(ENODEV);
+	r=screen_get_info(output,info);
+	display_put_screen(output);
+	if(!r)r=display_get_logical_size(display,&width,&height);
+	if(!r)info->width=width,info->height=height;
+	if(!r&&unlikely(!info->width||!info->height||info->width>(size_t)INT64_MAX||info->height>(size_t)INT64_MAX))r=ERANGE;
+	return r;
+}
+
+bool window_output_pixel_allowed(device*dev,int64_t x,int64_t y){
+	display_device*display=display_from_device(dev);
+	area logical,scanout;
+	uint64_t width,height;
+	uintn_t flags;
+	bool allowed=false,swap;
+	if(!display||x<0||y<0||x>=INT64_MAX||y>=INT64_MAX)return false;
+	flags=spinlock_lock_irqsave(&display->screen.lock);
+	swap=display->rotation==90||display->rotation==270;
+	width=swap?display->screen.height:display->screen.width;
+	height=swap?display->screen.width:display->screen.height;
+	if((uint64_t)x<width&&(uint64_t)y<height&&
+		display->screen.width<=UINT32_MAX&&display->screen.height<=UINT32_MAX){
+		logical=(area){{x,y},{x+1,y+1}};
+		if(display_area_to_scanout(display,&logical,&scanout))
+			allowed=display_safe_area_pixel_allowed(&display->safe_area,
+				(uint32_t)display->screen.width,(uint32_t)display->screen.height,
+				(uint32_t)scanout.s.x,(uint32_t)scanout.s.y);
+	}
+	spinlock_unlock_irqrestore(&display->screen.lock,flags);
+	return allowed;
+}
+
 static bool window_compositor_valid(window_compositor*compositor){
 	screen*output;
 	bool valid;
@@ -770,7 +807,7 @@ static void window_flush_worker(work_struct*work){
 	for(;;){
 		uint64_t epoch=display_compose_epoch(display),now;
 		screen*scr;
-		area damage;
+		area damage,scanout;
 		uintn_t flags;
 		int r;
 		flags=spinlock_lock_irqsave(&compositor->lock);
@@ -781,8 +818,9 @@ static void window_flush_worker(work_struct*work){
 		damage=compositor->flush_area;
 		compositor->flush_valid=false;
 		spinlock_unlock_irqrestore(&compositor->lock,flags);
+		if(!display_area_to_scanout(display,&damage,&scanout))continue;
 		scr=display_get_screen(compositor->display);
-		r=scr?screen_refresh_replace(scr,&damage):ENODEV;
+		r=scr?screen_refresh_replace(scr,&scanout):ENODEV;
 		if(r!=EBUSY){
 			/* Flushed, or refused for good: the next damage, if any, is looked at afresh. */
 			if(scr)display_put_screen(scr);
@@ -816,10 +854,15 @@ static int window_flush_area(window_compositor*compositor,const area*mapped){
 	screen*scr;
 	int r;
 	if(unlikely(!compositor||!mapped))RET(EINVAL);
+	area scanout;
 	scr=display_get_screen(compositor->display);
 	if(!scr)RET(ENODEV);
+	if(!display_area_to_scanout(display_from_device(compositor->display),mapped,&scanout)){
+		display_put_screen(scr);
+		RET(0);
+	}
 	(void)window_apply_pending_layer_states(compositor);
-	r = screen_refresh_replace(scr, mapped);
+	r=screen_refresh_replace(scr,&scanout);
 	display_put_screen(scr);
 	if(r==EBUSY&&sched_is_enabled()){
 		window_flush_keep(compositor,mapped,true);

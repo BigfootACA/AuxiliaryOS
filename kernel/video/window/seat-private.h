@@ -78,6 +78,11 @@ struct window_seat_touch{
 	input_event_data change;
 	int64_t global_x;
 	int64_t global_y;
+	/* Last position on the scanout, as the device reports it before the output rotation. */
+	int64_t panel_x;
+	int64_t panel_y;
+	bool panel_x_valid;
+	bool panel_y_valid;
 	int tracking_id;
 	uint64_t contact_generation;
 	int tool_type;
