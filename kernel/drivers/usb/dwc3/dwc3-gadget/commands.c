@@ -2,6 +2,7 @@
 #include<kernel/core/initdata.h>
 #include<kernel/ipc/kobject-bus.h>
 #include"gadget-controller.h"
+#include"../dwc3-qcom.h"
 #include<kernel/soc/iommu.h>
 
 static int dwc3_counter_namespace_prepare(void){
@@ -42,6 +43,17 @@ bool dwc3_gadget_of_bool(device*dev,const char*name){
 	int length;
 	if(!dev||!(tree=of_node_get_fdt(&dev->of)))return false;
 	return fdt_getprop(tree,dev->of.node,name,&length)!=NULL;
+}
+
+/* The core is a flat Qualcomm node, or the child of a Qualcomm wrapper. */
+bool dwc3_gadget_qcom_glue(device*dev){
+	qcom_dwc3_node_kind kind;
+	fdt tree;
+	int parent;
+	if(!dev||!(tree=of_node_get_fdt(&dev->of))||dev->of.node<0)return false;
+	if(!qcom_dwc3_node_classify(tree,dev->of.node,&kind)&&kind==QCOM_DWC3_NODE_FLAT)return true;
+	if((parent=fdt_parent_offset(tree,dev->of.node))<0)return false;
+	return !qcom_dwc3_node_classify(tree,parent,&kind)&&kind==QCOM_DWC3_NODE_WRAPPER;
 }
 
 bool dwc3_dma_fits(const dwc3_gadget*g,dma_addr_t dma,size_t size){

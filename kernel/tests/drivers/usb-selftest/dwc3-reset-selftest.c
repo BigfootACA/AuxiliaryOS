@@ -115,6 +115,38 @@ static void reset_write_reg(dwc3_gadget*g,unsigned offset,uint32_t value){
 	*reg=value;
 }
 
+/* Qualcomm glue: a flat node, or the child of any wrapper binding. */
+void test_dwc3_qcom_glue(void){
+	static const char*const wrappers[]={"qcom,dwc3","qcom,sdm845-dwc3","qcom,sdm660-dwc3","qcom,dwc-usb3-msm"};
+	uint8_t tree_buffer[1024];
+	fdt tree=tree_buffer;
+	struct device dev={0};
+	int node,child;
+	dev.of.fdt=&tree;
+	check(!fdt_create_empty_tree(tree,sizeof(tree_buffer))&&
+	      (node=fdt_add_subnode(tree,0,"usb"))>=0&&
+	      !fdt_setprop_string(tree,node,"compatible","qcom,snps-dwc3"),
+	      "build a flat Qualcomm DWC3 node");
+	dev.of.node=fdt_path_offset(tree,"/usb");
+	check(dwc3_gadget_qcom_glue(&dev),"a flat Qualcomm DWC3 node is Qualcomm glue");
+	for(size_t i=0;i<ARRAYLEN(wrappers);i++){
+		check(!fdt_create_empty_tree(tree,sizeof(tree_buffer))&&
+		      (node=fdt_add_subnode(tree,0,"usb"))>=0&&
+		      !fdt_setprop_string(tree,node,"compatible",wrappers[i])&&
+		      (child=fdt_add_subnode(tree,node,"dwc3"))>=0&&
+		      !fdt_setprop_string(tree,child,"compatible","snps,dwc3"),
+		      "build a Qualcomm DWC3 wrapper");
+		dev.of.node=fdt_path_offset(tree,"/usb/dwc3");
+		check(dwc3_gadget_qcom_glue(&dev),"the core under every Qualcomm wrapper is Qualcomm glue");
+	}
+	check(!fdt_create_empty_tree(tree,sizeof(tree_buffer))&&
+	      (node=fdt_add_subnode(tree,0,"usb"))>=0&&
+	      !fdt_setprop_string(tree,node,"compatible","snps,dwc3"),
+	      "build a plain DWC3 node");
+	dev.of.node=fdt_path_offset(tree,"/usb");
+	check(!dwc3_gadget_qcom_glue(&dev),"a plain DWC3 node is not Qualcomm glue");
+}
+
 void test_dwc3_reset_setup_transfer(void){
 	test_dwc3_maximum_speed();
 	dwc3_gadget*gadget=zalloc(sizeof(*gadget));
@@ -165,6 +197,7 @@ void test_dwc3_reset_setup_transfer(void){
 	check(params.besl_deep == 15, "clamp the deep BESL to its four-bit maximum");
 	check(!fdt_setprop(lpm_fdt, 0, "snps,dis_enblslpm_quirk", NULL, 0),
 	      "disable hardware LPM signaling in the fixture");
+	gadget->dis_enblslpm=true;
 	dwc3_gadget_ops.get_config_params(&gadget->gadget, &params);
 	check(params.besl_baseline == USB_DEFAULT_BESL_UNSPECIFIED &&
 	      params.besl_deep == USB_DEFAULT_BESL_UNSPECIFIED,
@@ -173,6 +206,7 @@ void test_dwc3_reset_setup_transfer(void){
 	check(!fdt_delprop(lpm_fdt, 0, "snps,dis_enblslpm_quirk") &&
 	      !fdt_setprop(lpm_fdt, 0, "snps,hird-threshold", &hird, sizeof(hird)),
 	      "restore the USB2 LPM policy for connect-done");
+	gadget->dis_enblslpm=false;
 	gadget->snpsid = 0x33313130U;
 	gadget->length = DWC3_DEPCMD(3) + sizeof(uint32_t);
 	gadget->write_reg=reset_write_reg;

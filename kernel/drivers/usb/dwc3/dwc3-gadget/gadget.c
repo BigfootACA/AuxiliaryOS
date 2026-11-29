@@ -342,7 +342,7 @@ static void dwc3_gadget_config_params(usb_gadget *gadget, struct usb_dcd_config_
 
 	params->besl_baseline = USB_DEFAULT_BESL_UNSPECIFIED;
 	params->besl_deep = USB_DEFAULT_BESL_UNSPECIFIED;
-	if (!g->dev || !dwc3_gadget_of_bool(g->dev, "snps,dis_enblslpm_quirk")) {
+	if (!g->dis_enblslpm) {
 		params->besl_baseline = 1;
 		if (g->dev && dwc3_gadget_of_bool(g->dev, "snps,is-utmi-l1-suspend")) {
 			if (of_read_u8(&g->dev->of, "snps,hird-threshold", &hird))
@@ -749,6 +749,13 @@ dwc3_gadget*dwc3_gadget_create(device*dev,void*base,size_t length){
 			      dwc3_gadget_of_bool(dev, "snps,usb2-lpm-disable");
 	g->dis_metastability=dwc3_gadget_of_bool(dev,"snps,dis-metastability-quirk")||
 		dwc3_gadget_of_bool(dev,"snps,dis_metastability_quirk");
+	/*
+	 * Qualcomm DWC3 glue keeps the USB 2.0 PHY awake: an L1 that puts the
+	 * PHY to sleep is never exited and the next transfer fails. Mainline
+	 * Qualcomm device trees carry both quirks; vendor ones may not.
+	 */
+	g->dis_enblslpm=dwc3_gadget_of_bool(dev,"snps,dis_enblslpm_quirk")||dwc3_gadget_qcom_glue(dev);
+	g->dis_u2_susphy=dwc3_gadget_of_bool(dev,"snps,dis_u2_susphy_quirk")||dwc3_gadget_qcom_glue(dev);
 	g->tx_fifo_resize=dwc3_gadget_of_bool(dev,"tx-fifo-resize");
 	g->mst_capable=((g->snpsid&DWC3_GSNPSID_MASK)>>16)==0x3332U&&
 		dwc3_offset_valid(g,DWC3_GHWPARAMS9)&&

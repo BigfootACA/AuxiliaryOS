@@ -46,6 +46,12 @@ int dwc3_gadget_activate(dwc3_gadget*g){
 	dev_verbose(g->dev,"DWC3 gadget activation: controller halted, program DCFG");
 	flags=spinlock_lock_irqsave(&g->lock);
 	dwc3_program_dcfg_locked(g);
+	if((g->dis_enblslpm||g->dis_u2_susphy)&&dwc3_offset_valid(g,DWC3_GUSB2PHYCFG(0))){
+		uint32_t phy=dwc3_readl(g,DWC3_GUSB2PHYCFG(0));
+		if(g->dis_enblslpm)phy&=~DWC3_GUSB2PHYCFG_ENBLSLPM;
+		if(g->dis_u2_susphy)phy&=~DWC3_GUSB2PHYCFG_SUSPHY;
+		dwc3_writel(g,DWC3_GUSB2PHYCFG(0),phy);
+	}
 	spinlock_unlock_irqrestore(&g->lock,flags);
 	dev_verbose(g->dev,"DWC3 gadget activation: DCFG programmed, configure endpoints");
 	flags=spinlock_lock_irqsave(&g->lock);

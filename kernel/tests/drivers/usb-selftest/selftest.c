@@ -710,6 +710,7 @@ static int usb_selftest(void){
 	test_usb_ncm_lifecycle();
 	test_usb_cdc_tx();
 	test_dwc3_reset_setup_transfer();
+	test_dwc3_qcom_glue();
 	test_dwc3_command_recovery();
 	test_dwc3_ep0_zlp();
 	test_usb_role_binding();
