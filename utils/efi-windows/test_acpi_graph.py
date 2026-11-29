@@ -90,6 +90,17 @@ def semantic_table(signature: str) -> bytes:
     return table(signature, b"\0")
 
 
+def bgrt_table(version: int = 1, status: int = 0, image: int = 0, image_type: int = 0) -> bytes:
+    data = bytearray(table("BGRT", b"\0" * 20))
+    struct.pack_into("<H", data, 36, version)
+    data[38] = status
+    data[39] = image_type
+    struct.pack_into("<Q", data, 40, image)
+    data[9] = 0
+    data[9] = (-sum(data)) & 0xFF
+    return bytes(data)
+
+
 def acpi_ebs_record(directory: Path, graph: graph.Graph, memory: bytes) -> None:
     (directory / "acpi-efi-ebs.json").write_text(json.dumps({
         "schema_version": 1,
@@ -213,7 +224,8 @@ class GraphTest(unittest.TestCase):
         records = {node.signature: node.data for node in efi.all_tables() if node.signature in ("FACP", "DSDT", "APIC", "GTDT")}
         (self.directory / "ACPIWIN.BIN").write_bytes(graph.write_windows_proof(self.case, invocation,
                                                                                    [name.encode("ascii") for name in records], records))
-        (self.directory / "EFIRESULT.TXT").write_text(f"EFI-COMMAND-RUN-{invocation}\n", encoding="ascii")
+        (self.directory / "EFIRESULT.TXT").write_bytes(
+            f"EFI-COMMAND-RUN-{invocation}\r\n".encode("ascii"))
         (self.directory / "acpi-resources.json").write_text(json.dumps({"schema_version": 1, "checks": []}), encoding="utf-8")
         features = {name: False for name in ("pci_ecam", "iort_dma", "csrt_hal", "kd", "spcr", "pptt", "bgrt")}
         (self.directory / "acpi-case.json").write_text(json.dumps({
@@ -221,6 +233,51 @@ class GraphTest(unittest.TestCase):
             "source_expected": "generated", "features": features, "input_sha256": {},
             "invocation": invocation,
         }), encoding="utf-8")
+
+    def make_static_bgrt_case(self, payload: bytes):
+        features = {name: False for name in ("pci_ecam", "iort_dma", "csrt_hal", "kd", "spcr", "pptt", "bgrt")}
+        features["bgrt"] = True
+        (self.directory / "acpi-case.json").write_text(json.dumps({
+            "schema_version": 1, "profile": "dt-static", "case": self.case,
+            "source_expected": "generated", "features": features, "input_sha256": {},
+        }), encoding="utf-8")
+        (self.directory / "acpi-resources.json").write_text(
+            json.dumps({"schema_version": 1, "checks": []}), encoding="utf-8")
+        rows = []
+        tables = ("FACP", "DSDT", "APIC", "GTDT", "BGRT")
+        for index, signature in enumerate(tables, 1):
+            name = f"acpi-static-{index:02d}.bin"
+            data = payload if signature == "BGRT" else (
+                fadt(0x3000) if signature == "FACP" else semantic_table(signature))
+            (self.directory / name).write_bytes(data)
+            rows.append({"signature": signature, "instance": 1, "file": name})
+        (self.directory / "acpi-static.json").write_text(
+            json.dumps({"schema_version": 1, "tables": rows}), encoding="utf-8")
+
+    def add_graph_bgrt(self, status: int, version: int = 1, image: int = 0):
+        self.make_graph()
+        manifest_path = self.directory / "acpi-kernel.json"
+        raw = json.loads(manifest_path.read_text())
+        xsdt_path = self.directory / "acpi-kernel-01.bin"
+        xsdt = bytearray(xsdt_path.read_bytes())
+        address = 0x5000
+        xsdt.extend(struct.pack("<Q", address))
+        struct.pack_into("<I", xsdt, 4, len(xsdt))
+        xsdt[9] = 0
+        xsdt[9] = (-sum(xsdt)) & 0xFF
+        xsdt_path.write_bytes(xsdt)
+        raw["nodes"][1].update({"length": len(xsdt), "sha256": hashlib.sha256(xsdt).hexdigest()})
+        raw["nodes"][1]["edges"].append({"link": "entry", "to": 4})
+        data = bgrt_table(version, status, image)
+        name = "acpi-kernel-04.bin"
+        (self.directory / name).write_bytes(data)
+        raw["nodes"].append({
+            "index": 4, "kind": "sdt", "signature": "BGRT", "instance": 1,
+            "address": address, "length": len(data),
+            "sha256": hashlib.sha256(data).hexdigest(), "file": name, "edges": [],
+        })
+        manifest_path.write_text(json.dumps(raw))
+        return graph.Graph.from_manifest(self.directory, "acpi-kernel.json")
 
     def test_relocated_graph_preserves_payload(self):
         left = self.make_graph()
@@ -582,6 +639,16 @@ class GraphTest(unittest.TestCase):
         report = checker.check(self.directory)
         self.assertEqual(report["verdict"], "pass", report)
 
+    def test_qemu_case_accepts_windows_crlf_invocation(self):
+        self.make_qemu_case()
+        result = (self.directory / "EFIRESULT.TXT").read_bytes()
+        self.assertEqual(result, b"EFI-COMMAND-RUN-0123456789abcdef0123456789abcdef\r\n")
+        checker_path = Path(__file__).with_name("acpi-check.py")
+        spec = importlib.util.spec_from_file_location("acpi_checker_crlf", checker_path)
+        checker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(checker)
+        self.assertEqual(checker.check(self.directory)["verdict"], "pass")
+
     def test_run_iso_production_checker_accepts_complete_case(self):
         self.make_qemu_case()
         path = Path(__file__).with_name("run-iso.py")
@@ -629,6 +696,30 @@ class GraphTest(unittest.TestCase):
             graph.validate_bgrt_status(0x8, 0)
         with self.assertRaises(graph.AcpiError):
             graph.validate_bgrt_image_status(0x3, 0)
+
+    def test_graph_bgrt_status_rules_are_applied_to_manifest(self):
+        self.add_graph_bgrt(status=2)
+        with self.assertRaisesRegex(graph.AcpiError, "displayed status"):
+            self.add_graph_bgrt(status=3)
+
+    def test_static_bgrt_semantics_fail_closed(self):
+        cases = (
+            ("short", table("BGRT", b"\0"), "bgrt-too-short"),
+            ("version", bgrt_table(version=2), "bgrt-version-invalid"),
+            ("status", bgrt_table(status=8), "bgrt-status-invalid"),
+            ("image-type", bgrt_table(image_type=1), "bgrt-status-invalid"),
+            ("image", bgrt_table(status=1), "bgrt-image-missing"),
+        )
+        checker_path = Path(__file__).with_name("acpi-check.py")
+        spec = importlib.util.spec_from_file_location("acpi_checker_static_bgrt", checker_path)
+        checker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(checker)
+        for name, payload, expected in cases:
+            with self.subTest(name=name):
+                self.make_static_bgrt_case(payload)
+                report = checker.check(self.directory)
+                self.assertEqual(report["verdict"], "fail", report)
+                self.assertIn(expected, {row["code"] for row in report["checks"]})
 
     def test_required_table_shapes_and_feature_gates_fail_closed(self):
         current = self.make_graph()

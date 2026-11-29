@@ -30,6 +30,8 @@ try:
         parse_windows_proof,
         read_bounded,
         sha256,
+        validate_bgrt_image_status,
+        validate_bgrt_status,
         validate_namespace,
     )
 except ImportError:  # pragma: no cover - direct invocation from another cwd
@@ -44,6 +46,8 @@ except ImportError:  # pragma: no cover - direct invocation from another cwd
         parse_windows_proof,
         read_bounded,
         sha256,
+        validate_bgrt_image_status,
+        validate_bgrt_status,
         validate_namespace,
     )
 
@@ -262,6 +266,24 @@ def _check_static_table_semantics(nodes, features: dict[str, bool], checks: list
             facs = int.from_bytes(data[132:140], "little")
             if flags & (1 << 21) and not facs:
                 _add(checks, "static", "low-power-s0-missing-facs", table="FACP", instance=1)
+    if features["bgrt"]:
+        for instance, node in enumerate(by_name.get("BGRT", []), 1):
+            data = node.data
+            if len(data) < 56:
+                _add(checks, "static", "bgrt-too-short", table="BGRT", instance=instance)
+                continue
+            if int.from_bytes(data[36:38], "little") != 1:
+                _add(checks, "static", "bgrt-version-invalid", table="BGRT", instance=instance)
+            try:
+                validate_bgrt_status(data[38], data[39])
+            except AcpiError as error:
+                _add(checks, "static", "bgrt-status-invalid", table="BGRT", instance=instance,
+                     actual=str(error))
+            try:
+                validate_bgrt_image_status(data[38], int.from_bytes(data[40:48], "little"))
+            except AcpiError as error:
+                _add(checks, "static", "bgrt-image-missing", table="BGRT", instance=instance,
+                     actual=str(error))
 
 
 def _check_resources(directory: Path, checks: list[dict]) -> bool:
@@ -522,7 +544,11 @@ def _qemu_case(directory: Path, case: dict) -> tuple[str, list[dict], list[dict]
         result_text = result_data.decode("ascii")
     except UnicodeDecodeError as error:
         raise AcpiError("EFIRESULT.TXT is not ASCII") from error
-    matches = re.findall(r"^EFI-COMMAND-RUN-([0-9a-f]{32})$", result_text, re.MULTILINE)
+    matches = []
+    for line in result_text.splitlines():
+        match = re.fullmatch(r"EFI-COMMAND-RUN-([0-9a-f]{32})", line)
+        if match:
+            matches.append(match.group(1))
     if len(matches) != 1 or matches[0] != invocation:
         raise AcpiError("EFIRESULT.TXT invocation is stale or does not match the case")
     proof = parse_windows_proof(proof_data, kernel.case, invocation)
