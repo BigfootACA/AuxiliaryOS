@@ -286,8 +286,19 @@ static int mailbox_recv_packet(void*data,void*packet,size_t*length,gh_rm_io_stat
 	return result;
 }
 
-static int mailbox_setup(gh_device*dev,device*owner){
+static device*mailbox_owner(device*fallback,device*selected){
+	(void)selected;
+	return fallback;
+}
+
+static device*endpoint_device(device*fallback,const of_node*selected){
+	if(!selected||!selected->fdt)return fallback;
+	return device_find_by_node(of_node_get_fdt((of_node*)selected),selected->node);
+}
+
+static int mailbox_setup(gh_device*dev,device*fallback,device*selected){
 	unsigned count;
+	device*owner=mailbox_owner(fallback,selected);
 	if(!dev||!owner)return EINVAL;
 	count=of_count_phandle_with_args(&owner->of,"mboxes","#mbox-cells");
 	if(count!=2)return count<2?ENOTSUP:EINVAL;
@@ -303,6 +314,12 @@ static int mailbox_setup(gh_device*dev,device*owner){
 		return EPROBE_DEFER;
 	}
 	return 0;
+}
+
+int gh_rm_probe_test_selected_device(device*fallback,device*selected,device**owner){
+	if(!owner)return EINVAL;
+	*owner=mailbox_owner(fallback,selected);
+	return *owner?0:EPROBE_DEFER;
 }
 
 static int discover_boot_dtbo(fdt tree,gh_rm_endpoint*out){
@@ -338,12 +355,16 @@ static int discover_boot_dtbo(fdt tree,gh_rm_endpoint*out){
 	return 0;
 }
 
-static int discover_live_endpoint(fdt tree,gh_rm_endpoint*out,of_node*node){
+
+int gh_rm_discover_live_endpoint(of_node*seed,gh_rm_endpoint*out,of_node*node){
+	if(!seed)return EINVAL;
+	fdt tree=of_node_get_fdt(seed);
+	if(!tree)return ENODEV;
 	int result=gh_rm_discover_fdt(tree,out);
 	if(result)return result;
 	if(node)*node=(of_node){0};
 	for(int offset=-1;(offset=fdt_next_node(tree,offset,NULL))>=0;){
-		of_node candidate={.fdt=&tree,.node=offset};
+		of_node candidate={.fdt=seed->fdt,.node=offset};
 		uint64_t tx,rx;
 		if(gh_rm_dt_caps(&candidate,&tx,&rx))continue;
 		int parent=fdt_parent_offset(tree,offset);
@@ -615,7 +636,9 @@ static int validate_endpoint(device*dev){
 		return result;
 	}
 	if(data->io.transport==GH_RM_IO_TRANSPORT_MAILBOX_MSGQ){
-		result=mailbox_setup(data,dev);
+		device*selected=endpoint_device(dev,&data->endpoint_node);
+		if(!selected)return EPROBE_DEFER;
+		result=mailbox_setup(data,dev,selected);
 		if(result){
 			dev_err(dev,"RM mailbox transport unavailable: %s",strerror(result));
 			return result;
@@ -669,7 +692,7 @@ static int probe(device*dev){
 		}else if(result!=ENOTSUP&&result!=ENODEV)return result;
 	}
 	if(!found){
-		result=discover_live_endpoint(tree,&data->endpoint,&data->endpoint_node);
+		result=gh_rm_discover_live_endpoint(&dev->of,&data->endpoint,&data->endpoint_node);
 		if(!result)found=true;
 		else if(result!=ENODEV)return result;
 	}

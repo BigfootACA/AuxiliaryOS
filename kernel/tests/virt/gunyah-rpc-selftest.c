@@ -4,6 +4,7 @@
 #include"../../virt/gunyah/gunyah-private.h"
 #include<kernel/tests/selftest.h>
 #include<kernel/core/log.h>
+#include<kernel/core/driver.h>
 #include<libfdt.h>
 #include<errno.h>
 #include<stdlib.h>
@@ -880,9 +881,8 @@ static void resource_inventory(void){
 		"an RM refusal of self resource metadata leaves the channel usable");
 	f=(fake_rm){.mode=23};
 	init_fake(rm,&f);
-	check(!gh_rm_query_resources(rm, &items, &count) && count == 2 && items &&
-		items[1].type == 7,
-		"retain an unknown resource type in inventory without granting a capability");
+	check(gh_rm_query_resources(rm,&items,&count)==EPROTO&&rm->poisoned&&!items&&!count,
+		"reject an unknown resource type before publishing inventory");
 	free(items);
 	items = NULL;
 	count = 0;
@@ -920,6 +920,15 @@ static int validate_model(of_node*node,void*data){
 	return result;
 }
 
+static int discovery_irq_translate(irq_domain*domain,const irq_fwspec*spec,
+	uint64_t*hwirq,irq_type*type){
+	(void)domain;
+	if(!spec||spec->param_count!=3||!hwirq||!type)return EINVAL;
+	*hwirq=spec->param[1];
+	*type=(irq_type)spec->param[2];
+	return *hwirq<4096?0:ERANGE;
+}
+
 static void duplicate_nodes(void){
 	static uint64_t storage[512];
 	fdt tree=storage;
@@ -929,10 +938,16 @@ static void duplicate_nodes(void){
 		{UINT64_C(0xc987ce9f1370af7d),UINT64_C(0xc987ce9f13701b59)}};
 	fdt32_t irqs[]={0,cpu_to_fdt32(960),cpu_to_fdt32(1),0,cpu_to_fdt32(961),cpu_to_fdt32(1)};
 	int parent,node;
+	irq_domain*domain=NULL;
+	irq_chip chip={.name="gunyah-discovery-test"};
+	static const irq_domain_ops irq_ops={.translate=discovery_irq_translate};
 	if(!check(!fdt_create_empty_tree(tree,sizeof(storage)),"create runtime RM duplicate fixture"))return;
 	node=fdt_add_subnode(tree,0,"intc");
 	if(node<0||fdt_setprop_u32(tree,node,"phandle",1)||
 		fdt_setprop_u32(tree,node,"#interrupt-cells",3))goto bad;
+	domain=irq_domain_create("gunyah-discovery-test",tree,node,4096,&chip,&irq_ops,
+		NULL,NULL,IRQ_DOMAIN_IDENTITY);
+	if(!check(!!domain,"create the IRQ domain used by production discovery"))goto bad;
 	parent=fdt_add_subnode(tree,0,"hypervisor");
 	if(parent<0||fdt_setprop_string(tree,parent,"compatible","qcom,gunyah-hypervisor")||
 		fdt_setprop_u32(tree,parent,"#address-cells",2)||fdt_setprop_u32(tree,parent,"#size-cells",0)||
@@ -952,8 +967,22 @@ static void duplicate_nodes(void){
 	check(gh_rm_dt_same_irqs(&second,&first),"skip second runtime RM sharing bound TX/RX IRQs");
 	check(!gh_rm_dt_same_irqs(&first,&first),"the bound node is not its own duplicate");
 	gh_rm*rm=zalloc(sizeof(*rm));
-	if(!check(!!rm,"allocate preferred RM candidate model"))return;
-	of_node selected;
+	if(!check(!!rm,"allocate preferred RM candidate model"))goto bad;
+	of_node selected={0};
+	gh_rm_endpoint endpoint={0};
+	check(gh_rm_discover_live_endpoint(&first,&endpoint,&selected)==EPROTO&&
+		!selected.fdt,"production discovery rejects conflicting same-IRQ capability pairs before TX");
+	for(unsigned i=0;i<2;i++){
+		fdt64_t reg[]={cpu_to_fdt64(caps[0][0]),cpu_to_fdt64(caps[0][1])};
+		fdt_setprop(tree,i?second.node:first.node,"reg",reg,sizeof(reg));
+	}
+	check(!gh_rm_discover_live_endpoint(&first,&endpoint,&selected)&&selected.node==first.node&&
+		endpoint.tx_cap==caps[0][0]&&endpoint.rx_cap==caps[0][1],
+		"production discovery returns the selected live endpoint for mailbox binding");
+	device fallback={.of=second},selected_device={.of=first},*owner=NULL;
+	check(!gh_rm_probe_test_selected_device(&fallback,&selected_device,&owner)&&owner==&selected_device,
+		"mailbox setup follows the endpoint selected by production discovery");
+	/* The remaining checks cover the legacy selector's fail-closed policy. */
 	candidate_model model={.rm=rm,.live_tx=caps[1][0],.live_rx=caps[1][1]};
 	check(gh_rm_dt_select(&first,&selected,validate_model,&model)==EPROTO&&!model.probes&&
 		!model.transport.calls,"conflicting same-IRQ RM caps fail closed before any TX");
@@ -1034,9 +1063,17 @@ static void duplicate_nodes(void){
 	check(gh_rm_dt_vmid_reserved(&root,0x45),"a disabled loader does not establish that its firmware VM is absent");
 	fdt_delprop(tree,secure,"qcom,vmid");
 	check(gh_rm_dt_vmid_reserved(&root,0x123),"malformed firmware identity declarations fail closed");
+	if(domain){
+		irq_domain_dispose_mappings(domain);
+		irq_domain_remove(domain);
+	}
 	return;
 bad:
 	check(false,"populate real runtime RM nodes");
+	if(domain){
+		irq_domain_dispose_mappings(domain);
+		irq_domain_remove(domain);
+	}
 }
 
 static int rpc_selftest(void){

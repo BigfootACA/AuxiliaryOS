@@ -48,7 +48,7 @@ typedef struct model{
 	uint32_t id;
 	unsigned fragments;
 	uint64_t clock;
-	unsigned assigned,restored,bells,phase,runs,entries;
+	unsigned assigned,restored,restore_attempts,restore_fail_at,bells,phase,runs,entries;
 	unsigned unmapped,donated;
 	unsigned resets,starts,reclaims,premature_reclaims;
 	unsigned resources,contexts;
@@ -355,10 +355,13 @@ static int assign(void*data,uint64_t address,size_t size,uint64_t*owners,uint16_
 		unsigned i;
 		for(i=0;i<m->assigned;i++)if(m->physical[i]==address&&m->spans[i]==size)break;
 		if(i==m->assigned||m->returned[i])m->violation=true;
-		else m->returned[i]=true;
+		bool partial_failure=m->fault==FAULT_RESTORE&&
+			m->restore_attempts++==m->restore_fail_at;
+		if(partial_failure)return EIO;
+		m->returned[i]=true;
 		m->restored++;
 		*owners=UINT64_C(1)<<3;
-		return m->fault==FAULT_RESTORE||m->fault==FAULT_ASSIGN_ROLLBACK?EIO:0;
+		return m->fault==FAULT_ASSIGN_ROLLBACK?EIO:0;
 	}
 	if(*owners!=(UINT64_C(1)<<3))m->violation=true;
 	if(m->assigned>=ARRAY_SIZE(m->physical)){m->violation=true;return EINVAL;}
@@ -463,6 +466,7 @@ static model*new_model(enum fault fault){
 		.ops_mask = GH_ABI_MMIO | GH_ABI_BELL | GH_ABI_SHARE | GH_ABI_LEND,
 	};
 	m->fault=fault;
+	if(fault==FAULT_RESTORE)m->restore_fail_at=1;
 	m->dtb_offset=0x10000;m->dtb_size=16384;
 	m->next_vmid=0x123;
 	m->vmid=0x123;
@@ -877,6 +881,38 @@ static void legacy_ready(void){
 	if(m->host.refs)retain(m);else free(m);
 }
 
+static void legacy_failures(void){
+	static const enum fault faults[]={FAULT_SHARE_PROTOCOL,FAULT_START,FAULT_RECLAIM,FAULT_RESTORE};
+	for(unsigned i=0;i<ARRAY_SIZE(faults);i++){
+		model*m=new_model(faults[i]);
+		if(!check(!!m,"allocate an isolated legacy ABI failure model"))return;
+		m->host.legacy=true;
+		void*vm=NULL,*cpu=NULL;
+		int result=prepare(m,&vm,&cpu,false,FAULT_BYTES);
+		if(faults[i]==FAULT_SHARE_PROTOCOL){
+			check(result==EPROTO&&!m->rm.poisoned&&m->restored==m->assigned&&
+				gh_vm_owned_memory(vm)==FAULT_BYTES,
+				"legacy share refusal restores SCM ownership without publishing a VM");
+		}else if(faults[i]==FAULT_START){
+			check(result==EBUSY&&!m->rm.poisoned&&m->starts==1,
+				"legacy START refusal remains a known RM error");
+		}else if(faults[i]==FAULT_RECLAIM){
+			if(!result)result=gh_engine_ops.halt_vm(vm);
+			if(!result)result=gh_engine_ops.reset_vm(vm);
+			check(result==ETIMEDOUT&&m->rm.poisoned&&gh_vm_owned_memory(vm)==FAULT_BYTES,
+				"legacy reclaim timeout quarantines the parcel and backing");
+		}else{
+			if(!result)result=gh_engine_ops.halt_vm(vm);
+			check(result==EIO&&m->restored==1&&gh_vm_owned_memory(vm)==FAULT_BYTES,
+				"legacy reclaim failure after one restored extent retains all backing");
+		}
+		if(cpu)gh_engine_ops.destroy_vcpu(cpu);
+		if(vm)gh_engine_ops.destroy_vm(vm);
+		check(!m->violation,"legacy ABI failure matrix preserves RM and SCM ordering");
+		if(m->host.refs)retain(m);else free(m);
+	}
+}
+
 static void init_failures(void){
 	for(unsigned mode=0;mode<4;mode++){
 		bool lost=mode&1;
@@ -1170,6 +1206,7 @@ static int selftest(void){
 	reclaim_refusal();
 	irq_ownership();
 	legacy_ready();
+	legacy_failures();
 	init_failures();
 	reset_failed_teardown();
 	async_failures();
