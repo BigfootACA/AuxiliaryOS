@@ -20,14 +20,22 @@ int gh_rm_parse_info_area(const void*data,size_t size,gh_rm_endpoint*out){
 	uint64_t caps[2]={0};
 	uint32_t virqs[2]={0},depth[2]={0},max_size[2]={0};
 	unsigned found=0;
-	size_t directory_end=0;
+	size_t directory_end = SIZE_MAX;
 	if(!data||!out||size<16||size>1024*1024)return EINVAL;
 	for(size_t cursor=0;cursor+16<=size;cursor+=16){
 		uint32_t offset=gh_get_le32(bytes+cursor+8);
-		if(!offset)break;
-		directory_end=cursor+16;
+		if (!offset) {
+			directory_end = MIN(directory_end, cursor + 16);
+			break;
+		}
+		if (offset < cursor + 16 || offset > size)
+			return EPROTO;
+		directory_end = MIN(directory_end, (size_t)offset);
+		if (cursor + 16 >= directory_end)
+			break;
 	}
-	if(!directory_end)return ENODEV;
+	if (directory_end == SIZE_MAX || !directory_end)
+		return ENODEV;
 	for(size_t cursor=0;cursor<directory_end;cursor+=16){
 		uint16_t id=gh_get_le16(bytes+cursor);
 		uint16_t owner=gh_get_le16(bytes+cursor+2);

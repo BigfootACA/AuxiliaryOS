@@ -94,15 +94,29 @@ static int decode_resources(const void*data,size_t size,gh_rm_resource*out,unsig
 	unsigned vcpus=0;
 	for(unsigned i=0;i<n;i++){
 		const uint8_t*r=p+4+i*44;unsigned type=r[0];
-		if(r[1]||(type!=GH_RM_RESOURCE_BELL_TX&&type!=GH_RM_RESOURCE_BELL_RX&&
-			type!=GH_RM_RESOURCE_MSGQ_TX&&type!=GH_RM_RESOURCE_MSGQ_RX&&
-			type!=GH_RM_RESOURCE_VCPU&&type!=GH_RM_RESOURCE_MEM_EXTENT&&
-			type!=GH_RM_RESOURCE_ADDR_SPACE)){free(tmp);return EPROTO;}
+		if (r[1]) {
+			free(tmp);
+			return EPROTO;
+		}
 		tmp[i]=(gh_rm_resource){.type=type,.partner=gh_get_le16(r+2),.handle=gh_get_le32(r+4),
 			.label=gh_get_le32(r+8),.cap=gh_get_le64(r+12),.irq_handle=gh_get_le32(r+20),
 			.irq=gh_get_le32(r+24),.base=gh_get_le64(r+28),.size=gh_get_le64(r+36)};
-		if(!tmp[i].cap||tmp[i].cap==UINT64_MAX)return free(tmp),EPROTO;
-		for(unsigned j=0;j<i;j++)if(tmp[j].cap==tmp[i].cap)return free(tmp),EPROTO;
+		bool known = type == GH_RM_RESOURCE_BELL_TX || type == GH_RM_RESOURCE_BELL_RX ||
+			type == GH_RM_RESOURCE_MSGQ_TX || type == GH_RM_RESOURCE_MSGQ_RX ||
+			type == GH_RM_RESOURCE_VCPU || type == GH_RM_RESOURCE_MEM_EXTENT ||
+			type == GH_RM_RESOURCE_ADDR_SPACE;
+		bool needs_cap = type != GH_RM_RESOURCE_MEM_EXTENT &&
+			type != GH_RM_RESOURCE_ADDR_SPACE;
+		if (known && needs_cap && (!tmp[i].cap || tmp[i].cap == UINT64_MAX)) {
+			free(tmp);
+			return EPROTO;
+		}
+		if (tmp[i].cap)
+			for (unsigned j = 0; j < i; j++)
+				if (tmp[j].cap == tmp[i].cap) {
+					free(tmp);
+					return EPROTO;
+				}
 		if(type==GH_RM_RESOURCE_VCPU){
 			if(!valid_virq(tmp[i].irq)||tmp[i].label>=64)return free(tmp),EPROTO;
 			for(unsigned j=0;j<i;j++)if(tmp[j].type==type&&tmp[j].label==tmp[i].label)return free(tmp),EPROTO;

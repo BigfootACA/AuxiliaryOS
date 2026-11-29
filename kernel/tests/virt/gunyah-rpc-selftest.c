@@ -300,11 +300,10 @@ static int fake_send(void*data,const void*packet,size_t length,bool push,gh_rm_i
 		gh_put_le32(f->reply+12,f->mode==14?UINT32_MAX:2);
 		uint8_t*cpu=f->reply+16,*memory=cpu+44;
 		cpu[0]=4;
-		if(f->mode==23)cpu[0]=7;
 		gh_put_le16(cpu+2,1);
 		gh_put_le64(cpu+12,UINT64_C(0x123456789abcdef0));
 		gh_put_le32(cpu+24,42);
-		memory[0]=9;
+		memory[0] = f->mode == 23 ? 7 : 9;
 		if(f->mode==15)memory[1]=1;
 		gh_put_le16(memory+2,3);
 		gh_put_le64(memory+28,UINT64_C(0x100000000));
@@ -881,8 +880,12 @@ static void resource_inventory(void){
 		"an RM refusal of self resource metadata leaves the channel usable");
 	f=(fake_rm){.mode=23};
 	init_fake(rm,&f);
-	check(gh_rm_query_resources(rm,&items,&count)==EPROTO&&rm->poisoned&&!items&&!count,
-		"reject a resource table entry with an unknown ABI type");
+	check(!gh_rm_query_resources(rm, &items, &count) && count == 2 && items &&
+		items[1].type == 7,
+		"retain an unknown resource type in inventory without granting a capability");
+	free(items);
+	items = NULL;
+	count = 0;
 	f=(fake_rm){.mode=24};
 	init_fake(rm,&f);
 	check(gh_rm_query_vmid(rm,&self)==EPROTO&&rm->poisoned,
@@ -965,10 +968,14 @@ static void duplicate_nodes(void){
 	model=(candidate_model){.rm=rm};
 	check(gh_rm_dt_select(&first,&selected,validate_model,&model)==EINVAL&&!model.bound&&
 		model.probes==1&&!model.transport.calls,"both stale candidates leave RM unbound after one preferred validation");
-	model=(candidate_model){.rm=rm,.live_tx=caps[0][0],.live_rx=caps[0][1]};
+	model = (candidate_model) {
+		.rm = rm, .live_tx = caps[1][0], .live_rx = caps[1][1],
+	};
 	check(gh_rm_dt_select(&first,&selected,validate_model,&model)==EINVAL&&!model.bound&&
 		model.probes==1&&!model.transport.calls,"preferred refusal never falls back to an older DT candidate");
-	model=(candidate_model){.rm=rm,.live_tx=caps[1][0],.live_rx=caps[1][1],.mode=2};
+	model = (candidate_model) {
+		.rm = rm, .live_tx = caps[0][0], .live_rx = caps[0][1], .mode = 2,
+	};
 	check(gh_rm_dt_select(&first,&selected,validate_model,&model)==ETIMEDOUT&&!model.bound&&
 		model.probes==1&&model.transport.calls==1&&!rm->reply_error_valid,
 		"preferred timeout leaves RM unbound without a fallback query");

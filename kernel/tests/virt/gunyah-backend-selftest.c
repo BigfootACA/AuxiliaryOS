@@ -457,7 +457,11 @@ static model*new_model(enum fault fault){
 	spinlock_init(&m->queue_lock);
 	completion_init(&m->entered,"gunyah-model-run");
 	gh_rm_init(&m->rm,&io,m);
-	m->host=(gh_host){.rm=&m->rm,.ops=&host_ops,.data=m,.initial_owners=UINT64_C(1)<<3,.doorbells=true};
+	m->host = (gh_host) {
+		.rm = &m->rm, .ops = &host_ops, .data = m,
+		.initial_owners = UINT64_C(1) << 3, .doorbells = true,
+		.ops_mask = GH_ABI_MMIO | GH_ABI_BELL | GH_ABI_SHARE | GH_ABI_LEND,
+	};
 	m->fault=fault;
 	m->dtb_offset=0x10000;m->dtb_size=16384;
 	m->next_vmid=0x123;

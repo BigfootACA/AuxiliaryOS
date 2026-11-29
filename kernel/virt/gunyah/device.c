@@ -386,7 +386,13 @@ static int probe_fail(gh_device*dev,int result){
 
 int gh_rm_probe_test_late_failure(mbox_chan**tx,mbox_chan**rx){
 	gh_device dev={.mailbox_tx=tx?*tx:NULL,.mailbox_rx=rx?*rx:NULL};
-	return probe_fail(&dev,EIO);
+	int result = probe_fail(&dev, EIO);
+
+	if (tx)
+		*tx = dev.mailbox_tx;
+	if (rx)
+		*rx = dev.mailbox_rx;
+	return result;
 }
 
 static int recv_packet(void*data,void*packet,size_t*length,gh_rm_io_status*status){

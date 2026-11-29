@@ -754,7 +754,8 @@ static int run_cpu(void*backend,unsigned budget,virt_exit*exit){
 			break;
 		case 3:exit->reason=VIRT_EXIT_INTERRUPT;break;
 		case 4:case 5:{
-			if(!(vm->host->ops_mask&GH_ABI_MMIO))return ENOTSUP;
+			if (vm->host->legacy || !(vm->host->ops_mask & GH_ABI_MMIO))
+				return ENOTSUP;
 			uint64_t size=reply.data[1];
 			if((size!=1&&size!=2&&size!=4&&size!=8)||reply.data[0]>UINT64_MAX-size){break_vm(vm);return EPROTO;}
 			cpu->pending=true;
