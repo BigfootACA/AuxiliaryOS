@@ -19,6 +19,7 @@
 #include<kernel/bluetooth/hci_qca.h>
 #include<kernel/bluetooth/qca.h>
 #include<kernel/firmware/machine-description.h>
+#include<kernel/ipc/ipcbus.h>
 #include<kernel/tests/selftest.h>
 
 #define BLOB 16384
@@ -206,17 +207,17 @@ static void validation_tests(void){
 
 
 static void selection_tests(void){
-	struct machine_description_selection s;
+	struct machine_description_selection s={0};
 	memset(pack,0,sizeof(pack));
 	begin(pack,true);
 	begin(pack+BLOB,false);
 	fdt_setprop_string(pack+BLOB,node(pack+BLOB,"/match-other"),"model","Test Board");
 	begin(pack+2*BLOB,true);
-	check(!machine_description_select(pack,sizeof(pack),live,&s,NULL)&&s.blob==pack+BLOB&&!s.fallback,
-		"an exact description wins over fallbacks");
+	int selected=machine_description_select(pack,sizeof(pack),live,&s,NULL);
+	check(!selected&&s.blob==pack+BLOB&&!s.fallback,"an exact description wins over fallbacks");
 	/* fdt_add_subnode() puts a new node first, so the order is not checked. */
 	bool board=false,other=false;
-	for(size_t i=0;i<s.fitted_count&&i<2;i++){
+	for(size_t i=0;!selected&&i<s.fitted_count&&i<2;i++){
 		if(!strcmp(s.fitted[i],"match-board"))board=true;
 		if(!strcmp(s.fitted[i],"match-other"))other=true;
 	}
@@ -446,26 +447,76 @@ static void rejection_tests(void){
 	}
 }
 
-/* The device scan's own handling of described children, on the fixture. */
+/* A stand-in for the UART's own driver, so the scan finds the UART's device. */
+static const driver uart_driver={.id="machine-test-uart",.name="machine description test UART",.type=DRIVER_GENERIC};
+
+static device*register_uart(const char*path){
+	device*dev=device_create_by_driver(&uart_driver);
+	if(!dev)return NULL;
+	strlcpy(dev->id,"machine-test-uart",sizeof(dev->id));
+	dev->of=live_node(path);
+	if(device_register(drv_system,dev)){
+		free(dev);
+		return NULL;
+	}
+	return dev;
+}
+
+/* The production device scan on the fixture: a described child lands under its UART's device. */
 static void scan_tests(void){
 	device*created[2]={0};
 	begin(desc,false);
 	gamepad(desc,"pad","/soc/uart1","/soc/power");
 	activate();
+	device*uart_dev=register_uart("/soc/uart1");
+	if(!check(uart_dev!=NULL,"register a device for the UART"))return;
 	of_node uart=live_node("/soc/uart1");
-	int n=driver_scan_described_children(NULL,&uart,created,2);
+	int n=driver_scan_test_node(&uart,created,2);
 	of_node handle={0};
 	machine_description_children(&uart,MACHINE_DESCRIPTION_BUS_SERDEV,&handle,1);
 	bool same=n==1&&created[0]&&of_node_get_fdt(&created[0]->of)==of_node_get_fdt(&handle)&&
 		created[0]->of.node==handle.node;
 	check(same,"the device scan creates exactly one device for the described child, with its node");
-	check(n==1&&created[0]&&created[0]->parent==drv_system,"the described child's device has the parent it was given");
+	check(n==1&&created[0]&&created[0]->parent==uart_dev,"the described child's device lies under the UART's device");
+	check(driver_scan_test_node(&uart,NULL,0)==1,"a second scan creates no second device");
 	if(n==1&&created[0])check(!device_unregister(created[0]),"unregister the described child's device");
+	check(!device_unregister(uart_dev),"unregister the UART's device");
 	begin(desc,false);
 	gamepad(desc,"pad","/soc/uart3","/soc/power");
 	activate();
+	device*uart3_dev=register_uart("/soc/uart3");
 	of_node uart3=live_node("/soc/uart3");
-	check(!driver_scan_described_children(NULL,&uart3,NULL,0),"no device is created for a shadowed child");
+	check(uart3_dev&&!driver_scan_test_node(&uart3,NULL,0),"no device is created for a shadowed child");
+	of_node bt=live_node("/soc/uart3/bt");
+	device*live_child=device_find_by_of_node(&bt);
+	if(live_child)(void)device_unregister(live_child);
+	if(uart3_dev)(void)device_unregister(uart3_dev);
+}
+
+/* Info.consumers shows each described child's outcome, read through IPCBUS. */
+static void info_tests(void){
+	static uint8_t buffer[8192] __attribute__((aligned(8)));
+	size_t length=0;
+	begin(desc,false);
+	gamepad(desc,"pad","/soc/uart1","/soc/power");
+	activate();
+	of_node uart=live_node("/soc/uart1"),handle={0};
+	machine_description_children(&uart,MACHINE_DESCRIPTION_BUS_SERDEV,&handle,1);
+	machine_description_child_status(&handle,"bound");
+	int r=ipcbus_kproperty_get("/kernel/firmware/machine","Info",buffer,sizeof(buffer),&length,NULL);
+	if(!check(!r,"read /kernel/firmware/machine Info"))return;
+	ipcbus_view root=ipcbus_view_root(buffer,length,NULL);
+	ipcbus_view consumers=ipcbus_view_get(root,"consumers");
+	bool found=false;
+	for(size_t i=0;i<ipcbus_view_count(consumers);i++){
+		ipcbus_view c=ipcbus_view_at(consumers,i);
+		const char*child=ipcbus_view_string(ipcbus_view_get(c,"child"),NULL);
+		const char*status=ipcbus_view_string(ipcbus_view_get(c,"status"),NULL);
+		if(child&&status&&!strcmp(child,"gamepad")&&!strcmp(status,"bound"))found=true;
+	}
+	check(found,"Info.consumers shows the described child as bound");
+	const char*source=ipcbus_view_string(ipcbus_view_get(root,"source"),NULL);
+	check(source&&!strcmp(source,"embedded"),"Info names the description's source");
 }
 
 static int run_tests(void){
@@ -477,6 +528,7 @@ static int run_tests(void){
 	child_tests();
 	rejection_tests();
 	scan_tests();
+	info_tests();
 	machine_description_test_activate(NULL,0,NULL);
 	log_info("machine description self test: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
