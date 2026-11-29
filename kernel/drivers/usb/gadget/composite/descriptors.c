@@ -148,11 +148,13 @@ static int composite_bos_descriptor(usb_composite_state*state,void*buffer,size_t
 		0xdf,0x60,0xdd,0xd8,0x89,0x45,0xc7,0x4c,
 		0x9c,0xd2,0x65,0x9d,0x9e,0x64,0x8a,0x9f,
 	};
+	/* A SuperSpeed device always reports the USB 2.0 extension; without LPM its attributes are 0. */
+	const bool extension_present=state->gadget->lpm_capable||state->gadget->max_speed>=USB_SPEED_SUPER;
 	const usb_composite_extension_capability extension={
 		.bLength=sizeof(extension),
 		.bDescriptorType=USB_DT_DEVICE_CAPABILITY,
 		.bDevCapabilityType=2,
-		.bmAttributes = usb_cpu_to_le32(extension_attributes),
+		.bmAttributes = usb_cpu_to_le32(state->gadget->lpm_capable?extension_attributes:0U),
 	};
 	const usb_composite_superspeed_capability superspeed={
 		.bLength=sizeof(superspeed),
@@ -169,7 +171,7 @@ static int composite_bos_descriptor(usb_composite_state*state,void*buffer,size_t
 	size_t total=sizeof(usb_bos_descriptor),offset;
 	unsigned caps=0;
 	usb_bos_descriptor bos;
-	if(state->gadget->lpm_capable)total+=sizeof(extension),caps++;
+	if(extension_present)total+=sizeof(extension),caps++;
 	if(state->gadget->max_speed>=USB_SPEED_SUPER)total+=sizeof(superspeed),caps++;
 	if(os)total+=sizeof(usb_composite_platform_capability),caps++;
 	if(state->gadget->max_speed<USB_SPEED_SUPER&&!os)return ENOTSUP;
@@ -185,7 +187,7 @@ static int composite_bos_descriptor(usb_composite_state*state,void*buffer,size_t
 	};
 	memcpy(buffer,&bos,sizeof(bos));
 	offset=sizeof(bos);
-	if(state->gadget->lpm_capable){
+	if(extension_present){
 		memcpy((uint8_t*)buffer+offset,&extension,sizeof(extension));
 		offset+=sizeof(extension);
 	}

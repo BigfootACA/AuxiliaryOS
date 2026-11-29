@@ -384,8 +384,9 @@ static void composite_test_bos_capabilities(
 	check(!usb_composite_copy_descriptor(
 		      &state,USB_DT_BOS,0,0,data,sizeof(data),&length)&&
 	      composite_bos_layout(data,length,&types,&caps)&&
-	      types==((1U<<3)|(1U<<5))&&caps==2&&length==43,
-	      "size a SuperSpeed BOS without an unsupported LPM capability");
+		      types==((1U<<2)|(1U<<3)|(1U<<5))&&caps==3&&length==50&&
+		      data[5]==7&&data[7]==2&&usb_get_le32(data+8)==0,
+		      "keep a zero-attribute USB 2.0 extension without LPM");
 }
 
 static void composite_test_os_descriptors(
