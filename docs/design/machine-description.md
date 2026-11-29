@@ -6,7 +6,8 @@ starts only after this document is final. Revision 3 answered review round 1
 (appendix A); revision 4 answered round 2 (appendix B); revision 5 adds the
 boot-only kind and the `serial-port` row that the UART gamepad design needs
 (appendix C); revision 6 replaces that row with described serdev children
-(appendix D); revision 7 answers the review of revision 6 (appendix E). The
+(appendix D); revision 7 answered the review of revision 6 (appendix E); revision 8 follows
+the device model of the dependent design (appendix F). The
 SMBIOS-only
 mechanism it generalises is described in section 3. Rotation, its first
 `devices` consumer, depends on `feature/display-output-rotation` (section 7).
@@ -209,13 +210,14 @@ FDT (section 1).
 - **Containers.** A `devices/<name>` entry may hold one container per bus.
   The bus is an enum, `MACHINE_DESCRIPTION_BUS_SERDEV`, and its container is
   named `serdev-children`. Any other container name is unregistered and
-  rejects the entry.
+  rejects the entry. A `serdev-children` container holds at most one child,
+  because a serdev controller has one client.
 - **Only listed properties.**
   - A described child has a `compatible`, which must be one the registry row
     allows (section 8).
   - Besides it, the child may hold only the properties the row lists for that
-    compatible. For `auxiliaryos,uart-gamepad-mcu` these are `max-speed`,
-    `current-speed` and `power-node`.
+    compatible. For `auxiliaryos,uart-gamepad-mcu` these are `max-speed` and
+    `power-node` (docs/design/uart-gamepad-mcu.md §4.0).
   - Any other property, or any subnode, makes the entry a resolution failure.
   - The list is closed, so a property that a DT would write as a phandle, or
     that needs the DT parent (`pinctrl-*`, `interrupts`, `reg`, `clocks`,
@@ -228,7 +230,16 @@ FDT (section 1).
   - References to live nodes are path properties named `*-node`, resolved
     against the live DT at activation.
   - Each must name an enabled node; an unresolvable one rejects the entry.
+  - The registry row can add checks on the named node, run at activation. For
+    `power-node`, the node must have exactly the pinctrl states `default` and
+    `sleep`, and no registered driver may match it.
   - The result is cached as a live `of_node`.
+- **How a child becomes a device.** The device core's DT scan
+  (`scan_driver()`) visits a node's described children right after its live
+  children, with the same parent device, and creates their devices as it does
+  for live nodes. No other code creates them. Drivers then use the bus's usual
+  client lookup; for serdev that is `serdev_device_get()`, which finds the
+  controller through the parent device.
 - **Same behaviour as a live child.** Every `of_*` call works inside the tree
   of the node it is given. Because of the rules above, a described child gives
   the same result as a live DT child with the same properties:
@@ -246,7 +257,7 @@ FDT (section 1).
     defines that per bus; for serdev see docs/design/uart-gamepad-mcu.md §4.4.
 - **Outcome.** The consumer reports each child's outcome with
   `machine_description_child_status()`. The outcomes are:
-  - for serdev, `bound`, `shadowed`, `deferred`, `failed` and `given-back`;
+  - for serdev, `bound`, `shadowed`, `deferred`, `failed` and `tty`;
   - for every bus, `rejected`, which the core itself records.
 
   They are listed in `Info.consumers`.
@@ -478,7 +489,7 @@ the description is a source it reads, never a second policy.
 |---|---|---|---|---|---|
 | `smbios`, standard types | firmware tables | `include/dt-bindings/firmware/smbios.h`, named form | description > generated baseline | atomic | regenerated in the same transaction |
 | `devices/*` `rotation` | display core | degrees, counter-clockwise, panel-common binding | section 7, user setting `/display/rotation/<device>` | eventual, per output | re-applied to outputs without a user setting; applied generation and per-output failure in `Info.consumers` |
-| `devices/*` `serdev-children/*` | serdev core | Children of the target UART, as `bindings/serial/serial.yaml` places serdev children, with `serial-peripheral-props` and the child's own binding. Allowed: `auxiliaryos,uart-gamepad-mcu` with exactly `max-speed`, `current-speed`, `power-node`. A `*-node` reference stands in for the phandle the binding would use. | Live DT children > described children > driver legacy heuristics (4.4); outcomes in `Info.consumers` | boot-only | ignored until the next boot, listed in `Info` (docs/design/uart-gamepad-mcu.md §4) |
+| `devices/*` `serdev-children/*` | serdev core | Children of the target UART, as `bindings/serial/serial.yaml` places serdev children, with `serial-peripheral-props` and the child's own binding. At most one child. Allowed: `auxiliaryos,uart-gamepad-mcu` with `max-speed` (optional) and `power-node` (required; exactly `default` and `sleep` pinctrl states, no driver matches it). A `*-node` reference stands in for the phandle the binding would use. | Live DT children > described children > driver legacy heuristics (4.4); outcomes in `Info.consumers` | boot-only | ignored until the next boot, listed in `Info` (docs/design/uart-gamepad-mcu.md §4) |
 
 SMBIOS restrictions: only standard informational types in their named form are
 allowed. Raw data and OEM types 128 to 255 are rejected, because consumers such
@@ -686,6 +697,10 @@ with an embedded test description):
   - an unlisted property, a subnode, a disallowed compatible, an unknown
     container name and an unresolvable `*-node` each reject the entry;
   - a `phandle` anywhere rejects the description;
+  - a second child in `serdev-children`, and a `power-node` with other
+    pinctrl states or a matching driver, each reject the entry;
+  - `scan_driver()` creates exactly one device for a described child, under
+    its target's device, and none when live children shadow it;
   - each `of_*` call gives the same result on a described child as on a live
     child with the same properties, and a phandle lookup finds nothing;
   - `machine_description_ref()` returns the live node, `ENOENT` for an absent
@@ -790,3 +805,11 @@ device binds exactly like a DT serdev child. Revision 6:
 | 4 | "Fails with `EINVAL`" was wrong for calls that return `ENOENT` | No special-casing: a described child gives the same result as a live child with the same properties (4.4, 12) |
 | 5 | The QCA conflict had several meanings | Live > described > legacy heuristics, and each child's outcome is reported in `Info.consumers` (4.4) |
 | 6 | Section 4.4 was placed inside 4.1 | Moved after 4.3 |
+
+## Appendix F. Revision 8: the device model of described children (DeepSeek V4 Flash, round 5 of docs/design/uart-gamepad-mcu.md)
+
+| # | Finding | Change |
+|---|---|---|
+| 1 | How a described child becomes a device was undefined | The device core's DT scan creates it under its target's device, next to live children, and nothing else does (4.4) |
+| 2 | `power-node` had no binding or check | The row names its binding and adds activation checks: exactly `default` and `sleep`, and no matching driver (4.4, 8) |
+| 3 | Serdev controllers have one client | At most one child per `serdev-children` (4.4, 8) |
