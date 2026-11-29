@@ -110,6 +110,12 @@ def check_services(guest, svc, enforcing):
     try:
         check_ids(svc, 2000)
         print("PASS ADB shell_v2 and exec use the shell UID and GID", flush=True)
+
+        tty = svc.service("shell:tty", keep=True)
+        assert tty.startswith(b"/dev/pts/") and tty.endswith(b"\n"), tty
+        print("PASS enforcing ADB shell allocates /dev/pts/N and reports a tty",
+              flush=True)
+
         guest.command("echo private >/tmp/adb-root-only && chmod 600 /tmp/adb-root-only")
         result = shell_v2(svc.service(
             "shell,v2,raw:cat /tmp/adb-root-only", keep=True))
