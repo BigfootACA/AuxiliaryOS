@@ -494,6 +494,42 @@ static bool dwc3_worker_recover(dwc3_gadget*g){
 	return true;
 }
 
+#define DWC3_SS_TRAINING_POLL_MS 1000U
+#define DWC3_SS_TRAINING_LIMIT_MS 3000U
+
+static void dwc3_check_ss_training(dwc3_gadget *g)
+{
+	uintn_t flags = spinlock_lock_irqsave(&g->lock);
+	unsigned int link;
+	int r = 0;
+
+	if (!g->active || !g->running || g->connected || g->activating ||
+	    g->stopping || g->ss_fallback || g->gadget.max_speed < USB_SPEED_SUPER ||
+	    (g->vbus_reported && !g->vbus_active))
+		goto clear;
+	link = DWC3_DSTS_USBLNKST(dwc3_readl(g, DWC3_DSTS));
+	if (link != DWC3_LINK_STATE_POLLING && link != DWC3_LINK_STATE_COMPLIANCE &&
+	    link != DWC3_LINK_STATE_SS_INACTIVE &&
+	    !(link == DWC3_LINK_STATE_RX_DET && g->vbus_active))
+		goto clear;
+	g->ss_training_ms += DWC3_SS_TRAINING_POLL_MS;
+	if (g->ss_training_ms < DWC3_SS_TRAINING_LIMIT_MS)
+		goto out;
+
+	r = dwc3_run_stop_locked(g, false);
+	if (!r) {
+		g->ss_fallback = true;
+		dwc3_program_dcfg_locked(g);
+		r = dwc3_run_stop_locked(g, true);
+	}
+clear:
+	g->ss_training_ms = 0;
+out:
+	spinlock_unlock_irqrestore(&g->lock, flags);
+	if (r)
+		dev_error(g->dev, "USB high-speed fallback failed: %s", strerror(r));
+}
+
 static int dwc3_event_worker(void *argument)
 {
 	dwc3_gadget *g = argument;
@@ -502,12 +538,17 @@ static int dwc3_event_worker(void *argument)
 		int r;
 
 		do {
-			r = wait_for_completion_handoff(&g->event_ready);
+			r = wait_for_completion_handoff_timeout(&g->event_ready,
+								DWC3_SS_TRAINING_POLL_MS);
 		} while (r == EINTR);
-		if (r)
-			return r;
 		if (__atomic_load_n(&g->event_stopping, __ATOMIC_ACQUIRE))
 			break;
+		if (r == ETIMEDOUT) {
+			dwc3_check_ss_training(g);
+			continue;
+		}
+		if (r)
+			return r;
 		for (;;) {
 			dwc3_request *done = NULL, *tail = NULL;
 			bool captured = false, ready;

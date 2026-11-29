@@ -116,11 +116,15 @@ static int dwc3_gadget_set_selfpowered_op(usb_gadget*gadget,bool selfpowered){
 static int dwc3_gadget_vbus_session_op(usb_gadget*gadget,bool active){
 	dwc3_gadget*g=dwc3_from_usb_gadget(gadget);
 	uintn_t flags;
+	int r=0;
 	if(unlikely(!g))RET(EINVAL);
 	flags=spinlock_lock_irqsave(&g->lock);
+	if(!active&&(g->vbus_active||!g->vbus_reported))
+		r=dwc3_rearm_superspeed_locked(g);
 	g->vbus_active=active;
+	g->vbus_reported=true;
 	spinlock_unlock_irqrestore(&g->lock,flags);
-	return 0;
+	return r;
 }
 
 /* Like Linux, usb-psy-name names the charger; without it any USB charger may listen. */
@@ -379,6 +383,7 @@ uint32_t dwc3_event_enable_mask(const dwc3_gadget*g){
 
 static uint32_t dwc3_dcfg_speed(const dwc3_gadget*g){
 	usb_speed speed=g->gadget.max_speed;
+	if(g->ss_fallback)return DWC3_DCFG_HIGHSPEED;
 	if(dwc3_classic(g)&&g->revision<0x220aU&&!g->dis_metastability&&g->hardware_max_speed>=USB_SPEED_SUPER)speed=USB_SPEED_SUPER;
 	switch(speed){
 		case USB_SPEED_FULL:return DWC3_DCFG_FULLSPEED;
@@ -389,6 +394,44 @@ static uint32_t dwc3_dcfg_speed(const dwc3_gadget*g){
 			return DWC3_DCFG_SUPERSPEED_PLUS;
 		default:return DWC3_DCFG_HIGHSPEED;
 	}
+}
+
+int dwc3_sync_speed_locked(dwc3_gadget *g, usb_speed speed)
+{
+	uint32_t dcfg, target;
+	bool running;
+	int r;
+
+	target = dwc3_dcfg_speed(g);
+	if (speed == USB_SPEED_HIGH)
+		target = DWC3_DCFG_HIGHSPEED;
+	else if (speed == USB_SPEED_FULL)
+		target = DWC3_DCFG_FULLSPEED;
+	dcfg = dwc3_readl(g, DWC3_DCFG);
+	if ((dcfg & DWC3_DCFG_SPEED_MASK) == target)
+		return 0;
+	running = g->running;
+	for (unsigned int i = 2; i < g->num_eps; i++) {
+		r = dwc3_end_transfer_locked(&g->eps[i], true);
+		if (r)
+			return r;
+	}
+	r = dwc3_run_stop_locked(g, false);
+	if (r)
+		return r;
+	dwc3_writel(g, DWC3_DCFG, (dcfg & ~DWC3_DCFG_SPEED_MASK) | target);
+	return running ? dwc3_run_stop_locked(g, true) : 0;
+}
+
+int dwc3_rearm_superspeed_locked(dwc3_gadget *g)
+{
+	g->ss_fallback = false;
+	g->ss_fallback_enumerated = false;
+	g->ss_training_ms = 0;
+	if (!g->active || !g->running || g->stopping || g->activating ||
+	    g->gadget.max_speed < USB_SPEED_SUPER)
+		return 0;
+	return dwc3_sync_speed_locked(g, USB_SPEED_UNKNOWN);
 }
 
 void dwc3_program_dcfg_locked(dwc3_gadget*g){

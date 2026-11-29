@@ -47,6 +47,14 @@ static void event_write(dwc3_gadget *g, unsigned int offset, uint32_t value)
 		return;
 	}
 	mmio_write32(g->base + offset, value);
+	if (offset == DWC3_DCTL) {
+		uint32_t status = dwc3_readl(g, DWC3_DSTS);
+
+		status &= ~DWC3_DSTS_DEVCTRLHLT;
+		if (!(value & DWC3_DCTL_RUN_STOP))
+			status |= DWC3_DSTS_DEVCTRLHLT;
+		mmio_write32(g->base + DWC3_DSTS, status);
+	}
 	if (offset == DWC3_GEVNTSIZ(0) && !(value & DWC3_GEVNTSIZ_INTMASK) &&
 	    fixture->after_unmask) {
 		fixture->after_unmask = false;
@@ -202,6 +210,37 @@ out:
 	return r;
 }
 
+static int test_stuck_superspeed(dwc3_gadget *g)
+{
+	int r;
+
+	g->active = g->running = true;
+	g->connected = false;
+	g->gadget.max_speed = USB_SPEED_SUPER;
+	g->hardware_max_speed = USB_SPEED_SUPER;
+	g->gadget.controller_data = g;
+	g->write_reg = event_write;
+	dwc3_writel(g, DWC3_DCFG, DWC3_DCFG_SUPERSPEED);
+	dwc3_writel(g, DWC3_DCTL, DWC3_DCTL_RUN_STOP);
+	dwc3_writel(g, DWC3_DSTS, DWC3_LINK_STATE_POLLING << 18);
+	check(!dwc3_gadget_ops.vbus_session(&g->gadget, true),
+	      "report the attached cable to the DWC3 gadget");
+	r = dwc3_start_event_worker(g);
+	if (r)
+		return r;
+	task_msleep(5000);
+	r = dwc3_stop_event_worker(g);
+	check((dwc3_readl(g, DWC3_DCFG) & DWC3_DCFG_SPEED_MASK) == DWC3_DCFG_HIGHSPEED &&
+	      (dwc3_readl(g, DWC3_DCTL) & DWC3_DCTL_RUN_STOP),
+	      "restart DWC3 at high speed after stuck SuperSpeed training");
+	check(!dwc3_gadget_ops.vbus_session(&g->gadget, false) &&
+	      (dwc3_readl(g, DWC3_DCFG) & DWC3_DCFG_SPEED_MASK) == DWC3_DCFG_SUPERSPEED &&
+	      g->gadget.max_speed == USB_SPEED_SUPER,
+	      "restore the configured DWC3 speed when the cable detaches");
+	g->active = g->running = false;
+	return r;
+}
+
 static int dwc3_events_selftest(void)
 {
 	struct event_fixture *fixture;
@@ -248,6 +287,8 @@ static int dwc3_events_selftest(void)
 	}
 	if (!r)
 		r = setup_payload(fixture);
+	if (!r)
+		r = test_stuck_superspeed(g);
 out:
 	if (g->event_worker) {
 		int cleanup = dwc3_stop_event_worker(g);

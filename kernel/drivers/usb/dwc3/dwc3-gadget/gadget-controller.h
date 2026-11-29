@@ -240,6 +240,9 @@
 #define DWC3_LINK_STATE_U2                0x02U
 #define DWC3_LINK_STATE_U3                0x03U
 #define DWC3_LINK_STATE_RX_DET            0x05U
+#define DWC3_LINK_STATE_SS_INACTIVE       0x06U
+#define DWC3_LINK_STATE_POLLING           0x07U
+#define DWC3_LINK_STATE_COMPLIANCE        0x0aU
 #define DWC3_LINK_STATE_RECOVERY          0x08U
 #define DWC3_LINK_STATE_RESET             0x0eU
 #define DWC3_LINK_STATE_RESUME            0x0fU
@@ -448,6 +451,10 @@ struct dwc3_gadget{
 	bool connected;
 	bool suspended;
 	bool vbus_active;
+	bool vbus_reported;
+	bool ss_fallback;
+	bool ss_fallback_enumerated;
+	unsigned int ss_training_ms;
 	bool ep0_expect_in;
 	bool ep0_three_stage;
 	bool ep0_delayed_status;
@@ -548,6 +555,8 @@ extern bool dwc3_irq_handler(unsigned irq,void*arg);
 extern int dwc3_start_event_worker(dwc3_gadget*g);
 extern int dwc3_stop_event_worker(dwc3_gadget*g);
 extern int dwc3_run_stop_locked(dwc3_gadget*g,bool run);
+extern int dwc3_sync_speed_locked(dwc3_gadget*g,usb_speed speed);
+extern int dwc3_rearm_superspeed_locked(dwc3_gadget*g);
 extern uint32_t dwc3_event_enable_mask(const dwc3_gadget*g);
 extern void dwc3_program_dcfg_locked(dwc3_gadget*g);
 extern usb_speed dwc3_parse_maximum_speed(dwc3_gadget *g);

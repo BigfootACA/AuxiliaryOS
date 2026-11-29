@@ -47,6 +47,8 @@ void dwc3_device_event(dwc3_gadget*g,unsigned event,unsigned info){
 			g->setup_generation++;
 			g->pending_test_mode_valid=false;
 			callbacks|=DWC3_CALLBACK_DISCONNECT;
+			if(!g->ss_fallback||g->ss_fallback_enumerated)
+				r=dwc3_rearm_superspeed_locked(g);
 			dwc3_state_trace(g,"disconnect");
 			break;
 		}
@@ -101,6 +103,10 @@ void dwc3_device_event(dwc3_gadget*g,unsigned event,unsigned info){
 				r=EPROTO;
 				break;
 			}
+			if(g->gadget.max_speed>=USB_SPEED_SUPER){
+				r=dwc3_sync_speed_locked(g,speed);
+				if(r)break;
+			}
 			g->gadget.speed=speed;
 			g->suspended=false;
 			g->link_state = DWC3_DSTS_USBLNKST(dwc3_readl(g, DWC3_DSTS));
@@ -113,6 +119,7 @@ void dwc3_device_event(dwc3_gadget*g,unsigned event,unsigned info){
 			if(!r){
 				g->eps[0].ep.maxpacket=g->eps[1].ep.maxpacket=packet;
 				g->connected=true;
+				if(g->ss_fallback)g->ss_fallback_enumerated=true;
 			}else g->connected=false;
 			dwc3_state_trace(g,r?"conndone-fail":"conndone");
 			break;
