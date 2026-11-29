@@ -222,7 +222,7 @@ static void test_display_rotation_geometry_events(void){
 }
 
 /* With several overlays the moved one is flushed through the turn, not as a scanout area. */
-static void test_display_rotation_overlays(void){
+static void test_display_rotation_overlays(uint32_t rotation){
 	uint8_t scanout[ROTATION_WIDTH*ROTATION_HEIGHT*ROTATION_BYTES]={0};
 	uint8_t base[ROTATION_WIDTH*ROTATION_HEIGHT*ROTATION_BYTES];
 	uint8_t first[ROTATION_BYTES]={0xff,0,0,0xff},second[ROTATION_BYTES]={0,0xff,0,0xff};
@@ -231,8 +231,16 @@ static void test_display_rotation_overlays(void){
 	display_layer_state overlay={.opacity=255,.visible=true,.overlay=true};
 	display_test_state test={.modes={ROTATION_TEST_MODE(0)}};
 	device dev={.driver=&display_test_driver.driver,.data=&test};
+	/*
+	 * The cursor moves from logical (0,0) to (0,1) of the 2x4 picture. Turned 90
+	 * degrees those are scanout (3,0) and (2,0); turned 270, (0,1) and (1,1).
+	 */
+	const area expected=rotation==90?(area){{2,0},{4,1}}:(area){{0,1},{2,2}};
+	const size_t at_x=rotation==90?2:1,at_y=rotation==90?0:1;
+	char name[96];
 	rotation_fill_layer(base,ROTATION_HEIGHT,ROTATION_WIDTH);
-	check(display_device_set_rotation(&test.display,90)==0&&
+	snprintf(name,sizeof(name),"an output turned %u shows a picture and two overlays",(unsigned)rotation);
+	check(display_device_set_rotation(&test.display,rotation)==0&&
 		display_device_init(&test.display,&dev,scanout,sizeof(scanout),test.modes,1,0)==0&&
 		display_layer_create_with_state(&dev,&picture,UINT32_MAX,base,sizeof(base),
 			ROTATION_HEIGHT,ROTATION_WIDTH,ROTATION_HEIGHT*ROTATION_BYTES,FORMAT_RGBA8888,&opaque)==0&&
@@ -240,13 +248,14 @@ static void test_display_rotation_overlays(void){
 			1,1,ROTATION_BYTES,FORMAT_RGBA8888,&overlay)==0&&
 		display_layer_create_with_state(&dev,&peer,UINT32_MAX,second,sizeof(second),
 			1,1,ROTATION_BYTES,FORMAT_RGBA8888,&overlay)==0&&
-		display_layer_set_position(peer,1,3)==0&&display_refresh(&dev)==0,
-		"a turned output shows a picture and two overlays");
+		display_layer_set_position(peer,1,3)==0&&display_refresh(&dev)==0,name);
 	test.flushed=(area){{0,0},{0,0}};
-	/* Logical (0,0)-(1,2) on a 2x4 picture turned 90 degrees is scanout (2,0)-(4,1). */
+	snprintf(name,sizeof(name),"rotation %u flushes a moved overlay's turned scanout area and shows it",
+		(unsigned)rotation);
 	check(cursor&&display_overlay_move(cursor,0,1)==0&&
-		test.flushed.s.x==2&&test.flushed.s.y==0&&test.flushed.d.x==4&&test.flushed.d.y==1,
-		"moving one of several overlays flushes its turned scanout area");
+		test.flushed.s.x==expected.s.x&&test.flushed.s.y==expected.s.y&&
+		test.flushed.d.x==expected.d.x&&test.flushed.d.y==expected.d.y&&
+		memcmp(scanout+(at_y*ROTATION_WIDTH+at_x)*ROTATION_BYTES,first,ROTATION_BYTES)==0,name);
 	if(peer)(void)display_layer_destroy(peer);
 	if(cursor)(void)display_layer_destroy(cursor);
 	if(picture)(void)display_layer_destroy(picture);
@@ -596,6 +605,11 @@ typedef struct rotation_snapshot_turn{
 	int result;
 	unsigned calls;
 	bool snapshot_ok;
+typedef struct rotation_snapshot_turn{
+	const display_device*display;
+	device*dev;
+	int result;
+	unsigned calls;
 }rotation_snapshot_turn;
 
 /* Turns the output while display_area_to_scanout() is between its read and its use. */
@@ -653,6 +667,11 @@ void test_display_rotation(void){
 	test_display_rotation_override();
 	test_display_rotation_busy_retry();
 	test_display_rotation_geometry_events();
-	test_display_rotation_overlays();
+	test_display_rotation_overlays(90);
+	test_display_rotation_overlays(270);
+	test_display_rotation_runtime(20,12,false);
+	test_display_rotation_runtime(16,16,true);
+	test_display_rotation_snapshot();
+	test_display_rotation_opposite_partial();
 	test_display_rotation_primary();
 }
