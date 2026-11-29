@@ -268,6 +268,8 @@ static const driver*driver_find_by_compatible_linear(const char*comp,int len,of_
 	return NULL;
 }
 
+static void scan_described(driver_scan_index*index,device*parent,of_node*node);
+
 static void scan_driver(driver_scan_index*index,device*parent,of_node*node){
 	of_node child;
 	device*dev=NULL;
@@ -298,13 +300,36 @@ static void scan_driver(driver_scan_index*index,device*parent,of_node*node){
 	for(int r=of_get_next_child(node,NULL,&child);!r;
 		r=of_get_next_child(node,&child,&child))
 		scan_driver(index,parent,&child);
-	/* Described children (machine-description section 4.4) follow the live ones. */
+	scan_described(index,parent,node);
+	done:;
+}
+
+/* Described children (machine-description section 4.4) follow the live ones, with the same parent. */
+static void scan_described(driver_scan_index*index,device*parent,of_node*node){
 	for(int bus=0;bus<MACHINE_DESCRIPTION_BUS_COUNT;bus++){
 		of_node described[4];
 		int count=machine_description_children(node,bus,described,4);
 		for(int i=0;i<count&&i<4;i++)scan_driver(index,parent,&described[i]);
 	}
-	done:;
+}
+
+int driver_scan_described_children(device*parent,of_node*node,device**created,int max){
+	driver_scan_index index;
+	int count=0;
+	if(!node)return 0;
+	driver_scan_index_init(&index);
+	scan_described(&index,parent,node);
+	for(int bus=0;bus<MACHINE_DESCRIPTION_BUS_COUNT;bus++){
+		of_node described[4];
+		int n=machine_description_children(node,bus,described,4);
+		for(int i=0;i<n&&i<4;i++){
+			device*dev=driver_scan_find(&index,&described[i]);
+			if(dev&&created&&count<max)created[count]=dev;
+			if(dev)count++;
+		}
+	}
+	driver_scan_index_free(&index);
+	return count;
 }
 
 void driver_scan_all(void){
@@ -685,6 +710,9 @@ int driver_call_probe(device*dev){
 		dev_debug(dev,"probe result %d at %s, supplier %s %s",
 			error,step?:"",reason?:"",path);
 	}
+	/* A described child's outcome is part of its description's Info (machine-description 4.4). */
+	if(machine_description_is_described(&dev->of))
+		machine_description_child_status(&dev->of,!error?"bound":error==EPROBE_DEFER?"deferred":"failed");
 	device_trace_probe(dev,"links-end");
 	device_links_probe_end(dev);
 	device_trace_probe(dev,"bus-event");
