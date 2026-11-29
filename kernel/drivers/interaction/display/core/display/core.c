@@ -736,6 +736,40 @@ static bool display_rotation_valid(uint32_t degrees){
 	return degrees==0||degrees==90||degrees==180||degrees==270;
 }
 
+#define DISPLAY_GEOMETRY_SIZE_BITS 31U
+#define DISPLAY_GEOMETRY_SIZE_MASK ((UINT64_C(1)<<DISPLAY_GEOMETRY_SIZE_BITS)-1U)
+
+void display_geometry_publish(display_device*display){
+	uint64_t word=((uint64_t)(display->rotation/90U)<<(2U*DISPLAY_GEOMETRY_SIZE_BITS))|
+		(((uint64_t)display->screen.height&DISPLAY_GEOMETRY_SIZE_MASK)<<DISPLAY_GEOMETRY_SIZE_BITS)|
+		((uint64_t)display->screen.width&DISPLAY_GEOMETRY_SIZE_MASK);
+	__atomic_store_n(&display->geometry,word,__ATOMIC_RELEASE);
+}
+
+typedef struct display_geometry{
+	uint32_t rotation;
+	/* The scanout size, and the logical size the turn gives it. */
+	uint64_t width,height,logical_width,logical_height;
+}display_geometry;
+
+static void display_geometry_read(const display_device*display,display_geometry*geometry){
+	uint64_t word=__atomic_load_n(&display->geometry,__ATOMIC_ACQUIRE);
+	geometry->rotation=(uint32_t)(word>>(2U*DISPLAY_GEOMETRY_SIZE_BITS))*90U;
+	geometry->width=word&DISPLAY_GEOMETRY_SIZE_MASK;
+	geometry->height=(word>>DISPLAY_GEOMETRY_SIZE_BITS)&DISPLAY_GEOMETRY_SIZE_MASK;
+	bool swap=geometry->rotation==90||geometry->rotation==270;
+	geometry->logical_width=swap?geometry->height:geometry->width;
+	geometry->logical_height=swap?geometry->width:geometry->height;
+}
+
+static void(*display_area_test_hook)(const display_device*,void*);
+static void*display_area_test_priv;
+
+void display_area_set_test_hook(void(*hook)(const display_device*,void*),void*priv){
+	display_area_test_priv=priv;
+	__atomic_store_n(&display_area_test_hook,hook,__ATOMIC_RELEASE);
+}
+
 /* display->screen.lock held, or the display not yet published. */
 static void display_logical_dims(const display_device*display,uint64_t*width,uint64_t*height){
 	bool swap=display_rotation_swaps(display->rotation);
@@ -753,6 +787,7 @@ static int display_rotation_apply(display_device*display){
 	uint32_t degrees=display->rotation_setting?display->rotation_setting-1U:display->rotation_default;
 	if(!display->registered){
 		display->rotation=degrees;
+		display_geometry_publish(display);
 		RET(0);
 	}
 	flags=spinlock_lock_irqsave(&display->screen.lock);
@@ -770,6 +805,7 @@ static int display_rotation_apply(display_device*display){
 		}
 		if(!r){
 			display->rotation=degrees;
+			display_geometry_publish(display);
 			display->screen.generation++;
 			full=(area){{0,0},{display->screen.width,display->screen.height}};
 			r=screen_mark_dirty_locked(&display->screen,&full);
@@ -832,8 +868,10 @@ int display_set_rotation_override(device*dev,bool enabled,uint32_t degrees){
 
 int display_get_rotation(device*dev,uint32_t*degrees){
 	display_device*display=display_from_device(dev);
+	display_geometry geometry;
 	if(unlikely(!display||!degrees))RET(EINVAL);
-	*degrees=__atomic_load_n(&display->rotation,__ATOMIC_RELAXED);
+	display_geometry_read(display,&geometry);
+	*degrees=geometry.rotation;
 	RET(0);
 }
 
@@ -859,16 +897,59 @@ int display_get_logical_size(device*dev,size_t*width,size_t*height){
 	RET(0);
 }
 
+int display_get_geometry_snapshot(device*dev,display_geometry_snapshot*snapshot){
+	display_device*display=display_from_device(dev);
+	uintn_t flags;
+	uint64_t logical_width,logical_height;
+	int r=0;
+	if(unlikely(!display||!snapshot))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&display->screen.lock);
+	if(unlikely(!display->registered||display->current_mode>=display->mode_count))r=ENODEV;
+	else if(unlikely(display->screen.changing))r=EBUSY;
+	else if(unlikely(!screen_check_locked(&display->screen)))r=EINVAL;
+	else{
+		display_logical_dims(display,&logical_width,&logical_height);
+		*snapshot=(display_geometry_snapshot){
+			.mode=display->modes[display->current_mode],
+			.scanout={
+				.buffer_size=display->screen.buffer_size,
+				.width=display->screen.width,
+				.height=display->screen.height,
+				.stride=display->screen.stride,
+				.format=display->screen.format,
+				.generation=display->screen.generation,
+				.frame=display->screen.frame,
+			},
+			.safe_area=display->safe_area,
+			.logical_width=logical_width,
+			.logical_height=logical_height,
+			.rotation=display->rotation,
+			.width_mm=__atomic_load_n(&display->width_mm,__ATOMIC_RELAXED),
+			.height_mm=__atomic_load_n(&display->height_mm,__ATOMIC_RELAXED),
+		};
+	}
+	spinlock_unlock_irqrestore(&display->screen.lock,flags);
+	return r;
+}
+
+/*
+ * Callers need not hold screen.lock: the turn and the sizes come from one read
+ * of the geometry, so a rotation changing meanwhile cannot mix two of them.
+ */
 bool display_area_to_scanout(const display_device*display,const area*logical,area*scanout){
 	uint64_t width,height,x0,y0,x1,y1;
+	display_geometry geometry;
+	void(*hook)(const display_device*,void*);
 	area clipped;
 	if(unlikely(!display||!logical||!scanout))return false;
-	display_logical_dims(display,&width,&height);
+	display_geometry_read(display,&geometry);
+	if((hook=__atomic_load_n(&display_area_test_hook,__ATOMIC_ACQUIRE)))hook(display,display_area_test_priv);
+	width=geometry.logical_width,height=geometry.logical_height;
 	clipped=*logical,area_fix(&clipped);
 	x0=clipped.s.x,y0=clipped.s.y;
 	x1=MIN(clipped.d.x,width),y1=MIN(clipped.d.y,height);
 	if(x0>=x1||y0>=y1)return false;
-	switch(display->rotation){
+	switch(geometry.rotation){
 	case 90:*scanout=(area){{height-y1,x0},{height-y0,x1}};break;
 	case 180:*scanout=(area){{width-x1,height-y1},{width-x0,height-y0}};break;
 	case 270:*scanout=(area){{y0,width-x1},{y1,width-x0}};break;
@@ -880,13 +961,15 @@ bool display_area_to_scanout(const display_device*display,const area*logical,are
 /* The logical area a scanout area shows; the inverse of display_area_to_scanout(). */
 static bool display_area_from_scanout(const display_device*display,const area*scanout,area*logical){
 	uint64_t width,height,x0,y0,x1,y1;
+	display_geometry geometry;
 	area clipped;
-	display_logical_dims(display,&width,&height);
+	display_geometry_read(display,&geometry);
+	width=geometry.logical_width,height=geometry.logical_height;
 	clipped=*scanout,area_fix(&clipped);
 	x0=clipped.s.x,y0=clipped.s.y;
-	x1=MIN(clipped.d.x,display->screen.width),y1=MIN(clipped.d.y,display->screen.height);
+	x1=MIN(clipped.d.x,geometry.width),y1=MIN(clipped.d.y,geometry.height);
 	if(x0>=x1||y0>=y1)return false;
-	switch(display->rotation){
+	switch(geometry.rotation){
 	case 90:*logical=(area){{y0,height-x1},{y1,height-x0}};break;
 	case 180:*logical=(area){{width-x1,height-y1},{width-x0,height-y0}};break;
 	case 270:*logical=(area){{width-y1,x0},{width-y0,x1}};break;
@@ -2439,6 +2522,7 @@ static int display_device_init_common(
 	display->compose_wait=(wait_queue)wait_queue_initiator("display-compose");
 	display->dev=dev,display->modes=modes,display->mode_count=mode_count;
 	display->current_mode=current_mode,display->registered=true;
+	display_geometry_publish(display);
 	display->screen.owner=dev,display->screen.flush=display_screen_flush;
 	display->screen.flush_complete=display_screen_flushed;
 	display->screen.idle=display_output_idle;

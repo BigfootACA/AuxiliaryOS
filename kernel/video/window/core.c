@@ -55,15 +55,14 @@ static void window_replay_work(work_struct*work){
 }
 
 int window_output_logical_info(device*display,screen_info*info){
-	screen*output;
-	size_t width,height;
+	display_geometry_snapshot snapshot;
 	int r;
 	if(unlikely(!display||!info))RET(ENODEV);
-	if(unlikely(!(output=display_get_screen(display))))RET(ENODEV);
-	r=screen_get_info(output,info);
-	display_put_screen(output);
-	if(!r)r=display_get_logical_size(display,&width,&height);
-	if(!r)info->width=width,info->height=height;
+	r=display_get_geometry_snapshot(display,&snapshot);
+	if(!r){
+		*info=snapshot.scanout;
+		info->width=snapshot.logical_width,info->height=snapshot.logical_height;
+	}
 	if(!r&&unlikely(!info->width||!info->height||info->width>(size_t)INT64_MAX||info->height>(size_t)INT64_MAX))r=ERANGE;
 	return r;
 }

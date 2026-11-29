@@ -63,6 +63,8 @@ struct display_layer{
 };
 
 extern display_device*display_from_device(device*dev);
+/* Publish rotation and scanout size together; screen.lock held, or not yet published. */
+extern void display_geometry_publish(display_device*display);
 extern display_layer*display_layer_valid(display_layer*layer);
 extern bool display_layer_owner_matches(const display_layer*layer,const void*owner);
 extern bool display_hardware_layers(const display_device*display);

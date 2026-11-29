@@ -110,6 +110,7 @@ int display_mode_set(device*dev,size_t index){
 		display->screen.width=mode->width,display->screen.height=mode->height;
 		display->screen.stride=mode->stride,display->screen.format=mode->format;
 		display->safe_area=next_safe_area;
+		display_geometry_publish(display);
 		display->current_mode=index,display->screen.generation++;
 		mode_generation=display->screen.generation;
 		display->screen.dirty_valid=false;

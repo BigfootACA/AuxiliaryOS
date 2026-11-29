@@ -337,19 +337,19 @@ int window_method_caps(window_request*request){
 	uint32_t form_factor=WINDOW_FORM_FACTOR_UNKNOWN;
 	display_safe_area safe_area;
 	display_mode mode;
+	display_geometry_snapshot snapshot;
 	screen_info output_info;
 	uint32_t rotation=0;
 	size_t logical_width=0,logical_height=0;
 	int r;
-	if((r=display_get_output_snapshot(
-		windowdev->display,&safe_area,&mode,&output_info,
-		&width_mm,&height_mm
-	))!=0)return r;
+	if((r=display_get_geometry_snapshot(windowdev->display,&snapshot))!=0)return r;
+	safe_area=snapshot.safe_area,mode=snapshot.mode,output_info=snapshot.scanout;
+	width_mm=snapshot.width_mm,height_mm=snapshot.height_mm;
+	rotation=snapshot.rotation;
+	logical_width=snapshot.logical_width,logical_height=snapshot.logical_height;
 	if(mode.width>UINT32_MAX||mode.height>UINT32_MAX)return EOVERFLOW;
 	if(mode.width!=output_info.width||mode.height!=output_info.height)return ESTALE;
-	if((r=display_get_logical_size(windowdev->display,&logical_width,&logical_height))!=0)return r;
 	if(logical_width>UINT32_MAX||logical_height>UINT32_MAX)return EOVERFLOW;
-	if((r=display_get_rotation(windowdev->display,&rotation))!=0)return r;
 	if(width_mm&&height_mm&&window_caps_dpi(&mode,width_mm,height_mm,&dpi_x,&dpi_y)==0){
 		features|=WINDOW_FEATURE_PHYSICAL_SIZE;
 		if(rotation==90||rotation==270){

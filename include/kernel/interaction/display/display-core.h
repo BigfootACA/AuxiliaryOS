@@ -140,6 +140,15 @@ struct display_safe_area{
 	uint32_t corner_radius[DISPLAY_SAFE_AREA_CORNER_COUNT];
 };
 
+/* A complete output geometry read, including dimensions as input sees them. */
+typedef struct display_geometry_snapshot{
+	display_mode mode;
+	screen_info scanout;
+	display_safe_area safe_area;
+	size_t logical_width,logical_height;
+	uint32_t rotation,width_mm,height_mm;
+}display_geometry_snapshot;
+
 #if \
 	defined(HAVE_bool)&&\
 	defined(HAVE_int32_t)&&\
@@ -296,6 +305,11 @@ struct display_device{
 	uint16_t rotation_default;
 	/* A system setting replacing it: degrees + 1, 0 when unset. */
 	uint16_t rotation_setting;
+	/*
+	 * Rotation and scanout size packed into one word, written under screen.lock,
+	 * so a reader holding no lock still sees a turn and a size that belong together.
+	 */
+	uint64_t geometry;
 	bool registered;
 	bool unregistering;
 	struct display_client_pending*clients_pending;
@@ -358,8 +372,12 @@ extern int display_get_rotation(device*dev,uint32_t*degrees);
 extern int display_get_generation(device*dev,uint64_t*generation);
 /* Width and height of the output as layers and input see them. */
 extern int display_get_logical_size(device*dev,size_t*width,size_t*height);
+/* Capture mode, scanout, logical size, safe area, rotation and generation together. */
+extern int display_get_geometry_snapshot(device*dev,display_geometry_snapshot*snapshot);
 /* Map an area of the logical picture to the scanout; false when it misses the output. */
 extern bool display_area_to_scanout(const display_device*display,const area*logical,area*scanout);
+/* Selftests only: called inside display_area_to_scanout() once it has read the geometry. */
+extern void display_area_set_test_hook(void(*hook)(const display_device*display,void*priv),void*priv);
 /* Physical size in millimetres; ENODATA when the output does not report it. */
 extern int display_get_physical_size(device*dev,uint32_t*width_mm,uint32_t*height_mm);
 /* Panel geometry the shell keeps content clear of; zero when the sink has

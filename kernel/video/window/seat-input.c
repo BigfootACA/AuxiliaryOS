@@ -76,15 +76,16 @@ void window_seat_axis_reset(window_seat_axis*axis){
 	if(axis)memzero(axis,sizeof(*axis));
 }
 
-static int window_seat_output_info(window_seat*seat,screen_info*info){
+static int window_seat_output_info(window_seat*seat,screen_info*info,uint32_t*rotation){
+	display_geometry_snapshot snapshot;
+	int r;
 	if(unlikely(!seat||!seat->compositor||!info))RET(ENODEV);
-	return window_output_logical_info(seat->compositor->display,info);
-}
-
-static uint32_t window_seat_rotation(window_seat*seat){
-	uint32_t rotation=0;
-	if(seat&&seat->compositor)(void)display_get_rotation(seat->compositor->display,&rotation);
-	return rotation;
+	r=display_get_geometry_snapshot(seat->compositor->display,&snapshot);
+	if(r)return r;
+	*info=snapshot.scanout;
+	info->width=snapshot.logical_width,info->height=snapshot.logical_height;
+	if(rotation)*rotation=snapshot.rotation;
+	return 0;
 }
 
 /* A scanout point as the logical output shows it; width and height are logical. */
@@ -1342,8 +1343,9 @@ static int window_seat_pointer_flush_locked(
 	window_seat_touchpad_motion touchpad={0};
 	bool touchpad_handled=false;
 	bool vertical,horizontal;
+	uint32_t output_rotation=0;
 	int r;
-	if((r=window_seat_output_info(seat,&output))!=0)return r;
+	if((r=window_seat_output_info(seat,&output,&output_rotation))!=0)return r;
 	if(source->touchpad_multitouch){
 		touchpad_handled=window_seat_touchpad_frame(
 			source,output.width,output.height,&touchpad
@@ -1373,7 +1375,7 @@ static int window_seat_pointer_flush_locked(
 	horizontal=window_seat_axis_resolve(&source->horizontal_axis,&horizontal_value,&horizontal_change);
 	if(source->absolute_x_changed||source->absolute_y_changed){
 		/* Absolute devices report against the scanout, before the output rotation. */
-		uint32_t rotation=window_seat_rotation(seat);
+		uint32_t rotation=output_rotation;
 		bool swap=rotation==90||rotation==270;
 		int64_t sx,sy;
 		window_seat_scanout_point(rotation,output.width,output.height,x,y,&sx,&sy);
@@ -1470,7 +1472,7 @@ int window_seat_accept_touchpad_handoff(
 	flags=spinlock_lock_irqsave(&compositor->lock);
 	if(unlikely(!window_seat_valid_locked(seat)||seat->stopping))r=ENODEV;
 	else if(unlikely(!(source=window_seat_find_source_locked(seat,device,false))||!source->touchpad_multitouch))r=ENOENT;
-	else if((r=window_seat_output_info(seat,&output))==0){
+	else if((r=window_seat_output_info(seat,&output,NULL))==0){
 		window_seat_touchpad_reset(source);
 		source->current_slot=MIN(handoff->current_slot,(unsigned)ARRAY_SIZE(source->touches)-1U);
 		source->touchpad_change=handoff->input;
@@ -1558,9 +1560,9 @@ static void window_seat_touch_position_locked(
 	uint32_t rotation;
 	bool swap;
 	int64_t x,y;
-	if(window_seat_output_info(seat,&output)!=0)return;
+	if(window_seat_output_info(seat,&output,&rotation)!=0)return;
 	/* Touch panels report against the scanout; each logical axis follows one scanout axis. */
-	rotation=window_seat_rotation(seat),swap=rotation==90||rotation==270;
+	swap=rotation==90||rotation==270;
 	if(code==ABS_X||code==ABS_MT_POSITION_X){
 		touch->panel_x=window_seat_map_axis(source->device,axis,input->value,swap?output.height:output.width);
 		touch->panel_x_valid=true;
