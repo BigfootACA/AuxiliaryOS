@@ -9,7 +9,8 @@ Status: design for review by two non-author model families.
 - Revision 4 answered round 3 (appendix C).
 - Revision 5 answered round 4 (appendix D).
 - Revision 6 answered round 5 (appendix E).
-- Revision 7 answers round 6 (appendix F).
+- Revision 7 answered round 6 (appendix F).
+- Revision 8 answers round 7 (appendix G).
 - A prototype runs on `test/qcs7790-touch` only to measure the hardware.
 - The series lands only after this document is final, including the
   measurement that settles section 5's vendor axis properties.
@@ -109,8 +110,17 @@ layer's lock: where it should go (its binding), and where its frames go now
     `SYN_DROPPED`). The worker delivers a release of every contact still down
     to `current`, so no seat keeps a stuck touch.
   - **The device is removed.** Its seats release its contacts.
-  - **The source is grabbed** by an input client. While grabbed, frames reach
-    no output, so its contacts are cancelled on `current` as the grab begins.
+  - **The source is grabbed** by an input client. Events dispatched after
+    the grab begins go to the grabber and never reach an output, so the
+    contacts are cancelled on `current`.
+- **The grab boundary.** One rule holds everywhere in this document:
+  - A grab excludes from every output the events that the input core
+    dispatches after the grab's transition.
+  - It does not promise that no output sees anything once the grab call
+    returns. At most one frame dispatched before the transition may still
+    finish delivery afterwards, followed by its synthetic releases (the
+    linearisation point below).
+  - The grabber never receives that frame.
 
   So a `pending` state always completes, or ends when `current` goes away.
 - **How a reset reaches the worker: epochs.** A reset never depends on the
@@ -169,9 +179,23 @@ layer's lock: where it should go (its binding), and where its frames go now
     - the implicit release when the grabbing handler is unregistered;
     - device unregistration.
     It increments a per-device `grab_seq`.
-  - **Who is told.** The core calls the new optional `grab_changed(dev, seq)`
-    of every handler connected to that device (the ones whose `match` accepted
-    it), including the grabber.
+  - **Who is told.** The core calls the new optional
+    `grab_changed(dev, seq, grabbed, lost)` of every handler connected to that
+    device (the ones whose `match` accepted it), including the grabber.
+  - **Edges in order, with their own state.**
+    - The transition function records `{seq, grabbed}` under `dev->event_lock`
+      in a per-device ring of 8 preallocated entries. `grabbed` is true when
+      the new owner is a handler, and it is the state of that edge, not
+      whatever the state is when the callback runs.
+    - After releasing the core locks, the caller drains the ring. A per-device
+      atomic `notifying` flag lets one caller at a time drain. A caller that
+      finds it set leaves its entry for the drainer, which loops until the
+      ring is empty.
+    - Callbacks are therefore made one at a time per device, in `seq` order,
+      each with its own edge.
+    - When the ring is full, the oldest undelivered entry is dropped, and the
+      next callback reports the number dropped in `lost`. It is still a
+      reset, so contacts are never left down.
   - **Context.** The core calls it after releasing both `input_lock` and
     `dev->event_lock`, synchronously in the caller of the transition.
     - That caller may still hold its own spinlocks; evdev holds
@@ -182,18 +206,14 @@ layer's lock: where it should go (its binding), and where its frames go now
     - The window layer's callback takes only `window_input_lock`, a spinlock.
       Nothing holding it calls into the input core or evdev, so the lock order
       is caller lock → `window_input_lock`, with no inversion.
-  - **Order: every new sequence is a reset.** A handler acts on every `seq`
-    newer than the last it handled. It reads the current owner with
-    `input_device_grab(dev, &seq)`.
-    - The window layer does not try to recover the edges. For any newer `seq`
-      it increments the source's epoch, which is a reset, and then sets
-      `blocked` from the current state.
-    - So a grab that began and ended before either notification arrived still
-      cancels the contacts, whose releases went to the grabber.
-    - A reset while nothing is down is harmless.
+  - **Every edge is a reset.** For each callback the window layer increments
+    the source's epoch, which is a reset, and sets `blocked` from the edge's
+    `grabbed`. A grab that began and ended before the worker ran therefore
+    still cancels the contacts, whose releases went to the grabber. A reset
+    while nothing is down is harmless.
   - **The window layer's response.**
     - Its callback, under `window_input_lock`, increments the epoch, sets
-      `blocked` (true when another handler holds the grab, false otherwise) and
+      `blocked` from the edge (true when another handler holds the grab) and
       wakes the worker.
     - It wakes the worker on every change, including an unblock, so the
       synthetic releases are delivered at once, not at the next frame.
@@ -201,19 +221,20 @@ layer's lock: where it should go (its binding), and where its frames go now
       the next touch then starts from `down` = 0.
   - **What the property shows.**
     - `InputBindings.grabbed` is the state the worker last applied.
-    - After the worker publishes `grabbed: true`, no frame checked later
-      reaches an output. One frame that passed its check just before may
-      still finish (see the linearisation point above).
+    - It follows the grab boundary above: after the worker publishes
+      `grabbed: true`, no frame checked later reaches an output. One frame that
+      passed its check just before may still finish.
   - **Publishing every edge.** `grab_changed` cannot sleep, and
     `ipcbus_kproperty_set()` can.
     - So the callback does not publish. It appends `{seq, grabbed}` to a
       per-source ring of 8 preallocated entries, under `window_input_lock`.
+      Callbacks arrive in `seq` order, so the ring is in `seq` order.
     - The worker, in task context, takes the entries in order. For each one it
       applies the reset and publishes one `InputBindings` change, so a grab
       and its release are two notifications even when the worker runs once.
-    - A full ring replaces its last entry with the newest state and counts the
-      dropped edges in `InputBindings.dropped_grab_edges`. The reset is still
-      applied, because any newer `seq` is a reset.
+    - A full ring drops its oldest entry. The drop is counted, together with
+      the core's `lost`, in `InputBindings.dropped_grab_edges` (section 6). The
+      reset is still applied, because every edge is a reset.
 - **One rule for every change.** `BindInput`, `UnbindInput`, outputs appearing
   and outputs going away all change only the target. The routing rule above
   then applies the same way to each, contacts down or not.
@@ -293,9 +314,16 @@ Everything below is on `/kernel/window`.
   {input: <id of /kernel/input/<id>>, phys: <DT path>, panel: <DT path or null>,
    source: "none"|"invalid"|"panel"|"client",
    target_output: <output or null>, current_output: <output or null>,
-   down: <contacts down on current_output>, grabbed: <bool>}
+   down: <contacts down on current_output>, grabbed: <bool>,
+   dropped_grab_edges: <u64>}
   output = {index: <index>, serial: <window output serial>}
   ```
+
+  `dropped_grab_edges` counts grab edges that got no notification of their
+  own: those dropped from the core's or the window layer's ring. It is per
+  entry and cumulative since the source appeared, and it is never reset. A
+  watcher that sees it grow knows that some edges were merged; the final
+  `grabbed` is still correct.
 
   `waiting` and `pending` are derived, not stored:
   - `waiting` means `target_output` is null and `down` is 0;
@@ -352,8 +380,12 @@ judgement; they run, because this is hardware-independent generic code.)
     notifications reordered): the contacts are still cancelled.
   - With no frame arriving after an unblock, the worker still delivers the
     synthetic releases.
-  - A grab recorded while the worker holds a dequeued frame: that frame is
-    dropped, and nothing reaches the old target afterwards.
+  - A grab recorded after a frame is dequeued but before its check: that
+    frame is dropped.
+  - A grab recorded after the check: that frame finishes (the grab boundary),
+    then its synthetic releases follow.
+  - Grab and release callbacks race on two CPUs: the window layer receives
+    `{21, true}` and then `{22, false}`, and publishes `true` then `false`.
   - The window callback, called with a spinlock held as evdev does, never
     sleeps (run with the might-sleep check).
 - **Client bindings.**
@@ -372,17 +404,21 @@ judgement; they run, because this is hardware-independent generic code.)
   - The mirror is kept across `display_device_init()`, a mode change and a
     rotation override.
 - **Bus.** `InputBindings` contents after each step, and one property-watch
-  notification per change.
+  notification per change, except for the edges counted in
+  `dropped_grab_edges`.
   - A grab and its release made before the worker runs give two
     notifications, `true` then `false`.
-  - Nine edges overflow the ring, and `dropped_grab_edges` counts them.
+  - Nine edges before the worker runs overflow the ring: one is dropped,
+    `dropped_grab_edges` becomes 1, and the final `grabbed` matches the
+    device.
 - **Barrier stamps.**
   - Removing `current` with a DOWN still queued: the DOWN is dropped and
     never reaches the new target.
   - An event dispatched before a grab and enqueued after the grab and its
     release: dropped by its `grab_seq` stamp.
-  - A grab recorded during a frame's delivery: that frame finishes, and the
-    next frame is dropped.
+  - A grab recorded during a frame's delivery: that frame finishes. Frames
+    queued before the grab and checked after it are dropped. Events
+    dispatched after the grab never reach the window handler.
 - **FocalTech parser.** The recorded frames are accepted; malformed frames with
   the same ID and M06-shaped frames are rejected.
 
@@ -467,3 +503,11 @@ The overlapping findings are merged.
 | 2 | Removing `current` was not a reset, so queued frames reached the next target | Removing `current` is a reset (3.2, 7.1) |
 | 3 | An event dispatched before a grab but enqueued after it carries the new epoch | Frames also carry the `grab_seq` sampled at dispatch, and older ones are dropped (3.2, 7.1) |
 | 4 | A non-sleeping callback cannot publish the property, and coalescing loses edges | A preallocated ring of edges, published one by one by the worker, with an overflow count (3.2, 7.1) |
+
+## Appendix G. Review round 7 (Tencent HY4 must_fix=1, DeepSeek V4 Flash must_fix=3, on `e79e8e9ed`)
+
+| # | Finding | Change |
+|---|---|---|
+| 1 | Text contradicted the linearisation point ("while grabbed, frames reach no output"; a test that always drops the dequeued frame) | One grab boundary for the whole document: a grab excludes events dispatched after its transition; at most one earlier frame may finish. The text and tests now follow it (3.2, 7.1) |
+| 2 | Reordered callbacks could read a later state for an earlier edge, or publish edges out of order | The core records each edge with its own state in a per-device ring and delivers callbacks one at a time in `seq` order, with a `lost` count (3.2) |
+| 3 | `dropped_grab_edges` was missing from the schema, and the "one notification per change" contract was not qualified | Added to the `InputBindings` schema as a cumulative per-entry u64, with its meaning; the bus contract names the exception (6, 7.1) |
