@@ -432,6 +432,9 @@ static int __attribute__((noinline)) window_gesture_selftest(void){
 	(void)window_seat_set_gesture_regions(seat,&region,1,false,&owner_b);
 	r=window_gesture_contact(seat,&touch,0,5,20,200);
 	window_gesture_check(!r&&state.begin==1,"reset case starts a candidate");
+	/* Model a queued event left behind by the reset source. */
+	seat->sources[0].gesture_replay_slots = BIT(0);
+	seat->sources[0].gesture_quarantine_slots = BIT(0);
 	r=window_gesture_route(seat,&touch,EV_SYN,SYN_DROPPED,0);
 	window_gesture_check(!r&&state.reset==1&&state.up==0,"SYN_DROPPED resets without replay");
 	window_gesture_check(
