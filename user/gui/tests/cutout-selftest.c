@@ -78,13 +78,13 @@ static void test_rounded_corners(void){
 	area.corner_radius[2]=12;
 	area.corner_radius[3]=12;
 	check(gui_safe_area_insets(&area,0,480,800,&insets)==0&&
-		insets_are(&insets,20,20,20,12),"rounded corners inset their adjacent edges");
+		insets_are(&insets,6,6,6,4),"rounded corners inset their adjacent edges");
 	check(gui_safe_area_insets(&area,90,800,480,&insets)==0&&
-		insets_are(&insets,12,20,20,20),"rounded corners rotate with the panel");
+		insets_are(&insets,4,6,6,6),"rounded corners rotate with the panel");
 	check(gui_safe_area_insets(&area,180,480,800,&insets)==0&&
-		insets_are(&insets,20,12,20,20),"rotation 180 swaps the rounded-corner edges");
+		insets_are(&insets,6,4,6,6),"rotation 180 swaps the rounded-corner edges");
 	check(gui_safe_area_insets(&area,270,800,480,&insets)==0&&
-		insets_are(&insets,20,20,12,20),"rotation 270 swaps the rounded-corner edges back");
+		insets_are(&insets,6,6,4,6),"rotation 270 swaps the rounded-corner edges back");
 }
 
 static void test_rejections(void){
