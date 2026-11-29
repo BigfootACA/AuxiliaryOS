@@ -211,6 +211,10 @@ static int vblk_submit_req(virtio_blk*blk,bio*b,uint32_t type){
 	 */
 	if(unlikely(!sched_is_enabled())){
 		while(!(cookie=vblk_take_completion(blk,&used))){
+			if(virtio_queue_is_broken(blk->vq)){
+				r=EIO;
+				goto out;
+			}
 			if(__atomic_load_n(&blk->removed,__ATOMIC_ACQUIRE)){
 				r=ENODEV;
 				goto out;
@@ -293,12 +297,14 @@ static bool vblk_irq(virtio_queue*vq){
 	/* Disable under the completion lock so the drain window is atomic. */
 	virtio_queue_disable_cb(vq);
 	do{
-		while((cookie=virtio_queue_get_buf(vq,&used))!=NULL)
+		while((cookie=virtio_queue_get_buf(vq,&used))!=NULL){
 			if(cookie==__atomic_load_n(&blk->pending,__ATOMIC_ACQUIRE)){
 				blk->completed=cookie;
 				blk->completed_used=used;
 				req_done=true;
 			}
+		}
+		if(virtio_queue_is_broken(vq))break;
 	}while(!virtio_queue_enable_cb(vq));
 	spinlock_unlock_irqrestore(&blk->completion_lock,flags);
 	if(virtio_queue_is_broken(vq))complete_all(&blk->complete);

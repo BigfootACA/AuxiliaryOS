@@ -459,6 +459,10 @@ bool virtio_queue_enable_cb(virtio_queue*vq){
 	flags=spinlock_lock_irqsave(&sq->lock);
 	sync_used_for_cpu(sq);
 	sq->callback_disabled=false;
+	if(sq->broken){
+		spinlock_unlock_irqrestore(&sq->lock,flags);
+		return true;
+	}
 	pending=sq->last_used_idx!=virtio_le16_to_cpu(sq->used->idx);
 	spinlock_unlock_irqrestore(&sq->lock,flags);
 	return !pending;

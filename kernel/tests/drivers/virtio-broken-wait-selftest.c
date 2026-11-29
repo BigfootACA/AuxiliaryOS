@@ -111,6 +111,23 @@ static int broken_wait_probe(void*arg){
 	return 0;
 }
 
+static bool broken_wait_irq_drain(virtio_queue*queue){
+	unsigned attempts=0;
+	virtio_queue_disable_cb(queue);
+	while(!virtio_queue_enable_cb(queue)&&attempts++<8);
+	return attempts<8;
+}
+
+static int broken_wait_early_poll(virtio_queue*queue){
+	uint32_t used;
+	virtio_queue_disable_cb(queue);
+	for(unsigned attempts=0;attempts<8;attempts++){
+		if(virtio_queue_get_buf(queue,&used))return 0;
+		if(virtio_queue_enable_cb(queue))return EIO;
+	}
+	return ETIMEDOUT;
+}
+
 static const virtio_transport_ops broken_wait_ops={
 	.get_status=broken_wait_status,
 	.set_status=broken_wait_set_status,
@@ -181,6 +198,12 @@ static int broken_wait_selftest(void){
 	transport.used->ring[0].id=virtio_cpu_to_le32(UINT32_MAX);
 	transport.used->ring[0].len=0;
 	transport.used->idx=virtio_cpu_to_le16(1);
+	check(!virtio_queue_get_buf(queue,&transport.probe_used),
+		"mark the queue broken from malformed used data");
+	check(broken_wait_irq_drain(queue),
+		"IRQ drain exits after a broken queue");
+	check(broken_wait_early_poll(queue)==EIO,
+		"early polling returns EIO after a broken queue");
 	transport.probe_task=task_create_kernel_ex(
 		"virtio-broken-wait-probe",broken_wait_probe,&transport,
 		TASK_PRIORITY_DEFAULT,false
