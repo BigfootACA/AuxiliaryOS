@@ -1421,6 +1421,7 @@ int display_output_refresh_link(display_output *output,
 		display_output_set_sink(output);
 		display_device_set_safe_area(&output->display, &output->connector->safe_area);
 		(void)display_device_set_rotation(&output->display, output->connector->rotation);
+		output->display.panel = output->connector->panel;
 		error = display_device_init(&output->display, dev, next.scanout,
 					    next.size, next.modes, next.count, next.selected);
 	}
@@ -2018,6 +2019,7 @@ route:
 		display_output_set_sink(output);
 		display_device_set_safe_area(&output->display, &connector->safe_area);
 		(void)display_device_set_rotation(&output->display, connector->rotation);
+		output->display.panel = connector->panel;
 		r = display_device_init(&output->display, dev, output->scanout,
 					max_size, output->modes, count, preferred);
 		if (r)

@@ -360,10 +360,13 @@ static int dsi_output_start(qcom_dsi*d){
 		d->connector.height_mm=panel->height_mm;
 		d->connector.safe_area=panel->safe_area;
 		d->connector.rotation=panel->rotation;
+		if(panel->dev)d->connector.panel=panel->dev->of;
 	}else{
 		dsi_downstream_physical_size(d,&d->connector.width_mm,&d->connector.height_mm);
 		if(d->downstream&&display_of_read_rotation(&d->downstream_panel,&d->connector.rotation))
 			d->connector.rotation=0;
+		/* Devices on the panel, such as its touchscreen, name this node. */
+		if(d->downstream)d->connector.panel=d->downstream_panel;
 	}
 	r=display_output_init(
 		&d->output,

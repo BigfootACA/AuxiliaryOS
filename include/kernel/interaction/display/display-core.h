@@ -304,6 +304,8 @@ struct display_device{
 	size_t layer_count;
 	uint64_t next_layer_sequence;
 	uint32_t next_layer_id;
+	/* The DT node of the output's panel, so devices on it (a touchscreen) find it. */
+	of_node panel;
 	/* Physical size of the output in millimetres, 0 when unknown. */
 	uint32_t width_mm;
 	uint32_t height_mm;
@@ -384,6 +386,8 @@ extern int display_device_set_rotation(display_device*display,uint32_t degrees);
 /* A system setting's rotation for the output, used instead of its description's until cleared. */
 extern int display_set_rotation_override(device*dev,bool enabled,uint32_t degrees);
 extern int display_get_rotation(device*dev,uint32_t*degrees);
+/* The DT node of the output's panel; ENOENT when the driver did not name one. */
+extern int display_get_panel(device*dev,of_node*panel);
 /* The output's own generation, which each new mode or rotation advances. */
 extern int display_get_generation(device*dev,uint64_t*generation);
 /* Width and height of the output as layers and input see them. */

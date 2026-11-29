@@ -220,6 +220,8 @@ struct display_connector{
 	display_safe_area safe_area;
 	/* Clockwise rotation of the sink's picture, from its panel description. */
 	uint32_t rotation;
+	/* The DT node of the panel the sink is, when known; panel.fdt is NULL otherwise. */
+	of_node panel;
 	void*private;
 };
 

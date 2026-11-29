@@ -904,6 +904,14 @@ int display_get_generation(device*dev,uint64_t*generation){
 	RET(0);
 }
 
+int display_get_panel(device*dev,of_node*panel){
+	display_device*display=display_from_device(dev);
+	if(unlikely(!display||!panel))RET(EINVAL);
+	if(!display->panel.fdt)RET(ENOENT);
+	*panel=display->panel;
+	RET(0);
+}
+
 int display_get_logical_size(device*dev,size_t*width,size_t*height){
 	uint64_t w,h;
 	uintn_t flags;
@@ -2505,6 +2513,7 @@ static int display_device_init_common(
 	device*dma_dev;
 	char connector_key[sizeof(display->connector_key)];
 	unsigned endpoint_role,endpoint_scanout;
+	of_node panel;
 	bool invalid;
 	int r;
 	invalid=!display||!dev||!buffer||!buffer_length||!modes||!mode_count||current_mode>=mode_count;
@@ -2529,6 +2538,7 @@ static int display_device_init_common(
 	int (*panel_brightness)(display_device*,unsigned*,unsigned*,bool)=display->panel_brightness;
 	int (*panel_power)(display_device*,bool)=display->panel_power;
 	rotation_default=display->rotation_default,rotation_setting=display->rotation_setting;
+	panel=display->panel;
 	memzero(display,sizeof(*display));
 	display->panel_brightness=panel_brightness;
 	display->panel_power=panel_power;
@@ -2539,6 +2549,7 @@ static int display_device_init_common(
 	memcpy(display->connector_key,connector_key,sizeof(display->connector_key));
 	display->endpoint_role=endpoint_role,display->endpoint_scanout=endpoint_scanout;
 	display->rotation_default=rotation_default,display->rotation_setting=rotation_setting;
+	display->panel=panel;
 	if(width_mm)dev_info(
 		dev,"physical size %"FMT_U32"x%"FMT_U32" mm, %"FMT_U32"x%"FMT_U32" dpi",width_mm,height_mm,
 		(uint32_t)(((uint64_t)modes[current_mode].width*254U+width_mm*5U)/(width_mm*10U)),
