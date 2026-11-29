@@ -127,28 +127,11 @@ static const display_connector_ops stream_connector_ops = {
 };
 
 static int stream_set_identity(qcom_dp_stream *stream,display_device *display){
-	static const char digits[]="0123456789abcdef";
-	const struct display_dp_mst_port *port=NULL;
 	char connector_key[DISPLAY_RECORD_CONNECTOR_KEY_MAX];
-	int written;
 	if(!stream||!display||!stream->dp||!stream->dp->dev)return EINVAL;
-	for(unsigned index=0;index<stream->dp->mst.root.port_count;index++)
-		if(stream->dp->mst.root.ports[index].number==stream->mst_port){
-			port=&stream->dp->mst.root.ports[index];
-			break;
-		}
-	written=snprintf(connector_key,sizeof(connector_key),"mst:%s#port=%u",
-		stream->dp->dev->id,stream->mst_port);
-	if(written<0||(size_t)written>=sizeof(connector_key))return ENAMETOOLONG;
-	if(port){
-		if((size_t)written+6U+sizeof(port->guid)*2U>=sizeof(connector_key))return ENAMETOOLONG;
-		memcpy(connector_key+written,"#guid=",6U);
-		for(size_t index=0;index<sizeof(port->guid);index++){
-			connector_key[written+6U+index*2U]=digits[port->guid[index]>>4];
-			connector_key[written+7U+index*2U]=digits[port->guid[index]&0xfU];
-		}
-		connector_key[written+6U+sizeof(port->guid)*2U]=0;
-	}
+	if (qcom_dp_mst_connector_key(stream->dp, stream->mst_port, connector_key,
+				      sizeof(connector_key)))
+		return ENODEV;
 	return display_device_set_identity(display,connector_key,
 		DISPLAY_ENDPOINT_ROLE_EXTERNAL,DISPLAY_ENDPOINT_SCANOUT_INDEPENDENT);
 }
@@ -334,7 +317,9 @@ int qcom_dp_streams_register(qcom_dp *dp)
 		stream->dp = dp;
 		stream->index = i + 1;
 		snprintf(stream->name, sizeof(stream->name), "DP-%u", i + 2);
-		if (!stream->regs.base || !stream->pixel_clock)
+		if (stream->dev)
+			continue;
+		if (!stream->regs.base || !stream->pixel_clock || !stream->mst_port)
 			continue;
 		dev = device_create_by_driver(&qcom_dp_stream_driver.driver);
 		if (!dev)
@@ -403,12 +388,23 @@ void qcom_dp_streams_quiesce(qcom_dp *dp)
 
 static int stream_update(void *private)
 {
-	(void)private;
+	qcom_dp_stream *stream = private;
+	qcom_dp_stream_output *data;
+
+	if (!stream || !stream->dev || !stream->identity_dirty)
+		return 0;
+	data = stream->dev->data;
+	if (!data)
+		return ENODEV;
+	if (stream_set_identity(stream, &data->output.display))
+		return ENODEV;
+	stream->identity_dirty = false;
 	return 0;
 }
 
 void qcom_dp_streams_refresh(qcom_dp *dp)
 {
+	(void)qcom_dp_streams_register(dp);
 	for (unsigned int i = 1; i < QCOM_DP_MAX_STREAMS; i++) {
 		qcom_dp_stream *stream = &dp->streams[i - 1];
 		display_output *output = stream_output(stream);

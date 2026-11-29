@@ -67,16 +67,35 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--multi-output", action="store_true")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     guest = desktop.Desktop.__new__(desktop.Desktop)
     try:
+        if args.multi_output:
+            import os
+            os.environ["QEMU_GPU_DEVICES"] = "1"
+        qemu_args = ("-device", "virtio-gpu-pci,xres=1024,yres=768") \
+            if args.multi_output else ()
         guest.__init__(args.build.resolve(), args.output.resolve(),
+                       qemu_args=qemu_args,
                        initrd="test-initramfs.cpio",
                        cmdline="loglevel=6 usb_gadget_functions=adb driver_selftest=window-output-hotplug")
         guest.desktop()
         initial = output_rows(guest.call("/kernel/window", "Outputs"))
+        if args.multi_output:
+            assert len(initial) >= 2, initial
+            keys = {item.get("connectorKey") for item in initial}
+            attachments = {item.get("attachment") for item in initial}
+            assert len(keys) == len(initial) and None not in keys, initial
+            assert len(attachments) == len(initial), initial
+            assert all(item.get("role") and item.get("scanout") for item in initial), initial
+            print(f"PASS: QEMU virtio-gpu max_outputs=3 published {len(initial)} distinct outputs",
+                  flush=True)
+            return
         assert len(initial) == 1, initial
+        assert {"role", "scanout"} <= initial[0].keys(), initial
+        assert initial[0]["scanout"] in ("independent", "mirror", "unknown"), initial
         primary = initial[0]["index"]
         guest.command(f"busctl --timeout 300000 wait /desktop/wm/{primary} Screenshot")
         supervisor = session_pid(guest)
@@ -95,6 +114,7 @@ def main():
         guest.call("/test/window-output", "Add")
         outputs = output_rows(guest.call("/kernel/window", "Outputs"))
         assert len(outputs) == 2, outputs
+        assert all(item.get("role") and item.get("scanout") for item in outputs), outputs
         late = next(item["index"] for item in outputs if item["index"] != primary)
         expected = {"window-manager", "assistive", "desktop-shell"}
         wait_for(lambda: {entry["name"] for entry in listing(guest, "/test/desktop-output-gate")},

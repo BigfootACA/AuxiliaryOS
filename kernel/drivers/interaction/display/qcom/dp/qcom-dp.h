@@ -317,6 +317,7 @@ typedef struct qcom_dp_stream {
 	bool connector_registered;
 	bool dpu_bound;
 	bool output_initialized;
+	bool identity_dirty;
 	bool dma_handoff_registered;
 } qcom_dp_stream;
 
@@ -496,6 +497,8 @@ extern bool qcom_dp_mst_port_plugged(qcom_dp *dp, uint8_t port);
 extern int qcom_dp_read_modes(qcom_dp *dp, uint8_t port, display_timing *modes,
 			      size_t capacity);
 extern int qcom_dp_streams_register(qcom_dp *dp);
+extern int qcom_dp_mst_connector_key(qcom_dp *dp, uint8_t port,
+	char *key, size_t capacity);
 extern int qcom_dp_streams_unregister(qcom_dp *dp);
 extern void qcom_dp_streams_quiesce(qcom_dp *dp);
 extern void qcom_dp_streams_refresh(qcom_dp *dp);

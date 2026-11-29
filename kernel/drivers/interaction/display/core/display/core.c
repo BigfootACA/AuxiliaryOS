@@ -1963,6 +1963,12 @@ int display_device_unregister(display_device*display){
 	if((r=display_endpoint_suspend(display->endpoint)))goto cancel;
 	if((r=display_present_stop(display)))goto cancel;
 	if((r=display_clients_remove(dev))!=0)goto cancel;
+	/* From this point the backend cannot be made live again. */
+	if (display->endpoint) {
+		r = display_endpoint_invalidate(display->endpoint);
+		if (r)
+			goto cancel;
+	}
 	flags=spinlock_lock_irqsave(&display->screen.lock);
 	layer_flags=spinlock_lock_irqsave(&display->layer_lock);
 	if(unlikely(!display->registered||!display->unregistering||display->dev!=dev))r=ENODEV;

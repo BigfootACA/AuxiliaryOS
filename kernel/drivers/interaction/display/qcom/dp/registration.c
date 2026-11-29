@@ -230,8 +230,11 @@ static int qcom_dp_probe(device*dev){
 			r=ENAMETOOLONG;
 			goto fail;
 		}
-		if((r=display_device_set_identity(&dp->output.display,connector_key,
-			DISPLAY_ENDPOINT_ROLE_EXTERNAL,DISPLAY_ENDPOINT_SCANOUT_INDEPENDENT))!=0)
+		r = display_device_set_identity(&dp->output.display, connector_key,
+			dp->variant->edp ? DISPLAY_ENDPOINT_ROLE_INTERNAL :
+			DISPLAY_ENDPOINT_ROLE_EXTERNAL,
+			DISPLAY_ENDPOINT_SCANOUT_INDEPENDENT);
+		if (r)
 			goto fail;
 	}
 	r=display_output_init(

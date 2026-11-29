@@ -33,15 +33,16 @@ static window_device*window_device_get_live_locked(unsigned index){
 	return windowdev;
 }
 
-static bool window_device_identity_valid(window_device*windowdev){
+bool window_device_identity_valid(window_device *windowdev)
+{
 	display_device*display;
 	display_record record={0};
 	if(!windowdev||!windowdev->display)return false;
 	display=windowdev->display->data;
 	return display&&display->endpoint&&
 		!display_endpoint_record_get(display->endpoint,&record)&&record.connected&&
-		record.id==windowdev->endpoint_id&&record.attachment==windowdev->attachment_id&&
-		record.output_generation==windowdev->output_generation;
+		record.id == windowdev->endpoint_id &&
+		record.attachment == windowdev->attachment_id;
 }
 
 window_device*window_device_find(device*display){

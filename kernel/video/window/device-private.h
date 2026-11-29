@@ -66,7 +66,6 @@ struct window_device{
 	uint64_t next_window_birth;
 	uint64_t endpoint_id;
 	uint64_t attachment_id;
-	uint64_t output_generation;
 	unsigned endpoint_role;
 	unsigned endpoint_scanout;
 	char connector_key[192];
@@ -556,6 +555,7 @@ extern bool window_device_registry_is_registered(window_device*windowdev);
 extern window_device*window_device_acquire_output(unsigned index);
 extern window_device*window_device_acquire_first_output(void);
 extern window_device*window_device_acquire_next_output(size_t*cursor);
+extern bool window_device_identity_valid(window_device *windowdev);
 extern window_device*window_device_acquire_adjacent_output(unsigned index,bool next);
 extern void window_device_release_output(window_device*windowdev);
 extern void window_device_revoke(window_device*windowdev);

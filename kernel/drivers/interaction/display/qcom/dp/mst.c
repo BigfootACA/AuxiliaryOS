@@ -4,6 +4,7 @@
 #include "qcom-dp.h"
 #include <platform.h>
 #include <kernel/task/task.h>
+#include <stdio.h>
 
 static bool mst_edid_valid(const uint8_t data[128])
 {
@@ -28,6 +29,7 @@ static void mst_assign_streams(qcom_dp *dp)
 			used |= BIT(stream->mst_port);
 			continue;
 		}
+		uint8_t previous = stream->mst_port;
 		stream->mst_port = 0;
 		for (unsigned int i = 0; i < dp->mst.root.port_count; i++) {
 			const struct display_dp_mst_port *port = &dp->mst.root.ports[i];
@@ -42,7 +44,37 @@ static void mst_assign_streams(qcom_dp *dp)
 			used |= BIT(port->number);
 			break;
 		}
+		if (previous != stream->mst_port && stream->dev)
+			stream->identity_dirty = true;
 	}
+}
+
+int qcom_dp_mst_connector_key(qcom_dp *dp, uint8_t port, char *key,
+				      size_t capacity)
+{
+	static const char digits[] = "0123456789abcdef";
+	const struct display_dp_mst_port *terminal = NULL;
+	int written;
+
+	if (!dp || !dp->dev || !port || !key || !capacity)
+		return EINVAL;
+	for (unsigned int index = 0; index < dp->mst.root.port_count; index++)
+		if (dp->mst.root.ports[index].number == port) {
+			terminal = &dp->mst.root.ports[index];
+			break;
+		}
+	if (!terminal || terminal->input ||
+	    (terminal->peer_type != 3 && terminal->peer_type != 4))
+		return ENODEV;
+	written = snprintf(key, capacity, "mst:%s#port=%u#guid=", dp->dev->id, port);
+	if (written < 0 || (size_t)written + sizeof(terminal->guid) * 2U >= capacity)
+		return ENAMETOOLONG;
+	for (size_t index = 0; index < sizeof(terminal->guid); index++) {
+		key[written + index * 2U] = digits[terminal->guid[index] >> 4];
+		key[written + index * 2U + 1U] = digits[terminal->guid[index] & 0xfU];
+	}
+	key[written + sizeof(terminal->guid) * 2U] = 0;
+	return 0;
 }
 
 int qcom_dp_mst_probe(qcom_dp *dp)

@@ -26,7 +26,7 @@ extern void window_client_set_frame_request_test_hook(void(*hook)(window_client*
 
 typedef struct window_lifecycle_fixture{
 	display_device display;
-	display_mode mode;
+	display_mode modes[2];
 	device dev;
 	window_device windowdev;
 	area flushed;
@@ -247,7 +247,17 @@ static int window_lifecycle_flush(device*dev,const area*dirty){
 	return 0;
 }
 
-static const display_ops window_lifecycle_ops={.flush=window_lifecycle_flush};
+static int window_lifecycle_set_mode(device *dev, const display_mode *mode)
+{
+	(void)dev;
+	(void)mode;
+	return 0;
+}
+
+static const display_ops window_lifecycle_ops = {
+	.set_mode = window_lifecycle_set_mode,
+	.flush = window_lifecycle_flush,
+};
 static display_driver window_lifecycle_driver={
 	.driver={.id="window-lifecycle-selftest",.name="Window lifecycle self test",.type=DRIVER_DISPLAY},
 	.ops=&window_lifecycle_ops,
@@ -639,12 +649,31 @@ static int window_lifecycle_selftest(void){
 	passed=failed=0;
 	if(!f)return ENOMEM;
 	f->dev=(device){.driver=&window_lifecycle_driver.driver,.data=&f->display,.status=DEVICE_STARTED};
-	f->mode=(display_mode){.width=16,.height=16,.stride=64,.buffer_length=sizeof(f->pixels),.format=FORMAT_RGBA8888};
-	if((r=display_device_init_private(&f->display,&f->dev,f->pixels,sizeof(f->pixels),&f->mode,1,0)))goto out;
+	f->modes[0] = (display_mode) {
+		.id = 0, .width = 16, .height = 16, .stride = 64,
+		.buffer_length = sizeof(f->pixels), .format = FORMAT_RGBA8888,
+	};
+	f->modes[1] = (display_mode) {
+		.id = 1, .width = 8, .height = 8, .stride = 32,
+		.buffer_length = 256, .format = FORMAT_RGBA8888,
+	};
+	r = display_device_init_private(&f->display, &f->dev, f->pixels,
+		sizeof(f->pixels), f->modes, 2, 0);
+	if (r)
+		goto out;
 	window_lifecycle_commit_fixture=f;
 	if((r=display_client_register(&window_lifecycle_display_client)))goto out;
 	f->windowdev.display=&f->dev;
 	f->windowdev.registered=true;
+	display_record identity = {0};
+	(void)display_endpoint_record_get(f->display.endpoint, &identity);
+	f->windowdev.endpoint_id = identity.id;
+	f->windowdev.attachment_id = identity.attachment;
+	check(window_device_identity_valid(&f->windowdev),
+		"a newly attached output has a live attachment identity");
+	check(!display_endpoint_mode_set(f->display.endpoint, 1) &&
+		window_device_identity_valid(&f->windowdev),
+		"a successful mode switch advances frame generation without revoking the route");
 	spinlock_init(&f->windowdev.clients_lock);
 	mutex_init(&f->windowdev.lock,"window-lifecycle");
 	mutex_init(&f->windowdev.endpoint_lifetime_lock,"window-lifecycle-endpoint");
@@ -664,6 +693,17 @@ static int window_lifecycle_selftest(void){
 	test_frame_request_interleave(f);
 	test_frame_request_before_clock_change(f);
 	#endif
+	static display_record identity;
+	memzero(&identity, sizeof(identity));
+	(void)display_endpoint_record_get(f->display.endpoint, &identity);
+	f->windowdev.endpoint_id = identity.id;
+	f->windowdev.attachment_id = identity.attachment;
+	check(window_device_identity_valid(&f->windowdev),
+		"a newly attached output has a live attachment identity");
+	check(!display_endpoint_mode_set(f->display.endpoint, 1) &&
+		window_device_identity_valid(&f->windowdev),
+		"a successful mode switch advances frame generation without revoking the route");
+	if((r=display_endpoint_mode_set(f->display.endpoint, 0)))goto out;
 	test_first_present_gate(f);
 	test_partial_present_content_failure(f);
 	test_hidden_partial_present_token(f);

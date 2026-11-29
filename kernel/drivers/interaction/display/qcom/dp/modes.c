@@ -36,6 +36,18 @@ int qcom_dp_probe_sink(qcom_dp*dp){
 	r = qcom_dp_mst_probe(dp);
 	if (r)
 		return r;
+	if (dp->mst_only) {
+		char key[DISPLAY_RECORD_CONNECTOR_KEY_MAX];
+
+		r = qcom_dp_mst_connector_key(dp, dp->mst_port, key, sizeof(key));
+		if (r)
+			return r;
+		r = display_device_set_identity(&dp->output.display, key,
+						DISPLAY_ENDPOINT_ROLE_EXTERNAL,
+						DISPLAY_ENDPOINT_SCANOUT_INDEPENDENT);
+		if (r)
+			return r;
+	}
 	dp->link_probed=true;
 	return 0;
 }

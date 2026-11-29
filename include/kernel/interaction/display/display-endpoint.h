@@ -29,6 +29,7 @@ typedef struct display_record{
 	uint64_t generation;
 	uint64_t mode_generation;
 	uint64_t attachment;
+	/* Frame/mode generation; attachment is the route identity. */
 	uint64_t output_generation;
 	char device_id[64];
 	char driver_id[64];

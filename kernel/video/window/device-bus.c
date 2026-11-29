@@ -420,6 +420,33 @@ static int window_bus_outputs(ipcbus_kcall*call,void*priv){
 		ipcbus_write_key(&writer,"connectorKey");
 		if(record.connector_key[0])ipcbus_write_string(&writer,record.connector_key);
 		else ipcbus_write_null(&writer);
+		ipcbus_write_key(&writer, "role");
+		switch (record.role) {
+		case DISPLAY_ENDPOINT_ROLE_INTERNAL:
+			ipcbus_write_string(&writer, "internal");
+			break;
+		case DISPLAY_ENDPOINT_ROLE_EXTERNAL:
+			ipcbus_write_string(&writer, "external");
+			break;
+		case DISPLAY_ENDPOINT_ROLE_REAR:
+			ipcbus_write_string(&writer, "rear");
+			break;
+		default:
+			ipcbus_write_string(&writer, "unknown");
+			break;
+		}
+		ipcbus_write_key(&writer, "scanout");
+		switch (record.scanout) {
+		case DISPLAY_ENDPOINT_SCANOUT_INDEPENDENT:
+			ipcbus_write_string(&writer, "independent");
+			break;
+		case DISPLAY_ENDPOINT_SCANOUT_MIRROR:
+			ipcbus_write_string(&writer, "mirror");
+			break;
+		default:
+			ipcbus_write_string(&writer, "unknown");
+			break;
+		}
 		ipcbus_write_key(&writer,"connected");
 		ipcbus_write_bool(&writer,record.connected);
 		ipcbus_write_key(&writer,"enabled");

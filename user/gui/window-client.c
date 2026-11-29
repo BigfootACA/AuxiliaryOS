@@ -975,15 +975,21 @@ int gui_window_outputs(unsigned*outputs,size_t capacity){
 		ipcbus_result_release(bus,&result);
 		return -1;
 	}
-	if(ipcbus_view_type(result.value)!=IPCBUS_TYPE_ARRAY){
+	ipcbus_view rows = result.value;
+
+	if (ipcbus_view_type(rows) == IPCBUS_TYPE_MAP)
+		rows = ipcbus_view_get(rows, "outputs");
+	if (ipcbus_view_type(rows) != IPCBUS_TYPE_ARRAY) {
 		ipcbus_result_release(bus,&result);
 		errno=EPROTO;
 		return -1;
 	}
-	count=ipcbus_view_count(result.value);
-	for(size_t index=0;index<count;index++){
+	count = ipcbus_view_count(rows);
+	for (size_t index = 0; index < count; index++) {
 		uint32_t output;
-		if(!gui_window_get_u32(ipcbus_view_at(result.value,index),"index",&output))continue;
+
+		if (!gui_window_get_u32(ipcbus_view_at(rows, index), "index", &output))
+			continue;
 		if(found<capacity)outputs[found]=output;
 		found++;
 	}

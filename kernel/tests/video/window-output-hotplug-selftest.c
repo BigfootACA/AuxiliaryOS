@@ -7,10 +7,12 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/interaction/display/display.h>
 #include<kernel/task/sync.h>
+#include"../../video/window/device-private.h"
 
 static display_device hotplug_display;
 static mutex hotplug_lock;
 static void*hotplug_pixels;
+static window_client *hotplug_client;
 
 static int hotplug_flush(device*dev,const area*dirty){
 	(void)dev,(void)dirty;
@@ -35,18 +37,45 @@ static int hotplug_add(ipcbus_kcall*call,void*opaque){
 		.width=640,.height=480,.stride=2560,
 		.buffer_length=1228800,.format=FORMAT_BGRA8888,
 	};
-	void*pixels;
+	void *pixels;
 	int r;
 	(void)call,(void)opaque;
-	if((r=mutex_lock(&hotplug_lock))!=0)return -r;
-	if(hotplug_display.registered)r=EALREADY;
-	else if(!(pixels=zalloc(mode.buffer_length)))r=ENOMEM;
-	else{
-		r=display_device_init(&hotplug_display,&hotplug_device,pixels,
-			mode.buffer_length,&mode,1,0);
-		if(r)free(pixels);
-		else hotplug_pixels=pixels;
+	r = mutex_lock(&hotplug_lock);
+	if (r)
+		return -r;
+	if (hotplug_display.registered)
+		r = EALREADY;
+	else {
+		pixels = zalloc(mode.buffer_length);
+		if (!pixels) {
+			r = ENOMEM;
+			goto out;
+		}
+		r = display_device_init(&hotplug_display, &hotplug_device, pixels,
+			mode.buffer_length, &mode, 1, 0);
+		if (r)
+			free(pixels);
+		else {
+			hotplug_pixels = pixels;
+			window_device *windowdev;
+
+			windowdev = window_device_find(&hotplug_device);
+			if (!windowdev)
+				r = ENODEV;
+			else
+				r = window_client_create(windowdev, 99, 0, &hotplug_client);
+			if (r) {
+				if (hotplug_client) {
+					window_client_close(hotplug_client);
+					hotplug_client = NULL;
+				}
+				(void)display_device_unregister(&hotplug_display);
+				free(hotplug_pixels);
+				hotplug_pixels = NULL;
+			}
+		}
 	}
+out:
 	mutex_unlock(&hotplug_lock);
 	return -r;
 }
@@ -55,8 +84,14 @@ static int hotplug_remove(ipcbus_kcall*call,void*opaque){
 	int r;
 	(void)call,(void)opaque;
 	if((r=mutex_lock(&hotplug_lock))!=0)return -r;
-	r=display_device_unregister(&hotplug_display);
-	if(!r){free(hotplug_pixels);hotplug_pixels=NULL;}
+	r = display_device_unregister(&hotplug_display);
+	if (!r) {
+		if (window_device_find(&hotplug_device))
+			r = EFAULT;
+		hotplug_client = NULL;
+		free(hotplug_pixels);
+		hotplug_pixels = NULL;
+	}
 	mutex_unlock(&hotplug_lock);
 	return -r;
 }

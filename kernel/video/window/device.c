@@ -1215,7 +1215,6 @@ static int window_device_attach(device*display){
 	}
 	windowdev->endpoint_id=record.id;
 	windowdev->attachment_id=record.attachment;
-	windowdev->output_generation=record.output_generation;
 	windowdev->endpoint_role=record.role;
 	windowdev->endpoint_scanout=record.scanout;
 	strlcpy(windowdev->connector_key,record.connector_key,sizeof(windowdev->connector_key));
@@ -1233,17 +1232,27 @@ static int window_device_attach(device*display){
 	if((r=window_seat_create(
 		windowdev->compositor,window_device_seat_event,windowdev,&windowdev->seat
 	))!=0)goto fail_compositor;
-	if((r=window_device_registry_publish(windowdev))!=0)goto fail_seat;
-	if((r=window_input_add_output(windowdev))!=0)goto fail_registered;
-	if((r=window_bus_register(windowdev))!=0)goto fail_registered;
-	if((r=window_eink_register(windowdev))!=0)goto fail_registered;
+	r = window_input_add_output(windowdev);
+	if (r)
+		goto fail_input;
+	r = window_bus_register(windowdev);
+	if (r)
+		goto fail_input;
+	r = window_eink_register(windowdev);
+	if (r)
+		goto fail_bus;
+	r = window_device_registry_publish(windowdev);
+	if (r)
+		goto fail_eink;
 	window_bus_outputs_changed();
 	dev_info(display,"serving windows at %s",windowdev->path);
 	return 0;
-	fail_registered:
+
+	fail_eink:
 	window_eink_unregister(windowdev);
+	fail_bus:
 	window_bus_unregister(windowdev);
-	window_device_registry_remove(windowdev);
+fail_input:
 	window_input_remove_output(windowdev);
 	while(__atomic_load_n(&windowdev->input_users,__ATOMIC_ACQUIRE)){
 		if(sched_is_enabled())task_yield();
@@ -1272,7 +1281,13 @@ static int window_device_detach(device*display){
 		mutex_unlock(&windowdev->lock);
 		RET(ENODEV);
 	}
-	if(unlikely(windowdev->registered&&windowdev->client_count)){
+	if (windowdev->registered && windowdev->client_count) {
+		mutex_unlock(&windowdev->lock);
+		window_device_revoke(windowdev);
+		window_device_reap_retired(windowdev);
+		CHKRET(mutex_lock(&windowdev->lock));
+	}
+	if(unlikely(windowdev->client_count)){
 		/* A failed retired cleanup must remain armed after a detach probe. */
 		if(window_device_retired_pending(windowdev))
 			window_device_schedule_retired_reap(windowdev);
@@ -1354,8 +1369,6 @@ static void window_device_display_notify(device*display,uint32_t event){
 }
 
 void window_device_revoke(window_device*windowdev){
-	window_client*manager=NULL;
-	device*display=NULL;
 	uintn_t flags;
 	if(!windowdev)return;
 	(void)mutex_lock_uninterruptible(&windowdev->lock);
@@ -1365,15 +1378,19 @@ void window_device_revoke(window_device*windowdev){
 	}
 	window_device_registry_disable(windowdev);
 	window_input_remove_output(windowdev);
-	display=windowdev->display;
-	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
-	manager=windowdev->manager;
-	if(manager)manager->manager=false;
-	windowdev->manager=NULL;
-	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
 	mutex_unlock(&windowdev->lock);
-	if(manager)display_scanout_release(display,manager);
-	if(manager)window_device_publish_event(windowdev,WINDOW_EVENT_MANAGER_CLAIM_RELEASED);
+	/* Revoke is irreversible: no old client may retain Present or input. */
+	for (;;) {
+		window_client *client;
+
+		flags = spinlock_lock_irqsave(&windowdev->clients_lock);
+		client = windowdev->clients;
+		spinlock_unlock_irqrestore(&windowdev->clients_lock, flags);
+		if (!client)
+			break;
+		window_client_close(client);
+	}
+	window_device_reap_retired(windowdev);
 	window_bus_outputs_changed();
 }
 
