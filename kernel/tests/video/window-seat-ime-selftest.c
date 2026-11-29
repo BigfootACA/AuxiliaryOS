@@ -27,7 +27,7 @@
 
 #define TEST_PATH_MAX 64U
 #define TEST_REPLY_WORDS 4096U
-#define TEST_BOUND_COUNT 65U
+#define TEST_BOUND_COUNT 60U
 
 static unsigned failures;
 static uint64_t property_reply[TEST_REPLY_WORDS];
@@ -392,6 +392,46 @@ static int window_seat_ime_selftest(void){
 	check(!r&&keyboard_id<remote_id&&remote_id<controller_id,
 		"input object IDs are monotonic across role sources");
 
+	test_mouse=(input_dev){
+		.name="ime-ipc-pointer",.kind=INPUT_DEVICE_MOUSE,
+		.properties=INPUT_PROP_POINTER,
+	};
+	r=input_set_capability(&test_mouse,EV_REL,REL_X);
+	if(!r)r=input_set_capability(&test_mouse,EV_REL,REL_Y);
+	if(!r)r=input_register_device(&test_mouse);
+	if(!r)mouse_registered=true;
+	check(!r,"pointer input registers before the assignment bound test");
+	if(!r)r=test_input_path(test_mouse.name,mouse_path,sizeof(mouse_path),&mouse_id);
+	check(!r&&test_info_has_role(mouse_path,"pointer"),
+		"pointer source publishes its pointer role");
+	input_report_rel(&test_mouse,REL_X,1);
+	input_sync(&test_mouse);
+	for(unsigned attempt=0;attempt<32&&!test_modes_has_id(window_path,mouse_id);attempt++)task_yield();
+	uint64_t first_revision=0,first_after_revision=0,second_revision=0;
+	check(test_modes_has_id(window_path,mouse_id),
+		"pointer source starts on the first output");
+	if(!test_window_modes(window_path,&reply))
+		(void)ipcbus_view_int(ipcbus_view_get(reply,"inputRevision"),
+			(int64_t*)&first_revision);
+	/* A relative frame crossing the output boundary is the production handoff. */
+	input_report_rel(&test_mouse,REL_X,64);
+	input_sync(&test_mouse);
+	for(unsigned attempt=0;attempt<32&&!test_modes_has_id(second_window_path,mouse_id);attempt++)task_yield();
+	check(!test_modes_has_id(window_path,mouse_id)&&
+		test_modes_has_id(second_window_path,mouse_id),
+		"pointer handoff revokes the old seat role and assigns the new seat");
+	if(!test_window_modes(window_path,&reply))
+		(void)ipcbus_view_int(ipcbus_view_get(reply,"inputRevision"),
+			(int64_t*)&first_after_revision);
+	if(!test_window_modes(second_window_path,&reply))
+		(void)ipcbus_view_int(ipcbus_view_get(reply,"inputRevision"),
+			(int64_t*)&second_revision);
+	check(first_after_revision>first_revision&&second_revision>0,
+		"pointer handoff increments the output-local input revision");
+	input_set_attached(&test_mouse,false);
+	check(!test_modes_has_id(second_window_path,mouse_id),
+		"pointer departure and unbind revoke the output role");
+
 	test_lifetime=(input_dev){.name="ime-ipc-lifetime",.kind=INPUT_DEVICE_KEYBOARD};
 	r=input_set_capability(&test_lifetime,EV_KEY,KEY_A);
 	if(!r)r=input_set_capability(&test_lifetime,EV_KEY,KEY_SPACE);
@@ -468,45 +508,6 @@ static int window_seat_ime_selftest(void){
 	check(test_info_has_role(remote_path,"remote")&&
 		test_modes_has_role(window_path,"remote"),
 		"reattached input restores its role after a fresh routed event");
-
-	test_mouse=(input_dev){
-		.name="ime-ipc-pointer",.kind=INPUT_DEVICE_MOUSE,
-		.properties=INPUT_PROP_POINTER,
-	};
-	r=input_set_capability(&test_mouse,EV_REL,REL_X);
-	if(!r)r=input_set_capability(&test_mouse,EV_REL,REL_Y);
-	if(!r)r=input_register_device(&test_mouse);
-	if(!r)mouse_registered=true;
-	if(!r)r=test_input_path(test_mouse.name,mouse_path,sizeof(mouse_path),&mouse_id);
-	check(!r&&test_info_has_role(mouse_path,"pointer"),
-		"pointer source publishes its pointer role");
-	input_report_rel(&test_mouse,REL_X,1);
-	input_sync(&test_mouse);
-	for(unsigned attempt=0;attempt<32&&!test_modes_has_id(window_path,mouse_id);attempt++)task_yield();
-	uint64_t first_revision=0,first_after_revision=0,second_revision=0;
-	check(test_modes_has_id(window_path,mouse_id),
-		"pointer source starts on the first output");
-	if(!test_window_modes(window_path,&reply))
-		(void)ipcbus_view_int(ipcbus_view_get(reply,"inputRevision"),
-			(int64_t*)&first_revision);
-	/* A relative frame crossing the output boundary is the production handoff. */
-	input_report_rel(&test_mouse,REL_X,64);
-	input_sync(&test_mouse);
-	for(unsigned attempt=0;attempt<32&&!test_modes_has_id(second_window_path,mouse_id);attempt++)task_yield();
-	check(!test_modes_has_id(window_path,mouse_id)&&
-		test_modes_has_id(second_window_path,mouse_id),
-		"pointer handoff revokes the old seat role and assigns the new seat");
-	if(!test_window_modes(window_path,&reply))
-		(void)ipcbus_view_int(ipcbus_view_get(reply,"inputRevision"),
-			(int64_t*)&first_after_revision);
-	if(!test_window_modes(second_window_path,&reply))
-		(void)ipcbus_view_int(ipcbus_view_get(reply,"inputRevision"),
-			(int64_t*)&second_revision);
-	check(first_after_revision>first_revision&&second_revision>0,
-		"pointer handoff increments the output-local input revision");
-	input_set_attached(&test_mouse,false);
-	check(!test_modes_has_id(second_window_path,mouse_id),
-		"pointer departure and unbind revoke the output role");
 
 out:
 	if(client&&connection)(void)test_client_call(connection,window_path,"Close",client,NULL);
