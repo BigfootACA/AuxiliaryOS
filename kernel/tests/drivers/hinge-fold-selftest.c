@@ -663,7 +663,7 @@ static int hinge_fold_selftest(void)
 			break;
 	}
 	check(!property(consumer, "HingeState", &state) &&
-	      !ipcbus_view_bool(ipcbus_view_get(state, "available"), &available) &&
+	      ipcbus_view_bool(ipcbus_view_get(state, "available"), &available) &&
 	      !available && ipcbus_view_is_null(ipcbus_view_get(state, "angle")) &&
 	      !strcmp(ipcbus_view_string(ipcbus_view_get(state, "posture"), NULL),
 		      "unknown"),
