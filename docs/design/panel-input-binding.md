@@ -5,7 +5,8 @@ Design date: 2026-11-30. Source baseline: `feat/qcs7790-smp2p` 8b15d1fd2.
 Status: design for review by two non-author model families.
 
 - Revision 2 answered review round 1 (appendix A).
-- Revision 3 answers round 2 (appendix B).
+- Revision 3 answered round 2 (appendix B).
+- Revision 4 answers round 3 (appendix C).
 - A prototype runs on `test/qcs7790-touch` only to measure the hardware.
 - The series lands only after this document is final, including the
   measurement that settles section 5's vendor axis properties.
@@ -99,10 +100,29 @@ layer's lock: where it should go (its binding), and where its frames go now
   - **The source loses events** (a full frame queue, a suppressed frame, or a
     `SYN_DROPPED`). The worker delivers a release of every contact still down
     to `current`, so no seat keeps a stuck touch.
-  - **The device is removed.**
-  - **The source is blocked**, as today when a client holds it.
+  - **The device is removed.** Its seats release its contacts.
+  - **The source is grabbed** by an input client. While grabbed, frames reach
+    no output, so its contacts are cancelled on `current` as the grab begins.
 
   So a `pending` state always completes, or ends when `current` goes away.
+- **How a reset reaches the worker.** A reset never depends on the frame queue,
+  which may be the thing that is full:
+  - Each source has a `reset` request flag beside its queue, set under the
+    input lock by the enqueue path (on a full queue, a suppressed frame or a
+    `SYN_DROPPED`), by the grab notification, and by device removal.
+  - Setting it always wakes the worker, even when no frame was queued.
+  - The worker handles a source's `reset` before any of its queued frames:
+    1. It delivers a release of every contact in `down` to `current`.
+    2. It sets `down` to 0.
+    3. It drops the frames queued before the reset.
+    4. It applies a pending target.
+- **Grabs are visible to the window layer.**
+  - The input core gains a handler callback, `grabbed(dev, bool)`, called when
+    a grab begins and when it ends; today a grab simply stops calling the
+    window input handler.
+  - At the start of a grab, the window layer sets `reset` and marks the source
+    blocked.
+  - At the end, it unblocks the source; the next frame starts from `down` = 0.
 - **One rule for every change.** `BindInput`, `UnbindInput`, outputs appearing
   and outputs going away all change only the target. The routing rule above
   then applies the same way to each, contacts down or not.
@@ -181,16 +201,24 @@ Everything below is on `/kernel/window`.
   ```
   {input: <id of /kernel/input/<id>>, phys: <DT path>, panel: <DT path or null>,
    source: "none"|"invalid"|"panel"|"client",
-   target_output: <index or null>, current_output: <index or null>,
-   down: <contacts down on current_output>}
+   target_output: <output or null>, current_output: <output or null>,
+   down: <contacts down on current_output>, grabbed: <bool>}
+  output = {index: <index>, generation: <registry generation>}
   ```
 
-  `waiting` and `pending` are derived, not stored: `pending` means
-  `current_output != target_output` while `down > 0`. A reader that joins late
-  gets the whole picture from one read.
-- **`BindInput {input, output}`** sets a client binding and returns the new
-  entry. Calling it again replaces the binding. It fails with `ENODEV` for an
-  unknown input or output, and with `EINVAL` for a source that is not direct.
+  `waiting` and `pending` are derived, not stored:
+  - `waiting` means `target_output` is null and `down` is 0;
+  - `pending` means `current_output != target_output` while `down > 0`.
+
+  A reader that joins late gets the whole picture from one read. The same
+  `{index, generation}` pair appears in `/kernel/window Outputs` entries, so a
+  reader can tell a reused index apart.
+- **`BindInput {input, output: {index, generation}}`** sets a client binding and
+  returns the new entry. Calling it again replaces the binding. It fails with:
+  - `ENODEV` for an unknown input or index;
+  - `ESTALE` when the index now names an output of another generation, so a
+    caller acting on an old snapshot never binds to a different screen;
+  - `EINVAL` for a source that is not direct.
 - **`UnbindInput {input}`** ends a client binding and returns the new entry. It
   fails with `ENOENT` when there is no client binding.
 - **Permissions.** Both methods are root only (`WINDOW_BUS_OWNER_MODE`, 0700),
@@ -224,10 +252,17 @@ judgement; they run, because this is hardware-independent generic code.)
   - The pending target is removed before the release.
   - `current` is removed during `pending`.
   - A lost release (full queue, `SYN_DROPPED`) completes `pending`, and the old
-    seat gets a release.
+    seat gets a release, even with the queue full and the worker asleep.
+  - The device is removed during `pending`.
+  - A grab begins during `pending`: the contacts are cancelled on `current`,
+    and after the grab ends the next touch goes to the target.
 - **Client bindings.**
-  - A client-bound output is removed: the source returns to its panel binding,
-    which does not replace a live client binding.
+  - A client binding ends when its output is removed; the source then follows
+    its panel binding again.
+  - While a client binding lasts, an output appearing for its panel does not
+    replace it.
+  - `BindInput` with a stale generation fails with `ESTALE` and changes
+    nothing.
 - **Coordinates and the mirror.**
   - The coordinate chain for all four rotations, with and without each mirror,
     against a written table using scanout `W`/`H`.
@@ -284,3 +319,11 @@ The overlapping findings are merged.
 | 6 | `pending` not readable by machine: current versus target | The entry carries `target_output`, `current_output` and `down`; `pending` is derived (6) |
 | 7 | Method permissions and the input id were unspecified | Root only (`WINDOW_BUS_OWNER_MODE`); `input` is the `/kernel/input/<id>` number; error codes defined (6) |
 | 8 | Test gaps for every case above, mirror re-init and negative parser frames | Added (7) |
+
+## Appendix C. Review round 3 (Tencent HY4 must_fix=1, DeepSeek V4 Flash must_fix=2, on `85be68ff3`)
+
+| # | Finding | Change |
+|---|---|---|
+| 1 | The bus still names outputs by bare index, so a stale `BindInput` can bind to a different screen | `InputBindings` and `BindInput` use `{index, generation}`, as `Outputs` does; a stale generation fails with `ESTALE` (6) |
+| 2 | A lost release has no delivery path when the queue is full and the worker sleeps; a grab is invisible to the window layer | A per-source `reset` flag beside the queue always wakes the worker, which handles it before queued frames; the input core tells handlers when a grab begins and ends, and the window layer cancels contacts at the start (3) |
+| - | Minor: waiting derivation, client-binding wording, tests for device removal and grab | Added (6, 7) |
