@@ -14,6 +14,7 @@
 #include<sys/mount.h>
 #include<sys/stat.h>
 #include<sys/wait.h>
+#include<poll.h>
 #include<time.h>
 #include<unistd.h>
 
@@ -48,6 +49,7 @@ typedef struct selftest_dirent{
 
 static unsigned checks,failures;
 static void check(int ok,const char*message){checks++;if(!ok){failures++;printf("FAIL: %s\n",message);}}
+static int child_exit(pid_t child);
 
 static int security_set(const char*path,const ipcbus_value*value){
 	int bus=ipcbus_create(),result=bus<0?-1:conf_set(bus,PKGD_SECURITY_NS,path,value);
@@ -412,6 +414,125 @@ done:
 	return result;
 }
 
+static int write_text_file(const char*path,const char*text){
+	int fd=open(path,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0444);
+	size_t length=strlen(text),used=0;
+	if(fd<0)return -1;
+	while(used<length){
+		ssize_t written=write(fd,text+used,length-used);
+		if(written<=0){close(fd);return -1;}
+		used+=(size_t)written;
+	}
+	if(fchmod(fd,0444)<0||close(fd)<0)return -1;
+	return 0;
+}
+
+static void apphost_runtime_test(void){
+	static const char root[]="/tmp/pkgd-apphost-runtime";
+	static const char manifest[]=
+		"{\"schema\":1,\"id\":\"apphost-test\","
+		"\"version\":{\"name\":\"1\",\"code\":1},"
+		"\"label\":{\"default\":\"Apphost test\"},"
+		"\"runtime\":{\"kind\":\"script\",\"engine\":\"lua\"},"
+		"\"activities\":[{\"id\":\"apphost-test.main\","
+		"\"exported\":true,\"entry\":{\"view\":\"/apps/main.xml\","
+		"\"script\":\"/src/main.lua\"}}],"
+		"\"services\":[],\"receivers\":[]}";
+	static const char xml[]=
+		"<component><view name=\"root\"><lv_label name=\"status\" "
+		"text=\"started\"/></view></component>";
+	static const char script[]="local started = true";
+	char apps[128]={0},src[128]={0},manifest_path[128]={0},xml_path[128]={0},script_path[128]={0};
+	char fd_text[24],buffer[4096]={0};
+	int rootfd=-1,output[2]={-1,-1},ready[2]={-1,-1},continue_pipe[2]={-1,-1};
+	int launchfd=-1,identity_bus=-1;int runtime_status=-1;size_t used=0;pid_t child=-1;
+	bool present=false,registered=false;
+	const char*parents[]={"system"};
+	(void)rmdir(root);
+	check(!mkdir(root,0755),"create a canonical apphost runtime fixture");
+	if(snprintf(apps,sizeof(apps),"%s/apps",root)>=(int)sizeof(apps)||
+	   snprintf(src,sizeof(src),"%s/src",root)>=(int)sizeof(src)||
+	   snprintf(manifest_path,sizeof(manifest_path),"%s/manifest.json",root)>=(int)sizeof(manifest_path)||
+	   snprintf(xml_path,sizeof(xml_path),"%s/apps/main.xml",root)>=(int)sizeof(xml_path)||
+	   snprintf(script_path,sizeof(script_path),"%s/src/main.lua",root)>=(int)sizeof(script_path))
+		goto cleanup;
+	check(!mkdir(apps,0755)&&!mkdir(src,0755)&&
+		!write_text_file(manifest_path,manifest)&&!write_text_file(xml_path,xml)&&
+		!write_text_file(script_path,script),"write the canonical apphost runtime fixture");
+	rootfd=open(root,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+	launchfd=rootfd>=0?fcntl(rootfd,F_DUPFD,32):-1;
+	if(launchfd>=0)check(fcntl(launchfd,F_SETFD,0)==0,
+		"keep the apphost bundle fd across exec");
+	identity_bus=ipcbus_create();
+	check(identity_bus>=0&&conf_namespace_create(identity_bus,"app/apphost-test",
+		PKGD_APP_UID_BASE,PKGD_APP_UID_BASE,0700,CONF_NAMESPACE_DEFAULT_QUOTA,
+		parents,1,false)==0,"create the apphost runtime namespace");
+	check(rootfd>=0&&pipe2(output,O_CLOEXEC)==0&&pipe2(ready,O_CLOEXEC)==0&&
+		pipe2(continue_pipe,O_CLOEXEC)==0,"open the apphost runtime fixture");
+	if(rootfd<0||output[0]<0||output[1]<0||ready[0]<0||ready[1]<0||
+		continue_pipe[0]<0||continue_pipe[1]<0)goto cleanup;
+	if(launchfd<0||snprintf(fd_text,sizeof(fd_text),"%d",launchfd)>=(int)sizeof(fd_text))goto cleanup;
+	child=fork();
+	if(!child){
+		char byte;struct pollfd waiting={.fd=continue_pipe[0],.events=POLLIN};
+		char*const args[]={(char*)"/bin/apphost",fd_text,
+			(char*)"apphost-test.main",NULL};
+		close(output[0]);close(ready[0]);close(continue_pipe[1]);
+		if(dup2(output[1],1)<0||dup2(output[1],2)<0||setgroups(0,NULL)<0||
+		   setgid(PKGD_APP_UID_BASE)<0||setuid(PKGD_APP_UID_BASE)<0)_exit(127);
+		if(write(ready[1],"x",1)!=1||poll(&waiting,1,15000)<=0||
+			read(continue_pipe[0],&byte,1)!=1)_exit(127);
+		close(output[1]);close(rootfd);execv(args[0],args);_exit(127);
+	}
+	close(output[1]);output[1]=-1;close(ready[1]);ready[1]=-1;
+	close(continue_pipe[0]);continue_pipe[0]=-1;
+	{
+		char byte;struct pollfd event={.fd=ready[0],.events=POLLIN};
+		if(poll(&event,1,15000)>0&&read(ready[0],&byte,1)==1&&
+			conf_namespace_register_client(identity_bus,child,PKGD_APP_UID_BASE,
+				"app/apphost-test")==0&&write(continue_pipe[1],"x",1)==1)
+			registered=true;
+		else check(0,"register the apphost runtime identity before exec");
+	}
+	close(ready[0]);ready[0]=-1;close(continue_pipe[1]);continue_pipe[1]=-1;
+	if(!registered)goto cleanup;
+	for(unsigned wait=0;child>0&&wait<300&&!present;wait++){
+		struct pollfd event={.fd=output[0],.events=POLLIN};
+		int polled=poll(&event,1,100);
+		if(polled>0&&(event.revents&(POLLIN|POLLHUP))){
+			ssize_t got=read(output[0],buffer+used,sizeof(buffer)-used-1U);
+			if(got>0){used+=(size_t)got;buffer[used]=0;present=strstr(buffer,"lvgl-app: first present")!=NULL;}
+		}
+		if(polled>0&&event.revents&POLLHUP&&!present)break;
+	}
+	if(present)kill(child,SIGTERM);
+	runtime_status=child_exit(child);
+	if(!present)printf("apphost runtime status=%d output: %s\n",runtime_status,buffer);
+	check(present||strstr(buffer,"apphost: window failed")!=NULL,
+		"a canonical package executes apphost through window setup");
+	if(identity_bus>=0){
+		(void)conf_namespace_unregister_client(identity_bus,child,PKGD_APP_UID_BASE);
+		(void)conf_namespace_delete(identity_bus,"app/apphost-test");
+	}
+	registered=false;
+	child=-1;
+cleanup:
+	if(child>0){kill(child,SIGKILL);child_exit(child);}
+	if(output[0]>=0)close(output[0]);
+	if(output[1]>=0)close(output[1]);
+	if(ready[0]>=0)close(ready[0]);
+	if(ready[1]>=0)close(ready[1]);
+	if(continue_pipe[0]>=0)close(continue_pipe[0]);
+	if(continue_pipe[1]>=0)close(continue_pipe[1]);
+	if(registered&&identity_bus>=0)
+		(void)conf_namespace_unregister_client(identity_bus,child,PKGD_APP_UID_BASE);
+	if(identity_bus>=0)ipcbus_destroy(identity_bus);
+	if(rootfd>=0)close(rootfd);
+	if(launchfd>=0)close(launchfd);
+	(void)unlink(script_path);(void)unlink(xml_path);(void)unlink(manifest_path);
+	(void)rmdir(src);(void)rmdir(apps);(void)rmdir(root);
+}
+
 static int overwrite_fd(int fd,const char*path){
 	char buffer[4096];struct stat st;int in=-1,result=-1;size_t used=0;
 	if((in=open(path,O_RDONLY|O_CLOEXEC))<0||fstat(in,&st)<0||st.st_size<0||
@@ -691,6 +812,27 @@ static int child_exit(pid_t child){
 	if(reaped<0)return -1;
 	if(!WIFEXITED(status))return -1;
 	return WEXITSTATUS(status);
+}
+
+static void apphost_identity_test(void){
+	static const char root[]="/tmp/pkgd-apphost-identity";
+	char fd_text[24];int fd=-1;pid_t child;
+	(void)rmdir(root);
+	check(!mkdir(root,0700),"create a root-owned apphost identity fixture");
+	fd=open(root,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+	check(fd>=0&&snprintf(fd_text,sizeof(fd_text),"%d",fd)<(int)sizeof(fd_text),
+		"open the apphost identity fixture");
+	if(fd<0){(void)rmdir(root);return;}
+	child=fork();
+	if(!child){
+		char*const args[]={(char*)"/bin/apphost",fd_text,(char*)"identity.main",NULL};
+		if(setgroups(0,NULL)<0||setgid(TEST_GID)<0||setuid(TEST_UID)<0)_exit(127);
+		execv(args[0],args);_exit(127);
+	}
+	check(child>0&&child_exit(child)==1,
+		"direct apphost execution rejects a non-application identity");
+	if(fd>=0)close(fd);
+	(void)rmdir(root);
 }
 
 static int reject_prompt(pid_t child,const char*title,const char*body,bool accept,const char*message){
@@ -1441,6 +1583,7 @@ static void service_tests(void){
 	free(manifest);
 	bool lifecycle=confd_available();
 	check(security_setup(),"provision isolated root-controlled package trust policy");
+	apphost_runtime_test();
 	authenticity_tests();
 	authorization_tests(install_path,false);
 	check(package_status("Clear",".")==-EINVAL&&package_status("Clear","..")==-EINVAL,
@@ -1596,6 +1739,7 @@ int main(int argc,char**argv){
 	}
 	manifest_tests();
 	fixture_tests();
+	apphost_identity_test();
 	printf("pkgd selftest: %u checks, %u failures\n",checks,failures);
 	return failures?1:0;
 }

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
-#include<pkgd/manifest.h>
+#include<pkgd/pkgd.h>
 #include"window.h"
 #include<gui/css.h>
 #include<gui/lvgl-app-host.h>
@@ -231,17 +231,31 @@ done:
 }
 
 int main(int argc,char**argv){
-	int root;struct stat st;apphost_runtime runtime={.engine={.bus=-1}};
+	int root;struct stat st;uid_t uid;gid_t gid;
+	apphost_runtime runtime={.engine={.bus=-1}};
 	struct aux_lv_app_host host;int result;
 	if(argc!=3){fprintf(stderr,"Usage: apphost ROOT_FD ACTIVITY_ID\n");return 2;}
 	if(parse_fd(argv[1],&root)<0||!pkgd_identifier_valid(argv[2]))return 2;
-	if(fstat(root,&st)<0||!S_ISDIR(st.st_mode)||st.st_uid!=0)return 1;
-	if(load_activity(root,argv[2],&runtime)<0)return 1;
+	uid=getuid();gid=getgid();
+	if(uid<PKGD_APP_UID_BASE||uid>=PKGD_APP_UID_END||geteuid()!=uid||getegid()!=gid){
+		fprintf(stderr,"apphost: identity rejected\n");
+		return 1;
+	}
+	if(fstat(root,&st)<0||!S_ISDIR(st.st_mode)||st.st_uid!=0){
+		fprintf(stderr,"apphost: bundle root rejected: %s\n",strerror(errno));
+		return 1;
+	}
+	if(load_activity(root,argv[2],&runtime)<0){
+		fprintf(stderr,"apphost: activity load failed: %s\n",strerror(errno));
+		return 1;
+	}
+	setvbuf(stdout,NULL,_IONBF,0);
 	host=(struct aux_lv_app_host){
 		.title=runtime.manifest.name[0]?runtime.manifest.name:runtime.manifest.id,
 		.build=apphost_build,.tick=apphost_tick,.cleanup=apphost_cleanup,.opaque=&runtime,
 	};
 	result=apphost_run_window(&host,&runtime.activity);
 	apphost_cleanup(&runtime);
+	if(result<0)fprintf(stderr,"apphost: window failed: %s\n",strerror(errno));
 	return result<0?1:result;
 }

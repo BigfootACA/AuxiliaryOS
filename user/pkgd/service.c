@@ -1589,13 +1589,21 @@ static int check_driving(int bus,const pkgd_record*record,const char*activity,co
 	free(verified);return result;
 }
 
+static void launch_fail(int fd){
+	int error=errno?errno:EIO;
+	(void)write(fd,&error,sizeof(error));
+	_exit(127);
+}
+
 static int package_launch(int bus,const char*id,const char*requested,uid_t uid,gid_t gid){
 	pkgd_record*records=NULL,*record=NULL;size_t count=0;
 	const pkgd_config*app=NULL;const char*activity=requested;
 	const pkgd_activity*selected=NULL;
 	char root_path[PKGD_PATH_MAX];
 	char fd_text[24],appns[CONF_PATH_MAX];
-	char*args[4];int rootfd=-1,result=-1,ready[2]={-1,-1},dropped[2]={-1,-1};pid_t child;
+	char*args[4];
+	int rootfd=-1,result=-1,ready[2]={-1,-1},dropped[2]={-1,-1};
+	int executed[2]={-1,-1};pid_t child;
 	launch_reap();
 	if(child_count>=PKGD_MAX){errno=EAGAIN;return -1;}
 	if(index_load(&records,&count)<0||record_find(records,count,id,&record)<0)goto done;
@@ -1617,18 +1625,19 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	if(format(fd_text,sizeof(fd_text),"%d",3)<0){errno=EINVAL;goto done;}
 	args[0]="/bin/apphost";args[1]=fd_text;args[2]=(char*)selected->id;args[3]=NULL;
 	if(app_namespace_name(id,appns,sizeof(appns))<0){errno=ENAMETOOLONG;goto done;}
-	if(pipe2(ready,O_CLOEXEC)<0||pipe2(dropped,O_CLOEXEC)<0)goto done;
+	if(pipe2(ready,O_CLOEXEC)<0||pipe2(dropped,O_CLOEXEC)<0||
+	   pipe2(executed,O_CLOEXEC)<0)goto done;
 	child=fork();
 	if(child<0)goto done;
 	if(!child){
-		char byte;
+		char byte;int error;
 		char*const empty_env[]={NULL};
 		struct __user_cap_header_struct cap_header={
 			.version=_LINUX_CAPABILITY_VERSION_3,
 			.pid=0,
 		};
 		struct __user_cap_data_struct no_caps[2]={{0}};
-		close(ready[1]);close(dropped[0]);
+		close(ready[1]);close(dropped[0]);close(executed[0]);
 		if(prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)<0||
 		   setgroups(0,NULL)<0||setgid(gid)<0||setuid(uid)<0||
 		   capset(&cap_header,no_caps)<0||
@@ -1637,36 +1646,63 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 		if(write(dropped[1],"x",1)!=1)_exit(127);
 		close(dropped[1]);
 		struct pollfd waiting={.fd=ready[0],.events=POLLIN};
-		if(poll(&waiting,1,15000)<=0)_exit(127);
-		if(read(ready[0],&byte,1)!=1)_exit(127);
-		if(dup2(rootfd,3)<0||fcntl(3,F_SETFD,0)<0||close_range(4,~0U,0)<0)_exit(127);
+		if(poll(&waiting,1,15000)<=0)launch_fail(executed[1]);
+		if(read(ready[0],&byte,1)!=1)launch_fail(executed[1]);
+		if(dup2(rootfd,3)<0||fcntl(3,F_SETFD,0)<0||
+		   dup2(executed[1],4)<0||fcntl(4,F_SETFD,FD_CLOEXEC)<0)
+			launch_fail(executed[1]);
+		if(close_range(5,~0U,0)<0)launch_fail(4);
 #ifdef PKGD_TEST
-		if(test_hold_launch&&raise(SIGSTOP)<0)_exit(127);
+		if(test_hold_launch){
+			error=0;
+			if(write(4,&error,sizeof(error))!=sizeof(error))_exit(127);
+			if(raise(SIGSTOP)<0)launch_fail(4);
+		}
 #endif
-		execve(args[0],args,empty_env);_exit(127);
+		execve(args[0],args,empty_env);
+		error=errno?errno:EIO;
+		(void)write(4,&error,sizeof(error));_exit(127);
 	}
 	close(ready[0]);ready[0]=-1;close(dropped[1]);dropped[1]=-1;
+	close(executed[1]);executed[1]=-1;
 	struct pollfd identity={.fd=dropped[0],.events=POLLIN};char byte;
 	if(poll(&identity,1,15000)<=0||read(dropped[0],&byte,1)!=1){
 		(void)child_stop(child,true);errno=EACCES;goto done;
 	}
 	close(dropped[0]);dropped[0]=-1;
-	if(conf_namespace_register_client(bus,child,uid,appns)==0){
-		app_child_track(child,uid);
-		strlcpy(children[child_count].id,id,sizeof(children[child_count].id));
-		children[child_count++].pid=child;
-		app_child_event=0;
-	}else{
+	if(conf_namespace_register_client(bus,child,uid,appns)<0){
 		int saved=errno;(void)child_stop(child,true);errno=saved;goto done;
 	}
-	if(write(ready[1],"x",1)!=1){(void)child_stop(child,true);goto done;}
+	if(write(ready[1],"x",1)!=1){
+		(void)child_stop(child,true);(void)conf_namespace_unregister_client(bus,child,uid);
+		goto done;
+	}
 	close(ready[1]);ready[1]=-1;
+	struct pollfd execution={.fd=executed[0],.events=POLLIN};
+	int exec_error=0;ssize_t exec_read;
+	if(poll(&execution,1,15000)<=0||(exec_read=read(executed[0],&exec_error,
+		sizeof(exec_error)))<0){
+		(void)child_stop(child,true);(void)conf_namespace_unregister_client(bus,child,uid);
+		errno=EACCES;goto done;
+	}
+	if(exec_read!=0&&(exec_read!=sizeof(exec_error)||exec_error)){
+		int saved=exec_read==sizeof(exec_error)?exec_error:EIO;
+		(void)child_stop(child,true);(void)conf_namespace_unregister_client(bus,child,uid);
+		errno=saved;goto done;
+	}
+	close(executed[0]);executed[0]=-1;
+	app_child_track(child,uid);
+	strlcpy(children[child_count].id,id,sizeof(children[child_count].id));
+	children[child_count++].pid=child;
+	app_child_event=0;
 	result=0;
 done:
 	if(ready[0]>=0)close(ready[0]);
 	if(ready[1]>=0)close(ready[1]);
 	if(dropped[0]>=0)close(dropped[0]);
 	if(dropped[1]>=0)close(dropped[1]);
+	if(executed[0]>=0)close(executed[0]);
+	if(executed[1]>=0)close(executed[1]);
 	if(rootfd>=0)close(rootfd);
 	free(records);return result;
 }

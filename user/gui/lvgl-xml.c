@@ -263,6 +263,7 @@ static int xml_preflight(const char*text,size_t length){
 		int special_end;
 		char quote=0;
 		bool closing,self_closing=false;
+		bool require_attribute_space=false;
 		unsigned attributes=0;
 		xml_preflight_attr attr_names[XML_ATTRIBUTE_MAX];
 		if((unsigned char)text[index]<' '&&text[index]!='\n'&&
@@ -335,7 +336,11 @@ static int xml_preflight(const char*text,size_t length){
 		}
 		end=name_end;
 		while(end<length){
+			size_t before_space=end;
 			if(!xml_preflight_skip_space(text,length,&end))return EINVAL;
+			if(require_attribute_space&&before_space==end&&
+			   end<length&&text[end]!='>'&&text[end]!='/')return EINVAL;
+			require_attribute_space=false;
 			if(end>=length)return EINVAL;
 			if(text[end]=='>')break;
 			if(text[end]=='/'){
@@ -368,6 +373,7 @@ static int xml_preflight(const char*text,size_t length){
 			}
 			if(end>=length)return EINVAL;
 			end++;
+			require_attribute_space=true;
 			for(unsigned other=0;other<attributes;other++)
 				if(attr_names[other].length==attr_end-begin&&
 					!memcmp(text+attr_names[other].begin,text+begin,

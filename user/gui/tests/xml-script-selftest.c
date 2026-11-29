@@ -104,6 +104,8 @@ static void test_errors(lv_obj_t*parent){
 		{"<tool/>",ENOTSUP,"an unknown root element is unsupported"},
 		{"<component><view name=\"root\" bogus=\"1\"/></component>",EINVAL,
 			"an unknown attribute is rejected"},
+		{"<component><view name=\"root\" width=\"8\"height=\"8\"/></component>",
+			EINVAL,"attributes require separating whitespace"},
 		{"<component><view name=\"root\"><lv_image/></view></component>",ENOTSUP,
 			"an unsupported widget is rejected"},
 		{"<component><gradients/><view name=\"root\"/></component>",ENOTSUP,
