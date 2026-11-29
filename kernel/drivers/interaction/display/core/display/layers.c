@@ -71,6 +71,7 @@ static int display_layer_check_allocation(
 ){
 	area safe;
 	if(!display||!state)return EINVAL;
+	(void)owner;
 	if(primary||(layer&&layer->primary))return 0;
 	if(width>UINT32_MAX||height>UINT32_MAX)return EOVERFLOW;
 	if(display_safe_area_content_rect(&display->safe_area,
