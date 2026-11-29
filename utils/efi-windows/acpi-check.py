@@ -52,6 +52,7 @@ KNOWN_RESOURCE_FIELDS = {
     "cpu.pair",
     "gic.version",
     "gic.distributor",
+    "gic.cpu_interface",
     "timer.physical_ppi",
     "timer.virtual_ppi",
     "pcie.segment",
@@ -75,6 +76,8 @@ KNOWN_RESOURCE_FIELDS = {
 MAX_INPUT_BYTES = 2 * 1024 * 1024
 MAX_RESOURCE_ROWS = 256
 MAX_RESULT_BYTES = 64 * 1024
+MAX_STATIC_TABLES = 72
+MAX_STATIC_BYTES = 2 * 1024 * 1024
 
 
 def _obj(path: Path) -> dict:
@@ -205,7 +208,7 @@ def _check_resources(directory: Path, checks: list[dict]) -> bool:
             _add(checks, "resources", "unknown-field", expected=field)
             complete = False
             continue
-        if "expected" not in row or not isinstance(row["expected"], (bool, int, str)):
+        if "expected" not in row or not isinstance(row["expected"], (bool, int, str, list, dict)):
             raise AcpiError("resource expected value is invalid")
     return complete
 
@@ -237,10 +240,10 @@ def _table_values_from_nodes(nodes) -> dict[str, list[int]]:
                     values.setdefault("cpu.uid", []).append(uid)
                     values.setdefault("cpu.mpidr", []).append(mpidr)
                     values.setdefault("cpu.pair", []).append((uid, mpidr))
-                    values.setdefault("gic.version", []).append(3)
-                    values.setdefault("gic.distributor", []).append(int.from_bytes(data[offset + 32:offset + 40], "little"))
+                    values.setdefault("gic.cpu_interface", []).append(int.from_bytes(data[offset + 32:offset + 40], "little"))
                 elif data[offset] == 0x0C and length >= 24:
                     values.setdefault("gic.distributor", []).append(int.from_bytes(data[offset + 8:offset + 16], "little"))
+                    values.setdefault("gic.version", []).append(data[offset + 20])
                 offset += length
         elif node.signature == "IORT" and len(data) >= 44:
             values["iommu.stream_id"] = []
@@ -279,9 +282,9 @@ def _table_values_from_nodes(nodes) -> dict[str, list[int]]:
             while offset + 20 <= len(data):
                 length = int.from_bytes(data[offset:offset + 4], "little")
                 shared = int.from_bytes(data[offset + 16:offset + 20], "little")
-                if length < 20 or shared < 24 or offset + length > len(data) or offset + 20 + shared > len(data):
+                if length < 24 or offset + length > len(data) or offset + 24 + shared > len(data):
                     break
-                descriptor = offset + 20 + shared
+                descriptor = offset + 24 + shared
                 group_end = offset + length
                 while descriptor + 12 <= group_end:
                     descriptor_length = int.from_bytes(data[descriptor:descriptor + 4], "little")
@@ -332,17 +335,33 @@ def _check_resource_values(graph, directory: Path, checks: list[dict]) -> bool:
             actual = source
             actuals = actual if isinstance(actual, list) else [actual] if actual is not None else None
         expected = row["expected"]
-        if field == "cpu.uid" and isinstance(row.get("pair"), dict):
-            pair = row["pair"]
-            expected_pair = (expected, pair.get("mpidr"))
-            actuals = values.get("cpu.pair", [])
-            if expected_pair not in actuals:
-                _add(checks, "resources", "value-mismatch", expected=expected_pair, actual=actuals, table=field)
-            continue
         if actuals is None:
             _add(checks, "resources", "field-evidence-missing", expected=field, actual=row.get("node"))
             complete = False
-        elif expected not in actuals:
+            continue
+        if field == "cpu.pair":
+            if isinstance(expected, dict):
+                expected_pair = (expected.get("uid"), expected.get("mpidr"))
+            elif isinstance(expected, list) and len(expected) == 2:
+                expected_pair = tuple(expected)
+            else:
+                raise AcpiError("cpu.pair expected value must contain uid and mpidr")
+            actuals = values.get("cpu.pair", [])
+            if expected_pair not in actuals:
+                _add(checks, "resources", "value-mismatch", expected=list(expected_pair), actual=[list(item) for item in actuals], table=field)
+            continue
+        if field in ("cpu.uid", "cpu.mpidr") and "pair" not in row:
+            _add(checks, "resources", "cpu-pair-evidence-missing", expected=field, actual=row.get("node"))
+            complete = False
+            continue
+        if field in ("cpu.uid", "cpu.mpidr") and isinstance(row.get("pair"), dict):
+            pair = row["pair"]
+            expected_pair = (expected, pair.get("mpidr")) if field == "cpu.uid" else (pair.get("uid"), expected)
+            actuals = values.get("cpu.pair", [])
+            if expected_pair not in actuals:
+                _add(checks, "resources", "value-mismatch", expected=list(expected_pair), actual=[list(item) for item in actuals], table=field)
+            continue
+        if expected not in actuals:
             _add(checks, "resources", "value-mismatch", expected=expected, actual=actuals, table=field)
     return complete
 
@@ -357,7 +376,10 @@ def _static_case(directory: Path, case: dict) -> tuple[str, list[dict], list[dic
     manifest = _obj(directory / "acpi-static.json")
     if manifest.get("schema_version") != 1 or not isinstance(manifest.get("tables"), list):
         raise AcpiError("invalid acpi-static schema")
+    if len(manifest["tables"]) > MAX_STATIC_TABLES:
+        raise AcpiError("static table list exceeds the count limit")
     instances: dict[str, int] = {}
+    aggregate_bytes = 0
     static_nodes = []
     for row in manifest["tables"]:
         if not isinstance(row, dict):
@@ -375,8 +397,12 @@ def _static_case(directory: Path, case: dict) -> tuple[str, list[dict], list[dic
         path = directory / file
         if not path.is_file():
             raise MissingEvidence(f"missing static table {file}")
-        if path.stat().st_size > 2 * 1024 * 1024:
+        size = path.stat().st_size
+        if size > MAX_STATIC_BYTES:
             raise AcpiError(f"static table {file} exceeds the size limit")
+        aggregate_bytes += size
+        if aggregate_bytes > MAX_STATIC_BYTES:
+            raise AcpiError("static table aggregate exceeds the size limit")
         data = path.read_bytes()
         static_nodes.append(type("StaticNode", (), {"signature": signature, "data": data})())
         if len(data) < 36 or data[:4] != signature.encode("ascii") or int.from_bytes(data[4:8], "little") != len(data) or sum(data) & 0xFF:
@@ -439,7 +465,11 @@ def _qemu_case(directory: Path, case: dict) -> tuple[str, list[dict], list[dict]
     for key in ("system_pa", "config_pa", "ebs_key", "memory_map"):
         if getattr(efi, key) is None:
             _add(checks, "efi", "missing-efi-metadata", expected=key)
-    incomplete_codes = {"namespace-evidence-missing", "field-evidence-missing"}
+    incomplete_codes = {
+        "namespace-evidence-missing", "namespace-parser-incomplete",
+        "namespace-device-missing-sidecar", "field-evidence-missing",
+        "cpu-pair-evidence-missing",
+    }
     verdict = "incomplete" if any(row.get("code") in incomplete_codes for row in checks) else ("pass" if not checks else "fail")
     return verdict, checks, coverage
 

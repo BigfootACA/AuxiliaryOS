@@ -267,11 +267,29 @@ def _efi_graph(domain, key):
     memory_data = b''.join(struct.pack('<I4xQQQQ', row['type'], row['pa'], 0, row['pages'], row['attributes']) for row in descriptors)
     _write_binary('acpi-efi-memory.bin', memory_data)
     _write_binary('acpi-efi-memory-key.bin', struct.pack('<Q', key))
+    last_memory_map_key = int(domain['last_memory_map_key'])
+    map_cache_key = int(domain['map_cache_key'])
+    inventory_version = int(domain['map_cache_inventory_version'])
+    if last_memory_map_key != key or map_cache_key != key:
+        raise RuntimeError('EFI memory map key is not the ExitBootServices key')
+    save('acpi-efi-ebs.json', {
+        'schema_version': 1,
+        'domain_id': int(domain['id']),
+        'phase': 'ExitBootServices',
+        'get_memory_map_key': last_memory_map_key,
+        'last_memory_map_key': last_memory_map_key,
+        'exit_boot_services_key': key,
+        'map_cache_key': map_cache_key,
+        'inventory_version': inventory_version,
+        'descriptor_count': len(descriptors),
+        'memory_map_sha256': sha256(memory_data),
+    })
     source = json.loads((directory / 'acpi-kernel.json').read_text(encoding='utf-8'))['source']
     _graph_manifest(case_id, int(domain['id']), int(domain['generation']), source, 'efi', nodes, 0,
                     system_pa=tables_pa + system_offset, config_pa=tables_pa + config_offset,
                     ebs_key=key, memory_map=descriptors, memory_map_key=key,
-                    memory_map_file='acpi-efi-memory.bin')
+                    memory_map_file='acpi-efi-memory.bin',
+                    ebs_record_file='acpi-efi-ebs.json')
 
 
 def trace_snapshot(storage, counter, capacity):

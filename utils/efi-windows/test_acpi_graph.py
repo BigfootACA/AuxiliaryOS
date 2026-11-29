@@ -56,6 +56,38 @@ def fadt(dsdt: int, facs: int = 0) -> bytes:
     return bytes(data)
 
 
+def aml_name(name: str, value: bytes) -> bytes:
+    return b"\x08" + name.encode("ascii") + value
+
+
+def aml_device(name: str, hid: str, uid: int, adr: int) -> bytes:
+    body = b"\x5c\x2e_SB_" + name.encode("ascii")
+    body += aml_name("_HID", b"\x0d" + hid.encode("ascii") + b"\0")
+    body += aml_name("_UID", b"\x0a" + bytes((uid,)))
+    body += aml_name("_ADR", b"\x0c" + struct.pack("<I", adr))
+    body += aml_name("_STA", b"\x0a\x0f")
+    body += aml_name("_CRS", b"\x11\x02\x00")
+    body += aml_name("_PRT", b"\x12\x02\x00")
+    total = len(body) + 2
+    pkg = bytes((0x40 | (total & 0x0F), total >> 4)) if total > 0x0F else bytes((total,))
+    return b"\x5b\x82" + pkg + body
+
+
+def acpi_ebs_record(directory: Path, graph: graph.Graph, memory: bytes) -> None:
+    (directory / "acpi-efi-ebs.json").write_text(json.dumps({
+        "schema_version": 1,
+        "domain_id": graph.domain_id,
+        "phase": "ExitBootServices",
+        "get_memory_map_key": graph.ebs_key,
+        "last_memory_map_key": graph.ebs_key,
+        "exit_boot_services_key": graph.ebs_key,
+        "map_cache_key": graph.ebs_key,
+        "inventory_version": 1,
+        "descriptor_count": len(memory) // 40,
+        "memory_map_sha256": hashlib.sha256(memory).hexdigest(),
+    }), encoding="utf-8")
+
+
 def manifest(directory: Path, prefix: str, case: str, nodes: list[dict], root: int = 0, source: str = "generated") -> None:
     payload = {"schema_version": 1, "case": case, "domain_id": 4, "generation": 7, "source": source, "root": root, "nodes": nodes}
     if prefix == "efi":
@@ -97,6 +129,65 @@ class GraphTest(unittest.TestCase):
         ])
         manifest(self.directory, prefix, self.case, nodes)
         return graph.Graph.from_manifest(self.directory, f"acpi-{prefix}.json")
+
+    def make_qemu_case(self):
+        """Create a complete checker input, including raw EFI and proof bytes."""
+        self.make_graph()
+        self.make_graph("efi", True)
+        for prefix, addresses in (("kernel", (0x5000, 0x6000)), ("efi", (0x15000, 0x16000))):
+            manifest_path = self.directory / f"acpi-{prefix}.json"
+            raw = json.loads(manifest_path.read_text())
+            xsdt_path = self.directory / f"acpi-{prefix}-01.bin"
+            xsdt = bytearray(xsdt_path.read_bytes())
+            xsdt.extend(struct.pack("<QQ", *addresses))
+            struct.pack_into("<I", xsdt, 4, len(xsdt))
+            xsdt[9] = 0
+            xsdt[9] = (-sum(xsdt)) & 0xFF
+            xsdt_path.write_bytes(xsdt)
+            raw["nodes"][1].update({"length": len(xsdt), "sha256": hashlib.sha256(xsdt).hexdigest()})
+            raw["nodes"][1]["edges"].extend([{"link": "entry", "to": 4}, {"link": "entry", "to": 5}])
+            for index, (signature, address) in enumerate(zip(("APIC", "GTDT"), addresses), 4):
+                data = table(signature, b"\0")
+                name = f"acpi-{prefix}-{index:02d}.bin"
+                (self.directory / name).write_bytes(data)
+                raw["nodes"].append({"index": index, "kind": "sdt", "signature": signature,
+                                     "instance": 1, "address": address, "length": len(data),
+                                     "sha256": hashlib.sha256(data).hexdigest(), "file": name, "edges": []})
+            manifest_path.write_text(json.dumps(raw))
+        efi = graph.Graph.from_manifest(self.directory, "acpi-efi.json")
+        system = bytearray(120)
+        system[:8] = b"IBI SYST"
+        struct.pack_into("<I", system, 12, 24)
+        struct.pack_into("<Q", system, 104, 1)
+        struct.pack_into("<Q", system, 112, 0x2000)
+        struct.pack_into("<I", system, 16, zlib.crc32(system[:24]) & 0xFFFFFFFF)
+        (self.directory / "acpi-efi-system.bin").write_bytes(system)
+        config = graph.ACPI_GUID + struct.pack("<Q", efi.root_node.address)
+        (self.directory / "acpi-efi-config.bin").write_bytes(config)
+        descriptors = [(6, 0x1000, 4, 0), (9, 0x11000, 0x40, 0)]
+        memory = b"".join(struct.pack("<I4xQQQQ", t, pa, 0, pages, attr)
+                           for t, pa, pages, attr in descriptors)
+        (self.directory / "acpi-efi-memory.bin").write_bytes(memory)
+        (self.directory / "acpi-efi-memory-key.bin").write_bytes(struct.pack("<Q", efi.ebs_key))
+        acpi_ebs_record(self.directory, efi, memory)
+        raw = json.loads((self.directory / "acpi-efi.json").read_text())
+        raw.update({"memory_map": [{"type": t, "pa": pa, "pages": pages, "attributes": attr}
+                                    for t, pa, pages, attr in descriptors],
+                    "memory_map_file": "acpi-efi-memory.bin", "memory_map_key": raw["ebs_key"],
+                    "ebs_record_file": "acpi-efi-ebs.json"})
+        (self.directory / "acpi-efi.json").write_text(json.dumps(raw))
+        invocation = "0123456789abcdef0123456789abcdef"
+        records = {node.signature: node.data for node in efi.all_tables() if node.signature in ("FACP", "DSDT", "APIC", "GTDT")}
+        (self.directory / "ACPIWIN.BIN").write_bytes(graph.write_windows_proof(self.case, invocation,
+                                                                                   [name.encode("ascii") for name in records], records))
+        (self.directory / "EFIRESULT.TXT").write_text(f"EFI-COMMAND-RUN-{invocation}\n", encoding="ascii")
+        (self.directory / "acpi-resources.json").write_text(json.dumps({"schema_version": 1, "checks": []}), encoding="utf-8")
+        features = {name: False for name in ("pci_ecam", "iort_dma", "csrt_hal", "kd", "spcr", "pptt", "bgrt")}
+        (self.directory / "acpi-case.json").write_text(json.dumps({
+            "schema_version": 1, "profile": "qemu-winpe", "case": self.case,
+            "source_expected": "generated", "features": features, "input_sha256": {},
+            "invocation": invocation,
+        }), encoding="utf-8")
 
     def test_relocated_graph_preserves_payload(self):
         left = self.make_graph()
@@ -171,10 +262,12 @@ class GraphTest(unittest.TestCase):
         memory = b"".join(struct.pack("<I4xQQQQ", row[0], row[1], 0, row[2], row[3]) for row in descriptors)
         (self.directory / "acpi-efi-memory.bin").write_bytes(memory)
         (self.directory / "acpi-efi-memory-key.bin").write_bytes(struct.pack("<Q", efi.ebs_key))
+        acpi_ebs_record(self.directory, efi, memory)
         raw = json.loads((self.directory / "acpi-efi.json").read_text())
         raw.update({"memory_map": [{"type": t, "pa": pa, "pages": pages, "attributes": attr}
                                     for t, pa, pages, attr in descriptors],
-                    "memory_map_file": "acpi-efi-memory.bin", "memory_map_key": raw["ebs_key"]})
+                    "memory_map_file": "acpi-efi-memory.bin", "memory_map_key": raw["ebs_key"],
+                    "ebs_record_file": "acpi-efi-ebs.json"})
         (self.directory / "acpi-efi.json").write_text(json.dumps(raw))
         with self.assertRaisesRegex(graph.AcpiError, "signature"):
             graph.Graph.from_manifest(self.directory, "acpi-efi.json").validate_efi_bytes(self.directory)
@@ -235,6 +328,45 @@ class GraphTest(unittest.TestCase):
         self.assertIn("namespace-device-not-in-aml", codes)
         self.assertIn("namespace-value-not-in-aml", codes)
         self.assertIn("namespace-object-not-in-aml", codes)
+
+    def test_namespace_claims_are_bound_to_the_declared_device(self):
+        current = self.make_graph()
+        aml = aml_device("DEV0", "ACME0001", 0, 0x100) + aml_device("DEV1", "ACME0002", 1, 0x200)
+        dsdt_path = self.directory / "acpi-kernel-03.bin"
+        dsdt = table("DSDT", aml)
+        dsdt_path.write_bytes(dsdt)
+        manifest_path = self.directory / "acpi-kernel.json"
+        raw = json.loads(manifest_path.read_text())
+        raw["nodes"][3].update({"length": len(dsdt), "sha256": hashlib.sha256(dsdt).hexdigest()})
+        manifest_path.write_text(json.dumps(raw))
+        current = graph.Graph.from_manifest(self.directory, "acpi-kernel.json")
+        (self.directory / "aml-namespace.json").write_text(json.dumps({
+            "schema_version": 1,
+            "aml_sha256": hashlib.sha256(aml).hexdigest(),
+            "devices": [
+                {"path": "\\_SB.DEV0", "hid": "ACME0002", "uid": 1, "adr": 0x200,
+                 "sta": 15, "crs": [], "prt": [0], "depends": []},
+                {"path": "\\_SB.DEV1", "hid": "ACME0001", "uid": 0, "adr": 0x100,
+                 "sta": 15, "crs": [], "prt": [0], "depends": []},
+            ],
+        }), encoding="utf-8")
+        errors = graph.validate_namespace(self.directory, current)
+        self.assertIn("namespace-value-mismatch", {row["code"] for row in errors})
+
+    def test_bgrt_rejects_short_and_out_of_bounds_bitmaps(self):
+        with self.assertRaisesRegex(graph.AcpiError, "image header"):
+            graph._validate_bmp(b"BM" + struct.pack("<I", 14) + b"\0" * 8)
+        bmp = bytearray(54)
+        bmp[:2] = b"BM"
+        struct.pack_into("<I", bmp, 2, len(bmp))
+        struct.pack_into("<I", bmp, 10, 54)
+        struct.pack_into("<I", bmp, 14, 40)
+        struct.pack_into("<i", bmp, 18, 1)
+        struct.pack_into("<i", bmp, 22, 1)
+        struct.pack_into("<H", bmp, 26, 1)
+        struct.pack_into("<H", bmp, 28, 32)
+        with self.assertRaisesRegex(graph.AcpiError, "pixels"):
+            graph._validate_bmp(bytes(bmp))
 
     def test_low_power_s0_without_facs_fails_semantics(self):
         current = self.make_graph()
@@ -297,11 +429,11 @@ class GraphTest(unittest.TestCase):
         struct.pack_into("<I", iort, 64, 7)
         struct.pack_into("<I", iort, 68, 2)
         struct.pack_into("<I", iort, 76, 44)
-        csrt = bytearray(table("CSRT", b"\0" * 56))
-        struct.pack_into("<I", csrt, 36, 56)
+        csrt = bytearray(table("CSRT", b"\0" * 60))
+        struct.pack_into("<I", csrt, 36, 60)
         struct.pack_into("<I", csrt, 52, 24)
-        struct.pack_into("<I", csrt, 80, 12)
-        struct.pack_into("<I", csrt, 88, 99)
+        struct.pack_into("<I", csrt, 84, 12)
+        struct.pack_into("<I", csrt, 92, 99)
         checker_path = Path(__file__).with_name("acpi-check.py")
         spec = importlib.util.spec_from_file_location("acpi_checker_offsets", checker_path)
         checker = importlib.util.module_from_spec(spec)
@@ -337,6 +469,103 @@ class GraphTest(unittest.TestCase):
         checks = []
         self.assertTrue(checker._check_resource_values([Node("MCFG", bytes(mcfg))], self.directory, checks))
         self.assertEqual(checks[0]["code"], "value-mismatch")
+
+    def test_gic_version_and_distributor_are_read_from_gicd(self):
+        class Node:
+            def __init__(self, signature, data):
+                self.signature, self.data = signature, data
+        apic = bytearray(table("APIC", b"\0" * 104))
+        apic[36] = 0x0B
+        apic[37] = 80
+        struct.pack_into("<I", apic, 44, 7)
+        struct.pack_into("<Q", apic, 68, 0x1234)
+        apic[116] = 0x0C
+        apic[117] = 24
+        struct.pack_into("<Q", apic, 124, 0x2F000000)
+        apic[136] = 3
+        checker_path = Path(__file__).with_name("acpi-check.py")
+        spec = importlib.util.spec_from_file_location("acpi_checker_gic", checker_path)
+        checker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(checker)
+        values = checker._table_values_from_nodes([Node("APIC", bytes(apic))])
+        self.assertEqual(values["gic.distributor"], [0x2F000000])
+        self.assertEqual(values["gic.version"], [3])
+        self.assertEqual(values["gic.cpu_interface"], [0x1234])
+
+    def test_cpu_uid_expectation_requires_uid_mpidr_pair(self):
+        class Node:
+            def __init__(self, signature, data):
+                self.signature, self.data = signature, data
+        apic = bytearray(table("APIC", b"\0" * 80))
+        apic[36] = 0x0B
+        apic[37] = 80
+        struct.pack_into("<I", apic, 44, 7)
+        struct.pack_into("<Q", apic, 104, 0x1234)
+        (self.directory / "acpi-resources.json").write_text(json.dumps({
+            "schema_version": 1,
+            "checks": [{"kind": "cpu", "node": "cpu0", "field": "cpu.uid", "expected": 7}],
+        }), encoding="utf-8")
+        checker_path = Path(__file__).with_name("acpi-check.py")
+        spec = importlib.util.spec_from_file_location("acpi_checker_cpu_pair", checker_path)
+        checker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(checker)
+        checks = []
+        self.assertFalse(checker._check_resource_values([Node("APIC", bytes(apic))], self.directory, checks))
+        self.assertEqual(checks[0]["code"], "cpu-pair-evidence-missing")
+
+    def test_csrt_descriptor_uses_spec_group_header_offset(self):
+        class Node:
+            def __init__(self, signature, data):
+                self.signature, self.data = signature, data
+        csrt = bytearray(table("CSRT", b"\0" * 56))
+        struct.pack_into("<I", csrt, 36, 56)
+        struct.pack_into("<I", csrt, 52, 24)
+        struct.pack_into("<I", csrt, 80, 12)
+        struct.pack_into("<I", csrt, 88, 101)
+        checker_path = Path(__file__).with_name("acpi-check.py")
+        spec = importlib.util.spec_from_file_location("acpi_checker_csrt_negative", checker_path)
+        checker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(checker)
+        values = checker._table_values_from_nodes([Node("CSRT", bytes(csrt))])
+        self.assertNotIn(101, values.get("csrt.group_id", []))
+
+    def test_static_table_manifest_has_count_and_aggregate_limits(self):
+        checker_path = Path(__file__).with_name("acpi-check.py")
+        spec = importlib.util.spec_from_file_location("acpi_checker_static_limits", checker_path)
+        checker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(checker)
+        rows = [{"signature": "DSDT", "instance": 1, "file": "acpi-static-00.bin"} for _ in range(73)]
+        (self.directory / "acpi-resources.json").write_text(json.dumps({"schema_version": 1, "checks": []}), encoding="utf-8")
+        (self.directory / "acpi-static.json").write_text(json.dumps({"schema_version": 1, "tables": rows}), encoding="utf-8")
+        with self.assertRaisesRegex(checker.AcpiError, "count limit"):
+            checker._static_case(self.directory, {"features": {name: False for name in ("pci_ecam", "iort_dma", "csrt_hal", "kd", "spcr", "pptt", "bgrt")}, "input_sha256": {}})
+
+    def test_full_qemu_case_fixture_passes_checker(self):
+        self.make_qemu_case()
+        checker_path = Path(__file__).with_name("acpi-check.py")
+        spec = importlib.util.spec_from_file_location("acpi_checker_qemu_fixture", checker_path)
+        checker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(checker)
+        report = checker.check(self.directory)
+        self.assertEqual(report["verdict"], "pass", report)
+
+    def test_qemu_case_rejects_stale_invocation_and_memory_type(self):
+        self.make_qemu_case()
+        checker_path = Path(__file__).with_name("acpi-check.py")
+        spec = importlib.util.spec_from_file_location("acpi_checker_qemu_negative", checker_path)
+        checker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(checker)
+        (self.directory / "EFIRESULT.TXT").write_text("EFI-COMMAND-RUN-fedcba9876543210fedcba9876543210\n", encoding="ascii")
+        with self.assertRaises(checker.AcpiError):
+            checker.check(self.directory)
+        (self.directory / "EFIRESULT.TXT").write_text("EFI-COMMAND-RUN-0123456789abcdef0123456789abcdef\n", encoding="ascii")
+        memory_path = self.directory / "acpi-efi-memory.bin"
+        memory = bytearray(memory_path.read_bytes())
+        struct.pack_into("<I", memory, 0, 7)
+        memory_path.write_bytes(memory)
+        report = checker.check(self.directory)
+        self.assertEqual(report["verdict"], "fail")
+        self.assertTrue(any(row["code"] == "raw-efi-rewalk" for row in report["checks"]))
 
     def test_checker_json_input_limit_is_checked_before_read(self):
         checker_path = Path(__file__).with_name("acpi-check.py")
@@ -415,14 +644,24 @@ exit 0
         memory = b"".join(struct.pack("<I4xQQQQ", row[0], row[1], 0, row[2], row[3]) for row in descriptors)
         (self.directory / "acpi-efi-memory.bin").write_bytes(memory)
         (self.directory / "acpi-efi-memory-key.bin").write_bytes(struct.pack("<Q", efi.ebs_key))
+        acpi_ebs_record(self.directory, efi, memory)
         manifest_path = self.directory / "acpi-efi.json"
         raw = json.loads(manifest_path.read_text())
         raw["memory_map"] = [{"type": t, "pa": pa, "pages": pages, "attributes": attr} for t, pa, pages, attr in descriptors]
         raw["memory_map_file"] = "acpi-efi-memory.bin"
         raw["memory_map_key"] = raw["ebs_key"]
+        raw["ebs_record_file"] = "acpi-efi-ebs.json"
         manifest_path.write_text(json.dumps(raw))
         efi = graph.Graph.from_manifest(self.directory, "acpi-efi.json")
         efi.validate_efi_bytes(self.directory)
+        record_path = self.directory / "acpi-efi-ebs.json"
+        record = json.loads(record_path.read_text())
+        record["get_memory_map_key"] = efi.ebs_key - 1
+        record_path.write_text(json.dumps(record))
+        with self.assertRaisesRegex(graph.AcpiError, "GetMemoryMap key"):
+            efi.validate_efi_bytes(self.directory)
+        record["get_memory_map_key"] = efi.ebs_key
+        record_path.write_text(json.dumps(record))
         config[16:24] = struct.pack("<Q", 0x9999)
         (self.directory / "acpi-efi-config.bin").write_bytes(config)
         with self.assertRaisesRegex(graph.AcpiError, "ACPI GUID"):

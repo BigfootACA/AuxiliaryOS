@@ -19,6 +19,8 @@ case "$BUILD_DIR" in
 	exit 2
 ;;
 esac
+EDK2_DIR="${EDK2_DIR:-/home/bigfoot/code/edk2}"
+export EDK2_DIR
 QEMU="${QEMU:-qemu-system-aarch64}"
 GIC_VERSION="${GIC_VERSION:-2}"
 case "$GIC_VERSION" in
@@ -301,7 +303,7 @@ if [ "${SKIP_BUILD:-0}" != 1 ];then
 	build_targets+=("$BUILD_DIR/kernel.kern" "$BUILD_DIR/test-initramfs.cpio")
 fi
 if [ "${PREBUILT:-0}" != 1 ]&&! env -u QEMU_CPU \
-	flock "$BUILD_DIR/.agent-build.lock" make O="$BUILD_DIR" ARCH=arm64 LTO=1 -j"$BUILD_JOBS" \
+	flock "$BUILD_DIR/.agent-build.lock" make O="$BUILD_DIR" ARCH=arm64 EDK2_DIR="$EDK2_DIR" LTO=1 -j"$BUILD_JOBS" \
 	"${build_targets[@]}" >"$LOGDIR/build.log" 2>&1;then
 	tail -n 40 "$LOGDIR/build.log"
 	exit 1
