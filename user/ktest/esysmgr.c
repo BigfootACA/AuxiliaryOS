@@ -111,7 +111,7 @@ static void test_roles(void)
 	bool stopped;
 
 	unlink(missing_user);
-	check(!symlink("/dev/null",missing_user),
+	check(!write_file(missing_user,""),
 		"mask the missing-user role fixture before loading units");
 	check(prctl(PR_AUX_SET_EXEC_ROLE, AUX_ROLE_SERVICE, "/tmp/ktest-role", 0, 0) < 0 &&
 		errno == EPERM,
@@ -138,7 +138,7 @@ static void test_roles(void)
 		unlink(missing_user);
 		check(call("DaemonReload",NULL)<0,
 			"a trusted role service without an explicit user is refused");
-		check(!symlink("/dev/null",missing_user),
+		check(!write_file(missing_user,""),
 			"mask the refused missing-user role fixture");
 		check(!call("DaemonReload",NULL),
 			"reload after masking the refused missing-user fixture");
