@@ -28,8 +28,9 @@ static uint8_t desc[BLOB] __attribute__((aligned(8)));
 static uint8_t pack[3*BLOB] __attribute__((aligned(8)));
 static fdt live_handle=live,desc_handle=desc;
 
+/* Every assertion is logged by name, so a red and a green run compare line by line. */
 static bool check(bool ok,const char*name){
-	if(ok)passed++;
+	if(ok){passed++;log_info("PASS: %s",name);}
 	else{failed++;log_error("FAIL: %s",name);}
 	return ok;
 }
@@ -117,6 +118,9 @@ static int activate(void){return machine_description_test_activate(desc,fdt_tota
 static of_node live_node(const char*path){return (of_node){.fdt=&live_handle,.node=node(live,path)};}
 static of_node desc_node(const char*path){return (of_node){.fdt=&desc_handle,.node=node(desc,path)};}
 
+static int rejected_calls;
+static void count_rejected(const void*blob,const char*reason){(void)blob;(void)reason;rejected_calls++;}
+
 static bool invalid(void){
 	char reason[160];
 	return machine_description_validate(desc,fdt_totalsize(desc),reason,sizeof(reason))==EINVAL;
@@ -146,6 +150,23 @@ static void validation_tests(void){
 	check(!invalid(),"smbios tables keep their phandle references");
 	fdt_setprop_u32(desc,node(desc,"/smbios"),"phandle",4);
 	check(invalid(),"inside smbios only /smbios/table@N nodes carry phandles");
+	begin(desc,false);
+	add(desc,"/","smbios");
+	fdt_setprop_u32(desc,add(desc,"/smbios","not-a-table"),"phandle",5);
+	check(invalid(),"a phandle on /smbios/not-a-table is rejected");
+	/* A property name offset beyond the strings block: rejected, never parsed. */
+	begin(desc,false);
+	int prop=fdt_first_property_offset(desc,node(desc,"/match-board"));
+	struct fdt_property*raw=prop>=0?fdt_get_property_by_offset_w(desc,prop,NULL):NULL;
+	if(check(raw!=NULL,"find a property to corrupt")){
+		raw->nameoff=cpu_to_fdt32(0x7fff0000U);
+		struct machine_description_selection s;
+		rejected_calls=0;
+		check(invalid(),"a corrupt property name offset fails validation");
+		check(machine_description_select(desc,fdt_totalsize(desc),live,&s,count_rejected)==ENOENT&&rejected_calls==1,
+			"select rejects a corrupt description without parsing it");
+		check(machine_description_fit(desc,fdt_totalsize(desc),live,&s)==EINVAL,"fit refuses a corrupt description");
+	}
 	begin(desc,false);
 	static uint8_t big[257];
 	fdt_setprop(desc,node(desc,"/match-board"),"big",big,sizeof(big));
@@ -183,8 +204,6 @@ static void validation_tests(void){
 	}
 }
 
-static int rejected_calls;
-static void count_rejected(const void*blob,const char*reason){(void)blob;(void)reason;rejected_calls++;}
 
 static void selection_tests(void){
 	struct machine_description_selection s;
@@ -352,6 +371,10 @@ static void ghost_power(void){fdt_setprop_string(desc,node(desc,"/devices/pad/se
 static void three_states(void){fdt_setprop_string(desc,node(desc,"/devices/pad/serdev-children/gamepad"),"power-node","/soc/power-three");}
 static void driver_power(void){fdt_setprop_string(desc,node(desc,"/devices/pad/serdev-children/gamepad"),"power-node","/soc/power-driver");}
 static void disabled_power(void){fdt_setprop_string(desc,node(desc,"/devices/pad/serdev-children/gamepad"),"power-node","/soc/power-off");}
+static void two_compatibles(void){
+	fdt_setprop(desc,node(desc,"/devices/pad/serdev-children/gamepad"),"compatible",
+		"auxiliaryos,uart-gamepad-mcu\0arm,pl011",39);
+}
 static void console_target(void){fdt_setprop_string(desc,node(desc,"/devices/pad"),"target-path","/soc/console");}
 static void wide_speed(void){fdt_setprop_u64(desc,node(desc,"/devices/pad/serdev-children/gamepad"),"max-speed",115200);}
 
@@ -368,6 +391,7 @@ static void rejection_tests(void){
 		{driver_power,"a power-node that a driver matches rejects the entry"},
 		{disabled_power,"a disabled power-node rejects the entry"},
 		{console_target,"a child of the console UART rejects the entry"},
+		{two_compatibles,"a second compatible string rejects the entry"},
 		{wide_speed,"a max-speed that is not one cell rejects the entry"},
 	};
 	for(size_t i=0;i<sizeof(cases)/sizeof(*cases);i++){
@@ -388,6 +412,60 @@ static void rejection_tests(void){
 	gamepad(desc,"pad","/soc/uart1","/soc/power");
 	fdt_setprop_u32(desc,node(desc,"/devices/pad/serdev-children/gamepad"),"phandle",7);
 	check(activate()==ENOENT,"a phandle in a described child rejects the whole description");
+	/*
+	 * Two sibling containers with one name, one child each. The read-write API
+	 * refuses duplicate names, so this one is written sequentially.
+	 */
+	int r=fdt_create(desc,BLOB);
+	if(!r)r=fdt_finish_reservemap(desc);
+	if(!r)r=fdt_begin_node(desc,"");
+	if(!r)r=fdt_property_string(desc,"compatible",MACHINE_DESCRIPTION_COMPATIBLE);
+	if(!r)r=fdt_begin_node(desc,"match-board");
+	if(!r)r=fdt_property_string(desc,"compatible","test,board");
+	if(!r)r=fdt_end_node(desc);
+	if(!r)r=fdt_begin_node(desc,"devices");
+	if(!r)r=fdt_begin_node(desc,"pad");
+	if(!r)r=fdt_property_string(desc,"match","match-board");
+	if(!r)r=fdt_property_string(desc,"target-path","/soc/uart1");
+	for(int i=0;i<2&&!r;i++){
+		r=fdt_begin_node(desc,"serdev-children");
+		if(!r)r=fdt_begin_node(desc,i?"second":"first");
+		if(!r)r=fdt_property_string(desc,"compatible","auxiliaryos,uart-gamepad-mcu");
+		if(!r)r=fdt_property_string(desc,"power-node","/soc/power");
+		if(!r)r=fdt_end_node(desc);
+		if(!r)r=fdt_end_node(desc);
+	}
+	if(!r)r=fdt_end_node(desc);
+	if(!r)r=fdt_end_node(desc);
+	if(!r)r=fdt_end_node(desc);
+	if(!r)r=fdt_finish(desc);
+	if(check(!r,"write a description with a duplicate container")){
+		of_node uart=live_node("/soc/uart1");
+		check(!activate()&&!machine_description_children(&uart,MACHINE_DESCRIPTION_BUS_SERDEV,NULL,0),
+			"a second container of one bus rejects the entry");
+	}
+}
+
+/* The device scan's own handling of described children, on the fixture. */
+static void scan_tests(void){
+	device*created[2]={0};
+	begin(desc,false);
+	gamepad(desc,"pad","/soc/uart1","/soc/power");
+	activate();
+	of_node uart=live_node("/soc/uart1");
+	int n=driver_scan_described_children(NULL,&uart,created,2);
+	of_node handle={0};
+	machine_description_children(&uart,MACHINE_DESCRIPTION_BUS_SERDEV,&handle,1);
+	bool same=n==1&&created[0]&&of_node_get_fdt(&created[0]->of)==of_node_get_fdt(&handle)&&
+		created[0]->of.node==handle.node;
+	check(same,"the device scan creates exactly one device for the described child, with its node");
+	check(n==1&&created[0]&&created[0]->parent==drv_system,"the described child's device has the parent it was given");
+	if(n==1&&created[0])check(!device_unregister(created[0]),"unregister the described child's device");
+	begin(desc,false);
+	gamepad(desc,"pad","/soc/uart3","/soc/power");
+	activate();
+	of_node uart3=live_node("/soc/uart3");
+	check(!driver_scan_described_children(NULL,&uart3,NULL,0),"no device is created for a shadowed child");
 }
 
 static int run_tests(void){
@@ -398,6 +476,7 @@ static int run_tests(void){
 	resolution_tests();
 	child_tests();
 	rejection_tests();
+	scan_tests();
 	machine_description_test_activate(NULL,0,NULL);
 	log_info("machine description self test: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
