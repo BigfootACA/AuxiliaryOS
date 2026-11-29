@@ -21,7 +21,17 @@ typedef struct broken_wait_transport{
 	struct virtio_vring_desc*desc;
 	struct virtio_vring_avail*avail;
 	struct virtio_vring_used*used;
+	virtio_queue*queue;
 	completion*wakeup[2];
+	spinlock driver_lock;
+	completion callback_done;
+	completion probe_started;
+	completion probe_done;
+	task*probe_task;
+	uint32_t probe_used;
+	int probe_result;
+	bool callback_called;
+	bool callback_lock_busy;
 }broken_wait_transport;
 
 static uint8_t broken_wait_status(virtio_device*vdev){
@@ -83,8 +93,22 @@ static void broken_wait_reset(virtio_device*vdev){
 static bool broken_wait_callback(virtio_queue*vq){
 	broken_wait_transport*t=vq&&vq->vdev?(broken_wait_transport*)vq->vdev:NULL;
 	if(!t)return false;
+	t->callback_lock_busy=spinlock_trylock(&t->driver_lock)!=0;
+	t->callback_called=true;
+	if(!t->callback_lock_busy)spinlock_unlock(&t->driver_lock);
+	complete(&t->callback_done);
 	for(unsigned i=0;i<2;i++)if(t->wakeup[i])complete_all(t->wakeup[i]);
 	return true;
+}
+
+static int broken_wait_probe(void*arg){
+	broken_wait_transport*t=arg;
+	spinlock_lock(&t->driver_lock);
+	complete(&t->probe_started);
+	t->probe_result=virtio_queue_get_buf(t->queue,&t->probe_used)?EIO:0;
+	spinlock_unlock(&t->driver_lock);
+	complete(&t->probe_done);
+	return 0;
 }
 
 static const virtio_transport_ops broken_wait_ops={
@@ -128,7 +152,7 @@ static int broken_wait_selftest(void){
 	uint8_t data[8]={0};
 	task*worker=NULL;
 	task*worker2=NULL;
-	uint32_t used=0;
+	bool probe_stuck=false;
 	int failed=0,passed=0;
 #define check(condition,message) do{ \
 	if(!(condition)){failed++;log_error("FAIL: %s",message);} \
@@ -137,10 +161,15 @@ static int broken_wait_selftest(void){
 	transport.vdev.ops=&broken_wait_ops;
 	transport.vdev.device_id=0xfffd;
 	transport.vdev.vendor_id=0x12345678;
+	spinlock_init(&transport.driver_lock);
+	transport.callback_done=completion_initiator("virtio-broken-wait-callback");
+	transport.probe_started=completion_initiator("virtio-broken-wait-probe-started");
+	transport.probe_done=completion_initiator("virtio-broken-wait-probe-done");
 	check(!virtio_register_device(&transport.vdev),"register the broken-queue transport");
 	queue=virtio_queue_create(&transport.vdev,0,8);
 	check(queue&&transport.queue_ready,"create the queue used by the waiting caller");
 	if(!queue)goto out;
+	transport.queue=queue;
 	virtio_queue_set_callback(queue,broken_wait_callback);
 	sg=(virtio_sg){
 		.addr=data,
@@ -149,6 +178,36 @@ static int broken_wait_selftest(void){
 		.dma_mapped=true,
 	};
 	check(!virtio_queue_add(queue,&sg,1,&calls[0]),"post a response buffer");
+	transport.used->ring[0].id=virtio_cpu_to_le32(UINT32_MAX);
+	transport.used->ring[0].len=0;
+	transport.used->idx=virtio_cpu_to_le16(1);
+	transport.probe_task=task_create_kernel_ex(
+		"virtio-broken-wait-probe",broken_wait_probe,&transport,
+		TASK_PRIORITY_DEFAULT,false
+	);
+	check(transport.probe_task&&!task_start(transport.probe_task),
+		"start the driver-lock broken queue probe");
+	if(transport.probe_task)check(
+		!wait_for_completion_timeout(&transport.probe_started,100),
+		"enter the broken queue probe while the driver lock is held"
+	);
+	if(transport.probe_task&&wait_for_completion_timeout(&transport.probe_done,100)==ETIMEDOUT){
+		failed++;
+		probe_stuck=true;
+		log_error("FAIL: broken queue callback reentered a held driver lock");
+		goto out;
+	}else if(transport.probe_task){
+		check(!task_join(transport.probe_task,NULL)&&transport.probe_result==0,
+			"return from broken get_buf without callback reentry");
+		transport.probe_task=NULL;
+		check(!transport.callback_called,
+			"do not invoke the broken callback while the driver lock is held");
+		check(broken_wait_callback(queue),"run the broken callback after releasing the driver lock");
+		check(!transport.callback_lock_busy,
+			"the broken callback acquires the driver lock after release");
+		check(!wait_for_completion_timeout(&transport.callback_done,100),
+			"complete the broken callback after the driver lock is released");
+	}
 	for(unsigned i=0;i<2;i++){
 		calls[i].queue=queue;
 		calls[i].expected=&calls[i];
@@ -170,10 +229,6 @@ static int broken_wait_selftest(void){
 	if(worker){
 		check(!wait_for_completion_timeout(&calls[0].entered,100),"enter the first blocking wait");
 		if(worker2)check(!wait_for_completion_timeout(&calls[1].entered,100),"enter the second blocking wait");
-		transport.used->ring[0].id=virtio_cpu_to_le32(UINT32_MAX);
-		transport.used->ring[0].len=0;
-		transport.used->idx=virtio_cpu_to_le16(1);
-		check(!virtio_queue_get_buf(queue,&used),"reject the malformed used descriptor");
 		for(unsigned i=0;i<2;i++)if(wait_for_completion_timeout(&calls[i].done,100)==ETIMEDOUT){
 			calls[i].controller.stopping=true;
 			complete_all(&calls[i].controller.receive_event);
@@ -197,8 +252,13 @@ out:
 		complete_all(&calls[1].controller.receive_event);
 		(void)task_join(worker2,NULL);
 	}
+	if(transport.probe_task){
+		/* The red tree is intentionally left with the stuck probe until poweroff. */
+		probe_stuck=true;
+		queue=NULL;
+	}
 	if(queue)virtio_queue_delete(queue);
-	(void)virtio_unregister_device(&transport.vdev);
+	if(!probe_stuck)(void)virtio_unregister_device(&transport.vdev);
 	if(failed)log_error("VirtIO broken wait self-test: %d failures",failed);
 	else log_info("VirtIO broken wait self-test: %d passed, 0 failed",passed);
 	#undef check

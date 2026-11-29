@@ -30,6 +30,8 @@
 #define VNET_RX_FRAGMENT_POLL_MS 10U
 #define VNET_RX_FRAGMENT_TIMEOUT_MS 1000U
 
+static void vnet_stop_datapath(virtio_net*net);
+
 static uint16_t vnet_read_be16(const uint8_t*data){
 	return (uint16_t)((uint16_t)data[0]<<8|data[1]);
 }
@@ -114,7 +116,7 @@ static bool vnet_tx_reclaim(vnet_queue_pair*pair){
 	void*cookie;
 	uint32_t used;
 	uintn_t flags;
-	bool handled=false;
+	bool handled=false,broken;
 	flags=spinlock_lock_irqsave(&pair->lock);
 	while((cookie=virtio_queue_get_buf(pair->txq,&used))!=NULL){
 		vnet_buffer*buffer=cookie;
@@ -122,7 +124,9 @@ static bool vnet_tx_reclaim(vnet_queue_pair*pair){
 		buffer->busy=false;
 		handled=true;
 	}
+	broken=virtio_queue_is_broken(pair->txq);
 	spinlock_unlock_irqrestore(&pair->lock,flags);
+	if(broken)vnet_stop_datapath(net);
 	if(handled){
 		flags=spinlock_lock_irqsave(&net->lock);
 		if(net->netdev&&net->admin_up&&net->carrier_up&&!net->stopping)
@@ -133,10 +137,11 @@ static bool vnet_tx_reclaim(vnet_queue_pair*pair){
 }
 
 static bool vnet_rx_complete(vnet_queue_pair*pair){
+	virtio_net*net=pair->net;
 	void*cookie;
 	uint32_t used;
 	uintn_t flags;
-	bool handled=false;
+	bool handled=false,broken;
 	flags=spinlock_lock_irqsave(&pair->lock);
 	while((cookie=virtio_queue_get_buf(pair->rxq,&used))!=NULL){
 		vnet_buffer*buffer=cookie;
@@ -146,9 +151,11 @@ static bool vnet_rx_complete(vnet_queue_pair*pair){
 		list_queue_push(&pair->rx_completed,&buffer->node);
 		handled=true;
 	}
+	broken=virtio_queue_is_broken(pair->rxq);
 	spinlock_unlock_irqrestore(&pair->lock,flags);
+	if(broken)vnet_stop_datapath(net);
 	if(handled)wait_queue_wake_all(&pair->rx_wait);
-	return handled;
+	return handled||broken;
 }
 
 static vnet_buffer*vnet_rx_next_locked(vnet_queue_pair*pair){
