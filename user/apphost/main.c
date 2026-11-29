@@ -182,7 +182,10 @@ static int apphost_tick(void*opaque){
 	}
 	if(aux_lv_script_ui_dispatch(runtime->ui,8)<0||
 	   script_step(&runtime->engine,&script_lua,0,8)<0)return -1;
-	if(aux_lv_script_ui_closed(runtime->ui)){aux_lv_app_request_quit();return 0;}
+	if(aux_lv_script_ui_closed(runtime->ui)){
+		printf("apphost: closed %s\n",runtime->manifest.id);
+		aux_lv_app_request_quit();return 0;
+	}
 	if(aux_lv_script_ui_take_redraw(runtime->ui)&&
 	   (root=aux_lv_script_ui_root(runtime->ui)))lv_obj_invalidate(root);
 	return 0;

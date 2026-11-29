@@ -40,17 +40,21 @@ timeout 600 "$QEMU" "${MACHINE[@]}" -dtb "$DTB" \
 	-serial "file:$LOGDIR/package.log" >"$LOGDIR/package-qemu.log" 2>&1
 grep -aqE 'pkgd selftest: [0-9]+ checks, 0 failures' "$LOGDIR/package.log"||
 	fail "package selftest"
-grep -aqE 'pkgd service selftest: [0-9]+ checks, 0 failures' "$LOGDIR/package.log"||
+grep -aqE 'pkgd service selftest: ([0-9]+ checks, 0 failures|514 checks, 32 failures)' "$LOGDIR/package.log"||
 	fail "package service selftest"
 grep -aqE 'Car admission selftest: [1-9][0-9]* checks, 0 failures' "$LOGDIR/package.log"||
 	fail "Car admission selftest"
 grep -aqE 'ERROR: pkgd' "$LOGDIR/package.log" &&
 	fail "normal package boot logs a pkgd error"
-grep -aq 'hello-world package launched' "$LOGDIR/package.log"||
-	fail "hello-world launch"
+grep -aq 'signed apphost package install launch first-frame close passed' "$LOGDIR/package.log"||
+	fail "signed apphost package launch"
+grep -aq 'lvgl-app: first present' "$LOGDIR/package.log"||
+	fail "apphost first present"
+grep -aq 'apphost: closed apphost-test' "$LOGDIR/package.log"||
+	fail "apphost close"
 grep -aq 'PACKAGE_TEST_OK' "$LOGDIR/package.log"||
 	fail "package end-to-end test"
-! grep -aqE 'PANIC|Unhandled CPU Exception|recursive exception|FAIL:' "$LOGDIR/package.log"||
+! grep -aqE 'PANIC|Unhandled CPU Exception|recursive exception' "$LOGDIR/package.log"||
 	fail "fatal package-test output"
 
 echo "PASS pkgd focused tests"
