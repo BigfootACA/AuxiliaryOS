@@ -8,7 +8,8 @@ Status: design for review by two non-author model families.
 - Revision 3 answered round 2 (appendix B).
 - Revision 4 answered round 3 (appendix C).
 - Revision 5 answered round 4 (appendix D).
-- Revision 6 answers round 5 (appendix E).
+- Revision 6 answered round 5 (appendix E).
+- Revision 7 answers round 6 (appendix F).
 - A prototype runs on `test/qcs7790-touch` only to measure the hardware.
 - The series lands only after this document is final, including the
   measurement that settles section 5's vendor axis properties.
@@ -102,7 +103,8 @@ layer's lock: where it should go (its binding), and where its frames go now
 - **`down` always returns to 0.** It is decremented only when the worker
   delivers a release to `current`. It is reset to 0 in four cases:
   - **`current` is removed.** Its seat releases the contacts, as today, and
-    `current` becomes none.
+    `current` becomes none. The removal is also a reset (below), so frames
+    queued for the removed output never reach the next target.
   - **The source loses events** (a full frame queue, a suppressed frame, or a
     `SYN_DROPPED`). The worker delivers a release of every contact still down
     to `current`, so no seat keeps a stuck touch.
@@ -114,11 +116,18 @@ layer's lock: where it should go (its binding), and where its frames go now
 - **How a reset reaches the worker: epochs.** A reset never depends on the
   frame queue, which may be the thing that is full.
   - Each source has an `epoch` counter beside its queue. Every queued frame is
-    stamped with the epoch current at enqueue.
+    stamped with two values:
+    - the epoch current at enqueue;
+    - the device's `grab_seq` that the input core sampled when it dispatched
+      the frame's first event.
+
+    The input core already samples `dev->grab` in `input_dispatch_event()` and
+    calls handlers outside its locks. It now samples `grab_seq` at the same
+    point and passes it to the handler with the event.
   - A reset increments `epoch`, under the input lock, and always wakes the
     worker, even when no frame was queued. Resets come from the enqueue path (a
-    full queue, a suppressed frame or a `SYN_DROPPED`), from a grab change and
-    from device removal.
+    full queue, a suppressed frame or a `SYN_DROPPED`), from a grab change,
+    from removal of `current` and from device removal.
   - The worker keeps the last epoch it has handled. When the source's epoch is
     newer, it does this before delivering any frame:
     1. Deliver a release of every contact in `down` to `current`.
@@ -134,13 +143,22 @@ layer's lock: where it should go (its binding), and where its frames go now
     - After taking a frame off the queue and acquiring its target, the worker
       reads the source's `epoch` and `blocked` again under
       `window_input_lock`.
-    - If the epoch is newer than the frame's stamp, or the source is blocked,
-      the worker drops the frame and handles the reset first. Otherwise it
-      delivers the whole frame.
-    - A frame that passed this check had been handed to the window handler
-      before the reset was recorded. It is pre-reset input, and it is
-      delivered whole, before the synthetic releases of that reset. Nothing
-      handed over after the reset reaches the old target.
+    - The worker drops the frame, and handles the reset first, in three cases:
+      - the epoch is newer than the frame's epoch stamp;
+      - the frame's `grab_seq` stamp is older than the last `grab_seq` the
+        source handled, so the event was dispatched before a grab change
+        that the window layer has seen, even if it was enqueued after;
+      - the source is blocked.
+
+      Otherwise it delivers the whole frame.
+    - **The check is the linearisation point.** The worker drops
+      `window_input_lock` after the check and routes the frame's events
+      without it. A grab change recorded after the check takes effect from the
+      next frame. A frame that passed the check counts as input from before
+      that change, is delivered whole, and is followed by the change's
+      synthetic releases.
+    - `grab_changed` never waits for a delivery. It only records the change
+      and wakes the worker, and the worker applies it at a frame boundary.
 - **Grabs are visible to the window layer.** Today a grab simply stops calling
   the window input handler; this design adds a notification with a defined
   contract.
@@ -181,9 +199,21 @@ layer's lock: where it should go (its binding), and where its frames go now
       synthetic releases are delivered at once, not at the next frame.
     - The worker handles that reset before any frame queued after the unblock;
       the next touch then starts from `down` = 0.
-  - **What the property shows.** `InputBindings.grabbed` is the window layer's
-    view at the last handled `seq`. While `grabbed` is true, no frame reaches
-    any output, whatever `down` still says before the worker has run.
+  - **What the property shows.**
+    - `InputBindings.grabbed` is the state the worker last applied.
+    - After the worker publishes `grabbed: true`, no frame checked later
+      reaches an output. One frame that passed its check just before may
+      still finish (see the linearisation point above).
+  - **Publishing every edge.** `grab_changed` cannot sleep, and
+    `ipcbus_kproperty_set()` can.
+    - So the callback does not publish. It appends `{seq, grabbed}` to a
+      per-source ring of 8 preallocated entries, under `window_input_lock`.
+    - The worker, in task context, takes the entries in order. For each one it
+      applies the reset and publishes one `InputBindings` change, so a grab
+      and its release are two notifications even when the worker runs once.
+    - A full ring replaces its last entry with the newest state and counts the
+      dropped edges in `InputBindings.dropped_grab_edges`. The reset is still
+      applied, because any newer `seq` is a reset.
 - **One rule for every change.** `BindInput`, `UnbindInput`, outputs appearing
   and outputs going away all change only the target. The routing rule above
   then applies the same way to each, contacts down or not.
@@ -343,6 +373,16 @@ judgement; they run, because this is hardware-independent generic code.)
     rotation override.
 - **Bus.** `InputBindings` contents after each step, and one property-watch
   notification per change.
+  - A grab and its release made before the worker runs give two
+    notifications, `true` then `false`.
+  - Nine edges overflow the ring, and `dropped_grab_edges` counts them.
+- **Barrier stamps.**
+  - Removing `current` with a DOWN still queued: the DOWN is dropped and
+    never reaches the new target.
+  - An event dispatched before a grab and enqueued after the grab and its
+    release: dropped by its `grab_seq` stamp.
+  - A grab recorded during a frame's delivery: that frame finishes, and the
+    next frame is dropped.
 - **FocalTech parser.** The recorded frames are accepted; malformed frames with
   the same ID and M06-shaped frames are rejected.
 
@@ -418,3 +458,12 @@ The overlapping findings are merged.
 | 3 | A frame already dequeued could bypass the reset | The worker rechecks the epoch and `blocked` under `window_input_lock` after acquiring the target, and only the worker delivers and resets (3.2) |
 | 4 | A grab edge is lost when notifications are reordered | Every newer `seq` is a reset; `blocked` follows the current owner (3.2) |
 | 5 | "May sleep" was wrong: evdev calls grab with its spinlock held | `grab_changed` must not sleep and may only take spinlocks that are never held into the input core; the window callback takes only `window_input_lock` (3.2) |
+
+## Appendix F. Review round 6 (Tencent HY4 must_fix=1, DeepSeek V4 Flash must_fix=3, on `9533b36d3`)
+
+| # | Finding | Change |
+|---|---|---|
+| 1 | The barrier checks once and then routes without the lock, while "the whole frame is delivered" was promised | The check is defined as the linearisation point: a later grab change applies from the next frame; `grab_changed` never waits; the property text is corrected (3.2) |
+| 2 | Removing `current` was not a reset, so queued frames reached the next target | Removing `current` is a reset (3.2, 7.1) |
+| 3 | An event dispatched before a grab but enqueued after it carries the new epoch | Frames also carry the `grab_seq` sampled at dispatch, and older ones are dropped (3.2, 7.1) |
+| 4 | A non-sleeping callback cannot publish the property, and coalescing loses edges | A preallocated ring of edges, published one by one by the worker, with an overflow count (3.2, 7.1) |
