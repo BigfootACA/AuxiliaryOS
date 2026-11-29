@@ -428,7 +428,13 @@ static int zipfs_mount_url_mode_impl(filesystem*fs,file*root,file*resolved,const
 	size_t size;
 	int r;
 	if(unlikely(!fs||!root||!description||!length))RET(EINVAL);
-	if(fs->userdata&&fs->source)return 0;
+	/* A mount-point lookup can provide a fresh root object on every walk. */
+	if(fs->userdata&&fs->source){
+		state=fs->userdata;
+		root->userdata=state->root,root->type=FILE_FOLDER;
+		root->mode=state->root->mode,root->ino=state->root->ino;
+		return 0;
+	}
 	if(unlikely(length>=FILE_PATH_MAX))RET(ENAMETOOLONG);
 	/* Only absolute VFS paths and complete nested URLs name a source. */
 	if(unlikely(description[0]!='/'&&!file_path_is_url(description)))RET(EINVAL);

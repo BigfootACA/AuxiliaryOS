@@ -1062,12 +1062,12 @@ static int transaction_rollback(
 		if(FAULT(PKGD_FAULT_RECOVER_OLD_MOUNT)){errno=EIO;goto done;}
 		if(mount_root_name(transaction->old_root)<0)goto done;
 	}
+	if(transaction_restore_index(transaction->old_index,old,old_length)<0)goto done;
 	if(transaction->stage[0]){
 		if(FAULT(PKGD_FAULT_RECOVER_STAGE_REMOVE)){errno=EIO;goto done;}
 		if(format(path,sizeof(path),"%s/%s",PKGD_STORE,transaction->stage)<0||
 		   remove_tree_path(path)<0)goto done;
 	}
-	if(transaction_restore_index(transaction->old_index,old,old_length)<0)goto done;
 	result=0;
 done:
 	if(result<0)failure=errno?errno:EIO;
