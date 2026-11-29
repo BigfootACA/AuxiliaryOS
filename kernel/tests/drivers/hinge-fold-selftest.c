@@ -10,17 +10,25 @@
 #include <kernel/tests/ipcbus-wait.h>
 #include <kernel/tests/selftest.h>
 #include <kernel/sensors/sensor.h>
+#include <kernel/soc/cpu.h>
+#include <kernel/task/handoff.h>
 #include <kernel/task/task.h>
 #include "../../ipc/ipcbus/ipcbus-private.h"
 #include "../../drivers/base/bus-private.h"
 #include "../fixtures/sensor-sim.h"
 extern int hinge_fold_provider_probe(device *dev);
 extern int hinge_fold_provider_remove(device *dev);
+extern int hinge_fold_provider_rebind(device *dev);
 extern task *hinge_fold_test_rebind_worker(device *dev);
 extern void hinge_fold_test_set_fail_start(device *target);
 extern bool hinge_fold_test_did_fail_start(void);
 extern void hinge_fold_test_set_update_hook(device *target, void (*hook)(void *),
 					    void *data);
+extern void hinge_fold_test_set_event_hook(device *target,
+						   void (*hook)(void *), void *data);
+extern void hinge_fold_test_reset_stale_events(void);
+extern unsigned int hinge_fold_test_stale_event_count(void);
+extern void hinge_fold_test_advance_generation(device *target);
 typedef struct {
 	struct sensor_channel *source;
 	device *dev;
@@ -157,6 +165,135 @@ static int hinge_snapshot_reader(void *data)
 	return 0;
 }
 
+struct hinge_getter_test {
+	device *consumer;
+	int64_t angle;
+	const char *posture;
+	bool ok;
+};
+
+static int hinge_getter_worker(void *data)
+{
+	struct hinge_getter_test *test = data;
+	ipcbus_view state;
+	bool available;
+	int64_t angle;
+	const char *posture;
+
+	test->ok = !property(test->consumer, "HingeState", &state) &&
+		ipcbus_view_bool(ipcbus_view_get(state, "available"), &available) &&
+		available && ipcbus_view_int(ipcbus_view_get(state, "angle"), &angle) &&
+		angle == test->angle &&
+		(posture = ipcbus_view_string(ipcbus_view_get(state, "posture"),
+							NULL)) &&
+		!strcmp(posture, test->posture);
+	return 0;
+}
+
+static void hinge_cross_cpu_getter_test(device *consumer, int64_t angle,
+						const char *posture)
+{
+	struct hinge_getter_test test = {
+		.consumer = consumer, .angle = angle, .posture = posture,
+	};
+	task *worker = task_create_kernel_ex("hinge-cross-cpu-getter",
+					     hinge_getter_worker, &test,
+					     TASK_PRIORITY_DEFAULT, false);
+		bool second_cpu = cpus_virt_map[1] &&
+			cpus_virt_map[1]->status == CPU_RUNNING;
+		int bind = second_cpu && worker ? task_bind_cpu(worker, 1) : 0;
+		int start = worker ? task_start(worker) : ENOMEM;
+
+		check(worker && (!second_cpu || !bind) && !start,
+		      "start the hinge getter on a second CPU when available");
+		if (worker)
+			(void)task_join(worker, NULL);
+		check(test.ok, second_cpu ?
+		      "cross-CPU getter observes one coherent hinge snapshot" :
+		      "single-CPU getter observes one coherent hinge snapshot");
+}
+
+struct hinge_rebind_race_test {
+	device *consumer;
+	int result;
+};
+
+static void hinge_old_callback_pause(void *data)
+{
+	struct hinge_snapshot_test *test = data;
+	complete(&test->entered);
+	(void)selftest_wait_completion(&test->release);
+}
+
+static int hinge_rebind_race_worker(void *data)
+{
+	struct hinge_rebind_race_test *test = data;
+	test->result = hinge_fold_provider_rebind(test->consumer);
+	return 0;
+}
+
+static void hinge_initial_error_test(const driver *driver, bool out_of_range)
+{
+	static struct sensor_sim source;
+	static struct sensor_sim_dt fixture;
+	static const struct sensor_channel_spec channel = {
+		.type = SENSOR_TYPE_HINGE_ANGLE,
+		.flags = SENSOR_CH_PROCESSED,
+		.scale = { 1, 1 },
+	};
+	device *consumer = NULL;
+	ipcbus_view state;
+	bool available = true;
+	int result = ENOMEM;
+
+	if (sensor_sim_init(&source, &channel, 1) ||
+	    sensor_sim_dt_init(&fixture, &source, false))
+		goto out;
+	source.error = out_of_range ? 0 : EIO;
+	source.raw[0] = out_of_range ? 190000000 : 45000000;
+	if (device_register(drv_system, source.dev) ||
+	    sensor_sim_register(&source))
+		goto out;
+	consumer = device_create_by_driver(driver);
+	if (!consumer)
+		goto out;
+	consumer->of = fixture.consumer;
+	result = hinge_fold_provider_probe(consumer);
+	check(!result, out_of_range ?
+	      "initial ERANGE leaves an unavailable provider online" :
+	      "initial source EIO leaves an unavailable provider online");
+	if (result)
+		goto out;
+	check(!property(consumer, "HingeState", &state) &&
+	      ipcbus_view_bool(ipcbus_view_get(state, "available"), &available) &&
+	      !available && ipcbus_view_is_null(ipcbus_view_get(state, "angle")) &&
+	      !strcmp(ipcbus_view_string(ipcbus_view_get(state, "posture"), NULL),
+		      "unknown"),
+	      out_of_range ?
+	      "initial ERANGE publishes unknown instead of failing probe" :
+	      "initial source EIO publishes unknown instead of failing probe");
+	source.error = 0;
+	for (unsigned int attempt = 0; attempt < 30; attempt++) {
+		if (!property(consumer, "HingeState", &state) &&
+		    ipcbus_view_bool(ipcbus_view_get(state, "available"), &available) &&
+		    available)
+			break;
+		task_msleep(20);
+	}
+	check(available && ipcbus_view_int(ipcbus_view_get(state, "angle"),
+					       &(int64_t){ 0 }),
+	      out_of_range ? "initial ERANGE source recovers after a bad sample" :
+	      "initial source recovers after a transient read error");
+	hinge_fold_provider_remove(consumer);
+out:
+	if (consumer) {
+		device_mem_free_all(consumer);
+		free(consumer->data);
+		free(consumer);
+	}
+	sensor_sim_destroy(&source, &fixture);
+}
+
 static void hinge_dt_config_test(const driver *driver)
 {
 	static struct sensor_sim source;
@@ -192,6 +329,7 @@ static void hinge_dt_config_test(const driver *driver)
 		goto out;
 	consumer->of = fixture.consumer;
 	result = hinge_fold_provider_probe(consumer);
+	check(!result, "DT positive fixture setup and probe succeeds");
 	if (!result) {
 		result = property(consumer, "HingeState", &state);
 		if (!result && (!ipcbus_view_int(ipcbus_view_get(state, "angle"),
@@ -352,6 +490,87 @@ static void invalid_source_test(const driver *driver,
 		hinge_fold_provider_remove(consumer);
 out:
 	check(result == EINVAL && unpublished, description);
+	if (consumer) {
+		device_mem_free_all(consumer);
+		free(consumer->data);
+		free(consumer);
+	}
+	sensor_sim_destroy(&source, &fixture);
+}
+
+static void invalid_io_channels_test(const driver *driver)
+{
+	static struct sensor_sim source;
+	static struct sensor_sim_dt fixture;
+	static const struct sensor_channel_spec channel = {
+		.type = SENSOR_TYPE_HINGE_ANGLE,
+		.flags = SENSOR_CH_PROCESSED,
+		.scale = { 1, 1 },
+	};
+	fdt32_t channels[] = {
+		cpu_to_fdt32(1), cpu_to_fdt32(0),
+		cpu_to_fdt32(1), cpu_to_fdt32(0),
+	};
+	device *consumer = NULL;
+	int result = ENOMEM;
+
+	if (sensor_sim_init(&source, &channel, 1) ||
+	    sensor_sim_dt_init(&fixture, &source, false) ||
+	    fdt_setprop(fixture.tree, fixture.consumer.node, "io-channels",
+			channels, sizeof(channels)))
+		goto out;
+	source.raw[0] = 45000000;
+	if (device_register(drv_system, source.dev) ||
+	    sensor_sim_register(&source))
+		goto out;
+	consumer = device_create_by_driver(driver);
+	if (!consumer)
+		goto out;
+	consumer->of = fixture.consumer;
+	result = hinge_fold_provider_probe(consumer);
+	check(result == EINVAL,
+	      "reject an io-channels list with more than one source");
+	if (!result)
+		hinge_fold_provider_remove(consumer);
+out:
+	if (consumer) {
+		device_mem_free_all(consumer);
+		free(consumer->data);
+		free(consumer);
+	}
+	sensor_sim_destroy(&source, &fixture);
+}
+
+static void invalid_virtual_source_test(const driver *driver)
+{
+	static struct sensor_sim source;
+	static struct sensor_sim_dt fixture;
+	static const struct sensor_channel_spec channel = {
+		.type = SENSOR_TYPE_HINGE_ANGLE,
+		.flags = SENSOR_CH_PROCESSED,
+		.scale = { 1, 1 },
+	};
+	device *consumer = NULL;
+	int result = ENOMEM;
+
+	if (sensor_sim_init(&source, &channel, 1) ||
+	    sensor_sim_dt_init(&fixture, &source, false))
+		goto out;
+	source.sensor.name = "hinge-fold";
+	source.raw[0] = 45000000;
+	if (device_register(drv_system, source.dev) ||
+	    sensor_sim_register(&source))
+		goto out;
+	consumer = device_create_by_driver(driver);
+	if (!consumer)
+		goto out;
+	consumer->of = fixture.consumer;
+	result = hinge_fold_provider_probe(consumer);
+	check(result == EINVAL,
+	      "reject a virtual hinge provider as a chained source");
+	if (!result)
+		hinge_fold_provider_remove(consumer);
+out:
 	if (consumer) {
 		device_mem_free_all(consumer);
 		free(consumer->data);
@@ -653,6 +872,69 @@ static int hinge_fold_selftest(void)
 		      denied_getter(consumer, "Posture") &&
 		      denied_getter(consumer, "Angle"),
 	      "hinge outputs deny non-root reads");
+	{
+		completion blocked_entered, blocked_release;
+		completion_init(&blocked_entered, "hinge-blocked-read-entered");
+		completion_init(&blocked_release, "hinge-blocked-read-release");
+		source.block_read = true;
+		source.block_entered = &blocked_entered;
+		source.block_release = &blocked_release;
+		check(!wait_for_completion_timeout(&blocked_entered, 1000),
+		      "source watch reaches the blocked read fixture");
+		task_msleep(140);
+		check(!property(consumer, "HingeState", &state) &&
+		      ipcbus_view_bool(ipcbus_view_get(state, "available"),
+					       &available) && !available,
+		      "watchdog expires a silent source without a read error");
+		complete_all(&blocked_release);
+		source.block_read = false;
+		source.block_entered = NULL;
+		source.block_release = NULL;
+	}
+	source.raw[0] = 14500000;
+	task_msleep(120);
+	check(!property(consumer, "HingeState", &state) &&
+	      ipcbus_view_int(ipcbus_view_get(state, "angle"), &angle) &&
+	      angle == 15 &&
+	      !strcmp(ipcbus_view_string(ipcbus_view_get(state, "posture"), NULL),
+		      "folded"),
+	      "half-up rounding maps 14.5 degrees to the 15-degree boundary");
+	source.raw[0] = 30000000;
+	task_msleep(100);
+	check(!property(consumer, "HingeState", &state) &&
+	      ipcbus_view_int(ipcbus_view_get(state, "angle"), &angle) && angle == 30 &&
+	      !strcmp(ipcbus_view_string(ipcbus_view_get(state, "posture"), NULL),
+		      "tabletop"),
+	      "exact 30-degree boundary is tabletop");
+	source.raw[0] = 155000000;
+	task_msleep(100);
+	check(!property(consumer, "HingeState", &state) &&
+	      ipcbus_view_int(ipcbus_view_get(state, "angle"), &angle) && angle == 155 &&
+	      !strcmp(ipcbus_view_string(ipcbus_view_get(state, "posture"), NULL),
+		      "tabletop"),
+	      "exact 155-degree boundary is tabletop");
+	source.raw[0] = 170000000;
+	task_msleep(100);
+	check(!property(consumer, "HingeState", &state) &&
+	      ipcbus_view_int(ipcbus_view_get(state, "angle"), &angle) && angle == 170 &&
+	      !strcmp(ipcbus_view_string(ipcbus_view_get(state, "posture"), NULL),
+		      "flat"),
+	      "exact 170-degree boundary is flat");
+	hinge_cross_cpu_getter_test(consumer, 170, "flat");
+	{
+		uint8_t data[512];
+		size_t length = 0;
+		ipcbus_view channels;
+		check(!ipcbus_kproperty_get(hinge_path(consumer), "Channels", data,
+					     sizeof(data), &length, NULL) &&
+			      (channels = ipcbus_view_get(
+				      ipcbus_view_root(data, length, NULL), "channels"),
+			      ipcbus_view_count(channels) == 1) &&
+			      ipcbus_view_int(ipcbus_view_get(
+				      ipcbus_view_at(channels, 0), "max"), &angle) &&
+			      angle == 180000000,
+		      "hinge output metadata uses microdegree bounds");
+	}
 	source.error = EIO;
 	available = true;
 	for (unsigned int attempt = 0; attempt < 50; attempt++) {
@@ -796,8 +1078,13 @@ static int hinge_fold_selftest(void)
 	check(!property(consumer, "HingeState", &state) &&
 		      ipcbus_view_int(ipcbus_view_get(state, "revision"),
 				      &after) &&
-		      after == before,
-	      "out-of-range readings do not change state");
+		      after == before + 1 &&
+		      ipcbus_view_bool(ipcbus_view_get(state, "available"),
+				       &available) && !available &&
+		      ipcbus_view_is_null(ipcbus_view_get(state, "angle")) &&
+		      !strcmp(ipcbus_view_string(ipcbus_view_get(state, "posture"),
+					       NULL), "unknown"),
+		      "out-of-range readings immediately invalidate the snapshot");
 	source.raw[0] = 0;
 	task_msleep(120);
 	check(!property(consumer, "HingeState", &state) &&
@@ -968,6 +1255,47 @@ static int hinge_fold_selftest(void)
 	check(__atomic_load_n(&hinge_watch_state.recovered, __ATOMIC_ACQUIRE) &&
 	      !__atomic_load_n(&hinge_watch_state.gone, __ATOMIC_RELAXED),
 	      "downstream hinge watch survives temporary source unavailability");
+	{
+		struct hinge_snapshot_test pause = { .consumer = consumer };
+		struct hinge_rebind_race_test race = { .consumer = consumer,
+			.result = EINPROGRESS };
+		task *rebinder = NULL;
+
+		completion_init(&pause.entered, "hinge-old-event-entered");
+		completion_init(&pause.release, "hinge-old-event-release");
+		hinge_fold_test_reset_stale_events();
+		hinge_fold_test_set_event_hook(consumer, hinge_old_callback_pause,
+						&pause);
+		source.raw[0] = 90000000;
+		check(!wait_for_completion_timeout(&pause.entered, 1000),
+		      "pause an old-generation hinge callback before its check");
+		rebinder = task_create_kernel_ex("hinge-rebind-race",
+						hinge_rebind_race_worker, &race,
+						TASK_PRIORITY_DEFAULT, false);
+		check(rebinder && !task_start(rebinder),
+		      "start rebind while the old callback is paused");
+		task_msleep(20);
+		hinge_fold_test_advance_generation(consumer);
+		complete_all(&pause.release);
+		if (rebinder)
+			(void)task_join(rebinder, NULL);
+		hinge_fold_test_set_event_hook(NULL, NULL, NULL);
+		check(race.result == 0 && hinge_fold_test_stale_event_count() > 0,
+		      "old-generation callback is rejected after rebind");
+		source.raw[0] = 12000000;
+		available = false;
+		for (unsigned int attempt = 0; attempt < 30; attempt++) {
+			if (!property(consumer, "HingeState", &state) &&
+			    ipcbus_view_bool(ipcbus_view_get(state, "available"),
+						     &available) && available &&
+			    ipcbus_view_int(ipcbus_view_get(state, "angle"), &angle) &&
+			    angle == 12)
+				break;
+			task_msleep(20);
+		}
+		check(available && angle == 12,
+		      "rebound generation requires a fresh valid hinge sample");
+	}
 	hinge_event_sequence_test(events);
 	watch_setup_loss_test(consumer, &source);
 	invalid_source_test(driver, &(struct sensor_channel_spec){
@@ -980,9 +1308,18 @@ static int hinge_fold_selftest(void)
 		.flags = SENSOR_CH_RAW,
 		.scale = { 1, 1 },
 	}, "reject a raw-only hinge source without publishing a provider");
+	invalid_source_test(driver, &(struct sensor_channel_spec){
+		.type = SENSOR_TYPE_HINGE_ANGLE,
+		.flags = SENSOR_CH_PROCESSED | SENSOR_CH_OUTPUT,
+		.scale = { 1, 1 },
+	}, "reject an output hinge source without publishing a provider");
+	invalid_io_channels_test(driver);
+	invalid_virtual_source_test(driver);
 	invalid_processed_scale_test(driver);
 	invalid_scale_test(driver);
 	converted_source_test(driver);
+	hinge_initial_error_test(driver, false);
+	hinge_initial_error_test(driver, true);
 	hinge_dt_config_test(driver);
 	hinge_invalid_dt_test(driver, false);
 	hinge_invalid_dt_test(driver, true);

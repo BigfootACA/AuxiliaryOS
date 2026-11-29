@@ -150,18 +150,23 @@ void sensor_sim_destroy(struct sensor_sim*sim,struct sensor_sim_dt*fixture){
 
 int sensor_sim_dt_init(struct sensor_sim_dt*fixture,struct sensor_sim*sim,bool zero_cells){
 	int provider,consumer,slot;
-	fdt32_t channels[]={
-		cpu_to_fdt32(1),cpu_to_fdt32(0),
-		cpu_to_fdt32(1),cpu_to_fdt32(1),
-	};
+	fdt32_t channels[8];
 	fdt32_t zero_channels[]={
 		cpu_to_fdt32(1),cpu_to_fdt32(1),
 	};
 	const void*channel_data=zero_cells?zero_channels:channels;
-	size_t channel_size=zero_cells?sizeof(zero_channels):sizeof(channels);
+	size_t channel_size;
 
 	if(!fixture||!sim)
 		return EINVAL;
+	if (sim->sensor.nchannels > ARRAY_SIZE(channels) / 2)
+		return EINVAL;
+	for (unsigned int i = 0; i < sim->sensor.nchannels; i++) {
+		channels[i * 2] = cpu_to_fdt32(1);
+		channels[i * 2 + 1] = cpu_to_fdt32(i);
+	}
+	channel_size = zero_cells ? sizeof(zero_channels) :
+		sim->sensor.nchannels * 2 * sizeof(channels[0]);
 	memset(fixture,0,sizeof(*fixture));
 	for(slot=0;slot<ARRAY_SIZE(sensor_sim_dt_slots);slot++)
 		if(!sensor_sim_dt_used[slot])

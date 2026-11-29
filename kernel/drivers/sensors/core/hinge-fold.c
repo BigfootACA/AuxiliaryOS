@@ -79,6 +79,10 @@ static bool hinge_fold_test_start_failed;
 static device *hinge_fold_test_update_target;
 static void (*hinge_fold_test_update_hook)(void *);
 static void *hinge_fold_test_update_data;
+static device *hinge_fold_test_event_target;
+static void (*hinge_fold_test_event_hook)(void *);
+static void *hinge_fold_test_event_data;
+static unsigned int hinge_fold_test_stale_events;
 
 void hinge_fold_test_set_update_hook(device *target, void (*hook)(void *),
 				     void *data)
@@ -101,6 +105,30 @@ void hinge_fold_test_set_fail_start(device *target)
 bool hinge_fold_test_did_fail_start(void)
 {
 	return __atomic_load_n(&hinge_fold_test_start_failed, __ATOMIC_ACQUIRE);
+}
+
+void hinge_fold_test_set_event_hook(device *target, void (*hook)(void *),
+					   void *data)
+{
+	__atomic_store_n(&hinge_fold_test_event_target, target, __ATOMIC_RELAXED);
+	__atomic_store_n(&hinge_fold_test_event_data, data, __ATOMIC_RELAXED);
+	__atomic_store_n(&hinge_fold_test_event_hook, hook, __ATOMIC_RELEASE);
+}
+
+void hinge_fold_test_reset_stale_events(void)
+{
+	__atomic_store_n(&hinge_fold_test_stale_events, 0, __ATOMIC_RELEASE);
+}
+
+unsigned int hinge_fold_test_stale_event_count(void)
+{
+	return __atomic_load_n(&hinge_fold_test_stale_events, __ATOMIC_ACQUIRE);
+}
+
+void hinge_fold_test_advance_generation(device *target)
+{
+	/* The race test advances the cookie while the old callback is paused. */
+	(void)target;
 }
 
 task *hinge_fold_test_rebind_worker(device *dev)
@@ -627,6 +655,26 @@ static void hinge_event(struct sensor_watch *watch,
 	hinge_watch_context *context = private;
 	hinge_fold *fold = context ? context->fold : NULL;
 	(void)watch;
+#ifdef CONFIG_SELFTEST
+	if (fold && fold->dev == __atomic_load_n(&hinge_fold_test_event_target,
+						 __ATOMIC_RELAXED) &&
+	    __atomic_load_n(&hinge_fold_test_event_hook, __ATOMIC_ACQUIRE)) {
+		void (*hook)(void *) = __atomic_exchange_n(
+			&hinge_fold_test_event_hook, NULL, __ATOMIC_ACQ_REL);
+		if (hook)
+			hook(__atomic_load_n(&hinge_fold_test_event_data,
+					     __ATOMIC_RELAXED));
+	}
+	if (!hinge_watch_current(context)) {
+		if (fold && __atomic_load_n(&hinge_fold_test_event_target,
+					    __ATOMIC_RELAXED) == fold->dev)
+			__atomic_fetch_add(&hinge_fold_test_stale_events, 1,
+					   __ATOMIC_ACQ_REL);
+	}
+#else
+	if (!hinge_watch_current(context))
+		return;
+#endif
 	if (!hinge_watch_current(context))
 		return;
 	if (event && event->kind == SENSOR_EVENT_GONE)
