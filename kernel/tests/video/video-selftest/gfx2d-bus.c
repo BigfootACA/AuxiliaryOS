@@ -33,6 +33,23 @@ typedef struct gfx2d_bus_call_task{
 	int result;
 }gfx2d_bus_call_task;
 
+#ifdef CONFIG_FULL_SELFTEST
+typedef struct gfx2d_bus_close_hook{
+	window_client*client;
+	completion called;
+	bool armed,closed;
+}gfx2d_bus_close_hook;
+
+static void gfx2d_bus_close_hook_fn(window_client*client,gfx2d_queue*queue,void*data){
+	gfx2d_bus_close_hook*hook=data;
+	(void)queue;
+	if(client!=hook->client||!__atomic_exchange_n(&hook->armed,false,__ATOMIC_ACQ_REL))return;
+	window_gfx2d_close(client);
+	hook->closed=true;
+	complete(&hook->called);
+}
+#endif
+
 static void gfx2d_bus_begin(gfx2d_bus_test*t);
 static int gfx2d_bus_call(gfx2d_bus_test*t,const char*method,file*memfd);
 static uint64_t gfx2d_bus_number(gfx2d_bus_test*t,const char*key);
@@ -97,6 +114,11 @@ static int gfx2d_bus_thread(void*argument){
 	r=ipcbus_writer_finish(&writer,&data,&length);
 	if(!r)r=ipcbus_kconn_call(call->test->conn,call->test->dev.path,
 		call->wait?"Wait":"Submit",data,length,reply,sizeof(reply),&reply_length,&status,0);
+	if(!r&&!call->wait){
+		int64_t sequence;
+		if(ipcbus_view_int(ipcbus_view_get(ipcbus_view_root(reply,reply_length,NULL),"seq"),&sequence))
+			call->sequence=(uint64_t)sequence;
+	}
 	ipcbus_writer_fini(&writer);
 	call->result=r?:-status;
 	complete(&call->done);
@@ -174,6 +196,7 @@ out:
 	gfx2d_engine_unregister(&engine);
 }
 
+#ifdef CONFIG_FULL_SELFTEST
 static void gfx2d_bus_test_close_acquire(gfx2d_bus_test*t,
 	struct gfx2d_cmd command,uint32_t source,uint64_t source_sequence){
 	gfx2d_bus_gate gate={0};
@@ -188,7 +211,8 @@ static void gfx2d_bus_test_close_acquire(gfx2d_bus_test*t,
 		.test=t,.client=0,.command=command,
 		.acquire_client=source,.acquire=source_sequence,
 	};
-	window_client*source_client=NULL;
+	gfx2d_bus_close_hook hook={0};
+	window_client*source_client=NULL,*target_client=NULL;
 	task*call_task=NULL;
 	display_fence*fence=NULL;
 	device display={0};
@@ -200,6 +224,7 @@ static void gfx2d_bus_test_close_acquire(gfx2d_bus_test*t,
 	unsigned saved_index=t->dev.index;
 	uint32_t saved=t->client,target=0,target_bo=0;
 	int r;
+	(void)source_sequence;
 	completion_init(&gate.checked,"gfx2d-bus-close-checked");
 	completion_init(&gate.release_check,"gfx2d-bus-close-release");
 	completion_init(&call.started,"gfx2d-bus-close-started");
@@ -216,9 +241,16 @@ static void gfx2d_bus_test_close_acquire(gfx2d_bus_test*t,
 	target_bo=gfx2d_bus_number(t,"bo");
 	check(!r&&target_bo,"same-bus acquire fixture creates the dependent BO");
 	if(r||!target_bo)goto out;
+	source_client=window_client_find(&t->dev,source,t->conn->id);
+	check(source_client!=NULL,"source client remains addressable during acquire lookup");
+	if(!source_client)goto out;
+	hook.client=source_client;
+	completion_init(&hook.called,"gfx2d-bus-close-hook");
+	window_gfx2d_set_queue_ref_test_hook(gfx2d_bus_close_hook_fn,&hook);
 	r=gfx2d_engine_register(&engine);
 	check(!r,"register a close/acquire lookup gate");
 	if(r)goto out;
+	hook.armed=true;
 	gate.hold_check=true;
 	call.command.dst=target_bo;
 	call_task=gfx2d_bus_start("gfx2d-bus-close-acquire",gfx2d_bus_thread,&call);
@@ -226,32 +258,36 @@ static void gfx2d_bus_test_close_acquire(gfx2d_bus_test*t,
 		!selftest_wait_completion(&gate.checked),
 		"acquire lookup reaches a gate before source detach");
 	if(!call_task)goto unregister;
-	source_client=window_client_find(&t->dev,source,t->conn->id);
-	check(source_client!=NULL,"source client remains addressable during acquire lookup");
-	if(source_client){
-		gfx2d_queue*source_queue=source_client->gfx_queue;
-		registry_reserved=source_queue&&!window_device_registry_reserve(&registry_index);
-		check(registry_reserved,
-			"source fence fixture publishes a routable window output");
-		if(registry_reserved){
-			t->dev.display=&display,t->dev.seat=(window_seat*)(uintptr_t)1;
-			t->dev.index=registry_index;
-			if(!window_device_registry_publish(&t->dev))registry_published=true;
-		}
-		check(registry_published&&!window_display_fence(&display,t->conn->id,t->dev.path,
-			source,source_sequence,&fence),
-			"a source producer fence is exported through the display path");
+	check(wait_for_completion_timeout(&hook.called,20)==0&&hook.closed,
+		"an acquire lookup pins the source queue before source close");
+	target_client=window_client_find(&t->dev,target,t->conn->id);
+	check(target_client!=NULL,"target client remains addressable for fence lookup");
+	registry_reserved=target_client&&!window_device_registry_reserve(&registry_index);
+	check(registry_reserved,"fence fixture publishes a routable window output");
+	if(registry_reserved){
+		t->dev.display=&display,t->dev.seat=(window_seat*)(uintptr_t)1;
+		t->dev.index=registry_index;
+		if(!window_device_registry_publish(&t->dev))registry_published=true;
 	}
-	if(source_client)window_gfx2d_close(source_client);
+	if(target_client&&registry_published){
+		hook.client=target_client,hook.closed=false,hook.armed=true;
+		check(!window_display_fence(&display,t->conn->id,t->dev.path,target,
+			call.sequence,&fence),"a fence lookup reaches the pinned target queue");
+		check(wait_for_completion_timeout(&hook.called,20)==0&&hook.closed,
+			"a fence lookup pins its queue across target close");
+	}
 	complete_all(&gate.release_check);
 	check(!selftest_wait_completion(&call.done)&&!call.result,
 		"an already acquired dependency survives source close");
 	if(fence)check(!display_fence_wait(fence,1000),
-		"a producer fence completes after its source queue closes");
+		"a producer fence completes after its target queue closes");
 unregister:
 	complete_all(&gate.release_check);
 	if(call_task)task_join(call_task,NULL);
+	window_gfx2d_set_queue_ref_test_hook(NULL,NULL);
+	if(target_client&&!hook.closed)window_gfx2d_close(target_client);
 	if(source_client)window_client_put(source_client);
+	if(target_client)window_client_put(target_client);
 	display_fence_put(fence);
 	if(registry_published)window_device_registry_remove(&t->dev);
 	else if(registry_reserved)window_device_registry_release(registry_index);
@@ -260,6 +296,12 @@ unregister:
 out:
 	t->client=saved;
 }
+#else
+static void gfx2d_bus_test_close_acquire(gfx2d_bus_test*t,
+	struct gfx2d_cmd command,uint32_t source,uint64_t source_sequence){
+	(void)t,(void)command,(void)source,(void)source_sequence;
+}
+#endif
 
 static void gfx2d_bus_int(gfx2d_bus_test*t,const char*key,int64_t value){
 	ipcbus_write_key(&t->writer,key);

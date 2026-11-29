@@ -227,6 +227,14 @@ extern int window_method_gfx2d_wait(window_request*request);
 extern void window_gfx2d_close(window_client*client);
 /* Get a transient queue reference without taking another client's lock. */
 extern gfx2d_queue*window_gfx2d_queue_ref(window_client*client);
+#ifdef CONFIG_FULL_SELFTEST
+typedef void(*window_gfx2d_queue_ref_test_hook)(
+	window_client*client,gfx2d_queue*queue,void*data
+);
+extern void window_gfx2d_set_queue_ref_test_hook(
+	window_gfx2d_queue_ref_test_hook hook,void*data
+);
+#endif
 extern int window_gfx2d_bo_ref(window_client*client,uint32_t id,gfx_bo**result);
 extern int window_gfx2d_register(window_device*windowdev);
 extern void window_gfx2d_unregister(window_device*windowdev);

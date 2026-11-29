@@ -27,6 +27,18 @@ struct window_gfx2d{
 	size_t bytes;
 };
 
+#ifdef CONFIG_FULL_SELFTEST
+static window_gfx2d_queue_ref_test_hook window_gfx2d_queue_ref_hook;
+static void*window_gfx2d_queue_ref_hook_data;
+
+void window_gfx2d_set_queue_ref_test_hook(
+	window_gfx2d_queue_ref_test_hook hook,void*data
+){
+	window_gfx2d_queue_ref_hook=hook;
+	window_gfx2d_queue_ref_hook_data=data;
+}
+#endif
+
 static gfx_bo*window_gfx_bo_find(window_client*client,uint32_t id){
 	if(id&&client->gfx)for(window_gfx_bo*b=client->gfx->buckets[id&(WINDOW_GFX_BUCKETS-1U)];b;b=b->hash_next)
 		if(b->id==id)return b->bo;
@@ -41,6 +53,10 @@ gfx2d_queue*window_gfx2d_queue_ref(window_client*client){
 	if(!client->closing&&!client->closed&&client->gfx_queue)
 		queue=gfx2d_queue_get(client->gfx_queue);
 	spinlock_unlock_irqrestore(&client->device->clients_lock,flags);
+#ifdef CONFIG_FULL_SELFTEST
+	if(queue&&window_gfx2d_queue_ref_hook)
+		window_gfx2d_queue_ref_hook(client,queue,window_gfx2d_queue_ref_hook_data);
+#endif
 	return queue;
 }
 
