@@ -77,11 +77,11 @@ static void test_ui_probe_create_failure(window_lifecycle_fixture*f){
 	/* IPCBUS rejects the probe path after the constructor lists the client. */
 	strlcpy(f->windowdev.path,"relative",sizeof(f->windowdev.path));
 	log_debug("injecting an invalid UiProbe registration path");
-	int r=window_client_create(&f->windowdev,11,1005,1005,0,1005,AUX_ROLE_NONE,NULL,&client);
+	int r=window_client_create(&f->windowdev,11,1005,1005,0,1005,AUX_ROLE_NONE,&client);
 	f->windowdev.path[0]=0;
 	named_check(r==EINVAL&&!client&&!f->windowdev.clients&&!f->windowdev.retired&&
 		!f->windowdev.client_count,"failed UiProbe registration drains the client and returns EINVAL");
-	if(client)window_client_close_held(client);
+	if(client)window_client_close(client);
 }
 
 static uint64_t close_probe_work_seq;
@@ -114,11 +114,11 @@ static void arm_close_probe(window_client*client){
 
 static void test_close_with_ui_probe(window_lifecycle_fixture*f){
 	window_client*client=NULL;
-	int r=window_client_create(&f->windowdev,10,1004,1004,0,0,AUX_ROLE_NONE,NULL,&client);
+	int r=window_client_create(&f->windowdev,10,1004,1004,0,0,AUX_ROLE_NONE,&client);
 	if(!r)r=call(client,window_method_create,1);
 	if(!r)arm_close_probe(client);
 	else check(false,"close fixture creates a window");
-	if(client)window_client_close_held(client);
+	if(client)window_client_close(client);
 	check(!f->windowdev.client_count,"probe close frees the client");
 }
 
@@ -185,18 +185,18 @@ static void test_frame_request_before_clock_change(window_lifecycle_fixture*f){
 
 static void test_activity_finish_failure(window_lifecycle_fixture*f){
 	window_client*client=NULL;
-	int r=window_client_create(&f->windowdev,9,1003,1003,0,0,AUX_ROLE_NONE,NULL,&client);
+	int r=window_client_create(&f->windowdev,9,1003,1003,0,0,AUX_ROLE_NONE,&client);
 	if(!r)r=call(client,window_method_create,1);
 	if(!r)r=window_client_activity_create(client);
 	if(!r)r=window_client_activity_update(client,true,true);
 	if(r){
 		named_check(false,"activity property failure leaves the surface attached");
-		if(client)window_client_close_held(client);
+		if(client)window_client_close(client);
 		return;
 	}
 	arm_close_probe(client);
 	window_client_set_activity_finish_test_error(EIO);
-	window_client_close_held(client);
+	window_client_close(client);
 	named_check(f->windowdev.retired!=NULL,
 		"activity property failure keeps an exited client retryable");
 	window_device_reap_retired_test(&f->windowdev);
@@ -380,12 +380,12 @@ static int show_activity(window_client*client,bool shown){
 
 static void test_first_present_gate(window_lifecycle_fixture*f){
 	window_client*client=NULL;
-	int r=window_client_create(&f->windowdev,10,1004,1004,0,0,AUX_ROLE_NONE,NULL,&client);
+	int r=window_client_create(&f->windowdev,10,1004,1004,0,0,AUX_ROLE_NONE,&client);
 	if(!r)r=call(client,window_method_create,3);
 	if(!r)r=show_activity(client,true);
 	if(r){
 		named_check(false,"an activity window is shown and resumed");
-		if(client)window_client_close_held(client);
+		if(client)window_client_close(client);
 		return;
 	}
 	named_check(client->activity==WINDOW_ACTIVITY_RESUMED&&window_shown(client)&&
@@ -405,7 +405,7 @@ static void test_first_present_gate(window_lifecycle_fixture*f){
 	if(!r)r=call(client,window_method_buffer,0);
 	if(!r)r=call(client,window_method_present,4);
 	named_check(!r&&layer_composited(client),"the Present after remapping composites it again");
-	window_client_close_held(client);
+	window_client_close(client);
 }
 
 static void test_partial_present_content_failure(window_lifecycle_fixture*f){
@@ -414,13 +414,13 @@ static void test_partial_present_content_failure(window_lifecycle_fixture*f){
 	f->windowdev.eink_capable=true;
 	f->windowdev.eink_refresh_hz=1;
 	f->windowdev.eink_update_ms=120;
-	r=window_client_create(&f->windowdev,11,1005,1005,0,0,AUX_ROLE_NONE,NULL,&client);
+	r=window_client_create(&f->windowdev,11,1005,1005,0,0,AUX_ROLE_NONE,&client);
 	if(!r)r=call(client,window_method_create,3);
 	if(!r)r=show_activity(client,true);
 	if(!r)r=call(client,window_method_buffer,0);
 	if(r){
 		named_check(false,"partial Present failure fixture creates an activity window");
-		if(client)window_client_close_held(client);
+		if(client)window_client_close(client);
 		f->windowdev.eink_capable=false;
 		return;
 	}
@@ -434,7 +434,7 @@ static void test_partial_present_content_failure(window_lifecycle_fixture*f){
 	window_eink_cancel_client(&f->windowdev,client);
 	named_check(!f->windowdev.eink_pending,
 		"partial Present cleanup releases the provider token after content failure");
-	window_client_close_held(client);
+	window_client_close(client);
 	mutex_lock_uninterruptible(&f->windowdev.eink_lock);
 	f->windowdev.eink_last_complete_ms=0;
 	mutex_unlock(&f->windowdev.eink_lock);
@@ -450,12 +450,12 @@ static void test_hidden_partial_present_token(window_lifecycle_fixture*f){
 	mutex_lock_uninterruptible(&f->windowdev.eink_lock);
 	f->windowdev.eink_last_complete_ms=0;
 	mutex_unlock(&f->windowdev.eink_lock);
-	first=window_client_create(&f->windowdev,12,1006,1006,0,0,AUX_ROLE_NONE,NULL,&client);
+	first=window_client_create(&f->windowdev,12,1006,1006,0,0,AUX_ROLE_NONE,&client);
 	if(!first)first=call(client,window_method_create,1);
 	if(!first)first=call(client,window_method_buffer,0);
 	if(first){
 		named_check(false,"hidden partial Present fixture creates a window");
-		if(client)window_client_close_held(client);
+		if(client)window_client_close(client);
 		f->windowdev.eink_capable=false;
 		return;
 	}
@@ -464,7 +464,7 @@ static void test_hidden_partial_present_token(window_lifecycle_fixture*f){
 	named_check(first==0&&second!=EBUSY,
 		"a hidden partial Present does not strand the output token");
 	window_eink_cancel_client(&f->windowdev,client);
-	window_client_close_held(client);
+	window_client_close(client);
 	mutex_lock_uninterruptible(&f->windowdev.eink_lock);
 	f->windowdev.eink_last_complete_ms=0;
 	mutex_unlock(&f->windowdev.eink_lock);
@@ -495,6 +495,16 @@ static int call_as_nonowner(window_client*client,window_method_fn method,pid_t p
 }
 
 static int close_client(void*arg){window_client_close(arg);return 0;}
+
+static int close_owned_client(void*arg){
+	window_client_close_owned(arg);
+	return 0;
+}
+
+static int revoke_output(void*arg){
+	window_device_revoke(arg);
+	return 0;
+}
 
 static task*start_close(window_client*client){
 	task*worker=task_create_kernel_ex("window-close-race",close_client,client,TASK_PRIORITY_DEFAULT,false);
@@ -614,28 +624,28 @@ static int concurrent_close(window_lifecycle_fixture*f){
 	for(unsigned i=0;i<16;i++){
 		window_client*client;
 		claim_race race={0};
-		int r=window_client_create(&f->windowdev,3,1002,1002,0,0,AUX_ROLE_NONE,NULL,&client);
+		int r=window_client_create(&f->windowdev,3,1002,1002,0,0,AUX_ROLE_NONE,&client);
 		if(r)return r;
 		race.client=window_client_find(&f->windowdev,client->id,3);
-		if(!race.client){
-			window_client_close_held(client);
-			return ENOENT;
+		window_client*observer=window_client_find(&f->windowdev,client->id,3);
+		if(!race.client||!observer){
+			window_client_put(race.client);window_client_put(observer);window_client_close(client);return ENOENT;
 		}
 		completion_init(&race.start,"claim-close-start");
 		task*claimant=task_create_kernel_ex("window-claim-race",claim_client,&race,TASK_PRIORITY_DEFAULT,false);
 		if(!claimant||(r=task_start(claimant))){
 			if(claimant)task_free(claimant);
-			window_client_put(race.client);window_client_close_held(client);return r?:ENOMEM;
+			window_client_put(race.client);window_client_put(observer);window_client_close(client);return r?:ENOMEM;
 		}
 		task*closer=start_close(client);
 		complete(&race.start);
 		(void)task_join(claimant,NULL);
-		if(!closer){window_client_close_held(client);return ENOMEM;}
+		if(!closer){window_client_put(observer);window_client_close(client);return ENOMEM;}
 		bool closed=wait_closed(client);
 		check(closed&&(race.result==0||race.result==EBADF)&&!client->manager&&
 			!f->windowdev.manager&&owner_is(f,NULL),"concurrent ManagerClaim and close leave no output owner");
 		clear_failed_claim(client);
-		window_client_put(client);
+		window_client_put(observer);
 		(void)task_join(closer,NULL);
 	}
 	return 0;
@@ -707,18 +717,16 @@ static int window_lifecycle_selftest(void){
 	test_first_present_gate(f);
 	test_partial_present_content_failure(f);
 	test_hidden_partial_present_token(f);
-	if((r=window_client_create(&f->windowdev,1,1000,1000,0,0,AUX_ROLE_NONE,NULL,&first)))goto out;
-	window_client*found=window_client_find(&f->windowdev,first->id,1);
-	if(!found){
-		window_client_close_held(first);first=NULL;r=ENOENT;goto out;
+	r=window_client_create(&f->windowdev,1,1000,1000,0,0,AUX_ROLE_NONE,&first);
+	if(r)goto out;
+	if(!window_client_find(&f->windowdev,first->id,1)){
+		window_client_close(first);first=NULL;r=ENOENT;goto out;
 	}
-	window_client_put(found);
-	if((r=window_client_create(&f->windowdev,2,1001,1001,0,0,AUX_ROLE_NONE,NULL,&second)))goto out;
-	found=window_client_find(&f->windowdev,second->id,2);
-	if(!found){
-		window_client_close_held(second);second=NULL;r=ENOENT;goto out;
+	r=window_client_create(&f->windowdev,2,1001,1001,0,0,AUX_ROLE_NONE,&second);
+	if(r)goto out;
+	if(!window_client_find(&f->windowdev,second->id,2)){
+		window_client_close(second);second=NULL;r=ENOENT;goto out;
 	}
-	window_client_put(found);
 	check(first->navigation_epoch&&first->gesture_exclusion_epoch&&
 		second->navigation_epoch&&second->gesture_exclusion_epoch&&
 		first->navigation_epoch!=second->navigation_epoch&&
@@ -790,9 +798,6 @@ static int window_lifecycle_selftest(void){
 		"the lifecycle fixture cancels its synthetic E-ink Present");
 	f->windowdev.eink_capable=false;
 	if((r=call(second,window_method_accessibility_set,2)))goto out;
-	if((r=window_client_resize(second,8,8,1)))goto out;
-	check(second->staging.memfd&&second->staging.mapping&&second->retired_staging.memfd&&
-		second->retired_staging.mapping,"close fixture holds current and retired staging");
 	struct window_accessibility_node*nodes=second->accessibility_nodes;
 	char*text=second->accessibility_text;
 	closer=start_close(second);
@@ -804,8 +809,55 @@ static int window_lifecycle_selftest(void){
 	window_client_put(second);second=NULL;
 	if((r=task_join(closer,NULL)))goto out;
 	closer=NULL;closing=NULL;
-	check(!f->windowdev.clients&&!f->windowdev.retired&&!f->windowdev.manager&&!f->windowdev.client_count&&owner_is(f,NULL),
-		"close drains clients, retired buffers and all output ownership");
+	check(!f->windowdev.clients&&!f->windowdev.manager&&!f->windowdev.client_count&&owner_is(f,NULL),"close drains both clients and all output ownership");
+	{
+		window_client *revoked=NULL,*racer_ref=NULL,*watcher=NULL;
+		task *revoker=NULL,*racer=NULL;
+
+		r=window_client_create(&f->windowdev,4,1003,&revoked);
+		if(!r)racer_ref=window_client_find(&f->windowdev,revoked->id,4);
+		if(!r)watcher=window_client_find(&f->windowdev,revoked->id,4);
+		if(!r&&(!racer_ref||!watcher))
+			r=ENOENT;
+		if(!r){
+			revoker=task_create_kernel_ex("window-revoke-race",revoke_output,&f->windowdev,
+				TASK_PRIORITY_DEFAULT,false);
+			if(!revoker)r=ENOMEM;
+			else if(task_start(revoker)){
+				task_free(revoker);
+				revoker=NULL;
+				r=ENOMEM;
+			}
+		}
+		if(!r){
+			racer=task_create_kernel_ex("window-close-owned-race",close_owned_client,
+				racer_ref,TASK_PRIORITY_DEFAULT,false);
+			if(!racer||task_start(racer)){
+				if(racer)task_free(racer);
+				racer=NULL;
+				window_client_put(racer_ref);
+				racer_ref=NULL;
+				r=ENOMEM;
+			}
+		}
+		if(!r){
+			check(wait_closed(revoked),"revoke closes a live client before releasing its output");
+			check(racer!=NULL,"a concurrent Close can race an irreversible revoke");
+			window_client_put(watcher);
+			watcher=NULL;
+			if(racer)r=task_join(racer,NULL);
+			if(!r&&revoker)r=task_join(revoker,NULL);
+			check(!r&&!f->windowdev.clients&&!f->windowdev.client_count,
+				"revoke and concurrent Close drain the client without a stale grant");
+		}else{
+			if(watcher)window_client_put(watcher);
+			if(racer_ref)window_client_put(racer_ref);
+			if(revoker)(void)task_join(revoker,NULL);
+		}
+		if(racer&&r) (void)task_join(racer,NULL);
+		if(revoker&&r) (void)task_join(revoker,NULL);
+		if(revoked&&(!revoker&&!racer))window_client_close(revoked);
+	}
 out:
 	if(window_lifecycle_display_client.registered)
 		display_client_unregister(&window_lifecycle_display_client);

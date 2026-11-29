@@ -1146,6 +1146,21 @@ static int mst_port_selftest(void)
 			goto out;
 		dp->aux_registered = false;
 	}
+	{
+		char first[DISPLAY_RECORD_CONNECTOR_KEY_MAX];
+		char second[DISPLAY_RECORD_CONNECTOR_KEY_MAX];
+		struct display_dp_mst_port *port = &dp->mst.root.ports[0];
+
+		dp->mst.root.port_count = 1;
+		*port = (struct display_dp_mst_port) { .number = 1, .peer_type = 4 };
+		memset(port->guid, 0x11, sizeof(port->guid));
+		check(!qcom_dp_mst_connector_key(dp, 1, first, sizeof(first)),
+		      "publish an MST connector key only after selecting its terminal port");
+		memset(port->guid, 0x22, sizeof(port->guid));
+		check(!qcom_dp_mst_connector_key(dp, 1, second, sizeof(second)) &&
+		      strcmp(first, second),
+		      "replace an MST connector identity when the same port gets a new terminal GUID");
+	}
 	dp->mst_preferred_port = 16;
 	fixture->reads = fixture->power_ups = 0;
 	check(qcom_dp_mst_probe(dp) == EINVAL, "reject ports outside the sideband nibble");

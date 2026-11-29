@@ -87,11 +87,13 @@ int gfx2d_wait(gfx2d_queue*q,uint64_t seq,int timeout){
 	if(__atomic_load_n(&q->signalled,__ATOMIC_ACQUIRE)<seq){
 		if(!timeout)return ETIMEDOUT;
 		r=wait_event_timeout(&q->wait,
-			__atomic_load_n(&q->signalled,__ATOMIC_ACQUIRE)>=seq,timeout<0?0:timeout);
+			__atomic_load_n(&q->signalled,__ATOMIC_ACQUIRE)>=seq||
+			__atomic_load_n(&q->closing,__ATOMIC_ACQUIRE),timeout<0?0:timeout);
 	}
 	if(r)return r;
 	flags=spinlock_lock_irqsave(&q->lock);
 	if(q->failed&&seq>=q->failed)r=q->error;
+	else if(q->closing&&q->signalled<seq)r=q->error?:ESHUTDOWN;
 	spinlock_unlock_irqrestore(&q->lock,flags);
 	return r;
 }
@@ -164,13 +166,20 @@ void gfx2d_queue_stats(gfx2d_queue*q,uint64_t*hardware,uint64_t*software){
 	*software=q?__atomic_load_n(&q->software,__ATOMIC_RELAXED):0;
 }
 
-void gfx2d_queue_destroy(gfx2d_queue*q){
+void gfx2d_queue_cancel(gfx2d_queue*q){
 	uintn_t flags;
 	if(!q)return;
-	(void)mutex_lock_uninterruptible(&q->submit_lock);
 	flags=spinlock_lock_irqsave(&q->lock);
-	q->closing=true;
+	__atomic_store_n(&q->closing,true,__ATOMIC_RELEASE);
+	if(!q->error)q->error=ESHUTDOWN;
 	spinlock_unlock_irqrestore(&q->lock,flags);
+	wait_queue_wake_all(&q->wait);
+}
+
+void gfx2d_queue_destroy(gfx2d_queue*q){
+	if(!q)return;
+	(void)mutex_lock_uninterruptible(&q->submit_lock);
+	gfx2d_queue_cancel(q);
 	mutex_unlock(&q->submit_lock);
 	destroy_workqueue(q->wq);
 	gfx2d_queue_put(q);

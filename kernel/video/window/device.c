@@ -23,7 +23,6 @@
 #include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
 #include<kernel/task/task.h>
-#include<kernel/task/task-api.h>
 #include<kernel/mm/vma.h>
 #include<kernel/time/timer.h>
 #include<kernel/interaction/display/display.h>
@@ -61,88 +60,6 @@ static void window_device_schedule_retired_reap(window_device*windowdev){
 	if(!windowdev||windowdev->unregistering||windowdev->teardown_complete)return;
 	(void)mod_delayed_work(system_wq,&windowdev->retired_reap_work,50);
 }
-
-static spinlock window_owner_lock=spinlock_initiator;
-static window_client*window_owned_clients;
-
-bool window_client_owner_alive(const window_client*client){
-	const task*owner=client->owner_task;
-	return !owner||(!__atomic_load_n(&owner->exiting,__ATOMIC_ACQUIRE)&&
-		owner->state!=TASK_ZOMBIE&&owner->state!=TASK_DEAD);
-}
-
-bool window_client_called_by(const window_client*client,const ipcbus_kcall*call){
-	pid_t tgid;
-	uid_t uid;
-	gid_t gid;
-	if(!call)return false;
-	if(!ipcbus_kcall_mm(call))
-		return client->bus==ipcbus_kcall_bus(call)&&window_client_owner_alive(client);
-	ipcbus_kcall_sender(call,NULL,&tgid,NULL);
-	ipcbus_kcall_creds(call,&uid,&gid);
-	return client->bus==ipcbus_kcall_bus(call)&&client->owner_tgid==tgid&&
-		client->owner_uid==uid&&client->owner_gid==gid&&
-		window_client_owner_alive(client);
-}
-
-static void window_reap_dead_owners(work_struct*work){
-	(void)work;
-	for(;;){
-		window_client*dead=NULL;
-		uintn_t flags=spinlock_lock_irqsave(&window_owner_lock);
-		for(window_client*client=window_owned_clients;client;client=client->owner_next){
-			if(window_client_owner_alive(client))continue;
-			/* The owner list itself holds a client reference.  Detach it
-			 * before dropping the list lock, then close using that reference;
-			 * this keeps the reaper from taking clients_lock under
-			 * window_owner_lock. */
-			window_client**entry;
-			for(entry=&window_owned_clients;*entry&&*entry!=client;entry=&(*entry)->owner_next);
-			if(*entry){
-				*entry=client->owner_next;
-				client->owner_next=NULL;
-				client->owner_listed=false;
-				dead=client;
-			}
-			break;
-		}
-		spinlock_unlock_irqrestore(&window_owner_lock,flags);
-		if(!dead)return;
-		window_client_close_held(dead);
-	}
-}
-static DECLARE_WORK(window_owner_work,window_reap_dead_owners);
-
-static void window_client_owner_unlink(window_client*client){
-	window_client**entry;
-	uintn_t flags;
-	bool held=false;
-	if(!client)return;
-	flags=spinlock_lock_irqsave(&window_owner_lock);
-	if(client->owner_listed){
-		for(entry=&window_owned_clients;*entry&&*entry!=client;entry=&(*entry)->owner_next);
-		if(*entry){
-			*entry=client->owner_next;
-			client->owner_next=NULL;
-		}
-		client->owner_listed=false;
-		held=true;
-	}
-	spinlock_unlock_irqrestore(&window_owner_lock,flags);
-	if(held)window_client_put(client);
-}
-
-static void window_owner_exit(task_event_kind event,task*owner){
-	bool found=false;
-	uintn_t flags;
-	if(event!=TASK_EVENT_EXIT||owner->pid!=owner->tgid)return;
-	flags=spinlock_lock_irqsave(&window_owner_lock);
-	for(window_client*client=window_owned_clients;client;client=client->owner_next)
-		if(client->owner_task==owner){found=true;break;}
-	spinlock_unlock_irqrestore(&window_owner_lock,flags);
-	if(found)schedule_work(&window_owner_work);
-}
-REGISTER_TASK_OBSERVER(window_owner_exit);
 
 bool window_client_get_locked(window_client*client){
 	if(unlikely(!client||client->closing||client->closed))return false;
@@ -906,11 +823,9 @@ static void window_client_bus_gone(uint64_t bus,void*priv){
 	window_client_close(priv);
 }
 
-static int window_client_watch(window_client*client,ipcbus_kcall*call);
-
 int window_client_create(
 	window_device*windowdev,uint64_t bus,int32_t pid,int32_t tgid,uid_t uid,gid_t gid,
-	uint8_t role,ipcbus_kcall*call,window_client**result
+	uint8_t role,window_client**result
 ){
 	window_client*client;
 	uintn_t flags;
@@ -956,11 +871,6 @@ int window_client_create(
 	client->users=1;
 	if(call&&(r=window_client_watch(client,call)))goto fail;
 	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
-	if(client->closing||!window_client_owner_alive(client)){
-		spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
-		r=ESRCH;
-		goto fail;
-	}
 	/* Ids come back only after every other one was used. */
 	do client->id=++windowdev->next_client_id;
 	while(!client->id);
@@ -972,8 +882,8 @@ int window_client_create(
 		"%s/client-%u",windowdev->path,client->id)<0||
 		strlen(client->ui_probe_path)>=sizeof(client->ui_probe_path)){
 		spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
-		r=ENAMETOOLONG;
-		goto fail;
+		window_client_close(client);
+		return ENAMETOOLONG;
 	}
 	client->birth=++windowdev->next_window_birth;
 	if(!client->birth)client->birth=++windowdev->next_window_birth;
@@ -984,37 +894,18 @@ int window_client_create(
 	if(windowdev->path[0]){
 		if((r=ipcbus_kproperty_create_lazy_bus(client->ui_probe_path,"UiProbe",
 			IPCBUS_PROP_READONLY,0444,client->bus,NULL,window_client_ui_probe_read,client,
-			&client->ui_probe_property))!=0)goto fail;
+			&client->ui_probe_property))!=0){
+			window_client_close(client);
+			return r;
+		}
 	}
 	*result=client;
 	return 0;
-fail:
-	window_client_close_held(client);
-	return r;
 }
 
-static int window_client_watch(window_client*client,ipcbus_kcall*call){
-	task*owner;
-	uintn_t flags;
-	int r;
+int window_client_watch(window_client*client,ipcbus_kcall*call){
 	if(unlikely(!client||!call))RET(EINVAL);
-	/* A kernel connection has no userspace TGID; its bus owns the client. */
-	if(!ipcbus_kcall_mm(call))
-		return ipcbus_kcall_watch_bus(call,window_client_bus_gone,client,&client->watch);
-	if(!(owner=task_find_get(client->owner_tgid)))RET(ESRCH);
-	if(owner->mm!=ipcbus_kcall_mm(call)){task_put(owner);RET(ESRCH);}
-	client->owner_task=owner;
-	if((r=ipcbus_kcall_watch_bus(call,window_client_bus_gone,client,&client->watch)))return r;
-	flags=spinlock_lock_irqsave(&window_owner_lock);
-	if(!window_client_owner_alive(client))r=ESRCH;
-	else{
-		client->owner_next=window_owned_clients;
-		window_owned_clients=client;
-		client->owner_listed=true;
-		__atomic_add_fetch(&client->users,1U,__ATOMIC_ACQUIRE);
-	}
-	spinlock_unlock_irqrestore(&window_owner_lock,flags);
-	return r;
+	return ipcbus_kcall_watch_bus(call,window_client_bus_gone,client,&client->watch);
 }
 
 static void window_client_free(window_client*client){
@@ -1031,7 +922,6 @@ static void window_client_free(window_client*client){
 	if(client->ui_probe_property)ipcbus_kproperty_destroy(client->ui_probe_property);
 	if(client->ui_task)task_put(client->ui_task);
 	free(client->activity_history);
-	task_put(client->owner_task);
 	free(client);
 	(void)mutex_lock_uninterruptible(&windowdev->lock);
 	WARN_ON(!windowdev->client_count);
@@ -1041,59 +931,60 @@ static void window_client_free(window_client*client){
 	if(release)free(windowdev);
 }
 
-static void window_client_close_ref(window_client*client,bool held){
+static bool window_client_detach_locked(window_client*client,bool*released){
 	window_device*windowdev;
 	window_client**entry;
-	uintn_t flags;
-	bool released=false;
-	window_seat_gesture_owner revoke={0};
-	int r=0;
-	if(unlikely(!client))return;
+	uintn_t event_flags;
+	if(!client||!released)return false;
 	windowdev=client->device;
-	if((r=mutex_lock_uninterruptible(&windowdev->endpoint_lifetime_lock))!=0)return;
-	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
-	/* Closed once, whether by Close or by its bus going. */
-	if(client->closing){
-		spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
-		mutex_unlock(&windowdev->endpoint_lifetime_lock);
-		if(held)window_client_put(client);
-		return;
-	}
+	if(client->closing)return false;
 	client->closing=true;
+	/* Stop direct users from enqueueing work while teardown drains it. */
+	event_flags=spinlock_lock_irqsave(&client->event_lock);
+	client->closed=true;
+	spinlock_unlock_irqrestore(&client->event_lock,event_flags);
 	if(windowdev->manager==client){
 		windowdev->manager=NULL;
 		windowdev->gesture_generation++;
 		if(!windowdev->gesture_generation)windowdev->gesture_generation++;
-		revoke=(window_seat_gesture_owner){
-			.identity=NULL,.generation=windowdev->gesture_generation,
-		};
 		if(++windowdev->manager_epoch==0)windowdev->manager_epoch=1;
-		released=true;
-	}
+		*released=true;
+	}else *released=false;
 	client->manager=false;
 	for(entry=&windowdev->clients;*entry&&*entry!=client;entry=&(*entry)->next);
 	if(*entry)*entry=client->next;
 	client->next=NULL;
 	client->listed=false;
-	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
-	if(held)window_client_put(client);
-	if(released)window_device_gesture_owner_changed(windowdev,&revoke);
-	mutex_unlock(&windowdev->endpoint_lifetime_lock);
-	window_client_owner_unlink(client);
+	client->has_window=false;
+	return true;
+}
+
+static void window_client_finish_close(window_client*client,bool released,
+	unsigned owned_users){
+	window_device*windowdev=client->device;
+	window_seat_gesture_owner revoke={0};
+	uintn_t flags;
+	int r=0;
+	if(released){
+		revoke=(window_seat_gesture_owner){
+			.identity=NULL,.generation=windowdev->gesture_generation,
+		};
+		window_device_gesture_owner_changed(windowdev,&revoke);
+	}
 	if(released&&windowdev->display)display_scanout_release(windowdev->display,client);
 	if(released)window_device_publish_event(windowdev,WINDOW_EVENT_MANAGER_CLAIM_RELEASED);
+	/* From the bus going this does not wait, and either way frees the watch. */
+	ipcbus_kwatch_cancel(client->watch);
+	client->watch=NULL;
 	window_device_accessibility_release_owner(client);
 	window_device_clipboard_release_owner(client);
-	spinlock_lock(&client->event_lock);
-	client->closed=true;
-	spinlock_unlock(&client->event_lock);
+	/* A request may be asleep in Gfx2D Wait(-1); wake it before draining users. */
+	window_gfx2d_cancel(client);
 	(void)cancel_work_sync(&client->event_work);
-	while(__atomic_load_n(&client->users,__ATOMIC_ACQUIRE)){
+	while(__atomic_load_n(&client->users,__ATOMIC_ACQUIRE)>owned_users){
 		if(sched_is_enabled())task_yield();
 		else cpu_relax();
 	}
-	ipcbus_kwatch_cancel(client->watch);
-	client->watch=NULL;
 	/* Requests hold a client reference while they use the accessibility tree. */
 	window_device_accessibility_destroy(client,true);
 	if((r=mutex_lock_uninterruptible(&client->control_lock))==0){
@@ -1109,17 +1000,51 @@ static void window_client_close_ref(window_client*client,bool held){
 		window_device_manager_scene_changed(windowdev);
 		window_device_schedule_retired_reap(windowdev);
 		log_warn("deferred window close cleanup: %s",strerror(r));
+		if(owned_users)window_client_put(client);
+		mutex_unlock(&windowdev->endpoint_lifetime_lock);
 		return;
 	}
+	if(owned_users)window_client_put(client);
 	window_client_free(client);
+	mutex_unlock(&windowdev->endpoint_lifetime_lock);
 }
 
 void window_client_close(window_client*client){
-	window_client_close_ref(client,false);
+	window_device*windowdev;
+	uintn_t flags;
+	bool released;
+	if(!client)return;
+	windowdev=client->device;
+	if(mutex_lock_uninterruptible(&windowdev->endpoint_lifetime_lock)!=0)return;
+	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
+	if(!window_client_detach_locked(client,&released)){
+		spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
+		mutex_unlock(&windowdev->endpoint_lifetime_lock);
+		return;
+	}
+	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
+	window_client_finish_close(client,released,0);
 }
 
-void window_client_close_held(window_client*client){
-	window_client_close_ref(client,true);
+void window_client_close_owned(window_client*client){
+	window_device*windowdev;
+	uintn_t flags;
+	bool released;
+	if(!client)return;
+	windowdev=client->device;
+	if(mutex_lock_uninterruptible(&windowdev->endpoint_lifetime_lock)!=0){
+		window_client_put(client);
+		return;
+	}
+	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
+	if(!window_client_detach_locked(client,&released)){
+		spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
+		window_client_put(client);
+		mutex_unlock(&windowdev->endpoint_lifetime_lock);
+		return;
+	}
+	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
+	window_client_finish_close(client,released,1);
 }
 
 static void window_device_reap_retired(window_device*windowdev){
@@ -1383,12 +1308,16 @@ void window_device_revoke(window_device*windowdev){
 	for (;;) {
 		window_client *client;
 
+		/* Keep one reference across the unlock and irreversible close. */
 		flags = spinlock_lock_irqsave(&windowdev->clients_lock);
 		client = windowdev->clients;
+		if (client && window_client_get_locked(client)) {
+			spinlock_unlock_irqrestore(&windowdev->clients_lock, flags);
+			window_client_close_owned(client);
+			continue;
+		}
 		spinlock_unlock_irqrestore(&windowdev->clients_lock, flags);
-		if (!client)
-			break;
-		window_client_close(client);
+		break;
 	}
 	window_device_reap_retired(windowdev);
 	window_bus_outputs_changed();

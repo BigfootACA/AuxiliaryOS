@@ -171,6 +171,8 @@ extern gfx2d_queue*gfx2d_queue_create(void);
 /* References pin a queue while its owner detaches or seals it. */
 extern gfx2d_queue*gfx2d_queue_get(gfx2d_queue*queue);
 extern void gfx2d_queue_put(gfx2d_queue*queue);
+/* Wake all waiters and fail new work; queued work is drained by destroy. */
+extern void gfx2d_queue_cancel(gfx2d_queue*queue);
 /* No new callers after destroy starts; accepted work drains before return. */
 extern void gfx2d_queue_destroy(gfx2d_queue*queue);
 extern int gfx2d_submit(gfx2d_queue*queue,const gfx2d_op*ops,size_t count,

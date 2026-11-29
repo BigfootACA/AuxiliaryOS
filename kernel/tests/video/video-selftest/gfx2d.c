@@ -19,6 +19,20 @@ typedef struct gfx2d_test_engine{
 	int error,batch_error;
 }gfx2d_test_engine;
 
+typedef struct gfx2d_cancel_wait{
+	gfx2d_queue*queue;
+	uint64_t sequence;
+	completion*started;
+	int result;
+}gfx2d_cancel_wait;
+
+static int gfx2d_cancel_wait_worker(void*arg){
+	gfx2d_cancel_wait*wait=arg;
+	complete(wait->started);
+	wait->result=gfx2d_wait(wait->queue,wait->sequence,-1);
+	return 0;
+}
+
 static int gfx2d_test_exec(gfx2d_engine*e,const gfx2d_op*op,void*src,void*dst){
 	gfx2d_test_engine*t=e->private_data;
 	if(dst!=op->dst->cpu||(op->src&&src!=op->src->cpu))return EFAULT;
@@ -433,6 +447,47 @@ static void gfx2d_test_timeline(gfx2d_test_engine*t,gfx_bo*src,gfx_bo*dst){
 	check(!r&&!gfx2d_queue_fence(b,last,&failed_fence)&&display_fence_wait(failed_fence,0)==EIO,
 		"exporting an already failed producer preserves its error");
 	t->error=0;
+	/* A client revoke must release a real infinite Wait while work is in flight. */
+	gfx2d_queue*cancelled=gfx2d_queue_create();
+	completion wait_started;
+	task*waiter=NULL;
+	bool waiter_joined=false;
+	gfx2d_cancel_wait wait={0};
+	if(cancelled){
+		completion_reinit(&t->entered);
+		completion_reinit(&t->release);
+		completion_init(&wait_started,"gfx2d-cancel-wait-started");
+		wait=(struct gfx2d_cancel_wait){.queue=cancelled,.started=&wait_started};
+		/* The worker pauses in the engine, making the cancellation race repeatable. */
+		__atomic_store_n(&t->gate,true,__ATOMIC_RELEASE);
+		r=gfx2d_submit(cancelled,&fill,1,NULL,0,&wait.sequence);
+		if(!r)r=selftest_wait_completion(&t->entered);
+		if(!r){
+			waiter=task_create_kernel_ex("gfx2d-cancel-wait",gfx2d_cancel_wait_worker,
+				&wait,TASK_PRIORITY_DEFAULT,false);
+		}
+		if(waiter){
+			int start_error=task_start(waiter);
+			if(start_error){
+				task_free(waiter);
+				waiter=NULL;
+				r=start_error;
+			}else r=selftest_wait_completion(&wait_started);
+		}
+		if(!r)gfx2d_queue_cancel(cancelled);
+		if(waiter){
+			int joined=task_join(waiter,NULL);
+			waiter_joined=true;
+			check(!r&&!joined&&wait.result==ESHUTDOWN,
+				"Gfx2D queue cancellation wakes a concurrent infinite Wait");
+		}else if(!r){
+			check(false,"Gfx2D starts the concurrent infinite Wait worker");
+			r=ENOMEM;
+		}
+		complete_all(&t->release);
+		if(waiter&&!waiter_joined)(void)task_join(waiter,NULL);
+		gfx2d_queue_destroy(cancelled);
+	}else check(false,"Gfx2D allocates a cancellation queue");
 out:
 	display_fence_put(producer),display_fence_put(failed_fence);
 	gfx2d_queue_destroy(a);

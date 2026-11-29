@@ -391,11 +391,12 @@ static int stream_update(void *private)
 	qcom_dp_stream *stream = private;
 	qcom_dp_stream_output *data;
 
-	if (!stream || !stream->dev || !stream->identity_dirty)
+	if (!stream || !stream->dev)
 		return 0;
 	data = stream->dev->data;
 	if (!data)
 		return ENODEV;
+	/* Refresh after every topology poll: the same port may now have a new GUID. */
 	if (stream_set_identity(stream, &data->output.display))
 		return ENODEV;
 	stream->identity_dirty = false;

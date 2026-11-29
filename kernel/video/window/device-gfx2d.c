@@ -298,6 +298,13 @@ void window_gfx2d_close(window_client*client){
 	client->gfx=NULL;
 }
 
+void window_gfx2d_cancel(window_client*client){
+	gfx2d_queue*queue;
+	if(!client)return;
+	queue=__atomic_load_n(&client->gfx_queue,__ATOMIC_ACQUIRE);
+	gfx2d_queue_cancel(queue);
+}
+
 static void window_gfx2d_update(work_struct*work){
 	window_device*dev;
 	ipcbus_writer writer;

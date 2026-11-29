@@ -356,7 +356,8 @@ static int window_bus_call(ipcbus_kcall*call,void*priv){
 	uint32_t id;
 	bool locked=false;
 	int r=0;
-	if (!request.device->registered && strcmp(method->name, "Close"))
+	if (!window_device_registry_is_registered(request.device) &&
+		strcmp(method->name, "Close"))
 		return -ENODEV;
 	if(!(method->flags&WINDOW_METHOD_NO_CLIENT)){
 		if((r=window_arg_require(window_arg_u32(&request,"client",&id)))!=0)return -r;
