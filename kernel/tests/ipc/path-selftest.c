@@ -12,6 +12,7 @@ static bool check(bool good,const char*name){
 static int path_selftest(void){
 	const char*path="/system/test-path-lease";
 	const char*partial_path="/system/test-path-lease-partial";
+	const char*lease_first_path="/system/test-path-lease-first";
 	task*caller=task_current();
 	uint8_t original=caller->aux_role;
 	char original_unit[64];
@@ -21,6 +22,8 @@ static int path_selftest(void){
 	uint64_t other_generation=0;
 	uint64_t partial_generation=0;
 	uint64_t partial_release_generation=0;
+	uint64_t lease_first_generation=0;
+	uint64_t lease_first_release_generation=0;
 	bool partial_owner_empty=false,partial_lease_empty=false;
 	bool partial_owner_ref=false,partial_lease_ref=false;
 	int error=0;
@@ -31,9 +34,12 @@ static int path_selftest(void){
 	ipcbus_conn*revoked=ipcbus_conn_new(0,true,&error);
 	ipcbus_conn*partial_owner=ipcbus_conn_new(0,true,&error);
 	ipcbus_conn*partial_lease=ipcbus_conn_new(0,true,&error);
+	ipcbus_conn*lease_first_owner=ipcbus_conn_new(0,true,&error);
+	ipcbus_conn*lease_first_lease=ipcbus_conn_new(0,true,&error);
 	strlcpy(original_unit,caller->aux_role_unit,sizeof(original_unit));
 	passed=failed=0;
-	if(!check(manager&&owner&&lease&&sibling&&revoked&&partial_owner&&partial_lease,
+	if(!check(manager&&owner&&lease&&sibling&&revoked&&partial_owner&&partial_lease&&
+		lease_first_owner&&lease_first_lease,
 		"create reservation test connections"))goto out;
 	caller->aux_role=AUX_ROLE_MANAGER;
 	if(!check(!ipcbus_path_reserve(manager,path,"path-test",&generation),"reserve a namespace node"))goto out;
@@ -128,12 +134,42 @@ static int path_selftest(void){
 			"closing owner then lease leaves lists empty and refs balanced");
 		ipcbus_entry_put(partial_entry);
 	}else check(false,"find teardown fault-injection path");
+	check(!ipcbus_path_reserve(manager,lease_first_path,"path-test",&lease_first_generation),
+		"reserve a path for lease-first teardown");
+	check(!ipcbus_path_bind(manager,lease_first_owner,lease_first_path,
+		lease_first_lease->id,lease_first_generation),
+		"bind the lease-first teardown path");
+	ipcbus_entry*lease_first_entry=NULL;
+	if(!ipcbus_entry_get(IPCBUS_KIND_PATH,lease_first_path,"",false,
+		&lease_first_entry)){
+		spinlock_lock(&ipcbus_ns_lock);
+		lease_first_entry->security->lease=NULL;
+		spinlock_unlock(&ipcbus_ns_lock);
+		ipcbus_conn_shutdown(lease_first_lease);
+		spinlock_lock(&ipcbus_ns_lock);
+		lease_first_release_generation=lease_first_entry->security->generation;
+		bool owner_empty=list_queue_empty(&lease_first_owner->anchors);
+		bool lease_empty=list_queue_empty(&lease_first_lease->leases);
+		bool owner_ref=lease_first_owner->refs==1;
+		bool lease_ref=lease_first_lease->refs==1;
+		spinlock_unlock(&ipcbus_ns_lock);
+		check(lease_first_owner->closed&&!lease_first_owner->lease_bus&&owner_empty&&
+			lease_empty&&owner_ref&&lease_ref,
+			"closing a lease first shuts down its owner");
+		check(ipcbus_path_claim(sibling,lease_first_path)==EACCES,
+			"lease-first teardown denies publication");
+		check(!ipcbus_path_release(manager,lease_first_path,"path-test",
+			lease_first_release_generation),
+			"lease-first teardown removes the reservation");
+		ipcbus_entry_put(lease_first_entry);
+	}else check(false,"find lease-first teardown path");
 	ipcbus_conn_shutdown(manager);
 	check(sibling->closed,"closing the reserving manager revokes its delegation");
 out:
 	caller->aux_role=original;
 	strlcpy(caller->aux_role_unit,original_unit,sizeof(caller->aux_role_unit));
-	ipcbus_conn*connections[]={manager,owner,lease,sibling,revoked,partial_owner,partial_lease};
+	ipcbus_conn*connections[]={manager,owner,lease,sibling,revoked,partial_owner,
+		partial_lease,lease_first_owner,lease_first_lease};
 	for(size_t index=0;index<ARRAY_SIZE(connections);index++)if(connections[index]){
 		ipcbus_conn_shutdown(connections[index]);
 		ipcbus_conn_put(connections[index]);

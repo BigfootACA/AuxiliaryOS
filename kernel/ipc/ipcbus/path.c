@@ -306,7 +306,8 @@ void ipcbus_path_disconnect(ipcbus_conn*connection){
 			ipcbus_path_security*security=revoke?
 				container_of(node,ipcbus_path_security,lease_node):
 				container_of(node,ipcbus_path_security,owner_node);
-			close_owner=revoke&&ipcbus_path_is_bound(security)&&security->lease==connection;
+			close_owner=revoke&&(security->lease_ref==connection||
+				security->lease_queue==connection);
 			detach_owner(security,&owner,&lease);
 		}
 		spinlock_unlock(&ipcbus_ns_lock);
