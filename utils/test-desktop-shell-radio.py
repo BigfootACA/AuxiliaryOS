@@ -49,7 +49,14 @@ def open_mobile_shade(guest):
     })
     time.sleep(0.5)
     guest.click(100, 15)
-    return accessibility(guest)
+    tree = ""
+    for _ in Wait("desktop-shell quick settings tree").poll(
+            guest.wait_diagnostics):
+        tree = accessibility(guest)
+        if 'button "Theme' in tree:
+            return tree
+        guest.command("true")
+    raise AssertionError("desktop-shell accessibility tree did not appear")
 
 
 def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
