@@ -13,6 +13,7 @@ KIFS_TEST_UNIT(unit_test_role_admin_drop,test-role-admin-drop,test-role-admin-dr
 KIFS_TEST_UNIT(unit_test_role_pending_admin_drop,test-role-pending-admin-drop,test-role-pending-admin-drop)
 KIFS_TEST_UNIT(unit_test_role_untrusted,test-role-untrusted,test-role-untrusted)
 KIFS_TEST_BIN(role_probe,role-probe,role-probe)
+KIFS_TEST_BIN(role_probe_other,role-probe-other,role-probe)
 
 #undef KIFS_TEST_UNIT
 #undef KIFS_TEST_BIN

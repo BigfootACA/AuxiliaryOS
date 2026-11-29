@@ -8,4 +8,4 @@ service:
     grants: [accessibility]
   actions:
     start:
-      execute: [/bin/role-probe, --exec, /proc/self/status, /run/role-accessibility]
+      execute: [/bin/role-probe, --accessibility, /proc/self/status, /run/role-accessibility]

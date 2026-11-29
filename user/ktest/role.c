@@ -29,12 +29,12 @@ extern int __clone(int(*fn)(void*),void*stack,uintn_t flags,void*arg,
 #ifndef PR_AUX_SET_EXEC_ROLE
 #define PR_AUX_SET_EXEC_ROLE 0x415801
 #define PR_AUX_GRANT_ADMIN 1
+#define PR_AUX_GRANT_ACCESSIBILITY 2
 enum aux_role {
 	AUX_ROLE_NONE,
 	AUX_ROLE_SERVICE,
 	AUX_ROLE_ADMIN,
 	AUX_ROLE_MANAGER,
-	AUX_ROLE_ACCESSIBILITY,
 	AUX_ROLE_ACCESSIBILITY,
 };
 #endif
@@ -85,8 +85,6 @@ static int role_probe_pid(const char *path)
 		role = AUX_ROLE_SERVICE;
 	else if (strstr(text, "AuxRole:\tadmin"))
 		role = AUX_ROLE_ADMIN;
-	else if (strstr(text, "AuxRole:\taccessibility"))
-		role = AUX_ROLE_ACCESSIBILITY;
 	else if (strstr(text, "AuxRole:\taccessibility"))
 		role = AUX_ROLE_ACCESSIBILITY;
 	free(text);
@@ -309,6 +307,12 @@ void test_roles(void)
 		"the initial process keeps the manager role");
 	check(service_role_probe("role-probe", "/run/role-probe") == AUX_ROLE_SERVICE,
 		"an immutable kifs service has the service role");
+	check(service_role_probe("test-role-accessibility", "/run/role-accessibility") ==
+		AUX_ROLE_ACCESSIBILITY,
+		"the stamped accessibility service keeps its role on same-image exec");
+	check(service_role_probe("test-role-accessibility-other",
+		"/run/role-accessibility-other") == AUX_ROLE_NONE,
+		"the stamped accessibility service loses its role on other-image exec");
 	check(service_role_probe("test-role-service", "/run/role-exec") == AUX_ROLE_NONE,
 		"ordinary exec clears a service role");
 	check(service_role_probe("test-role-admin", "/run/role-admin") == AUX_ROLE_ADMIN,

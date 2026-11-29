@@ -28,29 +28,29 @@ static int role_probe(int argc, char **argv)
 		char *exec_argv[] = {"role-probe", argv[2], argv[3], NULL, NULL};
 		extern char **environ;
 
-		if (!strcmp(argv[1], "--exec-other")) {
-			char *other[] = {"ktests", "--role-probe", "direct", NULL};
-			execve("/bin/ktests", other, environ);
-			return 1;
-		} else if (!strcmp(argv[1], "--accessibility-other")) {
-			char *other[] = {"ktests", "--role-probe", "direct", NULL};
+		if (!strcmp(argv[1], "--accessibility") ||
+			!strcmp(argv[1], "--accessibility-other")) {
+			if (prctl(PR_AUX_SET_EXEC_ROLE, AUX_ROLE_ACCESSIBILITY, 0, 0, 0))
+				return 1;
+		}
+		if (!strcmp(argv[1], "--accessibility-other")) {
+			char *other[] = {"role-probe-other", "/proc/self/status", argv[3], NULL};
 			int status;
 			pid_t child = fork();
 			if (child < 0)
 				return 1;
 			if (!child) {
-				execve("/bin/ktests", other, environ);
+				execve("/bin/role-probe-other", other, environ);
 				_exit(127);
 			}
 			if (waitpid(child, &status, 0) != child || !WIFEXITED(status))
 				return 1;
-			out = open(argv[3], O_WRONLY | O_CREAT | O_TRUNC, 0600);
-			if (out < 0)
-				return 1;
-			n = dprintf(out, "AuxRole:\t%s\n",
-				WEXITSTATUS(status) == 0 ? "none" : "accessibility");
-			close(out);
-			return n > 0 ? 0 : 1;
+			return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+		}
+		if (!strcmp(argv[1], "--exec-other")) {
+			char *other[] = {"ktests", "--role-probe", "direct", NULL};
+			execve("/bin/ktests", other, environ);
+			return 1;
 		} else if (!strcmp(argv[1], "--fork-exec")) {
 			int status;
 			pid_t child = fork();
@@ -79,7 +79,8 @@ static int role_probe(int argc, char **argv)
 			if (unshare(CLONE_NEWUSER)>=0||errno!=EINVAL)
 				return 1;
 			return role_probe(3, exec_argv);
-		} else if (strcmp(argv[1], "--exec")) {
+		} else if (strcmp(argv[1], "--exec") &&
+			strcmp(argv[1], "--accessibility")) {
 			return 1;
 		}
 		execve("/bin/role-probe", exec_argv, environ);
