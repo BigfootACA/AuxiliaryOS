@@ -15,13 +15,13 @@ from keyboard import EfiInputQmp, type_text
 from native_console import ConsoleNotReady, NativeConsole
 from result_disk import image_spec
 from verify_result import validate_result
-from acpi_graph import AcpiError, parse_windows_proof
+from acpi_graph import AcpiError, parse_windows_proof, read_bounded
 
 
 def bind_acpi_case(directory, invocation):
     path = directory / "acpi-case.json"
     try:
-        case = json.loads(path.read_text(encoding="utf-8"))
+        case = json.loads(read_bounded(path, 1024 * 1024).decode("utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError) as error:
         raise RuntimeError("production ACPI case input is missing") from error
     if case.get("invocation") not in (None, invocation):
@@ -128,6 +128,11 @@ def run():
                         raise
                     last_error = str(error)
                 else:
+                    if args.acpi_proof:
+                        result_path = directory / "EFIRESULT.TXT"
+                        if result_path.exists():
+                            raise RuntimeError("refusing to overwrite EFIRESULT.TXT from another invocation")
+                        result_path.write_bytes(result.stdout)
                     destination.write_bytes(result.stdout)
                     print(f"PASS: Windows {args.version}, native USB writes and fresh command execution", flush=True)
                     for marker in optical:

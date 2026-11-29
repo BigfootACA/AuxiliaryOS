@@ -109,6 +109,11 @@ def validate_bgrt_status(status: int, image_type: int) -> None:
         raise AcpiError("BGRT status or image type is invalid")
 
 
+def validate_bgrt_image_status(status: int, image: int) -> None:
+    if status & 1 and not image:
+        raise AcpiError("BGRT displayed status has no image")
+
+
 def checksum(data: bytes) -> int:
     return sum(data) & 0xFF
 
@@ -569,8 +574,7 @@ class Graph:
                 status = node.data[38]
                 validate_bgrt_status(status, node.data[39])
                 image = _u64(node.data, 40)
-                if status == 1 and not image:
-                    raise AcpiError("BGRT valid status has no image")
+                validate_bgrt_image_status(status, image)
                 if image:
                     self._check_link(node, "asset", image, address_map, "BGRT-image")
                     asset = address_map.get(image)
@@ -782,6 +786,9 @@ def compare_windows_proof(graph: Graph, proof: WindowsProof, features: Mapping[s
     checks: list[dict] = []
     coverage: list[dict] = []
     required = {"FACP", "DSDT", "APIC", "GTDT"}
+    for feature, signature in (("kd", "DBG2"), ("spcr", "SPCR"), ("pptt", "PPTT"), ("bgrt", "BGRT")):
+        if features.get(feature):
+            required.add(signature)
     if features.get("pci_ecam"):
         required.add("MCFG")
     if features.get("iort_dma"):

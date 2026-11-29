@@ -194,6 +194,46 @@ def _check_table_semantics(graph: Graph, features: dict[str, bool], checks: list
     # pass only checks fields whose expected values are supplied by resources.
 
 
+def _check_table_shapes(nodes, features: dict[str, bool], checks: list[dict]) -> None:
+    by_name = {}
+    for node in nodes:
+        by_name.setdefault(node.signature, []).append(node)
+    for required in ("FACP", "DSDT", "APIC", "GTDT"):
+        if not by_name.get(required):
+            _add(checks, "static", "required-table-missing", table=required, instance=1)
+    for feature, signature in (("kd", "DBG2"), ("spcr", "SPCR"), ("pptt", "PPTT"), ("bgrt", "BGRT")):
+        if features[feature] and not by_name.get(signature):
+            _add(checks, "static", "required-table-missing", table=signature, instance=1)
+    if features["pci_ecam"]:
+        mcfg = by_name.get("MCFG", [])
+        if not mcfg:
+            _add(checks, "static", "required-table-missing", table="MCFG", instance=1)
+        elif len(mcfg[0].data) < 60 or (len(mcfg[0].data) - 44) % 16:
+            _add(checks, "static", "mcfg-allocation-missing", table="MCFG", instance=1)
+    if features["iort_dma"] and not by_name.get("IORT"):
+        _add(checks, "static", "required-table-missing", table="IORT", instance=1)
+    if features["csrt_hal"] and not by_name.get("CSRT"):
+        _add(checks, "static", "required-table-missing", table="CSRT", instance=1)
+    apic = by_name.get("APIC", [])
+    if apic:
+        gicc = gicd = False
+        data = apic[0].data
+        offset = 36
+        while offset + 2 <= len(data):
+            length = data[offset + 1]
+            if length < 2 or offset + length > len(data):
+                break
+            gicc |= data[offset] == 0x0B and length >= 80
+            gicd |= data[offset] == 0x0C and length >= 24
+            offset += length
+        if not gicc:
+            _add(checks, "static", "madt-gicc-missing", table="APIC", instance=1)
+        if not gicd:
+            _add(checks, "static", "madt-gicd-missing", table="APIC", instance=1)
+    if by_name.get("GTDT") and len(by_name["GTDT"][0].data) < 68:
+        _add(checks, "static", "gtdt-too-short", table="GTDT", instance=1)
+
+
 def _check_static_table_semantics(nodes, features: dict[str, bool], checks: list[dict]) -> None:
     """Apply the graph-independent ACPI rules to a DT producer snapshot."""
     by_name = {}
@@ -442,16 +482,7 @@ def _static_case(directory: Path, case: dict) -> tuple[str, list[dict], list[dic
         if len(data) < 36 or data[:4] != signature.encode("ascii") or int.from_bytes(data[4:8], "little") != len(data) or sum(data) & 0xFF:
             _add(checks, "static", "invalid-table", table=signature, instance=instance)
         coverage.append({"signature": signature, "instance": instance, "windows": "not-run"})
-    required = {"FACP", "DSDT", "APIC", "GTDT"}
-    if features["pci_ecam"]:
-        required.add("MCFG")
-    if features["iort_dma"]:
-        required.add("IORT")
-    if features["csrt_hal"]:
-        required.add("CSRT")
-    for signature in sorted(required):
-        if signature not in instances:
-            _add(checks, "static", "required-table-missing", table=signature, instance=1)
+    _check_table_shapes(static_nodes, features, checks)
     _check_static_table_semantics(static_nodes, features, checks)
     if not _check_resource_values(static_nodes, directory, checks):
         return "incomplete", checks, coverage

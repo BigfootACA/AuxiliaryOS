@@ -74,6 +74,22 @@ def aml_device(name: str, hid: str, uid: int, adr: int) -> bytes:
     return b"\x5b\x82" + pkg + body
 
 
+def semantic_table(signature: str) -> bytes:
+    if signature == "APIC":
+        data = bytearray(table(signature, b"\0" * 104))
+        data[36] = 0x0B
+        data[37] = 80
+        data[116] = 0x0C
+        data[117] = 24
+        data[136] = 3
+        data[9] = 0
+        data[9] = (-sum(data)) & 0xFF
+        return bytes(data)
+    if signature == "GTDT":
+        return table(signature, b"\0" * 32)
+    return table(signature, b"\0")
+
+
 def acpi_ebs_record(directory: Path, graph: graph.Graph, memory: bytes) -> None:
     (directory / "acpi-efi-ebs.json").write_text(json.dumps({
         "schema_version": 1,
@@ -611,6 +627,8 @@ class GraphTest(unittest.TestCase):
         graph.validate_bgrt_status(0x3, 0)
         with self.assertRaises(graph.AcpiError):
             graph.validate_bgrt_status(0x8, 0)
+        with self.assertRaises(graph.AcpiError):
+            graph.validate_bgrt_image_status(0x3, 0)
 
     def test_required_table_shapes_and_feature_gates_fail_closed(self):
         current = self.make_graph()
@@ -775,7 +793,7 @@ exit 0
         rows = []
         for index, signature in enumerate(("FACP", "DSDT", "APIC", "GTDT"), 1):
             name = f"acpi-static-{index:02d}.bin"
-            payload = fadt(0x3000) if signature == "FACP" else table(signature, b"\0")
+            payload = fadt(0x3000) if signature == "FACP" else semantic_table(signature)
             (self.directory / name).write_bytes(payload)
             rows.append({"signature": signature, "instance": 1, "file": name})
         (self.directory / "acpi-static.json").write_text(json.dumps({"schema_version": 1, "tables": rows}), encoding="utf-8")
