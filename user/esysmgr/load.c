@@ -467,6 +467,20 @@ static bool masked(const char*path){
 	return S_ISCHR(st.st_mode)&&!stat("/dev/null",&null)&&st.st_rdev==null.st_rdev;
 }
 
+static bool masked_by_higher_dir(const char*dir,const char*name){
+	char path[600];
+	size_t index;
+
+	for(index=0;index<sizeof(unit_dirs)/sizeof(*unit_dirs);index++)
+		if(!strcmp(unit_dirs[index],dir))break;
+	if(index>=sizeof(unit_dirs)/sizeof(*unit_dirs))return false;
+	for(index++;index<sizeof(unit_dirs)/sizeof(*unit_dirs);index++){
+		snprintf(path,sizeof(path),"%s/units/%s",unit_dirs[index],name);
+		if(masked(path))return true;
+	}
+	return false;
+}
+
 // the units folder of dir: unit files, masks and link folders
 static int load_units_dir(loading*ld,const char*dir){
 	char path[600],stem[256];
@@ -483,6 +497,7 @@ static int load_units_dir(loading*ld,const char*dir){
 		cfg*doc;
 		snprintf(path,sizeof(path),"%s/%s",dir,names[i]);
 		if(has_extension(names[i],stem,sizeof(stem))){
+			if(masked_by_higher_dir(dir,names[i]))continue;
 			unit*existing=staged(ld,stem);
 			char target[600];
 			ssize_t length;
