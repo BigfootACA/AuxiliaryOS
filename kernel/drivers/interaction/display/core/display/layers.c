@@ -96,6 +96,7 @@ static int display_layer_create_owned_int(
 	uintn_t flags,layer_flags,primary_flags;
 	display_layer*layer,*notify=NULL,*primary_layer=NULL;
 	display_device*display=display_from_device(dev);
+	bool hardware=primary&&display_hardware_layers(display);
 	if(result)*result=NULL;
 	if(unlikely(!display||!result||!buffer||!buffer_length||!state||(uint64_t)width>SIZE_MAX||(uint64_t)height>SIZE_MAX))RET(EINVAL);
 	/* INT32_MIN is the reserved, single-owner background plane. */
@@ -108,7 +109,6 @@ static int display_layer_create_owned_int(
 	if((r=screen_init(
 		&layer->screen,buffer,buffer_length,width,height,stride,format
 	))!=0)goto fail;
-	if((r=display_layer_check_allocation(display,NULL,state,width,height,primary,owner))!=0)goto fail;
 	layer->screen.release=display_layer_screen_release;
 	layer->screen.prepare_cpu=display_layer_prepare_cpu;
 	atomic_init(&layer->references);
@@ -128,6 +128,8 @@ static int display_layer_create_owned_int(
 	flags=spinlock_lock_irqsave(&display->screen.lock);
 	layer_flags=spinlock_lock_irqsave(&display->layer_lock);
 	if(unlikely(display->screen.changing||display->screen.flushing||display->composing))r=EBUSY;
+	else if(unlikely(hardware))r=EINVAL;
+	else if((r=display_layer_check_allocation(display,NULL,state,width,height,primary,owner))!=0){}
 	else if(unlikely(display->next_layer_sequence==UINT64_MAX))r=EOVERFLOW;
 	else if((r=display_layer_allocate_id_locked(display,id,&layer->id))==0)
 		for(display_layer*current=display->layers;current;current=current->next)

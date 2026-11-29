@@ -147,7 +147,7 @@ static int qcom_dsi_build_downstream_tree(fdt tree,size_t size,int*controller){
 	fdt32_t phy_ref=cpu_to_fdt32(0x101);
 	fdt32_t panel_ref=cpu_to_fdt32(0x102);
 	fdt32_t visible_circle[]={
-		cpu_to_fdt32(720),cpu_to_fdt32(1280),cpu_to_fdt32(1200),
+		cpu_to_fdt32(720),cpu_to_fdt32(1280),cpu_to_fdt32(600),
 	};
 	fdt32_t rounded_corners[]={
 		cpu_to_fdt32(24),cpu_to_fdt32(24),cpu_to_fdt32(24),cpu_to_fdt32(24),
@@ -350,9 +350,16 @@ static int qcom_dsi_downstream_binding_selftest(void){
 	check(r==0,"parse downstream DSI topology");
 	check(d->connector.safe_area.clip.kind==DISPLAY_CLIP_CIRCLE&&
 		d->connector.safe_area.clip.cx==720&&
-		d->connector.safe_area.clip.radius==1200&&
+		d->connector.safe_area.clip.radius==600&&
 		d->connector.safe_area.corner_radius[0]==24,
 		"retain downstream panel geometry for connector publication");
+	{
+		struct area safe_rect;
+		check(display_safe_area_validate(&d->connector.safe_area,1440,2560)==0&&
+			display_safe_area_content_rect(&d->connector.safe_area,1440,2560,&safe_rect)==0&&
+			safe_rect.d.x>safe_rect.s.x&&safe_rect.d.y>safe_rect.s.y,
+			"validate downstream geometry before connector publication");
+	}
 	check(d->downstream&&d->downstream_active,"select active downstream display wrapper");
 	check(d->downstream_controller_index==0&&d->downstream_intf_id==2,"map DSI1 to DPU interface 2");
 	check(d->downstream_panel_valid&&d->mode_flags==MIPI_DSI_CLOCK_NON_CONTINUOUS&&

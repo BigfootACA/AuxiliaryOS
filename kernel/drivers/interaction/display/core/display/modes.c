@@ -65,7 +65,9 @@ int display_mode_set(device*dev,size_t index){
 	else{
 		mode=&display->modes[index];
 		next_safe_area=display->safe_area;
-		if(mode->width>UINT32_MAX||mode->height>UINT32_MAX||
+		if(mode->width!=display->screen.width||mode->height!=display->screen.height)
+			display_safe_area_invalidate(&next_safe_area);
+		else if(mode->width>UINT32_MAX||mode->height>UINT32_MAX||
 			display_safe_area_validate(&next_safe_area,(uint32_t)mode->width,
 				(uint32_t)mode->height)!=0)
 			display_safe_area_invalidate(&next_safe_area);

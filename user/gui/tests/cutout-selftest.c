@@ -112,11 +112,29 @@ static void test_round_clip(void){
 	area.clip=(gui_clip){.kind=GUI_CLIP_CIRCLE,.cx=120,.cy=120,.radius=120};
 	check(!gui_safe_area_empty(&area),"a circle is a non-empty safe area");
 	check(gui_safe_area_insets(&area,0,240,240,&insets)==0&&
-		insets_are(&insets,36,36,36,36),
+		insets_are(&insets,35,35,35,35),
 		"a 240 pixel circle gets the inscribed square insets");
 	check(gui_safe_area_content_rect(&area,90,240,240,&rect)==0&&
-		rect.x==36&&rect.y==36&&rect.width==168&&rect.height==168,
+		rect.x==35&&rect.y==35&&rect.width==170&&rect.height==170,
 		"rotating a centered circle preserves its safe square");
+}
+
+static void test_largest_rounded_rectangles(void){
+	gui_safe_area area;
+	gui_rect rect;
+	gui_safe_area_clear(&area);
+	for(size_t index=0;index<GUI_SAFE_AREA_CORNER_COUNT;index++)area.corner_radius[index]=20;
+	check(gui_safe_area_content_rect(&area,0,240,240,&rect)==0&&
+		rect.x==6&&rect.y==6&&rect.width==228&&rect.height==228,
+		"four radius-20 corners keep the largest 228 pixel rectangle");
+	for(size_t index=0;index<GUI_SAFE_AREA_CORNER_COUNT;index++)area.corner_radius[index]=90;
+	check(gui_safe_area_content_rect(&area,0,240,240,&rect)==0&&
+		rect.x==26&&rect.y==26&&rect.width==188&&rect.height==188,
+		"four radius-90 corners keep the largest 188 pixel rectangle");
+	for(size_t index=0;index<GUI_SAFE_AREA_CORNER_COUNT;index++)area.corner_radius[index]=120;
+	check(gui_safe_area_content_rect(&area,0,240,240,&rect)==0&&
+		rect.x==35&&rect.y==35&&rect.width==170&&rect.height==170,
+		"four radius-120 corners keep the largest 170 pixel rectangle");
 }
 
 int main(void){
@@ -126,6 +144,7 @@ int main(void){
 	test_rounded_corners();
 	test_rejections();
 	test_round_clip();
+	test_largest_rounded_rectangles();
 	if(failures){
 		printf("cutout selftest: %u failure(s)\n",failures);
 		return 1;

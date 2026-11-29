@@ -36,6 +36,22 @@ static uint32_t gui_safe_area_max(uint32_t first,uint32_t second){
 	return first>second?first:second;
 }
 
+static uint32_t gui_safe_area_corner_inset(uint32_t radius){
+	uint32_t inset=radius;
+	while(inset&&
+		(uint128_t)(2U*inset-1U)*(2U*inset-1U)*2U>
+		(uint128_t)radius*radius*4U)inset--;
+	return radius-inset;
+}
+
+static uint32_t gui_safe_area_circle_half(uint32_t radius){
+	uint32_t half=radius;
+	while(half&&
+		(uint128_t)(2U*half-1U)*(2U*half-1U)*2U>
+		(uint128_t)radius*radius*4U)half--;
+	return half;
+}
+
 static int gui_safe_area_rotate_cutout(
 	const gui_cutout*cutout,uint32_t rotation,uint32_t physical_width,
 	uint32_t physical_height,uint32_t logical_width,uint32_t logical_height,
@@ -85,10 +101,22 @@ static void gui_safe_area_rotate_corners(
 ){
 	uint32_t corner_left,corner_right,corner_top,corner_bottom;
 	(void)physical_width;(void)physical_height;(void)logical_width;(void)logical_height;
-	corner_left=gui_safe_area_max(area->corner_radius[0],area->corner_radius[3]);
-	corner_top=gui_safe_area_max(area->corner_radius[0],area->corner_radius[1]);
-	corner_right=gui_safe_area_max(area->corner_radius[1],area->corner_radius[2]);
-	corner_bottom=gui_safe_area_max(area->corner_radius[2],area->corner_radius[3]);
+	corner_left=gui_safe_area_max(
+		gui_safe_area_corner_inset(area->corner_radius[0]),
+		gui_safe_area_corner_inset(area->corner_radius[3])
+	);
+	corner_top=gui_safe_area_max(
+		gui_safe_area_corner_inset(area->corner_radius[0]),
+		gui_safe_area_corner_inset(area->corner_radius[1])
+	);
+	corner_right=gui_safe_area_max(
+		gui_safe_area_corner_inset(area->corner_radius[1]),
+		gui_safe_area_corner_inset(area->corner_radius[2])
+	);
+	corner_bottom=gui_safe_area_max(
+		gui_safe_area_corner_inset(area->corner_radius[2]),
+		gui_safe_area_corner_inset(area->corner_radius[3])
+	);
 	switch(rotation){
 	case 0:
 		insets->left=gui_safe_area_max(insets->left,corner_left);
@@ -149,8 +177,7 @@ static int gui_safe_area_circle_insets(
 	if(!radius||area->clip.cx>physical_width||area->clip.cy>physical_height||
 		radius>area->clip.cx||radius>physical_width-area->clip.cx||
 		radius>area->clip.cy||radius>physical_height-area->clip.cy)return ERANGE;
-	half=radius;
-	while(2ULL*half*half>radius*radius)half--;
+	half=gui_safe_area_circle_half((uint32_t)radius);
 	switch(rotation){
 	case 0:cx=area->clip.cx,cy=area->clip.cy;break;
 	case 90:cx=physical_height-area->clip.cy,cy=area->clip.cx;break;

@@ -36,7 +36,14 @@ static int display_safe_area_layer_flush(device*dev,const area*dirty){
 	return 0;
 }
 
+static int display_safe_area_layer_set_mode(device*dev,const display_mode*mode){
+	(void)dev;
+	(void)mode;
+	return 0;
+}
+
 static const display_ops display_safe_area_layer_ops={
+	.set_mode=display_safe_area_layer_set_mode,
 	.flush=display_safe_area_layer_flush,
 };
 
@@ -104,6 +111,35 @@ static void display_safe_area_layer_test(void){
 		"a reserved face layer without a committed grant stays inside the safe area");
 	if(trusted)(void)display_layer_destroy_owned(trusted,&fixture);
 	if(fixture.display.registered)(void)display_device_unregister(&fixture.display);
+}
+
+static void display_safe_area_mode_test(void){
+	static const display_mode modes[]={
+		{.id=0,.width=24,.height=24,.stride=24U*4U,
+			.buffer_length=24U*24U*4U,.format=FORMAT_RGBA8888},
+		{.id=1,.width=32,.height=32,.stride=32U*4U,
+			.buffer_length=32U*32U*4U,.format=FORMAT_RGBA8888},
+	};
+	display_safe_area_layer_fixture fixture;
+	display_safe_area safe={0};
+	int r;
+	memzero(&fixture,sizeof(fixture));
+	fixture.dev=(device){.driver=&display_safe_area_layer_driver.driver};
+	fixture.dev.data=&fixture;
+	r=display_device_init_private(
+		&fixture.display,&fixture.dev,fixture.output,sizeof(fixture.output),
+		modes,ARRAY_SIZE(modes),0
+	);
+	check(!r,"initialize a two-mode output for geometry fencing");
+	if(r)return;
+	safe.clip=(struct display_clip){
+		.kind=DISPLAY_CLIP_CIRCLE,.cx=12,.cy=12,.radius=12,
+	};
+	display_device_set_safe_area(&fixture.display,&safe);
+	r=display_mode_set(&fixture.dev,1);
+	check(!r&&fixture.display.safe_area.invalid,
+		"mode changes invalidate geometry without a transform");
+	(void)display_device_unregister(&fixture.display);
 }
 
 static int display_safe_area_selftest(void){
@@ -196,7 +232,26 @@ static int display_safe_area_selftest(void){
 		!display_safe_area_pixel_allowed(&area,240,240,120,120)&&
 		display_safe_area_content_rect(&area,240,240,&content)==ENOSPC,
 		"overlapping corner radii fail closed");
+	display_safe_area_clear(&area);
+	area.corner_radius[0]=20,area.corner_radius[1]=20;
+	area.corner_radius[2]=20,area.corner_radius[3]=20;
+	check(display_safe_area_content_rect(&area,240,240,&content)==0&&
+		content.s.x==6&&content.s.y==6&&content.d.x==234&&content.d.y==234,
+		"four radius-20 corners keep the largest 228 pixel rectangle");
+	display_safe_area_clear(&area);
+	area.corner_radius[0]=90,area.corner_radius[1]=90;
+	area.corner_radius[2]=90,area.corner_radius[3]=90;
+	check(display_safe_area_content_rect(&area,240,240,&content)==0&&
+		content.s.x==26&&content.s.y==26&&content.d.x==214&&content.d.y==214,
+		"four radius-90 corners keep the largest 188 pixel rectangle");
+	display_safe_area_clear(&area);
+	area.corner_radius[0]=120,area.corner_radius[1]=120;
+	area.corner_radius[2]=120,area.corner_radius[3]=120;
+	check(display_safe_area_content_rect(&area,240,240,&content)==0&&
+		content.s.x==35&&content.s.y==35&&content.d.x==205&&content.d.y==205,
+		"four radius-120 corners keep the largest 170 pixel rectangle");
 	display_safe_area_layer_test();
+	display_safe_area_mode_test();
 	return failed?EINVAL:0;
 }
 

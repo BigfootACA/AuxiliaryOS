@@ -408,7 +408,20 @@ void display_device_set_physical_size(display_device*display,uint32_t width_mm,u
 
 void display_device_set_safe_area(display_device*display,const display_safe_area*area){
 	uint32_t count;
+	uintn_t flags;
 	if(unlikely(!display))return;
+	if(!display->registered){
+		count=area?MIN(area->cutout_count,DISPLAY_SAFE_AREA_CUTOUT_MAX):0;
+		display->safe_area=area?(display_safe_area){
+			.clip=area->clip,.invalid=area->invalid,.cutout_count=count,
+		}: (display_safe_area){0};
+		if(area)memcpy(display->safe_area.cutouts,area->cutouts,
+			count*sizeof(area->cutouts[0]));
+		if(area)memcpy(display->safe_area.corner_radius,area->corner_radius,
+			sizeof(display->safe_area.corner_radius));
+		return;
+	}
+	flags=spinlock_lock_irqsave(&display->screen.lock);
 	count=area?MIN(area->cutout_count,DISPLAY_SAFE_AREA_CUTOUT_MAX):0;
 	display->safe_area=area?(display_safe_area){
 		.clip=area->clip,
@@ -423,12 +436,34 @@ void display_device_set_safe_area(display_device*display,const display_safe_area
 		display->safe_area.corner_radius,area->corner_radius,
 		sizeof(display->safe_area.corner_radius)
 	);
+	spinlock_unlock_irqrestore(&display->screen.lock,flags);
 }
 
 int display_get_safe_area(device*dev,display_safe_area*area){
 	display_device*display=display_from_device(dev);
+	uintn_t flags;
 	if(unlikely(!display||!area))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&display->screen.lock);
 	*area=display->safe_area;
+	spinlock_unlock_irqrestore(&display->screen.lock,flags);
+	return 0;
+}
+
+int display_get_safe_area_snapshot(
+	device*dev,display_safe_area*area,uint32_t*width,uint32_t*height
+){
+	display_device*display=display_from_device(dev);
+	uintn_t flags;
+	if(unlikely(!display||!area||!width||!height))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&display->screen.lock);
+	if(unlikely(display->screen.width>UINT32_MAX||display->screen.height>UINT32_MAX)){
+		spinlock_unlock_irqrestore(&display->screen.lock,flags);
+		RET(EOVERFLOW);
+	}
+	*area=display->safe_area;
+	*width=(uint32_t)display->screen.width;
+	*height=(uint32_t)display->screen.height;
+	spinlock_unlock_irqrestore(&display->screen.lock,flags);
 	return 0;
 }
 
@@ -473,12 +508,19 @@ bool display_layer_owner_matches(const display_layer*layer,const void*owner){
 
 bool display_hardware_layers(const display_device*display){
 	const display_driver*driver;
-	area safe;
+	display_safe_area safe_area;
+	area content;
+	uint32_t width,height;
+	uintn_t flags;
 	if(unlikely(!display||!display->dev||!display->dev->driver))return false;
-	if(!display_safe_area_empty(&display->safe_area)){
-		if(display_safe_area_content_rect(&display->safe_area,
-			(uint32_t)display->screen.width,(uint32_t)display->screen.height,&safe)!=0||
-			safe.s.x||safe.s.y||safe.d.x!=display->screen.width||safe.d.y!=display->screen.height)
+	flags=spinlock_lock_irqsave((spinlock*)&display->screen.lock);
+	safe_area=display->safe_area;
+	width=(uint32_t)display->screen.width;
+	height=(uint32_t)display->screen.height;
+	spinlock_unlock_irqrestore((spinlock*)&display->screen.lock,flags);
+	if(!display_safe_area_empty(&safe_area)){
+		if(display_safe_area_content_rect(&safe_area,width,height,&content)!=0||
+			content.s.x||content.s.y||content.d.x!=width||content.d.y!=height)
 			return false;
 	}
 	driver=(const display_driver*)display->dev->driver;
@@ -1484,6 +1526,8 @@ static int display_screen_flush(screen*scr,const area*dirty){
 	const display_driver*driver;
 	display_layer_snapshot*snapshots=NULL;
 	display_layer_view*views=NULL;
+	display_safe_area safe_area;
+	uint32_t safe_width,safe_height;
 	if(unlikely(!scr||!dirty||!(display=display_from_device(scr->owner))))RET(ENODEV);
 	driver=(const display_driver*)display->dev->driver;
 	composed=*dirty;
@@ -1552,7 +1596,15 @@ static int display_screen_flush(screen*scr,const area*dirty){
 			if(!r)r=stamp;
 		}
 		if(begin)composed_at=timer_read_tick();
-		if(!r)r=display_safe_area_mask(&display->safe_area,&display->screen,&composed);
+		if(!r){
+			if(display_get_safe_area_snapshot(display->dev,&safe_area,
+				&safe_width,&safe_height)!=0)r=ENODEV;
+			else{
+				(void)safe_width;
+				(void)safe_height;
+				r=display_safe_area_mask(&safe_area,&display->screen,&composed);
+			}
+		}
 		if(!r&&driver->ops&&driver->ops->flush)
 			r=driver->ops->flush(display->dev,&composed);
 		if(begin)flushed=timer_read_tick();

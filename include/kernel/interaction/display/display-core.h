@@ -314,6 +314,9 @@ extern int display_get_physical_size(device*dev,uint32_t*width_mm,uint32_t*heigh
  * no cutout or rounded corner. */
 extern void display_device_set_safe_area(display_device*display,const display_safe_area*area);
 extern int display_get_safe_area(device*dev,display_safe_area*area);
+extern int display_get_safe_area_snapshot(
+	device*dev,display_safe_area*area,uint32_t*width,uint32_t*height
+);
 extern void display_safe_area_clear(display_safe_area*area);
 extern void display_safe_area_invalidate(display_safe_area*area);
 extern bool display_safe_area_empty(const display_safe_area*area);
