@@ -4,23 +4,14 @@
 #include<stdlib.h>
 #include<string.h>
 #include<stdio.h>
-#include<kernel/core/cmdline.h>
 #include<kernel/core/irq.h>
 #include<kernel/core/log.h>
 #include<kernel/task/task-api.h>
 #include<kernel/time/timer.h>
 #include"cpufreq-domain.h"
 
-static char default_governor[24]="schedutil";
 static unsigned next_id;
 static void sugov_update_idle_state(cpufreq_domain*d);
-
-REGISTER_EARLY_CMDLINE(cpufreq_governor){
-	.key="cpufreq.default_governor=",
-	.type=cmd_cb_str,
-	.target.ptr=default_governor,
-	.val_len=sizeof(default_governor),
-};
 
 static dvfs_status status(cpufreq_domain*d){
 	cpufreq_policy*p=&d->policy;
@@ -423,7 +414,8 @@ int cpufreq_policy_init(cpufreq_domain*d){
 		.user_min=d->opps[0].frequency_hz,
 		.user_max=d->opps[d->opp_count-1].frequency_hz,
 		.cur=d->opps[d->current_opp].frequency_hz,
-		.governor=find_governor(default_governor)?:&governors[2]};
+		/* Android bootloaders prepend their own governor choice; ours is fixed. */
+		.governor=&governors[2]};
 	if(d->opp_count>UINT_MAX||d->cpu_count>SIZE_MAX/sizeof(*d->cooling))return EOVERFLOW;
 	d->samples=zalloc(d->cpu_count*sizeof(*d->samples));
 	d->cooling=zalloc(d->cpu_count*sizeof(*d->cooling));

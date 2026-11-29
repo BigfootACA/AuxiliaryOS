@@ -3366,7 +3366,7 @@ if [ "${ARCH:-arm64}" = arm64 ]&&
 fi
 
 for cpus in 1 4;do
-	run_case "dvfs-smp$cpus" "$cpus" yes "loglevel=6 driver_selftest=dvfs,scmi-cpufreq kernel_only_test"
+	run_case "dvfs-smp$cpus" "$cpus" yes "loglevel=6 driver_selftest=dvfs,scmi-cpufreq kernel_only_test cpufreq.default_governor=performance"
 	expect_in "dvfs-smp$cpus" "$LOGDIR/dvfs-smp$cpus.log" \
 		'DVFS self test done: [1-9][0-9]* passed, 0 failed' \
 		"DVFS governors, cooling maps and IPCBUS properties pass"
