@@ -37,6 +37,7 @@ static int evdev_open(file*fo,void*data){
 	client->clock_id=CLOCK_MONOTONIC;
 	client->clock_available=true;
 	spinlock_init(&client->lock);
+	mutex_init(&client->operation_lock,"evdev-operation");
 	client->wait=wait_queue_initiator("evdev-client");
 	flags=spinlock_lock_irqsave(&device->lock);
 	if(device->disconnected||!device->input){
@@ -58,7 +59,9 @@ static int evdev_close(file*fo){
 	evdev_client**at;
 	input_dev*input=NULL;
 	uintn_t device_flags,client_flags;
+	int r;
 	if(!client||!(device=client->device))return EINVAL;
+	if((r=mutex_lock_uninterruptible(&client->operation_lock))!=0)return r;
 	fo->private=NULL;
 	device_flags=spinlock_lock_irqsave(&device->lock);
 	for(at=&device->clients;*at&&*at!=client;at=&(*at)->next);
@@ -79,6 +82,7 @@ static int evdev_close(file*fo){
 		input_device_put(input);
 	}
 	for(unsigned type=0;type<EV_CNT;type++)free(client->masks[type]);
+	mutex_unlock(&client->operation_lock);
 	free(client);
 	evdev_device_put(device);
 	return 0;
@@ -141,16 +145,22 @@ static int evdev_write(
 	if(!client||!done||(!buffer&&length))return EINVAL;
 	if(kiosk_guard_input_check(true))return EPERM;
 	*done=0;
+	if((r=mutex_lock_uninterruptible(&client->operation_lock))!=0)return r;
 	length=MIN(length,(size_t)EVDEV_WRITE_MAX);
-	if(length&&length<sizeof(*events))return EINVAL;
+	if(length&&length<sizeof(*events)){
+		mutex_unlock(&client->operation_lock);
+		return EINVAL;
+	}
 	count=length/sizeof(*events);
 	flags=spinlock_lock_irqsave(&client->device->lock);
 	if(client->revoked||client->device->disconnected||!(input=client->device->input)){
 		spinlock_unlock_irqrestore(&client->device->lock,flags);
+		mutex_unlock(&client->operation_lock);
 		return ENODEV;
 	}
 	if((r=input_device_get(input))!=0){
 		spinlock_unlock_irqrestore(&client->device->lock,flags);
+		mutex_unlock(&client->operation_lock);
 		return r;
 	}
 	spinlock_unlock_irqrestore(&client->device->lock,flags);
@@ -159,11 +169,13 @@ static int evdev_write(
 			events[i].type,events[i].code,events[i].value);
 		if(r){
 			input_device_put(input);
+			mutex_unlock(&client->operation_lock);
 			return r;
 		}
 		*done=(i+1U)*sizeof(*events);
 	}
 	input_device_put(input);
+	mutex_unlock(&client->operation_lock);
 	return 0;
 }
 
@@ -368,10 +380,16 @@ int evdev_client_set_grab(evdev_client*client,bool grab){
 int evdev_client_revoke(evdev_client*client,uint64_t value){
 	input_dev*input=NULL;
 	uintn_t device_flags,client_flags;
+	bool serialize;
+	int r;
 	if(!client||value)return EINVAL;
+	/* Synthetic queue fixtures have no input device and predate this lock. */
+	serialize=client->device&&client->device->input!=NULL;
+	if(serialize&&(r=mutex_lock_uninterruptible(&client->operation_lock))!=0)return r;
 	device_flags=spinlock_lock_irqsave(&client->device->lock);
 	if(client->revoked||client->device->disconnected){
 		spinlock_unlock_irqrestore(&client->device->lock,device_flags);
+		if(serialize)mutex_unlock(&client->operation_lock);
 		return ENODEV;
 	}
 	if(client->device->grab==client){
@@ -390,6 +408,7 @@ int evdev_client_revoke(evdev_client*client,uint64_t value){
 		input_ff_flush(input,client);
 		input_device_put(input);
 	}
+	if(serialize)mutex_unlock(&client->operation_lock);
 	return 0;
 }
 

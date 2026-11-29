@@ -486,17 +486,32 @@ static int evdev_ff_upload(
 		return r;
 	}
 	spinlock_unlock_irqrestore(&client->device->lock,device_flags);
+	if((r=mutex_lock_uninterruptible(&client->operation_lock))!=0){
+		input_device_put(input);
+		return r;
+	}
+	device_flags=spinlock_lock_irqsave(&client->device->lock);
+	if(client->revoked||client->device->disconnected||client->device->input!=input){
+		spinlock_unlock_irqrestore(&client->device->lock,device_flags);
+		mutex_unlock(&client->operation_lock);
+		input_device_put(input);
+		return ENODEV;
+	}
+	spinlock_unlock_irqrestore(&client->device->lock,device_flags);
 	if((r=evdev_copy_from_user(mm,&wire,value,sizeof(wire)))!=0){
+		mutex_unlock(&client->operation_lock);
 		input_device_put(input);
 		return r;
 	}
 	memcpy(&effect,&wire,sizeof(effect));
 	if(effect.type==FF_PERIODIC&&effect.u.periodic.waveform==FF_CUSTOM&&effect.u.periodic.custom_len){
 		if((size_t)effect.u.periodic.custom_len>SIZE_MAX/sizeof(*samples)){
+			mutex_unlock(&client->operation_lock);
 			input_device_put(input);
 			return EOVERFLOW;
 		}
 		if(!(samples=zalloc(effect.u.periodic.custom_len*sizeof(*samples)))){
+			mutex_unlock(&client->operation_lock);
 			input_device_put(input);
 			return ENOMEM;
 		}
@@ -505,6 +520,7 @@ static int evdev_ff_upload(
 			effect.u.periodic.custom_len*sizeof(*samples)
 		))!=0){
 			free(samples);
+			mutex_unlock(&client->operation_lock);
 			input_device_put(input);
 			return r;
 		}
@@ -513,6 +529,7 @@ static int evdev_ff_upload(
 	r=input_ff_upload(input,&effect,client);
 	free(samples);
 	input_device_put(input);
+	mutex_unlock(&client->operation_lock);
 	if(r)return r;
 	if(value>UINT64_MAX-offsetof(evdev_ff_effect,id))return EFAULT;
 	return evdev_copy_to_user(mm,value+offsetof(evdev_ff_effect,id),&effect.id,sizeof(effect.id));
@@ -572,7 +589,20 @@ int evdev_ioctl(file*fo,uint64_t action,uint64_t value,struct mm_struct*mm,intn_
 			return r;
 		}
 		spinlock_unlock_irqrestore(&device->lock,device_flags);
+		if((r=mutex_lock_uninterruptible(&client->operation_lock))!=0){
+			input_device_put(input);
+			return r;
+		}
+		device_flags=spinlock_lock_irqsave(&device->lock);
+		if(client->revoked||device->disconnected||device->input!=input){
+			spinlock_unlock_irqrestore(&device->lock,device_flags);
+			mutex_unlock(&client->operation_lock);
+			input_device_put(input);
+			return ENODEV;
+		}
+		spinlock_unlock_irqrestore(&device->lock,device_flags);
 		r=input_ff_erase(input,(int)value,client);
+		mutex_unlock(&client->operation_lock);
 		input_device_put(input);
 		return r;
 	}

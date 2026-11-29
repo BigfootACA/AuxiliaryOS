@@ -360,9 +360,12 @@ static int hv_worker(void*argument){
 		if(r&&r!=ETIMEDOUT)continue;
 		mutex_lock_uninterruptible(&h->lock);
 		if(h->quiescing){
-			if(h->playing)(void)hv_stop_locked(h);
+			r=h->playing?hv_stop_locked(h):0;
 			mutex_unlock(&h->lock);
-			break;
+			if(!r)break;
+			/* Keep the worker alive so a lost stop can be retried. */
+			task_msleep(HV_HAP_STOP_POLL_MS);
+			continue;
 		}
 		if(h->playing)(void)qcom_hv_hap_step(h,timer_read_milliseconds());
 		mutex_unlock(&h->lock);
@@ -372,31 +375,30 @@ static int hv_worker(void*argument){
 
 static int qcom_hv_hap_remove(device*dev){
 	qcom_hv_haptics*h=dev?dev->data:NULL;
-	int r=0,stop=0;
+	int r=0;
 	if(!h)return EINVAL;
-	if(h->notifier_registered){
-		(void)kern_reboot_notify_unregister(REBOOT_PRIO_EARLY,
-			qcom_hv_hap_reboot,h);
-		h->notifier_registered=false;
-	}
-	(void)qcom_hv_hap_quiesce(h);
+	if((r=qcom_hv_hap_quiesce(h))!=0)
+		return r;
 	if(h->worker_started){
 		do{r=task_join(h->worker,NULL);}while(r==EINTR);
+		if(r)return r;
 		h->worker_started=false;
 	}else if(h->worker){
 		task_free(h->worker);
 		h->worker=NULL;
 	}
-	mutex_lock_uninterruptible(&h->lock);
-	if(h->playing)stop=hv_stop_locked(h);
-	mutex_unlock(&h->lock);
-	if(!r)r=stop;
+	if(h->notifier_registered){
+		r=kern_reboot_notify_unregister(REBOOT_PRIO_EARLY,
+			qcom_hv_hap_reboot,h);
+		if(r)return r;
+		h->notifier_registered=false;
+	}
 	if(h->registered){
 		int unregister=input_unregister_device(&h->input);
-		if(!r)r=unregister;
+		if(unregister)return unregister;
 		h->registered=false;
 	}else input_ff_destroy(&h->input);
-	return r;
+	return 0;
 }
 
 static int qcom_hv_hap_probe(device*dev){

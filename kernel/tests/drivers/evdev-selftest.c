@@ -5,10 +5,12 @@
 #include<limits.h>
 #include<stddef.h>
 #include<stdlib.h>
+#include<stdio.h>
 #include<string.h>
 #include<kernel/core/irq.h>
 #include<kernel/core/log.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/task/task-api.h>
 #include<kernel/time/timer.h>
 #include"../../drivers/interaction/input/core/evdev-private.h"
 
@@ -464,6 +466,36 @@ static int evdev_test_inject_ff_playback(input_dev*device,unsigned effect_id,int
 	return 0;
 }
 
+typedef struct evdev_revoke_race{
+	evdev_client*client;
+	completion armed,done;
+	task*worker;
+	int result;
+	bool delayed;
+}evdev_revoke_race;
+
+static int evdev_test_revoke_worker(void*argument){
+	evdev_revoke_race*race=argument;
+	(void)wait_for_completion_uninterruptible(&race->armed);
+	race->result=evdev_client_revoke(race->client,0);
+	complete(&race->done);
+	return 0;
+}
+
+static void evdev_test_revoke_delay(
+	input_dev*device,unsigned type,unsigned code,int value,void*data
+){
+	evdev_revoke_race*race=data;
+	(void)device;
+	(void)code;
+	(void)value;
+	if(type==EV_KEY&&!race->delayed){
+		race->delayed=true;
+		complete(&race->armed);
+		task_msleep(10);
+	}
+}
+
 static void evdev_test_event_injection(void){
 	evdev_inject_handler_state source_state={0},owner_state={0};
 	evdev_inject_device_state device_state={0};
@@ -501,7 +533,7 @@ static void evdev_test_event_injection(void){
 	if(!r)r=input_set_capability(device,EV_REP,REP_DELAY);
 	if(!r)r=input_set_capability(device,EV_FF,FF_RUMBLE);
 	if(!r)r=input_set_capability(device,EV_PWR,0);
-	if(!r)r=input_ff_create(device,1);
+	if(!r)r=input_ff_create(device,2);
 	evdev_test_check(r==0,"prepare all injected event classes");
 	if(r)goto cleanup;
 	device->ff->upload=evdev_test_inject_ff_upload;
@@ -512,6 +544,80 @@ static void evdev_test_event_injection(void){
 	r=input_ff_upload(device,&effect,&effect_owner);
 	evdev_test_check(r==0&&effect.id==0,"upload an effect for effect-ID injection");
 	if(r)goto cleanup;
+	{
+		file*first_file=NULL,*second_file=NULL;
+		input_ff_effect evdev_effect=effect;
+		evdev_event ff_event={.type=EV_FF,.code=1,.value=3};
+		evdev_device*evdev=(evdev_device*)device->evdev_data;
+		char path[FILE_PATH_MAX];
+		size_t written=0;
+		int first_write,second_write;
+		if(evdev&&snprintf(path,sizeof(path),"/dev/%s",evdev->name)<(int)sizeof(path)&&
+			!file_open(NULL,&first_file,path,FILE_RW)&&
+			!file_open(NULL,&second_file,path,FILE_RW)){
+			evdev_effect.id=-1;
+			r=input_ff_upload(device,&evdev_effect,first_file->private);
+			evdev_test_check(!r&&evdev_effect.id==1,
+				"allocate an effect for each real evdev open");
+			ff_event.code=(uint16_t)evdev_effect.id;
+			second_write=file_write(second_file,&ff_event,sizeof(ff_event),&written);
+			evdev_test_check(second_write==EACCES&&!written&&device_state.playbacks==0,
+				"evdev write rejects a force-feedback slot owned by another open");
+			written=0;
+			first_write=file_write(first_file,&ff_event,sizeof(ff_event),&written);
+			evdev_test_check(!first_write&&written==sizeof(ff_event)&&
+				device_state.playbacks==1&&device_state.last_effect==1,
+				"evdev write drives a slot through its owning open");
+			{
+				evdev_revoke_race race={
+					.client=first_file->private,.result=EINTR,
+				};
+				input_handler revoke_handler={
+					.event=evdev_test_revoke_delay,.data=&race,
+				};
+				evdev_event race_events[]={
+					{.type=EV_KEY,.code=KEY_A,.value=1},
+					{.type=EV_FF,.code=1,.value=3},
+					{.type=EV_KEY,.code=KEY_A,.value=0},
+				};
+				unsigned before_revoke=device_state.playbacks;
+				bool handler_registered=false;
+				completion_init(&race.armed,"evdev-revoke-armed");
+				completion_init(&race.done,"evdev-revoke-done");
+				if(!input_register_handler(&revoke_handler))handler_registered=true;
+				if(handler_registered){
+					race.worker=task_create_kernel_ex(
+						"evdev-revoke-race",evdev_test_revoke_worker,&race,
+						TASK_PRIORITY_DEFAULT,false);
+					if(!race.worker||task_start(race.worker)!=0){
+						if(race.worker)task_free(race.worker);
+						race.worker=NULL;
+					}
+				}
+				if(race.worker){
+					written=0;
+					first_write=file_write(first_file,race_events,
+						sizeof(race_events),&written);
+					(void)wait_for_completion_uninterruptible(&race.done);
+					(void)task_join(race.worker,NULL);
+					race.worker=NULL;
+					evdev_test_check(
+						!first_write&&written==sizeof(race_events)&&
+						race.result==0&&device->ff->owners[1]==NULL&&
+						device_state.playbacks==before_revoke+2,
+						"revoke serializes with an in-flight evdev write and releases its slot");
+				}
+				else evdev_test_check(false,"start the deterministic evdev revoke race");
+				if(handler_registered)(void)input_unregister_handler(&revoke_handler);
+			}
+		}else{
+			evdev_test_check(false,"open the registered evdev node for production-path checks");
+		}
+		if(second_file)file_close(second_file);
+		if(first_file)file_close(first_file);
+		input_flush_events(device);
+		device_state.playbacks=0;
+	}
 	if(!(r=input_register_handler(&source)))source_registered=true;
 	if(!r&&!(r=input_register_handler(&owner)))owner_registered=true;
 	evdev_test_check(source_registered&&owner_registered,"register independent injecting and grabbing handlers");
@@ -567,12 +673,8 @@ static void evdev_test_event_injection(void){
 		device_state.playbacks==0,
 		"treat an unowned injected force-feedback code as denied"
 	);
-#ifdef HV_HAP_REVIEW_API
 	input_inject_event_owned(device,&owner,&effect_owner,EV_FF,
 		(unsigned)effect.id,3);
-#else
-	input_ff_play(device,effect.id,3,&effect_owner);
-#endif
 	evdev_test_check(device_state.playbacks==1&&
 		device_state.last_effect==(unsigned)effect.id&&device_state.last_value==3,
 		"an explicitly owned injection drives the force-feedback slot");
@@ -905,11 +1007,7 @@ static void evdev_test_force_feedback(void){
 		"reject a missing owner through the input output path"
 	);
 	evdev_test_check(
-#ifdef HV_HAP_REVIEW_API
 		input_ff_event_owned(device,EV_FF,0,3,&first_owner)==0&&
-#else
-		input_ff_play(device,0,3,&first_owner)==0&&
-#endif
 		state.playbacks==1&&state.last_value==3,
 		"play an uploaded effect through the owned force-feedback hook"
 	);

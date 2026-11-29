@@ -10,9 +10,6 @@
 #define HV_HAP_MIN_MS 10U
 #define HV_HAP_MAX_MS 250U
 #define HV_HAP_MIN_OFF_MS 100U
-#define HV_HAP_REVIEW_API 1
-#define HV_HAP_REVIEW_API 1
-
 typedef struct qcom_hv_hap_config{
 	uint16_t cfg,ptn,hbst;
 	bool has_hbst;

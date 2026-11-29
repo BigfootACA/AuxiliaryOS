@@ -11,6 +11,7 @@
 #include<kernel/fs/filesystem.h>
 #include<kernel/interaction/input/evdev.h>
 #include<kernel/interaction/input/input.h>
+#include<kernel/task/sync.h>
 #include<kernel/task/poll.h>
 
 #define EVDEV_MAJOR 13
@@ -23,6 +24,8 @@ struct evdev_client{
 	evdev_device*device;
 	evdev_client*next;
 	spinlock lock;
+	/* Serializes writes/FF mutations with revoke and close. */
+	mutex operation_lock;
 	wait_queue wait;
 	evdev_event events[EVDEV_CLIENT_QUEUE_LEN];
 	unsigned tail;
