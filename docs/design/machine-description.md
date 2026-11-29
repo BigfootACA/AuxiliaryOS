@@ -222,10 +222,17 @@ FDT (section 1).
   - The list is closed, so a property that a DT would write as a phandle, or
     that needs the DT parent (`pinctrl-*`, `interrupts`, `reg`, `clocks`,
     `*-supply`, `*-gpios`), can never appear.
-- **No phandles in a description.** A `phandle` or `linux,phandle` property
-  anywhere in a description is a structural failure (section 5.1). A phandle
-  lookup inside a description therefore never finds a node, so no phandle
-  value can collide with a live one.
+- **No phandles outside `smbios`.** A `phandle` or `linux,phandle` property in
+  any section but `smbios` is a structural failure (section 5.1).
+  - The SMBIOS schema keeps its own phandle references between tables
+    (include/dt-bindings/firmware/smbios.md). Inside `smbios`, only the
+    `/smbios/table@N` nodes may carry a phandle, so an SMBIOS reference can
+    only name a table of the same description: never a described child, a
+    `devices` entry or a live node. Those table nodes are never targets or
+    children.
+  - A described child carries only its closed property list, which holds no
+    phandle-valued property. So no `of_*` call on it finds a phandle to
+    resolve, and no description phandle can be mistaken for a live node.
 - **References.**
   - References to live nodes are path properties named `*-node`, resolved
     against the live DT at activation.
@@ -282,11 +289,20 @@ rejected as a whole, never partly applied, when any of these fails:
   is a resolution question, not a structural one);
 - the `smbios` section passes the SMBIOS schema and its type allowlist
   (section 8).
-- no node anywhere carries a `phandle` or `linux,phandle` property
-  (section 4.4).
+- no node outside the `smbios` section carries a `phandle` or
+  `linux,phandle` property, and inside it only `/smbios/table@N` nodes do
+  (section 4.4);
+- the `smbios` section passes the SMBIOS binding's own checks, including its
+  numeric `status` field, instead of the string rules above. The section name
+  alone decides which rules apply, never the content.
 
 Embedded descriptions are validated by the same checker at build time; a
 failing file fails the build.
+- The build-time tool runs the kernel's own structural checks.
+- It also runs the SMBIOS builder on the `smbios` section, against a root that
+  the first `match-*` node fits and a baseline generated from one CPU and one
+  memory range. So `fill-from-system` fields resolve at build time; their real
+  values come from the running system.
 
 ### 5.2 Privilege and audit
 
@@ -696,7 +712,8 @@ with an embedded test description):
   - live DT children shadow them;
   - an unlisted property, a subnode, a disallowed compatible, an unknown
     container name and an unresolvable `*-node` each reject the entry;
-  - a `phandle` anywhere rejects the description;
+  - a `phandle` outside `smbios` rejects the description, and `smbios`
+    phandle references stay valid;
   - a second child in `serdev-children`, and a `power-node` with other
     pinctrl states or a matching driver, each reject the entry;
   - `scan_driver()` creates exactly one device for a described child, under
