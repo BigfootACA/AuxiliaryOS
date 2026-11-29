@@ -2,6 +2,7 @@
 #define TAG "hinge-fold"
 #include <defines.h>
 #include <errno.h>
+#include <libfdt.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,6 +11,7 @@
 #include <kernel/core/driver.h>
 #include <kernel/core/log.h>
 #include <kernel/core/of.h>
+#include <kernel/core/system-state.h>
 #include <kernel/ipc/ipcbus.h>
 #include <kernel/sensors/sensor.h>
 #include <kernel/task/sync.h>
@@ -40,13 +42,26 @@ typedef struct hinge_fold {
 	bool stop_rebind;
 	bool available;
 	bool have_previous;
+	bool error_active;
 	unsigned int rebind_failures;
 	uint64_t rebind_next_ms;
 	uint64_t revision;
+	uint64_t error_since_ns;
+	uint64_t last_valid_ns;
+	uint64_t generation;
 	int64_t angle;
 	int64_t previous;
+	uint32_t folded_threshold;
+	uint32_t tabletop_low;
+	uint32_t tabletop_high;
+	uint32_t flat_threshold;
+	uint32_t deadband;
 	const char *posture;
 } hinge_fold;
+
+#define HINGE_ERROR_TIMEOUT_NS UINT64_C(100000000)
+#define HINGE_RETRY_INITIAL_MS 20U
+#define HINGE_RETRY_MAX_MS 1000U
 
 extern int hinge_fold_provider_probe(device *dev);
 extern int hinge_fold_provider_remove(device *dev);
@@ -89,13 +104,14 @@ task *hinge_fold_test_rebind_worker(device *dev)
 }
 #endif
 
-static const char *posture_for_angle(int64_t angle)
+static const char *posture_for_angle(const hinge_fold *fold, int64_t angle)
 {
-	if (angle <= 15)
+	if (angle <= (int64_t)fold->folded_threshold)
 		return "folded";
-	if (angle >= 170)
+	if (angle >= (int64_t)fold->flat_threshold)
 		return "flat";
-	if (angle >= 30 && angle <= 155)
+	if (angle >= (int64_t)fold->tabletop_low &&
+	    angle <= (int64_t)fold->tabletop_high)
 		return "tabletop";
 	return "book";
 }
@@ -110,10 +126,34 @@ static hinge_snapshot hinge_snapshot_locked(hinge_fold *fold)
 	};
 }
 
+static bool hinge_snapshot_expired_locked(const hinge_fold *fold,
+						 uint64_t now)
+{
+	return fold->available && fold->last_valid_ns &&
+		now >= fold->last_valid_ns &&
+		now - fold->last_valid_ns >= HINGE_ERROR_TIMEOUT_NS;
+}
+
+static void hinge_gone(hinge_fold *fold);
+
+static void hinge_expire_if_needed(hinge_fold *fold)
+{
+	bool expire;
+
+	if (!fold)
+		return;
+	mutex_lock_uninterruptible(&fold->state_lock);
+	expire = hinge_snapshot_expired_locked(fold, system_sample_ns());
+	mutex_unlock(&fold->state_lock);
+	if (expire)
+		hinge_gone(fold);
+}
+
 static hinge_snapshot hinge_get_snapshot(hinge_fold *fold)
 {
 	hinge_snapshot snapshot;
 
+	hinge_expire_if_needed(fold);
 	mutex_lock_uninterruptible(&fold->state_lock);
 	snapshot = hinge_snapshot_locked(fold);
 	mutex_unlock(&fold->state_lock);
@@ -136,7 +176,24 @@ static int hinge_read(struct sensor_device *sensor, unsigned channel,
 
 static const struct sensor_ops hinge_ops = { .read = hinge_read };
 
-static void hinge_gone(hinge_fold *fold);
+static void hinge_record_error(hinge_fold *fold)
+{
+	uint64_t now;
+	bool expire;
+
+	if (!fold)
+		return;
+	now = system_sample_ns();
+	mutex_lock_uninterruptible(&fold->state_lock);
+	if (!fold->error_active) {
+		fold->error_active = true;
+		fold->error_since_ns = now;
+	}
+	expire = hinge_snapshot_expired_locked(fold, now);
+	mutex_unlock(&fold->state_lock);
+	if (expire)
+		hinge_gone(fold);
+}
 
 static int hinge_state_read(ipcbus_writer *writer, const ipcbus_kread *read,
 			    void *priv)
@@ -213,24 +270,35 @@ static void hinge_publish(hinge_fold *fold, const hinge_snapshot *snapshot)
 	ipcbus_writer_fini(&writer);
 }
 
-static int hinge_apply_sample_locked(hinge_fold *fold, int64_t sample)
+static int hinge_apply_sample(hinge_fold *fold, int64_t sample)
 {
 	hinge_snapshot snapshot;
 	int64_t angle;
-	if (sample < 0 || sample > 180000000)
+	uint64_t now;
+
+	if (sample < 0 || sample > 180000000) {
+		hinge_record_error(fold);
 		return ERANGE;
+	}
 	angle = (sample + 500000) / 1000000;
 	if (angle < 0)
 		angle = 0;
 	if (angle > 180)
 		angle = 180;
+	hinge_expire_if_needed(fold);
+	now = system_sample_ns();
+	mutex_lock_uninterruptible(&fold->update_lock);
 	mutex_lock_uninterruptible(&fold->state_lock);
+	fold->error_active = false;
+	fold->error_since_ns = 0;
+	fold->last_valid_ns = now;
 	if (fold->have_previous) {
 		int64_t delta = angle - fold->previous;
 		if (delta < 0)
 			delta = -delta;
-		if (delta < 3) {
+		if (delta < (int64_t)fold->deadband) {
 			mutex_unlock(&fold->state_lock);
+			mutex_unlock(&fold->update_lock);
 			return 0;
 		}
 	}
@@ -238,6 +306,7 @@ static int hinge_apply_sample_locked(hinge_fold *fold, int64_t sample)
 	fold->previous = angle;
 	if (fold->available && fold->angle == angle) {
 		mutex_unlock(&fold->state_lock);
+		mutex_unlock(&fold->update_lock);
 		return 0;
 	}
 	fold->available = true;
@@ -254,21 +323,12 @@ static int hinge_apply_sample_locked(hinge_fold *fold, int64_t sample)
 #endif
 	fold->revision++;
 	fold->angle = angle;
-	fold->posture = posture_for_angle(angle);
+	fold->posture = posture_for_angle(fold, angle);
 	snapshot = hinge_snapshot_locked(fold);
 	mutex_unlock(&fold->state_lock);
 	hinge_publish(fold, &snapshot);
-	return 0;
-}
-
-static int hinge_apply_sample(hinge_fold *fold, int64_t sample)
-{
-	int r;
-
-	mutex_lock_uninterruptible(&fold->update_lock);
-	r = hinge_apply_sample_locked(fold, sample);
 	mutex_unlock(&fold->update_lock);
-	return r;
+	return 0;
 }
 
 static int hinge_sample(hinge_fold *fold)
@@ -276,11 +336,15 @@ static int hinge_sample(hinge_fold *fold)
 	int64_t sample;
 	int r;
 
-	if (!fold || !fold->source)
-		return ENODEV;
+	if (!fold || !fold->source) {
+		hinge_record_error(fold);
+		return EAGAIN;
+	}
 	r = sensor_channel_read(fold->source, &sample);
 	if (r == ENODEV)
 		hinge_gone(fold);
+	else if (r)
+		hinge_record_error(fold);
 	if (r)
 		return r;
 	return hinge_apply_sample(fold, sample);
@@ -318,8 +382,10 @@ static int hinge_rebind_worker(void *data)
 		task_msleep(20);
 		if (__atomic_load_n(&fold->stop_rebind, __ATOMIC_ACQUIRE))
 			return 0;
-		if (fold->watch && sensor_watch_alive(fold->watch) == 0)
+		if (fold->watch && sensor_watch_alive(fold->watch) == 0) {
+			(void)hinge_sample(fold);
 			continue;
+		}
 		now = timer_read_milliseconds();
 		if (fold->rebind_next_ms && now < fold->rebind_next_ms)
 			continue;
@@ -356,6 +422,9 @@ static void hinge_gone(hinge_fold *fold)
 	fold->posture = "unknown";
 	fold->angle = 0;
 	fold->previous = 0;
+	fold->error_active = false;
+	fold->error_since_ns = 0;
+	fold->last_valid_ns = 0;
 	fold->revision++;
 	snapshot = hinge_snapshot_locked(fold);
 	mutex_unlock(&fold->state_lock);
@@ -384,44 +453,109 @@ static int hinge_source_validate(struct sensor_channel *source)
 	return 0;
 }
 
+static int hinge_parse_config(hinge_fold *fold, device *dev)
+{
+	uint32_t values[4];
+	int count;
+
+	fold->folded_threshold = 15;
+	fold->tabletop_low = 30;
+	fold->tabletop_high = 155;
+	fold->flat_threshold = 170;
+	fold->deadband = 3;
+	count = of_count_u32(&dev->of, "fold-angle-thresholds-deg");
+	if (count >= 0) {
+		if (count != 4)
+			return EINVAL;
+		for (unsigned int i = 0; i < ARRAY_SIZE(values); i++)
+			if (of_read_u32_index(&dev->of, "fold-angle-thresholds-deg",
+					      (int)i, &values[i]))
+				return EINVAL;
+		fold->folded_threshold = values[0];
+		fold->tabletop_low = values[1];
+		fold->tabletop_high = values[2];
+		fold->flat_threshold = values[3];
+	} else if (count != -FDT_ERR_NOTFOUND) {
+		return EINVAL;
+	}
+	count = of_count_u32(&dev->of, "fold-deadband-deg");
+	if (count >= 0) {
+		if (count != 1 || of_read_u32_index(&dev->of,
+						   "fold-deadband-deg", 0,
+						   &fold->deadband))
+			return EINVAL;
+	} else if (count != -FDT_ERR_NOTFOUND) {
+		return EINVAL;
+	}
+	if (fold->folded_threshold > 180 || fold->tabletop_low > 180 ||
+	    fold->tabletop_high > 180 || fold->flat_threshold > 180 ||
+	    fold->folded_threshold >= fold->tabletop_low ||
+	    fold->tabletop_low > fold->tabletop_high ||
+	    fold->tabletop_high >= fold->flat_threshold ||
+	    fold->deadband < 1 || fold->deadband > 10 ||
+	    fold->tabletop_low - fold->folded_threshold < fold->deadband ||
+	    fold->tabletop_high - fold->tabletop_low < fold->deadband ||
+	    fold->flat_threshold - fold->tabletop_high < fold->deadband)
+		return EINVAL;
+	return 0;
+}
+
 static int hinge_rebind_source(hinge_fold *fold, struct sensor_channel *source)
 {
 	struct sensor_watch *watch = NULL;
-	int64_t sample;
+	hinge_snapshot snapshot;
+	struct sensor_channel *old_source;
+	bool changed;
 	int r;
+
+	if (!fold || !source)
+		return EINVAL;
 	if (fold->watch)
 		sensor_watch_cancel(fold->watch);
 	fold->watch = NULL;
-	if (fold->source)
-		sensor_channel_put(fold->source);
-	fold->source = source;
-	hinge_gone(fold);
-	r = sensor_channel_read(source, &sample);
-	if (r)
-		goto fail;
-	if (sample < 0 || sample > 180000000) {
-		r = ERANGE;
-		goto fail;
-	}
-	/* Keep the first snapshot ahead of callbacks from the new watch. */
+	old_source = fold->source;
+	fold->source = NULL;
+	if (old_source)
+		sensor_channel_put(old_source);
 	mutex_lock_uninterruptible(&fold->update_lock);
+	mutex_lock_uninterruptible(&fold->state_lock);
+	changed = fold->available;
+	fold->source = source;
+	fold->generation++;
+	fold->available = false;
+	fold->have_previous = false;
+	fold->error_active = false;
+	fold->error_since_ns = 0;
+	fold->last_valid_ns = 0;
+	fold->angle = 0;
+	fold->previous = 0;
+	fold->posture = "unknown";
+	if (changed) {
+		fold->revision++;
+		snapshot = hinge_snapshot_locked(fold);
+	}
+	mutex_unlock(&fold->state_lock);
+	if (changed)
+		hinge_publish(fold, &snapshot);
+	mutex_unlock(&fold->update_lock);
 	r = sensor_channel_watch(source,
 				 &(struct sensor_watch_config){
 					 .kind = SENSOR_WATCH_PERIODIC,
 					 .period_ns = 20000000ULL,
 				 },
 				 hinge_event, fold, &watch);
-	if (!r) {
-		fold->watch = watch;
-		hinge_apply_sample_locked(fold, sample);
+	if (r) {
+		mutex_lock_uninterruptible(&fold->update_lock);
+		if (fold->source == source)
+			fold->source = NULL;
+		mutex_unlock(&fold->update_lock);
+		sensor_channel_put(source);
+		return r;
 	}
+	mutex_lock_uninterruptible(&fold->update_lock);
+	fold->watch = watch;
 	mutex_unlock(&fold->update_lock);
-	if (!r)
-		return 0;
-fail:
-	sensor_channel_put(fold->source);
-	fold->source = NULL;
-	return r;
+	return 0;
 }
 
 int hinge_fold_provider_rebind(device *dev)
@@ -448,8 +582,6 @@ static void hinge_event(struct sensor_watch *watch,
 	hinge_fold *fold = private;
 	(void)watch;
 	if (event && event->kind == SENSOR_EVENT_GONE)
-		hinge_gone(fold);
-	else if (event && event->kind == SENSOR_EVENT_ERROR)
 		hinge_gone(fold);
 	else if (event && event->kind == SENSOR_EVENT_SAMPLE)
 		(void)hinge_apply_sample(fold, event->value);
@@ -501,6 +633,20 @@ int hinge_fold_provider_probe(device *dev)
 	fold->angle = 0;
 	fold->previous = 0;
 	fold->posture = "unknown";
+	fold->error_active = false;
+	fold->error_since_ns = 0;
+	fold->last_valid_ns = 0;
+	fold->generation = 0;
+	fold->rebind_failures = 0;
+	fold->rebind_next_ms = 0;
+	fold->folded_threshold = 15;
+	fold->tabletop_low = 30;
+	fold->tabletop_high = 155;
+	fold->flat_threshold = 170;
+	fold->deadband = 3;
+	r = hinge_parse_config(fold, dev);
+	if (r)
+		return r;
 	fold->channels[0] = (struct sensor_channel_spec){
 		.type = SENSOR_TYPE_HINGE_ANGLE,
 		.flags = SENSOR_CH_PROCESSED,
@@ -557,9 +703,9 @@ int hinge_fold_provider_probe(device *dev)
 		mutex_unlock(&fold->update_lock);
 		goto fail;
 	}
+	mutex_unlock(&fold->update_lock);
 	snapshot = hinge_get_snapshot(fold);
 	hinge_publish(fold, &snapshot);
-	mutex_unlock(&fold->update_lock);
 	fold->rebind_worker =
 		task_create_kernel_ex("hinge-rebind", hinge_rebind_worker, fold,
 				      TASK_PRIORITY_DEFAULT, false);
