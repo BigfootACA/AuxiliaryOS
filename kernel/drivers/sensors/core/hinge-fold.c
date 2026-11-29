@@ -127,8 +127,13 @@ unsigned int hinge_fold_test_stale_event_count(void)
 
 void hinge_fold_test_advance_generation(device *target)
 {
-	/* The race test advances the cookie while the old callback is paused. */
-	(void)target;
+	hinge_fold *fold = target ? target->data : NULL;
+
+	if (!fold)
+		return;
+	mutex_lock_uninterruptible(&fold->state_lock);
+	fold->generation++;
+	mutex_unlock(&fold->state_lock);
 }
 
 task *hinge_fold_test_rebind_worker(device *dev)
@@ -163,7 +168,7 @@ static hinge_snapshot hinge_snapshot_locked(hinge_fold *fold)
 static bool hinge_snapshot_expired_locked(const hinge_fold *fold,
 						 uint64_t now)
 {
-	return fold->available && fold->error_active && fold->last_valid_ns &&
+	return fold->available && fold->last_valid_ns &&
 		now >= fold->last_valid_ns &&
 		now - fold->last_valid_ns >= HINGE_ERROR_TIMEOUT_NS;
 }
@@ -304,14 +309,15 @@ static void hinge_publish(hinge_fold *fold, const hinge_snapshot *snapshot)
 	ipcbus_writer_fini(&writer);
 }
 
-static int hinge_apply_sample(hinge_fold *fold, int64_t sample)
+static int hinge_apply_sample(hinge_fold *fold, int64_t sample,
+				      uint64_t generation)
 {
 	hinge_snapshot snapshot;
 	int64_t angle;
 	uint64_t now;
 
 	if (sample < 0 || sample > 180000000) {
-		hinge_record_error(fold);
+		hinge_gone(fold);
 		return ERANGE;
 	}
 	angle = (sample + 500000) / 1000000;
@@ -323,6 +329,15 @@ static int hinge_apply_sample(hinge_fold *fold, int64_t sample)
 	now = system_sample_ns();
 	mutex_lock_uninterruptible(&fold->update_lock);
 	mutex_lock_uninterruptible(&fold->state_lock);
+	if (generation && generation != fold->generation) {
+#ifdef CONFIG_SELFTEST
+		__atomic_fetch_add(&hinge_fold_test_stale_events, 1,
+				   __ATOMIC_ACQ_REL);
+#endif
+		mutex_unlock(&fold->state_lock);
+		mutex_unlock(&fold->update_lock);
+		return EAGAIN;
+	}
 	fold->error_active = false;
 	fold->error_since_ns = 0;
 	fold->last_valid_ns = now;
@@ -381,7 +396,7 @@ static int hinge_sample(hinge_fold *fold)
 		hinge_record_error(fold);
 	if (r)
 		return r;
-	return hinge_apply_sample(fold, sample);
+	return hinge_apply_sample(fold, sample, 0);
 }
 
 static void hinge_event(struct sensor_watch *watch,
@@ -444,8 +459,8 @@ static int hinge_rebind_worker(void *data)
 		task_msleep(20);
 		if (__atomic_load_n(&fold->stop_rebind, __ATOMIC_ACQUIRE))
 			return 0;
+		hinge_expire_if_needed(fold);
 		if (fold->watch && sensor_watch_alive(fold->watch) == 0) {
-			(void)hinge_sample(fold);
 			continue;
 		}
 		now = timer_read_milliseconds();
@@ -494,25 +509,45 @@ static void hinge_gone(hinge_fold *fold)
 	mutex_unlock(&fold->update_lock);
 }
 
-static int hinge_source_validate(struct sensor_channel *source)
+static int hinge_source_validate(hinge_fold *fold, struct sensor_channel *source)
 {
 	enum sensor_type type;
 	struct sensor_scale scale;
 	uint32_t flags;
 	int64_t offset;
+	struct sensor_device *sensor;
 	int r = sensor_channel_get_info(source, &type, &flags);
 
 	if (r)
 		return r;
-	if (type != SENSOR_TYPE_HINGE_ANGLE || !(flags & SENSOR_CH_PROCESSED))
+	sensor = sensor_channel_device(source);
+	if (!sensor || !sensor->name || !strcmp(sensor->name, "hinge-fold") ||
+	    (fold && sensor == &fold->sensor) ||
+	    (fold && fold->dev && sensor->dev &&
+	     sensor->dev->driver == fold->dev->driver))
+		return EINVAL;
+	if (type != SENSOR_TYPE_HINGE_ANGLE || !(flags & SENSOR_CH_PROCESSED) ||
+	    (flags & SENSOR_CH_OUTPUT))
 		return EINVAL;
 	r = sensor_channel_get_scale(source, &scale, &offset);
 	if (r)
 		return r;
-	(void)offset;
-	if (scale.num <= 0 || !scale.den)
+	if (scale.num <= 0 || !scale.den ||
+	    (!(flags & SENSOR_CH_RAW) &&
+	     (scale.num != 1 || scale.den != 1 || offset)))
 		return EINVAL;
 	return 0;
+}
+
+static int hinge_validate_io_channels(device *dev)
+{
+	int count;
+
+	if (!dev)
+		return EINVAL;
+	count = of_count_phandle_with_args(&dev->of, "io-channels",
+						  "#io-channel-cells");
+	return count == 1 ? 0 : EINVAL;
 }
 
 static int hinge_parse_config(hinge_fold *fold, device *dev)
@@ -641,7 +676,7 @@ int hinge_fold_provider_rebind(device *dev)
 	source = sensor_channel_get_index(dev, 0);
 	if (!source)
 		return errno ?: EPROBE_DEFER;
-	r = hinge_source_validate(source);
+	r = hinge_source_validate(fold, source);
 	if (r) {
 		sensor_channel_put(source);
 		return r;
@@ -654,9 +689,11 @@ static void hinge_event(struct sensor_watch *watch,
 {
 	hinge_watch_context *context = private;
 	hinge_fold *fold = context ? context->fold : NULL;
+	bool current;
 	(void)watch;
+	current = hinge_watch_current(context);
 #ifdef CONFIG_SELFTEST
-	if (fold && fold->dev == __atomic_load_n(&hinge_fold_test_event_target,
+	if (current && fold && fold->dev == __atomic_load_n(&hinge_fold_test_event_target,
 						 __ATOMIC_RELAXED) &&
 	    __atomic_load_n(&hinge_fold_test_event_hook, __ATOMIC_ACQUIRE)) {
 		void (*hook)(void *) = __atomic_exchange_n(
@@ -665,22 +702,20 @@ static void hinge_event(struct sensor_watch *watch,
 			hook(__atomic_load_n(&hinge_fold_test_event_data,
 					     __ATOMIC_RELAXED));
 	}
-	if (!hinge_watch_current(context)) {
+#endif
+	if (!current) {
+#ifdef CONFIG_SELFTEST
 		if (fold && __atomic_load_n(&hinge_fold_test_event_target,
 					    __ATOMIC_RELAXED) == fold->dev)
 			__atomic_fetch_add(&hinge_fold_test_stale_events, 1,
 					   __ATOMIC_ACQ_REL);
-	}
-#else
-	if (!hinge_watch_current(context))
-		return;
 #endif
-	if (!hinge_watch_current(context))
 		return;
+	}
 	if (event && event->kind == SENSOR_EVENT_GONE)
 		hinge_gone(fold);
 	else if (event && event->kind == SENSOR_EVENT_SAMPLE)
-		(void)hinge_apply_sample(fold, event->value);
+		(void)hinge_apply_sample(fold, event->value, context->generation);
 }
 
 static void hinge_cleanup(hinge_fold *fold)
@@ -742,12 +777,15 @@ int hinge_fold_provider_probe(device *dev)
 	r = hinge_parse_config(fold, dev);
 	if (r)
 		return r;
+	r = hinge_validate_io_channels(dev);
+	if (r)
+		return r;
 	fold->channels[0] = (struct sensor_channel_spec){
 		.type = SENSOR_TYPE_HINGE_ANGLE,
 		.flags = SENSOR_CH_PROCESSED,
 		.scale = { 1, 1 },
 		.min = 0,
-		.max = 180,
+		.max = 180000000,
 		.label = "hinge-angle",
 	};
 	fold->sensor = (struct sensor_device){
@@ -762,12 +800,11 @@ int hinge_fold_provider_probe(device *dev)
 	fold->source = sensor_channel_get_index(dev, 0);
 	if (!fold->source)
 		return errno ?: EPROBE_DEFER;
-	r = hinge_source_validate(fold->source);
+	r = hinge_source_validate(fold, fold->source);
 	if (r)
 		goto fail;
-	r = hinge_sample(fold);
-	if (r)
-		goto fail;
+	(void)hinge_sample(fold);
+	/* A source may be registered before its first sample is ready. */
 	context = malloc(sizeof(*context));
 	if (!context) {
 		r = ENOMEM;
