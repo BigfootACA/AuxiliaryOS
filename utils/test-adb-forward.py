@@ -81,7 +81,6 @@ class Forward:
         self.local = 1
         self.device = 0
         self.incoming = []
-        self.authenticated = False
         wait = Wait(self.destination)
         try:
             self.stream = socket.create_connection(("127.0.0.1", port), timeout=wait.check(self.state()))
@@ -89,7 +88,8 @@ class Forward:
             wait.fail(self.state())
         self.send(CNXN, 0x01000001, 4096, b"host::features=shell_v2;\0", wait=wait)
         command, _, _, token = self.receive(wait)
-        if not authenticate and command == CNXN:
+        if not authenticate:
+            assert command == CNXN, command
             return
         assert command == AUTH and len(token) == 20
         try:
@@ -103,7 +103,6 @@ class Forward:
         reply = self.receive(wait)
         if authorized:
             assert reply[0] == CNXN
-            self.authenticated = True
         else:
             assert reply[0] == AUTH and reply[1] == 1, reply
 

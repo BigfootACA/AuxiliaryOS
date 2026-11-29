@@ -1679,9 +1679,18 @@ expect_in "adb-reboot" "$LOGDIR/adb-reboot.log" \
 
 if group_selected adb;then
 	TESTS=$((TESTS+1))
+	ADB_RC=0
 	if O="$BUILD_DIR" QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" QEMU_CPU="$QEMU_CPU" \
 		python3 "$TOPDIR/utils/test-adb-service-creds.py" >"$LOGDIR/adb-service-creds.log" 2>&1;then
-		say "  ok   ADB shell credentials match the root baseline with auth on and off"
+		ADB_RC=0
+	else
+		ADB_RC=$?
+	fi
+	if [ "$ADB_RC" = 0 ];then
+		say "  ok   ADB shell credentials match the root baseline (auth-on; auth-off skipped on TCP)"
+	elif [ "$ADB_RC" = 77 ];then
+		TESTS=$((TESTS-1))
+		say "  skip ADB shell credentials: TCP transport is unavailable; USB gadget is required"
 	else
 		echo "FAIL adb service credentials"
 		cat "$LOGDIR/adb-service-creds.log"

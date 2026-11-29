@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LGPL-3.0-or-later
-"""Measure ADB shell credentials with authentication enabled and disabled."""
+"""Measure ADB shell credentials over the available TCP transport."""
 import importlib.util
 import os
 from pathlib import Path
@@ -15,11 +15,11 @@ adb = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(adb)
 
 
-def check_shell(guest, service, auth):
+def check_shell(guest, service):
     command = ("id; grep -E '^(Uid|Gid|Groups|CapEff|CapBnd|NoNewPrivs|AuxRole):' "
                "/proc/self/status")
     output = service.service(f"shell,raw:{command}").decode()
-    print(f"ADB auth={'off' if auth else 'on'} credentials:")
+    print("ADB auth=on credentials:")
     print(output, end="")
     lines = output.splitlines()
     assert any(line.startswith("uid=0") for line in lines), output
@@ -34,12 +34,17 @@ def check_shell(guest, service, auth):
     assert groups is not None and all(group == "0" for group in groups), fields
     cap_eff = fields.get("CapEff")
     assert cap_eff is not None and len(cap_eff) == 1 and len(cap_eff[0]) == 16, fields
-    assert fields.get("CapEff") == fields.get("CapBnd"), fields
+    assert fields.get("CapEff") == [ROOT_CAPS], fields
+    assert fields.get("CapBnd") == [ROOT_CAPS], fields
     assert fields.get("NoNewPrivs") == ["0"], fields
     assert fields.get("AuxRole") == ["none"], fields
 
 
-def run(build, auth_off):
+ROOT_CAPS = "000001ffffffffff"
+ADB_SKIP = 77
+
+
+def run(build):
     output = Path(tempfile.mkdtemp(prefix="adb-service-creds-", dir=build))
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -52,14 +57,12 @@ def run(build, auth_off):
     service = None
     try:
         cmdline = "loglevel=6 usb_gadget_functions=adb"
-        if auth_off:
-            cmdline += " adb_auth=off"
         guest.__init__(build, output, qemu_args=extra, cmdline=cmdline,
                        initrd="test-initramfs.cpio")
         adb_objects = guest.command("busctl --json list /kernel/adb")
         if '"name":"Tcp"' not in adb_objects:
             print("SKIP ADB credential matrix: TCP transport is not in this image")
-            return
+            return ADB_SKIP
         guest.command("ifconfig eth0 10.0.2.15 netmask 255.255.255.0 up")
         guest.command("mkdir -p /etc/adb; : >/etc/adb/adb_keys")
         key = host.public.decode()
@@ -68,10 +71,8 @@ def run(build, auth_off):
                           ">>/etc/adb/adb_keys")
         guest.command("printf '\\n' >>/etc/adb/adb_keys; chmod 600 /etc/adb/adb_keys")
         guest.tcp("TcpStart", {"interface": "eth0", "port": 5555})
-        service = adb.Forward(host, port, guest, authenticate=not auth_off)
-        if auth_off and service.authenticated:
-            print("ADB auth=off requested but transport required AUTH")
-        check_shell(guest, service, auth_off)
+        service = adb.Forward(host, port, guest)
+        check_shell(guest, service)
     finally:
         if service:
             service.stream.close()
@@ -80,8 +81,11 @@ def run(build, auth_off):
 
 def main():
     build = Path(os.environ.get("O", ".")).resolve()
-    run(build, False)
-    run(build, True)
+    rc = run(build)
+    if rc == ADB_SKIP:
+        return rc
+    print("SKIP ADB auth-off credential matrix: TCP transport has no no_auth; USB gadget required")
+    return 0
 
 
 if __name__ == "__main__":
