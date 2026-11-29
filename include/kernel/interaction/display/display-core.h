@@ -289,13 +289,11 @@ struct display_device{
 	uint32_t height_mm;
 	struct display_safe_area safe_area;
 	/* Clockwise degrees (0, 90, 180, 270) that composed layers turn onto the scanout. */
-	uint32_t rotation;
-	/* Logical picture of a rotated output, composed before it is turned onto the scanout. */
-	screen rotated;
-	void*rotated_buffer;
-	size_t rotated_length;
-	/* The logical picture holds a full composition. */
-	bool rotated_valid;
+	uint16_t rotation;
+	/* The rotation the output's description asks for. */
+	uint16_t rotation_default;
+	/* A system setting replacing it: degrees + 1, 0 when unset. */
+	uint16_t rotation_setting;
 	bool registered;
 	bool unregistering;
 	struct display_client_pending*clients_pending;
@@ -314,6 +312,8 @@ struct display_device{
 	/* Overlays such as the cursor stay off: the primary screen's owner draws the whole picture for now. */
 	bool overlays_held;
 	display_commit commit;
+	/* Logical picture of a rotated output, allocated while it is rotated. */
+	struct display_rotated*rotated;
 	/* Exclusive scanout claimant, protected by screen.lock. */
 	const void*scanout_owner;
 	char scanout_name[64];
@@ -349,6 +349,8 @@ extern void display_device_set_physical_size(display_device*display,uint32_t wid
  * which keeps it, or later to change it.
  */
 extern int display_device_set_rotation(display_device*display,uint32_t degrees);
+/* A system setting's rotation for the output, used instead of its description's until cleared. */
+extern int display_set_rotation_override(device*dev,bool enabled,uint32_t degrees);
 extern int display_get_rotation(device*dev,uint32_t*degrees);
 /* Width and height of the output as layers and input see them. */
 extern int display_get_logical_size(device*dev,size_t*width,size_t*height);

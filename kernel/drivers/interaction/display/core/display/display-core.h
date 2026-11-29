@@ -72,6 +72,11 @@ extern bool display_primary_eligible_locked(
 );
 extern int display_primary_switch_locked(display_device*display,display_layer*layer,bool direct);
 extern bool display_layer_map_area(const display_device*display,const display_layer*layer,const area*source,area*dest);
+/*
+ * Set or clear a rotation setting, retrying while the output is busy, until it
+ * applies, the retries run out (EBUSY) or *stop becomes true.
+ */
+extern int display_rotation_config_set(device*dev,bool enabled,uint32_t degrees,const bool*stop);
 extern bool display_layer_map_scanout(const display_device*display,const display_layer*layer,const area*source,area*dest);
 extern bool display_layer_state_equal(const display_layer_state*left,const display_layer_state*right);
 extern int display_damage_layer_locked(display_device*display,display_layer*layer,const area*local);

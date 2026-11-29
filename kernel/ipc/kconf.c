@@ -15,6 +15,7 @@ struct kconf_watch{
 
 static int remaining(uint64_t deadline){
 	uint64_t now=timer_read_milliseconds();
+	if(deadline==UINT64_MAX)return -1;
 	return now>=deadline?0:(int)(deadline-now);
 }
 
@@ -90,17 +91,34 @@ void kconf_unwatch(kconf_watch_t*watch){
 	free(watch);
 }
 
-int kconf_watch(const char*path,int timeout_ms,kconf_watch_t**out){
+void kconf_watch_cancel(kconf_watch_t*watch){
+	if(watch)ipcbus_kconn_shutdown(watch->conn);
+}
+
+int kconf_watch_begin(const char*path,kconf_watch_t**out){
 	kconf_watch_t*watch;
-	uint64_t deadline;
 	int r;
-	if(!out||!path||!*path||timeout_ms<0)return EINVAL;
+	if(!out||!path||!*path)return EINVAL;
 	*out=NULL;
-	deadline=timer_read_milliseconds()+(unsigned)timeout_ms;
 	if(!(watch=calloc(1,sizeof(*watch))))return ENOMEM;
 	if(!(watch->path=strdup(path))){r=ENOMEM;goto fail;}
 	if((r=ipcbus_kconn_create(0,&watch->conn)))goto fail;
 	if((r=ipcbus_kconn_subscribe(watch->conn,KCONF_CHANNEL_PATH,"Changed",0,&watch->sub)))goto fail;
+	*out=watch;
+	return 0;
+	fail:
+	kconf_unwatch(watch);
+	return r;
+}
+
+int kconf_watch(const char*path,int timeout_ms,kconf_watch_t**out){
+	kconf_watch_t*watch;
+	uint64_t deadline;
+	int r;
+	if(!out||timeout_ms<0)return EINVAL;
+	*out=NULL;
+	if((r=kconf_watch_begin(path,&watch)))return r;
+	deadline=timer_read_milliseconds()+(unsigned)timeout_ms;
 	for(;;){
 		struct ipcbus_recv_ent ent;
 		if((r=receive(watch->conn,&ent,deadline)))goto fail;
@@ -118,15 +136,16 @@ int kconf_watch(const char*path,int timeout_ms,kconf_watch_t**out){
 int kconf_wait(kconf_watch_t*watch,void*buf,size_t cap,size_t*len,int timeout_ms){
 	uint64_t deadline;
 	int r;
-	if(!watch||!len||(cap&&!buf)||((uintptr_t)buf&7)||timeout_ms<0)return EINVAL;
+	if(!watch||!len||(cap&&!buf)||((uintptr_t)buf&7)||timeout_ms< -1)return EINVAL;
 	*len=0;
-	deadline=timer_read_milliseconds()+(unsigned)timeout_ms;
+	deadline=timeout_ms<0?UINT64_MAX:timer_read_milliseconds()+(unsigned)timeout_ms;
 	for(;;){
 		struct ipcbus_recv_ent ent;
 		bool matched=false,deleted=false;
 		if((r=receive(watch->conn,&ent,deadline)))return r;
 		if(ent.type==IPCBUS_MSG_LOST)r=EOVERFLOW;
 		else if(ent.type==IPCBUS_MSG_HANGUP)r=ECONNRESET;
+		else if(ent.type==IPCBUS_MSG_UP)matched=true;
 		else if(ent.type==IPCBUS_MSG_EVENT){
 			ipcbus_view value=ipcbus_kconn_value(watch->conn,&ent);
 			size_t size;
@@ -143,7 +162,12 @@ int kconf_wait(kconf_watch_t*watch,void*buf,size_t cap,size_t*len,int timeout_ms
 				if(cap)memset(buf,0,cap);
 				return ENOENT;
 			}
-			return kconf_get(watch->path,buf,cap,len,remaining(deadline));
+			{
+				int get_timeout=remaining(deadline);
+				/* A config service can disappear after UP; keep removal bounded. */
+				if(get_timeout<0||get_timeout>1000)get_timeout=1000;
+				return kconf_get(watch->path,buf,cap,len,get_timeout);
+			}
 		}
 		if(!remaining(deadline))return ETIMEDOUT;
 	}

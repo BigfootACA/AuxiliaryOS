@@ -20,8 +20,12 @@ extern int kconf_get(const char*path,void*buf,size_t cap,size_t*len,int timeout_
  * exact or ancestor path invalidates the watch. Wait rereads Get within the
  * remaining timeout, with the same buffer semantics, or returns ENOENT for
  * deletion. EOVERFLOW/ECONNRESET/ERANGE require a Get to resync.
- * Each watch has one reader; stop the reader before unwatching. */
+ * Each watch has one reader; cancel wakes it, and it must return before unwatching. */
+/* Begin observing without waiting for confd; use wait(...,-1) to sleep for events. */
+extern int kconf_watch_begin(const char*path,kconf_watch_t**out);
+extern void kconf_watch_cancel(kconf_watch_t*watch);
 extern int kconf_watch(const char*path,int timeout_ms,kconf_watch_t**out);
+/* timeout_ms may be -1 to wait until an event or service change. */
 extern int kconf_wait(kconf_watch_t*watch,void*buf,size_t cap,size_t*len,int timeout_ms);
 extern void kconf_unwatch(kconf_watch_t*watch);
 #endif

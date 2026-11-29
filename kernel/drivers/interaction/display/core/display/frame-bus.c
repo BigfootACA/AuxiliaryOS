@@ -517,6 +517,9 @@ static int frame_bus_outputs(ipcbus_kcall*call,void*private){
 		frame_bus_number(&w,"id",output->id);
 		ipcbus_write_key(&w,"path");
 		ipcbus_write_string(&w,output->path);
+		/* The device name keys per-output settings such as /display/rotation/<device>. */
+		ipcbus_write_key(&w,"device");
+		ipcbus_write_string(&w,output->dev->id);
 		ipcbus_write_map_end(&w);
 	}
 	mutex_unlock(&frame_bus_lock);

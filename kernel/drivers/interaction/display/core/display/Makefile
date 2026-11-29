@@ -14,3 +14,4 @@ target-kernel-drivers-interaction-display-core-display += $(O)/kernel/drivers/in
 target-kernel-drivers-interaction-display-core-display += $(O)/kernel/drivers/interaction/display/core/display/present-bus.c.o
 target-kernel-drivers-interaction-display-core-display += $(O)/kernel/drivers/interaction/display/core/display/layers.c.o
 target-kernel-drivers-interaction-display-core-display += $(O)/kernel/drivers/interaction/display/core/display/console.c.o
+target-kernel-drivers-interaction-display-core-display += $(O)/kernel/drivers/interaction/display/core/display/rotation-config.c.o

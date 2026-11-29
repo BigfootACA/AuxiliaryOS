@@ -331,6 +331,8 @@ extern void ipcbus_kwatch_cancel(ipcbus_kwatch*w);
 
 // a receive queue and pool for kernel code; pool_size as for ipcbus_create
 extern int ipcbus_kconn_create(size_t pool_size,ipcbus_kconn**out);
+/* Close and wake current receivers without releasing the connection object. */
+extern void ipcbus_kconn_shutdown(ipcbus_kconn*conn);
 extern void ipcbus_kconn_destroy(ipcbus_kconn*conn);
 extern int ipcbus_kconn_subscribe(ipcbus_kconn*conn,const char*path,const char*name,uint64_t cookie,ipcbus_ksub**out);
 // UP and the property's value first if it exists, then every new one

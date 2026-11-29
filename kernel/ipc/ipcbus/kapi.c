@@ -914,6 +914,10 @@ int ipcbus_kconn_create(size_t pool_size,ipcbus_kconn**out){
 	return *out?0:r;
 }
 
+void ipcbus_kconn_shutdown(ipcbus_kconn*conn){
+	if(conn)ipcbus_conn_shutdown(conn);
+}
+
 void ipcbus_kconn_destroy(ipcbus_kconn*conn){
 	if(!conn)return;
 	ipcbus_conn_shutdown(conn);

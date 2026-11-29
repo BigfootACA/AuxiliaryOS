@@ -3,6 +3,8 @@
 #include"../../ipc/ipcbus/ipcbus-private.h"
 #include<kernel/ipc/kconf.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/task/task-api.h>
+#include<kernel/task/sync.h>
 #include<limits.h>
 
 static unsigned passed,failed;
@@ -21,6 +23,24 @@ typedef struct config_service{
 	bool deleted;
 	int value;
 }config_service;
+
+typedef struct kconf_idle_wait{
+	kconf_watch_t*watch;
+	completion ready;
+	int result;
+}kconf_idle_wait;
+
+static int wait_for_config_change(void*arg){
+	kconf_idle_wait*idle=arg;
+	uint64_t buf[16];
+	size_t len=0;
+	idle->result=kconf_watch_begin("/boot/delay",&idle->watch);
+	complete(&idle->ready);
+	if(idle->result)return idle->result;
+	idle->result=kconf_wait(idle->watch,buf,sizeof(buf),&len,-1);
+	kconf_unwatch(idle->watch);
+	return idle->result;
+}
 
 static void caller_gone(uint64_t bus,void*priv){
 	config_service*s=priv;
@@ -90,6 +110,7 @@ static int change(config_service*s,const char*path){
 static int kconf_selftest(void){
 	config_service s={.value=42};
 	kconf_watch_t*watch=NULL;
+	kconf_watch_t*cancelled=NULL;
 	ipcbus_conn*server=NULL;
 	ipcbus_method*silent=NULL;
 	ipcbus_stats before,after;
@@ -105,6 +126,42 @@ static int kconf_selftest(void){
 		"absent config service has a bounded wait");
 	check(kconf_watch("/boot/delay",20,&watch)==ETIMEDOUT&&!watch,"absent Changed channel times out");
 	check(kconf_watch("/boot/delay",0,&watch)==ETIMEDOUT&&!watch,"zero timeout never waits for a channel");
+	r=kconf_watch_begin("/boot/delay",&cancelled);
+	check(!r&&cancelled,"begin an event watch without polling for confd");
+	if(cancelled){
+		kconf_watch_cancel(cancelled);
+		check(kconf_wait(cancelled,buf,sizeof(buf),&len,-1)==EPIPE,
+			"cancel wakes an indefinite config event wait");
+		kconf_unwatch(cancelled);
+		cancelled=NULL;
+	}
+	{
+		kconf_idle_wait idle={0};
+		uint64_t before=0,after=0;
+		int idle_code=0;
+		completion_init(&idle.ready,"kconf-idle-wait-ready");
+		worker=task_create_kernel_ex("kconf-idle-wait",wait_for_config_change,
+			&idle,TASK_PRIORITY_DEFAULT,false);
+		if(!check(worker!=NULL,"create an indefinite config waiter"))goto out;
+		r=task_start(worker);
+		if(!check(!r,"start an indefinite config waiter")){
+			task_free(worker);
+			goto out;
+		}
+		if(!check(!wait_for_completion_timeout(&idle.ready,2000),
+			"publish the idle config watch before measuring it")){
+			if(idle.watch)kconf_watch_cancel(idle.watch);
+			(void)task_join(worker,NULL);
+			goto out;
+		}
+		before=task_runtime_milliseconds(worker);
+		task_msleep(1100);
+		after=task_runtime_milliseconds(worker);
+		check(after<=before+1,"an indefinite idle config wait consumes no task runtime");
+		kconf_watch_cancel(idle.watch);
+		check(!task_join(worker,&idle_code)&&idle_code==EPIPE,
+			"cancel an idle config wait and reap its worker");
+	}
 	check(kconf_get("/boot/delay",buf,sizeof(buf),&len,-1)==EINVAL,"unbounded config waits are refused");
 	worker=task_create_kernel_ex("kconf-appear",appear,&s,TASK_PRIORITY_DEFAULT,false);
 	if(!check(worker!=NULL,"create delayed config service"))goto out;
@@ -121,7 +178,7 @@ static int kconf_selftest(void){
 	if(!check(!kconf_watch("/boot/delay",INT_MAX,&watch),"watch an existing config service"))goto out;
 	s.value=43;
 	check(!change(&s,"/unrelated")&&!change(&s,"/boot/delay"),"publish unrelated and matching changes");
-	check(!kconf_wait(watch,buf,sizeof(buf),&len,INT_MAX)&&
+	check(!kconf_wait(watch,buf,sizeof(buf),&len,-1)&&
 		ipcbus_view_int(ipcbus_view_root(buf,len,NULL),&value)&&value==43,
 		"watch filters paths and rereads the matching value");
 	s.value=44;
