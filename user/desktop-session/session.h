@@ -75,6 +75,8 @@ struct desktop_session_display{
 	char text[DESKTOP_SESSION_DISPLAY_TEXT_MAX];
 	char key[DESKTOP_SESSION_DISPLAY_KEY_MAX];
 	const char*mode;
+	/* The explicit connector policy, kept separate from the resolved mode. */
+	const char*selection;
 	unsigned id;
 	/* The output's generation, which a new mode or rotation advances. */
 	uint64_t generation;
@@ -110,6 +112,8 @@ struct desktop_session_output{
 	uint32_t font_scale_milli;
 	uint32_t workspace_count;
 	bool present;
+	bool touch;
+	bool keyboard;
 };
 
 struct desktop_session_input{
@@ -183,6 +187,10 @@ struct desktop_session_process_ops{
 
 unsigned desktop_session_display_transport(const desktop_session_display*display);
 int desktop_session_launch_path(char*path,size_t capacity,unsigned transport_index);
+int desktop_session_set_output_mode(
+	desktop_session_options*options,const desktop_session_output_ops*ops,
+	void*opaque,unsigned display,const char*mode
+);
 
 typedef struct desktop_session_launch_context{
 	char display[24];
@@ -208,6 +216,10 @@ struct desktop_session_output_ops{
 	int(*list_generations)(void*opaque,unsigned*outputs,uint64_t*generations,size_t capacity);
 	/* Stable connector/EDID snapshots.  list remains for old test providers. */
 	int(*snapshot)(void*opaque,desktop_session_output*outputs,size_t capacity);
+	/* Read an output's persisted mode; AUTO means no saved override. */
+	int(*load)(void*opaque,const char*key,shell_prefs_mode*mode);
+	/* Atomically persist an output's mode; NULL means no persistent store. */
+	int(*store)(void*opaque,const char*key,shell_prefs_mode mode);
 };
 
 /* How often a manager that does not answer is asked, the wait doubling from 500 ms: the last

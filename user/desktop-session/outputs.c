@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"session.h"
+#include<conf.h>
+#include<gui/form-factor.h>
 #include<errno.h>
 #include<limits.h>
 #include<stdio.h>
@@ -21,6 +23,104 @@ int desktop_session_output_key(
 	if(written<0){errno=EIO;return -1;}
 	if((size_t)written>=capacity){errno=ENAMETOOLONG;return -1;}
 	return 0;
+}
+
+static int session_store_path(char*path,size_t capacity,const char*key){
+	int written;
+	if(!path||!capacity||!key||!key[0]||!strncmp(key,"legacy:",7)){
+		errno=EINVAL;
+		return -1;
+	}
+	written=snprintf(path,capacity,"/desktop/shell/displays/%s/type",key);
+	if(written<0||(size_t)written>=capacity){errno=ENAMETOOLONG;return -1;}
+	return 0;
+}
+
+static int session_parse_stored_mode(const char*text,shell_prefs_mode*mode){
+	if(!text||!mode){errno=EINVAL;return -1;}
+	if(!strcmp(text,"phone"))*mode=SHELL_PREFS_MODE_MOBILE;
+	else if(shell_prefs_parse_mode(text,mode)<0)return -1;
+	return 0;
+}
+
+static int session_bus_load(void*opaque,const char*key,shell_prefs_mode*mode){
+	ipcbus_value*value=NULL;
+	const char*text;
+	char path[CONF_PATH_MAX];
+	int result=0,bus;
+	(void)opaque;
+	if(!mode||session_store_path(path,sizeof(path),key)<0)return -1;
+	*mode=SHELL_PREFS_MODE_AUTO;
+	if((bus=ipcbus_create())<0)return -1;
+	if(conf_get(bus,CONF_NAMESPACE_SYSTEM,path,&value)==0){
+		text=ipcbus_value_as_string(value,NULL);
+		if(text&&session_parse_stored_mode(text,mode)<0)result=-1;
+	}else if(errno!=ENOENT)result=-1;
+	if(result<0&&errno==0)errno=EINVAL;
+	ipcbus_value_free(value);
+	ipcbus_destroy(bus);
+	return result;
+}
+
+static int session_mode_from_store(
+	const desktop_session_output_ops*ops,void*opaque,const char*key,
+	shell_prefs_mode*mode
+){
+	if(!mode){errno=EINVAL;return -1;}
+	*mode=SHELL_PREFS_MODE_AUTO;
+	if(!key||!key[0]||!strncmp(key,"legacy:",7))return 0;
+	if(ops&&ops->load)return ops->load(opaque,key,mode);
+	if(ops)return 0;
+	return session_bus_load(NULL,key,mode);
+}
+
+static const char*session_store_mode_name(shell_prefs_mode mode){
+	return mode==SHELL_PREFS_MODE_MOBILE?"phone":shell_prefs_mode_name(mode);
+}
+
+static int session_bus_store(void*opaque,const char*key,shell_prefs_mode mode){
+	ipcbus_value*value=NULL;
+	char path[CONF_PATH_MAX];
+	int bus,r,saved=0;
+	(void)opaque;
+	if(session_store_path(path,sizeof(path),key)<0){errno=ENOTSUP;return -1;}
+	if((bus=ipcbus_create())<0)return -1;
+	if(mode==SHELL_PREFS_MODE_AUTO)r=conf_delete(bus,CONF_NAMESPACE_SYSTEM,path);
+	else if((value=ipcbus_value_string(session_store_mode_name(mode))))
+		r=conf_set(bus,CONF_NAMESPACE_SYSTEM,path,value);
+	else r=-1;
+	if(r<0)saved=errno;
+	ipcbus_value_free(value);
+	ipcbus_destroy(bus);
+	if(saved)errno=saved;
+	return r;
+}
+
+static void session_set_auto_mode(
+	const desktop_session_options*options,desktop_session_display*display,
+	const desktop_session_output*output,const desktop_session_output_ops*ops,
+	void*opaque
+){
+	gui_display_info facts={
+		.width=output->geometry.width,.height=output->geometry.height,
+		.dpi=output->logical_dpi,.touch=output->touch,.keyboard=output->keyboard,
+	};
+	shell_prefs_mode requested=SHELL_PREFS_MODE_AUTO;
+	gui_form_factor factor;
+	(void)session_mode_from_store(ops,opaque,output->key,&requested);
+	if(requested==SHELL_PREFS_MODE_AUTO&&display->selection)
+		(void)shell_prefs_parse_mode(display->selection,&requested);
+	if(requested==SHELL_PREFS_MODE_AUTO&&options&&options->mode[0])
+		(void)shell_prefs_parse_mode(options->mode,&requested);
+	factor=gui_form_factor_select(requested,&facts);
+	if(requested==SHELL_PREFS_MODE_AUTO){
+		switch(factor){
+		case GUI_FORM_FACTOR_DESKTOP:requested=SHELL_PREFS_MODE_DESKTOP;break;
+		case GUI_FORM_FACTOR_TABLET:requested=SHELL_PREFS_MODE_TABLET;break;
+		default:requested=SHELL_PREFS_MODE_MOBILE;break;
+		}
+	}
+	display->mode=shell_prefs_mode_name(requested);
 }
 
 /* The kernel output transport carries a stable connector key beside its
@@ -54,6 +154,7 @@ static int session_bus_output_snapshot(
 			size_t length;
 			int64_t output,edid=0,generation=0,attachment=0,rotation=0,width=0,height=0;
 			int64_t dpi_x=0,dpi_y=0,physical_dpi=0;
+			bool touch=false,keyboard=false;
 			if(!ipcbus_view_int(ipcbus_view_get(item,"index"),&output)||
 				output<0||output>WINDOW_OUTPUT_INDEX_MAX)continue;
 			connector=ipcbus_view_string(ipcbus_view_get(item,"connectorKey"),&length);
@@ -88,6 +189,10 @@ static int session_bus_output_snapshot(
 					entry->physical_dpi=(uint32_t)dpi_y;
 				if(ipcbus_view_int(ipcbus_view_get(item,"physical_dpi"),&physical_dpi)&&physical_dpi>0&&physical_dpi<=UINT32_MAX)
 					entry->physical_dpi=(uint32_t)physical_dpi;
+				(void)ipcbus_view_bool(ipcbus_view_get(item,"touch"),&touch);
+				(void)ipcbus_view_bool(ipcbus_view_get(item,"keyboard"),&keyboard);
+				entry->touch=touch;
+				entry->keyboard=keyboard;
 			}
 			found++;
 		}
@@ -113,6 +218,8 @@ static int session_bus_outputs(void*opaque,unsigned*outputs,size_t capacity){
 static const desktop_session_output_ops session_bus_output_ops={
 	.list=session_bus_outputs,
 	.snapshot=session_bus_output_snapshot,
+	.load=session_bus_load,
+	.store=session_bus_store,
 };
 
 static bool session_has_display(
@@ -261,6 +368,7 @@ int desktop_session_refresh_displays(
 			display->physical_dpi=snapshot->physical_dpi;
 			display->ui_scale_milli=snapshot->ui_scale_milli;
 			display->font_scale_milli=snapshot->font_scale_milli;
+			session_set_auto_mode(options,display,snapshot,ops,opaque);
 			if(snprintf(display->text,sizeof(display->text),"%u",display->transport_index)<0)
 				saved=EOVERFLOW;
 		}
@@ -296,13 +404,80 @@ int desktop_session_refresh_displays(
 	return 0;
 }
 
+int desktop_session_set_output_mode(
+	desktop_session_options*options,const desktop_session_output_ops*ops,
+	void*opaque,unsigned display,const char*mode
+){
+	shell_prefs_mode parsed;
+	if(!options||!mode||shell_prefs_parse_mode(mode,&parsed)<0){errno=EINVAL;return -1;}
+	for(size_t index=0;index<options->display_count;index++)
+		if(options->displays[index].id==display||
+			options->displays[index].transport_index==display){
+			desktop_session_display*entry=&options->displays[index];
+			int result=0;
+			if(strncmp(entry->key,"legacy:",7)){
+				if(ops&&ops->store)result=ops->store(opaque,entry->key,parsed);
+				else if(ops)result=-1,errno=ENOTSUP;
+				else result=session_bus_store(opaque,entry->key,parsed);
+			}
+			if(result<0)return -1;
+			entry->selection=parsed==SHELL_PREFS_MODE_AUTO?NULL:shell_prefs_mode_name(parsed);
+			entry->mode=shell_prefs_mode_name(parsed);
+			return 0;
+		}
+	errno=ENOENT;
+	return -1;
+}
+
+static int session_refresh_selected_displays(
+	desktop_session_options*options,const desktop_session_output_ops*ops,
+	void*opaque
+){
+	static desktop_session_output snapshots[DESKTOP_SESSION_OUTPUT_MAX];
+	int count;
+	if(!ops)ops=&session_bus_output_ops;
+	if(!ops->snapshot)return 0;
+	if((count=ops->snapshot(opaque,snapshots,DESKTOP_SESSION_OUTPUT_MAX))<0)return -1;
+	if((size_t)count>DESKTOP_SESSION_OUTPUT_MAX){errno=E2BIG;return -1;}
+	for(size_t display_index=0;display_index<options->display_count;display_index++){
+		desktop_session_display*display=&options->displays[display_index];
+		for(int snapshot_index=0;snapshot_index<count;snapshot_index++){
+			desktop_session_output*snapshot=&snapshots[snapshot_index];
+			if(strncmp(display->key,"legacy:",7)&&strcmp(display->key,snapshot->key))continue;
+			if(!strncmp(display->key,"legacy:",7)&&
+				display->transport_index!=snapshot->transport_index)continue;
+			display->id=snapshot->transport_index;
+			display->transport_index=snapshot->transport_index;
+			display->attach_generation=snapshot->attach_generation;
+			display->attachment=snapshot->attachment;
+			display->rotation=snapshot->rotation;
+			display->geometry=snapshot->geometry;
+			display->workarea=snapshot->workarea;
+			display->logical_dpi=snapshot->logical_dpi;
+			display->physical_dpi=snapshot->physical_dpi;
+			display->ui_scale_milli=snapshot->ui_scale_milli;
+			display->font_scale_milli=snapshot->font_scale_milli;
+			display->present=snapshot->present;
+			if(strncmp(snapshot->key,"legacy:",7))
+				snprintf(display->key,sizeof(display->key),"%s",snapshot->key);
+			snprintf(display->text,sizeof(display->text),"%u",snapshot->transport_index);
+			session_set_auto_mode(options,display,snapshot,ops,opaque);
+			break;
+		}
+	}
+	return 0;
+}
+
 int desktop_session_discover_displays(
 	desktop_session_options*options,
 	const desktop_session_output_ops*ops,void*opaque
 ){
 	int saved=0;
 	if(!options){errno=EINVAL;return -1;}
-	if(options->display_count)return session_validate_input_displays(options);
+	if(options->display_count){
+		if(session_refresh_selected_displays(options,ops,opaque)<0)return -1;
+		return session_validate_input_displays(options);
+	}
 	if(desktop_session_refresh_displays(options,ops,opaque)<0)saved=errno;
 	if(!saved&&!options->display_count)saved=ENODEV;
 	if(!saved){

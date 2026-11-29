@@ -106,6 +106,7 @@ static int session_parse_display(
 	index[end-text]=0;
 	if(desktop_session_display_add(options,index,(unsigned)value)<0)return -1;
 	options->displays[options->display_count-1U].mode=mode;
+	options->displays[options->display_count-1U].selection=mode;
 	return 0;
 }
 

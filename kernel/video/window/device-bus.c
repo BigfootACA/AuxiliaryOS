@@ -33,6 +33,7 @@
 #include<kernel/core/log.h>
 #include<kernel/task/task.h>
 #include<kernel/interaction/display/display.h>
+#include<kernel/interaction/display/display-edid.h>
 #include"device-private.h"
 
 #define WINDOW_BUS_ROOT "/kernel/window"
@@ -497,11 +498,23 @@ static int window_bus_outputs(ipcbus_kcall*call,void*priv){
 	ipcbus_write_array_begin(&writer);
 	while((windowdev=window_device_acquire_next_output(&cursor))){
 		display_record record={0};
+		display_mode mode={0};
+		display_edid_snapshot snapshot={0};
+		uint32_t dpi_x=0,dpi_y=0;
+		uint64_t edid=0;
 		display_device*display=windowdev->display?windowdev->display->data:NULL;
 		if(!display||!display->endpoint||display_endpoint_record_get(display->endpoint,&record)){
 			window_device_release_output(windowdev);
 			continue;
 		}
+		if(display)display_mode_current(windowdev->display,NULL,&mode);
+		if(display)display_get_dpi(windowdev->display,&dpi_x,&dpi_y);
+		if(display_endpoint_edid_get(display->endpoint,&snapshot)==0&&snapshot.active){
+			edid=UINT64_C(1469598103934665603);
+			for(size_t byte=0;byte<snapshot.active_size;byte++)
+				edid=(edid^snapshot.active[byte])*UINT64_C(1099511628211);
+		}
+		display_edid_snapshot_put(&snapshot);
 		ipcbus_write_map_begin(&writer);
 		ipcbus_write_key(&writer,"index");
 		ipcbus_write_int(&writer,windowdev->index);
@@ -516,6 +529,23 @@ static int window_bus_outputs(ipcbus_kcall*call,void*priv){
 		ipcbus_write_key(&writer,"connectorKey");
 		if(record.connector_key[0])ipcbus_write_string(&writer,record.connector_key);
 		else ipcbus_write_null(&writer);
+		ipcbus_write_key(&writer,"connector");
+		if(record.connector_key[0])ipcbus_write_string(&writer,record.connector_key);
+		else ipcbus_write_string(&writer,"");
+		ipcbus_write_key(&writer,"stable");
+		ipcbus_write_bool(&writer,record.connector_key[0]);
+		ipcbus_write_key(&writer,"edid");
+		ipcbus_write_int(&writer,(int64_t)edid);
+		ipcbus_write_key(&writer,"generation");
+		ipcbus_write_int(&writer,(int64_t)(record.output_generation?:1U));
+		ipcbus_write_key(&writer,"width");
+		ipcbus_write_int(&writer,(int64_t)mode.width);
+		ipcbus_write_key(&writer,"height");
+		ipcbus_write_int(&writer,(int64_t)mode.height);
+		ipcbus_write_key(&writer,"dpi_x");
+		ipcbus_write_int(&writer,(int64_t)dpi_x);
+		ipcbus_write_key(&writer,"dpi_y");
+		ipcbus_write_int(&writer,(int64_t)dpi_y);
 		ipcbus_write_key(&writer, "role");
 		switch (record.role) {
 		case DISPLAY_ENDPOINT_ROLE_INTERNAL:
