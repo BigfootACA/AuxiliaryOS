@@ -96,7 +96,7 @@ FAILURE_PATTERN='PANIC|Unhandled CPU Exception|Alloc mmu table failed|'\
 mkdir -p "$BUILD_DIR"&&LOGDIR="$(mktemp -d "$BUILD_DIR/kernel-tests.XXXXXX")"||{ echo "cannot create log directory in $BUILD_DIR" >&2;exit 2; }
 VALID_GROUPS="all arm64 arm64-mitigation dvfs gunyah panic early-panic reboot-no-action runner-groups"
 VALID_GROUPS="$VALID_GROUPS virtio ramfb video fork product fileio private busctl"
-VALID_GROUPS="$VALID_GROUPS compress adb kconf esysmgr early-userspace confd httpd"
+VALID_GROUPS="$VALID_GROUPS compress adb kconf esysmgr early-userspace confd httpd pkgd"
 VALID_GROUPS="$VALID_GROUPS sh script dlopen gui ff settings regedit bcdedit boot-config hive"
 VALID_GROUPS="$VALID_GROUPS gui-window-configuration"
 VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fat fd exec mm"
@@ -545,6 +545,7 @@ run_case(){
 		esysmgr|fork-stress)memory=512;;
 		fuse)memory=256;;
 		registry-editor)memory=512;;
+		pkgd)memory=512;;
 		nettools|nettools-smp2)memory=1024;;
 	esac
 	case "$args" in *driver_selftest=all*)memory=512;;esac
@@ -1773,6 +1774,15 @@ run_case "httpd" 2 yes "loglevel=6 rdinit=/bin/httpd-selftest poweroff_after_tes
 expect_in "httpd" "$LOGDIR/httpd.log" \
 	'httpd selftest: [1-9][0-9]* passed, 0 failed' \
 	"HTTP/1.1 static, script, limit, auth, IPv6 and live reload checks pass"
+run_case "pkgd" 1 yes "loglevel=6 package_test portal_test=1 usb_gadget_functions=adb" gpu
+expect_in "pkgd" "$LOGDIR/pkgd.log" \
+	'pkgd selftest: [1-9][0-9]* checks, 0 failures' \
+	"package authentication, launches and recovery pass"
+expect_in "pkgd" "$LOGDIR/pkgd.log" \
+	'pkgd service selftest: [1-9][0-9]* checks, 0 failures' \
+	"package transactions and recovery pass"
+expect_in "pkgd" "$LOGDIR/pkgd.log" 'PACKAGE_TEST_OK' \
+	"the end-to-end package boot completes"
 run_case "sh" 1 yes "loglevel=6 rdinit=/bin/sh-selftest poweroff_after_test"
 run_case "script" 2 yes "loglevel=6 driver_selftest=execmem rdinit=/bin/script-selftest poweroff_after_test"
 run_case "dlopen" 2 yes "loglevel=6 rdinit=/bin/dlopen-selftest poweroff_after_test"
