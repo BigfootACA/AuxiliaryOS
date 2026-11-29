@@ -14,6 +14,7 @@
 #include<kernel/mm/shmem.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/task-api.h>
+#include<kernel/interaction/input/input.h>
 #include<kernel/task/workqueue.h>
 #include<kernel/video/color.h>
 #include<kernel/video/seat.h>
@@ -669,5 +670,40 @@ extern int window_input_add_output(window_device*windowdev);
 extern void window_input_set_leds(uint32_t locks);
 extern void window_input_remove_output(window_device*windowdev);
 extern void window_input_focus_changed(window_device*windowdev,bool focused);
+/*
+ * A client binding of a direct source to the output {index, serial}:
+ * ENODEV for an unknown input or index, ESTALE when the index names an
+ * output with another serial, EINVAL for a source that is not direct.
+ */
+extern int window_input_bind_direct(input_dev*device,unsigned index,uint64_t serial);
+/* Ends a client binding; ENOENT when there is none. */
+extern int window_input_unbind_direct(input_dev*device);
+
+/* What decides a direct source's target (docs/design/panel-input-binding.md 3.1). */
+enum window_input_bind_kind{
+	WINDOW_INPUT_BIND_NONE,
+	WINDOW_INPUT_BIND_INVALID,
+	WINDOW_INPUT_BIND_PANEL,
+	WINDOW_INPUT_BIND_CLIENT,
+};
+
+/* Selftest hooks of the direct input routing. */
+typedef void(*window_input_observer)(input_dev*device,unsigned output_index,uint64_t serial,
+	const input_event_data*event,bool synthetic);
+typedef struct window_input_binding_info{
+	uint8_t kind;
+	unsigned target_index;
+	uint64_t target_serial;
+	unsigned current_index;
+	uint64_t current_serial;
+	unsigned down;
+	bool grabbed;
+	uint64_t dropped_grab_edges;
+}window_input_binding_info;
+extern void window_input_test_set_observer(window_input_observer observer);
+/* No frame queued, no reset pending and the worker not delivering. */
+extern bool window_input_test_idle(void);
+extern int window_input_test_binding(input_dev*device,window_input_binding_info*info);
+extern uint64_t window_input_test_publishes(void);
 
 #endif
