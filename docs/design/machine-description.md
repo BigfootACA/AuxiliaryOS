@@ -2,9 +2,10 @@
 
 Design date: 2026-11-29. Source baseline: `0600aa64b` (`feature/sm8750`).
 Status: design for review by two non-author model families; implementation
-starts only after this document is final. Revision 3 answers review round 1
-(appendix A). The SMBIOS-only mechanism it generalises is described in
-section 3.
+starts only after this document is final. Revision 3 answered review round 1
+(appendix A); revision 4 answers round 2 (appendix B). The SMBIOS-only
+mechanism it generalises is described in section 3. Rotation, its first
+`devices` consumer, depends on `feature/display-output-rotation` (section 7).
 
 ## 1. Purpose and decisions
 
@@ -50,6 +51,19 @@ generic consumer can act on without machine-specific code. Examples:
   fix the reader in code; if a rule is general, make it a generic rule. A DT is
   only changed when there is no other way.
 - Per-user preferences: those belong in confd (user settings).
+- A value that only "this machine" would choose. Every registered `devices`
+  property must pass three tests before section 8 lists it:
+  1. a DT binding defines it for that class of node, so it is something the
+     machine's DT could have said itself (panel-common `rotation` is);
+  2. its consumer is generic code that behaves the same on every machine and
+     has no branch on machine identity;
+  3. it records how the hardware is built, not a choice between behaviours.
+
+  Description files are per machine by design and may be named after the
+  product; the rule against machine names applies to code, tables and commit
+  messages, not to data. What keeps the files from turning into a quirk table
+  is the registry: a file can only state facts of the kinds listed in
+  section 8.
 - Secrets, keys, serial numbers or other per-unit data (SMBIOS fills those from
   the system at runtime, as today).
 
@@ -125,14 +139,18 @@ served to consumers.
 - `devices/<name>` entries name their target with exactly one of:
   - **`target-compatible` (preferred)**, which requires `match`;
   - **`target-path`**, allowed only when the target cannot be named by
-    compatible: the node has no `compatible`, or its first compatible string
-    also appears on another enabled node of the live DT. Resolution checks this
-    and rejects a `target-path` entry whose target could be named by
-    compatible.
+    compatible: the node has no `compatible`, or **no string of its compatible
+    list** is carried by that node alone among the candidate nodes (enabled,
+    non-root; section 4.2). This uses the same string set and candidate set as
+    `target-compatible` resolution, so a node that a later string names
+    uniquely must use `target-compatible`. Resolution checks this and rejects
+    a `target-path` entry whose target could be named by compatible.
   - Labels from the live DT's `__symbols__` are deliberately not supported:
     they are optional, change when firmware is rebuilt, and would add a third
     resolution path.
-- `match` names a `match-*` node of the same description.
+- `match` names a `match-*` node of the same description. A description has
+  at most 8 `match-*` nodes (section 5.1), so the selection result can record
+  every fitted node.
 - Property names and units follow the DT binding they stand in for (for
   example `rotation` counts counter-clockwise like panel-common).
 
@@ -140,8 +158,8 @@ served to consumers.
 
 Resolution runs once when a description becomes active, in this order:
 
-1. **Validate** the whole description (section 5). Any failure rejects the whole
-   description; see section 6 for what is used instead.
+1. **Validate** the whole description (section 5.1). Only these structural and
+   schema checks can reject the whole description (section 4.3).
 2. **Fit** every `match-*` node against the live root and record the set of
    fitted names (section 6.1).
 3. **Gate** `devices` entries: an entry whose `match` names a node that did not
@@ -162,19 +180,34 @@ Resolution runs once when a description becomes active, in this order:
 
 A rejected or inactive entry never applies, even partly.
 
+### 4.3 Failure classes
+
+There are exactly two, and each failure belongs to one:
+
+- **Structural or schema failures** (section 5.1 only): the description is
+  rejected as a whole, nothing of it applies, and selection moves on
+  (section 6.1).
+- **Resolution failures** (steps 3 to 5 above, and shadowing in section 7): an
+  entry or a single property is marked inactive, rejected or shadowed with its
+  reason in `Info`. Every other entry and section, including `smbios`, still
+  applies. A panel entry that resolves to zero nodes therefore never stops the
+  SMBIOS tables of the same description.
+
 ## 5. Validation and security
 
 ### 5.1 Validation
 
-A description is rejected as a whole, never partly applied, when any of these
-fails:
+These are the structural and schema checks (section 4.3). A description is
+rejected as a whole, never partly applied, when any of these fails:
 
 - the blob is a valid FDT with one of the two root compatibles;
 - size at most 64 KiB, node depth at most 4, at most 64 `devices` entries;
 - property values at most 256 bytes; strings NUL-terminated, at most 255 bytes;
-- at least one `match-*` node or `fallback` (section 4.1);
+- at least one `match-*` node or `fallback`, and at most 8 `match-*` nodes
+  (section 4.1);
 - every `devices` entry has exactly one target property, and `match` where
-  required, naming an existing `match-*` node;
+  required, naming an existing `match-*` node (whether the target then resolves
+  is a resolution question, not a structural one);
 - the `smbios` section passes the SMBIOS schema and its type allowlist
   (section 8).
 
@@ -183,30 +216,61 @@ failing file fails the build.
 
 ### 5.2 Privilege and audit
 
-- The machine object's `Load` and `Clear` methods are reachable by any caller at
-  the bus level; their handlers require `uid == 0` and the existing
-  `NS_CAP_SYS_ADMIN` capability. Checking in the handler, rather than through
-  the method mode alone, lets every call be logged, refused or not, with
-  caller, requested source, result and the new generation.
-- No new capability is introduced.
+Today `kobject-bus` checks only `uid == 0` against a method's mode and answers
+a refused call with `EACCES` before any handler runs, and `ipcbus_kcall`
+carries uid, gid, pid and tgid but no capabilities. Neither a capability check
+nor an audit record of a refusal is possible in the handler. The bus therefore
+gains two generic features, used first by this object:
 
-### 5.3 Trusted sources
+- **Credentials with capabilities.** When a call is queued, ipcbus records the
+  caller's effective capability set next to uid and gid, from the calling task
+  at that moment; `ipcbus_kcall_creds()` gains a capability output. A handler
+  never looks the caller up by pid afterwards, so pid reuse cannot change the
+  answer.
+- **Method requirements and audit in the dispatcher.** A `kobject_bus` method
+  may declare a required capability mask and an `audited` flag. The dispatcher
+  checks mode, uid and the capability mask; for an audited method it writes one
+  record for every call, allowed or refused, with caller uid, pid and
+  capabilities, method, the request's source argument, the result and, after
+  an allowed call, the new generation.
 
-- **No bootloader-supplied descriptions.** A blob passed through `/chosen` or a
-  similar boot parameter is deliberately not supported: anyone able to change
-  boot parameters could inject one. Adding such a source later requires its
-  own security review.
+The machine object's `Load` and `Clear` declare root plus the existing
+`NS_CAP_SYS_ADMIN` and `audited`. No new capability is introduced.
+
+### 5.3 Sources and their trust
+
+Path and mount state are not a security boundary: a read-only mount can be
+remounted writable and a URL only names where bytes come from. This design does
+not pretend otherwise. Its boundary is:
+
+- **who may load**: root with `NS_CAP_SYS_ADMIN` (section 5.2), a caller that
+  can already change every user setting, mount file systems and replace
+  userspace;
+- **what a description can do**: only state the facts registered in
+  section 8, which by section 2.2 cannot select driver behaviour or firmware.
+  A wrong description can at worst mislabel SMBIOS strings or set a panel
+  rotation, both of which such a caller can already do through confd and the
+  SMBIOS object. A property whose wrong value would matter for security may not
+  be registered at all; if one is ever needed, signed or hash-pinned sources
+  come first, in their own review;
+- **what is checked**: every source is read once into kernel memory, opened
+  with `FILE_NOFOLLOW` and as a regular file only, and the in-memory copy is
+  what is validated and published, so the file cannot change between check
+  and use.
+
+Sources:
+
+- **No bootloader-supplied descriptions** through `/chosen` or a similar boot
+  parameter: their integrity would depend on every bootloader. Adding one
+  requires its own review.
+- **`machine_dtb=`** (alias `smbios_dtb=`) has the trust of the kernel command
+  line it comes from, which a verified boot chain covers as part of the boot
+  image. It is read only at boot (section 6.2).
+- **Runtime `Load`** takes a path or URL from the privileged caller.
 - **Every entry point goes through the machine core**, including the old SMBIOS
-  object's `Load` and `Clear` and `smbios_description_load()`. There is no
-  second path that skips validation or audit.
-- **Files only from trusted locations**: a path inside the initramfs, or on a
-  filesystem mounted read-only, opened without following symlinks out of it and
-  checked again after open. This applies to `machine_dtb=`, its alias
-  `smbios_dtb=` and runtime `Load`. Existing `vfat://` URLs keep working when
-  the volume they name is mounted read-only (tested).
-- **`LoadSnapshot` is removed.** It takes an arbitrary caller file descriptor,
-  which cannot be shown to come from a trusted location. `Snapshot` (read-only)
-  stays.
+  object's `Load` and `Clear` and `smbios_description_load()`.
+- **`LoadSnapshot` is removed**: it takes a caller file descriptor whose origin
+  the audit record cannot name. `Snapshot` (read-only) stays.
 
 ## 6. Selection, sources and lifecycle
 
@@ -219,15 +283,16 @@ struct machine_description_selection {
 	const void *blob;          /* chosen description, NULL when none */
 	int rank;                  /* best compatible index, as today */
 	bool fallback;
-	const char *fitted[8];     /* names of the match-* nodes that fitted */
+	const char *fitted[8];     /* fitted match-* names; at most 8 (5.1) */
 	size_t fitted_count;
 };
 ```
 
 The old `smbios_dt_select()` stays as a wrapper with its old result. Among
-candidates the highest-priority *valid* one wins: a candidate that fits but
-fails validation is rejected, recorded in `Info`, and selection continues with
-the next candidate; it is never silently treated as a non-match.
+candidates the highest-priority *valid* one wins: a candidate that fits but has
+a structural or schema failure (section 4.3) is rejected, recorded in `Info`,
+and selection continues with the next candidate; it is never silently treated
+as a non-match. Resolution failures never reject a candidate.
 
 ### 6.2 Sources and timing
 
@@ -248,32 +313,56 @@ Sources, from highest priority; the first valid source wins:
 
 ### 6.3 Runtime replacement
 
-`Load` and `Clear` (and a late `machine_dtb=`) run one transaction:
+Consumers are of two kinds, fixed per property in section 8:
+
+- **Atomic outputs** are built from the description alone and can be prepared
+  in advance: today the SMBIOS tables.
+- **Eventual consumers** apply the description to live hardware state, which
+  can fail per target and cannot be prepared in advance: today panel rotation,
+  per output.
+
+`Load` and `Clear` run one transaction:
 
 1. read, validate and select (sections 5 and 6.1);
 2. resolve references (section 4.2);
-3. **prebuild every mandatory consumer output**, today the SMBIOS tables;
+3. **prebuild every atomic output**;
 4. if any step fails, keep the old state entirely and return the error;
 5. otherwise publish under one lock: the new description, its resolution and
    the prebuilt outputs together, and bump the **description generation** by
    one, only if the content differs from the active one;
-6. after publishing, notify listeners (section 9) and send `Replaced`
-   (section 10).
+6. after publishing, queue the listeners of eventual consumers (section 9) and
+   send `Replaced` (section 10).
 
-- `Clear` returns to the boot-time choice: the `machine_dtb=` description if one
-  was loaded at boot, otherwise the embedded selection, otherwise none.
-- The description generation is separate from the global firmware table
-  counter; SMBIOS `Info.generation` reports the description generation.
+`Load` returns success once step 5 has published, with the new generation. It
+does not wait for eventual consumers. Each eventual consumer reports, in
+`Info.consumers`, the generation it has applied and, per target, the last
+failure if any (for rotation: per output, with its device name). A caller that
+needs the hardware to follow waits until every consumer reports the returned
+generation, or reads the failures.
+
+- `Clear` returns to the **embedded selection**, the baseline, or to none when
+  no embedded description fits. A `machine_dtb=` description is not restored by
+  `Clear`; it is only read at boot.
 - A notification failure does not roll back a published replacement. The
-  `Generation` property is authoritative; a listener that missed a notification
-  sees a newer generation at its next read.
-- What a replacement means for each consumer is fixed in section 8.
+  `Generation` property is authoritative; a listener that missed a
+  notification sees a newer generation at its next read.
 
 ### 6.4 Storage
 
 The active description is a private, validated FDT blob with its resolution and
-a generation counter. Lookups hold a reference, so a replacement never frees a
-blob in use.
+its description generation. Lookups hold a reference, so a replacement never
+frees a blob in use.
+
+Two generations are kept apart everywhere they are shown:
+
+- the **description generation**, owned by the machine core, bumped only by a
+  real change of the active description;
+- the existing **firmware table generation**, the global counter of
+  `firmware_table_generation()`, bumped by any firmware table.
+
+The SMBIOS object's `Info` reports both as `descriptionGeneration` and
+`tableGeneration`, and `Snapshot` carries both, so a tool can tell whether the
+description or only another table changed.
 
 ## 7. Precedence
 
@@ -288,22 +377,33 @@ A description entry for a property the live DT already states is *shadowed*:
 it is not used and `Info` lists it, so a stale description cannot override a
 correct DT.
 
-Rotation, the first `devices` consumer, follows this exactly. Its single owner
-is the display core in the kernel:
+Rotation, the first `devices` consumer, follows this exactly. It depends on
+the output rotation series on `feature/display-output-rotation`, which is not
+in the `0600aa64b` baseline. That series gives the display core:
 
-- at bind, it takes the panel node's DT `rotation`, otherwise the resolved
-  description entry's `rotation`, otherwise 0;
-- the user setting `/display/rotation/<output device>` reaches the kernel
-  through the display core's existing confd watcher (kconf), keyed by the
-  output's device name; when present it wins and the output re-applies at
-  once; when deleted the output returns to the value above.
+- an output rotation, taken at bind from the panel's DT `rotation`
+  (counter-clockwise, converted to the core's clockwise turn);
+- a user setting `/display/rotation/<output device>`, with `/` in the device
+  name written as `-`, read through a per-output kconf watcher that starts when
+  the output is added and is removed with it;
+- no dependency on confd at probe: the watcher retries every second until
+  confd is up, and reads the setting again every five quiet polls in case a
+  change notification was lost. Until a setting arrives the output uses the
+  value below, so no timeout or fallback is needed: a late setting turns the
+  output when it arrives.
+
+This design adds one step to its bind-time value: the panel node's DT
+`rotation`, otherwise the resolved description entry's `rotation`, otherwise 0.
+The user setting, when present, wins over both and re-applies at once; when
+deleted the output returns to that value. The display core is the single owner;
+the description is a source it reads, never a second policy.
 
 ## 8. Registry of consumers and properties
 
-| Section / property | Owner | Units and semantics | Precedence | After runtime replacement |
-|---|---|---|---|---|
-| `smbios`, standard types | firmware tables | `include/dt-bindings/firmware/smbios.h`, named form | description > generated baseline | regenerated in the same transaction (section 6.3) |
-| `devices/*` `rotation` | display core | degrees, counter-clockwise, panel-common | section 7, user setting `/display/rotation/<device>` | re-applied at once to outputs without a user setting |
+| Section / property | Owner | Units and semantics | Precedence | Kind (6.3) | After runtime replacement |
+|---|---|---|---|---|---|
+| `smbios`, standard types | firmware tables | `include/dt-bindings/firmware/smbios.h`, named form | description > generated baseline | atomic | regenerated in the same transaction |
+| `devices/*` `rotation` | display core | degrees, counter-clockwise, panel-common binding | section 7, user setting `/display/rotation/<device>` | eventual, per output | re-applied to outputs without a user setting; applied generation and per-output failure in `Info.consumers` |
 
 SMBIOS restrictions: only standard informational types in their named form are
 allowed. Raw data and OEM types 128 to 255 are rejected, because consumers such
@@ -317,7 +417,8 @@ it is a `devices` entry targeting that display's panel and only a default under
 the user's choice, never a machine-wide value.
 
 A new consumer or property is added to this table, with its binding, owner,
-precedence and replacement behaviour, in the same change that first reads it.
+precedence, kind and replacement behaviour, in the same change that first reads
+it, and only after passing the three tests of section 2.2.
 
 ## 9. Kernel API
 
@@ -330,42 +431,63 @@ void machine_description_put(struct machine_description *desc);
 uint64_t machine_description_generation(const struct machine_description *desc);
 
 /*
- * Registered properties. Returned pointers point into the description and are
- * valid only until the matching machine_description_put().
+ * Registered properties of a description the caller holds a reference to.
+ * Returned pointers point into that description and are valid only until the
+ * caller's machine_description_put() of it.
  */
 int machine_description_read(const struct machine_description *desc,
 	const char *section, const char *property, const void **value, int *len);
 int machine_description_node_read(const struct machine_description *desc,
 	const of_node *node, const char *property, const void **value, int *len);
 
-/* Copying helpers that take and drop their own reference. */
+/*
+ * Copying helpers: each takes its own reference with machine_description_get(),
+ * copies the value out, drops the reference and returns no pointer. *generation
+ * (optional) reports the description the value came from.
+ */
 int machine_description_node_read_u32(const of_node *node,
-	const char *property, uint32_t *value);
+	const char *property, uint32_t *value, uint64_t *generation);
 int machine_description_node_read_string(const of_node *node,
-	const char *property, char *buffer, size_t size);
+	const char *property, char *buffer, size_t size, uint64_t *generation);
 
-/* Replacement listeners. */
+/* Replacement listeners of eventual consumers. */
 struct machine_description_listener {
 	void (*replaced)(struct machine_description_listener *listener,
 		struct machine_description *active);
 	void *context;
-	/* private: list linkage, in-flight count */
+	/* private: state, list linkage */
 };
 int machine_description_subscribe(struct machine_description_listener *listener);
 void machine_description_unsubscribe(struct machine_description_listener *listener);
+/* An eventual consumer reports what it has applied (section 6.3). */
+void machine_description_applied(struct machine_description_listener *listener,
+	uint64_t generation, const char *target, int result);
 ```
 
+- Every pointer comes from a description the caller holds; the only functions
+  that take a reference themselves are `machine_description_get()` and the
+  copying helpers, which never return pointers.
 - `machine_description_node_read()` compares the node with the entries resolved
-  at activation; it never searches the live tree again. A shadowed property
-  returns `ENOENT`, as the DT value applies.
+  at activation; it never searches the live tree again. A shadowed or rejected
+  property returns `ENOENT`.
 - Listener callbacks run one at a time on a dedicated kernel worker, in task
   context, after publication. `active` holds a reference for the duration of
   the call; a listener that keeps it takes its own.
-- `machine_description_unsubscribe()` waits for an in-flight callback of that
-  listener to return; after it returns the callback is never called again, so
-  the listener may be freed. Callbacks must not unsubscribe themselves.
-- Replacements that happen while a callback runs are coalesced: each listener
-  is called again with the newest description, never with a stale one.
+
+Each listener has one state, changed only under the core's listener lock:
+
+| State | Meaning | On a publication | On unsubscribe |
+|---|---|---|---|
+| `idle` | nothing to do | becomes `queued` | removed at once |
+| `queued` | waiting for the worker | stays `queued`; it will see the newest description | taken off the queue and removed at once; never called |
+| `running` | callback in progress | becomes `running+pending` | waits for the callback to return, then removed; the pending run is dropped |
+| `running+pending` | another publication arrived during the callback | stays | as `running` |
+
+After a callback returns, a `running+pending` listener becomes `queued` again
+and is called with the newest description, never a stale one. After
+`machine_description_unsubscribe()` returns, the worker holds no pointer to the
+listener and never calls it again, so the listener may be freed. Callbacks must
+not unsubscribe themselves.
 
 ## 10. Bus interface
 
@@ -373,14 +495,17 @@ A new object `/kernel/firmware/machine`, following the ipcbus rules
 (properties are state, methods are actions, channels are events):
 
 - Properties: `Info` (file, fitted `match-*` names, inactive, rejected and
-  shadowed entries with reasons), `Generation`, `Source`, `Machine` (the
-  `machine` section), `Devices` (each resolved entry with its node and
-  properties).
-- Methods: `Load`, `Clear` (privileged and audited, section 5.2), `Show`.
+  shadowed entries with reasons, and `consumers`: per eventual consumer the
+  applied generation and per-target failures), `Generation` (the description
+  generation), `Source`, `Machine` (the `machine` section), `Devices` (each
+  resolved entry with its node and properties).
+- Methods: `Load` (returns the published generation), `Clear` (privileged and
+  audited in the dispatcher, section 5.2), `Show`.
 - Channel: `Replaced`, sent after publication with the new generation; a send
   failure is logged and does not affect the published state.
-- `/kernel/firmware/smbios` keeps `Info`, `Table`, `Capabilities`, `Show` and
-  `Snapshot`; its `Load` and `Clear` forward to the machine object;
+- `/kernel/firmware/smbios` keeps `Info` (now with `descriptionGeneration` and
+  `tableGeneration`), `Table`, `Capabilities`, `Show` and `Snapshot` (carrying
+  both generations); its `Load` and `Clear` forward to the machine object;
   `LoadSnapshot` is removed (section 5.3).
 
 ## 11. Migration and compatibility
@@ -394,10 +519,13 @@ A new object `/kernel/firmware/machine`, following the ipcbus rules
    already carry `match-*` nodes).
 4. `smbios_dtb=` stays an alias of `machine_dtb=`, including paths to files
    built from the old `data/smbios/` location, subject to section 5.3.
-5. Route the SMBIOS object's `Load` and `Clear` through the core; remove
-   `LoadSnapshot`.
-6. Add the API, bus object, registry checks and the rotation consumer.
-7. Add a description for the first machine that needs one.
+5. Add capability credentials and dispatcher requirements and audit to ipcbus
+   and `kobject-bus` (section 5.2), with their own tests.
+6. Route the SMBIOS object's `Load` and `Clear` through the core; open sources
+   with `FILE_NOFOLLOW`; remove `LoadSnapshot`; report both generations.
+7. Add the API, bus object, registry checks and, once
+   `feature/display-output-rotation` has landed, the rotation consumer.
+8. Add a description for the first machine that needs one.
 
 ## 12. Tests
 
@@ -405,8 +533,10 @@ Named assertions, run in QEMU (`driver_selftest=` fixtures and a `virt` boot
 with an embedded test description):
 
 - Selection: exact versus fallback, rank, old and new root compatibles; the
-  fitted-names result; a description without `match-*` or `fallback` rejected;
-  a fitting but invalid description rejected and the next candidate selected.
+  fitted-names result; a description without `match-*` or `fallback`, and one
+  with 9 `match-*` nodes, rejected; a fitting description with a structural
+  failure rejected and the next candidate selected; one with only resolution
+  failures selected.
 - Validation: each limit of section 5.1 rejects the whole description; an
   unregistered property reported and not served; SMBIOS raw and OEM types
   rejected.
@@ -414,23 +544,37 @@ with an embedded test description):
   match that did not fit is inactive and does not collide with its counterpart;
   a disabled node with the same compatible is not a candidate; the root is
   never a candidate; two candidates and zero candidates reject the entry while
-  the rest applies; `target-path` to a node that has a unique compatible is
-  rejected; duplicate properties reject both entries for that property.
+  the rest, including `smbios`, applies; `target-path` to a node whose first
+  compatible is shared but whose second is unique is rejected; `target-path`
+  to a node with no unique string is accepted; duplicate properties reject both
+  entries for that property.
 - Precedence: a user setting overrides both; a DT property shadows a
   description entry, which `Info` lists; a description entry fills a missing DT
   property; the default applies when neither states it.
-- Runtime replacement: an unprivileged and an unauthorised call are refused and
-  both logged; an untrusted path, a symlink leaving a trusted location and a
-  writable mount are refused; the `LoadSnapshot` method no longer exists; a
-  failure in SMBIOS prebuild keeps the old description and tables; the
-  generation bumps once per real change and not for an identical load;
-  listeners run once per publication, coalesce bursts, and are never called
-  after unsubscribe; a returned pointer stays valid until put; `Clear` restores
-  the boot-time choice; concurrent `Load` and `Clear` serialise.
-- `machine_dtb=` is applied after mount as a replacement, and consumers that
-  registered re-apply.
-- Rotation end to end: description entry applies at bind; a confd setting
-  overrides it and re-applies; deleting the setting returns to it.
+- Privilege and audit: a non-root call and a root call without
+  `NS_CAP_SYS_ADMIN` are refused in the dispatcher and both leave an audit
+  record, as does an allowed call; the capability is the one recorded when the
+  call was queued.
+- Runtime replacement: a symlink path is refused (`FILE_NOFOLLOW`); a file
+  changed after it was read does not change what was published; the
+  `LoadSnapshot` method no longer exists; a failure in SMBIOS prebuild keeps
+  the old description and tables; the description generation bumps once per
+  real change and not for an identical load, while `tableGeneration` may move
+  on its own; `Snapshot` carries both; `Clear` returns to the embedded
+  selection even after a `machine_dtb=` boot; concurrent `Load` and `Clear`
+  serialise.
+- Eventual consumers: `Load` returns before they apply; `Info.consumers` shows
+  the applied generation per consumer and a failing output's error while the
+  other outputs apply.
+- Listeners: one call per publication; bursts coalesce to the newest; a
+  `queued` listener unsubscribed is never called; unsubscribe during a callback
+  waits for it and drops the pending run; a returned pointer stays valid until
+  put; copying helpers return the generation they read.
+- `machine_dtb=` is applied after mount as a replacement, and eventual
+  consumers re-apply.
+- Rotation end to end: description entry applies at bind with confd not yet
+  up; a confd setting arriving later overrides it and re-applies; deleting the
+  setting returns to it.
 - Live FDT bytes are unchanged after loading and every lookup.
 - Hardware: a machine whose vendor DT lacks a panel rotation boots with it from
   its embedded description, without a confd setting.
@@ -443,8 +587,12 @@ with an embedded test description):
 3. `__symbols__` labels: not supported (section 4.1).
 4. Schema ownership: consumers own their sections and properties; section 8 is
    the central registry; the core checks structure only (section 2.3).
-5. Privilege: existing `NS_CAP_SYS_ADMIN` with root, checked in the handler; no
-   new capability (section 5.2).
+5. Privilege: existing `NS_CAP_SYS_ADMIN` with root, checked and audited by the
+   bus dispatcher from credentials recorded at call time; no new capability
+   (section 5.2).
+6. Trust: privilege, the narrow registry and read-once validation are the
+   boundary; paths and mounts are not (section 5.3).
+7. `Clear` returns to the embedded selection (section 6.3).
 
 ## 14. Implementation plan
 
@@ -469,3 +617,19 @@ setting.
 | 9 | Runtime `Load` and `LoadSnapshot` bypass trust | All entry points through the core; trusted locations for runtime too; `LoadSnapshot` removed (5.3, 10) |
 | - | Wording "never touched" | Now "never modified" (1) |
 | - | Test gaps | Added to section 12 |
+
+## Appendix B. Review round 2 (Tencent HY4, on `fbba0170c`)
+
+| # | Finding | Change |
+|---|---|---|
+| 1 | `target-path` judged by the first compatible, resolved by the whole list | Judged by every string of the list against the same candidates as resolution (4.1); test with a unique second string (12) |
+| 2 | Entry rejection and whole rejection coexist; SMBIOS fate unclear on a panel miss | Two failure classes: only section 5.1 rejects the whole; resolution failures mark an entry or property, other sections still apply (4.2, 4.3, 5.1, 6.1) |
+| 3 | Handler cannot see capabilities or refused calls | ipcbus records the capability set when a call is queued; `kobject-bus` methods declare a capability mask and `audited`, and the dispatcher checks and audits allowed and refused calls (5.2, 11) |
+| 4 | Path and mount state are not a security boundary | Stated threat model: privilege, narrow registry, read-once validation with `FILE_NOFOLLOW`; trusted locations dropped; security-relevant properties barred from the registry (5.3, 8) |
+| 5 | Transaction does not cover eventual consumers | Atomic outputs versus eventual consumers; `Load` returns at publication; per-consumer applied generation and per-target failures in `Info.consumers` (6.3, 8, 9, 10) |
+| 6 | Display rotation and its kconf watcher do not exist in the baseline | Dependency on `feature/display-output-rotation` named, with its identity, watch start, retry and fallback behaviour (7, 11) |
+| 7 | `devices/*` can still grow into a per-machine quirk table | Three tests for every registered property: a DT binding defines it, a generic consumer reads it, it records hardware (2.2, 8) |
+| 8 | Reference, unsubscribe and Snapshot generation races | Reference source of every read stated; listener state machine with queued and pending runs; copying helpers return the generation; Snapshot carries both generations (6.4, 9) |
+| 9 | `Clear` back to `machine_dtb=` conflicts with trust | `Clear` returns to the embedded selection (6.3) |
+| 10 | Description and firmware table generations mixed | Both kept apart and shown: `descriptionGeneration` and `tableGeneration` (6.4, 10) |
+| 11 | `fitted[8]` has no overflow rule | At most 8 `match-*` nodes, a structural check (4.1, 5.1, 6.1) |
