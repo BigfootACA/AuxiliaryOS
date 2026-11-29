@@ -611,6 +611,12 @@ struct input_dev{
 	/* Immutable capabilities used for output-local IME assignment. */
 	uint32_t ime_roles;
 	uint32_t properties;
+	/*
+	 * The DT panel the device lies on (a touchscreen), from its "panel"
+	 * phandle; panel_fdt is NULL when none, else panel_node is its offset.
+	 */
+	const void*panel_fdt;
+	int panel_node;
 	uint64_t evbit[INPUT_BITMAP_WORDS(EV_MAX)];
 	uint64_t keybit[INPUT_BITMAP_WORDS(KEY_MAX)];
 	uint64_t relbit[INPUT_BITMAP_WORDS(REL_MAX)];

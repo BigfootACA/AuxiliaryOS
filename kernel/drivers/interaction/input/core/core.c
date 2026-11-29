@@ -349,6 +349,12 @@ int input_register_device(input_dev*dev){
 		RET(EEXIST);
 	}
 	spinlock_unlock_irqrestore(&input_lock,flags);
+	/* A device on a panel names it, so the output showing that panel can take its input. */
+	if(!dev->panel_fdt&&dev->dev&&dev->dev->of.fdt){
+		of_phandle_args panel;
+		if(!of_parse_phandle_with_fixed_args(&dev->dev->of,"panel",0,0,&panel))
+			dev->panel_fdt=panel.node.fdt,dev->panel_node=panel.node.node;
+	}
 	spinlock_init(&dev->event_lock);
 	completion_init(&dev->users_idle,"input-users");
 	dev->users=0;
