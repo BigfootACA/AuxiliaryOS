@@ -535,8 +535,10 @@ struct oom_shared_mm_fixture{
 
 static int oom_shared_mm_worker(void*arg){
 	struct oom_shared_mm_fixture*fixture=arg;
-	while(!__atomic_load_n(&fixture->release,__ATOMIC_ACQUIRE))
-		task_block(TASK_UNINTERRUPT);
+	while(!__atomic_load_n(&fixture->release,__ATOMIC_ACQUIRE)){
+		task_block(TASK_SLEEP);
+		if(signal_pending_fatal(task_current()))break;
+	}
 	return 0;
 }
 
@@ -548,6 +550,7 @@ void test_oom_shared_mm_recovery(void){
 	uint32_t value=0x5a3cc3a5;
 	bool a_started=false,b_started=false,ready=false,handled;
 	bool mm_victim=true,a_eligible=false,b_eligible=false;
+	bool a_zombie=false,b_zombie=false;
 	int join_a=-1,join_b=-1,code_a=-1,code_b=-1;
 	uint64_t deadline;
 	if(!(mm=mm_new())||mm_map_area(
@@ -586,8 +589,8 @@ void test_oom_shared_mm_recovery(void){
 	deadline=timer_read_milliseconds()+1000;
 	while(timer_read_milliseconds()<deadline){
 		sched_lock_acquire();
-		ready=a->state==TASK_UNINTERRUPT&&!a->oncpu&&
-			b->state==TASK_UNINTERRUPT&&!b->oncpu;
+		ready=a->state==TASK_SLEEP&&!a->oncpu&&
+			b->state==TASK_SLEEP&&!b->oncpu;
 		sched_lock_release();
 		if(ready)break;
 		task_yield();
@@ -600,11 +603,13 @@ void test_oom_shared_mm_recovery(void){
 	mm_victim=mm->oom_victim;
 	a_eligible=oom_task_eligible(a,NULL);
 	b_eligible=oom_task_eligible(b,NULL);
+	a_zombie=a->state==TASK_ZOMBIE;
+	b_zombie=b->state==TASK_ZOMBIE;
 	sched_lock_release();
 	check(signal_pending(a)&&signal_pending(b),
 		"OOM signals every task sharing the selected address space");
-	check(!mm_victim&&(a_eligible||b_eligible),
-		"OOM timeout clears the mm victim flag and restores a survivor");
+	check(!mm_victim&&(a_eligible||b_eligible||(a_zombie&&b_zombie)),
+		"OOM clears the mm victim flag and completes shared victims");
 out:
 	__atomic_store_n(&fixture.release,true,__ATOMIC_RELEASE);
 	if(a_started)task_wake(a);

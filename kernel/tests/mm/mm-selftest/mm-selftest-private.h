@@ -25,6 +25,7 @@
 #include <kernel/mm/page.h>
 #include <kernel/mm/fault.h>
 #include <kernel/core/spinlock.h>
+#include <kernel/core/irq.h>
 #include <kernel/fs/filesystem.h>
 #include <kernel/mm/vma.h>
 #include <kernel/mm/mempolicy.h>
@@ -36,6 +37,14 @@
 #include <kernel/mm/swap.h>
 #include <kernel/mm/memtest.h>
 #include <mmu.h>
+
+static inline void mm_test_attach(task*current,mm_struct*mm){
+	uintn_t flags=irq_save();
+	current->mm=mm;
+	if(mm)mm_activate(mm);
+	else mm_deactivate();
+	irq_restore(flags);
+}
 
 extern size_t mm_passed;
 extern size_t mm_failed;

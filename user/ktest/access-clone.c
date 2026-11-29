@@ -13,7 +13,7 @@ static int clone_probe(bool legacy,bool sharing){
 	uint64_t flags=sharing?(CLONE_FS|CLONE_NEWNS):CLONE_NEWUTS;
 	int expected=sharing?EINVAL:EPERM;
 	if(!sharing&&setresuid(1000,1000,1000))return 120;
-	intn_t child=legacy?syscall(220,(uintn_t)(flags|SIGCHLD),0,0,0,0,0):
+	intn_t child=legacy?syscall(SYS_clone,(uintn_t)(flags|SIGCHLD),0,0,0,0,0):
 		access_clone3(flags,NULL);
 	if(!child)_exit(0);
 	if(child>0){(void)waitpid((pid_t)child,NULL,0);return 121;}

@@ -27,7 +27,7 @@ static bool child_pidfd_matches(bool cloning){
 		_exit(7);
 	}
 	close(gate[0]);
-	if(child>0&&!cloning)pidfd=(int)syscall(434,(uintn_t)child,0,0,0,0,0);
+	if(child>0&&!cloning)pidfd=(int)syscall(SYS_pidfd_open,(uintn_t)child,0,0,0,0,0);
 	struct pollfd watch={.fd=pidfd,.events=POLLIN};
 	bool good=child>0&&pidfd>=0&&poll(&watch,1,0)==0;
 	if(child>0)(void)write(gate[1],"x",1);
@@ -49,20 +49,20 @@ static unsigned int pid_checks(pid_t hidden){
 	};
 	struct __user_cap_data_struct caps[2];
 	if(getpid()!=1)return 255;
-	intn_t fd=syscall(434,(uintn_t)hidden,0,0,0,0,0);
+	intn_t fd=syscall(SYS_pidfd_open,(uintn_t)hidden,0,0,0,0,0);
 	if(fd!=-ESRCH)failed|=1U;
 	if(fd>=0)close((int)fd);
-	if(syscall(270,(uintn_t)hidden,(uintn_t)&local,1,
+	if(syscall(SYS_process_vm_readv,(uintn_t)hidden,(uintn_t)&local,1,
 		(uintn_t)&remote,1,0)!=-ESRCH)failed|=2U;
-	if(syscall(270,1,(uintn_t)&local,1,(uintn_t)&remote,1,0)!=sizeof(value)||
+	if(syscall(SYS_process_vm_readv,1,(uintn_t)&local,1,(uintn_t)&remote,1,0)!=sizeof(value)||
 		copy!=value)failed|=4U;
-	if(syscall(123,(uintn_t)hidden,sizeof(mask),(uintn_t)mask,0,0,0)!=-ESRCH)
+	if(syscall(SYS_sched_getaffinity,(uintn_t)hidden,sizeof(mask),(uintn_t)mask,0,0,0)!=-ESRCH)
 		failed|=8U;
-	if(syscall(261,(uintn_t)hidden,7,0,(uintn_t)limits,0,0)!=-ESRCH)
+	if(syscall(SYS_prlimit64,(uintn_t)hidden,7,0,(uintn_t)limits,0,0)!=-ESRCH)
 		failed|=16U;
-	if(syscall(90,(uintn_t)&header,(uintn_t)caps,0,0,0,0)!=-ESRCH)
+	if(syscall(SYS_capget,(uintn_t)&header,(uintn_t)caps,0,0,0,0)!=-ESRCH)
 		failed|=32U;
-	if(syscall(117,16,(uintn_t)hidden,0,0,0,0)!=-ESRCH)failed|=64U;
+	if(syscall(SYS_ptrace,16,(uintn_t)hidden,0,0,0,0)!=-ESRCH)failed|=64U;
 	if(!child_pidfd_matches(false))failed|=128U;
 	if(!child_pidfd_matches(true))failed|=128U;
 	return failed;
@@ -72,7 +72,7 @@ static void test_access_pid(void){
 	access_clone_args invalid={.flags=0x1000,.pidfd=1,.exit_signal=SIGCHLD};
 	int before=0,after=0;
 	for(int fd=0;fd<512;fd++)if(fcntl(fd,F_GETFD)>=0)before++;
-	intn_t result=syscall(435,(uintn_t)&invalid,sizeof(invalid),0,0,0,0);
+	intn_t result=syscall(SYS_clone3,(uintn_t)&invalid,sizeof(invalid),0,0,0,0);
 	if(!result)_exit(1);
 	for(int fd=0;fd<512;fd++)if(fcntl(fd,F_GETFD)>=0)after++;
 	ktest_check(result==-EFAULT&&before==after,

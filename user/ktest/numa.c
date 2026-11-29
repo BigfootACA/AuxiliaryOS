@@ -14,6 +14,7 @@
 #include<sys/prctl.h>
 #include<sys/wait.h>
 #include<syscall.h>
+#include<sys/syscall.h>
 #include<unistd.h>
 
 extern void ktest_check(bool ok,const char*what);
@@ -34,28 +35,14 @@ extern void ktest_check(bool ok,const char*what);
 #define MPOL_MF_MOVE (1U<<1)
 #define MPOL_MF_MOVE_ALL (1U<<2)
 
-#if defined(__x86_64__)
-#define SYS_SET_MEMPOLICY 238
-#define SYS_GET_MEMPOLICY 239
-#define SYS_MBIND 237
-#define SYS_MIGRATE_PAGES 256
-#define SYS_MOVE_PAGES 279
-#undef SYS_GETCPU
-#define SYS_GETCPU 309
-#undef SYS_SCHED_SETAFFINITY
-#undef SYS_SCHED_GETAFFINITY
-#define SYS_SCHED_SETAFFINITY 203
-#define SYS_SCHED_GETAFFINITY 204
-#else
-#define SYS_SET_MEMPOLICY 237
-#define SYS_GET_MEMPOLICY 236
-#define SYS_MBIND 235
-#define SYS_MIGRATE_PAGES 238
-#define SYS_MOVE_PAGES 239
-#define SYS_GETCPU 168
-#define SYS_SCHED_SETAFFINITY 122
-#define SYS_SCHED_GETAFFINITY 123
-#endif
+#define SYS_SET_MEMPOLICY SYS_set_mempolicy
+#define SYS_GET_MEMPOLICY SYS_get_mempolicy
+#define SYS_MBIND SYS_mbind
+#define SYS_MIGRATE_PAGES SYS_migrate_pages
+#define SYS_MOVE_PAGES SYS_move_pages
+#define SYS_GETCPU SYS_getcpu
+#define SYS_SCHED_SETAFFINITY SYS_sched_setaffinity
+#define SYS_SCHED_GETAFFINITY SYS_sched_getaffinity
 
 static intn_t set_policy(unsigned mode,const uint64_t*mask,uint64_t maxnode){
 	return syscall(

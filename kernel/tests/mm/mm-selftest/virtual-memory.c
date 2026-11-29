@@ -304,14 +304,14 @@ void test_user_fault_paths(void){
 		goto out;
 	}
 	saved=current->mm;
-	current->mm=mm_ref(mm);
+	mm_test_attach(current,mm_ref(mm));
 	attached=true;
 	fi=(fault_info){.addr=base,.kind=FAULT_TRANSLATION,.user=true};
 	events=oom_event_count();
 	mm_user_fault_test_force_oom(true);
 	handled=mm_user_fault(&fi);
 	mm_user_fault_test_force_oom(false);
-	current->mm=saved;
+	mm_test_attach(current,saved);
 	attached=false;
 	mm_unref(mm);
 	check(
@@ -321,7 +321,7 @@ void test_user_fault_paths(void){
 	out:
 	mm_user_fault_test_force_oom(false);
 	if(attached){
-		current->mm=saved;
+		mm_test_attach(current,saved);
 		mm_unref(mm);
 	}
 	if(mm)mm_unref(mm);
@@ -333,11 +333,11 @@ void test_user_fault_paths(void){
 			check(false,"create a PROT_NONE mapping for user fault checks");
 		}else{
 			mm_struct*previous=current->mm;
-			current->mm=mm_ref(none);
+			mm_test_attach(current,mm_ref(none));
 			fi=(fault_info){.addr=base,.kind=FAULT_TRANSLATION,.user=true};
 			bool handled_none=mm_user_fault(&fi);
 			bool populated=none->mapped_pages!=0;
-			current->mm=previous;
+			mm_test_attach(current,previous);
 			check(!handled_none&&!populated,
 				"a PROT_NONE read fault is refused without population");
 		}
@@ -351,7 +351,7 @@ void test_user_fault_paths(void){
 			check(false, "create an anonymous write-only mapping for read faults");
 		} else {
 			previous = current->mm;
-			current->mm = mm_ref(write_only);
+			mm_test_attach(current,mm_ref(write_only));
 
 			mapped = syscall_dispatch(
 				SYS_mmap, base, PAGE_SIZE, PROT_WRITE,
@@ -372,7 +372,7 @@ void test_user_fault_paths(void){
 				check(false, "map anonymous write-only memory for read faults");
 			}
 
-			current->mm = previous;
+			mm_test_attach(current,previous);
 			mm_unref(write_only);
 			mm_unref(write_only);
 		}
@@ -393,7 +393,7 @@ void test_vma_area_lock_lifetime(void){
 		goto out;
 	}
 	saved=current->mm;
-	current->mm=mm_ref(mm);
+	mm_test_attach(current,mm_ref(mm));
 	attached=true;
 	mm_vma_test_track_area_accesses(mm,true);
 	result=syscall_dispatch(SYS_madvise,base,2*PAGE_SIZE,10,0,0,0);
@@ -426,7 +426,7 @@ void test_vma_area_lock_lifetime(void){
 	out:
 	mm_vma_test_track_area_accesses(mm,false);
 	if(attached){
-		current->mm=saved;
+		mm_test_attach(current,saved);
 		mm_unref(mm);
 	}
 	if(mm)mm_unref(mm);
@@ -449,7 +449,7 @@ void test_brk_no_replace(void){
 	mm->brk_start=base;
 	mm->brk_end=base;
 	saved=current->mm;
-	current->mm=mm_ref(mm);
+	mm_test_attach(current,mm_ref(mm));
 	attached=true;
 	result=syscall_dispatch(SYS_brk,base+2*PAGE_SIZE,0,0,0,0,0);
 	spinlock_lock(&mm->lock);
@@ -465,7 +465,7 @@ void test_brk_no_replace(void){
 	);
 	out:
 	if(attached){
-		current->mm=saved;
+		mm_test_attach(current,saved);
 		mm_unref(mm);
 	}
 	if(mm)mm_unref(mm);
@@ -484,7 +484,7 @@ void test_shared_anon_fork(void){
 		goto out;
 	}
 	saved=current->mm;
-	current->mm=mm_ref(parent);
+	mm_test_attach(current,mm_ref(parent));
 	attached=true;
 	result=syscall_dispatch(
 		SYS_mmap,base,PAGE_SIZE,PROT_READ|PROT_WRITE,
@@ -515,7 +515,7 @@ void test_shared_anon_fork(void){
 	);
 	out:
 	if(attached){
-		current->mm=saved;
+		mm_test_attach(current,saved);
 		mm_unref(parent);
 	}
 	if(child)mm_unref(child);
@@ -630,7 +630,7 @@ void test_madvise_fork_range(void){
 	}
 	check(true,"populate private anonymous ranges for fork advice");
 	saved=current->mm;
-	current->mm=mm_ref(parent);
+	mm_test_attach(current,mm_ref(parent));
 	attached=true;
 	result=syscall_dispatch(SYS_madvise,dontfork+PAGE_SIZE,PAGE_SIZE,
 		MM_TEST_MADV_DONTFORK,0,0,0);
@@ -638,7 +638,7 @@ void test_madvise_fork_range(void){
 	result=syscall_dispatch(SYS_madvise,wipeonfork+PAGE_SIZE,PAGE_SIZE,
 		MM_TEST_MADV_WIPEONFORK,0,0,0);
 	check(result==0,"advise one page to be zeroed in the child");
-	current->mm=saved;
+	mm_test_attach(current,saved);
 	mm_unref(parent);
 	attached=false;
 	child=mm_clone(parent);
@@ -668,7 +668,7 @@ void test_madvise_fork_range(void){
 		out==wipe_values[2],"MADV_WIPEONFORK preserves data after its range");
 out:
 	if(attached){
-		current->mm=saved;
+		mm_test_attach(current,saved);
 		mm_unref(parent);
 	}
 	if(child)mm_unref(child);

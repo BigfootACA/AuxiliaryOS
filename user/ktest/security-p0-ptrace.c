@@ -7,18 +7,14 @@
 #include<string.h>
 #include<limits.h>
 #include<stdc/syscall.h>
+#include<sys/syscall.h>
 #include<sys/wait.h>
 #include<sys/uio.h>
 #include<sys/prctl.h>
 #include<unistd.h>
-#define SYS_process_vm_readv 270
-#define SYS_process_vm_writev 271
-#define SYS_ptrace 117
-#define SYS_capset 91
 #define CAP_VERSION 0x20080522U
 #define CAP_SYS_PTRACE 19
 #define CAP_NET_ADMIN 12
-#define SYS_perf_event_open 241
 #define PTRACE_ATTACH 16
 
 extern void ktest_check(bool ok,const char*what);

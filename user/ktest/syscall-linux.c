@@ -24,6 +24,7 @@
 #include<sys/un.h>
 #include<sys/wait.h>
 #include<syscall.h>
+#include<sys/syscall.h>
 #include<termios.h>
 #include<sys/capability.h>
 
@@ -34,69 +35,66 @@ static void signal_stop(int sig){
 	(void)sig;
 }
 
-#define NR_inotify_init1 26
-#define NR_flock 32
-#define NR_mkdirat 34
-#define NR_linkat 37
-#define NR_truncate 45
-#define NR_fallocate 47
-#define NR_fchdir 50
-#define NR_chroot 51
-#define NR_sendfile 71
-#define NR_vmsplice 75
-#define NR_splice 76
-#define NR_tee 77
-#define NR_pselect6 72
-#define NR_pselect6_time64 413
-#define NR_sync_file_range 84
-#define NR_utimensat 88
-#define NR_utimensat_time64 412
-#define NR_waitid 95
-#define NR_capget 90
-#define NR_capset 91
-#define NR_personality 92
-#define NR_getitimer 102
-#define NR_setitimer 103
-#define NR_clock_gettime 113
-#define NR_clock_nanosleep 115
-#define NR_sched_setparam 118
-#define NR_sched_setscheduler 119
-#define NR_sched_getscheduler 120
-#define NR_sched_getparam 121
-#define NR_sched_setaffinity 122
-#define NR_sched_getaffinity 123
-#define NR_sched_get_priority_max 125
-#define NR_sched_get_priority_min 126
-#define NR_times 153
-#define NR_getcpu 168
-#define NR_sysinfo 179
-#define NR_msync 227
-#define NR_mlock 228
-#define NR_munlock 229
-#define NR_mlockall 230
-#define NR_munlockall 231
-#define NR_mincore 232
-#define NR_madvise 233
-#define NR_mlock2 284
-#define NR_name_to_handle_at 264
-#define NR_syncfs 267
-#define NR_process_vm_readv 270
-#define NR_process_vm_writev 271
-#define NR_renameat2 276
-#define NR_membarrier 283
-#define NR_copy_file_range 285
-#define NR_statx 291
-#define NR_rseq 293
-#define NR_pidfd_send_signal 424
-#define NR_io_uring_setup 425
-#define NR_pidfd_open 434
-#define NR_clone3 435
-#define NR_close_range 436
-#define NR_pidfd_getfd 438
-#define NR_memfd_secret 447
-#define NR_clock_nanosleep_time64 407
-#define NR_prlimit64 261
-#define NR_nanosleep 101
+#define NR_inotify_init1 SYS_inotify_init1
+#define NR_flock SYS_flock
+#define NR_mkdirat SYS_mkdirat
+#define NR_linkat SYS_linkat
+#define NR_truncate SYS_truncate
+#define NR_fallocate SYS_fallocate
+#define NR_fchdir SYS_fchdir
+#define NR_chroot SYS_chroot
+#define NR_sendfile SYS_sendfile
+#define NR_vmsplice SYS_vmsplice
+#define NR_splice SYS_splice
+#define NR_tee SYS_tee
+#define NR_pselect6 SYS_pselect6
+#define NR_sync_file_range SYS_sync_file_range
+#define NR_utimensat SYS_utimensat
+#define NR_waitid SYS_waitid
+#define NR_capget SYS_capget
+#define NR_capset SYS_capset
+#define NR_personality SYS_personality
+#define NR_getitimer SYS_getitimer
+#define NR_setitimer SYS_setitimer
+#define NR_clock_gettime SYS_clock_gettime
+#define NR_clock_nanosleep SYS_clock_nanosleep
+#define NR_sched_setparam SYS_sched_setparam
+#define NR_sched_setscheduler SYS_sched_setscheduler
+#define NR_sched_getscheduler SYS_sched_getscheduler
+#define NR_sched_getparam SYS_sched_getparam
+#define NR_sched_setaffinity SYS_sched_setaffinity
+#define NR_sched_getaffinity SYS_sched_getaffinity
+#define NR_sched_get_priority_max SYS_sched_get_priority_max
+#define NR_sched_get_priority_min SYS_sched_get_priority_min
+#define NR_times SYS_times
+#define NR_getcpu SYS_getcpu
+#define NR_sysinfo SYS_sysinfo
+#define NR_msync SYS_msync
+#define NR_mlock SYS_mlock
+#define NR_munlock SYS_munlock
+#define NR_mlockall SYS_mlockall
+#define NR_munlockall SYS_munlockall
+#define NR_mincore SYS_mincore
+#define NR_madvise SYS_madvise
+#define NR_mlock2 SYS_mlock2
+#define NR_name_to_handle_at SYS_name_to_handle_at
+#define NR_syncfs SYS_syncfs
+#define NR_process_vm_readv SYS_process_vm_readv
+#define NR_process_vm_writev SYS_process_vm_writev
+#define NR_renameat2 SYS_renameat2
+#define NR_membarrier SYS_membarrier
+#define NR_copy_file_range SYS_copy_file_range
+#define NR_statx SYS_statx
+#define NR_rseq SYS_rseq
+#define NR_pidfd_send_signal SYS_pidfd_send_signal
+#define NR_io_uring_setup SYS_io_uring_setup
+#define NR_pidfd_open SYS_pidfd_open
+#define NR_clone3 SYS_clone3
+#define NR_close_range SYS_close_range
+#define NR_pidfd_getfd SYS_pidfd_getfd
+#define NR_memfd_secret SYS_memfd_secret
+#define NR_prlimit64 SYS_prlimit64
+#define NR_nanosleep SYS_nanosleep
 
 #define RENAME_NOREPLACE 1
 #define STATX_BASIC_STATS 0x7ffU
@@ -367,8 +365,10 @@ static void file_calls(void){
 	check(fd>=0&&write(fd,"0123456789",10)==10,"write the file");
 	check(syscall(NR_utimensat,(uintn_t)(intn_t)AT_FDCWD,(uintn_t)a,
 		(uintn_t)times,0,0,0)==0,"utimensat sets both timestamps");
-	check(syscall(NR_utimensat_time64,(uintn_t)(intn_t)AT_FDCWD,(uintn_t)a,
+#if __SIZEOF_POINTER__==4
+	check(syscall(SYS_utimensat_time64,(uintn_t)(intn_t)AT_FDCWD,(uintn_t)a,
 		(uintn_t)times,0,0,0)==0,"utimensat_time64 sets both timestamps");
+#endif
 	check(syscall(NR_utimensat,(uintn_t)fd,0,(uintn_t)times,0,0,0)==0,
 		"utimensat accepts a NULL path with a file descriptor");
 	check(stat(a,&st)==0&&st.st_atime==123&&st.st_mtime==456,
@@ -992,13 +992,15 @@ static void process_calls(void){
 		(uintn_t)&timeout,(uintn_t)&sig);
 	check(r==1&&(rf.bits[(unsigned)pipefd[0]/64]&
 		(1UL<<((unsigned)pipefd[0]%64))),"pselect6 reports the ready read fd");
+#if __SIZEOF_POINTER__==4
 	memset(&rf,0,sizeof(rf));
 	rf.bits[(unsigned)pipefd[0]/64]|=1UL<<((unsigned)pipefd[0]%64);
-	r=syscall(NR_pselect6_time64,(uintn_t)pipefd[0]+1,(uintn_t)&rf,0,0,
+	r=syscall(SYS_pselect6_time64,(uintn_t)pipefd[0]+1,(uintn_t)&rf,0,0,
 		(uintn_t)&timeout,(uintn_t)&sig);
 	check(r==1&&(rf.bits[(unsigned)pipefd[0]/64]&
 		(1UL<<((unsigned)pipefd[0]%64))),
 		"pselect6_time64 reports the ready read fd");
+#endif
 	close(pipefd[0]);
 	memset(&rf,0,sizeof(rf));
 	rf.bits[(unsigned)pipefd[0]/64]|=1UL<<((unsigned)pipefd[0]%64);
@@ -1059,9 +1061,11 @@ static void time_calls(void){
 	check(syscall(NR_clock_nanosleep,CLOCK_MONOTONIC,0,
 		(uintn_t)&req,0,0,0)==0,
 		"clock_nanosleep sleeps on the monotonic clock");
-	check(syscall(NR_clock_nanosleep_time64,CLOCK_MONOTONIC,0,
+#if __SIZEOF_POINTER__==4
+	check(syscall(SYS_clock_nanosleep_time64,CLOCK_MONOTONIC,0,
 		(uintn_t)&req,0,0,0)==0,
 		"clock_nanosleep_time64 sleeps on the monotonic clock");
+#endif
 	r=syscall(NR_clock_gettime,CLOCK_MONOTONIC,(uintn_t)&abs,0,0,0);
 	abs.tv_nsec+=10000000;
 	if(abs.tv_nsec>=1000000000L)abs.tv_sec++,abs.tv_nsec-=1000000000L;

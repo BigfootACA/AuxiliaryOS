@@ -472,7 +472,7 @@ static int mapping_policy_worker(void*arg){
 		result->failure="allocate the real task fd table";
 		return ENOMEM;
 	}
-	current->mm=mm_ref(mm);
+	mm_test_attach(current,mm_ref(mm));
 	if((fd=fd_install(file_ref(fixture->unsupported),0,0))<0){
 		result->code=-fd;
 		result->failure="install the unsupported fixture descriptor";
@@ -549,10 +549,10 @@ static int fault_fixture_worker(void*arg){
 	mm_struct*mm=fixture->mm;
 	task*current=task_current();
 	if(!current)return EINVAL;
-	current->mm=mm_ref(mm);
+	mm_test_attach(current,mm_ref(mm));
 	fault_info fi={.addr=0x3a300000,.kind=FAULT_TRANSLATION,.user=true};
 	int r=mm_user_fault(&fi)?0:EIO;
-	current->mm=NULL;
+	mm_test_attach(current,NULL);
 	mm_unref(mm);
 	result->code=r;
 	if(r)result->failure="slow file fault completes without sleeping under mm->lock";
@@ -577,13 +577,13 @@ static int fault_recovery_worker(void*arg){
 		.kind=FAULT_TRANSLATION,.user=true};
 	int r=0;
 	if(!current)return EINVAL;
-	current->mm=mm_ref(fixture->mm);
+	mm_test_attach(current,mm_ref(fixture->mm));
 	if(fixture->force_retries)mm_user_fault_test_force_retries(true);
 	fixture->handled=mm_user_fault(&fi);
 	mm_user_fault_test_force_retries(false);
 	fixture->lock_after_fault=spinlock_locked(&fixture->mm->lock)!=0;
 	if(!fixture->handled||fixture->lock_after_fault)r=EIO;
-	current->mm=NULL;
+	mm_test_attach(current,NULL);
 	mm_unref(fixture->mm);
 	return r;
 }
@@ -779,7 +779,7 @@ void test_getdents_fd_race(void){
 	saved_euid=current->euid;
 	current->files=test_files;
 	files_attached=true;
-	current->mm=mm_ref(mm);
+	mm_test_attach(current,mm_ref(mm));
 	mm_attached=true;
 	current->euid=1000;
 	cred_changed=true;
@@ -806,7 +806,7 @@ out:
 	if(cred_changed)current->euid=saved_euid;
 	if(files_attached)current->files=saved_files;
 	if(mm_attached){
-		current->mm=saved_mm;
+		mm_test_attach(current,saved_mm);
 		mm_unref(mm);
 	}
 	if(test_files)fdtable_unref(test_files);
@@ -998,9 +998,9 @@ static int migration_fault_write_worker(void*arg){
 		.addr=fixture->address,.kind=FAULT_PERMISSION,.user=true,.write=true,
 	};
 	if(!current)return EINVAL;
-	current->mm=mm_ref(fixture->mm);
+	mm_test_attach(current,mm_ref(fixture->mm));
 	fixture->fault_handled=mm_user_fault(&info);
-	current->mm=NULL;
+	mm_test_attach(current,NULL);
 	mm_unref(fixture->mm);
 	__atomic_store_n(&fixture->fault_done,true,__ATOMIC_RELEASE);
 	return 0;

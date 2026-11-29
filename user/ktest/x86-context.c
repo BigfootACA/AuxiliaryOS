@@ -9,7 +9,7 @@
 #include<sys/wait.h>
 #include<syscall.h>
 #include<tls.h>
-#include<kernel/task/syscall.h>
+#include<sys/syscall.h>
 
 static volatile sig_atomic_t seen;
 static unsigned bad_field;
@@ -34,7 +34,7 @@ static void handler(int sig,void*info,void*context){
 	case 4:*(uint64_t*)(uc+0xa8)=UINT64_C(1)<<47;break;
 	case 5:*(uint16_t*)(uc+0xb8)=8;break;
 	case 6:*(uint64_t*)(uc+8)=UINT64_MAX;break;
-	case 7:*(uint64_t*)(uc+16)=UINT64_MAX;break;
+	case 7:*(uint32_t*)(uc+24)=UINT32_MAX;break;
 	}
 }
 
@@ -82,7 +82,7 @@ bool ktest_x86_tls_limits(void){
 	for(size_t i=0;i<sizeof(invalid)/sizeof(invalid[0]);i++){
 		if(syscall(SYS_arch_prctl,ARCH_SET_FS,invalid[i],0,0,0,0)!=-EPERM)return false;
 		if(syscall(SYS_arch_prctl,ARCH_GET_FS,invalid[i],0,0,0,0)!=-EFAULT)return false;
-		intn_t child=syscall(SYS_clone,0x80000,0,0,invalid[i],0,0);
+		intn_t child=syscall(SYS_clone,0x80000,0,0,0,invalid[i],0);
 		if(child==0)_exit(99);
 		if(child>0){wait_result(child,0);return false;}
 		if(child!=-EPERM)return false;

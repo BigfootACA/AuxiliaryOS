@@ -4,6 +4,7 @@
 #include<stdint.h>
 #include<signal.h>
 #include<syscall.h>
+#include<sys/syscall.h>
 
 typedef struct access_clone_args{
 	uint64_t flags,pidfd,child_tid,parent_tid,exit_signal;
@@ -13,6 +14,6 @@ typedef struct access_clone_args{
 static inline intn_t access_clone3(uint64_t flags,int*pidfd){
 	access_clone_args args={.flags=flags,.pidfd=(uintptr_t)pidfd,
 		.exit_signal=SIGCHLD};
-	return syscall(435,(uintn_t)&args,sizeof(args),0,0,0,0);
+	return syscall(SYS_clone3,(uintn_t)&args,sizeof(args),0,0,0,0);
 }
 #endif

@@ -82,7 +82,9 @@ static pkgd_app_child*app_children;
 static volatile sig_atomic_t app_child_event;
 static bool namespace_reconcile_pending,namespace_reconcile_reported;
 static bool namespace_reconcile_startup;
+#ifdef PKGD_TEST
 static int namespace_reconcile_error;
+#endif
 static int admitted;
 static volatile int*service_stop;
 static int service_bus=-1;
@@ -774,13 +776,17 @@ static int app_namespaces_settle(int bus){
 	if(!namespace_reconcile_pending)return 0;
 	if(app_namespaces_reconcile(bus)<0){
 		int saved=errno;
+	#ifdef PKGD_TEST
 		namespace_reconcile_error=saved;
+	#endif
 		if(!namespace_reconcile_reported&&!namespace_reconcile_startup)
 			report_error("reconcile application namespaces",saved);
 		namespace_reconcile_reported=true;errno=saved;return -1;
 	}
 	namespace_reconcile_pending=namespace_reconcile_reported=false;
+	#ifdef PKGD_TEST
 	namespace_reconcile_error=0;
+	#endif
 	return 0;
 }
 

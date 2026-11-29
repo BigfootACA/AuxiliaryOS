@@ -18,6 +18,7 @@
 #include<sys/mman.h>
 #include<sys/wait.h>
 #include<syscall.h>
+#include<sys/syscall.h>
 
 #define THREADS 3
 #define SHORT_THREADS 24
@@ -25,7 +26,7 @@
 #define EXEC_TID_OLD "/tmp/b10-exec-tid-old"
 #define EXEC_TID_NEW "/tmp/b10-exec-tid-new"
 #define EXEC_TID_ADDR 0x3e000000UL
-#define SYS_SET_TID_ADDRESS 96
+#define SYS_SET_TID_ADDRESS SYS_set_tid_address
 
 extern void ktest_check(bool ok,const char*what);
 #define check ktest_check
@@ -150,8 +151,7 @@ static void test_exit_from_thread(void){
 		"wait reports the status it exited with, not its leader killed");
 }
 
-// the Linux arm64 number for the call that ends one thread
-#define SYS_THREAD_EXIT 93
+#define SYS_THREAD_EXIT SYS_exit
 
 static volatile int exit_returned;
 

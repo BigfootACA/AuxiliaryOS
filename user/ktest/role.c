@@ -16,6 +16,7 @@
 #include<sys/prctl.h>
 #include<sys/wait.h>
 #include<syscall.h>
+#include<sys/syscall.h>
 #include<unistd.h>
 #include<pthread.h>
 #include<sched.h>
@@ -34,9 +35,6 @@ enum aux_role {
 	AUX_ROLE_ADMIN,
 	AUX_ROLE_MANAGER,
 };
-#endif
-#ifndef SYS_clone3
-#define SYS_clone3 435
 #endif
 #ifndef CLONE_NEWUSER
 #define CLONE_NEWUSER 0x10000000

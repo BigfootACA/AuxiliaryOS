@@ -22,6 +22,7 @@
 #include<sys/timerfd.h>
 #include<sys/wait.h>
 #include<syscall.h>
+#include<sys/syscall.h>
 #include<time.h>
 #include<unistd.h>
 #include<pthread.h>
@@ -36,24 +37,10 @@ extern int __clone(
 );
 
 #define IPC_KEY 0x4e534354
-#if defined(__x86_64__)
-#define SYS_SCHED_SETAFFINITY 203
-#define SYS_SCHED_GETAFFINITY 204
-#define SYS_GETCPU 309
-#else
-#define SYS_SCHED_SETAFFINITY 122
-#define SYS_SCHED_GETAFFINITY 123
-#define SYS_GETCPU 168
-#endif
-#ifndef SYS_pidfd_open
-#define SYS_pidfd_open 434
-#endif
-#ifndef SYS_pidfd_send_signal
-#define SYS_pidfd_send_signal 424
-#endif
-#ifndef SYS_GETDENTS64
-#define SYS_GETDENTS64 61
-#endif
+#define SYS_SCHED_SETAFFINITY SYS_sched_setaffinity
+#define SYS_SCHED_GETAFFINITY SYS_sched_getaffinity
+#define SYS_GETCPU SYS_getcpu
+#define SYS_GETDENTS64 SYS_getdents64
 
 static int read_file(const char*path,char*buf,size_t len);
 

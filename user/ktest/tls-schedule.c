@@ -4,7 +4,7 @@
 #include<stdint.h>
 #include<errno.h>
 #include<syscall.h>
-#include<kernel/task/syscall.h>
+#include<sys/syscall.h>
 
 bool ktest_tls_schedule_preserves_errno(void){
 	int*slot=__errno_location();

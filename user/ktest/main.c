@@ -60,6 +60,7 @@
 #include<poll.h>
 #include<sched.h>
 #include<syscall.h>
+#include<sys/syscall.h>
 #include<pthread.h>
 #include"../ktools/ipcbus-common.h"
 #include"access.h"
@@ -82,78 +83,54 @@ extern char**environ;
 #define NETWORK_LOCAL_TIMEOUT_MS (-1)
 #define NETWORK_EXTERNAL_TIMEOUT_MS (-1)
 
-#define SYS_WRITE   64
-#define SYS_EXIT    93
-#define SYS_SCHED_YIELD 124
-#define SYS_GETPID  172
-// 214 is setgid on 32 bit ARM, whose brk has a number of its own
-#if WORD_SIZE==4
-#define SYS_BRK     45
+#define SYS_WRITE SYS_write
+#define SYS_EXIT SYS_exit
+#define SYS_SCHED_YIELD SYS_sched_yield
+#define SYS_GETPID SYS_getpid
+#define SYS_BRK SYS_brk
+#define SYS_MUNMAP SYS_munmap
+#define SYS_MREMAP SYS_mremap
+#define SYS_CLONE SYS_clone
+#define SYS_EXECVE SYS_execve
+#if defined(__arm__)
+#define SYS_MMAP SYS_mmap2
 #else
-#define SYS_BRK     214
+#define SYS_MMAP SYS_mmap
 #endif
-#define SYS_MUNMAP  215
-#define SYS_MREMAP  216
-#define SYS_CLONE   220
-#define SYS_EXECVE  221
-#define SYS_MMAP    222
-#define SYS_MPROTECT 226
-#define SYS_WAIT4   260
-#if WORD_SIZE==4
-#define SYS_PERF_EVENT_OPEN 364
+#define SYS_MPROTECT SYS_mprotect
+#define SYS_WAIT4 SYS_wait4
+#define SYS_PERF_EVENT_OPEN SYS_perf_event_open
+#define SYS_DUP SYS_dup
+#define SYS_DUP3 SYS_dup3
+#define SYS_FCNTL SYS_fcntl
+#define SYS_IOCTL SYS_ioctl
+#define SYS_MKNODAT SYS_mknodat
+#define SYS_SYMLINKAT SYS_symlinkat
+#define SYS_UMOUNT2 SYS_umount2
+#define SYS_MOUNT SYS_mount
+#if defined(__arm__)
+#define SYS_STATFS SYS_statfs64
+#define SYS_FSTATFS SYS_fstatfs64
 #else
-#define SYS_PERF_EVENT_OPEN 241
+#define SYS_STATFS SYS_statfs
+#define SYS_FSTATFS SYS_fstatfs
 #endif
-#define SYS_DUP      23
-#define SYS_DUP3     24
-#define SYS_FCNTL    25
-#define SYS_IOCTL    29
-#if WORD_SIZE==4
-#define SYS_MKNODAT  324
-#define SYS_SYMLINKAT 331
-#define SYS_UMOUNT2   52
-#define SYS_MOUNT     21
-#define SYS_STATFS    266
-#define SYS_FSTATFS   267
-#define SYS_SOCKETPAIR 288
-#else
-#define SYS_MKNODAT  33
-#define SYS_SYMLINKAT 36
-#define SYS_UMOUNT2   39
-#define SYS_MOUNT     40
-#define SYS_STATFS    43
-#define SYS_FSTATFS   44
-#define SYS_SOCKETPAIR 199
-#endif
-#define SYS_FTRUNCATE 46
-#if WORD_SIZE==4
-#define SYS_FSYNC 118
-#define SYS_FDATASYNC 148
-#else
-#define SYS_FSYNC 82
-#define SYS_FDATASYNC 83
-#endif
-#define SYS_OPENAT   56
-#define SYS_CLOSE    57
-#define SYS_PIPE2    59
-#define SYS_GETDENTS64 61
-#define SYS_LSEEK    62
-#define SYS_READ     63
-#if WORD_SIZE==4
-#define SYS_READLINKAT 332
-#define SYS_NEWFSTATAT 327
-#else
-#define SYS_READLINKAT 78
-#define SYS_NEWFSTATAT 79
-#endif
-#define SYS_FSTAT    80
+#define SYS_SOCKETPAIR SYS_socketpair
+#define SYS_FTRUNCATE SYS_ftruncate
+#define SYS_FSYNC SYS_fsync
+#define SYS_FDATASYNC SYS_fdatasync
+#define SYS_OPENAT SYS_openat
+#define SYS_CLOSE SYS_close
+#define SYS_PIPE2 SYS_pipe2
+#define SYS_GETDENTS64 SYS_getdents64
+#define SYS_LSEEK SYS_lseek
+#define SYS_READ SYS_read
+#define SYS_READLINKAT SYS_readlinkat
+#define SYS_NEWFSTATAT SYS_newfstatat
+#define SYS_FSTAT SYS_fstat
 #define SYS_STATMOUNT 457
 #define SYS_LISTMOUNT 458
-#if WORD_SIZE==4
-#define SYS_SYNC 36
-#else
-#define SYS_SYNC 81
-#endif
+#define SYS_SYNC SYS_sync
 
 // fcntl.h, with the values the aarch64 Linux ABI uses
 #define O_RDONLY    00000000
@@ -180,23 +157,16 @@ extern char**environ;
 #define SEEK_CUR    1
 #define SEEK_END    2
 
-#define SYS_KILL     129
-#define SYS_RT_SIGACTION   134
-#define SYS_RT_SIGPROCMASK 135
-#define SYS_RT_SIGPENDING  136
-#define SYS_NANOSLEEP      101
-#define SYS_CLOCK_GETTIME  113
-#if WORD_SIZE==4
-#define SYS_GETTIMEOFDAY    78
-#define SYS_SETTIMEOFDAY    79
-#define SYS_REBOOT          88
-#define SYS_SYSLOG         103
-#else
-#define SYS_GETTIMEOFDAY   169
-#define SYS_SETTIMEOFDAY   170
-#define SYS_REBOOT         142
-#define SYS_SYSLOG         116
-#endif
+#define SYS_KILL SYS_kill
+#define SYS_RT_SIGACTION SYS_rt_sigaction
+#define SYS_RT_SIGPROCMASK SYS_rt_sigprocmask
+#define SYS_RT_SIGPENDING SYS_rt_sigpending
+#define SYS_NANOSLEEP SYS_nanosleep
+#define SYS_CLOCK_GETTIME SYS_clock_gettime
+#define SYS_GETTIMEOFDAY SYS_gettimeofday
+#define SYS_SETTIMEOFDAY SYS_settimeofday
+#define SYS_REBOOT SYS_reboot
+#define SYS_SYSLOG SYS_syslog
 
 #define CLOCK_REALTIME  0
 #define CLOCK_MONOTONIC 1

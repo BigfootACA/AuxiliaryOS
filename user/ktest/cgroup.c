@@ -20,6 +20,7 @@
 #include<sys/stat.h>
 #include<sys/mman.h>
 #include<syscall.h>
+#include<sys/syscall.h>
 #include<sys/wait.h>
 
 extern void ktest_check(bool ok,const char*what);
@@ -32,14 +33,8 @@ extern void ktest_check(bool ok,const char*what);
 #define MPOL_F_NODE (1U<<0)
 #define MPOL_F_ADDR (1U<<1)
 #define MPOL_F_MEMS_ALLOWED (1U<<2)
-#define SYS_GET_MEMPOLICY 236
-#define SYS_SET_MEMPOLICY 237
-#if defined(__x86_64__)
-#undef SYS_GET_MEMPOLICY
-#undef SYS_SET_MEMPOLICY
-#define SYS_GET_MEMPOLICY 239
-#define SYS_SET_MEMPOLICY 238
-#endif
+#define SYS_GET_MEMPOLICY SYS_get_mempolicy
+#define SYS_SET_MEMPOLICY SYS_set_mempolicy
 
 static ssize_t read_file(const char*path,char*buf,size_t len){
 	int fd=open(path,O_RDONLY);

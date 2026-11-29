@@ -8,6 +8,7 @@
 #include<sys/wait.h>
 #include<sys/capability.h>
 #include<syscall.h>
+#include<sys/syscall.h>
 #include"access.h"
 
 extern void ktest_check(bool ok,const char*what);
@@ -16,7 +17,7 @@ extern void ktest_check(bool ok,const char*what);
 #define UTIME_OMIT 0x3ffffffe
 
 static int set_times(int fd,const char*path,const struct timespec*values){
-	intn_t result=syscall(88,(uintn_t)(intn_t)fd,(uintn_t)path,
+	intn_t result=syscall(SYS_utimensat,(uintn_t)(intn_t)fd,(uintn_t)path,
 		(uintn_t)values,0,0,0);
 	if(result<0){errno=(int)-result;return -1;}
 	return (int)result;

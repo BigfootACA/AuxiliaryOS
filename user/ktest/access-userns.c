@@ -20,7 +20,7 @@ static int userns_probe(unsigned int operation){
 		return good?0:3;
 	}
 	intn_t child=operation==2?access_clone3(CLONE_NEWUSER,NULL):
-		syscall(220,CLONE_NEWUSER|SIGCHLD,0,0,0,0,0);
+		syscall(SYS_clone,CLONE_NEWUSER|SIGCHLD,0,0,0,0,0);
 	if(!child)_exit(0);
 	if(child>0){(void)waitpid((pid_t)child,NULL,0);return 4;}
 	return child==-EINVAL?0:5;
