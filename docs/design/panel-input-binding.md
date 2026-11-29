@@ -7,7 +7,8 @@ Status: design for review by two non-author model families.
 - Revision 2 answered review round 1 (appendix A).
 - Revision 3 answered round 2 (appendix B).
 - Revision 4 answered round 3 (appendix C).
-- Revision 5 answers round 4 (appendix D).
+- Revision 5 answered round 4 (appendix D).
+- Revision 6 answers round 5 (appendix E).
 - A prototype runs on `test/qcs7790-touch` only to measure the hardware.
 - The series lands only after this document is final, including the
   measurement that settles section 5's vendor axis properties.
@@ -127,6 +128,19 @@ layer's lock: where it should go (its binding), and where its frames go now
   - Frames queued after the reset carry the new epoch and are delivered, so a
     finger that lands between the reset and the worker is kept. Several resets
     before the worker runs collapse into one.
+  - **The delivery barrier.**
+    - Only the worker delivers events and applies resets, and it does both one
+      frame at a time, so the two never run concurrently.
+    - After taking a frame off the queue and acquiring its target, the worker
+      reads the source's `epoch` and `blocked` again under
+      `window_input_lock`.
+    - If the epoch is newer than the frame's stamp, or the source is blocked,
+      the worker drops the frame and handles the reset first. Otherwise it
+      delivers the whole frame.
+    - A frame that passed this check had been handed to the window handler
+      before the reset was recorded. It is pre-reset input, and it is
+      delivered whole, before the synthetic releases of that reset. Nothing
+      handed over after the reset reaches the old target.
 - **Grabs are visible to the window layer.** Today a grab simply stops calling
   the window input handler; this design adds a notification with a defined
   contract.
@@ -140,18 +154,33 @@ layer's lock: where it should go (its binding), and where its frames go now
   - **Who is told.** The core calls the new optional `grab_changed(dev, seq)`
     of every handler connected to that device (the ones whose `match` accepted
     it), including the grabber.
-  - **Context.** The call happens after both `input_lock` and `dev->event_lock`
-    are released, in the task that made the change. That task context may
-    sleep, but it must not grab or release the same device. Because the core
-    holds no lock during the call, there is no lock-order inversion with
-    `window_input_lock`.
-  - **Order.** A handler acts only on a `seq` newer than the last it handled,
-    and reads the current state with `input_device_grab(dev, &seq)`. A late or
-    reordered notification is therefore harmless.
-  - **The window layer's response.** When the device is grabbed by another
-    handler, the window layer increments the source's epoch (a reset) and
-    marks it blocked. When the device is no longer grabbed, it unblocks the
-    source; the next frame starts from `down` = 0.
+  - **Context.** The core calls it after releasing both `input_lock` and
+    `dev->event_lock`, synchronously in the caller of the transition.
+    - That caller may still hold its own spinlocks; evdev holds
+      `evdev_device.lock` around grab and release. So `grab_changed` must not
+      sleep.
+    - It may take only spinlocks that are never held while calling into the
+      input core or evdev. It must not grab or release a device.
+    - The window layer's callback takes only `window_input_lock`, a spinlock.
+      Nothing holding it calls into the input core or evdev, so the lock order
+      is caller lock → `window_input_lock`, with no inversion.
+  - **Order: every new sequence is a reset.** A handler acts on every `seq`
+    newer than the last it handled. It reads the current owner with
+    `input_device_grab(dev, &seq)`.
+    - The window layer does not try to recover the edges. For any newer `seq`
+      it increments the source's epoch, which is a reset, and then sets
+      `blocked` from the current state.
+    - So a grab that began and ended before either notification arrived still
+      cancels the contacts, whose releases went to the grabber.
+    - A reset while nothing is down is harmless.
+  - **The window layer's response.**
+    - Its callback, under `window_input_lock`, increments the epoch, sets
+      `blocked` (true when another handler holds the grab, false otherwise) and
+      wakes the worker.
+    - It wakes the worker on every change, including an unblock, so the
+      synthetic releases are delivered at once, not at the next frame.
+    - The worker handles that reset before any frame queued after the unblock;
+      the next touch then starts from `down` = 0.
   - **What the property shows.** `InputBindings.grabbed` is the window layer's
     view at the last handled `seq`. While `grabbed` is true, no frame reaches
     any output, whatever `down` still says before the worker has run.
@@ -289,13 +318,24 @@ judgement; they run, because this is hardware-independent generic code.)
   - The device is removed during `pending`.
   - A grab begins during `pending`: the contacts are cancelled on `current`,
     and after the grab ends the next touch goes to the target.
+  - A grab begins and ends before the window callback runs (the
+    notifications reordered): the contacts are still cancelled.
+  - With no frame arriving after an unblock, the worker still delivers the
+    synthetic releases.
+  - A grab recorded while the worker holds a dequeued frame: that frame is
+    dropped, and nothing reaches the old target afterwards.
+  - The window callback, called with a spinlock held as evdev does, never
+    sleeps (run with the might-sleep check).
 - **Client bindings.**
   - A client binding ends when its output is removed; the source then follows
     its panel binding again.
   - While a client binding lasts, an output appearing for its panel does not
     replace it.
-  - `BindInput` with a stale generation fails with `ESTALE` and changes
-    nothing.
+  - `BindInput` with an old serial fails with `ESTALE` and changes nothing:
+    an output is removed and another appears at the same index with a new
+    serial.
+  - The same output rotated or given a new mode keeps its serial; `BindInput`
+    with that serial succeeds.
 - **Coordinates and the mirror.**
   - The coordinate chain for all four rotations, with and without each mirror,
     against a written table using scanout `W`/`H`.
@@ -368,3 +408,13 @@ The overlapping findings are merged.
 | 1 | "Generation" meant the display generation in `Outputs` (changes with mode and rotation), while the registry had no output-object generation | A new window output `serial`, never reused, used by `Outputs`, `InputBindings` and `BindInput`; rotation and mode changes do not cause `ESTALE` (3.2, 6) |
 | 2 | A single reset flag cannot tell frames before the reset from frames after it | A per-source epoch; frames are stamped at enqueue; the worker drops only older epochs, and resets collapse (3.2) |
 | 3 | Grab callback contract undefined: who is told, lock context, sleeping, ordering, implicit release on handler unregister, coherence with the property | One core transition function for every grab change, including implicit release and device removal; a per-device `grab_seq`; `grab_changed` sent to connected handlers after the core locks are released, in task context; stale sequences ignored; `grabbed` defined as authoritative for routing (3.2) |
+
+## Appendix E. Review round 5 (Tencent HY4 must_fix=2, DeepSeek V4 Flash must_fix=3, on `d28e102b1`)
+
+| # | Finding | Change |
+|---|---|---|
+| 1 | Test 7.1 still said "stale generation" | It tests an old serial at a reused index, and a rotation that keeps the serial (7.1) |
+| 2 | An unblock did not wake the worker | Every grab change wakes the worker, so the releases are delivered at once (3.2) |
+| 3 | A frame already dequeued could bypass the reset | The worker rechecks the epoch and `blocked` under `window_input_lock` after acquiring the target, and only the worker delivers and resets (3.2) |
+| 4 | A grab edge is lost when notifications are reordered | Every newer `seq` is a reset; `blocked` follows the current owner (3.2) |
+| 5 | "May sleep" was wrong: evdev calls grab with its spinlock held | `grab_changed` must not sleep and may only take spinlocks that are never held into the input core; the window callback takes only `window_input_lock` (3.2) |
