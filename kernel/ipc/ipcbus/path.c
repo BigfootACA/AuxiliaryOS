@@ -161,10 +161,12 @@ int ipcbus_path_bind(ipcbus_conn*manager,ipcbus_conn*recipient,const char*path,u
 		__atomic_store_n(&recipient->lease_bus,lease_bus,__ATOMIC_RELEASE);
 		security->owner=ipcbus_conn_get(recipient);
 		security->lease=ipcbus_conn_get(lease);
+		security->lease_queue=lease;
 		security->generation=++last_generation;
 		security->owner_generation=security->generation;
 		list_queue_push(&recipient->anchors,&security->owner_node);
 		list_queue_push(&lease->leases,&security->lease_node);
+		security->lease_listed=true;
 	}
 	spinlock_unlock(&ipcbus_ns_lock);
 	ipcbus_entry_put(entry);
@@ -173,20 +175,24 @@ int ipcbus_path_bind(ipcbus_conn*manager,ipcbus_conn*recipient,const char*path,u
 
 static void detach_owner(ipcbus_path_security*security,ipcbus_conn**owner,ipcbus_conn**lease){
 	bool bound=ipcbus_path_is_bound(security);
+	ipcbus_conn*lease_queue=security->lease?:security->lease_queue;
 	*owner=security->owner;
-	*lease=security->lease;
+	*lease=lease_queue;
 	if(bound){
 		list_queue_remove(&(*owner)->anchors,&security->owner_node);
-		list_queue_remove(&(*lease)->leases,&security->lease_node);
+		list_queue_remove(&lease_queue->leases,&security->lease_node);
 	}else{
 		if(*owner)list_queue_remove(&(*owner)->anchors,&security->owner_node);
-		if(*lease)list_queue_remove(&(*lease)->leases,&security->lease_node);
+		if(security->lease_listed&&lease_queue)
+			list_queue_remove(&lease_queue->leases,&security->lease_node);
 	}
 	if(*owner){
 		if(!(*owner)->anchors.head)__atomic_store_n(&(*owner)->lease_bus,0,__ATOMIC_RELEASE);
 	}
 	security->owner=NULL;
 	security->lease=NULL;
+	security->lease_queue=NULL;
+	security->lease_listed=false;
 	security->owner_generation=0;
 	if(last_generation!=UINT64_MAX)security->generation=++last_generation;
 }

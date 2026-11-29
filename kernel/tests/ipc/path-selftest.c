@@ -21,6 +21,7 @@ static int path_selftest(void){
 	uint64_t other_generation=0;
 	uint64_t partial_generation=0;
 	uint64_t partial_release_generation=0;
+	bool partial_owner_empty=false,partial_lease_empty=false;
 	int error=0;
 	ipcbus_conn*manager=ipcbus_conn_new(0,true,&error);
 	ipcbus_conn*owner=ipcbus_conn_new(0,true,&error);
@@ -98,24 +99,29 @@ static int path_selftest(void){
 	ipcbus_entry*partial_entry=NULL;
 	if(!ipcbus_entry_get(IPCBUS_KIND_PATH,partial_path,"",false,&partial_entry)){
 		spinlock_lock(&ipcbus_ns_lock);
-		ipcbus_conn*saved_partial_lease=partial_entry->security->lease;
-		list_queue_remove(&saved_partial_lease->leases,&partial_entry->security->lease_node);
 		partial_entry->security->lease=NULL;
 		spinlock_unlock(&ipcbus_ns_lock);
 		ipcbus_conn_shutdown(partial_owner);
 		spinlock_lock(&ipcbus_ns_lock);
 		partial_release_generation=partial_entry->security->generation;
+		partial_owner_empty=list_queue_empty(&partial_owner->anchors);
+		partial_lease_empty=list_queue_empty(&partial_lease->leases);
 		spinlock_unlock(&ipcbus_ns_lock);
-		check(partial_owner->closed&&!partial_owner->lease_bus&&
-			list_queue_empty(&partial_lease->leases),
-			"closing an owner with a missing lease fails closed");
+		check(partial_owner->closed&&!partial_owner->lease_bus&&partial_owner_empty&&
+			partial_lease_empty,"closing an owner unlinks a missing lease");
 		check(ipcbus_path_claim(sibling,partial_path)==EACCES,
 			"an incomplete teardown binding remains denied");
-		ipcbus_conn_put(saved_partial_lease);
+		check(!ipcbus_path_release(manager,partial_path,"path-test",partial_release_generation),
+			"reservation teardown removes the orphan lease node");
+		ipcbus_conn_shutdown(partial_lease);
+		spinlock_lock(&ipcbus_ns_lock);
+		partial_owner_empty=list_queue_empty(&partial_owner->anchors);
+		partial_lease_empty=list_queue_empty(&partial_lease->leases);
+		spinlock_unlock(&ipcbus_ns_lock);
+		check(partial_owner_empty&&partial_lease_empty,
+			"closing owner then lease leaves both lists empty");
 		ipcbus_entry_put(partial_entry);
 	}else check(false,"find teardown fault-injection path");
-	check(!ipcbus_path_release(manager,partial_path,"path-test",partial_release_generation),
-		"release the teardown fault-injection path");
 	ipcbus_conn_shutdown(manager);
 	check(sibling->closed,"closing the reserving manager revokes its delegation");
 out:
