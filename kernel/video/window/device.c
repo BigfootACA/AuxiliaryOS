@@ -1428,6 +1428,8 @@ static void window_device_display_notify(device*display,uint32_t event){
 	if(event&DISPLAY_NOTIFY_MODE_CHANGED)
 		window_bus_outputs_changed();
 	window_device_release_output(windowdev);
+	/* A new logical size lists the outputs again, so sessions lay them out anew. */
+	if(event&DISPLAY_NOTIFY_GEOMETRY_CHANGED)window_bus_outputs_changed();
 }
 
 void window_device_revoke(window_device*windowdev){

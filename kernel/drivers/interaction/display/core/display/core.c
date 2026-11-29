@@ -782,6 +782,7 @@ static int display_rotation_apply(display_device*display){
 	if(changed){
 		dev_info(display->dev,"output rotation %"FMT_U32" degrees",degrees);
 		display_frame_bus_rotation_changed(display->dev);
+		display_notify(display->dev,DISPLAY_NOTIFY_GEOMETRY_CHANGED);
 		display_clients_schedule(display);
 		/* Show the turned picture now rather than at the next damage. */
 		(void)display_refresh(display->dev);
@@ -810,6 +811,16 @@ int display_get_rotation(device*dev,uint32_t*degrees){
 	display_device*display=display_from_device(dev);
 	if(unlikely(!display||!degrees))RET(EINVAL);
 	*degrees=__atomic_load_n(&display->rotation,__ATOMIC_RELAXED);
+	RET(0);
+}
+
+int display_get_generation(device*dev,uint64_t*generation){
+	uintn_t flags;
+	display_device*display=display_from_device(dev);
+	if(unlikely(!display||!generation))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&display->screen.lock);
+	*generation=display->screen.generation;
+	spinlock_unlock_irqrestore(&display->screen.lock,flags);
 	RET(0);
 }
 

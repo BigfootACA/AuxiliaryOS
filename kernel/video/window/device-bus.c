@@ -471,6 +471,13 @@ static int window_bus_outputs(ipcbus_kcall*call,void*priv){
 		ipcbus_write_bool(&writer,record.connected);
 		ipcbus_write_key(&writer,"enabled");
 		ipcbus_write_bool(&writer,record.connected);
+		{
+			/* The output's own, not its primary layer's: each new mode or rotation advances it. */
+			uint64_t generation=0;
+			(void)display_get_generation(windowdev->display,&generation);
+			ipcbus_write_key(&writer,"generation");
+			ipcbus_write_int(&writer,(int64_t)MIN(generation,(uint64_t)INT64_MAX));
+		}
 		ipcbus_write_map_end(&writer);
 		window_device_release_output(windowdev);
 	}

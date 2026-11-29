@@ -237,6 +237,8 @@ struct display_driver{
 #define DISPLAY_NOTIFY_FIRMWARE_RETIRED     0x2U
 #define DISPLAY_NOTIFY_ENDPOINT_REVOKED     0x4U
 #define DISPLAY_NOTIFY_MODE_CHANGED         0x8U
+/* The logical size or rotation changed: clients lay the output out again. */
+#define DISPLAY_NOTIFY_GEOMETRY_CHANGED     0x10U
 struct display_client{
 	int(*added)(device*dev);
 	int(*removed)(device*dev);
@@ -352,6 +354,8 @@ extern int display_device_set_rotation(display_device*display,uint32_t degrees);
 /* A system setting's rotation for the output, used instead of its description's until cleared. */
 extern int display_set_rotation_override(device*dev,bool enabled,uint32_t degrees);
 extern int display_get_rotation(device*dev,uint32_t*degrees);
+/* The output's own generation, which each new mode or rotation advances. */
+extern int display_get_generation(device*dev,uint64_t*generation);
 /* Width and height of the output as layers and input see them. */
 extern int display_get_logical_size(device*dev,size_t*width,size_t*height);
 /* Map an area of the logical picture to the scanout; false when it misses the output. */

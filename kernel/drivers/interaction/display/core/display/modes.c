@@ -136,6 +136,8 @@ int display_mode_set(device*dev,size_t index){
 	if(mode_generation){
 		display_endpoint_mode_changed(display,index,mode_generation);
 		display_notify(display->dev,DISPLAY_NOTIFY_MODE_CHANGED);
+		/* A new mode is a new logical size: sessions lay the output out again. */
+		display_notify(display->dev,DISPLAY_NOTIFY_GEOMETRY_CHANGED);
 	}
 	display_clients_schedule(display);
 	return r;
