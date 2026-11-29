@@ -92,6 +92,12 @@ struct window_device{
 	char connector_key[192];
 	unsigned input_users;
 	unsigned index;
+	/*
+	 * Taken when the output object is created and never reused, so a reused
+	 * index is told apart. Unlike the display generation, a mode change or a
+	 * rotation keeps it.
+	 */
+	uint64_t serial;
 	size_t client_count;
 	uint32_t next_client_id;
 	uint64_t next_ui_attachment;

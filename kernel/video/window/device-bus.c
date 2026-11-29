@@ -13,9 +13,8 @@
  *   Events                     {client, events: blob of struct window_event},
  *                              or {event: a global struct window_event}
  *
- * /kernel/window Outputs lists the outputs: [{index, path}, ...]. The list
- * is discovery-only; DisplayEndpointId is owner-scoped by the lazy reader.
- * OutputsChanged reports output publication, removal and mode changes.
+ * /kernel/window Outputs lists the outputs: [{index, path, generation, serial}, ...].
+ * OutputsChanged invalidates that list after output publication or removal.
  *
  * Every status is 0 or a negative errno. A client belongs to the bus that
  * opened it, which alone may name it, and goes when that bus closes.
@@ -590,6 +589,9 @@ static int window_bus_outputs(ipcbus_kcall*call,void*priv){
 				ipcbus_write_int(&writer,(int64_t)geometry.logical_height);
 			}
 		}
+		/* The output object's identity: a reused index has a new serial. */
+		ipcbus_write_key(&writer,"serial");
+		ipcbus_write_int(&writer,(int64_t)MIN(windowdev->serial,(uint64_t)INT64_MAX));
 		ipcbus_write_map_end(&writer);
 		window_device_release_output(windowdev);
 	}

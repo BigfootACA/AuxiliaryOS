@@ -1279,6 +1279,8 @@ void window_device_reap_retired_test(window_device*windowdev){
 	window_device_detach_reap(windowdev);
 }
 #endif
+/* Output serials start at 1 and are never reused. */
+static uint64_t window_device_next_serial;
 
 static int window_device_attach(device*display){
 	window_device*windowdev;
@@ -1322,6 +1324,7 @@ static int window_device_attach(device*display){
 	windowdev->endpoint_role=record.role;
 	windowdev->endpoint_scanout=record.scanout;
 	strlcpy(windowdev->connector_key,record.connector_key,sizeof(windowdev->connector_key));
+	windowdev->serial=__atomic_add_fetch(&window_device_next_serial,1,__ATOMIC_RELAXED);
 	windowdev->manager_generation=1;
 	windowdev->gesture_generation=1;
 	windowdev->manager_epoch=1;
