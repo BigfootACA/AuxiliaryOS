@@ -71,10 +71,7 @@ static int display_layer_check_allocation(
 ){
 	area safe;
 	if(!display||!state)return EINVAL;
-	/* Owner-bound face planes are the only ordinary layers allowed to cover
-	 * the physical mask; their two reserved z values are not user-selectable. */
-	if(primary||(layer&&layer->primary)||
-		(owner&&(state->z==INT32_MIN||state->z==INT32_MIN+1)))return 0;
+	if(primary||(layer&&layer->primary))return 0;
 	if(width>UINT32_MAX||height>UINT32_MAX)return EOVERFLOW;
 	if(display_safe_area_content_rect(&display->safe_area,
 		(uint32_t)display->screen.width,(uint32_t)display->screen.height,&safe)!=0)return ENOSPC;

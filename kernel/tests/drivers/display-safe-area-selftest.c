@@ -59,7 +59,7 @@ static void display_safe_area_layer_test(void){
 		.z=INT32_MIN+1,.opacity=255,.visible=true,.opaque=true,
 	};
 	display_safe_area safe={0};
-	uint8_t red[4],black[4];
+	uint8_t red[4];
 	int r;
 	memzero(&fixture,sizeof(fixture));
 	fixture.mode=(display_mode){
@@ -72,8 +72,7 @@ static void display_safe_area_layer_test(void){
 	fixture.display.safe_area=safe;
 	fixture.dev.data=&fixture;
 	memset(fixture.ordinary,0xff,sizeof(fixture.ordinary));
-	if(color_gen_pixel(FORMAT_RGBA8888,color_gen_argb(255,255,0,0),red)!=0||
-		color_gen_pixel(FORMAT_RGBA8888,color_gen_argb(255,0,0,0),black)!=0)return;
+	if(color_gen_pixel(FORMAT_RGBA8888,color_gen_argb(255,255,0,0),red)!=0)return;
 	memset(fixture.trusted,0,sizeof(fixture.trusted));
 	for(size_t index=0;index<sizeof(fixture.trusted);index+=sizeof(red))
 		memcpy(fixture.trusted+index,red,sizeof(red));
@@ -101,11 +100,8 @@ static void display_safe_area_layer_test(void){
 		&fixture.dev,&trusted,2,fixture.trusted,sizeof(fixture.trusted),
 		32,32,32U*4U,FORMAT_RGBA8888,&trusted_state,&fixture
 	);
-	check(!r,"the reserved trusted face layer may cover the panel mask");
-	if(!r)r=display_refresh(&fixture.dev);
-	check(!r&&!memcmp(fixture.output,black,sizeof(black))&&
-		!memcmp(fixture.output+16U*32U*4U,red,sizeof(red)),
-		"composition clears rounded corners while retaining the trusted face");
+	check(r==EACCES,
+		"a reserved face layer without a committed grant stays inside the safe area");
 	if(trusted)(void)display_layer_destroy_owned(trusted,&fixture);
 	if(fixture.display.registered)(void)display_device_unregister(&fixture.display);
 }
