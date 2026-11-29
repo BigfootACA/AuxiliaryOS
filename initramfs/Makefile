@@ -119,7 +119,7 @@ endif
 test-initramfs-deps += $(script-test-sources)
 test-initramfs-deps += $(TOPDIR)/utils/console-scrollback-gui-test.sh
 test-initramfs-deps += $(TOPDIR)/user/vm-host/tests/selftest.yaml
-ifeq ($(ARCH),arm64)
+ifneq ($(filter arm64 x86_64,$(ARCH)),)
 linux-static-tls := $(O)/tests/linux-static/tls-probe
 test-initramfs-deps += $(linux-static-tls)
 endif

@@ -129,40 +129,54 @@ uintn_t syscall_file_to_oflags(file_flag f){
 	return o;
 }
 
+static bool syscall_file_url_block_allowed(task *t)
+{
+	nsproxy*proxy;
+	file*root,*global=filesystem_get_root();
+	bool allowed;
+	if (!t)
+		return false;
+	proxy = task_nsproxy_get(t);
+	root = task_get_root(t);
+	allowed = task_capable(t,NS_CAP_SYS_ADMIN)&&proxy&&
+		proxy->ns[NS_MNT]==ns_initial(NS_MNT)&&
+		proxy->ns[NS_USER]==ns_initial(NS_USER)&&root&&root==global;
+	if (root)
+		file_unref(root);
+	if (proxy)
+		nsproxy_put(proxy);
+	return allowed;
+}
+
 static int syscall_file_url_authorize_inner(const char*path,unsigned int depth){
 	const char*end=strstr(path,"://");
 	char scheme[FILE_NAME_MAX];
 	size_t length;
 	fs_driver*driver;
 	task*t=task_current();
-	nsproxy*proxy;
-	file*root,*global=filesystem_get_root();
 	char*source=NULL;
-	bool allowed;
 	if(!end)return 0;
 	length=(size_t)(end-path);
 	if(length>=sizeof(scheme))return ENAMETOOLONG;
 	memcpy(scheme,path,length);
 	scheme[length]=0;
-	if(!(driver=fs_driver_lookup(scheme)))return ENODEV;
+	if (!(driver = fs_driver_lookup(scheme)))
+		return syscall_file_url_block_allowed(t) ? ENODEV : EPERM;
 	if(driver->fs_url_mount){
 		if(unlikely(depth>=FILE_URL_NEST_MAX))RET(ELOOP);
 		int r=file_url_get_source(path,&source);
 
 		if(r)return r;
-		r=file_path_is_url(source)?syscall_file_url_authorize_inner(source,depth+1U):0;
+		if (file_path_is_url(source))
+			r = syscall_file_url_authorize_inner(source, depth + 1U);
+		else if (!strncmp(source, "block:", 6))
+			r = syscall_file_url_block_allowed(t) ? 0 : EPERM;
+		else
+			r = 0;
 		free(source);
 		return r;
 	}
-	if(!t)return EPERM;
-	proxy=task_nsproxy_get(t);
-	root=task_get_root(t);
-	allowed=task_capable(t,NS_CAP_SYS_ADMIN)&&proxy&&
-		proxy->ns[NS_MNT]==ns_initial(NS_MNT)&&
-		proxy->ns[NS_USER]==ns_initial(NS_USER)&&root&&root==global;
-	if(root)file_unref(root);
-	if(proxy)nsproxy_put(proxy);
-	return allowed?0:EPERM;
+	return syscall_file_url_block_allowed(t) ? 0 : EPERM;
 }
 
 int syscall_file_url_authorize(const char*path){

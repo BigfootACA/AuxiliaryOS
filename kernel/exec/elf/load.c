@@ -75,6 +75,15 @@ static uint32_t phdr_prot(uint32_t flags){
 	return prot;
 }
 
+#if defined(__x86_64__)
+static uintn_t x86_elf_hwcap(void){
+	uint32_t a,b,c,d;
+	(void)a,(void)b,(void)c;
+	x86_cpuid(1,0,&a,&b,&c,&d);
+	return d;
+}
+#endif
+
 static bool file_range_valid(uint64_t off,uint64_t len,size_t file_size){
 	uint64_t size=file_size;
 	return off<=size&&len<=size-off;
@@ -539,6 +548,10 @@ int elf_setup_stack_args(
 			#if defined(__aarch64__)
 			vec[o++]=AT_HWCAP;vec[o++]=arm_hwcap();
 			vec[o++]=AT_HWCAP2;vec[o++]=arm_hwcap2();
+			#elif defined(__x86_64__)
+			vec[o++]=AT_HWCAP;vec[o++]=x86_elf_hwcap();
+			/* Keep the Linux extension key present for x86 startup. */
+			vec[o++]=AT_HWCAP2;vec[o++]=0;
 			#endif
 		}
 		vec[o++]=AT_NULL;vec[o++]=0;
