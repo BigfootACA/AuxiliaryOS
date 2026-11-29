@@ -504,10 +504,15 @@ static int __attribute__((noinline)) window_gesture_selftest(void){
 	(void)window_gesture_contact(seat,&touch,0,19,20,200);
 	uint64_t focus_stale=state.stream;
 	{
+		unsigned int focus_resets = state.reset;
 		int focus_clear,focus_result;
 		window_gesture_check(focus_stale&&seat->gesture.active,
 			"focus test starts an active gesture candidate");
 		focus_clear=window_seat_clear_keyboard_focus(seat);
+		window_gesture_check(
+			state.reset == focus_resets + 1U,
+			"focus change emits a terminal reset before stale resolution"
+		);
 		focus_result=window_seat_resolve_gesture(seat,focus_stale,true,&owner_a);
 		window_gesture_check(
 			focus_clear==0||focus_clear==EOVERFLOW,
