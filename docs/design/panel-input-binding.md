@@ -10,7 +10,8 @@ Status: design for review by two non-author model families.
 - Revision 5 answered round 4 (appendix D).
 - Revision 6 answered round 5 (appendix E).
 - Revision 7 answered round 6 (appendix F).
-- Revision 8 answers round 7 (appendix G).
+- Revision 8 answered round 7 (appendix G).
+- Revision 9 answers round 8 (appendix H).
 - A prototype runs on `test/qcs7790-touch` only to measure the hardware.
 - The series lands only after this document is final, including the
   measurement that settles section 5's vendor axis properties.
@@ -188,9 +189,19 @@ layer's lock: where it should go (its binding), and where its frames go now
       the new owner is a handler, and it is the state of that edge, not
       whatever the state is when the callback runs.
     - After releasing the core locks, the caller drains the ring. A per-device
-      atomic `notifying` flag lets one caller at a time drain. A caller that
-      finds it set leaves its entry for the drainer, which loops until the
-      ring is empty.
+      `notifying` flag, read and written only under `dev->event_lock`, lets
+      one caller at a time drain.
+      - **Claiming.** In the same `dev->event_lock` section that records its
+        entry, a caller sets `notifying` if it is clear, and becomes the
+        drainer. If it is already set, the caller leaves its entry and
+        returns.
+      - **Draining.** The drainer takes the oldest entry under
+        `dev->event_lock`, releases the lock, makes the callbacks and repeats.
+      - **Finishing.** The final empty check and the clearing of `notifying`
+        happen in the same `dev->event_lock` section. An entry is therefore
+        either seen by that check, or recorded after `notifying` is clear, by
+        a caller that then becomes the drainer. No entry can be left without
+        a drainer.
     - Callbacks are therefore made one at a time per device, in `seq` order,
       each with its own edge.
     - When the ring is full, the oldest undelivered entry is dropped, and the
@@ -376,8 +387,11 @@ judgement; they run, because this is hardware-independent generic code.)
   - The device is removed during `pending`.
   - A grab begins during `pending`: the contacts are cancelled on `current`,
     and after the grab ends the next touch goes to the target.
-  - A grab begins and ends before the window callback runs (the
-    notifications reordered): the contacts are still cancelled.
+  - A grab begins and ends before the window callback runs: both edges are
+    delivered in `seq` order, and the contacts are cancelled.
+  - The drain handoff: a caller records an entry while the drainer is between
+    its last callback and its final empty check. The entry is delivered,
+    either by that drainer or by the caller, which finds `notifying` clear.
   - With no frame arriving after an unblock, the worker still delivers the
     synthetic releases.
   - A grab recorded after a frame is dequeued but before its check: that
@@ -511,3 +525,10 @@ The overlapping findings are merged.
 | 1 | Text contradicted the linearisation point ("while grabbed, frames reach no output"; a test that always drops the dequeued frame) | One grab boundary for the whole document: a grab excludes events dispatched after its transition; at most one earlier frame may finish. The text and tests now follow it (3.2, 7.1) |
 | 2 | Reordered callbacks could read a later state for an earlier edge, or publish edges out of order | The core records each edge with its own state in a per-device ring and delivers callbacks one at a time in `seq` order, with a `lost` count (3.2) |
 | 3 | `dropped_grab_edges` was missing from the schema, and the "one notification per change" contract was not qualified | Added to the `InputBindings` schema as a cumulative per-entry u64, with its meaning; the bus contract names the exception (6, 7.1) |
+
+## Appendix H. Review round 8 (Tencent HY4 must_fix=0, DeepSeek V4 Flash must_fix=1, on `87b73dd4c`)
+
+| # | Finding | Change |
+|---|---|---|
+| 1 | The drainer's final empty check and the clearing of `notifying` were not one critical section, so an entry could be left undelivered | `notifying` is read and written only under `dev->event_lock`; claiming happens with the entry's recording, and finishing does the empty check and the clear in one section; a handoff test (3.2, 7.1) |
+| 2 | A test still spoke of reordered notifications | It now checks that both edges are delivered in `seq` order (7.1) |
