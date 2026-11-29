@@ -686,6 +686,9 @@ static int hinge_fold_selftest(void)
 	}
 	check(available && sensor_watch_alive(hinge_watch) == 0,
 	      "a fresh valid sample restores the existing watch");
+	check(!property(consumer, "HingeState", &state) &&
+	      ipcbus_view_int(ipcbus_view_get(state, "revision"), &revision),
+	      "read the new revision after source recovery");
 	consumer2 = device_create_by_driver(driver);
 	check(!!consumer2, "allocate a second hinge consumer");
 	if (consumer2) {
