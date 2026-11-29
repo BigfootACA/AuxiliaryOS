@@ -288,6 +288,13 @@ static int call(window_client*client,window_method_fn method,unsigned arguments)
 		ipcbus_write_key(&args,"cookie");ipcbus_write_int(&args,1);
 	}else if(arguments==6){
 		ipcbus_write_key(&args,"cookie");ipcbus_write_int(&args,1);
+	}else if(arguments==7){
+		ipcbus_write_key(&args,"id");ipcbus_write_int(&args,77);
+		ipcbus_write_key(&args,"width");ipcbus_write_int(&args,4);
+		ipcbus_write_key(&args,"height");ipcbus_write_int(&args,4);
+		ipcbus_write_key(&args,"format");ipcbus_write_int(&args,WINDOW_FORMAT_RGBA8888);
+		ipcbus_write_key(&args,"capabilities");ipcbus_write_int(&args,
+			WINDOW_WINDOW_CAPABILITY_RESIZE);
 	}
 	ipcbus_write_map_end(&args);
 	if(!(r=ipcbus_writer_finish(&args,&data,&length))){
@@ -709,7 +716,10 @@ static int window_lifecycle_selftest(void){
 	check(!r&&owner_is(f,second),"a surviving client claims after the racing close");
 	(void)call(second,window_method_manager_release,0);
 	if((r=concurrent_close(f)))goto out;
-	if((r=call(second,window_method_create,1)))goto out;
+	if((r=call(second,window_method_create,7)))goto out;
+	check(second->capabilities==WINDOW_WINDOW_CAPABILITY_RESIZE&&
+		!(second->capabilities&WINDOW_WINDOW_CAPABILITY_FLOAT),
+		"a client declaration with no FLOAT capability is reported without FLOAT");
 	if((r=call(second,window_method_manager_claim,0)))goto out;
 	test_manager_window_reply_shape(second);
 	(void)call(second,window_method_manager_release,0);

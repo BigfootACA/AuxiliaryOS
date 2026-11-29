@@ -4,9 +4,12 @@
 #include<defines.h>
 #include<errno.h>
 #include<stdlib.h>
+#include<string.h>
 #include<kernel/core/log.h>
 #include<kernel/interaction/display/display.h>
 #include<kernel/interaction/input/input.h>
+#include<kernel/time/timer.h>
+#include<kernel/task/task-api.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/task-api.h>
@@ -210,6 +213,7 @@ static int __attribute__((noinline)) window_gesture_selftest(void){
 		.kind=INPUT_DEVICE_TOUCHSCREEN,
 		.properties=INPUT_PROP_DIRECT,
 	};
+	static input_dev hotplug_inputs[16];
 	window_compositor*compositor=NULL;
 	window_desktop*desktop=NULL;
 	window_seat*seat=NULL;
@@ -574,6 +578,34 @@ static int __attribute__((noinline)) window_gesture_selftest(void){
 		"zero-area regions are rejected"
 	);
 	region.width=100;
+	/* Growing the source table must revoke a stream before its old array dies. */
+	(void)window_seat_set_gesture_owner(seat,&owner_b);
+	(void)window_seat_set_gesture_regions(seat,&region,1,false,&owner_b);
+	for(unsigned index=0;index<15;index++){
+		hotplug_inputs[index].kind=INPUT_DEVICE_GENERIC;
+		(void)window_seat_add_input(seat,&hotplug_inputs[index]);
+	}
+	window_gesture_reset(&state);
+	(void)window_gesture_contact(seat,&touch,0,17,20,200);
+	window_gesture_check(seat->gesture.active,
+		"source-table growth test starts an active gesture");
+	hotplug_inputs[15].kind=INPUT_DEVICE_GENERIC;
+	(void)window_seat_add_input(seat,&hotplug_inputs[15]);
+	window_gesture_check(!seat->gesture.active&&state.reset==1,
+		"the seat keeps the gesture source alive when the input table grows");
+	for(unsigned index=0;index<16;index++)
+		(void)window_seat_remove_input(seat,&hotplug_inputs[index]);
+	(void)window_gesture_contact(seat,&touch,0,-1,20,200);
+	(void)window_seat_set_keyboard_focus(seat,win);
+	(void)window_seat_set_gesture_regions(seat,&region,1,false,&owner_b);
+	(void)window_gesture_contact(seat,&touch,0,20,20,200);
+	uint64_t focus_stream=state.stream;
+	window_gesture_check(window_seat_clear_keyboard_focus(seat)==0&&
+		!seat->gesture.active,
+		"focus loss immediately resets the candidate stream");
+	window_gesture_check(window_seat_resolve_gesture(seat,focus_stream,true,&owner_b)==ESTALE,
+		"focus change revokes an unresolved gesture before the next input");
+	(void)window_gesture_contact(seat,&touch,0,-1,20,200);
 
 	window_gesture_check(window_seat_remove_input(seat,&touch)==0,"touch source detaches cleanly");
 	{

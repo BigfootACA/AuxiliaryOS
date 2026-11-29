@@ -365,6 +365,7 @@ static void test_open_create(gui_window_client*client){
 		.format=WINDOW_FORMAT_ARGB8888,
 		.border_argb=0xff102030,
 		.opacity=220,
+		.capabilities=WINDOW_WINDOW_CAPABILITY_RESIZE,
 		.cookie=11,
 	};
 	gui_safe_area area;

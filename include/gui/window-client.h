@@ -109,6 +109,7 @@ struct gui_window_create_options{
 	uint32_t format;
 	uint32_t border_argb;
 	uint32_t opacity;
+	uint32_t capabilities;
 	uint32_t role;
 	uint64_t cookie;
 };

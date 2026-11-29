@@ -226,7 +226,7 @@ static int window_fake_answer_info(window_fake*fake,gui_window_answer*answer){
 	window_fake_put_int(writer,"size",(int64_t)info->buffer_size);
 	window_fake_put_int(writer,"mapSize",(int64_t)window_fake_map_size(fake));
 	window_fake_put_int(writer,"generation",(int64_t)info->generation);
-	window_fake_put_int(writer,"capabilities",7);
+	window_fake_put_int(writer,"capabilities",fake->info.capabilities);
 	ipcbus_write_key(writer,"Navigation");
 	ipcbus_write_map_begin(writer);
 	window_fake_put_int(writer,"schema",1);
@@ -270,6 +270,7 @@ static int window_fake_create(window_fake*fake,ipcbus_view args,gui_window_answe
 	if(window_fake_arg_int(args,"border",&value))fake->info.border_width=(uint32_t)value;
 	if(window_fake_arg_int(args,"borderArgb",&value))fake->info.border_argb=(uint32_t)value;
 	if(window_fake_arg_int(args,"opacity",&value))fake->info.opacity=(uint32_t)value;
+	if(window_fake_arg_int(args,"capabilities",&value))fake->info.capabilities=(uint32_t)value;
 	if(window_fake_arg_bool(args,"visible",&flag)&&flag)fake->info.flags|=WINDOW_CREATE_VISIBLE;
 	if(window_fake_arg_bool(args,"noInput",&flag)&&flag)fake->info.flags|=WINDOW_CREATE_NO_INPUT;
 	if(window_fake_arg_bool(args,"noKeyboardFocus",&flag)&&flag)fake->info.flags|=WINDOW_CREATE_NO_KEYBOARD_FOCUS;

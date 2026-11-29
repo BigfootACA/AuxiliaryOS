@@ -458,6 +458,25 @@ void test_window_device_input(void){
 		(target->events[newest].flags&WINDOW_EVENT_OVERFLOW),
 		"window event overflow drops the oldest entry and marks the first retained recovery event"
 	);
+	target->event_tail=target->event_count=0;
+	{
+		struct window_event reset={
+			.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_GESTURE,
+			.gesture={.kind=WINDOW_SEAT_GESTURE_RESET},
+		};
+		window_client_queue_event_data(target,&reset);
+		for(unsigned index=0;index<WINDOW_EVENT_QUEUE_SIZE;index++){
+			struct window_event event={
+				.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_FRAME,
+				.window_id=701,.frame=index,
+			};
+			window_client_queue_event_data(target,&event);
+		}
+		check(target->event_count==1&&
+			target->events[target->event_tail].type==WINDOW_EVENT_GESTURE&&
+			target->events[target->event_tail].gesture.kind==WINDOW_SEAT_GESTURE_RESET,
+			"a queued gesture reset survives subsequent manager queue pressure");
+	}
 	/* Private gesture notices are single-cast to the stamped manager. */
 	target->event_tail=target->event_count=0;
 	other->event_tail=other->event_count=0;

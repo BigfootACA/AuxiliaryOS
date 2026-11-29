@@ -420,6 +420,7 @@ static uint64_t window_next_birth(void){
 int window_method_create(window_request*request){
 	window_client*client=request->client;
 	uint32_t width,height,format_value,desktop_id=WINDOW_UAPI_DESKTOP_ACTIVE,id=WINDOW_UAPI_ID_AUTO;
+	uint32_t capabilities=0;
 	uint32_t border=0,border_argb=0,opacity=UINT8_MAX,role=WINDOW_ROLE_NONE;
 	int64_t x=0,y=0;
 	bool visible=false,no_input=false,no_keyboard_focus=false,uncached=false,monitor_ui=false,activity=false;
@@ -441,6 +442,9 @@ int window_method_create(window_request*request){
 	if((r=window_arg_u32(request,"border",&border))&&r!=ENOENT)return r;
 	if((r=window_arg_u32(request,"borderArgb",&border_argb))&&r!=ENOENT)return r;
 	if((r=window_arg_u32(request,"opacity",&opacity))&&r!=ENOENT)return r;
+	if((r=window_arg_u32(request,"capabilities",&capabilities))&&r!=ENOENT)return r;
+	if(capabilities&~(WINDOW_WINDOW_CAPABILITY_RESIZE|
+		WINDOW_WINDOW_CAPABILITY_SPLIT|WINDOW_WINDOW_CAPABILITY_FLOAT))return EINVAL;
 	if((r=window_arg_bool(request,"visible",&visible))&&r!=ENOENT)return r;
 	if((r=window_arg_bool(request,"uncached",&uncached))&&r!=ENOENT)return r;
 	if((r=window_arg_bool(request,"activity",&activity))&&r!=ENOENT)return r;
@@ -867,6 +871,8 @@ int window_method_set_gesture_exclusion(window_request*request){
 	uint32_t schema;
 	uint64_t expected_epoch,expected;
 	int r;
+	screen_info output_info={0};
+	screen*output=NULL;
 	if((r=window_client_require_owner(request)))return r;
 	if((r=window_arg_require(window_arg_u32(request,"schema",&schema)))||schema!=1)return r?:EINVAL;
 	if((r=window_arg_require(window_arg_uint(request,"expectedRevision",UINT64_MAX,&expected))))return r;
@@ -878,6 +884,12 @@ int window_method_set_gesture_exclusion(window_request*request){
 	if(length%sizeof(window_gesture_exclusion)||
 		length/sizeof(window_gesture_exclusion)>WINDOW_GESTURE_EXCLUSION_MAX)RET(EINVAL);
 	if((r=window_client_window_info_retry(client->win,&info))!=0)return r;
+	output=display_get_screen(client->device->display);
+	if(!output||screen_get_info(output,&output_info)!=0){
+		if(output)display_put_screen(output);
+		return ENODEV;
+	}
+	display_put_screen(output);
 	count=length/sizeof(window_gesture_exclusion);
 	for(size_t index=0;index<count;index++){
 		const window_gesture_exclusion*rect=&((const window_gesture_exclusion*)blob)[index];
@@ -888,6 +900,7 @@ int window_method_set_gesture_exclusion(window_request*request){
 			rect->height>info.config.height-(uint64_t)rect->y)RET(EINVAL);
 	}
 	memset(client->gesture_exclusions,0,sizeof(client->gesture_exclusions));
+	memset(client->gesture_effective_exclusions,0,sizeof(client->gesture_effective_exclusions));
 	if(length)memcpy(client->gesture_exclusions,blob,length);
 	client->gesture_exclusion_count=count;
 	window_client_update_effective(client,&info);

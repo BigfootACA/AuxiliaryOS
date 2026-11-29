@@ -550,10 +550,13 @@ int window_seat_add_input(window_seat*seat,input_dev*device){
 			r=window_seat_find_source_locked(seat,device,true)?0:EFAULT;
 			window_seat_batch_arm_locked(seat,&batch);
 		}else r=EAGAIN;
+		window_seat_batch_arm_locked(seat,&batch);
 		spinlock_unlock_irqrestore(&compositor->lock,flags);
 		window_seat_dispatch(seat,&batch);
 		free(retired);
 		retired=NULL;
+		window_seat_dispatch(seat,&batch);
+		batch=(window_seat_batch){.seat=seat};
 		if(r!=EAGAIN){
 			free(replacement);
 			return r;
@@ -919,9 +922,9 @@ int window_seat_resolve_gesture(
 	if(unlikely(!compositor||!gesture))RET(EINVAL);
 	flags=spinlock_lock_irqsave(&compositor->lock);
 	if(unlikely(!window_seat_valid_locked(seat)||seat->stopping))r=ENODEV;
-	else if(!window_seat_gesture_owner_equal(&seat->gesture.owner,owner)||
-		!window_seat_gesture_owner_equal(&seat->gesture.stream_owner,owner))r=EPERM;
+	else if(!window_seat_gesture_owner_equal(&seat->gesture.owner,owner))r=EPERM;
 	else if(!seat->gesture.active||seat->gesture.stream!=gesture)r=ESTALE;
+	else if(!window_seat_gesture_owner_equal(&seat->gesture.stream_owner,owner))r=EPERM;
 	else if(seat->gesture.claimed)r=EALREADY;
 	else if(window_seat_gesture_now(seat)>=seat->gesture.deadline_ms){
 		if(claim){
@@ -1407,6 +1410,8 @@ static void window_seat_source_reset_locked(
 		source->touches[slot].tracking_id=-1;
 		source->touches[slot].target_id=WINDOW_SEAT_TARGET_NONE;
 	}
+	source->gesture_quarantine_slots=0;
+	source->gesture_replay_slots=0;
 	if(source->touchpad_multitouch)window_seat_touchpad_reset(source);
 	if(source->gamepad){
 		memzero(source->ime_consumed,sizeof(source->ime_consumed));

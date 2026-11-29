@@ -291,6 +291,15 @@ int wm_gesture_update_exclusions(wm_state*state,uint32_t window_id){
 			if(right>(int64_t)state->output_width)right=state->output_width;
 			if(bottom>(int64_t)state->output_height)bottom=state->output_height;
 			if(right<=left||bottom<=top)continue;
+			/* Keep the kernel-owned side escape band available for Back. */
+			{
+				int64_t reserve=(int64_t)shell_prefs_scale(
+					state->prefs.gesture_edge_width_dp,state->prefs.dpi
+				);
+				if(left<reserve&&right>0)left=reserve;
+				if(right>(int64_t)state->output_width-reserve&&left<(int64_t)state->output_width)
+					right=(int64_t)state->output_width-reserve;
+			}
 			regions[count++]=(wm_gesture_rect){
 				.x=left,.y=top,.width=(uint64_t)(right-left),.height=(uint64_t)(bottom-top),
 			};

@@ -193,13 +193,18 @@ void window_seat_focus_locked(
 	}
 	seat->keyboard_focus_valid=false;
 	seat->keyboard_focus_id=WINDOW_SEAT_TARGET_NONE;
-	if(!target)return;
-	seat->keyboard_focus_info=*target;
-	seat->keyboard_focus_id=id;
-	seat->keyboard_focus_valid=true;
-	event=window_seat_event_create(seat,WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_IN,source,input);
-	window_seat_fill_target(&event,target,seat->pointer_x,seat->pointer_y,0);
-	(void)window_seat_batch_add(batch,&event);
+	if(target){
+		seat->keyboard_focus_info=*target;
+		seat->keyboard_focus_id=id;
+		seat->keyboard_focus_valid=true;
+		event=window_seat_event_create(seat,WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_IN,source,input);
+		window_seat_fill_target(&event,target,seat->pointer_x,seat->pointer_y,0);
+		(void)window_seat_batch_add(batch,&event);
+	}
+	if(seat->gesture.active&&(
+		seat->gesture.focus_generation!=seat->focus_generation||
+		seat->gesture.focus_id!=seat->keyboard_focus_id))
+		window_seat_gesture_reset_locked(seat,batch);
 }
 
 void window_seat_pointer_leave_locked(
@@ -467,7 +472,7 @@ int window_seat_destroy(window_seat*seat){
 	if(unlikely(!window_seat_valid_locked(seat)))r=ENODEV;
 	else if(seat->dispatching||seat->event_count)r=EBUSY;
 	else{
-		ktimer_cancel(&seat->gesture_timer);
+		seat->stopping=true;
 		compositor->seat=NULL;
 		seat->registered=false;
 		seat->stopping=true;

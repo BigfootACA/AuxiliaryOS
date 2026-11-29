@@ -628,6 +628,12 @@ bool window_client_queue_event_data_checked(
 		spinlock_unlock(&client->event_lock);
 		return false;
 	}
+	if(client->event_count&&client->events[client->event_tail].type==WINDOW_EVENT_GESTURE&&
+		client->events[client->event_tail].gesture.kind==WINDOW_SEAT_GESTURE_RESET&&
+		source->type!=WINDOW_EVENT_GESTURE){
+		spinlock_unlock(&client->event_lock);
+		return false;
+	}
 	event.serial=++client->next_serial;
 	/* RESET is the terminal fence for a passed candidate.  It must survive a
 	 * full manager queue, otherwise the manager could consume replayed input. */
@@ -651,6 +657,11 @@ bool window_client_queue_event_data_checked(
 		}
 	}
 	if(unlikely(client->event_count==WINDOW_EVENT_QUEUE_SIZE)){
+		if(client->events[client->event_tail].type==WINDOW_EVENT_GESTURE&&
+			client->events[client->event_tail].gesture.kind==WINDOW_SEAT_GESTURE_RESET){
+			spinlock_unlock(&client->event_lock);
+			return false;
+		}
 		window_client_drop_oldest_event_locked(client);
 		overflow=true;
 	}
@@ -895,8 +906,7 @@ int window_client_create(
 	client->navigation_revision=1;
 	client->navigation_epoch=0;
 	client->navigation_handle_visible=true;
-	client->capabilities=WINDOW_WINDOW_CAPABILITY_RESIZE|
-		WINDOW_WINDOW_CAPABILITY_SPLIT|WINDOW_WINDOW_CAPABILITY_FLOAT;
+	client->capabilities=0;
 	client->users=1;
 	if(call&&(r=window_client_watch(client,call)))goto fail;
 	flags=spinlock_lock_irqsave(&windowdev->clients_lock);

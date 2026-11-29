@@ -122,6 +122,7 @@ static uint32_t wm_test_window_count;
 static uint32_t wm_test_focused_id;
 static uint32_t wm_test_capabilities[4];
 static bool wm_test_window_fixture;
+static bool wm_test_back_handler;
 static window_gesture_exclusion wm_test_exclusions[2];
 static size_t wm_test_exclusion_count;
 static wm_gesture_rect wm_test_regions[4];
@@ -2823,6 +2824,26 @@ static void test_gesture_window_layout(void){
 		WINDOW_WINDOW_CAPABILITY_SPLIT|WINDOW_WINDOW_CAPABILITY_FLOAT;
 	wm_test_capabilities[1]=wm_test_capabilities[0];
 	wm_test_window_fixture=true;
+	state.prefs.nav=SHELL_PREFS_NAV_GESTURES;
+	state.prefs.dpi=160;
+	state.prefs.gesture_edge_width_dp=24;
+	check(wm_gesture_apply_config(&state)==0,
+		"exclusion test initializes the recognizer");
+	first->x=0,first->y=0,first->width=1000,first->height=2000;
+	wm_test_exclusions[0]=(window_gesture_exclusion){.x=0,.y=0,.width=1000,.height=2000};
+	wm_test_exclusion_count=1;
+	check(wm_gesture_update_exclusions(&state,11)==0&&
+		state.gesture->exclusion_count==1&&state.gesture->exclusions[0].x>=24,
+		"full-height app exclusions retain the reserved side Back band");
+	{
+		struct window_event event=gesture_event(WINDOW_EVENT_TOUCH_DOWN,1,3,1000,1,
+			WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+		wm_gesture_result result;
+		check(wm_gesture_feed(state.gesture,&event,&result)==1&&state.gesture->active,
+			"a reserved side band still admits a system Back candidate");
+		wm_gesture_reset(state.gesture);
+	}
+	first->x=40,first->y=80,first->width=900,first->height=1700;
 	wm_test_exclusions[0]=(window_gesture_exclusion){.x=1,.y=2,.width=3,.height=4};
 	wm_test_exclusions[1]=(window_gesture_exclusion){.x=5,.y=6,.width=7,.height=8};
 	wm_test_exclusion_count=2;
@@ -3400,6 +3421,54 @@ static void test_kernel_owned_gesture_route(void){
 	wm_test_window_fixture=false;
 }
 
+static void test_claimed_back_progress_survives_resolve(void){
+	wm_state state;
+	wm_action_mock mock;
+	wm_test_window_fixture=true;
+	wm_test_window_count=1;
+	wm_test_focused_id=11;
+	wm_test_exclusion_count=0;
+	wm_test_windows[0]=(gui_window_manager_window){
+		.id=11,.desktop_id=0,.width=1080,.height=2400,
+		.flags=WINDOW_STATE_VISIBLE,
+	};
+	struct window_event event={
+		.type=WINDOW_EVENT_GESTURE,.flags=WINDOW_EVENT_GLOBAL,
+		.window_id=11,
+		.gesture={.gesture=1,.revision=1,.kind=0,.contact_type=WINDOW_GESTURE_CONTACT_DOWN,
+			.global_x=3,.global_y=1200,.slot=1,.timestamp_ms=1},
+	};
+	wm_mock_state_init(&state,&mock);
+	state.manager.manager_claimed=true;
+	state.mobile_layout=true;
+	state.output_width=1080,state.output_height=2400;
+	state.prefs.nav=SHELL_PREFS_NAV_GESTURES;
+	state.prefs.dpi=160,state.prefs.gesture_edge_width_dp=24;
+	state.prefs.gesture_sensitivity=1;
+	wm_test_back_handler=true;
+	check(wm_gesture_apply_config(&state)==0,
+		"claimed Back resolve test initializes the recognizer");
+	check(wm_handle_gesture_notice(&state,&event)==0,
+		"the first edge contact enters the claimed Back stream");
+	event.gesture.revision=state.gesture->revision;
+	event.gesture.kind=1;
+	event.gesture.contact_type=WINDOW_GESTURE_CONTACT_MOTION;
+	event.gesture.global_x=80,event.gesture.timestamp_ms=2;
+	check(wm_handle_gesture_notice(&state,&event)==0&&mock.resolve_calls==1,
+		"the first Back progress claims the stream once");
+	event.gesture.global_x=100,event.gesture.timestamp_ms=3;
+	check(wm_handle_gesture_notice(&state,&event)==0&&mock.resolve_calls==2,
+		"an already claimed gesture stream does not end the window manager");
+	event.gesture.kind=2;
+	event.gesture.contact_type=WINDOW_GESTURE_CONTACT_UP;
+	event.gesture.timestamp_ms=4;
+	check(wm_handle_gesture_notice(&state,&event)==0&&mock.resolve_calls==3&&
+		mock.back_count==1&&mock.backs[0].action==WINDOW_GESTURE_ACTION_BACK_COMMIT,
+		"an already claimed gesture stream still commits Back once");
+	wm_test_back_handler=false;
+	wm_test_window_fixture=false;
+	}
+
 int main(int argc,char**argv){
 	if(argc==2&&!strcmp(argv[1],"--scene-ipc"))return wm_test_scene_ipc(0);
 	if(argc==3&&!strcmp(argv[1],"--scene-shell"))return wm_test_scene_shell((unsigned)strtoul(argv[2],NULL,10));
@@ -3459,6 +3528,7 @@ int main(int argc,char**argv){
 	test_window_reference_lifetime();
 	test_resize_preview_deferred_present();
 	test_resize_preview_present_path();
+	test_claimed_back_progress_survives_resolve();
 	if(failures){
 		printf("window-manager selftest: %u failure(s)\n",failures);
 		return 1;
