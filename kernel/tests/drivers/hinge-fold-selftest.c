@@ -273,6 +273,7 @@ static void hinge_initial_error_test(const driver *driver, bool out_of_range)
 	      "initial ERANGE publishes unknown instead of failing probe" :
 	      "initial source EIO publishes unknown instead of failing probe");
 	source.error = 0;
+	source.raw[0] = 45000000;
 	for (unsigned int attempt = 0; attempt < 30; attempt++) {
 		if (!property(consumer, "HingeState", &state) &&
 		    ipcbus_view_bool(ipcbus_view_get(state, "available"), &available) &&
