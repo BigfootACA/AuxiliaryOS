@@ -3565,6 +3565,15 @@ static int shell_handle_key(shell_state*state,uint16_t code,int32_t value){
 		input_window=state->handheld_overlay_window;
 	else if(state->shade_overlay&&state->shade_window)
 		input_window=state->shade_window;
+	if(shell_is_handheld(state)&&state->mobile_view==SHELL_MOBILE_APP&&
+		!state->shade_open&&!state->launcher_open&&
+		!state->session_menu.active&&!state->locked&&!state->ime.visible&&
+		(code==BTN_DPAD_LEFT||code==BTN_DPAD_RIGHT||code==BTN_DPAD_UP||
+		 code==BTN_DPAD_DOWN||code==BTN_SOUTH)){
+		uint32_t target=shell_handheld_focused_window(state);
+		if(target&&gui_wm_client_send_key(state->wm_path,target,code,pressed)==0)
+			return 0;
+	}
 	if(shell_is_handheld(state)&&desktop_shell_handheld_map_input(
 		&state->handheld,EV_KEY,code,value,&handheld_event)>0){
 		switch(handheld_event.action){
@@ -3916,9 +3925,13 @@ static int shell_run_handheld_exercise(shell_state*state){
 	if(!fullscreen){errno=EPROTO;return -1;}
 	state->mobile_view=SHELL_MOBILE_APP;
 	state->active_window_id=app;
-	event.type=EV_KEY;event.code=BTN_TL;event.value=1;
+	event.type=EV_KEY;event.code=BTN_DPAD_LEFT;event.value=1;
 	if(shell_evdev_event(state,&input,&event)!=1){errno=EIO;return -1;}
 	if(input.forwarded_gamepad_window_id!=app){errno=EIO;return -1;}
+	event.value=0;
+	if(shell_evdev_event(state,&input,&event)!=1){errno=EIO;return -1;}
+	event.code=BTN_SOUTH;event.value=1;
+	if(shell_evdev_event(state,&input,&event)!=1){errno=EIO;return -1;}
 	event.value=0;
 	if(shell_evdev_event(state,&input,&event)!=1){errno=EIO;return -1;}
 	if(desktop_shell_handheld_pause(
@@ -3932,7 +3945,7 @@ static int shell_run_handheld_exercise(shell_state*state){
 	shell_refresh_handheld_overlay(state);
 	if(state->handheld.phase!=DESKTOP_SHELL_HANDHELD_ACTIVE){errno=EIO;return -1;}
 	if(!state->handheld_lifecycle_ok){errno=EPROTO;return -1;}
-	fprintf(stderr,"desktop-shell: HANDHELD_EXERCISE_OK app=1 input=1 fullscreen=1 pause=1 resume=1 lifecycle=1\n");
+	fprintf(stderr,"desktop-shell: HANDHELD_EXERCISE_OK app=1 input=1 fullscreen=1 pause=1 paused=1 resume=1 lifecycle=1\n");
 	return 0;
 }
 
@@ -5529,9 +5542,26 @@ static void shell_handheld_reset_gestures(shell_state*state){
 		state->handheld.gesture_generation+1U?:1U;
 }
 
+static bool shell_process_stopped(int32_t pid){
+	char path[64],buffer[256];
+	char*paren;
+	int fd,n;
+	if(pid<=0)return false;
+	if(snprintf(path,sizeof(path),"/proc/%d/stat",pid)<0)return false;
+	if((fd=open(path,O_RDONLY|O_CLOEXEC))<0)return false;
+	n=(int)read(fd,buffer,sizeof(buffer)-1U);
+	(void)close(fd);
+	if(n<=0)return false;
+	buffer[n]=0;
+	paren=strrchr(buffer,')');
+	return paren&&paren[1]==' '&&(paren[2]=='T'||paren[2]=='t');
+}
+
 static int shell_handheld_pause_ui(void*opaque,uint32_t generation){
 	shell_state*state=opaque;
 	uint32_t focus;
+	int32_t owner_pid=0;
+	bool paused=false,target_gone=false;
 	(void)generation;
 	if(!state){errno=EINVAL;return -1;}
 	focus=state->mobile_view==SHELL_MOBILE_APP?
@@ -5541,9 +5571,15 @@ static int shell_handheld_pause_ui(void*opaque,uint32_t generation){
 	if(desktop_shell_handheld_save_context(
 		&state->handheld,focus,(uint32_t)state->mobile_view
 	)<0)return -1;
-	if(focus&&gui_wm_client_handheld_lifecycle(
-		state->wm_path,focus,"Pause",generation
-	)<0)return -1;
+	if(focus&&(
+		gui_wm_client_handheld_lifecycle_state(
+			state->wm_path,focus,"Pause",generation,
+			&paused,&owner_pid,&target_gone
+		)<0||target_gone||!paused||owner_pid<=0||
+		!shell_process_stopped(owner_pid))){
+		errno=EIO;
+		return -1;
+	}
 	if(focus)state->handheld_lifecycle_ok=true;
 	state->handheld_saved_group=lv_group_get_default();
 	state->handheld_saved_focus=state->handheld_saved_group?
@@ -5560,9 +5596,11 @@ static int shell_handheld_restore(
 ){
 	shell_state*state=opaque;
 	bool view_changed;
+	bool target_gone=false;
 	if(!state||view>SHELL_MOBILE_TASKS){errno=EINVAL;return -1;}
-	if(focus&&gui_wm_client_handheld_lifecycle(
-		state->wm_path,focus,"Resume",generation
+	if(focus&&gui_wm_client_handheld_lifecycle_state(
+		state->wm_path,focus,"Resume",generation,
+		NULL,NULL,&target_gone
 	)<0)return -1;
 	if(focus)state->handheld_lifecycle_ok=true;
 	if(state->handheld_overlay_window)

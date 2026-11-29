@@ -54,6 +54,7 @@ enum wm_frame_request{
 #define WM_ICON_MAX_SIZE 128U
 #define WM_SHOW_QUEUE_MAX 32U
 #define WM_KIOSK_HIDDEN_MAX 128U
+#define WM_HANDHELD_PAUSE_MAX 16U
 #define WM_TITLEBAR_RADIUS shell_prefs_px(12U)
 /* A chrome length given at SHELL_PREFS_DPI_DEFAULT, as an LVGL coordinate. */
 #define WM_PX(value) ((int32_t)shell_prefs_px(value))
@@ -82,6 +83,15 @@ typedef struct wm_icon_pool wm_icon_pool;
 typedef struct wm_frame_geometry wm_frame_geometry;
 typedef struct wm_border_drag wm_border_drag;
 typedef struct wm_snapshot wm_snapshot;
+
+struct wm_handheld_pause{
+	uint32_t window_id;
+	uint64_t birth;
+	int32_t owner_pid;
+	uint32_t shell_id;
+	uint64_t shell_birth;
+	int32_t shell_owner_pid;
+};
 
 struct wm_transient{
 	uint32_t id;
@@ -324,6 +334,9 @@ struct wm_state{
 	size_t fullscreen_count;
 	struct wm_transient transients[WM_TRANSIENT_MAX];
 	size_t transient_count;
+	/* Process groups stopped by HandheldLifecycle, released on every owner loss. */
+	struct wm_handheld_pause handheld_pauses[WM_HANDHELD_PAUSE_MAX];
+	size_t handheld_pause_count;
 	/* The manager's own bus, which serves its methods; -1 until open. */
 	int bus;
 	int changed_channel;

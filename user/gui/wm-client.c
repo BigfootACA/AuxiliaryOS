@@ -333,14 +333,17 @@ int gui_wm_client_send_input(
 	return wm_call(path,"SendInput",&writer,NULL,WM_CLIENT_TIMEOUT_MS);
 }
 
-int gui_wm_client_handheld_lifecycle(
-	const char*path,uint32_t window_id,const char*method,uint32_t generation
+int gui_wm_client_handheld_lifecycle_state(
+	const char*path,uint32_t window_id,const char*method,uint32_t generation,
+	bool*paused,int32_t*owner_pid,bool*target_gone
 ){
 	ipcbus_result result={0};
 	ipcbus_view field;
 	const char*text;
 	int64_t reply_generation;
+	int64_t reply_owner;
 	bool accepted;
+	bool reply_paused=false,reply_gone=false;
 	ipcbus_writer writer;
 	if(!window_id||!method||!generation||
 		(strcmp(method,"Pause")&&strcmp(method,"Resume"))){
@@ -368,8 +371,24 @@ int gui_wm_client_handheld_lifecycle(
 	if(!text||strcmp(text,"ipcbus-v1")){wm_release(&result);errno=EPROTO;return -1;}
 	if(!ipcbus_view_int(ipcbus_view_get(result.value,"generation"),&reply_generation)||
 		reply_generation!=(int64_t)generation){wm_release(&result);errno=EPROTO;return -1;}
+	if(!ipcbus_view_bool(ipcbus_view_get(result.value,"paused"),&reply_paused)||
+		!ipcbus_view_int(ipcbus_view_get(result.value,"ownerPid"),&reply_owner)){
+		wm_release(&result);errno=EPROTO;return -1;
+	}
+	(void)ipcbus_view_bool(ipcbus_view_get(result.value,"targetGone"),&reply_gone);
 	wm_release(&result);
+	if(paused)*paused=reply_paused;
+	if(owner_pid)*owner_pid=(int32_t)reply_owner;
+	if(target_gone)*target_gone=reply_gone;
 	return 0;
+}
+
+int gui_wm_client_handheld_lifecycle(
+	const char*path,uint32_t window_id,const char*method,uint32_t generation
+){
+	return gui_wm_client_handheld_lifecycle_state(
+		path,window_id,method,generation,NULL,NULL,NULL
+	);
 }
 
 int gui_wm_client_ime_status(const char*path,gui_wm_ime_status*status){

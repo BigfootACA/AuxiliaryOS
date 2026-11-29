@@ -78,6 +78,81 @@ void wm_navigation_publish(wm_state*state,uint32_t action,uint32_t window_id){
 	state->changes|=WM_CHANGE_LAUNCHER;
 }
 
+static int wm_handheld_pause_find(
+	const wm_state*state,uint32_t id,uint64_t birth
+){
+	if(!state)return -1;
+	for(size_t index=0;index<state->handheld_pause_count;index++)
+		if(state->handheld_pauses[index].window_id==id&&
+			state->handheld_pauses[index].birth==birth)return (int)index;
+	return -1;
+}
+
+static int wm_handheld_pause_find_id(const wm_state*state,uint32_t id){
+	if(!state)return -1;
+	for(size_t index=0;index<state->handheld_pause_count;index++)
+		if(state->handheld_pauses[index].window_id==id)return (int)index;
+	return -1;
+}
+
+static void wm_handheld_pause_release_entry(
+	const struct wm_handheld_pause*entry
+){
+	pid_t group;
+	if(!entry||entry->owner_pid<=0)return;
+	group=getpgid(entry->owner_pid);
+	if(group==entry->owner_pid)
+		(void)kill(-group,SIGCONT);
+	else if(group>0)(void)kill(entry->owner_pid,SIGCONT);
+}
+
+static void wm_handheld_pause_remove(wm_state*state,size_t index,bool resume){
+	if(!state||index>=state->handheld_pause_count)return;
+	if(resume)wm_handheld_pause_release_entry(&state->handheld_pauses[index]);
+	state->handheld_pauses[index]=state->handheld_pauses[
+		--state->handheld_pause_count
+	];
+}
+
+static void wm_handheld_pause_release_all(wm_state*state){
+	if(!state)return;
+	while(state->handheld_pause_count)
+		wm_handheld_pause_remove(state,state->handheld_pause_count-1,true);
+}
+
+static void wm_handheld_pause_check_window(
+	wm_state*state,uint32_t id,uint64_t birth,int32_t owner,bool visible
+){
+	int index=wm_handheld_pause_find(state,id,birth);
+	if(index<0)return;
+	if(!visible||owner!=state->handheld_pauses[index].owner_pid)
+		wm_handheld_pause_remove(state,(size_t)index,true);
+}
+
+static void wm_handheld_pause_reconcile(
+	wm_state*state,const gui_window_manager_window*windows,uint32_t count
+){
+	if(!state)return;
+	for(size_t index=0;index<state->handheld_pause_count;){
+		const struct wm_handheld_pause*pause=&state->handheld_pauses[index];
+		bool present=false;
+		for(uint32_t window=0;window<count;window++)
+			if(windows[window].id==pause->window_id&&
+				windows[window].birth==pause->birth&&
+				windows[window].owner_pid==pause->owner_pid&&
+				(windows[window].flags&WINDOW_STATE_VISIBLE)){
+				present=true;
+				break;
+			}
+		if(!state->shell_window_id||pause->shell_id!=state->shell_window_id||
+			pause->shell_birth!=state->shell_window_birth||
+			pause->shell_owner_pid!=state->shell_owner_pid)
+			present=false;
+		if(present)index++;
+		else wm_handheld_pause_remove(state,index,true);
+	}
+}
+
 void wm_state_note_activity(
 	wm_state*state,const struct window_event*event
 ){
@@ -2245,6 +2320,7 @@ static int wm_sync_all(wm_state*state){
 			free(windows);
 			return -1;
 		}
+		wm_handheld_pause_reconcile(state,windows,count);
 		if(extra&&(extra->split_ids[0]||extra->split_ids[1])){
 			bool first=false,second=false;
 			for(uint32_t index=0;index<count;index++){
@@ -2403,6 +2479,12 @@ static int wm_handle_manager_event(wm_state*state,const struct window_event*even
 		int transient=wm_transient_index(state,event->window_id);
 		if(transient>=0&&state->transients[transient].modal)
 			restore=state->transients[transient].parent_id;
+		if(event->window_id==state->shell_window_id)
+			wm_handheld_pause_release_all(state);
+		else{
+			int pause=wm_handheld_pause_find_id(state,event->window_id);
+			if(pause>=0)wm_handheld_pause_remove(state,(size_t)pause,true);
+		}
 		(void)wm_remove_client(state,event->window_id);
 		wm_configuration_remove(state,event->window_id);
 		wm_state_transient_remove(state,event->window_id);
@@ -2453,6 +2535,10 @@ static int wm_handle_manager_event(wm_state*state,const struct window_event*even
 	}else if(window.id==state->shell_window_id){
 		if(wm_select_shell_window(state,0,0,0,false)<0)return -1;
 	}
+	wm_handheld_pause_check_window(
+		state,window.id,window.birth,window.owner_pid,
+		(window.flags&WINDOW_STATE_VISIBLE)!=0
+	);
 	if(!strcmp(window.title,WM_APPS_LAUNCHER_TITLE)){
 		state->apps_launcher_id=window.id;
 		if(state->cursor_id)state->cursor_restack_pending=true;
@@ -3322,7 +3408,8 @@ static int32_t wm_on_handheld_lifecycle(
 	const char*method,*channel,*contract;
 	ipcbus_writer writer;
 	uint32_t id,generation;
-	int signal_number;
+	int signal_number,index;
+	bool target_gone=false;
 	(void)bus;
 	method=ipcbus_view_string(ipcbus_view_get(message->value,"method"),NULL);
 	channel=ipcbus_view_string(ipcbus_view_get(message->value,"channel"),NULL);
@@ -3337,14 +3424,43 @@ static int32_t wm_on_handheld_lifecycle(
 	)<0||!wm_send_input_authorized(&shell,message->tgid,message->role))
 		return wm_bus_error(call,EACCES);
 	if(gui_window_client_manager_status(&state->manager,&status)<0||
-		(!strcmp(method,"Pause")&&status.focused_id!=id)||gui_window_client_manager_window(
-			&state->manager,WINDOW_QUERY_BY_ID,0,id,0,&target
-		)<0)return wm_bus_error(call,errno?:EACCES);
-	if(target.owner_pid<=0||target.owner_pid==shell.owner_pid||
-		!(target.flags&WINDOW_STATE_VISIBLE))
-		return wm_bus_error(call,EPERM);
-	signal_number=!strcmp(method,"Pause")?SIGSTOP:SIGCONT;
-	if(kill(target.owner_pid,signal_number)<0)return wm_bus_error(call,errno);
+		(!strcmp(method,"Pause")&&status.focused_id!=id))
+		return wm_bus_error(call,errno?:EACCES);
+	if(gui_window_client_manager_window(
+		&state->manager,WINDOW_QUERY_BY_ID,0,id,0,&target
+	)<0){
+		if(strcmp(method,"Resume"))return wm_bus_error(call,errno?:ENOENT);
+		target_gone=true;
+		index=-1;
+		for(size_t at=0;at<state->handheld_pause_count;at++)
+			if(state->handheld_pauses[at].window_id==id){index=(int)at;break;}
+		if(index<0)return wm_bus_error(call,ENOENT);
+		wm_handheld_pause_remove(state,(size_t)index,true);
+	}else{
+		if(target.owner_pid<=0||target.owner_pid==shell.owner_pid||
+			!(target.flags&WINDOW_STATE_VISIBLE))return wm_bus_error(call,EPERM);
+		index=wm_handheld_pause_find(state,id,target.birth);
+		if(!strcmp(method,"Pause")){
+			if(index<0){
+				if(state->handheld_pause_count>=WM_HANDHELD_PAUSE_MAX){errno=EBUSY;return wm_bus_error(call,errno);}
+				if(getpgid(target.owner_pid)==target.owner_pid){
+					if(kill(-target.owner_pid,SIGSTOP)<0)return wm_bus_error(call,errno);
+				}else if(kill(target.owner_pid,SIGSTOP)<0)return wm_bus_error(call,errno);
+				state->handheld_pauses[state->handheld_pause_count++]=(struct wm_handheld_pause){
+					.window_id=id,.birth=target.birth,.owner_pid=target.owner_pid,
+					.shell_id=shell.id,.shell_birth=shell.birth,
+					.shell_owner_pid=shell.owner_pid,
+				};
+			}
+		}else{
+			signal_number=SIGCONT;
+			if(index>=0)wm_handheld_pause_remove(state,(size_t)index,true);
+			else if(getpgid(target.owner_pid)==target.owner_pid){
+				if(kill(-target.owner_pid,signal_number)<0)return wm_bus_error(call,errno);
+			}else if(kill(target.owner_pid,signal_number)<0)
+				return wm_bus_error(call,errno);
+		}
+	}
 	if(state->handheld_lifecycle_channel>=0){
 		ipcbus_writer event;
 		ipcbus_writer_init(&event,NULL,0);
@@ -3355,6 +3471,9 @@ static int32_t wm_on_handheld_lifecycle(
 		wm_bus_int(&event,"id",id);
 		wm_bus_int(&event,"generation",generation);
 		wm_bus_bool(&event,"accepted",true);
+		wm_bus_bool(&event,"paused",!strcmp(method,"Pause")&&!target_gone);
+		wm_bus_int(&event,"ownerPid",target_gone?0:target.owner_pid);
+		wm_bus_bool(&event,"targetGone",target_gone);
 		ipcbus_write_map_end(&event);
 		(void)ipcbus_send_channel_writer(state->handheld_lifecycle_channel,&event);
 		ipcbus_writer_fini(&event);
@@ -3366,6 +3485,9 @@ static int32_t wm_on_handheld_lifecycle(
 	ipcbus_write_key(&writer,"contract");ipcbus_write_string(&writer,"ipcbus-v1");
 	wm_bus_bool(&writer,"accepted",true);
 	wm_bus_int(&writer,"generation",generation);
+	wm_bus_bool(&writer,"paused",!strcmp(method,"Pause")&&!target_gone);
+	wm_bus_int(&writer,"ownerPid",target_gone?0:target.owner_pid);
+	wm_bus_bool(&writer,"targetGone",target_gone);
 	ipcbus_write_map_end(&writer);
 	return wm_bus_reply(call,&writer);
 }
@@ -3999,6 +4121,7 @@ void wm_state_close(wm_state*state){
 	state->kiosk_hidden_count=0;
 	state->kiosk_hidden_capacity=0;
 	wm_gesture_abort(state);
+	wm_handheld_pause_release_all(state);
 	for(size_t index=0;index<state->show_count;index++)
 		(void)ipcbus_reply(state->shows[index].call,-ECANCELED,NULL);
 	state->show_count=0;

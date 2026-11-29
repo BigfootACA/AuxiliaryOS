@@ -175,6 +175,20 @@ static void test_input_routes(void){
 		event.type==EV_KEY&&event.value==2,
 		"focused application gets raw controller identity and repeat events");
 	check(desktop_shell_handheld_route_input(
+		&handheld,EV_KEY,BTN_DPAD_LEFT,1,true,false,true,&route,&event
+	)==0&&route==DESKTOP_SHELL_HANDHELD_ROUTE_WINDOW&&
+		event.code==BTN_DPAD_LEFT,
+		"focused application receives D-pad navigation instead of shell focus");
+	check(desktop_shell_handheld_route_input(
+		&handheld,EV_KEY,BTN_SOUTH,1,true,false,true,&route,&event
+	)==0&&route==DESKTOP_SHELL_HANDHELD_ROUTE_WINDOW&&
+		event.code==BTN_SOUTH,
+		"focused application receives the face button instead of shell activation");
+	check(desktop_shell_handheld_route_input(
+		&handheld,EV_KEY,BTN_DPAD_LEFT,1,true,false,false,&route,&event
+	)==0&&route==DESKTOP_SHELL_HANDHELD_ROUTE_SHELL,
+		"D-pad navigation remains a shell action without an application focus");
+	check(desktop_shell_handheld_route_input(
 		&handheld,EV_KEY,BTN_START,1,true,false,true,&route,&event
 	)==0&&route==DESKTOP_SHELL_HANDHELD_ROUTE_SHELL,
 		"trusted pause stays with the shell while a game has focus");
