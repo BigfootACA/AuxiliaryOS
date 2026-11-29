@@ -488,6 +488,9 @@ static int window_seat_ime_selftest(void){
 		if(!test_input_path(test_bound[index].name,keyboard_path,
 			sizeof(keyboard_path),&test_bound_ids[index]))
 			input_report_key(&test_bound[index],KEY_A,true),input_sync(&test_bound[index]);
+		for(unsigned attempt=0;attempt<64&&
+			!test_modes_has_id(window_path,test_bound_ids[index]);attempt++)
+			task_yield();
 	}
 	for(unsigned attempt=0;attempt<64&&test_modes_has_id(window_path,
 		test_bound_ids[0])==false;attempt++)task_yield();
