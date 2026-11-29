@@ -12,8 +12,8 @@
 #include<kernel/firmware/machine.h>
 #include<kernel/firmware/smbios-dt.h>
 
-extern const uint8_t smbios_embedded_data[];
-extern const uint64_t smbios_embedded_size;
+extern const uint8_t machine_embedded_data[];
+extern const uint64_t machine_embedded_size;
 
 static const void*selected;
 static bool selected_by_board;
@@ -38,7 +38,7 @@ const void*machine_description(void){
 	char board[CMDLINE_VALUE_MAX];
 	const char*name=firmware_board_name(board,sizeof(board));
 	bool by_board=false;
-	const void*dt=smbios_dt_select(smbios_embedded_data,smbios_embedded_size,fdt_address,name,&by_board);
+	const void*dt=smbios_dt_select(machine_embedded_data,machine_embedded_size,fdt_address,name,&by_board);
 	if(name&&!by_board&&!__atomic_exchange_n(&warned_nomatch,true,__ATOMIC_ACQ_REL))
 		log_warn("board=%s matches no description, selecting by the device tree root",name);
 	__atomic_store_n(&selected_by_board,by_board,__ATOMIC_RELEASE);

@@ -20,6 +20,7 @@ include $(TOPDIR)/kernel/virt/Makefile
 include $(TOPDIR)/kernel/tests/Makefile
 include $(TOPDIR)/kernel/uefi/Makefile
 include $(TOPDIR)/kernel/firmware/tables/Makefile
+include $(TOPDIR)/kernel/firmware/machine/Makefile
 include $(TOPDIR)/kernel/firmware/acpi/Makefile
 include $(TOPDIR)/kernel/module/Makefile
 

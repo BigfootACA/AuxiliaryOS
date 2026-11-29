@@ -5,7 +5,7 @@
 #include<stdio.h>
 #include<libfdt.h>
 #include<kernel/firmware/smbios-dt.h>
-#include<kernel/firmware/machine.h>
+#include<kernel/firmware/machine-description.h>
 #include<kernel/core/cmdline.h>
 #include<kernel/core/log.h>
 #include<kernel/core/initdata.h>
@@ -66,12 +66,14 @@ static int build_description(const void*dt,size_t size,firmware_table**out){
 }
 
 static int embedded_description(firmware_table**out){
-	const void*dt=machine_description();
-	if(!dt){*out=firmware_table_ref(original);return 0;}
-	int r=build_description(dt,fdt_totalsize(dt),out);
-	if(!r)snprintf(source,sizeof(source),"embedded%s%s",
-		machine_description_by_board()?" board":"",
-		fdt_getprop(dt,0,"fallback",NULL)?" fallback":"");
+	struct machine_description*desc=machine_description_get();
+	size_t size;
+	const void*dt=machine_description_blob(desc,&size);
+	int r=0;
+	if(!dt||fdt_subnode_offset(dt,0,"smbios")<0)*out=firmware_table_ref(original);
+	else if(!(r=build_description(dt,size,out)))
+		snprintf(source,sizeof(source),"embedded%s",fdt_getprop(dt,0,"fallback",NULL)?" fallback":"");
+	machine_description_put(desc);
 	return r;
 }
 

@@ -99,7 +99,8 @@ static int match(const void*dt,size_t size,const void*root,const char*board,int 
 	int node,prop,best=INT_MAX;
 	bool any=false,matched=false;
 	if(!dt||size>SMBIOS_DT_LIMIT||fdt_check_full(dt,size)||
-		fdt_node_check_compatible(dt,0,"auxiliaryos,smbios-machine"))return EINVAL;
+		(fdt_node_check_compatible(dt,0,"auxiliaryos,smbios-machine")&&
+		fdt_node_check_compatible(dt,0,"auxiliaryos,machine-description")))return EINVAL;
 	if(root&&fdt_check_header(root))return EINVAL;
 	fdt_for_each_subnode(node,dt,0){
 		const char*name=fdt_get_name(dt,node,NULL);
@@ -722,7 +723,8 @@ int smbios_dt_build(const void*dt,size_t size,const void*root,const char*board,c
 		const char*name=fdt_get_name(dt,node,NULL);
 		int size;
 		const char*compatible;
-		if(node==smbios||!strncmp(name,"match-",6)||!strcmp(name,"__symbols__"))continue;
+		if(node==smbios||!strncmp(name,"match-",6)||!strcmp(name,"__symbols__")||
+			!strcmp(name,"machine")||!strcmp(name,"devices"))continue;
 		compatible=fdt_getprop(dt,node,"compatible",&size);
 		if(!string_list(compatible,size)){
 			if(error&&error_size)snprintf(error,error_size,"node %s needs a compatible list",name);

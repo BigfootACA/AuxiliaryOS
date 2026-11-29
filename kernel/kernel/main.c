@@ -65,6 +65,7 @@
 #include<kernel/interaction/display/display.h>
 #include<kernel/video/bootlogo.h>
 #include<kernel/video/kiosk-guard.h>
+#include<kernel/firmware/machine-description.h>
 #include<config.h>
 #include<platform.h>
 #include"test.h"
@@ -434,6 +435,8 @@ void kernel_main(void){
 	else if(boot_info.source!=BOOT_SOURCE_ACPI)cpus_probe_fdt();
 	if(numa_bind_cpus()!=0)log_warn("bind NUMA CPUs failed");
 
+	// boot-only machine facts, such as described children, before any device
+	if(machine_description_boot()==ENODEV)log_debug("no device tree for machine descriptions");
 	// create all devices
 	driver_scan_all();
 

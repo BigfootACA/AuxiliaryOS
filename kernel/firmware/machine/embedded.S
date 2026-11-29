@@ -8,9 +8,9 @@
 .endm
 
 .balign 8
-DECL_ASM_VAR(smbios_embedded_data)
-	incbin OUTDIR /data/smbios/embedded.bin
-.Lsmbios_embedded_end:
-END_ASM_VAR(smbios_embedded_data)
+DECL_ASM_VAR(machine_embedded_data)
+	incbin OUTDIR /data/machine/embedded.bin
+.Lmachine_embedded_end:
+END_ASM_VAR(machine_embedded_data)
 .balign 8
-DECL_ASM_VAR64(smbios_embedded_size,(.Lsmbios_embedded_end - smbios_embedded_data))
+DECL_ASM_VAR64(machine_embedded_size,(.Lmachine_embedded_end - machine_embedded_data))
