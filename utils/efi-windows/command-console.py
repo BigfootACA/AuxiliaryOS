@@ -3,6 +3,7 @@
 """Require fresh native Windows command output through real keyboard and USB I/O."""
 
 import argparse
+import json
 from pathlib import Path
 import shutil
 import signal
@@ -15,6 +16,22 @@ from native_console import ConsoleNotReady, NativeConsole
 from result_disk import image_spec
 from verify_result import validate_result
 from acpi_graph import AcpiError, parse_windows_proof
+
+
+def bind_acpi_case(directory, invocation):
+    path = directory / "acpi-case.json"
+    try:
+        case = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        raise RuntimeError("production ACPI case input is missing") from error
+    if case.get("invocation") not in (None, invocation):
+        raise RuntimeError("ACPI case already belongs to another invocation")
+    case["invocation"] = invocation
+    pending = directory / "acpi-case.json.pending"
+    if pending.exists():
+        raise RuntimeError("ACPI case update is already pending")
+    pending.write_text(json.dumps(case, sort_keys=True) + "\n", encoding="utf-8")
+    pending.replace(path)
 
 
 def cancelled(signum, _frame):
@@ -98,6 +115,7 @@ def run():
                             raise RuntimeError("invalid Windows ACPI proof: " + str(error)) from error
                         if not proof.records:
                             raise RuntimeError("Windows ACPI proof contains no tables")
+                        bind_acpi_case(directory, token)
                         proof_path = directory / "ACPIWIN.BIN"
                         if proof_path.exists():
                             raise RuntimeError("refusing to overwrite an ACPI proof from another invocation")

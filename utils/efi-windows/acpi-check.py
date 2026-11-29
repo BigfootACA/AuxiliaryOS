@@ -28,6 +28,7 @@ try:
         MAX_MANIFEST,
         parse_features,
         parse_windows_proof,
+        read_bounded,
         sha256,
         validate_namespace,
     )
@@ -41,6 +42,7 @@ except ImportError:  # pragma: no cover - direct invocation from another cwd
         MAX_MANIFEST,
         parse_features,
         parse_windows_proof,
+        read_bounded,
         sha256,
         validate_namespace,
     )
@@ -82,9 +84,9 @@ MAX_STATIC_BYTES = 2 * 1024 * 1024
 
 def _obj(path: Path) -> dict:
     try:
-        if path.stat().st_size > MAX_MANIFEST:
-            raise AcpiError(f"{path.name} exceeds the JSON size limit")
-        value = json.loads(path.read_text(encoding="utf-8"))
+        value = json.loads(read_bounded(path, MAX_MANIFEST).decode("utf-8"))
+    except AcpiError as error:
+        raise AcpiError(f"{path.name} exceeds the JSON size limit") from error
     except (OSError, UnicodeError, json.JSONDecodeError) as error:
         raise MissingEvidence(f"cannot read {path.name}: {error}") from error
     if not isinstance(value, dict):
@@ -114,11 +116,11 @@ def _check_input_hashes(directory: Path, case: dict, checks: list[dict]) -> None
         if not isinstance(name, str) or Path(name).name != name or not re.fullmatch(r"[0-9a-f]{64}", expected or ""):
             raise AcpiError("input_sha256 contains an invalid entry")
         path = directory / name
-        if not path.is_file():
+        try:
+            data = read_bounded(path, MAX_INPUT_BYTES)
+        except MissingEvidence:
             raise MissingEvidence(f"missing hashed input {name}")
-        if path.stat().st_size > MAX_INPUT_BYTES:
-            raise AcpiError(f"hashed input {name} exceeds the size limit")
-        actual = hashlib.sha256(path.read_bytes()).hexdigest()
+        actual = hashlib.sha256(data).hexdigest()
         if actual != expected:
             _add(checks, "inputs", "sha256-mismatch", table=name, expected=expected, actual=actual)
 
@@ -129,6 +131,12 @@ def _check_table_semantics(graph: Graph, features: dict[str, bool], checks: list
     for required in ("FACP", "DSDT", "APIC", "GTDT"):
         if not by_name.get(required):
             _add(checks, "acpi", "required-table-missing", table=required, instance=1)
+    feature_tables = {
+        "kd": "DBG2", "spcr": "SPCR", "pptt": "PPTT", "bgrt": "BGRT",
+    }
+    for feature, signature in feature_tables.items():
+        if features[feature] and not by_name.get(signature):
+            _add(checks, "acpi", "required-table-missing", table=signature, instance=1)
     if features["pci_ecam"] and not by_name.get("MCFG"):
         _add(checks, "acpi", "required-table-missing", table="MCFG", instance=1)
     if features["iort_dma"] and not by_name.get("IORT"):
@@ -152,6 +160,32 @@ def _check_table_semantics(graph: Graph, features: dict[str, bool], checks: list
             if flags & (1 << 21) and (not facs_address or not any(
                     node.kind == "facs" and node.address == facs_address for node in graph.nodes)):
                 _add(checks, "acpi", "low-power-s0-missing-facs", table="FACP", instance=1)
+            if len(data) < 131 or not int.from_bytes(data[129:131], "little") & 1:
+                _add(checks, "acpi", "psci-not-compliant", table="FACP", instance=1)
+    madt = by_name.get("APIC", [])
+    if madt:
+        gicc = gicd = False
+        data = madt[0].data
+        offset = 36
+        while offset + 2 <= len(data):
+            length = data[offset + 1]
+            if length < 2 or offset + length > len(data):
+                break
+            gicc |= data[offset] == 0x0B and length >= 80
+            gicd |= data[offset] == 0x0C and length >= 24
+            offset += length
+        if not gicc:
+            _add(checks, "acpi", "madt-gicc-missing", table="APIC", instance=1)
+        if not gicd:
+            _add(checks, "acpi", "madt-gicd-missing", table="APIC", instance=1)
+    gtdt = by_name.get("GTDT", [])
+    if gtdt and len(gtdt[0].data) < 68:
+        _add(checks, "acpi", "gtdt-too-short", table="GTDT", instance=1)
+    mcfg = by_name.get("MCFG", [])
+    if features["pci_ecam"] and mcfg:
+        data = mcfg[0].data
+        if len(data) < 60 or (len(data) - 44) % 16:
+            _add(checks, "acpi", "mcfg-allocation-missing", table="MCFG", instance=1)
     # A root list must not contain duplicates for the singleton tables.
     for signature in ("FACP", "APIC", "GTDT", "MCFG"):
         if len(by_name.get(signature, [])) > 1:
@@ -281,7 +315,7 @@ def _table_values_from_nodes(nodes) -> dict[str, list[int]]:
             offset = 36
             while offset + 20 <= len(data):
                 length = int.from_bytes(data[offset:offset + 4], "little")
-                shared = int.from_bytes(data[offset + 16:offset + 20], "little")
+                shared = int.from_bytes(data[offset + 20:offset + 24], "little")
                 if length < 24 or offset + length > len(data) or offset + 24 + shared > len(data):
                     break
                 descriptor = offset + 24 + shared
@@ -354,8 +388,12 @@ def _check_resource_values(graph, directory: Path, checks: list[dict]) -> bool:
             _add(checks, "resources", "cpu-pair-evidence-missing", expected=field, actual=row.get("node"))
             complete = False
             continue
+        if field in ("cpu.uid", "cpu.mpidr") and not isinstance(row.get("pair"), dict):
+            raise AcpiError("cpu pair must contain uid and mpidr")
         if field in ("cpu.uid", "cpu.mpidr") and isinstance(row.get("pair"), dict):
             pair = row["pair"]
+            if set(pair) != {"uid", "mpidr"}:
+                raise AcpiError("cpu pair must contain uid and mpidr")
             expected_pair = (expected, pair.get("mpidr")) if field == "cpu.uid" else (pair.get("uid"), expected)
             actuals = values.get("cpu.pair", [])
             if expected_pair not in actuals:
@@ -395,15 +433,11 @@ def _static_case(directory: Path, case: dict) -> tuple[str, list[dict], list[dic
         if not isinstance(file, str) or Path(file).name != file or not re.fullmatch(r"acpi-static-[0-9]{2}\.bin", file):
             raise AcpiError("invalid static table filename")
         path = directory / file
-        if not path.is_file():
-            raise MissingEvidence(f"missing static table {file}")
-        size = path.stat().st_size
-        if size > MAX_STATIC_BYTES:
-            raise AcpiError(f"static table {file} exceeds the size limit")
+        data = read_bounded(path, MAX_STATIC_BYTES)
+        size = len(data)
         aggregate_bytes += size
         if aggregate_bytes > MAX_STATIC_BYTES:
             raise AcpiError("static table aggregate exceeds the size limit")
-        data = path.read_bytes()
         static_nodes.append(type("StaticNode", (), {"signature": signature, "data": data})())
         if len(data) < 36 or data[:4] != signature.encode("ascii") or int.from_bytes(data[4:8], "little") != len(data) or sum(data) & 0xFF:
             _add(checks, "static", "invalid-table", table=signature, instance=instance)
@@ -431,6 +465,8 @@ def _qemu_case(directory: Path, case: dict) -> tuple[str, list[dict], list[dict]
     _check_input_hashes(directory, case, checks)
     kernel = Graph.from_manifest(directory, "acpi-kernel.json")
     efi = Graph.from_manifest(directory, "acpi-efi.json")
+    if case.get("case") != kernel.case or kernel.case != efi.case:
+        _add(checks, "efi", "case-identity-mismatch", expected=case.get("case"), actual=kernel.case)
     if case.get("source_expected") != kernel.source or kernel.source != efi.source:
         _add(checks, "efi", "source-provenance-mismatch", expected=case.get("source_expected"), actual=kernel.source)
     checks.extend(compare_graphs(kernel, efi))
@@ -445,20 +481,20 @@ def _qemu_case(directory: Path, case: dict) -> tuple[str, list[dict], list[dict]
     proof_path = directory / "ACPIWIN.BIN"
     if not proof_path.is_file():
         raise MissingEvidence("ACPIWIN.BIN is required")
-    if proof_path.stat().st_size > 2 * 1024 * 1024:
-        raise AcpiError("ACPIWIN.BIN exceeds the size limit")
+    proof_data = read_bounded(proof_path, 2 * 1024 * 1024)
     invocation = case.get("invocation")
+    if not isinstance(invocation, str) or not re.fullmatch(r"[0-9a-f]{32}", invocation):
+        raise MissingEvidence("ACPI invocation token is required in acpi-case.json")
     result_path = directory / "EFIRESULT.TXT"
-    if result_path.is_file():
-        if result_path.stat().st_size > MAX_RESULT_BYTES:
-            raise AcpiError("EFIRESULT.TXT exceeds the size limit")
-        matches = re.findall(r"^EFI-COMMAND-RUN-([0-9a-f]{32})$", result_path.read_text(encoding="ascii", errors="strict"), re.MULTILINE)
-        if len(matches) != 1:
-            raise AcpiError("EFIRESULT.TXT has no unique invocation")
-        invocation = matches[0]
-    if not isinstance(invocation, str):
-        raise MissingEvidence("ACPI invocation token is required")
-    proof = parse_windows_proof(proof_path.read_bytes(), kernel.case, invocation)
+    result_data = read_bounded(result_path, MAX_RESULT_BYTES)
+    try:
+        result_text = result_data.decode("ascii")
+    except UnicodeDecodeError as error:
+        raise AcpiError("EFIRESULT.TXT is not ASCII") from error
+    matches = re.findall(r"^EFI-COMMAND-RUN-([0-9a-f]{32})$", result_text, re.MULTILINE)
+    if len(matches) != 1 or matches[0] != invocation:
+        raise AcpiError("EFIRESULT.TXT invocation is stale or does not match the case")
+    proof = parse_windows_proof(proof_data, kernel.case, invocation)
     windows_checks, coverage = compare_windows_proof(efi, proof, features)
     checks.extend(windows_checks)
     # Required EFI metadata is part of the graph evidence, not optional JSON.

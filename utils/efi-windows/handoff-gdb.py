@@ -182,6 +182,18 @@ def _snapshot_graph(snapshot, domain, generation):
     _graph_manifest(case_id, domain, generation, provenance, 'kernel', nodes, 0)
 
 
+def _write_acpi_checker_inputs(source):
+    """Publish production checker inputs before the Windows proof arrives."""
+    save('acpi-case.json', {
+        'schema_version': 1, 'profile': 'qemu-winpe', 'case': case_id,
+        'source_expected': source,
+        'features': {'pci_ecam': False, 'iort_dma': False, 'csrt_hal': False,
+                     'kd': False, 'spcr': False, 'pptt': False, 'bgrt': False},
+        'input_sha256': {},
+    })
+    save('acpi-resources.json', {'schema_version': 1, 'checks': []})
+
+
 def _efi_acpi_address(domain):
     acpi_guid = (0x8868E871, 0xE4F1, 0x11D3, (0xBC, 0x22, 0x00, 0x80, 0xC7, 0x3C, 0x88, 0x81))
     count = int(domain['configuration_count'])
@@ -203,6 +215,8 @@ def _efi_graph(domain, key):
     def add(address, kind='sdt', signature=None):
         if address in by_address:
             return by_address[address]
+        if len(nodes) >= 72:
+            raise RuntimeError('EFI ACPI graph has too many nodes')
         if kind == 'asset':
             header = _physical_bytes(address, 14)
             length = int.from_bytes(header[2:6], 'little')
@@ -234,6 +248,8 @@ def _efi_graph(domain, key):
     xsdt = nodes[xsdt_index]['data']
     if (len(xsdt) - 36) % 8:
         raise RuntimeError('EFI XSDT length is not aligned')
+    if (len(xsdt) - 36) // 8 > 64:
+        raise RuntimeError('EFI XSDT has too many entries')
     for offset in range(36, len(xsdt), 8):
         target = _u64(xsdt, offset)
         child_data = _physical_bytes(target, 36)
@@ -257,11 +273,17 @@ def _efi_graph(domain, key):
     system_offset = int(next(field for field in table.fields() if field.name == 'system').bitpos) // 8
     config_offset = int(next(field for field in table.fields() if field.name == 'configuration').bitpos) // 8
     system_data = _physical_bytes(tables_pa + system_offset, gdb.lookup_type('efi_system_table').sizeof)
-    config_data = _physical_bytes(tables_pa + config_offset, int(domain['configuration_count']) * gdb.lookup_type('efi_configuration_table').sizeof)
+    configuration_count = int(domain['configuration_count'])
+    if configuration_count > 16:
+        raise RuntimeError('EFI configuration table count exceeds the limit')
+    config_data = _physical_bytes(tables_pa + config_offset, configuration_count * gdb.lookup_type('efi_configuration_table').sizeof)
     _write_binary('acpi-efi-system.bin', system_data)
     _write_binary('acpi-efi-config.bin', config_data)
     descriptors = []
-    for index in range(min(int(domain['map_cache_count']), 256)):
+    descriptor_count = int(domain['map_cache_count'])
+    if descriptor_count > 256:
+        raise RuntimeError('EFI memory map has too many descriptors')
+    for index in range(descriptor_count):
         descriptor = domain['map_cache'][index]
         descriptors.append({'type': int(descriptor['type']), 'pa': int(descriptor['physical_start']['uintn']), 'pages': int(descriptor['pages']), 'attributes': int(descriptor['attribute'])})
     memory_data = b''.join(struct.pack('<I4xQQQQ', row['type'], row['pa'], 0, row['pages'], row['attributes']) for row in descriptors)
@@ -673,6 +695,8 @@ class AcpiMaterialization(gdb.Breakpoint):
             snapshot = gdb.Value(word('x1')).cast(gdb.lookup_type('acpi_snapshot').pointer()).dereference()
             generation = word('x2')
             _snapshot_graph(snapshot, int(domain['id']), generation)
+            source = json.loads((directory / 'acpi-kernel.json').read_text())['source']
+            _write_acpi_checker_inputs(source)
             save('acpi-kernel-observed.json', {
                 'domain_id': int(domain['id']), 'generation': generation,
                 'source': json.loads((directory / 'acpi-kernel.json').read_text())['source'],

@@ -11,9 +11,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import struct
+import stat
 from typing import Iterable, Mapping, Sequence
 import zlib
 
@@ -93,6 +95,11 @@ def _validate_bmp(data: bytes) -> None:
         raise AcpiError("BGRT bitmap image size is outside the image")
 
 
+def validate_bgrt_status(status: int, image_type: int) -> None:
+    if status & ~0x7 or image_type != 0:
+        raise AcpiError("BGRT status or image type is invalid")
+
+
 def checksum(data: bytes) -> int:
     return sum(data) & 0xFF
 
@@ -101,11 +108,40 @@ def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def read_bounded(path: Path, limit: int) -> bytes:
+    """Read one regular, non-symlink file with an enforced byte limit."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+    except OSError as error:
+        raise MissingEvidence(f"cannot open {path.name}: {error}") from error
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise AcpiError(f"{path.name} is not a regular file")
+        if info.st_size > limit:
+            raise AcpiError(f"{path.name} exceeds the input size limit")
+        chunks = []
+        total = 0
+        while True:
+            chunk = os.read(fd, min(64 * 1024, limit - total + 1))
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > limit:
+                raise AcpiError(f"{path.name} exceeds the input size limit")
+            chunks.append(chunk)
+        return b"".join(chunks)
+    except OSError as error:
+        raise MissingEvidence(f"cannot read {path.name}: {error}") from error
+    finally:
+        os.close(fd)
+
+
 def _json_object(path: Path) -> dict:
     try:
-        if path.stat().st_size > MAX_MANIFEST:
-            raise AcpiError(f"{path.name} exceeds the manifest size limit")
-        value = json.loads(path.read_text(encoding="utf-8"))
+        value = json.loads(read_bounded(path, MAX_MANIFEST).decode("utf-8"))
+    except AcpiError as error:
+        raise AcpiError(f"{path.name} exceeds the manifest size limit") from error
     except (OSError, UnicodeError, json.JSONDecodeError) as error:
         raise MissingEvidence(f"cannot read {path.name}: {error}") from error
     if not isinstance(value, dict):
@@ -259,12 +295,7 @@ class Graph:
                     raise AcpiError(f"{name}: node file does not match its index")
             if length > MAX_PROOF:
                 raise AcpiError("node length exceeds the ACPI evidence limit")
-            try:
-                if (directory / file).stat().st_size > MAX_PROOF:
-                    raise AcpiError(f"{file} exceeds the ACPI evidence limit")
-                data = (directory / file).read_bytes()
-            except OSError as error:
-                raise MissingEvidence(f"missing {file}: {error}") from error
+            data = read_bounded(directory / file, MAX_PROOF)
             if len(data) != length or sha256(data) != digest:
                 raise AcpiError(f"{file}: length or sha256 does not match manifest")
             edges_raw = raw.get("edges", [])
@@ -356,12 +387,9 @@ class Graph:
         if memory_name != "acpi-efi-memory.bin":
             raise AcpiError("EFI graph is missing its raw memory map")
         try:
-            paths = (system_path, config_path, directory / memory_name)
-            if any(path.stat().st_size > MAX_PROOF for path in paths):
-                raise AcpiError("raw EFI evidence exceeds the size limit")
-            system = system_path.read_bytes()
-            config = config_path.read_bytes()
-            memory = (directory / memory_name).read_bytes()
+            system = read_bounded(system_path, MAX_PROOF)
+            config = read_bounded(config_path, MAX_PROOF)
+            memory = read_bounded(directory / memory_name, MAX_PROOF)
         except OSError as error:
             raise MissingEvidence(f"missing raw EFI evidence: {error}") from error
         if system[:8] != b"IBI SYST":
@@ -395,9 +423,7 @@ class Graph:
             raise AcpiError("EFI memory map key is not bound to EBS key")
         key_path = directory / "acpi-efi-memory-key.bin"
         try:
-            if key_path.stat().st_size > 8:
-                raise AcpiError("EFI memory map key evidence is too large")
-            key_data = key_path.read_bytes()
+            key_data = read_bounded(key_path, 8)
         except OSError as error:
             raise MissingEvidence(f"missing EFI memory map key evidence: {error}") from error
         if len(key_data) != 8 or _u64(key_data, 0) != self.ebs_key:
@@ -532,8 +558,7 @@ class Graph:
                 if _u16(node.data, 36) != 1:
                     raise AcpiError("BGRT version is invalid")
                 status = node.data[38]
-                if status & ~1 or node.data[39] != 0:
-                    raise AcpiError("BGRT status or image type is invalid")
+                validate_bgrt_status(status, node.data[39])
                 image = _u64(node.data, 40)
                 if status == 1 and not image:
                     raise AcpiError("BGRT valid status has no image")

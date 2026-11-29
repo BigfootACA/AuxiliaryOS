@@ -2,6 +2,10 @@
 """Negative corpus for the Windows ACPI proof boundary."""
 
 import struct
+import importlib.util
+import json
+from pathlib import Path
+import tempfile
 import unittest
 
 from acpi_graph import AcpiError, parse_windows_proof, write_windows_proof
@@ -48,6 +52,20 @@ class AcpiWinTest(unittest.TestCase):
         self.assertEqual([name for name, _ in parse_windows_proof(raw).records], ["DSDT", "FACP"])
         with self.assertRaises(AcpiError):
             parse_windows_proof(raw.replace(self.case.encode(), b"wrong-case"), self.case)
+
+    def test_case_binding_is_fresh_and_single_use(self):
+        path = Path(__file__).with_name("command-console.py")
+        spec = importlib.util.spec_from_file_location("command_console_case_binding", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            (directory / "acpi-case.json").write_text(
+                '{"schema_version": 1, "case": "EFI-TEST-CASE-proof"}', encoding="utf-8")
+            module.bind_acpi_case(directory, self.token)
+            self.assertEqual(json.loads((directory / "acpi-case.json").read_text())["invocation"], self.token)
+            with self.assertRaisesRegex(RuntimeError, "another invocation"):
+                module.bind_acpi_case(directory, "f" * 32)
 
 
 if __name__ == "__main__":

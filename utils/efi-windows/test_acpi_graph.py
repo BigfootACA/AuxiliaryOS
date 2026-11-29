@@ -49,6 +49,7 @@ def fadt(dsdt: int, facs: int = 0) -> bytes:
     struct.pack_into("<I", data, 36, facs & 0xFFFFFFFF)
     struct.pack_into("<I", data, 40, dsdt & 0xFFFFFFFF)
     struct.pack_into("<I", data, 112, 1 << 20)
+    struct.pack_into("<H", data, 129, 1)
     struct.pack_into("<Q", data, 132, facs)
     struct.pack_into("<Q", data, 140, dsdt)
     data[9] = 0
@@ -147,7 +148,23 @@ class GraphTest(unittest.TestCase):
             raw["nodes"][1].update({"length": len(xsdt), "sha256": hashlib.sha256(xsdt).hexdigest()})
             raw["nodes"][1]["edges"].extend([{"link": "entry", "to": 4}, {"link": "entry", "to": 5}])
             for index, (signature, address) in enumerate(zip(("APIC", "GTDT"), addresses), 4):
-                data = table(signature, b"\0")
+                if signature == "APIC":
+                    data = bytearray(table(signature, b"\0" * 104))
+                    data[36] = 0x0B
+                    data[37] = 80
+                    struct.pack_into("<I", data, 44, 0)
+                    struct.pack_into("<Q", data, 104, 0x1000)
+                    data[116] = 0x0C
+                    data[117] = 24
+                    struct.pack_into("<Q", data, 124, 0x2F000000)
+                    data[136] = 3
+                    data[9] = 0
+                    data[9] = (-sum(data)) & 0xFF
+                    data = bytes(data)
+                elif signature == "GTDT":
+                    data = table(signature, b"\0" * 32)
+                else:
+                    data = table(signature, b"\0")
                 name = f"acpi-{prefix}-{index:02d}.bin"
                 (self.directory / name).write_bytes(data)
                 raw["nodes"].append({"index": index, "kind": "sdt", "signature": signature,
@@ -431,7 +448,7 @@ class GraphTest(unittest.TestCase):
         struct.pack_into("<I", iort, 76, 44)
         csrt = bytearray(table("CSRT", b"\0" * 60))
         struct.pack_into("<I", csrt, 36, 60)
-        struct.pack_into("<I", csrt, 52, 24)
+        struct.pack_into("<I", csrt, 56, 24)
         struct.pack_into("<I", csrt, 84, 12)
         struct.pack_into("<I", csrt, 92, 99)
         checker_path = Path(__file__).with_name("acpi-check.py")
@@ -517,17 +534,17 @@ class GraphTest(unittest.TestCase):
         class Node:
             def __init__(self, signature, data):
                 self.signature, self.data = signature, data
-        csrt = bytearray(table("CSRT", b"\0" * 56))
-        struct.pack_into("<I", csrt, 36, 56)
-        struct.pack_into("<I", csrt, 52, 24)
-        struct.pack_into("<I", csrt, 80, 12)
-        struct.pack_into("<I", csrt, 88, 101)
+        csrt = bytearray(table("CSRT", b"\0" * 60))
+        struct.pack_into("<I", csrt, 36, 60)
+        struct.pack_into("<I", csrt, 56, 24)
+        struct.pack_into("<I", csrt, 84, 12)
+        struct.pack_into("<I", csrt, 92, 101)
         checker_path = Path(__file__).with_name("acpi-check.py")
         spec = importlib.util.spec_from_file_location("acpi_checker_csrt_negative", checker_path)
         checker = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(checker)
         values = checker._table_values_from_nodes([Node("CSRT", bytes(csrt))])
-        self.assertNotIn(101, values.get("csrt.group_id", []))
+        self.assertEqual(values["csrt.group_id"], [101])
 
     def test_static_table_manifest_has_count_and_aggregate_limits(self):
         checker_path = Path(__file__).with_name("acpi-check.py")
@@ -566,6 +583,49 @@ class GraphTest(unittest.TestCase):
         report = checker.check(self.directory)
         self.assertEqual(report["verdict"], "fail")
         self.assertTrue(any(row["code"] == "raw-efi-rewalk" for row in report["checks"]))
+
+    def test_qemu_case_rejects_stale_proof_pair(self):
+        self.make_qemu_case()
+        proof_path = self.directory / "ACPIWIN.BIN"
+        stale = "fedcba9876543210fedcba9876543210"
+        proof_path.write_bytes(proof_path.read_bytes().replace(
+            b"0123456789abcdef0123456789abcdef", stale.encode("ascii")))
+        (self.directory / "EFIRESULT.TXT").write_text(f"EFI-COMMAND-RUN-{stale}\n", encoding="ascii")
+        checker_path = Path(__file__).with_name("acpi-check.py")
+        spec = importlib.util.spec_from_file_location("acpi_checker_stale_pair", checker_path)
+        checker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(checker)
+        with self.assertRaisesRegex(checker.AcpiError, "stale|case"):
+            checker.check(self.directory)
+
+    def test_bgrt_orientation_status_bits_are_valid(self):
+        graph.validate_bgrt_status(0x2, 0)
+        graph.validate_bgrt_status(0x3, 0)
+        with self.assertRaises(graph.AcpiError):
+            graph.validate_bgrt_status(0x8, 0)
+
+    def test_required_table_shapes_and_feature_gates_fail_closed(self):
+        current = self.make_graph()
+        checker_path = Path(__file__).with_name("acpi-check.py")
+        spec = importlib.util.spec_from_file_location("acpi_checker_shapes", checker_path)
+        checker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(checker)
+        features = {name: False for name in ("pci_ecam", "iort_dma", "csrt_hal", "kd", "spcr", "pptt", "bgrt")}
+        checks = []
+        checker._check_table_semantics(current, features, checks)
+        self.assertIn("required-table-missing", {row["code"] for row in checks})
+        features["bgrt"] = True
+        checks = []
+        checker._check_table_semantics(current, features, checks)
+        self.assertIn("required-table-missing", {row["code"] for row in checks})
+
+    def test_input_reader_rejects_symlink(self):
+        self.make_graph()
+        path = self.directory / "acpi-kernel-03.bin"
+        path.unlink()
+        path.symlink_to("/dev/zero")
+        with self.assertRaises((graph.AcpiError, graph.MissingEvidence)):
+            graph.Graph.from_manifest(self.directory, "acpi-kernel.json")
 
     def test_checker_json_input_limit_is_checked_before_read(self):
         checker_path = Path(__file__).with_name("acpi-check.py")
