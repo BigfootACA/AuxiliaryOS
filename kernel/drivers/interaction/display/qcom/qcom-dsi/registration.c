@@ -367,6 +367,8 @@ static int dsi_output_start(qcom_dsi*d){
 			d->connector.rotation=0;
 		/* Devices on the panel, such as its touchscreen, name this node. */
 		if(d->downstream)d->connector.panel=d->downstream_panel;
+		/* The plane mirror from the panel orientation, which touch input must follow. */
+		d->connector.mirror_x=d->downstream_flip_h,d->connector.mirror_y=d->downstream_flip_v;
 	}
 	r=display_output_init(
 		&d->output,

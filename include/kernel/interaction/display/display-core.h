@@ -306,6 +306,12 @@ struct display_device{
 	uint32_t next_layer_id;
 	/* The DT node of the output's panel, so devices on it (a touchscreen) find it. */
 	of_node panel;
+	/*
+	 * The plane mirrors the scanout onto the panel: the scanout pixel shown at
+	 * panel point (x, y) is (W-1-x, y) or (x, H-1-y), W and H the scanout size.
+	 */
+	bool mirror_x;
+	bool mirror_y;
 	/* Physical size of the output in millimetres, 0 when unknown. */
 	uint32_t width_mm;
 	uint32_t height_mm;
@@ -388,6 +394,8 @@ extern int display_set_rotation_override(device*dev,bool enabled,uint32_t degree
 extern int display_get_rotation(device*dev,uint32_t*degrees);
 /* The DT node of the output's panel; ENOENT when the driver did not name one. */
 extern int display_get_panel(device*dev,of_node*panel);
+/* How the plane mirrors the scanout onto the panel (see display_device). */
+extern int display_get_scanout_mirror(device*dev,bool*mirror_x,bool*mirror_y);
 /* The output's own generation, which each new mode or rotation advances. */
 extern int display_get_generation(device*dev,uint64_t*generation);
 /* Width and height of the output as layers and input see them. */

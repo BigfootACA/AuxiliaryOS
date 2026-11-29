@@ -222,6 +222,9 @@ struct display_connector{
 	uint32_t rotation;
 	/* The DT node of the panel the sink is, when known; panel.fdt is NULL otherwise. */
 	of_node panel;
+	/* The plane mirrors the scanout onto the panel, horizontally and vertically. */
+	bool mirror_x;
+	bool mirror_y;
 	void*private;
 };
 

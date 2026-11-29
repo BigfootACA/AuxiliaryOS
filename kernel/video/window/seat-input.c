@@ -448,6 +448,17 @@ static bool window_seat_gesture_start_locked(
 		seat,source,touch,input,WINDOW_SEAT_GESTURE_BEGIN,batch
 	);
 	return true;
+/*
+ * A panel point as the scanout pixel shown there: the plane may mirror the
+ * scanout onto the panel. width and height are the scanout's, never logical.
+ */
+static void window_seat_unmirror_point(
+	window_seat*seat,size_t width,size_t height,int64_t px,int64_t py,int64_t*sx,int64_t*sy
+){
+	bool mirror_x=false,mirror_y=false;
+	if(seat&&seat->compositor)(void)display_get_scanout_mirror(seat->compositor->display,&mirror_x,&mirror_y);
+	*sx=mirror_x?(int64_t)width-1-px:px;
+	*sy=mirror_y?(int64_t)height-1-py:py;
 }
 
 static uint64_t window_seat_scale_axis(uint64_t delta,uint64_t range,uint64_t span){
@@ -1603,7 +1614,11 @@ static void window_seat_touch_position_locked(
 		touch->panel_y=window_seat_map_axis(source->device,axis,input->value,swap?output.width:output.height);
 		touch->panel_y_valid=true;
 	}
-	window_seat_logical_point(rotation,output.width,output.height,touch->panel_x,touch->panel_y,&x,&y);
+	/* Controller to panel (the driver), panel to scanout (the mirror), scanout to logical. */
+	int64_t sx,sy;
+	window_seat_unmirror_point(seat,swap?output.height:output.width,swap?output.width:output.height,
+		touch->panel_x,touch->panel_y,&sx,&sy);
+	window_seat_logical_point(rotation,output.width,output.height,sx,sy,&x,&y);
 	touch->x_valid=swap?touch->panel_y_valid:touch->panel_x_valid;
 	touch->y_valid=swap?touch->panel_x_valid:touch->panel_y_valid;
 	if(touch->x_valid)touch->global_x=x;
