@@ -376,6 +376,9 @@ typedef struct qcom_dsi{
 	bool downstream_secondary;
 	bool downstream_panel_valid;
 	bool downstream_dsc_valid;
+	/* Panel mount from qcom,mdss-dsi-panel-orientation: the display engine mirrors the scanout. */
+	bool downstream_flip_h;
+	bool downstream_flip_v;
 	bool downstream_topology_selected;
 	bool downstream_insert_dcs_command;
 	bool downstream_te_external;

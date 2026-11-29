@@ -100,8 +100,9 @@ static int make_plan(qcom_dpu_pipe*pipe,const display_timing*mode,
 	const struct dpu_mixer_cfg*cfg=pipe->dpu->variant->mixers;
 	unsigned mixers=pipe->split_peer?2:1,tile=mode->hdisplay/mixers;
 	unsigned stage=0;
+	/* Hardware planes do not mirror their layers yet; compose a mirrored mount in software. */
 	if(!cfg||!cfg->source_count||cfg->source_count>DPU_MAX_SOURCES||
-		count>DPU_MAX_SOURCES||!tile)return ENOTSUP;
+		count>DPU_MAX_SOURCES||!tile||pipe->flip_h||pipe->flip_v)return ENOTSUP;
 	*plan=(dpu_plane_plan){.layers=count};
 	for(size_t i=0;i<count;i++){
 		const display_layer_info*info=&layers[i].info;

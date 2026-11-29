@@ -426,6 +426,47 @@ out:
 	return r;
 }
 
+int qcom_dpu_configure_output_flip(qcom_dpu *dpu, device *dev, display_encoder *encoder,
+				   bool horizontal, bool vertical)
+{
+	display_pipeline *pipeline;
+	qcom_dpu_pipe *pipe = NULL;
+	uintn_t flags;
+	int r = 0;
+
+	if (!dpu || !dev || !encoder)
+		return EINVAL;
+	pipeline = qcom_mdss_pipeline(dpu->mdss);
+	if (!pipeline)
+		return EINVAL;
+	flags = spinlock_lock_irqsave(&pipeline->lock);
+	for (unsigned int i = 0; i < dpu->variant->pipe_count; i++) {
+		if (!dpu->pipes[i].bound || dpu->pipes[i].split_owner ||
+		    dpu->pipes[i].output_dev != dev || dpu->pipes[i].encoder != encoder)
+			continue;
+		pipe = &dpu->pipes[i];
+		break;
+	}
+	if (!pipe) {
+		r = ENOENT;
+		goto out;
+	}
+	if ((pipe->flip_h != horizontal || pipe->flip_v != vertical) &&
+	    (pipe->mode_on || (pipe->split_peer && pipe->split_peer->mode_on))) {
+		r = EBUSY;
+		goto out;
+	}
+	pipe->flip_h = horizontal;
+	pipe->flip_v = vertical;
+	if (pipe->split_peer) {
+		pipe->split_peer->flip_h = horizontal;
+		pipe->split_peer->flip_v = vertical;
+	}
+out:
+	spinlock_unlock_irqrestore(&pipeline->lock, flags);
+	return r;
+}
+
 int qcom_dpu_configure_output_dsc(
 	qcom_dpu*dpu,device*dev,display_encoder*encoder,const display_dsc_config*config,bool video
 ){

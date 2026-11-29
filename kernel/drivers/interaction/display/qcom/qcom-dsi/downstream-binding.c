@@ -613,6 +613,17 @@ static int dsi_downstream_join_halves(qcom_dsi*d){
 	return 0;
 }
 
+static int dsi_downstream_parse_orientation(qcom_dsi*d){
+	const char*value=of_read_string(&d->downstream_panel,"qcom,mdss-dsi-panel-orientation",NULL);
+	d->downstream_flip_h=d->downstream_flip_v=false;
+	if(!value)return 0;
+	if(!strcmp(value,"180"))d->downstream_flip_h=d->downstream_flip_v=true;
+	else if(!strcmp(value,"hflip"))d->downstream_flip_h=true;
+	else if(!strcmp(value,"vflip"))d->downstream_flip_v=true;
+	else if(strcmp(value,"0"))return EINVAL;
+	return 0;
+}
+
 static int dsi_downstream_parse_command_config(qcom_dsi*d){
 	uint32_t value;
 	d->downstream_wr_mem_start=0x2cU;
@@ -699,6 +710,7 @@ int dsi_downstream_resolve(qcom_dsi*d){
 	DSI_DOWNSTREAM_STEP(dsi_downstream_parse_dsc(d,timing_node),"DSC");
 	DSI_DOWNSTREAM_STEP(dsi_downstream_parse_topology(d),"topology");
 	if(d->downstream_interfaces==2U)DSI_DOWNSTREAM_STEP(dsi_downstream_join_halves(d),"dual-DSI mode");
+	DSI_DOWNSTREAM_STEP(dsi_downstream_parse_orientation(d),"orientation");
 	DSI_DOWNSTREAM_STEP(dsi_downstream_parse_command_config(d),"command config");
 	DSI_DOWNSTREAM_STEP(dsi_downstream_parse_commands(d),"commands");
 #undef DSI_DOWNSTREAM_STEP

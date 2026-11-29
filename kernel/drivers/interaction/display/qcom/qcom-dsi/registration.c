@@ -271,6 +271,11 @@ static int qcom_dsi_probe(device *dev)
 	stage="DPU output mode";
 	r=qcom_dpu_configure_output_mode(d->dpu,dev,&d->encoder,!!(d->mode_flags&MIPI_DSI_MODE_VIDEO));
 	if(r)goto fail_components;
+	if(d->downstream_flip_h||d->downstream_flip_v){
+		stage="DPU orientation";
+		r=qcom_dpu_configure_output_flip(d->dpu,dev,&d->encoder,d->downstream_flip_h,d->downstream_flip_v);
+		if(r)goto fail_components;
+	}
 	if(d->downstream_dsc_valid){
 		stage="DPU DSC";
 		r=qcom_dpu_configure_output_dsc(d->dpu,dev,&d->encoder,&d->downstream_dsc,!!(d->mode_flags&MIPI_DSI_MODE_VIDEO));

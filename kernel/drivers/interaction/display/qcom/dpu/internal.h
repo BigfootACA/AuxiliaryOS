@@ -71,6 +71,8 @@ struct qcom_mdss_bus;
 #define SSPP_CDP_CNTL               0x134U
 #define SSPP_MULTIRECT_OPMODE        0x170U
 #define SSPP_OP_PE_OVERRIDE         BIT(31)
+#define SSPP_OP_FLIP_UD             BIT(14)
+#define SSPP_OP_FLIP_LR             BIT(13)
 #define SSPP_OP_SRC_SPLIT_ORDER     BIT(4)
 #define SSPP_CDP_ENABLE             BIT(0)
 #define SSPP_CDP_PRELOAD_AHEAD_64    BIT(3)
@@ -306,6 +308,9 @@ typedef struct qcom_dpu_pipe{
 	/* Video timing is programmed but starts after the first flush. */
 	bool timing_engine_pending;
 	bool video_mode;
+	/* Mirror the scanout for the panel mount (owner pipe; set on both halves). */
+	bool flip_h;
+	bool flip_v;
 	bool dsc_configured;
 	bool dsc_video;
 	bool dsc_hw_on;

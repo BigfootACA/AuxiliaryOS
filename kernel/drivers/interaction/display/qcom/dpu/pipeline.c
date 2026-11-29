@@ -733,24 +733,36 @@ static void dpu_program_tile(
 		dpu_ctl_route_dma(pipe,false);
 		return;
 	}
-	first=MAX((uint32_t)layer->info.state.x,tile_start);
-	last=MIN((uint32_t)layer->info.state.x+(uint32_t)layer->info.width,tile_start+tile_width);
+	/* With a mirrored mount, place the layer at its mirrored panel position. */
+	int64_t layer_x=(int64_t)layer->info.state.x,layer_y=(int64_t)layer->info.state.y;
+	if(pipe->flip_h)layer_x=(int64_t)mode->hdisplay-layer_x-(int64_t)layer->info.width;
+	if(pipe->flip_v)layer_y=(int64_t)mode->vdisplay-layer_y-(int64_t)layer->info.height;
+	if(layer_x<0||layer_y<0){
+		/* Partly off-panel layers are not mirrored here; leave the tile at its border. */
+		if(pipe->flip_h||pipe->flip_v){
+			dpu_ctl_route_dma(pipe,false);
+			return;
+		}
+	}
+	first=MAX((uint32_t)layer_x,tile_start);
+	last=MIN((uint32_t)layer_x+(uint32_t)layer->info.width,tile_start+tile_width);
 	if(first>=last){
 		dpu_ctl_route_dma(pipe,false);
 		return;
 	}
-	source_x=first-(uint32_t)layer->info.state.x;
+	source_x=pipe->flip_h?(uint32_t)layer_x+(uint32_t)layer->info.width-last:first-(uint32_t)layer_x;
 	output_x=first-tile_start,width=last-first;
 	dpu_block_write(dpu,v->sspp[index],SSPP_SRC_SIZE,dpu_size(width,(uint32_t)layer->info.height));
 	dpu_block_write(dpu,v->sspp[index],SSPP_SRC_XY,source_x);
 	dpu_block_write(dpu,v->sspp[index],SSPP_OUT_SIZE,dpu_size(width,(uint32_t)layer->info.height));
-	dpu_block_write(dpu,v->sspp[index],SSPP_OUT_XY,((uint32_t)layer->info.state.y<<16)|output_x);
+	dpu_block_write(dpu,v->sspp[index],SSPP_OUT_XY,((uint32_t)layer_y<<16)|output_x);
 	dpu_block_write(dpu,v->sspp[index],SSPP_SRC0_ADDR,(uint32_t)dma);
 	dpu_block_write(dpu,v->sspp[index],SSPP_SRC_YSTRIDE0,(uint32_t)layer->info.stride);
 	dpu_program_source_region(dpu, index, width, (uint32_t)layer->info.height);
 	dpu_block_write(dpu,v->sspp[index],SSPP_SRC_FORMAT,mdp_fmt.src_format);
 	dpu_block_write(dpu,v->sspp[index],SSPP_SRC_UNPACK_PATTERN,mdp_fmt.unpack);
-	dpu_block_write(dpu,v->sspp[index],SSPP_SRC_OP_MODE,SSPP_OP_PE_OVERRIDE);
+	dpu_block_write(dpu,v->sspp[index],SSPP_SRC_OP_MODE,SSPP_OP_PE_OVERRIDE|
+		(pipe->flip_h?SSPP_OP_FLIP_LR:0)|(pipe->flip_v?SSPP_OP_FLIP_UD:0));
 	if (v->cdp_sspp_mask & BIT(v->sspp_id[index]))
 		dpu_block_write(dpu, v->sspp[index], SSPP_CDP_CNTL,
 				SSPP_CDP_ENABLE | SSPP_CDP_PRELOAD_AHEAD_64);
