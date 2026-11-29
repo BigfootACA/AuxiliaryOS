@@ -177,12 +177,10 @@ int ipcbus_path_bind(ipcbus_conn*manager,ipcbus_conn*recipient,const char*path,u
 }
 
 static void detach_owner(ipcbus_path_security*security,ipcbus_conn**owner,ipcbus_conn**lease){
-	bool bound=ipcbus_path_is_bound(security);
-	ipcbus_conn*owner_ref=security->owner_ref?:security->owner;
-	ipcbus_conn*lease_ref=security->lease_ref?:security->lease;
-	ipcbus_conn*owner_queue=bound?security->owner:owner_ref;
-	ipcbus_conn*lease_queue=bound?security->lease:
-		(security->lease_queue?:lease_ref);
+	ipcbus_conn*owner_ref=security->owner_ref;
+	ipcbus_conn*lease_ref=security->lease_ref;
+	ipcbus_conn*owner_queue=owner_ref;
+	ipcbus_conn*lease_queue=security->lease_queue?:lease_ref;
 	*owner=owner_ref;
 	*lease=lease_ref;
 	if(security->owner_listed&&owner_queue)
