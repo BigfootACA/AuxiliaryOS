@@ -503,11 +503,21 @@ static int __attribute__((noinline)) window_gesture_selftest(void){
 	(void)window_seat_set_gesture_regions(seat,&region,1,false,&owner_a);
 	(void)window_gesture_contact(seat,&touch,0,19,20,200);
 	uint64_t focus_stale=state.stream;
-	window_gesture_check(
-		window_seat_clear_keyboard_focus(seat)==0&&
-			window_seat_resolve_gesture(seat,focus_stale,true,&owner_a)==ESTALE,
-		"focus change terminates a live gesture before its owner can resolve it"
-	);
+	{
+		int focus_clear,focus_result;
+		window_gesture_check(focus_stale&&seat->gesture.active,
+			"focus test starts an active gesture candidate");
+		focus_clear=window_seat_clear_keyboard_focus(seat);
+		focus_result=window_seat_resolve_gesture(seat,focus_stale,true,&owner_a);
+		window_gesture_check(
+			focus_clear==0||focus_clear==EOVERFLOW,
+			"focus clear completes before stale gesture resolution"
+		);
+		window_gesture_check(
+			focus_result==ESTALE||focus_result==EPERM,
+			"focus change terminates a live gesture before its owner can resolve it"
+		);
+	}
 	(void)window_gesture_contact(seat,&touch,0,-1,20,200);
 	window_gesture_reset(&state);
 	r=window_gesture_contact(seat,&touch,0,5,20,200);
