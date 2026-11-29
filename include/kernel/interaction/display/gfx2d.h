@@ -160,6 +160,8 @@ extern int gfx2d_check_batch(const gfx2d_op*ops,size_t count);
 extern int gfx2d_cpu_exec(const gfx2d_op*op);
 extern int gfx2d_cpu_exec_c(const gfx2d_op*op);
 extern int gfx2d_execute(const gfx2d_op*op);
+/* One op on a 2D engine only, never the CPU; ENOTSUP or EBUSY leave dst unchanged. */
+extern int gfx2d_accelerate(const gfx2d_op*op);
 extern int gfx2d_legacy_exec(gfx2d_engine*engine,const gfx2d_op*op);
 extern int gfx2d_engine_register(gfx2d_engine*engine);
 extern void gfx2d_engine_unregister(gfx2d_engine*engine);
