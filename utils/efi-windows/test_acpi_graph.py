@@ -635,6 +635,15 @@ class GraphTest(unittest.TestCase):
         with self.assertRaises((graph.AcpiError, graph.MissingEvidence)):
             graph.Graph.from_manifest(self.directory, "acpi-kernel.json")
 
+    def test_handoff_capture_limits_fail_closed(self):
+        graph.validate_capture_limits(36 + 64 * 8, 256, 72)
+        with self.assertRaises(graph.AcpiError):
+            graph.validate_capture_limits(36 + 65 * 8, 0, 0)
+        with self.assertRaises(graph.AcpiError):
+            graph.validate_capture_limits(36, 257, 0)
+        with self.assertRaises(graph.AcpiError):
+            graph.validate_capture_limits(36, 0, 73)
+
     def test_checker_json_input_limit_is_checked_before_read(self):
         checker_path = Path(__file__).with_name("acpi-check.py")
         spec = importlib.util.spec_from_file_location("acpi_checker_json_limit", checker_path)

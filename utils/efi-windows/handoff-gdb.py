@@ -15,7 +15,7 @@ from native_threads import collect_process_threads
 from native_memory import lower_memory, stage1_memory, NativeMemoryError, PhysicalRamReader
 from stopped_context import read_stopped_context
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from acpi_graph import sha256
+from acpi_graph import sha256, validate_capture_limits
 
 
 directory = Path(os.environ['EFI_WINDOWS_DIRECTORY'])
@@ -128,8 +128,7 @@ def _snapshot_graph(snapshot, domain, generation):
     byte_offset = int(next(field for field in snapshot_type.fields() if field.name == 'bytes').bitpos) // 8
     graph = snapshot['graph']
     count = int(graph['count'])
-    if count > 72:
-        raise RuntimeError('ACPI snapshot has too many nodes')
+    validate_capture_limits(36, int(domain['map_cache_count']), count)
     sizes = [int(graph['sizes'][index]) for index in range(2)]
     base = int(snapshot.address) + byte_offset
     nodes = []
@@ -248,8 +247,7 @@ def _efi_graph(domain, key):
     xsdt = nodes[xsdt_index]['data']
     if (len(xsdt) - 36) % 8:
         raise RuntimeError('EFI XSDT length is not aligned')
-    if (len(xsdt) - 36) // 8 > 64:
-        raise RuntimeError('EFI XSDT has too many entries')
+    validate_capture_limits(len(xsdt), int(domain['map_cache_count']), len(nodes))
     for offset in range(36, len(xsdt), 8):
         target = _u64(xsdt, offset)
         child_data = _physical_bytes(target, 36)
@@ -281,8 +279,6 @@ def _efi_graph(domain, key):
     _write_binary('acpi-efi-config.bin', config_data)
     descriptors = []
     descriptor_count = int(domain['map_cache_count'])
-    if descriptor_count > 256:
-        raise RuntimeError('EFI memory map has too many descriptors')
     for index in range(descriptor_count):
         descriptor = domain['map_cache'][index]
         descriptors.append({'type': int(descriptor['type']), 'pa': int(descriptor['physical_start']['uintn']), 'pages': int(descriptor['pages']), 'attributes': int(descriptor['attribute'])})

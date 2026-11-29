@@ -37,6 +37,15 @@ PROOF_MAGIC = b"ACPIWIN1"
 OPTIONAL_DISCARDED = {"FPDT", "UEFI", "BERT"}
 
 
+def validate_capture_limits(xsdt_length: int, memory_count: int, node_count: int) -> None:
+    if xsdt_length < 36 or (xsdt_length - 36) % 8 or (xsdt_length - 36) // 8 > 64:
+        raise AcpiError("EFI XSDT exceeds the capture limit")
+    if memory_count > MAX_MEMORY_MAP:
+        raise AcpiError("EFI memory map exceeds the capture limit")
+    if node_count > MAX_NODES:
+        raise AcpiError("EFI ACPI graph exceeds the capture limit")
+
+
 class AcpiError(ValueError):
     """A malformed or inconsistent ACPI artifact."""
 
