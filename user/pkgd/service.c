@@ -17,6 +17,7 @@
 #include<sys/mman.h>
 #include<sys/prctl.h>
 #include<sys/stat.h>
+#include<sys/window.h>
 #include<sys/wait.h>
 #include<poll.h>
 #include<time.h>
@@ -1631,6 +1632,7 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	if(child<0)goto done;
 	if(!child){
 		char byte;int error;
+		gid_t gui_gid=WINDOW_GUI_CLIENT_GID;
 		char*const empty_env[]={NULL};
 		struct __user_cap_header_struct cap_header={
 			.version=_LINUX_CAPABILITY_VERSION_3,
@@ -1639,7 +1641,7 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 		struct __user_cap_data_struct no_caps[2]={{0}};
 		close(ready[1]);close(dropped[0]);close(executed[0]);
 		if(prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)<0||
-		   setgroups(0,NULL)<0||setgid(gid)<0||setuid(uid)<0||
+		   setgroups(1,&gui_gid)<0||setgid(gid)<0||setuid(uid)<0||
 		   capset(&cap_header,no_caps)<0||
 		   prctl(PR_CAP_AMBIENT,PR_CAP_AMBIENT_CLEAR_ALL,0,0,0)<0||
 		   signal(SIGPIPE,SIG_DFL)==SIG_ERR)_exit(127);

@@ -36,7 +36,7 @@
 #include"device-private.h"
 
 #define WINDOW_BUS_ROOT "/kernel/window"
-/* Per-client methods are for root's group too; events are only read and written. */
+/* Per-client methods and directed events admit the kernel-granted GUI group. */
 #define WINDOW_BUS_MODE 0770U
 #define WINDOW_BUS_EVENT_MODE 0660U
 #define WINDOW_BUS_OWNER_MODE 0700U
@@ -430,20 +430,25 @@ int window_bus_register(window_device*windowdev){
 		window_bus_unregister(windowdev);
 		return r;
 	}
-	if((r=ipcbus_kchannel_create(windowdev->path,"Events",&windowdev->events))!=0){
+	if((r=ipcbus_kchannel_create_mode(windowdev->path,"Events",0600,&windowdev->events))!=0){
 		window_bus_unregister(windowdev);
 		return r;
 	}
-	(void)ipcbus_kchannel_set_perm(windowdev->events,0,0,WINDOW_BUS_EVENT_MODE,NULL,0);
+	if((r=ipcbus_kchannel_set_perm(windowdev->events,0,WINDOW_GUI_CLIENT_GID,
+		WINDOW_BUS_EVENT_MODE,NULL,0))!=0){
+		window_bus_unregister(windowdev);
+		return r;
+	}
 	for(size_t index=0;index<ARRAY_SIZE(window_methods);index++){
 		ipcbus_kmethod*method;
-		if((r=ipcbus_kmethod_create(
-			windowdev->path,window_methods[index].name,window_bus_call,&bindings[index],&method
+		if((r=ipcbus_kmethod_create_mode(
+			windowdev->path,window_methods[index].name,0,WINDOW_BUS_OWNER_MODE,
+			window_bus_call,&bindings[index],&method
 		))!=0)break;
-		(void)ipcbus_kmethod_set_perm(method,0,0,
-			window_methods[index].flags&WINDOW_METHOD_OWNER?
-			WINDOW_BUS_OWNER_MODE:WINDOW_BUS_MODE,NULL,0);
 		windowdev->methods[windowdev->method_count++]=method;
+		if(!(window_methods[index].flags&WINDOW_METHOD_OWNER)&&
+			(r=ipcbus_kmethod_set_perm(method,0,WINDOW_GUI_CLIENT_GID,
+				WINDOW_BUS_MODE,NULL,0))!=0)break;
 	}
 	if(!r)r=window_gfx2d_register(windowdev);
 	if(r){

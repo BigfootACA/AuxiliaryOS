@@ -199,6 +199,15 @@ static int parse_fd(const char*text,int*result){
 	*result=(int)value;return 0;
 }
 
+static bool apphost_gui_group(void){
+	gid_t groups[32];int count=getgroups(0,NULL);
+	if(count<0||count>(int)(sizeof(groups)/sizeof(*groups))){errno=EACCES;return false;}
+	if(count&&getgroups(count,groups)<0){errno=EACCES;return false;}
+	for(int i=0;i<count;i++)if(groups[i]==WINDOW_GUI_CLIENT_GID)return true;
+	errno=EACCES;
+	return false;
+}
+
 static int load_activity(int root,const char*activity_id,apphost_runtime*runtime){
 	char*manifest_text=NULL;size_t manifest_length=0;int result=-1,saved;
 	zip_t*archive=open_bundle(root);
@@ -240,7 +249,8 @@ int main(int argc,char**argv){
 	if(argc!=3){fprintf(stderr,"Usage: apphost ROOT_FD ACTIVITY_ID\n");return 2;}
 	if(parse_fd(argv[1],&root)<0||!pkgd_identifier_valid(argv[2]))return 2;
 	uid=getuid();gid=getgid();
-	if(uid<PKGD_APP_UID_BASE||uid>=PKGD_APP_UID_END||geteuid()!=uid||getegid()!=gid){
+	if(uid<PKGD_APP_UID_BASE||uid>=PKGD_APP_UID_END||geteuid()!=uid||getegid()!=gid||
+		!apphost_gui_group()){
 		fprintf(stderr,"apphost: identity rejected\n");
 		return 1;
 	}

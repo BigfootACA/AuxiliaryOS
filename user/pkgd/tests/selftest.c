@@ -741,6 +741,7 @@ static void apphost_identity_test(void){
 	char fd_text[24],output[1024]={0};
 	int fd=-1,launchfd=-1,pipefd[2]={-1,-1};size_t used=0;
 	pid_t child=-1;int status=-1;
+	uid_t app_uid=PKGD_APP_UID_BASE;
 	(void)rmdir(root);
 	check(!mkdir(root,0755),"create a valid apphost identity bundle");
 	if(snprintf(ui,sizeof(ui),"%s/ui",root)>=(int)sizeof(ui)||
@@ -768,7 +769,7 @@ static void apphost_identity_test(void){
 		char*const args[]={(char*)"/bin/apphost",fd_text,(char*)"identity.main",NULL};
 		close(pipefd[0]);
 		if(dup2(pipefd[1],STDOUT_FILENO)<0||dup2(pipefd[1],STDERR_FILENO)<0||
-		   setgroups(0,NULL)<0||setgid(TEST_GID)<0||setuid(TEST_UID)<0)_exit(127);
+		   setgroups(0,NULL)<0||setgid(app_uid)<0||setuid(app_uid)<0)_exit(127);
 		execv(args[0],args);_exit(127);
 	}
 	close(pipefd[1]);pipefd[1]=-1;
