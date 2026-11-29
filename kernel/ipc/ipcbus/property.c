@@ -149,6 +149,13 @@ static int store(ipcbus_property*prop,ipcbus_pvalue*value,bool tell_owner,uint64
 		ipcbus_pvalue_put(value);
 		return ENOENT;
 	}
+	if(prop->conn&&__atomic_load_n(&prop->conn->closed,__ATOMIC_ACQUIRE)){
+		spinlock_unlock(&e->lock);
+		ipcbus_charge_shrink(&prop->charged,ipcbus_value_weight(value));
+		mutex_unlock(&e->wlock);
+		ipcbus_pvalue_put(value);
+		return ECONNRESET;
+	}
 	value->version=++e->seq;
 	old=prop->value;
 	prop->value=value;
@@ -529,6 +536,11 @@ static void property_read_work(work_struct*work){
 
 int ipcbus_property_refresh(ipcbus_property*found,ipcbus_pvalue**value,const ipcbus_kread*given){
 	ipcbus_kread wanted;
+	spinlock_lock(&found->entry->lock);
+	bool closed=found->conn&&
+		__atomic_load_n(&found->conn->closed,__ATOMIC_ACQUIRE);
+	spinlock_unlock(&found->entry->lock);
+	if(closed)return ECONNRESET;
 	if(given)wanted=*given;
 	else ipcbus_read_current(&wanted,NULL);
 	/*
@@ -611,6 +623,8 @@ int ipcbus_property_lookup_read(const char*path,const char*name,const perm_cred*
 	if(((want&PERM_READ)||value)&&(r=security_ipcbus_property_read(cred,e))){ipcbus_entry_put(e);return r;}
 	spinlock_lock(&e->lock);
 	if(!e->prop)r=ENOENT;
+	else if(e->prop->conn&&
+		__atomic_load_n(&e->prop->conn->closed,__ATOMIC_ACQUIRE))r=ECONNRESET;
 	else if(want&&!property_allows(e->prop,cred,want))r=EACCES;
 	else{
 		found=ipcbus_property_get(e->prop);
@@ -619,10 +633,12 @@ int ipcbus_property_lookup_read(const char*path,const char*name,const perm_cred*
 	spinlock_unlock(&e->lock);
 	if(found&&value)r=ipcbus_property_refresh(found,value,read);
 	/* A caller's access can change while a lazy getter runs. */
-	if(!r&&found&&cred){
+	if(!r&&found){
 		spinlock_lock(&e->lock);
 		if(!e->prop||e->prop!=found)r=ENOENT;
-		else if(!property_allows(found,cred,want))r=EACCES;
+		else if(found->conn&&
+			__atomic_load_n(&found->conn->closed,__ATOMIC_ACQUIRE))r=ECONNRESET;
+		else if(cred&&!property_allows(found,cred,want))r=EACCES;
 		spinlock_unlock(&e->lock);
 	}
 	if(r&&value){ipcbus_pvalue_put(*value);*value=NULL;}
@@ -692,6 +708,8 @@ int ipcbus_property_write_many(ipcbus_property**props,ipcbus_pvalue**values,
 	for(size_t i=0;i<n&&!r;i++){
 		spinlock_lock(&entries[i]->lock);
 		if(entries[i]->prop!=which[i]||which[i]->orphaned)r=ENOENT;
+		else if(which[i]->conn&&
+			__atomic_load_n(&which[i]->conn->closed,__ATOMIC_ACQUIRE))r=ECONNRESET;
 		spinlock_unlock(&entries[i]->lock);
 	}
 	/*
@@ -829,6 +847,8 @@ int ipcbus_property_write(ipcbus_property*prop,ipcbus_pvalue*value,bool owner,co
 	if(owner)return store(prop,value,false,version);
 	spinlock_lock(&e->lock);
 	if(e->prop!=prop)r=ENOENT;
+	else if(prop->conn&&
+		__atomic_load_n(&prop->conn->closed,__ATOMIC_ACQUIRE))r=ECONNRESET;
 	else if(prop->flags&IPCBUS_PROP_READONLY)r=EACCES;
 	else if(!ipcbus_perm_allows_locked(&prop->perm,cred,PERM_WRITE))r=EACCES;
 	// nobody is left to review it

@@ -1,5 +1,7 @@
 #include"../../ipc/ipcbus/ipcbus-private.h"
 #include<kernel/tests/selftest.h>
+#include<kernel/task/sync.h>
+#include<kernel/task/task-api.h>
 
 static unsigned passed,failed;
 
@@ -7,6 +9,39 @@ static bool check(bool good,const char*name){
 	if(good)passed++;
 	else{failed++;log_error("FAIL: %s",name);}
 	return good;
+}
+
+static int path_test_value(int64_t number,ipcbus_pvalue**out){
+	ipcbus_writer writer;
+	ipcbus_src src;
+	ipcbus_sender who={0};
+	const void*data=NULL;
+	size_t len=0;
+	int r;
+	*out=NULL;
+	ipcbus_writer_init(&writer,NULL,0);
+	r=ipcbus_write_int(&writer,number);
+	if(!r)r=ipcbus_writer_finish(&writer,&data,&len);
+	if(!r){
+		src=(ipcbus_src){.kptr=data,.len=len};
+		r=ipcbus_pvalue_new(&src,&who,out);
+	}
+	ipcbus_writer_fini(&writer);
+	return r;
+}
+
+typedef struct path_close_wait{
+	ipcbus_conn*lease;
+	completion entered;
+	completion done;
+}path_close_wait;
+
+static int path_close_worker(void*data){
+	path_close_wait*wait=data;
+	complete(&wait->entered);
+	ipcbus_conn_shutdown(wait->lease);
+	complete(&wait->done);
+	return 0;
 }
 
 static int path_selftest(void){
@@ -34,7 +69,7 @@ static int path_selftest(void){
 	ipcbus_conn*revoked=ipcbus_conn_new(0,true,&error);
 	ipcbus_conn*partial_owner=ipcbus_conn_new(0,true,&error);
 	ipcbus_conn*partial_lease=ipcbus_conn_new(0,true,&error);
-	ipcbus_conn*lease_first_owner=ipcbus_conn_new(0,true,&error);
+	ipcbus_conn*lease_first_owner=ipcbus_conn_new(0,false,&error);
 	ipcbus_conn*lease_first_lease=ipcbus_conn_new(0,true,&error);
 	strlcpy(original_unit,caller->aux_role_unit,sizeof(original_unit));
 	passed=failed=0;
@@ -142,20 +177,76 @@ static int path_selftest(void){
 	ipcbus_entry*lease_first_entry=NULL;
 	if(!ipcbus_entry_get(IPCBUS_KIND_PATH,lease_first_path,"",false,
 		&lease_first_entry)){
+		caller->aux_role=AUX_ROLE_SERVICE;
+		strlcpy(caller->aux_role_unit,"path-test",sizeof(caller->aux_role_unit));
+		ipcbus_pvalue*lease_first_value=NULL;
+		ipcbus_property*lease_first_property=NULL;
+		int value_result=path_test_value(1,&lease_first_value);
+		int property_result=value_result;
+		if(!property_result)property_result=ipcbus_property_create(lease_first_owner,
+			NULL,lease_first_path,"LeaseFirst",0,0,IPCBUS_MODE_DEFAULT,
+			lease_first_value,NULL,NULL,&lease_first_property);
+		lease_first_value=NULL;
+		check(!property_result&&lease_first_property,
+			"create a lease-first owner property");
+		caller->aux_role=AUX_ROLE_MANAGER;
 		spinlock_lock(&ipcbus_ns_lock);
 		lease_first_entry->security->lease=NULL;
 		spinlock_unlock(&ipcbus_ns_lock);
+		path_close_wait close_wait={
+			.lease=lease_first_lease,
+			.entered=completion_initiator("ipcbus-lease-close-entered"),
+			.done=completion_initiator("ipcbus-lease-close-done"),
+		};
+		task*close_worker=NULL;
+		bool close_started=false;
+		(void)mutex_lock_uninterruptible(&ipcbus_publication_lock);
+		close_worker=task_create_kernel_ex("ipcbus-lease-close",path_close_worker,
+			&close_wait,TASK_PRIORITY_DEFAULT,false);
+		if(check(close_worker!=NULL,"start the lease-first close worker")){
+			close_started=!task_start(close_worker);
+			check(close_started,"run the lease-first close worker");
+		}
+		if(close_started){
+			check(wait_for_completion_timeout(&close_wait.entered,1000)==0,
+				"lease-first close worker starts");
+			check(wait_for_completion_timeout(&close_wait.done,100)==ETIMEDOUT&&
+				!lease_first_owner->closed,
+				"lease teardown waits for the publication lock");
+		}
+		mutex_unlock(&ipcbus_publication_lock);
+		if(close_started)selftest_task_join(close_worker,NULL);
+		else if(close_worker)task_free(close_worker);
 		ipcbus_conn_shutdown(lease_first_lease);
 		spinlock_lock(&ipcbus_ns_lock);
 		lease_first_release_generation=lease_first_entry->security->generation;
 		bool owner_empty=list_queue_empty(&lease_first_owner->anchors);
 		bool lease_empty=list_queue_empty(&lease_first_lease->leases);
+		spinlock_unlock(&ipcbus_ns_lock);
+		check(lease_first_owner->closed&&!lease_first_owner->lease_bus&&owner_empty&&
+			lease_empty,
+			"closing a lease first shuts down its owner");
+		ipcbus_property*found=NULL;
+		check(ipcbus_property_lookup(lease_first_path,"LeaseFirst",NULL,0,&found,NULL)==ECONNRESET,
+			"closing a lease first revokes an existing property");
+		ipcbus_property_put(found);
+		ipcbus_pvalue*write_value=NULL;
+		value_result=path_test_value(2,&write_value);
+		int32_t status=0;
+		uint64_t version=0;
+		int write_result=ECONNRESET;
+		if(!value_result&&lease_first_property)write_result=ipcbus_property_write(
+			lease_first_property,write_value,true,NULL,NULL,0,&status,&version);
+		else ipcbus_pvalue_put(write_value);
+		check(write_result==ECONNRESET,
+			"closing a lease first rejects writes to its property");
+		ipcbus_property_destroy(lease_first_property);
+		spinlock_lock(&ipcbus_ns_lock);
 		bool owner_ref=lease_first_owner->refs==1;
 		bool lease_ref=lease_first_lease->refs==1;
 		spinlock_unlock(&ipcbus_ns_lock);
-		check(lease_first_owner->closed&&!lease_first_owner->lease_bus&&owner_empty&&
-			lease_empty&&owner_ref&&lease_ref,
-			"closing a lease first shuts down its owner");
+		check(owner_ref&&lease_ref,
+			"lease-first property teardown returns connection references");
 		check(ipcbus_path_claim(sibling,lease_first_path)==EACCES,
 			"lease-first teardown denies publication");
 		check(!ipcbus_path_release(manager,lease_first_path,"path-test",

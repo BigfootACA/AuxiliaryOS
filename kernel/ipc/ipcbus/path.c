@@ -299,8 +299,22 @@ void ipcbus_path_disconnect(ipcbus_conn*connection){
 	for(;;){
 		ipcbus_conn*owner=NULL,*lease=NULL;
 		bool close_owner=false;
+		bool publication_locked=false;
+		list*node;
+		/*
+		 * Publication creators hold this lock from path claim through name
+		 * installation.  A lease-side detach must wait for that whole
+		 * transaction before revoking the owner.
+		 */
 		spinlock_lock(&ipcbus_ns_lock);
-		list*node=connection->anchors.head?:connection->leases.head;
+		bool lease_side=!connection->anchors.head&&connection->leases.head;
+		spinlock_unlock(&ipcbus_ns_lock);
+		if(lease_side){
+			(void)mutex_lock_uninterruptible(&ipcbus_publication_lock);
+			publication_locked=true;
+		}
+		spinlock_lock(&ipcbus_ns_lock);
+		node=connection->anchors.head?:connection->leases.head;
 		bool revoke=!connection->anchors.head;
 		if(node){
 			ipcbus_path_security*security=revoke?
@@ -311,6 +325,7 @@ void ipcbus_path_disconnect(ipcbus_conn*connection){
 			detach_owner(security,&owner,&lease);
 		}
 		spinlock_unlock(&ipcbus_ns_lock);
+		if(publication_locked)mutex_unlock(&ipcbus_publication_lock);
 		if(!node)break;
 		if(close_owner)ipcbus_conn_shutdown(owner);
 		ipcbus_conn_put(owner);

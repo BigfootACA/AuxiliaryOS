@@ -803,9 +803,12 @@ static reservation*find_reservation(list_queue*queue,const char*path){
 }
 
 static void release_reservation(reservation*entry){
-	uint64_t generation;
-	if(!ipcbus_reserve_path(bus,entry->path,entry->unit,&generation))
-		(void)ipcbus_release_path(bus,entry->path,entry->unit,generation);
+	for(unsigned attempt=0;attempt<2;attempt++){
+		uint64_t generation;
+		if(ipcbus_reserve_path(bus,entry->path,entry->unit,&generation)<0)return;
+		if(ipcbus_release_path(bus,entry->path,entry->unit,generation)==0)return;
+		if(errno!=ESTALE)return;
+	}
 }
 
 static void discard_reservations(list_queue*queue,list_queue*keep){
