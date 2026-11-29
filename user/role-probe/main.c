@@ -32,6 +32,25 @@ static int role_probe(int argc, char **argv)
 			char *other[] = {"ktests", "--role-probe", "direct", NULL};
 			execve("/bin/ktests", other, environ);
 			return 1;
+		} else if (!strcmp(argv[1], "--accessibility-other")) {
+			char *other[] = {"ktests", "--role-probe", "direct", NULL};
+			int status;
+			pid_t child = fork();
+			if (child < 0)
+				return 1;
+			if (!child) {
+				execve("/bin/ktests", other, environ);
+				_exit(127);
+			}
+			if (waitpid(child, &status, 0) != child || !WIFEXITED(status))
+				return 1;
+			out = open(argv[3], O_WRONLY | O_CREAT | O_TRUNC, 0600);
+			if (out < 0)
+				return 1;
+			n = dprintf(out, "AuxRole:\t%s\n",
+				WEXITSTATUS(status) == 0 ? "none" : "accessibility");
+			close(out);
+			return n > 0 ? 0 : 1;
 		} else if (!strcmp(argv[1], "--fork-exec")) {
 			int status;
 			pid_t child = fork();

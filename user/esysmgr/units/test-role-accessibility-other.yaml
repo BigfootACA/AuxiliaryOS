@@ -1,0 +1,11 @@
+name: test-role-accessibility-other
+type: service
+after: [base]
+service:
+  mode: once
+  security:
+    role: service
+    grants: [accessibility]
+  actions:
+    start:
+      execute: [/bin/role-probe, --accessibility-other, /proc/self/status, /run/role-accessibility-other]

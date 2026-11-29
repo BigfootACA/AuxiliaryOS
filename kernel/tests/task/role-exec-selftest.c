@@ -16,6 +16,7 @@ static bool role_exec_probe(uint8_t role,const char*operation,const char*output,
 	task*child=user_task_create_args("role-exec","/bin/role-probe",argv,envp);
 	if(!child)return false;
 	child->aux_role_pending=role;
+	child->aux_role_instance=task_instance(child);
 	task*pin=task_get(child);
 	int code=-1,r=task_start(child);
 	if(r){user_task_discard(child);task_put(pin);return false;}
@@ -46,6 +47,10 @@ static int role_exec_selftest(void){
 		"another immutable executable does not retain the manager role");
 	CHECK(role_exec_probe(AUX_ROLE_MANAGER,"--fork-exec","/tmp/role-manager-fork","AuxRole:\tmanager"),
 		"fork preserves the manager image identity for reexecution");
+	CHECK(role_exec_probe(AUX_ROLE_ACCESSIBILITY,"--exec","/tmp/role-accessibility-exec","AuxRole:\taccessibility"),
+		"accessibility role survives reexec of the same immutable image");
+	CHECK(role_exec_probe(AUX_ROLE_ACCESSIBILITY,"--exec-other","/tmp/role-accessibility-other",NULL),
+		"accessibility role is cleared before another immutable image");
 #undef CHECK
 	log_info("role exec self test: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;

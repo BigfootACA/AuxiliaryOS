@@ -34,6 +34,8 @@ enum aux_role {
 	AUX_ROLE_SERVICE,
 	AUX_ROLE_ADMIN,
 	AUX_ROLE_MANAGER,
+	AUX_ROLE_ACCESSIBILITY,
+	AUX_ROLE_ACCESSIBILITY,
 };
 #endif
 #ifndef CLONE_NEWUSER
@@ -83,6 +85,10 @@ static int role_probe_pid(const char *path)
 		role = AUX_ROLE_SERVICE;
 	else if (strstr(text, "AuxRole:\tadmin"))
 		role = AUX_ROLE_ADMIN;
+	else if (strstr(text, "AuxRole:\taccessibility"))
+		role = AUX_ROLE_ACCESSIBILITY;
+	else if (strstr(text, "AuxRole:\taccessibility"))
+		role = AUX_ROLE_ACCESSIBILITY;
 	free(text);
 	return role;
 }
