@@ -365,6 +365,10 @@ static int input_property_read(ipcbus_writer*w,const ipcbus_kread*read,
 	input_dev*dev=input_endpoint_device(object->endpoint);
 	int r=ENODEV;
 	(void)read;
+	if(kiosk_guard_input_check(false)){
+		if(dev)input_device_put(dev);
+		return EPERM;
+	}
 	if(!dev)return r;
 	switch(property){
 		case 0:r=input_write_info(w,dev);break;
@@ -393,6 +397,7 @@ static int input_property_read(ipcbus_writer*w,const ipcbus_kread*read,
 		case 11:r=input_write_effects(w,dev);break;
 		default:r=EINVAL;break;
 	}
+	if(!r&&kiosk_guard_input_check(false))r=EPERM;
 	input_device_put(dev);
 	return r;
 }

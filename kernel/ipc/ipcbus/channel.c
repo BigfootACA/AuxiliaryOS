@@ -269,6 +269,10 @@ static int channel_create(file*bus,const char*path,const char*name,uint32_t mode
 		return EEXIST;
 	}
 	ch->entry=e;
+	spinlock_init(&ch->send_lock);
+	ch->send_wait=wait_queue_initiator("ipcbus-channel-send");
+	ch->senders=0;
+	ch->revoked=false;
 	ch->bus=bus?file_ref(bus):NULL;
 	e->ch=ch;
 	ipcbus_entry_changed_locked(e,true);
@@ -291,6 +295,7 @@ int ipcbus_channel_create(file*bus,const char*path,const char*name,uint32_t mode
 void ipcbus_channel_destroy(ipcbus_channel*ch){
 	ipcbus_entry*e;
 	if(!ch)return;
+	ipcbus_channel_revoke(ch);
 	e=ch->entry;
 	spinlock_lock(&e->lock);
 	if(e->ch==ch){
@@ -306,29 +311,74 @@ void ipcbus_channel_destroy(ipcbus_channel*ch){
 	free(ch);
 }
 
+static int channel_send_begin(ipcbus_channel*ch){
+	int r=0;
+	spinlock_lock(&ch->send_lock);
+	if(ch->revoked)r=ECANCELED;
+	else ch->senders++;
+	spinlock_unlock(&ch->send_lock);
+	return r;
+}
+
+static void channel_send_end(ipcbus_channel*ch){
+	spinlock_lock(&ch->send_lock);
+	WARN_ON(!ch->senders);
+	if(ch->senders&&!--ch->senders)wait_queue_wake_all(&ch->send_wait);
+	spinlock_unlock(&ch->send_lock);
+}
+
+static void channel_wait_senders(ipcbus_channel*ch){
+	spinlock_lock(&ch->send_lock);
+	while(ch->senders)
+		(void)wait_queue_wait_guarded_uninterruptible(&ch->send_wait,
+			&ch->send_lock);
+	spinlock_unlock(&ch->send_lock);
+}
+
+static void channel_discard_sub_queue(ipcbus_sub*sub,list_queue*trash){
+	ipcbus_conn*conn=sub->conn;
+	spinlock_lock(&conn->lock);
+	for(list*q=conn->queue.head;q;){
+		list*next=list_next(q);
+		ipcbus_qnode*node=container_of(q,ipcbus_qnode,node);
+		if(node->kind==IPCBUS_Q_DESC){
+			ipcbus_desc*d=container_of(node,ipcbus_desc,q);
+			if(d->sub==sub)ipcbus_conn_discard_locked(conn,d,trash);
+		}
+		q=next;
+	}
+	spinlock_unlock(&conn->lock);
+	ipcbus_conn_flush(conn,trash);
+}
+
 void ipcbus_channel_revoke(ipcbus_channel*ch){
 	ipcbus_entry*e;
 	list_queue trash=list_queue_initiator;
 	if(!ch)return;
 	e=ch->entry;
 	spinlock_lock(&e->lock);
+	spinlock_lock(&ch->send_lock);
+	ch->revoked=true;
+	spinlock_unlock(&ch->send_lock);
+	spinlock_unlock(&e->lock);
+	channel_wait_senders(ch);
+	spinlock_lock(&e->lock);
 	for(list*l=e->subs.head;l;l=list_next(l)){
 		ipcbus_sub*sub=container_of(l,ipcbus_sub,enode);
-		ipcbus_conn*conn=sub->conn;
-		spinlock_lock(&conn->lock);
-		for(list*q=conn->queue.head;q;){
-			list*next=list_next(q);
-			ipcbus_qnode*node=container_of(q,ipcbus_qnode,node);
-			if(node->kind==IPCBUS_Q_DESC){
-				ipcbus_desc*d=container_of(node,ipcbus_desc,q);
-				if(d->sub==sub)ipcbus_conn_discard_locked(conn,d,&trash);
-			}
-			q=next;
-		}
-		spinlock_unlock(&conn->lock);
-		ipcbus_conn_flush(conn,&trash);
+		channel_discard_sub_queue(sub,&trash);
 	}
 	spinlock_unlock(&e->lock);
+	spinlock_lock(&ipcbus_prefix_lock);
+	prefix_index*indexes[]={&prefix_sending,&prefix_naming,&prefix_activating};
+	for(size_t i=0;i<ARRAY_SIZE(indexes);i++){
+		prefix_index*idx=indexes[i];
+		for(size_t b=0;b<PREFIX_BUCKETS;b++)
+			for(list*l=idx->buckets[b].head;l;l=list_next(l)){
+				ipcbus_sub*sub=container_of(l,ipcbus_sub,pnode);
+				if(under(sub,e))channel_discard_sub_queue(sub,&trash);
+			}
+	}
+	spinlock_unlock(&ipcbus_prefix_lock);
 }
 
 ipcbus_sub*ipcbus_sub_new(ipcbus_conn*conn,ipcbus_entry*e,uint64_t cookie){
@@ -748,10 +798,26 @@ bool ipcbus_entry_listening(ipcbus_entry*entry){
 int ipcbus_entry_send(ipcbus_entry*e,const ipcbus_msg*in,uint32_t how,ipcbus_sub*extra){
 	send_target stack[SEND_STACK],*to;
 	ipcbus_msg msg=*in;
+	ipcbus_channel*channel;
 	ssize_t n;
-	if(msg.data.len>IPCBUS_PAYLOAD_MAX)return EMSGSIZE;
-	if((n=send_targets(e,&msg,how,extra,stack,&to,NULL))<0)return ENOMEM;
-	return send_to_targets(e,&msg,to,(size_t)n,stack);
+	spinlock_lock(&e->lock);
+	channel=e->ch;
+	if(channel&&channel_send_begin(channel)){
+		spinlock_unlock(&e->lock);
+		return ECANCELED;
+	}
+	spinlock_unlock(&e->lock);
+	if(msg.data.len>IPCBUS_PAYLOAD_MAX){
+		if(channel)channel_send_end(channel);
+		return EMSGSIZE;
+	}
+	if((n=send_targets(e,&msg,how,extra,stack,&to,channel))<0){
+		if(channel)channel_send_end(channel);
+		return (int)-n;
+	}
+	int r=send_to_targets(e,&msg,to,(size_t)n,stack);
+	if(channel)channel_send_end(channel);
+	return r;
 }
 
 /*
@@ -818,11 +884,26 @@ void ipcbus_entry_send_batch(ipcbus_entry*const*entries,size_t n,void(*msg_of)(i
 int ipcbus_channel_send(ipcbus_channel*ch,const ipcbus_msg*msg){
 	send_target stack[SEND_STACK],*to;
 	ipcbus_msg copy=*msg;
+	ipcbus_entry*e;
 	if(copy.data.len>IPCBUS_PAYLOAD_MAX)return EMSGSIZE;
-	ssize_t n=send_targets(ch->entry,&copy,IPCBUS_SEND_SUBS|IPCBUS_SEND_STAMP,
+	e=ch->entry;
+	spinlock_lock(&e->lock);
+	if(e->ch!=ch){
+		spinlock_unlock(&e->lock);
+		return ENOENT;
+	}
+	int r=channel_send_begin(ch);
+	spinlock_unlock(&e->lock);
+	if(r)return r;
+	ssize_t n=send_targets(e,&copy,IPCBUS_SEND_SUBS|IPCBUS_SEND_STAMP,
 		NULL,stack,&to,ch);
-	if(n<0)return (int)-n;
-	return send_to_targets(ch->entry,&copy,to,(size_t)n,stack);
+	if(n<0){
+		channel_send_end(ch);
+		return (int)-n;
+	}
+	int result=send_to_targets(e,&copy,to,(size_t)n,stack);
+	channel_send_end(ch);
+	return result;
 }
 
 /*

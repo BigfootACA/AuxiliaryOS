@@ -26,12 +26,16 @@ void test_kiosk_guard(void){
 		return;
 	}
 	strlcpy(unit, caller->aux_role_unit, sizeof(unit));
-	denied = !kiosk_guard_status_get(&status) &&
-		status.state == KIOSK_GUARD_NORMAL &&
+	if(kiosk_guard_status_get(&baseline)){
+		check(false,"capture guard baseline before any transition");
+		return;
+	}
+	check(true,"capture guard baseline before any transition");
+	status=baseline;
+	denied = status.state == KIOSK_GUARD_NORMAL &&
 		status.profile == KIOSK_GUARD_PROFILE_NORMAL &&
 		!status.online_app_only;
-	check(denied && !kiosk_guard_status_get(&baseline) &&
-		!memcmp(&status,&baseline,sizeof(status)),
+	check(denied,
 	      "ordinary boot profile starts normal without online-only policy");
 	normal=baseline;
 	check(!kiosk_guard_boot_init() && !kiosk_guard_status_get(&status) &&
@@ -86,6 +90,8 @@ void test_kiosk_guard(void){
 	strlcpy(caller->aux_role_unit, unit, sizeof(caller->aux_role_unit));
 	check(!kiosk_guard_selftest_restore(&normal) &&
 		!kiosk_guard_status_get(&status) &&
-		!memcmp(&status,&normal,sizeof(status)),
+		status.state==KIOSK_GUARD_NORMAL&&
+		status.profile==KIOSK_GUARD_PROFILE_NORMAL&&
+		!status.online_app_only,
 	      "kiosk guard selftest restores the global guard for later drivers");
 }

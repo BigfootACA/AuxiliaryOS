@@ -7,11 +7,13 @@
 #include<stdlib.h>
 #include<string.h>
 #include<kernel/core/log.h>
+#include<kernel/core/cmdline.h>
 #include<kernel/interaction/input/input.h>
 #include<kernel/interaction/input/input-stream.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/tests/ipcbus-wait.h>
+#include<kernel/video/kiosk-guard.h>
 
 static unsigned passed,failed;
 static uint64_t reply[16384];
@@ -147,6 +149,70 @@ static void drain(ipcbus_kconn*conn){
 			(void)ipcbus_kconn_recv(conn,&handle,1,NULL,0,0,&got);
 		}
 	}
+}
+
+static bool no_input_event(ipcbus_kconn*conn){
+	struct ipcbus_recv_ent ent;
+	size_t count=0;
+	for(;;){
+		int r=ipcbus_kconn_recv(conn,NULL,0,&ent,1,0,&count);
+		if(r==EAGAIN||!count)return true;
+		if(r)return false;
+		if(ent.type==IPCBUS_MSG_EVENT)return false;
+		if(ent.off!=IPCBUS_OFF_NONE){
+			uint32_t handle=ent.handle;
+			(void)ipcbus_kconn_recv(conn,&handle,1,NULL,0,0,&count);
+		}
+	}
+}
+
+static bool receive_one_event(ipcbus_kconn*conn){
+	struct ipcbus_recv_ent ent;
+	size_t count=0;
+	int r=selftest_wait_recv(conn,NULL,0,&ent,1,&count);
+	if(r||!count)return false;
+	if(ent.off!=IPCBUS_OFF_NONE){
+		uint32_t handle=ent.handle;
+		(void)ipcbus_kconn_recv(conn,&handle,1,NULL,0,0,&count);
+	}
+	return ent.type==IPCBUS_MSG_EVENT;
+}
+
+static void kiosk_channel_revoke_behavior_test(void){
+	ipcbus_kconn*sync=NULL,*held=NULL;
+	ipcbus_ksub*sync_sub=NULL,*held_sub=NULL;
+	ipcbus_kchannel*channel=NULL;
+	int r;
+	if(cmdline_lookup("kiosk_guard_behavior_test")<0)return;
+	r=ipcbus_kchannel_create("/kernel/input","kiosk-revoke",&channel);
+	check(!r,"create a production IPCBUS channel for revoke testing");
+	if(r)return;
+	check(!ipcbus_kconn_create(0,&sync)&&!ipcbus_kconn_create(0,&held),
+		"create independent prefix queue observers");
+	if(!sync||!held)goto out;
+	check(!ipcbus_kconn_subscribe_ex(sync,"/kernel/input",NULL,
+		IPCBUS_REG_PREFIX,10,&sync_sub)&&
+		!ipcbus_kconn_subscribe_ex(held,"/kernel/input",NULL,
+		IPCBUS_REG_PREFIX,11,&held_sub),
+		"subscribe both observers to the channel prefix");
+	if(!sync_sub||!held_sub)goto out;
+	drain(sync);drain(held);
+	check(!ipcbus_kchannel_send(channel,NULL,0),
+		"send a production channel event before revoke");
+	check(receive_one_event(sync),
+		"one observer receives the event before revoke");
+	check(!no_input_event(held),
+		"the second observer retains the event until revoke");
+	ipcbus_kchannel_destroy(channel);
+	channel=NULL;
+	check(no_input_event(held),
+		"channel destruction clears prefix queues before returning");
+out:
+	if(sync_sub)ipcbus_ksub_destroy(sync_sub);
+	if(held_sub)ipcbus_ksub_destroy(held_sub);
+	if(sync)ipcbus_kconn_destroy(sync);
+	if(held)ipcbus_kconn_destroy(held);
+	if(channel)ipcbus_kchannel_destroy(channel);
 }
 
 static int find_object(input_dev*dev,char*path,size_t size){
@@ -461,6 +527,37 @@ static int unsupported_effect(ipcbus_kconn*conn,const char*path){
 	return r;
 }
 
+static void kiosk_input_behavior_test(ipcbus_kconn*owner,input_dev*dev,
+	const char*path){
+	ipcbus_kconn*prefix=NULL;
+	ipcbus_ksub*subscription=NULL;
+	ipcbus_view value;
+	input_event_row event;
+	int r;
+	if(cmdline_lookup("kiosk_guard_behavior_test")<0)return;
+	check(!get(path,"Keys",&value),
+		"kiosk input Keys is readable before the guard transition");
+	prefix=owner;
+	check(!ipcbus_kconn_subscribe_ex(prefix,"/kernel/input",NULL,
+		IPCBUS_REG_PREFIX,1,&subscription),
+		"subscribe to every input Events channel through the production prefix path");
+	drain(prefix);
+	input_report_key(dev,KEY_A,true);
+	input_sync(dev);
+	check(!recv_event(prefix,&event),
+		"prefix observer receives the input event before transition");
+	drain(prefix);
+	check(!kiosk_guard_boot_unavailable(),
+		"production kiosk transition enters the locked input profile");
+	r=ipcbus_kproperty_get(path,"Keys",property_value,
+		sizeof(property_value),&reply_len,NULL);
+	check(r==EPERM,
+		"an already published input Keys property is denied after transition");
+	check(no_input_event(prefix),
+		"transition clears prefix input queues and leaves no stale raw event");
+	if(subscription)ipcbus_ksub_destroy(subscription);
+}
+
 static void input_tests(void){
 	ipcbus_kconn*conn=NULL,*second_conn=NULL;
 	ipcbus_ksub*subscription=NULL;
@@ -648,6 +745,8 @@ static void input_tests(void){
 		"only the effect owner may erase it");
 	check(!erase_effect(conn,session,effect_id)&&ff_erases==1,
 		"the owner erases its uploaded effect");
+	kiosk_input_behavior_test(conn,dev,path);
+	kiosk_channel_revoke_behavior_test();
 	check(!input_unregister_device(dev),"remove synthetic input device");
 	check(ipcbus_kproperty_get(path,"Info",reply,sizeof(reply),&reply_len,
 		NULL)==ENOENT,"removal withdraws the input object");

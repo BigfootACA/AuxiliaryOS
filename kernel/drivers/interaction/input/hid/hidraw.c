@@ -86,6 +86,15 @@ static void hidraw_packet_put(hidraw_packet*packet){
 	if(packet&&__atomic_sub_fetch(&packet->refs,1,__ATOMIC_ACQ_REL)==0)free(packet);
 }
 
+static bool hidraw_packet_get(hidraw_packet*packet){
+	unsigned refs;
+	if(!packet)return false;
+	refs=__atomic_load_n(&packet->refs,__ATOMIC_RELAXED);
+	while(refs!=UINT_MAX&&!__atomic_compare_exchange_n(&packet->refs,&refs,
+		refs+1,false,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED));
+	return refs!=UINT_MAX;
+}
+
 static void hidraw_client_release(hidraw_client*client){
 	if(!client)return;
 	for(unsigned i=0;i<HIDRAW_BUFFER_SIZE;i++)hidraw_packet_put(client->packets[i]);
@@ -131,7 +140,9 @@ static int hidraw_close(file*fo){
 	if(device->refs)device->refs--;
 	release=!device->connected&&!device->refs&&!device->registered;
 	spinlock_unlock(&device->lock);
+	(void)mutex_lock_uninterruptible(&client->read_lock);
 	hidraw_client_release(client);
+	mutex_unlock(&client->read_lock);
 	if(release)hidraw_device_release(device);
 	fo->private=NULL;
 	return 0;
@@ -198,7 +209,7 @@ static int hidraw_read_user(file*fo,struct mm_struct*mm,uintn_t buffer,size_t le
 	hidraw_client*client=fo?fo->private:NULL;
 	hidraw_device*device=client?client->device:NULL;
 	hidraw_packet*packet=NULL;
-	hidraw_packet*queued;
+	hidraw_packet*queued=NULL;
 	unsigned tail;
 	int r;
 	if(unlikely(!client||!device||!mm||!buffer||!read_count))return EINVAL;
@@ -224,6 +235,10 @@ static int hidraw_read_user(file*fo,struct mm_struct*mm,uintn_t buffer,size_t le
 	}
 	tail=client->tail;
 	queued=client->packets[tail];
+	if(!hidraw_packet_get(queued)){
+		r=EIO;
+		goto unlock;
+	}
 	*read_count=MIN(length,queued->length);
 	spinlock_unlock(&device->lock);
 	if(*read_count&&mm_copy_to_user(mm,buffer,queued->data,*read_count)!=0){
@@ -232,16 +247,19 @@ static int hidraw_read_user(file*fo,struct mm_struct*mm,uintn_t buffer,size_t le
 		goto out;
 	}
 	spinlock_lock(&device->lock);
-	packet=client->packets[tail];
-	client->packets[tail]=NULL;
-	client->tail=(client->tail+1U)%HIDRAW_BUFFER_SIZE;
+	if(!client->revoked&&client->tail==tail&&client->packets[tail]==queued){
+		packet=queued;
+		client->packets[tail]=NULL;
+		client->tail=(client->tail+1U)%HIDRAW_BUFFER_SIZE;
+		r=0;
+	}else r=ENODEV;
 	spinlock_unlock(&device->lock);
-	r=0;
 	goto out;
 	unlock:
 		spinlock_unlock(&device->lock);
 	out:
 	hidraw_packet_put(packet);
+	if(queued&&r!=EIO)hidraw_packet_put(queued);
 	mutex_unlock(&client->read_lock);
 	return r;
 }

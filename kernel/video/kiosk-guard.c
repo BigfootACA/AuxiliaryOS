@@ -146,8 +146,6 @@ int kiosk_guard_selftest_restore(const kiosk_guard_status*status){
 	spinlock_lock(&kiosk_guard_lock);
 	kiosk_guard=*status;
 	spinlock_unlock(&kiosk_guard_lock);
-	/* Fences are idempotent and remove handles created by the exercise. */
-	kiosk_guard_fence_devices();
 	return 0;
 }
 

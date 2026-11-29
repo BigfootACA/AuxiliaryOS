@@ -379,6 +379,10 @@ struct ipcbus_entry{
 
 struct ipcbus_channel{
 	ipcbus_entry*entry;
+	spinlock send_lock;
+	wait_queue send_wait;
+	unsigned senders;
+	bool revoked;
 	// NULL for a kernel channel
 	file*bus;
 	// who made it, 0 for the kernel, and what it says it is, under entry->lock

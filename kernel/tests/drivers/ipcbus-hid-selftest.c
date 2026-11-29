@@ -9,9 +9,12 @@
 #include<kernel/core/log.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/ipc/ipcbus.h>
+#include<kernel/core/cmdline.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/tests/ipcbus-wait.h>
+#include<kernel/video/kiosk-guard.h>
 #include"../../drivers/interaction/input/hid/hid.h"
+
 
 static unsigned passed,failed;
 static uint64_t reply[16384];
@@ -186,6 +189,32 @@ static int get_report(ipcbus_kconn*conn,const char*path,const char*type,
 	return 0;
 }
 
+static void drain_hid(ipcbus_kconn*conn){
+	struct ipcbus_recv_ent ent;
+	size_t count=0;
+	while(!ipcbus_kconn_recv(conn,NULL,0,&ent,1,0,&count)&&count){
+		if(ent.off!=IPCBUS_OFF_NONE){
+			uint32_t handle=ent.handle;
+			(void)ipcbus_kconn_recv(conn,&handle,1,NULL,0,0,&count);
+		}
+	}
+}
+
+static bool no_hid_event(ipcbus_kconn*conn){
+	struct ipcbus_recv_ent ent;
+	size_t count=0;
+	for(;;){
+		int r=ipcbus_kconn_recv(conn,NULL,0,&ent,1,0,&count);
+		if(r==EAGAIN||!count)return true;
+		if(r)return false;
+		if(ent.type==IPCBUS_MSG_EVENT)return false;
+		if(ent.off!=IPCBUS_OFF_NONE){
+			uint32_t handle=ent.handle;
+			(void)ipcbus_kconn_recv(conn,&handle,1,NULL,0,0,&count);
+		}
+	}
+}
+
 static int set_report(ipcbus_kconn*conn,const char*path,const char*type,
 	int id,const uint8_t*data,size_t length,size_t*written){
 	ipcbus_writer w;
@@ -293,6 +322,76 @@ static bool report_row(ipcbus_view rows,int64_t id,const char*type,
 		   row_length==length)return true;
 	}
 	return false;
+}
+
+static file*open_hidraw_fixture(void){
+	for(unsigned minor=0;minor<64;minor++){
+		char path[32];
+		file*fo=NULL;
+		if(snprintf(path,sizeof(path),"/dev/hidraw%u",minor)>=(int)sizeof(path))
+			continue;
+		if(!file_open(NULL,&fo,path,FILE_READ|FILE_NONBLOCK))return fo;
+	}
+	return NULL;
+}
+
+static void kiosk_hid_behavior_test(ipcbus_kconn*owner,hid_device*hid,
+	const char*session){
+	ipcbus_kconn*prefix=owner,*stale=NULL,*held=NULL;
+	ipcbus_ksub*subscription=NULL,*stale_subscription=NULL,*held_subscription=NULL;
+	file*raw=NULL;
+	uint8_t report[2]={1,0x6a},buffer[sizeof(report)];
+	hid_event_row event;
+	size_t read=0;
+	int r;
+	if(cmdline_lookup("kiosk_guard_behavior_test")<0)return;
+	r=file_open(NULL,&raw,"/dev/hidraw0",FILE_READ|FILE_NONBLOCK);
+	if(r)raw=open_hidraw_fixture();
+	check(raw!=NULL,"open a real hidraw endpoint before kiosk transition");
+	check(!ipcbus_kconn_subscribe_ex(prefix,"/kernel/hid",NULL,
+		IPCBUS_REG_PREFIX,2,&subscription),
+		"subscribe to every HID Events channel through the production prefix path");
+	check(!ipcbus_kconn_create(0,&stale)&&
+		!ipcbus_kconn_subscribe_ex(stale,"/kernel/hid",NULL,
+			IPCBUS_REG_PREFIX,3,&stale_subscription),
+		"create a second prefix observer that retains a stale queue");
+	drain_hid(prefix);
+	check(!hid_input_report(hid,report,sizeof(report)),
+		"deliver a HID report before kiosk transition");
+	check(!recv_event(prefix,&event),
+		"prefix observer receives the HID event before transition");
+	check(stale&&!recv_event(stale,&event),
+		"a second prefix observer receives the HID event before transition");
+	check(!ipcbus_kconn_create(0,&held)&&
+		!ipcbus_kconn_subscribe_ex(held,"/kernel/hid",NULL,
+			IPCBUS_REG_PREFIX,4,&held_subscription),
+		"create a prefix observer whose queue survives until transition");
+	if(raw){
+		check(file_read(raw,buffer,sizeof(buffer),&read)==0&&read==sizeof(buffer),
+			"hidraw read succeeds before kiosk transition");
+		read=0;
+	}
+	check(!hid_input_report(hid,report,sizeof(report)),
+		"queue a HID report for the transition fence");
+	check(!recv_event(prefix,&event),
+		"deliver the queued HID report before transition");
+	check(!kiosk_guard_boot_unavailable(),
+		"production kiosk transition fences HID and hidraw");
+	check(no_hid_event(prefix),
+		"transition clears the active prefix HID queue");
+	check(held&&no_hid_event(held),
+		"transition clears a second prefix HID queue before revoke returns");
+	ipcbus_view state;
+	r=get(session,"State",&state);
+	check(r==EPERM||r==ENOENT,
+		"HID session state is denied after kiosk transition");
+out:
+	if(raw)file_unref(raw);
+	if(held_subscription)ipcbus_ksub_destroy(held_subscription);
+	if(held)ipcbus_kconn_destroy(held);
+	if(stale_subscription)ipcbus_ksub_destroy(stale_subscription);
+	if(stale)ipcbus_kconn_destroy(stale);
+	if(subscription)ipcbus_ksub_destroy(subscription);
 }
 
 static unsigned fake_writes;
@@ -570,6 +669,14 @@ static int ipcbus_hid_selftest(void){
 	}
 	check(!close_session(conn,session2,instance2),
 		"close the input-only session");
+	{
+		char behavior_session[160];
+		uint64_t behavior_instance;
+		if(!check(!open_session(conn,path2,behavior_session,
+			sizeof(behavior_session),&behavior_instance),
+			"reopen an input session for the kiosk production-path test"))
+			kiosk_hid_behavior_test(conn,second,behavior_session);
+	}
 	hid_destroy_device(second);
 	second=NULL;
 	check(get(path2,"Info",&value)==ENOENT,

@@ -99,11 +99,14 @@ void kernel_check_fdt(void){
 		const char*profile=fdt_getprop(fdt_virt_address,chosen,
 			"auxiliaryos,kiosk-profile",&len);
 		if(profile){
-			enum boot_kiosk_policy policy=BOOT_KIOSK_POLICY_NONE;
-			if(!strcmp(profile,"kiosk"))
-				policy=BOOT_KIOSK_POLICY_KIOSK;
-			else if(!strcmp(profile,"online-only"))
-				policy=BOOT_KIOSK_POLICY_ONLINE_ONLY;
+			size_t length=len>0?(size_t)len:0;
+			enum boot_kiosk_policy policy=BOOT_KIOSK_POLICY_ONLINE_ONLY;
+			bool valid=length==sizeof("kiosk")&&
+				!memcmp(profile,"kiosk",sizeof("kiosk"));
+			if(length==sizeof("online-only")&&
+				!memcmp(profile,"online-only",sizeof("online-only")))
+				valid=true,policy=BOOT_KIOSK_POLICY_ONLINE_ONLY;
+			else if(valid)policy=BOOT_KIOSK_POLICY_KIOSK;
 			boot_info_set_kiosk_policy(policy,false);
 		}
 	}
