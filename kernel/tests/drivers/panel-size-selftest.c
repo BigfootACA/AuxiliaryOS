@@ -119,8 +119,11 @@ static void dsi_tests(void){
 	check(dsi_size(0,0),"a half-stated live size shadows the description");
 	clear_live("/soc/mdss/dsi-panel",HEIGHT);
 	set_live("/soc/mdss/dsi-panel","width-mm",60);
-	check(dsi_size(0,0),"a panel-common size property on the node also shadows the description");
+	check(dsi_size(0,0),"half a panel-common size on the node also shadows the description");
+	set_live("/soc/mdss/dsi-panel","height-mm",100);
+	check(dsi_size(60,100),"a whole live panel-common size reaches the DSI connector, before the description");
 	clear_live("/soc/mdss/dsi-panel","width-mm");
+	clear_live("/soc/mdss/dsi-panel","height-mm");
 	describe(4001,152,0,0);
 	check(dsi_size(0,0),"a described width over 4000 mm is refused");
 	fdt_setprop_u32(desc,node(desc,"/devices/dsi"),"width-mm",0);
