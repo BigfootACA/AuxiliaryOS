@@ -147,7 +147,7 @@ def wait_kernel_wifi(guest):
         phys = guest.command("busctl call /kernel/wireless Phys || true")
         interface = guest.command(
             "busctl get /kernel/wireless/phy0 NetworkInterface || true")
-        if "phy0" in phys and "wlan0" in interface:
+        if "phy0" in phys and "/kernel/network/Links/" in interface:
             return
         guest.command("true")
     raise AssertionError("wireless hwsim was not published")
