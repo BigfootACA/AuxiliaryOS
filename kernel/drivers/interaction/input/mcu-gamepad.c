@@ -73,6 +73,7 @@ static const input_gamepad_layout mcu_layout={
  */
 struct mcu_poweroff{
 	struct serdev_device*serdev;
+	struct serdev_controller*ctrl;
 	device*host;
 	of_node power;
 	delayed_work work;
@@ -131,7 +132,11 @@ static void mcu_gamepad_report(void*ctx,const uint8_t data[MCU_REPORT_USED]){
 	pad->reports++;
 }
 
-/* Hellos are answered from one work item: a write may block. */
+/*
+ * Hellos are answered from one work item: a write may block. Quiet stops
+ * any answer that has not started; one already past its check may still be
+ * written, which reports nothing.
+ */
 static void mcu_gamepad_answer(void*ctx){
 	mcu_gamepad*pad=ctx;
 	pad->hellos++;
@@ -269,10 +274,28 @@ static int mcu_gamepad_start(mcu_gamepad*pad){
 
 static const driver mcu_gamepad_driver;
 
+/* Power-offs that finished: a probe that met a held client retries when this moved meanwhile. */
+static uint64_t mcu_poweroffs_done;
+
+#ifdef CONFIG_FULL_SELFTEST
+static bool test_fail_alloc,test_wait_poweroff;
+void mcu_gamepad_test_fail_alloc(bool fail){__atomic_store_n(&test_fail_alloc,fail,__ATOMIC_RELEASE);}
+void mcu_gamepad_test_wait_poweroff(bool wait){__atomic_store_n(&test_wait_poweroff,wait,__ATOMIC_RELEASE);}
+#endif
+
 static void mcu_poweroff_work(work_struct*work){
 	delayed_work*delayed=container_of(work,delayed_work,work);
 	mcu_poweroff*off=container_of(delayed,mcu_poweroff,work);
 	int r=0;
+	/*
+	 * The client is held, so it stays the controller's until this puts it.
+	 * Should anything have released it anyway, it is not touched again.
+	 */
+	if(__atomic_load_n(&off->ctrl->serdev,__ATOMIC_ACQUIRE)!=off->serdev){
+		log_error("the held gamepad client was released by someone else; its power-off stops");
+		free(off);
+		return;
+	}
 	/* Each step not yet done, in order: close (with the drain), then sleep; the put once both succeeded. */
 	if(!off->closed){
 		(void)serdev_device_wait_until_sent(off->serdev,MCU_DRAIN_MS);
@@ -284,6 +307,7 @@ static void mcu_poweroff_work(work_struct*work){
 	if(!r&&!(r=serdev_device_put(off->serdev))){
 		device*host=off->host;
 		free(off);
+		__atomic_add_fetch(&mcu_poweroffs_done,1,__ATOMIC_ACQ_REL);
 		/* A gamepad that deferred while its UART was held probes again now, and nothing else. */
 		(void)device_probe_deferred_children(host,&mcu_gamepad_driver);
 		return;
@@ -319,7 +343,7 @@ static void mcu_gamepad_stop(mcu_gamepad*pad){
 	/* Until sleep applies the UART stays held, so no tty can appear while the MCU may have power. */
 	mcu_poweroff*off=pad->off;
 	pad->off=NULL;
-	*off=(mcu_poweroff){.serdev=pad->serdev,.host=pad->dev->parent,.power=pad->power,
+	*off=(mcu_poweroff){.serdev=pad->serdev,.ctrl=pad->serdev->ctrl,.host=pad->dev->parent,.power=pad->power,
 		.retry_ms=MCU_POWEROFF_FIRST_MS,.closed=!closed&&!pad->opened,.asleep=!slept};
 	INIT_DELAYED_WORK(&off->work,mcu_poweroff_work);
 	serdev_device_hold(pad->serdev);
@@ -340,11 +364,11 @@ static void mcu_gamepad_reset(mcu_gamepad*pad,device*dev){
 	INIT_DELAYED_WORK(&pad->silence,mcu_gamepad_silence_work);
 }
 
-static int mcu_gamepad_probe(device*dev){
+static int mcu_gamepad_probe_once(device*dev,bool*retry){
 	mcu_gamepad*pad=dev->data;
 	uint32_t baud=MCU_DEFAULT_BAUD;
 	int r;
-	if(!pad)return EINVAL;
+	*retry=false;
 	mcu_gamepad_reset(pad,dev);
 	/* Step 1: the power node with both states, or the probe fails before anything is touched. */
 	if((r=mcu_gamepad_power_node(pad))){
@@ -352,7 +376,11 @@ static int mcu_gamepad_probe(device*dev){
 		return r;
 	}
 	/* The power-off is made now, so a failure later never leaves a client without an owner. */
-	if(!(pad->off=zalloc(sizeof(*pad->off))))return ENOMEM;
+	bool fail=false;
+#ifdef CONFIG_FULL_SELFTEST
+	fail=__atomic_load_n(&test_fail_alloc,__ATOMIC_ACQUIRE);
+#endif
+	if(fail||!(pad->off=zalloc(sizeof(*pad->off))))return ENOMEM;
 	(void)of_read_u32(&dev->of,"max-speed",&baud);
 	pad->baud=baud;
 	/* Step 2: default; a partial default is put back to sleep. */
@@ -371,9 +399,21 @@ static int mcu_gamepad_probe(device*dev){
 	 * still held, by an earlier power-off, which probes this device again
 	 * once it is done.
 	 */
+	uint64_t seen=__atomic_load_n(&mcu_poweroffs_done,__ATOMIC_ACQUIRE);
 	if(!(pad->serdev=serdev_device_get(dev))){
-		r=errno==EBUSY?EPROBE_DEFER:errno?:EPROBE_DEFER;
+		bool busy=errno==EBUSY;
+		r=busy?EPROBE_DEFER:errno?:EPROBE_DEFER;
+#ifdef CONFIG_FULL_SELFTEST
+		/* Selftest only: hold this probe in the window until a power-off finishes. */
+		for(unsigned i=0;busy&&__atomic_load_n(&test_wait_poweroff,__ATOMIC_ACQUIRE)&&i<600U&&
+			__atomic_load_n(&mcu_poweroffs_done,__ATOMIC_ACQUIRE)==seen;i++)task_msleep(5);
+#endif
 		mcu_gamepad_stop(pad);
+		/*
+		 * A power-off that finished meanwhile already looked for deferred
+		 * gamepads, and this one was still probing: it tries again itself.
+		 */
+		*retry=busy&&__atomic_load_n(&mcu_poweroffs_done,__ATOMIC_ACQUIRE)!=seen;
 		return r;
 	}
 	serdev_device_set_drvdata(pad->serdev,pad);
@@ -385,6 +425,16 @@ static int mcu_gamepad_probe(device*dev){
 	}
 	dev_info(dev,"MCU gamepad at %u baud",pad->baud);
 	return 0;
+}
+
+static int mcu_gamepad_probe(device*dev){
+	bool retry;
+	int r;
+	if(!dev->data)return EINVAL;
+	for(unsigned attempt=0;;attempt++){
+		r=mcu_gamepad_probe_once(dev,&retry);
+		if(!retry||attempt>=2)return r;
+	}
 }
 
 static int mcu_gamepad_remove(device*dev){
@@ -409,6 +459,7 @@ int mcu_gamepad_suspend(mcu_gamepad*pad){
 		else pad->close_pending=true;
 	}
 	int s=mcu_gamepad_select(pad,pad->dev,"sleep");
+	pad->sleep_pending=s!=0;
 	mutex_lock_uninterruptible(&pad->rx_lock);
 	mcu_proto_reset(&pad->proto);
 	mutex_unlock(&pad->rx_lock);
@@ -419,11 +470,16 @@ int mcu_gamepad_suspend(mcu_gamepad*pad){
 int mcu_gamepad_resume(mcu_gamepad*pad){
 	int r;
 	if(pad->close_pending){
-		if((r=serdev_device_close(pad->serdev)))return r;
+		if((r=serdev_device_close(pad->serdev))){
+			/* Still closing: whatever else happens, the MCU is to be asleep. */
+			if(pad->sleep_pending&&!mcu_gamepad_select(pad,pad->dev,"sleep"))pad->sleep_pending=false;
+			return r;
+		}
 		pad->close_pending=false;
 		pad->opened=false;
 	}
 	if((r=mcu_gamepad_power_on(pad)))return r;
+	pad->sleep_pending=false;
 	if(!(r=mcu_gamepad_start(pad)))return 0;
 	/* Undone: quiet, closed, asleep, ready for the next resume. */
 	mcu_gamepad_go_quiet(pad);
@@ -433,7 +489,7 @@ int mcu_gamepad_resume(mcu_gamepad*pad){
 		if(!serdev_device_close(pad->serdev))pad->opened=false;
 		else pad->close_pending=true;
 	}
-	(void)mcu_gamepad_select(pad,pad->dev,"sleep");
+	pad->sleep_pending=mcu_gamepad_select(pad,pad->dev,"sleep")!=0;
 	return r;
 }
 

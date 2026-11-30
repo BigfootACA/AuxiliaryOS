@@ -36,8 +36,8 @@ typedef struct mcu_gamepad{
 	mcu_poweroff*off;
 	/* Quiet: nothing is reported, parsed or answered (stop, suspend). */
 	bool quiet,opened,input_registered,configured;
-	/* A suspend's close failed: the next resume retries it first. */
-	bool close_pending;
+	/* A suspend's close, or its sleep, failed: the next resume retries them first. */
+	bool close_pending,sleep_pending;
 	/* Counts, for the selftest and the log. */
 	uint64_t hellos,reports,silences;
 }mcu_gamepad;
@@ -50,5 +50,9 @@ extern int mcu_gamepad_resume(mcu_gamepad*pad);
 #ifdef CONFIG_FULL_SELFTEST
 /* Selftest only: bytes straight to the driver's receive, as a report racing a suspend would arrive. */
 extern size_t mcu_gamepad_test_receive(mcu_gamepad*pad,const uint8_t*data,size_t count);
+/* Selftest only: the probe's power-off allocation fails. */
+extern void mcu_gamepad_test_fail_alloc(bool fail);
+/* Selftest only: a probe that meets a held client waits there until a power-off finishes. */
+extern void mcu_gamepad_test_wait_poweroff(bool wait);
 #endif
 #endif
