@@ -108,6 +108,15 @@ static int run_tests(void){
 	check(node_mode(name)==0660,"host B's own tty uses its reserved name at the generic mode");
 	(void)tty_unregister_backend(&host_b);
 
+	/* A UART that fell back from serdev keeps its own tty, root's only. */
+	host_c.features.tty_restricted=true;
+	check(!tty_populate_backend(&host_c),"populate a restricted host's own tty");
+	snprintf(name,sizeof(name),"ttyPRV%u",c);
+	check(node_mode(name)==0600,"a restricted host's own tty is created at 0600 under its reserved name");
+	int gone;
+	selftest_wait_while((gone=tty_unregister_backend(&host_c))==EBUSY)task_msleep(2);
+	(void)gone;
+
 	log_info("tty private self test: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

@@ -22,6 +22,7 @@
 #include<kernel/tty/serial.h>
 #include<kernel/tty/serdev.h>
 #include<kernel/tty/tty.h>
+#include<kernel/ipc/ipcbus.h>
 #include<kernel/tests/selftest.h>
 
 #define BLOB 4096
@@ -98,10 +99,27 @@ static int node_mode(const char*name){
 	return mode;
 }
 
+/* The bridge attaches from serdev core's work: wait for it a bounded time, so a tree without it fails by name. */
+static void wait_bridge(struct serdev_controller*c){
+	for(unsigned i=0;i<600U&&!__atomic_load_n(&c->bridge,__ATOMIC_ACQUIRE);i++)task_msleep(5);
+}
+
+/* DetachTty through the bus, as root calls it: {host: <device id>}. */
 static int detach(device*host){
-	int r;
-	selftest_wait_while((r=serdev_detach_tty(host))==EBUSY)task_msleep(5);
-	return r;
+	static ipcbus_writer writer;
+	static uint8_t reply[256] __attribute__((aligned(8)));
+	const void*data=NULL;
+	size_t length=0,reply_length=0;
+	int status=0;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"host");
+	ipcbus_write_string(&writer,host->id);
+	ipcbus_write_map_end(&writer);
+	int r=ipcbus_writer_finish(&writer,&data,&length);
+	if(!r)r=ipcbus_kconn_call(NULL,"/kernel/serdev","DetachTty",data,length,reply,sizeof(reply),&reply_length,&status,2000);
+	ipcbus_writer_fini(&writer);
+	return r?r:status<0?-status:status;
 }
 
 static int run_tests(void){
@@ -123,7 +141,7 @@ static int run_tests(void){
 
 	/* The final pass is over and no driver took the UART: it becomes a tty. */
 	serdev_test_boot_settled();
-	selftest_wait_while(!c->bridge)task_msleep(5);
+	wait_bridge(c);
 	device*bridge=c->bridge;
 	check(bridge&&bridge->status==DEVICE_STARTED&&bridge->driver->type==DRIVER_SERIAL&&
 		bridge->features.private_tty&&bridge->parent==host&&c->serdev&&c->serdev->consumer==bridge,
@@ -159,7 +177,7 @@ static int run_tests(void){
 		check(!device_register(host,consumer)&&!driver_call_probe(consumer),"start the later driver's device");
 		struct serdev_device*d=serdev_device_get(consumer);
 		check(d&&!serdev_device_put(d),"a later driver takes the UART and lets it go");
-		selftest_wait_while(!c->bridge)task_msleep(5);
+		wait_bridge(c);
 		check(c->bridge&&node_mode(name)==0600,"after the last put the UART is a tty again, under the same name");
 		(void)device_unregister(consumer);
 	}

@@ -9,6 +9,10 @@
 #include<kernel/task/wait-event.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/tty/serial.h>
+#include<kernel/tty/tty.h>
+#include<libfdt.h>
+#include<kernel/tty/tty.h>
+#include<libfdt.h>
 #include"../../drivers/serial/msm-geni-private.h"
 
 struct serial_test{
@@ -284,6 +288,42 @@ static void test_detached_drain(void)
 	free(port->se.base);
 	free(dev->data);
 	free(dev);
+static ssize_t blocker_write(struct serdev_controller*c,const uint8_t*data,size_t count){(void)c;(void)data;return (ssize_t)count;}
+static const struct serdev_controller_ops blocker_ops={.write_buf=blocker_write};
+
+/*
+ * A UART with children whose serdev setup fails before any client exists
+ * stays a tty: root's only, under its reserved name (uart-gamepad-mcu 4.5).
+ */
+static void test_fallback(void){
+	static uint8_t tree[1024] __attribute__((aligned(8)));
+	static fdt tree_handle=tree;
+	struct serial_test*t=zalloc(sizeof(*t));
+	if(!check(t!=NULL,"allocate a GENI UART model for the fallback"))return;
+	fdt_create_empty_tree(tree,sizeof(tree));
+	int uart=fdt_add_subnode(tree,0,"uart");
+	fdt_setprop_string(tree,fdt_add_subnode(tree,uart,"client"),"compatible","test,fallback-client");
+	geni_port*p=&t->port;
+	t->dev.status=DEVICE_STARTED;
+	t->dev.driver=driver_find_by_id("msm-geni-uart");
+	t->dev.data=p;
+	strlcpy(t->dev.id,"serdev-fallback-uart",sizeof(t->dev.id));
+	t->dev.of=(of_node){.fdt=&tree_handle,.node=fdt_path_offset(tree,"/uart")};
+	p->se.dev=&t->dev;
+	/* Another controller already owns this host, so GENI's own serdev setup fails. */
+	struct serdev_controller*blocker=serdev_controller_alloc(&t->dev,&t->dev,0);
+	if(check(blocker!=NULL,"allocate a controller that takes the host first")){
+		blocker->ops=&blocker_ops;
+		check(!serdev_controller_add(blocker),"publish it");
+		unsigned index=0;
+		check(serdev_controller_has_children(&t->dev)&&!msm_geni_uart_attach(p)&&!p->serdev,
+			"a failed serdev setup leaves the UART probed, without a controller of its own");
+		check(t->dev.features.tty_restricted&&!tty_reserved_index(&t->dev,&index),
+			"the UART stays a tty, root's only, under its reserved name");
+		check(!serdev_controller_remove(blocker),"remove the first controller");
+		serdev_controller_put(blocker);
+	}
+	free(t);
 }
 
 static int serdev_selftest(void){
@@ -291,6 +331,7 @@ static int serdev_selftest(void){
 	test_loopback();
 	test_unopened_stop();
 	test_detached_drain();
+	test_fallback();
 	log_info("Serial device self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }
