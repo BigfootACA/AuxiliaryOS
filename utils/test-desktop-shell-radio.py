@@ -134,6 +134,14 @@ def open_mobile_shade(guest):
     raise AssertionError("desktop-shell accessibility tree did not appear")
 
 
+def wait_unit(guest, name, status):
+    for _ in Wait(f"{name} {status}").poll(guest.wait_diagnostics):
+        if f"status: {status}" in guest.command(f"esysctl status {name}"):
+            return
+        guest.command("true")
+    raise AssertionError(f"{name} did not become {status}")
+
+
 def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
     output.mkdir(parents=True, exist_ok=True)
     guest = Desktop.__new__(Desktop)
@@ -144,7 +152,10 @@ def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
         tree = open_mobile_shade(guest)
         assert 'button "Theme' in tree, (name, tree)
         if name == "wifi-fixture":
-            guest.command("esysctl stop netd; esysctl start netd")
+            guest.command("esysctl stop netd")
+            wait_unit(guest, "netd", "stopped")
+            guest.command("esysctl start netd")
+            wait_unit(guest, "netd", "running")
             snapshot = None
             for _ in Wait("WiFi fixture publication").poll(guest.wait_diagnostics):
                 tree = accessibility(guest)
