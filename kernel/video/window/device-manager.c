@@ -7,7 +7,7 @@
  *   ManagerClaim, ManagerStatus
  *                              {claimed, generation, windows, focused,
  *                              pointerX, pointerY, pointerPlaced,
- *                              pointerVisible}
+ *                              pointerVisible, inputModes}
  *   ManagerRelease
  *   ManagerWindow {index? | id?, generation?}
  *                              {index, id, desktop, pid, x, y, z, width,
@@ -114,6 +114,7 @@ static void window_manager_reply_status(window_request*request){
 	window_reply_bool(request,"pointerPlaced",seat.pointer_placed);
 	window_reply_bool(request,"pointerVisible",seat.pointer_visible);
 	window_reply_uint(request,"keyboards",input_count_typing_keyboards());
+	(void)window_reply_input_modes(request);
 }
 
 int window_device_manager_snapshot_event(

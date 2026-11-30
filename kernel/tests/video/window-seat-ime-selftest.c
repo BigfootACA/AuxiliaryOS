@@ -27,6 +27,7 @@
 #define TEST_BTN_SOUTH 0x130U
 #define TEST_ABS_HAT0X 0x10U
 #define TEST_ABS_HAT0Y 0x11U
+#define TEST_WINDOW_FEATURE_INPUT_MODES UINT32_C(0x00040000)
 
 #define TEST_PATH_MAX 64U
 #define TEST_REPLY_WORDS 4096U
@@ -166,6 +167,16 @@ static bool test_info_roles_empty(const char*path){
 		ipcbus_view_count(roles)==0;
 }
 
+static bool test_input_modes_value(ipcbus_view value){
+	int64_t attach_generation,input_revision,seat;
+	return ipcbus_view_type(value)==IPCBUS_TYPE_MAP&&
+		ipcbus_view_int(ipcbus_view_get(value,"attachGeneration"),&attach_generation)&&
+		ipcbus_view_int(ipcbus_view_get(value,"inputRevision"),&input_revision)&&
+		ipcbus_view_int(ipcbus_view_get(value,"seat"),&seat)&&
+		ipcbus_view_type(ipcbus_view_get(value,"modes"))==IPCBUS_TYPE_ARRAY&&
+		ipcbus_view_type(ipcbus_view_get(value,"sources"))==IPCBUS_TYPE_ARRAY;
+}
+
 static int test_window_modes(const char*path,ipcbus_view*modes){
 	size_t length=0;
 	int r=ipcbus_kproperty_get(path,"InputModes",property_reply,
@@ -297,6 +308,7 @@ static int window_seat_ime_selftest(void){
 	bool display_registered=false,second_display_registered=false;
 	bool mouse_registered=false,lifetime_registered=false;
 	bool bound_full=false;
+	bool input_modes_capability=false,input_modes_status=false;
 	int assignment_error=ENOTSUP;
 	unsigned bound_registered_count=0;
 	int r;
@@ -357,9 +369,26 @@ static int window_seat_ime_selftest(void){
 	}
 	check(!r&&client,"production window Open returns a scoped client");
 	if(r)goto out;
+	r=test_empty_call(connection,window_path,"Caps",&reply);
+	if(!r){
+		int64_t features=0;
+		input_modes_capability=ipcbus_view_int(
+			ipcbus_view_get(reply,"features"),&features)&&
+			(features&TEST_WINDOW_FEATURE_INPUT_MODES)!=0;
+	}
+	check(!r&&input_modes_capability,
+		"Caps advertises the InputModes state capability");
 	r=test_client_call(connection,window_path,"ManagerClaim",client,&reply);
 	check(!r,"production window ManagerClaim authorizes the event observer");
 	if(r)goto out;
+	r=test_client_call(connection,window_path,"ManagerStatus",client,&reply);
+	input_modes_status=!r&&test_input_modes_value(
+		ipcbus_view_get(reply,"inputModes"));
+	check(input_modes_status,
+		"ManagerStatus exposes the output-local InputModes state");
+	check(input_modes_capability&&input_modes_status&&
+		!test_window_modes(window_path,&reply)&&test_input_modes_value(reply),
+		"a manager discovers and reads InputModes through Caps and ManagerStatus");
 	check(!test_userspace_acl(window_path,"read"),
 		"an unprivileged userspace reader is denied the InputModes property");
 	check(!test_userspace_acl(window_path,"claim"),

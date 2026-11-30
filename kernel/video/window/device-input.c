@@ -15,13 +15,9 @@
 #include"device-private.h"
 #include"seat-private.h"
 
-int window_device_input_modes_read(
-	ipcbus_writer*w,const ipcbus_kread*read,void*priv
-){
-	window_device*windowdev=priv;
+int window_device_input_modes_write(ipcbus_writer*w,window_device*windowdev){
 	window_seat_input_modes modes;
 	bool role_seen[INPUT_IME_ROLE_COUNT]={0};
-	(void)read;
 	if(!windowdev||!windowdev->seat)return ENODEV;
 	if(window_seat_get_input_modes(windowdev->seat,&modes))return ENODEV;
 	ipcbus_write_map_begin(w);
@@ -47,6 +43,13 @@ int window_device_input_modes_read(
 	ipcbus_write_array_end(w);
 	ipcbus_write_map_end(w);
 	return w->error;
+}
+
+int window_device_input_modes_read(
+	ipcbus_writer*w,const ipcbus_kread*read,void*priv
+){
+	(void)read;
+	return window_device_input_modes_write(w,priv);
 }
 
 static uint32_t window_device_input_type(window_seat_event_type type){

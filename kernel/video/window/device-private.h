@@ -374,6 +374,10 @@ extern void window_client_queue_event_data(window_client*client,const struct win
 extern int window_device_input_modes_read(
 	ipcbus_writer*w,const ipcbus_kread*read,void*priv
 );
+extern int window_device_input_modes_write(
+	ipcbus_writer*w,window_device*windowdev
+);
+extern int window_reply_input_modes(window_request*request);
 extern bool window_client_queue_event_data_checked(
 	window_client*client,const struct window_event*event
 );

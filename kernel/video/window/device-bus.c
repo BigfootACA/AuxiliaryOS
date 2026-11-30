@@ -233,6 +233,12 @@ void window_reply_map_end(window_request*request){
 	ipcbus_write_map_end(&request->reply);
 }
 
+int window_reply_input_modes(window_request*request){
+	if(!request)return EINVAL;
+	window_reply_key(request,"inputModes");
+	return window_device_input_modes_write(&request->reply,request->device);
+}
+
 int window_reply_shm(window_request*request,const char*key,file*memfd,uint64_t size,bool writable){
 	if(unlikely(!memfd))RET(EINVAL);
 	if(request->file_count>=ARRAY_SIZE(request->files))RET(ENOSPC);
