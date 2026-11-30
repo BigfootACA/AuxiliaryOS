@@ -62,8 +62,14 @@ def wifi_state(guest):
 
 
 def accessibility(guest):
-    output = guest.command("assistive --once --print")
-    return output
+    for _ in range(20):
+        try:
+            return guest.command("assistive --once --print")
+        except RuntimeError as error:
+            if "Resource temporarily unavailable" not in str(error):
+                raise
+            time.sleep(0.1)
+    raise RuntimeError("assistive snapshot remained busy")
 
 
 def tile_line(tree, name):
