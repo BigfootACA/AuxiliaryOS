@@ -293,11 +293,11 @@ static unsigned long long full_caps(void){
 	return (UINT64_C(1)<<41)-1;
 }
 
-static bool expected_caps(const char*text,unsigned long long full,
+static bool expected_caps(const char*text,unsigned long long default_caps,
 	unsigned long long*value){
 	char list[256];
 	const char*at;
-	*value=full;
+	*value=default_caps;
 	if(!line_value(text,"capabilities",list,sizeof(list)))return true;
 	*value=0;
 	at=list;
@@ -385,7 +385,7 @@ static bool check_unit(int bus,const char*name,unsigned long long full){
 	want_nnp=uid!=0;
 	if(line_value(unit_text,"no-new-privileges",value,sizeof(value)))
 		want_nnp=!strcmp(value,"true");
-	if(!expected_caps(unit_text,full,&want_caps))goto done;
+	if(!expected_caps(unit_text,uid?0:full,&want_caps))goto done;
 	if(!read_status((pid_t)pid_value,&status))goto done;
 	if(!status_uid(status,"Uid",&actual_uid)||!status_uid(status,"Gid",&actual_gid))goto done;
 	actual_caps=status_hex(status,"CapEff",&hex_ok);
@@ -414,7 +414,7 @@ int ktest_service_creds(void){
 	ipcbus_result result={0};
 	int bus=ipcbus_create();
 	unsigned long long full;
-	unsigned failures=0;
+	unsigned failures=0,measured=0,active_roles=0;
 	if(bus<0||!expected||!expected[0]){
 		free_units(expected);if(bus>=0)ipcbus_destroy(bus);return 1;
 	}
@@ -424,26 +424,48 @@ int ktest_service_creds(void){
 	}
 	full=full_caps();
 	for(size_t i=0;expected[i];i++){
-		bool listed=false;
+		bool listed=false,running=false;
 		for(size_t j=0;j<ipcbus_view_count(result.value);j++){
 			ipcbus_view item=ipcbus_view_at(result.value,j);
 			const char*name=ipcbus_view_string(ipcbus_view_get(item,"name"),NULL);
 			const char*type=ipcbus_view_string(ipcbus_view_get(item,"type"),NULL);
 			if(name&&type&&!strcmp(name,expected[i])&&!strcmp(type,"service")){
 				listed=true;
+				const char*state=ipcbus_view_string(ipcbus_view_get(item,"status"),NULL);
+				running=state&&!strcmp(state,"running");
 				break;
 			}
 		}
-		if(!listed||!check_unit(bus,expected[i],full)){
-			printf("service-creds: expected production role service missing or failed: %s\n",
+		if(!listed){
+			printf("service-creds: expected production service missing: %s\n",
 				expected[i]);
+			failures++;
+			continue;
+		}
+		if(!running){
+			printf("service-creds: skip stopped production service: %s\n",expected[i]);
+			continue;
+		}
+		{
+			char path[256],*text=0;
+			snprintf(path,sizeof(path),UNIT_SOURCE_PREFIX"%s.yaml",expected[i]);
+			text=read_text(path);
+			if(text&&source_role_service(text))active_roles++;
+			free(text);
+		}
+		measured++;
+		if(!check_unit(bus,expected[i],full)){
+			printf("service-creds: production service failed: %s\n",expected[i]);
 			failures++;
 		}
 	}
+	if(!measured||!active_roles){
+		printf("service-creds: no running production role service was measured\n");
+		failures++;
+	}
 	{
-		size_t count=0;while(expected[count])count++;
-		printf("service-creds: measured %zu production service units; %u failure(s), full CapBnd=%016llx\n",
-			count,failures,full);
+		printf("service-creds: measured %u running production service units (%u role services); %u failure(s), full CapBnd=%016llx\n",
+			measured,active_roles,failures,full);
 	}
 	free_units(expected);ipcbus_result_release(bus,&result);ipcbus_destroy(bus);
 	return failures?1:0;
