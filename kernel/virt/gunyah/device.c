@@ -326,9 +326,7 @@ static int mailbox_setup(gh_device*dev,device*fallback,device*selected){
 
 int gh_rm_probe_test_mailbox_defer(device*consumer,device*selected){
 	gh_device dev={0};
-	int result=mailbox_setup(&dev,consumer,selected);
-	mailbox_release(&dev);
-	return result;
+	return mailbox_setup(&dev,consumer,selected);
 }
 
 int gh_rm_probe_test_selected_device(device*fallback,device*selected,device**owner){
