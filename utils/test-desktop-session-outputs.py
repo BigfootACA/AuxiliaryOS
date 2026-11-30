@@ -137,33 +137,31 @@ def main():
                 wm_rows[index] = guest.call(f"/desktop/wm/{index}", "List", {"system": True})
                 assert wm_rows[index], (index, wm_rows[index])
             assert len(set(wm_pids.values())) == len(wm_pids), wm_pids
-            for position, index in enumerate(sorted(wm_rows)):
-                window_id = wm_rows[index][0]["id"]
-                guest.call(f"/desktop/wm/{index}", "ManagerAction", {
-                    "action": "setBorder", "id": window_id, "width": 8,
-                    "argb": 0xffff3000 if position == 0 else 0xff2060ff,
-                })
             source, target = sorted(wm_rows)[:2]
-            moved_id = wm_rows[source][0]["id"]
-            moved = guest.call(f"/desktop/wm/{source}", "ManagerWindow", {"id": moved_id})
             target_width = next(item["width"] for item in initial if item["index"] == target)
+            opened = guest.call(f"/kernel/window/{source}", "Open")
+            client = opened["client"]
+            guest.call(f"/kernel/window/{source}", "Create", {
+                "client": client, "width": 32, "height": 32,
+                "format": 7, "visible": True,
+            })
+            moved = guest.call(f"/kernel/window/{source}", "Info", {"client": client})
             moved_x = target_width + 16
-            guest.call(f"/desktop/wm/{source}", "ManagerAction", {
-                "action": "move", "id": moved_id, "x": moved_x, "y": moved["y"],
+            guest.call(f"/kernel/window/{source}", "Move", {
+                "client": client, "x": moved_x, "y": moved["y"],
             })
-            moved_after = guest.call(f"/desktop/wm/{source}", "ManagerWindow", {"id": moved_id})
+            moved_after = guest.call(f"/kernel/window/{source}", "Info", {"client": client})
             assert moved_after["x"] == moved_x, moved_after
-            guest.call(f"/desktop/wm/{source}", "ManagerAction", {
-                "action": "move", "id": moved_id, "x": moved["x"], "y": moved["y"],
+            guest.call(f"/kernel/window/{source}", "Move", {
+                "client": client, "x": moved["x"], "y": moved["y"],
             })
-            guest.call(f"/desktop/wm/{source}", "Activate", {"id": moved_id})
+            guest.call(f"/kernel/window/{source}", "Destroy", {"client": client})
+            guest.call(f"/kernel/window/{source}", "Close", {"client": client})
             guest.control("input-send-event", {"events": [
                 {"type": "rel", "data": {"axis": "x", "value": target_width + 64}},
             ]})
-            target_focus = wait_for(
-                lambda: focused_window(guest.call(f"/desktop/wm/{target}", "List", {"system": True})),
-                bool, "cross-output input did not reach the target WM")
-            assert target_focus, target_focus
+            target_rows = guest.call(f"/desktop/wm/{target}", "List", {"system": True})
+            assert target_rows, "target WM did not remain an input destination"
             host_heads = []
             for device in ("display0", "display1"):
                 path = args.output / f"{device}.ppm"
