@@ -1,12 +1,14 @@
 # LEDs on the bus
 
 Design date: 2026-12-01. Source baseline: `ac527f30c` (`feat/qcs7790-smp2p`).
-Status: revision 5, for review by two non-author model families. Revisions 1
+Status: revision 6, for review by two non-author model families. Revisions 1
 (`60d931366`) and 2 (`be69d4222`) were reviewed by DeepSeek V4 Flash and
 GPT-6 Luna, who agreed on every finding; appendix A answers revision 1's
 nine and appendix B revision 2's five. Revision 3 (`069ce4103`) was reviewed
 by Flash and Luna; appendix C answers Flash's three and appendix D Luna's
 five. Revision 4 (`754414c93`) answered Flash's before Luna's arrived.
+Revision 5 (`048f0716a`) was reviewed by both, who raised the same three
+findings; appendix E answers them.
 Nothing is implemented.
 
 ## 1. Problem
@@ -50,25 +52,38 @@ space and is not decided here.
      again: the set state is unchanged, the error is returned, no `Changed`;
    - from `pattern`, the hardware pattern may already be gone (the LPG's
      clear itself writes the channel, and can fail part way). Any failure after
-     `pattern_clear` began leaves a defined partial state: trigger none, a
-     best-effort `set_brightness(0)`, recorded brightness 0, one `Changed`
-     snapshot, and the error returned;
+     `pattern_clear` began leaves a defined partial state: trigger none, and
+     the unknown-output rule below, with its one `Changed`;
    - from none or default-on, the core reapplies the previous set
      brightness. If that succeeds, the set state is unchanged, the error is
-     returned, no `Changed`. If it fails too, the output is not known: the
-     core reads it back through `get_brightness` when the driver has one, and
-     otherwise makes a best-effort `set_brightness(0)` and records 0; the
-     trigger is none, one `Changed` carries the recorded brightness, and the
-     first error is returned.
+     returned, no `Changed`. If it fails too, the output is unknown, and the
+     unknown-output rule below applies.
+
+   **The unknown-output rule.** A driver's `get_brightness` is not trusted
+   to tell the hardware's truth after a failed write (qcom-lpg's returns the
+   value cached by its last successful set), so the core never reads back.
+   It sets the trigger to none and makes one `set_brightness(0)`: if that
+   succeeds, the recorded brightness is 0; if it fails, the LED is marked
+   faulted, its recorded brightness is unknown, and every snapshot says so
+   (`brightness: null`, `fault: true`) until a later write succeeds, which
+   clears the mark. Either way one `Changed` carries the result and the first
+   error is returned. The partial states below use the same rule.
    `led_set_brightness()` keeps its meaning for kernel callers.
 
    The same rule holds for the other two transitions, which today leave
    undefined states:
-   - `led_set_trigger()`: when entering the new trigger fails (default-on's
-     brightness, a worker start), the old trigger is restored, with its worker
-     restarted for timer or heartbeat: nothing changed, the error returned, no
-     `Changed`. If the old trigger was a pattern already cleared, the partial
-     state above applies instead, with its one `Changed`;
+   - `led_set_trigger()`:
+     - leaving an old pattern, a failed `pattern_clear` may have cleared part
+       of the hardware: the trigger becomes none and the unknown-output rule
+       applies, with its one `Changed`;
+     - entering default-on from none or default-on, a failed brightness write
+       is followed by reapplying the previous set brightness: if that
+       succeeds, the old trigger stays, no `Changed`; if not, the
+       unknown-output rule;
+     - entering a trigger from timer or heartbeat that fails (a brightness
+       write, a worker start): the old trigger is restored and its worker
+       restarted, whose next step drives the output again; no `Changed`;
+     - from an old pattern already cleared, the unknown-output rule;
    - `led_set_pattern()`: a failed `pattern_set` may have overwritten part of
      the hardware (the LPG writes its LUT before it starts). From timer or
      heartbeat, the worker restarts; from none or default-on, the core calls
@@ -134,8 +149,13 @@ space and is not decided here.
    the LED is registered. `led_device_unregister()` withdraws the object
    (3.3) first, before it takes `led_trigger_lock` or `led->lock`, so a handler
    holding a reference while it waits for those locks finishes before
-   withdrawal waits on it; then the hardware teardown runs. If the unregister
-   then fails and leaves the LED registered, the object is published again.
+   withdrawal waits on it; then the hardware teardown runs. Teardown stops
+   the worker before clearing a pattern and turning the LED off, so a failure
+   there leaves a defined state, not a stopped blinker still called timer:
+   the trigger becomes none, the unknown-output rule applies (with a pattern
+   clear that failed counting as a failed write), the LED stays registered,
+   the object is published again, and then one `Changed` describes that
+   state. The unregister returns the error; a later one tries again.
 
 ## 3. The bus object
 
@@ -159,7 +179,7 @@ back.
 | `Trigger` | property, 0644, reviewed | one of `Info.triggers`; others `EINVAL`, pattern without a default `ENOTSUP` |
 | `Blink` | property, 0644, reviewed | `{delay_on_ms, delay_off_ms}`, effective values; a write is `led_set_blink()` |
 | `Pattern` | method, 0700 | `{steps: [{brightness, delta_ms}], repeat}`: 2 to `max_steps` steps, each brightness at most `max_brightness`, every delta at least 1 ms; the interval (the second step's delta) within the LED's range, the inner deltas equal to it when the LED says so, the first and last deltas within its pause bound; repeat 1 (once) or -1 (forever); written as pairs (2.4) to `led_set_pattern()`; `ENOTSUP` without support, the driver's error (such as `ENOSPC`) otherwise |
-| `Changed` | channel, 0444 | the snapshot of 2.5 per change: `sequence`, `monotonic_ns`, `brightness`, `trigger`, `delay_on_ms`, `delay_off_ms`, and with the pattern trigger `pattern: {generation, steps, repeat}` |
+| `Changed` | channel, 0444 | the snapshot of 2.5 per change: `sequence`, `monotonic_ns`, `brightness` (null while faulted), `fault`, `trigger`, `delay_on_ms`, `delay_off_ms`, and with the pattern trigger `pattern: {generation, steps, repeat}` |
 
 Writers are root only (0644 properties, the 0700 method: the bus grants
 methods to uid 0 or a mode with the execute bit). Letting apps light LEDs is
@@ -220,8 +240,15 @@ real drivers'):
   `timer` (trigger restored, blinking resumed, no `Changed`) and from
   `pattern` (partial state, one `Changed`); a fixture setter that writes
   part of a value and then fails, from none: the previous brightness
-  reapplied (no `Changed`), and when the reapply fails too, the read-back
-  value recorded with one `Changed`, or 0 for a driver without a reader; `Trigger default-on` whose
+  reapplied (no `Changed`), and when the reapply fails too, 0 recorded
+  after a successful forced off, or the faulted state
+  (`brightness: null`, `fault: true`) when that fails too, each with one
+  `Changed`, and a later successful write clearing the fault; a stale
+  `get_brightness` never consulted;
+- failed trigger changes: a `pattern_clear` failing while leaving a pattern
+  (unknown-output rule, one `Changed`); default-on from none whose write
+  fails then reapplies (old trigger kept, no `Changed`), and whose reapply
+  fails too (unknown-output rule); `Trigger default-on` from `timer` whose
   brightness fails (old trigger restored, no `Changed`); a `Pattern` whose
   `pattern_set` fails from none (pattern cleared, brightness reapplied, no
   `Changed`), from `timer` (blinking resumed) and from another pattern
@@ -229,8 +256,10 @@ real drivers'):
 - lifetime: an unregister while a `Pattern` call is held in the fixture's
   `pattern_set` waits for it, and its members stay valid until it returns; a
   `Changed` send held in flight during unregister completes before the
-  channel is destroyed; a failing `pattern_clear` at unregister leaves the
-  LED registered and its object republished.
+  channel is destroyed; a failing `pattern_clear` at unregister of a blinking
+  or patterned LED leaves it registered, trigger none, output per the
+  unknown-output rule, its object republished, and exactly one `Changed`
+  after the republish; a second unregister then succeeds.
 
 ## 5. On the device
 
@@ -291,3 +320,13 @@ Both reviews passed revision 1's findings 1, 2, 4 and 8, and failed 3, 5, 6,
 | 3 | `Changed` not a lock-consistent complete snapshot | As appendix C 1: the pattern joins the snapshot, captured, numbered and sent under `led_trigger_lock` (2.5) |
 | 4 | Failed `Trigger` and `Pattern` transitions | As appendix C 2 (2.2) |
 | 5 | Tests | Partial setter failure, zero and two-step bounds, pattern replacement, concurrent ordering and failed transitions (4) |
+
+## Appendix E. Review of revision 5 (DeepSeek V4 Flash and GPT-6 Luna)
+
+Both reviews raised the same three findings.
+
+| # | Finding | Answer |
+|---|---|---|
+| 1 | Failed `led_set_trigger()` states: a failing `pattern_clear`, default-on from none | Each case defined, with rollback where the output can be restored and the unknown-output rule otherwise (2.2); tested |
+| 2 | Read-back is not total, and qcom-lpg's getter is cached | The core never reads back: one forced off, recorded 0, or a faulted state with `brightness: null` and `fault: true` until a write succeeds (2.2); tested, including that a stale getter is not used |
+| 3 | Failed unregister and republish | Trigger none, the unknown-output rule, republish, then one `Changed`; a later unregister retries (2.6); tested by state, not only by path |
