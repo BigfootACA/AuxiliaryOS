@@ -34,5 +34,25 @@
 				};
 			};
 		};
+
+		/*
+		 * The lid's hall sensor is powered by LDOG2, which the sensor DSP votes
+		 * on under the vendor's OS and nothing does here
+		 * (docs/design/described-supplies.md section 1). The description is
+		 * selected by the generic Kera MTP model and board id, so another board
+		 * sharing them gets this entry too. It acts there only when every rule
+		 * of section 3.5 holds: exactly one enabled qcom,hall-switch node with
+		 * no live vdd-supply, and LDOG2 an enabled, non-always-on LDO with no
+		 * parent supply that no node the device tree shows and an AuxiliaryOS
+		 * driver binds takes. Within what the device tree shows, it never
+		 * powers another consumer's rail. A load on LDOG2 that the device tree
+		 * does not describe, on such a board, would still be powered at 1.8 V:
+		 * an accepted residual risk.
+		 */
+		lid {
+			match = "match-vendor";
+			target-compatible = "qcom,hall-switch";
+			vdd-supply-node = "/soc/rsc@17a00000/drv@2/rpmh-regulator-ldog2/vreg-pm_v6g-l2";
+		};
 	};
 };
