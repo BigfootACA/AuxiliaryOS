@@ -39,6 +39,14 @@ struct serdev_controller{
 	delayed_work work;
 	struct serdev_device*orphan;
 	unsigned retry_ms;
+	/*
+	 * The tty bridge: a controller made for children (live or described)
+	 * that no client uses after the final probe pass becomes a private tty,
+	 * through a serdev-tty device under its host holding the free client.
+	 */
+	bool for_children;
+	bool bridge_wanted;
+	device*bridge;
 };
 
 struct serdev_device{
@@ -87,6 +95,17 @@ extern int serdev_device_release(struct serdev_device*dev);
 extern void serdev_device_hold(struct serdev_device*dev);
 /* The device core: consumer was unbound (a failed probe or a remove). */
 extern void serdev_consumer_unbound(device*consumer);
+/* The registered controller of a UART host, or NULL. */
+extern struct serdev_controller*serdev_controller_of_host(device*host);
+/*
+ * Hands a bridged UART on to a later driver: the bridge's tty goes away and
+ * its client is released. ENOENT when the host has no bridge.
+ */
+extern int serdev_detach_tty(device*host);
+#ifdef CONFIG_FULL_SELFTEST
+/* Selftest only: the final probe pass is over, as the probe-init hook says at boot. */
+extern void serdev_test_boot_settled(void);
+#endif
 extern size_t serdev_controller_receive_buf(struct serdev_controller*ctrl,const uint8_t*data,size_t count);
 extern void serdev_controller_write_wakeup(struct serdev_controller*ctrl);
 
