@@ -781,7 +781,8 @@ static void discovery_codec(void){
 	uint8_t malformed[80]={0};
 	gh_put_le16(malformed,0);gh_put_le16(malformed+2,3);gh_put_le32(malformed+4,40);
 	gh_put_le32(malformed+8,17);gh_put_le32(malformed+12,BIT(31));
-	gh_put_le64(malformed+17,0x100);gh_put_le64(malformed+25,0x200);
+	gh_put_le64(malformed+17,UINT64_C(0x2000000000000000));
+	gh_put_le64(malformed+25,UINT64_C(0x200000000));
 	gh_put_le32(malformed+33,64);gh_put_le32(malformed+37,65);
 	gh_put_le32(malformed+41,2);gh_put_le32(malformed+45,240);
 	gh_put_le32(malformed+49,2);gh_put_le32(malformed+53,240);
