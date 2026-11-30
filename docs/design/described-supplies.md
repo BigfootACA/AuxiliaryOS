@@ -323,6 +323,13 @@ far the unwind got:
 1 to 124 ms about 7 s into boot (r9, r10), and the 150 ms wait, once per boot
 on a machine with a powered hall switch.
 
+**A GPIO that defers.** The GPIO is requested after the power-up (step 5). If
+`gpiod_get()` returns `EPROBE_DEFER` there, because the GPIO controller has
+not probed yet, the probe unwinds (the supply off and put) and defers, and the
+next probe powers the sensor and waits 150 ms again. On the handheld the TLMM
+probes long before gpio-keys, so this does not happen; elsewhere it costs a
+power-up and a wait per deferred attempt, nothing more.
+
 ### 5.3 Settle wait
 
 150 ms. The datasheet gives the period `Tp` as 50 ms typical, 100 ms maximum,
@@ -401,7 +408,11 @@ stays on in every power state, including any future system suspend.** It is
 turned off only when a remove, or the unwind of a failed probe, reaches the
 supply side (5.4), which happens only after the input side is fully released.
 A device left bound by a failed remove, or left `unwind-pending` by a failed
-probe unwind, keeps its supply on. The sensor draws 5 µA typical, 8 µA maximum
+probe unwind, keeps its supply on, with one exception: when the disable
+succeeded but `regulator_put_checked()` then failed, the handle is kept for
+the retry (5.4.1) and the device stays bound with `remove_pending`, but the
+rail is already off. That is a known state under the put contract; the input
+side is gone by then, so nothing reads the unpowered line. The sensor draws 5 µA typical, 8 µA maximum
 (page 8), so there is nothing to save, and the lid must be able to wake the
 device whether or not the node has `wakeup-source` (the handheld's node does
 not; Android arms the line for wake regardless, `irq_set_irq_wake` in

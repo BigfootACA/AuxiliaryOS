@@ -239,6 +239,23 @@ static void shadow_and_duplicate_tests(void){
 		"two described supplies of different nodes on one provider reject both");
 	t=live_node("/soc/hall-b");
 	check(machine_description_supply(&t,"vdd",NULL)==ENOENT,"a provider described twice is not served");
+	/* The same, with the entries in the other order. */
+	begin();
+	supply("lid-b","target-path","/soc/hall-b","vdd-supply-node",G2);
+	supply("lid","target-path","/soc/hall","vdd-supply-node",G2);
+	activate(true);
+	check(supply_is("/soc/hall","vdd","rejected")&&supply_is("/soc/hall-b","vdd","rejected"),
+		"the entry order does not matter: both are rejected");
+	/* One of the two is shadowed by a live supply elsewhere: it does not take the provider, the other resolves. */
+	fdt_setprop_u32(live,node(live,"/soc/hall"),"vdd-supply",
+		fdt_get_phandle(live,node(live,"/soc/rsc/rpmh-regulator-ldob8/vreg-b8")));
+	begin();
+	supply("lid","target-path","/soc/hall","vdd-supply-node",G2);
+	supply("lid-b","target-path","/soc/hall-b","vdd-supply-node",G2);
+	activate(true);
+	check(supply_is("/soc/hall","vdd","shadowed")&&supply_is("/soc/hall-b","vdd","resolved"),
+		"a shadowed entry does not count against the other's provider");
+	fdt_delprop(live,node(live,"/soc/hall"),"vdd-supply");
 	fdt_del_node(live,node(live,"/soc/hall-b"));
 
 	begin();
