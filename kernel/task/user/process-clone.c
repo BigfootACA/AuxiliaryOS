@@ -204,6 +204,8 @@ intn_t task_clone(
 		child->aux_role_pending = false;
 		child->aux_role_grant_admin = false;
 		child->aux_role_grant_accessibility = false;
+		child->aux_service_grants = 0;
+		child->aux_role_pending_grants = 0;
 		child->aux_role_unit[0] = 0;
 	}
 	fs_context_put(child->fs);

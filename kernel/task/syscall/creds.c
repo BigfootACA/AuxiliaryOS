@@ -54,12 +54,15 @@ void task_creds_copy(task*child,const task*parent){
 	child->aux_role_image = parent->aux_role_image;
 	strlcpy(child->aux_role_unit, parent->aux_role_unit, sizeof(child->aux_role_unit));
 	child->aux_role_pending = parent->aux_role_pending;
+	child->aux_service_grants = parent->aux_service_grants;
+	child->aux_role_pending_grants = parent->aux_role_pending_grants;
 	child->aux_role_grant_admin = parent->aux_role_grant_admin;
 	child->aux_role_grant_accessibility = parent->aux_role_grant_accessibility;
 	memcpy(child->rlimits,parent->rlimits,sizeof(child->rlimits));
 }
 
-void task_aux_role_install(task *t, uint8_t role, const char *unit, bool grant_admin)
+void task_aux_role_install(task *t, uint8_t role, const char *unit,
+	bool grant_admin)
 {
 	if (!t)
 		return;
@@ -71,6 +74,8 @@ void task_aux_role_install(task *t, uint8_t role, const char *unit, bool grant_a
 	t->aux_role_pending = false;
 	t->aux_role_grant_admin = role == AUX_ROLE_SERVICE && grant_admin;
 	t->aux_role_grant_accessibility = false;
+	t->aux_service_grants = 0;
+	t->aux_role_pending_grants = 0;
 	strlcpy(t->aux_role_unit, role == AUX_ROLE_SERVICE && unit ? unit : "",
 		sizeof(t->aux_role_unit));
 	if (role != AUX_ROLE_NONE && t->mm)
@@ -164,10 +169,12 @@ static intn_t ids_set(task*t,uint32_t old_uid,uint32_t old_euid,
 	if(r)return -r;
 	if(t->uid&&t->euid&&t->suid){
 		if(t->aux_role==AUX_ROLE_ADMIN)
-			task_aux_role_install(t,AUX_ROLE_NONE,NULL,false);
+			task_aux_role_install(t,AUX_ROLE_NONE,NULL,0);
 		if(t->aux_role_pending==AUX_ROLE_ADMIN)
 			t->aux_role_pending=AUX_ROLE_NONE;
 		t->aux_role_grant_admin=false;
+		t->aux_service_grants=0;
+		t->aux_role_pending_grants=0;
 	}
 	if(t->aux_role_service_uid!=t->uid||t->aux_role_service_uid!=t->euid||
 		t->aux_role_service_uid!=t->suid||t->aux_role_service_gid!=t->gid||

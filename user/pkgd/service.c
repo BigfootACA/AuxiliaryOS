@@ -4,6 +4,8 @@
 #include<cJSON.h>
 #include<ipcbus.h>
 #include<gui/task-context.h>
+#include<linux/posix_acl.h>
+#include<linux/posix_acl_xattr.h>
 #include<stddef.h>
 #include<errno.h>
 #include<fcntl.h>
@@ -98,6 +100,8 @@ static uint64_t package_events_epoch,package_events_revision;
 static uint64_t active_call;
 static bool request_canceled;
 static bool prompt_pending;
+static bool test_auto_confirm;
+static bool test_external_event_bus;
 #ifdef PKGD_TEST
 static bool test_hold_launch;
 #endif
@@ -1462,7 +1466,7 @@ static int install_fd(int bus,uid_t uid,gid_t gid,int fd,bool override){
 		char subject[512];
 		if(format(subject,sizeof(subject),"%s\nsha256 %s\ncode %d\nsigner %s",record->manifest.id,
 		   record->hash,record->manifest.code,record->signer[0]?record->signer:"unsigned")<0){errno=EINVAL;goto done;}
-		if(confirm(bus,"Install package",subject)<0)goto done;
+		if(!test_auto_confirm&&confirm(bus,"Install package",subject)<0)goto done;
 	}
 	STAGE("stage");
 	if(!request_alive())goto done;
@@ -1593,16 +1597,199 @@ done:
 
 typedef struct launch_child{
 	pid_t pid;
+	uid_t owner;
+	uint64_t package_generation;
 	char id[PKGD_ACTIVITY_ID_MAX];
+	char activity[PKGD_ACTIVITY_ID_MAX];
+	char mode[32];
+	uint64_t instance;
 }launch_child;
+
+typedef struct app_snapshot{
+	uint64_t instance,revision,package_generation,sequence;
+	uid_t audience;
+	int identity,process,events;
+	char id[PKGD_ACTIVITY_ID_MAX];
+	char activity[PKGD_ACTIVITY_ID_MAX];
+	char mode[32];
+	char state[16];
+	bool used;
+}app_snapshot;
 
 static launch_child children[PKGD_MAX];
 static size_t child_count;
+static uint64_t next_instance;
+static uint64_t app_epoch,app_revision;
+static app_snapshot app_snapshots[PKGD_MAX];
+static int app_events = -1;
+static int app_status = -1;
+static int app_bus = -1;
 
 static uint64_t now_ms(void){
 	struct timespec time;
 	if(clock_gettime(CLOCK_MONOTONIC,&time)<0)return 0;
 	return (uint64_t)time.tv_sec*1000+(uint64_t)time.tv_nsec/1000000;
+}
+
+static uint64_t now_ns(void){
+	struct timespec time;
+	if(clock_gettime(CLOCK_MONOTONIC,&time)<0)return 0;
+	return (uint64_t)time.tv_sec*1000000000U+(uint64_t)time.tv_nsec;
+}
+
+static app_snapshot *app_snapshot_for(const launch_child *child){
+	app_snapshot *free_slot=NULL,*oldest=NULL;
+	for(size_t i=0;i<PKGD_MAX;i++){
+		if(app_snapshots[i].used&&app_snapshots[i].instance==child->instance)
+			return &app_snapshots[i];
+		if(!app_snapshots[i].used&&!free_slot)free_slot=&app_snapshots[i];
+		if(app_snapshots[i].used&&!strcmp(app_snapshots[i].state,"exited")&&
+			(!oldest||app_snapshots[i].revision<oldest->revision))oldest=&app_snapshots[i];
+	}
+	if(free_slot)return free_slot;
+	if(oldest){
+		if(oldest->identity>=0)ipcbus_close(oldest->identity);
+		if(oldest->process>=0)ipcbus_close(oldest->process);
+		if(oldest->events>=0)ipcbus_close(oldest->events);
+		memset(oldest,0,sizeof(*oldest));
+		oldest->identity=oldest->process=oldest->events=-1;
+	}
+	return oldest;
+}
+
+static ipcbus_value *app_identity_value(const app_snapshot *snapshot){
+	ipcbus_value *value=ipcbus_value_map();
+	if(!value||ipcbus_value_set(value,"package",ipcbus_value_string(snapshot->id))<0||
+	   ipcbus_value_set(value,"packageGeneration",ipcbus_value_int(snapshot->package_generation))<0||
+	   ipcbus_value_set(value,"instance",ipcbus_value_int(snapshot->instance))<0||
+	   ipcbus_value_set(value,"uid",ipcbus_value_int(snapshot->audience))<0||
+	   ipcbus_value_set(value,"mode",ipcbus_value_string(snapshot->mode))<0){
+		ipcbus_value_free(value);return NULL;
+	}
+	return value;
+}
+
+static ipcbus_value *app_process_value(const app_snapshot *snapshot){
+	ipcbus_value *value=ipcbus_value_map();
+	if(!value||ipcbus_value_set(value,"state",ipcbus_value_string(snapshot->state))<0||
+	   ipcbus_value_set(value,"importance",ipcbus_value_int(0))<0||
+	   ipcbus_value_set(value,"exitCode",ipcbus_value_int(0))<0||
+	   ipcbus_value_set(value,"lastError",ipcbus_value_null())<0||
+	   ipcbus_value_set(value,"grantRevision",ipcbus_value_int(snapshot->revision))<0){
+		ipcbus_value_free(value);return NULL;
+	}
+	return value;
+}
+
+static int app_private_acl(int handle,uid_t audience){
+	struct {
+		struct posix_acl_xattr_header header;
+		struct posix_acl_xattr_entry entries[6];
+	} acl={
+		.header={POSIX_ACL_XATTR_VERSION},
+		.entries={
+			{ACL_USER_OBJ,ACL_READ,ACL_UNDEFINED_ID},
+			{ACL_USER,ACL_READ,audience},
+			{ACL_USER,ACL_READ,ACL_USER_SERVICE_CAPABILITY},
+			{ACL_GROUP_OBJ,0,ACL_UNDEFINED_ID},
+			{ACL_MASK,ACL_READ,ACL_UNDEFINED_ID},
+			{ACL_OTHER,0,ACL_UNDEFINED_ID},
+		},
+	};
+	if(!audience)return ipcbus_chmod(handle,0400);
+	return ipcbus_set_acl(handle,&acl,sizeof(acl));
+}
+
+static int app_instance_create(app_snapshot *snapshot){
+	char path[PKGD_PATH_MAX];
+	ipcbus_value *identity=NULL,*process=NULL;
+	int saved,mode_set=0,result=-1;
+	if(snprintf(path,sizeof(path),"%s/instances/i%llu",PKGD_APPS_PATH,
+		(unsigned long long)snapshot->instance)>=(int)sizeof(path)){errno=ENAMETOOLONG;return -1;}
+	identity=app_identity_value(snapshot);process=app_process_value(snapshot);
+	if(!identity||!process){errno=ENOMEM;goto done;}
+	if(ipcbus_set_mode(app_bus,0)<0)goto done;
+	mode_set=1;
+	snapshot->identity=ipcbus_create_property(app_bus,path,"Identity",IPCBUS_PROP_READONLY,
+		NULL,NULL,NULL);
+	snapshot->process=ipcbus_create_property(app_bus,path,"Process",IPCBUS_PROP_READONLY,
+		NULL,NULL,NULL);
+	snapshot->events=ipcbus_create_channel(app_bus,path,"Events");
+	if(snapshot->identity<0||snapshot->process<0||snapshot->events<0)goto done;
+	if(app_private_acl(snapshot->identity,snapshot->audience)<0||
+	   app_private_acl(snapshot->process,snapshot->audience)<0||
+	   app_private_acl(snapshot->events,snapshot->audience)<0)goto done;
+	if(ipcbus_property_set(snapshot->identity,identity)<0||
+	   ipcbus_property_set(snapshot->process,process)<0){
+		goto done;
+	}
+	result=0;
+done:
+	saved=errno;
+	if(mode_set)ipcbus_set_mode(app_bus,0555);
+	ipcbus_value_free(identity);ipcbus_value_free(process);
+	if(result<0){
+		if(snapshot->identity>=0)ipcbus_close(snapshot->identity);
+		if(snapshot->process>=0)ipcbus_close(snapshot->process);
+		if(snapshot->events>=0)ipcbus_close(snapshot->events);
+		snapshot->identity=snapshot->process=snapshot->events=-1;
+	}
+	errno=saved;return result;
+}
+
+static int app_event(const launch_child *child, const char *state)
+{
+	ipcbus_value *event=NULL,*detail=NULL;
+	app_snapshot *snapshot;
+
+	if (app_bus < 0 || !child || !state)
+		return ENODEV;
+	snapshot=app_snapshot_for(child);
+	if(!snapshot)return ENOSPC;
+	snapshot->used=true;
+	snapshot->instance=child->instance;
+	snapshot->audience=child->owner;
+	snapshot->package_generation=child->package_generation;
+	snapshot->revision=++app_revision;
+	strlcpy(snapshot->id,child->id,sizeof(snapshot->id));
+	strlcpy(snapshot->activity,child->activity,sizeof(snapshot->activity));
+	strlcpy(snapshot->mode,child->mode,sizeof(snapshot->mode));
+	strlcpy(snapshot->state,state,sizeof(snapshot->state));
+	if(snapshot->identity<0&&app_instance_create(snapshot)<0)return errno?:EIO;
+	{
+		ipcbus_value *process=app_process_value(snapshot);
+		if(!process||ipcbus_property_set(snapshot->process,process)<0){
+			ipcbus_value_free(process);return errno?:EIO;
+		}
+		ipcbus_value_free(process);
+	}
+	if(strcmp(state,"exited"))return 0;
+	if(snapshot->events<0)return ENODEV;
+	event=ipcbus_value_map();detail=ipcbus_value_map();
+	if(!event||!detail||
+	   ipcbus_value_set(detail,"reason",ipcbus_value_string("process-exit"))<0||
+	   ipcbus_value_set(event,"epoch",ipcbus_value_int(app_epoch))<0||
+	   ipcbus_value_set(event,"instance",ipcbus_value_int(snapshot->instance))<0||
+	   ipcbus_value_set(event,"revision",ipcbus_value_int(snapshot->revision))<0||
+	   ipcbus_value_set(event,"sequence",ipcbus_value_int(++snapshot->sequence))<0||
+	   ipcbus_value_set(event,"monotonic_ns",ipcbus_value_int(now_ns()))<0||
+	   ipcbus_value_set(event,"kind",ipcbus_value_string("exited"))<0||
+	   ipcbus_value_set(event,"detail",detail)<0){
+		ipcbus_value_free(event);ipcbus_value_free(detail);return ENOMEM;
+	}
+	int result=ipcbus_send_channel(snapshot->events,event)<0?errno:0;
+	ipcbus_value_free(event);return result;
+}
+
+static int app_channels_create(int bus){
+	(void)bus;
+	app_bus=bus;
+	for(size_t i=0;i<PKGD_MAX;i++){
+		memset(&app_snapshots[i],0,sizeof(app_snapshots[i]));
+		app_snapshots[i].identity=app_snapshots[i].process=app_snapshots[i].events=-1;
+	}
+	app_events=app_status=-1;
+	return 0;
 }
 
 static int child_stop(pid_t pid,bool force){
@@ -1625,6 +1812,8 @@ static void launch_reap(void){
 		int status;
 		pid_t result=waitpid(children[i].pid,&status,WNOHANG);
 		if(result==0||(result<0&&errno==EINTR)){i++;continue;}
+		if(result==children[i].pid)
+			(void)app_event(&children[i],"exited");
 		children[i]=children[--child_count];
 	}
 }
@@ -1639,6 +1828,7 @@ static int package_stop(const char*id,bool force){
 	for(size_t i=0;i<child_count;){
 		if(strcmp(children[i].id,id)){i++;continue;}
 		if(child_stop(children[i].pid,force)<0)return -1;
+		(void)app_event(&children[i],"exited");
 		children[i]=children[--child_count];
 	}
 	return 0;
@@ -1820,6 +2010,7 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	pkgd_record*records=NULL,*record=NULL;size_t count=0;
 	const pkgd_config*app=NULL;const char*activity=requested;
 	const pkgd_activity*selected=NULL;
+	uid_t owner;
 	char root_path[PKGD_PATH_MAX];
 	char fd_text[24],appns[CONF_PATH_MAX];
 	char*args[4];
@@ -1829,6 +2020,7 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	if(child_count>=PKGD_MAX){errno=EAGAIN;return -1;}
 	if(index_load(&records,&count)<0||record_find(records,count,id,&record)<0)goto done;
 	if(uid&&record->owner!=uid){errno=EACCES;goto done;}
+	owner=record->runtime;
 	uid=record->runtime;gid=record->runtime;
 	if(!record->registered||!(app=record_app(record))){errno=ENOENT;goto done;}
 	if(!activity[0])activity=app->launcher;
@@ -1921,8 +2113,17 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	}
 	close(executed[0]);executed[0]=-1;
 	app_child_track(child,uid);
-	strlcpy(children[child_count].id,id,sizeof(children[child_count].id));
-	children[child_count++].pid=child;
+	launch_child *launched=&children[child_count];
+	launched->pid=child;
+	launched->owner=owner;
+	launched->package_generation=record->manifest.code;
+	launched->instance=++next_instance;
+	strlcpy(launched->id,id,sizeof(launched->id));
+	strlcpy(launched->activity,selected->id,sizeof(launched->activity));
+	strlcpy(launched->mode,selected->launch_mode,sizeof(launched->mode));
+	child_count++;
+	(void)app_event(launched,"starting");
+	(void)app_event(launched,"running");
 	app_child_event=0;
 	result=0;
 done:
@@ -2122,6 +2323,25 @@ static int32_t apps_unregister(int bus,ipcbus_call*call,const ipcbus_message*msg
 }
 
 #ifdef PKGD_TEST
+void pkgd_test_auto_confirm(bool enable){test_auto_confirm=enable;}
+int pkgd_test_event_channel(int bus){
+	app_epoch=ipcbus_bus_id(bus);
+	test_external_event_bus=app_bus>=0&&app_bus!=bus;
+	app_channels_create(bus);
+	return bus;
+}
+int pkgd_test_owner_event_channel(int bus,uid_t uid){(void)uid;return pkgd_test_event_channel(bus);}
+int pkgd_test_event_path(char*path,size_t size){
+	if(!path||snprintf(path,size,"%s",PKGD_APPS_PATH)>=(int)size){errno=EINVAL;return -1;}
+	return 0;
+}
+int pkgd_test_owner_event_path(uid_t uid,char*path,size_t size){
+	(void)uid;
+	if(!path||snprintf(path,size,"%s/instances",PKGD_APPS_PATH)>=(int)size){errno=EINVAL;return -1;}
+	return 0;
+}
+void pkgd_test_fail_launch_ready(bool fail){(void)fail;}
+void pkgd_test_exit_launch_ready(bool exit_child){(void)exit_child;}
 int pkgd_test_admit(void){return admit()?0:-1;}
 void pkgd_test_release(void){release();}
 int pkgd_test_confirm(int bus){return confirm_at(bus,"/tests/pkgd-stall","Install package","timeout test",1);}
@@ -2150,6 +2370,12 @@ int pkgd_test_running(const char*id){
 	for(size_t i=0;i<child_count;i++)if(!strcmp(children[i].id,id))return 1;
 	return 0;
 }
+uint64_t pkgd_test_instance(const char*id){
+	launch_reap();
+	for(size_t i=0;i<child_count;i++)if(!strcmp(children[i].id,id))return children[i].instance;
+	errno=ENOENT;return 0;
+}
+int pkgd_test_stop(const char*id){return package_stop(id,true);}
 int pkgd_test_install_as(uid_t uid,gid_t gid,int fd){
 	if(!admit())return -1;
 	int bus=ipcbus_create(),result=bus<0?-1:install_fd(bus,uid,gid,fd,false),saved=errno;
@@ -2282,6 +2508,8 @@ int pkgd_service(volatile int*stop){
 	sigemptyset(&action.sa_mask);
 	if(sigaction(SIGCHLD,&action,NULL)<0)return -1;
 	if((bus=ipcbus_create())<0)return -1;
+	app_epoch=ipcbus_bus_id(bus);
+	if(app_channels_create(bus)<0){ipcbus_destroy(bus);return -1;}
 	if(ipcbus_set_policy(bus,PKGD_PATH,0,-1)<0||ipcbus_set_policy(bus,PKGD_APPS_PATH,0,-1)<0||
 	   ipcbus_set_policy(bus,PKGD_PACKAGES_PATH,0,-1)<0||ipcbus_set_mode(bus,0555)<0){ipcbus_destroy(bus);return -1;}
 	if(publish_policy(bus)<0){ipcbus_destroy(bus);return -1;}
@@ -2324,7 +2552,8 @@ int pkgd_service(volatile int*stop){
 	while(!*stop){
 		pkgd_snapshot_reap(false);
 		if(admit()){
-			if(app_child_event||app_children)app_children_reap(bus);
+			if((app_child_event||app_children)&&!test_external_event_bus)
+				app_children_reap(bus);
 			if(namespace_reconcile_pending)(void)app_namespaces_settle(bus);
 			if(tzdata_reconcile_pending)(void)tzdata_settle(bus);
 			release();
@@ -2336,5 +2565,7 @@ int pkgd_service(volatile int*stop){
 	for(size_t i=0;i<child_count;i++)(void)kill(children[i].pid,SIGTERM);
 	for(size_t i=0;i<child_count;i++)(void)child_stop(children[i].pid,true);
 	child_count=0;app_children_reap(bus);
-	ipcbus_destroy(bus);service_bus=-1;package_events_channel=-1;service_stop=NULL;return 0;
+	ipcbus_destroy(bus);service_bus=-1;package_events_channel=-1;service_stop=NULL;
+	app_bus=-1;app_events=app_status=-1;memset(app_snapshots,0,sizeof(app_snapshots));
+	return 0;
 }

@@ -52,6 +52,7 @@ typedef struct perm_cred{
 	uint8_t role;
 	char unit[64];
 	char role_unit[64];
+	uint64_t service_grants;
 }perm_cred;
 
 // a checked list, sorted by tag and id, never changed once made
@@ -63,6 +64,7 @@ typedef struct perm_acl{
 
 // kernel/task/perm.c: the current task's, root's for no task
 extern void perm_cred_current(perm_cred*cred);
+extern void perm_cred_task(perm_cred*cred,const task*t);
 extern bool perm_cred_in_group(const perm_cred*cred,uint32_t gid);
 
 header_func bool perm_capable(const perm_cred*cred,unsigned cap){

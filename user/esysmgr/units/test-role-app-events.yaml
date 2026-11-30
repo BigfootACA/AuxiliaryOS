@@ -1,0 +1,13 @@
+name: test-role-app-events
+type: service
+after: [base]
+service:
+  mode: once
+  security:
+    role: service
+    grants: [app-events]
+  console: null
+  actions:
+    start:
+      user: "1000"
+      execute: [/bin/role-probe, --app-events, allow, /run/pkgd-app-events-path, /run/pkgd-app-events-result]

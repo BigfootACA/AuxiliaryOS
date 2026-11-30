@@ -21,8 +21,8 @@
 #define ACL_MASK      0x10
 #define ACL_OTHER     0x20
 
-/* AuxiliaryOS ACL principal for the trusted desktop service role. */
-#define ACL_USER_DESKTOP_SERVICE ((unsigned int)0xfffffffd)
+/* AuxiliaryOS ACL principal for a service holding the named grant. */
+#define ACL_USER_SERVICE_CAPABILITY ((unsigned int)0xfffffffd)
 
 // e_perm
 #define ACL_READ    0x04

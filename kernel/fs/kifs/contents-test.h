@@ -24,6 +24,9 @@ KIFS_TEST_UNIT(unit_handheld_shell_smoke_wm,handheld-shell-smoke-wm,handheld-she
 KIFS_TEST_UNIT(unit_handheld_shell_smoke_desktop,handheld-shell-smoke-desktop,handheld-shell-smoke-desktop)
 KIFS_TEST_UNIT(unit_handheld_shell_smoke_mobile,handheld-shell-smoke-mobile,handheld-shell-smoke-mobile)
 KIFS_TEST_UNIT(unit_handheld_shell_smoke_handheld,handheld-shell-smoke-handheld,handheld-shell-smoke-handheld)
+KIFS_TEST_UNIT(unit_test_role_app_events,test-role-app-events,test-role-app-events)
+KIFS_TEST_UNIT(unit_test_role_no_app_events,test-role-no-app-events,test-role-no-app-events)
+KIFS_TEST_UNIT(unit_test_role_app_events_hold,test-role-app-events-hold,test-role-app-events-hold)
 KIFS_TEST_BIN(role_probe,role-probe,role-probe)
 KIFS_TEST_BIN(role_probe_other,role-probe-other,role-probe)
 

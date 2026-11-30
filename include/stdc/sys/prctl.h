@@ -21,6 +21,7 @@
 #define PR_AUX_SET_EXEC_ROLE   0x415801
 #define PR_AUX_GRANT_ADMIN     1
 #define PR_AUX_GRANT_ACCESSIBILITY 2
+#define PR_AUX_GRANT_APP_EVENTS 4
 #define AUX_ROLE_NONE          0
 #define AUX_ROLE_SERVICE       1
 #define AUX_ROLE_ADMIN         2

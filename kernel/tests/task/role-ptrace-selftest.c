@@ -24,7 +24,7 @@ static int role_ptrace_selftest(void){
 	subject->tgid=caller->tgid+123;
 	caller->cap_effective=caller->cap_permitted=NS_CAP_FULL;
 	caller->aux_role=AUX_ROLE_NONE;
-	task_aux_role_install(subject,AUX_ROLE_SERVICE,"ptrace-test",false);
+	task_aux_role_install(subject,AUX_ROLE_SERVICE,"ptrace-test",0);
 #define VERIFY(expr,text) do{ \
 	if(expr)passed++; \
 	else{failed++;log_error("FAIL: %s",text);} \
@@ -46,7 +46,7 @@ static int role_ptrace_selftest(void){
 	VERIFY(syscall_dispatch(SYS_prctl,4,1,0,0,0,0)==-EPERM,
 		"a role holder cannot make its image dumpable");
 	caller->mm=old_mm;
-	task_aux_role_install(subject,AUX_ROLE_NONE,NULL,false);
+	task_aux_role_install(subject,AUX_ROLE_NONE,NULL,0);
 	VERIFY(task_ptrace_may_access(subject,TASK_PTRACE_FSCREDS),
 		"role holders retain ordinary access to unlabelled tasks");
 	caller->aux_role=AUX_ROLE_NONE;

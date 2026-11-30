@@ -48,6 +48,8 @@ enum aux_role {
 	AUX_ROLE_ACCESSIBILITY,
 };
 
+#define AUX_SERVICE_GRANT_APP_EVENTS (UINT64_C(1) << 0)
+
 enum task_scope{
 	TASK_KERN,
 	TASK_USER,
@@ -428,6 +430,8 @@ struct task{
 	char aux_role_unit[64];
 	bool aux_role_grant_admin;
 	bool aux_role_grant_accessibility;
+	uint64_t aux_service_grants;
+	uint64_t aux_role_pending_grants;
 	uint32_t ngroups;
 	gid_t groups[TASK_NGROUPS];
 	/*

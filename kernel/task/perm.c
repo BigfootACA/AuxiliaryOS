@@ -18,8 +18,7 @@
 
 #define ACL_PERMS (ACL_READ|ACL_WRITE|ACL_EXECUTE)
 
-void perm_cred_current(perm_cred*cred){
-	task*t=task_current();
+void perm_cred_task(perm_cred*cred,const task*t){
 	memset(cred,0,sizeof(*cred));
 	cred->caps=t?t->cap_effective:NS_CAP_FULL;
 	if(!t)return;
@@ -31,6 +30,11 @@ void perm_cred_current(perm_cred*cred){
 	memcpy(cred->groups,t->groups,cred->ngroups*sizeof(cred->groups[0]));
 	cred->role=t->aux_role;
 	strlcpy(cred->role_unit,t->aux_role_unit,sizeof(cred->role_unit));
+	cred->service_grants=t->aux_service_grants;
+}
+
+void perm_cred_current(perm_cred*cred){
+	perm_cred_task(cred,task_current());
 }
 
 bool perm_cred_in_group(const perm_cred*cred,uint32_t gid){
@@ -56,12 +60,12 @@ int perm_check(const perm_cred*cred,uint32_t uid,uint32_t gid,uint32_t mode,cons
 		for(uint32_t i=0;i<acl->count;i++)
 			if(acl->ent[i].e_tag==ACL_USER&&
 				(acl->ent[i].e_id==cred->uid||
-				 (acl->ent[i].e_id==ACL_USER_DESKTOP_SERVICE&&
+				 (acl->ent[i].e_id==ACL_USER_SERVICE_CAPABILITY&&
 				  cred->role==AUX_ROLE_SERVICE&&
-				  !strcmp(cred->role_unit,"desktop-session")))){
-				r=granted(acl->ent[i].e_perm,mask,want);
-				goto decided;
-			}
+					  (cred->service_grants&AUX_SERVICE_GRANT_APP_EVENTS)))){
+					r=granted(acl->ent[i].e_perm,mask,want);
+					goto decided;
+				}
 		for(uint32_t i=0;i<acl->count;i++){
 			const struct posix_acl_xattr_entry*e=&acl->ent[i];
 			uint32_t id=e->e_tag==ACL_GROUP_OBJ?gid:e->e_id;

@@ -13,6 +13,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<sys/mount.h>
+#include<sys/prctl.h>
 #include<sys/stat.h>
 #include<sys/wait.h>
 #include<sys/window.h>
@@ -24,6 +25,7 @@
 #define TEST_UID 1001U
 #define TEST_GID 1001U
 #define TEST_MOUNT "/var/lib/auxiliaryos/pkgd-mount-test"
+static void broadcast_tests(void);
 #define BASE_MANIFEST \
 	"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"name\":\"1\",\"code\":1}," \
 	"\"minimumFramework\":1,\"desktopEntry\":\"/hello-world.desktop\"," \
@@ -1337,7 +1339,524 @@ done:
 	if(!store_state(0)&&unlink(PKGD_INDEX)==0)
 		check(1,"running-instance tests leave an empty package store");
 	else check(0,"running-instance tests leave an empty package store");
+	broadcast_tests();
 }
+
+struct broadcast_event_state{
+	bool exited,state,sequence_gap,detail_valid;
+	bool lost,resynced;
+	uint64_t sequence;
+	char path[PKGD_PATH_MAX];
+};
+
+static volatile int broadcast_service_stop;
+static pthread_t broadcast_service_thread;
+static bool broadcast_service_started;
+static pid_t broadcast_confd_child=-1;
+static bool broadcast_confd_owned;
+static void broadcast_service_stop_and_join(void);
+
+static bool broadcast_confd_start(void)
+{
+	int bus;
+	if((bus=ipcbus_create())>=0){
+		ipcbus_value*info=NULL;
+		bool ready=conf_namespace_current(bus,&info)==0;
+		ipcbus_value_free(info);ipcbus_destroy(bus);
+		if(ready)return true;
+	}
+	broadcast_confd_child=fork();
+	if(broadcast_confd_child<0)return false;
+	if(!broadcast_confd_child){
+		char*const argv[]={"/bin/confd",NULL};
+		execv(argv[0],argv);_exit(127);
+	}
+	broadcast_confd_owned=true;
+	for(unsigned i=0;i<100;i++){
+		int status;
+		pid_t waited=waitpid(broadcast_confd_child,&status,WNOHANG);
+		if(waited==broadcast_confd_child)return false;
+		bus=ipcbus_create();
+		if(bus>=0){
+			ipcbus_value*info=NULL;
+			bool ready=conf_namespace_current(bus,&info)==0;
+			ipcbus_value_free(info);ipcbus_destroy(bus);
+			if(ready)return true;
+		}
+		usleep(10000);
+	}
+	return false;
+}
+
+static void *broadcast_service_run(void *opaque)
+{
+	(void)opaque;
+	(void)pkgd_service(&broadcast_service_stop);
+	return NULL;
+}
+
+static bool broadcast_service_start(void)
+{
+	broadcast_service_stop=0;
+	if(!broadcast_confd_start())return false;
+	if(pthread_create(&broadcast_service_thread,NULL,broadcast_service_run,NULL)){
+		broadcast_service_stop_and_join();
+		return false;
+	}
+	broadcast_service_started=true;
+	for(unsigned i=0;i<100;i++){
+		int bus=ipcbus_create();
+		ipcbus_result result={0};
+		bool ready=bus>=0&&ipcbus_read_property(bus,PKGD_PATH,
+			"FrameworkVersion",&result)==0;
+		ipcbus_result_release(bus,&result);
+		if(bus>=0)ipcbus_destroy(bus);
+		if(ready)return true;
+		usleep(10000);
+	}
+	broadcast_service_stop_and_join();
+	return false;
+}
+
+static void broadcast_service_stop_and_join(void)
+{
+	if(broadcast_service_started){
+		broadcast_service_stop=1;
+		pthread_join(broadcast_service_thread,NULL);
+		broadcast_service_started=false;
+	}
+	if(broadcast_confd_owned&&broadcast_confd_child>0){
+		(void)kill(broadcast_confd_child,SIGTERM);
+		(void)waitpid(broadcast_confd_child,NULL,0);
+	}
+	broadcast_confd_child=-1;
+	broadcast_confd_owned=false;
+}
+
+static void broadcast_event_watch(int bus,int sub,const ipcbus_message*msg,void*opaque){
+	struct broadcast_event_state*state=opaque;
+	const char*kind;
+	(void)bus;(void)sub;
+	if(!state)return;
+	if(msg->type==IPCBUS_MSG_LOST){
+		ipcbus_result result={0};
+		state->lost=true;
+		if(!ipcbus_read_property(bus,state->path,"Process",&result)){
+			state->resynced=ipcbus_view_string(ipcbus_view_get(
+				result.value,"state"),NULL)!=NULL;
+			ipcbus_result_release(bus,&result);
+		}
+		return;
+	}
+	if(msg->type!=IPCBUS_MSG_EVENT)return;
+	kind=ipcbus_view_string(ipcbus_view_get(msg->value,"kind"),NULL);
+	if(kind&&!strcmp(kind,"exited"))state->exited=true;
+	if(ipcbus_view_get(msg->value,"state").at)state->state=true;
+	{
+		int64_t sequence;
+		ipcbus_view detail=ipcbus_view_get(msg->value,"detail");
+		const char *reason=ipcbus_view_string(ipcbus_view_get(detail,
+			"reason"),NULL);
+
+		if(ipcbus_view_int(ipcbus_view_get(msg->value,"sequence"),
+					  &sequence)&&sequence>0){
+			if(state->sequence&&(uint64_t)sequence!=state->sequence+1)
+				state->sequence_gap=true;
+			state->sequence=(uint64_t)sequence;
+		}
+		state->detail_valid=ipcbus_view_type(ipcbus_view_get(
+			msg->value,"detail"))==IPCBUS_TYPE_MAP&&reason&&
+			!strcmp(reason,"process-exit");
+	}
+}
+
+struct broadcast_prefix_state{bool changed;};
+static void broadcast_prefix_watch(int bus,int sub,const ipcbus_message*msg,void*opaque){
+	struct broadcast_prefix_state*state=opaque;
+	(void)bus;(void)sub;
+	if(state&&msg->type==IPCBUS_MSG_CHANGED)state->changed=true;
+}
+
+static int broadcast_property(int bus,const char*path,const char*name,
+	ipcbus_result*result){
+	memset(result,0,sizeof(*result));
+	return ipcbus_read_property(bus,path,name,result);
+}
+
+static int desktop_service_probe(int bus,const char*path){
+	ipcbus_value*args=ipcbus_value_map();
+	ipcbus_result result={0};
+	int error;
+
+	if(!args||ipcbus_value_set(args,"path",ipcbus_value_string(path))<0){
+		ipcbus_value_free(args);
+		return ENOMEM;
+	}
+	if(ipcbus_call_method(bus,"/desktop/session","TestAppRead",args,
+		&result)<0)
+		error=errno;
+	else
+		error=result.status<0?-result.status:0;
+	ipcbus_result_release(bus,&result);
+	ipcbus_value_free(args);
+	return error;
+}
+
+static bool service_app_events_probe(const char *unit, const char *expected)
+{
+	ipcbus_writer writer;
+	int fd, status;
+	char result[16] = {0};
+
+	unlink("/run/pkgd-app-events-result");
+	fd = open("/run/pkgd-app-events-result",
+		O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+	if (fd < 0 || fchmod(fd, 0666) < 0) {
+		if (fd >= 0)
+			close(fd);
+		return false;
+	}
+	close(fd);
+	ipcbus_writer_init(&writer, NULL, 0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer, "name");
+	ipcbus_write_string(&writer, unit);
+	ipcbus_write_map_end(&writer);
+	status = call_status("/system/esysmgr", "Start", &writer);
+	ipcbus_writer_fini(&writer);
+	if (status < 0) {
+		printf("app events probe %s start failed: %d\n", unit, status);
+		return false;
+	}
+	for (unsigned int attempt = 0; attempt < 100; attempt++) {
+		fd = open("/run/pkgd-app-events-result", O_RDONLY | O_CLOEXEC);
+		if (fd >= 0) {
+			ssize_t length = read(fd, result, sizeof(result) - 1);
+
+			close(fd);
+			if (length > 0) {
+				result[length] = 0;
+				printf("app events probe %s expected %s got %s", unit,
+					expected, result);
+				return !strncmp(result, expected, strlen(expected));
+			}
+		}
+		usleep(10000);
+	}
+	return false;
+}
+
+static bool service_app_events_hold_start(const char *path)
+{
+	ipcbus_writer writer;
+	int fd, status;
+	char result[32] = {0};
+	ssize_t length;
+
+	unlink("/run/pkgd-app-events-revoked");
+	unlink("/run/pkgd-app-events-done");
+	unlink("/run/pkgd-app-events-event");
+	unlink("/run/pkgd-app-events-fork-event");
+	fd = open("/run/pkgd-app-events-ready",
+		O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+	if (fd < 0 || fchmod(fd, 0666) < 0)
+	{
+		if (fd >= 0)
+			close(fd);
+		return false;
+	}
+	close(fd);
+	fd = open("/run/pkgd-app-events-revoked",
+		O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+	if (fd < 0 || fchmod(fd, 0666) < 0) {
+		if (fd >= 0)
+			close(fd);
+		return false;
+	}
+	close(fd);
+	fd = open("/run/pkgd-app-events-done",
+		O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+	if (fd < 0 || fchmod(fd, 0666) < 0) {
+		if (fd >= 0)
+			close(fd);
+		return false;
+	}
+	close(fd);
+	fd = open("/run/pkgd-app-events-event",
+		O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+	if (fd < 0 || fchmod(fd, 0666) < 0) {
+		if (fd >= 0)
+			close(fd);
+		return false;
+	}
+	close(fd);
+	fd = open("/run/pkgd-app-events-fork",
+		O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+	if (fd < 0 || fchmod(fd, 0666) < 0) {
+		if (fd >= 0)
+			close(fd);
+		return false;
+	}
+	close(fd);
+	fd = open("/run/pkgd-app-events-path",
+		O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+	if (fd < 0 || fchmod(fd, 0666) < 0) {
+		if (fd >= 0)
+			close(fd);
+		return false;
+	}
+	if (write(fd, path, strlen(path)) != (ssize_t)strlen(path)) {
+		close(fd);
+		return false;
+	}
+	close(fd);
+	ipcbus_writer_init(&writer, NULL, 0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer, "name");
+	ipcbus_write_string(&writer, "test-role-app-events-hold");
+	ipcbus_write_map_end(&writer);
+	status = call_status("/system/esysmgr", "Start", &writer);
+	ipcbus_writer_fini(&writer);
+	if (status < 0) {
+		printf("app events hold start failed: %d\n", status);
+		return false;
+	}
+	for (unsigned int attempt = 0; attempt < 100; attempt++) {
+		fd = open("/run/pkgd-app-events-ready", O_RDONLY | O_CLOEXEC);
+		if (fd >= 0) {
+			length = read(fd, result, sizeof(result) - 1);
+			close(fd);
+			if (length > 0) {
+				result[length] = 0;
+				printf("app events hold ready: %s", result);
+				return !strncmp(result, "allowed", 7);
+			}
+		}
+		usleep(10000);
+	}
+	return false;
+}
+
+static bool service_app_events_hold_revoke(void)
+{
+	int fd;
+	char result[16] = {0};
+	ssize_t length;
+
+	bool revoked=false;
+	for (unsigned int attempt = 0; attempt < 100; attempt++) {
+		fd = open("/run/pkgd-app-events-revoked", O_RDONLY | O_CLOEXEC);
+		if (fd >= 0) {
+			length = read(fd, result, sizeof(result) - 1);
+			close(fd);
+			if (length > 0) {
+				result[length] = 0;
+				printf("app events hold revoke marker: %s", result);
+			}
+			if (length >= 7 && !strncmp(result, "revoked", 7)){
+				revoked=true;
+				break;
+			}
+			if (length >= 5 && !strncmp(result, "error", 5))
+				break;
+		}
+		usleep(10000);
+	}
+	return revoked;
+}
+
+static void broadcast_tests(void){
+	char fixture_path[PKGD_PATH_MAX],hash[65],descriptor[PKGD_PATH_MAX],path[PKGD_PATH_MAX];
+	pkgd_manifest manifest={0};
+	int fd=-1,bus=-1,events=-1,prefix_ready[2]={-1,-1};
+	pid_t child=-1,prefix_child=-1;
+	uint64_t instance,runtime;pid_t app=-1;
+	struct broadcast_event_state event={0};
+	bool setup=false;
+	check(broadcast_service_start(),"start isolated pkgd service for broadcast tests");
+	if(snprintf(fixture_path,sizeof(fixture_path),"%s",fixture("hello-world.zip"))>=
+		(int)sizeof(fixture_path)||pkgd_read_archive(fixture_path,&manifest,hash)<0){
+		check(0,"load app broadcast fixture");return;
+	}
+	check(security_setup(),"provision app broadcast trust policy");
+	fd=open(fixture_path,O_RDONLY|O_CLOEXEC);
+	pkgd_test_auto_confirm(true);
+	int install_result=fd>=0?pkgd_test_install_as(TEST_UID,TEST_GID,fd):-1;
+	pkgd_test_auto_confirm(false);
+	check(install_result==0,
+		"install app broadcast fixture for its human owner");
+	if(fd>=0){close(fd);fd=-1;}
+	if(snprintf(descriptor,sizeof(descriptor),PKGD_STORE "/pkg-%.16s/application.desktop",hash)<
+		(int)sizeof(descriptor))
+		setup=apps_status("Register","hello-world",descriptor)==0;
+	check(setup,"register app broadcast fixture");
+	check(setup&&namespace_settle()==0,"settle app broadcast namespace");
+	bus=ipcbus_create();
+	check(bus>=0&&pkgd_test_event_channel(bus)>=0,"initialize app instance bus");
+	check(pipe(prefix_ready)==0,"create prefix watch synchronization");
+	prefix_child=fork();
+	if(!prefix_child){
+		int client,sub;struct broadcast_prefix_state state={0};char byte='r';
+		close(prefix_ready[0]);
+		if(prctl(PR_AUX_SET_EXEC_ROLE,0,0,0,0)<0||setgroups(0,NULL)<0||setgid(TEST_UID)<0||setuid(TEST_UID)<0||
+			(client=ipcbus_create())<0)_exit(1);
+		sub=ipcbus_watch_properties(client,PKGD_APPS_PATH "/instances",
+			broadcast_prefix_watch,&state);
+		if(sub<0){
+			if(errno!=EACCES||write(prefix_ready[1],&byte,1)!=1)_exit(1);
+			ipcbus_destroy(client);_exit(0);
+		}
+		if(write(prefix_ready[1],&byte,1)!=1)_exit(1);
+		for(unsigned int i=0;i<100;i++)(void)ipcbus_poll(client,100);
+		ipcbus_close(sub);ipcbus_destroy(client);_exit(state.changed?1:0);
+	}
+	close(prefix_ready[1]);prefix_ready[1]=-1;
+	if(prefix_ready[0]>=0){char byte;read(prefix_ready[0],&byte,1);}
+	app=pkgd_test_launch_as(TEST_UID,TEST_GID);
+	instance=pkgd_test_instance("hello-world");
+	check(app>0&&instance>0,"launch app for property ABI checks");
+	if(instance&&snprintf(path,sizeof(path),PKGD_APPS_PATH "/instances/i%llu",
+		(unsigned long long)instance)<(int)sizeof(path)){
+		ipcbus_result identity={0},process={0};
+		check(broadcast_property(bus,path,"Identity",&identity)==0&&
+			ipcbus_view_count(identity.value)==5&&
+			ipcbus_view_string(ipcbus_view_get(identity.value,"package"),NULL),
+			"instance Identity uses the documented schema");
+		check(broadcast_property(bus,path,"Process",&process)==0&&
+			ipcbus_view_count(process.value)==5&&
+			ipcbus_view_string(ipcbus_view_get(process.value,"state"),NULL)&&
+			!strcmp(ipcbus_view_string(ipcbus_view_get(process.value,"state"),NULL),"running"),
+			"instance Process is the property state authority");
+		ipcbus_result_release(bus,&identity);ipcbus_result_release(bus,&process);
+		events=ipcbus_subscribe(bus,path,"Events",broadcast_event_watch,&event);
+		strlcpy(event.path,path,sizeof(event.path));
+		check(events>=0,"subscribe to instance non-state events");
+		child=fork();
+		if(!child){
+			int client=ipcbus_create(),error=0;ipcbus_result one={0};
+			if(prctl(PR_AUX_SET_EXEC_ROLE,0,0,0,0)<0||setgroups(0,NULL)<0||setgid(TEST_UID)<0||setuid(TEST_UID)<0||client<0)
+				_exit(1);
+			error=broadcast_property(client,path,"Process",&one);
+			ipcbus_result_release(client,&one);ipcbus_destroy(client);
+			_exit(error<0&&errno==EACCES?0:1);
+		}
+		check(child>0&&child_exit(child)==0,"human owner cannot read private Process");
+		runtime=pkgd_test_runtime();
+		child=fork();
+		if(!child){
+			int client,sub=-1,watch=-1,ok=0,subscribe_error=0;
+			struct broadcast_prefix_state prefix={0};
+			ipcbus_result one={0};
+			if(prctl(PR_AUX_SET_EXEC_ROLE,0,0,0,0)<0||
+				setgroups(0,NULL)<0||setgid(1002)<0||setuid(1002)<0)_exit(1);
+			client=ipcbus_create();
+			if(client>=0&&broadcast_property(client,path,"Process",&one)<0&&
+				errno==EACCES){
+				sub=ipcbus_subscribe(client,path,"Events",broadcast_event_watch,NULL);
+				subscribe_error=errno;
+				watch=ipcbus_watch_properties(client,PKGD_APPS_PATH "/instances",
+					broadcast_prefix_watch,&prefix);
+				ok=sub<0&&subscribe_error==EACCES&&
+					(watch<0||!prefix.changed);
+			}
+			if(client>=0)ipcbus_result_release(client,&one);
+			if(sub>=0)
+				ipcbus_close(sub);
+			if(watch>=0)
+				ipcbus_close(watch);
+			if(client>=0)
+				ipcbus_destroy(client);
+			_exit(ok?0:1);
+		}
+		check(child>0&&child_exit(child)==0,
+			"a foreign app cannot read, subscribe or prefix-watch another owner");
+		{
+			int probe=desktop_service_probe(bus,path);
+
+			check(probe==0||probe==ENOENT||probe==ENODEV,
+				"the named desktop service role can read and watch the owner channel");
+		{
+			int path_fd = open("/run/pkgd-app-events-path",
+				O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+
+			check(path_fd >= 0 && write(path_fd, path, strlen(path)) ==
+				(ssize_t)strlen(path), "stage app instance path for service grants");
+			if (path_fd >= 0)
+				close(path_fd);
+			check(service_app_events_probe("test-role-app-events", "allowed"),
+				"a second service with the app-events grant can subscribe");
+			check(service_app_events_probe("test-role-no-app-events", "denied"),
+				"a service without the app-events grant is rejected");
+		}
+		}
+		child=fork();
+		if(!child){
+			int client,ok=0;ipcbus_result one={0};
+			if(setgroups(0,NULL)<0||setgid(runtime)<0||setuid(runtime)<0)_exit(1);
+			client=ipcbus_create();
+			ok=client>=0&&broadcast_property(client,path,"Process",&one)==0;
+			ipcbus_result_release(client,&one);if(client>=0)ipcbus_destroy(client);
+			_exit(ok?0:1);
+		}
+		check(child>0&&child_exit(child)==0,"runtime app principal can read private Process");
+		bool revoked_hold=service_app_events_hold_start(path);
+		check(revoked_hold,
+			"subscribe before revoking the live app-events grant");
+		if(revoked_hold)
+			check(service_app_events_hold_revoke(),
+				"revoke the live app-events grant");
+	if(revoked_hold) {
+		int fork_fd = open("/run/pkgd-app-events-fork", O_RDONLY | O_CLOEXEC);
+		char fork_result[16] = {0};
+		ssize_t fork_length = fork_fd >= 0 ? read(fork_fd, fork_result,
+							 sizeof(fork_result) - 1) : -1;
+
+		if (fork_fd >= 0)
+			close(fork_fd);
+		check(fork_length > 0 && !strncmp(fork_result, "denied", 6),
+			"a role-dropped child cannot prefix-subscribe on an inherited bus");
+	}
+		check(pkgd_test_stop("hello-world")==0,
+			"stop app while private watch is armed");
+		if(revoked_hold){
+			struct stat event_stat;
+			for(unsigned int i=0;i<400;i++){
+				int done_fd=open("/run/pkgd-app-events-done",O_RDONLY|O_CLOEXEC);
+				if(done_fd>=0){close(done_fd);break;}
+				usleep(10000);
+			}
+			check(!stat("/run/pkgd-app-events-event",&event_stat)&&
+				event_stat.st_size==0,
+				"revoked subscriber receives no later app event");
+		}
+		check(prefix_child>0&&child_exit(prefix_child)==0,
+			"prefix watcher cannot observe initial or terminal Process");
+		for(unsigned int i=0;i<30&&!event.exited;i++)(void)ipcbus_poll(bus,100);
+		check(event.exited&&!event.state&&event.sequence&&!event.sequence_gap&&
+			event.detail_valid,
+			"exit event has sequence/detail and carries no state replay");
+		{
+			ipcbus_message lost={.type=IPCBUS_MSG_LOST,.lost=1};
+
+			event.lost=event.resynced=false;
+			broadcast_event_watch(bus,events,&lost,&event);
+			check(event.lost&&event.resynced,
+				"app LOST resyncs the authoritative Process property");
+		}
+		memset(&process,0,sizeof(process));
+		check(broadcast_property(bus,path,"Process",&process)==0&&
+			!strcmp(ipcbus_view_string(ipcbus_view_get(process.value,"state"),NULL),"exited"),
+			"Process records terminal state after exit");
+		ipcbus_result_release(bus,&process);
+	}
+	if(prefix_ready[0]>=0)close(prefix_ready[0]);
+	if(prefix_ready[1]>=0)close(prefix_ready[1]);
+	if(events>=0)ipcbus_close(events);
+	if(bus>=0)ipcbus_destroy(bus);
+	if(setup){(void)apps_status("Unregister","hello-world",NULL);(void)pkgd_test_remove("hello-world");}
+	broadcast_service_stop_and_join();
+}
+
 
 static void publisher_tests(const char*first,const char*second){
 	check(fixture_key_setup("other.pem","/keys/other")&&authenticate_fixture("other-v2.zip")==0,"trust a second publisher for takeover tests");
@@ -1913,6 +2432,11 @@ static void window_acl_test(void){
 }
 
 int main(int argc,char**argv){
+	if(argc==2&&!strcmp(argv[1],"--broadcast")){
+		broadcast_tests();
+		printf("pkgd broadcast selftest: %u checks, %u failures\n",checks,failures);
+		return failures?1:0;
+	}
 	if(argc==2&&!strcmp(argv[1],"--window-acl")){
 		window_acl_test();
 		printf("apphost window ACL: %u checks, %u failures\n",checks,failures);

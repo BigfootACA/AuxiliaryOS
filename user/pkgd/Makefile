@@ -7,6 +7,7 @@ target-flags-user-pkgd += -I$(TOPDIR)/include -I$(TOPDIR)/libs/mxml \
 	-I$(TOPDIR)/libs/libzip -I$(TOPDIR)/libs/libzip/upstream/lib $(mbedtls-user-flags)
 target-flags-user-pkgd += -fno-lto $(stack-unlimited)
 target-flags-user-pkgd-tests-service.c.o += $(target-flags-user-pkgd) -DPKGD_TEST
+target-flags-user-ktests-obj-user-pkgd-tests-service.c.o += $(target-flags-user-pkgd) -DPKGD_TEST
 target-flags-user-pkgd-tests-selftest.c.o += -DPKGD_TEST
 $(O)/user/pkgd/tests/service.c.o $(O)/user/ktests/obj/user/pkgd/tests/service.c.o: $(TOPDIR)/user/pkgd/service.c
 target-flags-user-pkg += $(target-flags-user-pkgd)

@@ -27,7 +27,7 @@ service:
     AUX_ACCESSIBILITY_LOG: /run/desktop-session-assistive.log
   security:
     role: service
-    grants: [accessibility]
+    grants: [accessibility, app-events]
   console: log
   actions:
     start:

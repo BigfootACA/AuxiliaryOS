@@ -155,19 +155,23 @@ static void test_inherit(void){
 static void test_service_principal(void){
 	static const entry acl_entries[]={
 		{ACL_USER_OBJ,PERM_READ,ACL_UNDEFINED_ID},
-		{ACL_USER,PERM_READ,ACL_USER_DESKTOP_SERVICE},
+		{ACL_USER,PERM_READ,ACL_USER_SERVICE_CAPABILITY},
 		{ACL_GROUP_OBJ,0,ACL_UNDEFINED_ID},
 		{ACL_MASK,PERM_READ,ACL_UNDEFINED_ID},
 		{ACL_OTHER,0,ACL_UNDEFINED_ID},
 	};
 	perm_acl *acl=NULL;
-	perm_cred desktop={.role=AUX_ROLE_SERVICE},other={.role=AUX_ROLE_SERVICE};
-	strlcpy(desktop.role_unit,"desktop-session",sizeof(desktop.role_unit));
+	perm_cred capable={.uid=1001,.gid=1001,.role=AUX_ROLE_SERVICE,
+		.service_grants=AUX_SERVICE_GRANT_APP_EVENTS},other={.uid=1001,
+		.gid=1001,.role=AUX_ROLE_SERVICE},override={.uid=1002,.gid=1002,
+		.caps=UINT64_C(1)<<NS_CAP_DAC_OVERRIDE};
+	strlcpy(capable.role_unit,"app-events",sizeof(capable.role_unit));
 	strlcpy(other.role_unit,"pkgd",sizeof(other.role_unit));
 	check(!parse(acl_entries,ARRAY_SIZE(acl_entries),&acl)&&acl&&
-		!perm_check(&desktop,1,1,0,acl,PERM_READ)&&
-		perm_check(&other,1,1,0,acl,PERM_READ)==EACCES,
-		"trusted service role receives the named app ACL and ordinary users do not");
+		!perm_check(&capable,1,1,040,acl,PERM_READ)&&
+		perm_check(&other,1,1,040,acl,PERM_READ)==EACCES&&
+		!perm_check(&override,1,1,040,acl,PERM_WRITE),
+		"the app-events service capability receives the named app ACL");
 	perm_acl_put(acl);
 }
 

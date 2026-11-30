@@ -46,6 +46,7 @@
 #define PR_AUX_SET_EXEC_ROLE   0x415801
 #define PR_AUX_GRANT_ADMIN     1
 #define PR_AUX_GRANT_ACCESSIBILITY 2
+#define PR_AUX_GRANT_APP_EVENTS 4
 #define PR_CAP_AMBIENT         47
 #define PR_CAP_AMBIENT_IS_SET  1
 #define PR_CAP_AMBIENT_RAISE   2
@@ -86,14 +87,15 @@ static intn_t set_exec_role(task *t, uintn_t role, uintn_t unit_addr, uintn_t fl
 	char unit[64] = {0};
 	int r;
 
-	if (flags & ~(uintn_t)(PR_AUX_GRANT_ADMIN|PR_AUX_GRANT_ACCESSIBILITY))
+	if (flags & ~(uintn_t)(PR_AUX_GRANT_ADMIN|PR_AUX_GRANT_ACCESSIBILITY|
+		PR_AUX_GRANT_APP_EVENTS))
 		return -EINVAL;
 	if (role < AUX_ROLE_NONE || role > AUX_ROLE_ACCESSIBILITY)
 		return -EINVAL;
 	if (role == AUX_ROLE_NONE) {
 		if (flags)
 			return -EINVAL;
-		task_aux_role_install(t,AUX_ROLE_NONE,NULL,false);
+		task_aux_role_install(t,AUX_ROLE_NONE,NULL,0);
 		return 0;
 	}
 	if (role == AUX_ROLE_ADMIN) {
@@ -104,6 +106,7 @@ static intn_t set_exec_role(task *t, uintn_t role, uintn_t unit_addr, uintn_t fl
 		t->aux_role_grant_admin = false;
 		t->aux_role_service_uid = 0;
 		t->aux_role_service_gid = 0;
+		t->aux_role_pending_grants = 0;
 		t->aux_role_unit[0] = 0;
 		return 0;
 	}
@@ -150,6 +153,8 @@ static intn_t set_exec_role(task *t, uintn_t role, uintn_t unit_addr, uintn_t fl
 	t->aux_role_grant_admin = (flags & PR_AUX_GRANT_ADMIN) != 0;
 	t->aux_role_grant_accessibility =
 		(flags & PR_AUX_GRANT_ACCESSIBILITY) != 0;
+	t->aux_role_pending_grants = flags & PR_AUX_GRANT_APP_EVENTS ?
+		AUX_SERVICE_GRANT_APP_EVENTS : 0;
 	strlcpy(t->aux_role_unit, unit, sizeof(t->aux_role_unit));
 	return 0;
 }

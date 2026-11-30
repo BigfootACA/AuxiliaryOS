@@ -113,6 +113,7 @@ typedef struct service{
 	bool role_none;
 	bool grants_admin;
 	bool grants_accessibility;
+	bool grants_app_events;
 	bool startup_pipe;
 	svc_console console;
 	char*console_path;
@@ -439,8 +440,6 @@ static int service_parse(unit*u,const cfg*c,char*error,size_t len){
 		} else if (!strcmp(key, "security")) {
 			const char *role;
 			char **grants;
-			size_t grant_count;
-			bool grants_valid = true;
 			const cfg *grants_cfg = cfg_get(v, "grants");
 
 			if (v->kind != CFG_MAP)
@@ -454,25 +453,29 @@ static int service_parse(unit*u,const cfg*c,char*error,size_t len){
 			s->role_service = !strcmp(role, "service");
 			s->role_none = !strcmp(role, "none");
 			if (grants_cfg) {
+				size_t grant_count = 0;
+
 				grants = cfg_strings(grants_cfg);
-				grant_count = 0;
-				while (grants && grants[grant_count]) {
-					if (grant_count >= 2 ||
-						(strcmp(grants[grant_count], "admin") &&
-						 strcmp(grants[grant_count], "accessibility"))) {
-						grants_valid = false;
-						break;
-					}
-					grant_count++;
-				}
-				if (!grants || !grants[0] || !grants_valid) {
+				if (!grants || !grants[0]) {
 					strv_free(grants);
-					FAIL("%s: security grants is admin/accessibility", u->name);
+					FAIL("%s: security grants is nonempty", u->name);
 				}
-				s->grants_admin = !strcmp(grants[0], "admin") ||
-					(grants[1] && !strcmp(grants[1], "admin"));
-				s->grants_accessibility = !strcmp(grants[0], "accessibility") ||
-					(grants[1] && !strcmp(grants[1], "accessibility"));
+				for (size_t i = 0; grants[i]; i++) {
+					if (++grant_count > 2) {
+						strv_free(grants);
+						FAIL("%s: too many security grants", u->name);
+					}
+					if (!strcmp(grants[i], "admin"))
+						s->grants_admin = true;
+					else if (!strcmp(grants[i], "accessibility"))
+						s->grants_accessibility = true;
+					else if (!strcmp(grants[i], "app-events"))
+						s->grants_app_events = true;
+					else {
+						strv_free(grants);
+						FAIL("%s: unknown security grant", u->name);
+					}
+				}
 				strv_free(grants);
 			}
 		}else if(!strcmp(key,"actions")){
@@ -927,9 +930,13 @@ static void child_run(unit*u,service*s,svc_action*a,int err,int*fds,int nfds,int
 		goto fail;
 	}
 	if (s->role_service) {
+		unsigned long role_grants = s->grants_admin ? PR_AUX_GRANT_ADMIN : 0;
+
+		if (s->grants_app_events)
+			role_grants |= PR_AUX_GRANT_APP_EVENTS;
 		if (prctl(PR_AUX_SET_EXEC_ROLE, AUX_ROLE_SERVICE, u->name,
-			(s->grants_admin ? PR_AUX_GRANT_ADMIN : 0) |
-			(s->grants_accessibility ? PR_AUX_GRANT_ACCESSIBILITY : 0), 0) < 0) {
+			role_grants | (s->grants_accessibility ?
+			PR_AUX_GRANT_ACCESSIBILITY : 0), 0) < 0) {
 			e = errno;
 			goto fail;
 		}

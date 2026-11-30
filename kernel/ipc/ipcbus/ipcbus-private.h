@@ -448,11 +448,13 @@ struct ipcbus_sub{
 	ipcbus_entry*entry;
 	ipcbus_conn*conn;
 	file*bus;
+	// the task that made this subscription; its credentials are refreshed locally
+	task*maker;
 	uint64_t cookie;
 	uint8_t mode;
 	// IPCBUS_SUB_PREFIX: what of
 	uint8_t kind;
-	// the ids of its maker, root's for the kernel, which what it gets is checked against
+	// kernel subscriptions carry their caller identity here
 	perm_cred cred;
 	// the caller a per-reader property value is made for
 	ipcbus_kread read_ctx;
