@@ -200,7 +200,7 @@ static int display_safe_area_selftest(void){
 		!display_safe_area_pixel_allowed(&area,240,240,0,0)&&
 		display_safe_area_pixel_allowed(&area,240,240,120,120)&&
 		display_safe_area_content_rect(&area,240,240,&content)==0&&
-		content.s.x==36&&content.s.y==36&&content.d.x==204&&content.d.y==204,
+		content.s.x==35&&content.s.y==35&&content.d.x==205&&content.d.y==205,
 		"an eccentric circle parses, masks corners and supplies its inscribed work area");
 	check(!fdt_setprop(tree,offset,"auxiliaryos,visible-circle",short_circle,sizeof(short_circle))&&
 		display_safe_area_parse(&node,&area)==EINVAL,
@@ -212,8 +212,8 @@ static int display_safe_area_selftest(void){
 		display_safe_area_pixel_allowed(&area,240,240,0,120)&&
 		display_safe_area_pixel_allowed(&area,240,240,10,10)&&
 		display_safe_area_content_rect(&area,240,240,&content)==0&&
-		content.s.x==20&&content.s.y==0&&content.d.x==220&&content.d.y==240,
-		"rounded corners reject the outer quarter and keep a conservative rectangle");
+		content.s.x==6&&content.s.y==6&&content.d.x==234&&content.d.y==234,
+		"rounded corners reject the outer quarter and keep the largest rectangle");
 	display_safe_area_clear(&area);
 	area.corner_radius[0]=20,area.corner_radius[1]=0;
 	area.corner_radius[2]=0,area.corner_radius[3]=2;
