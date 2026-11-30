@@ -1,8 +1,9 @@
 # Described panel size
 
 Design date: 2026-12-01. Source baseline: `ac527f30c` (`feat/qcs7790-smp2p`).
-Status: revision 1, for review by two non-author model families. Nothing is
-implemented.
+Status: revision 2, for review by two non-author model families. Revision 1
+(`8d7c1766a`) had the helper take over the live reading; appendix A says why
+revision 2 does not. Nothing is implemented.
 
 A machine description (docs/design/machine-description.md) may state the
 physical size of a panel's active area when the live device tree does not.
@@ -92,34 +93,34 @@ served as `EINVAL` by `machine_description_node_read_u32()` as today.
 
 ### 3.3 Consumer: the display core
 
-A new helper in the display core:
+Each caller keeps its own reading of the live binding, because the bindings
+differ: the downstream reader also accepts sizes written in tenths of a
+millimetre (a value above half the pixel count is read as tenths), which a
+described size in panel-common millimetres must never go through. A new
+helper in the display core serves only the fallback:
 
 ```c
-/* The active area of a panel, mm: the live binding first, else a description. */
-int display_panel_physical_size(of_node*panel,const char*width_property,
-	const char*height_property,uint32_t*width_mm,uint32_t*height_mm);
+/* A described active area, mm, for a panel whose live node states no size. */
+int display_panel_described_size(of_node*panel,const char*const*live_names,
+	uint32_t*width_mm,uint32_t*height_mm);
 ```
 
-1. If the live node has both `width_property` and `height_property` (the
-   caller's binding), use them when each is in 1 to 4000; otherwise
-   `EINVAL`, and the description is not consulted.
-2. If the live node has either of them, or either of the panel-common names
+1. `live_names` is the caller's NULL-terminated list of its binding's size
+   properties. If the live node has any of them, or either panel-common name
    (`width-mm`, `height-mm`), the description is shadowed: `ENODATA`. A
-   half-stated live size is the DT's statement, not a gap to fill.
-3. Else read `width-mm` and `height-mm` through
+   half-stated or zero live size is the DT's statement, not a gap to fill.
+2. Else read `width-mm` and `height-mm` through
    `machine_description_node_read_u32()`. Both found and each in 1 to 4000:
-   return them and log once at INFO `physical size <w>x<h> mm from the
-   machine description`. Either out of range: `EINVAL`, logged at WARN. Not
-   found: `ENODATA`.
+   return them and log at INFO `physical size <w>x<h> mm from the machine
+   description`. Either out of range or malformed: `EINVAL`, logged at WARN.
+   Not found: `ENODATA`.
 
-Callers:
+Callers, each only when its live reading found no usable size:
 
-- `display_panel_register()` calls it with `width-mm`/`height-mm` when the
-  driver has not set a size, replacing its own reads.
-- `dsi_downstream_physical_size()` calls it with
-  `qcom,mdss-pan-physical-width-dimension`/`-height-dimension`, replacing its
-  own reads. Today it treats a zero value as absent; under the helper a zero
-  live value is `EINVAL` and leaves the size unset, the same outcome.
+- `display_panel_register()` (`width-mm`/`height-mm`) when the driver has not
+  set a size;
+- `dsi_downstream_physical_size()` (`qcom,mdss-pan-physical-width-dimension`
+  and `-height-dimension`). Its tenths rule stays on the live values only.
 
 Neither caller fails registration on an error: a panel without a size is
 registered as today, with no size.
@@ -178,16 +179,19 @@ Machine description (generic code):
 - Two entries on one node, each with the pair: neither serves.
 - A live `width-mm` on the node shadows the described one (existing rule).
 
-Display core helper:
+Through the two existing readers, so every case runs on the pre-change code
+too (`panel-size` selftest):
 
-- live caller binding, both valid: live values; the description not read;
-- live caller binding, one zero: `EINVAL`, the description not read;
-- live node with only one size property: `ENODATA`;
-- no live size, a description pair: the described values, one INFO line;
-- no live size, a described value of 0 or 4001: `EINVAL`;
-- no live size, no description: `ENODATA`;
-- the downstream DSI caller with the fixture tree of
-  `qcom-display-dt-selftest.c`: described size reaches the connector.
+- downstream: no live size and a described pair: the described size;
+- downstream: a live size wins; a live size in tenths is still read as tenths;
+- downstream: a live zero, a half-stated live size, or a panel-common size
+  property on the node: no size, the description not used;
+- downstream: a described 0 or 4001 is refused; 4000 is accepted;
+- downstream: a described 600 x 1000 on a 1080 x 1920 mode stays 600 x 1000
+  (the tenths rule is the live binding's only);
+- panel-common: a described pair fills an unset size; a driver-set size and a
+  live `width-mm`/`height-mm` win; a half-stated live size shadows;
+- either: no description and no live size: no size.
 
 Reds: each case on the pre-change commit, or a mutation where the pre-change
 code cannot express it.
@@ -220,3 +224,13 @@ One RAM boot of the merged tip:
 
 - Whether the secondary size of 102 x 76 mm matches the glass: the vendor value
   is used until a measurement says otherwise.
+
+## Appendix A. Revision 2
+
+Writing the tests of section 6.1 against the pre-change code showed that
+`dsi_downstream_physical_size()` reads a live value above half the pixel
+count as tenths of a millimetre. Revision 1's helper read the live binding for
+both callers, so it would either drop that rule or apply it to described
+sizes, which are millimetres. Revision 2 leaves each caller's live reading as
+it is and gives the helper only the fallback (section 3.3), with tests that the
+tenths rule still applies to live values and never to described ones.
