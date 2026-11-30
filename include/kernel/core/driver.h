@@ -116,6 +116,11 @@ union device_feature{
 		bool early:1;
 		/* Resource real addresses are already CPU physical addresses. */
 		bool physical_resources:1;
+		/*
+		 * A serial device with one private tty node of its own: the generic
+		 * tty paths (population, console choice, console=, logging) skip it.
+		 */
+		bool private_tty:1;
 		#endif
 	};
 };

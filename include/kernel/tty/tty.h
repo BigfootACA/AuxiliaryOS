@@ -18,6 +18,22 @@ extern int tty_populate_backend(device*backend);
 extern bool tty_is_initialized(void);
 extern bool tty_console_backend_selected(const char*name,device*backend,bool*known);
 extern int tty_register_port(const char*name,unsigned major_no,unsigned minor_no,device*backend);
+/* As tty_register_port(), creating the node with mode at once (no later chmod). */
+extern int tty_register_port_mode(const char*name,unsigned major_no,unsigned minor_no,device*backend,uint32_t mode);
+/*
+ * A stable name for a serial host: the next index of its driver's tty class,
+ * reserved once (the same index on every later call). Registration of the
+ * host's own tty, and of a private port named after it, use that index, so a
+ * failed attempt never consumes a name.
+ */
+extern int tty_reserve_index(device*host,unsigned*index);
+extern int tty_reserved_index(device*host,unsigned*index);
+/*
+ * One node named after host's reserved index (its driver's prefix), created
+ * at mode, backed by dev, which must be a started serial device marked
+ * features.private_tty. Never a console, a tty0 or tty alias, or a logger.
+ */
+extern int tty_register_private_port(device*dev,device*host,uint32_t mode);
 extern int pty_init(void);
 extern int pty_selftest(void);
 struct file;

@@ -23,6 +23,7 @@
 #include<kernel/tty/serial.h>
 #include<kernel/tty/serdev.h>
 #include<kernel/tty/tty.h>
+#include<kernel/task/sync.h>
 #include"tty-private.h"
 
 typedef struct tty_class{
@@ -44,10 +45,91 @@ bool tty_is_initialized(void){
 static bool serial_output(device*dev){
 	serial_driver*drv;
 	if(!dev||!dev->driver||dev->status!=DEVICE_STARTED)return false;
+	/* A private tty never enters population, console choice or logging. */
+	if(dev->features.private_tty)return false;
 	if(dev->driver->type!=DRIVER_SERIAL)return false;
 	if(serdev_controller_attached(dev))return false;
 	drv=(serial_driver*)dev->driver;
 	return drv->putc||drv->write;
+}
+
+static tty_class*tty_find_class(
+	tty_class*classes,size_t count,const serial_tty*meta
+);
+
+/* Names reserved for serial hosts (tty_reserve_index()), kept for the life of the kernel. */
+#define TTY_RESERVATIONS 32U
+typedef struct tty_reservation{
+	device*host;
+	tty_class*class;
+	unsigned index;
+}tty_reservation;
+static tty_reservation reservations[TTY_RESERVATIONS];
+static size_t reservation_count;
+static mutex reservation_lock=mutex_initiator("tty-reservations");
+
+static tty_reservation*reservation_find_locked(device*host){
+	for(size_t i=0;i<reservation_count;i++)if(reservations[i].host==host)return &reservations[i];
+	return NULL;
+}
+
+static tty_class*class_for_locked(const serial_tty*meta){
+	tty_class*class=tty_find_class(classes,class_count,meta);
+	if(class)return class;
+	if(class_count>=ARRAY_SIZE(classes))return NULL;
+	class=&classes[class_count++];
+	class->name_prefix=meta->name_prefix;
+	class->major=meta->major;
+	class->minor=meta->minor;
+	class->next_index=meta->index;
+	class->count=0;
+	return class;
+}
+
+int tty_reserve_index(device*host,unsigned*index){
+	tty_reservation*reservation;
+	int r=0;
+	if(!host||!host->driver||host->driver->type!=DRIVER_SERIAL||!index)RET(EINVAL);
+	const serial_tty*meta=&((serial_driver*)host->driver)->tty;
+	if(!meta->name_prefix||!meta->name_prefix[0])RET(EINVAL);
+	mutex_lock_uninterruptible(&reservation_lock);
+	if(!(reservation=reservation_find_locked(host))){
+		tty_class*class=class_for_locked(meta);
+		if(!class||reservation_count>=TTY_RESERVATIONS)r=ENOSPC;
+		else{
+			reservation=&reservations[reservation_count++];
+			reservation->host=host,reservation->class=class;
+			reservation->index=class->next_index++;
+		}
+	}
+	if(!r)*index=reservation->index;
+	mutex_unlock(&reservation_lock);
+	return r;
+}
+
+int tty_reserved_index(device*host,unsigned*index){
+	tty_reservation*reservation;
+	if(!host||!index)RET(EINVAL);
+	mutex_lock_uninterruptible(&reservation_lock);
+	reservation=reservation_find_locked(host);
+	if(reservation)*index=reservation->index;
+	mutex_unlock(&reservation_lock);
+	return reservation?0:ENOENT;
+}
+
+/* Private ports take minor numbers above the generic ones, so they never collide. */
+#define TTY_PRIVATE_MINOR_BASE 0x800U
+
+int tty_register_private_port(device*dev,device*host,uint32_t mode){
+	char name[32];
+	unsigned index;
+	int r;
+	if(!dev||!host||!host->driver||host->driver->type!=DRIVER_SERIAL)RET(EINVAL);
+	if(!dev->features.private_tty)RET(EINVAL);
+	if((r=tty_reserved_index(host,&index)))return r;
+	const serial_tty*meta=&((serial_driver*)host->driver)->tty;
+	snprintf(name,sizeof(name),"%s%u",meta->name_prefix,index);
+	return tty_register_port_mode(name,meta->major,meta->minor+TTY_PRIVATE_MINOR_BASE+index,dev,mode);
 }
 
 static tty_class*tty_find_class(
@@ -113,9 +195,14 @@ static int tty_register_backend(
 		class->next_index=meta->index;
 		class->count=0;
 	}
+	mutex_lock_uninterruptible(&reservation_lock);
+	tty_reservation*reservation=reservation_find_locked(backend);
+	unsigned reserved=reservation?reservation->index:0;
+	mutex_unlock(&reservation_lock);
 	for(i=0;i<meta->count;i++){
 		bool existing_console;
-		index=class->next_index++;
+		/* A reserved name is the host's on every attempt; others take the next index. */
+		index=reservation&&!i?reserved:class->next_index++;
 		snprintf(name,sizeof(name),"%s%u",meta->name_prefix,index);
 		existing_console=boot_serial_console_selected(backend);
 		if(unlikely((r=tty_register_port(

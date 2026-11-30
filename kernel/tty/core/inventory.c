@@ -8,6 +8,7 @@
 #include<sys/stat.h>
 #include<kernel/fs/devtmpfs.h>
 #include<kernel/tty/serial.h>
+#include<kernel/tty/tty.h>
 #include<kernel/core/kernel.h>
 
 list*tty_ports;
@@ -213,6 +214,10 @@ int tty_endpoint_record_get(tty_endpoint*endpoint,tty_record*record){
 }
 
 int tty_register_port(const char*name,unsigned major_no,unsigned minor_no,device*backend){
+	return tty_register_port_mode(name,major_no,minor_no,backend,0660);
+}
+
+int tty_register_port_mode(const char*name,unsigned major_no,unsigned minor_no,device*backend,uint32_t mode){
 	tty_endpoint*endpoint=NULL;
 	tty_port*port=NULL;
 	list*entry;
@@ -266,7 +271,7 @@ int tty_register_port(const char*name,unsigned major_no,unsigned minor_no,device
 	endpoint->console=!strcmp(name,"console");
 	strlcpy(endpoint->name,name,sizeof(endpoint->name));
 	tty_port_ref(port);
-	r=devfs_register(name,FILE_CHAR,endpoint->dev,0660,&tty_ops,endpoint);
+	r=devfs_register(name,FILE_CHAR,endpoint->dev,mode,&tty_ops,endpoint);
 	if(r){
 		tty_endpoint_put(endpoint);
 		goto fail_port;
