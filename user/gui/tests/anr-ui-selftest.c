@@ -123,7 +123,7 @@ int main(void){
 		"manager visibility loss cancels a live probe before its deadline");
 	check(gui_window_client_manager_set_visible(&manager,id,true,5)==0,
 		"manager visibility restore succeeds after probe cancellation");
-	check(gui_window_client_manager_inject_key(&manager,id,KEY_ENTER,true,6)==0&&
+	check(gui_window_client_manager_inject_key(&manager,id,KEY_F1,true,6)==0&&
 		dispatch_window(window)==0&&
 		gui_window_client_ui_probe(aux_lv_window_client(window),&first)==0&&
 		first.state==WINDOW_UI_PROBE_PENDING,
