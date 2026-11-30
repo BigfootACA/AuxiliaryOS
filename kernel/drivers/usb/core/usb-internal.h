@@ -43,6 +43,7 @@ extern bool usb_callback_conflicts_hcd(usb_hcd*hcd);
 extern bool usb_callback_conflicts_device(usb_device*udev);
 extern int usb_device_begin_configuration(usb_device*udev,usb_interface*owned_probe);
 extern int usb_device_begin_interface_configuration(usb_device*udev,usb_interface*owned_probe);
+extern int usb_device_begin_unclaimed_configuration(usb_device*udev);
 extern void usb_device_end_configuration(usb_device*udev);
 extern int usb_device_begin_configuration_read(usb_device*udev);
 extern void usb_device_end_configuration_read(usb_device*udev);

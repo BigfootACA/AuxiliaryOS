@@ -317,6 +317,16 @@ file*test_usbfs_abi(usb_test_state*state,usb_device*udev){
 		"unbind kernel interfaces before a usbfs configuration change"
 	);
 	configuration=udev->config.bConfigurationValue;
+	{
+		int read_guard=usb_device_begin_configuration_read(udev);
+		int reconfigure=read_guard;
+		if(!read_guard){
+			reconfigure=usb_set_configuration_unclaimed(udev,configuration);
+			usb_device_end_configuration_read(udev);
+		}
+		check(!read_guard&&!reconfigure,
+			"allow same-task usbfs reconfiguration while its reader is held");
+	}
 	check(
 		usb_set_interface(&udev->interfaces[1],1)==0&&state->alternate==1&&
 		mm_write_user(mm,base,&configuration,sizeof(configuration))==0&&

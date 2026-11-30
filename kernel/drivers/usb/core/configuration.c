@@ -89,7 +89,9 @@ static int usb_set_configuration_impl(
 	bool disconnected=false;
 	int r=0;
 	if(unlikely(!udev||(!udev->enumerating&&!udev->registered)))RET(ENODEV);
-	if(unlikely((r=usb_device_begin_configuration(udev,NULL))!=0))return r;
+	if(unlikely((r=(require_unclaimed?
+		usb_device_begin_unclaimed_configuration(udev):
+		usb_device_begin_configuration(udev,NULL)))!=0))return r;
 	if(require_unclaimed){
 		spinlock_lock(&usb_lock);
 		for(unsigned i=0;i<udev->num_interfaces;i++){

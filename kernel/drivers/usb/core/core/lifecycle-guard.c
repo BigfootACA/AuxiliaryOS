@@ -67,7 +67,7 @@ bool usb_callback_conflicts_device(usb_device*udev){
 }
 
 static int usb_device_begin_configuration_common(
-	usb_device*udev,usb_interface*owned_probe,bool interface_operation
+	usb_device*udev,usb_interface*owned_probe,bool allow_reader_owner
 ){
 	task*owner=task_current();
 	if(unlikely(!udev))RET(EINVAL);
@@ -79,8 +79,7 @@ static int usb_device_begin_configuration_common(
 	else if(owned_probe&&(owned_probe->udev!=udev||!owned_probe->probing))r=EINVAL;
 	else if(udev->configuring)r=udev->configuration_owner==owner?EDEADLK:EBUSY;
 	else if(udev->configuration_readers&&(
-		!interface_operation||udev->configuration_readers!=1||
-		udev->configuration_reader_owner!=owner
+		!allow_reader_owner||udev->configuration_reader_owner!=owner
 	))r=EBUSY;
 	else if(udev->submitters)r=EBUSY;
 	else for(unsigned i=0;i<udev->num_interfaces;i++){
@@ -108,6 +107,10 @@ int usb_device_begin_configuration(usb_device*udev,usb_interface*owned_probe){
 
 int usb_device_begin_interface_configuration(usb_device*udev,usb_interface*owned_probe){
 	return usb_device_begin_configuration_common(udev,owned_probe,true);
+}
+
+int usb_device_begin_unclaimed_configuration(usb_device*udev){
+	return usb_device_begin_configuration_common(udev,NULL,true);
 }
 
 int usb_device_begin_configuration_read(usb_device*udev){
