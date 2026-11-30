@@ -17,6 +17,7 @@ int tty_main(int argc,char**argv){
 	static const char*const candidates[]={"/dev/tty","/dev/console"};
 	bool silent=false;
 	struct stat input,candidate;
+	char path[32];
 	int option;
 	optind=0;
 	while((option=getopt_long(argc,argv,"hsV",long_options,NULL))!=-1)switch(option){
@@ -30,6 +31,15 @@ int tty_main(int argc,char**argv){
 	   S_ISCHR(candidate.st_mode)&&candidate.st_rdev==input.st_rdev){
 		if(!silent&&puts(candidates[i])<0)return 2;
 		return 0;
+	}
+	for (unsigned int i = 0; i < 256; i++) {
+		snprintf(path, sizeof(path), "/dev/pts/%u", i);
+		if (stat(path, &candidate) == 0 && S_ISCHR(candidate.st_mode) &&
+		    candidate.st_rdev == input.st_rdev) {
+			if (!silent && puts(path) < 0)
+				return 2;
+			return 0;
+		}
 	}
 	if(!silent)puts("not a tty");
 	return 1;
