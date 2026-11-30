@@ -174,6 +174,18 @@ def main():
                     pass
             assert len(host_heads) >= 2, host_heads
             assert len({digest for _, (_, _, digest) in host_heads}) >= 2, host_heads
+            before_hotplug = output_rows(guest.call("/kernel/window", "Outputs"))
+            guest.call("/test/window-output", "Add")
+            added = output_rows(guest.call("/kernel/window", "Outputs"))
+            assert len(added) == len(before_hotplug) + 1, added
+            guest.call("/test/window-output", "Remove")
+            assert output_rows(guest.call("/kernel/window", "Outputs")) == before_hotplug
+            guest.call("/test/window-output", "Add")
+            readded = output_rows(guest.call("/kernel/window", "Outputs"))
+            assert len(readded) == len(before_hotplug) + 1, readded
+            guest.call("/test/window-output", "Remove")
+            assert "attached surface/present/input destination passed" in guest.history
+            assert "revoke stale client and index reuse passed" in guest.history
             print(f"PASS: QEMU has {len(initial)} active independent heads, two WMs, "
                   "cross-output move/input, and distinct host patterns", flush=True)
             return
