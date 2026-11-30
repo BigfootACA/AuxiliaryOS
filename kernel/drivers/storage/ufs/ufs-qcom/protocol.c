@@ -830,13 +830,18 @@ static int qcom_ufs_scsi_queue(scsi_command*cmd){
 		if(cmd->crypt_key&&!q->mcq_inflight&&
 			((q->capabilities&UFS_CAP_LEGACY_REMOVED)||!qcom_ufs_read(q,UFS_REG_UTRL_DOORBELL)))
 			explicit_bzero(q->bounce,cmd->data_len);
-		if(cmd->device->lun!=0xc4)qcom_ufs_log_scsi_failure(q,cmd,"transfer",r);
+		if(cmd->device->lun!=0xc4&&cmd->cdb[0]!=SCSI_OP_MODE_SENSE_6&&
+			cmd->cdb[0]!=SCSI_OP_MODE_SENSE_10)
+			qcom_ufs_log_scsi_failure(q,cmd,"transfer",r);
 		return r;
 	}
 	r=qcom_ufs_scsi_complete(q,cmd);
 	if(cmd->crypt_key)explicit_bzero(q->bounce,cmd->data_len);
 	qcom_ufs_readonly_complete(q,cmd,r);
-	if(r&&cmd->device->lun!=0xc4&&r!=ENODEV&&!(r==EIO&&cmd->sense_len))qcom_ufs_log_scsi_failure(q,cmd,"response",r);
+	if(r&&cmd->device->lun!=0xc4&&r!=ENODEV&&
+		(!(r==EIO&&cmd->sense_len)&&cmd->cdb[0]!=SCSI_OP_MODE_SENSE_6&&
+		 cmd->cdb[0]!=SCSI_OP_MODE_SENSE_10))
+		qcom_ufs_log_scsi_failure(q,cmd,"response",r);
 	return r;
 }
 
@@ -984,7 +989,43 @@ static int qcom_ufs_scsi_reset(scsi_host*host){
 	return EINVAL;
 }
 
+static int qcom_ufs_scsi_write_protected(scsi_device*d,bool*protected){
+	qcom_ufs*q=d&&d->host?d->host->hostdata:NULL;
+	bool boot_enabled;
+	uint8_t boot_lun;
+	uint32_t device_descriptor_crc,unit_descriptor_crc;
+	if(unlikely(!q||!protected||d->target||d->lun>=d->host->max_lun))return ENOTSUP;
+	return qcom_ufs_protection(q,(uint8_t)d->lun,protected,&boot_enabled,
+		&boot_lun,&device_descriptor_crc,&unit_descriptor_crc);
+}
+
+static void qcom_ufs_mode_sense_failure(scsi_device*d,const uint8_t*cdb,
+	unsigned cdb_len,const uint8_t*sense,int error){
+	qcom_ufs*q=d&&d->host?d->host->hostdata:NULL;
+	scsi_command cmd={0};
+	if(!q||!d)return;
+	cmd.device=d;
+	cmd.cdb_len=MIN(cdb_len,(unsigned)sizeof(cmd.cdb));
+	memcpy(cmd.cdb,cdb,cmd.cdb_len);
+	if(sense)memcpy(cmd.sense,sense,sizeof(cmd.sense));
+	qcom_ufs_log_scsi_failure(q,&cmd,"response",error);
+	dev_error(q->dev,
+		"SCSI MODE SENSE sense: %02x %02x %02x %02x %02x %02x %02x %02x "
+		"%02x %02x %02x %02x %02x %02x %02x %02x "
+		"%02x %02x %02x %02x %02x %02x %02x %02x "
+		"%02x %02x %02x %02x %02x %02x %02x %02x",
+		cmd.sense[0],cmd.sense[1],cmd.sense[2],cmd.sense[3],cmd.sense[4],cmd.sense[5],
+		cmd.sense[6],cmd.sense[7],cmd.sense[8],cmd.sense[9],cmd.sense[10],cmd.sense[11],
+		cmd.sense[12],cmd.sense[13],cmd.sense[14],cmd.sense[15],cmd.sense[16],cmd.sense[17],
+		cmd.sense[18],cmd.sense[19],cmd.sense[20],cmd.sense[21],cmd.sense[22],cmd.sense[23],
+		cmd.sense[24],cmd.sense[25],cmd.sense[26],cmd.sense[27],cmd.sense[28],cmd.sense[29],
+		cmd.sense[30],cmd.sense[31]);
+}
+
 const scsi_host_template qcom_ufs_scsi_template={
+	.use_10_for_ms=true,
+	.write_protected=qcom_ufs_scsi_write_protected,
+	.mode_sense_failure=qcom_ufs_mode_sense_failure,
 	.name="Qualcomm UFS",
 	.queuecommand=qcom_ufs_scsi_queue,
 	.host_reset=qcom_ufs_scsi_reset,

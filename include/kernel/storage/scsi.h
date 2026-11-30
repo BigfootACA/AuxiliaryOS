@@ -87,6 +87,13 @@ struct scsi_command{
 };
 
 struct scsi_host_template{
+	/* UFS requires MODE SENSE(10), while older transports use (6) first. */
+	bool use_10_for_ms;
+	/* Optional transport query after both MODE SENSE forms fail. */
+	int(*write_protected)(scsi_device*device,bool*protected);
+	/* Emit transport-specific diagnostics for a final MODE SENSE failure. */
+	void(*mode_sense_failure)(scsi_device*device,const uint8_t*cdb,
+		unsigned cdb_len,const uint8_t*sense,int error);
 	const char*name;
 	int(*queuecommand)(scsi_command*command);
 	int(*host_reset)(scsi_host*host);
@@ -180,6 +187,10 @@ extern int scsi_test_unit_ready(scsi_device*device);
 extern int scsi_inquiry(scsi_device*device,void*data,size_t length);
 extern int scsi_inquiry_vpd(
 	scsi_device*device,uint8_t page,void*data,size_t length,size_t*actual
+);
+extern int scsi_normalize_unit_serial(
+	const uint8_t*data,size_t length,char*out,size_t out_size,
+	size_t*bad_offset,uint8_t*bad_value
 );
 extern int scsi_read_capacity(scsi_device*device,uint64_t*blocks,uint32_t*sector_size);
 extern int scsi_read_blocks(scsi_device*device,uint64_t lba,uint32_t blocks,void*data);

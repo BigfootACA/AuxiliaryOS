@@ -177,6 +177,33 @@ static int qcom_ufs_scan_reported_luns(scsi_host*host,uint32_t lun_mask){
 	return first;
 }
 
+/* The unit serial is LUN 0's SCSI VPD page 0x80 payload. */
+static void qcom_ufs_propose_unit_serial(qcom_ufs*q){
+	/* The read-only firewall admits page 0x80 only with a 255-byte allocation. */
+	uint8_t page[255];
+	char serial[BOARD_SERIAL_MAX];
+	size_t actual=0,length;
+	scsi_device*d;
+	for(d=q->host->devices;d;d=d->next)
+		if(d->lun==0&&!d->boot_lun&&d->type==SCSI_TYPE_DISK)break;
+	if(!d||scsi_inquiry_vpd(d,0x80,page,sizeof(page),&actual)||actual<5U)return;
+	length=actual-4U;
+	if(length!=((size_t)page[2]<<8|page[3]))return;
+	{
+		size_t bad_offset=0;
+		uint8_t bad_value=0;
+		int r=scsi_normalize_unit_serial(page+4,length,serial,sizeof(serial),
+			&bad_offset,&bad_value);
+		if(r){
+			if(r==EPROTO)
+				dev_warn(q->dev,"unit serial rejected byte %#02x at offset %zu",
+					bad_value,bad_offset);
+			return;
+		}
+	}
+	board_unit_serial_propose(q->dev->id,serial);
+}
+
 int qcom_ufs_start(qcom_ufs*q){
 	char serial[BOARD_SERIAL_MAX];
 	uint32_t lun_mask;

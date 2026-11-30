@@ -152,3 +152,192 @@ int scsi_synchronize_cache(scsi_device*d){
 	uint8_t cdb[10]={SCSI_OP_SYNCHRONIZE_CACHE};
 	return scsi_execute(d,cdb,sizeof(cdb),SCSI_DATA_NONE,NULL,0,NULL);
 }
+
+static void mode_sense_log_failure(scsi_device*d,const uint8_t*cdb,size_t length,
+	const uint8_t*sense,int error)
+{
+	unsigned key=0,asc=0,ascq=0;
+	if(sense&&sense[0]){
+		unsigned response=sense[0]&0x7fU;
+		if((response==0x70U||response==0x71U)&&sense[7]>=6U){
+			key=sense[2]&0x0fU,asc=sense[12],ascq=sense[13];
+		}else if((response==0x72U||response==0x73U)&&sense[7]>=2U){
+			key=sense[1]&0x0fU,asc=sense[2],ascq=sense[3];
+		}
+	}
+	log_error("scsi%u:%u:%u: MODE SENSE CDB %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x "
+		"failed (%s) sense %02x %02x %02x %02x key=%u asc=%02x ascq=%02x",
+		d->host->host_no,d->target,d->lun,
+		length>0?cdb[0]:0,length>1?cdb[1]:0,length>2?cdb[2]:0,length>3?cdb[3]:0,
+		length>4?cdb[4]:0,length>5?cdb[5]:0,length>6?cdb[6]:0,length>7?cdb[7]:0,
+		length>8?cdb[8]:0,length>9?cdb[9]:0,strerror(error),
+		sense?sense[0]:0,sense?sense[1]:0,sense?sense[2]:0,sense?sense[3]:0,
+		key,asc,ascq);
+}
+
+int scsi_normalize_unit_serial(
+	const uint8_t*data,size_t length,char*out,size_t out_size,
+	size_t*bad_offset,uint8_t*bad_value
+){
+	size_t start=0,end=length,used=0;
+	if(unlikely(!data||!out||out_size<2U))RET(EINVAL);
+	if(bad_offset)*bad_offset=0;
+	if(bad_value)*bad_value=0;
+	while(start<end&&(data[start]==' '||data[start]==0))start++;
+	while(end>start&&(data[end-1]==' '||data[end-1]==0))end--;
+	if(unlikely(!start&&end==length&&length==0))RET(EINVAL);
+	if(unlikely(end-start>=out_size))RET(ENOSPC);
+	for(size_t index=start;index<end;index++){
+		if(unlikely(data[index]<0x20U||data[index]>0x7eU)){
+			if(bad_offset)*bad_offset=index;
+			if(bad_value)*bad_value=data[index];
+			RET(EPROTO);
+		}
+		out[used++]=(char)data[index];
+	}
+	if(unlikely(!used))RET(EINVAL);
+	out[used]=0;
+	return 0;
+}
+
+int scsi_mode_sense_write_protected(scsi_device*d,bool*protected){
+	uint8_t cdb[10]={SCSI_OP_MODE_SENSE_6,0x08,0x3f,0,64,0},data[64],sense[SCSI_SENSE_SIZE];
+	bool first_10=d&&d->host&&d->host->template&&d->host->template->use_10_for_ms;
+	unsigned first_len=first_10?10U:6U,second_len=first_10?6U:10U;
+	int first_error=0,second_error=0;
+	size_t transferred=0;
+	int r;
+	if(unlikely(!d||!protected))RET(EINVAL);
+	*protected=false;
+	for(unsigned attempt=0;attempt<2U;attempt++){
+		unsigned cdb_len=attempt?second_len:first_len;
+		bool is_10=cdb_len==10U;
+		memzero(cdb,sizeof(cdb));
+		memzero(data,sizeof(data));
+		memzero(sense,sizeof(sense));
+		cdb[0]=is_10?SCSI_OP_MODE_SENSE_10:SCSI_OP_MODE_SENSE_6;
+		cdb[1]=0x08,cdb[2]=0x3f;
+		if(is_10)cdb[8]=64;
+		else cdb[4]=64;
+		transferred=0;
+		r=scsi_execute_crypt_flags(d,cdb,cdb_len,SCSI_DATA_FROM_DEVICE,
+			data,sizeof(data),sense,NULL,NULL,true,&transferred);
+		if(!r){
+			if(is_10){
+				if(transferred<4U)r=EPROTO;
+				else{
+					size_t length=((size_t)data[0]<<8|data[1])+2U;
+					if(length<transferred)transferred=length;
+					if(transferred<4U)r=EPROTO;
+				}
+				if(!r)*protected=!!(data[3]&0x80U);
+			}else{
+				if(transferred<3U)r=EPROTO;
+				else{
+					if(data[0]&&(size_t)data[0]+1U<transferred)
+						transferred=(size_t)data[0]+1U;
+					if(transferred<3U)r=EPROTO;
+				}
+				if(!r)*protected=!!(data[2]&0x80U);
+			}
+		}
+		if(!r){
+			if(attempt)log_info("scsi%u:%u:%u: MODE SENSE(%u) failed; MODE SENSE(%u) succeeded, write_protect=%u",
+				d->host->host_no,d->target,d->lun,first_len==10U?10U:6U,
+				cdb_len==10U?10U:6U,*protected?1U:0U);
+			return 0;
+		}
+		if(!attempt)first_error=r;
+		else second_error=r;
+	}
+	if(d->host&&d->host->template&&d->host->template->write_protected&&
+		!d->host->template->write_protected(d,protected)){
+		log_info("scsi%u:%u:%u: MODE SENSE(%u/%u) failed; transport reports write_protect=%u",
+			d->host->host_no,d->target,d->lun,first_len==10U?10U:6U,
+			second_len==10U?10U:6U,*protected?1U:0U);
+		return 0;
+	}
+	/* The transport callback has the raw UPIU for UFS; generic hosts get the SCSI dump. */
+	if(d->host&&d->host->template&&d->host->template->mode_sense_failure)
+		d->host->template->mode_sense_failure(d,cdb,second_len,sense,second_error);
+	else
+		mode_sense_log_failure(d,cdb,second_len,sense,second_error?:first_error);
+	return second_error?:first_error;
+}
+int scsi_probe_discard(scsi_device*d){
+	uint8_t lbp[8]={0},limits[32]={0},capacity[32]={0};
+	uint8_t cdb[12]={SCSI_OP_MAINTENANCE_IN,SCSI_MI_REPORT_SUPPORTED_OPCODES,
+		1,SCSI_OP_UNMAP,0,0,0,0,0,14,0,0};
+	uint8_t supported[14]={0};
+	uint8_t cap16[16]={SCSI_OP_SERVICE_ACTION_IN,SCSI_SAI_READ_CAPACITY_16};
+	size_t actual=0;
+	uint32_t blocks=0,granularity=0;
+	bool b2_valid=false,lbpu=false,report=false;
+	int r;
+	if(unlikely(!d))RET(EINVAL);
+	d->discard_supported=false;
+	d->discard_zeroes=false;
+	d->discard_max_blocks=0;
+	d->discard_granularity=0;
+	if(!scsi_inquiry_vpd(d,0xb2,lbp,sizeof(lbp),&actual)&&actual>=6U){
+		b2_valid=true;
+		lbpu=!!(lbp[5]&0x80U);
+	}
+	if(b2_valid&&!lbpu)return ENOTSUP;
+	if(lbpu){
+		if(!scsi_inquiry_vpd(d,0xb0,limits,sizeof(limits),&actual)&&actual>=32U){
+			blocks=scsi_get_be32(limits+20);
+			granularity=scsi_get_be32(limits+28);
+			if(!blocks||!scsi_get_be32(limits+24))blocks=0;
+		}
+		if(!blocks){
+			blocks=d->logical_blocks>UINT32_MAX?UINT32_MAX:
+				(uint32_t)d->logical_blocks;
+			granularity=1;
+		}
+		scsi_put_be32(cap16+10,sizeof(capacity));
+		if(!scsi_execute(d,cap16,sizeof(cap16),SCSI_DATA_FROM_DEVICE,
+			capacity,sizeof(capacity),NULL))
+			d->discard_zeroes=!!(capacity[14]&0x40U);
+	}else{
+		r=scsi_execute_crypt_flags(d,cdb,sizeof(cdb),SCSI_DATA_FROM_DEVICE,
+			supported,sizeof(supported),NULL,NULL,NULL,true,&actual);
+		if(!r&&actual>=2U)report=(supported[1]&3U)==3U;
+		if(!report)return ENOTSUP;
+		blocks=d->logical_blocks>UINT32_MAX?UINT32_MAX:(uint32_t)d->logical_blocks;
+		granularity=1;
+	}
+	d->discard_supported=true;
+	d->discard_max_blocks=blocks;
+	d->discard_granularity=granularity?granularity:1U;
+	return 0;
+}
+
+int scsi_unmap(scsi_device*d,uint64_t lba,uint32_t blocks){
+	uint8_t cdb[10]={SCSI_OP_UNMAP},parameter[24]={0};
+	uint8_t sense[SCSI_SENSE_SIZE];
+	uint32_t maximum;
+	int r;
+	if(unlikely(!d||!d->discard_supported||!blocks))RET(ENOTSUP);
+	if(unlikely(lba>d->logical_blocks||blocks>d->logical_blocks-lba))RET(EIO);
+	cdb[8]=sizeof(parameter);
+	maximum=d->discard_max_blocks?:blocks;
+	while(blocks){
+		uint32_t chunk=MIN(blocks,maximum);
+		if(chunk<blocks&&d->discard_granularity)
+			chunk-=chunk%d->discard_granularity;
+		if(!chunk)RET(EINVAL);
+		scsi_put_be16(parameter+0,22);
+		scsi_put_be16(parameter+2,16);
+		scsi_put_be64(parameter+8,lba);
+		scsi_put_be32(parameter+16,chunk);
+		r=scsi_execute(d,cdb,sizeof(cdb),SCSI_DATA_TO_DEVICE,parameter,sizeof(parameter),sense);
+		if(r){
+			log_debug("UNMAP lba=%llu blocks=%u failed %d sense=%02x%02x%02x%02x",
+				(unsigned long long)lba,chunk,r,sense[0],sense[1],sense[2],sense[3]);
+			return r;
+		}
+		lba+=chunk,blocks-=chunk;
+	}
+	return 0;
+}

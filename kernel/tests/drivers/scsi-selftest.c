@@ -17,6 +17,7 @@
 #include<string.h>
 #include<stdio.h>
 #include<kernel/core/log.h>
+#include<kernel/core/board-serial.h>
 #include<kernel/storage/scsi.h>
 #include"../../drivers/storage/scsi/scsi-internal.h"
 #include"../../drivers/storage/block/block-partition-private.h"
@@ -27,6 +28,25 @@ struct scsi_test_backend{
 	uint8_t data[TEST_BLOCKS*BLOCK_SECTOR_SIZE];
 	bool fail_io;
 	bool large_capacity;
+	bool write_protected;
+	bool fail_mode_sense;
+	bool vpd_b0;
+	bool vpd_b2;
+	bool lbpu;
+	bool lbprz;
+	bool prepare_fail;
+	bool prepare_write_protected;
+	bool rsoc_support;
+	uint32_t unmap_blocks;
+	uint32_t unmap_granularity;
+	unsigned unmap_calls;
+	uint8_t unmap_parameter[24];
+	bool fail_mode_sense_6_only;
+	bool mode_sense_10_short;
+	bool transport_wp_known;
+	bool transport_wp;
+	unsigned mode_sense_6_calls;
+	unsigned mode_sense_10_calls;
 	unsigned commands;
 };
 static struct scsi_test_backend backend;
@@ -65,7 +85,31 @@ static int test_queue(scsi_command*cmd){
 		case SCSI_OP_SERVICE_ACTION_IN:
 			if((cmd->cdb[1]&0x1f)!=SCSI_SAI_READ_CAPACITY_16||cmd->data_len<12)RET(EINVAL);
 			memzero(data,cmd->data_len),scsi_put_be64(data,UINT32_MAX+16ULL);
-			scsi_put_be32(data+8,BLOCK_SECTOR_SIZE),cmd->resid=0;
+			scsi_put_be32(data+8,BLOCK_SECTOR_SIZE);
+			data[14]=backend.lbprz?0x40U:0U,cmd->resid=0;
+			return 0;
+		case SCSI_OP_UNMAP:
+			if(!backend.lbpu||cmd->data_len!=24U||cmd->cdb[8]!=24U)RET(EINVAL);
+			if(scsi_get_be16(data)!=22U||scsi_get_be16(data+2)!=16U)RET(EINVAL);
+			memcpy(backend.unmap_parameter,data,sizeof(backend.unmap_parameter));
+			backend.unmap_calls++;
+			cmd->resid=0;
+			return 0;
+		case SCSI_OP_MODE_SENSE_6:
+			backend.mode_sense_6_calls++;
+			if(backend.fail_mode_sense||backend.fail_mode_sense_6_only)return EIO;
+			if(cmd->data_len<4||(cmd->cdb[2]&0x3f)!=0x3f)RET(EINVAL);
+			memzero(data,cmd->data_len),data[0]=3;
+			data[2]=backend.write_protected?0x80:0;
+			cmd->resid=0;
+			return 0;
+		case SCSI_OP_MODE_SENSE_10:
+			backend.mode_sense_10_calls++;
+			if(backend.fail_mode_sense)return EIO;
+			if(cmd->data_len<8||(cmd->cdb[2]&0x3f)!=0x3f)RET(EINVAL);
+			memzero(data,cmd->data_len),data[0]=0,data[1]=7;
+			data[3]=backend.write_protected?0x80:0;
+			cmd->resid=backend.mode_sense_10_short?cmd->data_len-8:0;
 			return 0;
 		case SCSI_OP_READ_10:case SCSI_OP_WRITE_10:
 			write=cmd->cdb[0]==SCSI_OP_WRITE_10;
@@ -84,6 +128,68 @@ static const scsi_host_template test_template={
 	.name="synthetic-scsi",
 	.queuecommand=test_queue,
 };
+
+static int test_prepare_device(scsi_device*d){
+	if(backend.prepare_fail)return EIO;
+	d->ufs_info_valid=true;
+	d->ufs_write_protected=backend.prepare_write_protected;
+	return 0;
+}
+
+static const scsi_host_template test_prepare_template={
+	.name="synthetic-ufs",
+	.queuecommand=test_queue,
+	.prepare_device=test_prepare_device,
+};
+
+static int test_transport_write_protected(scsi_device*d,bool*protected){
+	(void)d;
+	if(!backend.transport_wp_known)return ENOTSUP;
+	*protected=backend.transport_wp;
+	return 0;
+}
+
+static const scsi_host_template test_ufs_mode_template={
+	.use_10_for_ms=true,
+	.write_protected=test_transport_write_protected,
+	.name="synthetic-ufs-mode",
+	.queuecommand=test_queue,
+};
+
+static void scsi_test_serial(unsigned int*passed,unsigned int*failed){
+	static const uint8_t spaces[]={' ',' ','U','F','S','-','1','2','3',' ',' '};
+	static const uint8_t nuls[]={0,0,'U','F','S','-','4','5','6',0,0};
+	static const uint8_t control[]={'U','F',1,'S'};
+	static const uint8_t clean[]={'U','F','S','-','7','8','9'};
+	static const struct {
+		const uint8_t*data;
+		size_t length;
+		const char*expected;
+		bool valid;
+		size_t bad_offset;
+		uint8_t bad_value;
+	} cases[]={
+		{spaces,sizeof(spaces),"UFS-123",true,0,0},
+		{nuls,sizeof(nuls),"UFS-456",true,0,0},
+		{control,sizeof(control),NULL,false,2,1},
+		{clean,sizeof(clean),"UFS-789",true,0,0},
+	};
+	for(size_t i=0;i<ARRAY_SIZE(cases);i++){
+		char serial[BOARD_SERIAL_MAX];
+		size_t bad_offset=0;
+		uint8_t bad_value=0;
+		int r=scsi_normalize_unit_serial(cases[i].data,cases[i].length,serial,
+			sizeof(serial),&bad_offset,&bad_value);
+		bool good=cases[i].valid?
+			!r&&!strcmp(serial,cases[i].expected):
+			r==EPROTO&&bad_offset==cases[i].bad_offset&&bad_value==cases[i].bad_value;
+		if(good)(*passed)++;
+		else{
+			(*failed)++;
+			log_error("FAIL: normalize unit serial case %zu",i);
+		}
+	}
+}
 
 struct scsi_identity_backend {
 	unsigned int id;
@@ -517,12 +623,69 @@ static int scsi_selftest(void){
 		backend.fail_io=false;
 		check(scsi_execute(d,cdb,0,SCSI_DATA_NONE,NULL,0,NULL)==EINVAL,"reject malformed command");
 	}
+	{
+		scsi_host*uh=scsi_host_alloc(&test_prepare_template,0);
+		scsi_device*ud=NULL;
+		if(uh){
+			uh->max_id=1,uh->max_lun=1;
+			backend.prepare_fail=false,backend.prepare_write_protected=true;
+			check(scsi_add_host(uh,NULL)==0,
+				"register the synthetic UFS descriptor host");
+			check(scsi_scan_target(uh,0,0,&ud)==0&&ud&&
+				ud->ufs_info_valid&&ud->write_protected&&
+				ud->disk.read_only,
+				"publish a protected UFS descriptor target");
+			backend.prepare_fail=true;
+			check(scsi_rescan_target(uh,0,0)==EIO&&ud&&
+				ud->ufs_info_valid&&ud->write_protected&&
+				ud->disk.read_only,
+				"preserve a known UFS write protect when descriptor read fails");
+			backend.prepare_fail=false,backend.prepare_write_protected=false;
+			check(scsi_rescan_target(uh,0,0)==0&&ud&&
+				ud->ufs_info_valid&&!ud->write_protected&&
+				!ud->disk.read_only,
+				"clear the warning after a successful unprotected UFS rescan");
+			if(ud)scsi_device_put(ud);
+			(void)scsi_remove_host(uh);
+			scsi_host_free(uh);
+		}else check(false,"allocate the synthetic UFS descriptor host");
+	}
+	{
+		scsi_host*uh=scsi_host_alloc(&test_ufs_mode_template,0);
+		scsi_device*ud=NULL;
+		if(uh){
+			uh->max_id=1,uh->max_lun=1;
+			backend.fail_mode_sense=false;
+			backend.fail_mode_sense_6_only=true;
+			backend.transport_wp_known=false;
+			backend.mode_sense_6_calls=0;
+			backend.mode_sense_10_calls=0;
+			check(scsi_add_host(uh,NULL)==0,
+				"register the UFS MODE SENSE ordering host");
+			check(scsi_scan_target(uh,0,0,&ud)==0&&ud&&
+				!ud->write_protected&&ud->write_protected_known&&
+				backend.mode_sense_10_calls==1&&backend.mode_sense_6_calls==0,
+				"UFS hosts use MODE SENSE(10) before the rejected six-byte form");
+			backend.fail_mode_sense=true;
+			backend.fail_mode_sense_6_only=false;
+			backend.transport_wp_known=true;
+			backend.transport_wp=true;
+			check(scsi_rescan_target(uh,0,0)==0&&ud&&ud->write_protected&&
+				ud->write_protected_known&&ud->disk.read_only&&
+				backend.mode_sense_10_calls==2&&backend.mode_sense_6_calls==1,
+				"UFS descriptor fallback supplies protection after both MODE SENSE forms fail");
+			if(ud)scsi_device_put(ud);
+			(void)scsi_remove_host(uh);
+			scsi_host_free(uh);
+		}else check(false,"allocate the UFS MODE SENSE ordering host");
+	}
 	check(backend.commands>=8,"commands reached host transport");
 	scsi_device_put(d),d=NULL;
 	check(scsi_remove_host(h)==0&&!h->registered&&!h->devices,"remove host and unpublish discovered disks");
 	scsi_host_free(h),h=NULL;
 	scsi_test_identity(&passed, &failed);
 	scsi_test_vpd(&passed, &failed);
+	scsi_test_serial(&passed, &failed);
 	scsi_test_host_number(&passed, &failed);
 done:
 	if(h){
