@@ -47,4 +47,8 @@ extern void mcu_gamepad_quiesce(mcu_gamepad*pad);
 /* AuxOS has no system suspend yet; these are written now and tested. */
 extern int mcu_gamepad_suspend(mcu_gamepad*pad);
 extern int mcu_gamepad_resume(mcu_gamepad*pad);
+#ifdef CONFIG_FULL_SELFTEST
+/* Selftest only: bytes straight to the driver's receive, as a report racing a suspend would arrive. */
+extern size_t mcu_gamepad_test_receive(mcu_gamepad*pad,const uint8_t*data,size_t count);
+#endif
 #endif

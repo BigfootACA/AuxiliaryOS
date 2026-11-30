@@ -195,6 +195,13 @@ static size_t mcu_gamepad_receive(struct serdev_device*serdev,const uint8_t*data
 
 static const struct serdev_device_ops mcu_client_ops={.receive_buf=mcu_gamepad_receive};
 
+#ifdef CONFIG_FULL_SELFTEST
+/* Selftest only: bytes as the controller hands them over, past serdev core's own gate. */
+size_t mcu_gamepad_test_receive(mcu_gamepad*pad,const uint8_t*data,size_t count){
+	return pad->serdev?mcu_gamepad_receive(pad->serdev,data,count):0;
+}
+#endif
+
 /* The node whose pinctrl powers the MCU: the description's power-node, or a live child's own. */
 static int mcu_gamepad_power_node(mcu_gamepad*pad){
 	device*dev=pad->dev;
@@ -260,6 +267,8 @@ static int mcu_gamepad_start(mcu_gamepad*pad){
 	return 0;
 }
 
+static const driver mcu_gamepad_driver;
+
 static void mcu_poweroff_work(work_struct*work){
 	delayed_work*delayed=container_of(work,delayed_work,work);
 	mcu_poweroff*off=container_of(delayed,mcu_poweroff,work);
@@ -275,8 +284,8 @@ static void mcu_poweroff_work(work_struct*work){
 	if(!r&&!(r=serdev_device_put(off->serdev))){
 		device*host=off->host;
 		free(off);
-		/* A gamepad that deferred while its UART was held probes again now. */
-		(void)device_probe_subtree(host);
+		/* A gamepad that deferred while its UART was held probes again now, and nothing else. */
+		(void)device_probe_deferred_children(host,&mcu_gamepad_driver);
 		return;
 	}
 	log_warn("powering the gamepad MCU off: %s; retrying in %u ms",strerror(r),off->retry_ms);
