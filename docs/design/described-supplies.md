@@ -530,7 +530,8 @@ recorded as a stall and rerun; it is not a hall result.
 - `kernel/drivers/power/regulator/core/core.c`: fallback in `lookup_supply_node()`
   only; the put contract is unchanged (5.4.1).
 - `kernel/drivers/interaction/input/button/gpio-keys.c`: supply handling.
-- `data/machine/retroid-pocket-duo.dts`: the `lid` entry.
+- `data/machine/retroid-pocket-duo.dts`: the `lid` entry, in a later commit
+  of its own (section 8).
 - Selftests under `kernel/tests/`.
 
 ## 8. Open items and premises
@@ -550,6 +551,14 @@ recorded as a stall and rerun; it is not a hall result.
 - **Unknown part.** The timing is the reference part's; section 6.2 measures it.
 - **Rail mapping inferred.** LDOG2 is established by r7; the DSP string order
   is supporting evidence only.
+- **The machine's entry comes separately.** The implementation series adds the
+  mechanism, the regulator fallback and the driver; the handheld's `lid`
+  entry (`target-compatible = "qcom,hall-switch"`, `vdd-supply-node` naming
+  LDOG2) is a data commit of its own, made on top of the handheld's
+  description once that is merged, and reviewed on its own. Until it lands,
+  the handheld's hall switch keeps today's unpowered behaviour. That commit
+  states why the entry cannot power anything on another board with the same
+  model and board id, citing the target and provider rules it relies on.
 
 ## Appendices A to C. Reviews of revisions 1 to 3 (superseded)
 
