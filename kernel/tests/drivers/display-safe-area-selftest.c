@@ -122,6 +122,10 @@ static void display_safe_area_mode_test(void){
 	};
 	display_safe_area_layer_fixture fixture;
 	display_safe_area safe={0};
+	display_layer*layer=NULL;
+	display_layer_state state={
+		.x=4,.y=4,.z=1,.opacity=255,.visible=true,.opaque=true,
+	};
 	int r;
 	memzero(&fixture,sizeof(fixture));
 	fixture.dev=(device){.driver=&display_safe_area_layer_driver.driver};
@@ -139,6 +143,12 @@ static void display_safe_area_mode_test(void){
 	r=display_mode_set(&fixture.dev,1);
 	check(!r&&fixture.display.safe_area.invalid,
 		"mode changes invalidate geometry without a transform");
+	if(!r)check(display_layer_create_owned_with_state(
+		&fixture.dev,&layer,3,fixture.ordinary,sizeof(fixture.ordinary),
+		16,16,16U*4U,FORMAT_RGBA8888,&state,&fixture
+	)==ENOSPC,
+		"a layer allocation rejects stale safe geometry after a mode change");
+	if(layer)(void)display_layer_destroy_owned(layer,&fixture);
 	(void)display_device_unregister(&fixture.display);
 }
 
