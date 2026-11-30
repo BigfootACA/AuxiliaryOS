@@ -426,6 +426,18 @@ fail:
 	return r?:EINVAL;
 }
 
+void pwm_fan_test_reboot(device*dev){
+	kern_reboot_notify_data notify={.data=dev&&dev->status==DEVICE_STARTED?dev->data:NULL};
+	if(notify.data)pwm_fan_reboot(&notify);
+}
+
+int pwm_fan_test_hold_lock(device*dev,bool hold){
+	pwm_fan*fan=dev&&dev->status==DEVICE_STARTED?dev->data:NULL;
+	if(!fan)return ENODEV;
+	if(!hold){mutex_unlock(&fan->lock);return 0;}
+	return mutex_lock(&fan->lock);
+}
+
 thermal_cooling_device*pwm_fan_cooling(device*dev){
 	pwm_fan*fan=dev&&dev->status==DEVICE_STARTED?dev->data:NULL;
 	return fan&&fan->cooling.ops?&fan->cooling:NULL;
