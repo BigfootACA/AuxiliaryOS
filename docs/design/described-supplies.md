@@ -1,12 +1,13 @@
 # Described supplies, and a powered hall switch
 
 Design date: 2026-11-30. Source baseline: `2ea5cc788` (`feat/qcs7790-smp2p`).
-Status: revision 6, for review by two non-author model families. Revisions 1
-to 5 (`5202234ad`, `a8e96e79f`, `c524e5ff8`, `0f57cf708`, `d5e6f89bf`) were
+Status: revision 7, for review by two non-author model families. Revisions 1
+to 6 (`5202234ad`, `a8e96e79f`, `c524e5ff8`, `0f57cf708`, `d5e6f89bf`,
+`9c3bcfc67`) were
 reviewed by DeepSeek V4 Flash and Tencent HY4. Revision 5 dropped the
 asynchronous power-up of revisions 3 and 4. The appendices index every finding
 against the current sections: A to C for rounds 1 to 3 (superseded answers
-removed), D for round 4, E for round 5. Nothing is implemented;
+removed), D for round 4, E for round 5, F for round 6. Nothing is implemented;
 the diagnostic branch `diag/lid-bias` is evidence only and is never merged.
 
 ## 1. Problem
@@ -291,19 +292,27 @@ after `enable` returned 0), `gpio_held`, `input_registered`, `irq_enabled`,
 `worker_started`.
 
 **A failure in steps 3 to 5** is a supply problem, not a reason to retry:
-unwind in reverse order by flag, with the rules of remove (5.4: the input
-side first, then disable, then put only after a successful disable, then the
-GPIO), log one WARN ("lid switch unpowered: <step>: <error>"), and return the error.
+unwind in reverse order by flag, with exactly the rules of remove (5.4: the
+input side in order, stopping at the first failure; the supply side only when
+the input side is clear; put only after a successful disable; the GPIO last),
+log one WARN ("lid switch unpowered: <step>: <error>"), and return the error.
 The probe does not return `EPROBE_DEFER` for these, so the device does not
-come back into the deferred list; it ends `failed`, and **no `SW_LID` input
-device exists**, so nothing reads a clamped line as a closed lid. A rebind
-(`Reprobe`) tries again.
+come back into the deferred list. What the device is left in depends on how
+far the unwind got:
 
-If an unwind step itself fails (for example the disable), its flag stays set,
-the probe sets `dev->remove_pending` as gpio-keys already does when its
-cleanup fails (`gpio-keys.c:432`), and returns the error; the device core then
-keeps the device's ownership (`driver.c:539-545`) and the retried remove
-(5.4) finishes the steps whose flags are still set.
+- **The unwind completed**: the device ends `failed`; **no `SW_LID` input
+  device exists** and the supply is off and put, so nothing reads a clamped
+  line as a closed lid. A rebind (`Reprobe`) tries again.
+- **An unwind step failed** (stopping the worker, releasing the interrupt,
+  unregistering the input device, or the disable): the device is left
+  **`unwind-pending`**. Its flags say exactly what still exists: the `SW_LID`
+  input device may still be registered, and the supply stays enabled and held,
+  since the supply side is not reached while the input side is not clear (or
+  the disable failed). The probe logs an ERROR naming the step, sets
+  `dev->remove_pending` as gpio-keys already does when its cleanup fails
+  (`gpio-keys.c:432`), and returns the error; the device core keeps the
+  device's ownership (`driver.c:539-545`), and the next remove or `Reprobe`
+  continues from the step that stopped, by flag (5.4).
 
 **Boot cost.** Steps 3 and 4 run on the synchronous boot path
 (`driver_scan_all()`, `kernel/main.c:396`): one RPMh request pair, measured at
@@ -323,12 +332,21 @@ it.
 
 Synchronous, in reverse order of probe, by flag, in two stages.
 
-1. **Input side**: stop the worker, disable the interrupt, unregister the
-   input device. All three run even if one fails; a step that fails keeps its
-   flag. **If any input-side flag is still set afterwards, the remove returns
-   the first error here and does not touch the supply or the GPIO**: a device
-   whose remove failed stays bound (`remove_pending`), and a bound device keeps
-   its sensor powered (5.5).
+1. **Input side, in order, stopping at the first failure.** Each step may
+   only run once the one before it has succeeded, because each one stops a
+   user of the next: the worker and the interrupt handler both report through
+   the input device (`input_event()`, `input_sync()`).
+   1. Stop the gpio-keys worker. If that fails, the worker may still be
+      running: keep `worker_started`, return the error, and do nothing else.
+   2. Disable the interrupt and unregister its handler. If that fails, the
+      handler may still run: keep `irq_enabled`, return the error, and do
+      nothing else.
+   3. Only then unregister the input device. If that fails, keep
+      `input_registered` and return the error.
+
+   **While any input-side flag is set, the remove does not touch the supply or
+   the GPIO**: a device whose remove failed stays bound (`remove_pending`), and
+   a bound device keeps its sensor powered (5.5).
 2. **Supply side**, reached only when the input side is clear:
    - if `supply_enabled`, disable it. If the disable fails, keep
      `supply_enabled` and `supply_held` (the handle stays, so the next remove
@@ -372,8 +390,10 @@ it is merged, this design is not implemented.
 
 One policy, the same as decision 5: **while the device is bound, its supply
 stays on in every power state, including any future system suspend.** It is
-turned off only by remove, or by the unwind of a probe that fails (after which
-the device is not bound). The sensor draws 5 µA typical, 8 µA maximum
+turned off only when a remove, or the unwind of a failed probe, reaches the
+supply side (5.4), which happens only after the input side is fully released.
+A device left bound by a failed remove, or left `unwind-pending` by a failed
+probe unwind, keeps its supply on. The sensor draws 5 µA typical, 8 µA maximum
 (page 8), so there is nothing to save, and the lid must be able to wake the
 device whether or not the node has `wakeup-source` (the handheld's node does
 not; Android arms the line for wake regardless, `irq_set_irq_wake` in
@@ -443,6 +463,18 @@ Written first, red on the pre-change commit or by mutation:
   - an unwind whose disable fails leaves `supply_enabled` and `supply_held`
     set and `remove_pending`; the retried remove disables and puts, and the
     counts return to their values before probe;
+  - **an unwind whose interrupt release fails** (the input registration
+    succeeded, a later step failed, and the fake IRQ chip refuses the handler
+    unregister): the device is `unwind-pending` with an ERROR logged; the
+    `SW_LID` input device is still registered, the interrupt flag set, the
+    supply enabled and held; `remove_pending` is set; the next remove, with the
+    IRQ chip working, releases the interrupt, unregisters the input device,
+    disables and puts the supply, and the counts return to their values before
+    probe;
+  - a remove whose worker stop fails returns the error and touches nothing
+    else: the interrupt stays enabled, the input device registered, the
+    supply on; a remove whose interrupt release fails leaves the input device
+    registered; each next remove continues from the failed step;
   - remove after a successful probe releases in reverse order and leaves the
     counts as before probe;
   - a remove whose input unregister fails returns the error, keeps that flag,
@@ -590,3 +622,20 @@ Tencent HY4 (`review-hallsupply5-hy4-20261130.md`, must_fix=2):
    current: the answers of rounds 1 to 3 are removed and replaced by an index
    of findings against the current sections (appendices A to C).
 2. Section references to 5.3.2: corrected to 5.4.1 in 6.1 and 7.
+
+## Appendix F. Review of revision 6
+
+DeepSeek V4 Flash (`review-hallsupply6-flash-20261130.md`): must_fix=0.
+
+Tencent HY4 (`review-hallsupply6-hy4-20261130.md`, must_fix=2):
+
+1. The three input-side steps of remove are not independent: stopping the
+   worker, then releasing the interrupt, then unregistering the input device
+   now run in that order, each only after the one before succeeded, and the
+   remove stops at the first failure with that flag kept (5.4). Tests (6.1).
+2. "No `SW_LID` after a failed probe" and "the supply is off after a failed
+   probe" held only for a completed unwind: both are now stated for that case,
+   and a failed unwind step leaves the device `unwind-pending`, with what still
+   exists named by its flags, the supply on, an ERROR logged, and the next
+   remove or `Reprobe` continuing from the failed step (5.2, 5.5). Test of an
+   unwind whose interrupt release fails (6.1).
