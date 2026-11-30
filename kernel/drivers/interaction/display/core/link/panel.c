@@ -260,10 +260,13 @@ int display_panel_common_size(of_node*panel,const char*const*live_names,
 	/* A size in the caller's own binding, even half or zero, is the tree's word. */
 	for(size_t i=0;live_names&&live_names[i];i++)
 		if(of_get_property(panel,live_names[i],NULL))RET(ENODATA);
-	bool live_width=of_get_property(panel,common[0],NULL),live_height=of_get_property(panel,common[1],NULL);
+	int width_len=-1,height_len=-1;
+	bool live_width=of_get_property(panel,common[0],&width_len),live_height=of_get_property(panel,common[1],&height_len);
 	if(live_width||live_height){
 		if(!live_width||!live_height)RET(ENODATA);
-		w=of_read_u32(panel,common[0],&width),h=of_read_u32(panel,common[1],&height);
+		/* One cell each, as for a described size: a longer property is malformed, not its first cell. */
+		w=width_len==4?of_read_u32(panel,common[0],&width):EINVAL;
+		h=height_len==4?of_read_u32(panel,common[1],&height):EINVAL;
 		source="the device tree";
 	}else{
 		w=machine_description_node_read_u32(panel,common[0],&width,NULL);
