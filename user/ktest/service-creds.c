@@ -103,6 +103,18 @@ static bool status_ids(const char*text,const char*field,unsigned long ids[4]){
 	return !*at;
 }
 
+static bool ids_match(const unsigned long ids[4],unsigned long expected){
+	for(size_t i=0;i<4;i++)if(ids[i]!=expected)return false;
+	return true;
+}
+
+static bool credential_id_selftest(void){
+	const char sample[]="Uid:\t993\t0\t993\t993\nGid:\t993\t993\t0\t993\n";
+	unsigned long uid[4]={0},gid[4]={0};
+	return status_ids(sample,"Uid",uid)&&status_ids(sample,"Gid",gid)&&
+		!ids_match(uid,993)&&!ids_match(gid,993);
+}
+
 static bool status_hex(const char*text,const char*field,unsigned long long*out){
 	char value[64],*end;
 	if(!status_field(text,field,value,sizeof(value)))return false;
@@ -412,7 +424,7 @@ static bool check_unit(int bus,const struct production_unit*unit,
 	if(!supplementary_groups(want->user,want->gid,groups,sizeof(groups))||
 		!status_groups(status,groups))goto report;
 	ok=true;
-	for(size_t i=0;i<4;i++)if(actual_uid[i]!=want->uid||actual_gid[i]!=want->gid)ok=false;
+	if(!ids_match(actual_uid,want->uid)||!ids_match(actual_gid,want->gid))ok=false;
 report:
 	printf("service-creds %s pid=%lld expected=%lu:%lu actual=%lu:%lu %s\n",
 		unit->name,pid_value,want->uid,want->gid,actual_uid[0],actual_gid[0],ok?"ok":"MISMATCH");
@@ -429,6 +441,10 @@ int ktest_service_creds(void){
 	ipcbus_result result={0};
 	int bus=ipcbus_create();
 	unsigned long long full=full_caps();
+	if(!credential_id_selftest()){
+		printf("service-creds: four-field UID/GID assertion self-test failed\n");
+		failures++;
+	}
 	units=production_units(&count,&failures);
 	if(bus<0||!units){
 		free_units(units,count);if(bus>=0)ipcbus_destroy(bus);return 1;
