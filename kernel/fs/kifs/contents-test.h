@@ -12,6 +12,8 @@ KIFS_TEST_UNIT(unit_test_role_userns,test-role-userns,test-role-userns)
 KIFS_TEST_UNIT(unit_test_role_admin_drop,test-role-admin-drop,test-role-admin-drop)
 KIFS_TEST_UNIT(unit_test_role_pending_admin_drop,test-role-pending-admin-drop,test-role-pending-admin-drop)
 KIFS_TEST_UNIT(unit_test_role_untrusted,test-role-untrusted,test-role-untrusted)
+KIFS_TEST_UNIT(unit_test_role_accessibility,test-role-accessibility,test-role-accessibility)
+KIFS_TEST_UNIT(unit_test_role_accessibility_other,test-role-accessibility-other,test-role-accessibility-other)
 KIFS_TEST_BIN(role_probe,role-probe,role-probe)
 KIFS_TEST_BIN(role_probe_other,role-probe-other,role-probe)
 
