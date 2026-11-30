@@ -149,6 +149,18 @@ static void build_live(void){
 	const fdt32_t partial[2]={cpu_to_fdt32(1),cpu_to_fdt32(3)};
 	fdt_setprop(live,power,"pinctrl-0",partial,sizeof(partial));
 	fdt_setprop_u32(live,power,"pinctrl-1",2);
+	/* A default whose second state belongs to a provider that never appears: a deferral part-way. */
+	soc=fdt_path_offset(live,"/soc");
+	int late=fdt_add_subnode(live,soc,"pinctrl-late");
+	int state5=fdt_add_subnode(live,late,"state5");
+	fdt_setprop_u32(live,state5,"test-state",5);
+	fdt_setprop_u32(live,state5,"phandle",5);
+	soc=fdt_path_offset(live,"/soc");
+	power=fdt_add_subnode(live,soc,"power-defer");
+	fdt_setprop(live,power,"pinctrl-names",names,sizeof(names));
+	const fdt32_t deferred[2]={cpu_to_fdt32(1),cpu_to_fdt32(5)};
+	fdt_setprop(live,power,"pinctrl-0",deferred,sizeof(deferred));
+	fdt_setprop_u32(live,power,"pinctrl-1",2);
 	/* Live DT children of the UART's kind, not described: their own pinctrl powers the MCU. */
 	soc=fdt_path_offset(live,"/soc");
 	int pad=fdt_add_subnode(live,soc,"pad-nopower");
@@ -238,16 +250,30 @@ static bool answered_with(uint8_t sequence){
 
 static void reset_counts(void){applied_count=0;tx_count=0;opens=closes=close_failures=0;baud=0;flow=true;}
 
-static int find_object(char*path,size_t size){
+static int find_object_named(const char*name,char*path,size_t size){
 	static input_record records[32];
 	size_t written=0,total=0;
 	int r=input_inventory_snapshot(records,ARRAY_SIZE(records),&written,&total);
 	if(r&&r!=ENOSPC)return r;
-	for(size_t i=0;i<written;i++)if(!strcmp(records[i].name,"MCU gamepad")){
+	for(size_t i=0;i<written;i++)if(!strcmp(records[i].name,name)){
 		snprintf(path,size,"/kernel/input/%llu",(unsigned long long)records[i].id);
 		return 0;
 	}
 	return ENOENT;
+}
+
+static int find_object(char*path,size_t size){return find_object_named("MCU gamepad",path,size);}
+
+static int capabilities_list(const char*path,const char*name){
+	static uint64_t value[256];
+	size_t length=0;
+	if(ipcbus_kproperty_get(path,"Capabilities",value,sizeof(value),&length,NULL))return -1;
+	ipcbus_view props=ipcbus_view_get(ipcbus_view_root(value,length,NULL),"properties");
+	for(size_t i=0;i<ipcbus_view_count(props);i++){
+		const char*n=ipcbus_view_string(ipcbus_view_at(props,i),NULL);
+		if(n&&!strcmp(n,name))return 1;
+	}
+	return 0;
 }
 
 static uint8_t reply[16384] __attribute__((aligned(8)));
@@ -305,6 +331,23 @@ static void test_layout(mcu_gamepad*pad){
 	}
 	check(protocol&&!strcmp(protocol,"uart-gamepad-mcu/1")&&ipcbus_view_count(axes)==6&&l2,
 		"GamepadLayout names its protocol and six axes, L2 on ABS_Z falling as it is pressed");
+	check(capabilities_list(path,"GamepadLayout")==1,"the gamepad's Capabilities lists GamepadLayout");
+
+	/* Any other input device has no GamepadLayout, and its Capabilities does not claim one. */
+	static input_dev keys;
+	memzero(&keys,sizeof(keys));
+	keys.name="mcu-gamepad-test-keys";
+	keys.kind=INPUT_DEVICE_BUTTONS;
+	char other[64]={0};
+	if(check(!input_set_capability(&keys,EV_KEY,KEY_A)&&!input_register_device(&keys),"register a plain key device")){
+		for(unsigned i=0;i<200U&&(r=find_object_named(keys.name,other,sizeof(other)));i++)task_msleep(5);
+		for(unsigned i=0;i<200U&&!r&&capabilities_list(other,"Capabilities")!=1;i++)task_msleep(5);
+		check(!r&&!property_mode(other,"GamepadLayout")&&
+			ipcbus_kproperty_get(other,"GamepadLayout",value,sizeof(value),&length,NULL)&&
+			capabilities_list(other,"GamepadLayout")==0,
+			"a device that is no gamepad has no GamepadLayout, and its Capabilities does not list one");
+		(void)input_unregister_device(&keys);
+	}
 }
 
 static int run_tests(void){
@@ -373,6 +416,36 @@ static int run_tests(void){
 		"resume selects default, reopens the UART at max-speed without flow control");
 	check(answered_with(1),"after resume the hello is answered again, from sequence 1");
 
+	/* Nothing is reported once suspend went quiet. */
+	send_ack();
+	reset_counts();
+	check(!mcu_gamepad_suspend(state)&&state->quiet,"suspend again");
+	press();
+	check(neutral(&state->input),"a report that arrives after suspend is dropped, the pad stays neutral");
+	reset_counts();
+	check(!mcu_gamepad_resume(state)&&answered_with(1),"resume again");
+
+	/* A suspend whose close fails still puts the MCU to sleep; the next resume retries the close first. */
+	send_ack();
+	reset_counts();
+	close_failures=1;
+	check(mcu_gamepad_suspend(state)==EIO&&state->close_pending&&last_state()==2,
+		"a suspend whose close fails reports it, the MCU asleep, the close left to the resume");
+	reset_counts();
+	check(!mcu_gamepad_resume(state)&&closes==1&&opens==1&&!state->close_pending&&answered_with(1),
+		"the resume retries the close, then reopens and the MCU starts again");
+
+	/* A resume that fails is undone: quiet, closed and asleep, so the next resume starts clean. */
+	send_ack();
+	check(!mcu_gamepad_suspend(state),"suspend before a failing resume");
+	reset_counts();
+	hello_on_open=false;
+	check(mcu_gamepad_resume(state)==ETIMEDOUT&&state->quiet&&opens==1&&closes==1&&!state->opened&&
+		last_state()==2,"a resume without a hello is undone: the UART closed, the MCU asleep");
+	hello_on_open=true;
+	reset_counts();
+	check(!mcu_gamepad_resume(state)&&opens==1&&answered_with(1),"the next resume starts clean");
+
 	/* Remove with a failing close: quiesced at once, the client held until power-off is done. */
 	send_ack();
 	press();
@@ -384,10 +457,17 @@ static int run_tests(void){
 	bool removed=!device_unregister(pad);
 	check(removed&&neutral(in)&&ctrl->serdev==client&&client&&client->held&&last_state()==2,
 		"remove quiesces and returns, the MCU asleep, the client held after its close failed");
-	for(unsigned i=0;i<600U&&ctrl->serdev;i++)task_msleep(5);
-	check(!ctrl->serdev&&closes==2,"the power-off work closes and puts the held client");
 	if(removed){free(pad->data);free(pad);}
 	pad=NULL;
+	/* A rebind while the client is held defers; once the power-off is done the device probes by itself. */
+	device*again=make_pad();
+	mcu_gamepad*again_state=again?again->data:NULL;
+	check(again&&driver_call_probe(again)==EPROBE_DEFER&&ctrl->serdev==client,
+		"a rebind while the old client is still held defers");
+	for(unsigned i=0;i<1000U&&again&&again->status!=DEVICE_STARTED;i++)task_msleep(5);
+	check(closes>=2&&again&&again->status==DEVICE_STARTED&&again_state->input_registered&&ctrl->serdev&&
+		ctrl->serdev!=client,"the power-off closes and puts the held client, then the deferred gamepad probes again by itself");
+	drop_pad(again);
 
 	/*
 	 * A missing power node, or one missing a state, fails before anything is
@@ -420,6 +500,16 @@ static int run_tests(void){
 	state=pad?pad->data:NULL;
 	check(pad&&driver_call_probe(pad)==EIO&&applied_count==2&&applied[0]==1&&applied[1]==2&&!opens&&
 		!state->input_registered,"a partial default selects sleep, and nothing else is touched");
+	drop_pad(pad);
+	pad=NULL;
+
+	/* A default that defers part-way, its second provider not there yet, is put back to sleep as well. */
+	check(!build_desc("/soc/power-defer"),"activate a description whose default defers part-way");
+	pad=make_pad();
+	reset_counts();
+	state=pad?pad->data:NULL;
+	check(pad&&driver_call_probe(pad)==EPROBE_DEFER&&applied_count==2&&applied[0]==1&&applied[1]==2&&!opens&&
+		!state->input_registered,"a default that defers part-way selects sleep, and nothing else is touched");
 	drop_pad(pad);
 	pad=NULL;
 

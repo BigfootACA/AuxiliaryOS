@@ -63,7 +63,7 @@ static unsigned feed(mcu_proto*proto,const uint8_t*data,size_t count,uint64_t no
 static void test_parser(void){
 	mcu_proto proto;
 	uint8_t frame[64],noise[96];
-	size_t n;
+	size_t n,whole;
 
 	/* A header split across chunks, a byte at a time. */
 	mcu_proto_reset(&proto),spy_reset();
@@ -82,11 +82,28 @@ static void test_parser(void){
 	feed(&proto,noise,n,0);
 	check(reports==1,"a report after noise with partial headers is found");
 
+	/* A false header prefix right before a real header: the real frame is still found. */
+	mcu_proto_reset(&proto),spy_reset();
+	const uint8_t fake[]={0xa5,0xd3,0x5a,0xa5,0xd3,0xa5};
+	memcpy(noise,fake,sizeof(fake));
+	n=sizeof(fake)+report(noise+sizeof(fake),2,14);
+	feed(&proto,noise,n,0);
+	check(reports==1,"a report right after false header prefixes is found");
+
+	/* A frame whose payload holds a false prefix, its check failing, then a real frame. */
+	mcu_proto_reset(&proto),spy_reset();
+	n=report(frame,3,14);
+	frame[10]=0xa5,frame[11]=0xd3,frame[12]=0x5a,frame[13]=0xa5;
+	memcpy(noise,frame,n);
+	whole=report(noise+n,4,14);
+	feed(&proto,noise,n+whole,0);
+	check(reports==1&&proto.parser.bad>=1,"a bad frame holding a false prefix in its payload gives way to the next real frame");
+
 	/* Inside a truncated frame: a report that stops short, then a whole one. */
 	mcu_proto_reset(&proto),spy_reset();
 	n=report(frame,3,14);
 	memcpy(noise,frame,12);
-	size_t whole=report(noise+12,4,14);
+	whole=report(noise+12,4,14);
 	feed(&proto,noise,12+whole,0);
 	check(reports==1&&proto.parser.bad>=1,"a whole report inside a truncated one is found, the truncated one counted bad");
 
