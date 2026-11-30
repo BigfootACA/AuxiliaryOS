@@ -139,21 +139,21 @@ def main():
             assert len(set(wm_pids.values())) == len(wm_pids), wm_pids
             for position, index in enumerate(sorted(wm_rows)):
                 window_id = wm_rows[index][0]["id"]
-                guest.call(f"/kernel/window/{index}", "ManagerAction", {
+                guest.call(f"/desktop/wm/{index}", "ManagerAction", {
                     "action": "setBorder", "id": window_id, "width": 8,
                     "argb": 0xffff3000 if position == 0 else 0xff2060ff,
                 })
             source, target = sorted(wm_rows)[:2]
             moved_id = wm_rows[source][0]["id"]
-            moved = guest.call(f"/kernel/window/{source}", "ManagerWindow", {"id": moved_id})
+            moved = guest.call(f"/desktop/wm/{source}", "ManagerWindow", {"id": moved_id})
             target_width = next(item["width"] for item in initial if item["index"] == target)
             moved_x = target_width + 16
-            guest.call(f"/kernel/window/{source}", "ManagerAction", {
+            guest.call(f"/desktop/wm/{source}", "ManagerAction", {
                 "action": "move", "id": moved_id, "x": moved_x, "y": moved["y"],
             })
-            moved_after = guest.call(f"/kernel/window/{source}", "ManagerWindow", {"id": moved_id})
+            moved_after = guest.call(f"/desktop/wm/{source}", "ManagerWindow", {"id": moved_id})
             assert moved_after["x"] == moved_x, moved_after
-            guest.call(f"/kernel/window/{source}", "ManagerAction", {
+            guest.call(f"/desktop/wm/{source}", "ManagerAction", {
                 "action": "move", "id": moved_id, "x": moved["x"], "y": moved["y"],
             })
             guest.call(f"/desktop/wm/{source}", "Activate", {"id": moved_id})
