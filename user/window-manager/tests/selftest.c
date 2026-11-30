@@ -2835,7 +2835,8 @@ static void test_gesture_window_layout(void){
 	mock.region_count=0;
 	check(wm_gesture_apply_regions(&state)==0&&mock.region_count==4&&
 		mock.regions[3].x==0&&mock.regions[3].y==0&&
-		mock.regions[3].width==1000&&mock.regions[3].height==24,
+		mock.regions[3].width==1000&&
+		mock.regions[3].height==shell_prefs_scale(24,state.prefs.dpi),
 		"mobile gesture regions include the top-edge float band");
 	check(wm_gesture_apply_config(&state)==0,
 		"exclusion test initializes the recognizer");
