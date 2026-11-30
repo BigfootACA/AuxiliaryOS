@@ -9,6 +9,7 @@ target-kernel-tests-video += $(O)/kernel/tests/video/window-seat-capacity-selfte
 target-kernel-tests-video += $(O)/kernel/tests/video/window-pointer-buttons-selftest.c.o
 target-kernel-tests-video += $(O)/kernel/tests/video/window-input-touch-selftest.c.o
 target-kernel-tests-video += $(O)/kernel/tests/video/window-gesture-seat-selftest.c.o
+target-kernel-tests-video += $(O)/kernel/tests/video/window-gamepad-selftest.c.o
 target-kernel-tests-video += $(O)/kernel/tests/video/window-hbtp-touch-selftest.c.o
 target-kernel-tests-video += $(O)/kernel/tests/video/window-touch-mirror-selftest.c.o
 target-kernel-tests-video += $(O)/kernel/tests/video/window-input-binding-selftest.c.o
