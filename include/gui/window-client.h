@@ -88,6 +88,7 @@ struct gui_window_client_ops{
 
 struct gui_window_create_options{
 	uint32_t flags;
+	bool monitor_ui;
 	uint32_t id;
 	uint32_t desktop_id;
 	int64_t x;
@@ -293,8 +294,10 @@ struct gui_window_client{
 	unsigned event_count;
 	bool event_overflow;
 	bool ui_probe_changed;
+	bool ui_event_lost;
 	gui_window_ui_probe ui_probe;
 	bool ui_probe_valid;
+	int probe_subscription;
 	/* The transport's list of the clients it delivers to. */
 	gui_window_client*listen_next;
 };

@@ -255,6 +255,7 @@ aux_lv_dialog*aux_lv_dialog_show(
 		.decorated=false,
 		.disable_cursor=true,
 		.transparent=true,
+			.monitor_ui=aux_lv_window_ui_monitor(parent),
 		.partial_flush=true,
 		.start_hidden=true,
 		.event_observer=aux_lv_dialog_observe,

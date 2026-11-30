@@ -93,6 +93,7 @@ struct aux_lv_window{
 	bool key_pressed;
 	bool key_active;
 	bool ui_probe_pending;
+	bool ui_monitor;
 	bool ui_probe_resync;
 	bool ui_expired;
 	uint64_t ui_attachment;
@@ -656,6 +657,7 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 	previous_group=lv_group_get_default();
 	window=calloc(1,sizeof(*window));
 	if(!window)return NULL;
+	window->ui_monitor=options->monitor_ui;
 	gui_window_client_init(&window->client);
 	if(options->ops&&gui_window_client_set_ops(
 		&window->client,options->ops,options->ops_opaque
@@ -693,6 +695,7 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 		.border_argb=options->decorated?WM_BORDER_INACTIVE_ARGB:0,
 		/* Keep alpha-capable windows off the compositor's opaque fast path. */
 		.opacity=options->transparent?UINT8_MAX-1U:UINT8_MAX,
+		.monitor_ui=options->monitor_ui,
 		.cookie=1,
 	};
 	if(gui_window_client_create(&window->client,&create,&id)<0)goto fail;
@@ -911,6 +914,10 @@ uint32_t aux_lv_window_id(const aux_lv_window*window){
 
 bool aux_lv_window_alive(const aux_lv_window*window){
 	return window&&window->alive;
+}
+
+bool aux_lv_window_ui_monitor(const aux_lv_window*window){
+	return window&&window->ui_monitor;
 }
 
 void*aux_lv_window_screen(aux_lv_window*window){
@@ -1568,7 +1575,7 @@ int aux_lv_window_checkpoint(aux_lv_window*window){
 	gui_window_ui_probe probe;
 	uint64_t revision;
 	int r;
-	if(!window||!window->alive)return 0;
+	if(!window||!window->alive||!window->ui_monitor)return 0;
 	if(window->ui_probe_resync||window->client.ui_probe_changed){
 		aux_lv_pointer_cancel(window,window->pointer_pressed);
 		aux_lv_keyboard_reset(window);

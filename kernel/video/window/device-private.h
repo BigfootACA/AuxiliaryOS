@@ -110,7 +110,7 @@ struct window_client{
 	uint64_t bus;
 	task*ui_task;
 	uint64_t ui_mm_id;
-	uint64_t ui_generation;
+	uint64_t ui_instance;
 	pid_t owner_tgid;
 	uint64_t ui_attachment;
 	uint64_t ui_revision;
@@ -118,6 +118,9 @@ struct window_client{
 	uint64_t ui_due_ns;
 	uint64_t ui_budget_ns;
 	uint32_t ui_state;
+	ipcbus_kproperty*ui_probe_property;
+	char ui_probe_path[IPCBUS_PATH_MAX];
+	bool ui_notify_pending;
 	ipcbus_kwatch*watch;
 	int32_t owner_pid;
 	uint32_t id;
@@ -248,6 +251,10 @@ extern void window_client_ui_cancel(window_client*client);
 extern void window_client_ui_revoke(window_client*client);
 extern int window_client_ui_checkpoint(window_request*request);
 extern int window_method_ui_probe(window_request*request);
+extern int window_client_ui_probe_read(
+	ipcbus_writer*w,const ipcbus_kread*read,void*private
+);
+extern int window_client_ui_enable(window_client*client,bool enable);
 extern bool window_client_ui_expired(const window_client*client,uint64_t now_ns);
 extern void window_client_bind_surface(window_client*client,uint32_t id);
 extern void window_client_unbind_surface(window_client*client);

@@ -236,6 +236,7 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 		.decorated=!host->fullscreen,
 		.fullscreen=host->fullscreen,
 		.disable_cursor=true,
+			.monitor_ui=true,
 		.start_hidden=true,
 		.event_observer=aux_lv_app_observe,
 		.event_opaque=&observer,

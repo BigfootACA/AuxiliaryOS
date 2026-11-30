@@ -125,6 +125,15 @@ void test_window_device_input(void){
 		!other->events[other->event_tail].input.ui_expires_ns,
 		"eligible input arms one retained UI probe after the input and tells the manager");
 	target->event_tail=target->event_count=0;
+	uint64_t retained_due=target->ui_due_ns;
+	source.input.code=BTN_RIGHT;
+	source.input.value=1;
+	window_device_seat_event(NULL,&source,&windowdev);
+	check(target->event_count==1&&
+		target->events[target->event_tail].input.ui_expires_ns==retained_due,
+		"independent input while pending retains the original absolute expiry");
+	target->event_tail=target->event_count=0;
+	source.input.code=BTN_LEFT;
 	source.input.value=2;
 	window_device_seat_event(NULL,&source,&windowdev);
 	check(target->event_count==1&&!target->events[target->event_tail].input.ui_expires_ns,

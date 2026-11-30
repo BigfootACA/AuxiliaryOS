@@ -124,6 +124,41 @@ static void window_client_event_work(work_struct*work){
 			(void)ipcbus_kchannel_send_to(client->device->events,client->bus,data,length);
 		ipcbus_writer_fini(&writer);
 	}
+	if(client->ui_probe_property){
+		bool notify;
+		uint64_t attachment,revision,serial,due;
+		uint32_t state;
+		ipcbus_writer state_writer;
+		const void*state_data;
+		size_t state_length;
+		spinlock_lock(&client->event_lock);
+		notify=client->ui_notify_pending;
+		client->ui_notify_pending=false;
+		attachment=client->ui_attachment;
+		revision=client->ui_revision;
+		serial=client->ui_serial;
+		due=client->ui_due_ns;
+		state=client->ui_state;
+		spinlock_unlock(&client->event_lock);
+		if(notify){
+			ipcbus_writer_init(&state_writer,NULL,0);
+			ipcbus_write_map_begin(&state_writer);
+			ipcbus_write_key(&state_writer,"attachment");
+			ipcbus_write_int(&state_writer,(int64_t)attachment);
+			ipcbus_write_key(&state_writer,"revision");
+			ipcbus_write_int(&state_writer,(int64_t)revision);
+			ipcbus_write_key(&state_writer,"serial");
+			ipcbus_write_int(&state_writer,(int64_t)serial);
+			ipcbus_write_key(&state_writer,"dueNs");
+			ipcbus_write_int(&state_writer,(int64_t)due);
+			ipcbus_write_key(&state_writer,"state");
+			ipcbus_write_int(&state_writer,(int64_t)state);
+			ipcbus_write_map_end(&state_writer);
+			if(!ipcbus_writer_finish(&state_writer,&state_data,&state_length))
+				(void)ipcbus_kproperty_set(client->ui_probe_property,state_data,state_length);
+			ipcbus_writer_fini(&state_writer);
+		}
+	}
 	free(batch);
 }
 
@@ -143,14 +178,19 @@ static void window_client_schedule_events(window_client*client);
 
 void window_client_ui_notify(window_client*client){
 	if(!client||!client->device)return;
-	struct window_event progress={
+	struct window_event progress;
+	spinlock_lock(&client->event_lock);
+	client->ui_notify_pending=true;
+	progress=(struct window_event){
 		.version=WINDOW_ABI_VERSION,
 		.type=WINDOW_EVENT_MANAGER_UI_PROGRESS,
 		.window_id=client->window_id,
 		.ui={.attachment=client->ui_attachment,.serial=client->ui_serial,
 			.revision=client->ui_revision},
 	};
+	spinlock_unlock(&client->event_lock);
 	window_device_manager_emit(client->device,&progress);
+	if(client->ui_probe_property)(void)queue_work(system_wq,&client->event_work);
 }
 
 static bool window_client_ui_eligible(const struct window_event*event){
@@ -184,6 +224,10 @@ void window_client_queue_input_event(window_client*client,const struct window_ev
 		client->ui_state=WINDOW_UI_PROBE_PENDING;
 		event.input.ui_expires_ns=due;
 		armed=true;
+	}else if(window_client_ui_eligible(&event)&&
+		client->ui_state==WINDOW_UI_PROBE_PENDING){
+		/* Independent input keeps the original absolute deadline. */
+		event.input.ui_expires_ns=client->ui_due_ns;
 	}
 	if(client->event_count==WINDOW_EVENT_QUEUE_SIZE){
 		client->event_tail=(client->event_tail+1U)%WINDOW_EVENT_QUEUE_SIZE;
@@ -268,7 +312,7 @@ static int window_client_ui_authorized(window_request*request,window_client*clie
 	(void)sid;
 	mm=ipcbus_kcall_mm(request->call);
 	if(pid!=client->owner_pid||tgid!=client->owner_tgid||pid!=tgid||!mm||mm->id!=client->ui_mm_id||
-		!client->ui_mm_id||client->ui_generation!=task_generation(client->ui_task))return EACCES;
+		!client->ui_mm_id||client->ui_instance!=task_instance(client->ui_task))return EACCES;
 	return 0;
 }
 
@@ -303,6 +347,42 @@ int window_method_ui_checkpoint(window_request*request){
 int window_method_ui_probe(window_request*request){
 	if(!request||!request->client)return EBADF;
 	window_reply_ui_probe_direct(request,request->client);
+	return 0;
+}
+
+int window_client_ui_probe_read(
+	ipcbus_writer*w,const ipcbus_kread*read,void*private
+){
+	window_client*client=private;
+	uint64_t attachment,revision,serial,due;
+	uint32_t state;
+	if(!w||!read||read->kernel||!client||read->bus!=client->bus)return EACCES;
+	spinlock_lock(&client->event_lock);
+	attachment=client->ui_attachment;
+	revision=client->ui_revision;
+	serial=client->ui_serial;
+	due=client->ui_due_ns;
+	state=client->ui_state;
+	spinlock_unlock(&client->event_lock);
+	ipcbus_write_map_begin(w);
+	ipcbus_write_key(w,"attachment");ipcbus_write_int(w,(int64_t)attachment);
+	ipcbus_write_key(w,"revision");ipcbus_write_int(w,(int64_t)revision);
+	ipcbus_write_key(w,"serial");ipcbus_write_int(w,(int64_t)serial);
+	ipcbus_write_key(w,"dueNs");ipcbus_write_int(w,(int64_t)due);
+	ipcbus_write_key(w,"state");ipcbus_write_int(w,(int64_t)state);
+	ipcbus_write_map_end(w);
+	return 0;
+}
+
+int window_client_ui_enable(window_client*client,bool enable){
+	if(!client)return EINVAL;
+	spinlock_lock(&client->event_lock);
+	if(client->closed){
+		spinlock_unlock(&client->event_lock);
+		return ENODEV;
+	}
+	client->ui_budget_ns=enable&&client->ui_task?WINDOW_UI_INPUT_BUDGET_NS:0;
+	spinlock_unlock(&client->event_lock);
 	return 0;
 }
 
@@ -494,7 +574,7 @@ void window_client_init(window_client*client,window_device*windowdev){
 	INIT_WORK(&client->event_work,window_client_event_work);
 	client->device=windowdev;
 	client->window_id=WINDOW_UAPI_ID_AUTO;
-	client->ui_budget_ns=WINDOW_UI_INPUT_BUDGET_NS;
+	client->ui_budget_ns=0;
 	client->ui_state=WINDOW_UI_PROBE_IDLE;
 	strlcpy(client->title,"application",sizeof(client->title));
 }
@@ -536,7 +616,7 @@ int window_client_create(
 			client->ui_task=NULL;
 		}else{
 			if(client->ui_task->mm)client->ui_mm_id=client->ui_task->mm->id;
-			client->ui_generation=task_generation(client->ui_task);
+			client->ui_instance=task_instance(client->ui_task);
 		}
 	}
 	if(!client->ui_task)client->ui_budget_ns=0;
@@ -546,10 +626,25 @@ int window_client_create(
 	while(!client->id);
 	do client->ui_attachment=++windowdev->next_ui_attachment;
 	while(!client->ui_attachment);
+	if(snprintf(client->ui_probe_path,sizeof(client->ui_probe_path),
+		"%s/client-%u",windowdev->path,client->id)<0||
+		strlen(client->ui_probe_path)>=sizeof(client->ui_probe_path)){
+		spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
+		window_client_close(client);
+		return ENAMETOOLONG;
+	}
 	client->next=windowdev->clients;
 	windowdev->clients=client;
 	client->listed=true;
 	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
+	if(windowdev->path[0]){
+		if((r=ipcbus_kproperty_create_lazy(client->ui_probe_path,"UiProbe",
+			IPCBUS_PROP_READONLY,0440,NULL,window_client_ui_probe_read,client,
+			&client->ui_probe_property))!=0){
+			window_client_close(client);
+			return r;
+		}
+	}
 	*result=client;
 	return 0;
 }
@@ -562,6 +657,7 @@ int window_client_watch(window_client*client,ipcbus_kcall*call){
 static void window_client_free(window_client*client){
 	window_device*windowdev=client->device;
 	bool release;
+	if(client->ui_probe_property)ipcbus_kproperty_destroy(client->ui_probe_property);
 	if(client->ui_task)task_put(client->ui_task);
 	free(client);
 	(void)mutex_lock_uninterruptible(&windowdev->lock);

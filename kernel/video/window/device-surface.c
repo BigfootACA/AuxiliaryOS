@@ -221,7 +221,7 @@ int window_method_create(window_request*request){
 	uint32_t width,height,format_value,desktop_id=WINDOW_UAPI_DESKTOP_ACTIVE,id=WINDOW_UAPI_ID_AUTO;
 	uint32_t border=0,border_argb=0,opacity=UINT8_MAX;
 	int64_t x=0,y=0;
-	bool visible=false,no_input=false,no_keyboard_focus=false,uncached=false;
+	bool visible=false,no_input=false,no_keyboard_focus=false,uncached=false,monitor_ui=false;
 	window_config config;
 	window_info info;
 	window_desktop*desktop=NULL;
@@ -243,9 +243,11 @@ int window_method_create(window_request*request){
 	if((r=window_arg_bool(request,"uncached",&uncached))&&r!=ENOENT)return r;
 	if((r=window_arg_bool(request,"noInput",&no_input))&&r!=ENOENT)return r;
 	if((r=window_arg_bool(request,"noKeyboardFocus",&no_keyboard_focus))&&r!=ENOENT)return r;
+	if((r=window_arg_bool(request,"monitorUi",&monitor_ui))&&r!=ENOENT)return r;
 	if((r=window_format_from_value(format_value,&format))!=0)return r;
 	if(unlikely(!width||!height||opacity>UINT8_MAX))RET(EINVAL);
 	if(client->win)RET(EBUSY);
+	if((r=window_client_ui_enable(client,monitor_ui))!=0)return r;
 	if((r=window_find_desktop(client->device,desktop_id,&desktop))!=0)return r;
 	config=(window_config){
 		.id=id==WINDOW_UAPI_ID_AUTO?WINDOW_ID_AUTO:id,

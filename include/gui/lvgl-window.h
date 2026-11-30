@@ -42,6 +42,7 @@ struct aux_lv_window_create{
 	bool disable_cursor;
 	bool no_input;
 	bool no_keyboard_focus;
+	bool monitor_ui;
 	bool start_hidden;
 	bool transparent;
 	bool partial_flush;
@@ -79,6 +80,7 @@ extern void*aux_lv_window_display(aux_lv_window*window);
 extern uint32_t aux_lv_window_id(const aux_lv_window*window);
 /* False once the manager has destroyed the window. */
 extern bool aux_lv_window_alive(const aux_lv_window*window);
+extern bool aux_lv_window_ui_monitor(const aux_lv_window*window);
 extern void*aux_lv_window_screen(aux_lv_window*window);
 /*
  * Returns AUX_LV_WINDOW_DESTROYED when a callback destroyed the window, or a

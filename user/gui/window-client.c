@@ -31,6 +31,7 @@ struct gui_window_listener{
 };
 
 static gui_window_listener*gui_window_listeners;
+static const gui_window_client_ops gui_window_default_ops;
 
 static uint64_t gui_window_now_ms(void){
 	struct timespec now;
@@ -79,7 +80,8 @@ static void gui_window_bus_events(int bus,int sub,const ipcbus_message*message,v
 		break;
 	case IPCBUS_MSG_LOST:
 		for(gui_window_client*client=listener->clients;client;client=client->listen_next)
-			gui_window_client_deliver_lost(client),client->ui_probe_changed=true;
+			gui_window_client_deliver_lost(client),client->ui_probe_changed=true,
+			client->ui_event_lost=true;
 		break;
 	case IPCBUS_MSG_HANGUP:
 		for(gui_window_client*client=listener->clients;client;client=client->listen_next)
@@ -87,6 +89,26 @@ static void gui_window_bus_events(int bus,int sub,const ipcbus_message*message,v
 		break;
 	default:break;
 	}
+}
+
+static void gui_window_bus_probe(int bus,int sub,const ipcbus_message*message,void*userdata){
+	gui_window_client*client=userdata;
+	(void)bus,(void)sub;
+	if(client&&message&&(message->type==IPCBUS_MSG_CHANGED||
+		message->type==IPCBUS_MSG_LOST||message->type==IPCBUS_MSG_UP||
+		message->type==IPCBUS_MSG_HANGUP))client->ui_probe_changed=true;
+}
+
+static int gui_window_client_watch_probe(gui_window_client*client){
+	char path[GUI_WINDOW_PATH_MAX+32];
+	int length;
+	if(!client||client->ops!=&gui_window_default_ops)return 0;
+	length=snprintf(path,sizeof(path),"%s/client-%u",client->path,client->id);
+	if(length<0||(size_t)length>=sizeof(path)){errno=ENAMETOOLONG;return -1;}
+	client->probe_subscription=ipcbus_watch_property(
+		gui_bus_current(),path,"UiProbe",gui_window_bus_probe,client
+	);
+	return client->probe_subscription<0?-1:0;
 }
 
 static int gui_window_bus_listen(void*opaque,gui_window_client*client){
@@ -357,16 +379,27 @@ int gui_window_client_ui_probe(gui_window_client*client,gui_window_ui_probe*prob
 	gui_window_ui_probe parsed={0};
 	ipcbus_writer args;
 	gui_window_answer answer;
+	ipcbus_result result={0};
+	char path[GUI_WINDOW_PATH_MAX+32];
+	int length,bus;
 	if(!client||!probe){errno=EINVAL;return -1;}
 	if(!gui_window_client_is_open(client)){errno=EBADF;return -1;}
-	gui_window_args(client,&args);
-	if(gui_window_call_open(client,"UiProbe",&args,&answer)<0)return -1;
-	if(!gui_window_parse_ui_probe(answer.value,&parsed)){
+	if(client->ops==&gui_window_default_ops){
+		length=snprintf(path,sizeof(path),"%s/client-%u",client->path,client->id);
+		if(length<0||(size_t)length>=sizeof(path)){errno=ENAMETOOLONG;return -1;}
+		if((bus=gui_bus())<0||ipcbus_read_property(bus,path,"UiProbe",&result)<0)return -1;
+		if(!gui_window_parse_ui_probe(result.value,&parsed)){
+			ipcbus_result_release(bus,&result);errno=EPROTO;return -1;
+		}
+		ipcbus_result_release(bus,&result);
+	}else{
+		gui_window_args(client,&args);
+		if(gui_window_call_open(client,"UiProbe",&args,&answer)<0)return -1;
+		if(!gui_window_parse_ui_probe(answer.value,&parsed)){
+			gui_window_answer_release(client,&answer);errno=EPROTO;return -1;
+		}
 		gui_window_answer_release(client,&answer);
-		errno=EPROTO;
-		return -1;
 	}
-	gui_window_answer_release(client,&answer);
 	client->ui_probe=parsed,client->ui_probe_valid=true,client->ui_probe_changed=false;
 	*probe=parsed;
 	return 0;
@@ -480,8 +513,10 @@ static void gui_window_client_reset_state(gui_window_client*client){
 	client->event_head=client->event_count=0;
 	client->event_overflow=false;
 	client->ui_probe_changed=false;
+	client->ui_event_lost=false;
 	client->ui_probe=(gui_window_ui_probe){0};
 	client->ui_probe_valid=false;
+	client->probe_subscription=-1;
 	client->listen_next=NULL;
 }
 
@@ -658,6 +693,8 @@ static void gui_window_client_drop(gui_window_client*client){
 	if(client->buffer.fd>=0)(void)close(client->buffer.fd);
 	if(client->scratch_mapping)(void)munmap(client->scratch_mapping,(size_t)client->scratch.size);
 	if(client->scratch.fd>=0)(void)close(client->scratch.fd);
+	if(client->probe_subscription>=0&&client->ops==&gui_window_default_ops)
+		(void)ipcbus_close(client->probe_subscription);
 	if(client->listening)client->ops->unlisten(client->opaque,client);
 	free(client->events);
 	gui_window_client_reset_state(client);
@@ -689,6 +726,7 @@ int gui_window_client_open_path(gui_window_client*client,const char*path){
 	}
 	gui_window_answer_release(client,&answer);
 	client->id=id;
+	if(gui_window_client_watch_probe(client)<0)goto fail;
 	if(gui_window_client_get_caps(client,NULL)==0)return 0;
 	saved=errno;
 	(void)gui_window_client_close(client);
@@ -830,6 +868,7 @@ int gui_window_client_create(
 	gui_window_arg_int(&args,"border",options->border_width);
 	gui_window_arg_int(&args,"borderArgb",options->border_argb);
 	gui_window_arg_int(&args,"opacity",options->opacity);
+	gui_window_arg_bool(&args,"monitorUi",options->monitor_ui);
 	gui_window_arg_bool(&args,"visible",(options->flags&WINDOW_CREATE_VISIBLE)!=0);
 	gui_window_arg_bool(&args,"uncached",(options->flags&WINDOW_CREATE_UNCACHED)!=0);
 	gui_window_arg_bool(&args,"noInput",(options->flags&WINDOW_CREATE_NO_INPUT)!=0);

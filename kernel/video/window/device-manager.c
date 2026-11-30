@@ -431,7 +431,9 @@ static int window_manager_perform(window_request*request,window_client*target,co
 	if(!strcmp(action,"lower"))return window_lower(target->win);
 	if(!strcmp(action,"setVisible")){
 		if((r=window_arg_require(window_arg_bool(request,"visible",&flag))))return r;
-		return window_set_visible(target->win,flag);
+		if((r=window_set_visible(target->win,flag))!=0)return r;
+		if(!flag)window_client_ui_cancel(target);
+		return 0;
 	}
 	if(!strcmp(action,"close"))return window_client_destroy_surface(target,true);
 	if(!strcmp(action,"injectKey")){

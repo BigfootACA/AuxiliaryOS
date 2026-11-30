@@ -2,6 +2,7 @@
 
 #include<gui/lvgl-window.h>
 #include<gui/window-client.h>
+#include<gui/bus.h>
 #include<errno.h>
 #include<linux/input-event-codes.h>
 #include<lvgl.h>
@@ -53,6 +54,8 @@ int main(void){
 	aux_lv_window*window=NULL;
 	lv_obj_t*button=NULL;
 	gui_window_ui_probe first={0},second={0},after={0};
+	gui_window_ui_probe cancelled={0},lost={0};
+	uint64_t lost_serial=0;
 	worker_checkpoint worker={0};
 	pthread_t thread;
 	uint32_t id=0;
@@ -66,7 +69,7 @@ int main(void){
 	check(manager_claimed,"production ANR test claims the real output manager role");
 	window=aux_lv_window_create(&(struct aux_lv_window_create){
 		.output=0,.width=96,.height=64,.title="ANR production",
-		.decorated=false,.own_accessibility=false,
+		.decorated=false,.own_accessibility=false,.monitor_ui=true,
 	});
 	check(window!=NULL,"production ANR test creates a real LVGL window");
 	if(!window)goto out;
@@ -111,6 +114,18 @@ int main(void){
 	check(worker.result<0&&worker.error==EACCES,
 		"a worker thread cannot acknowledge the UI leader's probe");
 
+	check(gui_window_client_manager_set_visible(&manager,id,false,3)==0&&
+		gui_window_client_ui_probe(aux_lv_window_client(window),&cancelled)==0&&
+		cancelled.state==WINDOW_UI_PROBE_CANCELLED&&cancelled.serial==first.serial,
+		"manager visibility loss cancels a live probe before its deadline");
+	check(gui_window_client_manager_set_visible(&manager,id,true,4)==0,
+		"manager visibility restore succeeds after probe cancellation");
+	check(gui_window_client_manager_inject_key(&manager,id,KEY_ENTER,true,5)==0&&
+		dispatch_window(window)==0&&
+		gui_window_client_ui_probe(aux_lv_window_client(window),&first)==0&&
+		first.state==WINDOW_UI_PROBE_PENDING,
+		"a fresh visible input arms a new retained probe");
+
 	check(dispatch_window(window)==0&&aux_lv_window_checkpoint(window)==0,
 		"the common LVGL loop acknowledges the real probe");
 	check(gui_window_client_ui_probe(aux_lv_window_client(window),&after)==0&&
@@ -122,9 +137,27 @@ int main(void){
 	check(aux_lv_timer_handler()>=0&&button_clicks==1,
 		"ordinary probe publication does not cancel held keyboard input");
 
-	gui_window_client_deliver_lost(aux_lv_window_client(window));
+	/* Hold the queue full while the retained property stays unchanged. */
+	check(gui_window_client_manager_inject_key(&manager,id,KEY_F1,true,90)==0&&
+		dispatch_window(window)==0&&
+		gui_window_client_ui_probe(aux_lv_window_client(window),&lost)==0&&
+		lost.state==WINDOW_UI_PROBE_PENDING,
+		"the real bus arms a probe before the event queue is overrun");
+	lost_serial=lost.serial;
+	for(unsigned index=0;index<256;index++){
+		if(gui_window_client_manager_inject_key(
+			&manager,id,KEY_F1+(index%8),false,100+index)<0)break;
+	}
+	for(unsigned retry=0;retry<32&&!aux_lv_window_client(window)->ui_probe_changed;retry++)
+		if(gui_bus_dispatch()<0)break;
+	check(aux_lv_window_client(window)->ui_probe_changed&&
+		aux_lv_window_client(window)->ui_event_lost,
+		"the real IPCBUS subscription reports a lost window event batch");
+	check(gui_window_client_ui_probe(aux_lv_window_client(window),&lost)==0&&
+		lost.state==WINDOW_UI_PROBE_PENDING&&lost.serial==lost_serial,
+		"the retained UiProbe property resynchronizes the lost batch");
 	check(dispatch_window(window)==0&&aux_lv_window_checkpoint(window)==0,
-		"the real client resynchronizes after a lost event marker");
+		"the LVGL loop resets input and checkpoints after real LOST resync");
 	puts("anr-ui-progress: production probe checkpoint passed");
 
 out:
