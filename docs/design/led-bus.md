@@ -1,9 +1,10 @@
 # LEDs on the bus
 
 Design date: 2026-12-01. Source baseline: `ac527f30c` (`feat/qcs7790-smp2p`).
-Status: revision 2, for review by two non-author model families. Revision 1
-(`60d931366`) was reviewed by DeepSeek V4 Flash and GPT-6 Luna; their nine
-findings were the same nine, answered in appendix A. Nothing is implemented.
+Status: revision 3, for review by two non-author model families. Revisions 1
+(`60d931366`) and 2 (`be69d4222`) were reviewed by DeepSeek V4 Flash and
+GPT-6 Luna, who agreed on every finding; appendix A answers revision 1's
+nine and appendix B revision 2's five. Nothing is implemented.
 
 ## 1. Problem
 
@@ -30,14 +31,23 @@ space and is not decided here.
    `device`). Nothing else reads it.
 
 2. **One manual brightness operation.** `led_set_brightness_manual(led, value)`
-   takes `led_trigger_lock`, stops the blink worker, clears a hardware pattern
-   through `pattern_clear` when one is active, sets the trigger to none, then
-   takes `led->lock` and applies the brightness, releasing both after. The lock
-   order is the core's existing one (`led_trigger_lock`, then `led->lock`). No
-   other writer can run between clearing the trigger and setting the value,
-   and no worker step follows it. A failed `pattern_clear` returns its error
-   with nothing changed. `led_set_brightness()` keeps its meaning for kernel
-   callers.
+   takes `led_trigger_lock`, stops the blink worker, then takes `led->lock`
+   and, under it, clears an active hardware pattern through `pattern_clear`
+   and applies the brightness, releasing both after. The lock order is the
+   core's existing one (`led_trigger_lock`, then `led->lock`), and the clear
+   runs under `led->lock` as the core's own clears do. No other writer runs
+   between clearing the trigger and applying the value, and no worker step
+   follows it. Failures:
+   - from `timer` or `heartbeat`, a failed `set_brightness` restores the
+     trigger and restarts the worker: nothing changed, the error is returned,
+     no `Changed`;
+   - from `pattern`, the hardware pattern may already be gone (the LPG's
+     clear itself writes the channel, and can fail part way). Any failure after
+     `pattern_clear` began leaves a defined partial state: trigger none, a
+     best-effort `set_brightness(0)`, recorded brightness 0, one `Changed`
+     snapshot, and the error returned;
+   - from none or default-on, a failed `set_brightness` changes nothing.
+   `led_set_brightness()` keeps its meaning for kernel callers.
 
 3. **A blink setter.** `led_set_blink(led, on_ms, off_ms)`, each 1 to 10000,
    stores both delays under `led_trigger_lock` and `led->lock`. When the
@@ -48,24 +58,44 @@ space and is not decided here.
    "the default" (500 ms) for drivers that never set one; reads report the
    effective value.
 
-4. **The hardware pattern encoding.** Every in-tree `pattern_set` (qcom-lpg,
-   qcom-qpnp-rgb) takes pairs: `{b, t}` then `{b, 0}` per step, an even count
-   of at least 4 and at most 128 entries. `led.h` documents this as the core's
-   pattern format. The bus method (3.2) takes logical steps and writes pairs.
-   There is no software fallback: an LED without `pattern_set` and
-   `pattern_clear` reports patterns as unsupported.
+4. **Hardware patterns: encoding and per-LED limits.** Every in-tree
+   `pattern_set` (qcom-lpg, qcom-qpnp-rgb) takes pairs: `{b, t}` then `{b, 0}`
+   per step. `led.h` documents this as the core's pattern format. Limits are
+   the device's, not the class's: `led_ops` gains an optional
+   `pattern_limits(led, led_pattern_limits*)` filling
+   - `max_steps` (0: patterns unsupported),
+   - `min_interval_ms`, `max_interval_ms` for the steps between the first and
+     the last,
+   - `uniform_intervals` (every such step must use the same interval),
+   - `max_pause_intervals`: how many intervals the first and last steps may
+     last, the device rounding them up to whole intervals.
+   qcom-lpg fills it from the LUT it found (`max_steps` its LUT size, 0 without
+   a LUT or on a channel subtype it cannot pattern), intervals 1 to 511 ms,
+   uniform, pauses up to 255 intervals; qcom-qpnp-rgb from its own rules. An
+   LED without `pattern_limits` or with `max_steps` 0 reports patterns as
+   unsupported, and `pattern_set` is not called. The bus checks a request
+   against the limits first; the driver keeps the last word, so a LUT another
+   channel holds still gives `ENOSPC`. There is no software fallback.
 
-5. **Change notification.** The core calls `led_bus_changed(led)` after every
-   successful state change made through it: registration with a default
-   trigger, `led_set_brightness()`, `led_set_brightness_manual()`,
-   `led_set_trigger()`, `led_set_pattern()`, `led_set_blink()`. Worker blink
-   steps are not state changes (the trigger and the set brightness do not
-   change) and send nothing.
+5. **Change notification, one per operation.** The state a snapshot carries
+   is the set state: the trigger, the brightness last set by a caller (not
+   the output a blink worker is toggling), and the blink delays. Each public
+   operation that changes it sends exactly one `Changed`, at its end, after
+   its locks are released: `led_set_brightness()`,
+   `led_set_brightness_manual()`, `led_set_trigger()`, `led_set_pattern()`,
+   `led_set_blink()`, and registration with a default trigger. Nested calls
+   send nothing of their own: `led_set_trigger(default-on)` sets the
+   brightness through the internal setter and sends one snapshot. The blink
+   worker drives the output through an internal setter that neither changes
+   the set brightness nor notifies, so blink steps send nothing. A failed
+   operation sends nothing, except the partial state of 2.2.
 
 6. **Publication hooks.** `led_device_register()` publishes the object after
-   the LED is registered; `led_device_unregister()` withdraws and drains it
-   (3.3) before any hardware teardown, and republishes it if the unregister
-   then fails and leaves the LED registered.
+   the LED is registered. `led_device_unregister()` withdraws the object
+   (3.3) first, before it takes `led_trigger_lock` or `led->lock`, so a handler
+   holding a reference while it waits for those locks finishes before
+   withdrawal waits on it; then the hardware teardown runs. If the unregister
+   then fails and leaves the LED registered, the object is published again.
 
 ## 3. The bus object
 
@@ -84,11 +114,11 @@ back.
 
 | Member | Kind, mode | Contents |
 |---|---|---|
-| `Info` | property, 0444 | `name`; `max_brightness`; from the LED's own node, each only when present: `color` (the LED binding's number), `function` (string), `label`; `triggers`: none, default-on, timer, heartbeat, and pattern only when the LED has a default pattern; `pattern`: `{supported, max_steps: 64}` |
+| `Info` | property, 0444 | `name`; `max_brightness`; from the LED's own node, each only when present: `color` (the LED binding's number), `function` (string), `label`; `triggers`: none, default-on, timer, heartbeat, and pattern only when the LED has a default pattern; `pattern`: the LED's limits (2.4), or `{max_steps: 0}` when unsupported |
 | `Brightness` | property, 0644, reviewed | the set brightness, 0 to `max_brightness`; a write is `led_set_brightness_manual()` |
 | `Trigger` | property, 0644, reviewed | one of `Info.triggers`; others `EINVAL`, pattern without a default `ENOTSUP` |
 | `Blink` | property, 0644, reviewed | `{delay_on_ms, delay_off_ms}`, effective values; a write is `led_set_blink()` |
-| `Pattern` | method, 0700 | `{steps: [{brightness, delta_ms}], repeat}`: 2 to 64 steps, each brightness at most `max_brightness`, each delta 1 to 65535 ms, repeat 1 (once) or -1 (forever); written as pairs (2.4) to `led_set_pattern()`; `ENOTSUP` without pattern support |
+| `Pattern` | method, 0700 | `{steps: [{brightness, delta_ms}], repeat}`: 2 to `max_steps` steps, each brightness at most `max_brightness`, the inner deltas within the LED's interval range (all equal when it says so), the first and last within its pause bound, repeat 1 (once) or -1 (forever); written as pairs (2.4) to `led_set_pattern()`; `ENOTSUP` without support, the driver's error (such as `ENOSPC`) otherwise |
 | `Changed` | channel, 0444 | a full snapshot per change: `sequence`, `monotonic_ns`, `brightness`, `trigger`, `delay_on_ms`, `delay_off_ms` |
 
 Writers are root only (0644 properties, the 0700 method: the bus grants
@@ -98,14 +128,16 @@ does. Flash LEDs' strobe and current are not exposed.
 
 ### 3.3 Lifetime
 
-The object follows the backlight's protocol
+The object follows the backlight's protocol and order
 (`kernel/drivers/interaction/display/backlight/ipcbus.c`): a reference count
 starting at 1, a `removed` flag and a wait queue. Every handler and every
-`led_bus_changed()` takes a reference, refuses with `ENODEV` once `removed`
-is set, and drops it when done. Withdrawal sets `removed`, destroys the
-members, removes the object from the collection, and waits until only its own
-reference remains; then the LED's teardown may run. A `Pattern` call or a
-`Changed` send in flight therefore finishes before the driver's state goes.
+`Changed` send takes a reference, refuses with `ENODEV` once `removed` is set,
+and drops it when done. Withdrawal, in this order: detach the object from the
+LED, set `removed`, remove it from the collection, wait until only its own
+reference remains, and only then destroy its members (properties, method,
+channel) and free it. A handler or `Changed` send in flight therefore uses
+live members and finishes before they go, and withdrawal runs before the LED
+locks are taken (2.6).
 
 ## 4. Tests (QEMU, generic code)
 
@@ -126,14 +158,26 @@ real drivers'):
   unknown name `EINVAL`;
 - `Blink`: values reach the timer; a change while blinking applies at once;
   0 and 10001 refused; reads give 500 for an unset delay;
-- `Pattern`: 2 and 64 steps reach `pattern_set` as pairs; 1 or 65 steps, a
-  zero or 65536 delta, a brightness over the maximum, and repeat 2 are
-  refused; an LED without pattern ops gives `ENOTSUP`;
-- `Changed`: one snapshot per accepted write and per kernel-side
-  `led_set_trigger()`; none per blink step;
+- `Pattern`, on a fixture with limits (4 steps, intervals 1 to 511 ms,
+  uniform, pauses up to 255 intervals): 2 and 4 steps reach `pattern_set` as
+  pairs; 1 or 5 steps, unequal inner deltas, a 512 ms interval, a pause over
+  255 intervals, a brightness over the maximum and repeat 2 are refused; an
+  LED without `pattern_limits` gives `ENOTSUP` and `Info.pattern.max_steps` 0;
+  the driver's `ENOSPC` reaches the caller; the real qcom-lpg limits are
+  checked through the existing `pmic-led` fixture (its LUT size, its subtype
+  without a LUT giving 0);
+- `Changed`: the payload's fields and an increasing `sequence`; one snapshot
+  per accepted write and per kernel `led_set_trigger()`; one, not two, for
+  default-on; none per blink step, and the snapshot's brightness unchanged
+  while blinking; none for a failed write;
+- manual brightness failures: from `timer`, the trigger restored and blinking
+  resumed, no `Changed`; from `pattern`, the partial state (trigger none,
+  brightness 0) and one `Changed`;
 - lifetime: an unregister while a `Pattern` call is held in the fixture's
-  `pattern_set` waits for it; a failing `pattern_clear` at unregister leaves
-  the LED registered and its object republished.
+  `pattern_set` waits for it, and its members stay valid until it returns; a
+  `Changed` send held in flight during unregister completes before the
+  channel is destroyed; a failing `pattern_clear` at unregister leaves the
+  LED registered and its object republished.
 
 ## 5. On the device
 
@@ -163,3 +207,16 @@ Both reviews raised the same nine findings, in the same order.
 | 7 | `Changed` misses kernel changes, no payload | Core-called after every state change, a full snapshot with a sequence; worker steps excluded (2.5, 3.2) |
 | 8 | Path publication and failure | `/kernel/led` root, 63-byte copied name, 256-byte path, failure logged and not rolled back (3.1) |
 | 9 | Tests cannot validate the contract | Child nodes, modes, pairs, bounds, kernel changes, lifetime and names tested (4) |
+
+## Appendix B. Review of revision 2 (DeepSeek V4 Flash and GPT-6 Luna)
+
+Both reviews passed revision 1's findings 1, 2, 4 and 8, and failed 3, 5, 6,
+7 and 9 with the same five must-fix items.
+
+| # | Finding | Answer |
+|---|---|---|
+| 1 | Members destroyed before references drain; unregister may deadlock | The backlight's order: detach, mark, remove, drain, then destroy; withdrawal before the LED locks (2.6, 3.3); tested with a held `Pattern` and a held `Changed` |
+| 2 | Manual brightness not failure-atomic; clear outside `led->lock` | Clear and apply under `led->lock`; rollback from timer and heartbeat; a defined partial state from pattern with one snapshot (2.2); tested |
+| 3 | Pattern limits overstate qcom-lpg | Per-LED `pattern_limits` op filled by each driver; qcom-lpg's LUT size, 1 to 511 ms uniform intervals, 255-interval pauses, 0 without a LUT; the driver keeps the last word (2.4, 3.2); tested on a fixture and the real LPG fixture |
+| 4 | `Changed` event boundary | The set state is the snapshot; one event per public operation, none from nested calls or worker steps, which drive the output through an internal setter (2.5) |
+| 5 | Tests miss payload, ordering, coalescing, teardown and failures | Added (4) |
