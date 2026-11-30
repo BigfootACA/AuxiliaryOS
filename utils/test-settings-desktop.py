@@ -271,7 +271,7 @@ class Guest(GuestWaitMixin):
             for pid in service_pids
         )
         assert re.search(r"^AuxRole:\taccessibility(?: |$)", service_status, re.MULTILINE), \
-            service_status
+            "the assistive service retains its accessibility claim across exec: " + service_status
         self.assistive_pid = int(service_pids[0])
         self.accessibility_cursor = 0
         self.command(f"kill -USR1 {self.assistive_pid}")
