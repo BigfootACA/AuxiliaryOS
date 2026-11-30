@@ -66,7 +66,12 @@ typedef struct tty_reservation{
 }tty_reservation;
 static tty_reservation reservations[TTY_RESERVATIONS];
 static size_t reservation_count;
-static mutex reservation_lock=mutex_initiator("tty-reservations");
+/*
+ * One lock for every name: the classes, their next index, the reservations and
+ * each backend's registration, so a reserved index and a registered one can
+ * never meet, and no class is seen half written.
+ */
+static mutex tty_names_lock=mutex_initiator("tty-names");
 
 static tty_reservation*reservation_find_locked(device*host){
 	for(size_t i=0;i<reservation_count;i++)if(reservations[i].host==host)return &reservations[i];
@@ -92,7 +97,7 @@ int tty_reserve_index(device*host,unsigned*index){
 	if(!host||!host->driver||host->driver->type!=DRIVER_SERIAL||!index)RET(EINVAL);
 	const serial_tty*meta=&((serial_driver*)host->driver)->tty;
 	if(!meta->name_prefix||!meta->name_prefix[0])RET(EINVAL);
-	mutex_lock_uninterruptible(&reservation_lock);
+	mutex_lock_uninterruptible(&tty_names_lock);
 	if(!(reservation=reservation_find_locked(host))){
 		tty_class*class=class_for_locked(meta);
 		if(!class||reservation_count>=TTY_RESERVATIONS)r=ENOSPC;
@@ -103,17 +108,17 @@ int tty_reserve_index(device*host,unsigned*index){
 		}
 	}
 	if(!r)*index=reservation->index;
-	mutex_unlock(&reservation_lock);
+	mutex_unlock(&tty_names_lock);
 	return r;
 }
 
 int tty_reserved_index(device*host,unsigned*index){
 	tty_reservation*reservation;
 	if(!host||!index)RET(EINVAL);
-	mutex_lock_uninterruptible(&reservation_lock);
+	mutex_lock_uninterruptible(&tty_names_lock);
 	reservation=reservation_find_locked(host);
 	if(reservation)*index=reservation->index;
-	mutex_unlock(&reservation_lock);
+	mutex_unlock(&tty_names_lock);
 	return reservation?0:ENOENT;
 }
 
@@ -164,9 +169,8 @@ static int tty_attach_console_logger(device*backend){
 	return serial_logger_register(backend,LOG_ALL);
 }
 
-static int tty_register_backend(
-	device*backend,tty_class*classes,size_t*class_count,size_t class_max,
-	unsigned*registered,const char*requested,device**selected
+static int tty_register_backend_locked(
+	device*backend,unsigned*registered,const char*requested,device**selected
 ){
 	int r;
 	unsigned i;
@@ -185,20 +189,9 @@ static int tty_register_backend(
 	if(known)return 0;
 	meta=&driver->tty;
 	if(!meta->name_prefix||!meta->name_prefix[0]||meta->count==0)return 0;
-	class=tty_find_class(classes,*class_count,meta);
-	if(!class){
-		if(unlikely(*class_count>=class_max))RET(ENOSPC);
-		class=&classes[(*class_count)++];
-		class->name_prefix=meta->name_prefix;
-		class->major=meta->major;
-		class->minor=meta->minor;
-		class->next_index=meta->index;
-		class->count=0;
-	}
-	mutex_lock_uninterruptible(&reservation_lock);
+	if(unlikely(!(class=class_for_locked(meta))))RET(ENOSPC);
 	tty_reservation*reservation=reservation_find_locked(backend);
 	unsigned reserved=reservation?reservation->index:0;
-	mutex_unlock(&reservation_lock);
 	for(i=0;i<meta->count;i++){
 		bool existing_console;
 		/* A reserved name is the host's on every attempt; others take the next index. */
@@ -211,7 +204,7 @@ static int tty_register_backend(
 		))!=0))RET(r);
 		class->count++;
 		(*registered)++;
-		if(!strcmp(name,requested)){
+		if(requested&&!strcmp(name,requested)){
 			*selected=backend;
 			if(backend->features.logger&&!existing_console&&
 			   (r=tty_attach_console_logger(backend))!=0)
@@ -219,6 +212,15 @@ static int tty_register_backend(
 		}
 	}
 	return 0;
+}
+
+static int tty_register_backend(
+	device*backend,unsigned*registered,const char*requested,device**selected
+){
+	mutex_lock_uninterruptible(&tty_names_lock);
+	int r=tty_register_backend_locked(backend,registered,requested,selected);
+	mutex_unlock(&tty_names_lock);
+	return r;
 }
 
 void tty_console_requested(char*requested,size_t size){
@@ -254,8 +256,7 @@ int tty_populate_backend(device*backend){
 	char requested[64]={0};
 	if(!serial_output(backend))return ENODEV;
 	tty_console_requested(requested,sizeof(requested));
-	return tty_register_backend(backend,classes,&class_count,ARRAYLEN(classes),
-		&registered,requested,&selected);
+	return tty_register_backend(backend,&registered,requested,&selected);
 }
 
 int tty_populate(void){
@@ -277,9 +278,7 @@ int tty_populate(void){
 		if(!physical&&dev->features.console)physical=dev;
 		if(!boot&&dev->features.console&&dev->features.early)boot=dev;
 		if(!stdout_port&&dev->features.console&&tty_stdout_port(dev))stdout_port=dev;
-		if(unlikely((r=tty_register_backend(
-			dev,classes,&class_count,ARRAYLEN(classes),&registered,requested,&selected
-		))!=0))RET(r);
+		if(unlikely((r=tty_register_backend(dev,&registered,requested,&selected))!=0))RET(r);
 	}while((l=list_next_ext(l)));
 	if(tty_is_initialized()){
 		if(registered)log_info("registered %u additional tty devices",registered);
