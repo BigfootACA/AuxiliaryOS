@@ -263,6 +263,7 @@ enum{
 
 static void*syscall_linux_xfer_thread(void*arg){
 	syscall_linux_xfer_case*test=arg;
+	const uintn_t no_flags = 0;
 	struct timespec pause={.tv_nsec=1000000};
 	__atomic_add_fetch(test->ready,1U,__ATOMIC_RELEASE);
 	while(!__atomic_load_n(test->go,__ATOMIC_ACQUIRE))nanosleep(&pause,NULL);
@@ -274,12 +275,12 @@ static void*syscall_linux_xfer_thread(void*arg){
 		case SYSCALL_LINUX_COPY_FILE_RANGE:
 			test->result=syscall(NR_copy_file_range,(uintn_t)test->input,
 				(uintn_t)&test->input_offset,(uintn_t)test->output,
-				(uintn_t)&test->output_offset,test->length,0);
+				(uintn_t)&test->output_offset, test->length, no_flags);
 			break;
 		default:
 			test->result=syscall(NR_splice,(uintn_t)test->input,
 				(uintn_t)&test->input_offset,(uintn_t)test->output,
-				(uintn_t)&test->output_offset,test->length,0);
+				(uintn_t)&test->output_offset, test->length, no_flags);
 			break;
 	}
 	return NULL;
@@ -760,6 +761,7 @@ static void data_movement_calls(void){
 	char a[128],b[128],buf[8];
 	struct iovec vec;
 	int p[2],fd;
+	const uintn_t no_flags = 0;
 
 	snprintf(a,sizeof(a),"%s/splice",DIR_);
 	snprintf(b,sizeof(b),"%s/target",DIR_);
@@ -771,7 +773,8 @@ static void data_movement_calls(void){
 	check(fd>=0&&write(fd,"hello",5)==5&&lseek(fd,0,SEEK_SET)==0,
 		"write the splice source");
 	check(pipe(p)==0,"create the splice target pipe");
-	check(syscall(NR_splice,(uintn_t)fd,0,(uintn_t)p[1],0,5,0)==5,
+	check(syscall(NR_splice, (uintn_t)fd, 0, (uintn_t)p[1], 0, 5,
+		no_flags) == 5,
 		"splice moves a file into a pipe");
 	memset(buf,0,sizeof(buf));
 	check(read(p[0],buf,5)==5&&!memcmp(buf,"hello",5),"the splice pipe has the data");
@@ -782,7 +785,8 @@ static void data_movement_calls(void){
 	if(fd>=0)close(fd);
 	fd=open(b,O_RDWR);
 	check(pipe(p)==0&&write(p[1],"world",5)==5,"create a splice source pipe");
-	check(syscall(NR_splice,(uintn_t)p[0],0,(uintn_t)fd,0,5,0)==5,
+	check(syscall(NR_splice, (uintn_t)p[0], 0, (uintn_t)fd, 0, 5,
+		no_flags) == 5,
 		"splice moves a pipe into a file");
 	memset(buf,0,sizeof(buf));
 	check(lseek(fd,0,SEEK_SET)==0&&read(fd,buf,5)==5&&!memcmp(buf,"world",5),
