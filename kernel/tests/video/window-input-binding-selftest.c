@@ -17,6 +17,8 @@
 #include<kernel/core/log.h>
 #include<kernel/interaction/display/display.h>
 #include<kernel/interaction/input/input.h>
+#include<kernel/interaction/input/input-stream.h>
+#include<kernel/ipc/ipcbus.h>
 #include<kernel/task/task.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/video/window.h>
@@ -300,7 +302,66 @@ static int run_tests(void){
 	touch_down(&early,6);
 	touch_up_contact(&early);
 	check(count_to(&early,ia,from)>0,"after the grab the next touch goes to the target");
+
+	/* Nine grab edges while the worker is held: the window ring keeps eight. */
+	{
+		uint64_t dropped=binding(&early).dropped_grab_edges,published=window_input_test_publishes();
+		window_input_test_hold(true);
+		for(int i=0;i<9;i++){
+			if(i%2==0)(void)input_grab_device(&early,&grabber);
+			else (void)input_release_device(&early,&grabber);
+		}
+		window_input_test_hold(false);
+		settle();
+		info=binding(&early);
+		check(info.dropped_grab_edges==dropped+1,"nine edges while the worker is held drop one, and it is counted");
+		check(info.grabbed==(early.grab!=NULL)&&window_input_test_publishes()>=published+8,
+			"the eight kept edges are each published, and the last state matches the device");
+		if(early.grab)(void)input_release_device(&early,&grabber);
+		settle();
+	}
 	input_unregister_handler(&grabber);
+
+	/* BindInput and UnbindInput through the bus leave the device's references as they were. */
+	{
+		input_record record={0};
+		static uint8_t reply[1024] __attribute__((aligned(8)));
+		size_t reply_length=0;
+		int status=0;
+		ipcbus_writer writer;
+		const void*data=NULL;
+		size_t length=0;
+		unsigned users=early.users;
+		(void)input_endpoint_record_get(early.endpoint,&record);
+		ipcbus_writer_init(&writer,NULL,0);
+		ipcbus_write_map_begin(&writer);
+		ipcbus_write_key(&writer,"input");
+		ipcbus_write_int(&writer,(int64_t)record.id);
+		ipcbus_write_key(&writer,"output");
+		ipcbus_write_map_begin(&writer);
+		ipcbus_write_key(&writer,"index");
+		ipcbus_write_int(&writer,ib);
+		ipcbus_write_key(&writer,"serial");
+		ipcbus_write_int(&writer,(int64_t)sb);
+		ipcbus_write_map_end(&writer);
+		ipcbus_write_map_end(&writer);
+		int r=ipcbus_writer_finish(&writer,&data,&length);
+		if(!r)r=ipcbus_kconn_call(NULL,"/kernel/window","BindInput",data,length,reply,sizeof(reply),&reply_length,&status,1000);
+		ipcbus_writer_fini(&writer);
+		check(!r&&!status&&binding(&early).target_index==ib&&early.users==users,
+			"BindInput on the bus binds and leaves the device's references balanced");
+		ipcbus_writer_init(&writer,NULL,0);
+		ipcbus_write_map_begin(&writer);
+		ipcbus_write_key(&writer,"input");
+		ipcbus_write_int(&writer,(int64_t)record.id);
+		ipcbus_write_map_end(&writer);
+		r=ipcbus_writer_finish(&writer,&data,&length);
+		if(!r)r=ipcbus_kconn_call(NULL,"/kernel/window","UnbindInput",data,length,reply,sizeof(reply),&reply_length,&status,1000);
+		ipcbus_writer_fini(&writer);
+		check(!r&&!status&&binding(&early).target_index==ia&&early.users==users,
+			"UnbindInput on the bus unbinds and leaves the device's references balanced");
+		settle();
+	}
 
 	/* Removing current with a contact down: a reset, and nothing reaches the next target. */
 	touch_down(&late,7);

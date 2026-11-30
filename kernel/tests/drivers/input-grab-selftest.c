@@ -14,9 +14,10 @@
 #include<string.h>
 #include<kernel/core/log.h>
 #include<kernel/interaction/input/input.h>
+#include<kernel/task/task.h>
 #include<kernel/tests/selftest.h>
 
-#define LOG 64
+#define LOG 1024
 typedef struct edge_record{uint64_t seq;bool grabbed;uint32_t lost;}edge_record;
 typedef struct handler_state{
 	edge_record edges[LOG];
@@ -87,6 +88,14 @@ static bool ascending(const handler_state*s,unsigned from){
 	return true;
 }
 
+/* The second caller of the handover test. */
+static int contender(void*arg){
+	(void)arg;
+	for(int i=0;i<100;i++)
+		if(!input_grab_device(device,&handler_a))(void)input_release_device(device,&handler_a);
+	return 0;
+}
+
 static int make_device(void){
 	device=zalloc(sizeof(*device));
 	if(!device)return ENOMEM;
@@ -143,6 +152,33 @@ static int run_tests(void){
 	check(state_b.count&&state_b.count<=LOG&&state_b.edges[state_b.count-1].grabbed==grabbed,
 		"the last edge delivered matches the device's grab");
 	state_b.nested_at=0;
+
+	/*
+	 * Two callers change the grab at once, so drains hand over between callers:
+	 * every edge arrives exactly once, in seq order, the dropped ones counted.
+	 */
+	if(device->grab)(void)input_release_device(device,device->grab);
+	{
+		unsigned start=state_b.count;
+		uint64_t first=device->grab_seq;
+		task*second=task_create_kernel_ex("input-grab-contender",contender,NULL,TASK_PRIORITY_DEFAULT,false);
+		bool started=second&&!task_start(second);
+		check(started,"start a second caller");
+		for(int i=0;i<100;i++)
+			if(!input_grab_device(device,&handler_b))(void)input_release_device(device,&handler_b);
+		int code=0;
+		if(started)(void)task_join(second,&code);
+		else if(second)task_free(second);
+		uint64_t transitions=device->grab_seq-first,delivered=0;
+		bool ordered=true;
+		for(unsigned i=start;i<state_b.count&&i<LOG;i++){
+			delivered+=1+state_b.edges[i].lost;
+			if(i>start&&state_b.edges[i].seq!=state_b.edges[i-1].seq+1+state_b.edges[i].lost)ordered=false;
+		}
+		check(state_b.count<=LOG&&transitions>0&&delivered==transitions&&ordered,
+			"edges from two callers arrive once each, in order, with drops counted");
+	}
+	if(device->grab)(void)input_release_device(device,device->grab);
 
 	/* An implicit release, when the grabber unregisters, is an edge too. */
 	if(!device->grab)input_grab_device(device,&handler_a);
