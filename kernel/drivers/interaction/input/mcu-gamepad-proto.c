@@ -41,10 +41,16 @@ static mcu_state mcu_examine(const mcu_parser*p,size_t*frame_length){
 	return MCU_COMPLETE;
 }
 
-/* Drop n bytes from the start; what is left starts at the next byte that can begin a header. */
+/* Whether the bytes from at to the end can still begin a header. */
+static bool mcu_header_prefix(const mcu_parser*p,size_t at){
+	for(size_t i=0;at+i<p->filled&&i<MCU_HEADER_LENGTH;i++)if(p->buffer[at+i]!=mcu_header[i])return false;
+	return true;
+}
+
+/* Drop n bytes from the start; what is left starts at the next position that can still begin a header. */
 static void mcu_drop(mcu_parser*p,size_t n,uint64_t now_ms){
 	size_t at=n;
-	while(at<p->filled&&p->buffer[at]!=mcu_header[0])at++;
+	while(at<p->filled&&!mcu_header_prefix(p,at))at++;
 	memmove(p->buffer,p->buffer+at,p->filled-at);
 	p->filled-=at;
 	p->started_ms=now_ms;
