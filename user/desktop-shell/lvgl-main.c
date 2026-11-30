@@ -412,6 +412,7 @@ typedef struct shell_state{
 	bool wifi_link_up;
 	char wifi_id[64];
 	char wifi_path[128];
+	char wifi_link_path[128];
 	bool bluetooth_present;
 	bool bluetooth_enabled;
 	bool bluetooth_connected;
@@ -420,11 +421,17 @@ typedef struct shell_state{
 	int network_events_watch;
 	int network_properties_watch;
 	int network_names_watch;
+	int network_wifi_state_watch;
+	int network_link_state_watch;
+	char network_wifi_state_watch_path[128];
+	char network_link_state_watch_path[128];
 	int bluetooth_events_watch;
 	int bluetooth_state_watch;
 	int bluetooth_names_watch;
 	bool radio_due;
 	char radio_error[128];
+	uintptr_t radio_error_kind;
+	bool radio_ui_due;
 	/* The last battery reading and when to take the next one. */
 	desktop_shell_battery battery;
 	bool battery_due;
@@ -1409,7 +1416,7 @@ static void shell_refresh_clock_text(void){
 	if(shell_main.ui_mode==SHELL_MODE_MOBILE||!battery_text[0])
 		snprintf(shell_clock_text,sizeof(shell_clock_text),"%s",time_text);
 	else snprintf(shell_clock_text,sizeof(shell_clock_text),"%s  %s",battery_text,time_text);
-	if(shell_main.ui_mode!=SHELL_MODE_MOBILE&&shell_main.network.wifi_connected){
+	if(shell_main.ui_mode!=SHELL_MODE_MOBILE&&shell_main.wifi_connected){
 		char text[sizeof(shell_clock_text)];
 		snprintf(text,sizeof(text),"%s  %s",LV_SYMBOL_WIFI,shell_clock_text);
 		memcpy(shell_clock_text,text,sizeof(shell_clock_text));
@@ -3788,13 +3795,16 @@ static void shell_radio_event(
 static void shell_radio_close(shell_state*state){
 	int*handles[]={
 		&state->network_events_watch,&state->network_properties_watch,
-		&state->network_names_watch,&state->bluetooth_events_watch,
+		&state->network_names_watch,&state->network_wifi_state_watch,
+		&state->network_link_state_watch,&state->bluetooth_events_watch,
 		&state->bluetooth_state_watch,&state->bluetooth_names_watch,
 	};
 	for(size_t index=0;index<ARRAY_SIZE(handles);index++){
 		if(*handles[index]>=0)(void)ipcbus_close(*handles[index]);
 		*handles[index]=-1;
 	}
+	state->network_wifi_state_watch_path[0]=0;
+	state->network_link_state_watch_path[0]=0;
 }
 
 static void shell_radio_watch(shell_state*state){
@@ -3823,11 +3833,60 @@ static void shell_radio_watch(shell_state*state){
 	state->radio_due=true;
 }
 
+static void shell_radio_watch_wifi_state(shell_state*state){
+	int bus;
+	if(!state)return;
+	if(strcmp(state->network_wifi_state_watch_path,state->wifi_path)){
+		if(state->network_wifi_state_watch>=0)
+			(void)ipcbus_close(state->network_wifi_state_watch);
+		state->network_wifi_state_watch=-1;
+		state->network_wifi_state_watch_path[0]=0;
+	}
+	if(strcmp(state->network_link_state_watch_path,state->wifi_link_path)){
+		if(state->network_link_state_watch>=0)
+			(void)ipcbus_close(state->network_link_state_watch);
+		state->network_link_state_watch=-1;
+		state->network_link_state_watch_path[0]=0;
+	}
+	if((!state->wifi_path[0]&&!state->wifi_link_path[0])||
+		(bus=gui_bus())<0)return;
+	if(state->wifi_path[0]&&state->network_wifi_state_watch<0){
+		state->network_wifi_state_watch=ipcbus_watch_property(
+			bus,state->wifi_path,"State",shell_radio_event,state
+		);
+		if(state->network_wifi_state_watch>=0)
+			strlcpy(state->network_wifi_state_watch_path,state->wifi_path,
+				sizeof(state->network_wifi_state_watch_path));
+	}
+	if(state->wifi_link_path[0]&&state->network_link_state_watch<0){
+		state->network_link_state_watch=ipcbus_watch_property(
+			bus,state->wifi_link_path,"State",shell_radio_event,state
+		);
+		if(state->network_link_state_watch>=0)
+			strlcpy(state->network_link_state_watch_path,state->wifi_link_path,
+				sizeof(state->network_link_state_watch_path));
+	}
+}
+
+static int shell_radio_wifi_rank(
+	bool properties_valid,bool authorized,bool link_up,bool blocked
+){
+	if(!properties_valid)return 0;
+	if(authorized&&link_up&&!blocked)return 3;
+	return authorized?2:1;
+}
+
+static bool shell_radio_wifi_candidate_preferred(int current,int candidate){
+	return candidate>current;
+}
+
 static bool shell_radio_read_wifi(shell_state*state){
 	ipcbus_result result={.timeout_ms=1000};
 	bool present=false,enabled=false,connected=false,blocked=false,link_up=false;
+	int best_rank=0;
 	char id[sizeof(state->wifi_id)]="";
 	char path[sizeof(state->wifi_path)]="";
+	char link_path[sizeof(state->wifi_link_path)]="";
 	int bus;
 	if((bus=gui_bus())<0)goto apply;
 	if(ipcbus_read_property(bus,SHELL_NETD_PATH "/Wifi","Items",&result)>=0&&
@@ -3845,46 +3904,55 @@ static bool shell_radio_read_wifi(shell_state*state){
 			ipcbus_result state_result={.timeout_ms=1000};
 			ipcbus_result link_result={.timeout_ms=1000};
 			bool state_valid=false,link_valid=false,authorized=false;
+			bool candidate_blocked=false,candidate_link_up=false;
+			char radio_path[sizeof(path)];
+			char candidate_link_path[sizeof(link_path)];
+			int rank;
 			if(!item_id||!link)continue;
-			if(snprintf(path,sizeof(path),SHELL_NETD_PATH "/Wifi/%s",item_id)>=
-				(int)sizeof(path))continue;
-			present=true;
-			strlcpy(id,item_id,sizeof(id));
-			if(ipcbus_read_property(bus,path,"State",&state_result)>=0&&
+			if(snprintf(radio_path,sizeof(radio_path),
+				SHELL_NETD_PATH "/Wifi/%s",item_id)>=(int)sizeof(radio_path))continue;
+			if(ipcbus_read_property(bus,radio_path,"State",&state_result)>=0&&
 				state_result.status>=0){
-				state_valid=true;
-				blocked=ipcbus_view_bool(
-					ipcbus_view_get(state_result.value,"blocked_soft"),&blocked
-				)?blocked:false;
-				{
-					bool hard=false;
-					if(ipcbus_view_bool(ipcbus_view_get(
-						state_result.value,"blocked_hard"),&hard))blocked|=hard;
+				bool soft=false,hard=false;
+				if(ipcbus_view_bool(ipcbus_view_get(
+					state_result.value,"blocked_soft"),&soft)&&
+					ipcbus_view_bool(ipcbus_view_get(
+						state_result.value,"blocked_hard"),&hard)){
+					state_valid=true;
+					candidate_blocked=soft||hard;
 				}
 				(void)ipcbus_view_bool(ipcbus_view_get(
 					state_result.value,"authorized"),&authorized
 				);
 			}
 			{
-				char link_path[128];
-				if(snprintf(link_path,sizeof(link_path),SHELL_NETD_PATH "/Links/%s",link)>=
-					(int)sizeof(link_path))link_path[0]=0;
-				if(link_path[0]&&ipcbus_read_property(bus,link_path,"State",&link_result)>=0)
-					link_valid=link_result.status>=0;
+				if(snprintf(candidate_link_path,sizeof(candidate_link_path),
+					SHELL_NETD_PATH "/Links/%s",link)>=
+					(int)sizeof(candidate_link_path))candidate_link_path[0]=0;
+				if(candidate_link_path[0]&&ipcbus_read_property(
+					bus,candidate_link_path,"State",&link_result)>=0&&
+					link_result.status>=0)
+					link_valid=ipcbus_view_bool(ipcbus_view_get(
+						link_result.value,"admin_up"),&candidate_link_up);
 			}
-			/* State is authoritative for radio and association; the link path
-			 * additionally proves that the network interface still exists. */
-			if(link_valid){
-				(void)ipcbus_view_bool(ipcbus_view_get(
-					link_result.value,"admin_up"),&link_up
-				);
-				present=state_valid;
+			/* Skip incomplete radios and prefer one the user has authorized. */
+			rank=shell_radio_wifi_rank(
+				state_valid&&link_valid,authorized,candidate_link_up,candidate_blocked
+			);
+			if(shell_radio_wifi_candidate_preferred(best_rank,rank)){
+				best_rank=rank;
+				present=true;
+				blocked=candidate_blocked;
+				link_up=candidate_link_up;
+				enabled=!blocked;
+				connected=rank==3;
+				strlcpy(id,item_id,sizeof(id));
+				strlcpy(path,radio_path,sizeof(path));
+				strlcpy(link_path,candidate_link_path,sizeof(link_path));
 			}
-			enabled=present&&!blocked&&(!link_valid||link_up);
-			connected=enabled&&authorized;
 			ipcbus_result_release(bus,&state_result);
 			ipcbus_result_release(bus,&link_result);
-			break;
+			if(best_rank==3)break;
 		}
 	}
 	ipcbus_result_release(bus,&result);
@@ -3893,7 +3961,7 @@ apply:
 		bool changed=state->wifi_present!=present||state->wifi_enabled!=enabled||
 			state->wifi_connected!=connected||state->wifi_blocked!=blocked||
 			state->wifi_link_up!=link_up||strcmp(state->wifi_id,id)||
-			strcmp(state->wifi_path,path);
+			strcmp(state->wifi_path,path)||strcmp(state->wifi_link_path,link_path);
 		state->wifi_present=present;
 		state->wifi_enabled=enabled;
 		state->wifi_connected=connected;
@@ -3901,8 +3969,13 @@ apply:
 		state->wifi_link_up=link_up;
 		strlcpy(state->wifi_id,id,sizeof(state->wifi_id));
 		strlcpy(state->wifi_path,path,sizeof(state->wifi_path));
+		strlcpy(state->wifi_link_path,link_path,sizeof(state->wifi_link_path));
 		return changed;
 	}
+}
+
+static bool shell_status_wifi_visible(const shell_state*state){
+	return state&&state->wifi_connected;
 }
 
 static bool shell_radio_read_bluetooth(shell_state*state){
@@ -3954,6 +4027,7 @@ static bool shell_radio_refresh(shell_state*state){
 	bool changed;
 	if(!state)return false;
 	changed=shell_radio_read_wifi(state);
+	shell_radio_watch_wifi_state(state);
 	if(shell_radio_read_bluetooth(state))changed=true;
 	return changed;
 }
@@ -4017,6 +4091,7 @@ static int shell_toggle_radio(shell_state*state,uintptr_t which){
 	}else{errno=EINVAL;return -1;}
 	if(result<0)return -1;
 	state->radio_error[0]=0;
+	state->radio_error_kind=SHELL_QUICK_COUNT;
 	/* The service property and channel event, after the driver accepts the
 	 * method, are the only source of the new state. */
 	state->radio_due=true;
@@ -4026,8 +4101,13 @@ static int shell_toggle_radio(shell_state*state,uintptr_t which){
 static void shell_radio_refresh_ui(shell_state*state){
 	if(!state)return;
 	shell_refresh_status_bar(state);
+	if(state->ui_mode!=SHELL_MODE_MOBILE){
+		shell_refresh_clock_text();
+		if(state->window)(void)shell_present_desktop_clock(state);
+	}
 	if(state->shade_open)shell_refresh_shade(state);
 	if(state->window)(void)shell_present_blit(state->window);
+	(void)shell_publish_accessibility(state);
 }
 
 static int shell_show_session_menu(shell_state*state){
@@ -6855,10 +6935,11 @@ static void shell_refresh_status_bar(shell_state*state){
 	if(!state||!state->status_icons)return;
 	shell_battery_text(&state->battery,battery,sizeof(battery));
 	snprintf(
-		icons,sizeof(icons),"%s%s%s%s%s",
-		state->wifi_present&&state->wifi_enabled?LV_SYMBOL_WIFI " ":"",
+		icons,sizeof(icons),"%s%s%s%s%s%s",
+		shell_status_wifi_visible(state)?LV_SYMBOL_WIFI " ":"",
 		state->bluetooth_present&&state->bluetooth_enabled?LV_SYMBOL_BLUETOOTH " ":"",
 		state->prefs.rotation_locked?LV_SYMBOL_LOOP " ":"",
+		state->radio_error[0]?LV_SYMBOL_WARNING " ":"",
 		battery[0]?"  ":"",battery
 	);
 	lv_label_set_text(state->status_icons,icons);
@@ -7226,6 +7307,7 @@ static void shell_toggle_qs(lv_event_t*event){
 	}
 	if(shell_toggle_radio(&shell_main,which)<0){
 		int saved=errno;
+		shell_main.radio_error_kind=which;
 		snprintf(shell_main.radio_error,sizeof(shell_main.radio_error),
 			"%s",strerror(saved));
 		fprintf(stderr,"desktop-shell: radio switch: %s\n",strerror(saved));
@@ -10245,10 +10327,17 @@ static int shell_publish_mobile_shade_accessibility(shell_state*state){
 		bool toggle=index!=SHELL_QUICK_THEME;
 		const char*value=NULL;
 		if(!state->shade_quick[index])continue;
-		if(index==SHELL_QUICK_WIFI)value=state->wifi_connected?N_("Connected"):
-			checked[index]?N_("Enabled"):N_("Disabled");
-		else if(index==SHELL_QUICK_BLUETOOTH)value=state->bluetooth_connected?
-			N_("Connected"):checked[index]?N_("Enabled"):N_("Disabled");
+		if(index==SHELL_QUICK_WIFI){
+			if(state->radio_error[0]&&state->radio_error_kind==SHELL_QUICK_WIFI)
+				value=N_("Error");
+			else value=state->wifi_connected?N_("Connected"):
+				checked[index]?N_("Enabled"):N_("Disabled");
+		}else if(index==SHELL_QUICK_BLUETOOTH){
+			if(state->radio_error[0]&&state->radio_error_kind==SHELL_QUICK_BLUETOOTH)
+				value=N_("Error");
+			else value=state->bluetooth_connected?N_("Connected"):
+				checked[index]?N_("Enabled"):N_("Disabled");
+		}
 		else if(index==SHELL_QUICK_ROTATION)value=checked[index]?N_("On"):N_("Off");
 		else value=state->prefs.theme==SHELL_PREFS_THEME_LIGHT?N_("Light"):N_("Dark");
 		if(shell_accessibility_control(
@@ -10488,7 +10577,7 @@ static int shell_publish_mobile_accessibility(shell_state*state){
 		state->mobile_view==SHELL_MOBILE_TASKS?"Mobile tasks":"Mobile application";
 	gui_window_client*client=aux_lv_window_client(state->window);
 	lv_obj_t*screen=(lv_obj_t*)aux_lv_window_screen(state->window);
-	char status[48];
+	char status[128];
 	if(screen)lv_obj_update_layout(screen);
 	if(desktop_shell_production_accessibility_begin(
 		&state->accessibility,surface,state->width,state->height,"Desktop Shell",view
@@ -10497,9 +10586,10 @@ static int shell_publish_mobile_accessibility(shell_state*state){
 		status,sizeof(status),"%zu notification%s%s%s",
 		state->notifications.count,state->notifications.count==1?"":"s",
 		state->wifi_present?(state->wifi_connected?_("; WiFi connected"):
-			_("; WiFi enabled")):"",
+			state->wifi_enabled?_("; WiFi enabled"):_("; WiFi disabled")):"",
 		state->bluetooth_present?(state->bluetooth_connected?
-			_("; Bluetooth connected"):_("; Bluetooth enabled")):""
+			_("; Bluetooth connected"):state->bluetooth_enabled?
+			_("; Bluetooth enabled"):_("; Bluetooth disabled")):""
 	);
 	if(shell_accessibility_control(
 		state,surface,DESKTOP_SHELL_PRODUCTION_MOBILE_STATUS_ID,
@@ -10789,6 +10879,9 @@ static int shell_execute_accessibility_command(
 			DESKTOP_SHELL_PRODUCTION_COMMAND_TOGGLE_WIFI?
 			SHELL_QUICK_WIFI:SHELL_QUICK_BLUETOOTH)<0){
 			int saved=errno;
+			state->radio_error_kind=command->kind==
+				DESKTOP_SHELL_PRODUCTION_COMMAND_TOGGLE_WIFI?
+				SHELL_QUICK_WIFI:SHELL_QUICK_BLUETOOTH;
 			snprintf(state->radio_error,sizeof(state->radio_error),
 				"%s",strerror(saved));
 			errno=saved;
@@ -10840,7 +10933,12 @@ static int shell_handle_accessibility_event(
 		&state->accessibility,kind,event,&command
 	);
 	if(result<=0)return result;
-	if(shell_execute_accessibility_command(state,&command)<0)return -1;
+	if(shell_execute_accessibility_command(state,&command)<0){
+		int saved=errno;
+		(void)shell_publish_accessibility(state);
+		errno=saved;
+		return -1;
+	}
 	if(shell_publish_accessibility(state)<0)return -1;
 	return 1;
 }
@@ -11902,7 +12000,8 @@ int desktop_shell_main(int argc,char**argv){
 	desktop_shell_notification_store_init(&shell_main.notifications);
 	shell_main.notification_path=NOTIFICATION_BUS_PATH;
 	shell_main.network_events_watch=shell_main.network_properties_watch=
-		shell_main.network_names_watch=-1;
+		shell_main.network_names_watch=shell_main.network_wifi_state_watch=
+		shell_main.network_link_state_watch=-1;
 	shell_main.bluetooth_events_watch=shell_main.bluetooth_state_watch=
 		shell_main.bluetooth_names_watch=-1;
 	shell_prefs_init(&shell_main.prefs);
@@ -12192,7 +12291,8 @@ int desktop_shell_main(int argc,char**argv){
 			bool changed;
 			shell_main.radio_due=false;
 			changed=shell_radio_refresh(&shell_main);
-			if(changed)shell_radio_refresh_ui(&shell_main);
+			if(shell_main.locked)shell_main.radio_ui_due=true;
+			else if(changed)shell_radio_refresh_ui(&shell_main);
 		}
 		ms=shell_now_ms();
 		shell_watch_wm(&shell_main,ms);
@@ -12242,8 +12342,12 @@ int desktop_shell_main(int argc,char**argv){
 				}
 				shell_lock_hide(&shell_main.lock);
 				shell_main.locked=false;
-			shell_touchpad_lock_changed(&shell_main,false);
+				shell_touchpad_lock_changed(&shell_main,false);
 				shell_main.last_input_ms=ms;
+				if(shell_main.radio_ui_due){
+					shell_main.radio_ui_due=false;
+					shell_radio_refresh_ui(&shell_main);
+				}
 				continue;
 			}
 			if(shell_wait(&shell_main,0)<0){
@@ -12252,6 +12356,10 @@ int desktop_shell_main(int argc,char**argv){
 			}
 			result=0;
 			continue;
+		}
+		if(shell_main.radio_ui_due){
+			shell_main.radio_ui_due=false;
+			shell_radio_refresh_ui(&shell_main);
 		}
 		shell_poll_wallpaper_power(&shell_main,ms);
 		if(shell_main.fold_dirty)shell_check_fold(&shell_main);
@@ -12396,6 +12504,24 @@ close_shell:
 		&shell_main.search_query_capacity
 	);
 	return result;
+}
+
+unsigned desktop_shell_radio_policy_selftest(void){
+	shell_state state={0};
+	unsigned failures=0;
+	int untrusted=shell_radio_wifi_rank(true,false,true,false);
+	int authorized=shell_radio_wifi_rank(true,true,false,false);
+	int connected=shell_radio_wifi_rank(true,true,true,false);
+	if(shell_radio_wifi_rank(false,true,true,false)!=0||
+		!shell_radio_wifi_candidate_preferred(untrusted,authorized)||
+		!shell_radio_wifi_candidate_preferred(authorized,connected))failures++;
+	state.wifi_present=true;
+	state.wifi_enabled=true;
+	state.wifi_connected=false;
+	if(shell_status_wifi_visible(&state))failures++;
+	state.wifi_connected=true;
+	if(!shell_status_wifi_visible(&state))failures++;
+	return failures;
 }
 
 typedef struct shell_touchpad_test_transport{

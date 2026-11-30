@@ -6,6 +6,7 @@ import argparse
 import json
 from pathlib import Path
 import importlib.util
+import shlex
 import time
 
 from test_wait import Wait
@@ -19,17 +20,79 @@ def load_desktop():
     return module.Desktop
 
 
-def state(guest):
-    output = guest.command("busctl --json get /system/bluetooth State || true")
+def property_value(guest, path, name):
+    output = guest.command(
+        f"busctl --json get {shlex.quote(path)} {shlex.quote(name)} || true")
     for line in output.splitlines():
         if line.startswith('{"version":'):
             return json.loads(line)["value"]
-    return {}
+    raise RuntimeError(output)
+
+
+def bluetooth_state(guest):
+    try:
+        return property_value(guest, "/system/bluetooth", "State")
+    except RuntimeError:
+        return {}
+
+
+def wifi_state(guest):
+    try:
+        items = property_value(guest, "/system/network/Wifi", "Items")
+    except RuntimeError:
+        return None
+    if isinstance(items, dict):
+        items = items.get("Items", [])
+    for item in items:
+        item_id = item.get("id")
+        link_id = item.get("link")
+        if not item_id or not link_id:
+            continue
+        path = f"/system/network/Wifi/{item_id}"
+        link_path = f"/system/network/Links/{link_id}"
+        try:
+            return {
+                "item": item,
+                "state": property_value(guest, path, "State"),
+                "link": property_value(guest, link_path, "State"),
+            }
+        except RuntimeError:
+            return None
+    return None
 
 
 def accessibility(guest):
     output = guest.command("assistive --once --print")
     return output
+
+
+def tile_line(tree, name):
+    return next((line for line in tree.splitlines()
+                 if f'checkbox "{name}"' in line), None)
+
+
+def assert_tile_value(tree, name, value):
+    line = tile_line(tree, name)
+    assert line and f'" value "{value}"' in line, (name, value, tree)
+
+
+def wifi_tile_value(snapshot):
+    state = snapshot["state"]
+    link = snapshot["link"]
+    if state.get("authorized") and link.get("admin_up") and not state.get("blocked_soft") \
+            and not state.get("blocked_hard"):
+        return "Connected"
+    return "Enabled" if not state.get("blocked_soft") and not state.get("blocked_hard") \
+        else "Disabled"
+
+
+def bluetooth_tile_value(snapshot):
+    adapters = snapshot.get("Adapters", [])
+    if not adapters:
+        return "Disabled"
+    adapter = adapters[0]
+    return "Enabled" if adapter.get("Powered") and not adapter.get("Blocked") \
+        else "Disabled"
 
 
 def restart_without_assistive(guest):
@@ -75,19 +138,89 @@ def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
         guest.desktop()
         restart_without_assistive(guest)
         tree = open_mobile_shade(guest)
-        assert 'checkbox "WiFi"' not in tree, name
         assert 'button "Theme' in tree, (name, tree)
-        if name == "bluetooth-fixture":
+        if name == "wifi-fixture":
+            assert tile_line(tree, "WiFi"), tree
+            snapshot = wifi_state(guest)
+            assert snapshot, snapshot
+            before = snapshot["state"].get("blocked_soft", False), \
+                snapshot["state"].get("blocked_hard", False)
+            assert_tile_value(tree, "WiFi", wifi_tile_value(snapshot))
+            guest.click(300, 100)
+            for _ in Wait("WiFi quick setting method and event").poll(
+                    guest.wait_diagnostics):
+                current = wifi_state(guest)
+                tree = accessibility(guest)
+                if current:
+                    blocked = current["state"].get("blocked_soft", False), \
+                        current["state"].get("blocked_hard", False)
+                    if blocked != before and tile_line(tree, "WiFi"):
+                        assert_tile_value(tree, "WiFi", wifi_tile_value(current))
+                        break
+                guest.command("true")
+            else:
+                raise AssertionError("WiFi quick setting did not change rfkill state")
+            guest.click(300, 100)
+            for _ in Wait("WiFi quick setting restore").poll(
+                    guest.wait_diagnostics):
+                current = wifi_state(guest)
+                tree = accessibility(guest)
+                if current:
+                    blocked = current["state"].get("blocked_soft", False), \
+                        current["state"].get("blocked_hard", False)
+                    if blocked == before and tile_line(tree, "WiFi"):
+                        assert_tile_value(tree, "WiFi", wifi_tile_value(current))
+                        break
+                guest.command("true")
+            else:
+                raise AssertionError("WiFi quick setting did not restore rfkill state")
+            print("PASS desktop-shell-radio wifi fixture: WiFi tile, SetBlocked "
+                  "and accessibility event", flush=True)
+            guest.command("esysctl stop netd")
+            for _ in Wait("WiFi tile disappears after netd stop").poll(
+                    guest.wait_diagnostics):
+                if tile_line(accessibility(guest), "WiFi") is None:
+                    break
+                guest.command("true")
+            else:
+                raise AssertionError("WiFi tile survived netd stop")
+            guest.command("esysctl start netd")
+            for _ in Wait("WiFi tile returns after netd restart").poll(
+                    guest.wait_diagnostics):
+                current = wifi_state(guest)
+                tree = accessibility(guest)
+                if current and tile_line(tree, "WiFi"):
+                    break
+                guest.command("true")
+            else:
+                raise AssertionError("WiFi tile did not return after netd restart")
+            link_name = current["link"].get("name")
+            assert link_name, current
+            guest.command(f"ip link delete {shlex.quote(link_name)} || true")
+            for _ in Wait("WiFi tile disappears after interface removal").poll(
+                    guest.wait_diagnostics):
+                if tile_line(accessibility(guest), "WiFi") is None:
+                    break
+                guest.command("true")
+            else:
+                raise AssertionError("WiFi tile survived interface removal")
+            print("PASS desktop-shell-radio wifi fixture: netd restart and "
+                  "interface disappearance", flush=True)
+        elif name == "bluetooth-fixture":
             assert 'checkbox "Bluetooth"' in tree, tree
-            initial = state(guest)
+            initial = bluetooth_state(guest)
             adapters = initial.get("Adapters", [])
             assert adapters, initial
             before = adapters[0]["Powered"]
+            assert_tile_value(tree, "Bluetooth", bluetooth_tile_value(initial))
             guest.click(300, 100)
             for _ in Wait("Bluetooth quick setting method").poll(
                     guest.wait_diagnostics):
-                current = state(guest).get("Adapters", [])
+                current_state = bluetooth_state(guest)
+                current = current_state.get("Adapters", [])
                 if current and current[0]["Powered"] != before:
+                    assert_tile_value(accessibility(guest), "Bluetooth",
+                                      bluetooth_tile_value(current_state))
                     break
                 guest.command("true")
             else:
@@ -95,8 +228,11 @@ def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
             guest.click(300, 100)
             for _ in Wait("Bluetooth quick setting restore").poll(
                     guest.wait_diagnostics):
-                current = state(guest).get("Adapters", [])
+                current_state = bluetooth_state(guest)
+                current = current_state.get("Adapters", [])
                 if current and current[0]["Powered"] == before:
+                    assert_tile_value(accessibility(guest), "Bluetooth",
+                                      bluetooth_tile_value(current_state))
                     break
                 guest.command("true")
             else:
@@ -104,6 +240,7 @@ def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
             print("PASS desktop-shell-radio bluetooth fixture: Bluetooth tile and "
                   "SetPowered toggle", flush=True)
         else:
+            assert 'checkbox "WiFi"' not in tree, name
             assert 'checkbox "Bluetooth"' not in tree, tree
             print(f"PASS desktop-shell-radio {name}: no false radio tiles", flush=True)
     finally:
@@ -124,6 +261,10 @@ def main():
         Desktop, build, args.output / "virtio-net", "virtio-net",
         qemu_args=("-nic", "none", "-netdev", "user,id=net0",
                    "-device", "virtio-net-pci,netdev=net0"),
+    )
+    run_case(
+        Desktop, build, args.output / "wifi-fixture", "wifi-fixture",
+        cmdline="loglevel=6 driver_selftest=wireless-hwsim",
     )
     run_case(
         Desktop, build, args.output / "bluetooth-fixture", "bluetooth-fixture",

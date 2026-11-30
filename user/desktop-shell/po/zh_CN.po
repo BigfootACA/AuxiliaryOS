@@ -47,6 +47,54 @@ msgid "WiFi"
 msgstr "Wi‑Fi"
 
 #: user/desktop-shell/lvgl-main.c
+msgid "Connected"
+msgstr "已连接"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "Enabled"
+msgstr "已启用"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "Disabled"
+msgstr "已停用"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "Light"
+msgstr "浅色"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "Dark"
+msgstr "深色"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "Error"
+msgstr "错误"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "; WiFi connected"
+msgstr "；Wi‑Fi 已连接"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "; WiFi enabled"
+msgstr "；Wi‑Fi 已启用"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "; WiFi disabled"
+msgstr "；Wi‑Fi 已停用"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "; Bluetooth connected"
+msgstr "；蓝牙已连接"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "; Bluetooth enabled"
+msgstr "；蓝牙已启用"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "; Bluetooth disabled"
+msgstr "；蓝牙已停用"
+
+#: user/desktop-shell/lvgl-main.c
 msgid "Clear notifications"
 msgstr "清除通知"
 

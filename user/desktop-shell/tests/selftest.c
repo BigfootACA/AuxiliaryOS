@@ -73,6 +73,7 @@ extern bool desktop_shell_mobile_navigation_app_gone(
 extern unsigned desktop_shell_mobile_production_selftest(void)
 	__attribute__((weak));
 #endif
+extern unsigned desktop_shell_radio_policy_selftest(void);
 
 static unsigned failures;
 
@@ -80,6 +81,11 @@ static void check(bool condition,const char*message){
 	if(condition)return;
 	failures++;
 	printf("FAIL: %s\n",message);
+}
+
+static void test_radio_policy(void){
+	check(desktop_shell_radio_policy_selftest()==0,
+		"radio discovery prefers authorized entries and status icons require connection");
 }
 
 static void check_named(bool condition,const char*message){
@@ -1115,6 +1121,7 @@ static void test_ime_status_fetch(void){
 int main(void){
 	test_mobile_navigation();
 	test_mobile_production_path();
+	test_radio_policy();
 	test_axis_navigation();
 	test_mobile_launch_refresh();
 	test_registry_launch_identity();
