@@ -141,7 +141,8 @@ def main():
             target_width = 1024
             assert source != target and target_width == 1024
             guest.control("input-send-event", {"events": [
-                {"type": "rel", "data": {"axis": "x", "value": target_width + 64}},
+                {"type": "abs", "data": {"axis": "x", "value": 32000}},
+                {"type": "abs", "data": {"axis": "y", "value": 16000}},
             ]})
             target_rows = guest.call(f"/desktop/wm/{target}", "List", {"system": True})
             assert target_rows, "target WM did not remain an input destination"
