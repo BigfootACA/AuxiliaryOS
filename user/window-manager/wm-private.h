@@ -56,6 +56,9 @@ enum wm_frame_request{
 #define WM_SHOW_QUEUE_MAX 32U
 #define WM_KIOSK_HIDDEN_MAX 128U
 #define WM_HANDHELD_PAUSE_MAX 16U
+#define WM_HANDHELD_PAUSE_INTENT_PAUSE_PENDING 1U
+#define WM_HANDHELD_PAUSE_INTENT_PAUSED 2U
+#define WM_HANDHELD_PAUSE_INTENT_RESUME_PENDING 3U
 #define WM_TITLEBAR_RADIUS shell_prefs_px(12U)
 /* A chrome length given at SHELL_PREFS_DPI_DEFAULT, as an LVGL coordinate. */
 #define WM_PX(value) ((int32_t)shell_prefs_px(value))
@@ -91,6 +94,7 @@ struct wm_handheld_pause{
 	int32_t owner_pid;
 	int32_t process_group;
 	uint64_t owner_starttime;
+	uint32_t intent;
 	uint32_t shell_id;
 	uint64_t shell_birth;
 	int32_t shell_owner_pid;
@@ -412,6 +416,12 @@ extern bool wm_is_global_chrome(const gui_window_manager_window*window);
 /* Validate and return an application's process group before stopping it. */
 extern int wm_handheld_pause_group_for(
 	pid_t owner_pid,pid_t shell_pid,pid_t*process_group
+);
+extern int wm_handheld_pause_intent_next(
+	uint32_t intent,bool signal_done,uint32_t*next
+);
+extern bool wm_handheld_pause_recovery_keep(
+	uint32_t intent,bool shell_live
 );
 
 /* bus_path: where on the bus to serve, WM_BUS_PREFIX and the output's index for NULL. */

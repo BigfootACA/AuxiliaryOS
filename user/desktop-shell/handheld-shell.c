@@ -278,6 +278,14 @@ bool desktop_shell_handheld_shell_gestures_allowed(
 		!app_focused;
 }
 
+bool desktop_shell_handheld_paused_key_allowed(
+	const desktop_shell_handheld*handheld,uint16_t code
+){
+	if(!handheld)return false;
+	return handheld->phase!=DESKTOP_SHELL_HANDHELD_PAUSED||
+		code==BTN_START||code==KEY_PAUSE;
+}
+
 static bool handheld_action_reserved(desktop_shell_handheld_action action){
 	switch(action){
 	case DESKTOP_SHELL_HANDHELD_ACTION_HOME:

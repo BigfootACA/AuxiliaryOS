@@ -36,6 +36,25 @@ typedef struct rollback_fixture{
 	bool fail;
 }rollback_fixture;
 
+__attribute__((weak)) int desktop_shell_handheld_pause_validate(
+	int lifecycle_result,bool target_gone,bool paused,int32_t owner_pid,
+	bool stopped,uint32_t generation,
+	desktop_shell_handheld_pause_fn rollback,void*opaque
+){
+	(void)target_gone;(void)paused;(void)owner_pid;(void)stopped;
+	(void)generation;(void)rollback;(void)opaque;
+	if(lifecycle_result<0)return -1;
+	errno=EIO;
+	return -1;
+}
+
+__attribute__((weak)) bool desktop_shell_handheld_paused_key_allowed(
+	const desktop_shell_handheld*handheld,uint16_t code
+){
+	(void)handheld;(void)code;
+	return true;
+}
+
 static int restore_context(
 	void*opaque,uint32_t generation,uint32_t focus,uint32_t view
 ){
@@ -196,6 +215,14 @@ static void test_lifecycle(void){
 	check(!desktop_shell_handheld_shell_gestures_allowed(&handheld,true)&&
 		desktop_shell_handheld_shell_gestures_allowed(&handheld,false),
 		"shell gestures stay disabled for a focused game and enabled on shell views");
+	handheld.phase=DESKTOP_SHELL_HANDHELD_PAUSED;
+	check(!desktop_shell_handheld_paused_key_allowed(&handheld,BTN_DPAD_LEFT)&&
+		!desktop_shell_handheld_paused_key_allowed(&handheld,BTN_EAST)&&
+		!desktop_shell_handheld_paused_key_allowed(&handheld,BTN_SOUTH),
+		"paused overlay blocks D-pad, Back and face keys from the app");
+	check(desktop_shell_handheld_paused_key_allowed(&handheld,BTN_START)&&
+		desktop_shell_handheld_paused_key_allowed(&handheld,KEY_PAUSE),
+		"paused overlay keeps only pause/resume keys actionable");
 }
 
 static void test_input_routes(void){

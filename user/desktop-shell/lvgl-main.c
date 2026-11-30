@@ -3572,6 +3572,9 @@ static int shell_handle_key(shell_state*state,uint16_t code,int32_t value){
 		input_window=state->handheld_overlay_window;
 	else if(state->shade_overlay&&state->shade_window)
 		input_window=state->shade_window;
+	if(shell_is_handheld(state)&&
+		!desktop_shell_handheld_paused_key_allowed(&state->handheld,code))
+		return 0;
 	if(shell_is_handheld(state)&&state->mobile_view==SHELL_MOBILE_APP&&
 		!state->shade_open&&!state->launcher_open&&
 		!state->session_menu.active&&!state->locked&&!state->ime.visible&&

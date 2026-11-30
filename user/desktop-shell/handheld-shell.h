@@ -121,6 +121,9 @@ extern int desktop_shell_handheld_cancel_overlay(
 extern bool desktop_shell_handheld_shell_gestures_allowed(
 	const desktop_shell_handheld*handheld,bool app_focused
 );
+extern bool desktop_shell_handheld_paused_key_allowed(
+	const desktop_shell_handheld*handheld,uint16_t code
+);
 extern int desktop_shell_handheld_route_input(
 	desktop_shell_handheld*handheld,uint16_t type,uint16_t code,int32_t value,
 	bool controller,bool touch,bool app_focused,

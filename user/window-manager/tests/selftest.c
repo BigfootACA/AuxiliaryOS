@@ -104,6 +104,29 @@ static struct window_event gesture_event(
 	uint32_t source
 );
 
+__attribute__((weak)) int wm_handheld_pause_group_for(
+	pid_t owner_pid,pid_t shell_pid,pid_t*process_group
+){
+	(void)owner_pid;(void)shell_pid;(void)process_group;
+	errno=ENOTSUP;
+	return -1;
+}
+
+__attribute__((weak)) int wm_handheld_pause_intent_next(
+	uint32_t intent,bool signal_done,uint32_t*next
+){
+	(void)intent;(void)signal_done;(void)next;
+	errno=ENOTSUP;
+	return -1;
+}
+
+__attribute__((weak)) bool wm_handheld_pause_recovery_keep(
+	uint32_t intent,bool shell_live
+){
+	(void)intent;(void)shell_live;
+	return false;
+}
+
 static void check(bool condition,const char*message){
 	if(condition)return;
 	failures++;
@@ -2512,7 +2535,7 @@ static void test_handheld_input_authorization(void){
 }
 
 static void test_handheld_pause_groups(void){
-	pid_t child;
+	pid_t child,shell;
 	pid_t group=0;
 	int status;
 	child=fork();
@@ -2520,17 +2543,45 @@ static void test_handheld_pause_groups(void){
 		if(setpgid(0,0)<0)_exit(111);
 		for(;;)pause();
 	}
-	check(child>0,"pause group fixture starts a separate owner process");
-	if(child<=0)return;
+	shell=fork();
+	if(shell==0){
+		if(setpgid(0,0)<0)_exit(112);
+		for(;;)pause();
+	}
+	check(child>0&&shell>0,"pause group fixture starts separate owner and shell processes");
+	if(child<=0||shell<=0){
+		if(child>0)(void)kill(child,SIGTERM);
+		if(shell>0)(void)kill(shell,SIGTERM);
+		return;
+	}
 	(void)usleep(10000);
-	check(wm_handheld_pause_group_for(child,getpid(),&group)==0&&group==child,
+	check(wm_handheld_pause_group_for(child,shell,&group)==0&&group==child,
 		"pause leases capture the complete application process group");
 	errno=0;
-	check(wm_handheld_pause_group_for(child,child,&group)<0&&errno==EPERM,
+	check(wm_handheld_pause_group_for(shell,shell,&group)<0&&errno==EPERM,
 		"a process group shared with the shell is rejected");
 	(void)kill(child,SIGTERM);
+	(void)kill(shell,SIGTERM);
 	check(waitpid(child,&status,0)==child&&WIFSIGNALED(status),
-		"pause group fixture is reaped after the group identity checks");
+		"pause application fixture is reaped after the group identity checks");
+	check(waitpid(shell,&status,0)==shell&&WIFSIGNALED(status),
+		"pause shell fixture is reaped after the group identity checks");
+}
+
+static void test_handheld_pause_intents(void){
+	uint32_t next=UINT32_MAX;
+	check(wm_handheld_pause_intent_next(0,false,&next)==0&&next==1,
+		"pause journals intent before sending SIGSTOP");
+	check(wm_handheld_pause_intent_next(1,true,&next)==0&&next==2,
+		"pause journal commits after SIGSTOP succeeds");
+	check(wm_handheld_pause_intent_next(2,false,&next)==0&&next==3,
+		"resume journals intent before sending SIGCONT");
+	check(wm_handheld_pause_intent_next(3,true,&next)==0&&!next,
+		"resume journal clears only after SIGCONT succeeds");
+	check(wm_handheld_pause_recovery_keep(2,true)&&
+		!wm_handheld_pause_recovery_keep(2,false)&&
+		!wm_handheld_pause_recovery_keep(3,true),
+		"recovery keeps a live paused shell stopped and resumes dead ownership");
 }
 
 int main(void){
@@ -2574,6 +2625,7 @@ int main(void){
 	test_replayed_touch_activity();
 	test_handheld_input_authorization();
 	test_handheld_pause_groups();
+	test_handheld_pause_intents();
 	if(failures){
 		printf("window-manager selftest: %u failure(s)\n",failures);
 		return 1;

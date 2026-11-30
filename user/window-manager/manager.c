@@ -34,9 +34,10 @@
 #define WM_OUTPUT_ALL_EVENTS \
 	(WM_OUTPUT_CLAIM_RELEASED|WM_OUTPUT_COMMIT_DONE|WM_OUTPUT_FIRMWARE_RETIRED)
 #define WM_HANDHELD_PAUSE_STORE_MAGIC 0x57504c31U
-#define WM_HANDHELD_PAUSE_STORE_VERSION 1U
+#define WM_HANDHELD_PAUSE_STORE_VERSION 2U
 #define WM_HANDHELD_PAUSE_STORE_PATH "/run/auxiliaryos/handheld-pauses-%u"
 #define WM_HANDHELD_PAUSE_STORE_DIR "/run/auxiliaryos"
+
 
 struct wm_handheld_pause_store{
 	uint32_t magic;
@@ -51,6 +52,34 @@ static int wm_manager_set_desktop(wm_state*state,uint32_t id,uint32_t desktop_id
 static int wm_build_chrome(wm_state*state,wm_frame*frame);
 static void wm_cursor_close(wm_state*state);
 static int wm_apply_dpi(wm_state*state);
+
+int wm_handheld_pause_intent_next(
+	uint32_t intent,bool signal_done,uint32_t*next
+){
+	if(!next){errno=EINVAL;return -1;}
+	switch(intent){
+	case 0:
+		if(signal_done){errno=EINVAL;return -1;}
+		*next=WM_HANDHELD_PAUSE_INTENT_PAUSE_PENDING;
+		return 0;
+	case WM_HANDHELD_PAUSE_INTENT_PAUSE_PENDING:
+		*next=signal_done?WM_HANDHELD_PAUSE_INTENT_PAUSED:intent;
+		return 0;
+	case WM_HANDHELD_PAUSE_INTENT_PAUSED:
+		*next=signal_done?intent:WM_HANDHELD_PAUSE_INTENT_RESUME_PENDING;
+		return 0;
+	case WM_HANDHELD_PAUSE_INTENT_RESUME_PENDING:
+		*next=signal_done?0:intent;
+		return 0;
+	default:errno=EINVAL;return -1;
+	}
+}
+
+bool wm_handheld_pause_recovery_keep(
+	uint32_t intent,bool shell_live
+){
+	return shell_live&&intent!=WM_HANDHELD_PAUSE_INTENT_RESUME_PENDING;
+}
 
 
 static int wm_handheld_pause_path(
@@ -166,20 +195,37 @@ static void wm_handheld_pause_recover(wm_state*state){
 		state->handheld_pause_persistence_loaded=true;
 		return;
 	}
+	state->handheld_pause_persistence_loaded=true;
 	for(uint32_t index=0;index<store.count;index++){
-		struct wm_handheld_pause*entry=&store.entries[index];
+		struct wm_handheld_pause entry=store.entries[index];
 		uint64_t starttime;
 		pid_t group;
-		bool owner_live=wm_process_starttime(entry->owner_pid,&starttime)==0;
-		if(entry->process_group<=1||entry->owner_pid<=0)continue;
-		if(owner_live&&starttime!=entry->owner_starttime)continue;
-		if(owner_live&&(group=getpgid(entry->owner_pid))!=entry->process_group)continue;
-		if(owner_live&&entry->shell_owner_pid>0&&getpgid(entry->shell_owner_pid)==entry->process_group)continue;
-		if(kill(-entry->process_group,SIGCONT)<0&&errno!=ESRCH)
-			aux_log(AUX_LOG_WARN,"window-manager","resume recovered pause lease: %s",strerror(errno));
+		bool owner_live=wm_process_starttime(entry.owner_pid,&starttime)==0;
+		bool shell_live=state->shell_window_id&&
+			entry.shell_id==state->shell_window_id&&
+			entry.shell_birth==state->shell_window_birth&&
+			entry.shell_owner_pid==state->shell_owner_pid;
+		if(entry.process_group<=1||entry.owner_pid<=0)continue;
+		if(owner_live&&starttime!=entry.owner_starttime)continue;
+		if(owner_live&&(group=getpgid(entry.owner_pid))!=entry.process_group)continue;
+		if(owner_live&&entry.shell_owner_pid>0&&
+			getpgid(entry.shell_owner_pid)==entry.process_group)continue;
+		if(entry.intent==WM_HANDHELD_PAUSE_INTENT_RESUME_PENDING||!shell_live){
+			if(kill(-entry.process_group,SIGCONT)<0&&errno!=ESRCH)
+				aux_log(AUX_LOG_WARN,"window-manager","resume recovered pause lease: %s",strerror(errno));
+			continue;
+		}
+		if(kill(-entry.process_group,SIGSTOP)<0){
+			if(errno!=ESRCH)aux_log(AUX_LOG_WARN,"window-manager",
+				"retain recovered pause lease: %s",strerror(errno));
+			continue;
+		}
+		entry.intent=WM_HANDHELD_PAUSE_INTENT_PAUSED;
+		if(state->handheld_pause_count<WM_HANDHELD_PAUSE_MAX)
+			state->handheld_pauses[state->handheld_pause_count++]=entry;
 	}
-	(void)unlink(path);
-	state->handheld_pause_persistence_loaded=true;
+	if(wm_handheld_pause_persist(state)<0)
+		aux_log(AUX_LOG_WARN,"window-manager","update recovered pause lease: %s",strerror(errno));
 }
 
 /*
@@ -250,22 +296,29 @@ static void wm_handheld_pause_remove(wm_state*state,size_t index,bool resume){
 	struct wm_handheld_pause entry;
 	if(!state||index>=state->handheld_pause_count)return;
 	entry=state->handheld_pauses[index];
+	if(resume){
+		entry.intent=WM_HANDHELD_PAUSE_INTENT_RESUME_PENDING;
+		state->handheld_pauses[index]=entry;
+		if(wm_handheld_pause_persist(state)<0){
+			aux_log(AUX_LOG_WARN,"window-manager","journal pause resume: %s",strerror(errno));
+			return;
+		}
+		wm_handheld_pause_release_entry(&entry);
+	}
 	state->handheld_pauses[index]=state->handheld_pauses[
 		--state->handheld_pause_count
 	];
 	if(state->handheld_pause_persistence_loaded&&
 		wm_handheld_pause_persist(state)<0)
 		aux_log(AUX_LOG_WARN,"window-manager","update handheld pause lease: %s",strerror(errno));
-	if(resume)wm_handheld_pause_release_entry(&entry);
 }
 
 static void wm_handheld_pause_release_all(wm_state*state){
 	if(!state)return;
 	while(state->handheld_pause_count){
-		struct wm_handheld_pause entry=state->handheld_pauses[
-			--state->handheld_pause_count
-		];
-		wm_handheld_pause_release_entry(&entry);
+		size_t before=state->handheld_pause_count;
+		wm_handheld_pause_remove(state,before-1U,true);
+		if(state->handheld_pause_count==before)break;
 	}
 	if(state->handheld_pause_persistence_loaded&&
 		wm_handheld_pause_persist(state)<0)
@@ -3596,25 +3649,38 @@ static int32_t wm_on_handheld_lifecycle(
 			if(index<0){
 				pid_t process_group;
 				uint64_t owner_starttime;
+				struct wm_handheld_pause entry;
 				if(state->handheld_pause_count>=WM_HANDHELD_PAUSE_MAX){errno=EBUSY;return wm_bus_error(call,errno);}
 				if(wm_handheld_pause_group_for(target.owner_pid,shell.owner_pid,&process_group)<0)
 					return wm_bus_error(call,errno?:EPERM);
 				if(wm_process_starttime(target.owner_pid,&owner_starttime)<0)
 					return wm_bus_error(call,errno?:ESRCH);
-				if(kill(-process_group,SIGSTOP)<0)return wm_bus_error(call,errno);
-				state->handheld_pauses[state->handheld_pause_count++]=(struct wm_handheld_pause){
+				entry=(struct wm_handheld_pause){
 					.window_id=id,.birth=target.birth,.owner_pid=target.owner_pid,
 					.process_group=process_group,.owner_starttime=owner_starttime,
+					.intent=WM_HANDHELD_PAUSE_INTENT_PAUSE_PENDING,
 					.shell_id=shell.id,.shell_birth=shell.birth,
 					.shell_owner_pid=shell.owner_pid,
 				};
+				state->handheld_pauses[state->handheld_pause_count++]=entry;
 				if(wm_handheld_pause_persist(state)<0){
+					int saved=errno;
+					--state->handheld_pause_count;
+					(void)wm_handheld_pause_persist(state);
+					errno=saved;
+					return wm_bus_error(call,errno);
+				}
+				state->handheld_pause_persistence_loaded=true;
+				if(kill(-process_group,SIGSTOP)<0){
 					int saved=errno;
 					wm_handheld_pause_remove(state,state->handheld_pause_count-1U,true);
 					errno=saved;
 					return wm_bus_error(call,errno);
 				}
-				state->handheld_pause_persistence_loaded=true;
+				state->handheld_pauses[state->handheld_pause_count-1U].intent=
+					WM_HANDHELD_PAUSE_INTENT_PAUSED;
+				if(wm_handheld_pause_persist(state)<0)
+					aux_log(AUX_LOG_WARN,"window-manager","journal paused lease: %s",strerror(errno));
 			}
 		}else{
 			signal_number=SIGCONT;
@@ -4268,8 +4334,8 @@ int wm_state_open(
 	if(wm_bus_open(state)<0)goto fail;
 	if(wm_claim_output(state)<0)goto fail;
 	if(wm_gesture_apply_regions(state)<0)goto fail;
-	wm_handheld_pause_recover(state);
 	if(wm_state_wait_busy(state,wm_sync_all)<0&&errno!=EAGAIN)goto fail;
+	wm_handheld_pause_recover(state);
 	if(wm_state_wait_busy(state,wm_resize_preview_open)<0)goto fail;
 	if(wm_state_wait_busy(state,wm_cursor_open)<0)goto fail;
 	state->running=true;
