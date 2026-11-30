@@ -1,9 +1,11 @@
 # A vendor PWM fan binding in pwm-fan
 
 Design date: 2026-12-01. Source baseline: `ac527f30c` (`feat/qcs7790-smp2p`).
-Status: revision 3, for review by two non-author model families. Revision 1
-(`0921c9c17`) and revision 2 (`7e38ff186`) were reviewed by DeepSeek V4
-Flash; appendix A answers its nine findings. Revision 3 also uses facts
+Status: revision 4, for review by two non-author model families. Revision 2
+(`7e38ff186`) was reviewed by DeepSeek V4 Flash and GPT-6 Luna; appendix A
+answers Flash's nine findings and appendix B Luna's. Revision 3 (`7d03ede18`)
+answered Flash's before Luna's arrived; revision 4 adds sleep, PWM polarity
+and the period's source. Revision 3 also uses facts
 measured on the handheld (section 1.2). An implementation of revision 2
 exists on `fix/vendor-pwm-fan` and is reworked to this revision before review.
 
@@ -74,14 +76,21 @@ system cannot be shown to need is still cheaper to run than to miss.
 
 4. **Values fail closed.** Each violation fails the probe with `EINVAL` and an
    error naming the property:
-   - the `pwms` specifier gives the period; it must be nonzero;
-     `gpio5-pwm-period-ns`, when present, must equal it;
+   - the `pwms` specifier gives the period, as the PWM provider's parser
+     reads it (the LPG's standard parser takes the second cell and rejects
+     0); a specifier without one, or a zero period, fails the probe, with no
+     fallback to `gpio5-pwm-period-ns`, which when present must equal it;
+   - the specifier's polarity flag is kept: the PWM core carries it into the
+     applied state, duties are logical, and a provider that cannot invert
+     fails the first apply, which takes the error path of decision 5;
    - `gpio5-pwm-duty-ns` is required, with 0 < duty < period;
    - `gpio5-pwm-state`, when present, must be 0 or 1 (it is validated though
      not followed, decision 3);
    - levels without `cooling-levels`: 0, the vendor level
      `round(duty * 255 / period)` clamped to 1..254, and 255; with
-     `cooling-levels`: strictly increasing, starting at 0, at most 255.
+     `cooling-levels`: strictly increasing, starting at 0, at most 255. The
+     vendor level is computed in 64 bits (duty and period are 32-bit values),
+     so it cannot overflow.
 
 5. **Order of every change.** No step may pass the fan a full-speed input
    while powered:
@@ -92,6 +101,12 @@ system cannot be shown to need is still cheaper to run than to miss.
    - any PWM or GPIO error on a change, and remove, reboot or a failed probe:
      switch off (errors from it logged, not stopping the rest), then PWM off,
      then the recorded level is 0 and the error is returned;
+   - sleep: AuxOS has no device suspend for this driver class today, so the
+     vendor `sleep` pinctrl state is never applied and the fan keeps its level
+     while the system runs. A future suspend callback must take the falling
+     order, then apply the `sleep` state; resume must apply `default`, then
+     restore the level in the rising order. Until then, nothing changes the
+     pins but the driver;
    - the reboot notifier turns the switch off without taking the fan's lock
      (one GPIO write is atomic with respect to the driver's other writes,
      which only ever happen under the lock and in the orders above), then
@@ -161,6 +176,9 @@ applies and GPIO writes:
   PWM disabled and level 0;
 - remove and the reboot notifier leave the switch off and the PWM disabled,
   the reboot path also with the fan's lock held elsewhere;
+- a `pwms` specifier with the inverted flag reaches the PWM's applied state;
+  a provider whose apply fails leaves the switch off;
+- a `pwms` specifier without a period fails the probe;
 - tachometer: a pulse train gives the expected RPM; three empty windows at a
   level above 0 give `EIO` and one warning; a storm disables the interrupt;
   without a tachometer there is no `fan1_input`;
@@ -198,3 +216,17 @@ cool, are the user's choice and a later design.
 | 7 | `pwm1` is not what hwmon exposes | The ABI is stated as this core makes it: `fan1_input`, `pwm1_input`; numbers, lookup name, locking and registration order defined (decision 7) |
 | 8 | The QEMU plan cannot exercise the enable path | Writable fixture lines with an ordered event log; the failure, order and reboot cases listed (section 4) |
 | 9 | `SetCooling` is not a single writer | The vote is a floor under any governor target, released by `SetCooling 0`; behaviour with no zone stated (decision 8) |
+
+## Appendix B. Review of revision 2 (GPT-6 Luna)
+
+| # | Finding | Answer |
+|---|---|---|
+| 1 | Cooling safety has no owner or fallback | Vendor level from probe until a vote; probe, vote and sensor-failure behaviour stated (decisions 3, 8; facts 1.2) |
+| 2 | An optional switch cannot guarantee off | The switch is required; declared failures fail the probe (decision 2) |
+| 3 | Transition and failure ordering, sleep and resume | Rising and falling orders, every error and unwind path, reboot without the lock; no suspend exists today, and a future one must take the falling order then the `sleep` state (decision 5) |
+| 4 | GPIO and PWM polarity | The switch is driven logically with its DT flags; the tachometer's vendor flags cell is ignored; the PWM specifier's inverted flag is kept and an unsupported one fails safe (decisions 2, 4, 6) |
+| 5 | Fail-closed validation, overflow, period source | Every value validated; 64-bit level arithmetic; the period comes only from the specifier as its provider parses it, with no fallback (decision 4) |
+| 6 | Tachometer units and health | Falling edges, pulses per revolution; stall and storm reported as `EIO`; no tachometer, no `fan1_input` (decision 6) |
+| 7 | hwmon ABI and lifetime | `fan1_input`, `pwm1_input` as this core names them, number 1; registered after the cooling device, unregistered first, unwound on failure; atomic copies for both values (decision 7) |
+| 8 | `SetCooling` versus automatic policy | The vote is a floor, released by `SetCooling 0`; no zone maps the fan here; missing or failing zones change nothing (decision 8) |
+| 9 | The fixture cannot test the enable path | Writable recording lines and an ordered event log; polarity, validation, rollback, reboot, tachometer and hwmon cases (section 4) |
