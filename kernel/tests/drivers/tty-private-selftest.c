@@ -45,6 +45,18 @@ static serial_driver bridge_driver={
 
 static device host_a,host_b,host_c,bridge,plain;
 
+/* A UART probed after the population that falls back from serdev in its probe, as GENI does. */
+static int late_probe(device*dev){
+	unsigned index;
+	dev->features.tty_restricted=true;
+	return tty_reserve_index(dev,&index);
+}
+static serial_driver late_driver={
+	.driver={.id="tty-private-late",.name="tty private test late host",.type=DRIVER_SERIAL,.probe=late_probe},
+	.tty={.name_prefix="ttyLTE",.major=247,.minor=0,.index=0,.count=1},
+	.putc=fake_putc,.getc=fake_getc,
+};
+
 static void make(device*dev,const char*id,serial_driver*drv,bool private_tty){
 	memset(dev,0,sizeof(*dev));
 	strlcpy(dev->id,id,sizeof(dev->id));
@@ -116,6 +128,19 @@ static int run_tests(void){
 	int gone;
 	selftest_wait_while((gone=tty_unregister_backend(&host_c))==EBUSY)task_msleep(2);
 	(void)gone;
+
+	/* After the population, the probe's end registers a restricted UART's own tty. */
+	device*late=device_create_by_driver(&late_driver.driver);
+	if(check(late!=NULL,"create a UART probed after the population")){
+		unsigned l=0;
+		strlcpy(late->id,"tty-private-late",sizeof(late->id));
+		check(tty_is_initialized()&&!device_register(drv_system,late)&&!driver_call_probe(late),
+			"probe it after the population");
+		check(!tty_reserved_index(late,&l),"its probe reserved its name");
+		snprintf(name,sizeof(name),"ttyLTE%u",l);
+		check(node_mode(name)==0600,"a restricted UART probed late gets its own tty at 0600 from the probe");
+		check(!device_unregister(late)&&node_mode(name)<0,"its tty goes with it");
+	}
 
 	log_info("tty private self test: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;

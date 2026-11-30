@@ -11,8 +11,10 @@
 #include<kernel/tty/serial.h>
 #include<kernel/tty/tty.h>
 #include<libfdt.h>
-#include<kernel/tty/tty.h>
-#include<libfdt.h>
+#include<stdio.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/tty/serdev.h>
+#include<kernel/tty/tty-stream.h>
 #include"../../drivers/serial/msm-geni-private.h"
 
 struct serial_test{
@@ -291,14 +293,27 @@ static void test_detached_drain(void)
 static ssize_t blocker_write(struct serdev_controller*c,const uint8_t*data,size_t count){(void)c;(void)data;return (ssize_t)count;}
 static const struct serdev_controller_ops blocker_ops={.write_buf=blocker_write};
 
+static int node_mode(const char*name){
+	char path[64];
+	file*fo=NULL;
+	snprintf(path,sizeof(path),"/dev/%s",name);
+	if(file_open(NULL,&fo,path,FILE_READ)||!fo)return -1;
+	int mode=(int)(fo->mode&0777);
+	file_close(fo);
+	return mode;
+}
+
 /*
  * A UART with children whose serdev setup fails before any client exists
  * stays a tty: root's only, under its reserved name (uart-gamepad-mcu 4.5).
+ * A host another controller owns is not a fallback: it is that controller's.
  */
 static void test_fallback(void){
 	static uint8_t tree[1024] __attribute__((aligned(8)));
 	static fdt tree_handle=tree;
 	struct serial_test*t=zalloc(sizeof(*t));
+	char name[32];
+	unsigned index=0;
 	if(!check(t!=NULL,"allocate a GENI UART model for the fallback"))return;
 	fdt_create_empty_tree(tree,sizeof(tree));
 	int uart=fdt_add_subnode(tree,0,"uart");
@@ -310,19 +325,33 @@ static void test_fallback(void){
 	strlcpy(t->dev.id,"serdev-fallback-uart",sizeof(t->dev.id));
 	t->dev.of=(of_node){.fdt=&tree_handle,.node=fdt_path_offset(tree,"/uart")};
 	p->se.dev=&t->dev;
-	/* Another controller already owns this host, so GENI's own serdev setup fails. */
+	const serial_tty*meta=&((serial_driver*)t->dev.driver)->tty;
+
+	/* Another controller owns the host: GENI's attach fails, and it makes no tty. */
 	struct serdev_controller*blocker=serdev_controller_alloc(&t->dev,&t->dev,0);
 	if(check(blocker!=NULL,"allocate a controller that takes the host first")){
 		blocker->ops=&blocker_ops;
 		check(!serdev_controller_add(blocker),"publish it");
-		unsigned index=0;
-		check(serdev_controller_has_children(&t->dev)&&!msm_geni_uart_attach(p)&&!p->serdev,
-			"a failed serdev setup leaves the UART probed, without a controller of its own");
-		check(t->dev.features.tty_restricted&&!tty_reserved_index(&t->dev,&index),
-			"the UART stays a tty, root's only, under its reserved name");
+		check(msm_geni_uart_attach(p)==EEXIST&&!p->serdev&&!t->dev.features.tty_restricted,
+			"a host another controller owns is no fallback: the attach fails");
+		t->dev.features.tty_restricted=false;
 		check(!serdev_controller_remove(blocker),"remove the first controller");
 		serdev_controller_put(blocker);
 	}
+
+	/* The serdev setup itself fails: the UART is probed as a root-only tty under its reserved name. */
+	serdev_test_fail_next_add(ENOMEM);
+	check(serdev_controller_has_children(&t->dev)&&!msm_geni_uart_attach(p)&&!p->serdev&&
+		t->dev.features.tty_restricted&&!tty_reserved_index(&t->dev,&index),
+		"a failed serdev setup leaves the UART probed, restricted, with its name reserved");
+	/* A tree where the setup did not fail leaves a controller behind; it is removed so nothing points at the model. */
+	if(p->serdev&&!serdev_controller_remove(p->serdev)){serdev_controller_put(p->serdev);p->serdev=NULL;}
+	snprintf(name,sizeof(name),"%s%u",meta->name_prefix,index);
+	check(!tty_populate_backend(&t->dev)&&node_mode(name)==0600,
+		"its own tty node exists at 0600 under the reserved name");
+	int gone;
+	selftest_wait_while((gone=tty_unregister_backend(&t->dev))==EBUSY)task_yield();
+	check(!gone&&node_mode(name)<0,"the fallback tty goes away with its backend");
 	free(t);
 }
 

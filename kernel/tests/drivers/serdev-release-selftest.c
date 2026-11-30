@@ -27,7 +27,7 @@ static bool check(bool ok,const char*name){
 
 /* The fake UART: counts calls, and fails its close while close_failures lasts. */
 static unsigned drains,closes,close_failures;
-static bool drained_before_close;
+static bool drained_before_close,drain_times_out;
 
 static ssize_t fake_write(struct serdev_controller*c,const uint8_t*data,size_t count){(void)c;(void)data;return (ssize_t)count;}
 static int fake_open(struct serdev_controller*c){(void)c;return 0;}
@@ -38,7 +38,13 @@ static int fake_close(struct serdev_controller*c){
 	if(close_failures){close_failures--;return EIO;}
 	return 0;
 }
-static int fake_drain(struct serdev_controller*c,uint64_t timeout){(void)c;(void)timeout;drains++;return 0;}
+/* A stalled transmitter waits out the timeout it is given. */
+static uint64_t drain_timeout;
+static int fake_drain(struct serdev_controller*c,uint64_t timeout){
+	(void)c;
+	drains++,drain_timeout=timeout;
+	return drain_times_out?ETIMEDOUT:0;
+}
 static const struct serdev_controller_ops fake_ops={
 	.write_buf=fake_write,.open=fake_open,.close=fake_close,.wait_until_sent=fake_drain,
 };
@@ -102,6 +108,27 @@ static int run_tests(void){
 	check(c->serdev==d&&closes==1,"a failing close keeps the client");
 	selftest_wait_while(c->serdev)task_msleep(50);
 	check(!c->serdev&&closes==2,"the retry closes and puts it");
+	check(drains==1,"the retry only retries the close: TX is drained once");
+
+	/* A stalled transmitter: the drain is bounded at 100 ms, and what it held is counted as dropped. */
+	drains=closes=0,close_failures=1,drain_times_out=true;
+	d=take(c,consumer);
+	serdev_device_hold(d);
+	check(serdev_device_release(d)==EIO&&drains==1&&drain_timeout==100&&d->dropped_on_close==1,
+		"a stalled drain is bounded at 100 ms and counted as dropped");
+	check(!serdev_device_release(d)&&drains==1&&!c->serdev,"the retried release does not drain again");
+	drain_times_out=false;
+
+	/* Unregistering a consumer that still has its client open releases it, too. */
+	device*leaving=make(&host_driver,host,"serdev-release-leaving");
+	if(check(leaving&&!driver_call_probe(leaving),"start a consumer that is unregistered")){
+		closes=0;
+		d=take(c,leaving);
+		check(d&&c->serdev==d,"it takes the UART's client");
+		check(!device_unregister(leaving)&&!c->serdev&&closes==1,
+			"device_unregister() of a consumer releases its open client");
+		free(leaving);
+	}
 
 	/* A held client is the holder's to release. */
 	d=take(c,consumer);
@@ -122,8 +149,8 @@ static int run_tests(void){
 	}
 
 	(void)device_unregister(consumer);
-	check(!serdev_controller_remove(c),"remove the UART controller");
-	serdev_controller_put(c);
+	/* A controller that is not removed still has a client: it is never put. */
+	if(check(!serdev_controller_remove(c),"remove the UART controller"))serdev_controller_put(c);
 	(void)device_unregister(host);
 	log_info("serdev release self test: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
