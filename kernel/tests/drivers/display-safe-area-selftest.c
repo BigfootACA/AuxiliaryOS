@@ -15,8 +15,8 @@
 static unsigned failed;
 
 static void check(bool good,const char*what){
-	if(!good)log_error("FAIL: %s",what);
-	if(!good)failed++;
+	if(good)log_info("PASS: %s",what);
+	else log_error("FAIL: %s",what),failed++;
 }
 
 typedef struct display_safe_area_layer_fixture{

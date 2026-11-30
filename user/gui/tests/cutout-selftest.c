@@ -7,9 +7,8 @@
 static unsigned failures;
 
 static void check(bool condition,const char*message){
-	if(condition)return;
-	failures++;
-	printf("FAIL: %s\n",message);
+	if(condition)printf("PASS: %s\n",message);
+	else failures++,printf("FAIL: %s\n",message);
 }
 
 static bool insets_are(

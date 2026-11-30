@@ -330,7 +330,7 @@ static int qcom_dsi_downstream_binding_selftest(void){
 	#define check(_condition,_message) do{ \
 		if(_condition){ \
 			passed++; \
-			log_debug("pass: %s",_message); \
+			log_info("PASS: %s",_message); \
 		}else{ \
 			failed++; \
 			log_error("FAIL: %s",_message); \
