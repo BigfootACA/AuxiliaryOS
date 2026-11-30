@@ -448,7 +448,7 @@ int ktest_service_creds(void){
 	if(!credential_id_selftest()){
 		printf("service-creds: four-field UID/GID assertion self-test failed\n");
 		failures++;
-	}
+	}else printf("service-creds: four-field UID/GID assertion self-test passed\n");
 	units=production_units(&count,&failures);
 	if(bus<0||!units){
 		free_units(units,count);if(bus>=0)ipcbus_destroy(bus);return 1;
