@@ -114,13 +114,16 @@ int main(void){
 	check(worker.result<0&&worker.error==EACCES,
 		"a worker thread cannot acknowledge the UI leader's probe");
 
-	check(gui_window_client_manager_set_visible(&manager,id,false,3)==0&&
+	check(gui_window_client_manager_inject_key(&manager,id,KEY_ENTER,false,3)==0&&
+		dispatch_window(window)==0,
+		"production ANR test releases the held key before visibility cancellation");
+	check(gui_window_client_manager_set_visible(&manager,id,false,4)==0&&
 		gui_window_client_ui_probe(aux_lv_window_client(window),&cancelled)==0&&
 		cancelled.state==WINDOW_UI_PROBE_CANCELLED&&cancelled.serial==first.serial,
 		"manager visibility loss cancels a live probe before its deadline");
-	check(gui_window_client_manager_set_visible(&manager,id,true,4)==0,
+	check(gui_window_client_manager_set_visible(&manager,id,true,5)==0,
 		"manager visibility restore succeeds after probe cancellation");
-	check(gui_window_client_manager_inject_key(&manager,id,KEY_ENTER,true,5)==0&&
+	check(gui_window_client_manager_inject_key(&manager,id,KEY_ENTER,true,6)==0&&
 		dispatch_window(window)==0&&
 		gui_window_client_ui_probe(aux_lv_window_client(window),&first)==0&&
 		first.state==WINDOW_UI_PROBE_PENDING,
