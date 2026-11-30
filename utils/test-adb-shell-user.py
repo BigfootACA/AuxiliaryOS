@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shlex
 import socket
+import subprocess
 import struct
 import tempfile
 
@@ -218,13 +219,18 @@ def main():
         if args.enforcing:
             cmdline += " adb_tcp_port=5555 adb_tcp_interface=eth0 adb_tcp_test_accept_failures=4"
         guest.__init__(build, output, qemu_args=extra, cmdline=cmdline,
-                       initrd="test-initramfs.cpio")
+                       initrd=os.environ.get("ADB_TEST_INITRD", "test-initramfs.cpio"))
+        serial = os.environ.get("AUX_QEMU_SERIAL")
+        if serial:
+            subprocess.run(["fdtput", "-t", "s", str(output / "desktop.dtb"),
+                            "/", "serial-number", serial], check=True)
         guest.command("ifconfig eth0 10.0.2.15 netmask 255.255.255.0 up")
         if args.enforcing:
             state = guest.get("/kernel/adb", "Tcp")
             assert state["generation"] == 0 and not state["listening"], state
             print("PASS enforcing ignores the ADB TCP boot switches", flush=True)
-        host = adb.Host(output, "shell-user")
+        private = os.environ.get("ADB_TEST_PRIVATE")
+        host = adb.Host(output, "shell-user", Path(private) if private else None)
         guest.command("mkdir -p /etc/adb; : >/etc/adb/adb_keys")
         key = host.public.decode()
         for offset in range(0, len(key), 64):
