@@ -170,10 +170,11 @@ def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
             wait_unit(guest, "netd", "running")
             snapshot = None
             for _ in Wait("WiFi fixture publication").poll(guest.wait_diagnostics):
-                tree = accessibility(guest)
                 snapshot = wifi_state(guest)
-                if snapshot and tile_line(tree, "WiFi"):
-                    break
+                if snapshot:
+                    tree = accessibility(guest)
+                    if tile_line(tree, "WiFi"):
+                        break
                 guest.command("true")
             else:
                 raise AssertionError("WiFi fixture was not published")
@@ -184,8 +185,8 @@ def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
             for _ in Wait("WiFi quick setting method and event").poll(
                     guest.wait_diagnostics):
                 current = wifi_state(guest)
-                tree = accessibility(guest)
                 if current:
+                    tree = accessibility(guest)
                     blocked = current["state"].get("blocked_soft", False), \
                         current["state"].get("blocked_hard", False)
                     if blocked != before and tile_line(tree, "WiFi"):
@@ -198,8 +199,8 @@ def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
             for _ in Wait("WiFi quick setting restore").poll(
                     guest.wait_diagnostics):
                 current = wifi_state(guest)
-                tree = accessibility(guest)
                 if current:
+                    tree = accessibility(guest)
                     blocked = current["state"].get("blocked_soft", False), \
                         current["state"].get("blocked_hard", False)
                     if blocked == before and tile_line(tree, "WiFi"):
