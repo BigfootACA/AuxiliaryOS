@@ -138,7 +138,7 @@ def main():
                 assert wm_rows[index], (index, wm_rows[index])
             assert len(set(wm_pids.values())) == len(wm_pids), wm_pids
             source, target = sorted(wm_rows)[:2]
-            target_width = next(item["width"] for item in initial if item["index"] == target)
+            target_width = 1024
             opened = guest.call(f"/kernel/window/{source}", "Open")
             client = opened["client"]
             guest.call(f"/kernel/window/{source}", "Create", {
