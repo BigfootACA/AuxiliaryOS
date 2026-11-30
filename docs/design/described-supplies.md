@@ -59,9 +59,11 @@ datasheet and measures the timing on the device (section 6.2).
 3. **No voltage in the description.** The consumer's binding states what it
    needs; the regulator node's DT range bounds it (section 4).
 4. **The hall switch powers its sensor synchronously in probe**, waits for
-   valid output, and only then registers its input device; any failure
-   unwinds in reverse order and leaves no `SW_LID` device. Remove is the
-   synchronous reverse. A regulator call stuck inside RPMh itself is an
+   valid output, and only then registers its input device. A failure unwinds
+   in reverse order: when the unwind completes, no `SW_LID` device is left and
+   the supply is off; when an input-side unwind step fails, the device stays
+   `unwind-pending` with the supply on until a later remove finishes (5.2).
+   Remove is the synchronous reverse. A regulator call stuck inside RPMh itself is an
    RPMh-layer fault, outside this design (section 5.6).
 5. **One suspend policy: the supply stays on while the device is bound**, in
    every state, so the lid can always wake the device (section 5.4).
