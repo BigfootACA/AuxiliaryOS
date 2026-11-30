@@ -214,9 +214,11 @@ static int build(void){
 	if(n<0||fdt_setprop_u32(tree,n,"phandle",2)||fdt_setprop_u32(tree,n,"#pwm-cells",3))return EIO;
 	for(size_t i=0;i<ARRAY_SIZE(fans);i++)if(vendor_fan(&fans[i]))return EIO;
 	/* Present but not one cell: malformed, not absent. */
-	if(fdt_setprop_u64(tree,fdt_path_offset(tree,"/bad-period-malformed"),"gpio5-pwm-period-ns",PERIOD))return EIO;
+	/* Two cells whose first is the right value: only the one-cell rule refuses them. */
+	const fdt32_t period_two[2]={cpu_to_fdt32(PERIOD),0},ppr_two[2]={cpu_to_fdt32(2),0};
+	if(fdt_setprop(tree,fdt_path_offset(tree,"/bad-period-malformed"),"gpio5-pwm-period-ns",period_two,sizeof(period_two)))return EIO;
 	if(fdt_setprop_u32(tree,fdt_path_offset(tree,"/fan-shutdown"),"fan-shutdown-percent",50))return EIO;
-	if(fdt_setprop_u64(tree,fdt_path_offset(tree,"/bad-ppr"),"pulses-per-revolution",2))return EIO;
+	if(fdt_setprop(tree,fdt_path_offset(tree,"/bad-ppr"),"pulses-per-revolution",ppr_two,sizeof(ppr_two)))return EIO;
 	/* An unrelated interrupt on a vendor node without a tachometer line. */
 	n=fdt_path_offset(tree,"/fan-irq-no-fg");
 	const fdt32_t irq[2]={cpu_to_fdt32(15),cpu_to_fdt32(2)};
