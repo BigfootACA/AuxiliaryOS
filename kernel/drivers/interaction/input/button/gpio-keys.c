@@ -50,8 +50,13 @@ struct gpio_key{
 	/* EV_KEY by default, or what linux,input-type says (EV_SW for a switch). */
 	unsigned type;
 	unsigned code;
-	/* The level that means pressed, or closed, is low although the GPIO's flags do not say so. */
+	/*
+	 * Pressed, or closed, is the line's inactive level: a hall switch whose
+	 * GPIO carries no active-low flag, read by the binding's own convention.
+	 */
 	bool invert;
+	/* wakeup-source: kept for the system suspend AuxOS does not have yet. */
+	bool wakeup;
 	unsigned debounce;
 	unsigned irq;
 	bool irq_available;
@@ -178,16 +183,21 @@ static void gpio_key_use_polling(struct gpio_keys_data*d,struct gpio_key*key){
 /*
  * How a node describes its key: a gpio-keys child, with its gpios, its
  * linux,code and its linux,input-type; or a downstream qcom,hall-switch,
- * whose own node is the lid switch, with hall-gpio and no flags.
+ * whose own node is the lid switch, with hall-gpio.
+ *
+ * A key is pressed, and a switch on, at its GPIO's active level, which the
+ * GPIO's flags state. A downstream hall switch usually carries no flags; its
+ * sensor pulls the line low while the lid's magnet is near, so without an
+ * active-low flag a low line is a closed lid, unless the node says
+ * hall-active-high. With GPIO_ACTIVE_LOW the flags alone decide.
  */
 typedef struct gpio_key_binding{
 	const char*gpio;
 	unsigned type,code;
-	bool fixed,invert;
+	bool fixed,hall;
 }gpio_key_binding;
 static const gpio_key_binding gpio_key_child={.type=EV_KEY};
-/* The hall sensor pulls the line low while the lid's magnet is near: closed is low. */
-static const gpio_key_binding gpio_key_hall={.gpio="hall",.type=EV_SW,.code=SW_LID,.fixed=true,.invert=true};
+static const gpio_key_binding gpio_key_hall={.gpio="hall",.type=EV_SW,.code=SW_LID,.fixed=true,.hall=true};
 
 static int gpio_keys_add(device*dev,struct gpio_keys_data*d,fdt tree,int node,const gpio_key_binding*binding){
 	struct gpio_key*key;
@@ -217,8 +227,11 @@ static int gpio_keys_add(device*dev,struct gpio_keys_data*d,fdt tree,int node,co
 	}
 	key->type=type;
 	key->code=code;
-	key->invert=binding->invert;
-	key->debounce=debounce?:GPIO_KEYS_POLL_MS;
+	key->invert=binding->hall&&!(gpiod_get_flags(key->gpio)&GPIO_ACTIVE_LOW)&&
+		!fdt_getprop(tree,node,"hall-active-high",NULL);
+	key->wakeup=fdt_getprop(tree,node,"wakeup-source",NULL)||fdt_getprop(tree,node,"gpio-key,wakeup",NULL);
+	/* An explicit debounce-interval of 0 is no debounce: each scan's sample is the state. */
+	key->debounce=debounce;
 	key->debounce_state.state=key->debounce_state.sample=!!value!=key->invert;
 	if(unlikely((r=input_set_capability(&d->input,key->type,key->code))!=0))goto fail;
 	r=gpiod_to_irq(key->gpio,&key->irq);
@@ -334,6 +347,7 @@ static int gpio_keys_probe(device*dev){
 	task*worker;
 	fdt tree;
 	unsigned count;
+	uintn_t flags;
 	int child,r;
 	if(unlikely(!dev||!dev->driver||!(d=dev->data)))return EINVAL;
 	if(unlikely(!(tree=of_node_get_fdt(&dev->of))))return ENODEV;
@@ -394,6 +408,18 @@ static int gpio_keys_probe(device*dev){
 		goto fail;
 	}
 	gpio_keys_enable_irqs(d);
+	/*
+	 * The worker's first scan may have run before the interrupts were on: an
+	 * edge in between was not latched, so it scans once more now.
+	 */
+	flags=spinlock_lock_irqsave(&d->wake_lock);
+	d->wake_pending=true;
+	wait_queue_wake_all(&d->wake_wait);
+	spinlock_unlock_irqrestore(&d->wake_lock,flags);
+	unsigned wakeups=0;
+	for(unsigned i=0;i<d->count;i++)if(d->keys[i].wakeup)wakeups++;
+	if(wakeups)dev_info(dev,"%u wakeup-source key%s recorded; AuxOS has no system suspend or IRQ wake yet",
+		wakeups,wakeups==1?"":"s");
 	dev_info(
 		dev,"registered %u GPIO key%s (%u IRQ, %u polled)%s",
 		d->count,d->count==1?"":"s",d->irq_count,d->count-d->irq_count,d->autorepeat?", autorepeat":""
