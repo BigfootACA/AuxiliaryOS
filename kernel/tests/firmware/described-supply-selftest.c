@@ -228,6 +228,19 @@ static void shadow_and_duplicate_tests(void){
 	check(machine_description_supply(&t,"vdd",NULL)==ENOENT,"a shadowed supply is not served");
 	fdt_delprop(live,node(live,"/soc/hall"),"vdd-supply");
 
+	/* Two hall switches described onto one provider: neither is exclusive, both are rejected. */
+	int second=fdt_add_subnode(live,node(live,"/soc"),"hall-b");
+	fdt_setprop_string(live,second,"compatible","qcom,hall-switch");
+	begin();
+	supply("lid","target-path","/soc/hall","vdd-supply-node",G2);
+	supply("lid-b","target-path","/soc/hall-b","vdd-supply-node",G2);
+	activate(true);
+	check(supply_is("/soc/hall","vdd","rejected")&&supply_is("/soc/hall-b","vdd","rejected"),
+		"two described supplies of different nodes on one provider reject both");
+	t=live_node("/soc/hall-b");
+	check(machine_description_supply(&t,"vdd",NULL)==ENOENT,"a provider described twice is not served");
+	fdt_del_node(live,node(live,"/soc/hall-b"));
+
 	begin();
 	supply("lid","target-compatible","qcom,hall-switch","vdd-supply-node",G2);
 	supply("lid-again","target-compatible","qcom,hall-switch","vdd-supply-node","/soc/rsc/rpmh-regulator-ldob8/vreg-b8");

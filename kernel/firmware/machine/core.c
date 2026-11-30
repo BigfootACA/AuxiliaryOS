@@ -496,6 +496,16 @@ static void resolve_supplies(struct machine_description*d){
 		supply_reject(x,"also described by devices/%s",d->entries[y->entry].name);
 		supply_reject(y,"also described by devices/%s",d->entries[x->entry].name);
 	}
+	/*
+	 * Exclusive across described supplies too: a provider two entries name is
+	 * nobody's alone, so both are rejected (described-supplies.md 3.5).
+	 */
+	for(int a=0;a<d->supply_count;a++)for(int b=a+1;b<d->supply_count;b++){
+		described_supply*x=&d->supplies[a],*y=&d->supplies[b];
+		if(x->provider<0||x->provider!=y->provider)continue;
+		supply_reject(x,"provider also described by devices/%s",d->entries[y->entry].name);
+		supply_reject(y,"provider also described by devices/%s",d->entries[x->entry].name);
+	}
 }
 
 static void report_unregistered(struct machine_description*d,entry*e){
