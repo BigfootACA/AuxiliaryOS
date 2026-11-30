@@ -140,9 +140,15 @@ def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
         tree = open_mobile_shade(guest)
         assert 'button "Theme' in tree, (name, tree)
         if name == "wifi-fixture":
-            assert tile_line(tree, "WiFi"), tree
-            snapshot = wifi_state(guest)
-            assert snapshot, snapshot
+            snapshot = None
+            for _ in Wait("WiFi fixture publication").poll(guest.wait_diagnostics):
+                tree = accessibility(guest)
+                snapshot = wifi_state(guest)
+                if snapshot and tile_line(tree, "WiFi"):
+                    break
+                guest.command("true")
+            else:
+                raise AssertionError("WiFi fixture was not published")
             before = snapshot["state"].get("blocked_soft", False), \
                 snapshot["state"].get("blocked_hard", False)
             assert_tile_value(tree, "WiFi", wifi_tile_value(snapshot))
