@@ -1,11 +1,13 @@
 # LEDs on the bus
 
 Design date: 2026-12-01. Source baseline: `ac527f30c` (`feat/qcs7790-smp2p`).
-Status: revision 4, for review by two non-author model families. Revisions 1
+Status: revision 5, for review by two non-author model families. Revisions 1
 (`60d931366`) and 2 (`be69d4222`) were reviewed by DeepSeek V4 Flash and
 GPT-6 Luna, who agreed on every finding; appendix A answers revision 1's
 nine and appendix B revision 2's five. Revision 3 (`069ce4103`) was reviewed
-by Flash; appendix C answers its three. Nothing is implemented.
+by Flash and Luna; appendix C answers Flash's three and appendix D Luna's
+five. Revision 4 (`754414c93`) answered Flash's before Luna's arrived.
+Nothing is implemented.
 
 ## 1. Problem
 
@@ -39,15 +41,25 @@ space and is not decided here.
    runs under `led->lock` as the core's own clears do. No other writer runs
    between clearing the trigger and applying the value, and no worker step
    follows it. Failures:
+   - a failed `set_brightness` is not atomic in hardware: the LPG's setter,
+     for one, writes several registers before it can fail. So after any failed
+     write the core does not assume the output is unchanged; it restores a
+     known one, as each case below says;
    - from `timer` or `heartbeat`, a failed `set_brightness` restores the
-     trigger and restarts the worker: nothing changed, the error is returned,
-     no `Changed`;
+     trigger and restarts the worker, whose next step drives the output
+     again: the set state is unchanged, the error is returned, no `Changed`;
    - from `pattern`, the hardware pattern may already be gone (the LPG's
      clear itself writes the channel, and can fail part way). Any failure after
      `pattern_clear` began leaves a defined partial state: trigger none, a
      best-effort `set_brightness(0)`, recorded brightness 0, one `Changed`
      snapshot, and the error returned;
-   - from none or default-on, a failed `set_brightness` changes nothing.
+   - from none or default-on, the core reapplies the previous set
+     brightness. If that succeeds, the set state is unchanged, the error is
+     returned, no `Changed`. If it fails too, the output is not known: the
+     core reads it back through `get_brightness` when the driver has one, and
+     otherwise makes a best-effort `set_brightness(0)` and records 0; the
+     trigger is none, one `Changed` carries the recorded brightness, and the
+     first error is returned.
    `led_set_brightness()` keeps its meaning for kernel callers.
 
    The same rule holds for the other two transitions, which today leave
@@ -79,11 +91,14 @@ space and is not decided here.
    the device's, not the class's: `led_ops` gains an optional
    `pattern_limits(led, led_pattern_limits*)` filling
    - `max_steps` (0: patterns unsupported),
-   - `min_interval_ms`, `max_interval_ms` for the steps between the first and
-     the last,
+   - `min_interval_ms`, `max_interval_ms` for the interval, which is the
+     second step's duration (with two steps, the last step's),
    - `uniform_intervals` (every such step must use the same interval),
    - `max_pause_intervals`: how many intervals the first and last steps may
      last, the device rounding them up to whole intervals.
+   Every step's duration is at least 1 ms, the first and last included: the
+   PWM core refuses a zero duration (`pwm_apply_pattern()`), so a zero pause
+   is not a way to say "no pause".
    qcom-lpg fills it from the LUT it found (`max_steps` its LUT size, 0 without
    a LUT or on a channel subtype it cannot pattern), intervals 1 to 511 ms,
    uniform, pauses up to 255 intervals; qcom-qpnp-rgb from its own rules. An
@@ -143,7 +158,7 @@ back.
 | `Brightness` | property, 0644, reviewed | the set brightness, 0 to `max_brightness`; a write is `led_set_brightness_manual()` |
 | `Trigger` | property, 0644, reviewed | one of `Info.triggers`; others `EINVAL`, pattern without a default `ENOTSUP` |
 | `Blink` | property, 0644, reviewed | `{delay_on_ms, delay_off_ms}`, effective values; a write is `led_set_blink()` |
-| `Pattern` | method, 0700 | `{steps: [{brightness, delta_ms}], repeat}`: 2 to `max_steps` steps, each brightness at most `max_brightness`, the inner deltas within the LED's interval range (all equal when it says so), the first and last within its pause bound, repeat 1 (once) or -1 (forever); written as pairs (2.4) to `led_set_pattern()`; `ENOTSUP` without support, the driver's error (such as `ENOSPC`) otherwise |
+| `Pattern` | method, 0700 | `{steps: [{brightness, delta_ms}], repeat}`: 2 to `max_steps` steps, each brightness at most `max_brightness`, every delta at least 1 ms; the interval (the second step's delta) within the LED's range, the inner deltas equal to it when the LED says so, the first and last deltas within its pause bound; repeat 1 (once) or -1 (forever); written as pairs (2.4) to `led_set_pattern()`; `ENOTSUP` without support, the driver's error (such as `ENOSPC`) otherwise |
 | `Changed` | channel, 0444 | the snapshot of 2.5 per change: `sequence`, `monotonic_ns`, `brightness`, `trigger`, `delay_on_ms`, `delay_off_ms`, and with the pattern trigger `pattern: {generation, steps, repeat}` |
 
 Writers are root only (0644 properties, the 0700 method: the bus grants
@@ -185,8 +200,10 @@ real drivers'):
   0 and 10001 refused; reads give 500 for an unset delay;
 - `Pattern`, on a fixture with limits (4 steps, intervals 1 to 511 ms,
   uniform, pauses up to 255 intervals): 2 and 4 steps reach `pattern_set` as
-  pairs; 1 or 5 steps, unequal inner deltas, a 512 ms interval, a pause over
-  255 intervals, a brightness over the maximum and repeat 2 are refused; an
+  pairs, a two-step pattern's interval being its second delta; 1 or 5 steps,
+  a zero delta anywhere (first and last included), unequal inner deltas, a
+  512 ms interval, a pause over 255 intervals, a brightness over the maximum
+  and repeat 2 are refused; an
   LED without `pattern_limits` gives `ENOTSUP` and `Info.pattern.max_steps` 0;
   the driver's `ENOSPC` reaches the caller; the real qcom-lpg limits are
   checked through the existing `pmic-led` fixture (its LUT size, its subtype
@@ -201,7 +218,10 @@ real drivers'):
   final state, with no state reported twice;
 - failures, each with the snapshot asserted after it: manual brightness from
   `timer` (trigger restored, blinking resumed, no `Changed`) and from
-  `pattern` (partial state, one `Changed`); `Trigger default-on` whose
+  `pattern` (partial state, one `Changed`); a fixture setter that writes
+  part of a value and then fails, from none: the previous brightness
+  reapplied (no `Changed`), and when the reapply fails too, the read-back
+  value recorded with one `Changed`, or 0 for a driver without a reader; `Trigger default-on` whose
   brightness fails (old trigger restored, no `Changed`); a `Pattern` whose
   `pattern_set` fails from none (pattern cleared, brightness reapplied, no
   `Changed`), from `timer` (blinking resumed) and from another pattern
@@ -261,3 +281,13 @@ Both reviews passed revision 1's findings 1, 2, 4 and 8, and failed 3, 5, 6,
 | 1 | `Changed` not a complete, operation-consistent snapshot | The pattern (steps, repeat, generation) joins the snapshot; every state-changing operation takes `led_trigger_lock`, under which the snapshot is copied, numbered and sent (2.5, 3.2) |
 | 2 | Failed `Trigger` and `Pattern` transitions | Rollback where the old state survives, the defined partial state where it does not, each with its exact event (2.2) |
 | 3 | Tests miss the remaining state contract | Pattern replacement, concurrent ordering and every failure with its snapshot (4) |
+
+## Appendix D. Review of revision 3 (GPT-6 Luna)
+
+| # | Finding | Answer |
+|---|---|---|
+| 1 | A failed manual brightness is not atomic in hardware | No failed write is assumed harmless: the trigger's worker drives the output again, or the previous brightness is reapplied, or the output is read back or forced off and reported (2.2); tested with a partly writing setter |
+| 2 | Pattern limits: zero pauses, the two-step interval | Every delta at least 1 ms, pauses included; the interval is the second step's delta, the last one for two steps (2.4, 3.2); tested |
+| 3 | `Changed` not a lock-consistent complete snapshot | As appendix C 1: the pattern joins the snapshot, captured, numbered and sent under `led_trigger_lock` (2.5) |
+| 4 | Failed `Trigger` and `Pattern` transitions | As appendix C 2 (2.2) |
+| 5 | Tests | Partial setter failure, zero and two-step bounds, pattern replacement, concurrent ordering and failed transitions (4) |
