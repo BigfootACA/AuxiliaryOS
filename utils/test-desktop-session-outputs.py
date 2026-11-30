@@ -3,6 +3,7 @@
 """Publish a second output after the desktop's initial discovery in QEMU."""
 
 import argparse
+import hashlib
 import json
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
@@ -63,6 +64,34 @@ def wait_for(observe, ready, description):
         time.sleep(0.1)
 
 
+def ppm_digest(path):
+    data = path.read_bytes()
+    fields = []
+    position = 0
+    while len(fields) < 4:
+        while position < len(data) and data[position] in b" \t\r\n":
+            position += 1
+        if data[position:position + 1] == b"#":
+            position = data.index(b"\n", position) + 1
+            continue
+        end = position
+        while end < len(data) and data[end] not in b" \t\r\n":
+            end += 1
+        fields.append(data[position:end])
+        position = end
+    assert fields[0] == b"P6" and fields[3] == b"255", fields
+    width, height = int(fields[1]), int(fields[2])
+    while position < len(data) and data[position] in b" \t\r\n":
+        position += 1
+    pixels = data[position:]
+    assert len(pixels) == width * height * 3, (width, height, len(pixels))
+    return width, height, hashlib.sha256(pixels).hexdigest()
+
+
+def focused_window(rows):
+    return [row["id"] for row in rows if row.get("flags", 0) & 2]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", required=True, type=Path)
@@ -75,7 +104,7 @@ def main():
         if args.multi_output:
             import os
             os.environ["QEMU_GPU_DEVICES"] = "1"
-        qemu_args = ("-device", "virtio-gpu-pci,xres=1024,yres=768") \
+        qemu_args = ("-device", "virtio-gpu-pci,id=display1,xres=1024,yres=768") \
             if args.multi_output else ()
         guest.__init__(args.build.resolve(), args.output.resolve(),
                        qemu_args=qemu_args,
@@ -83,15 +112,72 @@ def main():
                        cmdline="loglevel=6 usb_gadget_functions=adb driver_selftest=window-output-hotplug")
         guest.desktop()
         initial = output_rows(guest.call("/kernel/window", "Outputs"))
+        denied = guest.command(
+            "if confmgr-drop 1001 0 busctl --json --timeout 300000 call "
+            "/kernel/window Outputs '{}' 2>/run/window-outputs-denied; then "
+            "echo ALLOWED; else echo DENIED; fi; cat /run/window-outputs-denied")
+        assert "DENIED" in denied and "permission denied" in denied, denied
+        print("PASS: ordinary app cannot enumerate /kernel/window Outputs", flush=True)
         if args.multi_output:
             assert len(initial) >= 2, initial
             keys = {item.get("connectorKey") for item in initial}
             attachments = {item.get("attachment") for item in initial}
             assert len(keys) == len(initial) and None not in keys, initial
             assert len(attachments) == len(initial), initial
-            assert all(item.get("role") and item.get("scanout") for item in initial), initial
-            print(f"PASS: QEMU virtio-gpu max_outputs=3 published {len(initial)} distinct outputs",
-                  flush=True)
+            assert all(item.get("role") == "external" and
+                       item.get("scanout") == "independent" and
+                       item.get("enabled") for item in initial), initial
+            wm_pids = {}
+            wm_rows = {}
+            for item in initial:
+                index = item["index"]
+                guest.command(f"busctl --timeout 300000 wait /desktop/wm/{index} Screenshot")
+                wm_pids[index] = owner_pid(guest, f"/desktop/wm/{index}", "Screenshot")
+                assert wm_pids[index], (index, wm_pids)
+                wm_rows[index] = guest.call(f"/desktop/wm/{index}", "List", {"system": True})
+                assert wm_rows[index], (index, wm_rows[index])
+            assert len(set(wm_pids.values())) == len(wm_pids), wm_pids
+            for position, index in enumerate(sorted(wm_rows)):
+                window_id = wm_rows[index][0]["id"]
+                guest.call(f"/kernel/window/{index}", "ManagerAction", {
+                    "action": "setBorder", "id": window_id, "width": 8,
+                    "argb": 0xffff3000 if position == 0 else 0xff2060ff,
+                })
+            source, target = sorted(wm_rows)[:2]
+            moved_id = wm_rows[source][0]["id"]
+            moved = guest.call(f"/kernel/window/{source}", "ManagerWindow", {"id": moved_id})
+            target_width = next(item["width"] for item in initial if item["index"] == target)
+            moved_x = target_width + 16
+            guest.call(f"/kernel/window/{source}", "ManagerAction", {
+                "action": "move", "id": moved_id, "x": moved_x, "y": moved["y"],
+            })
+            moved_after = guest.call(f"/kernel/window/{source}", "ManagerWindow", {"id": moved_id})
+            assert moved_after["x"] == moved_x, moved_after
+            guest.call(f"/kernel/window/{source}", "ManagerAction", {
+                "action": "move", "id": moved_id, "x": moved["x"], "y": moved["y"],
+            })
+            guest.call(f"/desktop/wm/{source}", "Activate", {"id": moved_id})
+            guest.control("input-send-event", {"events": [
+                {"type": "rel", "data": {"axis": "x", "value": target_width + 64}},
+            ]})
+            target_focus = wait_for(
+                lambda: focused_window(guest.call(f"/desktop/wm/{target}", "List", {"system": True})),
+                bool, "cross-output input did not reach the target WM")
+            assert target_focus, target_focus
+            host_heads = []
+            for device in ("display0", "display1"):
+                path = args.output / f"{device}.ppm"
+                try:
+                    guest.control("screendump", {
+                        "filename": str(path), "device": device, "head": 0, "format": "ppm",
+                    })
+                    host_heads.append((device, ppm_digest(path)))
+                except (RuntimeError, AssertionError):
+                    pass
+            assert len(host_heads) >= 2, host_heads
+            assert len({digest for _, (_, _, digest) in host_heads}) >= 2, host_heads
+            print(f"PASS: QEMU has {len(initial)} active independent heads, two WMs, "
+                  "cross-output move/input, and distinct host patterns", flush=True)
             return
         assert len(initial) == 1, initial
         assert {"role", "scanout"} <= initial[0].keys(), initial

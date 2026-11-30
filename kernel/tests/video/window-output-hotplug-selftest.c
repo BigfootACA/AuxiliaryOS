@@ -2,17 +2,46 @@
 
 #include<defines.h>
 #include<errno.h>
+#include<limits.h>
 #include<stdlib.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/interaction/display/display.h>
 #include<kernel/task/sync.h>
+#include<kernel/interaction/input/input.h>
 #include"../../video/window/device-private.h"
 
 static display_device hotplug_display;
 static mutex hotplug_lock;
 static void*hotplug_pixels;
 static window_client *hotplug_client;
+static unsigned hotplug_index;
+static unsigned hotplug_previous_index=UINT_MAX;
+
+static int hotplug_call(window_client*client,window_method_fn method,bool create){
+	ipcbus_writer args;
+	const void*data;
+	size_t length;
+	window_request request={.device=client->device,.client=client};
+	int r;
+	ipcbus_writer_init(&args,NULL,0);
+	ipcbus_write_map_begin(&args);
+	if(create){
+		ipcbus_write_key(&args,"width");ipcbus_write_int(&args,32);
+		ipcbus_write_key(&args,"height");ipcbus_write_int(&args,32);
+		ipcbus_write_key(&args,"format");ipcbus_write_int(&args,WINDOW_FORMAT_BGRA8888);
+		ipcbus_write_key(&args,"visible");ipcbus_write_bool(&args,true);
+	}
+	ipcbus_write_map_end(&args);
+	r=ipcbus_writer_finish(&args,&data,&length);
+	if(!r){
+		request.args=ipcbus_view_root(data,length,NULL);
+		r=method(&request);
+	}
+	if(request.replying)ipcbus_writer_fini(&request.reply);
+	ipcbus_writer_fini(&args);
+	return r;
+}
 
 static int hotplug_flush(device*dev,const area*dirty){
 	(void)dev,(void)dirty;
@@ -51,7 +80,9 @@ static int hotplug_add(ipcbus_kcall*call,void*opaque){
 			r = ENOMEM;
 			goto out;
 		}
-		r = display_device_init(&hotplug_display, &hotplug_device, pixels,
+		r = display_device_set_identity(&hotplug_display,"hotplug:test",
+			DISPLAY_ENDPOINT_ROLE_EXTERNAL,DISPLAY_ENDPOINT_SCANOUT_INDEPENDENT);
+		if(!r)r = display_device_init(&hotplug_display, &hotplug_device, pixels,
 			mode.buffer_length, &mode, 1, 0);
 		if (r)
 			free(pixels);
@@ -62,8 +93,31 @@ static int hotplug_add(ipcbus_kcall*call,void*opaque){
 			windowdev = window_device_find(&hotplug_device);
 			if (!windowdev)
 				r = ENODEV;
-			else
-				r = window_client_create(windowdev, 99, 0, &hotplug_client);
+			else {
+				hotplug_index = windowdev->index;
+				if(hotplug_previous_index!=UINT_MAX&&hotplug_index!=hotplug_previous_index)
+					r=EFAULT;
+				if(!r)r = window_client_create(windowdev, 99, 0, &hotplug_client);
+				if(!r)r=hotplug_call(hotplug_client,window_method_create,true);
+				if(!r)r=hotplug_call(hotplug_client,window_method_manager_claim,false);
+				if(!r&&hotplug_client->staging.buffer)
+					memset(hotplug_client->staging.buffer,0x5a,hotplug_client->staging.buffer_size);
+				if(!r)r=hotplug_call(hotplug_client,window_method_present,false);
+				unsigned event_count=0;
+				if(!r){
+					uintn_t event_flags=spinlock_lock_irqsave(&hotplug_client->event_lock);
+					event_count=hotplug_client->event_count;
+					spinlock_unlock_irqrestore(&hotplug_client->event_lock,event_flags);
+				}
+				if(!r)r=window_seat_set_pointer_position(windowdev->seat,8,8);
+				if(!r){
+					uintn_t flags=spinlock_lock_irqsave(&hotplug_client->event_lock);
+					bool routed=hotplug_client->event_count>event_count;
+					spinlock_unlock_irqrestore(&hotplug_client->event_lock,flags);
+					if(!routed)r=EFAULT;
+				}
+				if(!r)log_info("window-output-hotplug: attached surface/present/input destination passed");
+			}
 			if (r) {
 				if (hotplug_client) {
 					window_client_close(hotplug_client);
@@ -88,6 +142,8 @@ static int hotplug_remove(ipcbus_kcall*call,void*opaque){
 	if (!r) {
 		if (window_device_find(&hotplug_device))
 			r = EFAULT;
+		hotplug_previous_index=hotplug_index;
+		log_info("window-output-hotplug: revoke stale client and index reuse passed");
 		hotplug_client = NULL;
 		free(hotplug_pixels);
 		hotplug_pixels = NULL;

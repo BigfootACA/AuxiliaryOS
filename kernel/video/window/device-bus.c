@@ -40,6 +40,14 @@
 #define WINDOW_BUS_MODE 0770U
 #define WINDOW_BUS_EVENT_MODE 0660U
 #define WINDOW_BUS_OWNER_MODE 0700U
+#define WINDOW_BUS_ROOT_MODE 0700U
+#define WINDOW_BUS_ROOT_EVENT_MODE 0600U
+
+static bool window_bus_display_consumer(ipcbus_kcall*call){
+	uid_t uid=UINT_MAX;
+	ipcbus_kcall_creds(call,&uid,NULL);
+	return !uid||ipcbus_kcall_role(call)==AUX_ROLE_SERVICE;
+}
 
 /* ------------------------------------------------------------ arguments */
 
@@ -394,6 +402,7 @@ static int window_bus_outputs(ipcbus_kcall*call,void*priv){
 	size_t cursor=0,length;
 	int r;
 	(void)priv;
+	if(!window_bus_display_consumer(call))return -EACCES;
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer,"inventoryGeneration");
@@ -588,11 +597,19 @@ void window_bus_outputs_changed(void){
 }
 
 int window_bus_init(void){
-	ipcbus_kmethod*method;
+	ipcbus_kmethod*method=NULL;
 	int r=ipcbus_kchannel_create(WINDOW_BUS_ROOT,"OutputsChanged",&window_outputs_changed);
 	if(r)return r;
-	r=ipcbus_kmethod_create(WINDOW_BUS_ROOT,"Outputs",window_bus_outputs,NULL,&method);
+	r=ipcbus_kchannel_set_perm(window_outputs_changed,0,0,WINDOW_BUS_ROOT_EVENT_MODE,NULL,0);
 	if(r){
+		ipcbus_kchannel_destroy(window_outputs_changed);
+		window_outputs_changed=NULL;
+		return r;
+	}
+	r=ipcbus_kmethod_create(WINDOW_BUS_ROOT,"Outputs",window_bus_outputs,NULL,&method);
+	if(!r)r=ipcbus_kmethod_set_perm(method,0,0,WINDOW_BUS_ROOT_MODE,NULL,0);
+	if(r){
+		if(method)ipcbus_kmethod_destroy(method);
 		ipcbus_kchannel_destroy(window_outputs_changed);
 		window_outputs_changed=NULL;
 	}

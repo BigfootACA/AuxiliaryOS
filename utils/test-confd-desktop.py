@@ -47,7 +47,7 @@ class Desktop(GuestWaitMixin):
         qemu = os.environ.get("QEMU", "qemu-system-aarch64")
         accel = os.environ.get("QEMU_ACCEL", "kvm")
         cpu = os.environ.get("QEMU_CPU", "host" if accel == "kvm" else "cortex-a710")
-        gpu = "virtio-gpu-pci,xres=1024,yres=768"
+        gpu = "virtio-gpu-pci,id=display0,xres=1024,yres=768"
         max_outputs = os.environ.get("QEMU_GPU_MAX_OUTPUTS")
         if max_outputs:
             gpu += f",max_outputs={max_outputs}"
@@ -58,7 +58,7 @@ class Desktop(GuestWaitMixin):
                   gpu, "-device",
                   "virtio-tablet-pci", "-device", "virtio-keyboard-pci"]
         for _ in range(1, gpu_devices):
-            common += ["-device", "virtio-gpu-pci,xres=1024,yres=768"]
+            common += ["-device", f"virtio-gpu-pci,id=display{_},xres=1024,yres=768"]
         common += list(qemu_args)
         if disk:
             common += ["-drive", f"if=none,file={disk},format=raw,id=config",
