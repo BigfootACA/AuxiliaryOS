@@ -512,14 +512,17 @@ fail:
 }
 
 static bool config_rejects_privileged_route(int bus){
-	static const int64_t identities[]={0,1};
+	static const struct {const char*field;int64_t identity;} identities[]={
+		{"uid",0},{"uid",1},{"uid",65535},{"uid",99999},{"uid",200000},
+		{"gid",0},{"gid",1},{"gid",65535},{"gid",99999},{"gid",200000},
+	};
 	bool ok=true;
 	for(size_t i=0;i<sizeof(identities)/sizeof(*identities);i++){
 		ipcbus_value*root=config_value(false),*routes,*route;
 		httpd_config*loaded;
 		if(!root||(routes=ipcbus_value_get(root,"routes"))==NULL||
 			!(route=script_route("/invalid-identity","js",HTTPD_TEST_ROOT "/js.js"))||
-			!map_integer(route,"uid",identities[i])||
+			!map_integer(route,identities[i].field,identities[i].identity)||
 			!map_set(routes,"invalid-identity",route)||!config_publish(bus,root)){
 			ok=false;
 			continue;
@@ -1632,7 +1635,7 @@ static void test_limits_and_permissions(void){
 	bool allow_ok=result==0&&response_a.status==200&&response_a.body&&
 		!strcmp((char*)response_a.body,"allowed-value");
 	if(!allow_ok)dump_response("allow", &response_a);
-	check(!allow_ok&&response_a.status==403,
+	check(result==0&&!allow_ok&&response_a.status==403,
 		"a non-root script cannot access the system namespace");
 	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
 		"GET /large HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,

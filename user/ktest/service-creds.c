@@ -8,9 +8,18 @@
 #include<stdlib.h>
 #include<string.h>
 #include<unistd.h>
+#include<sys/stat.h>
 
 #define ESYSMGR_PATH "/system/esysmgr"
 #define UNIT_SOURCE_PREFIX "/kifs/etc/esysmgr/units/"
+
+struct linux_dirent64{
+	uint64_t ino;
+	int64_t offset;
+	unsigned short reclen;
+	unsigned char type;
+	char name[];
+};
 
 static char*read_text(const char*path){
 	char*text=NULL;
@@ -89,6 +98,59 @@ static bool line_value(const char*text,const char*key,char*out,size_t len){
 static bool source_role_service(const char*text){
 	char role[32];
 	return line_value(text,"role",role,sizeof(role))&&!strcmp(role,"service");
+}
+
+static bool production_unit_name(const char*name,char*out,size_t len){
+	size_t n=strlen(name);
+	if(n<=5||strcmp(name+n-5,".yaml")||n-5>=len)return false;
+	memcpy(out,name,n-5);out[n-5]=0;
+	return strncmp(out,"test-",5)&&strcmp(out,"role-probe");
+}
+
+static char**production_units(void){
+	char buffer[2048],**names=NULL,name[128];
+	size_t count=0,capacity=16;
+	ssize_t got;
+	int fd=open("/kifs/etc/esysmgr/units",O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+	if(fd<0)return NULL;
+	names=calloc(capacity+1,sizeof(*names));
+	if(!names){close(fd);return NULL;}
+	while((got=getdents64(fd,buffer,sizeof(buffer)))>0){
+		for(ssize_t off=0;off<got;){
+			struct linux_dirent64*d=(void*)(buffer+off);
+			off+=d->reclen;
+			if(!production_unit_name(d->name,name,sizeof(name)))continue;
+			{
+				char path[256],*text=0;
+				bool service;
+				snprintf(path,sizeof(path),UNIT_SOURCE_PREFIX"%s.yaml",name);
+				text=read_text(path);
+				service=text&&line_value(text,"type",path,sizeof(path))&&
+					!strcmp(path,"service");
+				free(text);
+				if(!service)continue;
+			}
+			if(count==capacity){
+				char**grown=realloc(names,(capacity*2+1)*sizeof(*names));
+				if(!grown){free(names);close(fd);return NULL;}
+				names=grown;capacity*=2;
+			}
+			names[count++]=strdup(name);
+			names[count]=NULL;
+		}
+	}
+	close(fd);
+	if(got<0){
+		for(size_t i=0;i<count;i++)free(names[i]);
+		free(names);return NULL;
+	}
+	return names;
+}
+
+static void free_units(char**names){
+	if(!names)return;
+	for(size_t i=0;names[i];i++)free(names[i]);
+	free(names);
 }
 
 static bool start_action_value(const char*text,const char*key,char*out,size_t len){
@@ -307,10 +369,11 @@ static bool check_unit(int bus,const char*name,unsigned long long full){
 	if(!source||strncmp(source,UNIT_SOURCE_PREFIX,sizeof(UNIT_SOURCE_PREFIX)-1))goto done;
 	unit_text=read_text(source);
 	if(!unit_text)goto done;
-	if(!source_role_service(unit_text))goto done;
+	bool role_service=source_role_service(unit_text);
 	view=ipcbus_view_get(view,"main-pid");
 	if(!ipcbus_view_int(view,&pid_value)||pid_value<=0)goto done;
 	want_user=start_action_value(unit_text,"user",user,sizeof(user));
+	if(role_service&&!want_user)goto done;
 	want_group=start_action_value(unit_text,"group",group,sizeof(group));
 	if(!want_user)snprintf(user,sizeof(user),"root");
 	if(!want_group)snprintf(group,sizeof(group),"root");
@@ -330,8 +393,8 @@ static bool check_unit(int bus,const char*name,unsigned long long full){
 		goto report;
 	if(!status_field(status,"NoNewPrivs",value,sizeof(value))||
 		atoi(value)!=(int)want_nnp)goto report;
-	if(!status_field(status,"AuxRole",value,sizeof(value))||
-		strncmp(value,"service ",8)||strcmp(value+8,name))goto report;
+	if(role_service&&(!status_field(status,"AuxRole",value,sizeof(value))||
+		strncmp(value,"service ",8)||strcmp(value+8,name)))goto report;
 	snprintf(groups,sizeof(groups),"%lu",gid);
 	if(!supplementary_groups(user,gid,groups,sizeof(groups))||
 		!status_groups(status,groups))goto report;
@@ -347,21 +410,20 @@ done:
 }
 
 int ktest_service_creds(void){
-	static const char*const expected[] = {
-		"app-registry", "bluetoothd", "bootmgrd", "confd",
-		"getty", "logd", "portald",
-	};
+	char**expected=production_units();
 	ipcbus_result result={0};
 	int bus=ipcbus_create();
 	unsigned long long full;
 	unsigned failures=0;
-	if(bus<0)return 1;
+	if(bus<0||!expected||!expected[0]){
+		free_units(expected);if(bus>=0)ipcbus_destroy(bus);return 1;
+	}
 	if(ipcbus_call_method(bus,ESYSMGR_PATH,"List",NULL,&result)<0||result.status<0||
 		ipcbus_view_type(result.value)!=IPCBUS_TYPE_ARRAY){
 		ipcbus_result_release(bus,&result);ipcbus_destroy(bus);return 1;
 	}
 	full=full_caps();
-	for(size_t i=0;i<sizeof(expected)/sizeof(*expected);i++){
+	for(size_t i=0;expected[i];i++){
 		bool listed=false;
 		for(size_t j=0;j<ipcbus_view_count(result.value);j++){
 			ipcbus_view item=ipcbus_view_at(result.value,j);
@@ -378,8 +440,11 @@ int ktest_service_creds(void){
 			failures++;
 		}
 	}
-	ipcbus_result_release(bus,&result);ipcbus_destroy(bus);
-	printf("service-creds: measured %zu expected production role services; %u failure(s), full CapBnd=%016llx\n",
-		sizeof(expected)/sizeof(*expected),failures,full);
+	{
+		size_t count=0;while(expected[count])count++;
+		printf("service-creds: measured %zu production service units; %u failure(s), full CapBnd=%016llx\n",
+			count,failures,full);
+	}
+	free_units(expected);ipcbus_result_release(bus,&result);ipcbus_destroy(bus);
 	return failures?1:0;
 }
