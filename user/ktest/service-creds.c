@@ -311,7 +311,7 @@ static struct production_unit*production_units(size_t*count,unsigned*failures){
 	size_t capacity=16;
 	ssize_t got;
 	int fd=open("/kifs/etc/esysmgr/units",O_RDONLY|O_DIRECTORY|O_CLOEXEC);
-	*count=0;*failures=0;
+	*count=0;
 	if(fd<0)return NULL;
 	units=calloc(capacity,sizeof(*units));
 	if(!units){close(fd);return NULL;}
@@ -441,7 +441,7 @@ done:
 int ktest_service_creds(void){
 	struct production_unit*units;
 	size_t count,service_count=0,measured=0;
-	unsigned failures,role_count=0,running_roles=0;
+	unsigned failures=0,role_count=0,running_roles=0;
 	ipcbus_result result={0};
 	int bus=ipcbus_create();
 	unsigned long long full=full_caps();
