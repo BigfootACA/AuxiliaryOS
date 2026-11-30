@@ -1,0 +1,40 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/* The gamepad microcontroller's driver state, shared with its selftest. */
+#ifndef KERNEL_DRIVERS_INTERACTION_INPUT_MCU_GAMEPAD_H
+#define KERNEL_DRIVERS_INTERACTION_INPUT_MCU_GAMEPAD_H
+#include<stdbool.h>
+#include<stdint.h>
+#include<kernel/core/driver.h>
+#include<kernel/core/of.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/interaction/input/input.h>
+#include<kernel/task/sync.h>
+#include<kernel/task/workqueue.h>
+#include<kernel/tty/serdev.h>
+#include"mcu-gamepad-proto.h"
+
+typedef struct mcu_gamepad{
+	device*dev;
+	struct serdev_device*serdev;
+	input_dev input;
+	/* The node whose default and sleep states power the MCU. */
+	of_node power;
+	unsigned baud;
+	/* Guards the protocol and the input reports. */
+	spinlock lock;
+	mcu_proto proto;
+	completion hello;
+	work_struct answer_work;
+	/* 100 ms without a valid frame while configured. */
+	delayed_work silence;
+	bool stopping,opened,input_registered,configured;
+	/* Counts, for the selftest and the log. */
+	uint64_t hellos,reports,silences;
+}mcu_gamepad;
+
+/* Every key released, every axis at its neutral value, then a sync; it cannot fail. */
+extern void mcu_gamepad_quiesce(mcu_gamepad*pad);
+/* AuxOS has no system suspend yet; these are written now and tested. */
+extern int mcu_gamepad_suspend(mcu_gamepad*pad);
+extern int mcu_gamepad_resume(mcu_gamepad*pad);
+#endif
