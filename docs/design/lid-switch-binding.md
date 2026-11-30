@@ -26,6 +26,22 @@ Polarity, in order:
    for a sensor that drives the line high when the lid is closed, without
    an active-low flag. It is ignored when the flags say active-low.
 
+## A powered downstream hall switch
+
+- `vdd-supply` (optional): the sensor's supply, in the live DT or named by
+  the machine description (docs/design/described-supplies.md). Without it the
+  switch behaves as above.
+- With it, probe sets the supply to 1.8 V to 1.9 V (the 1.8 V I/O level of the
+  line the sensor drives) unless `auxiliaryos,vdd-microvolt = <min max>` says
+  otherwise, enables it (an `EBUSY` is retried three times, 10 ms apart),
+  waits 150 ms for the sensor's output to be valid, and only then reads the
+  line and registers the `SW_LID` input device.
+- A failure to power the sensor unwinds the probe and leaves no `SW_LID` input
+  device, so an unpowered, clamped line is never read as a closed lid. The
+  probe returns the error, not `EPROBE_DEFER`.
+- The supply stays on while the switch is bound; remove turns it off after the
+  worker, the interrupt and the input device are gone.
+
 ## Common properties
 
 - `debounce-interval`: milliseconds; 0 is no debounce. Absent, 20 ms.

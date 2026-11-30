@@ -278,15 +278,17 @@ had them, and appendix D explains why they are gone.
    device is retried later by the device core and nothing waits on it, so a
    regulator that never registers never holds up boot (3.3). Another error:
    fail the probe.
-2. Request the GPIO and apply the default pinctrl state, as today.
+2. Apply the default pinctrl state, as today.
 3. `regulator_set_voltage(1.8 V, 1.9 V)`, then `regulator_enable()`. An
    `EBUSY` (RPMh had no free TCS or the same resource in flight,
    `rpmh-rsc/core.c:333-376`) is retried up to three times, 10 ms apart; any
    other error, or a fourth `EBUSY`, fails the step.
 4. Wait **150 ms** (5.3).
-5. Read the line, register the input device with that state, enable the
-   interrupt, start the gpio-keys worker and rescan once after the interrupt is
-   enabled, all as today.
+5. Request the GPIO and read the line, register the input device with that
+   state, register the interrupt, start the gpio-keys worker, enable the
+   interrupt and rescan once, all as today. The GPIO is requested only now so
+   that nothing reads the line before the sensor is valid; teardown still
+   releases it last (5.4).
 
 Each step that creates something sets a resource flag in the driver data,
 cleared when that thing is released: `supply_held`, `supply_enabled` (only

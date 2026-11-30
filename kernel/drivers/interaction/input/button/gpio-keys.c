@@ -30,6 +30,8 @@
 #include<kernel/time/timer.h>
 #include<kernel/connections/gpio.h>
 #include<kernel/connections/pinctrl.h>
+#include<kernel/power/regulator.h>
+#include<kernel/task/task-api.h>
 #include<kernel/interaction/input/input.h>
 #include<platform.h>
 #include"gpio-keys.h"
@@ -38,6 +40,16 @@
 #define GPIO_KEYS_DEBOUNCE_MS 20U
 #define GPIO_KEYS_REPEAT_DELAY_MS 250U
 #define GPIO_KEYS_REPEAT_PERIOD_MS 33U
+/*
+ * A powered hall switch (docs/design/described-supplies.md 5): its sensor's
+ * supply is requested at the 1.8 V I/O level of the line it drives, and its
+ * output is trusted one sensor period (100 ms at most) plus half after power-up.
+ */
+#define GPIO_KEYS_HALL_SUPPLY_MIN_UV 1800000
+#define GPIO_KEYS_HALL_SUPPLY_MAX_UV 1900000
+#define GPIO_KEYS_HALL_SETTLE_MS 150U
+#define GPIO_KEYS_SUPPLY_BUSY_RETRIES 3U
+#define GPIO_KEYS_SUPPLY_BUSY_MS 10U
 
 struct gpio_keys_data;
 
@@ -77,7 +89,24 @@ struct gpio_keys_data{
 	bool autorepeat;
 	bool stopping;
 	bool input_registered;
+	/* A hall switch's vdd-supply (live or described): held, and enabled. */
+	regulator*supply;
+	bool supply_enabled;
 };
+
+static struct{unsigned count;int error;}test_fail[GPIO_KEYS_TEST_STEPS];
+
+void gpio_keys_test_fail(enum gpio_keys_test_step step,unsigned count,int error){
+	if(step>=GPIO_KEYS_TEST_STEPS)return;
+	test_fail[step].count=count,test_fail[step].error=error;
+}
+
+/* The error a selftest asked this step to fail with, or 0. */
+static int test_injected(enum gpio_keys_test_step step){
+	if(likely(!test_fail[step].count))return 0;
+	test_fail[step].count--;
+	return test_fail[step].error;
+}
 
 unsigned gpio_key_debounce_update(
 	gpio_key_debounce_state*state,bool sample,uint64_t now,
@@ -249,6 +278,7 @@ fail:
 
 static int gpio_keys_unregister_irqs(struct gpio_keys_data*d){
 	int first=0,r;
+	if((r=test_injected(GPIO_KEYS_TEST_IRQ_RELEASE))!=0)return r;
 	for(unsigned i=0;i<d->count;i++){
 		struct gpio_key*key=&d->keys[i];
 		if(!key->irq_registered)continue;
@@ -292,6 +322,7 @@ static int gpio_keys_stop(struct gpio_keys_data*d){
 	uintn_t flags;
 	int r;
 	if(!d||!d->worker)return 0;
+	if((r=test_injected(GPIO_KEYS_TEST_WORKER_STOP))!=0)return r;
 	flags=spinlock_lock_irqsave(&d->wake_lock);
 	d->stopping=true;
 	wait_queue_wake_all(&d->wake_wait);
@@ -315,16 +346,58 @@ static void gpio_keys_release(struct gpio_keys_data*d){
 	d->capacity=0;
 }
 
+/*
+ * Teardown, by what is still held (docs/design/described-supplies.md 5.4), in
+ * the order that keeps each step's users stopped before it: the worker, then
+ * the interrupts (both report through the input device), then the input
+ * device; the first that fails ends the call with its state kept, and a later
+ * call continues from it. Only then the supply: a failed disable keeps the
+ * handle, and a failed put keeps it too (the regulator core's retry contract).
+ * The lines go last. dev->data belongs to the device core and is never freed.
+ */
 static int gpio_keys_cleanup(struct gpio_keys_data*d){
 	int r;
 	if(!d)return 0;
-	if((r=gpio_keys_unregister_irqs(d))!=0)return r;
 	if((r=gpio_keys_stop(d))!=0)return r;
+	if((r=gpio_keys_unregister_irqs(d))!=0)return r;
 	if(d->input_registered){
+		if((r=test_injected(GPIO_KEYS_TEST_INPUT_UNREGISTER))!=0)return r;
 		if((r=input_unregister_device(&d->input))!=0)return r;
 		d->input_registered=false;
 	}
+	if(d->supply){
+		if(d->supply_enabled){
+			if((r=regulator_disable(d->supply))!=0)return r;
+			d->supply_enabled=false;
+		}
+		if((r=regulator_put_checked(d->supply))!=0)return r;
+		d->supply=NULL;
+	}
 	gpio_keys_release(d);
+	return 0;
+}
+
+/*
+ * The hall sensor's supply, set to its voltage and enabled, then the settle
+ * wait. An EBUSY (RPMh had no free TCS, or the resource in flight) is retried;
+ * every other error is the caller's to unwind.
+ */
+static int gpio_keys_hall_power(device*dev,struct gpio_keys_data*d,fdt tree,const char**step){
+	uint32_t min=GPIO_KEYS_HALL_SUPPLY_MIN_UV,max=GPIO_KEYS_HALL_SUPPLY_MAX_UV;
+	int len,r;
+	const fdt32_t*range=fdt_getprop(tree,dev->of.node,"auxiliaryos,vdd-microvolt",&len);
+	if(range&&len==8)min=fdt32_ld(&range[0]),max=fdt32_ld(&range[1]);
+	*step="set_voltage";
+	if((r=regulator_set_voltage(d->supply,(int)min,(int)max))!=0)return r;
+	*step="enable";
+	for(unsigned tries=0;;tries++){
+		r=regulator_enable(d->supply);
+		if(r!=EBUSY||tries>=GPIO_KEYS_SUPPLY_BUSY_RETRIES)break;
+		task_msleep(GPIO_KEYS_SUPPLY_BUSY_MS);
+	}
+	if(r)return r;
+	d->supply_enabled=true;
+	task_msleep(GPIO_KEYS_HALL_SETTLE_MS);
 	return 0;
 }
 
@@ -369,6 +442,19 @@ static int gpio_keys_probe(device*dev){
 	d->input.driver_data=d;
 	d->input.id.bustype=BUS_HOST;
 	d->input.kind=INPUT_DEVICE_BUTTONS;
+	if(hall){
+		/* A supply the live DT or a machine description names; none is today's switch. */
+		if(!(d->supply=regulator_get_optional(dev,"vdd"))){
+			r=errno?:ENODEV;
+			if(r!=ENODEV)goto fail;
+		}else{
+			const char*step="";
+			if((r=gpio_keys_hall_power(dev,d,tree,&step))!=0){
+				dev_warn(dev,"lid switch unpowered: %s: %s",step,strerror(r));
+				goto fail;
+			}
+		}
+	}
 	if(hall&&unlikely((r=gpio_keys_add(dev,d,tree,dev->of.node,&gpio_key_hall))!=0))goto fail;
 	if(!hall)for(child=fdt_first_subnode(tree,dev->of.node);child>=0;child=fdt_next_subnode(tree,child)){
 		of_node node={.fdt=dev->of.fdt,.node=child};
@@ -427,7 +513,10 @@ static int gpio_keys_probe(device*dev){
 	);
 	return 0;
 fail:
-	if(gpio_keys_cleanup(d)!=0)dev->remove_pending=true;
+	if(gpio_keys_cleanup(d)!=0){
+		dev->remove_pending=true;
+		if(d->supply)dev_err(dev,"lid switch unwind-pending: the next remove continues it");
+	}
 	return r;
 }
 
