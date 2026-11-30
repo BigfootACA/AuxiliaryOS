@@ -77,8 +77,9 @@ static int line_direction(gpio_chip*c,unsigned o){
 	(void)c;
 	return o<LINES&&output[o]?GPIO_DIRECTION_OUTPUT:GPIO_DIRECTION_INPUT;
 }
-static int line_request(gpio_chip*c,unsigned o){(void)c;(void)o;return 0;}
-static void line_free(gpio_chip*c,unsigned o){(void)c;(void)o;}
+static volatile unsigned requests[LINES],frees[LINES];
+static int line_request(gpio_chip*c,unsigned o){(void)c;if(o<LINES)requests[o]++;return 0;}
+static void line_free(gpio_chip*c,unsigned o){(void)c;if(o<LINES)frees[o]++;}
 static const gpio_ops line_ops={.get=line_get,.set=line_set,.direction_input=line_input,
 	.direction_output=line_output,.get_direction=line_direction,.request=line_request,.free=line_free};
 static int irq_set(irq_data*d,irq_type t){(void)d;(void)t;return 0;}
@@ -140,6 +141,7 @@ static int vendor_fan(const vendor*v){
 static const uint32_t bad_levels[]={0,100,50};
 static const uint32_t one_level[]={0};
 static const uint32_t custom_levels[]={0,40,128,255};
+static const uint32_t vendor_in_levels[]={0,64,128,255};
 static const vendor fans[]={
 	{"fan-a",3,0,PERIOD,5,0,6,1,0,10000,PERIOD,NULL,0},
 	{"fan-b",2,0,PERIOD,7,0,8,1,1,10000,-1,NULL,0},
@@ -156,7 +158,10 @@ static const vendor fans[]={
 	{"bad-levels",0,0,PERIOD,11,0,0,1,0,10000,-1,bad_levels,3},
 	{"bad-levels-one",0,0,PERIOD,11,0,0,1,0,10000,-1,one_level,1},
 	{"bad-period-malformed",0,0,PERIOD,11,0,0,1,0,10000,-1,NULL,0},
-	{"fan-levels",0,0,PERIOD,13,0,0,1,0,10000,-1,custom_levels,4},
+	{"bad-levels-no-vendor",0,0,PERIOD,11,0,0,1,0,10000,-1,custom_levels,4},
+	{"bad-ppr",0,0,PERIOD,11,0,0,1,0,10000,-1,NULL,0},
+	{"fan-levels",0,0,PERIOD,13,0,0,1,0,10000,-1,vendor_in_levels,4},
+	{"fan-irq-no-fg",1,0,PERIOD,14,0,0,1,0,10000,-1,NULL,0},
 	{"fan-shutdown",2,0,PERIOD,12,0,0,1,0,10000,-1,NULL,0},
 };
 
@@ -172,9 +177,18 @@ static int build(void){
 	/* Present but not one cell: malformed, not absent. */
 	if(fdt_setprop_u64(tree,fdt_path_offset(tree,"/bad-period-malformed"),"gpio5-pwm-period-ns",PERIOD))return EIO;
 	if(fdt_setprop_u32(tree,fdt_path_offset(tree,"/fan-shutdown"),"fan-shutdown-percent",50))return EIO;
+	if(fdt_setprop_u64(tree,fdt_path_offset(tree,"/bad-ppr"),"pulses-per-revolution",2))return EIO;
+	/* An unrelated interrupt on a vendor node without a tachometer line. */
+	n=fdt_path_offset(tree,"/fan-irq-no-fg");
+	const fdt32_t irq[2]={cpu_to_fdt32(15),cpu_to_fdt32(2)};
+	if(fdt_setprop_u32(tree,n,"interrupt-parent",1)||fdt_setprop(tree,fdt_path_offset(tree,"/fan-irq-no-fg"),"interrupts",irq,sizeof(irq)))
+		return EIO;
 	n=fdt_add_subnode(tree,0,"linux-fan");
 	const fdt32_t pwm[4]={cpu_to_fdt32(2),cpu_to_fdt32(1),cpu_to_fdt32(PERIOD),0};
 	if(n<0||fdt_setprop_string(tree,n,"compatible","pwm-fan")||fdt_setprop(tree,n,"pwms",pwm,sizeof(pwm)))return EIO;
+	n=fdt_add_subnode(tree,0,"linux-fan-shutdown");
+	if(n<0||fdt_setprop_string(tree,n,"compatible","pwm-fan")||fdt_setprop(tree,n,"pwms",pwm,sizeof(pwm))||
+		fdt_setprop_u32(tree,fdt_path_offset(tree,"/linux-fan-shutdown"),"fan-shutdown-percent",50))return EIO;
 	return 0;
 }
 
@@ -302,8 +316,17 @@ static void default_and_order_tests(const driver*fan_driver){
 
 	fan=create(fan_driver,"/fan-levels","fan-levels");
 	r=fan?driver_call_probe(fan):ENOMEM;
-	check(!r&&cur_state(fan)==2&&duty_near(0,20078)&&level[13]==1,
-		"with cooling-levels the fan starts at the lowest level at or above the vendor duty");
+	check(!r&&cur_state(fan)==1&&duty_near(0,10039)&&level[13]==1,
+		"with cooling-levels the fan starts at the level equal to the vendor duty");
+	check(requests[13]>0,"the switch line is claimed");
+	unsigned freed=frees[13];
+	destroy(fan);
+	check(frees[13]>freed,"remove releases the switch line");
+
+	fan=create(fan_driver,"/fan-irq-no-fg","fan-irq-no-fg");
+	r=fan?driver_call_probe(fan):ENOMEM;
+	check(!r&&reading("fan-irq-no-fg",HWMON_SENSOR_FAN,&value)==ENOENT,
+		"a vendor fan without a tachometer line ignores an unrelated interrupt");
 	destroy(fan);
 
 	fan=create(fan_driver,"/fan-b","fan-b");
@@ -327,7 +350,7 @@ static void polarity_tests(const driver*fan_driver){
 static void validation_tests(const driver*fan_driver){
 	static const char*const bad[]={"bad-no-switch","bad-switch-ref","bad-period-zero","bad-period-mismatch",
 		"bad-duty-missing","bad-duty-zero","bad-duty-full","bad-state","bad-levels","bad-levels-one",
-		"bad-period-malformed"};
+		"bad-period-malformed","bad-levels-no-vendor","bad-ppr"};
 	for(size_t i=0;i<ARRAY_SIZE(bad);i++){
 		char path[40],name[64];
 		snprintf(path,sizeof(path),"/%s",bad[i]);
@@ -360,6 +383,16 @@ static void tachometer_tests(const driver*fan_driver){
 	pulses(6,4500);
 	task_msleep(1100);
 	check(reading("fan-a",HWMON_SENSOR_FAN,&value)==EIO,"a storm of edges disables the tachometer");
+	check(!set_state(fan,0)&&!reading("fan-a",HWMON_SENSOR_FAN,&value)&&value==0,"a stopped fan reads 0 RPM even after a storm");
+	check(requests[6]>0,"the tachometer line is claimed");
+	/* Remove and probe the same device again: the tachometer starts afresh. */
+	r=fan?driver_call_remove(fan):ENOMEM;
+	r=r?r:driver_call_probe(fan);
+	check(!r,"remove and probe the same fan again");
+	task_msleep(1100);
+	pulses(6,100);
+	task_msleep(1100);
+	check(!reading("fan-a",HWMON_SENSOR_FAN,&value)&&value>0,"the tachometer works after a reprobe");
 	destroy(fan);
 	fan=create(fan_driver,"/fan-low","fan-low");
 	r=fan?driver_call_probe(fan):ENOMEM;
@@ -374,6 +407,13 @@ static void linux_tests(const driver*fan_driver){
 	int r=fan?driver_call_probe(fan):ENOMEM;
 	check(!r&&duty_near(1,PERIOD),"a pwm-fan node still starts at its top level");
 	check(!reading("linux-fan",HWMON_SENSOR_PWM,&value)&&value==255,"a pwm-fan node gains pwm1_input");
+	destroy(fan);
+	fan=create(fan_driver,"/linux-fan-shutdown","linux-fan-shutdown");
+	r=fan?driver_call_probe(fan):ENOMEM;
+	pwm_error=EIO;
+	pwm_fan_test_reboot(fan);
+	pwm_error=0;
+	check(!r&&pwm_off(1),"a failed fan-shutdown-percent at reboot falls back to off");
 	destroy(fan);
 }
 
