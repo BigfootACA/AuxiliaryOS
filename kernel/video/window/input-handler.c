@@ -169,8 +169,8 @@ static bool window_input_match(input_dev*source,void*data){
 }
 
 static bool window_input_is_pointer(input_dev*device,bool direct){
-	if(direct)return false;
-	if(device->kind==INPUT_DEVICE_GAMEPAD)return false;
+	/* A gamepad's sticks are absolute axes, but they never drive a pointer. */
+	if(direct||device->kind==INPUT_DEVICE_GAMEPAD)return false;
 	return device->kind==INPUT_DEVICE_MOUSE||device->kind==INPUT_DEVICE_TOUCHPAD||
 		device->kind==INPUT_DEVICE_TABLET||(device->properties&INPUT_PROP_POINTER)||
 		input_test_capability(device,EV_REL,REL_X)||input_test_capability(device,EV_REL,REL_Y)||
@@ -183,6 +183,17 @@ static bool window_input_is_keyboard(input_dev*device,bool direct,bool pointer){
 		device->kind==INPUT_DEVICE_REMOTE_CONTROL||device->kind==INPUT_DEVICE_GAMEPAD||
 		device->kind==INPUT_DEVICE_GENERIC;
 }
+
+#ifdef CONFIG_FULL_SELFTEST
+/* Selftest only: how the window layer would take this device, without registering it. */
+int window_input_test_classify(input_dev*device,bool*pointer,bool*keyboard){
+	if(!device||!pointer||!keyboard)return EINVAL;
+	bool direct=(device->properties&INPUT_PROP_DIRECT)||device->kind==INPUT_DEVICE_TOUCHSCREEN;
+	*pointer=window_input_is_pointer(device,direct);
+	*keyboard=window_input_is_keyboard(device,direct,*pointer);
+	return 0;
+}
+#endif
 
 static void window_input_source_init(window_input_source*source,input_dev*device){
 	memzero(source,sizeof(*source));

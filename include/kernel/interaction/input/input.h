@@ -269,11 +269,31 @@ extern "C"{
 #define BTN_FORWARD     0x115
 #define BTN_BACK        0x116
 #define BTN_TASK        0x117
+#define BTN_GAMEPAD     0x130
+#define BTN_SOUTH       0x130
+#define BTN_EAST        0x131
+#define BTN_C           0x132
+#define BTN_NORTH       0x133
+#define BTN_WEST        0x134
+#define BTN_Z           0x135
+#define BTN_TL          0x136
+#define BTN_TR          0x137
+#define BTN_TL2         0x138
+#define BTN_TR2         0x139
+#define BTN_SELECT      0x13a
+#define BTN_START       0x13b
+#define BTN_MODE        0x13c
+#define BTN_THUMBL      0x13d
+#define BTN_THUMBR      0x13e
 #define BTN_TOOL_PEN    0x140
 #define BTN_TOOL_RUBBER 0x141
 #define BTN_TOOL_FINGER 0x145
 #define BTN_TOUCH       0x14a
 #define BTN_STYLUS      0x14b
+#define BTN_DPAD_UP     0x220
+#define BTN_DPAD_DOWN   0x221
+#define BTN_DPAD_LEFT   0x222
+#define BTN_DPAD_RIGHT  0x223
 
 #define REL_X      0x00
 #define REL_Y      0x01
@@ -430,6 +450,7 @@ enum input_device_kind{
 	INPUT_DEVICE_TABLET,
 	INPUT_DEVICE_BUTTONS,
 	INPUT_DEVICE_REMOTE_CONTROL,
+	/* Buttons and sticks for play: a key source whose axes never drive a pointer. */
 	INPUT_DEVICE_GAMEPAD,
 };
 

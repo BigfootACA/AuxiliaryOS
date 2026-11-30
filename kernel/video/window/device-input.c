@@ -52,6 +52,10 @@ int window_device_input_modes_read(
 	return window_device_input_modes_write(w,priv);
 }
 
+/* The public source kinds are the input core's kinds. */
+_Static_assert(WINDOW_INPUT_SOURCE_REMOTE_CONTROL==INPUT_DEVICE_REMOTE_CONTROL,"window input source kinds");
+_Static_assert(WINDOW_INPUT_SOURCE_GAMEPAD==INPUT_DEVICE_GAMEPAD,"window input source kinds");
+
 static uint32_t window_device_input_type(window_seat_event_type type){
 	switch(type){
 		case WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_IN:return WINDOW_EVENT_KEYBOARD_FOCUS_IN;

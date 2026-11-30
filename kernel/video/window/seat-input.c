@@ -489,8 +489,7 @@ int64_t window_seat_map_axis(input_dev*device,unsigned code,int value,size_t ext
 
 static bool window_seat_source_is_pointer(const window_seat_source*source){
 	input_dev*device=source->device;
-	if(source->direct)return false;
-	if(device->kind==INPUT_DEVICE_GAMEPAD)return false;
+	if(source->direct||device->kind==INPUT_DEVICE_GAMEPAD)return false;
 	return device->kind==INPUT_DEVICE_MOUSE||device->kind==INPUT_DEVICE_TOUCHPAD||
 		device->kind==INPUT_DEVICE_TABLET||(device->properties&INPUT_PROP_POINTER)||
 		input_test_capability(device,EV_REL,REL_X)||input_test_capability(device,EV_REL,REL_Y)||
