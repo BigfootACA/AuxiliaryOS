@@ -1,11 +1,12 @@
 # Described supplies, and a powered hall switch
 
 Design date: 2026-11-30. Source baseline: `2ea5cc788` (`feat/qcs7790-smp2p`).
-Status: revision 5, for review by two non-author model families. Revisions 1
-(`5202234ad`), 2 (`a8e96e79f`), 3 (`c524e5ff8`) and 4 (`0f57cf708`) were
-reviewed by DeepSeek V4 Flash and Tencent HY4; appendices A to D list each
-finding and where it is answered. Revision 5 drops the asynchronous power-up
-of revisions 3 and 4 (appendix D). Nothing is implemented;
+Status: revision 6, for review by two non-author model families. Revisions 1
+to 5 (`5202234ad`, `a8e96e79f`, `c524e5ff8`, `0f57cf708`, `d5e6f89bf`) were
+reviewed by DeepSeek V4 Flash and Tencent HY4. Revision 5 dropped the
+asynchronous power-up of revisions 3 and 4. The appendices index every finding
+against the current sections: A to C for rounds 1 to 3 (superseded answers
+removed), D for round 4, E for round 5. Nothing is implemented;
 the diagnostic branch `diag/lid-bias` is evidence only and is never merged.
 
 ## 1. Problem
@@ -290,9 +291,9 @@ after `enable` returned 0), `gpio_held`, `input_registered`, `irq_enabled`,
 `worker_started`.
 
 **A failure in steps 3 to 5** is a supply problem, not a reason to retry:
-unwind in reverse order by flag (stop the worker, disable the interrupt,
-unregister the input device, disable the supply, put it, release the GPIO),
-log one WARN ("lid switch unpowered: <step>: <error>"), and return the error.
+unwind in reverse order by flag, with the rules of remove (5.4: the input
+side first, then disable, then put only after a successful disable, then the
+GPIO), log one WARN ("lid switch unpowered: <step>: <error>"), and return the error.
 The probe does not return `EPROBE_DEFER` for these, so the device does not
 come back into the deferred list; it ends `failed`, and **no `SW_LID` input
 device exists**, so nothing reads a clamped line as a closed lid. A rebind
@@ -320,12 +321,24 @@ it.
 
 ### 5.4 Remove
 
-Synchronous, in reverse order of probe, by flag: stop the worker, disable the
-interrupt, unregister the input device, disable the supply if
-`supply_enabled`, put it if `supply_held`, release the GPIO if `gpio_held`.
+Synchronous, in reverse order of probe, by flag, in two stages.
 
-- Every step runs, even after an earlier one failed. A step that fails leaves
-  its flag set; the remove returns the first error.
+1. **Input side**: stop the worker, disable the interrupt, unregister the
+   input device. All three run even if one fails; a step that fails keeps its
+   flag. **If any input-side flag is still set afterwards, the remove returns
+   the first error here and does not touch the supply or the GPIO**: a device
+   whose remove failed stays bound (`remove_pending`), and a bound device keeps
+   its sensor powered (5.5).
+2. **Supply side**, reached only when the input side is clear:
+   - if `supply_enabled`, disable it. If the disable fails, keep
+     `supply_enabled` and `supply_held` (the handle stays, so the next remove
+     can disable it) and return the error; nothing is put while the rail may
+     still be on;
+   - then, if `supply_held`, put it. **A put always releases the handle and
+     clears `supply_held`** (5.4.1); an error it returns is logged and does not
+     fail the remove, so the handle is never put twice;
+   - then release the GPIO if `gpio_held`.
+
 - The device core keeps a device whose remove failed bound with
   `remove_pending` and calls remove again on the next unbind
   (`driver_call_remove_impl()` in `driver.c`); that call redoes only the steps
@@ -334,6 +347,7 @@ interrupt, unregister the input device, disable the supply if
   device (`device.c:295`) and a later probe on the same device, including
   `Reprobe`, uses the same pointer (`gpio-keys.c:355`). Remove only releases
   what the flags name; the next probe starts from cleared flags.
+- The unwind of a failed probe (5.2) follows the same two stages and rules.
 
 #### 5.4.1 Releasing the handle: a planned regulator core change
 
@@ -351,8 +365,8 @@ logged without undoing the release. The existing selftest that expects
 `regulator_put_checked()` to fail with the handle kept will change with it.
 The rail keeps its last voltage if the re-evaluation fails, which no remaining
 consumer can object to: their own requests were already in force. With that
-change a put always clears `supply_held`. Until it is merged, this design is
-not implemented.
+change a put always clears `supply_held`, whatever it returns (5.4). Until
+it is merged, this design is not implemented.
 
 ### 5.5 Suspend
 
@@ -411,7 +425,7 @@ Written first, red on the pre-change commit or by mutation:
   `vdd-supply` returns the described regulator; without a description it still
   returns `ENODEV`; a described regulator that has not registered defers, and
   the property shows `pending`, then `bound` once it registers.
-  After the planned core change (5.3.2), `regulator_put_checked()` whose
+  After the planned core change (5.4.1), `regulator_put_checked()` whose
   voltage re-evaluation fails still unlinks the consumer, lowers `open_count`
   and returns the error; this test is red on today's `core.c:554`.
 - **Hall switch, with a fake regulator and a fake GPIO chip:**
@@ -430,10 +444,17 @@ Written first, red on the pre-change commit or by mutation:
     set and `remove_pending`; the retried remove disables and puts, and the
     counts return to their values before probe;
   - remove after a successful probe releases in reverse order and leaves the
-    counts as before probe; a remove whose input unregister fails returns the
-    error, keeps that flag and releases everything else; the next remove
-    finishes with no double release; `dev->data` is the same pointer
-    throughout and is not freed by the driver;
+    counts as before probe;
+  - a remove whose input unregister fails returns the error, keeps that flag,
+    and leaves the supply enabled and held and the GPIO held; the next remove,
+    with the unregister working, finishes everything with no double release;
+  - a remove whose disable fails returns the error and keeps the handle
+    (`supply_held` and `supply_enabled` set, use count unchanged); the next
+    remove disables, puts, and the counts return to their values before probe;
+  - a remove whose put returns an error (the planned core change: voltage
+    re-evaluation fails after the release) clears `supply_held`, returns 0,
+    and a further remove does not put again;
+  - `dev->data` is the same pointer throughout and is not freed by the driver;
   - `Reprobe` after a successful remove powers the switch up again on the same
     `dev->data`;
   - no supply: today's behaviour unchanged (existing lid-switch suite).
@@ -466,7 +487,7 @@ recorded as a stall and rerun; it is not a hall result.
 - `kernel/firmware/machine/`: validation, provider rules,
   `machine_description_supply()` and its status.
 - `kernel/drivers/power/regulator/core/core.c`: fallback in `lookup_supply_node()`;
-  `regulator_put_checked()` will always release (5.3.2), with
+  `regulator_put_checked()` will always release (5.4.1), with
   `regulator-selftest` updated.
 - `kernel/drivers/interaction/input/button/gpio-keys.c`: supply handling.
 - `data/machine/retroid-pocket-duo.dts`: the `lid` entry.
@@ -490,120 +511,27 @@ recorded as a stall and rerun; it is not a hall result.
 - **Rail mapping inferred.** LDOG2 is established by r7; the DSP string order
   is supporting evidence only.
 
-## Appendix A. Review of revision 1
+## Appendices A to C. Reviews of revisions 1 to 3 (superseded)
 
-(Kept as written for revision 2. The answers to Flash 1 and 2 and HY4 4, which
-relied on regulator calls returning, are superseded by appendix B.)
+The answers written for revisions 1 to 3 are **superseded by revision 5**
+(appendix D): they described a worker-driven power-up (revision 2) and then a
+power-up thread with a deadline timer and a `leaked` state (revisions 3 and
+4), none of which exists any more. They are kept only in the history of this
+file (`5202234ad`, `a8e96e79f`, `c524e5ff8`, `0f57cf708`). Where each finding
+of those rounds is answered in the current design:
 
-DeepSeek V4 Flash (`review-hallsupply-flash-20261130.md`, must_fix=5):
-
-1. Boot stall from a call that never returns: section 5.5 (the RPMh path is
-   bounded, the stalls were unrelated, measured in r9 and r10); probe makes no
-   power-up call (5.3); the locks a call holds are bounded (5.5); test for a
-   slow enable holding its lock (6.1).
-2. Remove against a blocked worker: the worker's calls are bounded and it
-   checks `stopping` during the wait and before each retry, so remove joins it
-   and then disables and puts in that order (5.3).
-3. Lifetime of the handle on probe failure and shared rails: the handle is in
-   the driver data and put on every failure (5.3); `supply_enabled` guards
-   disable (5.2); a described provider must be exclusive (3.5), so a shared
-   rail cannot be described; counts tested (6.1).
-4. Suspend contradiction: one policy, always on while bound (5.4).
-5. Any regulator as provider: embedded set only, provider class, range,
-   exclusivity and not-always-on rules; `pending` and `bound` states for a
-   regulator that has not registered (3.2, 3.3, 3.5); tests (6.1).
-   Also: the test wording now says probe makes only the get call; the device
-   test has a pass threshold (6.2).
-
-Tencent HY4 (`review-hallsupply-hy4-20261130.md`, must_fix=3):
-
-1. Registry as a board list: rows admit `(binding, supply)` pairs with the
-   three §2.2 tests, and the implementation is table-driven (3.4).
-4. Early-boot stall and the join in remove: as Flash 1 and 2 (5.3, 5.5).
-5. Suspend: as Flash 4 (5.4).
-6. Path validation: full paths only, no aliases (3.1); provider rules (3.5);
-   `pending` for an unregistered regulator, which never holds up boot (3.3).
-7. Lifetime and shared counts: as Flash 3 (5.2, 5.3, 3.5).
-8. Security: as Flash 5 (3.5).
-10. Tests: section 6 extended as listed there.
-
-## Appendix B. Review of revision 2
-
-(Kept as written for revision 3. The power-up thread it describes is removed
-in revision 5; see appendix D.)
-
-DeepSeek V4 Flash (`review-hallsupply2-flash-20261130.md`, must_fix=3):
-
-- B1, isolation of a stuck worker: the power-up runs on its own thread off the
-  boot path, under a 2 s start deadline enforced by a timer (5.3); remove waits
-  at most 3 s and otherwise hands the release to the thread through a
-  reference count, freeing nothing the thread may touch (5.3, 5.5); what a call
-  that never returns can still hold up is listed, without assuming it returns
-  (5.6); a test with an `enable` that never returns (6.1).
-- B2, put as a release: one owner, the `hall_supply` object, put once with the
-  pointer cleared (5.2); cleanup runs every step instead of returning early
-  (5.3); `regulator_put_checked()` always unlinks and lowers the count, a core
-  change with its own test (5.3.2); tests for put failure, IRQ and input
-  unregister failures and double put (6.1).
-- B3, the device threshold: pass is `W ≥ 1.5 × t` for the wait `W` under test,
-  with an unsettled line a failure and the window `max(300 ms, 2 × W)` (6.2).
-- Also: disabled-ancestor rejection test and runtime `Load`/`Clear` end-to-end
-  test (6.1).
-
-Tencent HY4 (`review-hallsupply2-hy4-20261130.md`, must_fix=1):
-
-- The stuck-worker protection: as Flash B1 (5.3, 5.5, 5.6, 6.1), and section 8
-  now states that no protection relies on the stall's cause.
-- Residual trust (a CPU, GPU or display rail of the same class): the provider
-  rules add LDO-only and no-parent-supply (3.5).
-- The `data->lock` citation: it is `rpmh_downstream_data.lock`, taken in
-  `qcom-rpmh-regulator/downstream-requests.c:80` (5.3).
-
-## Appendix C. Review of revision 3
-
-(Kept as written for revision 4. The thread, deadline timer and `leaked` state
-it describes are removed in revision 5; see appendix D.)
-
-DeepSeek V4 Flash (`review-hallsupply3-flash-20261130.md`, must_fix=2):
-
-1. `leaked` had no terminal state, and the thread freed driver data the device
-   core still used: the thread now frees nothing; `leaked` is terminal for its
-   thread; every remove while the thread runs returns `EBUSY` at once without
-   touching data or counts; the remove after `thread_done` frees and succeeds;
-   the device core keeps `dev->data` across a failed remove and retries it; at
-   most one leaked thread per device, since a `remove_pending` device refuses
-   probe (5.2, 5.3, 5.5). A failed `disable` keeps the handle for the next
-   remove (5.3). Section 5.4 now names `live` as the state whose supply stays
-   on, removing the contradiction with `failed`.
-2. No arbitration between the timer and the thread, and no timer lifetime:
-   every state change is one check-and-set under the object's lock; the timer
-   fails only `powering` or `settling`, the thread claims `publishing` only from
-   `settling` (5.2); cleanup acts on resource flags, not on a state snapshot;
-   remove cancels the timer with `ktimer_cancel()`, which waits for a running
-   handler, before anything is freed (5.3).
-3. Tests added: the gate reopened, then unbind and `Reprobe`; repeated unbinds
-   while stuck; a late `enable` success after the deadline; a failing
-   `disable`; remove before the deadline cancelling the timer; both orders of
-   the timer and the `publishing` claim (6.1).
-
-Tencent HY4 (`review-hallsupply3-hy4-20261130.md`, must_fix=2):
-
-- A, a call stuck inside the regulator core or RPMh cannot be isolated:
-  accepted as a known residual risk. Section 5.6 states the boundary: what
-  the hall switch guarantees (off the boot path, none of its own locks held
-  across a call, `failed` at 2 s, remove within 3 s), and that a call stuck
-  beyond RPMh's own bounds (`EBUSY`, 10 ms TCS wait, `rpmh-rsc/core.c:293-305`
-  and `:333-376`) is an RPMh-layer fault affecting all consumers, outside this
-  design.
-- B, the document described the core change as done: section 5.3.2 now
-  describes it as a change the implementation series will make, with its own
-  red and green in `regulator-selftest`, and says the existing test changes
-  with it.
-- Also: the `remove_pending` citation is corrected (the probe sets it, as
-  `gpio-keys.c:432` does; the device core keeps ownership and retries the
-  remove, `driver.c:539-545` and `driver_call_remove_impl()`); a deadline
-  passed before `enable` returns 0 still sets `supply_enabled`, so the counts
-  match when the thread disables (5.3).
+| Finding (round) | Answered in |
+|---|---|
+| Registry as a board list (HY4 r1) | 3.4 |
+| Any regulator as provider; trust (Flash r1, HY4 r1, r2) | 3.5 (embedded only, class, LDO only, range, exclusive, no parent supply, not always-on) |
+| Path validation; unregistered provider (HY4 r1) | 3.1, 3.2, 3.3 (`pending`, `bound`) |
+| Voltage in the description (r1) | 4 |
+| Boot stall from a call that never returns (Flash r1, r2; HY4 r1, r2, r3) | 5.6: bounded RPMh path; beyond it an RPMh-layer fault, a stated residual risk; the boot stall is independent (8) |
+| Remove against a blocked or outliving thread (Flash r1 to r3) | no thread (5.2, 5.4) |
+| Handle lifetime, double put, put failure (Flash r1, r2; HY4 r2, r3) | 5.4, 5.4.1 |
+| Suspend policy (Flash r1, r3; HY4 r1) | decision 5, 5.5 |
+| Device settle threshold (Flash r2) | 6.2 |
+| Core change described as done (HY4 r3) | 5.4.1 (planned, with its own tests) |
 
 ## Appendix D. Review of revision 4, and the simplification
 
@@ -639,3 +567,26 @@ Tencent HY4 (`review-hallsupply4-hy4-20261130.md`, must_fix=1):
    the retried remove finishes only the steps still flagged, with no double
    release (5.4). Tests: a failing input unregister, then the retried remove
    (6.1).
+
+## Appendix E. Review of revision 5
+
+DeepSeek V4 Flash (`review-hallsupply5-flash-20261130.md`, must_fix=3):
+
+1. A remove that put the handle after a failed disable: a failed disable now
+   keeps the handle and both flags, the remove returns the error, and the next
+   remove retries the disable; a put happens only after a successful disable
+   or when the supply was never enabled (5.4). Test (6.1).
+2. A put that returns an error after releasing: a put always clears
+   `supply_held`; its error is logged and does not fail the remove, so no
+   retried remove puts again (5.4, 5.4.1). Test (6.1).
+3. A failed remove that still powered the sensor down while the device stays
+   bound: the supply side runs only once the input side has fully succeeded,
+   so a device left bound by a failed remove keeps its sensor powered, as 5.5
+   promises (5.4). Test (6.1).
+
+Tencent HY4 (`review-hallsupply5-hy4-20261130.md`, must_fix=2):
+
+1. Appendix C still described the thread, timer and `leaked` states as
+   current: the answers of rounds 1 to 3 are removed and replaced by an index
+   of findings against the current sections (appendices A to C).
+2. Section references to 5.3.2: corrected to 5.4.1 in 6.1 and 7.
