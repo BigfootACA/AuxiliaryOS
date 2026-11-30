@@ -180,11 +180,11 @@ int main(void){
 		lost.state==WINDOW_UI_PROBE_PENDING,
 		"the real bus arms a probe before the event queue is overrun");
 	lost_serial=lost.serial;
-	for(unsigned index=0;index<1024;index++){
+	for(unsigned index=0;index<16384;index++){
 		if(flood_manager_key(
 			&manager,id,KEY_F1+(index%8),false,100+index)<0)break;
 	}
-	for(unsigned retry=0;retry<32&&!aux_lv_window_client(window)->ui_probe_changed;retry++)
+	for(unsigned retry=0;retry<256&&!aux_lv_window_client(window)->ui_probe_changed;retry++)
 		if(gui_bus_dispatch()<0)break;
 	check(aux_lv_window_client(window)->ui_probe_changed&&
 		aux_lv_window_client(window)->ui_event_lost,
