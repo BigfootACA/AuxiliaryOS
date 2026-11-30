@@ -122,6 +122,8 @@ static void dsi_tests(void){
 	check(dsi_size(0,0),"half a panel-common size on the node also shadows the description");
 	set_live("/soc/mdss/dsi-panel","height-mm",100);
 	check(dsi_size(60,100),"a whole live panel-common size reaches the DSI connector, before the description");
+	fdt_setprop_u64(live,node(live,"/soc/mdss/dsi-panel"),"width-mm",((uint64_t)60<<32)|61);
+	check(dsi_size(0,0),"a live panel-common width-mm two cells long is malformed: no size, not its first cell");
 	clear_live("/soc/mdss/dsi-panel","width-mm");
 	clear_live("/soc/mdss/dsi-panel","height-mm");
 	describe(4001,152,0,0);
@@ -144,6 +146,8 @@ static void common_tests(void){
 	set_live("/soc/mdss/common-panel","width-mm",90);
 	set_live("/soc/mdss/common-panel","height-mm",70);
 	check(common_size(0,0,90,70),"a live width-mm/height-mm wins over the description");
+	fdt_setprop_u64(live,node(live,"/soc/mdss/common-panel"),"height-mm",((uint64_t)70<<32)|71);
+	check(common_size(0,0,0,0),"a live panel-common height-mm two cells long is malformed: no size, not its first cell");
 	clear_live("/soc/mdss/common-panel","height-mm");
 	check(common_size(0,0,0,0),"a half-stated live panel-common size shadows the description");
 	clear_live("/soc/mdss/common-panel","width-mm");
