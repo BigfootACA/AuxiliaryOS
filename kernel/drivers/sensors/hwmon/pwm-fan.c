@@ -141,6 +141,13 @@ static int pwm_fan_power_on(pwm_fan*fan,bool shutdown){
 	return 0;
 }
 
+/* Whether the fan may still turn: its switch, else its supply, else its PWM decides. */
+static bool pwm_fan_powered(const pwm_fan*fan){
+	if(fan->enable)return fan->switched_on;
+	if(fan->supply)return fan->supply_enabled;
+	return fan->pwm_enabled&&__atomic_load_n(&fan->pwm_value,__ATOMIC_RELAXED);
+}
+
 /*
  * Decision 5: no step passes the fan a full-speed input while it is powered.
  * Falling to 0 cuts the power, then disables the PWM; rising from 0 programs
@@ -156,7 +163,11 @@ static int pwm_fan_apply_locked(pwm_fan*fan,unsigned value,bool shutdown){
 	if(fan->shutting_down&&!shutdown)return ECANCELED;
 	state=fan->pwm_state;
 	if(!value){
-		if((r=pwm_fan_power_off(fan))!=0)return r;
+		if((r=pwm_fan_power_off(fan))!=0){
+			/* A supply that held after the switch cut: unpowered all the same, so recorded stopped. */
+			if(!pwm_fan_powered(fan))__atomic_store_n(&fan->pwm_value,0U,__ATOMIC_RELAXED);
+			return r;
+		}
 		state.duty_cycle_ns=0;
 		state.enabled=false;
 		if((r=pwm_apply_state(fan->pwm,&state))!=0){
@@ -192,13 +203,6 @@ static int pwm_fan_apply_locked(pwm_fan*fan,unsigned value,bool shutdown){
 }
 
 static int pwm_fan_force_off(pwm_fan*fan);
-
-/* Whether the fan may still turn: its switch, else its supply, else its PWM decides. */
-static bool pwm_fan_powered(const pwm_fan*fan){
-	if(fan->enable)return fan->switched_on;
-	if(fan->supply)return fan->supply_enabled;
-	return fan->pwm_enabled&&__atomic_load_n(&fan->pwm_value,__ATOMIC_RELAXED);
-}
 
 /* After a failed change: a fan that may still turn keeps its level, any other is at 0. */
 static void pwm_fan_change_failed(pwm_fan*fan,unsigned target){
