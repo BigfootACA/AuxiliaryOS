@@ -1,9 +1,10 @@
 # Described panel size
 
 Design date: 2026-12-01. Source baseline: `ac527f30c` (`feat/qcs7790-smp2p`).
-Status: revision 2, for review by two non-author model families. Revision 1
-(`8d7c1766a`) had the helper take over the live reading; appendix A says why
-revision 2 does not. Nothing is implemented.
+Status: revision 3, for review by two non-author model families. Revision 1
+(`8d7c1766a`) was reviewed by DeepSeek V4 Flash; revision 2 (`3d00dc533`)
+answered its first finding before the report arrived (appendix A), revision 3
+the rest (appendix B).
 
 A machine description (docs/design/machine-description.md) may state the
 physical size of a panel's active area when the live device tree does not.
@@ -77,50 +78,60 @@ The core adds both names to its registered device properties
 (`device_properties[]`), so they are served by `machine_description_node_read()`
 and take part in the duplicate rule of section 4.2 step 5.
 
-The pair rule is new and runs with the duplicate rule:
+The two names are one resolution unit. After the duplicate rule, a resolved
+entry that states either name has both withheld (the same per-entry mask the
+duplicate rule uses) when:
 
-- An entry that states exactly one of the two has that property withheld (the
-  same per-entry mask the duplicate rule uses), with the reason logged at INFO
-  and listed in `Info`.
-- Two resolved entries on one node that both state either property have both
-  withheld for both entries (the existing per-property duplicate rule, applied
-  to each name).
+- it states only one of them;
+- either value is not exactly one cell (length 4);
+- the duplicate rule withheld either name for it, because another resolved
+  entry on the same node states either name.
 
-So a size served for a node always comes whole from one entry.
-
-No value check is made in the core; a malformed value (length not 4) is
-served as `EINVAL` by `machine_description_node_read_u32()` as today.
+The reason is logged at INFO and kept in the entry's `Info` reason (the first
+reason wins; the entry stays resolved for its other properties). So a size
+served for a node always comes whole from one entry, and
+`machine_description_node_read()` never serves half of one. The value range is
+the consumer's check (section 3.3), as for `rotation`.
 
 ### 3.3 Consumer: the display core
 
-Each caller keeps its own reading of the live binding, because the bindings
+Each caller keeps its own reading of its own binding, because the bindings
 differ: the downstream reader also accepts sizes written in tenths of a
-millimetre (a value above half the pixel count is read as tenths), which a
-described size in panel-common millimetres must never go through. A new
-helper in the display core serves only the fallback:
+millimetre (a value above half the pixel count is read as tenths), which a size
+in panel-common millimetres must never go through. A new helper in the display
+core reads the panel-common size, live or described:
 
 ```c
-/* A described active area, mm, for a panel whose live node states no size. */
-int display_panel_described_size(of_node*panel,const char*const*live_names,
+int display_panel_common_size(of_node*panel,const char*const*live_names,
 	uint32_t*width_mm,uint32_t*height_mm);
 ```
 
-1. `live_names` is the caller's NULL-terminated list of its binding's size
-   properties. If the live node has any of them, or either panel-common name
-   (`width-mm`, `height-mm`), the description is shadowed: `ENODATA`. A
-   half-stated or zero live size is the DT's statement, not a gap to fill.
-2. Else read `width-mm` and `height-mm` through
-   `machine_description_node_read_u32()`. Both found and each in 1 to 4000:
-   return them and log at INFO `physical size <w>x<h> mm from the machine
-   description`. Either out of range or malformed: `EINVAL`, logged at WARN.
-   Not found: `ENODATA`.
+Both outputs are zeroed first. Then, in this order:
 
-Callers, each only when its live reading found no usable size:
+1. `live_names` is the caller's NULL-terminated list of its own binding's size
+   properties (NULL for panel-common panels). If the live node has any of
+   them, even half or zero: `ENODATA`. The caller already read them; a size the
+   tree states in that binding is never overridden.
+2. The live panel-common pair. Both present: read them (step 4 checks). Only
+   one present: `ENODATA`; half a live size is the tree's statement, not a gap.
+3. Else the described pair through `machine_description_node_read_u32()`.
+   Neither found: `ENODATA`.
+4. Any read failure (wrong length, either missing) or a value outside 1 to
+   4000 mm: `EINVAL` and one WARN naming the source; `EINVAL` wins over
+   `ENODATA` whenever anything was found. Otherwise the size, with one INFO
+   line `physical size <w>x<h> mm from the machine description` when it is
+   described.
 
-- `display_panel_register()` (`width-mm`/`height-mm`) when the driver has not
-  set a size;
-- `dsi_downstream_physical_size()` (`qcom,mdss-pan-physical-width-dimension`
-  and `-height-dimension`). Its tenths rule stays on the live values only.
+Order of precedence, as a whole: a size in the caller's own binding, then a
+whole live panel-common pair, then a described pair. No result mixes sources.
+
+Callers, each only when its own reading found no usable size:
+
+- `display_panel_register()`, with `NULL`, when the driver has not set a size.
+  It replaces the function's own panel-common read, adding the range check.
+- `dsi_downstream_physical_size()`, with
+  `qcom,mdss-pan-physical-width-dimension` and `-height-dimension`. Its
+  tenths rule stays on those live values only.
 
 Neither caller fails registration on an error: a panel without a size is
 registered as today, with no size.
@@ -142,7 +153,7 @@ needed.
 
 | Section / property | Owner | Units and semantics | Precedence | Kind (6.3) | After runtime replacement |
 |---|---|---|---|---|---|
-| `devices/*` `width-mm`, `height-mm` | display core | mm of the panel's active area in its native orientation, panel-common binding; both or neither; each 1 to 4000, checked by the consumer | Live size in the panel's own binding, or any of its size properties > described pair; docs/design/described-panel-size.md §3.3 | boot-only | ignored until the panel registers again |
+| `devices/*` `width-mm`, `height-mm` | display core | mm of the panel's active area in its native orientation, panel-common binding; one unit: both or neither, one cell each, a duplicate on either withholds both; each 1 to 4000, checked by the consumer | Live size in the reader's own binding > whole live panel-common pair > described pair; half a live size shadows; docs/design/described-panel-size.md §3.3 | boot-only | ignored until the panel registers again |
 
 ## 5. The handheld's data
 
@@ -177,6 +188,9 @@ Machine description (generic code):
 - An entry with only `width-mm` serves neither name for it; `Info` lists the
   reason.
 - Two entries on one node, each with the pair: neither serves.
+- Two entries on one node, one with the pair and one with only `width-mm`
+  (and again with only `height-mm`): neither name serves.
+- A `width-mm` two cells long: neither name serves; `Info` says why.
 - A live `width-mm` on the node shadows the described one (existing rule).
 
 Through the two existing readers, so every case runs on the pre-change code
@@ -184,8 +198,10 @@ too (`panel-size` selftest):
 
 - downstream: no live size and a described pair: the described size;
 - downstream: a live size wins; a live size in tenths is still read as tenths;
-- downstream: a live zero, a half-stated live size, or a panel-common size
-  property on the node: no size, the description not used;
+- downstream: a live zero, a half-stated live size, or half a panel-common
+  size on the node: no size, the description not used;
+- downstream: a whole live panel-common pair and a described pair: the live
+  panel-common size;
 - downstream: a described 0 or 4001 is refused; 4000 is accepted;
 - downstream: a described 600 x 1000 on a 1080 x 1920 mode stays 600 x 1000
   (the tenths rule is the live binding's only);
@@ -234,3 +250,12 @@ both callers, so it would either drop that rule or apply it to described
 sizes, which are millimetres. Revision 2 leaves each caller's live reading as
 it is and gives the helper only the fallback (section 3.3), with tests that the
 tenths rule still applies to live values and never to described ones.
+
+## Appendix B. Review of revision 1 (DeepSeek V4 Flash)
+
+| # | Finding | Answer |
+|---|---|---|
+| 1 | The downstream tenths rule is lost | Revision 2 (appendix A): each reader keeps its own binding; tests for live tenths and described millimetres (6.1) |
+| 2 | A whole live panel-common pair is dropped on the DSI path | The helper reads the live panel-common pair before the description; half of one still shadows (3.3 step 2); DSI test with only a live panel-common pair |
+| 3 | The pair is not atomic through the duplicate rule | The two names are one unit: half, a malformed value, or a duplicate on either withholds both (3.2); tests for a whole size beside a lone width and beside a lone height |
+| 4 | A malformed described value is silent | The core withholds a size that is not one cell each and records why in `Info` (3.2); the helper zeroes its outputs and returns `EINVAL` with one WARN for any read or range failure (3.3 step 4); a wrong-length test |
