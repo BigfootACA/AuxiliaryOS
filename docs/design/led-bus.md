@@ -1,14 +1,15 @@
 # LEDs on the bus
 
 Design date: 2026-12-01. Source baseline: `ac527f30c` (`feat/qcs7790-smp2p`).
-Status: revision 6, for review by two non-author model families. Revisions 1
+Status: revision 7, for review by two non-author model families. Revisions 1
 (`60d931366`) and 2 (`be69d4222`) were reviewed by DeepSeek V4 Flash and
 GPT-6 Luna, who agreed on every finding; appendix A answers revision 1's
 nine and appendix B revision 2's five. Revision 3 (`069ce4103`) was reviewed
 by Flash and Luna; appendix C answers Flash's three and appendix D Luna's
 five. Revision 4 (`754414c93`) answered Flash's before Luna's arrived.
 Revision 5 (`048f0716a`) was reviewed by both, who raised the same three
-findings; appendix E answers them.
+findings; appendix E answers them. Revision 6 was reviewed by both, who
+again raised the same two; appendix F answers them.
 Nothing is implemented.
 
 ## 1. Problem
@@ -65,9 +66,20 @@ space and is not decided here.
    It sets the trigger to none and makes one `set_brightness(0)`: if that
    succeeds, the recorded brightness is 0; if it fails, the LED is marked
    faulted, its recorded brightness is unknown, and every snapshot says so
-   (`brightness: null`, `fault: true`) until a later write succeeds, which
-   clears the mark. Either way one `Changed` carries the result and the first
-   error is returned. The partial states below use the same rule.
+   (`brightness: null`, `fault: true`). Either way one `Changed` carries the
+   result and the first error is returned. The partial states below use the
+   same rule.
+
+   **While faulted.** There is no previous brightness to restore, so every
+   rollback that would reapply it applies the unknown-output rule instead
+   (a forced off, then 0 recorded or the fault kept), with its one `Changed`.
+   Only an operation that itself sets the output clears the fault, when it
+   succeeds, and its own one `Changed` reports the cleared state: a manual
+   brightness, entering default-on, a pattern, or the rule's forced off. A
+   trigger change to none, timer or heartbeat and a blink change set no
+   output and leave the fault; no worker step and no internal rollback
+   clears it, so a cleared fault is always reported. While faulted the
+   `Brightness` property reads null.
    `led_set_brightness()` keeps its meaning for kernel callers.
 
    The same rule holds for the other two transitions, which today leave
@@ -80,9 +92,15 @@ space and is not decided here.
        is followed by reapplying the previous set brightness: if that
        succeeds, the old trigger stays, no `Changed`; if not, the
        unknown-output rule;
-     - entering a trigger from timer or heartbeat that fails (a brightness
+     - entering timer or heartbeat from none or default-on, a worker that
+       will not start has changed no hardware: the old trigger stays, no
+       `Changed`;
+     - entering any trigger from timer or heartbeat that fails (a brightness
        write, a worker start): the old trigger is restored and its worker
-       restarted, whose next step drives the output again; no `Changed`;
+       restarted, whose next step drives the output again; no `Changed`. If
+       the old worker will not restart either, the output is whatever the
+       last step left: the trigger becomes none and the unknown-output rule
+       applies, with its one `Changed`;
      - from an old pattern already cleared, the unknown-output rule;
    - `led_set_pattern()`: a failed `pattern_set` may have overwritten part of
      the hardware (the LPG writes its LUT before it starts). From timer or
@@ -175,7 +193,7 @@ back.
 | Member | Kind, mode | Contents |
 |---|---|---|
 | `Info` | property, 0444 | `name`; `max_brightness`; from the LED's own node, each only when present: `color` (the LED binding's number), `function` (string), `label`; `triggers`: none, default-on, timer, heartbeat, and pattern only when the LED has a default pattern; `pattern`: the LED's limits (2.4), or `{max_steps: 0}` when unsupported |
-| `Brightness` | property, 0644, reviewed | the set brightness, 0 to `max_brightness`; a write is `led_set_brightness_manual()` |
+| `Brightness` | property, 0644, reviewed | the set brightness, 0 to `max_brightness`, or null while faulted (2.2); a write is `led_set_brightness_manual()` |
 | `Trigger` | property, 0644, reviewed | one of `Info.triggers`; others `EINVAL`, pattern without a default `ENOTSUP` |
 | `Blink` | property, 0644, reviewed | `{delay_on_ms, delay_off_ms}`, effective values; a write is `led_set_blink()` |
 | `Pattern` | method, 0700 | `{steps: [{brightness, delta_ms}], repeat}`: 2 to `max_steps` steps, each brightness at most `max_brightness`, every delta at least 1 ms; the interval (the second step's delta) within the LED's range, the inner deltas equal to it when the LED says so, the first and last deltas within its pause bound; repeat 1 (once) or -1 (forever); written as pairs (2.4) to `led_set_pattern()`; `ENOTSUP` without support, the driver's error (such as `ENOSPC`) otherwise |
@@ -245,6 +263,19 @@ real drivers'):
   (`brightness: null`, `fault: true`) when that fails too, each with one
   `Changed`, and a later successful write clearing the fault; a stale
   `get_brightness` never consulted;
+- the fault's lifetime: while faulted, a failing manual brightness, a
+  failing default-on and a failing pattern each apply the unknown-output rule
+  (one `Changed`); `Trigger none`, `Trigger timer` and a `Blink` write
+  succeed and leave the fault, `Brightness` still reading null; a successful
+  manual brightness, default-on or pattern clears it with one `Changed`; no
+  blink step clears it;
+- worker starts, for each old trigger class: `Trigger timer` from none and
+  from default-on whose worker will not start (old trigger and output kept,
+  no `Changed`); `Trigger heartbeat` from timer whose
+  start fails and whose old worker restarts (timer kept, blinking, no
+  `Changed`), and whose old worker will not restart either (unknown-output
+  rule, one `Changed`); default-on from an old pattern cleared before its
+  brightness fails (unknown-output rule);
 - failed trigger changes: a `pattern_clear` failing while leaving a pattern
   (unknown-output rule, one `Changed`); default-on from none whose write
   fails then reapplies (old trigger kept, no `Changed`), and whose reapply
@@ -330,3 +361,12 @@ Both reviews raised the same three findings.
 | 1 | Failed `led_set_trigger()` states: a failing `pattern_clear`, default-on from none | Each case defined, with rollback where the output can be restored and the unknown-output rule otherwise (2.2); tested |
 | 2 | Read-back is not total, and qcom-lpg's getter is cached | The core never reads back: one forced off, recorded 0, or a faulted state with `brightness: null` and `fault: true` until a write succeeds (2.2); tested, including that a stale getter is not used |
 | 3 | Failed unregister and republish | Trigger none, the unknown-output rule, republish, then one `Changed`; a later unregister retries (2.6); tested by state, not only by path |
+
+## Appendix F. Review of revision 6 (DeepSeek V4 Flash and GPT-6 Luna)
+
+Both reviews raised the same two findings.
+
+| # | Finding | Answer |
+|---|---|---|
+| 1 | The faulted state's lifetime | While faulted, rollbacks take the unknown-output rule; only an operation that sets the output clears the fault, with its own event; `Brightness` reads null (2.2, 3.2); tested |
+| 2 | The worker-start matrix | A start that fails from none or default-on keeps the old trigger; a failed restart of the old worker takes the unknown-output rule (2.2); tested |
