@@ -189,7 +189,8 @@ static void gpio_key_use_polling(struct gpio_keys_data*d,struct gpio_key*key){
  * GPIO's flags state. A downstream hall switch usually carries no flags; its
  * sensor pulls the line low while the lid's magnet is near, so without an
  * active-low flag a low line is a closed lid, unless the node says
- * hall-active-high. With GPIO_ACTIVE_LOW the flags alone decide.
+ * auxiliaryos,hall-active-high. With GPIO_ACTIVE_LOW the flags alone decide.
+ * docs/design/lid-switch-binding.md describes the binding.
  */
 typedef struct gpio_key_binding{
 	const char*gpio;
@@ -228,7 +229,7 @@ static int gpio_keys_add(device*dev,struct gpio_keys_data*d,fdt tree,int node,co
 	key->type=type;
 	key->code=code;
 	key->invert=binding->hall&&!(gpiod_get_flags(key->gpio)&GPIO_ACTIVE_LOW)&&
-		!fdt_getprop(tree,node,"hall-active-high",NULL);
+		!fdt_getprop(tree,node,"auxiliaryos,hall-active-high",NULL);
 	key->wakeup=fdt_getprop(tree,node,"wakeup-source",NULL)||fdt_getprop(tree,node,"gpio-key,wakeup",NULL);
 	/* An explicit debounce-interval of 0 is no debounce: each scan's sample is the state. */
 	key->debounce=debounce;
