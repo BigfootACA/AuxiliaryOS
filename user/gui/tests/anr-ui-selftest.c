@@ -30,6 +30,37 @@ static int dispatch_window(aux_lv_window*window){
 	return 0;
 }
 
+static int flood_manager_key(
+	gui_window_client*manager,uint32_t window_id,uint32_t code,
+	bool pressed,uint64_t cookie
+){
+	ipcbus_writer args;
+	int bus,r,saved;
+	if(!manager||!manager->path[0]){errno=EINVAL;return -1;}
+	if((bus=gui_bus())<0)return -1;
+	ipcbus_writer_init(&args,NULL,0);
+	ipcbus_write_map_begin(&args);
+	ipcbus_write_key(&args,"client");
+	ipcbus_write_int(&args,manager->id);
+	ipcbus_write_key(&args,"action");
+	ipcbus_write_string(&args,"injectKey");
+	ipcbus_write_key(&args,"id");
+	ipcbus_write_int(&args,window_id);
+	ipcbus_write_key(&args,"cookie");
+	ipcbus_write_int(&args,(int64_t)cookie);
+	ipcbus_write_key(&args,"code");
+	ipcbus_write_int(&args,code);
+	ipcbus_write_key(&args,"pressed");
+	ipcbus_write_bool(&args,pressed);
+	ipcbus_write_map_end(&args);
+	if(args.error){saved=args.error;ipcbus_writer_fini(&args);errno=saved;return -1;}
+	r=ipcbus_call_method_oneway_writer(bus,manager->path,"ManagerAction",&args);
+	saved=errno;
+	ipcbus_writer_fini(&args);
+	errno=saved;
+	return r;
+}
+
 typedef struct worker_checkpoint{
 	gui_window_client*client;
 	uint64_t attachment;
@@ -149,8 +180,8 @@ int main(void){
 		lost.state==WINDOW_UI_PROBE_PENDING,
 		"the real bus arms a probe before the event queue is overrun");
 	lost_serial=lost.serial;
-	for(unsigned index=0;index<256;index++){
-		if(gui_window_client_manager_inject_key(
+	for(unsigned index=0;index<1024;index++){
+		if(flood_manager_key(
 			&manager,id,KEY_F1+(index%8),false,100+index)<0)break;
 	}
 	for(unsigned retry=0;retry<32&&!aux_lv_window_client(window)->ui_probe_changed;retry++)
