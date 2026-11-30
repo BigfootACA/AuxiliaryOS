@@ -151,6 +151,35 @@ static int run_tests(void){
 	__atomic_store_n(&close_blocks,false,__ATOMIC_RELEASE);
 	selftest_wait_while(c->serdev)task_msleep(5);
 	check(!c->serdev&&!c->orphan&&closes==2,"the one release closes and puts it, and the orphan is gone with it");
+	/*
+	 * A new orphan made while an old release finishes: the old client is put,
+	 * its claim not yet dropped, when a real unbind leaves a new client. That
+	 * unbind releases the new orphan itself, and the old claim never hides it.
+	 */
+	drains=closes=0,close_failures=1;
+	d=take(c,consumer);
+	serdev_consumer_unbound(consumer);
+	check(c->orphan==d&&closes==1,"a failing close leaves another orphan for the work");
+	serdev_test_pause_after_release(true);
+	for(unsigned i=0;i<600U&&!serdev_test_release_paused();i++)task_msleep(5);
+	check(serdev_test_release_paused()&&!c->serdev&&!c->orphan&&c->claimed_seq,
+		"the work's release put its client and still holds its claim");
+	device*second=make(&host_driver,host,"serdev-release-second");
+	if(check(second&&!driver_call_probe(second),"start a second consumer")){
+		closes=0;
+		struct serdev_device*d2=take(c,second);
+		check(d2&&c->serdev==d2,"the second consumer takes the UART's client meanwhile");
+		serdev_consumer_unbound(second);
+		check(!c->serdev&&!c->orphan&&closes==1,
+			"its unbind releases the new orphan at once, not hidden by the old claim");
+	}
+	serdev_test_pause_after_release(false);
+	for(unsigned i=0;i<600U&&serdev_test_release_paused();i++)task_msleep(5);
+	check(!c->claimed_seq||c->claimed_seq!=c->orphan_seq,"the old release drops only its own claim");
+	/* A tree that hid the new orphan still releases it now, so the rest of the test runs. */
+	if(c->serdev)serdev_test_release_orphan(c);
+	if(second&&!device_unregister(second))free(second);
+
 	/* The next consumer that leaves its client is not skipped by a stale orphan. */
 	closes=0;
 	d=take(c,consumer);
