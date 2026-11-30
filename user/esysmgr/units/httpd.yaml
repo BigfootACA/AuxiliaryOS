@@ -16,3 +16,4 @@ service:
   actions:
     start:
       command: /bin/httpd
+      user: root

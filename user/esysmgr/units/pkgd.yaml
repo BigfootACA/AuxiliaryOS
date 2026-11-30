@@ -16,3 +16,4 @@ service:
   actions:
     start:
       command: /bin/pkgd service
+      user: root

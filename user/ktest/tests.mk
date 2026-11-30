@@ -49,6 +49,7 @@ ktests-aggregates += $(O)/user/ktests/calendar-selftest.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so
 
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/role.c.o
+$(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/esysmgr/cfg.c.o $(O)/user/ktests/obj/user/esysmgr/util.c.o
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/esysmgr/role-path.c.o
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/access.c.o
 $(O)/user/ktests/ktest.o: $(patsubst $(TOPDIR)/%,$(O)/user/ktests/obj/%.o,$(wildcard $(TOPDIR)/user/ktest/access-*.c))
@@ -744,6 +745,7 @@ $(O)/user/ktests/ktest.o:  $(O)/user/ktests/obj/user/ktest/main.c.o $(O)/user/kt
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
 	@$(call objcopy-applet,ktest_main)
 ktests-aggregates += $(O)/user/ktests/ktest.o
+ktests-libs += $(O)/user/libyaml.so $(O)/user/libcjson.so
 ifeq ($(CONFIG_FUSE_FS),y)
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/fuse.c.o $(O)/user/ktests/obj/user/ktest/fuse-regress.c.o $(O)/user/ktests/obj/user/ktest/fuse-review.c.o $(O)/user/ktests/obj/user/libfuse/hello.c.o
 ktests-libs += $(O)/user/libfuse3.so
