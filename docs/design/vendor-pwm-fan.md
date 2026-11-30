@@ -1,7 +1,9 @@
 # A vendor PWM fan binding in pwm-fan
 
 Design date: 2026-12-01. Source baseline: `ac527f30c` (`feat/qcs7790-smp2p`).
-Status: revision 4, for review by two non-author model families. Revision 2
+Status: revision 5, for review by two non-author model families. Revision 4
+(`89404605d`) and its implementation were reviewed by DeepSeek V4 Flash;
+appendix C answers its findings. Revision 2
 (`7e38ff186`) was reviewed by DeepSeek V4 Flash and GPT-6 Luna; appendix A
 answers Flash's nine findings and appendix B Luna's. Revision 3 (`7d03ede18`)
 answered Flash's before Luna's arrived; revision 4 adds sleep, PWM polarity
@@ -83,14 +85,19 @@ system cannot be shown to need is still cheaper to run than to miss.
    - the specifier's polarity flag is kept: the PWM core carries it into the
      applied state, duties are logical, and a provider that cannot invert
      fails the first apply, which takes the error path of decision 5;
+   - every `gpio5-pwm-*` value present must be exactly one cell; a present
+     but malformed value fails like a wrong one, it is never taken as absent;
    - `gpio5-pwm-duty-ns` is required, with 0 < duty < period;
    - `gpio5-pwm-state`, when present, must be 0 or 1 (it is validated though
      not followed, decision 3);
    - levels without `cooling-levels`: 0, the vendor level
      `round(duty * 255 / period)` clamped to 1..254, and 255; with
-     `cooling-levels`: strictly increasing, starting at 0, at most 255. The
-     vendor level is computed in 64 bits (duty and period are 32-bit values),
-     so it cannot overflow.
+     `cooling-levels`: strictly increasing, starting at 0, at most 255, and at
+     least two levels, so there is one to run at. The vendor level is computed
+     in 64 bits (duty and period are 32-bit values), so it cannot overflow.
+   - the initial level (decision 3) is the vendor level without
+     `cooling-levels`, and with them the lowest level at or above the vendor
+     level (the highest when none is).
 
 5. **Order of every change.** No step may pass the fan a full-speed input
    while powered:
@@ -98,19 +105,29 @@ system cannot be shown to need is still cheaper to run than to miss.
      then turn the switch on;
    - between two levels above 0: change the duty only;
    - falling to 0: turn the switch off first, then disable the PWM;
-   - any PWM or GPIO error on a change, and remove, reboot or a failed probe:
-     switch off (errors from it logged, not stopping the rest), then PWM off,
-     then the recorded level is 0 and the error is returned;
+   - a switch that will not cut: the error is returned at once, the PWM is
+     left driving the fan at its current duty (taking it away from a powered
+     four-wire fan could select full speed), and the recorded level stays what
+     the fan is running at. Only a switch known to be off lets the level be 0;
+   - any other PWM or GPIO error on a change, and remove or a failed probe:
+     switch off, then PWM off, then the recorded level is 0 and the error is
+     returned;
    - sleep: AuxOS has no device suspend for this driver class today, so the
      vendor `sleep` pinctrl state is never applied and the fan keeps its level
      while the system runs. A future suspend callback must take the falling
      order, then apply the `sleep` state; resume must apply `default`, then
      restore the level in the rising order. Until then, nothing changes the
      pins but the driver;
-   - the reboot notifier turns the switch off without taking the fan's lock
-     (one GPIO write is atomic with respect to the driver's other writes,
-     which only ever happen under the lock and in the orders above), then
-     takes the lock with a bounded wait to disable the PWM.
+   - reboot: the notifier marks the fan as shutting down, then turns every
+     switch off without taking the fan's lock (one GPIO write, atomic with
+     respect to the driver's other writes, which only ever happen under the
+     lock and in the orders above), whatever `fan-shutdown-percent` says: that
+     property keeps a fan without a switch turning, as in Linux, and is not
+     applied to a switched fan. It then takes the lock with a 500 ms bound to
+     disable the PWM; on a timeout it turns the switch off again, because a
+     change already past its check may have raised it. Powering on checks the
+     shutting-down mark right before the switch write and refuses with
+     `ECANCELED` after it, so nothing powers the fan once the notifier ran.
 
 6. **Tachometer.** `qcom,fan-fg-gpio` is requested as an input with flags 0:
    the vendor's flags cell is not a Linux GPIO flag set (bias is the pinctrl
@@ -128,8 +145,12 @@ system cannot be shown to need is still cheaper to run than to miss.
 
 7. **Readings through hwmon.** Every `pwm-fan` (either binding) registers a
    read-only hwmon device named after the fan device, after its cooling
-   device, and unregisters it first on remove; a registration failure unwinds
-   the probe. Channels, as this hwmon core names them
+   device and after the tachometer worker has started (a fan whose worker
+   could not start has no tachometer and so no `fan1_input`), and unregisters
+   it first on remove. Remove fails, freeing nothing, while the hwmon device
+   or the cooling device cannot be unregistered (a reading in use gives
+   `EBUSY`); a later remove retries. A registration failure unwinds the
+   probe. Channels, as this hwmon core names them
    (`<prefix><number>_input`):
    - `fan1_input`: RPM (`HWMON_SENSOR_FAN`, number 1), present only with a
      tachometer;
@@ -155,7 +176,8 @@ system cannot be shown to need is still cheaper to run than to miss.
 Order: pinctrl default; PWM (`pwms`) and its period; properties (decision 4);
 switch line, requested off (decision 2); tachometer line and its interrupt,
 when declared (decision 6); initial level (decision 3, in the rising order of
-decision 5); reboot notifier; cooling device; hwmon device. A failure at any
+decision 5); reboot notifier; cooling device; tachometer worker; hwmon
+device. A failure at any
 step unwinds in reverse and leaves the switch off and the PWM disabled.
 
 ## 4. Tests (QEMU, generic code)
@@ -230,3 +252,16 @@ cool, are the user's choice and a later design.
 | 7 | hwmon ABI and lifetime | `fan1_input`, `pwm1_input` as this core names them, number 1; registered after the cooling device, unregistered first, unwound on failure; atomic copies for both values (decision 7) |
 | 8 | `SetCooling` versus automatic policy | The vote is a floor, released by `SetCooling 0`; no zone maps the fan here; missing or failing zones change nothing (decision 8) |
 | 9 | The fixture cannot test the enable path | Writable recording lines and an ordered event log; polarity, validation, rollback, reboot, tachometer and hwmon cases (section 4) |
+
+## Appendix C. Review of revision 4 and its implementation (DeepSeek V4 Flash)
+
+| # | Finding | Answer |
+|---|---|---|
+| 1 | A failed switch-off is reported as success, the PWM disabled | The switch error is returned and the PWM left driving the fan; the level is 0 only with the switch known off (decision 5); tested on a falling change |
+| 2 | Vendor `cooling-levels` not fail-closed; a malformed period taken as absent | At least two levels; the initial level is the lowest at or above the vendor level; every `gpio5-pwm-*` value must be one cell (decision 4); tested |
+| 3 | Reboot may leave the fan powered | Every switch is cut outside the lock and again after a lock timeout; `fan-shutdown-percent` is not applied to a switched fan; nothing powers the fan after the notifier (decision 5); tested with the lock held and a shutdown percentage |
+| 4 | hwmon teardown and degraded registration | Remove fails whole while a reading is in use; hwmon registers after the tachometer worker (decision 7); tested with a held reading |
+| 5 | A commit message over the length rule | Rewrapped when the series is restacked; no code change |
+
+The evidence count is corrected: the red run of revision 4 shows 12 failures
+before its timeout, not 14.
