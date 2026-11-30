@@ -39,6 +39,7 @@ typedef int(*aux_lv_xml_event_fn)(
 );
 /* Called before the document removes any widget. */
 typedef void(*aux_lv_xml_closing_fn)(void*opaque);
+typedef void(*aux_lv_xml_finalized_fn)(void*opaque);
 
 struct aux_lv_xml_options{
 	/* Applied by name and class after the tree is built; may be NULL. */
@@ -76,6 +77,10 @@ extern int aux_lv_xml_set_event(
 );
 extern int aux_lv_xml_set_closing(
 	aux_lv_xml_doc*doc,aux_lv_xml_closing_fn closing,void*opaque
+);
+/* Called once after all XML objects and document resources are freed. */
+extern int aux_lv_xml_set_finalized(
+	aux_lv_xml_doc*doc,aux_lv_xml_finalized_fn finalized,void*opaque
 );
 /* Display subjects have bind_text readers and no write-back controls. */
 extern int aux_lv_xml_subject_get_type(

@@ -1130,6 +1130,37 @@ static const char language_xml[]=
 	" <lv_label name=\"label\" text=\"before\"/>\n"
 	"</view></component>\n";
 
+static void test_xml_finalized(void*opaque){
+	unsigned*count=opaque;
+	if(count)(*count)++;
+}
+
+static void test_bridge_root_delete(lv_obj_t*parent){
+	script state={.bus=-1};
+	aux_lv_script_ui_diag diag;
+	aux_lv_script_ui*ui;
+	lv_obj_t*root;
+	unsigned finalized=0;
+	check(script_js.init(&state)==0,
+		"the root-delete bridge test engine initializes");
+	ui=load_bridge(&state,parent,language_xml,"",&diag);
+	root=ui?aux_lv_script_ui_root(ui):NULL;
+	check(ui&&root,"the root-delete bridge view loads");
+	check(ui&&aux_lv_script_ui_set_finalized_observer(ui,
+		test_xml_finalized,&finalized)==0,
+		"the root-delete bridge installs a finalization observer");
+	if(root)lv_obj_delete(root);
+	check(ui&&aux_lv_script_ui_closed(ui)&&!aux_lv_script_ui_root(ui),
+		"external root deletion closes the XML bridge before destroy");
+	aux_lv_script_ui_destroy(ui);
+	check(finalized==1,
+		"external root deletion finalizes the XML document after LVGL recursion");
+	script_shutdown(&state);
+	script_js.destroy(&state);
+	check(lv_obj_get_child_count(parent)==0,
+		"external root deletion leaves no stale bridge objects");
+}
+
 static void test_property_bridge(lv_obj_t*parent){
 	static const char xml[]=
 		"<component><subjects><int name=\"count\" value=\"-1\"/>"
@@ -1328,6 +1359,7 @@ int main(void){
 	test_subject_lifecycle(screen);
 	test_bridge(display,screen);
 	test_close_in_callback(screen);
+	test_bridge_root_delete(screen);
 	test_property_bridge(screen);
 	test_package_rebuild_lifecycle(screen);
 	test_engine_api(screen,&script_python,

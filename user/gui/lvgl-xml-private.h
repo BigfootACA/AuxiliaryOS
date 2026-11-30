@@ -72,9 +72,11 @@ struct aux_lv_xml_doc{
 	void*event_opaque;
 	aux_lv_xml_closing_fn closing;
 	void*closing_opaque;
+	aux_lv_xml_finalized_fn finalized;
+	void*finalized_opaque;
 	aux_lv_xml_diag*diag;
 	unsigned callback_depth;
-	bool is_closing;
+	bool is_closing,finalizing;
 };
 
 extern int xml_fail(aux_lv_xml_doc*doc,const char*path,unsigned line,int error,

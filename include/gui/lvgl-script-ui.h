@@ -35,6 +35,8 @@ typedef struct aux_lv_script_ui_diag{
 	aux_css_diag css;
 	aux_lv_xml_diag xml;
 }aux_lv_script_ui_diag;
+typedef void(*aux_lv_script_ui_close_fn)(void*opaque);
+typedef void(*aux_lv_script_ui_finalized_fn)(void*opaque);
 
 /*
  * Loads one CSS sheet and XML view, then installs ui.find, ui.text, ui.value,
@@ -56,6 +58,12 @@ extern aux_lv_script_ui*aux_lv_script_ui_load(
 extern int aux_lv_script_ui_set_property_sources(
 	aux_lv_script_ui*ui,
 	const aux_lv_script_ui_property_source*sources,size_t count
+);
+extern int aux_lv_script_ui_set_close_observer(
+	aux_lv_script_ui*ui,aux_lv_script_ui_close_fn callback,void*opaque
+);
+extern int aux_lv_script_ui_set_finalized_observer(
+	aux_lv_script_ui*ui,aux_lv_script_ui_finalized_fn callback,void*opaque
 );
 /* Bind one display-only XML subject to an allowlisted property alias. */
 extern int aux_lv_script_ui_bind_property(

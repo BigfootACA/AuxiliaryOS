@@ -48,10 +48,12 @@ grep -aqE 'ERROR: pkgd' "$LOGDIR/package.log" &&
 	fail "normal package boot logs a pkgd error"
 grep -aq 'signed apphost package install launch first-frame close passed' "$LOGDIR/package.log"||
 	fail "signed apphost package launch"
-grep -aq 'lvgl-app: first present' "$LOGDIR/package.log"||
-	fail "apphost first present"
-grep -aq 'apphost: closed apphost-test' "$LOGDIR/package.log"||
-	fail "apphost close"
+grep -aq 'activity=apphost-test event=first-present' "$LOGDIR/package.log"||
+	fail "apphost first present assertion"
+grep -aq 'activity=apphost-test event=input-enter' "$LOGDIR/package.log"||
+	fail "apphost input assertion"
+grep -aq 'activity=apphost-test event=close source=script-input' "$LOGDIR/package.log"||
+	fail "apphost script close assertion"
 grep -aq 'PACKAGE_TEST_OK' "$LOGDIR/package.log"||
 	fail "package end-to-end test"
 ! grep -aqE 'PANIC|Unhandled CPU Exception|recursive exception' "$LOGDIR/package.log"||

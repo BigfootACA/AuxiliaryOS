@@ -464,7 +464,12 @@ static void xml_object_deleted(lv_event_t*event){
 	doc=item->doc;
 	if(doc&&doc->root_record==item){
 		doc->root=NULL;
-		if(!doc->is_closing&&doc->closing)doc->closing(doc->closing_opaque);
+		/* Mark the root gone before a closing callback can finalize the doc. */
+		item->obj=NULL;
+		if(!doc->is_closing){
+			doc->is_closing=true;
+			if(doc->closing)doc->closing(doc->closing_opaque);
+		}
 	}
 	if(doc)
 		for(xml_binding*binding=doc->bindings;binding;binding=binding->next)
@@ -481,10 +486,12 @@ static void xml_object_deleted(lv_event_t*event){
 				}
 			}
 	item->obj=NULL;
+	/* External deletion is finalized by aux_lv_xml_close after LVGL returns. */
 }
 
 static void xml_doc_finalize(aux_lv_xml_doc*doc){
-	if(!doc)return;
+	if(!doc||doc->finalizing)return;
+	doc->finalizing=true;
 	doc->is_closing=true;
 	for(;;){
 		bool found=false;
@@ -530,6 +537,7 @@ static void xml_doc_finalize(aux_lv_xml_doc*doc){
 		doc->bindings=item->next;
 		free(item->format);free(item);
 	}
+	if(doc->finalized)doc->finalized(doc->finalized_opaque);
 	free(doc);
 }
 
@@ -1890,6 +1898,15 @@ int aux_lv_xml_set_closing(
 	return 0;
 }
 
+int aux_lv_xml_set_finalized(
+	aux_lv_xml_doc*doc,aux_lv_xml_finalized_fn finalized,void*opaque
+){
+	if(!doc||doc->is_closing||doc->finalizing){errno=EINVAL;return -1;}
+	doc->finalized=finalized;
+	doc->finalized_opaque=opaque;
+	return 0;
+}
+
 static xml_subject*xml_subject_get(aux_lv_xml_doc*doc,const char*name){
 	if(!doc||!name){ errno=EINVAL;return NULL; }
 	if(!name[0]){ errno=EINVAL;return NULL; }
@@ -1990,7 +2007,11 @@ invalid:
 }
 
 void aux_lv_xml_close(aux_lv_xml_doc*doc){
-	if(!doc||doc->is_closing)return;
+	if(!doc)return;
+	if(doc->is_closing){
+		if(!doc->callback_depth)xml_doc_finalize(doc);
+		return;
+	}
 	doc->is_closing=true;
 	if(doc->closing)doc->closing(doc->closing_opaque);
 	if(!doc->callback_depth)xml_doc_finalize(doc);

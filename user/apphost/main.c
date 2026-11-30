@@ -2,12 +2,14 @@
 
 #include<pkgd/pkgd.h>
 #include"window.h"
+#include<aux-log.h>
 #include<gui/css.h>
 #include<gui/lvgl-app-host.h>
 #include<gui/lvgl-script-ui.h>
 #include<errno.h>
 #include<fcntl.h>
 #include<limits.h>
+#include<linux/input-event-codes.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
@@ -33,8 +35,51 @@ typedef struct apphost_runtime{
 	pkgd_activity activity;
 	aux_lv_script_ui*ui;
 	script engine;
-	bool failed;
+	bool failed,first_present,input_seen,close_logged;
 }apphost_runtime;
+
+static void apphost_report_close(apphost_runtime*runtime);
+
+static void apphost_event_log(
+	const apphost_runtime*runtime,const char*event,const char*detail
+){
+	if(!runtime||!event)return;
+	(void)aux_log(AUX_LOG_INFO,"apphost","activity=%s event=%s%s%s",
+		runtime->manifest.id,event,detail?" ":"",detail?:"");
+}
+
+static void apphost_present(uint64_t frame,void*opaque){
+	apphost_runtime*runtime=opaque;
+	char detail[48];
+	if(!runtime||runtime->first_present)return;
+	runtime->first_present=true;
+	snprintf(detail,sizeof(detail),"frame=%llu",(unsigned long long)frame);
+	apphost_event_log(runtime,"first-present",detail);
+}
+
+static void apphost_closed(void*opaque){
+	apphost_runtime*runtime=opaque;
+	apphost_report_close(runtime);
+}
+
+static void apphost_report_close(apphost_runtime*runtime){
+	if(!runtime||runtime->close_logged)return;
+	runtime->close_logged=true;
+	apphost_event_log(runtime,"close",runtime->input_seen?
+		"source=script-input":"source=script");
+}
+
+static int apphost_event(const struct window_event*event,void*opaque){
+	apphost_runtime*runtime=opaque;
+	if(!runtime||!event||runtime->input_seen)return 0;
+	if(event->type==WINDOW_EVENT_KEYBOARD_KEY&&
+		event->input.input_type==EV_KEY&&event->input.input_code==KEY_ENTER&&
+		event->input.input_value==1){
+		runtime->input_seen=true;
+		apphost_event_log(runtime,"input-enter",NULL);
+	}
+	return 0;
+}
 
 static bool utf8_valid(const char*text,size_t length){
 	for(size_t at=0;at<length;){
@@ -139,11 +184,15 @@ static void apphost_runtime_reset(apphost_runtime*runtime){
 		script_lua.destroy(&runtime->engine);
 	}
 	runtime->engine=(script){.bus=-1};
+	runtime->first_present=false;
+	runtime->input_seen=false;
+	runtime->close_logged=false;
 }
 
 static void apphost_cleanup(void*opaque){
 	apphost_runtime*runtime=opaque;
 	if(!runtime)return;
+	if(runtime->ui&&aux_lv_script_ui_closed(runtime->ui))apphost_report_close(runtime);
 	apphost_runtime_reset(runtime);
 	free(runtime->xml);free(runtime->css);free(runtime->script_source);
 	runtime->xml=NULL;runtime->css=NULL;runtime->script_source=NULL;
@@ -169,6 +218,7 @@ static void apphost_build(lv_obj_t*screen,void*opaque){
 			runtime->failed=true;apphost_runtime_reset(runtime);return;
 		}
 	}
+	(void)aux_lv_script_ui_set_close_observer(runtime->ui,apphost_closed,runtime);
 	if(script_lua.eval(&runtime->engine,runtime->script_source,
 		runtime->script_length,runtime->script_name,false)<0){
 		runtime->failed=true;apphost_runtime_reset(runtime);
@@ -177,12 +227,16 @@ static void apphost_build(lv_obj_t*screen,void*opaque){
 
 static int apphost_tick(void*opaque){
 	apphost_runtime*runtime=opaque;lv_obj_t*root;
+	int dispatched;
 	if(!runtime||runtime->failed||!runtime->ui||!runtime->engine.engine){
 		errno=EIO;return -1;
 	}
-	if(aux_lv_script_ui_dispatch(runtime->ui,8)<0||
+	dispatched=aux_lv_script_ui_dispatch(runtime->ui,8);
+	if(dispatched<0&&!aux_lv_script_ui_closed(runtime->ui))return -1;
+	if(!aux_lv_script_ui_closed(runtime->ui)&&
 	   script_step(&runtime->engine,&script_lua,0,8)<0)return -1;
 	if(aux_lv_script_ui_closed(runtime->ui)){
+		apphost_report_close(runtime);
 		printf("apphost: closed %s\n",runtime->manifest.id);
 		aux_lv_app_request_quit();return 0;
 	}
@@ -265,7 +319,8 @@ int main(int argc,char**argv){
 	setvbuf(stdout,NULL,_IONBF,0);
 	host=(struct aux_lv_app_host){
 		.title=runtime.manifest.name[0]?runtime.manifest.name:runtime.manifest.id,
-		.build=apphost_build,.tick=apphost_tick,.cleanup=apphost_cleanup,.opaque=&runtime,
+		.build=apphost_build,.event=apphost_event,.present=apphost_present,
+		.tick=apphost_tick,.cleanup=apphost_cleanup,.opaque=&runtime,
 	};
 	result=apphost_run_window(&host,&runtime.activity);
 	apphost_cleanup(&runtime);
