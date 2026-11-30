@@ -30,6 +30,12 @@ typedef struct restore_fixture{
 	bool fail;
 }restore_fixture;
 
+typedef struct rollback_fixture{
+	unsigned calls;
+	uint32_t generation;
+	bool fail;
+}rollback_fixture;
+
 static int restore_context(
 	void*opaque,uint32_t generation,uint32_t focus,uint32_t view
 ){
@@ -48,6 +54,36 @@ static int pause_ui(void*opaque,uint32_t generation){
 	fixture->generation=generation;
 	if(fixture->fail){errno=EIO;return -1;}
 	return 0;
+}
+
+static int rollback_pause(void*opaque,uint32_t generation){
+	rollback_fixture*fixture=opaque;
+	fixture->calls++;
+	fixture->generation=generation;
+	if(fixture->fail){errno=EIO;return -1;}
+	return 0;
+}
+
+static void test_pause_rollback(void){
+	rollback_fixture fixture={0};
+	errno=EACCES;
+	check(desktop_shell_handheld_pause_validate(
+		-1,false,true,42,false,7,rollback_pause,&fixture)<0&&
+		errno==EACCES&&fixture.calls==0,
+		"a rejected lifecycle call does not send a compensating resume");
+	errno=0;
+	check(desktop_shell_handheld_pause_validate(
+		0,false,true,42,false,7,rollback_pause,&fixture)<0&&
+		errno==EIO&&fixture.calls==1&&fixture.generation==8,
+		"an accepted pause that is not stopped is rolled back immediately");
+	check(desktop_shell_handheld_pause_validate(
+		0,true,true,42,false,9,rollback_pause,&fixture)<0&&
+		fixture.calls==1,
+		"a gone target fails closed without trying to resume a new target");
+	check(desktop_shell_handheld_pause_validate(
+		0,false,true,42,true,10,rollback_pause,&fixture)==0&&
+		fixture.calls==1,
+		"a validated stopped target keeps the pause lease");
 }
 
 static void test_init_and_mapping(void){
@@ -283,6 +319,7 @@ static void test_policy_edges(void){
 int main(void){
 	test_init_and_mapping();
 	test_lifecycle();
+	test_pause_rollback();
 	test_input_routes();
 	test_profiles();
 	test_policy_edges();

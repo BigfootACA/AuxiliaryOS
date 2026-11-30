@@ -2491,6 +2491,7 @@ static void shell_start_app(const char*program){
 		char*arguments[]={
 			(char*)program,"--display",output,NULL,NULL,NULL,
 		};
+		if(setpgid(0,0)<0)_exit(127);
 		length=snprintf(output,sizeof(output),"%u",shell_main.output);
 		if(length<0||(size_t)length>=sizeof(output))_exit(127);
 		for(size_t index=0;index<shell_main.apps.count;index++)
@@ -2516,6 +2517,12 @@ static void shell_start_app(const char*program){
 		}
 		execv(program,arguments);
 		_exit(127);
+	}
+	while(setpgid(child,child)<0){
+		if(errno==EINTR)continue;
+		if(errno==EACCES||errno==ESRCH)break;
+		(void)kill(child,SIGKILL);
+		break;
 	}
 	fprintf(stdout,"desktop-shell: launch %s pid %d\n",program,(int)child);
 	shell_main.launch_pid=child;
@@ -5557,11 +5564,27 @@ static bool shell_process_stopped(int32_t pid){
 	return paren&&paren[1]==' '&&(paren[2]=='T'||paren[2]=='t');
 }
 
+struct shell_handheld_pause_rollback{
+	shell_state*state;
+	uint32_t focus;
+};
+
+static int shell_handheld_resume_rollback(void*opaque,uint32_t generation){
+	struct shell_handheld_pause_rollback*rollback=opaque;
+	if(!rollback||!rollback->state||!rollback->focus){errno=EINVAL;return -1;}
+	return gui_wm_client_handheld_lifecycle_state(
+		rollback->state->wm_path,rollback->focus,"Resume",generation,
+		NULL,NULL,NULL
+	);
+}
+
 static int shell_handheld_pause_ui(void*opaque,uint32_t generation){
 	shell_state*state=opaque;
+	struct shell_handheld_pause_rollback rollback;
 	uint32_t focus;
 	int32_t owner_pid=0;
 	bool paused=false,target_gone=false;
+	int lifecycle_result;
 	(void)generation;
 	if(!state){errno=EINVAL;return -1;}
 	focus=state->mobile_view==SHELL_MOBILE_APP?
@@ -5571,14 +5594,17 @@ static int shell_handheld_pause_ui(void*opaque,uint32_t generation){
 	if(desktop_shell_handheld_save_context(
 		&state->handheld,focus,(uint32_t)state->mobile_view
 	)<0)return -1;
-	if(focus&&(
-		gui_wm_client_handheld_lifecycle_state(
+	if(focus){
+		lifecycle_result=gui_wm_client_handheld_lifecycle_state(
 			state->wm_path,focus,"Pause",generation,
 			&paused,&owner_pid,&target_gone
-		)<0||target_gone||!paused||owner_pid<=0||
-		!shell_process_stopped(owner_pid))){
-		errno=EIO;
-		return -1;
+		);
+		rollback=(struct shell_handheld_pause_rollback){.state=state,.focus=focus};
+		if(desktop_shell_handheld_pause_validate(
+			lifecycle_result,target_gone,paused,owner_pid,
+			owner_pid>0&&shell_process_stopped(owner_pid),generation,
+			shell_handheld_resume_rollback,&rollback
+		)<0)return -1;
 	}
 	if(focus)state->handheld_lifecycle_ok=true;
 	state->handheld_saved_group=lv_group_get_default();

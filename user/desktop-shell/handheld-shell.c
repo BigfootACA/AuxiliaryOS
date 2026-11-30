@@ -26,6 +26,18 @@ static int handheld_event(
 	return 1;
 }
 
+int desktop_shell_handheld_pause_validate(
+	int lifecycle_result,bool target_gone,bool paused,int32_t owner_pid,
+	bool stopped,uint32_t generation,
+	desktop_shell_handheld_pause_fn rollback,void*opaque
+){
+	if(lifecycle_result<0)return -1;
+	if(!target_gone&&paused&&owner_pid>0&&stopped)return 0;
+	if(!target_gone&&rollback)(void)rollback(opaque,generation+1U?:1U);
+	errno=EIO;
+	return -1;
+}
+
 int desktop_shell_handheld_init(
 	desktop_shell_handheld*handheld,uint32_t width,uint32_t height,
 	bool gamepad,bool touch_secondary

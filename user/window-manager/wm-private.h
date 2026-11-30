@@ -14,6 +14,7 @@
 #include<stdbool.h>
 #include<stddef.h>
 #include<stdint.h>
+#include<sys/types.h>
 #include<sys/window.h>
 #include"kiosk-policy.h"
 
@@ -88,6 +89,8 @@ struct wm_handheld_pause{
 	uint32_t window_id;
 	uint64_t birth;
 	int32_t owner_pid;
+	int32_t process_group;
+	uint64_t owner_starttime;
 	uint32_t shell_id;
 	uint64_t shell_birth;
 	int32_t shell_owner_pid;
@@ -337,6 +340,8 @@ struct wm_state{
 	/* Process groups stopped by HandheldLifecycle, released on every owner loss. */
 	struct wm_handheld_pause handheld_pauses[WM_HANDHELD_PAUSE_MAX];
 	size_t handheld_pause_count;
+	/* The on-disk lease has been read or created by this manager instance. */
+	bool handheld_pause_persistence_loaded;
 	/* The manager's own bus, which serves its methods; -1 until open. */
 	int bus;
 	int changed_channel;
@@ -403,6 +408,11 @@ extern bool wm_send_input_authorized(
 	const gui_window_manager_window*shell,pid_t caller_tgid,uint8_t caller_role
 );
 extern bool wm_is_global_chrome(const gui_window_manager_window*window);
+
+/* Validate and return an application's process group before stopping it. */
+extern int wm_handheld_pause_group_for(
+	pid_t owner_pid,pid_t shell_pid,pid_t*process_group
+);
 
 /* bus_path: where on the bus to serve, WM_BUS_PREFIX and the output's index for NULL. */
 extern int wm_state_open(wm_state*state,unsigned output,const char*bus_path,bool once);

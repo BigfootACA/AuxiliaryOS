@@ -71,6 +71,12 @@ typedef struct desktop_shell_handheld{
 typedef int(*desktop_shell_handheld_pause_fn)(
 	void*opaque,uint32_t generation
 );
+/* Validate a WM pause reply and roll it back if the target was not stopped. */
+extern int desktop_shell_handheld_pause_validate(
+	int lifecycle_result,bool target_gone,bool paused,int32_t owner_pid,
+	bool stopped,uint32_t generation,
+	desktop_shell_handheld_pause_fn rollback,void*opaque
+);
 typedef int(*desktop_shell_handheld_restore_fn)(
 	void*opaque,uint32_t generation,uint32_t focus,uint32_t view
 );

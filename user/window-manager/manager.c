@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"wm-private.h"
+#include"../atomic-write.h"
 #include<aux-log.h>
 #include<gui/activity.h>
 #include<gui/bus.h>
@@ -21,6 +22,7 @@
 #include<time.h>
 #include<unistd.h>
 #include<sys/prctl.h>
+#include<sys/stat.h>
 
 #define WM_CHROME_BUTTON_WIDTH shell_prefs_px(28U)
 #define WM_CHROME_BUTTON_HEIGHT shell_prefs_px(28U)
@@ -31,12 +33,154 @@
 #define WM_OUTPUT_FIRMWARE_RETIRED 0x4U
 #define WM_OUTPUT_ALL_EVENTS \
 	(WM_OUTPUT_CLAIM_RELEASED|WM_OUTPUT_COMMIT_DONE|WM_OUTPUT_FIRMWARE_RETIRED)
+#define WM_HANDHELD_PAUSE_STORE_MAGIC 0x57504c31U
+#define WM_HANDHELD_PAUSE_STORE_VERSION 1U
+#define WM_HANDHELD_PAUSE_STORE_PATH "/run/auxiliaryos/handheld-pauses-%u"
+#define WM_HANDHELD_PAUSE_STORE_DIR "/run/auxiliaryos"
+
+struct wm_handheld_pause_store{
+	uint32_t magic;
+	uint32_t version;
+	uint32_t output;
+	uint32_t count;
+	struct wm_handheld_pause entries[WM_HANDHELD_PAUSE_MAX];
+};
 
 uint64_t wm_now_ms(void);
 static int wm_manager_set_desktop(wm_state*state,uint32_t id,uint32_t desktop_id);
 static int wm_build_chrome(wm_state*state,wm_frame*frame);
 static void wm_cursor_close(wm_state*state);
 static int wm_apply_dpi(wm_state*state);
+
+
+static int wm_handheld_pause_path(
+	const wm_state*state,char*path,size_t size
+){
+	int length;
+	if(!state||!path||!size){errno=EINVAL;return -1;}
+	length=snprintf(path,size,WM_HANDHELD_PAUSE_STORE_PATH,state->output);
+	if(length<0||(size_t)length>=size){errno=ENAMETOOLONG;return -1;}
+	return 0;
+}
+
+static int wm_process_starttime(pid_t pid,uint64_t*starttime){
+	char path[64],text[2048],*at,*end;
+	ssize_t length;
+	int fd;
+	if(pid<=0||!starttime){errno=EINVAL;return -1;}
+	if(snprintf(path,sizeof(path),"/proc/%d/stat",(int)pid)<0){errno=EOVERFLOW;return -1;}
+	if((fd=open(path,O_RDONLY|O_CLOEXEC|O_NOFOLLOW))<0)return -1;
+	length=read(fd,text,sizeof(text)-1U);
+	(void)close(fd);
+	if(length<=0||length==(ssize_t)sizeof(text)-1U){errno=ESRCH;return -1;}
+	text[length]=0;
+	if(!(at=strrchr(text,')'))){errno=EINVAL;return -1;}
+	at++;
+	for(unsigned field=3;field<22;field++){
+		while(*at==' ')at++;
+		if(!*at||!(at=strchr(at,' '))){errno=EINVAL;return -1;}
+		at++;
+	}
+	while(*at==' ')at++;
+	*starttime=strtoull(at,&end,10);
+	if(end==at||(*end&&*end!=' '&&*end!='\n')){errno=EINVAL;return -1;}
+	return 0;
+}
+
+int wm_handheld_pause_group_for(
+	pid_t owner_pid,pid_t shell_pid,pid_t*process_group
+){
+	pid_t group,shell_group,manager_group;
+	if(owner_pid<=0||shell_pid<=0||!process_group){errno=EINVAL;return -1;}
+	if((group=getpgid(owner_pid))<=1)return -1;
+	if((shell_group=getpgid(shell_pid))<=1)return -1;
+	manager_group=getpgrp();
+	if(group==shell_group||group==manager_group){errno=EPERM;return -1;}
+	*process_group=group;
+	return 0;
+}
+
+static int wm_handheld_pause_persist(const wm_state*state){
+	struct wm_handheld_pause_store store={
+		.magic=WM_HANDHELD_PAUSE_STORE_MAGIC,
+		.version=WM_HANDHELD_PAUSE_STORE_VERSION,
+		.output=state?state->output:0,
+	};
+	char path[96];
+	size_t size;
+	if(!state){errno=EINVAL;return -1;}
+	if(wm_handheld_pause_path(state,path,sizeof(path))<0)return -1;
+	if(!state->handheld_pause_count){
+		if(unlink(path)<0&&errno!=ENOENT)return -1;
+		return 0;
+	}
+	if(mkdir(WM_HANDHELD_PAUSE_STORE_DIR,0755)<0&&errno!=EEXIST)return -1;
+	store.count=(uint32_t)state->handheld_pause_count;
+	memcpy(store.entries,state->handheld_pauses,
+		state->handheld_pause_count*sizeof(store.entries[0]));
+	size=offsetof(struct wm_handheld_pause_store,entries)+
+		state->handheld_pause_count*sizeof(store.entries[0]);
+	return user_atomic_write(path,&store,size);
+}
+
+static void wm_handheld_pause_recover(wm_state*state){
+	struct wm_handheld_pause_store store={0};
+	struct stat info;
+	char path[96];
+	size_t used=0;
+	int fd,saved;
+	if(!state||wm_handheld_pause_path(state,path,sizeof(path))<0)return;
+	if((fd=open(path,O_RDONLY|O_CLOEXEC|O_NOFOLLOW))<0){
+		if(errno!=ENOENT)aux_log(AUX_LOG_WARN,"window-manager",
+			"read handheld pause lease: %s",strerror(errno));
+		state->handheld_pause_persistence_loaded=true;
+		return;
+	}
+	if(fstat(fd,&info)<0||!S_ISREG(info.st_mode)||
+		info.st_size<0||(size_t)info.st_size>sizeof(store)){
+		saved=errno?:EINVAL;
+		(void)close(fd);
+		aux_log(AUX_LOG_WARN,"window-manager","discarding invalid handheld pause lease");
+		(void)unlink(path);
+		errno=saved;
+		state->handheld_pause_persistence_loaded=true;
+		return;
+	}
+	while(used<(size_t)info.st_size){
+		ssize_t got=read(fd,(char*)&store+used,(size_t)info.st_size-used);
+		if(got<0&&errno==EINTR)continue;
+		if(got<=0)break;
+		used+=(size_t)got;
+	}
+	saved=errno;
+	(void)close(fd);
+	errno=saved;
+	if(used!=(size_t)info.st_size||used<offsetof(struct wm_handheld_pause_store,entries)||
+		store.magic!=WM_HANDHELD_PAUSE_STORE_MAGIC||
+		store.version!=WM_HANDHELD_PAUSE_STORE_VERSION||
+		store.output!=state->output||store.count>WM_HANDHELD_PAUSE_MAX||
+		used!=offsetof(struct wm_handheld_pause_store,entries)+
+			store.count*sizeof(store.entries[0])){
+		aux_log(AUX_LOG_WARN,"window-manager","discarding invalid handheld pause lease");
+		(void)unlink(path);
+		state->handheld_pause_persistence_loaded=true;
+		return;
+	}
+	for(uint32_t index=0;index<store.count;index++){
+		struct wm_handheld_pause*entry=&store.entries[index];
+		uint64_t starttime;
+		pid_t group;
+		bool owner_live=wm_process_starttime(entry->owner_pid,&starttime)==0;
+		if(entry->process_group<=1||entry->owner_pid<=0)continue;
+		if(owner_live&&starttime!=entry->owner_starttime)continue;
+		if(owner_live&&(group=getpgid(entry->owner_pid))!=entry->process_group)continue;
+		if(owner_live&&entry->shell_owner_pid>0&&getpgid(entry->shell_owner_pid)==entry->process_group)continue;
+		if(kill(-entry->process_group,SIGCONT)<0&&errno!=ESRCH)
+			aux_log(AUX_LOG_WARN,"window-manager","resume recovered pause lease: %s",strerror(errno));
+	}
+	(void)unlink(path);
+	state->handheld_pause_persistence_loaded=true;
+}
 
 /*
  * Frame chrome has no wm_state at hand in every helper, so the Material
@@ -98,26 +242,34 @@ static int wm_handheld_pause_find_id(const wm_state*state,uint32_t id){
 static void wm_handheld_pause_release_entry(
 	const struct wm_handheld_pause*entry
 ){
-	pid_t group;
-	if(!entry||entry->owner_pid<=0)return;
-	group=getpgid(entry->owner_pid);
-	if(group==entry->owner_pid)
-		(void)kill(-group,SIGCONT);
-	else if(group>0)(void)kill(entry->owner_pid,SIGCONT);
+	if(!entry||entry->process_group<=1)return;
+	(void)kill(-entry->process_group,SIGCONT);
 }
 
 static void wm_handheld_pause_remove(wm_state*state,size_t index,bool resume){
+	struct wm_handheld_pause entry;
 	if(!state||index>=state->handheld_pause_count)return;
-	if(resume)wm_handheld_pause_release_entry(&state->handheld_pauses[index]);
+	entry=state->handheld_pauses[index];
 	state->handheld_pauses[index]=state->handheld_pauses[
 		--state->handheld_pause_count
 	];
+	if(state->handheld_pause_persistence_loaded&&
+		wm_handheld_pause_persist(state)<0)
+		aux_log(AUX_LOG_WARN,"window-manager","update handheld pause lease: %s",strerror(errno));
+	if(resume)wm_handheld_pause_release_entry(&entry);
 }
 
 static void wm_handheld_pause_release_all(wm_state*state){
 	if(!state)return;
-	while(state->handheld_pause_count)
-		wm_handheld_pause_remove(state,state->handheld_pause_count-1,true);
+	while(state->handheld_pause_count){
+		struct wm_handheld_pause entry=state->handheld_pauses[
+			--state->handheld_pause_count
+		];
+		wm_handheld_pause_release_entry(&entry);
+	}
+	if(state->handheld_pause_persistence_loaded&&
+		wm_handheld_pause_persist(state)<0)
+		aux_log(AUX_LOG_WARN,"window-manager","clear handheld pause lease: %s",strerror(errno));
 }
 
 static void wm_handheld_pause_check_window(
@@ -3442,23 +3594,38 @@ static int32_t wm_on_handheld_lifecycle(
 		index=wm_handheld_pause_find(state,id,target.birth);
 		if(!strcmp(method,"Pause")){
 			if(index<0){
+				pid_t process_group;
+				uint64_t owner_starttime;
 				if(state->handheld_pause_count>=WM_HANDHELD_PAUSE_MAX){errno=EBUSY;return wm_bus_error(call,errno);}
-				if(getpgid(target.owner_pid)==target.owner_pid){
-					if(kill(-target.owner_pid,SIGSTOP)<0)return wm_bus_error(call,errno);
-				}else if(kill(target.owner_pid,SIGSTOP)<0)return wm_bus_error(call,errno);
+				if(wm_handheld_pause_group_for(target.owner_pid,shell.owner_pid,&process_group)<0)
+					return wm_bus_error(call,errno?:EPERM);
+				if(wm_process_starttime(target.owner_pid,&owner_starttime)<0)
+					return wm_bus_error(call,errno?:ESRCH);
+				if(kill(-process_group,SIGSTOP)<0)return wm_bus_error(call,errno);
 				state->handheld_pauses[state->handheld_pause_count++]=(struct wm_handheld_pause){
 					.window_id=id,.birth=target.birth,.owner_pid=target.owner_pid,
+					.process_group=process_group,.owner_starttime=owner_starttime,
 					.shell_id=shell.id,.shell_birth=shell.birth,
 					.shell_owner_pid=shell.owner_pid,
 				};
+				if(wm_handheld_pause_persist(state)<0){
+					int saved=errno;
+					wm_handheld_pause_remove(state,state->handheld_pause_count-1U,true);
+					errno=saved;
+					return wm_bus_error(call,errno);
+				}
+				state->handheld_pause_persistence_loaded=true;
 			}
 		}else{
 			signal_number=SIGCONT;
 			if(index>=0)wm_handheld_pause_remove(state,(size_t)index,true);
-			else if(getpgid(target.owner_pid)==target.owner_pid){
-				if(kill(-target.owner_pid,signal_number)<0)return wm_bus_error(call,errno);
-			}else if(kill(target.owner_pid,signal_number)<0)
-				return wm_bus_error(call,errno);
+			else{
+				pid_t process_group;
+				if(wm_handheld_pause_group_for(target.owner_pid,shell.owner_pid,&process_group)<0)
+					return wm_bus_error(call,errno?:EPERM);
+				if(kill(-process_group,signal_number)<0)
+					return wm_bus_error(call,errno);
+			}
 		}
 	}
 	if(state->handheld_lifecycle_channel>=0){
@@ -4101,6 +4268,7 @@ int wm_state_open(
 	if(wm_bus_open(state)<0)goto fail;
 	if(wm_claim_output(state)<0)goto fail;
 	if(wm_gesture_apply_regions(state)<0)goto fail;
+	wm_handheld_pause_recover(state);
 	if(wm_state_wait_busy(state,wm_sync_all)<0&&errno!=EAGAIN)goto fail;
 	if(wm_state_wait_busy(state,wm_resize_preview_open)<0)goto fail;
 	if(wm_state_wait_busy(state,wm_cursor_open)<0)goto fail;

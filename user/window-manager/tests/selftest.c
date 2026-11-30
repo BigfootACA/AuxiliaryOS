@@ -9,7 +9,9 @@
 #include<limits.h>
 #include<linux/input-event-codes.h>
 #include<linux/posix_acl_xattr.h>
+#include<signal.h>
 #include<sys/prctl.h>
+#include<sys/wait.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
@@ -2509,6 +2511,28 @@ static void test_handheld_input_authorization(void){
 		"a non-service process renamed to the service cannot send raw input");
 }
 
+static void test_handheld_pause_groups(void){
+	pid_t child;
+	pid_t group=0;
+	int status;
+	child=fork();
+	if(child==0){
+		if(setpgid(0,0)<0)_exit(111);
+		for(;;)pause();
+	}
+	check(child>0,"pause group fixture starts a separate owner process");
+	if(child<=0)return;
+	(void)usleep(10000);
+	check(wm_handheld_pause_group_for(child,getpid(),&group)==0&&group==child,
+		"pause leases capture the complete application process group");
+	errno=0;
+	check(wm_handheld_pause_group_for(child,child,&group)<0&&errno==EPERM,
+		"a process group shared with the shell is rejected");
+	(void)kill(child,SIGTERM);
+	check(waitpid(child,&status,0)==child&&WIFSIGNALED(status),
+		"pause group fixture is reaped after the group identity checks");
+}
+
 int main(void){
 	test_frame_capacity();
 	test_activity_tracking();
@@ -2549,6 +2573,7 @@ int main(void){
 	test_output_physical_revision();
 	test_replayed_touch_activity();
 	test_handheld_input_authorization();
+	test_handheld_pause_groups();
 	if(failures){
 		printf("window-manager selftest: %u failure(s)\n",failures);
 		return 1;
