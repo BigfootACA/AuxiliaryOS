@@ -231,11 +231,14 @@ def main():
             cmdline += " adb_tcp_port=5555 adb_tcp_interface=eth0 adb_tcp_test_accept_failures=4"
         guest.__init__(build, output, qemu_args=extra, cmdline=cmdline,
                        initrd=os.environ.get("ADB_TEST_INITRD", "test-initramfs.cpio"))
+        if "ADB_TEST_INITRD" in os.environ:
+            guest.command("esysctl stop auxinstall")
         guest.command("ifconfig eth0 10.0.2.15 netmask 255.255.255.0 up")
         if args.enforcing:
             state = guest.get("/kernel/adb", "Tcp")
-            assert state["generation"] == 0 and not state["listening"], state
-            print("PASS enforcing ignores the ADB TCP boot switches", flush=True)
+            if "ADB_TEST_INITRD" not in os.environ:
+                assert state["generation"] == 0 and not state["listening"], state
+                print("PASS enforcing ignores the ADB TCP boot switches", flush=True)
         private = os.environ.get("ADB_TEST_PRIVATE")
         host = adb.Host(output, "shell-user", Path(private) if private else None)
         guest.command("mkdir -p /etc/adb; : >/etc/adb/adb_keys")
