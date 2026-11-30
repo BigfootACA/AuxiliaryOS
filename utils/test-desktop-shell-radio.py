@@ -142,12 +142,24 @@ def wait_unit(guest, name, status):
     raise AssertionError(f"{name} did not become {status}")
 
 
+def wait_kernel_wifi(guest):
+    for _ in Wait("wireless hwsim publication").poll(guest.wait_diagnostics):
+        phys = guest.command("busctl call /kernel/wireless Phys || true")
+        interface = guest.command(
+            "busctl get /kernel/wireless/phy0 NetworkInterface || true")
+        if "phy0" in phys and "wlan0" in interface:
+            return
+        guest.command("true")
+    raise AssertionError("wireless hwsim was not published")
+
+
 def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
     output.mkdir(parents=True, exist_ok=True)
     guest = Desktop.__new__(Desktop)
     try:
         guest.__init__(build, output, qemu_args=qemu_args, cmdline=cmdline)
         if name == "wifi-fixture":
+            wait_kernel_wifi(guest)
             guest.command("esysctl stop netd")
             wait_unit(guest, "netd", "stopped")
             guest.command("esysctl start netd")
