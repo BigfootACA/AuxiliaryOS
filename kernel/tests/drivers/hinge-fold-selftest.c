@@ -318,6 +318,10 @@ static void hinge_dt_config_test(const driver *driver)
 		goto out;
 	consumer->of = fixture.consumer;
 	result = hinge_fold_provider_probe(consumer);
+	if (result)
+		log_error("DT positive fixture probe result=%d io_channels=%d", result,
+			   of_count_phandle_with_args(&fixture.consumer, "io-channels",
+							      "#io-channel-cells"));
 	check(!result, "DT positive fixture setup and probe succeeds");
 	if (!result) {
 		result = property(consumer, "HingeState", &state);
@@ -918,7 +922,7 @@ static int hinge_fold_selftest(void)
 	      "exact 170-degree boundary is flat");
 	hinge_cross_cpu_getter_test(consumer, 170, "flat");
 	{
-		uint8_t data[512];
+		uint8_t data[2048];
 		size_t length = 0;
 		ipcbus_view channels;
 		check(!ipcbus_kproperty_get(hinge_path(consumer), "Channels", data,
@@ -1209,7 +1213,7 @@ static int hinge_fold_selftest(void)
 			source.error = 0;
 		}
 		if (!cycle) {
-			if (!wait_for_completion_timeout(&snapshot.entered, 2000)) {
+			if (wait_for_completion_timeout(&snapshot.entered, 2000) == 0) {
 				reader = task_create_kernel_ex("hinge-state-reader",
 					hinge_snapshot_reader, &snapshot,
 					TASK_PRIORITY_DEFAULT, false);
@@ -1217,11 +1221,11 @@ static int hinge_fold_selftest(void)
 					task_free(reader);
 					reader = NULL;
 				}
-				if (reader && !wait_for_completion_timeout(
-						&snapshot.reader_started, 1000))
-					blocked = wait_for_completion_timeout(
-						&snapshot.reader_done, 100) == ETIMEDOUT;
 			}
+			if (reader && !wait_for_completion_timeout(
+					&snapshot.reader_started, 1000))
+				blocked = wait_for_completion_timeout(
+					&snapshot.reader_done, 100) == ETIMEDOUT;
 			hinge_fold_test_set_update_hook(NULL, NULL, NULL);
 			complete_all(&snapshot.release);
 			if (reader)
