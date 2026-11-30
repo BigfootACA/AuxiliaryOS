@@ -222,8 +222,14 @@ wrong description to. This revision bounds it again:
     platform, and a consumer turning it off on remove would be wrong.
 
 With these rules a wrong embedded description can at worst turn on, at a
-voltage inside its own DT limits, a regulator that nothing else in AuxiliaryOS
-uses. That is the bound the security section states.
+voltage inside its own DT limits, a regulator that no node the live DT shows
+and an AuxiliaryOS driver binds is using. That is the bound the security
+section states, and it is no wider: the rules see only what the device tree
+says. A *-supply reference from a node no AuxiliaryOS driver binds is not
+counted (`shared_by()` skips it), and a load the device tree does not describe
+at all is invisible, so such a rail can still be turned on. Where a
+description is selected by a generic model and board id, that is a residual
+risk the machine's data commit names.
 
 ## 4. Voltage
 
@@ -568,8 +574,8 @@ recorded as a stall and rerun; it is not a hall result.
   LDOG2) is a data commit of its own, made on top of the handheld's
   description once that is merged, and reviewed on its own. Until it lands,
   the handheld's hall switch keeps today's unpowered behaviour. That commit
-  states why the entry cannot power anything on another board with the same
-  model and board id, citing the target and provider rules it relies on.
+  states what the rules guarantee on another board with the same model and
+  board id, citing them, and the residual risk they leave (3.5).
 
 ## Appendices A to C. Reviews of revisions 1 to 3 (superseded)
 
