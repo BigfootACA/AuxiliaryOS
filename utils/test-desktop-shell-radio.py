@@ -147,6 +147,11 @@ def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
     guest = Desktop.__new__(Desktop)
     try:
         guest.__init__(build, output, qemu_args=qemu_args, cmdline=cmdline)
+        if name == "wifi-fixture":
+            guest.command("esysctl stop netd")
+            wait_unit(guest, "netd", "stopped")
+            guest.command("esysctl start netd")
+            wait_unit(guest, "netd", "running")
         guest.desktop()
         restart_without_assistive(guest)
         tree = open_mobile_shade(guest)
