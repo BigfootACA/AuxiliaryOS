@@ -91,6 +91,9 @@ struct window_seat_touch{
 
 struct window_seat_gesture{
 	window_seat_source*source;
+	/* Contact slots are keyed globally so one gesture can span touch devices. */
+	window_seat_source*contact_source[WINDOW_SEAT_MAX_TOUCH_SLOTS];
+	uint32_t contact_slot[WINDOW_SEAT_MAX_TOUCH_SLOTS];
 	window_seat_gesture_owner owner;
 	window_seat_gesture_owner stream_owner;
 	window_seat_event prefix[WINDOW_SEAT_GESTURE_MAX_EVENTS];

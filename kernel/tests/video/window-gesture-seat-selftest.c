@@ -206,6 +206,11 @@ static int __attribute__((noinline)) window_gesture_selftest(void){
 		.kind=INPUT_DEVICE_TOUCHSCREEN,
 		.properties=INPUT_PROP_DIRECT,
 	};
+	static input_dev touch2={
+		.name="window-gesture-touch-2",
+		.kind=INPUT_DEVICE_TOUCHSCREEN,
+		.properties=INPUT_PROP_DIRECT,
+	};
 	window_compositor*compositor=NULL;
 	window_desktop*desktop=NULL;
 	window_seat*seat=NULL;
@@ -247,11 +252,31 @@ static int __attribute__((noinline)) window_gesture_selftest(void){
 	if((r=input_set_abs_params(&touch,ABS_MT_POSITION_X,0,WINDOW_GESTURE_WIDTH-1,0,0,0))!=0)goto out;
 	if((r=input_set_abs_params(&touch,ABS_MT_POSITION_Y,0,WINDOW_GESTURE_HEIGHT-1,0,0,0))!=0)goto out;
 	if((r=window_seat_add_input(seat,&touch))!=0)goto out;
+	if((r=input_set_capability(&touch2,EV_ABS,ABS_MT_SLOT))!=0)goto out;
+	if((r=input_set_capability(&touch2,EV_ABS,ABS_MT_TRACKING_ID))!=0)goto out;
+	if((r=input_set_capability(&touch2,EV_ABS,ABS_MT_POSITION_X))!=0)goto out;
+	if((r=input_set_capability(&touch2,EV_ABS,ABS_MT_POSITION_Y))!=0)goto out;
+	if((r=input_set_abs_params(&touch2,ABS_MT_SLOT,0,31,0,0,0))!=0)goto out;
+	if((r=input_set_abs_params(&touch2,ABS_MT_TRACKING_ID,0,65535,0,0,0))!=0)goto out;
+	if((r=input_set_abs_params(&touch2,ABS_MT_POSITION_X,0,WINDOW_GESTURE_WIDTH-1,0,0,0))!=0)goto out;
+	if((r=input_set_abs_params(&touch2,ABS_MT_POSITION_Y,0,WINDOW_GESTURE_HEIGHT-1,0,0,0))!=0)goto out;
+	if((r=window_seat_add_input(seat,&touch2))!=0)goto out;
 	window_gesture_check(
 		window_seat_set_gesture_regions(seat,&region,1,false,&owner_b)==EPERM,
 		"an impostor manager cannot install a region"
 	);
 	if((r=window_seat_set_gesture_owner(seat,&owner_a))!=0)goto out;
+	window_gesture_reset(&state);
+	(void)window_seat_set_gesture_regions(seat,&region,1,false,&owner_a);
+	(void)window_gesture_contact(seat,&touch,0,6,20,200);
+	(void)window_gesture_contact(seat,&touch2,0,7,80,200);
+	window_gesture_check(
+		state.begin==1&&state.update>=1&&state.reset==0&&seat->gesture.active,
+		"a second touchscreen source extends the live gesture stream"
+	);
+	(void)window_gesture_contact(seat,&touch,0,-1,20,200);
+	(void)window_gesture_contact(seat,&touch2,0,-1,80,200);
+	(void)window_seat_resolve_gesture(seat,state.stream,false,&owner_a);
 
 	window_gesture_reset(&state);
 	r=window_gesture_contact(seat,&touch,0,1,400,200);

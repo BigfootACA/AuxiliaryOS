@@ -1705,6 +1705,24 @@ static void test_fullscreen_gestures(void){
 		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
 	check(wm_gesture_feed(&state,&event,&result)==0&&!state.active,
 		"excluded edge touch stays with the app");
+	check(wm_gesture_set_exclusions(&state,&(wm_gesture_rect){
+		.x=20,.y=1000,.width=100,.height=300},1,1,2)==0,
+		"central exclusion accepts a new revision");
+	event=gesture_event(WINDOW_EVENT_TOUCH_DOWN,1910,3,1200,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	(void)wm_gesture_feed(&state,&event,&result);
+	event=gesture_event(WINDOW_EVENT_TOUCH_MOTION,1920,100,1200,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	check(wm_gesture_feed(&state,&event,&result)==1&&
+		result.action==WM_GESTURE_BACK_CANCEL&&!state.active,
+		"diagonal edge travel into an exclusion cancels Back");
+	check(wm_gesture_set_exclusions(&state,&(wm_gesture_rect){
+		.x=0,.y=2370,.width=1080,.height=30},1,1,3)==0,
+		"bottom exclusion accepts a new revision");
+	event=gesture_event(WINDOW_EVENT_TOUCH_DOWN,1930,540,2390,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	check(wm_gesture_feed(&state,&event,&result)==0&&!state.active,
+		"bottom exclusion blocks a navigation start");
 	check(wm_gesture_set_exclusions(&state,&(wm_gesture_rect){.x=0,.y=0,.width=0,.height=1},1,1,1)<0,
 		"zero-area exclusion is rejected");
 	event=gesture_event(WINDOW_EVENT_TOUCH_DOWN,2000,3,1200,1,
@@ -1811,6 +1829,53 @@ static void test_gesture_policy_and_multitouch(void){
 		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
 	check(wm_gesture_feed(&state,&event,&result)==1&&
 		result.action==WM_GESTURE_FLOAT,"two top fingers request float");
+
+	check(wm_gesture_set_config(&state,&config)==0,
+		"late multitouch policy reloads");
+	event=gesture_event(WINDOW_EVENT_TOUCH_DOWN,1000,500,2390,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	(void)wm_gesture_feed(&state,&event,&result);
+	event=gesture_event(WINDOW_EVENT_TOUCH_DOWN,1100,550,2370,2,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	(void)wm_gesture_feed(&state,&event,&result);
+	event=gesture_event(WINDOW_EVENT_TOUCH_MOTION,1120,500,2200,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	(void)wm_gesture_feed(&state,&event,&result);
+	event=gesture_event(WINDOW_EVENT_TOUCH_MOTION,1120,550,2200,2,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	(void)wm_gesture_feed(&state,&event,&result);
+	event=gesture_event(WINDOW_EVENT_TOUCH_UP,1130,500,2200,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	(void)wm_gesture_feed(&state,&event,&result);
+	event=gesture_event(WINDOW_EVENT_TOUCH_UP,1140,550,2200,2,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	check(wm_gesture_feed(&state,&event,&result)==1&&
+		result.action==WM_GESTURE_SPLIT,
+		"a late second finger keeps a bottom split candidate alive");
+
+	event=gesture_event(WINDOW_EVENT_TOUCH_DOWN,1200,500,2390,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	(void)wm_gesture_feed(&state,&event,&result);
+	event=gesture_event(WINDOW_EVENT_TOUCH_DOWN,1201,550,2390,2,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	(void)wm_gesture_feed(&state,&event,&result);
+	event=gesture_event(WINDOW_EVENT_TOUCH_DOWN,1202,600,2390,3,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	(void)wm_gesture_feed(&state,&event,&result);
+	event=gesture_event(WINDOW_EVENT_TOUCH_MOTION,1210,500,2200,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	(void)wm_gesture_feed(&state,&event,&result);
+	event=gesture_event(WINDOW_EVENT_TOUCH_MOTION,1210,550,2200,2,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	(void)wm_gesture_feed(&state,&event,&result);
+	event=gesture_event(WINDOW_EVENT_TOUCH_UP,1220,500,2200,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	(void)wm_gesture_feed(&state,&event,&result);
+	event=gesture_event(WINDOW_EVENT_TOUCH_UP,1221,550,2200,2,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	check(wm_gesture_feed(&state,&event,&result)==1&&
+		result.action==WM_GESTURE_SPLIT,
+		"a third finger does not reset the first two contacts");
 }
 
 

@@ -34,6 +34,19 @@ static int64_t window_seat_local_coordinate(int64_t global,int64_t origin,size_t
 	return window_seat_subtract_saturated(local,(int64_t)border);
 }
 
+static bool window_seat_gesture_slot_owned_locked(
+	const window_seat*seat,const window_seat_source*source,unsigned slot
+){
+	if(!seat||!source||slot>=ARRAY_SIZE(source->touches)||!seat->gesture.active)
+		return false;
+	for(unsigned index=0;index<ARRAY_SIZE(seat->gesture.contact_source);index++)
+		if((seat->gesture.slots&BIT(index))&&
+			seat->gesture.contact_source[index]==source&&
+			seat->gesture.contact_slot[index]==slot)
+			return true;
+	return false;
+}
+
 bool window_seat_valid_locked(window_seat*seat){
 	window_compositor*compositor=seat?seat->compositor:NULL;
 	return compositor&&seat->registered&&compositor->registered&&compositor->seat==seat;
@@ -274,13 +287,15 @@ void window_seat_validate_targets_locked(
 			!current.config.visible)
 			window_seat_gesture_reset_locked(seat,batch);
 	}
-	if(seat->gesture.active&&seat->gesture.source){
-		window_seat_source*gesture_source=seat->gesture.source;
-		for(unsigned slot=0;slot<ARRAY_SIZE(gesture_source->touches);slot++){
+	if(seat->gesture.active){
+		for(size_t source_index=0;source_index<seat->source_capacity;source_index++){
+			window_seat_source*gesture_source=&seat->sources[source_index];
+			if(!gesture_source->used)continue;
+			for(unsigned slot=0;slot<ARRAY_SIZE(gesture_source->touches);slot++){
 			window_seat_touch*touch=&gesture_source->touches[slot];
 			window_info current;
-			if(slot>=32U||!(seat->gesture.slots&BIT(slot))||
-				touch->contact_generation!=seat->gesture.contact_generation[slot]||
+			if(!window_seat_gesture_slot_owned_locked(
+				seat,gesture_source,slot)||
 				!touch->target_valid)continue;
 			if(window_seat_window_info_locked(seat,touch->target_id,&current)!=0||
 				current.generation!=touch->target_info.generation||
@@ -291,10 +306,12 @@ void window_seat_validate_targets_locked(
 				current.config.height!=touch->target_info.config.height||
 				!current.config.visible){
 				window_seat_gesture_reset_locked(seat,batch);
-				break;
+				goto gesture_targets_done;
 			}
 		}
 	}
+	}
+	gesture_targets_done:
 	if(
 		seat->keyboard_focus_valid&&
 		(desktop_changed||window_seat_window_info_locked(seat,seat->keyboard_focus_id,&info)!=0)
@@ -319,8 +336,7 @@ void window_seat_validate_targets_locked(
 		for(unsigned slot=0;slot<ARRAY_SIZE(current->touches);slot++){
 			window_seat_touch*touch=&current->touches[slot];
 			if(desktop_changed){
-				if(seat->gesture.active&&seat->gesture.source==current&&
-					seat->gesture.slots&BIT(slot))
+					if(window_seat_gesture_slot_owned_locked(seat,current,slot))
 					window_seat_gesture_reset_locked(seat,batch);
 				window_seat_cancel_touch_locked(seat,current,slot,input,batch);
 				touch->active=false;
@@ -329,8 +345,7 @@ void window_seat_validate_targets_locked(
 				continue;
 			}
 			if(!touch->delivered){
-				if(seat->gesture.active&&seat->gesture.source==current&&
-					seat->gesture.slots&BIT(slot)&&
+					if(window_seat_gesture_slot_owned_locked(seat,current,slot)&&
 					window_seat_window_info_locked(seat,touch->target_id,&info)!=0)
 					window_seat_gesture_reset_locked(seat,batch);
 				continue;
