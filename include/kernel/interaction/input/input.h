@@ -667,7 +667,8 @@ struct input_dev{
 	const input_gamepad_layout*gamepad_layout;
 	/*
 	 * The DT panel the device lies on (a touchscreen), from its "panel"
-	 * phandle; panel_fdt is NULL when none, else panel_node is its offset.
+	 * phandle; panel_fdt is NULL when none, else the panel's FDT blob (as
+	 * of_node_get_fdt() returns it) and panel_node its offset.
 	 */
 	const void*panel_fdt;
 	int panel_node;

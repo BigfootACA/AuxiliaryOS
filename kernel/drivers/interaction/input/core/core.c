@@ -356,7 +356,8 @@ int input_register_device(input_dev*dev){
 	if(!dev->panel_fdt&&dev->dev&&dev->dev->of.fdt){
 		of_phandle_args panel;
 		if(!of_parse_phandle_with_fixed_args(&dev->dev->of,"panel",0,0,&panel))
-			dev->panel_fdt=panel.node.fdt,dev->panel_node=panel.node.node;
+			/* The tree itself, not the of_node's handle to it, so it compares and reads as a blob. */
+			dev->panel_fdt=of_node_get_fdt(&panel.node),dev->panel_node=panel.node.node;
 	}
 	spinlock_init(&dev->event_lock);
 	completion_init(&dev->users_idle,"input-users");
