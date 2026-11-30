@@ -17,6 +17,7 @@
 #include<kernel/core/of.h>
 #include<kernel/firmware/machine-description.h>
 #include<kernel/ipc/ipcbus.h>
+#include<kernel/time/timer.h>
 #include<kernel/tests/selftest.h>
 
 #define BLOB 16384
@@ -290,6 +291,58 @@ static void status_tests(void){
 		"Info lists the described supply and its state");
 }
 
+/*
+ * A live tree of a real machine's size (thousands of nodes, several levels
+ * deep): resolving a described supply scans every node for a *-supply that
+ * takes the provider, and must stay linear in the tree.
+ */
+static uint8_t big[384*1024] __attribute__((aligned(8)));
+static void scale_tests(void){
+	fdt t=big;
+	char name[16];
+	int ok=!fdt_create_empty_tree(t,sizeof(big));
+	ok=ok&&!fdt_setprop(t,0,"compatible","test,board\0test,soc",20);
+	int soc=fdt_add_subnode(t,0,"soc");
+	/* 600 blocks of a chain six deep: 3600 nodes, each with a few properties. */
+	for(int b=0;ok&&b<600;b++){
+		snprintf(name,sizeof(name),"block%d",b);
+		int n=fdt_add_subnode(t,soc,name);
+		for(int d=0;ok&&n>=0&&d<5;d++){
+			ok=!fdt_setprop_string(t,n,"compatible","test,filler")&&!fdt_setprop_u32(t,n,"reg",d);
+			snprintf(name,sizeof(name),"level%d",d);
+			n=fdt_add_subnode(t,n,name);
+		}
+		ok=ok&&n>=0&&!fdt_setprop_u32(t,n,"other-supply",0x7777);
+		soc=fdt_path_offset(t,"/soc");
+	}
+	int hall=fdt_add_subnode(t,fdt_path_offset(t,"/soc"),"hall");
+	ok=ok&&hall>=0&&!fdt_setprop_string(t,hall,"compatible","qcom,hall-switch");
+	int rsc=fdt_add_subnode(t,fdt_path_offset(t,"/soc"),"rpmh-regulator-ldog2");
+	ok=ok&&rsc>=0&&!fdt_setprop_string(t,rsc,"compatible","qcom,rpmh-vrm-regulator");
+	rsc=fdt_path_offset(t,"/soc/rpmh-regulator-ldog2");
+	ok=ok&&!fdt_setprop_string(t,rsc,"qcom,resource-name","ldog2")&&
+		!fdt_setprop_string(t,fdt_path_offset(t,"/soc/rpmh-regulator-ldog2"),"qcom,regulator-type","pmic5-ldo");
+	int vreg=fdt_add_subnode(t,fdt_path_offset(t,"/soc/rpmh-regulator-ldog2"),"vreg");
+	ok=ok&&vreg>=0&&!fdt_setprop_string(t,vreg,"regulator-name","vreg");
+	vreg=fdt_path_offset(t,"/soc/rpmh-regulator-ldog2/vreg");
+	ok=ok&&!fdt_setprop_u32(t,vreg,"regulator-min-microvolt",1080000)&&
+		!fdt_setprop_u32(t,fdt_path_offset(t,"/soc/rpmh-regulator-ldog2/vreg"),"regulator-max-microvolt",2000000)&&
+		!fdt_setprop_u32(t,fdt_path_offset(t,"/soc/rpmh-regulator-ldog2/vreg"),"phandle",0x317);
+	if(!check(ok,"build a live tree of 3600 nodes"))return;
+	begin();
+	supply("lid","target-compatible","qcom,hall-switch","vdd-supply-node","/soc/rpmh-regulator-ldog2/vreg");
+	uint64_t start=timer_read_milliseconds();
+	int r=machine_description_test_activate_source(desc,fdt_totalsize(desc),big,true);
+	uint64_t took=timer_read_milliseconds()-start;
+	log_info("activation over 3600 nodes took %llu ms",(unsigned long long)took);
+	of_node h={.fdt=(fdt[]){big},.node=fdt_path_offset(big,"/soc/hall")};
+	const char*state=machine_description_supply_state(&h,"vdd");
+	check(!r&&state&&!strcmp(state,"resolved"),"the supply resolves on the large tree");
+	check(took<1000,"resolving it over 3600 nodes takes under a second");
+	/* Back to the small fixture for any later test. */
+	machine_description_test_activate_source(desc,fdt_totalsize(desc),live,true);
+}
+
 static int run_tests(void){
 	passed=failed=0;
 	build_live();
@@ -297,6 +350,7 @@ static int run_tests(void){
 	provider_tests();
 	shadow_and_duplicate_tests();
 	status_tests();
+	scale_tests();
 	machine_description_test_activate(NULL,0,NULL);
 	log_info("described supply self test: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
