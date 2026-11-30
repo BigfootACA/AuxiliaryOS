@@ -151,6 +151,12 @@ static int hv_probe_fixture_init(hv_probe_fixture*f){
 		fdt_setprop_u32(f->tree,f->hap_node,"qcom,vmax-mv",6650)||
 		fdt_setprop_u32(f->tree,f->hap_node,"qcom,lra-period-us",6667)||
 		fdt_setprop_u32(f->tree,f->hap_node,"qcom,drv-sig-shape",1))return EINVAL;
+	/* libfdt may relocate offsets while adding later nodes; resolve them now. */
+	if((f->intc_node=fdt_path_offset(f->tree,"/intc"))<0||
+		(f->controller_node=fdt_path_offset(f->tree,"/spmi@0"))<0||
+		(f->pmic_node=fdt_path_offset(f->tree,"/spmi@0/pmic@0"))<0||
+		(f->hap_node=fdt_path_offset(f->tree,"/spmi@0/pmic@0/haptics@100"))<0)
+		return EINVAL;
 	f->fake.regs[0x00]=0x50;
 	f->fake.regs[0x01]=5;
 	f->fake.regs[0x02]=0xff;
@@ -172,7 +178,7 @@ static int hv_probe_fixture_init(hv_probe_fixture*f){
 	spinlock_init(&f->controller.lock);
 	if(spmi_controller_register(&f->controller))return EIO;
 	f->irq_chip=(irq_chip){.name="hv-probe-intc"};
-	f->domain=irq_domain_create("hv-probe-intc",&f->tree,f->intc_node,32,
+	f->domain=irq_domain_create("hv-probe-intc",f->tree,f->intc_node,32,
 		&f->irq_chip,NULL,NULL,NULL,IRQ_DOMAIN_IDENTITY);
 	if(!f->domain)return errno?:ENOMEM;
 	return 0;

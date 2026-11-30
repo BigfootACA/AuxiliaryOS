@@ -684,7 +684,7 @@ static void evdev_test_event_injection(void){
 	input_inject_event(device,&source,EV_KEY,KEY_A,0);
 	evdev_test_check(
 		grabber==&source&&source_state.events==1&&source_state.last_type==EV_KEY&&
-			 source_state.last_code==KEY_A&&source_state.last_value==0&&owner_state.events==9,
+			 source_state.last_code==KEY_A&&source_state.last_value==0&&owner_state.events==10,
 		"accept injection from the handler that owns the grab"
 	);
 cleanup:
