@@ -54,5 +54,28 @@
 			target-compatible = "qcom,hall-switch";
 			vdd-supply-node = "/soc/rsc@17a00000/drv@2/rpmh-regulator-ldog2/vreg-pm_v6g-l2";
 		};
+
+		/*
+		 * The two default DSI panels state no physical size
+		 * (docs/design/described-panel-size.md section 5). These are the
+		 * vendor display service's sizes: 1080x1920 at 318.98 x 320.84 dpi and
+		 * 1280x960 at 318.75 x 320.84 dpi, whole millimetres each. The nodes
+		 * have no compatible, so they are named by path. On another board
+		 * sharing the model and board id, a panel node at either path with no
+		 * size of its own would take this one: it changes UI scale only.
+		 */
+		primary-panel {
+			match = "match-vendor";
+			target-path = "/soc/qcom,mdss_mdp@ae00000/qcom,mdss_dsi_vtdr6130_fhd_plus_cmd";
+			width-mm = <86>;
+			height-mm = <152>;
+		};
+
+		secondary-panel {
+			match = "match-vendor";
+			target-path = "/soc/qcom,mdss_mdp@ae00000/qcom,mdss_dsi_xingxing_4_5_1280_960_cmd";
+			width-mm = <102>;
+			height-mm = <76>;
+		};
 	};
 };
