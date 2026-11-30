@@ -1,9 +1,9 @@
 # Described supplies, and a powered hall switch
 
 Design date: 2026-11-30. Source baseline: `2ea5cc788` (`feat/qcs7790-smp2p`).
-Status: revision 2, for review by two non-author model families. Revision 1
-(`5202234ad`) was reviewed by DeepSeek V4 Flash and Tencent HY4; appendix A
-lists each finding and where this revision answers it. Nothing is implemented;
+Status: revision 3, for review by two non-author model families. Revisions 1
+(`5202234ad`) and 2 (`a8e96e79f`) were reviewed by DeepSeek V4 Flash and
+Tencent HY4; appendices A and B list each finding and where it is answered. Nothing is implemented;
 the diagnostic branch `diag/lid-bias` is evidence only and is never merged.
 
 ## 1. Problem
@@ -54,9 +54,11 @@ datasheet and measures the timing on the device (section 6.2).
    `machine_dtb=` cannot add or change one.
 3. **No voltage in the description.** The consumer's binding states what it
    needs; the regulator node's DT range bounds it (section 4).
-4. **The hall switch turns its supply on from its worker, after probe returns**,
-   and reports open with its interrupt off until the sensor's output is valid
-   (section 5).
+4. **The hall switch powers its sensor from its own thread, off the boot
+   path, under a 2 s deadline**, and registers its input device only once the
+   sensor's output is valid. Nothing assumes a regulator call returns: a stuck
+   call leaves the switch `failed`, and remove hands the release to the thread
+   instead of waiting for it (section 5).
 5. **One suspend policy: the supply stays on while the device is bound**, in
    every state, so the lid can always wake the device (section 5.4).
 
@@ -166,7 +168,7 @@ Admitted pairs:
 
 | Consumer binding | Supply | Provider rules (section 3.5) |
 |---|---|---|
-| `qcom,hall-switch` (docs/design/lid-switch-binding.md) | `vdd` | provider class `qcom,rpmh-vrm-regulator` or `regulator-fixed`; range covers the binding's request (1.8 V to 1.9 V, or `auxiliaryos,vdd-microvolt`); exclusive; not `regulator-always-on` |
+| `qcom,hall-switch` (docs/design/lid-switch-binding.md) | `vdd` | provider class `qcom,rpmh-vrm-regulator` or `regulator-fixed`; LDO only; range covers the binding's request (1.8 V to 1.9 V, or `auxiliaryos,vdd-microvolt`); exclusive; no parent supply; not always-on or boot-on |
 
 A voltage, a delay or an always-on flag is **not** a supply fact and is not
 added (§2.2).
@@ -203,6 +205,12 @@ wrong description to. This revision bounds it again:
     driver binds (its device stays `stopped`). A rail that a bound driver
     shares cannot be described, so a described consumer can never change the
     voltage another consumer relies on;
+  - **LDO only** (rows that say so, as the hall switch's does): for an RPMh
+    regulator, `qcom,regulator-type` names an LDO (`pmic5-ldo` and the like)
+    and `qcom,resource-name` starts with `ldo`; SMPS, BOB and ARC level
+    resources, which feed CPUs, GPUs, displays and memory, are rejected;
+  - **no parent supply**: the provider names no supply of its own in the live
+    DT, so turning it on takes no other rail's lock (section 5.6);
   - **not always-on**: a node with `regulator-always-on` or
     `regulator-boot-on` is rejected; such a rail already belongs to the
     platform, and a consumer turning it off on remove would be wrong.
@@ -253,63 +261,117 @@ registers at its `qcom,init-voltage` of 1.08 V (r5), below the sensor's
 - Without `vdd-supply`, in the live DT or described, the switch behaves exactly
   as today.
 
-### 5.2 States
+### 5.2 The supply's owner and states
 
-Per hall key with a supply, owned by the driver data:
+A hall key with a supply has one `hall_supply` object. It alone owns the
+regulator handle, and it is reference counted: one reference for the device,
+one for the power-up thread while that thread runs. Whoever drops the last
+reference releases it (section 5.5), so the object outlives a thread that is
+still inside a regulator call.
 
-| State | Supply | `SW_LID` reported | Interrupt |
+| State | Supply | Input device | Interrupt |
 |---|---|---|---|
-| `held` (after get, in probe) | handle held, not enabled | open (0) | off |
-| `powering` (worker) | set_voltage then enable in progress | open | off |
-| `settling` (worker) | enabled, waiting 150 ms | open | off |
-| `live` | enabled | read from the line | on |
-| `retry` (worker) | not enabled after an error | open | off |
+| `held` (probe) | handle held, not enabled | not registered | off |
+| `powering` (thread) | `set_voltage`, then `enable`, in progress | not registered | off |
+| `settling` (thread) | enabled, waiting 150 ms | not registered | off |
+| `live` | enabled | registered, reports the line | on |
+| `failed` | released by the thread once its call returns | not registered | off |
 
 `supply_enabled` is true only after `regulator_enable()` returned 0; disable is
-called only when it is true, and clears it.
+called only when it is true, and clears it. The handle pointer is cleared when
+it is put, so it is put once.
 
 ### 5.3 Driver behaviour
 
-In probe:
+In probe, which is on the synchronous boot path (`driver_scan_all()`,
+`kernel/main.c:396`):
 
-1. `regulator_get_optional(dev, "vdd")`: the only regulator call in probe.
-   `ENODEV`: no supply, today's path. `EPROBE_DEFER`: defer. Another error:
-   fail the probe.
-2. Request the GPIO and pinctrl as today, register the input device with
-   `SW_LID` reported as **open** (0), and leave the line's interrupt
-   **disabled**. Start the worker. Return.
-3. **Every probe failure after step 1 puts the regulator.** The handle is a
-   member of the driver data, and `gpio_keys_release()` puts it (never
-   disables it: nothing has enabled it yet in probe).
+1. `regulator_get_optional(dev, "vdd")`: the only regulator call in probe; it
+   takes `regulator_lock` (a spinlock) and the rdev's lock for a list insert,
+   never an RPMh request. `ENODEV`: no supply, today's path. `EPROBE_DEFER`:
+   defer. Another error: fail the probe.
+2. Request the GPIO and pinctrl as today. Create `hall_supply`, start its
+   **power-up thread** (its own kernel task, not the gpio-keys worker and not a
+   shared workqueue), arm the **start deadline** (step 4), and return. The
+   input device is not registered yet.
+3. The power-up thread: `regulator_set_voltage(1.8 V, 1.9 V)`, then
+   `regulator_enable()`; wait 150 ms (section 5.3.1); read the line; register
+   the input device with that state; start the gpio-keys worker and enable the
+   interrupt with the rescan after enabling, as today; state `live`; drop its
+   reference and exit. A regulator call that returns an error is retried after
+   200 ms while the deadline has not passed.
+4. **Start deadline: 2 s** from the thread's start to `live`. It is a kernel
+   timer, so it fires whatever the thread is doing. If it fires first: state
+   `failed`, a WARN naming the step the thread is in, and nothing else is
+   touched. When the thread's current call returns, it sees `failed`, disables
+   the supply if `supply_enabled`, puts it, drops its reference and exits. A
+   `failed` lid switch has no input device, so nothing reads a stale or clamped
+   state; it is retried only by a rebind (`Reprobe`). 2 s is the sum of the
+   150 ms settle wait, the observed worst regulator call (124 ms, r10) with a
+   wide margin, and the 200 ms retries; it is a property of the driver, not of
+   the machine.
 
-In the worker, before its first scan:
+Lock discipline of the thread: it holds no lock of its own across calls and
+calls no regulator function while holding one. The only locks taken on its
+behalf are the regulator core's `regulator_lock`, the rdev's `lock` and the
+RPMh regulator driver's `rpmh_downstream_data.lock`
+(`qcom-rpmh-regulator/downstream-requests.c:80`), each inside one call, as
+for every consumer. The provider is exclusive (section 3.5), so no other
+AuxiliaryOS consumer waits on that rdev's lock; what the thread can hold up if
+a call never returns is listed in section 5.6.
 
-1. `regulator_set_voltage(1.8 V, 1.9 V)`, then `regulator_enable()`; on success
-   set `supply_enabled`.
-2. Wait **150 ms**, checking `stopping` every 10 ms. The datasheet gives the
-   period `Tp` as 50 ms typical, 100 ms maximum, and states "After applying
-   power supply, it takes one cycle of period (TP) to become definite output"
-   (ROHM No.10045EGT02, 2011.12 Rev.G, page 8, BU52053NVX table, note ※22;
-   startup time 48 µs, page 22). 150 ms is the maximum period plus half of it.
-   The device test (section 6.2) can lengthen it, never shorten it.
-3. Read the line, report the state, enable the interrupt, and rescan once
-   after enabling, as today.
+On remove, and on every probe failure after the thread started:
 
-On error from `set_voltage` or `enable`: log it with the error, stay in
-`retry` with `SW_LID` open and the interrupt off, and try again after 1 s, then
-2 s, 4 s, up to 30 s between tries, logging only when the error changes. Retries
-continue while bound; each try checks `stopping` first. Reporting open while
-the sensor is unpowered is the safe state: a lid-close policy (screen off)
-never acts on a sensor that cannot be read, and the interrupt is never enabled
-on a clamped line, so it cannot produce edges that look like lid events.
+1. Disable the interrupt if it was enabled, and stop the gpio-keys worker if it
+   was started (both exist only in `live`).
+2. Set `stopping` and wait for the power-up thread to exit, **at most 3 s**,
+   on a wait queue the thread signals as it exits
+   (`wait_queue_wait_guarded_uninterruptible_timeout()`), never `task_join()`
+   without a bound.
+3. If it exited: release the supply (disable if enabled, then put), drop the
+   device's reference, and complete the remove.
+4. If it did not: log WARN with the thread's state, detach the thread
+   (`task_detach()`), mark the supply `leaked` in the driver's status, and drop
+   only the device's reference. The `hall_supply` object, its handle and the
+   GPIO stay allocated; the thread, when its call returns, releases them as the
+   last reference holder. The remove returns an error, so the device core
+   keeps the device `remove_pending` (`gpio-keys.c` already sets it when
+   cleanup fails); nothing the thread may still touch is freed.
 
-On remove (and on every probe failure after the worker started): disable the
-interrupt, set `stopping`, join the worker, then disable the supply if
-`supply_enabled`, then put it. The join is bounded (section 5.5), so remove
-always completes, and the supply is never touched while the worker might still
-be using the handle.
+The cleanup itself is reworked so that it never returns early: today
+`gpio_keys_cleanup()` returns at the first failure of IRQ unregister, worker
+stop or input unregister (`gpio-keys.c:320-331`), before
+`gpio_keys_release()`. It will run every step, remember the first error, and
+always reach the supply release (or the hand-off of step 4).
+
+#### 5.3.1 Settle wait
+
+150 ms, checking `stopping` and `failed` every 10 ms. The datasheet gives the
+period `Tp` as 50 ms typical, 100 ms maximum, and states "After applying power
+supply, it takes one cycle of period (TP) to become definite output" (ROHM
+No.10045EGT02, 2011.12 Rev.G, page 8, BU52053NVX table, note ※22; startup time
+48 µs, page 22). 150 ms is the maximum period plus half of it. The device test
+(section 6.2) can lengthen it, never shorten it.
+
+#### 5.3.2 Releasing the handle: a regulator core change
+
+`regulator_put_checked()` first restores the voltage request
+(`regulator_set_voltage(reg, 0, INT_MAX)`) and returns early if that fails,
+before it unlinks the consumer and lowers `open_count`
+(`kernel/drivers/power/regulator/core/core.c:554-571`). A failed put therefore
+leaks the consumer, and `regulator_put()` ignores the error.
+
+This series changes it: the consumer is always unlinked, `open_count` always
+lowered and the handle always freed; the voltage re-evaluation over the
+remaining consumers runs after the unlink, and its error is returned (and
+logged) without undoing the release. The rail keeps its last voltage if that
+fails, which no remaining consumer can object to: the remaining consumers'
+own requests were already in force. The same holds for the load reset. A
+caller that gets an error from `regulator_put_checked()` has still released
+the handle. A selftest covers a put whose voltage re-evaluation fails.
 
 ### 5.4 Suspend
+
 
 One policy: **while the device is bound, its supply stays on in every state,
 including any future system suspend.** It is turned off only on remove. The
@@ -320,35 +382,50 @@ regardless, `irq_set_irq_wake` in `hall_switch.ko`). Arming the interrupt for
 wake, and rescanning on resume, belong to the suspend design; this design only
 guarantees that the sensor is powered when that design needs it.
 
-### 5.5 Can a regulator call block?
+### 5.5 Ownership when a thread outlives its device
 
-Revision 1 assumed an RPMh request might never return, from two boots (r4, r8)
-that stalled before ADB. Further runs show that assumption was wrong:
+The `hall_supply` reference count is what makes step 4 of the remove safe:
 
-- **The RPMh path is bounded by construction.** `rpmh_send_active()` returns
-  `EBUSY` at once when a TCS is busy or a command for the same resource is in
-  flight, and `rpmh_wait_for_tcs()` polls at most 10 ms before returning
-  `ETIMEDOUT` (`kernel/drivers/soc/qcom/rpmh-rsc/core.c:293-376`). The RPMh
-  regulator driver has no retry loop. No regulator notifier is registered on
-  this platform. The regulator core drops `rdev->lock` before it publishes the
-  change on the bus (`control.c:70-71`, `core.c:578-588`). So a regulator call
-  holds `rdev->lock` (and the RPMh regulator's own `data->lock`) for at most
-  the bounded RPMh time, and every other consumer waiting on those locks waits
-  at most that long.
-- **The stalls were not caused by regulator calls.** r9 and r10 ran the same
-  set-voltage, enable, disable sequence about 7 s into boot, the time of the r4
-  stall, on a dedicated thread (r9) and on the system workqueue exactly as r8
-  did (r10, the r8 image unchanged): every call returned within 1 to 124 ms and
-  boot completed. The r8 image stalled once and booted normally once. Both
-  stalls have the same signature (USB gadget up, no ADB until the 300 s
-  timeout) and are tracked as an intermittent boot stall, independent of this
-  design (open item 23; baseline rate in section 8).
+- the device holds one reference from probe until remove (or until a probe
+  failure unwinds);
+- the power-up thread holds one from its start until it exits;
+- the holder that drops the last reference releases the supply (disable if
+  `supply_enabled`, then put) and frees the object, the GPIO and the driver
+  data it pins.
 
-So the worker's regulator calls are bounded, the worker can always be joined,
-and remove does not need a "never returns" path. Probe still makes no
-`set_voltage` or `enable` call, because powering up and waiting 150 ms has no
-place on the synchronous boot path (`driver_scan_all()` runs every probe in
-turn, `kernel/main.c:396`).
+So a thread stuck in a regulator call never runs on freed memory, and a remove
+never waits on it beyond its 3 s bound. If the call never returns at all, the
+object stays allocated and listed as `leaked`; that is the cost, and it is
+visible.
+
+### 5.6 What a call that never returns can hold up
+
+This design does not assume that every regulator call returns. The RPMh path
+is bounded in the cases read (`rpmh_send_active()` returns `EBUSY` at once
+when a TCS is busy or a command for the same resource is in flight, and
+`rpmh_wait_for_tcs()` polls at most 10 ms, `rpmh-rsc/core.c:293-376`), and r9
+and r10 measured every call returning within 1 to 124 ms about 7 s into boot;
+but the cause of the intermittent boot stall (section 8) is unknown, and some
+loops (`rpmh_tcs_write_sync()`'s readback, the million-iteration wait before
+the timer is up, `rpmh-rsc/core.c:78`, `:295`) are bounded only by iteration
+count. If the power-up thread's call never returns:
+
+- **boot**: not held up. The thread is not on the boot path: probe has
+  returned, and no probe, init step or ADB start waits for it;
+- **the hall switch**: `failed` at 2 s, no input device, WARN logged;
+- **remove**: returns within 3 s, `leaked`, `remove_pending` (5.3, 5.5);
+- **other consumers of the same rail**: none, by the exclusive rule (3.5);
+- **readers of the rail's bus `State`**, which take its rdev lock: they block
+  until the call returns. These are userspace readers of one object;
+- **the rail's parent supply**: a provider with a parent supply would have its
+  parent's lock taken during the parent's enable. Section 3.5 adds a rule: a
+  described provider must name no parent supply in the live DT. LDOG2's node
+  names none;
+- **other RPMh requests**: a call stuck after claiming a TCS leaves that TCS
+  busy; other active requests then get `EBUSY` or use another TCS, and never
+  wait for it (`rpmh_send_active()`). Their callers see an error, not a hang.
+  This is the one effect outside the hall switch, and the WARN at the deadline
+  names it so that the next error elsewhere can be traced to it.
 
 ## 6. Tests
 
@@ -360,40 +437,58 @@ Written first, red on the pre-change commit or by mutation:
   resolves; an unregistered `(binding, supply)` pair is not served; a property
   from a non-embedded source is `rejected: not embedded`; a target that already
   has `vdd-supply` shadows it; two entries for the same node reject the
-  property; a path to the target itself, to a disabled node, to a node outside
-  the provider classes, to a node whose range does not cover 1.8 V to 1.9 V, to
-  an always-on or boot-on regulator, and to a rail another enabled node with a
-  matching driver references, is each rejected with its reason; a reference
-  from a node with no matching driver does not count.
+  property; a path to the target itself, to a disabled node, to a node under a
+  disabled ancestor, to a node outside the provider classes, to a non-LDO, to a
+  node whose range does not cover 1.8 V to 1.9 V, to an always-on or boot-on
+  regulator, to a regulator with a parent supply, and to a rail another enabled
+  node with a matching driver references, is each rejected with its reason; a
+  reference from a node with no matching driver does not count.
+- **Runtime sources, end to end:** after a runtime `Load` of a description
+  with a described supply, and after `Clear`, the bound hall switch's supply is
+  unchanged and `Info` shows the loaded property `rejected: not embedded`.
 - **Regulator core:** `regulator_get_optional(dev, "vdd")` on a node without
   `vdd-supply` returns the described regulator; without a description it still
   returns `ENODEV`; a described regulator that has not registered defers, and
   the property shows `pending`, then `bound` once it registers.
+  `regulator_put_checked()` whose voltage re-evaluation fails still unlinks the
+  consumer, lowers `open_count` and returns the error (5.3.2).
 - **Hall switch, with a fake regulator and a fake GPIO chip:**
-  - probe calls only `regulator_get_optional()` among regulator functions;
-  - the worker requests 1.8 V to 1.9 V, enables, and reads only after 150 ms;
-  - `SW_LID` stays open and the interrupt off until then;
-  - an `enable` error keeps it open with the interrupt off and retries with
-    backoff 1, 2, 4 s, logging once per distinct error;
-  - every probe failure after the get puts the regulator (open count back to
-    its value before probe), with no disable;
-  - remove during `settling`, during `retry`, and in `live` each joins the
-    worker and leaves the regulator's use count and open count as before
-    probe;
-  - a fake regulator whose enable takes 50 ms and holds its lock delays a
-    second consumer of another regulator by nothing and a second consumer of
-    the same regulator (live-DT shared, not described) by at most that time;
+  - probe calls only `regulator_get_optional()` among regulator functions and
+    returns before the thread's first call;
+  - the thread requests 1.8 V to 1.9 V, enables, reads only after 150 ms, and
+    only then registers the input device and enables the interrupt;
+  - an `enable` error is retried every 200 ms and, still failing at 2 s, leaves
+    the switch `failed` with no input device and the supply released;
+  - **a fake `enable` that never returns** (it blocks on a test gate):
+    probe returns; another device's probe that runs after it completes; a
+    second consumer of a different fake regulator enables and disables
+    normally; at 2 s the switch is `failed` with a WARN; a remove returns within
+    3 s with an error and `leaked`; opening the gate afterwards lets the thread
+    disable, put and free, and the regulator's open and use counts return to
+    their values before probe;
+  - every probe failure after the get, including a failure to start the
+    thread, puts the regulator exactly once;
+  - remove in `held`, `powering`, `settling` and `live` each leaves open and
+    use counts as before probe, with no double put;
+  - cleanup with a failing IRQ unregister, and with a failing input
+    unregister, still releases the supply;
   - no supply: today's behaviour unchanged (existing lid-switch suite).
 
 ### 6.2 On the device
 
-RAM boots after review and merge:
+RAM boots after review and merge. A boot that stalls before ADB (section 8) is
+recorded as a stall and rerun; it is not a hall result.
 
 - the description resolves and `Info` lists `vdd-supply-node` as `bound`;
-- after power-up, the line sampled every millisecond for 300 ms with the lid
-  open, five boots. **Pass:** the latest settle time `t` satisfies
-  `1.5 × t ≤ 150 ms`. Otherwise the wait becomes `1.5 × t` rounded up to 10 ms
-  and this test is repeated; the wait is never shortened below 150 ms;
+- settle time: after power-up, the line is sampled every millisecond with the
+  lid open, five boots, over a window of `max(300 ms, 2 × W)`, where `W` is the
+  settle wait in the build under test. `t` is the latest time after `enable`
+  returned at which the line last changed. **Pass:** the line is stable before
+  the window ends in every boot, and `W ≥ 1.5 × t` for the largest `t`. **Fail,
+  not settled:** any boot where the line still changes at the window's end.
+  **Fail, wait too short:** `W < 1.5 × t`; then `W` becomes `1.5 × t` rounded up
+  to 10 ms (never below 150 ms), the image is rebuilt and the five boots are
+  repeated with the new `W`;
 - a person opens and closes the lid several times: `SW_LID` follows each
   change and the IRQ count rises;
 - LDOG2's `State` shows one user while bound and none after an unbind.
@@ -403,30 +498,36 @@ RAM boots after review and merge:
 - `docs/design/machine-description.md`: rule in §4.4, row in §8, sentence in
   §5.3.
 - `docs/design/lid-switch-binding.md`: `vdd-supply`, `auxiliaryos,vdd-microvolt`,
-  the open-until-powered rule.
+  the rule that a powered switch has no input device until its sensor is valid.
 - `kernel/firmware/machine/`: validation, provider rules,
   `machine_description_supply()` and its status.
-- `kernel/drivers/power/regulator/core/core.c`: fallback in `lookup_supply_node()`.
+- `kernel/drivers/power/regulator/core/core.c`: fallback in `lookup_supply_node()`;
+  `regulator_put_checked()` always releases (5.3.2).
 - `kernel/drivers/interaction/input/button/gpio-keys.c`: supply handling.
 - `data/machine/retroid-pocket-duo.dts`: the `lid` entry.
 - Selftests under `kernel/tests/`.
 
 ## 8. Open items and premises
 
-- **Item 23, intermittent boot stall.** It happens without any diagnostic
-  code: of four consecutive RAM boots of `423a6bbdc` (the merged gamepad and
-  lid switch, no diagnostics, no hook), the fourth stalled with the same
-  signature as r4 and r8 (USB gadget up at 17 s, no ADB until the 300 s
-  timeout); the series stopped there by rule. Across all of this device's RAM
-  boots on 2026-11-30, 3 of 14 stalled (r4, r8, base4). Tracked with the
-  display-console/bootlogo flake. This design does not depend on it, and its
-  device tests count a stall as a stall, not as a hall result, rerunning the
-  boot once.
+- **Item 23, intermittent boot stall: an independent problem.** It happens
+  without any diagnostic code: of four consecutive RAM boots of `423a6bbdc`
+  (the merged gamepad and lid switch, no diagnostics, no hook), the fourth
+  stalled with the same signature as r4 and r8 (USB gadget up at 17 s, no ADB
+  until the 300 s timeout); the series stopped there by rule. Across all of
+  this device's RAM boots on 2026-11-30, 3 of 14 stalled (r4, r8, base4). Its
+  cause is unknown and is investigated separately (screen console photographs,
+  then bisection), together with the display-console/bootlogo flake. **This
+  design does not depend on its cause**: section 5.6 lists what holds whether
+  or not a regulator call returns, and no protection here relies on the stall
+  being unrelated to regulators.
 - **Unknown part.** The timing is the reference part's; section 6.2 measures it.
 - **Rail mapping inferred.** LDOG2 is established by r7; the DSP string order
   is supporting evidence only.
 
 ## Appendix A. Review of revision 1
+
+(Kept as written for revision 2. The answers to Flash 1 and 2 and HY4 4, which
+relied on regulator calls returning, are superseded by appendix B.)
 
 DeepSeek V4 Flash (`review-hallsupply-flash-20261130.md`, must_fix=5):
 
@@ -459,3 +560,32 @@ Tencent HY4 (`review-hallsupply-hy4-20261130.md`, must_fix=3):
 7. Lifetime and shared counts: as Flash 3 (5.2, 5.3, 3.5).
 8. Security: as Flash 5 (3.5).
 10. Tests: section 6 extended as listed there.
+
+## Appendix B. Review of revision 2
+
+DeepSeek V4 Flash (`review-hallsupply2-flash-20261130.md`, must_fix=3):
+
+- B1, isolation of a stuck worker: the power-up runs on its own thread off the
+  boot path, under a 2 s start deadline enforced by a timer (5.3); remove waits
+  at most 3 s and otherwise hands the release to the thread through a
+  reference count, freeing nothing the thread may touch (5.3, 5.5); what a call
+  that never returns can still hold up is listed, without assuming it returns
+  (5.6); a test with an `enable` that never returns (6.1).
+- B2, put as a release: one owner, the `hall_supply` object, put once with the
+  pointer cleared (5.2); cleanup runs every step instead of returning early
+  (5.3); `regulator_put_checked()` always unlinks and lowers the count, a core
+  change with its own test (5.3.2); tests for put failure, IRQ and input
+  unregister failures and double put (6.1).
+- B3, the device threshold: pass is `W ≥ 1.5 × t` for the wait `W` under test,
+  with an unsettled line a failure and the window `max(300 ms, 2 × W)` (6.2).
+- Also: disabled-ancestor rejection test and runtime `Load`/`Clear` end-to-end
+  test (6.1).
+
+Tencent HY4 (`review-hallsupply2-hy4-20261130.md`, must_fix=1):
+
+- The stuck-worker protection: as Flash B1 (5.3, 5.5, 5.6, 6.1), and section 8
+  now states that no protection relies on the stall's cause.
+- Residual trust (a CPU, GPU or display rail of the same class): the provider
+  rules add LDO-only and no-parent-supply (3.5).
+- The `data->lock` citation: it is `rpmh_downstream_data.lock`, taken in
+  `qcom-rpmh-regulator/downstream-requests.c:80` (5.3).
