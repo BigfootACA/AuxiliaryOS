@@ -32,7 +32,7 @@ static void usbdev_close_reader_hook(usb_device*udev,void*private){
 	if(observed)*observed=udev&&udev->configuration_readers!=0;
 }
 
-typedef struct usbdev_claim_race{
+struct usbdev_claim_race{
 	file*fo;
 	mm_struct*mm;
 	uintn_t base;
@@ -46,17 +46,59 @@ typedef struct usbdev_claim_race{
 	int probe_result;
 	char path[64];
 	bool global_lock_available;
-}usbdev_claim_race;
+};
+
+static void usbdev_close_force_unregistered(usb_device*udev,void*private){
+	bool*forced=private;
+	if(udev){
+		udev->unregistering=true;
+		udev->registered=false;
+	}
+	if(forced)*forced=true;
+}
+
+static void test_usbdev_close_releases_claim(
+	usb_device*udev,mm_struct*mm,uintn_t base
+){
+	file*probe=NULL;
+	char path[64];
+	unsigned number=0;
+	intn_t result=-1;
+	bool forced=false;
+	snprintf(path,sizeof(path),"/dev/bus/usb/%03d/%03u",
+		udev->bus->busnum,udev->address);
+	check(
+		!file_open(NULL,&probe,path,FILE_RW)&&probe,
+		"open a usbfs fd for ENODEV claim cleanup"
+	);
+	if(!probe)return;
+	check(
+		!mm_write_user(mm,base,&number,sizeof(number))&&
+		!file_ioctl(probe,USBDEVFS_CLAIMINTERFACE,base,mm,&result),
+		"claim an interface before forcing usbfs close ENODEV"
+	);
+	usbdev_set_close_before_read_test_hook(
+		usbdev_close_force_unregistered,&forced
+	);
+	file_unref(probe);
+	usbdev_set_close_before_read_test_hook(NULL,NULL);
+	check(
+		forced&&udev->interfaces[0].claim_owner==NULL,
+		"release usbfs claims when close configuration read returns ENODEV"
+	);
+	udev->registered=true;
+	udev->unregistering=false;
+}
 
 static void usbdev_claim_pause(usb_device*udev,void*private){
-	usbdev_claim_race*race=private;
+	struct usbdev_claim_race*race=private;
 	(void)udev;
 	complete(&race->claim_entered);
 	(void)wait_for_completion_timeout(&race->claim_release,1000);
 }
 
 static int usbdev_claim_worker(void*private){
-	usbdev_claim_race*race=private;
+	struct usbdev_claim_race*race=private;
 	unsigned number=0;
 	intn_t result=-1;
 	mm_write_user(race->mm,race->base,&number,sizeof(number));
@@ -68,7 +110,7 @@ static int usbdev_claim_worker(void*private){
 }
 
 static int usbdev_lock_probe_worker(void*private){
-	usbdev_claim_race*race=private;
+	struct usbdev_claim_race*race=private;
 	file*probe=NULL;
 	if(!wait_for_completion_timeout(&race->claim_entered,1000)){
 		race->global_lock_available=usbdev_test_global_lock_available();
@@ -80,7 +122,7 @@ static int usbdev_lock_probe_worker(void*private){
 }
 
 static void test_usbdev_claim_lock_order(file*fo,usb_device*udev,mm_struct*mm,uintn_t base){
-	usbdev_claim_race race={.fo=fo,.mm=mm,.base=base};
+	struct usbdev_claim_race race={.fo=fo,.mm=mm,.base=base};
 	cpumask_t online;
 	int first,second;
 	completion_init(&race.claim_entered,"usbfs-claim-entered");
@@ -417,6 +459,7 @@ file*test_usbfs_abi(usb_test_state*state,usb_device*udev){
 	);
 #ifdef CONFIG_FULL_SELFTEST
 	test_usbdev_claim_lock_order(fo,udev,mm,base);
+	test_usbdev_close_releases_claim(udev,mm,base);
 #endif
 	configuration=udev->config.bConfigurationValue;
 	{
