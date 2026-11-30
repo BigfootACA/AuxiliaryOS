@@ -13,7 +13,8 @@ kifs-libraries := libc libcoro libconf libcompress libimage liblvgl libgui libmx
 kifs-units := confd sshd logd syslog getty bootmgrd portald bluetoothd desktop-session netd \
 	dhcpd dnsd dnsd-socket modemd app-registry httpd
 kifs-test-units := role-probe test-role-service test-role-admin test-role-userns \
-	test-role-admin-drop test-role-untrusted test-role-pending-admin-drop
+	test-role-admin-drop test-role-untrusted test-role-pending-admin-drop \
+	test-role-accessibility test-role-accessibility-other
 kifs-test-programs := role-probe role-probe-other
 ifeq ($(TEST_PROVIDERS),1)
 kifs-programs += test-provider
