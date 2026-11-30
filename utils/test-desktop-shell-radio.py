@@ -165,6 +165,17 @@ def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
     guest = Desktop.__new__(Desktop)
     try:
         guest.__init__(build, output, qemu_args=qemu_args, cmdline=cmdline)
+        call = guest.call
+
+        def resilient_call(*args, **kwargs):
+            for _ in range(10):
+                try:
+                    return call(*args, **kwargs)
+                except json.JSONDecodeError:
+                    time.sleep(0.1)
+            raise AssertionError("QEMU IPCBUS reply remained malformed")
+
+        guest.call = resilient_call
         if name == "wifi-fixture":
             wait_kernel_wifi(guest)
             guest.command("esysctl stop netd")
