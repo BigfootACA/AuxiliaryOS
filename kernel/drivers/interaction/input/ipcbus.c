@@ -494,15 +494,17 @@ static int input_object_generation_read(ipcbus_writer*w,
 
 static int input_object_capabilities_read(ipcbus_writer*w,
 	const ipcbus_kread*read,void*priv){
+	/* GamepadLayout, last, only on a gamepad whose protocol states its layout. */
 	static const char*const properties[]={
 		"Device","Instance","Info","SupportedEvents","Axes","Keys",
 		"Switches","Leds","Properties","Sounds","Repeat","Keymap",
-		"Multitouch","Effects","GamepadLayout","Generation","Capabilities",
+		"Multitouch","Effects","Generation","Capabilities","GamepadLayout",
 	};
 	static const char*const methods[]={"Snapshot","Open","CreateVirtual"};
 	static const char*const channels[]={"Changed"};
-	(void)read;(void)priv;
-	write_capabilities(w,properties,ARRAY_SIZE(properties),NULL,0,methods,
+	struct input_object*object=priv;
+	(void)read;
+	write_capabilities(w,properties,ARRAY_SIZE(properties)-(object->gamepad_layout?0U:1U),NULL,0,methods,
 		ARRAY_SIZE(methods),channels,ARRAY_SIZE(channels));
 	return w->error;
 }
@@ -665,7 +667,7 @@ static int input_write_gamepad_layout(ipcbus_writer*w,input_dev*dev){
 	static const char*const pressing[]={"none","decreases"};
 	static const char*const signs[]={"unknown","positive","negative"};
 	const input_gamepad_layout*layout=dev->gamepad_layout;
-	if(!layout){ipcbus_write_null(w);return w->error;}
+	if(!layout)return ENOENT;
 	ipcbus_write_map_begin(w);
 	ipcbus_write_key(w,"protocol");ipcbus_write_string(w,layout->protocol?:"");
 	ipcbus_write_key(w,"axes");ipcbus_write_array_begin(w);
@@ -2336,8 +2338,14 @@ static int input_object_create(const input_record*record){
 	CREATE_PROP(keymap,"Keymap",input_keymap_read,0400);
 	CREATE_PROP(multitouch,"Multitouch",input_multitouch_read,0400);
 	CREATE_PROP(effects,"Effects",input_effects_read,0444);
-	/* Root's only: desktop-session reads it; applications get mappings through their window. */
-	CREATE_PROP(gamepad_layout,"GamepadLayout",input_gamepad_layout_read,0400);
+	/*
+	 * Only a gamepad whose protocol states its layout has one, root's only:
+	 * desktop-session reads it; applications get mappings through their window.
+	 */
+	input_dev*described=input_endpoint_device(object->endpoint);
+	bool layout=described&&described->gamepad_layout;
+	if(described)input_device_put(described);
+	if(layout)CREATE_PROP(gamepad_layout,"GamepadLayout",input_gamepad_layout_read,0400);
 	CREATE_PROP(generation_prop,"Generation",input_object_generation_read,0444);
 	CREATE_PROP(capabilities,"Capabilities",input_object_capabilities_read,0444);
 #undef CREATE_PROP
