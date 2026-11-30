@@ -182,6 +182,7 @@ static const vendor fans[]={
 	{"bad-ppr",0,0,PERIOD,11,0,0,1,0,10000,-1,NULL,0},
 	{"fan-levels",0,0,PERIOD,13,0,0,1,0,10000,-1,vendor_in_levels,4},
 	{"fan-irq-no-fg",1,0,PERIOD,14,0,0,1,0,10000,-1,NULL,0},
+	{"fan-switch-supply",3,0,PERIOD,16,0,0,1,0,10000,-1,NULL,0},
 	{"fan-shutdown",2,0,PERIOD,12,0,0,1,0,10000,-1,NULL,0},
 };
 
@@ -208,6 +209,7 @@ static int build(void){
 	if(n<0||fdt_setprop_string(tree,n,"compatible","pwm-fan")||fdt_setprop(tree,n,"pwms",pwm,sizeof(pwm)))return EIO;
 	n=fdt_add_subnode(tree,0,"fan-rail");
 	if(n<0||fdt_setprop_string(tree,n,"regulator-name","fan-rail")||fdt_setprop_u32(tree,n,"phandle",40))return EIO;
+	if(fdt_setprop_u32(tree,fdt_path_offset(tree,"/fan-switch-supply"),"fan-supply",40))return EIO;
 	n=fdt_add_subnode(tree,0,"linux-fan-supply");
 	if(n<0||fdt_setprop_string(tree,n,"compatible","pwm-fan")||fdt_setprop(tree,n,"pwms",pwm,sizeof(pwm))||
 		fdt_setprop_u32(tree,fdt_path_offset(tree,"/linux-fan-supply"),"fan-supply",40))return EIO;
@@ -463,6 +465,15 @@ static void linux_tests(const driver*fan_driver){
 		r=set_state(fan,0);
 		check(r==EIO&&rail.enabled&&duty_near(1,PERIOD),"a supply that will not cut keeps the PWM driving the fan");
 		check(!set_state(fan,0)&&!rail.enabled&&pwm_off(1),"the next try cuts the supply, then the PWM");
+		destroy(fan);
+		/* A switch cut, then a supply that will not cut: the fan is unpowered, and must power up again. */
+		fan=create(fan_driver,"/fan-switch-supply","fan-switch-supply");
+		r=fan?driver_call_probe(fan):ENOMEM;
+		check(!r&&level[16]==1&&rail.enabled,"a vendor fan with a switch and a supply runs");
+		rail.disable_error=EIO;
+		r=set_state(fan,0);
+		check(r==EIO&&level[16]==0&&cur_state(fan)==0,"its supply will not cut, but the switch did: reported, level 0");
+		check(!set_state(fan,1)&&level[16]==1&&duty_near(3,10039),"the next rise powers the switch again");
 		destroy(fan);
 		check(!regulator_unregister(rail.rdev),"release the fan supply");
 	}
