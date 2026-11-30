@@ -182,6 +182,13 @@ def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
             wait_unit(guest, "netd", "stopped")
             guest.command("esysctl start netd")
             wait_unit(guest, "netd", "running")
+            kernel_link = guest.command(
+                "busctl get /kernel/wireless/phy0 NetworkInterface || true")
+            if "/kernel/network/Links/" in kernel_link:
+                kernel_link = kernel_link.split('"')[1]
+                guest.command(
+                    f"busctl call {shlex.quote(kernel_link)} SetLink "
+                    f"{shlex.quote(json.dumps({'up': True}))} || true")
             for command in (
                     "busctl call /kernel/wireless Phys",
                     "busctl get /kernel/wireless/phy0 Info || true",
