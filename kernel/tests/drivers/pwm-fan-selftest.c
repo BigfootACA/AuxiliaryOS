@@ -138,6 +138,8 @@ static int vendor_fan(const vendor*v){
 }
 
 static const uint32_t bad_levels[]={0,100,50};
+static const uint32_t one_level[]={0};
+static const uint32_t custom_levels[]={0,40,128,255};
 static const vendor fans[]={
 	{"fan-a",3,0,PERIOD,5,0,6,1,0,10000,PERIOD,NULL,0},
 	{"fan-b",2,0,PERIOD,7,0,8,1,1,10000,-1,NULL,0},
@@ -152,6 +154,10 @@ static const vendor fans[]={
 	{"bad-duty-full",0,0,PERIOD,11,0,0,1,0,(int)PERIOD,-1,NULL,0},
 	{"bad-state",0,0,PERIOD,11,0,0,1,2,10000,-1,NULL,0},
 	{"bad-levels",0,0,PERIOD,11,0,0,1,0,10000,-1,bad_levels,3},
+	{"bad-levels-one",0,0,PERIOD,11,0,0,1,0,10000,-1,one_level,1},
+	{"bad-period-malformed",0,0,PERIOD,11,0,0,1,0,10000,-1,NULL,0},
+	{"fan-levels",0,0,PERIOD,13,0,0,1,0,10000,-1,custom_levels,4},
+	{"fan-shutdown",2,0,PERIOD,12,0,0,1,0,10000,-1,NULL,0},
 };
 
 static int build(void){
@@ -163,6 +169,9 @@ static int build(void){
 	n=fdt_add_subnode(tree,0,"pwm");
 	if(n<0||fdt_setprop_u32(tree,n,"phandle",2)||fdt_setprop_u32(tree,n,"#pwm-cells",3))return EIO;
 	for(size_t i=0;i<ARRAY_SIZE(fans);i++)if(vendor_fan(&fans[i]))return EIO;
+	/* Present but not one cell: malformed, not absent. */
+	if(fdt_setprop_u64(tree,fdt_path_offset(tree,"/bad-period-malformed"),"gpio5-pwm-period-ns",PERIOD))return EIO;
+	if(fdt_setprop_u32(tree,fdt_path_offset(tree,"/fan-shutdown"),"fan-shutdown-percent",50))return EIO;
 	n=fdt_add_subnode(tree,0,"linux-fan");
 	const fdt32_t pwm[4]={cpu_to_fdt32(2),cpu_to_fdt32(1),cpu_to_fdt32(PERIOD),0};
 	if(n<0||fdt_setprop_string(tree,n,"compatible","pwm-fan")||fdt_setprop(tree,n,"pwms",pwm,sizeof(pwm)))return EIO;
@@ -250,6 +259,12 @@ static void default_and_order_tests(const driver*fan_driver){
 	gpio_error=EIO;
 	r=set_state(fan,1);
 	check(r&&level[5]==0&&pwm_off(3)&&cur_state(fan)==0,"a switch error on a change leaves the fan off");
+	check(!set_state(fan,1)&&level[5]==1,"run at the vendor level");
+	gpio_error=EIO;
+	r=set_state(fan,0);
+	check(r==EIO&&level[5]==1&&duty_near(3,10039)&&cur_state(fan)==1,
+		"a switch that will not cut reports the error and keeps the PWM driving the running fan");
+	check(!set_state(fan,0)&&level[5]==0&&pwm_off(3),"the next try powers the fan down");
 
 	/* 4. Reboot powers the fan down, even with its lock held elsewhere. */
 	check(!set_state(fan,1)&&level[5]==1,"the fan runs again");
@@ -262,12 +277,34 @@ static void default_and_order_tests(const driver*fan_driver){
 	pwm_fan_test_reboot(fan);
 	check(level[5]==0,"the reboot notifier cuts the switch without the lock");
 	(void)pwm_fan_test_hold_lock(fan,false);
+	check(set_state(fan,2)==ECANCELED&&level[5]==0,"after the reboot notifier nothing powers the fan again");
 
 	/* 5. Remove leaves it off and takes the readings away. */
+	destroy(fan);
+	fan=create(fan_driver,"/fan-a","fan-a");
+	r=fan?driver_call_probe(fan):ENOMEM;
+	hwmon_device*held=hwmon_device_get("fan-a");
+	r=fan&&held?driver_call_remove(fan):ENOMEM;
+	check(r==EBUSY&&!reading("fan-a",HWMON_SENSOR_PWM,&value),"remove with the readings in use fails and frees nothing");
+	if(held)hwmon_device_put(held);
 	r=fan?driver_call_remove(fan):ENOMEM;
 	check(!r&&level[5]==0&&pwm_off(3),"remove leaves the fan off");
 	check(reading("fan-a",HWMON_SENSOR_PWM,&value)==ENODEV,"remove unregisters the readings");
 	if(fan)(void)device_unregister(fan);
+
+	fan=create(fan_driver,"/fan-shutdown","fan-shutdown");
+	r=fan?driver_call_probe(fan):ENOMEM;
+	check(!r&&level[12]==1&&!pwm_fan_test_hold_lock(fan,true),"a fan with fan-shutdown-percent runs; hold its lock");
+	pwm_fan_test_reboot(fan);
+	check(level[12]==0,"reboot cuts its switch too, lock held or not");
+	(void)pwm_fan_test_hold_lock(fan,false);
+	destroy(fan);
+
+	fan=create(fan_driver,"/fan-levels","fan-levels");
+	r=fan?driver_call_probe(fan):ENOMEM;
+	check(!r&&cur_state(fan)==2&&duty_near(0,20078)&&level[13]==1,
+		"with cooling-levels the fan starts at the lowest level at or above the vendor duty");
+	destroy(fan);
 
 	fan=create(fan_driver,"/fan-b","fan-b");
 	r=fan?driver_call_probe(fan):ENOMEM;
@@ -289,7 +326,8 @@ static void polarity_tests(const driver*fan_driver){
 
 static void validation_tests(const driver*fan_driver){
 	static const char*const bad[]={"bad-no-switch","bad-switch-ref","bad-period-zero","bad-period-mismatch",
-		"bad-duty-missing","bad-duty-zero","bad-duty-full","bad-state","bad-levels"};
+		"bad-duty-missing","bad-duty-zero","bad-duty-full","bad-state","bad-levels","bad-levels-one",
+		"bad-period-malformed"};
 	for(size_t i=0;i<ARRAY_SIZE(bad);i++){
 		char path[40],name[64];
 		snprintf(path,sizeof(path),"/%s",bad[i]);
