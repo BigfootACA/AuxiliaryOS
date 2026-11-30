@@ -79,6 +79,9 @@ struct mcu_poweroff{
 	delayed_work work;
 	unsigned retry_ms;
 	bool closed,asleep;
+	/* The client is put: what is left is to wake the gamepads that deferred on it. */
+	bool released;
+	unsigned rescans;
 };
 
 static void mcu_gamepad_report(void*ctx,const uint8_t data[MCU_REPORT_USED]);
@@ -277,16 +280,37 @@ static const driver mcu_gamepad_driver;
 /* Power-offs that finished: a probe that met a held client retries when this moved meanwhile. */
 static uint64_t mcu_poweroffs_done;
 
+#define MCU_RESCAN_MS 20U
+#define MCU_RESCANS 250U
+
+/*
+ * Wakes the gamepads under the UART that deferred on the held client. One
+ * still probing may defer only after a pass: while any is, it looks again,
+ * every 20 ms for at most 5 s.
+ */
+static bool mcu_poweroff_rescan(mcu_poweroff*off){
+	size_t probing=0;
+	(void)device_probe_deferred_children(off->host,&mcu_gamepad_driver,&probing);
+	if(!probing||off->rescans++>=MCU_RESCANS)return false;
+	(void)schedule_delayed_work(&off->work,MCU_RESCAN_MS);
+	return true;
+}
+
 #ifdef CONFIG_FULL_SELFTEST
-static bool test_fail_alloc,test_wait_poweroff;
+static bool test_fail_alloc,test_wait_poweroff,test_wait_after_check;
 void mcu_gamepad_test_fail_alloc(bool fail){__atomic_store_n(&test_fail_alloc,fail,__ATOMIC_RELEASE);}
 void mcu_gamepad_test_wait_poweroff(bool wait){__atomic_store_n(&test_wait_poweroff,wait,__ATOMIC_RELEASE);}
+void mcu_gamepad_test_wait_after_check(bool wait){__atomic_store_n(&test_wait_after_check,wait,__ATOMIC_RELEASE);}
 #endif
 
 static void mcu_poweroff_work(work_struct*work){
 	delayed_work*delayed=container_of(work,delayed_work,work);
 	mcu_poweroff*off=container_of(delayed,mcu_poweroff,work);
 	int r=0;
+	if(off->released){
+		if(!mcu_poweroff_rescan(off))free(off);
+		return;
+	}
 	/*
 	 * The client is held, so it stays the controller's until this puts it.
 	 * Should anything have released it anyway, it is not touched again.
@@ -305,11 +329,11 @@ static void mcu_poweroff_work(work_struct*work){
 		if(!(r=pinctrl_select_state_from_node(&off->serdev->dev,&off->power,"sleep")))off->asleep=true;
 	}
 	if(!r&&!(r=serdev_device_put(off->serdev))){
-		device*host=off->host;
-		free(off);
+		off->released=true;
+		off->serdev=NULL;
 		__atomic_add_fetch(&mcu_poweroffs_done,1,__ATOMIC_ACQ_REL);
 		/* A gamepad that deferred while its UART was held probes again now, and nothing else. */
-		(void)device_probe_deferred_children(host,&mcu_gamepad_driver);
+		if(!mcu_poweroff_rescan(off))free(off);
 		return;
 	}
 	log_warn("powering the gamepad MCU off: %s; retrying in %u ms",strerror(r),off->retry_ms);
@@ -414,6 +438,11 @@ static int mcu_gamepad_probe_once(device*dev,bool*retry){
 		 * gamepads, and this one was still probing: it tries again itself.
 		 */
 		*retry=busy&&__atomic_load_n(&mcu_poweroffs_done,__ATOMIC_ACQUIRE)!=seen;
+#ifdef CONFIG_FULL_SELFTEST
+		/* Selftest only: the other order, the power-off finishing after this check. */
+		for(unsigned i=0;busy&&!*retry&&__atomic_load_n(&test_wait_after_check,__ATOMIC_ACQUIRE)&&i<600U&&
+			__atomic_load_n(&mcu_poweroffs_done,__ATOMIC_ACQUIRE)==seen;i++)task_msleep(5);
+#endif
 		return r;
 	}
 	serdev_device_set_drvdata(pad->serdev,pad);

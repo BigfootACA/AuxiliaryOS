@@ -1082,17 +1082,28 @@ size_t device_probe_subtree(device*root){
  * this; unlike device_probe_subtree() it never probes a device someone has
  * only just registered, and never loops.
  */
-size_t device_probe_deferred_children(device*parent,const driver*drv){
-	size_t total=0,cnt=0;
+size_t device_probe_deferred_children(device*parent,const driver*drv,size_t*probing){
+	size_t total=0,cnt=0,busy=0;
 	if(!parent)return 0;
 	device**devices=device_snapshot(&total);
 	for(size_t i=0;i<total;i++){
 		device*dev=devices[i];
-		if(!dev||!dev->driver||dev->parent!=parent||dev->status!=DEVICE_DEFERRED)continue;
+		if(!dev||!dev->driver||dev->parent!=parent)continue;
 		if(drv&&dev->driver!=drv)continue;
+		/* One still probing may defer after this pass: the caller learns of it and may look again. */
+		if(dev->status==DEVICE_PROBING||__atomic_load_n(&dev->probe_running,__ATOMIC_ACQUIRE)){busy++;continue;}
+		if(dev->status!=DEVICE_DEFERRED)continue;
+		unsigned attempts=__atomic_load_n(&dev->probe_attempts,__ATOMIC_ACQUIRE);
 		if(probe_one(dev))cnt++;
+		/*
+		 * A probe that was not even admitted, a device observer having held
+		 * the lifecycle for a moment, leaves it deferred untried: it counts
+		 * as still to look at, not as done.
+		 */
+		else if(dev->status==DEVICE_DEFERRED&&__atomic_load_n(&dev->probe_attempts,__ATOMIC_ACQUIRE)==attempts)busy++;
 	}
 	free(devices);
+	if(probing)*probing=busy;
 	return cnt;
 }
 

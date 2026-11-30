@@ -54,5 +54,7 @@ extern size_t mcu_gamepad_test_receive(mcu_gamepad*pad,const uint8_t*data,size_t
 extern void mcu_gamepad_test_fail_alloc(bool fail);
 /* Selftest only: a probe that meets a held client waits there until a power-off finishes. */
 extern void mcu_gamepad_test_wait_poweroff(bool wait);
+/* Selftest only: such a probe waits after its check instead, so the power-off finishes after it. */
+extern void mcu_gamepad_test_wait_after_check(bool wait);
 #endif
 #endif
