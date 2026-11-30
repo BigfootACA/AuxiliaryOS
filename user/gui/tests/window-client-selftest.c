@@ -597,6 +597,35 @@ static void test_ui_probe(gui_window_client*client){
 		"window client rejects an old or replaced UI serial");
 }
 
+static void test_activity_input_epoch(gui_window_client*client){
+	struct window_event event={
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_KEYBOARD_KEY,.cookie=11,
+		.input={.input_code=KEY_A,.input_value=1},
+	};
+	client->activity=WINDOW_ACTIVITY_RESUMED;
+	client->activity_revision=12;
+	gui_window_client_deliver(client,&event,1);
+	check(gui_window_client_next_event(client,&event)==0,
+		"a queued input from before pause is dropped after the activity epoch changes");
+	printf("PASS: a queued input from before pause is dropped after the activity epoch changes\n");
+	event.cookie=12;
+	gui_window_client_deliver(client,&event,1);
+	check(gui_window_client_next_event(client,&event)==1&&event.cookie==12,
+		"input from the resumed activity epoch is delivered");
+	printf("PASS: input from the resumed activity epoch is delivered\n");
+	event=(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_KEYBOARD_KEY,
+		.flags=WINDOW_EVENT_GLOBAL,.cookie=11,
+		.input={.input_code=KEY_B,.input_value=1},
+	};
+	gui_window_client_deliver(client,&event,1);
+	check(gui_window_client_next_event(client,&event)==1&&event.flags&WINDOW_EVENT_GLOBAL,
+		"global manager input ignores a target activity epoch");
+	printf("PASS: global manager input ignores a target activity epoch\n");
+	client->activity=0;
+	client->activity_revision=0;
+}
+
 static void test_destroy_close(gui_window_client*client){
 	check(gui_window_client_destroy(client)==0&&!client->created&&!client->mapping&&
 		test.output.destroys==1&&client->buffer.fd<0,"destroy lets the window and its buffer go");
@@ -641,6 +670,7 @@ int main(void){
 	test_manager(&client);
 	test_accessibility(&client);
 	test_events(&client);
+	test_activity_input_epoch(&client);
 	test_ui_probe(&client);
 	puts("anr-ui-progress: probe checkpoint passed");
 	test_destroy_close(&client);

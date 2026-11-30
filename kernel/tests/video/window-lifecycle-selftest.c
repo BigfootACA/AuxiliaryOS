@@ -87,19 +87,21 @@ static void test_activity_finish_failure(window_lifecycle_fixture*f){
 	window_client*client=NULL;
 	int r=window_client_create(&f->windowdev,9,1003,1003,&client);
 	if(!r)r=call(client,window_method_create,1);
+	if(!r)r=window_client_activity_create(client);
+	if(!r)r=window_client_activity_update(client,true,true);
 	if(r){
 		named_check(false,"activity property failure leaves the surface attached");
 		if(client)window_client_close(client);
 		return;
 	}
-	client->activity=WINDOW_ACTIVITY_RESUMED;
 	window_client_set_activity_finish_test_error(EIO);
-	r=window_client_destroy_surface(client,false);
-	named_check(r==EIO&&client->win,"activity property failure leaves the surface attached");
-	window_client_set_activity_finish_test_error(0);
-	client->activity=0;
-	if(client->win)(void)window_client_destroy_surface(client,false);
 	window_client_close(client);
+	named_check(f->windowdev.retired!=NULL,
+		"activity property failure keeps an exited client retryable");
+	window_client_set_activity_finish_test_error(0);
+	window_device_reap_retired_test(&f->windowdev);
+	named_check(f->windowdev.retired==NULL&&f->windowdev.client_count==0,
+		"a retired client is reaped after the activity property recovers");
 }
 static void test_frame_request_interleave(window_lifecycle_fixture*f){
 	static window_client client;

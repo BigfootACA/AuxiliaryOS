@@ -41,6 +41,22 @@ _Static_assert(sizeof(struct window_event_manager)==96,"window manager event lay
 /* Clients past this stay out: each holds a queue of events and a window's buffer. */
 #define WINDOW_CLIENT_MAX 4096U
 
+static void window_device_reap_retired(window_device*windowdev);
+static void window_device_retired_reap_work(work_struct*work);
+
+static bool window_device_retired_pending(window_device*windowdev){
+	bool pending;
+	uintn_t flags=spinlock_lock_irqsave(&windowdev->clients_lock);
+	pending=windowdev->retired!=NULL;
+	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
+	return pending;
+}
+
+static void window_device_schedule_retired_reap(window_device*windowdev){
+	if(!windowdev||windowdev->unregistering||windowdev->teardown_complete)return;
+	(void)mod_delayed_work(system_wq,&windowdev->retired_reap_work,50);
+}
+
 bool window_client_get_locked(window_client*client){
 	if(unlikely(!client||client->closing||client->closed))return false;
 	__atomic_add_fetch(&client->users,1U,__ATOMIC_ACQUIRE);
@@ -95,6 +111,28 @@ static bool window_event_should_replace(
 static void window_client_ui_fail_closed(window_client*client);
 static uint64_t window_ui_next(uint64_t value);
 
+static bool window_event_is_input(uint32_t type){
+	switch(type){
+	case WINDOW_EVENT_KEYBOARD_FOCUS_IN:
+	case WINDOW_EVENT_KEYBOARD_FOCUS_OUT:
+	case WINDOW_EVENT_KEYBOARD_KEY:
+	case WINDOW_EVENT_KEYBOARD_RESET:
+	case WINDOW_EVENT_POINTER_ENTER:
+	case WINDOW_EVENT_POINTER_LEAVE:
+	case WINDOW_EVENT_POINTER_MOTION:
+	case WINDOW_EVENT_POINTER_BUTTON:
+	case WINDOW_EVENT_POINTER_AXIS:
+	case WINDOW_EVENT_POINTER_CANCEL:
+	case WINDOW_EVENT_TOUCH_DOWN:
+	case WINDOW_EVENT_TOUCH_MOTION:
+	case WINDOW_EVENT_TOUCH_UP:
+	case WINDOW_EVENT_TOUCH_CANCEL:
+	case WINDOW_EVENT_ACCESSIBILITY_ACTION:
+		return true;
+	default:return false;
+	}
+}
+
 /*
  * Events reach the client's bus from a work, as sending may sleep and they
  * are queued from input paths that hold spinlocks. Whatever piled up goes
@@ -108,11 +146,16 @@ static void window_client_event_work(work_struct*work){
 	size_t count=0,length;
 	bool property_failed=false;
 	if((batch=malloc(sizeof(client->events)))){
+		/* Serialize the event drain and send with activity transitions. */
+		mutex_lock_uninterruptible(&client->control_lock);
 		spinlock_lock(&client->event_lock);
 		while(client->event_count){
-			batch[count++]=client->events[client->event_tail];
+			struct window_event event=client->events[client->event_tail];
 			client->event_tail=(client->event_tail+1U)%WINDOW_EVENT_QUEUE_SIZE;
 			client->event_count--;
+			if(client->activity&&!(event.flags&WINDOW_EVENT_GLOBAL)&&event.cookie&&
+				event.cookie!=client->activity_revision&&window_event_is_input(event.type))continue;
+			batch[count++]=event;
 		}
 		spinlock_unlock(&client->event_lock);
 	}
@@ -132,6 +175,7 @@ static void window_client_event_work(work_struct*work){
 			ipcbus_writer_fini(&writer);
 		}
 	}
+	if(batch)mutex_unlock(&client->control_lock);
 	if(client->ui_probe_property){
 		bool notify;
 		uint64_t attachment,revision,serial,due;
@@ -261,6 +305,8 @@ void window_client_queue_input_event(window_client*client,const struct window_ev
 		spinlock_unlock(&client->event_lock);
 		return;
 	}
+	/* Only the targeted seat packet carries the activity epoch. */
+	event.cookie=client->activity?client->activity_revision:0;
 	if(!client->ui_budget_ns&&client->ui_monitor_budget_ns)
 		client->ui_budget_ns=client->ui_monitor_budget_ns;
 	event.serial=++client->next_serial;
@@ -448,7 +494,6 @@ int window_client_ui_enable(window_client*client,bool enable){
 	spinlock_unlock(&client->event_lock);
 	return 0;
 }
-
 /* Send what is queued: not for an output with no channel yet, whose events wait in the queue. */
 static void window_client_schedule_events(window_client*client){
 	if(client->device&&client->device->events)(void)queue_work(system_wq,&client->event_work);
@@ -488,6 +533,21 @@ void window_client_queue_event_data(window_client*client,const struct window_eve
 	client->event_count++;
 	spinlock_unlock(&client->event_lock);
 	window_client_schedule_events(client);
+}
+
+void window_client_drop_input_events(window_client*client){
+	unsigned kept=0;
+	if(!client)return;
+	spinlock_lock(&client->event_lock);
+	for(unsigned i=0;i<client->event_count;i++){
+		unsigned index=(client->event_tail+i)%WINDOW_EVENT_QUEUE_SIZE;
+		if(window_event_is_input(client->events[index].type)&&
+			!(client->events[index].flags&WINDOW_EVENT_GLOBAL))continue;
+		client->events[(client->event_tail+kept)%WINDOW_EVENT_QUEUE_SIZE]=client->events[index];
+		kept++;
+	}
+	client->event_count=kept;
+	spinlock_unlock(&client->event_lock);
 }
 
 void window_client_queue_event(
@@ -788,6 +848,7 @@ void window_client_close(window_client*client){
 		windowdev->retired=client;
 		spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
 		window_device_manager_scene_changed(windowdev);
+		window_device_schedule_retired_reap(windowdev);
 		log_warn("deferred window close cleanup: %s",strerror(r));
 		return;
 	}
@@ -821,6 +882,18 @@ static void window_device_reap_retired(window_device*windowdev){
 	}
 }
 
+static void window_device_retired_reap_work(work_struct*work){
+	window_device*windowdev=container_of_work(work,window_device,retired_reap_work);
+	window_device_reap_retired(windowdev);
+	if(window_device_retired_pending(windowdev))window_device_schedule_retired_reap(windowdev);
+}
+
+#if CONFIG_FULL_SELFTEST
+void window_device_reap_retired_test(window_device*windowdev){
+	window_device_reap_retired(windowdev);
+}
+#endif
+
 static int window_device_attach(device*display){
 	window_device*windowdev;
 	unsigned index=0;
@@ -834,6 +907,7 @@ static int window_device_attach(device*display){
 		goto fail_index;
 	}
 	windowdev->display=display,windowdev->index=index;
+	delayed_work_init(&windowdev->retired_reap_work,window_device_retired_reap_work);
 	windowdev->manager_generation=1;
 	windowdev->accessibility_generation=1;
 	mutex_init(&windowdev->lock,"window-device");
@@ -874,6 +948,7 @@ static int window_device_detach(device*display){
 	window_seat*seat;
 	int r;
 	if(unlikely(!windowdev))RET(ENODEV);
+	(void)cancel_delayed_work_sync(&windowdev->retired_reap_work);
 	window_device_reap_retired(windowdev);
 	CHKRET(mutex_lock(&windowdev->lock));
 	if(unlikely(windowdev->teardown_complete||(!windowdev->registered&&!windowdev->unregistering))){

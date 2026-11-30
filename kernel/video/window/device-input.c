@@ -115,6 +115,9 @@ void window_device_seat_event(
 		event.flags|=WINDOW_EVENT_GLOBAL;
 		/* Expiry belongs only to the targeted attachment, never the mirror. */
 		event.input.ui_expires_ns=0;
+		/* The manager observes the seat globally; target activity epochs do not
+		 * gate its copy of the input stream. */
+		event.cookie=0;
 		window_client_queue_event_data(manager,&event);
 		window_client_put(manager);
 	}

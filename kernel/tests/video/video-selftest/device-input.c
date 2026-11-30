@@ -106,7 +106,8 @@ void test_window_device_input(void){
 		(other->events[other->event_tail].flags&WINDOW_EVENT_GLOBAL)&&
 		other->events[other->event_tail].input.region==WINDOW_HIT_BORDER_LEFT&&
 		other->events[other->event_tail].input.input_code==BTN_LEFT&&
-		other->events[other->event_tail].input.input_value==1,
+		other->events[other->event_tail].input.input_value==1&&
+		other->events[other->event_tail].cookie==0,
 		"border pointer presses reach both the owning window and manager global-input stream"
 	);
 	target->ui_budget_ns=1000000000U;
@@ -321,6 +322,30 @@ void test_window_device_input(void){
 		if(paused_input_ok)log_info(
 			"PASS: paused activity drops targeted pointer and touch input while manager keeps its global copy");
 	}
+	target->activity=WINDOW_ACTIVITY_RESUMED;
+	target->activity_revision=11;
+	target->event_tail=target->event_count=0;
+	other->event_tail=other->event_count=0;
+	source.type=WINDOW_SEAT_EVENT_POINTER_BUTTON;
+	source.input.type=EV_KEY;
+	source.input.code=BTN_LEFT;
+	source.input.value=1;
+	window_device_seat_event(NULL,&source,&windowdev);
+	{
+		bool epoch_ok=target->event_count==1&&target->events[target->event_tail].cookie==11&&
+		other->event_count==1&&other->events[other->event_tail].cookie==0;
+		check(epoch_ok,
+			"targeted input carries its activity epoch while the manager copy stays global");
+		if(epoch_ok)log_info(
+			"PASS: targeted input carries its activity epoch while the manager copy stays global");
+	}
+	target->activity=WINDOW_ACTIVITY_PAUSED;
+	target->activity_revision=12;
+	window_client_drop_input_events(target);
+	check(target->event_count==0,
+		"pausing drops an already queued targeted input before resume");
+	if(target->event_count==0)log_info(
+		"PASS: pausing drops an already queued targeted input before resume");
 	target->activity=WINDOW_ACTIVITY_RESUMED;
 	target->event_tail=target->event_count=0;
 	other->event_tail=other->event_count=0;

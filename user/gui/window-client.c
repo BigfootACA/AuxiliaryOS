@@ -1498,6 +1498,28 @@ static bool gui_window_client_reserved_key(
 	}
 }
 
+static bool gui_window_event_is_activity_input(uint32_t type){
+	switch(type){
+	case WINDOW_EVENT_KEYBOARD_FOCUS_IN:
+	case WINDOW_EVENT_KEYBOARD_FOCUS_OUT:
+	case WINDOW_EVENT_KEYBOARD_KEY:
+	case WINDOW_EVENT_KEYBOARD_RESET:
+	case WINDOW_EVENT_POINTER_ENTER:
+	case WINDOW_EVENT_POINTER_LEAVE:
+	case WINDOW_EVENT_POINTER_MOTION:
+	case WINDOW_EVENT_POINTER_BUTTON:
+	case WINDOW_EVENT_POINTER_AXIS:
+	case WINDOW_EVENT_POINTER_CANCEL:
+	case WINDOW_EVENT_TOUCH_DOWN:
+	case WINDOW_EVENT_TOUCH_MOTION:
+	case WINDOW_EVENT_TOUCH_UP:
+	case WINDOW_EVENT_TOUCH_CANCEL:
+	case WINDOW_EVENT_ACCESSIBILITY_ACTION:
+		return true;
+	default:return false;
+	}
+}
+
 /* The oldest event queued: 1, 0 with none, -1 and errno. */
 static int gui_window_client_pop_event(gui_window_client*client,struct window_event*event){
 	for(;;){
@@ -1558,6 +1580,10 @@ static int gui_window_client_pop_event(gui_window_client*client,struct window_ev
 			client->activity_lost=true;
 			continue;
 		}
+		if(client->activity&&!(event->flags&WINDOW_EVENT_GLOBAL)&&event->cookie&&
+			event->cookie!=client->activity_revision&&
+			gui_window_event_is_activity_input(event->type))
+			continue;
 		if((r=gui_window_client_apply_event(client,event,false))!=0){
 			if(r<0&&event->type==WINDOW_EVENT_ACTIVITY)client->activity_lost=true;
 			return r;

@@ -44,6 +44,7 @@ struct window_device{
 	window_seat*seat;
 	window_client*clients;
 	window_client*retired;
+	delayed_work retired_reap_work;
 	window_client*manager;
 	window_client*accessibility_owner;
 	window_client*clipboard_owner;
@@ -272,6 +273,7 @@ extern int window_client_ui_probe_read(
 );
 extern int window_client_ui_enable(window_client*client,bool enable);
 extern bool window_client_ui_expired(const window_client*client,uint64_t now_ns);
+extern void window_client_drop_input_events(window_client*client);
 extern void window_client_bind_surface(window_client*client,uint32_t id);
 extern void window_client_unbind_surface(window_client*client);
 extern int window_client_queue_configure(window_client*client,uint64_t cookie,uint32_t flags);
@@ -285,6 +287,7 @@ extern int window_method_request_frame(window_request*request);
 extern void window_client_frame_test_init(window_client*client);
 extern void window_client_set_frame_request_test_hook(void(*hook)(window_client*client));
 extern void window_client_set_activity_finish_test_error(int error);
+extern void window_device_reap_retired_test(window_device*windowdev);
 #endif
 extern int window_method_cancel_frame(window_request*request);
 extern void window_device_manager_activity_ack(window_client*client,uint64_t revision,bool reset);

@@ -209,12 +209,13 @@ static int window_client_activity_set(window_client*client,enum window_activity_
 	mutex_unlock(&client->frame_lock);
 	if(state==WINDOW_ACTIVITY_PAUSED){
 		window_client_ui_cancel(client);
+		window_client_drop_input_events(client);
 		window_client_queue_event(client,WINDOW_EVENT_POINTER_CANCEL,
-			WINDOW_EVENT_HAS_TARGET,0,0);
+			WINDOW_EVENT_HAS_TARGET,client->activity_revision,0);
 		window_client_queue_event(client,WINDOW_EVENT_TOUCH_CANCEL,
-			WINDOW_EVENT_HAS_TARGET,0,0);
+			WINDOW_EVENT_HAS_TARGET,client->activity_revision,0);
 		window_client_queue_event(client,WINDOW_EVENT_KEYBOARD_RESET,
-			WINDOW_EVENT_HAS_TARGET,0,0);
+			WINDOW_EVENT_HAS_TARGET,client->activity_revision,0);
 	}
 	if(state==WINDOW_ACTIVITY_STOPPED||state==WINDOW_ACTIVITY_DESTROYED){
 		window_staging_free(&client->staging);
