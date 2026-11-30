@@ -25,6 +25,7 @@
 #include<kernel/core/driver.h>
 #include<kernel/connections/gpio.h>
 #include<kernel/power/regulator.h>
+#include<kernel/firmware/machine-description.h>
 
 struct test_data{
 	unsigned selector;
@@ -338,6 +339,100 @@ static void test_parent_bindings(void){
 	if(supply)check(!regulator_unregister(supply),"release the described supply");
 }
 
+/*
+ * A described supply (docs/design/described-supplies.md 3.3): a consumer node
+ * without vdd-supply gets the regulator a machine description names for it,
+ * defers while that regulator is not registered, and a live vdd-supply wins.
+ */
+static void test_described_supply(void){
+	static uint64_t live_storage[512],desc_storage[256];
+	static fdt live;
+	fdt d=desc_storage;
+	live=live_storage;
+	int hall,rsc,vreg,other;
+	if(fdt_create_empty_tree(live,sizeof(live_storage))||
+	   fdt_setprop(live,0,"compatible","test,board",11)||
+	   (hall=fdt_add_subnode(live,0,"hall"))<0||
+	   fdt_setprop_string(live,hall,"compatible","qcom,hall-switch")||
+	   (rsc=fdt_add_subnode(live,0,"rpmh-regulator-ldog2"))<0||
+	   fdt_setprop_string(live,rsc,"compatible","qcom,rpmh-vrm-regulator")||
+	   fdt_setprop_string(live,rsc,"qcom,resource-name","ldog2")||
+	   fdt_setprop_string(live,rsc,"qcom,regulator-type","pmic5-ldo")||
+	   (vreg=fdt_add_subnode(live,rsc,"vreg-g2"))<0||
+	   fdt_setprop_string(live,vreg,"regulator-name","described-g2")||
+	   fdt_setprop_u32(live,vreg,"regulator-min-microvolt",1080000)||
+	   fdt_setprop_u32(live,vreg,"regulator-max-microvolt",2000000)||
+	   fdt_setprop_u32(live,vreg,"phandle",7)||
+	   (other=fdt_add_subnode(live,0,"other-rail"))<0||
+	   fdt_setprop_string(live,other,"regulator-name","live-other")||
+	   fdt_setprop_u32(live,other,"phandle",8)||
+	   fdt_create_empty_tree(d,sizeof(desc_storage))||
+	   fdt_setprop_string(d,0,"compatible",MACHINE_DESCRIPTION_COMPATIBLE)||
+	   fdt_setprop_string(d,fdt_add_subnode(d,0,"match-board"),"compatible","test,board")){
+		check(false,"construct the described-supply fixture");
+		return;
+	}
+	int devices=fdt_add_subnode(d,0,"devices");
+	int lid=fdt_add_subnode(d,devices,"lid");
+	fdt_setprop_string(d,lid,"match","match-board");
+	fdt_setprop_string(d,fdt_path_offset(d,"/devices/lid"),"target-compatible","qcom,hall-switch");
+	fdt_setprop_string(d,fdt_path_offset(d,"/devices/lid"),"vdd-supply-node","/rpmh-regulator-ldog2/vreg-g2");
+	hall=fdt_path_offset(live,"/hall"),vreg=fdt_path_offset(live,"/rpmh-regulator-ldog2/vreg-g2");
+	other=fdt_path_offset(live,"/other-rail");
+	device user={0};
+	strlcpy(user.id,"described-supply-consumer",sizeof(user.id));
+	of_node consumer={.fdt=&live,.node=hall},rail_node={.fdt=&live,.node=vreg},other_node={.fdt=&live,.node=other};
+
+	regulator*reg=regulator_get_optional_from_node(&user,&consumer,"vdd");
+	check(!reg&&errno==ENODEV,"without a description a node without vdd-supply has no supply");
+	if(machine_description_test_activate(d,fdt_totalsize(d),live)){
+		check(false,"activate the described-supply description");
+		return;
+	}
+	reg=regulator_get_optional_from_node(&user,&consumer,"vdd");
+	check(!reg&&errno==EPROBE_DEFER,"a described supply defers while its regulator is not registered");
+	const char*state=machine_description_supply_state(&consumer,"vdd");
+	check(state&&!strcmp(state,"pending"),"the deferring lookup reports the supply pending");
+
+	struct test_data data={0};
+	device dev={0};
+	regulator_desc desc={.name="described-g2",.ops=&test_ops};
+	regulator_config config={.dev=&dev,.of_node=&rail_node,.driver_data=&data};
+	strlcpy(dev.id,"described-supply-rail",sizeof(dev.id));
+	regulator_dev*rdev=regulator_register(&desc,&config);
+	check(rdev!=NULL,"register the described regulator");
+	if(!rdev)goto out;
+	reg=regulator_get_optional_from_node(&user,&consumer,"vdd");
+	check(reg&&!regulator_enable(reg)&&data.enabled,"the described supply resolves and enables its regulator");
+	state=machine_description_supply_state(&consumer,"vdd");
+	check(state&&!strcmp(state,"bound"),"a resolved lookup reports the supply bound");
+	if(reg){
+		check(!regulator_disable(reg)&&!data.enabled,"disable the described supply");
+		check(!regulator_put_checked(reg),"release the described supply");
+	}
+
+	/* The live DT states vdd-supply: the description is shadowed and not used. */
+	struct test_data other_data={0};
+	device other_dev={0};
+	regulator_desc other_desc={.name="live-other",.ops=&test_ops};
+	regulator_config other_config={.dev=&other_dev,.of_node=&other_node,.driver_data=&other_data};
+	strlcpy(other_dev.id,"described-supply-live",sizeof(other_dev.id));
+	regulator_dev*other_rdev=regulator_register(&other_desc,&other_config);
+	fdt_setprop_u32(live,fdt_path_offset(live,"/hall"),"vdd-supply",8);
+	machine_description_test_activate(d,fdt_totalsize(d),live);
+	consumer.node=fdt_path_offset(live,"/hall");
+	reg=regulator_get_optional_from_node(&user,&consumer,"vdd");
+	check(reg&&!regulator_enable(reg)&&other_data.enabled&&!data.enabled,"a live vdd-supply wins over the description");
+	if(reg){
+		(void)regulator_disable(reg);
+		check(!regulator_put_checked(reg),"release the live supply");
+	}
+	if(other_rdev)check(!regulator_unregister(other_rdev),"unregister the live rail");
+	check(!regulator_unregister(rdev),"unregister the described regulator");
+out:
+	machine_description_test_activate(NULL,0,NULL);
+}
+
 static void regulator_selftest(void){
 	regulator_desc desc={
 		.name="regulator-selftest",
@@ -407,6 +502,7 @@ static void regulator_selftest(void){
 	test_parent_bindings();
 	test_downstream_fixed_regulator();
 	test_sparse_votes();
+	test_described_supply();
 	done:log_info(
 		"=== regulator self test done: %zu passed, %zu failed ===",
 		passed,failed

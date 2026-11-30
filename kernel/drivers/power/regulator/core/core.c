@@ -6,6 +6,7 @@
  */
 
 #include "regulator-private.h"
+#include<kernel/firmware/machine-description.h>
 
 static list_ext*regulators;
 static spinlock regulator_lock=spinlock_initiator;
@@ -49,14 +50,24 @@ static bool rdev_in_set(regulator_dev*rdev,regulator_dev*const*rdevs,size_t coun
 	return false;
 }
 
-static int lookup_supply_node(const of_node*consumer,const char*id,of_node*provider){
+/*
+ * The provider of "<id>-supply": the live DT's phandle, or, when the live node
+ * states none, the supply a machine description names for it
+ * (docs/design/described-supplies.md 3.3); *described says which.
+ */
+static int lookup_supply_node(const of_node*consumer,const char*id,of_node*provider,bool*described){
 	char prop[128];
 	of_phandle_args args;
 	int r;
+	if(described)*described=false;
 	if(unlikely(!consumer||!of_node_get_fdt((of_node*)consumer)||!id||!*id||!provider))return EINVAL;
 	if(snprintf(prop,sizeof(prop),"%s-supply",id)>=(int)sizeof(prop))return ENAMETOOLONG;
 	r=of_parse_phandle_with_fixed_args((of_node*)consumer,prop,0,0,&args);
 	if(r==ENOENT&&of_count_u8((of_node*)consumer,prop)>=0)return EPROBE_DEFER;
+	if(r==ENOENT&&described&&!machine_description_supply(consumer,id,provider)){
+		*described=true;
+		return 0;
+	}
 	if(r)return r;
 	*provider=args.node;
 	return 0;
@@ -70,7 +81,7 @@ static int resolve_parent(regulator_dev*rdev){
 	if(rdev->supply)return 0;
 	/* Without a device-tree node there is no phandle to follow. */
 	if(!has_of_node(&rdev->supply_of_node))return 0;
-	r=lookup_supply_node(&rdev->supply_of_node,rdev->desc->supply_name,&provider);
+	r=lookup_supply_node(&rdev->supply_of_node,rdev->desc->supply_name,&provider,NULL);
 	if(r)return r==ENOENT?0:r;
 	spinlock_lock(&regulator_lock);
 	supply=find_rdev_by_node_locked(&provider);
@@ -504,8 +515,8 @@ const regulator_desc*regulator_get_desc(regulator_dev*rdev){
 
 static regulator*get_common(device*consumer,const of_node*node,const char*id,bool optional){
 	regulator_dev*rdev=NULL;
-	of_node provider={0};
-	bool have_provider=false;
+	of_node provider={0},binding_node={0};
+	bool have_provider=false,described=false;
 	regulator*reg;
 	int r;
 	if(unlikely(!id||!*id))EPRET(EINVAL);
@@ -517,7 +528,8 @@ static regulator*get_common(device*consumer,const of_node*node,const char*id,boo
 	if(node||consumer){
 		const of_node*binding=node?:&consumer->of;
 		if(has_of_node(binding)){
-			r=lookup_supply_node(binding,id,&provider);
+			r=lookup_supply_node(binding,id,&provider,&described);
+			binding_node=*binding;
 			if(r){
 				if(optional&&r==ENOENT){
 					errno=ENODEV;
@@ -533,6 +545,7 @@ static regulator*get_common(device*consumer,const of_node*node,const char*id,boo
 		find_rdev_by_name_locked(id);
 	if(rdev)rdev->open_count++;
 	spinlock_unlock(&regulator_lock);
+	if(described)machine_description_supply_status(&binding_node,id,rdev?"bound":"pending");
 	if(!rdev){
 		if(have_provider)device_defer_supplier(consumer,&provider,"regulator-supply");
 		EPRET(have_provider?EPROBE_DEFER:(optional?ENODEV:EPROBE_DEFER));
