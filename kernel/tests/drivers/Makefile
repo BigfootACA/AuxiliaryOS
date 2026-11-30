@@ -171,6 +171,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/gpio-keys-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/lid-switch-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/lid-supply-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/panel-size-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pwm-fan-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/watchdog-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-qmp-mailbox-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-lmh-selftest.c.o
