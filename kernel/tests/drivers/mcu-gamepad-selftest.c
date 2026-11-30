@@ -16,6 +16,7 @@
 #include<libfdt.h>
 #include<kernel/core/log.h>
 #include<kernel/core/driver.h>
+#include<kernel/core/irq.h>
 #include<kernel/connections/pinctrl.h>
 #include<kernel/firmware/machine-description.h>
 #include<kernel/interaction/input/input.h>
@@ -42,12 +43,13 @@ static bool check(bool ok,const char*name){
 }
 
 /* Pin states: 1 "on" (default), 2 "off" (sleep), 3 fails. Each applied state is recorded in order. */
-static unsigned applied[16],applied_count;
+static unsigned applied[16],applied_count,sleep_failures;
 static int pin_apply(pinctrl_dev*pins,of_node*node){
 	uint32_t id=0;
 	(void)pins;
 	if(of_read_u32(node,"test-state",&id))return EINVAL;
 	if(id==3)return EIO;
+	if(id==2&&sleep_failures){sleep_failures--;return EIO;}
 	if(applied_count<ARRAY_SIZE(applied))applied[applied_count++]=id;
 	return 0;
 }
@@ -287,7 +289,8 @@ static bool answered_with(uint8_t sequence){
 		tx[5]==MCU_CMD_CONTROL&&!memcmp(tx+8,mcu_report_config_data,MCU_REPORT_CONFIG_LENGTH);
 }
 
-static void reset_counts(void){applied_count=0;tx_count=0;opens=closes=close_failures=0;baud=0;flow=true;}
+static void reset_counts(void){applied_count=0;tx_count=0;opens=closes=close_failures=sleep_failures=0;baud=0;flow=true;}
+
 
 static int find_object_named(const char*name,char*path,size_t size){
 	static input_record records[32];
@@ -389,6 +392,21 @@ static void test_layout(mcu_gamepad*pad){
 	}
 }
 
+static unsigned pad_events,pad_events_irq_off;
+static bool watch_match(input_dev*dev,void*data){(void)data;return dev->name&&!strcmp(dev->name,"MCU gamepad");}
+static void watch_event(input_dev*dev,unsigned type,unsigned code,int value,void*data){
+	(void)dev;(void)type;(void)code;(void)value;(void)data;
+	pad_events++;
+	if(!irq_enabled())pad_events_irq_off++;
+}
+static input_handler watcher={.match=watch_match,.event=watch_event};
+
+/* Another driver's child of the same UART, which always defers: a power-off must not probe it. */
+static unsigned other_probes;
+static int other_probe(device*dev){(void)dev;other_probes++;return EPROBE_DEFER;}
+static const driver other_driver={.id="mcu-gamepad-test-other",.name="mcu gamepad test other child",
+	.type=DRIVER_GENERIC,.probe=other_probe};
+
 static int run_tests(void){
 	device*pad=NULL;
 	passed=failed=0;
@@ -408,6 +426,16 @@ static int run_tests(void){
 	device*partial_host=make_host("uart-partial","mcu-gamepad-test-uart-partial");
 	device*defer_host=make_host("uart-defer","mcu-gamepad-test-uart-defer");
 	check(partial_host&&defer_host,"start the other UART hosts");
+
+	/* The power-off is allocated before anything is touched: its failure touches nothing. */
+	device*nomem=partial_host?make_pad_on(partial_host):NULL;
+	reset_counts();
+	mcu_gamepad_test_fail_alloc(true);
+	check(nomem&&driver_call_probe(nomem)==ENOMEM&&!applied_count&&!opens,
+		"a power-off that cannot be allocated fails the probe before anything is touched");
+	mcu_gamepad_test_fail_alloc(false);
+	drop_pad(nomem);
+	check(!input_register_handler(&watcher),"watch the gamepad's events");
 
 	/* No controller yet: the probe defers, and leaves the MCU asleep and no input device behind. */
 	reset_counts();
@@ -439,6 +467,7 @@ static int run_tests(void){
 	send_ack();
 	press();
 	check(state->configured&&pressed(&state->input),"a report presses a key, pulls a trigger and pushes a stick");
+	check(pad_events&&!pad_events_irq_off,"every gamepad event is dispatched with interrupts on");
 	task_msleep(300);
 	check(state->silences==1&&neutral(&state->input)&&!state->configured,
 		"100 ms of silence releases every key and puts every axis at its neutral value");
@@ -488,6 +517,17 @@ static int run_tests(void){
 	check(!mcu_gamepad_resume(state)&&closes==1&&opens==1&&!state->close_pending&&answered_with(1),
 		"the resume retries the close, then reopens and the MCU starts again");
 
+	/* Close and sleep both fail on suspend; the close fails again on resume, which still puts the MCU to sleep. */
+	send_ack();
+	reset_counts();
+	close_failures=2,sleep_failures=1;
+	check(mcu_gamepad_suspend(state)==EIO&&state->close_pending&&state->sleep_pending&&!applied_count,
+		"a suspend whose close and sleep both fail leaves both to the resume");
+	check(mcu_gamepad_resume(state)==EIO&&state->close_pending&&!state->sleep_pending&&last_state()==2,
+		"a resume whose close fails again still applies the sleep");
+	reset_counts();
+	check(!mcu_gamepad_resume(state)&&closes==1&&opens==1&&answered_with(1),"the next resume closes, reopens and starts");
+
 	/* A resume that fails is undone: quiet, closed and asleep, so the next resume starts clean. */
 	send_ack();
 	check(!mcu_gamepad_suspend(state),"suspend before a failing resume");
@@ -498,6 +538,16 @@ static int run_tests(void){
 	hello_on_open=true;
 	reset_counts();
 	check(!mcu_gamepad_resume(state)&&opens==1&&answered_with(1),"the next resume starts clean");
+
+	/* Beside it, another driver's child that deferred and a gamepad nobody has probed yet. */
+	device*other=device_create_by_driver(&other_driver);
+	if(other){
+		strlcpy(other->id,"mcu-gamepad-test-other",sizeof(other->id));
+		if(device_register(host,other)){free(other);other=NULL;}
+	}
+	check(other&&driver_call_probe(other)==EPROBE_DEFER&&other_probes==1,"another driver's child of the UART defers");
+	device*idle=make_pad();
+	if(idle)strlcpy(idle->id,"mcu-gamepad-test-idle",sizeof(idle->id));
 
 	/* Remove with a failing close: quiesced at once, the client held until power-off is done. */
 	send_ack();
@@ -520,7 +570,30 @@ static int run_tests(void){
 	for(unsigned i=0;i<1000U&&again&&(again->status!=DEVICE_STARTED||again->probe_running);i++)task_msleep(5);
 	check(closes>=2&&again&&again->status==DEVICE_STARTED&&again_state->input_registered&&ctrl->serdev&&
 		ctrl->serdev!=client,"the power-off closes and puts the held client, then the deferred gamepad probes again by itself");
-	drop_pad(again);
+	check(other_probes==1&&idle&&idle->status==DEVICE_STOPPED,
+		"the power-off probes no other driver's child and no gamepad that was never probed");
+	drop_pad(idle);
+	if(other&&!device_unregister(other))free(other);
+
+	/*
+	 * The race: a rebind still probing when the power-off finishes. The
+	 * power-off's look for deferred gamepads skips it, as it is probing; the
+	 * probe sees the power-off happened and tries again itself.
+	 */
+	close_failures=1;
+	int unregistered=again?EBUSY:ENODEV;
+	for(unsigned i=0;i<400U&&unregistered==EBUSY;i++)
+		if((unregistered=device_unregister(again))==EBUSY)task_msleep(5);
+	bool again_removed=!unregistered;
+	check(again_removed&&ctrl->serdev&&ctrl->serdev->held,"remove the rebound gamepad, its close failing: the client held");
+	if(again_removed){free(again->data);free(again);}
+	again=NULL;
+	device*racer=make_pad();
+	mcu_gamepad_test_wait_poweroff(true);
+	check(racer&&!driver_call_probe(racer)&&racer->status==DEVICE_STARTED,
+		"a rebind that met the held client while the power-off finished probes again by itself");
+	mcu_gamepad_test_wait_poweroff(false);
+	drop_pad(racer);
 
 	/*
 	 * A missing power node, or one missing a state, fails before anything is
@@ -581,6 +654,7 @@ out:
 	if(pad)drop_pad(pad);
 	if(ctrl&&!serdev_controller_remove(ctrl))serdev_controller_put(ctrl);
 	ctrl=NULL;
+	(void)input_unregister_handler(&watcher);
 	if(host)(void)device_unregister(host);
 	if(partial_host)(void)device_unregister(partial_host);
 	if(defer_host)(void)device_unregister(defer_host);
