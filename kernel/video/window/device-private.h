@@ -701,6 +701,9 @@ typedef struct window_input_binding_info{
 	uint64_t dropped_grab_edges;
 }window_input_binding_info;
 extern void window_input_test_set_observer(window_input_observer observer);
+/* Called by the worker after each direct event it delivers, to act in the middle of a delivery. */
+typedef void(*window_input_delivery_hook)(input_dev*device,const input_event_data*event);
+extern void window_input_test_set_delivery_hook(window_input_delivery_hook hook);
 /* Holds the worker, so resets and grab edges wait, until released. */
 extern void window_input_test_hold(bool held);
 /* No frame queued, no reset pending and the worker not delivering. */

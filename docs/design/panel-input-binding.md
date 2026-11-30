@@ -170,6 +170,16 @@ layer's lock: where it should go (its binding), and where its frames go now
       synthetic releases.
     - `grab_changed` never waits for a delivery. It only records the change
       and wakes the worker, and the worker applies it at a frame boundary.
+    - **The delivered state belongs to its output.** After a delivery the
+      worker records `down` (the contacts the seat received) for the output
+      the frame went to, identified by index and serial, and only while
+      `current` is still that output.
+      - A grab or reset that arrived during the delivery leaves `current`
+        unchanged, so the state is recorded and that reset, applied next,
+        releases those contacts on that output.
+      - An output removed during the delivery is no longer `current`. Its seat
+        released the contacts, so nothing is recorded, and the state of
+        another output is never overwritten.
 - **Grabs are visible to the window layer.** Today a grab simply stops calling
   the window input handler; this design adds a notification with a defined
   contract.

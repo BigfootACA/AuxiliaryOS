@@ -148,6 +148,7 @@ void window_input_test_set_before_route_hook(
 static bool window_input_reset_pending;
 static bool window_input_worker_busy;
 static bool window_input_test_held;
+static window_input_delivery_hook window_input_test_delivery;
 static ipcbus_kproperty*window_input_bindings_property;
 static uint64_t window_input_publishes;
 static window_input_observer window_input_test_observer;
@@ -1084,7 +1085,6 @@ static void window_input_process_direct(window_input_frame*frame){
 	window_device*target;
 	uint32_t slots;
 	unsigned slot;
-	uint64_t epoch;
 	bool open,changed=false;
 	uintn_t flags=spinlock_lock_irqsave(&window_input_lock);
 	source=window_input_find_source_locked(frame->device);
@@ -1113,8 +1113,7 @@ static void window_input_process_direct(window_input_frame*frame){
 				source->report_open=true;
 	}
 	slots=source?source->delivered_slots:0,slot=source?source->delivery_slot:0;
-	open=source?source->report_open:false,epoch=source?source->epoch:0;
-	(void)epoch;
+	open=source?source->report_open:false;
 	spinlock_unlock_irqrestore(&window_input_lock,flags);
 	if(!deliver){
 		window_device_release_output(target);
@@ -1134,15 +1133,21 @@ static void window_input_process_direct(window_input_frame*frame){
 		open=!(event->type==EV_SYN&&event->code==SYN_REPORT);
 		(void)window_seat_route_input(target->seat,frame->device,event);
 		window_input_observe(frame->device,target,event,false);
+		window_input_delivery_hook hook=__atomic_load_n(&window_input_test_delivery,__ATOMIC_ACQUIRE);
+		if(hook)hook(frame->device,event);
 	}
 	window_device_release_output(target);
 	flags=spinlock_lock_irqsave(&window_input_lock);
 	source=window_input_find_source_locked(frame->device);
 	/*
-	 * What the seat received is recorded even when a reset arrived during the
-	 * delivery: that reset, applied next by this worker, then releases it.
+	 * The delivered state belongs to the output the frame went to, by identity.
+	 * It is recorded while current is still that output, also when a grab or a
+	 * reset arrived during the delivery: that reset, applied next by this
+	 * worker, then releases what the seat received. When the output went away
+	 * meanwhile, current is no longer it and its seat released the contacts:
+	 * nothing is recorded, so another output's state is never overwritten.
 	 */
-	if(source){
+	if(source&&window_input_same_output(source->current,output)){
 		changed=__builtin_popcount(source->delivered_slots)!=__builtin_popcount(slots);
 		source->delivered_slots=slots,source->delivery_slot=slot,source->report_open=open;
 		/* down reached 0 at a report boundary: a pending target takes over. */
@@ -1231,6 +1236,10 @@ int window_input_unbind_direct(input_dev*device){
 
 void window_input_test_set_observer(window_input_observer observer){
 	__atomic_store_n(&window_input_test_observer,observer,__ATOMIC_RELEASE);
+}
+
+void window_input_test_set_delivery_hook(window_input_delivery_hook hook){
+	__atomic_store_n(&window_input_test_delivery,hook,__ATOMIC_RELEASE);
 }
 
 void window_input_test_hold(bool held){
