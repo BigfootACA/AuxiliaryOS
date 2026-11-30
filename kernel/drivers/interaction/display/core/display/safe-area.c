@@ -193,29 +193,39 @@ bool display_safe_area_pixel_allowed(
 	return true;
 }
 
-int display_safe_area_mask(
-	const display_safe_area*safe_area,screen*output,const struct area*dirty
+int display_safe_area_mask_snapshot(
+	const display_safe_area*safe_area,screen*output,const struct area*dirty,
+	uint32_t width,uint32_t height
 ){
 	area clipped;
 	size_t bytes;
 	uint8_t pixel[4];
 	color black;
-	if(!safe_area||!output||!dirty)return EINVAL;
+	if(!safe_area||!output||!dirty||!width||!height)return EINVAL;
+	if(output->width!=width||output->height!=height)return ESTALE;
 	if(display_safe_area_empty(safe_area))return 0;
 	clipped=*dirty,area_fix(&clipped);
-	clipped.s.x=MIN(clipped.s.x,output->width);
-	clipped.s.y=MIN(clipped.s.y,output->height);
-	clipped.d.x=MIN(clipped.d.x,output->width);
-	clipped.d.y=MIN(clipped.d.y,output->height);
+	clipped.s.x=MIN(clipped.s.x,width);
+	clipped.s.y=MIN(clipped.s.y,height);
+	clipped.d.x=MIN(clipped.d.x,width);
+	clipped.d.y=MIN(clipped.d.y,height);
 	if(clipped.s.x>=clipped.d.x||clipped.s.y>=clipped.d.y)return 0;
 	bytes=color_format_bytes(output->format);
 	if(!bytes||bytes>sizeof(pixel))return ENOTSUP;
 	black=color_gen_argb(255,0,0,0);
 	if(color_gen_pixel(output->format,black,pixel)!=0)return ENOTSUP;
 	for(uint64_t y=clipped.s.y;y<clipped.d.y;y++)for(uint64_t x=clipped.s.x;x<clipped.d.x;x++)
-		if(!display_safe_area_pixel_allowed(safe_area,(uint32_t)output->width,(uint32_t)output->height,(uint32_t)x,(uint32_t)y))
+		if(!display_safe_area_pixel_allowed(safe_area,width,height,(uint32_t)x,(uint32_t)y))
 			memcpy((uint8_t*)output->buffer+y*output->stride+x*bytes,pixel,bytes);
 	return 0;
+}
+
+int display_safe_area_mask(
+	const display_safe_area*safe_area,screen*output,const struct area*dirty
+){
+	if(!output||output->width>UINT32_MAX||output->height>UINT32_MAX)return EINVAL;
+	return display_safe_area_mask_snapshot(safe_area,output,dirty,
+		(uint32_t)output->width,(uint32_t)output->height);
 }
 
 static bool display_safe_area_rect_allowed(

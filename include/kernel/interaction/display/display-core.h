@@ -335,6 +335,10 @@ extern bool display_safe_area_pixel_allowed(
 extern int display_safe_area_mask(
 	const display_safe_area*area,screen*output,const struct area*dirty
 );
+extern int display_safe_area_mask_snapshot(
+	const display_safe_area*area,screen*output,const struct area*dirty,
+	uint32_t width,uint32_t height
+);
 /* Largest safe axis-aligned allocation rectangle for ordinary surfaces. */
 extern int display_safe_area_content_rect(
 	const display_safe_area*area,uint32_t width,uint32_t height,struct area*rect

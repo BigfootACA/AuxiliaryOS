@@ -1600,9 +1600,8 @@ static int display_screen_flush(screen*scr,const area*dirty){
 			if(display_get_safe_area_snapshot(display->dev,&safe_area,
 				&safe_width,&safe_height)!=0)r=ENODEV;
 			else{
-				(void)safe_width;
-				(void)safe_height;
-				r=display_safe_area_mask(&safe_area,&display->screen,&composed);
+				r=display_safe_area_mask_snapshot(&safe_area,&display->screen,
+					&composed,safe_width,safe_height);
 			}
 		}
 		if(!r&&driver->ops&&driver->ops->flush)
