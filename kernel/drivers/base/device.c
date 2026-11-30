@@ -1076,6 +1076,26 @@ size_t device_probe_subtree(device*root){
 	return cnt;
 }
 
+/*
+ * One pass over parent's direct children that deferred, of drv when it is
+ * given: each is probed once. A supplier that just became available calls
+ * this; unlike device_probe_subtree() it never probes a device someone has
+ * only just registered, and never loops.
+ */
+size_t device_probe_deferred_children(device*parent,const driver*drv){
+	size_t total=0,cnt=0;
+	if(!parent)return 0;
+	device**devices=device_snapshot(&total);
+	for(size_t i=0;i<total;i++){
+		device*dev=devices[i];
+		if(!dev||!dev->driver||dev->parent!=parent||dev->status!=DEVICE_DEFERRED)continue;
+		if(drv&&dev->driver!=drv)continue;
+		if(probe_one(dev))cnt++;
+	}
+	free(devices);
+	return cnt;
+}
+
 fdt device_get_fdt_locked(device*dev){
 	return of_node_get_fdt(&dev->of);
 }

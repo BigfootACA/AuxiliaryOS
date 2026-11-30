@@ -304,6 +304,8 @@ extern size_t device_probe_all(void);
 extern size_t device_probe_all_locked(void);
 extern size_t device_probe_subtree(device*root);
 extern size_t device_probe_held_children(device*parent);
+/* Probes once each direct child of parent that deferred, of drv when it is not NULL. */
+extern size_t device_probe_deferred_children(device*parent,const driver*drv);
 extern size_t device_probe_type(driver_type type);
 extern size_t device_probe_type_locked(driver_type type);
 extern size_t device_probe_status_text(device*dev,char*value,size_t size);
