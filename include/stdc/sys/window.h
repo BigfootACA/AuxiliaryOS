@@ -9,6 +9,7 @@
 #define _SYS_WINDOW_H
 
 #include<linux/types.h>
+#include<stdbool.h>
 
 #define WINDOW_ABI_VERSION 3U
 #define WINDOW_OUTPUT_INDEX_MAX UINT32_C(0xfffffffe)
@@ -59,8 +60,9 @@ enum window_pixel_format{
 #define WINDOW_CREATE_NO_INPUT          UINT32_C(0x00000002)
 #define WINDOW_CREATE_NO_KEYBOARD_FOCUS UINT32_C(0x00000004)
 #define WINDOW_CREATE_UNCACHED          UINT32_C(0x00000008)
+#define WINDOW_CREATE_ACTIVITY          UINT32_C(0x00000010)
 #define WINDOW_CREATE_FLAGS \
-	(WINDOW_CREATE_VISIBLE|WINDOW_CREATE_NO_INPUT|WINDOW_CREATE_NO_KEYBOARD_FOCUS|WINDOW_CREATE_UNCACHED)
+	(WINDOW_CREATE_VISIBLE|WINDOW_CREATE_NO_INPUT|WINDOW_CREATE_NO_KEYBOARD_FOCUS|WINDOW_CREATE_UNCACHED|WINDOW_CREATE_ACTIVITY)
 
 #define WINDOW_RESTACK_RAISE 1U
 #define WINDOW_RESTACK_LOWER 2U
@@ -68,6 +70,41 @@ enum window_pixel_format{
 #define WINDOW_EVENT_CONFIGURE 1U
 #define WINDOW_EVENT_FRAME     2U
 #define WINDOW_EVENT_DESTROYED 3U
+#define WINDOW_EVENT_ACTIVITY  4U
+#define WINDOW_EVENT_FRAME_OPPORTUNITY 5U
+
+enum window_activity_state{
+	WINDOW_ACTIVITY_CREATED=1,
+	WINDOW_ACTIVITY_STARTED,
+	WINDOW_ACTIVITY_RESUMED,
+	WINDOW_ACTIVITY_PAUSED,
+	WINDOW_ACTIVITY_STOPPED,
+	WINDOW_ACTIVITY_DESTROYED,
+};
+
+#define WINDOW_ACTIVITY_PATH "%s/clients/%u"
+#define WINDOW_ACTIVITY_PROPERTY "Activity"
+#define WINDOW_ACTIVITY_HISTORY 512U
+
+static inline bool window_activity_can_transition(enum window_activity_state from,enum window_activity_state to){
+	if(!from)return to==WINDOW_ACTIVITY_CREATED;
+	switch(from){
+	case WINDOW_ACTIVITY_CREATED:case WINDOW_ACTIVITY_STOPPED:
+		return to==WINDOW_ACTIVITY_STARTED||to==WINDOW_ACTIVITY_DESTROYED;
+	case WINDOW_ACTIVITY_STARTED:case WINDOW_ACTIVITY_PAUSED:
+		return to==WINDOW_ACTIVITY_RESUMED||to==WINDOW_ACTIVITY_STOPPED;
+	case WINDOW_ACTIVITY_RESUMED:return to==WINDOW_ACTIVITY_PAUSED;
+	default:return false;
+	}
+}
+
+static inline bool window_activity_draws(enum window_activity_state state){
+	return state==WINDOW_ACTIVITY_STARTED||state==WINDOW_ACTIVITY_RESUMED||state==WINDOW_ACTIVITY_PAUSED;
+}
+
+static inline bool window_activity_accepts_input(enum window_activity_state state){
+	return state==WINDOW_ACTIVITY_RESUMED;
+}
 
 #define WINDOW_EVENT_KEYBOARD_FOCUS_IN  0x10U
 #define WINDOW_EVENT_KEYBOARD_FOCUS_OUT 0x11U
@@ -101,6 +138,7 @@ enum window_pixel_format{
 #define WINDOW_EVENT_MANAGER_CLAIM_RELEASED 0x47U
 #define WINDOW_EVENT_COMMIT_DONE            0x48U
 #define WINDOW_EVENT_FIRMWARE_RETIRED       0x49U
+#define WINDOW_EVENT_MANAGER_ACTIVITY_ACK   0x4aU
 
 /* Keyboard lock state the seat keeps for all windows (window_event_input.locks). */
 #define WINDOW_LOCK_CAPS   UINT32_C(0x00000001)
@@ -123,6 +161,8 @@ enum window_pixel_format{
 #define WINDOW_STATE_VISIBLE UINT32_C(0x00000001)
 #define WINDOW_STATE_FOCUSED UINT32_C(0x00000002)
 #define WINDOW_STATE_MANAGER UINT32_C(0x00000004)
+#define WINDOW_STATE_OPAQUE  UINT32_C(0x00000008)
+#define WINDOW_STATE_NO_INPUT UINT32_C(0x00000010)
 
 #define WINDOW_MANAGER_SNAPSHOT_MAX_WIDTH  512U
 #define WINDOW_MANAGER_SNAPSHOT_MAX_HEIGHT 512U
@@ -311,6 +351,12 @@ struct window_event_keyboards{
 	__aligned_u64 reserved[6];
 };
 
+struct window_event_activity{
+	__aligned_u64 revision;
+	__u32 state;
+	__u32 client;
+};
+
 struct window_event{
 	__u32 version;
 	__u32 type;
@@ -333,6 +379,7 @@ struct window_event{
 		struct window_event_accessibility accessibility;
 		struct window_event_keyboards keyboards;
 		struct window_event_ui ui;
+		struct window_event_activity activity;
 		__aligned_u64 payload[12];
 	};
 };

@@ -59,7 +59,8 @@ int window_method_blit2d_fill(window_request*request){
 	uint32_t argb;
 	int r;
 	if((r=window_arg_require(window_arg_u32(request,"argb",&argb))))return r;
-	if(unlikely(!client->win||!client->staging.buffer))RET(ENODEV);
+	if(unlikely(!client->win))RET(ENODEV);
+	if(!client->staging.memfd)RET(EAGAIN);
 	if((r=window_get_info(client->win,&info))!=0)return r;
 	if((r=window_blit2d_area(request,&info,&dirty))!=0)return r;
 	window_client_staging_screen(client,&staging);

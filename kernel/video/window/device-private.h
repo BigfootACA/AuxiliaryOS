@@ -18,6 +18,7 @@
 #include<kernel/video/color.h>
 #include<kernel/video/seat.h>
 #include<kernel/video/window.h>
+#include<kernel/interaction/display/display-frame.h>
 #include<kernel/interaction/display/gfx2d.h>
 
 #define WINDOW_EVENT_QUEUE_SIZE 128U
@@ -101,6 +102,7 @@ struct window_client{
 	struct window_gfx2d*gfx;
 	struct gfx2d_queue*gfx_queue;
 	mutex control_lock;
+	mutex frame_lock;
 	spinlock event_lock;
 	work_struct event_work;
 	struct window_event events[WINDOW_EVENT_QUEUE_SIZE];
@@ -136,6 +138,16 @@ struct window_client{
 	 * draws into the new one, with its next Damage or Present.
 	 */
 	window_staging retired_staging;
+	ipcbus_kproperty*activity_property;
+	ipcbus_kproperty*frame_clock_property;
+	display_frame_listener frame_listener;
+	enum window_activity_state activity;
+	uint64_t activity_revision,activity_ack;
+	uint64_t frame_generation,frame_display_generation,frame_cookie;
+	uint64_t frame_request_serial;
+	bool frame_pending,frame_listening;
+	uint8_t*activity_history;
+	bool uncached;
 	char title[WINDOW_TITLE_MAX];
 	bool event_overflow;
 	bool event_lost;
@@ -248,7 +260,7 @@ extern void window_client_queue_event(
 );
 extern void window_client_queue_event_data(window_client*client,const struct window_event*event);
 extern void window_client_queue_input_event(
-	window_client*client,const struct window_event*event
+	window_client*client,const struct window_event*event,bool reset
 );
 extern void window_client_ui_notify(window_client*client);
 extern void window_client_ui_cancel(window_client*client);
@@ -264,6 +276,18 @@ extern void window_client_bind_surface(window_client*client,uint32_t id);
 extern void window_client_unbind_surface(window_client*client);
 extern int window_client_queue_configure(window_client*client,uint64_t cookie,uint32_t flags);
 extern int window_client_destroy_surface(window_client*client,bool event);
+extern int window_client_activity_create(window_client*client);
+extern int window_client_activity_update(window_client*client,bool visible,bool focused);
+extern int window_client_activity_finish(window_client*client);
+extern int window_method_activity_ack(window_request*request);
+extern int window_method_request_frame(window_request*request);
+#if CONFIG_FULL_SELFTEST
+extern void window_client_frame_test_init(window_client*client);
+extern void window_client_set_frame_request_test_hook(void(*hook)(window_client*client));
+extern void window_client_set_activity_finish_test_error(int error);
+#endif
+extern int window_method_cancel_frame(window_request*request);
+extern void window_device_manager_activity_ack(window_client*client,uint64_t revision,bool reset);
 extern int window_client_fill_info(window_client*client,window_info*info,uint32_t*desktop_id);
 extern int window_client_window_info_retry(window*win,window_info*result);
 extern int window_client_create_retry(

@@ -9,7 +9,8 @@
  *                              dpiY}: what the output is and offers
  *   Create {width, height, format, x?, y?, desktop?, id?, border?,
  *          borderArgb?, opacity?, visible?, noInput?, noKeyboardFocus?,
- *          cookie?}            {id, stride, size, mapSize, pixels}
+ *          activity?, cookie?} {id, stride, size, mapSize, pixels}
+ *                              Activity windows start hidden and return only id.
  *   Buffer                     {stride, size, mapSize, pixels}: the window's
  *                              buffer now, after a resize someone else made
  *   Destroy
@@ -17,7 +18,7 @@
  *                              frameHeight, border, format, borderArgb,
  *                              opacity, z, stride, size, mapSize, generation,
  *                              frame, visible, noInput, noKeyboardFocus}
- *   Move {x, y, cookie?}  Resize {width, height, cookie?}: as Buffer
+ *   Move {x, y, cookie?}  Resize {width, height, cookie?}
  *   SetBorder {width, argb, cookie?}  SetVisible {visible, cookie?}
  *   SetOpacity {opacity, cookie?}  Restack {raise, cookie?}
  *   Damage {x?, y?, width?, height?}: the whole window without a rectangle
@@ -173,6 +174,13 @@ static int window_reply_buffer(window_request*request,const window_staging*stagi
 	return window_reply_shm(request,"pixels",staging->memfd,staging->map_size,true);
 }
 
+static bool window_output_has_manager(window_device*device){
+	uintn_t flags=spinlock_lock_irqsave(&device->clients_lock);
+	bool claimed=device->manager!=NULL;
+	spinlock_unlock_irqrestore(&device->clients_lock,flags);
+	return claimed;
+}
+
 int window_method_caps(window_request*request){
 	window_device*windowdev=request->device;
 	uint32_t features=WINDOW_FEATURE_MMAP|WINDOW_FEATURE_DAMAGE|
@@ -221,12 +229,12 @@ int window_method_create(window_request*request){
 	uint32_t width,height,format_value,desktop_id=WINDOW_UAPI_DESKTOP_ACTIVE,id=WINDOW_UAPI_ID_AUTO;
 	uint32_t border=0,border_argb=0,opacity=UINT8_MAX;
 	int64_t x=0,y=0;
-	bool visible=false,no_input=false,no_keyboard_focus=false,uncached=false,monitor_ui=false;
+	bool visible=false,no_input=false,no_keyboard_focus=false,uncached=false,monitor_ui=false,activity=false;
 	window_config config;
 	window_info info;
 	window_desktop*desktop=NULL;
 	window*win=NULL;
-	window_staging staging;
+	window_staging staging={0};
 	color_format format=FORMAT_NONE;
 	int r;
 	if((r=window_arg_require(window_arg_u32(request,"width",&width)))||
@@ -241,12 +249,14 @@ int window_method_create(window_request*request){
 	if((r=window_arg_u32(request,"opacity",&opacity))&&r!=ENOENT)return r;
 	if((r=window_arg_bool(request,"visible",&visible))&&r!=ENOENT)return r;
 	if((r=window_arg_bool(request,"uncached",&uncached))&&r!=ENOENT)return r;
+	if((r=window_arg_bool(request,"activity",&activity))&&r!=ENOENT)return r;
 	if((r=window_arg_bool(request,"noInput",&no_input))&&r!=ENOENT)return r;
 	if((r=window_arg_bool(request,"noKeyboardFocus",&no_keyboard_focus))&&r!=ENOENT)return r;
 	if((r=window_arg_bool(request,"monitorUi",&monitor_ui))&&r!=ENOENT)return r;
 	if((r=window_format_from_value(format_value,&format))!=0)return r;
-	if(unlikely(!width||!height||opacity>UINT8_MAX))RET(EINVAL);
+	if(unlikely(!width||!height||opacity>UINT8_MAX||(activity&&visible)))RET(EINVAL);
 	if(client->win)RET(EBUSY);
+	if(client->activity_property)RET(ESTALE);
 	if((r=window_client_ui_enable(client,monitor_ui))!=0)return r;
 	if((r=window_find_desktop(client->device,desktop_id,&desktop))!=0)return r;
 	config=(window_config){
@@ -260,7 +270,7 @@ int window_method_create(window_request*request){
 		.input_ignore=no_input,
 		.keyboard_focus_ignore=no_keyboard_focus,
 	};
-	if((r=window_staging_alloc(config.width,config.height,format,0,uncached,&staging))!=0){
+	if(!activity&&(r=window_staging_alloc(config.width,config.height,format,0,uncached,&staging))!=0){
 		window_desktop_put(desktop);
 		return r;
 	}
@@ -272,12 +282,14 @@ int window_method_create(window_request*request){
 	}
 	client->win=win;
 	client->staging=staging;
+	client->uncached=uncached;
 	if((r=window_client_window_info_retry(win,&info))!=0){
 		(void)window_client_destroy_surface(client,false);
 		return r;
 	}
 	window_client_bind_surface(client,info.config.id);
-	if((r=window_reply_buffer(request,&client->staging))!=0){
+	r=activity?window_client_activity_create(client):window_reply_buffer(request,&client->staging);
+	if(r){
 		(void)window_client_destroy_surface(client,false);
 		return r;
 	}
@@ -289,8 +301,17 @@ int window_method_create(window_request*request){
 }
 
 int window_method_buffer(window_request*request){
-	if(!request->client->win)RET(ENODEV);
-	return window_reply_buffer(request,&request->client->staging);
+	window_client*client=request->client;
+	window_info info;
+	int r;
+	if(!client->win)RET(ENODEV);
+	if(client->activity&&!window_activity_draws(client->activity))RET(EAGAIN);
+	if(!client->staging.memfd){
+		if((r=window_client_window_info_retry(client->win,&info))!=0)return r;
+		if((r=window_staging_alloc(info.config.width,info.config.height,info.config.format,0,
+			client->uncached,&client->staging))!=0)return r;
+	}
+	return window_reply_buffer(request,&client->staging);
 }
 
 int window_method_destroy(window_request*request){
@@ -330,9 +351,11 @@ int window_method_info(window_request*request){
 	return 0;
 }
 
-/* What a change to a window that takes input tells the manager. */
+/* A passive opaque surface can change visibility without changing focus. */
 static void window_surface_changed(window_client*client){
-	if(!window_ignores_input(client->win))window_device_manager_notify(client,WINDOW_EVENT_MANAGER_CHANGED);
+	window_info info;
+	if(!window_ignores_input(client->win)||window_get_info(client->win,&info)!=0||info.config.opacity==255)
+		window_device_manager_notify(client,WINDOW_EVENT_MANAGER_CHANGED);
 }
 
 int window_method_move(window_request*request){
@@ -356,6 +379,10 @@ int window_client_resize(window_client*client,uint32_t width,uint32_t height,uin
 	if(unlikely(!client))RET(EINVAL);
 	if(unlikely(!client->win))RET(ENODEV);
 	if(unlikely(!width||!height))RET(EINVAL);
+	if(!client->staging.memfd){
+		if((r=window_resize(client->win,width,height))!=0)return r;
+		return window_client_queue_configure(client,cookie,0);
+	}
 	if((r=window_client_window_info_retry(client->win,&info))!=0)return r;
 	bytes=color_format_bytes(info.config.format);
 	if((r=window_staging_alloc(width,height,info.config.format,0,
@@ -388,7 +415,7 @@ int window_method_resize(window_request*request){
 		(r=window_arg_require(window_arg_u32(request,"height",&height))))return r;
 	if((r=window_client_resize(client,width,height,window_request_cookie(request)))!=0)return r;
 	window_device_manager_notify(client,WINDOW_EVENT_MANAGER_CHANGED);
-	return window_reply_buffer(request,&client->staging);
+	return client->activity?0:window_reply_buffer(request,&client->staging);
 }
 
 int window_method_set_border(window_request*request){
@@ -412,6 +439,9 @@ int window_method_set_visible(window_request*request){
 	if(!client->win)RET(ENODEV);
 	if((r=window_set_visible(client->win,visible))!=0)return r;
 	if(!visible)window_client_ui_cancel(client);
+	/* Without a manager, visibility also grants the active lifecycle state. */
+	if(client->activity&&(!visible||!window_output_has_manager(client->device))&&
+		(r=window_client_activity_update(client,visible,visible))!=0)return r;
 	if((r=window_client_queue_configure(client,window_request_cookie(request),0))!=0)return r;
 	window_surface_changed(client);
 	return 0;
@@ -426,7 +456,7 @@ int window_method_set_opacity(window_request*request){
 	if(!client->win)RET(ENODEV);
 	if((r=window_set_opacity(client->win,(uint8_t)opacity))!=0)return r;
 	if((r=window_client_queue_configure(client,window_request_cookie(request),0))!=0)return r;
-	window_surface_changed(client);
+	window_device_manager_notify(client,WINDOW_EVENT_MANAGER_CHANGED);
 	return 0;
 }
 
@@ -465,6 +495,7 @@ int window_method_damage(window_request*request){
 	area dirty;
 	int r;
 	if(unlikely(!client->win))RET(ENODEV);
+	if(!client->staging.memfd)RET(EAGAIN);
 	if((r=window_client_window_info_retry(client->win,&info))!=0)return r;
 	if((r=window_request_area(request,&info,&dirty))!=0)return r;
 	/* Damage comes from the current buffer: the one a resize replaced is done with. */
@@ -491,6 +522,7 @@ int window_method_present(window_request*request){
 	int r;
 	if((r=window_arg_bool(request,"full",&full))&&r!=ENOENT)return r;
 	if(unlikely(!client->win))RET(ENODEV);
+	if(!client->staging.memfd)RET(EAGAIN);
 	window_client_staging_settled(client);
 	if(full){
 		if((r=window_client_window_info_retry(client->win,&info))!=0)return r;

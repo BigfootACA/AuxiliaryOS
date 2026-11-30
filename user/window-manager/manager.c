@@ -589,7 +589,7 @@ static bool wm_should_decorate(
 	const wm_state*state,const gui_window_manager_window*window
 ){
 	gui_window_manager_window minimum;
-	if(!window||(window->flags&WINDOW_STATE_MANAGER))return false;
+	if(!window||(window->flags&(WINDOW_STATE_MANAGER|WINDOW_STATE_NO_INPUT)))return false;
 	if(wm_transient_index(state,window->id)>=0)return false;
 	if(wm_is_frame_window(state,window->id))return false;
 	if(wm_is_shell_chrome(window)||wm_is_fullscreen(state,window->id))return false;
@@ -614,7 +614,7 @@ static int wm_apply_mobile_inset(
 	if(!state->mobile_layout||!window||wm_is_shell_chrome(window)||
 		wm_is_fullscreen(state,window->id)||
 		wm_transient_index(state,window->id)>=0)return 0;
-	if(window->flags&WINDOW_STATE_MANAGER)return 0;
+	if(window->flags&(WINDOW_STATE_MANAGER|WINDOW_STATE_NO_INPUT))return 0;
 	bottom=state->nav_h+state->ime_h;
 	if(state->output_height<=state->status_h+bottom)return 0;
 	/*
@@ -1767,14 +1767,15 @@ static int wm_sync_global_chrome(
 	return 0;
 }
 
-static int wm_sync_all(wm_state*state){
+static int wm_read_scene(
+	wm_state*state,gui_window_manager_status*status,gui_window_manager_window**scene
+){
 	gui_window_manager_status before,after;
 	gui_window_manager_window*windows;
-	uint32_t apps_launcher_id,count,shell_window_id;
 	for(unsigned attempt=0;attempt<8;attempt++){
 		bool stale=false;
 		if(gui_window_client_manager_status(&state->manager,&before)<0)return -1;
-		count=before.window_count;
+		uint32_t count=before.window_count;
 		if((size_t)count>SIZE_MAX/sizeof(*windows)){
 			errno=EOVERFLOW;
 			return -1;
@@ -1806,6 +1807,89 @@ static int wm_sync_all(wm_state*state){
 			free(windows);
 			continue;
 		}
+		*status=after;
+		*scene=windows;
+		return 0;
+	}
+	errno=EAGAIN;
+	return -1;
+}
+
+struct wm_activity_rect{
+	int64_t left,top,right,bottom;
+};
+
+static bool wm_activity_rect(
+	const wm_state*state,const gui_window_manager_window*window,uint32_t desktop,
+	struct wm_activity_rect*rect
+){
+	int64_t border=window->border_width;
+	if(!(window->flags&WINDOW_STATE_VISIBLE)||!window->opacity||window->desktop_id!=desktop||
+		window->x>=state->output_width||window->y>=state->output_height)return false;
+	*rect=(struct wm_activity_rect){
+		.left=window->x>0?window->x:0,
+		.top=window->y>0?window->y:0,
+		.right=window->x+window->width+2*border,
+		.bottom=window->y+window->height+2*border,
+	};
+	if(rect->right>state->output_width)rect->right=state->output_width;
+	if(rect->bottom>state->output_height)rect->bottom=state->output_height;
+	return rect->left<rect->right&&rect->top<rect->bottom;
+}
+
+static bool wm_activity_visible(
+	const wm_state*state,const gui_window_manager_window*window,uint32_t desktop,
+	const gui_window_manager_window*scene,uint32_t count
+){
+	struct wm_activity_rect rect,cover;
+	if(!wm_activity_rect(state,window,desktop,&rect))return false;
+	for(uint32_t i=0;i<count;i++){
+		const gui_window_manager_window*above=&scene[i];
+		/* A framed cover can have transparent corners. */
+		if(above->z<=window->z||!(above->flags&WINDOW_STATE_OPAQUE)||above->border_width||
+			!wm_activity_rect(state,above,desktop,&cover))continue;
+		if(cover.left<=rect.left&&cover.top<=rect.top&&
+			cover.right>=rect.right&&cover.bottom>=rect.bottom)return false;
+	}
+	return true;
+}
+
+static int wm_sync_activity(wm_state*state){
+	gui_window_manager_status status;
+	gui_window_manager_window*scene;
+	gui_window_desktop desktop;
+	int r=0;
+	if(wm_read_scene(state,&status,&scene)<0)return -1;
+	if(gui_window_client_desktop_get(&state->manager,WINDOW_UAPI_DESKTOP_ACTIVE,&desktop)<0){
+		free(scene);
+		return -1;
+	}
+	/* Withdraw the old foreground before granting focus to the next one. */
+	for(unsigned pass=0;pass<2&&!r;pass++)for(uint32_t i=0;i<status.window_count;i++){
+		gui_window_manager_window*window=&scene[i];
+		bool visible,focused;
+		if(!window->activity||window->activity==WINDOW_ACTIVITY_DESTROYED)continue;
+		visible=wm_activity_visible(state,window,desktop.id,scene,status.window_count);
+		focused=visible&&window->id==status.focused_id;
+		if(focused!=(pass!=0))continue;
+		if(visible==window_activity_draws(window->activity)&&
+			focused==(window->activity==WINDOW_ACTIVITY_RESUMED))continue;
+		if(gui_window_client_manager_activity(&state->manager,window->id,status.generation,visible,focused)<0){
+			r=-1;
+			break;
+		}
+	}
+	free(scene);
+	return r;
+}
+
+static int wm_sync_all(wm_state*state){
+	gui_window_manager_status before,after;
+	gui_window_manager_window*windows;
+	uint32_t apps_launcher_id,count,shell_window_id;
+	if(wm_read_scene(state,&before,&windows)<0)return -1;
+	count=before.window_count;
+	{
 		apps_launcher_id=0;
 		shell_window_id=0;
 		for(uint32_t index=0;index<count;index++){
@@ -1894,8 +1978,6 @@ static int wm_sync_all(wm_state*state){
 		state->manager_generation=after.generation;
 		return 0;
 	}
-	errno=EAGAIN;
-	return -1;
 }
 
 static int wm_handle_manager_event(wm_state*state,const struct window_event*event){
@@ -2073,7 +2155,7 @@ static int32_t wm_on_list(int bus,ipcbus_call*call,const ipcbus_message*message,
 		if(!wm_should_decorate(state,&window)&&
 			(window.flags&WINDOW_STATE_MANAGER))continue;
 		if(wm_is_frame_window(state,window.id))continue;
-		if(!system&&wm_is_shell_chrome(&window))continue;
+		if(!system&&(wm_is_shell_chrome(&window)||(window.flags&WINDOW_STATE_NO_INPUT)))continue;
 		flags=window.flags;
 		owner=wm_find_frame(state,window.id);
 		if(owner&&owner->maximized)flags|=WM_WINDOW_FLAG_MAXIMIZED;
@@ -3056,6 +3138,7 @@ int wm_state_open(
 	if(wm_state_wait_busy(state,wm_resize_preview_open)<0)goto fail;
 	if(wm_state_wait_busy(state,wm_cursor_open)<0)goto fail;
 	state->running=true;
+	state->activity_pending=true;
 	return 0;
 fail:
 	saved=errno;
@@ -3089,6 +3172,7 @@ int wm_state_poll_timeout(const wm_state*state,int timeout_ms){
 	int limit=timeout_ms;
 	if(!state)return timeout_ms;
 	if(state->show_count)return 0;
+	if(state->activity_pending&&(limit<0||limit>16))limit=16;
 	if(state->cursor_restack_pending||state->launcher_restack_pending)
 		if(limit<0||limit>16)limit=16;
 	for(size_t index=0;index<state->frame_count;index++){
@@ -3178,6 +3262,9 @@ int wm_state_step(wm_state*state,int timeout_ms){
 	wm_cursor_sync(state);
 	if(state->bus>=0&&ipcbus_poll(state->bus,0)<0&&errno!=EINTR)return -1;
 	wm_raise_if_focus_changed(state);
+	if(state->activity_pending||(state->changes&WM_CHANGE_WINDOWS)){
+		state->activity_pending=wm_sync_activity(state)<0;
+	}
 	if(state->bus>=0&&ipcbus_poll(state->bus,0)<0&&errno!=EINTR)return -1;
 	if(state->cursor_window)(void)aux_lv_window_dispatch(state->cursor_window);
 	if(state->resize_preview_window)

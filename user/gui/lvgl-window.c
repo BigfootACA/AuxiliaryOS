@@ -6,9 +6,11 @@
 #include<gui/wm-client.h>
 #include<gui/wm-protocol.h>
 #include<gui/gfx2d-client.h>
+#include<gui/bus.h>
 #include"lvgl-accessibility.h"
 #include"lvgl-gfx2d.h"
 #include<errno.h>
+#include<poll.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
@@ -102,6 +104,7 @@ struct aux_lv_window{
 	bool caps_lock;
 	bool alive;
 	bool needs_present;
+	bool refresh_requested;
 	bool profile;
 	uint64_t profile_at,profile_flushes,profile_gpu_us,profile_copy_us,profile_damage_us,profile_total_us;
 	unsigned present_timeouts;
@@ -122,6 +125,7 @@ struct aux_lv_window{
 	unsigned callers;
 	bool destroying;
 	uint64_t render_at;
+	uint64_t frame_cookie;
 };
 
 static bool aux_lv_ready;
@@ -205,7 +209,7 @@ static int aux_lv_buffers(aux_lv_window*window){
 
 static void aux_lv_resolution_changed(lv_event_t*event){
 	aux_lv_window*window=lv_event_get_user_data(event);
-	if(window->alive&&window->rotation!=lv_display_get_rotation(window->display)&&
+	if(window->alive&&window->client.mapping&&window->rotation!=lv_display_get_rotation(window->display)&&
 		aux_lv_buffers(window)<0)window->alive=false;
 }
 
@@ -238,7 +242,7 @@ static void aux_lv_flush(
 	gui_rect damage;
 	lv_area_t physical;
 	uint64_t begin=0,rendered=0,copied=0;
-	if(!window||!window->alive||!area){
+	if(!window||!window->alive||!area||!window->client.mapping){
 		lv_display_flush_ready(display);
 		return;
 	}
@@ -508,7 +512,16 @@ static int aux_lv_reconfigure(aux_lv_window*window){
 	for(unsigned attempt=0;attempt<AUX_LV_CONFIGURE_RETRIES;attempt++){
 		gui_window_info planned;
 		size_t need,stride,pixel_count;
-		if(gui_window_client_get_info(&window->client,&planned)<0)goto fail;
+		if(window->client.activity){
+			if(!window_activity_draws(window->client.activity))return 0;
+			lv_display_set_draw_buffers(window->display,NULL,NULL);
+			if(gui_window_client_remap(&window->client)<0){
+				aux_lv_window_set_refresh(window,window->refresh_requested);
+				if(errno==EAGAIN||errno==ENODEV)return 0;
+				goto fail;
+			}
+			planned=window->client.info;
+		}else if(gui_window_client_get_info(&window->client,&planned)<0)goto fail;
 		if(aux_lv_buffer_size(planned.width,planned.height,&need)<0)goto fail;
 		if(planned.stride>SIZE_MAX||planned.stride%sizeof(uint32_t)){
 			errno=EPROTO;
@@ -517,7 +530,7 @@ static int aux_lv_reconfigure(aux_lv_window*window){
 		stride=(size_t)planned.stride/sizeof(uint32_t);
 		if(stride<planned.width||planned.height>SIZE_MAX/stride){errno=EPROTO;goto fail;}
 		pixel_count=(size_t)planned.height*stride;
-		if(gui_window_client_remap(&window->client)<0){
+		if(!window->client.activity&&gui_window_client_remap(&window->client)<0){
 			goto fail;
 		}
 		if(window->client.info.width!=planned.width||
@@ -538,6 +551,10 @@ static int aux_lv_reconfigure(aux_lv_window*window){
 			window->display,(int32_t)window->width,(int32_t)window->height
 		);
 		if(!window->alive||aux_lv_buffers(window)<0)goto fail;
+		if(window->client.activity){
+			aux_lv_gfx2d_display_attach(window->display,&window->client);
+			aux_lv_window_set_refresh(window,window->refresh_requested);
+		}
 		lv_obj_invalidate((lv_obj_t*)lv_display_get_screen_active(window->display));
 		aux_lv_tick(16);
 		lv_refr_now(window->display);
@@ -631,7 +648,7 @@ static int aux_lv_handle_event(aux_lv_window*window,const struct window_event*ev
 		window->pointer_active=false;
 		break;
 	case WINDOW_EVENT_CONFIGURE:
-		if(gui_window_client_event_replaces_buffer(&window->client,event)&&
+		if(!window->client.activity&&gui_window_client_event_replaces_buffer(&window->client,event)&&
 			aux_lv_reconfigure(window)<0)return -1;
 		break;
 	case WINDOW_EVENT_DESTROYED:
@@ -642,6 +659,27 @@ static int aux_lv_handle_event(aux_lv_window*window,const struct window_event*ev
 	return 1;
 }
 
+static int aux_lv_initial_buffer(aux_lv_window*window,const struct aux_lv_window_create*options){
+	const gui_window_info*info=&window->client.info;
+	size_t count;
+	uint32_t*pixels;
+	if(gui_window_client_map(&window->client)<0)return -1;
+	if(info->stride>SIZE_MAX||info->stride%sizeof(uint32_t)||
+		info->stride/sizeof(uint32_t)<options->width||info->height<options->height||
+		(size_t)options->height*(size_t)(info->stride/sizeof(uint32_t))>
+		gui_window_client_mapping_size(&window->client)/sizeof(uint32_t)){
+		errno=EPROTO;
+		return -1;
+	}
+	pixels=gui_window_client_pixels(&window->client);
+	count=(size_t)options->height*(size_t)(info->stride/sizeof(uint32_t));
+	/* A hidden window paints its first frame before showing. */
+	if(options->no_input||options->transparent)memset(pixels,0,count*sizeof(uint32_t));
+	else if(!options->start_hidden)
+		for(size_t index=0;index<count;index++)pixels[index]=0xFF1E2430U;
+	return 0;
+}
+
 aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 	aux_lv_window*window;
 	lv_group_t*previous_group;
@@ -649,7 +687,7 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 	uint32_t format,id=0;
 	gui_window_caps caps;
 	bool uncached=false;
-	size_t buffer_bytes,client_stride;
+	size_t buffer_bytes;
 
 	if(!options||!options->width||!options->height){errno=EINVAL;return NULL;}
 	if(aux_lv_buffer_size(options->width,options->height,&buffer_bytes)<0)return NULL;
@@ -683,6 +721,7 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 		.flags=(options->start_hidden?0:WINDOW_CREATE_VISIBLE)|
 			(options->no_input?WINDOW_CREATE_NO_INPUT:0)|
 			(options->no_keyboard_focus?WINDOW_CREATE_NO_KEYBOARD_FOCUS:0)|
+			(options->activity?WINDOW_CREATE_ACTIVITY:0)|
 			(uncached?WINDOW_CREATE_UNCACHED:0),
 		.id=WINDOW_UAPI_ID_AUTO,
 		.desktop_id=WINDOW_UAPI_DESKTOP_ACTIVE,
@@ -699,36 +738,7 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 		.cookie=1,
 	};
 	if(gui_window_client_create(&window->client,&create,&id)<0)goto fail;
-	if(gui_window_client_map(&window->client)<0)goto fail;
-	if(window->client.info.stride>SIZE_MAX||
-		window->client.info.stride%sizeof(uint32_t)||
-		window->client.info.stride/sizeof(uint32_t)<options->width||
-		window->client.info.height<options->height||
-		(size_t)options->height*(size_t)(
-			window->client.info.stride/sizeof(uint32_t)
-		)>gui_window_client_mapping_size(&window->client)/sizeof(uint32_t)){
-		errno=EPROTO;
-		goto fail;
-	}
-	client_stride=(size_t)window->client.info.stride/sizeof(uint32_t);
-	{
-		uint32_t*pixels=(uint32_t*)gui_window_client_pixels(&window->client);
-		size_t count=(size_t)options->height*client_stride;
-		/*
-		 * Fill staging in CPU. blit2d_fill waits on virtio-gpu; a second
-		 * framed app create could hold that lock and freeze the desktop.
-		 * A window that starts hidden paints its whole first frame
-		 * before it is shown, so only a window shown at create time
-		 * needs the background here.
-		 */
-		if(pixels){
-			if(options->no_input||options->transparent)
-				memset(pixels,0,count*sizeof(uint32_t));
-			else if(!options->start_hidden){
-				for(size_t index=0;index<count;index++)pixels[index]=0xFF1E2430U;
-			}
-		}
-	}
+	if(!options->activity&&aux_lv_initial_buffer(window,options)<0)goto fail;
 	window->window_id=id;
 	window->width=options->width;
 	window->height=options->height;
@@ -754,7 +764,7 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 		lv_display_add_event_cb(window->display,aux_lv_render_stats,LV_EVENT_RENDER_START,window);
 		lv_display_add_event_cb(window->display,aux_lv_render_stats,LV_EVENT_RENDER_READY,window);
 	}
-	aux_lv_gfx2d_display_attach(window->display,&window->client);
+	if(!options->activity)aux_lv_gfx2d_display_attach(window->display,&window->client);
 	lv_display_set_color_format(window->display,LV_COLOR_FORMAT_ARGB8888);
 	lv_display_set_dpi(
 		window->display,(int32_t)(options->dpi?options->dpi:LV_DPI_DEF)
@@ -762,10 +772,10 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 	lv_display_set_flush_cb(window->display,aux_lv_flush);
 	lv_display_set_flush_wait_cb(window->display,aux_lv_flush_wait);
 	window->partial_flush=options->partial_flush;
-	if(aux_lv_buffers(window)<0)goto fail;
+	if(!options->activity&&aux_lv_buffers(window)<0)goto fail;
 	lv_display_add_event_cb(window->display,aux_lv_resolution_changed,
 		LV_EVENT_RESOLUTION_CHANGED,window);
-	if(options->start_hidden)aux_lv_window_set_refresh(window,false);
+	aux_lv_window_set_refresh(window,options->activity||!options->start_hidden);
 	aux_lv_fonts_apply(window->display);
 
 	if(!options->no_input){
@@ -985,6 +995,7 @@ int aux_lv_window_present(aux_lv_window*window){
 	uint64_t frame=0;
 	int result=0;
 	if(!window||!window->alive){errno=EINVAL;return -1;}
+	if(window->client.activity&&!window->client.mapping)return 0;
 	if(!window->needs_present){
 		aux_lv_window_sync_accessibility(window);
 		return 0;
@@ -1010,6 +1021,7 @@ int aux_lv_window_present_full(aux_lv_window*window){
 	uint64_t frame=0;
 	int result=0;
 	if(!window||!window->alive){errno=EINVAL;return -1;}
+	if(window->client.activity&&!window->client.mapping)return 0;
 	if(gui_window_client_present(&window->client,true,0,&frame)<0)
 		return aux_lv_window_present_error(window);
 	window->present_timeouts=0;
@@ -1226,9 +1238,11 @@ void aux_lv_window_become_default(aux_lv_window*window){
 void aux_lv_window_set_refresh(aux_lv_window*window,bool enabled){
 	lv_timer_t*timer;
 	if(!window||!window->display)return;
+	window->refresh_requested=enabled;
 	timer=lv_display_get_refr_timer(window->display);
 	if(!timer)return;
-	if(enabled)lv_timer_resume(timer);
+	/* Activity windows are driven by RequestFrame, never by a refresh timer. */
+	if(enabled&&!window->client.activity&&window->client.mapping)lv_timer_resume(timer);
 	else lv_timer_pause(timer);
 }
 
@@ -1240,15 +1254,18 @@ int aux_lv_window_resize(aux_lv_window*window,uint32_t width,uint32_t height,uin
 	if(!window||!window->alive){errno=EINVAL;return -1;}
 	if(window->width==width&&window->height==height&&!window->client.mapping_stale)return 0;
 	if(gui_window_client_resize(&window->client,width,height,cookie)<0)return -1;
+	if(window->client.activity)return 0;
 	/* The window has a new buffer: what LVGL draws into follows it before anything draws. */
 	return aux_lv_reconfigure(window);
 }
 
 int aux_lv_window_dispatch(aux_lv_window*window){
 	if(!window||!window->alive){errno=EINVAL;return -1;}
-	if(window->client.mapping_stale&&aux_lv_reconfigure(window)<0)return -1;
+	if(!window->client.activity&&window->client.mapping_stale&&aux_lv_reconfigure(window)<0)return -1;
 	if(aux_lv_dispatch_queued(window,false)<0)return -1;
 	if(!window->alive)return 0;
+	if(window->client.activity&&(!window->client.mapping||window->client.mapping_stale)&&
+		aux_lv_reconfigure(window)<0)return -1;
 	return aux_lv_dispatch_transient_events(window);
 }
 
@@ -1360,6 +1377,13 @@ static bool aux_lv_event_is_input(uint32_t type){
 		type==WINDOW_EVENT_TOUCH_UP||type==WINDOW_EVENT_TOUCH_CANCEL;
 }
 
+static bool aux_lv_event_is_reset(uint32_t type){
+	return type==WINDOW_EVENT_KEYBOARD_FOCUS_OUT||
+		type==WINDOW_EVENT_KEYBOARD_RESET||
+		type==WINDOW_EVENT_POINTER_CANCEL||
+		type==WINDOW_EVENT_TOUCH_CANCEL;
+}
+
 /*
  * Moving a window queues it a configure; when a drag handler moves its own
  * window, one lands between every pair of motions. Only a new buffer has to
@@ -1385,15 +1409,15 @@ static int aux_lv_dispatch_input_event(
 	bool down,cancel;
 	int handled;
 	if(!window||!event){errno=EINVAL;return -1;}
+	if(event->flags&WINDOW_EVENT_OVERFLOW)window->ui_probe_resync=true;
 	if(event->type==WINDOW_EVENT_UI_PROBE){
 		window->ui_attachment=event->ui.attachment;
 		window->ui_serial=event->ui.serial;
 		window->ui_revision=event->ui.revision;
 		window->ui_probe_pending=true;
-		if(event->flags&WINDOW_EVENT_OVERFLOW)window->ui_probe_resync=true;
 		return 0;
 	}
-	if(window->ui_expired&&aux_lv_event_is_input(event->type))return 0;
+	if(window->ui_expired&&aux_lv_event_is_input(event->type)&&!aux_lv_event_is_reset(event->type))return 0;
 	if(aux_lv_event_is_input(event->type)&&event->input.ui_expires_ns&&
 		aux_lv_now_ns()>=event->input.ui_expires_ns){
 		window->ui_expired=true;
@@ -1401,6 +1425,34 @@ static int aux_lv_dispatch_input_event(
 		aux_lv_keyboard_reset(window);
 		return 0;
 	}
+	if(event->type==WINDOW_EVENT_FRAME_OPPORTUNITY){
+		if(window->event_observer)window->event_observer(window->event_opaque,window,event);
+		if(window->alive&&window->client.mapping&&window_activity_draws(window->client.activity))
+			lv_refr_now(window->display);
+		return 0;
+	}
+	if(event->type==WINDOW_EVENT_ACTIVITY){
+		if(event->activity.state==WINDOW_ACTIVITY_PAUSED)
+			aux_lv_pointer_cancel(window,window->pointer_pressed),
+			aux_lv_keyboard_reset(window),window->click_pending=false;
+		if(event->activity.state==WINDOW_ACTIVITY_STOPPED||
+			event->activity.state==WINDOW_ACTIVITY_DESTROYED||(event->flags&WINDOW_EVENT_OVERFLOW)){
+			aux_lv_window_set_refresh(window,window->refresh_requested);
+			aux_lv_gfx2d_display_destroy(window->display);
+			lv_display_set_draw_buffers(window->display,NULL,NULL);
+			free(window->partial);
+			window->partial=NULL,window->partial_bytes=0;
+			window->needs_present=false,window->present_timeouts=0,window->motion_pending=false;
+			aux_lv_pointer_cancel(window,window->pointer_pressed);
+			aux_lv_keyboard_reset(window);
+		}
+		if(window->event_observer)window->event_observer(window->event_opaque,window,event);
+		if(gui_window_client_ack_activity(&window->client,event)<0&&errno!=ENOENT&&errno!=ENODEV)return -1;
+		if(window->client.activity==WINDOW_ACTIVITY_DESTROYED)window->alive=false;
+		return 0;
+	}
+	if(window->client.activity&&!window_activity_accepts_input(window->client.activity)&&
+		aux_lv_event_is_input(event->type)&&!aux_lv_event_is_reset(event->type))return 0;
 	if(window->modal_children&&aux_lv_event_is_input(event->type))return 0;
 	/* A held-back motion reaches LVGL before anything queued after it. */
 	if(!aux_lv_event_keeps_motion(window,event))aux_lv_flush_motion(window);
@@ -1410,6 +1462,8 @@ static int aux_lv_dispatch_input_event(
 		lv_obj_t*screen=window->display?lv_display_get_screen_active(window->display):NULL;
 		if(window->accessibility&&screen)
 			(void)aux_lv_accessibility_perform(window->accessibility,screen,event);
+		if(window->client.activity&&window->client.mapping&&
+			window_activity_draws(window->client.activity))lv_refr_now(window->display);
 		return 0;
 	}
 	if(event->flags&WINDOW_EVENT_OVERFLOW){
@@ -1425,6 +1479,8 @@ static int aux_lv_dispatch_input_event(
 		aux_lv_window_inject_key(
 			window,event->input.input_code,event->input.input_value
 		);
+		if(window->client.activity&&window->client.mapping&&
+			window_activity_draws(window->client.activity))lv_refr_now(window->display);
 		return 0;
 	}
 	if(event->type==WINDOW_EVENT_KEYBOARD_FOCUS_OUT||
@@ -1457,6 +1513,8 @@ static int aux_lv_dispatch_input_event(
 			if(down)aux_lv_sync_pointer(window,true);
 		}else aux_lv_sync_pointer(window,down);
 	}
+	if(window->client.activity&&window->client.mapping&&
+		window_activity_draws(window->client.activity))lv_refr_now(window->display);
 	return 0;
 }
 
@@ -1464,7 +1522,9 @@ static int aux_lv_dispatch_window_event(aux_lv_window*window,const struct window
 	if(event->type==WINDOW_EVENT_FRAME)return 0;
 	if(aux_lv_dispatch_input_event(window,event)<0)return -1;
 	if(!window->alive)return 0;
+	if(window->client.activity&&!window->client.mapping)return 0;
 	if(!window->pointer&&!window->keypad)return 0;
+	if(window->client.activity==WINDOW_ACTIVITY_PAUSED)return 0;
 	aux_lv_tick(1);
 	aux_lv_timer_handler();
 	return 0;
@@ -1528,8 +1588,10 @@ static int aux_lv_dispatch_transient_events_depth(aux_lv_window*parent,unsigned 
 			window=next;
 			continue;
 		}
-		if(window->client.mapping_stale&&aux_lv_reconfigure(window)<0)return -1;
+		if(!window->client.activity&&window->client.mapping_stale&&aux_lv_reconfigure(window)<0)return -1;
 		if(aux_lv_dispatch_queued(window,true)<0)return -1;
+		if(window->alive&&window->client.activity&&(!window->client.mapping||window->client.mapping_stale)&&
+			aux_lv_reconfigure(window)<0)return -1;
 		if(window->alive&&aux_lv_dispatch_transient_events_depth(window,depth+1U)<0)return -1;
 		window=next;
 	}
@@ -1565,9 +1627,11 @@ int aux_lv_window_dispatch_transients(aux_lv_window*window){
 
 int aux_lv_window_dispatch_input(aux_lv_window*window){
 	if(!window||!window->alive){errno=EINVAL;return -1;}
-	if(window->client.mapping_stale&&aux_lv_reconfigure(window)<0)return -1;
+	if(!window->client.activity&&window->client.mapping_stale&&aux_lv_reconfigure(window)<0)return -1;
 	if(aux_lv_dispatch_queued(window,true)<0)return -1;
 	if(!window->alive)return 0;
+	if(window->client.activity&&(!window->client.mapping||window->client.mapping_stale)&&
+		aux_lv_reconfigure(window)<0)return -1;
 	return aux_lv_dispatch_transient_events(window);
 }
 
@@ -1609,13 +1673,34 @@ int aux_lv_window_checkpoint(aux_lv_window*window){
  * pointer and a flick still scrolling are read every frame instead.
  */
 static int aux_lv_wait_ms(const aux_lv_window*window,uint32_t next_timer,int remaining){
-	int wait=next_timer>AUX_LV_IDLE_WAIT_MS?(int)AUX_LV_IDLE_WAIT_MS:(int)next_timer;
+	int wait=next_timer==LV_NO_TIMER_READY?-1:(int)next_timer;
+	if(!window->client.activity&&wait<0)wait=AUX_LV_IDLE_WAIT_MS;
 	if(window->pointer&&(window->pointer_pressed||lv_indev_get_scroll_obj(window->pointer))&&wait>16)
 		wait=16;
 	if(aux_lv_accessibility_pending(window->accessibility)&&wait>(int)AUX_LV_ACCESSIBILITY_PERIOD_MS)
 		wait=(int)AUX_LV_ACCESSIBILITY_PERIOD_MS;
-	if(remaining>=0&&wait>remaining)wait=remaining;
-	return wait<1?1:wait;
+	if(remaining>=0&&(wait<0||wait>remaining))wait=remaining;
+	return wait==0?1:wait;
+}
+
+static int aux_lv_request_frame(aux_lv_window*window,uint32_t next_timer){
+	struct timespec now;
+	uint64_t earliest=0,cookie;
+	int r;
+	if(!window->client.activity||!window->client.mapping||
+		!window_activity_draws(window->client.activity)||
+		next_timer==LV_NO_TIMER_READY||window->needs_present||window->client.frame_pending)return 0;
+	clock_gettime(CLOCK_MONOTONIC,&now);
+	earliest=(uint64_t)now.tv_sec*1000000000ULL+(uint64_t)now.tv_nsec;
+	if((uint64_t)next_timer>UINT64_MAX/1000000ULL-
+		earliest/1000000ULL)earliest=UINT64_MAX;
+	else earliest+=((uint64_t)next_timer)*1000000ULL;
+	cookie=++window->frame_cookie;
+	if(!cookie)cookie=++window->frame_cookie;
+	r=gui_window_client_request_frame(&window->client,
+		window->client.frame_clock_generation,cookie,earliest,NULL);
+	if(r<0&&(errno==EALREADY||errno==EAGAIN||errno==ENOTSUP||errno==ENODEV))return 0;
+	return r;
 }
 
 int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
@@ -1625,6 +1710,7 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 	int remaining=timeout_ms;
 	int dt,pace,wait_ms;
 	uint32_t next_timer;
+	bool paused;
 	bool last_present_valid=false;
 	bool flush;
 
@@ -1633,21 +1719,42 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 	tick_at=start;
 	for(;;){
 		clock_gettime(CLOCK_MONOTONIC,&iter_at);
-		if(window->client.mapping_stale&&aux_lv_reconfigure(window)<0)return -1;
+		if(!window->client.activity&&window->client.mapping_stale&&aux_lv_reconfigure(window)<0)return -1;
 		if(aux_lv_drain_window_events(window)<0)return -1;
 		if(!window->alive)return 0;
 		if(aux_lv_dispatch_transient_events(window)<0)return -1;
 		if(!window->alive)return 0;
+		if(window->client.activity){
+			if((!window->client.mapping||window->client.mapping_stale)&&aux_lv_reconfigure(window)<0)return -1;
+			if(!window->client.mapping){
+				struct pollfd fd={.fd=gui_window_client_poll_fd(&window->client),.events=POLLIN};
+				if(timeout_ms==0)return 0;
+				if(timeout_ms>0){
+					remaining=timeout_ms-aux_lv_ms_since(&start,&iter_at);
+					if(remaining<=0)return 0;
+				}
+				ready=poll(&fd,1,gui_bus_wait_limit(remaining));
+				if(ready<0)return errno==EINTR?0:-1;
+				if(gui_bus_dispatch()<0&&errno!=EINTR)return -1;
+				timeout_ms=0;
+				continue;
+			}
+			if(timeout_ms<0&&window->client.activity!=WINDOW_ACTIVITY_PAUSED)timeout_ms=0;
+		}
+		paused=window->client.activity==WINDOW_ACTIVITY_PAUSED;
 		clock_gettime(CLOCK_MONOTONIC,&now);
-		dt=aux_lv_ms_since(&tick_at,&now);
-		if(dt<1)dt=1;
-		/* The wait below may sleep up to the idle bound; LVGL's clock has to cover it. */
-		if(dt>(int)AUX_LV_IDLE_WAIT_MS)dt=(int)AUX_LV_IDLE_WAIT_MS;
-		tick_at=now;
-		aux_lv_tick((uint32_t)dt);
-		aux_lv_continue_scroll(window);
-		aux_lv_continue_transients(window);
-		next_timer=aux_lv_timer_handler();
+		if(paused)next_timer=LV_NO_TIMER_READY,tick_at=now;
+		else{
+			dt=aux_lv_ms_since(&tick_at,&now);
+			if(dt<1)dt=1;
+			/* The wait below may sleep up to the idle bound; LVGL's clock has to cover it. */
+			if(dt>(int)AUX_LV_IDLE_WAIT_MS)dt=(int)AUX_LV_IDLE_WAIT_MS;
+			tick_at=now;
+			aux_lv_tick((uint32_t)dt);
+			aux_lv_continue_scroll(window);
+			aux_lv_continue_transients(window);
+			next_timer=aux_lv_timer_handler();
+		}
 		clock_gettime(CLOCK_MONOTONIC,&now);
 		flush=window->needs_present;
 		if(flush&&last_present_valid){
@@ -1660,6 +1767,7 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 		if((ready=aux_lv_window_present(window))<0)return -1;
 		if(ready==AUX_LV_WINDOW_DESTROYED)return AUX_LV_WINDOW_DESTROYED;
 		if(aux_lv_present_transients(window,0)<0)return -1;
+		if(aux_lv_request_frame(window,next_timer)<0)return -1;
 		if(window->client.mapping_stale)continue;
 		if(flush){
 			clock_gettime(CLOCK_MONOTONIC,&last_present);
@@ -1667,7 +1775,7 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 		}
 		clock_gettime(CLOCK_MONOTONIC,&now);
 		dt=aux_lv_ms_since(&tick_at,&now);
-		if(dt>0){
+		if(!paused&&dt>0){
 			uint32_t elapsed=(uint32_t)dt;
 			aux_lv_tick(elapsed>AUX_LV_IDLE_WAIT_MS?AUX_LV_IDLE_WAIT_MS:elapsed);
 			tick_at=now;

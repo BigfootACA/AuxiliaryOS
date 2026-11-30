@@ -300,6 +300,29 @@ void test_window_device_input(void){
 		"touch motion coalesces only within the same contact"
 	);
 	target->event_tail=target->event_count=0;
+	other->event_tail=other->event_count=0;	target->activity=WINDOW_ACTIVITY_PAUSED;
+	source.type=WINDOW_SEAT_EVENT_POINTER_MOTION;
+	source.input.type=EV_REL;
+	source.input.code=REL_X;
+	source.input.value=1;
+	window_device_seat_event(NULL,&source,&windowdev);
+	source.type=WINDOW_SEAT_EVENT_TOUCH_DOWN;
+	source.input.type=EV_KEY;
+	source.input.code=BTN_TOUCH;
+	source.input.value=1;
+	source.slot=9;
+	window_device_seat_event(NULL,&source,&windowdev);
+	{
+		bool paused_input_ok=target->event_count==0&&other->event_count==2&&
+			(other->events[other->event_tail].flags&WINDOW_EVENT_GLOBAL)&&
+			other->events[(other->event_tail+1U)%WINDOW_EVENT_QUEUE_SIZE].type==WINDOW_EVENT_TOUCH_DOWN;
+		check(paused_input_ok,
+			"paused activity drops targeted pointer and touch input while manager keeps its global copy");
+		if(paused_input_ok)log_info(
+			"PASS: paused activity drops targeted pointer and touch input while manager keeps its global copy");
+	}
+	target->activity=WINDOW_ACTIVITY_RESUMED;
+	target->event_tail=target->event_count=0;
 	other->event_tail=other->event_count=0;
 	source.type=WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_IN;
 	window_device_seat_event(NULL,&source,&windowdev);

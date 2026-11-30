@@ -244,7 +244,7 @@ static bool window_client_ui_eligible(const struct window_event*event){
 	return false;
 }
 
-void window_client_queue_input_event(window_client*client,const struct window_event*source){
+void window_client_queue_input_event(window_client*client,const struct window_event*source,bool reset){
 	struct window_event event,probe={
 		.version=WINDOW_ABI_VERSION,
 		.type=WINDOW_EVENT_UI_PROBE,
@@ -257,6 +257,10 @@ void window_client_queue_input_event(window_client*client,const struct window_ev
 	now=window_ui_now_ns();
 	spinlock_lock(&client->event_lock);
 	if(unlikely(client->closed)){spinlock_unlock(&client->event_lock);return;}
+	if(client->activity&&!window_activity_accepts_input(client->activity)&&!reset){
+		spinlock_unlock(&client->event_lock);
+		return;
+	}
 	if(!client->ui_budget_ns&&client->ui_monitor_budget_ns)
 		client->ui_budget_ns=client->ui_monitor_budget_ns;
 	event.serial=++client->next_serial;
@@ -600,6 +604,7 @@ int window_client_destroy_surface(window_client*client,bool event){
 	int r=0;
 	if(unlikely(!client))RET(EINVAL);
 	if(client->win){
+		if((r=window_client_activity_finish(client))!=0)return r;
 		notify=window_device_manager_snapshot_event(
 			client,WINDOW_EVENT_MANAGER_REMOVED,&manager_event
 		)==0;
@@ -629,6 +634,7 @@ int window_client_destroy_surface(window_client*client,bool event){
 void window_client_init(window_client*client,window_device*windowdev){
 	memzero(client,sizeof(*client));
 	mutex_init(&client->control_lock,"window-control");
+	mutex_init(&client->frame_lock,"window-frame");
 	spinlock_init(&client->event_lock);
 	INIT_WORK(&client->event_work,window_client_event_work);
 	client->device=windowdev;
@@ -716,8 +722,12 @@ int window_client_watch(window_client*client,ipcbus_kcall*call){
 static void window_client_free(window_client*client){
 	window_device*windowdev=client->device;
 	bool release;
+	if(client->frame_listening)display_frame_unlisten(&client->frame_listener);
+	if(client->frame_clock_property)ipcbus_kproperty_destroy(client->frame_clock_property);
+	if(client->activity_property)ipcbus_kproperty_destroy(client->activity_property);
 	if(client->ui_probe_property)ipcbus_kproperty_destroy(client->ui_probe_property);
 	if(client->ui_task)task_put(client->ui_task);
+	free(client->activity_history);
 	free(client);
 	(void)mutex_lock_uninterruptible(&windowdev->lock);
 	WARN_ON(!windowdev->client_count);

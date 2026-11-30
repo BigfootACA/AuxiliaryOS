@@ -88,6 +88,12 @@ static void check(bool condition,const char*message){
 	printf("FAIL: %s\n",message);
 }
 
+static bool named_check(bool condition,const char*message){
+	check(condition,message);
+	if(condition)printf("PASS: %s\n",message);
+	return condition;
+}
+
 /* The model alone, its cells the size a window's face would have made them. */
 static int test_init(terminal_app*target,const terminal_config*config){
 	if(terminal_app_init_model(target,config)<0)return -1;
@@ -193,6 +199,7 @@ static int mock_window_hook(window_fake*fake,const char*method,ipcbus_view args,
 	terminal_mock*state=fake->hook_opaque;
 	ipcbus_writer*writer;
 	if(!strcmp(method,"SetTitle")){state->titles++;return WINDOW_FAKE_UNHANDLED;}
+	if(!strcmp(method,"AcknowledgeActivity"))return 0;
 	if(strncmp(method,"Clipboard",9))return WINDOW_FAKE_UNHANDLED;
 	if(state->clipboard_error){errno=state->clipboard_error;return -1;}
 	if(!strcmp(method,"ClipboardSet")){
@@ -918,6 +925,46 @@ static void test_runtime(void){
 		"normally reaped shell and window release every owned resource once");
 }
 
+static void test_paused_ui_lifecycle(void){
+	static char*arguments[]={"/bin/sh",NULL};
+	terminal_config config=mock_config(arguments);
+	terminal_app*target=&ui.app;
+	gui_window_client*client;
+	struct window_event event;
+	mock_reset();
+	check(test_open(&config),"paused terminal fixture opens its mock window");
+	if(!ui.window)return;
+	client=target->client;
+	/* The fake transport does not create an activity window itself; seed the
+	 * observed RESUMED state so the next event follows the real client path. */
+	client->activity=WINDOW_ACTIVITY_RESUMED;
+	client->activity_window=mock.window.info.id;
+	client->activity_revision=1;
+	client->event_head=client->event_count=0;
+	client->event_overflow=false;
+	if(!client->mapping)client->mapping=mock.window.pixels;
+	target->touch[0]=(typeof(target->touch[0])){.slot=3,.down=true};
+	target->touch[1]=(typeof(target->touch[1])){.slot=4,.down=true};
+	target->velocity=1200;
+	target->pointer_buttons=1;
+	ui.pointer_captured=true;
+	event=(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_ACTIVITY,
+		.window_id=client->activity_window,
+		.activity={.revision=2,.state=WINDOW_ACTIVITY_PAUSED,.client=client->id},
+	};
+	mock_queue_event(&event);
+	named_check(test_step()==1&&client->activity==WINDOW_ACTIVITY_PAUSED&&
+		!target->touch[0].down&&!target->touch[1].down&&!target->velocity&&
+		!target->pointer_buttons&&!ui.pointer_captured,
+		"paused terminal drops touch, pointer, and inertia state before its next step");
+	target->touch[0].down=false,target->touch[1].down=false;
+	target->velocity=1200,target->touch_tick=0;
+	named_check(test_step()==1&&target->velocity==1200,
+		"paused terminal does not run the touch tick while activity input is gated");
+	check(terminal_ui_close(&ui)==0,"paused terminal fixture closes cleanly");
+}
+
 static void test_input_method_lifecycle(void){
 	static char*arguments[]={"/bin/sh",NULL};
 	terminal_config config=mock_config(arguments);
@@ -1480,6 +1527,7 @@ int main(void){
 	test_csi_resize();
 	test_palette_resize();
 	test_runtime();
+	test_paused_ui_lifecycle();
 	test_input_method_lifecycle();
 	test_search_interactions();
 	test_title_protocol();

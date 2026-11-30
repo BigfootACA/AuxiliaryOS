@@ -628,6 +628,15 @@ static void terminal_ui_observe(void*opaque,aux_lv_window*window,const struct wi
 	if(!ui->started||ui->error)return;
 	if(event->flags&WINDOW_EVENT_OVERFLOW)ui->pointer_captured=false;
 	switch(event->type){
+	case WINDOW_EVENT_ACTIVITY:
+		if(event->activity.state==WINDOW_ACTIVITY_PAUSED||
+			event->activity.state==WINDOW_ACTIVITY_STOPPED||
+			(event->flags&WINDOW_EVENT_OVERFLOW)){
+			ui->pointer_captured=false;
+			terminal_app_input_lost(&ui->app);
+		}
+		if(event->activity.state==WINDOW_ACTIVITY_STARTED)ui->app.dirty=true;
+		return;
 	case WINDOW_EVENT_POINTER_ENTER:case WINDOW_EVENT_POINTER_LEAVE:case WINDOW_EVENT_POINTER_MOTION:
 	case WINDOW_EVENT_POINTER_BUTTON:case WINDOW_EVENT_POINTER_AXIS:case WINDOW_EVENT_POINTER_CANCEL:
 	case WINDOW_EVENT_TOUCH_DOWN:case WINDOW_EVENT_TOUCH_MOTION:case WINDOW_EVENT_TOUCH_UP:
@@ -797,8 +806,9 @@ static void terminal_prefs_check(terminal_ui*ui){
 }
 
 static void terminal_prefs_saved(int bus,int watch,const ipcbus_message*message,void*userdata){
+	terminal_ui*ui=userdata;
 	(void)bus,(void)watch;
-	if(shell_prefs_changed(message))terminal_prefs_check(userdata);
+	if(shell_prefs_changed(message))ui->prefs_due=true;
 }
 
 /* Retry reads while the subscription is unavailable. */
@@ -837,6 +847,7 @@ int terminal_ui_open(terminal_ui*ui,uint32_t dpi,const gui_window_caps*caps,shel
 		.disable_cursor=true,
 		.partial_flush=true,
 		.start_hidden=true,
+		.activity=ui->app.window_ops==NULL,
 		.own_accessibility=true,
 		.event_observer=terminal_ui_observe,
 		.event_opaque=ui,
@@ -863,12 +874,14 @@ int terminal_ui_start(terminal_ui*ui){
 	size_t rows=ui->app.terminal_frame.height/ui->app.cell_height;
 	if(terminal_app_start(&ui->app,columns?:1U,rows?:1U)<0)return -1;
 	terminal_ui_sync(ui);
-	lv_obj_invalidate(ui->screen);
-	lv_refr_now(lv_obj_get_display(ui->screen));
+	if(!ui->app.client->activity){
+		lv_obj_invalidate(ui->screen);
+		lv_refr_now(lv_obj_get_display(ui->screen));
+	}
 	/* Layout is stable now; resize events from this first frame must not
 	 * shorten the PTY grid before the window is shown. */
 	ui->started=true;
-	if(aux_lv_window_present_full(ui->window)<0)return -1;
+	if(!ui->app.client->activity&&aux_lv_window_present_full(ui->window)<0)return -1;
 	/* The manager shows the window with its frame; without one, it shows itself. */
 	if((!ui->wm_socket[0]||gui_wm_client_show(ui->wm_socket,aux_lv_window_id(ui->window))<0)&&
 		gui_window_client_set_visible(ui->app.client,true,1)<0)return -1;
@@ -886,7 +899,9 @@ int terminal_ui_step(terminal_ui*ui,int timeout_ms){
 	terminal_app*app=&ui->app;
 	struct pollfd fds[2];
 	short pty_events=POLLIN;
-	uint32_t next=lv_timer_get_time_until_next();
+	bool draw=!app->client->activity||window_activity_draws(app->client->activity);
+	bool active=!app->client->activity||
+		window_activity_accepts_input(app->client->activity);
 	uint64_t now;
 	int ready;
 	if(ui->error){errno=ui->error;return -1;}
@@ -900,13 +915,34 @@ int terminal_ui_step(terminal_ui*ui,int timeout_ms){
 	 */
 	fds[1]=(struct pollfd){.fd=gui_bus_current(),.events=POLLIN};
 	if(gui_window_client_has_events(app->client))ui->again=true;
-	if(ui->again||(uint32_t)timeout_ms>next)timeout_ms=ui->again?0:(int)next;
-	if((app->touch[0].down||app->touch[1].down||app->velocity)&&timeout_ms>16)timeout_ms=16;
+	if(ui->again)timeout_ms=0;
+	if(draw&&active){
+		uint32_t next=lv_timer_get_time_until_next();
+		if((uint32_t)timeout_ms>next)timeout_ms=(int)next;
+	if(active&&(app->touch[0].down||app->touch[1].down||app->velocity)&&timeout_ms>16)timeout_ms=16;
+	}
 	ready=app->backend->poll(app->backend_opaque,fds,2,timeout_ms);
 	if(ready<0)return errno==EINTR?1:-1;
 	if(fds[1].fd>=0&&fds[1].revents)(void)gui_bus_dispatch();
 	if(ready>0&&terminal_app_service_pty(app,fds[0].revents)<0)return -1;
-	if(terminal_app_touch_tick(app,terminal_now_ms())<0)return -1;
+	if(app->client->activity){
+		if(aux_lv_window_dispatch_input(ui->window)<0)return errno==ENODEV?0:-1;
+		if(!aux_lv_window_alive(ui->window))return 0;
+		active=window_activity_accepts_input(app->client->activity);
+		draw=window_activity_draws(app->client->activity)&&app->client->mapping;
+	}
+	if(!draw){
+		ui->again=false;
+		if(ui->ime_visible)(void)gui_wm_client_ime_hide(ui->wm_socket);
+		ui->ime_visible=false;
+		ui->ticked=terminal_now_ms();
+		return app->running?1:0;
+	}
+	if(ui->prefs_due){
+		ui->prefs_due=false;
+		terminal_prefs_check(ui);
+	}
+	if(active&&terminal_app_touch_tick(app,terminal_now_ms())<0)return -1;
 	terminal_ui_sync(ui);
 	/* The shell may have exited with output still queued for the frame; draw and
 	 * publish it before the loop returns and the window is torn down. */
@@ -917,8 +953,9 @@ int terminal_ui_step(terminal_ui*ui,int timeout_ms){
 	}
 	/* A poll without a timeout counts no time for LVGL; the wait above is the loop's to add. */
 	now=terminal_now_ms();
-	if(now>ui->ticked)
+	if(active&&now>ui->ticked)
 		aux_lv_tick((uint32_t)(now-ui->ticked>TERMINAL_IDLE_WAIT_MS?TERMINAL_IDLE_WAIT_MS:now-ui->ticked));
+	else if(!active)ui->ticked=now;
 	ui->ticked=now;
 	if(aux_lv_window_poll(ui->window,0)<0){
 		/* Closing the window from its frame answers ENODEV until the destroyed event is read. */
@@ -938,7 +975,10 @@ int terminal_ui_run(terminal_ui*ui){
 	int prefs_watch=shell_prefs_watch(gui_bus(),terminal_prefs_saved,ui);
 	lv_timer_t*prefs_timer=prefs_watch<0?lv_timer_create(terminal_prefs_tick,TERMINAL_PREFS_POLL_MS,ui):NULL;
 	int result=1;
-	while(!terminal_ui_stopping&&result>0)result=terminal_ui_step(ui,(int)TERMINAL_IDLE_WAIT_MS);
+	while(!terminal_ui_stopping&&result>0){
+		enum window_activity_state state=ui->app.client->activity;
+		result=terminal_ui_step(ui,state&&!window_activity_draws(state)?-1:(int)TERMINAL_IDLE_WAIT_MS);
+	}
 	if(prefs_timer)lv_timer_delete(prefs_timer);
 	if(prefs_watch>=0)(void)ipcbus_close(prefs_watch);
 	return result<0?-1:0;

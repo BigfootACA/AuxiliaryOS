@@ -16,5 +16,12 @@ $(O)/user/desktop-session-selftest.elf: $(target-user-desktop-session-selftest)
 target-user-desktop-output-gate += $(O)/user/desktop-session/tests/output-gate.c.o
 $(O)/user/desktop-output-gate.elf: $(target-user-desktop-output-gate)
 
+$(O)/user/activity-lifecycle-selftest.elf: $(O)/user/desktop-session/tests/activity-lifecycle.c.o $(O)/user/gui/tests/window-fake.c.o $(O)/user/libgui.so $(O)/user/liblvgl.so
+target-flags-user-desktop-session-tests-activity-lifecycle.c.o += \
+	-DLV_CONF_INCLUDE_SIMPLE -DLV_LVGL_H_INCLUDE_SIMPLE \
+	-I$(TOPDIR)/libs/lvgl -I$(TOPDIR)/libs/lvgl/src
+
+$(O)/user/activity-compat-selftest.elf: $(O)/user/desktop-session/tests/activity-compat.c.o $(O)/user/libgui.so
+
 desktop-session-selftest: $(O)/user/desktop-session-selftest.elf
 .PHONY: desktop-session-selftest

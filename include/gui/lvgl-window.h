@@ -44,6 +44,8 @@ struct aux_lv_window_create{
 	bool no_keyboard_focus;
 	bool monitor_ui;
 	bool start_hidden;
+	/* A desktop activity starts hidden and draws only while visible. */
+	bool activity;
 	bool transparent;
 	bool partial_flush;
 	/*

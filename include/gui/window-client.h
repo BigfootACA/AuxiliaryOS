@@ -12,6 +12,7 @@
 #include<stddef.h>
 #include<stdint.h>
 #include<stdbool.h>
+#include<pthread.h>
 #include<sys/types.h>
 #include<sys/window.h>
 #include<ipcbus-value.h>
@@ -190,6 +191,9 @@ struct gui_window_manager_window{
 	uint32_t opacity;
 	uint64_t generation;
 	uint64_t frame;
+	enum window_activity_state activity;
+	uint32_t activity_client;
+	uint64_t activity_revision,activity_ack;
 	char title[WINDOW_TITLE_MAX];
 	gui_window_ui_probe ui_probe;
 	bool ui_probe_valid;
@@ -259,9 +263,25 @@ struct gui_window_accessibility_read{
 struct gui_window_client{
 	const gui_window_client_ops*ops;
 	void*opaque;
+	pthread_mutex_t activity_lock;
+	bool activity_lock_ready;
 	/* The output's object, and this client's number on it; 0 while closed. */
 	char path[GUI_WINDOW_PATH_MAX];
 	uint32_t id;
+	int activity_watch;
+	uint32_t activity_window;
+	uint64_t activity_revision;
+	enum window_activity_state activity;
+	bool activity_lost,activity_pending,activity_reset;
+	bool frame_pending;
+	uint64_t frame_clock_generation;
+	uint64_t frame_request_cookie;
+	uint8_t*activity_replay;
+	uint64_t activity_generation,activity_replay_generation;
+	uint64_t activity_replay_start,activity_replay_next,activity_replay_end;
+	uint64_t activity_event_token,activity_pending_generation,activity_pending_token;
+	bool activity_pending_replay;
+	size_t activity_replay_count;
 	bool listening;
 	bool caps_valid;
 	bool created;
@@ -318,8 +338,8 @@ extern int gui_window_client_poll_fd(const gui_window_client*client);
 extern bool gui_window_client_has_events(const gui_window_client*client);
 /*
  * Hands events from the output to the client, as a transport does: when
- * they overflow its queue, the oldest go and the first kept is marked
- * WINDOW_EVENT_OVERFLOW.
+ * they overflow its queue, discard the oldest. Lifecycle events recover
+ * from the property; ordinary events report WINDOW_EVENT_OVERFLOW.
  */
 extern void gui_window_client_deliver(
 	gui_window_client*client,const struct window_event*events,size_t count
@@ -398,6 +418,12 @@ extern int gui_window_client_damage(
 extern int gui_window_client_present(
 	gui_window_client*client,bool upload_full,uint64_t cookie,uint64_t*frame
 );
+/* Request one display opportunity; only one request may be pending. */
+extern int gui_window_client_request_frame(
+	gui_window_client*client,uint64_t generation,uint64_t cookie,
+	uint64_t earliest_ns,uint64_t*accepted_generation
+);
+extern int gui_window_client_cancel_frame(gui_window_client*client,uint64_t cookie);
 extern int gui_window_client_blit2d_fill(
 	gui_window_client*client,const gui_rect*rect,uint32_t argb,uint64_t cookie
 );
@@ -407,6 +433,8 @@ extern int gui_window_client_blit2d_status(
 extern int gui_window_client_next_event(
 	gui_window_client*client,struct window_event*event
 );
+/* Complete the current lifecycle callback before reading more events. */
+extern int gui_window_client_ack_activity(gui_window_client*client,const struct window_event*event);
 extern int gui_window_client_wait_event(
 	gui_window_client*client,struct window_event*event,int timeout_ms
 );
@@ -468,6 +496,9 @@ extern int gui_window_client_manager_activate(
 );
 extern int gui_window_client_manager_focus(
 	gui_window_client*client,uint32_t id,bool activate_desktop,uint64_t cookie
+);
+extern int gui_window_client_manager_activity(
+	gui_window_client*client,uint32_t id,uint64_t generation,bool visible,bool focused
 );
 extern int gui_window_client_manager_set_modal(gui_window_client*client,uint32_t id,bool modal,uint64_t cookie);
 extern int gui_window_client_manager_set_cursor(gui_window_client*client,uint32_t id,bool cursor,uint64_t cookie);

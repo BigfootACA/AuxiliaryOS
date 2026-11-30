@@ -10,6 +10,7 @@ target-kernel-video-window += $(O)/kernel/video/window/device-registry.c.o
 target-kernel-video-window += $(O)/kernel/video/window/device.c.o
 target-kernel-video-window += $(O)/kernel/video/window/device-input.c.o
 target-kernel-video-window += $(O)/kernel/video/window/device-surface.c.o
+target-kernel-video-window += $(O)/kernel/video/window/device-activity.c.o
 target-kernel-video-window += $(O)/kernel/video/window/device-bus.c.o
 target-kernel-video-window += $(O)/kernel/video/window/device-manager.c.o
 target-kernel-video-window += $(O)/kernel/video/window/device-accessibility.c.o

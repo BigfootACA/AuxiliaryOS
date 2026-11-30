@@ -120,6 +120,7 @@ static int window_gfx2d_commands(window_request*request,bool check_only){
 	uint64_t start=cmdline_lookup("gfx2d_ipc_profile")>=0?timer_read_tick():0,copied=0,resolved=0;
 	int64_t seq=0;
 	int r;
+	if(client->activity&&!window_activity_draws(client->activity))return EAGAIN;
 	r=window_arg_u32(request,"version",&version);
 	if(r&&r!=ENOENT)return r;
 	if(version!=1&&version!=GFX2D_ABI_VERSION)return ENOTSUP;

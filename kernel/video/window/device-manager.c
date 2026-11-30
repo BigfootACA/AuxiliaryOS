@@ -114,6 +114,8 @@ int window_device_manager_snapshot_event(
 		.z=info.z,
 	};
 	if(info.config.visible)event->manager.window_flags|=WINDOW_STATE_VISIBLE;
+	if(info.config.input_ignore)event->manager.window_flags|=WINDOW_STATE_NO_INPUT;
+	if(info.config.opacity==255)event->manager.window_flags|=WINDOW_STATE_OPAQUE;
 	if(client->manager)event->manager.window_flags|=WINDOW_STATE_MANAGER;
 	if(client->device->seat&&window_seat_get_state(client->device->seat,&seat)==0&&
 		seat.keyboard_focus_id==info.config.id)event->manager.window_flags|=WINDOW_STATE_FOCUSED;
@@ -136,6 +138,24 @@ void window_device_manager_emit(window_device*windowdev,struct window_event*even
 	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
 	if(manager){
 		window_client_queue_event_data(manager,event);
+		window_client_put(manager);
+	}
+}
+
+void window_device_manager_activity_ack(window_client*client,uint64_t revision,bool reset){
+	window_device*windowdev=client->device;
+	window_client*manager=NULL;
+	struct window_event event={
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_MANAGER_ACTIVITY_ACK,
+		.flags=WINDOW_EVENT_HAS_TARGET|(reset?WINDOW_EVENT_OVERFLOW:0),.window_id=client->window_id,
+		.activity={.client=client->id,.revision=revision},
+	};
+	uintn_t flags=spinlock_lock_irqsave(&windowdev->clients_lock);
+	if(window_manager_is_owner_locked(windowdev->manager)&&
+		window_client_get_locked(windowdev->manager))manager=windowdev->manager;
+	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
+	if(manager){
+		window_client_queue_event_data(manager,&event);
 		window_client_put(manager);
 	}
 }
@@ -348,6 +368,12 @@ int window_method_manager_window(window_request*request){
 		window_reply_bool(request,"focused",focused);
 		window_reply_bool(request,"manager",target->manager);
 		window_reply_ui_probe(request,target);
+		window_reply_bool(request,"opaque",info.config.opacity==255);
+		window_reply_bool(request,"noInput",info.config.input_ignore);
+		window_reply_uint(request,"activity",target->activity);
+		window_reply_uint(request,"activityClient",target->activity?target->id:0);
+		window_reply_uint(request,"activityRevision",target->activity_revision);
+		window_reply_uint(request,"activityAck",target->activity_ack);
 	}
 	if(locked)mutex_unlock(&target->control_lock);
 out:
@@ -433,7 +459,7 @@ static int window_manager_perform(window_request*request,window_client*target,co
 		if((r=window_arg_require(window_arg_bool(request,"visible",&flag))))return r;
 		if((r=window_set_visible(target->win,flag))!=0)return r;
 		if(!flag)window_client_ui_cancel(target);
-		return 0;
+		return flag?0:window_client_activity_update(target,false,false);
 	}
 	if(!strcmp(action,"close"))return window_client_destroy_surface(target,true);
 	if(!strcmp(action,"injectKey")){
@@ -456,6 +482,36 @@ static int window_manager_perform(window_request*request,window_client*target,co
 	RET(EINVAL);
 }
 
+static int window_manager_activity(window_request*request,window_client*target){
+	uint64_t generation;
+	bool visible,focused;
+	int r;
+	if((r=window_arg_require(window_arg_uint(request,"generation",UINT64_MAX,&generation)))||
+		(r=window_arg_require(window_arg_bool(request,"visible",&visible)))||
+		(r=window_arg_require(window_arg_bool(request,"focused",&focused))))return r;
+	if(!target->activity||(focused&&!visible))return EINVAL;
+	if((r=window_manager_revalidate(request->client,target,generation))!=0)return r;
+	if(visible){
+		window_info info;
+		window_desktop_info placement;
+		window_desktop*desktop;
+		if((r=window_get_info(target->win,&info))!=0)return r;
+		if(!info.config.visible||!info.config.opacity)return EAGAIN;
+		if(!(desktop=window_get_desktop(target->win)))return ENODEV;
+		r=window_desktop_get_info(desktop,&placement);
+		window_desktop_put(desktop);
+		if(r)return r;
+		if(!placement.active)return EAGAIN;
+		if(focused){
+			window_seat_state seat;
+			if(!target->device->seat||window_seat_get_state(target->device->seat,&seat)!=0||
+				seat.keyboard_focus_id!=info.config.id)return EAGAIN;
+		}
+	}
+	if((r=window_manager_revalidate(request->client,target,generation))!=0)return r;
+	return window_client_activity_update(target,visible,focused);
+}
+
 int window_method_manager_action(window_request*request){
 	char action[16];
 	struct window_event event;
@@ -470,13 +526,15 @@ int window_method_manager_action(window_request*request){
 	if((r=window_manager_get(request->client,true,id,0,&target,NULL,NULL))!=0)return r;
 	if((r=window_manager_lock(request,target,&locked))!=0)goto out;
 	if(target->closing||!target->has_window||!target->win)r=ENOENT;
+	else if(!strcmp(action,"activity"))r=window_manager_activity(request,target);
 	else{
 		window_info before,after;
 		bool have_before=window_get_info(target->win,&before)==0;
 		r=window_manager_perform(request,target,action,cookie);
-		if(!r&&strcmp(action,"close")&&strcmp(action,"injectKey")&&!window_ignores_input(target->win)){
-			bool changed=true;
-			if(have_before&&window_get_info(target->win,&after)==0)
+		if(!r&&strcmp(action,"close")&&strcmp(action,"injectKey")){
+			bool changed=true,passive=window_ignores_input(target->win);
+			bool have_after=window_get_info(target->win,&after)==0;
+			if(have_before&&have_after)
 				changed=before.config.x!=after.config.x||before.config.y!=after.config.y||
 					before.config.width!=after.config.width||
 					before.config.height!=after.config.height||
@@ -484,8 +542,9 @@ int window_method_manager_action(window_request*request){
 					before.config.border_color.value!=after.config.border_color.value||
 					before.config.visible!=after.config.visible||
 					before.config.opacity!=after.config.opacity||
-					before.z!=after.z;
-			if(changed&&window_device_manager_snapshot_event(
+					before.z!=after.z||!strcmp(action,"setDesktop");
+			if(changed&&(!passive||!have_before||!have_after||before.config.opacity==255||after.config.opacity==255)&&
+				window_device_manager_snapshot_event(
 				target,WINDOW_EVENT_MANAGER_CHANGED,&event
 			)==0){
 				event.cookie=cookie;

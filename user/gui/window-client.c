@@ -33,6 +33,14 @@ struct gui_window_listener{
 static gui_window_listener*gui_window_listeners;
 static const gui_window_client_ops gui_window_default_ops;
 
+static void gui_window_activity_lock(gui_window_client*client){
+	if(client&&client->activity_lock_ready)(void)pthread_mutex_lock(&client->activity_lock);
+}
+
+static void gui_window_activity_unlock(gui_window_client*client){
+	if(client&&client->activity_lock_ready)(void)pthread_mutex_unlock(&client->activity_lock);
+}
+
 static uint64_t gui_window_now_ms(void){
 	struct timespec now;
 	clock_gettime(CLOCK_MONOTONIC,&now);
@@ -84,8 +92,12 @@ static void gui_window_bus_events(int bus,int sub,const ipcbus_message*message,v
 			client->ui_event_lost=true;
 		break;
 	case IPCBUS_MSG_HANGUP:
-		for(gui_window_client*client=listener->clients;client;client=client->listen_next)
+		for(gui_window_client*client=listener->clients;client;client=client->listen_next){
+			gui_window_activity_lock(client);
 			client->hangup=true,client->ui_probe_changed=true;
+			if(client->activity)client->activity_lost=true;
+			gui_window_activity_unlock(client);
+		}
 		break;
 	default:break;
 	}
@@ -444,18 +456,23 @@ static int gui_window_call_parse(
 void gui_window_client_deliver(
 	gui_window_client*client,const struct window_event*events,size_t count
 ){
-	if(!client||!client->events||!events)return;
+	if(!client||!events)return;
+	gui_window_activity_lock(client);
+	if(!client->events){gui_window_activity_unlock(client);return;}
 	for(size_t index=0;index<count;index++){
 		struct window_event event;
 		unsigned tail;
 		memcpy(&event,(const uint8_t*)events+index*sizeof(event),sizeof(event));
+		/* DESTROYED is terminal: late or forged lifecycle events never enter the queue. */
+		if(event.type==WINDOW_EVENT_ACTIVITY&&client->activity==WINDOW_ACTIVITY_DESTROYED)continue;
 		if(client->event_count==GUI_WINDOW_EVENT_QUEUE){
+			if(client->events[client->event_head].type==WINDOW_EVENT_ACTIVITY)client->activity_lost=true;
 			client->event_head=(client->event_head+1U)%GUI_WINDOW_EVENT_QUEUE;
 			client->event_count--;
 			client->event_overflow=true;
 		}
 		/* The first event kept after a loss says so, for the client to resynchronize. */
-		if(client->event_overflow){
+		if(client->event_overflow&&event.type!=WINDOW_EVENT_ACTIVITY){
 			event.flags|=WINDOW_EVENT_OVERFLOW;
 			client->event_overflow=false;
 		}
@@ -463,23 +480,37 @@ void gui_window_client_deliver(
 		client->events[tail]=event;
 		client->event_count++;
 	}
+	gui_window_activity_unlock(client);
 }
 
-void gui_window_client_deliver_lost(gui_window_client*client){
-	struct window_event event={
+static struct window_event gui_window_lost_event(const gui_window_client*client){
+	return (struct window_event){
 		.version=WINDOW_ABI_VERSION,
 		.type=WINDOW_EVENT_CONFIGURE,
 		.flags=WINDOW_EVENT_OVERFLOW|WINDOW_EVENT_CONFIGURE_BUFFER_CHANGED,
-		.window_id=WINDOW_UAPI_ID_AUTO,
+		.window_id=client->info_valid?client->info.id:WINDOW_UAPI_ID_AUTO,
 	};
+}
+
+void gui_window_client_deliver_lost(gui_window_client*client){
+	struct window_event event;
 	if(!client)return;
-	if(client->info_valid)event.window_id=client->info.id;
+	gui_window_activity_lock(client);
+	if(client->activity&&client->activity!=WINDOW_ACTIVITY_DESTROYED)client->activity_lost=true;
+	event=gui_window_lost_event(client);
 	gui_window_client_deliver(client,&event,1);
 	client->ui_probe_changed=true;
+	gui_window_activity_unlock(client);
 }
 
 bool gui_window_client_has_events(const gui_window_client*client){
-	return client&&(client->event_count||client->hangup);
+	bool result;
+	if(!client)return false;
+	gui_window_activity_lock((gui_window_client*)client);
+	result=!client->activity_pending&&(client->event_count||client->event_overflow||
+		client->activity_lost||client->activity_replay||client->hangup);
+	gui_window_activity_unlock((gui_window_client*)client);
+	return result;
 }
 
 int gui_window_client_poll_fd(const gui_window_client*client){
@@ -489,8 +520,40 @@ int gui_window_client_poll_fd(const gui_window_client*client){
 
 /* ------------------------------------------------------ the client */
 
+static void gui_window_activity_clear_replay(gui_window_client*client){
+	free(client->activity_replay);
+	client->activity_replay=NULL;
+	client->activity_replay_start=0,client->activity_replay_next=0;
+	client->activity_replay_end=0,client->activity_replay_count=0;
+	client->activity_replay_generation=0;
+}
+
+static uint64_t gui_window_activity_next_generation(gui_window_client*client){
+	if(++client->activity_generation==0)++client->activity_generation;
+	return client->activity_generation;
+}
+
+static uint64_t gui_window_activity_next_token(gui_window_client*client){
+	if(++client->activity_event_token==0)++client->activity_event_token;
+	return client->activity_event_token;
+}
+
+static void gui_window_activity_reset(gui_window_client*client){
+	gui_window_activity_clear_replay(client);
+	client->activity_generation=gui_window_activity_next_generation(client);
+	client->activity_watch=-1,client->activity_revision=0;
+	client->activity_window=0,client->activity=0;
+	client->activity_lost=false,client->activity_pending=false,client->activity_reset=false;
+	client->activity_pending_generation=0,client->activity_pending_token=0;
+	client->activity_pending_replay=false;
+}
+
 static void gui_window_client_reset_state(gui_window_client*client){
 	client->path[0]=0,client->id=0;
+	gui_window_activity_reset(client);
+	client->frame_pending=false;
+	client->frame_clock_generation=0;
+	client->frame_request_cookie=0;
 	client->listening=false;
 	client->caps_valid=false,client->created=false,client->info_valid=false;
 	client->manager_claimed=false;
@@ -517,8 +580,17 @@ static void gui_window_client_reset_state(gui_window_client*client){
 }
 
 void gui_window_client_init(gui_window_client*client){
+	pthread_mutexattr_t attr;
+	int r;
+	bool attr_ready=false;
 	if(!client)return;
 	*client=(gui_window_client){.ops=&gui_window_default_ops};
+	r=pthread_mutexattr_init(&attr);
+	attr_ready=!r;
+	if(!r)r=pthread_mutexattr_settype(&attr,PTHREAD_MUTEX_RECURSIVE);
+	if(!r)r=pthread_mutex_init(&client->activity_lock,&attr);
+	if(!r)client->activity_lock_ready=true;
+	if(attr_ready)pthread_mutexattr_destroy(&attr);
 	gui_window_client_reset_state(client);
 }
 
@@ -526,9 +598,11 @@ int gui_window_client_set_ops(
 	gui_window_client*client,const gui_window_client_ops*ops,void*opaque
 ){
 	if(!client||!gui_window_ops_valid(ops)){errno=EINVAL;return -1;}
-	if(client->id||client->mapping){errno=EBUSY;return -1;}
+	gui_window_activity_lock(client);
+	if(client->id||client->mapping){gui_window_activity_unlock(client);errno=EBUSY;return -1;}
 	client->ops=ops,client->opaque=opaque;
 	gui_window_client_reset_state(client);
+	gui_window_activity_unlock(client);
 	return 0;
 }
 
@@ -686,6 +760,7 @@ static bool gui_window_parse_open(ipcbus_view value,void*result){
 
 /* Gives back what the client keeps open, the output's side aside. */
 static void gui_window_client_drop(gui_window_client*client){
+	if(client->activity_watch>=0)(void)ipcbus_close(client->activity_watch);
 	if(client->buffer.fd>=0)(void)close(client->buffer.fd);
 	if(client->scratch_mapping)(void)munmap(client->scratch_mapping,(size_t)client->scratch.size);
 	if(client->scratch.fd>=0)(void)close(client->scratch.fd);
@@ -702,8 +777,9 @@ int gui_window_client_open_path(gui_window_client*client,const char*path){
 	uint32_t id=0;
 	int saved;
 	if(!client||!path||!path[0]||!gui_window_ops_valid(client->ops)){errno=EINVAL;return -1;}
-	if(client->id){errno=EBUSY;return -1;}
-	if(strlen(path)>=sizeof(client->path)){errno=ENAMETOOLONG;return -1;}
+	gui_window_activity_lock(client);
+	if(client->id){gui_window_activity_unlock(client);errno=EBUSY;return -1;}
+	if(strlen(path)>=sizeof(client->path)){gui_window_activity_unlock(client);errno=ENAMETOOLONG;return -1;}
 	gui_window_client_reset_state(client);
 	strlcpy(client->path,path,sizeof(client->path));
 	if(!(client->events=calloc(GUI_WINDOW_EVENT_QUEUE,sizeof(*client->events))))goto fail;
@@ -722,15 +798,19 @@ int gui_window_client_open_path(gui_window_client*client,const char*path){
 	}
 	gui_window_answer_release(client,&answer);
 	client->id=id;
-	if(gui_window_client_watch_probe(client)<0)goto fail;
-	if(gui_window_client_get_caps(client,NULL)==0)return 0;
+	if(gui_window_client_watch_probe(client)==0&&gui_window_client_get_caps(client,NULL)==0){
+		gui_window_activity_unlock(client);
+		return 0;
+	}
 	saved=errno;
 	(void)gui_window_client_close(client);
+	gui_window_activity_unlock(client);
 	errno=saved;
 	return -1;
 fail:
 	saved=errno;
 	gui_window_client_drop(client);
+	gui_window_activity_unlock(client);
 	errno=saved;
 	return -1;
 }
@@ -775,6 +855,7 @@ static int gui_window_client_take_buffer(gui_window_client*client,ipcbus_view va
 int gui_window_client_close(gui_window_client*client){
 	int saved=0;
 	if(!client||!gui_window_ops_valid(client->ops)){errno=EINVAL;return -1;}
+	gui_window_activity_lock(client);
 	if(client->mapping&&gui_window_client_unmap(client)<0)saved=errno;
 	if(client->id){
 		ipcbus_writer args;
@@ -783,6 +864,7 @@ int gui_window_client_close(gui_window_client*client){
 		if(gui_window_call(client,"Close",&args,NULL)<0&&errno!=ENOENT&&!client->hangup&&!saved)saved=errno;
 	}
 	gui_window_client_drop(client);
+	gui_window_activity_unlock(client);
 	if(saved){errno=saved;return -1;}
 	return 0;
 }
@@ -838,18 +920,115 @@ static bool gui_window_format_supported(
 	return (client->caps.supported_formats&WINDOW_FORMAT_BIT(format))!=0;
 }
 
+static void gui_window_activity_path(const gui_window_client*client,char path[GUI_WINDOW_PATH_MAX+24U]){
+	snprintf(path,GUI_WINDOW_PATH_MAX+24U,WINDOW_ACTIVITY_PATH,client->path,client->id);
+}
+
+static bool gui_window_activity_value(ipcbus_view value,uint64_t*revision,uint32_t*state){
+	return gui_window_get_uint(value,"revision",INT64_MAX,revision)&&*revision&&
+		gui_window_get_u32(value,"state",state)&&*state>=WINDOW_ACTIVITY_CREATED&&*state<=WINDOW_ACTIVITY_DESTROYED;
+}
+
+static struct window_event gui_window_activity_event(const gui_window_client*client){
+	return (struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_ACTIVITY,.window_id=client->activity_window,
+		.flags=WINDOW_EVENT_HAS_TARGET,.activity={.client=client->id},
+	};
+}
+
+static void gui_window_activity_changed(int bus,int watch,const ipcbus_message*message,void*userdata){
+	gui_window_client*client=userdata;
+	struct window_event event;
+	uint64_t revision;
+	uint32_t state;
+	(void)bus;
+	gui_window_activity_lock(client);
+	if(watch!=client->activity_watch||!client->activity||client->activity==WINDOW_ACTIVITY_DESTROYED)
+		goto out;
+	event=gui_window_activity_event(client);
+	if(message->type==IPCBUS_MSG_CHANGED&&gui_window_activity_value(message->value,&revision,&state)){
+		if(revision<=client->activity_revision||revision<=client->activity_replay_end)goto out;
+		event.activity.revision=revision,event.activity.state=state;
+		gui_window_client_deliver(client,&event,1);
+	}else if(message->type==IPCBUS_MSG_LOST||message->type==IPCBUS_MSG_HANGUP){
+		if(message->type==IPCBUS_MSG_HANGUP&&!client->activity_pending)
+			gui_window_activity_clear_replay(client);
+		client->activity_lost=true;
+	}
+out:
+	gui_window_activity_unlock(client);
+}
+
+/* Replay the missing tail, or explicitly invalidate every local render resource. */
+static int gui_window_activity_recover(gui_window_client*client,struct window_event*event){
+	char path[GUI_WINDOW_PATH_MAX+24U];
+	ipcbus_result reply={0};
+	const uint8_t*history;
+	size_t count=0;
+	uint64_t revision=0,missing;
+	enum window_activity_state from=client->activity_revision?client->activity:0;
+	uint32_t state=WINDOW_ACTIVITY_DESTROYED;
+	int bus=gui_bus_current(),r,out=0;
+	if(client->hangup)goto reset;
+	gui_window_activity_path(client,path);
+	r=ipcbus_read_property(bus,path,WINDOW_ACTIVITY_PROPERTY,&reply)<0?-errno:reply.status;
+	if(r==-ENOENT)goto reset;
+	if(r<0)goto out;
+	history=ipcbus_view_blob(ipcbus_view_get(reply.value,"history"),&count);
+	if(!gui_window_activity_value(reply.value,&revision,&state)||!history||!count||
+		count>WINDOW_ACTIVITY_HISTORY||count>revision||history[count-1]!=state){
+		r=-EPROTO;
+		goto out;
+	}
+	if(revision<=client->activity_revision)goto out;
+	missing=revision-client->activity_revision;
+	if(missing>count)goto reset;
+	history+=count-(size_t)missing;
+	for(size_t i=0;i<(size_t)missing;i++){
+		if(!window_activity_can_transition(from,history[i])){r=-EPROTO;goto out;}
+		from=history[i];
+	}
+	if(client->activity_replay){r=-EPROTO;goto out;}
+	if(!(client->activity_replay=malloc((size_t)missing)))goto reset;
+	memcpy(client->activity_replay,history,(size_t)missing);
+	client->activity_generation=gui_window_activity_next_generation(client);
+	client->activity_replay_generation=client->activity_generation;
+	client->activity_replay_start=client->activity_revision+1;
+	client->activity_replay_next=client->activity_replay_start;
+	client->activity_replay_end=revision,client->activity_replay_count=(size_t)missing;
+	goto out;
+reset:
+	gui_window_activity_clear_replay(client);
+	client->activity_replay_generation=0;
+	(void)gui_window_activity_next_generation(client);
+	*event=gui_window_activity_event(client);
+	event->flags|=WINDOW_EVENT_OVERFLOW;
+	event->activity.revision=revision,event->activity.state=state;
+	r=0,out=1;
+out:
+	ipcbus_result_release(bus,&reply);
+	if(r<0){errno=-r;return -1;}
+	return out;
+}
+
 int gui_window_client_create(
 	gui_window_client*client,const gui_window_create_options*options,uint32_t*id
 ){
 	gui_window_answer answer;
 	ipcbus_writer args;
 	uint32_t created=0;
+	bool activity;
 	int r;
 	if(!options){errno=EINVAL;return -1;}
 	if(!gui_window_client_is_open(client)){errno=EBADF;return -1;}
-	if(client->created){errno=EBUSY;return -1;}
+	gui_window_activity_lock(client);
+	if(client->created){gui_window_activity_unlock(client);errno=EBUSY;return -1;}
+	activity=(options->flags&WINDOW_CREATE_ACTIVITY)!=0;
+	if(activity&&(options->flags&WINDOW_CREATE_VISIBLE)){gui_window_activity_unlock(client);errno=EINVAL;return -1;}
+	if(activity&&client->ops!=&gui_window_default_ops){gui_window_activity_unlock(client);errno=ENOTSUP;return -1;}
 	if(!options->width||!options->height||options->opacity>UINT8_MAX||
 		(options->flags&~WINDOW_CREATE_FLAGS)||!gui_window_format_supported(client,options->format)){
+		gui_window_activity_unlock(client);
 		errno=EINVAL;
 		return -1;
 	}
@@ -869,16 +1048,37 @@ int gui_window_client_create(
 	gui_window_arg_bool(&args,"uncached",(options->flags&WINDOW_CREATE_UNCACHED)!=0);
 	gui_window_arg_bool(&args,"noInput",(options->flags&WINDOW_CREATE_NO_INPUT)!=0);
 	gui_window_arg_bool(&args,"noKeyboardFocus",(options->flags&WINDOW_CREATE_NO_KEYBOARD_FOCUS)!=0);
+	if(activity)gui_window_arg_bool(&args,"activity",true);
 	gui_window_arg_int(&args,"cookie",(int64_t)options->cookie);
 	if((r=gui_window_call(client,"Create",&args,&answer))==0){
 		if(!gui_window_get_u32(answer.value,"id",&created)){errno=EPROTO;r=-1;}
-		else r=gui_window_client_take_buffer(client,answer.value);
+		else if(!activity)r=gui_window_client_take_buffer(client,answer.value);
 	}
 	gui_window_answer_release(client,&answer);
-	if(r<0)return -1;
+	if(r<0){gui_window_activity_unlock(client);return -1;}
 	client->created=true,client->info_valid=false;
+	if(client->activity_watch>=0)(void)ipcbus_close(client->activity_watch);
+	gui_window_activity_reset(client);
+	if(activity){
+		char path[GUI_WINDOW_PATH_MAX+24U];
+		gui_window_activity_path(client,path);
+		client->activity=WINDOW_ACTIVITY_CREATED;
+		client->activity_window=created;
+		client->activity_watch=ipcbus_watch_property(
+			gui_bus_current(),path,WINDOW_ACTIVITY_PROPERTY,gui_window_activity_changed,client
+		);
+		if(client->activity_watch<0){
+			int saved=errno;
+			(void)gui_window_client_destroy(client);
+			gui_window_activity_unlock(client);
+			errno=saved;
+			return -1;
+		}
+	}
 	if(id)*id=created;
-	return gui_window_client_get_info(client,NULL);
+	r=gui_window_client_get_info(client,NULL);
+	gui_window_activity_unlock(client);
+	return r;
 }
 
 /* The window's current buffer, asked for when the one last shared went stale. */
@@ -889,6 +1089,7 @@ static int gui_window_client_fetch_buffer(gui_window_client*client){
 	gui_window_args(client,&args);
 	if((r=gui_window_call(client,"Buffer",&args,&answer))==0)r=gui_window_client_take_buffer(client,answer.value);
 	gui_window_answer_release(client,&answer);
+	client->info_valid=false;
 	return r;
 }
 
@@ -898,6 +1099,12 @@ int gui_window_client_map(gui_window_client*client){
 	if(client->mapping){errno=EALREADY;return -1;}
 	if(client->buffer.fd<0&&gui_window_client_fetch_buffer(client)<0)return -1;
 	if(!client->info_valid&&gui_window_client_get_info(client,NULL)<0)return -1;
+	/* The manager may have stopped or resized the window after Buffer. */
+	if(client->activity&&(!client->info.stride||client->info.map_size!=client->buffer.size)){
+		gui_window_client_forget_buffer(client);
+		errno=EAGAIN;
+		return -1;
+	}
 	address=client->ops->map(client->opaque,&client->buffer);
 	if(address==MAP_FAILED)return -1;
 	if(!address){errno=ENOMEM;return -1;}
@@ -959,12 +1166,14 @@ bool gui_window_client_event_replaces_buffer(
 int gui_window_client_destroy(gui_window_client*client){
 	ipcbus_writer args;
 	if(gui_window_client_require_window(client)<0)return -1;
+	gui_window_activity_lock(client);
 	gui_window_args(client,&args);
-	if(gui_window_call(client,"Destroy",&args,NULL)<0)return -1;
+	if(gui_window_call(client,"Destroy",&args,NULL)<0){gui_window_activity_unlock(client);return -1;}
 	(void)gui_window_client_unmap(client);
 	gui_window_client_forget_buffer(client);
 	client->created=false,client->info_valid=false;
 	client->info=(gui_window_info){0};
+	gui_window_activity_unlock(client);
 	return 0;
 }
 
@@ -1000,10 +1209,15 @@ int gui_window_client_resize(
 	gui_window_arg_int(&args,"width",width);
 	gui_window_arg_int(&args,"height",height);
 	gui_window_arg_int(&args,"cookie",(int64_t)cookie);
-	if((r=gui_window_call(client,"Resize",&args,&answer))==0)r=gui_window_client_take_buffer(client,answer.value);
+	if((r=gui_window_call(client,"Resize",&args,&answer))==0&&!client->activity)
+		r=gui_window_client_take_buffer(client,answer.value);
 	gui_window_answer_release(client,&answer);
 	client->info_valid=false;
 	if(r<0)return -1;
+	if(client->activity){
+		client->mapping_stale=true;
+		return 0;
+	}
 	/* The old pixels stay readable until the next frame: the new buffer replaces them. */
 	mapped=client->mapping!=NULL;
 	if(mapped&&gui_window_client_unmap(client)<0)return -1;
@@ -1105,6 +1319,10 @@ static bool gui_window_parse_frame(ipcbus_view value,void*result){
 	return gui_window_get_uint(value,"frame",UINT64_MAX,result);
 }
 
+static bool gui_window_parse_frame_request(ipcbus_view value,void*result){
+	return gui_window_get_uint(value,"generation",UINT64_MAX,result);
+}
+
 int gui_window_client_present(
 	gui_window_client*client,bool upload_full,uint64_t cookie,uint64_t*frame
 ){
@@ -1118,6 +1336,39 @@ int gui_window_client_present(
 	if(gui_window_call_parse(client,"Present",&args,gui_window_parse_frame,&presented)<0)return -1;
 	if(frame)*frame=presented;
 	if(client->info_valid)client->info.frame=presented;
+	return 0;
+}
+
+int gui_window_client_request_frame(
+	gui_window_client*client,uint64_t generation,uint64_t cookie,
+	uint64_t earliest_ns,uint64_t*accepted_generation
+){
+	ipcbus_writer args;
+	uint64_t accepted=0;
+	if(gui_window_client_require_window(client)<0)return -1;
+	if(client->frame_pending){errno=EALREADY;return -1;}
+	gui_window_args(client,&args);
+	gui_window_arg_int(&args,"generation",(int64_t)generation);
+	gui_window_arg_int(&args,"cookie",(int64_t)cookie);
+	if(earliest_ns)gui_window_arg_int(&args,"earliestNs",(int64_t)earliest_ns);
+	if(gui_window_call_parse(client,"RequestFrame",&args,&gui_window_parse_frame_request,&accepted)<0)return -1;
+	client->frame_pending=true;
+	client->frame_clock_generation=accepted;
+	client->frame_request_cookie=cookie;
+	if(accepted_generation)*accepted_generation=accepted;
+	return 0;
+}
+
+int gui_window_client_cancel_frame(gui_window_client*client,uint64_t cookie){
+	ipcbus_writer args;
+	if(gui_window_client_require_window(client)<0)return -1;
+	gui_window_args(client,&args);
+	gui_window_arg_int(&args,"cookie",(int64_t)cookie);
+	if(gui_window_call_plain(client,"CancelFrame",&args)<0)return -1;
+	if(client->frame_pending&&client->frame_request_cookie==cookie){
+		client->frame_pending=false;
+		client->frame_request_cookie=0;
+	}
 	return 0;
 }
 
@@ -1156,10 +1407,34 @@ int gui_window_client_blit2d_status(
 	return gui_window_call_parse(client,"Blit2dStatus",&args,gui_window_parse_blit2d,status);
 }
 
-static void gui_window_client_apply_event(
-	gui_window_client*client,const struct window_event*event
+static int gui_window_client_apply_event(
+	gui_window_client*client,struct window_event*event,bool replay
 ){
-	if(event->type==WINDOW_EVENT_CONFIGURE){
+	if(event->type==WINDOW_EVENT_ACTIVITY){
+		bool overflow=(event->flags&WINDOW_EVENT_OVERFLOW)!=0;
+		if(overflow||!window_activity_draws(event->activity.state)){
+			if(gui_window_client_unmap(client)<0)return -1;
+			gui_window_client_forget_buffer(client);
+		}
+		client->activity=event->activity.state;
+		client->activity_revision=event->activity.revision;
+		client->activity_pending=true,client->activity_reset=overflow;
+		event->serial=gui_window_activity_next_token(client);
+		client->activity_pending_generation=replay?client->activity_replay_generation:client->activity_generation;
+		client->activity_pending_token=event->serial;
+		client->activity_pending_replay=replay;
+		client->frame_pending=false;
+		client->frame_request_cookie=0;
+		client->frame_clock_generation=0;
+		client->info_valid=false;
+		if(client->activity==WINDOW_ACTIVITY_DESTROYED){
+			client->created=false;
+			client->info=(gui_window_info){0};
+			/* No configure, frame, or destroy event remains meaningful after terminal. */
+			client->event_head=client->event_count=0;
+			client->event_overflow=false;
+		}
+	}else if(event->type==WINDOW_EVENT_CONFIGURE){
 		client->info_valid=false;
 		if(gui_window_client_event_replaces_buffer(client,event)){
 			client->mapping_stale=true;
@@ -1176,6 +1451,17 @@ static void gui_window_client_apply_event(
 		client->ui_probe_valid=true;
 		client->ui_probe_changed=false;
 	}
+	else if(event->type==WINDOW_EVENT_FRAME_OPPORTUNITY){
+		if(event->flags&WINDOW_EVENT_OVERFLOW){
+			client->frame_pending=false;
+			client->frame_request_cookie=0;
+			client->frame_clock_generation=event->frame;
+		}else if(client->frame_pending&&event->frame==client->frame_clock_generation&&
+			event->cookie==client->frame_request_cookie){
+			client->frame_pending=false;
+			client->frame_request_cookie=0;
+		}else return 0;
+	}
 	else if(event->type==WINDOW_EVENT_FRAME&&client->info_valid)client->info.frame=event->frame;
 	else if(event->type==WINDOW_EVENT_DESTROYED){
 		/* The pixels stay mapped until the client lets them go. */
@@ -1183,6 +1469,7 @@ static void gui_window_client_apply_event(
 		client->info=(gui_window_info){0};
 		gui_window_client_forget_buffer(client);
 	}
+	return 1;
 }
 
 /*
@@ -1213,16 +1500,71 @@ static bool gui_window_client_reserved_key(
 
 /* The oldest event queued: 1, 0 with none, -1 and errno. */
 static int gui_window_client_pop_event(gui_window_client*client,struct window_event*event){
-	if(!client->event_count){
-		if(client->hangup){errno=EPIPE;return -1;}
-		return 0;
+	for(;;){
+		int r;
+		if(client->hangup&&client->activity&&client->activity!=WINDOW_ACTIVITY_DESTROYED){
+			gui_window_activity_clear_replay(client);
+			client->activity_lost=true;
+		}
+		if(client->activity_replay){
+			/* Loss during replay is handled once this snapshot is exhausted. */
+			uint64_t next=client->activity_replay_next;
+			uint64_t start=client->activity_replay_start;
+			size_t index;
+			if(client->activity_revision+1!=next||next<start||next>client->activity_replay_end||
+				next-start>client->activity_replay_count){
+				gui_window_activity_clear_replay(client);
+				client->activity_lost=true;
+				continue;
+			}
+			index=(size_t)(next-start);
+			*event=gui_window_activity_event(client);
+			event->activity.revision=next;
+			event->activity.state=client->activity_replay[index];
+			r=gui_window_client_apply_event(client,event,true);
+			return r;
+		}
+		if(client->activity_lost){
+			client->activity_lost=false;
+			if(client->activity==WINDOW_ACTIVITY_DESTROYED)continue;
+			r=gui_window_activity_recover(client,event);
+			if(r>0)r=gui_window_client_apply_event(client,event,false);
+			if(r<0)client->activity_lost=true;
+			if(r)return r;
+			continue;
+		}
+		if(!client->event_count){
+			if(!client->event_overflow)break;
+			client->event_overflow=false;
+			*event=gui_window_lost_event(client);
+			return gui_window_client_apply_event(client,event,false);
+		}
+		*event=client->events[client->event_head];
+		client->event_head=(client->event_head+1U)%GUI_WINDOW_EVENT_QUEUE;
+		client->event_count--;
+		if(event->version!=WINDOW_ABI_VERSION){errno=EPROTO;return -1;}
+		if(event->type==WINDOW_EVENT_ACTIVITY){
+			enum window_activity_state from=client->activity_revision?client->activity:0;
+			if(!client->activity||client->activity==WINDOW_ACTIVITY_DESTROYED||
+				event->activity.client!=client->id||event->window_id!=client->activity_window||
+				event->activity.revision<=client->activity_revision)continue;
+			if(event->activity.revision!=client->activity_revision+1||(event->flags&WINDOW_EVENT_OVERFLOW)||
+				!window_activity_can_transition(from,event->activity.state)){
+				client->activity_lost=true;
+				continue;
+			}
+		}else if(event->type==WINDOW_EVENT_DESTROYED&&client->activity&&
+			client->activity!=WINDOW_ACTIVITY_DESTROYED){
+			client->activity_lost=true;
+			continue;
+		}
+		if((r=gui_window_client_apply_event(client,event,false))!=0){
+			if(r<0&&event->type==WINDOW_EVENT_ACTIVITY)client->activity_lost=true;
+			return r;
+		}
 	}
-	*event=client->events[client->event_head];
-	client->event_head=(client->event_head+1U)%GUI_WINDOW_EVENT_QUEUE;
-	client->event_count--;
-	if(event->version!=WINDOW_ABI_VERSION){errno=EPROTO;return -1;}
-	gui_window_client_apply_event(client,event);
-	return 1;
+	if(client->hangup){errno=EPIPE;return -1;}
+	return 0;
 }
 
 int gui_window_client_next_event(
@@ -1230,26 +1572,90 @@ int gui_window_client_next_event(
 ){
 	int result;
 	if(!event){errno=EINVAL;return -1;}
-	if(!gui_window_client_is_open(client)){errno=EBADF;return -1;}
-	if(!client->event_count&&client->ui_probe_changed){
+	gui_window_activity_lock(client);
+	if(!gui_window_client_is_open(client)){
+		gui_window_activity_unlock(client);
+		errno=EBADF;
+		return -1;
+	}
+	if(client->activity_pending){gui_window_activity_unlock(client);return 0;}
+	if(!client->event_count&&!client->event_overflow&&!client->activity_lost&&
+		!client->activity_replay&&client->ui_probe_changed){
 		gui_window_ui_probe probe;
-		if(gui_window_client_ui_probe(client,&probe)==0){
-			/* A retained idle/cleared state needs no synthetic input event. */
-			if(probe.state!=WINDOW_UI_PROBE_PENDING)return 0;
+		if(gui_window_client_ui_probe(client,&probe)==0&&probe.state==WINDOW_UI_PROBE_PENDING){
 			*event=(struct window_event){
 				.version=WINDOW_ABI_VERSION,
 				.type=WINDOW_EVENT_UI_PROBE,
 				.window_id=client->info_valid?client->info.id:WINDOW_UAPI_ID_AUTO,
 				.ui={.attachment=probe.attachment,.serial=probe.serial,.revision=probe.revision},
 			};
+			gui_window_activity_unlock(client);
 			return 1;
 		}
 	}
 	/* What has come and waits to be dispatched is the client's too. */
-	if(!client->event_count&&!client->hangup&&client->ops->wait(client->opaque,0)<0&&errno!=EINTR)return -1;
+	if(!gui_window_client_has_events(client)&&client->ops->wait(client->opaque,0)<0&&errno!=EINTR){
+		gui_window_activity_unlock(client);
+		return -1;
+	}
 	while((result=gui_window_client_pop_event(client,event))>0)
-		if(!gui_window_client_reserved_key(client,event))return result;
+		if(!gui_window_client_reserved_key(client,event)){
+			gui_window_activity_unlock(client);
+			return result;
+		}
+	gui_window_activity_unlock(client);
 	return result;
+}
+
+int gui_window_client_ack_activity(gui_window_client*client,const struct window_event*event){
+	ipcbus_writer args;
+	int r;
+	if(!client||!event||event->type!=WINDOW_EVENT_ACTIVITY){
+		errno=EINVAL;
+		return -1;
+	}
+	gui_window_activity_lock(client);
+	if(!gui_window_client_is_open(client)){
+		gui_window_activity_unlock(client);
+		errno=EINVAL;
+		return -1;
+	}
+	if(!client->activity_pending||event->activity.client!=client->id||event->window_id!=client->activity_window||
+		event->activity.revision!=client->activity_revision||event->activity.state!=client->activity||
+		!!(event->flags&WINDOW_EVENT_OVERFLOW)!=client->activity_reset||
+		event->serial!=client->activity_pending_token||!client->activity_pending_generation||
+		client->activity_pending_generation!=(client->activity_pending_replay?
+		client->activity_replay_generation:client->activity_generation)){
+		gui_window_activity_unlock(client);
+		errno=ESTALE;
+		return -1;
+	}
+	/* A vanished output has no owner left to acknowledge. */
+	if(!client->activity_revision){
+		client->activity_pending=false,client->activity_reset=false;
+		client->activity_pending_generation=0,client->activity_pending_token=0;
+		client->activity_pending_replay=false;
+		gui_window_activity_unlock(client);
+		return 0;
+	}
+	do{
+		gui_window_args(client,&args);
+		gui_window_arg_int(&args,"revision",(int64_t)client->activity_revision);
+		if(client->activity_reset)gui_window_arg_bool(&args,"reset",true);
+		r=gui_window_call_plain(client,"AcknowledgeActivity",&args);
+	}while(r<0&&errno==EINTR);
+	if(!r||errno==ENOENT||errno==ENODEV){
+		if(client->activity_pending_replay){
+			client->activity_replay_next=client->activity_revision+1;
+			if(client->activity_replay_next>client->activity_replay_end)
+				gui_window_activity_clear_replay(client);
+		}
+		client->activity_pending=false,client->activity_reset=false;
+		client->activity_pending_generation=0,client->activity_pending_token=0;
+		client->activity_pending_replay=false;
+	}
+	gui_window_activity_unlock(client);
+	return r;
 }
 
 int gui_window_client_wait_event(
@@ -1258,6 +1664,10 @@ int gui_window_client_wait_event(
 	int result;
 	if(!event||timeout_ms<-1){errno=EINVAL;return -1;}
 	if((result=gui_window_client_next_event(client,event))!=0)return result;
+	gui_window_activity_lock(client);
+	result=client->activity_pending;
+	gui_window_activity_unlock(client);
+	if(result)return 0;
 	do result=client->ops->wait(client->opaque,timeout_ms);
 	while(result<0&&errno==EINTR);
 	if(result<=0)return result;
@@ -1540,7 +1950,8 @@ int gui_window_client_manager_status(
 static bool gui_window_parse_manager_window(ipcbus_view value,void*result){
 	gui_window_manager_window*window=result;
 	ipcbus_view probe=ipcbus_view_get(value,"uiProbe");
-	bool visible,focused,manager;
+	bool visible,focused,manager,opaque=false,no_input=false;
+	uint32_t activity=0;
 	if(!gui_window_get_u32(value,"index",&window->index)||
 		!gui_window_get_u32(value,"id",&window->id)||
 		!gui_window_get_u32(value,"desktop",&window->desktop_id)||
@@ -1559,8 +1970,18 @@ static bool gui_window_parse_manager_window(ipcbus_view value,void*result){
 		!gui_window_get_bool(value,"visible",&visible)||
 		!gui_window_get_bool(value,"focused",&focused)||
 		!gui_window_get_bool(value,"manager",&manager))return false;
+	if(ipcbus_view_get(value,"activity").at&&!gui_window_get_u32(value,"activity",&activity))return false;
+	if(ipcbus_view_get(value,"opaque").at&&!gui_window_get_bool(value,"opaque",&opaque))return false;
+	if(ipcbus_view_get(value,"noInput").at&&!gui_window_get_bool(value,"noInput",&no_input))return false;
+	if(ipcbus_view_get(value,"activityClient").at&&
+		!gui_window_get_u32(value,"activityClient",&window->activity_client))return false;
+	if(ipcbus_view_get(value,"activityRevision").at&&
+		!gui_window_get_uint(value,"activityRevision",UINT64_MAX,&window->activity_revision))return false;
+	if(ipcbus_view_get(value,"activityAck").at&&
+		!gui_window_get_uint(value,"activityAck",UINT64_MAX,&window->activity_ack))return false;
+	window->activity=activity;
 	window->flags=(visible?WINDOW_STATE_VISIBLE:0)|(focused?WINDOW_STATE_FOCUSED:0)|
-		(manager?WINDOW_STATE_MANAGER:0);
+		(manager?WINDOW_STATE_MANAGER:0)|(opaque?WINDOW_STATE_OPAQUE:0)|(no_input?WINDOW_STATE_NO_INPUT:0);
 	if(probe.at){
 		if(!gui_window_parse_ui_probe(probe,&window->ui_probe))return false;
 		window->ui_probe_valid=true;
@@ -1770,6 +2191,17 @@ int gui_window_client_manager_focus(
 	ipcbus_writer args;
 	if(gui_window_manager_action(client,&args,"focus",id,cookie)<0)return -1;
 	gui_window_arg_bool(&args,"desktop",activate_desktop);
+	return gui_window_manager_act(client,&args);
+}
+
+int gui_window_client_manager_activity(
+	gui_window_client*client,uint32_t id,uint64_t generation,bool visible,bool focused
+){
+	ipcbus_writer args;
+	if(gui_window_manager_action(client,&args,"activity",id,0)<0)return -1;
+	gui_window_arg_int(&args,"generation",(int64_t)generation);
+	gui_window_arg_bool(&args,"visible",visible);
+	gui_window_arg_bool(&args,"focused",focused);
 	return gui_window_manager_act(client,&args);
 }
 

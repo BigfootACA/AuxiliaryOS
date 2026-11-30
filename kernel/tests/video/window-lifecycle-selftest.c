@@ -12,6 +12,12 @@
 #include<kernel/interaction/display/display.h>
 #include<kernel/video/window.h>
 #include"../../video/window/device-private.h"
+#include"../../drivers/interaction/display/core/display/frame-private.h"
+
+#if CONFIG_FULL_SELFTEST
+extern void window_client_frame_test_init(window_client*client);
+extern void window_client_set_frame_request_test_hook(void(*hook)(window_client*client));
+#endif
 
 typedef struct window_lifecycle_fixture{
 	display_device display;
@@ -27,6 +33,99 @@ static void check(bool good,const char*message){
 	if(good)passed++;
 	else{failed++;log_error("FAIL: %s",message);}
 }
+
+static void named_check(bool good,const char*message){
+	check(good,message);
+	if(good)log_info("PASS: %s",message);
+}
+
+#if CONFIG_FULL_SELFTEST
+static unsigned frame_interleave_calls;
+
+static void frame_interleave_hook(window_client*client){
+	display_device*display;
+	display_frame_state stale;
+	display=(display_device*)client->device->display->data;
+	if(frame_interleave_calls++==0){
+		display_frame_mode_changed(display);
+		flush_work(&display->frame_clock->work);
+		return;
+	}
+	/* Model a grant consumed by the display worker just before its callback
+	 * observes the new display generation. */
+	if(display_frame_get(client->device->display,&stale))return;
+	stale.generation=client->frame_display_generation+1;
+	display_frame_cancel(&client->frame_listener,client->frame_cookie);
+	client->frame_listener.notify(&client->frame_listener,DISPLAY_FRAME_GRANT,
+		&stale,client->frame_cookie);
+}
+
+static int frame_request_call(window_client*client,uint64_t generation,uint64_t cookie){
+	window_request request={.device=client->device,.client=client};
+	ipcbus_writer args;
+	const void*data;
+	size_t length;
+	int r;
+	ipcbus_writer_init(&args,NULL,0);
+	ipcbus_write_map_begin(&args);
+	ipcbus_write_key(&args,"generation");ipcbus_write_int(&args,(int64_t)generation);
+	ipcbus_write_key(&args,"cookie");ipcbus_write_int(&args,(int64_t)cookie);
+	ipcbus_write_map_end(&args);
+	r=ipcbus_writer_finish(&args,&data,&length);
+	if(!r){
+		request.args=ipcbus_view_root(data,length,NULL);
+		r=window_method_request_frame(&request);
+	}
+	if(request.replying)ipcbus_writer_fini(&request.reply);
+	ipcbus_writer_fini(&args);
+	return r;
+}
+
+static int call(window_client*client,window_method_fn method,unsigned arguments);
+
+static void test_activity_finish_failure(window_lifecycle_fixture*f){
+	window_client*client=NULL;
+	int r=window_client_create(&f->windowdev,9,1003,1003,&client);
+	if(!r)r=call(client,window_method_create,1);
+	if(r){
+		named_check(false,"activity property failure leaves the surface attached");
+		if(client)window_client_close(client);
+		return;
+	}
+	client->activity=WINDOW_ACTIVITY_RESUMED;
+	window_client_set_activity_finish_test_error(EIO);
+	r=window_client_destroy_surface(client,false);
+	named_check(r==EIO&&client->win,"activity property failure leaves the surface attached");
+	window_client_set_activity_finish_test_error(0);
+	client->activity=0;
+	if(client->win)(void)window_client_destroy_surface(client,false);
+	window_client_close(client);
+}
+static void test_frame_request_interleave(window_lifecycle_fixture*f){
+	static window_client client;
+	window_client_init(&client,&f->windowdev);
+	client.activity=WINDOW_ACTIVITY_RESUMED;
+	client.has_window=true,client.window_id=77;
+	window_client_frame_test_init(&client);
+	frame_interleave_calls=0;
+	window_client_set_frame_request_test_hook(frame_interleave_hook);
+	named_check(frame_request_call(&client,0,1)==0&&!client.frame_pending&&
+		client.frame_generation==2&&client.frame_display_generation==2,
+		"display change interleaving RequestFrame invalidates the old token");
+	named_check(frame_request_call(&client,0,2)==0&&!client.frame_pending&&
+		client.frame_generation==3&&client.frame_display_generation==3,
+		"a stale grant clears the consumed demand and rotates its token");
+	window_client_set_frame_request_test_hook(NULL);
+	named_check(frame_request_call(&client,0,3)==0&&client.frame_pending,
+		"a demand retries after deterministic display invalidation and stale grant");
+	mutex_lock_uninterruptible(&client.frame_lock);
+	display_frame_cancel(&client.frame_listener,client.frame_cookie);
+	client.frame_pending=false;
+	mutex_unlock(&client.frame_lock);
+	if(client.frame_listening)display_frame_unlisten(&client.frame_listener);
+	window_client_set_frame_request_test_hook(NULL);
+}
+#endif
 
 static int window_lifecycle_flush(device*dev,const area*dirty){
 	(void)dev,(void)dirty;
@@ -164,6 +263,10 @@ static int window_lifecycle_selftest(void){
 	mutex_init(&f->windowdev.lock,"window-lifecycle");
 	window_device_clipboard_init(&f->windowdev);
 	if((r=window_compositor_create(&f->dev,&f->windowdev.compositor)))goto out;
+	#if CONFIG_FULL_SELFTEST
+	test_activity_finish_failure(f);
+	test_frame_request_interleave(f);
+	#endif
 	if((r=window_client_create(&f->windowdev,1,1000,1000,&first)))goto out;
 	if(!window_client_find(&f->windowdev,first->id,1)){
 		window_client_close(first);first=NULL;r=ENOENT;goto out;

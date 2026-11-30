@@ -25,6 +25,7 @@ struct aux_lv_app_observer_state{
 	bool redraw;
 	bool quit;
 	bool back;
+	bool presented;
 };
 
 static void aux_lv_app_signal(int signal_number){
@@ -42,7 +43,8 @@ static void aux_lv_app_observe(
 	aux_lv_app_observer_state*state=opaque;
 	int result;
 	(void)window;
-	if(!state||!state->host||state->error||state->quit)return;
+	if(!state||!state->host)return;
+	if(event->type!=WINDOW_EVENT_ACTIVITY&&(state->error||state->quit))return;
 	/* Back is the host's to answer, after the input that came with it. */
 	if(event->type==WINDOW_EVENT_KEYBOARD_KEY&&event->input.input_type==EV_KEY&&
 		event->input.input_code==KEY_BACK){
@@ -61,8 +63,12 @@ static void aux_lv_app_presented(
 ){
 	aux_lv_app_observer_state*state=opaque;
 	(void)window;
-	if(state&&state->host&&state->host->present)
-		state->host->present(frame,state->host->opaque);
+	if(!state||!state->host)return;
+	if(!state->presented){
+		state->presented=true;
+		fprintf(stdout,"lvgl-app: first present %s\n",state->host->title);
+	}
+	if(state->host->present)state->host->present(frame,state->host->opaque);
 }
 
 /*
@@ -84,11 +90,11 @@ static bool aux_lv_app_back(const struct aux_lv_app_host*host,aux_lv_window*wind
 }
 
 /* The manager shows the window with its frame, or over the whole output; without one, the window shows itself. */
-static void aux_lv_app_show(const struct aux_lv_app_host*host,aux_lv_window*window){
+static int aux_lv_app_show(const struct aux_lv_app_host*host,aux_lv_window*window){
 	char path[GUI_WINDOW_PATH_MAX];
 	if(gui_wm_client_path(host->output,path,sizeof(path))==0&&
-		(host->fullscreen?gui_wm_client_show_fullscreen:gui_wm_client_show)(path,aux_lv_window_id(window))==0)return;
-	(void)gui_window_client_set_visible(aux_lv_window_client(window),true,1);
+		(host->fullscreen?gui_wm_client_show_fullscreen:gui_wm_client_show)(path,aux_lv_window_id(window))==0)return 0;
+	return gui_window_client_set_visible(aux_lv_window_client(window),true,1);
 }
 
 static int aux_lv_app_present_now(aux_lv_window*window,lv_obj_t*screen){
@@ -238,6 +244,7 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 		.disable_cursor=true,
 			.monitor_ui=true,
 		.start_hidden=true,
+		.activity=true,
 		.event_observer=aux_lv_app_observe,
 		.event_opaque=&observer,
 		.present_observer=aux_lv_app_presented,
@@ -258,44 +265,22 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 		errno=EINVAL;
 		return -1;
 	}
-	aux_lv_window_set_refresh(window,false);
 	(void)aux_lv_fonts_init();
 	pack=aux_lv_app_load_pack(&prefs);
 	aux_lv_app_apply_theme(screen,pack,prefs.theme);
 	aux_lv_app_build(host,screen,pack);
 	fprintf(stdout,"lvgl-app: built %s\n",host->title);
-	{
-		int present=aux_lv_app_present_now(window,screen);
-		if(present<0){
-			int saved=errno;
-			aux_lv_app_cleanup(host);
-			aux_css_clear(screen);
-			aux_theme_pack_release(pack);
-			aux_lv_window_destroy(window);
-			errno=saved;
-			return -1;
-		}
-		if(present==AUX_LV_WINDOW_DESTROYED){
-			window_live=false;
-			result=0;
-			goto done;
-		}
-	}
 	client=aux_lv_window_client(window);
-	rendered_generation=client->mapped_info.generation;
-	aux_lv_app_show(host,window);
-	fprintf(stdout,"lvgl-app: first present %s\n",host->title);
-	aux_lv_window_set_refresh(window,true);
-	if(host->once){
-		result=0;
-	}else{
+	if(aux_lv_app_show(host,window)<0){result=-1;goto done;}
+	result=0;
+	{
 		/* Outside a session nobody says so, and the file is looked at every turn instead. */
 		bool prefs_due=false;
 		int prefs_watch=shell_prefs_watch(gui_bus(),aux_lv_app_prefs_saved,&prefs_due);
 		while(!aux_lv_app_stopping){
 			/* The window renders and runs its timers while it waits. */
 			{
-				int poll=aux_lv_window_poll(window,50);
+				int poll=aux_lv_window_poll(window,client->activity?-1:50);
 				if(poll<0){
 					/* Closing from its frame answers ENODEV until the destroyed event is read. */
 					result=errno==ENODEV?0:-1;
@@ -309,16 +294,16 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 			}
 			/* Closing the window from its frame ends the app as quitting does. */
 			if(!aux_lv_window_alive(window)){result=0;break;}
-			client=aux_lv_window_client(window);
+			if(observer.error){errno=observer.error;result=-1;break;}
+			if(observer.quit||(host->once&&observer.presented)){result=0;break;}
+			if(!client->mapping)continue;
 			if(client->mapped_info.generation!=rendered_generation)
 				observer.redraw=true;
-			if(host->tick&&host->tick(host->opaque)<0){
+			if(client->activity==WINDOW_ACTIVITY_RESUMED&&host->tick&&host->tick(host->opaque)<0){
 				errno=errno?errno:EIO;
 				result=-1;
 				break;
 			}
-			if(observer.error){errno=observer.error;result=-1;break;}
-			if(observer.quit){result=0;break;}
 			if(observer.back){
 				observer.back=false;
 				if(aux_lv_app_back(host,window,&prefs)){result=0;break;}
@@ -360,6 +345,9 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 done:
 	{
 		int saved=errno;
+		if(window_live&&aux_lv_window_alive(window)&&aux_lv_window_client(window)->created&&
+			gui_window_client_destroy(aux_lv_window_client(window))==0)
+			(void)aux_lv_window_dispatch_input(window);
 		aux_lv_app_cleanup(host);
 		if(window_live)aux_css_clear(screen);
 		aux_theme_pack_release(pack);

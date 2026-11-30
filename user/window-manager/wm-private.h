@@ -275,6 +275,7 @@ struct wm_state{
 	uint32_t changes;
 	/* The kernel focus subscribers were last told about. */
 	uint32_t reported_focus_id;
+	bool activity_pending;
 	/* Modifier state of the global key stream, for window shortcuts. */
 	bool alt_pressed;
 	bool meta_pressed;

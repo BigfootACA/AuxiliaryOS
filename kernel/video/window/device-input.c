@@ -71,6 +71,13 @@ static struct window_event window_device_translate_input(const window_seat_event
 	return event;
 }
 
+static bool window_device_input_reset(uint32_t type){
+	return type==WINDOW_EVENT_KEYBOARD_FOCUS_OUT||
+		type==WINDOW_EVENT_KEYBOARD_RESET||
+		type==WINDOW_EVENT_POINTER_CANCEL||
+		type==WINDOW_EVENT_TOUCH_CANCEL;
+}
+
 void window_device_seat_event(
 	window_seat*seat,const window_seat_event*source,void*data
 ){
@@ -101,7 +108,7 @@ void window_device_seat_event(
 			source->type==WINDOW_SEAT_EVENT_POINTER_CANCEL||
 			source->type==WINDOW_SEAT_EVENT_TOUCH_CANCEL)
 			window_client_ui_cancel(target);
-		window_client_queue_input_event(target,&event);
+		window_client_queue_input_event(target,&event,window_device_input_reset(event.type));
 		window_client_put(target);
 	}
 	if(manager){

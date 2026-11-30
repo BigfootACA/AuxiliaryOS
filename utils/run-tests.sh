@@ -109,6 +109,9 @@ VALID_GROUPS="$VALID_GROUPS all-smp4 arm64-register"
 VALID_GROUPS="$VALID_GROUPS nomap"
 VALID_GROUPS="$VALID_GROUPS all-kernel"
 VALID_GROUPS="$VALID_GROUPS anr-ui"
+VALID_GROUPS="$VALID_GROUPS activity-lifecycle"
+VALID_GROUPS="$VALID_GROUPS ff-idle-wakeups"
+VALID_GROUPS="$VALID_GROUPS activity-compat"
 
 validate_group_registry(){
 	local name base group found
@@ -246,6 +249,8 @@ group_runs_case(){
 		irq-action-race-smp1|irq-action-race-smp4)group_runs_case irq-action-race;;
 		dvfs-smp1|dvfs-smp4)group_runs_case dvfs;;
 		image-user)group_runs_case image;;
+		ff-stopped-draw)group_runs_case activity-lifecycle||group_runs_case ff;;
+		ff-idle-wakeups)group_runs_case activity-lifecycle||group_runs_case ff;;
 		compress-user|compress-kernel|compress-initramfs)group_runs_case compress;;
 		anr-ui-progress)group_runs_case anr-ui;;
 		memtestdbg)group_runs_case memtest;;
@@ -567,6 +572,9 @@ run_case(){
 		extra="$extra -device ramfb"
 	elif [ "$storage" = net ];then
 		extra="-m 512 -initrd $NET_INITRAMFS -netdev user,id=efi_net -device virtio-net-pci,netdev=efi_net"
+	fi
+	if [ "$name" = gui-app-host ];then
+		extra="$extra -device virtio-tablet-pci"
 	fi
 	boot_args=$(gadget_cmdline "$args")||{
 		echo "FAIL $name: cannot assemble a boot command line"
@@ -1671,9 +1679,26 @@ expect_in "dlopen" "$LOGDIR/dlopen.log" \
 	"runtime dynamic loading, TLS rejection and thread safety pass"
 
 run_case "gui-lvgl" 1 yes "loglevel=6 rdinit=/bin/gui-lvgl-selftest poweroff_after_test"
+run_case "ff-stopped-draw" 1 yes "loglevel=6 bootlogo=0 rdinit=/usr/bin/activity-lifecycle-selftest poweroff_after_test" gpu
+expect_in "ff-stopped-draw" "$LOGDIR/ff-stopped-draw.log" \
+	'activity lifecycle: [1-9][0-9]* checks, 0 failures' \
+	'activity lifecycle and background rendering'
+run_case "ff-idle-wakeups" 1 yes "loglevel=6 bootlogo=0 rdinit=/usr/bin/activity-lifecycle-selftest poweroff_after_test" gpu
+expect_in "ff-idle-wakeups" "$LOGDIR/ff-idle-wakeups.log" \
+	'demand frame fake clock: stale token and invalidation recovery' \
+	'activity frame demand uses a deterministic clock and recovers after invalidation'
+run_case "activity-compat" 1 yes "loglevel=6 bootlogo=0 rdinit=/usr/bin/activity-compat-selftest poweroff_after_test" gpu
+expect_in "activity-compat" "$LOGDIR/activity-compat.log" \
+	'activity compatibility: [1-9][0-9]* checks, 0 failures' \
+	'window activity lifecycle rejects stale drawing buffers'
 expect_in "gui-lvgl" "$LOGDIR/gui-lvgl.log" \
 	'gui-lvgl-selftest passed' \
 	'LVGL window input and accessibility checks pass'
+run_case "gui-app-host" 1 yes \
+	"loglevel=6 bootlogo=0 rdinit=/usr/bin/gui-app-host-selftest poweroff_after_test" gpu
+expect_in "gui-app-host" "$LOGDIR/gui-app-host.log" \
+	'gui-app-host selftest: standalone input and tick passed' \
+	'a visible apphost accepts input and ticks without a window manager'
 
 run_case "anr-ui-progress" 1 yes \
 	"loglevel=6 rdinit=/bin/gui-anr-ui-selftest poweroff_after_test" gpu
