@@ -760,10 +760,18 @@ bool dsi_downstream_panel_owner(qcom_dsi*d){
  * a size above half the pixel count is read as tenths.
  */
 void dsi_downstream_physical_size(qcom_dsi*d,uint32_t*width_mm,uint32_t*height_mm){
+	static const char*const names[]={
+		"qcom,mdss-pan-physical-width-dimension","qcom,mdss-pan-physical-height-dimension",NULL
+	};
 	uint32_t width,height;
 	if(!d||!d->downstream_panel_valid||!width_mm||!height_mm)return;
-	if(of_read_u32(&d->downstream_panel,"qcom,mdss-pan-physical-width-dimension",&width)||
-	   of_read_u32(&d->downstream_panel,"qcom,mdss-pan-physical-height-dimension",&height)||!width||!height)return;
+	if(of_read_u32(&d->downstream_panel,names[0],&width)||
+	   of_read_u32(&d->downstream_panel,names[1],&height)||!width||!height){
+		/* Else a panel-common or described size, millimetres: the tenths rule below is this binding's only. */
+		if(!display_panel_common_size(&d->downstream_panel,names,&width,&height))
+			*width_mm=width,*height_mm=height;
+		return;
+	}
 	if(width*2U>d->downstream_mode.hdisplay||height*2U>d->downstream_mode.vdisplay)width=(width+5U)/10U,height=(height+5U)/10U;
 	*width_mm=width,*height_mm=height;
 }

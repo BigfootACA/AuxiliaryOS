@@ -32,7 +32,9 @@ extern const uint64_t machine_embedded_size;
 enum entry_state{ENTRY_INACTIVE,ENTRY_RESOLVED,ENTRY_REJECTED};
 
 /* Section 8: registered devices properties served by node_read. */
-static const char*const device_properties[]={"rotation"};
+/* width-mm and height-mm are one fact (docs/design/described-panel-size.md §3.2). */
+static const char*const device_properties[]={"rotation","width-mm","height-mm"};
+enum{PROPERTY_WIDTH_MM=1,PROPERTY_HEIGHT_MM=2};
 #define DEVICE_PROPERTIES (sizeof(device_properties)/sizeof(*device_properties))
 /* Bit of the per-entry duplicate mask that stands for a children container. */
 #define CHILDREN_BIT DEVICE_PROPERTIES
@@ -350,6 +352,31 @@ static void reject_duplicates(struct machine_description*d){
 	}
 }
 
+/*
+ * width-mm and height-mm are one unit (docs/design/described-panel-size.md
+ * §3.2): served whole from one entry or not at all. Half a size, a value that
+ * is not one cell, or a duplicate on either name withholds both.
+ */
+static void keep_sizes_whole(struct machine_description*d){
+	const unsigned both=(1U<<PROPERTY_WIDTH_MM)|(1U<<PROPERTY_HEIGHT_MM);
+	for(int i=0;i<d->entry_count;i++){
+		entry*e=&d->entries[i];
+		int wlen=0,hlen=0;
+		if(e->state!=ENTRY_RESOLVED)continue;
+		bool width=fdt_getprop(d->blob,e->node,device_properties[PROPERTY_WIDTH_MM],&wlen);
+		bool height=fdt_getprop(d->blob,e->node,device_properties[PROPERTY_HEIGHT_MM],&hlen);
+		const char*why=NULL;
+		if(!width&&!height)continue;
+		if(width!=height)why=width?"width-mm without height-mm":"height-mm without width-mm";
+		else if(wlen!=4||hlen!=4)why="width-mm and height-mm must be one cell each";
+		else if(e->duplicate&both)why="another entry also sizes this node";
+		if(!why)continue;
+		e->duplicate|=both;
+		if(!e->reason[0])snprintf(e->reason,sizeof(e->reason),"size not served: %s",why);
+		log_info("devices/%s: size not served: %s",e->name,why);
+	}
+}
+
 /* "<supply>-supply-node": the length of <supply>, or 0 for any other name. */
 static size_t supply_property(const char*key){
 	static const char suffix[]="-supply-node";
@@ -549,6 +576,7 @@ static void resolve(struct machine_description*d){
 		if(e->state==ENTRY_RESOLVED)report_unregistered(d,e);
 	}
 	reject_duplicates(d);
+	keep_sizes_whole(d);
 	for(int i=0;i<d->entry_count;i++){
 		entry*e=&d->entries[i];
 		if(e->state!=ENTRY_RESOLVED||!has_children(blob,e->node))continue;

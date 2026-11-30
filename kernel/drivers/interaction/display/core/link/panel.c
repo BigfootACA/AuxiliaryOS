@@ -9,9 +9,11 @@
 #include<stddef.h>
 #include<stdbool.h>
 #include<kernel/core/of.h>
+#include<kernel/core/of-tree.h>
 #include<kernel/interaction/display/display.h>
 #include<kernel/interaction/display/backlight.h>
 #include<kernel/task/task-api.h>
+#include<kernel/firmware/machine-description.h>
 
 static spinlock panel_registry_lock=spinlock_initiator;
 static display_panel*panels;
@@ -247,6 +249,38 @@ int display_of_read_rotation(of_node*node,uint32_t*clockwise){
 	RET(0);
 }
 
+int display_panel_common_size(of_node*panel,const char*const*live_names,
+	uint32_t*width_mm,uint32_t*height_mm){
+	static const char*const common[]={"width-mm","height-mm"};
+	uint32_t width=0,height=0;
+	const char*source;
+	int w,h;
+	if(unlikely(!panel||!width_mm||!height_mm))RET(EINVAL);
+	*width_mm=*height_mm=0;
+	/* A size in the caller's own binding, even half or zero, is the tree's word. */
+	for(size_t i=0;live_names&&live_names[i];i++)
+		if(of_get_property(panel,live_names[i],NULL))RET(ENODATA);
+	bool live_width=of_get_property(panel,common[0],NULL),live_height=of_get_property(panel,common[1],NULL);
+	if(live_width||live_height){
+		if(!live_width||!live_height)RET(ENODATA);
+		w=of_read_u32(panel,common[0],&width),h=of_read_u32(panel,common[1],&height);
+		source="the device tree";
+	}else{
+		w=machine_description_node_read_u32(panel,common[0],&width,NULL);
+		h=machine_description_node_read_u32(panel,common[1],&height,NULL);
+		if(w==ENOENT&&h==ENOENT)RET(ENODATA);
+		source="the machine description";
+	}
+	const char*name=of_node_name(panel,NULL);
+	if(w||h||!width||!height||width>DISPLAY_PANEL_MAX_MM||height>DISPLAY_PANEL_MAX_MM){
+		log_warn("%s: ignoring the physical size from %s",name?name:"panel",source);
+		RET(EINVAL);
+	}
+	if(!live_width)log_info("%s: physical size %ux%u mm from %s",name?name:"panel",width,height,source);
+	*width_mm=width,*height_mm=height;
+	return 0;
+}
+
 int display_panel_register(display_panel*panel){
 	display_panel*it;
 	backlight_device*backlight;
@@ -254,8 +288,8 @@ int display_panel_register(display_panel*panel){
 	if(unlikely(!panel||!panel->dev||!panel->ops))RET(EINVAL);
 	/* As Linux panel-common: width-mm/height-mm describe the active area. */
 	if(!panel->width_mm||!panel->height_mm){
-		uint32_t width=0,height=0;
-		if(!of_read_u32(&panel->dev->of,"width-mm",&width)&&!of_read_u32(&panel->dev->of,"height-mm",&height))
+		uint32_t width,height;
+		if(!display_panel_common_size(&panel->dev->of,NULL,&width,&height))
 			panel->width_mm=width,panel->height_mm=height;
 	}
 	if((r=display_safe_area_parse(&panel->dev->of,&panel->safe_area))!=0)

@@ -242,6 +242,18 @@ extern int display_panel_register(display_panel*panel);
  * ENOENT without the property, EINVAL for a value other than 0/90/180/270.
  */
 extern int display_of_read_rotation(of_node*node,uint32_t*clockwise);
+/* The largest panel side in millimetres a size property may state. */
+#define DISPLAY_PANEL_MAX_MM 4000U
+/*
+ * A panel's active area in millimetres, panel-common terms: its live
+ * width-mm/height-mm, else a machine description's pair. ENODATA when the live
+ * node states any of live_names (the caller's own binding, NULL-terminated, may
+ * be NULL) or half a panel-common size, or nothing gives one; EINVAL, logged,
+ * when the size found is malformed or outside 1 to DISPLAY_PANEL_MAX_MM.
+ * Both outputs are zeroed first.
+ */
+extern int display_panel_common_size(of_node*panel,const char*const*live_names,
+	uint32_t*width_mm,uint32_t*height_mm);
 extern int display_panel_unregister(display_panel*panel);
 extern display_panel*display_panel_find(of_node*node);
 extern int display_panel_prepare(display_panel*panel);
