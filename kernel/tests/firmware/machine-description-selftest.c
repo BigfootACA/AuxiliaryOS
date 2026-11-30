@@ -155,6 +155,14 @@ static void validation_tests(void){
 	add(desc,"/","smbios");
 	fdt_setprop_u32(desc,add(desc,"/smbios","not-a-table"),"phandle",5);
 	check(invalid(),"a phandle on /smbios/not-a-table is rejected");
+	/* An FDT older than version 17, whose node names libfdt may not read. */
+	begin(desc,false);
+	fdt_set_version(desc,16);
+	{
+		struct machine_description_selection old;
+		check(invalid(),"an FDT older than version 17 is rejected");
+		check(machine_description_fit(desc,fdt_totalsize(desc),live,&old)==EINVAL,"fit refuses an FDT older than version 17");
+	}
 	/* A property name offset beyond the strings block: rejected, never parsed. */
 	begin(desc,false);
 	int prop=fdt_first_property_offset(desc,node(desc,"/match-board"));
@@ -447,8 +455,31 @@ static void rejection_tests(void){
 	}
 }
 
+/* The described child's driver in the test: its probe returns child_result. */
+static int child_result;
+static int child_probe(device*dev){(void)dev;return child_result;}
+static const driver child_driver={.id="machine-test-child",.name="machine description test child",
+	.type=DRIVER_GENERIC,.probe=child_probe};
+
+static const char*info_status(const char*name){
+	static uint8_t buffer[8192] __attribute__((aligned(8)));
+	static char status[16];
+	size_t length=0;
+	if(ipcbus_kproperty_get("/kernel/firmware/machine","Info",buffer,sizeof(buffer),&length,NULL))return NULL;
+	ipcbus_view consumers=ipcbus_view_get(ipcbus_view_root(buffer,length,NULL),"consumers");
+	for(size_t i=0;i<ipcbus_view_count(consumers);i++){
+		ipcbus_view c=ipcbus_view_at(consumers,i);
+		const char*child=ipcbus_view_string(ipcbus_view_get(c,"child"),NULL);
+		const char*value=ipcbus_view_string(ipcbus_view_get(c,"status"),NULL);
+		if(child&&value&&!strcmp(child,name)){strlcpy(status,value,sizeof(status));return status;}
+	}
+	return NULL;
+}
+
 /* A stand-in for the UART's own driver, so the scan finds the UART's device. */
-static const driver uart_driver={.id="machine-test-uart",.name="machine description test UART",.type=DRIVER_GENERIC};
+static int uart_probe(device*dev){(void)dev;return 0;}
+static const driver uart_driver={.id="machine-test-uart",.name="machine description test UART",
+	.type=DRIVER_GENERIC,.probe=uart_probe};
 
 static device*register_uart(const char*path){
 	device*dev=device_create_by_driver(&uart_driver);
@@ -460,6 +491,42 @@ static device*register_uart(const char*path){
 		return NULL;
 	}
 	return dev;
+}
+
+/*
+ * The production probe path reports each outcome: a fresh scan gives a device
+ * for the described child, the test gives it a driver, and the device core
+ * probes it once.
+ */
+static void probe_outcome(int result,const char*expected,const char*name){
+	device*created[1]={0};
+	begin(desc,false);
+	gamepad(desc,"pad","/soc/uart1","/soc/power");
+	activate();
+	device*uart_dev=register_uart("/soc/uart1");
+	of_node uart=live_node("/soc/uart1");
+	/* The child waits for its parent: the UART's device is started first. */
+	if(!uart_dev||driver_call_probe(uart_dev)||driver_scan_test_node(&uart,created,1)!=1||!created[0]){
+		check(false,name);
+		if(uart_dev)(void)device_unregister(uart_dev);
+		return;
+	}
+	device*child=created[0];
+	child->driver=&child_driver,child->bus_unbound=child->bus_unmatched=false;
+	child_result=result;
+	int probed=driver_call_probe(child);
+	const char*status=info_status("gamepad");
+	if(probed!=result||!status||strcmp(status,expected))
+		log_info("%s: probe %d, Info %s, device %p status %d",expected,probed,status?:"(none)",(void*)child,(int)child->status);
+	check(probed==result&&status&&!strcmp(status,expected),name);
+	(void)device_unregister(child);
+	(void)device_unregister(uart_dev);
+}
+
+static void probe_tests(void){
+	probe_outcome(EPROBE_DEFER,"deferred","a deferred probe shows the child as deferred in Info");
+	probe_outcome(EIO,"failed","a failed probe shows the child as failed in Info");
+	probe_outcome(0,"bound","a successful probe shows the child as bound in Info");
 }
 
 /* The production device scan on the fixture: a described child lands under its UART's device. */
@@ -493,30 +560,20 @@ static void scan_tests(void){
 	if(uart3_dev)(void)device_unregister(uart3_dev);
 }
 
-/* Info.consumers shows each described child's outcome, read through IPCBUS. */
+/* Info names its source; the child outcomes are checked through probes above. */
 static void info_tests(void){
 	static uint8_t buffer[8192] __attribute__((aligned(8)));
 	size_t length=0;
 	begin(desc,false);
 	gamepad(desc,"pad","/soc/uart1","/soc/power");
 	activate();
-	of_node uart=live_node("/soc/uart1"),handle={0};
-	machine_description_children(&uart,MACHINE_DESCRIPTION_BUS_SERDEV,&handle,1);
-	machine_description_child_status(&handle,"bound");
 	int r=ipcbus_kproperty_get("/kernel/firmware/machine","Info",buffer,sizeof(buffer),&length,NULL);
 	if(!check(!r,"read /kernel/firmware/machine Info"))return;
 	ipcbus_view root=ipcbus_view_root(buffer,length,NULL);
-	ipcbus_view consumers=ipcbus_view_get(root,"consumers");
-	bool found=false;
-	for(size_t i=0;i<ipcbus_view_count(consumers);i++){
-		ipcbus_view c=ipcbus_view_at(consumers,i);
-		const char*child=ipcbus_view_string(ipcbus_view_get(c,"child"),NULL);
-		const char*status=ipcbus_view_string(ipcbus_view_get(c,"status"),NULL);
-		if(child&&status&&!strcmp(child,"gamepad")&&!strcmp(status,"bound"))found=true;
-	}
-	check(found,"Info.consumers shows the described child as bound");
 	const char*source=ipcbus_view_string(ipcbus_view_get(root,"source"),NULL);
 	check(source&&!strcmp(source,"embedded"),"Info names the description's source");
+	check(ipcbus_kproperty_write("/kernel/firmware/machine","Info",buffer,length,100,NULL)!=0,
+		"Info cannot be written, even by root");
 }
 
 static int run_tests(void){
@@ -528,6 +585,7 @@ static int run_tests(void){
 	child_tests();
 	rejection_tests();
 	scan_tests();
+	probe_tests();
 	info_tests();
 	machine_description_test_activate(NULL,0,NULL);
 	log_info("machine description self test: %u passed, %u failed",passed,failed);
