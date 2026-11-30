@@ -79,6 +79,7 @@ static void build_live(void){
 	p=add(t,"/soc","power-off");
 	fdt_setprop(t,p,"pinctrl-names","default\0sleep",14);
 	fdt_setprop_string(t,node(t,"/soc/power-off"),"status","disabled");
+	add(t,"/soc","bare-panel");
 }
 
 static void begin(fdt t,bool fallback){
@@ -247,6 +248,61 @@ static void selection_tests(void){
 	check(machine_description_select(desc,fdt_totalsize(desc),live,&s,NULL)==ENOENT,"no fitting description means none");
 }
 
+static bool entry_reason_has(const char*name,const char*text){
+	static uint8_t buffer[8192] __attribute__((aligned(8)));
+	size_t length=0;
+	if(ipcbus_kproperty_get("/kernel/firmware/machine","Info",buffer,sizeof(buffer),&length,NULL))return false;
+	ipcbus_view entries=ipcbus_view_get(ipcbus_view_root(buffer,length,NULL),"entries");
+	for(size_t i=0;i<ipcbus_view_count(entries);i++){
+		ipcbus_view e=ipcbus_view_at(entries,i);
+		const char*n=ipcbus_view_string(ipcbus_view_get(e,"name"),NULL);
+		const char*r=ipcbus_view_string(ipcbus_view_get(e,"reason"),NULL);
+		if(n&&r&&!strcmp(n,name))return strstr(r,text)!=NULL;
+	}
+	return false;
+}
+
+/* docs/design/described-panel-size.md §3.2: width-mm and height-mm, one fact. */
+static void panel_size_tests(void){
+	of_node bare=live_node("/soc/bare-panel");
+	uint32_t w=0,h=0;
+	begin(desc,false);
+	entry(desc,"bare","match-board","target-path","/soc/bare-panel");
+	fdt_setprop_u32(desc,node(desc,"/devices/bare"),"width-mm",86);
+	fdt_setprop_u32(desc,node(desc,"/devices/bare"),"height-mm",152);
+	activate();
+	check(!machine_description_node_read_u32(&bare,"width-mm",&w,NULL)&&
+		!machine_description_node_read_u32(&bare,"height-mm",&h,NULL)&&w==86&&h==152,
+		"a target-path to a panel without a compatible serves width-mm and height-mm");
+	begin(desc,false);
+	entry(desc,"bare","match-board","target-path","/soc/bare-panel");
+	fdt_setprop_u32(desc,node(desc,"/devices/bare"),"width-mm",86);
+	activate();
+	check(machine_description_node_read_u32(&bare,"width-mm",&w,NULL)==ENOENT,
+		"an entry with width-mm alone does not serve it");
+	check(entry_reason_has("bare","height-mm"),"Info names the missing half of the size");
+	begin(desc,false);
+	entry(desc,"bare","match-board","target-path","/soc/bare-panel");
+	fdt_setprop_u32(desc,node(desc,"/devices/bare"),"height-mm",152);
+	entry(desc,"rest","match-board","target-path","/soc/bare-panel");
+	fdt_setprop_u32(desc,node(desc,"/devices/rest"),"width-mm",86);
+	activate();
+	check(machine_description_node_read_u32(&bare,"width-mm",&w,NULL)==ENOENT&&
+		machine_description_node_read_u32(&bare,"height-mm",&h,NULL)==ENOENT,
+		"halves of a size from two entries are not combined");
+	begin(desc,false);
+	entry(desc,"a","match-board","target-path","/soc/bare-panel");
+	fdt_setprop_u32(desc,node(desc,"/devices/a"),"width-mm",86);
+	fdt_setprop_u32(desc,node(desc,"/devices/a"),"height-mm",152);
+	entry(desc,"b","match-board","target-path","/soc/bare-panel");
+	fdt_setprop_u32(desc,node(desc,"/devices/b"),"width-mm",90);
+	fdt_setprop_u32(desc,node(desc,"/devices/b"),"height-mm",160);
+	activate();
+	check(machine_description_node_read_u32(&bare,"width-mm",&w,NULL)==ENOENT&&
+		machine_description_node_read_u32(&bare,"height-mm",&h,NULL)==ENOENT,
+		"two entries sizing one panel are both withheld");
+}
+
 static void resolution_tests(void){
 	of_node panel=live_node("/soc/panel");
 	uint32_t value=0;
@@ -298,6 +354,7 @@ static void resolution_tests(void){
 	activate();
 	of_node root=live_node("/");
 	check(machine_description_node_read_u32(&root,"rotation",&value,NULL)==ENOENT,"the root is never a candidate");
+	panel_size_tests();
 }
 
 static ssize_t stub_write(struct serdev_controller*c,const uint8_t*data,size_t count){
