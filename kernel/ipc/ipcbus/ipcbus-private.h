@@ -305,6 +305,11 @@ struct ipcbus_conn{
 	void *lsm_security;
 };
 
+typedef struct ipcbus_path_edge{
+	ipcbus_conn*ref;
+	list node;
+}ipcbus_path_edge;
+
 typedef struct ipcbus_path_security{
 	char unit[64];
 	uint64_t generation;
@@ -312,20 +317,15 @@ typedef struct ipcbus_path_security{
 	ipcbus_entry*entry;
 	ipcbus_conn*manager;
 	list manager_node;
-	ipcbus_conn*owner;
-	ipcbus_conn*owner_ref;
-	bool owner_listed;
-	list owner_node;
-	ipcbus_conn*lease;
-	/* Keep queue ownership while the binding endpoint is absent. */
-	ipcbus_conn*lease_queue;
-	ipcbus_conn*lease_ref;
-	bool lease_listed;
-	list lease_node;
+	bool revoking;
+	bool complete;
+	ipcbus_path_edge owner_edge;
+	ipcbus_path_edge lease_edge;
 }ipcbus_path_security;
 
 static inline bool ipcbus_path_is_bound(const ipcbus_path_security*security){
-	return security&&security->owner&&security->lease;
+	return security&&security->complete&&security->owner_edge.ref&&
+		security->lease_edge.ref;
 }
 
 /*
@@ -1097,6 +1097,10 @@ extern int ipcbus_path_release(ipcbus_conn*manager,const char*path,const char*un
 extern int ipcbus_path_bind(ipcbus_conn*manager,ipcbus_conn*recipient,const char*path,uint64_t lease_bus,uint64_t generation);
 extern int ipcbus_path_claim(ipcbus_conn*connection,const char*path);
 extern mutex ipcbus_publication_lock;
+#ifdef CONFIG_FULL_SELFTEST
+extern void(*ipcbus_path_revoke_test_hook)(void);
+extern void(*ipcbus_path_disconnect_test_hook)(ipcbus_conn*);
+#endif
 extern void ipcbus_method_evict_locked(ipcbus_entry*entry,list_queue*retired);
 extern void ipcbus_method_revoke(ipcbus_method*method);
 extern int ipcbus_path_observe(ipcbus_conn*connection,const char*path);

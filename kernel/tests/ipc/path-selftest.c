@@ -30,11 +30,285 @@ static int path_test_value(int64_t number,ipcbus_pvalue**out){
 	return r;
 }
 
+typedef struct path_shutdown_watch{
+	ipcbus_kwatch*watch;
+	ipcbus_kchannel*publication;
+	completion entered;
+	uint64_t bus;
+	int create_result;
+}path_shutdown_watch;
+
+static void path_shutdown_watch_gone(uint64_t bus,void*priv){
+	path_shutdown_watch*state=priv;
+	state->bus=bus;
+	complete(&state->entered);
+	state->create_result=ipcbus_kchannel_create(
+		"/system/test-path-watch-callback","Created",&state->publication);
+}
+
+typedef struct path_release_race{
+	ipcbus_conn*manager;
+	ipcbus_conn*owner;
+	ipcbus_conn*sibling;
+	const char*path;
+	uint64_t generation;
+	ipcbus_property*property;
+	int create_result;
+	int reserve_result,reserve_other_result;
+	int bind_result,bind_manager_result,bind_generation_result;
+	int release_manager_result,release_unit_result,release_generation_result;
+	int claim_result,claim_role_result,claim_unit_result,claim_sibling_result;
+}path_release_race;
+
+static path_release_race*release_race_state;
+
+static void path_revoke_pause(void){
+	path_release_race*r=release_race_state;
+	task*caller=task_current();
+	uint8_t role=caller->aux_role;
+	char unit[sizeof(caller->aux_role_unit)];
+	ipcbus_pvalue*value=NULL;
+	uint64_t generation=0;
+	if(!r)return;
+	strlcpy(unit,caller->aux_role_unit,sizeof(unit));
+	caller->aux_role=AUX_ROLE_MANAGER;
+	r->reserve_result=ipcbus_path_reserve(r->manager,r->path,"path-test",&generation);
+	r->reserve_other_result=ipcbus_path_reserve(r->sibling,r->path,"other",&generation);
+	r->bind_result=ipcbus_path_bind(r->manager,r->sibling,r->path,r->owner->id,r->generation);
+	r->bind_manager_result=ipcbus_path_bind(r->sibling,r->owner,r->path,r->owner->id,r->generation);
+	r->bind_generation_result=ipcbus_path_bind(r->manager,r->sibling,r->path,r->owner->id,r->generation+1);
+	r->release_manager_result=ipcbus_path_release(r->sibling,r->path,"path-test",r->generation);
+	r->release_unit_result=ipcbus_path_release(r->manager,r->path,"other",r->generation);
+	r->release_generation_result=ipcbus_path_release(r->manager,r->path,"path-test",r->generation+1);
+	caller->aux_role=AUX_ROLE_SERVICE;
+	strlcpy(caller->aux_role_unit,"path-test",sizeof(caller->aux_role_unit));
+	r->claim_result=ipcbus_path_claim(r->owner,r->path);
+	r->create_result=path_test_value(3,&value);
+	if(!r->create_result){
+		r->create_result=ipcbus_property_create(r->owner,NULL,r->path,"ReleaseRace",
+			0,0,IPCBUS_MODE_DEFAULT,value,NULL,NULL,&r->property);
+		value=NULL;
+	}
+	ipcbus_pvalue_put(value);
+	caller->aux_role=AUX_ROLE_MANAGER;
+	strlcpy(caller->aux_role_unit,"path-test",sizeof(caller->aux_role_unit));
+	r->claim_role_result=ipcbus_path_claim(r->owner,r->path);
+	caller->aux_role=AUX_ROLE_SERVICE;
+	strlcpy(caller->aux_role_unit,"other",sizeof(caller->aux_role_unit));
+	r->claim_unit_result=ipcbus_path_claim(r->owner,r->path);
+	strlcpy(caller->aux_role_unit,"path-test",sizeof(caller->aux_role_unit));
+	r->claim_sibling_result=ipcbus_path_claim(r->sibling,r->path);
+	caller->aux_role=role;
+	strlcpy(caller->aux_role_unit,unit,sizeof(caller->aux_role_unit));
+}
+
 typedef struct path_close_wait{
 	ipcbus_conn*lease;
 	completion entered;
 	completion done;
 }path_close_wait;
+
+typedef struct path_free_race_gate{
+	completion first_entered;
+	completion allow_first;
+	volatile unsigned hook_calls;
+}path_free_race_gate;
+
+typedef struct path_release_worker{
+	ipcbus_conn*manager;
+	const char*path;
+	const char*unit;
+	uint64_t generation;
+	completion started;
+	int result;
+}path_release_worker;
+
+typedef struct path_shutdown_worker{
+	ipcbus_conn*manager;
+	completion started;
+	completion done;
+}path_shutdown_worker;
+
+static path_free_race_gate*free_race_gate;
+
+static void path_free_race_pause(void){
+	path_free_race_gate*gate=free_race_gate;
+	unsigned call;
+	if(!gate)return;
+	call=__atomic_add_fetch(&gate->hook_calls,1,__ATOMIC_ACQ_REL);
+	if(call==1){
+		complete(&gate->first_entered);
+		(void)wait_for_completion_timeout(&gate->allow_first,
+			selftest_wait_budget());
+		return;
+	}
+	/*
+	 * A mutation without the revoking check reaches free_reservation twice.
+	 * Stop the second worker before it can free the shared reservation; the
+	 * assertion below still records that it was admitted to the teardown.
+	 */
+	task_exit(0);
+}
+
+static int run_path_release_worker(void*data){
+	path_release_worker*worker=data;
+	task*caller=task_current();
+	uint8_t role=caller->aux_role;
+	caller->aux_role=AUX_ROLE_MANAGER;
+	complete(&worker->started);
+	worker->result=ipcbus_path_release(worker->manager,worker->path,
+		worker->unit,worker->generation);
+	caller->aux_role=role;
+	return 0;
+}
+
+static int run_path_shutdown_worker(void*data){
+	path_shutdown_worker*worker=data;
+	complete(&worker->started);
+	ipcbus_conn_shutdown(worker->manager);
+	complete(&worker->done);
+	return 0;
+}
+
+static task*start_path_worker(const char*name,runnable_t*entry,void*data){
+	task*worker=task_create_kernel_ex(name,entry,data,TASK_PRIORITY_DEFAULT,false);
+	if(!worker)return NULL;
+	if(task_start(worker)){
+		task_free(worker);
+		return NULL;
+	}
+	return worker;
+}
+
+static bool path_bound_generation(const char*path,uint64_t*generation){
+	ipcbus_entry*entry=NULL;
+	bool found=false;
+	if(ipcbus_entry_get(IPCBUS_KIND_PATH,path,"",false,&entry))return false;
+	spinlock_lock(&ipcbus_ns_lock);
+	if(entry->security){
+		*generation=entry->security->generation;
+		found=true;
+	}
+	spinlock_unlock(&ipcbus_ns_lock);
+	ipcbus_entry_put(entry);
+	return found;
+}
+
+static bool path_security_balanced(ipcbus_conn*manager,ipcbus_conn*owner,
+	ipcbus_conn*lease,const char*path,size_t reservations){
+	ipcbus_entry*entry=NULL;
+	bool balanced=false;
+	bool has_security=false;
+	size_t reservation_count=0;
+	int manager_refs=0,owner_refs=0,lease_refs=0;
+	int entry_result=ipcbus_entry_get(IPCBUS_KIND_PATH,path,"",false,&entry);
+	if(entry_result&&entry_result!=ENOENT)return false;
+	spinlock_lock(&ipcbus_ns_lock);
+	has_security=!entry_result&&entry->security!=NULL;
+	reservation_count=manager->reservations.count;
+	manager_refs=manager->refs;
+	owner_refs=owner->refs;
+	lease_refs=lease->refs;
+	balanced=!has_security&&reservation_count==reservations&&manager_refs==1&&
+		owner_refs==1&&lease_refs==1;
+	spinlock_unlock(&ipcbus_ns_lock);
+	if(!entry_result)ipcbus_entry_put(entry);
+	return balanced;
+}
+
+static void path_parallel_release_case(ipcbus_conn*manager,ipcbus_conn*owner,
+	ipcbus_conn*lease,const char*path){
+	uint64_t generation=0;
+	path_free_race_gate gate={
+		.first_entered=completion_initiator("ipcbus-release-first-entered"),
+		.allow_first=completion_initiator("ipcbus-release-first-allow"),
+	};
+	path_release_worker workers[2]={
+		{.manager=manager,.path=path,.unit="path-test",.result=EINTR,
+			.started=completion_initiator("ipcbus-release-a-started")},
+		{.manager=manager,.path=path,.unit="path-test",.result=EINTR,
+			.started=completion_initiator("ipcbus-release-b-started")},
+	};
+	task*first=NULL,*second=NULL;
+	bool first_entered=false;
+	check(!ipcbus_path_reserve(manager,path,"path-test",&generation),
+		"reserve the parallel release path");
+	check(!ipcbus_path_bind(manager,owner,path,lease->id,generation),
+		"bind the parallel release path");
+	check(path_bound_generation(path,&generation),"read the parallel release generation");
+	workers[0].generation=generation;
+	workers[1].generation=generation;
+	free_race_gate=&gate;
+	ipcbus_path_revoke_test_hook=path_free_race_pause;
+	first=start_path_worker("ipcbus-release-a",run_path_release_worker,&workers[0]);
+	check(first&&!selftest_wait_completion(&workers[0].started),
+		"start first parallel release worker");
+	if(first)first_entered=!selftest_wait_completion(&gate.first_entered);
+	check(first_entered,"first release enters teardown");
+	if(first_entered){
+		second=start_path_worker("ipcbus-release-b",run_path_release_worker,&workers[1]);
+		check(second&&!selftest_wait_completion(&workers[1].started),
+			"start second parallel release worker");
+		if(second)selftest_task_join(second,NULL);
+	}
+	complete(&gate.allow_first);
+	if(first)selftest_task_join(first,NULL);
+	ipcbus_path_revoke_test_hook=NULL;
+	free_race_gate=NULL;
+	check(__atomic_load_n(&gate.hook_calls,__ATOMIC_ACQUIRE)==1&&
+		workers[0].result==0&&workers[1].result==ECONNRESET,
+		"parallel release has one teardown owner");
+	check(path_security_balanced(manager,owner,lease,path,0),
+		"parallel release leaves refs and security balanced");
+	ipcbus_conn_shutdown(lease);
+}
+
+static void path_release_shutdown_case(ipcbus_conn*manager,ipcbus_conn*owner,
+	ipcbus_conn*lease,const char*path){
+	uint64_t generation=0;
+	path_free_race_gate gate={
+		.first_entered=completion_initiator("ipcbus-shutdown-first-entered"),
+		.allow_first=completion_initiator("ipcbus-shutdown-first-allow"),
+	};
+	path_release_worker release={.manager=manager,.path=path,.unit="path-test",
+		.result=EINTR,.started=completion_initiator("ipcbus-shutdown-release-started")};
+	path_shutdown_worker shutdown={.manager=manager,
+		.started=completion_initiator("ipcbus-shutdown-manager-started"),
+		.done=completion_initiator("ipcbus-shutdown-manager-done")};
+	task*shutdown_task=NULL,*release_task=NULL;
+	bool first_entered=false;
+	check(!ipcbus_path_reserve(manager,path,"path-test",&generation),
+		"reserve the manager shutdown race path");
+	check(!ipcbus_path_bind(manager,owner,path,lease->id,generation),
+		"bind the manager shutdown race path");
+	check(path_bound_generation(path,&generation),"read the manager shutdown generation");
+	release.generation=generation;
+	free_race_gate=&gate;
+	ipcbus_path_revoke_test_hook=path_free_race_pause;
+	shutdown_task=start_path_worker("ipcbus-manager-shutdown",
+		run_path_shutdown_worker,&shutdown);
+	check(shutdown_task&&!selftest_wait_completion(&shutdown.started),
+		"start manager shutdown worker");
+	if(shutdown_task)first_entered=!selftest_wait_completion(&gate.first_entered);
+	check(first_entered,"manager shutdown enters teardown");
+	if(first_entered){
+		release_task=start_path_worker("ipcbus-shutdown-release",
+			run_path_release_worker,&release);
+		check(release_task&&!selftest_wait_completion(&release.started),
+			"start release during manager shutdown");
+		if(release_task)selftest_task_join(release_task,NULL);
+	}
+	complete(&gate.allow_first);
+	if(shutdown_task)selftest_task_join(shutdown_task,NULL);
+	ipcbus_path_revoke_test_hook=NULL;
+	free_race_gate=NULL;
+	check(__atomic_load_n(&gate.hook_calls,__ATOMIC_ACQUIRE)==1&&
+		release.result==ECONNRESET&&manager->closed,
+		"release versus manager shutdown has one teardown owner");
+	check(path_security_balanced(manager,owner,lease,path,0),
+		"manager shutdown leaves refs and security balanced");
+	ipcbus_conn_shutdown(lease);
+}
 
 static int path_close_worker(void*data){
 	path_close_wait*wait=data;
@@ -44,10 +318,128 @@ static int path_close_worker(void*data){
 	return 0;
 }
 
+typedef struct path_disconnect_race{
+	ipcbus_conn*owner;
+	completion entered;
+	completion resume;
+	bool armed;
+}path_disconnect_race;
+
+static path_disconnect_race*disconnect_race_state;
+
+static void path_disconnect_race_pause(ipcbus_conn*connection){
+	path_disconnect_race*r=disconnect_race_state;
+	if(!r||!r->armed||connection!=r->owner)return;
+	r->armed=false;
+	complete(&r->entered);
+	(void)wait_for_completion_timeout(&r->resume,selftest_wait_budget());
+}
+
+static void path_race_watch_gone(uint64_t bus,void*priv){
+	path_shutdown_watch*state=priv;
+	state->bus=bus;
+	complete(&state->entered);
+	state->create_result=ipcbus_kchannel_create(
+		"/system/test-path-anchor-race-pub","Created",&state->publication);
+}
+
+static void path_disconnect_race_case(void){
+	const char*path_a="/system/test-path-anchor-race-a";
+	const char*path_b="/system/test-path-anchor-race-b";
+	task*caller=task_current();
+	uint8_t original=caller->aux_role;
+	char original_unit[sizeof(caller->aux_role_unit)];
+	int error=0;
+	uint64_t generation_a=0,generation_b=0;
+	int wait_result=EINVAL;
+	bool only_lease=false;
+	ipcbus_conn*manager=ipcbus_conn_new(0,true,&error);
+	ipcbus_conn*owner=ipcbus_conn_new(0,true,&error);
+	ipcbus_conn*owner_lease=ipcbus_conn_new(0,true,&error);
+	ipcbus_conn*next_owner=ipcbus_conn_new(0,true,&error);
+	path_shutdown_watch watch={.entered=completion_initiator("ipcbus-anchor-race-watch")};
+	path_close_wait close_wait={
+		.lease=owner,
+		.entered=completion_initiator("ipcbus-anchor-race-worker-started"),
+		.done=completion_initiator("ipcbus-anchor-race-worker-done"),
+	};
+	path_disconnect_race race={
+		.owner=owner,
+		.entered=completion_initiator("ipcbus-anchor-race-entered"),
+		.resume=completion_initiator("ipcbus-anchor-race-resume"),
+		.armed=true,
+	};
+	task*worker=NULL;
+	strlcpy(original_unit,caller->aux_role_unit,sizeof(original_unit));
+	if(!check(manager&&owner&&owner_lease&&next_owner,"create anchor removal race connections"))goto out;
+	caller->aux_role=AUX_ROLE_MANAGER;
+	if(!check(!ipcbus_path_reserve(manager,path_a,"path-test",&generation_a),
+		"reserve anchor removal race owner path"))goto out;
+	if(!check(!ipcbus_path_bind(manager,owner,path_a,owner_lease->id,generation_a),
+		"bind anchor removal race owner path"))goto out;
+	if(!check(!ipcbus_path_reserve(manager,path_b,"path-test",&generation_b),
+		"reserve anchor removal race lease path"))goto out;
+	if(!check(!ipcbus_path_bind(manager,next_owner,path_b,owner->id,generation_b),
+		"bind anchor removal race lease path"))goto out;
+	if(!check(path_bound_generation(path_a,&generation_a),
+		"read anchor removal race generation"))goto out;
+	ipcbus_kcall watch_call={.caller=next_owner};
+	if(!check(!ipcbus_kcall_watch_bus(&watch_call,path_race_watch_gone,&watch,&watch.watch),
+		"watch anchor removal race owner shutdown"))goto out;
+	disconnect_race_state=&race;
+	ipcbus_path_disconnect_test_hook=path_disconnect_race_pause;
+	worker=start_path_worker("ipcbus-anchor-race",path_close_worker,&close_wait);
+	if(!check(worker!=NULL,"start anchor removal race closer"))goto out;
+	if(!check(!selftest_wait_completion(&race.entered),
+		"disconnect reaches the anchor removal window"))goto out;
+	caller->aux_role=AUX_ROLE_MANAGER;
+	if(!check(!ipcbus_path_release(manager,path_a,"path-test",generation_a),
+		"another thread removes the owner anchor"))goto out;
+	spinlock_lock(&ipcbus_ns_lock);
+	only_lease=!owner->anchors.head&&owner->leases.head;
+	spinlock_unlock(&ipcbus_ns_lock);
+	check(only_lease,"owner anchors were removed leaving only leases");
+	(void)mutex_lock_uninterruptible(&ipcbus_publication_lock);
+	complete(&race.resume);
+	wait_result=wait_for_completion_timeout(&watch.entered,1000);
+	mutex_unlock(&ipcbus_publication_lock);
+	if(wait_result!=0)selftest_wait_completion(&watch.entered);
+	selftest_task_join(worker,NULL);
+	worker=NULL;
+	check(wait_result==ETIMEDOUT&&next_owner->closed&&!owner->leases.head,
+		"lease-side revoke waits for publication lock after anchor removal");
+out:
+	complete(&race.resume);
+	if(worker)selftest_task_join(worker,NULL);
+	ipcbus_path_disconnect_test_hook=NULL;
+	disconnect_race_state=NULL;
+	if(watch.publication)ipcbus_kchannel_destroy(watch.publication);
+	if(watch.watch)ipcbus_kwatch_cancel(watch.watch);
+	caller->aux_role=AUX_ROLE_MANAGER;
+	if(manager){
+		if(path_bound_generation(path_b,&generation_b))
+			(void)ipcbus_path_release(manager,path_b,"path-test",generation_b);
+		ipcbus_conn_shutdown(manager);
+	}
+	if(next_owner)ipcbus_conn_shutdown(next_owner);
+	if(owner_lease)ipcbus_conn_shutdown(owner_lease);
+	if(owner)ipcbus_conn_shutdown(owner);
+	if(next_owner)ipcbus_conn_put(next_owner);
+	if(owner_lease)ipcbus_conn_put(owner_lease);
+	if(owner)ipcbus_conn_put(owner);
+	if(manager)ipcbus_conn_put(manager);
+	caller->aux_role=original;
+	strlcpy(caller->aux_role_unit,original_unit,sizeof(caller->aux_role_unit));
+}
+
 static int path_selftest(void){
 	const char*path="/system/test-path-lease";
 	const char*partial_path="/system/test-path-lease-partial";
+	const char*release_race_path="/system/test-path-lease-release-race";
+	const char*release_parallel_path="/system/test-path-lease-release-parallel";
+	const char*release_shutdown_path="/system/test-path-lease-release-shutdown";
 	const char*lease_first_path="/system/test-path-lease-first";
+	const char*owner_close_path="/system/test-path-owner-close";
 	task*caller=task_current();
 	uint8_t original=caller->aux_role;
 	char original_unit[64];
@@ -57,6 +449,8 @@ static int path_selftest(void){
 	uint64_t other_generation=0;
 	uint64_t partial_generation=0;
 	uint64_t partial_release_generation=0;
+	uint64_t release_race_generation=0;
+	uint64_t release_race_release_generation=0;
 	uint64_t lease_first_generation=0;
 	uint64_t lease_first_release_generation=0;
 	bool partial_owner_empty=false,partial_lease_empty=false;
@@ -69,13 +463,72 @@ static int path_selftest(void){
 	ipcbus_conn*revoked=ipcbus_conn_new(0,true,&error);
 	ipcbus_conn*partial_owner=ipcbus_conn_new(0,true,&error);
 	ipcbus_conn*partial_lease=ipcbus_conn_new(0,true,&error);
+	ipcbus_conn*release_race_owner=ipcbus_conn_new(0,false,&error);
+	ipcbus_conn*release_race_lease=ipcbus_conn_new(0,true,&error);
+	ipcbus_conn*release_parallel_manager=ipcbus_conn_new(0,true,&error);
+	ipcbus_conn*release_parallel_owner=ipcbus_conn_new(0,false,&error);
+	ipcbus_conn*release_parallel_lease=ipcbus_conn_new(0,true,&error);
+	ipcbus_conn*release_shutdown_manager=ipcbus_conn_new(0,true,&error);
+	ipcbus_conn*release_shutdown_owner=ipcbus_conn_new(0,false,&error);
+	ipcbus_conn*release_shutdown_lease=ipcbus_conn_new(0,true,&error);
 	ipcbus_conn*lease_first_owner=ipcbus_conn_new(0,false,&error);
 	ipcbus_conn*lease_first_lease=ipcbus_conn_new(0,true,&error);
+	ipcbus_conn*idle_close=ipcbus_conn_new(0,true,&error);
+	ipcbus_conn*owner_close=ipcbus_conn_new(0,false,&error);
+	ipcbus_conn*owner_close_lease=ipcbus_conn_new(0,true,&error);
 	strlcpy(original_unit,caller->aux_role_unit,sizeof(original_unit));
 	passed=failed=0;
 	if(!check(manager&&owner&&lease&&sibling&&revoked&&partial_owner&&partial_lease&&
-		lease_first_owner&&lease_first_lease,
+		release_race_owner&&release_race_lease&&
+		release_parallel_manager&&
+		release_parallel_owner&&release_parallel_lease&&release_shutdown_owner&&
+		release_shutdown_manager&&
+		release_shutdown_lease&&
+		lease_first_owner&&lease_first_lease&&idle_close&&owner_close&&
+		owner_close_lease,
 		"create reservation test connections"))goto out;
+	caller->aux_role=AUX_ROLE_MANAGER;
+	uint64_t owner_close_generation=0;
+	check(!ipcbus_path_reserve(manager,owner_close_path,"path-test",
+		&owner_close_generation),"reserve an owner-side close path");
+	check(!ipcbus_path_bind(manager,owner_close,owner_close_path,
+		owner_close_lease->id,owner_close_generation),"bind the owner-side close path");
+	path_close_wait owner_close_wait={
+		.lease=owner_close,
+		.entered=completion_initiator("ipcbus-owner-close-entered"),
+		.done=completion_initiator("ipcbus-owner-close-done"),
+	};
+	(void)mutex_lock_uninterruptible(&ipcbus_publication_lock);
+	task*owner_close_worker=task_create_kernel_ex("ipcbus-owner-close",
+		path_close_worker,&owner_close_wait,TASK_PRIORITY_DEFAULT,false);
+	bool owner_close_started=owner_close_worker&&!task_start(owner_close_worker);
+	bool owner_close_entered=false,owner_close_done=false;
+	if(owner_close_started){
+		owner_close_entered=wait_for_completion_timeout(&owner_close_wait.entered,1000)==0;
+		owner_close_done=wait_for_completion_timeout(&owner_close_wait.done,1000)==0;
+	}
+	mutex_unlock(&ipcbus_publication_lock);
+	if(owner_close_started)selftest_task_join(owner_close_worker,NULL);
+	else if(owner_close_worker)task_free(owner_close_worker);
+	check(owner_close_started&&owner_close_entered&&owner_close_done&&owner_close->closed,
+		"owner-side close completes while publication is locked");
+	ipcbus_conn_shutdown(owner_close_lease);
+	path_close_wait idle_close_wait={
+		.lease=idle_close,
+		.entered=completion_initiator("ipcbus-idle-close-entered"),
+		.done=completion_initiator("ipcbus-idle-close-done"),
+	};
+	(void)mutex_lock_uninterruptible(&ipcbus_publication_lock);
+	task*idle_close_worker=task_create_kernel_ex("ipcbus-idle-close",path_close_worker,
+		&idle_close_wait,TASK_PRIORITY_DEFAULT,false);
+	if(check(idle_close_worker!=NULL,"start an idle path disconnect")){
+		check(!task_start(idle_close_worker),"run an idle path disconnect");
+		check(wait_for_completion_timeout(&idle_close_wait.entered,1000)==0&&
+			wait_for_completion_timeout(&idle_close_wait.done,1000)==0,
+			"an idle path disconnect skips the publication lock");
+	}
+	mutex_unlock(&ipcbus_publication_lock);
+	if(idle_close_worker)selftest_task_join(idle_close_worker,NULL);
 	caller->aux_role=AUX_ROLE_MANAGER;
 	if(!check(!ipcbus_path_reserve(manager,path,"path-test",&generation),"reserve a namespace node"))goto out;
 	check(ipcbus_path_bind(manager,owner,path,lease->id,generation+1)==ESTALE,"reject a stale binding generation");
@@ -89,10 +542,10 @@ static int path_selftest(void){
 	ipcbus_entry*entry=NULL;
 	if(!ipcbus_entry_get(IPCBUS_KIND_PATH,path,"",false,&entry)){
 		spinlock_lock(&ipcbus_ns_lock);
-		ipcbus_conn*saved_lease=entry->security->lease;
+		bool saved_complete=entry->security->complete;
 		bound_generation=entry->security->generation;
 		entry->security->owner_generation=entry->security->generation;
-		entry->security->lease=NULL;
+		entry->security->complete=false;
 		spinlock_unlock(&ipcbus_ns_lock);
 		caller->aux_role=AUX_ROLE_MANAGER;
 		check(ipcbus_path_bind(manager,sibling,path,lease->id,bound_generation)==ECONNRESET,
@@ -101,7 +554,7 @@ static int path_selftest(void){
 		check(ipcbus_path_claim(owner,path)==EACCES,
 			"publication rejects a missing path lease");
 		spinlock_lock(&ipcbus_ns_lock);
-		entry->security->lease=saved_lease;
+		entry->security->complete=saved_complete;
 		entry->security->owner_generation--;
 		spinlock_unlock(&ipcbus_ns_lock);
 		check(ipcbus_path_claim(owner,path)==EACCES,"publication checks the bound generation");
@@ -141,7 +594,7 @@ static int path_selftest(void){
 	ipcbus_entry*partial_entry=NULL;
 	if(!ipcbus_entry_get(IPCBUS_KIND_PATH,partial_path,"",false,&partial_entry)){
 		spinlock_lock(&ipcbus_ns_lock);
-		partial_entry->security->lease=NULL;
+		partial_entry->security->complete=false;
 		spinlock_unlock(&ipcbus_ns_lock);
 		ipcbus_conn_shutdown(partial_owner);
 		spinlock_lock(&ipcbus_ns_lock);
@@ -169,6 +622,57 @@ static int path_selftest(void){
 			"closing owner then lease leaves lists empty and refs balanced");
 		ipcbus_entry_put(partial_entry);
 	}else check(false,"find teardown fault-injection path");
+	check(!ipcbus_path_reserve(manager,release_race_path,"path-test",
+		&release_race_generation),"reserve a manager release race path");
+	check(!ipcbus_path_bind(manager,release_race_owner,release_race_path,
+		release_race_lease->id,release_race_generation),
+		"bind the manager release race path");
+	ipcbus_entry*release_race_entry=NULL;
+	if(!ipcbus_entry_get(IPCBUS_KIND_PATH,release_race_path,"",false,
+		&release_race_entry)){
+		spinlock_lock(&ipcbus_ns_lock);
+		release_race_release_generation=release_race_entry->security->generation;
+		spinlock_unlock(&ipcbus_ns_lock);
+		ipcbus_entry_put(release_race_entry);
+	}else check(false,"find manager release race path");
+	path_release_race release_race={
+		.manager=manager,
+		.owner=release_race_owner,
+		.sibling=sibling,
+		.path=release_race_path,
+		.generation=release_race_release_generation,
+	};
+	release_race_state=&release_race;
+	ipcbus_path_revoke_test_hook=path_revoke_pause;
+	caller->aux_role=AUX_ROLE_MANAGER;
+	check(!ipcbus_path_release(manager,release_race_path,"path-test",
+		release_race_release_generation)&&release_race_owner->closed&&
+		release_race.create_result==ECONNRESET,
+		"security revocation rejects publication before owner close");
+	check(release_race.reserve_result==ECONNRESET&&
+		release_race.reserve_other_result==EEXIST,
+		"revoking path reservation checks identity first");
+	check(release_race.bind_result==ECONNRESET&&
+		release_race.bind_manager_result==EPERM&&
+		release_race.bind_generation_result==ESTALE,
+		"revoking path bind checks identity before state");
+	check(release_race.release_manager_result==EPERM&&
+		release_race.release_unit_result==EPERM&&
+		release_race.release_generation_result==ESTALE,
+		"revoking path release checks identity before state");
+	check(release_race.claim_result==ECONNRESET&&
+		release_race.claim_role_result==EACCES&&
+		release_race.claim_unit_result==EACCES&&
+		release_race.claim_sibling_result==EACCES,
+		"revoking path authorization checks identity before state");
+	ipcbus_path_revoke_test_hook=NULL;
+	release_race_state=NULL;
+	if(release_race.property)ipcbus_property_destroy(release_race.property);
+	ipcbus_conn_shutdown(release_race_lease);
+	path_parallel_release_case(release_parallel_manager,release_parallel_owner,
+		release_parallel_lease,release_parallel_path);
+	path_release_shutdown_case(release_shutdown_manager,release_shutdown_owner,
+		release_shutdown_lease,release_shutdown_path);
 	check(!ipcbus_path_reserve(manager,lease_first_path,"path-test",&lease_first_generation),
 		"reserve a path for lease-first teardown");
 	check(!ipcbus_path_bind(manager,lease_first_owner,lease_first_path,
@@ -189,9 +693,16 @@ static int path_selftest(void){
 		lease_first_value=NULL;
 		check(!property_result&&lease_first_property,
 			"create a lease-first owner property");
+		path_shutdown_watch shutdown_watch={
+			.entered=completion_initiator("ipcbus-owner-shutdown-watch-entered"),
+		};
+		ipcbus_kcall watch_call={.caller=lease_first_owner};
+		check(!ipcbus_kcall_watch_bus(&watch_call,path_shutdown_watch_gone,
+			&shutdown_watch,&shutdown_watch.watch),
+			"watch the lease-first owner shutdown");
 		caller->aux_role=AUX_ROLE_MANAGER;
 		spinlock_lock(&ipcbus_ns_lock);
-		lease_first_entry->security->lease=NULL;
+		lease_first_entry->security->complete=false;
 		spinlock_unlock(&ipcbus_ns_lock);
 		path_close_wait close_wait={
 			.lease=lease_first_lease,
@@ -210,14 +721,17 @@ static int path_selftest(void){
 		if(close_started){
 			check(wait_for_completion_timeout(&close_wait.entered,1000)==0,
 				"lease-first close worker starts");
-			check(wait_for_completion_timeout(&close_wait.done,100)==ETIMEDOUT&&
+			check(wait_for_completion_timeout(&close_wait.done,1000)==ETIMEDOUT&&
 				!lease_first_owner->closed,
 				"lease teardown waits for the publication lock");
 		}
 		mutex_unlock(&ipcbus_publication_lock);
-		if(close_started)selftest_task_join(close_worker,NULL);
-		else if(close_worker)task_free(close_worker);
-		ipcbus_conn_shutdown(lease_first_lease);
+		if(close_started){
+			check(!selftest_wait_completion(&shutdown_watch.entered),
+				"owner shutdown watch reaches its callback");
+			check(!selftest_task_join(close_worker,NULL),
+				"lease-first close completes after watch publication");
+		}else if(close_worker)task_free(close_worker);
 		spinlock_lock(&ipcbus_ns_lock);
 		lease_first_release_generation=lease_first_entry->security->generation;
 		bool owner_empty=list_queue_empty(&lease_first_owner->anchors);
@@ -226,6 +740,11 @@ static int path_selftest(void){
 		check(lease_first_owner->closed&&!lease_first_owner->lease_bus&&owner_empty&&
 			lease_empty,
 			"closing a lease first shuts down its owner");
+		check(shutdown_watch.bus==lease_first_owner->id&&
+			!shutdown_watch.create_result&&shutdown_watch.publication,
+			"owner shutdown watch may publish after publication unlock");
+		ipcbus_kchannel_destroy(shutdown_watch.publication);
+		ipcbus_kwatch_cancel(shutdown_watch.watch);
 		ipcbus_property*found=NULL;
 		check(ipcbus_property_lookup(lease_first_path,"LeaseFirst",NULL,0,&found,NULL)==ECONNRESET,
 			"closing a lease first revokes an existing property");
@@ -256,11 +775,15 @@ static int path_selftest(void){
 	}else check(false,"find lease-first teardown path");
 	ipcbus_conn_shutdown(manager);
 	check(sibling->closed,"closing the reserving manager revokes its delegation");
+	path_disconnect_race_case();
 out:
 	caller->aux_role=original;
 	strlcpy(caller->aux_role_unit,original_unit,sizeof(caller->aux_role_unit));
 	ipcbus_conn*connections[]={manager,owner,lease,sibling,revoked,partial_owner,
-		partial_lease,lease_first_owner,lease_first_lease};
+		partial_lease,release_race_owner,release_race_lease,release_parallel_manager,
+		release_parallel_owner,release_parallel_lease,release_shutdown_manager,
+		release_shutdown_owner,release_shutdown_lease,lease_first_owner,
+		lease_first_lease,idle_close,owner_close,owner_close_lease};
 	for(size_t index=0;index<ARRAY_SIZE(connections);index++)if(connections[index]){
 		ipcbus_conn_shutdown(connections[index]);
 		ipcbus_conn_put(connections[index]);

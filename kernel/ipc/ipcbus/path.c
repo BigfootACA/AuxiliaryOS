@@ -4,6 +4,10 @@
 static list_queue connections=list_queue_initiator;
 static uint64_t last_generation;
 mutex ipcbus_publication_lock=mutex_initiator("ipcbus-publication");
+#ifdef CONFIG_FULL_SELFTEST
+void(*ipcbus_path_revoke_test_hook)(void);
+void(*ipcbus_path_disconnect_test_hook)(ipcbus_conn*);
+#endif
 
 static bool covered_by(ipcbus_entry*entry,ipcbus_entry*root){
 	bool covered=false;
@@ -115,7 +119,8 @@ int ipcbus_path_reserve(ipcbus_conn*manager,const char*path,const char*unit,uint
 	if(__atomic_load_n(&manager->closed,__ATOMIC_ACQUIRE))result=ECONNRESET;
 	else if(entry->security){
 		if(entry->security->manager!=manager||strcmp(entry->security->unit,unit))result=EEXIST;
-		else evict=!entry->security->owner;
+		else if(entry->security->revoking)result=ECONNRESET;
+		else evict=!entry->security->owner_edge.ref;
 	}else if(last_generation==UINT64_MAX)result=EOVERFLOW;
 	else{
 		fresh->generation=++last_generation;
@@ -149,54 +154,49 @@ int ipcbus_path_bind(ipcbus_conn*manager,ipcbus_conn*recipient,const char*path,u
 	if(!security)result=ENOENT;
 	else if(security->manager!=manager)result=EPERM;
 	else if(security->generation!=generation)result=ESTALE;
-	else if((security->owner||security->lease)&&!ipcbus_path_is_bound(security))
+	else if(security->revoking)result=ECONNRESET;
+	else if((security->complete||security->owner_edge.ref||security->lease_edge.ref)&&
+		!ipcbus_path_is_bound(security))
 		result=ECONNRESET;
 	else if(__atomic_load_n(&recipient->closed,__ATOMIC_ACQUIRE))result=ECONNRESET;
 	else if(!(lease=find_connection(lease_bus)))result=ECONNRESET;
 	else if(lease==recipient)result=EINVAL;
-	else if(security->owner)result=EBUSY;
+	else if(security->owner_edge.ref)result=EBUSY;
 	else if(recipient->anchors.head&&recipient->lease_bus!=lease_bus)result=EINVAL;
 	else if(last_generation==UINT64_MAX)result=EOVERFLOW;
 	else{
 		__atomic_store_n(&recipient->lease_bus,lease_bus,__ATOMIC_RELEASE);
-		security->owner=ipcbus_conn_get(recipient);
-		security->owner_ref=security->owner;
-		security->lease=ipcbus_conn_get(lease);
-		security->lease_queue=lease;
-		security->lease_ref=security->lease;
+		security->owner_edge.ref=ipcbus_conn_get(recipient);
+		security->lease_edge.ref=ipcbus_conn_get(lease);
 		security->generation=++last_generation;
 		security->owner_generation=security->generation;
-		list_queue_push(&recipient->anchors,&security->owner_node);
-		security->owner_listed=true;
-		list_queue_push(&lease->leases,&security->lease_node);
-		security->lease_listed=true;
+		list_queue_push(&recipient->anchors,&security->owner_edge.node);
+		list_queue_push(&lease->leases,&security->lease_edge.node);
+		security->complete=true;
 	}
 	spinlock_unlock(&ipcbus_ns_lock);
 	ipcbus_entry_put(entry);
 	return result;
 }
 
-static void detach_owner(ipcbus_path_security*security,ipcbus_conn**owner,ipcbus_conn**lease){
-	ipcbus_conn*owner_ref=security->owner_ref;
-	ipcbus_conn*lease_ref=security->lease_ref;
-	ipcbus_conn*owner_queue=owner_ref;
-	ipcbus_conn*lease_queue=security->lease_queue?:lease_ref;
-	*owner=owner_ref;
-	*lease=lease_ref;
-	if(security->owner_listed&&owner_queue)
-		list_queue_remove(&owner_queue->anchors,&security->owner_node);
-	if(security->lease_listed&&lease_queue)
-		list_queue_remove(&lease_queue->leases,&security->lease_node);
-	if(owner_ref&&!owner_ref->anchors.head){
-		__atomic_store_n(&owner_ref->lease_bus,0,__ATOMIC_RELEASE);
+static void detach_owner(ipcbus_path_security*security,ipcbus_conn*found,
+	bool lease_side,ipcbus_conn**owner,ipcbus_conn**lease){
+	ipcbus_conn*old_owner=security->owner_edge.ref;
+	ipcbus_conn*old_lease=security->lease_edge.ref;
+	*owner=old_owner;
+	*lease=old_lease;
+	if(found&&lease_side)list_queue_remove(&found->leases,&security->lease_edge.node);
+	else if(found)list_queue_remove(&found->anchors,&security->owner_edge.node);
+	if(!found||lease_side){
+		if(old_owner)list_queue_remove(&old_owner->anchors,&security->owner_edge.node);
 	}
-	security->owner=NULL;
-	security->owner_ref=NULL;
-	security->owner_listed=false;
-	security->lease=NULL;
-	security->lease_queue=NULL;
-	security->lease_ref=NULL;
-	security->lease_listed=false;
+	if(!found||!lease_side){
+		if(old_lease)list_queue_remove(&old_lease->leases,&security->lease_edge.node);
+	}
+	if(old_owner&&!old_owner->anchors.head)__atomic_store_n(&old_owner->lease_bus,0,__ATOMIC_RELEASE);
+	security->complete=false;
+	security->owner_edge.ref=NULL;
+	security->lease_edge.ref=NULL;
 	security->owner_generation=0;
 	if(last_generation!=UINT64_MAX)security->generation=++last_generation;
 }
@@ -204,9 +204,19 @@ static void detach_owner(ipcbus_path_security*security,ipcbus_conn**owner,ipcbus
 static void free_reservation(ipcbus_path_security*security){
 	ipcbus_conn*owner,*lease;
 	spinlock_lock(&ipcbus_ns_lock);
-	detach_owner(security,&owner,&lease);
+	security->revoking=true;
+	spinlock_unlock(&ipcbus_ns_lock);
+#ifdef CONFIG_FULL_SELFTEST
+	void(*revoke_test_hook)(void)=ipcbus_path_revoke_test_hook;
+	if(revoke_test_hook)revoke_test_hook();
+#endif
+	spinlock_lock(&ipcbus_ns_lock);
+	detach_owner(security,NULL,false,&owner,&lease);
 	spinlock_unlock(&ipcbus_ns_lock);
 	if(owner)ipcbus_conn_shutdown(owner);
+	spinlock_lock(&ipcbus_ns_lock);
+	if(security->entry->security==security)security->entry->security=NULL;
+	spinlock_unlock(&ipcbus_ns_lock);
 	ipcbus_conn_put(owner);
 	ipcbus_conn_put(lease);
 	ipcbus_conn_put(security->manager);
@@ -220,16 +230,19 @@ int ipcbus_path_release(ipcbus_conn*manager,const char*path,const char*unit,uint
 	int result;
 	if(!manager_role())return EPERM;
 	if((result=ipcbus_entry_get(IPCBUS_KIND_PATH,path,"",false,&entry)))return result;
+	(void)mutex_lock_uninterruptible(&ipcbus_publication_lock);
 	spinlock_lock(&ipcbus_ns_lock);
 	if(!entry->security)result=ENOENT;
 	else if(entry->security->manager!=manager||strcmp(entry->security->unit,unit))result=EPERM;
 	else if(entry->security->generation!=generation)result=ESTALE;
+	else if(entry->security->revoking)result=ECONNRESET;
 	else{
 		security=entry->security;
-		entry->security=NULL;
+		security->revoking=true;
 		list_queue_remove(&manager->reservations,&security->manager_node);
 	}
 	spinlock_unlock(&ipcbus_ns_lock);
+	mutex_unlock(&ipcbus_publication_lock);
 	if(security)free_reservation(security);
 	ipcbus_entry_put(entry);
 	return result;
@@ -239,9 +252,10 @@ static int authorize(ipcbus_path_security*security,ipcbus_conn*connection,task*c
 	if(__atomic_load_n(&connection->closed,__ATOMIC_ACQUIRE))return ECONNRESET;
 	if(!caller||caller->aux_role!=AUX_ROLE_SERVICE||strcmp(caller->aux_role_unit,security->unit))return EACCES;
 	if(!ipcbus_path_is_bound(security))return EACCES;
-	if(security->owner!=connection||security->owner_generation!=security->generation)return EACCES;
-	if(!security->lease)return ECONNRESET;
-	if(__atomic_load_n(&security->lease->closed,__ATOMIC_ACQUIRE)||
+	if(security->owner_edge.ref!=connection||security->owner_generation!=security->generation)return EACCES;
+	if(security->revoking)return ECONNRESET;
+	if(!security->lease_edge.ref)return ECONNRESET;
+	if(__atomic_load_n(&security->lease_edge.ref->closed,__ATOMIC_ACQUIRE)||
 		__atomic_load_n(&security->manager->closed,__ATOMIC_ACQUIRE))return ECONNRESET;
 	return 0;
 }
@@ -296,50 +310,69 @@ int ipcbus_path_observe(ipcbus_conn*connection,const char*path){
 
 void ipcbus_path_disconnect(ipcbus_conn*connection){
 	ipcbus_path_unregister(connection);
+	bool publication_locked=false;
 	for(;;){
 		ipcbus_conn*owner=NULL,*lease=NULL;
-		bool close_owner=false;
-		bool publication_locked=false;
+		bool finish_owner=false;
 		list*node;
-		/*
-		 * Publication creators hold this lock from path claim through name
-		 * installation.  A lease-side detach must wait for that whole
-		 * transaction before revoking the owner.
-		 */
+		bool revoke;
+#ifdef CONFIG_FULL_SELFTEST
+		void(*test_hook)(ipcbus_conn*)=ipcbus_path_disconnect_test_hook;
+		if(test_hook)test_hook(connection);
+#endif
 		spinlock_lock(&ipcbus_ns_lock);
-		bool lease_side=!connection->anchors.head&&connection->leases.head;
-		spinlock_unlock(&ipcbus_ns_lock);
-		if(lease_side){
+		node=connection->anchors.head;
+		revoke=!node;
+		if(!node)node=connection->leases.head;
+		if(!node){
+			spinlock_unlock(&ipcbus_ns_lock);
+			if(publication_locked)mutex_unlock(&ipcbus_publication_lock);
+			break;
+		}
+		if(revoke&&!publication_locked){
+			spinlock_unlock(&ipcbus_ns_lock);
+			/*
+			 * Publication creators hold this lock from path claim through name
+			 * installation.  A lease-side detach must wait for that whole
+			 * transaction before revoking the owner.
+			 */
 			(void)mutex_lock_uninterruptible(&ipcbus_publication_lock);
 			publication_locked=true;
+			continue;
 		}
-		spinlock_lock(&ipcbus_ns_lock);
-		node=connection->anchors.head?:connection->leases.head;
-		bool revoke=!connection->anchors.head;
-		if(node){
-			ipcbus_path_security*security=revoke?
-				container_of(node,ipcbus_path_security,lease_node):
-				container_of(node,ipcbus_path_security,owner_node);
-			close_owner=revoke&&(security->lease_ref==connection||
-				security->lease_queue==connection);
-			detach_owner(security,&owner,&lease);
-		}
+		ipcbus_path_security*security=revoke?
+			container_of(node,ipcbus_path_security,lease_edge.node):
+			container_of(node,ipcbus_path_security,owner_edge.node);
+		bool close_owner=revoke&&security->owner_edge.ref&&
+			security->lease_edge.ref==connection;
+		detach_owner(security,connection,revoke,&owner,&lease);
+		if(close_owner)finish_owner=ipcbus_conn_shutdown_begin(owner);
 		spinlock_unlock(&ipcbus_ns_lock);
-		if(publication_locked)mutex_unlock(&ipcbus_publication_lock);
-		if(!node)break;
-		if(close_owner)ipcbus_conn_shutdown(owner);
+		if(publication_locked){
+			mutex_unlock(&ipcbus_publication_lock);
+			publication_locked=false;
+		}
+		if(finish_owner)ipcbus_conn_shutdown_finish(owner);
 		ipcbus_conn_put(owner);
 		ipcbus_conn_put(lease);
 	}
 	for(;;){
+		list*node;
+		ipcbus_path_security*security;
 		spinlock_lock(&ipcbus_ns_lock);
-		list*node=connection->reservations.head;
-		ipcbus_path_security*security=node?container_of(node,ipcbus_path_security,manager_node):NULL;
+		node=connection->reservations.head;
+		spinlock_unlock(&ipcbus_ns_lock);
+		if(!node)break;
+		(void)mutex_lock_uninterruptible(&ipcbus_publication_lock);
+		spinlock_lock(&ipcbus_ns_lock);
+		node=connection->reservations.head;
+		security=node?container_of(node,ipcbus_path_security,manager_node):NULL;
 		if(security){
-			security->entry->security=NULL;
+			security->revoking=true;
 			list_queue_remove(&connection->reservations,&security->manager_node);
 		}
 		spinlock_unlock(&ipcbus_ns_lock);
+		mutex_unlock(&ipcbus_publication_lock);
 		if(!security)break;
 		free_reservation(security);
 	}

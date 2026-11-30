@@ -442,13 +442,12 @@ bool ipcbus_conn_shutdown_begin(ipcbus_conn*conn){
 
 void ipcbus_conn_shutdown_finish(ipcbus_conn*conn){
 	list*l;
-	ipcbus_conn*owner=conn;
 	ipcbus_path_disconnect(conn);
 	wait_queue_wake(&conn->rq);
 	ipcbus_conn_flush(conn,&conn->shutdown_trash);
 	while((l=list_queue_pop(&conn->shutdown_calls)))
 		ipcbus_pending_fail(container_of(l,ipcbus_pending,snode),ECONNRESET);
-	fire_watches(owner,&conn->shutdown_watches);
+	fire_watches(conn,&conn->shutdown_watches);
 }
 
 void ipcbus_conn_shutdown(ipcbus_conn*conn){
