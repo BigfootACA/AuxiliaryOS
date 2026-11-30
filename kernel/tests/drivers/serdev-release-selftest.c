@@ -1,0 +1,132 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/*
+ * Releasing serdev clients (docs/design/uart-gamepad-mcu.md section 4.5): drain,
+ * a retryable close, put only after it; a client its consumer leaves behind is
+ * released by serdev core unless a holder took it over.
+ */
+
+#define TAG "serdev-release-test"
+#include<defines.h>
+#include<errno.h>
+#include<stdint.h>
+#include<stdlib.h>
+#include<string.h>
+#include<kernel/core/log.h>
+#include<kernel/core/driver.h>
+#include<kernel/task/task.h>
+#include<kernel/tty/serdev.h>
+#include<kernel/tests/selftest.h>
+
+static unsigned passed,failed;
+
+static bool check(bool ok,const char*name){
+	if(ok){passed++;log_info("PASS: %s",name);}
+	else{failed++;log_error("FAIL: %s",name);}
+	return ok;
+}
+
+/* The fake UART: counts calls, and fails its close while close_failures lasts. */
+static unsigned drains,closes,close_failures;
+static bool drained_before_close;
+
+static ssize_t fake_write(struct serdev_controller*c,const uint8_t*data,size_t count){(void)c;(void)data;return (ssize_t)count;}
+static int fake_open(struct serdev_controller*c){(void)c;return 0;}
+static int fake_close(struct serdev_controller*c){
+	(void)c;
+	closes++;
+	if(drains)drained_before_close=true;
+	if(close_failures){close_failures--;return EIO;}
+	return 0;
+}
+static int fake_drain(struct serdev_controller*c,uint64_t timeout){(void)c;(void)timeout;drains++;return 0;}
+static const struct serdev_controller_ops fake_ops={
+	.write_buf=fake_write,.open=fake_open,.close=fake_close,.wait_until_sent=fake_drain,
+};
+
+static size_t fake_receive(struct serdev_device*d,const uint8_t*data,size_t count){(void)d;(void)data;return count;}
+static const struct serdev_device_ops client_ops={.receive_buf=fake_receive};
+
+/* The host's driver, and a consumer whose probe takes the UART and fails. */
+static int host_probe(device*dev){(void)dev;return 0;}
+static const driver host_driver={.id="serdev-release-host",.name="serdev release test host",
+	.type=DRIVER_GENERIC,.probe=host_probe};
+static struct serdev_device*taken;
+static int consumer_probe(device*dev){
+	if(!(taken=serdev_device_get(dev)))return errno?:ENODEV;
+	serdev_device_set_client_ops(taken,&client_ops);
+	if(serdev_device_open(taken))return EIO;
+	return EIO;
+}
+static const driver consumer_driver={.id="serdev-release-consumer",.name="serdev release test consumer",
+	.type=DRIVER_GENERIC,.probe=consumer_probe};
+
+static device*make(const driver*drv,device*parent,const char*id){
+	device*dev=device_create_by_driver(drv);
+	if(!dev)return NULL;
+	strlcpy(dev->id,id,sizeof(dev->id));
+	if(device_register(parent,dev)){free(dev);return NULL;}
+	return dev;
+}
+
+static struct serdev_device*take(struct serdev_controller*c,device*consumer){
+	struct serdev_device*d=serdev_device_get(consumer);
+	(void)c;
+	if(!d)return NULL;
+	serdev_device_set_client_ops(d,&client_ops);
+	if(serdev_device_open(d)){(void)serdev_device_put(d);return NULL;}
+	return d;
+}
+
+static int run_tests(void){
+	passed=failed=0;
+	device*host=make(&host_driver,drv_system,"serdev-release-host");
+	if(!check(host&&!driver_call_probe(host),"start the UART's host device"))return EIO;
+	struct serdev_controller*c=serdev_controller_alloc(host,host,0);
+	if(!check(c!=NULL,"allocate the UART controller"))return EIO;
+	c->ops=&fake_ops;
+	if(!check(!serdev_controller_add(c),"publish the UART controller"))return EIO;
+	device*consumer=make(&host_driver,host,"serdev-release-consumer");
+	if(!check(consumer&&!driver_call_probe(consumer),"start a consumer under the host"))return EIO;
+
+	/* The consumer leaves: serdev core drains, closes and puts its client. */
+	drains=closes=0,drained_before_close=false;
+	struct serdev_device*d=take(c,consumer);
+	check(d&&c->serdev==d,"the consumer takes the UART's client");
+	serdev_consumer_unbound(consumer);
+	check(!c->serdev&&closes==1&&drained_before_close,"an unbound consumer's client is drained, closed and put");
+
+	/* A close that fails keeps the client; the retry releases it. */
+	drains=closes=0,close_failures=1;
+	d=take(c,consumer);
+	serdev_consumer_unbound(consumer);
+	check(c->serdev==d&&closes==1,"a failing close keeps the client");
+	selftest_wait_while(c->serdev)task_msleep(50);
+	check(!c->serdev&&closes==2,"the retry closes and puts it");
+
+	/* A held client is the holder's to release. */
+	d=take(c,consumer);
+	serdev_device_hold(d);
+	serdev_consumer_unbound(consumer);
+	check(c->serdev==d,"a held client is not released when its consumer leaves");
+	check(!serdev_device_release(d)&&!c->serdev,"its holder releases it");
+
+	/* The production path: a probe that takes the UART and fails leaves nothing behind. */
+	device*failing=device_create_by_driver(&consumer_driver);
+	if(check(failing!=NULL,"create the failing consumer")){
+		strlcpy(failing->id,"serdev-release-failing",sizeof(failing->id));
+		check(!device_register(host,failing),"register the failing consumer");
+		taken=NULL;
+		check(driver_call_probe(failing)==EIO&&taken&&!c->serdev,
+			"a failed probe's open client is released by the device core");
+		(void)device_unregister(failing);
+	}
+
+	(void)device_unregister(consumer);
+	check(!serdev_controller_remove(c),"remove the UART controller");
+	serdev_controller_put(c);
+	(void)device_unregister(host);
+	log_info("serdev release self test: %u passed, %u failed",passed,failed);
+	return failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(serdev_release,"serdev-release","releasing serdev clients",run_tests,SELFTEST_DEFAULT);

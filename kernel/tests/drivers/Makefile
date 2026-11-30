@@ -327,6 +327,7 @@ include $(TOPDIR)/kernel/tests/drivers/virtio-aux-selftest/Makefile
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/virtio-net-selftest.c.o
 include $(TOPDIR)/kernel/tests/drivers/tty-stream-selftest/Makefile
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/tty-private-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/serdev-release-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pci-function-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/gpio-regmap-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pci-function-provider-selftest.c.o
