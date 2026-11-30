@@ -1,11 +1,15 @@
 # A vendor PWM fan binding in pwm-fan
 
 Design date: 2026-12-01. Source baseline: `ac527f30c` (`feat/qcs7790-smp2p`).
-Status: revision 2, for review by two non-author model families. Revision 1
-(`0921c9c17`) left the tachometer's RPM unreadable; revision 2 adds
-decision 7. Nothing is implemented.
+Status: revision 3, for review by two non-author model families. Revision 1
+(`0921c9c17`) and revision 2 (`7e38ff186`) were reviewed by DeepSeek V4
+Flash; appendix A answers its nine findings. Revision 3 also uses facts
+measured on the handheld (section 1.2). An implementation of revision 2
+exists on `fix/vendor-pwm-fan` and is reworked to this revision before review.
 
 ## 1. Problem
+
+### 1.1 The binding
 
 Some vendor trees describe a cooling fan with their own binding instead of
 Linux's `pwm-fan`:
@@ -14,10 +18,10 @@ Linux's `pwm-fan`:
 fan_controller {
 	compatible = "gpio5-pwm";
 	pwms = <&pmic_lpg 3 40000>;           /* channel, period in ns */
-	gpio5-pwm-state = <0>;                 /* 0: off at boot */
+	gpio5-pwm-state = <0>;                 /* the vendor OS's own start state */
 	gpio5-pwm-duty-ns = <10000>;           /* duty used when switched on */
 	gpio5-pwm-period-ns = <40000>;
-	qcom,fan-en-gpio = <&tlmm 55 0>;       /* fan power enable, active high */
+	qcom,fan-en-gpio = <&tlmm 55 0>;       /* fan power switch */
 	qcom,fan-fg-gpio = <&tlmm 3 0x2004>;   /* tachometer (frequency generator) */
 	pinctrl-names = "default", "sleep";
 	pinctrl-0 = <&pwm_out &fan_en &fan_fg>;
@@ -25,81 +29,172 @@ fan_controller {
 };
 ```
 
-The vendor system drives it from user space through its own module
-(`state`, `duty`, `speed` files); no thermal zone references it. AuxOS has a
-`pwm-fan` driver with a cooling device and a tachometer, but it matches only
-`pwm-fan`, so such a fan is never driven.
+The vendor system drives it from user space through its own module; no
+thermal zone references it. AuxOS has a `pwm-fan` driver with a cooling device
+and a tachometer counter, but it matches only `pwm-fan`, publishes no RPM, and
+the handheld's configuration does not build it.
+
+### 1.2 Facts measured on the handheld
+
+A fact-finding RAM boot of the revision 2 implementation
+(`agents/qcs7790/boot-975ab25cd/v4/fan.txt`, 2026-12-01):
+
+- the node binds, with three levels and the tachometer, in 105 ms;
+- level 0: 0 RPM; the vendor duty (PWM value 64 of 255): 2790 RPM; full
+  (255): 8970 RPM, counting falling edges at two per revolution;
+- the switch line's flags are 0 (active high): the fan stops with it low;
+- SoC and PMIC temperatures stayed within 45 to 47 C throughout.
+
+Nothing in the vendor tree or the measurements shows the fan to be required
+for the SoC's protection; the SoC has its own limits (LMH, BCL, thermal
+throttling). It is treated as required anyway (decision 3), because a fan the
+system cannot be shown to need is still cheaper to run than to miss.
 
 ## 2. Decisions
 
 1. `pwm-fan` also matches `gpio5-pwm` and reads the vendor properties into its
-   own model. No new driver: the fan, cooling device, tachometer and reboot
-   behaviour stay one implementation.
-2. The enable GPIO is the fan's power switch: driven high while the cooling
-   state is above 0, low at state 0, on remove and before reboot. This differs
-   from the driver's optional `fan-supply`, which stays on at level 0: many
-   four-wire fans run at full speed when their PWM input is low or floating,
-   so with a switch present, off must mean unpowered.
-3. Initial state follows the vendor property: `gpio5-pwm-state = <0>` (or
-   absent) starts the fan off, unlike Linux `pwm-fan`, which starts at full
-   speed and waits for a thermal zone to lower it. Nothing lowers it here, so
-   starting at full speed would leave it there.
-4. Cooling levels without `cooling-levels`: `0` and the vendor duty
-   (`gpio5-pwm-duty-ns` over the period, scaled to 0..255), plus 255 when the
-   vendor duty is below it: states off, vendor, full.
-5. Tachometer: the `qcom,fan-fg-gpio` line, as a GPIO interrupt on both edges
-   counted by the existing worker; `pulses-per-revolution` defaults to 2, as
-   Linux.
-6. Control: the existing cooling device object (`/kernel/thermal/cooling/*`,
-   `SetCooling`, root only) and its `State`. Automatic control from
-   temperature is a separate decision (section 6).
-7. Readings: the driver computes RPM today but publishes it nowhere. Every
-   `pwm-fan` (either binding) registers a hwmon device named after the fan
-   device, with a `HWMON_SENSOR_FAN` channel (RPM, 0 without a tachometer
-   or while stopped) and a `HWMON_SENSOR_PWM` channel (the applied 0 to 255
-   value), as Linux's `fan1_input` and `pwm1`. Read-only: control stays the
-   cooling device's, so there is one writer.
+   own model. One driver keeps one fan model, cooling device, tachometer and
+   reboot path.
+
+2. **The switch is required.** A four-wire fan may run at full speed when its
+   PWM input is low or floating, so for this binding off must mean unpowered.
+   `qcom,fan-en-gpio` is requested with its DT flags and driven as a logical
+   on/off (`gpiod_direction_output(desc,false)`, then `gpiod_set_value()`), so
+   an active-low line works. Absent: the probe fails with `EINVAL` and an
+   error naming the property. Declared but failing to resolve or configure:
+   the probe returns that error, `EPROBE_DEFER` included. Only the tachometer
+   may be absent.
+
+3. **A safe default until something owns the fan.** The fan starts at the
+   vendor level (its duty, section 2.4) whatever `gpio5-pwm-state` says: the
+   vendor OS starts it off because its own user space takes over at once, and
+   nothing in AuxOS does. It stays there until a vote changes it (decision 8).
+   A failed probe leaves the switch low (the pinctrl default state drives it
+   low too), so the fan is off and the kernel log says why.
+
+4. **Values fail closed.** Each violation fails the probe with `EINVAL` and an
+   error naming the property:
+   - the `pwms` specifier gives the period; it must be nonzero;
+     `gpio5-pwm-period-ns`, when present, must equal it;
+   - `gpio5-pwm-duty-ns` is required, with 0 < duty < period;
+   - `gpio5-pwm-state`, when present, must be 0 or 1 (it is validated though
+     not followed, decision 3);
+   - levels without `cooling-levels`: 0, the vendor level
+     `round(duty * 255 / period)` clamped to 1..254, and 255; with
+     `cooling-levels`: strictly increasing, starting at 0, at most 255.
+
+5. **Order of every change.** No step may pass the fan a full-speed input
+   while powered:
+   - rising from 0: program the PWM's duty (enabled) while the switch is off,
+     then turn the switch on;
+   - between two levels above 0: change the duty only;
+   - falling to 0: turn the switch off first, then disable the PWM;
+   - any PWM or GPIO error on a change, and remove, reboot or a failed probe:
+     switch off (errors from it logged, not stopping the rest), then PWM off,
+     then the recorded level is 0 and the error is returned;
+   - the reboot notifier turns the switch off without taking the fan's lock
+     (one GPIO write is atomic with respect to the driver's other writes,
+     which only ever happen under the lock and in the orders above), then
+     takes the lock with a bounded wait to disable the PWM.
+
+6. **Tachometer.** `qcom,fan-fg-gpio` is requested as an input with flags 0:
+   the vendor's flags cell is not a Linux GPIO flag set (bias is the pinctrl
+   state's job), so it is ignored. Its interrupt counts falling edges only;
+   `pulses-per-revolution` (default 2) is pulses, one falling edge each.
+   - RPM is computed per window of about 1 s, as the driver does today, and
+     stored atomically.
+   - Stall: at a level above 0, three windows in a row with no pulse log one
+     warning per episode and make the RPM read report `EIO` until pulses
+     return.
+   - Storm: a window with more than 4000 edges (120000 RPM at two per
+     revolution) disables the interrupt, logs once, and makes the RPM read
+     report `EIO` until the next probe.
+   - At level 0 the RPM read reports 0.
+
+7. **Readings through hwmon.** Every `pwm-fan` (either binding) registers a
+   read-only hwmon device named after the fan device, after its cooling
+   device, and unregisters it first on remove; a registration failure unwinds
+   the probe. Channels, as this hwmon core names them
+   (`<prefix><number>_input`):
+   - `fan1_input`: RPM (`HWMON_SENSOR_FAN`, number 1), present only with a
+     tachometer;
+   - `pwm1_input`: the applied 0..255 value (`HWMON_SENSOR_PWM`, number 1).
+   This is not Linux's writable `pwm1`; control stays with the cooling device.
+   Both values are read without the fan's lock, from atomically stored copies.
+
+8. **Control and the thermal writers.** The cooling device's state is set by
+   the thermal core: the governor target of any zone that maps the fan, raised
+   to the root-only `SetCooling` vote when one exists
+   (`MAX(governor_target, policy_vote)`). The vote is therefore a floor under
+   automatic control, and `SetCooling 0` releases it. On this handheld no zone
+   maps the fan, so the vote alone sets the level, `SetCooling 0` turns the fan
+   off at root's explicit request, and without a vote the fan stays at its
+   probe default (decision 3). A zone or sensor that is absent or failing
+   changes nothing: the governor skips a device it cannot map.
+
+9. **Configuration.** The handheld's configuration (`configs/sm8750_defconfig`)
+   enables `CONFIG_HWMON_PWM_FAN`, in a separate commit.
 
 ## 3. Probe for the vendor binding
 
-Order: pinctrl default; PWM (`pwms`, period from its cell, or
-`gpio5-pwm-period-ns` when the cell is absent); levels (decision 4); enable
-GPIO requested low; tachometer GPIO and its interrupt; initial state
-(decision 3); reboot notifier; cooling device. Failures unwind in reverse, as
-the driver does today. A missing enable or tachometer GPIO is not fatal: the
-fan runs without a switch or without RPM.
+Order: pinctrl default; PWM (`pwms`) and its period; properties (decision 4);
+switch line, requested off (decision 2); tachometer line and its interrupt,
+when declared (decision 6); initial level (decision 3, in the rising order of
+decision 5); reboot notifier; cooling device; hwmon device. A failure at any
+step unwinds in reverse and leaves the switch off and the PWM disabled.
 
 ## 4. Tests (QEMU, generic code)
 
-A new `pwm-fan` selftest: a fixture PWM chip registered with `pwmchip_add()`
-that records each applied state, and fixture GPIOs as the lid-supply selftest
-uses, on a fixture tree with one `gpio5-pwm` node and one `pwm-fan` node.
+A `pwm-fan` selftest with a fixture PWM chip and a fixture GPIO/interrupt
+chip whose lines are writable and that record one ordered event log of PWM
+applies and GPIO writes:
 
-- the vendor binding probes with a fixture PWM and GPIOs; levels are
-  0/64/255 for duty 10000 of 40000;
-- initial state 0: PWM disabled, enable low; `gpio5-pwm-state = <1>`: vendor
-  level, enable high;
-- `SetCooling` to each state drives PWM duty and the enable GPIO;
-- a tachometer pulse train, injected through the fixture interrupt domain,
-  gives the expected RPM on the hwmon FAN channel; the PWM channel follows
-  each state;
-- remove and reboot leave PWM disabled and enable low;
-- a `pwm-fan` node keeps today's behaviour (starts at the top level, no
-  enable GPIO) and gains the same hwmon channels.
+- probe: vendor level at start for `gpio5-pwm-state` 0 and 1; levels 0, 64,
+  255 for duty 10000 of 40000;
+- rising and falling order, from the event log: duty before switch on;
+  switch off before PWM off;
+- an active-low switch line is driven logically;
+- a missing switch, an unresolvable switch, a zero or mismatched period,
+  duty 0 or duty equal to the period, `gpio5-pwm-state` 2, and bad
+  `cooling-levels` each fail the probe with the switch off;
+- a PWM apply error and a GPIO error on a change leave the switch off, the
+  PWM disabled and level 0;
+- remove and the reboot notifier leave the switch off and the PWM disabled,
+  the reboot path also with the fan's lock held elsewhere;
+- tachometer: a pulse train gives the expected RPM; three empty windows at a
+  level above 0 give `EIO` and one warning; a storm disables the interrupt;
+  without a tachometer there is no `fan1_input`;
+- hwmon: `fan1_input` and `pwm1_input` exist with the right values and go
+  away on remove;
+- a `pwm-fan` node keeps its behaviour and gains the readings.
+
+Reds on the commit before the change, or by mutation where that commit
+cannot express the case.
 
 ## 5. On the device
 
-One RAM boot: the fan registers off; `SetCooling` 1 and 2 spin it with RPM
-reported; 0 stops it. A person hears it, or RPM confirms it alone.
+One RAM boot of the merged tip with the read-only hook used for the facts
+(`agents/qcs7790/post-ready-fan.sh`): the fan at the vendor level from boot
+(2790 RPM range), `SetCooling` 2 and 0 change it, the temperatures of the SoC
+and PMIC zones logged at every step with the same stop rules, and the vote
+released (`SetCooling 0` then left at the default by a reboot) at the end.
 
 ## 6. Open: automatic control
 
-The vendor system leaves the fan to user space. Choices for AuxOS, for the
-user:
+Decision 3 meets the safety need without a policy. A temperature policy (a
+described cooling map or a user-space service) and its preference, quiet or
+cool, are the user's choice and a later design.
 
-- manual only (the vendor's behaviour);
-- a kernel thermal zone policy from a described cooling map (needs a machine
-  description row);
-- a user-space service reading `/kernel/thermal/zone/*/Temperature`.
+## Appendix A. Review of revision 2 (DeepSeek V4 Flash)
 
-The hardware limits (LMH, BCL) protect the SoC either way.
+| # | Finding | Answer |
+|---|---|---|
+| 1 | Off by default with no cooling owner | The fan starts at the vendor level and stays there until a vote (decisions 3, 8); facts in 1.2 |
+| 2 | A missing switch breaks the off guarantee | The switch is required; declared failures fail the probe, `EPROBE_DEFER` included (decision 2) |
+| 3 | Ordering of changes, errors and reboot | Rising: duty, then switch; falling: switch, then PWM; every error path ends switch off, PWM off; reboot turns the switch off without the lock (decision 5) |
+| 4 | GPIO flags ignored | The switch keeps its DT flags and is driven logically; the tachometer's vendor flags cell is ignored and its edge set explicitly (decisions 2, 6) |
+| 5 | Numeric properties not fail-closed | Every value validated, each violation fails the probe (decision 4) |
+| 6 | Tachometer units and health | Falling edges, pulses per revolution; stall and storm defined; `EIO` distinguishes them from a stopped fan; absent tachometer means no `fan1_input` (decision 6) |
+| 7 | `pwm1` is not what hwmon exposes | The ABI is stated as this core makes it: `fan1_input`, `pwm1_input`; numbers, lookup name, locking and registration order defined (decision 7) |
+| 8 | The QEMU plan cannot exercise the enable path | Writable fixture lines with an ordered event log; the failure, order and reboot cases listed (section 4) |
+| 9 | `SetCooling` is not a single writer | The vote is a floor under any governor target, released by `SetCooling 0`; behaviour with no zone stated (decision 8) |
