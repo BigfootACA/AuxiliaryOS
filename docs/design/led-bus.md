@@ -1,7 +1,7 @@
 # LEDs on the bus
 
 Design date: 2026-12-01. Source baseline: `ac527f30c` (`feat/qcs7790-smp2p`).
-Status: revision 7, for review by two non-author model families. Revisions 1
+Status: revision 8, for review by two non-author model families. Revisions 1
 (`60d931366`) and 2 (`be69d4222`) were reviewed by DeepSeek V4 Flash and
 GPT-6 Luna, who agreed on every finding; appendix A answers revision 1's
 nine and appendix B revision 2's five. Revision 3 (`069ce4103`) was reviewed
@@ -9,7 +9,8 @@ by Flash and Luna; appendix C answers Flash's three and appendix D Luna's
 five. Revision 4 (`754414c93`) answered Flash's before Luna's arrived.
 Revision 5 (`048f0716a`) was reviewed by both, who raised the same three
 findings; appendix E answers them. Revision 6 was reviewed by both, who
-again raised the same two; appendix F answers them.
+again raised the same two; appendix F answers them. Revision 7 was
+reviewed by both, who raised the same two again; appendix G answers them.
 Nothing is implemented.
 
 ## 1. Problem
@@ -80,7 +81,21 @@ space and is not decided here.
    output and leave the fault; no worker step and no internal rollback
    clears it, so a cleared fault is always reported. While faulted the
    `Brightness` property reads null.
-   `led_set_brightness()` keeps its meaning for kernel callers.
+   `led_set_brightness()`, for kernel callers, keeps its meaning and takes
+   the same rules: on success it is an operation that sets the output, so it
+   clears a fault with its own one `Changed`; on failure it is handled as a
+   failed manual brightness from none or default-on (reapply the previous set
+   brightness, else the unknown-output rule), and from timer or heartbeat as
+   below.
+
+   **A worker that will not restart.** Wherever a rollback or a delay change
+   restarts a timer or heartbeat worker (a failed manual or kernel
+   brightness from a blinking LED, a failed trigger change from one, a `Blink`
+   change while `timer` runs) and the restart fails, the LED is not left
+   selecting a trigger whose worker is stopped: the trigger becomes none, the
+   unknown-output rule applies, one `Changed` reports the result, and the
+   operation returns the restart's error (or the first error, if one came
+   before it). For `Blink` the new delays are kept.
 
    The same rule holds for the other two transitions, which today leave
    undefined states:
@@ -113,6 +128,8 @@ space and is not decided here.
    stores both delays under `led_trigger_lock` and `led->lock`. When the
    trigger is `timer`, it restarts the worker at step 0, so the new delays
    apply at once; with any other trigger they are kept for a later `timer`.
+   A restart that fails takes the rule for a worker that will not restart
+   (2.2).
    Heartbeat timings are fixed and patterns carry their own. The worker reads
    both delays with atomic loads. A delay of 0 in the structure keeps meaning
    "the default" (500 ms) for drivers that never set one; reads report the
@@ -269,6 +286,13 @@ real drivers'):
   succeed and leave the fault, `Brightness` still reading null; a successful
   manual brightness, default-on or pattern clears it with one `Changed`; no
   blink step clears it;
+- kernel `led_set_brightness()`: while faulted, a success clears the fault
+  with one `Changed`; a failure from none reapplies the previous brightness,
+  and while faulted takes the unknown-output rule;
+- restarts that fail: a failed manual brightness from `timer` whose worker
+  will not restart, and a `Blink` change while `timer` runs whose restart
+  fails, each end with trigger none, the unknown-output rule, one `Changed`
+  and the restart's error, the new delays kept for `Blink`;
 - worker starts, for each old trigger class: `Trigger timer` from none and
   from default-on whose worker will not start (old trigger and output kept,
   no `Changed`); `Trigger heartbeat` from timer whose
@@ -370,3 +394,12 @@ Both reviews raised the same two findings.
 |---|---|---|
 | 1 | The faulted state's lifetime | While faulted, rollbacks take the unknown-output rule; only an operation that sets the output clears the fault, with its own event; `Brightness` reads null (2.2, 3.2); tested |
 | 2 | The worker-start matrix | A start that fails from none or default-on keeps the old trigger; a failed restart of the old worker takes the unknown-output rule (2.2); tested |
+
+## Appendix G. Review of revision 7 (DeepSeek V4 Flash and GPT-6 Luna)
+
+Both reviews raised the same two findings.
+
+| # | Finding | Answer |
+|---|---|---|
+| 1 | Kernel `led_set_brightness()` in the fault contract | It sets the output: success clears a fault with one `Changed`; failure is a failed manual brightness (2.2); tested |
+| 2 | Worker restarts that fail | One rule for every restart: trigger none, the unknown-output rule, one `Changed`, the error returned (2.2, 2.3); tested for a manual brightness rollback and a `Blink` change |
