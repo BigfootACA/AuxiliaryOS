@@ -1,10 +1,11 @@
 # Described supplies, and a powered hall switch
 
 Design date: 2026-11-30. Source baseline: `2ea5cc788` (`feat/qcs7790-smp2p`).
-Status: revision 4, for review by two non-author model families. Revisions 1
-(`5202234ad`), 2 (`a8e96e79f`) and 3 (`c524e5ff8`) were reviewed by DeepSeek V4
-Flash and Tencent HY4; appendices A to C list each finding and where it is
-answered. Nothing is implemented;
+Status: revision 5, for review by two non-author model families. Revisions 1
+(`5202234ad`), 2 (`a8e96e79f`), 3 (`c524e5ff8`) and 4 (`0f57cf708`) were
+reviewed by DeepSeek V4 Flash and Tencent HY4; appendices A to D list each
+finding and where it is answered. Revision 5 drops the asynchronous power-up
+of revisions 3 and 4 (appendix D). Nothing is implemented;
 the diagnostic branch `diag/lid-bias` is evidence only and is never merged.
 
 ## 1. Problem
@@ -55,13 +56,11 @@ datasheet and measures the timing on the device (section 6.2).
    `machine_dtb=` cannot add or change one.
 3. **No voltage in the description.** The consumer's binding states what it
    needs; the regulator node's DT range bounds it (section 4).
-4. **The hall switch powers its sensor from its own thread, off the boot
-   path, under a 2 s deadline**, and registers its input device only once the
-   sensor's output is valid. Nothing assumes a regulator call returns: a stuck
-   call leaves the switch `failed`, a remove that cannot wait for the thread
-   returns `EBUSY` and frees nothing, and a later remove finishes (section 5).
-   A call stuck inside RPMh itself is an RPMh-layer fault, outside this design
-   (section 5.6).
+4. **The hall switch powers its sensor synchronously in probe**, waits for
+   valid output, and only then registers its input device; any failure
+   unwinds in reverse order and leaves no `SW_LID` device. Remove is the
+   synchronous reverse. A regulator call stuck inside RPMh itself is an
+   RPMh-layer fault, outside this design (section 5.6).
 5. **One suspend policy: the supply stays on while the device is bound**, in
    every state, so the lid can always wake the device (section 5.4).
 
@@ -264,123 +263,79 @@ registers at its `qcom,init-voltage` of 1.08 V (r5), below the sensor's
 - Without `vdd-supply`, in the live DT or described, the switch behaves exactly
   as today.
 
-### 5.2 The supply's object, state and resource flags
+### 5.2 Probe: synchronous power-up
 
-A hall key with a supply has one `hall_supply` object in the driver data. It
-holds the regulator handle, a spinlock, the state, a set of resource flags and
-the deadline timer. **Only a remove that succeeds frees it**; the power-up
-thread never frees anything (section 5.5).
+Everything happens in probe, in order, on the probing thread. There is no
+power-up thread, no deadline timer and no deferred release; revisions 3 and 4
+had them, and appendix D explains why they are gone.
 
-State, changed only under the object's lock, each change one check-and-set:
+1. `regulator_get_optional(dev, "vdd")`. `ENODEV`: no supply, today's path,
+   unchanged. `EPROBE_DEFER`: defer, as for any missing supplier; a deferred
+   device is retried later by the device core and nothing waits on it, so a
+   regulator that never registers never holds up boot (3.3). Another error:
+   fail the probe.
+2. Request the GPIO and apply the default pinctrl state, as today.
+3. `regulator_set_voltage(1.8 V, 1.9 V)`, then `regulator_enable()`. An
+   `EBUSY` (RPMh had no free TCS or the same resource in flight,
+   `rpmh-rsc/core.c:333-376`) is retried up to three times, 10 ms apart; any
+   other error, or a fourth `EBUSY`, fails the step.
+4. Wait **150 ms** (5.3).
+5. Read the line, register the input device with that state, enable the
+   interrupt, start the gpio-keys worker and rescan once after the interrupt is
+   enabled, all as today.
 
-| State | Entered by | Meaning |
-|---|---|---|
-| `held` | probe | handle held, thread not started |
-| `powering` | probe, as it starts the thread | `set_voltage`, then `enable`, in progress |
-| `settling` | thread, after `enable` returned 0 | waiting 150 ms |
-| `publishing` | thread, from `settling` only, if not `stopping` | registering the input device, starting the worker, enabling the interrupt |
-| `live` | thread, from `publishing` | the switch reports the line |
-| `failed` | the deadline timer, from `powering` or `settling` only; the thread, from `publishing` on a registration error | the switch never went live |
+Each step that creates something sets a resource flag in the driver data,
+cleared when that thing is released: `supply_held`, `supply_enabled` (only
+after `enable` returned 0), `gpio_held`, `input_registered`, `irq_enabled`,
+`worker_started`.
 
-The timer and the thread race only through these check-and-sets: the timer
-fails the switch only from `powering` or `settling`, and the thread claims
-`publishing` only from `settling`. Whichever changes the state first wins;
-the other sees the new state and backs off. A switch the timer failed never
-registers an input device, and a switch that claimed `publishing` is never
-failed by the timer.
+**A failure in steps 3 to 5** is a supply problem, not a reason to retry:
+unwind in reverse order by flag (stop the worker, disable the interrupt,
+unregister the input device, disable the supply, put it, release the GPIO),
+log one WARN ("lid switch unpowered: <step>: <error>"), and return the error.
+The probe does not return `EPROBE_DEFER` for these, so the device does not
+come back into the deferred list; it ends `failed`, and **no `SW_LID` input
+device exists**, so nothing reads a clamped line as a closed lid. A rebind
+(`Reprobe`) tries again.
 
-Resource flags, set when a resource is created and cleared when it is
-released, under the same lock: `supply_enabled` (only after `enable` returned
-0, including a late return after the deadline), `input_registered`,
-`worker_started`, `irq_enabled`, `thread_done` (the thread has exited) and
-`leaked` (a remove timed out waiting for the thread). `stopping` is set by
-remove. Cleanup acts on these flags, never on a snapshot of the state. The
-handle pointer is cleared when it is put, so it is put once.
+If an unwind step itself fails (for example the disable), its flag stays set,
+the probe sets `dev->remove_pending` as gpio-keys already does when its
+cleanup fails (`gpio-keys.c:432`), and returns the error; the device core then
+keeps the device's ownership (`driver.c:539-545`) and the retried remove
+(5.4) finishes the steps whose flags are still set.
 
-### 5.3 Driver behaviour
+**Boot cost.** Steps 3 and 4 run on the synchronous boot path
+(`driver_scan_all()`, `kernel/main.c:396`): one RPMh request pair, measured at
+1 to 124 ms about 7 s into boot (r9, r10), and the 150 ms wait, once per boot
+on a machine with a powered hall switch.
 
-In probe, which is on the synchronous boot path (`driver_scan_all()`,
-`kernel/main.c:396`):
+### 5.3 Settle wait
 
-1. `regulator_get_optional(dev, "vdd")`: the only regulator call in probe; it
-   takes `regulator_lock` (a spinlock) and the rdev's lock for a list insert,
-   never an RPMh request. `ENODEV`: no supply, today's path. `EPROBE_DEFER`:
-   defer. Another error: fail the probe.
-2. Request the GPIO and pinctrl as today. Create `hall_supply`, start its
-   **power-up thread** (its own kernel task, not the gpio-keys worker and not a
-   shared workqueue), arm the **start deadline**, and return. The input
-   device is not registered yet.
+150 ms. The datasheet gives the period `Tp` as 50 ms typical, 100 ms maximum,
+and states "After applying power supply, it takes one cycle of period (TP) to
+become definite output" (ROHM No.10045EGT02, 2011.12 Rev.G, page 8, BU52053NVX
+table, note ※22; startup time 48 µs, page 22). 150 ms is the maximum period
+plus half of it. The device test (section 6.2) can lengthen it, never shorten
+it.
 
-The power-up thread:
+### 5.4 Remove
 
-1. `regulator_set_voltage(1.8 V, 1.9 V)`, then `regulator_enable()`. On a
-   return of 0, set `supply_enabled`; if the state is still `powering`, move it
-   to `settling`. A call that returns an error is retried after 200 ms while
-   the state is `powering` and not `stopping`.
-2. Wait 150 ms (5.3.1), checking `stopping` and the state every 10 ms.
-3. Claim `publishing` (from `settling`, not `stopping`). Then read the line,
-   register the input device with that state, start the gpio-keys worker,
-   enable the interrupt and rescan once, as today, setting each resource flag
-   as it goes; then `live`. A registration error rolls back what was created,
-   by its flag, and sets `failed`.
-4. In every other outcome (the state is `failed`, or `stopping` is set, when
-   a call returns or a check runs): if `supply_enabled`, disable the supply;
-   if that returned 0, clear `supply_enabled` and put the handle. If the
-   disable fails, keep the handle and `supply_enabled` for remove to retry.
-5. Set `thread_done`, wake remove's wait queue, exit. The thread frees nothing.
+Synchronous, in reverse order of probe, by flag: stop the worker, disable the
+interrupt, unregister the input device, disable the supply if
+`supply_enabled`, put it if `supply_held`, release the GPIO if `gpio_held`.
 
-**Start deadline: 2 s**, a kernel timer armed in probe. Its handler takes the
-lock, moves `powering` or `settling` to `failed` (and does nothing in any
-other state), and logs a WARN naming the step the thread is in. A `failed`
-switch has no input device, so nothing reads a stale or clamped state. 2 s is
-the 150 ms settle wait, the observed worst regulator call (124 ms, r10) with a
-wide margin, and the 200 ms retries; it is a property of the driver, not of
-the machine.
+- Every step runs, even after an earlier one failed. A step that fails leaves
+  its flag set; the remove returns the first error.
+- The device core keeps a device whose remove failed bound with
+  `remove_pending` and calls remove again on the next unbind
+  (`driver_call_remove_impl()` in `driver.c`); that call redoes only the steps
+  whose flags are still set, so nothing is released twice.
+- **The driver never frees `dev->data`.** The device core allocates it with the
+  device (`device.c:295`) and a later probe on the same device, including
+  `Reprobe`, uses the same pointer (`gpio-keys.c:355`). Remove only releases
+  what the flags name; the next probe starts from cleared flags.
 
-Lock discipline of the thread: it holds the object's lock only for a
-check-and-set or a flag change, never across a call, and calls no regulator
-function while holding any lock. The only locks taken on its behalf are the
-regulator core's `regulator_lock`, the rdev's `lock` and the RPMh regulator
-driver's `rpmh_downstream_data.lock`
-(`qcom-rpmh-regulator/downstream-requests.c:80`), each inside one call, as
-for every consumer.
-
-On remove (the callback, which the device core retries; see 5.5):
-
-1. Set `stopping`. Cancel the deadline timer with `ktimer_cancel()`, which
-   also waits for a running handler to finish (`kernel/task/ktimer.c`).
-2. By flag: disable the interrupt, stop the gpio-keys worker, unregister the
-   input device. Every step runs; the first error is remembered. This replaces
-   today's `gpio_keys_cleanup()`, which returns at the first failure
-   (`gpio-keys.c:320-331`).
-3. If `thread_done` is not set: if `leaked` is not set yet, wait for it at most
-   3 s (`wait_queue_wait_guarded_uninterruptible_timeout()`); if it is still
-   not set, set `leaked`, log a WARN once, and return `EBUSY`. If `leaked` was
-   already set, return `EBUSY` at once. In both cases nothing else is touched.
-4. Once `thread_done` is set: if the handle is still held, disable it if
-   `supply_enabled` (an error here returns `EIO` and keeps everything, to be
-   retried by the next remove), then put it. Release the GPIO, free
-   `hall_supply` and the driver data, and return the first error of step 2,
-   or 0.
-
-On a probe failure after the thread started, the same steps run from the
-probe's unwind; if step 3 or 4 does not complete, the probe sets
-`dev->remove_pending`, as gpio-keys already does when its cleanup fails
-(`gpio-keys.c:432`), and returns its error. The device core then keeps the
-device's ownership (`driver.c:539-545`: a failed probe with `remove_pending`
-becomes `DEVICE_FAILED` with ownership retained), and the retried remove
-finishes the job.
-
-#### 5.3.1 Settle wait
-
-150 ms, checking `stopping` and the state every 10 ms. The datasheet gives the
-period `Tp` as 50 ms typical, 100 ms maximum, and states "After applying power
-supply, it takes one cycle of period (TP) to become definite output" (ROHM
-No.10045EGT02, 2011.12 Rev.G, page 8, BU52053NVX table, note ※22; startup time
-48 µs, page 22). 150 ms is the maximum period plus half of it. The device test
-(section 6.2) can lengthen it, never shorten it.
-
-#### 5.3.2 Releasing the handle: a planned regulator core change
+#### 5.4.1 Releasing the handle: a planned regulator core change
 
 Today `regulator_put_checked()` first restores the voltage request
 (`regulator_set_voltage(reg, 0, INT_MAX)`) and returns early if that fails,
@@ -395,70 +350,43 @@ the remaining consumers runs after the unlink, and its error is returned and
 logged without undoing the release. The existing selftest that expects
 `regulator_put_checked()` to fail with the handle kept will change with it.
 The rail keeps its last voltage if the re-evaluation fails, which no remaining
-consumer can object to: their own requests were already in force. Until that
-change is merged, this design is not implemented.
+consumer can object to: their own requests were already in force. With that
+change a put always clears `supply_held`. Until it is merged, this design is
+not implemented.
 
-### 5.4 Suspend
+### 5.5 Suspend
 
-One policy: **while the switch is `live`, its supply stays on in every power
-state, including any future system suspend.** It is turned off only when the
-switch leaves `live` through remove, or when a switch that never went live
-releases it (`failed`, 5.3 step 4). The sensor draws 5 µA typical, 8 µA
-maximum (page 8), so there is nothing to save, and the lid must be able to wake
-the device whether or not the node has `wakeup-source` (the handheld's node
-does not; Android arms the line for wake regardless, `irq_set_irq_wake` in
+One policy, the same as decision 5: **while the device is bound, its supply
+stays on in every power state, including any future system suspend.** It is
+turned off only by remove, or by the unwind of a probe that fails (after which
+the device is not bound). The sensor draws 5 µA typical, 8 µA maximum
+(page 8), so there is nothing to save, and the lid must be able to wake the
+device whether or not the node has `wakeup-source` (the handheld's node does
+not; Android arms the line for wake regardless, `irq_set_irq_wake` in
 `hall_switch.ko`). Arming the interrupt for wake, and rescanning on resume,
 belong to the suspend design; this design only guarantees that the sensor is
 powered when that design needs it.
 
-### 5.5 A thread that outlives a remove
+### 5.6 A regulator call that does not return
 
-- **`leaked` is terminal for its thread.** Once set it is never cleared. Every
-  remove while the thread has not finished returns `EBUSY` at once, touches no
-  data and changes no count. When the thread finishes it sets `thread_done`
-  and releases only the supply (5.3, thread step 4); the next remove frees the
-  object and the driver data and succeeds.
-- **The device core keeps the data.** A remove callback that returns an error
-  leaves the device bound with `remove_pending`, and a later unbind calls the
-  remove callback again (`driver.c`, `driver_call_remove_impl()`: the retry
-  status of a started device is `DEVICE_STARTED`), so `dev->data` stays valid
-  until the remove that succeeds.
-- **At most one leaked thread per device.** A device with `remove_pending`
-  refuses probe (`driver.c:435`), and `Reprobe` runs remove first, which
-  returns `EBUSY`; so no second power-up thread starts until the first has
-  finished and a remove has succeeded. With one hall switch per machine, that
-  is one thread at most.
-- If the call never returns, the thread, its stack, the handle, the GPIO and
-  the driver data stay allocated and the device stays bound with
-  `remove_pending`; that is the cost, and it is visible (`leaked` in the
-  driver's status, the WARN).
+The regulator calls run in probe, on the boot path. What bounds them:
 
-### 5.6 What a call that never returns can hold up
+- `rpmh_send_active()` returns `EBUSY` at once when no TCS is free or a command
+  for the same resource is in flight (`kernel/drivers/soc/qcom/rpmh-rsc/core.c:333-376`);
+- `rpmh_wait_for_tcs()` polls at most 10 ms before returning `ETIMEDOUT`
+  (`core.c:293-305`; bounded by iteration count before the timer is up);
+- the regulator core and the RPMh regulator driver hold the rail's rdev lock
+  and `rpmh_downstream_data.lock` (`qcom-rpmh-regulator/downstream-requests.c:80`)
+  only inside one call, and no other AuxiliaryOS consumer uses the rail
+  (exclusive rule, 3.5) or its parent (no-parent-supply rule, 3.5).
 
-The design does not assume every regulator call returns. Its isolation has a
-stated boundary:
-
-- **What the hall switch guarantees:** the power-up is not on the boot path;
-  the thread holds none of its own locks across a call; the switch is `failed`
-  at 2 s; remove returns within 3 s and never frees what the thread may touch
-  (5.3, 5.5).
-- **Where that isolation ends: inside the regulator core and RPMh.** A call in
-  progress holds the rail's rdev lock and the RPMh regulator's
-  `rpmh_downstream_data.lock`, and may hold a TCS. RPMh bounds its own waits:
-  `rpmh_send_active()` returns `EBUSY` at once when no TCS is free or a command
-  for the same resource is in flight (`kernel/drivers/soc/qcom/rpmh-rsc/core.c:333-376`),
-  and `rpmh_wait_for_tcs()` polls at most 10 ms before returning `ETIMEDOUT`
-  (`core.c:293-305`; iteration-bounded before the timer is up). A call stuck
-  beyond those bounds means RPMh or its hardware has stopped answering, which
-  affects every RPMh consumer whoever asked first. **That is an RPMh-layer
-  fault and outside this design**; it is accepted as a known residual risk.
-- **Within the boundary, while a call is stuck:** other consumers of the same
-  rail: none, by the exclusive rule (3.5); the rail's parent supply: none, by
-  the no-parent-supply rule (3.5); readers of the rail's bus `State`, which
-  take its rdev lock: they wait until the call returns; other RPMh requests: a
-  TCS the call holds is busy, so they use another or get `EBUSY`, and never
-  wait for it. The deadline WARN names the stuck step, so an `EBUSY` elsewhere
-  can be traced to it.
+A call stuck beyond those bounds means RPMh or its hardware has stopped
+answering. That stops every RPMh consumer that boots after it (display, UFS,
+USB and the rest make RPMh requests during boot too), whichever asked first;
+running the hall switch's call on another thread would not let boot finish.
+**It is an RPMh-layer fault, outside this design, and accepted as a known
+residual risk.** The intermittent boot stall (section 8) is a separate,
+independent problem; nothing here depends on its cause.
 
 ## 6. Tests
 
@@ -487,47 +415,27 @@ Written first, red on the pre-change commit or by mutation:
   voltage re-evaluation fails still unlinks the consumer, lowers `open_count`
   and returns the error; this test is red on today's `core.c:554`.
 - **Hall switch, with a fake regulator and a fake GPIO chip:**
-  - probe calls only `regulator_get_optional()` among regulator functions and
-    returns before the thread's first call;
-  - the thread requests 1.8 V to 1.9 V, enables, reads only after 150 ms, and
-    only then registers the input device and enables the interrupt;
-  - an `enable` error is retried every 200 ms and, still failing at 2 s, leaves
-    the switch `failed` with no input device and the supply released;
-  - **a fake `enable` that never returns** (it blocks on a test gate):
-    probe returns; another device's probe that runs after it completes; a
-    second consumer of a different fake regulator enables and disables
-    normally; at 2 s the switch is `failed` with a WARN and has no input
-    device; an unbind returns `EBUSY` within 3 s with `leaked` set; a second
-    and third unbind, and a `Reprobe`, while the gate is closed return `EBUSY`
-    at once without waiting and without changing any count; a probe is
-    refused (`remove_pending`); opening the gate lets the thread, seeing
-    `failed`, disable and put the supply and set `thread_done` without freeing
-    anything; the next unbind then succeeds, and the regulator's open and use
-    counts return to their values before probe; a `Reprobe` after that powers
-    the switch up normally;
-  - the gate opened after the deadline with `enable` returning 0: the late
-    success sets `supply_enabled`, and the thread disables it (counts match);
-  - a fake `disable` that fails in the thread: the handle is kept with
-    `supply_enabled`, the next unbind retries the disable and returns `EIO`
-    while it keeps failing, then succeeds once it works;
-  - **timer and thread at the boundary**, using a test hook that holds the
-    thread at the instant before its `publishing` claim while the timer fires,
-    and the reverse (the timer handler held at its check-and-set while the
-    thread claims): exactly one wins in each order; when the timer wins no input
-    device is ever registered; when the thread wins the switch goes `live` and
-    the timer does nothing;
-  - **remove before the deadline**: an unbind 300 ms after probe, with the
-    switch `live`, cancels the timer (`ktimer_cancel()` returns, the handler has
-    not run and never runs afterwards) and frees the object; an unbind during
-    `settling` likewise, with no input device left registered;
-  - every probe failure after the get, including a failure to start the
-    thread, puts the regulator exactly once;
-  - remove in `held`, `powering`, `settling`, `publishing` and `live` each
-    leaves open and use counts as before probe, with no double put, and acts
-    on the resource flags (a remove during `publishing` unregisters exactly
-    what had been registered);
-  - cleanup with a failing IRQ unregister, and with a failing input
-    unregister, still releases the supply;
+  - probe requests 1.8 V to 1.9 V, enables, waits 150 ms, and only then reads
+    the line and registers the input device and the interrupt;
+  - an `EBUSY` from `enable` is retried three times 10 ms apart; a fourth, or
+    any other error from `set_voltage` or `enable`, unwinds: no input device
+    is registered, the supply is not left enabled, the handle is put, the GPIO
+    released, one WARN is logged, and probe returns the error (not
+    `EPROBE_DEFER`); the regulator's open and use counts are as before probe;
+  - a failure of the input registration and of the interrupt request after the
+    supply is enabled each unwind the same way, and disable the supply;
+  - `regulator_get_optional()` returning `EPROBE_DEFER` defers the probe with
+    nothing held, and the device probes once the regulator registers;
+  - an unwind whose disable fails leaves `supply_enabled` and `supply_held`
+    set and `remove_pending`; the retried remove disables and puts, and the
+    counts return to their values before probe;
+  - remove after a successful probe releases in reverse order and leaves the
+    counts as before probe; a remove whose input unregister fails returns the
+    error, keeps that flag and releases everything else; the next remove
+    finishes with no double release; `dev->data` is the same pointer
+    throughout and is not freed by the driver;
+  - `Reprobe` after a successful remove powers the switch up again on the same
+    `dev->data`;
   - no supply: today's behaviour unchanged (existing lid-switch suite).
 
 ### 6.2 On the device
@@ -621,8 +529,8 @@ Tencent HY4 (`review-hallsupply-hy4-20261130.md`, must_fix=3):
 
 ## Appendix B. Review of revision 2
 
-(Kept as written for revision 3. Its reference-counted hand-off of the release
-to the thread is replaced in revision 4; see appendix C.)
+(Kept as written for revision 3. The power-up thread it describes is removed
+in revision 5; see appendix D.)
 
 DeepSeek V4 Flash (`review-hallsupply2-flash-20261130.md`, must_fix=3):
 
@@ -652,6 +560,9 @@ Tencent HY4 (`review-hallsupply2-hy4-20261130.md`, must_fix=1):
   `qcom-rpmh-regulator/downstream-requests.c:80` (5.3).
 
 ## Appendix C. Review of revision 3
+
+(Kept as written for revision 4. The thread, deadline timer and `leaked` state
+it describes are removed in revision 5; see appendix D.)
 
 DeepSeek V4 Flash (`review-hallsupply3-flash-20261130.md`, must_fix=2):
 
@@ -693,3 +604,38 @@ Tencent HY4 (`review-hallsupply3-hy4-20261130.md`, must_fix=2):
   remove, `driver.c:539-545` and `driver_call_remove_impl()`); a deadline
   passed before `enable` returns 0 still sets `supply_enabled`, so the counts
   match when the thread disables (5.3).
+
+## Appendix D. Review of revision 4, and the simplification
+
+The main session's ruling on the fourth round: the defects of revisions 3 and
+4 came from the asynchronous lifetime itself (a power-up thread, a deadline
+timer, a `leaked` state). Revision 3 already accepted that a call stuck inside
+RPMh is an RPMh-layer fault affecting every consumer and outside this design;
+given that, the thread added no protection, only races. Revision 5 powers the
+sensor synchronously in probe and removes the thread, the timer and the
+`leaked`/`done` states (5.2 to 5.6). The registry (3.4), the trust boundary
+(3.5) and the `pending`/`bound` states (3.3) are unchanged.
+
+DeepSeek V4 Flash (`review-hallsupply4-flash-20261130.md`, must_fix=5):
+
+1. A successful remove freed `dev->data`, which `Reprobe` reuses: the driver
+   never frees `dev->data`; the device core owns it (`device.c:295`) and remove
+   releases only what the resource flags name (5.4). Test: `Reprobe` after a
+   remove on the same pointer (6.1).
+2. No mutual exclusion between remove and `publishing`: there is no
+   `publishing`; probe and remove are serialized by the device core
+   (`driver_call_remove_impl()` refuses a remove while `probe_running`), and
+   everything a probe creates exists before it returns.
+3. `held` had no thread, so remove waited for a `thread_done` that never came:
+   there is no thread to wait for.
+4. `thread_done` was published before the thread exited: there is no thread.
+5. Decision 5 and section 5.4 disagreed on suspend: both now say "while the
+   device is bound", and a failed probe leaves no bound device (2, 5.5).
+
+Tencent HY4 (`review-hallsupply4-hy4-20261130.md`, must_fix=1):
+
+1. A remove that failed still freed the data: remove frees nothing the device
+   core owns; a failed step keeps its flag, the remove returns the error, and
+   the retried remove finishes only the steps still flagged, with no double
+   release (5.4). Tests: a failing input unregister, then the retried remove
+   (6.1).
