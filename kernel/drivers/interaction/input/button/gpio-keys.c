@@ -29,6 +29,7 @@
 #include<kernel/task/handoff.h>
 #include<kernel/time/timer.h>
 #include<kernel/connections/gpio.h>
+#include<kernel/connections/pinctrl.h>
 #include<kernel/interaction/input/input.h>
 #include<platform.h>
 #include"gpio-keys.h"
@@ -46,7 +47,11 @@ struct gpio_key{
 	gpio_desc*gpio;
 	const char*label;
 	gpio_key_debounce_state debounce_state;
+	/* EV_KEY by default, or what linux,input-type says (EV_SW for a switch). */
+	unsigned type;
 	unsigned code;
+	/* The level that means pressed, or closed, is low although the GPIO's flags do not say so. */
+	bool invert;
 	unsigned debounce;
 	unsigned irq;
 	bool irq_available;
@@ -101,11 +106,11 @@ static unsigned gpio_keys_scan(struct gpio_keys_data*d){
 			continue;
 		}
 		unsigned remaining=gpio_key_debounce_update(
-			&key->debounce_state,!!value,now,key->debounce,&changed
+			&key->debounce_state,!!value!=key->invert,now,key->debounce,&changed
 		);
 		if(delay>remaining)delay=remaining;
 		if(changed){
-			input_report_key(&d->input,key->code,key->debounce_state.state);
+			input_event(&d->input,key->type,key->code,key->debounce_state.state);
 			sync=true;
 		}
 	}
@@ -170,9 +175,23 @@ static void gpio_key_use_polling(struct gpio_keys_data*d,struct gpio_key*key){
 	d->polling=true;
 }
 
-static int gpio_keys_add(device*dev,struct gpio_keys_data*d,fdt tree,int node){
+/*
+ * How a node describes its key: a gpio-keys child, with its gpios, its
+ * linux,code and its linux,input-type; or a downstream qcom,hall-switch,
+ * whose own node is the lid switch, with hall-gpio and no flags.
+ */
+typedef struct gpio_key_binding{
+	const char*gpio;
+	unsigned type,code;
+	bool fixed,invert;
+}gpio_key_binding;
+static const gpio_key_binding gpio_key_child={.type=EV_KEY};
+/* The hall sensor pulls the line low while the lid's magnet is near: closed is low. */
+static const gpio_key_binding gpio_key_hall={.gpio="hall",.type=EV_SW,.code=SW_LID,.fixed=true,.invert=true};
+
+static int gpio_keys_add(device*dev,struct gpio_keys_data*d,fdt tree,int node,const gpio_key_binding*binding){
 	struct gpio_key*key;
-	uint32_t code,debounce=GPIO_KEYS_DEBOUNCE_MS;
+	uint32_t code=binding->code,type=binding->type,debounce=GPIO_KEYS_DEBOUNCE_MS;
 	int r,value;
 	if(unlikely(d->count>=d->capacity))return EOVERFLOW;
 	key=&d->keys[d->count];
@@ -181,9 +200,14 @@ static int gpio_keys_add(device*dev,struct gpio_keys_data*d,fdt tree,int node){
 	key->owner=d;
 	key->label=fdt_getprop(tree,node,"label",NULL);
 	if(!key->label)key->label=fdt_get_name(tree,node,NULL);
-	if(unlikely(!key->label||of_read_u32(&key->consumer.of,"linux,code",&code)))return EINVAL;
+	if(unlikely(!key->label))return EINVAL;
+	if(!binding->fixed){
+		if(unlikely(of_read_u32(&key->consumer.of,"linux,code",&code)))return EINVAL;
+		if(of_read_u32(&key->consumer.of,"linux,input-type",&type))type=EV_KEY;
+		if(unlikely(type!=EV_KEY&&type!=EV_SW))return ENOTSUP;
+	}
 	if(of_read_u32(&key->consumer.of,"debounce-interval",&debounce))debounce=GPIO_KEYS_DEBOUNCE_MS;
-	if(unlikely(!(key->gpio=gpiod_get(&key->consumer,NULL,0))))return errno?:EINVAL;
+	if(unlikely(!(key->gpio=gpiod_get(&key->consumer,binding->gpio,0))))return errno?:EINVAL;
 	if(unlikely((r=gpiod_request(key->gpio,key->label))!=0))goto fail;
 	if(unlikely((r=gpiod_direction_input(key->gpio))!=0))goto fail;
 	value=gpiod_get_value(key->gpio);
@@ -191,10 +215,12 @@ static int gpio_keys_add(device*dev,struct gpio_keys_data*d,fdt tree,int node){
 		r=EIO;
 		goto fail;
 	}
+	key->type=type;
 	key->code=code;
+	key->invert=binding->invert;
 	key->debounce=debounce?:GPIO_KEYS_POLL_MS;
-	key->debounce_state.state=key->debounce_state.sample=!!value;
-	if(unlikely((r=input_set_capability(&d->input,EV_KEY,key->code))!=0))goto fail;
+	key->debounce_state.state=key->debounce_state.sample=!!value!=key->invert;
+	if(unlikely((r=input_set_capability(&d->input,key->type,key->code))!=0))goto fail;
 	r=gpiod_to_irq(key->gpio,&key->irq);
 	if(!r)key->irq_available=true;
 	else if(gpio_keys_irq_unavailable(r))gpio_key_use_polling(d,key);
@@ -311,22 +337,28 @@ static int gpio_keys_probe(device*dev){
 	int child,r;
 	if(unlikely(!dev||!dev->driver||!(d=dev->data)))return EINVAL;
 	if(unlikely(!(tree=of_node_get_fdt(&dev->of))))return ENODEV;
-	if((r=gpio_keys_count_enabled(tree,dev->of.node,&count))!=0)return r;
+	/* A downstream hall switch is one key, its own node; gpio-keys has one per enabled child. */
+	bool hall=!fdt_node_check_compatible(tree,dev->of.node,"qcom,hall-switch");
+	if(hall){
+		count=1;
+		if((r=pinctrl_apply_default(dev))!=0)return r;
+	}else if((r=gpio_keys_count_enabled(tree,dev->of.node,&count))!=0)return r;
 	memzero(d,sizeof(*d));
 	spinlock_init(&d->wake_lock);
 	d->wake_wait=(wait_queue)wait_queue_initiator("gpio-keys");
 	d->capacity=count;
 	if(unlikely((size_t)count>SIZE_MAX/sizeof(*d->keys)))return EOVERFLOW;
 	if(unlikely(!(d->keys=zalloc(count*sizeof(*d->keys)))))return ENOMEM;
-	d->input.name="gpio-keys";
+	d->input.name=hall?"hall-switch":"gpio-keys";
 	d->input.dev=dev;
 	d->input.driver_data=d;
 	d->input.id.bustype=BUS_HOST;
 	d->input.kind=INPUT_DEVICE_BUTTONS;
-	for(child=fdt_first_subnode(tree,dev->of.node);child>=0;child=fdt_next_subnode(tree,child)){
+	if(hall&&unlikely((r=gpio_keys_add(dev,d,tree,dev->of.node,&gpio_key_hall))!=0))goto fail;
+	if(!hall)for(child=fdt_first_subnode(tree,dev->of.node);child>=0;child=fdt_next_subnode(tree,child)){
 		of_node node={.fdt=dev->of.fdt,.node=child};
 		if(!of_is_enabled(&node))continue;
-		if(unlikely((r=gpio_keys_add(dev,d,tree,child))!=0))goto fail;
+		if(unlikely((r=gpio_keys_add(dev,d,tree,child,&gpio_key_child))!=0))goto fail;
 	}
 	d->autorepeat=fdt_getprop(tree,dev->of.node,"autorepeat",NULL)!=NULL;
 	if(d->autorepeat){
@@ -336,6 +368,13 @@ static int gpio_keys_probe(device*dev){
 	}
 	if(unlikely((r=input_register_device(&d->input))!=0))goto fail;
 	d->input_registered=true;
+	/* A switch states where it is from the start: the lid may already be closed. */
+	bool switches=false;
+	for(unsigned i=0;i<d->count;i++)if(d->keys[i].type==EV_SW){
+		input_report_switch(&d->input,d->keys[i].code,d->keys[i].debounce_state.state);
+		switches=true;
+	}
+	if(switches)input_sync(&d->input);
 	if(!policy_initialized){
 		r=input_power_policy_init();
 		if(r&&r!=EEXIST)goto fail;
@@ -370,15 +409,22 @@ static int gpio_keys_remove(device*dev){
 }
 
 #endif
+#ifdef ACPI_DT_HOST
 static of_match gpio_keys_of_match[]={
 	{"gpio-keys",NULL},
 	{NULL,NULL},
 };
 
-#ifdef ACPI_DT_HOST
 ACPI_DRIVER_HOST(gpio_keys_acpi,gpio_keys_of_match,false);
 #else
 extern const struct driver_acpi_ops gpio_keys_acpi;
+
+/* The kernel driver also binds the downstream hall switch; ACPI generation stays with gpio-keys nodes. */
+static of_match gpio_keys_driver_match[]={
+	{"gpio-keys",NULL},
+	{"qcom,hall-switch",NULL},
+	{NULL,NULL},
+};
 
 static driver gpio_keys_driver={
 	.acpi=&gpio_keys_acpi,
@@ -388,7 +434,7 @@ static driver gpio_keys_driver={
 	.data_size=sizeof(struct gpio_keys_data),
 	.probe=gpio_keys_probe,
 	.remove=gpio_keys_remove,
-	.of=gpio_keys_of_match,
+	.of=gpio_keys_driver_match,
 };
 
 REGISTER_DRIVER(gpio_keys_driver);
