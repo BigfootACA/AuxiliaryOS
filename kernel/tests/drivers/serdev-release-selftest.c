@@ -31,8 +31,14 @@ static bool drained_before_close,drain_times_out;
 
 static ssize_t fake_write(struct serdev_controller*c,const uint8_t*data,size_t count){(void)c;(void)data;return (ssize_t)count;}
 static int fake_open(struct serdev_controller*c){(void)c;return 0;}
+/* While close_blocks is set, a close waits in the controller until the test lets it go. */
+static bool close_blocks,close_entered;
 static int fake_close(struct serdev_controller*c){
 	(void)c;
+	if(__atomic_load_n(&close_blocks,__ATOMIC_ACQUIRE)){
+		__atomic_store_n(&close_entered,true,__ATOMIC_RELEASE);
+		for(unsigned i=0;i<1000U&&__atomic_load_n(&close_blocks,__ATOMIC_ACQUIRE);i++)task_msleep(5);
+	}
 	closes++;
 	if(drains)drained_before_close=true;
 	if(close_failures){close_failures--;return EIO;}
@@ -129,6 +135,27 @@ static int run_tests(void){
 			"device_unregister() of a consumer releases its open client");
 		free(leaving);
 	}
+
+	/* Two releasers of one orphan: the work's runs, an unbind's meanwhile leaves it alone. */
+	drains=closes=0,close_failures=1;
+	d=take(c,consumer);
+	serdev_consumer_unbound(consumer);
+	check(c->serdev==d&&c->orphan==d&&closes==1,"a failing close leaves an orphan for the work");
+	__atomic_store_n(&close_entered,false,__ATOMIC_RELEASE);
+	__atomic_store_n(&close_blocks,true,__ATOMIC_RELEASE);
+	for(unsigned i=0;i<600U&&!__atomic_load_n(&close_entered,__ATOMIC_ACQUIRE);i++)task_msleep(5);
+	check(close_entered,"the work's release is in the controller's close");
+	check(c->orphan_releasing,"the work's release has claimed the orphan for itself");
+	serdev_test_release_orphan(c);
+	check(closes==1&&c->serdev==d,"a second releaser of the claimed orphan does nothing");
+	__atomic_store_n(&close_blocks,false,__ATOMIC_RELEASE);
+	selftest_wait_while(c->serdev)task_msleep(5);
+	check(!c->serdev&&!c->orphan&&closes==2,"the one release closes and puts it, and the orphan is gone with it");
+	/* The next consumer that leaves its client is not skipped by a stale orphan. */
+	closes=0;
+	d=take(c,consumer);
+	serdev_consumer_unbound(consumer);
+	check(d&&!c->serdev&&!c->orphan&&closes==1,"the next consumer's client is released when it leaves");
 
 	/* A held client is the holder's to release. */
 	d=take(c,consumer);
