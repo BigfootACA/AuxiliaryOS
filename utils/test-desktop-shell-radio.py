@@ -152,6 +152,13 @@ def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
             wait_unit(guest, "netd", "stopped")
             guest.command("esysctl start netd")
             wait_unit(guest, "netd", "running")
+            for command in (
+                    "busctl call /kernel/wireless Phys",
+                    "busctl get /kernel/wireless/phy0 Info || true",
+                    "busctl get /system/network/Links Links || true",
+                    "busctl get /kernel/network Links || true",
+                    "busctl --json get /system/network/Wifi Items || true"):
+                guest.command(command)
         guest.desktop()
         restart_without_assistive(guest)
         tree = open_mobile_shade(guest)
