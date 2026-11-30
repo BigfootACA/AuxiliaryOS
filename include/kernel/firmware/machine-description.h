@@ -109,7 +109,12 @@ extern bool machine_description_is_described(const of_node*node);
  * set; ENOENT when the property is absent; EINVAL when node is not described.
  */
 extern int machine_description_ref(const of_node*node,const char*property,of_node*live);
-/* A consumer reports what became of a described child (section 4.4). */
+/*
+ * A consumer reports what became of a described child (section 4.4). While
+ * the UART is a tty ("tty"), only the bridge's own teardown changes that,
+ * with MACHINE_DESCRIPTION_STATUS_DETACHED; every other report is kept out.
+ */
+#define MACHINE_DESCRIPTION_STATUS_DETACHED "detached"
 extern void machine_description_child_status(const of_node*child,const char*status);
 /* The last reported status of a described child, or NULL. */
 extern const char*machine_description_child_get_status(const of_node*child);

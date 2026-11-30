@@ -23,7 +23,9 @@
 #define SERDEV_TTY_RING 4096U
 
 typedef struct serdev_tty{
+	struct serdev_controller*ctrl;
 	struct serdev_device*client;
+	bool port;
 	spinlock lock;
 	wait_queue rx_wait;
 	uint8_t ring[SERDEV_TTY_RING];
@@ -102,10 +104,23 @@ static int serdev_tty_tx_drain(device*dev){
 	return serdev_device_wait_until_sent(t->client,1000);
 }
 
-/* The bridge takes the free client of its parent's controller. */
+void serdev_tty_set_controller(device*dev,struct serdev_controller*c){((serdev_tty*)dev->data)->ctrl=c;}
+void serdev_tty_set_port(device*dev,bool registered){((serdev_tty*)dev->data)->port=registered;}
+bool serdev_tty_has_port(device*dev){return ((serdev_tty*)dev->data)->port;}
+struct serdev_device*serdev_tty_client(device*dev){return ((serdev_tty*)dev->data)->client;}
+
+struct serdev_device*serdev_tty_take_client(device*dev){
+	serdev_tty*t=dev->data;
+	struct serdev_device*d=t->client;
+	t->client=NULL;
+	wait_queue_wake_all(&t->rx_wait);
+	return d;
+}
+
+/* The bridge takes the free client of the controller serdev core made it for. */
 static int serdev_tty_probe(device*dev){
 	serdev_tty*t=dev->data;
-	struct serdev_controller*c=serdev_controller_of_host(dev->parent);
+	struct serdev_controller*c=t->ctrl;
 	int r;
 	if(!c)return ENODEV;
 	spinlock_init(&t->lock);
@@ -123,7 +138,7 @@ static int serdev_tty_probe(device*dev){
 	return 0;
 }
 
-/* Remove leaves the client to serdev core's release on the unbind. */
+/* Serdev core released the client before the remove; nothing else is held. */
 static int serdev_tty_remove(device*dev){
 	serdev_tty_rx_cancel(dev);
 	return 0;

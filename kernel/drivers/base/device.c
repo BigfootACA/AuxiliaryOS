@@ -38,6 +38,7 @@
 #include<kernel/power/power_domain.h>
 #include<kernel/tty/serial.h>
 #include<kernel/task/sync.h>
+#include<kernel/tty/serdev.h>
 #include"observation-private.h"
 #include"bus-private.h"
 #include"pm-private.h"
@@ -476,6 +477,8 @@ int device_unregister(device*dev){
 	if(!error)device_links_del(dev);
 	mfd_remove_end(dev);
 	device_handoff_mutation_end();
+	/* Unregistering removes the driver as well: its serial client is released as on any remove. */
+	if(!error)serdev_consumer_unbound(dev);
 	return error;
 }
 

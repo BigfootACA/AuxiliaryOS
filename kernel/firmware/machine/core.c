@@ -557,10 +557,10 @@ void machine_description_child_status(const of_node*child,const char*status){
 	if(!c||!status)return;
 	spinlock_lock(&lock);
 	/*
-	 * Once the UART became a tty, a later failed or deferred probe of the child
-	 * does not change that: the tty holds the UART until it is detached.
+	 * Once the UART became a tty, no probe of the child changes that, bound or
+	 * not: the tty holds the UART until its teardown says it is detached.
 	 */
-	bool keep=!strcmp(c->status,"tty")&&(!strcmp(status,"failed")||!strcmp(status,"deferred"));
+	bool keep=!strcmp(c->status,"tty")&&strcmp(status,MACHINE_DESCRIPTION_STATUS_DETACHED);
 	if(!keep)snprintf(c->status,sizeof(c->status),"%s",status);
 	spinlock_unlock(&lock);
 	if(keep)return;

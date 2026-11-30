@@ -66,14 +66,24 @@ struct serdev_controller*serdev_controller_alloc(device*host,device*parent,size_
 	mutex_init(&c->receive_lock,"serdev-receive");
 	mutex_init(&c->lifecycle_lock,"serdev-lifecycle");
 	spinlock_init(&c->event_lock);
+	mutex_init(&c->bridge_lock,"serdev-bridge");
 	INIT_DELAYED_WORK(&c->work,serdev_controller_work);
 	c->retry_ms=SERDEV_RETRY_FIRST_MS;
+	c->refs=1;
 	return c;
 }
+
+#ifdef CONFIG_FULL_SELFTEST
+static int serdev_add_failure;
+void serdev_test_fail_next_add(int error){__atomic_store_n(&serdev_add_failure,error,__ATOMIC_RELEASE);}
+#endif
 
 int serdev_controller_add(struct serdev_controller*c){
 	int r;
 	if(!c||!c->ops||!c->ops->write_buf)return EINVAL;
+#ifdef CONFIG_FULL_SELFTEST
+	if((r=__atomic_exchange_n(&serdev_add_failure,0,__ATOMIC_ACQ_REL)))return r;
+#endif
 	if(c->host->features.console||c->host->features.logger)return EBUSY;
 	if((r=mutex_lock(&controllers_lock)))return r;
 	for(struct serdev_controller*p=controllers;p;p=p->next)if(p->host==c->host){r=EEXIST;goto done;}
@@ -89,29 +99,45 @@ done:
 	return r;
 }
 
+static int serdev_bridge_teardown(struct serdev_controller*c);
+static void serdev_retry_locked(struct serdev_controller*c,const char*what,int error);
+
 int serdev_controller_remove(struct serdev_controller*c){
 	int r;
 	if(!c)return EINVAL;
-	/* Serdev core's own work holds the controller; it is cancelled first, then the bridge goes. */
-	(void)cancel_delayed_work_sync(&c->work);
-	if(c->bridge&&(r=serdev_detach_tty(c->host)))return r;
 	if((r=mutex_lock(&controllers_lock)))return r;
-	if(c->serdev)r=EBUSY;
-	else{
+	if(!c->registered)r=ENOENT;
+	/* A client other than the bridge's keeps the controller. */
+	else if(c->serdev&&!(c->bridge&&c->serdev->consumer==c->bridge))r=EBUSY;
+	else c->removing=true,c->bridge_wanted=false;
+	mutex_unlock(&controllers_lock);
+	if(r)return r;
+	/* Nothing arms the work once removing is set, so it stays cancelled. */
+	(void)cancel_delayed_work_sync(&c->work);
+	if(!(r=mutex_lock(&c->bridge_lock))){
+		r=serdev_bridge_teardown(c);
+		mutex_unlock(&c->bridge_lock);
+	}
+	int locked=mutex_lock(&controllers_lock);
+	if(locked)return locked;
+	if(!r&&c->serdev)r=EBUSY;
+	if(!r){
 		struct serdev_controller**at=&controllers;
 		while(*at&&*at!=c)at=&(*at)->next;
-		if(!*at)r=ENOENT;
-		else{
-			*at=c->next;
-			c->registered=false;
-		}
+		if(*at)*at=c->next;
+		c->registered=false;
+	}else{
+		/* Still registered: what was pending goes on, with its backoff. */
+		c->removing=false;
+		if(c->bridge)c->teardown=true;
+		if(c->teardown||c->orphan)serdev_retry_locked(c,"the controller stays",r);
 	}
 	mutex_unlock(&controllers_lock);
 	return r;
 }
 
 void serdev_controller_put(struct serdev_controller*c){
-	if(!c)return;
+	if(!c||__atomic_sub_fetch(&c->refs,1,__ATOMIC_ACQ_REL))return;
 	assert(!c->registered&&!c->serdev);
 	free(c);
 }
@@ -180,8 +206,14 @@ int serdev_device_put(struct serdev_device*d){
 	assert(c->serdev==d);
 	__atomic_store_n(&c->serdev,NULL,__ATOMIC_RELEASE);
 	spinlock_unlock_irqrestore(&c->event_lock,flags);
-	/* The last client is gone: the UART becomes a tty, unless the bridge itself left. */
-	if(!(c->bridge&&d->consumer==c->bridge))serdev_bridge_arm_locked(c,SERDEV_RETRY_FIRST_MS);
+	/*
+	 * The last client is gone: the UART becomes a tty, unless the bridge itself
+	 * left. A later driver that lets go ends root's handoff, too.
+	 */
+	if(!(c->bridge&&d->consumer==c->bridge)){
+		c->detached=false;
+		serdev_bridge_arm_locked(c,SERDEV_RETRY_FIRST_MS);
+	}
 	mutex_unlock(&controllers_lock);
 	mutex_unlock(&c->receive_lock);
 	free(d);
@@ -233,9 +265,12 @@ done:
 int serdev_device_release(struct serdev_device*d){
 	int r;
 	if(!d)return EINVAL;
-	/* Drain what was written, for a bounded time; the rest is discarded and counted. */
-	if(__atomic_load_n(&d->opened,__ATOMIC_ACQUIRE)&&serdev_device_wait_until_sent(d,SERDEV_DRAIN_MS)==ETIMEDOUT)
-		d->dropped_on_close++;
+	/* Drain what was written once, for a bounded time; the rest is discarded and counted. */
+	if(!d->drained){
+		d->drained=true;
+		if(__atomic_load_n(&d->opened,__ATOMIC_ACQUIRE)&&
+			serdev_device_wait_until_sent(d,SERDEV_DRAIN_MS)==ETIMEDOUT)d->dropped_on_close++;
+	}
 	/* A failed close leaves the client closing; this call retries it. */
 	if((r=serdev_device_close(d)))return r;
 	return serdev_device_put(d);
@@ -257,13 +292,16 @@ static void serdev_controller_release_orphan(struct serdev_controller*c){
 	if(!r){
 		c->orphan=NULL;
 		c->retry_ms=SERDEV_RETRY_FIRST_MS;
-	}else{
-		log_warn("%s: releasing a client its consumer left: %s; retrying in %u ms",
-			c->host->id,strerror(r),c->retry_ms);
-		(void)mod_delayed_work(system_wq,&c->work,c->retry_ms);
-		c->retry_ms=MIN(c->retry_ms*2U,SERDEV_RETRY_MAX_MS);
-	}
+	}else serdev_retry_locked(c,"releasing a client its consumer left",r);
 	mutex_unlock(&controllers_lock);
+}
+
+/* One backoff for every failure of this controller's work (controllers_lock). */
+static void serdev_retry_locked(struct serdev_controller*c,const char*what,int error){
+	if(!c->registered||c->removing)return;
+	log_warn("%s: %s: %s; retrying in %u ms",c->host->id,what,strerror(error),c->retry_ms);
+	(void)mod_delayed_work(system_wq,&c->work,c->retry_ms);
+	c->retry_ms=MIN(c->retry_ms*2U,SERDEV_RETRY_MAX_MS);
 }
 
 /* The final probe pass is over: from now on a UART nobody uses becomes a tty. */
@@ -271,44 +309,92 @@ static bool serdev_boot_settled;
 
 /* Arm the bridge of a controller made for children while no client uses it (controllers_lock). */
 static void serdev_bridge_arm_locked(struct serdev_controller*c,uint64_t delay_ms){
-	if(!serdev_boot_settled||!c->registered||!c->for_children||c->bridge||c->serdev)return;
+	if(!serdev_boot_settled||!c->registered||c->removing||c->detached||!c->for_children||
+		c->bridge||c->serdev)return;
 	c->bridge_wanted=true;
 	(void)mod_delayed_work(system_wq,&c->work,delay_ms);
 }
 
+static void serdev_bridge_free(device*dev){
+	device_mem_free_all(dev);
+	free(dev->data);
+	free(dev);
+}
+
+static void serdev_children_status(struct serdev_controller*c,const char*status){
+	of_node children[4];
+	int count=machine_description_children(&c->host->of,MACHINE_DESCRIPTION_BUS_SERDEV,children,4);
+	for(int i=0;i<count&&i<4;i++)machine_description_child_status(&children[i],status);
+}
+
+static void serdev_set_bridge(struct serdev_controller*c,device*dev){
+	mutex_lock_uninterruptible(&controllers_lock);
+	c->bridge=dev;
+	mutex_unlock(&controllers_lock);
+}
+
 /*
- * The bridge: a serdev-tty device under the host holds the free client, and
- * its private port, named after the host's reserved index, is created at
- * 0600. Each described child of the host then shows "tty".
+ * Takes the bridge down, step by step, each step only once (bridge_lock):
+ * its port, then its client (released here, not left to an unbind), then the
+ * device itself. A failed step stops it; the next call resumes there.
+ */
+static int serdev_bridge_teardown(struct serdev_controller*c){
+	device*dev=c->bridge;
+	int r=0;
+	if(!dev)return 0;
+	if(serdev_tty_has_port(dev)){
+		/* A reader that just closed the port winds its receiver down briefly. */
+		for(unsigned tries=0;(r=tty_unregister_backend(dev))==EBUSY&&tries<200U;tries++)task_msleep(5);
+		if(r)return r;
+		serdev_tty_set_port(dev,false);
+	}
+	struct serdev_device*d=serdev_tty_client(dev);
+	if(d){
+		if((r=serdev_device_release(d)))return r;
+		(void)serdev_tty_take_client(dev);
+	}
+	if((r=device_unregister(dev)))return r;
+	serdev_bridge_free(dev);
+	mutex_lock_uninterruptible(&controllers_lock);
+	c->bridge=NULL;
+	c->teardown=false;
+	mutex_unlock(&controllers_lock);
+	serdev_children_status(c,MACHINE_DESCRIPTION_STATUS_DETACHED);
+	return 0;
+}
+
+/*
+ * The bridge (bridge_lock): a serdev-tty device under the host holds the
+ * free client, and its private port, named after the host's reserved index,
+ * is created at 0600. Each described child of the host then shows "tty".
+ * It is recorded as the bridge from its registration, so every failure after
+ * that is a teardown, done here, or by the work when a step of it fails.
  */
 static int serdev_bridge_attach(struct serdev_controller*c){
 	unsigned index;
 	int r;
 	if((r=tty_reserve_index(c->host,&index)))return r;
 	device*dev=device_create_by_driver(&serdev_tty_driver.driver);
-	if(!dev)return ENOMEM;
+	if(!dev)return errno?:ENOMEM;
 	snprintf(dev->id,sizeof(dev->id),"serdev-tty-%s",c->host->id);
 	dev->features.private_tty=true;
+	serdev_tty_set_controller(dev,c);
 	if((r=device_register(c->host,dev))){
-		free(dev);
+		serdev_bridge_free(dev);
 		return r;
 	}
-	if((r=driver_call_probe(dev))){
-		(void)device_unregister(dev);
+	serdev_set_bridge(c,dev);
+	if(!(r=driver_call_probe(dev))&&!(r=tty_register_private_port(dev,c->host,0600)))
+		serdev_tty_set_port(dev,true);
+	if(r){
+		if(serdev_bridge_teardown(c)){
+			mutex_lock_uninterruptible(&controllers_lock);
+			c->teardown=true;
+			mutex_unlock(&controllers_lock);
+		}
 		return r;
 	}
-	if((r=tty_register_private_port(dev,c->host,0600))){
-		(void)driver_call_remove(dev);
-		(void)device_unregister(dev);
-		return r;
-	}
-	if(mutex_lock(&controllers_lock)==0){
-		c->bridge=dev,c->bridge_wanted=false;
-		mutex_unlock(&controllers_lock);
-	}
-	of_node children[4];
-	int count=machine_description_children(&c->host->of,MACHINE_DESCRIPTION_BUS_SERDEV,children,4);
-	for(int i=0;i<count&&i<4;i++)machine_description_child_status(&children[i],"tty");
+	serdev_children_status(c,"tty");
 	log_info("%s: no driver uses the UART; it is a private tty, index %u",c->host->id,index);
 	return 0;
 }
@@ -316,50 +402,76 @@ static int serdev_bridge_attach(struct serdev_controller*c){
 static void serdev_controller_work(work_struct*work){
 	delayed_work*delayed=container_of(work,delayed_work,work);
 	struct serdev_controller*c=container_of(delayed,struct serdev_controller,work);
+	const char*what="the UART cannot become a tty yet";
+	int r=0;
 	serdev_controller_release_orphan(c);
-	if(mutex_lock(&controllers_lock))return;
-	bool attach=c->bridge_wanted&&c->registered&&!c->serdev&&!c->bridge&&!c->orphan;
-	mutex_unlock(&controllers_lock);
-	if(!attach)return;
-	int r=serdev_bridge_attach(c);
-	if(!r||mutex_lock(&controllers_lock))return;
-	log_warn("%s: the UART cannot become a tty yet: %s; retrying in %u ms",c->host->id,strerror(r),c->retry_ms);
-	(void)mod_delayed_work(system_wq,&c->work,c->retry_ms);
-	c->retry_ms=MIN(c->retry_ms*2U,SERDEV_RETRY_MAX_MS);
-	mutex_unlock(&controllers_lock);
+	if(mutex_lock(&c->bridge_lock))return;
+	if(c->teardown&&(r=serdev_bridge_teardown(c)))what="its tty cannot be taken down";
+	else{
+		mutex_lock_uninterruptible(&controllers_lock);
+		bool attach=c->bridge_wanted&&c->registered&&!c->removing&&!c->detached&&
+			!c->serdev&&!c->bridge&&!c->orphan;
+		mutex_unlock(&controllers_lock);
+		if(attach&&!(r=serdev_bridge_attach(c))){
+			mutex_lock_uninterruptible(&controllers_lock);
+			c->bridge_wanted=false;
+			c->retry_ms=SERDEV_RETRY_FIRST_MS;
+			mutex_unlock(&controllers_lock);
+		}
+	}
+	if(r){
+		mutex_lock_uninterruptible(&controllers_lock);
+		serdev_retry_locked(c,what,r);
+		mutex_unlock(&controllers_lock);
+	}
+	mutex_unlock(&c->bridge_lock);
+}
+
+/* A registered controller, by host or by the host's id, with a reference (controllers_lock). */
+static struct serdev_controller*controller_get_locked(device*host,const char*id){
+	for(struct serdev_controller*c=controllers;c;c=c->next){
+		if(!c->registered||c->removing)continue;
+		if(host?c->host!=host:strcmp(c->host->id,id))continue;
+		__atomic_add_fetch(&c->refs,1,__ATOMIC_ACQ_REL);
+		return c;
+	}
+	return NULL;
 }
 
 struct serdev_controller*serdev_controller_of_host(device*host){
-	struct serdev_controller*found=NULL;
+	struct serdev_controller*found;
 	if(!host||mutex_lock(&controllers_lock))return NULL;
-	for(struct serdev_controller*c=controllers;c&&!found;c=c->next)
-		if(c->host==host&&c->registered)found=c;
+	found=controller_get_locked(host,NULL);
 	mutex_unlock(&controllers_lock);
 	return found;
 }
 
+/* DetachTty on a referenced controller: root's handoff holds until a later driver lets go. */
+static int serdev_detach_controller(struct serdev_controller*c){
+	int r;
+	if((r=mutex_lock(&c->bridge_lock)))return r;
+	mutex_lock_uninterruptible(&controllers_lock);
+	bool present=c->registered&&!c->removing&&c->bridge;
+	if(present)c->detached=true,c->bridge_wanted=false;
+	mutex_unlock(&controllers_lock);
+	if(!present)r=ENOENT;
+	else if((r=serdev_bridge_teardown(c))){
+		/* Serdev core finishes it with backoff; a later call resumes it as well. */
+		mutex_lock_uninterruptible(&controllers_lock);
+		c->teardown=true;
+		serdev_retry_locked(c,"its tty cannot be detached yet",r);
+		mutex_unlock(&controllers_lock);
+	}else log_info("%s: the UART's tty is detached for another driver",c->host->id);
+	mutex_unlock(&c->bridge_lock);
+	return r;
+}
+
 int serdev_detach_tty(device*host){
 	struct serdev_controller*c=serdev_controller_of_host(host);
-	device*dev=NULL;
-	int r;
-	if(!c||mutex_lock(&controllers_lock))return ENOENT;
-	dev=c->bridge;
-	mutex_unlock(&controllers_lock);
-	if(!dev)return ENOENT;
-	/*
-	 * The port first, then the driver: its unbind releases the bridge's client.
-	 * A reader that just closed the port winds its receiver down briefly.
-	 */
-	for(unsigned tries=0;(r=tty_unregister_backend(dev))==EBUSY&&tries<200U;tries++)task_msleep(5);
-	if(r)return r;
-	if((r=driver_call_remove(dev)))return r;
-	(void)device_unregister(dev);
-	if(mutex_lock(&controllers_lock)==0){
-		c->bridge=NULL,c->bridge_wanted=false;
-		mutex_unlock(&controllers_lock);
-	}
-	log_info("%s: the UART's tty is detached for another driver",host->id);
-	return 0;
+	if(!c)return ENOENT;
+	int r=serdev_detach_controller(c);
+	serdev_controller_put(c);
+	return r;
 }
 
 /* After the final probe pass, every controller nobody uses gets its bridge. */
@@ -376,8 +488,16 @@ REGISTER_PROBE_INIT(serdev_bridge_boot);
 static int serdev_bus_detach(ipcbus_kcall*call,void*priv){
 	(void)priv;
 	const char*id=ipcbus_view_string(ipcbus_view_get(ipcbus_kcall_request(call),"host"),NULL);
-	device*host=id?device_find_by_id(id):NULL;
-	int r=host?serdev_detach_tty(host):ENODEV;
+	struct serdev_controller*c=NULL;
+	if(!id)return -EINVAL;
+	/* The controller is found by its host's id and referenced, never through a bare device pointer. */
+	if(!mutex_lock(&controllers_lock)){
+		c=controller_get_locked(NULL,id);
+		mutex_unlock(&controllers_lock);
+	}
+	if(!c)return -ENODEV;
+	int r=serdev_detach_controller(c);
+	serdev_controller_put(c);
 	return r?-r:0;
 }
 
@@ -401,6 +521,8 @@ void serdev_consumer_unbound(device*consumer){
 	for(struct serdev_controller*c=controllers;c&&!found;c=c->next){
 		struct serdev_device*d=c->serdev;
 		if(!d||d->consumer!=consumer||__atomic_load_n(&d->held,__ATOMIC_ACQUIRE)||c->orphan)continue;
+		/* The consumer may be freed next: serdev core owns the client from here. */
+		d->consumer=NULL;
 		c->orphan=d;
 		found=c;
 	}

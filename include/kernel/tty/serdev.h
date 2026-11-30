@@ -47,6 +47,16 @@ struct serdev_controller{
 	bool for_children;
 	bool bridge_wanted;
 	device*bridge;
+	/* Serialises the bridge's attach, its teardown, DetachTty and removal. */
+	mutex bridge_lock;
+	/* The owner's reference and each lookup's; the last put frees it. */
+	unsigned refs;
+	/* Being removed: nothing arms its work any more. */
+	bool removing;
+	/* Root handed the UART on: no bridge until a later driver lets it go. */
+	bool detached;
+	/* A bridge that failed half-way: the work takes it down, then retries. */
+	bool teardown;
 };
 
 struct serdev_device{
@@ -60,6 +70,8 @@ struct serdev_device{
 	uint64_t dropped_on_close;
 	bool opened;
 	bool held;
+	/* The release drained TX once; a retried release only retries the close. */
+	bool drained;
 };
 
 extern struct serdev_controller*serdev_controller_alloc(device*host,device*parent,size_t size);
@@ -95,16 +107,20 @@ extern int serdev_device_release(struct serdev_device*dev);
 extern void serdev_device_hold(struct serdev_device*dev);
 /* The device core: consumer was unbound (a failed probe or a remove). */
 extern void serdev_consumer_unbound(device*consumer);
-/* The registered controller of a UART host, or NULL. */
+/* The registered controller of a UART host with a reference (serdev_controller_put()), or NULL. */
 extern struct serdev_controller*serdev_controller_of_host(device*host);
 /*
  * Hands a bridged UART on to a later driver: the bridge's tty goes away and
- * its client is released. ENOENT when the host has no bridge.
+ * its client is released before it returns. ENOENT when the host has no
+ * bridge. A failure leaves the rest to serdev core, which retries with
+ * backoff; a later call resumes where it stopped.
  */
 extern int serdev_detach_tty(device*host);
 #ifdef CONFIG_FULL_SELFTEST
 /* Selftest only: the final probe pass is over, as the probe-init hook says at boot. */
 extern void serdev_test_boot_settled(void);
+/* Selftest only: the next serdev_controller_add() fails with this error. */
+extern void serdev_test_fail_next_add(int error);
 #endif
 extern size_t serdev_controller_receive_buf(struct serdev_controller*ctrl,const uint8_t*data,size_t count);
 extern void serdev_controller_write_wakeup(struct serdev_controller*ctrl);
