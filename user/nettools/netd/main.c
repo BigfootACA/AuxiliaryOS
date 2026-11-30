@@ -80,11 +80,39 @@ static void dhcp_state_publish(netd*n){
 		cJSON_AddStringToObject(problem,"message",n->dhcpd.last_error);
 		cJSON_AddItemToObject(state,"last_error",problem);
 	}
-	if(n->dhcp_state>=0){
-		ipcbus_writer w;ipcbus_writer_init(&w,NULL,0);net_json_write(&w,state);
-		ipcbus_property_set_writer(n->dhcp_state,&w);ipcbus_writer_fini(&w);
-	}
+	if(n->dhcp_state>=0)netd_set_property(n,n->dhcp_state,state);
 	cJSON_Delete(state);
+}
+
+static uint64_t netd_next_timer(netd*n,uint64_t start_deadline){
+	uint64_t now=net_now_ms(),deadline=0;
+	if(!n->ready)deadline=start_deadline;
+	if(!n->dhcpd.ready&&!n->dhcpd.ping_pending&&
+		(!deadline||n->dhcpd.ping_due_ms<deadline))
+		deadline=n->dhcpd.ping_due_ms?:now;
+	if(!n->dnsd.ready&&!n->dnsd.ping_pending&&
+		(!deadline||n->dnsd.ping_due_ms<deadline))
+		deadline=n->dnsd.ping_due_ms?:now;
+	for(size_t i=0;i<n->nconnections;i++){
+		netd_connection*c=&n->connections[i];
+		if(c->lease_expire_ms&&(!deadline||c->lease_expire_ms<deadline))
+			deadline=c->lease_expire_ms;
+	}
+	return deadline;
+}
+
+static void netd_arm_timer(netd*n,uint64_t start_deadline){
+	struct itimerspec timer={0};
+	uint64_t deadline,now,delta;
+	if(n->timer_fd<0)return;
+	deadline=netd_next_timer(n,start_deadline);
+	if(deadline){
+		now=net_now_ms();
+		delta=deadline>now?deadline-now:1;
+		timer.it_value.tv_sec=(time_t)(delta/1000U);
+		timer.it_value.tv_nsec=(long)(delta%1000U)*1000000L;
+	}
+	(void)timerfd_settime(n->timer_fd,0,&timer,NULL);
 }
 
 int netd_main(int argc,char**argv){
@@ -137,6 +165,7 @@ int netd_main(int argc,char**argv){
 	if((result=netd_subscribe_kernel(n,NETD_KERNEL_BUS)))goto done;
 	STAGE("kernel snapshot");
 	if((result=netd_snapshot(n)))goto done;
+	if((result=netd_wifi_poll(n)))goto done;
 	STAGE("kernel owner");
 	if((result=owner_acquire(n)))goto done;
 	STAGE("signals");
@@ -147,14 +176,10 @@ int netd_main(int argc,char**argv){
 	}
 	if((n->timer_fd=timerfd_create(CLOCK_BOOTTIME,
 		TFD_CLOEXEC|TFD_NONBLOCK))<0){result=errno;goto done;}
-	STAGE("timers");
-	{
-		struct itimerspec timer={.it_value={.tv_sec=1,.tv_nsec=0},
-			.it_interval={.tv_sec=1,.tv_nsec=0}};
-		if(timerfd_settime(n->timer_fd,0,&timer,NULL)<0){result=errno;goto done;}
-	}
-	STAGE("loop");
 	start_deadline=net_now_ms()+8000;
+	STAGE("timers");
+	netd_arm_timer(n,start_deadline);
+	STAGE("loop");
 	while(!n->stop){
 		short validate_events=0;
 		int validate_fd=netd_validate_poll_fd(n,&validate_events);
@@ -164,12 +189,12 @@ int netd_main(int argc,char**argv){
 			{.fd=n->timer_fd,.events=POLLIN},
 			{.fd=validate_fd,.events=validate_events},
 		};
-		int timeout=1000;
+		int timeout=INT_MAX;
 		int r;
 		if(n->resnapshot_deadline){
 			int64_t now=net_now_ms();
 			timeout=n->resnapshot_deadline<=now?0:
-				(int)MIN(n->resnapshot_deadline-now,1000);
+				(int)MIN(n->resnapshot_deadline-now,(uint64_t)INT_MAX);
 		}
 		timeout=netd_validate_poll_timeout(n,timeout);
 		r=poll(fds,ARRAY_SIZE(fds),timeout);
@@ -185,6 +210,7 @@ int netd_main(int argc,char**argv){
 			n->resnapshot_deadline=0;
 			r=netd_subscribe_kernel(n,NETD_KERNEL_BUS);
 			if(!r)r=netd_snapshot(n);
+			if(!r)r=netd_wifi_poll(n);
 			if(r){
 				uint64_t backoff=n->resnapshot_backoff_ms?
 					MIN(n->resnapshot_backoff_ms*2,1000U):50U;
@@ -208,7 +234,6 @@ int netd_main(int argc,char**argv){
 			uint64_t ticks;
 			while(read(n->timer_fd,&ticks,sizeof(ticks))==(ssize_t)sizeof(ticks))
 				(void)netd_service_poll(n);
-			(void)netd_wifi_poll(n);
 			(void)netd_validate_tick(n);
 			(void)netd_reconcile(n);
 			dhcp_state_publish(n);
@@ -232,6 +257,7 @@ int netd_main(int argc,char**argv){
 					ready=1;
 				}
 			}
+			netd_arm_timer(n,start_deadline);
 		}
 		netd_validate_wake(n,validate_fd,fds[3].revents);
 		if(n->dhcp_state>=0&&n->dhcpd.ready)dhcp_state_publish(n);

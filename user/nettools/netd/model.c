@@ -6,14 +6,40 @@
 #include"../nettools.h"
 #include"netd.h"
 
-static int set_property(int handle,const cJSON*value){
+int netd_set_property(netd*n,int handle,const cJSON*value){
 	ipcbus_writer w;
+	netd_property_cache*cache=NULL;
+	uint64_t hash;
 	int r;
+	if(!n||handle<0||!value)return EINVAL;
+	hash=netd_json_hash(value);
+	for(size_t i=0;i<ARRAY_SIZE(n->property_cache);i++)
+		if(n->property_cache[i].valid&&n->property_cache[i].handle==handle){
+			cache=&n->property_cache[i];
+			break;
+		}
+	if(cache&&cache->hash==hash)return 0;
+	if(!cache)
+		for(size_t i=0;i<ARRAY_SIZE(n->property_cache);i++)
+			if(!n->property_cache[i].valid){
+				cache=&n->property_cache[i];
+				break;
+			}
+	if(!cache)cache=&n->property_cache[(unsigned)handle%ARRAY_SIZE(n->property_cache)];
 	ipcbus_writer_init(&w,NULL,0);
 	r=net_json_write(&w,value);
 	if(!r)r=ipcbus_property_set_writer(handle,&w);
 	ipcbus_writer_fini(&w);
+	if(!r){
+		cache->handle=handle;
+		cache->hash=hash;
+		cache->valid=true;
+	}
 	return r<0?errno:0;
+}
+
+static int set_property(netd*n,int handle,const cJSON*value){
+	return netd_set_property(n,handle,value);
 }
 
 static cJSON*error_json(const char*message){
@@ -25,14 +51,15 @@ static cJSON*error_json(const char*message){
 	return error;
 }
 
-static int publish_collection(int property,int channel,const cJSON*items){
+static int publish_collection(netd*n,int property,int channel,const cJSON*items){
 	cJSON*value=cJSON_CreateObject();
 	int r;
 	if(!value)return ENOMEM;
 	cJSON_AddItemToObject(value,"Items",cJSON_Duplicate(items,1));
-	r=set_property(property,value);
-	cJSON_Delete(value);
+	/* Collection properties are cached like individual state properties. */
 	(void)channel;
+	r=set_property(n,property,value);
+	cJSON_Delete(value);
 	return r;
 }
 
@@ -41,7 +68,7 @@ void netd_generation(netd*n){
 	n->generation++;
 	if(!n->generation)n->generation=1;
 	if(n->generation_prop>=0&&(value=cJSON_CreateNumber((double)n->generation))){
-		set_property(n->generation_prop,value);
+		set_property(n,n->generation_prop,value);
 		cJSON_Delete(value);
 	}
 }
@@ -97,7 +124,7 @@ cJSON*netd_root_state_json(netd*n){
 int netd_publish_state(netd*n){
 	cJSON*state=netd_root_state_json(n);
 	if(!state)return ENOMEM;
-	if(n->state_prop>=0)set_property(n->state_prop,state);
+	if(n->state_prop>=0)set_property(n,n->state_prop,state);
 	cJSON_Delete(state);
 	return 0;
 }
@@ -122,7 +149,7 @@ int netd_publish_links(netd*n){
 		cJSON_AddStringToObject(item,"name",n->links[i].name);
 		cJSON_AddItemToArray(items,item);
 	}
-	r=publish_collection(n->links_items,n->links_events,items);
+	r=publish_collection(n,n->links_items,n->links_events,items);
 	cJSON_Delete(items);
 	return r;
 }
@@ -160,11 +187,11 @@ int netd_publish_profiles(netd*n){
 		cJSON*summary=netd_profile_summary_json(n,&n->profiles[i]);
 		if(summary){
 			if(n->profiles[i].summary_prop>=0)
-				set_property(n->profiles[i].summary_prop,summary);
+				set_property(n,n->profiles[i].summary_prop,summary);
 			cJSON_AddItemToArray(items,summary);
 		}
 	}
-	r=publish_collection(n->profiles_items,n->profiles_events,items);
+	r=publish_collection(n,n->profiles_items,n->profiles_events,items);
 	cJSON_Delete(items);
 	return r;
 }
@@ -221,7 +248,7 @@ int netd_publish_connections(netd*n){
 		netd_connection*c=&n->connections[i];
 		cJSON*state=netd_connection_state_json(n,c);
 		if(!state)continue;
-		if(c->state_prop>=0)set_property(c->state_prop,state);
+		if(c->state_prop>=0)set_property(n,c->state_prop,state);
 		cJSON*summary=cJSON_CreateObject();
 		if(summary){
 			cJSON_AddStringToObject(summary,"id",c->id);
@@ -232,7 +259,7 @@ int netd_publish_connections(netd*n){
 		}
 		cJSON_Delete(state);
 	}
-	r=publish_collection(n->connections_items,n->connections_events,items);
+	r=publish_collection(n,n->connections_items,n->connections_events,items);
 	cJSON_Delete(items);
 	return r;
 }

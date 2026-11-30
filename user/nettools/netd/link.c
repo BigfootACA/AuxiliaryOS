@@ -20,7 +20,7 @@ void netd_link_test_fail_state_create(bool fail){
 }
 #endif
 
-static int set_property(int handle,const cJSON*value){
+static int set_property(netd*n,int handle,const cJSON*value){
 	ipcbus_writer w;
 	int r;
 #ifdef CONFIG_SELFTEST
@@ -29,6 +29,7 @@ static int set_property(int handle,const cJSON*value){
 		return EIO;
 	}
 #endif
+	if(n)return netd_set_property(n,handle,value);
 	ipcbus_writer_init(&w,NULL,0);
 	r=net_json_write(&w,value);
 	if(!r)r=ipcbus_property_set_writer(handle,&w);
@@ -152,7 +153,7 @@ static int publish_link_state(netd*n,netd_link*link){
 	int r;
 	if(!state)return ENOMEM;
 	if(link->state_prop<0)r=EBADF;
-	else r=set_property(link->state_prop,state);
+	else r=set_property(n,link->state_prop,state);
 	if(!r&&link->events>=0)
 		net_bus_publish(link->events,state);
 	cJSON_Delete(state);

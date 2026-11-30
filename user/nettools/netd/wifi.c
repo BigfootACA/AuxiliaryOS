@@ -182,13 +182,23 @@ cJSON*netd_wifi_state_json(netd*n,netd_wifi*w){
 static int wifi_publish_state(netd*n,netd_wifi*w,const char*kind){
 	cJSON*state=netd_wifi_state_json(n,w);
 	ipcbus_writer writer;
+	uint64_t hash;
 	int r;
 	if(!state)return ENOMEM;
+	hash=netd_json_hash(state);
+	if(w->state_hash_valid&&w->state_hash==hash){
+		cJSON_Delete(state);
+		return 0;
+	}
 	ipcbus_writer_init(&writer,NULL,0);
 	r=net_json_write(&writer,state);
 	if(!r)r=ipcbus_property_set_writer(w->state_prop,&writer);
 	ipcbus_writer_fini(&writer);
-	if(!r&&w->events>=0)net_bus_publish(w->events,state);
+	if(!r){
+		w->state_hash=hash;
+		w->state_hash_valid=true;
+		if(w->events>=0)net_bus_publish(w->events,state);
+	}
 	(void)kind;
 	cJSON_Delete(state);
 	return r<0?errno:0;
@@ -356,7 +366,14 @@ static int wifi_state_read(netd*n,netd_wifi*w,bool*publish){
 
 static int wifi_radio(netd*n,netd_wifi*w,char*path,size_t size){
 	ipcbus_result res={0};
+	if(!path||!size){errno=EINVAL;return EINVAL;}
+	path[0]=0;
 	if(ipcbus_read_property(n->bus,w->phy,"Rfkill",&res)<0)return errno;
+	if(res.status<0){int r=-res.status;ipcbus_result_release(n->bus,&res);return r;}
+	if(ipcbus_view_type(res.value)==IPCBUS_TYPE_NULL){
+		ipcbus_result_release(n->bus,&res);
+		return 0;
+	}
 	const char*name=ipcbus_view_string(res.value,NULL);
 	int e=!name?ENODEV:strncmp(name,WIFI_RFKILL_BUS "/",sizeof(WIFI_RFKILL_BUS))?EPROTO:
 		strlcpy(path,name,size)>=size?ENAMETOOLONG:0;
@@ -365,19 +382,38 @@ static int wifi_radio(netd*n,netd_wifi*w,char*path,size_t size){
 }
 
 static int wifi_rfkill_read(netd*n,netd_wifi*w){
+	ipcbus_result*result=calloc(1,sizeof(*result));
 	char path[IPCBUS_PATH_MAX];
-	bool soft=false,hard=false;
-	int r=wifi_radio(n,w,path,sizeof(path));
-	if(!r){
-		ipcbus_result a={0},b={0};
-		if(ipcbus_read_property(n->bus,path,"SoftBlocked",&a)<0||
-		   !ipcbus_view_bool(a.value,&soft)||ipcbus_read_property(n->bus,path,"HardBlocked",&b)<0||
-		   !ipcbus_view_bool(b.value,&hard))hard=true;
-		ipcbus_result_release(n->bus,&a);ipcbus_result_release(n->bus,&b);
-	}else if(r!=ENODEV)hard=true;
-	bool changed=soft!=w->blocked_soft||hard!=w->blocked_hard;
-	w->blocked_soft=soft;w->blocked_hard=hard;
-	return changed;
+	bool soft,hard;
+	int r;
+	if(!result)return -ENOMEM;
+	if((r=wifi_radio(n,w,path,sizeof(path)))){
+		r=-r;
+		goto out;
+	}
+	if(!path[0]){r=0;goto out;}
+	if(ipcbus_read_property(n->bus,path,"SoftBlocked",result)<0||
+	   result->status<0||!ipcbus_view_bool(result->value,
+	   &soft)){
+		r=-(result->status<0?-result->status:errno?errno:EIO);
+		goto out;
+	}
+	ipcbus_result_release(n->bus,result);
+	if(ipcbus_read_property(n->bus,path,"HardBlocked",result)<0||
+	   result->status<0||!ipcbus_view_bool(result->value,
+	   &hard)){
+		r=-(result->status<0?-result->status:errno?errno:EIO);
+		goto out;
+	}
+	if(soft!=w->blocked_soft||hard!=w->blocked_hard){
+		w->blocked_soft=soft;
+		w->blocked_hard=hard;
+		r=1;
+	}else r=0;
+out:
+	ipcbus_result_release(n->bus,result);
+	free(result);
+	return r;
 }
 static netd_wifi*wifi_slot(netd*n,const char*path){
 	for(size_t i=0;i<n->nwifi;i++)
@@ -520,14 +556,22 @@ int netd_wifi_poll(netd*n){
 			{
 				cJSON*value=cJSON_CreateObject();
 				if(value){
+					uint64_t hash;
+					bool changed;
 					cJSON_AddItemToObject(value,"Items",items);
-					net_bus_publish(n->wifi_events,value);
-					if(n->wifi_items>=0){
-						ipcbus_writer writer;
-						ipcbus_writer_init(&writer,NULL,0);
-						net_json_write(&writer,value);
-						ipcbus_property_set_writer(n->wifi_items,&writer);
-						ipcbus_writer_fini(&writer);
+					hash=netd_json_hash(value);
+					changed=!n->wifi_items_hash_valid||n->wifi_items_hash!=hash;
+					if(changed){
+						n->wifi_items_hash=hash;
+						n->wifi_items_hash_valid=true;
+						if(n->wifi_events>=0)net_bus_publish(n->wifi_events,value);
+						if(n->wifi_items>=0){
+							ipcbus_writer writer;
+							ipcbus_writer_init(&writer,NULL,0);
+							net_json_write(&writer,value);
+							ipcbus_property_set_writer(n->wifi_items,&writer);
+							ipcbus_writer_fini(&writer);
+						}
 					}
 					cJSON_Delete(value);
 				}
@@ -545,10 +589,12 @@ bool netd_wifi_authorized(netd*n,netd_wifi*w){
 	return w->authorized;
 }
 
-bool netd_wifi_blocked(netd*n,netd_wifi*w){
-	if(!w||!w->present)return true;
-	(void)wifi_rfkill_read(n,w);
-	return w->blocked_soft||w->blocked_hard;
+int netd_wifi_blocked(netd*n,netd_wifi*w){
+	int r;
+	if(!w||!w->present)return ENODEV;
+	r=wifi_rfkill_read(n,w);
+	if(r<0||w->blocked_soft||w->blocked_hard)return EACCES;
+	return 0;
 }
 
 int netd_wifi_connect(netd*n,netd_wifi*wifi,const char*profile_id){
@@ -564,7 +610,7 @@ int netd_wifi_connect(netd*n,netd_wifi*wifi,const char*profile_id){
 	int r;
 	if(!wifi||!wifi->present)return ENODEV;
 	if(!profile||!network||strcmp(profile->type,"wifi"))return EINVAL;
-	if(netd_wifi_blocked(n,wifi))return EACCES;
+	if((r=netd_wifi_blocked(n,wifi)))return r;
 	if((r=net_hex_decode(ssid_hex,ssid,sizeof(ssid),&ssid_len)))return r;
 	if(!ssid_len||ssid_len>NETD_WIFI_SSID_MAX)return EINVAL;
 	if(strcmp(security,"open")&&strcmp(security,"psk")&&

@@ -5,6 +5,7 @@
  * objects are real.
  */
 #include<ipcbus.h>
+#include"../netd/netd.h"
 
 static int fake_read_property(int bus,const char*path,const char*name,ipcbus_result*result);
 static int fake_call_method(int bus,const char*path,const char*name,const ipcbus_value*args,
@@ -28,6 +29,7 @@ static void fake_result_release(int bus,ipcbus_result*result);
 
 static unsigned checks,failures;
 static bool radio_listed=true,radio_tkip;
+static unsigned rfkill_mode;
 static char scanned_at[NETD_PATH_MAX];
 
 static void check(bool ok,const char*message){
@@ -57,6 +59,16 @@ static int fake_answer(ipcbus_writer*w,ipcbus_result*result){
 
 static int fake_read_property(int bus,const char*path,const char*name,ipcbus_result*result){
 	ipcbus_writer w;
+	if(!strncmp(path,"/kernel/radio/rfkill/",sizeof("/kernel/radio/rfkill/")-1)){
+		if((rfkill_mode==1&&!strcmp(name,"SoftBlocked"))||
+		   (rfkill_mode==2&&!strcmp(name,"HardBlocked"))){
+			errno=EIO;
+			return -1;
+		}
+		ipcbus_writer_init(&w,NULL,0);
+		ipcbus_write_bool(&w,false);
+		return fake_answer(&w,result);
+	}
 	if(strncmp(path,WIRELESS "/",sizeof(WIRELESS)))
 		return ipcbus_read_property(bus,path,name,result);
 	ipcbus_writer_init(&w,NULL,0);
@@ -71,6 +83,11 @@ static int fake_read_property(int bus,const char*path,const char*name,ipcbus_res
 		if(radio_tkip)ipcbus_write_int(&w,0x000fac02);
 		ipcbus_write_array_end(&w);
 		ipcbus_write_map_end(&w);
+		return fake_answer(&w,result);
+	}
+	if(!strcmp(path,WIRELESS "/phy0")&&!strcmp(name,"Rfkill")){
+		if(rfkill_mode)ipcbus_write_string(&w,"/kernel/radio/rfkill/wlan0");
+		else ipcbus_write_null(&w);
 		return fake_answer(&w,result);
 	}
 	if(!strcmp(path,WIRELESS "/wlan0")&&!strcmp(name,"State")){
@@ -141,6 +158,15 @@ int main(void){
 	check(!netd_wifi_poll(&n)&&n.nwifi==1&&n.wifi[0].present,"a listed radio is taken up");
 	check(!netd_wifi_poll(&n)&&n.wifi[0].present&&n.wifi[0].info_prop>=0,
 		"a radio the kernel still lists is kept on the next poll");
+	rfkill_mode=1;
+	check(netd_wifi_blocked(&n,&n.wifi[0])==EACCES&&
+		!n.wifi[0].blocked_soft&&!n.wifi[0].blocked_hard,
+		"a SoftBlocked read failure keeps the cache and rejects WiFi");
+	rfkill_mode=2;
+	check(netd_wifi_blocked(&n,&n.wifi[0])==EACCES&&
+		!n.wifi[0].blocked_soft&&!n.wifi[0].blocked_hard,
+		"a HardBlocked read failure keeps the cache and rejects WiFi");
+	rfkill_mode=0;
 	w=&n.wifi[0];
 	check(!strcmp(w->phy,WIRELESS "/phy0")&&!strcmp(w->path,WIRELESS "/wlan0"),
 		"a radio keeps its phy and interface object paths");

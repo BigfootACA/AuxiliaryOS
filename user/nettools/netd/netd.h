@@ -34,6 +34,13 @@ typedef struct netd_kernel{
 #define NETD_VALIDATE_HEADER_MAX 2048U
 #define NETD_VALIDATE_PACKET_MAX 512U
 #define NETD_VALIDATE_STATE_MAX 24U
+#define NETD_PROPERTY_CACHE_MAX 256U
+
+typedef struct netd_property_cache{
+	int handle;
+	uint64_t hash;
+	bool valid;
+}netd_property_cache;
 
 typedef struct netd_probe_url{
 	char host[NETD_VALIDATE_HOST_MAX+1];
@@ -119,6 +126,8 @@ typedef struct netd_wifi{
 	bool scanning;
 	bool blocked_soft;
 	bool blocked_hard;
+	uint64_t state_hash;
+	bool state_hash_valid;
 	int info_prop,state_prop,events;
 	int scan,scan_results,join,connect,disconnect,forget,set_credential,set_blocked;
 }netd_wifi;
@@ -218,6 +227,7 @@ struct netd_connection{
 };
 
 extern uint64_t netd_json_hash(const cJSON*value);
+extern int netd_set_property(netd*n,int handle,const cJSON*value);
 
 typedef struct netd_service{
 	bool available;
@@ -282,6 +292,9 @@ struct netd{
 	int connections_items,connections_events,operations_items;
 	int modems_items,modems_events;
 	int dhcp_state,wifi_items,wifi_events;
+	netd_property_cache property_cache[NETD_PROPERTY_CACHE_MAX];
+	uint64_t wifi_items_hash;
+	bool wifi_items_hash_valid;
 	uint64_t resnapshot_deadline;
 	uint64_t resnapshot_backoff_ms;
 };
@@ -427,7 +440,7 @@ extern int netd_wifi_disconnect(netd*n,netd_wifi*wifi);
 extern int64_t netd_wifi_profile_signal(netd*n,netd_wifi*wifi,
 	const cJSON*profile);
 extern bool netd_wifi_authorized(netd*n,netd_wifi*wifi);
-extern bool netd_wifi_blocked(netd*n,netd_wifi*wifi);
+extern int netd_wifi_blocked(netd*n,netd_wifi*wifi);
 extern int netd_wifi_join(netd*n,netd_wifi*w,ipcbus_call*call,const ipcbus_message*msg);
 extern int netd_wifi_method(netd*n,netd_wifi*wifi,const char*name,
 	ipcbus_call*call,const ipcbus_message*msg);
