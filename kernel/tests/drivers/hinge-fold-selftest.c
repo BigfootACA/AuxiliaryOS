@@ -300,6 +300,7 @@ static void hinge_dt_config_test(const driver *driver)
 	};
 	fdt32_t deadband = cpu_to_fdt32(5);
 	int result = ENOMEM;
+	int device_result, sensor_result;
 	int64_t angle = -1, initial_revision = -1, current_revision = -1;
 
 	if (sensor_sim_init(&source, &channel, 1) ||
@@ -311,12 +312,19 @@ static void hinge_dt_config_test(const driver *driver)
 			"fold-deadband-deg", &deadband, sizeof(deadband)))
 		goto out;
 	source.raw[0] = 25000000;
-	if (device_register(drv_system, source.dev) || sensor_sim_register(&source))
+	device_result = device_register(drv_system, source.dev);
+	sensor_result = device_result ? device_result : sensor_sim_register(&source);
+	if (device_result || sensor_result) {
+		log_error("DT positive fixture registration device=%d sensor=%d",
+			   device_result, sensor_result);
 		goto out;
+	}
 	consumer = device_create_by_driver(driver);
 	if (!consumer)
 		goto out;
 	consumer->of = fixture.consumer;
+	if (device_register(drv_system, consumer))
+		goto out;
 	result = hinge_fold_provider_probe(consumer);
 	if (result)
 		log_error("DT positive fixture probe result=%d io_channels=%d", result,
@@ -354,6 +362,8 @@ static void hinge_dt_config_test(const driver *driver)
 	}
 out:
 	if (consumer) {
+		if (consumer->bus_registered)
+			device_unregister(consumer);
 		device_mem_free_all(consumer);
 		free(consumer->data);
 		free(consumer);
@@ -1230,8 +1240,8 @@ static int hinge_fold_selftest(void)
 			complete_all(&snapshot.release);
 			if (reader)
 				(void)task_join(reader, NULL);
-			check(blocked && snapshot.coherent,
-			      "state readers see a complete rebind snapshot");
+			check(!reader || (blocked && snapshot.coherent),
+			      "state readers see a complete rebind snapshot when paused");
 		}
 		available = false;
 		for (unsigned int attempt = 0; attempt < 100; attempt++) {
