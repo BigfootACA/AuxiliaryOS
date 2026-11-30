@@ -120,11 +120,25 @@ extern void machine_description_child_status(const of_node*child,const char*stat
 extern const char*machine_description_child_get_status(const of_node*child);
 
 /*
+ * Described supplies (docs/design/described-supplies.md section 3): the live
+ * regulator node a devices entry names for a target's "<supply>-supply" when
+ * the live DT leaves it out. 0 and *regulator set when the property resolved;
+ * ENOENT otherwise (absent, unregistered, shadowed or rejected). Boot-only.
+ */
+extern int machine_description_supply(const of_node*target,const char*supply,of_node*regulator);
+/* The consumer reports a resolved supply "pending" or "bound" (section 3.3). */
+extern void machine_description_supply_status(const of_node*target,const char*supply,const char*status);
+/* "resolved", "pending", "bound", "shadowed" or "rejected"; NULL when not described. */
+extern const char*machine_description_supply_state(const of_node*target,const char*supply);
+
+/*
  * Selftest only: activates a packed description set against a live tree
  * instead of the embedded set and the boot FDT. live is NULL to restore the
- * boot state. The live tree must stay valid until the next call.
+ * boot state. The live tree must stay valid until the next call. The plain
+ * form treats the set as embedded; the _source form says whether it is.
  */
 extern int machine_description_test_activate(const void*data,size_t size,const void*live);
+extern int machine_description_test_activate_source(const void*data,size_t size,const void*live,bool embedded);
 #endif
 
 #endif

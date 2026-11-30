@@ -65,6 +65,33 @@ static const bus_registry buses[MACHINE_DESCRIPTION_BUS_COUNT]={
 	}},
 };
 
+/*
+ * Section 8 (docs/design/described-supplies.md 3.4): the (consumer binding,
+ * supply) pairs a description may supply, each with its provider rules.
+ */
+typedef struct supply_row{
+	const char*binding,*supply;
+	const char*classes[2];
+	bool ldo_only;
+	/* The consumer's request, unless the target states auxiliaryos,<supply>-microvolt. */
+	uint32_t min_uv,max_uv;
+}supply_row;
+
+static const supply_row supply_rows[]={
+	{"qcom,hall-switch","vdd",{"qcom,rpmh-vrm-regulator","regulator-fixed"},true,1800000,1900000},
+};
+
+enum supply_state{SUPPLY_RESOLVED,SUPPLY_SHADOWED,SUPPLY_REJECTED};
+
+typedef struct described_supply{
+	int entry,target,provider;
+	char name[32];
+	enum supply_state state;
+	of_node live;
+	char reason[96];
+	char status[16];
+}described_supply;
+
 #define MAX_REFS 2
 typedef struct described_child{
 	int entry,node;
@@ -96,6 +123,10 @@ struct machine_description{
 	int entry_count;
 	described_child children[MACHINE_DESCRIPTION_MAX_DEVICES];
 	int child_count;
+	described_supply supplies[MACHINE_DESCRIPTION_MAX_DEVICES];
+	int supply_count;
+	/* Compiled into the kernel: only such a description may describe a supply. */
+	bool embedded;
 };
 
 static spinlock lock=spinlock_initiator;
@@ -319,12 +350,162 @@ static void reject_duplicates(struct machine_description*d){
 	}
 }
 
+/* "<supply>-supply-node": the length of <supply>, or 0 for any other name. */
+static size_t supply_property(const char*key){
+	static const char suffix[]="-supply-node";
+	size_t n=strlen(key),s=sizeof(suffix)-1;
+	return n>s&&!strcmp(key+n-s,suffix)?n-s:0;
+}
+
+static bool ends_with(const char*key,const char*suffix){
+	size_t n=strlen(key),s=strlen(suffix);
+	return n>=s&&!strcmp(key+n-s,suffix);
+}
+
+static const supply_row*find_supply_row(const void*live,int target,const char*supply){
+	for(size_t i=0;i<sizeof(supply_rows)/sizeof(*supply_rows);i++)
+		if(!strcmp(supply_rows[i].supply,supply)&&
+			fdt_stringlist_search(live,target,"compatible",supply_rows[i].binding)>=0)
+			return &supply_rows[i];
+	return NULL;
+}
+
+static bool enabled_with_ancestors(const void*live,int node){
+	for(int n=node;n>0;n=fdt_parent_offset(live,n))
+		if(!fdt_is_enabled((fdt)live,n))return false;
+	return node>0;
+}
+
+static bool has_supply_property(const void*live,int node){
+	int prop;
+	fdt_for_each_property_offset(prop,live,node){
+		const char*key;
+		if(fdt_getprop_by_offset(live,prop,&key,NULL)&&key&&ends_with(key,"-supply"))return true;
+	}
+	return false;
+}
+
+static bool in_classes(const void*live,int node,const supply_row*row){
+	for(size_t i=0;i<sizeof(row->classes)/sizeof(*row->classes);i++)
+		if(row->classes[i]&&fdt_stringlist_search(live,node,"compatible",row->classes[i])>=0)return true;
+	return false;
+}
+
+/* A node other than target that a driver binds and that names the provider in a *-supply. */
+static const char*shared_by(const void*live,int provider,int target){
+	uint32_t phandle=fdt_get_phandle(live,provider);
+	int depth=0;
+	if(!phandle)return NULL;
+	for(int n=fdt_next_node(live,0,&depth);n>=0&&depth>0;n=fdt_next_node(live,n,&depth)){
+		if(n==target||n==provider||!enabled_with_ancestors(live,n))continue;
+		int prop;
+		fdt_for_each_property_offset(prop,live,n){
+			const char*key;
+			int len;
+			const void*value=fdt_getprop_by_offset(live,prop,&key,&len);
+			if(!value||!key||!ends_with(key,"-supply")||len!=4||fdt32_ld(value)!=phandle)continue;
+			of_node handle;
+			if(live_node(n,&handle)&&driver_find_by_of_node(&handle,NULL))return fdt_get_name(live,n,NULL);
+		}
+	}
+	return NULL;
+}
+
+/* The provider rules (described-supplies.md 3.5); NULL when every rule holds. */
+static const char*check_provider(const void*live,int provider,int target,const supply_row*row,const char*supply){
+	static char why[64];
+	if(provider==target)return "names the target itself";
+	if(!enabled_with_ancestors(live,provider))return "is not enabled";
+	if(!fdt_getprop(live,provider,"regulator-name",NULL))return "is not a regulator node";
+	int parent=fdt_parent_offset(live,provider),carrier=-1;
+	if(in_classes(live,provider,row))carrier=provider;
+	else if(parent>0&&in_classes(live,parent,row))carrier=parent;
+	if(carrier<0)return "is not of an admitted provider class";
+	if(row->ldo_only&&fdt_stringlist_search(live,carrier,"compatible","qcom,rpmh-vrm-regulator")>=0){
+		const char*type=fdt_getprop(live,carrier,"qcom,regulator-type",NULL);
+		const char*resource=fdt_getprop(live,carrier,"qcom,resource-name",NULL);
+		if(!type||!strstr(type,"ldo")||!resource||strncmp(resource,"ldo",3))return "is not an LDO";
+	}
+	uint32_t min=row->min_uv,max=row->max_uv;
+	char override[48];
+	snprintf(override,sizeof(override),"auxiliaryos,%s-microvolt",supply);
+	int len;
+	const fdt32_t*request=fdt_getprop(live,target,override,&len);
+	if(request&&len==8)min=fdt32_ld(&request[0]),max=fdt32_ld(&request[1]);
+	const fdt32_t*pmin=fdt_getprop(live,provider,"regulator-min-microvolt",&len);
+	if(!pmin||len!=4)return "states no regulator-min-microvolt";
+	const fdt32_t*pmax=fdt_getprop(live,provider,"regulator-max-microvolt",&len);
+	if(!pmax||len!=4)return "states no regulator-max-microvolt";
+	/* The request can be met inside the node's own limits. */
+	if(fdt32_ld(pmin)>max||fdt32_ld(pmax)<min)return "cannot supply the requested voltage";
+	if(fdt_getprop(live,provider,"regulator-always-on",NULL)||fdt_getprop(live,provider,"regulator-boot-on",NULL))
+		return "is always-on or boot-on";
+	if(has_supply_property(live,provider)||(carrier!=provider&&has_supply_property(live,carrier)))
+		return "has a parent supply";
+	const char*user=shared_by(live,provider,target);
+	if(user){snprintf(why,sizeof(why),"is also the supply of %s",user);return why;}
+	return NULL;
+}
+
+static void supply_reject(described_supply*s,const char*fmt,const char*arg){
+	s->state=SUPPLY_REJECTED;
+	snprintf(s->reason,sizeof(s->reason),fmt,arg?arg:"");
+	log_info("supply %s rejected: %s",s->name,s->reason);
+}
+
+/* Described supplies of every resolved entry (described-supplies.md 3.2). */
+static void resolve_supplies(struct machine_description*d){
+	const void*blob=d->blob,*live=live_blob();
+	for(int i=0;i<d->entry_count;i++){
+		entry*e=&d->entries[i];
+		int prop;
+		if(e->state!=ENTRY_RESOLVED)continue;
+		fdt_for_each_property_offset(prop,blob,e->node){
+			const char*key;
+			int len;
+			const char*path=fdt_getprop_by_offset(blob,prop,&key,&len);
+			size_t n=key?supply_property(key):0;
+			if(!n||!path)continue;
+			if(n>=sizeof(d->supplies[0].name)){log_info("devices/%s: %s is too long",e->name,key);continue;}
+			char name[32];
+			memcpy(name,key,n);name[n]=0;
+			const supply_row*row=find_supply_row(live,e->target,name);
+			if(!row){log_info("devices/%s: %s is not registered and is not served",e->name,key);continue;}
+			if(d->supply_count>=MACHINE_DESCRIPTION_MAX_DEVICES)break;
+			described_supply*s=&d->supplies[d->supply_count++];
+			memset(s,0,sizeof(*s));
+			s->entry=i,s->target=e->target,s->provider=-1,s->state=SUPPLY_RESOLVED;
+			memcpy(s->name,name,n+1);
+			char live_key[48];
+			snprintf(live_key,sizeof(live_key),"%s-supply",name);
+			const char*why;
+			if(!d->embedded)supply_reject(s,"not embedded%s",NULL);
+			else if(fdt_getprop(live,e->target,live_key,NULL)){
+				s->state=SUPPLY_SHADOWED;
+				snprintf(s->reason,sizeof(s->reason),"the live DT states %s",live_key);
+			}else if(len<2||path[len-1]||path[0]!='/')supply_reject(s,"%s is not a full path",key);
+			else if((s->provider=fdt_path_offset(live,path))<0)supply_reject(s,"%s names no node",path);
+			else if((why=check_provider(live,s->provider,e->target,row,name)))supply_reject(s,"provider %s",why);
+			else if(!live_node(s->provider,&s->live))supply_reject(s,"cannot open %s",path);
+		}
+	}
+	/* Two entries describing one supply of one node reject it for both. */
+	for(int a=0;a<d->supply_count;a++)for(int b=a+1;b<d->supply_count;b++){
+		described_supply*x=&d->supplies[a],*y=&d->supplies[b];
+		if(x->target!=y->target||strcmp(x->name,y->name))continue;
+		supply_reject(x,"also described by devices/%s",d->entries[y->entry].name);
+		supply_reject(y,"also described by devices/%s",d->entries[x->entry].name);
+	}
+}
+
 static void report_unregistered(struct machine_description*d,entry*e){
 	int prop;
 	fdt_for_each_property_offset(prop,d->blob,e->node){
 		const char*key;
 		fdt_getprop_by_offset(d->blob,prop,&key,NULL);
-		bool known=!strcmp(key,"match")||!strcmp(key,"target-compatible")||!strcmp(key,"target-path");
+		/* Described supplies report themselves in resolve_supplies(). */
+		bool known=!strcmp(key,"match")||!strcmp(key,"target-compatible")||!strcmp(key,"target-path")||
+			supply_property(key);
 		for(size_t p=0;p<DEVICE_PROPERTIES;p++)if(!strcmp(key,device_properties[p]))known=true;
 		if(!known)log_info("devices/%s: %s is not registered and is not served",e->name,key);
 	}
@@ -359,6 +540,7 @@ static void resolve(struct machine_description*d){
 				fdt_get_name(blob,child->node,NULL),child->status);
 		}
 	}
+	resolve_supplies(d);
 }
 
 /* A rejected blob may be malformed, so nothing is read from it: only its place is named. */
@@ -367,7 +549,7 @@ static void rejected_description(const void*blob,const char*reason){
 	log_warn("description at offset %zu rejected: %s",(size_t)((const uint8_t*)blob-select_data),reason);
 }
 
-static struct machine_description*activate(const void*data,size_t size,const void*root){
+static struct machine_description*activate(const void*data,size_t size,const void*root,bool embedded){
 	struct machine_description_selection selection;
 	select_data=data;
 	int r=machine_description_select(data,size,root,&selection,rejected_description);
@@ -378,12 +560,12 @@ static struct machine_description*activate(const void*data,size_t size,const voi
 	struct machine_description*d=calloc(1,sizeof(*d));
 	if(!d)return NULL;
 	d->blob=selection.blob,d->size=fdt_totalsize(selection.blob),d->selection=selection;
-	d->refs=1,d->generation=++generation;
+	d->refs=1,d->generation=++generation,d->embedded=embedded;
 	if(!(d->tree=of_tree_create((fdt)d->blob,OF_BACKEND_BLOB))){free(d);return NULL;}
 	resolve(d);
 	const char*model=fdt_getprop(d->blob,0,"model",NULL);
-	log_info("description %s selected%s, %d devices entries, %d described children",
-		model?model:"(unnamed)",selection.fallback?" as fallback":"",d->entry_count,d->child_count);
+	log_info("description %s selected%s, %d devices entries, %d described children, %d described supplies",
+		model?model:"(unnamed)",selection.fallback?" as fallback":"",d->entry_count,d->child_count,d->supply_count);
 	return d;
 }
 
@@ -398,14 +580,14 @@ int machine_description_boot(void){
 	if(active)return 0;
 	if(of_get_root(&root))return ENODEV;
 	live_tree=of_node_tree(&root);
-	struct machine_description*d=activate(machine_embedded_data,machine_embedded_size,of_node_get_fdt(&root));
+	struct machine_description*d=activate(machine_embedded_data,machine_embedded_size,of_node_get_fdt(&root),true);
 	spinlock_lock(&lock);
 	active=d;
 	spinlock_unlock(&lock);
 	return d?0:ENOENT;
 }
 
-int machine_description_test_activate(const void*data,size_t size,const void*live){
+int machine_description_test_activate_source(const void*data,size_t size,const void*live,bool embedded){
 	struct machine_description*old;
 	spinlock_lock(&lock);
 	old=active,active=NULL;
@@ -416,11 +598,15 @@ int machine_description_test_activate(const void*data,size_t size,const void*liv
 	if(!live)return machine_description_boot();
 	if(!(test_live_tree=of_tree_create((fdt)live,OF_BACKEND_BLOB)))return ENOMEM;
 	live_tree=test_live_tree;
-	struct machine_description*d=activate(data,size,live);
+	struct machine_description*d=activate(data,size,live,embedded);
 	spinlock_lock(&lock);
 	active=d;
 	spinlock_unlock(&lock);
 	return d?0:ENOENT;
+}
+
+int machine_description_test_activate(const void*data,size_t size,const void*live){
+	return machine_description_test_activate_source(data,size,live,true);
 }
 
 struct machine_description*machine_description_get(void){
@@ -573,6 +759,46 @@ const char*machine_description_child_get_status(const of_node*child){
 }
 
 /*
+ * Described supplies are boot-only like described children, so these lookups
+ * read the active description without a reference.
+ */
+static described_supply*find_supply(const of_node*target,const char*supply){
+	struct machine_description*d=active;
+	if(!d||!target||!supply)return NULL;
+	for(int i=0;i<d->supply_count;i++)
+		if(same_live(target,d->supplies[i].target)&&!strcmp(d->supplies[i].name,supply))return &d->supplies[i];
+	return NULL;
+}
+
+int machine_description_supply(const of_node*target,const char*supply,of_node*regulator){
+	described_supply*s=find_supply(target,supply);
+	if(!s||s->state!=SUPPLY_RESOLVED)return ENOENT;
+	if(regulator)*regulator=s->live;
+	return 0;
+}
+
+void machine_description_supply_status(const of_node*target,const char*supply,const char*status){
+	described_supply*s=find_supply(target,supply);
+	if(!s||s->state!=SUPPLY_RESOLVED||!status)return;
+	spinlock_lock(&lock);
+	bool changed=strcmp(s->status,status)!=0;
+	snprintf(s->status,sizeof(s->status),"%s",status);
+	spinlock_unlock(&lock);
+	if(changed)log_info("described supply %s of %s: %s",supply,fdt_get_name(live_blob(),s->target,NULL),status);
+}
+
+static const char*supply_state_name(const described_supply*s,const char*status){
+	if(s->state==SUPPLY_SHADOWED)return "shadowed";
+	if(s->state==SUPPLY_REJECTED)return "rejected";
+	return status&&status[0]?status:"resolved";
+}
+
+const char*machine_description_supply_state(const of_node*target,const char*supply){
+	described_supply*s=find_supply(target,supply);
+	return s?supply_state_name(s,s->status):NULL;
+}
+
+/*
  * /kernel/firmware/machine Info: the active description, its devices entries
  * and every described child's outcome as its consumer reported it
  * (Info.consumers, section 4.4). Read on demand, so it is always current.
@@ -593,7 +819,7 @@ static int info_read(ipcbus_writer*w,const ipcbus_kread*read,void*priv){
 	(void)read;(void)priv;
 	ipcbus_write_map_begin(w);
 	ipcbus_write_key(w,"source");
-	ipcbus_write_string(w,d?"embedded":"none");
+	ipcbus_write_string(w,!d?"none":d->embedded?"embedded":"runtime");
 	if(d){
 		const char*model=fdt_getprop(d->blob,0,"model",NULL);
 		ipcbus_write_key(w,"generation");
@@ -634,6 +860,26 @@ static int info_read(ipcbus_writer*w,const ipcbus_kread*read,void*priv){
 			ipcbus_write_key(w,"status");
 			if(statuses[i][0])ipcbus_write_string(w,statuses[i]);
 			else ipcbus_write_null(w);
+			ipcbus_write_map_end(w);
+		}
+		ipcbus_write_array_end(w);
+		char supply_status[MACHINE_DESCRIPTION_MAX_DEVICES][16];
+		spinlock_lock(&lock);
+		for(int i=0;i<d->supply_count;i++)memcpy(supply_status[i],d->supplies[i].status,sizeof(supply_status[i]));
+		spinlock_unlock(&lock);
+		ipcbus_write_key(w,"supplies");
+		ipcbus_write_array_begin(w);
+		for(int i=0;i<d->supply_count;i++){
+			const described_supply*s=&d->supplies[i];
+			ipcbus_write_map_begin(w);
+			ipcbus_write_key(w,"entry");
+			ipcbus_write_string(w,d->entries[s->entry].name);
+			ipcbus_write_key(w,"supply");
+			ipcbus_write_string(w,s->name);
+			ipcbus_write_key(w,"state");
+			ipcbus_write_string(w,supply_state_name(s,supply_status[i]));
+			ipcbus_write_key(w,"reason");
+			ipcbus_write_string(w,s->reason);
 			ipcbus_write_map_end(w);
 		}
 		ipcbus_write_array_end(w);

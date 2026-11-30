@@ -268,6 +268,9 @@ FDT (section 1).
   - for every bus, `rejected`, which the core itself records.
 
   They are listed in `Info.consumers`.
+- **Described supplies.** A `devices/<name>` entry may also name, by path in a
+  `<supply>-supply-node` property, the regulator a target's binding would
+  reference; see docs/design/described-supplies.md.
 - **Lifetime.** Described children are boot-only (section 6.3). They come only
   from the embedded set, so their handles stay valid until shutdown, and no
   reference is taken.
@@ -338,7 +341,9 @@ not pretend otherwise. Its boundary is:
   userspace;
 - **what a description can do**: only state the facts registered in
   section 8, which by section 2.2 cannot select driver behaviour or firmware.
-  A wrong description can at worst mislabel SMBIOS strings or set a panel
+  A registered property that changes hardware state (described supplies,
+  docs/design/described-supplies.md §3.5) is honoured only from the embedded
+  set. A wrong description can at worst mislabel SMBIOS strings or set a panel
   rotation, both of which such a caller can already do through confd and the
   SMBIOS object. A property whose wrong value would matter for security may not
   be registered at all; if one is ever needed, signed or hash-pinned sources
@@ -506,6 +511,7 @@ the description is a source it reads, never a second policy.
 | `smbios`, standard types | firmware tables | `include/dt-bindings/firmware/smbios.h`, named form | description > generated baseline | atomic | regenerated in the same transaction |
 | `devices/*` `rotation` | display core | degrees, counter-clockwise, panel-common binding | section 7, user setting `/display/rotation/<device>` | eventual, per output | re-applied to outputs without a user setting; applied generation and per-output failure in `Info.consumers` |
 | `devices/*` `serdev-children/*` | serdev core | Children of the target UART, as `bindings/serial/serial.yaml` places serdev children, with `serial-peripheral-props` and the child's own binding. At most one child. Allowed: `auxiliaryos,uart-gamepad-mcu` with `max-speed` (optional) and `power-node` (required; exactly `default` and `sleep` pinctrl states, no driver matches it). A `*-node` reference stands in for the phandle the binding would use. | Live DT children > described children > driver legacy heuristics (4.4); outcomes in `Info.consumers` | boot-only | ignored until the next boot, listed in `Info` (docs/design/uart-gamepad-mcu.md §4) |
+| `devices/*` `<supply>-supply-node` | regulator core | Path of the live regulator node that the target binding's `<supply>-supply` would reference, admitted per `(consumer binding, supply)` with provider rules (embedded set only; class, LDO only, range, exclusive, no parent supply, not always-on). Admitted: `qcom,hall-switch` / `vdd`. docs/design/described-supplies.md §3 | Live `<supply>-supply` > described supply; outcome in `Info.supplies` | boot-only, embedded set only | ignored until the next boot |
 
 SMBIOS restrictions: only standard informational types in their named form are
 allowed. Raw data and OEM types 128 to 255 are rejected, because consumers such
