@@ -1,10 +1,11 @@
 # LEDs on the bus
 
 Design date: 2026-12-01. Source baseline: `ac527f30c` (`feat/qcs7790-smp2p`).
-Status: revision 3, for review by two non-author model families. Revisions 1
+Status: revision 4, for review by two non-author model families. Revisions 1
 (`60d931366`) and 2 (`be69d4222`) were reviewed by DeepSeek V4 Flash and
 GPT-6 Luna, who agreed on every finding; appendix A answers revision 1's
-nine and appendix B revision 2's five. Nothing is implemented.
+nine and appendix B revision 2's five. Revision 3 (`069ce4103`) was reviewed
+by Flash; appendix C answers its three. Nothing is implemented.
 
 ## 1. Problem
 
@@ -49,6 +50,20 @@ space and is not decided here.
    - from none or default-on, a failed `set_brightness` changes nothing.
    `led_set_brightness()` keeps its meaning for kernel callers.
 
+   The same rule holds for the other two transitions, which today leave
+   undefined states:
+   - `led_set_trigger()`: when entering the new trigger fails (default-on's
+     brightness, a worker start), the old trigger is restored, with its worker
+     restarted for timer or heartbeat: nothing changed, the error returned, no
+     `Changed`. If the old trigger was a pattern already cleared, the partial
+     state above applies instead, with its one `Changed`;
+   - `led_set_pattern()`: a failed `pattern_set` may have overwritten part of
+     the hardware (the LPG writes its LUT before it starts). From timer or
+     heartbeat, the worker restarts; from none or default-on, the core calls
+     `pattern_clear` and reapplies the set brightness; either succeeding means
+     nothing changed and no `Changed`. From an old pattern, or when that
+     restoration fails, the partial state applies, with its one `Changed`.
+
 3. **A blink setter.** `led_set_blink(led, on_ms, off_ms)`, each 1 to 10000,
    stores both delays under `led_trigger_lock` and `led->lock`. When the
    trigger is `timer`, it restarts the worker at step 0, so the new delays
@@ -77,18 +92,28 @@ space and is not decided here.
    against the limits first; the driver keeps the last word, so a LUT another
    channel holds still gives `ENOSPC`. There is no software fallback.
 
-5. **Change notification, one per operation.** The state a snapshot carries
-   is the set state: the trigger, the brightness last set by a caller (not
-   the output a blink worker is toggling), and the blink delays. Each public
-   operation that changes it sends exactly one `Changed`, at its end, after
-   its locks are released: `led_set_brightness()`,
+5. **Change notification: one consistent snapshot per operation.** The
+   snapshot is the set state: the trigger; the brightness last set by a caller
+   (not the output a blink worker is toggling); the blink delays; and, while
+   the trigger is pattern, the pattern itself: its steps, its repeat and a
+   `pattern_generation` that every successful `led_set_pattern()` increments,
+   so one pattern replacing another is visible. Each public operation that
+   changes it sends exactly one `Changed`: `led_set_brightness()`,
    `led_set_brightness_manual()`, `led_set_trigger()`, `led_set_pattern()`,
-   `led_set_blink()`, and registration with a default trigger. Nested calls
-   send nothing of their own: `led_set_trigger(default-on)` sets the
-   brightness through the internal setter and sends one snapshot. The blink
-   worker drives the output through an internal setter that neither changes
-   the set brightness nor notifies, so blink steps send nothing. A failed
-   operation sends nothing, except the partial state of 2.2.
+   `led_set_blink()`, and registration with a default trigger. Ordering and
+   consistency: every one of these takes `led_trigger_lock` (kernel
+   `led_set_brightness()` too, which today does not), so state changes are
+   totally ordered; at its end, still holding `led_trigger_lock`, the
+   operation copies the snapshot under `led->lock`, assigns the next
+   `sequence`, and sends it, then releases `led_trigger_lock`. Sends are
+   therefore in `sequence` order, each describes the state its own operation
+   left, and none repeats another's. A channel send does not block on
+   readers. Nested calls send nothing of their own:
+   `led_set_trigger(default-on)` sets the brightness through the internal
+   setter and sends one snapshot. The blink worker drives the output through
+   an internal setter that takes neither `led_trigger_lock` nor changes the
+   set brightness, so blink steps send nothing. A failed operation sends
+   nothing, except the partial states of 2.2.
 
 6. **Publication hooks.** `led_device_register()` publishes the object after
    the LED is registered. `led_device_unregister()` withdraws the object
@@ -119,7 +144,7 @@ back.
 | `Trigger` | property, 0644, reviewed | one of `Info.triggers`; others `EINVAL`, pattern without a default `ENOTSUP` |
 | `Blink` | property, 0644, reviewed | `{delay_on_ms, delay_off_ms}`, effective values; a write is `led_set_blink()` |
 | `Pattern` | method, 0700 | `{steps: [{brightness, delta_ms}], repeat}`: 2 to `max_steps` steps, each brightness at most `max_brightness`, the inner deltas within the LED's interval range (all equal when it says so), the first and last within its pause bound, repeat 1 (once) or -1 (forever); written as pairs (2.4) to `led_set_pattern()`; `ENOTSUP` without support, the driver's error (such as `ENOSPC`) otherwise |
-| `Changed` | channel, 0444 | a full snapshot per change: `sequence`, `monotonic_ns`, `brightness`, `trigger`, `delay_on_ms`, `delay_off_ms` |
+| `Changed` | channel, 0444 | the snapshot of 2.5 per change: `sequence`, `monotonic_ns`, `brightness`, `trigger`, `delay_on_ms`, `delay_off_ms`, and with the pattern trigger `pattern: {generation, steps, repeat}` |
 
 Writers are root only (0644 properties, the 0700 method: the bus grants
 methods to uid 0 or a mode with the execute bit). Letting apps light LEDs is
@@ -169,10 +194,18 @@ real drivers'):
 - `Changed`: the payload's fields and an increasing `sequence`; one snapshot
   per accepted write and per kernel `led_set_trigger()`; one, not two, for
   default-on; none per blink step, and the snapshot's brightness unchanged
-  while blinking; none for a failed write;
-- manual brightness failures: from `timer`, the trigger restored and blinking
-  resumed, no `Changed`; from `pattern`, the partial state (trigger none,
-  brightness 0) and one `Changed`;
+  while blinking; none for a failed write; a pattern replaced by another
+  pattern gives a snapshot with the new steps and a higher generation;
+  two threads writing different values concurrently, many times, give
+  snapshots whose sequences are consecutive and whose last one matches the
+  final state, with no state reported twice;
+- failures, each with the snapshot asserted after it: manual brightness from
+  `timer` (trigger restored, blinking resumed, no `Changed`) and from
+  `pattern` (partial state, one `Changed`); `Trigger default-on` whose
+  brightness fails (old trigger restored, no `Changed`); a `Pattern` whose
+  `pattern_set` fails from none (pattern cleared, brightness reapplied, no
+  `Changed`), from `timer` (blinking resumed) and from another pattern
+  (partial state, one `Changed`);
 - lifetime: an unregister while a `Pattern` call is held in the fixture's
   `pattern_set` waits for it, and its members stay valid until it returns; a
   `Changed` send held in flight during unregister completes before the
@@ -220,3 +253,11 @@ Both reviews passed revision 1's findings 1, 2, 4 and 8, and failed 3, 5, 6,
 | 3 | Pattern limits overstate qcom-lpg | Per-LED `pattern_limits` op filled by each driver; qcom-lpg's LUT size, 1 to 511 ms uniform intervals, 255-interval pauses, 0 without a LUT; the driver keeps the last word (2.4, 3.2); tested on a fixture and the real LPG fixture |
 | 4 | `Changed` event boundary | The set state is the snapshot; one event per public operation, none from nested calls or worker steps, which drive the output through an internal setter (2.5) |
 | 5 | Tests miss payload, ordering, coalescing, teardown and failures | Added (4) |
+
+## Appendix C. Review of revision 3 (DeepSeek V4 Flash)
+
+| # | Finding | Answer |
+|---|---|---|
+| 1 | `Changed` not a complete, operation-consistent snapshot | The pattern (steps, repeat, generation) joins the snapshot; every state-changing operation takes `led_trigger_lock`, under which the snapshot is copied, numbered and sent (2.5, 3.2) |
+| 2 | Failed `Trigger` and `Pattern` transitions | Rollback where the old state survives, the defined partial state where it does not, each with its exact event (2.2) |
+| 3 | Tests miss the remaining state contract | Pattern replacement, concurrent ordering and every failure with its snapshot (4) |
