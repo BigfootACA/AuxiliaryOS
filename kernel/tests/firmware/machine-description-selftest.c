@@ -302,18 +302,26 @@ static void panel_size_tests(void){
 		machine_description_node_read_u32(&bare,"height-mm",&h,NULL)==ENOENT,
 		"two entries sizing one panel are both withheld");
 	static const char*const halves[]={"width-mm","height-mm"};
-	for(int i=0;i<2;i++){
+	/* Each lone half, with the whole entry added before it and after it: the order must not matter. */
+	for(int i=0;i<4;i++){
+		const char*lone=halves[i&1];
+		char name[96];
 		begin(desc,false);
-		entry(desc,"a","match-board","target-path","/soc/bare-panel");
-		fdt_setprop_u32(desc,node(desc,"/devices/a"),"width-mm",86);
-		fdt_setprop_u32(desc,node(desc,"/devices/a"),"height-mm",152);
-		entry(desc,"b","match-board","target-path","/soc/bare-panel");
-		fdt_setprop_u32(desc,node(desc,"/devices/b"),halves[i],90);
+		for(int k=0;k<2;k++){
+			if((k==0)==((i>>1)==0)){
+				entry(desc,"a","match-board","target-path","/soc/bare-panel");
+				fdt_setprop_u32(desc,node(desc,"/devices/a"),"width-mm",86);
+				fdt_setprop_u32(desc,node(desc,"/devices/a"),"height-mm",152);
+			}else{
+				entry(desc,"b","match-board","target-path","/soc/bare-panel");
+				fdt_setprop_u32(desc,node(desc,"/devices/b"),lone,90);
+			}
+		}
 		activate();
+		snprintf(name,sizeof(name),"a whole size and a lone %s on one node, the whole one added %s: neither half is served",
+			lone,(i>>1)?"second":"first");
 		check(machine_description_node_read_u32(&bare,"width-mm",&w,NULL)==ENOENT&&
-			machine_description_node_read_u32(&bare,"height-mm",&h,NULL)==ENOENT,
-			i?"a whole size and a lone height-mm on one node: neither half is served":
-			"a whole size and a lone width-mm on one node: neither half is served");
+			machine_description_node_read_u32(&bare,"height-mm",&h,NULL)==ENOENT,name);
 	}
 	begin(desc,false);
 	entry(desc,"bare","match-board","target-path","/soc/bare-panel");
