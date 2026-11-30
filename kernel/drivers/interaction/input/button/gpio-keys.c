@@ -419,6 +419,8 @@ static int gpio_keys_probe(device*dev){
 	static bool policy_initialized;
 	struct gpio_keys_data*d;
 	task*worker;
+	/* The step a powered hall switch is in, for the WARN if it fails (described-supplies.md 5.2). */
+	const char*step=NULL;
 	fdt tree;
 	unsigned count;
 	uintn_t flags;
@@ -447,14 +449,9 @@ static int gpio_keys_probe(device*dev){
 		if(!(d->supply=regulator_get_optional(dev,"vdd"))){
 			r=errno?:ENODEV;
 			if(r!=ENODEV)goto fail;
-		}else{
-			const char*step="";
-			if((r=gpio_keys_hall_power(dev,d,tree,&step))!=0){
-				dev_warn(dev,"lid switch unpowered: %s: %s",step,strerror(r));
-				goto fail;
-			}
-		}
+		}else if((r=gpio_keys_hall_power(dev,d,tree,&step))!=0)goto fail;
 	}
+	if(d->supply)step="gpio";
 	if(hall&&unlikely((r=gpio_keys_add(dev,d,tree,dev->of.node,&gpio_key_hall))!=0))goto fail;
 	if(!hall)for(child=fdt_first_subnode(tree,dev->of.node);child>=0;child=fdt_next_subnode(tree,child)){
 		of_node node={.fdt=dev->of.fdt,.node=child};
@@ -467,6 +464,7 @@ static int gpio_keys_probe(device*dev){
 		if((r=input_set_capability(&d->input,EV_REP,REP_PERIOD))!=0)goto fail;
 		input_enable_softrepeat(&d->input,GPIO_KEYS_REPEAT_DELAY_MS,GPIO_KEYS_REPEAT_PERIOD_MS);
 	}
+	if(d->supply)step="input";
 	if(unlikely((r=input_register_device(&d->input))!=0))goto fail;
 	d->input_registered=true;
 	/* A switch states where it is from the start: the lid may already be closed. */
@@ -481,7 +479,9 @@ static int gpio_keys_probe(device*dev){
 		if(r&&r!=EEXIST)goto fail;
 		policy_initialized=true;
 	}
+	if(d->supply)step="interrupt";
 	if((r=gpio_keys_register_irqs(d))!=0)goto fail;
+	if(d->supply)step="worker";
 	// joined when it stops, so not detached
 	worker=task_create_kernel_ex("gpio-keys",gpio_keys_worker,d,TASK_PRIORITY_DEFAULT,false);
 	if(unlikely(!worker)){
@@ -513,6 +513,7 @@ static int gpio_keys_probe(device*dev){
 	);
 	return 0;
 fail:
+	if(d->supply&&step)dev_warn(dev,"lid switch unpowered: %s: %s",step,strerror(r));
 	if(gpio_keys_cleanup(d)!=0){
 		dev->remove_pending=true;
 		if(d->supply)dev_err(dev,"lid switch unwind-pending: the next remove continues it");
