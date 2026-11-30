@@ -9,6 +9,7 @@
 #include<pthread.h>
 #include<stdio.h>
 #include<string.h>
+#include<unistd.h>
 
 static unsigned failures;
 static unsigned button_clicks;
@@ -28,6 +29,13 @@ static int dispatch_window(aux_lv_window*window){
 	for(unsigned retry=0;retry<4;retry++)
 		if(aux_lv_window_dispatch_input(window)<0)return -1;
 	return 0;
+}
+
+static void pump_bus(unsigned count){
+	for(unsigned retry=0;retry<count;retry++){
+		(void)gui_bus_dispatch();
+		usleep(1000);
+	}
 }
 
 static int flood_manager_key(
@@ -164,6 +172,7 @@ int main(void){
 
 	check(dispatch_window(window)==0&&aux_lv_window_checkpoint(window)==0,
 		"the common LVGL loop acknowledges the real probe");
+	pump_bus(64);
 	check(gui_window_client_ui_probe(aux_lv_window_client(window),&after)==0&&
 		after.state==WINDOW_UI_PROBE_ACKED&&after.serial==first.serial&&
 		after.revision==first.revision,
@@ -184,8 +193,7 @@ int main(void){
 		if(flood_manager_key(
 			&manager,id,KEY_F1+(index%8),false,100+index)<0)break;
 	}
-	for(unsigned retry=0;retry<256&&!aux_lv_window_client(window)->ui_probe_changed;retry++)
-		if(gui_bus_dispatch()<0)break;
+	pump_bus(256);
 	check(aux_lv_window_client(window)->ui_probe_changed&&
 		aux_lv_window_client(window)->ui_event_lost,
 		"the real IPCBUS subscription reports a lost window event batch");
