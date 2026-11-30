@@ -295,6 +295,13 @@ static device*endpoint_device(device*fallback,const of_node*selected){
 	return device_find_by_node(of_node_get_fdt((of_node*)selected),selected->node);
 }
 
+static void mailbox_defer_supplier(device*consumer,device*owner,unsigned index){
+	of_phandle_args args;
+	if(!consumer||!owner||of_parse_phandle_with_args(&owner->of,"mboxes",
+		"#mbox-cells",(int)index,&args))return;
+	device_defer_supplier(consumer,&args.node,"mailbox");
+}
+
 static int mailbox_setup(gh_device*dev,device*fallback,device*selected){
 	unsigned count;
 	device*owner=mailbox_owner(fallback,selected);
@@ -309,6 +316,8 @@ static int mailbox_setup(gh_device*dev,device*fallback,device*selected){
 	dev->mailbox_tx=mbox_request_channel_by_index(owner,&dev->mailbox_tx_client,0);
 	dev->mailbox_rx=mbox_request_channel_by_index(owner,&dev->mailbox_rx_client,1);
 	if(!dev->mailbox_tx||!dev->mailbox_rx){
+		if(!dev->mailbox_tx)mailbox_defer_supplier(fallback,owner,0);
+		if(!dev->mailbox_rx)mailbox_defer_supplier(fallback,owner,1);
 		gh_rm_mailbox_release(&dev->mailbox_tx,&dev->mailbox_rx);
 		return EPROBE_DEFER;
 	}
@@ -643,7 +652,10 @@ static int validate_endpoint(device*dev){
 	}
 	if(data->io.transport==GH_RM_IO_TRANSPORT_MAILBOX_MSGQ){
 		device*selected=endpoint_device(dev,&data->endpoint_node);
-		if(!selected)return EPROBE_DEFER;
+		if(!selected){
+			device_defer_supplier(dev,&data->endpoint_node,"gunyah-rm-endpoint");
+			return EPROBE_DEFER;
+		}
 		result=mailbox_setup(data,dev,selected);
 		if(result){
 			dev_err(dev,"RM mailbox transport unavailable: %s",strerror(result));
@@ -670,11 +682,11 @@ static int validate_endpoint(device*dev){
 }
 
 static bool probe_cache_hit(const gh_device*data){
-	return data&&data->attempted&&data->probe_result;
+	return data&&data->attempted&&data->probe_result&&data->probe_result!=EPROBE_DEFER;
 }
 
 static void probe_record_result(gh_device*data,int result){
-	data->attempted=true;
+	data->attempted=result!=EPROBE_DEFER;
 	data->probe_result=result;
 }
 
@@ -787,7 +799,7 @@ static int probe_diagnostic(void){
 		device*dev=device_find_by_node(fdt_address,node);
 		if(!dev)return ENODEV;
 		gh_device*data=dev->data;
-		if(data&&data->attempted&&data->probe_result)return data->probe_result;
+		if(data&&probe_cache_hit(data))return data->probe_result;
 		return dev->status==DEVICE_STARTED?0:driver_call_probe(dev);
 	}
 	return ENOENT;

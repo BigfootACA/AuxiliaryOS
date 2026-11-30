@@ -28,7 +28,7 @@ int gh_rm_parse_info_area(const void*data,size_t size,gh_rm_endpoint*out){
 			directory_end = MIN(directory_end, cursor + 16);
 			break;
 		}
-		if (offset < cursor + 16 || offset > size)
+		if (offset < cursor + 16 || offset > size || offset&15)
 			return EPROTO;
 		directory_end = MIN(directory_end, (size_t)offset);
 		if (cursor + 16 >= directory_end)
@@ -36,7 +36,7 @@ int gh_rm_parse_info_area(const void*data,size_t size,gh_rm_endpoint*out){
 	}
 	if (directory_end == SIZE_MAX || !directory_end)
 		return ENODEV;
-	for(size_t cursor=0;cursor<directory_end;cursor+=16){
+	for(size_t cursor=0;cursor+16<=directory_end;cursor+=16){
 		uint16_t id=gh_get_le16(bytes+cursor);
 		uint16_t owner=gh_get_le16(bytes+cursor+2);
 		uint32_t length=gh_get_le32(bytes+cursor+4);
