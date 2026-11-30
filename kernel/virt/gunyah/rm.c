@@ -62,6 +62,18 @@ static int notify(gh_rm*rm){
 	return 0;
 }
 
+static bool rm_call_may_commit(uint32_t id)
+{
+	switch (id) {
+	case GH_RM_GET_VMID:
+	case GH_RM_VM_RESOURCES:
+	case GH_RM_GET_LOG:
+		return false;
+	default:
+		return true;
+	}
+}
+
 static void abandon_reply(gh_rm*rm){
 	gh_rm_message*m=&rm->message;
 	if(m->active&&!m->complete){
@@ -219,13 +231,15 @@ int gh_rm_call(gh_rm*rm,uint32_t id,const void*request,size_t size,void*reply,si
 		}
 		result=gh_rm_error(m->error);
 		if(result){
-			if(m->size){
-				result=EPROTO;
+			if (m->size) {
+				result = EPROTO;
+				ambiguous = rm_call_may_commit(id);
 				goto fail;
 			}
-			if(result==EBADMSG){
-				result=EPROTO;
-				goto done;
+			if (result == EBADMSG) {
+				result = EPROTO;
+				ambiguous = rm_call_may_commit(id);
+				goto fail;
 			}
 			goto done;
 		}
@@ -348,8 +362,9 @@ int gh_rm_vm_dealloc(gh_rm_vm*vm){
 	/* An unstarted allocation or a confirmed reset may be deallocated. */
 	if(rm->self_vmid==UINT16_MAX)result=ENODEV;
 	else if(vm->vmid==rm->self_vmid||!vm->vmid||vm->vmid==0xff||vm->vmid==UINT16_MAX)result=EPERM;
-	else if(vm->uncertain||(vm->status>1&&vm->status!=5&&vm->status!=11&&
-		vm->status!=12))result=EBUSY;
+	else if (vm->uncertain ||
+		(vm->status > 1 && vm->status != 5 && vm->status != 11))
+		result = EBUSY;
 	else{
 		uint8_t request[4]={0};
 		gh_put_le16(request,vm->vmid);

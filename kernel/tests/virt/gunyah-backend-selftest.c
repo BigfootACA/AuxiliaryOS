@@ -706,6 +706,16 @@ static void failures(void){
 			check(result==EBUSY&&!m->rm.poisoned,"a known start refusal retains a usable RM channel");
 			check(!gh_engine_ops.shutdown_vm(vm)&&!m->active&&!gh_vm_owned_memory(vm),"a refused start can reset/reclaim/deallocate safely");
 		}else{
+			if(fault==FAULT_RESTORE&&m->assigned<2){
+				if(!result)result=gh_engine_ops.shutdown_vm(vm);
+				check(!result&&m->restored==m->assigned&&!gh_vm_owned_memory(vm),
+					"a single SCM extent completes restore without a partial-failure injection");
+				if(cpu)gh_engine_ops.destroy_vcpu(cpu);
+				if(vm)gh_engine_ops.destroy_vm(vm);
+				check(!m->violation,"single-extent restore preserves SCM/RM resource ordering");
+				if(m->host.refs)retain(m);else free(m);
+				continue;
+			}
 			if(!result&&(fault==FAULT_RUN||fault==FAULT_WIDTH)){
 				virt_exit exit={0};
 				result=gh_engine_ops.run(cpu,0,&exit);
@@ -977,11 +987,23 @@ static void reset_failed_teardown(void){
 	void*vm=NULL,*cpu=NULL;
 	int result=prepare(m,&vm,&cpu,true,FAULT_BYTES);
 	if(!check(!result,"prepare a VM before RESET_FAILED teardown"))goto done;
+	unsigned starts=m->starts;
 	m->fault=FAULT_RESET_FAILED;
 	result=gh_engine_ops.shutdown_vm(vm);
-	check(!result&&m->resets==1&&m->reclaims==1&&!m->active&&!m->rm.poisoned&&
-		!m->violation&&!gh_vm_owned_memory(vm)&&m->clock<1000,
-		"RESET_FAILED is terminal for reset and still deallocates after reclaim");
+	virt_boot retry={.address=0x40000000,.entry=0x40000000,.dtb_offset=0x10000,
+		.dtb_size=16384,.lend=true};
+	check(result==EIO&&m->resets==1&&m->reclaims==0&&!m->restored&&
+		!m->unmapped&&!m->donated&&m->active&&gh_vm_owned_memory(vm)==FAULT_BYTES&&
+		!m->rm.poisoned,
+		"RESET_FAILED during teardown quarantines without reclaim or free");
+	check(gh_engine_ops.halt_vm(vm) == EIO &&
+		gh_engine_ops.reset_vm(vm) == EIO &&
+		gh_engine_ops.boot(vm, &retry) == EIO && m->starts == starts &&
+		gh_engine_ops.shutdown_vm(vm) == EIO && m->reclaims == 0 &&
+		!m->restored && !m->unmapped && !m->donated && m->active &&
+		gh_vm_owned_memory(vm) == FAULT_BYTES &&
+		gh_rm_vm_dealloc(m->rm.vms) == EBUSY && m->active,
+		"RESET_FAILED remains sticky and refuses restart or teardown deallocation");
 done:
 	if(cpu)gh_engine_ops.destroy_vcpu(cpu);
 	if(vm)gh_engine_ops.destroy_vm(vm);

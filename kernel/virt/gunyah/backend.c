@@ -108,7 +108,9 @@ static void break_vm(gh_vm*vm){
 }
 
 static bool unavailable(const gh_vm*vm){
-	return __atomic_load_n(&vm->broken,__ATOMIC_ACQUIRE)||__atomic_load_n(&vm->quarantined,__ATOMIC_ACQUIRE);
+	return __atomic_load_n(&vm->broken, __ATOMIC_ACQUIRE) ||
+		__atomic_load_n(&vm->quarantined, __ATOMIC_ACQUIRE) ||
+		vm->record.status == GH_VM_RESET_FAILED;
 }
 
 static void changed(gh_rm_vm*record){
@@ -146,6 +148,8 @@ static void protocol_error(gh_vm*vm){
 static int call(gh_vm*vm,uint32_t id,const void*request,size_t size,void*reply,size_t capacity,size_t*length){
 	gh_rm*rm=vm->host->rm;
 	if(!vm->record.allocated||!vm->record.vmid||vm->record.vmid==0xff||vm->record.vmid==vm->self_vmid)return EPERM;
+	if (vm->record.status == GH_VM_RESET_FAILED)
+		return EIO;
 	int result=mutex_lock(&rm->lock);
 	if(result)return result;
 	if(vm->record.status==GH_VM_INIT_FAILED&&id!=GH_RM_VM_RESET&&id!=GH_RM_MEM_RECLAIM){

@@ -1063,6 +1063,15 @@ static void duplicate_nodes(void){
 	uint16_t vmid;
 	check(gh_rm_query_vmid(rm,&vmid)==EPROTO&&!rm->poisoned&&rm->reply_error_valid&&rm->reply_error==0x1234,
 		"retain unknown raw RM status without poisoning a complete reply");
+	unknown = (fake_rm){.mode=18};
+	init_fake(rm, &unknown);
+	rm->self_vmid = 3;
+	gh_rm_vm unknown_alloc = { 0 };
+	check(gh_rm_vm_alloc(rm, &unknown_alloc) == EPROTO &&
+		rm->poisoned &&
+		unknown_alloc.uncertain && !unknown_alloc.allocated && !rm->vms &&
+		rm->reply_error_valid && rm->reply_error == 0x1234,
+		"unknown complete VM_ALLOC errors quarantine uncertain allocation ownership");
 	gh_rm_io guarded=fake_io_modern;
 	guarded.vmid_reserved=fake_reserved;
 	reserved=(fake_rm){.mode=19};
