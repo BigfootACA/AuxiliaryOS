@@ -69,7 +69,10 @@ typedef struct pwm_fan{
 	unsigned shutdown_pwm;
 	unsigned initial_state;
 	unsigned empty_windows;
+	unsigned vendor_level;
 	bool vendor;
+	/* The switch is known to be on: a cut that failed leaves it set. */
+	bool switched_on;
 	bool tach_stalled;
 	bool tach_failed;
 	bool supply_enabled;
@@ -103,19 +106,34 @@ static int pwm_fan_supply_set(pwm_fan*fan,bool enable){
 	return r;
 }
 
-/* Cut the fan's power: the switch first, then its supply. Errors are logged, the rest still runs. */
-static void pwm_fan_power_off(pwm_fan*fan){
+/*
+ * Cut the fan's power: the switch first, then its supply. A switch that will
+ * not cut is returned at once: the caller must not then take the PWM away
+ * from a powered fan.
+ */
+static int pwm_fan_power_off(pwm_fan*fan){
 	int r;
-	if(fan->enable&&(r=gpiod_set_value(fan->enable,false))!=0)
-		dev_warn(fan->dev,"failed to cut the fan switch: %s",strerror(r));
+	if(fan->enable){
+		if((r=gpiod_set_value(fan->enable,false))!=0){
+			dev_warn(fan->dev,"failed to cut the fan switch: %s",strerror(r));
+			return r;
+		}
+		fan->switched_on=false;
+	}
 	if(fan->supply_enabled&&(r=pwm_fan_supply_set(fan,false))!=0)
 		dev_warn(fan->dev,"failed to cut the fan supply: %s",strerror(r));
+	return 0;
 }
 
-static int pwm_fan_power_on(pwm_fan*fan){
+static int pwm_fan_power_on(pwm_fan*fan,bool shutdown){
 	int r;
 	if((r=pwm_fan_supply_set(fan,true))!=0)return r;
-	if(fan->enable&&(r=gpiod_set_value(fan->enable,true))!=0)return r;
+	if(fan->enable){
+		/* The reboot notifier may have cut the switch: never power the fan after it. */
+		if(__atomic_load_n(&fan->shutting_down,__ATOMIC_ACQUIRE)&&!shutdown)return ECANCELED;
+		if((r=gpiod_set_value(fan->enable,true))!=0)return r;
+		fan->switched_on=true;
+	}
 	return 0;
 }
 
@@ -134,7 +152,7 @@ static int pwm_fan_apply_locked(pwm_fan*fan,unsigned value,bool shutdown){
 	if(fan->shutting_down&&!shutdown)return ECANCELED;
 	state=fan->pwm_state;
 	if(!value){
-		pwm_fan_power_off(fan);
+		if((r=pwm_fan_power_off(fan))!=0)return r;
 		state.duty_cycle_ns=0;
 		state.enabled=false;
 		if((r=pwm_apply_state(fan->pwm,&state))!=0)return r;
@@ -152,7 +170,7 @@ static int pwm_fan_apply_locked(pwm_fan*fan,unsigned value,bool shutdown){
 	if((r=pwm_apply_state(fan->pwm,&state))!=0)return r;
 	fan->pwm_state=state;
 	fan->pwm_enabled=true;
-	if(stopped&&(r=pwm_fan_power_on(fan))!=0)return r;
+	if(stopped&&(r=pwm_fan_power_on(fan,shutdown))!=0)return r;
 	if(first!=duty){
 		// the spin-up, often a quarter second, slept rather than spun: fan->lock is a mutex
 		if(fan->start_us>=1000)task_msleep((fan->start_us+999)/1000);
@@ -165,13 +183,19 @@ static int pwm_fan_apply_locked(pwm_fan*fan,unsigned value,bool shutdown){
 	return 0;
 }
 
-static void pwm_fan_force_off(pwm_fan*fan);
+static int pwm_fan_force_off(pwm_fan*fan);
+
+/* After a failed change: a fan still switched on keeps its level, any other is at 0. */
+static void pwm_fan_change_failed(pwm_fan*fan,unsigned target){
+	if(target)(void)pwm_fan_force_off(fan);
+	if(!fan->enable||!fan->switched_on)fan->cooling_state=0;
+}
 
 static int pwm_fan_set_pwm(pwm_fan*fan,unsigned value){
 	int r;
 	if(unlikely(!fan))return EINVAL;
 	if((r=mutex_lock(&fan->lock))!=0)return r;
-	if((r=pwm_fan_apply_locked(fan,value,false))!=0)pwm_fan_force_off(fan);
+	if((r=pwm_fan_apply_locked(fan,value,false))!=0)pwm_fan_change_failed(fan,value);
 	mutex_unlock(&fan->lock);
 	return r;
 }
@@ -201,11 +225,8 @@ static int pwm_fan_set_cur_state(thermal_cooling_device*cooling,unsigned state){
 	if(state==fan->cooling_state)r=0;
 	else if((r=pwm_fan_apply_locked(fan,fan->levels[state],false))==0)
 		fan->cooling_state=state;
-	else{
-		/* Any error on a change ends unpowered, the PWM off, at level 0. */
-		pwm_fan_force_off(fan);
-		fan->cooling_state=0;
-	}
+	/* A failed change ends unpowered, the PWM off, at level 0, unless the switch would not cut. */
+	else pwm_fan_change_failed(fan,fan->levels[state]);
 	mutex_unlock(&fan->lock);
 	return r;
 }
@@ -281,6 +302,20 @@ static int pwm_fan_tach_worker(void*arg){
 	return 0;
 }
 
+/* A vendor value: ENOENT when absent, EINVAL unless exactly one cell. */
+static int pwm_fan_vendor_u32(pwm_fan*fan,const char*name,uint32_t*value){
+	fdt tree=of_node_get_fdt(&fan->dev->of);
+	int len=-1;
+	const fdt32_t*v=tree?fdt_getprop(tree,fan->dev->of.node,name,&len):NULL;
+	if(!v)return ENOENT;
+	if(len!=4){
+		dev_err(fan->dev,"%s is not one cell",name);
+		return EINVAL;
+	}
+	*value=fdt32_to_cpu(*v);
+	return 0;
+}
+
 /* Decision 4: the vendor values, each checked; a violation fails the probe. */
 static int pwm_fan_vendor_values(pwm_fan*fan){
 	uint32_t duty=0,period_ns=0,on=0;
@@ -289,24 +324,25 @@ static int pwm_fan_vendor_values(pwm_fan*fan){
 		dev_err(fan->dev,"pwms gives no period");
 		return EINVAL;
 	}
-	if(!of_read_u32(&fan->dev->of,"gpio5-pwm-period-ns",&period_ns)&&period_ns!=period){
-		dev_err(fan->dev,"gpio5-pwm-period-ns %u differs from the pwms period %"FMT_U64,period_ns,period);
+	int r;
+	if((r=pwm_fan_vendor_u32(fan,"gpio5-pwm-period-ns",&period_ns))!=ENOENT&&(r||period_ns!=period)){
+		dev_err(fan->dev,"gpio5-pwm-period-ns differs from the pwms period %"FMT_U64,period);
 		return EINVAL;
 	}
-	if(of_read_u32(&fan->dev->of,"gpio5-pwm-duty-ns",&duty)||!duty||duty>=period){
+	if(pwm_fan_vendor_u32(fan,"gpio5-pwm-duty-ns",&duty)||!duty||duty>=period){
 		dev_err(fan->dev,"gpio5-pwm-duty-ns missing or outside 1 to %"FMT_U64,period-1U);
 		return EINVAL;
 	}
-	if(pwm_fan_property_present(fan->dev,"gpio5-pwm-state")&&
-	   (of_read_u32(&fan->dev->of,"gpio5-pwm-state",&on)||on>1U)){
+	if((r=pwm_fan_vendor_u32(fan,"gpio5-pwm-state",&on))!=ENOENT&&(r||on>1U)){
 		dev_err(fan->dev,"gpio5-pwm-state must be 0 or 1");
 		return EINVAL;
 	}
-	if(pwm_fan_property_present(fan->dev,"cooling-levels"))return 0;
 	/* 64-bit: duty and period are 32-bit values. */
 	value=((uint64_t)duty*PWM_FAN_MAX_PWM+period/2U)/period;
 	if(!value)value=1;
 	if(value>PWM_FAN_MAX_LEVEL_VENDOR)value=PWM_FAN_MAX_LEVEL_VENDOR;
+	fan->vendor_level=(unsigned)value;
+	if(pwm_fan_property_present(fan->dev,"cooling-levels"))return 0;
 	fan->levels=zalloc(3U*sizeof(*fan->levels));
 	if(!fan->levels)return ENOMEM;
 	fan->levels[0]=0;
@@ -341,6 +377,11 @@ static int pwm_fan_parse_levels(pwm_fan*fan){
 		fan->levels[i]=value;
 	}
 	fan->level_count=(unsigned)count;
+	/* The vendor binding needs a level to run at: off and at least one more. */
+	if(fan->vendor&&count<2){
+		dev_err(fan->dev,"cooling-levels needs a level above 0");
+		return EINVAL;
+	}
 	return 0;
 }
 
@@ -366,10 +407,11 @@ static int pwm_fan_parse_properties(pwm_fan*fan){
 	return 0;
 }
 
-static void pwm_fan_force_off(pwm_fan*fan){
+static int pwm_fan_force_off(pwm_fan*fan){
 	pwm_state state;
-	if(!fan||!fan->pwm)return;
-	pwm_fan_power_off(fan);
+	int r;
+	if(!fan||!fan->pwm)return 0;
+	if((r=pwm_fan_power_off(fan))!=0)return r;
 	state=fan->pwm_state;
 	state.duty_cycle_ns=0;
 	state.enabled=false;
@@ -377,18 +419,24 @@ static void pwm_fan_force_off(pwm_fan*fan){
 	fan->pwm_state=state;
 	fan->pwm_enabled=false;
 	__atomic_store_n(&fan->pwm_value,0U,__ATOMIC_RELAXED);
+	return 0;
 }
 
 static void pwm_fan_reboot(kern_reboot_notify_data*notify){
 	pwm_fan*fan=notify?notify->data:NULL;
 	if(!fan)return;
 	__atomic_store_n(&fan->shutting_down,true,__ATOMIC_RELEASE);
-	/* One GPIO write, atomic against the driver's own writes, all made under the lock. */
-	if(fan->enable&&!fan->shutdown_pwm)(void)gpiod_set_value(fan->enable,false);
-	if(mutex_lock_uninterruptible_timeout(&fan->lock,PWM_FAN_REBOOT_LOCK_MS)!=0)return;
-	if(fan->shutdown_pwm)
+	/* A switched fan is always cut, first, without the lock: one GPIO write. */
+	if(fan->enable)(void)gpiod_set_value(fan->enable,false);
+	if(mutex_lock_uninterruptible_timeout(&fan->lock,PWM_FAN_REBOOT_LOCK_MS)!=0){
+		/* A change in flight may have raised it again before it saw shutting_down. */
+		if(fan->enable)(void)gpiod_set_value(fan->enable,false);
+		return;
+	}
+	/* fan-shutdown-percent keeps a fan without a switch turning, as Linux does; a switched fan stays off. */
+	if(fan->shutdown_pwm&&!fan->enable)
 		(void)pwm_fan_apply_locked(fan,fan->shutdown_pwm,true);
-	else pwm_fan_force_off(fan);
+	else (void)pwm_fan_force_off(fan);
 	mutex_unlock(&fan->lock);
 }
 
@@ -411,18 +459,21 @@ static void pwm_fan_stop_tach(pwm_fan*fan){
 	}
 }
 
-static void pwm_fan_cleanup(pwm_fan*fan){
-	if(!fan)return;
-	if(fan->hwmon_registered&&!hwmon_device_unregister(&fan->hwmon))fan->hwmon_registered=false;
-	if(fan->cooling.registered)
-		(void)thermal_cooling_device_unregister(&fan->cooling);
+/* Fails, freeing nothing, while a reading or the cooling device is still in use. */
+static int pwm_fan_cleanup(pwm_fan*fan){
+	int r;
+	if(!fan)return 0;
+	if(fan->hwmon_registered){
+		if((r=hwmon_device_unregister(&fan->hwmon))!=0)return r;
+		fan->hwmon_registered=false;
+	}
+	if(fan->cooling.registered&&(r=thermal_cooling_device_unregister(&fan->cooling))!=0)return r;
 	if(fan->notifier_registered)(void)kern_reboot_notify_unregister(REBOOT_PRIO_PRE,pwm_fan_reboot,fan);
 	fan->notifier_registered=false;
 	pwm_fan_stop_tach(fan);
-	if(mutex_lock(&fan->lock)==0){
-		pwm_fan_force_off(fan);
-		mutex_unlock(&fan->lock);
-	}
+	mutex_lock_uninterruptible(&fan->lock);
+	(void)pwm_fan_force_off(fan);
+	mutex_unlock(&fan->lock);
 	if(fan->pwm){
 		pwm_put(fan->pwm);
 		fan->pwm=NULL;
@@ -442,6 +493,7 @@ static void pwm_fan_cleanup(pwm_fan*fan){
 	free(fan->levels);
 	fan->levels=NULL;
 	fan->level_count=0;
+	return 0;
 }
 
 static const hwmon_channel_info pwm_fan_channels[]={
@@ -532,8 +584,13 @@ static int pwm_fan_probe(device*dev){
 	}
 	/* Linux starts at the top level for a thermal zone to lower; the vendor binding says itself. */
 	fan->initial_state=fan->level_count-1U;
-	/* Decision 3: the vendor level until a vote owns the fan, whatever gpio5-pwm-state says. */
-	if(fan->vendor)fan->initial_state=1;
+	/* Decision 3: the vendor level until a vote owns the fan, whatever gpio5-pwm-state says;
+	   with cooling-levels, the lowest level at or above it. */
+	if(fan->vendor){
+		fan->initial_state=fan->level_count-1U;
+		for(unsigned i=1;i<fan->level_count;i++)
+			if(fan->levels[i]>=fan->vendor_level){fan->initial_state=i;break;}
+	}
 	initial=fan->levels[fan->initial_state];
 	if((r=pwm_fan_set_pwm(fan,initial))!=0)goto fail;
 	fan->cooling_state=fan->initial_state;
@@ -546,17 +603,7 @@ static int pwm_fan_probe(device*dev){
 		.private=fan,
 	};
 	if((r=thermal_cooling_device_register(&fan->cooling))!=0)goto fail;
-	fan->hwmon=(hwmon_device){
-		.name=dev->id,
-		.dev=dev,
-		.ops=&pwm_fan_hwmon_ops,
-		.channel_info=fan->tach_irq_registered?pwm_fan_channels:pwm_fan_pwm_channel,
-		.channel_count=fan->tach_irq_registered?ARRAY_SIZE(pwm_fan_channels):1U,
-		.private=fan,
-	};
-	if((r=hwmon_device_register(&fan->hwmon))!=0)goto fail;
-	fan->hwmon_registered=true;
-	/* No fatal probe path follows task creation; boot probes precede sched_start. */
+	/* Boot probes precede sched_start; a failure after this joins the worker in cleanup. */
 	if(fan->tach_irq_registered){
 		worker=task_create_kernel_ex(
 			"pwm-fan-tach",
@@ -577,6 +624,17 @@ static int pwm_fan_probe(device*dev){
 			fan->tach_irq_registered=false;
 		}else fan->tach_worker=worker;
 	}
+	/* After the worker, so a fan whose worker could not start publishes no fan1_input. */
+	fan->hwmon=(hwmon_device){
+		.name=dev->id,
+		.dev=dev,
+		.ops=&pwm_fan_hwmon_ops,
+		.channel_info=fan->tach_irq_registered?pwm_fan_channels:pwm_fan_pwm_channel,
+		.channel_count=fan->tach_irq_registered?ARRAY_SIZE(pwm_fan_channels):1U,
+		.private=fan,
+	};
+	if((r=hwmon_device_register(&fan->hwmon))!=0)goto fail;
+	fan->hwmon_registered=true;
 	dev_info(
 		dev,
 		"PWM fan (%u cooling states, period %"FMT_U64" ns%s)",
@@ -609,8 +667,7 @@ thermal_cooling_device*pwm_fan_cooling(device*dev){
 
 static int pwm_fan_remove(device*dev){
 	if(unlikely(!dev||!dev->data))return EINVAL;
-	pwm_fan_cleanup(dev->data);
-	return 0;
+	return pwm_fan_cleanup(dev->data);
 }
 
 #endif
