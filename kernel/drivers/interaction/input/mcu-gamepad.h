@@ -13,6 +13,8 @@
 #include<kernel/tty/serdev.h>
 #include"mcu-gamepad-proto.h"
 
+typedef struct mcu_poweroff mcu_poweroff;
+
 typedef struct mcu_gamepad{
 	device*dev;
 	struct serdev_device*serdev;
@@ -20,14 +22,22 @@ typedef struct mcu_gamepad{
 	/* The node whose default and sleep states power the MCU. */
 	of_node power;
 	unsigned baud;
-	/* Guards the protocol and the input reports. */
-	spinlock lock;
+	/*
+	 * Guards the protocol, the input reports and quiet. A mutex: receive
+	 * runs in process context, and reports are dispatched with interrupts on.
+	 */
+	mutex rx_lock;
 	mcu_proto proto;
 	completion hello;
 	work_struct answer_work;
 	/* 100 ms without a valid frame while configured. */
 	delayed_work silence;
-	bool stopping,opened,input_registered,configured;
+	/* Made at probe; handed to a failing power-off, or freed by the stop. */
+	mcu_poweroff*off;
+	/* Quiet: nothing is reported, parsed or answered (stop, suspend). */
+	bool quiet,opened,input_registered,configured;
+	/* A suspend's close failed: the next resume retries it first. */
+	bool close_pending;
 	/* Counts, for the selftest and the log. */
 	uint64_t hellos,reports,silences;
 }mcu_gamepad;
