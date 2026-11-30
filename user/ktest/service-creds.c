@@ -109,9 +109,13 @@ static bool ids_match(const unsigned long ids[4],unsigned long expected){
 }
 
 static bool credential_id_selftest(void){
-	const char sample[]="Uid:\t993\t0\t993\t993\nGid:\t993\t993\t0\t993\n";
+	const char good[]="Uid:\t993\t993\t993\t993\nGid:\t993\t993\t993\t993\n";
+	const char bad[]="Uid:\t993\t0\t993\t993\nGid:\t993\t993\t0\t993\n";
 	unsigned long uid[4]={0},gid[4]={0};
-	return status_ids(sample,"Uid",uid)&&status_ids(sample,"Gid",gid)&&
+	if(!status_ids(good,"Uid",uid)||!status_ids(good,"Gid",gid)||
+		!ids_match(uid,993)||!ids_match(gid,993))return false;
+	memset(uid,0,sizeof(uid));memset(gid,0,sizeof(gid));
+	return status_ids(bad,"Uid",uid)&&status_ids(bad,"Gid",gid)&&
 		!ids_match(uid,993)&&!ids_match(gid,993);
 }
 
