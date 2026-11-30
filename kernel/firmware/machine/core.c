@@ -638,7 +638,9 @@ static int info_read(ipcbus_writer*w,const ipcbus_kread*read,void*priv){
 }
 
 static void machine_bus_init(void){
-	int r=ipcbus_kproperty_create_lazy("/kernel/firmware/machine","Info",0,0444,NULL,info_read,NULL,&info_property);
+	/* Read-only state: only this reader produces it, for root as for anyone. */
+	int r=ipcbus_kproperty_create_lazy("/kernel/firmware/machine","Info",IPCBUS_PROP_READONLY,0444,NULL,
+		info_read,NULL,&info_property);
 	if(r)log_warn("machine description Info: %s",strerror(r));
 }
 

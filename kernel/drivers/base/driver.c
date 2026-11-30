@@ -313,6 +313,7 @@ static void scan_described(driver_scan_index*index,device*parent,of_node*node){
 	}
 }
 
+#ifdef CONFIG_FULL_SELFTEST
 int driver_scan_test_node(of_node*node,device**created,int max){
 	driver_scan_index index;
 	int count=0;
@@ -336,6 +337,7 @@ int driver_scan_test_node(of_node*node,device**created,int max){
 	driver_scan_index_free(&index);
 	return count;
 }
+#endif
 
 void driver_scan_all(void){
 	driver_scan_index index;

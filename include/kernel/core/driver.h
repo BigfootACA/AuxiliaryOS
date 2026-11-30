@@ -357,7 +357,9 @@ extern void device_bus_snapshot_put(device**devices,size_t count);
  * driver_scan_all() does for every node, and returns how many devices exist
  * for node's described children, up to max of them in created.
  */
+#ifdef CONFIG_FULL_SELFTEST
 extern int driver_scan_test_node(of_node*node,device**created,int max);
+#endif
 extern void device_retranslate(device*dev);
 extern void device_retranslate_locked(device*dev);
 extern void driver_scan_all(void);
