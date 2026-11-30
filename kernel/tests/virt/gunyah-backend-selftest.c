@@ -50,6 +50,7 @@ typedef struct model{
 	unsigned fragments;
 	uint64_t clock;
 	unsigned assigned,restored,restore_attempts,restore_fail_at,bells,phase,runs,entries;
+	unsigned int sends;
 	unsigned unmapped,donated;
 	unsigned resets,starts,reclaims,premature_reclaims;
 	unsigned resources,contexts;
@@ -64,6 +65,9 @@ typedef struct model{
 	bool active,shared,configured,running,lend,demo,retry;
 	bool demand,extent_owned,no_context,init_failed,initialized,ready,early_ready;
 	bool accepted_start;
+	bool reset_failed_ready,reset_failed_exit,reset_failed_share,reset_failed_assign;
+	unsigned int share_failures,assign_failures;
+	bool assign_after_reset;
 	bool violation;
 	model_irq irq;
 	bool park;
@@ -144,6 +148,7 @@ static void response(model*m,uint32_t error,const void*data,size_t size){
 static int send(void*data,const void*packet,size_t length,bool push,gh_rm_io_status*status){
 	model*m=data;
 	const uint8_t*p=packet;
+	m->sends++;
 	if(status)*status=(gh_rm_io_status){.raw=0,.valid=true,.queue_ready=true};
 	if(length<8||p[0]!=0x21)return EPROTO;
 	if((p[1]&3)==1){
@@ -187,6 +192,14 @@ static int send(void*data,const void*packet,size_t length,bool push,gh_rm_io_sta
 			if(matched!=entries) {
 				m->violation=true;
 			}
+			if(m->reset_failed_share){
+				if(!m->share_failures++){
+					notification(m,GH_VM_RESET_FAILED);
+					if(status)status->queue_ready=false;
+					return EAGAIN;
+				}
+				return EIO;
+			}
 			m->shared=true;
 			if(m->fault==FAULT_SHARE_PROTOCOL)return EPROTO;
 			if(m->fault==FAULT_SHARE)return 0;
@@ -223,7 +236,8 @@ static int send(void*data,const void*packet,size_t length,bool push,gh_rm_io_sta
 			}
 			if(m->early_ready)notification(m,2);
 			response(m,0,NULL,0);
-			if(!m->early_ready&&m->fault!=FAULT_READY_LOST)notification(m,2);
+			if(m->reset_failed_ready)notification(m,GH_VM_RESET_FAILED);
+			else if(!m->early_ready&&m->fault!=FAULT_READY_LOST)notification(m,2);
 			return 0;
 		case GH_RM_VM_BOOT_CONTEXT:
 			m->contexts++;
@@ -280,7 +294,9 @@ static int send(void*data,const void*packet,size_t length,bool push,gh_rm_io_sta
 			if(m->size!=8||m->request[2]!=1||gh_get_le32(m->request+4)!=3)m->violation=true;
 			m->running=false;
 			if(m->fault==FAULT_STOP)return 0;
-			notification(m,9);break;
+			if(m->reset_failed_exit)notification(m,GH_VM_RESET_FAILED);
+			else notification(m,9);
+			break;
 		case GH_RM_VM_RESET:
 			m->resets++;
 			if(m->running||(!m->demand&&(!m->shared||m->restored)))m->violation=true;
@@ -351,6 +367,13 @@ static const gh_rm_io io={.send=send,.recv=receive,.now=clock_ms,.yield=yield,
 static int assign(void*data,uint64_t address,size_t size,uint64_t*owners,uint16_t guest,bool lend,bool reclaim){
 	model*m=data;
 	if(!address||!size||(address|size)&4095||guest!=m->vmid)m->violation=true;
+	if(!reclaim&&m->reset_failed_assign&&!m->assign_failures++){
+		notification(m,GH_VM_RESET_FAILED);
+		if(!mutex_is_locked(&m->rm.lock)&&!gh_rm_poll(&m->rm)&&m->rm.vms&&
+			m->rm.vms->status==GH_VM_RESET_FAILED){
+			m->assign_after_reset=true;
+		}
+	}
 	if(reclaim){
 		if(m->extent_owned||m->initialized||m->running||m->shared||*owners==(UINT64_C(1)<<3))m->violation=true;
 		unsigned i;
@@ -943,11 +966,19 @@ static void legacy_failures(void){
 			check(result==ETIMEDOUT&&!m->restored&&gh_vm_owned_memory(vm)==FAULT_BYTES,
 				"legacy reclaim timeout quarantines the parcel and backing");
 		}else{
-			if(!result)result=gh_engine_ops.halt_vm(vm);
-			if(!result)result=gh_engine_ops.reset_vm(vm);
-			check(result==EIO&&m->restore_attempts>=2&&m->restored==1&&
-				!m->returned[1]&&gh_vm_owned_memory(vm)==bytes,
-				"legacy reclaim failure after one restored extent retains all backing");
+			if(faults[i]==FAULT_RESTORE&&m->assigned<2){
+				if(!result)result=gh_engine_ops.halt_vm(vm);
+				if(!result)result=gh_engine_ops.reset_vm(vm);
+				if(!result)result=gh_engine_ops.shutdown_vm(vm);
+				check(!result&&m->restored==m->assigned&&!gh_vm_owned_memory(vm),
+					"legacy single-extent restore completes without a partial failure");
+			}else{
+				if(!result)result=gh_engine_ops.halt_vm(vm);
+				if(!result)result=gh_engine_ops.reset_vm(vm);
+				check(result==EIO&&m->restore_attempts>=2&&m->restored==1&&
+					!m->returned[1]&&gh_vm_owned_memory(vm)==bytes,
+					"legacy reclaim failure after one restored extent retains all backing");
+			}
 		}
 		if(cpu)gh_engine_ops.destroy_vcpu(cpu);
 		if(vm)gh_engine_ops.destroy_vm(vm);
@@ -1008,6 +1039,291 @@ done:
 	if(cpu)gh_engine_ops.destroy_vcpu(cpu);
 	if(vm)gh_engine_ops.destroy_vm(vm);
 	if(m->host.refs)retain(m);else free(m);
+}
+
+struct rm_lock_race {
+	void *vm;
+	completion entered;
+	int result;
+	bool boot;
+	virt_boot boot_args;
+};
+
+static int rm_lock_race_worker(void *data)
+{
+	struct rm_lock_race *race = data;
+
+	complete(&race->entered);
+	race->result = race->boot ? gh_engine_ops.boot(race->vm, &race->boot_args) :
+		gh_engine_ops.halt_vm(race->vm);
+	return 0;
+}
+
+static bool rm_lock_waiter_present(model *m)
+{
+	bool waiting;
+
+	sched_lock_acquire();
+	waiting = m->rm.lock.wait.waiters.head != NULL;
+	sched_lock_release();
+	return waiting;
+}
+
+static void reset_failed_lock_race(void)
+{
+	model *m = new_model(FAULT_NONE);
+	void *vm = NULL, *cpu = NULL;
+	struct rm_lock_race race;
+	task *worker;
+	int result, worker_result = EINPROGRESS;
+	unsigned int sends;
+
+	if (!check(!!m, "allocate RESET_FAILED lock race model"))
+		return;
+	result = prepare(m, &vm, &cpu, false, FAULT_BYTES);
+	if (!check(!result, "start a VM before the RESET_FAILED lock race"))
+		goto done;
+	sends = m->sends;
+	race = (struct rm_lock_race){
+		.vm = vm,
+		.result = EINPROGRESS,
+	};
+	completion_init(&race.entered, "gunyah-rm-lock-race");
+	if (!check(!mutex_lock(&m->rm.lock),
+			"hold the RM lock before the racing caller"))
+		goto done;
+	worker = task_create_kernel_ex("gunyah-rm-lock-race", rm_lock_race_worker,
+		&race, TASK_PRIORITY_DEFAULT, false);
+	if (!check(worker && !task_start(worker),
+			"start the caller blocked on the RM lock")) {
+		mutex_unlock(&m->rm.lock);
+		if (worker)
+			task_free(worker);
+		goto done;
+	}
+	check(!selftest_wait_completion(&race.entered),
+		"caller starts the RM lock race");
+	selftest_wait_while(!rm_lock_waiter_present(m))
+		task_yield();
+	check(rm_lock_waiter_present(m),
+		"caller is queued on the RM lock after the early check");
+	notification(m, GH_VM_RESET_FAILED);
+	check(!gh_rm_poll(&m->rm) && m->rm.vms &&
+		m->rm.vms->status == GH_VM_RESET_FAILED,
+		"poll path publishes RESET_FAILED while the caller waits");
+	mutex_unlock(&m->rm.lock);
+	selftest_task_join(worker, &worker_result);
+	check(worker_result == 0 && race.result == EIO && m->sends == sends,
+		"a caller queued behind RESET_FAILED sends no RPC");
+	{
+		model *boot_m = new_model(FAULT_NONE);
+		void *boot_vm = NULL, *boot_cpu = NULL;
+		struct rm_lock_race boot_race;
+		task *boot_worker = NULL;
+		int boot_worker_result = EINPROGRESS;
+		unsigned int boot_sends, boot_starts;
+
+		if (!check(!!boot_m, "allocate RESET_FAILED boot lock race model"))
+			goto boot_done;
+		result = prepare(boot_m, &boot_vm, &boot_cpu, false, FAULT_BYTES);
+		if (!check(!result, "start a VM before the RESET_FAILED boot race"))
+			goto boot_done;
+		if (!check(!gh_engine_ops.halt_vm(boot_vm) &&
+				!gh_engine_ops.reset_vm(boot_vm),
+				"reset a VM before the RESET_FAILED boot race"))
+			goto boot_done;
+		boot_sends = boot_m->sends;
+		boot_starts = boot_m->starts;
+		boot_race = (struct rm_lock_race){
+			.vm = boot_vm,
+			.result = EINPROGRESS,
+			.boot = true,
+			.boot_args = {
+				.address = 0x40000000,
+				.entry = 0x40000000,
+				.dtb_offset = 0x10000,
+				.dtb_size = 16384,
+				.lend = false,
+			},
+		};
+		completion_init(&boot_race.entered, "gunyah-rm-boot-lock-race");
+		if (!check(!mutex_lock(&boot_m->rm.lock),
+				"hold the RM lock before the racing boot caller"))
+			goto boot_done;
+		boot_worker = task_create_kernel_ex("gunyah-rm-boot-lock-race",
+			rm_lock_race_worker, &boot_race, TASK_PRIORITY_DEFAULT, false);
+		if (!check(boot_worker && !task_start(boot_worker),
+				"start the boot caller blocked on the RM lock")) {
+			mutex_unlock(&boot_m->rm.lock);
+			if (boot_worker)
+				task_free(boot_worker);
+			boot_worker = NULL;
+			goto boot_done;
+		}
+		check(!selftest_wait_completion(&boot_race.entered),
+			"boot caller starts the RM lock race");
+		selftest_wait_while(!rm_lock_waiter_present(boot_m))
+			task_yield();
+		check(rm_lock_waiter_present(boot_m),
+			"boot caller is queued on the RM lock after the early check");
+		notification(boot_m, GH_VM_RESET_FAILED);
+		check(!gh_rm_poll(&boot_m->rm) && boot_m->rm.vms &&
+			boot_m->rm.vms->status == GH_VM_RESET_FAILED,
+			"boot race publishes RESET_FAILED while the caller waits");
+		mutex_unlock(&boot_m->rm.lock);
+		selftest_task_join(boot_worker, &boot_worker_result);
+		check(boot_worker_result == 0 && boot_race.result == EIO &&
+			boot_m->sends == boot_sends && boot_m->starts == boot_starts &&
+			boot_m->rm.vms->status == GH_VM_RESET_FAILED,
+			"boot caller queued behind RESET_FAILED sends no START or RM RPC");
+boot_done:
+		if (boot_cpu)
+			gh_engine_ops.destroy_vcpu(boot_cpu);
+		if (boot_vm)
+			gh_engine_ops.destroy_vm(boot_vm);
+		if (boot_m && boot_m->host.refs)
+			retain(boot_m);
+		else if (boot_m)
+			free(boot_m);
+	}
+	{
+		model *ready_m = new_model(FAULT_NONE);
+		void *ready_vm = NULL, *ready_cpu = NULL;
+
+		if (!check(!!ready_m, "allocate RESET_FAILED READY wait model"))
+			goto ready_done;
+		ready_m->reset_failed_ready = true;
+		result = prepare(ready_m, &ready_vm, &ready_cpu, false, FAULT_BYTES);
+		check(result == EIO && ready_vm && ready_m->rm.vms &&
+			ready_m->rm.vms->status == GH_VM_RESET_FAILED &&
+			!ready_m->rm.vms->uncertain && !ready_m->rm.poisoned,
+			"RESET_FAILED during INIT/READY wait returns EIO without poisoning RM");
+ready_done:
+		if (ready_cpu)
+			gh_engine_ops.destroy_vcpu(ready_cpu);
+		if (ready_vm)
+			gh_engine_ops.destroy_vm(ready_vm);
+		if (ready_m && ready_m->host.refs)
+			retain(ready_m);
+		else if (ready_m)
+			free(ready_m);
+	}
+	{
+		model *exit_m = new_model(FAULT_NONE);
+		void *exit_vm = NULL, *exit_cpu = NULL;
+
+		if (!check(!!exit_m, "allocate RESET_FAILED EXITED wait model"))
+			goto exit_done;
+		result = prepare(exit_m, &exit_vm, &exit_cpu, false, FAULT_BYTES);
+		if (!check(!result, "start a VM before the RESET_FAILED EXITED wait"))
+			goto exit_done;
+		exit_m->reset_failed_exit = true;
+		result = gh_engine_ops.halt_vm(exit_vm);
+		check(result == EIO && exit_m->rm.vms &&
+			exit_m->rm.vms->status == GH_VM_RESET_FAILED &&
+			!exit_m->rm.vms->uncertain && !exit_m->rm.poisoned,
+			"RESET_FAILED during STOP/EXITED wait returns EIO without poisoning RM");
+exit_done:
+		if (exit_cpu)
+			gh_engine_ops.destroy_vcpu(exit_cpu);
+		if (exit_vm)
+			gh_engine_ops.destroy_vm(exit_vm);
+		if (exit_m && exit_m->host.refs)
+			retain(exit_m);
+		else if (exit_m)
+			free(exit_m);
+	}
+done:
+	if (cpu)
+		gh_engine_ops.destroy_vcpu(cpu);
+	if (vm)
+		gh_engine_ops.destroy_vm(vm);
+	if (m->host.refs)
+		retain(m);
+	else
+		free(m);
+}
+
+static void reset_failed_share(void)
+{
+	model *m = new_model(FAULT_NONE);
+	void *vm = NULL, *cpu = NULL;
+	virt_boot boot = {
+		.address = 0x40000000,
+		.entry = 0x40000000,
+		.dtb_offset = 0x10000,
+		.dtb_size = 16384,
+		.lend = false,
+	};
+	int result;
+	unsigned restores;
+
+	if (!check(!!m, "allocate RESET_FAILED share model"))
+		return;
+	result = prepare(m, &vm, &cpu, false, FAULT_BYTES);
+	if (!check(!result, "start a VM before the RESET_FAILED share race"))
+		goto done;
+	if (!check(!gh_engine_ops.halt_vm(vm) && !gh_engine_ops.reset_vm(vm),
+			"reset a VM before the RESET_FAILED share race"))
+		goto done;
+	restores = m->restored;
+	m->reset_failed_share = true;
+	result = gh_engine_ops.boot(vm, &boot);
+	check(result == EIO && m->restored == restores && gh_vm_owned_memory(vm) == FAULT_BYTES &&
+		m->rm.vms && m->rm.vms->status == GH_VM_RESET_FAILED,
+		"RESET_FAILED during share preserves backing without SCM restore");
+	notification(m, GH_VM_READY);
+	check(!gh_rm_poll(&m->rm) && m->rm.vms &&
+		m->rm.vms->status == GH_VM_RESET_FAILED,
+		"a later VM status cannot clear RESET_FAILED");
+done:
+	if (cpu)
+		gh_engine_ops.destroy_vcpu(cpu);
+	if (vm)
+		gh_engine_ops.destroy_vm(vm);
+	if (m->host.refs)
+		retain(m);
+	else
+		free(m);
+}
+
+static void reset_failed_assign(void)
+{
+	model *m = new_model(FAULT_NONE);
+	void *vm = NULL, *cpu = NULL;
+	virt_boot boot = {
+		.address = 0x40000000,
+		.entry = 0x40000000,
+		.dtb_offset = 0x10000,
+		.dtb_size = 16384,
+		.lend = false,
+	};
+	int result;
+	unsigned int assigned;
+
+	if (!check(!!m, "allocate RESET_FAILED pre-assign model"))
+		return;
+	result = prepare(m, &vm, &cpu, false, FAULT_BYTES);
+	if (!check(!result, "start a VM before the RESET_FAILED pre-assign race"))
+		goto done;
+	if (!check(!gh_engine_ops.halt_vm(vm) && !gh_engine_ops.reset_vm(vm),
+			"reset a VM before the RESET_FAILED pre-assign race"))
+		goto done;
+	assigned = m->assigned;
+	m->reset_failed_assign = true;
+	result = gh_engine_ops.boot(vm, &boot);
+	check(result == EIO && !m->assign_after_reset && m->assigned > assigned && m->rm.vms &&
+		m->rm.vms->status == GH_VM_RESET_FAILED,
+		"RESET_FAILED is ordered after an in-flight SCM assign");
+done:
+	if (cpu)
+		gh_engine_ops.destroy_vcpu(cpu);
+	if (vm)
+		gh_engine_ops.destroy_vm(vm);
+	if (m->host.refs)
+		retain(m);
+	else
+		free(m);
 }
 
 static void async_failures(void){
@@ -1265,6 +1581,9 @@ static int selftest(void){
 	legacy_failures();
 	init_failures();
 	reset_failed_teardown();
+	reset_failed_lock_race();
+	reset_failed_share();
+	reset_failed_assign();
 	async_failures();
 	reboot_vm(false);
 	reboot_vm(true);

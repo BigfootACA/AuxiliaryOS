@@ -55,6 +55,7 @@ static int notify(gh_rm*rm){
 	for(gh_rm_vm*vm=rm->vms;vm;vm=vm->next)if(vm->vmid==vmid){
 		if(rm->message.id==GH_RM_VM_STATUS)log_debug("VM %u status=%u",vmid,status);
 		else log_debug("VM %u exited type=%u reason-bytes=%u",vmid,gh_get_le16(m->data+2),gh_get_le32(m->data+4));
+		if(vm->status==GH_VM_RESET_FAILED)continue;
 		if(m->id==GH_RM_VM_EXITED&&vm->status>=GH_VM_RESETTING)continue;
 		vm->status=status;
 		if(vm->changed)vm->changed(vm);

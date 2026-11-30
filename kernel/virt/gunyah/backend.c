@@ -116,6 +116,10 @@ static bool unavailable(const gh_vm*vm){
 static void changed(gh_rm_vm*record){
 	gh_vm*vm=record->owner;
 	if(record->uncertain)break_vm(vm);
+	if(record->status==GH_VM_RESET_FAILED){
+		__atomic_store_n(&vm->quarantined,true,__ATOMIC_RELEASE);
+		break_vm(vm);
+	}
 	if(record->status==GH_VM_INIT_FAILED||record->status==GH_VM_EXITED||
 		record->status==GH_VM_RESET||record->status==GH_VM_RESET_FAILED){
 		__atomic_store_n(&vm->running,false,__ATOMIC_RELEASE);
@@ -152,6 +156,10 @@ static int call(gh_vm*vm,uint32_t id,const void*request,size_t size,void*reply,s
 		return EIO;
 	int result=mutex_lock(&rm->lock);
 	if(result)return result;
+	if (unavailable(vm)) {
+		mutex_unlock(&rm->lock);
+		return EIO;
+	}
 	if(vm->record.status==GH_VM_INIT_FAILED&&id!=GH_RM_VM_RESET&&id!=GH_RM_MEM_RECLAIM){
 		mutex_unlock(&rm->lock);
 		return ENOEXEC;
@@ -175,7 +183,8 @@ static int set_status(gh_vm*vm,unsigned status){
 	gh_rm*rm=vm->host->rm;
 	int result=mutex_lock_uninterruptible(&rm->lock);
 	if(result)return result;
-	if(vm->record.status==GH_VM_INIT_FAILED&&status!=GH_VM_LOAD)result=ENOEXEC;
+	if(vm->record.status==GH_VM_RESET_FAILED)result=EIO;
+	else if(vm->record.status==GH_VM_INIT_FAILED&&status!=GH_VM_LOAD)result=ENOEXEC;
 	else if(vm->record.status==GH_VM_EXITED||(vm->record.status==GH_VM_RESET&&status!=GH_VM_LOAD))result=ESHUTDOWN;
 	else{
 		vm->record.status=status;
@@ -190,8 +199,8 @@ static int wait_status(gh_vm*vm,unsigned status){
 	int result=mutex_lock(&rm->lock);
 	if(result)return result;
 	uint64_t start=rm->io->now(rm->data);
-	while(vm->record.status!=status&&!(status==GH_VM_RESET&&
-		vm->record.status==GH_VM_RESET_FAILED)){
+	while(vm->record.status!=status){
+		if(vm->record.status==GH_VM_RESET_FAILED){result=EIO;break;}
 		if(status==GH_VM_READY&&vm->record.status==GH_VM_INIT_FAILED){result=ENOEXEC;break;}
 		if(status==GH_VM_READY&&(vm->record.status==GH_VM_EXITED||vm->record.status==GH_VM_RESET)){
 			result=ESHUTDOWN;
@@ -199,12 +208,13 @@ static int wait_status(gh_vm*vm,unsigned status){
 		}
 		result=gh_rm_poll(rm);
 		if(result&&result!=EAGAIN)break;
-		if(vm->record.status==status||(status==GH_VM_RESET&&
-			vm->record.status==GH_VM_RESET_FAILED)){result=0;break;}
+		if(vm->record.status==GH_VM_RESET_FAILED){result=EIO;break;}
+		if(vm->record.status==status){result=0;break;}
 		if(rm->io->now(rm->data)-start>=1000){result=ETIMEDOUT;break;}
 		rm->io->yield(rm->data);
 	}
-	if(result&&result!=ENOEXEC&&result!=ESHUTDOWN){
+	if(result&&result!=ENOEXEC&&result!=ESHUTDOWN&&
+		vm->record.status!=GH_VM_RESET_FAILED){
 		vm->record.uncertain=true;
 		rm->poisoned=true;
 		break_vm(vm);
@@ -276,6 +286,18 @@ static int copy_memory(void*backend,size_t offset,void*data,size_t size,bool wri
 	return 0;
 }
 
+static int assign_extent(gh_vm*vm,uint64_t address,size_t size,uint64_t*owners,bool reclaim){
+	gh_rm*rm=vm->host->rm;
+	int result=mutex_lock_uninterruptible(&rm->lock);
+	if(!result){
+		if(unavailable(vm))result=EIO;
+		else result=vm->host->ops->assign(vm->host->data,address,size,owners,
+			vm->record.vmid,vm->lend,reclaim);
+		mutex_unlock(&rm->lock);
+	}
+	return result;
+}
+
 static int assign(gh_vm*vm,bool reclaim){
 	unsigned changed=0;
 	for(unsigned i=0;i<vm->extent_count;i++){
@@ -284,8 +306,7 @@ static int assign(gh_vm*vm,bool reclaim){
 		if(c->state==GH_EXTENT_UNKNOWN||c->state==GH_EXTENT_ASSIGNING)return EIO;
 		uint64_t owners=c->confirmed_owners;
 		c->state=reclaim?GH_EXTENT_RESTORING:GH_EXTENT_ASSIGNING;
-		int result=vm->host->ops->assign(vm->host->data,c->address,c->size,&owners,
-			vm->record.vmid,vm->lend,reclaim);
+		int result=assign_extent(vm,c->address,c->size,&owners,reclaim);
 		if(result){
 			c->state=GH_EXTENT_UNKNOWN;
 			log_error("VM %u SCM %s extent=%u size=0x%zx result=%d",vm->record.vmid,
@@ -295,8 +316,8 @@ static int assign(gh_vm*vm,bool reclaim){
 					gh_extent*previous=&vm->extents[--changed];
 					uint64_t restored=previous->confirmed_owners;
 					previous->state=GH_EXTENT_RESTORING;
-					int rollback=vm->host->ops->assign(vm->host->data,previous->address,previous->size,
-						&restored,vm->record.vmid,vm->lend,true);
+					int rollback=assign_extent(vm,previous->address,previous->size,
+						&restored,true);
 					if(rollback){previous->state=GH_EXTENT_UNKNOWN;break_vm(vm);return rollback;}
 					previous->owners=previous->confirmed_owners=restored;
 					previous->state=GH_EXTENT_CONFIRMED;
