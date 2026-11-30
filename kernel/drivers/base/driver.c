@@ -40,6 +40,7 @@
 #include<kernel/time/timer.h>
 #include<kernel/firmware/machine-description.h>
 #include<kernel/tty/serdev.h>
+#include<kernel/tty/tty.h>
 #include"bus-private.h"
 #include"pm-private.h"
 
@@ -733,6 +734,9 @@ int driver_call_probe(device*dev){
 	}
 	device_handoff_mutation_end();
 	if(reprobe)(void)device_probe_held_children(dev);
+	/* A UART that fell back from serdev after the tty population gets its own root-only tty now. */
+	if(!error&&dev->driver->type==DRIVER_SERIAL&&dev->features.tty_restricted&&tty_is_initialized())
+		(void)tty_populate_backend(dev);
 	device_trace_probe(dev,"complete");
 	return error;
 }

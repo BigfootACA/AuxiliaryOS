@@ -160,7 +160,8 @@ extern int msm_geni_uart_serdev_add(geni_port*port);
 /*
  * After setup: reserve the UART's tty name in both modes, then make it a
  * serdev controller when it has children or a legacy rule names it. When
- * that fails before any client exists, it stays a tty, root's only.
+ * that fails before any client exists, it stays a tty, root's only. It fails
+ * when a serdev UART gets no name, or another controller owns the host.
  */
 extern int msm_geni_uart_attach(geni_port*port);
 extern int msm_geni_uart_serdev_remove(geni_port*port);
