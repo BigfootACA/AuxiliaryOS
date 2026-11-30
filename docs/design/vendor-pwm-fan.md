@@ -119,9 +119,10 @@ system cannot be shown to need is still cheaper to run than to miss.
      level stays what the fan is running at. The level is 0 only when the fan
      is known not to turn: its switch off, else its supply off, else (with
      neither) its PWM stopped;
-   - a PWM error after the cut on a fall to 0: the fan is unpowered, the
-     error is returned, the level is 0, and the fan is recorded stopped so the
-     next rise powers it again;
+   - a PWM error after the cut on a fall to 0, or a supply that will not cut
+     after the switch did: the fan is unpowered, the error is returned, the
+     level is 0, and the fan is recorded stopped so the next rise powers it
+     again;
    - any other PWM or GPIO error on a change, and remove or a failed probe:
      switch off, then PWM off, then the recorded level is 0 and the error is
      returned;
@@ -309,3 +310,9 @@ before its timeout, not 14.
 | 2 | Cleanup discards a failed power-off | Remove fails and frees nothing while the fan cannot be powered down; a retry completes it (decision 7); tested for a switched and a switchless fan |
 | 3 | A supply that will not cut is swallowed | Treated as a switch that will not cut; `supply_enabled` reset at probe (decisions 5, 6); tested with a fixture supply |
 | 4 | Commits without the co-author trailer | Messages restacked with every required trailer; no code change |
+
+## Appendix F. Review of revision 7 and its implementation (DeepSeek V4 Flash)
+
+| # | Finding | Answer |
+|---|---|---|
+| 1 | A switch-plus-supply fan cannot restart after a failed fall | A failed cut that still leaves the fan unpowered records it stopped, so the next rise powers it (decision 5); tested with a fan that has both |
