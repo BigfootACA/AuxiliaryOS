@@ -392,16 +392,26 @@ static bool in_classes(const void*live,int node,const supply_row*row){
 }
 
 /* A node other than target that a driver binds and that names the provider in a *-supply. */
+/* Depths the provider scan tracks without walking back up the tree. */
+#define SCAN_DEPTH 64
 static const char*shared_by(const void*live,int provider,int target){
 	uint32_t phandle=fdt_get_phandle(live,provider);
+	/* Whether the node at each depth of the walk, and every ancestor, is enabled. */
+	bool enabled[SCAN_DEPTH];
 	int depth=0;
 	if(!phandle)return NULL;
+	enabled[0]=true;
 	/*
-	 * The property is checked first: walking a node's ancestors costs a scan
-	 * from the root per level (fdt_parent_offset()), so only a node that
-	 * actually takes the provider pays for it, and the scan stays linear.
+	 * One preorder walk that carries each depth's enabled state down to its
+	 * children, so no node's ancestors are walked again (fdt_parent_offset()
+	 * scans from the root per level): the scan stays linear in the tree. A
+	 * node deeper than the stack falls back to the walk, which no real
+	 * device tree reaches.
 	 */
 	for(int n=fdt_next_node(live,0,&depth);n>=0&&depth>0;n=fdt_next_node(live,n,&depth)){
+		bool on;
+		if(depth<SCAN_DEPTH)on=enabled[depth]=enabled[depth-1]&&fdt_is_enabled((fdt)live,n);
+		else on=enabled_with_ancestors(live,n);
 		if(n==target||n==provider)continue;
 		int prop;
 		fdt_for_each_property_offset(prop,live,n){
@@ -409,7 +419,7 @@ static const char*shared_by(const void*live,int provider,int target){
 			int len;
 			const void*value=fdt_getprop_by_offset(live,prop,&key,&len);
 			if(!value||!key||!ends_with(key,"-supply")||len!=4||fdt32_ld(value)!=phandle)continue;
-			if(!enabled_with_ancestors(live,n))break;
+			if(!on)break;
 			of_node handle;
 			if(live_node(n,&handle)&&driver_find_by_of_node(&handle,NULL))return fdt_get_name(live,n,NULL);
 		}
