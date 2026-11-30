@@ -376,7 +376,7 @@ int window_method_manager_back(window_request*request){
 	window_client*manager=request->client,*target=NULL;
 	window_seat_state seat={.keyboard_focus_id=WINDOW_UAPI_ID_AUTO};
 	uint64_t gesture,revision,progress=0,generation;
-	uint32_t action,edge;
+	uint32_t action,edge,target_id=WINDOW_UAPI_ID_AUTO;
 	uint32_t index;
 	struct window_event event={0};
 	int r;
@@ -386,12 +386,17 @@ int window_method_manager_back(window_request*request){
 		(r=window_arg_require(window_arg_u32(request,"action",&action)))||
 		(r=window_arg_require(window_arg_u32(request,"edge",&edge)))||
 		(r=window_arg_uint(request,"progress",1000,&progress)))return r;
+	r=window_arg_u32(request,"window",&target_id);
+	if(r!=0&&r!=ENOENT)return r;
 	if(action<WINDOW_GESTURE_ACTION_BACK_BEGIN||action>WINDOW_GESTURE_ACTION_BACK_COMMIT)
 		return EINVAL;
 	if(edge<WINDOW_GESTURE_EDGE_LEFT||edge>WINDOW_GESTURE_EDGE_RIGHT)return EINVAL;
-	if(!manager->device->seat||window_seat_get_state(manager->device->seat,&seat)!=0||
-		seat.keyboard_focus_id==WINDOW_UAPI_ID_AUTO)return ENOENT;
-	if((r=window_manager_get(manager,true,seat.keyboard_focus_id,0,&target,&generation,&index))!=0)
+	if(target_id==WINDOW_UAPI_ID_AUTO){
+		if(!manager->device->seat||window_seat_get_state(manager->device->seat,&seat)!=0||
+			seat.keyboard_focus_id==WINDOW_UAPI_ID_AUTO)return ENOENT;
+		target_id=seat.keyboard_focus_id;
+	}
+	if((r=window_manager_get(manager,true,target_id,0,&target,&generation,&index))!=0)
 		return r;
 	if(!target->navigation_back_handler){window_client_put(target);return ENOTSUP;}
 	if(revision!=target->navigation_revision){window_client_put(target);return ESTALE;}

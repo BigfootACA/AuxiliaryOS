@@ -79,6 +79,9 @@ static uint32_t wm_test_capabilities[4];
 static bool wm_test_window_fixture;
 static window_gesture_exclusion wm_test_exclusions[2];
 static size_t wm_test_exclusion_count;
+static wm_gesture_rect wm_test_regions[4];
+static size_t wm_test_region_count;
+static uint32_t wm_test_back_window;
 
 static void check(bool condition,const char*message){
 	if(condition)return;
@@ -236,6 +239,21 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		return gui_window_answer_finish(answer);
 	}
 	if(!strcmp(method,"ManagerRelease"))return 0;
+	if(!strcmp(method,"ManagerGestureRegions")){
+		const void*blob;
+		size_t length=0;
+		blob=ipcbus_view_blob(ipcbus_view_get(args,"regions"),&length);
+		if(length%sizeof(wm_test_regions[0])||length/sizeof(wm_test_regions[0])>
+			sizeof(wm_test_regions)/sizeof(wm_test_regions[0])){errno=EINVAL;return -1;}
+		wm_test_region_count=length/sizeof(wm_test_regions[0]);
+		if(length)memcpy(wm_test_regions,blob,length);
+		return 0;
+	}
+	if(!strcmp(method,"ManagerBack")){
+		int64_t window=0;
+		if(window_fake_arg_int(args,"window",&window))wm_test_back_window=(uint32_t)window;
+		return 0;
+	}
 	if(wm_test_window_fixture&&!strcmp(method,"ManagerStatus")){
 		ipcbus_writer*writer=gui_window_answer_begin(answer);
 		ipcbus_write_key(writer,"claimed");ipcbus_write_bool(writer,true);
@@ -472,6 +490,44 @@ static void test_activity_property(void){
 		"malformed cached activity cannot escape to callers");
 out:
 	(void)ipcbus_destroy(owner);
+}
+
+static void test_navigation_schema(void){
+	char path[64];
+	ipcbus_writer writer;
+	gui_wm_navigation_state state;
+	int owner=ipcbus_create();
+	check(owner>=0,"open the navigation schema owner");
+	if(owner<0)return;
+	snprintf(path,sizeof(path),"/test/wm-navigation-%d",getpid());
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"schema");ipcbus_write_int(&writer,2);
+	ipcbus_write_map_end(&writer);
+	int property=ipcbus_create_property_writer(owner,path,"NavigationState",
+		IPCBUS_PROP_READONLY,&writer,NULL,NULL);
+	ipcbus_writer_fini(&writer);
+	errno=0;
+	check(property>=0&&gui_wm_client_navigation_state(path,&state)<0&&errno==EPROTO,
+		"a newer NavigationState schema is rejected instead of decoded");
+	(void)ipcbus_destroy(owner);
+}
+
+static void test_back_timeout_target(void){
+	static wm_state state;
+	wm_gesture_extra extra={
+		.back_waiting=true,.back_wait_gesture=9,.back_wait_revision=4,
+		.back_wait_edge=WINDOW_GESTURE_EDGE_LEFT,.back_wait_window=77,
+		.back_wait_deadline_ms=1,
+	};
+	static wm_action_mock mock;
+	wm_mock_state_init(&state,&mock);
+	state.manager.manager_claimed=true;
+	state.gesture_extra=&extra;
+	wm_test_back_window=0;
+	wm_gesture_back_timeout(&state);
+	check(wm_test_back_window==77,
+		"Back timeout cancels the original window after focus changes");
 }
 
 static void test_activity_tracking(void){
@@ -1621,6 +1677,17 @@ static struct window_event gesture_event(
 	};
 }
 
+static struct window_event gesture_event_source(
+	uint32_t type,uint64_t timestamp,int64_t x,int64_t y,uint32_t slot,
+	uint16_t bustype,uint16_t vendor
+){
+	struct window_event event=gesture_event(type,timestamp,x,y,slot,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	event.input.source_bustype=bustype;
+	event.input.source_vendor=vendor;
+	return event;
+}
+
 static void test_fullscreen_gestures(void){
 	wm_gesture_config config;
 	wm_gesture_state state;
@@ -1697,6 +1764,14 @@ static void test_fullscreen_gestures(void){
 		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
 	check(wm_gesture_feed(&state,&event,&result)==1&&
 		result.action==WM_GESTURE_BACK_COMMIT,"edge swipe commits Back");
+	event=gesture_event(WINDOW_EVENT_TOUCH_DOWN,1870,3,1200,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	(void)wm_gesture_feed(&state,&event,&result);
+	event=gesture_event(WINDOW_EVENT_TOUCH_UP,1880,12,1200,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	check(wm_gesture_feed(&state,&event,&result)==1&&
+		result.action==WM_GESTURE_BACK_CANCEL,
+		"a short edge touch always terminates predictive Back");
 
 	check(wm_gesture_set_config(&state,&config)==0&&
 		wm_gesture_set_exclusions(&state,&(wm_gesture_rect){.x=0,.y=0,.width=100,.height=2400},1,1,1)==0,
@@ -1729,6 +1804,22 @@ static void test_fullscreen_gestures(void){
 		WINDOW_INPUT_SOURCE_MOUSE);
 	check(wm_gesture_feed(&state,&event,&result)==0&&!state.active,
 		"indirect pointer input never starts a system gesture");
+	check(wm_gesture_set_exclusions(&state,NULL,0,1,5)==0,
+		"cross-device contact test installs a fresh exclusion revision");
+	event=gesture_event_source(WINDOW_EVENT_TOUCH_DOWN,2100,540,2390,0,1,10);
+	(void)wm_gesture_feed(&state,&event,&result);
+	event=gesture_event_source(WINDOW_EVENT_TOUCH_DOWN,2101,550,2390,0,1,11);
+	(void)wm_gesture_feed(&state,&event,&result);
+	event=gesture_event_source(WINDOW_EVENT_TOUCH_MOTION,2110,540,2200,0,1,10);
+	(void)wm_gesture_feed(&state,&event,&result);
+	event=gesture_event_source(WINDOW_EVENT_TOUCH_MOTION,2110,550,2200,0,1,11);
+	(void)wm_gesture_feed(&state,&event,&result);
+	event=gesture_event_source(WINDOW_EVENT_TOUCH_UP,2120,550,2200,0,1,11);
+	(void)wm_gesture_feed(&state,&event,&result);
+	event=gesture_event_source(WINDOW_EVENT_TOUCH_UP,2121,540,2200,0,1,10);
+	check(wm_gesture_feed(&state,&event,&result)==1&&
+		result.action==WM_GESTURE_SPLIT,
+		"touchscreens with the same local slot keep distinct contacts");
 }
 
 static void test_gesture_policy_and_multitouch(void){
@@ -1868,6 +1959,9 @@ static void test_gesture_policy_and_multitouch(void){
 	event=gesture_event(WINDOW_EVENT_TOUCH_MOTION,1210,550,2200,2,
 		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
 	(void)wm_gesture_feed(&state,&event,&result);
+	event=gesture_event(WINDOW_EVENT_TOUCH_UP,1215,600,2390,3,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	(void)wm_gesture_feed(&state,&event,&result);
 	event=gesture_event(WINDOW_EVENT_TOUCH_UP,1220,500,2200,1,
 		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
 	(void)wm_gesture_feed(&state,&event,&result);
@@ -1876,6 +1970,27 @@ static void test_gesture_policy_and_multitouch(void){
 	check(wm_gesture_feed(&state,&event,&result)==1&&
 		result.action==WM_GESTURE_SPLIT,
 		"a third finger does not reset the first two contacts");
+
+	check(wm_gesture_set_exclusions(&state,&(wm_gesture_rect){
+		.x=500,.y=2370,.width=100,.height=30},1,1,4)==0,
+		"second-finger exclusion accepts a new revision");
+	event=gesture_event(WINDOW_EVENT_TOUCH_DOWN,1300,400,2390,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	(void)wm_gesture_feed(&state,&event,&result);
+	event=gesture_event(WINDOW_EVENT_TOUCH_DOWN,1301,550,2380,2,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	(void)wm_gesture_feed(&state,&event,&result);
+	event=gesture_event(WINDOW_EVENT_TOUCH_MOTION,1310,550,2200,2,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	(void)wm_gesture_feed(&state,&event,&result);
+	event=gesture_event(WINDOW_EVENT_TOUCH_UP,1320,400,2200,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	(void)wm_gesture_feed(&state,&event,&result);
+	event=gesture_event(WINDOW_EVENT_TOUCH_UP,1321,550,2200,2,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	check(wm_gesture_feed(&state,&event,&result)==0&&
+		result.action==WM_GESTURE_NONE,
+		"a second finger entering exclusion cannot form split");
 }
 
 
@@ -1890,6 +2005,9 @@ static void test_gesture_window_layout(void){
 	state.status_h=50;
 	state.nav_h=100;
 	state.ime_h=0;
+	state.prefs.nav=SHELL_PREFS_NAV_GESTURES;
+	state.prefs.gesture_edge_width_dp=24;
+	state.prefs.dpi=160;
 	first=&wm_test_windows[0];
 	second=&wm_test_windows[1];
 	*first=(gui_window_manager_window){.flags=WINDOW_STATE_VISIBLE,.index=0,.id=11,
@@ -1900,6 +2018,11 @@ static void test_gesture_window_layout(void){
 	strcpy(second->title,"second");
 	wm_test_window_count=2;
 	wm_test_focused_id=11;
+	wm_test_region_count=0;
+	check(wm_gesture_apply_regions(&state)==0&&wm_test_region_count==4&&
+		wm_test_regions[3].y==0&&wm_test_regions[3].height>0&&
+		wm_test_regions[3].width==state.output_width,
+		"gesture region publication retains the top edge for float gestures");
 	wm_test_capabilities[0]=WINDOW_WINDOW_CAPABILITY_RESIZE|
 		WINDOW_WINDOW_CAPABILITY_SPLIT|WINDOW_WINDOW_CAPABILITY_FLOAT;
 	wm_test_capabilities[1]=wm_test_capabilities[0];
@@ -2065,6 +2188,8 @@ int main(void){
 	test_frame_capacity();
 	test_activity_tracking();
 	test_activity_property();
+	test_navigation_schema();
+	test_back_timeout_target();
 	test_idle_poll_policy();
 	test_cursor_restack_contention();
 	test_claim_restart_race();

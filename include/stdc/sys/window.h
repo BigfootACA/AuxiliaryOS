@@ -414,6 +414,10 @@ struct window_event_gesture{
 	__u32 kind;
 	__u32 slot;
 	__u32 source_kind;
+	__u16 source_bustype;
+	__u16 source_vendor;
+	__u16 source_product;
+	__u16 source_version;
 	__u32 action;
 	__u32 contact_type;
 	__u32 consumed;

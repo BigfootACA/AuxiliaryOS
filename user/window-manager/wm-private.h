@@ -261,6 +261,10 @@ struct wm_state{
 	uint64_t output_check_ms;
 	/* Density the output reports, 0 when unknown; resolves an automatic prefs.dpi. */
 	uint32_t output_dpi;
+	uint32_t output_width_mm;
+	uint32_t output_height_mm;
+	/* Stored preference value before automatic output-density resolution. */
+	uint32_t configured_dpi;
 	shell_prefs prefs;
 	uint32_t status_h;
 	uint32_t nav_h;

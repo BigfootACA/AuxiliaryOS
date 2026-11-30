@@ -549,7 +549,7 @@ extern int gui_window_client_manager_gesture_exclusion(
 	uint64_t*epoch,uint64_t*revision
 );
 extern int gui_window_client_manager_back(
-	gui_window_client*client,uint64_t gesture,uint64_t revision,
+	gui_window_client*client,uint32_t window,uint64_t gesture,uint64_t revision,
 	uint32_t action,uint32_t progress,uint32_t edge
 );
 extern int gui_window_client_manager_snapshot(

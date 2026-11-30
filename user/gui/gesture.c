@@ -90,19 +90,34 @@ static bool gesture_edge_contact(
 	return y>=0&&(uint64_t)y<=edge+tolerance;
 }
 
-static wm_gesture_contact*gesture_contact(
-	wm_gesture_state*state,uint32_t slot,bool create
+static bool gesture_contact_source_equal(
+	const wm_gesture_contact*contact,const struct window_event*event
+){
+	return contact&&event&&
+		contact->source_bustype==event->input.source_bustype&&
+		contact->source_vendor==event->input.source_vendor&&
+		contact->source_product==event->input.source_product&&
+		contact->source_version==event->input.source_version;
+}
+
+static wm_gesture_contact*gesture_contact_for_event(
+	wm_gesture_state*state,const struct window_event*event,bool create
 ){
 	wm_gesture_contact*free_contact=NULL;
+	if(!state||!event)return NULL;
 	for(size_t index=0;index<2;index++){
-		if(state->contacts[index].active&&state->contacts[index].slot==slot)
-			return &state->contacts[index];
-		if(!state->contacts[index].active&&!free_contact)
-			free_contact=&state->contacts[index];
+		wm_gesture_contact*contact=&state->contacts[index];
+		if(contact->active&&contact->slot==event->input.slot&&
+			gesture_contact_source_equal(contact,event))return contact;
+		if(!contact->active&&!free_contact)free_contact=contact;
 	}
 	if(!create||!free_contact)return NULL;
 	memset(free_contact,0,sizeof(*free_contact));
-	free_contact->slot=slot;
+	free_contact->slot=event->input.slot;
+	free_contact->source_bustype=event->input.source_bustype;
+	free_contact->source_vendor=event->input.source_vendor;
+	free_contact->source_product=event->input.source_product;
+	free_contact->source_version=event->input.source_version;
 	return free_contact;
 }
 
@@ -289,7 +304,7 @@ int wm_gesture_feed(
 			state->primary_slot=event->input.slot;
 			state->gesture=++state->next_gesture;
 			if(!state->gesture)state->gesture=++state->next_gesture;
-			contact=gesture_contact(state,event->input.slot,true);
+			contact=gesture_contact_for_event(state,event,true);
 			if(!contact){wm_gesture_reset(state);return 0;}
 			contact->active=true;contact->x=contact->start_x=event->input.global_x;
 			contact->y=contact->start_y=event->input.global_y;
@@ -301,8 +316,12 @@ int wm_gesture_feed(
 			}
 			return 0;
 		}
-		contact=gesture_contact(state,event->input.slot,true);
+		contact=gesture_contact_for_event(state,event,true);
 		if(!contact)return 0;
+		if(gesture_excluded(state,event->input.global_x,event->input.global_y)){
+			wm_gesture_reset(state);
+			return 0;
+		}
 		if(!state->two_finger&&
 			((state->bottom_edge&&gesture_edge_contact(
 				state,true,event->input.global_y))||
@@ -317,8 +336,8 @@ int wm_gesture_feed(
 		return 0;
 	}
 	if(!state->active)return 0;
-	contact=gesture_contact(state,event->input.slot,false);
-	if(!contact){wm_gesture_reset(state);return 0;}
+	contact=gesture_contact_for_event(state,event,false);
+	if(!contact)return 0;
 	contact->x=event->input.global_x;contact->y=event->input.global_y;
 	dx=gesture_delta(contact->x,contact->start_x);
 	dy=gesture_delta(contact->y,contact->start_y);
@@ -388,7 +407,7 @@ int wm_gesture_feed(
 		threshold=gesture_threshold(state);
 		if(state->claimed&&in>=(int64_t)threshold)
 			gesture_result(state,result,WM_GESTURE_BACK_COMMIT,state->primary_slot,0,1000);
-		else if(state->claimed)
+		else
 			gesture_result(state,result,WM_GESTURE_BACK_CANCEL,state->primary_slot,0,0);
 		gesture_release_contacts(state);
 		return result->action!=WM_GESTURE_NONE;
@@ -401,8 +420,7 @@ int wm_gesture_feed(
 		return 1;
 	}
 	if(state->two_finger){
-		other=&state->contacts[0];
-		if(other->slot==contact->slot)other=&state->contacts[1];
+		other=&state->contacts[0]==contact?&state->contacts[1]:&state->contacts[0];
 		if(state->bottom_edge&&dy<0&&
 			gesture_delta(other->y,other->start_y)<0&&
 			gesture_abs(dy)>gesture_threshold(state)&&

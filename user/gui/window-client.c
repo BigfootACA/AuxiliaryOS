@@ -2321,15 +2321,17 @@ int gui_window_client_manager_gesture_exclusion(
 }
 
 int gui_window_client_manager_back(
-	gui_window_client*client,uint64_t gesture,uint64_t revision,
+	gui_window_client*client,uint32_t window,uint64_t gesture,uint64_t revision,
 	uint32_t action,uint32_t progress,uint32_t edge
 ){
 	ipcbus_writer args;
-	if(!gui_window_client_is_open(client)||!gesture||!revision||
+	if(!gui_window_client_is_open(client)||!window||window==WINDOW_UAPI_ID_AUTO||
+		!gesture||!revision||
 		action<WINDOW_GESTURE_ACTION_BACK_BEGIN||action>WINDOW_GESTURE_ACTION_BACK_COMMIT||
 		progress>1000){errno=EINVAL;return -1;}
 	if(edge<WINDOW_GESTURE_EDGE_LEFT||edge>WINDOW_GESTURE_EDGE_RIGHT){errno=EINVAL;return -1;}
 	gui_window_args(client,&args);
+	ipcbus_write_key(&args,"window");ipcbus_write_int(&args,window);
 	ipcbus_write_key(&args,"gesture");ipcbus_write_int(&args,(int64_t)gesture);
 	ipcbus_write_key(&args,"revision");ipcbus_write_int(&args,(int64_t)revision);
 	ipcbus_write_key(&args,"action");ipcbus_write_int(&args,action);

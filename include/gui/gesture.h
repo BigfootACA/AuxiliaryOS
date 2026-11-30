@@ -61,6 +61,10 @@ typedef struct wm_gesture_result{
 typedef struct wm_gesture_contact{
 	bool active;
 	uint32_t slot;
+	uint16_t source_bustype;
+	uint16_t source_vendor;
+	uint16_t source_product;
+	uint16_t source_version;
 	int64_t x;
 	int64_t y;
 	int64_t start_x;

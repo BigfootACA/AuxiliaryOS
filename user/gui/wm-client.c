@@ -353,7 +353,7 @@ int gui_wm_client_navigation_state(
 	*state=(gui_wm_navigation_state){0};
 	if((bus=gui_bus())<0)return -1;
 	if(ipcbus_read_property(bus,path?:WM_BUS_PATH,"NavigationState",&result)<0)return -1;
-	if(!wm_number(result.value,"schema",0,UINT32_MAX,&schema)||
+	if(!wm_number(result.value,"schema",0,UINT32_MAX,&schema)||schema!=1||
 		!wm_number(result.value,"epoch",0,INT64_MAX,&epoch)||
 		!wm_number(result.value,"revision",0,INT64_MAX,&revision)||
 		!wm_number(result.value,"action",0,UINT32_MAX,&action)||

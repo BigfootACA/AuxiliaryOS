@@ -158,13 +158,6 @@ void wm_gesture_back_timeout(wm_state*state){
 	extra=wm_gesture_extra_get(state,false);
 	if(!extra||!extra->back_waiting)return;
 	if(wm_now_ms()<extra->back_wait_deadline_ms)return;
-	if(state->manager.manager_claimed&&extra->back_wait_gesture&&
-		extra->back_wait_revision&&extra->back_wait_edge)
-		(void)gui_window_client_manager_back(
-			&state->manager,extra->back_wait_gesture,extra->back_wait_revision,
-			WINDOW_GESTURE_ACTION_BACK_CANCEL,0,extra->back_wait_edge
-		);
-	extra->back_waiting=false;
 	wm_gesture_abort(state);
 }
 
@@ -191,10 +184,12 @@ void wm_gesture_abort(wm_state*state){
 	wm_gesture_extra*extra;
 	if(!state)return;
 	extra=wm_gesture_extra_get(state,false);
-	if(extra&&extra->back_waiting&&state->manager.manager_claimed&&
-		extra->back_wait_gesture&&extra->back_wait_revision&&extra->back_wait_edge)
+	if(extra&&state->manager.manager_claimed&&extra->back_wait_gesture&&
+		extra->back_wait_revision&&extra->back_wait_edge&&
+		(extra->back_wait_window||extra->back_id))
 		(void)gui_window_client_manager_back(
-			&state->manager,extra->back_wait_gesture,extra->back_wait_revision,
+			&state->manager,extra->back_wait_window?:extra->back_id,
+			extra->back_wait_gesture,extra->back_wait_revision,
 			WINDOW_GESTURE_ACTION_BACK_CANCEL,0,extra->back_wait_edge
 		);
 	if(extra&&extra->back_opacity_valid&&extra->back_id){
@@ -233,7 +228,7 @@ int wm_gesture_apply_config(wm_state*state){
 }
 
 int wm_gesture_apply_regions(wm_state*state){
-	wm_gesture_rect regions[3];
+	wm_gesture_rect regions[4];
 	uint32_t edge,bottom;
 	if(!state){errno=EINVAL;return -1;}
 	if(!state->mobile_layout||state->prefs.nav!=SHELL_PREFS_NAV_GESTURES)
@@ -248,8 +243,10 @@ int wm_gesture_apply_regions(wm_state*state){
 		.height=state->output_height-bottom};
 	regions[2]=(wm_gesture_rect){.x=(int64_t)(state->output_width-edge),.y=0,
 		.width=edge,.height=state->output_height-bottom};
+	regions[3]=(wm_gesture_rect){.x=0,.y=0,.width=state->output_width,
+		.height=edge};
 	return gui_window_client_manager_gesture_regions(
-		&state->manager,regions,3,false
+		&state->manager,regions,4,false
 	);
 }
 
@@ -632,12 +629,30 @@ static int wm_gesture_back(
 		extra->back_wait_edge=result->edge;
 		extra->back_opacity=(uint8_t)window.opacity;
 		extra->back_opacity_valid=true;
-		if(window.navigation_back_handler&&extra->back_wait_revision&&extra->back_wait_edge)
-			if(gui_window_client_manager_back(
-				&state->manager,result->gesture,extra->back_wait_revision,
-				WINDOW_GESTURE_ACTION_BACK_BEGIN,0,extra->back_wait_edge
-			)<0&&errno!=ENOTSUP)return -1;
-		if(window.navigation_back_handler)extra->back_wait_gesture=result->gesture;
+		if(window.navigation_back_handler){
+			if(extra->back_wait_revision&&extra->back_wait_edge&&
+				gui_window_client_manager_back(
+					&state->manager,id,result->gesture,extra->back_wait_revision,
+					WINDOW_GESTURE_ACTION_BACK_BEGIN,0,extra->back_wait_edge
+				)<0&&errno!=ENOTSUP)return -1;
+			extra->back_wait_gesture=result->gesture;
+			extra->back_wait_window=id;
+		}
+	}
+	if(result->action==WM_GESTURE_BACK_CANCEL&&extra->back_wait_gesture&&
+		state->manager.manager_claimed&&extra->back_wait_revision&&extra->back_wait_edge&&
+		(extra->back_wait_window||id)){
+		int back_error=gui_window_client_manager_back(
+			&state->manager,extra->back_wait_window?:id,extra->back_wait_gesture,
+			extra->back_wait_revision,WINDOW_GESTURE_ACTION_BACK_CANCEL,0,
+			extra->back_wait_edge
+		);
+		if(back_error<0&&errno!=ENOTSUP&&errno!=ESTALE&&errno!=EPERM)return -1;
+		extra->back_wait_gesture=0;
+		extra->back_wait_revision=0;
+		extra->back_wait_edge=0;
+		extra->back_wait_window=0;
+		extra->back_waiting=false;
 	}
 	if(!id||id==WINDOW_UAPI_ID_AUTO)return 0;
 	if(result->action==WM_GESTURE_BACK_PROGRESS&&extra->back_opacity_valid&&
@@ -649,7 +664,8 @@ static int wm_gesture_back(
 	}
 	if(result->action==WM_GESTURE_BACK_PROGRESS&&extra->back_wait_gesture&&
 		gui_window_client_manager_back(
-			&state->manager,extra->back_wait_gesture,extra->back_wait_revision,
+			&state->manager,extra->back_wait_window?:id,
+			extra->back_wait_gesture,extra->back_wait_revision,
 			WINDOW_GESTURE_ACTION_BACK_PROGRESS,result->progress_milli,
 			extra->back_wait_edge
 		)<0&&errno!=ENOTSUP)return -1;
@@ -673,7 +689,7 @@ static int wm_gesture_back(
 		if(extra->back_waiting) return 0;
 		if(state->manager.manager_claimed&&extra->back_wait_gesture){
 			int back_error=gui_window_client_manager_back(
-				&state->manager,extra->back_wait_gesture,extra->back_wait_revision,
+					&state->manager,id,extra->back_wait_gesture,extra->back_wait_revision,
 				WINDOW_GESTURE_ACTION_BACK_COMMIT,1000,extra->back_wait_edge
 			);
 			if(back_error<0&&errno!=ENOTSUP)return -1;
@@ -681,6 +697,8 @@ static int wm_gesture_back(
 				extra->back_wait_gesture=0;
 				extra->back_wait_revision=0;
 				extra->back_wait_edge=0;
+				extra->back_wait_window=0;
+				extra->back_waiting=false;
 				extra->back_opacity_valid=false;
 				extra->back_id=0;
 				if(wm_tap_key(state,id,KEY_BACK)<0)return -1;
@@ -754,6 +772,7 @@ int wm_handle_gesture_notice(wm_state*state,const struct window_event*event){
 		extra->back_wait_gesture=0;
 		extra->back_wait_revision=0;
 		extra->back_wait_edge=0;
+		extra->back_wait_window=0;
 		extra->back_id=0;
 		extra->back_opacity_valid=false;
 		wm_gesture_finish(state);
@@ -784,6 +803,10 @@ int wm_handle_gesture_notice(wm_state*state,const struct window_event*event){
 	touch.input.local_y=event->gesture.global_y;
 	touch.input.slot=event->gesture.slot;
 	touch.input.source_kind=WINDOW_INPUT_SOURCE_TOUCHSCREEN;
+	touch.input.source_bustype=event->gesture.source_bustype;
+	touch.input.source_vendor=event->gesture.source_vendor;
+	touch.input.source_product=event->gesture.source_product;
+	touch.input.source_version=event->gesture.source_version;
 	switch(event->gesture.contact_type){
 	case WINDOW_GESTURE_CONTACT_DOWN:touch.type=WINDOW_EVENT_TOUCH_DOWN;break;
 	case WINDOW_GESTURE_CONTACT_UP:touch.type=WINDOW_EVENT_TOUCH_UP;break;
@@ -810,8 +833,14 @@ int wm_handle_gesture_notice(wm_state*state,const struct window_event*event){
 	if(result.action==WM_GESTURE_BACK_PROGRESS||
 		result.action==WM_GESTURE_BACK_COMMIT||
 		(result.action!=WM_GESTURE_NONE&&event->gesture.kind==WM_GESTURE_NOTICE_END))
-		if(gui_window_client_manager_resolve_gesture(
+			if(gui_window_client_manager_resolve_gesture(
 			&state->manager,event->gesture.gesture,true
-		)<0)return -1;
+			)<0){
+				if(errno==ESTALE||errno==EPERM||errno==EALREADY){
+					wm_gesture_abort(state);
+					return 0;
+				}
+				return -1;
+			}
 	return wm_gesture_dispatch(state,&touch,&result);
 }

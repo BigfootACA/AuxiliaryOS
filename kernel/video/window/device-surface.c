@@ -166,8 +166,8 @@ static uint64_t window_request_cookie(window_request*request){
 	return cookie;
 }
 
-/* Keep requested rectangles in client coordinates, but expose the part that
- * can actually reach the input surface after borders and output clipping. */
+	/* Keep requested rectangles local, clipping against the bordered client
+	 * content that is actually visible on the current output. */
 void window_client_update_effective(
 	window_client*client,const window_info*info
 ){
@@ -184,12 +184,22 @@ void window_client_update_effective(
 		output_width=(int64_t)mode.width;
 		output_height=(int64_t)mode.height;
 	}
+	if(info->config.x>INT64_MAX-(int64_t)info->config.border_width||
+		info->config.y>INT64_MAX-(int64_t)info->config.border_width)return;
 	origin_x=info->config.x+(int64_t)info->config.border_width;
 	origin_y=info->config.y+(int64_t)info->config.border_width;
 	visible_left=origin_x<0?-origin_x:0;
 	visible_top=origin_y<0?-origin_y:0;
-	visible_right=output_width-origin_x;
-	visible_bottom=output_height-origin_y;
+	visible_right=info->config.width;
+	visible_bottom=info->config.height;
+	if(origin_x<0)visible_right=output_width-origin_x;
+	else if(origin_x>output_width)visible_right=0;
+	else if(output_width-origin_x<visible_right)
+		visible_right=output_width-origin_x;
+	if(origin_y<0)visible_bottom=output_height-origin_y;
+	else if(origin_y>output_height)visible_bottom=0;
+	else if(output_height-origin_y<visible_bottom)
+		visible_bottom=output_height-origin_y;
 	if(visible_right>(int64_t)info->config.width)visible_right=info->config.width;
 	if(visible_bottom>(int64_t)info->config.height)visible_bottom=info->config.height;
 	if(visible_left<0)visible_left=0;

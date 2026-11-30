@@ -636,7 +636,9 @@ int wm_state_reload_prefs(wm_state*state){
 	was_mobile=state->mobile_layout;
 	wm_gesture_abort(state);
 	if(shell_prefs_load(&state->prefs,NULL)<0&&errno!=ENOENT)return -1;
-	state->prefs.dpi=shell_prefs_resolve_dpi(state->prefs.dpi,state->output_dpi);
+	state->configured_dpi=state->prefs.dpi;
+	state->prefs.dpi=shell_prefs_resolve_dpi(state->configured_dpi,state->output_dpi);
+	shell_prefs_set_ui_dpi(state->prefs.dpi);
 	aux_m3_scheme_for(&wm_chrome_m3,state->prefs.theme);
 	wm_chrome_m3_ready=true;
 	wm_state_apply_layout(state);
@@ -776,20 +778,24 @@ static int wm_transient_recenter_all(wm_state*state){
 
 static int wm_refresh_output(wm_state*state){
 	gui_window_caps caps;
-	uint32_t dpi;
+	uint32_t output_dpi=0;
 	uint64_t now=wm_now_ms();
 	if(now<state->output_check_ms)return 0;
 	state->output_check_ms=now+250U;
 	if(gui_window_client_get_caps(&state->manager,&caps)<0)return -1;
-	if(gui_window_caps_dpi(&caps,&dpi)<0)dpi=0;
+	if(gui_window_caps_dpi(&caps,&output_dpi)<0)output_dpi=0;
 	if(caps.output_generation==state->output_generation&&
 		caps.width==state->output_width&&caps.height==state->output_height&&
-		dpi==state->output_dpi)return 0;
+		output_dpi==state->output_dpi&&caps.width_mm==state->output_width_mm&&
+		caps.height_mm==state->output_height_mm)return 0;
 	state->output_generation=caps.output_generation;
 	wm_gesture_abort(state);
 	state->output_width=caps.width,state->output_height=caps.height;
-	state->output_dpi=dpi;
-	state->prefs.dpi=shell_prefs_resolve_dpi(state->prefs.dpi,state->output_dpi);
+	state->output_dpi=output_dpi;
+	state->output_width_mm=caps.width_mm;
+	state->output_height_mm=caps.height_mm;
+	state->prefs.dpi=shell_prefs_resolve_dpi(state->configured_dpi,state->output_dpi);
+	shell_prefs_set_ui_dpi(state->prefs.dpi);
 	wm_state_apply_layout(state);
 	bool was_mobile=state->mobile_layout;
 	if(was_mobile&&!state->mobile_layout&&wm_gesture_clear_layout(state)<0)return -1;
@@ -3761,10 +3767,14 @@ int wm_state_open(
 	state->output_generation=caps.output_generation;
 	state->output_check_ms=wm_now_ms()+250U;
 	if(gui_window_caps_dpi(&caps,&state->output_dpi)<0)state->output_dpi=0;
+	state->output_width_mm=caps.width_mm;
+	state->output_height_mm=caps.height_mm;
 	state->last_activity_ms=wm_now_ms();
 	shell_prefs_init(&state->prefs);
 	(void)shell_prefs_load(&state->prefs,NULL);
-	state->prefs.dpi=shell_prefs_resolve_dpi(state->prefs.dpi,state->output_dpi);
+	state->configured_dpi=state->prefs.dpi;
+	state->prefs.dpi=shell_prefs_resolve_dpi(state->configured_dpi,state->output_dpi);
+	shell_prefs_set_ui_dpi(state->prefs.dpi);
 	wm_state_apply_layout(state);
 	if(wm_gesture_apply_config(state)<0)goto fail;
 	if(wm_bus_open(state)<0)goto fail;
