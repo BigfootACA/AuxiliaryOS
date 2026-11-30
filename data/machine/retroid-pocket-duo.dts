@@ -1,0 +1,38 @@
+/dts-v1/;
+
+/*
+ * The gamepad microcontroller on the second QUP UART, powered through the
+ * vendor device tree's mcu_power_ctrl pinctrl states (GPIO54 and GPIO56).
+ * docs/design/uart-gamepad-mcu.md section 4.
+ *
+ * The vendor device tree names this device only by the generic Kera MTP
+ * model and board id, and the description is selected by those alone. Each
+ * devices entry is then resolved on its own: on another board with the same
+ * model and board id that lacks this UART path or this power node, the
+ * gamepad-uart entry is rejected (machine-description.md 4.2 and 4.3) and
+ * nothing is described there, while the description itself stays selected.
+ */
+/ {
+	compatible = "auxiliaryos,machine-description";
+
+	match-vendor {
+		model = "Qualcomm Technologies, Inc. Kera MTP + WCN7750 + UFS2";
+		qcom,board-id = <0x10008 0x01>;
+	};
+
+	devices {
+		gamepad-uart {
+			match = "match-vendor";
+			/* Several QUP UARTs share its compatible, so it is named by path. */
+			target-path = "/soc/qcom,qupv3_2_geni_se@8c0000/uart@888000";
+
+			serdev-children {
+				gamepad {
+					compatible = "auxiliaryos,uart-gamepad-mcu";
+					max-speed = <115200>;
+					power-node = "/soc/mcu_power_ctrl";
+				};
+			};
+		};
+	};
+};
