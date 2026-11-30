@@ -545,7 +545,7 @@ static regulator*get_common(device*consumer,const of_node*node,const char*id,boo
 		find_rdev_by_name_locked(id);
 	if(rdev)rdev->open_count++;
 	spinlock_unlock(&regulator_lock);
-	if(described)machine_description_supply_status(&binding_node,id,rdev?"bound":"pending");
+	if(described&&!rdev)machine_description_supply_status(&binding_node,id,"pending");
 	if(!rdev){
 		if(have_provider)device_defer_supplier(consumer,&provider,"regulator-supply");
 		EPRET(have_provider?EPROBE_DEFER:(optional?ENODEV:EPROBE_DEFER));
@@ -562,6 +562,8 @@ static regulator*get_common(device*consumer,const of_node*node,const char*id,boo
 	reg->next=rdev->consumers;
 	rdev->consumers=reg;
 	mutex_unlock(&rdev->lock);
+	/* Bound only once the consumer holds a handle. */
+	if(described)machine_description_supply_status(&binding_node,id,"bound");
 	errno=0;
 	return reg;
 }
