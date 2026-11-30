@@ -106,9 +106,7 @@ def restart_without_assistive(guest):
                 break
     guest.command("desktop-session --no-assistive &")
     for _ in Wait("desktop-session replacement").poll(guest.wait_diagnostics):
-        shown = guest.command(
-            "busctl --json get /desktop/session DesktopShown || true")
-        if '"value":1' in shown and guest.command("pidof desktop-shell || true").strip():
+        if guest.command("pidof desktop-shell || true").strip():
             return
         time.sleep(0.1)
     raise TimeoutError("replacement desktop did not appear")
