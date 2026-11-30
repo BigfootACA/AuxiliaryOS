@@ -206,6 +206,20 @@ static void provider_tests(void){
 	provider("/soc/missing","at a path that names no node");
 	provider("vreg-g2","given as a relative path");
 
+	/* The root is not a node of the scan: its status does not disable its children... */
+	fdt_setprop_string(live,0,"status","disabled");
+	provider("/soc/rsc/rpmh-regulator-ldob7/vreg-b7","shared with a bound driver under a root marked disabled");
+	fdt_delprop(live,0,"status");
+	/* ...and its own *-supply, with a compatible a driver matches, is not a sharer. */
+	fdt_setprop(live,0,"compatible","test,board\0test,soc\0arm,pl011",30);
+	fdt_setprop_u32(live,0,"vdd-supply",fdt_get_phandle(live,node(live,"/soc/rsc/rpmh-regulator-ldob8/vreg-b8")));
+	begin();
+	supply("lid","target-compatible","qcom,hall-switch","vdd-supply-node","/soc/rsc/rpmh-regulator-ldob8/vreg-b8");
+	activate(true);
+	check(supply_is("/soc/hall","vdd","resolved"),"the root's own supply reference is not counted as a sharer");
+	fdt_delprop(live,0,"vdd-supply");
+	fdt_setprop(live,0,"compatible","test,board\0test,soc",20);
+
 	begin();
 	supply("lid","target-compatible","qcom,hall-switch","vdd-supply-node","/soc/rsc/rpmh-regulator-ldob8/vreg-b8");
 	activate(true);
