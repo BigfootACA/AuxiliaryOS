@@ -312,7 +312,8 @@ static void scale_tests(void){
 			snprintf(name,sizeof(name),"level%d",d);
 			n=fdt_add_subnode(t,n,name);
 		}
-		ok=ok&&n>=0&&!fdt_setprop_u32(t,n,"other-supply",0x7777);
+		/* Every leaf takes the provider: enabled, and bound by no driver, so not a sharer. */
+		ok=ok&&n>=0&&!fdt_setprop_u32(t,n,"vdd-supply",0x317);
 		soc=fdt_path_offset(t,"/soc");
 	}
 	int hall=fdt_add_subnode(t,fdt_path_offset(t,"/soc"),"hall");
@@ -328,7 +329,14 @@ static void scale_tests(void){
 	ok=ok&&!fdt_setprop_u32(t,vreg,"regulator-min-microvolt",1080000)&&
 		!fdt_setprop_u32(t,fdt_path_offset(t,"/soc/rpmh-regulator-ldog2/vreg"),"regulator-max-microvolt",2000000)&&
 		!fdt_setprop_u32(t,fdt_path_offset(t,"/soc/rpmh-regulator-ldog2/vreg"),"phandle",0x317);
-	if(!check(ok,"build a live tree of 3600 nodes"))return;
+	/* And one chain 48 deep whose last node takes the provider too. */
+	int deep=fdt_add_subnode(t,fdt_path_offset(t,"/soc"),"deep");
+	for(int d=0;ok&&deep>=0&&d<47;d++){
+		snprintf(name,sizeof(name),"d%d",d);
+		deep=fdt_add_subnode(t,deep,name);
+	}
+	ok=ok&&deep>=0&&!fdt_setprop_u32(t,deep,"vdd-supply",0x317);
+	if(!check(ok,"build a live tree of 3600 nodes, 600 of them unbound consumers of the provider, and a chain 48 deep"))return;
 	begin();
 	supply("lid","target-compatible","qcom,hall-switch","vdd-supply-node","/soc/rpmh-regulator-ldog2/vreg");
 	uint64_t start=timer_read_milliseconds();
@@ -338,7 +346,7 @@ static void scale_tests(void){
 	of_node h={.fdt=(fdt[]){big},.node=fdt_path_offset(big,"/soc/hall")};
 	const char*state=machine_description_supply_state(&h,"vdd");
 	check(!r&&state&&!strcmp(state,"resolved"),"the supply resolves on the large tree");
-	check(took<1000,"resolving it over 3600 nodes takes under a second");
+	check(took<1000,"resolving it over 3600 nodes and 601 unbound consumers takes under a second");
 	/* Back to the small fixture for any later test. */
 	machine_description_test_activate_source(desc,fdt_totalsize(desc),live,true);
 }
