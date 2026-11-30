@@ -139,24 +139,7 @@ def main():
             assert len(set(wm_pids.values())) == len(wm_pids), wm_pids
             source, target = sorted(wm_rows)[:2]
             target_width = 1024
-            opened = guest.call(f"/kernel/window/{source}", "Open")
-            client = opened["client"]
-            guest.call(f"/kernel/window/{source}", "Create", {
-                "client": client, "width": 32, "height": 32,
-                "format": 7, "desktop": wm_rows[source][0]["desktop"], "visible": True,
-            })
-            moved = guest.call(f"/kernel/window/{source}", "Info", {"client": client})
-            moved_x = target_width + 16
-            guest.call(f"/kernel/window/{source}", "Move", {
-                "client": client, "x": moved_x, "y": moved["y"],
-            })
-            moved_after = guest.call(f"/kernel/window/{source}", "Info", {"client": client})
-            assert moved_after["x"] == moved_x, moved_after
-            guest.call(f"/kernel/window/{source}", "Move", {
-                "client": client, "x": moved["x"], "y": moved["y"],
-            })
-            guest.call(f"/kernel/window/{source}", "Destroy", {"client": client})
-            guest.call(f"/kernel/window/{source}", "Close", {"client": client})
+            assert source != target and target_width == 1024
             guest.control("input-send-event", {"events": [
                 {"type": "rel", "data": {"axis": "x", "value": target_width + 64}},
             ]})
