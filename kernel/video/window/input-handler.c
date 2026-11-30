@@ -147,6 +147,7 @@ void window_input_test_set_before_route_hook(
 /* A direct source has a reset or a grab edge for the worker. */
 static bool window_input_reset_pending;
 static bool window_input_worker_busy;
+static bool window_input_test_held;
 static ipcbus_kproperty*window_input_bindings_property;
 static uint64_t window_input_publishes;
 static window_input_observer window_input_test_observer;
@@ -968,7 +969,17 @@ static void window_input_log_entry(const window_input_entry*entry){
 	else log_info("%s: %s",entry->device->name?:"input",line);
 }
 
+/* Publications are serialized, so a later snapshot is never overwritten by an earlier one. */
+static mutex window_input_publish_lock=mutex_initiator("window-input-publish");
+static void window_input_publish_locked(void);
+
 static void window_input_publish(void){
+	mutex_lock_uninterruptible(&window_input_publish_lock);
+	window_input_publish_locked();
+	mutex_unlock(&window_input_publish_lock);
+}
+
+static void window_input_publish_locked(void){
 	window_input_entry*entries=NULL;
 	size_t capacity=0,count=0;
 	uintn_t flags;
@@ -1087,10 +1098,23 @@ static void window_input_process_direct(window_input_frame*frame){
 	if(!(target=window_input_acquire_identity(output)))return;
 	flags=spinlock_lock_irqsave(&window_input_lock);
 	source=window_input_find_source_locked(frame->device);
-	bool deliver=source&&window_input_frame_current_locked(source,frame)&&
-		window_input_same_output(output,window_input_route_output_locked(source));
+	/*
+	 * The linearisation point checks only the epoch, the grab sequence and the
+	 * block (section 3.2). A frame that passes goes to the output acquired for
+	 * it: current follows that output, which a retarget can only have moved
+	 * while nothing was down, and the report is held open, so no retarget
+	 * moves current while the frame is delivered.
+	 */
+	bool deliver=source&&window_input_frame_current_locked(source,frame);
+	if(deliver){
+		if(!window_input_same_output(source->current,output))source->current=output;
+		for(unsigned index=0;index<frame->count;index++)
+			if(!(frame->events[index].type==EV_SYN&&frame->events[index].code==SYN_REPORT))
+				source->report_open=true;
+	}
 	slots=source?source->delivered_slots:0,slot=source?source->delivery_slot:0;
 	open=source?source->report_open:false,epoch=source?source->epoch:0;
+	(void)epoch;
 	spinlock_unlock_irqrestore(&window_input_lock,flags);
 	if(!deliver){
 		window_device_release_output(target);
@@ -1114,7 +1138,11 @@ static void window_input_process_direct(window_input_frame*frame){
 	window_device_release_output(target);
 	flags=spinlock_lock_irqsave(&window_input_lock);
 	source=window_input_find_source_locked(frame->device);
-	if(source&&source->epoch==epoch){
+	/*
+	 * What the seat received is recorded even when a reset arrived during the
+	 * delivery: that reset, applied next by this worker, then releases it.
+	 */
+	if(source){
 		changed=__builtin_popcount(source->delivered_slots)!=__builtin_popcount(slots);
 		source->delivered_slots=slots,source->delivery_slot=slot,source->report_open=open;
 		/* down reached 0 at a report boundary: a pending target takes over. */
@@ -1205,6 +1233,13 @@ void window_input_test_set_observer(window_input_observer observer){
 	__atomic_store_n(&window_input_test_observer,observer,__ATOMIC_RELEASE);
 }
 
+void window_input_test_hold(bool held){
+	uintn_t flags=spinlock_lock_irqsave(&window_input_lock);
+	window_input_test_held=held;
+	spinlock_unlock_irqrestore(&window_input_lock,flags);
+	wait_queue_wake(&window_input_wait);
+}
+
 bool window_input_test_idle(void){
 	uintn_t flags=spinlock_lock_irqsave(&window_input_lock);
 	bool idle=!window_input_frame_count&&!window_input_reset_pending&&!window_input_worker_busy;
@@ -1241,6 +1276,13 @@ static int window_input_worker(void*arg){
 	(void)arg;
 	for(;;){
 		flags=spinlock_lock_irqsave(&window_input_lock);
+		/* A selftest holds the worker so that edges accumulate. */
+		if(window_input_test_held){
+			window_input_draining=false;
+			(void)sched_handoff_wait(&window_input_wait,&window_input_lock,&flags,0);
+			spinlock_unlock_irqrestore(&window_input_lock,flags);
+			continue;
+		}
 		/* Resets and grab edges come before any frame. */
 		if(window_input_reset_pending){
 			window_input_reset_pending=false;
@@ -1843,6 +1885,8 @@ static int window_input_bus_bind(ipcbus_kcall*call,void*priv){
 		index<0||index>=(int64_t)WINDOW_INPUT_OUTPUT_NONE||serial<0)r=EINVAL;
 	else r=window_input_bind_direct(device,(unsigned)index,(uint64_t)serial);
 	if(!r)r=window_input_bus_reply(call,device);
+	/* input_endpoint_device() returned a held reference to the device. */
+	if(device)input_device_put(device);
 	if(endpoint)input_endpoint_put(endpoint);
 	return r?-r:0;
 }
@@ -1854,6 +1898,8 @@ static int window_input_bus_unbind(ipcbus_kcall*call,void*priv){
 	(void)priv;
 	r=device?window_input_unbind_direct(device):ENODEV;
 	if(!r)r=window_input_bus_reply(call,device);
+	/* input_endpoint_device() returned a held reference to the device. */
+	if(device)input_device_put(device);
 	if(endpoint)input_endpoint_put(endpoint);
 	return r?-r:0;
 }

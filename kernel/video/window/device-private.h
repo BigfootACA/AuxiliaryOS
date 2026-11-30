@@ -701,6 +701,8 @@ typedef struct window_input_binding_info{
 	uint64_t dropped_grab_edges;
 }window_input_binding_info;
 extern void window_input_test_set_observer(window_input_observer observer);
+/* Holds the worker, so resets and grab edges wait, until released. */
+extern void window_input_test_hold(bool held);
 /* No frame queued, no reset pending and the worker not delivering. */
 extern bool window_input_test_idle(void);
 extern int window_input_test_binding(input_dev*device,window_input_binding_info*info);
