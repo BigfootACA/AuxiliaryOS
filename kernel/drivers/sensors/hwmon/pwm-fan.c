@@ -29,6 +29,7 @@
 #include<kernel/power/regulator.h>
 #include<kernel/core/reboot.h>
 #include<kernel/sensors/thermal.h>
+#include"pwm-fan.h"
 
 #define PWM_FAN_MAX_PWM 255U
 #define PWM_FAN_DEFAULT_PPR 2U
@@ -423,6 +424,11 @@ static int pwm_fan_probe(device*dev){
 fail:
 	pwm_fan_cleanup(fan);
 	return r?:EINVAL;
+}
+
+thermal_cooling_device*pwm_fan_cooling(device*dev){
+	pwm_fan*fan=dev&&dev->status==DEVICE_STARTED?dev->data:NULL;
+	return fan&&fan->cooling.ops?&fan->cooling:NULL;
 }
 
 static int pwm_fan_remove(device*dev){

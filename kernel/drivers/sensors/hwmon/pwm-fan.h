@@ -1,0 +1,10 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifndef KERNEL_DRIVERS_SENSORS_HWMON_PWM_FAN_H
+#define KERNEL_DRIVERS_SENSORS_HWMON_PWM_FAN_H
+#include<kernel/core/driver.h>
+#include<kernel/sensors/thermal.h>
+
+/* The cooling device of a started pwm-fan device, or NULL; for its tests. */
+extern thermal_cooling_device*pwm_fan_cooling(device*dev);
+
+#endif
