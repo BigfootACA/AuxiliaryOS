@@ -723,6 +723,30 @@ static void mailbox_transport(void){
 	check(!mbox_controller_unregister(&controller),"remove mailbox cleanup fixture");
 }
 
+static void probe_deferral(void){
+	uint8_t tree[1024] __attribute__((aligned(8)));
+	if(!check(!fdt_create_empty_tree(tree,sizeof(tree)),"create mailbox deferral fixture"))return;
+	int provider=fdt_add_subnode(tree,0,"mailbox-provider");
+	int consumer_node=fdt_add_subnode(tree,0,"resource-manager");
+	if(!check(provider>=0&&consumer_node>=0,"create mailbox provider and consumer nodes"))return;
+	if(!check(!fdt_setprop_u32(tree,provider,"phandle",1)&&
+		!fdt_setprop_u32(tree,provider,"#mbox-cells",1),
+		"describe the deferred mailbox provider"))return;
+	fdt32_t mboxes[]={cpu_to_fdt32(1),cpu_to_fdt32(0),cpu_to_fdt32(1),cpu_to_fdt32(1)};
+	if(!check(!fdt_setprop(tree,consumer_node,"mboxes",mboxes,sizeof(mboxes)),
+		"attach both mailbox channels to the provider"))return;
+	fdt tree_ptr=tree;
+	device consumer={.probe_running=true};
+	device selected={.of={.fdt=&tree_ptr,.node=consumer_node}};
+	spinlock_init(&consumer.lock);
+	check(gh_rm_probe_test_mailbox_defer(&consumer,&selected)==EPROBE_DEFER&&
+		consumer.defer_node.node==provider&&consumer.defer_reason&&
+		!strcmp(consumer.defer_reason,"mailbox"),
+		"mailbox EPROBE_DEFER records its provider supplier for retry");
+	check(!gh_rm_probe_test_defer_retry(),
+		"an EPROBE_DEFER result is retried instead of cached permanently");
+}
+
 static void identification(void){
 	gh_hyp hyp={0};
 	uint64_t features[]={BIT(2)|BIT(5),UINT64_C(0x123456789abcdef0),BIT(63)};
@@ -754,6 +778,15 @@ static void discovery_codec(void){
 	area[44]=0;
 	check(gh_rm_parse_info_area(area,sizeof(area),&endpoint)==EPROTO,
 		"reject an info-area endpoint with a zero queue depth");
+	uint8_t malformed[80]={0};
+	gh_put_le16(malformed,0);gh_put_le16(malformed+2,3);gh_put_le32(malformed+4,40);
+	gh_put_le32(malformed+8,17);gh_put_le32(malformed+12,BIT(31));
+	gh_put_le64(malformed+17,0x100);gh_put_le64(malformed+25,0x200);
+	gh_put_le32(malformed+33,64);gh_put_le32(malformed+37,65);
+	gh_put_le32(malformed+41,2);gh_put_le32(malformed+45,240);
+	gh_put_le32(malformed+49,2);gh_put_le32(malformed+53,240);
+	check(gh_rm_parse_info_area(malformed,sizeof(malformed),&endpoint)==EPROTO,
+		"reject an info-area directory end not aligned to descriptor size");
 	uint8_t boot[88]={0};
 	gh_put_le32(boot,UINT32_C(0xc06b0071));gh_put_le32(boot+4,1);
 	gh_put_le32(boot+8,88);gh_put_le32(boot+20,1);
@@ -1017,6 +1050,7 @@ static int rpc_selftest(void){
 	device_tree();
 	transport_selection();
 	mailbox_transport();
+	probe_deferral();
 	identification();
 	abi_policy();
 	discovery_codec();

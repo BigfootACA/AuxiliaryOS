@@ -315,6 +315,13 @@ static int mailbox_setup(gh_device*dev,device*fallback,device*selected){
 	return 0;
 }
 
+int gh_rm_probe_test_mailbox_defer(device*consumer,device*selected){
+	gh_device dev={0};
+	int result=mailbox_setup(&dev,consumer,selected);
+	mailbox_release(&dev);
+	return result;
+}
+
 int gh_rm_probe_test_selected_device(device*fallback,device*selected,device**owner){
 	if(!owner)return EINVAL;
 	*owner=mailbox_owner(fallback,selected);
@@ -662,9 +669,25 @@ static int validate_endpoint(device*dev){
 	return result;
 }
 
+static bool probe_cache_hit(const gh_device*data){
+	return data&&data->attempted&&data->probe_result;
+}
+
+static void probe_record_result(gh_device*data,int result){
+	data->attempted=true;
+	data->probe_result=result;
+}
+
+int gh_rm_probe_test_defer_retry(void){
+	gh_device data={.attempted=true,.probe_result=EPROBE_DEFER};
+	if(probe_cache_hit(&data))return EPROTO;
+	probe_record_result(&data,0);
+	return probe_cache_hit(&data)?EPROTO:0;
+}
+
 static int probe(device*dev){
 	gh_device*data=dev->data;
-	if(data->attempted&&data->probe_result)return data->probe_result;
+	if(probe_cache_hit(data))return data->probe_result;
 	int result;
 	log_info("identifying hypervisor for RM");
 	result=gh_hyp_identify(&data->hyp,false);
@@ -701,8 +724,7 @@ static int probe(device*dev){
 		found=true;
 	}
 	if(!found)return ENODEV;
-	data->attempted=true;
-	data->probe_result=validate_endpoint(dev);
+	probe_record_result(data,validate_endpoint(dev));
 	if(data->probe_result){
 		mailbox_release(data);
 		return data->probe_result;

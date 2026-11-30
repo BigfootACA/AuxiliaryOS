@@ -295,6 +295,8 @@ extern bool gh_rm_endpoint_equal(const gh_rm_endpoint*a,const gh_rm_endpoint*b);
 extern int gh_rm_discover_fdt(fdt tree,gh_rm_endpoint*out);
 extern int gh_rm_discover_live_endpoint(of_node*seed,gh_rm_endpoint*out,of_node*node);
 extern int gh_rm_probe_test_selected_device(device*fallback,device*selected,device**owner);
+extern int gh_rm_probe_test_mailbox_defer(device*consumer,device*selected);
+extern int gh_rm_probe_test_defer_retry(void);
 extern const gh_rm_codec gh_rm_codec_common,gh_rm_codec_modern,gh_rm_codec_legacy;
 extern const gh_rm_codec*gh_rm_codec_for_entry(enum gh_entry entry);
 extern bool gh_rm_dt_vmid_reserved(of_node*node,uint16_t vmid);
