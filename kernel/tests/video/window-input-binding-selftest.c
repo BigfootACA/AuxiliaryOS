@@ -174,6 +174,25 @@ static void build_tree(void){
 	fdt_setprop_u32(tree,n,"panel",1);
 }
 
+/* Acts in the middle of one delivery: a grab on a down, or a rebind on a release. */
+static input_dev*hook_device;
+static input_handler*hook_grabber;
+static int hook_mode;
+static unsigned hook_index;
+static uint64_t hook_serial;
+static bool hook_fired;
+
+static void delivery_hook(input_dev*dev,const input_event_data*event){
+	if(dev!=hook_device||hook_fired||event->type!=EV_ABS||event->code!=ABS_MT_TRACKING_ID)return;
+	if(hook_mode==1&&event->value>=0){
+		hook_fired=true;
+		(void)input_grab_device(dev,hook_grabber);
+	}else if(hook_mode==2&&event->value<0){
+		hook_fired=true;
+		(void)window_input_bind_direct(dev,hook_index,hook_serial);
+	}
+}
+
 static bool grab_event(input_dev*dev,unsigned type,unsigned code,int value,void*data){
 	(void)dev;(void)type;(void)code;(void)value;(void)data;
 	return false;
@@ -328,7 +347,7 @@ static int run_tests(void){
 		static uint8_t reply[1024] __attribute__((aligned(8)));
 		size_t reply_length=0;
 		int status=0;
-		ipcbus_writer writer;
+		static ipcbus_writer writer;
 		const void*data=NULL;
 		size_t length=0;
 		unsigned users=early.users;
@@ -362,6 +381,55 @@ static int run_tests(void){
 			"UnbindInput on the bus unbinds and leaves the device's references balanced");
 		settle();
 	}
+
+	/*
+	 * A grab arriving while a down is being delivered: the seat already has the
+	 * down, so the next reset releases it on that output.
+	 */
+	check(!input_register_handler(&grabber),"register the grabbing handler for the delivery cases");
+	hook_device=&early,hook_grabber=&grabber,hook_mode=1,hook_fired=false;
+	window_input_test_set_delivery_hook(delivery_hook);
+	from=seen_count;
+	/*
+	 * The report starts with the down itself, as multitouch reports do when
+	 * the slot does not change: nothing else holds the report open.
+	 */
+	input_event(&early,EV_ABS,ABS_MT_TRACKING_ID,9);
+	input_event(&early,EV_ABS,ABS_MT_POSITION_X,19);
+	input_event(&early,EV_KEY,BTN_TOUCH,1);
+	input_event(&early,EV_SYN,SYN_REPORT,0);
+	settle();
+	info=binding(&early);
+	check(hook_fired&&cancelled_on(&early,ia,from)&&info.down==0&&info.grabbed,
+		"a grab during the delivery of a down releases that down on its output");
+	if(early.grab)(void)input_release_device(&early,&grabber);
+	settle();
+	touch_up_contact(&early);
+
+	/*
+	 * A rebind arriving while a release is being delivered: the release finishes
+	 * on its output, and the new target's state starts clean.
+	 */
+	touch_down(&early,10);
+	hook_mode=2,hook_index=ib,hook_serial=sb,hook_fired=false;
+	from=seen_count;
+	touch_up_contact(&early);
+	info=binding(&early);
+	check(hook_fired&&count_to(&early,ia,from)>0&&!count_to(&early,ib,from)&&info.current_index==ib&&info.down==0,
+		"a rebind during the delivery of a release lets it finish on its output");
+	from=seen_count;
+	input_event(&early,EV_ABS,ABS_MT_SLOT,0);
+	input_event(&early,EV_ABS,ABS_MT_TRACKING_ID,11);
+	input_event(&early,EV_KEY,BTN_TOUCH,1);
+	input_event(&early,EV_SYN,SYN_REPORT,0);
+	settle();
+	check(count_to(&early,ib,from)>0&&binding(&early).down==1,
+		"the next down is recorded on the new target, not cleared by the release");
+	touch_up_contact(&early);
+	window_input_test_set_delivery_hook(NULL);
+	(void)window_input_unbind_direct(&early);
+	settle();
+	input_unregister_handler(&grabber);
 
 	/* Removing current with a contact down: a reset, and nothing reaches the next target. */
 	touch_down(&late,7);
