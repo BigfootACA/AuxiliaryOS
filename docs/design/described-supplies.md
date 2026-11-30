@@ -354,9 +354,11 @@ Synchronous, in reverse order of probe, by flag, in two stages.
      `supply_enabled` and `supply_held` (the handle stays, so the next remove
      can disable it) and return the error; nothing is put while the rail may
      still be on;
-   - then, if `supply_held`, put it. **A put always releases the handle and
-     clears `supply_held`** (5.4.1); an error it returns is logged and does not
-     fail the remove, so the handle is never put twice;
+   - then, if `supply_held`, put it with `regulator_put_checked()`, never
+     `regulator_put()`, which ignores errors. On 0, clear `supply_held`. On an
+     error, the regulator core has kept the handle for a retry (5.4.1): keep
+     `supply_held`, return the error, and the next remove puts again. The
+     handle is never put twice, because a failed put has not released it;
    - then release the GPIO if `gpio_held`.
 
 - The device core keeps a device whose remove failed bound with
@@ -369,24 +371,26 @@ Synchronous, in reverse order of probe, by flag, in two stages.
   what the flags name; the next probe starts from cleared flags.
 - The unwind of a failed probe (5.2) follows the same two stages and rules.
 
-#### 5.4.1 Releasing the handle: a planned regulator core change
+#### 5.4.1 Releasing the handle: the regulator core's contract
 
-Today `regulator_put_checked()` first restores the voltage request
-(`regulator_set_voltage(reg, 0, INT_MAX)`) and returns early if that fails,
-before it unlinks the consumer and lowers `open_count`
-(`kernel/drivers/power/regulator/core/core.c:554`), and `regulator_put()`
-ignores that error (`core.c:571`). A failed put therefore leaks the consumer.
+`regulator_put_checked()` first withdraws the consumer's load and voltage
+requests (`regulator_set_load(reg, 0)`, `regulator_set_voltage(reg, 0,
+INT_MAX)`); if either fails it returns the error **with the handle kept**, so
+that the caller can retry, and only once both succeed does it unlink the
+consumer, lower `open_count` and free the handle
+(`kernel/drivers/power/regulator/core/core.c:541-569`). This is a deliberate
+contract: `regulator-selftest` checks it ("failed load removal retains the
+consumer handle for retry", "retry release preserves surviving votes",
+`kernel/tests/drivers/regulator-selftest.c:110`, `:182-185`), and at least nine
+drivers rely on it by keeping their pointer and retrying when the put fails
+(for example `qcom-gcc/core/release.c:78`, `ath10k/power.c:94`,
+`qcom-snps-eusb2.c:304`). `regulator_put()` drops that error (`core.c:571`)
+and is not used here.
 
-**The implementation series will change this**, with its own red and green
-in `regulator-selftest`: the consumer is always unlinked, `open_count` always
-lowered and the handle always freed; the voltage and load re-evaluation over
-the remaining consumers runs after the unlink, and its error is returned and
-logged without undoing the release. The existing selftest that expects
-`regulator_put_checked()` to fail with the handle kept will change with it.
-The rail keeps its last voltage if the re-evaluation fails, which no remaining
-consumer can object to: their own requests were already in force. With that
-change a put always clears `supply_held`, whatever it returns (5.4). Until
-it is merged, this design is not implemented.
+The hall switch follows the same contract (5.4), and this series does not
+change `core.c`'s put. An earlier revision planned to make a failed put still
+release the handle; that would have turned every one of those drivers' retries
+into a second put of a freed handle, and it is withdrawn.
 
 ### 5.5 Suspend
 
@@ -447,9 +451,8 @@ Written first, red on the pre-change commit or by mutation:
   `vdd-supply` returns the described regulator; without a description it still
   returns `ENODEV`; a described regulator that has not registered defers, and
   the property shows `pending`, then `bound` once it registers.
-  After the planned core change (5.4.1), `regulator_put_checked()` whose
-  voltage re-evaluation fails still unlinks the consumer, lowers `open_count`
-  and returns the error; this test is red on today's `core.c:554`.
+  The put contract (5.4.1) is already covered by `regulator-selftest` and
+  is not changed.
 - **Hall switch, with a fake regulator and a fake GPIO chip:**
   - probe requests 1.8 V to 1.9 V, enables, waits 150 ms, and only then reads
     the line and registers the input device and the interrupt;
@@ -485,9 +488,11 @@ Written first, red on the pre-change commit or by mutation:
   - a remove whose disable fails returns the error and keeps the handle
     (`supply_held` and `supply_enabled` set, use count unchanged); the next
     remove disables, puts, and the counts return to their values before probe;
-  - a remove whose put returns an error (the planned core change: voltage
-    re-evaluation fails after the release) clears `supply_held`, returns 0,
-    and a further remove does not put again;
+  - a remove whose put fails the first time (the fake regulator refuses the
+    voltage withdrawal) keeps `supply_held` and returns the error, and the
+    regulator's open count is unchanged; the second remove, with the
+    withdrawal working, puts successfully, the counts return to their values
+    before probe, and there is no double put;
   - `dev->data` is the same pointer throughout and is not freed by the driver;
   - `Reprobe` after a successful remove powers the switch up again on the same
     `dev->data`;
@@ -520,9 +525,8 @@ recorded as a stall and rerun; it is not a hall result.
   the rule that a powered switch has no input device until its sensor is valid.
 - `kernel/firmware/machine/`: validation, provider rules,
   `machine_description_supply()` and its status.
-- `kernel/drivers/power/regulator/core/core.c`: fallback in `lookup_supply_node()`;
-  `regulator_put_checked()` will always release (5.4.1), with
-  `regulator-selftest` updated.
+- `kernel/drivers/power/regulator/core/core.c`: fallback in `lookup_supply_node()`
+  only; the put contract is unchanged (5.4.1).
 - `kernel/drivers/interaction/input/button/gpio-keys.c`: supply handling.
 - `data/machine/retroid-pocket-duo.dts`: the `lid` entry.
 - Selftests under `kernel/tests/`.
@@ -562,10 +566,10 @@ of those rounds is answered in the current design:
 | Voltage in the description (r1) | 4 |
 | Boot stall from a call that never returns (Flash r1, r2; HY4 r1, r2, r3) | 5.6: bounded RPMh path; beyond it an RPMh-layer fault, a stated residual risk; the boot stall is independent (8) |
 | Remove against a blocked or outliving thread (Flash r1 to r3) | no thread (5.2, 5.4) |
-| Handle lifetime, double put, put failure (Flash r1, r2; HY4 r2, r3) | 5.4, 5.4.1 |
+| Handle lifetime, double put, put failure (Flash r1, r2; HY4 r2, r3) | 5.4, 5.4.1 (the core's retry contract, unchanged) |
 | Suspend policy (Flash r1, r3; HY4 r1) | decision 5, 5.5 |
 | Device settle threshold (Flash r2) | 6.2 |
-| Core change described as done (HY4 r3) | 5.4.1 (planned, with its own tests) |
+| Core change described as done (HY4 r3) | 5.4.1 (the change is withdrawn; the existing contract is used) |
 
 ## Appendix D. Review of revision 4, and the simplification
 
@@ -641,3 +645,17 @@ Tencent HY4 (`review-hallsupply6-hy4-20261130.md`, must_fix=2):
    exists named by its flags, the supply on, an ERROR logged, and the next
    remove or `Reprobe` continuing from the failed step (5.2, 5.5). Test of an
    unwind whose interrupt release fails (6.1).
+
+## Appendix G. Withdrawing the planned regulator core change
+
+Found while starting the implementation, after the design was final: the
+planned change to `regulator_put_checked()` (always release, still return the
+error) contradicts the regulator core's existing contract that a failed put
+keeps the handle for a retry. That contract is tested
+(`regulator-selftest.c:110`, `:182-185`) and at least nine drivers depend on it
+by retrying the put; with the change, each retry would put a freed handle. The
+main session ruled to withdraw the change: the hall switch uses
+`regulator_put_checked()` under the existing contract (a failed put keeps
+`supply_held` and fails the remove, the next remove retries), and the series
+does not touch the core's put (5.4, 5.4.1, 6.1, 7). This supersedes the answer
+to Flash round 5 item 2 in appendix E, which relied on the withdrawn change.
