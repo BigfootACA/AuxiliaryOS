@@ -172,7 +172,7 @@ static int hv_probe_fixture_init(hv_probe_fixture*f){
 	spinlock_init(&f->controller.lock);
 	if(spmi_controller_register(&f->controller))return EIO;
 	f->irq_chip=(irq_chip){.name="hv-probe-intc"};
-	f->domain=irq_domain_create("hv-probe-intc",f->tree,f->intc_node,32,
+	f->domain=irq_domain_create("hv-probe-intc",&f->tree,f->intc_node,32,
 		&f->irq_chip,NULL,NULL,NULL,IRQ_DOMAIN_IDENTITY);
 	if(!f->domain)return errno?:ENOMEM;
 	return 0;
