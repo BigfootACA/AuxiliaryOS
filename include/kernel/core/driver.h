@@ -121,6 +121,8 @@ union device_feature{
 		 * tty paths (population, console choice, console=, logging) skip it.
 		 */
 		bool private_tty:1;
+		/* Its own tty node is root's only (0600): a UART that fell back from serdev. */
+		bool tty_restricted:1;
 		#endif
 	};
 };

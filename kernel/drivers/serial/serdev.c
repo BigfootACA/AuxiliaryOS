@@ -15,6 +15,7 @@
 #include<kernel/tty/serdev.h>
 #include<kernel/tty/tty.h>
 #include<kernel/tty/tty-stream.h>
+#include<kernel/ipc/ipcbus.h>
 #include"serdev-tty.h"
 #include<kernel/core/log.h>
 #include<kernel/firmware/machine-description.h>
@@ -370,6 +371,24 @@ static void serdev_bridge_boot(void){
 }
 
 REGISTER_PROBE_INIT(serdev_bridge_boot);
+
+/* /kernel/serdev DetachTty {host: <device id>}: root hands a bridged UART on. */
+static int serdev_bus_detach(ipcbus_kcall*call,void*priv){
+	(void)priv;
+	const char*id=ipcbus_view_string(ipcbus_view_get(ipcbus_kcall_request(call),"host"),NULL);
+	device*host=id?device_find_by_id(id):NULL;
+	int r=host?serdev_detach_tty(host):ENODEV;
+	return r?-r:0;
+}
+
+static void serdev_bus_init(void){
+	ipcbus_kmethod*method;
+	int r=ipcbus_kmethod_create("/kernel/serdev","DetachTty",serdev_bus_detach,NULL,&method);
+	if(!r)r=ipcbus_kmethod_set_perm(method,0,0,0700,NULL,0);
+	if(r)log_warn("DetachTty: %s",strerror(r));
+}
+
+REGISTER_TASK_INIT(serdev_bus_init);
 
 #ifdef CONFIG_FULL_SELFTEST
 /* Selftests run from a probe-init hook too, before or after this one: they settle explicitly. */

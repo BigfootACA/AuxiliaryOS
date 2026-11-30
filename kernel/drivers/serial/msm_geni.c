@@ -18,6 +18,7 @@
 #include<kernel/task/task-api.h>
 #include<kernel/time/timer.h>
 #include<kernel/tty/serial.h>
+#include<kernel/tty/tty.h>
 #include<kernel/bluetooth/hci_qca.h>
 #include<platform.h>
 #include"msm-geni-private.h"
@@ -487,6 +488,20 @@ static int geni_putc(device*dev,bool nonblock,uint8_t character){
 	if(result==1)return 1;
 	return -(errno?:EIO);
 }
+int msm_geni_uart_attach(geni_port*port){
+	device*dev=port->se.dev;
+	unsigned index;
+	int r;
+	/* One name for the UART, whichever path registers its tty. */
+	if((r=tty_reserve_index(dev,&index)))dev_warn(dev,"no tty name reserved: %s",strerror(r));
+	if(dev->features.console)return 0;
+	if(!serdev_controller_has_children(dev)&&!qca_serdev_has_controller(dev))return 0;
+	if(!(r=msm_geni_uart_serdev_add(port)))return 0;
+	dev_warn(dev,"serdev setup failed: %s; the UART stays a tty, root's only",strerror(r));
+	dev->features.tty_restricted=true;
+	return 0;
+}
+
 static int geni_probe(device*dev){
 	const geni_uart_desc*desc;
 	geni_port*port;
@@ -519,15 +534,7 @@ static int geni_probe(device*dev){
 		msm_geni_uart_release_resources(port);
 		return r;
 	}
-	if(!dev->features.console&&(serdev_controller_has_children(dev)||qca_serdev_has_controller(dev))){
-		if((r=msm_geni_uart_serdev_add(port))){
-			if(msm_geni_uart_stop_io(port)){
-				dev->remove_pending=true;
-				dev->remove_detach_only=false;
-			}else msm_geni_uart_release_resources(port);
-			return r;
-		}
-	}
+	(void)msm_geni_uart_attach(port);
 	dev_info(dev,"%s at 0x%"FMT_H64" (0x%"FMT_H64")",desc->name,dev->res->real,dev->res->base);
 	return 0;
 }

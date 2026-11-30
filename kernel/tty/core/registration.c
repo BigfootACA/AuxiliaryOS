@@ -205,8 +205,9 @@ static int tty_register_backend(
 		index=reservation&&!i?reserved:class->next_index++;
 		snprintf(name,sizeof(name),"%s%u",meta->name_prefix,index);
 		existing_console=boot_serial_console_selected(backend);
-		if(unlikely((r=tty_register_port(
-			name,meta->major,meta->minor+class->count,backend
+		if(unlikely((r=tty_register_port_mode(
+			name,meta->major,meta->minor+class->count,backend,
+			backend->features.tty_restricted?0600:0660
 		))!=0))RET(r);
 		class->count++;
 		(*registered)++;

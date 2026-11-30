@@ -157,6 +157,12 @@ extern void msm_geni_uart_rx_event_cancel(device*dev);
 extern int msm_geni_uart_getc(device*dev,bool nonblock,uint8_t*character);
 extern bool msm_geni_uart_irq_start(geni_port*port);
 extern int msm_geni_uart_serdev_add(geni_port*port);
+/*
+ * After setup: reserve the UART's tty name in both modes, then make it a
+ * serdev controller when it has children or a legacy rule names it. When
+ * that fails before any client exists, it stays a tty, root's only.
+ */
+extern int msm_geni_uart_attach(geni_port*port);
 extern int msm_geni_uart_serdev_remove(geni_port*port);
 extern int msm_geni_uart_start_io(geni_port*port);
 extern int msm_geni_uart_stop_io(geni_port*port);
