@@ -468,11 +468,14 @@ static bool masked(const char*path){
 }
 
 static bool masked_by_higher_dir(const char*dir,const char*name){
-	char path[600];
+	char path[600],units_dir[600];
 	size_t index;
 
 	for(index=0;index<sizeof(unit_dirs)/sizeof(*unit_dirs);index++)
-		if(!strcmp(unit_dirs[index],dir))break;
+	{
+		snprintf(units_dir,sizeof(units_dir),"%s/units",unit_dirs[index]);
+		if(!strcmp(units_dir,dir))break;
+	}
 	if(index>=sizeof(unit_dirs)/sizeof(*unit_dirs))return false;
 	for(index++;index<sizeof(unit_dirs)/sizeof(*unit_dirs);index++){
 		snprintf(path,sizeof(path),"%s/units/%s",unit_dirs[index],name);
