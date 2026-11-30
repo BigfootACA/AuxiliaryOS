@@ -10,6 +10,7 @@ import socket
 import subprocess
 import struct
 import tempfile
+import qemu_dtb
 
 spec = importlib.util.spec_from_file_location(
     "adb_forward", Path(__file__).with_name("test-adb-forward.py"))
@@ -215,15 +216,21 @@ def main():
              "-device", "virtio-net-pci,netdev=adb")
     guest = adb.Guest.__new__(adb.Guest)
     try:
+        serial = os.environ.get("AUX_QEMU_SERIAL")
+        if serial:
+            dump = qemu_dtb.dump
+
+            def dump_with_serial(command, path):
+                dump(command, path)
+                subprocess.run(["fdtput", "-t", "s", str(path), "/",
+                                "serial-number", serial], check=True)
+
+            qemu_dtb.dump = dump_with_serial
         cmdline = "loglevel=6 usb_gadget_functions=adb"
         if args.enforcing:
             cmdline += " adb_tcp_port=5555 adb_tcp_interface=eth0 adb_tcp_test_accept_failures=4"
         guest.__init__(build, output, qemu_args=extra, cmdline=cmdline,
                        initrd=os.environ.get("ADB_TEST_INITRD", "test-initramfs.cpio"))
-        serial = os.environ.get("AUX_QEMU_SERIAL")
-        if serial:
-            subprocess.run(["fdtput", "-t", "s", str(output / "desktop.dtb"),
-                            "/", "serial-number", serial], check=True)
         guest.command("ifconfig eth0 10.0.2.15 netmask 255.255.255.0 up")
         if args.enforcing:
             state = guest.get("/kernel/adb", "Tcp")
