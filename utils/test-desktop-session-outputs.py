@@ -109,7 +109,7 @@ def main():
         guest.__init__(args.build.resolve(), args.output.resolve(),
                        qemu_args=qemu_args,
                        initrd="test-initramfs.cpio",
-                       cmdline="loglevel=3 usb_gadget_functions=adb driver_selftest=window-output-hotplug")
+                       cmdline="loglevel=0 usb_gadget_functions=adb driver_selftest=window-output-hotplug")
         guest.desktop()
         initial = output_rows(guest.call("/kernel/window", "Outputs"))
         denied = guest.command(
