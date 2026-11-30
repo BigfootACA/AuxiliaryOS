@@ -1,7 +1,9 @@
 # A vendor PWM fan binding in pwm-fan
 
 Design date: 2026-12-01. Source baseline: `ac527f30c` (`feat/qcs7790-smp2p`).
-Status: revision 6, for review by two non-author model families. Revision 4
+Status: revision 7, for review by two non-author model families. Revision 6
+(`43b0b7922`) and its implementation were reviewed by DeepSeek V4 Flash;
+appendix E answers it. Revision 4
 (`89404605d`) and its implementation were reviewed by DeepSeek V4 Flash and
 GPT-6 Luna; appendix C answers Flash's findings and appendix D Luna's.
 Revision 5 (`76bd9615a`) answered Flash's before Luna's arrived. Revision 2
@@ -111,10 +113,15 @@ system cannot be shown to need is still cheaper to run than to miss.
      then turn the switch on;
    - between two levels above 0: change the duty only;
    - falling to 0: turn the switch off first, then disable the PWM;
-   - a switch that will not cut: the error is returned at once, the PWM is
-     left driving the fan at its current duty (taking it away from a powered
-     four-wire fan could select full speed), and the recorded level stays what
-     the fan is running at. Only a switch known to be off lets the level be 0;
+   - a switch, or a `fan` supply, that will not cut: the error is returned at
+     once, the PWM is left driving the fan at its current duty (taking it away
+     from a powered four-wire fan could select full speed), and the recorded
+     level stays what the fan is running at. The level is 0 only when the fan
+     is known not to turn: its switch off, else its supply off, else (with
+     neither) its PWM stopped;
+   - a PWM error after the cut on a fall to 0: the fan is unpowered, the
+     error is returned, the level is 0, and the fan is recorded stopped so the
+     next rise powers it again;
    - any other PWM or GPIO error on a change, and remove or a failed probe:
      switch off, then PWM off, then the recorded level is 0 and the error is
      returned;
@@ -161,7 +168,9 @@ system cannot be shown to need is still cheaper to run than to miss.
    could not start has no tachometer and so no `fan1_input`), and unregisters
    it first on remove. Remove fails, freeing nothing, while the hwmon device
    or the cooling device cannot be unregistered (a reading in use gives
-   `EBUSY`); a later remove retries. A registration failure unwinds the
+   `EBUSY`), and when the fan cannot be powered down (a switch or supply that
+   will not cut, or a switchless, supplyless fan whose PWM will not stop); a
+   later remove retries. A registration failure unwinds the
    probe. Channels, as this hwmon core names them
    (`<prefix><number>_input`):
    - `fan1_input`: RPM (`HWMON_SENSOR_FAN`, number 1), present only with a
@@ -291,3 +300,12 @@ before its timeout, not 14.
 | 7 | Tachometer fault state and worker lifetime | Level 0 reads 0 first; every runtime field reset at probe; hwmon after the worker (decisions 6, 7); tested by a storm then stop, and a reprobe |
 | 8 | Busy unregisters ignored | As appendix C 4 |
 | 9 | A commit message over the limit | As appendix C 5 |
+
+## Appendix E. Review of revision 6 and its implementation (DeepSeek V4 Flash)
+
+| # | Finding | Answer |
+|---|---|---|
+| 1 | A failed PWM disable on the fall leaves the fan unable to restart | The fan is recorded stopped once its power is cut, so the next rise powers it (decision 5); tested |
+| 2 | Cleanup discards a failed power-off | Remove fails and frees nothing while the fan cannot be powered down; a retry completes it (decision 7); tested for a switched and a switchless fan |
+| 3 | A supply that will not cut is swallowed | Treated as a switch that will not cut; `supply_enabled` reset at probe (decisions 5, 6); tested with a fixture supply |
+| 4 | Commits without the co-author trailer | Messages restacked with every required trailer; no code change |
