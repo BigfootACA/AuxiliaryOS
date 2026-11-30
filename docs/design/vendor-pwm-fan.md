@@ -1,9 +1,10 @@
 # A vendor PWM fan binding in pwm-fan
 
 Design date: 2026-12-01. Source baseline: `ac527f30c` (`feat/qcs7790-smp2p`).
-Status: revision 5, for review by two non-author model families. Revision 4
-(`89404605d`) and its implementation were reviewed by DeepSeek V4 Flash;
-appendix C answers its findings. Revision 2
+Status: revision 6, for review by two non-author model families. Revision 4
+(`89404605d`) and its implementation were reviewed by DeepSeek V4 Flash and
+GPT-6 Luna; appendix C answers Flash's findings and appendix D Luna's.
+Revision 5 (`76bd9615a`) answered Flash's before Luna's arrived. Revision 2
 (`7e38ff186`) was reviewed by DeepSeek V4 Flash and GPT-6 Luna; appendix A
 answers Flash's nine findings and appendix B Luna's. Revision 3 (`7d03ede18`)
 answered Flash's before Luna's arrived; revision 4 adds sleep, PWM polarity
@@ -62,8 +63,9 @@ system cannot be shown to need is still cheaper to run than to miss.
 
 2. **The switch is required.** A four-wire fan may run at full speed when its
    PWM input is low or floating, so for this binding off must mean unpowered.
-   `qcom,fan-en-gpio` is requested with its DT flags and driven as a logical
-   on/off (`gpiod_direction_output(desc,false)`, then `gpiod_set_value()`), so
+   `qcom,fan-en-gpio` is claimed (`gpiod_request()`, not only looked up: a
+   line another consumer holds is not the fan's to drive), with its DT flags,
+   and driven as a logical on/off (`gpiod_direction_output(desc,false)`, then `gpiod_set_value()`), so
    an active-low line works. Absent: the probe fails with `EINVAL` and an
    error naming the property. Declared but failing to resolve or configure:
    the probe returns that error, `EPROBE_DEFER` included. Only the tachometer
@@ -93,11 +95,15 @@ system cannot be shown to need is still cheaper to run than to miss.
    - levels without `cooling-levels`: 0, the vendor level
      `round(duty * 255 / period)` clamped to 1..254, and 255; with
      `cooling-levels`: strictly increasing, starting at 0, at most 255, and at
-     least two levels, so there is one to run at. The vendor level is computed
-     in 64 bits (duty and period are 32-bit values), so it cannot overflow.
-   - the initial level (decision 3) is the vendor level without
-     `cooling-levels`, and with them the lowest level at or above the vendor
-     level (the highest when none is).
+     least two levels, one of them equal to the vendor level. The vendor level
+     is computed in 64 bits (duty and period are 32-bit values), so it cannot
+     overflow.
+   - the initial level (decision 3) is always the vendor level: its index
+     among the levels, given or computed;
+   - `pwm-fan`'s own optional values (`pulses-per-revolution`,
+     `fan-stop-to-start-percent`, `fan-stop-to-start-us`,
+     `fan-shutdown-percent`) likewise fail the probe when present but not one
+     valid cell, for either binding.
 
 5. **Order of every change.** No step may pass the fan a full-speed input
    while powered:
@@ -123,13 +129,14 @@ system cannot be shown to need is still cheaper to run than to miss.
      respect to the driver's other writes, which only ever happen under the
      lock and in the orders above), whatever `fan-shutdown-percent` says: that
      property keeps a fan without a switch turning, as in Linux, and is not
-     applied to a switched fan. It then takes the lock with a 500 ms bound to
+     applied to a switched fan; when applying it fails, that fan is turned
+     off instead. It then takes the lock with a 500 ms bound to
      disable the PWM; on a timeout it turns the switch off again, because a
      change already past its check may have raised it. Powering on checks the
      shutting-down mark right before the switch write and refuses with
      `ECANCELED` after it, so nothing powers the fan once the notifier ran.
 
-6. **Tachometer.** `qcom,fan-fg-gpio` is requested as an input with flags 0:
+6. **Tachometer.** `qcom,fan-fg-gpio` is claimed as an input with flags 0:
    the vendor's flags cell is not a Linux GPIO flag set (bias is the pinctrl
    state's job), so it is ignored. Its interrupt counts falling edges only;
    `pulses-per-revolution` (default 2) is pulses, one falling edge each.
@@ -141,7 +148,12 @@ system cannot be shown to need is still cheaper to run than to miss.
    - Storm: a window with more than 4000 edges (120000 RPM at two per
      revolution) disables the interrupt, logs once, and makes the RPM read
      report `EIO` until the next probe.
-   - At level 0 the RPM read reports 0.
+   - At level 0 the RPM read reports 0, before any stall or storm state.
+   - A vendor node without `qcom,fan-fg-gpio` has no tachometer: the generic
+     binding's `interrupts` fallback is not taken for it.
+   - Every runtime field (worker stop, stall and storm state, counts, the
+     shutting-down mark, the switch state) is reset at probe, so a device
+     removed and probed again starts afresh.
 
 7. **Readings through hwmon.** Every `pwm-fan` (either binding) registers a
    read-only hwmon device named after the fan device, after its cooling
@@ -265,3 +277,17 @@ cool, are the user's choice and a later design.
 
 The evidence count is corrected: the red run of revision 4 shows 12 failures
 before its timeout, not 14.
+
+## Appendix D. Review of revision 4 and its implementation (GPT-6 Luna)
+
+| # | Finding | Answer |
+|---|---|---|
+| 1 | The lines are never requested | Both are claimed with `gpiod_request()` and freed on teardown (decisions 2, 6); tested by the fixture's request and free counts |
+| 2 | Levels may select an invalid or full-speed default | `cooling-levels` must hold the vendor level, and the fan starts there (decision 4); tested |
+| 3 | Present malformed values do not fail closed | Every `gpio5-pwm-*` value and every optional `pwm-fan` value must be one valid cell when present (decision 4); tested |
+| 4 | Reboot may leave the fan powered | As appendix C 3, and a failed shutdown level ends off (decision 5); tested |
+| 5 | A vendor node without FG taken as tachometer | No generic `interrupts` fallback for the vendor binding (decision 6); tested with an unrelated interrupt |
+| 6 | A failed switch-off reported as success | As appendix C 1 |
+| 7 | Tachometer fault state and worker lifetime | Level 0 reads 0 first; every runtime field reset at probe; hwmon after the worker (decisions 6, 7); tested by a storm then stop, and a reprobe |
+| 8 | Busy unregisters ignored | As appendix C 4 |
+| 9 | A commit message over the limit | As appendix C 5 |
