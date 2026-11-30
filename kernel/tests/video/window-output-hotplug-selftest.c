@@ -38,7 +38,12 @@ static int hotplug_call(window_client*client,window_method_fn method,bool create
 		request.args=ipcbus_view_root(data,length,NULL);
 		r=method(&request);
 	}
-	if(request.replying)ipcbus_writer_fini(&request.reply);
+	if(request.replying){
+		const void*reply_data; size_t reply_length;
+		(void)ipcbus_writer_finish(&request.reply,&reply_data,&reply_length);
+		for(size_t index=0;index<request.file_count;index++)file_unref(request.files[index]);
+		ipcbus_writer_fini(&request.reply);
+	}
 	ipcbus_writer_fini(&args);
 	return r;
 }
