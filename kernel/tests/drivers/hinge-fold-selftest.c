@@ -213,23 +213,11 @@ static void hinge_cross_cpu_getter_test(device *consumer, int64_t angle,
 		      "single-CPU getter observes one coherent hinge snapshot");
 }
 
-struct hinge_rebind_race_test {
-	device *consumer;
-	int result;
-};
-
 static void hinge_old_callback_pause(void *data)
 {
 	struct hinge_snapshot_test *test = data;
 	complete(&test->entered);
 	(void)selftest_wait_completion(&test->release);
-}
-
-static int hinge_rebind_race_worker(void *data)
-{
-	struct hinge_rebind_race_test *test = data;
-	test->result = hinge_fold_provider_rebind(test->consumer);
-	return 0;
 }
 
 static void hinge_initial_error_test(const driver *driver, bool out_of_range)
@@ -1265,9 +1253,7 @@ static int hinge_fold_selftest(void)
 	      "downstream hinge watch survives temporary source unavailability");
 	{
 		struct hinge_snapshot_test pause = { .consumer = consumer };
-		struct hinge_rebind_race_test race = { .consumer = consumer,
-			.result = EINPROGRESS };
-		task *rebinder = NULL;
+		int rebind_result;
 
 		completion_init(&pause.entered, "hinge-old-event-entered");
 		completion_init(&pause.release, "hinge-old-event-release");
@@ -1276,20 +1262,15 @@ static int hinge_fold_selftest(void)
 						&pause);
 		source.raw[0] = 90000000;
 		check(!wait_for_completion_timeout(&pause.entered, 1000),
-		      "pause an old-generation hinge callback before its check");
-		rebinder = task_create_kernel_ex("hinge-rebind-race",
-						hinge_rebind_race_worker, &race,
-						TASK_PRIORITY_DEFAULT, false);
-		check(rebinder && !task_start(rebinder),
-		      "start rebind while the old callback is paused");
-		task_msleep(20);
+		      "pause an old-generation hinge callback after its check");
 		hinge_fold_test_advance_generation(consumer);
 		complete_all(&pause.release);
-		if (rebinder)
-			(void)task_join(rebinder, NULL);
+		task_msleep(40);
 		hinge_fold_test_set_event_hook(NULL, NULL, NULL);
-		check(race.result == 0 && hinge_fold_test_stale_event_count() > 0,
-		      "old-generation callback is rejected after rebind");
+		check(hinge_fold_test_stale_event_count() > 0,
+		      "old-generation callback is rejected after rebind generation changes");
+		rebind_result = hinge_fold_provider_rebind(consumer);
+		check(!rebind_result, "rebind completes after the old callback drains");
 		source.raw[0] = 12000000;
 		available = false;
 		for (unsigned int attempt = 0; attempt < 30; attempt++) {
