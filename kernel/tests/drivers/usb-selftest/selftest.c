@@ -14,6 +14,8 @@
 #include<sys/stat.h>
 #include<linux/usbdevice_fs.h>
 #include<kernel/core/log.h>
+#include<kernel/mm/numa.h>
+#include<kernel/task/handoff.h>
 #include<kernel/task/context.h>
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>
@@ -28,6 +30,103 @@
 static void usbdev_close_reader_hook(usb_device*udev,void*private){
 	bool*observed=private;
 	if(observed)*observed=udev&&udev->configuration_readers!=0;
+}
+
+typedef struct usbdev_claim_race{
+	file*fo;
+	mm_struct*mm;
+	uintn_t base;
+	completion claim_entered;
+	completion claim_release;
+	completion claim_done;
+	completion probe_done;
+	task*claim_task;
+	task*probe_task;
+	int claim_result;
+	int probe_result;
+	char path[64];
+	bool global_lock_available;
+}usbdev_claim_race;
+
+static void usbdev_claim_pause(usb_device*udev,void*private){
+	usbdev_claim_race*race=private;
+	(void)udev;
+	complete(&race->claim_entered);
+	(void)wait_for_completion_timeout(&race->claim_release,1000);
+}
+
+static int usbdev_claim_worker(void*private){
+	usbdev_claim_race*race=private;
+	unsigned number=0;
+	intn_t result=-1;
+	mm_write_user(race->mm,race->base,&number,sizeof(number));
+	race->claim_result=file_ioctl(
+		race->fo,USBDEVFS_CLAIMINTERFACE,race->base,race->mm,&result
+	);
+	complete(&race->claim_done);
+	return 0;
+}
+
+static int usbdev_lock_probe_worker(void*private){
+	usbdev_claim_race*race=private;
+	file*probe=NULL;
+	if(!wait_for_completion_timeout(&race->claim_entered,1000)){
+		race->global_lock_available=usbdev_test_global_lock_available();
+		race->probe_result=file_open(NULL,&probe,race->path,FILE_RW);
+		if(probe)file_unref(probe);
+	}
+	complete(&race->probe_done);
+	return 0;
+}
+
+static void test_usbdev_claim_lock_order(file*fo,usb_device*udev,mm_struct*mm,uintn_t base){
+	usbdev_claim_race race={.fo=fo,.mm=mm,.base=base};
+	cpumask_t online;
+	int first,second;
+	completion_init(&race.claim_entered,"usbfs-claim-entered");
+	completion_init(&race.claim_release,"usbfs-claim-release");
+	completion_init(&race.claim_done,"usbfs-claim-done");
+	completion_init(&race.probe_done,"usbfs-claim-probe-done");
+	snprintf(race.path,sizeof(race.path),"/dev/bus/usb/%03d/%03u",
+		udev->bus->busnum,udev->address);
+	numa_cpu_mask(&online);
+	first=cpumask_first(&online);
+	second=first<0?-1:cpumask_next(&online,(unsigned)first);
+	race.claim_task=task_create_kernel_ex(
+		"usbfs-claim-race",usbdev_claim_worker,&race,TASK_PRIORITY_DEFAULT,false
+	);
+	race.probe_task=task_create_kernel_ex(
+		"usbfs-lock-probe",usbdev_lock_probe_worker,&race,TASK_PRIORITY_DEFAULT,false
+	);
+	if(first>=0&&second>=0&&race.claim_task&&race.probe_task){
+		(void)task_bind_cpu(race.claim_task,first);
+		(void)task_bind_cpu(race.probe_task,second);
+	}
+	usbdev_set_claim_test_hook(usbdev_claim_pause,&race);
+	check(
+		race.claim_task&&race.probe_task&&
+		!task_start(race.claim_task)&&!task_start(race.probe_task),
+		"start two concurrent usbfs claim lock-order tasks"
+	);
+	check(
+		!wait_for_completion_timeout(&race.probe_done,1200)&&
+		race.global_lock_available&&race.probe_result==0,
+		"usbfs claim leaves the open-state lock free for a concurrent open"
+	);
+	complete_all(&race.claim_release);
+	usbdev_set_claim_test_hook(NULL,NULL);
+	if(race.claim_task)check(!task_join(race.claim_task,NULL),"join the usbfs claim task");
+	if(race.probe_task)check(!task_join(race.probe_task,NULL),"join the usbfs lock probe task");
+	check(race.claim_result==0,"complete the concurrent usbfs claim");
+	if(race.claim_result==0){
+		unsigned number=0;
+		intn_t result=-1;
+		check(
+			!mm_write_user(mm,base,&number,sizeof(number))&&
+			!file_ioctl(fo,USBDEVFS_RELEASEINTERFACE,base,mm,&result),
+			"release the concurrent usbfs claim"
+		);
+	}
 }
 #endif
 
@@ -316,6 +415,9 @@ file*test_usbfs_abi(usb_test_state*state,usb_device*udev){
 		udev->interfaces[1].driver==NULL&&disconnects[1]==1,
 		"unbind kernel interfaces before a usbfs configuration change"
 	);
+#ifdef CONFIG_FULL_SELFTEST
+	test_usbdev_claim_lock_order(fo,udev,mm,base);
+#endif
 	configuration=udev->config.bConfigurationValue;
 	{
 		int read_guard=usb_device_begin_configuration_read(udev);

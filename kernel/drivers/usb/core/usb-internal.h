@@ -50,6 +50,9 @@ extern void usb_device_end_configuration_read(usb_device*udev);
 #ifdef CONFIG_FULL_SELFTEST
 typedef void(*usbdev_close_test_hook)(usb_device*udev,void*private);
 extern void usbdev_set_close_test_hook(usbdev_close_test_hook hook,void*private);
+typedef void(*usbdev_claim_test_hook)(usb_device*udev,void*private);
+extern void usbdev_set_claim_test_hook(usbdev_claim_test_hook hook,void*private);
+extern bool usbdev_test_global_lock_available(void);
 #endif
 extern int usb_device_disconnect_configuration(usb_device*udev);
 
