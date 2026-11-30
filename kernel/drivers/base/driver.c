@@ -39,6 +39,7 @@
 #include<kernel/core/device-handoff.h>
 #include<kernel/time/timer.h>
 #include<kernel/firmware/machine-description.h>
+#include<kernel/tty/serdev.h>
 #include"bus-private.h"
 #include"pm-private.h"
 
@@ -720,6 +721,8 @@ int driver_call_probe(device*dev){
 	/* A described child's outcome is part of its description's Info (machine-description 4.4). */
 	if(machine_description_is_described(&dev->of))
 		machine_description_child_status(&dev->of,!error?"bound":error==EPROBE_DEFER?"deferred":"failed");
+	/* A failed or deferred probe leaves no serial client behind: serdev core releases it. */
+	if(error)serdev_consumer_unbound(dev);
 	device_trace_probe(dev,"links-end");
 	device_links_probe_end(dev);
 	device_trace_probe(dev,"bus-event");
@@ -848,5 +851,7 @@ int driver_call_remove(device*dev){
 		device_links_remove_end(dev);
 	}
 	device_handoff_mutation_end();
+	/* A removed driver leaves no serial client behind unless it handed it on. */
+	if(!error)serdev_consumer_unbound(dev);
 	return error;
 }

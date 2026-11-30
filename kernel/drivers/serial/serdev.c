@@ -39,6 +39,12 @@ bool serdev_controller_has_children(device*host){
 		machine_description_children(&host->of,MACHINE_DESCRIPTION_BUS_SERDEV,NULL,0)>0;
 }
 
+#define SERDEV_RETRY_FIRST_MS 1000U
+#define SERDEV_RETRY_MAX_MS 60000U
+#define SERDEV_DRAIN_MS 100U
+
+static void serdev_controller_work(work_struct*work);
+
 struct serdev_controller*serdev_controller_alloc(device*host,device*parent,size_t size){
 	struct serdev_controller*c;
 	if(!host||size>SIZE_MAX-sizeof(*c)){errno=EINVAL;return NULL;}
@@ -50,6 +56,8 @@ struct serdev_controller*serdev_controller_alloc(device*host,device*parent,size_
 	mutex_init(&c->receive_lock,"serdev-receive");
 	mutex_init(&c->lifecycle_lock,"serdev-lifecycle");
 	spinlock_init(&c->event_lock);
+	INIT_DELAYED_WORK(&c->work,serdev_controller_work);
+	c->retry_ms=SERDEV_RETRY_FIRST_MS;
 	return c;
 }
 
@@ -70,6 +78,8 @@ done:
 int serdev_controller_remove(struct serdev_controller*c){
 	int r;
 	if(!c)return EINVAL;
+	/* Serdev core's own work holds the controller; it is cancelled first. */
+	(void)cancel_delayed_work_sync(&c->work);
 	if((r=mutex_lock(&controllers_lock)))return r;
 	if(c->serdev)r=EBUSY;
 	else{
@@ -135,7 +145,7 @@ struct serdev_device*serdev_device_get_from_node(device*consumer,of_node*control
 			break;
 		}
 		d=device_alloc_locked(c);
-		if(d)d->dev.of=consumer->of;
+		if(d)d->dev.of=consumer->of,d->consumer=consumer;
 		break;
 	}
 	mutex_unlock(&controllers_lock);
@@ -201,6 +211,62 @@ int serdev_device_close(struct serdev_device*d){
 done:
 	mutex_unlock(&c->lifecycle_lock);
 	return r;
+}
+
+int serdev_device_release(struct serdev_device*d){
+	int r;
+	if(!d)return EINVAL;
+	/* Drain what was written, for a bounded time; the rest is discarded and counted. */
+	if(__atomic_load_n(&d->opened,__ATOMIC_ACQUIRE)&&serdev_device_wait_until_sent(d,SERDEV_DRAIN_MS)==ETIMEDOUT)
+		d->dropped_on_close++;
+	/* A failed close leaves the client closing; this call retries it. */
+	if((r=serdev_device_close(d)))return r;
+	return serdev_device_put(d);
+}
+
+void serdev_device_hold(struct serdev_device*d){
+	if(d)__atomic_store_n(&d->held,true,__ATOMIC_RELEASE);
+}
+
+/* Release the orphaned client, or try again later with backoff. */
+static void serdev_controller_release_orphan(struct serdev_controller*c){
+	struct serdev_device*d;
+	if(mutex_lock(&controllers_lock))return;
+	d=c->orphan;
+	mutex_unlock(&controllers_lock);
+	if(!d)return;
+	int r=serdev_device_release(d);
+	if(mutex_lock(&controllers_lock))return;
+	if(!r){
+		c->orphan=NULL;
+		c->retry_ms=SERDEV_RETRY_FIRST_MS;
+	}else{
+		log_warn("%s: releasing a client its consumer left: %s; retrying in %u ms",
+			c->host->id,strerror(r),c->retry_ms);
+		(void)mod_delayed_work(system_wq,&c->work,c->retry_ms);
+		c->retry_ms=MIN(c->retry_ms*2U,SERDEV_RETRY_MAX_MS);
+	}
+	mutex_unlock(&controllers_lock);
+}
+
+static void serdev_controller_work(work_struct*work){
+	delayed_work*delayed=container_of(work,delayed_work,work);
+	struct serdev_controller*c=container_of(delayed,struct serdev_controller,work);
+	serdev_controller_release_orphan(c);
+}
+
+void serdev_consumer_unbound(device*consumer){
+	struct serdev_controller*found=NULL;
+	if(!consumer||mutex_lock(&controllers_lock))return;
+	for(struct serdev_controller*c=controllers;c&&!found;c=c->next){
+		struct serdev_device*d=c->serdev;
+		if(!d||d->consumer!=consumer||__atomic_load_n(&d->held,__ATOMIC_ACQUIRE)||c->orphan)continue;
+		c->orphan=d;
+		found=c;
+	}
+	mutex_unlock(&controllers_lock);
+	/* A client its consumer left is released by serdev core, which owns it now. */
+	if(found)serdev_controller_release_orphan(found);
 }
 
 static int client_lock(struct serdev_device*d){

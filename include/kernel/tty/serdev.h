@@ -3,6 +3,7 @@
 #define _KERNEL_TTY_SERDEV_H
 #include<kernel/core/driver.h>
 #include<kernel/task/sync.h>
+#include<kernel/task/workqueue.h>
 
 struct serdev_device;
 struct serdev_controller;
@@ -31,6 +32,13 @@ struct serdev_controller{
 	mutex lock,receive_lock,lifecycle_lock;
 	spinlock event_lock;
 	bool registered,closing;
+	/*
+	 * Serdev core's own work for this controller: releasing a client its
+	 * consumer left behind, with backoff (1 s doubling to 60 s), until done.
+	 */
+	delayed_work work;
+	struct serdev_device*orphan;
+	unsigned retry_ms;
 };
 
 struct serdev_device{
@@ -39,7 +47,11 @@ struct serdev_device{
 	const struct serdev_device_ops*ops;
 	completion write_comp;
 	mutex write_lock;
+	/* The device that took this client; it, or its holder, releases it. */
+	device*consumer;
+	uint64_t dropped_on_close;
 	bool opened;
+	bool held;
 };
 
 extern struct serdev_controller*serdev_controller_alloc(device*host,device*parent,size_t size);
@@ -60,6 +72,21 @@ extern unsigned serdev_device_set_baudrate(struct serdev_device*dev,unsigned bau
 extern int serdev_device_set_flow_control(struct serdev_device*dev,bool enable);
 extern int serdev_device_set_rts(struct serdev_device*dev,bool enable);
 extern int serdev_device_wait_until_sent(struct serdev_device*dev,uint64_t timeout_ms);
+/*
+ * Releasing a client, the one rule for every client: drain TX for up to
+ * 100 ms (what is left is discarded and counted), close (retried on the next
+ * call when it fails), then put, which succeeds only after the close.
+ * Returns 0 once the client is gone.
+ */
+extern int serdev_device_release(struct serdev_device*dev);
+/*
+ * The caller takes over releasing the client beyond its consumer's unbind
+ * (a power-off that must finish first). Otherwise serdev core releases a
+ * client whose consumer unbinds, from its own retrying work.
+ */
+extern void serdev_device_hold(struct serdev_device*dev);
+/* The device core: consumer was unbound (a failed probe or a remove). */
+extern void serdev_consumer_unbound(device*consumer);
 extern size_t serdev_controller_receive_buf(struct serdev_controller*ctrl,const uint8_t*data,size_t count);
 extern void serdev_controller_write_wakeup(struct serdev_controller*ctrl);
 
