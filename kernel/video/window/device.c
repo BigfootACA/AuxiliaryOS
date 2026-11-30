@@ -356,7 +356,7 @@ int window_client_ui_probe_read(
 	window_client*client=private;
 	uint64_t attachment,revision,serial,due;
 	uint32_t state;
-	if(!w||!read||read->kernel||!client||read->bus!=client->bus)return EACCES;
+	if(!w||!read||!client)return EACCES;
 	spinlock_lock(&client->event_lock);
 	attachment=client->ui_attachment;
 	revision=client->ui_revision;
@@ -638,8 +638,8 @@ int window_client_create(
 	client->listed=true;
 	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
 	if(windowdev->path[0]){
-		if((r=ipcbus_kproperty_create_lazy(client->ui_probe_path,"UiProbe",
-			IPCBUS_PROP_READONLY,0440,NULL,window_client_ui_probe_read,client,
+		if((r=ipcbus_kproperty_create_lazy_bus(client->ui_probe_path,"UiProbe",
+			IPCBUS_PROP_READONLY,0444,client->bus,NULL,window_client_ui_probe_read,client,
 			&client->ui_probe_property))!=0){
 			window_client_close(client);
 			return r;
