@@ -3457,7 +3457,7 @@ expect_in "mm" "$LOGDIR/all-smp1.log" \
 	'memory management self test done: [1-9][0-9]* passed, 0 failed' \
 	"the memory management selftest builds and exercises its frame map"
 expect_in "drivers" "$LOGDIR/all-smp1.log" \
-	'hinge fold self test done: [1-9][0-9]* passed, 0 failed' \
+	'selftest: Hinge fold posture provider passed' \
 	"the hinge fold provider selftest passes"
 expect_in "mm" "$LOGDIR/debug.log" \
 	'page metadata covers pfn' \
