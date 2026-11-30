@@ -122,8 +122,10 @@ static int pwm_fan_power_off(pwm_fan*fan){
 		}
 		fan->switched_on=false;
 	}
-	if(fan->supply_enabled&&(r=pwm_fan_supply_set(fan,false))!=0)
+	if(fan->supply_enabled&&(r=pwm_fan_supply_set(fan,false))!=0){
 		dev_warn(fan->dev,"failed to cut the fan supply: %s",strerror(r));
+		return r;
+	}
 	return 0;
 }
 
@@ -157,7 +159,11 @@ static int pwm_fan_apply_locked(pwm_fan*fan,unsigned value,bool shutdown){
 		if((r=pwm_fan_power_off(fan))!=0)return r;
 		state.duty_cycle_ns=0;
 		state.enabled=false;
-		if((r=pwm_apply_state(fan->pwm,&state))!=0)return r;
+		if((r=pwm_apply_state(fan->pwm,&state))!=0){
+			/* Cut off by its switch or supply: stopped, so the next rise powers it again. */
+			if(fan->enable||fan->supply)__atomic_store_n(&fan->pwm_value,0U,__ATOMIC_RELAXED);
+			return r;
+		}
 		fan->pwm_state=state;
 		fan->pwm_enabled=false;
 		__atomic_store_n(&fan->pwm_value,0U,__ATOMIC_RELAXED);
@@ -187,10 +193,17 @@ static int pwm_fan_apply_locked(pwm_fan*fan,unsigned value,bool shutdown){
 
 static int pwm_fan_force_off(pwm_fan*fan);
 
-/* After a failed change: a fan still switched on keeps its level, any other is at 0. */
+/* Whether the fan may still turn: its switch, else its supply, else its PWM decides. */
+static bool pwm_fan_powered(const pwm_fan*fan){
+	if(fan->enable)return fan->switched_on;
+	if(fan->supply)return fan->supply_enabled;
+	return fan->pwm_enabled&&__atomic_load_n(&fan->pwm_value,__ATOMIC_RELAXED);
+}
+
+/* After a failed change: a fan that may still turn keeps its level, any other is at 0. */
 static void pwm_fan_change_failed(pwm_fan*fan,unsigned target){
 	if(target)(void)pwm_fan_force_off(fan);
-	if(!fan->enable||!fan->switched_on)fan->cooling_state=0;
+	if(!pwm_fan_powered(fan))fan->cooling_state=0;
 }
 
 static int pwm_fan_set_pwm(pwm_fan*fan,unsigned value){
@@ -435,9 +448,14 @@ static int pwm_fan_force_off(pwm_fan*fan){
 	state=fan->pwm_state;
 	state.duty_cycle_ns=0;
 	state.enabled=false;
-	if(pwm_apply_state(fan->pwm,&state)!=0)dev_warn(fan->dev,"failed to disable the fan PWM");
-	fan->pwm_state=state;
-	fan->pwm_enabled=false;
+	if((r=pwm_apply_state(fan->pwm,&state))!=0){
+		dev_warn(fan->dev,"failed to disable the fan PWM: %s",strerror(r));
+		/* A fan with neither switch nor supply is still driven: that is a failure. */
+		if(!fan->enable&&!fan->supply)return r;
+	}else{
+		fan->pwm_state=state;
+		fan->pwm_enabled=false;
+	}
 	__atomic_store_n(&fan->pwm_value,0U,__ATOMIC_RELAXED);
 	return 0;
 }
@@ -494,8 +512,10 @@ static int pwm_fan_cleanup(pwm_fan*fan){
 	fan->notifier_registered=false;
 	pwm_fan_stop_tach(fan);
 	mutex_lock_uninterruptible(&fan->lock);
-	(void)pwm_fan_force_off(fan);
+	r=pwm_fan_force_off(fan);
 	mutex_unlock(&fan->lock);
+	/* Still powered or driven: free nothing, so a later remove can try again. */
+	if(r)return r;
 	if(fan->pwm){
 		pwm_put(fan->pwm);
 		fan->pwm=NULL;
@@ -584,7 +604,7 @@ static int pwm_fan_probe(device*dev){
 	fan->vendor=of_is_compatible(&dev->of,"gpio5-pwm");
 	/* A device probed again keeps its data: start every runtime field afresh. */
 	fan->tach_worker_stop=false,fan->tach_failed=false,fan->tach_stalled=false;
-	fan->shutting_down=false,fan->switched_on=false,fan->pwm_enabled=false;
+	fan->shutting_down=false,fan->switched_on=false,fan->pwm_enabled=false,fan->supply_enabled=false;
 	fan->empty_windows=0,fan->rpm=0,fan->tach_pulses=0,fan->pwm_value=0,fan->cooling_state=0;
 	mutex_init(&fan->lock,"pwm-fan");
 	if((r=pinctrl_apply_default(dev))!=0&&r!=ENOENT)return r;
