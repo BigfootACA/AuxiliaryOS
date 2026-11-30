@@ -313,6 +313,12 @@ static void default_and_order_tests(const driver*fan_driver){
 	check(level[12]==0,"reboot cuts its switch too, lock held or not");
 	(void)pwm_fan_test_hold_lock(fan,false);
 	destroy(fan);
+	fan=create(fan_driver,"/fan-shutdown","fan-shutdown");
+	r=fan?driver_call_probe(fan):ENOMEM;
+	check(!r&&level[12]==1,"probe the fan with fan-shutdown-percent again");
+	pwm_fan_test_reboot(fan);
+	check(level[12]==0&&pwm_off(2),"with its lock free, reboot leaves a switched fan off, not at its shutdown level");
+	destroy(fan);
 
 	fan=create(fan_driver,"/fan-levels","fan-levels");
 	r=fan?driver_call_probe(fan):ENOMEM;
