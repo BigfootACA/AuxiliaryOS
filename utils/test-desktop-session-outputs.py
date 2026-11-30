@@ -143,7 +143,7 @@ def main():
             client = opened["client"]
             guest.call(f"/kernel/window/{source}", "Create", {
                 "client": client, "width": 32, "height": 32,
-                "format": 7, "visible": True,
+                "format": 7, "desktop": wm_rows[source][0]["desktop"], "visible": True,
             })
             moved = guest.call(f"/kernel/window/{source}", "Info", {"client": client})
             moved_x = target_width + 16
