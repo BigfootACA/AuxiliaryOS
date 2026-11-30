@@ -297,12 +297,16 @@ int wm_gesture_apply_regions(wm_state*state){
 	if(!state){errno=EINVAL;return -1;}
 	if(!state->mobile_layout||state->prefs.nav!=SHELL_PREFS_NAV_GESTURES)
 		return gui_window_client_manager_gesture_regions(&state->manager,NULL,0,false);
+	/* A one-pixel output cannot contain both a navigation band and a
+	 * non-empty side/content band; disable the candidate regions cleanly. */
+	if(!state->output_width||state->output_height<2U)
+		return gui_window_client_manager_gesture_regions(&state->manager,NULL,0,false);
 	edge=shell_prefs_scale(state->prefs.gesture_edge_width_dp,state->prefs.dpi);
 	bottom=shell_prefs_scale(24,state->prefs.dpi);
 	top=shell_prefs_scale(24,state->prefs.dpi);
 	if(edge>state->output_width)edge=state->output_width;
-	if(bottom>state->output_height)bottom=state->output_height;
-	if(top>state->output_height)top=state->output_height;
+	if(bottom>=state->output_height)bottom=state->output_height-1U;
+	if(top>=state->output_height)top=state->output_height-1U;
 	regions[0]=(wm_gesture_rect){.x=0,.y=(int64_t)(state->output_height-bottom),
 		.width=state->output_width,.height=bottom};
 	regions[1]=(wm_gesture_rect){.x=0,.y=0,.width=edge,
@@ -367,6 +371,7 @@ int wm_gesture_update_exclusions(wm_state*state,uint32_t window_id){
 				if(right>(int64_t)state->output_width-reserve&&left<(int64_t)state->output_width)
 					right=(int64_t)state->output_width-reserve;
 			}
+			if(right<=left||bottom<=top)continue;
 			regions[count++]=(wm_gesture_rect){
 				.x=left,.y=top,.width=(uint64_t)(right-left),.height=(uint64_t)(bottom-top),
 			};

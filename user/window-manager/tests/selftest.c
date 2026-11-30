@@ -2838,6 +2838,23 @@ static void test_gesture_window_layout(void){
 		mock.regions[3].width==1000&&
 		mock.regions[3].height==shell_prefs_scale(24,state.prefs.dpi),
 		"mobile gesture regions include the top-edge float band");
+	state.output_width=240;
+	state.output_height=80;
+	state.prefs.dpi=480;
+	state.prefs.gesture_edge_width_dp=40;
+	mock.region_count=0;
+	check(wm_gesture_apply_regions(&state)==0&&mock.region_count==4&&
+		mock.regions[3].height<state.output_height&&
+		mock.regions[1].height&&mock.regions[2].height,
+		"short high-density outputs keep nonzero side bands below the top band");
+	first->x=0,first->y=0,first->width=240,first->height=80;
+	wm_test_exclusions[0]=(window_gesture_exclusion){.x=0,.y=0,.width=240,.height=80};
+	wm_test_exclusion_count=1;
+	check(wm_gesture_update_exclusions(&state,11)==0&&
+		state.gesture->exclusion_count==0,
+		"an oversized exclusion reserve is discarded without aborting the WM");
+	state.output_width=1000,state.output_height=2000;
+	state.prefs.dpi=160,state.prefs.gesture_edge_width_dp=24;
 	check(wm_gesture_apply_config(&state)==0,
 		"exclusion test initializes the recognizer");
 	first->x=0,first->y=0,first->width=1000,first->height=2000;

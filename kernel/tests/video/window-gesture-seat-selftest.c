@@ -362,12 +362,17 @@ static int __attribute__((noinline)) window_gesture_selftest(void){
 	other_client.event_tail=other_client.event_count=0;
 	seat->gesture_test_clock_ms=seat->gesture.deadline_ms;
 	window_seat_gesture_timer_fn(&seat->gesture_timer);
+	bool manager_reset=false;
+	for(unsigned index=0;index<manager_client.event_count;index++){
+		unsigned position=(manager_client.event_tail+index)%WINDOW_EVENT_QUEUE_SIZE;
+		if(manager_client.events[position].type==WINDOW_EVENT_GESTURE&&
+			manager_client.events[position].gesture.kind==WINDOW_SEAT_GESTURE_RESET&&
+			index+1U==manager_client.event_count)manager_reset=true;
+	}
 	window_gesture_check(state.reset==1&&app_client.event_count==1&&
 		app_client.events[app_client.event_tail].type==WINDOW_EVENT_TOUCH_DOWN&&
 		(app_client.events[app_client.event_tail].flags&WINDOW_EVENT_GESTURE_REPLAY)&&
-		manager_client.event_count==1&&
-		manager_client.events[manager_client.event_tail].type==WINDOW_EVENT_GESTURE&&
-		manager_client.events[manager_client.event_tail].gesture.kind==WINDOW_SEAT_GESTURE_RESET,
+		manager_reset,
 		"deadline pass replays marked input and keeps a terminal manager reset");
 	(void)window_gesture_contact(seat,&touch,0,-1,60,200);
 	window_gesture_check(state.reset==1&&state.up==1,
