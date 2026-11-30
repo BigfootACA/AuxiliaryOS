@@ -396,14 +396,20 @@ static const char*shared_by(const void*live,int provider,int target){
 	uint32_t phandle=fdt_get_phandle(live,provider);
 	int depth=0;
 	if(!phandle)return NULL;
+	/*
+	 * The property is checked first: walking a node's ancestors costs a scan
+	 * from the root per level (fdt_parent_offset()), so only a node that
+	 * actually takes the provider pays for it, and the scan stays linear.
+	 */
 	for(int n=fdt_next_node(live,0,&depth);n>=0&&depth>0;n=fdt_next_node(live,n,&depth)){
-		if(n==target||n==provider||!enabled_with_ancestors(live,n))continue;
+		if(n==target||n==provider)continue;
 		int prop;
 		fdt_for_each_property_offset(prop,live,n){
 			const char*key;
 			int len;
 			const void*value=fdt_getprop_by_offset(live,prop,&key,&len);
 			if(!value||!key||!ends_with(key,"-supply")||len!=4||fdt32_ld(value)!=phandle)continue;
+			if(!enabled_with_ancestors(live,n))break;
 			of_node handle;
 			if(live_node(n,&handle)&&driver_find_by_of_node(&handle,NULL))return fdt_get_name(live,n,NULL);
 		}
