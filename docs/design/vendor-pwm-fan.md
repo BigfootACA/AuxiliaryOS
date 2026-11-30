@@ -1,7 +1,9 @@
 # A vendor PWM fan binding in pwm-fan
 
 Design date: 2026-12-01. Source baseline: `ac527f30c` (`feat/qcs7790-smp2p`).
-Status: revision 1, draft. Nothing is implemented.
+Status: revision 2, for review by two non-author model families. Revision 1
+(`0921c9c17`) left the tachometer's RPM unreadable; revision 2 adds
+decision 7. Nothing is implemented.
 
 ## 1. Problem
 
@@ -51,6 +53,12 @@ The vendor system drives it from user space through its own module
 6. Control: the existing cooling device object (`/kernel/thermal/cooling/*`,
    `SetCooling`, root only) and its `State`. Automatic control from
    temperature is a separate decision (section 6).
+7. Readings: the driver computes RPM today but publishes it nowhere. Every
+   `pwm-fan` (either binding) registers a hwmon device named after the fan
+   device, with a `HWMON_SENSOR_FAN` channel (RPM, 0 without a tachometer
+   or while stopped) and a `HWMON_SENSOR_PWM` channel (the applied 0 to 255
+   value), as Linux's `fan1_input` and `pwm1`. Read-only: control stays the
+   cooling device's, so there is one writer.
 
 ## 3. Probe for the vendor binding
 
@@ -72,9 +80,12 @@ uses, on a fixture tree with one `gpio5-pwm` node and one `pwm-fan` node.
 - initial state 0: PWM disabled, enable low; `gpio5-pwm-state = <1>`: vendor
   level, enable high;
 - `SetCooling` to each state drives PWM duty and the enable GPIO;
-- a tachometer pulse train gives the expected RPM;
+- a tachometer pulse train, injected through the fixture interrupt domain,
+  gives the expected RPM on the hwmon FAN channel; the PWM channel follows
+  each state;
 - remove and reboot leave PWM disabled and enable low;
-- `pwm-fan` nodes behave exactly as before (existing selftest).
+- a `pwm-fan` node keeps today's behaviour (starts at the top level, no
+  enable GPIO) and gains the same hwmon channels.
 
 ## 5. On the device
 
