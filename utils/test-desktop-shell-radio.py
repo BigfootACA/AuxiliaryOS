@@ -144,7 +144,7 @@ def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
         tree = open_mobile_shade(guest)
         assert 'button "Theme' in tree, (name, tree)
         if name == "wifi-fixture":
-            guest.command("esysctl restart netd")
+            guest.command("esysctl stop netd; esysctl start netd")
             snapshot = None
             for _ in Wait("WiFi fixture publication").poll(guest.wait_diagnostics):
                 tree = accessibility(guest)
