@@ -16,6 +16,7 @@
 #include<libfdt.h>
 #include<kernel/core/log.h>
 #include<kernel/core/driver.h>
+#include"../../drivers/base/observation-private.h"
 #include<kernel/core/irq.h>
 #include<kernel/connections/pinctrl.h>
 #include<kernel/firmware/machine-description.h>
@@ -593,6 +594,39 @@ static int run_tests(void){
 	check(racer&&!driver_call_probe(racer)&&racer->status==DEVICE_STARTED,
 		"a rebind that met the held client while the power-off finished probes again by itself");
 	mcu_gamepad_test_wait_poweroff(false);
+
+	/*
+	 * The other order: the rebind checks before the power-off finishes, so it
+	 * defers, still probing while the power-off first looks; the power-off
+	 * looks again while a gamepad is probing, and so probes it.
+	 */
+	close_failures=1;
+	int racer_gone=racer?EBUSY:ENODEV;
+	for(unsigned i=0;i<400U&&racer_gone==EBUSY;i++)
+		if((racer_gone=device_unregister(racer))==EBUSY)task_msleep(5);
+	check(!racer_gone&&ctrl->serdev&&ctrl->serdev->held,"remove that gamepad, its close failing: the client held again");
+	if(!racer_gone){free(racer->data);free(racer);}
+	racer=NULL;
+	device*late=make_pad();
+	mcu_gamepad_test_wait_after_check(true);
+	int late_probe=late?driver_call_probe(late):-1;
+	mcu_gamepad_test_wait_after_check(false);
+	/*
+	 * A device observer holds the lifecycle for a moment, as a bus reader
+	 * does: a look made meanwhile cannot even start a probe, and must count
+	 * the deferred gamepad as still to look at.
+	 */
+	bool observing=!device_observation_begin();
+	task_msleep(100);
+	if(observing)device_observation_end();
+	check(observing,"hold a device observation while the power-off looks");
+	for(unsigned i=0;i<1000U&&late&&(late->status!=DEVICE_STARTED||late->probe_running);i++)task_msleep(5);
+	if(!(late_probe==EPROBE_DEFER&&late&&late->status==DEVICE_STARTED))
+		log_error("the late rebind saw: probe %d, status %d, probing %d, serdev %p",late_probe,late?(int)late->status:-1,
+			late?(int)late->probe_running:-1,ctrl->serdev);
+	check(late_probe==EPROBE_DEFER&&late&&late->status==DEVICE_STARTED,
+		"a rebind that checked before the power-off finished defers, and the power-off probes it after");
+	drop_pad(late);
 	drop_pad(racer);
 
 	/*
