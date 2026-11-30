@@ -2,8 +2,8 @@
 
 Design date: 2026-12-01. Source baseline: `ac527f30c` (`feat/qcs7790-smp2p`).
 Status: revision 7, for review by two non-author model families. Revision 6
-(`43b0b7922`) and its implementation were reviewed by DeepSeek V4 Flash;
-appendix E answers it. Revision 4
+(`43b0b7922`) and its implementation were reviewed by DeepSeek V4 Flash and
+GPT-6 Luna, who raised the same four findings; appendix E answers them. Revision 4
 (`89404605d`) and its implementation were reviewed by DeepSeek V4 Flash and
 GPT-6 Luna; appendix C answers Flash's findings and appendix D Luna's.
 Revision 5 (`76bd9615a`) answered Flash's before Luna's arrived. Revision 2
@@ -306,7 +306,9 @@ before its timeout, not 14.
 | 8 | Busy unregisters ignored | As appendix C 4 |
 | 9 | A commit message over the limit | As appendix C 5 |
 
-## Appendix E. Review of revision 6 and its implementation (DeepSeek V4 Flash)
+## Appendix E. Review of revision 6 and its implementation (DeepSeek V4 Flash and GPT-6 Luna)
+
+Both reviews raised the same four findings.
 
 | # | Finding | Answer |
 |---|---|---|
