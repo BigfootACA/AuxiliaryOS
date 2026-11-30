@@ -419,6 +419,8 @@ extern "C"{
 #define INPUT_MT_DROP_UNUSED BIT(2)
 
 typedef struct input_dev input_dev;
+typedef struct input_gamepad_axis input_gamepad_axis;
+typedef struct input_gamepad_layout input_gamepad_layout;
 struct input_endpoint;
 typedef struct input_handler input_handler;
 typedef struct input_id input_id;
@@ -621,6 +623,28 @@ typedef struct input_grab_edge{
 	bool grabbed;
 }input_grab_edge;
 
+/*
+ * A gamepad protocol's own description of its axes (uart-gamepad-mcu section
+ * 7): which word is which control, whether pressing makes it fall, and the
+ * stick sign once measured. A protocol driver states its protocol, as a HID
+ * driver states its report descriptor. The bus shows it as GamepadLayout, 0400.
+ */
+enum input_gamepad_role{
+	INPUT_GAMEPAD_LEFT_X,INPUT_GAMEPAD_LEFT_Y,INPUT_GAMEPAD_RIGHT_X,INPUT_GAMEPAD_RIGHT_Y,
+	INPUT_GAMEPAD_L2,INPUT_GAMEPAD_R2,
+};
+enum input_gamepad_pressing{INPUT_GAMEPAD_PRESSING_NONE,INPUT_GAMEPAD_PRESSING_DECREASES};
+enum input_gamepad_sign{INPUT_GAMEPAD_SIGN_UNKNOWN,INPUT_GAMEPAD_SIGN_POSITIVE,INPUT_GAMEPAD_SIGN_NEGATIVE};
+struct input_gamepad_axis{
+	uint16_t code;
+	uint8_t role,pressing,sign;
+};
+struct input_gamepad_layout{
+	const char*protocol;
+	unsigned axis_count;
+	const input_gamepad_axis*axes;
+};
+
 struct input_dev{
 	const char*name;
 	const char*phys;
@@ -639,6 +663,8 @@ struct input_dev{
 	/* Immutable capabilities used for output-local IME assignment. */
 	uint32_t ime_roles;
 	uint32_t properties;
+	/* A gamepad's protocol layout, or NULL. */
+	const input_gamepad_layout*gamepad_layout;
 	/*
 	 * The DT panel the device lies on (a touchscreen), from its "panel"
 	 * phandle; panel_fdt is NULL when none, else panel_node is its offset.

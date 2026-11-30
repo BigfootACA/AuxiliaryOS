@@ -151,6 +151,7 @@ struct input_object{
 	ipcbus_kproperty*keymap;
 	ipcbus_kproperty*multitouch;
 	ipcbus_kproperty*effects;
+	ipcbus_kproperty*gamepad_layout;
 	ipcbus_kproperty*generation_prop;
 	ipcbus_kproperty*capabilities;
 	ipcbus_kchannel*changed;
@@ -496,7 +497,7 @@ static int input_object_capabilities_read(ipcbus_writer*w,
 	static const char*const properties[]={
 		"Device","Instance","Info","SupportedEvents","Axes","Keys",
 		"Switches","Leds","Properties","Sounds","Repeat","Keymap",
-		"Multitouch","Effects","Generation","Capabilities",
+		"Multitouch","Effects","GamepadLayout","Generation","Capabilities",
 	};
 	static const char*const methods[]={"Snapshot","Open","CreateVirtual"};
 	static const char*const channels[]={"Changed"};
@@ -659,6 +660,32 @@ static int input_write_effects(ipcbus_writer*w,input_dev*dev){
 	return w->error;
 }
 
+static int input_write_gamepad_layout(ipcbus_writer*w,input_dev*dev){
+	static const char*const roles[]={"left-x","left-y","right-x","right-y","l2","r2"};
+	static const char*const pressing[]={"none","decreases"};
+	static const char*const signs[]={"unknown","positive","negative"};
+	const input_gamepad_layout*layout=dev->gamepad_layout;
+	if(!layout){ipcbus_write_null(w);return w->error;}
+	ipcbus_write_map_begin(w);
+	ipcbus_write_key(w,"protocol");ipcbus_write_string(w,layout->protocol?:"");
+	ipcbus_write_key(w,"axes");ipcbus_write_array_begin(w);
+	for(unsigned i=0;i<layout->axis_count;i++){
+		const input_gamepad_axis*axis=&layout->axes[i];
+		ipcbus_write_map_begin(w);
+		ipcbus_write_key(w,"code");ipcbus_write_int(w,axis->code);
+		ipcbus_write_key(w,"role");
+		ipcbus_write_string(w,axis->role<ARRAY_SIZE(roles)?roles[axis->role]:"unknown");
+		ipcbus_write_key(w,"pressing");
+		ipcbus_write_string(w,axis->pressing<ARRAY_SIZE(pressing)?pressing[axis->pressing]:"none");
+		ipcbus_write_key(w,"sign");
+		ipcbus_write_string(w,axis->sign<ARRAY_SIZE(signs)?signs[axis->sign]:"unknown");
+		ipcbus_write_map_end(w);
+	}
+	ipcbus_write_array_end(w);
+	ipcbus_write_map_end(w);
+	return w->error;
+}
+
 static int input_property_read(ipcbus_writer*w,const ipcbus_kread*read,
 	void*priv,unsigned property){
 	struct input_object*object=priv;
@@ -697,6 +724,7 @@ static int input_property_read(ipcbus_writer*w,const ipcbus_kread*read,
 		case 9:r=input_write_keymap(w,dev,false);break;
 		case 10:r=input_write_multitouch(w,dev,false);break;
 		case 11:r=input_write_effects(w,dev);break;
+		case 12:r=input_write_gamepad_layout(w,dev);break;
 		default:r=EINVAL;break;
 	}
 	if(!r&&kiosk_guard_input_check(false))r=EPERM;
@@ -723,6 +751,7 @@ PROP_READ(repeat,8)
 PROP_READ(keymap,9)
 PROP_READ(multitouch,10)
 PROP_READ(effects,11)
+PROP_READ(gamepad_layout,12)
 
 static bool input_object_match(input_dev*dev,void*data){
 	struct input_object*object=data;
@@ -2246,6 +2275,7 @@ static void input_object_destroy(struct input_object*object){
 	object->instance_prop=NULL;
 	ipcbus_kproperty_destroy(object->device);object->device=NULL;
 	ipcbus_kproperty_destroy(object->effects);object->effects=NULL;
+	ipcbus_kproperty_destroy(object->gamepad_layout);object->gamepad_layout=NULL;
 	ipcbus_kproperty_destroy(object->multitouch);object->multitouch=NULL;
 	ipcbus_kproperty_destroy(object->keymap);object->keymap=NULL;
 	ipcbus_kproperty_destroy(object->repeat);object->repeat=NULL;
@@ -2306,6 +2336,8 @@ static int input_object_create(const input_record*record){
 	CREATE_PROP(keymap,"Keymap",input_keymap_read,0400);
 	CREATE_PROP(multitouch,"Multitouch",input_multitouch_read,0400);
 	CREATE_PROP(effects,"Effects",input_effects_read,0444);
+	/* Root's only: desktop-session reads it; applications get mappings through their window. */
+	CREATE_PROP(gamepad_layout,"GamepadLayout",input_gamepad_layout_read,0400);
 	CREATE_PROP(generation_prop,"Generation",input_object_generation_read,0444);
 	CREATE_PROP(capabilities,"Capabilities",input_object_capabilities_read,0444);
 #undef CREATE_PROP
