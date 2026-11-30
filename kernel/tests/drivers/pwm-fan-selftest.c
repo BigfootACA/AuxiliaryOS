@@ -23,6 +23,7 @@
 #include<kernel/connections/pwm.h>
 #include<kernel/sensors/hwmon.h>
 #include<kernel/sensors/thermal.h>
+#include<kernel/power/regulator.h>
 #include<kernel/task/task.h>
 #include<kernel/tests/selftest.h>
 #include"../../drivers/sensors/hwmon/pwm-fan.h"
@@ -115,6 +116,25 @@ static int pwm_probe(device*dev){
 }
 static const driver pwm_driver={.id="pwm-fan-test-pwm",.type=DRIVER_GENERIC,.probe=pwm_probe};
 
+/* The fan supply: a fixed rail whose disable can be made to fail once. */
+static struct{regulator_dev*rdev;device dev;regulator_desc desc;bool enabled;int disable_error;}rail;
+static int rail_enable(regulator_dev*r){(void)r;rail.enabled=true;return 0;}
+static int rail_disable(regulator_dev*r){
+	(void)r;
+	if(rail.disable_error){int e=rail.disable_error;rail.disable_error=0;return e;}
+	rail.enabled=false;
+	return 0;
+}
+static int rail_is_enabled(regulator_dev*r){(void)r;return rail.enabled;}
+static const regulator_ops rail_ops={.enable=rail_enable,.disable=rail_disable,.is_enabled=rail_is_enabled};
+static bool rail_register(void){
+	of_node node={.fdt=&tree_handle,.node=fdt_path_offset(tree,"/fan-rail")};
+	strlcpy(rail.dev.id,"pwm-fan-test-rail",sizeof(rail.dev.id));
+	rail.desc=(regulator_desc){.name="pwm-fan-test-rail",.ops=&rail_ops,.n_voltages=1,.min_uV=5000000};
+	regulator_config config={.dev=&rail.dev,.of_node=&node,.driver_data=&rail};
+	return (rail.rdev=regulator_register(&rail.desc,&config))!=NULL;
+}
+
 /* A vendor fan node. en_flags 1 is active low; fg 0 means no tachometer; switch_phandle 0 means none. */
 typedef struct vendor{
 	const char*name;
@@ -186,6 +206,11 @@ static int build(void){
 	n=fdt_add_subnode(tree,0,"linux-fan");
 	const fdt32_t pwm[4]={cpu_to_fdt32(2),cpu_to_fdt32(1),cpu_to_fdt32(PERIOD),0};
 	if(n<0||fdt_setprop_string(tree,n,"compatible","pwm-fan")||fdt_setprop(tree,n,"pwms",pwm,sizeof(pwm)))return EIO;
+	n=fdt_add_subnode(tree,0,"fan-rail");
+	if(n<0||fdt_setprop_string(tree,n,"regulator-name","fan-rail")||fdt_setprop_u32(tree,n,"phandle",40))return EIO;
+	n=fdt_add_subnode(tree,0,"linux-fan-supply");
+	if(n<0||fdt_setprop_string(tree,n,"compatible","pwm-fan")||fdt_setprop(tree,n,"pwms",pwm,sizeof(pwm))||
+		fdt_setprop_u32(tree,fdt_path_offset(tree,"/linux-fan-supply"),"fan-supply",40))return EIO;
 	n=fdt_add_subnode(tree,0,"linux-fan-shutdown");
 	if(n<0||fdt_setprop_string(tree,n,"compatible","pwm-fan")||fdt_setprop(tree,n,"pwms",pwm,sizeof(pwm))||
 		fdt_setprop_u32(tree,fdt_path_offset(tree,"/linux-fan-shutdown"),"fan-shutdown-percent",50))return EIO;
@@ -279,6 +304,11 @@ static void default_and_order_tests(const driver*fan_driver){
 	check(r==EIO&&level[5]==1&&duty_near(3,10039)&&cur_state(fan)==1,
 		"a switch that will not cut reports the error and keeps the PWM driving the running fan");
 	check(!set_state(fan,0)&&level[5]==0&&pwm_off(3),"the next try powers the fan down");
+	check(!set_state(fan,1)&&level[5]==1,"run again");
+	pwm_error=EIO;
+	r=set_state(fan,0);
+	check(r==EIO&&level[5]==0&&cur_state(fan)==0,"a PWM error after the cut reports the error, the fan unpowered");
+	check(!set_state(fan,1)&&level[5]==1&&duty_near(3,10039),"the fan powers up again after that error");
 
 	/* 4. Reboot powers the fan down, even with its lock held elsewhere. */
 	check(!set_state(fan,1)&&level[5]==1,"the fan runs again");
@@ -301,6 +331,9 @@ static void default_and_order_tests(const driver*fan_driver){
 	r=fan&&held?driver_call_remove(fan):ENOMEM;
 	check(r==EBUSY&&!reading("fan-a",HWMON_SENSOR_PWM,&value),"remove with the readings in use fails and frees nothing");
 	if(held)hwmon_device_put(held);
+	gpio_error=EIO;
+	r=fan?driver_call_remove(fan):ENOMEM;
+	check(r==EIO&&level[5]==1,"a remove that cannot cut the switch fails");
 	r=fan?driver_call_remove(fan):ENOMEM;
 	check(!r&&level[5]==0&&pwm_off(3),"remove leaves the fan off");
 	check(reading("fan-a",HWMON_SENSOR_PWM,&value)==ENODEV,"remove unregisters the readings");
@@ -414,6 +447,25 @@ static void linux_tests(const driver*fan_driver){
 	check(!r&&duty_near(1,PERIOD),"a pwm-fan node still starts at its top level");
 	check(!reading("linux-fan",HWMON_SENSOR_PWM,&value)&&value==255,"a pwm-fan node gains pwm1_input");
 	destroy(fan);
+	fan=create(fan_driver,"/linux-fan","linux-fan");
+	r=fan?driver_call_probe(fan):ENOMEM;
+	pwm_error=EIO;
+	r=r?r:driver_call_remove(fan);
+	check(r==EIO&&duty_near(1,PERIOD),"a switchless fan whose PWM will not stop fails its remove");
+	r=driver_call_remove(fan);
+	check(!r&&pwm_off(1),"and the retry stops it");
+	(void)device_unregister(fan);
+	if(check(rail_register(),"register the fan supply")){
+		fan=create(fan_driver,"/linux-fan-supply","linux-fan-supply");
+		r=fan?driver_call_probe(fan):ENOMEM;
+		check(!r&&rail.enabled&&duty_near(1,PERIOD),"a fan with a supply runs powered");
+		rail.disable_error=EIO;
+		r=set_state(fan,0);
+		check(r==EIO&&rail.enabled&&duty_near(1,PERIOD),"a supply that will not cut keeps the PWM driving the fan");
+		check(!set_state(fan,0)&&!rail.enabled&&pwm_off(1),"the next try cuts the supply, then the PWM");
+		destroy(fan);
+		check(!regulator_unregister(rail.rdev),"release the fan supply");
+	}
 	fan=create(fan_driver,"/linux-fan-shutdown","linux-fan-shutdown");
 	r=fan?driver_call_probe(fan):ENOMEM;
 	pwm_error=EIO;
