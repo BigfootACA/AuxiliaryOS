@@ -38,6 +38,8 @@ struct serdev_controller{
 	 */
 	delayed_work work;
 	struct serdev_device*orphan;
+	/* One release of the orphan runs at a time: the work's or an unbind's. */
+	bool orphan_releasing;
 	unsigned retry_ms;
 	/*
 	 * The tty bridge: a controller made for children (live or described)
@@ -121,6 +123,8 @@ extern int serdev_detach_tty(device*host);
 extern void serdev_test_boot_settled(void);
 /* Selftest only: the next serdev_controller_add() fails with this error. */
 extern void serdev_test_fail_next_add(int error);
+/* Selftest only: release the controller's orphan as its work or an unbind would. */
+extern void serdev_test_release_orphan(struct serdev_controller*c);
 #endif
 extern size_t serdev_controller_receive_buf(struct serdev_controller*ctrl,const uint8_t*data,size_t count);
 extern void serdev_controller_write_wakeup(struct serdev_controller*ctrl);

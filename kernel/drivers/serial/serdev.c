@@ -206,6 +206,8 @@ int serdev_device_put(struct serdev_device*d){
 	assert(c->serdev==d);
 	__atomic_store_n(&c->serdev,NULL,__ATOMIC_RELEASE);
 	spinlock_unlock_irqrestore(&c->event_lock,flags);
+	/* The orphan is gone with the client, in the same step, so no later consumer is skipped. */
+	if(c->orphan==d)c->orphan=NULL;
 	/*
 	 * The last client is gone: the UART becomes a tty, unless the bridge itself
 	 * left. A later driver that lets go ends root's handoff, too.
@@ -281,20 +283,33 @@ void serdev_device_hold(struct serdev_device*d){
 }
 
 /* Release the orphaned client, or try again later with backoff. */
+/*
+ * Release the orphaned client, or try again later with backoff. One caller at
+ * a time claims it, the work or an unbind, and holds a reference to the
+ * controller meanwhile; the put that frees the client clears the orphan.
+ */
 static void serdev_controller_release_orphan(struct serdev_controller*c){
 	struct serdev_device*d;
-	if(mutex_lock(&controllers_lock))return;
-	d=c->orphan;
+	mutex_lock_uninterruptible(&controllers_lock);
+	d=c->orphan_releasing?NULL:c->orphan;
+	if(d){
+		c->orphan_releasing=true;
+		__atomic_add_fetch(&c->refs,1,__ATOMIC_ACQ_REL);
+	}
 	mutex_unlock(&controllers_lock);
 	if(!d)return;
 	int r=serdev_device_release(d);
-	if(mutex_lock(&controllers_lock))return;
-	if(!r){
-		c->orphan=NULL;
-		c->retry_ms=SERDEV_RETRY_FIRST_MS;
-	}else serdev_retry_locked(c,"releasing a client its consumer left",r);
+	mutex_lock_uninterruptible(&controllers_lock);
+	c->orphan_releasing=false;
+	if(!r)c->retry_ms=SERDEV_RETRY_FIRST_MS;
+	else serdev_retry_locked(c,"releasing a client its consumer left",r);
 	mutex_unlock(&controllers_lock);
+	serdev_controller_put(c);
 }
+
+#ifdef CONFIG_FULL_SELFTEST
+void serdev_test_release_orphan(struct serdev_controller*c){serdev_controller_release_orphan(c);}
+#endif
 
 /* One backoff for every failure of this controller's work (controllers_lock). */
 static void serdev_retry_locked(struct serdev_controller*c,const char*what,int error){
