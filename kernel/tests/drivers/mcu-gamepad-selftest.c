@@ -1,0 +1,448 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/*
+ * The gamepad microcontroller's driver lifecycle
+ * (docs/design/uart-gamepad-mcu.md section 9.3): a described serdev child of
+ * a fake UART, its power through a fake pinctrl provider's states, and a
+ * model MCU that says hello when the UART opens.
+ */
+
+#define TAG "mcu-gamepad-test"
+#include<defines.h>
+#include<errno.h>
+#include<stdint.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<libfdt.h>
+#include<kernel/core/log.h>
+#include<kernel/core/driver.h>
+#include<kernel/connections/pinctrl.h>
+#include<kernel/firmware/machine-description.h>
+#include<kernel/interaction/input/input.h>
+#include<kernel/interaction/input/input-stream.h>
+#include<kernel/ipc/ipcbus.h>
+#include<kernel/task/task.h>
+#include<kernel/task/workqueue.h>
+#include<kernel/tty/serial.h>
+#include<kernel/tty/serdev.h>
+#include<kernel/tests/selftest.h>
+#include<kernel/tests/ipcbus-wait.h>
+#include"../../drivers/interaction/input/mcu-gamepad.h"
+
+#define BLOB 4096
+static unsigned passed,failed;
+static uint8_t live[BLOB] __attribute__((aligned(8)));
+static uint8_t desc[BLOB] __attribute__((aligned(8)));
+static fdt live_handle=live;
+
+static bool check(bool ok,const char*name){
+	if(ok){passed++;log_info("PASS: %s",name);}
+	else{failed++;log_error("FAIL: %s",name);}
+	return ok;
+}
+
+/* Pin states: 1 "on" (default), 2 "off" (sleep), 3 fails. Each applied state is recorded in order. */
+static unsigned applied[16],applied_count;
+static int pin_apply(pinctrl_dev*pins,of_node*node){
+	uint32_t id=0;
+	(void)pins;
+	if(of_read_u32(node,"test-state",&id))return EINVAL;
+	if(id==3)return EIO;
+	if(applied_count<ARRAY_SIZE(applied))applied[applied_count++]=id;
+	return 0;
+}
+static const pinctrl_ops pin_ops={.dt_node_apply=pin_apply};
+static const pinctrl_desc pin_desc={.name="mcu-gamepad-test-pinctrl",.ops=&pin_ops};
+static unsigned last_state(void){return applied_count?applied[applied_count-1]:0;}
+
+/* The UART: a TX spy, a close that can fail, and a model MCU that says hello after the open. */
+static struct serdev_controller*ctrl;
+static uint8_t tx[256];
+static size_t tx_count;
+static unsigned opens,closes,close_failures,baud;
+static bool flow,hello_on_open;
+static delayed_work hello_work;
+static uint8_t mcu_sequence;
+
+static void feed(const uint8_t*data,size_t count){(void)serdev_controller_receive_buf(ctrl,data,count);}
+static void send_frame(uint8_t command,const uint8_t*data,size_t length){
+	uint8_t frame[64],check_byte=0;
+	memcpy(frame,mcu_header,MCU_HEADER_LENGTH);
+	frame[4]=++mcu_sequence,frame[5]=command,frame[6]=(uint8_t)length,frame[7]=0;
+	memcpy(frame+8,data,length);
+	for(size_t i=4;i<8U+length;i++)check_byte^=frame[i];
+	frame[8+length]=check_byte;
+	feed(frame,9U+length);
+}
+static void send_hello(void){const uint8_t d[1]={MCU_CONTROL_HELLO};send_frame(MCU_CMD_CONTROL,d,1);}
+static void send_ack(void){const uint8_t d[1]={MCU_CONTROL_ACK};send_frame(MCU_CMD_CONTROL,d,1);}
+/* A report: buttons, then L2, R2, left X/Y, right X/Y. */
+static void send_report(uint16_t buttons,const uint16_t adc[6]){
+	uint8_t d[MCU_REPORT_USED]={(uint8_t)(buttons>>8),(uint8_t)buttons};
+	for(unsigned i=0;i<6;i++)d[2+2*i]=(uint8_t)adc[i],d[3+2*i]=(uint8_t)(adc[i]>>8);
+	send_frame(MCU_CMD_REPORT,d,sizeof(d));
+}
+static void hello_fn(work_struct*work){(void)work;send_hello();}
+
+static ssize_t fake_write(struct serdev_controller*c,const uint8_t*data,size_t count){
+	(void)c;
+	for(size_t i=0;i<count&&tx_count<sizeof(tx);i++)tx[tx_count++]=data[i];
+	return (ssize_t)count;
+}
+static int fake_open(struct serdev_controller*c){
+	(void)c;
+	opens++;
+	if(hello_on_open)(void)schedule_delayed_work(&hello_work,20);
+	return 0;
+}
+static int fake_close(struct serdev_controller*c){
+	(void)c;
+	closes++;
+	if(close_failures){close_failures--;return EIO;}
+	return 0;
+}
+static unsigned fake_baud(struct serdev_controller*c,unsigned rate){(void)c;baud=rate;return rate;}
+static int fake_flow(struct serdev_controller*c,bool enable){(void)c;flow=enable;return 0;}
+static int fake_drain(struct serdev_controller*c,uint64_t timeout){(void)c;(void)timeout;return 0;}
+static const struct serdev_controller_ops fake_ops={
+	.write_buf=fake_write,.open=fake_open,.close=fake_close,
+	.set_baudrate=fake_baud,.set_flow_control=fake_flow,.wait_until_sent=fake_drain,
+};
+
+static int host_probe(device*dev){(void)dev;return 0;}
+static int host_putc(device*dev,bool nonblock,uint8_t c){(void)dev;(void)nonblock;(void)c;return 0;}
+static serial_driver host_driver={
+	.driver={.id="mcu-gamepad-test-host",.name="mcu gamepad test host",.type=DRIVER_SERIAL,.probe=host_probe},
+	.tty={.name_prefix="ttyMGT",.major=246,.minor=0,.index=0,.count=1},
+	.putc=host_putc,
+};
+
+static void build_live(void){
+	fdt_create_empty_tree(live,BLOB);
+	fdt_setprop_string(live,0,"compatible","test,mcu-gamepad-board");
+	int soc=fdt_add_subnode(live,0,"soc");
+	fdt_setprop_string(live,fdt_add_subnode(live,soc,"uart"),"compatible","test,mcu-gamepad-uart");
+	soc=fdt_path_offset(live,"/soc");
+	int pins=fdt_add_subnode(live,soc,"pinctrl");
+	for(uint32_t id=1;id<=3;id++){
+		char name[16];
+		snprintf(name,sizeof(name),"state%u",id);
+		pins=fdt_path_offset(live,"/soc/pinctrl");
+		int state=fdt_add_subnode(live,pins,name);
+		fdt_setprop_u32(live,state,"test-state",id);
+		fdt_setprop_u32(live,state,"phandle",id);
+	}
+	/* Power nodes: both states; no sleep state; a default that applies part-way. */
+	const char names[]="default\0sleep";
+	soc=fdt_path_offset(live,"/soc");
+	int power=fdt_add_subnode(live,soc,"power");
+	fdt_setprop(live,power,"pinctrl-names",names,sizeof(names));
+	fdt_setprop_u32(live,power,"pinctrl-0",1);
+	fdt_setprop_u32(live,power,"pinctrl-1",2);
+	soc=fdt_path_offset(live,"/soc");
+	power=fdt_add_subnode(live,soc,"power-nosleep");
+	fdt_setprop_string(live,power,"pinctrl-names","default");
+	fdt_setprop_u32(live,power,"pinctrl-0",1);
+	soc=fdt_path_offset(live,"/soc");
+	power=fdt_add_subnode(live,soc,"power-partial");
+	fdt_setprop(live,power,"pinctrl-names",names,sizeof(names));
+	const fdt32_t partial[2]={cpu_to_fdt32(1),cpu_to_fdt32(3)};
+	fdt_setprop(live,power,"pinctrl-0",partial,sizeof(partial));
+	fdt_setprop_u32(live,power,"pinctrl-1",2);
+	/* Live DT children of the UART's kind, not described: their own pinctrl powers the MCU. */
+	soc=fdt_path_offset(live,"/soc");
+	int pad=fdt_add_subnode(live,soc,"pad-nopower");
+	fdt_setprop_string(live,pad,"compatible","auxiliaryos,uart-gamepad-mcu");
+	soc=fdt_path_offset(live,"/soc");
+	pad=fdt_add_subnode(live,soc,"pad-nosleep");
+	fdt_setprop_string(live,pad,"compatible","auxiliaryos,uart-gamepad-mcu");
+	fdt_setprop_string(live,pad,"pinctrl-names","default");
+	fdt_setprop_u32(live,pad,"pinctrl-0",1);
+}
+
+/* The description, with the child's power-node, or none. */
+static int build_desc(const char*power){
+	fdt_create_empty_tree(desc,BLOB);
+	fdt_setprop_string(desc,0,"compatible",MACHINE_DESCRIPTION_COMPATIBLE);
+	fdt_setprop_string(desc,fdt_add_subnode(desc,0,"match-board"),"compatible","test,mcu-gamepad-board");
+	int devices=fdt_add_subnode(desc,0,"devices");
+	int pad=fdt_add_subnode(desc,devices,"pad");
+	fdt_setprop_string(desc,pad,"match","match-board");
+	pad=fdt_path_offset(desc,"/devices/pad");
+	fdt_setprop_string(desc,pad,"target-compatible","test,mcu-gamepad-uart");
+	int children=fdt_add_subnode(desc,fdt_path_offset(desc,"/devices/pad"),"serdev-children");
+	int child=fdt_add_subnode(desc,children,"gamepad");
+	fdt_setprop_string(desc,child,"compatible","auxiliaryos,uart-gamepad-mcu");
+	child=fdt_path_offset(desc,"/devices/pad/serdev-children/gamepad");
+	fdt_setprop_u32(desc,child,"max-speed",115200);
+	child=fdt_path_offset(desc,"/devices/pad/serdev-children/gamepad");
+	if(power)fdt_setprop_string(desc,child,"power-node",power);
+	return machine_description_test_activate(desc,fdt_totalsize(desc),live);
+}
+
+static device*host;
+static device*make_pad(void){
+	of_node child={0};
+	/* A tty bridge another suite's settled boot let attach would hold the UART: hand it back first. */
+	(void)serdev_detach_tty(host);
+	int n=machine_description_children(&host->of,MACHINE_DESCRIPTION_BUS_SERDEV,&child,1);
+	const driver*drv=driver_find_by_id("mcu-gamepad");
+	if(n!=1)return NULL;
+	device*dev=drv?device_create_by_driver(drv):NULL;
+	if(!dev)return NULL;
+	strlcpy(dev->id,"mcu-gamepad-test",sizeof(dev->id));
+	dev->of=child;
+	if(device_register(host,dev)){free(dev);return NULL;}
+	return dev;
+}
+/* A gamepad device on a live DT node instead of a described child. */
+static device*make_live_pad(const char*path){
+	const driver*drv=driver_find_by_id("mcu-gamepad");
+	device*dev=drv?device_create_by_driver(drv):NULL;
+	if(!dev)return NULL;
+	strlcpy(dev->id,"mcu-gamepad-live-test",sizeof(dev->id));
+	dev->of=(of_node){.fdt=&live_handle,.node=fdt_path_offset(live,path)};
+	if(device_register(host,dev)){free(dev);return NULL;}
+	return dev;
+}
+
+static void drop_pad(device*dev){
+	if(!dev)return;
+	if(!device_unregister(dev)){
+		free(dev->data);
+		free(dev);
+	}
+}
+
+static bool key_down(input_dev*in,unsigned code){return (in->keystate[code/64U]>>(code%64U))&1U;}
+static bool neutral(input_dev*in){
+	static const uint16_t keys[]={BTN_EAST,BTN_SOUTH,BTN_WEST,BTN_NORTH,BTN_DPAD_RIGHT,BTN_DPAD_LEFT,
+		BTN_DPAD_DOWN,BTN_DPAD_UP,KEY_BACK,BTN_MODE,BTN_THUMBR,BTN_THUMBL,BTN_START,BTN_SELECT,BTN_TR,BTN_TL};
+	for(size_t i=0;i<ARRAY_SIZE(keys);i++)if(key_down(in,keys[i]))return false;
+	return in->absinfo[ABS_X].value==2048&&in->absinfo[ABS_Y].value==2048&&in->absinfo[ABS_RX].value==2048&&
+		in->absinfo[ABS_RY].value==2048&&in->absinfo[ABS_Z].value==4095&&in->absinfo[ABS_RZ].value==4095;
+}
+/* A key pressed, a trigger pulled, a stick pushed. */
+static void press(void){
+	const uint16_t adc[6]={142,1875,4000,2048,2048,2048};
+	send_report(0x4000,adc);
+}
+static bool pressed(input_dev*in){return key_down(in,BTN_SOUTH)&&in->absinfo[ABS_X].value==4000&&in->absinfo[ABS_Z].value==142;}
+
+/* The report configuration was written, with this sequence number. */
+static bool answered_with(uint8_t sequence){
+	for(unsigned i=0;i<200U&&tx_count<MCU_REPORT_CONFIG_FRAME;i++)task_msleep(5);
+	return tx_count==MCU_REPORT_CONFIG_FRAME&&!memcmp(tx,mcu_header,MCU_HEADER_LENGTH)&&tx[4]==sequence&&
+		tx[5]==MCU_CMD_CONTROL&&!memcmp(tx+8,mcu_report_config_data,MCU_REPORT_CONFIG_LENGTH);
+}
+
+static void reset_counts(void){applied_count=0;tx_count=0;opens=closes=close_failures=0;baud=0;flow=true;}
+
+static int find_object(char*path,size_t size){
+	static input_record records[32];
+	size_t written=0,total=0;
+	int r=input_inventory_snapshot(records,ARRAY_SIZE(records),&written,&total);
+	if(r&&r!=ENOSPC)return r;
+	for(size_t i=0;i<written;i++)if(!strcmp(records[i].name,"MCU gamepad")){
+		snprintf(path,size,"/kernel/input/%llu",(unsigned long long)records[i].id);
+		return 0;
+	}
+	return ENOENT;
+}
+
+static uint8_t reply[16384] __attribute__((aligned(8)));
+static unsigned property_mode(const char*path,const char*name){
+	static ipcbus_writer w;
+	const void*data;
+	size_t length=0,reply_length=0;
+	int32_t status=0;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"prefix");ipcbus_write_string(&w,path);
+	ipcbus_write_map_end(&w);
+	int r=ipcbus_writer_finish(&w,&data,&length);
+	if(!r)r=selftest_wait_call(NULL,"/bus","List",data,length,reply,sizeof(reply),&reply_length,&status,0);
+	ipcbus_writer_fini(&w);
+	/* A negative status is an error; a positive one is the call's own result. */
+	if(r||status<0)return 0;
+	ipcbus_view rows=ipcbus_view_root(reply,reply_length,NULL);
+	for(size_t i=0;i<ipcbus_view_count(rows);i++){
+		ipcbus_view row=ipcbus_view_at(rows,i);
+		const char*p=ipcbus_view_string(ipcbus_view_get(row,"path"),NULL);
+		const char*n=ipcbus_view_string(ipcbus_view_get(row,"name"),NULL);
+		int64_t mode;
+		if(p&&n&&!strcmp(p,path)&&!strcmp(n,name)&&ipcbus_view_int(ipcbus_view_get(row,"mode"),&mode))
+			return (unsigned)mode;
+	}
+	return 0;
+}
+
+static void test_layout(mcu_gamepad*pad){
+	static uint64_t value[512];
+	char path[64]={0};
+	size_t length=0;
+	int r=ENOENT;
+	for(unsigned i=0;i<200U&&(r=find_object(path,sizeof(path)));i++)task_msleep(5);
+	if(!check(!r,"the gamepad has an input bus object"))return;
+	check(pad->input.kind==INPUT_DEVICE_GAMEPAD,"the input device is a gamepad");
+	check(property_mode(path,"GamepadLayout")==0400,"GamepadLayout is 0400, so an application cannot read it");
+	for(unsigned i=0;i<200U&&(r=ipcbus_kproperty_get(path,"GamepadLayout",value,sizeof(value),&length,NULL));i++)
+		task_msleep(5);
+	if(!check(!r,"root reads GamepadLayout"))return;
+	ipcbus_view v=ipcbus_view_root(value,length,NULL);
+	const char*protocol=ipcbus_view_string(ipcbus_view_get(v,"protocol"),NULL);
+	ipcbus_view axes=ipcbus_view_get(v,"axes");
+	bool l2=false;
+	for(size_t i=0;i<ipcbus_view_count(axes);i++){
+		ipcbus_view a=ipcbus_view_at(axes,i);
+		const char*role=ipcbus_view_string(ipcbus_view_get(a,"role"),NULL);
+		const char*pressing=ipcbus_view_string(ipcbus_view_get(a,"pressing"),NULL);
+		const char*sign=ipcbus_view_string(ipcbus_view_get(a,"sign"),NULL);
+		int64_t code=-1;
+		(void)ipcbus_view_int(ipcbus_view_get(a,"code"),&code);
+		if(role&&!strcmp(role,"l2")&&code==ABS_Z&&pressing&&!strcmp(pressing,"decreases")&&
+			sign&&!strcmp(sign,"unknown"))l2=true;
+	}
+	check(protocol&&!strcmp(protocol,"uart-gamepad-mcu/1")&&ipcbus_view_count(axes)==6&&l2,
+		"GamepadLayout names its protocol and six axes, L2 on ABS_Z falling as it is pressed");
+}
+
+static int run_tests(void){
+	device*pad=NULL;
+	passed=failed=0;
+	INIT_DELAYED_WORK(&hello_work,hello_fn);
+	build_live();
+
+	/* The pinctrl provider and the UART host. */
+	static device pins_dev;
+	of_node pins_node={.fdt=&live_handle,.node=fdt_path_offset(live,"/soc/pinctrl")};
+	strlcpy(pins_dev.id,"mcu-gamepad-test-pins",sizeof(pins_dev.id));
+	pins_dev.of=pins_node;
+	pinctrl_dev*pins=pinctrl_register_node(&pin_desc,&pins_dev,NULL,&pins_node);
+	if(!check(pins!=NULL,"register the pinctrl provider"))return EIO;
+	if(!check(!build_desc("/soc/power"),"activate a description with the gamepad child"))return EIO;
+	host=device_create_by_driver(&host_driver.driver);
+	if(!check(host!=NULL,"create the UART host"))return EIO;
+	strlcpy(host->id,"mcu-gamepad-test-uart",sizeof(host->id));
+	host->of=(of_node){.fdt=&live_handle,.node=fdt_path_offset(live,"/soc/uart")};
+	check(!device_register(drv_system,host)&&!driver_call_probe(host),"start the UART host");
+
+	/* No controller yet: the probe defers, and leaves the MCU asleep and no input device behind. */
+	reset_counts();
+	pad=make_pad();
+	if(!check(pad!=NULL,"create the gamepad device on its described child"))goto out;
+	mcu_gamepad*state=pad->data;
+	check(driver_call_probe(pad)==EPROBE_DEFER&&!state->input_registered&&applied_count==2&&
+		applied[0]==1&&applied[1]==2,"without its controller the probe defers: default, then sleep, no input device");
+
+	/* The controller appears: the retry behaves like a first probe, and its answer uses sequence 1. */
+	ctrl=serdev_controller_alloc(host,host,0);
+	if(!check(ctrl!=NULL,"allocate the UART controller"))goto out;
+	ctrl->ops=&fake_ops;
+	check(!serdev_controller_add(ctrl),"publish the UART controller");
+	reset_counts();
+	hello_on_open=true,mcu_sequence=0;
+	check(!driver_call_probe(pad)&&state->input_registered&&opens==1&&baud==115200&&!flow&&last_state()==1,
+		"the retry opens the UART at max-speed without flow control, the MCU powered");
+	check(answered_with(1),"the hello is answered with the byte-exact report configuration, sequence 1");
+	test_layout(state);
+
+	/* Quiesce by the silence timer: 100 ms without a frame while configured. */
+	send_ack();
+	press();
+	check(state->configured&&pressed(&state->input),"a report presses a key, pulls a trigger and pushes a stick");
+	task_msleep(300);
+	check(state->silences==1&&neutral(&state->input)&&!state->configured,
+		"100 ms of silence releases every key and puts every axis at its neutral value");
+
+	/* A hello after configuration means the MCU reset: it is answered again. */
+	send_ack();
+	tx_count=0;
+	task_msleep(300);
+	send_hello();
+	check(answered_with(2)&&!state->configured,"a hello after configuration is answered again, sequence 2");
+
+	/* Suspend quiesces, closes and sleeps; resume powers, reopens, reconfigures and restarts the MCU. */
+	send_ack();
+	press();
+	reset_counts();
+	check(!mcu_gamepad_suspend(state)&&neutral(&state->input)&&closes==1&&last_state()==2,
+		"suspend quiesces, closes the UART and selects sleep");
+	reset_counts();
+	check(!mcu_gamepad_resume(state)&&opens==1&&baud==115200&&!flow&&applied[0]==1,
+		"resume selects default, reopens the UART at max-speed without flow control");
+	check(answered_with(1),"after resume the hello is answered again, from sequence 1");
+
+	/* Remove with a failing close: quiesced at once, the client held until power-off is done. */
+	send_ack();
+	press();
+	reset_counts();
+	close_failures=1;
+	struct serdev_device*client=ctrl->serdev;
+	input_dev*in=&state->input;
+	check(pressed(in),"the pad is pressed before the remove");
+	bool removed=!device_unregister(pad);
+	check(removed&&neutral(in)&&ctrl->serdev==client&&client&&client->held&&last_state()==2,
+		"remove quiesces and returns, the MCU asleep, the client held after its close failed");
+	for(unsigned i=0;i<600U&&ctrl->serdev;i++)task_msleep(5);
+	check(!ctrl->serdev&&closes==2,"the power-off work closes and puts the held client");
+	if(removed){free(pad->data);free(pad);}
+	pad=NULL;
+
+	/*
+	 * A missing power node, or one missing a state, fails before anything is
+	 * touched. The description itself already refuses both, so such a child
+	 * is never described; a live DT child is checked by the driver.
+	 */
+	of_node none={0};
+	check(!build_desc(NULL)&&!machine_description_children(&host->of,MACHINE_DESCRIPTION_BUS_SERDEV,&none,1),
+		"a description whose child has no power node describes no child");
+	check(!build_desc("/soc/power-nosleep")&&
+		!machine_description_children(&host->of,MACHINE_DESCRIPTION_BUS_SERDEV,&none,1),
+		"a description whose power node lacks a sleep state describes no child");
+	check(!build_desc("/soc/power"),"activate the description again");
+	const char*live_nodes[]={"/soc/pad-nopower","/soc/pad-nosleep"};
+	const char*live_names[]={"a live child without pinctrl states fails before anything is touched",
+		"a live child without a sleep state fails before anything is touched"};
+	for(size_t k=0;k<ARRAY_SIZE(live_nodes);k++){
+		pad=make_live_pad(live_nodes[k]);
+		reset_counts();
+		state=pad?pad->data:NULL;
+		check(pad&&driver_call_probe(pad)==ENODEV&&!applied_count&&!opens&&!state->input_registered,live_names[k]);
+		drop_pad(pad);
+		pad=NULL;
+	}
+
+	/* A default that applies part-way is put back to sleep. */
+	check(!build_desc("/soc/power-partial"),"activate a description whose default applies part-way");
+	pad=make_pad();
+	reset_counts();
+	state=pad?pad->data:NULL;
+	check(pad&&driver_call_probe(pad)==EIO&&applied_count==2&&applied[0]==1&&applied[1]==2&&!opens&&
+		!state->input_registered,"a partial default selects sleep, and nothing else is touched");
+	drop_pad(pad);
+	pad=NULL;
+
+	/* No hello: the probe fails through the remove path, after writing nothing. */
+	check(!build_desc("/soc/power"),"activate the description again");
+	hello_on_open=false;
+	pad=make_pad();
+	reset_counts();
+	state=pad?pad->data:NULL;
+	int nr=pad?driver_call_probe(pad):-1;
+	check(pad&&nr==ETIMEDOUT&&!tx_count&&closes==1&&last_state()==2&&
+		!state->input_registered&&!ctrl->serdev,"no hello within 2 s fails the probe, writing nothing, the MCU asleep");
+	drop_pad(pad);
+	pad=NULL;
+out:
+	if(pad)drop_pad(pad);
+	if(ctrl&&!serdev_controller_remove(ctrl))serdev_controller_put(ctrl);
+	ctrl=NULL;
+	if(host)(void)device_unregister(host);
+	(void)pinctrl_unregister(pins);
+	machine_description_test_activate(NULL,0,NULL);
+	log_info("mcu gamepad self test: %u passed, %u failed",passed,failed);
+	return failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(mcu_gamepad,"mcu-gamepad","gamepad microcontroller driver",run_tests,SELFTEST_DEFAULT);
