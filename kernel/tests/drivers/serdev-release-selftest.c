@@ -145,7 +145,7 @@ static int run_tests(void){
 	__atomic_store_n(&close_blocks,true,__ATOMIC_RELEASE);
 	for(unsigned i=0;i<600U&&!__atomic_load_n(&close_entered,__ATOMIC_ACQUIRE);i++)task_msleep(5);
 	check(close_entered,"the work's release is in the controller's close");
-	check(c->orphan_releasing,"the work's release has claimed the orphan for itself");
+	check(c->orphan&&c->claimed_seq==c->orphan_seq,"the work's release has claimed the orphan for itself");
 	serdev_test_release_orphan(c);
 	check(closes==1&&c->serdev==d,"a second releaser of the claimed orphan does nothing");
 	__atomic_store_n(&close_blocks,false,__ATOMIC_RELEASE);

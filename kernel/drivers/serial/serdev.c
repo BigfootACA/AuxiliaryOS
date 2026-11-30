@@ -288,19 +288,36 @@ void serdev_device_hold(struct serdev_device*d){
  * a time claims it, the work or an unbind, and holds a reference to the
  * controller meanwhile; the put that frees the client clears the orphan.
  */
+#ifdef CONFIG_FULL_SELFTEST
+static bool release_pause,release_paused;
+void serdev_test_pause_after_release(bool pause){__atomic_store_n(&release_pause,pause,__ATOMIC_RELEASE);}
+bool serdev_test_release_paused(void){return __atomic_load_n(&release_paused,__ATOMIC_ACQUIRE);}
+static void release_pause_point(void){
+	if(!__atomic_load_n(&release_pause,__ATOMIC_ACQUIRE))return;
+	__atomic_store_n(&release_paused,true,__ATOMIC_RELEASE);
+	for(unsigned i=0;i<1000U&&__atomic_load_n(&release_pause,__ATOMIC_ACQUIRE);i++)task_msleep(5);
+	__atomic_store_n(&release_paused,false,__ATOMIC_RELEASE);
+}
+#endif
+
 static void serdev_controller_release_orphan(struct serdev_controller*c){
-	struct serdev_device*d;
+	struct serdev_device*d=NULL;
+	uint64_t seq=0;
 	mutex_lock_uninterruptible(&controllers_lock);
-	d=c->orphan_releasing?NULL:c->orphan;
-	if(d){
-		c->orphan_releasing=true;
+	if(c->orphan&&c->claimed_seq!=c->orphan_seq){
+		d=c->orphan,seq=c->orphan_seq;
+		c->claimed_seq=seq;
 		__atomic_add_fetch(&c->refs,1,__ATOMIC_ACQ_REL);
 	}
 	mutex_unlock(&controllers_lock);
 	if(!d)return;
 	int r=serdev_device_release(d);
+#ifdef CONFIG_FULL_SELFTEST
+	release_pause_point();
+#endif
 	mutex_lock_uninterruptible(&controllers_lock);
-	c->orphan_releasing=false;
+	/* Only this release's claim is dropped: a newer orphan's stays with its own releaser. */
+	if(c->claimed_seq==seq)c->claimed_seq=0;
 	if(!r)c->retry_ms=SERDEV_RETRY_FIRST_MS;
 	else serdev_retry_locked(c,"releasing a client its consumer left",r);
 	mutex_unlock(&controllers_lock);
@@ -539,6 +556,8 @@ void serdev_consumer_unbound(device*consumer){
 		/* The consumer may be freed next: serdev core owns the client from here. */
 		d->consumer=NULL;
 		c->orphan=d;
+		/* Numbers start at 1, so a claim of 0 is no claim. */
+		if(!++c->orphan_seq)c->orphan_seq=1;
 		found=c;
 	}
 	mutex_unlock(&controllers_lock);
