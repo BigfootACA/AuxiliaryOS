@@ -162,11 +162,14 @@ static window_input_binding_info binding(input_dev*touch){
 
 static void build_tree(void){
 	fdt_create_empty_tree(tree,sizeof(tree));
-	fdt_add_subnode(tree,0,"panel-a");
+	fdt_setprop_u32(tree,fdt_add_subnode(tree,0,"panel-a"),"phandle",1);
 	fdt_add_subnode(tree,0,"panel-b");
 	fdt_add_subnode(tree,0,"panel-c");
 	int n=fdt_add_subnode(tree,0,"touch-invalid");
 	fdt_setprop_u32(tree,n,"panel",0x99);
+	/* A touch node naming panel A by phandle, as a downstream DT does. */
+	n=fdt_add_subnode(tree,0,"touch-a");
+	fdt_setprop_u32(tree,n,"panel",1);
 }
 
 static bool grab_event(input_dev*dev,unsigned type,unsigned code,int value,void*data){
@@ -179,8 +182,8 @@ static void grab_sink(input_dev*dev,unsigned type,unsigned code,int value,void*d
 
 static int run_tests(void){
 	static output_fixture a,b;
-	static input_dev early,late,orphan,plain,invalid;
-	static device invalid_owner;
+	static input_dev early,late,orphan,plain,invalid,phandle;
+	static device invalid_owner,phandle_owner;
 	static input_handler grabber={.event=grab_sink,.consume=grab_event};
 	unsigned ia=0,ib=0,from;
 	uint64_t sa=0,sb=0,old_serial;
@@ -218,6 +221,15 @@ static int run_tests(void){
 	touch_down(&invalid,1);
 	touch_up_contact(&invalid);
 	check(seen_count==from,"an invalid device's frames go nowhere");
+	/* The input core resolves the panel phandle itself; the window layer matches it to the output. */
+	phandle_owner=(device){.id="touch-a"};
+	phandle_owner.of=(of_node){.fdt=&tree_handle,.node=fdt_path_offset(tree,"/touch-a")};
+	check(!touch_up(&phandle,"phandle",NULL,&phandle_owner),"a device whose DT node names panel A registers");
+	check(phandle.panel_fdt==tree&&phandle.panel_node==fdt_path_offset(tree,"/panel-a"),
+		"the input core records the panel's tree and node from the phandle");
+	info=binding(&phandle);
+	check(info.kind==WINDOW_INPUT_BIND_PANEL&&info.target_index==ia&&info.target_serial==sa,
+		"a device naming its panel by phandle follows it to its output");
 	check(!touch_up(&plain,"plain",NULL,NULL),"a device on no panel registers");
 	info=binding(&plain);
 	check(info.kind==WINDOW_INPUT_BIND_NONE&&info.target_index!=UINT_MAX,"a device on no panel goes to the first output");
@@ -324,6 +336,7 @@ static int run_tests(void){
 	input_unregister_device(&orphan);
 	input_unregister_device(&plain);
 	input_unregister_device(&invalid);
+	input_unregister_device(&phandle);
 	output_down(&a);
 	free(a.pixels);
 	free(b.pixels);
