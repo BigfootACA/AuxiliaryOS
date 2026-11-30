@@ -119,9 +119,16 @@ def restart_without_assistive(guest):
 
 
 def open_mobile_shade(guest):
-    guest.call("/system/config", "Set", {
-        "path": "/desktop/shell/mode", "value": "mobile"
-    })
+    for _ in range(10):
+        try:
+            guest.call("/system/config", "Set", {
+                "path": "/desktop/shell/mode", "value": "mobile"
+            })
+            break
+        except json.JSONDecodeError:
+            time.sleep(0.1)
+    else:
+        raise AssertionError("configuration mode update returned malformed JSON")
     time.sleep(0.5)
     guest.click(100, 15)
     tree = ""
