@@ -209,51 +209,100 @@ static int qsee_log_free_probe_resources(qsee_log_data*log){
 	return 0;
 }
 
-static int qsee_log_probe(device*dev){
-	qsee_log_data*log;
-	uint64_t version=0;
-	uint32_t major,minor;
+static int qsee_log_probe_failure(device *dev, const char *stage, int error)
+{
+	if (dev && error != EPROBE_DEFER)
+		dev_warn(dev, "probe failed at %s: %s", stage, strerror(error));
+	return error;
+}
+
+static int qsee_log_probe(device *dev)
+{
+	qsee_log_data *log;
+	uint64_t version = 0;
+	uint32_t major, minor;
+	const char *stage = "driver data";
 	int r;
-	if(unlikely(!dev||!(log=dev->data)))return EINVAL;
-	memzero(log,sizeof(*log));
-	log->dev=dev,log->dma=UINT64_MAX;
-	mutex_init(&log->lock,"qsee-log");
-	INIT_DELAYED_WORK(&log->poll,qsee_log_poll);
-	if(!qcom_scm_is_available())return EPROBE_DEFER;
-	if((r=qcom_scm_qseecom_get_feature_version(
-	QSEE_LOG_DIAG_FEATURE_ID,&version))!=0)return r;
-	log->size=qsee_log_uses_v2(version)?QSEE_LOG_V2_SIZE:
-		QSEE_LOG_LEGACY_SIZE;
-	/* QSEE takes a 32-bit buffer address. */
-	if((r=dma_set_coherent_mask(dev,UINT32_MAX))!=0)return r;
-	if(unlikely(!(log->buffer=dma_alloc_coherent(dev,log->size,&log->dma))))
-		return errno?:ENOMEM;
-	if(log->dma>UINT32_MAX||log->size-1U>UINT32_MAX-log->dma){
-		r=ERANGE;
+
+	if (unlikely(!dev))
+		return EINVAL;
+	log = dev->data;
+	if (unlikely(!log))
+		return qsee_log_probe_failure(dev, stage, EINVAL);
+	memzero(log, sizeof(*log));
+	log->dev = dev;
+	log->dma = UINT64_MAX;
+	mutex_init(&log->lock, "qsee-log");
+	INIT_DELAYED_WORK(&log->poll, qsee_log_poll);
+	stage = "SCM availability";
+	if (!qcom_scm_is_available()) {
+		r = EPROBE_DEFER;
 		goto fail;
 	}
-	memzero(log->buffer,log->size);
-	if((r=qcom_scm_shm_bridge_create_region(log->dma,log->size,&log->bridge_handle))!=0)goto fail;
-	if((r=qsee_log_stream_init(log,QSEE_LOG_PATH,version))!=0)goto fail;
+	stage = "QSEE diagnostic version";
+	r = qcom_scm_qseecom_get_feature_version(QSEE_LOG_DIAG_FEATURE_ID,
+						 &version);
+	if (r)
+		goto fail;
+	log->size = qsee_log_uses_v2(version) ? QSEE_LOG_V2_SIZE :
+		QSEE_LOG_LEGACY_SIZE;
+	/* The binding has no memory-region or size property: QSEE owns this buffer. */
+	stage = "32-bit DMA mask";
+	r = dma_set_coherent_mask(dev, UINT32_MAX);
+	if (r)
+		goto fail;
+	stage = "DMA allocation";
+	log->buffer = dma_alloc_coherent(dev, log->size, &log->dma);
+	if (unlikely(!log->buffer)) {
+		r = errno ?: ENOMEM;
+		goto fail;
+	}
+	stage = "DMA address range";
+	if (log->dma > UINT32_MAX || log->size - 1U > UINT32_MAX - log->dma) {
+		r = ERANGE;
+		goto fail;
+	}
+	memzero(log->buffer, log->size);
+	stage = "shared-memory bridge";
+	r = qcom_scm_shm_bridge_create_region(log->dma, log->size,
+					      &log->bridge_handle);
+	if (r)
+		goto fail;
+	stage = "ipcbus publication";
+	r = qsee_log_stream_init(log, QSEE_LOG_PATH, version);
+	if (r)
+		goto fail;
 	/*
 	 * Once registered, QSEE writes the buffer for as long as it runs, also
 	 * after this OS hands the machine over: the next one must not reuse it.
 	 * Both happen first, since the registration itself cannot be undone.
 	 */
-	if((r=kexec_reserve_physical(log->dma,log->size))!=0)goto fail;
-	if((r=device_dma_handoff_register(&log->handoff,dev,NULL))!=0)goto fail;
-	log->dma_handoff_registered=true;
-	if((r=qcom_scm_qseecom_register_log_buf(log->dma,log->size))!=0)
+	stage = "kexec reservation";
+	r = kexec_reserve_physical(log->dma, log->size);
+	if (r)
 		goto fail;
-	log->secure_registered=true;
+	stage = "DMA handoff";
+	r = device_dma_handoff_register(&log->handoff, dev, NULL);
+	if (r)
+		goto fail;
+	log->dma_handoff_registered = true;
+	stage = "QSEE log registration";
+	r = qcom_scm_qseecom_register_log_buf(log->dma, log->size);
+	if (r)
+		goto fail;
+	log->secure_registered = true;
 	qsee_log_stream_start(log);
-	major=(uint32_t)(version>>QSEE_LOG_MAJOR_SHIFT)&QSEE_LOG_VERSION_MASK;
-	minor=(uint32_t)(version>>QSEE_LOG_MINOR_SHIFT)&QSEE_LOG_VERSION_MASK;
-	dev_info(dev,"registered %zu-byte QSEE log at %#"FMT_H64", diagnostic version %u.%u (%s)",log->size,log->dma,major,minor,QSEE_LOG_PATH);
+	major = (uint32_t)(version >> QSEE_LOG_MAJOR_SHIFT) & QSEE_LOG_VERSION_MASK;
+	minor = (uint32_t)(version >> QSEE_LOG_MINOR_SHIFT) & QSEE_LOG_VERSION_MASK;
+	dev_info(dev,
+		 "registered %zu-byte QSEE log at %#"FMT_H64
+		 ", diagnostic version %u.%u (%s)",
+		 log->size, log->dma, major, minor, QSEE_LOG_PATH);
 	return 0;
 fail:
-	if(qsee_log_free_probe_resources(log)!=0)dev->remove_pending=true;
-	return r;
+	if (qsee_log_free_probe_resources(log) != 0)
+		dev->remove_pending = true;
+	return qsee_log_probe_failure(dev, stage, r);
 }
 
 static int qsee_log_remove(device*dev){

@@ -204,6 +204,101 @@ static void qsee_test_work(work_struct*work){
 	(void)work;
 }
 
+struct qsee_probe_log {
+	unsigned int warnings;
+	bool found;
+};
+
+static bool qsee_probe_capture(log_level level, const char *text, size_t length,
+			       void *data)
+{
+	struct qsee_probe_log *log = data;
+
+	(void)length;
+	if (level == LOG_WARNING) {
+		log->warnings++;
+		if (text && strstr(text, "probe failed at driver data"))
+			log->found = true;
+	}
+	return true;
+}
+
+static void qsee_probe_tests(void)
+{
+	static const struct {
+		const char *name;
+		unsigned int shape;
+	} fixtures[] = {
+		{ "plain qsee-log node", 0 },
+		{ "qsee-log node with a reserved memory-region", 1 },
+		{ "qsee-log node with a static reg range", 2 },
+	};
+	const driver *drv = driver_find_by_compatible("qcom,qsee-log",
+						       strlen("qcom,qsee-log"), NULL);
+	unsigned int index;
+
+	for (index = 0; index < ARRAY_SIZE(fixtures); index++) {
+		uint8_t storage[512];
+		fdt tree = storage;
+		device dev = { 0 };
+		struct qsee_probe_log capture = { 0 };
+		log_backend *backend;
+		int node, r;
+
+		check(drv && drv->probe, "find QSEE log driver for probe fixtures");
+		if (!drv || !drv->probe)
+			continue;
+		r = fdt_create_empty_tree(tree, sizeof(storage));
+		if (!check(!r, "create QSEE probe fixture tree"))
+			continue;
+		node = fdt_add_subnode(tree, 0, "qsee-log");
+		if (!check(node >= 0, "add qsee-log fixture node"))
+			continue;
+		r = fdt_setprop_string(tree, node, "compatible", "qcom,qsee-log");
+		if (!check(!r, fixtures[index].name))
+			continue;
+		if (fixtures[index].shape == 1) {
+			int reserved = fdt_add_subnode(tree, 0, "reserved-memory");
+			int region = reserved < 0 ? -1 :
+				fdt_add_subnode(tree, reserved, "log-buffer");
+			fdt32_t phandle = cpu_to_fdt32(1);
+
+			r = region < 0 ? EINVAL :
+				fdt_setprop(tree, region, "phandle", &phandle,
+					    sizeof(phandle));
+			if (!r)
+				r = fdt_setprop_u32(tree, region, "size", 0x10000);
+			if (!r)
+				r = fdt_setprop(tree, node, "memory-region", &phandle,
+						sizeof(phandle));
+			check(!r, "add the fixture's reserved-memory reference");
+		} else if (fixtures[index].shape == 2) {
+			fdt32_t reg[] = {
+				cpu_to_fdt32(0), cpu_to_fdt32(0x10000000),
+				cpu_to_fdt32(0), cpu_to_fdt32(0x10000),
+			};
+
+			r = fdt_setprop(tree, node, "reg", reg, sizeof(reg));
+			check(!r, "add the fixture's static memory range");
+		}
+		snprintf(dev.id, sizeof(dev.id), "qsee-log");
+		dev.driver = drv;
+		dev.of = (of_node) { .fdt = &tree, .node = node };
+		backend = log_register_flush_cb_no_replay("qsee-probe-test",
+							  LOG_WARNING,
+							  qsee_probe_capture,
+							  &capture);
+		check(backend != NULL, "capture QSEE probe diagnostics");
+		if (!backend)
+			continue;
+		dev.data = NULL;
+		r = drv->probe(&dev);
+		check(r == EINVAL && capture.warnings == 1 && capture.found,
+		      "identify missing driver data for each QSEE DT shape");
+		(void)log_unregister_flush_cb(backend);
+	}
+}
+
 static int qsee_receive(ipcbus_kconn*conn,void*buffer,size_t cap,size_t*want){
 	struct ipcbus_recv_ent entries[4];
 	uint32_t release[4];
@@ -493,6 +588,7 @@ static void ivshmem_tests(void){
 static int ipcbus_dev_nodes_selftest(void){
 	passed=failed=0;
 	stats_tests();
+	qsee_probe_tests();
 	qsee_tests();
 	tpm_tests();
 	ivshmem_tests();
