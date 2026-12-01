@@ -166,7 +166,7 @@ static void led_blink(work_struct*work){
 	}
 	mutex_unlock(&led->lock);
 	if(r){
-		if(queue)(void)queue_work(led_recovery_wq,&led->recovery);
+		if(queue)(void)queue_work(__atomic_load_n(&led_recovery_wq,__ATOMIC_ACQUIRE)?:system_wq,&led->recovery);
 		return;
 	}
 	__atomic_store_n(&led->blink_step,step+1,__ATOMIC_RELEASE);
@@ -243,18 +243,21 @@ static void led_stop_for_change(led_device*led,led_trigger old){
 	mutex_lock_uninterruptible(&led->lock);
 }
 
-/* An ordered queue, so a recovery waiting on led_trigger_lock holds back the others. */
-static int led_recovery_queue_ready(void){
-	int r=0;
+/*
+ * An ordered queue, so a recovery waiting on led_trigger_lock holds back
+ * the others; without one, recoveries go to system_wq and an LED still
+ * registers.
+ */
+static void led_recovery_queue_prepare(void){
+	workqueue*wq;
 	mutex_lock_uninterruptible(&led_queue_lock);
-	if(!led_recovery_wq&&!(led_recovery_wq=alloc_ordered_workqueue("led-recovery",0)))r=ENOMEM;
+	if(!led_recovery_wq&&(wq=alloc_ordered_workqueue("led-recovery",0)))
+		__atomic_store_n(&led_recovery_wq,wq,__ATOMIC_RELEASE);
 	mutex_unlock(&led_queue_lock);
-	return r;
 }
 
 int led_device_register(led_device*led){
 	led_device*it;
-	int r;
 	bool invalid=!led||!led->name||!led->name[0]||!led->dev||!led->ops;
 	if(!invalid)invalid=!led->ops->set_brightness||!led->max_brightness||led->brightness>led->max_brightness;
 	if(unlikely(invalid))return EINVAL;
@@ -265,7 +268,7 @@ int led_device_register(led_device*led){
 		if(unlikely(invalid))return EINVAL;
 	}
 	if(__atomic_load_n(&led->registered,__ATOMIC_ACQUIRE))return EEXIST;
-	if((r=led_recovery_queue_ready()))return r;
+	led_recovery_queue_prepare();
 	mutex_init(&led->lock,led->name);
 	INIT_DELAYED_WORK(&led->blink,led_blink);
 	INIT_WORK(&led->recovery,led_recover);
