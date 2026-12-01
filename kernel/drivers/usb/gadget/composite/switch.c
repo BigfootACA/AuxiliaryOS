@@ -44,7 +44,8 @@ static void change(work_struct*work){
 	strlcpy(change_selection,target,sizeof(change_selection));
 	mutex_unlock(&switch_lock);
 	publish(NULL);
-	log_info("switch %llu to '%s'",(unsigned long long)generation,change_selection);
+	log_debug("switch %llu to '%s'", (unsigned long long)generation,
+		  change_selection);
 	if(usb_composite_get_functions(previous_selection,sizeof(previous_selection)))
 		strlcpy(previous_selection,"adb",sizeof(previous_selection));
 	r=usb_composite_set_functions_until(change_selection,deadline);
@@ -70,7 +71,8 @@ static void change(work_struct*work){
 	mutex_unlock(&switch_lock);
 	if(r)log_error("switch %llu failed: %s",(unsigned long long)generation,strerror(r));
 	publish(NULL);
-	if(!r)log_info("switch %llu applied",(unsigned long long)generation);
+	if (!r)
+		log_debug("switch %llu applied", (unsigned long long)generation);
 }
 
 static DECLARE_WORK(change_work,change);
@@ -106,7 +108,8 @@ static void fallback(work_struct*work){
 	mutex_unlock(&switch_lock);
 	publish(NULL);
 	if(r)log_error("restore '%s' failed: %s",fallback_selection,strerror(r));
-	else log_info("composition '%s' restored",fallback_selection);
+	else
+		log_debug("composition '%s' restored", fallback_selection);
 }
 
 static DECLARE_DELAYED_WORK(fallback_work,fallback);
