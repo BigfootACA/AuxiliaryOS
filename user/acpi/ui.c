@@ -90,7 +90,7 @@ static void acpi_build_rows(acpi_ui*ui){
 	acpi_clear_rows(ui);
 	if(!ui->count){
 		char text[96];
-		snprintf(text,sizeof(text),_("No ACPI tables found"));
+		snprintf(text,sizeof(text),"%s",_("No ACPI tables found"));
 		acpi_set_status(ui,text,false);
 		aux_m3_list_item(ui->list,LV_SYMBOL_LIST,text,NULL);
 		return;
