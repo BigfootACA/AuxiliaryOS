@@ -72,7 +72,7 @@ static int fw_write(void*context,unsigned region,size_t offset,const void*data,s
 		memcpy(dest,data,size);
 		adreno_barrier();
 		uint32_t expected=crc32(data,size),actual=crc32(dest,size);
-		log_info("GMU firmware region %u bytes %zu CRC %#x / %#x",region,size,actual,expected);
+		log_debug("GMU firmware region %u bytes %zu CRC %#x / %#x",region,size,actual,expected);
 		if(actual!=expected)return EIO;
 	}
 	return 0;

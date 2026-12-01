@@ -18,7 +18,7 @@ static int map(adreno_platform*gpu,device*dev,const adreno_dt_region*region,unsi
 	uint64_t start=gpu->binding.gpu_regs.address;
 	if(!base||region->address<start||region->address-start>UINT32_MAX||
 		((region->address-start)&3U)){
-		dev_info(dev,"Adreno resource %u at %#"FMT_H64" size %#"FMT_H64" cannot be mapped",
+		dev_dbg(dev,"Adreno resource %u at %#"FMT_H64" size %#"FMT_H64" cannot be mapped",
 			index,region->address,region->size);
 		return ERANGE;
 	}

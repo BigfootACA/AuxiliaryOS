@@ -85,13 +85,13 @@ static int cp_start(adreno_exec*exec){
 	if(cfg->info->family==ADRENO_6XX_GEN1){
 		uint32_t version;
 		memcpy(&version,cfg->sqe.cpu,sizeof(version));
-		log_info("Adreno SQE version %#x RPTR %s",version&0xfffU,exec->has_whereami?"shadow":"register");
+		log_debug("Adreno SQE version %#x RPTR %s",version&0xfffU,exec->has_whereami?"shadow":"register");
 	}
 	if((error=adreno_poll(exec,A6_GMU_POWER,BIT(6),0U,10U)))return error;
 	for(unsigned i=0;i<cfg->info->init_count;i++){
 		if(cfg->hwcg&&cfg->info->init[i].reg==0xaeU){
 			if((error=adreno_gen6_hwcg(exec,true)))return error;
-			log_info("Adreno HWCG enabled before CP startup");
+			log_debug("Adreno HWCG enabled before CP startup");
 		}else if((error=adreno_write(exec,cfg->info->init[i].reg,cfg->info->init[i].value)))return error;
 	}
 	if((error=adreno_write64(exec,0xf800U,0U))||

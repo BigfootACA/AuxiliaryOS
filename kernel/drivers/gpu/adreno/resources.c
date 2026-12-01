@@ -11,7 +11,7 @@
 #include<kernel/mm/memory.h>
 
 int adreno_resource_error(device*dev,const char*kind,const char*name,int error){
-	if(error==EPROBE_DEFER)dev_info(dev,"waiting for %s %s",kind,name);
+	if(error==EPROBE_DEFER)dev_dbg(dev,"waiting for %s %s",kind,name);
 	else dev_err(dev,"%s %s: %s",kind,name,strerror(error));
 	return error;
 }
@@ -23,17 +23,17 @@ static int arc_vote(const char*primary,const char*secondary,uint32_t level,uint3
 	unsigned pi,si=0;
 	int error;
 	if((error=qcom_cmd_db_read_aux_data(primary,&p,&np))!=0){
-		log_info("Adreno ARC %s: %s",primary,strerror(error));
+		log_debug("Adreno ARC %s: %s",primary,strerror(error));
 		return error;
 	}
 	if((error=qcom_cmd_db_read_aux_data(secondary,&s,&ns))!=0){
-		log_info("Adreno ARC %s: %s",secondary,strerror(error));
+		log_debug("Adreno ARC %s: %s",secondary,strerror(error));
 		return error;
 	}
 	if(!np||!ns||(np&1U)||(ns&1U)||np>512U||ns>512U)return EPROTO;
 	for(pi=0;pi<np/2U;pi++)if(le16((const uint8_t*)p+pi*2U)>=level)break;
 	if(pi==np/2U){
-		log_info("Adreno ARC %s level %u unavailable in %zu entries",primary,level,np/2U);
+		log_debug("Adreno ARC %s level %u unavailable in %zu entries",primary,level,np/2U);
 		return ERANGE;
 	}
 	for(unsigned i=0;i<ns/2U;i++){
@@ -109,9 +109,9 @@ int adreno_native_aperture(void*context){
 	int error=iommu_device_context_bank(gpu->dev,&bank);
 	if(error)return error;
 	if((error=iommu_device_context_bank(gpu->gmu->dev,&gmu_bank)))return error;
-	dev_info(gpu->dev,"GPU context %u; GMU context %u",bank,gmu_bank);
+	dev_dbg(gpu->dev,"GPU context %u; GMU context %u",bank,gmu_bank);
 	error=qcom_scm_set_gpu_smmu_aperture(bank);
-	if(!error)dev_info(gpu->dev,"GPU SMMU aperture configured");
+	if(!error)dev_dbg(gpu->dev,"GPU SMMU aperture configured");
 	return error;
 }
 int adreno_native_secure(void*context){
@@ -127,7 +127,7 @@ int adreno_native_zap(void*context,bool on){
 	if(gpu->exec.zap_on){
 		if(!gpu->config.info->zap_resume)return 0;
 		error=qcom_scm_set_remote_state(0U,13U);
-		if(!error)dev_info(gpu->dev,"GPU zap PAS resumed");
+		if(!error)dev_dbg(gpu->dev,"GPU zap PAS resumed");
 		return error;
 	}
 	if(gpu->zap_remote)error=remoteproc_boot(gpu->zap_remote);
@@ -136,7 +136,7 @@ int adreno_native_zap(void*context,bool on){
 			gpu->zap_memory,&gpu->zap_relocation);
 		if(!error)error=qcom_scm_pas_prepare_and_auth_reset(&gpu->zap);
 	}
-	if(!error)dev_info(gpu->dev,"GPU zap PAS loaded");
+	if(!error)dev_dbg(gpu->dev,"GPU zap PAS loaded");
 	return error;
 }
 
@@ -171,7 +171,7 @@ int adreno_firmware_check(device*dev,const adreno_info*info,char*missing,size_t 
 
 int adreno_firmware_get(adreno_platform*gpu,unsigned index,const char*name){
 	int error=firmware_get(&gpu->fw[index],gpu->dev,name);
-	if(!error)dev_info(gpu->dev,"firmware %s loaded from %s (%zu bytes)",
+	if(!error)dev_dbg(gpu->dev,"firmware %s loaded from %s (%zu bytes)",
 		name,gpu->fw[index]->name,gpu->fw[index]->size);
 	return error?adreno_resource_error(gpu->dev,"firmware",name,error):0;
 }

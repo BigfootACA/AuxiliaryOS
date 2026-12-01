@@ -131,7 +131,7 @@ static int resources(adreno_platform*gpu){
 		if((error=speed_bin(gpu->dev,&speed)))return error;
 		error=qcom_smem_get_soc_code(&soc);
 		if(error&&error!=ENOTSUP)return error;
-		dev_info(gpu->dev,"GPU speed bin %#x SoC code %#x",speed,soc);
+		dev_dbg(gpu->dev,"GPU speed bin %#x SoC code %#x",speed,soc);
 	}
 	if((error=adreno_dt_levels(&gpu->dev->of,true,speed,soc,gx,ARRAY_SIZE(gx),&ng))||
 		(error=adreno_dt_levels(&gmu->of,false,0,0,cx,ARRAY_SIZE(cx),&nc)))return error;
@@ -170,16 +170,16 @@ static int resources(adreno_platform*gpu){
 	}
 	memcpy(cfg->sqe.cpu,gpu->fw[1]->data+4U,gpu->fw[1]->size-4U);
 	memcpy(cfg->aqe.cpu,gpu->fw[2]->data+4U,gpu->fw[2]->size-4U);
-	dev_info(gpu->dev,"GPU ring %#llx SQE %#llx (PA %#llx) AQE %#llx (PA %#llx)",
+	dev_dbg(gpu->dev,"GPU ring %#llx SQE %#llx (PA %#llx) AQE %#llx (PA %#llx)",
 		(unsigned long long)cfg->ring.iova,(unsigned long long)cfg->sqe.iova,
 		(unsigned long long)iommu_iova_to_phys_device(gpu->dev,cfg->sqe.iova),
 		(unsigned long long)cfg->aqe.iova,
 		(unsigned long long)iommu_iova_to_phys_device(gpu->dev,cfg->aqe.iova));
 	cfg->firmware=gpu->fw[0]->data,cfg->firmware_size=gpu->fw[0]->size;
-	dev_info(gpu->dev,"GMU buffer CPU %p IOVA %#llx coherent %u FDT %u type %u",
+	dev_dbg(gpu->dev,"GMU buffer CPU %p IOVA %#llx coherent %u FDT %u type %u",
 		cfg->icache.cpu,(unsigned long long)cfg->icache.iova,(unsigned)dma_is_coherent(gmu),
 		device_get_fdt_locked(gmu)!=NULL,(unsigned)gmu->driver->type);
-	dev_info(gpu->dev,"GMU backing address %#llx",
+	dev_dbg(gpu->dev,"GMU backing address %#llx",
 		(unsigned long long)iommu_iova_to_phys_device(gmu,cfg->icache.iova));
 	adreno_barrier();
 	return 0;
@@ -199,15 +199,15 @@ static int power(void*context,bool on){
 			gpu->clocks_enabled++;
 		}
 		if(!(error=icc_set_bw(gpu->bus,0U,gpu->boot_bw))){
-			dev_info(gpu->dev,"GMU clock %"FMT_U64" Hz; hub clock %"FMT_U64" Hz",
+			dev_dbg(gpu->dev,"GMU clock %"FMT_U64" Hz; hub clock %"FMT_U64" Hz",
 				clk_get_rate(gpu->clocks[1]),clk_get_rate(gpu->clocks[4]));
 			for(unsigned i=0;i<gpu->clock_count;i++)
-				dev_info(gpu->dev,"clock %s enabled %d rate %"FMT_U64,
+				dev_dbg(gpu->dev,"clock %s enabled %d rate %"FMT_U64,
 					gpu->clocks[i]->hw->name?:"unnamed",clk_is_enabled(gpu->clocks[i]),
 					clk_get_rate(gpu->clocks[i]));
 			clk clock={.hw=gpu->clocks[1]->hw};
 			for(unsigned depth=0;clock.hw&&depth<8U;depth++){
-				dev_info(gpu->dev,"clock %s enabled %d rate %"FMT_U64,
+				dev_dbg(gpu->dev,"clock %s enabled %d rate %"FMT_U64,
 					clock.hw->name?:"unnamed",clk_is_enabled(&clock),clk_get_rate(&clock));
 				clock.hw=clk_get_parent(&clock);
 			}
