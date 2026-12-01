@@ -297,7 +297,7 @@ static int claim_destinations(void)
 				return r;
 			}
 			claims[claim_count++] = (struct auxkexec_claim){ pfn, run - pfn };
-			pr_info("auxkexec: claimed [%#llx, %#llx)\n",
+			pr_debug("auxkexec: claimed [%#llx, %#llx)\n",
 				(u64)PFN_PHYS(pfn), (u64)PFN_PHYS(run));
 			pfn = run;
 		}
@@ -377,7 +377,7 @@ static long auxkexec_ioctl(struct file *file, unsigned int cmd, unsigned long ar
 		pr_info("auxkexec: armed: %u segments, entry %#llx, tree %#llx, trampoline %pa\n",
 			range_count, entry_addr, dtb_addr, &(phys_addr_t){page_to_phys(tramp_page)});
 		for (unsigned int i = 0; i < range_count; i++)
-			pr_info("auxkexec:   [%#llx, %#llx)\n", ranges[i].start, ranges[i].end);
+			pr_debug("auxkexec:   [%#llx, %#llx)\n", ranges[i].start, ranges[i].end);
 		break;
 	case AUXKEXEC_IOC_DISARM:
 		free_all();
