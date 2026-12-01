@@ -98,8 +98,17 @@ static void test_activity_finish_failure(window_lifecycle_fixture*f){
 	window_client_close(client);
 	named_check(f->windowdev.retired!=NULL,
 		"activity property failure keeps an exited client retryable");
-	window_client_set_activity_finish_test_error(0);
 	window_device_reap_retired_test(&f->windowdev);
+	{
+		bool retry_armed=f->windowdev.retired!=NULL&&
+			delayed_work_pending(&f->windowdev.retired_reap_work);
+		check(retry_armed,
+			"detach-style cleanup keeps retry armed after a transient client failure");
+		if(retry_armed)log_debug(
+			"PASS: detach-style cleanup keeps retry armed after a transient client failure");
+	}
+	window_client_set_activity_finish_test_error(0);
+	(void)flush_delayed_work(&f->windowdev.retired_reap_work);
 	named_check(f->windowdev.retired==NULL&&f->windowdev.client_count==0,
 		"a retired client is reaped after the activity property recovers");
 }

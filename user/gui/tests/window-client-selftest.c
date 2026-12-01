@@ -622,6 +622,15 @@ static void test_activity_input_epoch(gui_window_client*client){
 	check(gui_window_client_next_event(client,&event)==1&&event.flags&WINDOW_EVENT_GLOBAL,
 		"global manager input ignores a target activity epoch");
 	printf("PASS: global manager input ignores a target activity epoch\n");
+	event=(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_ACCESSIBILITY_ACTION,.cookie=60,
+		.accessibility={.action=GUI_ACCESSIBILITY_ACTION_ACTIVATE},
+	};
+	gui_window_client_deliver(client,&event,1);
+	check(gui_window_client_next_event(client,&event)==1&&event.cookie==60&&
+		event.type==WINDOW_EVENT_ACCESSIBILITY_ACTION,
+		"accessibility action cookie remains a correlation cookie across activity epochs");
+	printf("PASS: accessibility action cookie remains a correlation cookie across activity epochs\n");
 	client->activity=0;
 	client->activity_revision=0;
 }

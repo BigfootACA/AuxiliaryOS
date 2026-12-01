@@ -346,6 +346,23 @@ void test_window_device_input(void){
 		"pausing drops an already queued targeted input before resume");
 	if(target->event_count==0)log_info(
 		"PASS: pausing drops an already queued targeted input before resume");
+	target->event_tail=target->event_count=0;
+	window_client_queue_event_data(target,&(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_ACCESSIBILITY_ACTION,
+		.window_id=701,
+		.cookie=60,
+	});
+	window_client_drop_input_events(target);
+	{
+		bool action_ok=target->event_count==1&&
+			target->events[target->event_tail].type==WINDOW_EVENT_ACCESSIBILITY_ACTION&&
+			target->events[target->event_tail].cookie==60;
+		check(action_ok,
+			"accessibility action correlation cookies survive activity input purging");
+		if(action_ok)log_debug(
+			"PASS: accessibility action correlation cookies survive activity input purging");
+	}
 	target->activity=WINDOW_ACTIVITY_RESUMED;
 	target->event_tail=target->event_count=0;
 	other->event_tail=other->event_count=0;

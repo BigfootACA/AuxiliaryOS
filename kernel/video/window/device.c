@@ -43,6 +43,8 @@ _Static_assert(sizeof(struct window_event_manager)==96,"window manager event lay
 
 static void window_device_reap_retired(window_device*windowdev);
 static void window_device_retired_reap_work(work_struct*work);
+static void window_device_retry_retired_reap(window_device*windowdev);
+static void window_device_detach_reap(window_device*windowdev);
 
 static bool window_device_retired_pending(window_device*windowdev){
 	bool pending;
@@ -127,7 +129,6 @@ static bool window_event_is_input(uint32_t type){
 	case WINDOW_EVENT_TOUCH_MOTION:
 	case WINDOW_EVENT_TOUCH_UP:
 	case WINDOW_EVENT_TOUCH_CANCEL:
-	case WINDOW_EVENT_ACCESSIBILITY_ACTION:
 		return true;
 	default:return false;
 	}
@@ -884,13 +885,28 @@ static void window_device_reap_retired(window_device*windowdev){
 
 static void window_device_retired_reap_work(work_struct*work){
 	window_device*windowdev=container_of_work(work,window_device,retired_reap_work);
+	window_device_retry_retired_reap(windowdev);
+}
+
+static void window_device_retry_retired_reap(window_device*windowdev){
 	window_device_reap_retired(windowdev);
-	if(window_device_retired_pending(windowdev))window_device_schedule_retired_reap(windowdev);
+	if(window_device_retired_pending(windowdev))
+		window_device_schedule_retired_reap(windowdev);
+}
+
+/* A detach probe must leave a transiently failed retired client armed. */
+static void window_device_detach_reap(window_device*windowdev){
+	if(!windowdev)return;
+	(void)cancel_delayed_work_sync(&windowdev->retired_reap_work);
+	window_device_retry_retired_reap(windowdev);
 }
 
 #if CONFIG_FULL_SELFTEST
 void window_device_reap_retired_test(window_device*windowdev){
-	window_device_reap_retired(windowdev);
+	/* The fixture is not attached through the display registry. */
+	if(windowdev&&!windowdev->retired_reap_work.work.func)
+		delayed_work_init(&windowdev->retired_reap_work,window_device_retired_reap_work);
+	window_device_detach_reap(windowdev);
 }
 #endif
 
@@ -948,14 +964,16 @@ static int window_device_detach(device*display){
 	window_seat*seat;
 	int r;
 	if(unlikely(!windowdev))RET(ENODEV);
-	(void)cancel_delayed_work_sync(&windowdev->retired_reap_work);
-	window_device_reap_retired(windowdev);
+	window_device_detach_reap(windowdev);
 	CHKRET(mutex_lock(&windowdev->lock));
 	if(unlikely(windowdev->teardown_complete||(!windowdev->registered&&!windowdev->unregistering))){
 		mutex_unlock(&windowdev->lock);
 		RET(ENODEV);
 	}
 	if(unlikely(windowdev->registered&&windowdev->client_count)){
+		/* A failed retired cleanup must remain armed after a detach probe. */
+		if(window_device_retired_pending(windowdev))
+			window_device_schedule_retired_reap(windowdev);
 		mutex_unlock(&windowdev->lock);
 		RET(EBUSY);
 	}

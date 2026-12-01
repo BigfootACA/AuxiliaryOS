@@ -1514,7 +1514,6 @@ static bool gui_window_event_is_activity_input(uint32_t type){
 	case WINDOW_EVENT_TOUCH_MOTION:
 	case WINDOW_EVENT_TOUCH_UP:
 	case WINDOW_EVENT_TOUCH_CANCEL:
-	case WINDOW_EVENT_ACCESSIBILITY_ACTION:
 		return true;
 	default:return false;
 	}
