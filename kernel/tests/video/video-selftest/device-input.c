@@ -165,6 +165,7 @@ void test_window_device_input(void){
 	check(target->ui_state==WINDOW_UI_PROBE_CANCELLED&&
 		target->ui_budget_ns==0&&target->ui_due_ns==0,
 		"failed event publication cancels and disables retained UI monitoring");
+	target->ui_budget_ns=1000000000U;
 	target->event_tail=target->event_count=0;
 	other->event_tail=other->event_count=0;
 	source.type=WINDOW_SEAT_EVENT_TOUCH_DOWN;
