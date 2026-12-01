@@ -502,7 +502,9 @@ static int window_manager_lock(window_request*request,window_client*target,bool*
 	int r;
 	*locked=false;
 	if(target==request->client)return 0;
-	if((r=mutex_lock(&target->control_lock))!=0)return r;
+	/* Manager snapshots must not stop the manager's bus behind a client call. */
+	if((r=mutex_trylock(&target->control_lock))!=0)
+		return r==EBUSY?EAGAIN:r;
 	*locked=true;
 	return 0;
 }

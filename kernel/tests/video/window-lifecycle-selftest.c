@@ -506,6 +506,68 @@ static int revoke_output(void*arg){
 	return 0;
 }
 
+typedef struct manager_window_lock_race{
+	window_client*target;
+	completion locked;
+}manager_window_lock_race;
+
+static int hold_window_control_lock(void*arg){
+	manager_window_lock_race*race=arg;
+	int r=mutex_lock(&race->target->control_lock);
+	if(r){
+		complete(&race->locked);
+		return r;
+	}
+	complete(&race->locked);
+	task_msleep(300);
+	mutex_unlock(&race->target->control_lock);
+	return 0;
+}
+
+static int call_manager_window(window_client*manager,uint32_t id){
+	window_request request={.device=manager->device,.client=manager};
+	ipcbus_writer args;
+	const void*data;
+	size_t length;
+	int r;
+	ipcbus_writer_init(&args,NULL,0);
+	ipcbus_write_map_begin(&args);
+	ipcbus_write_key(&args,"id");
+	ipcbus_write_int(&args,id);
+	ipcbus_write_map_end(&args);
+	if(!(r=ipcbus_writer_finish(&args,&data,&length))){
+		request.args=ipcbus_view_root(data,length,NULL);
+		r=window_method_manager_window(&request);
+	}
+	if(request.replying)ipcbus_writer_fini(&request.reply);
+	ipcbus_writer_fini(&args);
+	return r;
+}
+
+static void manager_window_busy_snapshot_test(window_client*manager,window_client*target){
+	manager_window_lock_race race={.target=target};
+	task*worker;
+	uint64_t started,elapsed;
+	int r,start_r;
+	completion_init(&race.locked,"manager-window-lock");
+	worker=task_create_kernel_ex(
+		"manager-window-lock",hold_window_control_lock,&race,TASK_PRIORITY_DEFAULT,false
+	);
+	start_r=worker?task_start(worker):ENOMEM;
+	check(start_r==0,"manager lock fixture starts");
+	if(start_r){
+		if(worker)task_free(worker);
+		return;
+	}
+	(void)wait_for_completion_uninterruptible(&race.locked);
+	started=timer_read_milliseconds();
+	r=call_manager_window(manager,target->window_id);
+	elapsed=timer_read_milliseconds()-started;
+	check(r==EAGAIN&&elapsed<200U,
+		"manager window snapshots return EAGAIN instead of waiting on a client lock");
+	(void)task_join(worker,NULL);
+}
+
 static task*start_close(window_client*client){
 	task*worker=task_create_kernel_ex("window-close-race",close_client,client,TASK_PRIORITY_DEFAULT,false);
 	if(worker&&task_start(worker)){task_free(worker);worker=NULL;}
@@ -725,6 +787,8 @@ static int window_lifecycle_selftest(void){
 		"recreated window owners receive distinct nonzero navigation epochs");
 	r=call(first,window_method_manager_claim,0);
 	check(!r&&first->manager&&f->windowdev.manager==first&&owner_is(f,first),"first ManagerClaim owns manager and scanout");
+	if((r=call(second,window_method_create,1)))goto out;
+	manager_window_busy_snapshot_test(first,second);
 	r=call(second,window_method_manager_claim,0);
 	bool exclusive=r==EBUSY&&!second->manager&&f->windowdev.manager==first&&owner_is(f,first);
 	check(exclusive,"second ManagerClaim is EBUSY without disturbing the first owner");

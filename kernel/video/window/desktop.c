@@ -203,9 +203,7 @@ int window_desktop_get_info(window_desktop*desktop,window_desktop_info*info){
 }
 
 static void window_desktop_end_update(window_compositor*compositor){
-	uintn_t flags=spinlock_lock_irqsave(&compositor->lock);
-	compositor->updating=false;
-	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	window_end_update(compositor);
 }
 
 static int window_desktop_refresh(window_compositor*compositor){
@@ -285,8 +283,8 @@ int window_desktop_activate(window_desktop*desktop){
 			window_seat_batch_arm_locked(compositor->seat,&batch);
 		}
 	}
-	compositor->updating=false;
 	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	window_end_update(compositor);
 	if(batch.seat)window_seat_dispatch(batch.seat,&batch);
 	free(updates);
 	if(activated){
@@ -340,8 +338,8 @@ int window_set_desktop(window*win,window_desktop*desktop){
 			}
 		}
 	}else if(!r)r=EFAULT;
-	compositor->updating=false;
 	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	window_end_update(compositor);
 	if(batch.seat)window_seat_dispatch(batch.seat,&batch);
 	if(applied){
 		int refresh=window_desktop_refresh(compositor);

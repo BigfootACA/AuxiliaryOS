@@ -2926,7 +2926,7 @@ static int wm_read_scene(
 			if(gui_window_client_manager_window(
 				&state->manager,0,index,0,before.generation,&windows[index]
 			)<0){
-				if(errno==EAGAIN||errno==ENOENT){
+				if(errno==EAGAIN||errno==EBUSY||errno==ENOENT){
 					stale=true;
 					break;
 				}
@@ -3360,7 +3360,7 @@ static int wm_handle_manager_event(wm_state*state,const struct window_event*even
 		&state->manager,WINDOW_QUERY_BY_ID,0,event->window_id,
 		event->manager.generation,&window
 	)<0){
-		if(errno==EAGAIN||errno==ENOENT)return wm_sync_all(state);
+		if(errno==EAGAIN||errno==EBUSY||errno==ENOENT)return wm_sync_all(state);
 		return -1;
 	}
 	if(state->kiosk.active&&!wm_kiosk_window_allowed(state,&window)){

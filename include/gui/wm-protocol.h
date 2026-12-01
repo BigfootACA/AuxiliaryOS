@@ -25,7 +25,9 @@
  *   ShowDesktop, ImeHide {id?}
  *   ShowModal, HideModal {id}   root-owned system dialog, above the lock
  *   ImeShow {id}
- *   ImeStatus                  {id, visible}
+ *   ImeStatus                  property: {id, visible, touch, field, keyboard}
+ *                              read-only snapshot of the current IME field,
+ *                              touch request, and physical keyboard state
  *   InjectKey {code, pressed}
  *   SetWorkarea {id, top, bottom}
  *                              the shell's window only
