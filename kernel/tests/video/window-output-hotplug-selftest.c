@@ -9,6 +9,7 @@
 #include<kernel/interaction/display/display.h>
 #include<kernel/task/sync.h>
 #include<kernel/interaction/input/input.h>
+#include<kernel/video/seat.h>
 #include"../../video/window/device-private.h"
 
 static display_device hotplug_display;
@@ -45,6 +46,73 @@ static int hotplug_call(window_client*client,window_method_fn method,bool create
 	}
 	ipcbus_writer_fini(&args);
 	return r;
+}
+
+static int hotplug_call_bool(
+	window_client*client,window_method_fn method,const char*key,bool value
+){
+	ipcbus_writer args;
+	const void*data;
+	size_t length;
+	window_request request={.device=client->device,.client=client};
+	int r;
+	ipcbus_writer_init(&args,NULL,0);
+	ipcbus_write_map_begin(&args);
+	ipcbus_write_key(&args,key);
+	ipcbus_write_bool(&args,value);
+	ipcbus_write_map_end(&args);
+	r=ipcbus_writer_finish(&args,&data,&length);
+	if(!r){
+		request.args=ipcbus_view_root(data,length,NULL);
+		r=method(&request);
+	}
+	if(request.replying){
+		const void*reply_data;
+		size_t reply_length;
+		(void)ipcbus_writer_finish(&request.reply,&reply_data,&reply_length);
+		ipcbus_writer_fini(&request.reply);
+	}
+	ipcbus_writer_fini(&args);
+	return r;
+}
+
+static int hotplug_call_create_id(window_client*client,uint32_t id){
+	ipcbus_writer args;
+	const void*data;
+	size_t length;
+	window_request request={.device=client->device,.client=client};
+	int r;
+	ipcbus_writer_init(&args,NULL,0);
+	ipcbus_write_map_begin(&args);
+	ipcbus_write_key(&args,"width");ipcbus_write_int(&args,32);
+	ipcbus_write_key(&args,"height");ipcbus_write_int(&args,32);
+	ipcbus_write_key(&args,"format");ipcbus_write_int(&args,WINDOW_FORMAT_BGRA8888);
+	ipcbus_write_key(&args,"id");ipcbus_write_int(&args,id);
+	ipcbus_write_key(&args,"visible");ipcbus_write_bool(&args,true);
+	ipcbus_write_map_end(&args);
+	r=ipcbus_writer_finish(&args,&data,&length);
+	if(!r){
+		request.args=ipcbus_view_root(data,length,NULL);
+		r=window_method_create(&request);
+	}
+	if(request.replying){
+		const void*reply_data;
+		size_t reply_length;
+		(void)ipcbus_writer_finish(&request.reply,&reply_data,&reply_length);
+		ipcbus_writer_fini(&request.reply);
+	}
+	ipcbus_writer_fini(&args);
+	return r;
+}
+
+static unsigned hotplug_event_count(window_client*client){
+	uintn_t flags;
+	unsigned count;
+	if(!client)return 0;
+	flags=spinlock_lock_irqsave(&client->event_lock);
+	count=client->event_count;
+	spinlock_unlock_irqrestore(&client->event_lock,flags);
+	return count;
 }
 
 static int hotplug_flush(device*dev,const area*dirty){
@@ -156,8 +224,100 @@ static int hotplug_remove(ipcbus_kcall*call,void*opaque){
 	return -r;
 }
 
+/*
+ * Exercise the real per-output handoff used by a MoveTask recipient: both
+ * surfaces are created and presented before the source grant is revoked; the
+ * source bus/client then disappears, and only the target seat may deliver the
+ * next pointer event.  The fixture deliberately checks the registry lookup
+ * after Close rather than retaining a raw client pointer.
+ */
+static int window_output_move(ipcbus_kcall*call,void*opaque){
+	const uint64_t source_bus=UINT64_C(0x4d4f5645);
+	const uint64_t target_bus=UINT64_C(0x4d4f5646);
+	window_device *source=NULL,*target=NULL;
+	window_client *source_client=NULL,*target_client=NULL,*found=NULL;
+	size_t cursor=0;
+	unsigned source_id=0,target_id=0;
+	unsigned source_before,source_after,target_before,target_after;
+	int r=0;
+	(void)call,(void)opaque;
+	source=window_device_acquire_next_output(&cursor);
+	target=window_device_acquire_next_output(&cursor);
+	if(!source||!target||source==target){
+		r=ENODEV;
+		goto out;
+	}
+	if((r=window_client_create(source,source_bus,0,&source_client))!=0||
+		(r=window_client_create(target,target_bus,0,&target_client))!=0)
+		goto out;
+	source_id=source_client->id,target_id=target_client->id;
+	if((r=hotplug_call(source_client,window_method_create,true))!=0||
+		(r=hotplug_call_create_id(target_client,source_client->window_id))!=0||
+		(r=hotplug_call_bool(source_client,window_method_restack,"raise",true))!=0||
+		(r=hotplug_call_bool(target_client,window_method_restack,"raise",true))!=0)
+		goto out;
+	if(source_client->staging.buffer)
+		memset(source_client->staging.buffer,0x2a,source_client->staging.buffer_size);
+	if(target_client->staging.buffer)
+		memset(target_client->staging.buffer,0x7c,target_client->staging.buffer_size);
+	if((r=hotplug_call(source_client,window_method_present,false))!=0||
+		(r=hotplug_call(target_client,window_method_present,false))!=0)
+		goto out;
+	source_before=hotplug_event_count(source_client);
+	if((r=window_seat_set_pointer_position(source->seat,8,8))!=0)
+		goto out;
+	source_after=hotplug_event_count(source_client);
+	if(source_after<=source_before){
+		r=EFAULT;
+		goto out;
+	}
+	target_before=hotplug_event_count(target_client);
+	if((r=window_seat_set_pointer_position(source->seat,8,8))!=0)
+		goto out;
+	if(hotplug_event_count(target_client)!=target_before){
+		r=EFAULT;
+		goto out;
+	}
+	/* Commit the handoff by closing the source grant before target input. */
+	window_client_close(source_client);
+	source_client=NULL;
+	if((found=window_client_find(source,source_id,source_bus))!=NULL){
+		window_client_put(found);
+		r=EFAULT;
+		goto out;
+	}
+	if((r=window_seat_set_pointer_position(source->seat,8,8))!=0||
+		(r=window_seat_set_pointer_position(target->seat,8,8))!=0)
+		goto out;
+	target_after=hotplug_event_count(target_client);
+	if(target_after<=target_before){
+		r=EFAULT;
+		goto out;
+	}
+	if(!(found=window_client_find(target,target_id,target_bus))){
+		r=EFAULT;
+		goto out;
+	}
+	if(target_client->window_id!=source_id){
+		window_client_put(found);
+		r=EFAULT;
+		goto out;
+	}
+	window_client_put(found);
+	log_info(
+		"window-output-move: source window handed to target; "
+		"source grant revoked; target-only input passed"
+	);
+out:
+	if(source_client)window_client_close(source_client);
+	if(target_client)window_client_close(target_client);
+	if(source)window_device_release_output(source);
+	if(target)window_device_release_output(target);
+	return -r;
+}
+
 static int window_output_hotplug_selftest(void){
-	ipcbus_kmethod*add=NULL,*remove=NULL;
+	ipcbus_kmethod*add=NULL,*remove=NULL,*move=NULL;
 	int r;
 	mutex_init(&hotplug_lock,"window-output-hotplug-test");
 	spinlock_init(&hotplug_device.lock);
@@ -166,7 +326,10 @@ static int window_output_hotplug_selftest(void){
 	if(!r)r=ipcbus_kmethod_set_perm(add,0,0,0700,NULL,0);
 	if(!r)r=ipcbus_kmethod_create("/test/window-output","Remove",hotplug_remove,NULL,&remove);
 	if(!r)r=ipcbus_kmethod_set_perm(remove,0,0,0700,NULL,0);
+	if(!r)r=ipcbus_kmethod_create("/test/window-output","Move",window_output_move,NULL,&move);
+	if(!r)r=ipcbus_kmethod_set_perm(move,0,0,0700,NULL,0);
 	if(r){
+		if(move)ipcbus_kmethod_destroy(move);
 		if(remove)ipcbus_kmethod_destroy(remove);
 		if(add)ipcbus_kmethod_destroy(add);
 	}

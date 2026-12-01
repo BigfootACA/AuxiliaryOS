@@ -158,6 +158,12 @@ def main():
                     pass
             assert len(host_heads) >= 2, host_heads
             assert len({digest for _, (_, _, digest) in host_heads}) >= 2, host_heads
+            guest.call("/test/window-output", "Move")
+            assert "source window handed to target" in guest.history
+            assert "source grant revoked" in guest.history
+            assert "target-only input passed" in guest.history
+            print("PASS: cross-output surface handoff revokes source authorization and routes input only to target",
+                  flush=True)
             before_hotplug = output_rows(guest.call("/kernel/window", "Outputs"))
             guest.call("/test/window-output", "Add")
             added = output_rows(guest.call("/kernel/window", "Outputs"))
