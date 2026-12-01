@@ -57,7 +57,7 @@ int bootmenu_scan(bootmenu_list*list){
 		snprintf(root,sizeof(root),"%s/",volumes[index].root);
 		(void)umount(root);
 	}
-	aux_log(AUX_LOG_INFO,"bootmenu","%zu volumes, %zu entries",count,list->count);
+	aux_log(AUX_LOG_DEBUG,"bootmenu","%zu volumes, %zu entries",count,list->count);
 	free(volumes);
 	return 0;
 }

@@ -127,7 +127,7 @@ int bootmgrd_scan(bootmgrd*state){
 	bootmenu_list_clear(&state->list);
 	state->list=list;
 	state->generation++;
-	aux_log(AUX_LOG_INFO,"bootmgrd","%zu entries, generation %llu",state->list.count,(unsigned long long)state->generation);
+	aux_log(AUX_LOG_DEBUG,"bootmgrd","%zu entries, generation %llu",state->list.count,(unsigned long long)state->generation);
 	return bootmgrd_publish(state);
 }
 
