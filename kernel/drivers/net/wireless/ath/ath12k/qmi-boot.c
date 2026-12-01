@@ -112,7 +112,7 @@ int ath12k_qmi_boot_step(struct ath12k_qmi*q,uint64_t now){
 	if(q->state==ATH12K_QMI_WAIT_READY){
 		if(!q->fw_ready)return now>=q->deadline?ETIMEDOUT:EAGAIN;
 		q->state=ATH12K_QMI_FW_READY;
-		dev_info(q->dev,"ath12k WLFW FW_READY, chip 0x%x board 0x%x soc 0x%x",
+		dev_debug(q->dev,"ath12k WLFW FW_READY, chip 0x%x board 0x%x soc 0x%x",
 			q->target.chip.id,q->target.board,q->target.soc);
 		return 0;
 	}
@@ -131,7 +131,7 @@ int ath12k_qmi_boot_step(struct ath12k_qmi*q,uint64_t now){
 		q->file_offset+=q->file_chunk;
 		q->file_segment++;
 		if(q->file_offset<bd->size)return send_chunk(q)?:EAGAIN;
-		dev_info(q->dev,"ath12k WLFW %s download complete (%zu bytes)",
+		dev_debug(q->dev,"ath12k WLFW %s download complete (%zu bytes)",
 			q->state==ATH12K_QMI_QDSS?"QDSS":q->state==ATH12K_QMI_REGDB?"regdb":"board",bd->size);
 		release_firmware(bd->fw),*bd=(struct ath12k_board_data){0};
 		q->file_offset=q->file_chunk=q->file_segment=0;
@@ -141,10 +141,10 @@ int ath12k_qmi_boot_step(struct ath12k_qmi*q,uint64_t now){
 		return send_image(q,false)?:EAGAIN;
 	}
 	if(q->state==ATH12K_QMI_M3){
-		dev_info(q->dev,"ath12k WLFW M3 accepted (%zu bytes)",q->m3.size);
+		dev_debug(q->dev,"ath12k WLFW M3 accepted (%zu bytes)",q->m3.size);
 		if(q->hw->download_aux_ucode){q->state=ATH12K_QMI_AUX;return send_image(q,true)?:EAGAIN;}
 	}else if(q->state==ATH12K_QMI_AUX)
-		dev_info(q->dev,"ath12k WLFW AUX firmware accepted (%zu bytes)",q->aux.size);
+		dev_debug(q->dev,"ath12k WLFW AUX firmware accepted (%zu bytes)",q->aux.size);
 	else return EPROTO;
 	if(!(q->hw->cnss_features&BIT(3))){
 		r=q->firmware?ath12k_fw_load(q->firmware,ATH12K_FW_QDSS,0,0,&q->trace.fw):

@@ -155,14 +155,14 @@ static void ath12k_work(work_struct*work){
 		if(r)goto fail;
 		ar->started=true;
 		ar->deadline=now+90000;
-		dev_info(ar->mhi.cntrl_dev,"ath12k MHI firmware download started");
+		dev_debug(ar->mhi.cntrl_dev,"ath12k MHI firmware download started");
 	}
 	ar->stage="MHI events";
 	if((r=mhi_process_events(&ar->mhi)))goto fail;
 	if(!mhi_is_ready(&ar->mhi))goto again;
 	if(!ar->qrtr){
 		ar->stage="QRTR probe";
-		dev_info(ar->mhi.cntrl_dev,"ath12k MHI mission mode");
+		dev_debug(ar->mhi.cntrl_dev,"ath12k MHI mission mode");
 		if((r=qrtr_mhi_probe(&ar->qrtr,&ar->mhi,20,21)))goto fail;
 	}
 	if(!ar->qrtr_started){

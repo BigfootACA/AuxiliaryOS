@@ -124,7 +124,7 @@ int ath12k_board_identity(pci_dev*pdev,struct ath12k_board_id*id){
 
 int ath12k_firmware_request(const firmware**fw,device*dev,const struct ath12k_hw_params*hw,const char*name){
 	int r=request_firmware_in(fw,hw->fw_dir,name,dev);
-	if(r)dev_info(dev,"ath12k firmware %s/%s: %s",hw->fw_dir,name,strerror(r));
+	if(r)dev_warn(dev,"ath12k firmware %s/%s: %s",hw->fw_dir,name,strerror(r));
 	return r;
 }
 
@@ -152,6 +152,6 @@ int ath12k_board_fetch(struct ath12k_board_data*bd,device*dev,const struct ath12
 		r=ath12k_firmware_request(&bd->fw,dev,hw,"regdb.bin");
 		if(!r){bd->data=bd->fw->data,bd->size=bd->fw->size;return 0;}
 	}
-	dev_info(dev,"ath12k %s selection %s: %s",regdb?"regdb":"board-2",name,strerror(r));
+	dev_warn(dev,"ath12k %s selection %s: %s",regdb?"regdb":"board-2",name,strerror(r));
 	return r;
 }

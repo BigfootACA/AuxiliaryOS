@@ -55,7 +55,7 @@ static int target_reset(struct ath12k_pci*ar){
 	task_msleep(10);
 	if((r=read_mhi(ar,0x1f80504,&value)))return r;
 	if((r=read_mhi(ar,0x1f8060c,&cause)))return r;
-	dev_info(ar->mhi.cntrl_dev,"ath12k target reset: warm entry 0x%x -> 0x%x cause 0x%x",warm,value,cause);
+	dev_debug(ar->mhi.cntrl_dev,"ath12k target reset: warm entry 0x%x -> 0x%x cause 0x%x",warm,value,cause);
 	ar->stage="target SoC reset";
 	if((r=read_mhi(ar,0x3008,&value)))return r;
 	r=write_target(ar,0x3008,value|BIT(0));
@@ -136,7 +136,7 @@ int ath12k_pci_start(struct ath12k_pci*ar){
 		ar->stage="MSI enable after reset";
 		if((r=enable_msi(ar)))return r;
 	}
-	dev_info(ar->mhi.cntrl_dev,"ath12k MHI power-up: EE %u status 0x%08x",ee,status);
+	dev_debug(ar->mhi.cntrl_dev,"ath12k MHI power-up: EE %u status 0x%08x",ee,status);
 	ar->stage="MHI DMA preparation";
 	if((r=mhi_prepare_for_power_up(&ar->mhi)))return r;
 	ar->stage="MHI power-up";

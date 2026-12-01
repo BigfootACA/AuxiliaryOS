@@ -43,12 +43,12 @@ static void trace_scan(struct ath12k_radio*r,const struct ath12k_wmi_command*c,
 	const char*name,const uint8_t country[2]){
 	if(!scan_trace||r->trace_commands>=8)return;
 	unsigned sequence=++r->trace_commands;
-	dev_info(r->ar->mhi.cntrl_dev,"ath12k scan wire %u %s country %c%c bytes %u",
+	dev_debug(r->ar->mhi.cntrl_dev,"ath12k scan wire %u %s country %c%c bytes %u",
 		sequence,name,country[0],country[1],(unsigned)c->length);
 	for(unsigned offset=0;offset<c->length;offset+=32){
 		uint32_t words[8]={0};
 		for(unsigned i=0;i<8&&offset+i*4+4<=c->length;i++)words[i]=get32(c->data+offset+i*4);
-		dev_info(r->ar->mhi.cntrl_dev,
+		dev_debug(r->ar->mhi.cntrl_dev,
 			"ath12k scan wire %u offset %u: %08x %08x %08x %08x %08x %08x %08x %08x",
 			sequence,offset,words[0],words[1],words[2],words[3],words[4],words[5],words[6],words[7]);
 	}
@@ -83,7 +83,7 @@ static __attribute__((noinline)) int station_power_save(struct ath12k_radio*r){
 	}
 	if((error=ath12k_wmi_sta_ps_mode(&command,0,ATH12K_WMI_STA_PS_DISABLED)))return error;
 	if((error=ath12k_transport_command_sync(r->ar,&command)))return error;
-	dev_info(r->ar->mhi.cntrl_dev,
+	dev_debug(r->ar->mhi.cntrl_dev,
 		"ath12k STA power save disabled: RX wake %u TX threshold %u PS-poll %u",
 		params[0].value,params[1].value,params[2].value);
 	return 0;
@@ -117,7 +117,7 @@ static int add_interface(struct ieee80211_hw*hw,struct ieee80211_vif*vif){
 		r->created=false;
 		return error;
 	}
-	dev_info(r->ar->mhi.cntrl_dev,"ath12k STA VDEV created on pdev %u PHY %u MAC %02x:%02x:%02x:%02x:%02x:%02x",
+	dev_debug(r->ar->mhi.cntrl_dev,"ath12k STA VDEV created on pdev %u PHY %u MAC %02x:%02x:%02x:%02x:%02x:%02x",
 		r->pdev,r->phy,vif->addr[0],vif->addr[1],vif->addr[2],vif->addr[3],vif->addr[4],vif->addr[5]);
 	return 0;
 }
@@ -141,7 +141,7 @@ static void remove_interface(struct ieee80211_hw*hw,struct ieee80211_vif*vif){
 		error=fixed(r,ATH12K_WMI_VDEV_STOP,ATH12K_WMI_TAG_VDEV_STOP,words,1,&reply);
 	}
 	if(!error&&r->created)error=fixed(r,ATH12K_WMI_VDEV_DELETE,ATH12K_WMI_TAG_VDEV_DELETE,words,1,NULL);
-	if(error&&error!=ENOTCONN)dev_info(r->ar->mhi.cntrl_dev,"ath12k VDEV removal: %s",strerror(error));
+	if(error&&error!=ENOTCONN)dev_warn(r->ar->mhi.cntrl_dev,"ath12k VDEV removal: %s",strerror(error));
 	r->created=false,r->started=false,r->frequency=0;
 }
 
@@ -159,12 +159,12 @@ static int config(struct ieee80211_hw*hw,uint32_t frequency){
 	channel.radar=c->flags&IEEE80211_CHAN_RADAR;
 	if((error=ath12k_wmi_vdev_start(&command,0,&channel,r->chains,r->started)))return error;
 	if((error=ath12k_transport_command(r->ar,&command,&reply))){
-		dev_info(r->ar->mhi.cntrl_dev,"ath12k VDEV start frequency %u failed: %s (%d)",
+		dev_warn(r->ar->mhi.cntrl_dev,"ath12k VDEV start frequency %u failed: %s (%d)",
 			frequency,strerror(error),error);
 		return error;
 	}
 	r->started=true,r->frequency=frequency;
-	dev_info(r->ar->mhi.cntrl_dev,"ath12k VDEV channel started: vdev 0 frequency %u PHY-mode %u chains %u",
+	dev_debug(r->ar->mhi.cntrl_dev,"ath12k VDEV channel started: vdev 0 frequency %u PHY-mode %u chains %u",
 		frequency,frequency<2500?1:0,r->chains);
 	return ath12k_transport_tx_bank(r->ar,0);
 }
@@ -183,7 +183,7 @@ static int prepare_peer(struct ieee80211_hw*hw,struct ieee80211_vif*vif){
 		if((error=ath12k_transport_reorder(r->ar,tid,&r->reorder[tid])))goto fail;
 		if((error=ath12k_wmi_peer_reorder(&command,0,vif->bssid,tid,r->reorder[tid])))goto fail;
 		if((error=ath12k_transport_command_sync(r->ar,&command)))goto fail;
-		dev_info(r->ar->mhi.cntrl_dev,
+		dev_debug(r->ar->mhi.cntrl_dev,
 			"ath12k peer RX queue setup: tid %u address %llx queue %u BA-window valid 1 size 1 CE-consumed 1",
 			tid,(unsigned long long)r->reorder[tid],tid);
 	}
@@ -191,7 +191,7 @@ static int prepare_peer(struct ieee80211_hw*hw,struct ieee80211_vif*vif){
 	struct ath12k_wmi_expect barrier={.event=ATH12K_WMI_ECHO,.tag=ATH12K_WMI_TAG_ECHO_EVENT,
 		.id=cookie,.status_offset=UINT_MAX,.minimum=4};
 	if((error=fixed(r,ATH12K_WMI_ECHO,ATH12K_WMI_TAG_ECHO,&cookie,1,&barrier)))goto fail;
-	dev_info(r->ar->mhi.cntrl_dev,"ath12k peer RX queues submitted: vdev %u id %u address %02x:%02x:%02x:%02x:%02x:%02x AST %u hash %u echo %#x",
+	dev_debug(r->ar->mhi.cntrl_dev,"ath12k peer RX queues submitted: vdev %u id %u address %02x:%02x:%02x:%02x:%02x:%02x AST %u hash %u echo %#x",
 		r->peer.vdev,r->peer.id,r->peer.address[0],r->peer.address[1],r->peer.address[2],
 		r->peer.address[3],r->peer.address[4],r->peer.address[5],r->peer.ast,r->peer.hash,cookie);
 	return 0;
@@ -209,7 +209,7 @@ static int bss_changed(struct ieee80211_hw*hw,struct ieee80211_vif*vif){
 	if(!vif->assoc){
 		uint64_t started=__atomic_exchange_n(&r->association_started,0,__ATOMIC_ACQ_REL);
 		if(started){
-			dev_info(r->ar->mhi.cntrl_dev,"ath12k BA census: TX/WMI RX/data RX %u/%u/%u",
+			dev_debug(r->ar->mhi.cntrl_dev,"ath12k BA census: TX/WMI RX/data RX %u/%u/%u",
 				__atomic_load_n(&r->ba_logged[0],__ATOMIC_RELAXED),
 				__atomic_load_n(&r->ba_logged[1],__ATOMIC_RELAXED),
 				__atomic_load_n(&r->ba_logged[2],__ATOMIC_RELAXED));
@@ -218,7 +218,7 @@ static int bss_changed(struct ieee80211_hw*hw,struct ieee80211_vif*vif){
 				counts[i]=__atomic_load_n(&r->management_types[i],__ATOMIC_RELAXED)-r->association_rx[i];
 				total+=counts[i];
 			}
-			dev_info(r->ar->mhi.cntrl_dev,"ath12k association RX census: elapsed %llu total %llu assoc %llu reassoc %llu probe %llu beacon %llu auth %llu action %llu disassoc %llu deauth %llu invalid %llu",
+			dev_debug(r->ar->mhi.cntrl_dev,"ath12k association RX census: elapsed %llu total %llu assoc %llu reassoc %llu probe %llu beacon %llu auth %llu action %llu disassoc %llu deauth %llu invalid %llu",
 				(unsigned long long)(timer_read_milliseconds()-started),(unsigned long long)total,
 				(unsigned long long)counts[1],(unsigned long long)counts[3],
 				(unsigned long long)counts[5],(unsigned long long)counts[8],
@@ -226,7 +226,7 @@ static int bss_changed(struct ieee80211_hw*hw,struct ieee80211_vif*vif){
 				(unsigned long long)counts[10],(unsigned long long)counts[12],(unsigned long long)(
 				__atomic_load_n(&r->management_invalid,__ATOMIC_RELAXED)-r->association_invalid));
 		}
-		dev_info(r->ar->mhi.cntrl_dev,"ath12k network RX totals: ARP/ICMP/IPv4 %llu/%llu/%llu",
+		dev_debug(r->ar->mhi.cntrl_dev,"ath12k network RX totals: ARP/ICMP/IPv4 %llu/%llu/%llu",
 			(unsigned long long)r->network_rx.seen[0],(unsigned long long)r->network_rx.seen[1],
 			(unsigned long long)r->network_rx.seen[2]);
 		ath12k_transport_rx_report(r->ar);
@@ -248,7 +248,7 @@ static int bss_changed(struct ieee80211_hw*hw,struct ieee80211_vif*vif){
 	if((error=parameter(r,0x8002,0)))goto fail;
 	if((error=ath12k_wmi_peer_assoc(&command,0,vif->bssid,vif->aid,vif->assoc_capability,
 		bss->freq,bss->ies,bss->ie_len,vif->wdev->mfp,vif->wme)))goto fail;
-	dev_info(r->ar->mhi.cntrl_dev,"ath12k association policy: caps %#x flags %#x rate caps %#x NSS %u PHY %u legacy rates %u HT rates %u WME %u",
+	dev_debug(r->ar->mhi.cntrl_dev,"ath12k association policy: caps %#x flags %#x rate caps %#x NSS %u PHY %u legacy rates %u HT rates %u WME %u",
 		get32(command.data+32),get32(command.data+28),get32(command.data+52),get32(command.data+56),
 		get32(command.data+64),get32(command.data+76),get32(command.data+80),vif->wme);
 	if((error=ath12k_transport_command(r->ar,&command,r->assoc_confirm?&reply:NULL)))goto fail;
@@ -258,11 +258,11 @@ static int bss_changed(struct ieee80211_hw*hw,struct ieee80211_vif*vif){
 	r->stage="VDEV up";
 	if((error=fixed(r,ATH12K_WMI_VDEV_UP,ATH12K_WMI_TAG_VDEV_UP,words,8,NULL)))goto fail;
 	r->up=true;
-	dev_info(r->ar->mhi.cntrl_dev,"ath12k native association ready: AID %u frequency %u confirm %u",
+	dev_debug(r->ar->mhi.cntrl_dev,"ath12k native association ready: AID %u frequency %u confirm %u",
 		vif->aid,r->frequency,r->assoc_confirm);
 	return 0;
 fail:
-	dev_info(r->ar->mhi.cntrl_dev,"ath12k %s failed: %s",r->stage,strerror(error));
+	dev_warn(r->ar->mhi.cntrl_dev,"ath12k %s failed: %s",r->stage,strerror(error));
 	return error;
 }
 
@@ -274,7 +274,7 @@ static int conf_tx(struct ieee80211_hw*hw,struct ieee80211_vif*vif,
 	int error=ath12k_wmi_wmm(&command,0,params);
 	if(!error)error=ath12k_transport_command_sync(r->ar,&command);
 	for(unsigned i=0;i<IEEE80211_NUM_ACS;i++)
-		dev_info(r->ar->mhi.cntrl_dev,"ath12k WMM config: AC %u AIFS %u CW %u/%u TXOP %u ACM %u status %d",
+		dev_debug(r->ar->mhi.cntrl_dev,"ath12k WMM config: AC %u AIFS %u CW %u/%u TXOP %u ACM %u status %d",
 			i,params[i].aifs,params[i].cw_min,params[i].cw_max,params[i].txop,params[i].acm,error);
 	return error;
 }
@@ -296,7 +296,7 @@ static int set_key(struct ieee80211_hw*hw,enum set_key_cmd operation,
 	error=ath12k_wmi_install_key(&command,0,vif->bssid,key->keyidx,key->pairwise,
 		operation==SET_KEY?cipher:0,operation==SET_KEY?key->key:NULL,
 		operation==SET_KEY?key->keylen:0,pn);
-	if(!error)dev_info(r->ar->mhi.cntrl_dev,
+	if(!error)dev_debug(r->ar->mhi.cntrl_dev,
 		"ath12k key request: vdev 0 peer %02x:%02x:%02x:%02x:%02x:%02x index %u flags %#x cipher %u length %u RSC %llu",
 		vif->bssid[0],vif->bssid[1],vif->bssid[2],vif->bssid[3],vif->bssid[4],vif->bssid[5],
 		key->keyidx,!key->pairwise,operation==SET_KEY?cipher:0,operation==SET_KEY?key->keylen:0,
@@ -305,7 +305,7 @@ static int set_key(struct ieee80211_hw*hw,enum set_key_cmd operation,
 	crypto_memzero(&command,sizeof(command));
 	if(!error&&key->pairwise&&key->cipher==WLAN_CIPHER_SUITE_CCMP)
 		error=ath12k_transport_replay(r->ar,r->reorder,operation==SET_KEY);
-	dev_info(r->ar->mhi.cntrl_dev,"ath12k key %s: index %u pairwise %u status %d",
+	dev_debug(r->ar->mhi.cntrl_dev,"ath12k key %s: index %u pairwise %u status %d",
 		operation==SET_KEY?"install":"remove",key->keyidx,key->pairwise,error);
 	return error;
 }
@@ -321,7 +321,7 @@ static int set_station_authorized(struct ieee80211_hw*hw,struct ieee80211_vif*vi
 	if(!error)r->authorized=authorized;
 	if(!error&&authorized)ath12k_transport_census_start(r->ar,
 		r->frequency<2500?r->radio.phy2g:r->radio.phy5g,r->frequency);
-	dev_info(r->ar->mhi.cntrl_dev,"ath12k peer authorization %u status %d",authorized,error);
+	dev_debug(r->ar->mhi.cntrl_dev,"ath12k peer authorization %u status %d",authorized,error);
 	return error;
 }
 
@@ -337,7 +337,7 @@ static int transmit(struct ieee80211_hw*hw,struct ieee80211_vif*vif,struct sk_bu
 			uint8_t bytes[16]={0};
 			unsigned size=MIN(skb->len-offset,16U);
 			memcpy(bytes,skb->data+offset,size);
-			dev_info(r->ar->mhi.cntrl_dev,"ath12k association TX body: offset %u bytes %u %08x %08x %08x %08x",
+			dev_debug(r->ar->mhi.cntrl_dev,"ath12k association TX body: offset %u bytes %u %08x %08x %08x %08x",
 				offset-24,size,get32(bytes),get32(bytes+4),get32(bytes+8),get32(bytes+12));
 		}
 	}
@@ -354,7 +354,7 @@ static int transmit(struct ieee80211_hw*hw,struct ieee80211_vif*vif,struct sk_bu
 	if(skb->len>=24){
 		unsigned type=get32(skb->data)&0xfc;
 		if(type==0xb0||type==0)
-			dev_info(r->ar->mhi.cntrl_dev,"ath12k MLME TX subtype %#x length %u frequency %u status %d",
+			dev_debug(r->ar->mhi.cntrl_dev,"ath12k MLME TX subtype %#x length %u frequency %u status %d",
 				type,skb->len,r->frequency,error);
 	}
 	kfree_skb(skb);
@@ -454,7 +454,7 @@ static void receive(void*context,const struct ath12k_rx_info*info){
 	size_t length;
 	int error=ath12k_rx_mpdu(info,skb->data,info->length,&length);
 	if(error){
-		if(r->data_drops++<8)dev_info(r->ar->mhi.cntrl_dev,"ath12k RX frame drop: status %d format %u key %u tid %u fc %#x length %u first %u last %u",
+		if(r->data_drops++<8)dev_debug(r->ar->mhi.cntrl_dev,"ath12k RX frame drop: status %d format %u key %u tid %u fc %#x length %u first %u last %u",
 			error,info->format,info->key,info->tid,info->frame_control,info->length,info->first,info->last);
 		kfree_skb(skb);return;
 	}
@@ -495,17 +495,17 @@ static int register_radio(struct ath12k_radio*r){
 	if(!r->described){
 		for(unsigned i=0;i<caps->num_mac;i++){
 			const struct ath12k_wmi_mac_phy*m=&caps->mac[i];
-			dev_info(r->ar->mhi.cntrl_dev,"ath12k MAC bounds: mode %u PHY %u pdev %u lmac %u bands %x, 2G %u-%u 5G %u-%u",
+			dev_debug(r->ar->mhi.cntrl_dev,"ath12k MAC bounds: mode %u PHY %u pdev %u lmac %u bands %x, 2G %u-%u 5G %u-%u",
 				m->mode,m->phy,m->pdev,m->lmac,m->bands,m->low2g,m->high2g,m->low5g,m->high5g);
 		}
 		for(unsigned i=0;i<caps->num_reg;i++){
 			const struct ath12k_wmi_reg_phy*p=&caps->reg[i];
-			dev_info(r->ar->mhi.cntrl_dev,"ath12k HAL bounds: PHY %u 2G %u-%u 5G %u-%u",
+			dev_debug(r->ar->mhi.cntrl_dev,"ath12k HAL bounds: PHY %u 2G %u-%u 5G %u-%u",
 				p->phy,p->low2g,p->high2g,p->low5g,p->high5g);
 		}
-		dev_info(r->ar->mhi.cntrl_dev,"ath12k selected native PHY %u pdev %u lmac %u bands 0x%x",
+		dev_debug(r->ar->mhi.cntrl_dev,"ath12k selected native PHY %u pdev %u lmac %u bands 0x%x",
 			r->phy,r->pdev,r->lmac,radio.bands);
-		dev_info(r->ar->mhi.cntrl_dev,"ath12k native band bounds: 2G PHY %u %u-%u 5G PHY %u %u-%u",
+		dev_debug(r->ar->mhi.cntrl_dev,"ath12k native band bounds: 2G PHY %u %u-%u 5G PHY %u %u-%u",
 			radio.phy2g,radio.low2g,radio.high2g,radio.phy5g,radio.low5g,radio.high5g);
 		r->described=true;
 	}
@@ -513,7 +513,7 @@ static int register_radio(struct ath12k_radio*r){
 	if((error=ath12k_transport_regulatory(r->ar,r->phy,&domain)))goto out;
 	for(unsigned i=0;i<domain.count;i++){
 		const struct ath12k_wmi_rule*p=&domain.rules[i];
-		dev_info(r->ar->mhi.cntrl_dev,"ath12k native rule: PHY %u %u-%u BW %u power %u flags %x",
+		dev_debug(r->ar->mhi.cntrl_dev,"ath12k native rule: PHY %u %u-%u BW %u power %u flags %x",
 			r->phy,p->low,p->high,p->bandwidth,p->power,p->flags);
 	}
 	if((error=ath12k_reg_channels(&radio,&domain,r->channels,&r->num_channels,false)))goto out;
@@ -526,7 +526,7 @@ static int register_radio(struct ath12k_radio*r){
 		if((error=ath12k_wmi_command(command,ATH12K_WMI_ECHO,ATH12K_WMI_TAG_ECHO,&cookie,1)))goto out;
 		if((error=ath12k_transport_command(r->ar,command,&reply)))goto out;
 		r->checked=true;
-		dev_info(r->ar->mhi.cntrl_dev,"ath12k post-HTT firmware response received");
+		dev_debug(r->ar->mhi.cntrl_dev,"ath12k post-HTT firmware response received");
 	}
 	for(unsigned i=0;i<r->num_channels;i++)channels[i]=(struct ath12k_wmi_channel){
 		.frequency=r->channels[i].center_freq,.power=r->channels[i].max_power,
@@ -571,7 +571,7 @@ static int update_regulatory(struct ath12k_radio*r){
 		if(r->reg_deadline&&timer_read_milliseconds()>=r->reg_deadline){
 			r->reg_deadline=0;
 			cfg80211_regulatory_timeout(p);
-			dev_info(r->ar->mhi.cntrl_dev,"ath12k country response timed out; radio remains blocked");
+			dev_warn(r->ar->mhi.cntrl_dev,"ath12k country response timed out; radio remains blocked");
 		}
 		goto out;
 	}
@@ -606,7 +606,7 @@ static int update_regulatory(struct ath12k_radio*r){
 	}
 	r->reg_generation=domain.generation,r->indoor=p->indoor;
 	if(!p->reg_requested)r->reg_deadline=0;
-	dev_info(r->ar->mhi.cntrl_dev,"ath12k runtime regulatory update: country %c%c, %u channels, generation %llu",
+	dev_debug(r->ar->mhi.cntrl_dev,"ath12k runtime regulatory update: country %c%c, %u channels, generation %llu",
 		domain.country[0],domain.country[1],count,(unsigned long long)domain.generation);
 out:
 	if(error){p->reg_pending=true,p->reg_status=error;cfg80211_update_state(p->wdev);}
@@ -633,11 +633,11 @@ static int event(struct ath12k_radio*r,const struct sk_buff*skb){
 		if((type==0xb0||type==0x10)&&frame.length>=30){
 			unsigned off=type==0xb0?28:26;
 			const uint8_t*data=frame.data;
-			dev_info(r->ar->mhi.cntrl_dev,"ath12k MLME RX subtype %#x frequency %u status %u",
+			dev_debug(r->ar->mhi.cntrl_dev,"ath12k MLME RX subtype %#x frequency %u status %u",
 				type,frame.frequency,data[off]|data[off+1]<<8);
 		}
 		if((type==0xa0||type==0xc0)&&frame.length>=26)
-			dev_info(r->ar->mhi.cntrl_dev,"ath12k disconnect RX: subtype %x reason %u",
+			dev_debug(r->ar->mhi.cntrl_dev,"ath12k disconnect RX: subtype %x reason %u",
 				type,get32(frame.data+22)>>16);
 		if((type==0xa0||type==0xc0)&&frame.length>=24&&
 			!memcmp(frame.data+10,r->peer.address,6))ath12k_transport_rx_report(r->ar);
@@ -679,7 +679,7 @@ void ath12k_radio_events(work_struct*work){
 		if(error==EAGAIN)break;
 		if(error==EOVERFLOW){
 			if(r->event_losses++<4)
-				dev_info(r->ar->mhi.cntrl_dev,"ath12k asynchronous events lost; retaining cached regulatory state");
+				dev_warn(r->ar->mhi.cntrl_dev,"ath12k asynchronous events lost; retaining cached regulatory state");
 			continue;
 		}
 		if(error){
@@ -701,7 +701,7 @@ void ath12k_radio_events(work_struct*work){
 		if(service!=0x100)ath12k_transport_discard(r->ar,service,skb->data,skb->len);
 		kfree_skb(skb);
 		if(error&&r->event_losses++<4)
-			dev_info(r->ar->mhi.cntrl_dev,"ath12k asynchronous event discarded: %s",strerror(error));
+			dev_warn(r->ar->mhi.cntrl_dev,"ath12k asynchronous event discarded: %s",strerror(error));
 	}
 	if(!__atomic_load_n(&r->stopping,__ATOMIC_ACQUIRE))
 		queue_delayed_work(r->events_queue,&r->events_work,1);

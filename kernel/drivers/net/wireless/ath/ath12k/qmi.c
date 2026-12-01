@@ -106,7 +106,7 @@ int ath12k_qmi_send(struct ath12k_qmi*qmi,unsigned id,size_t len,const qmi_elem_
 
 int ath12k_qmi_response_result(struct ath12k_qmi*qmi,const qmi_response_type_v01*resp){
 	if(!resp->result&&!resp->error)return 0;
-	dev_info(qmi->dev,"ath12k WLFW request 0x%04x result %u error %u (state %u)",
+	dev_debug(qmi->dev,"ath12k WLFW request 0x%04x result %u error %u (state %u)",
 		qmi->txn.msg_id,resp->result,resp->error,qmi->state);
 	return EREMOTEIO;
 }
@@ -115,10 +115,10 @@ static int ath12k_qmi_respond_mem(struct ath12k_qmi*qmi){
 	int r=ath_wlfw_mem_respond(qmi->dev,qmi->handle,&qmi->txn,&qmi->response,&qmi->request,qmi->mem);
 	if(r)for(unsigned i=0;i<MIN(qmi->request.n_seg,8U);i++){
 		const struct ath_wlfw_mem_seg*s=&qmi->request.seg[i];
-		dev_info(qmi->dev,"ath12k WLFW memory %u type %u size %#x configurations %u",
+		dev_debug(qmi->dev,"ath12k WLFW memory %u type %u size %#x configurations %u",
 			i,s->type,s->size,s->n_cfg);
 		for(unsigned j=0;j<MIN(s->n_cfg,2U);j++)
-			dev_info(qmi->dev,"ath12k WLFW memory %u configuration %u offset %#llx size %#x secure %u",
+			dev_debug(qmi->dev,"ath12k WLFW memory %u configuration %u offset %#llx size %#x secure %u",
 				i,j,(unsigned long long)s->cfg[j].offset,s->cfg[j].size,s->cfg[j].secure);
 	}
 	return r;
@@ -154,7 +154,7 @@ int ath12k_qmi_poll(struct ath12k_qmi*qmi,uint64_t now){
 			if(qmi->state!=ATH12K_QMI_PHY_CAP)goto fail;
 			/* Older firmware can omit this optional capability query. */
 			qmi->phy=(struct ath12k_qmi_phy_cap){0};
-			dev_info(qmi->dev,"ath12k WLFW PHY capability unavailable");
+			dev_warn(qmi->dev,"ath12k WLFW PHY capability unavailable");
 		}
 	}
 	switch(qmi->state){
@@ -200,7 +200,7 @@ int ath12k_qmi_poll(struct ath12k_qmi*qmi,uint64_t now){
 	}
 	if(!r)return EAGAIN;
 fail:
-	dev_info(qmi->dev,"ath12k WLFW state %u request 0x%04x failed: %s",
+	dev_warn(qmi->dev,"ath12k WLFW state %u request 0x%04x failed: %s",
 		qmi->state,qmi->txn.msg_id,strerror(r));
 	qmi->error=r;
 	qmi->state=ATH12K_QMI_FAILED;

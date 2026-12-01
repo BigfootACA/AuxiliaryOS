@@ -155,7 +155,7 @@ static bool error_recover(struct ath12k_dp*dp,unsigned source,unsigned push,unsi
 	else dp->rx_rxdma_errors[code]++;
 	if(dp->rx_errors_logged<8){
 		dp->rx_errors_logged++;
-		dev_info(dp->ar->mhi.cntrl_dev,"ath12k RX release: source %s push %u error %u %s count %llu",
+		dev_debug(dp->ar->mhi.cntrl_dev,"ath12k RX release: source %s push %u error %u %s count %llu",
 			source==2?"REO":source==1?"RXDMA":"OTHER",push,code,
 			push?"ROUTING_OR_FLUSH":error_name(source,code),
 			(unsigned long long)(push||source>2||!source?dp->rx_release_other:
@@ -206,7 +206,7 @@ static int consume(struct ath12k_dp*dp,unsigned type,const uint32_t*desc){
 		if(dp->rx_decode_logged<8){
 			dp->rx_decode_logged++;
 			const uint32_t*end=p->cpu+dp->config->rx_layout->msdu;
-			dev_info(dp->ar->mhi.cntrl_dev,"ath12k RX decode drop: ring %u status %d end30/31 %#x/%#x",
+			dev_debug(dp->ar->mhi.cntrl_dev,"ath12k RX decode drop: ring %u status %d end30/31 %#x/%#x",
 				type,r,le32toh(end[30]),le32toh(end[31]));
 		}
 	}

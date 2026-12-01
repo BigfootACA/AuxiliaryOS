@@ -47,32 +47,32 @@ int ath12k_htc_send(struct ath12k_transport*t,unsigned service,const void*data,s
 	header[1]=htole32((uint32_t)ep->sequence<<8);
 	if((service==ATH12K_HTC_WMI||service==ATH12K_HTC_HTT)&&t->command_traces<96){
 		t->command_traces++;
-		dev_info(t->ar->mhi.cntrl_dev,"ath12k command TX: service %x id %x length %zu sequence %u",
+		dev_debug(t->ar->mhi.cntrl_dev,"ath12k command TX: service %x id %x length %zu sequence %u",
 			service,length>=4?get32(data)&(service==ATH12K_HTC_WMI?0xffffffU:255U):0,length,ep->sequence);
 	}
 	r=ath12k_ce_send(t,ep->pipe,endpoint,header,data,length);
 	if(!r){
 		ep->sequence++;ep->credits-=credits;
 		if(service==ATH12K_HTC_WMI&&length>=20&&(get32(data)&0xffffff)==ATH12K_WMI_VDEV_PARAM)
-			dev_info(t->ar->mhi.cntrl_dev,"ath12k vdev parameter sent: vdev %u parameter %#x value %#x",get32(data+8),get32(data+12),get32(data+16));
+			dev_debug(t->ar->mhi.cntrl_dev,"ath12k vdev parameter sent: vdev %u parameter %#x value %#x",get32(data+8),get32(data+12),get32(data+16));
 		if(service==ATH12K_HTC_WMI&&length>=28&&(get32(data)&0xffffff)==ATH12K_WMI_PEER_PARAM)
-			dev_info(t->ar->mhi.cntrl_dev,"ath12k peer parameter sent: vdev %u parameter %#x value %#x",get32(data+8),get32(data+20),get32(data+24));
+			dev_debug(t->ar->mhi.cntrl_dev,"ath12k peer parameter sent: vdev %u parameter %#x value %#x",get32(data+8),get32(data+20),get32(data+24));
 		if(service==ATH12K_HTC_HTT&&length==68&&(get32(data)&255)==12)
-			dev_info(t->ar->mhi.cntrl_dev,"ath12k RX filter sent: identity %#x flags0/1/2/3 %#x/%#x/%#x/%#x TLVs %#x",get32(data),get32(data+8),get32(data+12),get32(data+16),get32(data+20),get32(data+24));
+			dev_debug(t->ar->mhi.cntrl_dev,"ath12k RX filter sent: identity %#x flags0/1/2/3 %#x/%#x/%#x/%#x TLVs %#x",get32(data),get32(data+8),get32(data+12),get32(data+16),get32(data+20),get32(data+24));
 		if(t->htc_sent++<32){
-			dev_info(pci_dma_device(t->ar->pdev),"ath12k HTC TX: ep %u service 0x%x length %zu credits %u -> %u header %08x/%08x id %08x",
+			dev_debug(pci_dma_device(t->ar->pdev),"ath12k HTC TX: ep %u service 0x%x length %zu credits %u -> %u header %08x/%08x id %08x",
 				endpoint,service,length,ep->credits+credits,ep->credits,
 				le32toh(header[0]),le32toh(header[1]),length>=4?get32(data):0);
 			if(service==ATH12K_HTC_WMI&&length==332&&get32(data)==1)
-				dev_info(pci_dma_device(t->ar->pdev),"ath12k WMI INIT flags2 %08x host services %08x",
+				dev_debug(pci_dma_device(t->ar->pdev),"ath12k WMI INIT flags2 %08x host services %08x",
 					get32(data+308),get32(data+312));
 			if(service==ATH12K_HTC_HTT&&(length==52||length==68)){
-				dev_info(pci_dma_device(t->ar->pdev),"ath12k HTT words 0-7: %08x %08x %08x %08x %08x %08x %08x %08x",
+				dev_debug(pci_dma_device(t->ar->pdev),"ath12k HTT words 0-7: %08x %08x %08x %08x %08x %08x %08x %08x",
 					get32(data),get32(data+4),get32(data+8),get32(data+12),
 					get32(data+16),get32(data+20),get32(data+24),get32(data+28));
-				dev_info(pci_dma_device(t->ar->pdev),"ath12k HTT words 8-12: %08x %08x %08x %08x %08x",
+				dev_debug(pci_dma_device(t->ar->pdev),"ath12k HTT words 8-12: %08x %08x %08x %08x %08x",
 					get32(data+32),get32(data+36),get32(data+40),get32(data+44),get32(data+48));
-				if(length==68)dev_info(pci_dma_device(t->ar->pdev),"ath12k HTT words 13-16: %08x %08x %08x %08x",
+				if(length==68)dev_debug(pci_dma_device(t->ar->pdev),"ath12k HTT words 13-16: %08x %08x %08x %08x",
 					get32(data+52),get32(data+56),get32(data+60),get32(data+64));
 			}
 		}
@@ -97,7 +97,7 @@ static int trailer(struct ath12k_transport*t,const uint8_t*data,size_t length){
 				if(ep->credits>ep->limit||credits>ep->limit-ep->credits)return EBADMSG;
 				ep->credits+=credits;
 				if(t->htc_received<32)
-					dev_info(pci_dma_device(t->ar->pdev),"ath12k HTC credit: endpoint %u +%u = %u",
+					dev_debug(pci_dma_device(t->ar->pdev),"ath12k HTC credit: endpoint %u +%u = %u",
 						endpoint,credits,ep->credits);
 			}
 		}
@@ -138,7 +138,7 @@ static int control(struct ath12k_transport*t,const uint8_t*data,size_t length){
 		*ep=(struct ath12k_htc_endpoint){.connected=true,.service=service,.pipe=pipe,
 			.max_tx=MIN(max_tx,t->config->host[pipe].bytes-8),.flow=limit!=0,.limit=limit,.credits=limit};
 		t->waiting=0;
-		dev_info(pci_dma_device(t->ar->pdev),"ath12k HTC service 0x%04x connected: endpoint %u, pipe %u",
+		dev_debug(pci_dma_device(t->ar->pdev),"ath12k HTC service 0x%04x connected: endpoint %u, pipe %u",
 			service,endpoint,pipe);
 	}
 	return 0;
@@ -158,7 +158,7 @@ int ath12k_htc_receive(struct ath12k_transport*t,const void*data,size_t length){
 		uint32_t words[3]={0};
 		unsigned available=MIN((size_t)bytes,length-8);
 		memcpy(words,packet+8,MIN(sizeof(words),(size_t)available));
-		dev_info(pci_dma_device(t->ar->pdev),"ath12k raw HTC: length %zu header %08x/%08x ep %u service %x payload %08x/%08x/%08x waiting %x",
+		dev_debug(pci_dma_device(t->ar->pdev),"ath12k raw HTC: length %zu header %08x/%08x ep %u service %x payload %08x/%08x/%08x waiting %x",
 			length,header,get32(packet+4),endpoint,
 			endpoint<ATH12K_HTC_MAX_EP?t->endpoint[endpoint].service:0,
 			le32toh(words[0]),le32toh(words[1]),le32toh(words[2]),t->probe_cookie);
@@ -171,7 +171,7 @@ int ath12k_htc_receive(struct ath12k_transport*t,const void*data,size_t length){
 				hex[i*2+1]="0123456789abcdef"[raw[i]&15];
 			}
 			hex[MIN(n,16U)*2]=0;
-			dev_info(pci_dma_device(t->ar->pdev),"ath12k raw HTC trailer: %u bytes first16 %s",n,hex);
+			dev_debug(pci_dma_device(t->ar->pdev),"ath12k raw HTC trailer: %u bytes first16 %s",n,hex);
 		}
 	}
 	if(endpoint>=ATH12K_HTC_MAX_EP||!t->endpoint[endpoint].connected||bytes>length-8){t->htc_invalid++;return EBADMSG;}
@@ -185,7 +185,7 @@ int ath12k_htc_receive(struct ath12k_transport*t,const void*data,size_t length){
 	}
 	bytes-=trail;
 	if(t->htc_received++<32)
-		dev_info(pci_dma_device(t->ar->pdev),"ath12k HTC RX: endpoint %u flags 0x%x payload %u trailer %u id 0x%x",
+		dev_debug(pci_dma_device(t->ar->pdev),"ath12k HTC RX: endpoint %u flags 0x%x payload %u trailer %u id 0x%x",
 			endpoint,flags,bytes,trail,bytes>=4?get32(payload):0);
 	if(!bytes)return 0;
 	if(!endpoint)return control(t,payload,bytes);
@@ -216,7 +216,7 @@ int ath12k_htc_receive(struct ath12k_transport*t,const void*data,size_t length){
 				c->handled++;
 				if(r)t->sring.pending=false,t->sring_result=r;
 				else if(t->sring.done)t->sring_result=t->sring.status?EREMOTEIO:0;
-				dev_info(t->ar->mhi.cntrl_dev,"ath12k SRING response: cookie %llx status %u done %u messages %u records %u matched %u result %d",
+				dev_debug(t->ar->mhi.cntrl_dev,"ath12k SRING response: cookie %llx status %u done %u messages %u records %u matched %u result %d",
 					(unsigned long long)t->sring.cookie,t->sring.status,t->sring.done,t->sring.messages,
 					t->sring.records,t->sring_logged,t->sring_result);
 				return 0;
@@ -225,32 +225,32 @@ int ath12k_htc_receive(struct ath12k_transport*t,const void*data,size_t length){
 		if(ath12k_census_htt(t,payload,bytes)){c->handled++;return 0;}
 		if(!c->unhandled){
 			c->unhandled=true;
-			dev_info(t->ar->mhi.cntrl_dev,"ath12k unhandled T2H: endpoint %u service %#x type %#x bytes %u uptime %llu",endpoint,ATH12K_HTC_HTT,type,bytes,(unsigned long long)now);
+			dev_warn(t->ar->mhi.cntrl_dev,"ath12k unhandled T2H: endpoint %u service %#x type %#x bytes %u uptime %llu",endpoint,ATH12K_HTC_HTT,type,bytes,(unsigned long long)now);
 		}
 	}
 	if(t->endpoint[endpoint].service==ATH12K_HTC_WMI){
 		bool extended=t->wmi.extended,extended2=t->wmi.extended2,ready=t->wmi.ready;
 		if((r=ath12k_wmi_event(&t->wmi,payload,bytes))){
-			dev_info(pci_dma_device(t->ar->pdev),"ath12k WMI event 0x%x (%u bytes): %s; RF %u scan %u MACs %u memory %u",
+			dev_debug(pci_dma_device(t->ar->pdev),"ath12k WMI event 0x%x (%u bytes): %s; RF %u scan %u MACs %u memory %u",
 				bytes>=4?get32(payload)&0xffffff:0,bytes,strerror(r),t->wmi.service.rf_chains,
 				t->wmi.service.max_scan,t->wmi.service.max_macs,t->wmi.service.mem_requests);
 			if(t->wmi.num_modes<ARRAY_SIZE(t->wmi.modes)){
 				const struct ath12k_wmi_mode*mode=&t->wmi.modes[t->wmi.num_modes];
-				dev_info(pci_dma_device(t->ar->pdev),"ath12k WMI next mode: id %u PHY map 0x%x config 0x%x",
+				dev_debug(pci_dma_device(t->ar->pdev),"ath12k WMI next mode: id %u PHY map 0x%x config 0x%x",
 					mode->id,mode->phys,mode->config);
 			}
 			if(t->wmi.num_mac<ARRAY_SIZE(t->wmi.mac)){
 				const struct ath12k_wmi_mac_phy*mac=&t->wmi.mac[t->wmi.num_mac];
-				dev_info(pci_dma_device(t->ar->pdev),"ath12k WMI caps: %u modes, %u MACs, %u PHYs; next MAC mode %u pdev %u PHY %u bands 0x%x",
+				dev_debug(pci_dma_device(t->ar->pdev),"ath12k WMI caps: %u modes, %u MACs, %u PHYs; next MAC mode %u pdev %u PHY %u bands 0x%x",
 					t->wmi.num_modes,t->wmi.num_mac,t->wmi.num_phys,mac->mode,mac->pdev,mac->phy,mac->bands);
 			}
 			return r;
 		}
 		if(t->wmi.extended&&!extended)
-			dev_info(pci_dma_device(t->ar->pdev),"ath12k WMI extended capabilities: %u modes, %u MAC/PHY records, %u PHYs",
+			dev_debug(pci_dma_device(t->ar->pdev),"ath12k WMI extended capabilities: %u modes, %u MAC/PHY records, %u PHYs",
 				t->wmi.num_modes,t->wmi.num_mac,t->wmi.num_phys);
 		if(t->wmi.extended2&&!extended2)
-			dev_info(pci_dma_device(t->ar->pdev),"ath12k WMI extended2 capabilities: regulatory DB 0x%x, flags 0x%x",
+			dev_debug(pci_dma_device(t->ar->pdev),"ath12k WMI extended2 capabilities: regulatory DB 0x%x, flags 0x%x",
 				t->wmi.reg_db,t->wmi.target_flags);
 		if(t->wmi.ready&&!ready)
 			dev_info(pci_dma_device(t->ar->pdev),"ath12k WMI ready: %02x:%02x:%02x:%02x:%02x:%02x",
@@ -265,7 +265,7 @@ int ath12k_htc_receive(struct ath12k_transport*t,const void*data,size_t length){
 	if(t->queued>=ATH12K_EVENT_LIMIT){
 		if(t->endpoint[endpoint].service==ATH12K_HTC_HTT&&bytes>=4)t->t2h[get32(payload)&255].discarded++;
 		if(!t->dropped)
-			dev_info(pci_dma_device(t->ar->pdev),"ath12k event queue overrun: service 0x%x event 0x%x",
+			dev_warn(pci_dma_device(t->ar->pdev),"ath12k event queue overrun: service 0x%x event 0x%x",
 				t->endpoint[endpoint].service,bytes>=4?get32(payload):0);
 		if(t->dropped<UINT32_MAX)t->dropped++;
 		t->overflow=true;
@@ -278,8 +278,8 @@ int ath12k_htc_receive(struct ath12k_transport*t,const void*data,size_t length){
 	skb_queue_tail(&t->receive,skb),t->queued++;
 	if(t->wmi.service_seen&&!t->service_seen){
 		t->service_seen=true;
-		dev_info(pci_dma_device(t->ar->pdev),"ath12k WMI service-ready event received (%u bytes)",bytes);
-		dev_info(pci_dma_device(t->ar->pdev),"ath12k WMI firmware 0x%x: %u RF chains, %u MACs, %u scan channels",
+		dev_debug(pci_dma_device(t->ar->pdev),"ath12k WMI service-ready event received (%u bytes)",bytes);
+		dev_debug(pci_dma_device(t->ar->pdev),"ath12k WMI firmware 0x%x: %u RF chains, %u MACs, %u scan channels",
 			t->wmi.service.version,t->wmi.service.rf_chains,t->wmi.service.max_macs,t->wmi.service.max_scan);
 	}
 	return 0;

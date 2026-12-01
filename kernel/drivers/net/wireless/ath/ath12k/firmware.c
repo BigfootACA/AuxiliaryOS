@@ -42,7 +42,7 @@ static int load(struct ath12k_fw*f,enum ath12k_fw_layout layout,enum ath12k_fw_k
 	if(!dir)return ENOENT;
 	if((r=ath12k_fw_name(layout,kind,f->major,chip,board,name,sizeof(name))))return r;
 	r=request_firmware_in(out,dir,name,f->dev);
-	if(!r)dev_info(f->dev,"ath12k firmware %s (%zu bytes)",(*out)->name,(*out)->size);
+	if(!r)dev_debug(f->dev,"ath12k firmware %s (%zu bytes)",(*out)->name,(*out)->size);
 	else if(!firmware_missing(r)||kind!=ATH12K_FW_AMSS||!f->missing_reported)
 		dev_debug(f->dev,"ath12k firmware %s/%s: %s",dir,name,strerror(r));
 	return r;
@@ -65,9 +65,9 @@ int ath12k_fw_load(struct ath12k_fw*f,enum ath12k_fw_kind kind,uint32_t chip,uin
 		if(ath12k_fw_name(f->layout==ATH12K_FW_LINUX?ATH12K_FW_LINUX:ATH12K_FW_CNSS,
 			kind,f->major,chip,board,name,sizeof(name)))strlcpy(name,"invalid identifier",sizeof(name));
 		if(f->layout==ATH12K_FW_AUTO)
-			dev_info(f->dev,"ath12k firmware %s/%s and %s/amss.bin: %s",
+			dev_warn(f->dev,"ath12k firmware %s/%s and %s/amss.bin: %s",
 				f->cnss_dir?:"(no CNSS directory)",name,f->hw->fw_dir,strerror(r));
-		else dev_info(f->dev,"ath12k firmware %s/%s: %s",
+		else dev_warn(f->dev,"ath12k firmware %s/%s: %s",
 			f->layout==ATH12K_FW_LINUX?f->hw->fw_dir:f->cnss_dir,name,strerror(r));
 		if(kind==ATH12K_FW_AMSS)f->missing_reported=true;
 	}

@@ -63,12 +63,12 @@ static int command(struct ath12k_pci*ar,const struct ath12k_wmi_command*c,
 		if(!r&&(get32(c->data)&0xffffff)==ATH12K_WMI_SET_COUNTRY)t->reg_blocked=true;
 		if(r)t->command_pending=false;
 		if(r==EAGAIN&&timer_read_milliseconds()>=deadline){
-			dev_info(ar->mhi.cntrl_dev,"ath12k transport progress: %llu polls, %llu HTC RX",
+			dev_debug(ar->mhi.cntrl_dev,"ath12k transport progress: %llu polls, %llu HTC RX",
 				(unsigned long long)t->polls,(unsigned long long)t->htc_received);
 			for(unsigned i=0;i<t->config->num_host;i++){
 				const struct ath12k_ce_pipe*p=&t->pipes[i];
 				if(!p->status.ready)continue;
-				dev_info(ar->mhi.cntrl_dev,"ath12k CE %u RX: posted %u reaped %u consumed %u; status %u produced %u",
+				dev_debug(ar->mhi.cntrl_dev,"ath12k CE %u RX: posted %u reaped %u consumed %u; status %u produced %u",
 					i,p->rx.position,p->rx.reaped,
 					le32toh(__atomic_load_n((uint32_t*)p->rx.remote.cpu,__ATOMIC_ACQUIRE)),
 					p->status.position,le32toh(__atomic_load_n((uint32_t*)p->status.remote.cpu,__ATOMIC_ACQUIRE)));
@@ -77,7 +77,7 @@ static int command(struct ath12k_pci*ar,const struct ath12k_wmi_command*c,
 				const struct ath12k_htc_endpoint*ep=&t->endpoint[i];
 				if(!ep->connected||ep->service!=ATH12K_HTC_WMI)continue;
 				const struct ath12k_ring*ring=&t->pipes[ep->pipe].tx;
-				dev_info(ar->mhi.cntrl_dev,"ath12k WMI command 0x%x backpressure: %u/%u credits, CE %u position %u reaped %u",
+				dev_debug(ar->mhi.cntrl_dev,"ath12k WMI command 0x%x backpressure: %u/%u credits, CE %u position %u reaped %u",
 					get32(c->data)&0xffffff,ep->credits,ep->limit,ep->pipe,ring->position,ring->reaped);
 			}
 		}
@@ -196,7 +196,7 @@ int ath12k_transport_reorder(struct ath12k_pci*ar,unsigned tid,uint64_t*address)
 	if(!r){
 		const struct ath12k_dma_buf*b=&t->dp->reorder[t->dp->num_reorder-1];
 		const uint32_t*words=b->cpu;
-		dev_info(ar->mhi.cntrl_dev,"ath12k RX queue: tid %u DMA %#llx bytes %zu owned %u snoop %u header %#x number %u flags %#x",
+		dev_debug(ar->mhi.cntrl_dev,"ath12k RX queue: tid %u DMA %#llx bytes %zu owned %u snoop %u header %#x number %u flags %#x",
 			tid,(unsigned long long)b->dma,b->size,
 			dma_is_coherent_allocation(pci_dma_device(ar->pdev),b->dma,b->size),
 			dma_is_coherent(pci_dma_device(ar->pdev)),le32toh(words[0]),
@@ -222,7 +222,7 @@ int ath12k_transport_replay(struct ath12k_pci*ar,const uint64_t*addresses,bool e
 			else{
 				r=number?0:ath12k_dp_replay(t->dp,addresses[tid],enable,&number);
 				if(!r)r=ath12k_dp_replay_status(t->dp,number);
-				if(r!=EAGAIN)dev_info(ar->mhi.cntrl_dev,
+				if(r!=EAGAIN)dev_debug(ar->mhi.cntrl_dev,
 					"ath12k PN update: tid %u address %llx command %u enable %u size %u PN-valid 0 SVLD 0 status %d",
 					tid,(unsigned long long)addresses[tid],number,enable,enable?48:0,r);
 			}
@@ -235,7 +235,7 @@ int ath12k_transport_replay(struct ath12k_pci*ar,const uint64_t*addresses,bool e
 		if(r)break;
 	}
 	mutex_unlock(&t->command_lock);
-	dev_info(ar->mhi.cntrl_dev,"ath12k peer PN replay %u: %u queues, command %u status %d",
+	dev_debug(ar->mhi.cntrl_dev,"ath12k peer PN replay %u: %u queues, command %u status %d",
 		enable,tid,number,r);
 	return r;
 }
@@ -298,7 +298,7 @@ int ath12k_control_event(struct ath12k_transport*t,const void*data,size_t length
 		domain.generation=t->regulatory[domain.phy].generation+1;
 		t->regulatory[domain.phy]=domain;
 		if(domain.valid&&(!t->ar->hw->single_pdev||!domain.phy))t->reg_blocked=true;
-		dev_info(t->ar->mhi.cntrl_dev,"ath12k regulatory event 0x%x: PHY %u, %u rules, country %c%c, status %u generation %llu",
+		dev_debug(t->ar->mhi.cntrl_dev,"ath12k regulatory event 0x%x: PHY %u, %u rules, country %c%c, status %u generation %llu",
 			event,domain.phy,domain.count,domain.country[0],domain.country[1],domain.status,
 			(unsigned long long)domain.generation);
 		*handled=true;
@@ -312,7 +312,7 @@ int ath12k_control_event(struct ath12k_transport*t,const void*data,size_t length
 		if((r=ath12k_packet_complete(t->management,cookie,p->dma)))return r;
 		unsigned type=get32(p->cpu)&0xfc;
 		if(type==0||type==0xb0)
-			dev_info(t->ar->mhi.cntrl_dev,"ath12k MLME TX completion: cookie %u subtype %#x status %u queued/completed/failed %llu/%llu/%llu",
+			dev_debug(t->ar->mhi.cntrl_dev,"ath12k MLME TX completion: cookie %u subtype %#x status %u queued/completed/failed %llu/%llu/%llu",
 				cookie,type,get32(value+4),(unsigned long long)t->mgmt_queued,
 				(unsigned long long)t->mgmt_completed+1,
 				(unsigned long long)t->mgmt_failed+!!get32(value+4));
@@ -325,12 +325,12 @@ int ath12k_control_event(struct ath12k_transport*t,const void*data,size_t length
 		if(bytes<e->minimum)return EBADMSG;
 		unsigned id=get32(value+e->id_offset);
 		if(t->diagnostic&&t->probe_wait)
-			dev_info(t->ar->mhi.cntrl_dev,"ath12k progress reply: event %x tag %u id %x expected %x",
+			dev_debug(t->ar->mhi.cntrl_dev,"ath12k progress reply: event %x tag %u id %x expected %x",
 				event,e->tag,id,e->id);
 		if(id!=e->id)return t->diagnostic&&t->probe_wait?EPROTO:0;
 		if(event==0x5003&&e->tag==ATH12K_WMI_TAG_KEY_COMPLETE&&bytes>=24){
 			const uint8_t*mac=value+4;
-			dev_info(t->ar->mhi.cntrl_dev,"ath12k key completion: vdev %u peer %02x:%02x:%02x:%02x:%02x:%02x index %u flags %#x status %u",
+			dev_debug(t->ar->mhi.cntrl_dev,"ath12k key completion: vdev %u peer %02x:%02x:%02x:%02x:%02x:%02x index %u flags %#x status %u",
 				get32(value),mac[0],mac[1],mac[2],mac[3],mac[4],mac[5],id,get32(value+16),get32(value+20));
 		}
 		t->command_result=e->status_offset!=UINT_MAX&&get32(value+e->status_offset)?EREMOTEIO:0;
