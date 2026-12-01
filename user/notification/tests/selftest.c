@@ -2,6 +2,9 @@
 
 #include<tests/wait.h>
 #include"../notification-private.h"
+#include<gui/shell-prefs.h>
+#include<gui/lvgl-window.h>
+#include<lvgl.h>
 #include"../../gui/tests/window-fake.h"
 #include<errno.h>
 #include<linux/input-event-codes.h>
@@ -614,6 +617,71 @@ static void test_window_stack(void){
 		"window stack cleanup releases the sparse output registry");
 }
 
+/* Opens one card on an output of dpi (0: none reported) and returns the window's size. */
+static bool test_card_window(uint32_t dpi,uint32_t*width,uint32_t*height){
+	notification_message message=test_message("Density");
+	bool ok;
+	memset(&test_daemon,0,sizeof(test_daemon)),test_window_reset();
+	if(dpi){
+		test_window.caps.features|=WINDOW_FEATURE_PHYSICAL_SIZE;
+		test_window.caps.dpi_x=test_window.caps.dpi_y=dpi;
+	}
+	test_daemon.window_ops=&window_fake_ops,test_daemon.window_opaque=&test_window;
+	ok=notification_model_init(&test_daemon.model,49)==0&&
+		notification_model_submit(&test_daemon.model,&message,0,NULL)==0&&
+		notification_outputs_refresh(&test_daemon)==0&&test_window.creates==1;
+	*width=test_window.info.width;
+	*height=test_window.info.height;
+	notification_outputs_destroy(&test_daemon);
+	return ok;
+}
+
+/* Cards are sized at the base density and scaled like other windows. */
+static void test_window_density(void){
+	uint32_t width=0,height=0;
+	check(test_card_window(0,&width,&height)&&width==NOTIFICATION_WINDOW_WIDTH&&
+		height==NOTIFICATION_CARD_HEIGHT,"a card at the base density keeps its base size");
+	check(test_card_window(2U*SHELL_PREFS_DPI_DEFAULT,&width,&height)&&
+		height==2U*NOTIFICATION_CARD_HEIGHT&&
+		width==TEST_WINDOW_WIDTH-4U*NOTIFICATION_WINDOW_MARGIN,
+		"a card on a dense output doubles, its margins too, within the output");
+	shell_prefs_set_ui_dpi(SHELL_PREFS_DPI_DEFAULT);
+}
+
+/* Two outputs of different density stay at their own when either renders again. */
+static void test_window_two_densities(void){
+	notification_message dense=test_message("Dense output"),plain=test_message("Plain output");
+	notification_output*first=NULL;
+	bool ok;
+	memset(&test_daemon,0,sizeof(test_daemon)),test_window_reset();
+	test_window.caps.features|=WINDOW_FEATURE_PHYSICAL_SIZE;
+	test_window.caps.dpi_x=test_window.caps.dpi_y=2U*SHELL_PREFS_DPI_DEFAULT;
+	test_daemon.window_ops=&window_fake_ops,test_daemon.window_opaque=&test_window;
+	dense.output=49;
+	plain.output=50;
+	ok=notification_model_init(&test_daemon.model,49)==0&&
+		notification_model_submit(&test_daemon.model,&dense,0,NULL)==0&&
+		notification_outputs_refresh(&test_daemon)==0&&test_daemon.output_count==1;
+	if(ok)first=test_daemon.outputs[0];
+	/* The second output reports no physical size: the base density. */
+	test_window.caps.features&=~WINDOW_FEATURE_PHYSICAL_SIZE;
+	ok=ok&&notification_model_submit(&test_daemon.model,&plain,1,NULL)==0&&
+		notification_outputs_refresh(&test_daemon)==0&&test_daemon.output_count==2;
+	check(ok&&test_window.info.height==NOTIFICATION_CARD_HEIGHT,"the plain output opens at the base size");
+	lv_obj_t*list=NULL;
+	int rendered=ok&&first?notification_output_render(&test_daemon,first):-2;
+	if(rendered>=0){
+		lv_obj_t*screen=(lv_obj_t*)aux_lv_window_screen(first->window);
+		list=screen?lv_obj_get_child(screen,0):NULL;
+		if(list)lv_obj_update_layout(list);
+	}
+	check(list&&lv_obj_get_child(list,0)&&
+		lv_obj_get_height(lv_obj_get_child(list,0))==(int32_t)(2U*NOTIFICATION_CARD_HEIGHT),
+		"the dense output renders its card at its own density after the plain one opened");
+	notification_outputs_destroy(&test_daemon);
+	shell_prefs_set_ui_dpi(SHELL_PREFS_DPI_DEFAULT);
+}
+
 static notification_message test_action_message(const char*title){
 	notification_message message=test_message(title);
 	message.action_count=1;
@@ -698,6 +766,8 @@ int main(void){
 	test_client_process();
 	test_output_registry();
 	test_window_stack();
+	test_window_density();
+	test_window_two_densities();
 	test_window_actions();
 	test_window_default_action();
 	check(notification_daemon_destroy(&empty)==0,

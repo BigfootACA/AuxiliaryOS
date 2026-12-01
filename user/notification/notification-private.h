@@ -87,6 +87,8 @@ struct notification_output{
 	size_t item_count;
 	uint64_t cookie;
 	unsigned index;
+	/* The density the window was made for; px() follows it while this output renders. */
+	uint32_t dpi;
 	bool active;
 	/* The output destroyed the window; it goes once its events are read. */
 	bool destroyed;
