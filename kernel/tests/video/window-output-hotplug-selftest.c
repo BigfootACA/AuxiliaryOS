@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
+#define TAG "window-output-hotplug-test"
 #include<defines.h>
 #include<errno.h>
 #include<limits.h>
@@ -188,7 +189,7 @@ static int hotplug_add(ipcbus_kcall*call,void*opaque){
 					spinlock_unlock_irqrestore(&hotplug_client->event_lock,flags);
 					if(!routed)r=EFAULT;
 				}
-				if(!r)log_info("window-output-hotplug: attached surface/present/input destination passed");
+				if(!r)log_debug("window-output-hotplug: attached surface/present/input destination passed");
 			}
 			if (r) {
 				if (hotplug_client) {
@@ -215,7 +216,7 @@ static int hotplug_remove(ipcbus_kcall*call,void*opaque){
 		if (window_device_find(&hotplug_device))
 			r = EFAULT;
 		hotplug_previous_index=hotplug_index;
-		log_info("window-output-hotplug: revoke stale client and index reuse passed");
+		log_debug("window-output-hotplug: revoke stale client and index reuse passed");
 		hotplug_client = NULL;
 		free(hotplug_pixels);
 		hotplug_pixels = NULL;
@@ -224,22 +225,28 @@ static int hotplug_remove(ipcbus_kcall*call,void*opaque){
 	return -r;
 }
 
-/*
- * Exercise the real per-output handoff used by a MoveTask recipient: both
- * surfaces are created and presented before the source grant is revoked; the
- * source bus/client then disappears, and only the target seat may deliver the
- * next pointer event.  The fixture deliberately checks the registry lookup
- * after Close rather than retaining a raw client pointer.
- */
+static void window_output_move_report(
+	const window_device*source,const window_device*target,
+	uint32_t source_window_id,uint32_t target_window_id,
+	bool source_revoked,uint64_t source_events,uint64_t target_events
+){
+	log_debug("window-output-move: moved source=%u target=%u window=%u/%u revoked=%u source-events=%llu target-events=%llu",
+		source->index,target->index,source_window_id,target_window_id,
+		source_revoked?1U:0U,(unsigned long long)source_events,
+		(unsigned long long)target_events);
+}
+
+/* Exercise a surface handoff while retaining an independent source observer. */
 static int window_output_move(ipcbus_kcall*call,void*opaque){
 	uint64_t source_bus=ipcbus_kcall_bus(call);
 	uint64_t target_bus=source_bus;
 	window_device *source=NULL,*target=NULL;
-	window_client *source_client=NULL,*target_client=NULL,*found=NULL;
+	window_client *source_client=NULL,*source_observer=NULL,*target_client=NULL,*found=NULL;
 	size_t cursor=0;
 	unsigned source_id=0,target_id=0;
 	uint32_t source_window_id=0;
-	uint64_t source_before=0,source_after=0,target_before=0,target_after=0;
+	uint64_t observer_before=0,observer_after=0,target_before=0,target_after=0;
+	bool source_revoked=false;
 	int r=0;
 	(void)call,(void)opaque;
 	source=window_device_acquire_next_output(&cursor);
@@ -250,6 +257,7 @@ static int window_output_move(ipcbus_kcall*call,void*opaque){
 		goto out;
 	}
 	if((r=window_client_create(source,source_bus,0,&source_client))!=0||
+		(r=window_client_create(source,source_bus,0,&source_observer))!=0||
 		(r=window_client_create(target,target_bus,0,&target_client))!=0){
 		log_error("window-output-move: clients r=%d",r);
 		goto out;
@@ -257,22 +265,30 @@ static int window_output_move(ipcbus_kcall*call,void*opaque){
 	source_id=source_client->id,target_id=target_client->id;
 	r=hotplug_call(source_client,window_method_create,true);
 	if(r)goto move_error;
+	r=hotplug_call(source_observer,window_method_create,true);
+	if(r)goto move_error;
 	source_window_id=source_client->window_id;
 	r=hotplug_call_create_id(target_client,source_client->window_id);
 	if(r)goto move_error;
 	r=hotplug_call_bool(source_client,window_method_restack,"raise",true);
 	if(r)goto move_error;
+	r=hotplug_call_bool(source_observer,window_method_restack,"raise",true);
+	if(r)goto move_error;
 	r=hotplug_call_bool(target_client,window_method_restack,"raise",true);
 	if(r)goto move_error;
 	if(source_client->staging.buffer)
 		memset(source_client->staging.buffer,0x2a,source_client->staging.buffer_size);
+	if(source_observer->staging.buffer)
+		memset(source_observer->staging.buffer,0x11,source_observer->staging.buffer_size);
 	if(target_client->staging.buffer)
 		memset(target_client->staging.buffer,0x7c,target_client->staging.buffer_size);
 	r=hotplug_call(source_client,window_method_present,false);
 	if(r)goto move_error;
+	r=hotplug_call(source_observer,window_method_present,false);
+	if(r)goto move_error;
 	r=hotplug_call(target_client,window_method_present,false);
 	if(r)goto move_error;
-	source_before=hotplug_event_serial(source_client);
+	observer_before=hotplug_event_serial(source_observer);
 	target_before=hotplug_event_serial(target_client);
 	/* Commit the handoff by closing the source grant before target input. */
 	window_client_close(source_client);
@@ -283,11 +299,17 @@ static int window_output_move(ipcbus_kcall*call,void*opaque){
 		r=EFAULT;
 		goto out;
 	}
+	source_revoked=true;
 	if((r=window_seat_set_pointer_position(target->seat,8,8))!=0){
 		log_error("window-output-move: target input r=%d",r);
 		goto move_error;
 	}
 	target_after=hotplug_event_serial(target_client);
+	observer_after=hotplug_event_serial(source_observer);
+	if(observer_after!=observer_before){
+		r=EFAULT;
+		goto move_error;
+	}
 	if(target_after<=target_before){
 		r=EFAULT;
 		goto move_error;
@@ -302,14 +324,20 @@ static int window_output_move(ipcbus_kcall*call,void*opaque){
 		goto out;
 	}
 	window_client_put(found);
+	window_output_move_report(
+		source,target,source_window_id,target_client->window_id,source_revoked,
+		observer_after-observer_before,target_after-target_before
+	);
+	r=0;
 	goto out;
 move_error:
 	log_error("window-output-move: failed r=%d source=%llu/%llu target=%llu/%llu ids=%u/%u",
-		r,(unsigned long long)source_before,(unsigned long long)source_after,
+		r,(unsigned long long)observer_before,(unsigned long long)observer_after,
 		(unsigned long long)target_before,(unsigned long long)target_after,
 		source_id,target_id);
 out:
 	if(source_client)window_client_close(source_client);
+	if(source_observer)window_client_close(source_observer);
 	if(target_client)window_client_close(target_client);
 	if(source)window_device_release_output(source);
 	if(target)window_device_release_output(target);

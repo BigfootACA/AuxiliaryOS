@@ -121,7 +121,7 @@ def main():
         guest.__init__(args.build.resolve(), args.output.resolve(),
                        qemu_args=qemu_args,
                        initrd="test-initramfs.cpio",
-                       cmdline="loglevel=0 usb_gadget_functions=adb driver_selftest=window-output-hotplug")
+                       cmdline="loglevel=7 usb_gadget_functions=adb driver_selftest=window-output-hotplug")
         guest.desktop()
         initial = output_rows(guest.call("/kernel/window", "Outputs"))
         failures = []
@@ -160,8 +160,33 @@ def main():
                 {"type": "abs", "data": {"axis": "x", "value": 32000}},
                 {"type": "abs", "data": {"axis": "y", "value": 16000}},
             ]})
-            target_rows = guest.call(f"/desktop/wm/{target}", "List", {"system": True})
-            assert target_rows, "target WM did not remain an input destination"
+            try:
+                call_output = guest.command(
+                    "busctl --json --timeout 300000 call /test/window-output Move")
+                assert '"status":0' in call_output, call_output
+                handoff_output = call_output
+                match = re.search(
+                    r"window-output-move: moved source=(\d+) target=(\d+) "
+                    r"window=(\d+)/(\d+) revoked=(\d+) source-events=(\d+) "
+                    r"target-events=(\d+)", handoff_output)
+                assert match, handoff_output
+                source_output, target_output, source_window, target_window, revoked, source_events, target_events = map(
+                    int, match.groups())
+                output_indices = {item["index"] for item in initial}
+                assert {source_output, target_output} <= output_indices, match.groups()
+                assert source_output != target_output, match.groups()
+                assert source_window == target_window, match.groups()
+                assert revoked == 1, match.groups()
+                assert source_events == 0, match.groups()
+                assert target_events > 0, match.groups()
+            except Exception as error:
+                print(f"FAIL: cross-output window move authorization/input assertions: {error}", flush=True)
+                print(f"DEBUG: handoff fixture log: {guest.command('logctl -j -t window-output-hotplug-test')}",
+                      flush=True)
+                failures.append("cross-output surface handoff")
+            else:
+                print("PASS: cross-output window move revokes source authorization and routes input only to target",
+                      flush=True)
             host_heads = []
             for device in ("display0", "display1"):
                 path = args.output / f"{device}.ppm"
@@ -174,14 +199,6 @@ def main():
                     pass
             assert len(host_heads) >= 2, host_heads
             assert len({digest for _, (_, _, digest) in host_heads}) >= 2, host_heads
-            try:
-                guest.call("/test/window-output", "Move")
-            except Exception as error:
-                print(f"FAIL: cross-output surface handoff unavailable: {error}", flush=True)
-                failures.append("cross-output surface handoff")
-            else:
-                print("PASS: cross-output surface handoff revokes source authorization and routes input only to target",
-                      flush=True)
             before_hotplug = output_snapshot(guest)
             guest.call("/test/window-output", "Add")
             added = output_snapshot(guest)
