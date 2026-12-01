@@ -216,7 +216,6 @@ class Desktop(GuestWaitMixin):
         assert not getattr(self.process,"test_guard_expired",False)
         assert self.process.returncode == 0
         wait_thread(self.reader, "configuration desktop console EOF", self.wait_diagnostics)
-        self.wait_log("reboot: console flush returned")
 
 
 def main():

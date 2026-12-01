@@ -78,10 +78,10 @@ bool kern_reboot_watchdog_expired(void){
 
 static void reboot_trace(const char*phase,uint64_t priority,kern_reboot_notify func){
 	char line[192];
-	int length=snprintf(line,sizeof(line),"NOTICE: reboot: %s priority %#"FMT_H64" callback %p\n",
+	int length=snprintf(line,sizeof(line),"DEBUG: reboot: %s priority %#"FMT_H64" callback %p\n",
 		phase,priority,(void*)func);
 	if(length>0)(void)ramoops_write_atomic(line,MIN((size_t)length,sizeof(line)-1U));
-	if(!kern_panic_in_progress())log_print(LOG_NOTICE,line);
+	if(!kern_panic_in_progress())log_print(LOG_DEBUG,line);
 }
 
 static void reboot_stall(kern_reboot_notify_data*data){
