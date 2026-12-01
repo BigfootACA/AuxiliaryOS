@@ -196,7 +196,7 @@ int axp313a_stop_pek(axp313a_data*data){
 int axp313a_start_pek(axp313a_data*data){
 	int r;
 	if(!axp313a_has_parent_irq(data)){
-		dev_info(data->dev,"AXP PEK input unavailable: no parent interrupt");
+		dev_warn(data->dev,"AXP PEK input unavailable: no parent interrupt");
 		return 0;
 	}
 	if((r=of_irq_get(&data->node,0,&data->pek_irq,&data->pek_irq_type))!=0)return r;

@@ -265,7 +265,7 @@ static int rpmh_downstream_probe(device*dev){
 		data->next=rpmh_downstream_providers;
 		rpmh_downstream_providers=data;
 		mutex_unlock(&rpmh_downstream_providers_lock);
-		dev_info(dev,"ARC %s: retain max corner %u during boot requests",
+		dev_debug(dev,"ARC %s: retain max corner %u during boot requests",
 			data->resource_name,data->level_count-1U);
 	}
 	dev_verb(
