@@ -175,7 +175,7 @@ static bool trace_probe(device*dev){
 }
 
 void device_trace_probe(device*dev,const char*step){
-	if(step&&trace_probe(dev))dev_info(dev,"probe stage: %s",step);
+	if(step&&trace_probe(dev))dev_debug(dev,"probe stage: %s",step);
 }
 
 bool device_trace_probe_enabled(device*dev){
@@ -186,7 +186,7 @@ void device_trace_probe_printf(device*dev,const char*fmt,...){
 	va_list arguments;
 	if(!fmt||!trace_probe(dev))return;
 	va_start(arguments,fmt);
-	dev_vprintf(dev,LOG_INFO,fmt,arguments);
+	dev_vprintf(dev,LOG_DEBUG,fmt,arguments);
 	va_end(arguments);
 }
 
@@ -494,7 +494,7 @@ irq_ready:
 	if(likely(dev->driver->probe))
 		r=dev->driver->probe(dev);
 	dev_verbose(dev,"probe callback returned %d",r);
-	if(trace_probe(dev))dev_info(dev,"probe callback result: %d",r);
+	if(trace_probe(dev))dev_debug(dev,"probe callback result: %d",r);
 	if(unlikely(r&&dev->remove_pending)){
 		/* The probe callback could not roll back all published or active
 		 * resources.  Keep its IOMMU and power-domain attachments until the
@@ -602,7 +602,7 @@ int driver_call_probe(device*dev){
 	dev->defer_reason=NULL;
 	dev->defer_node=(of_node){0};
 	spinlock_unlock(&dev->lock);
-	if(trace_probe(dev))dev_info(dev,"probe begin: %s",dev->driver->id);
+	if(trace_probe(dev))dev_debug(dev,"probe begin: %s",dev->driver->id);
 	uint64_t start=timer_is_initialized()?timer_read_milliseconds():0;
 	bool admitted=false;
 	if(dependency){
@@ -625,7 +625,7 @@ int driver_call_probe(device*dev){
 	if(trace_probe(dev)){
 		char path[160]="";
 		if(of_node_full_name(&supplier,path,sizeof(path)))path[0]=0;
-		dev_info(dev,"probe result %d at %s, supplier %s %s",
+		dev_debug(dev,"probe result %d at %s, supplier %s %s",
 			error,step?:"",reason?:"",path);
 	}
 	device_trace_probe(dev,"links-end");

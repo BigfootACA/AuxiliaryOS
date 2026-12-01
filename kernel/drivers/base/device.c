@@ -738,7 +738,7 @@ static bool probe_one(device*dev){
 	start=timer_is_initialized()?timer_read_milliseconds():0;
 	r=driver_call_probe(dev);
 	if(start&&timer_read_milliseconds()-start>=100U)
-		log_info("probe of %s (%s) took %llu ms",dev->id,dev->driver->id,(unsigned long long)(timer_read_milliseconds()-start));
+		log_debug("probe of %s (%s) took %llu ms",dev->id,dev->driver->id,(unsigned long long)(timer_read_milliseconds()-start));
 	/* driver_call_probe() has said why it failed. */
 	if(r!=0){
 		if(r==EPROBE_DEFER)
@@ -811,7 +811,7 @@ static void attach_deferred_domains(device**devices,size_t total){
 		spinlock_unlock(&dev->lock);
 		if(r)dev_warn(dev,"attach power domains failed: %s",strerror(r));
 		else if(!started)(void)power_domain_detach_all(dev);
-		else dev_info(dev,"power domains attached");
+		else dev_debug(dev,"power domains attached");
 	}
 }
 

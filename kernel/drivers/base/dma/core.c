@@ -1496,7 +1496,7 @@ static void *dma_alloc_noncontiguous_aligned(device *dev, size_t size, dma_addr_
 	*dma = mapping->dma;
 	mem_barrier();
 	if (frequency)
-		dev_info(dev, "DMA buffer bytes=%zu alloc=%llu zero=%llu reserve=%llu map=%llu flush=%llu us",
+		dev_debug(dev, "DMA buffer bytes=%zu alloc=%llu zero=%llu reserve=%llu map=%llu flush=%llu us",
 			 size, (unsigned long long)((allocated - start) * 1000000 / frequency),
 			 (unsigned long long)((zeroed - allocated) * 1000000 / frequency),
 			 (unsigned long long)((reserved - zeroed) * 1000000 / frequency),
@@ -1652,7 +1652,7 @@ static dma_addr_t dma_map_rejected(device*dev,void*cpu,size_t size,dma_direction
 	const char*reason,int error){
 	static unsigned reports;
 	if(__atomic_fetch_add(&reports,1U,__ATOMIC_RELAXED)<16U)
-		log_info("DMA map rejected: %s device %s CPU %p length %zu direction %u errno %d",
+		log_debug("DMA map rejected: %s device %s CPU %p length %zu direction %u errno %d",
 			reason,dev?dev->id:"none",cpu,size,(unsigned)dir,error);
 	SETERR(error);
 	return UINT64_MAX;
