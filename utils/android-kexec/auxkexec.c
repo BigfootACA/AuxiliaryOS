@@ -1,0 +1,421 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * auxkexec: boot AuxOS from a running Android, RAM only.
+ *
+ * Built out of tree against the running GKI branch and loaded with KernelSU's
+ * `ksud insmod`, which resolves every symbol through kallsyms; the module
+ * calls several functions GKI does not export. See
+ * docs/design/android-kexec.md.
+ *
+ * The loader streams the AuxOS Image, its initramfs and the device tree
+ * through /dev/auxkexec, then arms it. On `reboot,auxkexec` the reboot
+ * notifier shuts Android down as kexec does, powers the other CPUs off
+ * through PSCI and jumps to a trampoline that turns the MMU off, copies the
+ * pages to their destinations and enters the Image.
+ */
+#include <linux/cpu.h>
+#include <linux/fs.h>
+#include <linux/gfp.h>
+#include <linux/list.h>
+#include <linux/memblock.h>
+#include <linux/miscdevice.h>
+#include <linux/module.h>
+#include <linux/mutex.h>
+#include <linux/reboot.h>
+#include <linux/slab.h>
+#include <linux/syscore_ops.h>
+#include <linux/device.h>
+#include <linux/uaccess.h>
+#include <asm/cacheflush.h>
+#include <asm/daifflags.h>
+#include <asm/memory.h>
+#include <asm/pgtable-hwdef.h>
+#include <asm/sysreg.h>
+#include <asm/tlbflush.h>
+#include "auxkexec.h"
+
+/* Not exported by GKI; ksud resolves them through kallsyms. */
+extern void migrate_to_reboot_cpu(void);
+extern void device_shutdown(void);
+extern int remove_cpu(unsigned int cpu);
+extern void dcache_clean_inval_poc(unsigned long start, unsigned long end);
+extern bool memblock_is_region_memory(phys_addr_t base, phys_addr_t size);
+
+/* The trampoline, position independent, from auxkexec-tramp.S. */
+extern const char auxkexec_tramp[], auxkexec_tramp_end[];
+
+/* One copy: a 4K page from src to dst. dst 0 ends the list, dst 1 chains to src. */
+struct auxkexec_entry {
+	u64 dst;
+	u64 src;
+};
+#define ENTRIES_PER_PAGE (PAGE_SIZE / sizeof(struct auxkexec_entry))
+#define ENTRY_END 0
+#define ENTRY_NEXT 1
+
+struct auxkexec_range {
+	u64 start, end;		/* destination, [start, end) */
+	bool filled;
+};
+
+static DEFINE_MUTEX(auxkexec_lock);
+static struct auxkexec_range ranges[AUXKEXEC_MAX_SEGMENTS];
+static unsigned int range_count;
+static LIST_HEAD(owned_pages);		/* every page this module holds */
+static struct page *list_head_page, *list_cur_page;
+static unsigned int list_cur_index;
+static struct page *tramp_page, *pgd_page;
+static u64 entry_addr, dtb_addr;
+static bool armed;
+
+static bool overlaps(u64 a0, u64 a1, u64 b0, u64 b1)
+{
+	return a0 < b1 && b0 < a1;
+}
+
+static bool phys_in_ranges(phys_addr_t pa)
+{
+	for (unsigned int i = 0; i < range_count; i++)
+		if (pa + PAGE_SIZE > ranges[i].start && pa < ranges[i].end)
+			return true;
+	return false;
+}
+
+/*
+ * A page the trampoline reads must survive the copy: none may lie inside a
+ * destination. Rejected pages are held until allocation ends, so the
+ * allocator does not hand them back at once.
+ */
+static struct page *alloc_safe_page(void)
+{
+	LIST_HEAD(rejected);
+	struct page *page, *bad, *next;
+
+	for (;;) {
+		page = alloc_page(GFP_KERNEL | __GFP_ZERO);
+		if (!page)
+			break;
+		if (!phys_in_ranges(page_to_phys(page)) &&
+		    page_to_phys(page) < BIT_ULL(39))
+			break;
+		list_add(&page->lru, &rejected);
+	}
+	list_for_each_entry_safe(bad, next, &rejected, lru) {
+		list_del(&bad->lru);
+		__free_page(bad);
+	}
+	if (page)
+		list_add(&page->lru, &owned_pages);
+	return page;
+}
+
+static void free_all(void)
+{
+	struct page *page, *tmp;
+
+	list_for_each_entry_safe(page, tmp, &owned_pages, lru) {
+		list_del(&page->lru);
+		__free_page(page);
+	}
+	list_head_page = list_cur_page = tramp_page = pgd_page = NULL;
+	list_cur_index = 0;
+	range_count = 0;
+	entry_addr = dtb_addr = 0;
+	armed = false;
+}
+
+static struct auxkexec_entry *list_slot(void)
+{
+	struct auxkexec_entry *slots;
+	struct page *next;
+
+	if (!list_cur_page) {
+		list_head_page = list_cur_page = alloc_safe_page();
+		if (!list_cur_page)
+			return NULL;
+		list_cur_index = 0;
+	}
+	slots = page_address(list_cur_page);
+	if (list_cur_index == ENTRIES_PER_PAGE - 1) {
+		/* the last slot chains to a new list page */
+		next = alloc_safe_page();
+		if (!next)
+			return NULL;
+		slots[list_cur_index] = (struct auxkexec_entry){
+			.dst = ENTRY_NEXT, .src = page_to_phys(next),
+		};
+		list_cur_page = next;
+		list_cur_index = 0;
+		slots = page_address(next);
+	}
+	return &slots[list_cur_index++];
+}
+
+/* Every destination is declared before any page is allocated. */
+static int set_plan(const struct auxkexec_plan *plan)
+{
+	if (armed || range_count || !list_empty(&owned_pages))
+		return -EBUSY;
+	if (!plan->count || plan->count > AUXKEXEC_MAX_SEGMENTS)
+		return -EINVAL;
+	for (unsigned int i = 0; i < plan->count; i++) {
+		u64 dest = plan->range[i].dest, len = plan->range[i].len;
+
+		if (!len || !PAGE_ALIGNED(dest) || dest + PAGE_ALIGN(len) < dest)
+			return -EINVAL;
+		if (!memblock_is_region_memory(dest, PAGE_ALIGN(len)))
+			return -ERANGE;
+		for (unsigned int j = 0; j < i; j++)
+			if (overlaps(dest, dest + PAGE_ALIGN(len), ranges[j].start, ranges[j].end))
+				return -EINVAL;
+		ranges[i] = (struct auxkexec_range){
+			.start = dest, .end = dest + PAGE_ALIGN(len),
+		};
+		range_count = i + 1;
+	}
+	return 0;
+}
+
+/* Copy one declared destination's bytes into safe pages, once. */
+static int add_segment(const struct auxkexec_segment *seg)
+{
+	u64 len = seg->len, done = 0;
+	void __user *src = u64_to_user_ptr(seg->buf);
+	struct auxkexec_range *range = NULL;
+
+	if (armed)
+		return -EBUSY;
+	for (unsigned int i = 0; i < range_count; i++)
+		if (ranges[i].start == seg->dest)
+			range = &ranges[i];
+	if (!range || range->filled || !len || PAGE_ALIGN(len) > range->end - range->start)
+		return -EINVAL;
+	range->filled = true;
+	while (done < len) {
+		struct auxkexec_entry *slot;
+		struct page *page = alloc_safe_page();
+		size_t chunk = min_t(u64, PAGE_SIZE, len - done);
+
+		if (!page)
+			return -ENOMEM;
+		if (copy_from_user(page_address(page), src + done, chunk))
+			return -EFAULT;
+		slot = list_slot();
+		if (!slot)
+			return -ENOMEM;
+		*slot = (struct auxkexec_entry){
+			.dst = seg->dest + done, .src = page_to_phys(page),
+		};
+		done += chunk;
+	}
+	return 0;
+}
+
+static bool addr_in_ranges(u64 addr)
+{
+	for (unsigned int i = 0; i < range_count; i++)
+		if (addr >= ranges[i].start && addr < ranges[i].end)
+			return true;
+	return false;
+}
+
+/* The trampoline page and a level-1 identity table for its 1 GB block. */
+static int prepare_jump(void)
+{
+	size_t len = auxkexec_tramp_end - auxkexec_tramp;
+	struct auxkexec_entry *end;
+	u64 *pgd, pa;
+
+	if (len > PAGE_SIZE)
+		return -E2BIG;
+	tramp_page = alloc_safe_page();
+	pgd_page = alloc_safe_page();
+	end = list_slot();
+	if (!tramp_page || !pgd_page || !end)
+		return -ENOMEM;
+	*end = (struct auxkexec_entry){ .dst = ENTRY_END };
+	memcpy(page_address(tramp_page), auxkexec_tramp, len);
+	pa = page_to_phys(tramp_page);
+	pgd = page_address(pgd_page);
+	pgd[(pa >> 30) & 0x1ff] = (pa & ~(SZ_1G - 1)) | PMD_TYPE_SECT | PMD_SECT_AF |
+		PMD_SECT_S | PMD_ATTRINDX(MT_NORMAL) | PMD_SECT_UXN;
+	return 0;
+}
+
+static long auxkexec_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+{
+	struct auxkexec_segment seg;
+	struct auxkexec_plan plan;
+	struct auxkexec_arm req;
+	long r = 0;
+
+	mutex_lock(&auxkexec_lock);
+	switch (cmd) {
+	case AUXKEXEC_IOC_PLAN:
+		if (copy_from_user(&plan, (void __user *)arg, sizeof(plan)))
+			r = -EFAULT;
+		else
+			r = set_plan(&plan);
+		break;
+	case AUXKEXEC_IOC_SEGMENT:
+		if (copy_from_user(&seg, (void __user *)arg, sizeof(seg)))
+			r = -EFAULT;
+		else
+			r = add_segment(&seg);
+		break;
+	case AUXKEXEC_IOC_ARM:
+		if (copy_from_user(&req, (void __user *)arg, sizeof(req))) {
+			r = -EFAULT;
+			break;
+		}
+		if (armed || !list_head_page || !addr_in_ranges(req.entry) ||
+		    !addr_in_ranges(req.dtb) || req.dtb & 7) {
+			r = -EINVAL;
+			break;
+		}
+		for (unsigned int i = 0; i < range_count; i++)
+			if (!ranges[i].filled)
+				r = -ENODATA;
+		if (r)
+			break;
+		r = prepare_jump();
+		if (r)
+			break;
+		entry_addr = req.entry;
+		dtb_addr = req.dtb;
+		armed = true;
+		pr_info("auxkexec: armed: %u segments, entry %#llx, tree %#llx, trampoline %pa\n",
+			range_count, entry_addr, dtb_addr, &(phys_addr_t){page_to_phys(tramp_page)});
+		for (unsigned int i = 0; i < range_count; i++)
+			pr_info("auxkexec:   [%#llx, %#llx)\n", ranges[i].start, ranges[i].end);
+		break;
+	case AUXKEXEC_IOC_DISARM:
+		free_all();
+		pr_info("auxkexec: disarmed\n");
+		break;
+	default:
+		r = -ENOTTY;
+	}
+	/* a failed step leaves nothing half built */
+	if (r && cmd != AUXKEXEC_IOC_DISARM && !armed)
+		free_all();
+	mutex_unlock(&auxkexec_lock);
+	return r;
+}
+
+static void clean_page(struct page *page)
+{
+	unsigned long va = (unsigned long)page_address(page);
+
+	dcache_clean_inval_poc(va, va + PAGE_SIZE);
+}
+
+static void __noreturn jump(void)
+{
+	u64 tcr, tramp = page_to_phys(tramp_page);
+	u64 list = page_to_phys(list_head_page);
+	struct page *page;
+
+	list_for_each_entry(page, &owned_pages, lru)
+		clean_page(page);
+	/* identity-map the trampoline in TTBR0, 39-bit, then go there */
+	tcr = read_sysreg(tcr_el1);
+	tcr &= ~(TCR_EPD0_MASK | TCR_T0SZ_MASK);
+	tcr |= TCR_T0SZ(39);
+	write_sysreg(tcr, tcr_el1);
+	write_sysreg(phys_to_ttbr(page_to_phys(pgd_page)), ttbr0_el1);
+	isb();
+	local_flush_tlb_all();
+	asm volatile(
+		"mov	x0, %0\n"
+		"mov	x1, %1\n"
+		"mov	x2, %2\n"
+		"br	%3\n"
+		: : "r"(list), "r"(entry_addr), "r"(dtb_addr), "r"(tramp)
+		: "x0", "x1", "x2", "memory");
+	unreachable();
+}
+
+static int auxkexec_reboot(struct notifier_block *nb, unsigned long action, void *data)
+{
+	unsigned int cpu, self;
+
+	if (action != SYS_RESTART || !data || strcmp(data, "auxkexec"))
+		return NOTIFY_DONE;
+	mutex_lock(&auxkexec_lock);
+	if (!armed) {
+		mutex_unlock(&auxkexec_lock);
+		pr_emerg("auxkexec: reboot,auxkexec without a loaded image; restarting\n");
+		return NOTIFY_DONE;
+	}
+	pr_emerg("auxkexec: shutting Android down\n");
+	migrate_to_reboot_cpu();
+	device_shutdown();
+	syscore_shutdown();
+	self = raw_smp_processor_id();
+	for_each_online_cpu(cpu)
+		if (cpu != self && remove_cpu(cpu))
+			pr_emerg("auxkexec: cpu %u did not go down\n", cpu);
+	if (num_online_cpus() != 1) {
+		mutex_unlock(&auxkexec_lock);
+		pr_emerg("auxkexec: %u CPUs still online; restarting instead\n", num_online_cpus());
+		return NOTIFY_DONE;
+	}
+	pr_emerg("auxkexec: entering AuxOS at %#llx, tree %#llx\n", entry_addr, dtb_addr);
+	local_irq_disable();
+	local_daif_mask();
+	jump();
+}
+
+static struct notifier_block auxkexec_nb = {
+	.notifier_call = auxkexec_reboot,
+	.priority = INT_MIN,	/* after every other reboot notifier */
+};
+
+static int auxkexec_release(struct inode *inode, struct file *file)
+{
+	return 0;
+}
+
+static const struct file_operations auxkexec_fops = {
+	.owner = THIS_MODULE,
+	.unlocked_ioctl = auxkexec_ioctl,
+	.release = auxkexec_release,
+};
+
+static struct miscdevice auxkexec_misc = {
+	.minor = MISC_DYNAMIC_MINOR,
+	.name = "auxkexec",
+	.fops = &auxkexec_fops,
+	.mode = 0600,
+};
+
+static int __init auxkexec_init(void)
+{
+	int r = misc_register(&auxkexec_misc);
+
+	if (r)
+		return r;
+	r = register_reboot_notifier(&auxkexec_nb);
+	if (r) {
+		misc_deregister(&auxkexec_misc);
+		return r;
+	}
+	pr_info("auxkexec: ready, trampoline %zu bytes\n",
+		(size_t)(auxkexec_tramp_end - auxkexec_tramp));
+	return 0;
+}
+
+static void __exit auxkexec_exit(void)
+{
+	unregister_reboot_notifier(&auxkexec_nb);
+	misc_deregister(&auxkexec_misc);
+	mutex_lock(&auxkexec_lock);
+	free_all();
+	mutex_unlock(&auxkexec_lock);
+}
+
+module_init(auxkexec_init);
+module_exit(auxkexec_exit);
+MODULE_LICENSE("GPL");
+MODULE_DESCRIPTION("Boot AuxOS from a running Android");

@@ -1,0 +1,298 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * auxkexec-load: stage AuxOS for /dev/auxkexec, from a rooted Android.
+ *
+ *	auxkexec-load [options] IMAGE INITRAMFS
+ *	  -c CMDLINE    the AuxOS command line (required)
+ *	  -t TREE       the tree to edit (default /sys/firmware/fdt)
+ *	  -a ADDR       the Image's physical address (default 0xa8080000)
+ *	  -e ADDR       the initramfs ends below this (default 0xb8000000)
+ *	  -o FILE       write the edited tree to FILE
+ *	  -n            plan and check only; do not touch /dev/auxkexec
+ *	  -d            disarm /dev/auxkexec and exit
+ *
+ * It edits the tree's /chosen (bootargs, initrd range, no seeds), places the
+ * three payloads the way the bootloader does, checks every destination
+ * against the tree's memory and reserved regions, then declares, streams and
+ * arms. The jump itself is `setprop sys.powerctl reboot,auxkexec`.
+ */
+#include <errno.h>
+#include <fcntl.h>
+#include <inttypes.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <libfdt.h>
+#include "auxkexec.h"
+
+#define SZ_4K 0x1000ULL
+#define SZ_2M 0x200000ULL
+#define ALIGN_UP(x, a) (((x) + (a) - 1) & ~((a) - 1))
+#define ALIGN_DOWN(x, a) ((x) & ~((a) - 1))
+
+struct blob {
+	void *data;
+	size_t len;
+};
+
+static int read_file(const char *path, struct blob *b, size_t extra)
+{
+	struct stat st;
+	size_t got = 0;
+	ssize_t n;
+	int fd = open(path, O_RDONLY);
+
+	if (fd < 0)
+		return -errno;
+	if (fstat(fd, &st) < 0 || !st.st_size) {
+		/* sysfs files report no size: read until EOF */
+		st.st_size = 4 << 20;
+	}
+	b->data = calloc(1, st.st_size + extra);
+	if (!b->data) {
+		close(fd);
+		return -ENOMEM;
+	}
+	while ((n = read(fd, (char *)b->data + got, st.st_size - got)) > 0)
+		got += n;
+	close(fd);
+	if (n < 0)
+		return -errno;
+	b->len = got;
+	return 0;
+}
+
+struct region {
+	uint64_t start, end;
+};
+
+/* Read a reg pair list under parent's cells. */
+static int read_regs(const void *fdt, int node, int ac, int sc,
+		     struct region *out, int max)
+{
+	int len, count = 0;
+	const fdt32_t *p = fdt_getprop(fdt, node, "reg", &len);
+
+	if (!p)
+		return 0;
+	for (int i = 0; i + ac + sc <= len / 4 && count < max; i += ac + sc) {
+		uint64_t a = 0, s = 0;
+
+		for (int k = 0; k < ac; k++)
+			a = (a << 32) | fdt32_to_cpu(p[i + k]);
+		for (int k = 0; k < sc; k++)
+			s = (s << 32) | fdt32_to_cpu(p[i + ac + k]);
+		out[count++] = (struct region){ a, a + s };
+	}
+	return count;
+}
+
+#define MAX_REGIONS 512
+static struct region memory[MAX_REGIONS], reserved[MAX_REGIONS];
+static int memory_count, reserved_count;
+
+static void collect_regions(const void *fdt)
+{
+	int root_ac = fdt_address_cells(fdt, 0), root_sc = fdt_size_cells(fdt, 0);
+	int node, rm;
+
+	fdt_for_each_subnode(node, fdt, 0) {
+		const char *type = fdt_getprop(fdt, node, "device_type", NULL);
+
+		if (type && !strcmp(type, "memory"))
+			memory_count += read_regs(fdt, node, root_ac, root_sc,
+						  memory + memory_count,
+						  MAX_REGIONS - memory_count);
+	}
+	for (int i = 0; i < fdt_num_mem_rsv(fdt) && reserved_count < MAX_REGIONS; i++) {
+		uint64_t a, s;
+
+		if (!fdt_get_mem_rsv(fdt, i, &a, &s))
+			reserved[reserved_count++] = (struct region){ a, a + s };
+	}
+	rm = fdt_path_offset(fdt, "/reserved-memory");
+	if (rm >= 0) {
+		int ac = fdt_address_cells(fdt, rm), sc = fdt_size_cells(fdt, rm);
+
+		fdt_for_each_subnode(node, fdt, rm) {
+			const char *status = fdt_getprop(fdt, node, "status", NULL);
+
+			if (status && strcmp(status, "okay") && strcmp(status, "ok"))
+				continue;
+			reserved_count += read_regs(fdt, node, ac, sc,
+						    reserved + reserved_count,
+						    MAX_REGIONS - reserved_count);
+		}
+	}
+}
+
+static const char *check_range(const char *what, uint64_t start, uint64_t end)
+{
+	bool in_memory = false;
+
+	for (int i = 0; i < memory_count; i++)
+		if (start >= memory[i].start && end <= memory[i].end)
+			in_memory = true;
+	if (!in_memory) {
+		fprintf(stderr, "%s [%#" PRIx64 ", %#" PRIx64 ") is not inside one memory range\n",
+			what, start, end);
+		return "not in memory";
+	}
+	for (int i = 0; i < reserved_count; i++)
+		if (start < reserved[i].end && reserved[i].start < end) {
+			fprintf(stderr, "%s [%#" PRIx64 ", %#" PRIx64 ") overlaps reserved [%#" PRIx64 ", %#" PRIx64 ")\n",
+				what, start, end, reserved[i].start, reserved[i].end);
+			return "reserved";
+		}
+	return NULL;
+}
+
+static int set_u64(void *fdt, int node, const char *name, uint64_t v)
+{
+	return fdt_setprop_u64(fdt, node, name, v);
+}
+
+int main(int argc, char **argv)
+{
+	const char *cmdline = NULL, *tree_path = "/sys/firmware/fdt", *out_path = NULL;
+	uint64_t image_addr = 0xa8080000ULL, initrd_limit = 0xb8000000ULL;
+	bool dry_run = false, disarm = false;
+	struct blob image, initrd, tree;
+	uint64_t image_size, initrd_addr, dtb_addr;
+	int opt, r, chosen, fd;
+	void *fdt;
+
+	while ((opt = getopt(argc, argv, "c:t:a:e:o:nd")) != -1) {
+		switch (opt) {
+		case 'c': cmdline = optarg; break;
+		case 't': tree_path = optarg; break;
+		case 'a': image_addr = strtoull(optarg, NULL, 0); break;
+		case 'e': initrd_limit = strtoull(optarg, NULL, 0); break;
+		case 'o': out_path = optarg; break;
+		case 'n': dry_run = true; break;
+		case 'd': disarm = true; break;
+		default: return 2;
+		}
+	}
+	if (disarm) {
+		fd = open("/dev/auxkexec", O_RDWR);
+		if (fd < 0 || ioctl(fd, AUXKEXEC_IOC_DISARM) < 0) {
+			perror("disarm");
+			return 1;
+		}
+		puts("disarmed");
+		return 0;
+	}
+	if (argc - optind != 2 || !cmdline) {
+		fprintf(stderr, "usage: %s -c CMDLINE [-t TREE] [-a ADDR] [-e LIMIT] [-o OUT] [-n] IMAGE INITRAMFS\n", argv[0]);
+		return 2;
+	}
+	if ((r = read_file(argv[optind], &image, 0)) || (r = read_file(argv[optind + 1], &initrd, 0)) ||
+	    (r = read_file(tree_path, &tree, 0))) {
+		fprintf(stderr, "read: %s\n", strerror(-r));
+		return 1;
+	}
+
+	/* the arm64 Image header */
+	if (image.len < 64 || memcmp((char *)image.data + 56, "ARM\x64", 4)) {
+		fprintf(stderr, "%s is not an arm64 Image\n", argv[optind]);
+		return 1;
+	}
+	memcpy(&image_size, (char *)image.data + 16, 8);
+	if (image_size < image.len)
+		image_size = image.len;
+	if (image_addr & (SZ_4K - 1)) {
+		fputs("the Image address must be 4K aligned\n", stderr);
+		return 1;
+	}
+
+	/* the tree: /chosen gets this boot's command line and initramfs */
+	fdt = calloc(1, tree.len + 64 * 1024);
+	if (!fdt || fdt_open_into(tree.data, fdt, tree.len + 64 * 1024)) {
+		fputs("the tree is not a valid FDT\n", stderr);
+		return 1;
+	}
+	collect_regions(fdt);
+	initrd_addr = ALIGN_DOWN(initrd_limit - initrd.len, SZ_4K);
+	chosen = fdt_path_offset(fdt, "/chosen");
+	if (chosen < 0)
+		chosen = fdt_add_subnode(fdt, 0, "chosen");
+	if (chosen < 0 ||
+	    fdt_setprop_string(fdt, chosen, "bootargs", cmdline) ||
+	    set_u64(fdt, chosen, "linux,initrd-start", initrd_addr) ||
+	    set_u64(fdt, chosen, "linux,initrd-end", initrd_addr + initrd.len)) {
+		fputs("cannot edit /chosen\n", stderr);
+		return 1;
+	}
+	fdt_delprop(fdt, chosen, "kaslr-seed");
+	fdt_delprop(fdt, chosen, "rng-seed");
+	fdt_pack(fdt);
+	dtb_addr = ALIGN_DOWN(initrd_addr - fdt_totalsize(fdt), SZ_2M);
+
+	printf("Image     [%#" PRIx64 ", %#" PRIx64 ") file %zu bytes\n", image_addr, image_addr + image_size, image.len);
+	printf("initramfs [%#" PRIx64 ", %#" PRIx64 ")\n", initrd_addr, initrd_addr + initrd.len);
+	printf("tree      [%#" PRIx64 ", %#" PRIx64 ")\n", dtb_addr, dtb_addr + fdt_totalsize(fdt));
+	printf("bootargs  %s\n", cmdline);
+	printf("regions   %d memory, %d reserved\n", memory_count, reserved_count);
+	if (image_addr + image_size > dtb_addr) {
+		fputs("the Image runs into the tree\n", stderr);
+		return 1;
+	}
+	if (check_range("Image", image_addr, ALIGN_UP(image_addr + image_size, SZ_4K)) ||
+	    check_range("initramfs", initrd_addr, ALIGN_UP(initrd_addr + initrd.len, SZ_4K)) ||
+	    check_range("tree", dtb_addr, ALIGN_UP(dtb_addr + fdt_totalsize(fdt), SZ_4K)))
+		return 1;
+	if (out_path) {
+		FILE *f = fopen(out_path, "wb");
+
+		if (!f || fwrite(fdt, fdt_totalsize(fdt), 1, f) != 1 || fclose(f)) {
+			perror(out_path);
+			return 1;
+		}
+	}
+	if (dry_run) {
+		puts("plan OK (dry run)");
+		return 0;
+	}
+
+	fd = open("/dev/auxkexec", O_RDWR);
+	if (fd < 0) {
+		perror("/dev/auxkexec");
+		return 1;
+	}
+	struct auxkexec_plan plan = {
+		.count = 3,
+		.range = {
+			{ image_addr, ALIGN_UP(image_size, SZ_4K) },
+			{ initrd_addr, ALIGN_UP(initrd.len, SZ_4K) },
+			{ dtb_addr, ALIGN_UP(fdt_totalsize(fdt), SZ_4K) },
+		},
+	};
+	struct auxkexec_segment segs[3] = {
+		{ (uintptr_t)image.data, image.len, image_addr },
+		{ (uintptr_t)initrd.data, initrd.len, initrd_addr },
+		{ (uintptr_t)fdt, fdt_totalsize(fdt), dtb_addr },
+	};
+	struct auxkexec_arm arm = { image_addr, dtb_addr };
+
+	if (ioctl(fd, AUXKEXEC_IOC_PLAN, &plan) < 0) {
+		perror("plan");
+		return 1;
+	}
+	for (int i = 0; i < 3; i++)
+		if (ioctl(fd, AUXKEXEC_IOC_SEGMENT, &segs[i]) < 0) {
+			perror("segment");
+			return 1;
+		}
+	if (ioctl(fd, AUXKEXEC_IOC_ARM, &arm) < 0) {
+		perror("arm");
+		return 1;
+	}
+	puts("armed: run `setprop sys.powerctl reboot,auxkexec` to enter AuxOS");
+	return 0;
+}
