@@ -615,15 +615,17 @@ static void test_core_refusals(void){
 		"a flash LED blinks and strobes");
 	s0=fx_seq(fc);
 	step=fx_blink_step(fc);
+	/* Counts stops of this LED's worker by a brightness change. */
+	hk.stop_led=&fc->led;
 	check(led_set_brightness_manual(&fc->led,5)==EBUSY&&led_get_trigger(&fc->led)==LED_TRIGGER_TIMER&&
-		fx_seq(fc)==s0&&WAIT_FOR(fx_blink_step(fc)!=step,500),
+		!hk.stop_hits&&fx_seq(fc)==s0&&WAIT_FOR(fx_blink_step(fc)!=step,500),
 		"a manual brightness on a strobing LED is refused before the worker stops");
 	step=fx_blink_step(fc);
 	check(led_set_brightness(&fc->led,5)==EBUSY&&led_get_trigger(&fc->led)==LED_TRIGGER_TIMER&&
-		fx_seq(fc)==s0&&WAIT_FOR(fx_blink_step(fc)!=step,500),
+		!hk.stop_hits&&fx_seq(fc)==s0&&WAIT_FOR(fx_blink_step(fc)!=step,500),
 		"a kernel brightness on a strobing LED is refused before the worker stops");
 	check(!led_flash_strobe_set(&fc->led,false),"the strobe ends");
-	hk.stop_led=&fc->led;
+	hk.stop_hits=0;
 	hk.stop_action=FX_STOP_STROBE;
 	check(led_set_brightness_manual(&fc->led,5)==EBUSY&&hk.stop_hits==1&&
 		led_get_trigger(&fc->led)==LED_TRIGGER_TIMER&&fx_seq(fc)==s0,
@@ -640,12 +642,13 @@ static void test_core_refusals(void){
 	check(fx_reset(fa,40)&&!led_set_trigger(&fa->led,LED_TRIGGER_TIMER),"enter timer");
 	__atomic_store_n(&fa->led.teardown,true,__ATOMIC_RELEASE);
 	s0=fx_seq(fa);
-	check(led_set_brightness_manual(&fa->led,5)==ENODEV&&led_get_trigger(&fa->led)==LED_TRIGGER_TIMER&&
-		fx_seq(fa)==s0&&fx_steps(fa,2,1000),"a manual brightness on an LED being unregistered is refused first");
-	check(led_set_brightness(&fa->led,5)==ENODEV&&led_get_trigger(&fa->led)==LED_TRIGGER_TIMER&&
-		fx_seq(fa)==s0&&fx_steps(fa,2,1000),"a kernel brightness on an LED being unregistered is refused first");
-	__atomic_store_n(&fa->led.teardown,false,__ATOMIC_RELEASE);
 	hk.stop_led=&fa->led;
+	check(led_set_brightness_manual(&fa->led,5)==ENODEV&&led_get_trigger(&fa->led)==LED_TRIGGER_TIMER&&
+		!hk.stop_hits&&fx_seq(fa)==s0&&fx_steps(fa,2,1000),"a manual brightness on an LED being unregistered is refused first");
+	check(led_set_brightness(&fa->led,5)==ENODEV&&led_get_trigger(&fa->led)==LED_TRIGGER_TIMER&&
+		!hk.stop_hits&&fx_seq(fa)==s0&&fx_steps(fa,2,1000),"a kernel brightness on an LED being unregistered is refused first");
+	__atomic_store_n(&fa->led.teardown,false,__ATOMIC_RELEASE);
+	hk.stop_hits=0;
 	hk.stop_action=FX_STOP_TEARDOWN;
 	check(led_set_brightness_manual(&fa->led,5)==ENODEV&&hk.stop_hits==1&&
 		led_get_trigger(&fa->led)==LED_TRIGGER_TIMER&&fx_seq(fa)==s0&&fx_steps(fa,2,1000),
@@ -700,8 +703,9 @@ static void test_core_recovery(void){
 	check(WAIT_FOR(fx_load(&fa->failures)>count,1500),"the step fails and queues the recovery");
 	s0=fx_seq(fa);
 	count=fx_load(&fa->sets);
-	check(!led_device_unregister(&fa->led)&&!fa->led.registered&&fx_seq(fa)==s0&&fx_load(&fa->sets)==count+1,
-		"an unregister cancels a queued recovery, which never writes");
+	check(!led_device_unregister(&fa->led)&&!fa->led.registered&&!work_pending(&fa->led.recovery)&&
+		fx_seq(fa)==s0&&fx_load(&fa->sets)==count+1,
+		"an unregister cancels a queued recovery before it returns, which never writes");
 	complete(&hk.recovery_release);
 	(void)flush_work(&fe->led.recovery);
 	check(led_get_trigger(&fe->led)==LED_TRIGGER_NONE,"the other LED's recovery still runs");
