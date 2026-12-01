@@ -117,6 +117,10 @@ struct window_client{
 	uint64_t ui_serial;
 	uint64_t ui_due_ns;
 	uint64_t ui_budget_ns;
+	uint64_t ui_monitor_budget_ns;
+#ifdef CONFIG_FULL_SELFTEST
+	int ui_test_property_error;
+#endif
 	uint32_t ui_state;
 	ipcbus_kproperty*ui_probe_property;
 	char ui_probe_path[IPCBUS_PATH_MAX];

@@ -154,6 +154,11 @@ void test_window_device_input(void){
 	target->ui_state=WINDOW_UI_PROBE_PENDING;
 	target->ui_due_ns=UINT64_MAX;
 	target->event_tail=target->event_count=0;
+	check(!ipcbus_kproperty_create_lazy(
+		"/kernel/test-window-client","UiProbe",IPCBUS_PROP_READONLY,0444,
+		NULL,window_client_ui_probe_read,target,&target->ui_probe_property),
+		"the production fixture publishes an authoritative retained UiProbe property");
+	target->ui_notify_pending=true;
 	windowdev.events=NULL;
 	window_client_queue_event_data(target,&(struct window_event){
 		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_MOTION,
@@ -162,9 +167,47 @@ void test_window_device_input(void){
 	check(queue_work(system_wq,&target->event_work),
 		"event publication failure queues the retained probe worker");
 	flush_work(&target->event_work);
+	check(target->ui_state==WINDOW_UI_PROBE_PENDING&&
+		target->ui_budget_ns==1000000000U&&target->ui_due_ns==UINT64_MAX,
+		"failed event hint keeps the authoritative retained UI probe pending");
+	ipcbus_kproperty_destroy(target->ui_probe_property);
+	target->ui_probe_property=NULL;
+	/* A retained-state publication failure closes this episode, then a
+	 * subsequent eligible input may start a fresh one. */
+	window_device_test_client_init(target,&windowdev,701);
+	target->ui_monitor_budget_ns=1000000000U;
+	target->ui_budget_ns=1000000000U;
+	target->ui_state=WINDOW_UI_PROBE_PENDING;
+	target->ui_due_ns=UINT64_MAX;
+	target->ui_serial=41;
+	target->ui_attachment=11;
+	check(!ipcbus_kproperty_create_lazy(
+		"/kernel/test-window-client","UiProbe",IPCBUS_PROP_READONLY,0444,
+		NULL,window_client_ui_probe_read,target,&target->ui_probe_property),
+		"the property-failure fixture publishes the retained UiProbe property");
+	target->ui_notify_pending=true;
+	target->ui_test_property_error=EIO;
+	check(queue_work(system_wq,&target->event_work),
+		"retained property failure queues the production event worker");
+	flush_work(&target->event_work);
 	check(target->ui_state==WINDOW_UI_PROBE_CANCELLED&&
 		target->ui_budget_ns==0&&target->ui_due_ns==0,
-		"failed event publication cancels and disables retained UI monitoring");
+		"failed retained property publication cancels and disables UI monitoring");
+	target->ui_test_property_error=0;
+	target->event_tail=target->event_count=0;
+	other->event_tail=other->event_count=0;
+	source.type=WINDOW_SEAT_EVENT_KEYBOARD_KEY;
+	source.input.type=EV_KEY;
+	source.input.code=KEY_A;
+	source.input.value=1;
+	window_device_seat_event(NULL,&source,&windowdev);
+	check(target->ui_state==WINDOW_UI_PROBE_PENDING&&
+		target->ui_budget_ns==1000000000U&&target->ui_due_ns!=0&&
+		target->ui_serial!=41,
+		"the next eligible input restores monitoring with a new probe after property failure");
+	flush_work(&target->event_work);
+	ipcbus_kproperty_destroy(target->ui_probe_property);
+	target->ui_probe_property=NULL;
 	window_device_test_client_init(target,&windowdev,701);
 	window_device_test_client_init(other,&windowdev,702);
 	target->next=other;

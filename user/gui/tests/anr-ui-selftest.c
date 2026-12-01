@@ -20,6 +20,12 @@ static void check(bool condition,const char*message){
 	printf("FAIL: %s\n",message);
 }
 
+static bool named_check(bool condition,const char*message){
+	check(condition,message);
+	if(condition)printf("PASS: %s\n",message);
+	return condition;
+}
+
 static void button_clicked(lv_event_t*event){
 	(void)event;
 	button_clicks++;
@@ -216,7 +222,7 @@ int main(void){
 	{
 		bool pressed=true;
 		aux_lv_window_get_pointer(window,NULL,NULL,&pressed);
-		check(!pressed,
+		named_check(!pressed,
 			"the LVGL overflow marker releases a held pointer before checkpoint");
 	}
 	check(aux_lv_window_checkpoint(window)==0,
@@ -224,7 +230,8 @@ int main(void){
 	{
 		bool pressed=true;
 		aux_lv_window_get_pointer(window,NULL,NULL,&pressed);
-		check(!pressed,"the LVGL loop releases a held pointer after real LOST resync");
+		named_check(!pressed,
+			"the LVGL loop releases a held pointer after real LOST resync");
 	}
 	puts("anr-ui-progress: production probe checkpoint passed");
 

@@ -106,7 +106,7 @@ static void window_client_event_work(work_struct*work){
 	ipcbus_writer writer;
 	const void*data;
 	size_t count=0,length;
-	bool failed=false;
+	bool property_failed=false;
 	if((batch=malloc(sizeof(client->events)))){
 		spinlock_lock(&client->event_lock);
 		while(client->event_count){
@@ -115,10 +115,10 @@ static void window_client_event_work(work_struct*work){
 			client->event_count--;
 		}
 		spinlock_unlock(&client->event_lock);
-	}else failed=true;
+	}
 	if(count){
 		if(!client->device||!client->device->events){
-			failed=true;
+			/* A missing event hint is recovered from UiProbe. */
 		}else{
 			ipcbus_writer_init(&writer,NULL,0);
 			ipcbus_write_map_begin(&writer);
@@ -127,9 +127,8 @@ static void window_client_event_work(work_struct*work){
 			ipcbus_write_key(&writer,"events");
 			ipcbus_write_blob(&writer,batch,count*sizeof(*batch));
 			ipcbus_write_map_end(&writer);
-			if(ipcbus_writer_finish(&writer,&data,&length)||
-				ipcbus_kchannel_send_to(client->device->events,client->bus,data,length))
-				failed=true;
+			(void)(ipcbus_writer_finish(&writer,&data,&length)||
+				ipcbus_kchannel_send_to(client->device->events,client->bus,data,length));
 			ipcbus_writer_fini(&writer);
 		}
 	}
@@ -150,6 +149,7 @@ static void window_client_event_work(work_struct*work){
 		state=client->ui_state;
 		spinlock_unlock(&client->event_lock);
 		if(notify){
+			int property_error;
 			ipcbus_writer_init(&state_writer,NULL,0);
 			ipcbus_write_map_begin(&state_writer);
 			ipcbus_write_key(&state_writer,"attachment");
@@ -163,13 +163,21 @@ static void window_client_event_work(work_struct*work){
 			ipcbus_write_key(&state_writer,"state");
 			ipcbus_write_int(&state_writer,(int64_t)state);
 			ipcbus_write_map_end(&state_writer);
-			if(ipcbus_writer_finish(&state_writer,&state_data,&state_length)||
-				ipcbus_kproperty_set(client->ui_probe_property,state_data,state_length))
-				failed=true;
+			property_error=ipcbus_writer_finish(&state_writer,&state_data,&state_length);
+#ifdef CONFIG_FULL_SELFTEST
+			if(!property_error&&client->ui_test_property_error)
+				property_error=client->ui_test_property_error;
+			else
+#endif
+			if(!property_error)property_error=ipcbus_kproperty_set(
+				client->ui_probe_property,state_data,state_length
+			);
+			if(property_error)
+				property_failed=true;
 			ipcbus_writer_fini(&state_writer);
 		}
 	}
-	if(failed)window_client_ui_fail_closed(client);
+	if(property_failed)window_client_ui_fail_closed(client);
 	free(batch);
 }
 
@@ -249,6 +257,8 @@ void window_client_queue_input_event(window_client*client,const struct window_ev
 	now=window_ui_now_ns();
 	spinlock_lock(&client->event_lock);
 	if(unlikely(client->closed)){spinlock_unlock(&client->event_lock);return;}
+	if(!client->ui_budget_ns&&client->ui_monitor_budget_ns)
+		client->ui_budget_ns=client->ui_monitor_budget_ns;
 	event.serial=++client->next_serial;
 	if(window_client_ui_eligible(&event)&&client->ui_budget_ns&&
 		client->ui_state!=WINDOW_UI_PROBE_PENDING&&now){
@@ -416,7 +426,8 @@ int window_client_ui_enable(window_client*client,bool enable){
 		spinlock_unlock(&client->event_lock);
 		return ENODEV;
 	}
-	client->ui_budget_ns=enable&&client->ui_task?WINDOW_UI_INPUT_BUDGET_NS:0;
+	client->ui_monitor_budget_ns=enable&&client->ui_task?WINDOW_UI_INPUT_BUDGET_NS:0;
+	client->ui_budget_ns=client->ui_monitor_budget_ns;
 	spinlock_unlock(&client->event_lock);
 	return 0;
 }
