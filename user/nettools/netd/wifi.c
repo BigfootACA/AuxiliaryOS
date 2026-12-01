@@ -466,8 +466,11 @@ int netd_wifi_poll(netd*n){
 			int rr;
 			if(!phy)continue;
 			rr=wifi_probe(n,phy);
+			/* Radios keep the phy's full object path. */
+			char phy_path[sizeof(n->wifi[0].phy)];
+			snprintf(phy_path,sizeof(phy_path),"/kernel/wireless/%s",phy);
 			for(size_t j=0;j<n->nwifi;j++)if(n->wifi[j].present&&
-			   !strcmp(n->wifi[j].phy,phy))seen[j]=true;
+			   !strcmp(n->wifi[j].phy,phy_path))seen[j]=true;
 			if(rr&&rr!=ENODEV)r=rr;
 		}
 	}

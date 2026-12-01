@@ -86,7 +86,7 @@ ifeq ($(CONFIG_FUSE_FS),y)
 test-applets += fuse-api-test fuse-hello fuse-passthrough
 endif
 ifeq ($(CONFIG_SELFTEST),y)
-test-programs += nettools-selftest
+test-programs += nettools-selftest netd-wifi-selftest
 endif
 ifeq ($(ARCH),arm64)
 	test-applets += virt-vmm

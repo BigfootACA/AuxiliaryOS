@@ -2034,6 +2034,10 @@ run_case "nettools" 1 yes "loglevel=6 rdinit=/bin/nettools-selftest poweroff_aft
 expect_in "nettools" "$LOGDIR/nettools.log" \
 	'nettools self test done: [0-9]+ suites passed, 0 failed' \
 	"DHCP, DNS, Wi-Fi and secret-store suites pass"
+run_case "nettools-netd-wifi" 1 yes "loglevel=6 rdinit=/bin/netd-wifi-selftest poweroff_after_test"
+expect_in "nettools-netd-wifi" "$LOGDIR/nettools-netd-wifi.log" \
+	'netd wifi selftest: [1-9][0-9]* checks, 0 failures' \
+	"netd keeps, describes and drops radios as the kernel lists them"
 run_case "vmmgrd" 2 yes "loglevel=6 rdinit=/bin/vmmgrd-selftest poweroff_after_test"
 expect_in "vmmgrd" "$LOGDIR/vmmgrd.log" \
 	'vmmgrd service: [1-9][0-9]* passed, 0 failed' \

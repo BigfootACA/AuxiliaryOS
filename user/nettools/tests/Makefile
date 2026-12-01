@@ -81,3 +81,10 @@ $(O)/user/nettools/dnsd/forward-test.c.o: $(TOPDIR)/user/nettools/dnsd/forward.c
 
 $(O)/user/nettools-selftest.elf: $(target-user-nettools-selftest)
 target-user += $(O)/user/nettools-selftest.stripped.elf
+
+# netd's radio code built into its test, against a /kernel/wireless the test plays.
+target-user-netd-wifi-selftest := $(filter-out $(O)/user/nettools/tests/main.c.o \
+	$(O)/user/nettools/netd/wifi.c.o,$(target-user-nettools-selftest))
+target-user-netd-wifi-selftest += $(O)/user/nettools/tests/netd-wifi-selftest.c.o
+$(O)/user/netd-wifi-selftest.elf: $(target-user-netd-wifi-selftest)
+target-user += $(O)/user/netd-wifi-selftest.stripped.elf
