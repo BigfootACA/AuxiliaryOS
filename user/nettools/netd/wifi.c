@@ -33,6 +33,12 @@ static netd_link*link_by_name(netd*n,const char*name){
 	return NULL;
 }
 
+static bool link_id_from_path(const char*path,char*out,size_t size){
+	const char*slash;
+	if(!path||!(slash=strrchr(path,'/'))||!slash[1])return false;
+	return strlcpy(out,slash+1,size)<size;
+}
+
 netd_wifi*netd_wifi_find(netd*n,const char*id){
 	if(!id)return NULL;
 	for(size_t i=0;i<n->nwifi;i++)
@@ -434,10 +440,13 @@ static netd_wifi*wifi_slot(netd*n,const char*path){
 
 static int wifi_probe(netd*n,const char*phy){
 	char path[NETD_PATH_MAX];
+	char link_id[NETD_ID_MAX]="";
 	ipcbus_result result={0};
+	ipcbus_result interface_result={0};
 	netd_wifi*w;
 	netd_link*link;
 	char ifname[IFNAMSIZ];
+	const char*interface_path=NULL;
 	bool publish=false;
 	int r=0;
 	snprintf(path,sizeof(path),"/kernel/wireless/%s",phy);
@@ -459,7 +468,17 @@ static int wifi_probe(netd*n,const char*phy){
 	bool valid=interface&&*interface&&strlcpy(ifname,interface,sizeof(ifname))<sizeof(ifname);
 	ipcbus_result_release(n->bus,&result);
 	if(!valid)return 0;
-	if(!(link=link_by_name(n,ifname)))return 0;
+	link=link_by_name(n,ifname);
+	if(!link){
+		if(ipcbus_read_property(n->bus,path,"NetworkInterface",
+			&interface_result)>=0&&interface_result.status>=0)
+			interface_path=ipcbus_view_string(interface_result.value,NULL);
+		if(!link_id_from_path(interface_path,link_id,sizeof(link_id))){
+			ipcbus_result_release(n->bus,&interface_result);
+			return 0;
+		}
+	}
+	ipcbus_result_release(n->bus,&interface_result);
 	snprintf(path,sizeof(path),"/kernel/wireless/%s",ifname);
 	if(!(w=wifi_slot(n,path)))return ENOSPC;
 	if(!w->present){
@@ -473,9 +492,9 @@ static int wifi_probe(netd*n,const char*phy){
 		w->present=true;
 		publish=true;
 	}
-	strlcpy(w->link,link->id,sizeof(w->link));
+	strlcpy(w->link,link?link->id:link_id,sizeof(w->link));
 	strlcpy(w->ifname,ifname,sizeof(w->ifname));
-	(void)netd_link_set_kind(n,link,"wifi");
+	if(link)(void)netd_link_set_kind(n,link,"wifi");
 	(void)wifi_security_read(n,w);
 	r=wifi_state_read(n,w,&publish);
 	if(r)return r;
