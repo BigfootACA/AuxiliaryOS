@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 #include"../../drivers/soc/phy/qcom/qcom-qmp-ufs/qcom-qmp-ufs.h"
+#include"../../drivers/power/regulator/core/regulator-private.h"
 #include"../../drivers/soc/phy/qcom/qcom-qmp-ufs/hardware-data.h"
 #include<kernel/core/driver.h>
 #include<kernel/tests/selftest.h>
@@ -13,6 +14,9 @@ struct ufs_reg_fixture{
 	unsigned index;
 	unsigned log[8];
 	unsigned*count;
+	unsigned enables;
+	unsigned disables;
+	unsigned refcount;
 	bool enabled;
 	int fail;
 };
@@ -21,6 +25,8 @@ static int ufs_reg_enable(regulator_dev*rdev){
 	struct ufs_reg_fixture*f=regulator_get_drvdata(rdev);
 	f->log[(*f->count)++]=f->index;
 	if(f->fail)return f->fail;
+	f->enables++;
+	f->refcount++;
 	f->enabled=true;
 	return 0;
 }
@@ -28,7 +34,9 @@ static int ufs_reg_enable(regulator_dev*rdev){
 static int ufs_reg_disable(regulator_dev*rdev){
 	struct ufs_reg_fixture*f=regulator_get_drvdata(rdev);
 	f->log[(*f->count)++]=f->index;
-	f->enabled=false;
+	f->disables++;
+	if(f->refcount)f->refcount--;
+	f->enabled=f->refcount!=0;
 	return 0;
 }
 
@@ -388,6 +396,140 @@ static int ufs_clock_case(
 	return 0;
 }
 
+enum ufs_probe_failure{
+	UFS_PROBE_OK,
+	UFS_PROBE_BAD_CLOCK_CELLS,
+	UFS_PROBE_BAD_PHY_CELLS,
+};
+
+struct ufs_probe_fixture{
+	uint64_t tree_storage[8192/sizeof(uint64_t)];
+	uint32_t registers[0x4000/sizeof(uint32_t)];
+	fdt tree;
+	int node;
+	of_node rail_nodes[3];
+	device dev;
+	device reg_dev;
+	device_mem resource;
+	const driver*drv;
+	of_match*match;
+	regulator_desc descs[3];
+	regulator_config configs[3];
+	regulator_dev*rdevs[3];
+	struct ufs_reg_fixture rails[3];
+	unsigned log_count;
+};
+
+static void ufs_probe_fixture_release(struct ufs_probe_fixture*f);
+
+static int ufs_probe_fixture_init(
+	struct ufs_probe_fixture*f,bool domain,enum ufs_probe_failure failure
+){
+	static const char*const rail_names[]={
+		"vdda-phy","vdda-pll","vdd-phy-gdsc",
+	};
+	static const char*const rail_desc_names[]={
+		"qmp-ufs-selftest-vdda-phy","qmp-ufs-selftest-vdda-pll",
+		"qmp-ufs-selftest-vdd-phy-gdsc",
+	};
+	fdt32_t phandle;
+	int rail_node,node,r=EINVAL;
+	char path[64];
+	memset(f,0,sizeof(*f));
+	f->tree=f->tree_storage;
+	if(fdt_create_empty_tree(f->tree,sizeof(f->tree_storage)))goto fail;
+	f->node=fdt_add_subnode(f->tree,0,"ufs-phy");
+	if(f->node<0)goto fail;
+	if(fdt_setprop_string(f->tree,f->node,"compatible","qcom,sm8650-qmp-ufs-phy"))goto fail;
+	if(fdt_setprop_u32(f->tree,f->node,"#phy-cells",
+		failure==UFS_PROBE_BAD_PHY_CELLS?1:0))goto fail;
+	{
+		static const char clock_name[]="qref_clk";
+		if(fdt_setprop(f->tree,f->node,"clock-names",clock_name,
+			sizeof(clock_name)))goto fail;
+	}
+	if(failure==UFS_PROBE_BAD_CLOCK_CELLS&&fdt_setprop_u32(
+		f->tree,f->node,"#clock-cells",2))goto fail;
+	for(unsigned i=0;i<ARRAY_SIZE(rail_names);i++){
+		rail_node=fdt_add_subnode(f->tree,0,rail_names[i]);
+		if(rail_node<0)goto fail;
+		if(fdt_setprop_u32(f->tree,rail_node,"phandle",10+i))goto fail;
+		f->rail_nodes[i]=(of_node){.fdt=&f->tree,.node=rail_node};
+	}
+	f->node=fdt_path_offset(f->tree,"/ufs-phy");
+	if(f->node<0)goto fail;
+	for(unsigned i=0;i<ARRAY_SIZE(rail_names);i++){
+		snprintf(path,sizeof(path),"/%s",rail_names[i]);
+		node=fdt_path_offset(f->tree,path);
+		if(node<0)goto fail;
+		f->rail_nodes[i]=(of_node){.fdt=&f->tree,.node=node};
+	}
+	for(unsigned i=0;i<ARRAY_SIZE(rail_names);i++){
+		if(i<2||domain){
+			char property[32];
+			phandle=cpu_to_fdt32(10+i);
+			snprintf(property,sizeof(property),"%s-supply",rail_names[i]);
+			if(fdt_setprop(f->tree,f->node,property,&phandle,sizeof(phandle)))
+				goto fail;
+		}
+	}
+	f->drv=driver_find_by_compatible(
+		"qcom,sm8650-qmp-ufs-phy",sizeof("qcom,sm8650-qmp-ufs-phy")-1,
+		&f->match);
+	if(!f->drv||!f->match){r=ENODEV;goto fail;}
+	f->reg_dev.status=DEVICE_STARTED;
+	strlcpy(f->reg_dev.id,"qmp-ufs-regulator-fixture",sizeof(f->reg_dev.id));
+	for(unsigned i=0;i<ARRAY_SIZE(rail_names);i++){
+		f->rails[i]=(struct ufs_reg_fixture){
+			.index=i,.count=&f->log_count,
+		};
+		f->descs[i]=(regulator_desc){
+			.name=rail_desc_names[i],.ops=&ufs_reg_ops,
+		};
+		f->configs[i]=(regulator_config){
+			.dev=&f->reg_dev,.of_node=&f->rail_nodes[i],
+			.driver_data=&f->rails[i],
+		};
+		f->rdevs[i]=regulator_register(&f->descs[i],&f->configs[i]);
+		if(!f->rdevs[i]){r=errno?:EIO;goto fail;}
+	}
+	f->resource=(device_mem){
+		.base=(uint64_t)(uintptr_t)f->registers,
+		.real=(uint64_t)(uintptr_t)f->registers,
+		.length=sizeof(f->registers),
+	};
+	strlcpy(f->dev.id,"qmp-ufs-probe-fixture",sizeof(f->dev.id));
+	f->dev.status=DEVICE_STOPPED;
+	f->dev.of=(of_node){.fdt=&f->tree,.node=f->node,.match=f->match};
+	f->dev.res=&f->resource;
+	f->dev.data=zalloc(f->drv->data_size);
+	if(!f->dev.data){r=ENOMEM;goto fail;}
+	return 0;
+
+fail:
+	ufs_probe_fixture_release(f);
+	return r;
+}
+
+static void ufs_probe_fixture_release(struct ufs_probe_fixture*f){
+	free(f->dev.data);
+	f->dev.data=NULL;
+	for(unsigned i=0;i<ARRAY_SIZE(f->rdevs);i++)
+		if(f->rdevs[i])(void)regulator_unregister(f->rdevs[i]);
+}
+
+static bool ufs_probe_failure_case(enum ufs_probe_failure failure){
+	static struct ufs_probe_fixture f;
+	int r;
+	if(ufs_probe_fixture_init(&f,true,failure))return false;
+	r=f.drv->probe(&f.dev);
+	bool ok=r==EINVAL&&f.rails[2].enables==1&&
+		f.rails[2].disables==1&&f.rails[2].refcount==0&&
+		f.rdevs[2]->use_count==0;
+	ufs_probe_fixture_release(&f);
+	return ok;
+}
+
 static int qcom_qmp_ufs_selftest(void){
 	static bool ran;
 	static int result;
@@ -594,6 +736,69 @@ static int qcom_qmp_ufs_selftest(void){
 	for(unsigned i=0;i<ARRAY_SIZE(supplies);i++){
 		if(reg_qmp.vregs[i])regulator_put(reg_qmp.vregs[i]);
 		if(rdevs[i])regulator_unregister(rdevs[i]);
+	}
+	{
+		static struct ufs_probe_fixture f;
+		qcom_qmp_ufs*probed_qmp;
+		int r;
+		r=ufs_probe_fixture_init(&f,true,UFS_PROBE_OK);
+		check(!r,"construct a QMP UFS probe fixture with vdd-phy-gdsc");
+		if(!r){
+			r=f.drv->probe(&f.dev);
+			check(!r,"probe the QMP UFS driver through its production path");
+			probed_qmp=f.dev.data;
+			if(!r){
+				f.dev.status=DEVICE_STARTED;
+				check(f.rails[2].enables==1&&f.rails[2].disables==0&&
+					f.rails[2].refcount==1&&f.rdevs[2]->use_count==1,
+					"hold vdd-phy-gdsc with one regulator reference after probe");
+				mmio_write32(probed_qmp->pcs.base+
+					probed_qmp->cfg->regs[QPHY_PCS_READY_STATUS],PCS_READY);
+				{
+					int mode_r=phy_set_mode(&probed_qmp->lane,
+						PHY_MODE_UFS_HS_B,UFS_HS_G4);
+					int power_r=mode_r?mode_r:phy_power_on(&probed_qmp->lane);
+					check(!power_r,
+					"power on the probed PHY through the PHY framework");
+					check(f.rails[2].enables==1&&f.rdevs[2]->use_count==1&&
+						f.rdevs[0]->use_count==1&&f.rdevs[1]->use_count==1,
+						"power on takes the analog rails but not the held domain again");
+				}
+				phy_power_off(&probed_qmp->lane);
+				check(f.rails[2].enables==1&&f.rails[2].disables==0&&
+					f.rails[2].refcount==1&&f.rdevs[2]->use_count==1&&
+					!f.rdevs[0]->use_count&&!f.rdevs[1]->use_count,
+					"retain the probe domain reference across PHY power on and off");
+				r=f.drv->remove(&f.dev);
+				check(!r&&f.rails[2].enables==1&&f.rails[2].disables==1&&
+					f.rails[2].refcount==0&&!f.rdevs[2]->use_count,
+					"remove releases the held domain exactly once");
+			}
+			ufs_probe_fixture_release(&f);
+		}
+	}
+	check(ufs_probe_failure_case(UFS_PROBE_BAD_CLOCK_CELLS),
+		"unwind the domain when symbol clock registration fails after enable");
+	check(ufs_probe_failure_case(UFS_PROBE_BAD_PHY_CELLS),
+		"unwind the domain when PHY registration fails after enable");
+	{
+		static struct ufs_probe_fixture f;
+		int r;
+		r=ufs_probe_fixture_init(&f,false,UFS_PROBE_OK);
+		check(!r,"construct a QMP UFS fixture without vdd-phy-gdsc");
+		if(!r){
+			r=f.drv->probe(&f.dev);
+			check(!r&&f.rails[2].enables==0&&f.rails[2].disables==0&&
+				f.rails[2].refcount==0&&!f.rdevs[2]->use_count,
+				"probe without vdd-phy-gdsc makes no regulator calls");
+			if(!r){
+				r=f.drv->remove(&f.dev);
+				check(!r&&f.rails[2].enables==0&&f.rails[2].disables==0&&
+					f.rails[2].refcount==0&&!f.rdevs[2]->use_count,
+					"remove without vdd-phy-gdsc makes no regulator calls");
+			}
+			ufs_probe_fixture_release(&f);
+		}
 	}
 	result = phy_provider_register(&provider);
 	if (result)

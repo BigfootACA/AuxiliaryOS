@@ -166,6 +166,7 @@ VALID_GROUPS="$VALID_GROUPS fd-flags"
 VALID_GROUPS="$VALID_GROUPS qcom-dsi"
 VALID_GROUPS="$VALID_GROUPS splitwin"
 VALID_GROUPS="$VALID_GROUPS task-misc"
+VALID_GROUPS="$VALID_GROUPS qcom-qmp-ufs"
 
 validate_group_registry(){
 	local name base group found
@@ -2485,6 +2486,12 @@ run_case "regedit" 1 yes "loglevel=6 rdinit=/bin/regedit-selftest poweroff_after
 expect_in "regedit" "$LOGDIR/regedit.log" \
 	'regedit selftest: [1-9][0-9]* passed, 0 failed' \
 	'registry values, exchange files and untouched hives pass'
+
+run_case "qcom-qmp-ufs" 1 no \
+	"loglevel=6 driver_selftest=qcom-qmp-ufs kernel_only_test"
+expect_in "qcom-qmp-ufs" "$LOGDIR/qcom-qmp-ufs.log" \
+	'=== Qualcomm QMP UFS self test: [1-9][0-9]* passed, 0 failed ===' \
+	'the QMP UFS PHY selftest passes'
 
 run_case "bcdedit" 1 yes "loglevel=6 rdinit=/bin/bcdedit-selftest poweroff_after_test"
 expect_in "bcdedit" "$LOGDIR/bcdedit.log" \
