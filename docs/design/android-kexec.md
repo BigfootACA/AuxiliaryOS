@@ -9,6 +9,11 @@ their nine and eight findings. Revision 3 describes the code through
 `45a9245ac`. Its stages ran on CM-Q87 (section 6.1) and on the handheld
 (section 6.2), where P4 does not come up yet. DeepSeek V4 Flash reviewed
 revision 3 up to `f1fbb452b`; appendix D answers its six findings.
+Revision 4 (2026-12-02) adds the debug parameters `trigger`,
+`keep_watchdog` and `skip_shutdown` (3.2) and AuxOS's own memory (3.5,
+`a5f4be1e2`). It records the runs on a second Gunyah tablet, where AuxOS's
+log comes back through the XBL minidump and a kexec'd AuxOS reaches
+userspace (6.3), and the handheld's progress probes (6.4).
 
 ## 1. Problem
 
@@ -129,6 +134,14 @@ page, trampoline page or page-table page that lies inside a destination is
 set aside and another is allocated, so nothing the trampoline reads is
 overwritten before it is read; all lie below 2^39.
 
+Debug module parameters (revision 4), none needed for a normal jump:
+
+| Parameter | Does |
+|---|---|
+| `trigger=CMD` | the reboot command that jumps (default `auxkexec`). `qcom_dload` makes Android's dload reboot notifier keep dump mode on, so a crash in AuxOS goes through XBL's dump path (6.3) |
+| `keep_watchdog=1` | the trampoline leaves the Gunyah watchdog on: a hang in AuxOS ends in a bite |
+| `skip_shutdown=DRV,...` | clears the named platform drivers' shutdown hooks before `device_shutdown()`. `qcom_scm`'s sets download mode NODUMP and halts the SPMI PMIC arbiter; `msm_drm`'s turns the display off. The module warns at load which hooks the jump will skip |
+
 ### 3.3 The loader
 
 `auxkexec-load -c CMDLINE IMAGE INITRAMFS` (as root):
@@ -210,6 +223,30 @@ moved. `-a auto` is the handheld's mode:
   addresses.
 - `drop_caches` and `compact_memory` before arming bring the placements
   below 4 GB.
+
+### 3.5 AuxOS's memory
+
+Handing AuxOS Android's whole `/memory` is not safe on a Gunyah device:
+Android lends ordinary RAM to TZ and other VMs at run time, and that RAM
+stays in `/memory`. On the tablet (6.3), AuxOS took a synchronous external
+abort 1.1 s in, while clearing such a page through its allocator (P5).
+
+With `-r MB` (`a5f4be1e2`), AuxOS gets only RAM the running kernel can prove
+it owns:
+
+- After placing the destinations, `PLAN` claims free buddy runs with
+  `alloc_contig_range()`, using the same tests as 3.4: whole free buddy
+  blocks, no CMA pageblock, clear of the destinations, the `avoid` list and
+  `/reserved-memory`.
+- It takes windows of 64, 16 and 4 MiB, largest first, and below 4 GB first,
+  because 32-bit DMA and the display's 23 MB coherent scanout need low
+  memory. It stops at 32 runs.
+- A free buddy page is never one lent away: lent pages are allocated pages.
+- The claims join the destinations' claims, so a failure or `DISARM` frees
+  them. At the jump they become AuxOS's.
+- The loader replaces every memory node with one `/memory` holding those
+  runs plus the destinations, sorted and merged. The tree's destination is
+  planned with room for that.
 
 ## 4. The jump
 
@@ -444,6 +481,56 @@ over the handheld's own WiFi into tmpfs and checked by SHA-256. Logs:
     (`bootlogo=0`), watched during a jump.
 - The partition and slot record matched before and after all runs.
 
+### 6.3 Revision 4 on an SM8750 Gunyah tablet (2026-12-02)
+
+The tablet runs an unlocked Android 15 GKI (`6.6.118-android15-8`) with `su`.
+The module is built for its release; ksym-insmod needs `kptr_restrict` 0 for
+the load only. Logs and tools: `agents/qcs7790/y700-kexec/`.
+
+**Log channel.**
+
+- With dump mode on, a crash or watchdog bite makes XBL write a minidump to
+  the `rawdump` partition (header `Raw_Dmp!`).
+- Its section `md_lastkmsg.txt` is the ramoops console zone (`0xc200000c`),
+  with the size the zone's header gives.
+- It survives into Android and can be read with `dd` (read-only).
+- AuxOS writes into that zone with `bootserial=/soc/qcom_ramoops`. Android's
+  dload reboot notifier keeps dump mode only for the reboot command
+  `qcom_dload`, hence `trigger=qcom_dload` plus `skip_shutdown=qcom_scm`.
+- `watchdog_lockup_test=1 watchdog_lockup_after=N` ends even a healthy AuxOS
+  in a bite, so every run leaves a log.
+- A kernel with the kit line's always-ECC ramoops gives `md_lastkmsg` as
+  (0, 0xc). That is fixed separately: ECC only with `ecc-size`.
+
+**Runs** (tree: the live tree with the changes listed):
+
+| Run | Change | AuxOS reached | Stopped at |
+|---|---|---|---|
+| P2 | apps/kgsl SMMU `qcom,skip-init` | 4.82 s | `gpi-dma@a00000` reusing context 5 with new tables while Android's GPI channels still run |
+| P3 | + both `gpi-dma` disabled | 1.94 s | starting `remoteproc-adsp`, which Android left running |
+| P4 | + spss/adsp/cdsp/soccp disabled | no bite, black screen, no USB | (hard reset, no log) |
+| P5 | + forced lockup at 40 s | 1.1 s | SEA clearing a page Android had lent away (3.5) |
+| P6 | + `-r 1024` | userspace, `login:` at ~40 s | display: 23 MB coherent scanout above 4 GB failed; USB: eUSB2 PHY deferred (this AuxOS lacks the tablet's USB support) |
+| P9 | `-r 1024`, low memory first | userspace | DSI dual-link start `EBUSY` after Android's display shutdown |
+| P10 | + `skip_shutdown=msm_drm`, screen on | userspace | `qcom-mdss` probe `EBUSY` on the running display |
+
+The SMMU handoff works: apps-smmu kept 95 firmware stream maps, kgsl 4. UFS
+read-only discovery works on the first kexec boot.
+
+### 6.4 Revision 4 on the handheld (2026-12-02)
+
+This handheld keeps no DDR across any reset, so it has no RAM log channel:
+pmsg markers vanished after an Android panic, a Gunyah bite and a NOC error,
+even with dump mode full. Its firmware never entered the dump mode either.
+Progress was read from reset timing instead:
+
+- With SMMU skip-init and `skip_shutdown=qcom_scm`, `reboot_timeout=1`
+  reset about 1 s after the jump.
+- `reboot_timeout=8` ended in fastboot, through AuxOS's own reboot with the
+  `bootloader` reason.
+- AuxOS therefore runs its scheduler and drivers for at least 8 s there. The
+  6.3 changes (GPI, remoteproc, `-r`) are next on this handheld.
+
 ## 7. What the jumps showed (2026-12-01)
 
 These runs used revision 2's first module and payloads; none exercises the
@@ -463,12 +550,18 @@ checkpoint stop reason: shutdown`).
 
 ## 8. Risks
 
-- AuxOS's display bring-up after Android's shutdown, not after ABL's
-  splash: seen at P4.
-- A lent page outside CMA and the secure heaps (another `mem_buf` lender)
-  would not be pinned. A dynamic one is refused (3.3), and a static one is a
-  reserved-memory `reg`, so AuxOS keeps it too. A page lent at runtime from
-  ordinary RAM is invisible to the loader.
+- AuxOS's display after Android's shutdown, not after ABL's splash.
+  - After Android's msm_drm shutdown, the DSI start fails.
+  - With msm_drm kept running, AuxOS's MDSS probe refuses the busy display.
+  - Taking over the running display needs AuxOS display work (6.3).
+- DMA engines and remote processors Android leaves running.
+  - GPI channels hang the SoC once AuxOS gives their SMMU context new
+    tables; they need a GPII stop, reset and dealloc first.
+  - Restarting an ADSP that is still up hangs AuxOS.
+  - Both are disabled in the tree for now (6.3).
+- A page lent at run time from ordinary RAM is invisible to the loader. With
+  `-r` AuxOS never sees such pages (3.5); without it they stay in
+  `/memory`.
 - Hardware state Android leaves inside a power domain that AuxOS turns on
   only after resetting the block survives the reset. CM-Q87's UFS PHY was one
   (fixed in AuxOS by `4e3e53ef0`); others may show at P4.
