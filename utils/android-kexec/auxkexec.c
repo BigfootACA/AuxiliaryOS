@@ -185,6 +185,36 @@ static struct auxkexec_entry *list_slot(void)
 
 static bool claimed(unsigned long pfn);
 
+/*
+ * Every placement the running kernel keeps under /reserved-memory, static
+ * or dynamic, CMA included: memory a destination must never take, whatever
+ * the loader passed. A free CMA page is not PageReserved, and a free page of
+ * a reusable pool is the pool owner's.
+ */
+static bool in_reserved_memory(u64 start, u64 end)
+{
+	struct device_node *rm = of_find_node_by_path("/reserved-memory"), *np;
+	bool hit = false;
+
+	for_each_available_child_of_node(rm, np) {
+		struct reserved_mem *rmem = of_reserved_mem_lookup(np);
+		struct resource res;
+
+		if (rmem && rmem->size &&
+		    overlaps(start, end, rmem->base, rmem->base + rmem->size))
+			hit = true;
+		for (int i = 0; !hit && !of_address_to_resource(np, i, &res); i++)
+			if (overlaps(start, end, res.start, res.end + 1))
+				hit = true;
+		if (hit) {
+			of_node_put(np);
+			break;
+		}
+	}
+	of_node_put(rm);
+	return hit;
+}
+
 static bool overlaps_ranges(u64 start, u64 end)
 {
 	for (unsigned int i = 0; i < range_count; i++)
@@ -222,7 +252,7 @@ static bool window_free(unsigned long pfn, unsigned long nr)
 			return false;
 		page = pfn_to_page(pfn);
 		/* a 4 MB aligned walk only lands on the heads of free blocks */
-		if (!PageBuddy(page))
+		if (!PageBuddy(page) || is_migrate_cma_page(page))
 			return false;
 		order = page_private(page);
 		if (order > MAX_ORDER)
@@ -250,7 +280,8 @@ static int place_auto(const struct auxkexec_plan *plan, u64 len, u64 *dest)
 		for (unsigned long pfn = ALIGN(spfn, step); pfn + nr <= epfn; pfn += step) {
 			if (!window_free(pfn, nr) ||
 			    overlaps_ranges(PFN_PHYS(pfn), PFN_PHYS(pfn + nr)) ||
-			    overlaps_avoid(plan, PFN_PHYS(pfn), PFN_PHYS(pfn + nr)))
+			    overlaps_avoid(plan, PFN_PHYS(pfn), PFN_PHYS(pfn + nr)) ||
+			    in_reserved_memory(PFN_PHYS(pfn), PFN_PHYS(pfn + nr)))
 				continue;
 			if (alloc_contig_range(pfn, pfn + nr, MIGRATE_MOVABLE, GFP_KERNEL))
 				continue;
@@ -462,6 +493,11 @@ static int claim_destinations(void)
 	for (unsigned int i = 0; i < range_count; i++) {
 		unsigned long pfn = PHYS_PFN(ranges[i].start), end = PHYS_PFN(ranges[i].end);
 
+		if (in_reserved_memory(ranges[i].start, ranges[i].end)) {
+			pr_err("auxkexec: destination [%#llx, %#llx) overlaps reserved memory\n",
+			       ranges[i].start, ranges[i].end);
+			return -EADDRINUSE;
+		}
 		while (pfn < end) {
 			unsigned long run;
 			int r;
@@ -481,8 +517,14 @@ static int claim_destinations(void)
 				pfn++;
 				continue;
 			}
+			if (is_migrate_cma_page(pfn_to_page(pfn))) {
+				pr_err("auxkexec: destination page %#llx is in a CMA pool\n",
+				       (u64)PFN_PHYS(pfn));
+				return -EADDRINUSE;
+			}
 			for (run = pfn; run < end && pfn_valid(run) && !claimed(run) &&
-			     !PageReserved(pfn_to_page(run)); run++)
+			     !PageReserved(pfn_to_page(run)) &&
+			     !is_migrate_cma_page(pfn_to_page(run)); run++)
 				;
 			if (claim_count == MAX_CLAIMS)
 				return -E2BIG;
@@ -537,7 +579,10 @@ static int lookup_reserved(struct auxkexec_reserved *req)
 	struct device_node *rm = of_find_node_by_path("/reserved-memory"), *np;
 	struct reserved_mem *rmem = NULL;
 
-	req->name[sizeof(req->name) - 1] = 0;
+	if (!memchr(req->name, 0, sizeof(req->name))) {
+		of_node_put(rm);
+		return -EINVAL;
+	}
 	for_each_child_of_node(rm, np)
 		if (!strcmp(kbasename(np->full_name), req->name)) {
 			rmem = of_reserved_mem_lookup(np);
@@ -547,6 +592,8 @@ static int lookup_reserved(struct auxkexec_reserved *req)
 	of_node_put(rm);
 	if (!rmem || !rmem->size)
 		return -ENOENT;
+	if (!PAGE_ALIGNED(rmem->base) || rmem->base + rmem->size < rmem->base)
+		return -ERANGE;
 	req->base = rmem->base;
 	req->size = rmem->size;
 	return 0;
@@ -560,6 +607,9 @@ static long auxkexec_ioctl(struct file *file, unsigned int cmd, unsigned long ar
 	struct auxkexec_reserved rsv;
 	long r = 0;
 
+	/* the device is 0600, but a passed descriptor must not leak the map */
+	if (!capable(CAP_SYS_ADMIN))
+		return -EPERM;
 	if (cmd == AUXKEXEC_IOC_RESERVED) {
 		if (copy_from_user(&rsv, (void __user *)arg, sizeof(rsv)))
 			return -EFAULT;
@@ -585,12 +635,18 @@ static long auxkexec_ioctl(struct file *file, unsigned int cmd, unsigned long ar
 		kfree(plan);
 		break;
 	case AUXKEXEC_IOC_SEGMENT:
-		if (copy_from_user(&seg, (void __user *)arg, sizeof(seg)))
+		if (plan_owner != file)
+			r = -EPERM;
+		else if (copy_from_user(&seg, (void __user *)arg, sizeof(seg)))
 			r = -EFAULT;
 		else
 			r = add_segment(&seg);
 		break;
 	case AUXKEXEC_IOC_ARM:
+		if (plan_owner != file) {
+			r = -EPERM;
+			break;
+		}
 		if (copy_from_user(&req, (void __user *)arg, sizeof(req))) {
 			r = -EFAULT;
 			break;
@@ -629,8 +685,13 @@ static long auxkexec_ioctl(struct file *file, unsigned int cmd, unsigned long ar
 	default:
 		r = -ENOTTY;
 	}
-	/* a failed step leaves nothing half built */
-	if (r && cmd != AUXKEXEC_IOC_DISARM && !armed)
+	/*
+	 * A failed step leaves nothing half built, but only the plan's own
+	 * file (or a PLAN that found none) may tear it down: another opener's
+	 * bad request must not free someone else's plan.
+	 */
+	if (r && cmd != AUXKEXEC_IOC_DISARM && !armed &&
+	    (plan_owner == file || (cmd == AUXKEXEC_IOC_PLAN && !plan_owner)))
 		free_all();
 	mutex_unlock(&auxkexec_lock);
 	return r;
