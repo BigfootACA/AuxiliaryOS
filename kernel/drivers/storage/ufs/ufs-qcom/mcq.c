@@ -386,7 +386,7 @@ int qcom_ufs_setup_mcq(qcom_ufs *q)
 		size_t trace_size;
 
 		if (boot_trace_get_range(&trace_base, &trace_size))
-			dev_info(q->dev,
+			dev_debug(q->dev,
 				 "MCQ DMA HCI %#x descriptors %#" FMT_H64
 				 " bounce %#" FMT_H64 " SQ %#" FMT_H64
 				 " CQ %#" FMT_H64,

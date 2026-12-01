@@ -28,7 +28,7 @@ static void rpmb_query_init(void){
 	if(!dev){log_error("device query stopped: %s",strerror(errno));return;}
 	r=rpmb_device_info(dev,&info);
 	if(r)log_error("device info stopped: %s",strerror(r));
-	else log_info("UFS device info blocks_512=%u reliable_write_count=%u",info.blocks_512,info.reliable_write_count);
+	else log_debug("UFS device info blocks_512=%u reliable_write_count=%u",info.blocks_512,info.reliable_write_count);
 	rpmb_device_put(dev);
 }
 

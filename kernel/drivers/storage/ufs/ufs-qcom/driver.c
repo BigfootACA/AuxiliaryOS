@@ -205,7 +205,7 @@ int qcom_ufs_start(qcom_ufs*q){
 		uint64_t mutations[4]={0};
 		for(unsigned lun=0;lun<SCSI_MAX_LUNS;lun++)
 			for(unsigned i=0;i<ARRAY_SIZE(mutations);i++)mutations[i]+=q->readonly_mutations[lun][i];
-		dev_info(q->dev,"RO discovery queued=%llu issued=%llu completed=%llu refused=%llu WRITE=%llu TO_DEVICE=%llu UNMAP=%llu SYNC=%llu",
+		dev_debug(q->dev,"RO discovery queued=%llu issued=%llu completed=%llu refused=%llu WRITE=%llu TO_DEVICE=%llu UNMAP=%llu SYNC=%llu",
 			(unsigned long long)q->readonly_queued,(unsigned long long)q->readonly_issued,
 			(unsigned long long)q->readonly_completed,(unsigned long long)q->readonly.refused,
 			(unsigned long long)mutations[0],(unsigned long long)mutations[1],

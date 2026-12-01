@@ -209,7 +209,7 @@ int qcom_ufs_readonly_bind(gendisk*d,const blk_crypto_key*key){
 		q->readonly_key=key,q->readonly_start=d->start_sector,q->readonly_sectors=d->capacity;
 		q->readonly_lun=s->lun,q->readonly_block_size=s->sector_size,q->readonly_bound=true;
 		r=0;
-		dev_info(q->dev,"RO bind lun=%u start=%llu sectors=%llu block=%u slot=0",s->lun,
+		dev_debug(q->dev,"RO bind lun=%u start=%llu sectors=%llu block=%u slot=0",s->lun,
 			(unsigned long long)q->readonly_start,(unsigned long long)q->readonly_sectors,s->sector_size);
 	}
 	mutex_unlock(&q->host->lock);
@@ -230,11 +230,11 @@ int qcom_ufs_readonly_finish(gendisk*d,const blk_crypto_key*key){
 		for(unsigned i=0;i<SCSI_MAX_LUNS;i++)if(q->readonly_lun_count[i]){
 			uint64_t*m=q->readonly_mutations[i];
 			if(m[0]||m[1]||m[2]||m[3])r=EROFS;
-			dev_info(q->dev,"RO audit lun=%u submitted=%llu WRITE=%llu TO_DEVICE=%llu UNMAP=%llu SYNC=%llu",i,
+			dev_debug(q->dev,"RO audit lun=%u submitted=%llu WRITE=%llu TO_DEVICE=%llu UNMAP=%llu SYNC=%llu",i,
 				(unsigned long long)q->readonly_lun_count[i],(unsigned long long)m[0],
 				(unsigned long long)m[1],(unsigned long long)m[2],(unsigned long long)m[3]);
 		}
-		dev_info(q->dev,"RO audit queued=%llu issued=%llu completed=%llu refused=%llu program=%u clear=%u r=%d",
+		dev_debug(q->dev,"RO audit queued=%llu issued=%llu completed=%llu refused=%llu program=%u clear=%u r=%d",
 			(unsigned long long)q->readonly_queued,(unsigned long long)q->readonly_issued,
 			(unsigned long long)q->readonly_completed,(unsigned long long)q->readonly.refused,
 			q->readonly_programs,q->readonly_clears,r);

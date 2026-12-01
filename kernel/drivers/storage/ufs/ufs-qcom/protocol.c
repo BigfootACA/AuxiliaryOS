@@ -877,10 +877,10 @@ static void qcom_ufs_rpmb_log(qcom_ufs*q,const scsi_command*cmd,const char*phase
 	sense_valid=qcom_ufs_decode_sense(cmd,&key,&asc,&ascq);
 	response_valid=(q->response[0]&UFS_UPIU_TRANSACTION_MASK)==UFS_UPIU_RESPONSE&&
 		q->response[2]==cmd->device->lun&&!q->response[3]&&!(q->utrd->header[8]&0x0fU);
-	dev_info(q->dev,"RPMB phase=%s r=%d OCS=%#x response_valid=%u UPIU=%#x response=%#x status=%#x flags=%#x residual=%zu",
+	dev_debug(q->dev,"RPMB phase=%s r=%d OCS=%#x response_valid=%u UPIU=%#x response=%#x status=%#x flags=%#x residual=%zu",
 		phase,r,q->utrd->header[8]&0x0fU,response_valid,q->response[0],q->response[6],
 		q->response[7],q->response[1],cmd->resid);
-	dev_info(q->dev,"RPMB phase=%s sense_valid=%u sense_bytes=%zu key=%#x ASC=%#x ASCQ=%#x",
+	dev_debug(q->dev,"RPMB phase=%s sense_valid=%u sense_bytes=%zu key=%#x ASC=%#x ASCQ=%#x",
 		phase,sense_valid,cmd->sense_len,key,asc,ascq);
 }
 
@@ -896,7 +896,7 @@ static int qcom_ufs_rpmb_request_sense(qcom_ufs*q,scsi_device*device){
 	cmd.device=device,cmd.cdb_len=6,cmd.cdb[0]=0x03,cmd.cdb[4]=0x12;
 	cmd.data=sense,cmd.data_len=sizeof(sense),cmd.resid=sizeof(sense);
 	cmd.direction=SCSI_DATA_FROM_DEVICE;
-	dev_info(q->dev,"RPMB phase=SENSE lun=%#x cdb=0x03 bytes=18",device->lun);
+	dev_debug(q->dev,"RPMB phase=SENSE lun=%#x cdb=0x03 bytes=18",device->lun);
 	r=q->host->template->queuecommand(&cmd);
 	if(!r)r=cmd.result;
 	if(!r&&(cmd.status||cmd.resid>sizeof(sense)))r=EIO;
@@ -907,7 +907,7 @@ static int qcom_ufs_rpmb_request_sense(qcom_ufs*q,scsi_device*device){
 		valid=qcom_ufs_decode_sense(&cmd,&key,&asc,&ascq);
 		if(!valid)r=EPROTO;
 	}
-	dev_info(q->dev,"RPMB startup sense r=%d valid=%u key=%#x ASC=%#x ASCQ=%#x",r,valid,key,asc,ascq);
+	dev_debug(q->dev,"RPMB startup sense r=%d valid=%u key=%#x ASC=%#x ASCQ=%#x",r,valid,key,asc,ascq);
 	memzero(sense,sizeof(sense));
 	memzero(cmd.sense,sizeof(cmd.sense));
 	memzero(q->bounce,sizeof(sense));
@@ -931,7 +931,7 @@ int qcom_ufs_rpmb_submit(void*data,bool send,void*buffer,size_t size){
 	if((r=mutex_lock(&q->host->lock))!=0)return r;
 	if(!q->online||!q->host->registered||!q->host->online){r=ENODEV;goto out;}
 	if((r=qcom_ufs_rpmb_request_sense(q,&device))!=0)goto out;
-	dev_info(q->dev,"RPMB phase=%s lun=%#x cdb=%#x bytes=%zu DMA_offset=%llu",
+	dev_debug(q->dev,"RPMB phase=%s lun=%#x cdb=%#x bytes=%zu DMA_offset=%llu",
 		send?"OUT":"IN",device.lun,cmd.cdb[0],size,(unsigned long long)(q->bounce_dma&(PAGE_SIZE-1U)));
 	r=q->host->template->queuecommand(&cmd);
 	if(!r)r=cmd.result;
@@ -969,7 +969,7 @@ int qcom_ufs_rpmb_info(void*data,rpmb_info*info){
 	if(!info->blocks_512)r=ENODEV;
 	if(!r){
 		q->readonly_rpmb_size=info->blocks_512;
-		dev_info(q->dev,"RPMB geometry blocks_512=%u max_frames=%u",info->blocks_512,info->reliable_write_count);
+		dev_debug(q->dev,"RPMB geometry blocks_512=%u max_frames=%u",info->blocks_512,info->reliable_write_count);
 	}
 out:
 	mutex_unlock(&q->host->lock);
