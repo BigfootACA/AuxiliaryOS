@@ -365,7 +365,8 @@ static void value_dialog(const char*path,const char*name,const char*value){
 		aux_lv_window_for_display(lv_obj_get_display(busmgr_main.screen)),
 		&(struct aux_lv_dialog_options){
 			.kind=AUX_LV_DIALOG_CUSTOM,.title=name,.message=path,
-			.width=BUSMGR_DIALOG_WIDTH,.build=build_value_dialog,.build_opaque=&build,
+			.width=aux_m3_dp(BUSMGR_DIALOG_WIDTH),.build=build_value_dialog,
+			.build_opaque=&build,
 			.accept_label=_("Close"),
 		},value_dialog_done,NULL
 	);
@@ -515,7 +516,7 @@ static void method_clicked(lv_event_t*event){
 		aux_lv_window_for_display(lv_obj_get_display(busmgr_main.screen)),
 		&(struct aux_lv_dialog_options){
 			.kind=AUX_LV_DIALOG_CUSTOM,.title=target->name,.message=target->path,
-				.width=BUSMGR_DIALOG_WIDTH,.cancel_label=_("Cancel"),
+				.width=aux_m3_dp(BUSMGR_DIALOG_WIDTH),.cancel_label=_("Cancel"),
 				.build=build_call_dialog,.build_opaque=context,
 				.destroy=call_dialog_destroy,.destroy_opaque=context,
 			},call_dialog_done,context
