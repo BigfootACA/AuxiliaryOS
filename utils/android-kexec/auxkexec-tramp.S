@@ -11,6 +11,9 @@
  * over the copy later), copies the page, turns the Gunyah watchdog off, and
  * finally enters the Image as the arm64 boot protocol asks. Position
  * independent; no stack.
+ *
+ * Where it cannot go on, it waits in WFI with interrupts masked: the
+ * watchdog, still on, then restarts the device into Android.
  */
 #include <linux/linkage.h>
 
@@ -34,6 +37,16 @@ auxkexec_tramp:
 	movk	x4, #0x3050, lsl #16
 	msr	sctlr_el1, x4
 	isb
+	/*
+	 * Read back the bits that must be clear (RES1 bits may read either
+	 * way): M, C, I, EnDB, WXN, E0E, EE, EnDA, EnIB, EnIA, BT0, BT1.
+	 */
+	mrs	x5, sctlr_el1
+	movz	x6, #0x3005
+	movk	x6, #0xcb08, lsl #16
+	movk	x6, #0x0018, lsl #32
+	tst	x5, x6
+	b.ne	9f
 	ic	iallu
 	dsb	nsh
 	isb
@@ -74,9 +87,14 @@ auxkexec_tramp:
 	mov	x1, #2
 	mov	x2, xzr
 	smc	#0
-	mov	x0, x21
+	cbz	w0, 6f				/* SMCCC success */
+	cmn	w0, #1				/* NOT_SUPPORTED: no watchdog to stop */
+	b.ne	9f
+6:	mov	x0, x21
 	mov	x1, xzr
 	mov	x2, xzr
 	mov	x3, xzr
 	br	x20
+9:	wfi
+	b	9b
 auxkexec_tramp_end:
