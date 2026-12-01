@@ -56,7 +56,11 @@ int main(int argc,char**argv){
 	}
 	{
 		gui_window_caps caps;
-		uint32_t dpi=aux_lv_app_output_dpi(host.output,0,&caps);
+		shell_prefs prefs;
+		uint32_t dpi;
+		shell_prefs_init(&prefs);
+		(void)shell_prefs_load(&prefs,NULL);
+		dpi=aux_lv_app_output_dpi(host.output,prefs.dpi,&caps);
 		host.dpi=dpi;
 		host.width=shell_prefs_scale(host.width,dpi);
 		host.height=shell_prefs_scale(host.height,dpi);
