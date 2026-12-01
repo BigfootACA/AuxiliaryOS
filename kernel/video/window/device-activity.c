@@ -127,7 +127,7 @@ static void window_client_frame_notify(display_frame_listener*listener,
 			if(state->generation>client->frame_display_generation)
 				client->frame_display_generation=state->generation;
 			if(++client->frame_generation==0)client->frame_generation++;
-			frame.flags|=WINDOW_EVENT_OVERFLOW;
+			frame.flags|=WINDOW_EVENT_FRAME_CLOCK_CHANGED;
 			frame.frame=client->frame_generation;
 			window_client_queue_event_data(client,&frame);
 			/* This callback may carry an older snapshot; publish the current
@@ -143,7 +143,7 @@ static void window_client_frame_notify(display_frame_listener*listener,
 		client->frame_pending=false,client->frame_cookie=0;
 		if(++client->frame_request_serial==0)client->frame_request_serial++;
 		if(++client->frame_generation==0)client->frame_generation++;
-		frame.flags|=WINDOW_EVENT_OVERFLOW;
+		frame.flags|=WINDOW_EVENT_FRAME_CLOCK_CHANGED;
 		frame.frame=client->frame_generation;
 		frame.cookie=old_cookie;
 		window_client_queue_event_data(client,&frame);
@@ -298,7 +298,13 @@ int window_method_request_frame(window_request*request){
 	if((r=display_frame_get(client->device->display,&state))!=0)goto out;
 	if(!state.connected||state.error){r=state.error?state.error:ENODEV;goto out;}
 	if(!generation)generation=client->frame_generation;
-	if(generation!=client->frame_generation){r=ESTALE;goto out;}
+	/*
+	 * The client may have drained its event queue just before an activity
+	 * transition advanced the clock.  Rebind that stale request to the
+	 * current activity generation instead of making the LVGL loop die on a
+	 * benign invalidation.
+	 */
+	if(generation!=client->frame_generation)generation=client->frame_generation;
 	if(client->frame_pending){r=EALREADY;goto out;}
 	/* Publish the pending bit before arming the listener: software clocks may
 	 * grant from the delayed work immediately after this call returns. */

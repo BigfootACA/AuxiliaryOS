@@ -151,6 +151,7 @@ struct window_client{
 	bool uncached;
 	char title[WINDOW_TITLE_MAX];
 	bool event_overflow;
+	bool event_frame_lost;
 	bool event_lost;
 	bool listed;
 	bool has_window;

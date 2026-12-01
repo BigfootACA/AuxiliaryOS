@@ -463,10 +463,17 @@ void gui_window_client_deliver(
 		struct window_event event;
 		unsigned tail;
 		memcpy(&event,(const uint8_t*)events+index*sizeof(event),sizeof(event));
+		if(event.flags&WINDOW_EVENT_FRAME_LOST)client->frame_lost=true;
 		/* DESTROYED is terminal: late or forged lifecycle events never enter the queue. */
 		if(event.type==WINDOW_EVENT_ACTIVITY&&client->activity==WINDOW_ACTIVITY_DESTROYED)continue;
 		if(client->event_count==GUI_WINDOW_EVENT_QUEUE){
-			if(client->events[client->event_head].type==WINDOW_EVENT_ACTIVITY)client->activity_lost=true;
+			const struct window_event*dropped=&client->events[client->event_head];
+			if(dropped->type==WINDOW_EVENT_ACTIVITY)client->activity_lost=true;
+			if(dropped->type==WINDOW_EVENT_FRAME_OPPORTUNITY&&
+				(!client->frame_pending||(dropped->frame==client->frame_clock_generation&&
+				dropped->cookie==client->frame_request_cookie)||
+				((dropped->flags&WINDOW_EVENT_FRAME_CLOCK_CHANGED)&&
+				dropped->frame>client->frame_clock_generation)))client->frame_lost=true;
 			client->event_head=(client->event_head+1U)%GUI_WINDOW_EVENT_QUEUE;
 			client->event_count--;
 			client->event_overflow=true;
@@ -498,6 +505,7 @@ void gui_window_client_deliver_lost(gui_window_client*client){
 	gui_window_activity_lock(client);
 	if(client->activity&&client->activity!=WINDOW_ACTIVITY_DESTROYED)client->activity_lost=true;
 	event=gui_window_lost_event(client);
+	event.flags|=WINDOW_EVENT_FRAME_LOST;
 	gui_window_client_deliver(client,&event,1);
 	client->ui_probe_changed=true;
 	gui_window_activity_unlock(client);
@@ -552,6 +560,7 @@ static void gui_window_client_reset_state(gui_window_client*client){
 	client->path[0]=0,client->id=0;
 	gui_window_activity_reset(client);
 	client->frame_pending=false;
+	client->frame_lost=false;
 	client->frame_clock_generation=0;
 	client->frame_request_cookie=0;
 	client->listening=false;
@@ -1347,6 +1356,7 @@ int gui_window_client_request_frame(
 	uint64_t accepted=0;
 	if(gui_window_client_require_window(client)<0)return -1;
 	if(client->frame_pending){errno=EALREADY;return -1;}
+	client->frame_lost=false;
 	gui_window_args(client,&args);
 	gui_window_arg_int(&args,"generation",(int64_t)generation);
 	gui_window_arg_int(&args,"cookie",(int64_t)cookie);
@@ -1407,6 +1417,20 @@ int gui_window_client_blit2d_status(
 	return gui_window_call_parse(client,"Blit2dStatus",&args,gui_window_parse_blit2d,status);
 }
 
+static void gui_window_client_cancel_frame_demand(gui_window_client*client){
+	ipcbus_writer args;
+	uint64_t cookie;
+	if(!client||!client->frame_pending)return;
+	cookie=client->frame_request_cookie;
+	if(cookie&&gui_window_client_is_open(client)){
+		gui_window_args(client,&args);
+		gui_window_arg_int(&args,"cookie",(int64_t)cookie);
+		(void)gui_window_call_plain(client,"CancelFrame",&args);
+	}
+	client->frame_pending=false;
+	client->frame_request_cookie=0;
+}
+
 static int gui_window_client_apply_event(
 	gui_window_client*client,struct window_event*event,bool replay
 ){
@@ -1452,7 +1476,7 @@ static int gui_window_client_apply_event(
 		client->ui_probe_changed=false;
 	}
 	else if(event->type==WINDOW_EVENT_FRAME_OPPORTUNITY){
-		if(event->flags&WINDOW_EVENT_OVERFLOW){
+		if(event->flags&WINDOW_EVENT_FRAME_CLOCK_CHANGED){
 			client->frame_pending=false;
 			client->frame_request_cookie=0;
 			client->frame_clock_generation=event->frame;
@@ -1521,6 +1545,10 @@ static bool gui_window_event_is_activity_input(uint32_t type){
 
 /* The oldest event queued: 1, 0 with none, -1 and errno. */
 static int gui_window_client_pop_event(gui_window_client*client,struct window_event*event){
+	if(client->frame_lost){
+		client->frame_lost=false;
+		gui_window_client_cancel_frame_demand(client);
+	}
 	for(;;){
 		int r;
 		if(client->hangup&&client->activity&&client->activity!=WINDOW_ACTIVITY_DESTROYED){

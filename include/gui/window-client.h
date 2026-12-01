@@ -313,6 +313,7 @@ struct gui_window_client{
 	unsigned event_head;
 	unsigned event_count;
 	bool event_overflow;
+	bool frame_lost;
 	bool ui_probe_changed;
 	bool ui_event_lost;
 	gui_window_ui_probe ui_probe;

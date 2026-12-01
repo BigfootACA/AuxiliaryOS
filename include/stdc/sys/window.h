@@ -150,6 +150,10 @@ static inline bool window_activity_accepts_input(enum window_activity_state stat
 #define WINDOW_EVENT_HAS_TARGET UINT32_C(0x00000004)
 #define WINDOW_EVENT_GLOBAL     UINT32_C(0x00000008)
 #define WINDOW_EVENT_CONFIGURE_BUFFER_CHANGED UINT32_C(0x00000010)
+/* Event delivery lost a frame opportunity, or an unknown part of the stream. */
+#define WINDOW_EVENT_FRAME_LOST UINT32_C(0x00000020)
+/* A frame opportunity reports a new clock generation instead of a grant. */
+#define WINDOW_EVENT_FRAME_CLOCK_CHANGED UINT32_C(0x00000040)
 
 #define WINDOW_MANAGER_CLAIMED UINT32_C(0x00000001)
 #define WINDOW_MANAGER_POINTER UINT32_C(0x00000002)

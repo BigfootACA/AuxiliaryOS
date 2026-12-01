@@ -81,6 +81,26 @@ static int frame_request_call(window_client*client,uint64_t generation,uint64_t 
 	return r;
 }
 
+static void test_frame_request_before_clock_change(window_lifecycle_fixture*f){
+	static window_client client;
+	uint64_t stale_generation;
+	window_client_init(&client,&f->windowdev);
+	client.activity=WINDOW_ACTIVITY_RESUMED;
+	client.has_window=true,client.window_id=78;
+	window_client_frame_test_init(&client);
+	stale_generation=client.frame_generation;
+	display_frame_mode_changed(&f->display);
+	flush_work(&f->display.frame_clock->work);
+	named_check(client.frame_generation!=stale_generation&&
+		frame_request_call(&client,stale_generation,17)==0&&client.frame_pending,
+		"RequestFrame retries after a clock change before the request is sent");
+	mutex_lock_uninterruptible(&client.frame_lock);
+	display_frame_cancel(&client.frame_listener,client.frame_cookie);
+	client.frame_pending=false;
+	mutex_unlock(&client.frame_lock);
+	if(client.frame_listening)display_frame_unlisten(&client.frame_listener);
+}
+
 static int call(window_client*client,window_method_fn method,unsigned arguments);
 
 static void test_activity_finish_failure(window_lifecycle_fixture*f){
@@ -277,6 +297,7 @@ static int window_lifecycle_selftest(void){
 	#if CONFIG_FULL_SELFTEST
 	test_activity_finish_failure(f);
 	test_frame_request_interleave(f);
+	test_frame_request_before_clock_change(f);
 	#endif
 	if((r=window_client_create(&f->windowdev,1,1000,1000,&first)))goto out;
 	if(!window_client_find(&f->windowdev,first->id,1)){

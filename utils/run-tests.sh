@@ -1694,6 +1694,11 @@ expect_in "activity-compat" "$LOGDIR/activity-compat.log" \
 expect_in "gui-lvgl" "$LOGDIR/gui-lvgl.log" \
 	'gui-lvgl-selftest passed' \
 	'LVGL window input and accessibility checks pass'
+run_case "gui-window-client" 1 yes \
+	"loglevel=6 rdinit=/bin/gui-window-client-selftest poweroff_after_test"
+expect_in "gui-window-client" "$LOGDIR/gui-window-client.log" \
+	'gui-window-client-selftest passed' \
+	'window event overflow and frame demand recovery checks pass'
 run_case "gui-app-host" 1 yes \
 	"loglevel=6 bootlogo=0 rdinit=/usr/bin/gui-app-host-selftest poweroff_after_test" gpu
 expect_in "gui-app-host" "$LOGDIR/gui-app-host.log" \

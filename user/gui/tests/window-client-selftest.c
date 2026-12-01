@@ -33,11 +33,17 @@ struct window_client_test{
 
 static window_client_test test;
 static unsigned failures;
+static unsigned cancel_frame_calls;
 
 static void check(bool condition,const char*message){
 	if(condition)return;
 	failures++;
 	printf("FAIL: %s\n",message);
+}
+
+static void named_check(bool condition,const char*message){
+	check(condition,message);
+	if(condition)printf("PASS: %s\n",message);
 }
 
 /* An argument of the last call the hook saw. */
@@ -275,6 +281,7 @@ static int test_hook(window_fake*fake,const char*method,ipcbus_view args,gui_win
 	if(!strncmp(method,"Clipboard",9))return hook_clipboard(method,args,answer);
 	if((r=hook_manager(method,args,answer))!=WINDOW_FAKE_UNHANDLED)return r;
 	if((r=hook_accessibility(method,args,answer))!=WINDOW_FAKE_UNHANDLED)return r;
+	if(!strcmp(method,"CancelFrame")){cancel_frame_calls++;return 0;}
 	if(!strcmp(method,"DesktopCreate")||!strcmp(method,"DesktopGet"))
 		return answer_desktop(answer,arg_has("index")?(uint32_t)arg_int("index")+1U:(uint32_t)arg_int("id"));
 	if(!strcmp(method,"DesktopDestroy")||!strcmp(method,"DesktopActivate")||!strcmp(method,"SetDesktop"))return 0;
@@ -597,6 +604,98 @@ static void test_ui_probe(gui_window_client*client){
 		"window client rejects an old or replaced UI serial");
 }
 
+static void test_overflow_cancels_frame_demand(gui_window_client*client){
+	struct window_event filler={
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_FRAME,.frame=1,
+	};
+	struct window_event event;
+	bool seen=false;
+	client->event_head=0,client->event_count=GUI_WINDOW_EVENT_QUEUE,client->event_overflow=false;
+	for(unsigned index=0;index<GUI_WINDOW_EVENT_QUEUE;index++)client->events[index]=filler;
+	client->events[0]=(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_FRAME_OPPORTUNITY,
+		.frame=7,.cookie=91,
+	};
+	client->frame_pending=true,client->frame_clock_generation=7,client->frame_request_cookie=91;
+	cancel_frame_calls=0;
+	window_fake_events(&test.output,&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_MOTION,
+	},1);
+	while(gui_window_client_next_event(client,&event)>0){
+		if(event.type==WINDOW_EVENT_POINTER_MOTION){seen=true;break;}
+	}
+	named_check(seen&&!client->frame_pending&&cancel_frame_calls==1,
+		"an overflowed input cancels a lost frame opportunity and clears its demand");
+	while(gui_window_client_next_event(client,&event)>0)continue;
+	client->event_head=0,client->event_count=GUI_WINDOW_EVENT_QUEUE,client->event_overflow=false;
+	for(unsigned index=0;index<GUI_WINDOW_EVENT_QUEUE;index++)client->events[index]=filler;
+	client->events[0]=(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_FRAME_OPPORTUNITY,
+		.frame=8,.cookie=92,
+	};
+	client->frame_pending=true,client->frame_clock_generation=8,client->frame_request_cookie=92;
+	cancel_frame_calls=0;
+	window_fake_events(&test.output,&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_CONFIGURE,
+	},1);
+	seen=false;
+	while(gui_window_client_next_event(client,&event)>0){
+		if(event.type==WINDOW_EVENT_CONFIGURE){seen=true;break;}
+	}
+	named_check(seen&&(event.flags&WINDOW_EVENT_OVERFLOW)&&!client->frame_pending&&
+		cancel_frame_calls==1,
+		"an overflowed configure cancels a lost frame opportunity and clears its demand");
+	while(gui_window_client_next_event(client,&event)>0)continue;
+	(void)gui_window_client_sync_mapping(client);
+}
+
+static void test_overflow_keeps_frame_demand(gui_window_client*client){
+	struct window_event event;
+	bool seen=false;
+
+	/* Only a UI notification is displaced, so the outstanding grant is live. */
+	client->event_head=0,client->event_count=GUI_WINDOW_EVENT_QUEUE,client->event_overflow=false;
+	for(unsigned i=0;i<GUI_WINDOW_EVENT_QUEUE;i++)client->events[i]=(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_UI_PROBE,
+		.ui={.attachment=77,.serial=1,.revision=2},
+	};
+	client->frame_pending=true,client->frame_clock_generation=9,client->frame_request_cookie=93;
+	cancel_frame_calls=0;
+	window_fake_events(&test.output,&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_UI_PROBE,
+		.ui={.attachment=77,.serial=1,.revision=3},
+	},1);
+	while(gui_window_client_next_event(client,&event)>0){
+		if(event.type==WINDOW_EVENT_UI_PROBE&&event.ui.revision==3){seen=true;break;}
+	}
+	named_check(seen&&(event.flags&WINDOW_EVENT_OVERFLOW)&&client->frame_pending&&
+		client->frame_request_cookie==93&&!cancel_frame_calls,
+		"an overflowed UI probe preserves the pending frame demand");
+
+	window_fake_events(&test.output,&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_CONFIGURE,.flags=WINDOW_EVENT_OVERFLOW,
+	},1);
+	named_check(gui_window_client_next_event(client,&event)==1&&
+		event.type==WINDOW_EVENT_CONFIGURE&&client->frame_pending&&!cancel_frame_calls,
+		"a configure without frame loss preserves the pending frame demand");
+	(void)gui_window_client_sync_mapping(client);
+
+	window_fake_events(&test.output,&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_FRAME_OPPORTUNITY,
+		.frame=9,.cookie=93,
+	},1);
+	named_check(gui_window_client_next_event(client,&event)==1&&
+		event.type==WINDOW_EVENT_FRAME_OPPORTUNITY&&!client->frame_pending&&!cancel_frame_calls,
+		"the preserved demand receives its matching frame grant");
+
+	client->frame_pending=true,client->frame_request_cookie=94;
+	gui_window_client_deliver_lost(client);
+	named_check(gui_window_client_next_event(client,&event)==1&&
+		event.type==WINDOW_EVENT_CONFIGURE&&!client->frame_pending&&cancel_frame_calls==1,
+		"unknown event stream loss recovers a potentially lost frame grant");
+	(void)gui_window_client_sync_mapping(client);
+}
+
 static void test_activity_input_epoch(gui_window_client*client){
 	struct window_event event={
 		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_KEYBOARD_KEY,.cookie=11,
@@ -679,6 +778,8 @@ int main(void){
 	test_manager(&client);
 	test_accessibility(&client);
 	test_events(&client);
+	test_overflow_cancels_frame_demand(&client);
+	test_overflow_keeps_frame_demand(&client);
 	test_activity_input_epoch(&client);
 	test_ui_probe(&client);
 	puts("anr-ui-progress: probe checkpoint passed");

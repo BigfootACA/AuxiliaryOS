@@ -881,7 +881,7 @@ static void test_frame_demand_fake_clock(void){
 		"fake clock arms a demand before a mode change");
 	event=(struct window_event){
 		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_FRAME_OPPORTUNITY,
-		.flags=WINDOW_EVENT_HAS_TARGET|WINDOW_EVENT_OVERFLOW,.window_id=id,
+		.flags=WINDOW_EVENT_HAS_TARGET|WINDOW_EVENT_FRAME_CLOCK_CHANGED,.window_id=id,
 		.frame=8,.cookie=31,
 	};
 	gui_window_client_deliver(&client,&event,1);

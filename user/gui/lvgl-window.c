@@ -1699,6 +1699,7 @@ static int aux_lv_request_frame(aux_lv_window*window,uint32_t next_timer){
 	if(!cookie)cookie=++window->frame_cookie;
 	r=gui_window_client_request_frame(&window->client,
 		window->client.frame_clock_generation,cookie,earliest,NULL);
+	if(r<0&&errno==ESTALE)return 0;
 	if(r<0&&(errno==EALREADY||errno==EAGAIN||errno==ENOTSUP||errno==ENODEV))return 0;
 	return r;
 }

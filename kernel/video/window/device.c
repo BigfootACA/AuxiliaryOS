@@ -158,6 +158,10 @@ static void window_client_event_work(work_struct*work){
 				event.cookie!=client->activity_revision&&window_event_is_input(event.type))continue;
 			batch[count++]=event;
 		}
+		if(count&&client->event_frame_lost){
+			batch[0].flags|=WINDOW_EVENT_FRAME_LOST;
+			client->event_frame_lost=false;
+		}
 		spinlock_unlock(&client->event_lock);
 	}
 	if(count){
@@ -289,6 +293,14 @@ static bool window_client_ui_eligible(const struct window_event*event){
 	return false;
 }
 
+static void window_client_drop_oldest_event_locked(window_client*client){
+	if(client->events[client->event_tail].type==WINDOW_EVENT_FRAME_OPPORTUNITY)
+		client->event_frame_lost=true;
+	client->event_tail=(client->event_tail+1U)%WINDOW_EVENT_QUEUE_SIZE;
+	client->event_count--;
+	client->event_overflow=true;
+}
+
 void window_client_queue_input_event(window_client*client,const struct window_event*source,bool reset){
 	struct window_event event,probe={
 		.version=WINDOW_ABI_VERSION,
@@ -334,11 +346,7 @@ void window_client_queue_input_event(window_client*client,const struct window_ev
 		/* Independent input keeps the original absolute deadline. */
 		event.input.ui_expires_ns=client->ui_due_ns;
 	}
-	if(client->event_count==WINDOW_EVENT_QUEUE_SIZE){
-		client->event_tail=(client->event_tail+1U)%WINDOW_EVENT_QUEUE_SIZE;
-		client->event_count--;
-		client->event_overflow=true;
-	}
+	if(client->event_count==WINDOW_EVENT_QUEUE_SIZE)window_client_drop_oldest_event_locked(client);
 	if(client->event_overflow){event.flags|=WINDOW_EVENT_OVERFLOW;client->event_overflow=false;}
 	index=(client->event_tail+client->event_count)%WINDOW_EVENT_QUEUE_SIZE;
 	client->events[index]=event;
@@ -351,11 +359,7 @@ void window_client_queue_input_event(window_client*client,const struct window_ev
 			.serial=client->ui_serial,
 			.revision=client->ui_revision,
 		};
-		if(client->event_count==WINDOW_EVENT_QUEUE_SIZE){
-			client->event_tail=(client->event_tail+1U)%WINDOW_EVENT_QUEUE_SIZE;
-			client->event_count--;
-			client->event_overflow=true;
-		}
+		if(client->event_count==WINDOW_EVENT_QUEUE_SIZE)window_client_drop_oldest_event_locked(client);
 		if(client->event_overflow){probe.flags|=WINDOW_EVENT_OVERFLOW;client->event_overflow=false;}
 		index=(client->event_tail+client->event_count)%WINDOW_EVENT_QUEUE_SIZE;
 		client->events[index]=probe;
@@ -520,11 +524,7 @@ void window_client_queue_event_data(window_client*client,const struct window_eve
 			return;
 		}
 	}
-	if(unlikely(client->event_count==WINDOW_EVENT_QUEUE_SIZE)){
-		client->event_tail=(client->event_tail+1U)%WINDOW_EVENT_QUEUE_SIZE;
-		client->event_count--;
-		client->event_overflow=true;
-	}
+	if(unlikely(client->event_count==WINDOW_EVENT_QUEUE_SIZE))window_client_drop_oldest_event_locked(client);
 	if(client->event_overflow){
 		event.flags|=WINDOW_EVENT_OVERFLOW;
 		client->event_overflow=false;
