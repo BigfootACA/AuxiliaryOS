@@ -318,6 +318,8 @@ static void __noreturn jump(void)
 
 	list_for_each_entry(page, &owned_pages, lru)
 		clean_page(page);
+	icache_inval_pou((unsigned long)page_address(tramp_page),
+			 (unsigned long)page_address(tramp_page) + PAGE_SIZE);
 	/* identity-map the trampoline in TTBR0, 39-bit, then go there */
 	tcr = read_sysreg(tcr_el1);
 	tcr &= ~(TCR_EPD0_MASK | TCR_T0SZ_MASK);
@@ -352,6 +354,11 @@ static int auxkexec_reboot(struct notifier_block *nb, unsigned long action, void
 	migrate_to_reboot_cpu();
 	device_shutdown();
 	syscore_shutdown();
+	/*
+	 * migrate_to_reboot_cpu() disabled CPU hotplug; like kernel_kexec(),
+	 * enable it again so the other CPUs can go down through PSCI.
+	 */
+	cpu_hotplug_enable();
 	self = raw_smp_processor_id();
 	for_each_online_cpu(cpu)
 		if (cpu != self && remove_cpu(cpu))
