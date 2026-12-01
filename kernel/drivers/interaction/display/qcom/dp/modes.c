@@ -47,7 +47,7 @@ int qcom_dp_get_modes(display_connector*connector,display_timing*modes,size_t ca
 		return -EINVAL;
 	dp->connected = qcom_dp_events_connected(dp);
 	if (dp->diagnostics)
-		dev_info(dp->dev, "DP discovery: connected %u, MST %u, probed %u",
+		dev_dbg(dp->dev, "DP discovery: connected %u, MST %u, probed %u",
 			 dp->connected, dp->mst_only, dp->link_probed);
 	if (!dp->variant->edp && !dp->connected)
 		return -ENODEV;
@@ -67,7 +67,7 @@ int qcom_dp_read_modes(qcom_dp *dp, uint8_t port, display_timing *modes, size_t 
 
 	r = dp_edid_read_block(dp, port, 0, data);
 	if (r && dp->diagnostics)
-		dev_info(dp->dev, "DP EDID block 0: %s", strerror(r));
+		dev_dbg(dp->dev, "DP EDID block 0: %s", strerror(r));
 	if (r)
 		return dp->mst_only ? -r : 0;
 	r=display_edid_append_timings(data,true,modes,capacity,&count);
@@ -80,7 +80,7 @@ int qcom_dp_read_modes(qcom_dp *dp, uint8_t port, display_timing *modes, size_t 
 	}
 	for(size_t i=0;i<count;i++)modes[i].id=(uint32_t)i;
 	if (dp->diagnostics)
-		dev_info(dp->dev, "DP modes: %zu, capacity %zu", count, capacity);
+		dev_dbg(dp->dev, "DP modes: %zu, capacity %zu", count, capacity);
 	if (dp->mst_only && !count)
 		return -ENOTSUP;
 	return (int)count;

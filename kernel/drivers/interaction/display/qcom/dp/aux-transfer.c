@@ -106,7 +106,7 @@ retry:
 	}
 	if(r){
 		if (dp->diagnostics)
-			dev_info(dp->dev, "DP AUX request %#x at %#x size %zu: %s, status %#x",
+			dev_dbg(dp->dev, "DP AUX request %#x at %#x size %zu: %s, status %#x",
 				 request, address, size, strerror(r), status);
 		qcom_dp_aux_reset(dp);
 		goto out;

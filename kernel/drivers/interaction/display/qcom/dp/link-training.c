@@ -137,7 +137,7 @@ static int dp_set_source_pattern(qcom_dp*dp,uint8_t pattern){
 		usleep(1);
 	}
 	if (dp->diagnostics)
-		dev_info(dp->dev, "DP source pattern %u timeout: ready %#x, expected %#x",
+		dev_dbg(dp->dev, "DP source pattern %u timeout: ready %#x, expected %#x",
 			 pattern, status, ready);
 	return ETIMEDOUT;
 }
@@ -212,10 +212,10 @@ static int dp_train_link(qcom_dp*dp){
 		r = dp_train_channel_eq(dp);
 	}
 	if (r && dp->diagnostics)
-		dev_info(dp->dev, "DP training %s failed: %s", stage, strerror(r));
+		dev_dbg(dp->dev, "DP training %s failed: %s", stage, strerror(r));
 	clear=dp_set_training_pattern(dp,DP_TRAIN_PATTERN_DISABLE);
 	if (clear && dp->diagnostics)
-		dev_info(dp->dev, "DP training pattern cleanup failed: %s", strerror(clear));
+		dev_dbg(dp->dev, "DP training pattern cleanup failed: %s", strerror(clear));
 	return r?:clear;
 }
 
@@ -239,7 +239,7 @@ static int dp_reset_training_controller(qcom_dp *dp)
 static int dp_training_error(qcom_dp *dp, const char *stage, int error)
 {
 	if (error && dp->diagnostics)
-		dev_info(dp->dev, "DP training stage %s failed: %s, clocks %#x, PHY %u/%u",
+		dev_dbg(dp->dev, "DP training stage %s failed: %s, clocks %#x, PHY %u/%u",
 			 stage, strerror(error), dp->clock_phases,
 			 dp->phy_initialized, dp->phy_powered);
 	return error;

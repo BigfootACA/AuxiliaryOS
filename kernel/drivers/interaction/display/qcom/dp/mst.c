@@ -74,7 +74,7 @@ int qcom_dp_mst_probe(qcom_dp *dp)
 		for (i = 0; i < dp->mst.root.port_count; i++) {
 			const struct display_dp_mst_port *port = &dp->mst.root.ports[i];
 
-			dev_info(dp->dev, "MST port %u: input %u peer %u plugged %u/%u PBN %u/%u",
+			dev_dbg(dp->dev, "MST port %u: input %u peer %u plugged %u/%u PBN %u/%u",
 				 port->number, port->input, port->peer_type,
 				 port->plugged, port->legacy_plugged,
 				 port->available_pbn, port->full_pbn);
@@ -94,7 +94,7 @@ int qcom_dp_mst_probe(qcom_dp *dp)
 		if (!error)
 			error = display_dp_mst_read_edid(&dp->mst, dp->mst_port, 0, edid);
 		if (!error && mst_edid_valid(edid)) {
-			dev_info(dp->dev, "MST branch: %u ports, selected port %u, PBN %u/%u",
+			dev_dbg(dp->dev, "MST branch: %u ports, selected port %u, PBN %u/%u",
 				 dp->mst.root.port_count, dp->mst_port,
 				 port->available_pbn, port->full_pbn);
 			mst_assign_streams(dp);
@@ -236,7 +236,7 @@ int qcom_dp_mst_activate(qcom_dp *dp)
 	if (!error)
 		error = display_dp_mst_payload_complete(&dp->mst, &dp->payload);
 	if (!error)
-		dev_info(dp->dev, "MST stream 0 active: port %u, VCPI %u, slots %u+%u, PBN %u",
+		dev_dbg(dp->dev, "MST stream 0 active: port %u, VCPI %u, slots %u+%u, PBN %u",
 			 dp->payload.port, dp->payload.vcpi, dp->payload.start_slot,
 			 dp->payload.slots, dp->payload.pbn);
 	return error;
@@ -496,7 +496,7 @@ int qcom_dp_mst_stream_enable(qcom_dp *dp, unsigned int index, const display_tim
 	if (error)
 		return error;
 	stream->streaming = true;
-	dev_info(dp->dev, "MST stream %u active%s: port %u, VCPI %u, slots %u+%u, PBN %u",
+	dev_dbg(dp->dev, "MST stream %u active%s: port %u, VCPI %u, slots %u+%u, PBN %u",
 		 index, stream->test_pattern ? " (checker)" : "", stream->payload.port,
 		 stream->payload.vcpi, stream->payload.start_slot, stream->payload.slots,
 		 stream->payload.pbn);

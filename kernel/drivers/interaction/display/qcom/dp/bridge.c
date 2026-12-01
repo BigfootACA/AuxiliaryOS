@@ -108,11 +108,11 @@ static int dp_bridge_pre_enable(display_bridge*bridge,const display_timing*mode)
 			!qcom_dp_mode_fits(mode->clock_khz,candidate->rate,candidate->lanes)
 		)continue;
 		if (dp->diagnostics)
-			dev_info(dp->dev, "DP training: %u kHz, %u lanes",
+			dev_dbg(dp->dev, "DP training: %u kHz, %u lanes",
 				 candidate->rate, candidate->lanes);
 		last=qcom_dp_try_link(dp,candidate->rate,candidate->lanes);
 		if (dp->diagnostics)
-			dev_info(dp->dev, "DP training result: %s", strerror(last));
+			dev_dbg(dp->dev, "DP training result: %s", strerror(last));
 		if (!last) {
 			last = qcom_dp_mst_prepare(dp, mode);
 			if (!last)

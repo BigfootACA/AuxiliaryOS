@@ -15,13 +15,13 @@ bool qcom_dp_irq(unsigned irq,void*arg){
 	if(unlikely(!dp))return false;
 	trace = qcom_display_irq_trace_begin(&dp->irq_trace_count);
 	if (trace)
-		dev_info(dp->dev, "dp-irq %u irq=%u read AHB status phases=%#x", trace, irq,
+		dev_dbg(dp->dev, "dp-irq %u irq=%u read AHB status phases=%#x", trace, irq,
 			 dp->clock_phases);
 	raw = qcom_dp_ahb_read(dp, REG_DP_INTR_STATUS);
 	aux_irq = raw & DP_AUX_IRQS;
 	if(aux_irq){
 		if (trace)
-			dev_info(dp->dev, "dp-irq %u AHB raw=%#x write ack=%#x", trace, raw,
+			dev_dbg(dp->dev, "dp-irq %u AHB raw=%#x write ack=%#x", trace, raw,
 				 aux_irq);
 		qcom_dp_ack_ahb(dp,REG_DP_INTR_STATUS,DP_AUX_IRQS,aux_irq);
 		if(__atomic_load_n(&dp->aux_busy,__ATOMIC_ACQUIRE))
@@ -29,37 +29,37 @@ bool qcom_dp_irq(unsigned irq,void*arg){
 		handled=true;
 	}
 	if (trace)
-		dev_info(dp->dev, "dp-irq %u AHB raw=%#x acked=%#x", trace, raw, aux_irq);
+		dev_dbg(dp->dev, "dp-irq %u AHB raw=%#x acked=%#x", trace, raw, aux_irq);
 	if (trace)
-		dev_info(dp->dev, "dp-irq %u read AHB status2", trace);
+		dev_dbg(dp->dev, "dp-irq %u read AHB status2", trace);
 	raw = qcom_dp_ahb_read(dp, REG_DP_INTR_STATUS2);
 	stream_irq = raw & DP_STREAM_IRQS & (raw >> DP_INTR_MASK_SHIFT);
 	if(stream_irq){
 		if (trace)
-			dev_info(dp->dev, "dp-irq %u AHB2 raw=%#x write ack=%#x", trace, raw,
+			dev_dbg(dp->dev, "dp-irq %u AHB2 raw=%#x write ack=%#x", trace, raw,
 				 stream_irq);
 		qcom_dp_ack_ahb(dp,REG_DP_INTR_STATUS2,DP_STREAM_IRQS,stream_irq);
 		handled=true;
 	}
 	if (trace)
-		dev_info(dp->dev, "dp-irq %u AHB2 raw=%#x acked=%#x", trace, raw, stream_irq);
+		dev_dbg(dp->dev, "dp-irq %u AHB2 raw=%#x acked=%#x", trace, raw, stream_irq);
 	if (trace && dp->ahb.length >= REG_DP_INTR_STATUS5 + sizeof(uint32_t))
-		dev_info(dp->dev, "dp-irq %u MST VCPF raw=%#x", trace,
+		dev_dbg(dp->dev, "dp-irq %u MST VCPF raw=%#x", trace,
 			 qcom_dp_ahb_read(dp, REG_DP_INTR_STATUS5));
 	if (trace)
-		dev_info(dp->dev, "dp-irq %u read AUX HPD status", trace);
+		dev_dbg(dp->dev, "dp-irq %u read AUX HPD status", trace);
 	hpd=qcom_dp_aux_read(dp,REG_DP_HPD_INT_STATUS);
 	events=hpd&DP_HPD_IRQS;
 	if(events){
 		if (trace)
-			dev_info(dp->dev, "dp-irq %u HPD raw=%#x write ack=%#x", trace, hpd,
+			dev_dbg(dp->dev, "dp-irq %u HPD raw=%#x write ack=%#x", trace, hpd,
 				 events);
 		qcom_dp_aux_write(dp,REG_DP_HPD_INT_ACK,events);
 		if (trace)
-			dev_info(dp->dev, "dp-irq %u HPD raw=%#x acked=%#x", trace, hpd, events);
+			dev_dbg(dp->dev, "dp-irq %u HPD raw=%#x acked=%#x", trace, hpd, events);
 		if (dp->virtual_hpd) {
 			if (trace)
-				dev_info(dp->dev, "dp-irq %u return virtual HPD", trace);
+				dev_dbg(dp->dev, "dp-irq %u return virtual HPD", trace);
 			return true;
 		}
 		dp->connected=dp->variant->edp||(hpd&DP_HPD_STATE_MASK)==DP_HPD_STATE_CONNECTED;
@@ -75,7 +75,7 @@ bool qcom_dp_irq(unsigned irq,void*arg){
 		handled=true;
 	}
 	if (trace)
-		dev_info(dp->dev, "dp-irq %u return HPD=%#x events=%#x handled=%u", trace,
+		dev_dbg(dp->dev, "dp-irq %u return HPD=%#x events=%#x handled=%u", trace,
 			 hpd, events, handled);
 	return handled;
 }
@@ -339,7 +339,7 @@ void qcom_dp_hardware_init(qcom_dp*dp){
 	qcom_dp_ahb_write(dp,REG_DP_INTR_STATUS2,DP_STREAM_IRQS<<DP_INTR_ACK_SHIFT);
 	if(dp->ahb.length>=REG_DP_INTR_STATUS5+sizeof(uint32_t)){
 		if(dp->diagnostics)
-			dev_info(dp->dev,"DP inherited MST VCPF status %#x",
+			dev_dbg(dp->dev,"DP inherited MST VCPF status %#x",
 				qcom_dp_ahb_read(dp,REG_DP_INTR_STATUS5));
 		qcom_dp_ahb_write(dp,REG_DP_INTR_STATUS5,DP_MST_VCPF_IRQS<<DP_INTR_ACK_SHIFT);
 	}

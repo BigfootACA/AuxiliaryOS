@@ -73,13 +73,13 @@ int qcom_dp_diagnostic_probe(qcom_dp *dp)
 	for (unsigned int i = 0; i < QCOM_DP_MAX_STREAMS - 1; i++)
 		dp->streams[i].test_pattern = dp->test_pattern;
 	if (requested_stream1_port)
-		dev_info(dp->dev, "MST stream 1 port requested: %u", requested_stream1_port);
+		dev_dbg(dp->dev, "MST stream 1 port requested: %u", requested_stream1_port);
 	dp->diagnostics = requested_width || requested_pattern || requested_mst_port;
 	if (requested_mst_port)
-		dev_info(dp->dev, "MST terminal port requested: %u", requested_mst_port);
+		dev_dbg(dp->dev, "MST terminal port requested: %u", requested_mst_port);
 
 	if (requested_width || requested_pattern)
-		dev_info(dp->dev, "DP diagnostic: %u pixel/clock, checker %s",
+		dev_dbg(dp->dev, "DP diagnostic: %u pixel/clock, checker %s",
 			 dp->pixels_per_clock, dp->test_pattern ? "enabled" : "disabled");
 	return 0;
 }
@@ -229,7 +229,7 @@ int qcom_dp_tpg_start(qcom_dp *dp, const display_timing *mode)
 	dp->tpg_active = true;
 	qcom_dp_tpg_program(&dp->p0, values);
 	if (dp->dev)
-		dev_info(dp->dev, "DP stream 0 checker: %ux%u, %u kHz, %u pixel/clock",
+		dev_dbg(dp->dev, "DP stream 0 checker: %ux%u, %u kHz, %u pixel/clock",
 			 mode->hdisplay, mode->vdisplay, mode->clock_khz,
 			 qcom_dp_pixels_per_clock(dp));
 	return 0;
