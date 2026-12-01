@@ -86,6 +86,8 @@ struct scsi_command{
 	uint64_t crypt_dun[BLK_CRYPTO_DUN_ARRAY_SIZE];
 };
 
+/* The template carries a transport snapshot callback in this tree. */
+#define SCSI_HAS_MODE_SENSE_SNAPSHOT 1
 struct scsi_host_template{
 	/* UFS requires MODE SENSE(10), while older transports use (6) first. */
 	bool use_10_for_ms;
@@ -194,6 +196,7 @@ extern int scsi_normalize_unit_serial(
 	const uint8_t*data,size_t length,char*out,size_t out_size,
 	size_t*bad_offset,uint8_t*bad_value
 );
+#define SCSI_HAS_UNIT_SERIAL_NORMALIZER 1
 extern int scsi_read_capacity(scsi_device*device,uint64_t*blocks,uint32_t*sector_size);
 extern int scsi_read_blocks(scsi_device*device,uint64_t lba,uint32_t blocks,void*data);
 extern int scsi_write_blocks(scsi_device*device,uint64_t lba,uint32_t blocks,const void*data);

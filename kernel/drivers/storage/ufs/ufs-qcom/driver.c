@@ -196,7 +196,7 @@ static void qcom_ufs_propose_unit_serial(qcom_ufs*q){
 			&bad_offset,&bad_value);
 		if(r){
 			if(r==EPROTO)
-				dev_dbg(q->dev,"unit serial rejected byte %#02x at offset %zu",
+				dev_warn(q->dev,"unit serial rejected byte %#02x at offset %zu",
 					bad_value,bad_offset);
 			return;
 		}

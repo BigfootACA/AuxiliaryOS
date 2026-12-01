@@ -197,6 +197,36 @@ static int ufs_qcom_protocol_selftest(void){
 	check(qcom_ufs_prepare_utrd(&q,UFS_UTP_CMD_DEVICE_MANAGEMENT,UFS_UTP_DIR_NONE,0,NULL,NULL)==0,"prepare UFS device-management descriptor");
 	check(q.utrd->header[3]==UFS_UTP_CMD_DEVICE_MANAGEMENT<<4,"encode UFS device-management command type");
 	check(qcom_ufs_prepare_utrd(&q,UFS_UTP_CMD_DEVICE_MANAGEMENT+1U,UFS_UTP_DIR_NONE,0,NULL,NULL)==EINVAL,"reject invalid UFS command type");
+	#ifdef SCSI_HAS_MODE_SENSE_SNAPSHOT
+	{
+		static device snapshot_dev={.id="ufs-snapshot-test"};
+		static scsi_host snapshot_host={.template=&qcom_ufs_scsi_template,.hostdata=&q};
+		static scsi_device snapshot_scsi={.host=&snapshot_host,.lun=0};
+		scsi_command snapshot_cmd={.device=&snapshot_scsi,.cdb_len=10};
+		memzero(q.response,QCOM_UFS_UPIU_SIZE);
+		q.response[0]=UFS_UPIU_RESPONSE,q.response[1]=0x5aU;
+		q.utrd->header[8]=0x0bU;
+		q.mode_sense_snapshot_valid=false;
+		q.capabilities=0;
+		qcom_ufs_write(&q,UFS_REG_INTERRUPT_STATUS,0x11223344U);
+		qcom_ufs_write(&q,UFS_REG_CONTROLLER_STATUS,0x55667788U);
+		qcom_ufs_write(&q,UFS_REG_UTRL_DOORBELL,0xa5U);
+		snapshot_cmd.status=UFS_SCSI_STATUS_CHECK_CONDITION;
+		qcom_ufs_scsi_template.mode_sense_snapshot(&snapshot_scsi,&snapshot_cmd);
+		check(q.mode_sense_snapshot_valid&&
+			q.mode_sense_snapshot_response[0]==UFS_UPIU_RESPONSE&&
+			q.mode_sense_snapshot_response[1]==0x5aU&&
+			q.mode_sense_snapshot_ocs==0x0bU&&
+			q.mode_sense_snapshot_interrupt_status==0x11223344U&&
+			q.mode_sense_snapshot_controller_status==0x55667788U&&
+			q.mode_sense_snapshot_doorbell==0xa5U&&
+			snapshot_cmd.status==UFS_SCSI_STATUS_CHECK_CONDITION,
+			"snapshot a failed UFS MODE SENSE response before fallback");
+		(void)snapshot_dev;
+	}
+	#else
+	check(false,"snapshot a failed UFS MODE SENSE response before fallback");
+	#endif
 	r = blk_crypto_profile_init(&q.crypto_profile, 1);
 	check(!r, "allocate a software keyslot for UFS descriptor tests");
 	if (!r) {

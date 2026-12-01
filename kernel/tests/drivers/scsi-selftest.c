@@ -27,6 +27,13 @@
 #include"../../drivers/storage/block/block-partition-private.h"
 #include<kernel/fs/devtmpfs.h>
 
+#ifndef SCSI_HAS_UNIT_SERIAL_NORMALIZER
+extern int scsi_normalize_unit_serial(
+	const uint8_t*data,size_t length,char*out,size_t out_size,
+	size_t*bad_offset,uint8_t*bad_value
+)cdecl_attr(__weak__);
+#endif
+
 #define TEST_BLOCKS 32
 struct scsi_test_backend{
 	uint8_t data[TEST_BLOCKS*BLOCK_SECTOR_SIZE];
@@ -51,6 +58,16 @@ struct scsi_test_backend{
 	bool transport_wp;
 	unsigned mode_sense_6_calls;
 	unsigned mode_sense_10_calls;
+	uint8_t mode_sense_response[QCOM_UFS_UPIU_SIZE];
+	uint8_t mode_sense_ocs;
+	uint8_t mode_sense_snapshot_response[QCOM_UFS_UPIU_SIZE];
+	uint8_t mode_sense_snapshot_ocs;
+	uint8_t mode_sense_snapshot_status;
+	uint8_t mode_sense_failure_cdb[SCSI_MAX_CDB_SIZE];
+	unsigned mode_sense_failure_cdb_len;
+	int mode_sense_failure_error;
+	bool mode_sense_snapshot_valid;
+	bool mode_sense_failure_seen;
 	unsigned commands;
 };
 static struct scsi_test_backend backend;
@@ -101,7 +118,17 @@ static int test_queue(scsi_command*cmd){
 			return 0;
 		case SCSI_OP_MODE_SENSE_6:
 			backend.mode_sense_6_calls++;
-			if(backend.fail_mode_sense||backend.fail_mode_sense_6_only)return EIO;
+			if(backend.fail_mode_sense||backend.fail_mode_sense_6_only){
+				memzero(backend.mode_sense_response,sizeof(backend.mode_sense_response));
+				backend.mode_sense_response[0]=UFS_UPIU_RESPONSE;
+				backend.mode_sense_response[1]=(uint8_t)(backend.mode_sense_6_calls+
+					backend.mode_sense_10_calls);
+				backend.mode_sense_ocs=(uint8_t)(0xa0U+backend.mode_sense_6_calls+
+					backend.mode_sense_10_calls);
+				cmd->status=SCSI_STATUS_CHECK_CONDITION;
+				cmd->result=EIO;
+				return EIO;
+			}
 			if(cmd->data_len<4||(cmd->cdb[2]&0x3f)!=0x3f)RET(EINVAL);
 			memzero(data,cmd->data_len),data[0]=3;
 			data[2]=backend.write_protected?0x80:0;
@@ -109,7 +136,17 @@ static int test_queue(scsi_command*cmd){
 			return 0;
 		case SCSI_OP_MODE_SENSE_10:
 			backend.mode_sense_10_calls++;
-			if(backend.fail_mode_sense)return EIO;
+			if(backend.fail_mode_sense){
+				memzero(backend.mode_sense_response,sizeof(backend.mode_sense_response));
+				backend.mode_sense_response[0]=UFS_UPIU_RESPONSE;
+				backend.mode_sense_response[1]=(uint8_t)(backend.mode_sense_6_calls+
+					backend.mode_sense_10_calls);
+				backend.mode_sense_ocs=(uint8_t)(0xa0U+backend.mode_sense_6_calls+
+					backend.mode_sense_10_calls);
+				cmd->status=SCSI_STATUS_CHECK_CONDITION;
+				cmd->result=EIO;
+				return EIO;
+			}
 			if(cmd->data_len<8||(cmd->cdb[2]&0x3f)!=0x3f)RET(EINVAL);
 			memzero(data,cmd->data_len),data[0]=0,data[1]=7;
 			data[3]=backend.write_protected?0x80:0;
@@ -147,14 +184,37 @@ static scsi_host_template test_prepare_template;
 
 static scsi_host_template test_ufs_mode_template;
 
+#ifdef SCSI_HAS_MODE_SENSE_SNAPSHOT
+static void scsi_test_mode_sense_snapshot(scsi_device*d,const scsi_command*cmd){
+	(void)d;
+	memcpy(backend.mode_sense_snapshot_response,backend.mode_sense_response,
+		sizeof(backend.mode_sense_snapshot_response));
+	backend.mode_sense_snapshot_ocs=backend.mode_sense_ocs;
+	backend.mode_sense_snapshot_status=cmd->status;
+	backend.mode_sense_snapshot_valid=true;
+}
+
+static void scsi_test_mode_sense_failure(scsi_device*d,const uint8_t*cdb,
+	unsigned cdb_len,const uint8_t*sense,int error){
+	(void)d;
+	(void)sense;
+	backend.mode_sense_failure_cdb_len=MIN(cdb_len,(unsigned)sizeof(backend.mode_sense_failure_cdb));
+	memcpy(backend.mode_sense_failure_cdb,cdb,backend.mode_sense_failure_cdb_len);
+	backend.mode_sense_failure_error=error;
+	backend.mode_sense_failure_seen=true;
+}
+#endif
+
 static void scsi_test_ufs_mode_template_init(void){
 	/* Copy the real UFS template so the test also compiles on the parent. */
 	test_ufs_mode_template=qcom_ufs_scsi_template;
 	test_ufs_mode_template.name="synthetic-ufs-mode";
 	test_ufs_mode_template.queuecommand=test_queue;
-	test_ufs_mode_template.mode_sense_snapshot=NULL;
-	test_ufs_mode_template.mode_sense_failure=NULL;
+#ifdef SCSI_HAS_MODE_SENSE_SNAPSHOT
+	test_ufs_mode_template.mode_sense_snapshot=scsi_test_mode_sense_snapshot;
+	test_ufs_mode_template.mode_sense_failure=scsi_test_mode_sense_failure;
 	test_ufs_mode_template.write_protected=NULL;
+#endif
 }
 
 static void scsi_test_prepare_template_init(void){
@@ -162,9 +222,6 @@ static void scsi_test_prepare_template_init(void){
 	test_prepare_template.name="synthetic-ufs";
 	test_prepare_template.queuecommand=test_queue;
 	test_prepare_template.prepare_device=test_prepare_device;
-	test_prepare_template.mode_sense_snapshot=NULL;
-	test_prepare_template.mode_sense_failure=NULL;
-	test_prepare_template.write_protected=NULL;
 }
 
 static void scsi_test_serial(unsigned int*passed,unsigned int*failed){
@@ -189,20 +246,8 @@ static void scsi_test_serial(unsigned int*passed,unsigned int*failed){
 		char serial[BOARD_SERIAL_MAX];
 		size_t bad_offset=0;
 		uint8_t bad_value=0;
-		size_t start=0,end=cases[i].length,used=0;
-		int r=0;
-		while(start<end&&(cases[i].data[start]==' '||cases[i].data[start]==0))start++;
-		while(end>start&&(cases[i].data[end-1]==' '||cases[i].data[end-1]==0))end--;
-		if(end==start)r=EINVAL;
-		for(size_t index=start;!r&&index<end;index++)
-			if(cases[i].data[index]<0x20U||cases[i].data[index]>0x7eU){
-				bad_offset=index,bad_value=cases[i].data[index],r=EPROTO;
-			}
-		if(!r&&end-start>=sizeof(serial))r=ENOSPC;
-		if(!r){
-			for(size_t index=start;index<end;index++)serial[used++]=(char)cases[i].data[index];
-			serial[used]=0;
-		}
+		int r=scsi_normalize_unit_serial(cases[i].data,cases[i].length,
+			serial,sizeof(serial),&bad_offset,&bad_value);
 		bool good=cases[i].valid?
 			!r&&!strcmp(serial,cases[i].expected):
 			r==EPROTO&&bad_offset==cases[i].bad_offset&&bad_value==cases[i].bad_value;
@@ -692,6 +737,25 @@ static int scsi_selftest(void){
 				!ud->write_protected&&ud->write_protected_known&&
 				backend.mode_sense_10_calls==1&&backend.mode_sense_6_calls==0,
 				"UFS hosts use MODE SENSE(10) before the rejected six-byte form");
+			backend.fail_mode_sense=true;
+			backend.mode_sense_6_calls=0;
+			backend.mode_sense_10_calls=0;
+			backend.mode_sense_snapshot_valid=false;
+			backend.mode_sense_failure_seen=false;
+			check(scsi_mode_sense_write_protected(ud,&backend.transport_wp)==EIO&&
+#ifdef SCSI_HAS_MODE_SENSE_SNAPSHOT
+				backend.mode_sense_snapshot_valid&&
+				backend.mode_sense_snapshot_response[1]==2&&
+				backend.mode_sense_snapshot_ocs==0xa2&&
+				backend.mode_sense_snapshot_status==SCSI_STATUS_CHECK_CONDITION&&
+				backend.mode_sense_failure_seen&&backend.mode_sense_failure_error==EIO&&
+				backend.mode_sense_failure_cdb_len==6&&
+				backend.mode_sense_failure_cdb[0]==SCSI_OP_MODE_SENSE_6
+#else
+				false
+#endif
+				,"snapshot the final failed MODE SENSE UPIU, OCS and status");
+			backend.fail_mode_sense=false;
 			if(ud)scsi_device_put(ud);
 			(void)scsi_remove_host(uh);
 			scsi_host_free(uh);
