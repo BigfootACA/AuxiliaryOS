@@ -716,8 +716,17 @@ static int pci_iommu_run(const struct pci_iommu_input *input, bool retain_attach
 	test->stream_dma = dma_map_single(dma, test->stream, PAGE_SIZE, DMA_BIDIRECTIONAL);
 	test->stream_mapped = test->stream_dma != UINT64_MAX;
 	if (geometry) {
-		require(test, !test->stream_mapped && !dma_device_has_mappings(dma),
-			"identity streaming maps outside the aperture fail safely");
+		/* Like dma-iommu, a buffer outside the aperture gets an IOVA inside it. */
+		require(test, test->stream_mapped && test->stream_dma >= 0x18000000 &&
+			test->stream_dma + PAGE_SIZE - 1 <= 0x180fffff &&
+			iommu_iova_to_phys_device(dma, test->stream_dma + 53) ==
+				mm_virt_to_phys((uintn_t)test->stream + 53) &&
+			dma_device_has_mappings(dma) && iommu_detach_device(dma) == EBUSY,
+			"streaming maps outside the aperture remap inside it and pin DMA lifetime");
+		dma_unmap_single(dma, test->stream_dma, PAGE_SIZE, DMA_BIDIRECTIONAL);
+		test->stream_mapped = false;
+		require(test, iommu_iova_to_phys_device(dma, test->stream_dma + 53) == UINT64_MAX,
+			"unmapping releases the remapped IOVA");
 	} else {
 		require(test, test->stream_mapped && dma_device_has_mappings(dma) &&
 			iommu_detach_device(dma) == EBUSY, "streaming maps also pin native DMA lifetime");
