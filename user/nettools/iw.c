@@ -135,13 +135,13 @@ static int iw_interface_info(int bus,const char*name){
 	return 0;
 }
 
-static bool iw_scan_find_ssid(int bus,const char*phy_path,const uint8_t bssid[6],
+static bool iw_scan_find_ssid(int bus,const char*path,const uint8_t bssid[6],
 	int64_t frequency,char*out,size_t size){
 	ipcbus_result result={0};
 	ipcbus_shm_ref ref;
 	bool found=false;
 	void*address=NULL;
-	if(ipcbus_call_method(bus,phy_path,"ScanResults",NULL,&result)<0)return false;
+	if(ipcbus_call_method(bus,path,"ScanResults",NULL,&result)<0)return false;
 	if(!ipcbus_view_shm(ipcbus_view_get(result.value,"results"),&ref)||
 	   ipcbus_shm_map(&ref,false,&address)<0)goto done;
 	ipcbus_view list=ipcbus_view_root(address,ref.size,NULL);
@@ -167,7 +167,7 @@ done:
 }
 
 static int iw_link(int bus,const char*name){
-	char path[64],phy_path[64],ssid[64];
+	char path[64],ssid[64];
 	ipcbus_result state={0};
 	unsigned number;
 	const uint8_t*bssid;
@@ -186,9 +186,8 @@ static int iw_link(int bus,const char*name){
 	}
 	char text[18];
 	net_mac(bssid,6,text,sizeof(text));
-	snprintf(phy_path,sizeof(phy_path),"/kernel/wireless/phy%u",number);
 	printf("Connected to %s (on %s)\n",text,name);
-	if(iw_scan_find_ssid(bus,phy_path,bssid,iw_int(state.value,"frequency"),ssid,sizeof(ssid)))
+	if(iw_scan_find_ssid(bus,path,bssid,iw_int(state.value,"frequency"),ssid,sizeof(ssid)))
 		printf("\tSSID: %s\n",ssid);
 	printf("\tfreq: %lld\n",(long long)iw_int(state.value,"frequency"));
 	printf("\tauthentication: %s\n",iw_string(state.value,"authentication")?:"unknown");
@@ -197,7 +196,7 @@ static int iw_link(int bus,const char*name){
 }
 
 static int iw_scan(int bus,const char*name,const char*ssid){
-	char path[64],phy_path[64];
+	char path[64];
 	ipcbus_result result={0},shm={0};
 	unsigned number;
 	ipcbus_writer writer;
@@ -207,7 +206,6 @@ static int iw_scan(int bus,const char*name,const char*ssid){
 	void*address=NULL;
 	int r=0;
 	if((r=iw_find_interface(bus,name,&number,path,sizeof(path)))!=0)return r;
-	snprintf(phy_path,sizeof(phy_path),"/kernel/wireless/phy%u",number);
 	if((subscription=ipcbus_subscribe(bus,path,"Events",iw_scan_event,
 		&wait))<0)return errno;
 	(void)subscription;
@@ -218,7 +216,7 @@ static int iw_scan(int bus,const char*name,const char*ssid){
 		ipcbus_write_string(&writer,ssid);
 		ipcbus_write_map_end(&writer);
 	}
-	r=ipcbus_call_method_writer(bus,phy_path,"Scan",&writer,&result);
+	r=ipcbus_call_method_writer(bus,path,"Scan",&writer,&result);
 	ipcbus_writer_fini(&writer);
 	if(r<0){r=errno;ipcbus_close(subscription);return r;}
 	if(result.status<0){r=-result.status;ipcbus_result_release(bus,&result);ipcbus_close(subscription);return r;}
@@ -236,7 +234,7 @@ static int iw_scan(int bus,const char*name,const char*ssid){
 	if(!wait.done)return ETIMEDOUT;
 	if(wait.error)return wait.error;
 	if(wait.status)return wait.status<0?-wait.status:wait.status;
-	if(ipcbus_call_method(bus,phy_path,"ScanResults",NULL,&shm)<0)return errno;
+	if(ipcbus_call_method(bus,path,"ScanResults",NULL,&shm)<0)return errno;
 	if(!ipcbus_view_shm(ipcbus_view_get(shm.value,"results"),&ref)||
 	   ipcbus_shm_map(&ref,false,&address)<0){r=errno;goto done;}
 	ipcbus_view list=ipcbus_view_root(address,ref.size,NULL);

@@ -67,7 +67,7 @@ int64_t netd_wifi_profile_signal(netd*n,netd_wifi*wifi,
 	if(!n||!wifi||!wifi->present||!profile||
 	   net_hex_decode(ssid_hex,ssid,sizeof(ssid),&ssid_len)||!ssid_len)
 		return INT64_MIN;
-	if(ipcbus_call_method(n->bus,wifi->phy,"ScanResults",NULL,&answer)<0)
+	if(ipcbus_call_method(n->bus,wifi->path,"ScanResults",NULL,&answer)<0)
 		return INT64_MIN;
 	if(answer.status>=0&&ipcbus_view_shm(ipcbus_view_get(answer.value,
 	   "results"),&ref)&&!ipcbus_shm_map(&ref,false,&map)){
@@ -681,7 +681,7 @@ static int wifi_scan(netd*n,netd_wifi*w,ipcbus_call*call,
 		ipcbus_write_array_end(&args);
 	}
 	ipcbus_write_map_end(&args);
-	r=ipcbus_call_method_writer(n->bus,w->phy,"Scan",&args,&answer);
+	r=ipcbus_call_method_writer(n->bus,w->path,"Scan",&args,&answer);
 	ipcbus_writer_fini(&args);
 	if(r<0){ipcbus_result_release(n->bus,&answer);return wifi_error(call,errno,"scan");}
 	if(answer.status<0){r=-answer.status;ipcbus_result_release(n->bus,&answer);
@@ -843,7 +843,7 @@ int netd_wifi_method(netd*n,netd_wifi*w,const char*name,ipcbus_call*call,
 	if(!w||!w->present)return wifi_error(call,ENOENT,"radio");
 	if(!netd_admin(msg))return wifi_error(call,EACCES,"root required");
 	if(!strcmp(name,"ScanResults")){
-		if(ipcbus_call_method(n->bus,w->phy,"ScanResults",NULL,&answer)<0)
+		if(ipcbus_call_method(n->bus,w->path,"ScanResults",NULL,&answer)<0)
 			return wifi_error(call,errno,"scan results");
 		if(answer.status<0){
 			r=-answer.status;ipcbus_result_release(n->bus,&answer);

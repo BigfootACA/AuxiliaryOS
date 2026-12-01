@@ -138,6 +138,11 @@ int main(void){
 	w=&n.wifi[0];
 	check(!strcmp(w->phy,WIRELESS "/phy0")&&!strcmp(w->path,WIRELESS "/wlan0"),
 		"a radio keeps its phy and interface object paths");
+	cJSON*profile=cJSON_Parse("{\"wifi\":{\"ssid_hex\":\"74657374\"}}");
+	scanned_at[0]=0;
+	(void)netd_wifi_profile_signal(&n,&n.wifi[0],profile);
+	check(!strcmp(scanned_at,WIRELESS "/wlan0"),"scan results are read from the interface object");
+	cJSON_Delete(profile);
 
 	radio_listed=false;
 	check(!netd_wifi_poll(&n)&&!n.wifi[0].present,"a radio the kernel no longer lists goes");
