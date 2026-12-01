@@ -1,10 +1,12 @@
 # Booting AuxOS from a running Android by kexec
 
 Design date: 2026-12-01. Source baseline: `0600aa64b` (`feature/feat-android-kexec`).
-Status: revision 2, for review by two non-author model families. Revision 1
-(`385cc4842`) was reviewed by DeepSeek V4 Flash; appendix A answers its nine
-findings. Revision 2 records the first jumps on the handheld (section 7),
-which drove most of the changes.
+Status: revision 3, for review by two non-author model families. Revision 1
+(`385cc4842`) was reviewed by DeepSeek V4 Flash (appendix A). Revision 2
+(`2fb9ae26b`) recorded the first jumps on the handheld (section 7) and was
+reviewed by DeepSeek V4 Flash and GPT-6 Luna; appendices B and C answer
+their nine and eight findings. Revision 3 describes the code through
+`9e80850a0`; its device stages (section 6) have not run yet.
 
 ## 1. Problem
 
@@ -73,8 +75,11 @@ First target: a handheld on a QCS7790 SoC (evidence under
 utils/android-kexec/
 	auxkexec.c, auxkexec.h, auxkexec-tramp.S, Kbuild   the module
 	auxkexec-load.c (+ libfdt)                          the static loader
+	ksym-insmod.c                                       insmod without KernelSU
+	kexec-file.c                                        kexec_file_load, for kernels with kexec
 	hello-payload.S                                     the test payload
 	build.sh                                            builds all of them
+	tests/host-test.sh                                  the loader's plans, on the host
 agents/qcs7790/run-kexec-80.sh, duo-ksu-load.sh         the handheld runner
 ```
 
@@ -106,34 +111,60 @@ pointers, no CFI type checks, no `kallsyms_lookup_name` at run time.
 | ioctl | Does |
 |---|---|
 | `PLAN` | declares every destination (address 4K aligned, length) before any page is allocated; each inside one memblock memory region, none overlapping |
-| `SEGMENT` | copies one declared destination's bytes into pages of the module's own, once |
-| `ARM` | checks every destination filled and every destination page reserved (4.2), builds the trampoline and its identity table, records the entry and tree addresses |
+| `SEGMENT` | copies one declared destination's bytes into pages of the module's own, once; the rest of the destination (an Image's BSS) is copied from a zero page |
+| `ARM` | checks every destination filled, claims and checks every destination page (4.2), builds the trampoline, its identity table and an empty table, records the entry and tree addresses |
 | `DISARM` | frees everything |
 
-A staging page, entry-list page, trampoline page or page-table page that
-lies inside a destination is set aside and another is allocated, so nothing
-the trampoline reads is overwritten before it is read; all lie below 2^39.
+Closing the file a plan was declared through, before `ARM`, frees that
+plan; an armed plan stays until `DISARM` or rmmod. A staging page, entry-list
+page, trampoline page or page-table page that lies inside a destination is
+set aside and another is allocated, so nothing the trampoline reads is
+overwritten before it is read; all lie below 2^39.
 
 ### 3.3 The loader
 
 `auxkexec-load -c CMDLINE IMAGE INITRAMFS` (as root):
 
-1. Reads `/sys/firmware/fdt` and edits a copy:
-   - `/chosen`: `bootargs`, `linux,initrd-start/end`; `kaslr-seed` and
-     `rng-seed` removed.
+1. Reads the live tree (`/sys/firmware/fdt`, `-l`) or `-t TREE`, which then
+   gets the live tree's memory nodes, and edits a copy:
+   - `/chosen`: `bootargs` = CMDLINE plus the bootloader parameters AuxOS
+     reads (`androidboot.serialno`, `androidboot.slot_suffix`,
+     `msm_drm.dsi_display0`, `mem`, more with `-p`), from `/proc/cmdline` or
+     `/proc/bootconfig`; `linux,initrd-start/end`. This boot's
+     `kaslr-seed`, `rng-seed`, `linux,uefi-*`, `linux,elfcorehdr` and
+     `linux,usable-memory*` are removed; the rest (`stdout-path` and the
+     like) is the bootloader's description of the board and stays.
    - Every `/reserved-memory` node without `reg` that a CMA area of that name
      backs gets `reg` = Android's placement (from
      `/sys/kernel/debug/cma/<node>/{base_pfn,count}`) and loses
-     `alloc-ranges`. AuxOS then reserves exactly what Android reserved.
+     `alloc-ranges`.
    - Every part of the tree's memory that Android's `/proc/iomem` does not
-     list as System RAM and no reserved-memory `reg` covers (a dynamic no-map
-     placement: ramoops, debug_kinfo, mem_dump) gets a memory reservation.
+     list as System RAM and no reserved-memory `reg` covers gets a memory
+     reservation: a dynamic `no-map` node was carved out of memory there
+     (ramoops, debug_kinfo, mem_dump).
+   - A dynamic node left with neither `reg` nor `no-map` (a plain carve-out,
+     or a CMA pool whose debugfs entry is missing) could be anywhere in RAM:
+     the loader refuses rather than let AuxOS place it anew.
 2. Refuses while `/sys/kernel/debug/dma_buf/bufinfo` lists a secure-heap
    buffer (memory lent to the TZ right now).
-3. Places the payloads as ABL does (3.4), checks each whole extent against
-   the tree's memory and every reservation (static, pinned and added), and
-   checks the Image header (`ARM\x64`, `image_size`).
-4. Declares, streams and arms.
+3. Checks the whole arm64 Image header: magic; `image_size` nonzero and not
+   below the file; little endian; 4K or unspecified page size; reserved flag
+   bits and fields zero; Image address minus `text_offset` 2 MB aligned.
+4. Places the payloads (3.4) and checks each whole extent against the tree's
+   memory and every reservation (static, pinned and added). `-f`, for tests
+   only, skips this step so that the module's checks alone decide.
+5. Declares, streams and arms.
+
+`/proc/iomem`'s indented `reserved` lines are not read. They are
+memblock reservations of every kind: the kernel image, its memmap, the
+bootloader's initramfs block, CMA. They do not mark dynamic placements, and
+the payloads go into some of them on purpose (3.4). Dynamic placements
+come from CMA (pinned), from holes in System RAM (`no-map`), or are refused.
+
+`tests/host-test.sh` runs the loader on the host against a Duo-like fixture
+(tree, iomem, CMA directory). It checks the placements, the hole
+reservation, the CMA pin, the refusals, the `/chosen` edits and each header
+check (28 checks).
 
 The jump itself is `setprop sys.powerctl reboot,auxkexec`: Android's init
 stops services, syncs and unmounts, then calls `reboot(RESTART2,
@@ -143,54 +174,81 @@ stops services, syncs and unmounts, then calls `reboot(RESTART2,
 
 | Payload | Destination | Why |
 |---|---|---|
-| Image | `0xa8080000`, `image_size` reserved | ABL's own placement for AuxOS (not 2 MB aligned; AuxOS boots from it today) |
-| initramfs | ends below `0xb8000000`, start 4K aligned | ABL's own placement; within 1 GiB of the Image |
-| tree | 2 MB aligned, below the initramfs | a free part of the same reserved block |
+| Image | `0xa8200000`, `image_size` | 2 MB aligned (`text_offset` 0), inside Android's kernel image `0xa8010000`-`0xab61ffff` |
+| initramfs | ends below `0xb8000000`, start 4K aligned | ABL's own placement, inside the bootloader's initramfs block |
+| tree | the 2 MB block below the initramfs's | the same block; a separate pageblock, so the two allocator claims cannot collide |
 
-All three lie in Android's kernel image or its reserved initramfs block, so
-every destination page is `PageReserved` in Android (4.2).
+Revision 2 used ABL's `0xa8080000`, which AuxOS tolerates but the boot
+protocol does not allow for `text_offset` 0.
 
 ## 4. The jump
 
 ### 4.1 Where it hooks and in what order
 
-A reboot notifier at the lowest priority runs after every other notifier,
-inside `kernel_restart_prepare()`. For the command `"auxkexec"` with an
-armed plan it does what `kernel_kexec()` does and never returns:
+A reboot notifier at the lowest priority runs last, inside
+`kernel_restart_prepare()`. For the command `"auxkexec"` with an armed plan,
+it finishes `kernel_restart_prepare()` and then does what `kernel_kexec()`
+does after it (`kernel/reboot.c:85-91`, `kernel/kexec_core.c:1272-1284`).
+It never returns:
 
-1. `migrate_to_reboot_cpu()`, `device_shutdown()`, `syscore_shutdown()`.
-2. `cpu_hotplug_enable()`: `migrate_to_reboot_cpu()` disabled hotplug, and
-   `kernel_kexec()` enables it again at the same point
-   (`kernel/kexec_core.c:1276-1284`). Nothing else runs after this but the
-   steps below.
-3. `remove_cpu()` for every other online CPU (PSCI `CPU_OFF` through
-   Gunyah), then require exactly one online CPU, the current one.
-4. Check every destination page again (4.2).
-5. `local_irq_disable()`, `local_daif_mask()`.
-6. Clean to PoC every page the module holds; invalidate the trampoline page
+1. `system_state = SYSTEM_RESTART`, `usermodehelper_disable()`,
+   `device_shutdown()`.
+2. `migrate_to_reboot_cpu()`, `syscore_shutdown()`.
+3. `cpu_hotplug_enable()`, then `smp_shutdown_nonboot_cpus(self)`: under the
+   CPU maps lock every other CPU goes down (PSCI `CPU_OFF` through Gunyah),
+   and hotplug is disabled again, so none can come back. This is
+   `machine_shutdown()`.
+4. Require one online CPU: this one, CPU 0, with MPIDR Aff0 0 (AuxOS's entry
+   refuses any other).
+5. Check every destination page again (4.2).
+6. Retire every GIC ITS (4.4).
+7. `local_irq_disable()`, `local_daif_mask()`.
+8. Clean to PoC every page the module holds; invalidate the trampoline page
    in the I-cache to PoU.
-7. Install the identity table (4.3) and branch to the trampoline's physical
+9. Install the identity table (4.3) and branch to the trampoline's physical
    address with an inline `br` (no indirect call, no CFI check).
 
 Before step 1 nothing has happened: a reboot,auxkexec without an armed plan
-returns and Android restarts normally. From step 1 on Android is shut down:
-any failure calls `emergency_restart()` instead of returning, so
-`device_shutdown()` and `syscore_shutdown()` never run twice.
+returns, and Android restarts normally. From step 1 on Android is shut down,
+so any failure calls `emergency_restart()` instead of returning, and
+`device_shutdown()` and `syscore_shutdown()` never run twice. The module
+parameter `fail_after_shutdown` takes that path right after step 2, to test it.
+
+The notifier runs with the reboot notifier chain's lock held for reading. A
+driver whose shutdown unregisters a reboot notifier would deadlock here.
+None did in the jumps so far; the P2 re-run (section 6) repeats the check.
 
 ### 4.2 Destination checks
 
-When arming and again in step 4: every destination page has a valid
-`struct page` that is `PageReserved` (the kernel image or a memblock
-reservation). A page the allocator handed out could be a live DMA buffer of
-a device whose shutdown did not stop it; a reserved page is never one.
+When arming, every destination page is one of two kinds:
+
+- *claimed*: a page the allocator owns is taken with
+  `alloc_contig_range()`, so nobody else holds or can get it until the jump.
+- *a boot block*: a reserved page inside the running kernel's own image
+  (`_text`-`_end`), or inside the bootloader's initramfs
+  (`/chosen/linux,initrd-start/end`).
+
+Any other reserved page is refused (`EADDRINUSE`): CMA, carveouts, Gunyah
+regions and memory lent away. `PageReserved` alone proves neither who owns
+a page nor that no device writes to it. Step 4.1.5 repeats the check.
+
+A remote processor keeps running across the jump inside its own carveout,
+which is never a destination. Devices that DMA into Android's RAM were
+stopped by `device_shutdown()`. A claimed page was free, so no device was
+given it. A stale SMMU mapping of a freed page is a driver bug that this
+design does not defend against.
 
 ### 4.3 The identity map
 
 One page holds a level-1 table (4K granule, 39-bit VA, level 1 maps 1 GB
 blocks) that maps the trampoline's 1 GB block as Normal memory, executable
-at EL1, identity. As `cpu_install_idmap()`: TTBR0 still holds the reserved
-table (TTBR0 PAN), the TLB is flushed, `TCR_EL1.T0SZ` set to 39 bits and
-`EPD0` cleared, then the table installed and the TLB flushed again.
+at EL1, identity. The order follows `cpu_install_idmap()`:
+
+1. An empty table goes into TTBR0. With hardware PAN, TTBR0 holds the last
+   task's tables, not a reserved one.
+2. The TLB is flushed.
+3. `TCR_EL1.T0SZ` is set to 39 bits and `EPD0` cleared.
+4. The identity table is installed and the TLB flushed again.
 
 ### 4.4 The trampoline
 
@@ -198,48 +256,95 @@ Position-independent, no stack:
 
 1. Stop the virtual and physical timers (`CNTV_CTL_EL0`, `CNTP_CTL_EL0`)
    and interrupt group 1 at the CPU interface (`ICC_IGRPEN1_EL1`).
-2. Turn the MMU and caches off (clear `SCTLR_EL1.M`, `C`, `I`; pointer
-   authentication and BTI enables go with the MMU), `ic iallu`.
+2. Write `SCTLR_EL1` = `0x30500800`, Linux's `INIT_SCTLR_EL1_MMU_OFF`: MMU,
+   caches, WXN, big endian, every pointer authentication enable and BTI
+   off. Read it back and require M, C, I, WXN, E0E, EE, EnIA, EnIB, EnDA,
+   EnDB, BT0 and BT1 clear. RES1 bits may read back either way, so they are
+   not compared. Then `ic iallu`.
 3. For each entry: `dc civac` the destination page (stale lines of
    Android's must not be written back over the copy later), copy 4K.
 4. `ic iallu`, `dsb sy`, `isb`.
-5. Turn the Gunyah watchdog off (SMC `0x86000005`, argument 2). AuxOS's
-   driver sets it up again (disable, set time, enable).
+5. Turn the Gunyah watchdog off (SMC `0x86000005`, argument 2). Success or
+   `NOT_SUPPORTED` (no watchdog) goes on. AuxOS's driver sets the watchdog
+   up again.
 6. `x0` = tree, `x1`..`x3` = 0, branch to the Image.
 
-The GIC distributor, redistributors and ITS are left to AuxOS, which
-reinitialises them and keeps the inherited LPI tables reserved, as after
-ABL; with group 1 off and the timers stopped nothing is signalled before.
+Where the trampoline cannot go on (a wrong SCTLR, or any other SMC result),
+it waits in WFI with interrupts masked. The watchdog, still on, then restarts
+the device into Android.
+
+The GIC handoff contract:
+
+- *Distributor and redistributors:* AuxOS clears every SPI's enable,
+  pending and active state, and every CPU's SGI/PPI state, at init
+  (`drivers/soc/intc/gic-common.c`, `gic-v3/lifecycle.c`,
+  `gic-v3/controller.c`).
+- *LPIs:* a redistributor that keeps `EnableLPIs` set has its inherited
+  `PROPBASER` and `PENDBASER` tables reserved before memory initialisation,
+  then reused (`gic-v3/boot-memory.c`, `gic-v3/controller.c`).
+- *ITS:* AuxOS drives none, and an enabled one keeps reading Android's
+  memory. Step 4.1.6 disables every `arm,gic-v3-its` and waits up to 1 s for
+  `GITS_CTLR.Quiescent`, as Linux's `its_force_quiescent()`. An ITS that
+  stays busy restarts the device.
+- Group 1 is off at the CPU interface until AuxOS's GIC init turns it on.
 
 ## 5. Running it on the handheld
 
-`run-kexec-80.sh NAME IMAGE INITRAMFS [CMDLINE]` from the host:
+`run-kexec-80.sh NAME IMAGE INITRAMFS [CMDLINE]` from the host. The handheld
+now hangs off the `.160` host; a `run-kexec-160.sh` port is needed first.
 
 1. Android must be up; KernelSU is loaded if `su` does not work
-   (`duo-ksu-load.sh`, driving the vendor setting over adb input).
-2. The module, loader and payloads are streamed through `su` into Android's
-   `/tmp` (tmpfs) and checked against the host's SHA-256. Nothing is
-   written to `/data`.
-3. insmod, load, arm; `setprop sys.powerctl reboot,auxkexec`.
-4. Observation without serial: the USB event times on the host. The USB
+   (`duo-ksu-load.sh`, driving the vendor setting over adb input), or the
+   module is loaded with `ksym-insmod`.
+2. The module, loader and payloads are streamed through `su` into
+   `/tmp/auxkexec`. Before anything is loaded, `stat -f -c %T` must say
+   `tmpfs`, and every file must match the host's SHA-256. Nothing is written
+   to `/data`.
+3. Before the jump, and again once Android is back, record the SHA-256 of
+   `boot_a`, `boot_b`, `vbmeta_a`, `vbmeta_b`, `misc` and the current slot.
+   The two records must match.
+4. insmod, load, arm; `setprop sys.powerctl reboot,auxkexec`.
+5. Observation without serial: the USB event times on the host. The USB
    disconnect marks `device_shutdown()`; the next enumeration's product
    tells Android (`18d1:4e11`), the bootloader or AuxOS (`1d6b:1040`).
-5. Android must come back with `boot_completed=1` (through AuxOS's own warm
+6. Android must come back with `boot_completed=1` (through AuxOS's own warm
    return, or a PSCI reset, or the user's long press).
 
 ## 6. Tests
 
+Everything from P1 on runs again on the exact revision 3 tip. The revision 2
+runs (section 7) do not count for the new code.
+
 | Stage | What | Pass |
 |---|---|---|
-| P1 | no jump: insmod, plan, stream, arm, disarm, rmmod; refused plans | done 2026-12-01, all as expected |
-| P2 | jump into `hello.Image` (waits N s, PSCI reset) | done, section 7 |
-| P3 | host: loader edits (pins, gaps, chosen) on the live tree | `fdtget` on `-o` output |
-| P4 | jump into AuxOS | AuxOS ADB on USB, then warm return to Android |
+| P0 | host: `tests/host-test.sh` | 28/28 (done on `9d9767633`) |
+| P1 | no jump. Load: every kallsyms symbol resolves, including `smp_shutdown_nonboot_cpus` and `__usermodehelper_disable`. Plan, stream, arm, disarm, rmmod. Close before arm, then a new PLAN succeeds. Refusals: `-f -a` into `linux,cma` (a reserved page outside the boot blocks) gives `EADDRINUSE` from the module; a plan outside memory gives `ERANGE` | each as stated |
+| P2a | `fail_after_shutdown=1`, then reboot,auxkexec | the "emergency restart" line on the console or pstore; Android back; no jump |
+| P2b | jump into `hello.Image` (turns the watchdog off, waits N s, PSCI reset) | the reset comes after N s, not at 30 s |
+| P3 | on the device: `auxkexec-load -n -o tree.dtb` | the pins and gaps as on the host; no refusal; `/chosen` as 3.3 |
+| P4 | jump into AuxOS | see below |
+
+P4 must show all of the following:
+
+- ADB on USB.
+- Both displays lit.
+- Touch and gamepad input events.
+- UFS: HS link, every LUN, and remote-processor firmware loaded from UFS.
+- `/proc/cmdline` carrying the bootloader parameters.
+- The boot trace kept in ramoops or logfs.
+- A warm return to Android.
+- The partition and slot record (5.3) unchanged.
+
+The second handheld (a 6.6.118 GKI) runs only after this, from its own
+installer session, with its own module build. The run is the same P1-P4 with
+the same record, and it waits for this revision's review.
 
 ## 7. What the jumps showed (2026-12-01)
 
-Times are from the USB disconnect to the next enumeration (Android); an
-ordinary restart takes about 17 s.
+These runs used revision 2's first module and payloads; none exercises the
+revision 3 code (section 6 lists what has to run again). Times are from the
+USB disconnect to the next enumeration (Android); an ordinary restart takes
+about 17 s.
 
 | Run | Payload | Gap | Reading |
 |---|---|---|---|
@@ -256,7 +361,15 @@ checkpoint stop reason: shutdown`).
 - AuxOS's display bring-up after Android's shutdown, not after ABL's
   splash: seen at P4.
 - A lent page outside CMA and the secure heaps (another `mem_buf` lender)
-  would not be pinned; the loader's checks cover what this Android lends.
+  would not be pinned. A dynamic one is refused (3.3), and a static one is a
+  reserved-memory `reg`, so AuxOS keeps it too. A page lent at runtime from
+  ordinary RAM is invisible to the loader.
+- Hardware state Android leaves inside a power domain that AuxOS turns on
+  only after resetting the block survives the reset. CM-Q87's UFS PHY was one
+  (fixed in AuxOS by `4e3e53ef0`); others may show at P4.
+- Symbols the module calls without an export (`smp_shutdown_nonboot_cpus`,
+  `__usermodehelper_disable`, `migrate_to_reboot_cpu`, ...) may be inlined
+  away by LTO in another GKI build; the load then fails cleanly (P1).
 - Why a watchdog ping without a fresh setup does not hold it off is not
   known; the design does not depend on it.
 
@@ -286,3 +399,72 @@ checkpoint stop reason: shutdown`).
    no-jump test's files on `/data/local/tmp` were removed.
 9. *Test plan.* Duo stages and no-serial observation (5, 6, 7). A second
    handheld runs through its own installer session (2.1).
+
+## Appendix B. Answers to DeepSeek V4 Flash, revision 2
+
+1. *CPU hotplug safety.* Accepted. `smp_shutdown_nonboot_cpus()` under the
+   CPU maps lock, which leaves hotplug disabled; then require one online CPU,
+   CPU 0, MPIDR Aff0 0 (4.1.3-4; `e004a1b69`).
+2. *Shutdown order.* Accepted. The notifier finishes
+   `kernel_restart_prepare()` (restart state, usermode helpers,
+   `device_shutdown()`) before `migrate_to_reboot_cpu()` and
+   `syscore_shutdown()`, in `kernel_kexec()`'s order. `fail_after_shutdown`
+   tests the emergency path after `syscore_shutdown()`: P2a (4.1;
+   `e004a1b69`). The remaining risk, the notifier chain's lock, is stated
+   in 4.1.
+3. *TTBR0.* Accepted: an empty table in TTBR0 and a TLB flush before TCR
+   changes (4.3; `9c6bcf99b`).
+4. *PAC/BTI.* `2c5ccf996` already writes the exact `0x30500800`. Revision 3
+   also reads back the bits that must be clear (4.4.2; `83972dcdf`).
+5. *PageReserved.* Accepted. Only claimed pages and reserved pages in the
+   two boot blocks are accepted (4.2; `bbe8a87af`). The negative ARM test
+   is P1: `-f` into `linux,cma`.
+6. *Dynamic no-map reservations.* Partly disputed. A `no-map` node is taken
+   out of memblock memory, so it is a hole between System RAM lines, not a
+   reserved child. `reserve_gaps()` keeps those holes; the Duo's live run
+   found one (`0x9ffdff000`), and every other hole is a static `reg`.
+   Reading the reserved children would reserve the kernel, its memmap and the
+   initramfs block (the destinations). The real gap was a non-`no-map`
+   dynamic node that is not CMA, or CMA without debugfs: now refused
+   (3.3; `9d9767633`). `tests/host-test.sh` covers a preserved hole, the
+   `b74c`/`b7e` placement and both refusals.
+7. *The jumps predate the code.* Accepted: section 7 says so, and section 6
+   lists P1-P4 to run again on the tip.
+8. *Test plan.* Accepted:
+   - tmpfs check, partition and slot record (5.2-5.3);
+   - display, input, UFS and ramoops/logfs checks at P4;
+   - the emergency test (P2a) and the negative ARM test (P1);
+   - the second handheld after this review (6).
+9. *Release leaks the plan.* Accepted: closing the plan's file before `ARM`
+   frees it (3.2; `0b101f281`).
+
+## Appendix C. Answers to GPT-6 Luna, revision 2
+
+1. *CPU shutdown race.* As B1.
+2. *Reboot hook phase.* As B2.
+3. *Final CPU and interrupt state.*
+   - SCTLR as B4.
+   - The watchdog SMC result is checked: success or `NOT_SUPPORTED` goes on;
+     anything else waits for the watchdog (4.4.5; `83972dcdf`).
+   - GIC contract (4.4): distributor and redistributors are reset by AuxOS,
+     and inherited LPI tables are reserved and reused. Every ITS is disabled
+     and must report Quiescent before the jump (`9e80850a0`).
+4. *PageReserved.* As B5. Quiescing devices is `device_shutdown()`'s job,
+   plus the ITS retirement. Remote processors keep running in carveouts that
+   are never destinations. The SMMU limit is stated in 4.2.
+5. *Dynamic reservations.* As B6. Unknown dynamic placements now fail
+   closed.
+6. *DT and command-line handoff.*
+   - `e49e35f3c` carries the bootloader parameters AuxOS reads (serial
+     number, slot suffix, display, memory size; more with `-p`).
+   - `/chosen` keeps the board description (`stdout-path` and the like) and
+     loses every host-only property: seeds, EFI pointers, crash-kernel
+     ranges (3.3; `9d9767633`).
+   - P4 checks the result on the device: `/proc/cmdline`, and firmware
+     loaded from UFS.
+7. *Image validation and tail.* Accepted:
+   - the whole header is checked;
+   - the Image moves to a 2 MB aligned `0xa8200000`;
+   - the module copies the rest of every destination from a zero page
+     (3.2-3.4; `0490425b8`).
+8. *Evidence and test plan.* As B7 and B8.
