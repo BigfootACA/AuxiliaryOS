@@ -165,6 +165,13 @@ void test_window_device_input(void){
 	check(target->ui_state==WINDOW_UI_PROBE_CANCELLED&&
 		target->ui_budget_ns==0&&target->ui_due_ns==0,
 		"failed event publication cancels and disables retained UI monitoring");
+	window_device_test_client_init(target,&windowdev,701);
+	window_device_test_client_init(other,&windowdev,702);
+	target->next=other;
+	windowdev.clients=target;
+	other->manager=true;
+	windowdev.manager=other;
+	windowdev.manager_generation=7;
 	target->ui_budget_ns=1000000000U;
 	target->event_tail=target->event_count=0;
 	other->event_tail=other->event_count=0;
