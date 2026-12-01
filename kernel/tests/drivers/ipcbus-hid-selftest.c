@@ -339,12 +339,16 @@ static void kiosk_hid_behavior_test(ipcbus_kconn*owner,hid_device*hid,
 	const char*session){
 	ipcbus_kconn*prefix=owner,*stale=NULL,*held=NULL;
 	ipcbus_ksub*subscription=NULL,*stale_subscription=NULL,*held_subscription=NULL;
+	char object_path[160],stale_session[160],held_session[160];
+	uint64_t stale_instance,held_instance;
 	file*raw=NULL;
 	uint8_t report[2]={1,0x6a},buffer[sizeof(report)];
 	hid_event_row event;
 	size_t read=0;
 	int r;
 	if(cmdline_lookup("kiosk_guard_behavior_test")<0)return;
+	check(!hid_ipcbus_path(hid,object_path,sizeof(object_path)),
+		"resolve the HID object path for owner-bound observers");
 	r=file_open(NULL,&raw,"/dev/hidraw0",FILE_READ|FILE_NONBLOCK);
 	if(r)raw=open_hidraw_fixture();
 	check(raw!=NULL,"open a real hidraw endpoint before kiosk transition");
@@ -352,9 +356,11 @@ static void kiosk_hid_behavior_test(ipcbus_kconn*owner,hid_device*hid,
 		IPCBUS_REG_PREFIX,2,&subscription),
 		"subscribe to every HID Events channel through the production prefix path");
 	check(!ipcbus_kconn_create(0,&stale)&&
-		!ipcbus_kconn_subscribe_ex(stale,"/kernel/hid",NULL,
+		!open_session(stale,object_path,stale_session,sizeof(stale_session),
+			&stale_instance)&&
+		!ipcbus_kconn_subscribe_ex(stale,stale_session,NULL,
 			IPCBUS_REG_PREFIX,3,&stale_subscription),
-		"create a second prefix observer that retains a stale queue");
+		"create an owner-bound second prefix observer that retains a stale queue");
 	drain_hid(prefix);
 	check(!hid_input_report(hid,report,sizeof(report)),
 		"deliver a HID report before kiosk transition");
@@ -363,9 +369,12 @@ static void kiosk_hid_behavior_test(ipcbus_kconn*owner,hid_device*hid,
 	check(stale&&!recv_event(stale,&event),
 		"a second prefix observer receives the HID event before transition");
 	check(!ipcbus_kconn_create(0,&held)&&
-		!ipcbus_kconn_subscribe_ex(held,"/kernel/hid",NULL,
+		!open_session(held,object_path,held_session,sizeof(held_session),
+			&held_instance)&&
+		!ipcbus_kconn_subscribe_ex(held,held_session,NULL,
 			IPCBUS_REG_PREFIX,4,&held_subscription),
-		"create a prefix observer whose queue survives until transition");
+		"create an owner-bound prefix observer whose queue survives until transition");
+	drain_hid(prefix);
 	if(raw){
 		check(file_read(raw,buffer,sizeof(buffer),&read)==0&&read==sizeof(buffer),
 			"hidraw read succeeds before kiosk transition");
@@ -379,6 +388,8 @@ static void kiosk_hid_behavior_test(ipcbus_kconn*owner,hid_device*hid,
 		"production kiosk transition fences HID and hidraw");
 	check(no_hid_event(prefix),
 		"transition clears the active prefix HID queue");
+	check(stale&&no_hid_event(stale),
+		"transition clears the stale prefix HID queue");
 	check(held&&no_hid_event(held),
 		"transition clears a second prefix HID queue before revoke returns");
 	ipcbus_view state;

@@ -24,7 +24,7 @@ static ipcbus_kmethod*kiosk_activate_method;
 static ipcbus_kmethod*kiosk_recover_method;
 
 extern void fbdev_kiosk_guard_transition(void);
-extern void hid_ipcbus_guard_transition(void);
+extern int hid_ipcbus_guard_transition(void);
 extern void hidraw_kiosk_guard_transition(void);
 extern void input_ipcbus_guard_transition(void);
 
@@ -38,11 +38,14 @@ static uint64_t kiosk_next(uint64_t value){
 	return value?:1;
 }
 
-static void kiosk_guard_fence_devices(void){
+static int kiosk_guard_fence_devices(void){
+	int result=0,r;
 	fbdev_kiosk_guard_transition();
-	hid_ipcbus_guard_transition();
+	r=hid_ipcbus_guard_transition();
+	if(r&&!result)result=r;
 	hidraw_kiosk_guard_transition();
 	input_ipcbus_guard_transition();
+	return result;
 }
 
 int kiosk_guard_status_get(kiosk_guard_status*status){
@@ -70,6 +73,7 @@ int kiosk_guard_input_check(bool synthetic){
 
 int kiosk_guard_activate(void){
 	uintn_t flags;
+	int r;
 	if(!kiosk_coordinator_capability_valid())return EPERM;
 	flags=spinlock_lock_irqsave(&kiosk_guard_lock);
 	if(kiosk_guard.state==KIOSK_GUARD_KIOSK_ACTIVE){
@@ -81,12 +85,13 @@ int kiosk_guard_activate(void){
 	kiosk_guard.display_epoch=kiosk_next(kiosk_guard.display_epoch);
 	kiosk_guard.input_epoch=kiosk_next(kiosk_guard.input_epoch);
 	spinlock_unlock_irqrestore(&kiosk_guard_lock,flags);
-	kiosk_guard_fence_devices();
-	return 0;
+	r=kiosk_guard_fence_devices();
+	return r;
 }
 
 int kiosk_guard_recover(void){
 	uintn_t flags;
+	int r;
 	if(!kiosk_coordinator_capability_valid())return EPERM;
 	flags=spinlock_lock_irqsave(&kiosk_guard_lock);
 	kiosk_guard.state=KIOSK_GUARD_RECOVERY_LOCKED;
@@ -94,12 +99,13 @@ int kiosk_guard_recover(void){
 	kiosk_guard.display_epoch=kiosk_next(kiosk_guard.display_epoch);
 	kiosk_guard.input_epoch=kiosk_next(kiosk_guard.input_epoch);
 	spinlock_unlock_irqrestore(&kiosk_guard_lock,flags);
-	kiosk_guard_fence_devices();
-	return 0;
+	r=kiosk_guard_fence_devices();
+	return r;
 }
 
 int kiosk_guard_boot_unavailable(void){
 	uintn_t flags=spinlock_lock_irqsave(&kiosk_guard_lock);
+	int r;
 	kiosk_guard.online_app_only=true;
 	kiosk_guard.profile=KIOSK_GUARD_PROFILE_ONLINE_ONLY;
 	kiosk_guard.state=KIOSK_GUARD_RECOVERY_LOCKED;
@@ -107,12 +113,13 @@ int kiosk_guard_boot_unavailable(void){
 	kiosk_guard.display_epoch=kiosk_next(kiosk_guard.display_epoch);
 	kiosk_guard.input_epoch=kiosk_next(kiosk_guard.input_epoch);
 	spinlock_unlock_irqrestore(&kiosk_guard_lock,flags);
-	kiosk_guard_fence_devices();
-	return 0;
+	r=kiosk_guard_fence_devices();
+	return r;
 }
 
 int kiosk_guard_boot_handoff(const kiosk_guard_boot_policy*policy){
 	uintn_t flags;
+	int r;
 	if(!policy||!policy->verified||
 		(!policy->kiosk&&!policy->online_only))
 		return kiosk_guard_boot_unavailable();
@@ -126,8 +133,8 @@ int kiosk_guard_boot_handoff(const kiosk_guard_boot_policy*policy){
 	kiosk_guard.display_epoch=kiosk_next(kiosk_guard.display_epoch);
 	kiosk_guard.input_epoch=kiosk_next(kiosk_guard.input_epoch);
 	spinlock_unlock_irqrestore(&kiosk_guard_lock,flags);
-	kiosk_guard_fence_devices();
-	return 0;
+	r=kiosk_guard_fence_devices();
+	return r;
 }
 
 int kiosk_guard_boot_init(void){

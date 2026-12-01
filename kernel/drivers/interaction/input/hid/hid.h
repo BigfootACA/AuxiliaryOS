@@ -239,7 +239,7 @@ extern void hidraw_kiosk_guard_transition(void);
 extern int hid_ipcbus_connect(hid_device*hid);
 extern void hid_ipcbus_disconnect(hid_device*hid);
 extern void hid_ipcbus_report(hid_device*hid,const uint8_t*data,size_t length);
-extern void hid_ipcbus_guard_transition(void);
+extern int hid_ipcbus_guard_transition(void);
 extern int hid_ipcbus_path(hid_device*hid,char*buffer,size_t size);
 
 #endif

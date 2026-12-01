@@ -25,6 +25,7 @@
 #define HID_SESSION_NAME "session"
 #define HID_EVENT_CAPACITY 64U
 #define HID_SESSION_PATH_MAX 160U
+#define HID_TRANSITION_TIMEOUT_MS 1000U
 
 typedef struct hid_report_packet hid_report_packet;
 
@@ -53,9 +54,13 @@ struct hid_session{
 	uint64_t instance;
 	uint64_t owner_bus;
 	uint64_t sequence;
+	uint64_t generation;
 	unsigned head;
 	unsigned tail;
+	unsigned in_flight;
 	uint64_t dropped;
+	spinlock in_flight_lock;
+	wait_queue in_flight_wait;
 	bool closed;
 	bool stopping;
 	bool wake_pending;
@@ -523,7 +528,7 @@ static int hid_session_close_call(ipcbus_kcall*call,void*priv){
 	spinlock_lock(&object->lock);
 	if(ipcbus_kcall_bus(call)!=session->owner_bus)r=EACCES;
 	else if((uint64_t)instance!=session->instance)r=ENOENT;
-	else session->closed=true;
+	else __atomic_store_n(&session->closed,true,__ATOMIC_RELEASE);
 	spinlock_unlock(&object->lock);
 	return r?-r:0;
 }
@@ -585,7 +590,7 @@ static void hid_session_gone(uint64_t bus,void*priv){
 	struct hid_ipcbus_object*object=session->object;
 	(void)bus;
 	spinlock_lock(&object->lock);
-	session->closed=true;
+	__atomic_store_n(&session->closed,true,__ATOMIC_RELEASE);
 	spinlock_unlock(&object->lock);
 	hid_session_queue_destroy(session);
 }
@@ -598,10 +603,13 @@ static void hid_session_wake_work(work_struct*work){
 		hid_device*hid;
 		hid_report_packet*packet;
 		uint64_t sequence;
+		uint64_t generation;
 		unsigned report_id;
+		ipcbus_kchannel*events;
+		bool send=false;
 		spinlock_lock(&object->lock);
 		if(kiosk_guard_input_check(false)){
-			session->closed=true;
+			__atomic_store_n(&session->closed,true,__ATOMIC_RELEASE);
 			session->head=session->tail=0;
 			session->wake_pending=false;
 			spinlock_unlock(&object->lock);
@@ -618,6 +626,11 @@ static void hid_session_wake_work(work_struct*work){
 		session->queue[session->tail]=NULL;
 		session->tail=(session->tail+1U)%HID_EVENT_CAPACITY;
 		sequence=++session->sequence;
+		generation=session->generation;
+		events=session->events;
+		spinlock_lock(&session->in_flight_lock);
+		session->in_flight++;
+		spinlock_unlock(&session->in_flight_lock);
 		report_id=hid->numbered[HID_INPUT_REPORT]&&packet->length?
 			packet->data[0]:0;
 		spinlock_unlock(&object->lock);
@@ -633,11 +646,20 @@ static void hid_session_wake_work(work_struct*work){
 		ipcbus_write_key(&w,"data");
 		ipcbus_write_blob(&w,packet->data,packet->length);
 		ipcbus_write_map_end(&w);
-		if(!ipcbus_writer_finish(&w,&data,&length)&&
-		   !kiosk_guard_input_check(false)&&session->events)
-			(void)ipcbus_kchannel_send(session->events,data,length);
+		if(!ipcbus_writer_finish(&w,&data,&length)){
+			if(generation==__atomic_load_n(&session->generation,
+				__ATOMIC_ACQUIRE)&&
+				!__atomic_load_n(&session->closed,__ATOMIC_ACQUIRE)&&
+				!__atomic_load_n(&session->stopping,__ATOMIC_ACQUIRE)&&
+				!kiosk_guard_input_check(false)&&events)send=true;
+			if(send)(void)ipcbus_kchannel_send(events,data,length);
+		}
 		ipcbus_writer_fini(&w);
 		hid_packet_put(packet);
+		spinlock_lock(&session->in_flight_lock);
+		if(session->in_flight&&!--session->in_flight)
+			wait_queue_wake_all(&session->in_flight_wait);
+		spinlock_unlock(&session->in_flight_lock);
 	}
 }
 
@@ -663,6 +685,8 @@ static int hid_session_create(struct hid_ipcbus_object*object,
 	int r;
 	if(!(session=zalloc(sizeof(*session))))return -ENOMEM;
 	INIT_WORK(&session->wake_work,hid_session_wake_work);
+	spinlock_init(&session->in_flight_lock);
+	session->in_flight_wait=wait_queue_initiator("hid-session-in-flight");
 	session->owner_bus=bus;
 	session->object=object;
 	hid_object_get(object);
@@ -708,6 +732,7 @@ static int hid_session_create(struct hid_ipcbus_object*object,
 		r=ENODEV;
 		goto fail;
 	}
+	session->generation=1;
 	session->next=object->sessions;
 	object->sessions=session;
 	spinlock_unlock(&object->lock);
@@ -724,7 +749,7 @@ static int hid_session_create(struct hid_ipcbus_object*object,
 	if(r==EINVAL)r=0;
 	if(r){
 		spinlock_lock(&object->lock);
-		session->closed=true;
+		__atomic_store_n(&session->closed,true,__ATOMIC_RELEASE);
 		spinlock_unlock(&object->lock);
 		hid_session_queue_destroy(session);
 	}
@@ -833,25 +858,52 @@ void hid_ipcbus_report(hid_device*hid,const uint8_t*data,size_t length){
 	hid_object_put(object);
 }
 
-void hid_ipcbus_guard_transition(void){
+int hid_ipcbus_guard_transition(void){
 	struct hid_ipcbus_object*object;
+	int result=0;
 	spinlock_lock(&hid_pointer_lock);
 	for(object=hid_objects;object;object=object->global_next){
+		uint64_t deadline=timer_read_milliseconds()+HID_TRANSITION_TIMEOUT_MS;
 		spinlock_lock(&object->lock);
 		for(struct hid_session*session=object->sessions;session;
 			session=session->next){
-			session->closed=true;
+			uint64_t generation=__atomic_add_fetch(&session->generation,1,
+				__ATOMIC_ACQ_REL);
+			if(!generation)__atomic_store_n(&session->generation,1,
+				__ATOMIC_RELEASE);
+			__atomic_store_n(&session->closed,true,__ATOMIC_RELEASE);
 			for(unsigned i=0;i<HID_EVENT_CAPACITY;i++){
 				hid_packet_put(session->queue[i]);
 				session->queue[i]=NULL;
 			}
 			session->head=session->tail=0;
 			session->wake_pending=false;
+			spinlock_lock(&session->in_flight_lock);
+			while(session->in_flight){
+				uint64_t now=timer_read_milliseconds();
+				if(now>=deadline){
+					log_error("HID guard transition timed out waiting for session %llu",
+						(unsigned long long)session->instance);
+					result=ETIMEDOUT;
+					break;
+				}
+				if(wait_queue_wait_guarded_uninterruptible_timeout(
+					&session->in_flight_wait,&session->in_flight_lock,
+					deadline-now)){
+					log_error("HID guard transition wait failed for session %llu",
+						(unsigned long long)session->instance);
+					result=ETIMEDOUT;
+					break;
+				}
+			}
+			spinlock_unlock(&session->in_flight_lock);
+			/* Revoke drains named, prefix, and monitor queues. */
 			ipcbus_kchannel_revoke(session->events);
 		}
 		spinlock_unlock(&object->lock);
 	}
 	spinlock_unlock(&hid_pointer_lock);
+	return result;
 }
 
 static void hid_object_members_destroy(struct hid_ipcbus_object*object){
@@ -979,7 +1031,7 @@ void hid_ipcbus_disconnect(hid_device*hid){
 	object->removed=true;
 	for(struct hid_session*session=object->sessions;session;
 	    session=session->next){
-		session->closed=true;
+	__atomic_store_n(&session->closed,true,__ATOMIC_RELEASE);
 		hid_session_queue_destroy(session);
 	}
 	spinlock_unlock(&object->lock);
