@@ -144,6 +144,18 @@ static int run_activity(int package_root,const char*activity_path,const char*req
 		if(read_package(package_root,ui.scripts[i].path,
 			&ui.scripts[i].source,&ui.scripts[i].length)<0){package_cleanup(&ui);return -1;}
 	struct aux_lv_app_host host={.title="Package",.width=360,.height=280,.build=package_build,.tick=package_tick,.cleanup=package_cleanup,.opaque=&ui,.once=true};
+	shell_prefs prefs;
+	gui_window_caps caps;
+	uint32_t dpi;
+	shell_prefs_init(&prefs);
+	(void)shell_prefs_load(&prefs,NULL);
+	host.dpi=prefs.dpi;
+	dpi=aux_lv_app_output_dpi(host.output,host.dpi,&caps);
+	host.dpi=dpi;
+	host.width=shell_prefs_scale(host.width,dpi);
+	host.height=shell_prefs_scale(host.height,dpi);
+	if(caps.width&&host.width>caps.width)host.width=caps.width;
+	if(caps.height&&host.height>caps.height)host.height=caps.height;
 	int result=aux_lv_app_run(&host);return result<0?-1:0;
 }
 int apphost_main(int argc,char**argv){uid_t uid;gid_t gid;
