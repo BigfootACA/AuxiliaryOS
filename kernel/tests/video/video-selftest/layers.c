@@ -609,7 +609,7 @@ void test_window_borders(void){
 			test.flushed.d.x==10&&test.flushed.d.y==10;
 		check(full_refresh,
 			"full compositor commit damages and flushes the complete output");
-		if(full_refresh)log_info("PASS: full compositor commit damages and flushes the complete output");
+		if(full_refresh)log_debug("PASS: full compositor commit damages and flushes the complete output");
 	}
 	check(
 		window_get_info(first,&info)==0&&info.config.width==3&&

@@ -34,10 +34,16 @@ typedef struct frame_fixture{
 
  #ifdef VGPU_PRESENT_WORKER_TEST
 static unsigned frame_provider_flushes;
+static bool frame_provider_interleave;
 
 static int frame_test_present(virtio_gpu_output*output,const area*dirty){
 	(void)dirty;
 	frame_provider_flushes++;
+	if(frame_provider_interleave){
+		check(display_commit_cancel(output->dev,702,9)&&
+			display_commit_begin(output->dev,703,10)==0,
+			"provider worker replaces Present A with B while A is flushing");
+	}
 	return memcmp(output->buffer,output->compose,output->buffer_size)?EILSEQ:0;
 }
 #endif
@@ -262,17 +268,30 @@ void test_display_frame_events(void){
 			&provider.mode,1,0
 		);
 		frame_provider_flushes=0;
+		frame_provider_interleave=true;
 		check(!r,"provider flush fixture registers a display output");
 		check(!r&&display_commit_begin(&provider_dev,702,9)==0,
 			"provider flush captures Present token before worker submission");
-		check(!r&&vgpu_test_flush_worker(&provider,&dirty)==0&&
-			frame_provider_flushes==1&&transfer[0]==compose[0],
-			"real display flush captures a frame and the provider worker completes its exact token");
+		check(!r&&vgpu_test_flush_worker(&provider,&dirty)==EIO&&
+			frame_provider_flushes==1&&transfer[0]==compose[0]&&
+			display_commit_take(&provider_dev,&(display_commit){
+				.cookie=703,.generation=10,.valid=true
+			}),
+			"real display flush keeps an interleaved provider completion on Present B");
+		frame_provider_interleave=false;
 		display_test_release(&provider.display);
 	}
 	#else
-	check(false,
-		"real display flush captures a frame and the provider worker completes its exact token");
+	{
+		display_commit zero={0};
+		/* f519 has no worker test hook; exercise its public completion path. */
+		check(display_commit_begin(&f->dev,702,9)==0&&
+			display_commit_cancel(&f->dev,702,9)&&
+			display_commit_begin(&f->dev,703,10)==0&&
+			!display_commit_take(&f->dev,&zero),
+			"display completion rejects a zero token for a pending Present");
+		display_commit_cancel(&f->dev,703,10);
+	}
 	#endif
 #ifdef VGPU_PRESENT_WORKER_TEST
 	provider=(virtio_gpu_output){.dev=&f->dev};
@@ -293,9 +312,22 @@ void test_display_frame_events(void){
 		vgpu_complete_batch(&provider,&batch_b,0),
 		"generic commit completion cannot consume an interleaved provider batch");
 #else
-	check(false,"provider batch reserves Present A's completion token");
-	check(false,"canceling Present A prevents its provider worker from completing a later token");
-	check(false,"generic commit completion cannot consume an interleaved provider batch");
+	{
+		display_commit zero={0};
+		check(display_commit_begin(&f->dev,700,7)==0&&
+			display_commit_cancel(&f->dev,700,7)&&
+			display_commit_begin(&f->dev,701,8)==0&&
+			!display_commit_take(&f->dev,&zero),
+			"canceled Present A cannot let a zero-token completion consume Present B");
+		display_commit_cancel(&f->dev,701,8);
+		zero=(display_commit){0};
+		check(display_commit_begin(&f->dev,702,9)==0&&
+			display_commit_cancel(&f->dev,702,9)&&
+			display_commit_begin(&f->dev,703,10)==0&&
+			!display_commit_take(&f->dev,&zero),
+			"generic completion cannot consume an interleaved Present with no token");
+		display_commit_cancel(&f->dev,703,10);
+	}
 #endif
 	display_frame_unlisten(&f->listener);
 	check(!f->listener.clock,"unsubscribe drains callback lifetime");

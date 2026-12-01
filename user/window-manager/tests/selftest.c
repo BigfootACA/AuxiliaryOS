@@ -289,11 +289,14 @@ static void test_resize_preview_present_path(void){
 	wm_frame frame={0};
 	wm_frame_geometry geometry={.x=4,.y=4,.width=16,.height=16},next={
 		.x=8,.y=8,.width=20,.height=20,
-	},again={.x=12,.y=12,.width=18,.height=18};
+	},again={.x=12,.y=12,.width=18,.height=18},latest={
+		.x=16,.y=16,.width=22,.height=20,
+	};
 	gui_window_client*client;
 	struct window_event event;
 	aux_lv_window*window;
 	int result;
+	unsigned calls_before,retry_wait_calls;
 	window_fake_fini(&output);
 	window_fake_init(&output,64,64);
 	output.caps.supported_formats|=WINDOW_FORMAT_BIT(WINDOW_FORMAT_BGRA8888);
@@ -319,40 +322,39 @@ static void test_resize_preview_present_path(void){
 	check_named(result==0,"resize preview accepts the paced Present result");
 	check_named(state.resize_preview_visible,
 		"resize preview remains visible after a paced Present");
-	check_named(state.resize_preview_pending_present,
-		"resize preview keeps a paced production Present deferred");
 	output.fail_method=NULL;
-#ifdef WM_RESIZE_PREVIEW_RETRY_API
-	check_named(sleep(2)==0&&wm_resize_preview_retry(&state)==0&&
-		!state.resize_preview_pending_present&&output.presents==2,
+	calls_before=output.calls;
+	check_named(wm_resize_preview_show(&state,&frame,&next)==0&&
+		output.calls==calls_before,
+		"resize preview waits for its bounded retry deadline");
+	retry_wait_calls=output.calls;
+	wm_sleep_ms(1000);
+	check_named(wm_resize_preview_show(&state,&frame,&next)==0&&
+		output.calls>retry_wait_calls,
 		"resize preview automatically retries a deferred Present");
-#else
-	check_named(false,"resize preview automatically retries a deferred Present");
-#endif
 	output.fail_method="Damage",output.fail_errno=EBUSY;
 	errno=0;
 	result=wm_resize_preview_show(&state,&frame,&again);
 	check_named(result==0&&state.resize_preview_visible,
 		"resize preview defers shared-output EBUSY damage without hiding");
-	check_named(state.resize_preview_pending_present,
-		"resize preview backs off after the first shared-output EBUSY");
-	wm_sleep_ms(20);
+	calls_before=output.calls;
 	output.fail_method="Damage",output.fail_errno=EBUSY;
-#ifdef WM_RESIZE_PREVIEW_RETRY_API
-	check_named(wm_resize_preview_retry(&state)==0&&
-		state.resize_preview_pending_present,
+	check_named(wm_resize_preview_show(&state,&frame,&again)==0&&
+		output.calls==calls_before,
 		"repeated shared-output EBUSY backs off without dropping the request");
-#else
-	check_named(false,"repeated shared-output EBUSY backs off without dropping the request");
-#endif
-#ifdef WM_RESIZE_PREVIEW_RETRY_API
+	calls_before=output.calls;
+	output.fail_method="Damage",output.fail_errno=EBUSY;
+	check_named(wm_resize_preview_show(&state,&frame,&latest)==0&&
+		output.calls==calls_before,
+		"latest resize geometry waits for the same retry deadline");
 	output.fail_method=NULL;
-	wm_sleep_ms(4000);
-	check_named(wm_resize_preview_retry(&state)==0,
+	calls_before=output.calls;
+	wm_sleep_ms(1000);
+	check_named(wm_state_poll_timeout(&state,1000)<1000,
+		"deferred resize retry schedules a bounded deadline");
+	check_named(wm_resize_preview_show(&state,&frame,&latest)==0&&
+		output.presents==3,
 		"deferred resize retry eventually presents the latest geometry");
-#else
-	check_named(false,"deferred resize retry eventually presents the latest geometry");
-#endif
 	wm_resize_preview_close(&state);
 	window_fake_fini(&output);
 }

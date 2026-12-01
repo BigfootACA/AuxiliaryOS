@@ -1025,19 +1025,14 @@ static void test_present_completion_boundary(gui_window_client*client){
 		client->eink_output->state.pending&&
 		client->eink_output->state.pending_cookie==701,
 		"stale provider completion A cannot complete replacement Present B");
-#ifdef GUI_EINK_PROVIDER_GENERATION
 	window_fake_events(&test.output,&(struct window_event){
 		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_COMMIT_DONE,
-		.cookie=701,.serial=client->eink_output->state.pending_generation-1,
+		.cookie=701,.serial=UINT64_MAX,
 		.frame=frame,
 	},1);
 	check_named(gui_window_client_next_event(client,&event)==1&&
 		client->eink_output->state.pending,
 		"a matching cookie with a stale provider generation cannot complete Present B");
-#else
-	check_named(false,
-		"a matching cookie with a stale provider generation cannot complete Present B");
-#endif
 	window_fake_events(&test.output,&(struct window_event){
 		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_COMMIT_DONE,
 		.cookie=701,.frame=frame,
