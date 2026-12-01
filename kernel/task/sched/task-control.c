@@ -108,7 +108,6 @@ void schedule(void){
 	uintn_t switch_irq_flags;
 	if(unlikely(!sched_is_enabled()))return;
 	sched_wake_expired();
-	sched_reap();
 	prev=task_current();
 	cpu*binding=prev?__atomic_load_n(&prev->bound_cpu,__ATOMIC_ACQUIRE):NULL;
 	bool same_cpu=!binding||binding==cpu_get_current();
@@ -408,6 +407,7 @@ int task_detach(task*t){
 		RET(EBUSY);
 	}
 	t->detached=true;
+	sched_reap_note_locked(t);
 	sched_lock_release();
 	return 0;
 }

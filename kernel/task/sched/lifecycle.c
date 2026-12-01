@@ -174,6 +174,7 @@ static void task_zap_pid_namespace(task*init,pid_namespace*ns){
 			if(c==init||c->state==TASK_DEAD||!task_pid_nr(c,ns))continue;
 			members++;
 			c->detached=true;
+			sched_reap_note_locked(c);
 			if((c->state==TASK_ZOMBIE&&!c->oncpu)||!task_get(c))continue;
 			kills[n++]=c;
 		}while(n<GROUP_KILL_BATCH&&(l=list_next(l)));
@@ -359,6 +360,7 @@ static noreturn void task_exit_common(int code,int sig){
 			else c->ns_ppid=0;
 			if(!heir){
 				c->detached=true;
+				sched_reap_note_locked(c);
 				continue;
 			}
 			// one that ended already has to be told of to its new parent
@@ -1065,13 +1067,18 @@ static int reaper_main(void*arg){
 	return 0;
 }
 
-// wake the reaper; task destruction must not run in the scheduler path
-void sched_reap(void){
-	if(__atomic_load_n(&sched_zombie_count,__ATOMIC_ACQUIRE)==0)return;
-	sched_lock_acquire();
+/*
+ * Wakes the reaper for a task it can free now: a detached zombie off its
+ * cpu. Called under sched_lock where a task becomes one, its last switch
+ * (sched_post_switch) or the detach of a task that has ended, so the reaper
+ * runs once per task it frees. A zombie its parent waits for or its owner
+ * joins never wakes it: woken on every schedule() while one of those stood,
+ * it scanned every task under sched_lock and found nothing, without end.
+ */
+void sched_reap_note_locked(task*t){
+	if(t->state!=TASK_ZOMBIE||!t->detached||t->oncpu||t->reaped)return;
 	sched_reap_pending=true;
 	wait_queue_wake_all_locked(&sched_reap_wait);
-	sched_lock_release();
 }
 
 static void sched_reaper_start(void){
