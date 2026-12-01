@@ -40,6 +40,7 @@ extern void device_shutdown(void);
 extern int remove_cpu(unsigned int cpu);
 extern void dcache_clean_inval_poc(unsigned long start, unsigned long end);
 extern bool memblock_is_region_memory(phys_addr_t base, phys_addr_t size);
+extern void emergency_restart(void);
 
 /* The trampoline, position independent, from auxkexec-tramp.S. */
 extern const char auxkexec_tramp[], auxkexec_tramp_end[];
@@ -219,6 +220,25 @@ static bool addr_in_ranges(u64 addr)
 	return false;
 }
 
+/*
+ * Every destination page must be one no device can be writing to: part of
+ * the kernel image or a memblock reservation (PageReserved), never a page the
+ * allocator handed out, which could be a live DMA buffer.
+ */
+static int check_destinations(void)
+{
+	for (unsigned int i = 0; i < range_count; i++)
+		for (u64 pa = ranges[i].start; pa < ranges[i].end; pa += PAGE_SIZE) {
+			unsigned long pfn = PHYS_PFN(pa);
+
+			if (!pfn_valid(pfn) || !PageReserved(pfn_to_page(pfn))) {
+				pr_err("auxkexec: destination page %#llx is not reserved\n", pa);
+				return -EADDRINUSE;
+			}
+		}
+	return 0;
+}
+
 /* The trampoline page and a level-1 identity table for its 1 GB block. */
 static int prepare_jump(void)
 {
@@ -276,6 +296,8 @@ static long auxkexec_ioctl(struct file *file, unsigned int cmd, unsigned long ar
 		for (unsigned int i = 0; i < range_count; i++)
 			if (!ranges[i].filled)
 				r = -ENODATA;
+		if (!r)
+			r = check_destinations();
 		if (r)
 			break;
 		r = prepare_jump();
@@ -320,11 +342,18 @@ static void __noreturn jump(void)
 		clean_page(page);
 	icache_inval_pou((unsigned long)page_address(tramp_page),
 			 (unsigned long)page_address(tramp_page) + PAGE_SIZE);
-	/* identity-map the trampoline in TTBR0, 39-bit, then go there */
+	/*
+	 * Identity-map the trampoline in TTBR0, 39-bit, then go there. As
+	 * Linux's cpu_install_idmap(): no walks through TTBR0 while TCR
+	 * changes (it holds the reserved table here, TTBR0 PAN), TLB flushed,
+	 * then the idmap installed and the TLB flushed again.
+	 */
+	local_flush_tlb_all();
 	tcr = read_sysreg(tcr_el1);
 	tcr &= ~(TCR_EPD0_MASK | TCR_T0SZ_MASK);
 	tcr |= TCR_T0SZ(39);
 	write_sysreg(tcr, tcr_el1);
+	isb();
 	write_sysreg(phys_to_ttbr(page_to_phys(pgd_page)), ttbr0_el1);
 	isb();
 	local_flush_tlb_all();
@@ -363,10 +392,18 @@ static int auxkexec_reboot(struct notifier_block *nb, unsigned long action, void
 	for_each_online_cpu(cpu)
 		if (cpu != self && remove_cpu(cpu))
 			pr_emerg("auxkexec: cpu %u did not go down\n", cpu);
-	if (num_online_cpus() != 1) {
-		mutex_unlock(&auxkexec_lock);
-		pr_emerg("auxkexec: %u CPUs still online; restarting instead\n", num_online_cpus());
-		return NOTIFY_DONE;
+	/*
+	 * Android is shut down past this point: returning would run
+	 * device_shutdown() and syscore_shutdown() a second time. Any failure
+	 * from here restarts at once instead.
+	 */
+	if (num_online_cpus() != 1 || self != cpumask_first(cpu_online_mask)) {
+		pr_emerg("auxkexec: %u CPUs still online; emergency restart\n", num_online_cpus());
+		emergency_restart();
+	}
+	if (check_destinations()) {
+		pr_emerg("auxkexec: a destination is no longer reserved; emergency restart\n");
+		emergency_restart();
 	}
 	pr_emerg("auxkexec: entering AuxOS at %#llx, tree %#llx\n", entry_addr, dtb_addr);
 	local_irq_disable();

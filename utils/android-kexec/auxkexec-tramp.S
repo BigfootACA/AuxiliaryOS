@@ -5,10 +5,12 @@
  *	x0 = the physical address of the first entry-list page
  *	x1 = the Image's physical address
  *	x2 = the tree's physical address
- * It turns the MMU and caches off, then for each entry cleans and invalidates
+ * It stops the timers and interrupt group 1, turns the MMU and caches off,
+ * then for each entry cleans and invalidates
  * the destination page (stale lines from Android must not be written back
- * over the copy later), copies the page, and finally enters the Image as the
- * arm64 boot protocol asks. Position independent; no stack.
+ * over the copy later), copies the page, turns the Gunyah watchdog off, and
+ * finally enters the Image as the arm64 boot protocol asks. Position
+ * independent; no stack.
  */
 #include <linux/linkage.h>
 
@@ -17,8 +19,13 @@
 	.globl auxkexec_tramp
 	.globl auxkexec_tramp_end
 auxkexec_tramp:
-	mov	x10, x1			/* the Image */
-	mov	x11, x2			/* the tree */
+	mov	x20, x1			/* the Image (x19+ survive the SMCs below) */
+	mov	x21, x2			/* the tree */
+	/* nothing of Android's may fire once AuxOS unmasks: timers off, group 1 off */
+	msr	cntv_ctl_el0, xzr
+	msr	cntp_ctl_el0, xzr
+	msr	S3_0_C12_C12_7, xzr		/* ICC_IGRPEN1_EL1 */
+	isb
 	/* MMU, D-cache and I-cache off; with them go PAC and BTI */
 	mrs	x4, sctlr_el1
 	mov	x5, #(1 << 0) | (1 << 2)	/* M, C */
@@ -56,9 +63,19 @@ auxkexec_tramp:
 	ic	iallu
 	dsb	sy
 	isb
-	mov	x0, x11
+	/*
+	 * The Gunyah watchdog would bite AuxOS about 30 s after Android's last
+	 * pet, and a ping alone does not hold it off: turn it off, AuxOS's
+	 * driver sets it up again (SMCCC vendor hyp 0x86000005, arg 2).
+	 */
+	movz	w0, #0x0005
+	movk	w0, #0x8600, lsl #16
+	mov	x1, #2
+	mov	x2, xzr
+	smc	#0
+	mov	x0, x21
 	mov	x1, xzr
 	mov	x2, xzr
 	mov	x3, xzr
-	br	x10
+	br	x20
 auxkexec_tramp_end:
