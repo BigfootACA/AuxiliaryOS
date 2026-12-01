@@ -49,6 +49,7 @@ extern bool initramfs_range_ok(fdt tree,uint64_t start,uint64_t size);
 extern const cpio_variant*cpio_variant_find(const void*image,size_t size);
 extern int initramfs_validate(const void*image,size_t size,size_t expected_size,const char*magic);
 extern int initramfs_payload_size(const void*image,size_t size,size_t*payload);
+extern int initramfs_bootconfig_text(const void*image,size_t size,const char**text,size_t*length);
 extern int initramfs_map_payload(void*phys,size_t size,const void**image,size_t*payload);
 
 #if defined(INITDATA)&&defined(HAVE_initdata_type)

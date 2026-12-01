@@ -243,6 +243,20 @@ static void cmdline_proc_single(char*start,char*end,initdata_type type){
 		cmdline_proc_call_handler(type,key+2,kl-2,"no",2);
 }
 
+/* Hands newline-separated key=value lines, such as a bootconfig, to the handlers. */
+void cmdline_apply_lines(const char*text,size_t len,const char*prefix,initdata_type type){
+	const char*end=text+len;
+	size_t prefix_len=strlen(prefix);
+	while(text<end){
+		const char*eol=memchr(text,'\n',(size_t)(end-text));
+		if(!eol)
+			eol=end;
+		if((size_t)(eol-text)>=prefix_len&&!strncmp(text,prefix,prefix_len))
+			cmdline_proc_single((char*)text,(char*)eol,type);
+		text=eol+1;
+	}
+}
+
 void cmdline_call_setup(initdata_type type){
 	char*r,*n=cmdline_buffer;
 	size_t len=cmdline_get_length();

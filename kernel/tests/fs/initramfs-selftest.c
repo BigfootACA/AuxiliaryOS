@@ -13,6 +13,9 @@
 #include<kernel/fs/filesystem.h>
 #include<kernel/fs/cpio.h>
 #include<kernel/core/fdt.h>
+#include<kernel/core/cmdline.h>
+#include<kernel/core/board-serial.h>
+#include<stdio.h>
 #include<kernel/core/sections.h>
 #include<kernel/mm/memory.h>
 #include<libfdt.h>
@@ -312,6 +315,45 @@ out:
 	return r;
 }
 
+/* A boot image v4 loader passes the slot suffix only in the appended bootconfig. */
+static int bootconfig_keys(void){
+	static const char keys[]="androidboot.slot_suffix=_x\n\nkernel.other=1\n";
+	const size_t length=sizeof(keys)-1;
+	uint8_t image[96]={'0','7','0','7','0','1'};
+	uint32_t sum=0;
+	char saved[16],restore[48];
+	char expected[16];
+	const char*text;
+	size_t found;
+	bool applied;
+	/* Booted with an initrd whose bootconfig sets this suffix. */
+	if(cmdline_get_value(expected,sizeof(expected),"initramfs_selftest_slot")&&
+		strcmp(board_slot_suffix(),expected)){
+		log_error("bootconfig slot suffix '%s' did not reach the board, which has '%s'",
+			expected,board_slot_suffix());
+		return EIO;
+	}
+	memcpy(image+6,keys,length);
+	for(size_t i=0;i<length;i++)
+		sum+=(uint8_t)keys[i];
+	for(unsigned i=0;i<4;i++){
+		image[6+length+i]=(uint8_t)(length>>(8*i));
+		image[10+length+i]=(uint8_t)(sum>>(8*i));
+	}
+	memcpy(image+14+length,"#BOOTCONFIG\n",12);
+	if(initramfs_bootconfig_text(image,6,&text,&found)||text||found)return EIO;
+	if(initramfs_bootconfig_text(image,26+length+2,&text,&found)||
+		text!=(const char*)image+6||found!=length)return EIO;
+	strlcpy(saved,board_slot_suffix(),sizeof(saved));
+	cmdline_apply_lines(text,found,"androidboot.",INITDATA_CMDLINE);
+	applied=!strcmp(board_slot_suffix(),"_x");
+	snprintf(restore,sizeof(restore),"androidboot.slot_suffix=%s",saved);
+	cmdline_apply_lines(restore,strlen(restore),"androidboot.",INITDATA_CMDLINE);
+	if(!applied||strcmp(board_slot_suffix(),saved))return EIO;
+	log_debug("initramfs self test: bootconfig androidboot keys applied");
+	return 0;
+}
+
 static int initramfs_selftest(void){
 	int r;
 	uint8_t bootconfig[32]={'0','7','0','7','0','1','x',1,0,0,0,'x',0,0,0,
@@ -340,6 +382,7 @@ static int initramfs_selftest(void){
 	if((r=verified_boot_tail()))return r;
 	if((r=damaged_segments()))return r;
 	if((r=truncated_segment()))return r;
+	if((r=bootconfig_keys()))return r;
 	log_info("initramfs self test: mixed segments and damage handling passed");
 	return 0;
 }

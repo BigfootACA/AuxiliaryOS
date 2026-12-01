@@ -31,3 +31,22 @@ int initramfs_payload_size(const void*image,size_t size,size_t*payload){
 	}
 	return 0;
 }
+
+/* The key=value text of an appended bootconfig; *length is 0 without one. */
+int initramfs_bootconfig_text(const void*image,size_t size,const char**text,size_t*length){
+	const uint8_t*data=image;
+	const size_t footer=12+8;
+	size_t payload,end=size;
+	int r;
+	if(!text||!length)return EINVAL;
+	*text=NULL;
+	*length=0;
+	r=initramfs_payload_size(image,size,&payload);
+	if(r||payload==size)return r;
+	for(size_t pad=0;pad<3&&end>payload&&!data[end-1];pad++)
+		end--;
+	if(end-payload<footer)return EBADMSG;
+	*text=(const char*)data+payload;
+	*length=end-footer-payload;
+	return 0;
+}

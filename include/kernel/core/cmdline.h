@@ -33,6 +33,7 @@ extern ssize_t cmdline_lookup(const char*key);
 extern const char*cmdline_get(void);
 #if defined(HAVE_initdata_type)
 extern void cmdline_call_setup(initdata_type type);
+extern void cmdline_apply_lines(const char*text,size_t len,const char*prefix,initdata_type type);
 #endif
 typedef void(*cmdline_callback)(cmdline_argument*arg);
 #if defined(HAVE_size_t)&&defined(HAVE_value_collection_ptr)&&defined(HAVE_value_collection)

@@ -289,6 +289,22 @@ int initramfs_map_payload(void*phys,size_t size,const void**image,size_t*payload
 	return 0;
 }
 
+/*
+ * Boot image v4 loaders pass androidboot.* only in the bootconfig, also when
+ * this initrd is not unpacked; the slot suffix there picks the partitions.
+ */
+static void initramfs_apply_bootconfig(void*phys,size_t size){
+	const void*image;
+	const char*text;
+	size_t length;
+	if(initramfs_map_range(phys,size,size,&image))
+		return;
+	if(initramfs_bootconfig_text(image,size,&text,&length)||!length)
+		return;
+	cmdline_apply_lines(text,length,"androidboot.",INITDATA_CMDLINE);
+	log_debug("applied androidboot keys from a %zu byte bootconfig",length);
+}
+
 static bool initramfs_load_external(void){
 	int r;
 	void*phys=NULL;
@@ -306,6 +322,7 @@ static bool initramfs_load_external(void){
 		log_error("initrd is outside available memory");
 		return false;
 	}
+	initramfs_apply_bootconfig(phys,size);
 	if(!initrd_unpack){
 		const char*layout;
 		size_t probe=MIN(size,64U);
