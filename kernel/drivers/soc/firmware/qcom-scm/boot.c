@@ -401,21 +401,21 @@ static void qcom_scm_dload_log(
 #endif
 	if(scm->dev){
 		if(scm->dload_address){
-			if(bits_valid)dev_info(scm->dev,
+			if(bits_valid)dev_dbg(scm->dev,
 				"dload phase=%s source=%s requested=%u mode=%u method=%s guard=%s result=%s errno=%d address=%#"FMT_H64" bits=0x%02x pre=%s reason=%s\n",
 				phase,qcom_scm_dload_source_name(scm->dload_source),scm->dload_requested,
 				mode,qcom_scm_dload_method(scm),guard,result,error,scm->dload_address,
 				(unsigned)(bits&QCOM_SCM_DLOAD_MASK),pre,reason);
-			else dev_info(scm->dev,
+			else dev_dbg(scm->dev,
 				"dload phase=%s source=%s requested=%u mode=%u method=%s guard=%s result=%s errno=%d address=%#"FMT_H64" bits=- pre=%s reason=%s\n",
 				phase,qcom_scm_dload_source_name(scm->dload_source),scm->dload_requested,
 				mode,qcom_scm_dload_method(scm),guard,result,error,scm->dload_address,
 				pre,reason);
-		}else dev_info(scm->dev,
+		}else dev_dbg(scm->dev,
 			"dload phase=%s source=%s requested=%u mode=%u method=%s guard=%s result=%s errno=%d address=- bits=- pre=%s reason=%s\n",
 			phase,qcom_scm_dload_source_name(scm->dload_source),scm->dload_requested,
 			mode,qcom_scm_dload_method(scm),guard,result,error,pre,reason);
-	}else log_info(
+	}else log_debug(
 		"dload phase=%s source=%s requested=%u mode=%u method=%s guard=%s result=%s errno=%d address=%s bits=%s pre=%s reason=%s",
 		phase,qcom_scm_dload_source_name(scm->dload_source),scm->dload_requested,
 		mode,qcom_scm_dload_method(scm),guard,result,error,
@@ -478,7 +478,7 @@ void qcom_scm_probe_download_mode(
 	}
 	if(scm->dload_sdi_disable){
 		r=qcom_scm_disable_sdi_state_with_transport(scm,transport);
-		if(scm->dev)dev_info(scm->dev,"restart SDI disable result %d",r);
+		if(scm->dev)dev_dbg(scm->dev,"restart SDI disable result %d",r);
 	}
 }
 
@@ -527,7 +527,7 @@ static void qcom_scm_clear_download_mode(
 	}
 	if(scm->dload_sdi_disable||!scm->dload_requested){
 		r=qcom_scm_disable_sdi_state_with_transport(scm,transport);
-		if(scm->dev)dev_debug(scm->dev,"restart SDI disable result %d",r);
+		if(scm->dev)dev_dbg(scm->dev,"restart SDI disable result %d",r);
 	}
 }
 

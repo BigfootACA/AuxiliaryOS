@@ -1404,7 +1404,7 @@ for cpus in 1 4;do
 done
 
 run_case "qcom-scm-dload-default-smp1" 1 yes \
-	"loglevel=6 driver_selftest=qcom-scm-dload,qcom-scm,qcom-scm-boot kernel_only_test"
+	"loglevel=7 driver_selftest=qcom-scm-dload,qcom-scm,qcom-scm-boot kernel_only_test"
 expect_in "qcom-scm-dload-default-smp1" "$LOGDIR/qcom-scm-dload-default-smp1.log" \
 	'Qualcomm SCM download mode self test: [1-9][0-9]* passed, 0 failed' \
 	"SCM download mode default policy fixture executes"
@@ -1412,7 +1412,7 @@ expect_in "qcom-scm-dload-default-smp1" "$LOGDIR/qcom-scm-dload-default-smp1.log
 	'qcom-scm dload probe fixture source=0 requested=1 mode=1' \
 	"SCM default policy reaches a verified full-mode probe"
 run_case "qcom-scm-dload-off-smp1" 1 yes \
-	"loglevel=6 qcom_scm.download_mode=0 driver_selftest=qcom-scm-dload,qcom-scm,qcom-scm-boot kernel_only_test"
+	"loglevel=7 qcom_scm.download_mode=0 driver_selftest=qcom-scm-dload,qcom-scm,qcom-scm-boot kernel_only_test"
 expect_in "qcom-scm-dload-off-smp1" "$LOGDIR/qcom-scm-dload-off-smp1.log" \
 	'Qualcomm SCM download mode self test: [1-9][0-9]* passed, 0 failed' \
 	"SCM download mode explicit off fixture executes"

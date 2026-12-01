@@ -360,7 +360,7 @@ static bool qcom_scm_dload_dt_tests(void){
 	fdt_setprop(tree,node,"qcom,dload-mode",zero_tuple,sizeof(zero_tuple));
 	scm_node.node=node;dev.of=scm_node;
 	dt_error=qcom_scm_find_dload_address(&scm);
-	log_info("zero translated fixture error=%d address=%#"FMT_H64,dt_error,scm.dload_address);
+	log_debug("zero translated fixture error=%d address=%#"FMT_H64,dt_error,scm.dload_address);
 	success&=check(dt_error==ERANGE&&!
 		scm.dload_address,"reject a translated zero dload address");
 	{
@@ -395,7 +395,7 @@ static bool qcom_scm_dload_dt_tests(void){
 		qcom_scm_dload_fixture_reset(&fixture,0);
 		qcom_scm_probe_download_mode(&probe,
 			"qcom_scm.download_mode=full",&fixture.transport);
-		log_info("malformed probe fixture error=%d state=%d calls=%u",
+		log_debug("malformed probe fixture error=%d state=%d calls=%u",
 			dt_error,probe.dload_dt_error,fixture.count);
 		success&=check(dt_error==EINVAL&&probe.dload_dt_error==EINVAL&&
 			fixture.dload_count==0&&fixture.sdi_count==0,
@@ -542,7 +542,7 @@ static bool qcom_scm_dload_cmdline_probe_tests(void){
 	success&=check(scm.dload_source==source&&scm.dload_requested==expected_mode&&
 		scm.dload_panic_mode==expected_mode,
 		"primary probe records source and verified mode");
-	log_info("qcom-scm dload probe fixture source=%u requested=%u mode=%u tcsr=%#x calls=%u",
+	log_debug("qcom-scm dload probe fixture source=%u requested=%u mode=%u tcsr=%#x calls=%u",
 		source,scm.dload_requested,scm.dload_panic_mode,fixture.tcsr,fixture.count);
 	return check(success,"command-line driven primary download mode probe");
 }
