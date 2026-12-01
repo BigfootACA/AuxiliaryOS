@@ -411,6 +411,12 @@ typedef struct qcom_ufs{
 	bool online;
 	bool mcq_enabled;
 	bool mcq_inflight;
+	bool mode_sense_snapshot_valid;
+	uint8_t mode_sense_snapshot_response[QCOM_UFS_UPIU_SIZE];
+	uint8_t mode_sense_snapshot_ocs;
+	uint32_t mode_sense_snapshot_interrupt_status;
+	uint32_t mode_sense_snapshot_controller_status;
+	uint32_t mode_sense_snapshot_doorbell;
 	bool irq_registered;
 	bool crypto_initialized;
 	spinlock mcq_lock;

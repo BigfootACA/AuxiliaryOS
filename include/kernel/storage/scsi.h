@@ -91,6 +91,8 @@ struct scsi_host_template{
 	bool use_10_for_ms;
 	/* Optional transport query after both MODE SENSE forms fail. */
 	int(*write_protected)(scsi_device*device,bool*protected);
+	/* Save transport state before another command can replace a failed response. */
+	void(*mode_sense_snapshot)(scsi_device*device,const scsi_command*command);
 	/* Emit transport-specific diagnostics for a final MODE SENSE failure. */
 	void(*mode_sense_failure)(scsi_device*device,const uint8_t*cdb,
 		unsigned cdb_len,const uint8_t*sense,int error);

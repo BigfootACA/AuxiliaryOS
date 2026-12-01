@@ -354,6 +354,13 @@ static int ufs_qcom_protocol_selftest(void){
 	q.response[6]=0;
 	q.response[1]=UFS_UPIU_FLAG_OVERFLOW;
 	check(qcom_ufs_scsi_complete(&q,&command)==EOVERFLOW&&command.resid==command.data_len,"reject an overflowing response");
+	command.cdb[0]=SCSI_OP_INQUIRY;
+	memset(ufs_test_bounce,0x6b,sizeof(ufs_test_bounce));
+	ufs_test_put_be32(q.response+12,0);
+	check(qcom_ufs_scsi_complete(&q,&command)==0&&command.resid==0&&
+		!memcmp(command.data,ufs_test_bounce,command.data_len),
+		"accept an overflowing INQUIRY as a truncated successful response");
+	command.cdb[0]=SCSI_OP_READ_10;
 	memzero(q.response,QCOM_UFS_UPIU_SIZE);
 	q.response[0]=UFS_UPIU_RESPONSE;
 	q.response[6]=1;

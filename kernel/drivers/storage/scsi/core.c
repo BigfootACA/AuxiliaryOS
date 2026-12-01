@@ -295,6 +295,9 @@ int scsi_execute_crypt_flags(
 	if(unlikely((r=mutex_lock(&d->host->lock))!=0))return r;
 	if(unlikely(!d->host->online))r=ENODEV;
 	else r=d->host->template->queuecommand(&cmd);
+	if(d->host->template->mode_sense_snapshot&&
+		(cmd.cdb[0]==SCSI_OP_MODE_SENSE_6||cmd.cdb[0]==SCSI_OP_MODE_SENSE_10))
+		d->host->template->mode_sense_snapshot(d,&cmd);
 	if(!r&&cmd.status==SCSI_STATUS_CHECK_CONDITION&&!cmd.sense_len&&cmd.cdb[0]!=SCSI_OP_REQUEST_SENSE)
 		scsi_request_sense_locked(&cmd);
 	mutex_unlock(&d->host->lock);

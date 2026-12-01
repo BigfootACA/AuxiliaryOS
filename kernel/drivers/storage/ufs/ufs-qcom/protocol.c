@@ -651,7 +651,7 @@ int qcom_ufs_scsi_complete(qcom_ufs*q,scsi_command*cmd){
 	uint32_t residual;
 	uint16_t sense_length,data_segment,available;
 	uint8_t status;
-	bool invalid;
+	bool invalid,inquiry_overflow;
 	if(unlikely(!q||!q->response||!cmd||(!q->bounce&&cmd->data_len)))return EINVAL;
 	cmd->resid=cmd->data_len,cmd->sense_len=0;
 	memzero(cmd->sense,sizeof(cmd->sense));
@@ -662,9 +662,16 @@ int qcom_ufs_scsi_complete(qcom_ufs*q,scsi_command*cmd){
 	cmd->status=status;
 	if (status == UFS_SCSI_STATUS_GOOD && q->response[6])
 		return EIO;
+	inquiry_overflow=cmd->cdb[0]==SCSI_OP_INQUIRY&&
+		(q->response[1]&UFS_UPIU_FLAG_OVERFLOW);
 	memcpy(&residual,q->response+12,sizeof(residual));
 	residual=ufs_be32(residual);
-	if(unlikely((q->response[1]&UFS_UPIU_FLAG_OVERFLOW)||residual>cmd->data_len))return EOVERFLOW;
+	if(unlikely((q->response[1]&UFS_UPIU_FLAG_OVERFLOW)&&!inquiry_overflow))return EOVERFLOW;
+	if(unlikely(residual>cmd->data_len)){
+		if(!inquiry_overflow)return EOVERFLOW;
+		residual=0;
+	}
+	if(inquiry_overflow)residual=0;
 	cmd->resid=residual;
 	if(cmd->direction==SCSI_DATA_FROM_DEVICE&&cmd->data_len)
 		memcpy(cmd->data,q->bounce,cmd->data_len-residual);
@@ -693,22 +700,38 @@ static uint32_t qcom_ufs_upiu_word(const uint8_t*upiu,unsigned offset){
 	return ufs_be32(word);
 }
 
-static void qcom_ufs_log_scsi_failure(qcom_ufs*q,const scsi_command*cmd,const char*stage,int error){
+static void qcom_ufs_log_scsi_failure_state(qcom_ufs*q,const scsi_command*cmd,
+	const char*stage,int error,const uint8_t*response,uint8_t ocs,
+	uint32_t interrupt_status,uint32_t controller_status,uint32_t doorbell){
+	if(!response){
+		response=q->response;
+		ocs=q->utrd->header[8]&0x0fU;
+		interrupt_status=qcom_ufs_read(q,UFS_REG_INTERRUPT_STATUS);
+		controller_status=qcom_ufs_read(q,UFS_REG_CONTROLLER_STATUS);
+		doorbell=qcom_ufs_doorbell(q);
+	}
 	dev_error(
 		q->dev,
-		"SCSI %s failed: LUN %u CDB %#02x: %s; OCS %#x IS %#x HCS %#x doorbell %#x",
-		stage,cmd->device->lun,cmd->cdb[0],strerror(error),q->utrd->header[8]&0x0fU,
-		qcom_ufs_read(q, UFS_REG_INTERRUPT_STATUS),
-		qcom_ufs_read(q, UFS_REG_CONTROLLER_STATUS), qcom_ufs_doorbell(q)
+		"SCSI %s failed: LUN %u CDB %02x %02x %02x %02x %02x %02x %02x %02x "
+		"%02x %02x %02x %02x %02x %02x %02x %02x: %s; OCS %#x IS %#x HCS %#x doorbell %#x",
+		stage,cmd->device->lun,
+		cmd->cdb[0],cmd->cdb[1],cmd->cdb[2],cmd->cdb[3],cmd->cdb[4],cmd->cdb[5],
+		cmd->cdb[6],cmd->cdb[7],cmd->cdb[8],cmd->cdb[9],cmd->cdb[10],cmd->cdb[11],
+		cmd->cdb[12],cmd->cdb[13],cmd->cdb[14],cmd->cdb[15],strerror(error),
+		ocs,interrupt_status,controller_status,doorbell
 	);
 	dev_error(
 		q->dev,
 		"SCSI response UPIU: %08x %08x %08x %08x %08x %08x %08x %08x",
-		qcom_ufs_upiu_word(q->response,0),qcom_ufs_upiu_word(q->response,4),
-		qcom_ufs_upiu_word(q->response,8),qcom_ufs_upiu_word(q->response,12),
-		qcom_ufs_upiu_word(q->response,16),qcom_ufs_upiu_word(q->response,20),
-		qcom_ufs_upiu_word(q->response,24),qcom_ufs_upiu_word(q->response,28)
+		qcom_ufs_upiu_word(response,0),qcom_ufs_upiu_word(response,4),
+		qcom_ufs_upiu_word(response,8),qcom_ufs_upiu_word(response,12),
+		qcom_ufs_upiu_word(response,16),qcom_ufs_upiu_word(response,20),
+		qcom_ufs_upiu_word(response,24),qcom_ufs_upiu_word(response,28)
 	);
+}
+
+static void qcom_ufs_log_scsi_failure(qcom_ufs*q,const scsi_command*cmd,const char*stage,int error){
+	qcom_ufs_log_scsi_failure_state(q,cmd,stage,error,NULL,0,0,0,0);
 }
 
 bool qcom_ufs_decode_sense(const scsi_command*cmd,unsigned*key,unsigned*asc,unsigned*ascq){
@@ -999,16 +1022,40 @@ static int qcom_ufs_scsi_write_protected(scsi_device*d,bool*protected){
 		&boot_lun,&device_descriptor_crc,&unit_descriptor_crc);
 }
 
+static void qcom_ufs_mode_sense_snapshot(scsi_device*d,const scsi_command*cmd){
+	qcom_ufs*q=d&&d->host?d->host->hostdata:NULL;
+	if(q)q->mode_sense_snapshot_valid=false;
+	if(!q||!cmd||!q->response||!q->utrd)return;
+	memcpy(q->mode_sense_snapshot_response,q->response,QCOM_UFS_UPIU_SIZE);
+	q->mode_sense_snapshot_ocs=q->utrd->header[8]&0x0fU;
+	q->mode_sense_snapshot_interrupt_status=qcom_ufs_read(q,UFS_REG_INTERRUPT_STATUS);
+	q->mode_sense_snapshot_controller_status=qcom_ufs_read(q,UFS_REG_CONTROLLER_STATUS);
+	q->mode_sense_snapshot_doorbell=qcom_ufs_doorbell(q);
+	q->mode_sense_snapshot_valid=true;
+}
+
 static void qcom_ufs_mode_sense_failure(scsi_device*d,const uint8_t*cdb,
 	unsigned cdb_len,const uint8_t*sense,int error){
 	qcom_ufs*q=d&&d->host?d->host->hostdata:NULL;
 	scsi_command cmd={0};
+	const uint8_t*response=NULL;
+	uint8_t ocs=0;
+	uint32_t interrupt_status=0,controller_status=0,doorbell=0;
 	if(!q||!d)return;
 	cmd.device=d;
 	cmd.cdb_len=MIN(cdb_len,(unsigned)sizeof(cmd.cdb));
 	memcpy(cmd.cdb,cdb,cmd.cdb_len);
 	if(sense)memcpy(cmd.sense,sense,sizeof(cmd.sense));
-	qcom_ufs_log_scsi_failure(q,&cmd,"response",error);
+	if(q->mode_sense_snapshot_valid){
+		response=q->mode_sense_snapshot_response;
+		ocs=q->mode_sense_snapshot_ocs;
+		interrupt_status=q->mode_sense_snapshot_interrupt_status;
+		controller_status=q->mode_sense_snapshot_controller_status;
+		doorbell=q->mode_sense_snapshot_doorbell;
+	}
+	qcom_ufs_log_scsi_failure_state(q,&cmd,"response",error,response,ocs,
+		interrupt_status,controller_status,doorbell);
+	q->mode_sense_snapshot_valid=false;
 	dev_error(q->dev,
 		"SCSI MODE SENSE sense: %02x %02x %02x %02x %02x %02x %02x %02x "
 		"%02x %02x %02x %02x %02x %02x %02x %02x "
@@ -1025,6 +1072,7 @@ static void qcom_ufs_mode_sense_failure(scsi_device*d,const uint8_t*cdb,
 const scsi_host_template qcom_ufs_scsi_template={
 	.use_10_for_ms=true,
 	.write_protected=qcom_ufs_scsi_write_protected,
+	.mode_sense_snapshot=qcom_ufs_mode_sense_snapshot,
 	.mode_sense_failure=qcom_ufs_mode_sense_failure,
 	.name="Qualcomm UFS",
 	.queuecommand=qcom_ufs_scsi_queue,

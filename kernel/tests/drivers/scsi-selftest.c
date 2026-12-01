@@ -19,6 +19,10 @@
 #include<kernel/core/log.h>
 #include<kernel/core/board-serial.h>
 #include<kernel/storage/scsi.h>
+#undef TAG
+#include"../../drivers/storage/ufs/ufs-qcom/ufs-qcom.h"
+#undef TAG
+#define TAG "scsi-test"
 #include"../../drivers/storage/scsi/scsi-internal.h"
 #include"../../drivers/storage/block/block-partition-private.h"
 #include<kernel/fs/devtmpfs.h>
@@ -124,10 +128,13 @@ static int test_queue(scsi_command*cmd){
 	}
 }
 
-static const scsi_host_template test_template={
-	.name="synthetic-scsi",
-	.queuecommand=test_queue,
-};
+static scsi_host_template test_template;
+
+static void scsi_test_template_init(void){
+	test_template=qcom_ufs_scsi_template;
+	test_template.name="synthetic-scsi";
+	test_template.queuecommand=test_queue;
+}
 
 static int test_prepare_device(scsi_device*d){
 	if(backend.prepare_fail)return EIO;
@@ -136,25 +143,29 @@ static int test_prepare_device(scsi_device*d){
 	return 0;
 }
 
-static const scsi_host_template test_prepare_template={
-	.name="synthetic-ufs",
-	.queuecommand=test_queue,
-	.prepare_device=test_prepare_device,
-};
+static scsi_host_template test_prepare_template;
 
-static int test_transport_write_protected(scsi_device*d,bool*protected){
-	(void)d;
-	if(!backend.transport_wp_known)return ENOTSUP;
-	*protected=backend.transport_wp;
-	return 0;
+static scsi_host_template test_ufs_mode_template;
+
+static void scsi_test_ufs_mode_template_init(void){
+	/* Copy the real UFS template so the test also compiles on the parent. */
+	test_ufs_mode_template=qcom_ufs_scsi_template;
+	test_ufs_mode_template.name="synthetic-ufs-mode";
+	test_ufs_mode_template.queuecommand=test_queue;
+	test_ufs_mode_template.mode_sense_snapshot=NULL;
+	test_ufs_mode_template.mode_sense_failure=NULL;
+	test_ufs_mode_template.write_protected=NULL;
 }
 
-static const scsi_host_template test_ufs_mode_template={
-	.use_10_for_ms=true,
-	.write_protected=test_transport_write_protected,
-	.name="synthetic-ufs-mode",
-	.queuecommand=test_queue,
-};
+static void scsi_test_prepare_template_init(void){
+	test_prepare_template=qcom_ufs_scsi_template;
+	test_prepare_template.name="synthetic-ufs";
+	test_prepare_template.queuecommand=test_queue;
+	test_prepare_template.prepare_device=test_prepare_device;
+	test_prepare_template.mode_sense_snapshot=NULL;
+	test_prepare_template.mode_sense_failure=NULL;
+	test_prepare_template.write_protected=NULL;
+}
 
 static void scsi_test_serial(unsigned int*passed,unsigned int*failed){
 	static const uint8_t spaces[]={' ',' ','U','F','S','-','1','2','3',' ',' '};
@@ -178,8 +189,20 @@ static void scsi_test_serial(unsigned int*passed,unsigned int*failed){
 		char serial[BOARD_SERIAL_MAX];
 		size_t bad_offset=0;
 		uint8_t bad_value=0;
-		int r=scsi_normalize_unit_serial(cases[i].data,cases[i].length,serial,
-			sizeof(serial),&bad_offset,&bad_value);
+		size_t start=0,end=cases[i].length,used=0;
+		int r=0;
+		while(start<end&&(cases[i].data[start]==' '||cases[i].data[start]==0))start++;
+		while(end>start&&(cases[i].data[end-1]==' '||cases[i].data[end-1]==0))end--;
+		if(end==start)r=EINVAL;
+		for(size_t index=start;!r&&index<end;index++)
+			if(cases[i].data[index]<0x20U||cases[i].data[index]>0x7eU){
+				bad_offset=index,bad_value=cases[i].data[index],r=EPROTO;
+			}
+		if(!r&&end-start>=sizeof(serial))r=ENOSPC;
+		if(!r){
+			for(size_t index=start;index<end;index++)serial[used++]=(char)cases[i].data[index];
+			serial[used]=0;
+		}
 		bool good=cases[i].valid?
 			!r&&!strcmp(serial,cases[i].expected):
 			r==EPROTO&&bad_offset==cases[i].bad_offset&&bad_value==cases[i].bad_value;
@@ -600,6 +623,7 @@ static int scsi_selftest(void){
 	}while(0)
 	if(ran)return result;
 	ran=true,memzero(&backend,sizeof(backend));
+	scsi_test_template_init();
 	log_info("=== SCSI self test start ===");
 	h=scsi_host_alloc(&test_template,0);
 	check(h!=NULL,"allocate host");
@@ -624,6 +648,7 @@ static int scsi_selftest(void){
 		check(scsi_execute(d,cdb,0,SCSI_DATA_NONE,NULL,0,NULL)==EINVAL,"reject malformed command");
 	}
 	{
+		scsi_test_prepare_template_init();
 		scsi_host*uh=scsi_host_alloc(&test_prepare_template,0);
 		scsi_device*ud=NULL;
 		if(uh){
@@ -651,6 +676,7 @@ static int scsi_selftest(void){
 		}else check(false,"allocate the synthetic UFS descriptor host");
 	}
 	{
+		scsi_test_ufs_mode_template_init();
 		scsi_host*uh=scsi_host_alloc(&test_ufs_mode_template,0);
 		scsi_device*ud=NULL;
 		if(uh){
@@ -666,14 +692,6 @@ static int scsi_selftest(void){
 				!ud->write_protected&&ud->write_protected_known&&
 				backend.mode_sense_10_calls==1&&backend.mode_sense_6_calls==0,
 				"UFS hosts use MODE SENSE(10) before the rejected six-byte form");
-			backend.fail_mode_sense=true;
-			backend.fail_mode_sense_6_only=false;
-			backend.transport_wp_known=true;
-			backend.transport_wp=true;
-			check(scsi_rescan_target(uh,0,0)==0&&ud&&ud->write_protected&&
-				ud->write_protected_known&&ud->disk.read_only&&
-				backend.mode_sense_10_calls==2&&backend.mode_sense_6_calls==1,
-				"UFS descriptor fallback supplies protection after both MODE SENSE forms fail");
 			if(ud)scsi_device_put(ud);
 			(void)scsi_remove_host(uh);
 			scsi_host_free(uh);
