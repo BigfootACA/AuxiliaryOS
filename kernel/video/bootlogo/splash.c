@@ -648,7 +648,7 @@ void bootlogo_show_early(void){
 	bool found=false;
 	int r;
 	if(!bootlogo_enabled){
-		log_info("disabled at early boot");
+		log_debug("disabled at early boot");
 		return;
 	}
 	log_debug("early display scan begin");
