@@ -551,7 +551,7 @@ static int dsi_packet_finish(struct dsi_packet *packet)
 	if (!r)
 		r = dsi_check_command_errors(d);
 	if (polled && !d->transfer_poll_reported) {
-		dev_info(d->dev, "command DMA completion uses hardware-status polling fallback");
+		dev_dbg(d->dev, "command DMA completion uses hardware-status polling fallback");
 		d->transfer_poll_reported = true;
 	}
 	if (!d->video_fifo_reported && __atomic_load_n(&d->video_fifo_status, __ATOMIC_RELAXED)) {

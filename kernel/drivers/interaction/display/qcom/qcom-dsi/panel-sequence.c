@@ -121,7 +121,7 @@ static int dsi_downstream_send_commands(qcom_dsi *d, const char *property,
 		    (r == -ETIMEDOUT || r == -EIO)) {
 			hs_fallback = true;
 			flags = MIPI_DSI_MSG_USE_LPM;
-			dev_info(d->dev,
+			dev_dbg(d->dev,
 				 "panel command sequence restarting in LP mode after HS failure");
 			r = dsi_downstream_reset(d);
 			if (r)
@@ -192,7 +192,7 @@ int dsi_downstream_panel_quiesce(qcom_dsi*d){
 	r=pinctrl_select_state_from_node(d->dev,&d->downstream_display,"panel_active");
 	if(r&&r!=ENOENT)return r;
 	if(!d->panel_reset_gpio)return 0;
-	dev_info(d->dev,"holding panel reset low for cold start");
+	dev_dbg(d->dev,"holding panel reset low for cold start");
 	if((r=gpiod_direction_output(d->panel_reset_gpio,false))!=0)return r;
 	msleep(10);
 	return 0;
@@ -205,7 +205,7 @@ int dsi_downstream_panel_prepare(qcom_dsi*d){
 	if((r=dsi_downstream_backlight_init(d))!=0)return r;
 	r=pinctrl_select_state_from_node(d->dev,&d->downstream_display,"panel_active");
 	if(r&&r!=ENOENT)return r;
-	dev_info(d->dev,"starting panel reset sequence");
+	dev_dbg(d->dev,"starting panel reset sequence");
 	if((r=dsi_downstream_reset(d))!=0)goto fail;
 	if((r=dsi_downstream_set_mode(d))!=0)goto fail;
 	d->downstream_panel_prepared=true;
@@ -239,7 +239,7 @@ int dsi_downstream_panel_enable(qcom_dsi*d){
 	if((r=dsi_downstream_send_pps(d))!=0)return r;
 	d->downstream_panel_enabled=true;
 	if((r=dsi_downstream_send_commands(d,"qcom,mdss-dsi-post-panel-on-command","qcom,mdss-dsi-post-on-command-state"))!=0)return r;
-	dev_info(d->dev,"panel on commands complete, enabling backlight");
+	dev_dbg(d->dev,"panel on commands complete, enabling backlight");
 	return dsi_downstream_backlight_enable(d);
 }
 
