@@ -83,7 +83,7 @@ static int write_reg(mhi_controller*c,uint32_t off,uint32_t value){
 		t->soc_resets++;
 		if(!t->warm_written||*target_reg(t,0x1e08228)!=UINT32_MAX||
 			(*target_reg(t,0x1f8031c)&4)||*target_reg(t,0x1e081b0)!=0x111||
-			!(*target_reg(t,0x1e40304)&16)||t->regs[0x360/4]||t->regs[0x368/4]||
+			(t->ar.hw->pcie_hot_reset&&!(*target_reg(t,0x1e40304)&16))||t->regs[0x360/4]||t->regs[0x368/4]||
 			t->regs[0x394/4]||t->regs[0x39c/4])t->bad_order=true;
 	}
 	if(off==0x100+BHI_IMGTXDB){
@@ -108,6 +108,11 @@ static int reset(mhi_controller*c){
 	return pci_clear_master_checked(&t->pci);
 }
 
+/* Without chip parameters there is no SoC reset, so these reach MHI recovery. */
+static bool mhi_recovery(enum power_mode mode){
+	return mode==RESET_PENDING||mode==SYSERR||mode==WARM;
+}
+
 static int run_case(enum power_mode mode){
 	static const uint8_t image[]={1,2,3,4};
 	static const mhi_channel_config channels[]={
@@ -128,7 +133,7 @@ static int run_case(enum power_mode mode){
 	t->pci=(pci_dev){.bus=&t->bus,.dev=&t->dev,.pcie_cap=0x80,.msi_cap=0x50,.irq_mode=PCI_IRQ_MSI,.msi_vectors=1,
 		.resource={{.assigned=true,.flags=PCI_RESOURCE_MEM,.size=sizeof(t->regs),.virt=t->regs}}};
 	t->ar=(struct ath12k_pci){.pdev=&t->pci,.bar=t->regs,.bar_size=sizeof(t->regs),
-		.hw=ath12k_hw_params_find(0x17cb,mode>=TARGET_COLD?0x1107:0x110e,2)};
+		.hw=mhi_recovery(mode)?NULL:ath12k_hw_params_find(0x17cb,mode>=TARGET_COLD?0x1107:0x110e,2)};
 	static const uint32_t offsets[]={0x1e081b0,0x1e40304,0x1e08228,0x1f8031c,
 		0x1f80504,0x1f8060c,0x3008,0x1f80500};
 	for(unsigned i=0;i<ARRAY_SIZE(offsets);i++)t->target[i].off=offsets[i];
@@ -183,8 +188,8 @@ static int run_case(enum power_mode mode){
 		CHECK(!r&&t->downloaded&&!t->bad_order);
 		CHECK(t->ar.aspm_saved&&t->ar.link_control==3);
 		CHECK(t->ar.mhi.host->phase==MHI_BOOT_BHI&&!memcmp(t->ar.mhi.host->sbl.buf,image,4));
-		CHECK(t->resets==(mode==SYSERR||mode==WARM||mode>=TARGET_COLD?1U:0U));
-		if(mode>=TARGET_COLD)CHECK(t->soc_resets==2&&!(*target_reg(t,0x3008)&1));
+		CHECK(t->resets==(mode==RESET_PENDING?0U:1U));
+		if(t->ar.hw)CHECK(t->soc_resets==2&&!(*target_reg(t,0x3008)&1));
 		if(mode==RESET_PENDING)CHECK(t->ctrl_reads>=2);
 		t->regs[(0x200+BHIE_TXVECSTATUS)/4]=0x80000002;
 		t->regs[(0x200+BHIE_RXVECSTATUS)/4]=0xc0000001;

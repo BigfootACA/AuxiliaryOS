@@ -41,9 +41,13 @@ static int target_reset(struct ath12k_pci*ar){
 	}
 	if((r=read_mhi(ar,0x1e081b0,&value)))return r;
 	if(value!=0x111)return ath12k_pci_record_error(ar,0x1e081b0,value,EIO);
-	ar->stage="PCIe target hot reset";
-	if((r=update_target(ar,ar->hw->pcie_hot_reset,0,BIT(4))))return r;
-	task_msleep(5);
+	/* Chips without a known hot reset register still get the SoC reset below. */
+	if(ar->hw->pcie_hot_reset){
+		ar->stage="PCIe target hot reset";
+		if((r=update_target(ar,ar->hw->pcie_hot_reset,0,BIT(4))))
+			return r;
+		task_msleep(5);
+	}
 	ar->stage="target interrupt clear";
 	if((r=write_target(ar,0x1e08228,UINT32_MAX))||
 		(r=update_target(ar,0x1f8031c,BIT(2),0)))return r;
@@ -104,7 +108,8 @@ int ath12k_pci_start(struct ath12k_pci*ar){
 	if((r=pci_enable_device(ar->pdev)))return r;
 	ar->stage="PCI bus master";
 	if((r=pci_set_master_checked(ar->pdev)))return r;
-	if(ar->hw&&ar->hw->pcie_hot_reset){
+	/* A firmware left running by the previous boot must not survive into this one. */
+	if(ar->hw){
 		if((r=target_reset(ar)))return r;
 		ar->stage="PCI bus master after reset";
 		if((r=pci_set_master_checked(ar->pdev)))return r;
