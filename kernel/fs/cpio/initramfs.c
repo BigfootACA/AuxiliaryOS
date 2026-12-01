@@ -39,7 +39,11 @@
 
 static size_t initrd_expected_size;
 static char initrd_expected_magic[33];
+#ifdef CONFIG_INITRAMFS_EXTERNAL
 static bool initrd_unpack=true;
+#else
+static bool initrd_unpack;
+#endif
 
 REGISTER_EARLY_CMDLINE(initrd_unpack){
 	.key="initrd_unpack=",.type=cmd_cb_bool,
@@ -285,7 +289,7 @@ int initramfs_map_payload(void*phys,size_t size,const void**image,size_t*payload
 	return 0;
 }
 
-bool initramfs_load(void){
+static bool initramfs_load_external(void){
 	int r;
 	void*phys=NULL;
 	const void*image;
@@ -329,4 +333,33 @@ bool initramfs_load(void){
 	}
 	log_info("unpacked %"FMT_S" entries into the root filesystem",count);
 	return true;
+}
+
+#ifdef CONFIG_INITRAMFS_BUILTIN
+extern const uint8_t initramfs_builtin_data[];
+extern const uint64_t initramfs_builtin_size;
+
+static bool initramfs_load_builtin(void){
+	size_t count=0;
+	file*root;
+	int r;
+	if(unlikely(!(root=filesystem_get_root()))){
+		log_error("no filesystem root to mount on");
+		return false;
+	}
+	if((r=initramfs_extract(root,initramfs_builtin_data,
+		(size_t)initramfs_builtin_size,&count))){
+		log_error("cannot unpack the built-in initramfs: %s",strerror(r));
+		return false;
+	}
+	log_info("unpacked %zu entries from the built-in initramfs",count);
+	return true;
+}
+#else
+static bool initramfs_load_builtin(void){return false;}
+#endif
+
+bool initramfs_load(void){
+	bool builtin=initramfs_load_builtin();
+	return initramfs_load_external()||builtin;
 }

@@ -69,4 +69,22 @@ config KIFS_BUILTIN
 	  /userspace in the boot ramdisk named by kifs.root=. Inline configuration text
 	  remains built in either way.
 
+config INITRAMFS_BUILTIN
+	bool "Link the initramfs into the kernel"
+	depends on KIFS_BUILTIN
+	help
+	  Link initramfs.cpio into the kernel image and unpack it before
+	  the bootloader initrd, so a boot needs no external ramdisk.
+	  The bootloader initrd is still unpacked afterwards when
+	  INITRAMFS_EXTERNAL is enabled, and its entries win.
+
+config INITRAMFS_EXTERNAL
+	bool "Unpack the bootloader initrd"
+	default y
+	help
+	  Unpack the initrd that the device tree names. When disabled, the
+	  initrd is only reported and skipped unless initrd_unpack=1 is
+	  given; use this where the bootloader prepends its own ramdisks.
+	  kifs.root= still reads the initrd when KIFS_BUILTIN is disabled.
+
 endmenu
