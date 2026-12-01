@@ -1503,7 +1503,9 @@ static void settings_page_wifi(lv_obj_t*root){
 		snprintf(supporting,sizeof(supporting),"%s, %s, %lld dBm",
 			settings_wifi_security_label(ap->security),frequency,
 			(long long)(ap->signal_mbm/100));
-		item=aux_m3_list_item(list,ap->open?LV_SYMBOL_WIFI:SETTINGS_ICON_LOCK,headline,supporting);
+		item=aux_m3_list_item(list,LV_SYMBOL_WIFI,headline,supporting);
+		if(!ap->open)
+			(void)aux_m3_list_item_value(item,SETTINGS_ICON_LOCK);
 		(void)aux_m3_list_item_chevron(item);
 		lv_obj_add_event_cb(item,settings_wifi_ap_clicked,LV_EVENT_CLICKED,
 			(void*)(uintptr_t)index);
