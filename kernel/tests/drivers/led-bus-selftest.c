@@ -1103,6 +1103,9 @@ static void test_bus_publication(void){
 	name[64]=0;
 	h=fx_new(name,&fx_ops,NULL,NULL);
 	check(h&&fx_path(h,path)&&fx_read(path,"Info",&info)==ENOENT,"a 64-byte name is not published");
+	name[63]=0;
+	check(!kobject_bus_path(path,sizeof(path),FX_BUS,name)&&fx_read(path,"Info",&info)==ENOENT,
+		"nor is it published under its first 63 bytes");
 	check(h&&!led_set_brightness_manual(&h->led,9)&&fx_load(&h->hw)==9,"the unpublished LED still works");
 	fx_free(g);
 	fx_free(h);
