@@ -1152,6 +1152,8 @@ static void test_bridge_root_delete(lv_obj_t*parent){
 	if(root)lv_obj_delete(root);
 	check(ui&&aux_lv_script_ui_closed(ui)&&!aux_lv_script_ui_root(ui),
 		"external root deletion closes the XML bridge before destroy");
+	check(finalized == 0,
+		"external root deletion defers XML finalization until bridge destroy");
 	aux_lv_script_ui_destroy(ui);
 	check(finalized==1,
 		"external root deletion finalizes the XML document after LVGL recursion");

@@ -62,6 +62,12 @@ static void apphost_closed(void*opaque){
 	apphost_report_close(runtime);
 }
 
+static void apphost_theme_changed(shell_prefs_theme theme,void*opaque)
+{
+	apphost_runtime *runtime=opaque;
+	apphost_event_log(runtime,"rebuild",shell_prefs_theme_name(theme));
+}
+
 static void apphost_report_close(apphost_runtime*runtime){
 	if(!runtime||runtime->close_logged)return;
 	runtime->close_logged=true;
@@ -320,6 +326,7 @@ int main(int argc,char**argv){
 	host=(struct aux_lv_app_host){
 		.title=runtime.manifest.name[0]?runtime.manifest.name:runtime.manifest.id,
 		.build=apphost_build,.event=apphost_event,.present=apphost_present,
+		.theme_changed = apphost_theme_changed,
 		.tick=apphost_tick,.cleanup=apphost_cleanup,.opaque=&runtime,
 	};
 	result=apphost_run_window(&host,&runtime.activity);

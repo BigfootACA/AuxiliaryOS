@@ -319,6 +319,7 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 					break;
 				}
 			}
+			(void)gui_bus_dispatch();
 			/* Closing the window from its frame ends the app as quitting does. */
 			if(!aux_lv_window_alive(window)){result=0;break;}
 			if(observer.error){errno=observer.error;result=-1;break;}
