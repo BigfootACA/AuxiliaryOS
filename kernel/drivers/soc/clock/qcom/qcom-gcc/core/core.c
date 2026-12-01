@@ -619,7 +619,7 @@ int qcom_rcg_initialize(qcom_gcc_clock*clock){
 					  desc->reg + QCOM_RCG_CFG_REG, &after);
 			if (r)
 				return r;
-			dev_info(clock->owner->dev,
+			dev_dbg(clock->owner->dev,
 				 "%s firmware clock CFG before %#x after %#x DFS %u",
 				 desc->name, clock->parked_cfg, after, clock->dfs_enabled);
 		}

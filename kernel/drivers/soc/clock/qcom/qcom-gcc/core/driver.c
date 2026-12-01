@@ -10,7 +10,7 @@ REGISTER_CMDLINE(qcom_gcc_trace_probe){
 };
 
 static void qcom_gcc_probe_trace(qcom_gcc_data*data,const char*stage,const char*name){
-	if(trace_probe)dev_info(data->dev,"probe %s: %s",stage,name?:data->profile->compatible);
+	if(trace_probe)dev_dbg(data->dev,"probe %s: %s",stage,name?:data->profile->compatible);
 }
 
 static int qcom_gcc_probe(device*dev){
