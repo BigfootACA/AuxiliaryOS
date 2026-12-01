@@ -89,6 +89,8 @@ typedef struct portal{
 	void*remember;
 	bool raise,adb_dirty,answer,remember_choice;
 	unsigned choice;
+	/* Notify's queue and the once keys already taken. */
+	void*notices;
 	const char*path;
 	const gui_window_client_ops*ops;
 	void*ops_opaque;
@@ -117,6 +119,8 @@ extern int portal_adb_answer(portal*service,const portal_item*item,unsigned choi
 extern int portal_adb_fingerprint(const char*key,char*text,size_t size);
 extern int portal_adb_remember(const char*directory,const char*key);
 extern int portal_adb_trust(int bus,const char*key,bool save);
+extern int32_t portal_notify(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque);
+extern void portal_notify_flush(portal*service);
 extern int portal_credential_resolve(uid_t uid,gid_t gid,pid_t pid,
 	portal_user_credential*credential);
 extern int portal_credential_open(const portal_user_credential*credential,

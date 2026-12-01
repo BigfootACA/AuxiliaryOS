@@ -10,6 +10,7 @@
 #include<lvgl.h>
 #include<mbedtls/base64.h>
 #include<poll.h>
+#include<pthread.h>
 #include<signal.h>
 #include<stdio.h>
 #include<stdlib.h>
@@ -1679,12 +1680,92 @@ static void notification(void){
 	notification_daemon_destroy(&notices);
 }
 
+/* Calls Notify as uid with a map of the given keys and values; NULL ends the list. */
+static int32_t notify_as(uid_t uid,const char*const*pairs){
+	ipcbus_writer w;
+	ipcbus_message msg={0};
+	int32_t r;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	for(size_t i=0;pairs[i];i+=2){
+		ipcbus_write_key(&w,pairs[i]);
+		ipcbus_write_string(&w,pairs[i+1]);
+	}
+	ipcbus_write_map_end(&w);
+	msg.uid=uid;
+	msg.value=ipcbus_view_root(w.buf,w.len,NULL);
+	r=w.error?-w.error:portal_notify(service.bus,NULL,&msg,&service);
+	ipcbus_writer_fini(&w);
+	return r;
+}
+
+static bool notices_flushed;
+
+static void*notify_flush_thread(void*arg){
+	(void)arg;
+	portal_notify_flush(&service);
+	__atomic_store_n(&notices_flushed,true,__ATOMIC_RELEASE);
+	return NULL;
+}
+
+/*
+ * Delivers queued notices and counts what the notification service holds. The
+ * portal submits synchronously, so the service runs here while a thread flushes.
+ */
+static size_t notify_flush(void){
+	pthread_t thread;
+	__atomic_store_n(&notices_flushed,false,__ATOMIC_RELAXED);
+	if(pthread_create(&thread,NULL,notify_flush_thread,NULL))return SIZE_MAX;
+	while(!__atomic_load_n(&notices_flushed,__ATOMIC_ACQUIRE))
+		(void)notification_daemon_step(&notices,10);
+	pthread_join(thread,NULL);
+	return notices.model.count;
+}
+
+static void system_notices(void){
+	static const char*const plain[]={"title","Storage","body","Secrets are not kept","app","confd",NULL};
+	static const char*const once[]={"title","Storage","body","Once","once","volatile-secrets",NULL};
+	static const char*const untitled[]={"body","No title","once","untitled",NULL};
+	static const char*const untitled_once[]={"title","Later","body","Kept","once","untitled",NULL};
+	char longer[NOTIFICATION_TITLE_MAX+8];
+	const char*const too_long[]={"title",longer,"body","x",NULL};
+	static window_fake notice_window;
+	notification_daemon_config config={
+		.window_ops=&window_fake_ops,.window_opaque=&notice_window,
+	};
+	int32_t r=0;
+	memset(longer,'t',sizeof(longer)-1);
+	longer[sizeof(longer)-1]=0;
+	portal_close(&service);
+	window_fake_init(&notice_window,1024,768);
+	check(portal_open(&service,PORTAL_PATH)==0,"open system portal for notices");
+	check(notification_daemon_init(&notices,&config)==0&&notification_daemon_open(&notices)==0,
+		"open the notification service notices go to");
+	check(notify_as(1000,plain)==-EACCES&&!notify_flush(),"a user cannot post a system notice");
+	check(notify_as(0,plain)==0,"root may post a system notice");
+	size_t held=notify_flush();
+	if(held!=1)printf("portal selftest: notification service holds %zu notices\n",held);
+	check(held==1&&!strcmp(notices.model.items[0].message.title,"Storage"),
+		"a root notice reaches the notification service");
+	check(notify_as(0,once)==0&&notify_as(0,once)==0&&notify_flush()==2,
+		"a notice with a once key is shown once per boot");
+	check(notify_as(0,untitled)==-EINVAL&&notify_as(0,too_long)==-EINVAL&&notify_flush()==2,
+		"notices without a title or with an oversized field are refused");
+	check(notify_as(0,untitled_once)==0&&notify_flush()==3,
+		"a refused notice does not use up its once key");
+	for(unsigned i=0;i<9&&r>=0;i++)r=notify_as(0,plain);
+	check(r==-EBUSY,"undelivered notices are bounded");
+	check(notify_flush()==11,"queued notices are delivered once the service takes them");
+	notification_daemon_destroy(&notices);
+	window_fake_fini(&notice_window);
+}
+
 int main(void){
 	window_fake_init(&display,1024,768);
 	display.caps.features|=WINDOW_FEATURE_ACCESSIBILITY;
 	service.ops=&window_fake_ops;service.ops_opaque=&display;
 	if(portal_open(&service,PORTAL_PATH)<0){perror("portal open");return 1;}
-	operator_access();protocol();requester_exit();ui();file_chooser();storage();secret_storage();notification();
+	operator_access();protocol();requester_exit();ui();file_chooser();storage();secret_storage();notification();system_notices();
 	portal_close(&service);window_fake_fini(&display);
 	printf("portal selftest: %u checks, %u failures\n",checks,failures);
 	return failures?1:0;

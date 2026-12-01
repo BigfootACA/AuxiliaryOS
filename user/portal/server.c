@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"portal.h"
+#include<portal-notify.h>
 #include<errno.h>
 #include<fcntl.h>
 #include<poll.h>
@@ -408,6 +409,9 @@ int portal_open(portal*s,const char*path){
 		portal_uri_package_event,s))<0||
 		(s->task_events=ipcbus_subscribe(s->bus,GUI_TASK_PATH,GUI_TASK_EVENTS,
 		portal_uri_task_event,s))<0)goto fail;
+	/* Notices from system services, which run as root. */
+	if((method=ipcbus_create_method(s->bus,s->path,PORTAL_NOTIFY_METHOD,portal_notify,s))<0||
+		ipcbus_chmod(method,0600)<0)goto fail;
 	if(ipcbus_subscribe_prefix(s->bus,"/kernel/usb/adb",adb_event,s)<0||
 		ipcbus_watch_names(s->bus,"/kernel/usb/adb",adb_event,s)<0)goto fail;
 	if(test_enabled()){
@@ -438,6 +442,8 @@ void portal_close(portal*s){
 	if(s->backend>=0)ipcbus_destroy(s->backend);
 	s->bus=-1;
 	s->backend=-1;
+	free(s->notices);
+	s->notices=NULL;
 }
 
 int portal_step(portal*s,int timeout){
@@ -447,6 +453,7 @@ int portal_step(portal*s,int timeout){
 	nfds_t count=1;
 	if(s->adb_dirty||now>=s->adb_check){
 		s->adb_dirty=false;(void)portal_adb_refresh(s);
+		portal_notify_flush(s);
 		now=portal_now();s->adb_check=now+1000;
 	}
 	for(size_t i=s->count;i>0;i--)if(now>=s->items[i-1].deadline)
