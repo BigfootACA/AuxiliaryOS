@@ -21,6 +21,8 @@ struct cleanup_follower {
 	bool hold_start;
 };
 
+struct follower_call;
+
 struct cleanup_fixture {
 	nt36532 panel;
 	device dev, hosts_dev[2], follower_dev[2];
@@ -31,13 +33,14 @@ struct cleanup_fixture {
 	struct cleanup_follower followers[2];
 	struct cleanup_follower downstream, fanout[3];
 	struct cleanup_follower nested, blocked;
+	struct follower_call *late_replay_call;
 	device downstream_dev, fanout_dev[3], nested_dev, blocked_dev;
 	of_node downstream_panel;
 	fdt tree;
 	uint32_t storage[1024];
 	unsigned int enables, disables, writes;
 	int supply_error, reset_error, command_error, off_error, pps_error;
-	bool supply_on, reset_value, reset_output;
+	bool supply_on, reset_value, reset_output, late_replay_stuck;
 };
 
 static struct cleanup_fixture *retained;
@@ -182,6 +185,7 @@ struct follower_call {
 	of_node panel;
 	completion started, done;
 	bool unregister;
+	bool register_follower;
 	int result;
 };
 
@@ -192,6 +196,8 @@ static int follower_call_task(void *argument)
 	complete(&call->started);
 	if (call->unregister)
 		call->result = display_panel_follower_unregister(call->follower);
+	else if (call->register_follower)
+		call->result = display_panel_follower_register(call->follower);
 	else if (call->owner)
 		call->result = display_panel_prepare(call->owner);
 	else
@@ -686,16 +692,51 @@ static void cleanup_cases(struct cleanup_fixture *f)
 	      "record the downstream panel's idle state before a late follower registers");
 	unsigned int late_starts = f->nested.starts;
 	unsigned int late_stops = f->nested.stops;
+	unsigned int second_starts = f->blocked.starts;
+	unsigned int second_stops = f->blocked.stops;
 	check(!display_panel_follower_notify_prepared(&f->downstream_panel),
 	      "prepare a downstream panel before registering its late follower");
-	check(!display_panel_follower_register(&f->nested.follower) &&
+	f->nested.start_register = &f->blocked.follower;
+	struct follower_call *late=zalloc(sizeof(*late));
+	if(!late){
+		check(false,"allocate the late replay registration call");
+		return;
+	}
+	f->late_replay_call=late;
+	*late=(struct follower_call){
+		.follower = &f->nested.follower, .register_follower = true,
+	};
+	completion_init(&late->started, "late-replay-register-started");
+	completion_init(&late->done, "late-replay-register-done");
+	task *late_task = task_create_kernel_ex("late-replay-register",
+		follower_call_task, late, TASK_PRIORITY_DEFAULT, true);
+	bool late_started = late_task && !task_start(late_task);
+	if(!late_started&&late_task)task_free(late_task);
+	check(late_started&&!selftest_wait_completion(&late->started),
+	      "start the late replay registration worker");
+	int late_wait = late_started ? wait_for_completion_timeout(&late->done, 20) : EIO;
+	if(late_wait==ETIMEDOUT){
+		f->late_replay_stuck=true;
+		check(false,"late replay callback registers a second follower without deadlock");
+		return;
+	}
+	check(!late_wait&&!late->result &&
 		f->nested.starts == late_starts + 1 && f->nested.follower.prepared,
-	      "a follower registered after downstream prepare receives panel_prepared immediately");
+	      "late replay prepares the callback follower exactly once");
+	check(f->blocked.follower.registered && f->blocked.starts == second_starts + 1 &&
+		f->blocked.follower.prepared,
+	      "late replay drains a follower registered by its callback");
 	check(!display_panel_follower_notify_unpreparing(&f->downstream_panel) &&
-		f->nested.stops == late_stops + 1 && !f->nested.follower.prepared,
+		f->nested.stops == late_stops + 1 && f->blocked.stops == second_stops + 1 &&
+		!f->nested.follower.prepared && !f->blocked.follower.prepared,
 	      "downstream unprepare pairs a follower registered after prepare");
+	f->nested.start_register=NULL;
 	check(!display_panel_follower_unregister(&f->nested.follower),
 	      "remove the late downstream follower");
+	check(!display_panel_follower_unregister(&f->blocked.follower),
+	      "remove the follower drained from late replay");
+	f->late_replay_call=NULL;
+	free(late);
 
 	unsigned int blocked_starts = f->blocked.starts;
 	unsigned int blocked_stops = f->blocked.stops;
@@ -758,6 +799,9 @@ static int fixture_cleanup(struct cleanup_fixture *f)
 {
 	nt36532 *p = &f->panel;
 	int r;
+
+	if(f->late_replay_stuck)
+		return EIO;
 
 	f->supply_error = f->reset_error = f->command_error = f->off_error = f->pps_error = 0;
 	for (unsigned int i = 0; i < ARRAY_SIZE(f->followers); i++)
