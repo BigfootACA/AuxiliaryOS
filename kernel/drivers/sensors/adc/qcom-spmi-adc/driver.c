@@ -8,6 +8,7 @@
 #include"qcom-spmi-adc.h"
 #include"qcom-spmi-adc-data.h"
 #include<kernel/time/timer.h>
+#include<kernel/connections/pinctrl.h>
 
 static int qcom_adc_configure(qcom_spmi_adc*adc,qcom_adc_channel*channel){
 	uint8_t buffer[6],request=ADC5_CONV_REQ;
@@ -485,6 +486,12 @@ int qcom_adc_probe(device*dev){
 		}
 	}
 	adc->base_count=base_count;
+	/*
+	 * Linux's driver core selects the "default" pin state before probe.
+	 * A thermistor wired to a PMIC GPIO is described there with a
+	 * high-impedance bias; without it the GPIO's pull skews the divider.
+	 */
+	if((r=pinctrl_apply_default(dev))!=0)return r;
 	for(unsigned i=0;i<base_count;i++){
 		if(
 			of_read_u32_index(&dev->of,"reg",(int)i,&base)!=0||
