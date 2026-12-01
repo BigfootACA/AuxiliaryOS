@@ -8,6 +8,11 @@
  *	  -a ADDR       the Image's physical address (default 0xa8080000)
  *	  -e ADDR       the initramfs ends below this (default 0xb8000000)
  *	  -o FILE       write the edited tree to FILE
+ *	  -m DIR        pin dynamic reserved-memory nodes where Android placed them,
+ *	                read from DIR/<node>/{base_pfn,count} (default
+ *	                /sys/kernel/debug/cma when it exists; "none" to skip)
+ *	  -b FILE       refuse while FILE lists a secure-heap dma-buf (default
+ *	                /sys/kernel/debug/dma_buf/bufinfo when it exists)
  *	  -n            plan and check only; do not touch /dev/auxkexec
  *	  -d            disarm /dev/auxkexec and exit
  *
@@ -152,6 +157,91 @@ static const char *check_range(const char *what, uint64_t start, uint64_t end)
 	return NULL;
 }
 
+static bool read_u64_file(const char *dir, const char *node, const char *leaf, uint64_t *v)
+{
+	char path[512], buf[64];
+	ssize_t n;
+	int fd;
+
+	snprintf(path, sizeof(path), "%s/%s/%s", dir, node, leaf);
+	fd = open(path, O_RDONLY);
+	if (fd < 0)
+		return false;
+	n = read(fd, buf, sizeof(buf) - 1);
+	close(fd);
+	if (n <= 0)
+		return false;
+	buf[n] = 0;
+	*v = strtoull(buf, NULL, 0);
+	return true;
+}
+
+/*
+ * A reserved-memory node with only a size is placed by whoever boots. AuxOS
+ * would place it anew, so the pages Android's copy holds (some of them lent
+ * to the TZ or a VM, gone from this VM's stage 2) would be ordinary RAM to
+ * it. Pin each such node where Android's CMA put it.
+ */
+static int pin_dynamic_regions(void *fdt, const char *cma_dir)
+{
+	int pinned = 0;
+
+	for (;;) {
+		int rm = fdt_path_offset(fdt, "/reserved-memory"), node, changed = 0;
+		int ac, sc;
+
+		if (rm < 0)
+			return pinned;
+		ac = fdt_address_cells(fdt, rm);
+		sc = fdt_size_cells(fdt, rm);
+		fdt_for_each_subnode(node, fdt, rm) {
+			const char *name = fdt_get_name(fdt, node, NULL);
+			uint64_t pfn, count, base, size;
+			fdt32_t cells[4];
+			int k = 0;
+
+			if (!name || fdt_getprop(fdt, node, "reg", NULL))
+				continue;
+			if (!read_u64_file(cma_dir, name, "base_pfn", &pfn) ||
+			    !read_u64_file(cma_dir, name, "count", &count))
+				continue;
+			base = pfn * SZ_4K;
+			size = count * SZ_4K;
+			if (ac == 2)
+				cells[k++] = cpu_to_fdt32(base >> 32);
+			cells[k++] = cpu_to_fdt32((uint32_t)base);
+			if (sc == 2)
+				cells[k++] = cpu_to_fdt32(size >> 32);
+			cells[k++] = cpu_to_fdt32((uint32_t)size);
+			if (fdt_setprop(fdt, node, "reg", cells, k * sizeof(fdt32_t)))
+				return -1;
+			fdt_delprop(fdt, node, "alloc-ranges");
+			printf("pinned    %-28s [%#" PRIx64 ", %#" PRIx64 ")\n", name, base, base + size);
+			pinned++;
+			changed = 1;
+			break;	/* the edit moved later nodes: walk again */
+		}
+		if (!changed)
+			return pinned;
+	}
+}
+
+/* A secure-heap buffer is memory lent away from this VM right now. */
+static int secure_buffers(const char *bufinfo)
+{
+	FILE *f = fopen(bufinfo, "r");
+	char line[512];
+	int count = 0;
+
+	if (!f)
+		return 0;
+	while (fgets(line, sizeof(line), f))
+		if (strstr(line, "secure") && line[0] >= '0' && line[0] <= '9')
+			count++;
+	fclose(f);
+	return count;
+}
+
 static int set_u64(void *fdt, int node, const char *name, uint64_t v)
 {
 	return fdt_setprop_u64(fdt, node, name, v);
@@ -160,6 +250,7 @@ static int set_u64(void *fdt, int node, const char *name, uint64_t v)
 int main(int argc, char **argv)
 {
 	const char *cmdline = NULL, *tree_path = "/sys/firmware/fdt", *out_path = NULL;
+	const char *cma_dir = "/sys/kernel/debug/cma", *bufinfo = "/sys/kernel/debug/dma_buf/bufinfo";
 	uint64_t image_addr = 0xa8080000ULL, initrd_limit = 0xb8000000ULL;
 	bool dry_run = false, disarm = false;
 	struct blob image, initrd, tree;
@@ -167,13 +258,15 @@ int main(int argc, char **argv)
 	int opt, r, chosen, fd;
 	void *fdt;
 
-	while ((opt = getopt(argc, argv, "c:t:a:e:o:nd")) != -1) {
+	while ((opt = getopt(argc, argv, "c:t:a:e:o:m:b:nd")) != -1) {
 		switch (opt) {
 		case 'c': cmdline = optarg; break;
 		case 't': tree_path = optarg; break;
 		case 'a': image_addr = strtoull(optarg, NULL, 0); break;
 		case 'e': initrd_limit = strtoull(optarg, NULL, 0); break;
 		case 'o': out_path = optarg; break;
+		case 'm': cma_dir = optarg; break;
+		case 'b': bufinfo = optarg; break;
 		case 'n': dry_run = true; break;
 		case 'd': disarm = true; break;
 		default: return 2;
@@ -215,6 +308,15 @@ int main(int argc, char **argv)
 	fdt = calloc(1, tree.len + 64 * 1024);
 	if (!fdt || fdt_open_into(tree.data, fdt, tree.len + 64 * 1024)) {
 		fputs("the tree is not a valid FDT\n", stderr);
+		return 1;
+	}
+	if (strcmp(bufinfo, "none") && secure_buffers(bufinfo)) {
+		fprintf(stderr, "%d secure-heap buffers are live: their memory is lent away; not arming\n",
+			secure_buffers(bufinfo));
+		return 1;
+	}
+	if (strcmp(cma_dir, "none") && pin_dynamic_regions(fdt, cma_dir) < 0) {
+		fputs("cannot pin the dynamic reserved-memory nodes\n", stderr);
 		return 1;
 	}
 	collect_regions(fdt);
