@@ -159,6 +159,30 @@ static int publish_link_state(netd*n,netd_link*link){
 	return r;
 }
 
+/* Info is written once at creation, so a later kind needs it rewritten. */
+int netd_link_set_kind(netd*n,netd_link*link,const char*kind){
+	char old[sizeof(link->kind)];
+	ipcbus_writer w;
+	int r=0;
+	if(!strcmp(link->kind,kind))
+		return 0;
+	strlcpy(old,link->kind,sizeof(old));
+	strlcpy(link->kind,kind,sizeof(link->kind));
+	if(link->info_prop<0)
+		return 0;
+	ipcbus_writer_init(&w,NULL,0);
+	write_info(&w,n,link);
+	if(ipcbus_property_set_writer(link->info_prop,&w)<0)
+		r=errno;
+	ipcbus_writer_fini(&w);
+	if(!r)
+		r=publish_link_state(n,link);
+	/* The old kind makes the next probe try again. */
+	if(r)
+		strlcpy(link->kind,old,sizeof(link->kind));
+	return r;
+}
+
 #ifdef CONFIG_SELFTEST
 int netd_link_test_publish_state(netd*n,netd_link*link){
 	return publish_link_state(n,link);
@@ -279,6 +303,9 @@ static int parse_link(netd*n,ipcbus_view value){
 	strlcpy(link->id,id,sizeof(link->id));
 	strlcpy(link->name,name,sizeof(link->name));
 	strlcpy(link->kind,kind,sizeof(link->kind));
+	/* The kernel reports wireless links as ethernet; a known radio keeps them wifi. */
+	if(netd_wifi_by_link(n,link->id))
+		strlcpy(link->kind,"wifi",sizeof(link->kind));
 	link->hardware_len=MIN(hardware_len,sizeof(link->hardware));
 	if(hardware)memcpy(link->hardware,hardware,link->hardware_len);
 	ipcbus_view_bool(ipcbus_view_get(state,"admin_up"),&admin_up);
@@ -301,6 +328,12 @@ static int parse_link(netd*n,ipcbus_view value){
 	if(is_loopback(name,kind))link->managed=false;
 	return 0;
 }
+
+#ifdef CONFIG_SELFTEST
+int netd_link_test_parse(netd*n,ipcbus_view value){
+	return parse_link(n,value);
+}
+#endif
 
 static void kernel_event(int bus,int sub,const ipcbus_message*msg,void*data){
 	netd*n=data;

@@ -120,6 +120,98 @@ static int test_link_object_retry(void){
 	return (int)result.failed;
 }
 
+/* One kernel link entry as the snapshot lists it. */
+static bool kernel_link(ipcbus_writer*w,const char*id,const char*name,int64_t ifindex){
+	const void*data=NULL;
+	size_t length=0;
+	ipcbus_writer_init(w,NULL,0);
+	ipcbus_write_map_begin(w);
+	ipcbus_write_key(w,"info");ipcbus_write_map_begin(w);
+	ipcbus_write_key(w,"id");ipcbus_write_string(w,id);
+	ipcbus_write_key(w,"name");ipcbus_write_string(w,name);
+	ipcbus_write_key(w,"kind");ipcbus_write_string(w,"ethernet");
+	ipcbus_write_key(w,"kernel");ipcbus_write_map_begin(w);
+	ipcbus_write_key(w,"ifindex");ipcbus_write_int(w,ifindex);
+	ipcbus_write_key(w,"incarnation");ipcbus_write_int(w,1);
+	ipcbus_write_map_end(w);
+	ipcbus_write_map_end(w);
+	ipcbus_write_key(w,"state");ipcbus_write_map_begin(w);ipcbus_write_map_end(w);
+	ipcbus_write_map_end(w);
+	return !ipcbus_writer_finish(w,&data,&length);
+}
+
+/* The kernel reports a wireless link as ethernet; a radio on it keeps it wifi. */
+static int test_link_radio_kind(void){
+	static netd n;
+	struct test_result r={0};
+	ipcbus_writer w;
+	memset(&n,0,sizeof(n));
+	n.wifi[0].present=true;
+	strlcpy(n.wifi[0].link,"l-wlan",sizeof(n.wifi[0].link));
+	n.nwifi=1;
+	test_check(&r,kernel_link(&w,"l-wlan","wlan0",3)&&
+		!netd_link_test_parse(&n,ipcbus_view_root(w.buf,w.len,NULL))&&
+		n.nlinks==1&&!strcmp(n.links[0].kind,"wifi"),
+		"a link a radio drives stays wifi when the kernel says ethernet");
+	ipcbus_writer_fini(&w);
+	test_check(&r,kernel_link(&w,"l-eth","eth0",4)&&
+		!netd_link_test_parse(&n,ipcbus_view_root(w.buf,w.len,NULL))&&
+		n.nlinks==2&&!strcmp(n.links[1].kind,"ethernet"),
+		"a link without a radio keeps the kernel's kind");
+	ipcbus_writer_fini(&w);
+	return (int)r.failed;
+}
+
+static bool read_kind(int bus,const char*path,const char*name,char*kind,size_t size){
+	ipcbus_result result={0};
+	const char*value;
+	bool ok;
+	if(ipcbus_read_property(bus,path,name,&result)<0)return false;
+	value=result.status>=0?ipcbus_view_string(ipcbus_view_get(result.value,"kind"),NULL):NULL;
+	ok=value&&strlcpy(kind,value,size)<size;
+	ipcbus_result_release(bus,&result);
+	return ok;
+}
+
+/* A radio found after its link was published turns Info and State to wifi. */
+static int test_link_kind_published(void){
+	static netd n;
+	netd_link link={0};
+	struct test_result r={0};
+	char path[NETD_PATH_MAX],info[16]="",state[16]="";
+	int collection=-1;
+	memset(&n,0,sizeof(n));
+	link.info_prop=link.state_prop=link.events=-1;
+	link.set_link=link.neighbours_call=link.set_neighbour=-1;
+	link.delete_neighbour=-1;
+	strlcpy(link.id,"kind_1",sizeof(link.id));
+	strlcpy(link.name,"wlan0",sizeof(link.name));
+	strlcpy(link.kind,"ethernet",sizeof(link.kind));
+	n.bus=ipcbus_create();
+	if(n.bus>=0)collection=ipcbus_create_channel(n.bus,NETD_BUS_PATH,"Links");
+	test_check(&r,n.bus>=0&&collection>=0&&!netd_link_create_objects(&n,&link),
+		"publish a link the kernel calls ethernet");
+	snprintf(path,sizeof(path),NETD_BUS_PATH"/Links/%s",link.id);
+	netd_link_test_fail_state_writes(true);
+	test_check(&r,netd_link_set_kind(&n,&link,"wifi")==EIO&&!strcmp(link.kind,"ethernet"),
+		"a failed republish keeps the old kind so the next probe retries");
+	netd_link_test_fail_state_writes(false);
+	test_check(&r,!netd_link_set_kind(&n,&link,"wifi")&&
+		read_kind(n.bus,path,"Info",info,sizeof(info))&&!strcmp(info,"wifi")&&
+		read_kind(n.bus,path,"State",state,sizeof(state))&&!strcmp(state,"wifi"),
+		"a radio found later republishes the link as wifi");
+	if(link.set_link>=0)close(link.set_link);
+	if(link.neighbours_call>=0)close(link.neighbours_call);
+	if(link.set_neighbour>=0)close(link.set_neighbour);
+	if(link.delete_neighbour>=0)close(link.delete_neighbour);
+	if(link.info_prop>=0)close(link.info_prop);
+	if(link.state_prop>=0)close(link.state_prop);
+	if(link.events>=0)close(link.events);
+	if(collection>=0)close(collection);
+	if(n.bus>=0)ipcbus_destroy(n.bus);
+	return (int)r.failed;
+}
+
 int test_link(void){
 	static netd n;
 	netd_link link={0};
@@ -179,5 +271,6 @@ int test_link(void){
 	if(link.events>=0)close(link.events);
 	if(prop>=0)close(prop);
 	if(bus>=0)ipcbus_destroy(bus);
-	return (int)r.failed+test_channel_replacement()+test_link_object_retry();
+	return (int)r.failed+test_channel_replacement()+test_link_object_retry()+test_link_radio_kind()+
+		test_link_kind_published();
 }

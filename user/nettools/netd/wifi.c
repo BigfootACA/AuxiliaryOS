@@ -426,7 +426,7 @@ static int wifi_probe(netd*n,const char*phy){
 	}
 	strlcpy(w->link,link->id,sizeof(w->link));
 	strlcpy(w->ifname,ifname,sizeof(w->ifname));
-	strlcpy(link->kind,"wifi",sizeof(link->kind));
+	(void)netd_link_set_kind(n,link,"wifi");
 	(void)wifi_security_read(n,w);
 	r=wifi_state_read(n,w,&publish);
 	if(r)return r;
