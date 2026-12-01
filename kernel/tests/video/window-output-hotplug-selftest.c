@@ -238,65 +238,75 @@ static int window_output_move(ipcbus_kcall*call,void*opaque){
 	window_client *source_client=NULL,*target_client=NULL,*found=NULL;
 	size_t cursor=0;
 	unsigned source_id=0,target_id=0;
-	uint64_t source_before,source_after,target_before,target_after;
+	uint64_t source_before=0,source_after=0,target_before=0,target_after=0;
 	int r=0;
 	(void)call,(void)opaque;
 	source=window_device_acquire_next_output(&cursor);
 	target=window_device_acquire_next_output(&cursor);
 	if(!source||!target||source==target){
+		log_error("window-output-move: no source/target outputs");
 		r=ENODEV;
 		goto out;
 	}
 	if((r=window_client_create(source,source_bus,0,&source_client))!=0||
-		(r=window_client_create(target,target_bus,0,&target_client))!=0)
+		(r=window_client_create(target,target_bus,0,&target_client))!=0){
+		log_error("window-output-move: clients r=%d",r);
 		goto out;
+	}
 	source_id=source_client->id,target_id=target_client->id;
 	if((r=hotplug_call(source_client,window_method_create,true))!=0||
 		(r=hotplug_call_create_id(target_client,source_client->window_id))!=0||
 		(r=hotplug_call_bool(source_client,window_method_restack,"raise",true))!=0||
 		(r=hotplug_call_bool(target_client,window_method_restack,"raise",true))!=0)
-		goto out;
+		goto move_error;
 	if(source_client->staging.buffer)
 		memset(source_client->staging.buffer,0x2a,source_client->staging.buffer_size);
 	if(target_client->staging.buffer)
 		memset(target_client->staging.buffer,0x7c,target_client->staging.buffer_size);
 	if((r=hotplug_call(source_client,window_method_present,false))!=0||
 		(r=hotplug_call(target_client,window_method_present,false))!=0)
-		goto out;
+		goto move_error;
 	source_before=hotplug_event_serial(source_client);
-	if((r=window_seat_set_pointer_position(source->seat,8,8))!=0)
+	if((r=window_seat_set_pointer_position(source->seat,8,8))!=0){
+		log_error("window-output-move: source input before handoff r=%d",r);
 		goto out;
+	}
 	source_after=hotplug_event_serial(source_client);
 	if(source_after<=source_before){
 		r=EFAULT;
-		goto out;
+		goto move_error;
 	}
 	target_before=hotplug_event_serial(target_client);
-	if((r=window_seat_set_pointer_position(source->seat,8,8))!=0)
+	if((r=window_seat_set_pointer_position(source->seat,8,8))!=0){
+		log_error("window-output-move: source input repeat r=%d",r);
 		goto out;
+	}
 	if(hotplug_event_serial(target_client)!=target_before){
 		r=EFAULT;
-		goto out;
+		goto move_error;
 	}
 	/* Commit the handoff by closing the source grant before target input. */
 	window_client_close(source_client);
 	source_client=NULL;
 	if((found=window_client_find(source,source_id,source_bus))!=NULL){
+		log_error("window-output-move: source grant still found");
 		window_client_put(found);
 		r=EFAULT;
 		goto out;
 	}
 	if((r=window_seat_set_pointer_position(source->seat,8,8))!=0||
-		(r=window_seat_set_pointer_position(target->seat,8,8))!=0)
-		goto out;
+		(r=window_seat_set_pointer_position(target->seat,8,8))!=0){
+		log_error("window-output-move: target input r=%d",r);
+		goto move_error;
+	}
 	target_after=hotplug_event_serial(target_client);
 	if(target_after<=target_before){
 		r=EFAULT;
-		goto out;
+		goto move_error;
 	}
 	if(!(found=window_client_find(target,target_id,target_bus))){
 		r=EFAULT;
-		goto out;
+		goto move_error;
 	}
 	if(target_client->window_id!=source_id){
 		window_client_put(found);
@@ -308,6 +318,12 @@ static int window_output_move(ipcbus_kcall*call,void*opaque){
 		"window-output-move: source window handed to target; "
 		"source grant revoked; target-only input passed"
 	);
+	goto out;
+move_error:
+	log_error("window-output-move: failed r=%d source=%llu/%llu target=%llu/%llu ids=%u/%u",
+		r,(unsigned long long)source_before,(unsigned long long)source_after,
+		(unsigned long long)target_before,(unsigned long long)target_after,
+		source_id,target_id);
 out:
 	if(source_client)window_client_close(source_client);
 	if(target_client)window_client_close(target_client);
