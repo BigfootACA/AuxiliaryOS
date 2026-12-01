@@ -44,6 +44,8 @@ struct dma_iommu_page{
 
 struct dma_iommu_batch{
 	bool unmapping;
+	/* A streaming buffer remapped into the aperture: its IOVA is private to the domain. */
+	bool streaming;
 	size_t live;
 	uint64_t iova;
 	size_t size;
@@ -894,15 +896,22 @@ static int dma_iommu_map_translated(device*dev,uint64_t paddr,size_t size,dma_ad
 	batch=zalloc(sizeof(*batch)+count*sizeof(batch->pages[0]));
 	if(!batch)return ENOMEM;
 	batch->live=count;
+	batch->streaming=true;
 	while(!claimed){
 		r=iommu_find_iova_device(dev,minimum,dma_streaming_mask(dev),mapped_size,&iova);
 		if(r)break;
 		/*
-		 * The search skipped reserved IOVAs and the map below refuses them;
-		 * under the IRQ-off lock only pages the DMA layer holds are checked.
+		 * A hole the consumer reserves after the search is not refused by the
+		 * map, so reservations are checked again with the DMA layer's pages.
 		 */
+		uint64_t next=iova;
 		flags=spinlock_lock_irqsave(&dma_iommu_lock);
-		if(dma_iommu_domain_free_locked(domain,iova,count)){
+		r=iommu_reserved_iova_next(domain,iova,mapped_size,&next);
+		if(r){
+			spinlock_unlock_irqrestore(&dma_iommu_lock,flags);
+			break;
+		}
+		if(next==iova&&dma_iommu_domain_free_locked(domain,iova,count)){
 			batch->iova=iova;
 			batch->size=mapped_size;
 			for(size_t index=0;index<count;index++){
@@ -1042,14 +1051,25 @@ static int dma_coherent_alias_unmap(device *dev, dma_addr_t dma, size_t size,
 	uint64_t start;
 	size_t span;
 	uintn_t flags;
+	bool streaming;
 	int r = 0;
 
 	*owned = false;
+	flags = spinlock_lock_irqsave(&dma_iommu_lock);
+	page = *dma_iommu_find_locked(dev, round_down(dma, PAGE_SIZE));
+	streaming = page && page->batch && page->batch->streaming;
+	spinlock_unlock_irqrestore(&dma_iommu_lock, flags);
 	flags = spinlock_lock_irqsave(&dma_coherent_lock);
 	for (mapping = dma_coherent_mappings; mapping; mapping = mapping->next) {
-		if (!dma_ranges_overlap(dma, size, mapping->dma, mapping->size))
-			continue;
-		*owned = true;
+		/* A remapped streaming IOVA can equal another domain's handle. */
+		if (streaming) {
+			if (mapping->dev != dev)
+				continue;
+		} else {
+			if (!dma_ranges_overlap(dma, size, mapping->dma, mapping->size))
+				continue;
+			*owned = true;
+		}
 		if (mapping->dev != dev)
 			continue;
 		for (alias = mapping->aliases; alias; alias = alias->next)
@@ -1062,6 +1082,15 @@ static int dma_coherent_alias_unmap(device *dev, dma_addr_t dma, size_t size,
 	if (!alias) {
 		spinlock_unlock_irqrestore(&dma_coherent_lock, flags);
 		return *owned ? EINVAL : 0;
+	}
+	/* Its pages are a batch of their own: drop the pin, the caller unmaps. */
+	if (streaming) {
+		for (at = &mapping->aliases; *at != alias; at = &(*at)->next)
+			;
+		*at = alias->next;
+		spinlock_unlock_irqrestore(&dma_coherent_lock, flags);
+		free(alias);
+		return 0;
 	}
 	alias->busy = true;
 	spinlock_unlock_irqrestore(&dma_coherent_lock, flags);

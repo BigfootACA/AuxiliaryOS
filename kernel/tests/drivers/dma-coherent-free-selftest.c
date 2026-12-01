@@ -1190,6 +1190,80 @@ out:
 	return r;
 }
 
+/* Another consumer's domain holds a coherent buffer at the IOVA the remap picks. */
+static int streaming_shared_base_case(struct coherent_test *test)
+{
+	struct coherent_test *other = zalloc(sizeof(*other));
+	device *dev = test->consumer_dev;
+	uint64_t physical, base = UINT64_MAX;
+	uint8_t *cpu;
+	int r = EIO, cleanup;
+
+	if (!other)
+		return ENOMEM;
+	other->next = coherent_tests;
+	coherent_tests = other;
+	test->size = PAGE_SIZE;
+	test->streaming_dma = UINT64_MAX;
+	test->streaming_cpu = malloc(2 * PAGE_SIZE);
+	if (!test->streaming_cpu)
+		return ENOMEM;
+	cpu = (uint8_t *)round_up((uintptr_t)test->streaming_cpu, PAGE_SIZE);
+	physical = mm_virt_to_phys((uintn_t)cpu);
+	require(test, !coherent_fixture(other) && iommu_device_is_attached(other->consumer_dev),
+		"a second consumer attaches its own domain");
+	other->domain->core.aperture_start = 0x40000;
+	other->domain->core.aperture_end = 0x4ffff;
+	other->size = PAGE_SIZE;
+	other->cpu = dma_alloc_coherent(other->consumer_dev, other->size, &other->dma);
+	require(test, other->cpu && other->dma == 0x40000,
+		"the second domain holds a coherent buffer at the aperture base");
+	test->domain->core.aperture_start = 0x40000;
+	test->domain->core.aperture_end = 0x4ffff;
+	require(test, physical > test->domain->core.aperture_end,
+		"the streaming buffer lies above the aperture");
+	test->streaming_dma = dma_map_single(dev, cpu, test->size, DMA_FROM_DEVICE);
+	base = round_down(test->streaming_dma, PAGE_SIZE);
+	require(test, test->streaming_dma == other->dma,
+		"the remapped streaming IOVA equals the other domain's coherent handle");
+	dma_unmap_single(dev, test->streaming_dma, test->size, DMA_FROM_DEVICE);
+	test->streaming_dma = UINT64_MAX;
+	require(test, iommu_iova_to_phys_device(dev, base) == UINT64_MAX &&
+		      !dma_device_has_mappings(dev),
+		"unmapping ignores another domain's buffer at the same IOVA");
+	require(test, iommu_iova_to_phys_device(other->consumer_dev, other->dma) != UINT64_MAX,
+		"the other domain keeps its coherent buffer");
+	r = 0;
+out:
+	if (test->streaming_dma != UINT64_MAX)
+		dma_unmap_single(dev, test->streaming_dma, test->size, DMA_FROM_DEVICE);
+	free(test->streaming_cpu);
+	test->streaming_cpu = NULL;
+	test->domain->core.aperture_start = 0;
+	test->domain->core.aperture_end = UINT64_MAX;
+	if (other->cpu) {
+		cleanup = dma_free_coherent_checked(other->consumer_dev, other->size,
+						    other->cpu, other->dma);
+		if (cleanup && !r)
+			r = cleanup;
+		if (!cleanup)
+			other->cpu = NULL;
+	}
+	if (other->consumer_dev && !other->cpu) {
+		cleanup = device_unregister(other->consumer_dev);
+		if (cleanup && !r)
+			r = cleanup;
+	}
+	if (other->provider_dev && !other->cpu) {
+		cleanup = device_unregister(other->provider_dev);
+		if (cleanup && !r)
+			r = cleanup;
+	}
+	test->checks += other->checks;
+	test->failed += other->failed;
+	return r;
+}
+
 static int coherent_run(unsigned int mode)
 {
 	struct coherent_test *test = zalloc(sizeof(*test));
@@ -1277,6 +1351,10 @@ static int coherent_run(unsigned int mode)
 	}
 	if (mode == 16) {
 		r = streaming_aperture_case(test);
+		goto out;
+	}
+	if (mode == 18) {
+		r = streaming_shared_base_case(test);
 		goto out;
 	}
 	if (test->scattered) {
@@ -1479,7 +1557,7 @@ static int dma_coherent_free_selftest(void)
 	if (!__atomic_compare_exchange_n(&coherent_running, &expected, true, false,
 					 __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
 		return EBUSY;
-	for (unsigned int mode = 0; mode <= 17; mode++) {
+	for (unsigned int mode = 0; mode <= 18; mode++) {
 		r = coherent_run(mode);
 		if (r)
 			break;
