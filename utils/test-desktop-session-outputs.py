@@ -54,6 +54,18 @@ def output_rows(value):
     return rows
 
 
+def output_snapshot(guest):
+    """Retry a snapshot while a hotplug supervisor is retiring its children."""
+    last = None
+    for _ in range(20):
+        try:
+            return output_rows(guest.call("/kernel/window", "Outputs"))
+        except (json.JSONDecodeError, RuntimeError) as error:
+            last = error
+            time.sleep(0.1)
+    raise last
+
+
 def wait_for(observe, ready, description):
     wait = Wait(description)
     while True:
@@ -170,14 +182,14 @@ def main():
             else:
                 print("PASS: cross-output surface handoff revokes source authorization and routes input only to target",
                       flush=True)
-            before_hotplug = output_rows(guest.call("/kernel/window", "Outputs"))
+            before_hotplug = output_snapshot(guest)
             guest.call("/test/window-output", "Add")
-            added = output_rows(guest.call("/kernel/window", "Outputs"))
+            added = output_snapshot(guest)
             assert len(added) == len(before_hotplug) + 1, added
             guest.call("/test/window-output", "Remove")
-            assert output_rows(guest.call("/kernel/window", "Outputs")) == before_hotplug
+            assert output_snapshot(guest) == before_hotplug
             guest.call("/test/window-output", "Add")
-            readded = output_rows(guest.call("/kernel/window", "Outputs"))
+            readded = output_snapshot(guest)
             assert len(readded) == len(before_hotplug) + 1, readded
             guest.call("/test/window-output", "Remove")
             assert readded[-1]["connectorKey"] == "hotplug:test", readded
