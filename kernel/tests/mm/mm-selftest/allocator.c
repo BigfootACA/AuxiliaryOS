@@ -544,14 +544,15 @@ static int oom_shared_mm_worker(void*arg){
 
 void test_oom_shared_mm_recovery(void){
 	struct oom_shared_mm_fixture fixture={0};
-	task*a=NULL,*b=NULL;
+	task*a=NULL,*b=NULL,*survivor=NULL;
 	mm_struct*mm=NULL;
 	uintn_t address=0x3f200000;
 	uint32_t value=0x5a3cc3a5;
-	bool a_started=false,b_started=false,ready=false,handled;
-	bool mm_victim=true,a_eligible=false,b_eligible=false;
-	bool a_zombie=false,b_zombie=false;
-	int join_a=-1,join_b=-1,code_a=-1,code_b=-1;
+	bool a_started=false,b_started=false,survivor_started=false,ready=false,handled;
+	bool mm_victim=true;
+	bool a_zombie=false,b_zombie=false,survivor_zombie=false;
+	int join_a=-1,join_b=-1,join_survivor=-1;
+	int code_a=-1,code_b=-1,code_survivor=-1;
 	uint64_t deadline;
 	if(!(mm=mm_new())||mm_map_area(
 		mm,address,PAGE_SIZE,VM_READ|VM_WRITE,VM_PRIVATE|VM_ANON,NULL,0
@@ -567,30 +568,39 @@ void test_oom_shared_mm_recovery(void){
 		"oom-shared-b",oom_shared_mm_worker,&fixture,
 		TASK_PRIORITY_DEFAULT,false
 	);
-	if(!a||!b||!(a->signals=signal_state_new())||
-		!(b->signals=signal_state_new())){
-		check(false,"create user task signals for shared-mm OOM");
+	survivor=task_create_kernel_ex(
+		"oom-shared-survivor",oom_shared_mm_worker,&fixture,
+		TASK_PRIORITY_DEFAULT,false
+	);
+	if(!a||!b||!survivor||!(a->signals=signal_state_new())||
+		!(b->signals=signal_state_new())||
+		!(survivor->signals=signal_state_new())){
+		check(false,"create task signals for shared-mm OOM");
 		goto out;
 	}
 	a->scope=b->scope=TASK_USER;
 	a->mm=mm_ref(mm);
 	b->mm=mm_ref(mm);
-	if(!a->mm||!b->mm||task_set_oom_score_adj(a,OOM_SCORE_ADJ_MAX)!=0||
+	survivor->mm=mm_ref(mm);
+	if(!a->mm||!b->mm||!survivor->mm||
+		task_set_oom_score_adj(a,OOM_SCORE_ADJ_MAX)!=0||
 		task_set_oom_score_adj(b,OOM_SCORE_ADJ_MAX)!=0){
 		check(false,"prepare shared-mm tasks as OOM candidates");
 		goto out;
 	}
 	a_started=task_start(a)==0;
 	b_started=task_start(b)==0;
-	if(!a_started||!b_started){
-		check(false,"start shared-mm OOM candidates");
+	survivor_started=task_start(survivor)==0;
+	if(!a_started||!b_started||!survivor_started){
+		check(false,"start shared-mm OOM tasks");
 		goto out;
 	}
 	deadline=timer_read_milliseconds()+1000;
 	while(timer_read_milliseconds()<deadline){
 		sched_lock_acquire();
 		ready=a->state==TASK_SLEEP&&!a->oncpu&&
-			b->state==TASK_SLEEP&&!b->oncpu;
+			b->state==TASK_SLEEP&&!b->oncpu&&
+			survivor->state==TASK_SLEEP&&!survivor->oncpu;
 		sched_lock_release();
 		if(ready)break;
 		task_yield();
@@ -601,25 +611,32 @@ void test_oom_shared_mm_recovery(void){
 	check(handled,"run an OOM event with two tasks sharing one address space");
 	sched_lock_acquire();
 	mm_victim=mm->oom_victim;
-	a_eligible=oom_task_eligible(a,NULL);
-	b_eligible=oom_task_eligible(b,NULL);
 	a_zombie=a->state==TASK_ZOMBIE;
 	b_zombie=b->state==TASK_ZOMBIE;
+	survivor_zombie=survivor->state==TASK_ZOMBIE||
+		survivor->state==TASK_DEAD;
 	sched_lock_release();
 	check(signal_pending(a)&&signal_pending(b),
-		"OOM signals every task sharing the selected address space");
-	check(!mm_victim&&(a_eligible||b_eligible||(a_zombie&&b_zombie)),
-		"OOM clears the mm victim flag and completes shared victims");
+		"OOM signals every selected user task sharing the selected address space");
+	check(!mm_victim, "OOM clears the mm victim flag");
+	check(a_zombie&&b_zombie,
+		"OOM kills both selected user tasks sharing the selected mm");
+	check(!survivor_zombie,
+		"a protected sharer survives OOM for the shared address space");
 out:
 	__atomic_store_n(&fixture.release,true,__ATOMIC_RELEASE);
 	if(a_started)task_wake(a);
 	if(b_started)task_wake(b);
+	if(survivor_started)task_wake(survivor);
 	if(a_started)join_a=task_join(a,&code_a);
 	else if(a)task_free(a);
 	if(b_started)join_b=task_join(b,&code_b);
 	else if(b)task_free(b);
-	if(a_started&&b_started)
-		check(join_a==0&&join_b==0&&!code_a&&!code_b,
+	if(survivor_started)join_survivor=task_join(survivor,&code_survivor);
+	else if(survivor)task_free(survivor);
+	if(a_started&&b_started&&survivor_started)
+		check(join_a==0&&join_b==0&&join_survivor==0&&
+			!code_a&&!code_b&&!code_survivor,
 			"shared-mm OOM workers exit cleanly after the fixture ends");
 	if(mm)mm_unref(mm);
 }

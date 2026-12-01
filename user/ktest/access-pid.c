@@ -52,10 +52,13 @@ static unsigned int pid_checks(pid_t hidden){
 	intn_t fd=syscall(SYS_pidfd_open,(uintn_t)hidden,0,0,0,0,0);
 	if(fd!=-ESRCH)failed|=1U;
 	if(fd>=0)close((int)fd);
-	if(syscall(SYS_process_vm_readv,(uintn_t)hidden,(uintn_t)&local,1,
-		(uintn_t)&remote,1,0)!=-ESRCH)failed|=2U;
-	if(syscall(SYS_process_vm_readv,1,(uintn_t)&local,1,(uintn_t)&remote,1,0)!=sizeof(value)||
-		copy!=value)failed|=4U;
+	if (syscall(SYS_process_vm_readv, (uintn_t)hidden, (uintn_t)&local, 1,
+		(uintn_t)&remote, 1, (uintn_t)0) != -ESRCH)
+		failed |= 2U;
+	if (syscall(SYS_process_vm_readv, 1, (uintn_t)&local, 1,
+		(uintn_t)&remote, 1, (uintn_t)0) != sizeof(value) ||
+		copy != value)
+		failed |= 4U;
 	if(syscall(SYS_sched_getaffinity,(uintn_t)hidden,sizeof(mask),(uintn_t)mask,0,0,0)!=-ESRCH)
 		failed|=8U;
 	if(syscall(SYS_prlimit64,(uintn_t)hidden,7,0,(uintn_t)limits,0,0)!=-ESRCH)

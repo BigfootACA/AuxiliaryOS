@@ -977,14 +977,14 @@ static void process_calls(void){
 	li=(struct iovec){dst,sizeof(dst)};
 	ri=(struct iovec){src,sizeof(src)};
 	r=syscall(NR_process_vm_readv,(uintn_t)getpid(),(uintn_t)&li,1,
-		(uintn_t)&ri,1,0);
+		(uintn_t)&ri, 1, (uintn_t)0);
 	if(r!=(intn_t)sizeof(dst))printf("process_vm_readv returned %ld\n",(long)r);
 	check(r==(intn_t)sizeof(dst)&&!memcmp(dst,"hello",5),
 		"process_vm_readv reads another address space");
 	li=(struct iovec){src2,sizeof(src2)};
 	ri=(struct iovec){dst2,sizeof(dst2)};
 	r=syscall(NR_process_vm_writev,(uintn_t)getpid(),(uintn_t)&li,1,
-		(uintn_t)&ri,1,0);
+		(uintn_t)&ri, 1, (uintn_t)0);
 	if(r!=(intn_t)sizeof(src2))printf("process_vm_writev returned %ld\n",(long)r);
 	check(r==(intn_t)sizeof(src2)&&!memcmp(dst2,"world",5),
 		"process_vm_writev writes another address space");

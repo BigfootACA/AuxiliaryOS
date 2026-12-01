@@ -53,7 +53,7 @@ static bool process_vm_init(bool root){
 	struct iovec remote={(void*)(uintptr_t)1,sizeof(value)};
 	if((!root&&setresuid(1003,1003,1003))||!caps_only(0))return false;
 	return expect_result("process_vm_writev pid 1",syscall(SYS_process_vm_writev,
-		1,&local,1,&remote,1,0),-EPERM);
+		1, &local, 1, &remote, 1, (uintn_t)0), -EPERM);
 }
 
 static bool target_probe(bool to_remote,enum target_kind kind){
@@ -103,7 +103,7 @@ static bool target_probe(bool to_remote,enum target_kind kind){
 		setresuid(1001,1001,1001)==0&&caps_only(0);
 	if(ok){
 		result=syscall(to_remote?SYS_process_vm_writev:SYS_process_vm_readv,
-			child,&local,1,&remote,1,0);
+			child, &local, 1, &remote, 1, (uintn_t)0);
 		fprintf(stderr,"security-p0: process_vm_%s kind=%u result=%ld expected=%ld\n",
 			to_remote?"writev":"readv",(unsigned)kind,result,
 			allowed?(long)sizeof(int):-(long)EPERM);
@@ -125,7 +125,7 @@ static bool target_probe(bool to_remote,enum target_kind kind){
 	if(prctl(PR_SET_DUMPABLE,0,0UL,0UL,0UL))return false;
 	local_value=0x5678;
 	result=syscall(to_remote?SYS_process_vm_writev:SYS_process_vm_readv,
-		getpid(),&local,1,&remote,1,0);
+		getpid(), &local, 1, &remote, 1, (uintn_t)0);
 	return expect_result("nondumpable self process_vm",result,sizeof(int))&&
 		(to_remote?remote_value==0x5678:local_value==0x1234);
 }
@@ -190,7 +190,9 @@ static bool process_vm_overflow(bool write_remote,bool remote_overflow,bool aggr
 	unsigned count=aggregate?2:1;
 	if(!aggregate)(remote_overflow?remote:local)[0].iov_len=(size_t)SSIZE_MAX+1;
 	long result=syscall(write_remote?SYS_process_vm_writev:SYS_process_vm_readv,
-		getpid(),local,remote_overflow?1:count,remote,remote_overflow?count:1,0);
+		getpid(), local, remote_overflow ? 1 : count, remote,
+		remote_overflow ? count : 1,
+		(uintn_t)0);
 	return expect_result("process_vm oversized total",result,-EINVAL)&&
 		value==0x1234&&source==0x5678;
 }
