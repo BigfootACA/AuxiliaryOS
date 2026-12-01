@@ -198,6 +198,15 @@ static int pmic_led_test(void){
 	led_device*led=led_find_device("pattern-test0"),*other=led_find_device("pattern-test1"),*raw_led=led_find_device("pattern-test2");
 	check(led&&other&&raw_led);
 	if(!led||!other||!raw_led)goto out;
+	{
+		/* Each LED carries its own child node, and the RGB block's limits. */
+		led_pattern_limits limits={0};
+		check(led->node.fdt==&f->tree&&led->node.node==fdt_path_offset(f->tree,"/pmic/rgb/led0"));
+		check(raw_led->node.fdt==&f->tree&&raw_led->node.node==fdt_path_offset(f->tree,"/pmic/rgb/led2"));
+		check(led->ops->pattern_limits&&!led->ops->pattern_limits(led,&limits)&&
+			limits.max_steps==64&&limits.min_interval_ms==1&&limits.max_interval_ms==511&&
+			limits.uniform_intervals&&limits.max_pause_intervals==255);
+	}
 	check(!led_set_trigger(led,LED_TRIGGER_PATTERN)&&led_get_trigger(led)==LED_TRIGGER_PATTERN);
 	check(f->regs[0xb340]==0x1f&&f->regs[0xb350]==10&&f->regs[0xb352]==101&&f->regs[0xb354]==201);
 	check(f->regs[0xb346]==0xa2);
@@ -237,6 +246,29 @@ static int pmic_led_test(void){
 	check(f->lpg.chip.registered&&f->ledctl.chip.registered&&
 		strcmp(f->lpg.chip.name,f->ledctl.chip.name)!=0);
 	check(led_find_device("sibling-red")!=NULL);
+	led_device*sibling=led_find_device("sibling-red");
+	if(sibling){
+		/* The LPG's limits come from the LUT it found and the channel subtype. */
+		led_pattern_limits limits={0};
+		lpg_channel*channel=((lpg_led*)sibling->private)->channel;
+		const lpg_desc*saved=f->ledctl.desc;
+		lpg_desc no_lut=*saved;
+		uint8_t subtype=channel->subtype;
+		check(sibling->node.fdt==&f->tree&&
+			sibling->node.node==fdt_path_offset(f->tree,"/pmic/led-controller/led@1"));
+		check(sibling->ops->pattern_limits&&!sibling->ops->pattern_limits(sibling,&limits)&&
+			limits.max_steps==desc.lut_size&&limits.min_interval_ms==1&&limits.max_interval_ms==511&&
+			limits.uniform_intervals&&limits.max_pause_intervals==255);
+		channel->subtype=LPG_SUBTYPE_PWM;
+		limits.max_steps=1;
+		check(sibling->ops->pattern_limits&&!sibling->ops->pattern_limits(sibling,&limits)&&!limits.max_steps);
+		channel->subtype=subtype;
+		no_lut.lut_base=0;
+		f->ledctl.desc=&no_lut;
+		limits.max_steps=1;
+		check(sibling->ops->pattern_limits&&!sibling->ops->pattern_limits(sibling,&limits)&&!limits.max_steps);
+		f->ledctl.desc=saved;
+	}
 	f->adapter=(i2c_adapter){.nr=-1,.algo=&i2c_ops,.algo_data=f};
 	strcpy(f->adapter.name,"flash-test");
 	if((r=i2c_add_adapter(&f->adapter))!=0)goto out;
