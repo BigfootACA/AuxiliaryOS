@@ -67,7 +67,7 @@ static int simple_bridge_probe(device*dev){
 		goto fail;
 	}
 	bridge->powered=true;
-	dev_info(dev,"transparent display bridge powered");
+	dev_dbg(dev,"transparent display bridge powered");
 	return 0;
 fail:
 	if(bridge->enable)(void)gpiod_set_value(bridge->enable,false);

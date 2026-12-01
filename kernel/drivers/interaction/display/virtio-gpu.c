@@ -392,7 +392,7 @@ static int vgpu_present_worker(void*arg){
 	int r;
 	if(unlikely(!output))RET(EINVAL);
 	__atomic_store_n(&output->present_running,true,__ATOMIC_RELEASE);
-	log_info("virtio-gpu present worker running");
+	log_debug("virtio-gpu present worker running");
 	while(!__atomic_load_n(&output->present_stop,__ATOMIC_ACQUIRE)){
 		area dirty;
 		uintn_t flags;

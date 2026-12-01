@@ -1153,7 +1153,7 @@ static int display_screen_flush(screen*scr,const area*dirty){
 			static uint64_t last;
 			uint64_t freq=timer_read_freq(),second=flushed/freq;
 			if(__atomic_exchange_n(&last,second,__ATOMIC_RELAXED)!=second)
-				log_info("display profile layers=%zu hardware=%u prepare_us=%"FMT_U64" compose_us=%"FMT_U64" flush_us=%"FMT_U64" status=%d",
+				log_debug("display profile layers=%zu hardware=%u prepare_us=%"FMT_U64" compose_us=%"FMT_U64" flush_us=%"FMT_U64" status=%d",
 					base_count,hardware?1U:0U,(prepared-begin)*1000000U/freq,
 					(composed_at-prepared)*1000000U/freq,(flushed-composed_at)*1000000U/freq,r);
 		}
@@ -1477,7 +1477,7 @@ int display_remove_firmware_framebuffers(device*native){
 	 */
 	__atomic_store_n(&firmware_framebuffers_retired,true,__ATOMIC_RELEASE);
 	while((dev=device_find_by_driver_id("simplefb"))&&dev->status==DEVICE_STARTED){
-		dev_info(native,"removing firmware display %s",dev->id);
+		dev_dbg(native,"removing firmware display %s",dev->id);
 		/* Like Linux aperture removal unbinding fbcon, the console on top goes first. */
 		for(;;){
 			list_ext*first;
@@ -1486,7 +1486,7 @@ int display_remove_firmware_framebuffers(device*native){
 			if((first=list_first_ext(dev->children)))child=LIST_DATA(first,device*);
 			spinlock_unlock(&dev->lock);
 			if(!child)break;
-			dev_info(native,"removing %s on firmware display %s",child->id,dev->id);
+			dev_dbg(native,"removing %s on firmware display %s",child->id,dev->id);
 			if((r=device_unregister(child))!=0){
 				dev_warn(native,"%s removal failed: %s",child->id,strerror(r));
 				return r;

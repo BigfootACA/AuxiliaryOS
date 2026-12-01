@@ -334,7 +334,7 @@ unmap:
 	for(size_t i=used;i>0;i--)if(maps[i-1].mapped)
 		gfx2d_unmap_bo(e,maps[i-1].bo,maps[i-1].write,maps[i-1].private);
 out:
-	if(profile&&mapped!=begin)log_info("gfx2d batch %s ops=%zu bos=%zu read=%"FMT_U64
+	if(profile&&mapped!=begin)log_debug("gfx2d batch %s ops=%zu bos=%zu read=%"FMT_U64
 		" write=%"FMT_U64" map_us=%"FMT_U64" exec_us=%"FMT_U64" unmap_us=%"FMT_U64,
 		e->name,count,used,read_bytes,write_bytes,(mapped-begin)*1000000U/timer_read_freq(),
 		(executed-mapped)*1000000U/timer_read_freq(),
