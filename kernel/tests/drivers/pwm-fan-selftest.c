@@ -79,7 +79,14 @@ static int line_direction(gpio_chip*c,unsigned o){
 	return o<LINES&&output[o]?GPIO_DIRECTION_OUTPUT:GPIO_DIRECTION_INPUT;
 }
 static volatile unsigned requests[LINES],frees[LINES];
-static int line_request(gpio_chip*c,unsigned o){(void)c;if(o<LINES)requests[o]++;return 0;}
+/* A line another consumer holds: its request fails. */
+static volatile int held_line=-1;
+static int line_request(gpio_chip*c,unsigned o){
+	(void)c;
+	if((int)o==held_line)return EBUSY;
+	if(o<LINES)requests[o]++;
+	return 0;
+}
 static void line_free(gpio_chip*c,unsigned o){(void)c;if(o<LINES)frees[o]++;}
 static const gpio_ops line_ops={.get=line_get,.set=line_set,.direction_input=line_input,
 	.direction_output=line_output,.get_direction=line_direction,.request=line_request,.free=line_free};
@@ -98,8 +105,8 @@ static int chip_probe(device*dev){
 static const driver chip_driver={.id="pwm-fan-test-gpio",.type=DRIVER_PINCTRL,.probe=chip_probe};
 
 /* PWM channels: each applied state is kept and logged; one injectable apply error. */
-static pwm_device pwms[4];
-static pwm_state applied[4];
+static pwm_device pwms[5];
+static pwm_state applied[5];
 static volatile int pwm_error;
 static int pwm_apply(pwm_chip*c,pwm_device*p,const pwm_state*s){
 	(void)c;
@@ -110,8 +117,16 @@ static int pwm_apply(pwm_chip*c,pwm_device*p,const pwm_state*s){
 }
 static const pwm_ops pwm_test_ops={.apply=pwm_apply};
 static pwm_chip pwm_test_chip;
+/* Like a provider that takes a zero period cell as "none given": the claim succeeds without a period. */
+static pwm_device*pwm_xlate(pwm_chip*c,const uint32_t*args,unsigned count){
+	if(count<2||args[0]>=c->npwm)return NULL;
+	pwm_device*p=&c->pwms[args[0]];
+	p->args=(pwm_state){.period_ns=args[1],.polarity_inversed=count>2&&(args[2]&PWM_POLARITY_INVERTED)};
+	p->args_valid=args[1]!=0;
+	return p;
+}
 static int pwm_probe(device*dev){
-	pwm_test_chip=(pwm_chip){.name="pwm-fan-test-pwm",.dev=dev,.npwm=4,.pwms=pwms,.ops=&pwm_test_ops};
+	pwm_test_chip=(pwm_chip){.name="pwm-fan-test-pwm",.dev=dev,.npwm=5,.pwms=pwms,.ops=&pwm_test_ops,.of_xlate=pwm_xlate};
 	return pwmchip_add(&pwm_test_chip);
 }
 static const driver pwm_driver={.id="pwm-fan-test-pwm",.type=DRIVER_GENERIC,.probe=pwm_probe};
@@ -169,7 +184,7 @@ static const vendor fans[]={
 	{"fan-inverted",1,PWM_POLARITY_INVERTED,PERIOD,10,0,0,1,0,10000,-1,NULL,0},
 	{"bad-no-switch",0,0,PERIOD,11,0,0,0,0,10000,-1,NULL,0},
 	{"bad-switch-ref",0,0,PERIOD,11,0,0,99,0,10000,-1,NULL,0},
-	{"bad-period-zero",0,0,0,11,0,0,1,0,10000,-1,NULL,0},
+	{"bad-period-zero",4,0,0,11,0,0,1,0,10000,-1,NULL,0},
 	{"bad-period-mismatch",0,0,PERIOD,11,0,0,1,0,10000,50000,NULL,0},
 	{"bad-duty-missing",0,0,PERIOD,11,0,0,1,0,-1,-1,NULL,0},
 	{"bad-duty-zero",0,0,PERIOD,11,0,0,1,0,0,-1,NULL,0},
@@ -183,6 +198,8 @@ static const vendor fans[]={
 	{"fan-levels",0,0,PERIOD,13,0,0,1,0,10000,-1,vendor_in_levels,4},
 	{"fan-irq-no-fg",1,0,PERIOD,14,0,0,1,0,10000,-1,NULL,0},
 	{"fan-switch-supply",3,0,PERIOD,16,0,0,1,0,10000,-1,NULL,0},
+	{"fan-held-switch",0,0,PERIOD,17,0,0,1,0,10000,-1,NULL,0},
+	{"fan-ch4",4,0,PERIOD,18,0,0,1,0,10000,-1,NULL,0},
 	{"fan-shutdown",2,0,PERIOD,12,0,0,1,0,10000,-1,NULL,0},
 };
 
@@ -402,6 +419,20 @@ static void validation_tests(const driver*fan_driver){
 		check(r&&level[11]==0&&pwm_off(0),name);
 		if(fan)(void)device_unregister(fan);
 	}
+	/* The zero-period probe ran on channel 4, never applied before: it must have released it. */
+	device*fan=create(fan_driver,"/fan-ch4","fan-ch4");
+	int r=fan?driver_call_probe(fan):ENOMEM;
+	check(!r,"a probe that failed on a zero period left its PWM free");
+	destroy(fan);
+	/* A switch line another consumer holds is never driven. */
+	level[17]=1,held_line=17;
+	unsigned mark=event_count;
+	fan=create(fan_driver,"/fan-held-switch","fan-held-switch");
+	r=fan?driver_call_probe(fan):ENOMEM;
+	check(r&&level[17]==1&&find(mark,'G',17,false)<0&&find(mark,'G',17,true)<0,
+		"a switch line held elsewhere fails the probe and is never written");
+	held_line=-1;
+	if(fan)(void)device_unregister(fan);
 }
 
 static void tachometer_tests(const driver*fan_driver){
