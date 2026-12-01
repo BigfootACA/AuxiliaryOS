@@ -108,7 +108,8 @@ int ci_hdrc_msm_ahb_config(ci_hdrc*ci){
 			ci_hdrc_wr(ci,ci->op+CI_OP_USBCMD,
 				cmd|CI_USBCMD_HSPHY_SESS_VLD_CTRL);
 		}
-		dev_info(ci->dev,"session-valid control forced on for VBUS extcon");
+		dev_debug(ci->dev,
+			  "session-valid control forced on for VBUS extcon");
 	}
 	ci_hdrc_wr(ci,ci->base+CI_MSM_HS_PHY_GENCONFIG_2,value);
 	return 0;

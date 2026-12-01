@@ -43,7 +43,7 @@ static int ci_role_default_start_device(void*context){
 	 */
 	if(r==EPROBE_DEFER||r==ENODEV){
 		if(!ci->role||!ci->role->phy_deferred)
-			dev_info(ci->dev,"waiting for device PHY resources");
+			dev_debug(ci->dev, "waiting for device PHY resources");
 		if(ci->role)ci->role->phy_deferred=true;
 		return EPROBE_DEFER;
 	}
@@ -78,7 +78,7 @@ int ci_role_retry_phy(ci_role*r){
 	if(err)dev_warn(r->dev,"device PHY retry failed: %s",strerror(err));
 	else{
 		r->phy_deferred=false;
-		dev_info(r->dev,"device PHY ready, gadget started");
+		dev_debug(r->dev, "device PHY ready, gadget started");
 	}
 	mutex_unlock(&r->lock);
 	return err;
