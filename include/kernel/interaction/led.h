@@ -153,6 +153,8 @@ typedef struct led_test_hooks{
 	int(*worker_start)(led_device*led);
 	// a brightness change has stopped the worker, before its second check
 	void(*after_stop)(led_device*led);
+	// a recovery has begun, before it takes led_trigger_lock
+	void(*recovery_begin)(led_device*led);
 	// a Changed send holds its object reference
 	void(*changed_send)(led_device*led);
 }led_test_hooks;

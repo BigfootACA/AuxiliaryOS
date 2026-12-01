@@ -219,7 +219,9 @@ static int pmic_led_test(void){
 	check(!led_set_pattern(led,large,ARRAY_SIZE(large),1)&&!(f->regs[0xb340]&8));
 	check(!led_set_brightness(led,128)&&!f->lpg.channels[0].lut_count&&led_get_trigger(led)==LED_TRIGGER_NONE);
 	f->fault=0xb040;
-	check(led_set_pattern(led,large,ARRAY_SIZE(large),1)==EIO&&!(f->regs[0xb346]&128));
+	/* A failed pattern from none clears and reapplies the set brightness. */
+	check(led_set_pattern(led,large,ARRAY_SIZE(large),1)==EIO&&(f->regs[0xb346]&128)&&
+		led_get_trigger(led)==LED_TRIGGER_NONE&&!f->lpg.channels[0].lut_count);
 	f->fault=0;
 	check(!led_set_trigger(raw_led,LED_TRIGGER_PATTERN)&&f->regs[0xb540]==0x18);
 	check(f->regs[0xb040]==0&&f->regs[0xb041]==0);
