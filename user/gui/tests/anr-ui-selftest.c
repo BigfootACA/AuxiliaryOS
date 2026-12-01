@@ -213,8 +213,16 @@ int main(void){
 	check(gui_window_client_ui_probe(aux_lv_window_client(window),&lost)==0&&
 		lost.state==WINDOW_UI_PROBE_PENDING&&lost.serial==lost_serial,
 		"the retained UiProbe property resynchronizes the lost batch");
-	check(dispatch_window(window)==0&&aux_lv_window_checkpoint(window)==0,
-		"the LVGL loop resets input and checkpoints after real LOST resync");
+	check(dispatch_window(window)==0,
+		"the LVGL loop dispatches the real LOST overflow marker");
+	{
+		bool pressed=true;
+		aux_lv_window_get_pointer(window,NULL,NULL,&pressed);
+		check(!pressed,
+			"the LVGL overflow marker releases a held pointer before checkpoint");
+	}
+	check(aux_lv_window_checkpoint(window)==0,
+		"the LVGL loop checkpoints after real LOST resync");
 	{
 		bool pressed=true;
 		aux_lv_window_get_pointer(window,NULL,NULL,&pressed);
