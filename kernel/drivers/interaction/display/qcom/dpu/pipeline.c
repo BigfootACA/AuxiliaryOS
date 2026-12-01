@@ -73,7 +73,7 @@ bool dpu_firmware_value_valid(qcom_dpu_pipe *pipe, const char *field,
 	if (actual == expected)
 		return true;
 	if (!pipe->firmware_reject_logged && pipe->dpu->dev) {
-		dev_info(pipe->dpu->dev, "firmware INTF_%u %s at %#x: actual %#x expected %#x mask %#x",
+		dev_dbg(pipe->dpu->dev, "firmware INTF_%u %s at %#x: actual %#x expected %#x mask %#x",
 			 pipe->intf_id, field, offset, actual, expected, mask);
 		pipe->firmware_reject_logged = true;
 	}
@@ -203,7 +203,7 @@ int qcom_dpu_prepare_firmware(display_crtc *crtc, const display_timing *mode, bo
 				(pipe->split_peer ? BIT(pipe->split_peer->intf_id) : 0);
 
 			if (dpu->dev)
-				dev_info(dpu->dev, "firmware interface ownership: actual %#x expected %#x completed %u",
+				dev_dbg(dpu->dev, "firmware interface ownership: actual %#x expected %#x completed %u",
 					 qcom_mdss_firmware_scanout(dpu->mdss), expected, pipe->firmware_completed);
 			return ENXIO;
 		}
@@ -360,7 +360,7 @@ int dpu_complete_firmware(qcom_dpu_pipe *pipe)
 	if (!pipe->firmware_completed) {
 		unsigned int index = (unsigned int)(pipe - dpu->pipes);
 
-		dev_info(dpu->dev, "native INTF_%u frame complete: CTL %#x PP %#x DMA %#llx",
+		dev_dbg(dpu->dev, "native INTF_%u frame complete: CTL %#x PP %#x DMA %#llx",
 			 pipe->intf_id, dpu->variant->ctl[dpu_pipe_ctl_index(pipe)],
 			 dpu->variant->pingpong[index], (unsigned long long)pipe->active_dma);
 		pipe->frame_logged = true;
@@ -397,7 +397,7 @@ static int dpu_finish_frame(qcom_dpu_pipe *pipe)
 		if (ready) {
 			if (!pipe->frame_logged && !pipe->firmware_adopted &&
 			    !pipe->stop_pending && pipe->active_slot && dpu_native_source_valid(pipe)) {
-				dev_info(dpu->dev, "native cold INTF_%u frame complete: DMA %#llx",
+				dev_dbg(dpu->dev, "native cold INTF_%u frame complete: DMA %#llx",
 					 pipe->intf_id, (unsigned long long)pipe->active_dma);
 				pipe->frame_logged = true;
 			}
@@ -414,17 +414,17 @@ static int dpu_finish_frame(qcom_dpu_pipe *pipe)
 				struct dpu_irq frame = dpu_frame_irq(pipe);
 				const struct dpu_irq_regs *irq = dpu_irq_bank(dpu, frame.bank);
 
-				dev_info(dpu->dev, "frame wait INTF_%u CTL %#x TOP %#x START %#x PP %#x DSC %#x",
+				dev_dbg(dpu->dev, "frame wait INTF_%u CTL %#x TOP %#x START %#x PP %#x DSC %#x",
 					 pipe->intf_id, ctl, dpu_read(dpu, ctl + CTL_TOP),
 					 dpu_read(dpu, ctl + CTL_START), pp,
 					 dpu_read(dpu, pp + PP_DSC_MODE));
 				if (irq)
-					dev_info(dpu->dev, "frame IRQ bank %u bit %u enabled %#x status %#x TE %#x sync %#x",
+					dev_dbg(dpu->dev, "frame IRQ bank %u bit %u enabled %#x status %#x TE %#x sync %#x",
 						 frame.bank, frame.bit, dpu_read(dpu, irq->enable),
 						 dpu_read(dpu, irq->status), dpu_read(dpu, pp + PP_TEAR_CHECK_EN),
 						 dpu_read(dpu, pp + PP_SYNC_CONFIG_VSYNC));
 				if (dpu->variant->te_location == DPU_TE_PINGPONG)
-					dev_info(dpu->dev, "frame TE source select %#x",
+					dev_dbg(dpu->dev, "frame TE source select %#x",
 						 dpu_read(dpu, DPU_TOP_VSYNC_SEL));
 			}
 			if (!(count & (count - 1)))
@@ -472,7 +472,7 @@ static void dpu_log_commit_timing(qcom_dpu_pipe *pipe, uint64_t flush, uint64_t 
 	task *current = task_current();
 
 	if (pipe->commit_started && frequency)
-		dev_info(pipe->dpu->dev,
+		dev_dbg(pipe->dpu->dev,
 			 "DPU commit pipe=%u wait=%llu prepare=%llu gap=%llu submit=%llu total=%llu us prio=%d r=%d",
 			 (unsigned int)(pipe - pipe->dpu->pipes),
 			 (unsigned long long)(pipe->commit_wait * 1000000 / frequency),
@@ -814,11 +814,11 @@ static int dpu_submit_frame(qcom_dpu_pipe *pipe, bool stop)
 		uint32_t ctl = dpu->variant->ctl[dpu_pipe_ctl_index(pipe)];
 		uint32_t pp = dpu->variant->pingpong[pipe - dpu->pipes];
 
-		dev_info(dpu->dev, "first command kick CTL %#x TOP %#x FLUSH before %#x START now %#x",
+		dev_dbg(dpu->dev, "first command kick CTL %#x TOP %#x FLUSH before %#x START now %#x",
 			 ctl, dpu_read(dpu, ctl + CTL_TOP), pipe->first_kick_flush,
 			 dpu_read(dpu, ctl + CTL_START));
 		if (dpu->variant->te_location == DPU_TE_PINGPONG)
-			dev_info(dpu->dev, "kick TE height %#x init %#x start %#x rdptr %#x threshold %#x autorefresh %#x",
+			dev_dbg(dpu->dev, "kick TE height %#x init %#x start %#x rdptr %#x threshold %#x autorefresh %#x",
 				 dpu_read(dpu, pp + PP_SYNC_CONFIG_HEIGHT), dpu_read(dpu, pp + PP_VSYNC_INIT_VAL),
 				 dpu_read(dpu, pp + PP_START_POS), dpu_read(dpu, pp + PP_RD_PTR_IRQ),
 				 dpu_read(dpu, pp + PP_SYNC_THRESH), dpu_read(dpu, pp + PP_AUTOREFRESH_CONFIG));
@@ -1342,7 +1342,7 @@ static int dpu_crtc_enable(display_crtc *crtc, const display_timing *mode)
 		dpu_block_write(dpu, dpu->variant->lm[pipe - dpu->pipes], LM_OP_MODE, 0);
 		if (pipe->split_peer)
 			dpu_block_write(dpu, dpu->variant->lm[pipe->split_peer - dpu->pipes], LM_OP_MODE, 0);
-		dev_info(dpu->dev, "adopting %s INTF_%u", pipe->video_mode ? "video" : "command", pipe->intf_id);
+		dev_dbg(dpu->dev, "adopting %s INTF_%u", pipe->video_mode ? "video" : "command", pipe->intf_id);
 	}
 	r = dpu_perf_prepare(pipe, mode, NULL);
 	if (r)
@@ -1719,7 +1719,7 @@ bool dpu_irq_handler(unsigned int irq, void *arg)
 		return false;
 	trace = qcom_display_irq_trace_begin(&dpu->irq_trace_count);
 	if (trace)
-		dev_info(dpu->dev, "dpu-irq %u irq=%u enter clocks=%u", trace, irq,
+		dev_dbg(dpu->dev, "dpu-irq %u irq=%u enter clocks=%u", trace, irq,
 			 dpu->clocks_on);
 	flags = spinlock_lock_irqsave(&dpu->irq_lock);
 	for (unsigned int bank = 1; bank < DPU_IRQ_BANK_COUNT; bank++) {
@@ -1729,23 +1729,23 @@ bool dpu_irq_handler(unsigned int irq, void *arg)
 		if (!regs)
 			continue;
 		if (trace)
-			dev_info(dpu->dev, "dpu-irq %u bank=%u read status reg=%#x", trace,
+			dev_dbg(dpu->dev, "dpu-irq %u bank=%u read status reg=%#x", trace,
 				 bank, regs->status);
 		raw = dpu_read(dpu, regs->status);
 		if (trace)
-			dev_info(dpu->dev, "dpu-irq %u bank=%u raw=%#x read enable reg=%#x",
+			dev_dbg(dpu->dev, "dpu-irq %u bank=%u raw=%#x read enable reg=%#x",
 				 trace, bank, raw, regs->enable);
 		enabled = dpu_read(dpu, regs->enable);
 		status[bank] = raw & enabled;
 		if (status[bank]) {
 			if (trace)
-				dev_info(dpu->dev, "dpu-irq %u bank=%u pending=%#x write clear=%#x",
+				dev_dbg(dpu->dev, "dpu-irq %u bank=%u pending=%#x write clear=%#x",
 					 trace, bank, status[bank], regs->clear);
 			dpu_write(dpu, regs->clear, status[bank]);
 			handled = true;
 		}
 		if (trace)
-			dev_info(dpu->dev, "dpu-irq %u bank=%u enabled=%#x cleared=%#x", trace,
+			dev_dbg(dpu->dev, "dpu-irq %u bank=%u enabled=%#x cleared=%#x", trace,
 				 bank, enabled, status[bank]);
 	}
 	/* The interrupt of a frame-done that a submit cleared finds nothing left; it is still ours. */
@@ -1800,6 +1800,6 @@ bool dpu_irq_handler(unsigned int irq, void *arg)
 			dev_warn(dpu->dev, "DPU pipe %u INTF%u underrun, count %" FMT_U64, i,
 				 dpu->pipes[i].intf_id, underruns[i]);
 	if (trace)
-		dev_info(dpu->dev, "dpu-irq %u return handled=%u", trace, handled);
+		dev_dbg(dpu->dev, "dpu-irq %u return handled=%u", trace, handled);
 	return handled;
 }

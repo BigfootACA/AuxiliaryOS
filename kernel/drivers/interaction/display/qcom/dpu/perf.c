@@ -183,7 +183,7 @@ static int perf_adopt(qcom_dpu *dpu)
 			return r;
 		perf->lut_on = true;
 	}
-	dev_info(dpu->dev, "keeping the firmware's core clock at %llu Hz", (unsigned long long)rate);
+	dev_dbg(dpu->dev, "keeping the firmware's core clock at %llu Hz", (unsigned long long)rate);
 	return 0;
 }
 
@@ -218,7 +218,7 @@ int dpu_perf_check_firmware(qcom_dpu_pipe *pipe, const display_timing *mode)
 	if (r)
 		return r;
 	if (demand.core_hz > dpu->perf->firmware_rate) {
-		dev_info(dpu->dev, "firmware core clock: actual %llu expected at least %llu",
+		dev_dbg(dpu->dev, "firmware core clock: actual %llu expected at least %llu",
 			 (unsigned long long)dpu->perf->firmware_rate, (unsigned long long)demand.core_hz);
 		return ENXIO;
 	}

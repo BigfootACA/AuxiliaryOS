@@ -79,7 +79,7 @@ static int dpu_handoff_drain(display_crtc *crtc, void *prepared)
 	r = dpu_handoff_bind(handoff->pipe, (uint32_t)handoff->address, handoff->stride,
 			     &handoff->saved);
 	if (!r)
-		dev_info(handoff->pipe->dpu->dev, "DPU scans retained framebuffer %#llx",
+		dev_dbg(handoff->pipe->dpu->dev, "DPU scans retained framebuffer %#llx",
 			 (unsigned long long)handoff->address);
 	return r;
 }

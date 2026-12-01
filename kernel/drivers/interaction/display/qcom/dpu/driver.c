@@ -146,7 +146,7 @@ int dpu_configure_dma(qcom_dpu *dpu, device *mdss_dev)
 	if (r)
 		(void)dpu_unconfigure_dma(dpu);
 	else
-		dev_info(dpu->dev, "DPU DMA owner %s (%s)", owner->id,
+		dev_dbg(dpu->dev, "DPU DMA owner %s (%s)", owner->id,
 			 iommu_device_is_attached(owner) && !iommu_device_dma_direct(owner) ?
 			 "translated" : "direct");
 	return r;
@@ -931,7 +931,7 @@ uint32_t qcom_dpu_embedded_firmware_scanout(device *dev, uintptr_t base, size_t 
 			continue;
 		running |= BIT(i);
 		frames = mmio_read32((uint8_t *)base + variant->intf[i] + INTF_FRAME_COUNT);
-		dev_info(dev, "firmware left INTF_%u running, frame %u", i, frames);
+		dev_dbg(dev, "firmware left INTF_%u running, frame %u", i, frames);
 	}
 	return dpu_firmware_preserve_mask(variant, running, panels);
 }
