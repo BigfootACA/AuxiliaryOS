@@ -43,7 +43,11 @@ static void xhci_trace_failure(xhci_controller *xhci, const char *stage, int err
 	unsigned int memory;
 	int saved_errno = errno;
 
-	if (!xhci || !xhci->dev || !boot_trace_get_range(&trace_base, &trace_size))
+	if (!xhci || !xhci->dev)
+		return;
+	dev_warn(xhci->dev, "xHCI controller failure at %s: %s",
+		 stage, strerror(error));
+	if (!boot_trace_get_range(&trace_base, &trace_size))
 		return;
 	op_offset = xhci->op ? (uintptr_t)xhci->op - (uintptr_t)xhci->base : 0;
 	runtime_offset = xhci->runtime ? (uintptr_t)xhci->runtime - (uintptr_t)xhci->base : 0;

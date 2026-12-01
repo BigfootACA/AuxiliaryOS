@@ -34,8 +34,13 @@ static void xhci_trace_transfer_failure(xhci_controller *xhci,
 	unsigned int trbs;
 	int saved_errno = errno;
 
-	if ((!wait_error && !validation) ||
-	    !xhci_failure_trace_allowed(XHCI_TRACE_ADDRESS))
+	if (!wait_error && !validation)
+		goto out;
+	if (!xhci)
+		goto out;
+	dev_warn(xhci->dev, "xHCI transfer failed at %s: %s",
+		 stage, strerror(wait_error ? wait_error : validation));
+	if (!xhci_failure_trace_allowed(XHCI_TRACE_ADDRESS))
 		goto out;
 	if (event)
 		pointer = (dma_addr_t)event->parameter_lo | ((dma_addr_t)event->parameter_hi << 32);

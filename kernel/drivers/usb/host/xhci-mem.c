@@ -30,9 +30,12 @@ static void xhci_trace_device_failure(xhci_controller *xhci, const usb_device *u
 	const xhci_ring *ring = xdev ? &xdev->endpoints[1].ring : NULL;
 	int saved_errno = errno;
 
-	if (!error || !xhci || !udev ||
-	    !xhci_failure_trace_allowed(address_context ? XHCI_TRACE_ADDRESS :
-							 XHCI_TRACE_ALLOC))
+	if (!error || !xhci || !udev)
+		goto out;
+	dev_warn(xhci->dev, "xHCI device setup failed at %s: %s",
+		 stage, strerror(error));
+	if (!xhci_failure_trace_allowed(address_context ? XHCI_TRACE_ADDRESS :
+						 XHCI_TRACE_ALLOC))
 		goto out;
 	while (root->parent)
 		root = root->parent;

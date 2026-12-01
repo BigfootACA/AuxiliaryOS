@@ -213,6 +213,8 @@ static void xhci_pci_trace_failure(pci_dev *pdev, const char *stage, int error)
 	size_t trace_size;
 	int saved_errno = errno;
 
+	log_warn("%s: xHCI probe failed at %s: %s",
+		 pdev->name, stage, strerror(error));
 	if (!boot_trace_get_range(&trace_base, &trace_size))
 		return;
 	log_debug("%s: xHCI trace pci-stage=%s error=%d BAR0 assigned=%u flags=%#x"

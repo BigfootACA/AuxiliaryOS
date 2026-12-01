@@ -100,6 +100,8 @@ int xhci_ring_alloc(xhci_controller*xhci,xhci_ring*ring,bool linked){
 	ring->trbs=dma_alloc_coherent(xhci->dev,allocation_size,&ring->dma);
 	if(!ring->trbs)RET(ENOMEM);
 	if(!dma_fits(xhci,ring->dma,allocation_size)){
+		dev_warn(xhci->dev, "xHCI ring DMA overflow for %zu bytes",
+			 allocation_size);
 		xhci_trace_ring_range(xhci, ring, allocation_size);
 		dma_free_coherent(xhci->dev,allocation_size,ring->trbs,ring->dma);
 		memzero(ring,sizeof(*ring));
@@ -436,9 +438,12 @@ int xhci_command(
 	}
 done:
 	mutex_unlock(&xhci->command_lock);
-	if (r)
+	if (r) {
+		dev_warn(xhci->dev, "xHCI %s command failed: %s",
+			 stage, strerror(r));
 		xhci_trace_command_failure(xhci, stage, r, parameter, status,
 					   control, command_dma, event_valid ? &event : NULL);
+	}
 	return r;
 }
 
