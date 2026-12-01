@@ -187,7 +187,7 @@ static int qcom_ice_hwkm_init(qcom_ice*ice){
 	if(!qcom_ice_range_valid(ice,0,QCOM_ICE_HWKM_MIN_LENGTH))return ERANGE;
 	ice->hwkm_ip_version=qcom_ice_read(ice,QCOM_ICE_REG_HWKM_VERSION);
 	if(ice->hwkm_version!=QCOM_ICE_HWKM_V2||ice->hwkm_ip_version>>24!=2U)return ENOTSUP;
-	dev_info(ice->dev,"HWKM IPCAT_VERSION=%#x translation_offset=%u",ice->hwkm_ip_version,
+	dev_debug(ice->dev,"HWKM IPCAT_VERSION=%#x translation_offset=%u",ice->hwkm_ip_version,
 		ice->hwkm_ip_version>>16==0x0200U?10U:0U);
 	if(ice->hwkm_version==QCOM_ICE_HWKM_V2){
 		value=qcom_ice_read(ice,QCOM_ICE_REG_CONTROL)&~QCOM_ICE_LEGACY_MODE_ENABLED;
@@ -292,7 +292,7 @@ static int qcom_ice_program_wrapped(qcom_ice*ice,unsigned slot,const blk_crypto_
 	qcom_ice_write(ice,QCOM_ICE_REG_CRYPTOCFG(slot),0);
 	mem_barrier();
 	r=ice->wrapped_ops->set(ice->wrapped_data,translated,key->bytes,key->size,&ice->wrapped_retained);
-	dev_info(ice->dev,"wrapped program slot=%u HWKM_slot=%u bytes=%u unit=%u r=%d retained=%u",
+	dev_debug(ice->dev,"wrapped program slot=%u HWKM_slot=%u bytes=%u unit=%u r=%d retained=%u",
 		slot,translated,key->size,key->crypto_cfg.data_unit_size,r,ice->wrapped_retained);
 	if(r||ice->wrapped_retained)return r?:EBUSY;
 	config=QCOM_ICE_HWKM_CFG_ENABLE|(QCOM_SCM_ICE_CIPHER_AES_256_XTS<<8)|data_units;

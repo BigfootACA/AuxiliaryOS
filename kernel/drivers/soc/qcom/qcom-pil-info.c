@@ -135,7 +135,7 @@ static int qcom_pil_info_probe(device*dev){
 	}
 	mutex_unlock(&pil_info_lock);
 	if(r)goto fail;
-	dev_info(dev,"PIL relocation table at %#"FMT_H64" has %zu entries",physical,info->entries);
+	dev_debug(dev,"PIL relocation table at %#"FMT_H64" has %zu entries",physical,info->entries);
 	return 0;
 fail:
 	vfree(info->mapping);

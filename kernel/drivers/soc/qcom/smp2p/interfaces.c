@@ -341,7 +341,7 @@ static int smp2p_handoff_prepare(device_handoff_participant*participant,void**pr
 	qcom_smp2p*smp2p=participant->context;
 	uint8_t*in=smp2p->in,*out=smp2p->out;
 	*prepared=smp2p;
-	if(out)dev_info(
+	if(out)dev_debug(
 		smp2p->dev,"handoff: outbound v%u features %#x flags %#x, inbound v%u features %#x flags %#x",
 		mmio_read8(out+SMP2P_VERSION_OFFSET),smp2p_read_le24(out+SMP2P_FEATURES_OFFSET),
 		smp2p_read_le32(out+SMP2P_FLAGS_OFFSET),in?mmio_read8(in+SMP2P_VERSION_OFFSET):0U,

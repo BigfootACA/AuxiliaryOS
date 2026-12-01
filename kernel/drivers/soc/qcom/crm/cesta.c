@@ -75,7 +75,7 @@ static int cesta_on(clk_hw*hw){
 	int r;
 	cesta->attempted=true;
 	r=qcom_crm_perf(cesta->crm,cesta->id,cesta->id,cesta->level);
-	if(!r)dev_info(cesta->crm->dev,"CESTA instance %u D0, performance level %u",cesta->id,cesta->level);
+	if(!r)dev_debug(cesta->crm->dev,"CESTA instance %u D0, performance level %u",cesta->id,cesta->level);
 	return r;
 }
 
@@ -185,7 +185,7 @@ int qcom_cesta_register(struct qcom_crm*crm){
 		if((r=clk_hw_register(&cesta->clock)))return r;
 		cesta->registered=true;
 		crm->clock_slots[id]=&cesta->clock;
-		dev_info(crm->dev,"CESTA instance %u state-manager sequence loaded",id);
+		dev_debug(crm->dev,"CESTA instance %u state-manager sequence loaded",id);
 	}
 	crm->clocks=(clk_provider){.dev=crm->dev,.clocks=crm->clock_slots,
 		.num_clocks=crm->num_hw,.clock_cells=1,.xlate=clk_provider_simple_xlate};

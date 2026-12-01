@@ -199,8 +199,8 @@ int qcom_rpmh_trace_bcm(device*client,const char*name,uint32_t address){
 	}
 	spinlock_unlock_irqrestore(&rsc->lock,flags);
 	if(!r){
-		dev_info(client,"BCM %s address %#x TCS staging snapshot: %zu matches (not live aggregate votes)",name,address,count);
-		for(size_t i=0;i<count;i++)dev_info(client,"BCM %s TCS %u slot %u enable %#x data %#x",
+		dev_debug(client,"BCM %s address %#x TCS staging snapshot: %zu matches (not live aggregate votes)",name,address,count);
+		for(size_t i=0;i<count;i++)dev_debug(client,"BCM %s TCS %u slot %u enable %#x data %#x",
 			name,samples[i].tcs,samples[i].slot,samples[i].enable,samples[i].data);
 	}
 	rpmh_put_controller(rsc);

@@ -694,7 +694,7 @@ int geni_se_load_firmware(geni_se*se,uint32_t protocol,geni_se_xfer_mode mode){
 		geni_update(se,SE_GENI_CGC_CTRL,PROG_RAM_SCLK_OFF|PROG_RAM_HCLK_OFF,0);
 		geni_update(se,SE_DMA_IF_EN,DMA_IF_EN,DMA_IF_EN);
 		geni_update(se,SE_FIFO_IF_DISABLE,FIFO_IF_DISABLE,mode==GENI_SE_FIFO?0:FIFO_IF_DISABLE);
-		dev_info(se->dev,"loaded QUP protocol %u firmware 0x%x (%u words)",protocol,hdr.fw_version,hdr.fw_size_in_items);
+		dev_debug(se->dev,"loaded QUP protocol %u firmware 0x%x (%u words)",protocol,hdr.fw_version,hdr.fw_size_in_items);
 	}
 	(void)geni_se_resources_off(se);
 	release_firmware(fw);

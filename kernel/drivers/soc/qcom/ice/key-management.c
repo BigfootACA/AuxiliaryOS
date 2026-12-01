@@ -29,7 +29,7 @@ int qcom_ice_evict_key(qcom_ice*ice,unsigned slot){
 		if((r=qcom_ice_translate_slot(ice,slot,&translated))!=0)return r;
 		if((r=qcom_ice_disable_slot(ice,slot)))return r;
 		r=ice->wrapped_ops->clear(ice->wrapped_data,translated);
-		dev_info(ice->dev,"wrapped clear slot=%u HWKM_slot=%u r=%d",slot,translated,r);
+		dev_debug(ice->dev,"wrapped clear slot=%u HWKM_slot=%u r=%d",slot,translated,r);
 		return r;
 	}
 	return qcom_scm_ice_invalidate_key(translated);

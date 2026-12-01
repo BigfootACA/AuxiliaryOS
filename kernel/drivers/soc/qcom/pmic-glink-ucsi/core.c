@@ -220,7 +220,7 @@ static int pmic_ucsi_set_role(qcom_pmic_glink_ucsi*ucsi,pmic_glink_ucsi_port*por
 	if(!port->active||!port->role_switch)return 0;
 	if(port->role==role)return 0;
 	if((r=usb_role_switch_set_role(port->role_switch,role))!=0)return r;
-	dev_info(ucsi->dev,"UCSI connector %u role %s",port->index+1U,usb_role_string(role));
+	dev_debug(ucsi->dev,"UCSI connector %u role %s",port->index+1U,usb_role_string(role));
 	port->role=role;
 	return 0;
 }
