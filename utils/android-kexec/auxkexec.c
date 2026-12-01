@@ -77,6 +77,11 @@ static u64 entry_addr, dtb_addr;
 static bool armed;
 static struct file *plan_owner;	/* the open file a plan was declared through */
 
+static char *trigger = "auxkexec";
+module_param(trigger, charp, 0400);
+MODULE_PARM_DESC(trigger,
+		 "debug: the reboot command that jumps; \"bootloader\" has Android record a fastboot boot first, so a reset out of a hung AuxOS stops in fastboot");
+
 static bool keep_watchdog;
 module_param(keep_watchdog, bool, 0400);
 MODULE_PARM_DESC(keep_watchdog,
@@ -798,7 +803,7 @@ static int auxkexec_reboot(struct notifier_block *nb, unsigned long action, void
 {
 	unsigned int self;
 
-	if (action != SYS_RESTART || !data || strcmp(data, "auxkexec"))
+	if (action != SYS_RESTART || !data || !trigger || strcmp(data, trigger))
 		return NOTIFY_DONE;
 	mutex_lock(&auxkexec_lock);
 	if (!armed) {
