@@ -31,7 +31,7 @@ static int nvt36_log_trim_id(nvt_ts*ts,uint32_t address){
 	CHKRET(nvt_set_page(ts,address));
 	CHKRET(nvt_spi_write(ts,(uint8_t)(address&0x7fU),id,sizeof(id)));
 	CHKRET(nvt_spi_read(ts,(uint8_t)(address&0x7fU),id,sizeof(id)));
-	dev_info(&ts->dev,"NT36536 trim ID %02x %02x %02x %02x %02x %02x",
+	dev_debug(&ts->dev,"NT36536 trim ID %02x %02x %02x %02x %02x %02x",
 		id[0],id[1],id[2],id[3],id[4],id[5]);
 	if(!nvt36_trim_matches(id)){
 		dev_err(&ts->dev,"SPI device is not the expected NT36536");
@@ -44,7 +44,7 @@ int nvt36_identify(nvt_ts*ts){
 	uint8_t strap=0;
 	int r;
 	if(!ts)return EINVAL;
-	dev_info(&ts->dev,"NT36536 identification: engineering reset");
+	dev_debug(&ts->dev,"NT36536 identification: engineering reset");
 	if((r=nvt_write_addr(ts,NVT36_ENG_RST_ADDR,0x5a))!=0)return r;
 	usleep(1000);
 	usleep(10000);
@@ -54,7 +54,7 @@ int nvt36_identify(nvt_ts*ts){
 	ts->cascade=!(strap&NVT_ENB_CASC_SINGLE);
 	ts->event_buf=NVT36_EVENT_BUF_ADDR;
 	ts->chip_identified=true;
-	dev_info(&ts->dev,"NT36536 cascade=%u strap=%02x event buffer %#x",
+	dev_debug(&ts->dev,"NT36536 cascade=%u strap=%02x event buffer %#x",
 		ts->cascade,strap,ts->event_buf);
 	return 0;
 }
@@ -231,7 +231,7 @@ static int nvt36_check_firmware_info(nvt_ts*ts){
 	int r;
 	CHKRET(nvt_read_addr(ts,ts->event_buf|NVT_EVENT_MAP_FWINFO,info,sizeof(info)));
 	r=nvt36_validate_firmware_info(info,&pid);
-	dev_info(&ts->dev,"NT36536 firmware %02x.%02x event protocol %02x PID %04x",
+	dev_debug(&ts->dev,"NT36536 firmware %02x.%02x event protocol %02x PID %04x",
 		info[0],info[13],info[12],pid);
 	return r;
 }
@@ -250,16 +250,16 @@ static int nvt36_upload_once(
 	for(unsigned i=0;i<count;i++){
 		if((r=nvt36_write_partition(ts,fw,&parts[i],buffer))!=0)goto out;
 	}
-	dev_info(&ts->dev,"NT36536 firmware SRAM transfer complete");
+	dev_debug(&ts->dev,"NT36536 firmware SRAM transfer complete");
 	if(cascade){
 		if((r=nvt36_wait_dma(ts))!=0)goto out;
-		dev_info(&ts->dev,"NT36536 cascade auto-copy complete");
+		dev_debug(&ts->dev,"NT36536 cascade auto-copy complete");
 	}
 	if((r=nvt_set_page(ts,ts->event_buf))!=0)goto out;
 	if((r=nvt_spi_write(ts,NVT_EVENT_MAP_RESET_COMPLETE,clear_reset,sizeof(clear_reset)))!=0)goto out;
 	if((r=nvt_spi_write(ts,NVT_EVENT_MAP_HOST_CMD,crc_command,sizeof(crc_command)))!=0)goto out;
 	if((r=nvt_write_addr(ts,NVT36_BOOT_RDY_ADDR,1))!=0)goto out;
-	dev_info(&ts->dev,"NT36536 firmware boot-ready asserted");
+	dev_debug(&ts->dev,"NT36536 firmware boot-ready asserted");
 	if((r=nvt36_wait_reset(ts))!=0)goto out;
 	r=nvt36_check_firmware_info(ts);
 out:
@@ -325,7 +325,7 @@ bool nvt36_process_packet(nvt_ts*ts,const uint8_t*data){
 		input_report_abs(&ts->input,ABS_MT_TOUCH_MAJOR,(int)width);
 		input_report_abs(&ts->input,ABS_MT_PRESSURE,1);
 		if(!ts->events++)
-			dev_info(&ts->dev,"NT36536 first contact slot %d at %u,%u width %u",slot,x,y,width);
+			dev_debug(&ts->dev,"NT36536 first contact slot %d at %u,%u width %u",slot,x,y,width);
 	}
 	input_mt_sync_frame(&ts->input);
 	input_sync(&ts->input);

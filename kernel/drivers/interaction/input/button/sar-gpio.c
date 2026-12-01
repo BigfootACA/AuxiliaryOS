@@ -55,7 +55,7 @@ static int sar_gpio_worker(void*argument){
 		sar->state=level;
 		input_report_switch(&sar->input,SW_FRONT_PROXIMITY,sar->state);
 		input_sync(&sar->input);
-		dev_info(sar->input.dev,"body %s",sar->state?"near":"away");
+		dev_debug(sar->input.dev,"body %s",sar->state?"near":"away");
 	}
 	return 0;
 }

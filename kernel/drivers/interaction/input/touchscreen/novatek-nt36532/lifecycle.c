@@ -76,7 +76,7 @@ static int nvt_start(nvt_ts*ts){
 		r=nvt_get_fw_info(ts);
 	}
 	mutex_unlock(&ts->lock);
-	if(begin&&timer_read_freq())dev_info(&ts->dev,
+	if(begin&&timer_read_freq())dev_debug(&ts->dev,
 		"%s start lock=%llu request=%llu identify=%llu download=%llu info=%llu us r=%d",name,
 		(unsigned long long)((locked-begin)*1000000/timer_read_freq()),
 		(unsigned long long)((requested-locked)*1000000/timer_read_freq()),
@@ -124,7 +124,7 @@ static int nvt_stop(nvt_ts*ts){
 static int nvt_panel_prepared(display_panel_follower*follower){
 	nvt_ts*ts=follower?follower->private:NULL;
 	if(!ts)return EINVAL;
-	dev_info(&ts->dev,"linked panel prepared, starting touchscreen");
+	dev_debug(&ts->dev,"linked panel prepared, starting touchscreen");
 	return nvt_start(ts);
 }
 
@@ -159,7 +159,7 @@ static bool nvt_irq_handler(unsigned irq,void*argument){
 	(void)irq;
 	if(!ts||__atomic_load_n(&ts->stopping,__ATOMIC_ACQUIRE)||!__atomic_load_n(&ts->running,__ATOMIC_ACQUIRE))return false;
 	if(__atomic_add_fetch(&ts->irq_events,1U,__ATOMIC_RELAXED)==1U)
-		dev_info(&ts->dev,"%s first interrupt on IRQ %u",
+		dev_debug(&ts->dev,"%s first interrupt on IRQ %u",
 			ts->variant==NVT_VARIANT_NT36536?"NT36536":"NT36532",ts->irq);
 	irq_disable(ts->irq);
 	if(!__atomic_exchange_n(&ts->irq_pending,true,__ATOMIC_ACQ_REL))complete(&ts->irq_event);
@@ -454,7 +454,7 @@ static int nvt_probe(spi_device*spi,const spi_device_id*id){
 	if((r=task_start(ts->irq_worker))!=0)goto fail_data;
 	ts->worker_started=true;
 	if(__atomic_load_n(&ts->running,__ATOMIC_ACQUIRE))irq_enable(ts->irq);
-	if(begin&&timer_read_freq())dev_info(&ts->dev,
+	if(begin&&timer_read_freq())dev_debug(&ts->dev,
 		"%s probe request=%llu dependency=%llu total=%llu us panel=%u r=0",
 		ts->variant==NVT_VARIANT_NT36536?"NT36536":"NT36532",
 		(unsigned long long)(request*1000000/timer_read_freq()),
@@ -468,7 +468,7 @@ static int nvt_probe(spi_device*spi,const spi_device_id*id){
 fail_data:
 	spi->data=NULL;
 fail:
-	if(begin&&timer_read_freq())dev_info(&ts->dev,
+	if(begin&&timer_read_freq())dev_debug(&ts->dev,
 		"NT36532 probe request=%llu dependency=%llu total=%llu us r=%d",
 		(unsigned long long)(request*1000000/timer_read_freq()),
 		(unsigned long long)(dependency*1000000/timer_read_freq()),

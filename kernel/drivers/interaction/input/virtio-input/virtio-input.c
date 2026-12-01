@@ -358,7 +358,7 @@ static void virtio_input_report_event(virtio_input*input,virtio_input_event*even
 	type=virtio_input_le16(event->type),code=virtio_input_le16(event->code);
 	value=(int32_t)virtio_input_le32(event->value);
 	n=__atomic_fetch_add(&reported,1,__ATOMIC_RELAXED);
-	if(n<8U)log_info(
+	if(n<8U)log_debug(
 		"virtio-input %s event type=%u code=%u value=%d",
 		input->name,type,code,value
 	);

@@ -141,7 +141,7 @@ void nanosic_load_touchpad_edges(nanosic*nano){
 		if(of_read_u32(&node,"touchpad,shield-frame-count-limit",&edges.shield_frames))edges.shield_frames=0;
 		edges.valid=true;
 		nano->edges=edges;
-		dev_info(&nano->dev,"touchpad edge rejection for product %04x",nano->product_id);
+		dev_debug(&nano->dev,"touchpad edge rejection for product %04x",nano->product_id);
 		return;
 	}
 }
@@ -274,7 +274,7 @@ static void nanosic_vendor_report(nanosic*nano,const uint8_t*report,unsigned len
 			input_set_attached(&nano->touchpad,!!(attach&NANOSIC_ATTACH_CONNECTED));
 			input_report_switch(&nano->status,SW_DOCK,!!(attach&NANOSIC_ATTACH_CONNECTED));
 			input_sync(&nano->status);
-			dev_info(
+			dev_debug(
 				&nano->dev,
 				"keyboard %s%s%s",
 				attach&NANOSIC_ATTACH_CONNECTED?"attached":"detached",

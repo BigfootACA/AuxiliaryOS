@@ -35,12 +35,12 @@ static int st_ftm5_range(i2c_touch*ts){
 	/* FTM5 0x3639 system info places the native axis bounds at 80/82. */
 	unsigned x=st_le16(info+80),y=st_le16(info+82);
 	if(!x||!y||x>0xfffU||y>0xfffU)return ERANGE;
-	dev_info(ts->dev,"system-info bounds X=%u Y=%u, firmware %#x config %#x protocol %#x",
+	dev_debug(ts->dev,"system-info bounds X=%u Y=%u, firmware %#x config %#x protocol %#x",
 		x,y,st_le16(info+16),st_le16(info+20),info[31]);
 	/* Some firmware reports sensor bounds in the opposite order to its touch events. */
 	if(st_ftm5_swapped_bounds(info)){unsigned value=x;x=y;y=value;}
 	ts->prop.max_x=x,ts->prop.max_y=y;
-	dev_info(ts->dev,"event coordinate bounds X=%u Y=%u",x,y);
+	dev_debug(ts->dev,"event coordinate bounds X=%u Y=%u",x,y);
 	return 0;
 }
 
@@ -63,7 +63,7 @@ static int st_identify(i2c_touch*ts){
 		}
 	}
 	ts->slots=10;
-	dev_info(ts->dev,"controller ID %#x",chip->ftm5?(id[0]<<8)|id[1]:(id[1]<<8)|id[2]);
+	dev_debug(ts->dev,"controller ID %#x",chip->ftm5?(id[0]<<8)|id[1]:(id[1]<<8)|id[2]);
 	if(chip->ftm5&&(r=st_ftm5_range(ts)))dev_warn(ts->dev,"system-info geometry unavailable: %s",strerror(r));
 	return 0;
 }
@@ -89,7 +89,7 @@ static int st_stop(i2c_touch*ts){return st_scan(ts,false);}
 static int st_restore(i2c_touch*ts){
 	st_touch*chip=ts->chip;
 	if(!chip->restart)return 0;
-	dev_info(ts->dev,"controller reset, restoring touch scans");
+	dev_debug(ts->dev,"controller reset, restoring touch scans");
 	return st_scan(ts,true);
 }
 
@@ -113,7 +113,7 @@ static int st_events(i2c_touch*ts){
 		}
 		if(!chip->fifo_seen){
 			chip->fifo_seen=true;
-			dev_info(ts->dev,"FIFO first read: %#x %#x, remaining %u",event[0],event[1],event[7]&31);
+			dev_debug(ts->dev,"FIFO first read: %#x %#x, remaining %u",event[0],event[1],event[7]&31);
 		}
 		if(!event[0])return st_restore(ts);
 		unsigned type=event[0],slot,x,y;
@@ -152,7 +152,7 @@ static int st_start(i2c_touch*ts){
 	/* Consume the reset FIFO before enabling scans and the host IRQ. */
 	if(chip->ftm5&&(r=st_events(ts))!=0)return r;
 	r=st_scan(ts,true);
-	if(!r)dev_info(ts->dev,"touch scanning enabled");
+	if(!r)dev_debug(ts->dev,"touch scanning enabled");
 	return r;
 }
 

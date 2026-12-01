@@ -80,7 +80,7 @@ static int touch_worker(void*arg){
 		if(__atomic_load_n(&ts->stopping,__ATOMIC_ACQUIRE))break;
 		if(r)continue;
 		if(first){
-			dev_info(ts->dev,"IRQ %u received, reading touch data",ts->irq);
+			dev_debug(ts->dev,"IRQ %u received, reading touch data",ts->irq);
 			first=false;
 		}
 		r=ts->protocol->read(ts);

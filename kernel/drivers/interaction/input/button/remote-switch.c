@@ -87,7 +87,7 @@ static int remote_switch_worker(void*argument){
 			sw->state=state;
 			remote_switch_report(sw,state);
 			sync=true;
-			dev_info(d->input.dev,"%s %s",sw->label,state?"closed":"open");
+			dev_debug(d->input.dev,"%s %s",sw->label,state?"closed":"open");
 		}
 		if(sync)input_sync(&d->input);
 	}

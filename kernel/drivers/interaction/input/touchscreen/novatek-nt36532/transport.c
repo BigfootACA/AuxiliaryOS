@@ -129,7 +129,7 @@ int nvt_check_chip_id(nvt_ts*ts){
 		step="trim signature";
 retry:
 		if(r!=EIO&&r!=ETIMEDOUT&&r!=ENODEV)return r;
-		dev_info(&ts->dev,"chip identification attempt %u/5 at %s: %s (ID %02x %02x %02x)",
+		dev_debug(&ts->dev,"chip identification attempt %u/5 at %s: %s (ID %02x %02x %02x)",
 			i+1U,step,strerror(r),id[3],id[4],id[5]);
 		/* TDDI may still be settling after its linked panel was prepared. */
 		if(i+1U<5U)msleep(10);
