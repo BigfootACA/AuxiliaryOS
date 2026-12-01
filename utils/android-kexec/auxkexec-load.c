@@ -7,7 +7,9 @@
  *	  -t TREE       the tree to edit (default: the live tree)
  *	  -l TREE       the running kernel's tree (default /sys/firmware/fdt); a
  *	                TREE other than it gets the live tree's memory nodes
- *	  -a ADDR       the Image's physical address (default 0xa8200000)
+ *	  -a ADDR       the Image's physical address (default 0xa8200000); "auto"
+ *	                lets the module place the Image, initramfs and tree in
+ *	                free memory it claims when arming
  *	  -e ADDR       the initramfs ends below this (default 0xb8000000)
  *	  -o FILE       write the edited tree to FILE
  *	  -m DIR        pin dynamic reserved-memory nodes where Android placed them:
@@ -524,6 +526,46 @@ static const char *check_image(const struct blob *b, uint64_t addr, uint64_t *si
 	return NULL;
 }
 
+/*
+ * Print the three placements and check them: no overlap, and (unless -f)
+ * each inside one memory range and clear of every reservation.
+ */
+static int check_plan(uint64_t image_addr, uint64_t image_size, uint64_t initrd_addr,
+		      size_t initrd_len, uint64_t dtb_addr, uint32_t dtb_len, bool skip_checks)
+{
+	uint64_t ie = ALIGN_UP(image_addr + image_size, SZ_4K);
+	uint64_t te = ALIGN_UP(dtb_addr + dtb_len, SZ_4K);
+	uint64_t re = ALIGN_UP(initrd_addr + initrd_len, SZ_4K);
+
+	printf("Image     [%#" PRIx64 ", %#" PRIx64 ")\n", image_addr, image_addr + image_size);
+	printf("initramfs [%#" PRIx64 ", %#" PRIx64 ")\n", initrd_addr, initrd_addr + initrd_len);
+	printf("tree      [%#" PRIx64 ", %#" PRIx64 ")\n", dtb_addr, dtb_addr + dtb_len);
+	if ((image_addr < te && dtb_addr < ie) || (image_addr < re && initrd_addr < ie) ||
+	    (dtb_addr < re && initrd_addr < te)) {
+		fputs("the Image, the tree and the initramfs overlap\n", stderr);
+		return -1;
+	}
+	if (skip_checks) {
+		fputs("destination checks skipped (-f): the module alone decides\n", stderr);
+		return 0;
+	}
+	if (check_range("Image", image_addr, ie) || check_range("initramfs", initrd_addr, re) ||
+	    check_range("tree", dtb_addr, te))
+		return -1;
+	return 0;
+}
+
+static int write_tree(const char *path, const void *fdt)
+{
+	FILE *f = fopen(path, "wb");
+
+	if (!f || fwrite(fdt, fdt_totalsize(fdt), 1, f) != 1 || fclose(f)) {
+		perror(path);
+		return -1;
+	}
+	return 0;
+}
+
 static int set_u64(void *fdt, int node, const char *name, uint64_t v)
 {
 	return fdt_setprop_u64(fdt, node, name, v);
@@ -539,7 +581,7 @@ int main(int argc, char **argv)
 	int key_count = 4;
 	static char full_cmdline[4096];
 	uint64_t image_addr = 0xa8200000ULL, initrd_limit = 0xb8000000ULL;
-	bool dry_run = false, disarm = false, skip_checks = false;
+	bool dry_run = false, disarm = false, skip_checks = false, auto_place = false;
 	struct blob image, initrd, tree;
 	uint64_t image_size, initrd_addr, dtb_addr;
 	int opt, r, chosen, fd, kfd;
@@ -550,7 +592,12 @@ int main(int argc, char **argv)
 		case 'c': cmdline = optarg; break;
 		case 't': tree_path = optarg; break;
 		case 'l': live_path = optarg; break;
-		case 'a': image_addr = strtoull(optarg, NULL, 0); break;
+		case 'a':
+			if (!strcmp(optarg, "auto"))
+				auto_place = true;
+			else
+				image_addr = strtoull(optarg, NULL, 0);
+			break;
 		case 'e': initrd_limit = strtoull(optarg, NULL, 0); break;
 		case 'o': out_path = optarg; break;
 		case 'm': cma_dir = optarg; break;
@@ -604,7 +651,8 @@ int main(int argc, char **argv)
 	cmdline = full_cmdline;
 
 	{
-		const char *why = check_image(&image, image_addr, &image_size);
+		/* placed by the module: 4 MB aligned, so text_offset must be 0 */
+		const char *why = check_image(&image, auto_place ? 0 : image_addr, &image_size);
 
 		if (why) {
 			fprintf(stderr, "%s: %s\n", argv[optind], why);
@@ -642,7 +690,12 @@ int main(int argc, char **argv)
 		fputs("cannot reserve the gaps Android left\n", stderr);
 		return 1;
 	}
-	initrd_addr = ALIGN_DOWN(initrd_limit - initrd.len, SZ_4K);
+	if (auto_place) {
+		/* placeholders of the final size, filled in once the module places */
+		image_addr = initrd_addr = dtb_addr = 0;
+	} else {
+		initrd_addr = ALIGN_DOWN(initrd_limit - initrd.len, SZ_4K);
+	}
 	chosen = fdt_path_offset(fdt, "/chosen");
 	if (chosen < 0)
 		chosen = fdt_add_subnode(fdt, 0, "chosen");
@@ -665,38 +718,21 @@ int main(int argc, char **argv)
 		fputs("the tree is larger than 2 MB\n", stderr);
 		return 1;
 	}
-	dtb_addr = ALIGN_DOWN(initrd_addr, SZ_2M) - SZ_2M;
-
-	printf("Image     [%#" PRIx64 ", %#" PRIx64 ") file %zu bytes\n", image_addr, image_addr + image_size, image.len);
-	printf("initramfs [%#" PRIx64 ", %#" PRIx64 ")\n", initrd_addr, initrd_addr + initrd.len);
-	printf("tree      [%#" PRIx64 ", %#" PRIx64 ")\n", dtb_addr, dtb_addr + fdt_totalsize(fdt));
+	if (!auto_place)
+		dtb_addr = ALIGN_DOWN(initrd_addr, SZ_2M) - SZ_2M;
 	printf("bootargs  %s\n", cmdline);
 	printf("regions   %d memory, %d reserved\n", memory_count, reserved_count);
-	{
-		uint64_t ie = ALIGN_UP(image_addr + image_size, SZ_4K);
-		uint64_t te = ALIGN_UP(dtb_addr + fdt_totalsize(fdt), SZ_4K);
-		uint64_t re = ALIGN_UP(initrd_addr + initrd.len, SZ_4K);
-
-		if ((image_addr < te && dtb_addr < ie) || (image_addr < re && initrd_addr < ie) ||
-		    (dtb_addr < re && initrd_addr < te)) {
-			fputs("the Image, the tree and the initramfs overlap\n", stderr);
-			return 1;
-		}
-	}
-	if (skip_checks)
-		fputs("destination checks skipped (-f): the module alone decides\n", stderr);
-	else if (check_range("Image", image_addr, ALIGN_UP(image_addr + image_size, SZ_4K)) ||
-	    check_range("initramfs", initrd_addr, ALIGN_UP(initrd_addr + initrd.len, SZ_4K)) ||
-	    check_range("tree", dtb_addr, ALIGN_UP(dtb_addr + fdt_totalsize(fdt), SZ_4K)))
+	if (auto_place && dry_run) {
+		printf("Image     %#" PRIx64 " bytes, file %zu bytes\n", image_size, image.len);
+		printf("initramfs %#zx bytes\n", initrd.len);
+		printf("tree      %#x bytes\n", fdt_totalsize(fdt));
+		puts("placement: by the module when arming");
+	} else if (!auto_place && check_plan(image_addr, image_size, initrd_addr, initrd.len,
+					     dtb_addr, fdt_totalsize(fdt), skip_checks)) {
 		return 1;
-	if (out_path) {
-		FILE *f = fopen(out_path, "wb");
-
-		if (!f || fwrite(fdt, fdt_totalsize(fdt), 1, f) != 1 || fclose(f)) {
-			perror(out_path);
-			return 1;
-		}
 	}
+	if (out_path && write_tree(out_path, fdt))
+		return 1;
 	if (dry_run) {
 		puts("plan OK (dry run)");
 		return 0;
@@ -707,14 +743,51 @@ int main(int argc, char **argv)
 		perror("/dev/auxkexec");
 		return 1;
 	}
-	struct auxkexec_plan plan = {
-		.count = 3,
-		.range = {
-			{ image_addr, ALIGN_UP(image_size, SZ_4K) },
-			{ initrd_addr, ALIGN_UP(initrd.len, SZ_4K) },
-			{ dtb_addr, ALIGN_UP(fdt_totalsize(fdt), SZ_4K) },
-		},
-	};
+	static struct auxkexec_plan plan;	/* large: not on the stack */
+
+	plan.count = 3;
+	plan.range[0].dest = auto_place ? AUXKEXEC_DEST_AUTO : image_addr;
+	plan.range[0].len = ALIGN_UP(image_size, SZ_4K);
+	plan.range[1].dest = auto_place ? AUXKEXEC_DEST_AUTO : initrd_addr;
+	plan.range[1].len = ALIGN_UP(initrd.len, SZ_4K);
+	plan.range[2].dest = auto_place ? AUXKEXEC_DEST_AUTO : dtb_addr;
+	plan.range[2].len = ALIGN_UP(fdt_totalsize(fdt), SZ_4K);
+	if (auto_place) {
+		/* the module places each range clear of the new tree's reservations */
+		if (reserved_count > AUXKEXEC_MAX_AVOID) {
+			fprintf(stderr, "%d reservations; the module takes %d to avoid\n",
+				reserved_count, AUXKEXEC_MAX_AVOID);
+			return 1;
+		}
+		plan.avoid_count = reserved_count;
+		for (int i = 0; i < reserved_count; i++) {
+			plan.avoid[i].start = reserved[i].start;
+			plan.avoid[i].end = reserved[i].end;
+		}
+	}
+	if (ioctl(fd, AUXKEXEC_IOC_PLAN, &plan) < 0) {
+		perror("plan");
+		return 1;
+	}
+	if (auto_place) {
+		image_addr = plan.range[0].dest;
+		initrd_addr = plan.range[1].dest;
+		dtb_addr = plan.range[2].dest;
+		chosen = fdt_path_offset(fdt, "/chosen");
+		if (chosen < 0 ||
+		    fdt_setprop_inplace_u64(fdt, chosen, "linux,initrd-start", initrd_addr) ||
+		    fdt_setprop_inplace_u64(fdt, chosen, "linux,initrd-end", initrd_addr + initrd.len)) {
+			fputs("cannot place the initramfs in /chosen\n", stderr);
+			ioctl(fd, AUXKEXEC_IOC_DISARM);
+			return 1;
+		}
+		if (check_plan(image_addr, image_size, initrd_addr, initrd.len,
+			       dtb_addr, fdt_totalsize(fdt), skip_checks) ||
+		    (out_path && write_tree(out_path, fdt))) {
+			ioctl(fd, AUXKEXEC_IOC_DISARM);
+			return 1;
+		}
+	}
 	struct auxkexec_segment segs[3] = {
 		{ (uintptr_t)image.data, image.len, image_addr },
 		{ (uintptr_t)initrd.data, initrd.len, initrd_addr },
@@ -722,10 +795,6 @@ int main(int argc, char **argv)
 	};
 	struct auxkexec_arm arm = { image_addr, dtb_addr };
 
-	if (ioctl(fd, AUXKEXEC_IOC_PLAN, &plan) < 0) {
-		perror("plan");
-		return 1;
-	}
 	for (int i = 0; i < 3; i++)
 		if (ioctl(fd, AUXKEXEC_IOC_SEGMENT, &segs[i]) < 0) {
 			perror("segment");

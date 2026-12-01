@@ -6,15 +6,25 @@
 #include <linux/types.h>
 
 #define AUXKEXEC_MAX_SEGMENTS 3
+#define AUXKEXEC_MAX_AVOID 128
 
-/* Every destination, declared first: physical address (4K aligned), length. */
+/*
+ * Every destination, declared first: physical address (4K aligned), length.
+ * AUXKEXEC_DEST_AUTO lets the module place it in free memory it claims; the
+ * address it chose comes back in dest.
+ */
+#define AUXKEXEC_DEST_AUTO (~0ULL)
 struct auxkexec_plan {
 	__u32 count;
-	__u32 reserved;
+	__u32 avoid_count;	/* ranges a placed destination must not touch */
 	struct {
 		__u64 dest;
 		__u64 len;
 	} range[AUXKEXEC_MAX_SEGMENTS];
+	struct {
+		__u64 start;
+		__u64 end;
+	} avoid[AUXKEXEC_MAX_AVOID];	/* the new tree's reservations */
 };
 
 /* The bytes of one declared destination, given once. */
@@ -40,7 +50,7 @@ struct auxkexec_reserved {
 	__u64 size;
 };
 
-#define AUXKEXEC_IOC_PLAN	_IOW('K', 1, struct auxkexec_plan)
+#define AUXKEXEC_IOC_PLAN	_IOWR('K', 1, struct auxkexec_plan)
 #define AUXKEXEC_IOC_SEGMENT	_IOW('K', 2, struct auxkexec_segment)
 #define AUXKEXEC_IOC_ARM	_IOW('K', 3, struct auxkexec_arm)
 #define AUXKEXEC_IOC_DISARM	_IO('K', 4)

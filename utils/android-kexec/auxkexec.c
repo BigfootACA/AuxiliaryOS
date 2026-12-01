@@ -183,16 +183,108 @@ static struct auxkexec_entry *list_slot(void)
 	return &slots[list_cur_index++];
 }
 
-/* Every destination is declared before any page is allocated. */
-static int set_plan(const struct auxkexec_plan *plan)
+static bool claimed(unsigned long pfn);
+
+static bool overlaps_ranges(u64 start, u64 end)
+{
+	for (unsigned int i = 0; i < range_count; i++)
+		if (ranges[i].end > ranges[i].start &&
+		    overlaps(start, end, ranges[i].start, ranges[i].end))
+			return true;
+	return false;
+}
+
+/*
+ * What the new kernel's tree reserves: memory Android has given back may
+ * still be reserved there, and a payload must not sit in it.
+ */
+static bool overlaps_avoid(const struct auxkexec_plan *plan, u64 start, u64 end)
+{
+	for (unsigned int i = 0; i < plan->avoid_count; i++)
+		if (overlaps(start, end, plan->avoid[i].start, plan->avoid[i].end))
+			return true;
+	return false;
+}
+
+/* Every page of [pfn, pfn + nr) free in the buddy allocator, one zone. */
+static bool window_free(unsigned long pfn, unsigned long nr)
+{
+	unsigned long end = pfn + nr;
+
+	if (!pfn_valid(pfn) || !pfn_valid(end - 1) ||
+	    page_zone(pfn_to_page(pfn)) != page_zone(pfn_to_page(end - 1)))
+		return false;
+	while (pfn < end) {
+		struct page *page;
+		unsigned long order;
+
+		if (!pfn_valid(pfn))
+			return false;
+		page = pfn_to_page(pfn);
+		/* a 4 MB aligned walk only lands on the heads of free blocks */
+		if (!PageBuddy(page))
+			return false;
+		order = page_private(page);
+		if (order > MAX_ORDER)
+			return false;
+		pfn += 1UL << order;
+	}
+	return true;
+}
+
+/*
+ * Place a destination where the allocator has a free run, lowest address
+ * first, and claim it. Choosing an address and then claiming it fails on a
+ * busy Android, where nearly every window holds a page nobody can move; a
+ * run that is free already needs no migration.
+ */
+static int place_auto(const struct auxkexec_plan *plan, u64 len, u64 *dest)
+{
+	unsigned long nr = len >> PAGE_SHIFT, step = SZ_4M >> PAGE_SHIFT;
+	unsigned long spfn, epfn;
+	int i;
+
+	if (claim_count == MAX_CLAIMS)
+		return -E2BIG;
+	for_each_mem_pfn_range(i, MAX_NUMNODES, &spfn, &epfn, NULL) {
+		for (unsigned long pfn = ALIGN(spfn, step); pfn + nr <= epfn; pfn += step) {
+			if (!window_free(pfn, nr) ||
+			    overlaps_ranges(PFN_PHYS(pfn), PFN_PHYS(pfn + nr)) ||
+			    overlaps_avoid(plan, PFN_PHYS(pfn), PFN_PHYS(pfn + nr)))
+				continue;
+			if (alloc_contig_range(pfn, pfn + nr, MIGRATE_MOVABLE, GFP_KERNEL))
+				continue;
+			claims[claim_count++] = (struct auxkexec_claim){ pfn, nr };
+			*dest = PFN_PHYS(pfn);
+			return 0;
+		}
+		cond_resched();
+	}
+	return -ENOMEM;
+}
+
+/*
+ * Every destination is declared before any page is allocated; those given
+ * as AUXKEXEC_DEST_AUTO are placed and claimed here, and their addresses
+ * returned in the plan.
+ */
+static int set_plan(struct auxkexec_plan *plan)
 {
 	if (armed || range_count || !list_empty(&owned_pages))
 		return -EBUSY;
-	if (!plan->count || plan->count > AUXKEXEC_MAX_SEGMENTS)
+	if (!plan->count || plan->count > AUXKEXEC_MAX_SEGMENTS ||
+	    plan->avoid_count > AUXKEXEC_MAX_AVOID)
 		return -EINVAL;
 	for (unsigned int i = 0; i < plan->count; i++) {
 		u64 dest = plan->range[i].dest, len = plan->range[i].len;
 
+		if (dest == AUXKEXEC_DEST_AUTO) {
+			if (!len || PAGE_ALIGN(len) < len)
+				return -EINVAL;
+			ranges[i] = (struct auxkexec_range){ 0, 0 };	/* placed below */
+			range_count = i + 1;
+			continue;
+		}
 		if (!len || !PAGE_ALIGNED(dest) || dest + PAGE_ALIGN(len) < dest)
 			return -EINVAL;
 		if (!memblock_is_region_memory(dest, PAGE_ALIGN(len)))
@@ -204,6 +296,20 @@ static int set_plan(const struct auxkexec_plan *plan)
 			.start = dest, .end = dest + PAGE_ALIGN(len),
 		};
 		range_count = i + 1;
+	}
+	for (unsigned int i = 0; i < plan->count; i++) {
+		u64 len = PAGE_ALIGN(plan->range[i].len), dest;
+		int r;
+
+		if (plan->range[i].dest != AUXKEXEC_DEST_AUTO)
+			continue;
+		r = place_auto(plan, len, &dest);
+		if (r) {
+			pr_err("auxkexec: no free run of %#llx bytes to place a destination in\n", len);
+			return r;
+		}
+		plan->range[i].dest = dest;
+		ranges[i] = (struct auxkexec_range){ .start = dest, .end = dest + len };
 	}
 	return 0;
 }
@@ -362,6 +468,10 @@ static int claim_destinations(void)
 
 			if (!pfn_valid(pfn))
 				return -EFAULT;
+			if (claimed(pfn)) {
+				pfn++;
+				continue;
+			}
 			if (PageReserved(pfn_to_page(pfn))) {
 				if (!in_boot_block(pfn)) {
 					pr_err("auxkexec: destination page %#llx is reserved outside the boot blocks\n",
@@ -371,7 +481,7 @@ static int claim_destinations(void)
 				pfn++;
 				continue;
 			}
-			for (run = pfn; run < end && pfn_valid(run) &&
+			for (run = pfn; run < end && pfn_valid(run) && !claimed(run) &&
 			     !PageReserved(pfn_to_page(run)); run++)
 				;
 			if (claim_count == MAX_CLAIMS)
@@ -445,7 +555,7 @@ static int lookup_reserved(struct auxkexec_reserved *req)
 static long auxkexec_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
 	struct auxkexec_segment seg;
-	struct auxkexec_plan plan;
+	struct auxkexec_plan *plan;
 	struct auxkexec_arm req;
 	struct auxkexec_reserved rsv;
 	long r = 0;
@@ -461,12 +571,18 @@ static long auxkexec_ioctl(struct file *file, unsigned int cmd, unsigned long ar
 	mutex_lock(&auxkexec_lock);
 	switch (cmd) {
 	case AUXKEXEC_IOC_PLAN:
-		if (copy_from_user(&plan, (void __user *)arg, sizeof(plan)))
+		plan = kmalloc(sizeof(*plan), GFP_KERNEL);
+		if (!plan)
+			r = -ENOMEM;
+		else if (copy_from_user(plan, (void __user *)arg, sizeof(*plan)))
 			r = -EFAULT;
 		else
-			r = set_plan(&plan);
+			r = set_plan(plan);
+		if (!r && copy_to_user((void __user *)arg, plan, sizeof(*plan)))
+			r = -EFAULT;
 		if (!r)
 			plan_owner = file;
+		kfree(plan);
 		break;
 	case AUXKEXEC_IOC_SEGMENT:
 		if (copy_from_user(&seg, (void __user *)arg, sizeof(seg)))

@@ -133,6 +133,10 @@ for p in kaslr-seed rng-seed linux,uefi-mmap-start linux,elfcorehdr; do
 done
 check "initrd-start points at the new initramfs" sh -c "[ \"\$(fdtget -t x '$work/out.dtb' /chosen linux,initrd-start)\" = '0 b7fff000' ]"
 
+# -a auto: the module places all three when arming; a dry run only sizes them
+check "-a auto plans without addresses" run base good -a auto
+check "-a auto leaves placement to the module" has "placement: by the module when arming"
+
 # fail closed on placements the loader cannot know
 tree plain "dyn_plain { size = <0x0 0x100000>; };"
 check "an unplaced plain dynamic node is refused" sh -c "! '$loader' -n -t '$work/plain.dtb' -l '$work/plain.dtb' -m '$work/cma' -b none -i '$work/iomem' -c auxos '$work/good' '$work/initramfs' >'$work/out' 2>&1"
