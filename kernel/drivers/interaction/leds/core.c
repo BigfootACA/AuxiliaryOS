@@ -21,6 +21,7 @@
 static spinlock led_devices_lock=spinlock_initiator;
 static led_device*led_devices;
 static mutex led_trigger_lock=mutex_initiator("led-trigger");
+led_test_hooks*led_test_hooks_active;
 
 const char*led_trigger_name(led_trigger trigger){
 	switch(trigger){
@@ -181,6 +182,31 @@ int led_set_brightness(led_device*led,unsigned brightness){
 	}
 	mutex_unlock(&led->lock);
 	return r;
+}
+
+int led_set_brightness_manual(led_device*led,unsigned brightness){
+	(void)led;(void)brightness;
+	return ENOSYS;
+}
+
+int led_set_blink(led_device*led,unsigned on_ms,unsigned off_ms){
+	(void)led;(void)on_ms;(void)off_ms;
+	return ENOSYS;
+}
+
+void led_get_blink(led_device*led,unsigned*on_ms,unsigned*off_ms){
+	unsigned on=0,off=0;
+	if(led){
+		on=__atomic_load_n(&led->delay_on_ms,__ATOMIC_ACQUIRE);
+		off=__atomic_load_n(&led->delay_off_ms,__ATOMIC_ACQUIRE);
+	}
+	if(on_ms)*on_ms=on?:LED_TIMER_DEFAULT_MS;
+	if(off_ms)*off_ms=off?:LED_TIMER_DEFAULT_MS;
+}
+
+int led_get_pattern_limits(led_device*led,led_pattern_limits*limits){
+	(void)led;(void)limits;
+	return ENOTSUP;
 }
 
 int led_get_brightness(led_device*led,unsigned*brightness){
