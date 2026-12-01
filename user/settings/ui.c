@@ -616,7 +616,8 @@ static void settings_wifi_ap_clicked(lv_event_t*event){
 	settings_main.status[0]=0;
 	if(index>=services->wifi.count){errno=EINVAL;result=-1;}
 	else if(!strcmp(services->wifi.aps[index].security,"unsupported")){
-		settings_status_error(_("Unsupported security"),EOPNOTSUPP);
+		snprintf(settings_main.status,sizeof(settings_main.status),"%s",
+			_("This network uses a security type that is not supported."));
 		settings_open(SETTINGS_VIEW_WIFI);
 		return;
 	}

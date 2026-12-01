@@ -1773,6 +1773,15 @@ static void test_window(void){
 	check(accessible_contains("Scanning...")&&accessible_contains("WPA3 network"),
 		"earlier results stay listed while a scan runs");
 	mock_wifi_scanning=false;
+	strcpy(settings_services_state()->wifi.aps[1].security,"unsupported");
+	mock_publish_wifi("connected",0);
+	aux_lv_tick(600);
+	aux_lv_timer_handler();
+	aux_lv_window_poll(window,MOCK_SETTLE_MS);
+	check(press_prefix(window,"WPA3 network")&&
+		accessible_contains("This network uses a security type that is not supported."),
+		"an unsupported network says so in plain words");
+	strcpy(settings_services_state()->wifi.aps[1].security,"sae");
 	mock_publish_wifi("connected",0);
 	aux_lv_tick(600);
 	aux_lv_timer_handler();

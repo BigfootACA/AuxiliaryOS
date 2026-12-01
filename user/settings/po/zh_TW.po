@@ -246,6 +246,10 @@ msgid "Hidden networks need an SSID and are not supported here."
 msgstr "隱藏網路需要提供 SSID，此處不支援。"
 
 #: user/settings/ui.c
+msgid "This network uses a security type that is not supported."
+msgstr "此網路使用的加密方式不受支援。"
+
+#: user/settings/ui.c
 msgid "Connect"
 msgstr "連線"
 
