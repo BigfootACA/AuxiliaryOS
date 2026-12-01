@@ -55,22 +55,30 @@ static int qcom_flash_detect(qcom_flash_controller*flash){
 	return 0;
 }
 
-static void qcom_flash_cleanup(qcom_flash_controller*flash){
-	if(!flash)return;
+/*
+ * Stops at the first LED that will not unregister, keeping it and the ones
+ * before it counted and the channels on, so a later remove continues.
+ */
+static int qcom_flash_cleanup(qcom_flash_controller*flash){
+	int r;
+	if(!flash)return 0;
 	while(flash->count){
-		qcom_flash_led*led=&flash->leds[--flash->count];
+		qcom_flash_led*led=&flash->leds[flash->count-1];
 		if(led->registered){
 			if(led->led.flash_strobing)
 				(void)led_flash_strobe_set(&led->led,false);
 			(void)led_set_brightness(&led->led,0);
-			(void)led_device_unregister(&led->led);
+			r=led_device_unregister(&led->led);
+			if(r&&r!=ENOENT)return r;
 			led->registered=false;
 		}
 		free(led->name),led->name=NULL;
+		flash->count--;
 	}
 	flash->enabled_channels=0,flash->total_current_ua=0;
 	if(flash->registers.channel_enable)
 		(void)qcom_flash_commit_channels(flash);
+	return 0;
 }
 
 static int qcom_flash_probe(device*dev){
@@ -130,17 +138,20 @@ static int qcom_flash_probe(device*dev){
 	);
 	return 0;
 fail:
+	// registration is the add's last step: the LED that failed is not registered
 	free(flash->leds[flash->count].name);
 	flash->leds[flash->count].name=NULL;
-	qcom_flash_cleanup(flash);
+	if(qcom_flash_cleanup(flash)!=0){
+		dev->remove_pending=true;
+		dev_err(dev,"flash LED unwind pending: the next remove continues it");
+	}
 	return r;
 }
 
 static int qcom_flash_remove(device*dev){
 	qcom_flash_controller*flash=dev?dev->data:NULL;
 	if(!flash)return EINVAL;
-	qcom_flash_cleanup(flash);
-	return 0;
+	return qcom_flash_cleanup(flash);
 }
 
 static of_match qcom_flash_matches[]={

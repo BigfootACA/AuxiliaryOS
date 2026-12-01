@@ -185,7 +185,9 @@ static int gpio_led_add(gpio_leds*data,fdt tree,int child,gpio_led*gpio){
 	return 0;
 fail:
 	if(gpio->registered){
-		(void)led_device_unregister(&gpio->led);
+		int off=led_device_unregister(&gpio->led);
+		// still registered: the core keeps using this LED; the caller counts it
+		if(off&&off!=ENOENT)return r;
 		gpio->registered=false;
 	}
 	if(gpio->gpio)gpiod_put(gpio->gpio);
@@ -194,10 +196,13 @@ fail:
 	return r;
 }
 
-static void gpio_led_release(gpio_led*gpio,bool shutdown){
-	if(!gpio)return;
+// A failed unregister leaves the LED registered and everything it uses held.
+static int gpio_led_release(gpio_led*gpio,bool shutdown){
+	int r;
+	if(!gpio)return 0;
 	if(gpio->registered){
-		(void)led_device_unregister(&gpio->led);
+		r=led_device_unregister(&gpio->led);
+		if(r&&r!=ENOENT)return r;
 		gpio->registered=false;
 	}
 	if(gpio->gpio){
@@ -206,6 +211,7 @@ static void gpio_led_release(gpio_led*gpio,bool shutdown){
 		gpiod_put(gpio->gpio),gpio->gpio=NULL;
 	}
 	free(gpio->name),gpio->name=NULL;
+	return 0;
 }
 
 static void gpio_leds_reboot(kern_reboot_notify_data*notify){
@@ -224,14 +230,24 @@ static void gpio_leds_reboot(kern_reboot_notify_data*notify){
 	}
 }
 
+/*
+ * Stops at the first LED that will not unregister, keeping it and the ones
+ * before it counted, so a later remove continues from there.
+ */
 int gpio_leds_cleanup(gpio_leds*data,bool shutdown){
+	int r;
 	if(!data)return 0;
 	if(data->notifier_registered)
 		(void)kern_reboot_notify_unregister(REBOOT_PRIO_EARLY,gpio_leds_reboot,data);
 	data->notifier_registered=false;
 	while(data->count){
+		if((r=gpio_led_release(&data->leds[data->count-1],shutdown))!=0){
+			// the LEDs left still need their reboot force-off
+			data->notifier_registered=kern_reboot_notify_register(
+				REBOOT_PRIO_EARLY,gpio_leds_reboot,data)==0;
+			return r;
+		}
 		data->count--;
-		gpio_led_release(&data->leds[data->count],shutdown);
 	}
 	free(data->leds),data->leds=NULL;
 	return 0;
@@ -265,8 +281,10 @@ static int gpio_leds_probe(device*dev){
 			.node=child,
 		};
 		if(!of_is_enabled(&child_node))continue;
-		if((r=gpio_led_add(data,tree,child,&data->leds[data->count]))!=0)
+		if((r=gpio_led_add(data,tree,child,&data->leds[data->count]))!=0){
+			if(data->leds[data->count].registered)data->count++;
 			goto fail;
+		}
 		data->count++;
 	}
 	if((r=kern_reboot_notify_register(
@@ -286,15 +304,20 @@ static int gpio_leds_probe(device*dev){
 	dev_info(dev,"registered %u GPIO LED%s",data->count,data->count==1?"":"s");
 	return 0;
 fail:
-	gpio_leds_cleanup(data,false);
-	return r;
+	{
+		int cleanup=gpio_leds_cleanup(data,false);
+		if(cleanup){
+			dev->remove_pending=true;
+			dev_err(dev,"LED unwind pending: the next remove continues it");
+		}
+		return r;
+	}
 }
 
 static int gpio_leds_remove(device*dev){
 	gpio_leds*data;
 	if(unlikely(!dev||!(data=dev->data)))return EINVAL;
-	gpio_leds_cleanup(data,__atomic_load_n(&data->shutting_down,__ATOMIC_ACQUIRE));
-	return 0;
+	return gpio_leds_cleanup(data,__atomic_load_n(&data->shutting_down,__ATOMIC_ACQUIRE));
 }
 
 static const of_match gpio_leds_matches[]={

@@ -118,11 +118,15 @@ static const led_ops pca9552_led_ops={
 	.get_brightness=pca9552_get,
 };
 
-static void pca9552_unregister_leds(pca9552_data*chip){
+// Stops at the first LED that will not unregister; it stays counted.
+static int pca9552_unregister_leds(pca9552_data*chip){
+	int r;
 	while(chip&&chip->registered){
+		r=led_device_unregister(&chip->leds[chip->registered-1].led);
+		if(r&&r!=ENOENT)return r;
 		chip->registered--;
-		(void)led_device_unregister(&chip->leds[chip->registered].led);
 	}
+	return 0;
 }
 
 static int pca9552_probe(i2c_client*client,const i2c_device_id*id){
@@ -153,7 +157,16 @@ static int pca9552_probe(i2c_client*client,const i2c_device_id*id){
 			.max_brightness=1,
 		};
 		if((r=led_device_register(&entry->led))!=0){
-			pca9552_unregister_leds(chip);
+			if(pca9552_unregister_leds(chip)!=0){
+				/*
+				 * A failed probe is never removed, so the LEDs still
+				 * registered keep the chip: it is left in place, and
+				 * marked so a second probe of this client refuses.
+				 */
+				client->data=chip;
+				dev_err(&chip->dev,"LEDs left registered after a failed probe");
+				return r;
+			}
 			free(chip);
 			return r;
 		}
@@ -166,8 +179,9 @@ static int pca9552_probe(i2c_client*client,const i2c_device_id*id){
 
 static int pca9552_remove(i2c_client*client){
 	pca9552_data*chip=client?client->data:NULL;
+	int r;
 	if(!chip)return 0;
-	pca9552_unregister_leds(chip);
+	if((r=pca9552_unregister_leds(chip))!=0)return r;
 	client->data=NULL;
 	free(chip);
 	return 0;
