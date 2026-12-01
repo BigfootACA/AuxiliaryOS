@@ -377,6 +377,45 @@ for that kernel. Logs are in `agents/qcs7790/q87-66-auxkexec-r3-*`.
   - UFS comes up at HS-G4 with 6 LUNs, and adsp/cdsp firmware loads from UFS.
   - ramoops is present.
 
+### 6.2 Revision 3 on the handheld (2026-12-01)
+
+AuxOS image `293b48e29`; module and loader `f1fbb452b`. Payloads were fetched
+over the handheld's own WiFi into tmpfs and checked by SHA-256. Logs:
+`agents/qcs7790/duo-kexec-r3-*`.
+
+- P1:
+  - The module loads, and every symbol resolves.
+  - `-f` refusals: `linux,cma` gives `EBUSY`, and an address outside memory
+    gives `ERANGE`.
+- P3: the dry run passes.
+- Placement:
+  - No fixed window could be claimed: the 3.4 Image block, `0xc0000000` and
+    nine more candidates all failed with `EBUSY`. The Image block holds the
+    running kernel's freed init pages, now in use. Every other 36 MB window of
+    an Android up for hours holds some page that cannot be moved.
+  - `-a auto` (`f1fbb452b`) has the module walk memory for runs that are
+    already free and clear of the new tree's reservations, and claim them.
+  - Arming then works. Without compaction the Image lands near
+    `0x985000000`; after `drop_caches` and `compact_memory`, below 4 GB
+    (`0xd3c00000`).
+- P2a: `fail_after_shutdown=1`. USB drops 2 s after the trigger and Android is
+  back 14 s later, with no AuxOS gadget: shutdown, then restart.
+- P2b: `hello120.Image`, placed at `0x962c00000`. USB drops at the trigger and
+  Android is back 136 s later: 120 s of payload plus the boot. So the
+  trampoline on this handheld works end to end: shutdown, CPU and ITS
+  retirement, SCTLR check, watchdog SMC and copy.
+- P4 (twice; Image high, then below 4 GB): AuxOS does not come up.
+  - Android is back 39-40 s after the trigger both times.
+  - No AuxOS USB gadget appears, and the reset ends in Android, not fastboot.
+    It looks like the watchdog AuxOS re-arms firing on an early hang, not a
+    panic.
+  - AuxOS's ramoops console sits at Android's `ramoops-region` placement.
+    Android's own ramoops makes the whole region pmsg and rewrites it when it
+    boots, so nothing of AuxOS's survives to be read back from Android.
+  - The next step needs AuxOS's own output: the screen console
+    (`bootlogo=0`), watched during a jump.
+- The partition and slot record matched before and after all runs.
+
 ## 7. What the jumps showed (2026-12-01)
 
 These runs used revision 2's first module and payloads; none exercises the
