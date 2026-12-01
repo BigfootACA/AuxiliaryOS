@@ -783,7 +783,7 @@ static void device_report_not_started(void){
 		if(dev&&dev->status==DEVICE_STARTED&&dev->domains_deferred)
 			dev_warn(dev,"power domains never registered, firmware state was kept");
 		if(dev&&dev->status==DEVICE_STARTED&&dev->clocks_deferred)
-			dev_info(dev,"clock defaults still deferred, firmware state was kept");
+			dev_debug(dev,"clock defaults still deferred, firmware state was kept");
 		if(!dev||!dev->driver||dev->bus_unbound||dev->status==DEVICE_STARTED)continue;
 		/* Hardware not fitted, and what hangs below it, was said when its probe found that. */
 		if(device_absent_below(dev))continue;

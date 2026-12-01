@@ -446,7 +446,7 @@ irq_ready:
 	if((r=clk_set_defaults(dev,false))!=0){
 		if(dev->features.early&&r==EPROBE_DEFER){
 			dev->clocks_deferred=true;
-			dev_info(dev,"clock defaults deferred, keeping firmware state");
+			dev_debug(dev,"clock defaults deferred, keeping firmware state");
 		}else{
 			dev->status=r==EPROBE_DEFER?DEVICE_DEFERRED:DEVICE_FAILED;
 			return r;
@@ -462,7 +462,7 @@ irq_ready:
 		/* Boot consoles run before domain providers exist; firmware keeps them on. */
 		if (dev->features.early && !dev->remove_pending && r == EPROBE_DEFER) {
 			dev->domains_deferred = true;
-			dev_info(dev, "power domains not registered yet, firmware keeps them on until they are");
+			dev_debug(dev, "power domains not registered yet, firmware keeps them on until they are");
 		} else if (dev->features.early && !dev->remove_pending) {
 			dev_warn(dev, "power domains unavailable, keeping firmware state: %s", strerror(r));
 		} else {
