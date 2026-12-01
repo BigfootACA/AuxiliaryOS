@@ -45,7 +45,7 @@ static void xhci_trace_device_failure(xhci_controller *xhci, const usb_device *u
 			slot = (const void *)((const uint8_t *)control + xhci->context_size);
 			ep0 = (const void *)((const uint8_t *)slot + xhci->context_size);
 		}
-		log_info("xHCI address failure stage=%s error=%d bus=%d parent=%u"
+		log_debug("xHCI address failure stage=%s error=%d bus=%d parent=%u"
 			 " port=%u speed=%u speed-id=%u slot=%u context=%u root-port=%u"
 			 " protocol=%u.%u/%u/%u speeds=%u/%u/%u"
 			 " input=%#" FMT_H64 " device=%#" FMT_H64 " ep0=%#" FMT_H64
@@ -64,7 +64,7 @@ static void xhci_trace_device_failure(xhci_controller *xhci, const usb_device *u
 			 slot[0], slot[1], slot[2], slot[3],
 			 ep0[0], ep0[1], ep0[2], ep0[3], ep0[4]);
 	} else {
-		log_info("xHCI alloc failure stage=%s error=%d bus=%d parent=%u"
+		log_debug("xHCI alloc failure stage=%s error=%d bus=%d parent=%u"
 			 " port=%u speed=%u speed-id=%u slot=%u/%u root-port=%u"
 			 " protocol=%u.%u/%u/%u speeds=%u/%u/%u"
 			 " dma32=%u ac64=%u input=%#" FMT_H64

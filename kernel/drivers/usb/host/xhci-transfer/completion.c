@@ -45,7 +45,7 @@ static void xhci_trace_transfer_failure(xhci_controller *xhci,
 		trbs |= xhci_trace_td_trb(ring, pointer & ~0xfULL, &pointed_trb) << 2;
 	if (urb && urb->type == USB_TRANSFER_CONTROL)
 		memcpy(&setup, &urb->setup_packet, sizeof(urb->setup_packet));
-	log_info("xHCI transfer failure stage=%s wait=%d validation=%d bus=%d"
+	log_debug("xHCI transfer failure stage=%s wait=%d validation=%d bus=%d"
 		 " slot=%u dci=%u run=%u requested=%zu actual=%zu completed=%u"
 		 " first=%#" FMT_H64 " last=%#" FMT_H64 " expected=%#" FMT_H64
 		 " ring=%#" FMT_H64 " count=%u producer=%u cycle=%u"

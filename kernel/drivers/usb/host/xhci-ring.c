@@ -59,7 +59,7 @@ static void xhci_trace_command_failure(xhci_controller *xhci, const char *stage,
 	     type != XHCI_TRB_RESET_DEVICE) ||
 	    !xhci_failure_trace_allowed(XHCI_TRACE_COMMAND))
 		goto out;
-	log_info("xHCI command failure stage=%s error=%d bus=%d type=%u"
+	log_debug("xHCI command failure stage=%s error=%d bus=%d type=%u"
 		 " slot=%u bsr=%u run=%u command=%#" FMT_H64
 		 " parameter=%#" FMT_H64 " status=%#x control=%#x valid=%u"
 		 " event=%#x/%#x/%#x/%#x cc=%u event-slot=%u",
@@ -80,7 +80,7 @@ static void xhci_trace_ring_range(xhci_controller *xhci, const xhci_ring *ring,
 	int saved_errno = errno;
 
 	if (xhci_failure_trace_allowed(XHCI_TRACE_ALLOC))
-		log_info("xHCI alloc failure stage=ring-dma-range bus=%d"
+		log_debug("xHCI alloc failure stage=ring-dma-range bus=%d"
 			 " dma=%#" FMT_H64 " size=%zu dma32=%u ac64=%u",
 			 xhci->hcd.bus.busnum, ring->dma, size,
 			 xhci->force_32bit_dma, !!(xhci->hcc_params & BIT(0)));

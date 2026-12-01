@@ -215,7 +215,7 @@ static void xhci_pci_trace_failure(pci_dev *pdev, const char *stage, int error)
 
 	if (!boot_trace_get_range(&trace_base, &trace_size))
 		return;
-	log_info("%s: xHCI trace pci-stage=%s error=%d BAR0 assigned=%u flags=%#x"
+	log_debug("%s: xHCI trace pci-stage=%s error=%d BAR0 assigned=%u flags=%#x"
 		 " bus=%#" FMT_H64 " cpu=%#" FMT_H64 " size=%#" FMT_H64
 		 " virt=%p irq-mode=%u",
 		 pdev->name, stage, error, bar->assigned, bar->flags,

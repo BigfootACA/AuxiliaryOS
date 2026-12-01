@@ -51,7 +51,7 @@ static void xhci_trace_failure(xhci_controller *xhci, const char *stage, int err
 	memory = (!!xhci->dcbaa) | (!!xhci->command_ring.trbs << 1) |
 		 (!!xhci->event_ring.trbs << 2) | (!!xhci->erst << 3) |
 		 (!!xhci->scratchpads << 4);
-	dev_info(xhci->dev,
+	dev_debug(xhci->dev,
 		 "xHCI trace stage=%s error=%d version=%#x hcc=%#x"
 		 " op=%#zx rt=%#zx db=%#zx"
 		 " run=%u swquiet=%u started=%u registered=%u irq=%u/%u/%u mode=%u mem=%#x"
@@ -135,19 +135,19 @@ static void xhci_trace_run_state(xhci_controller *xhci)
 		pci_command = pci_state[0].command;
 		pci_r = pci_state[0].result;
 	}
-	dev_info(xhci->dev,
+	dev_debug(xhci->dev,
 		 "xHCI RUN state cmd=%#x sts=%#x pages=%#x cfg=%#x iman=%#x pci=%#x/%d",
 		 command, status, page_sizes, config, iman, pci_command, pci_r);
-	dev_info(xhci->dev,
+	dev_debug(xhci->dev,
 		 "xHCI RUN pointers crcr=%#" FMT_H64 " dcbaa=%#" FMT_H64
 		 " erst-size=%#x erst=%#" FMT_H64 " erdp=%#" FMT_H64
 		 " slots=%u scratch=%u scratch-array=%#" FMT_H64 " page-size=%u",
 		 crcr, dcbaap, erst_size, erst_base, erdp, xhci->max_slots,
 		 xhci->scratchpad_count, xhci->scratchpad_array_dma, xhci->page_size);
-	dev_info(xhci->dev, "xHCI RUN PCI levels=%u truncated=%u cycle=%u",
+	dev_debug(xhci->dev, "xHCI RUN PCI levels=%u truncated=%u cycle=%u",
 		 levels, truncated, cycle);
 	for (unsigned int i = 0; i < levels; i++)
-		dev_info(xhci->dev, "xHCI RUN PCI[%u] %s command=%#x rc=%d errno=%d",
+		dev_debug(xhci->dev, "xHCI RUN PCI[%u] %s command=%#x rc=%d errno=%d",
 			 i, pci_state[i].name, pci_state[i].command,
 			 pci_state[i].result, pci_state[i].read_errno);
 	errno = saved_errno;
