@@ -316,7 +316,8 @@ extern void display_device_set_safe_area(display_device*display,const display_sa
 extern int display_get_safe_area(device*dev,display_safe_area*area);
 /* Capture the active mode, screen generation and safe area under one lock. */
 extern int display_get_output_snapshot(
-	device*dev,display_safe_area*area,display_mode*mode,screen_info*info
+	device*dev,display_safe_area*area,display_mode*mode,screen_info*info,
+	uint32_t*width_mm,uint32_t*height_mm
 );
 extern int display_get_safe_area_snapshot(
 	device*dev,display_safe_area*area,uint32_t*width,uint32_t*height

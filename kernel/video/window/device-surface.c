@@ -286,11 +286,12 @@ int window_method_caps(window_request*request){
 	screen_info output_info;
 	int r;
 	if((r=display_get_output_snapshot(
-		windowdev->display,&safe_area,&mode,&output_info
+		windowdev->display,&safe_area,&mode,&output_info,
+		&width_mm,&height_mm
 	))!=0)return r;
 	if(mode.width>UINT32_MAX||mode.height>UINT32_MAX)return EOVERFLOW;
 	if(mode.width!=output_info.width||mode.height!=output_info.height)return ESTALE;
-	if(!display_get_physical_size(windowdev->display,&width_mm,&height_mm)&&
+	if(width_mm&&height_mm&&
 		!window_caps_dpi(&mode,width_mm,height_mm,&dpi_x,&dpi_y))features|=WINDOW_FEATURE_PHYSICAL_SIZE;
 	else width_mm=height_mm=dpi_x=dpi_y=0;
 	form_factor=window_form_factor_from_output(&windowdev->display->of);

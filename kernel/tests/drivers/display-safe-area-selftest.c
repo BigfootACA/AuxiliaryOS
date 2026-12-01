@@ -240,6 +240,13 @@ static int display_safe_area_selftest(void){
 		display_safe_area_content_rect(&area,240,240,&content)==0&&
 		content.s.x==0&&content.s.y==26&&content.d.x==214&&content.d.y==239,
 		"four different rounded corners keep their own largest rectangle boundaries");
+	display_safe_area_clear(&area);
+	area.corner_radius[0]=4,area.corner_radius[1]=4;
+	area.corner_radius[2]=4,area.corner_radius[3]=8;
+	check(display_safe_area_validate(&area,20,16)==0&&
+		display_safe_area_content_rect(&area,20,16,&content)==0&&
+		content.s.x==3&&content.s.y==0&&content.d.x==18&&content.d.y==15,
+		"asymmetric corner arcs enumerate their own pixel boundaries");
 	display_safe_area_invalidate(&area);
 	check(!display_safe_area_pixel_allowed(&area,240,240,120,120)&&
 		display_safe_area_content_rect(&area,240,240,&content)==ENOSPC,

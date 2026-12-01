@@ -450,7 +450,8 @@ int display_get_safe_area(device*dev,display_safe_area*area){
 }
 
 int display_get_output_snapshot(
-	device*dev,display_safe_area*area,display_mode*mode,screen_info*info
+	device*dev,display_safe_area*area,display_mode*mode,screen_info*info,
+	uint32_t*width_mm,uint32_t*height_mm
 ){
 	display_device*display=display_from_device(dev);
 	uintn_t flags;
@@ -472,6 +473,8 @@ int display_get_output_snapshot(
 			.frame=display->screen.frame,
 		};
 		*area=display->safe_area;
+		if(width_mm)*width_mm=__atomic_load_n(&display->width_mm,__ATOMIC_RELAXED);
+		if(height_mm)*height_mm=__atomic_load_n(&display->height_mm,__ATOMIC_RELAXED);
 	}
 	spinlock_unlock_irqrestore(&display->screen.lock,flags);
 	return r;
@@ -484,7 +487,7 @@ int display_get_safe_area_snapshot(
 	screen_info info;
 	int r;
 	if(unlikely(!area||!width||!height))RET(EINVAL);
-	if((r=display_get_output_snapshot(dev,area,&mode,&info))!=0)return r;
+	if((r=display_get_output_snapshot(dev,area,&mode,&info,NULL,NULL))!=0)return r;
 	if(unlikely(info.width>UINT32_MAX||info.height>UINT32_MAX))RET(EOVERFLOW);
 	*width=(uint32_t)info.width;
 	*height=(uint32_t)info.height;
