@@ -311,7 +311,7 @@ static int batch(gfx2d_engine*engine,const gfx2d_binding*ops,size_t count){
 			if(backend.exec->config->checkpoints){
 				if(backend.checkpoint_sequence==0xffffffU){error=EOVERFLOW;goto out;}
 				command.checkpoint=++backend.checkpoint_sequence<<8;
-				dev_info(backend.dev,"Adreno checkpoint %#x op %zu format %u opcode %u",
+				dev_dbg(backend.dev,"Adreno checkpoint %#x op %zu format %u opcode %u",
 					command.checkpoint,i,ops[i].op->dst->format,command.opcode);
 			}
 			error=backend.exec->config->info->backend->emit_2d(backend.exec,&command,words,ARRAY_SIZE(words),&emitted);
@@ -370,13 +370,13 @@ static int batch(gfx2d_engine*engine,const gfx2d_binding*ops,size_t count){
 		uint32_t power=0,dcvs=0;
 		(void)adreno_read(backend.exec,AD_GMU_PWR_STATUS,&power);
 		(void)adreno_read(backend.exec,0x1cbfdU,&dcvs);
-		dev_info(backend.dev,"gfx2d profile ops=%zu prepare_us=%"FMT_U64
+		dev_dbg(backend.dev,"gfx2d profile ops=%zu prepare_us=%"FMT_U64
 			" wait_us=%"FMT_U64" cp_ticks=%"FMT_U64" cycles=%"FMT_U64" power=%#x dcvs=%#x",
 			count,prepared-begin,microseconds()-prepared,stamps[1]-stamps[0],
 			stamps[3]-stamps[2],power,dcvs);
-		dev_info(backend.dev,"gfx2d memory bos=%zu read_bytes=%"FMT_U64" write_bytes=%"FMT_U64,
+		dev_dbg(backend.dev,"gfx2d memory bos=%zu read_bytes=%"FMT_U64" write_bytes=%"FMT_U64,
 			imported.count,imported.read_bytes,imported.write_bytes);
-		dev_info(backend.dev,"gfx2d vote gx_index=%u requested_khz=%u bw_index=%u",
+		dev_dbg(backend.dev,"gfx2d vote gx_index=%u requested_khz=%u bw_index=%u",
 			backend.exec->active_gx,backend.exec->config->gx[backend.exec->active_gx].khz,
 			backend.exec->active_bw);
 		uint64_t previous=stamps[0],longest=0;
@@ -391,9 +391,9 @@ static int batch(gfx2d_engine*engine,const gfx2d_binding*ops,size_t count){
 			previous=stamps[8U+i];
 		}
 		const struct gfx2d_cmd*c=&ops[slowest].op->cmd;
-		dev_info(backend.dev,"gfx2d slow op=%u width=%u height=%u gradient=%u ticks=%"FMT_U64,
+		dev_dbg(backend.dev,"gfx2d slow op=%u width=%u height=%u gradient=%u ticks=%"FMT_U64,
 			c->op,c->to.w,c->to.h,c->paint.gradient,longest);
-		dev_info(backend.dev,"gfx2d gpu ticks round=%"FMT_U64" mask=%"FMT_U64
+		dev_dbg(backend.dev,"gfx2d gpu ticks round=%"FMT_U64" mask=%"FMT_U64
 			" image=%"FMT_U64" other=%"FMT_U64,ticks[0],ticks[1],ticks[2],ticks[3]);
 	}
 	if(!error){
@@ -438,15 +438,15 @@ out:
 		if(!error&&cleanup)error=cleanup,stage="command-free";
 	}
 	if(profile&&!error){
-		dev_info(backend.dev,"gfx2d host ops=%zu bos=%zu pages=%zu sg=%zu lock_us=%"FMT_U64
+		dev_dbg(backend.dev,"gfx2d host ops=%zu bos=%zu pages=%zu sg=%zu lock_us=%"FMT_U64
 			" alloc_us=%"FMT_U64" bind_us=%"FMT_U64" emit_us=%"FMT_U64" retire_us=%"FMT_U64" free_us=%"FMT_U64,
 			count,imported.count,(size_t)(imported.span/PAGE_SIZE),imported.sg_count,acquired-begin,
 			allocated-acquired,bound-allocated,prepared-bound,retired-finished,microseconds()-retired);
-		dev_info(backend.dev,"gfx2d execution lock_us=%"FMT_U64" wake_us=%"FMT_U64
+		dev_dbg(backend.dev,"gfx2d execution lock_us=%"FMT_U64" wake_us=%"FMT_U64
 			" submit_us=%"FMT_U64" fence_us=%"FMT_U64" idle_us=%"FMT_U64" gx=%u khz=%u bw=%u",
 			execution.lock_us,execution.wake_us,execution.submit_us,execution.wait_us,execution.idle_us,
 			execution.gx,execution.khz,execution.bw);
-		dev_info(backend.dev,"gfx2d cache plan_us=%"FMT_U64" map_us=%"FMT_U64
+		dev_dbg(backend.dev,"gfx2d cache plan_us=%"FMT_U64" map_us=%"FMT_U64
 			" clean_us=%"FMT_U64" invalidate_us=%"FMT_U64" free_us=%"FMT_U64,
 			imported.timing.plan_us,imported.timing.map_us,imported.timing.device_us,
 			imported.timing.cpu_us,imported.timing.free_us);
