@@ -357,14 +357,14 @@ int crypto_sae_confirm(crypto_sae*s,const uint8_t*confirm,size_t length,uint8_t 
 	uint8_t expected[48];
 	if(!s||!confirm||!pmk)return EINVAL;
 	if((s->phase!=2&&s->phase!=3)||length!=2+s->hash_len){
-		if(s->confirm_rejects++<4)log_info("SAE confirm rejected: phase %u length %zu expected %zu",
+		if(s->confirm_rejects++<4)log_debug("SAE confirm rejected: phase %u length %zu expected %zu",
 			s->phase,length,2+s->hash_len);
 		return EINVAL;
 	}
 	uint16_t counter=confirm[0]|confirm[1]<<8;
 	if(s->phase==3&&counter<=s->peer_confirm)return EALREADY;
 	int r=sae_digest(s,confirm,true,expected);
-	if(r&&s->confirm_rejects++<4)log_info("SAE confirm digest failed: counter %u status %d",counter,r);
+	if(r&&s->confirm_rejects++<4)log_debug("SAE confirm digest failed: counter %u status %d",counter,r);
 	if(!r&&!crypto_equal(expected,confirm+2,s->hash_len))r=EKEYREJECTED;
 	crypto_memzero(expected,sizeof(expected));
 	if(r)return r;

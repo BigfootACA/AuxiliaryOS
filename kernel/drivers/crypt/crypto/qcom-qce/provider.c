@@ -129,7 +129,7 @@ static int qce_probe_check(device*dev){
 		/* Legacy pipe-pair properties do not supply DMA-engine channels. */
 		if(!tree||fdt_stringlist_search(tree,dev->of.node,"dma-names","rx")<0||
 			fdt_stringlist_search(tree,dev->of.node,"dma-names","tx")<0){
-			dev_info(dev,"legacy QCE binding without RX/TX DMA channels is not supported");
+			dev_warn(dev,"legacy QCE binding without RX/TX DMA channels is not supported");
 			return ENODEV;
 		}
 	}
