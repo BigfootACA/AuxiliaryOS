@@ -25,6 +25,7 @@
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
+#include <linux/of_reserved_mem.h>
 #include <linux/reboot.h>
 #include <linux/slab.h>
 #include <linux/syscore_ops.h>
@@ -417,13 +418,46 @@ static int prepare_jump(void)
 	return 0;
 }
 
+/*
+ * The running kernel's record of where it put a reserved-memory node: the
+ * only source for a dynamic node that no debugfs file describes.
+ */
+static int lookup_reserved(struct auxkexec_reserved *req)
+{
+	struct device_node *rm = of_find_node_by_path("/reserved-memory"), *np;
+	struct reserved_mem *rmem = NULL;
+
+	req->name[sizeof(req->name) - 1] = 0;
+	for_each_child_of_node(rm, np)
+		if (!strcmp(kbasename(np->full_name), req->name)) {
+			rmem = of_reserved_mem_lookup(np);
+			of_node_put(np);
+			break;
+		}
+	of_node_put(rm);
+	if (!rmem || !rmem->size)
+		return -ENOENT;
+	req->base = rmem->base;
+	req->size = rmem->size;
+	return 0;
+}
+
 static long auxkexec_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
 	struct auxkexec_segment seg;
 	struct auxkexec_plan plan;
 	struct auxkexec_arm req;
+	struct auxkexec_reserved rsv;
 	long r = 0;
 
+	if (cmd == AUXKEXEC_IOC_RESERVED) {
+		if (copy_from_user(&rsv, (void __user *)arg, sizeof(rsv)))
+			return -EFAULT;
+		r = lookup_reserved(&rsv);
+		if (!r && copy_to_user((void __user *)arg, &rsv, sizeof(rsv)))
+			r = -EFAULT;
+		return r;
+	}
 	mutex_lock(&auxkexec_lock);
 	switch (cmd) {
 	case AUXKEXEC_IOC_PLAN:

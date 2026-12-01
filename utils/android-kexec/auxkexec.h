@@ -30,9 +30,20 @@ struct auxkexec_arm {
 	__u64 dtb;
 };
 
+/*
+ * Where the running kernel placed a /reserved-memory node: name in, base
+ * and size out (its reserved_mem record; ENOENT when it has none).
+ */
+struct auxkexec_reserved {
+	char name[64];
+	__u64 base;
+	__u64 size;
+};
+
 #define AUXKEXEC_IOC_PLAN	_IOW('K', 1, struct auxkexec_plan)
 #define AUXKEXEC_IOC_SEGMENT	_IOW('K', 2, struct auxkexec_segment)
 #define AUXKEXEC_IOC_ARM	_IOW('K', 3, struct auxkexec_arm)
 #define AUXKEXEC_IOC_DISARM	_IO('K', 4)
+#define AUXKEXEC_IOC_RESERVED	_IOWR('K', 5, struct auxkexec_reserved)
 
 #endif

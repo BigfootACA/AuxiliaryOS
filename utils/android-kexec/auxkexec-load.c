@@ -10,8 +10,9 @@
  *	  -a ADDR       the Image's physical address (default 0xa8200000)
  *	  -e ADDR       the initramfs ends below this (default 0xb8000000)
  *	  -o FILE       write the edited tree to FILE
- *	  -m DIR        pin dynamic reserved-memory nodes where Android placed them,
- *	                read from DIR/<node>/{base_pfn,count} (default
+ *	  -m DIR        pin dynamic reserved-memory nodes where Android placed them:
+ *	                asked of /dev/auxkexec when the module is loaded, else read
+ *	                from DIR/<node>/{base_pfn,count} (default
  *	                /sys/kernel/debug/cma when it exists; "none" to skip)
  *	  -b FILE       refuse while FILE lists a secure-heap dma-buf (default
  *	                /sys/kernel/debug/dma_buf/bufinfo when it exists)
@@ -191,12 +192,36 @@ static bool read_u64_file(const char *dir, const char *node, const char *leaf, u
 }
 
 /*
+ * Where Android placed reserved-memory node NAME: the running kernel's own
+ * record through the module when it is loaded, else the CMA debugfs entry.
+ */
+static bool placement(int kfd, const char *cma_dir, const char *name, uint64_t *base, uint64_t *size)
+{
+	struct auxkexec_reserved req = { 0 };
+	uint64_t pfn, count;
+
+	snprintf(req.name, sizeof(req.name), "%s", name);
+	if (kfd >= 0 && !ioctl(kfd, AUXKEXEC_IOC_RESERVED, &req)) {
+		*base = req.base;
+		*size = req.size;
+		return true;
+	}
+	if (!strcmp(cma_dir, "none") ||
+	    !read_u64_file(cma_dir, name, "base_pfn", &pfn) ||
+	    !read_u64_file(cma_dir, name, "count", &count))
+		return false;
+	*base = pfn * SZ_4K;
+	*size = count * SZ_4K;
+	return true;
+}
+
+/*
  * A reserved-memory node with only a size is placed by whoever boots. AuxOS
  * would place it anew, so the pages Android's copy holds (some of them lent
  * to the TZ or a VM, gone from this VM's stage 2) would be ordinary RAM to
- * it. Pin each such node where Android's CMA put it.
+ * it. Pin each such node where Android put it.
  */
-static int pin_dynamic_regions(void *fdt, const char *cma_dir)
+static int pin_dynamic_regions(void *fdt, int kfd, const char *cma_dir)
 {
 	int pinned = 0;
 
@@ -210,17 +235,14 @@ static int pin_dynamic_regions(void *fdt, const char *cma_dir)
 		sc = fdt_size_cells(fdt, rm);
 		fdt_for_each_subnode(node, fdt, rm) {
 			const char *name = fdt_get_name(fdt, node, NULL);
-			uint64_t pfn, count, base, size;
+			uint64_t base, size;
 			fdt32_t cells[4];
 			int k = 0;
 
 			if (!name || fdt_getprop(fdt, node, "reg", NULL))
 				continue;
-			if (!read_u64_file(cma_dir, name, "base_pfn", &pfn) ||
-			    !read_u64_file(cma_dir, name, "count", &count))
+			if (!placement(kfd, cma_dir, name, &base, &size))
 				continue;
-			base = pfn * SZ_4K;
-			size = count * SZ_4K;
 			if (ac == 2)
 				cells[k++] = cpu_to_fdt32(base >> 32);
 			cells[k++] = cpu_to_fdt32((uint32_t)base);
@@ -520,7 +542,7 @@ int main(int argc, char **argv)
 	bool dry_run = false, disarm = false, skip_checks = false;
 	struct blob image, initrd, tree;
 	uint64_t image_size, initrd_addr, dtb_addr;
-	int opt, r, chosen, fd;
+	int opt, r, chosen, fd, kfd;
 	void *fdt;
 
 	while ((opt = getopt(argc, argv, "c:t:l:a:e:o:m:b:i:p:nfd")) != -1) {
@@ -605,7 +627,8 @@ int main(int argc, char **argv)
 			secure_buffers(bufinfo));
 		return 1;
 	}
-	if (strcmp(cma_dir, "none") && pin_dynamic_regions(fdt, cma_dir) < 0) {
+	kfd = open("/dev/auxkexec", O_RDONLY);
+	if (pin_dynamic_regions(fdt, kfd, cma_dir) < 0) {
 		fputs("cannot pin the dynamic reserved-memory nodes\n", stderr);
 		return 1;
 	}
