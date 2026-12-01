@@ -247,8 +247,12 @@ static void gfx2d_bus_test_close_acquire(gfx2d_bus_test*t,
 	device*saved_display=t->dev.display;
 	unsigned saved_index=t->dev.index;
 	uint32_t saved=t->client,target=0,target_bo=0;
+	uint32_t source_bo=0,replacement_bo=0;
+	uint64_t target_sequence=0,replacement_sequence=0;
+	bool source_reopened=false,target_reopened=false;
 	int r;
-	(void)source_sequence;
+	completion_init(&gate.entered,"gfx2d-bus-close-entered");
+	completion_init(&gate.release,"gfx2d-bus-close-release");
 	completion_init(&gate.checked,"gfx2d-bus-close-checked");
 	completion_init(&gate.release_check,"gfx2d-bus-close-release");
 	completion_init(&call.started,"gfx2d-bus-close-started");
@@ -265,6 +269,20 @@ static void gfx2d_bus_test_close_acquire(gfx2d_bus_test*t,
 	target_bo=gfx2d_bus_number(t,"bo");
 	check(!r&&target_bo,"same-bus acquire fixture creates the dependent BO");
 	if(r||!target_bo)goto out;
+	call.command.dst=target_bo;
+	gfx2d_bus_begin(t);
+	gfx2d_bus_int(t,"version",GFX2D_ABI_VERSION);
+	ipcbus_write_key(&t->writer,"ops");
+	ipcbus_write_blob(&t->writer,&call.command,sizeof(call.command));
+	r=gfx2d_bus_call(t,"Submit",NULL);
+	target_sequence=gfx2d_bus_number(t,"seq");
+	check(!r&&target_sequence,"same-bus fence fixture submits a target operation");
+	if(r||!target_sequence)goto out;
+	gfx2d_bus_begin(t);
+	gfx2d_bus_int(t,"seq",target_sequence);
+	gfx2d_bus_int(t,"timeout",2000);
+	check(!gfx2d_bus_call(t,"Wait",NULL),
+		"same-bus fence fixture completes its target operation");
 	source_client=window_client_find(&t->dev,source,t->conn->id);
 	check(source_client!=NULL,"source client remains addressable during acquire lookup");
 	if(!source_client)goto out;
@@ -285,14 +303,32 @@ static void gfx2d_bus_test_close_acquire(gfx2d_bus_test*t,
 	r=wait_for_completion_timeout(&hook.called,1000);
 	check(!r,"an acquire lookup reaches the source queue accessor");
 	if(!r)window_gfx2d_close(source_client),hook.closed=true;
+	gate.hold_check=false;
+	t->client=source;
+	gfx2d_bus_layout(t);
+	r=gfx2d_bus_call(t,"BoCreate",NULL);
+	source_bo=gfx2d_bus_number(t,"bo");
+	check(!r&&source_bo,"source close leaves a client able to create a replacement BO");
+	if(!r&&source_bo){
+		struct gfx2d_cmd replacement=command;
+		replacement.dst=source_bo;
+		gfx2d_bus_begin(t);
+		gfx2d_bus_int(t,"version",GFX2D_ABI_VERSION);
+		ipcbus_write_key(&t->writer,"ops");
+		ipcbus_write_blob(&t->writer,&replacement,sizeof(replacement));
+		r=gfx2d_bus_call(t,"Submit",NULL);
+		replacement_sequence=gfx2d_bus_number(t,"seq");
+		source_reopened=!r&&replacement_sequence;
+		check(source_reopened,
+			"source close allocates a replacement producer queue");
+	}
+	t->client=target;
 	complete(&hook.release);
 	check(hook.closed,"the source queue closes during acquire lookup");
-	r=wait_for_completion_timeout(&gate.checked,1000);
-	check(!r,"acquire submission continues after source queue teardown");
 	complete_all(&gate.release_check);
 	r=wait_for_completion_timeout(&call.done,3000);
-	check(!r&&!call.result,
-		"an already acquired dependency survives source close");
+	check(!r&&call.result==0,
+		"an acquired dependency remains on the original source queue");
 	if(call.sequence){
 		t->client=target;
 		gfx2d_bus_begin(t);
@@ -326,20 +362,46 @@ static void gfx2d_bus_test_close_acquire(gfx2d_bus_test*t,
 		check(!r,
 			"a fence lookup reaches the target queue accessor");
 		if(!r)window_gfx2d_close(target_client),hook.closed=true;
+		gate.hold=true;
+		completion_reinit(&gate.entered),completion_reinit(&gate.release);
+		t->client=target;
+		gfx2d_bus_layout(t);
+		r=gfx2d_bus_call(t,"BoCreate",NULL);
+		replacement_bo=gfx2d_bus_number(t,"bo");
+		check(!r&&replacement_bo,
+			"target close leaves a client able to create a replacement BO");
+		if(!r&&replacement_bo){
+			struct gfx2d_cmd replacement=command;
+			replacement.dst=replacement_bo;
+			gfx2d_bus_begin(t);
+			gfx2d_bus_int(t,"version",GFX2D_ABI_VERSION);
+			ipcbus_write_key(&t->writer,"ops");
+			ipcbus_write_blob(&t->writer,&replacement,sizeof(replacement));
+			r=gfx2d_bus_call(t,"Submit",NULL);
+			replacement_sequence=gfx2d_bus_number(t,"seq");
+			target_reopened=!r&&replacement_sequence;
+			check(target_reopened,
+				"target close allocates a replacement producer queue");
+			if(target_reopened)check(!selftest_wait_completion(&gate.entered),
+				"replacement target work remains pending during fence lookup");
+		}
 		complete(&hook.release);
 		r=wait_for_completion_timeout(&fence_call.done,3000);
 		check(!r&&!fence_call.result,
 			"a fence lookup survives target queue teardown");
 		fence=fence_call.fence;
 	}
-	if(fence)check(!display_fence_wait(fence,1000),
+	if(fence)check(!display_fence_wait(fence,20),
 		"a producer fence completes after its target queue closes");
 unregister:
+	gate.hold=false;
+	complete_all(&gate.release);
 	complete_all(&gate.release_check);
 	if(call_task)task_join(call_task,NULL);
 	if(fence_task)task_join(fence_task,NULL);
 	window_gfx2d_set_queue_ref_test_hook(NULL,NULL);
-	if(target_client&&!hook.closed)window_gfx2d_close(target_client);
+	if(target_client)window_gfx2d_close(target_client);
+	if(source_client)window_gfx2d_close(source_client);
 	if(source_client)window_client_put(source_client);
 	if(target_client)window_client_put(target_client);
 	display_fence_put(fence);
