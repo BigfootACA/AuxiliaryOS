@@ -106,10 +106,30 @@ def restart_without_assistive(guest):
     supervisor = next((pid for pid in previous if pid.isdigit()), None)
     guest.command("esysctl stop desktop-session")
     if supervisor:
-        for _ in Wait("old desktop-session exits").poll(guest.wait_diagnostics):
-            if "GONE" in guest.command(
-                    f"if kill -0 {supervisor} 2>/dev/null; then echo LIVE; else echo GONE; fi"):
+        guest.command(f"kill -TERM {supervisor} 2>/dev/null || true")
+        stopped = False
+        for _ in Wait("old desktop-session exits", timeout=30).poll(
+                guest.wait_diagnostics):
+            state = guest.command(
+                f"if [ -r /proc/{supervisor}/stat ] && "
+                f"[ \"$(awk '{{print $3}}' /proc/{supervisor}/stat)\" != Z ]; "
+                "then echo LIVE; else echo GONE; fi")
+            if "GONE" in state:
+                stopped = True
                 break
+        if not stopped:
+            guest.command(f"kill -KILL {supervisor} 2>/dev/null || true")
+            for _ in Wait("old desktop-session is reaped", timeout=10).poll(
+                    guest.wait_diagnostics):
+                state = guest.command(
+                    f"if [ -r /proc/{supervisor}/stat ] && "
+                    f"[ \"$(awk '{{print $3}}' /proc/{supervisor}/stat)\" != Z ]; "
+                    "then echo LIVE; else echo GONE; fi")
+                if "GONE" in state:
+                    stopped = True
+                    break
+        if not stopped:
+            raise AssertionError("old desktop-session could not be stopped")
     guest.command("desktop-session --no-assistive &")
     for _ in Wait("desktop-session replacement").poll(guest.wait_diagnostics):
         if guest.command("pidof desktop-shell || true").strip():
