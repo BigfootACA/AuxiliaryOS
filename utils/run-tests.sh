@@ -619,6 +619,7 @@ group_runs_case(){
 		video-memory)group_matches_case video;;
 		window-manager|window-caps)group_matches_case window;;
 		ff-handheld-smoke)group_matches_case ff-handheld;;
+		all-smp1)group_matches_case boot;;
 		all-kernel-smp1)group_matches_case all-smp1||group_matches_case all-kernel;;
 		multiuser-catalog)group_matches_case multiuser;;
 		nettools-smp2)group_matches_case nettools;;
