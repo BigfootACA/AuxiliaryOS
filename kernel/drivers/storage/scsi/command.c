@@ -242,7 +242,7 @@ int scsi_mode_sense_write_protected(scsi_device*d,bool*protected){
 			}
 		}
 		if(!r){
-			if(attempt)log_info("scsi%u:%u:%u: MODE SENSE(%u) failed; MODE SENSE(%u) succeeded, write_protect=%u",
+			if(attempt)log_debug("scsi%u:%u:%u: MODE SENSE(%u) failed; MODE SENSE(%u) succeeded, write_protect=%u",
 				d->host->host_no,d->target,d->lun,first_len==10U?10U:6U,
 				cdb_len==10U?10U:6U,*protected?1U:0U);
 			return 0;
@@ -252,7 +252,7 @@ int scsi_mode_sense_write_protected(scsi_device*d,bool*protected){
 	}
 	if(d->host&&d->host->template&&d->host->template->write_protected&&
 		!d->host->template->write_protected(d,protected)){
-		log_info("scsi%u:%u:%u: MODE SENSE(%u/%u) failed; transport reports write_protect=%u",
+		log_debug("scsi%u:%u:%u: MODE SENSE(%u/%u) failed; transport reports write_protect=%u",
 			d->host->host_no,d->target,d->lun,first_len==10U?10U:6U,
 			second_len==10U?10U:6U,*protected?1U:0U);
 		return 0;
