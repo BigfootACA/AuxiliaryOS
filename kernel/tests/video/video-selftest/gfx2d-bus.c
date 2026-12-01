@@ -36,20 +36,43 @@ typedef struct gfx2d_bus_call_task{
 #ifdef CONFIG_FULL_SELFTEST
 typedef struct gfx2d_bus_close_hook{
 	window_client*client;
-	completion called;
+	completion called,release;
 	bool armed,closed,defer;
 }gfx2d_bus_close_hook;
+
+typedef struct gfx2d_bus_fence_task{
+	device*display;
+	const char*path;
+	uint64_t bus;
+	uint32_t client;
+	uint64_t sequence;
+	display_fence*fence;
+	completion started,done;
+	int result;
+}gfx2d_bus_fence_task;
 
 static void gfx2d_bus_close_hook_fn(window_client*client,gfx2d_queue*queue,void*data){
 	gfx2d_bus_close_hook*hook=data;
 	(void)queue;
 	if(client!=hook->client||!__atomic_exchange_n(&hook->armed,false,__ATOMIC_ACQ_REL))return;
-	if(!hook->defer)window_gfx2d_close(client),hook->closed=true;
-	complete(&hook->called);
+	if(hook->defer){
+		complete(&hook->called);
+		(void)wait_for_completion(&hook->release);
+	}else window_gfx2d_close(client),hook->closed=true,complete(&hook->called);
+}
+
+static int gfx2d_bus_fence_thread(void*argument){
+	gfx2d_bus_fence_task*fence=argument;
+	complete(&fence->started);
+	fence->result=window_display_fence(fence->display,fence->bus,fence->path,
+		fence->client,fence->sequence,&fence->fence);
+	complete(&fence->done);
+	return 0;
 }
 #endif
 
 static void gfx2d_bus_begin(gfx2d_bus_test*t);
+static void gfx2d_bus_int(gfx2d_bus_test*t,const char*key,int64_t value);
 static int gfx2d_bus_call(gfx2d_bus_test*t,const char*method,file*memfd);
 static uint64_t gfx2d_bus_number(gfx2d_bus_test*t,const char*key);
 static void gfx2d_bus_layout(gfx2d_bus_test*t);
@@ -213,6 +236,8 @@ static void gfx2d_bus_test_close_acquire(gfx2d_bus_test*t,
 	gfx2d_bus_close_hook hook={0};
 	window_client*source_client=NULL,*target_client=NULL;
 	task*call_task=NULL;
+	task*fence_task=NULL;
+	gfx2d_bus_fence_task fence_call={0};
 	display_fence*fence=NULL;
 	device display={0};
 	unsigned registry_index=0;
@@ -245,11 +270,12 @@ static void gfx2d_bus_test_close_acquire(gfx2d_bus_test*t,
 	if(!source_client)goto out;
 	hook.client=source_client;
 	completion_init(&hook.called,"gfx2d-bus-close-hook");
+	completion_init(&hook.release,"gfx2d-bus-close-release");
 	window_gfx2d_set_queue_ref_test_hook(gfx2d_bus_close_hook_fn,&hook);
 	r=gfx2d_engine_register(&engine);
 	check(!r,"register a close/acquire lookup gate");
 	if(r)goto out;
-	hook.armed=true;
+	hook.armed=true,hook.defer=true;
 	gate.hold_check=true;
 	call.command.dst=target_bo;
 	call_task=gfx2d_bus_start("gfx2d-bus-close-acquire",gfx2d_bus_thread,&call);
@@ -257,11 +283,22 @@ static void gfx2d_bus_test_close_acquire(gfx2d_bus_test*t,
 		!selftest_wait_completion(&gate.checked),
 		"acquire lookup reaches a gate before source detach");
 	if(!call_task)goto unregister;
-	check(wait_for_completion_timeout(&hook.called,20)==0&&hook.closed,
-		"an acquire lookup pins the source queue before source close");
+	check(wait_for_completion_timeout(&hook.called,20)==0,
+		"an acquire lookup reaches the source queue accessor");
+	window_gfx2d_close(source_client),hook.closed=true;
+	complete(&hook.release);
+	check(hook.closed,"the source queue closes during acquire lookup");
 	complete_all(&gate.release_check);
 	check(!selftest_wait_completion(&call.done)&&!call.result,
 		"an already acquired dependency survives source close");
+	if(call.sequence){
+		t->client=target;
+		gfx2d_bus_begin(t);
+		gfx2d_bus_int(t,"seq",call.sequence);
+		gfx2d_bus_int(t,"timeout",2000);
+		check(!gfx2d_bus_call(t,"Wait",NULL),
+			"the acquired target submission completes after source close");
+	}
 	target_client=window_client_find(&t->dev,target,t->conn->id);
 	check(target_client!=NULL,"target client remains addressable for fence lookup");
 	registry_reserved=target_client&&!window_device_registry_reserve(&registry_index);
@@ -273,17 +310,28 @@ static void gfx2d_bus_test_close_acquire(gfx2d_bus_test*t,
 	}
 	if(target_client&&registry_published){
 		hook.client=target_client,hook.closed=false,hook.armed=true,hook.defer=true;
-		check(!window_display_fence(&display,t->conn->id,t->dev.path,target,
-			call.sequence,&fence),"a fence lookup reaches the pinned target queue");
-		check(wait_for_completion_timeout(&hook.called,20)==0,
-			"a fence lookup invokes the pinned queue accessor");
-		window_gfx2d_close(target_client);
+		completion_init(&hook.release,"gfx2d-bus-fence-release");
+		completion_init(&fence_call.started,"gfx2d-bus-fence-started");
+		completion_init(&fence_call.done,"gfx2d-bus-fence-done");
+		fence_call.display=&display,fence_call.path=t->dev.path,
+			fence_call.bus=t->conn->id,fence_call.client=target,
+			fence_call.sequence=call.sequence;
+		fence_task=gfx2d_bus_start("gfx2d-bus-fence",gfx2d_bus_fence_thread,&fence_call);
+		check(fence_task&&!selftest_wait_completion(&fence_call.started)&&
+			!selftest_wait_completion(&hook.called),
+			"a fence lookup reaches the target queue accessor");
+		window_gfx2d_close(target_client),hook.closed=true;
+		complete(&hook.release);
+		check(!selftest_wait_completion(&fence_call.done)&&!fence_call.result,
+			"a fence lookup survives target queue teardown");
+		fence=fence_call.fence;
 	}
 	if(fence)check(!display_fence_wait(fence,1000),
 		"a producer fence completes after its target queue closes");
 unregister:
 	complete_all(&gate.release_check);
 	if(call_task)task_join(call_task,NULL);
+	if(fence_task)task_join(fence_task,NULL);
 	window_gfx2d_set_queue_ref_test_hook(NULL,NULL);
 	if(target_client&&!hook.closed)window_gfx2d_close(target_client);
 	if(source_client)window_client_put(source_client);
