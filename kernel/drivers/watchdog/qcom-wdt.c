@@ -157,7 +157,7 @@ static int qcom_wdt_start(watchdog_device*watchdog){
 	qcom_wdt*wdt=container_of(watchdog,qcom_wdt,watchdog);
 	qcom_wdt_program(wdt,watchdog->timeout,true);
 	uint32_t enable=qcom_wdt_read(wdt,QCOM_WDT_EN);
-	dev_info(wdt->dev,"watchdog armed: enable %#x bark %#x bite %#x rate %"FMT_U64,
+	dev_debug(wdt->dev,"watchdog armed: enable %#x bark %#x bite %#x rate %"FMT_U64,
 		enable,qcom_wdt_read(wdt,QCOM_WDT_BARK_TIME),qcom_wdt_read(wdt,QCOM_WDT_BITE_TIME),wdt->rate);
 	if(!(enable&QCOM_WDT_ENABLE))return EIO;
 	return 0;
@@ -328,7 +328,7 @@ static int qcom_wdt_probe(device*dev){
 	bite_time=qcom_wdt_read(wdt,QCOM_WDT_BITE_TIME);
 	running=!!(enable&QCOM_WDT_ENABLE);
 	expired=!!(status&QCOM_WDT_EXPIRED);
-	dev_info(dev,"watchdog boot state: enable %#x status %#x bark %#x bite %#x",enable,status,bark_time,bite_time);
+	dev_debug(dev,"watchdog boot state: enable %#x status %#x bark %#x bite %#x",enable,status,bark_time,bite_time);
 	if((r=watchdog_register(&wdt->watchdog))!=0)goto fail;
 	wdt->watchdog.running=running;
 	for(unsigned i=0;i<ARRAY_SIZE(qcom_wdt_reboot_priorities);i++){
@@ -352,7 +352,7 @@ static int qcom_wdt_probe(device*dev){
 			qcom_wdt_trace_ipi_ready=true;
 		}
 		irq_enable(wdt->bark_irq);
-		dev_info(dev,"watchdog bark IRQ %u enabled, CPU snapshot IPI %u",wdt->bark_irq,qcom_wdt_trace_ipi_ready);
+		dev_debug(dev,"watchdog bark IRQ %u enabled, CPU snapshot IPI %u",wdt->bark_irq,qcom_wdt_trace_ipi_ready);
 	}
 	dev_info(
 		dev,

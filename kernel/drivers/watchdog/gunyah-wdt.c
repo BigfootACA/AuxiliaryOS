@@ -96,7 +96,7 @@ int gunyah_watchdog_register(device*dev){
 	if(gunyah_wdt.registered)return 0;
 	/* As Linux gunyah_wdt_probe(): an unimplemented STATUS means no watchdog. */
 	if((r=gunyah_wdt_call(GUNYAH_WDT_STATUS,0,0,&res))!=0)return r==ENOTSUP?ENODEV:r;
-	log_info("Gunyah watchdog found, %"FMT_U64" ms since the last ping",(uint64_t)res.a2);
+	log_debug("Gunyah watchdog found, %"FMT_U64" ms since the last ping",(uint64_t)res.a2);
 	gunyah_wdt=(watchdog_device){
 		.name="gunyah-wdt",
 		.dev=dev,
