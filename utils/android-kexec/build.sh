@@ -20,3 +20,8 @@ srcs=("$here/auxkexec-load.c" "$fdt"/fdt.c "$fdt"/fdt_ro.c "$fdt"/fdt_rw.c "$fdt
 aarch64-linux-gnu-gcc -O2 -static -Wall -I"$fdt" -I"$here" -o "$out/auxkexec-load" "${srcs[@]}"
 cc -O2 -Wall -I"$fdt" -I"$here" -o "$out/auxkexec-load-host" "${srcs[@]}"
 ls -l "$out/auxkexec-mod.ko" "$out/auxkexec-load" "$out/auxkexec-load-host"
+# the kexec test payload: waits, then PSCI SYSTEM_RESET
+clang --target=aarch64-linux-gnu -c "$here/hello-payload.S" -o "$out/hello.o"
+ld.lld --image-base=0 -Ttext=0 --oformat=binary -e _start "$out/hello.o" -o "$out/hello.Image"
+printf 'x' > "$out/empty.cpio"
+ls -l "$out/hello.Image"
