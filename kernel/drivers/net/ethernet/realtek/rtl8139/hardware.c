@@ -273,7 +273,7 @@ void rtl8139_update_link(rtl8139_private*p){
 	bool link=!!(rtl8139_read16(p,RTL8139_BM_STATUS)&RTL8139_LINK_STATUS);
 	if(link!=p->link_up){
 		p->link_up=link;
-		log_info("%s: link %s",p->netdev->name,link?"up":"down");
+		log_debug("%s: link %s",p->netdev->name,link?"up":"down");
 	}
 	(void)netdev_set_carrier(p->netdev,link);
 }

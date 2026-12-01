@@ -97,7 +97,7 @@ static int service_ready(struct ath10k_wmi*w,const uint8_t*data,size_t len){
 		le32toh(w->service.abi[3])!=0x4c4d||w->service.abi[4]||w->service.abi[5])return ENOTSUP;
 	if(!le32toh(w->service.chains)||le32toh(w->service.chains)>3)return ENOTSUP;
 	w->state=ATH10K_WMI_ALLOCATE;
-	dev_info(w->htc->ce->dev,"ath10k WMI SERVICE_READY ABI %u, %u host memory requests",
+	dev_debug(w->htc->ce->dev,"ath10k WMI SERVICE_READY ABI %u, %u host memory requests",
 		le32toh(w->service.abi[1]),w->n_request);
 	return 0;
 }

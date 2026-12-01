@@ -332,8 +332,8 @@ void vmxnet3_update_link(vmxnet3_adapter*a){
 	unsigned speed=value>>16;
 	if(link!=a->link_up){
 		a->link_up=link;
-		if(link)log_info("%s: link up, %u Mbps",a->netdev->name,speed);
-		else log_info("%s: link down",a->netdev->name);
+		if(link)log_debug("%s: link up, %u Mbps",a->netdev->name,speed);
+		else log_debug("%s: link down",a->netdev->name);
 	}
 	(void)netdev_set_carrier(a->netdev,link);
 }

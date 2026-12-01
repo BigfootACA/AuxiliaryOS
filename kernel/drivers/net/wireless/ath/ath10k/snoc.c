@@ -215,7 +215,7 @@ static int fetch_raw(ath10k_snoc*s,const char*dir,const char*name){
 	if(!r){
 		s->board.data=s->board.fw->data,s->board.size=s->board.fw->size;
 		if(!s->board.size||s->board.size>256U*1024){ath_board_release(&s->board);return EFBIG;}
-		dev_info(s->dev,"ath10k BDF %s (%zu bytes)",s->board.fw->name,s->board.size);
+		dev_debug(s->dev,"ath10k BDF %s (%zu bytes)",s->board.fw->name,s->board.size);
 		return 0;
 	}
 	return r;
@@ -282,7 +282,7 @@ int ath10k_snoc_poll(ath10k_snoc*s,uint64_t now){
 	if(s->state==ATH10K_SNOC_WAIT_FW){
 		if(!s->fw_ready){if(now>=s->deadline){r=ETIMEDOUT;goto fail;}return EAGAIN;}
 		s->state=ATH10K_SNOC_FW_READY;
-		dev_info(s->dev,"ath10k WLFW FW_READY chip 0x%x board 0x%x soc 0x%x",
+		dev_debug(s->dev,"ath10k WLFW FW_READY chip 0x%x board 0x%x soc 0x%x",
 			s->target.chip.id,s->target.board,s->target.soc);
 		return 0;
 	}
@@ -327,7 +327,7 @@ int ath10k_snoc_poll(ath10k_snoc*s,uint64_t now){
 		case ATH10K_SNOC_BOARD:{
 			s->offset+=s->sent,s->segment++;
 			if(s->offset<s->board.size){r=send_board(s);break;}
-			dev_info(s->dev,"ath10k WLFW BDF download complete (%zu bytes)",s->board.size);
+			dev_debug(s->dev,"ath10k WLFW BDF download complete (%zu bytes)",s->board.size);
 			ath_board_release(&s->board);
 			struct cal_request cal={0};
 			r=send(s,0x26,4,cal_ei,&cal);
@@ -348,7 +348,7 @@ int ath10k_snoc_poll(ath10k_snoc*s,uint64_t now){
 		}
 		case ATH10K_SNOC_WLAN_MODE:
 			s->wlan_enabled=true,s->state=ATH10K_SNOC_FW_READY;
-			dev_info(s->dev,"ath10k WLAN_MODE mission acknowledged");
+			dev_debug(s->dev,"ath10k WLAN_MODE mission acknowledged");
 			return 0;
 		default:r=EPROTO;break;
 	}

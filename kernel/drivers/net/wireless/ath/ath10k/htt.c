@@ -141,7 +141,7 @@ int ath10k_htt_poll(struct ath10k_htt*h,uint64_t now){
 		uint8_t req[3]={5,1,1};
 		if((r=ath10k_htc_send(h->wmi->htc,0x300,req,sizeof(req),0)))return r;
 		h->state=ATH10K_HTT_RUNNING;
-		dev_info(h->wmi->htc->ce->dev,"ath10k HTT TX/RX rings configured");
+		dev_debug(h->wmi->htc->ce->dev,"ath10k HTT TX/RX rings configured");
 	}
 	uintn_t flags=spinlock_lock_irqsave(&h->lock);
 	for(unsigned i=0;i<ATH10K_HTT_TX_COUNT;i++)if(h->tx[i].busy&&now>=h->tx[i].deadline){h->error=ETIMEDOUT;break;}
@@ -173,7 +173,7 @@ void ath10k_htt_receive(struct ath10k_htt*h,const void*data,size_t len){
 	if(p[0]==0){
 		if(h->state!=ATH10K_HTT_WAIT_VERSION||p[2]!=3){h->error=ENOTSUP;return;}
 		h->state=ATH10K_HTT_BANK;
-		dev_info(h->wmi->htc->ce->dev,"ath10k HTT version %u.%u",p[2],p[1]);
+		dev_debug(h->wmi->htc->ce->dev,"ath10k HTT version %u.%u",p[2],p[1]);
 	}else if(p[0]==3){
 		if(len<12){h->error=EBADMSG;return;}
 		if(!p[1]&&h->peer_state==ATH10K_PEER_CREATING&&!memcmp(h->peer_address,p+4,6)){

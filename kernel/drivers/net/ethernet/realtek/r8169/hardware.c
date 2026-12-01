@@ -301,10 +301,10 @@ void r8169_update_link(r8169_private*p){
 		unsigned speed=status&R8169_PHY_1000?1000:
 			status&R8169_PHY_100?100:10;
 		p->link_up=link;
-		if(link)log_info(
+		if(link)log_debug(
 			"%s: link up, %u Mbps, %s duplex",p->netdev->name,speed,status&R8169_PHY_FULL?"full":"half"
 		);
-		else log_info("%s: link down",p->netdev->name);
+		else log_debug("%s: link down",p->netdev->name);
 	}
 	(void)netdev_set_carrier(p->netdev,link);
 }

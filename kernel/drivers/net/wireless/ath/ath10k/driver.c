@@ -63,7 +63,7 @@ int ath10k_pump(struct ath10k_core*ar,uint64_t now){
 	int r;
 	if((r=ath10k_ce_poll(&ar->ce)))return r;
 	if((r=ath10k_htc_poll(&ar->htc,now)))return r;
-	if(!ar->transport){ar->transport=true;dev_info(ar->dev,"ath10k HTC services connected");}
+	if(!ar->transport){ar->transport=true;dev_debug(ar->dev,"ath10k HTC services connected");}
 	if((r=ath10k_wmi_poll(&ar->wmi,now)))return r;
 	if(!ar->htt.wmi){if((r=ath10k_htt_alloc(&ar->htt,&ar->wmi,now)))return r;}
 	r=ath10k_htt_poll(&ar->htt,now);
@@ -100,7 +100,7 @@ static void ath10k_work(work_struct*work){
 		ar->wmi.priv=ar,ar->wmi.event=ath10k_radio_event;
 		if((r=ath10k_ce_start(&ar->ce)))goto fail;
 		for(unsigned i=0;i<ar->n_irq;i++)irq_enable(ar->irqs[i]);
-		dev_info(ar->dev,"ath10k CE rings active; waiting for HTC READY");
+		dev_debug(ar->dev,"ath10k CE rings active; waiting for HTC READY");
 	}
 	mutex_lock_uninterruptible(&ar->io),locked=true;
 	r=ath10k_pump(ar,now);
@@ -149,7 +149,7 @@ static int ath10k_probe(device*dev){
 	dev->data=ar;
 	__atomic_store_n(&ar->stopping,false,__ATOMIC_RELEASE);
 	queue_delayed_work(ar->queue,&ar->work,20);
-	dev_info(dev,"ath10k SNOC waiting for modem WLFW service");
+	dev_debug(dev,"ath10k SNOC waiting for modem WLFW service");
 	return 0;
 fail:
 	while(ar->n_irq){

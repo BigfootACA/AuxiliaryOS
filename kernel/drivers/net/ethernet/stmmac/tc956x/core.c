@@ -102,7 +102,7 @@ int tc956x_mac_address(struct tc956x_mac *mac, device *dev, pci_dev *pci,
 	nvmem_cell_put(cell);
 	if(r)return r;
 	if(!mac->mac_cell_logged){
-		dev_info(dev,"nvmem MAC raw %02x:%02x:%02x:%02x:%02x:%02x (6 bytes)",
+		dev_debug(dev,"nvmem MAC raw %02x:%02x:%02x:%02x:%02x:%02x (6 bytes)",
 			address[0],address[1],address[2],address[3],address[4],address[5]);
 		mac->mac_cell_logged=true;
 	}

@@ -138,7 +138,7 @@ static void ath11k_work(work_struct*work){
 		release_firmware(fw);
 		if((r=power_up(ar)))goto fail;
 		ar->started=true,ar->deadline=now+90000;
-		dev_info(ar->mhi.cntrl_dev,"ath11k MHI firmware download started");
+		dev_debug(ar->mhi.cntrl_dev,"ath11k MHI firmware download started");
 	}
 	if((r=mhi_process_events(&ar->mhi)))goto fail;
 	if(!mhi_is_ready(&ar->mhi)){

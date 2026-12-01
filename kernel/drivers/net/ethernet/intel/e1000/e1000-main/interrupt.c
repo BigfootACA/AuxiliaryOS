@@ -26,8 +26,8 @@ void e1000_update_link(e1000_adapter*a){
 			1000:(status&E1000_STATUS_SPEED_MASK)==E1000_STATUS_SPEED_100?100:10;
 		a->link_up=link;
 		if(link)
-			log_info("%s: link up, %u Mbps, %s duplex",a->netdev->name,speed,status&E1000_STATUS_FD?"full":"half");
-		else log_info("%s: link down",a->netdev->name);
+			log_debug("%s: link up, %u Mbps, %s duplex",a->netdev->name,speed,status&E1000_STATUS_FD?"full":"half");
+		else log_debug("%s: link down",a->netdev->name);
 	}
 	(void)netdev_set_carrier(a->netdev,link);
 }

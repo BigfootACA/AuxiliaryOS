@@ -178,7 +178,7 @@ int ath11k_qmi_poll(struct ath11k_qmi*q,uint64_t now){
 	if(q->state==ATH11K_QMI_WAIT_READY){
 		if(!q->fw_ready){if(now>=q->deadline){r=ETIMEDOUT;goto fail;}return EAGAIN;}
 		q->state=ATH11K_QMI_FW_READY;
-		dev_info(q->dev,"ath11k WLFW FW_READY chip 0x%x board 0x%x soc 0x%x",
+		dev_debug(q->dev,"ath11k WLFW FW_READY chip 0x%x board 0x%x soc 0x%x",
 			q->target.chip.id,q->target.board,q->target.soc);
 		return 0;
 	}

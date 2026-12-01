@@ -68,7 +68,7 @@ static int ath11k_ahb_probe(device*dev){
 	INIT_DELAYED_WORK(&ar->work,ath11k_ahb_work);
 	dev->data=ar;
 	schedule_delayed_work(&ar->work,20);
-	dev_info(dev,"ath11k AHB waiting for WPSS WLFW service instance 3");
+	dev_debug(dev,"ath11k AHB waiting for WPSS WLFW service instance 3");
 	return 0;
 }
 

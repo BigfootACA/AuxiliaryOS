@@ -76,7 +76,7 @@ static void pcnet_update_link(pcnet_private*p){
 	if(!changed)return;
 	(void)netdev_set_link_settings(p->netdev,NETDEV_SPEED_UNKNOWN,NETDEV_DUPLEX_UNKNOWN);
 	(void)netdev_set_carrier(p->netdev,link);
-	log_info("%s: link %s",p->netdev->name,link?"up":"down");
+	log_debug("%s: link %s",p->netdev->name,link?"up":"down");
 }
 
 static int pcnet_open(net_device*dev){

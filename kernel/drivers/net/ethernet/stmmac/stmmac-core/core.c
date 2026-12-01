@@ -322,7 +322,7 @@ void stmmac_adjust_link(net_device *dev, phy_device *phydev)
 		link ? (uint8_t)phydev->duplex : NETDEV_DUPLEX_UNKNOWN);
 	(void)netdev_set_carrier(dev, link);
 	if (link)
-		dev_info(priv->dev, "link up at %d Mbps, %s duplex",
+		dev_debug(priv->dev, "link up at %d Mbps, %s duplex",
 			 phydev->speed, phydev->duplex == DUPLEX_FULL ? "full" : "half");
 out:
 	if (r)

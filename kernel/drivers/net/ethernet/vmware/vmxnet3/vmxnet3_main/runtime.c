@@ -84,7 +84,7 @@ static int vmxnet3_recover_queues(vmxnet3_adapter*a){
 	vmxnet3_unmask_interrupt(a);
 	spinlock_unlock_irqrestore(&a->ring_lock,flags);
 	vmxnet3_update_link(a);
-	log_info("%s: recovered queue error",a->netdev->name);
+	log_debug("%s: recovered queue error",a->netdev->name);
 	return 0;
 
 failed_active:

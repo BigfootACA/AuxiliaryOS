@@ -204,5 +204,5 @@ void tulip_media_update(tulip_private*p){
 	if(!changed)return;
 	(void)netdev_set_link_settings(p->netdev,speed,duplex);
 	(void)netdev_set_carrier(p->netdev,link);
-	log_info("%s: link %s",p->netdev->name,link?"up":"down");
+	log_debug("%s: link %s",p->netdev->name,link?"up":"down");
 }
