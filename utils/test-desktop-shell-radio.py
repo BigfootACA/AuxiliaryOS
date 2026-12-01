@@ -224,15 +224,19 @@ def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
             guest.command("esysctl start netd")
             wait_unit(guest, "netd", "running")
             snapshot = None
-            for _ in Wait("WiFi fixture publication", timeout=30).poll(
-                    guest.wait_diagnostics):
-                snapshot = wifi_state(guest)
-                if snapshot:
-                    tree = accessibility(guest)
-                    if tile_line(tree, "WiFi"):
-                        break
-                guest.command("true")
-            else:
+            try:
+                for _ in Wait("WiFi fixture publication", timeout=30).poll(
+                        guest.wait_diagnostics):
+                    snapshot = wifi_state(guest)
+                    if snapshot:
+                        tree = accessibility(guest)
+                        if tile_line(tree, "WiFi"):
+                            break
+                    guest.command("true")
+            except TimeoutError as error:
+                raise AssertionError(
+                    "ifname lifetime: WiFi fixture was not published") from error
+            if not snapshot or not tile_line(tree, "WiFi"):
                 raise AssertionError(
                     "ifname lifetime: WiFi fixture was not published")
             before = snapshot["state"].get("blocked_soft", False), \
