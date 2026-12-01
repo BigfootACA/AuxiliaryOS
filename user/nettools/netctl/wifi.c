@@ -73,7 +73,10 @@ static int profile_id(int bus,const char*name,char*id,size_t size,
 	else if(!profile)r=ENOENT;
 	else{
 		strlcpy(id,net_json_string(profile,"id",""),size);
-		if(revision)*revision=net_json_int(root,"config_revision",0,0,INT_MAX);
+		if(revision){
+			cJSON*state=cJSON_GetObjectItemCaseSensitive(root,"root");
+			*revision=net_json_int(state,"config_revision",0,0,INT_MAX);
+		}
 	}
 	cJSON_Delete(root);
 	return r;

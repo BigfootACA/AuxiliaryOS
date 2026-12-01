@@ -55,7 +55,7 @@ target-user-nettools-selftest += $(O)/user/nettools/netd/service.c.o
 target-user-nettools-selftest += $(O)/user/nettools/netd/state.c.o
 target-user-nettools-selftest += $(O)/user/nettools/netd/tool-commands.c.o
 target-user-nettools-selftest += $(O)/user/nettools/netd/tether.c.o
-target-user-nettools-selftest += $(O)/user/nettools/netd/wifi.c.o
+target-user-nettools-selftest += $(O)/user/nettools/netd/wifi.c.o $(O)/user/nettools/netd/join.c.o
 target-user-nettools-selftest += $(O)/user/nettools/netctl/parse.c.o
 target-user-nettools-selftest += $(O)/user/nettools/ntpd.c.o
 target-user-nettools-selftest += $(O)/user/libconf.so $(O)/user/libcjson.so \
@@ -88,3 +88,15 @@ target-user-netd-wifi-selftest := $(filter-out $(O)/user/nettools/tests/main.c.o
 target-user-netd-wifi-selftest += $(O)/user/nettools/tests/netd-wifi-selftest.c.o
 $(O)/user/netd-wifi-selftest.elf: $(target-user-netd-wifi-selftest)
 target-user += $(O)/user/netd-wifi-selftest.stripped.elf
+
+# netctl's Wi-Fi commands built into their test, against a netd snapshot the test plays.
+target-user-netctl-wifi-selftest := $(O)/user/nettools/tests/netctl-wifi-selftest.c.o
+target-user-netctl-wifi-selftest += $(filter-out $(O)/user/nettools/netctl/main.c.o \
+	$(O)/user/nettools/netctl/wifi.c.o,$(filter $(O)/user/nettools/netctl/%,$(target-user-nettools)))
+target-user-netctl-wifi-selftest += $(O)/user/nettools/common.c.o
+target-user-netctl-wifi-selftest += $(O)/user/nettools/shared/time.c.o
+target-user-netctl-wifi-selftest += $(O)/user/nettools/shared/values.c.o
+target-user-netctl-wifi-selftest += $(O)/user/nettools/shared/snapshot.c.o
+target-user-netctl-wifi-selftest += $(O)/user/libconf.so $(O)/user/libcjson.so $(O)/user/libcoro.so
+$(O)/user/netctl-wifi-selftest.elf: $(target-user-netctl-wifi-selftest)
+target-user += $(O)/user/netctl-wifi-selftest.stripped.elf
