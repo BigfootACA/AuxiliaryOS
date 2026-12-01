@@ -4,7 +4,9 @@
  *
  *	auxkexec-load [options] IMAGE INITRAMFS
  *	  -c CMDLINE    the AuxOS command line (required)
- *	  -t TREE       the tree to edit (default /sys/firmware/fdt)
+ *	  -t TREE       the tree to edit (default: the live tree)
+ *	  -l TREE       the running kernel's tree (default /sys/firmware/fdt); a
+ *	                TREE other than it gets the live tree's memory nodes
  *	  -a ADDR       the Image's physical address (default 0xa8200000)
  *	  -e ADDR       the initramfs ends below this (default 0xb8000000)
  *	  -o FILE       write the edited tree to FILE
@@ -23,12 +25,15 @@
  *	                msm_drm.dsi_display0 and mem, which AuxOS reads from the
  *	                bootloader's command line
  *	  -n            plan and check only; do not touch /dev/auxkexec
+ *	  -f            test only: skip the loader's own destination checks, so
+ *	                the module's are what stops a bad plan
  *	  -d            disarm /dev/auxkexec and exit
  *
- * It edits the tree's /chosen (bootargs, initrd range, no seeds), places the
- * three payloads the way the bootloader does, checks every destination
- * against the tree's memory and reserved regions, then declares, streams and
- * arms. The jump itself is `setprop sys.powerctl reboot,auxkexec`.
+ * It edits the tree's /chosen (bootargs, initrd range; this boot's seeds,
+ * EFI and crash-kernel pointers dropped), places the three payloads the way
+ * the bootloader does, checks every destination against the tree's memory
+ * and reserved regions, then declares, streams and arms. A dynamic
+ * reserved-memory node it cannot place is refused, not guessed. The jump itself is `setprop sys.powerctl reboot,auxkexec`.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -235,6 +240,33 @@ static int pin_dynamic_regions(void *fdt, const char *cma_dir)
 	}
 }
 
+/*
+ * A dynamic reserved-memory node left without a reg here is one AuxOS
+ * would place anew. A no-map one is outside Android's System RAM, so the
+ * gaps reserve_gaps() keeps cover where Android put it. Any other (a CMA
+ * pool whose debugfs entry is missing, or a plain dynamic carve-out) could
+ * be anywhere in RAM, lent away or in use: refuse rather than guess.
+ */
+static int unplaced_dynamic_regions(const void *fdt)
+{
+	int rm = fdt_path_offset(fdt, "/reserved-memory"), node, count = 0;
+
+	if (rm < 0)
+		return 0;
+	fdt_for_each_subnode(node, fdt, rm) {
+		const char *status = fdt_getprop(fdt, node, "status", NULL);
+
+		if (status && strcmp(status, "okay") && strcmp(status, "ok"))
+			continue;
+		if (fdt_getprop(fdt, node, "reg", NULL) || fdt_getprop(fdt, node, "no-map", NULL))
+			continue;
+		fprintf(stderr, "dynamic reserved-memory node %s has no known placement\n",
+			fdt_get_name(fdt, node, NULL));
+		count++;
+	}
+	return count;
+}
+
 /* Top-level "start-end : System RAM" lines of an iomem listing. */
 static int read_system_ram(const char *path, struct region *out, int max)
 {
@@ -371,12 +403,8 @@ static bool boot_param(const char *key, char *out, size_t size)
  */
 static int import_memory(void *fdt, const char *live_path)
 {
-	static const char *const efi[] = {
-		"linux,uefi-system-table", "linux,uefi-mmap-start", "linux,uefi-mmap-size",
-		"linux,uefi-mmap-desc-size", "linux,uefi-mmap-desc-ver", "linux,uefi-secure-boot",
-	};
 	struct blob live = { 0 };
-	int node, mem, chosen, count = 0;
+	int node, mem, count = 0;
 
 	if (read_file(live_path, &live, 0) || fdt_check_header(live.data))
 		return -1;
@@ -411,11 +439,27 @@ static int import_memory(void *fdt, const char *live_path)
 			return -1;
 		count++;
 	}
-	chosen = fdt_path_offset(fdt, "/chosen");
-	for (size_t i = 0; chosen >= 0 && i < sizeof(efi) / sizeof(efi[0]); i++)
-		fdt_delprop(fdt, chosen, efi[i]);
 	free(live.data);
 	return count ? 0 : -1;
+}
+
+/*
+ * /chosen properties that describe this boot and nothing AuxOS may reuse:
+ * the entropy (already consumed), EFI pointers into this boot's memory map,
+ * and crash-kernel handoff ranges. The rest (stdout-path and the like) is
+ * the bootloader's description of the board and stays.
+ */
+static void sanitize_chosen(void *fdt, int chosen)
+{
+	static const char *const host_only[] = {
+		"kaslr-seed", "rng-seed",
+		"linux,uefi-system-table", "linux,uefi-mmap-start", "linux,uefi-mmap-size",
+		"linux,uefi-mmap-desc-size", "linux,uefi-mmap-desc-ver", "linux,uefi-secure-boot",
+		"linux,elfcorehdr", "linux,usable-memory-range", "linux,usable-memory",
+	};
+
+	for (size_t i = 0; i < sizeof(host_only) / sizeof(host_only[0]); i++)
+		fdt_delprop(fdt, chosen, host_only[i]);
 }
 
 static uint64_t le64_at(const struct blob *b, size_t off)
@@ -465,7 +509,7 @@ static int set_u64(void *fdt, int node, const char *name, uint64_t v)
 
 int main(int argc, char **argv)
 {
-	const char *cmdline = NULL, *tree_path = "/sys/firmware/fdt", *out_path = NULL;
+	const char *cmdline = NULL, *live_path = "/sys/firmware/fdt", *tree_path = NULL, *out_path = NULL;
 	const char *cma_dir = "/sys/kernel/debug/cma", *bufinfo = "/sys/kernel/debug/dma_buf/bufinfo";
 	const char *iomem = "/proc/iomem";
 	const char *keys[16] = { "androidboot.serialno", "androidboot.slot_suffix",
@@ -473,16 +517,17 @@ int main(int argc, char **argv)
 	int key_count = 4;
 	static char full_cmdline[4096];
 	uint64_t image_addr = 0xa8200000ULL, initrd_limit = 0xb8000000ULL;
-	bool dry_run = false, disarm = false;
+	bool dry_run = false, disarm = false, skip_checks = false;
 	struct blob image, initrd, tree;
 	uint64_t image_size, initrd_addr, dtb_addr;
 	int opt, r, chosen, fd;
 	void *fdt;
 
-	while ((opt = getopt(argc, argv, "c:t:a:e:o:m:b:i:p:nd")) != -1) {
+	while ((opt = getopt(argc, argv, "c:t:l:a:e:o:m:b:i:p:nfd")) != -1) {
 		switch (opt) {
 		case 'c': cmdline = optarg; break;
 		case 't': tree_path = optarg; break;
+		case 'l': live_path = optarg; break;
 		case 'a': image_addr = strtoull(optarg, NULL, 0); break;
 		case 'e': initrd_limit = strtoull(optarg, NULL, 0); break;
 		case 'o': out_path = optarg; break;
@@ -494,6 +539,7 @@ int main(int argc, char **argv)
 				keys[key_count++] = optarg;
 			break;
 		case 'n': dry_run = true; break;
+		case 'f': skip_checks = true; break;
 		case 'd': disarm = true; break;
 		default: return 2;
 		}
@@ -507,6 +553,8 @@ int main(int argc, char **argv)
 		puts("disarmed");
 		return 0;
 	}
+	if (!tree_path)
+		tree_path = live_path;
 	if (argc - optind != 2 || !cmdline) {
 		fprintf(stderr, "usage: %s -c CMDLINE [-t TREE] [-a ADDR] [-e LIMIT] [-o OUT] [-n] IMAGE INITRAMFS\n", argv[0]);
 		return 2;
@@ -548,7 +596,7 @@ int main(int argc, char **argv)
 		fputs("the tree is not a valid FDT\n", stderr);
 		return 1;
 	}
-	if (strcmp(tree_path, "/sys/firmware/fdt") && import_memory(fdt, "/sys/firmware/fdt")) {
+	if (strcmp(tree_path, live_path) && import_memory(fdt, live_path)) {
 		fputs("cannot take the running kernel's memory nodes\n", stderr);
 		return 1;
 	}
@@ -559,6 +607,11 @@ int main(int argc, char **argv)
 	}
 	if (strcmp(cma_dir, "none") && pin_dynamic_regions(fdt, cma_dir) < 0) {
 		fputs("cannot pin the dynamic reserved-memory nodes\n", stderr);
+		return 1;
+	}
+	if (unplaced_dynamic_regions(fdt)) {
+		fputs("not arming: AuxOS would place those nodes anew over memory Android may have lent away\n",
+		      stderr);
 		return 1;
 	}
 	collect_regions(fdt);
@@ -577,8 +630,7 @@ int main(int argc, char **argv)
 		fputs("cannot edit /chosen\n", stderr);
 		return 1;
 	}
-	fdt_delprop(fdt, chosen, "kaslr-seed");
-	fdt_delprop(fdt, chosen, "rng-seed");
+	sanitize_chosen(fdt, chosen);
 	fdt_pack(fdt);
 	/*
 	 * The tree goes in the 2 MB block below the initramfs's own: destination
@@ -608,7 +660,9 @@ int main(int argc, char **argv)
 			return 1;
 		}
 	}
-	if (check_range("Image", image_addr, ALIGN_UP(image_addr + image_size, SZ_4K)) ||
+	if (skip_checks)
+		fputs("destination checks skipped (-f): the module alone decides\n", stderr);
+	else if (check_range("Image", image_addr, ALIGN_UP(image_addr + image_size, SZ_4K)) ||
 	    check_range("initramfs", initrd_addr, ALIGN_UP(initrd_addr + initrd.len, SZ_4K)) ||
 	    check_range("tree", dtb_addr, ALIGN_UP(dtb_addr + fdt_totalsize(fdt), SZ_4K)))
 		return 1;
