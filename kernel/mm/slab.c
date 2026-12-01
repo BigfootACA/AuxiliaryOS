@@ -340,7 +340,7 @@ void mm_slab_dump(void){
 		n++;
 	}while((l=list_next(l)));
 	spinlock_unlock(&cache_list_lock);
-	for(i=0;i<n;i++)log_info(
+for(i=0;i<n;i++)log_debug(
 		"cache %-16s size %5"FMT_S" objects/slab %3u "
 		"slabs %4"FMT_S" active %6"FMT_S,
 		snap[i].name,snap[i].size,snap[i].objects,

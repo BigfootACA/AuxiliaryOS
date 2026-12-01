@@ -514,12 +514,12 @@ void mm_page_dump(void){
 		if(cnt[order]<=0)continue;
 		n=(size_t)cnt[order]*(UL(1)<<order);
 		total+=n;
-		log_info(
+log_debug(
 			"order %2u: %5d blocks, %"FMT_S" pages (%s)",
 			order,cnt[order],n,readable_float(buff,n*PAGE_SIZE)
 		);
 	}
-	log_info(
+log_debug(
 		"%"FMT_S" of %"FMT_S" pages free (%s)",
 		total,total_pages_count,readable_float(buff,total*PAGE_SIZE)
 	);

@@ -239,7 +239,7 @@ void mm_fdt_alloc_reserved_memory(void){
 			}
 			if(!fdt_set_reserved_alloc(fdt_address,r,base,size))
 				log_warn("cannot retain dynamic reserved region %d at 0x%"FMT_H64,r,base);
-			else log_info("reserved dynamic memory at 0x%"FMT_H64" size 0x%"FMT_H64,base,size);
+			else log_debug("reserved dynamic memory at 0x%"FMT_H64" size 0x%"FMT_H64,base,size);
 			break;
 		}
 	}while((r=fdt_next_subnode(fdt_address,r))>=0);

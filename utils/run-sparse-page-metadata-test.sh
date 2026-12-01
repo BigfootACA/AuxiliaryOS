@@ -80,7 +80,7 @@ present_bytes=$((total_bytes-hole_bytes))
 ((hole_bytes>=512*1024*1024))||fail "fixture has too few physical holes: $hole_bytes bytes"
 ((present_bytes>=2*1024*1024*1024))||fail "fixture exposes too little available RAM: $present_bytes bytes"
 
-args="console=ttyAMA0,115200 loglevel=6 mm_selftest driver_selftest=mm-pfn-span kernel_only_test poweroff_after_test usb_gadget_functions=adb"
+args="console=ttyAMA0,115200 loglevel=7 mm_selftest driver_selftest=mm-pfn-span kernel_only_test poweroff_after_test usb_gadget_functions=adb"
 gadget_count=$(tr ' ' '\n'<<<"$args"|awk '/^usb_gadget_functions=/{n++;if($0!="usb_gadget_functions=adb")bad=1}END{print n==1&&!bad?1:0}')
 [ "$gadget_count" = 1 ]||fail "fixture command line is not ADB-only"
 

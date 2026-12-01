@@ -447,7 +447,7 @@ static int populate_memory(
 	}
 	if(unaffiliated){
 		builder->unaffiliated_bytes+=unaffiliated;
-		log_info("assigned %"FMT_H64" unaffined bytes to node 0%s",
+log_debug("assigned %"FMT_H64" unaffined bytes to node 0%s",
 			unaffiliated,builder->enabled?"":", UMA topology has no affinity");
 	}
 	for(unsigned nid=0;nid<topology->nr_nodes;nid++){
@@ -1003,7 +1003,7 @@ void numa_early_init(void){
 		if(!topology){
 			topology=numa_topology_uma();
 			if(topology)
-				log_info("NUMA topology unavailable, using UMA");
+log_debug("NUMA topology unavailable, using UMA");
 		}
 	}
 	if(!topology)panic("cannot initialize NUMA topology");

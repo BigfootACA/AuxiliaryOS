@@ -1946,9 +1946,9 @@ expect_in "ext" "$LOGDIR/all-smp1.log" \
 expect_in "drivers" "$LOGDIR/all-smp1.log" \
 	'PMU self test passed' \
 	"the PMU selftest passes"
-expect_in "mm" "$LOGDIR/debug.log" \
-	'page metadata covers pfn' \
-	"the page allocator builds its frame map"
+expect_in "mm" "$LOGDIR/all-smp1.log" \
+	'memory management self test done: [1-9][0-9]* passed, 0 failed' \
+	"the memory management selftest builds and exercises its frame map"
 expect_in "exec" "$LOGDIR/plain.log" \
 	'pass: exec preserves a blocked pending signal and its info' \
 	"exec replaces a process while preserving required process state"

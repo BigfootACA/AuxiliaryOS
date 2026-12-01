@@ -331,7 +331,7 @@ void mm_page_init(void){
 		mm_zones[nid].end_pfn=0;
 		spinlock_init(&mm_zones[nid].lock);
 	}
-	log_info(
+	log_debug(
 		"page metadata covers pfn 0x%"FMT_HN" - 0x%"FMT_HN" (%"FMT_S" bytes, saved %"FMT_HN" bytes, %u zones)",
 		mem_map_start_pfn,mem_map_end_pfn,bytes,dense_bytes-bytes,mm_zone_count
 	);

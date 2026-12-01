@@ -492,13 +492,13 @@ void vmalloc_dump(void){
 		n++;
 	}while((l=list_next(l)));
 	spinlock_unlock(&vmalloc_lock);
-	for(size_t i=0;i<n;i++)log_info(
+for(size_t i=0;i<n;i++)log_debug(
 		"0x%"FMT_HN" size %s populated %s",
 		snap[i].addr,
 		readable_float(b1,snap[i].size),
 		readable_float(b2,snap[i].populated)
 	);
-	log_info(
+log_debug(
 		"%s reserved, %s populated",
 		readable_float(b1,vmalloc_bytes),
 		readable_float(b2,vmalloc_pages*PAGE_SIZE)
