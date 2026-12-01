@@ -230,13 +230,12 @@ int qcom_dpu_prepare_firmware(display_crtc *crtc, const display_timing *mode, bo
 		    (&dpu->pipes[i] != pipe && dpu->pipes[i].firmware_adopted))
 			return EBUSY;
 	r = dpu->mdss ? qcom_mdss_reset_firmware(dpu->mdss) : 0;
-	if (!r && dpu->mdss)
-		r = dpu_perf_retire_firmware(dpu);
 	if (!r)
 		for (unsigned int i = 0; i < dpu->variant->pipe_count; i++) {
 			dpu->pipes[i].firmware_adopted = false;
 			dpu->pipes[i].firmware_video_compat = false;
 			dpu->pipes[i].firmware_completed = false;
+			dpu->pipes[i].firmware_fallback = &dpu->pipes[i] == pipe;
 		}
 	return r;
 }
@@ -363,6 +362,15 @@ int dpu_complete_firmware(qcom_dpu_pipe *pipe)
 	qcom_dpu *dpu = pipe->dpu;
 	uint32_t completed = 0;
 	int r;
+
+	if (pipe->firmware_fallback) {
+		if (pipe->frame_pending || !pipe->active_slot || !dpu_native_source_valid(pipe))
+			return 0;
+		r = dpu_perf_complete_firmware(dpu);
+		if (!r)
+			pipe->firmware_fallback = false;
+		return r;
+	}
 
 	if (!pipe->firmware_adopted && pipe->firmware_completed)
 		return 0;

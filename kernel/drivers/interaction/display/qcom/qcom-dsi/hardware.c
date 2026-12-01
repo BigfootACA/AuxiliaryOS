@@ -798,7 +798,7 @@ static int dsi_power_on_locked(qcom_dsi *d, const display_timing *mode)
 		if (r) {
 			if (preserve)
 				return r;
-			dev_dbg(d->dev, "firmware adoption preflight failed (%s), resetting for a cold start",
+			dev_warn(d->dev, "firmware adoption preflight failed (%s), resetting for a cold start",
 				 strerror(r));
 			cleanup = dsi_prepare_scanout(d, mode, false);
 			if (cleanup)
@@ -831,7 +831,8 @@ retry:
 	if (!r)
 		return 0;
 	if (adopt && !preserve) {
-		dev_warn(d->dev, "firmware adoption failed (%s), resetting for a cold start", strerror(r));
+		dev_warn(d->dev,
+			 "firmware adoption failed (%s), resetting for a cold start", strerror(r));
 		cleanup = dsi_prepare_scanout(d, mode, false);
 		if (cleanup)
 			return cleanup;
@@ -889,7 +890,7 @@ static int dsi_power_on_pair_locked(qcom_dsi *d, qcom_dsi *peer, const display_t
 		if (r) {
 			if (preserve)
 				return r;
-			dev_dbg(d->dev, "bonded firmware adoption preflight failed (%s), resetting for a cold start",
+			dev_warn(d->dev, "bonded firmware adoption preflight failed (%s), resetting for a cold start",
 				 strerror(r));
 			cleanup = dsi_prepare_scanout(d, mode, false);
 			if (cleanup)

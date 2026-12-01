@@ -1,12 +1,14 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #define TAG "qcom-dsi-splash-test"
 #include"../../drivers/interaction/display/qcom/qcom-display.h"
+#include"../../drivers/interaction/display/qcom/qcom-dsi/qcom-dsi-host.h"
 #include<kernel/tests/selftest.h>
 #include<libfdt.h>
 #include<stdlib.h>
 
 typedef struct splash_fixture{
 	uint32_t storage[2048];
+	uint32_t controller[0x300/4];
 	fdt tree;
 	device mdss;
 }splash_fixture;
@@ -18,12 +20,16 @@ static void check(bool good,const char*message){
 	else{failed++;log_error("FAIL: %s",message);}
 }
 
-static int splash_fixture_build(splash_fixture*f){
+static int splash_fixture_build(splash_fixture *f)
+{
 	fdt tree=f->storage;
 	fdt64_t reg[]={cpu_to_fdt64(0x90000000),cpu_to_fdt64(0x1000000)};
 	int parent,node,timing;
 	f->tree=tree;
-	if(fdt_create_empty_tree(tree,sizeof(f->storage)))return EIO;
+	if (fdt_create_empty_tree(tree, sizeof(f->storage)) ||
+	    fdt_setprop_u32(tree, 0, "#address-cells", 2) ||
+	    fdt_setprop_u32(tree, 0, "#size-cells", 2))
+		return EIO;
 	parent=fdt_add_subnode(tree,0,"reserved-memory");
 	if(parent<0||fdt_setprop_u32(tree,parent,"#address-cells",2)||
 	   fdt_setprop_u32(tree,parent,"#size-cells",2))return EIO;
@@ -60,6 +66,47 @@ static int splash_fixture_build(splash_fixture*f){
 	return 0;
 }
 
+static int splash_simplefb_fixture_build(splash_fixture *f)
+{
+	fdt64_t reg[] = { cpu_to_fdt64(0xfc800000), cpu_to_fdt64(0x2b00000) };
+	fdt32_t controllers[] = { cpu_to_fdt32(3), cpu_to_fdt32(5) };
+	fdt32_t panel_controllers[] = { cpu_to_fdt32(0), cpu_to_fdt32(1) };
+	int chosen, node, panel;
+
+	if (splash_fixture_build(f))
+		return EIO;
+	if (fdt_del_node(f->tree, fdt_path_offset(f->tree, "/reserved-memory")) < 0)
+		return EIO;
+	panel = fdt_path_offset(f->tree, "/soc/panel");
+	if (panel < 0 ||
+	    fdt_setprop_string(f->tree, panel, "qcom,mdss-dsi-panel-type", "dsi_video_mode") ||
+	    fdt_setprop_u32(f->tree, panel, "qcom,mdss-dsi-bpp", 30) ||
+	    fdt_setprop(f->tree, panel, "qcom,dsi-ctrl-num", panel_controllers,
+			 sizeof(panel_controllers)))
+		return EIO;
+	node = fdt_path_offset(f->tree, "/soc/panel/qcom,mdss-dsi-display-timings/timing@0");
+	if (node < 0 || fdt_setprop_u32(f->tree, node, "qcom,mdss-dsi-panel-width", 952) ||
+	    fdt_setprop_u32(f->tree, node, "qcom,mdss-dsi-panel-height", 3040))
+		return EIO;
+	node = fdt_path_offset(f->tree, "/soc/display");
+	if (node < 0 ||
+	    fdt_setprop(f->tree, node, "qcom,dsi-ctrl", controllers, sizeof(controllers)))
+		return EIO;
+	chosen = fdt_add_subnode(f->tree, 0, "chosen");
+	if (chosen < 0)
+		return EIO;
+	node = fdt_add_subnode(f->tree, chosen, "framebuffer@fc800000");
+	if (node < 0 ||
+	    fdt_setprop_string(f->tree, node, "compatible", "simple-framebuffer") ||
+	    fdt_setprop(f->tree, node, "reg", reg, sizeof(reg)) ||
+	    fdt_setprop_u32(f->tree, node, "width", 1904) ||
+	    fdt_setprop_u32(f->tree, node, "height", 3040) ||
+	    fdt_setprop_u32(f->tree, node, "stride", 1904 * 4U) ||
+	    fdt_setprop_string(f->tree, node, "format", "a8r8g8b8"))
+		return EIO;
+	return 0;
+}
+
 static uint32_t splash_interfaces(splash_fixture*f){
 	f->mdss.of=(of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/soc/mdss")};
 	return qcom_dsi_firmware_scanout(&f->mdss);
@@ -67,9 +114,19 @@ static uint32_t splash_interfaces(splash_fixture*f){
 
 static int splash_selftest(void){
 	splash_fixture*f=zalloc(sizeof(*f));
-	fdt32_t controllers[]={cpu_to_fdt32(3),cpu_to_fdt32(5)};
-	fdt32_t panels[]={cpu_to_fdt32(2),cpu_to_fdt32(3)};
-	int node,r=0;
+	fdt32_t controllers[] = { cpu_to_fdt32(3), cpu_to_fdt32(5) };
+	fdt32_t panels[] = { cpu_to_fdt32(2), cpu_to_fdt32(3) };
+
+	static const display_timing video_mode = { .hdisplay = 1904, .vdisplay = 3040 };
+	display_dsc_config dsc = {
+		.bits_per_component = 10, .bits_per_pixel = 160,
+		.slice_count = 2, .slice_chunk_size = 476,
+	};
+	qcom_dsi host = { 0 };
+	uint32_t interfaces;
+	bool controller_valid;
+	int node, r = 0;
+
 	if(!f)return ENOMEM;
 	passed=failed=0;
 #define RESET() do{if((r=splash_fixture_build(f))!=0)goto out;}while(0)
@@ -79,6 +136,40 @@ static int splash_selftest(void){
 }while(0)
 	RESET();
 	check(splash_interfaces(f)==BIT(1),"retain a command panel without a video timing engine");
+	r = splash_simplefb_fixture_build(f);
+	if (r)
+		goto out;
+	interfaces = splash_interfaces(f);
+	check(interfaces == (BIT(1) | BIT(2)),
+	      "retain a bonded video panel covered only by a simple framebuffer");
+	host.base = (uint8_t *)f->controller;
+	host.length = sizeof(f->controller);
+	host.lanes = 3;
+	host.mode_flags = MIPI_DSI_MODE_VIDEO;
+	host.format = MIPI_DSI_FMT_RGB101010;
+	host.bonded = host.cphy = host.is_6g = true;
+	host.hw_version = DSI_6G_VERSION_2_8;
+	host.dsc = &dsc;
+	host.downstream_slices_per_packet = 2;
+	dsi_write(&host, DSI_CTRL,
+		  DSI_CTRL_ENABLE | DSI_CTRL_VIDEO_MODE | DSI_CTRL_CLOCK_LANE |
+		  ((DSI_CTRL_LANE0 << 3) - DSI_CTRL_LANE0));
+	dsi_write(&host, DSI_ACTIVE_H, 254U << 16);
+	dsi_write(&host, DSI_ACTIVE_V, 3040U << 16);
+	dsi_write(&host, DSI_VIDEO_COMPRESSION_CTRL,
+		  DSI_COMPRESSION_ENABLE | DSI_COMPRESSION_EOL(1) |
+		  DSI_COMPRESSION_DATATYPE(MIPI_DSI_COMPRESSED_PIXEL_STREAM) |
+		  DSI_COMPRESSION_WORD_COUNT(952));
+	dsi_write(&host, DSI_RESET, 0xa5);
+	dsi_write(&host, DSI_PHY_RESET, 0x5a);
+	controller_valid = dsi_firmware_mode_valid(&host, &video_mode);
+	check(controller_valid && dsi_read(&host, DSI_RESET) == 0xa5 &&
+	      dsi_read(&host, DSI_PHY_RESET) == 0x5a,
+	      "accept enabled bonded video controller state without resetting DSI");
+	SET("/chosen/framebuffer@fc800000", "width",
+	    fdt_setprop_u32(f->tree, node, "width", 1903));
+	check(!splash_interfaces(f), "reject a simple framebuffer too narrow for the panel mode");
+	RESET();
 	SET("/soc/display","label",fdt_setprop_string(f->tree,node,"label","primary"));
 	node=fdt_path_offset(f->tree,"/soc/mdss");
 	node=fdt_add_subnode(f->tree,node,"override-panel");

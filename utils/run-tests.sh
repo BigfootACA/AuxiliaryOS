@@ -154,6 +154,7 @@ VALID_GROUPS="$VALID_GROUPS vmmgrd"
 VALID_GROUPS="$VALID_GROUPS gesture"
 VALID_GROUPS="$VALID_GROUPS gesture2"
 VALID_GROUPS="$VALID_GROUPS fd-flags"
+VALID_GROUPS="$VALID_GROUPS qcom-dsi"
 
 validate_group_registry(){
 	local name base group found
@@ -1764,6 +1765,20 @@ run_case "fd-flags" 2 yes "loglevel=6 driver_selftest=fd-flags-race kernel_only_
 expect_in "fd-flags" "$LOGDIR/fd-flags.log" \
 	'descriptor flags race: 16 checks, 0 failures' \
 	'close and dup2 cannot race descriptor flags lookup'
+
+if group_selected qcom-dsi;then
+	run_case "qcom-dsi" 1 yes \
+		"loglevel=6 driver_selftest=qcom-dsi-splash,qcom-dsi-handoff,qcom-display-dt kernel_only_test"
+	expect_in "qcom-dsi" "$LOGDIR/qcom-dsi.log" \
+		'Qualcomm DSI splash self test: [1-9][0-9]* passed, 0 failed' \
+		"DSI firmware scanout selection accepts both framebuffer descriptions"
+	expect_in "qcom-dsi" "$LOGDIR/qcom-dsi.log" \
+		'Qualcomm DSI handoff self test: [1-9][0-9]* passed, 0 failed' \
+		"DSI controller and PHY adoption keep running video state"
+	expect_in "qcom-dsi" "$LOGDIR/qcom-dsi.log" \
+		'=== Qualcomm display DT self test: [1-9][0-9]* passed, 0 failed ===' \
+		"downstream display DT resources remain supported"
+fi
 
 run_case "panic-before-timer" 1 yes "loglevel=6 driver_selftest=panic-reboot kernel_only_test"
 expect_in "panic-before-timer" "$LOGDIR/panic-before-timer.log" \

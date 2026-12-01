@@ -283,6 +283,7 @@ typedef struct qcom_dpu_pipe{
 	bool firmware_video_compat;
 	bool firmware_reject_logged;
 	bool firmware_completed;
+	bool firmware_fallback;
 	/* Video timing is programmed but starts after the first flush. */
 	bool timing_engine_pending;
 	bool video_mode;

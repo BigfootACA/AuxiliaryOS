@@ -231,8 +231,12 @@ int qcom_mdss_handoff_core_clock(qcom_mdss *mdss, clk *claim, bool *attempted)
 		return EBUSY;
 	if (!mdss->variant->dynamic_perf)
 		return ENOTSUP;
-	r = qcom_mdss_handoff_clock(claim, mdss->clocks, mdss->clock_enabled,
-				    mdss->clock_count, mdss->firmware_quiesced, attempted);
+	{
+		bool quiesced = __atomic_load_n(&mdss->firmware_quiesced, __ATOMIC_ACQUIRE);
+
+		r = qcom_mdss_handoff_clock(claim, mdss->clocks, mdss->clock_enabled,
+					    mdss->clock_count, quiesced, attempted);
+	}
 	(void)clk_is_quiesced(claim, &idle);
 	dev_dbg(mdss->dev, "performance clock %s handoff %d: boot owners %u, enabled %d idle %u",
 		 claim->hw->name, r,
@@ -243,26 +247,27 @@ int qcom_mdss_handoff_core_clock(qcom_mdss *mdss, clk *claim, bool *attempted)
 
 uint32_t qcom_mdss_firmware_scanout(qcom_mdss *mdss)
 {
-	if (mdss && display_firmware_framebuffers_retired())
+	if (mdss && (display_firmware_framebuffers_retired() ||
+		     __atomic_load_n(&mdss->firmware_quiesced, __ATOMIC_ACQUIRE)))
 		return 0;
 	return mdss ? __atomic_load_n(&mdss->firmware_scanout, __ATOMIC_ACQUIRE) : 0;
 }
 
 bool qcom_mdss_firmware_owned(qcom_mdss*mdss){
-	return mdss&&__atomic_load_n(&mdss->firmware_scanout,__ATOMIC_ACQUIRE);
+	return mdss && !__atomic_load_n(&mdss->firmware_quiesced, __ATOMIC_ACQUIRE) &&
+		__atomic_load_n(&mdss->firmware_scanout, __ATOMIC_ACQUIRE);
 }
 
 static int mdss_reset_firmware(qcom_mdss*mdss){
 	int r;
 	if(!mdss)return EINVAL;
 	if(!mdss->firmware_scanout)return 0;
-	if((r=display_remove_firmware_framebuffers(mdss->dev))!=0)return r;
 	if(mdss->reset){
 		if((r=reset_control_assert(mdss->reset))!=0)return r;
 		usleep(20000);
 		if((r=reset_control_deassert(mdss->reset))!=0)return r;
 	}else if((r=qcom_dpu_reset_firmware(mdss->dpu))!=0)return r;
-	mdss->firmware_quiesced=true;
+	__atomic_store_n(&mdss->firmware_quiesced, true, __ATOMIC_RELEASE);
 	dev_dbg(mdss->dev,"reset firmware scanout for a cold start");
 	return 0;
 }
@@ -434,7 +439,8 @@ int qcom_mdss_queue_firmware_retire(qcom_mdss*mdss,clk*const*owned,unsigned coun
 	uint32_t mask=0;
 	uintn_t flags;
 	if(!mdss)return EINVAL;
-	if(!qcom_mdss_firmware_owned(mdss))return 0;
+	if (!__atomic_load_n(&mdss->firmware_scanout, __ATOMIC_ACQUIRE))
+		return 0;
 	flags=spinlock_lock_irqsave(&mdss->firmware_retire_lock);
 	if(mdss->firmware_retire_stopping||!mdss->firmware_wq){
 		int r=mdss->firmware_retire_stopping?EBUSY:ENODEV;
@@ -909,7 +915,7 @@ static int qcom_mdss_probe(device*dev){
 	mdss->firmware_retire_mask=0;
 	mdss->firmware_retire_pending=false;
 	mdss->firmware_retire_stopping=false;
-	mdss->firmware_quiesced = false;
+	__atomic_store_n(&mdss->firmware_quiesced, false, __ATOMIC_RELEASE);
 	mdss->firmware_scanout = 0;
 	if((r=display_pipeline_init(&mdss->pipeline,dev,"qcom-mdss"))!=0)return r;
 	if((r=mdss_acquire_power(mdss))!=0)goto fail;
@@ -950,7 +956,7 @@ static int qcom_mdss_probe(device*dev){
 		if((r=reset_control_assert(mdss->reset))!=0)goto fail;
 		usleep(20000);
 		if((r=reset_control_deassert(mdss->reset))!=0)goto fail;
-		mdss->firmware_quiesced = true;
+		__atomic_store_n(&mdss->firmware_quiesced, true, __ATOMIC_RELEASE);
 	}
 	if((r=qcom_mdss_set_bus_vote(mdss,true))!=0)goto fail;
 	if((r=mdss_enable_clocks(mdss))!=0)goto fail;
