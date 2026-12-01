@@ -24,9 +24,11 @@
 #include <linux/reboot.h>
 #include <linux/slab.h>
 #include <linux/syscore_ops.h>
+#include <linux/umh.h>
 #include <linux/device.h>
 #include <linux/uaccess.h>
 #include <asm/cacheflush.h>
+#include <asm/cputype.h>
 #include <asm/daifflags.h>
 #include <asm/memory.h>
 #include <asm/pgtable-hwdef.h>
@@ -37,7 +39,6 @@
 /* Not exported by GKI; ksud resolves them through kallsyms. */
 extern void migrate_to_reboot_cpu(void);
 extern void device_shutdown(void);
-extern int remove_cpu(unsigned int cpu);
 extern void dcache_clean_inval_poc(unsigned long start, unsigned long end);
 extern bool memblock_is_region_memory(phys_addr_t base, phys_addr_t size);
 extern void emergency_restart(void);
@@ -69,6 +70,11 @@ static struct page *tramp_page, *pgd_page;
 static u64 entry_addr, dtb_addr;
 static bool armed;
 static struct file *plan_owner;	/* the open file a plan was declared through */
+
+static bool fail_after_shutdown;
+module_param(fail_after_shutdown, bool, 0400);
+MODULE_PARM_DESC(fail_after_shutdown,
+		 "test: take the failure path once Android is shut down (an emergency restart)");
 
 /* Destination pages that were not reserved, taken from the allocator. */
 struct auxkexec_claim {
@@ -439,11 +445,17 @@ static void __noreturn jump(void)
 	unreachable();
 }
 
-static struct cpumask others;
+static void __noreturn restart_now(const char *why)
+{
+	pr_emerg("auxkexec: %s; emergency restart\n", why);
+	emergency_restart();
+	for (;;)
+		cpu_relax();
+}
 
 static int auxkexec_reboot(struct notifier_block *nb, unsigned long action, void *data)
 {
-	unsigned int cpu, self;
+	unsigned int self;
 
 	if (action != SYS_RESTART || !data || strcmp(data, "auxkexec"))
 		return NOTIFY_DONE;
@@ -454,33 +466,38 @@ static int auxkexec_reboot(struct notifier_block *nb, unsigned long action, void
 		return NOTIFY_DONE;
 	}
 	pr_emerg("auxkexec: shutting Android down\n");
-	migrate_to_reboot_cpu();
-	device_shutdown();
-	syscore_shutdown();
 	/*
-	 * migrate_to_reboot_cpu() disabled CPU hotplug; like kernel_kexec(),
-	 * enable it again so the other CPUs can go down through PSCI.
+	 * kernel_kexec()'s order. Reboot notifiers run first thing in
+	 * kernel_restart_prepare(), the last of them being this one: do the
+	 * rest of it here, then what kernel_kexec() does after it.
 	 */
-	cpu_hotplug_enable();
-	self = raw_smp_processor_id();
-	/* iterate over a copy: remove_cpu() changes the online mask */
-	cpumask_copy(&others, cpu_online_mask);
-	for_each_cpu(cpu, &others)
-		if (cpu != self && remove_cpu(cpu))
-			pr_emerg("auxkexec: cpu %u did not go down\n", cpu);
+	system_state = SYSTEM_RESTART;
+	usermodehelper_disable();
+	device_shutdown();
+	migrate_to_reboot_cpu();
+	syscore_shutdown();
 	/*
 	 * Android is shut down past this point: returning would run
 	 * device_shutdown() and syscore_shutdown() a second time. Any failure
 	 * from here restarts at once instead.
 	 */
-	if (num_online_cpus() != 1 || self != cpumask_first(cpu_online_mask)) {
-		pr_emerg("auxkexec: %u CPUs still online; emergency restart\n", num_online_cpus());
-		emergency_restart();
-	}
-	if (check_destinations()) {
-		pr_emerg("auxkexec: a destination is no longer reserved; emergency restart\n");
-		emergency_restart();
-	}
+	if (fail_after_shutdown)
+		restart_now("fail_after_shutdown set");
+	/*
+	 * migrate_to_reboot_cpu() disabled CPU hotplug; as kernel_kexec(),
+	 * enable it, then take the other CPUs down under the CPU maps lock as
+	 * machine_shutdown() does. That leaves hotplug disabled again, so none
+	 * comes back up.
+	 */
+	cpu_hotplug_enable();
+	self = raw_smp_processor_id();
+	smp_shutdown_nonboot_cpus(self);
+	/* AuxOS starts only on a CPU whose MPIDR Aff0 is 0 */
+	if (num_online_cpus() != 1 || !cpu_online(self) || self != 0 ||
+	    MPIDR_AFFINITY_LEVEL(read_cpuid_mpidr(), 0) != 0)
+		restart_now("not left alone on CPU 0");
+	if (check_destinations())
+		restart_now("a destination is no longer ours");
 	pr_emerg("auxkexec: entering AuxOS at %#llx, tree %#llx\n", entry_addr, dtb_addr);
 	local_irq_disable();
 	local_daif_mask();
