@@ -485,7 +485,17 @@ int main(int argc, char **argv)
 	fdt_delprop(fdt, chosen, "kaslr-seed");
 	fdt_delprop(fdt, chosen, "rng-seed");
 	fdt_pack(fdt);
-	dtb_addr = ALIGN_DOWN(initrd_addr - fdt_totalsize(fdt), SZ_2M);
+	/*
+	 * The tree goes in the 2 MB block below the initramfs's own: destination
+	 * pages the module has to take from the allocator are claimed one
+	 * pageblock-aligned run at a time, and a second claim cannot share a
+	 * pageblock with a first.
+	 */
+	if (fdt_totalsize(fdt) > SZ_2M) {
+		fputs("the tree is larger than 2 MB\n", stderr);
+		return 1;
+	}
+	dtb_addr = ALIGN_DOWN(initrd_addr, SZ_2M) - SZ_2M;
 
 	printf("Image     [%#" PRIx64 ", %#" PRIx64 ") file %zu bytes\n", image_addr, image_addr + image_size, image.len);
 	printf("initramfs [%#" PRIx64 ", %#" PRIx64 ")\n", initrd_addr, initrd_addr + initrd.len);
