@@ -226,7 +226,8 @@ def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
             guest.command("esysctl start netd")
             wait_unit(guest, "netd", "running")
             snapshot = None
-            for _ in Wait("WiFi fixture publication").poll(guest.wait_diagnostics):
+            for _ in Wait("WiFi fixture publication", timeout=30).poll(
+                    guest.wait_diagnostics):
                 snapshot = wifi_state(guest)
                 if snapshot:
                     tree = accessibility(guest)
@@ -234,7 +235,8 @@ def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
                         break
                 guest.command("true")
             else:
-                raise AssertionError("WiFi fixture was not published")
+                raise AssertionError(
+                    "ifname lifetime: WiFi fixture was not published")
             before = snapshot["state"].get("blocked_soft", False), \
                 snapshot["state"].get("blocked_hard", False)
             assert_tile_value(tree, "WiFi", wifi_tile_value(snapshot))
@@ -344,24 +346,31 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--build", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--case", choices=("no-net", "virtio-net",
+                                            "wifi-fixture",
+                                            "bluetooth-fixture"))
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     Desktop = load_desktop()
     build = args.build.resolve()
-    run_case(Desktop, build, args.output / "no-net", "no-net")
-    run_case(
-        Desktop, build, args.output / "virtio-net", "virtio-net",
-        qemu_args=("-nic", "none", "-netdev", "user,id=net0",
-                   "-device", "virtio-net-pci,netdev=net0"),
-    )
-    run_case(
-        Desktop, build, args.output / "wifi-fixture", "wifi-fixture",
-        cmdline="loglevel=6 driver_selftest=wireless-hwsim",
-    )
-    run_case(
-        Desktop, build, args.output / "bluetooth-fixture", "bluetooth-fixture",
-        cmdline="loglevel=6 bluetooth_vhci",
-    )
+    if not args.case or args.case == "no-net":
+        run_case(Desktop, build, args.output / "no-net", "no-net")
+    if not args.case or args.case == "virtio-net":
+        run_case(
+            Desktop, build, args.output / "virtio-net", "virtio-net",
+            qemu_args=("-nic", "none", "-netdev", "user,id=net0",
+                       "-device", "virtio-net-pci,netdev=net0"),
+        )
+    if not args.case or args.case == "wifi-fixture":
+        run_case(
+            Desktop, build, args.output / "wifi-fixture", "wifi-fixture",
+            cmdline="loglevel=6 driver_selftest=wireless-hwsim",
+        )
+    if not args.case or args.case == "bluetooth-fixture":
+        run_case(
+            Desktop, build, args.output / "bluetooth-fixture", "bluetooth-fixture",
+            cmdline="loglevel=6 bluetooth_vhci",
+        )
     print("desktop-shell-radio: all named fixtures passed", flush=True)
 
 

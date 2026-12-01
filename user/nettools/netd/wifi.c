@@ -544,11 +544,11 @@ int netd_wifi_poll(netd*n){
 		for(size_t i=0;i<ipcbus_view_count(result->value);i++){
 			const char*phy=ipcbus_view_string(ipcbus_view_at(result->value,
 				i),NULL);
+			char phy_path[NETD_PATH_MAX];
 			int rr;
 			if(!phy)continue;
 			rr=wifi_probe(n,phy);
 			/* Radios keep the phy's full object path. */
-			char phy_path[sizeof(n->wifi[0].phy)];
 			snprintf(phy_path,sizeof(phy_path),"/kernel/wireless/%s",phy);
 			for(size_t j=0;j<n->nwifi;j++)if(n->wifi[j].present&&
 			   !strcmp(n->wifi[j].phy,phy_path))seen[j]=true;
