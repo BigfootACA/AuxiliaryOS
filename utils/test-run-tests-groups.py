@@ -36,6 +36,16 @@ class Groups(unittest.TestCase):
         self.run_shell('RUN_GROUP_LIST=(kconf); group_runs_case kconf && '
                        '! group_runs_case all-smp1 && ! group_runs_case early-userspace')
 
+    def test_prefix_case_selection(self):
+        for group, case in [('boot', 'boot-config'),
+                            ('window', 'window-manager'),
+                            ('video', 'video-memory'),
+                            ('gui', 'gui-lvgl')]:
+            with self.subTest(group=group):
+                self.run_shell(f'RUN_GROUP_LIST=({group}); '
+                               f'group_runs_case {case} && '
+                               '! group_runs_case kconf')
+
     def test_all(self):
         self.run_shell('RUN_GROUP_LIST=(all); group_runs_case kconf && '
                        'group_runs_case all-smp1 && group_runs_case memtestdbg && '

@@ -222,10 +222,15 @@ group_selected(){
 }
 
 group_runs_case(){
-	local name="$1"
+	local name="$1" group
 	if group_selected "$name";then
 		return 0
 	fi
+	for group in "${RUN_GROUP_LIST[@]}";do
+		case "$name" in
+			"$group"-*)return 0;;
+		esac
+	done
 	case "$name" in
 		all-kernel-smp1)group_runs_case all-smp1||group_runs_case all-kernel;;
 		nettools-smp2)group_runs_case nettools;;
