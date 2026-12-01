@@ -570,8 +570,9 @@ static void __noreturn jump(void)
 
 /*
  * An ITS keeps reading its device and collection tables from Android's
- * memory, which AuxOS reuses, and AuxOS does not drive one. Disable each
- * and wait for it to go quiescent, as Linux's its_force_quiescent().
+ * memory. AuxOS's ITS driver disables it only when it probes, after AuxOS
+ * has started reusing that memory. Disable each now and wait for it to go
+ * quiescent, as Linux's its_force_quiescent().
  */
 static bool retire_its(void)
 {

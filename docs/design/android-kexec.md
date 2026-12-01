@@ -6,7 +6,8 @@ Status: revision 3, for review by two non-author model families. Revision 1
 (`2fb9ae26b`) recorded the first jumps on the handheld (section 7) and was
 reviewed by DeepSeek V4 Flash and GPT-6 Luna; appendices B and C answer
 their nine and eight findings. Revision 3 describes the code through
-`9e80850a0`; its device stages (section 6) have not run yet.
+`14bad5431` and the follow-up that carries this paragraph. Its stages ran on
+CM-Q87 (section 6.1); the handheld stages have not run yet.
 
 ## 1. Problem
 
@@ -134,10 +135,13 @@ overwritten before it is read; all lie below 2^39.
      `kaslr-seed`, `rng-seed`, `linux,uefi-*`, `linux,elfcorehdr` and
      `linux,usable-memory*` are removed; the rest (`stdout-path` and the
      like) is the bootloader's description of the board and stays.
-   - Every `/reserved-memory` node without `reg` that a CMA area of that name
-     backs gets `reg` = Android's placement (from
-     `/sys/kernel/debug/cma/<node>/{base_pfn,count}`) and loses
-     `alloc-ranges`.
+   - Every `/reserved-memory` node without `reg` gets `reg` = Android's
+     placement and loses `alloc-ranges`. The placement is the running
+     kernel's own `reserved_mem` record, asked of the module
+     (`AUXKEXEC_IOC_RESERVED`, `of_reserved_mem_lookup()`). Without the
+     module, the CMA debugfs entry `/sys/kernel/debug/cma/<node>/{base_pfn,count}`
+     is used, which covers CMA pools only. CM-Q87's `dump_mem_region` is a
+     plain dynamic carve-out that only the module's record places.
    - Every part of the tree's memory that Android's `/proc/iomem` does not
      list as System RAM and no reserved-memory `reg` covers gets a memory
      reservation: a dynamic `no-map` node was carved out of memory there
@@ -228,8 +232,10 @@ When arming, every destination page is one of two kinds:
   (`_text`-`_end`), or inside the bootloader's initramfs
   (`/chosen/linux,initrd-start/end`).
 
-Any other reserved page is refused (`EADDRINUSE`): CMA, carveouts, Gunyah
-regions and memory lent away. `PageReserved` alone proves neither who owns
+Any other reserved page is refused (`EADDRINUSE`): carveouts, Gunyah
+regions and memory lent away. A CMA pool's pages are not reserved but sit in
+MIGRATE_CMA pageblocks, which `alloc_contig_range(MIGRATE_MOVABLE)` will not
+isolate: the claim fails with `EBUSY`, and the plan is refused just the same. `PageReserved` alone proves neither who owns
 a page nor that no device writes to it. Step 4.1.5 repeats the check.
 
 A remote processor keeps running across the jump inside its own carveout,
@@ -282,10 +288,13 @@ The GIC handoff contract:
 - *LPIs:* a redistributor that keeps `EnableLPIs` set has its inherited
   `PROPBASER` and `PENDBASER` tables reserved before memory initialisation,
   then reused (`gic-v3/boot-memory.c`, `gic-v3/controller.c`).
-- *ITS:* AuxOS drives none, and an enabled one keeps reading Android's
-  memory. Step 4.1.6 disables every `arm,gic-v3-its` and waits up to 1 s for
-  `GITS_CTLR.Quiescent`, as Linux's `its_force_quiescent()`. An ITS that
-  stays busy restarts the device.
+- *ITS:* AuxOS's ITS driver disables the ITS, waits for Quiescent and
+  installs its own tables when it probes (`gic-v3-its/tables.c`). Until
+  then, an enabled ITS keeps reading Android's tables in memory that AuxOS
+  is already reusing. Step 4.1.6 closes that window: it disables every
+  `arm,gic-v3-its` and waits up to 1 s for `GITS_CTLR.Quiescent`, as
+  Linux's `its_force_quiescent()`. An ITS that stays busy restarts the
+  device. (The body of `9e80850a0` says AuxOS drives no ITS; that is wrong.)
 - Group 1 is off at the CPU interface until AuxOS's GIC init turns it on.
 
 ## 5. Running it on the handheld
@@ -318,7 +327,7 @@ runs (section 7) do not count for the new code.
 | Stage | What | Pass |
 |---|---|---|
 | P0 | host: `tests/host-test.sh` | 28/28 (done on `9d9767633`) |
-| P1 | no jump. Load: every kallsyms symbol resolves, including `smp_shutdown_nonboot_cpus` and `__usermodehelper_disable`. Plan, stream, arm, disarm, rmmod. Close before arm, then a new PLAN succeeds. Refusals: `-f -a` into `linux,cma` (a reserved page outside the boot blocks) gives `EADDRINUSE` from the module; a plan outside memory gives `ERANGE` | each as stated |
+| P1 | no jump. Load: every kallsyms symbol resolves, including `smp_shutdown_nonboot_cpus` and `__usermodehelper_disable`. Plan, stream, arm, disarm, rmmod. Close before arm, then a new PLAN succeeds. Refusals from the module with `-f -a`: into a pinned non-CMA dynamic node gives `EADDRINUSE`, into `linux,cma` gives `EBUSY`; a plan outside memory gives `ERANGE` | each as stated |
 | P2a | `fail_after_shutdown=1`, then reboot,auxkexec | the "emergency restart" line on the console or pstore; Android back; no jump |
 | P2b | jump into `hello.Image` (turns the watchdog off, waits N s, PSCI reset) | the reset comes after N s, not at 30 s |
 | P3 | on the device: `auxkexec-load -n -o tree.dtb` | the pins and gaps as on the host; no refusal; `/chosen` as 3.3 |
@@ -338,6 +347,35 @@ P4 must show all of the following:
 The second handheld (a 6.6.118 GKI) runs only after this, from its own
 installer session, with its own module build. The run is the same P1-P4 with
 the same record, and it waits for this revision's review.
+
+### 6.1 Revision 3 on CM-Q87 (2026-12-01)
+
+CM-Q87 (QCS8750) runs Android's downstream `android15-6.6` kernel
+(`6.6.127-android15-8-maybe-dirty-perf`, through ABL `fastboot boot`) into
+an Arch root, with a serial console. The module was built from this tree
+for that kernel. Logs are in `agents/qcs7790/q87-66-auxkexec-r3-*`.
+
+- P1:
+  - The module loads; every symbol resolves.
+  - A plan arms and disarms.
+  - `-f -a 0x880200000` (inside `dump_mem_region`): `destination page
+    0x880200000 is reserved outside the boot blocks`, `EADDRINUSE`.
+  - `-f -a 0xf0000000` (inside `linux,cma`): `EBUSY` from the claim.
+  - Staging was in tmpfs.
+- P3: the loader on the device first refused `dump_mem_region`, a dynamic
+  carve-out without a CMA entry. With the module's `reserved_mem` lookup
+  (`14bad5431`) it pins it at `[0x880200000, 0x885c00000)` with 11 CMA pools,
+  and the dry run passes.
+- P2a: `fail_after_shutdown=1`. The console shows `shutting Android down`,
+  then `fail_after_shutdown set; emergency restart`, then the next XBL boot.
+  There was no hang and no second shutdown.
+- P4:
+  - The console shows `shutting Android down`, then `entering AuxOS`.
+  - AuxOS boots and starts its secondary CPU through PSCI `CPU_ON` (limited by
+    `maxcpus=2`).
+  - Its GIC and ITS drivers take over.
+  - UFS comes up at HS-G4 with 6 LUNs, and adsp/cdsp firmware loads from UFS.
+  - ramoops is present.
 
 ## 7. What the jumps showed (2026-12-01)
 
