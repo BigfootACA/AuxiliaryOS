@@ -466,7 +466,7 @@ int smmu_program_context(arm_smmu_domain*domain){
 		error=EIO;
 		goto out;
 	}
-	dev_info(hw->dev,"context %u SCTLR %#x fault mode %s",domain->context_bank,
+	dev_debug(hw->dev,"context %u SCTLR %#x fault mode %s",domain->context_bank,
 		actual_sctlr,actual_sctlr&SMMU_SCTLR_CFCFG?"stall":"terminate");
 	if(domain->core.dma_direct){
 		dev_verbose(hw->dev,"stage-1 bypass context %u programmed with complete translation registers",domain->context_bank);
@@ -606,7 +606,7 @@ int smmu_get_stream(arm_smmu_domain*domain,const iommu_fwspec*spec,unsigned*slot
 	if (stream->valid && (stream->firmware || stream->refs)) {
 		if(unlikely(stream->refs==UINT_MAX))return EOVERFLOW;
 		if(stream->firmware&&!stream->refs){
-			dev_info(hw->dev,"firmware SID %#x mask %#x slot %u saved S2CR %#x",
+			dev_debug(hw->dev,"firmware SID %#x mask %#x slot %u saved S2CR %#x",
 				stream->id,stream->mask,(unsigned)index,stream->saved_s2cr);
 			if(stream->id!=sid||stream->mask!=mask)return EBUSY;
 			s2cr = domain->context_bank | smmu_s2cr_shareability(hw);

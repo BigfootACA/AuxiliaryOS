@@ -77,7 +77,7 @@ static int smmu_attach(iommu_domain*core,device*consumer,const iommu_fwspec*spec
 				domain->core.aperture_end=UINT64_MAX;
 				if(hw->shared_domain==domain)hw->shared_domain=NULL;
 			}
-			dev_info(
+			dev_debug(
 				consumer,"reusing firmware SMMU context %u%s",domain->context_bank,
 				domain->core.dma_direct?" in stage-1 bypass mode":""
 			);
@@ -94,7 +94,7 @@ static int smmu_attach(iommu_domain*core,device*consumer,const iommu_fwspec*spec
 	if((r=smmu_global_flush(hw))!=0)goto out;
 	for(unsigned index=0;index<count;index++){
 		uint32_t cb=smmu_context_base(hw,domain->context_bank),slot=attachment->slots[index];
-		dev_info(consumer,"SMMU SID %#x slot %u SMR %#x S2CR %#x CB %u SCTLR %#x SCR0 %#x root %#"FMT_H64" mode %s",
+		dev_debug(consumer,"SMMU SID %#x slot %u SMR %#x S2CR %#x CB %u SCTLR %#x SCR0 %#x root %#"FMT_H64" mode %s",
 			specs[index].args[0],slot,hw->stream_match?smmu_read(hw,SMMU_GR0_SMR(slot)):0,
 			smmu_read(hw,SMMU_GR0_S2CR(slot)),domain->context_bank,smmu_read(hw,cb+SMMU_CB_SCTLR),
 			smmu_read(hw,SMMU_GR0_SCR0),domain->table.root->dma,domain->core.dma_direct?"stage-1-bypass":"translated");
@@ -105,7 +105,7 @@ static int smmu_attach(iommu_domain*core,device*consumer,const iommu_fwspec*spec
 
 		if (boot_trace_get_range(&trace_base, &trace_size))
 			for (unsigned int index = 0; index < count; index++)
-				dev_info(consumer,
+				dev_debug(consumer,
 					 "SMMU trace SID %#x mask %#x context %u"
 					 " direct %u root %#" FMT_H64,
 					 specs[index].args[0],
@@ -353,7 +353,7 @@ static void smmu_report_translation(arm_smmu_domain*domain){
 			if(page->dma==(pte&ARM_LPAE_ADDR_MASK))break;
 	}
 	if(!page)return;
-	dev_info(hw->dev,"context %u IOVA %#llx PTE %#llx",domain->context_bank,
+	dev_debug(hw->dev,"context %u IOVA %#llx PTE %#llx",domain->context_bank,
 		(unsigned long long)iova,(unsigned long long)pte);
 	if(hw->profile->qcom&&!hw->disable_atos&&hw->profile->version==ARM_SMMU_V2){
 		for(unsigned i=0;i<hw->num_mapping_groups;i++)if(hw->streams[i].refs&&
@@ -361,7 +361,7 @@ static void smmu_report_translation(arm_smmu_domain*domain){
 			uint64_t phys;
 			int error=qcom_tbu_iova_to_phys(domain,hw->streams[i].id,iova,&phys);
 			if(error!=ENODEV){
-				dev_info(hw->dev,"context %u SID %#x IOVA %#llx QCOM PA %#llx error %d",
+				dev_debug(hw->dev,"context %u SID %#x IOVA %#llx QCOM PA %#llx error %d",
 					domain->context_bank,hw->streams[i].id,(unsigned long long)iova,
 					(unsigned long long)phys,error);
 				return;
@@ -370,20 +370,20 @@ static void smmu_report_translation(arm_smmu_domain*domain){
 		}
 	}
 	if(hw->disable_atos||hw->profile->version!=ARM_SMMU_V2||(id0&SMMU_ID0_ATOSNS)){
-		dev_info(hw->dev,"context %u standard ATOS unavailable (ID0 %#x)",domain->context_bank,id0);
+		dev_debug(hw->dev,"context %u standard ATOS unavailable (ID0 %#x)",domain->context_bank,id0);
 		return;
 	}
 	mmio_write64(hw->base+cb+SMMU_CB_ATS1PR,iova);
 	start=timer_read_milliseconds();
 	while(smmu_read(hw,cb+SMMU_CB_ATSR)&SMMU_ATSR_ACTIVE){
 		if(timer_read_milliseconds()-start>=2U){
-			dev_info(hw->dev,"context %u ATOS timed out",domain->context_bank);
+			dev_debug(hw->dev,"context %u ATOS timed out",domain->context_bank);
 			return;
 		}
 		cpu_relax();
 	}
 	par=mmio_read64(hw->base+cb+SMMU_CB_PAR);
-	dev_info(hw->dev,"context %u IOVA %#llx PTE %#llx ATOS PAR %#llx",
+	dev_debug(hw->dev,"context %u IOVA %#llx PTE %#llx ATOS PAR %#llx",
 		domain->context_bank,(unsigned long long)iova,(unsigned long long)pte,(unsigned long long)par);
 }
 
@@ -396,29 +396,29 @@ static int smmu_report_faults(iommu_domain*core){
 	if((error=smmu_lock(hw)))return error;
 	if(!domain->attach_refs){mutex_unlock(&hw->lock);return ENODEV;}
 	for(unsigned i=0;i<hw->clock_count;i++)if(clk_is_enabled(hw->clocks[i])!=1){
-		dev_info(hw->dev,"fault registers unavailable: clock %u disabled",i);
+		dev_debug(hw->dev,"fault registers unavailable: clock %u disabled",i);
 		mutex_unlock(&hw->lock);
 		return EHOSTDOWN;
 	}
 	cb=smmu_context_base(hw,domain->context_bank);
-	dev_info(hw->dev,"global SCR0 %#x ACR %#x ID0 %#x ID1 %#x ID2 %#x",
+	dev_debug(hw->dev,"global SCR0 %#x ACR %#x ID0 %#x ID1 %#x ID2 %#x",
 		smmu_read(hw,SMMU_GR0_SCR0),smmu_read(hw,SMMU_GR0_ACR),smmu_read(hw,SMMU_GR0_ID0),
 		smmu_read(hw,SMMU_GR0_ID1),smmu_read(hw,SMMU_GR0_ID2));
-	dev_info(hw->dev,"context %u FSR %#x FAR %#llx GFSR %#x",
+	dev_debug(hw->dev,"context %u FSR %#x FAR %#llx GFSR %#x",
 		domain->context_bank,smmu_read(hw,cb+SMMU_CB_FSR),
 		(unsigned long long)mmio_read64(hw->base+cb+SMMU_CB_FAR),smmu_read(hw,SMMU_GR0_GFSR));
-	dev_info(hw->dev,"context %u SCTLR %#x TCR %#x TTBR0 %#llx MAIR %#x; root %#llx",
+	dev_debug(hw->dev,"context %u SCTLR %#x TCR %#x TTBR0 %#llx MAIR %#x; root %#llx",
 		domain->context_bank,smmu_read(hw,cb+SMMU_CB_SCTLR),smmu_read(hw,cb+SMMU_CB_TCR),
 		(unsigned long long)mmio_read64(hw->base+cb+SMMU_CB_TTBR0),
 		smmu_read(hw,cb+SMMU_CB_MAIR0),(unsigned long long)domain->table.root->dma);
-	dev_info(hw->dev,"context %u ACTLR %#x TCR2 %#x",domain->context_bank,
+	dev_debug(hw->dev,"context %u ACTLR %#x TCR2 %#x",domain->context_bank,
 		smmu_read(hw,cb+SMMU_CB_ACTLR),smmu_read(hw,cb+SMMU_CB_TCR2));
-	dev_info(hw->dev,"context %u CBAR %#x CBA2R %#x",domain->context_bank,
+	dev_debug(hw->dev,"context %u CBAR %#x CBA2R %#x",domain->context_bank,
 		smmu_read(hw,smmu_gr1_base(hw)+SMMU_GR1_CBAR(domain->context_bank)),
 		hw->profile->version==ARM_SMMU_V2?smmu_read(hw,smmu_gr1_base(hw)+SMMU_GR1_CBA2R(domain->context_bank)):0U);
 	for(unsigned i=0;i<hw->num_mapping_groups;i++)if(hw->streams[i].refs&&
 		hw->streams[i].context_bank==domain->context_bank)
-		dev_info(hw->dev,"context %u SID %#x slot %u SMR %#x S2CR %#x",
+		dev_debug(hw->dev,"context %u SID %#x slot %u SMR %#x S2CR %#x",
 			domain->context_bank,hw->streams[i].id,i,hw->stream_match?smmu_read(hw,SMMU_GR0_SMR(i)):0U,
 			smmu_read(hw,SMMU_GR0_S2CR(i)));
 	smmu_report_translation(domain);
@@ -818,7 +818,7 @@ static int arm_smmu_probe(device*dev){
 		dev,"ARM SMMUv%u: %u context banks, %u stream groups",
 		hw->profile->version==ARM_SMMU_V2?2U:1U,hw->num_context_banks,hw->num_mapping_groups
 	);
-	dev_info(dev,"fault IRQs %u SCR0 %#x",hw->irq_count,smmu_read(hw,SMMU_GR0_SCR0));
+	dev_debug(dev,"fault IRQs %u SCR0 %#x",hw->irq_count,smmu_read(hw,SMMU_GR0_SCR0));
 	return 0;
 fail_irqs:
 	smmu_release_irqs(hw);

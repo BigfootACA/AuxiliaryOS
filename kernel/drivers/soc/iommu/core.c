@@ -540,7 +540,7 @@ static int map_of_direct_regions(device*consumer,iommu_provider*provider,iommu_d
 			r=iommu_map_claimed(provider,domain,consumer,iova,iova,(size_t)length,IOMMU_READ|IOMMU_WRITE);
 			/* A shared domain may already hold the same direct range. */
 			if(r&&r!=EEXIST)return r;
-			dev_info(consumer,"IOMMU direct mapping %#"FMT_H64"+%#"FMT_H64,iova,length);
+			dev_debug(consumer,"IOMMU direct mapping %#"FMT_H64"+%#"FMT_H64,iova,length);
 		}
 	}
 	return 0;

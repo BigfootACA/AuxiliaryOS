@@ -14,7 +14,7 @@ static int iommu_map_rejected(device*dev,uint64_t iova,uint64_t paddr,size_t siz
 	static unsigned reports;
 	int saved=errno;
 	if(__atomic_fetch_add(&reports,1U,__ATOMIC_RELAXED)<16U)
-		log_info("IOMMU map rejected: %s device %s IOVA %#llx PA %#llx size %zu prot %#x errno %d",
+		log_debug("IOMMU map rejected: %s device %s IOVA %#llx PA %#llx size %zu prot %#x errno %d",
 			reason,dev?dev->id:"none",(unsigned long long)iova,
 			(unsigned long long)paddr,size,prot,error);
 	errno=saved;

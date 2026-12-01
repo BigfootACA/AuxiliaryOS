@@ -27,7 +27,7 @@ static int arm_lpae_rejected(arm_lpae_pgtable*table,uint64_t iova,uint64_t paddr
 	static unsigned reports;
 	int saved=errno;
 	if(__atomic_fetch_add(&reports,1U,__ATOMIC_RELAXED)<16U)
-		log_info("ARM LPAE rejected: %s table %p state %#x IOVA %#llx PA %#llx size %zu prot %#x errno %d",
+		log_debug("ARM LPAE rejected: %s table %p state %#x IOVA %#llx PA %#llx size %zu prot %#x errno %d",
 			reason,table,table?__atomic_load_n(&table->lifecycle,__ATOMIC_ACQUIRE):0,
 			(unsigned long long)iova,(unsigned long long)paddr,size,prot,error);
 	errno=saved;
