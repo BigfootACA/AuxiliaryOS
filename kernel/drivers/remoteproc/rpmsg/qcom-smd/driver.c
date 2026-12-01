@@ -241,7 +241,7 @@ static void smd_scan_channels(qcom_smd_edge*edge){
 				(uint8_t*)fifo+fifo_size,fifo_size);
 			if(!channel)continue;
 			edge->allocated[table]|=BIT(index);
-			dev_info(edge->dev,"found SMD channel %s on edge %u",name,edge->edge_id);
+			dev_debug(edge->dev,"found SMD channel %s on edge %u",name,edge->edge_id);
 		}
 	}
 }

@@ -5,14 +5,14 @@ static int glink_receive_version_ack(qcom_glink*glink,unsigned version,uint32_t 
 	if(version==0)return EPROTONOSUPPORT;
 	glink->remote_version = version;
 	glink->remote_features = features;
-	dev_info(glink->dev,
+	dev_debug(glink->dev,
 		 "GLINK %s remote version %u features %#x acknowledged",
 		 glink->label, version, features);
 	if(version==GLINK_VERSION_1&&features==glink->features)return 0;
 	glink->features&=features;
 	r = glink_send_version(glink);
 	if (!r)
-		dev_info(glink->dev,
+		dev_debug(glink->dev,
 			 "GLINK %s retried version %u features %#lx",
 			 glink->label, GLINK_VERSION_1, glink->features);
 	return r;
@@ -41,7 +41,7 @@ static int glink_receive_open(qcom_glink*glink,unsigned rcid,const char*name,siz
 	channel->rcid=rcid;
 	spinlock_unlock(&glink->channel_lock);
 	complete_all(&channel->open_request);
-	dev_info(glink->dev,
+	dev_debug(glink->dev,
 		 "GLINK %s remote opened channel %s (remote CID %u)",
 		 glink->label, name, rcid);
 	if(!channel->rpdev&&(r=glink_register_channel_device(channel))!=0){
@@ -67,7 +67,7 @@ static int glink_receive_close(qcom_glink*glink,unsigned rcid){
 	spinlock_unlock(&glink->channel_lock);
 	channel->remote_closing=false;
 	if(!channel->lcid)glink_clear_intents(channel);
-	dev_info(glink->dev,
+	dev_debug(glink->dev,
 		 "GLINK %s remote closed channel %s (remote CID %u)",
 		 glink->label, channel->name, rcid);
 	return first;
@@ -94,7 +94,7 @@ int glink_handle_intent_request(qcom_glink *glink, unsigned int rcid,
 	glink_intent*intent=NULL;
 	int r=0;
 	if(!channel||!channel->lcid)return ENOENT;
-	dev_info(glink->dev,
+	dev_debug(glink->dev,
 		 "GLINK %s channel %s received RX_INTENT_REQ size %zu",
 		 glink->label, channel->name, size);
 	if(size&&size<=GLINK_MAX_MESSAGE_SIZE)
@@ -106,7 +106,7 @@ int glink_handle_intent_request(qcom_glink *glink, unsigned int rcid,
 		glink_free_intent(intent),intent=NULL;
 	}
 	if(glink_send_simple(glink,GLINK_CMD_RX_INTENT_REQ_ACK,channel->lcid,intent?1U:0U,true)!=0&&!r)r=EIO;
-	dev_info(glink->dev,
+	dev_debug(glink->dev,
 		 "GLINK %s channel %s answered RX_INTENT_REQ with intent %u grant %u",
 		 glink->label, channel->name, intent ? intent->id : 0U,
 		 intent ? 1U : 0U);
@@ -205,7 +205,7 @@ static int glink_receive_open_ack(qcom_glink*glink,unsigned lcid){
 	glink_channel*channel=glink_find_channel_lcid(glink,lcid);
 	glink_rx_advance(glink,sizeof(glink_message));
 	if(!channel)return ENOENT;
-	dev_info(glink->dev,
+	dev_debug(glink->dev,
 		 "GLINK %s channel %s received OPEN_ACK local CID %u",
 		 glink->label, channel->name, lcid);
 	complete_all(&channel->open_ack);
@@ -255,7 +255,7 @@ static int glink_receive_intents(qcom_glink*glink,unsigned rcid,uint32_t count,s
 			added++;
 		}
 		if(added)complete_all(&channel->intent_available);
-		dev_info(glink->dev,
+		dev_debug(glink->dev,
 			 "GLINK %s channel %s remote intents: %u received, %u added, first id %u size %u",
 			 glink->label, channel->name, count, added, first_id,
 			 first_size);
@@ -297,7 +297,7 @@ static int glink_receive_intent_ack(qcom_glink*glink,unsigned rcid,bool granted)
 			 channel->name);
 		return 0;
 	}
-	dev_info(glink->dev,
+	dev_debug(glink->dev,
 		 "GLINK %s channel %s received RX_INTENT_REQ_ACK granted %u",
 		 glink->label, channel->name, granted);
 	__atomic_store_n(&channel->intent_request_result,granted?1:0,__ATOMIC_RELEASE);

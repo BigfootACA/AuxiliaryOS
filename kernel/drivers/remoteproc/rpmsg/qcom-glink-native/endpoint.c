@@ -40,7 +40,7 @@ int glink_request_remote_intent(glink_channel *channel, size_t length)
 	if (length > GLINK_MAX_MESSAGE_SIZE)
 		return EMSGSIZE;
 	if((r=mutex_lock(&channel->intent_request_lock))!=0)return r;
-	dev_info(glink->dev,
+	dev_debug(glink->dev,
 		 "GLINK %s channel %s requesting remote intent size %zu",
 		 glink->label, channel->name, length);
 	completion_reinit(&channel->intent_request_ack);

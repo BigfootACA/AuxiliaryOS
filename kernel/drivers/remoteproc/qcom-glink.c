@@ -35,7 +35,7 @@ static int qcom_glink_subdev_start(remoteproc_subdev*subdevice){
 	qcom_rproc_glink*glink=glink_from_subdev(subdevice);
 	if(unlikely(!glink->parent||!glink->node))return EINVAL;
 	if(glink->edge)return EALREADY;
-	dev_info(glink->parent,
+	dev_debug(glink->parent,
 		 "starting GLINK %s edge with remote PID %u",
 		 glink->ssr_name ?: "edge", glink->remote_pid);
 	if(glink->remote_pid)
@@ -191,7 +191,7 @@ int qcom_glink_remoteproc_init(
 		return r;
 	}
 	subdevice->added=true;
-	dev_info(rproc->dev,
+	dev_debug(rproc->dev,
 		 "GLINK %s edge attached as remoteproc subdevice (remote PID %u)",
 		 ssr_name ?: "edge", remote_pid);
 	return 0;

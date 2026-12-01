@@ -52,13 +52,13 @@ static int q6v5_handover_worker(void*argument){
 		}while(r==EINTR);
 		if(r)return r;
 		if(__atomic_load_n(&q6->handover_stopping,__ATOMIC_ACQUIRE))break;
-		dev_info(q6->dev, "Q6 handover worker begin");
+		dev_debug(q6->dev, "Q6 handover worker begin");
 		if(q6->handover)q6->handover(q6);
 		if(q6->path&&(r=icc_set_bw(q6->path,0,0))!=0)
 			dev_error(q6->dev,"Q6 handover bandwidth release failed: %s",strerror(r));
 		__atomic_store_n(&q6->handover_finished,true,__ATOMIC_RELEASE);
 		complete_all(&q6->handover_done);
-		dev_info(q6->dev, "Q6 handover worker complete");
+		dev_debug(q6->dev, "Q6 handover worker complete");
 	}
 	return 0;
 }
@@ -150,10 +150,10 @@ static bool q6v5_irq(unsigned irq,void*argument){
 	qcom_q6v5*q6=argument;
 	if(unlikely(!q6))return false;
 	if (irq == q6->irq[Q6V5_IRQ_READY]) {
-		dev_info(q6->dev, "Q6 ready IRQ");
+		dev_debug(q6->dev, "Q6 ready IRQ");
 		complete(&q6->start_done);
 	} else if (irq == q6->irq[Q6V5_IRQ_HANDOVER]) {
-		dev_info(q6->dev, "Q6 handover IRQ");
+		dev_debug(q6->dev, "Q6 handover IRQ");
 		if(!__atomic_exchange_n(&q6->handover_issued,true,__ATOMIC_ACQ_REL))
 			complete(&q6->handover_event);
 	}
