@@ -462,7 +462,11 @@ static void window_seat_source_init(
 	memzero(source,sizeof(*source));
 	source->device=device;
 	source->source_instance=++seat->next_source_instance;
-	if(!source->source_instance)source->source_instance=++seat->next_source_instance;
+	if(!source->source_instance)
+		source->source_instance=++seat->next_source_instance;
+	source->source_generation=++seat->next_source_generation;
+	if(!source->source_generation)
+		source->source_generation=++seat->next_source_generation;
 	source->direct=(device->properties&INPUT_PROP_DIRECT)||device->kind==INPUT_DEVICE_TOUCHSCREEN;
 	source->trusted_direct=source->direct&&device->kind==INPUT_DEVICE_TOUCHSCREEN;
 	source->multitouch=source->direct&&

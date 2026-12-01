@@ -12,6 +12,7 @@
 #include<stdbool.h>
 
 #define WINDOW_ABI_VERSION 3U
+#define WINDOW_EVENT_HAS_SOURCE_IDENTITY 1
 #define WINDOW_OUTPUT_INDEX_MAX UINT32_C(0xfffffffe)
 #define WINDOW_TITLE_MAX 64U
 #define WINDOW_APPLICATION_ID_MAX 96U
@@ -335,6 +336,9 @@ struct window_event_input{
 		};
 	};
 	__aligned_u64 seat_serial;
+	/* Seat-local identity; the model tuple is not unique. */
+	__aligned_u64 source_instance;
+	__aligned_u64 source_generation;
 	/* Nonzero only for input that arms the bound UI checkpoint. */
 	__aligned_u64 ui_expires_ns;
 };
@@ -423,6 +427,9 @@ struct window_event_gesture{
 	__u32 consumed;
 	__u32 progress_milli;
 	__aligned_u64 target_frame;
+	/* Seat-local identity; the model tuple is not unique. */
+	__aligned_u64 source_instance;
+	__aligned_u64 source_generation;
 };
 
 struct window_event{

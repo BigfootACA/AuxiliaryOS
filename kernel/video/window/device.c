@@ -29,11 +29,12 @@
 #include"device-private.h"
 #include"seat-private.h"
 
-_Static_assert(sizeof(struct window_event)==136,"window event layout");
-_Static_assert(sizeof(struct window_event_input)==104,"window input event layout");
+_Static_assert(sizeof(struct window_event)==144,"window event layout");
+_Static_assert(sizeof(struct window_event_input)==120,"window input event layout");
 /* locks took the padding before target_frame; every other field kept its offset. */
 _Static_assert(offsetof(struct window_event_input,locks)==76,"window input event lock state");
 _Static_assert(offsetof(struct window_event_input,target_frame)==80,"window input event layout");
+_Static_assert(offsetof(struct window_event_input,source_instance)==96,"window input source identity");
 _Static_assert(sizeof(struct window_event_manager)==96,"window manager event layout");
 
 #define WINDOW_UI_INPUT_BUDGET_NS UINT64_C(5000000000)
@@ -108,6 +109,8 @@ static bool window_event_same_source(
 		previous->input.source_vendor==event->input.source_vendor&&
 		previous->input.source_product==event->input.source_product&&
 		previous->input.source_version==event->input.source_version&&
+		previous->input.source_instance==event->input.source_instance&&
+		previous->input.source_generation==event->input.source_generation&&
 		(previous->input.source_kind!=WINDOW_INPUT_SOURCE_GAMEPAD||
 			previous->input.seat_serial==event->input.seat_serial);
 }

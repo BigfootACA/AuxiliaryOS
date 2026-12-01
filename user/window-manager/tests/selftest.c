@@ -17,6 +17,7 @@
 
 typedef struct wm_action_mock wm_action_mock;
 typedef struct wm_action_record wm_action_record;
+typedef struct wm_back_record wm_back_record;
 typedef struct wm_snapshot_record wm_snapshot_record;
 
 /* The manager's actions, numbered for the checks to compare. */
@@ -51,6 +52,13 @@ struct wm_snapshot_record{
 	uint32_t height;
 };
 
+struct wm_back_record{
+	uint32_t window;
+	uint64_t gesture;
+	uint64_t revision;
+	uint32_t action;
+};
+
 /* What the output recorded; the tests clear it between steps, the output itself stays. */
 struct wm_action_mock{
 	wm_action_record actions[WM_TEST_ACTION_CAPACITY];
@@ -69,6 +77,10 @@ struct wm_action_mock{
 	wm_state *claim_state;
 	unsigned claim_busy;
 	unsigned claim_calls;
+	wm_back_record backs[16];
+	size_t back_count;
+	unsigned resolve_calls;
+	unsigned resolve_ealready_after;
 };
 
 static unsigned failures;
@@ -82,6 +94,11 @@ static size_t wm_test_exclusion_count;
 static wm_gesture_rect wm_test_regions[4];
 static size_t wm_test_region_count;
 static uint32_t wm_test_back_window;
+
+static struct window_event gesture_event(
+	uint32_t type,uint64_t timestamp,int64_t x,int64_t y,uint32_t slot,
+	uint32_t source
+);
 
 static void check(bool condition,const char*message){
 	if(condition)return;
@@ -249,9 +266,27 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		if(length)memcpy(wm_test_regions,blob,length);
 		return 0;
 	}
+	if(!strcmp(method,"ManagerResolveGesture")){
+		mock->resolve_calls++;
+		if(mock->resolve_ealready_after&&
+			mock->resolve_calls>mock->resolve_ealready_after){
+			errno=EALREADY;
+			return -1;
+		}
+		return 0;
+	}
 	if(!strcmp(method,"ManagerBack")){
 		int64_t window=0;
+		int64_t gesture=0,revision=0,action=0;
 		if(window_fake_arg_int(args,"window",&window))wm_test_back_window=(uint32_t)window;
+		(void)window_fake_arg_int(args,"gesture",&gesture);
+		(void)window_fake_arg_int(args,"revision",&revision);
+		(void)window_fake_arg_int(args,"action",&action);
+		if(mock->back_count<sizeof(mock->backs)/sizeof(mock->backs[0]))
+			mock->backs[mock->back_count++]=(wm_back_record){
+				.window=(uint32_t)window,.gesture=(uint64_t)gesture,
+				.revision=(uint64_t)revision,.action=(uint32_t)action,
+			};
 		return 0;
 	}
 	if(wm_test_window_fixture&&!strcmp(method,"ManagerStatus")){
@@ -310,9 +345,12 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		ipcbus_write_key(writer,"epoch");ipcbus_write_int(writer,17);
 		ipcbus_write_key(writer,"revision");ipcbus_write_int(writer,1);
 		ipcbus_write_key(writer,"mode");ipcbus_write_string(writer,"buttons");
-		ipcbus_write_key(writer,"immersive");ipcbus_write_bool(writer,false);
-		ipcbus_write_key(writer,"handleVisible");ipcbus_write_bool(writer,true);
-		ipcbus_write_key(writer,"backHandler");ipcbus_write_bool(writer,false);
+		ipcbus_write_key(writer,"immersive");ipcbus_write_bool(writer,
+			window->navigation_immersive);
+		ipcbus_write_key(writer,"handleVisible");ipcbus_write_bool(writer,
+			window->navigation_handle_visible);
+		ipcbus_write_key(writer,"backHandler");ipcbus_write_bool(writer,
+			window->navigation_back_handler);
 		ipcbus_write_map_end(writer);
 		return gui_window_answer_finish(answer);
 	}
@@ -503,6 +541,15 @@ static void test_navigation_schema(void){
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer,"schema");ipcbus_write_int(&writer,2);
+	ipcbus_write_key(&writer,"epoch");ipcbus_write_int(&writer,4);
+	ipcbus_write_key(&writer,"revision");ipcbus_write_int(&writer,9);
+	ipcbus_write_key(&writer,"action");ipcbus_write_int(&writer,0);
+	ipcbus_write_key(&writer,"window");ipcbus_write_int(&writer,0);
+	ipcbus_write_key(&writer,"changes");ipcbus_write_int(&writer,0);
+	ipcbus_write_key(&writer,"mode");ipcbus_write_string(&writer,"buttons");
+	ipcbus_write_key(&writer,"immersive");ipcbus_write_bool(&writer,false);
+	ipcbus_write_key(&writer,"handleVisible");ipcbus_write_bool(&writer,true);
+	ipcbus_write_key(&writer,"backHandler");ipcbus_write_bool(&writer,false);
 	ipcbus_write_map_end(&writer);
 	int property=ipcbus_create_property_writer(owner,path,"NavigationState",
 		IPCBUS_PROP_READONLY,&writer,NULL,NULL);
@@ -526,8 +573,120 @@ static void test_back_timeout_target(void){
 	state.gesture_extra=&extra;
 	wm_test_back_window=0;
 	wm_gesture_back_timeout(&state);
+	check(mock.back_count==1,
+		"Back timeout sends a terminal callback to its waiting window");
 	check(wm_test_back_window==77,
 		"Back timeout cancels the original window after focus changes");
+	wm_test_window_fixture=false;
+}
+
+enum{
+	WM_TEST_NOTICE_BEGIN,
+	WM_TEST_NOTICE_UPDATE,
+	WM_TEST_NOTICE_END,
+};
+
+static struct window_event gesture_notice(
+	uint32_t kind,uint32_t contact,uint64_t timestamp,int64_t x,
+	uint64_t gesture,uint64_t revision,uint32_t window
+){
+	return (struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_GESTURE,
+		.window_id=window,
+		.gesture={
+			.gesture=gesture,.schema=1,.revision=revision,
+			.timestamp_ms=timestamp,.global_x=x,.global_y=1200,
+			.kind=kind,.slot=1,.source_kind=WINDOW_INPUT_SOURCE_TOUCHSCREEN,
+			.contact_type=contact,
+		},
+	};
+}
+
+static void test_gesture_claim_ealready(void){
+	static wm_state state;
+	static wm_action_mock mock;
+	wm_gesture_config config;
+	wm_gesture_state*gesture;
+	struct window_event event;
+	wm_mock_state_init(&state,&mock);
+	state.manager.manager_claimed=true;
+	wm_test_window_fixture=true;
+	wm_test_window_count=1;
+	wm_test_windows[0]=(gui_window_manager_window){
+		.id=88,.flags=WINDOW_STATE_VISIBLE,.desktop_id=1,.width=600,
+		.height=1000,.opacity=220,.navigation_revision=1,
+		.navigation_back_handler=true,
+	};
+	gesture=wm_gesture_state_get(&state,true);
+	wm_gesture_config_default(&config,1080,2400,160);
+	config.nav=SHELL_PREFS_NAV_GESTURES;
+	check(gesture&&wm_gesture_init(gesture,&config)==0,
+		"claim retry test initializes the gesture stream");
+	mock.resolve_ealready_after=1;
+	event=gesture_notice(WM_TEST_NOTICE_BEGIN,WINDOW_GESTURE_CONTACT_DOWN,
+		1,3,41,1,88);
+	check(wm_handle_gesture_notice(&state,&event)==0&&gesture->active,
+		"a predictive Back begin reaches the manager claim path");
+	event=gesture_notice(WM_TEST_NOTICE_UPDATE,WINDOW_GESTURE_CONTACT_MOTION,
+		2,90,41,1,88);
+	check(wm_handle_gesture_notice(&state,&event)==0&&gesture->active&&
+		mock.resolve_calls==1,
+		"the first predictive progress claim succeeds");
+	event=gesture_notice(WM_TEST_NOTICE_UPDATE,WINDOW_GESTURE_CONTACT_MOTION,
+		3,120,41,1,88);
+	check(wm_handle_gesture_notice(&state,&event)==0&&gesture->active&&
+		mock.resolve_calls==2,
+		"EALREADY on a repeated claim keeps the valid Back stream alive");
+	event=gesture_notice(WM_TEST_NOTICE_END,WINDOW_GESTURE_CONTACT_UP,
+		4,130,41,1,88);
+	check(wm_handle_gesture_notice(&state,&event)==0&&mock.resolve_calls==3,
+		"a repeated-claim stream still reaches its terminal commit");
+	wm_test_window_fixture=false;
+}
+
+static void test_back_begin_serialization(void){
+	static wm_state state;
+	static wm_action_mock mock;
+	wm_gesture_config config;
+	wm_gesture_state*gesture;
+	wm_gesture_extra extra={
+		.back_id=77,.back_opacity=200,.back_opacity_valid=true,
+		.back_waiting=true,.back_wait_gesture=9,.back_wait_revision=4,
+		.back_wait_edge=WINDOW_GESTURE_EDGE_LEFT,.back_wait_window=77,
+	};
+	struct window_event event;
+	wm_mock_state_init(&state,&mock);
+	state.manager.manager_claimed=true;
+	state.gesture_extra=&extra;
+	wm_test_window_fixture=true;
+	wm_test_window_count=2;
+	wm_test_windows[0]=(gui_window_manager_window){
+		.id=77,.flags=WINDOW_STATE_VISIBLE,.desktop_id=1,.width=600,
+		.height=1000,.opacity=200,.navigation_revision=4,
+		.navigation_back_handler=true,
+	};
+	wm_test_windows[1]=(gui_window_manager_window){
+		.id=88,.flags=WINDOW_STATE_VISIBLE,.desktop_id=1,.width=600,
+		.height=1000,.opacity=220,.navigation_revision=5,
+		.navigation_back_handler=true,
+	};
+	gesture=wm_gesture_state_get(&state,true);
+	wm_gesture_config_default(&config,1080,2400,160);
+	config.nav=SHELL_PREFS_NAV_GESTURES;
+	(void)wm_gesture_init(gesture,&config);
+	event=gesture_event(WINDOW_EVENT_TOUCH_DOWN,1,3,1200,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	event.window_id=88;
+	check(wm_handle_gesture(&state,&event)>=0,
+		"a second Back begin is accepted by the manager");
+	check(extra.back_wait_gesture==1&&extra.back_wait_window==88,
+		"a second Back begin captures its own completion target");
+	check(mock.back_count>=2&&mock.backs[0].window==77&&
+		mock.backs[0].action==WINDOW_GESTURE_ACTION_BACK_CANCEL&&
+		mock.backs[1].window==88&&
+		mock.backs[1].action==WINDOW_GESTURE_ACTION_BACK_BEGIN,
+		"a second Back begin drains the old completion window before capture");
+	wm_test_window_fixture=false;
 }
 
 static void test_activity_tracking(void){
@@ -1688,6 +1847,23 @@ static struct window_event gesture_event_source(
 	return event;
 }
 
+static struct window_event gesture_event_source_identity(
+	uint32_t type,uint64_t timestamp,int64_t x,int64_t y,uint32_t slot,
+	uint16_t bustype,uint16_t vendor,uint64_t instance,uint64_t generation
+){
+	struct window_event event=gesture_event_source(
+		type,timestamp,x,y,slot,bustype,vendor
+	);
+#ifdef WINDOW_EVENT_HAS_SOURCE_IDENTITY
+	event.input.source_instance=instance;
+	event.input.source_generation=generation;
+#else
+	(void)instance;
+	(void)generation;
+#endif
+	return event;
+}
+
 static void test_fullscreen_gestures(void){
 	wm_gesture_config config;
 	wm_gesture_state state;
@@ -1792,6 +1968,17 @@ static void test_fullscreen_gestures(void){
 		result.action==WM_GESTURE_BACK_CANCEL&&!state.active,
 		"diagonal edge travel into an exclusion cancels Back");
 	check(wm_gesture_set_exclusions(&state,&(wm_gesture_rect){
+		.x=500,.y=1000,.width=200,.height=300},1,1,6)==0,
+		"side reset test installs a second-contact exclusion");
+	event=gesture_event(WINDOW_EVENT_TOUCH_DOWN,1940,3,1200,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	(void)wm_gesture_feed(&state,&event,&result);
+	event=gesture_event(WINDOW_EVENT_TOUCH_DOWN,1941,550,1100,2,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	check(wm_gesture_feed(&state,&event,&result)==1&&
+		result.action==WM_GESTURE_BACK_CANCEL&&!state.active,
+		"a side-edge reset always terminates Back with CANCEL");
+	check(wm_gesture_set_exclusions(&state,&(wm_gesture_rect){
 		.x=0,.y=2370,.width=1080,.height=30},1,1,3)==0,
 		"bottom exclusion accepts a new revision");
 	event=gesture_event(WINDOW_EVENT_TOUCH_DOWN,1930,540,2390,1,
@@ -1806,17 +1993,23 @@ static void test_fullscreen_gestures(void){
 		"indirect pointer input never starts a system gesture");
 	check(wm_gesture_set_exclusions(&state,NULL,0,1,5)==0,
 		"cross-device contact test installs a fresh exclusion revision");
-	event=gesture_event_source(WINDOW_EVENT_TOUCH_DOWN,2100,540,2390,0,1,10);
+	event=gesture_event_source_identity(WINDOW_EVENT_TOUCH_DOWN,2100,540,2390,
+		0,1,10,1,1);
 	(void)wm_gesture_feed(&state,&event,&result);
-	event=gesture_event_source(WINDOW_EVENT_TOUCH_DOWN,2101,550,2390,0,1,11);
+	event=gesture_event_source_identity(WINDOW_EVENT_TOUCH_DOWN,2101,550,2390,
+		0,1,10,2,1);
 	(void)wm_gesture_feed(&state,&event,&result);
-	event=gesture_event_source(WINDOW_EVENT_TOUCH_MOTION,2110,540,2200,0,1,10);
+	event=gesture_event_source_identity(WINDOW_EVENT_TOUCH_MOTION,2110,540,2200,
+		0,1,10,1,1);
 	(void)wm_gesture_feed(&state,&event,&result);
-	event=gesture_event_source(WINDOW_EVENT_TOUCH_MOTION,2110,550,2200,0,1,11);
+	event=gesture_event_source_identity(WINDOW_EVENT_TOUCH_MOTION,2110,550,2200,
+		0,1,10,2,1);
 	(void)wm_gesture_feed(&state,&event,&result);
-	event=gesture_event_source(WINDOW_EVENT_TOUCH_UP,2120,550,2200,0,1,11);
+	event=gesture_event_source_identity(WINDOW_EVENT_TOUCH_UP,2120,550,2200,
+		0,1,10,2,1);
 	(void)wm_gesture_feed(&state,&event,&result);
-	event=gesture_event_source(WINDOW_EVENT_TOUCH_UP,2121,540,2200,0,1,10);
+	event=gesture_event_source_identity(WINDOW_EVENT_TOUCH_UP,2121,540,2200,
+		0,1,10,1,1);
 	check(wm_gesture_feed(&state,&event,&result)==1&&
 		result.action==WM_GESTURE_SPLIT,
 		"touchscreens with the same local slot keep distinct contacts");
@@ -2170,6 +2363,37 @@ static void test_exclusion_revision_fence(void){
 		"motion from the stale exclusion revision cannot commit Back");
 }
 
+static void test_output_physical_revision(void){
+	static wm_state state;
+	static wm_action_mock mock;
+	wm_gesture_config config;
+	wm_gesture_state*gesture;
+	struct window_event event;
+	window_fake*output;
+	wm_mock_state_init(&state,&mock);
+	state.running=true;
+	state.output_width=800;
+	state.output_height=600;
+	state.output_generation=1;
+	state.output_check_ms=0;
+	state.prefs.nav=SHELL_PREFS_NAV_GESTURES;
+	state.prefs.dpi=160;
+	gesture=wm_gesture_state_get(&state,true);
+	wm_gesture_config_default(&config,800,600,160);
+	config.nav=SHELL_PREFS_NAV_GESTURES;
+	(void)wm_gesture_init(gesture,&config);
+	event=gesture_event(WINDOW_EVENT_TOUCH_DOWN,1,3,300,1,
+		WINDOW_INPUT_SOURCE_TOUCHSCREEN);
+	(void)wm_gesture_feed(gesture,&event,&(wm_gesture_result){0});
+	output=(window_fake*)state.manager.opaque;
+	output->caps.width_mm=120;
+	output->caps.height_mm=70;
+	(void)wm_state_step(&state,0);
+	check(!gesture->active,
+		"a physical output-size revision cancels a retained gesture");
+	state.running=false;
+}
+
 static void test_replayed_touch_activity(void){
 	wm_state state={0};
 	struct window_event event={
@@ -2190,6 +2414,8 @@ int main(void){
 	test_activity_property();
 	test_navigation_schema();
 	test_back_timeout_target();
+	test_gesture_claim_ealready();
+	test_back_begin_serialization();
 	test_idle_poll_policy();
 	test_cursor_restack_contention();
 	test_claim_restart_race();
@@ -2218,6 +2444,7 @@ int main(void){
 	test_gesture_window_layout();
 	test_navigation_state_revision();
 	test_exclusion_revision_fence();
+	test_output_physical_revision();
 	test_replayed_touch_activity();
 	if(failures){
 		printf("window-manager selftest: %u failure(s)\n",failures);

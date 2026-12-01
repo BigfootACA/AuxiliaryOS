@@ -73,6 +73,8 @@ static struct window_event window_device_translate_input(const window_seat_event
 		event.input.source_vendor=source->source_id.vendor;
 		event.input.source_product=source->source_id.product;
 		event.input.source_version=source->source_id.version;
+		event.input.source_instance=source->source_instance;
+		event.input.source_generation=source->source_generation;
 	}
 	if(source->has_target){
 		event.flags|=WINDOW_EVENT_HAS_TARGET;
@@ -113,6 +115,8 @@ static struct window_event window_device_translate_gesture(
 			.source_vendor=source->gesture_source?source->gesture_source->id.vendor:0,
 			.source_product=source->gesture_source?source->gesture_source->id.product:0,
 			.source_version=source->gesture_source?source->gesture_source->id.version:0,
+			.source_instance=source->source_instance,
+			.source_generation=source->source_generation,
 			.contact_type=source->gesture_contact_type,
 			.target_frame=source->has_target?source->target.frame:0,
 		},

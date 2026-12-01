@@ -65,6 +65,8 @@ typedef struct wm_gesture_contact{
 	uint16_t source_vendor;
 	uint16_t source_product;
 	uint16_t source_version;
+	uint64_t source_instance;
+	uint64_t source_generation;
 	int64_t x;
 	int64_t y;
 	int64_t start_x;

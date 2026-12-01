@@ -99,6 +99,14 @@ window_seat_event window_seat_event_create(
 		event.source_id=source->id;
 		event.source_kind=source->kind;
 		event.has_source=true;
+		for(size_t index=0;index<seat->source_capacity;index++){
+			const window_seat_source*current=&seat->sources[index];
+			if(current->used&&current->device==source){
+				event.source_instance=current->source_instance;
+				event.source_generation=current->source_generation;
+				break;
+			}
+		}
 	}
 	if(input)event.input=*input;
 	return event;

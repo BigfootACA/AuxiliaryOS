@@ -615,6 +615,32 @@ static int wm_gesture_back(
 	wm_gesture_extra*extra=wm_gesture_extra_get(state,true);
 	uint32_t id=event->window_id;
 	if(!extra)return -1;
+	if(result->action==WM_GESTURE_BACK_BEGIN&&
+		extra->back_wait_gesture&&extra->back_wait_gesture!=result->gesture){
+		int back_error=0;
+		if(state->manager.manager_claimed&&extra->back_wait_revision&&
+			extra->back_wait_edge&&(extra->back_wait_window||extra->back_id))
+			back_error=gui_window_client_manager_back(
+				&state->manager,extra->back_wait_window?:extra->back_id,
+				extra->back_wait_gesture,extra->back_wait_revision,
+				WINDOW_GESTURE_ACTION_BACK_CANCEL,0,extra->back_wait_edge
+			);
+		if(back_error<0&&errno!=ENOTSUP&&errno!=ESTALE&&errno!=EPERM)
+			return -1;
+		if(extra->back_opacity_valid&&extra->back_id){
+			if(wm_manager_set_opacity(
+				state,extra->back_id,extra->back_opacity
+			)<0&&errno!=ENOENT)return -1;
+		}
+		extra->back_wait_gesture=0;
+		extra->back_wait_revision=0;
+		extra->back_wait_edge=0;
+		extra->back_wait_window=0;
+		extra->back_waiting=false;
+		extra->back_opacity_valid=false;
+		extra->back_id=0;
+		state->gesture_touches_cancelled=false;
+	}
 	if(result->action==WM_GESTURE_BACK_BEGIN&&id&&
 		!extra->back_opacity_valid){
 		gui_window_manager_window window;
@@ -807,6 +833,8 @@ int wm_handle_gesture_notice(wm_state*state,const struct window_event*event){
 	touch.input.source_vendor=event->gesture.source_vendor;
 	touch.input.source_product=event->gesture.source_product;
 	touch.input.source_version=event->gesture.source_version;
+	touch.input.source_instance=event->gesture.source_instance;
+	touch.input.source_generation=event->gesture.source_generation;
 	switch(event->gesture.contact_type){
 	case WINDOW_GESTURE_CONTACT_DOWN:touch.type=WINDOW_EVENT_TOUCH_DOWN;break;
 	case WINDOW_GESTURE_CONTACT_UP:touch.type=WINDOW_EVENT_TOUCH_UP;break;
@@ -836,11 +864,11 @@ int wm_handle_gesture_notice(wm_state*state,const struct window_event*event){
 			if(gui_window_client_manager_resolve_gesture(
 			&state->manager,event->gesture.gesture,true
 			)<0){
-				if(errno==ESTALE||errno==EPERM||errno==EALREADY){
+				if(errno==ESTALE||errno==EPERM){
 					wm_gesture_abort(state);
 					return 0;
 				}
-				return -1;
+				if(errno!=EALREADY)return -1;
 			}
 	return wm_gesture_dispatch(state,&touch,&result);
 }

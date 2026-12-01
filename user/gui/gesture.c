@@ -97,7 +97,9 @@ static bool gesture_contact_source_equal(
 		contact->source_bustype==event->input.source_bustype&&
 		contact->source_vendor==event->input.source_vendor&&
 		contact->source_product==event->input.source_product&&
-		contact->source_version==event->input.source_version;
+		contact->source_version==event->input.source_version&&
+		contact->source_instance==event->input.source_instance&&
+		contact->source_generation==event->input.source_generation;
 }
 
 static wm_gesture_contact*gesture_contact_for_event(
@@ -118,6 +120,8 @@ static wm_gesture_contact*gesture_contact_for_event(
 	free_contact->source_vendor=event->input.source_vendor;
 	free_contact->source_product=event->input.source_product;
 	free_contact->source_version=event->input.source_version;
+	free_contact->source_instance=event->input.source_instance;
+	free_contact->source_generation=event->input.source_generation;
 	return free_contact;
 }
 
@@ -151,6 +155,17 @@ static void gesture_result(
 		.edge=state->side_edge?(state->from_left?WINDOW_GESTURE_EDGE_LEFT:WINDOW_GESTURE_EDGE_RIGHT):0,
 		.peer_slot=peer,.progress_milli=progress,
 	};
+}
+
+static bool gesture_reset_result(
+	wm_gesture_state*state,wm_gesture_result*result
+){
+	bool cancel=state&&state->active&&state->side_edge;
+	if(cancel)gesture_result(
+		state,result,WM_GESTURE_BACK_CANCEL,state->primary_slot,0,0
+	);
+	wm_gesture_reset(state);
+	return cancel;
 }
 
 void wm_gesture_config_default(
@@ -319,8 +334,7 @@ int wm_gesture_feed(
 		contact=gesture_contact_for_event(state,event,true);
 		if(!contact)return 0;
 		if(gesture_excluded(state,event->input.global_x,event->input.global_y)){
-			wm_gesture_reset(state);
-			return 0;
+			return gesture_reset_result(state,result)?1:0;
 		}
 		if(!state->two_finger&&
 			((state->bottom_edge&&gesture_edge_contact(
@@ -329,7 +343,7 @@ int wm_gesture_feed(
 				state,false,event->input.global_y))))
 			state->two_finger=true;
 		else if(state->active&&!contact->active){
-			wm_gesture_reset(state);return 0;
+			return gesture_reset_result(state,result)?1:0;
 		}
 		contact->active=true;contact->x=contact->start_x=event->input.global_x;
 		contact->y=contact->start_y=event->input.global_y;contact->down_ms=now;
@@ -342,11 +356,7 @@ int wm_gesture_feed(
 	dx=gesture_delta(contact->x,contact->start_x);
 	dy=gesture_delta(contact->y,contact->start_y);
 	if(gesture_excluded(state,contact->x,contact->y)){
-		if(state->side_edge)
-			gesture_result(state,result,WM_GESTURE_BACK_CANCEL,
-				state->primary_slot,0,0);
-		wm_gesture_reset(state);
-		return result->action!=WM_GESTURE_NONE;
+		return gesture_reset_result(state,result)?1:0;
 	}
 	if(event->type==WINDOW_EVENT_TOUCH_MOTION){
 		if(state->side_edge){
@@ -394,11 +404,7 @@ int wm_gesture_feed(
 	dx=gesture_delta(contact->x,contact->start_x);
 	dy=gesture_delta(contact->y,contact->start_y);
 	if(gesture_excluded(state,contact->x,contact->y)){
-		if(state->side_edge)
-			gesture_result(state,result,WM_GESTURE_BACK_CANCEL,
-				state->primary_slot,0,0);
-		wm_gesture_reset(state);
-		return result->action!=WM_GESTURE_NONE;
+		return gesture_reset_result(state,result)?1:0;
 	}
 	revealed=gesture_is_revealed(state,now);
 	threshold=gesture_threshold(state);
