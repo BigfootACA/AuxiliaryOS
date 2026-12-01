@@ -196,7 +196,7 @@ static int vgpu_reconcile_output(
 			"virtio-gpu: scanout %u disconnect deferred: %s",
 			scanout,strerror(r)
 		);
-		else log_info("virtio-gpu: scanout %u disconnected",scanout);
+		else log_debug("virtio-gpu: scanout %u disconnected",scanout);
 		return r;
 	}
 	if(!dev){
@@ -255,7 +255,7 @@ void vgpu_hotplug_work(work_struct*work){
 			device*dev=gpu->outputs[i];
 			virtio_gpu_output*output=dev?dev->data:NULL;
 			if(output&&output->active){
-				log_info(
+				log_debug(
 					"virtio-gpu: scanout %u active %zux%zu, %zu modes, %"FMT_U64" frames",
 					i,output->mode.width,output->mode.height,output->mode_count,
 					output->present_count
@@ -264,7 +264,7 @@ void vgpu_hotplug_work(work_struct*work){
 			}
 		}
 		if(gpu->output_count!=active){
-			log_info(
+			log_debug(
 				"virtio-gpu: %zu/%u active scanouts after display change",
 				active,gpu->num_scanouts
 			);

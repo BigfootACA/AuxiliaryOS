@@ -187,7 +187,7 @@ def main():
         args.qemu, "-machine", *machine, "-display", f"vnc=unix:{vnc_path}",
         "-monitor", "none", "-no-reboot", "-nic", "none", "-dtb", str(dtb),
         "-kernel", str(args.kernel), "-initrd", str(args.initrd),
-        "-append", "loglevel=6 rdinit=/bin/sh usb_gadget_functions=adb",
+        "-append", "loglevel=7 rdinit=/bin/sh usb_gadget_functions=adb",
         "-chardev", f"socket,id=display_serial,path={serial}.sock,server=on,wait=off,logfile={serial}",
         "-serial", "chardev:display_serial", "-qmp", f"unix:{qmp_path},server=on,wait=off",
     ]
