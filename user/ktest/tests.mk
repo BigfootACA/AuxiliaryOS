@@ -741,6 +741,13 @@ $(O)/user/ktests/desktop-shell-notification-selftest.o:  $(O)/user/ktests/obj/us
 	@$(call objcopy-applet,desktop_shell_notification_selftest_main)
 ktests-aggregates += $(O)/user/ktests/desktop-shell-notification-selftest.o
 
+$(O)/user/ktests/esysmgr-config-selftest.o:  $(O)/user/ktests/obj/user/esysmgr/tests/config-selftest.c.o
+	@mkdir -p $(@D)
+	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
+	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
+	@$(call objcopy-applet,esysmgr_config_selftest_main)
+ktests-aggregates += $(O)/user/ktests/esysmgr-config-selftest.o
+
 $(O)/user/ktests/app-launcher-selftest.o:  $(O)/user/ktests/obj/user/app-launcher/tests/selftest.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"

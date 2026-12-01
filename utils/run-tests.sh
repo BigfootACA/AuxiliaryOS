@@ -2142,6 +2142,12 @@ expect_in "desktop-shell-taskbar" "$LOGDIR/desktop-shell-taskbar.log" \
 	'taskbar selftest: all checks passed' \
 	'pinned applications, running windows, activation and minimization model pass'
 
+run_case "esysmgr-config" 1 yes \
+	"loglevel=6 rdinit=/bin/esysmgr-config-selftest poweroff_after_test"
+expect_in "esysmgr-config" "$LOGDIR/esysmgr-config.log" \
+	'esysmgr config selftest: [1-9][0-9]* checks, 0 failures' \
+	'volatile secrets move into /data, retry after a failure and survive a confd restart'
+
 run_case "gui-accessibility" 1 yes \
 	"loglevel=6 rdinit=/bin/gui-accessibility-selftest poweroff_after_test"
 expect_in "gui-accessibility" "$LOGDIR/gui-accessibility.log" \

@@ -18,26 +18,85 @@
 #define CONFIG_FILE CONFIG_DIR "/config.json"
 #define SECRET_FILE CONFIG_DIR "/secrets.bin"
 #define SECRET_KEY CONFIG_DIR "/secrets.key"
+#define VOLATILE_DIR "/run/auxiliaryos"
+#define VOLATILE_FILE VOLATILE_DIR "/secrets.bin"
+#define VOLATILE_KEY VOLATILE_DIR "/secrets.key"
 
 static int config_bus=-1;
 static bool booted,ready,attached,dirty,busy;
 static bool secret_attempted;
+static bool volatile_live,volatile_failed;
+/* A failed move of the volatile store is tried again from this time on. */
+#define SECRET_RETRY_MS 5000U
+static uint64_t secret_retry;
 static uint64_t due;
 static dev_t device;
 static mgr_timer tick;
 
 static void config_done(int bus,int handle,const ipcbus_message*m,void*userdata);
 
+/* A key is made only when neither the store nor its key exists. */
+static bool secret_absent(const char*file,const char*key){
+	struct stat st;
+	return lstat(file,&st)<0&&errno==ENOENT&&lstat(key,&st)<0&&errno==ENOENT;
+}
+
+static void secret_volatile(void);
+
 static void secret_attach(void){
 	struct stat st;
-	bool create=false;
+	bool create=false,store_absent;
 	if(secret_attempted)return;
 	secret_attempted=true;
-	if(lstat(SECRET_FILE,&st)<0&&errno==ENOENT){
+	store_absent=lstat(SECRET_FILE,&st)<0&&errno==ENOENT;
+	if(store_absent){
 		if(lstat(SECRET_KEY,&st)<0&&errno==ENOENT)create=true;
+	}
+	/* A restarted confd forgot the volatile store; its files still hold this boot's secrets. */
+	if(!volatile_live&&lstat(VOLATILE_FILE,&st)==0){
+		volatile_failed=false;
+		secret_volatile();
+	}
+	if(volatile_live){
+		/*
+		 * A key without a store is what a stopped move leaves; confd reuses it.
+		 * confd keeps the volatile store when this fails, and the tick retries.
+		 */
+		if(conf_secret_migrate(config_bus,SECRET_FILE,SECRET_KEY,store_absent)<0){
+			mgr_log(LOG_ERR,"config: move volatile secrets to persistent storage: %s",
+				strerror(errno));
+			secret_attempted=false;
+			secret_retry=now_ms()+SECRET_RETRY_MS;
+			return;
+		}
+		volatile_live=false;
+		mgr_log(LOG_DEBUG,"config: volatile secrets moved to persistent storage");
+		return;
 	}
 	if(conf_secret_open(config_bus,SECRET_FILE,SECRET_KEY,create)<0)
 		mgr_log(LOG_ERR,"config: secret store unavailable: %s",strerror(errno));
+}
+
+/* Without persistent storage, secrets still work until reboot from RAM. */
+static void secret_volatile(void){
+	struct stat st;
+	if(volatile_live||volatile_failed)return;
+	volatile_failed=true;
+	if(mkdir(VOLATILE_DIR,0700)<0&&errno!=EEXIST)goto fail;
+	if(lstat(VOLATILE_DIR,&st)<0)goto fail;
+	if(!S_ISDIR(st.st_mode)||st.st_uid){
+		errno=EPERM;
+		goto fail;
+	}
+	if((st.st_mode&077)&&chmod(VOLATILE_DIR,0700)<0)goto fail;
+	if(conf_secret_open_volatile(config_bus,VOLATILE_FILE,VOLATILE_KEY,
+		secret_absent(VOLATILE_FILE,VOLATILE_KEY))<0)goto fail;
+	volatile_live=true;
+	volatile_failed=false;
+	mgr_log(LOG_DEBUG,"config: secrets kept in memory until persistent storage appears");
+	return;
+fail:
+	mgr_log(LOG_ERR,"config: volatile secret store unavailable: %s",strerror(errno));
 }
 
 static int config_call(const char*method,const char*path,bool wait){
@@ -102,13 +161,18 @@ static void config_tick(mgr_timer*t){
 	if(!shutting_down()&&booted&&ready&&!busy){
 		if(!storage()){
 			attached=false;
+			/* A volatile store whose move failed stays open for the next attach. */
+			if(volatile_live)secret_attempted=false;
 			if(secret_attempted){(void)conf_secret_lock(config_bus);secret_attempted=false;}
+			secret_volatile();
 		}
 		else if(!attached){
 			if(mkdir(CONFIG_DIR,0700)==0||errno==EEXIST){
 				secret_attach();
 				if(config_call("Load",CONFIG_FILE,false)==0)busy=true;
 			}
+		}else if(volatile_live&&!secret_attempted&&now_ms()>=secret_retry){
+			secret_attach();
 		}else if(dirty&&now_ms()>=due){
 			if(config_call("Save",CONFIG_FILE,false)==0)busy=true,dirty=false;
 		}
@@ -119,9 +183,16 @@ static void config_tick(mgr_timer*t){
 void config_unit_changed(unit*u){
 	if(!strcmp(u->name,"default")&&unit_active(u))booted=true;
 	if(strcmp(u->name,"confd"))return;
+	/* confd forgets an open store when it stops or starts again. */
+	if(u->status==STAT_STOPPED||u->status==STAT_RUNNING){
+		volatile_live=false;
+		volatile_failed=false;
+	}
 	if(u->status==STAT_STOPPED){ready=false;attached=false;secret_attempted=false;return;}
 	if(u->status!=STAT_RUNNING)return;
 	ready=true;attached=false;dirty=true;
+	/* A new confd has no store open: attach, and move a volatile one, again. */
+	secret_attempted=false;
 	if(config_bus<0){
 		if((config_bus=ipcbus_create())<0)return;
 		ipcbus_set_timeout(config_bus,10000);

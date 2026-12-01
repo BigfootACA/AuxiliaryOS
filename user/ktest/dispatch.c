@@ -38,6 +38,7 @@ int desktop_shell_mobile_history_selftest_main(int argc,char**argv);
 int desktop_shell_notification_selftest_main(int argc,char**argv);
 int desktop_shell_production_accessibility_selftest_main(int argc,char**argv);
 int desktop_shell_selftest_main(int argc,char**argv);
+int esysmgr_config_selftest_main(int argc,char**argv);
 int desktop_shell_task_preview_selftest_main(int argc,char**argv);
 int desktop_shell_taskbar_selftest_main(int argc,char**argv);
 int desktop_shell_wallpaper_selftest_main(int argc,char**argv);
@@ -151,6 +152,7 @@ static const multicall_applet applets[]={
 	{"devctl-selftest",devctl_selftest_main},
 	{"dlopen-selftest",dlopen_selftest_main},
 	{"efi-bus-selftest",efi_bus_selftest_main},
+	{"esysmgr-config-selftest",esysmgr_config_selftest_main},
 	{"file-manager-selftest",file_manager_selftest_main},
 #ifdef CONFIG_FUSE_FS
 	{"fuse-api-test",fuse_api_test_main},

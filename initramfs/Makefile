@@ -57,7 +57,8 @@ test-applets := app-launcher-selftest assistive-selftest \
 	desktop-shell-production-accessibility-selftest desktop-shell-selftest \
 	desktop-shell-task-preview-selftest desktop-shell-wallpaper-selftest \
 	desktop-shell-taskbar-selftest \
-	devctl-selftest dlopen-selftest efi-bus-selftest file-manager-selftest \
+	devctl-selftest dlopen-selftest efi-bus-selftest esysmgr-config-selftest \
+	file-manager-selftest \
 	gfx2d-scene gui-accessibility-selftest \
 	gui-activity-selftest gui-css-selftest gui-freetype-selftest \
 	gui-gfx2d-bench gui-gfx2d-selftest gui-i18n-selftest \
