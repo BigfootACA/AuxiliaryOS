@@ -184,7 +184,7 @@ int qca_uart_setup(struct hci_dev*hdev,uint8_t baud,enum qca_btsoc_type type,
 	if(type!=QCA_WCN7860&&type!=QCA_WCN7850)return ENOTSUP;
 	config.type=type==QCA_WCN7860?ELF_TYPE_PATCH:TLV_TYPE_PATCH;
 	if((r=qca_get_firmware_name(config.fwname,sizeof(config.fwname),type,version,patch,0,false)))return r;
-	dev_info(&hdev->dev,"firmware selector product=%#x soc=%#x rom=%#x patch=%s",
+	dev_debug(&hdev->dev,"firmware selector product=%#x soc=%#x rom=%#x patch=%s",
 		version.product_id,version.soc_id,version.rom_ver,config.fwname);
 	if((r=qca_download_firmware(hdev,&config)))return r;
 	msleep(10);
