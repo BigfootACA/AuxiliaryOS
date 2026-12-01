@@ -268,7 +268,8 @@ out:
 			spinlock_unlock_irqrestore(&g->lock,flags);
 		}
 		uint32_t dsts=dwc3_readl(g,DWC3_DSTS);
-		dev_info(g->dev,"DWC3 pullup status %d DSTS %#x link %u USB%u speed %u events %#x",
+		dev_debug(g->dev,
+			"DWC3 pullup status %d DSTS %#x link %u USB%u speed %u events %#x",
 			r,dsts,DWC3_DSTS_USBLNKST(dsts),
 			DWC3_DSTS_CONNECTSPD(dsts)>=DWC3_DSTS_SUPERSPEED?3U:2U,
 			DWC3_DSTS_CONNECTSPD(dsts),dwc3_readl(g,DWC3_GEVNTCOUNT(0)));
@@ -516,7 +517,7 @@ void dwc3_state_trace(dwc3_gadget*g,const char*why){
 		(unsigned)g->gadget.speed,dctl,dsts,phy,e1,
 		g->eps[2].resource_index,cmd1,e2,g->eps[3].resource_index,cmd2,gtx0,gtx1);
 	if(length<=0)return;
-	dev_info(g->dev,"%s",line);
+	dev_debug(g->dev, "%s", line);
 	if(length<(int)sizeof(line)-1){
 		line[length++]='\n';
 		line[length]=0;
@@ -748,7 +749,8 @@ dwc3_gadget*dwc3_gadget_create(device*dev,void*base,size_t length){
 		r=ENOMEM;
 		goto fail;
 	}
-	dev_info(dev,"DWC3 EP0 DMA: coherent %u TRB %#llx SETUP %#llx data %#llx",
+	dev_debug(dev,
+		"DWC3 EP0 DMA: coherent %u TRB %#llx SETUP %#llx data %#llx",
 		dma_is_coherent(g->dma_dev),(unsigned long long)g->ep0_trbs_dma,
 		(unsigned long long)g->control_dma,(unsigned long long)g->setup_dma);
 	g->bounce=dma_alloc_coherent(g->dma_dev,DWC3_BOUNCE_SIZE,&g->bounce_dma);

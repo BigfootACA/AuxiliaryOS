@@ -44,7 +44,7 @@ static int dwc3_test_roles(void *argument)
 		restore = EIO;
 	if (restore)
 		r = restore;
-	log_info("DWC3 dual-role hardware test: %u transitions, %u checks, status %d",
+	log_debug("DWC3 dual-role hardware test: %u transitions, %u checks, status %d",
 		 transitions, checks, r);
 	usb_role_switch_put(sw);
 	return r;

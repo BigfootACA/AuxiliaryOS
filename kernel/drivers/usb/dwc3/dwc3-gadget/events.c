@@ -26,7 +26,7 @@ static void dwc3_ep0_handle_setup_event(dwc3_gadget*g){
 	mem_barrier();
 	memcpy(&control,g->control,sizeof(control));
 	if(g->setup_trace_count<12U){
-		dev_info(
+		dev_debug(
 			g->dev,
 			"DWC3 EP0 setup %u: type %#x request %#x value %#x index %#x length %u TRB size %#x control %#x",
 			g->setup_trace_count,
@@ -142,8 +142,10 @@ static void dwc3_ep0_endpoint_event(dwc3_gadget*g,unsigned physical,unsigned eve
 			if(g->ep0_state==DWC3_EP0_SETUP&&!(status&DWC3_DEPEVT_STATUS_BUSERR)&&
 				(__atomic_load_n(&g->ep0_trbs[0].ctrl,__ATOMIC_ACQUIRE)&DWC3_TRB_CTRL_HWO)){
 				if(g->stale_setup_count<8U){
-					dev_info(g->dev,"DWC3 ignored completion for owned SETUP TRB: ep %u status %#x",
-						physical,status);
+					dev_debug(
+						g->dev,
+						"DWC3 stale SETUP TRB: ep %u status %#x",
+						physical, status);
 					g->stale_setup_count++;
 				}
 				break;
@@ -360,7 +362,7 @@ static void dwc3_process_event(dwc3_gadget*g,uint32_t raw){
 	__atomic_add_fetch(&g->event_count_total,1,__ATOMIC_RELAXED);
 	if(g->event_trace_count<24U){
 		uint32_t dsts=dwc3_readl(g,DWC3_DSTS);
-		dev_info(
+		dev_debug(
 			g->dev,
 			"DWC3 event raw %#x device %u endpoint %u event %u status %u parameter %#x DSTS %#x link %u USB%u speed %u",
 			raw,raw&1U,(raw>>1)&0x1fU,(raw>>(raw&1U?8:6))&0xfU,
@@ -460,7 +462,9 @@ static bool dwc3_worker_recover(dwc3_gadget*g){
 		return false;
 	}
 	__atomic_store_n(&g->command_log_count,0,__ATOMIC_RELAXED);
-	if(suppressed)dev_notice(g->dev,"DWC3 suppressed %u repeated failure messages",suppressed);
+	if (suppressed)
+		dev_debug(g->dev, "DWC3 suppressed %u repeated failure messages",
+			  suppressed);
 	usb_gadget_udc_reset(&g->gadget);
 	return true;
 }
