@@ -111,8 +111,7 @@ def restart_without_assistive(guest):
         for _ in Wait("old desktop-session exits", timeout=30).poll(
                 guest.wait_diagnostics):
             state = guest.command(
-                f"if [ -r /proc/{supervisor}/stat ] && "
-                f"[ \"$(awk '{{print $3}}' /proc/{supervisor}/stat)\" != Z ]; "
+                f"if [ -e /proc/{supervisor} ]; "
                 "then echo LIVE; else echo GONE; fi")
             if "GONE" in state:
                 stopped = True
@@ -122,8 +121,7 @@ def restart_without_assistive(guest):
             for _ in Wait("old desktop-session is reaped", timeout=10).poll(
                     guest.wait_diagnostics):
                 state = guest.command(
-                    f"if [ -r /proc/{supervisor}/stat ] && "
-                    f"[ \"$(awk '{{print $3}}' /proc/{supervisor}/stat)\" != Z ]; "
+                    f"if [ -e /proc/{supervisor} ]; "
                     "then echo LIVE; else echo GONE; fi")
                 if "GONE" in state:
                     stopped = True
@@ -241,7 +239,7 @@ def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
                 snapshot["state"].get("blocked_hard", False)
             assert_tile_value(tree, "WiFi", wifi_tile_value(snapshot))
             guest.click(300, 100)
-            for _ in Wait("WiFi quick setting method and event").poll(
+            for _ in Wait("WiFi quick setting method and event", timeout=30).poll(
                     guest.wait_diagnostics):
                 current = wifi_state(guest)
                 if current:
@@ -255,7 +253,7 @@ def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
             else:
                 raise AssertionError("WiFi quick setting did not change rfkill state")
             guest.click(300, 100)
-            for _ in Wait("WiFi quick setting restore").poll(
+            for _ in Wait("WiFi quick setting restore", timeout=30).poll(
                     guest.wait_diagnostics):
                 current = wifi_state(guest)
                 if current:
@@ -308,7 +306,7 @@ def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
             before = adapters[0]["Powered"]
             assert_tile_value(tree, "Bluetooth", bluetooth_tile_value(initial))
             guest.click(300, 100)
-            for _ in Wait("Bluetooth quick setting method").poll(
+            for _ in Wait("Bluetooth quick setting method", timeout=30).poll(
                     guest.wait_diagnostics):
                 current_state = bluetooth_state(guest)
                 current = current_state.get("Adapters", [])
@@ -320,7 +318,7 @@ def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
             else:
                 raise AssertionError("Bluetooth quick setting did not change Powered")
             guest.click(300, 100)
-            for _ in Wait("Bluetooth quick setting restore").poll(
+            for _ in Wait("Bluetooth quick setting restore", timeout=30).poll(
                     guest.wait_diagnostics):
                 current_state = bluetooth_state(guest)
                 current = current_state.get("Adapters", [])

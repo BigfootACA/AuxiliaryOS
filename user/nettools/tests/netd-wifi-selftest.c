@@ -156,6 +156,8 @@ int main(void){
 	n.nlinks=1;
 
 	check(!netd_wifi_poll(&n)&&n.nwifi==1&&n.wifi[0].present,"a listed radio is taken up");
+	check(!n.wifi[0].blocked_soft&&!n.wifi[0].blocked_hard,
+		"a radio with a null Rfkill link remains unblocked");
 	check(!netd_wifi_poll(&n)&&n.wifi[0].present&&n.wifi[0].info_prop>=0,
 		"a radio the kernel still lists is kept on the next poll");
 	rfkill_mode=1;

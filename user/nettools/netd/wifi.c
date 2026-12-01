@@ -497,8 +497,16 @@ static int wifi_probe(netd*n,const char*phy){
 	if(link)(void)netd_link_set_kind(n,link,"wifi");
 	(void)wifi_security_read(n,w);
 	r=wifi_state_read(n,w,&publish);
-	if(r)return r;
-	if(wifi_rfkill_read(n,w))publish=true;
+	if(r){
+		wifi_destroy(n,w);w->present=false;
+		return r;
+	}
+	r=wifi_rfkill_read(n,w);
+	if(r<0){
+		wifi_destroy(n,w);w->present=false;
+		return -r;
+	}
+	if(r)publish=true;
 	if(w->info_prop<0){
 		if((r=wifi_create_objects(n,w)))return r;
 		publish=true;
@@ -698,6 +706,18 @@ int netd_wifi_disconnect(netd*n,netd_wifi*wifi){
 	return r;
 }
 
+static int wifi_rfkill_set(netd*n,netd_wifi*w,bool blocked){
+	ipcbus_value*value;
+	char path[IPCBUS_PATH_MAX];
+	int r;
+	if((r=wifi_radio(n,w,path,sizeof(path))))return r;
+	if(!path[0])return EOPNOTSUPP;
+	value=ipcbus_value_bool(blocked);
+	if(!value)return ENOMEM;
+	r=ipcbus_write_property(n->bus,path,"SoftBlocked",value)<0?errno:0;
+	ipcbus_value_free(value);
+	return r;
+}
 static int wifi_error(ipcbus_call*call,int error,const char*message){
 	return netd_call_error(call,error,message);
 }
@@ -882,17 +902,18 @@ static int wifi_set_credential(netd*n,netd_wifi*w,ipcbus_call*call,
 static int wifi_set_blocked(netd*n,netd_wifi*w,ipcbus_call*call,
 	const ipcbus_message*msg){
 	bool blocked;
-	char path[IPCBUS_PATH_MAX],operation[NETD_PATH_MAX];
-	ipcbus_value*args;
+	char operation[NETD_PATH_MAX];
 	cJSON*reply;
 	int r;
 	if(!ipcbus_view_bool(ipcbus_view_get(msg->value,"blocked"),&blocked))
 		return wifi_error(call,EINVAL,"blocked");
-	if((r=wifi_radio(n,w,path,sizeof(path))))return wifi_error(call,r,"rfkill");
-	if(!(args=ipcbus_value_bool(blocked)))return wifi_error(call,ENOMEM,"rfkill");
-	r=ipcbus_write_property(n->bus,path,"SoftBlocked",args)<0?errno:0;
-	ipcbus_value_free(args);
+	r=wifi_rfkill_set(n,w,blocked);
 	if(r)return wifi_error(call,r,"rfkill");
+	/* Read back the accepted kernel state before publishing it to clients. */
+	r=wifi_rfkill_read(n,w);
+	if(r<0)return wifi_error(call,-r,"rfkill state");
+	if(r>0&&(r=wifi_publish_state(n,w,"state-changed")))
+		return wifi_error(call,r,"rfkill state");
 	if((r=netd_operation_action(n,"wifi-block",w->id,"done",operation,
 		sizeof(operation))))return wifi_error(call,r,"rfkill");
 	if(!(reply=cJSON_CreateObject()))return wifi_error(call,ENOMEM,"rfkill");
