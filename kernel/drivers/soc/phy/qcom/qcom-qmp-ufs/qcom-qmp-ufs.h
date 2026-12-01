@@ -156,6 +156,7 @@ typedef struct qcom_qmp_ufs{
 	bool legacy;
 	bool clocks_enabled;
 	bool regulators_enabled;
+	bool domain_enabled;
 	bool powered;
 	bool phy_registered;
 	bool symbol_provider_registered;

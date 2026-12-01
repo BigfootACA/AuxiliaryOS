@@ -112,6 +112,7 @@ static int qmp_ufs_release(qcom_qmp_ufs*qmp){
 	}
 	if(qmp->powered)qmp_ufs_phy_power_off(&qmp->lane);
 	if(qmp->ufs_reset)qmp_ufs_phy_exit(&qmp->lane);
+	if(qmp->domain_enabled)(void)regulator_disable(qmp->vregs[2]),qmp->domain_enabled=false;
 	if((r=qmp_ufs_unregister_symbol_clocks(qmp))!=0)return r;
 	qmp_ufs_put_resources(qmp);
 	qmp->mode=PHY_MODE_INVALID,qmp->gear=0;
@@ -127,6 +128,17 @@ static int qmp_ufs_probe(device*dev){
 	if((r=qmp_ufs_parse_resources(qmp))!=0)goto fail;
 	if((r=qmp_ufs_validate(qmp))!=0)goto fail;
 	if((r=qmp_ufs_get_resources(qmp))!=0)goto fail;
+	/*
+	 * vdd-phy-gdsc is the PHY's power domain, which the upstream binding
+	 * powers from probe on. The host resets the UFS block before it powers
+	 * the PHY on, and a reset does not reach a collapsed domain: state an
+	 * earlier kernel left there, such as one handing over by kexec, would
+	 * survive. Hold the domain on for the life of the PHY.
+	 */
+	if(qmp->vregs[2]){
+		if((r=regulator_enable(qmp->vregs[2]))!=0)goto fail;
+		qmp->domain_enabled=true;
+	}
 	if((r=qmp_ufs_register_symbol_clocks(qmp))!=0)goto fail;
 	if((r=qmp_ufs_register_phy(qmp))!=0)goto fail;
 	dev_info(dev,"QMP UFS PHY (%u lane%s, HS-G%u)",qmp->cfg->lanes,qmp->cfg->lanes==1?"":"s",qmp->cfg->max_supported_gear);

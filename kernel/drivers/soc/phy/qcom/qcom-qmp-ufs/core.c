@@ -108,12 +108,18 @@ static int qmp_ufs_enable_clocks(qcom_qmp_ufs*qmp){
 /* vdd-phy-gdsc, vdda-refgen, vdda-qref, then the table's vdda-phy and vdda-pll. */
 static const unsigned qmp_ufs_vreg_order[QMP_UFS_MAX_VREGS]={2,4,3,0,1};
 
+/* A rail power on and off switch: not the domain probe holds for the PHY's life. */
+static bool qmp_ufs_vreg_switched(const qcom_qmp_ufs*qmp,unsigned index){
+	if(index>=QMP_UFS_MAX_VREGS||!qmp->vregs[index])return false;
+	return index!=2||!qmp->domain_enabled;
+}
+
 void qmp_ufs_disable_regulators(qcom_qmp_ufs*qmp){
 	unsigned total=QMP_UFS_MAX_VREGS;
 	if(!qmp->regulators_enabled)return;
 	while(total--){
 		unsigned index=qmp_ufs_vreg_order[total];
-		if(index>=QMP_UFS_MAX_VREGS||!qmp->vregs[index])continue;
+		if(!qmp_ufs_vreg_switched(qmp,index))continue;
 		(void)regulator_disable(qmp->vregs[index]);
 	}
 	qmp->regulators_enabled=false;
@@ -123,11 +129,11 @@ int qmp_ufs_enable_regulators(qcom_qmp_ufs*qmp){
 	int r;
 	for(unsigned i=0;i<ARRAY_SIZE(qmp_ufs_vreg_order);i++){
 		unsigned index=qmp_ufs_vreg_order[i];
-		if(index>=QMP_UFS_MAX_VREGS||!qmp->vregs[index])continue;
+		if(!qmp_ufs_vreg_switched(qmp,index))continue;
 		if((r=regulator_enable(qmp->vregs[index]))==0)continue;
 		while(i--){
 			unsigned previous=qmp_ufs_vreg_order[i];
-			if(previous<QMP_UFS_MAX_VREGS&&qmp->vregs[previous])
+			if(qmp_ufs_vreg_switched(qmp,previous))
 				(void)regulator_disable(qmp->vregs[previous]);
 		}
 		return r;
