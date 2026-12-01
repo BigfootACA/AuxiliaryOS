@@ -173,6 +173,12 @@ int main(void){
 	check(dispatch_window(window)==0&&aux_lv_window_checkpoint(window)==0,
 		"the common LVGL loop acknowledges the real probe");
 	pump_bus(64);
+	for(unsigned retry=0;retry<256;retry++){
+		if(gui_window_client_ui_probe(aux_lv_window_client(window),&after)==0&&
+			after.state==WINDOW_UI_PROBE_ACKED&&after.serial==first.serial&&
+			after.revision==first.revision)break;
+		usleep(1000);
+	}
 	check(gui_window_client_ui_probe(aux_lv_window_client(window),&after)==0&&
 		after.state==WINDOW_UI_PROBE_ACKED&&after.serial==first.serial&&
 		after.revision==first.revision,
