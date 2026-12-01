@@ -47,7 +47,8 @@ static const lv_image_dsc_t*portal_icon(const char*name){
 /* Size like the other apps; aux_m3_dp() and the theme styles use this density. */
 uint32_t portal_ui_dpi(const gui_window_caps*caps,shell_prefs*prefs){
 	uint32_t detected=0,dpi;
-	shell_prefs_init(prefs);(void)shell_prefs_load(prefs,NULL);
+	shell_prefs_init(prefs);
+	(void)shell_prefs_load(prefs,NULL);
 	if(gui_window_caps_dpi(caps,&detected)<0)detected=0;
 	dpi=shell_prefs_resolve_dpi(prefs->dpi,detected);
 	shell_prefs_set_ui_dpi(dpi);
