@@ -100,6 +100,9 @@ run_case(){
 		return 0
 	fi
 	if [ "$name" = rtc ];then
+		if grep -aqE 'INFO: selftest: (starting|finished) x86-rtc([[:space:]]|$)|INFO: selftest: CLOCK_REALTIME matches the CMOS RTC after task init (passed|skipped)|INFO: x86-rtc-test: x86 RTC realtime self test passed' "$log";then
+			return 1
+		fi
 		grep -aqE 'selftest summary: [1-9][0-9]* passed, 0 failed' "$log"||return 1
 		return 0
 	fi
