@@ -303,14 +303,7 @@ int mhi_boot_step(mhi_controller*c,uint64_t now){
 		case MHI_BOOT_MISSION:
 			if((h->ee!=MHI_EE_AMSS&&h->ee!=MHI_EE_WFW)||h->state!=MHI_STATE_M0)
 				break;
-			/* As Linux on M0 in mission mode: the new image learns the free event slots. */
-			for(unsigned i=0;i<h->num_events;i++){
-				mhi_ring*ring=&h->events[i].ring;
-				r=mhi_write_db(c,h->erdb+i*8,mhi_ring_ptr(ring,ring->wp));
-				if(r)
-					return mhi_fail(h,r);
-			}
-			r=mhi_write_db(c,h->chdb+MHI_DEV_WAKE_DB*8,1);
+			r=mhi_ring_m0_doorbells(c);
 			if(r)
 				return mhi_fail(h,r);
 			h->phase=MHI_BOOT_RUNNING;

@@ -172,6 +172,27 @@ static int mhi_process_tx_event(mhi_controller*c,unsigned event_ring,const mhi_r
 	return 0;
 }
 
+/*
+ * As Linux mhi_pm_m0_transition: on every M0 in mission mode, ring the event
+ * rings, device wake and a non-empty command ring, so a new image sees them.
+ */
+int mhi_ring_m0_doorbells(mhi_controller*c){
+	mhi_host*h=c->host;
+	int r;
+	for(unsigned i=0;i<h->num_events;i++){
+		mhi_ring*ring=&h->events[i].ring;
+		r=mhi_write_db(c,h->erdb+i*8,mhi_ring_ptr(ring,ring->wp));
+		if(r)
+			return r;
+	}
+	r=mhi_write_db(c,h->chdb+MHI_DEV_WAKE_DB*8,1);
+	if(r)
+		return r;
+	if(h->command.rp!=h->command.wp)
+		r=mhi_write_db(c,CRDB,mhi_ring_ptr(&h->command,h->command.wp));
+	return r;
+}
+
 static int mhi_process_event(mhi_controller*c,unsigned ring,const mhi_ring_element*event){
 	mhi_host*h=c->host;
 	unsigned type=(le32toh(event->dword[1])>>16)&0xff;
@@ -181,6 +202,8 @@ static int mhi_process_event(mhi_controller*c,unsigned ring,const mhi_ring_eleme
 			if(value==MHI_STATE_SYS_ERR)return EIO;
 			if(value>MHI_STATE_BHI)return EBADMSG;
 			h->state=value;
+			if(value==MHI_STATE_M0&&(h->ee==MHI_EE_AMSS||h->ee==MHI_EE_WFW))
+				return mhi_ring_m0_doorbells(c);
 			return 0;
 		case MHI_PKT_TYPE_EE_EVENT:
 			if(value>MHI_EE_FP)return EIO;

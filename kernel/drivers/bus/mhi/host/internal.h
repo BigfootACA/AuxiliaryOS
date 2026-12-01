@@ -140,6 +140,7 @@ extern void mhi_set_context(mhi_context*ctx,const mhi_ring*ring);
 extern int mhi_init_mmio(mhi_controller*c);
 extern int mhi_fw_load_handler(mhi_controller*c);
 extern int mhi_boot_step(mhi_controller*c,uint64_t now);
+extern int mhi_ring_m0_doorbells(mhi_controller*c);
 extern int mhi_free_firmware(mhi_controller*c);
 extern int mhi_rddm_alloc(mhi_controller*c);
 extern int mhi_rddm_program(mhi_controller*c);
