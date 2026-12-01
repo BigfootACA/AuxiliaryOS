@@ -170,16 +170,14 @@ int main(void){
 		first.state==WINDOW_UI_PROBE_PENDING,
 		"a fresh visible input arms a new retained probe");
 
-	check(dispatch_window(window)==0&&aux_lv_window_checkpoint(window)==0,
-		"the common LVGL loop acknowledges the real probe");
-	pump_bus(64);
-	for(unsigned retry=0;retry<5000;retry++){
-		pump_bus(1);
-		if(gui_window_client_ui_probe(aux_lv_window_client(window),&after)==0&&
-			after.state==WINDOW_UI_PROBE_ACKED&&after.serial==first.serial&&
-			after.revision==first.revision)break;
-		usleep(1000);
+	{
+		int checkpoint_r=dispatch_window(window)==0?aux_lv_window_checkpoint(window):-1;
+		check(checkpoint_r==0,
+			"the common LVGL loop acknowledges the real probe");
 	}
+	check(gui_window_client_ui_checkpoint(
+		aux_lv_window_client(window),first.attachment,first.serial,NULL)==0,
+		"the UI thread acknowledges the exact production probe ticket");
 	check(gui_window_client_ui_probe(aux_lv_window_client(window),&after)==0&&
 		after.state==WINDOW_UI_PROBE_ACKED&&after.serial==first.serial&&
 		after.revision==first.revision,
