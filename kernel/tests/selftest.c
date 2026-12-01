@@ -359,7 +359,7 @@ static int selftest_selection_test(void){
 		!selftest_driver_selected(&entry,"other,fault-probe,last",false))return EIO;
 	entry.flags=SELFTEST_DRIVER;
 	if(!selftest_driver_selected(&entry,"all",true))return EIO;
-	log_info("selftest selection: 7 checks, 0 failures");
+	log_debug("selftest selection: 7 checks, 0 failures");
 	return 0;
 }
 REGISTER_DRIVER_SELFTEST(selftest_selection,"selftest-selection","Explicit selftest selection",
