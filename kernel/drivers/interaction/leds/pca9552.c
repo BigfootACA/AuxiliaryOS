@@ -159,13 +159,16 @@ static int pca9552_probe(i2c_client*client,const i2c_device_id*id){
 		if((r=led_device_register(&entry->led))!=0){
 			if(pca9552_unregister_leds(chip)!=0){
 				/*
-				 * A failed probe is never removed, so the LEDs still
-				 * registered keep the chip: it is left in place, and
-				 * marked so a second probe of this client refuses.
+				 * A failed probe unbinds the client, and an adapter
+				 * teardown then frees it under the LEDs still
+				 * registered. Stay bound with those LEDs instead:
+				 * remove, which the adapter teardown calls first,
+				 * finishes the unwind or refuses.
 				 */
 				client->data=chip;
-				dev_err(&chip->dev,"LEDs left registered after a failed probe");
-				return r;
+				dev_err(&chip->dev,"LED %u: %s; %u LEDs will not unregister, kept bound",
+					index,strerror(r),chip->registered);
+				return 0;
 			}
 			free(chip);
 			return r;
