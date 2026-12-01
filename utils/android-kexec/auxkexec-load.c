@@ -492,9 +492,16 @@ int main(int argc, char **argv)
 	printf("tree      [%#" PRIx64 ", %#" PRIx64 ")\n", dtb_addr, dtb_addr + fdt_totalsize(fdt));
 	printf("bootargs  %s\n", cmdline);
 	printf("regions   %d memory, %d reserved\n", memory_count, reserved_count);
-	if (image_addr + image_size > dtb_addr) {
-		fputs("the Image runs into the tree\n", stderr);
-		return 1;
+	{
+		uint64_t ie = ALIGN_UP(image_addr + image_size, SZ_4K);
+		uint64_t te = ALIGN_UP(dtb_addr + fdt_totalsize(fdt), SZ_4K);
+		uint64_t re = ALIGN_UP(initrd_addr + initrd.len, SZ_4K);
+
+		if ((image_addr < te && dtb_addr < ie) || (image_addr < re && initrd_addr < ie) ||
+		    (dtb_addr < re && initrd_addr < te)) {
+			fputs("the Image, the tree and the initramfs overlap\n", stderr);
+			return 1;
+		}
 	}
 	if (check_range("Image", image_addr, ALIGN_UP(image_addr + image_size, SZ_4K)) ||
 	    check_range("initramfs", initrd_addr, ALIGN_UP(initrd_addr + initrd.len, SZ_4K)) ||
