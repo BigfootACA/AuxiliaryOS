@@ -21,6 +21,7 @@
 #include <linux/miscdevice.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/of.h>
 #include <linux/reboot.h>
 #include <linux/slab.h>
 #include <linux/syscore_ops.h>
@@ -32,6 +33,7 @@
 #include <asm/daifflags.h>
 #include <asm/memory.h>
 #include <asm/pgtable-hwdef.h>
+#include <asm/sections.h>
 #include <asm/sysreg.h>
 #include <asm/tlbflush.h>
 #include "auxkexec.h"
@@ -244,11 +246,6 @@ static bool addr_in_ranges(u64 addr)
 	return false;
 }
 
-/*
- * Every destination page must be one no device can be writing to: part of
- * the kernel image or a memblock reservation (PageReserved), never a page the
- * allocator handed out, which could be a live DMA buffer.
- */
 static bool claimed(unsigned long pfn)
 {
 	for (unsigned int i = 0; i < claim_count; i++)
@@ -257,18 +254,75 @@ static bool claimed(unsigned long pfn)
 	return false;
 }
 
+/*
+ * The reserved memory a destination may take: what the bootloader loaded
+ * and the running kernel is done with, its own Image and its initramfs.
+ * Every other reservation (CMA, carveouts, memory lent to the TZ or a VM)
+ * belongs to someone who may still use it.
+ */
+static struct auxkexec_claim boot_blocks[2];
+static unsigned int boot_block_count;
+
+static bool chosen_u64(struct device_node *chosen, const char *name, u64 *v)
+{
+	int len;
+	const __be32 *p = of_get_property(chosen, name, &len);
+
+	if (!p || (len != 4 && len != 8))
+		return false;
+	*v = of_read_number(p, len / 4);
+	return true;
+}
+
+static void find_boot_blocks(void)
+{
+	struct device_node *chosen = of_find_node_by_path("/chosen");
+	u64 start, end;
+
+	boot_block_count = 0;
+	start = __pa_symbol(_text);
+	end = __pa_symbol(_end);
+	boot_blocks[boot_block_count++] = (struct auxkexec_claim){
+		PHYS_PFN(start), PHYS_PFN(PAGE_ALIGN(end)) - PHYS_PFN(start),
+	};
+	if (chosen && chosen_u64(chosen, "linux,initrd-start", &start) &&
+	    chosen_u64(chosen, "linux,initrd-end", &end) && end > start)
+		boot_blocks[boot_block_count++] = (struct auxkexec_claim){
+			PHYS_PFN(start), PHYS_PFN(PAGE_ALIGN(end)) - PHYS_PFN(start),
+		};
+	of_node_put(chosen);
+}
+
+static bool in_boot_block(unsigned long pfn)
+{
+	for (unsigned int i = 0; i < boot_block_count; i++)
+		if (pfn >= boot_blocks[i].pfn && pfn < boot_blocks[i].pfn + boot_blocks[i].nr)
+			return true;
+	return false;
+}
+
+/*
+ * Every destination page must be one nothing else can be using: claimed
+ * from the allocator, or reserved inside a boot block. PageReserved alone
+ * proves neither ownership nor the absence of DMA.
+ */
+static bool destination_ok(unsigned long pfn)
+{
+	if (!pfn_valid(pfn))
+		return false;
+	if (claimed(pfn))
+		return true;
+	return PageReserved(pfn_to_page(pfn)) && in_boot_block(pfn);
+}
+
 static int check_destinations(void)
 {
 	for (unsigned int i = 0; i < range_count; i++)
-		for (u64 pa = ranges[i].start; pa < ranges[i].end; pa += PAGE_SIZE) {
-			unsigned long pfn = PHYS_PFN(pa);
-
-			if (!pfn_valid(pfn) ||
-			    !(PageReserved(pfn_to_page(pfn)) || claimed(pfn))) {
-				pr_err("auxkexec: destination page %#llx is neither reserved nor claimed\n", pa);
+		for (u64 pa = ranges[i].start; pa < ranges[i].end; pa += PAGE_SIZE)
+			if (!destination_ok(PHYS_PFN(pa))) {
+				pr_err("auxkexec: destination page %#llx is neither claimed nor in a boot block\n", pa);
 				return -EADDRINUSE;
 			}
-		}
 	return 0;
 }
 
@@ -290,6 +344,11 @@ static int claim_destinations(void)
 			if (!pfn_valid(pfn))
 				return -EFAULT;
 			if (PageReserved(pfn_to_page(pfn))) {
+				if (!in_boot_block(pfn)) {
+					pr_err("auxkexec: destination page %#llx is reserved outside the boot blocks\n",
+					       (u64)PFN_PHYS(pfn));
+					return -EADDRINUSE;
+				}
 				pfn++;
 				continue;
 			}
@@ -376,8 +435,10 @@ static long auxkexec_ioctl(struct file *file, unsigned int cmd, unsigned long ar
 		for (unsigned int i = 0; i < range_count; i++)
 			if (!ranges[i].filled)
 				r = -ENODATA;
-		if (!r)
+		if (!r) {
+			find_boot_blocks();
 			r = claim_destinations();
+		}
 		if (!r)
 			r = check_destinations();
 		if (r)
