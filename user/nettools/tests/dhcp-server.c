@@ -339,7 +339,7 @@ static int test_packets(void){
 	static uint8_t packet[DHCPD_PACKET_MAX];
 	const uint8_t client[6]={0x02,0,0,0,0,5};
 	static dhcp_packet parsed;
-	uint32_t source,destination;
+	uint32_t source=UINT32_MAX,destination=0;
 	int pr;
 	size_t length=request_packet(packet,sizeof(packet),1,client,
 		DHCP_DISCOVER,0,0,0);
