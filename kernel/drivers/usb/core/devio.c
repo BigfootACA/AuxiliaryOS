@@ -35,7 +35,7 @@
 
 typedef struct usbdev_state{
 	usb_device*udev;
-	spinlock claims_lock;
+	mutex claims_lock;
 	uintn_t claimed;
 	struct usbdev_state*next;
 }usbdev_state;
@@ -47,6 +47,10 @@ static usbdev_close_test_hook close_test_hook;
 static void*close_test_private;
 static usbdev_close_before_read_test_hook close_before_read_test_hook;
 static void*close_before_read_test_private;
+static usbdev_close_retry_test_hook close_retry_test_hook;
+static void*close_retry_test_private;
+static usbdev_disconnect_claim_test_hook disconnect_claim_test_hook;
+static void*disconnect_claim_test_private;
 static usbdev_claim_test_hook claim_test_hook;
 static void*claim_test_private;
 void usbdev_set_close_test_hook(usbdev_close_test_hook hook,void*private){
@@ -59,6 +63,18 @@ void usbdev_set_close_before_read_test_hook(
 	close_before_read_test_hook=hook;
 	close_before_read_test_private=private;
 }
+void usbdev_set_close_retry_test_hook(
+	usbdev_close_retry_test_hook hook,void*private
+){
+	close_retry_test_hook=hook;
+	close_retry_test_private=private;
+}
+void usbdev_set_disconnect_claim_test_hook(
+	usbdev_disconnect_claim_test_hook hook,void*private
+){
+	disconnect_claim_test_hook=hook;
+	disconnect_claim_test_private=private;
+}
 void usbdev_set_claim_test_hook(usbdev_claim_test_hook hook,void*private){
 	claim_test_hook=hook;
 	claim_test_private=private;
@@ -66,6 +82,14 @@ void usbdev_set_claim_test_hook(usbdev_claim_test_hook hook,void*private){
 bool usbdev_test_global_lock_available(void){
 	if(spinlock_trylock(&usbdev_lock))return false;
 	spinlock_unlock(&usbdev_lock);
+	return true;
+}
+bool usbdev_test_claim_lock_available(void*private){
+	file*fo=private;
+	usbdev_state*state=fo?fo->private:NULL;
+	if(!state)return false;
+	if(mutex_trylock(&state->claims_lock))return false;
+	mutex_unlock(&state->claims_lock);
 	return true;
 }
 #endif
@@ -100,7 +124,7 @@ static int usbdev_open(file*fo,void*data){
 		RET(ENOMEM);
 	}
 	state->udev=udev;
-	spinlock_init(&state->claims_lock);
+	mutex_init(&state->claims_lock,"usbfs-claims");
 	spinlock_lock(&usbdev_lock);
 	state->next=open_states,open_states=state;
 	spinlock_unlock(&usbdev_lock);
@@ -116,20 +140,26 @@ static int usbdev_close(file*fo){
 	for(at=&open_states;*at&&*at!=state;at=&(*at)->next);
 	if(*at)*at=state->next;
 	spinlock_unlock(&usbdev_lock);
-	spinlock_lock(&state->claims_lock);
+	mutex_lock_uninterruptible(&state->claims_lock);
 #ifdef CONFIG_FULL_SELFTEST
 	if(close_before_read_test_hook)
 		close_before_read_test_hook(state->udev,close_before_read_test_private);
 #endif
 	read_guard=usb_device_begin_configuration_read(state->udev);
+	mutex_unlock(&state->claims_lock);
 	while(read_guard==EBUSY){
+#ifdef CONFIG_FULL_SELFTEST
+		if(close_retry_test_hook)
+			close_retry_test_hook(state->udev,close_retry_test_private);
+#endif
 		task_yield();
 		read_guard=usb_device_begin_configuration_read(state->udev);
 	}
+	mutex_lock_uninterruptible(&state->claims_lock);
 #ifdef CONFIG_FULL_SELFTEST
 	if(close_test_hook)close_test_hook(state->udev,close_test_private);
 #endif
-	for(unsigned n=0;n<state->udev->num_interfaces;n++)
+	for(unsigned int n=0;n<state->udev->num_interfaces;n++)
 		if(
 			state->udev->interfaces[n].number<USBFS_MAX_CLAIMS&&
 			(state->claimed&BIT(state->udev->interfaces[n].number))
@@ -137,7 +167,7 @@ static int usbdev_close(file*fo){
 			usb_release_interface_claim(&state->udev->interfaces[n],state);
 	if(!read_guard)
 		usb_device_end_configuration_read(state->udev);
-	spinlock_unlock(&state->claims_lock);
+	mutex_unlock(&state->claims_lock);
 	fo->private=NULL;
 	usb_put_device(state->udev);
 	free(state);
@@ -209,20 +239,20 @@ static int usbdev_claim(usbdev_state*state,unsigned number){
 	if(unlikely(!state||number>=USBFS_MAX_CLAIMS))RET(EINVAL);
 	if(unlikely(!(interface=usbdev_interface(state->udev,number))))RET(ENOENT);
 	bit=BIT(number);
-	spinlock_lock(&state->claims_lock);
-	if(state->claimed&bit){
-		spinlock_unlock(&state->claims_lock);
-		return 0;
-	}
 #ifdef CONFIG_FULL_SELFTEST
 	if(claim_test_hook)claim_test_hook(state->udev,claim_test_private);
 #endif
+	mutex_lock_uninterruptible(&state->claims_lock);
+	if(state->claimed&bit){
+		mutex_unlock(&state->claims_lock);
+		return 0;
+	}
 	if(unlikely((r=usb_claim_interface(interface,state))!=0)){
-		spinlock_unlock(&state->claims_lock);
+		mutex_unlock(&state->claims_lock);
 		return r;
 	}
 	state->claimed|=bit;
-	spinlock_unlock(&state->claims_lock);
+	mutex_unlock(&state->claims_lock);
 	return 0;
 }
 
@@ -231,17 +261,20 @@ static int usbdev_release(usbdev_state*state,unsigned number){
 	if(unlikely(!state||number>=USBFS_MAX_CLAIMS))RET(EINVAL);
 	if(unlikely(!usbdev_interface(state->udev,number)))RET(ENOENT);
 	bit=BIT(number);
-	spinlock_lock(&state->claims_lock);
+#ifdef CONFIG_FULL_SELFTEST
+	if(claim_test_hook)claim_test_hook(state->udev,claim_test_private);
+#endif
+	mutex_lock_uninterruptible(&state->claims_lock);
 	if(!(state->claimed&bit)){
-		spinlock_unlock(&state->claims_lock);
+		mutex_unlock(&state->claims_lock);
 		RET(EINVAL);
 	}
 	if(unlikely(usb_release_interface_claim(usbdev_interface(state->udev,number),state)!=0)){
-		spinlock_unlock(&state->claims_lock);
+		mutex_unlock(&state->claims_lock);
 		RET(EINVAL);
 	}
 	state->claimed&=~bit;
-	spinlock_unlock(&state->claims_lock);
+	mutex_unlock(&state->claims_lock);
 	return 0;
 }
 
@@ -260,12 +293,12 @@ static int usbdev_ensure_interface(usbdev_state*state,unsigned number){
 	if(unlikely(number>=USBFS_MAX_CLAIMS))RET(EINVAL);
 	if(unlikely(!state->udev->configuration_value))RET(EHOSTUNREACH);
 	bit=BIT(number);
-	spinlock_lock(&state->claims_lock);
+	mutex_lock_uninterruptible(&state->claims_lock);
 	if(state->claimed&bit){
-		spinlock_unlock(&state->claims_lock);
+		mutex_unlock(&state->claims_lock);
 		return 0;
 	}
-	spinlock_unlock(&state->claims_lock);
+	mutex_unlock(&state->claims_lock);
 	return usbdev_claim(state,number);
 }
 
@@ -388,18 +421,22 @@ static int usbdev_disconnect_claim(usbdev_state*state,uintn_t arg,mm_struct*mm){
 	if(unlikely(!state->udev->configuration_value))RET(EINVAL);
 	if(request.interface>=USBFS_MAX_CLAIMS||!(interface=usbdev_interface(state->udev,request.interface)))RET(EINVAL);
 	bit=BIT(request.interface);
-	spinlock_lock(&state->claims_lock);
+	mutex_lock_uninterruptible(&state->claims_lock);
+#ifdef CONFIG_FULL_SELFTEST
+	if(disconnect_claim_test_hook)
+		disconnect_claim_test_hook(state->udev,disconnect_claim_test_private);
+#endif
 	r=usb_disconnect_claim_interface(
 		interface,state,request.flags&USBDEVFS_DISCONNECT_CLAIM_IF_DRIVER,
 		request.flags&USBDEVFS_DISCONNECT_CLAIM_EXCEPT_DRIVER,
 		request.driver,sizeof(request.driver)
 	);
 	if(r){
-		spinlock_unlock(&state->claims_lock);
+		mutex_unlock(&state->claims_lock);
 		return r;
 	}
 	state->claimed|=bit;
-	spinlock_unlock(&state->claims_lock);
+	mutex_unlock(&state->claims_lock);
 	return 0;
 }
 

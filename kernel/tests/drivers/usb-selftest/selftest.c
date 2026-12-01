@@ -17,6 +17,7 @@
 #include<kernel/mm/numa.h>
 #include<kernel/task/handoff.h>
 #include<kernel/task/context.h>
+#include<kernel/task/task-api.h>
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>
 #include<kernel/fs/filesystem.h>
@@ -40,13 +41,35 @@ struct usbdev_claim_race{
 	completion claim_release;
 	completion claim_done;
 	completion probe_done;
+	completion release_done;
+	completion disconnect_done;
+	completion disconnect_entered;
+	completion disconnect_probe_done;
 	task*claim_task;
 	task*probe_task;
+	task*release_task;
+	task*disconnect_task;
 	int claim_result;
 	int probe_result;
+	int release_result;
+	int disconnect_result;
 	char path[64];
 	bool global_lock_available;
+	bool close_lock_available;
+	bool close_retry_seen;
+	bool disconnect_lock_held;
+	bool disconnect_can_block;
+	bool release_started;
+	bool release_finished;
+	bool disconnect_release_blocked;
 };
+
+static void usbdev_close_retry_probe(usb_device*udev,void*private){
+	struct usbdev_claim_race*race=private;
+	race->close_retry_seen=true;
+	race->close_lock_available=usbdev_test_claim_lock_available(race->fo);
+	udev->configuring=false;
+}
 
 static void usbdev_close_force_unregistered(usb_device*udev,void*private){
 	bool*forced=private;
@@ -62,7 +85,7 @@ static void test_usbdev_close_releases_claim(
 ){
 	file*probe=NULL;
 	char path[64];
-	unsigned number=0;
+	unsigned int number=0;
 	intn_t result=-1;
 	bool forced=false;
 	snprintf(path,sizeof(path),"/dev/bus/usb/%03d/%03u",
@@ -90,6 +113,29 @@ static void test_usbdev_close_releases_claim(
 	udev->unregistering=false;
 }
 
+static void test_usbdev_close_retry_lock(file*fo,usb_device*udev){
+	struct usbdev_claim_race race = {.fo=fo};
+	file*probe=NULL;
+	char path[64];
+	snprintf(path,sizeof(path),"/dev/bus/usb/%03d/%03u",
+		udev->bus->busnum,udev->address);
+	check(
+		!file_open(NULL,&probe,path,FILE_RW)&&probe,
+		"open a usbfs fd for close retry lock testing"
+	);
+	if(!probe)return;
+	udev->configuring=true;
+	race.fo=probe;
+	usbdev_set_close_retry_test_hook(usbdev_close_retry_probe,&race);
+	file_unref(probe);
+	usbdev_set_close_retry_test_hook(NULL,NULL);
+	check(
+		race.close_retry_seen&&race.close_lock_available,
+		"close retries without holding the claims mutex"
+	);
+	udev->configuring=false;
+}
+
 static void usbdev_claim_pause(usb_device*udev,void*private){
 	struct usbdev_claim_race*race=private;
 	(void)udev;
@@ -97,9 +143,27 @@ static void usbdev_claim_pause(usb_device*udev,void*private){
 	(void)wait_for_completion_timeout(&race->claim_release,1000);
 }
 
+static void usbdev_disconnect_pause(usb_device*udev,void*private){
+	struct usbdev_claim_race*race=private;
+	(void)udev;
+	race->disconnect_lock_held=!usbdev_test_claim_lock_available(race->fo);
+	race->disconnect_can_block=sched_can_block();
+	complete(&race->disconnect_entered);
+	for(unsigned int n=0;n<10000000U&&
+		!__atomic_load_n(&race->release_started,__ATOMIC_ACQUIRE);n++)
+		__asm__ volatile("yield");
+	for(unsigned int n=0;n<100000000U&&
+		!__atomic_load_n(&race->release_finished,__ATOMIC_ACQUIRE);n++)
+		__asm__ volatile("yield");
+	race->disconnect_release_blocked=
+		__atomic_load_n(&race->release_started,__ATOMIC_ACQUIRE)&&
+		!__atomic_load_n(&race->release_finished,__ATOMIC_ACQUIRE);
+	complete(&race->disconnect_probe_done);
+}
+
 static int usbdev_claim_worker(void*private){
 	struct usbdev_claim_race*race=private;
-	unsigned number=0;
+	unsigned int number=0;
 	intn_t result=-1;
 	mm_write_user(race->mm,race->base,&number,sizeof(number));
 	race->claim_result=file_ioctl(
@@ -121,19 +185,51 @@ static int usbdev_lock_probe_worker(void*private){
 	return 0;
 }
 
+static int usbdev_release_worker(void*private){
+	struct usbdev_claim_race*race=private;
+	unsigned int number=0;
+	intn_t result=-1;
+	mm_write_user(race->mm,race->base,&number,sizeof(number));
+	__atomic_store_n(&race->release_started,true,__ATOMIC_RELEASE);
+	race->release_result=file_ioctl(
+		race->fo,USBDEVFS_RELEASEINTERFACE,race->base,race->mm,&result
+	);
+	__atomic_store_n(&race->release_finished,true,__ATOMIC_RELEASE);
+	complete(&race->release_done);
+	return 0;
+}
+
+static int usbdev_disconnect_worker(void*private){
+	struct usbdev_claim_race*race=private;
+	struct usbdevfs_disconnect_claim request = {.interface=0};
+	intn_t result=-1;
+	mm_write_user(race->mm,race->base,&request,sizeof(request));
+	race->disconnect_result=file_ioctl(
+		race->fo,USBDEVFS_DISCONNECT_CLAIM,race->base,race->mm,&result
+	);
+	complete(&race->disconnect_done);
+	return 0;
+}
+
 static void test_usbdev_claim_lock_order(file*fo,usb_device*udev,mm_struct*mm,uintn_t base){
 	struct usbdev_claim_race race={.fo=fo,.mm=mm,.base=base};
 	cpumask_t online;
+	unsigned int number;
+	intn_t result;
 	int first,second;
 	completion_init(&race.claim_entered,"usbfs-claim-entered");
 	completion_init(&race.claim_release,"usbfs-claim-release");
 	completion_init(&race.claim_done,"usbfs-claim-done");
 	completion_init(&race.probe_done,"usbfs-claim-probe-done");
+	completion_init(&race.release_done,"usbfs-claim-release-done");
+	completion_init(&race.disconnect_done,"usbfs-claim-disconnect-done");
+	completion_init(&race.disconnect_entered,"usbfs-disconnect-entered");
+	completion_init(&race.disconnect_probe_done,"usbfs-disconnect-probe-done");
 	snprintf(race.path,sizeof(race.path),"/dev/bus/usb/%03d/%03u",
 		udev->bus->busnum,udev->address);
 	numa_cpu_mask(&online);
 	first=cpumask_first(&online);
-	second=first<0?-1:cpumask_next(&online,(unsigned)first);
+	second=first<0?-1:cpumask_next(&online,(unsigned int)first);
 	race.claim_task=task_create_kernel_ex(
 		"usbfs-claim-race",usbdev_claim_worker,&race,TASK_PRIORITY_DEFAULT,false
 	);
@@ -161,7 +257,7 @@ static void test_usbdev_claim_lock_order(file*fo,usb_device*udev,mm_struct*mm,ui
 	if(race.probe_task)check(!task_join(race.probe_task,NULL),"join the usbfs lock probe task");
 	check(race.claim_result==0,"complete the concurrent usbfs claim");
 	if(race.claim_result==0){
-		unsigned number=0;
+		unsigned int number=0;
 		intn_t result=-1;
 		check(
 			!mm_write_user(mm,base,&number,sizeof(number))&&
@@ -169,6 +265,54 @@ static void test_usbdev_claim_lock_order(file*fo,usb_device*udev,mm_struct*mm,ui
 			"release the concurrent usbfs claim"
 		);
 	}
+	number=0;
+	check(
+		!mm_write_user(mm,base,&number,sizeof(number))&&
+		!file_ioctl(fo,USBDEVFS_CLAIMINTERFACE,base,mm,&result),
+		"claim an interface before concurrent disconnect-claim"
+	);
+	race.disconnect_task=task_create_kernel_ex(
+		"usbfs-disconnect-race",usbdev_disconnect_worker,&race,
+		TASK_PRIORITY_DEFAULT,false
+	);
+	race.release_task=task_create_kernel_ex(
+		"usbfs-release-race",usbdev_release_worker,&race,
+		TASK_PRIORITY_DEFAULT,false
+	);
+	if(first>=0&&second>=0&&race.disconnect_task&&race.release_task){
+		(void)task_bind_cpu(race.disconnect_task,first);
+		(void)task_bind_cpu(race.release_task,second);
+	}
+	completion_reinit(&race.disconnect_entered);
+	completion_reinit(&race.disconnect_probe_done);
+	usbdev_set_disconnect_claim_test_hook(usbdev_disconnect_pause,&race);
+	check(
+		race.disconnect_task&&race.release_task&&
+		!task_start(race.disconnect_task)&&
+		!wait_for_completion_timeout(&race.disconnect_entered,1000)&&
+		!task_start(race.release_task),
+		"start concurrent usbfs disconnect-claim and release"
+	);
+	check(
+		!wait_for_completion_timeout(&race.disconnect_probe_done,1000),
+		"observe release behavior while disconnect-claim holds the claims lock"
+	);
+	check(race.disconnect_lock_held,"disconnect hook observes claims lock held");
+	check(race.disconnect_can_block,"disconnect hook can block under claims lock");
+	check(
+		race.disconnect_release_blocked,
+		"release remains blocked while disconnect-claim holds the claims lock"
+	);
+	usbdev_set_disconnect_claim_test_hook(NULL,NULL);
+	usbdev_set_claim_test_hook(NULL,NULL);
+	if(race.release_task)check(
+		!task_join(race.release_task,NULL),"join concurrent usbfs release"
+	);
+	if(race.disconnect_task)check(
+		!task_join(race.disconnect_task,NULL),
+		"join concurrent usbfs disconnect-claim"
+	);
+	check(race.release_result==0,"concurrent usbfs release returns success");
 }
 #endif
 
@@ -460,6 +604,7 @@ file*test_usbfs_abi(usb_test_state*state,usb_device*udev){
 #ifdef CONFIG_FULL_SELFTEST
 	test_usbdev_claim_lock_order(fo,udev,mm,base);
 	test_usbdev_close_releases_claim(udev,mm,base);
+	test_usbdev_close_retry_lock(fo,udev);
 #endif
 	configuration=udev->config.bConfigurationValue;
 	{

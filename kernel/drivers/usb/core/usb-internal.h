@@ -54,9 +54,18 @@ typedef void(*usbdev_close_before_read_test_hook)(usb_device*udev,void*private);
 extern void usbdev_set_close_before_read_test_hook(
 	usbdev_close_before_read_test_hook hook,void*private
 );
+typedef void(*usbdev_close_retry_test_hook)(usb_device*udev,void*private);
+extern void usbdev_set_close_retry_test_hook(
+	usbdev_close_retry_test_hook hook,void*private
+);
+typedef void(*usbdev_disconnect_claim_test_hook)(usb_device*udev,void*private);
+extern void usbdev_set_disconnect_claim_test_hook(
+	usbdev_disconnect_claim_test_hook hook,void*private
+);
 typedef void(*usbdev_claim_test_hook)(usb_device*udev,void*private);
 extern void usbdev_set_claim_test_hook(usbdev_claim_test_hook hook,void*private);
 extern bool usbdev_test_global_lock_available(void);
+extern bool usbdev_test_claim_lock_available(void*private);
 #endif
 extern int usb_device_disconnect_configuration(usb_device*udev);
 
