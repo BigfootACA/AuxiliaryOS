@@ -23,31 +23,10 @@
 #include<kernel/interaction/led.h>
 #include<kernel/connections/pinctrl.h>
 #include<kernel/core/reboot.h>
+#include"gpio-leds-private.h"
 
 #define GPIO_LED_TIMER_DEFAULT_MS 500U
 #define LED_COLOR_ID_MAX 15U
-
-typedef struct gpio_led{
-	device consumer;
-	gpio_desc*gpio;
-	led_device led;
-	char*name;
-	spinlock io_lock;
-	led_trigger default_trigger;
-	bool registered;
-	bool force_off;
-	bool retain_state_suspended;
-	bool retain_state_shutdown;
-	bool panic_indicator;
-}gpio_led;
-
-typedef struct gpio_leds{
-	device*dev;
-	gpio_led*leds;
-	unsigned count;
-	bool notifier_registered;
-	bool shutting_down;
-}gpio_leds;
 
 static const char*const gpio_led_colors[LED_COLOR_ID_MAX]={
 	"white","red","green","blue","amber","violet","yellow","ir",
@@ -80,7 +59,7 @@ static int gpio_led_get(led_device*led,unsigned*brightness){
 	return 0;
 }
 
-static const led_ops gpio_led_ops={
+const led_ops gpio_led_ops={
 	.set_brightness=gpio_led_set,
 	.get_brightness=gpio_led_get,
 };
@@ -245,8 +224,8 @@ static void gpio_leds_reboot(kern_reboot_notify_data*notify){
 	}
 }
 
-static void gpio_leds_cleanup(gpio_leds*data,bool shutdown){
-	if(!data)return;
+int gpio_leds_cleanup(gpio_leds*data,bool shutdown){
+	if(!data)return 0;
 	if(data->notifier_registered)
 		(void)kern_reboot_notify_unregister(REBOOT_PRIO_EARLY,gpio_leds_reboot,data);
 	data->notifier_registered=false;
@@ -255,6 +234,7 @@ static void gpio_leds_cleanup(gpio_leds*data,bool shutdown){
 		gpio_led_release(&data->leds[data->count],shutdown);
 	}
 	free(data->leds),data->leds=NULL;
+	return 0;
 }
 
 static int gpio_leds_probe(device*dev){
