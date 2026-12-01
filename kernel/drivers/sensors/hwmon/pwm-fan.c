@@ -725,7 +725,11 @@ static int pwm_fan_probe(device*dev){
 	);
 	return 0;
 fail:
-	pwm_fan_cleanup(fan);
+	/* A fan that could not be powered down keeps its resources: the next remove continues. */
+	if(pwm_fan_cleanup(fan)!=0){
+		dev->remove_pending=true;
+		dev_err(dev,"fan unwind-pending: the next remove continues it");
+	}
 	return r?:EINVAL;
 }
 
