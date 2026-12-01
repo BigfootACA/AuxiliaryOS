@@ -364,15 +364,20 @@ static int qcom_ufs_set_supply_voltage(qcom_ufs*q,unsigned index,const char*prop
 }
 
 int qcom_ufs_get_enable_supplies(qcom_ufs*q){
+	/*
+	 * Enabled in this order, disabled in reverse. A downstream tree names
+	 * the rail feeding VCCQ as qcom,vccq-parent: a kernel that ran before
+	 * (one AuxOS was kexec'd from) may have dropped its vote for it.
+	 */
 	static const char*const names[QCOM_UFS_MAX_SUPPLIES]={
-		"vdd-hba","vcc","vccq","vccq2","qcom,vddp-ref-clk",
+		"vdd-hba","vcc","qcom,vccq-parent","vccq","vccq2","qcom,vddp-ref-clk",
 	};
 	static const char*const loads[QCOM_UFS_MAX_SUPPLIES]={
-		NULL,"vcc-max-microamp","vccq-max-microamp","vccq2-max-microamp",
-		"qcom,vddp-ref-clk-max-microamp",
+		NULL,"vcc-max-microamp","qcom,vccq-parent-max-microamp","vccq-max-microamp",
+		"vccq2-max-microamp","qcom,vddp-ref-clk-max-microamp",
 	};
 	static const char*const voltages[QCOM_UFS_MAX_SUPPLIES]={
-		NULL,"vcc-voltage-level","vccq-voltage-level","vccq2-voltage-level",NULL,
+		NULL,"vcc-voltage-level",NULL,"vccq-voltage-level","vccq2-voltage-level",NULL,
 	};
 	int r;
 	for(unsigned i=0;i<QCOM_UFS_MAX_SUPPLIES;i++){

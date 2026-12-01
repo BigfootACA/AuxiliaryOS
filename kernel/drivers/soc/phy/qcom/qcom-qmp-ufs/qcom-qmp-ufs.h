@@ -42,7 +42,7 @@
 #define QMP_UFS_INIT_TIMEOUT_US         10000U
 #define QMP_UFS_POLL_US                 200U
 #define QMP_UFS_MAX_CLOCKS              16U
-#define QMP_UFS_MAX_VREGS               4U
+#define QMP_UFS_MAX_VREGS               5U
 #define QMP_UFS_SYMBOL_CLOCKS           3U
 #define QMP_UFS_V3_DOWNSTREAM_LENGTH    0xddcU
 #define NUM_OVERLAY                     2

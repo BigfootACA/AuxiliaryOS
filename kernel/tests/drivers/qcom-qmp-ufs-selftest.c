@@ -408,9 +408,10 @@ static int qcom_qmp_ufs_selftest(void){
 	const driver*driver;
 	of_match*base_match=NULL,*pineapple_match=NULL;
 	const struct qmp_phy_cfg*phy_cfg=NULL;
-	static const char*const supplies[QMP_UFS_MAX_VREGS]={
+	static const char*const supplies[]={
 		"qmp-ufs-test-vdda-phy","qmp-ufs-test-vdda-pll",
 		"qmp-ufs-test-vdd-phy-gdsc","qmp-ufs-test-vdda-qref",
+		"qmp-ufs-test-vdda-refgen",
 	};
 	static regulator_desc descs[QMP_UFS_MAX_VREGS];
 	static regulator_config configs[QMP_UFS_MAX_VREGS];
@@ -557,7 +558,7 @@ static int qcom_qmp_ufs_selftest(void){
 	)==0,"bind the upstream UFS PHY clock list");
 	check(ufs_clock_case(ufs_sdm845_clock_names,2,1,ENOENT)==0,
 		"report a missing required downstream clock");
-	for(unsigned i=0;i<QMP_UFS_MAX_VREGS;i++){
+	for(unsigned i=0;i<ARRAY_SIZE(supplies);i++){
 		fixtures[i].index=i;
 		fixtures[i].count=&log_count;
 		descs[i]=(regulator_desc){.name=supplies[i],.ops=&ufs_reg_ops};
@@ -565,32 +566,32 @@ static int qcom_qmp_ufs_selftest(void){
 		rdevs[i]=regulator_register(&descs[i],&configs[i]);
 		reg_qmp.vregs[i]=rdevs[i]?regulator_get(NULL,supplies[i]):NULL;
 	}
-	check(rdevs[0]&&rdevs[1]&&rdevs[2]&&rdevs[3]&&
-		reg_qmp.vregs[0]&&reg_qmp.vregs[1]&&reg_qmp.vregs[2]&&reg_qmp.vregs[3],
-		"register the UFS PHY domain, QREF and analog supplies");
+	check(rdevs[0]&&rdevs[1]&&rdevs[2]&&rdevs[3]&&rdevs[4]&&
+		reg_qmp.vregs[0]&&reg_qmp.vregs[1]&&reg_qmp.vregs[2]&&reg_qmp.vregs[3]&&reg_qmp.vregs[4],
+		"register the UFS PHY domain, refgen, QREF and analog supplies");
 	fixtures[0].fail=EIO;
 	check(qmp_ufs_enable_regulators(&reg_qmp)==EIO&&
-		log_count==5&&fixtures[2].log[0]==2&&fixtures[3].log[1]==3&&
-		fixtures[0].log[2]==0&&fixtures[3].log[3]==3&&fixtures[2].log[4]==2&&
-		!fixtures[0].enabled&&!fixtures[1].enabled&&
-		!fixtures[2].enabled&&!fixtures[3].enabled,
-		"enable domain then QREF and unwind them when an analog rail fails");
+		log_count==7&&fixtures[2].log[0]==2&&fixtures[4].log[1]==4&&fixtures[3].log[2]==3&&
+		fixtures[0].log[3]==0&&fixtures[3].log[4]==3&&fixtures[4].log[5]==4&&fixtures[2].log[6]==2&&
+		!fixtures[0].enabled&&!fixtures[1].enabled&&!fixtures[2].enabled&&
+		!fixtures[3].enabled&&!fixtures[4].enabled,
+		"enable domain, refgen then QREF and unwind them when an analog rail fails");
 	fixtures[0].fail=0;
 	log_count=0;
 	check(qmp_ufs_enable_regulators(&reg_qmp)==0,"enable all UFS PHY supplies");
-	check(log_count==4&&fixtures[2].log[0]==2&&fixtures[3].log[1]==3&&
-		fixtures[0].log[2]==0&&fixtures[1].log[3]==1&&
-		fixtures[0].enabled&&fixtures[1].enabled&&
-		fixtures[2].enabled&&fixtures[3].enabled,
-		"enable the UFS PHY domain and QREF before the analog rails");
+	check(log_count==5&&fixtures[2].log[0]==2&&fixtures[4].log[1]==4&&fixtures[3].log[2]==3&&
+		fixtures[0].log[3]==0&&fixtures[1].log[4]==1&&
+		fixtures[0].enabled&&fixtures[1].enabled&&fixtures[2].enabled&&
+		fixtures[3].enabled&&fixtures[4].enabled,
+		"enable the UFS PHY domain, refgen and QREF before the analog rails");
 	log_count=0;
 	qmp_ufs_disable_regulators(&reg_qmp);
-	check(log_count==4&&fixtures[1].log[0]==1&&fixtures[0].log[1]==0&&
-		fixtures[3].log[2]==3&&fixtures[2].log[3]==2&&
-		!fixtures[0].enabled&&!fixtures[1].enabled&&
-		!fixtures[2].enabled&&!fixtures[3].enabled,
+	check(log_count==5&&fixtures[1].log[0]==1&&fixtures[0].log[1]==0&&
+		fixtures[3].log[2]==3&&fixtures[4].log[3]==4&&fixtures[2].log[4]==2&&
+		!fixtures[0].enabled&&!fixtures[1].enabled&&!fixtures[2].enabled&&
+		!fixtures[3].enabled&&!fixtures[4].enabled,
 		"disable the UFS PHY rails in reverse order");
-	for(unsigned i=0;i<QMP_UFS_MAX_VREGS;i++){
+	for(unsigned i=0;i<ARRAY_SIZE(supplies);i++){
 		if(reg_qmp.vregs[i])regulator_put(reg_qmp.vregs[i]);
 		if(rdevs[i])regulator_unregister(rdevs[i]);
 	}

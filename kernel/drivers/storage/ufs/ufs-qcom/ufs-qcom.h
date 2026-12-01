@@ -224,7 +224,7 @@ static inline uint32_t ufs_uic_mib(uint32_t attribute){
 
 #define QCOM_UFS_MAX_CLOCKS              16U
 #define QCOM_UFS_MAX_LANE_CLOCKS         4U
-#define QCOM_UFS_MAX_SUPPLIES            5U
+#define QCOM_UFS_MAX_SUPPLIES            6U
 #define QCOM_UFS_MAX_GEAR                5U
 #define QCOM_UFS_MAX_LANE                2U
 #define QCOM_UFS_DESC_SIZE               4096U

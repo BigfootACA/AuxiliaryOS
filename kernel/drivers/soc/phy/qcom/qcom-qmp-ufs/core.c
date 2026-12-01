@@ -105,7 +105,8 @@ static int qmp_ufs_enable_clocks(qcom_qmp_ufs*qmp){
 	return 0;
 }
 
-static const unsigned qmp_ufs_vreg_order[QMP_UFS_MAX_VREGS]={2,3,0,1};
+/* vdd-phy-gdsc, vdda-refgen, vdda-qref, then the table's vdda-phy and vdda-pll. */
+static const unsigned qmp_ufs_vreg_order[QMP_UFS_MAX_VREGS]={2,4,3,0,1};
 
 void qmp_ufs_disable_regulators(qcom_qmp_ufs*qmp){
 	unsigned total=QMP_UFS_MAX_VREGS;
@@ -372,6 +373,8 @@ int qmp_ufs_get_resources(qcom_qmp_ufs*qmp){
 	}
 	if((r=qmp_ufs_get_optional_vreg(qmp,2,"vdd-phy-gdsc"))!=0)return r;
 	if((r=qmp_ufs_get_optional_vreg(qmp,3,"vdda-qref"))!=0)return r;
+	/* Downstream trees supply the PHY's reference generator separately. */
+	if((r=qmp_ufs_get_optional_vreg(qmp,4,"vdda-refgen"))!=0)return r;
 	return 0;
 }
 
