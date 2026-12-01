@@ -3,8 +3,9 @@
 #define _KERNEL_CORE_DYNDBG_H
 
 #include <stdbool.h>
-#include <stddef.h>
 #include <defines.h>
+
+typedef __typeof__(sizeof(0)) dyndbg_size_t;
 
 enum dyndbg_site_flags {
 	DYNDBG_PRINT = 1U << 0,
@@ -31,11 +32,12 @@ extern void dyndbg_log_printf(dyndbg_site *site,const char *format,...)
 extern void dyndbg_dev_printf(dyndbg_site *site,const struct device *dev,
 	const char *format,...) cdecl_attr_printf(3,4);
 extern void dyndbg_cmdline_apply(void);
-extern int dyndbg_apply(const char *queries, size_t length, size_t *changed);
+extern int dyndbg_apply(const char *queries, dyndbg_size_t length,
+	dyndbg_size_t *changed);
 extern int dyndbg_write_listing(void *writer);
 extern int dyndbg_register_module(const char *module, dyndbg_site *start,
-	 size_t count);
-extern void dyndbg_unregister_module(dyndbg_site *start, size_t count);
+	 dyndbg_size_t count);
+extern void dyndbg_unregister_module(dyndbg_site *start, dyndbg_size_t count);
 
 /* The section is writable: runtime updates change only the flags word. */
 #define DYNDBG_SITE(_name, _module, _file, _function, _line, _format) \
