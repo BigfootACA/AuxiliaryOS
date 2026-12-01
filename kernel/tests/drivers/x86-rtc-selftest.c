@@ -22,7 +22,7 @@ static int x86_rtc_realtime_selftest(void){
 			(long long)delta);
 		return EIO;
 	}
-	log_info("x86 RTC realtime self test passed");
+	log_debug("x86 RTC realtime self test passed");
 	return 0;
 }
 
