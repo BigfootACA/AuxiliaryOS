@@ -452,15 +452,16 @@ int netd_wifi_init(netd*n){
 }
 
 int netd_wifi_poll(netd*n){
-	ipcbus_result result={0};
+	ipcbus_result*result=calloc(1,sizeof(*result));
 	bool seen[NETD_MAX_WIFI]={0};
 	bool listed=false;
 	int r=0;
-	if(ipcbus_call_method(n->bus,"/kernel/wireless","Phys",NULL,&result)>=0&&
-	   result.status>=0){
+	if(!result)return ENOMEM;
+	if(ipcbus_call_method(n->bus,"/kernel/wireless","Phys",NULL,result)>=0&&
+	   result->status>=0){
 		listed=true;
-		for(size_t i=0;i<ipcbus_view_count(result.value);i++){
-			const char*phy=ipcbus_view_string(ipcbus_view_at(result.value,
+		for(size_t i=0;i<ipcbus_view_count(result->value);i++){
+			const char*phy=ipcbus_view_string(ipcbus_view_at(result->value,
 				i),NULL);
 			int rr;
 			if(!phy)continue;
@@ -470,7 +471,8 @@ int netd_wifi_poll(netd*n){
 			if(rr&&rr!=ENODEV)r=rr;
 		}
 	}
-	ipcbus_result_release(n->bus,&result);
+	ipcbus_result_release(n->bus,result);
+	free(result);
 	for(size_t i=0;listed&&i<n->nwifi;i++)
 		if(n->wifi[i].present&&!seen[i]){
 			wifi_destroy(n,&n->wifi[i]);
