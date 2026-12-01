@@ -12,6 +12,8 @@ typedef struct mhi_test{
 	mhi_controller cntrl;
 	uint32_t regs[2048];
 	unsigned completed,cancelled,qmi_received;
+	/* Doorbells the host rang for the event rings and for device wake. */
+	unsigned erdb_writes,wake_writes;
 	bool deny_reset,bad_result;
 }mhi_test;
 
@@ -40,6 +42,8 @@ static int mhi_test_write(mhi_controller*c,uint32_t off,uint32_t value){
 	mhi_test*t=c->priv;
 	if(off>=sizeof(t->regs))return ERANGE;
 	t->regs[off/4]=value;
+	if(off>=0x800&&off<0x800+8*8)t->erdb_writes++;
+	if(off==0x400+MHI_DEV_WAKE_DB*8)t->wake_writes++;
 	if(off==0x100+BHI_IMGTXDB){
 		t->regs[(0x100+BHI_STATUS)/4]=2U<<30;
 		t->regs[(0x100+BHI_EXECENV)/4]=MHI_EE_SBL;
@@ -91,6 +95,8 @@ static int mhi_test_boot(mhi_test*t){
 	if((r=mhi_prepare_for_power_up(&t->cntrl))||(r=mhi_async_power_up(&t->cntrl)))return r;
 	for(unsigned i=0;i<8&&!mhi_is_ready(&t->cntrl);i++)
 		if((r=mhi_process_events(&t->cntrl)))return r;
+	/* Mission mode in M0 tells the new image its event rings and wakes it. */
+	if(mhi_is_ready(&t->cntrl)&&(!t->erdb_writes||!t->wake_writes))return EIO;
 	return mhi_is_ready(&t->cntrl)?0:EIO;
 }
 
