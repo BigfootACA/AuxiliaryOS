@@ -379,19 +379,15 @@ int gui_window_client_ui_probe(gui_window_client*client,gui_window_ui_probe*prob
 	gui_window_ui_probe parsed={0};
 	ipcbus_writer args;
 	gui_window_answer answer;
-	ipcbus_result result={0};
-	char path[GUI_WINDOW_PATH_MAX+32];
-	int length,bus;
 	if(!client||!probe){errno=EINVAL;return -1;}
 	if(!gui_window_client_is_open(client)){errno=EBADF;return -1;}
 	if(client->ops==&gui_window_default_ops){
-		length=snprintf(path,sizeof(path),"%s/client-%u",client->path,client->id);
-		if(length<0||(size_t)length>=sizeof(path)){errno=ENAMETOOLONG;return -1;}
-		if((bus=gui_bus())<0||ipcbus_read_property(bus,path,"UiProbe",&result)<0)return -1;
-		if(!gui_window_parse_ui_probe(result.value,&parsed)){
-			ipcbus_result_release(bus,&result);errno=EPROTO;return -1;
+		gui_window_args(client,&args);
+		if(gui_window_call_open(client,"UiProbe",&args,&answer)<0)return -1;
+		if(!gui_window_parse_ui_probe(answer.value,&parsed)){
+			gui_window_answer_release(client,&answer);errno=EPROTO;return -1;
 		}
-		ipcbus_result_release(bus,&result);
+		gui_window_answer_release(client,&answer);
 	}else{
 		gui_window_args(client,&args);
 		if(gui_window_call_open(client,"UiProbe",&args,&answer)<0)return -1;
