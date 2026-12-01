@@ -149,6 +149,22 @@ void test_window_device_input(void){
 	window_client_ui_revoke(target);
 	check(target->ui_state==WINDOW_UI_PROBE_CANCELLED,
 		"surface revocation clears a retained expired UI probe");
+	/* A lost event channel must fail closed after the worker drains input. */
+	target->ui_budget_ns=1000000000U;
+	target->ui_state=WINDOW_UI_PROBE_PENDING;
+	target->ui_due_ns=UINT64_MAX;
+	target->event_tail=target->event_count=0;
+	windowdev.events=NULL;
+	window_client_queue_event_data(target,&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_MOTION,
+		.window_id=target->window_id,
+	});
+	check(queue_work(system_wq,&target->event_work),
+		"event publication failure queues the retained probe worker");
+	flush_work(&target->event_work);
+	check(target->ui_state==WINDOW_UI_PROBE_CANCELLED&&
+		target->ui_budget_ns==0&&target->ui_due_ns==0,
+		"failed event publication cancels and disables retained UI monitoring");
 	target->event_tail=target->event_count=0;
 	other->event_tail=other->event_count=0;
 	source.type=WINDOW_SEAT_EVENT_TOUCH_DOWN;
