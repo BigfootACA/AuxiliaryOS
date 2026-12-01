@@ -1,7 +1,7 @@
 # LEDs on the bus
 
 Design date: 2026-12-01. Source baseline: `ac527f30c` (`feat/qcs7790-smp2p`).
-Status: revision 9, for review by two non-author model families. Revisions 1
+Status: revision 10, for review by two non-author model families. Revisions 1
 (`60d931366`) and 2 (`be69d4222`) were reviewed by DeepSeek V4 Flash and
 GPT-6 Luna, who agreed on every finding; appendix A answers revision 1's
 nine and appendix B revision 2's five. Revision 3 (`069ce4103`) was reviewed
@@ -11,7 +11,8 @@ Revision 5 (`048f0716a`) was reviewed by both, who raised the same three
 findings; appendix E answers them. Revision 6 was reviewed by both, who
 again raised the same two; appendix F answers them. Revision 7 was
 reviewed by both, who raised the same two again; appendix G answers them.
-Revision 8 was reviewed by Flash; appendix H answers its two.
+Revision 8 was reviewed by Flash; appendix H answers its two. Revision 9
+was reviewed by Flash and Luna; appendix I answers their findings.
 Nothing is implemented.
 
 ## 1. Problem
@@ -45,7 +46,15 @@ space and is not decided here.
    core's existing one (`led_trigger_lock`, then `led->lock`), and the clear
    runs under `led->lock` as the core's own clears do. No other writer runs
    between clearing the trigger and applying the value, and no worker step
-   follows it. Failures:
+   follows it. Refusals come first: under `led->lock` the operation checks
+   that the LED is registered and not unregistering (`ENODEV`) and that no
+   flash strobe is active (`EBUSY`) before it stops anything, and a refusal
+   there returns with nothing changed and no `Changed`. The worker is then
+   stopped with `led->lock` released (a worker step takes it), and the checks
+   are made again when `led->lock` is retaken; a refusal at that point is
+   handled like a failed write from the old trigger: the old worker is
+   restarted, and if it will not restart, the rule for a worker that will
+   not restart applies. Failures:
    - a failed `set_brightness` is not atomic in hardware: the LPG's setter,
      for one, writes several registers before it can fail. So after any failed
      write the core does not assume the output is unchanged; it restores a
@@ -105,12 +114,26 @@ space and is not decided here.
    not keep selecting a trigger whose worker has stopped, the failing step
    queues a separate recovery work item and returns; the recovery, outside
    the blink work, takes `led_trigger_lock`, checks that the same trigger
-   generation (a counter every trigger change increments) is still selected
-   and its worker stopped, and then sets the trigger to none and applies the
-   unknown-output rule with its one `Changed`. A trigger change in between
-   makes the recovery a no-op. The recovery cannot run inside the blink work
+   generation (a counter every trigger change, and every worker restart,
+   increments) is still selected and its worker stopped, and then sets the
+   trigger to none and applies the unknown-output rule with its one
+   `Changed`. The generation and trigger checked are the ones the failing
+   step read when it queued the recovery, stored in the LED with it; any
+   trigger change, `Blink` restart or other worker restart in between makes
+   the recovery a no-op. The recovery cannot run inside the blink work
    itself: trigger changes cancel that work synchronously while holding
    `led_trigger_lock`.
+
+   **The recovery's lifetime.** The LED has a `teardown` flag. The recovery
+   does nothing once it is set, nor for an LED that is unregistered or
+   unregistering, so a queued recovery never writes an LED that is going
+   away. `led_device_unregister()` (2.6) sets the flag, then stops the blink
+   worker and cancels the recovery synchronously, both before it takes
+   `led_trigger_lock` (the recovery waits on that lock, so cancelling it
+   while holding the lock could deadlock); with the flag set no trigger
+   change can start a worker again and no step can queue a recovery. Only
+   then does teardown take the locks, so neither work item can run once
+   unregister returns, and the driver may free the LED.
 
    The same rule holds for the other two transitions, which today leave
    undefined states:
@@ -196,8 +219,10 @@ space and is not decided here.
    nothing, except the partial states of 2.2.
 
 6. **Publication hooks.** `led_device_register()` publishes the object after
-   the LED is registered. `led_device_unregister()` withdraws the object
-   (3.3) first, before it takes `led_trigger_lock` or `led->lock`, so a handler
+   the LED is registered. `led_device_unregister()`, in this order, withdraws
+   the object (3.3), sets the `teardown` flag, stops the blink worker and
+   cancels a pending recovery synchronously (2.2), all before it takes
+   `led_trigger_lock` or `led->lock`, so a handler
    holding a reference while it waits for those locks finishes before
    withdrawal waits on it; then the hardware teardown runs. Teardown stops
    the worker before clearing a pattern and turning the LED off, so a failure
@@ -205,7 +230,8 @@ space and is not decided here.
    the trigger becomes none, the unknown-output rule applies (with a pattern
    clear that failed counting as a failed write), the LED stays registered,
    the object is published again, and then one `Changed` describes that
-   state. The unregister returns the error; a later one tries again.
+   state. The unregister returns the error, clearing the `teardown` flag so
+   the LED works again; a later one tries again.
 
 ## 3. The bus object
 
@@ -308,6 +334,16 @@ real drivers'):
   stops the blinking, trigger none, the value held, one `Changed`; failure
   takes the manual rules (worker restarted, no `Changed`; or, when the
   restart fails, the unknown-output rule);
+- refusals: a manual and a kernel brightness on a strobing flash LED that
+  is blinking with `timer` or `heartbeat` are refused before the worker
+  stops (trigger kept, blinking, no `Changed`); a strobe started between the
+  stop and the second check restarts the worker (no `Changed`), and when the
+  restart fails too, the rule for a worker that will not restart;
+- the recovery's lifetime: an unregister while a recovery is queued, and
+  while one waits on `led_trigger_lock`, returns only after it is cancelled
+  or has finished, with no `Changed` sent on the withdrawn object and no
+  write to the LED; a `Blink` restart between the failed step and its
+  recovery makes the recovery a no-op;
 - a worker step that fails, for `timer` and for `heartbeat`: trigger none,
   the unknown-output rule, one `Changed` from the recovery; a trigger change
   racing the recovery leaves the new trigger alone;
@@ -435,3 +471,12 @@ Both reviews raised the same two findings.
 |---|---|---|
 | 1 | Kernel `led_set_brightness()` from timer or heartbeat | It becomes the manual operation: success stops the trigger, failure takes the manual rules (2.2); tested from both |
 | 2 | A worker step that fails after a successful restart | A recovery work item, outside the blink work, ends a stopped worker's trigger with the unknown-output rule and one event, unless the trigger changed meanwhile (2.2); tested, with a failed pattern from a blinking LED |
+
+## Appendix I. Review of revision 9 (DeepSeek V4 Flash and GPT-6 Luna)
+
+Flash raised two findings; Luna's one is Flash's second.
+
+| # | Finding | Answer |
+|---|---|---|
+| 1 | A refusal after the worker stop leaves a stopped trigger (Flash) | Refusals are checked before the stop; one after it restores the worker, or takes the rule for a worker that will not restart (2.2); tested with a strobing flash LED |
+| 2 | The recovery's lifetime, generation and stopped-state contract (Flash 2, Luna 1) | The generation and trigger are the failing step's own; a `teardown` flag, set by unregister before it stops the worker and cancels the recovery, both outside `led_trigger_lock`, keeps a queued recovery from touching a departing LED (2.2, 2.6); tested with a queued and a waiting recovery, and a `Blink` restart in between |
