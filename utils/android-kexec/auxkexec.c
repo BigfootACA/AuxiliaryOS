@@ -66,7 +66,7 @@ static unsigned int range_count;
 static LIST_HEAD(owned_pages);		/* every page this module holds */
 static struct page *list_head_page, *list_cur_page;
 static unsigned int list_cur_index;
-static struct page *tramp_page, *pgd_page;
+static struct page *tramp_page, *pgd_page, *empty_pgd_page;
 static u64 entry_addr, dtb_addr;
 static bool armed;
 static struct file *plan_owner;	/* the open file a plan was declared through */
@@ -141,7 +141,7 @@ static void free_all(void)
 		list_del(&page->lru);
 		__free_page(page);
 	}
-	list_head_page = list_cur_page = tramp_page = pgd_page = NULL;
+	list_head_page = list_cur_page = tramp_page = pgd_page = empty_pgd_page = NULL;
 	list_cur_index = 0;
 	range_count = 0;
 	entry_addr = dtb_addr = 0;
@@ -313,7 +313,10 @@ static int claim_destinations(void)
 	return 0;
 }
 
-/* The trampoline page and a level-1 identity table for its 1 GB block. */
+/*
+ * The trampoline page, a level-1 identity table for its 1 GB block, and an
+ * empty table that holds TTBR0 while TCR changes.
+ */
 static int prepare_jump(void)
 {
 	size_t len = auxkexec_tramp_end - auxkexec_tramp;
@@ -324,8 +327,9 @@ static int prepare_jump(void)
 		return -E2BIG;
 	tramp_page = alloc_safe_page();
 	pgd_page = alloc_safe_page();
+	empty_pgd_page = alloc_safe_page();
 	end = list_slot();
-	if (!tramp_page || !pgd_page || !end)
+	if (!tramp_page || !pgd_page || !empty_pgd_page || !end)
 		return -ENOMEM;
 	*end = (struct auxkexec_entry){ .dst = ENTRY_END };
 	memcpy(page_address(tramp_page), auxkexec_tramp, len);
@@ -422,10 +426,12 @@ static void __noreturn jump(void)
 			 (unsigned long)page_address(tramp_page) + PAGE_SIZE);
 	/*
 	 * Identity-map the trampoline in TTBR0, 39-bit, then go there. As
-	 * Linux's cpu_install_idmap(): no walks through TTBR0 while TCR
-	 * changes (it holds the reserved table here, TTBR0 PAN), TLB flushed,
-	 * then the idmap installed and the TLB flushed again.
+	 * Linux's cpu_install_idmap(): an empty table in TTBR0 first (with
+	 * hardware PAN it holds the last task's tables), TLB flushed, then TCR
+	 * changed, the idmap installed and the TLB flushed again.
 	 */
+	write_sysreg(phys_to_ttbr(page_to_phys(empty_pgd_page)), ttbr0_el1);
+	isb();
 	local_flush_tlb_all();
 	tcr = read_sysreg(tcr_el1);
 	tcr &= ~(TCR_EPD0_MASK | TCR_T0SZ_MASK);
