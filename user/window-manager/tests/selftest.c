@@ -820,6 +820,19 @@ static void test_chrome_layout(void){
 			after.x2<644&&lv_obj_hit_test(close,&center),
 		"resized titlebar resolves the close button hit region after its final alignment"
 	);
+	{
+		int32_t reserve96,reserve192;
+		frame.app_icon=(lv_obj_t*)(uintptr_t)1;
+		wm_update_chrome_layout(&frame);
+		reserve96=644-lv_obj_get_width(title);
+		shell_prefs_set_ui_dpi(SHELL_PREFS_DPI_DEFAULT*2U);
+		wm_update_chrome_layout(&frame);
+		reserve192=644-lv_obj_get_width(title);
+		check(reserve192==reserve96*2,
+			"titlebar icon reserve doubles with the ui dpi");
+		frame.app_icon=NULL;
+		shell_prefs_set_ui_dpi(SHELL_PREFS_DPI_DEFAULT);
+	}
 	lv_display_delete(display);
 	aux_lv_deinit();
 }

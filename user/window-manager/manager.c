@@ -968,11 +968,11 @@ void wm_update_chrome_layout(wm_frame*frame){
 	uint32_t frame_w,title_w,reserve=WM_CHROME_TITLE_RESERVE;
 	if(!frame)return;
 	if(!(frame_w=wm_frame_outer_width(frame)))return;
-	if(frame->app_icon)reserve+=WM_ICON_DEFAULT_SIZE+6U;
+	if(frame->app_icon)reserve+=WM_ICON_DEFAULT_SIZE+WM_PX(6U);
 	if(frame->title_bar)lv_obj_set_width(frame->title_bar,(int32_t)frame_w);
 	if(frame->title_cap)lv_obj_set_width(frame->title_cap,(int32_t)frame_w);
 	if(frame->title_body)lv_obj_set_width(frame->title_body,(int32_t)frame_w);
-	title_w=frame_w>reserve?frame_w-reserve:8U;
+	title_w=frame_w>reserve?frame_w-reserve:WM_PX(8U);
 	if(frame->title_label)aux_lv_label_setup_ttf(
 		frame->title_label,aux_lv_font_normal(),(int32_t)title_w,
 		frame->title[0]?frame->title:"Window"
@@ -1097,7 +1097,7 @@ static int wm_build_chrome(wm_state*state,wm_frame*frame){
 	lv_obj_set_style_pad_all(screen,0,0);
 	if(!(frame_w=wm_frame_outer_width(frame))){errno=EOVERFLOW;return -1;}
 	title_w=frame_w>WM_CHROME_TITLE_RESERVE?
-		frame_w-WM_CHROME_TITLE_RESERVE:8U;
+		frame_w-WM_CHROME_TITLE_RESERVE:WM_PX(8U);
 	cap=lv_obj_create(screen);
 	lv_obj_set_size(cap,(int32_t)frame_w,(int32_t)WM_TITLEBAR_CAP_HEIGHT);
 	lv_obj_align(cap,LV_ALIGN_TOP_LEFT,0,0);
@@ -1119,8 +1119,8 @@ static int wm_build_chrome(wm_state*state,wm_frame*frame){
 	lv_obj_set_style_border_width(bar,0,0);
 	lv_obj_set_style_radius(bar,0,0);
 	lv_obj_set_style_shadow_width(bar,0,0);
-	lv_obj_set_style_pad_all(bar,3,0);
-	lv_obj_set_style_pad_left(bar,8,0);
+	lv_obj_set_style_pad_all(bar,WM_PX(3U),0);
+	lv_obj_set_style_pad_left(bar,WM_PX(8U),0);
 	lv_obj_add_event_cb(bar,wm_frame_drag_event,LV_EVENT_PRESSED,frame);
 	lv_obj_add_event_cb(bar,wm_frame_drag_event,LV_EVENT_PRESSING,frame);
 	lv_obj_add_event_cb(bar,wm_frame_drag_event,LV_EVENT_RELEASED,frame);
@@ -1152,7 +1152,7 @@ static int wm_build_chrome(wm_state*state,wm_frame*frame){
 	label=lv_label_create(bar);
 	lv_obj_align(
 		label,LV_ALIGN_LEFT_MID,
-		frame->app_icon?(int32_t)WM_ICON_DEFAULT_SIZE+6:0,0
+		frame->app_icon?(int32_t)WM_ICON_DEFAULT_SIZE+WM_PX(6U):0,0
 	);
 	lv_obj_set_style_text_color(
 		label,wm_chrome_scheme()->on_surface,0
@@ -1623,6 +1623,7 @@ static int wm_create_frame(
 		.y=fy,
 		.width=fw,
 		.height=fh,
+		.dpi=state->prefs.dpi,
 		.title="Window Frame",
 		.decorated=false,
 		.fullscreen=false,
@@ -2762,6 +2763,7 @@ static int wm_cursor_open(wm_state*state){
 		.y=y,
 		.width=wm_cursor_dsc.header.w,
 		.height=wm_cursor_dsc.header.h,
+		.dpi=state->prefs.dpi,
 		.title=WM_CURSOR_TITLE,
 		.decorated=false,
 		.disable_keypad=true,

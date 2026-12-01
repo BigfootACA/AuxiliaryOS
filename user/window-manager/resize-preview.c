@@ -176,6 +176,7 @@ int wm_resize_preview_open(wm_state*state){
 		.y=0,
 		.width=state->output_width,
 		.height=state->output_height,
+		.dpi=state->prefs.dpi,
 		.title=WM_RESIZE_PREVIEW_TITLE,
 		.disable_keypad=true,
 		.disable_cursor=true,
