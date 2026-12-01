@@ -26,11 +26,12 @@ auxkexec_tramp:
 	msr	cntp_ctl_el0, xzr
 	msr	S3_0_C12_C12_7, xzr		/* ICC_IGRPEN1_EL1 */
 	isb
-	/* MMU, D-cache and I-cache off; with them go PAC and BTI */
-	mrs	x4, sctlr_el1
-	mov	x5, #(1 << 0) | (1 << 2)	/* M, C */
-	orr	x5, x5, #(1 << 12)		/* I */
-	bic	x4, x4, x5
+	/*
+	 * MMU, caches, pointer authentication and BTI off in one write: Linux's
+	 * INIT_SCTLR_EL1_MMU_OFF (LSMAOE, nTLSMD, EIS, TSCXT, EOS; little endian)
+	 */
+	movz	x4, #0x0800
+	movk	x4, #0x3050, lsl #16
 	msr	sctlr_el1, x4
 	isb
 	ic	iallu
