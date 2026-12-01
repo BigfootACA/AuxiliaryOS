@@ -63,7 +63,7 @@ static display_driver window_safe_area_driver={
 
 static void window_safe_area_check(bool good,const char*message){
 	video_check(good,message);
-	if(good)window_safe_area_passed++,log_info("PASS: %s",message);
+	if(good)window_safe_area_passed++,log_debug("PASS: %s",message);
 	else window_safe_area_failed++,log_error("FAIL: %s",message);
 }
 
@@ -361,8 +361,18 @@ out:
 	}
 	if(fixture.display.registered)(void)display_device_unregister(&fixture.display);
 	free(fixture.output);
-	log_info(
+	log_debug(
 		"Window safe-area self test done: %u passed, %u failed",
 		window_safe_area_passed,window_safe_area_failed
 	);
 }
+
+static int window_safe_area_driver_selftest(void){
+	test_window_safe_area();
+	return window_safe_area_failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(
+	window_safe_area,"window-safe-area","window safe-area production self test",
+	window_safe_area_driver_selftest,SELFTEST_DEFAULT
+);

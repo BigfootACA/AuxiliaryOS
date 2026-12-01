@@ -15,7 +15,7 @@
 static unsigned failed;
 
 static void check(bool good,const char*what){
-	if(good)log_info("PASS: %s",what);
+	if(good)log_debug("PASS: %s",what);
 	else log_error("FAIL: %s",what),failed++;
 }
 
