@@ -607,7 +607,7 @@ static void timer_fire(mgr_timer*mt){
 		 */
 		bool just_past=t->next>=0&&t->next*1000<=now&&now-t->next*1000<CLOCK_CHECK;
 		if(!t->missed&&!just_past&&(offset-t->offset>CLOCK_JUMP_MS||t->offset-offset>CLOCK_JUMP_MS)){
-			mgr_log(LOG_INFO,"%s: the clock was set, waiting again from now",u->name);
+		mgr_log(LOG_DEBUG,"%s: the clock was set, waiting again from now",u->name);
 			t->offset=offset;
 			t->delaying=false;
 			// set back past the time it just went off for, that one is not had twice
@@ -650,7 +650,7 @@ static void timer_fire(mgr_timer*mt){
 	snprintf(target,sizeof(target),"%s",t->target);
 	// starting the target may stop this timer, and one gone from the files with it: names are kept
 	if(done){
-		mgr_log(LOG_INFO,"%s: nothing more to wait for",u->name);
+		mgr_log(LOG_DEBUG,"%s: nothing more to wait for",u->name);
 		unit_set_stopped(u,RES_SUCCESS,NULL);
 	}
 	activate(self,target);
@@ -695,7 +695,7 @@ static int timer_start(unit*u){
 	}
 	t->next=timer_next(t,now);
 	if(t->next<0&&!t->missed){
-		mgr_log(LOG_INFO,"%s: its calendar has no time left",u->name);
+		mgr_log(LOG_DEBUG,"%s: its calendar has no time left",u->name);
 		unit_set_stopped(u,RES_SUCCESS,NULL);
 		return 0;
 	}

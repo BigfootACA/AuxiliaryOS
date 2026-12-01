@@ -549,7 +549,7 @@ static void on_ready(void*ctx,uint32_t events){
 	}
 	// should it never get as far as stopping, this looks again
 	timer_arm(&s->check,s->activated+RETRY_MS);
-	mgr_log(LOG_INFO,"%s: starting %s",u->name,svc->name);
+	mgr_log(LOG_DEBUG,"%s: starting %s",u->name,svc->name);
 	if((r=unit_activate(svc,NULL))){
 		mgr_log(LOG_WARN,"%s: cannot start %s: %s",u->name,svc->name,strerror(r));
 		drop_connection(s);

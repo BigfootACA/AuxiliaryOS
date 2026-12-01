@@ -141,7 +141,7 @@ void config_flush(void){
 		mgr_log(LOG_ERR,"config: shutdown load: %s",strerror(errno));return;
 	}
 	if(config_call("Flush",CONFIG_FILE,true)<0)mgr_log(LOG_ERR,"config: flush: %s",strerror(errno));
-	else mgr_log(LOG_INFO,"config: flushed persistent store");
+	else mgr_log(LOG_DEBUG,"config: flushed persistent store");
 }
 
 bool config_hold_mount(const char*path){

@@ -280,7 +280,7 @@ static int32_t on_daemon_reload(int b,ipcbus_call*call,const ipcbus_message*msg,
 	int e;
 	(void)b;(void)ud;
 	if(!from_root(call,msg))return 0;
-	mgr_log(LOG_NOTICE,"reloading the unit files, as uid %u asked",(unsigned)msg->uid);
+	mgr_log(LOG_DEBUG,"reloading the unit files, as uid %u asked",(unsigned)msg->uid);
 	if((e=load_units(error,sizeof(error),false))){
 		mgr_log(LOG_ERR,"the unit files stay as they were: %s",error);
 		return reply_error(call,e,error);
@@ -300,7 +300,7 @@ static int32_t on_shutdown(int b,ipcbus_call*call,const ipcbus_message*msg,void*
 	(void)b;(void)ud;
 	if(!from_root(call,msg))return 0;
 	for(size_t i=0;action&&i<sizeof(actions)/sizeof(*actions);i++)if(!strcmp(actions[i].name,action)){
-		mgr_log(LOG_NOTICE,"%s, as uid %u asked",action,(unsigned)msg->uid);
+		mgr_log(LOG_DEBUG,"%s, as uid %u asked",action,(unsigned)msg->uid);
 		// answered before anything stops, so the caller hears it
 		ipcbus_reply(call,0,NULL);
 		shutdown_begin(actions[i].kind);
@@ -358,7 +358,7 @@ static void activations_settle(unit*u){
 		activation_free(a);
 	}
 	if(again){
-		mgr_log(LOG_INFO,"%s: starting it again for what it did not serve",name);
+		mgr_log(LOG_DEBUG,"%s: starting it again for what it did not serve",name);
 		if((e=unit_activate(u,NULL)))activations_fail(name,e);
 	}
 	free(name);
@@ -530,7 +530,7 @@ static void on_activate(int b,int handle,const ipcbus_message*msg,void*ud){
 		return;
 	}
 	if(u->status!=STAT_RUNNING){
-		mgr_log(LOG_INFO,"%s: starting it for %s %s",u->name,msg->path,msg->name);
+		mgr_log(LOG_DEBUG,"%s: starting it for %s %s",u->name,msg->path,msg->name);
 		if((e=unit_activate(u,NULL)))activations_fail(name,e);
 	}
 	free(name);

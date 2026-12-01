@@ -72,7 +72,7 @@ static void start_group(const char*name){
 static void reload(void){
 	char error[256];
 	if(load_units(error,sizeof(error),false))mgr_log(LOG_ERR,"units not reloaded: %s",error);
-	else mgr_log(LOG_INFO,"units reloaded");
+	else mgr_log(LOG_DEBUG,"units reloaded");
 	bus_sync_activators();
 }
 
