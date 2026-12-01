@@ -68,6 +68,7 @@ static unsigned int list_cur_index;
 static struct page *tramp_page, *pgd_page;
 static u64 entry_addr, dtb_addr;
 static bool armed;
+static struct file *plan_owner;	/* the open file a plan was declared through */
 
 /* Destination pages that were not reserved, taken from the allocator. */
 struct auxkexec_claim {
@@ -139,6 +140,7 @@ static void free_all(void)
 	range_count = 0;
 	entry_addr = dtb_addr = 0;
 	armed = false;
+	plan_owner = NULL;
 }
 
 static struct auxkexec_entry *list_slot(void)
@@ -342,6 +344,8 @@ static long auxkexec_ioctl(struct file *file, unsigned int cmd, unsigned long ar
 			r = -EFAULT;
 		else
 			r = set_plan(&plan);
+		if (!r)
+			plan_owner = file;
 		break;
 	case AUXKEXEC_IOC_SEGMENT:
 		if (copy_from_user(&seg, (void __user *)arg, sizeof(seg)))
@@ -488,8 +492,13 @@ static struct notifier_block auxkexec_nb = {
 	.priority = INT_MIN,	/* after every other reboot notifier */
 };
 
+/* Closing the file a plan came through before arming drops that plan. */
 static int auxkexec_release(struct inode *inode, struct file *file)
 {
+	mutex_lock(&auxkexec_lock);
+	if (!armed && plan_owner == file)
+		free_all();
+	mutex_unlock(&auxkexec_lock);
 	return 0;
 }
 
