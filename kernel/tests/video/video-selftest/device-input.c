@@ -120,9 +120,9 @@ void test_window_device_input(void){
 		target->events[(target->event_tail+1U)%WINDOW_EVENT_QUEUE_SIZE].type==WINDOW_EVENT_UI_PROBE&&
 		target->events[(target->event_tail+1U)%WINDOW_EVENT_QUEUE_SIZE].ui.attachment==11&&
 		other->event_count==2&&
-		other->events[(other->event_tail+1U)%WINDOW_EVENT_QUEUE_SIZE].type==WINDOW_EVENT_MANAGER_UI_PROGRESS&&
-		other->events[(other->event_tail+1U)%WINDOW_EVENT_QUEUE_SIZE].ui.attachment==11&&
-		!other->events[other->event_tail].input.ui_expires_ns,
+		other->events[other->event_tail].type==WINDOW_EVENT_MANAGER_UI_PROGRESS&&
+		other->events[other->event_tail].ui.attachment==11&&
+		!other->events[(other->event_tail+1U)%WINDOW_EVENT_QUEUE_SIZE].input.ui_expires_ns,
 		"eligible input arms one retained UI probe after the input and tells the manager");
 	target->event_tail=target->event_count=0;
 	uint64_t retained_due=target->ui_due_ns;
