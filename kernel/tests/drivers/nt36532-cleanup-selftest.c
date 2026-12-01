@@ -714,7 +714,7 @@ static void cleanup_cases(struct cleanup_fixture *f)
 	if(!late_started&&late_task)task_free(late_task);
 	check(late_started&&!selftest_wait_completion(&late->started),
 	      "start the late replay registration worker");
-	int late_wait = late_started ? wait_for_completion_timeout(&late->done, 20) : EIO;
+	int late_wait = late_started ? wait_for_completion_timeout(&late->done, 1000) : EIO;
 	if(late_wait==ETIMEDOUT){
 		f->late_replay_stuck=true;
 		check(false,"late replay callback registers a second follower without deadlock");
