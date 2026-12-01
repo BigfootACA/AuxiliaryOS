@@ -111,7 +111,7 @@ static void mhi_rddm_report(mhi_controller*c,uint32_t status,const char*name){
 	int open_error=0;
 	const char*path=c->rddm_path?:"/var/log/ath12k-rddm.bin";
 	char reason[512];
-	if(!mhi_rddm_sfr(h,reason,sizeof(reason)))dev_debug(c->cntrl_dev,"MHI RDDM SFR: %s",reason);
+	if(!mhi_rddm_sfr(h,reason,sizeof(reason)))dev_warn(c->cntrl_dev,"MHI RDDM SFR: %s",reason);
 	for(unsigned i=0;i<h->rddm_entries-1;i++){
 		checksum=crc32_update(checksum,h->rddm[i].buf,h->rddm[i].len);
 		total+=h->rddm[i].len;
@@ -254,7 +254,7 @@ int mhi_boot_step(mhi_controller*c,uint64_t now){
 		if(h->phase!=MHI_BOOT_RDDM){
 			h->phase=MHI_BOOT_RDDM;
 			h->deadline=now+c->timeout_ms;
-			dev_debug(c->cntrl_dev,"MHI RDDM started");
+			dev_warn(c->cntrl_dev,"MHI RDDM started");
 		}
 		if(now>=h->deadline){
 			mhi_rddm_report(c,0,"timed out");
