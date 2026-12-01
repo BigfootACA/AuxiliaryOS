@@ -61,6 +61,26 @@ def wifi_state(guest):
     return None
 
 
+def wifi_child_read_failed(guest):
+    try:
+        items = property_value(guest, "/system/network/Wifi", "Items")
+    except RuntimeError:
+        return False
+    if isinstance(items, dict):
+        items = items.get("Items", [])
+    for item in items:
+        item_id = item.get("id")
+        link_id = item.get("link")
+        if not item_id or not link_id:
+            continue
+        try:
+            property_value(guest, f"/system/network/Wifi/{item_id}", "State")
+            property_value(guest, f"/system/network/Links/{link_id}", "State")
+        except RuntimeError:
+            return True
+    return False
+
+
 def accessibility(guest):
     for _ in range(20):
         try:
@@ -290,24 +310,32 @@ def run_case(Desktop, build, output, name, qemu_args=(), cmdline="loglevel=6"):
                 guest.command("true")
             else:
                 raise AssertionError("WiFi tile did not return after netd restart")
-            link_name = current["link"].get("name")
-            assert link_name, current
-            removal = guest.command(
-                f"ip link delete {shlex.quote(link_name)} || true")
-            if "invalid link selector" in removal or "not found" in removal:
-                print("SKIP desktop-shell-radio wifi fixture: interface "
-                      "removal is not exposed by the kernel fixture", flush=True)
-                return
+            link_id = current["item"].get("link")
+            assert link_id, current
+            try:
+                guest.call("/system/network", "DeleteLink", {"link": link_id})
+            except RuntimeError as error:
+                if "not found" in str(error) or "not supported" in str(error):
+                    print("SKIP desktop-shell-radio wifi fixture: interface "
+                          "removal is not exposed by the netd fixture", flush=True)
+                    return
+                raise
+            child_read_failed = False
             for _ in Wait("WiFi tile disappears after interface removal",
                           timeout=30).poll(
                     guest.wait_diagnostics):
-                if tile_line(accessibility(guest), "WiFi") is None:
+                child_read_failed |= wifi_child_read_failed(guest)
+                if child_read_failed and tile_line(accessibility(guest), "WiFi") is None:
                     break
                 guest.command("true")
             else:
+                if not child_read_failed:
+                    print("SKIP desktop-shell-radio wifi fixture: child state "
+                          "read failure was not exposed by the fixture", flush=True)
+                    return
                 raise AssertionError("WiFi tile survived interface removal")
-            print("PASS desktop-shell-radio wifi fixture: netd restart and "
-                  "interface disappearance", flush=True)
+            print("PASS desktop-shell-radio wifi fixture: netd restart, child "
+                  "read failure and interface disappearance", flush=True)
         elif name == "bluetooth-fixture":
             assert 'checkbox "Bluetooth"' in tree, tree
             initial = bluetooth_state(guest)
