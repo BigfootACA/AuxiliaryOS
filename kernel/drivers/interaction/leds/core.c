@@ -319,7 +319,8 @@ int led_device_unregister(led_device*led){
 	led_stop_worker(led);
 	mutex_lock_uninterruptible(&led->lock);
 	if(old==LED_TRIGGER_PATTERN&&led->ops->pattern_clear)r=led->ops->pattern_clear(led);
-	if(!r&&led->flash_ops)r=led->flash_ops->set_strobe(led,false);
+	if(!r&&led->flash_ops&&!(r=led->flash_ops->set_strobe(led,false)))
+		led->flash_strobing=false;	// off now, whatever the brightness write below does
 	if(!r)r=led->ops->set_brightness(led,0);
 	if(r){
 		led_unknown_output(led);
