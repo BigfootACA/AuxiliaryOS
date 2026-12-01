@@ -75,6 +75,8 @@ typedef struct pwm_fan{
 	bool switched_on;
 	bool enable_claimed;
 	bool tach_claimed;
+	/* The PWM has a usable period: only then has the driver anything to stop. */
+	bool pwm_ready;
 	bool tach_stalled;
 	bool tach_failed;
 	bool supply_enabled;
@@ -449,6 +451,7 @@ static int pwm_fan_force_off(pwm_fan*fan){
 	int r;
 	if(!fan||!fan->pwm)return 0;
 	if((r=pwm_fan_power_off(fan))!=0)return r;
+	if(!fan->pwm_ready)return 0;
 	state=fan->pwm_state;
 	state.duty_cycle_ns=0;
 	state.enabled=false;
@@ -524,6 +527,7 @@ static int pwm_fan_cleanup(pwm_fan*fan){
 		pwm_put(fan->pwm);
 		fan->pwm=NULL;
 	}
+	fan->pwm_ready=false;
 	if(fan->enable){
 		if(fan->enable_claimed)gpiod_free(fan->enable);
 		fan->enable_claimed=false;
@@ -583,14 +587,23 @@ static int pwm_fan_vendor_gpios(pwm_fan*fan){
 	errno=0;
 	if(!(fan->enable=gpiod_get(fan->dev,"qcom,fan-en",0)))return errno?:EINVAL;
 	/* A descriptor is not a claim: a line another consumer holds is not ours to drive. */
-	if((r=gpiod_request(fan->enable,fan->dev->id))!=0)return r;
+	if((r=gpiod_request(fan->enable,fan->dev->id))!=0){
+		/* Another consumer's line: drop the descriptor so nothing drives it. */
+		gpiod_put(fan->enable);
+		fan->enable=NULL;
+		return r;
+	}
 	fan->enable_claimed=true;
 	if((r=gpiod_direction_output(fan->enable,false))!=0)return r;
 	if(!pwm_fan_property_present(fan->dev,"qcom,fan-fg-gpio")&&!pwm_fan_property_present(fan->dev,"qcom,fan-fg-gpios"))
 		return 0;
 	errno=0;
 	if(!(fan->tach=gpiod_get(fan->dev,"qcom,fan-fg",0)))return errno?:EINVAL;
-	if((r=gpiod_request(fan->tach,fan->dev->id))!=0)return r;
+	if((r=gpiod_request(fan->tach,fan->dev->id))!=0){
+		gpiod_put(fan->tach);
+		fan->tach=NULL;
+		return r;
+	}
 	fan->tach_claimed=true;
 	/* The vendor flags cell is not a GPIO flag set: bias is the pinctrl state's. */
 	if((r=gpiod_set_config(fan->tach,0))!=0||(r=gpiod_direction_input(fan->tach))!=0)return r;
@@ -609,6 +622,7 @@ static int pwm_fan_probe(device*dev){
 	/* A device probed again keeps its data: start every runtime field afresh. */
 	fan->tach_worker_stop=false,fan->tach_failed=false,fan->tach_stalled=false;
 	fan->shutting_down=false,fan->switched_on=false,fan->pwm_enabled=false,fan->supply_enabled=false;
+	fan->pwm_ready=false;
 	fan->empty_windows=0,fan->rpm=0,fan->tach_pulses=0,fan->pwm_value=0,fan->cooling_state=0;
 	mutex_init(&fan->lock,"pwm-fan");
 	if((r=pinctrl_apply_default(dev))!=0&&r!=ENOENT)return r;
@@ -619,6 +633,7 @@ static int pwm_fan_probe(device*dev){
 		r=r?:EINVAL;
 		goto fail;
 	}
+	fan->pwm_ready=true;
 	if(fan->vendor&&(r=pwm_fan_vendor_values(fan))!=0)goto fail;
 	errno=0;
 	fan->supply=regulator_get_optional(dev,"fan");
