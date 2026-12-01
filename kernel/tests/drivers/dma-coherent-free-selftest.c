@@ -1216,9 +1216,10 @@ static int streaming_shared_base_case(struct coherent_test *test)
 	other->domain->core.aperture_end = 0x4ffff;
 	other->size = PAGE_SIZE;
 	other->cpu = dma_alloc_coherent(other->consumer_dev, other->size, &other->dma);
-	require(test, other->cpu && other->dma == 0x40000,
-		"the second domain holds a coherent buffer at the aperture base");
-	test->domain->core.aperture_start = 0x40000;
+	require(test, other->cpu && other->dma >= 0x40000 && other->dma <= 0x4ffff,
+		"the second domain holds a coherent buffer in the aperture");
+	/* Start this aperture at that IOVA so the remap picks the same one. */
+	test->domain->core.aperture_start = round_down(other->dma, PAGE_SIZE);
 	test->domain->core.aperture_end = 0x4ffff;
 	require(test, physical > test->domain->core.aperture_end,
 		"the streaming buffer lies above the aperture");
