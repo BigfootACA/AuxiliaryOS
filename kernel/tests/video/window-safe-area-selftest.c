@@ -335,6 +335,12 @@ void test_window_safe_area(void){
 			"the production seat rejects touch down in a rounded corner");
 		window_safe_area_reset_events(&fixture);
 		r=window_safe_area_touch_event(seat,&touch,&fixture,
+			EV_ABS,ABS_MT_TRACKING_ID,-1);
+		if(!r)r=window_safe_area_touch_event(seat,&touch,&fixture,
+			EV_SYN,SYN_REPORT,0);
+		if(!r)r=window_safe_area_touch_event(seat,&touch,&fixture,
+			EV_ABS,ABS_MT_TRACKING_ID,2);
+		if(!r)r=window_safe_area_touch_event(seat,&touch,&fixture,
 			EV_ABS,ABS_MT_POSITION_X,6);
 		if(!r)r=window_safe_area_touch_event(seat,&touch,&fixture,
 			EV_ABS,ABS_MT_POSITION_Y,6);
