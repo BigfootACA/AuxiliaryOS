@@ -204,6 +204,10 @@ static bool placement(int kfd, const char *cma_dir, const char *name, uint64_t *
 
 	snprintf(req.name, sizeof(req.name), "%s", name);
 	if (kfd >= 0 && !ioctl(kfd, AUXKEXEC_IOC_RESERVED, &req)) {
+		if (!req.size || (req.base & (SZ_4K - 1)) || req.base + req.size < req.base) {
+			fprintf(stderr, "the module placed %s at a range that makes no sense\n", name);
+			return false;
+		}
 		*base = req.base;
 		*size = req.size;
 		return true;
@@ -651,8 +655,13 @@ int main(int argc, char **argv)
 	cmdline = full_cmdline;
 
 	{
-		/* placed by the module: 4 MB aligned, so text_offset must be 0 */
-		const char *why = check_image(&image, auto_place ? 0 : image_addr, &image_size);
+		/*
+		 * Placed by the module at a 4 MB aligned base, so text_offset must
+		 * be 0; the placed address is checked again once known.
+		 */
+		const char *why = image.len >= 16 && auto_place && le64_at(&image, 8) ?
+			"-a auto needs text_offset 0" :
+			check_image(&image, auto_place ? 0 : image_addr, &image_size);
 
 		if (why) {
 			fprintf(stderr, "%s: %s\n", argv[optind], why);
@@ -770,9 +779,17 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	if (auto_place) {
+		const char *why;
+
 		image_addr = plan.range[0].dest;
 		initrd_addr = plan.range[1].dest;
 		dtb_addr = plan.range[2].dest;
+		why = check_image(&image, image_addr, &image_size);
+		if (why) {
+			fprintf(stderr, "the placed Image at %#" PRIx64 ": %s\n", image_addr, why);
+			ioctl(fd, AUXKEXEC_IOC_DISARM);
+			return 1;
+		}
 		chosen = fdt_path_offset(fdt, "/chosen");
 		if (chosen < 0 ||
 		    fdt_setprop_inplace_u64(fdt, chosen, "linux,initrd-start", initrd_addr) ||

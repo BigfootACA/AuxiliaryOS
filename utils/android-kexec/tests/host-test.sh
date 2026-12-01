@@ -112,6 +112,7 @@ run() {	# run TREE IMAGE [ARGS...]: dry run, output in $work/out, tree in $work/
 		"$work/$i" "$work/initramfs" >"$work/out" 2>&1
 }
 has() { grep -qF -- "$1" "$work/out"; }
+fails() { ! "$@"; }
 prop() { fdtget "$@" "$work/out.dtb" 2>/dev/null; }
 
 image good 0 0x400000 0x2 0
@@ -156,6 +157,8 @@ for bad in big nosize res2 short pages64k flagbits; do
 done
 check "text_offset 0 at a non-2 MB base is refused" sh -c "! \"\$0\" -n -t '$work/base.dtb' -l '$work/base.dtb' -m '$work/cma' -b none -i '$work/iomem' -c a -a 0xa8080000 '$work/good' '$work/initramfs'" "$loader"
 check "text_offset 0x80000 at 0xa8080000 is planned" run base offset -a 0xa8080000
+check "-a auto refuses a nonzero text_offset" fails run base offset -a auto
+check "-a auto names the text_offset rule" has "needs text_offset 0"
 
 # the loader's own range check, and -f leaving it to the module
 check "an Image over a reserved carve-out is refused" sh -c "! \"\$0\" -n -t '$work/base.dtb' -l '$work/base.dtb' -m '$work/cma' -b none -i '$work/iomem' -c a -a 0xb0000000 '$work/good' '$work/initramfs'" "$loader"
